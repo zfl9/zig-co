@@ -380,13 +380,13 @@ fn setTag(sema: *Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) void {
 }
 
 /// Store a fresh extra payload offset into a container inst. The payload field depends on the
-/// tag (ty_pl for block/loop/inlined bodies, pl_op for cond_br/try) - one place encoding that
-/// mapping, so a container cannot be rewritable in one walk and unhandled in another.
+/// tag (ty_pl for block/loop/inlined bodies, pl_op for the operand/body tags) - one place encoding
+/// that mapping, so a container cannot be rewritable in one walk and unhandled in another.
 fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
     const data_ptr = dataPtrOf(sema, inst);
     switch (tagOf(sema, inst)) {
         .block, .loop, .dbg_inline_block => data_ptr.ty_pl.payload = payload,
-        .cond_br, .@"try" => data_ptr.pl_op.payload = payload,
+        .cond_br, .@"try", .switch_br, .loop_switch_br => data_ptr.pl_op.payload = payload,
         else => gateFail("payload-carrying container tag only"),
     }
 }
@@ -1514,6 +1514,23 @@ fn firstResidueTag(sema: *const Sema) ?Air.Inst.Tag {
     return null;
 }
 
+/// The members of one switch arm: `case_idx` names a case, `null` names the else body. Switch
+/// payloads keep every body inline behind that case's items and ranges, so an arm is only
+/// reachable by walking the cases. The iterator borrows from the view's extra snapshot, so the
+/// offset handle is taken at the borrow point, before any append can move the backing store.
+fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?BodyRef {
+    const view = airViewOf(sema);
+    var case_iter = view.unwrapSwitch(owner).iterateCases();
+    if (case_idx) |wanted| {
+        while (case_iter.next()) |switch_case| {
+            if (switch_case.idx == wanted) return bodyRefOf(sema, switch_case.body);
+        }
+        return null;
+    }
+    while (case_iter.next()) |_| {}
+    return bodyRefOf(sema, case_iter.elseBody());
+}
+
 /// Members of a survey body, read back from its owner's payload. The dispatch mirrors
 /// walkBody's registration (one place per slot shape). The main body has no owner (callers
 /// hold its slice themselves); null = slot not tabled or payload not understood.
@@ -1564,21 +1581,8 @@ fn surveyBodyMembers(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bo
             const inline_extra = view.extraData(Air.DbgInlineBlock, datas[@intFromEnum(owner)].ty_pl.payload);
             return borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
         },
-        .case_body, .switch_else => {
-            // Case slices come from the upstream iterator (borrowed from the view's extra
-            // snapshot): convert to an offset handle at the borrow point, before any append
-            // can move the backing store. Iteration itself only reads.
-            const unwrapped_switch = view.unwrapSwitch(owner);
-            var case_iter = unwrapped_switch.iterateCases();
-            if (info.slot == .switch_else) {
-                while (case_iter.next()) |_| {}
-                return bodyRefOf(sema, case_iter.elseBody());
-            }
-            while (case_iter.next()) |switch_case| {
-                if (switch_case.idx == info.aux_data) return bodyRefOf(sema, switch_case.body);
-            }
-            return null;
-        },
+        .case_body => return switchArmOf(sema, owner, info.aux_data),
+        .switch_else => return switchArmOf(sema, owner, null),
         .main => return null,
         .drain_body => gateFail("drain body reached the owner-payload switch"),
     }
@@ -3419,14 +3423,24 @@ fn driveActorInner(
 
 /// Locate result: which body a member sits in and where. `owner` is the container instruction
 /// that holds the body, null for the main body and for a drain (which no container owns); `arm`
-/// says which of that container's bodies it is, and `drain_site` names the drain when it is one
-/// (two drains are different bodies even though neither has an owner).
-const Arm = enum { body, then_body, else_body, drain_body };
-const PseudoLoc = struct { owner: ?Air.Inst.Index, arm: Arm, pos: usize, drain_site: Air.Inst.Ref = .none };
+/// says which of that container's bodies it is, `case_idx` which case of a switch arm, and
+/// `drain_site` names the drain when it is one (two drains are different bodies even though
+/// neither has an owner).
+const Arm = enum { body, then_body, else_body, case_body, switch_else, drain_body };
+const PseudoLoc = struct {
+    owner: ?Air.Inst.Index,
+    arm: Arm,
+    pos: usize,
+    drain_site: Air.Inst.Ref = .none,
+    /// Names the case when `arm` is `.case_body`; unused by the other arms.
+    case_idx: u32 = 0,
+};
 
-/// Whether two located members sit in the same body (a drain is identified by its site).
+/// Whether two located members sit in the same body (a drain is identified by its site, a switch
+/// arm by the case it belongs to).
 fn sameBody(lhs: PseudoLoc, rhs: PseudoLoc) bool {
-    return lhs.owner == rhs.owner and lhs.arm == rhs.arm and lhs.drain_site == rhs.drain_site;
+    return lhs.owner == rhs.owner and lhs.arm == rhs.arm and
+        lhs.drain_site == rhs.drain_site and lhs.case_idx == rhs.case_idx;
 }
 
 /// The two bodies a `cond_br` can own, split out of `Arm` so `condArmOf` cannot be handed `.body`
@@ -3445,10 +3459,9 @@ fn wantPseudoTag(pseudo_kind: PseudoKind, inst_tag: Air.Inst.Tag) bool {
 }
 
 /// Recursively DFS for the first unskipped pseudo (main + block/loop bodies + inlined bodies
-/// (`.dbg_inline_block`, where pseudos carried in by an `inline fn` live) + cond both arms;
-/// switch-arm payload multi-branches stay out for now (residue preserves the baseline); depth
-/// capped at the walker's own nesting limit, conservatively stopping past the cap. Read-only, no
-/// appends, borrowing safe.
+/// (`.dbg_inline_block`, where pseudos carried in by an `inline fn` live) + cond both arms + every
+/// switch arm, each case and the else body); depth capped at the walker's own nesting limit,
+/// conservatively stopping past the cap. Read-only, no appends, borrowing safe.
 fn findUnskipped(
     sema: *Sema,
     pseudo_kind: PseudoKind,
@@ -3504,6 +3517,19 @@ fn findUnskippedRec(
                 cond_extra.data.else_body_len,
             );
             if (findUnskippedRec(sema, else_body.get(), pseudo_kind, skipped, depth + 1)) |found| return found;
+        } else if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
+            // A switch arm is a body like a cond arm: the emitter lowers every case and the else
+            // body, so the expansions have to reach them too, or their pseudos survive as residue
+            // and the emitter is handed a body it would have carried.
+            var case_iter = view.unwrapSwitch(inst).iterateCases();
+            while (case_iter.next()) |switch_case| {
+                if (findUnskippedRec(sema, switch_case.body, pseudo_kind, skipped, depth + 1)) |found| {
+                    return found;
+                }
+            }
+            if (findUnskippedRec(sema, case_iter.elseBody(), pseudo_kind, skipped, depth + 1)) |found| {
+                return found;
+            }
         } else if (singleBodyWindow(sema, inst)) |window| {
             const child_body = borrowBody(sema, window.start, window.len);
             if (findUnskippedRec(sema, child_body.get(), pseudo_kind, skipped, depth + 1)) |found| {
@@ -3580,6 +3606,28 @@ fn locatePseudoRec(
             if (locatePseudoRec(sema, else_body.get(), target, depth + 1)) |found| return found;
             continue;
         }
+        if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
+            // Same reach as the search, plus the arm itself: the write-back re-serializes the
+            // whole switch payload, so the location has to say which case it came from.
+            var case_iter = view.unwrapSwitch(inst).iterateCases();
+            while (case_iter.next()) |switch_case| {
+                for (switch_case.body, 0..) |member, pos| {
+                    if (member == target) return .{
+                        .owner = inst,
+                        .arm = .case_body,
+                        .pos = pos,
+                        .case_idx = switch_case.idx,
+                    };
+                }
+                if (locatePseudoRec(sema, switch_case.body, target, depth + 1)) |found| return found;
+            }
+            const else_body = case_iter.elseBody();
+            for (else_body, 0..) |member, pos| {
+                if (member == target) return .{ .owner = inst, .arm = .switch_else, .pos = pos };
+            }
+            if (locatePseudoRec(sema, else_body, target, depth + 1)) |found| return found;
+            continue;
+        }
         const window = singleBodyWindow(sema, inst) orelse continue;
         const child_body = borrowBody(sema, window.start, window.len);
         var child_scan = child_body.cursor();
@@ -3608,9 +3656,9 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, arm: CondArm) BodyRef {
 /// Body window of the single body a container instruction owns. This is the one place that
 /// knows the set of single-body containers and their extra layouts: `dbg_inline_block` is the
 /// slot pseudos travel in when an `inline fn` is inlined into a caller, and its extra is
-/// `DbgInlineBlock{func, body_len}` rather than `Block{body_len}` - one word more. Switch arms
-/// keep their bodies in per-case extras and stay out of the structural walks (residue declines
-/// them loudly rather than lowering them wrong).
+/// `DbgInlineBlock{func, body_len}` rather than `Block{body_len}` - one word more. A switch is a
+/// multi-body container whose arms are read one case at a time (`switchArmOf`), so it stays out of
+/// this helper.
 const OwnBodyWindow = struct { start: usize, len: u32 };
 fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?OwnBodyWindow {
     switch (tagOf(sema, inst)) {
@@ -3678,6 +3726,10 @@ fn ownerBodyOf(sema: *const Sema, pseudo_loc: PseudoLoc) BodyRef {
         },
         .then_body => return condArmOf(sema, pseudo_loc.owner.?, .then_body),
         .else_body => return condArmOf(sema, pseudo_loc.owner.?, .else_body),
+        .case_body => return switchArmOf(sema, pseudo_loc.owner.?, pseudo_loc.case_idx) orelse
+            gateFail("switch case body missing for a located arm"),
+        .switch_else => return switchArmOf(sema, pseudo_loc.owner.?, null) orelse
+            gateFail("switch else body missing for a located arm"),
         .drain_body => {
             const range = drainRangeOf(sema, pseudo_loc.drain_site);
             return borrowBody(sema, range.off, range.len);
@@ -3705,13 +3757,85 @@ fn writeDrainBody(sema: *Sema, site: Air.Inst.Ref, replacement: []const Air.Inst
     entry.* = .{ .off = off, .len = @intCast(replacement.len) };
 }
 
+/// Write back one arm of a switch: the whole payload is re-serialized (hint bags copied verbatim,
+/// every case's items and ranges, the replaced arm at its new length, the else body last), then the
+/// instruction's payload is re-pointed and the old payload left orphaned. A body sits inline in
+/// front of every arm that follows it, so a rewrite that changed one body's length cannot be
+/// patched in place. The reservation is taken before anything is borrowed, and every append after
+/// it is AssumeCapacity, so the source words stay put while the new payload is written.
+fn writeSwitchBody(
+    sema: *Sema,
+    owner: Air.Inst.Index,
+    arm: Arm,
+    case_idx: u32,
+    replacement: []const Air.Inst.Index,
+) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    // The view copies the extra table's pointer and length, so it is only good until something can
+    // move that store: the sizing walk below is read-only, and the writing walk re-derives the view
+    // after the reservation. Every append after that is AssumeCapacity, so the store stays put.
+    const view = airViewOf(sema);
+    const unwrapped = view.unwrapSwitch(owner);
+    const hint_bag_count = std.math.divCeil(usize, unwrapped.cases_len + 1, 10) catch unreachable;
+    // One walk to size the reservation and find the arm being replaced, a second to write.
+    var rebuilt_words: usize = @typeInfo(Air.SwitchBr).@"struct".fields.len +
+        hint_bag_count + unwrapped.else_body_len;
+    var replaced_old_len: ?usize = null;
+    var case_iter = unwrapped.iterateCases();
+    while (case_iter.next()) |switch_case| {
+        rebuilt_words += @typeInfo(Air.SwitchBr.Case).@"struct".fields.len +
+            switch_case.items.len + switch_case.ranges.len * 2 + switch_case.body.len;
+        if (arm == .case_body and switch_case.idx == case_idx) replaced_old_len = switch_case.body.len;
+    }
+    if (arm == .switch_else) replaced_old_len = unwrapped.else_body_len;
+    const old_len = replaced_old_len orelse gateFail("switch arm to rewrite was not found");
+    try sema.air_extra.ensureUnusedCapacity(gpa, rebuilt_words - old_len + replacement.len);
+    // Every append below is AssumeCapacity against that reservation, so none of them can move the
+    // store again; the view is still re-derived, because the reservation itself may have.
+    const rebuilt_view = airViewOf(sema);
+    const rebuilt = rebuilt_view.unwrapSwitch(owner);
+    // The branch count does not change, so every packed weight still names the same edge.
+    const hints = rebuilt_view.extra.items[rebuilt.branch_hints_start..][0..hint_bag_count];
+    const new_payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
+        .cases_len = rebuilt.cases_len,
+        .else_body_len = @intCast(if (arm == .switch_else) replacement.len else rebuilt.else_body_len),
+    });
+    for (hints) |bag| sema.air_extra.appendAssumeCapacity(bag);
+    var write_iter = rebuilt.iterateCases();
+    while (write_iter.next()) |switch_case| {
+        const body = if (arm == .case_body and switch_case.idx == case_idx)
+            replacement
+        else
+            switch_case.body;
+        _ = sema.addExtraAssumeCapacity(Air.SwitchBr.Case{
+            .items_len = @intCast(switch_case.items.len),
+            .ranges_len = @intCast(switch_case.ranges.len),
+            .body_len = @intCast(body.len),
+        });
+        for (switch_case.items) |item| sema.air_extra.appendAssumeCapacity(@intFromEnum(item));
+        for (switch_case.ranges) |range| {
+            sema.air_extra.appendAssumeCapacity(@intFromEnum(range[0]));
+            sema.air_extra.appendAssumeCapacity(@intFromEnum(range[1]));
+        }
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(body));
+    }
+    const else_body = if (arm == .switch_else) replacement else write_iter.elseBody();
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
+    setPayload(sema, owner, new_payload);
+}
+
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
-/// rebuild the whole payload, body order then->else unchanged; a drain re-points its site).
+/// rebuild the whole payload, body order then->else unchanged; a switch arm re-serializes the
+/// whole switch payload; a drain re-points its site).
 fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var writer = LowerWriter{ .sema = sema };
     if (location.arm == .drain_body) {
         try writeDrainBody(sema, location.drain_site, replacement);
+        return;
+    }
+    if (location.arm == .case_body or location.arm == .switch_else) {
+        try writeSwitchBody(sema, location.owner.?, location.arm, location.case_idx, replacement);
         return;
     }
     if (location.arm == .body) {
