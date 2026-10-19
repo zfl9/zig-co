@@ -1986,6 +1986,34 @@ fn Walker(comptime SemaPtr: type) type {
                 }
                 return .{ .ok = all_ok, .found = found };
             },
+            // z_spawn = ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len} plus
+            // the init arguments trailing the struct: the five Ref fields are the references this
+            // record declares, so the arm reads exactly those offsets, as literals -- a variable
+            // offset would be a trailing convention, and this struct is fixed. `init_fn` is a
+            // function value, which `slot` reads as nothing to read, and the fourth slot is
+            // `.none` whenever the context declares `init` (the pass builds the field by calling
+            // `init_fn`, not from a value), so `.none` must stay a legal input here. The trailing
+            // arguments belong to the spawn expansion: it runs before every plan walk and copies
+            // them into the new `.call`'s own table (walked through the `.call` arm), and a spawn
+            // it refuses keeps its pseudo and fails loudly (the residue check, or the
+            // `spawn_shape` decline), so no walk ever needs them.
+            .z_spawn => {
+                const slot_ptrs = [5]*u32{
+                    &items[payload],     &items[payload + 1],
+                    &items[payload + 2], &items[payload + 3],
+                    &items[payload + 4],
+                };
+                var all_ok = true;
+                var found = false;
+                for (slot_ptrs) |ptr| {
+                    const result = walker.slot(
+                        @as(Air.Inst.Ref, @enumFromInt(ptr.*)), walker.writableExtra(ptr), ctx,
+                    );
+                    all_ok = all_ok and result.ok;
+                    found = found or result.found;
+                }
+                return .{ .ok = all_ok, .found = found };
+            },
             // No Ref extra (bodies are index lists/u32/strings/types, safely ignored).
             .block, .dbg_inline_block, .loop, .cond_br,
             .@"try", .try_cold,
@@ -2175,36 +2203,11 @@ fn Walker(comptime SemaPtr: type) type {
             // operand of its own here.
             .@"z_call" => return .{ .ok = true, .found = false },
             // z_spawn = ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len} plus
-            // the init arguments trailing that struct: this arm decodes the first four slots, the
-            // ones the spawn carries as values. `init_fn` and the trailing arguments belong to the
-            // expansion, which runs before every plan walk and copies the arguments into the new
-            // `.call`'s own table (walked there through the `.call` arm); a spawn the expansion
-            // refuses keeps its pseudo and fails loudly (the residue check, or the `spawn_shape`
-            // decline), and `init_fn` is a function value in every live case, which `slot` reads as
-            // an empty slot. These fixed offsets are the one extra decode outside `extra()`: the
-            // walk lockstep gate pins the arms that decode through `extra()`, so this one has no
-            // row, and the payload-window scans cannot reach extra words either. Reordering
-            // `Air.ZSpawn`'s fields would trip no gate; the widening is to decode through
-            // `extra()` here and register the row.
-            // The fourth slot is `.none` whenever the context declares `init` (the pass builds the
-            // field by calling `init_fn`, not from a value), and a skipped spawn leaves this
-            // arm to run over a live pseudo, so `.none` must stay a legal input here.
-            .z_spawn => {
-                const payload = datas[@intFromEnum(idx)].ty_pl.payload;
-                const items = walker.sema.air_extra.items;
-                const first_ptr = &items[payload];
-                const second_ptr = &items[payload + 1];
-                const third_ptr = &items[payload + 2];
-                const fourth_ptr = &items[payload + 3];
-                const first_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), ctx);
-                const second_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), walker.writableExtra(second_ptr), ctx);
-                const third_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(third_ptr.*)), walker.writableExtra(third_ptr), ctx);
-                const fourth_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(fourth_ptr.*)), walker.writableExtra(fourth_ptr), ctx);
-                return .{
-                    .ok = first_result.ok and second_result.ok and third_result.ok and fourth_result.ok,
-                    .found = first_result.found or second_result.found or third_result.found or fourth_result.found,
-                };
-            },
+            // the init arguments trailing that struct: the decode lives in `extra()`, where the
+            // walk lockstep gate pins its five Ref offsets against the declaration, and this arm
+            // only hands the payload over. A field reorder or an arity change now fails that gate
+            // instead of silently dropping a slot.
+            .z_spawn => return walker.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
             // ty_pl + Bin extra (TyPlBin group + z dual channel): lhs/rhs.
             .slice, .slice_elem_ptr, .ptr_elem_ptr, .ptr_add, .ptr_sub,
             .add_with_overflow, .sub_with_overflow, .mul_with_overflow, .shl_with_overflow,

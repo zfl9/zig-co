@@ -29,13 +29,14 @@ Four checks:
       sides, trailing conventions (call args, aggregate elements, assembly
       references, shuffle operands) stay registered with their writer citation.
       An arm without a row, or a row without an arm, fails.
-      Boundary: a visit() arm may also read extra words by hand, and the first
-      four `.z_spawn` slots do. Such an arm has no row, so nothing here pins its
-      offsets or arity, and the payload-window scans cannot reach extra words
-      either: only the Air struct declaration and the expansion reading the rest
-      of the record hold that shape. Widening: move the decode into extra() with
-      a row, or teach this check to read fixed-offset extra reads in visit()
-      arms too.
+      Boundary: these rows pin the arms that decode through extra(). A visit()
+      arm that read fixed extra offsets by hand would have no row, and the
+      payload-window scans cannot reach extra words either, so nothing here
+      would hold its shape; the one such arm (the first `.z_spawn` slots) now
+      decodes through extra() and carries a row, and the trailing init
+      arguments it leaves alone stay outside the walk for the reason its arm
+      states. A new hand decode therefore needs either a move into extra() or a
+      check here that reads it in place.
   trailing_agreement: the trailing conventions (call args, aggregate elements,
       assembly references, shuffle operands) are pinned as the operand chains
       each side reads: the walk's arm, every upstream reader of the same
@@ -134,6 +135,7 @@ EXTRA_TABLE = {
     "AtomicRmw": ({"atomic_rmw"}, {0}, None, "extra"),
     "Call": ({"call", "call_always_tail", "call_never_tail", "call_never_inline"},
              set(), "trailing Ref table: Air.Call documents one Ref per args_len", "extra"),
+    "ZSpawn": ({"z_spawn"}, {0, 1, 2, 3, 4}, None, "extra"),
     "aggregate": ({"aggregate_init"}, set(), "trailing Ref table: liveness reads "
                   "items[payload..][0..len] as Refs, length from the aggregate type", "visit"),
     "assembly": ({"assembly"}, set(), "trailing Ref table: liveness reads outputs "
