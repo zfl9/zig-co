@@ -1,5 +1,5 @@
-// Probe control for `resume-in-switch-arm.zig`: the same resume sites, one per cond arm of
-// an `if`. The drive search reaches cond arms, so this one is expected to lower and run.
+// Probe control for the graduated `tests/resume-in-switch-arm.zig`: the same resume sites, one per
+// cond arm of an `if`. The drive search reaches cond arms, so this one is expected to lower and run.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
