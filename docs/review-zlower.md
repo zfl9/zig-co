@@ -613,6 +613,17 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 同机制、未实测：drain 内的 `@spawn`/`@resume`/`@cancel`（`findUnskipped` 找不到 ⇒ 残留 ⇒ 具名 decline；`countZPseudos` 计这三个、故意不计 `z_task`/`z_task_ty`，见 1546-1549 的 doc）。
 - 症状面：无静默错编译（发射器与残留闸都会拒），但 (i) 合法程序不可编译；(ii) 用户可见文案只到 stage 兜底 `emit_shape`（或把残留的 `z_call` 当主语），真正原因只在 debug 日志。
 - 处置候选（待裁）：(a) 这三处收集/搜索改为按 `survey.bodies` 枚举（survey 已拥有含 drain 在内的全部体，成员经 `surveyBodyMembers` 读）；`loop_switch_insts` 的两个消费者只做“分配槽/建 map”，顺序无语义，`.z_task` 改写是原地写、天然幂等；(b) 若 drain 内伪指令/带标签 switch 本就不打算支持，加一道显式体型闸，把“偶然拒绝”变成具名契约；(c) 至少让文案命名 drain 里的构造（`walkAbstainNote` 同类）。
+- **2026-10-19 处置（D40(a)，部分处置）**：两处**收集**不再是“主 body 为根”：`collectBodyTagged` 改为枚举
+  `survey.bodies`（含 drain），成员经 `surveyBodyRef`/`surveyBodyMembers` 读，删掉手写递归 `collectBodyTaggedIn`
+  与随之变死的 `bodyOf`（容器布局知识归 survey 一份）；`loop_switch_insts` 与 `.z_task` 改写共用它，结果仍按索引排序。
+  读数**逐字相同**（正 539/539、拒 63/63＋16 闸、单元 64/64、探针 8/8），只是两个原来被整体拒的合法形状现在可编译：
+  `drain-labeled-switch`、`drain-task-query` 从 REJECT 转 PASS，已按探针转正纪律移入 `tests/`，并补上“drain 跑在取消臂上”
+  的可观测断言（全局计数器）：带标签 switch 必须在 drain 里走完两臂（操作数经帧槽回写），`@task().canceling` 必须指名 drain 所属任务。
+  **未处置的另一半（第三处搜索）**：drain 内的 `@spawn`/`@resume`/`@cancel`。实测三探针
+  （`tests-probe/drain-{spawn,resume,cancel}.zig`）仍是 `decline step=body-walk-tag tag=z_spawn|z_resume|z_cancel`
+  ⇒ 用户可见 `emit_shape`，残留 `pseudos=2`。它与前两处的机制不同：伪指令站点是经**容器载荷**回写的，drain 没有容器，
+  成员地址在 `zcu.z_drain_ranges` 里——要支持就得让 `PseudoLoc` 能指名 drain 并在同一把锁下重写该表（还要让 `ZSnapshot`
+  覆盖该函数的 drain 条目以保住回滚），故另立一笔，待裁。（本节 (c) 的“文案命名”也已随此笔待裁：现在仍只到 `emit_shape`。）
 
 ### D41 `loop_switch_br` 的零宽操作数：pass 给 void 操作数发帧槽并 store 它，提交后后端 panic · 结构/行为 · 低危（形状上游本就致命）
 
