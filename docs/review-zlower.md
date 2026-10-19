@@ -290,6 +290,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   `Air.zig` 声明的 Ref 偏移集（{0,1,2,3,4}），搬过去要么连 `init_fn` 槽一起走（无副作用），要么给门加"允许子集"策略；
   ②只加行 + 让门对 visit 臂也做固定偏移检查；③最小：补注释写清"槽 4/5 与尾随实参为何无需走"（上面的消费路径论证），
   并在门自己的文档里写明这条边界。
+- **2026-10-19 处置（数据模型/防御批次二）**：选 ③（最小）。`visit` 的 `.z_spawn` 臂注释改写为机制陈述：本臂只解前四槽（spawn 以值携带的部分）；`init_fn` 与尾随实参由扩展读取（它在任何 plan 走查之前跑，把实参拷进新 `.call` 自己的表 ⇒ 由 `.call` 臂走），被拒 spawn 留伪指令并响亮失败（残留检查或 `spawn_shape` decline）；`init_fn` 是函数值，`slot` 视作空槽。注释同时写明边界：这是 `extra()` 之外唯一的手写固定偏移 extra 解码，走查锁步门只钉 `extra()` 臂（无行，载荷窗口扫描也够不到 extra）⇒ `Air.ZSpawn` 字段重排不会触发任何门；收窄方向是把解码搬进 `extra()` 并登记行。门自己的 docstring（`check-walk-lockstep.py` 的 `extra_agreement`）同步写下该边界与收窄方向。选项 ①（搬进 `extra()` ＋加行）仍待裁，另立一笔。
 
 ### D16 失败路径上的孤儿分配（`ZSnapshot.capture`、`verifyEmittedBody`） · 失败路径 · 低危
 
@@ -547,6 +548,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   将来若把“`.loop_body` 收尾检查”当作已存在，就正好漏掉“非 `repeat` 的 fall-through 静默成回边”这一档。
 - 处置候选（待裁）：(a) 把注释改成"上游 AIR 保证循环体以 `repeat` 或 noreturn 终结"；(b) 在 `planBuild`/`planAudit` 补一条"`.loop_body` 末员是 `repeat` 或 noreturn 终结"检查，把假设变成机制。
 - **2026-10-19 部分处置（Batch A）**：注释改成机制陈述（"Sema 只以 `repeat` 收尾；noreturn 体并回外层"）。选项 (b)（pass 侧补检查）**仍待裁**——本轮不动逻辑。
+- **2026-10-19 处置（数据模型/防御批次二）**：选 (b)，且用强判据“`repeat` 收尾”而非弱判据“任一终结指令”：Sema 只在非 noreturn 收尾时留下 `.loop_body`（noreturn 体并在外层 ⇒ 根本没有 `loop` 指令），各改写只在成员表内替换、不动尾员 ⇒ 末员非 `repeat` 无合法来源。`planAudit` 对每个 `.loop_body` 查末员（空 ⇒ `loop body without a tail`；非 `repeat` ⇒ `loop body without a repeat tail`）；发射器 `.loop` 臂注释同步指向该检查。零假阳性：539/539 全过；分支可达性由与发射器同源的 `childBodyId(inst, .loop_body)` 保证——找不到该体就 decline，而循环用例全绿 ⇒ 新分支在这些编译里真的跑过。
 
 ### D36 `ZSite.ptypes` 装的是全量参数类型，doc 与消费点都只用到“用户实参前缀”这层含义 · 数据模型/注释 · 低危
 
