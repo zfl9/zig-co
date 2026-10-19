@@ -851,6 +851,20 @@ fn actorRetTyOf(zcu: *Zcu) ?Type {
 /// several roads (segment replay), so a repeated member is a normal shape once the pass has run.
 fn verifyLoweredAir(sema: *const Sema) void {
     verifyBody(sema, airViewOf(sema).getMainBody(), 0);
+    // A drain is a body this pass lays down too, and the expansion roads rewrite one when a
+    // pseudo-instruction inside a `defer` expands, so the self-description check has to reach
+    // them: otherwise a rewrite that left a drain pointing outside itself would be walked as if
+    // it were consistent.
+    const zcu = sema.pt.zcu;
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    var drain_it = zcu.z_drain_ranges.iterator();
+    while (drain_it.next()) |entry| {
+        if (entry.key_ptr.func != sema.func_index) continue;
+        const range = entry.value_ptr.*;
+        const members: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[range.off..][0..range.len]);
+        verifyBody(sema, members, 0);
+    }
 }
 
 fn verifyBody(
@@ -1329,7 +1343,7 @@ pub fn zLowerFnBody(
         // Snapshot + assert + rollback (restore the pre-lowering state on anything but success;
         // orphaned mutations never leak - the institutional backstop of the
         // mutate-then-read-only principle).
-        var plain_snapshot = try ZSnapshot.capture(sema);
+        var plain_snapshot = try ZSnapshot.capture(sema, func_index);
         defer plain_snapshot.release(sema);
         const is_leaf_shape = record.z_yield_count > 0;
         const ok_plain = try lowerBody(pt, func_index, sema, &decline);
@@ -1357,7 +1371,7 @@ pub fn zLowerFnBody(
     // expansion stores the child's actor address in the task head, so the drive that follows
     // reads it back from there and does not care which kind of body the spawn sat in.
     if (is_z_fn and (record.z_spawn_count > 0 or record.z_resume_count > 0 or record.z_cancel_count > 0)) {
-        var actor_snapshot = try ZSnapshot.capture(sema);
+        var actor_snapshot = try ZSnapshot.capture(sema, func_index);
         defer actor_snapshot.release(sema);
         try expandDrive(pt, sema, &decline);
         try expandSpawn(pt, sema, &decline);
@@ -2337,6 +2351,31 @@ test "the narrow window table names each tag once and stays inside the payload" 
 }
 
 // ==== Part 16: assert self-verification family ====
+/// One cancel drain: the `z_call` site whose cancel arm runs it, and the `air_extra` range that
+/// holds its members. Sema records one per site while it analyzes the body, behind `comp.mutex`,
+/// and the expansion roads re-point a range when they splice a drain (the members themselves are
+/// this function's own `air_extra`, which only its analysis writes).
+const FuncDrain = struct { key: Zcu.ZDrainKey, range: Zcu.ZDrainRange };
+
+/// Copy the drains of one function in map order -- the order the survey tables drain bodies in, so
+/// `drain_body_base + i` stays the id of the i-th entry. The lock covers the copy only: a
+/// concurrent analysis can grow the map, and only the copy stays valid after unlocking.
+fn copyFuncDrains(
+    zcu: *Zcu,
+    func_index: InternPool.Index,
+    out: *std.ArrayListUnmanaged(FuncDrain),
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    var drain_it = zcu.z_drain_ranges.iterator();
+    while (drain_it.next()) |entry| {
+        if (entry.key_ptr.func != func_index) continue;
+        if (entry.value_ptr.len == 0) continue;
+        try out.append(gpa, .{ .key = entry.key_ptr.*, .range = entry.value_ptr.* });
+    }
+}
+
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
 /// but success, leftover pseudos -> codegen `todo()` with old semantics; orphaned mutations
 /// never leak - the institutional backstop of the mutate-then-read-only principle).
@@ -2351,15 +2390,23 @@ const ZSnapshot = struct {
     tags: []Air.Inst.Tag = &.{},
     datas: []Air.Inst.Data = &.{},
     extra: []u32 = &.{},
+    /// The function's drain ranges as they stood at capture. The expansion roads rewrite one by
+    /// appending the drain's new members and re-pointing the site's entry, so a rollback has to
+    /// re-point it back: the restored `air_extra` is shorter than any range this attempt wrote.
+    drains: []FuncDrain = &.{},
 
-    fn capture(sema: *Sema) Zcu.SemaError!ZSnapshot {
+    fn capture(sema: *Sema, func_index: InternPool.Index) Zcu.SemaError!ZSnapshot {
         const gpa = sema.gpa;
         const tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag));
         errdefer gpa.free(tags);
         const datas = try gpa.dupe(Air.Inst.Data, sema.air_instructions.items(.data));
         errdefer gpa.free(datas);
         const extra = try gpa.dupe(u32, sema.air_extra.items);
-        return .{ .tags = tags, .datas = datas, .extra = extra };
+        errdefer gpa.free(extra);
+        var drains: std.ArrayListUnmanaged(FuncDrain) = .empty;
+        errdefer drains.deinit(gpa);
+        try copyFuncDrains(sema.pt.zcu, func_index, &drains, gpa);
+        return .{ .tags = tags, .datas = datas, .extra = extra, .drains = try drains.toOwnedSlice(gpa) };
     }
     fn restore(self: *const ZSnapshot, sema: *Sema) void {
         @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
@@ -2367,12 +2414,23 @@ const ZSnapshot = struct {
         sema.air_instructions.len = self.tags.len;
         @memcpy(sema.air_extra.items[0..self.extra.len], self.extra);
         sema.air_extra.shrinkRetainingCapacity(self.extra.len);
+        // The map entries come after the AIR: each names a range inside the `air_extra` that was
+        // just restored, and the shrink is what makes a leftover offset stale.
+        const zcu = sema.pt.zcu;
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        for (self.drains) |drain| {
+            const entry = zcu.z_drain_ranges.getPtr(drain.key) orelse
+                gateFail("drain range vanished under a rollback");
+            entry.* = drain.range;
+        }
     }
     fn release(self: *ZSnapshot, sema: *Sema) void {
         const gpa = sema.gpa;
         gpa.free(self.tags);
         gpa.free(self.datas);
         gpa.free(self.extra);
+        gpa.free(self.drains);
         self.* = .{};
     }
 };
@@ -2838,18 +2896,15 @@ const Survey = struct {
         // so walking them registers the drain's own containers and gives the plan the body label
         // and join labels it needs; the drain is then laid down through `emitBody` like any other
         // body, which is what keeps a cross-suspend read inside the drain ahead of the instruction
-        // that reads it. The range is copied out under the lock because a concurrent analysis can
-        // grow the map; only the copy stays valid after unlocking.
+        // that reads it. The ranges come from `copyFuncDrains`, the one reader of that map, so the
+        // drain order this walk numbers by is the order every other drain consumer sees.
         {
-            const zcu = sema.pt.zcu;
-            zcu.comp.mutex.lock();
-            defer zcu.comp.mutex.unlock();
-            var drain_it = zcu.z_drain_ranges.iterator();
-            while (drain_it.next()) |entry| {
-                if (entry.key_ptr.func != func_index) continue;
-                if (entry.value_ptr.len == 0) continue;
-                try self.drain_ranges.append(gpa, entry.value_ptr.*);
-                try self.drain_sites.append(gpa, entry.key_ptr.site);
+            var drains: std.ArrayListUnmanaged(FuncDrain) = .empty;
+            defer drains.deinit(gpa);
+            try copyFuncDrains(sema.pt.zcu, func_index, &drains, gpa);
+            for (drains.items) |drain| {
+                try self.drain_ranges.append(gpa, drain.range);
+                try self.drain_sites.append(gpa, drain.key.site);
             }
         }
         self.drain_body_base = @intCast(self.bodies.items.len);
@@ -3362,10 +3417,17 @@ fn driveActorInner(
     return synthesized;
 }
 
-/// Owner-body locate result (owner null = main; arm = body membership: whole body or some
-/// cond arm).
-const Arm = enum { body, then_body, else_body };
-const PseudoLoc = struct { owner: ?Air.Inst.Index, arm: Arm, pos: usize };
+/// Locate result: which body a member sits in and where. `owner` is the container instruction
+/// that holds the body, null for the main body and for a drain (which no container owns); `arm`
+/// says which of that container's bodies it is, and `drain_site` names the drain when it is one
+/// (two drains are different bodies even though neither has an owner).
+const Arm = enum { body, then_body, else_body, drain_body };
+const PseudoLoc = struct { owner: ?Air.Inst.Index, arm: Arm, pos: usize, drain_site: Air.Inst.Ref = .none };
+
+/// Whether two located members sit in the same body (a drain is identified by its site).
+fn sameBody(lhs: PseudoLoc, rhs: PseudoLoc) bool {
+    return lhs.owner == rhs.owner and lhs.arm == rhs.arm and lhs.drain_site == rhs.drain_site;
+}
 
 /// The two bodies a `cond_br` can own, split out of `Arm` so `condArmOf` cannot be handed `.body`
 /// and silently answer its else arm.
@@ -3393,7 +3455,25 @@ fn findUnskipped(
     skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 ) ?Air.Inst.Index {
     const main_body = bodyRefOf(sema, airViewOf(sema).getMainBody());
-    return findUnskippedRec(sema, main_body.get(), pseudo_kind, skipped, 0);
+    if (findUnskippedRec(sema, main_body.get(), pseudo_kind, skipped, 0)) |found| return found;
+    // The cancel drains are bodies too, and no container references them: a pseudo-instruction
+    // inside a `defer` (the drain is that defer's clone) would otherwise never be found, and the
+    // emitter would refuse the leftover pseudo of a shape the expansions could have carried. The
+    // map is read under `comp.mutex` (a concurrent analysis can grow it) and the members are this
+    // function's own `air_extra`, so the scan needs no copy.
+    const zcu = sema.pt.zcu;
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    var drain_it = zcu.z_drain_ranges.iterator();
+    while (drain_it.next()) |entry| {
+        if (entry.key_ptr.func != sema.func_index) continue;
+        const range = entry.value_ptr.*;
+        const members: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[range.off..][0..range.len]);
+        // A pseudo nested in a container inside the drain is reached by the same recursion the
+        // main-body search uses.
+        if (findUnskippedRec(sema, members, pseudo_kind, skipped, 0)) |found| return found;
+    }
+    return null;
 }
 
 fn findUnskippedRec(
@@ -3439,7 +3519,30 @@ fn locatePseudoBody(sema: *Sema, target: Air.Inst.Index) ?PseudoLoc {
     while (main_scan.next()) |inst| {
         if (inst == target) return .{ .owner = null, .arm = .body, .pos = main_scan.pos - 1 };
     }
-    return locatePseudoRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0);
+    if (locatePseudoRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0)) |found| {
+        return found;
+    }
+    // Same reach as `findUnskipped`: a drain member is located through the site that carries it,
+    // and a direct member is the drain's own (its position is the index in the recorded range).
+    const zcu = sema.pt.zcu;
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    var drain_it = zcu.z_drain_ranges.iterator();
+    while (drain_it.next()) |entry| {
+        if (entry.key_ptr.func != sema.func_index) continue;
+        const range = entry.value_ptr.*;
+        const members: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[range.off..][0..range.len]);
+        for (members, 0..) |member, pos| {
+            if (member == target) return .{
+                .owner = null,
+                .arm = .drain_body,
+                .pos = pos,
+                .drain_site = entry.key_ptr.site,
+            };
+        }
+        if (locatePseudoRec(sema, members, target, 0)) |found| return found;
+    }
+    return null;
 }
 
 fn locatePseudoRec(
@@ -3552,6 +3655,18 @@ fn writeOwnBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Ins
     setPayload(sema, owner, new_block_extra);
 }
 
+/// The range a drain's members live in, read under `comp.mutex` (the expansion roads re-point it
+/// when they splice the drain; the map's other writer is a concurrent analysis of a different
+/// function).
+fn drainRangeOf(sema: *const Sema, site: Air.Inst.Ref) Zcu.ZDrainRange {
+    const zcu = sema.pt.zcu;
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    const entry = zcu.z_drain_ranges.getPtr(.{ .func = sema.func_index, .site = site }) orelse
+        gateFail("drain range missing for a located drain member");
+    return entry.*;
+}
+
 /// Re-fetch the owner body (called after synthesis; the offset handle stays valid across
 /// the appends synthesis performs). The main body has no container: convert its live slice
 /// at the borrow point (no append happens inside this call, so the conversion is exact).
@@ -3563,14 +3678,42 @@ fn ownerBodyOf(sema: *const Sema, pseudo_loc: PseudoLoc) BodyRef {
         },
         .then_body => return condArmOf(sema, pseudo_loc.owner.?, .then_body),
         .else_body => return condArmOf(sema, pseudo_loc.owner.?, .else_body),
+        .drain_body => {
+            const range = drainRangeOf(sema, pseudo_loc.drain_site);
+            return borrowBody(sema, range.off, range.len);
+        },
     }
 }
 
+/// Re-point a drain at a replacement member list. A drain has no container payload to rewrite:
+/// its members are addressed by the site's entry in `zcu.z_drain_ranges`, so the new slice goes
+/// into `air_extra` and the entry moves to it (append-only: the old members stay behind,
+/// orphaned, exactly as a rewritten container body leaves its old payload behind). The lock
+/// covers the entry write; the entry is the one the locator just read, and nothing removes
+/// entries.
+fn writeDrainBody(sema: *Sema, site: Air.Inst.Ref, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    // The offset is a value, so it can be taken before the append that may move the store.
+    const off: u32 = @intCast(sema.air_extra.items.len);
+    try sema.air_extra.ensureUnusedCapacity(gpa, replacement.len);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
+    const zcu = sema.pt.zcu;
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    const entry = zcu.z_drain_ranges.getPtr(.{ .func = sema.func_index, .site = site }) orelse
+        gateFail("drain body rewritten after its range disappeared");
+    entry.* = .{ .off = off, .len = @intCast(replacement.len) };
+}
+
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
-/// rebuild the whole payload, body order then->else unchanged).
+/// rebuild the whole payload, body order then->else unchanged; a drain re-points its site).
 fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var writer = LowerWriter{ .sema = sema };
+    if (location.arm == .drain_body) {
+        try writeDrainBody(sema, location.drain_site, replacement);
+        return;
+    }
     if (location.arm == .body) {
         if (location.owner == null) {
             try writer.setMainBody(replacement);
@@ -3943,8 +4086,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     const inner_loc = locatePseudoBody(sema, inner_idx) orelse return spawnSkip("const inner_loc = locatePseudoBody(sema, inner_idx)");
     const zcall_loc = locatePseudoBody(sema, zcall_idx) orelse return spawnSkip("const zcall_loc = locatePseudoBody(sema, zcall_idx)");
     const pseudo_loc = locatePseudoBody(sema, pseudo) orelse return spawnSkip("const pseudo_loc = locatePseudoBody(sema, pseudo)");
-    if (alloc_loc.owner != inner_loc.owner or inner_loc.owner != zcall_loc.owner or zcall_loc.owner != pseudo_loc.owner) return spawnSkip("if (alloc_loc.owner != inner_loc.owner or inner_loc.owner != zcall_loc.owner or zcall_loc.owner != pseudo_loc.owner)");
-    if (alloc_loc.arm != inner_loc.arm or inner_loc.arm != zcall_loc.arm or zcall_loc.arm != pseudo_loc.arm) return spawnSkip("if (alloc_loc.arm != inner_loc.arm or inner_loc.arm != zcall_loc.arm or zcall_loc.arm != pseudo_loc.arm)");
+    if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, zcall_loc) or
+        !sameBody(zcall_loc, pseudo_loc))
+    {
+        return spawnSkip("if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, zcall_loc) or " ++
+            "!sameBody(zcall_loc, pseudo_loc))");
+    }
     const pseudo_body_loc = pseudo_loc;
     const alloc_pos = alloc_loc.pos;
     const param_pos = inner_loc.pos;
@@ -3963,8 +4110,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     for (user_args_owned.items) |user_arg| {
         const user_arg_idx = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
         const user_arg_loc = locatePseudoBody(sema, user_arg_idx) orelse return spawnSkip("const user_arg_loc = locatePseudoBody(sema, user_arg_idx)");
-        const same_body = user_arg_loc.owner == pseudo_body_loc.owner and
-            user_arg_loc.arm == pseudo_body_loc.arm;
+        const same_body = sameBody(user_arg_loc, pseudo_body_loc);
         if (!same_body) continue;
         if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
     }
@@ -7512,7 +7658,7 @@ fn lowerBody(
     sema: *Sema,
     decline: *DeclineReason,
 ) Zcu.SemaError!bool {
-    var snapshot = try ZSnapshot.capture(sema);
+    var snapshot = try ZSnapshot.capture(sema, func_index);
     defer snapshot.release(sema);
     if (try emitPlan(pt, func_index, sema, decline)) return true;
     // Everything the emitter cannot carry defaults here; specific causes above stick first.
