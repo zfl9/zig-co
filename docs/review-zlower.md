@@ -124,6 +124,7 @@
 - 影响面：这些窗口在别处仍被读（survey 的 `fits` 自会核界、walker 也会读 operand），所以不是静默读坏；
   但这个自称“每个构建模式都跑”的绊线在它们身上**不生效**，与文档口径（"still describes itself consistently"）不符。
 - 待与 U20（`verifyEmittedBody`）对一下：发射器自造的入口分派就是一个 `switch_br`，它的 case 体是否在 U20 那边覆盖。
+  **2026-10-19 回答（U20 单元记录）**：入口分派的 case 体逐条是 `z_br(target)`、else 是 `unreach`，`blockTargets`/`switchBodyTargets` 恰好把这些 case 边加进支配图，`VerifyVisibility` 也随之覆盖 ⇒ 那一类窗口在 U20 的验证器里已盖；`verifyBody` 自身容器集合偏窄这一点不受此影响。
   处置建议：要么把容器集合扩到与 survey 一致，要么把文档口径收窄为"pass 就地重写的容器"。
 - **U7 补强（读 assert 家族时的对照）**：`verifyBody` 的漏法是 `else => {}`，**完全静默**（不报也不记）；
   而它的同类解码器 `assertChildren`@2522 是它的**严格超集**（六族：block/loop、dbg_inline_block、cond_br、
