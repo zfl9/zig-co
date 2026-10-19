@@ -72,6 +72,7 @@
   banner 与导航图条目没跟着走；真正的"拒绝门"助手（`ice`/`gateFail`/`assertAlways`）如今在 493–514 行，
   位于 Part 2 的区间里。
 - 处置建议：删掉空 banner 与导航图那一行，或把导航条目改指 493–514（二选一，看是否仍想保留 Part 号作稳定标识）。
+- **2026-10-19 处置（Batch A）**：删掉空壳 banner 与导航条目；“rejection gates” 并入 Part 2 行（`ice`/`gateFail`/`assertAlways` 确在 493–514，属 Part 2 区间）。Part 号不再承诺连续，无 Part 4。
 
 ### D2 "the ~60 `@ptrCast` sites" 计数已陈旧 · 文档漂移 · 低危
 
@@ -79,6 +80,7 @@
 - 机理：pin 的前提（`Air.Inst.Index`/`Ref` 均 4 字节，u32 extra 与它们互转）仍成立，只是历次重构（②④⑥ 稠密化、
   游标化）把站点数砍掉了一半多；注释里的数字没人跟着数。
 - 处置建议：改成不带数字的表述（"the `@ptrCast` sites that reinterpret …"）或写下当前数与"随重构变化"的提示。
+- **2026-10-19 处置（Batch A）**：改为不带数字的 "the `@ptrCast` sites in this file reinterpret …"；pin 的论证不变。
 
 ### D3 `lowered_leaf` / `lowered_comp` 的区分没有读者 · 冗余与死码 · 记录级
 
@@ -106,6 +108,7 @@
   跨臂、以及终端序列之外（驱动循环、帧回收路径）的触碰都不在覆盖内。
 - 处置建议：把注释口径收窄为"本臂内、钩子之后"；"钩子是否真为 pass 最后一次触碰任务"另立横切项，
   在帧/任务链（U9/U14）复看。
+- **2026-10-19 处置（Batch A）**：注释收窄为“本臂内、钩子之后”。跨臂/终端序列之外的“最后一次触碰”是设计层命题（挂在钩子语义与运行时），本断言不承担；不再作为本台账的待查项。
 
 ### D6 `verifyBody` 的容器集合比它自己的文档、以及所有同类遍历都窄 · 自检覆盖 · 中低危
 
@@ -194,6 +197,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 另：本版本 AIR **没有 prong**（`Air.zig` 里 `prong` 零命中；`SwitchBr{cases_len, else_body_len}` ＋
   `Case{items_len, ranges_len, body_len}`）⇒ "所有臂"就是 case ＋ else，不存在第三种被漏掉的臂。
 - 处置：删掉或改正这两行文档。D6 与 D9 因此**不再同族**：D6 是真覆盖缺口，D9 只是注释滞后。
+- **2026-10-19 处置（Batch A）**：`assertLowered` 的 "switch arms v1 skipped" 删除（入口确已覆盖）；`assertChildren` 的改为“switch 臂由调用者展开，本函数只答容器 tag”（分工如实陈述）。
 
 ### D10 `decodeStationSite` 把解析结果写进局部变量，site 字段仍是解析前的类型 · 死赋值＋意图不明 · 低危
 
@@ -255,6 +259,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   经验侧同向：带局部变量＋`@yield`/`@spawn` 的用例大量存在且必经这三段改写循环，若真拒绝就全部 decline。
 - 处置：把理由换成真理由（三段改写的 replacement 都是**序言材料** ⇒ 支配所有站点位置 ⇒ 可以全表改写；
   spill 的 load 不是 ⇒ 只能给被走的那个站点），或删掉该分句。
+- **2026-10-19 处置（Batch A）**：换成真理由（序言材料先于所有体位置 ⇒ 其 replacement 支配所有读者 ⇒ 可全表改写）。
 
 ### D15 `.z_spawn` 的四槽解码与 `Air.ZSpawn` 的六字段＋尾随实参不符，且没有任何门钉住两侧 · 仪器盲区 · 中低危
 
@@ -361,7 +366,8 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 实测（本单元）：`zig build-exe tests-probe/zfn-pruned-yield.zig … --debug-log z_lower` 的渲染行 =
   `debug(z_lower): spawn skip: the child registered no frame type`——没有 file:line。
 - 结论：辨识"哪一步"的负载完全在**理由文本**里（有些理由干脆就是被守卫表达式的源码文本），与 `inline` 无关；
-  `inline` 仍有意义（省一次调用、且 Debug 才活），但不像注释说的那样决定归因。修法：删掉末句或改成"理由文本就是现场证据"。
+  `inline` 仍有意义(省一次调用、且 Debug 才活),但不像注释说的那样决定归因。修法：删掉末句或改成"理由文本就是现场证据"。
+- **2026-10-19 处置（Batch A）**：末句改为“理由文本是唯一记录”（日志无 file:line，实测同前）。
 
 ### D22 `expandSpawnOne` 的 callee `.func` 解包无守卫（同族两处都有） · 形状与防御一致性 · 低危（实测不可达）
 
@@ -385,7 +391,8 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   漏掉两处小写 `spec chapter 4`：`5564`（`allocUseIsPlainAccess` 的“the conservative side of spec chapter 4 is to promote”）与
   `7899`（`emitPlan` 的“On-demand promotion (spec chapter 4)”）。全档实计 **5 处**：4466 / 5235 / 5250 / 5564 / 7899。
 - 修法：五处都改为语义实述（前两处把“非标量也要跨挂起”“访问不离开声明段即免帧”直接写成句子）；
-  **可追溯锚点去留待裁**：spec 引用同时是“spec 追溯”链的证据形式，若裁定保留，建议在台账里统一登记而不是留在源码。
+  **可追溯锚点去留待裁**：spec 引用同时是"spec 追溯"链的证据形式，若裁定保留，建议在台账里统一登记而不是留在源码。
+- **2026-10-19 处置 + 第二次更正**：全档实计 **13 处**，不是 5 处——上次更正只搜了大写 `Spec` 与小写 `spec chapter`，漏掉小写 `spec section 5.1/5.5`、`spec sections 4/6.1`、`5.5.1/5.5.5`、`spec 5.5.4` 与 `ruling of 2026-09-17`（大小写敏感教训**第二次**命中同一处计数）。全表：732（D5 注释）/ 802 / 3057 / 3210 / 3691 / 3721 / 4466 / 5235 / 5250 / 5547 / 5564 / 6274 / 7899；`work/tools/*` 另有 3 处：`gen-shape-matrix.py:12`（`docs/zpass-final.md section 2 section 6`）、`gen-shape-matrix.py:22`（conventions 2.5）、`run-reject.sh:43`（`docs/conventions.md §9`）。**全部改为语义实述**（Batch A 一并清完，含 tools）。追溯锚点按“登记在台账”处理——对应关系：732→spec §5.1；802/3057/3691→§5.5；3210→§4/6.1 驱动配对；3721→§5.5.1/5.5.5 端点门；4466→conventions §7.1 air_extra 借用；5235→spec §1.1；5250/5547/5564/7899→spec §4 按需提升；6274→spec §5.5.4 取消守卫。
 
 ### D24 `LowerWriter.append` 零调用者（唯一入口是 `appendInstIndex`） · 死码 · 低危
 
@@ -402,6 +409,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 事实基础：body 0 = main（最低 id），其子 body 的 id 必更大（survey 在遇到容器时 `addBody`）⇒ 按字面读，"父 body 里排在容器之后的站点"会被排到"容器内部站点"之前 ⇒ 与发射序相反。
 - 影响：纯文档（`sites` 的次序只用来发 `cont_label`/`site_rank`，pc 的写侧与分派侧用同一份 ⇒ 自洽；`pcSlotType` 也与次序无关）。
   修法：括注改为 "the emitter's layout order: a container's child bodies come before the member that follows it"。
+- **2026-10-19 处置（Batch A）**：括注改为发射布局序（容器的子体先于其后父成员）。
 
 ### D26 `use_segs` 的元素自 `047f1840` 起无人读（列表退化成布尔） · 死码 · 低危
 
@@ -424,12 +432,14 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 5248-5260（原文已核）：两段 `///` 直接相邻（中间无 `///` 空行）⇒ Zig 视为**一段**文档、挂在 `const AllocDemote`（5261）上；`fn allocStaysOnStack`（5274）自己没有 doc。
 - 语义上第一段（"Whether a local may keep its stack home…"）讲的是**函数**，第二段（"Why a local was refused a stack home…"，以 `Whether`/`Why` 对举）讲的是**枚举**
   ⇒ autodoc 把两条混在一起、函数反而无说明。全档只此一处（`grep '^/// Why '` 唯中）；修法：两段之间插一行 `///`，或把第一段移到 `fn` 上方。
+- **2026-10-19 处置（Batch A）**：两段 doc 拆开——枚举背 "Why" 段，函数背 "Whether" 段（第一段移到 `fn` 上方）。
 
 ### D29 `dataHoldsRef` 首句描述的是已被删掉的逐字节步进 · 注释与实现一致 · 低危
 
 - 5685-5687 的首句："The byte step, rather than a word step, keeps a reference inside a packed payload from slipping past"；
   而函数体（5702）按 `@alignOf(Air.Inst.Ref)` 步进，且**紧随其后的函数内注释**（5692-5701）明确记着逐字节扫描会接受“跨字段拼接的匹配”——"which is what a loop with many locals produced once its AIR was built for ReleaseFast"（一次真实误报）⇒ 与首句正好相反。
 - 修法：删掉首句的那半句（"The byte step… slipping past;"），保留对齐步进的理由（函数内那段已完成论证）。
+- **2026-10-19 处置（Batch A）**：删掉 "The byte step…" 半句，保留对齐步进的理由。
 
 ### D30 三处 `dataHoldsRef` 自检在门后打不到，却对每条非 user 指令跑一次扫描 · 死码/性能形状 · 低危
 
@@ -459,7 +469,8 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 两类要分开裁：(a) **散文/注释**（可直接改写成实述，如 the golden fixture → “基准 JSON 夹具”、the harness judges a case by exit status → “跑套件的脚本按退出码判定”）；
   (b) **标识符/字符串/文件名**（`GoldenFile`/`GoldenDirectory`、`HARNESS-ACCOUNTING-ERROR`、`zig-source-ast-golden.json`）——改名要同步 fixture、工具、文档与检出门，属机械但跨文件的改动。
 - 另：§8 自己的正文（`docs/conventions.md:191/197`）也用了 `harness`，与同节禁令不一致（改写为“跑套件的脚本”即可）。
-- 处置建议（待裁）：要么把 §8 的口径收窄为“只约束新写文本”（承认存量是历史），要么补一次清扫（散文先行，标识符/文件名另开一笔）。
+- 处置建议（待裁）：要么把 §8 的口径收窄为"只约束新写文本"（承认存量是历史），要么补一次清扫（散文先行，标识符/文件名另开一笔）。
+- **2026-10-19 部分处置（Batch A）**：`oracle` 1 处改写（z_lower 5825 → "the audit's evidence"）；`harness` 全退——散文改述（conventions.md 191/197、run.sh 使用说明、gen-shape-matrix.py 21/437、tests/panic-zfn-noreturn.zig:10），运行时串 `HARNESS-ACCOUNTING-ERROR` → `SUITE-ACCOUNTING-ERROR`（run.sh:458 + conventions.md:66 同步；无外部消费者），未改 §8 规则文本与自检命令里的词。**`golden` 一系整体留待裁定**：散文、标识符（`GoldenFile`/`GoldenDirectory`）、输出串与 fixture 文件名一并改名才有意义，半改会留下“一名两制”（避免再次命中 AGENTS 的“一个东西一个名字”纪律）；范围已列出（`work/tools/zig_source_ast_cli.zig` 10 处、README 2、run-zig-source-ast.sh 1、run-reject.sh 1、fixture 3）。
 
 ### D32 `planAudit` 的 owner 检查不可达；成员读不出的 body 在两处被静默跳过 · 死码/审计口径 · 低危
 
@@ -478,6 +489,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 2111：`// exactly the operand member; `memberOperands` skips that field by name.` —— `memberOperands`（1902-1922）只对 `field.type == Air.Inst.Ref` 的字段递归，
   全程没有任何按名判断；`block_inst` 是 `Index` 字段，因**类型**被跳过。读者会去找一个不存在的名字检查。
 - 改法（一行）：把 by name 写成 by type（只有 `Air.Inst.Ref` 字段是操作数）。
+- **2026-10-19 处置（Batch A）**：注释改为按类型跳过（`memberOperands` 只访问 `Air.Inst.Ref` 成员，`block_inst` 是 `Index`）。
 
 ### D34 `planAudit` 未核 `cont_label` 的键集等于 `sites`，而入口分派处用 `.?` 直接解包 · 审计口径/潜在 trap · 低危
 
@@ -495,7 +507,8 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 真正的不变量来自上游 Sema（`zirLoop`（5701-5714）：body 以 noreturn 终止则并入外层，否则补一枚 `repeat`）⇒ 不存在“survey 拒绝”一说。
 - 影响：今天靠上游构造保证（AIR 的 body 都以终结指令收尾），所以把 fall-through 定义成回边是安全的；但注释指错了守卫者，
   将来若把“`.loop_body` 收尾检查”当作已存在，就正好漏掉“非 `repeat` 的 fall-through 静默成回边”这一档。
-- 处置候选（待裁）：(a) 把注释改成“上游 AIR 保证循环体以 `repeat` 或 noreturn 终结”；(b) 在 `planBuild`/`planAudit` 补一条“`.loop_body` 末员是 `repeat` 或 noreturn 终结”检查，把假设变成机制。
+- 处置候选（待裁）：(a) 把注释改成"上游 AIR 保证循环体以 `repeat` 或 noreturn 终结"；(b) 在 `planBuild`/`planAudit` 补一条"`.loop_body` 末员是 `repeat` 或 noreturn 终结"检查，把假设变成机制。
+- **2026-10-19 部分处置（Batch A）**：注释改成机制陈述（"Sema 只以 `repeat` 收尾；noreturn 体并回外层"）。选项 (b)（pass 侧补检查）**仍待裁**——本轮不动逻辑。
 
 ### D36 `ZSite.ptypes` 装的是全量参数类型，doc 与消费点都只用到“用户实参前缀”这层含义 · 数据模型/注释 · 低危
 
@@ -506,7 +519,8 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 后果面：若哪天参数表重排（或 hidden 换成前置），`emitStation` 会把 hidden 的类型当成某个用户参数的类型去 store 实参——不同宽的类型会被发射期验证逮住（响），
   但**同宽的**类型错位不会（例：`*Task` 与用户指针参数同宽）。属脆弱配对。
 - 处置候选（待裁）：(a) `ptypes` 只存用户前缀（`[0 .. len - z_hidden_param_count]`），让 1:1 靠构造成立（唯一消费点就是这两处循环，改动极小）；
-  (b) 保留全量但在 doc 写明“全量、hidden 在尾、只消费前缀”，并加一条长度断言。
+  (b) 保留全量但在 doc 写明"全量、hidden 在尾、只消费前缀"，并加一条长度断言。
+- **2026-10-19 部分处置（Batch A）**：doc 写明全量 + hidden 在尾 + `args[i]` 对 `ptypes[i]`（选 (b) 的 doc 半）。选项 (a)（只存用户前缀）**仍待裁**——是否要动数据模型。
 
 ### D37 `lowerBody` 的 doc 把 `dropFrameKeys` 的理由说成“部分尝试可能已经注册过”，但注册只在成功路径，decline 前不可能留下键 · 注释与实现一致 · 低危
 
@@ -516,6 +530,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   （`ZSnapshot` 的 doc 也写明 globals 由调用方显式清）。
 - `lowerBody` 里这一次是**无害兜底**（`swapRemove` 缺席键返回 null），且让“每次失败都清”的局部性成立。处置候选（待裁）：(a) 只改注释为“成功后被外层回滚会留下键，这里兜底清一次”；
   (b) 删掉这里的调用、清理由全交调用方（不推荐：入口自包含性变差）。
+- **2026-10-19 处置（Batch A）**：改述为“注册只在成功路；这里清键让 'decline 即未注册' 不依赖尾段走向”（选 (a)，保留兜底调用）。
 
 ### D38 `resolveIesUnion` 把 `errorUnionType` 的 OOM 折进 `null`（与“未解析”同路）· 失败路径/诊断 · 低危
 
