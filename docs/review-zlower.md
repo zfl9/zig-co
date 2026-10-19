@@ -648,6 +648,19 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 对照（分类证据）：同一形状放进普通函数（`tests-probe/void-switch-plain.zig`）同样 CRASH，只是撞在后端自己的 void 操作数守卫（`llvm.zig:6631 airSwitchBr` 的 `else => unreachable`）；原版 system Zig 0.15.2 对同一程序也崩溃（rc=139）⇒ **该形状上游本就致命**，不是本 pass 引入。由此“decline”不是可用处置：decline 会原样留下 `loop_switch_br`，后端照样 panic。
 - 本 pass 侧可行的处置：**support**——零宽操作数不开槽、不发头 store/载入/比较（void switch 没有 case 项，头只需落到 else 体，发射器把自己的 `switch_br` 展平成 `z_condbr` 链，后端不会再看到 `loop_switch_br`），`switch_dispatch` 也不 store、直接跳回头；这样 z_fn 里的该形状可编译，普通函数的上游缺口另记。
 - 完整性旁证：同类零宽值在 station 结果与 yield 上都有专门路（U22：零位结果无消费者时放行、否则 decline；零宽 yield 进 `value_free_yields`），`blockStaysOnStack`/投递分级也都有闸；只 `loop_switch_br` 这一路直接按类型开槽。具名零宽结果类型（`Result = struct{}`）实测可正常降级（rc=0），所以问题只在 `void` 这个值本身。
+- **2026-10-19 处置（support，指纹 `b1a0830e`）**：按 **support** 落地，范围限定在“零宽操作数 ＋ 无 case 项/区间”这一形状（
+  `switch (@as(void, {}))` 正是它，void 也不可能带 case 项）：
+  - 帧布局对零宽操作数**不开槽**（`operand_ty.abiSize(zcu) == 0` ⇒ 跳过 `appendLocal` 与 `loop_switch_slot.put`）；
+  - 槽指针签发循环同样跳过（`loop_switch_slot.get` 缺席 ⇒ `continue`，不建 `loop_switch_ptr` 条目）；
+  - 发射器头部臂无槽时**不发头 store、不发回载**，只落 head label（case 项/区间非空则具名 decline
+    `body-walk-loop-switch-zero-width`——零宽类型不可能以这种方式被 switch，属防御分支）；
+  - `switch_dispatch` 臂无槽时只发一条回跳分支（原 `body-walk-dispatch-slot` 的恒成立前提随之消失）。
+  - 非零宽形状**走原路**：槽、头 store、回载、比较链、dispatch store 一处未动。
+- **证据**：探针 `void-switch-operand` 由 CRASH(rc=134) 转 PASS，已转正为 `tests/switch-continue-void-operand.zig` 并**加强**
+  （`else` 体进三轮 ⇒ 回边丢了会返回 1 而非 3；实测 `done == 3`）；`void-switch-plain.zig` 留在 `tests-probe/` 作上游致命对照
+  （同一形状在普通函数里仍崩 `airSwitchBr`，原版 system Zig 同崩 ⇒ 缺口在上游，与 pass 无关）。
+- **水线（指纹 `b1a0830e`）**：正 **545/545**（新增用例）、拒 63/63 ＋ 16 闸、单元 64/64、perf 探针 8/8；
+  其余读数**逐字不变**（无新增追加者 ⇒ 借出审计仍 `58 impure scopes`；walk lockstep 仍 `extra_rows=34`）。
 
 ## 疑点
 
