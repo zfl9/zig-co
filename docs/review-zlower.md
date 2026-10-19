@@ -89,7 +89,8 @@
 - 机理：leaf/comp 是旧"纯转发合成器/叶子"两条路的簿记；发射器合并成一条后（代码注释自己写着"One flat emitter owns
   every z_fn body … differ only in which bookkeeping flag the caller reads afterwards"），这个区分对**决策**已无影响，
   真正被引用的只是两条 rollback 日志字符串（普查工具在读）。
-- 处置建议：要么把两个 bool 合成一个 `claimed_shape`（日志文本保持不动），要么在字段注释里点明"区分只为日志/台账"。
+- 处置建议:要么把两个 bool 合成一个 `claimed_shape`(日志文本保持不动),要么在字段注释里点明"区分只为日志/台账"。
+- **2026-10-19 处置（Batch B）**：字段 doc 点明“leaf/comp 的区分只喂 rollback 日志文本；决策一起读两个 flag”（保留双 flag，不合并）。
 
 ### D4 `BodyRef.at` 无任何调用者 · 冗余与死码 · 低危
 
@@ -97,7 +98,8 @@
   全仓 0 引用（`grep -rn '\.at('` 只命中 InternPool 的 `Bytes.at`；`BodyRef.at` / `"at"` 亦零命中）。
 - 机理：游标化（`BodyCursor`）+ `range()` 落地后，随机访问入口没人再用；它还是唯一**没做边界检查**的访问器
   （`get()`/`range()` 越界都走 `ice`，`at` 直接切片索引，ReleaseFast 下越界是未定义读）。
-- 处置建议：删除（"不留死能力"）；若确要保留，则必须补上与 `range` 同级的边界 `ice`，否则它与本文件"安全网不依赖构建模式"的纪律冲突。
+- 处置建议:删除("不留死能力");若确要保留,则必须补上与 `range` 同级的边界 `ice`,否则它与本文件"安全网不依赖构建模式"的纪律冲突。
+- **2026-10-19 处置（Batch B）**：删除 `BodyRef.at`（0 调用者）——本文件不留未边界检查的访问器；`get`/`range` 仍是仅有的入口。
 
 ### D5 `assertHookIsLastTouch` 的扫描范围比注释口径窄 · 文档漂移 · 低危
 
@@ -143,7 +145,8 @@
 - `BaseRefs.pc_ptr_ref`（881）与 `emitFrameAccess(..., pc_ptr_ref)`（1282）指的是 **`*pc_ty` 类型 ref**；
   而 `emitEntryDispatch(..., pc_ptr_ref, pc_ty, ...)`（1345）的实参是 `frame_access.pc_ptr_idx.toRef()`（**字段指针的值 ref**）。
   两者都是 `Air.Inst.Ref`，写反了编译器不报错。
-- 命名镜纪律（`_ty`/`_ref` 区分类型与值）正是为这类情形设的；建议把其中一个改名（如 `pc_field_ptr`）。
+- 命名镜纪律(`_ty`/`_ref` 区分类型与值)正是为这类情形设的;建议把其中一个改名（如 `pc_field_ptr`）。
+- **2026-10-19 处置（Batch B）**：`pc_ptr_ref` → `pc_ptr_ty_ref`（工具整档重命名，两个“类型 ref”实体统一同名）；`emitEntryDispatch` 的形参单独改 `pc_field_ptr`（值 ref）。注：工具是整档重命名、无法只改一个实体；该形参在函数内只出现两次（签名+使用），改后全档 `pc_field_ptr` 恰 2 处。
 
 ### D8 只写在 comptime 剪掉分支里的 `@yield`/`z_call` 使 z_fn 落入“无路由认领”缝隙 · 合法性＋诊断 · 中危
 
@@ -224,6 +227,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   `result_arg` 才是**结果投递**（`?*anyopaque`；只在 void R 时恰好是 typed null，所以 `null_ref_arg` 这个名字看着还挺像）。
 - 危险形状：三个形参同为 `Air.Inst.Ref`，照名字"纠正"顺序不会编译报错，只会把子帧指针当结果投递指针传给子 actor。
   与 D7（`pc_ptr_ref` 一名两义）同族：类型同形的参数/字段名与职责不一致。
+- **2026-10-19 处置（Batch B）**：`child_result_ref` → `child_frame_ref`（子帧指针 `*anyopaque`）、`null_ref_arg` → `result_ref_arg`（结果投递 `?*anyopaque`），工具整档重命名（各 2 处，均在函数内）。
 
 ### D12 `decodeStationSite` 的 decline 出口跳过 `errdefer`，泄漏两个站点列表 · 失败路径 · 低危
 
@@ -236,6 +240,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   decode 失败必然走到"残留伪指令 ⇒ 报错"，所以泄漏被限制在**本来就失败的编译**里。
 - 修法（纯重排，Δ行为为零）：把两处 `appendSlice` 挪到最后那个 decline 检查之后（其间无人读 `site.args/ptypes`），
   或加 `var keep = false; defer if (!keep) { …deinit… }`。
+- **2026-10-19 处置（Batch B）**：两个 `appendSlice` 挪到函数尾（所有 null 出口之后）；errdefer 仍覆盖 OOM。行为逐位不变。
 
 ### D13 `Walker(comptime SemaPtr: type)` 的只读实例从未被实例化 · 死能力＋文档漂移 · 低危
 
@@ -288,6 +293,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   `verifyEmittedBody`（4 次）、`decodeStationSite`（= D12）；有 `errdefer` 的 `dominatorIntervals` 是正确样板。
 - 触发面是 OOM（编译本就要失败）或已失败的 decline 路径 ⇒ 影响是"失败时的孤儿分配"，不是产物正确性；
   与 D12 同类，建议一并处置（补 `errdefer`，或先分配进局部变量再组装返回值）。
+- **2026-10-19 处置（Batch B）+ 更正**：`capture` 改为先入局部（前两次分配各跟一个 errdefer，第三次失败后已无后续可失败点）。**verifyEmittedBody 那一半不成立**：四处分配（现 7237/7311/7318/7320）下一行都有 `defer gpa.free`，而 defer 在错误返回时同样执行 ⇒ 不存在孤儿分配；该半条撤回。
 
 ### D17 drive/spawn 伪指令落在 switch 臂里 ⇒ 搜索看不见 ⇒ 合法程序被拒且报文只说 unknown · 合法性＋诊断 · 中危
 
@@ -339,7 +345,8 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 影响落点：该表缺失一律走 decline（"callers skip when missing"）⇒ 用户面上多是**偶发形状拒绝**或编译器崩塌；
   尾险是表被撕碎后 `get` 返回一个错的 frame 类型索引（那就不是拒绝而是布局错了）。`owner_nav` 这把键还被同容器的多个 z_fn 共享
   （8506 也按它写）⇒ 竞争面不止"自己的那把键"。
-- 修法：两行 `swapRemove` 包进 `zcu.comp.mutex`（与其它访问点同形）；`dropFrameKeys` 无递归、无等待，不存在自锁死风险。
+- 修法:两行 `swapRemove` 包进 `zcu.comp.mutex`(与其它访问点同形);`dropFrameKeys` 无递归、无等待，不存在自锁死风险。
+- **2026-10-19 处置（Batch B）**：两行 `swapRemove` 包进 `zcu.comp.mutex`（`defer unlock`）；三个调用点（1439/1463/7466）都在锁外，无自锁死。
 
 ### D19 驱动层（resume/cancel）失败的诊断面几乎为零 · 诊断面 · 低危
 
@@ -392,14 +399,16 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   `7899`（`emitPlan` 的“On-demand promotion (spec chapter 4)”）。全档实计 **5 处**：4466 / 5235 / 5250 / 5564 / 7899。
 - 修法：五处都改为语义实述（前两处把“非标量也要跨挂起”“访问不离开声明段即免帧”直接写成句子）；
   **可追溯锚点去留待裁**：spec 引用同时是"spec 追溯"链的证据形式，若裁定保留，建议在台账里统一登记而不是留在源码。
-- **2026-10-19 处置 + 第二次更正**：全档实计 **13 处**，不是 5 处——上次更正只搜了大写 `Spec` 与小写 `spec chapter`，漏掉小写 `spec section 5.1/5.5`、`spec sections 4/6.1`、`5.5.1/5.5.5`、`spec 5.5.4` 与 `ruling of 2026-09-17`（大小写敏感教训**第二次**命中同一处计数）。全表：732（D5 注释）/ 802 / 3057 / 3210 / 3691 / 3721 / 4466 / 5235 / 5250 / 5547 / 5564 / 6274 / 7899；`work/tools/*` 另有 3 处：`gen-shape-matrix.py:12`（`docs/zpass-final.md section 2 section 6`）、`gen-shape-matrix.py:22`（conventions 2.5）、`run-reject.sh:43`（`docs/conventions.md §9`）。**全部改为语义实述**（Batch A 一并清完，含 tools）。追溯锚点按“登记在台账”处理——对应关系：732→spec §5.1；802/3057/3691→§5.5；3210→§4/6.1 驱动配对；3721→§5.5.1/5.5.5 端点门；4466→conventions §7.1 air_extra 借用；5235→spec §1.1；5250/5547/5564/7899→spec §4 按需提升；6274→spec §5.5.4 取消守卫。
+- **2026-10-19 处置 + 第二次更正**:全档实计 **13 处**,不是 5 处--上次更正只搜了大写 `Spec` 与小写 `spec chapter`,漏掉小写 `spec section 5.1/5.5`、`spec sections 4/6.1`、`5.5.1/5.5.5`、`spec 5.5.4` 与 `ruling of 2026-09-17`(大小写敏感教训**第二次**命中同一处计数)。全表:732(D5 注释)/ 802 / 3057 / 3210 / 3691 / 3721 / 4466 / 5235 / 5250 / 5547 / 5564 / 6274 / 7899;`work/tools/*` 另有 3 处:`gen-shape-matrix.py:12`(`docs/zpass-final.md section 2 section 6`)、`gen-shape-matrix.py:22`(conventions 2.5)、`run-reject.sh:43`(`docs/conventions.md §9`)。**全部改为语义实述**(Batch A 一并清完,含 tools)。追溯锚点按"登记在台账"处理--对应关系:732→spec §5.1;802/3057/3691→§5.5;3210→§4/6.1 驱动配对;3721→§5.5.1/5.5.5 端点门;4466→conventions §7.1 air_extra 借用;5235→spec §1.1;5250/5547/5564/7899→spec §4 按需提升;6274→spec §5.5.4 取消守卫。
+- **2026-10-19 第三次扩展（新站点集，待裁）**：本轮扫到 `tests*/` 里 **126 处** spec 节号引用（其中 61 处是 `rewrite-mixed-zfn.py` 生成的同句文案，该工具的生成串已同步改成 "the one-primitive rule"）。涉及节号：1.1（压倒多数）、1.2、1.3、5.2、5.5、5.5.1/5.5.5、5.5.3、5.5.4；另有 `zpass-final.md` 直引 3 处（含 `tests-bug/README.md` 的行号引用 `:53`）。建议映射：1.1→the one-primitive rule；1.2→the result-type rule；1.3→the spawn-return rule；5.2→compulsory rewind；5.5→the cancel rule；5.5.1/5.5.5→the endpoint rules；5.5.3→the cooperative-cancel rule；5.5.4→the cancel-guard rule；`zpass-final.md` 直引→按语义实述。是否执行待裁定。
 
 ### D24 `LowerWriter.append` 零调用者（唯一入口是 `appendInstIndex`） · 死码 · 低危
 
 - 4267：`fn append(writer: *LowerWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Ref { return (try writer.appendInstIndex(inst)).toRef(); }`。
 - 全档 `writer.` 接收者里的 `.append(` 命中 = **0**（45 个 `.appendInstIndex(`）；`LowerWriter` 的六个构造点（3208/3602/3703/4042/4948/7855）局部名全是 `writer`，
   而 `*LowerWriter` 形参名也全是 `writer`（689/780/1283/1303/1325/1346/1671/6057）⇒ 不可能藏在别的接收者名下。
-- 与 D4（`BodyRef.at`）同族：两个访问器只有一个被用；都属"不留死能力"应删项。
+- 与 D4(`BodyRef.at`)同族:两个访问器只有一个被用；都属"不留死能力"应删项。
+- **2026-10-19 处置（Batch B）**：删除 `LowerWriter.append`（0 调用者；`appendInstIndex` 是唯一入口）。
 
 ### D25 `FlatPlan.sites` 的排序括注与 `OrderWalk` 自身的 doc 矛盾 · 注释与实现一致 · 低危
 
@@ -418,6 +427,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   ——`std.mem.sort(u32, use_segs.items, …)` ＋ 按段去重后写 `spill.stations.items[segment - 1].load_defs` 的循环——但保留了变量与其填充。
 - 影响：功能上无害（`len` 语义正确），但同一段会被重复 append（`len` 不是去重后的段数，将来若当计数用会踩坑）
   ⇒ 建议改成 `var needs_slot = false;`（纯重排，行为逐位不变）或在原处注释用途。
+- **2026-10-19 处置（Batch B）**：`use_segs` → `needs_slot` 布尔（工具重命名 + 三处使用改判：`clearRetainingCapacity`/`append`/`items.len==0` 换成 `= false`/`= true`/`!needs_slot`，`deinit` 随之删除）；行为逐位不变（门禁全绿）。
 
 ### D27 `lowerTries` 的重指循环对每对 (try, user) 走两遍 walker · 性能形状/冗余 · 低危
 
@@ -542,7 +552,8 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 ### D39 `yield_count` 只写不读（死代码）· 死码 · 低危
 
 - 7584 声明、7600 自增，全档再无引用；同段真正的产出是 `yield_slot_req`/`value_free_yields`（7764-7770）。
-- 处置候选（待裁）：删掉声明与自增（纯删、无副作用）；若原意是给某道闸计数（例如“有 yield 无站点”的形状），则要接上真正的消费者。
+- 处置候选(待裁):删掉声明与自增(纯删、无副作用);若原意是给某道闸计数（例如"有 yield 无站点"的形状），则要接上真正的消费者。
+- **2026-10-19 处置（Batch B）**：删掉 `yield_count` 声明与自增（同段的 `z_yield_count` 是另一个标识符，仍在路由判定里使用）。
 
 ### D40 drain 体对主 body 为根的收集一律失明 ⇒ 合法形状被整体 decline（文案只到 `emit_shape`）· 结构/行为 · 中危
 
