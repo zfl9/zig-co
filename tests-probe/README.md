@@ -80,19 +80,33 @@ arm. `docs/review-zlower.md` D17 holds the analysis; promotion waits on that rul
 The two spawn probes and the catch probe branch on a runtime value (a function parameter), because a
 comptime-known condition folds the switch away and the case bodies never exist.
 
-## Staged 2026-10-19: the drain-body collection blind spot
+## Graduated 2026-10-19: the drain-body collection blind spot
 
 The cancel drain of a `z_call` is a body no container references (AstGen clones the scope's plain
-defers into it at the site), so every collection that starts from the main body is blind to it.
-`drain-labeled-switch.zig` puts a labeled switch in such a defer: the drain copy of the
-`loop_switch_br` never reaches the frame-slot list, and the pass rejects the whole function with
-`z pass could not lower z_call: emit_shape` while the debug log names
-`decline step=body-walk-loop-switch-slot`. `drain-task-query.zig` puts `@task().canceling` there:
-the drain copy of the pseudo-instruction escapes the in-place rewrite, and the log names
-`decline step=body-walk-tag tag=z_task`. A third shape of the same family is read but not probed: a
-`@spawn`/`@resume`/`@cancel` in a drain, which the drive and spawn searches cannot find either.
-`docs/review-zlower.md` D40 holds the analysis and the disposition options; promotion waits on that
-ruling.
+defers into it at the site), so every collection that started from the main body was blind to it.
+Two shapes staged that blindness: a labeled switch in such a defer (`drain-labeled-switch.zig`,
+whose drain copy of the `loop_switch_br` never reached the frame-slot list, debug
+`decline step=body-walk-loop-switch-slot`) and `@task().canceling` there (`drain-task-query.zig`,
+whose drain copy of the pseudo-instruction escaped the in-place rewrite, debug
+`decline step=body-walk-tag tag=z_task`); both were rejected whole as
+`z pass could not lower z_call: emit_shape`. The collections now enumerate the survey's bodies,
+drains included, and both moved to `tests/` with the cancel-road assertion each shape calls for:
+the drain runs on the cancel arm, so the labeled switch has to walk both of its arms there and the
+`@task()` read has to name the drain's task (`tests/cancel-defer-unwind.zig` is the pattern for
+observing a drain run).
+
+## Staged 2026-10-19: pseudo-instructions inside a drain
+
+Three probes carry the same blind spot into the pseudo-instruction searches: a `@spawn`, a
+`@resume` and a `@cancel` inside such a defer. `findUnskipped`/`locatePseudoRec` start from the
+main body, so the expansion never reaches the drain copy, and the emitter's body walk refuses the
+leftover pseudo (`decline step=body-walk-tag tag=z_spawn|z_resume|z_cancel`); the residue census
+counts it (`pseudos=2`, the pseudo plus the `z_call` a spawn synthesizes) and the function is
+rejected as `z pass could not lower z_call: emit_shape`. What keeps these apart from the two that
+graduated is the write side: a pseudo site is spliced through its owner container's payload, while
+a drain has no owner container -- its members are addressed by `zcu.z_drain_ranges`, which the
+pass would have to rewrite, and roll back, under the same lock the emitter reads it with.
+`docs/review-zlower.md` D40 holds the analysis; promotion waits on that ruling.
 
 ## Staged 2026-10-19: the zero-width loop-switch operand
 
