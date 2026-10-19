@@ -52,9 +52,9 @@
 | U15 | 4924–5189 | `lowerTries` | ✅ 已读 | `2e44bee4` |
 | U16 | 5190–5450 | `spillAnalyze` + `allocStaysOnStack` | ✅ 已读 | `19ea26d5` |
 | U17 | 5450–5867 | 槽/操作数自检助手（`blockStaysOnStack`、payload window 两表、`dataHoldsRef`、`scanUnreportedRefs`、`auditPrintedOperands`） | ✅ 已读 | `09847030` |
-| U18 | 5868–6092 | `planBuild`、`planAudit`、`PseudoTarget`、`storeDeliveryOk`、`directDeliveryOk`、`walkUser`、`relinkSiteArgs`、`placeReads` | ✅ 已读 | `09847030` |
-| U19 | 6093–7072 | `surveyBodyRef`、`Emitter` 全 struct（字段、`emitStation`、`emitBody` 与全部助手）、`blockTargets`/`branchTargetBlock`/`switchBodyTargets`、`VerifyVisibility` | ✅ 已读 | `09847030` |
-| U20 | 7073–7400 | `dominatorIntervals` / `verifyEmittedBody` | ⬜ 未读 | |
+| U18 | 5868–6092 | `planBuild`、`planAudit`、`PseudoTarget`、`storeDeliveryOk`、`directDeliveryOk`、`walkUser`、`relinkSiteArgs`、`placeReads` | ✅ 已读 | `62ab4926` |
+| U19 | 6093–7072 | `surveyBodyRef`、`Emitter` 全 struct（字段、`emitStation`、`emitBody` 与全部助手）、`blockTargets`/`branchTargetBlock`/`switchBodyTargets`、`VerifyVisibility` | ✅ 已读 | `4ef6df51` |
+| U20 | 7073–7400 | `dominatorIntervals`、`intersectDominators`、`verifyEmittedBody` | ✅ 已读 | `ee96ba5a` |
 | U21 | 7400–7472 | `lowerBody` 等过渡件 | ⬜ 未读 | |
 | U22 | 7473–7781 | `emitPlan` 前段（plan 层、scope gate、前导） | ⬜ 未读 | |
 | U23 | 7782–7849 | `emitPlan` 跨挂起分析（只读） | ⬜ 未读 | |
@@ -1250,3 +1250,31 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 四处 site 检查（cond_br 条件、switch 操作数、switch_dispatch 操作数、br 操作数）中只有 `br` 那条是活的（直接投递的站点 br 刻意不重写，必须跳过 store）；其余三条在 `placeReads` 覆盖全部带值站点/挂起点之后不可达，属防御。
 - 两处重定向（参数 8120-8137、alloc 8181-8195）都同步改写 `site.args` 的计划副本 ⇒ `noteAllocStore` 那条“store-of-alloc”路径今天不应出现（它是诊断，只 `log.debug`）。
 - 单元边界：6092 落在 `placeReads` 与 `surveyBodyRef` 之间；本单元实读到 7075（`dominatorIntervals` 头部）作 U20 上下文 ✓。
+
+### U20（7073–7400）`dominatorIntervals`、`intersectDominators`、`verifyEmittedBody`
+
+读法：全文逐行 ＋ 跨件核对（`VerifyVisibility.contains` 的四支 ↔ 支配树的哨兵与可达标记；`blockTargets` 的后继完备性 ↔ 入口分派的 case/else 体形状；
+`appendZSwitchBr` 造的 case 体（每 case 一枚 `z_br`、else 一枚 `unreach`）↔ `switchBodyTargets` 的解析；`pos_of` 的重复检查 ↔ label id 的唯一性假设；
+LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ 验证器的 `label_block` 解析）＋ 负结果核实。
+
+已核清：
+
+- **DFS（后序/RPO）**：显式栈帧的 `frame` 指针只在 `frame.edge += 1` 之前使用，`append` 顶掉旧内存后不再触碰 ✓；未访问才压栈（state 0）、回溯记后序并置 2 ✓；入口最后完成 ⇒ `post[post_len-1] == 0` ✓；`rpo_index` 只在可达块上有意义，`intersectDominators` 的实参都先过 `idom[pred] != unset`，而 idom 只对 post 里的块赋值 ⇒ 未初始化槽不会被读 ✓。
+- **CHK 定点**：每轮从 RPO 第二项起（入口按定义为 0）；self-loop 跳过（它的 idom 就是自己，未定）；未定前驱跳过；只在前驱已定时取首值/求交；`settled` 保持到一轮无变化 ✓；`intersectDominators` 的爬升链只经过已赋值块、根在 0，且 `rpo_index` 是可达块上的双射（等值则同块）⇒ 不会死循环也不会踩哨兵 ✓；与注释一致：重复迭代使结果不依赖可归约性。
+- **子 CSR ＋ 区间**：`child_start` 只数 `idom != unset` 的块（入口不作子）✓；`children` 容量 = `child_start[count]` ✓；区间走动 `tin[0]=0`、子块 `tin=++timer`、回溯 `tout=timer-1` ✓ ⇒ `tin[D] ≤ tin[B] ∧ tout[B] ≤ tout[D]` 成立 ✓；不可达块保持哨兵（`VerifyVisibility` 的 doc 明说没有区间测试能匹配它）✓；内存全部 defer 释放，唯一返回的 `reachable` 由调用方 defer deinit ✓。
+- **后继完备性（支配图的边源）**：`blockTargets` 落空 → 下一块（末块有 `block + 1 < starts.len` 守卫，不会写越界目标）✓；`ret` 族/`unreach`/`trap` 无后继 ✓；入口分派（laid-down 体里唯一的 `switch_br`）的 case 体由 `appendZSwitchBr` 造成每 case 一枚 `z_br(target)`、else 体一枚 `unreach` ⇒ `switchBodyTargets` 恰好给每个 case 补边、else 无边 ✓（case 体落空会让图少一条边，属不安全方向；今天由 `appendZSwitchBr` 的构造排除）。
+- **支配检查**：`pos_of` 先查重（同一指令第二次落地 ⇒ decline `emit-verify-duplicate`）⇒ 后面的区间断言只需面对唯一落地 ✓；`unreported_ref` 的越界判定（`inst_idx < len`）覆盖发射期新增指令不在计划扫描里 ✓；`.verify` 的失败信号就是 `slot` 的 dangling 分支返回 `ok=false`，`markWalkUnsupported` 记因、诊断扫描再报第一个不可见候选（store 形状另打 ptr/value 两枚）✓；同块规则是“位置更早且非 `z_label`”✓；用块不可达 ⇒ 全部可见（与旧的逐块可达测量同义）✓。
+- **对齐检查**：帧派生槽指针（`struct_field_ptr` 且基址 == `frame_base`）与结果指针（`result_ptr` = `ResultPointer.insts[1]`，即 `emitResultPointer` 在 1331 造的 bitcast）都必须等于 `naturalPtrType(pointee)`；`naturalPtrType` = `ptrType(.{child})`（默认 flags ⇒ `*T`、自然对齐、可变），与 8098 的帧指针、`expandSpawnOne` 在 4008 用的 `singleMutPtrType`（`Zcu/PerThread.zig:3555`，与 `naturalPtrType` 字面同构）同型 ✓；注释声明的两个例外（帧基址强转本身不查；另一条帧转换路径按同一处取型）与实情一致 ✓。
+- **负结果**：
+  - 重复 label id 不会让验证器（`label_block.put` last-wins）与 LLVM（first-mention 合并）的差异在同一体上漏检：能走到支配阶段的重复只能是“重发了一个不落地任何指令的 body”（原指令重复会被 `emit-verify-duplicate` 先拦下），被顶替的块只含一枚 label、不定义任何值，两种模型对支配关系的回答一致；若真出现“两个不同 body 共用一枚 id”的计划层 bug，验证器的模型也不比 LLVM 宽（第二个区域的用点看不到第一个区域的定义，除非第一块支配它）。
+  - `pos_of.reset` 在发射完成后按 `air_instructions.len` 定尺，`InstTable.set` 有 `assert(index < len)` ⇒ 越界是响的（不是静默）；`edges`/`branchTargetBlock` 只会写入 `label_block` 里的块（< block_count）与 `block+1` ⇒ `pred_start[target + 1]` 不会越界 ✓。
+  - `body.len == 0` 的早退不会发生（`z_main` 至少有一枚帧强转），但早退本身安全 ✓。
+
+发现：**无**。疑点：无新增。
+
+记录级观察：
+
+- `dominatorIntervals` 的两处 DFS（可达与区间）复用了同一个 `frames`（第一处结束时必为空）✓；`cursor` 也被 preds/children 两段复用（各自先 `@memcpy` 初始化）✓。
+- 覆盖表“读到提交”的约定 = 读该单元时的 HEAD；U18/U19 行此前都写着 `09847030`（沿用了上一行的值），本轮改成各自的实际基线（`62ab4926`、`4ef6df51`），U20 记 `ee96ba5a`。仅状态表，不改历史记录。
+- 本单元范围内有两条 >110 列的行（7272 注释 136 列、7387 日志 118 列）；全档 >110 列的现有 119 行，属既有风格欠账，不单列发现。
+- 文档措辞：`verifyEmittedBody` 的 doc 第三条说“no slot pointer the body dereferences”，实际范围只是帧派生槽指针与结果指针（栈 alloca 的指针按自己的分配类型对齐，任务帧的 `*anyopaque` 转换在 3347/4136 按同一处取型）；注释比 doc 精确，属松表述而非错断言。
