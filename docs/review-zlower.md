@@ -139,6 +139,12 @@
   风险面因此更具体：`verifyLoweredAir` 是**展开轮之间**的绊线，它漏掉的窗口正是下一轮 expansion 的搜索会走进去的窗口
   （走进去就没有诊断，只有野读）。处置建议收敛为一条：让 `verifyBody` 复用 `assertChildren` ＋ 同样的 switch 展开
   （一处改动既补 D6，又消掉一份重复的容器解码器）。
+- **2026-10-19 处置（审计/诊断批次）**：
+  `verifyBody` 改为复用 `assertChildren`——固定槽容器与成功路径断言共用同一个解码器（不再各写一份），本函数原有的
+  窗口边界检查随之统一为 `ice("container {s} %{d} does not decode")`（tag + 下标即诊断）；switch 臂按
+  `assertLowered` 的同款展开递归。容器集合由此补齐 `try_cold`/`try_ptr(_cold)` 与两类 switch；`extra_len`/
+  `singleBodyWindow` 在本函数不再使用（后者其余三处调用不变）。未做故障注入：属“不该发生”不变式，且加宽后的
+  绊线在 539 正向 + 63 拒收上无假阳性。
 
 ### D7 `pc_ptr_ref` 一名两义（类型 ref vs 字段指针值 ref） · 命名 · 低危
 
@@ -356,6 +362,11 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 对比同族：`decodeStationSite` 每个出口都 `log.debug("decline step=…")`；`expandSpawnOne` 有 35 处 `spawnSkip("<具名理由>")`。
 - 后果：形状失败时唯一线索是收尾的 `decline=drive_shape`（或 D17 那种 `unknown`），排查时看不到"哪一步、为什么"；与 D8 的诊断面观察、D17 的"报文没理由"同一族。
 - 顺带：那两条 resume 日志的 `pseudo=%{}` 多一个 `%`（U6 记录的 10 处 `%` 之一，包含 U4 的 3678/3682）⇒ 渲染成 `pseudo=%1234`。
+- **2026-10-19 处置（审计/诊断批次）**：驱动层补具名日志：`decodeDriveChain` 三个出口 →
+  `decline step=drive-task-not-ptr|drive-task-head|drive-pseudo-loc`（各自带上 pseudo 与相关类型/链址）；
+  `expandResumeOne` 两条改为 `decline step=resume-decode|resume-inner`；`expandCancelOne` 两个出口补
+  `cancel-decode|cancel-inner`；`expandDrive` 的 skipped 汇总补
+  `decline step=drive-skip skipped={}`。日志里的 `%{}`（指令下标前缀）与全档既有风格一致，未动。
 
 ### D20 `condArmOf` 的形参域宽于它的语义（`.body` 静默取 else 臂） · 形状与命名 · 低危（潜在）
 
@@ -401,6 +412,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   **可追溯锚点去留待裁**：spec 引用同时是"spec 追溯"链的证据形式，若裁定保留，建议在台账里统一登记而不是留在源码。
 - **2026-10-19 处置 + 第二次更正**:全档实计 **13 处**,不是 5 处--上次更正只搜了大写 `Spec` 与小写 `spec chapter`,漏掉小写 `spec section 5.1/5.5`、`spec sections 4/6.1`、`5.5.1/5.5.5`、`spec 5.5.4` 与 `ruling of 2026-09-17`(大小写敏感教训**第二次**命中同一处计数)。全表:732(D5 注释)/ 802 / 3057 / 3210 / 3691 / 3721 / 4466 / 5235 / 5250 / 5547 / 5564 / 6274 / 7899;`work/tools/*` 另有 3 处:`gen-shape-matrix.py:12`(`docs/zpass-final.md section 2 section 6`)、`gen-shape-matrix.py:22`(conventions 2.5)、`run-reject.sh:43`(`docs/conventions.md §9`)。**全部改为语义实述**(Batch A 一并清完,含 tools)。追溯锚点按"登记在台账"处理--对应关系:732→spec §5.1;802/3057/3691→§5.5;3210→§4/6.1 驱动配对;3721→§5.5.1/5.5.5 端点门;4466→conventions §7.1 air_extra 借用;5235→spec §1.1;5250/5547/5564/7899→spec §4 按需提升;6274→spec §5.5.4 取消守卫。
 - **2026-10-19 第三次扩展（新站点集，待裁）**：本轮扫到 `tests*/` 里 **126 处** spec 节号引用（其中 61 处是 `rewrite-mixed-zfn.py` 生成的同句文案，该工具的生成串已同步改成 "the one-primitive rule"）。涉及节号：1.1（压倒多数）、1.2、1.3、5.2、5.5、5.5.1/5.5.5、5.5.3、5.5.4；另有 `zpass-final.md` 直引 3 处（含 `tests-bug/README.md` 的行号引用 `:53`）。建议映射：1.1→the one-primitive rule；1.2→the result-type rule；1.3→the spawn-return rule；5.2→compulsory rewind；5.5→the cancel rule；5.5.1/5.5.5→the endpoint rules；5.5.3→the cooperative-cancel rule；5.5.4→the cancel-guard rule；`zpass-final.md` 直引→按语义实述。是否执行待裁定。
+- **2026-10-19 用户裁定**：tests 这一族“先记录、低优先级，后面再处理”——本条目保持待办，不阻塞现行批次。
 
 ### D24 `LowerWriter.append` 零调用者（唯一入口是 `appendInstIndex`） · 死码 · 低危
 
@@ -493,6 +505,11 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 也就是说，null 只可能来自注册 bug（如 case idx 对不上、owner 未记）；此时审计应响而不是跳过——它自己的 doc 写着 “reported rather than papered over”。
 - 处置候选（待裁）：(a) `planAudit` 对 null members 直接返回失败串（它只遍历 tabled body，null 即异常）；
   (b) owner/fall-through 检查提到 lookup 之前（或删掉并注明由 `surveyBodyMembers` 的 null 表态）；(c) 两处直接 `gateFail`（更响，先确认没有合法 null 场景）。
+- **2026-10-19 处置（审计/诊断批次）**：选 (a)＋(b) 合并——`planAudit` 的成员读取改为
+  `orelse return "tabled body without readable members"`（它只遍历已登记的体，null 即注册 bug，按其 doc
+  “reported rather than papered over”报告）；owner/fall-through 检查提到成员读取**之前**，使该条在成员不可读时
+  也会跑到。`planBuild` 的 skip 保留（它没有失败通道），注释写明由 `planAudit` 兜住。选 (a) 而非 (c) `gateFail`：
+  与 Q1 的“decline＋具名原因”一侧一致，且不必等 Q1 裁定。同样未做故障注入（触发面是注册 bug）。
 
 ### D33 `.br, .switch_dispatch` 注释说 `memberOperands` 按名跳过 `block_inst`，实际是按类型 · 注释与实现一致 · 低危
 
@@ -508,6 +525,9 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 下游 `dispatch_ids.append(plan.cont_label.get(site).?)`（8428）对缺失键是 **panic**（trap），不是 decline——对比 `emitStation`（6368/6459）的 `orelse` 优雅 die。
 - 今天 `planBuild` 在同一循环里给每个 site put 两者的键，实际不可能缺；这是**证明力缺口**，一行即闭合：对 `plan.sites` 加一条 `cont_label.contains` 检查（返回 `site without a continuation label`）；或把 8428 改成 `orelse` decline。
 - 与 D30/D32 同形：自检没有覆盖下游 `.?` 的前提。
+- **2026-10-19 处置（审计/诊断批次）**：站点循环补一条 `cont_label.contains(site)` 检查，返回
+  `"site without a continuation label"`（`count()` 只对总数，不对键集）；`emitEntryDispatch` 处的 `.?` 加注释
+  写明已由 `planAudit` 证明。
 
 ### D35 `.loop` 臂注释把“循环体必以 `repeat` 收尾”归功于 survey，实际没有这条检查 · 注释与实现一致 · 低危
 
