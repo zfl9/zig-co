@@ -297,6 +297,14 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   ②只加行 + 让门对 visit 臂也做固定偏移检查；③最小：补注释写清"槽 4/5 与尾随实参为何无需走"（上面的消费路径论证），
   并在门自己的文档里写明这条边界。
 - **2026-10-19 处置（数据模型/防御批次二）**：选 ③（最小）。`visit` 的 `.z_spawn` 臂注释改写为机制陈述：本臂只解前四槽（spawn 以值携带的部分）；`init_fn` 与尾随实参由扩展读取（它在任何 plan 走查之前跑，把实参拷进新 `.call` 自己的表 ⇒ 由 `.call` 臂走），被拒 spawn 留伪指令并响亮失败（残留检查或 `spawn_shape` decline）；`init_fn` 是函数值，`slot` 视作空槽。注释同时写明边界：这是 `extra()` 之外唯一的手写固定偏移 extra 解码，走查锁步门只钉 `extra()` 臂（无行，载荷窗口扫描也够不到 extra）⇒ `Air.ZSpawn` 字段重排不会触发任何门；收窄方向是把解码搬进 `extra()` 并登记行。门自己的 docstring（`check-walk-lockstep.py` 的 `extra_agreement`）同步写下该边界与收窄方向。选项 ①（搬进 `extra()` ＋加行）仍待裁，另立一笔。
+- **2026-10-19 处置（D15①）**：解码搬进 `extra()`，走 `Air.ZSpawn` 声明的五个 Ref 槽
+  （写为**字面**偏移 0..4；循环变量偏移会被门当成尾随约定），`visit` 臂只剩一句 `walker.extra(tag, payload, ctx)`
+  转发；门加 `ZSpawn` 行（`{0, 1, 2, 3, 4}`，门自己从 `Air.zig` 推期望集再比对 ⇒ 行与声明互相钉住），
+  `extra_rows` 33→34。零行为变化：成功编译里不可能遇到活的 `z_spawn`（残留 ⇒ 失败），且函数值槽在三种只读 ctx
+  下都答 `ok=true / found=false`；`init_fn` 是函数值 ⇒ `slot` 读作“无可读”。尾随 init 实参仍不走，理由写在臂注释里
+  （扩展在任何 plan 走查前把它们拷进新 `.call` 表；被拒 spawn 响亮失败），门 docstring 的 Boundary 段同步改写为规则
+  （新出现的手写解码必须搬进 `extra()` 或让门就地读）。指纹 f20f6870；539/539、63/63＋16 闸、64/64、探针 8/8，
+  除 `extra_rows` 外读数逐字不变。**D15 至此全清**（③ 注释＋① 机制）。
 
 ### D16 失败路径上的孤儿分配（`ZSnapshot.capture`、`verifyEmittedBody`） · 失败路径 · 低危
 
