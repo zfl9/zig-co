@@ -56,7 +56,7 @@
 | U19 | 6093–7072 | `surveyBodyRef`、`Emitter` 全 struct（字段、`emitStation`、`emitBody` 与全部助手）、`blockTargets`/`branchTargetBlock`/`switchBodyTargets`、`VerifyVisibility` | ✅ 已读 | `4ef6df51` |
 | U20 | 7073–7400 | `dominatorIntervals`、`intersectDominators`、`verifyEmittedBody` | ✅ 已读 | `ee96ba5a` |
 | U21 | 7400–7472 | `resolveIesUnion`、`zFnTaskType`、`naturalPtrType`、`lowerBody` | ✅ 已读 | `75611cae` |
-| U22 | 7473–7781 | `emitPlan` 前段（plan 层、scope gate、前导） | ⬜ 未读 | |
+| U22 | 7473–7781 | `emitPlan` 前段：plan 层、scope gate、隐藏参数切分、`@task` 改写、站点解码、投递分级、块/局部/产出收集 | ✅ 已读 | `d97700ea` |
 | U23 | 7782–7849 | `emitPlan` 跨挂起分析（只读） | ⬜ 未读 | |
 | U24 | 7850–8535 | `emitPlan` 突变点→发射（686 行） | ⬜ 未读 | |
 
@@ -522,6 +522,11 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 两个调用点都会把它报成“未解析”并 decline：`decodeStationSite` 的 `decline step=ies-unresolved`（1771-1776）与 `emitPlan` 的同名步（7519-7523，注释还写着 decline loudly while it is still open）——
   decline 本身是安全方向（回退旧管线），但 OOM 被吞掉、诊断指向错误事实，且与同族 `naturalPtrType`（原样传播 OOM）不一致。
 - 处置候选（待裁）：把签名改成 `Zcu.SemaError!?Type`（两处调用点都能传播错误，`pt.errorUnionType` 用 `try` 即可）；或至少把 OOM 与“未解析”在日志里分开。
+
+### D39 `yield_count` 只写不读（死代码）· 死码 · 低危
+
+- 7584 声明、7600 自增，全档再无引用；同段真正的产出是 `yield_slot_req`/`value_free_yields`（7764-7770）。
+- 处置候选（待裁）：删掉声明与自增（纯删、无副作用）；若原意是给某道闸计数（例如“有 yield 无站点”的形状），则要接上真正的消费者。
 
 ## 疑点
 
@@ -1316,3 +1321,28 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 - 同一族 doc 详略不一：`Zcu.zUserRetTypeOf` 写明 Locks `comp.mutex`，`zFnTaskType` 只写键序（代码锁着）；非缺陷，可顺手补齐。
 - `naturalPtrType` 的 doc 说验证器 rejects any frame-derived pointer that still asks for byte alignment，实际判据是“必须恰好等于自然指针”（过对齐、改 const、换地址空间同样拒），方向保守；与 U20 记录里那条松表述同源。
 - 单元边界：7400-7402 是 `verifyEmittedBody` 的尾巴（U20 已读）；本单元实读到 7472（`emitPlan` doc 头）作 U22 上下文 ✓。
+
+### U22（7473–7781）`emitPlan` 前段：plan 层、scope gate、隐藏参数切分、`@task` 改写、站点解码、投递分级、块/局部/产出收集
+
+读法：逐行 ＋ 视图生命周期核对（`view` 的 `instructions` 何时失效、`getMainBody` 为何仍可用）＋ 生产/消费两侧核对（`z_hidden_param_count`（= 3，`AstGen.zig:95`）与隐藏参数序、`station_slot_req`/`yield_slot_req`/`value_blocks`/`alloc_insts`/`ret_ptr_insts` 的下游消费者、投递分级 ↔ U18 的 `directDeliveryOk`/`storeDeliveryOk`）＋ 与 `lowerTries` 的交互（原地改写 vs 追加）。
+
+已核清：
+
+- **视图纪律**（7478-7481 的注释为真）：`airViewOf(sema)` 拷的是 `instructions` 快照与 `extra` 的 ArrayList 结构；`lowerTries`（7795）只 `appendInstIndex` 两枚内联载荷 stand-in（`.is_non_err` / `.unwrap_errunion_payload`，数据走 `un_op`/`ty_op`），**不写 `air_extra`** ⇒ `view.extra` 的缓冲区与长度都还有效，7848 的 `view.getMainBody()`（只读 `extra` 里的主 body 列表）安全；指令读取一律走 `tagOf`/`dataOf`（live）或现场 `airViewOf`（`collectBodyTagged` 内部就是现场取）✓；`view` 的读点只有 7492/7533/7848 三处，且 7480 定义后再无赋值（const 绑定）✓。
+- **plan 层闸**：`survey.run` → `!survey.complete` 带原因 decline（7493-7496）；`planBuild` → `scanUnreportedRefs` → `planAudit` 字符串 decline（7500-7504）——三道都在 scope gate 前，且都不动 AIR ✓。
+- **scope gate 序**：7506 之前无 append（survey/plan/scan 只读）；gate 之后的 `decodeStationSite` 只 append 自己的 `args`/`ptypes`（U5 已核），`resolveIesUnion` 只 intern 类型，`task_ty.resolveFields` 分析的是别的函数 ⇒ 直到 `lowerTries` 前 `air_extra` 不增长 ✓。
+- **隐藏参数切分**：`z_hidden_param_count = 3`，顺序 user… → task → frame → result（7537-7563）；`arg_count < 3` decline；按 `seen` 计数保证 `task_arg`/`frame_arg`/`result_arg` 必被赋值（`user_count + 3 == arg_count`）；多出的参数不存在（ABI 常数保证）✓。
+- **`@task` 改写**：`collectBodyTagged(.z_task)`（递归收集、按索引排序）→ 原地改 tag 为 `.bitcast`、operand 换成 `task_arg`（7568-7579）；发生在 survey/plan/`unreported_ref` 扫描**之后**——两侧 operand 槽都被 walker 上报（`.ty_op.operand` 是 Ref 字段）⇒ 不会让 `unreported_ref` 出现假阳性 ✓；原地改写不动成员表 ✓。
+- **站点解码**：全 body 扫描（7593-7606），member 不可读即 decline `body-members`（7594-7596）⇒ 后面几处 `orelse continue`（7719 等）已成死防御；`decodeStationSite` 失败带 `decline step=decode` ✓；`site_of` 的 defer 释放 `args`/`ptypes` ✓。
+- **Task 布局闸**：`zFnTaskType` 命中则 `resolveFields` + `TaskHead.resolve`（7627-7636）；有站点无 task 类型 ⇒ decline `task-ty`（7639-7642）；有带值 yield 无 task 类型 ⇒ decline `yield-task-ty`（7778-7781）✓。
+- **投递分级**（7649-7717）：`uses` 只数三种投递形状（br 的 `operand`、ret 的 `un_op`、store 的 `rhs`——store 的地址不算，注释明说）；`uses == 1 and all_reads == 1`（`countReads` 跳过 walker 会丢弃的读者）才走直投；`directDeliveryOk` 过了才 put `pseudo_target`，`.store` 另 put `dropped_store`；void 子结果提前 continue（无投递、无槽）；零位结果只在无消费者时放过、否则 decline `pseudo-use`；其余进 `station_slot_req`。与 U18 的 `directDeliveryOk`/`storeDeliveryOk` 契约一致 ✓；`target.?` 只在 `uses == 1` 时求值 ✓。
+- **块/局部/产出收集**：`value_blocks` = 非 void/非 noreturn 的 `.block`/`.loop`/`.dbg_inline_block`（7718-7735，注释解释了 loop 走 break 投递、noreturn 无存储）；`alloc_insts`/`ret_ptr_insts` 分列；`.z_yield` 按 `ty` 有无运行时位分到 `yield_slot_req`/`value_free_yields`（7752-7774）✓。
+
+发现：**D39**（新增）。疑点：无新增。
+
+记录级观察：
+
+- `uses` 扫描与 `countReads` 都是 O(站点数 × 指令数)（7694/7698）；这里用不上 `UsersIndex`，因为它要等 `order_walk` 的 `seg_of`/`pos_of`（7800-7806，在 `lowerTries` 之后）才建；站点数大时属已知成本形状，与 R3-21 的包线测量同族，待后续实测再定。
+- `value_blocks` 的段落注释只说 Every non-void `block`，switch 处的注释补上了 loop/inline；代码与两处注释合起来是完整的（非发现）。
+- `arg_count` 只校验下界（`< 3`）；多出用户参数外的参数会造成“用户/隐藏”边界平移，但 `z_hidden_param_count` 是 ABI 常数、Sema 侧同源，属上游不变量。
+- 单元边界：本单元读到 7781（yield-task-ty 闸的 `return false`），7782 起是 U23 的跨挂起分析 ✓。
