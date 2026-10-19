@@ -52,7 +52,7 @@
 | U15 | 4924–5189 | `lowerTries` | ✅ 已读 | `2e44bee4` |
 | U16 | 5190–5450 | `spillAnalyze` + `allocStaysOnStack` | ✅ 已读 | `19ea26d5` |
 | U17 | 5450–5867 | 槽/操作数自检助手（`blockStaysOnStack`、payload window 两表、`dataHoldsRef`、`scanUnreportedRefs`、`auditPrintedOperands`） | ✅ 已读 | `09847030` |
-| U18 | 5868–6092 | `planBuild` / `planAudit` | ⬜ 未读 | |
+| U18 | 5868–6092 | `planBuild`、`planAudit`、`PseudoTarget`、`storeDeliveryOk`、`directDeliveryOk`、`walkUser`、`relinkSiteArgs`、`placeReads` | ✅ 已读 | `09847030` |
 | U19 | 6093–7072 | survey/verify 助手（含 `surveyBodyRef`） | ⬜ 未读 | |
 | U20 | 7073–7400 | `dominatorIntervals` / `verifyEmittedBody` | ⬜ 未读 | |
 | U21 | 7400–7472 | `lowerBody` 等过渡件 | ⬜ 未读 | |
@@ -459,6 +459,32 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   (b) **标识符/字符串/文件名**（`GoldenFile`/`GoldenDirectory`、`HARNESS-ACCOUNTING-ERROR`、`zig-source-ast-golden.json`）——改名要同步 fixture、工具、文档与检出门，属机械但跨文件的改动。
 - 另：§8 自己的正文（`docs/conventions.md:191/197`）也用了 `harness`，与同节禁令不一致（改写为“跑套件的脚本”即可）。
 - 处置建议（待裁）：要么把 §8 的口径收窄为“只约束新写文本”（承认存量是历史），要么补一次清扫（散文先行，标识符/文件名另开一笔）。
+
+### D32 `planAudit` 的 owner 检查不可达；成员读不出的 body 在两处被静默跳过 · 死码/审计口径 · 低危
+
+- `planAudit`（5935-5938）：`surveyBodyMembers(...) orelse continue` 把该 body 的 br/repeat 扫描**和**随后的 fall-through/owner 检查一起跳过；
+  而 `body_info.owner orelse return “child body without an owner container”`（5955）恰恰想在 owner 为 null 时响，但 `surveyBodyMembers`（1606）
+  对 owner 为 null（非 drain）已经先 `return null` ⇒ 那句检查**永远打不到**。
+- `planBuild`（5886）同款 `orelse continue`：该 body 的成员一个不扫 ⇒ 其中的 `z_call` 站点既不进 `sites` 也不进 `cont_label`；
+  `planAudit` 的“每一个 survey yield 有 continuation”只兜住 `z_yield`（`survey.yields`），而 `cont_label.count() == sites.len`（5912）与标签账仍自洽 ⇒ **审计不响**。
+  今天不会静默发错：`survey.complete` 已排除降级走查（fits_* 逐个挡过，scope gate 前无 append），emitter 的 `bodyRef` 同样返回 null ⇒ `emitBody` 早退 false（上层 decline）。
+- 也就是说，null 只可能来自注册 bug（如 case idx 对不上、owner 未记）；此时审计应响而不是跳过——它自己的 doc 写着 “reported rather than papered over”。
+- 处置候选（待裁）：(a) `planAudit` 对 null members 直接返回失败串（它只遍历 tabled body，null 即异常）；
+  (b) owner/fall-through 检查提到 lookup 之前（或删掉并注明由 `surveyBodyMembers` 的 null 表态）；(c) 两处直接 `gateFail`（更响，先确认没有合法 null 场景）。
+
+### D33 `.br, .switch_dispatch` 注释说 `memberOperands` 按名跳过 `block_inst`，实际是按类型 · 注释与实现一致 · 低危
+
+- 2111：`// exactly the operand member; `memberOperands` skips that field by name.` —— `memberOperands`（1902-1922）只对 `field.type == Air.Inst.Ref` 的字段递归，
+  全程没有任何按名判断；`block_inst` 是 `Index` 字段，因**类型**被跳过。读者会去找一个不存在的名字检查。
+- 改法（一行）：把 by name 写成 by type（只有 `Air.Inst.Ref` 字段是操作数）。
+
+### D34 `planAudit` 未核 `cont_label` 的键集等于 `sites`，而入口分派处用 `.?` 直接解包 · 审计口径/潜在 trap · 低危
+
+- `planAudit`（5912）只核 `cont_label.count() == sites.len`；`site_rank` 有逐站点的 `orelse return`（5917），`cont_label` 没有对应物，
+  `survey.yields` 的检查只保证 `z_yield` 有 continuation ⇒ **`z_call` 站点的 containment 从未被证明**。
+- 下游 `dispatch_ids.append(plan.cont_label.get(site).?)`（8428）对缺失键是 **panic**（trap），不是 decline——对比 `emitStation`（6368/6459）的 `orelse` 优雅 die。
+- 今天 `planBuild` 在同一循环里给每个 site put 两者的键，实际不可能缺；这是**证明力缺口**，一行即闭合：对 `plan.sites` 加一条 `cont_label.contains` 检查（返回 `site without a continuation label`）；或把 8428 改成 `orelse` decline。
+- 与 D30/D32 同形：自检没有覆盖下游 `.?` 的前提。
 
 ## 疑点
 
@@ -1127,3 +1153,38 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - **§8 的行话清扫只做了半程**（源码 1 处 `oracle`、活跃 doc/工具多处 `harness`/`golden`）：D31 记了完整清单与“散文 vs 标识符/文件名”的分裁建议。
 - 负结果（留证）：`payload_len` 的两种取值面（窄 member 4 / 满窗 8）都不会让对齐步进越窗；`payload_window` 的默认值（8）不依赖 `@sizeOf(Air.Inst.Data)`——后者更小时由 `@min(available, …)` 兜住 ✓；`dataHoldsRef` 与 `scanUnreportedRefs` 的 needle 同源（都走 `toRef()`）⇒ 两个扫描不会对同一字节给出相反判定 ✓。
 - 单元边界：5867 落在 `auditPrintedOperandsGated` 与 `planBuild` 之间；实读到 5872（`planBuild` 头部两行）作 U18 上下文 ✓。
+
+### U18（5868–6092）`planBuild`、`planAudit`、`PseudoTarget`、`storeDeliveryOk`、`directDeliveryOk`、`walkUser`、`relinkSiteArgs`、`placeReads`
+
+读法：全文逐行 ＋ 跨函数契约核对（`surveyBodyMembers` 的 null 语义 ↔ 两处 `orelse continue` ↔ `planAudit` 的 owner 检查；
+`FlatPlan.label_count` 初值 1 ↔ 标签账；`pcSlotType(sites.len)` ↔ pc 值 `rank + 1`；`PseudoTarget` 三形状 ↔ 分类器与投递点；
+`placeReads` 的“load 落在用点” ↔ 两个消费点）＋ 负结果核实（`readsNothing` 跳过不冗余、`br.block_inst` 跳过打不到、`user == def` 不可达）。
+
+已核清：
+
+- **`planBuild`**：label 0 预留给入口 body（`FlatPlan.label_count` 初值 1 ✓），其余 body 各取一个；`loop_body_of` 只在 `.loop_body` 槽登记（owner 为循环容器）；
+  body 0 的成员直接取视图，其余经 `surveyBodyMembers` 读回（doc 的“本趟不 append，借来的切片稳定”与 7506 的 Scope gate 注释一致 ✓）；
+  每个容器成员取 `after_label`，每个 `@yield`/`z_call` 伪指令成员进 `sites`/`site_rank`/`cont_label`；`pc_ty = pcSlotType(sites.len)`——最大 pc 值 = len（rank+1），`<= maxInt` 的分界正确（255→u8、256→u16）✓。
+- **`planAudit`**：九项检查逐条对账 ✓；标签账恒等式（`label_count = 1 + (body 数 - 1) + 容器数 + 站点数` 与三项之和相等）与键不重复（成员唯一；put 覆盖会被 count 发现）✓；
+  `site_rank` 的 rank 检查与 doc “pc store 与 dispatch case 同源于该 index”一致 ✓；edge resolution 覆盖 br → `after_label`、repeat → `loop_body_of`、非 main/block/loop/drain 子体 → owner 的 `after_label` ✓。
+- **投递三件套**：`PseudoTarget` 三个形状与分类器（7649+）逐点对上（`uses == 1 and all_reads == 1`、store 只看 `bin_op.rhs`、void 子结果免投递、`.store` 进 `dropped_store`）；
+  `directDeliveryOk` 三臂穷尽（新变体会编译报错 ✓）；`.result`/`.block` 的类型同一性用 intern 比较，`.store` 走 `storeDeliveryOk`（指针性、非 volatile、子类型同一）✓；
+  `.store` 的 doc 与 6880（store 被 drop）＋ 6257-6259（发射期 “read now”）一致——union 保的是**指令索引**，不是那条 store ✓。
+- **`walkUser` / `relinkSiteArgs` / `placeReads`**：`visit` + `visitStationArgs` 的 ok/found 合并与弃权短路 ✓；`relinkSiteArgs` 只改本站点快照、非索引 ref 跳过 ✓（与 689-695 行记录的 16 处调用点纪律一致）；
+  `placeReads` 的三条跳过（self、`readsNothing`、`br.block_inst == def`）逐条判定 ✓，一个 user 一个 load ✓，弃权时 `markWalkUnsupported`（6082）并返回 false ✓；
+  “load 落在用点”经两个消费点验证：`appendWithReads`（6201）与 `emitBody` 成员循环（6499）都在成员**之前**插入 loads ⇒ 同 body/同臂，任何 join 绕不过 ✓。
+
+负结果（留证）：
+
+- `readsNothing` 跳过**不冗余**：walker 的 `.collect` 仍会报 `dbg_var_val`/`dbg_var_ptr` 的读（`no_read_tags` 只说明发射器不读），删掉会让记录名的读被改写而指令又不发射。
+- `br.block_inst == def` 跳过在 `memberOperands` 只走 `Air.Inst.Ref` 字段的前提下**打不到**（UsersIndex 由 `.collect` 建成），属防御；且 `def` 是寄存器值，不会是容器索引。
+- `user == def` 不可达（SSA 无自读）。
+
+发现：**D32、D33、D34**（新增）。疑点：无新增。
+
+记录级观察：
+
+- 覆盖表的 U18 标签（`planBuild` / `planAudit`）漏了同段其余六个实体，已在表里补全。
+- `planAudit` 的 fail 串经 `declineMark(.plan_audit)` 成为用户可见原因（7501-7503），与 R3-23(i) 的“命名构造”口径一致：串本身指出计划哪一处不符 ✓。
+- 三处 `placeReads` 调用点（8335 值容器、8360 站点、8407 挂起点）都在 prologue 里发 slot 指针、再用 loads 改写用点；`appendWithReads` 服务非成员 stand-in——两个消费点的完整性留给 U19（Emitter）复核。
+- 单元边界 6092 落在 `placeReads` 收尾与 `surveyBodyRef` 之间；本单元实读到 6097（`surveyBodyRef` 头两行）作 U19 上下文 ✓。
