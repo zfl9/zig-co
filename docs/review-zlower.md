@@ -222,6 +222,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   （AIR 使用点的类型同一性要求如此）⇒ 删掉 1772 那行局部赋值、把注释写成"只做门"；(b) 本意是写回字段 ⇒ 改成
   `site.child_r_ty = resolved_r_ty`，但那样直接投递快路在这些形状上会变活，必须重跑水线并专门核对使用点类型同一性。
 - 倾向 (a)：三个 `zfn-inferred-errset-*` 用例今天全绿且走的是 slot 落路，说明字段的"原始形式"已被下游当作类型真理在用。
+- **2026-10-19 处置（数据模型批次）**：选 (a)。`resolveIesUnion` 只当门（`== null` 即 decline），删掉写回局部的死赋值并把 `child_r_ty` 降为 `const`；注释写明字段保留伪指令自身的类型（AIR 使用点建在其上的同一性），推断错误集 callee 仍走它的 slot 落路。
 
 ### D11 `compChildCall` 第 2/3 个形参名字与 ABI 顺序错位 · 命名 · 中危（换序即静默 ABI 错）
 
@@ -374,6 +375,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   其余一律借 **else 臂** ⇒ 传入 `.body` 不报错而是静默取错臂。
 - 今天唯一调用点（`ownerBodyOf` 3593）带 `arm != .body` 前置守卫 ⇒ 不可达；但写侧（`writeBodyAt`）对 `.body` 有显式分流，两侧守卫不对称。
 - 与 D4/D7/D11 同族（"类型/名字应当把契约收窄到合法域"）；修法：`condArmOf` 收一个 `{ then_body, else_body }` 窄枚举（或加 `assertAlways`）。
+- **2026-10-19 处置（数据模型批次）**：新增 `CondArm{then_body, else_body}`，`condArmOf` 改收窄枚举（switch 穷尽，`.body` 在类型上不可达）；`ownerBodyOf` 按三值 `Arm` 显式分派，保留“cond 臂必有 owner”的 `.?` 语义。
 
 ### D21 `spawnSkip` 注释里"日志行就是调用点"不成立 · 注释与实现一致 · 低危
 
@@ -396,6 +398,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - **可达性实测**（`work/tmp/zfn-fnptr-spawn.zig` ＋ stage3，comptime 已知的 z 类型指针当 callee）：
   `error: z_fn callee must be a function`（指向 callee 实参处）——Sema 先拒，pass 根本没跑到 ⇒ 今天不可达。
 - 修法（择一）：补一行同款守卫（`!= .func` ⇒ `spawnSkip("…")`），或把"依赖 Sema 的 callee-kind 门"写进注释。防御一致性，不是活缺陷。
+- **2026-10-19 处置（数据模型批次）**：补同款门：`indexToKey(...) != .func` ⇒ `spawnSkip("the spawn callee is not a function value")`（在锁内返回，defer 解锁；与 1734 站点解码器同形）。今天不可达（Sema 先拒），纯防御一致性。
 
 ### D23 源码注释引 doc/spec 节号（5 处） · 注释与实现一致 · 低危
 
@@ -448,6 +451,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   ⇒ 成员性判定可以直接取 replace 的结果，`!found` 时才做 `dataHoldsRef` 诊断 ⇒ 语义等价。
   站点拷贝的重指规则（`relinkSiteArgs`：“只有刚刚改写的那个 site 才吃 replacement”）与调用次数无关 ✓。
 - 影响：try 密集形状的 plan 审计成本翻倍（E1 未把 try 列为热点形状，故低危）；改后需差分对照自检。
+- **2026-10-19 处置（数据模型批次）**：删掉前置 `.find`，直接用 `.replace` 的 `found` 判定成员性（未命中不写、命中即改写），`!found` 时才跑 `dataHoldsRef` 诊断；try 形状的用户遍历由两遍降为一遍。
 
 ### D28 `allocStaysOnStack` 的 doc 无空行接在 `AllocDemote` 的 doc 后 ⇒ 函数无 doc、枚举背两段 · 注释与实现一致 · 低危
 
@@ -476,6 +480,10 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   ＋ `return false` 保守降级），且代价面最大：它在 `emitPlan` 的**每值容器**循环（7889）里每个容器跑一趟全指令走查
   （`for (0..inst_count)` ⇒ 每容器 × 每条指令一次 `walkUser` ＋ 一次对齐字扫描）⇒ O(容器数 × 指令数)。
   可达性同上（in-body 命中已在 7823 decline；只剩 out-of-body/合成指令能命中，命中即误报噪声）；处置候选同 (a)/(b)。
+- **2026-10-19 处置（数据模型批次）**：选 (b) 的**精确版**。三处 `!found` 先查 `unreported_ref[user_idx]`
+  （含越界守卫），命中才跑原来的目标精确 `dataHoldsRef` ＋ `reportMissedRef` ⇒ 语义不变（两边在同一份
+  未变的 data 上判定：命中 ⇒ 扫描期必已标记）；热路径上的逐字扫描被 O(1) 查表取代。`dataHoldsRef` 的 doc
+  增“可达性”段记录该前提；三处签名与四个调用点同步加参数；`.missed_ref` 理由（spec §3.1 判据⑥）未动。
 
 ### D31 行话清扫未清完：源码 1 × `oracle`，活跃 doc/工具多处 `harness`/`golden` · 文档/语言纪律 · 低危
 
@@ -550,6 +558,10 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   但**同宽的**类型错位不会（例：`*Task` 与用户指针参数同宽）。属脆弱配对。
 - 处置候选（待裁）：(a) `ptypes` 只存用户前缀（`[0 .. len - z_hidden_param_count]`），让 1:1 靠构造成立（唯一消费点就是这两处循环，改动极小）；
   (b) 保留全量但在 doc 写明"全量、hidden 在尾、只消费前缀"，并加一条长度断言。
+- **2026-10-19 处置（数据模型批次）**：选 (a)。`ptypes` 只存用户前缀
+  （`[0 .. len - z_hidden_param_count]`；上游已有 `param_types.len >= z_hidden_param_count` 与
+  `site_users.len == param_types.len - z_hidden_param_count` 两条检查），`args[i]`↔`ptypes[i]` 由构造成立；
+  `ZSite` doc 同步改写。
 - **2026-10-19 部分处置（Batch A）**：doc 写明全量 + hidden 在尾 + `args[i]` 对 `ptypes[i]`（选 (b) 的 doc 半）。选项 (a)（只存用户前缀）**仍待裁**——是否要动数据模型。
 
 ### D37 `lowerBody` 的 doc 把 `dropFrameKeys` 的理由说成“部分尝试可能已经注册过”，但注册只在成功路径，decline 前不可能留下键 · 注释与实现一致 · 低危
