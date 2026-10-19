@@ -52,9 +52,12 @@ pub const ZFnRecord = struct {
     z_resume_count: u32 = 0,
     z_cancel_count: u32 = 0,
     z_task_count: u32 = 0,
-    /// Lowered (leaf dispatch landed; codegen must not see pseudo-instructions again).
+    /// Lowered (leaf dispatch landed; codegen must not see pseudo-instructions again). The
+    /// leaf/compositor split below only picks which rollback log line the caller writes; every
+    /// decision reads the two flags together.
     lowered_leaf: bool = false,
-    /// Lowered (pure-forwarding compositor dual-block landed).
+    /// Lowered (pure-forwarding compositor dual-block landed). See lowered_leaf for why the
+    /// distinction survives without a second consumer.
     lowered_comp: bool = false,
     /// Lowered (actor body that spawns and drives child tasks of its own).
     lowered_actor: bool = false,
@@ -445,11 +448,6 @@ const BodyRef = struct {
                 self.off, self.len, self.extra_len, items.len,
             });
         return @ptrCast(items[self.off..][0..self.len]);
-    }
-
-    /// Random access through the live base (see BodyRef): one element out, no slice held.
-    fn at(self: BodyRef, idx: usize) Air.Inst.Index {
-        return self.get()[idx];
     }
 
     /// Whole-body iteration cursor (validates the handle eagerly, so a bad handle fails at
@@ -880,7 +878,7 @@ fn emitTerminalSequence(
 /// (call it first - it doubles as the gate).
 const BaseRefs = struct {
     pc_ty: Type,
-    pc_ptr_ref: Air.Inst.Ref,
+    pc_ptr_ty_ref: Air.Inst.Ref,
     yielded_ref: Air.Inst.Ref,
     done_ref: Air.Inst.Ref,
     anyopaque_ptr_ty: Type,
@@ -894,7 +892,7 @@ const BaseRefs = struct {
         const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
         return .{
             .pc_ty = pc_ty,
-            .pc_ptr_ref = Air.internedToRef((try naturalPtrType(pt, pc_ty)).toIntern()),
+            .pc_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, pc_ty)).toIntern()),
             .yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded),
             .done_ref = try actorFieldRef(pt, actor_ty, z_actor_done),
             .anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
@@ -1282,10 +1280,10 @@ fn emitFrameAccess(
     writer: *LowerWriter,
     frame_ptr_ref: Air.Inst.Ref,
     frame_arg_ref: Air.Inst.Ref,
-    pc_ptr_ref: Air.Inst.Ref,
+    pc_ptr_ty_ref: Air.Inst.Ref,
 ) Zcu.SemaError!FrameAccess {
     const casted_idx = try writer.appendBitcast(frame_ptr_ref, frame_arg_ref);
-    const pc_ptr_idx = try writer.appendFieldPtr(pc_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
+    const pc_ptr_idx = try writer.appendFieldPtr(pc_ptr_ty_ref, casted_idx.toRef(), z_frame_field_pc);
     return .{ .casted_idx = casted_idx, .pc_ptr_idx = pc_ptr_idx };
 }
 
@@ -1343,11 +1341,11 @@ const EntryDispatch = struct {
 
 fn emitEntryDispatch(
     writer: *LowerWriter,
-    pc_ptr_ref: Air.Inst.Ref,
+    pc_field_ptr: Air.Inst.Ref,
     pc_ty: Type,
     target_ids: []const u32,
 ) Zcu.SemaError!EntryDispatch {
-    const pc_idx = try writer.appendLoad(Air.internedToRef(pc_ty.toIntern()), pc_ptr_ref);
+    const pc_idx = try writer.appendLoad(Air.internedToRef(pc_ty.toIntern()), pc_field_ptr);
     const dispatch_idx = try writer.appendZSwitchBr(pc_idx.toRef(), pc_ty, target_ids);
     return .{ .pc_idx = pc_idx, .dispatch_idx = dispatch_idx };
 }
@@ -1669,8 +1667,8 @@ fn compChildCall(
     callee: Air.Inst.Ref,
     users: []const Air.Inst.Ref,
     task_ref_arg: Air.Inst.Ref,
-    child_result_ref: Air.Inst.Ref,
-    null_ref_arg: Air.Inst.Ref,
+    child_frame_ref: Air.Inst.Ref,
+    result_ref_arg: Air.Inst.Ref,
 ) Zcu.SemaError!Air.Inst.Index {
     const gpa = pt.zcu.gpa;
     const new_args_count: usize = users.len + z_hidden_param_count;
@@ -1678,8 +1676,8 @@ fn compChildCall(
     try sema.air_extra.ensureUnusedCapacity(gpa, new_args_count);
     for (users) |user| sema.air_extra.appendAssumeCapacity(@intFromEnum(user));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(task_ref_arg));
-    sema.air_extra.appendAssumeCapacity(@intFromEnum(child_result_ref));
-    sema.air_extra.appendAssumeCapacity(@intFromEnum(null_ref_arg));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(child_frame_ref));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(result_ref_arg));
     return writer.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
         .operand = callee, .payload = call_pay,
     } } });
@@ -1743,8 +1741,6 @@ fn decodeStationSite(
         site.args.deinit(gpa);
         site.ptypes.deinit(gpa);
     }
-    try site.args.appendSlice(gpa, site_users);
-    try site.ptypes.appendSlice(gpa, callee_info.param_types.get(ip)[0..callee_info.param_types.len]);
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -1781,6 +1777,10 @@ fn decodeStationSite(
             break :blk Type.fromInterned(owner_frame_ty);
         return null;
     };
+    // The lists are filled last: every decline above returns null rather than an error, so an
+    // errdefer cannot cover them, and nothing before this point reads either list.
+    try site.args.appendSlice(gpa, site_users);
+    try site.ptypes.appendSlice(gpa, callee_info.param_types.get(ip)[0..callee_info.param_types.len]);
     return site;
 }
 
@@ -2416,11 +2416,12 @@ const ZSnapshot = struct {
 
     fn capture(sema: *Sema) Zcu.SemaError!ZSnapshot {
         const gpa = sema.gpa;
-        return .{
-            .tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag)),
-            .datas = try gpa.dupe(Air.Inst.Data, sema.air_instructions.items(.data)),
-            .extra = try gpa.dupe(u32, sema.air_extra.items),
-        };
+        const tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag));
+        errdefer gpa.free(tags);
+        const datas = try gpa.dupe(Air.Inst.Data, sema.air_instructions.items(.data));
+        errdefer gpa.free(datas);
+        const extra = try gpa.dupe(u32, sema.air_extra.items);
+        return .{ .tags = tags, .datas = datas, .extra = extra };
     }
     fn restore(self: *const ZSnapshot, sema: *Sema) void {
         @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
@@ -2642,6 +2643,10 @@ fn assertEmitOrder(
 fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
+    // The table's readers and writers all work under the compiler mutex (a concurrent lower can
+    // be registering a frame of its own, and a put can rehash), so the removal does too.
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
     _ = zcu.z_frame_ty_of.swapRemove(func_index);
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
     _ = zcu.z_frame_ty_of.swapRemove(@enumFromInt(@intFromEnum(owner_nav)));
@@ -4263,10 +4268,6 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
 const LowerWriter = struct {
     sema: *Sema,
 
-    fn append(writer: *LowerWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Ref {
-        return (try writer.appendInstIndex(inst)).toRef();
-    }
-
     fn appendInstIndex(writer: *LowerWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Index {
         const sema = writer.sema;
         try sema.air_instructions.ensureUnusedCapacity(sema.gpa, 1);
@@ -5204,12 +5205,13 @@ fn spillAnalyze(
     // built (and its walk checked) before the early answer below.
     if (!try buildUsersIndex(sema, order_walk, unreported_ref, &spill.users, decline, gpa)) return false;
     if (station_count == 0) return true;
-    var use_segs: std.ArrayListUnmanaged(u32) = .empty;
-    defer use_segs.deinit(gpa);
+    // Whether any use of this definition needs a slot. The per-definition walks below only ask
+    // yes or no, so the flag is the whole of what placement consumes.
+    var needs_slot = false;
     for (order_walk.order.items) |def| {
         if (!registerValue(tagOf(sema, def))) continue;
         const def_seg = order_walk.seg_of.get(def) orelse continue;
-        use_segs.clearRetainingCapacity();
+        needs_slot = false;
         var user_cursor = spill.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
@@ -5219,9 +5221,9 @@ fn spillAnalyze(
             // just the same: the next iteration reads a value the suspension has already taken.
             if (use_seg <= def_seg and
                 !useIsLoopCarried(sema, order_walk, user, .{ .value = def })) continue;
-            try use_segs.append(gpa, use_seg);
+            needs_slot = true;
         }
-        if (use_segs.items.len == 0) continue;
+        if (!needs_slot) continue;
         const def_ty = view.typeOfIndex(def, ip);
         if (def_ty.toIntern() == .noreturn_type) return false;
         // A void definition carries no value (a store has no consumers), so a "use" here is
@@ -6462,7 +6464,7 @@ const Emitter = struct {
         };
         const pc_value = try self.resumePcRef(resume_rank);
         const pc_field = try self.writer.appendFieldPtr(
-            self.base_refs.pc_ptr_ref,
+            self.base_refs.pc_ptr_ty_ref,
             self.frame_access.casted_idx.toRef(),
             z_frame_field_pc,
         );
@@ -7582,7 +7584,6 @@ fn emitPlan(
     // every station writes the shared result location, so the child result type must be the
     // function's own result type.
     var site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite) = .empty;
-    var yield_count: u32 = 0;
     defer {
         var site_it = site_of.valueIterator();
         while (site_it.next()) |site| {
@@ -7598,7 +7599,6 @@ fn emitPlan(
         };
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
-            if (tagOf(sema, inst) == .z_yield) yield_count += 1;
             if (tagOf(sema, inst) != .@"z_call") continue;
             const site = try decodeStationSite(pt, sema, inst) orelse {
                 log.debug("decline step=decode", .{});
@@ -8107,7 +8107,7 @@ fn emitPlan(
         &writer,
         frame_ptr_ref,
         frame_arg.toRef(),
-        base_refs.pc_ptr_ref,
+        base_refs.pc_ptr_ty_ref,
     );
     const casted_idx = frame_access.casted_idx;
     try z_main.appendSlice(gpa, &.{ casted_idx, frame_access.pc_ptr_idx });
