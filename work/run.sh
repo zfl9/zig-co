@@ -15,7 +15,7 @@
 #   PASS      compiled and ran successfully                       forward: green
 #   REJECT    compiler rejected the program gracefully            reverse: green
 #   COMPILED  compiled, but MODE=reverse expected a rejection     reverse only; red
-#   RUNFAIL   run failure / run timeout / harness anomaly                 red
+#   RUNFAIL   run failure / run timeout / accounting error                red
 #   TIMEOUT   compiler exceeded the compile budget                        red
 #   CRASH     compiler crashed (any 128+signal, e.g. SIGABRT/SIGSEGV/SIGKILL, or a
 #             panic/ICE signature in the log)                             red
@@ -455,7 +455,7 @@ echo "pass=${CNT[pass]} reject=${CNT[reject]} compiled=${CNT[compiled]} runfail=
 # here means a classify() result missed the summary echo (silent undercount).
 counted=$((CNT[pass]+CNT[reject]+CNT[compiled]+CNT[runfail]+CNT[timeout]+CNT[crash]+CNT[other]))
 if [ "$counted" -ne "$total" ] || [ "${CNT[other]}" -ne 0 ]; then
-    echo "HARNESS-ACCOUNTING-ERROR: ${counted} classified vs total=${total}, other=${CNT[other]}"
+    echo "SUITE-ACCOUNTING-ERROR: ${counted} classified vs total=${total}, other=${CNT[other]}"
     exit 1
 fi
 # Explicit exit codes: 0=all green; 1=any red. Ending on a trailing [ ] expression would

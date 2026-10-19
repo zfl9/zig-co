@@ -9,7 +9,7 @@ station position template, a *profile* is the station result type, and a *case* 
 intersection.
 
 Every generated case is a legal program, so the specification's acceptance line ("a legal
-program is never rejected", docs/zpass-final.md section 2 section 6) gives every case the same
+program is never rejected") gives every case the same
 expectation: compile, run, and reach the asserted value. A rejected or miscompiled case is
 therefore a finding, not a broken test -- and the report separates those findings from the
 cells whose NYI status the ledger already books, so a new gap is never hidden behind a known
@@ -18,8 +18,8 @@ one.
 The corpus lands in tests-gen/ (gitignored and reproducible from this file), so generated
 cases never accumulate as un-triaged stock in tests-probe/. Running reuses the one matrix
 engine through the two ENV vars it documents for exactly this purpose:
-`ZIG_CO_SUITE_DIR=tests-gen ZIG_CO_SUITE_MODE=forward ./work/run.sh` -- a second harness is
-what conventions.md section 2.5 forbids, an engine invocation is not.
+`ZIG_CO_SUITE_DIR=tests-gen ZIG_CO_SUITE_MODE=forward ./work/run.sh` -- a second runner is a
+second place to keep in sync, which the suite forbids; an engine invocation is not.
 
 Usage:
     python3 work/tools/gen-shape-matrix.py gen [--out tests-gen]
@@ -434,7 +434,7 @@ def actor_sizes(log: Path, case: str):
         if match:
             symbol = match.group(1)
             # The pass lowers the z_fn actors; `main` is the driver the specimen wrote, so
-            # counting it would blur the actor baseline with the harness's own code.
+            # counting it would blur the actor baseline with the runner's own code.
             inside = symbol.startswith(case + ".") and not symbol.endswith(".main")
             if inside:
                 blocks += 1  # the entry block

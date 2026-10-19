@@ -63,7 +63,7 @@
   `TIMEOUT` 编译超时；`CRASH` 编译器崩溃（128+signal，含 OOM killer 的 SIGKILL；0 容忍）。
   forward（tests/probe/bug）绿=PASS；reverse（tests-reject）绿=REJECT。
   收尾有会计不变量：各桶之和 == total 且 `other==0`，
-  否则报 `HARNESS-ACCOUNTING-ERROR` 并 exit 1。
+  否则报 `SUITE-ACCOUNTING-ERROR` 并 exit 1。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动（含新增/修改用例文件）用 keyword 过滤子集即可
   （如 `./work/run-tests.sh <kw>`）；**全量矩阵只留给编译器源码（`work/zig-src/**`）改动收口 / 里程碑**；
   **“想拿一个新的总数报数”不是理由**——报数口径 = **上一轮全量 + 本轮 keyword 子集**。
@@ -188,13 +188,13 @@ release：0.15.2+ztask
 - **版本戳外置**：`run.sh` 的编译器指纹存 `work/log/.test-cache-stamp`，
   不放在缓存目录内——整删缓存会连戳一起删，下次运行便凭空触发一次无谓的双缓存全清。
 
-**实施位置**（拼装只在 `build.zig` 一处，harness 只提供 metadata）：
+**实施位置**（拼装只在 `build.zig` 一处，跑套件的脚本只提供 metadata）：
 
 | 产物 | 位置 | 说明 |
 |---|---|---|
 | zig2（bootstrap） | `work/zig-src/CMakeLists.txt` ZIG_VERSION_* 块 | `RESOLVED_ZIG_VERSION` 初始 `+ztask`；describe 失败追加 hash；CMake 比较前剥除 `+` 后缀 |
 | stage3（默认） | `work/build.sh` → `-DZIG_STAGE3_VERSION_METADATA` / `-Dversion-metadata` | 值 = `zig_co_source_fingerprint`；cmake 侧只挂 stage3 target，**不进** `stage3.args` |
-| stage3（无 harness） | `work/zig-src/build.zig` version 逻辑 | 未提供 metadata 时维持上游行为 |
+| stage3（脚本未提供 metadata） | `work/zig-src/build.zig` version 逻辑 | 未提供 metadata 时维持上游行为 |
 | 覆盖（特殊） | `-DZIG_VERSION` / `-Dversion-string` | 构建时完全覆盖整个版本串 |
 
 **禁止**：把版本串硬编码进 work/build.sh；也禁止从 `build.zig` 反向解析版本串——那会造出第二个构造点。

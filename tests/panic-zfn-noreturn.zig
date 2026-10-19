@@ -7,7 +7,7 @@ const std = @import("std");
 // both the shape gate that admits it and the codegen rule that a same-body terminator must
 // not drop its followers (the unified exit tail behind it).
 //
-// Why a custom handler: the harness judges a case by exit status, and an aborting process is
+// Why a custom handler: the suite judges a case by exit status, and an aborting process is
 // indistinguishable from any other run failure. The handler translates "the panic arrived
 // from the resumed task, with the expected message, and the task never fell through" into
 // exit status 0, and every other shape into a distinct nonzero status.
