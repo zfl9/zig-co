@@ -12,9 +12,8 @@
 // a section leaves its number unused rather than shifting every later one, so the
 // references scattered through this file keep pointing at the same code.
 //   Part 1: file header (the doc comment above) + this map.
-//   Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...).
+//   Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...) + rejection gates (ice/gateFail/assertAlways).
 //   Part 3: frame/task routing (BaseRefs/verifyBody/FrameLayout/zLowerFnBody).
-//   Part 4: classified rejection gates.
 //   Part 9: comp small helpers (compChildCall/maxUnionTy/...).
 //   Part 10: station decoding (decodeStationSite).
 //   Part 13: survey types (ZSite).
@@ -28,7 +27,7 @@ const build_options = @import("build_options");
 const Air = @import("Air.zig");
 const AirPrint = @import("Air/print.zig");
 
-// Layout pin: the ~60 @ptrCast sites in this file reinterpret between u32 (AIR extra
+// Layout pin: the @ptrCast sites in this file reinterpret between u32 (AIR extra
 // storage) and Index/Ref. Both enums are u32-tagged (4 bytes, align 4) by construction;
 // this pins that assumption at compile time so a future tag-type change fails loudly
 // here instead of silently corrupting extra traffic.
@@ -729,8 +728,8 @@ fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) Air.
     };
 }
 
-/// Prove the terminal hook is the framework's last touch of the task (spec section 5.1:
-/// after the hook the pass touches no memory of the task). The AIR verifier proves operand
+/// Prove the terminal hook is the last touch of the task's memory inside the arm that carries it:
+/// past the hook, that arm touches no memory of the task. The AIR verifier proves operand
 /// definedness and dominance, but it sees instructions, not their position relative to the
 /// hook in the arm, so this property rested on the shape the emitter assembles -- panic
 /// rather than decline, because a decline would hide a stray post-hook access behind the
@@ -799,7 +798,7 @@ fn emitTerminalSequence(
     // hook contributes one or two, and the join branch one.
     var outer_else_len: usize = undefined;
     if (seq.with_canceling) {
-        // spec section 5.5: @cancel = set-bit + @resume, all state switching inside
+        // @cancel = set-bit + @resume, all state switching inside
         // @resume - when the actor returns .done check task.canceling: true = driven by a
         // cancel request (rollback or cooperative finale) -> .canceled; false = natural
         // completion -> .done. The cancel flag is the task's canceling field, isomorphic
@@ -1660,8 +1659,6 @@ fn surveyBodyMembers(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bo
     }
 }
 
-// ==== Part 4: classified rejection gates ====
-
 // ==== Part 9: comp small helpers (compChildCall/maxUnionTy/...) ====
 /// Synthesize a compositor child call (callee + owned user args + the hidden triple;
 /// params share the source with inner).
@@ -1789,9 +1786,10 @@ fn decodeStationSite(
 
 // ==== Part 13: survey types ===
 /// One admitted `z_call` station as the survey sees it: the callee ref, the user arguments
-/// with their parameter types, the child frame type and the child's user result type. A child
-/// frame is persistent and the child re-drives through its own dispatch, so re-calling child k
-/// is idempotent.
+/// together with the callee's parameter types (the hidden trailing parameters included, so user
+/// argument i pairs with `ptypes[i]`), the child frame type and the child's user result type. A
+/// child frame is persistent and the child re-drives through its own dispatch, so re-calling
+/// child k is idempotent.
 const ZSite = struct {
     callee_ref: Air.Inst.Ref,
     args: std.ArrayListUnmanaged(Air.Inst.Ref),
@@ -2108,7 +2106,8 @@ fn Walker(comptime SemaPtr: type) type {
             => return .{ .ok = true, .found = false },
             // br and switch_dispatch: swap only the operand. `block_inst` names a container by
             // index (a branch target, or the switch a dispatch returns to), so the walk reads
-            // exactly the operand member; `memberOperands` skips that field by name.
+            // exactly the operand member; `memberOperands` skips that field because only
+            // `Air.Inst.Ref` members are visited and `block_inst` is an `Air.Inst.Index`.
             .br, .switch_dispatch => return walker.memberOperands(&datas[@intFromEnum(idx)].br, ctx),
             // pl_op + no Ref extra: the operand member holds only the value reference.
             .cond_br, .@"try", .try_cold,
@@ -2443,8 +2442,7 @@ const ZSnapshot = struct {
 /// operand ref of reachable bodies lands on constants/args/body definitions - orphan
 /// references caught on the spot); (2) zero pseudo-instruction residue in reachable bodies.
 /// Dominance/SSA fine checks belong to the LLVM verifier. false = rollback + explicit
-/// rejection (executed by the caller). switch arms v1 skipped (under-coverage
-/// documented).
+/// rejection (executed by the caller).
 fn assertLowered(sema: *Sema) Zcu.SemaError!bool {
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
@@ -2502,8 +2500,9 @@ fn assertLowered(sema: *Sema) Zcu.SemaError!bool {
     return true;
 }
 
-/// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape;
-/// switch arms v1 skipped, under-coverage documented).
+/// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape). Only the
+/// container tags listed below have children here: a switch's case and else bodies are expanded by
+/// the callers, which walk each prong body and ask this function about the instructions inside it.
 const ZChildren = struct { count: usize, bodies: [2][]const Air.Inst.Index };
 fn assertChildren(sema: *const Sema, inst: Air.Inst.Index) ?ZChildren {
     const tags = sema.air_instructions.items(.tag);
@@ -3054,7 +3053,7 @@ const Survey = struct {
 };
 
 /// Expand top-level z_resume/z_cancel one by one in plain fns (caller-side drive shared;
-/// cancel sets canceling + skips already-set branches, spec section 5.5). Yield-value
+/// cancel sets canceling + skips already-set branches). Yield-value
 /// materialization on the callee side left for later implementation, so leaves with
 /// cross-block uses of z_yield are still skipped (deny-listed).
 /// The task operand only has to be a `*@Task()` value: the actor address is read back
@@ -3207,7 +3206,7 @@ fn driveActorInner(
 
     var writer = LowerWriter{ .sema = sema };
     var synthesized: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    // drive guard (spec sections 4/6.1 pairing invariant, fail-fast): resume admits only
+    // drive guard (the driver/state pairing rule, fail-fast): resume admits only
     // .yielded states; cancel admits only .yielded states (already-set skip branches live
     // outside, see expandCancelOne). Everything else
     // (.spawning/.resuming/.done/.canceled) -> safety panic (.reached_unreachable).
@@ -3688,8 +3687,8 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     return true;
 }
 
-/// Expand a single z_cancel (spec section 5.5: canceling set-bit + thin resume wrapper;
-/// already-set skips driving). true on success; false on shape mismatch (caller skips,
+/// Expand a single z_cancel (canceling set-bit + thin resume wrapper; already-set skips
+/// driving). true on success; false on shape mismatch (caller skips,
 /// leftover pseudos preserve the baseline). Outer native if (is_cancel? skip : set-bit +
 /// drive); drive all inside the else arm, the main splice takes only [cancel_ptr, is_c,
 /// outer] (single home, yield-value discipline). .canceled finale translation left to the
@@ -3718,8 +3717,8 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     // it already leave in every path. This one belongs to the outer arm, whose last instruction is
     // the gate block; the gate keeps its own.
     const outer_else_br_idx = try writer.appendBr(outer_block_idx, .void_value);
-    // Endpoint gate (spec sections 5.5.1/5.5.5, ruling of 2026-09-17): the two finales are
-    // mutually exclusive and a finished result must not be re-judged, so a cancel that arrives
+    // Endpoint gate: the two finales are mutually exclusive, and a finished result must not be
+    // re-judged, so a cancel that arrives
     // after the actor retired leaves the task exactly as it is -- no flag, no drive. A suspended
     // task is driver-visible, so that is the one arm that sets the flag and drives; the transient
     // states are unreachable from a driver (the drive is synchronous, see driveActorInner) and
@@ -3805,7 +3804,7 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
 /// Report the step that refused a spawn pseudo-instruction, then refuse it. The caller can only
 /// record that a pseudo-instruction was skipped, and one left in the AIR surfaces as a backend
 /// message next to whatever error the program already had, so the refusal has to name itself where
-/// it happens. The line in the log is the call site because this function is inlined.
+/// it happens: the reason text is the only record of the step.
 inline fn spawnSkip(reason: []const u8) bool {
     log.debug("spawn skip: {s}", .{reason});
     return false;
@@ -4463,7 +4462,7 @@ const LowerWriter = struct {
         const out_of_range = try writer.appendInstIndex(.{ .tag = .unreach, .data = .{ .no_op = {} } });
         // Every case jump is created first: emitting one appends its own payload to `air_extra`,
         // and a growing append inside the stretch below would land in the middle of this switch's
-        // cases (conventions 7.1: reserve once, then write with `Assume` calls only).
+        // cases (reserve once, then write with `Assume` calls only).
         const case_jumps = try sema.gpa.alloc(Air.Inst.Index, target_ids.len);
         defer sema.gpa.free(case_jumps);
         for (target_ids, 0..) |target_id, index| case_jumps[index] = try writer.appendZBr(target_id);
@@ -4576,7 +4575,8 @@ const TryLowered = struct {
 const FlatPlan = struct {
     body_label: std.ArrayListUnmanaged(u32) = .empty,
     cont_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    /// Suspend sites (z_yield and z_call) in emission order: body id order, then body position.
+    /// Suspend sites (z_yield and z_call) in emitter layout order: a container's child bodies
+    /// come before the parent member that follows that container.
     sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Zero-based position of a suspend site inside `sites`. The pc records one more than this,
     /// because the entry dispatch lists the entry label first and every continuation after it in
@@ -5232,8 +5232,8 @@ fn spillAnalyze(
             .pointer, .optional, .@"union", .@"struct", .array, .vector,
             // An error union is an ordinary aggregate as far as slots go: the frame slot takes the
             // value's own type (the emitter derives it from `ty_of`), so store and load need no
-            // shape special-casing, and the two halves are just fields. Spec 1.1 asks for non-scalar
-            // values across suspends, so the family does not need to stay out; the graduated
+            // shape special-casing, and the two halves are just fields. Non-scalar values have to
+            // cross suspends, so the family does not need to stay out; the graduated
             // siblings (optional / union / struct / array / vector) took the same road.
             .error_union,
             => {},
@@ -5245,16 +5245,6 @@ fn spillAnalyze(
     return true;
 }
 
-/// Whether a local may keep its stack home instead of moving into the frame.
-///
-/// Spec chapter 4 asks for exactly this: a local whose accesses never leave the segment that
-/// declares it is free, and the frame only grows for what a suspension can actually reach. Being
-/// wrong in the cheap direction costs frame bytes; being wrong the other way leaves a stack address
-/// a later segment can read, and that is a silent wrong value rather than a loud failure -- so an
-/// address-taken local, or one handed to a call, always moves into the frame. The reason the
-/// conservative side has to be this wide: a pointer published into another local outlives the
-/// segment through that holder, and the holder's later read is a fresh AIR value that mentions
-/// neither the local nor its address.
 /// Why a local was refused a stack home. The reason travels with the decision so the census can say
 /// which rule costs what: a rule that blocks nothing is free, and a rule that blocks most locals is
 /// the one whose necessity is worth proving.
@@ -5271,6 +5261,15 @@ const AllocDemote = enum {
     use_shape,
 };
 
+/// Whether a local may keep its stack home instead of moving into the frame.
+///
+/// A local whose accesses never leave the segment that declares it is free, and the frame only grows
+/// for what a suspension can actually reach. Being wrong in the cheap direction costs frame bytes;
+/// being wrong the other way leaves a stack address a later segment can read, and that is a silent
+/// wrong value rather than a loud failure -- so an address-taken local, or one handed to a call,
+/// always moves into the frame. The reason the conservative side has to be this wide: a pointer
+/// published into another local outlives the segment through that holder, and the holder's later
+/// read is a fresh AIR value that mentions neither the local nor its address.
 fn allocStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
@@ -5544,8 +5543,8 @@ fn blockStaysOnStack(
 
 /// A reference that only reads or writes the local without taking its address: a load, a store
 /// whose destination is the local, or a debug decoration. Everything else -- a derivation, a call
-/// argument, a returned address -- publishes the address, and the conservative side of spec
-/// chapter 4 says to move the local into the frame.
+/// argument, a returned address -- publishes the address, and a published address can outlive
+/// the segment, so the local moves into the frame.
 fn allocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_inst: Air.Inst.Index) bool {
     switch (tagOf(sema, user)) {
         .load,
@@ -5561,7 +5560,8 @@ fn allocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_inst: Ai
             return dest == alloc_inst;
         },
         // The atomic family stays outside on purpose: reading its data layout would buy frame bytes
-        // in a shape nobody writes, and the conservative side of spec chapter 4 is to promote.
+        // in a shape nobody writes, and the conservative side of on-demand promotion is to move
+        // the local into the frame.
         else => return false,
     }
 }
@@ -5683,9 +5683,8 @@ comptime {
 /// does. A hit names the instruction whose reference the visitor does not enumerate, which is the one
 /// question a scan for a bare index cannot answer. Every caller treats a hit as an internal
 /// invariant break: it reports it and takes the conservative action for its own rule (keep the local
-/// in the frame, decline the body), so a hit never admits a tier. The byte step, rather than a word
-/// step, keeps a reference inside a packed payload from slipping past; the step is the alignment of
-/// a `Ref`, because a match stitched from the tail of one field and the head of the next is what a
+/// in the frame, decline the body), so a hit never admits a tier. The step is the alignment of a
+/// `Ref`, because a match stitched from the tail of one field and the head of the next is what a
 /// ReleaseFast-shaped body produced once.
 fn dataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
@@ -5823,7 +5822,7 @@ fn auditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!
         defer aw.deinit();
         AirPrint.writeInst(air, &aw.writer, user, sema.pt, null);
         const text = aw.written();
-        // The rendering is the oracle: `%N` names a value the printer reads, while operands that
+        // The rendering is the audit's evidence: `%N` names a value the printer reads, while operands that
         // are not instruction references render as types, literals, `%tN` or `%bN`.
         var pos: usize = 0;
         while (pos < text.len) : (pos += 1) {
@@ -6271,7 +6270,7 @@ const Emitter = struct {
     }
 
     /// The done road of a station checks the task's cancel flag before any of the caller's own
-    /// code runs (spec 5.5.4). A pending cancel cuts the rest of this body: without the cut a
+    /// code runs. A pending cancel cuts the rest of this body: without the cut a
     /// cancel-driven resume would run the effectful tail (counter bumps, global stores) that the
     /// request is meant to stop. The cut still owes
     /// the defers that were live at this site: their bodies are spliced onto the cancel arm
@@ -6658,8 +6657,9 @@ const Emitter = struct {
                         log.debug("decline step=body-walk-loop-join", .{});
                         return false;
                     };
-                    // The tail of a loop body is a `repeat`, so a fall-through would repeat;
-                    // the survey already rejects a body that ends any other way.
+                    // The tail of a loop body is a `repeat`, so a fall-through would repeat.
+                    // Sema only builds this shape with that tail (a body that never returns is
+                    // merged into the outer loop), so nothing else can fall out of it here.
                     if (!try self.emitBody(child_id, self.plan.body_label.items[child_id])) return false;
                     try self.emitLabel(loop_join);
                 },
@@ -7450,7 +7450,8 @@ fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type
 
 /// Lower one z_fn body with the flat emitter under a snapshot: it owns the whole body or none of
 /// it, so a decline restores exactly what the shape-driven pipeline handed over. The frame keys are
-/// dropped as well, because a partial attempt may have registered them before it gave up.
+/// dropped as well: registration only happens on the success road, but dropping them here keeps the
+/// entry's "declined means nothing registered" rule true wherever that road ends.
 fn lowerBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -7896,8 +7897,8 @@ fn emitPlan(
                 try block_slot.put(gpa, inst, slot);
             }
         }
-        // On-demand promotion (spec chapter 4): a local whose accesses stay inside the segment
-        // that defines it needs no frame space, because no suspension can outlive it. The decision
+        // On-demand promotion: a local whose accesses stay inside the segment that defines it
+        // needs no frame space, because no suspension can outlive it. The decision
         // leans conservative -- anything the visitor cannot see or classify puts the local back in
         // the frame -- and the count below is the measurement that judges it.
         {
@@ -8162,8 +8163,9 @@ fn emitPlan(
         }
     }
     // Locals and the return pointer: uses are redirected at the prologue material (a frame
-    // slot pointer, or the caller's result location) before any label or dispatch lands, since
-    // `RefWalker` declines the `z_*` operand shapes.
+    // slot pointer, or the caller's result location) before any label or dispatch lands. That
+    // material is laid down ahead of every body position, so those replacement refs dominate
+    // every reader and the whole table can be rewritten in one pass.
     {
         var walker = RefWalker{ .sema = sema };
         const inst_count: u32 = @intCast(sema.air_instructions.len);
