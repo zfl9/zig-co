@@ -80,6 +80,20 @@ arm. `docs/review-zlower.md` D17 holds the analysis; promotion waits on that rul
 The two spawn probes and the catch probe branch on a runtime value (a function parameter), because a
 comptime-known condition folds the switch away and the case bodies never exist.
 
+## Staged 2026-10-19: the drain-body collection blind spot
+
+The cancel drain of a `z_call` is a body no container references (AstGen clones the scope's plain
+defers into it at the site), so every collection that starts from the main body is blind to it.
+`drain-labeled-switch.zig` puts a labeled switch in such a defer: the drain copy of the
+`loop_switch_br` never reaches the frame-slot list, and the pass rejects the whole function with
+`z pass could not lower z_call: emit_shape` while the debug log names
+`decline step=body-walk-loop-switch-slot`. `drain-task-query.zig` puts `@task().canceling` there:
+the drain copy of the pseudo-instruction escapes the in-place rewrite, and the log names
+`decline step=body-walk-tag tag=z_task`. A third shape of the same family is read but not probed: a
+`@spawn`/`@resume`/`@cancel` in a drain, which the drive and spawn searches cannot find either.
+`docs/review-zlower.md` D40 holds the analysis and the disposition options; promotion waits on that
+ruling.
+
 ## Triage flow (finalized in V73.5)
 
 ```bash
