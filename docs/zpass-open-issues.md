@@ -139,3 +139,18 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 d=$(ls -td work/log/run-tests-* | head -1)
 grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/t_*.log
 ```
+
+### 现行水线（唯一基准）
+
+指纹 `e896741e9c29f7d2ab6b6d8f94960ea4ca4b2b1b0a89141ce9d38de7b248eeaa`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
+
+| 腿 | 读数 |
+|---|---|
+| 正例 | **553/553**（`./work/run-tests.sh`） |
+| 拒降 | 63/63 ＋ 16 闸 `rc=0`：`matched=64 uncovered=0 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 单元 | **64/64**（`./work/run-unit.sh`） |
+| 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
+
+四条腿在 2026-10-20 深夜于回家机上逐条重测（此前的单元/探针读数测在 `9ceaef4b`，与 `e896741e` 只差两行注释）；
+本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。
