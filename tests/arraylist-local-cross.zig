@@ -7,8 +7,9 @@ pub const ZTaskContext = struct {
 // guaranteed by the allocator). The `try` on each append is what reaches the tail of an error
 // road that suspends in the middle, so the case pins the sum the appends actually carried.
 z_fn leaf(v: u32) u32 { _ = @yield(); return v * 10; }
-// Spec 1.1 forbids mixing z_call and @yield in one body, so the bare suspension this case was
-// written with becomes a call into this leaf: the leaf owns the parking, the station connects.
+// The spec's z-element classification forbids mixing z_call and @yield in one body, so the bare
+// suspension this case was written with becomes a call into this leaf: the leaf owns the parking,
+// the station connects.
 // The error set is explicit because an inferred one is rejected for a z_fn.
 z_fn yield_leaf() void {
     _ = @yield();

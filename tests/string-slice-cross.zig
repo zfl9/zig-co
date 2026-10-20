@@ -5,9 +5,9 @@ pub const ZTaskContext = struct {
 };
 z_fn which(take_first: bool) []const u8 { _ = @yield(); return if (take_first) "alpha" else "beta"; }
 // NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
-// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
-// into this leaf, which suspends the same number of times (z_call only connects; the leaf
-// owns the parking).
+// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// only connects; the leaf owns the parking).
 z_fn yield_leaf() void {
     _ = @yield();
 }

@@ -16,9 +16,9 @@ z_fn proc(id: u32) i32 {
 }
 
 // connection handler: stage 1 read (yield) -> stage 2 process (z_call) -> stage 3 write (yield)
-// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
-// into this leaf, which suspends the same number of times (z_call only connects; the leaf
-// owns the parking).
+// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// only connects; the leaf owns the parking).
 z_fn yield_leaf() void {
     _ = @yield();
 }
