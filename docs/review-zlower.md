@@ -60,6 +60,19 @@
 | U23 | 7782–7849 | `emitPlan` 跨挂起分析：`OrderWalk`/drain 走、`spillAnalyze` 调用、child 槽并集、`loop_switch_br` 收集 | ✅ 已读 | `5d90cc30` |
 | U24 | 7850–8535 | `emitPlan` 突变点→发射：帧梯级、前导材料、四族 use 改写、`placeReads`、入口分派、`Emitter` 驱动、提交 | ✅ 已读 | `08cc6263` |
 
+## 状态（2026-10-20 收口核查）
+
+- **覆盖**：24/24 单元 ✅（`z_lower.zig` 8535 行全读完）。
+- **发现**：D1–D43 **全部有处置行**（每条末尾都有一条日期行写明做法、证据与水线）；条目里未处置的“候选/待裁”字样
+  都留在先前的现象描述里，已被后来的处置行取代。
+- **疑点**：Q1（失败身份分桶）已裁定并写进 `docs/zpass-policy.md`，站点普查完成；Q2（钩子签名跨阶段信任）以
+  spawn-meta 横切关闭（`Zcu.z_ctx_validated` ＋ 三处 `ice`）。
+- **唯一按裁定保留的待办**：**D23 的 tests 族**（`tests*/` 里的 spec 节号引用）。用户 2026-10-19 裁“先记录、低优先级，
+  随触碰再处理”；2026-10-20 已切第一批（62 处同句改写为点名规则）并把“别再长回来”落成棘轮门
+  `work/tools/check-spec-refs.py`（基线 45 处 / 37 对，只减不增）。余额随触碰归零，不阻塞其他工作。
+- **记录级观察**：95 条（23 组，按单元），均显式标注“不算发现”；其中两条带“需要时再归拢”的延期措辞
+  （`uses`/`countReads` 的 O(站点数 × 指令数) 形状；诊断 census 会影响编译期成本与布局解析时机），属记账而非欠账。
+
 ## 发现
 
 分级：`缺陷`（会错/会崩，要修）· `文档漂移`（注释/导航与代码不符）· `冗余与死码` · `疑点`（需裁定才能定性）。
@@ -493,6 +506,15 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - **2026-10-19 处置 + 第二次更正**:全档实计 **13 处**,不是 5 处--上次更正只搜了大写 `Spec` 与小写 `spec chapter`,漏掉小写 `spec section 5.1/5.5`、`spec sections 4/6.1`、`5.5.1/5.5.5`、`spec 5.5.4` 与 `ruling of 2026-09-17`(大小写敏感教训**第二次**命中同一处计数)。全表:732(D5 注释)/ 802 / 3057 / 3210 / 3691 / 3721 / 4466 / 5235 / 5250 / 5547 / 5564 / 6274 / 7899;`work/tools/*` 另有 3 处:`gen-shape-matrix.py:12`(`docs/zpass-final.md section 2 section 6`)、`gen-shape-matrix.py:22`(conventions 2.5)、`run-reject.sh:43`(`docs/conventions.md §9`)。**全部改为语义实述**(Batch A 一并清完,含 tools)。追溯锚点按"登记在台账"处理--对应关系:732→spec §5.1;802/3057/3691→§5.5;3210→§4/6.1 驱动配对;3721→§5.5.1/5.5.5 端点门;4466→conventions §7.1 air_extra 借用;5235→spec §1.1;5250/5547/5564/7899→spec §4 按需提升;6274→spec §5.5.4 取消守卫。
 - **2026-10-19 第三次扩展（新站点集，待裁）**：本轮扫到 `tests*/` 里 **126 处** spec 节号引用（其中 61 处是 `rewrite-mixed-zfn.py` 生成的同句文案，该工具的生成串已同步改成 "the one-primitive rule"）。涉及节号：1.1（压倒多数）、1.2、1.3、5.2、5.5、5.5.1/5.5.5、5.5.3、5.5.4；另有 `zpass-final.md` 直引 3 处（含 `tests-bug/README.md` 的行号引用 `:53`）。建议映射：1.1→the one-primitive rule；1.2→the result-type rule；1.3→the spawn-return rule；5.2→compulsory rewind；5.5→the cancel rule；5.5.1/5.5.5→the endpoint rules；5.5.3→the cooperative-cancel rule；5.5.4→the cancel-guard rule；`zpass-final.md` 直引→按语义实述。是否执行待裁定。
 - **2026-10-19 用户裁定**：tests 这一族“先记录、低优先级，后面再处理”——本条目保持待办，不阻塞现行批次。
+- **2026-10-20 处置（回家机，`09fa5a79` ＋ `55585f38`）**：按“随触碰改”的口径切了第一批 —— `tests/` 里 62 处同一句
+  `// Spec 1.1 forbids mixing z_call and @yield in one body…` 改成点名规则（`the spec's z-element classification …`），
+  61 处同形 ＋ `arraylist-local-cross.zig` 的变体按三行块整体重排（最长新增行 98 列；纯注释 ⇒ 正例不动）。
+  同时把“别让新引用再长回来”落成机制：`work/tools/check-spec-refs.py` 扫 `tests*/**/*.zig` 的 `Spec N.N` 引用，基线
+  `work/tools/spec-refs-allowlist.txt` 按 `(<path>, <section>)` 登记并写明每处靠的是哪条读法，**双向失败**（新引用 ⇒ FAIL；
+  基线条目已无对应引用 ⇒ FAIL，逼着删）；门接在 `run-reject.sh` 的术语锚点之后（**16 → 17 闸**）。余额
+  **45 处 / 37 对**：§1.1 must-contain 17 · §1.1 mix-ban 4 · §1.1 声明期 R 1 · §1.2 1 · §5.2 1 · §5.5 族 11 · reject 侧 4，
+  随触碰继续收。阴性/阳性对照均实测（新引用、作废条目、重复条目、基线缺失各 exit 1；命中条目 exit 0）。
+  水线：正 553/553、拒 63/63 ＋ 17 闸 `rc=0`、单元 64/64、探针 8/8，指纹 `e896741e`。
 
 ### D24 `LowerWriter.append` 零调用者（唯一入口是 `appendInstIndex`） · 死码 · 低危
 
@@ -1694,3 +1716,4 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 - 诊断 census（投递/块槽/yield/帧字节与填充）无条件跑，且 `abiSizeSema` 会顺带把相关类型的布局解析掉；它们只写 `log.debug`，但“诊断”这层现在也在影响编译期成本与布局解析时机（与 R3-21 的测量同族），需要时再归拢。
 - 零宽值的另两面（均实测）：`Result = void` 走 `void_result` 短路（无结果指针、无 store）；具名零宽类型 `Result = struct{}` 可正常降级（rc=0）；而匿名 `struct {}` 结果会在 `@spawn` 处被类型身份闸拒绝（`@spawn target must return Result ...`）——都不是本 pass 的缺陷，记作零宽类型在 z_fn 结果位上的既有行为。
 - 单元边界：本单元读完 `emitPlan` 到文件 8535（函数尾）；`z_lower.zig` 的 24 个单元至此全部读完 ✓（发现 D1–D41、疑点 Q1/Q2 待统一裁定）。
+  （2026-10-20 补：裁定已全部落地，D42/D43 亦已入账；当前状态见文件顶部“状态”节。）
