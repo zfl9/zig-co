@@ -54,16 +54,23 @@ selected explicitly: `./work/run-probe.sh -j8 perf-`. Their numbers and the inst
 `docs/review-report.md`. Their out-of-envelope siblings (four hundred levels) stay generated on
 demand, because timing those needs a build with the nesting envelope raised.
 
-## Staged 2026-10-18: the comptime-pruned suspension pair
+## Graduated 2026-10-19: the comptime-pruned suspension pair
 
-`zfn-pruned-yield.zig` and `zfn-pruned-yield-actor.zig` mark the boundary the z_fn classification gate
+`zfn-pruned-yield.zig` and `zfn-pruned-yield-actor.zig` marked the boundary the z_fn classification gate
 (AstGen's lexical "must contain z_call or @yield") and the lowering routes (which count AIR tags) leave
-between them: a `@yield` spelled only inside a branch with a comptime-known condition satisfies the gate
-and leaves no `z_yield` in the AIR, so no route claims the body. Both verdicts are REJECT, and each
-carries the evidence for one half of the finding: the first spawns the body from a plain function (the
-diagnostic names the spawn site), the second from a body the actor route claims (the diagnostic names the
-callee's declaration, and the claimed body still rolls back and reports, so the residual-pseudo trap holds).
-`docs/review-zlower.md` D8 holds the analysis and the disposition options; promotion waits on that ruling.
+between them: a `@yield` spelled only inside a branch with a comptime-known condition satisfied the gate
+and left no `z_yield` in the AIR, so no route claimed the body -- no frame type, no error, and the failure
+surfaced later from whatever spawned the function, as `z pass could not lower z_call: spawn_shape` pointing
+at the spawn site. The pair carried the evidence for each half of the finding: one spawned the body from a
+plain function, the other from a body the actor route claims.
+
+Both graduated into the positive suite. The pass now claims a body with no pseudo-instruction on a road of
+its own (the station-less leaf: a body with nothing to suspend at still needs its frame and the tail that
+marks the task done, which is the shape a spawn-only actor already proved), and the exit check reports a
+decline that rolled back to an empty body by name instead of only a leftover pseudo-instruction. The
+positive tests assert the child's own result, so the body is observed to have run: the plain spawn drives
+it to `done == 7`, and the actor shape spawns it, suspends with the handle live, and drives it to the same
+value. `docs/review-zlower.md` D8 holds the analysis and the landed disposition.
 
 ## Graduated 2026-10-19: the switch-arm drive/search reach
 

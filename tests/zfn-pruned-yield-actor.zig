@@ -1,29 +1,37 @@
-// Probe: the same unlowerable callee, spawned from a body the actor route claims.
-//
-// `mid` has a real @yield and a spawn in its AIR, so the actor route claims it. The spawn of
-// `leaf` cannot resolve the child frame type (leaf's body is never lowered: every suspension
-// point it spells sits in a pruned branch), which is the case the residue check hedges on
-// (`claimed` is true, so a residual pseudo-instruction is not reported).
 const std = @import("std");
 
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
+
+// The same pruned declaration, spawned from a body the actor route claims and then really driven.
+// The spawn expansion has to resolve the child's frame type -- the step that used to fail with
+// "the child registered no frame type" -- and the child's result travels back through the parent's
+// drive loop, so the child body is observed to have run rather than merely to have been accepted.
 const enabled = false;
 
-z_fn leaf() void {
+z_fn leaf() u32 {
     if (enabled) {
-        @yield();
+        _ = @yield();
     }
+    return 7;
 }
 
-z_fn mid(gpa: std.mem.Allocator) void {
-    const sub = @spawn(gpa, leaf, .{}) catch return;
-    _ = sub;
-    @yield();
+z_fn mid(gpa: std.mem.Allocator) u32 {
+    const sub = @spawn(gpa, leaf, .{}) catch return 0;
+    // Suspend between the spawn and the drive: the child handle stays live across the suspension.
+    _ = @yield();
+    while (sub.state == .yielded) @resume(sub, .{});
+    if (sub.state != .done) return 1;
+    return sub.state.done;
 }
 
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
-    // The compile outcome is the subject here; driving it would need a ResumeArg value.
     const rt = try @spawn(gpa, mid, .{gpa});
-    _ = rt;
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state != .done) return error.WantDone;
+    if (rt.state.done != 7) return error.WantChildResult;
 }
