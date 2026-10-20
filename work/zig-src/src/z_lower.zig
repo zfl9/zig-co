@@ -116,9 +116,9 @@ const max_body_nesting = 1024;
 /// site with the context type's own default value), entry, alloc_align, alloc_size, state, canceling },
 /// frame tuple = { pc, params, locals, spills, child } (param/local/spill slots always derive as
 /// 1+idx, no separate constants). The task indices are declaration indices, and TaskHead.resolve
-/// below proves that
-/// each one still names its field and carries the type the emitted AIR assumes, so reordering or
-/// renaming the declaration in ztask.zig fails lowering instead of addressing the wrong field.
+/// below proves that each one still names its field and carries the type the emitted AIR assumes,
+/// so reordering or renaming the declaration in ztask.zig panics at the first actor body instead of
+/// addressing the wrong field.
 /// The frame side needs no table beyond pc, and tests/task-head-layout pins the head budget.
 ///
 /// The task and frame constants above are field *indices* into a type's field tables, whose API is
@@ -185,48 +185,64 @@ fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool
     return null;
 }
 
-fn variantMatches(
-    tag_type: InternPool.LoadedEnumType,
-    ip: *const InternPool,
-    comptime name: []const u8,
-    comptime expected: u32,
-) bool {
-    return (variantIndexByName(tag_type, ip, name) orelse return false) == expected;
-}
-
 /// The Task head as the pass addresses it. Nothing is trusted by position: every reserved field
 /// is resolved by name and compared against the layout constant the emitter encodes, its type is
 /// checked against the AIR the emitter builds for it (u32 frame offset and allocation size, bool
 /// cancel flag, pointer entry, tagged union state), and the state variants are proved to sit in
-/// the order the tag constants name. A mismatch fails lowering loudly - without this the pass
-/// would silently address whichever field now occupies the old index.
+/// the order the tag constants name.
+///
+/// A mismatch panics. The head type is declared by this compiler's own `lib/std/ztask.zig`, so no
+/// user program can move a field, change its type or reorder a variant: a disagreement here means
+/// two compiler files stopped agreeing, and declining would report "not supported yet" for a program
+/// that is not the one that needs fixing (`docs/zpass-policy.md`, "In-process failures").
 const TaskHead = struct {
     state_union_ty: Type,
     tag_ty: Type,
     result_ty: Type,
     entry_ty: Type,
 
-    fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!?TaskHead {
+    /// Resolve one reserved field by name and prove it sits at the index the emitter encodes.
+    fn fieldIndex(
+        struct_type: InternPool.LoadedStructType,
+        ip: *const InternPool,
+        name: []const u8,
+        expected: usize,
+    ) usize {
+        const idx = structFieldIndexByName(struct_type, ip, name) orelse
+            ice("Task head has no field '{s}'", .{name});
+        if (idx != expected) {
+            ice("Task head field '{s}' sits at index {d}, the layout constant is {d}", .{
+                name, idx, expected,
+            });
+        }
+        return idx;
+    }
+
+    fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!TaskHead {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
-        const struct_type = zcu.typeToStruct(task_ty) orelse return null;
-        const ctx = structFieldIndexByName(struct_type, ip, "ctx") orelse return null;
-        const entry = structFieldIndexByName(struct_type, ip, "entry") orelse return null;
-        const alloc_align = structFieldIndexByName(struct_type, ip, "alloc_align") orelse return null;
-        const alloc_size = structFieldIndexByName(struct_type, ip, "alloc_size") orelse return null;
-        const state = structFieldIndexByName(struct_type, ip, "state") orelse return null;
-        const canceling = structFieldIndexByName(struct_type, ip, "canceling") orelse return null;
-        if (ctx != z_task_field_ctx) return null;
-        if (entry != z_task_field_entry) return null;
-        if (alloc_align != z_task_field_alloc_align) return null;
-        if (alloc_size != z_task_field_alloc_size) return null;
-        if (state != z_task_field_state) return null;
-        if (canceling != z_task_field_canceling) return null;
-        if (task_ty.fieldType(alloc_align, zcu).toIntern() != .u32_type) return null;
-        if (task_ty.fieldType(alloc_size, zcu).toIntern() != .u32_type) return null;
-        if (task_ty.fieldType(canceling, zcu).toIntern() != .bool_type) return null;
+        const struct_type = zcu.typeToStruct(task_ty) orelse ice("Task head is not a struct", .{});
+        // The ctx index is asserted but not carried: every reader of that field reaches it through
+        // the named lookup itself (`&@task().ctx`, the head's `ctx` store, `init`), never by index.
+        _ = fieldIndex(struct_type, ip, "ctx", z_task_field_ctx);
+        const entry = fieldIndex(struct_type, ip, "entry", z_task_field_entry);
+        const alloc_align = fieldIndex(struct_type, ip, "alloc_align", z_task_field_alloc_align);
+        const alloc_size = fieldIndex(struct_type, ip, "alloc_size", z_task_field_alloc_size);
+        const state = fieldIndex(struct_type, ip, "state", z_task_field_state);
+        const canceling = fieldIndex(struct_type, ip, "canceling", z_task_field_canceling);
+        if (task_ty.fieldType(alloc_align, zcu).toIntern() != .u32_type) {
+            ice("Task head field 'alloc_align' is not u32", .{});
+        }
+        if (task_ty.fieldType(alloc_size, zcu).toIntern() != .u32_type) {
+            ice("Task head field 'alloc_size' is not u32", .{});
+        }
+        if (task_ty.fieldType(canceling, zcu).toIntern() != .bool_type) {
+            ice("Task head field 'canceling' is not bool", .{});
+        }
         const state_union_ty = task_ty.fieldType(state, zcu);
-        if (state_union_ty.zigTypeTag(zcu) != .@"union") return null;
+        if (state_union_ty.zigTypeTag(zcu) != .@"union") {
+            ice("Task head field 'state' is not a tagged union", .{});
+        }
         // The tag type is read below, and only a resolved union has one: `unionTagType` asserts that
         // the field types are resolved. Resolving the task struct does not resolve the field types
         // of a union it contains, and the only other reader of this union - the guard synthesis -
@@ -235,17 +251,31 @@ const TaskHead = struct {
         // actor body passes, keeps the pass independent of who else looked at the type first.
         try state_union_ty.resolveFields(pt);
         // Ask for the tag type before decoding the union: an untagged union has no variant order
-        // to check and must decline here rather than reach the tag decoder.
-        const tag_ty = state_union_ty.unionTagType(zcu) orelse return null;
-        const union_type = zcu.typeToUnion(state_union_ty) orelse return null;
+        // to check, so it must stop here rather than reach the tag decoder.
+        const tag_ty = state_union_ty.unionTagType(zcu) orelse ice("Task state union is untagged", .{});
+        const union_type = zcu.typeToUnion(state_union_ty) orelse
+            ice("Task state union does not decode", .{});
         const tag_type = union_type.loadTagType(ip);
-        if (!variantMatches(tag_type, ip, "spawning", z_state_spawning)) return null;
-        if (!variantMatches(tag_type, ip, "yielded", z_state_yielded)) return null;
-        if (!variantMatches(tag_type, ip, "resuming", z_state_resuming)) return null;
-        if (!variantMatches(tag_type, ip, "done", z_state_done)) return null;
-        if (!variantMatches(tag_type, ip, "canceled", z_state_canceled)) return null;
+        const state_variants = [_]struct { name: []const u8, index: u32 }{
+            .{ .name = "spawning", .index = z_state_spawning },
+            .{ .name = "yielded", .index = z_state_yielded },
+            .{ .name = "resuming", .index = z_state_resuming },
+            .{ .name = "done", .index = z_state_done },
+            .{ .name = "canceled", .index = z_state_canceled },
+        };
+        for (state_variants) |variant| {
+            const found = variantIndexByName(tag_type, ip, variant.name) orelse
+                ice("Task state union has no '{s}' variant", .{variant.name});
+            if (found != variant.index) {
+                ice("Task state variant '{s}' sits at tag {d}, the layout constant is {d}", .{
+                    variant.name, found, variant.index,
+                });
+            }
+        }
         const entry_ty = task_ty.fieldType(entry, zcu);
-        if (entry_ty.zigTypeTag(zcu) != .pointer) return null;
+        if (entry_ty.zigTypeTag(zcu) != .pointer) {
+            ice("Task head field 'entry' is not a pointer", .{});
+        }
         return .{
             .state_union_ty = state_union_ty,
             .tag_ty = tag_ty,
@@ -3174,12 +3204,7 @@ fn decodeDriveChain(
     // head: the cancel road takes a byte-aligned pointer to the state union, which asks for
     // that union's alignment, and resolving layout is what supplies it.
     try task_ty.resolveLayout(pt);
-    const head = (try TaskHead.resolve(pt, task_ty)) orelse {
-        log.debug("decline step=drive-task-head pseudo=%{} task={}", .{
-            @intFromEnum(pseudo), @intFromEnum(task_ty.toIntern()),
-        });
-        return false;
-    };
+    const head = try TaskHead.resolve(pt, task_ty);
     const state_union_ty = head.state_union_ty;
     const tag_ty = head.tag_ty;
     const result_ty = head.result_ty;
@@ -4212,8 +4237,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     if (frame_start + frame_size > std.math.maxInt(u32)) {
         return spawnSkip("if (frame_start + frame_size > std.math.maxInt(u32))");
     }
-    const head = (try TaskHead.resolve(pt, task_ty)) orelse
-        return spawnSkip("TaskHead.resolve: task head fields no longer match the layout constants");
+    const head = try TaskHead.resolve(pt, task_ty);
     const state_union_ty = head.state_union_ty;
     const tag_ty = head.tag_ty;
     // User arg types (fetched all at once before synthesis-time appends).
@@ -8008,17 +8032,14 @@ fn emitPlan(
     // would run the caller's effectful tail after a cancel request.
     const task_ty_opt = zFnTaskType(zcu, func_index);
     // The actor bodies below read the task head directly (cancel flag, state union, frame
-    // offset). A head that drifted from the layout constants cannot be lowered, and the root
-    // actor reaches no spawn site that would have proved it, so every actor body is checked at
-    // the one entrance the flat emitter has.
+    // offset). A root actor reaches no spawn site that would have proved the head against the
+    // layout constants, so every actor body is proved at the one entrance the flat emitter has:
+    // the resolve call is the check, and it panics on a head that drifted.
     if (task_ty_opt) |task_ty| {
         // Field names and types are read here, and a root actor never passes a spawn site, so the
         // declaration is resolved before it is inspected.
         try task_ty.resolveFields(pt);
-        if ((try TaskHead.resolve(pt, task_ty)) == null) {
-            log.debug("decline step=task-head", .{});
-            return false;
-        }
+        _ = try TaskHead.resolve(pt, task_ty);
     }
     if (site_of.count() != 0 and task_ty_opt == null) {
         log.debug("decline step=task-ty", .{});
