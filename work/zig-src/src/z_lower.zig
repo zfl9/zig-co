@@ -193,8 +193,8 @@ fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool
 ///
 /// A mismatch panics. The head type is declared by this compiler's own `lib/std/ztask.zig`, so no
 /// user program can move a field, change its type or reorder a variant: a disagreement here means
-/// two compiler files stopped agreeing, and declining would report "not supported yet" for a program
-/// that is not the one that needs fixing (`docs/zpass-policy.md`, "In-process failures").
+/// two compiler files stopped agreeing, so the bug is the disagreement, not the program, and
+/// declining would report "not supported yet" against code that is not the one at fault.
 const TaskHead = struct {
     state_union_ty: Type,
     tag_ty: Type,
@@ -1476,8 +1476,8 @@ pub fn zLowerFnBody(
             // already recorded (`failed_analysis` holds Sema's diagnostics), and the user is about to
             // read that error. A second, compiler-flavoured line next to their typo reads like a bug
             // report; `--debug-log z_lower` still shows it to whoever is chasing a compiler problem.
-            // `pseudo residue: ...` is listed under the debug-gated condition lines in
-            // `docs/zpass-policy.md` ("Diagnostics"), and the always-on family there requires a gate.
+            // This is a condition line rather than a diagnosis, so it stays behind the debug log;
+            // a line meant to be always-on would need a gate of its own instead.
             log.debug(
                 "pseudo residue: func={} pseudos={d} decline={s} detail={s} (already failing)",
                 .{ @intFromEnum(func_index), residue, decline_tag, decline_detail },
