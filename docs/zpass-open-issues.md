@@ -142,7 +142,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `e896741e9c29f7d2ab6b6d8f94960ea4ca4b2b1b0a89141ce9d38de7b248eeaa`
+指纹 `e06f068cf4b8cb301916dd73e8efa971308175ffbc22e5e10baa33fb34c6a37e`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
@@ -153,4 +153,5 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
 四条腿在 2026-10-20 深夜于回家机上逐条重测（此前的单元/探针读数测在 `9ceaef4b`，与 `e896741e` 只差两行注释）；
+`e06f068c` 是再往后两行注释改写（`z_lower.zig` 的 doc 指针改实述）后的重测，四条腿仍全绿。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。

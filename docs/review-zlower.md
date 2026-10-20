@@ -1828,7 +1828,12 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   没配门；两条都由处置落地时新写（`96d596df` 的 Q1、`59c9d24c` 的 D43），所以同一形状随新代码长回来。
 - **处置候选**：(a) 两条改实述（与 D23 同形）；(b) (a) ＋ 新增源码侧门（扫 `work/zig-src/src/z_*.zig` 注释里的
   `docs/` 与 `*.md`），把"别再长回来"变成机械判据——第一轮的 `check-spec-refs.py` 就是 (b) 的先例。
-- **本轮取 (a)**，落地随下一批（改源码 ⇒ 需重建＋水线重测）。(b) 待裁：要走它就得加水线闸（17 → 18）。
+- **2026-10-20 处置（取 (a)，指纹 `e06f068c`）**：两条都改成规则实述，源码不再出现 `docs/` 或 `*.md` 指针
+  （`grep -n "docs/\|\.md\b" work/zig-src/src/z_lower.zig` 无输出）。197 行改为"分歧本身才是 bug，decline 会
+  把 'not supported yet' 报给不该被指责的代码"；1480 行改为"这是条件行而非诊断，故留在 debug 日志后；
+  要常开就得自配门"。水线：正 553/553、拒 63/63 ＋ 17 闸 `rc=0`、单元 64/64、探针 8/8（`docs/zpass-open-issues.md`
+  的"现行水线"已同步到 `e06f068c`）。
+- **候选 (b) 未取**：源码侧的 `docs/`/`*.md` 指针门（加则 17 → 18 闸）等你裁。
 
 ### 记录级观察（U25，不算发现）
 
@@ -1839,3 +1844,46 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
 - `setPayload` 的 tag 集与读者侧 payload 编码逐一吻合（`block`/`loop`/`dbg_inline_block` ⇒ `ty_pl`；
   `cond_br`/`@"try"`/`switch_br`/`loop_switch_br` ⇒ `pl_op`），`try_ptr` 虽走 `ty_pl` 但不是容器、从不被改写；
   9 处调用的目标 tag 全在集合内（796/821/3351/4059/4072 为 block，3751/3757/3878/3938 为容器 owner）。
+
+## U26 记录（460–958）
+
+范围：`BodyRef`/`BodyCursor` 全族、`borrowBody`/`bodyRefOf`、`ice`/`gateFail`/`assertAlways`、`appendFieldPayload`/
+`actorFieldRef`、`TerminalSeq`、`resolveTerminalHook`、`appendTerminalHookSlot`、`fieldPtrBase`、`assertHookIsLastTouch`、
+`emitTerminalSequence`、`BaseRefs`/`actorRetTyOf`、`verifyLoweredAir`/`verifyBody`。本单元的改动来源：`16a38f71`（Q2）、
+`59b3cfa4`（D19 tripwire 加宽）、`8c2a7a64`（D40 drain 覆盖）、`12bdd494`（注释）。
+
+结论：**处置与实现一致，无新发现**。逐项核对：
+
+- **D42 视图窗口**：`emitTerminalSequence` 两处 payload 回填都是"size 走读 → `ensureUnusedCapacity` →
+  `appendSliceAssumeCapacity` → `setPayload`（活取 `dataPtrOf`）"，中间不持任何 `Air` 视图；`verifyBody` 的
+  `airViewOf` 只在无 append 的读循环里用。
+- **`outer_else` 容量**：带 canceling 时 3（`cancel_ptr`/`is_canceling`/`done_block`）＋ hook 2 ＋ join 1 ＝ **6**，
+  与注释的"Six is exact"一致；不带时 1＋2＋1 ＝ 4，数组仍是 6，写入下标最大 3。无越界。
+- **`verifyLoweredAir` 的锁**：主体在 `comp.mutex` 之外校验，drain 表在锁内迭代；`verifyBody` → `assertChildren`
+  全程不取 `comp.mutex`（`assertChildren` 2571–2580 只读 tag/data/extra 切片），**不会自锁死**。锁内 panic
+  无风险（进程即退）。
+- **Q2 断言的前件（第五问）**：这是本单元的重点。断言是 `z_ctx_validated != ctx_ty.toIntern() ⇒ ice`，而 `ctx_ty`
+  在 pass 侧来自**任务头的 `ctx` 字段类型**（`3227`/`4413`：`task_ty.fieldType(z_task_field_ctx, zcu)`），
+  头类型是 `zcu.z_task_ty` 的单槽记忆（第一个用到 z 特性的文件定下）。所以断言成立的前提是"整个编译只有一个
+  ctx"。**实测确认**（此前只有论证）：
+  - 代码依据：`zGetTaskTypes` 的 `pt.doImport(file_scope, "root")` 命中 `PerThread.zig:1985` 的
+    `if (mem.eql(u8, import_string, "root")) break :m zcu.root_mod;` —— "root" 是**编译根模块**，与来源
+    file scope 无关，故 `ZTaskContext` 只可能取根模块那一个。
+  - 探针（两模块、各声明一份结构相同的 `ZTaskContext`、各带 `on_finish` 打印自己的名字；见
+    `tests-probe/multi-module-context/`）：编译 rc=0、运行输出 **`hook=A` ×2**，即跨模块的 z_fn 也用根模块的
+    ctx 与钩子，无 ICE；这正是 Q2 断言想要的"单槽即全部真相"。
+  - 规格依据：`docs/zpass-final.md` §1.3 的标题与 §5.1 第 1 步写的都是 **root** `ZTaskContext`，与非根模块
+    声明无关，实现与规格一致。
+- **`bodyRefOf` 的减法**：现行 18 行只做"切片 → 偏移"，旧体（69 行）的成员遍历职责已挪到 `ownerBodyOf`
+  （U30 复核是否有遗漏职责）。
+
+### 记录级观察（U26，不算发现）
+
+- **模块级 `ZTaskContext` 被静默忽略**：非根模块声明同名类型不报错、也不生效（探针即此形状）。规格只承诺 root，
+  故不算缺陷；但"用户写了 `on_finish` 却永不调用"这一面值得在 `z-guide.md` 里有一句（是否补，待你定）。
+- **`@spawn`＋`@resume` 而无 `@yield`/`z_call` 的 z_fn 被拒**，报文 `z_fn must contain z_call or @yield`。
+  这是 `docs/zpass-final.md` §1.1 分类约束的原话（compositor＝含 `z_call`、leaf＝含 `@yield`、"完全无 z 元素
+  ⇒ 编译错"），原语表里的 `@spawn`/`@resume`/`@cancel`/`@task` 不构成分类，故报文准确、非部分枚举。**不记发现**。
+- **`ice` 的 doc 只描述了一族**（"lowering tables 被误读或回滚时有活句柄"），而 Q1 之后另有两族也走 `ice`
+  （任务头漂移、ctx 校验失败）。措辞仍能覆盖（都是"读错了自己或另一个编译器文件的声明"），故不改；
+  若后续再出现第三类，应把 doc 改成按"谁能修"分族（与 `zpass-policy.md` 的三桶对齐）。
