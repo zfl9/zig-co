@@ -296,3 +296,24 @@ guard against upstream drift is the todo census already recorded in B9
   1 REJECT (packed bit fields -> tests-reject), 4 bugs (panic x3 + segfault x1
   -> tests-bug/). Verdict: everyday tricky-construct coverage expanded markedly, with guards
   misfiring on no normal construct; 4 new bugs await fixes.
+
+## Not run-probe runnable (2026-10-20): the two-module context control
+
+`multi-module-context/` pins the premise behind the pass's context assertion: one `ZTaskContext`
+governs a compilation, so the single `zcu.z_ctx_validated` slot is the whole truth and a body may
+compare its head's `ctx` field type against it. The engine compiles one file per case, so this pair
+cannot live under the suite glob; run it directly (from the repository root):
+
+```
+rm -rf work/tmp/mmc-cache work/tmp/mmc-gcache
+./work/zig-src/build/stage3/bin/zig build-exe --dep b \
+  -Mroot=tests-probe/multi-module-context/a.zig -Mb=tests-probe/multi-module-context/b.zig \
+  -femit-bin=work/tmp/mmc.out --cache-dir work/tmp/mmc-cache --global-cache-dir work/tmp/mmc-gcache
+./work/tmp/mmc.out
+```
+
+Expected: compile rc=0 and `hook=A` twice (the root module's hook, once per task). Module `b`
+declares its own `ZTaskContext` with its own `on_finish`; the pass must ignore it, because "root"
+resolves to `zcu.root_mod` and the spec's contract is the root scope's context. A regression that
+made the context per module would fire the pass's `z_ctx_validated` assertion here instead of
+printing `hook=B`, which is exactly the shape the assertion is there to catch.
