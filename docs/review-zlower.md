@@ -91,6 +91,10 @@
   真正被引用的只是两条 rollback 日志字符串（普查工具在读）。
 - 处置建议:要么把两个 bool 合成一个 `claimed_shape`(日志文本保持不动),要么在字段注释里点明"区分只为日志/台账"。
 - **2026-10-19 处置（Batch B）**：字段 doc 点明“leaf/comp 的区分只喂 rollback 日志文本；决策一起读两个 flag”（保留双 flag，不合并）。
+- **2026-10-20 处置（随两相流水线合并，至此全清）**：三并一 —— `lowered_leaf`/`lowered_comp`/`lowered_actor` →
+  `ZFnRecord.lowered`，`is_leaf_shape` 删除，rollback 日志并为一条 `zassert z_fn rollback func=…`。前一笔
+  “保留双 flag”由此取代。顺带核实了上一笔里“普查工具在读日志字符串”的说法：`work/tools/`、`work/*.sh` 与
+  `tests*/` 都没有 grep 这三条串（只有 `docs/zpass-policy.md` 的日志词表引用，已同步改写成单条）。
 
 ### D4 `BodyRef.at` 无任何调用者 · 冗余与死码 · 低危
 
@@ -215,6 +219,22 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
     读数**逐字不变**（无新增追加者 ⇒ 借出审计仍 `59 impure scopes`、walk lockstep 仍 `extra_rows=34`）。
   - **活文档**：`zpass-roadmap.md` 头部“最后一个形状缺口”改成三个（本笔之前已收两个：switch 臂 `494ecbb2`、
     零宽 switch `afb3de26`）；`z-guide.md` §5 标题补一句“合法形状的拒绝缺口已无已知项（台账 D17/D8）”。
+- **2026-10-20 后续（路由合并为两相，行为不变，指纹 `7b88dbfc`）**：按用户裁定的流水线模型，把 `zLowerFnBody` 的
+  三条互斥路由改成**两相**——相一（`driver_pseudos = spawn + resume + cancel > 0` ⇒ `expandDrive`＋`expandSpawn`，
+  **所有**函数，普通函数到此为止）、相二（`is_z_fn` ⇒ `lowerBody` **一律**跑，`@task()` 的 bitcast 改写就在其中）。
+  `pseudos_none` 特例随之删除（“z_fn 一律 lower”直接涵住它），三个 lowered 标志并成一个 `lowered`（见 D3）。
+  回滚语义不变：z_fn 的快照在**相一之前**取（展开产物随体一起回滚），普通函数照旧不取（就地展开、失败即编不过，
+  残留报告已足以失败）；`snapshot` 缺失而走到 restore 属内部不变量违反 ⇒ `ice`。
+  - **自检当场抓到的错**：第一版“禁用混用”的 ICE 写成 `call > 0 && yield > 0`，把 `@spawn`＋`@yield` 的**合法**体判成
+    ICE（编译器 panic，`zfn-pruned-yield-actor` 回归）。原因：`@spawn` 的内建 `z_call` 就在 AIR 里（`Air.ZSpawn.call`），
+    并非展开才出现。判据改为 `z_call_count > z_spawn_count`（每个 spawn 恰好一枚内建 call ⇒ 差额即源码拼出来的 call），
+    并补 `call < spawn` 的 ICE 兜住这条结构事实；更正后全套 551/551 只崩零次。
+  - 水线（指纹 `7b88dbfc`）：正 **551/551**（新增 `tests/zcall-pruned-callee.zig`：组合子 `z_call` 调零站点体、
+    体内普通 `defer`、终态 `@cancel` 是 no-op 三条断言）、拒 63/63 ＋ 16 闸（`rc=0`）、单元 64/64、探针 8/8；
+    读数只动一处：术语锚点 **83 → 82**（词表 `leaf`/`comp` 两行合成一行，属预期）。`--debug-log z_lower` 抽查四个
+    形状（零站点 leaf、spawn＋yield 的 actor、双角色 callee、普通函数多任务）均为 0 decline／0 zassert／0 ICE。
+  - **活文档**：`zpass-policy.md` 的日志词表由“三条 rollback 串、按路由区分”改为单条 `zassert z_fn rollback func=…`；
+    `zpass-glossary.md` 的“五域”表改为“两相 ＋ 两族展开”，`leaf`/`comp` 明确降为形状词（不再是 lowering 路由）。
 
 ### D9 `assertLowered`/`assertChildren` 的 "switch arms v1 skipped" 末行与实现不符 · 文档漂移 · 低危（含对 U4 记录的一次更正）
 

@@ -5,14 +5,13 @@
 > 不靠 grep 反推。条目 = 术语 → 一句话定义 → 代码锚点（函数名 / 当前行号）。
 > 更新纪律：改代码时若动了表中概念，顺手更新本表（与 AGENTS §5 同列自查项）。
 
-## 域划分（pass 五域）
+## 流水线划分（两相 ＋ 两族展开）
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| leaf | 直线/简单双臂形状的 lowering 域（无嵌套子帧调用） | `ZFnRecord.lowered_leaf` |
-| comp | compositor 域：含嵌套子帧调用的形状（multi-station） | `ZFnRecord.lowered_comp` |
-| drive | resume/cancel 合成（actor 驱动帧） | `driveActorInner` / `expandDrive` |
-| spawn | z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
+| leaf / comp | z_fn 体的两种**语义**形（leaf 只含 `@yield`，comp 只含 `z_call`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 z_fn lowering 路吃下全部形状 | `ZFnRecord.lowered` |
+| drive | 相一（展开）：resume/cancel 合成（actor 驱动帧） | `driveActorInner` / `expandDrive` |
+| spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 
 ## 结构概念
 

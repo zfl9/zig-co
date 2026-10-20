@@ -121,9 +121,10 @@ Kept, permanently (`log.debug`, env-gated):
     and early stops.
   * `zassert: ...` -- self-verification failures (dangling operand, residual pseudo-instruction, emission
     order). These only print when an invariant actually broke.
-  * `zassert leaf/comp/actor rollback func=...` -- rollback notices: lowering admitted the input
-    but post-pass verification failed, so the snapshot was restored. Kept distinct per route
-    because censuses and bug reports quote them.
+  * `zassert z_fn rollback func=...` -- rollback notice: the z_fn body admitted the input but
+    post-pass verification failed, so the snapshot was restored (the body went back to its pristine
+    form). One line for every z_fn body: the pass runs the expansions and the lowering as two
+    phases, not as separate routes, so there is no per-route distinction left to name.
   * condition lines: `pseudo residue: ...`, `spawn skip: <reason>`,
     `resume decode-fail`, `resume inner-fail`.
 
