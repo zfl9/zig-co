@@ -5094,7 +5094,12 @@ const OrderWalk = struct {
                 },
                 .switch_br, .loop_switch_br => {
                     try self.record(inst);
-                    const unwrapped = airViewOf(self.sema).unwrapSwitch(inst);
+                    // Name the view: it copies the extra table's pointer and length, so the window it
+                    // is good for ends at the next append (the trap `writeSwitchBody` documents).
+                    // This walk records into its own lists and appends nothing, so the case slices
+                    // stay borrowed from a store that does not move.
+                    const view = airViewOf(self.sema);
+                    const unwrapped = view.unwrapSwitch(inst);
                     var case_iter = unwrapped.iterateCases();
                     while (case_iter.next()) |switch_case| {
                         const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse return false;
@@ -7077,7 +7082,11 @@ const Emitter = struct {
                     defer case_ranges.deinit(self.gpa);
                     var else_body_id: u32 = undefined;
                     {
-                        const unwrapped = airViewOf(self.sema).unwrapSwitch(inst);
+                        // Named for the window's sake: the case slices are borrowed from this view,
+                        // and the collection below appends nothing (the emitting walk follows the
+                        // reservation rule instead).
+                        const view = airViewOf(self.sema);
+                        const unwrapped = view.unwrapSwitch(inst);
                         var case_iter = unwrapped.iterateCases();
                         while (case_iter.next()) |switch_case| {
                             const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse {
