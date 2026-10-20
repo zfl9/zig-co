@@ -1337,15 +1337,26 @@ pub fn zLowerFnBody(
     // body, so the two are the same work here and differ only in which bookkeeping flag the
     // caller reads afterwards. The exclusive-or is what keeps the banned mix out, exactly as the
     // two separate predicates did.
+    //
+    // A body whose every z construct sat in a branch Sema pruned has no pseudo-instruction at all:
+    // the front end judges the source form (the declaration spells a `@yield`) and this route judges
+    // the AIR, so neither sees the other's fact. The emitter carries a body with no station (a
+    // spawn-only actor is one), and a body with no calls has nothing to forward, so the shape is
+    // laid down as a leaf with nothing to suspend at. Claiming it here is what keeps an accepted
+    // declaration from falling through every route: unclaimed, the body registers no frame type and
+    // the failure surfaces later from whatever touched it first -- a spawn names its own site, as
+    // `z_call ... spawn_shape`, pointing away from the declaration that is actually misshapen.
+    const pseudos_none = record.z_yield_count == 0 and record.z_call_count == 0 and
+        record.z_spawn_count == 0 and record.z_resume_count == 0 and record.z_cancel_count == 0;
     if (is_z_fn and record.z_spawn_count == 0 and record.z_resume_count == 0 and record.z_cancel_count == 0 and
-        (record.z_yield_count > 0) != (record.z_call_count > 0))
+        ((record.z_yield_count > 0) != (record.z_call_count > 0) or pseudos_none))
     {
         // Snapshot + assert + rollback (restore the pre-lowering state on anything but success;
         // orphaned mutations never leak - the institutional backstop of the
         // mutate-then-read-only principle).
         var plain_snapshot = try ZSnapshot.capture(sema, func_index);
         defer plain_snapshot.release(sema);
-        const is_leaf_shape = record.z_yield_count > 0;
+        const is_leaf_shape = record.z_yield_count > 0 or pseudos_none;
         const ok_plain = try lowerBody(pt, func_index, sema, &decline);
         if (ok_plain and try assertLowered(sema)) {
             if (is_leaf_shape) record.lowered_leaf = true else record.lowered_comp = true;
@@ -1416,7 +1427,17 @@ pub fn zLowerFnBody(
     // decline restores the pristine body, where table presence equals reachability.
     const claimed = record.lowered_leaf or record.lowered_comp or record.lowered_actor;
     const residue = countZPseudos(sema);
-    if (residue != 0 and (!is_z_fn or !claimed)) {
+    // An unclaimed body reaches this check two ways: it kept a pseudo-instruction, or the road that
+    // ran declined and rolled the body back to one that never carried any (every z construct sat in a
+    // branch Sema pruned). The first report names the leftover; the second has nothing to point at,
+    // so it names the decline -- without it the declaration would fail here silently and surface
+    // later from whatever touched the function first.
+    const unclaimed_residue = residue != 0 and (!is_z_fn or !claimed);
+    const unclaimed_empty = residue == 0 and is_z_fn and !claimed and switch (decline) {
+        .none => false,
+        else => true,
+    };
+    if (unclaimed_residue or unclaimed_empty) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
             const decline_tag: []const u8 = @tagName(decline);
             const decline_detail: []const u8 = switch (decline) {
@@ -1433,24 +1454,30 @@ pub fn zLowerFnBody(
             // (no `failed_analysis` entry) and never queues it for codegen.
             return error.AnalysisFail;
         } else {
-            const kind = firstResidueTag(sema) orelse gateFail("residue without a residual tag");
+            // A leftover names itself; a body the decline rolled back has none, so the declaration
+            // is the subject instead.
+            const kind: ?Air.Inst.Tag = if (unclaimed_residue)
+                firstResidueTag(sema) orelse gateFail("residue without a residual tag")
+            else
+                null;
+            const subject: []const u8 = if (kind) |tag| @tagName(tag) else "this z_fn";
             const err_msg = switch (decline) {
                 .survey => |survey_reason| switch (survey_reason) {
                     .nest_depth => try sema.errMsg(
                         fn_src,
                         "z pass could not lower {s}: control-flow nesting deeper than {d} levels is not supported",
-                        .{ @tagName(kind), max_body_nesting },
+                        .{ subject, max_body_nesting },
                     ),
                     else => try sema.errMsg(
                         fn_src,
                         "z pass could not lower {s} ({s})",
-                        .{ @tagName(kind), @tagName(survey_reason) },
+                        .{ subject, @tagName(survey_reason) },
                     ),
                 },
                 .plan_audit => |audit_reason| try sema.errMsg(
                     fn_src,
                     "z pass could not lower {s}: {s}",
-                    .{ @tagName(kind), audit_reason },
+                    .{ subject, audit_reason },
                 ),
                 // The construct is the subject here, not a residual pseudo-instruction: naming
                 // the untouched one would point the user away from the instruction the walk
@@ -1470,12 +1497,12 @@ pub fn zLowerFnBody(
                 .none => try sema.errMsg(
                     fn_src,
                     "z pass could not lower {s}: unknown",
-                    .{@tagName(kind)},
+                    .{subject},
                 ),
                 else => try sema.errMsg(
                     fn_src,
                     "z pass could not lower {s}: {s}",
-                    .{ @tagName(kind), @tagName(decline) },
+                    .{ subject, @tagName(decline) },
                 ),
             };
             return sema.failWithOwnedErrorMsg(null, err_msg);
