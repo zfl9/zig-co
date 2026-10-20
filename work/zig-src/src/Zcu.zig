@@ -212,6 +212,12 @@ z_actor_ret_ty: InternPool.Index = .none,
 /// z-pass: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
 /// consults it when it refuses a user store to a head field the pass owns.
 z_task_ty: InternPool.Index = .none,
+/// z-pass: the context type whose `init` and `on_finish` signatures Sema has validated
+/// (`.void_type` when the root declares no `ZTaskContext`). One context governs a compilation
+/// (`zGetTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
+/// asserts it before filling in the actor ABI, turning "Sema already checked" into a checked fact
+/// rather than a comment. Guard: comp.mutex (written once, in the task-info slow path).
+z_ctx_validated: InternPool.Index = .none,
 /// z-pass: z_call edges between z_fns (caller instance -> callee instances), recorded by
 /// Sema. A synthesized frame embeds the frames of every z_call target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes

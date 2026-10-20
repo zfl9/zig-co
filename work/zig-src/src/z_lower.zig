@@ -560,13 +560,23 @@ const TerminalSeq = struct {
 /// so resolving the hook costs zero instructions: intern the pointer, hand its ref to the
 /// emitter. Returns null when the context type declares no hook (the emitter then plants a
 /// placeholder, keeping one shape for both cases). Mirrors `Sema.lookupInNamespace` (public
-/// declarations first, then private ones -- a hook is an ordinary member); Sema already
-/// validated the signature and queued the body, and lowering runs after analysis, so the
-/// `ensureNavValUpToDate` below only states that reliance.
+/// declarations first, then private ones -- a hook is an ordinary member).
+///
+/// The signature is not re-read here, and the reason is a producer the pass can name: `funcCommon`
+/// routes every z_fn declaration through `zRecordUserRetTy`, which calls `zGetTaskInfo` before any
+/// body is analyzed, and that slow path validates `on_finish` (arity, `*@This()`, `*@Task()`, void
+/// return, no comptime/generic/variadic parameters) and publishes the context type in
+/// `zcu.z_ctx_validated`. One context governs the compilation, so the one slot is the whole truth.
+/// The assertion below reads the slot instead of trusting the comment: a path that lowers an actor
+/// without that analysis fails loudly here rather than emitting a call with a signature nobody
+/// checked. `ensureNavValUpToDate` is the same reliance stated for the hook's body.
 fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const gpa = pt.zcu.gpa;
+    if (zcu.z_ctx_validated != ctx_ty.toIntern()) {
+        ice("terminal hook resolved against a context type Sema never validated", .{});
+    }
     if (ctx_ty.toIntern() == .void_type) return null;
     if (ctx_ty.zigTypeTag(zcu) != .@"struct") return null;
     const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
@@ -1298,6 +1308,16 @@ pub fn zLowerFnBody(
     const zcu = pt.zcu;
     const func = zcu.funcInfo(func_index);
     const is_z_fn = Type.fromInterned(func.ty).isZFn(zcu);
+    // Every z_fn body is laid down against the actor ABI the context type defines: head field order,
+    // result slot, and the `init`/`on_finish` signatures the pass calls without re-reading them. Sema
+    // publishes that type after validating both signatures, so assert it was published before a body
+    // is lowered. Presence only here: the identity is compared at the two places that spell the shape
+    // out (the terminal hook and the spawn head's ctx field), because deriving the type from the task
+    // type's field table does not work on every path (an inferred-error-set spawn re-enters body
+    // analysis while that instantiation is still being resolved).
+    if (is_z_fn and zcu.z_ctx_validated == .none) {
+        ice("z_fn body lowered before Sema validated its context type", .{});
+    }
 
     var record: ZFnRecord = .{ .is_z_fn = is_z_fn };
     // First decline cause for the terminal report; funnels below mark it, leaf sites untouched.
@@ -4361,6 +4381,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // address but no bytes: the field pointer and the `init` call are still emitted, while the
     // default-value store is skipped (there is nothing to write).
     const ctx_ty = task_ty.fieldType(z_task_field_ctx, zcu);
+    // The head's ctx field is filled from this type, either with Sema's default value or by calling
+    // `init` -- whose signature Sema validated against this same type. Assert the identity instead of
+    // trusting it, so a second context appearing in a compilation cannot be used silently.
+    if (zcu.z_ctx_validated != ctx_ty.toIntern()) {
+        ice("spawn head built from a context type Sema never validated", .{});
+    }
     const ctx_size = ctx_ty.abiSizeSema(pt) catch return spawnSkip("const ctx_size = ctx_ty.abiSizeSema(pt)");
     {
         const ctx_ptr_idx = try writer.appendFieldPtr(

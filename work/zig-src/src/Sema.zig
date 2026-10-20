@@ -7412,6 +7412,11 @@ fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
             }
         }
     }
+    // Both hooks are now checked against the one context type this compilation has, so publish it:
+    // the pass fills in the actor ABI from the same type and asserts this slot before trusting the
+    // signatures it does not re-read (`resolveTerminalHook`, the spawn head's ctx field). Same lock
+    // story as `z_task_ty` above -- this path already runs under the compilation mutex.
+    zcu.z_ctx_validated = ctx_ty.toIntern();
     // `!*@Task()`: explicit error set (spawn failure only OOM, no deduction needed).
     const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
     const oom_set_ty = Type.fromInterned(try ip.getErrorSetType(gpa, pt.tid, &.{str_oom}));
