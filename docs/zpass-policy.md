@@ -13,20 +13,53 @@
 
 | Mechanism | Count | Meaning | Phase |
 |---|---|---|---|
-| `return false` | 177 | Routine shape mismatch: this input is not admitted. No mutation (rollbackable); the caller falls back or propagates. | Survey gates + assembly gates (pre-append) |
-| `assertAlways(ok, why)` | 2 | Always-on invariant assertion of an internal law (pseudo-instruction placement in the census). Failure = compiler bug, never input shape. | Inline, next to the law |
-| `assert*` | 8 | Post-pass self-verification of the pass's own output (snapshot + rollback kit: 3 functions, `assertLowered` x2 / `assertChildren` x2 / `assertEmitOrder` x4 call sites). Failure = compiler bug, never input shape. | After rewrite, before Liveness |
-| `gateFail(why)` | 9 | Post-rewrite fail-fast for gate-guaranteed impossibilities. Also usable where a value must still be produced (`orelse`, `catch`, `else =>`). Every site names the violated law. Never for input rejection. | Post-gate assembly |
+| `return false` | 171 | Routine shape mismatch: this input is not admitted. No mutation (rollbackable); the caller falls back or propagates. | Survey gates + assembly gates (pre-append) |
+| `declineMark(reason)` | 7 | Records the first cause when the fallback already mutated AIR (an expansion ran, or the body was rewritten). The report at the declaration reads it; a plain `false` after a mutation would lose the reason. | Post-append decline paths |
+| `assertAlways(ok, why)` | 18 | Always-on assertion of an internal law the pass itself must uphold (pseudo-instruction placement in the census, body handles). Failure = compiler bug, never input shape. | Inline, next to the law |
+| `assert*` | 8 | Post-pass self-verification of the pass's own output (snapshot + rollback kit: 3 functions, `assertLowered` x1 / `assertChildren` x3 / `assertEmitOrder` x4 call sites). Failure = compiler bug, never input shape. | After rewrite, before Liveness |
+| `gateFail(why)` | 18 | Post-rewrite fail-fast for gate-guaranteed impossibilities. Also usable where a value must still be produced (`orelse`, `catch`, `else =>`). Every site names the violated law. Never for input rejection. Panics through `ice`. | Post-gate assembly |
+| `ice(fmt, args)` | 14 | Internal invariant violated: the facts the compiler states about its own program contradict each other, so nothing the user writes could have produced it. Panics with the violated fact. | Anywhere |
 | `unreachable` | 0 | Banned in this pass: undefined behavior in a Release-built compiler (see the section below). The 2026-09-12 cleanup converted 29 sites; the last 5 stragglers followed on 2026-09-22. | - |
 
-Decision ladder: predicate mismatch -> `false`; own-output invariant -> `assert*`;
-gate-excluded case -> `gateFail`. The gate `return false`s are spec clauses with probe coverage and
-are never deleted for line-count reasons.
+Counts are call sites as of 2026-10-20 (each function definition counts once when recounted):
+`grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertChildren(\|assertEmitOrder(' work/zig-src/src/z_lower.zig | sort | uniq -c`
+
+Decision ladder: predicate mismatch -> `false`; mutated-then-declined -> `declineMark` plus the named
+report; own-output invariant -> `assert*` (or `gateFail` where a value must still be produced); internal
+invariant or gate-guaranteed impossibility -> `ice`/`gateFail`. The bucket test below decides which of
+these a check gets. The gate `return false`s are spec clauses with probe coverage and are never deleted
+for line-count reasons.
 
 Retired, do not reintroduce without a live caller and a Diagnostics entry below: `return .rejected`
 (the `PlantSurveyOutcome` survey-union channel, died with `plantSurveyShape`) and `todo(cond, why)`
 (the admitted-but-unimplemented gap log; zero callers since the flat-emitter closeout, helper
 deleted 2026-09-22).
+
+## In-process failures: which identity a failure gets
+
+Ruling (user, 2026-10-20): classify a failure by **who can fix it**, not by where the check sits, and
+write the bucket into every new check instead of re-deriving it each time.
+
+| Bucket | Test: if this check fails, what can the user change? | Mechanism |
+|---|---|---|
+| User-writable shape | Their program. Reachable from source, even when the answer is "not supported yet". | `return false` (pre-append, no mutation), or `declineMark(reason)` plus the named report at the declaration. Located diagnostic, never silent. |
+| Compiler self-verification | Nothing: the pass is judging the body it just wrote against its own laws. | The snapshot-and-rollback kit (`assertLowered`/`assertChildren`/`assertEmitOrder`: restore the pristine body, log `zassert … rollback`, decline `emit_shape` at the declaration), and `gateFail` where a value must still be produced. |
+| Internal invariant | Nothing, and their program is not involved: two layers of the compiler disagree about a program the compiler built itself, or a registration step contradicted a law the data model states. | `ice()`: panic with the violated fact. A graceful decline here would send the search into the user's program, which cannot be the cause. |
+
+`gateFail` panics through `ice` ("gate-guaranteed invariant violated: …"), so the loud family is `ice`
+and `gateFail`. The `assert*` trio stays non-panicking on purpose: the rollback restores the body, so a
+located failure is still available and one broken body does not hide the rest of the compilation. Every
+other exit is a decline.
+
+Live examples: a body holding both a source `z_call` and `@yield` (the front end admits one or the
+other) -> `ice`; a `z_spawn` without its synthesized `z_call` -> `ice`; a z_fn lowered without a
+snapshot -> `ice`; a switch operand of zero width -> named decline
+(`body-walk-loop-switch-zero-width`); a failed post-pass verification -> `zassert … rollback` plus
+`emit_shape`.
+
+Two rules follow. First, a check does not move buckets to make its message prettier: the mixed-shape
+guard was a route condition once, and it is an `ice` now that the routes are two phases. Second, an
+`ice` message names the two facts that disagree, never just "unreachable" (banned outright below).
 
 ## Borrow discipline (AIR tables move on append)
 

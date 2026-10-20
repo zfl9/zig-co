@@ -745,6 +745,21 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - **2026-10-19 处置**：结构已按上述窗口落地（与 D17 同一提交）：先 size → 保留 → **重新取视图** → 写阶段全 `AssumeCapacity`；
   函数注释写明“视窗”规则，并注明“跨 append 用旧视图读旧 payload 的偏移是安全的（偏移都在旧长度内），但读不到新追加内容”这层边界。
 
+### D43 已失败的编译仍以 `log.err` 打 `pseudo residue: …`，用户自己的错误旁多出一条像内部错误的行 · 诊断面 · 低危
+
+- **2026-10-20 新增（复核 Q1 时实测）**：z_fn 体内**任何**普通错误都会多打一行
+  `error(z_lower): pseudo residue: func=… pseudos=2 decline=spawn_shape detail=- (already failing)`，然后才打用户自己的
+  `error:`。最小复现：`work/tmp/rej-typeerr-in-zfn.zig`（体内 `const x: u32 = "not a number";`）；`@task().entry = …`
+  的拒降报文同样是这个顺序。
+- 机理：残留检查在 `zcu.failed_analysis` 非空时走 `log.err`（本意是“让陈旧失败在日志里可见”），但 `failed_analysis`
+  装的是**用户**的错误 ⇒ 每个“z_fn 里写错一行”的编译都附带一条读起来像编译器 bug 的行；`log.err` 不受
+  `--debug-log` 门控，用户必然看到。
+- 与政策冲突：`zpass-policy.md` 的 “Diagnostics” 一节把 `pseudo residue: …` 列为 **log.debug 条件行**（always-on
+  只剩 operand 审计与借用告警），代码里的 `log.err` 是历史遗留。
+- 处置候选（待裁）：(a) 该分支降回 `log.debug`（推荐：用户错误已由 Sema 报，`--debug-log z_lower` 仍看得到）；
+  (b) 保留 `log.err` 但改文案点明“该编译已失败，残留只是记账”；(c) 只在失败层不含用户诊断时 `log.err`
+  （需区分失败层，成本高于收益）。
+
 ## 疑点
 
 ### Q1 编译器自身不变量被违反时，处置方式不统一（decline vs `ice`/`gateFail`）
@@ -756,6 +771,17 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   `bodyRefOf` 越界走 `ice`、`firstResidueTag` 空走 `gateFail`。而 U1 的文档注释自己宣称 "A mismatch fails lowering loudly"。
 - 结果：布局漂移最终以"该函数不支持（NYI）"的诊断呈现给用户，而不是"编译器 bug"。都需要裁定：
   ① 保持"decline + 指名原因"（编译器不崩、有诊断）；② 改成 `gateFail`/`ice`（明确这是编译器 bug）。
+- **2026-10-20 用户裁定（至此关闭）**：按"**谁能修**"分桶，不看检查放在哪一段——
+  **内部不变量 → `ice`**（用户无从触达，优雅拒降会把排查方向引到用户程序上）；**用户可写的形状 → 具名
+  decline**（可诊断、可修，`false` 或 `declineMark` ＋declaration 处的具名报文）；**编译器自证失败 →
+  `gateFail`**（gate 保证的不可能性；与 `ice` 同属响亮族，`gateFail` 内部就是走 `ice`）。写进
+  `docs/zpass-policy.md` 的 “In-process failures: which identity a failure gets” 一节，此后新检查自带桶、不再逐次议。
+  - 一处需要我解释的边界：`assertLowered`/`assertChildren`/`assertEmitOrder` 这组**自身产物自检**保留
+    "回滚＋declaration 处具名失败"（非 panic），理由是回滚已还原出干净体、定位诊断仍可给出，且一个坏体不
+    掩盖其余编译单元；若裁定要求它也 panic，是 3 处调用点＋3 个 fixture 的独立小改。
+  - 由此 Q1 首段那三处 `TaskHead.resolve` 调用点按本桶应移位（布局漂移＝编译器自己的 bug ⇒ `ice`），
+    属**站点普查式**改动（14 处 `ice` / 18 处 `gateFail` / 7 处 `declineMark` / 171 处 `return false` 逐站
+    定桶），排为独立后续批次，不在本轮混入。
 
 ### Q2 终端钩子的签名校验完全依赖 Sema 的旧结论（跨阶段假设）
 

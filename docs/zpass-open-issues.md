@@ -61,10 +61,22 @@ walker 弃权是安全网；槽指针按自然对齐后整类收口。
 普通 `optional`/`union`/`struct`/`array`/`vector`/`error_union` 值跨挂起走同一 spill 路；
 `tests/erru-*-cross.zig`、`tests/nested-region-aggregate-cross.zig` 等钉住。
 
-### `z_resume` —— 已关闭，另有两条记账（暂不实施）
+### `z_resume` —— 已关闭，两条记账均已了结（2026-10-20 复核）
 
 * z_fn 同时含 `@yield` 与 `@resume` 的混用体不下降（违反混用禁令，见 spec）；
+  - **2026-10-20 更正：这条两点都不成立。** ① 事实：这类体**一直在降**——`tests/zfn-loop-spawn-pool.zig`
+    （`593062f4`，2026-09-17）、`tests/cancel-after-done.zig`、`tests/zfn-pruned-yield-actor.zig` 的 z_fn 体
+    都是 `@yield` ＋ `@resume`/`@cancel`，且全在正例水线里；② 规范：禁止混用的是 **`z_call` ＋ `@yield`**
+    （`zpass-final.md` §1.1），而 §1.2 明写 `@resume` 可用位置“任意”，所以这个形状从未违反禁令。
+    本轮补钉 `tests/leaf-drives-tasks.zig`：leaf 体跨自身挂起持有子任务句柄、`@resume` 两次（含非 void
+    `yield` 值的跨挂起物化）、`@cancel` 协作取消并读到 `.canceled` 终态。
 * 用户 store `.entry` 拦截：防伪造硬化，读放行写禁（用户裁定记账）。
+  - **2026-10-20 已实现**：`00353a74` 起 `Sema.zCheckReservedTaskStore` 拒绝对五个保留头字段（`entry`/
+    `alloc_align`/`alloc_size`/`state`/`canceling`）的 store，读全部放行；报文按字段点名，例如
+    `cannot assign to @Task().entry: the head field is reserved (only ctx is user writable)`。
+    钉子：`tests-reject/rej-task-head-field-store.zig`、`rej-task-head-whole-store.zig`、
+    `rej-task-state-payload-store.zig`。已知边界（注释已写明、非漏洞）：指针拿到别的函数里再写、
+    `@memset` 一类绕过 store 路径的写，都需要别名/范围分析，前端没有。
 
 ### 守卫覆盖工具 —— 现行
 
