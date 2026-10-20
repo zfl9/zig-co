@@ -1,0 +1,76 @@
+const std = @import("std");
+
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = u32;
+};
+
+// Two suspensions, and the resume arg is a value that has to survive each of them.
+z_fn child(base: u32) u32 {
+    var n: u32 = base;
+    n += @yield();
+    n += @yield();
+    return n;
+}
+
+// Cancellation is cooperative: the runtime sets the flag and re-drives, the actor senses it and
+// returns early, and only then does the finale become `.canceled`.
+z_fn sleeper() u32 {
+    _ = @yield();
+    if (@task().canceling) return 0;
+    return 1;
+}
+
+// A leaf by the front-end gate (has @yield, no z_call) that also drives a child task. The spec
+// allows @spawn/@resume/@cancel anywhere, and the drive layer does not care which kind of body
+// issued it: the spawn writes the child's actor address into the task head, so the resume that
+// follows reads it from there rather than from any route-specific state.
+z_fn driver(mode: u32) u32 {
+    const gpa = std.heap.page_allocator;
+    if (mode == 0) {
+        const t = @spawn(gpa, child, .{10}) catch return 90;
+        const a = @yield(); // the child handle stays live across this suspension
+        @resume(t, 5); // child: 15, suspends again
+        const b = @yield();
+        @resume(t, 7); // child: 22, done
+        return switch (t.state) {
+            .done => |r| r + a + b,
+            else => 91,
+        };
+    }
+    const t = @spawn(gpa, sleeper, .{}) catch return 90;
+    const a = @yield();
+    // The child is parked at its yield, so the cancel re-drives it and it observes the flag.
+    @cancel(t, 0);
+    return switch (t.state) {
+        .canceled => a + 7,
+        else => 92,
+    };
+}
+
+pub fn main() !void {
+    const gpa = std.heap.page_allocator;
+    { // resume path: two resumes from a leaf body, both child values observed
+        const t = try @spawn(gpa, driver, .{@as(u32, 0)});
+        if (t.state != .yielded) return error.WantYieldedFirst;
+        @resume(t, 1);
+        while (t.state == .yielded) @resume(t, 2);
+        const got = switch (t.state) {
+            .done => |r| r,
+            else => return error.WantDoneResume,
+        };
+        // 22 from the child plus the two resume args this driver took.
+        if (got != 25) return error.Want25;
+    }
+    { // cancel path: a leaf body cancels a suspended child and reads the finale
+        const t = try @spawn(gpa, driver, .{@as(u32, 1)});
+        if (t.state != .yielded) return error.WantYieldedCancel;
+        @resume(t, 1);
+        const got = switch (t.state) {
+            .done => |r| r,
+            else => return error.WantDoneCancel,
+        };
+        if (got != 8) return error.Want8;
+    }
+    std.debug.print("ok: a leaf body drives child tasks\n", .{});
+}
