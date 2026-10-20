@@ -791,6 +791,31 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   （或某条路径的 ctx 类型没经 `@spawn` 站点的校验），这里会照常发出一条 ABI 不对的直接调用，属"静默错"类。
 - 待核：Sema 的钩子校验是否覆盖**所有**能产生 actor body 的路径（含根 actor、`@spawn` 只出现于别的函数、
   泛型/自定义 Result 的 ctx）；结论落进"六个 pseudo 全生命周期"横切的 spawn-meta 一栏。
+- **2026-10-20 spawn-meta 横切（至此关闭）**：把"一次 spawn 依赖的事实"逐条列出，标注生产者、消费者、证明方式与漂移后果。
+
+  | 事实 | 生产者 | 消费者 | 证明 |
+  |---|---|---|---|
+  | 每编译唯一 ctx 类型 | `zGetTaskTypes` 从 `zcu.root_mod` 取 | 全部 actor 生成 | 结构（单一 root）。实测两模块各声明 `ZTaskContext` 时非根模块的声明被忽略，报错仍按根 ctx 的 `Result` 判 |
+  | `init` 签名 | `zGetTaskInfo`（函数、首参 `*@This()`、返回 void、无 comptime、非泛型变参）＋ `zirZCtxInitArgsTy` 定第 4 参元组类型 | `expandSpawnOne` 用 `&task.ctx` ＋尾随实参建调用 | 声明期校验 ＋ 站点元组类型；钉子 `tests/spawn-ctx-init-*.zig` 3 例 |
+  | `on_finish` 签名 | 同上（两参 `*@This()`/`*@Task()`） | `resolveTerminalHook` → `appendTerminalHookSlot`（`{&task.ctx, *Task}`） | 原先只有注释里的"信任" ⇒ 本轮变结构（见下） |
+  | 头五字段名→索引、`state`/`ActorRet` 变体序 | —— | 分派、尾返回、头初始化 | pass 自证（`TaskHead.resolve`）／Sema 证（`zGetActorRetTy`） |
+  | `Result`/`ResumeArg` | spawn 站点精确类型比较；`zirZResumeArgTy` | 帧 result 槽、yield 载荷 | Sema 证；拒降钉子 `rej-spawn-result-errset-*` |
+  | 隐参 ABI（`*anyopaque, *anyopaque, ?*anyopaque`，位置约定） | `AstGen.z_hidden_param_count = 3`（两端共用同一常量） | `emitPlan` 按位置绑定；`expandSpawnOne` 回填末三槽 | 结构（单一常量＋位置约定）。**残余**：task↔frame 互换需协调改两处且两者类型相同，无廉价检查；记录不为此加半吊子断言 |
+
+  **Q2 的答案：没有缺口。** 钩子校验不依赖 `@spawn` 站点，而是**每个 z_fn 声明**都会经过：`funcCommon` 里
+  `zRecordUserRetTy` →（非泛型 poison 时）`zGetTaskInfo` → 校验并（本轮起）发布 `zcu.z_ctx_validated`；
+  而 ctx 每编译唯一，所以"校验过的那份"就是 pass 将要调用的那份。真正缺的是**这条链没有任何结构性记录**：
+  注释说"Sema already validated"，但没人证明它跑过。本轮把它补成可检查的不变量：
+  - `Zcu.z_ctx_validated`：Sema 的 task-info 慢路径在 `init` 与 `on_finish` 双双通过后写入（`void` ctx 亦写）；
+  - 三处断言：`zLowerFnBody`（每个 z_fn 体：槽已写，存在性）、`resolveTerminalHook`（ctx 类型相等）、
+    `expandSpawnOne` 建头 ctx 字段前（相等）。都是 `ice`（Q1 口径：内部不变量）。
+  - **自检抓到的一处脆弱**：第一版在 `zLowerFnBody` 里从 `zcu.z_task_ty` 的字段表反推 ctx 类型，撞上
+    inferred-error-set 的 spawn 重入分析（`resolveInferredErrorSet` → 体分析，此时 `Task` 实例化尚未落字段表）
+    ⇒ `fieldType` 拿到 `.none` 断言崩，6 例回归。改为存在性检查 ＋ 两个消费点各自比相等，既不依赖该时机也覆盖同一事实。
+  - 新钉子 `tests/ctx-on-finish.zig`：三条终态路径（resume 观察到的 finish、spawn 首驱内完成、协作取消）各断言
+    钩子只跑一次且看到正确 tag。此前 `on_finish` **零测试**，这条信任链从未被正例踩过。
+  - 水线（指纹 `4f42e0d8`）：正 **553/553**、拒 63/63 ＋ 16 闸（`rc=0`，锚点 82/stale 0）、单元 64/64、
+    探针 8/8；其余读数逐字未变。
 
 ## 单元记录
 
