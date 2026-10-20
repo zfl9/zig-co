@@ -194,6 +194,28 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 `decline_detail` 的 switch 也只给 `.survey`/`.plan_audit`/`.walk_unsupported` 三族填详情，`spawn_shape` 打 `-`。
 相邻的 `.plan_audit` 是把理由字符串带进消息的——这条不对称在本例里直接造成了误导。
 
+- **2026-10-19 处置（选项 1 ＋ 兜底，指纹 `7cfe3a33`）**：按用户裁定落地，两处改动：
+  - **认领路**：路由一的条件加 `pseudos_none`（`yield`/`call`/`spawn`/`resume`/`cancel` 五个计数全 0；与
+    `countZPseudos` 数的正是同一族，`z_task`/`z_task_ty` 是值形伪指令、不在此列）⇒ 按 leaf 认领（`is_leaf_shape`
+    同条）。理由：前端判**源码形**、路由判 **AIR**，两侧都看不到对方的事实；发射器早已接纳零站点 body
+    （spawn-only actor 就是这条，`planBuild` 站点循环前的注释写明），而“无 call 可转”的体没有 compositor 语义
+    ⇒ 记作 leaf（源码里到底是 `@yield` 还是 `z_call` 被剪掉，到这一步已不可知，也不需要知道）。
+  - **兜底**：收尾新增 `unclaimed_empty`（`residue == 0 && is_z_fn && !claimed && decline != .none`）——
+    道路跑过且 decline 了、回滚后的体又一枚伪指令都没有时，按已记 decline **在声明处**报错；报文主体由
+    `@tagName(kind)` 抽成 `subject`（有残留点名残留标签、无残留点名 “this z_fn”），残留那一路的措辞与
+    `gateFail("residue without a residual tag")` 断言均未动。
+  - **证据**：两探针由 REJECT（`z pass could not lower z_call: spawn_shape`，钉在 spawn 处）转 PASS 并**加强**转正：
+    `tests/zfn-pruned-yield.zig`（`done == 7`，首驱即终态）、`tests/zfn-pruned-yield-actor.zig`（已被认领的 body 去
+    spawn 它、跨挂起点持子任务句柄、真驱动并取回子任务结果 ⇒ `done == 7`）。debug 日志现为
+    `func … is_z_fn=true pseudos call=0 spawn=0 yield=0 resume=0 cancel=0 task=0` 且**无** `decline step=`、**无**
+    `zassert … rollback`（= leaf 路认领成功）。
+  - **未做故障注入**：兜底分支在实测的四种形状里造不出来（全部降级成功），与 D32/D34 同口径；它的用途是“将来
+    发射器再出现类似缺口时别再静默”，这一点写进了代码注释。
+  - **水线（指纹 `7cfe3a33`）**：正 **550/550**（+2）、拒 63/63 ＋ 16 闸、单元 64/64、perf 探针 8/8；
+    读数**逐字不变**（无新增追加者 ⇒ 借出审计仍 `59 impure scopes`、walk lockstep 仍 `extra_rows=34`）。
+  - **活文档**：`zpass-roadmap.md` 头部“最后一个形状缺口”改成三个（本笔之前已收两个：switch 臂 `494ecbb2`、
+    零宽 switch `afb3de26`）；`z-guide.md` §5 标题补一句“合法形状的拒绝缺口已无已知项（台账 D17/D8）”。
+
 ### D9 `assertLowered`/`assertChildren` 的 "switch arms v1 skipped" 末行与实现不符 · 文档漂移 · 低危（含对 U4 记录的一次更正）
 
 - **更正**：U4 记录曾据这行文档推出"残留伪指令若落在 switch 臂里，计数报告与 `assertLowered` 都看不见"。
