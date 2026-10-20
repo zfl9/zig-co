@@ -1442,7 +1442,13 @@ pub fn zLowerFnBody(
                 .walk_unsupported => |abstained_tag| @tagName(abstained_tag),
                 else => "-",
             };
-            log.err(
+            // A condition line, not a failure signal: this branch is taken because a *user* error is
+            // already recorded (`failed_analysis` holds Sema's diagnostics), and the user is about to
+            // read that error. A second, compiler-flavoured line next to their typo reads like a bug
+            // report; `--debug-log z_lower` still shows it to whoever is chasing a compiler problem.
+            // `pseudo residue: ...` is listed under the debug-gated condition lines in
+            // `docs/zpass-policy.md` ("Diagnostics"), and the always-on family there requires a gate.
+            log.debug(
                 "pseudo residue: func={} pseudos={d} decline={s} detail={s} (already failing)",
                 .{ @intFromEnum(func_index), residue, decline_tag, decline_detail },
             );

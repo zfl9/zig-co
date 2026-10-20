@@ -159,7 +159,9 @@ Kept, permanently (`log.debug`, env-gated):
     form). One line for every z_fn body: the pass runs the expansions and the lowering as two
     phases, not as separate routes, so there is no per-route distinction left to name.
   * condition lines: `pseudo residue: ...`, `spawn skip: <reason>`,
-    `resume decode-fail`, `resume inner-fail`.
+    `resume decode-fail`, `resume inner-fail`. The residue line keeps `log.debug` on its
+    already-failing branch too (`... (already failing)`): that branch runs because the user's own
+    error is recorded, so the always-on channel would put a compiler-shaped line beside it.
 
 Always-on failures (`log.err`, never env-gated):
 
