@@ -23,7 +23,7 @@ names the one right tool per need.
 | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `run-reject.sh` |
 | `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs and reports no disagreement | `run-reject.sh` |
 | `check-glossary-anchors.py` | every code anchor in `docs/zpass-glossary.md` still names a symbol that exists | `run-reject.sh` |
-| `check-spec-refs.py` | a test comment states the constraint it relies on instead of a spec section number; `spec-refs-allowlist.txt` only shrinks | `run-reject.sh` |
+| `check-spec-refs.py` | a test comment states the constraint it relies on instead of a spec section number; the allowlist baseline is empty and only shrinks | `run-reject.sh` |
 | `run-zig-source-ast.sh` | builds and runs the source index bridge; `test` feeds it its baseline fixture | `run-reject.sh` |
 | `gen-shape-matrix.py` | generates the shape matrix, runs it, and classifies what the run found | `run-gen.sh` |
 

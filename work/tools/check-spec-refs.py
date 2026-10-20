@@ -122,7 +122,7 @@ def main(argv):
         )
     for spec_path, section in stale:
         print(f"FAIL spent allowlist entry: {spec_path}:{section}", file=sys.stderr)
-        print(f"     no such reference left; delete the line from {args.allow}", file=sys.stderr)
+        print(f"     no such reference left; delete the line from {allow_path}", file=sys.stderr)
     for problem in problems:
         print(f"FAIL allowlist: {problem}", file=sys.stderr)
 

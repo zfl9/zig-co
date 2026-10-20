@@ -1,49 +1,12 @@
-# Spec section references the test corpus still carries, one per line as "<path>:<section> # reading".
+# Spec section references the test corpus still carries -- empty since 2026-10-20.
 #
 # The rule is that a test comment states the constraint it relies on, not a section number: inside
 # section 1 of docs/zpass-final.md the number "1.1" has named the classification constraint, the
 # "must contain a z element" rule and the mix ban, so a bare pointer reads as whichever rule the
-# reader happens to remember. The entries below predate the rule. They are grandfathered, not
-# approved: rewrite the comment into the rule (the reading column says which one), then delete the
-# line here -- check-spec-refs.py fails on an entry whose reference is gone, so the list shrinks.
+# reader happens to remember.
 #
-# Only add a line for a reference that already exists and that a reader of the file needs; a new
-# reference is the thing this gate exists to stop.
-
-tests/basic-done.zig:1.1 # must contain a z element; the conditional yield is what satisfies it
-tests/basic-return.zig:1.1 # must contain a z element; the conditional yield is what satisfies it
-tests/const-deref-binding.zig:1.1 # must-contain rule: the pseudo-free spelling was rejected by it
-tests/spin-handshake-poll.zig:1.1 # must contain a z element; the producer suspends after publishing
-tests/zfn-loop-plain-call.zig:1.1 # must contain a z element; one suspend per iteration keeps the loop a body
-tests/zfn-loop-std-call.zig:1.1 # must contain a z element; one suspend per iteration keeps the loop a body
-tests/nested-3level-nosusp.zig:1.1 # must contain a z element; the middle level takes it from z_call
-tests/cancel-basic.zig:1.1 # must contain a z element; the canceling read sits in a nested if-block
-tests/stress-deep-chain.zig:1.1 # must contain a z element; the chain base leaf takes its own pseudo-instruction
-tests/multi-comptime-param-cross.zig:1.1 # must contain a z element; this helper is the chain's leaf
-tests/mixed-yield-zcall-defer-cross.zig:1.1 # must contain a z element; this helper is the chain's leaf
-tests/zfn-comptime-type-zcall-cross.zig:1.1 # must contain a z element; this helper is the chain's leaf
-tests/plain-call-generic-anytype-cross.zig:1.1 # must contain a z element; this helper is the chain's leaf
-tests/stress-yield-zcall-mix-cross.zig:1.1 # must contain a z element; this helper is the chain's leaf
-tests/zcall-seq-order.zig:1.1 # must contain a z element; this helper is the chain's leaf
-tests/nested-5level-yield-cross.zig:1.1 # must contain a z element; this helper is the chain's leaf
-tests-reject/rej-call-zmodifier-quoted.zig:1.1 # must-contain rule; the quoted form would satisfy it
-tests-reject/rej-zcall-in-plain-fn.zig:1.1 # must-contain rule; the callee needs a pseudo of its own
-tests/locals-mixed.zig:1.1 # mix ban; keeping the suspension in a leaf callee is why parent stays a compositor
-tests/locals-bind-yield.zig:1.1 # mix ban; same shape, the suspension lives in the callee
-tests-reject/rej-zfn-recursive.zig:1.1 # mix ban; the body uses z_call alone so the mix guard does not fire first
-tests-reject/rej-zfn-recursive-indirect.zig:1.1 # mix ban; same reason, on the three-cycle case
-tests/control-if-else-chain.zig:1.1 # return type resolvable at declaration time (the rule that forces the spelling)
-tests/zcall-child-result-type-free.zig:1.2 # no Result gate on a z_call callee
-tests/cancelrewind-comp-truncate.zig:5.2 # compulsory rewind for a compositor after cancel
-tests/cancel-after-done.zig:5.5.1 # cancel on a finished task is the no-op (the line also names 5.5.5)
-tests/cancel-idempotent.zig:5.5.1 # a second @cancel does not drive the task again
-tests/cancel-idempotent.zig:5.5.3 # the leaf senses the flag through @task() and parks
-tests/cancel-basic.zig:5.5 # the state translation a cancel request performs
-tests/cancel-final-state.zig:5.5 # canceling=true settles .canceled
-tests/cancel-min.zig:5.5 # idempotence, as the observable distinction the case pins
-tests/task-ptr-nested-zcall.zig:5.5 # a canceled task settles .canceled even on an early return
-tests/cancel-chain-cascade.zig:5.5.4 # every level of a z_call chain notices the cancel
-tests/cancel-chain-errunion.zig:5.5.4 # each level unwinds on its own
-tests/cancel-defer-unwind.zig:5.5.4 # cancel unwind runs the entered defers
-tests/cancel-in-loop.zig:5.5.4 # the done road checks the flag
-tests/cancel-loop-station.zig:5.5.4 # the station result is not read after the cut
+# Every reference is gone, so there is nothing left to grandfather. Do not add a line here: a
+# reference a reader needs belongs in the comment as the rule itself, and a reference that only
+# saves typing is the thing check-spec-refs.py exists to stop. The file stays so the gate still has
+# a baseline to read (an empty one) and so the ratchet has somewhere to record a deliberate
+# exception, with the reason, if one ever earns it.

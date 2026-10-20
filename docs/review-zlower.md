@@ -67,9 +67,8 @@
   都留在先前的现象描述里，已被后来的处置行取代。
 - **疑点**：Q1（失败身份分桶）已裁定并写进 `docs/zpass-policy.md`，站点普查完成；Q2（钩子签名跨阶段信任）以
   spawn-meta 横切关闭（`Zcu.z_ctx_validated` ＋ 三处 `ice`）。
-- **唯一按裁定保留的待办**：**D23 的 tests 族**（`tests*/` 里的 spec 节号引用）。用户 2026-10-19 裁“先记录、低优先级，
-  随触碰再处理”；2026-10-20 已切第一批（62 处同句改写为点名规则）并把“别再长回来”落成棘轮门
-  `work/tools/check-spec-refs.py`（基线 45 处 / 37 对，只减不增）。余额随触碰归零，不阻塞其他工作。
+- **按裁定保留的待办**：无。D23 的 tests 族已于 2026-10-20 全清（`tests*/` 与 `tests-reject/README.md` 的最后
+  45 处 spec 节号引用改成实述），`check-spec-refs.py` 的基线随之**排空**（0 处），从此任何新引用直接 FAIL。
 - **记录级观察**：95 条（23 组，按单元），均显式标注“不算发现”；其中两条带“需要时再归拢”的延期措辞
   （`uses`/`countReads` 的 O(站点数 × 指令数) 形状；诊断 census 会影响编译期成本与布局解析时机），属记账而非欠账。
 
@@ -515,6 +514,15 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   **45 处 / 37 对**：§1.1 must-contain 17 · §1.1 mix-ban 4 · §1.1 声明期 R 1 · §1.2 1 · §5.2 1 · §5.5 族 11 · reject 侧 4，
   随触碰继续收。阴性/阳性对照均实测（新引用、作废条目、重复条目、基线缺失各 exit 1；命中条目 exit 0）。
   水线：正 553/553、拒 63/63 ＋ 17 闸 `rc=0`、单元 64/64、探针 8/8，指纹 `e896741e`。
+- **2026-10-20 全清（第二批，同一台机）**：余下 45 处一次性改成实述 —— `§1.1` 的 must-contain 族写“a z_fn body
+  must contain / needs a z element”，mix 族写“mixing the two is banned / the mix guard”，声明期 R 族写“a z_fn's
+  return type must be resolvable at its declaration”；`§1.2` 写“no Result gate applies to a z_call callee”；
+  `§5.2` 写“compulsory rewind for a compositor”；`§5.5` 族分别写“canceling=true settles .canceled”（终态）、
+  “setting an already-set flag returns without driving”（幂等）、“the leaf senses the flag through `@task()`”（协作）、
+  “the done road checks the task's cancel flag / the defers still run / the station result is not read”（取消守卫）。
+  另清 `tests-reject/README.md` 两处（活索引，非历史）。基线文件排空（只留说明头），门读 0 处仍绿；
+  水线：正 553/553、拒 63/63 ＋ 17 闸 `rc=0`（`spec refs OK: 0 occurrence(s)`）、单元 64/64、探针 8/8。
+  **D23 至此关闭**。
 
 ### D24 `LowerWriter.append` 零调用者（唯一入口是 `appendInstIndex`） · 死码 · 低危
 
