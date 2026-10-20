@@ -1794,9 +1794,9 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | 单元 | 行区间 | 函数 | 状态 | 读到提交 |
 |---|---|---|---|---|
 | U25 | 1-460 | Part 1 banner、布局常数、`structFieldIndexByName`/`variantIndexByName`/`TaskHead`、Part 2 头、`PrologueSlots`/`assertPrologueSeeded`/`prologueSeedsField`、`airViewOf`/`tagOf`/`dataOf`/`dataPtrOf`/`setTag`/`setPayload`、`BodyRef` 头 | ✅ 已读 | `e896741e` |
-| U26 | 460–960 | `BodyRef`/`BodyCursor`、`ice`/`gateFail`/`assertAlways`、`assertLowered`/`assertChildren`、`TerminalSeq`/`resolveTerminalHook`、`verifyLoweredAir`/`verifyBody` | ⬜ | — |
-| U27 | 960–1660 | `ZFnRecord` 消费、`zLowerFnBody`（两相＋D8＋残余）、`firstResidueTag`、`surveyBodyMembers`、`compChildCall`、`max_body_nesting` | ⬜ | — |
-| U28 | 1660–2450 | `decodeStationSite`、`ZSite`、`Walker`（spawn 记录解码 / loop 尾判据）、`collectUnenumerated` | ⬜ | — |
+| U26 | 460–958 | `BodyRef`/`BodyCursor`、`ice`/`gateFail`/`assertAlways`、`TerminalSeq`/`resolveTerminalHook`、`assertHookIsLastTouch`/`emitTerminalSequence`、`verifyLoweredAir`/`verifyBody` | ✅ 已读 | `e06f068c` |
+| U27 | 960–1690 | `FrameLayout`/`FrameAccess`/`ParamLoad`/`ResultPointer`/`EntryDispatch`、`zLowerFnBody`（两相＋D8＋残留）、`countZPseudos`/`firstResidueTag`、`surveyBodyMembers`、`compChildCall` | ✅ 已读 | `1d397fa0` |
+| U28 | 1690–2450 | `decodeStationSite`、`ZSite`、`Walker`（spawn 记录解码 / loop 尾判据）、`collectUnenumerated` | ⬜ | — |
 | U29 | 2450–3160 | `ZSnapshot`、assert 族、`Survey`、`expandDrive`、`decodeDriveChain` | ⬜ | — |
 | U30 | 3160–4110 | `driveActorInner`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`writeOwnBody`/`writeSwitchBody`/`writeDrainBody`/`writeBodyAt`、`ownerBodyOf`、`expandResumeOne`/`expandCancelOne` | ⬜ | — |
 | U31 | 4110–4600 | `expandSpawnOne` | ⬜ | — |
@@ -1887,3 +1887,46 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
 - **`ice` 的 doc 只描述了一族**（"lowering tables 被误读或回滚时有活句柄"），而 Q1 之后另有两族也走 `ice`
   （任务头漂移、ctx 校验失败）。措辞仍能覆盖（都是"读错了自己或另一个编译器文件的声明"），故不改；
   若后续再出现第三类，应把 doc 改成按"谁能修"分族（与 `zpass-policy.md` 的三桶对齐）。
+
+## U27 记录（960–1690）
+
+范围：`FrameLayout` 全族（含 4 个单测）、`FrameAccess`/`emitFrameAccess`、`ParamLoad`/`emitParamLoad`、
+`ResultPointer`/`emitResultPointer`、`EntryDispatch`/`emitEntryDispatch`、`walkAbstainNote`、**`zLowerFnBody`**、
+`countZPseudos`/`firstResidueTag`、`switchArmOf`/`surveyBodyMembers`、`compChildCall`。改动来源：`e93ead69`
+（两相）、`e7caa363`（D8）、`59c9d24c`（D43）、`16a38f71`（Q2 存在性检查）、`8c2a7a64`（drain 体）。
+
+结论：**处置与实现一致，无新发现**；本单元另抓到一处我自己留下的重复段落（见下"更正"）。
+
+- **混用守卫（两相流水线的核心判据）**：`z_call_count < z_spawn_count` ⇒ ice；`z_yield_count > 0 &&
+  z_call_count > z_spawn_count` ⇒ ice。前者**不可达**：Sema 把 `Air.ZSpawn.call` 建成 `.@"z_call"`
+  （`Sema.zig:8189-8195`），每个 `@spawn` 恰贡献一个 z_call，故恒有 `call ≥ spawn`；后者只在前端放行了一个
+  它自己禁止的体（源码 `z_call` ＋ `@yield`）时触发。两者都是"两层对同一个程序意见不一致"的 ICE，与注释一致。
+- **两相收敛**：`expandDrive` 每轮 `findUnskipped` 取一个未跳过者，展开成功即改写、失败即记入 `skipped`
+  ⇒ 每轮必有进展，有限步终止，无需上限（注释"converge with no cap"成立）。每轮起始的
+  `verifyLoweredAir` 是 O(指令数) 的 tripwire ⇒ 整体 O(sites × insts)，是有意为之且注释写明。
+- **D8 的现状**：`pseudos_none` 随两相重构消失 —— 认领条件不再是计数器，而是"`emitPlan` 不 decline 的无站点体"。
+  也就是说 D8 的修复现在挂在发射器对"零站点"的处理上，由两个转正用例（`zfn-pruned-yield.zig`、
+  `zfn-pruned-yield-actor.zig`）与 553 钉住。计数器如今只服务三处：混用守卫（call/yield/spawn）、
+  展开开关（spawn/resume/cancel）、诊断行。
+- **Q2 的入口检查**：`is_z_fn and zcu.z_ctx_validated == .none ⇒ ice`，只查存在性、不读任务字段表
+  （否则 inferred-error-set 的 spawn 重入体会在 `fieldType` 上拿到 `.none`，即 office 那个 6 例回归）✓
+- **残留报告三路**：已失败编译 → `log.debug` + `error.AnalysisFail`；干净编译且**有残留** → 报残留标签；
+  干净编译且**无残留**（回滚到从无伪指令的体）→ 报 "this z_fn" + decline 类别。`countZPseudos` 与
+  `firstResidueTag` 同集（五个），`z_task`/`z_task_ty` 刻意计入**前者之外的**诊断行。
+- **`surveyBodyMembers`**：`.drain_body` 直接按 Sema 记录的 range 借句柄；`.case_body`/`.switch_else` 经
+  `switchArmOf`（**在借用点**取 `bodyRefOf`，D42 纪律）；`.try_body` 按 owner tag 分派 `try`（`pl_op`）与
+  `try_ptr`（`ty_pl`）两形，其余 `gateFail`。
+
+### 更正（U27 抓到，D44 修法的自伤）
+
+- D44 的第一版修改在 `zLowerFnBody` 里**新增**一段同义注释，而没有替换旧段落，于是同一件事说了两遍
+  （"A condition line, not a failure signal…" 与 "This is a condition line rather than a diagnosis…"）。
+  已合并为一段（保留"为何放 debug 日志"＋"要常开就自配门"两个事实），指纹 `1d397fa0`，四条腿重测全绿。
+  教训记在案：注释类修改也要整段读一遍再落笔，否则"补一句"就会变成"说两遍"。
+
+### 记录级观察（U27，不算发现）
+
+- `z_task_count` 的唯一读者是那条 `log.debug` 诊断行（D39 删掉的 `yield_count` 是**零**读者）。它有读者，
+  故保留；若将来诊断行改格式，这个字段会立刻退化成 D39 的形状，删除时记得同步 `ZFnRecord` 注释。
+- `firstResidueTag` 命名的是"指令表里第一个"，不保证是"该负责的那个"；它与 `countZPseudos` 配对、
+  且注释已说明，报告文案用 `subject` 抽象这层不确定性。可接受。
