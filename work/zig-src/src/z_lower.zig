@@ -1475,9 +1475,8 @@ pub fn zLowerFnBody(
             // A condition line, not a failure signal: this branch is taken because a *user* error is
             // already recorded (`failed_analysis` holds Sema's diagnostics), and the user is about to
             // read that error. A second, compiler-flavoured line next to their typo reads like a bug
-            // report; `--debug-log z_lower` still shows it to whoever is chasing a compiler problem.
-            // This is a condition line rather than a diagnosis, so it stays behind the debug log;
-            // a line meant to be always-on would need a gate of its own instead.
+            // report; `--debug-log z_lower` still shows it to whoever is chasing a compiler problem,
+            // and a line meant to be always-on would need a gate of its own instead.
             log.debug(
                 "pseudo residue: func={} pseudos={d} decline={s} detail={s} (already failing)",
                 .{ @intFromEnum(func_index), residue, decline_tag, decline_detail },
