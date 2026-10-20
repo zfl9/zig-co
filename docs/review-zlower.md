@@ -759,6 +759,16 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 处置候选（待裁）：(a) 该分支降回 `log.debug`（推荐：用户错误已由 Sema 报，`--debug-log z_lower` 仍看得到）；
   (b) 保留 `log.err` 但改文案点明“该编译已失败，残留只是记账”；(c) 只在失败层不含用户诊断时 `log.err`
   （需区分失败层，成本高于收益）。
+- **2026-10-20 处置（D43 关闭，取 (a)）**：该分支改 `log.debug`，注释写明理由（分支成立即意味着**用户**错误已记录，
+  用户正要读它；always-on 通道会在其旁多出一条编译器口吻的行）。`zpass-policy.md` 的 condition-line 条目补一句
+  “已失败分支同样保持 debug”，免得下次有人把它当“失败就该响亮”的例子搬回去，那里本就没有第二条诊断可加。
+  - 实测：`work/tmp/rej-typeerr-in-zfn.zig` 不带 flag 时 `pseudo residue` **0 行**（只剩用户自己的 `error:`）；
+    `--debug-log z_lower` 时 **1 行**，门控契约成立。
+  - 否 (b)(c) 的理由：`failed_analysis` 里只会是用户诊断（前端自己的失败同样经此通道），"区分失败层"没有可靠判据；
+    (b) 仍是 always-on，违反策略表的闭集。
+  - 副作用检查：全仓无闸 grep 该行（`check-pseudo-residue.sh` 锚的是后端 backstop 文案
+    `was not lowered by the z pass`），拒降注释匹配数不变（`matched=64 uncovered=0`）。
+  - 水线（指纹 `e1bf72ab`）：正 553/553、拒 63/63 ＋ 16 闸（`rc=0`）、单元 64/64、探针 8/8。
 
 ## 疑点
 
