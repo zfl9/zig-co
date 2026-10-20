@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// The cascade spec 5.5.4 asks for: every level of a z_call chain must notice the cancel and
+// The cascade the cancel guard demands: every level of a z_call chain must notice the cancel and
 // unwind, one level at a time, each running the defers it had entered. The dangerous case is the
 // middle level: if it did not unwind it would read the result of a callee that unwound without
 // writing it (undef), so the tail would compute from garbage instead of failing loudly. Pinned (2026-09-17): both g_m and g_o must be 1, terminal state `.canceled`, and neither tail may run.

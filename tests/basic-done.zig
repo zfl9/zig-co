@@ -1,4 +1,4 @@
-// spec 1.1 requires a z element, so the pseudo-instruction is conditional now --
+// A z_fn body must contain a z element, so the pseudo-instruction is conditional now --
 // the case still covers a spawn that completes without any drive.
 const std = @import("std");
 pub const ZTaskContext = struct {
@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 z_fn counter(limit: u32) void {
-    // Spec 1.1 requires a z element; taking the yield conditionally keeps the shape this case
+    // A z_fn body must contain a z element; taking the yield conditionally keeps the shape this case
     // is about -- with limit == 0 the first entry returns straight through, so the spawn
     // completes without any drive.
     if (limit == 0) return;

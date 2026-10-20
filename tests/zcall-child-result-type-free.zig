@@ -1,4 +1,4 @@
-// Spec 1.2 puts no Result gate on a z_call callee: the same z_fn may serve a caller whose
+// No Result gate applies to a z_call callee: the same z_fn may serve a caller whose
 // result type differs, and only a @spawn target has its return compared against Result. The
 // station therefore delivers through a slot of the child's own type, which is what the caller
 // reads back at each consumer instead of the caller's result location.

@@ -1,6 +1,6 @@
 // The @task() pointer is stable across a nested z_call chain (multi-level cancel checks) --
-// normal completion yields 8; cancel during the suspend -> terminal .canceled (spec 5.5:
-// actor done plus canceling settles .canceled, not .done), reached without corrupting
+// normal completion yields 8; cancel during the suspend -> terminal .canceled (a task that has the
+// flag set settles .canceled, not .done), reached without corrupting
 // the nested task-pointer chain.
 
 const std = @import("std");
@@ -36,7 +36,7 @@ pub fn main() !void {
     const rt2 = try @spawn(gpa, mid, .{7});
     @cancel(rt2, .{});
     while (rt2.state == .yielded) @resume(rt2, .{});
-    // Spec 5.5: a canceled task settles .canceled even when the actor returns early.
+    // A canceled task settles .canceled even when the actor returns early.
     if (rt2.state != .canceled) return error.BWantCanceled;
     std.debug.print("ok: @task in nested z_call\n", .{});
 }

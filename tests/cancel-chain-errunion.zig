@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // The dangerous shape: an error-union chain. `try` on a result the unwound callee never wrote
 // would read an undefined error union, so the branch taken depends on garbage -- a silent wrong
-// answer rather than a visible failure. Each level must unwind on its own (spec 5.5.4), running
+// answer rather than a visible failure. Each level must unwind on its own (the cancel guard), running
 // the defers it had entered. Pinned (2026-09-17): both defers run once, terminal state `.canceled`.
 var g_o: u32 = 0;
 var g_m: u32 = 0;

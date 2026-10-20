@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // An explicit-type var defined after a z_call and used across a suspend -- the value must be
 // correct (frame-slot promotion)
 z_fn leaf(x: u32) u32 {
-    // Pseudo-instruction required by spec 1.1 (this helper is the chain's leaf).
+    // Pseudo-instruction required of a z_fn body (this helper is the chain's leaf).
     _ = @yield();
     return x * 2;
 }

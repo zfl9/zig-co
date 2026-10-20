@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Cancel unwind runs the entered defers (spec 5.5.4: the z_call done case cuts the
+// Cancel unwind runs the entered defers (the z_call done road cuts the
 // tail but the defer chain still executes). d1 is registered before the z_call, so
 // the cancel-driven resume must run it exactly once; d2 sits behind the cut and is
 // never registered, so it must not run. Terminal state is .canceled.

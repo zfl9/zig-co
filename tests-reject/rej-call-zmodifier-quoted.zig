@@ -5,7 +5,7 @@
 // @call's modifier interpretation, where the operand type is std.builtin.CallModifier --
 // z_call is not a member there (the z syntax is a keyword, not a modifier), so this case
 // pins the rejection at the Sema level. The body leads with the sanctioned spelling
-// (`z_call leaf(3)`, which also satisfies the spec 1.1 must-contain rule), so the contrast is
+// (`z_call leaf(3)`, which also satisfies the must-contain rule), so the contrast is
 // explicit and the modifier diagnostic is the single cause; error recovery afterwards
 // additionally trips the z_lower pseudo-instruction backstop, which is noise, not the verdict.
 const std = @import("std");

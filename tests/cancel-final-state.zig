@@ -1,5 +1,5 @@
 // .canceled terminal translation: a single-yield leaf; one @cancel drive finishes it -> actor done plus
-// canceling=true -> state=.canceled (spec 5.5; user semantics 2026-09-05).
+// canceling=true -> state=.canceled (user semantics 2026-09-05).
 // Control: the same leaf resumed without cancel -> .done (the natural completion path, see l2c-resume-min).
 // Expect: link succeeds, RUN=0.
 const std = @import("std");

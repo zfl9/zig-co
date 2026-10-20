@@ -31,7 +31,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, parent, .{});
     // The bare suspension this case was written with now rides the `yield_leaf` call
-    // (spec 1.1 forbids mixing), so `parent` stays a pure compositor.
+    // (mixing the two is banned), so `parent` stays a pure compositor.
     var i: u32 = 0;
     while (rt.state == .yielded) {
         @resume(rt, .{});

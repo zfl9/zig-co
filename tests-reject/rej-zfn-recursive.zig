@@ -8,7 +8,7 @@
 // and for why an
 // unused cycle is not rejected (bodies that no code path needs are never analyzed, so they
 // record no edges -- verified by probe).
-// The body deliberately uses z_call without @yield: with both, the spec 1.1 mix guard
+// The body deliberately uses z_call without @yield: with both, the mix guard
 // ("z_fn cannot mix z_call and @yield") would fire first and hide the recursion path.
 const std = @import("std");
 

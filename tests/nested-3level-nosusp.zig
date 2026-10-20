@@ -1,4 +1,4 @@
-// the middle level now takes its z element from z_call (spec 1.1)
+// the middle level now takes its z element from z_call
 // instead of a pseudo-free body, so the shape still has a suspend-free middle level over a
 // leaf that yields twice.
 const std = @import("std");
@@ -12,7 +12,7 @@ z_fn leaf(v: u32) u32 {
     return v * 2;
 }
 z_fn mid(v: u32) u32 {
-    // The point of this case: a middle level with no yield of its own. Spec 1.1 asks for a
+    // The point of this case: a middle level with no yield of its own. A body must contain a
     // z element, and a z_call satisfies it, so the middle level stays suspend-free while the
     // leaf below it suspends twice.
     return z_call leaf(v) + 1;

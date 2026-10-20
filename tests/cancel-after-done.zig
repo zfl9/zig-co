@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
-// Cancelling a task that already finished is a no-op (spec 5.5.1/5.5.5: the two finales are
+// Cancelling a task that already finished is a no-op: the two finales are
 // mutually exclusive, and a finished result must not be re-judged). The shape that reaches it is a
 // compositor that drives its own child and therefore parks only in the child: it retires inside the
 // spawn's own drive, so the cancel arrives at a `.done` task -- the race a scheduler runs into when

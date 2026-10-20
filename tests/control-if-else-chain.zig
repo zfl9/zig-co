@@ -10,7 +10,7 @@ z_fn grade(s: u32) []const u8 { _ = @yield(); return switch (s) { 0...59 => "F",
 z_fn yield_leaf() void {
     _ = @yield();
 }
-// Spelled out because spec 1.1 requires R to be resolvable at declaration time, so an inferred
+// Spelled out because a z_fn's return type must be resolvable at its declaration, so an inferred
 // error set is rejected there; this body cannot fail, so the inferred set is the empty one.
 z_fn worker(s: u32) error{}!u8 {
     const g = z_call grade(s);

@@ -5,7 +5,7 @@
 // call that closes it (the Sema-side graph is the only place that still knows the call
 // site; the pass meets the same shape through its expansion re-entry guard, where it can
 // only decline silently and leave the generic pseudo-instruction backstop at codegen).
-// The bodies deliberately use z_call without @yield: with both, the spec 1.1 mix guard
+// The bodies deliberately use z_call without @yield: with both, the mix guard
 // ("z_fn cannot mix z_call and @yield") would fire first and hide the recursion path.
 const std = @import("std");
 

@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // result; verifies that the plain boundary and dedup do not interfere.
 fn plainHelper(x: u32) u32 { return x * 2; }
 z_fn leafAdd(a: u32, b: u32) u32 {
-    // Pseudo-instruction required by spec 1.1 (this helper is the chain's leaf).
+    // Pseudo-instruction required of a z_fn body (this helper is the chain's leaf).
     _ = @yield();
     return a + b;
 }

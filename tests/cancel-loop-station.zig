@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Cancel unwinding out of a station inside a loop body. The site's done road must run the defers
 // live at that point (g_d1) exactly once and leave g_d2 alone (never registered, it sits behind
-// the cut), then end `.canceled` without reading the station result (spec 5.5.4: the result is
+// the cut), then end `.canceled` without reading the station result (the result is
 // not stored and not read). Pinned (2026-09-17): if g_d1 is 0 the guard is missing for stations
 // inside a loop body, which would leak every scope-owning defer.
 var g_d1: u32 = 0;

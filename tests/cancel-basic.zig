@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // @cancel: cooperative cancellation (ztask semantics -- the task observes a canceled flag itself)
-// Spec 1.1 wants a z element; the canceling read sits inside a nested if-block, which is the
+// The body needs a z element, so the canceling read sits inside a nested if-block, which is the
 // shape that caught the leaf-side z_task rewrite only covering the top-level body (the def
 // inside the arm's block was left behind and rolled the whole leaf back). The mid-air
 // early return plus the `.canceled` finale are the point here.
@@ -25,7 +25,7 @@ pub fn main() !void {
     while (rt.state == .yielded) @resume(rt, .{});
     // Resume: the actor senses canceling and returns early; the runtime finale is the terminal
     // `.canceled` state (mutually exclusive with `.done`), so the returned 0 is discarded by
-    // design. The observation is what this case pins (spec 5.5; the state translation itself is
+    // design. The observation is what this case pins (the state translation itself is
     // tests/cancel-final-state.zig).
     switch (rt.state) {
         .canceled => {},
