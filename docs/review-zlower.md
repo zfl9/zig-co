@@ -60,6 +60,8 @@
 | U23 | 7782–7849 | `emitPlan` 跨挂起分析：`OrderWalk`/drain 走、`spillAnalyze` 调用、child 槽并集、`loop_switch_br` 收集 | ✅ 已读 | `5d90cc30` |
 | U24 | 7850–8535 | `emitPlan` 突变点→发射：帧梯级、前导材料、四族 use 改写、`placeReads`、入口分派、`Emitter` 驱动、提交 | ✅ 已读 | `08cc6263` |
 
+第二轮（处置增量复核，档位 C）另起章节，见文末。
+
 ## 状态（2026-10-20 收口核查）
 
 - **覆盖**：24/24 单元 ✅（`z_lower.zig` 8535 行全读完）。
@@ -1725,3 +1727,115 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 - 零宽值的另两面（均实测）：`Result = void` 走 `void_result` 短路（无结果指针、无 store）；具名零宽类型 `Result = struct{}` 可正常降级（rc=0）；而匿名 `struct {}` 结果会在 `@spawn` 处被类型身份闸拒绝（`@spawn target must return Result ...`）——都不是本 pass 的缺陷，记作零宽类型在 z_fn 结果位上的既有行为。
 - 单元边界：本单元读完 `emitPlan` 到文件 8535（函数尾）；`z_lower.zig` 的 24 个单元至此全部读完 ✓（发现 D1–D41、疑点 Q1/Q2 待统一裁定）。
   （2026-10-20 补：裁定已全部落地，D42/D43 亦已入账；当前状态见文件顶部“状态”节。）
+
+---
+
+# 第二轮：处置增量复核（档位 C，2026-10-20 起）
+
+## 开轮依据
+
+第一轮（U1–U24）读的是 `f2f54d45`..`08cc6263` 之间的 `z_lower.zig`：`git diff f2f54d45..08cc6263 -- z_lower.zig`
+为空，即 24 个单元读的是同一份 **8535 行**文本。现行文件 **8958 行**，相对该基线：
+
+| 读数 | 值 |
+|---|---|
+| 增删行 | **+934 / −511** |
+| hunk 数 | **187** |
+| 被触碰的顶层声明 | **58** |
+| 其中逻辑改动 ≥5 行者 | **39**（这 39 个函数的现行总行数 **5125**，占全文 57%） |
+| 落地提交 | **18 笔**，全部是上一轮发现/疑点的处置 |
+
+改动集中处（现行行区间）：`TaskHead` 198–293 · `bodyRefOf` 538–555 · `verifyBody` 905–943 · `zLowerFnBody`
+1332–1552 · `ownerBodyOf` 3775–3799 · `Emitter` 6490–7338 · `emitPlan` 7883–8958，另有 D17/D40 的伪指令搜索
+族（`locatePseudo*`/`findUnskipped*`/`write*Body`）与 `ZSnapshot`/`PlanAudit`/`Walker` 的自检面。
+
+**为什么必须复查**：这些落地之后没有一行被逐行读过，而"落地即缺陷"有实证——两相流水线的混用守卫第一版
+（`call>0 && yield>0`）把合法的 `@spawn`＋`@yield` 判成 ICE，根因是判据写成了"存在性"而不是"差额"。所以第二轮的
+判据不是"再读一遍 8958 行"，而是：**改动是否真的实现了处置行声称的事，且只改了该改的地方**。
+
+## 方法与纪律（相对第一轮的变化）
+
+- **单元按函数切，不按行区间**：上一轮的 U1–U24 边界已被这 934 行整体挪动，沿用会切在函数中间。
+- **五问取代十面镜子**（十面仍挂在 ①③④⑥ 上，只是入口不同）：
+  1. 目的：对应哪条台账处置（或哪条纯重构弧）？
+  2. 只覆盖声称的路？同一判定在别处（兄弟路径）有没有漏改？
+  3. 新契约：谁调用、失败怎么走、错误集/返回值是否被所有调用点消费？
+  4. 自检有效性：`ice`/`gateFail`/`assert*` 的前件是否**真由上游保证**，而不是"今天不可达"？
+  5. 锚点：处置声称的用例/探针是否覆盖该分支的**失败路径**？
+- 发现续号 **D44 起**，仍用“症状＋机理＋用例文件名”实述；发现先入账、后统一处置。
+- “读到提交”一列记**代码树指纹**（第二轮全程同一棵树；指纹与水线绑定，跨机可比）。
+- 档位 C 的下半段（z 栈扩面：`Sema.zig` 的 z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig`）排在 U36 之后。
+
+## 处置 ↔ 落地提交对照（18 笔）
+
+| 提交 | 台账归属 | 触碰的声明（本文件） |
+|---|---|---|
+| `e93ead69` | D8（路由侧）/ 两相流水线 | `zLowerFnBody`、`log`、`ZFnRecord` |
+| `e7caa363` | D8 主体（认领剪枝） | `zLowerFnBody` |
+| `59c9d24c` | D43 | `zLowerFnBody` |
+| `16a38f71` | Q2 | `TerminalSeq`、`resolveTerminalHook`、`zLowerFnBody`、`expandSpawnOne` |
+| `96d596df` | Q1 | `TaskHead`、`variantIndexByName`、`decodeDriveChain`、`expandSpawnOne`、`emitPlan` |
+| `494ecbb2` | D17 / D42 | `setTag`/`setPayload`/`firstResidueTag`/`surveyBodyMembers`/`driveActorInner`/`findUnskippedRec`/`locatePseudoRec`/`condArmOf`/`ownerBodyOf`/`write*Body` |
+| `8c2a7a64` | D40（drain 侧） | `ZSnapshot`、`ownerBodyOf`、`expandSpawnOne`、`verifyLoweredAir`、`collectUnenumerated`、`findUnskipped`、`locatePseudoBody`、`writeOwnBody`、`lowerBody` |
+| `211d500b` | D40 配套重构 | `bodyRefOf`、`surveyBodyRef`、`emitPlan`、`setPayload` |
+| `afb3de26` | D41 | `Emitter`、`emitPlan` |
+| `3dc3d379` | D38 | `resolveIesUnion`、`decodeStationSite`、`verifyEmittedBody`、`emitPlan` |
+| `80334419` | D35(b) | `planAudit`、`Emitter`、`Walker` |
+| `59b3cfa4` | D19 | `verifyBody`、`planAudit`、`decodeDriveChain`、`expandResumeOne`/`expandCancelOne`/`expandDrive`/`planBuild` |
+| `66008c48` | D18 / D4 / D24 / D26 | `dropFrameKeys`、`spillAnalyze`、`ZFnRecord`、`BodyRef`、`LowerWriter`、`compChildCall`、`decodeStationSite`、`Emitter` |
+| `ecc1bc43` | D15① | `Walker` |
+| `1845a090` | D13 | `Walker`、`RefWalker`、`ZSite`、`countReads`、`buildUsersIndex`、`scanUnreportedRefs`、`auditPrintedOperandsGated`、`verifyEmittedBody` |
+| `5dc240d2` | D36 / 站点类型配对 | `decodeStationSite`、`lowerTries`、`condArmOf`、`ownerBodyOf`、`expandSpawnOne`、`payloadWindow`、`blockStaysOnStack`、`PseudoLoc` |
+| `73290590` | 命名（switch 视图） | `OrderWalk`、`Emitter` |
+| `12bdd494` | D9/D14/D25/D28/D29/D33/D37 注释批 | 25 个声明（纯注释） |
+
+## 覆盖表（第二轮）
+
+| 单元 | 行区间 | 函数 | 状态 | 读到提交 |
+|---|---|---|---|---|
+| U25 | 1-460 | Part 1 banner、布局常数、`structFieldIndexByName`/`variantIndexByName`/`TaskHead`、Part 2 头、`PrologueSlots`/`assertPrologueSeeded`/`prologueSeedsField`、`airViewOf`/`tagOf`/`dataOf`/`dataPtrOf`/`setTag`/`setPayload`、`BodyRef` 头 | ✅ 已读 | `e896741e` |
+| U26 | 460–960 | `BodyRef`/`BodyCursor`、`ice`/`gateFail`/`assertAlways`、`assertLowered`/`assertChildren`、`TerminalSeq`/`resolveTerminalHook`、`verifyLoweredAir`/`verifyBody` | ⬜ | — |
+| U27 | 960–1660 | `ZFnRecord` 消费、`zLowerFnBody`（两相＋D8＋残余）、`firstResidueTag`、`surveyBodyMembers`、`compChildCall`、`max_body_nesting` | ⬜ | — |
+| U28 | 1660–2450 | `decodeStationSite`、`ZSite`、`Walker`（spawn 记录解码 / loop 尾判据）、`collectUnenumerated` | ⬜ | — |
+| U29 | 2450–3160 | `ZSnapshot`、assert 族、`Survey`、`expandDrive`、`decodeDriveChain` | ⬜ | — |
+| U30 | 3160–4110 | `driveActorInner`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`writeOwnBody`/`writeSwitchBody`/`writeDrainBody`/`writeBodyAt`、`ownerBodyOf`、`expandResumeOne`/`expandCancelOne` | ⬜ | — |
+| U31 | 4110–4600 | `expandSpawnOne` | ⬜ | — |
+| U32 | 4600–5900 | `lowerTries`、`spillAnalyze`、`allocStaysOnStack`、`pseudoReadsStayInRun`、`blockStaysOnStack`、`payloadWindow`、`auditPrintedOperands*`、`walkUser`、`RefWalker` | ⬜ | — |
+| U33 | 5900–6500 | `planBuild`、`planAudit`、`PseudoLoc`、投递分级 | ⬜ | — |
+| U34 | 6490–7340 | `Emitter` 全 struct | ⬜ | — |
+| U35 | 7340–7883 | `dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`、`lowerBody` | ⬜ | — |
+| U36 | 7883–8958 | `emitPlan`（9 笔提交触碰，最密） | ⬜ | — |
+| U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⬜ | — |
+
+## U25 记录（1–460）
+
+范围：Part 1 banner（D1 后的形态）、布局常数族、`structFieldIndexByName`、`variantIndexByName`、`TaskHead`
+（Q1 后形态）、Part 2 头、`PrologueSlots`/`assertPrologueSeeded`/`prologueSeedsField`、`airViewOf`/`tagOf`/
+`dataOf`/`dataPtrOf`/`setTag`/`setPayload`、`BodyRef` 头部与其不变量注释。
+
+结论：**TaskHead 族的 Q1 改造实现与处置行一致**——`resolve` 返回 `TaskHead`（不再 `?`），六次
+`fieldIndex(...)` 各自 `orelse ice(...)`、索引漂移 `ice` 点名双方值、类型断言（`u32`/`bool`/tagged union/
+pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直接返回索引，比较在 `resolve` 内做，
+标签与常量同时出现在报文里）。三处消费点（`decodeDriveChain`、`expandSpawnOne`、`zLowerFnBody` 的存在性检查）
+都不再有 `orelse` 分支——与"头类型由编译器自己的 `lib/std/ztask.zig` 声明 ⇒ 漂移是编译器 bug"一致。
+`resolveFields` 仍在 `unionTagType` 之前（只有解析过的 union 才有标签），注释与实际顺序相符。
+
+### D44 源码注释又引 doc 文件（两条）· 注释与实现一致 · 低危
+
+- **症状**：`197` 行 `` (`docs/zpass-policy.md`, "In-process failures") ``、`1480` 行
+  `` 见 `docs/zpass-policy.md` ("Diagnostics") ``。两条都以"doc 文件＋节名"代替规则本身。
+- **机理**：这正是 D23 裁定过的形状（源码注释不引 doc，规则写进注释），但 D23 只做了一次性人工横扫、
+  没配门；两条都由处置落地时新写（`96d596df` 的 Q1、`59c9d24c` 的 D43），所以同一形状随新代码长回来。
+- **处置候选**：(a) 两条改实述（与 D23 同形）；(b) (a) ＋ 新增源码侧门（扫 `work/zig-src/src/z_*.zig` 注释里的
+  `docs/` 与 `*.md`），把"别再长回来"变成机械判据——第一轮的 `check-spec-refs.py` 就是 (b) 的先例。
+- **本轮取 (a)**，落地随下一批（改源码 ⇒ 需重建＋水线重测）。(b) 待裁：要走它就得加水线闸（17 → 18）。
+
+### 记录级观察（U25，不算发现）
+
+- `fieldIndex` 与 `structFieldIndexByName` 只差在"断言 expected"这一层，名字没体现；读 `_ = fieldIndex(...)`
+  时容易当成纯查找。（未改，记录备查。）
+- `TaskHead.resolve` 每次调用做 6 次名字线性扫描 ＋ 一次 5 元素 variant 表构造；头只有 6 个字段、
+  调用点在每个 actor 体一次，成本可忽略，故不引入缓存。
+- `setPayload` 的 tag 集与读者侧 payload 编码逐一吻合（`block`/`loop`/`dbg_inline_block` ⇒ `ty_pl`；
+  `cond_br`/`@"try"`/`switch_br`/`loop_switch_br` ⇒ `pl_op`），`try_ptr` 虽走 `ty_pl` 但不是容器、从不被改写；
+  9 处调用的目标 tag 全在集合内（796/821/3351/4059/4072 为 block，3751/3757/3878/3938 为容器 owner）。
