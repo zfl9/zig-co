@@ -42,8 +42,9 @@ const Zcu = @import("Zcu.zig");
 
 const log = std.log.scoped(.z_lower);
 
-/// One lowering record per analyzed function (skeleton: pseudo-instruction census;
-/// layout fields accrue as leaf slices land).
+/// One lowering record per analyzed function: the pseudo-instruction census the phases read, and
+/// whether the body was laid down. A body may carry none of the counted tags (every z construct sat
+/// in a branch Sema pruned) and still be lowered.
 pub const ZFnRecord = struct {
     is_z_fn: bool,
     z_call_count: u32 = 0,
@@ -52,15 +53,9 @@ pub const ZFnRecord = struct {
     z_resume_count: u32 = 0,
     z_cancel_count: u32 = 0,
     z_task_count: u32 = 0,
-    /// Lowered (leaf dispatch landed; codegen must not see pseudo-instructions again). The
-    /// leaf/compositor split below only picks which rollback log line the caller writes; every
-    /// decision reads the two flags together.
-    lowered_leaf: bool = false,
-    /// Lowered (pure-forwarding compositor dual-block landed). See lowered_leaf for why the
-    /// distinction survives without a second consumer.
-    lowered_comp: bool = false,
-    /// Lowered (actor body that spawns and drives child tasks of its own).
-    lowered_actor: bool = false,
+    /// The z_fn body was laid down and proved clean: frame registered, no live pseudo-instruction
+    /// left. The exit check reports a body that is not; plain functions never set it.
+    lowered: bool = false,
 };
 
 /// First decline cause, sticky; read once at the terminal check. Classes, not sites: the funnel
@@ -1332,86 +1327,67 @@ pub fn zLowerFnBody(
         record.z_cancel_count, record.z_task_count,
     });
 
-    // Body without driver pseudos, and not the banned yield+z_call mix: pure leaf (yields, no
-    // calls) or pure-forwarding compositor (calls, no yields). One flat emitter owns every z_fn
-    // body, so the two are the same work here and differ only in which bookkeeping flag the
-    // caller reads afterwards. The exclusive-or is what keeps the banned mix out, exactly as the
-    // two separate predicates did.
+    // Two phases, in this order, for every analyzed body.
     //
-    // A body whose every z construct sat in a branch Sema pruned has no pseudo-instruction at all:
-    // the front end judges the source form (the declaration spells a `@yield`) and this route judges
-    // the AIR, so neither sees the other's fact. The emitter carries a body with no station (a
-    // spawn-only actor is one), and a body with no calls has nothing to forward, so the shape is
-    // laid down as a leaf with nothing to suspend at. Claiming it here is what keeps an accepted
-    // declaration from falling through every route: unclaimed, the body registers no frame type and
-    // the failure surfaces later from whatever touched it first -- a spawn names its own site, as
-    // `z_call ... spawn_shape`, pointing away from the declaration that is actually misshapen.
-    const pseudos_none = record.z_yield_count == 0 and record.z_call_count == 0 and
-        record.z_spawn_count == 0 and record.z_resume_count == 0 and record.z_cancel_count == 0;
-    if (is_z_fn and record.z_spawn_count == 0 and record.z_resume_count == 0 and record.z_cancel_count == 0 and
-        ((record.z_yield_count > 0) != (record.z_call_count > 0) or pseudos_none))
-    {
-        // Snapshot + assert + rollback (restore the pre-lowering state on anything but success;
-        // orphaned mutations never leak - the institutional backstop of the
-        // mutate-then-read-only principle).
-        var plain_snapshot = try ZSnapshot.capture(sema, func_index);
-        defer plain_snapshot.release(sema);
-        const is_leaf_shape = record.z_yield_count > 0 or pseudos_none;
-        const ok_plain = try lowerBody(pt, func_index, sema, &decline);
-        if (ok_plain and try assertLowered(sema)) {
-            if (is_leaf_shape) record.lowered_leaf = true else record.lowered_comp = true;
-        } else {
-            // Two distinct diagnostics on purpose: censuses and bug reports quote them.
-            if (ok_plain) {
-                declineMark(&decline, .emit_shape);
-                if (is_leaf_shape) {
-                    log.debug("zassert leaf rollback func={}", .{@intFromEnum(func_index)});
-                } else {
-                    log.debug("zassert comp rollback func={}", .{@intFromEnum(func_index)});
-                }
-            }
-            plain_snapshot.restore(sema);
-            dropFrameKeys(pt, func_index);
-        }
+    // Phase one expands the driver pseudo-instructions (`@spawn`/`@resume`/`@cancel`) into ordinary
+    // AIR, wherever they sit: the same synthesizers serve a plain function and a z_fn body, because
+    // the spawn stores the actor address in the task head and the drive reads it back from there, so
+    // neither cares which kind of body the pseudo-instruction came from. Their order does not matter
+    // either (each rewrites only its own pseudos), both are append-only (value and index references
+    // stay stable), and each inner loop consumes one pseudo per round, so they converge with no cap.
+    // A pseudo that cannot be expanded stays in the AIR and the exit check below reports it.
+    //
+    // Phase two is the z_fn lowering: it registers the frame type and lays the body down with its
+    // prologue, entry dispatch and terminal tail, which is also where `@task()` becomes a read of the
+    // hidden task parameter -- an ABI fact only this phase knows. It runs for every z_fn body whatever
+    // the AIR holds, including one whose z constructs all sat in branches Sema pruned: the front end
+    // judges the source form and this phase judges the AIR, so neither sees the other's fact. That
+    // shape used to fall through every route -- unclaimed, it registered no frame type and failed
+    // later as whatever touched it first (a spawn named its own site, as `z_call ... spawn_shape`,
+    // pointing away from the declaration that is actually misshapen). The emitter carries a body with
+    // no station (a spawn-only actor is one), so the shape is admitted rather than declined.
+    //
+    // The front end bans a body that mixes a source-level z_call with @yield. A @spawn contributes
+    // one synthesized z_call of its own (the child's entry call, `Air.ZSpawn.call`), so the calls
+    // above one per spawn are the ones the source spelled -- the only ones that ban is about. Seeing
+    // such a call next to a yield here means the two layers disagree about a program the compiler
+    // built itself, so it crashes instead of picking a lowering for a shape the semantics do not
+    // define.
+    if (record.z_call_count < record.z_spawn_count) {
+        ice("z_spawn without its synthesized z_call in the body", .{});
+    }
+    if (record.z_yield_count > 0 and record.z_call_count > record.z_spawn_count) {
+        ice("z_fn body holds both a source z_call and @yield (the front end admits one or the other)", .{});
     }
 
-    // Actor body that spawns and drives child tasks: an @spawn/@resume/@cancel inside a z_fn.
-    // The pseudos are expanded into ordinary AIR first, with the same synthesizers the plain
-    // function route uses, and the flat emitter then lays the body down with its frame and
-    // dispatch, so a compositor may allocate and drive a child task of its own. The spawn
-    // expansion stores the child's actor address in the task head, so the drive that follows
-    // reads it back from there and does not care which kind of body the spawn sat in.
-    if (is_z_fn and (record.z_spawn_count > 0 or record.z_resume_count > 0 or record.z_cancel_count > 0)) {
-        var actor_snapshot = try ZSnapshot.capture(sema, func_index);
-        defer actor_snapshot.release(sema);
-        try expandDrive(pt, sema, &decline);
-        try expandSpawn(pt, sema, &decline);
-        const ok_actor = try lowerBody(pt, func_index, sema, &decline);
-        if (ok_actor and try assertLowered(sema)) {
-            record.lowered_actor = true;
-        } else {
-            if (ok_actor) {
-                log.debug("zassert actor rollback func={}", .{@intFromEnum(func_index)});
-                declineMark(&decline, .emit_shape);
-            }
-            actor_snapshot.restore(sema);
-            dropFrameKeys(pt, func_index);
-        }
+    // A z_fn body rolls back as a whole -- the expansions included -- so the snapshot is taken before
+    // phase one. Plain functions take none: their expansions rewrite in place, and a failure is
+    // reported as residue, which already fails the compilation the body would have been emitted in.
+    var snapshot: ?ZSnapshot = if (is_z_fn) try ZSnapshot.capture(sema, func_index) else null;
+    defer {
+        if (snapshot) |*held| held.release(sema);
     }
 
-    // Expand top-level spawn/resume/cancel in plain fns (an actor body with the same pseudos
-    // is claimed above). The order of these steps does not matter: the drive takes the
-    // actor out of the task head instead of the spawn chain, and spawn expansion only
-    // rewrites its own pseudos (z_spawn -> wrap payload, the spawn's z_call -> dbg no-op).
-    // Both are append-only synthesizers (value/index references stay stable).
-    // Termination: each inner loop always consumes one pseudo per round (success -> tag
-    // gone, failure -> skipped), monotonically decreasing so it converges with no cap.
-    if (!is_z_fn and (record.z_spawn_count > 0 or record.z_resume_count > 0 or record.z_cancel_count > 0)) {
+    const driver_pseudos = record.z_spawn_count + record.z_resume_count + record.z_cancel_count;
+    if (driver_pseudos > 0) {
         try expandDrive(pt, sema, &decline);
         try expandSpawn(pt, sema, &decline);
-        // A pseudo this function could not expand stays in the AIR; the exit check below reports
-        // the residue (the skip reason above is the cause, and an already-failing input fails
-        // without a second error).
+    }
+
+    if (is_z_fn) {
+        const ok = try lowerBody(pt, func_index, sema, &decline);
+        if (ok and try assertLowered(sema)) {
+            record.lowered = true;
+        } else {
+            // The funnel marks the stage default itself; a decline that got past it needs the mark
+            // here, and the body goes back to its pristine form either way.
+            if (ok) {
+                declineMark(&decline, .emit_shape);
+                log.debug("zassert z_fn rollback func={}", .{@intFromEnum(func_index)});
+            }
+            if (snapshot) |*held| held.restore(sema) else ice("z_fn lowering without a snapshot", .{});
+            dropFrameKeys(pt, func_index);
+        }
     }
 
     verifyLoweredAir(sema);
@@ -1425,7 +1401,7 @@ pub fn zLowerFnBody(
     // visits; assertLowered already proved the reachable bodies clean), so only an unclaimed body
     // can hand a live pseudo over. Plain functions never orphan (in-place expansion only), and a
     // decline restores the pristine body, where table presence equals reachability.
-    const claimed = record.lowered_leaf or record.lowered_comp or record.lowered_actor;
+    const claimed = record.lowered;
     const residue = countZPseudos(sema);
     // An unclaimed body reaches this check two ways: it kept a pseudo-instruction, or the road that
     // ran declined and rolled the body back to one that never carried any (every z construct sat in a
