@@ -52,7 +52,9 @@ located failure is still available and one broken body does not hide the rest of
 other exit is a decline.
 
 Live examples: a body holding both a source `z_call` and `@yield` (the front end admits one or the
-other) -> `ice`; a `z_spawn` without its synthesized `z_call` -> `ice`; a z_fn lowered without a
+other) -> `ice`; a `z_spawn` without its synthesized `z_call` -> `ice`; the Task head drifting from
+the layout constants the emitter encodes (field moved, type changed, state variant reordered) -> `ice`,
+because the head type comes from the compiler's own `lib/std/ztask.zig`; a z_fn lowered without a
 snapshot -> `ice`; a switch operand of zero width -> named decline
 (`body-walk-loop-switch-zero-width`); a failed post-pass verification -> `zassert … rollback` plus
 `emit_shape`.

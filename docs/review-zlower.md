@@ -792,6 +792,30 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   - 由此 Q1 首段那三处 `TaskHead.resolve` 调用点按本桶应移位（布局漂移＝编译器自己的 bug ⇒ `ice`），
     属**站点普查式**改动（14 处 `ice` / 18 处 `gateFail` / 7 处 `declineMark` / 171 处 `return false` 逐站
     定桶），排为独立后续批次，不在本轮混入。
+- **2026-10-20 站点普查（Q1 后续批次，机械一遍，至此关闭本条目）**：`z_lower.zig` 四类出口逐站定桶（口径：行内代码，
+  排除定义行与注释；计数与下方表格一致）。
+
+  | 族 | 站点 | 定桶 | 复核结论 |
+  |---|---|---|---|
+  | `ice` | 17 | 内部不变量 ✓ | prologue 播种 3、`setPayload` 游标 2、`bodyRefOf` 1、`verifyBody` 2、`assertHookIsLastTouch` 1、`zLowerFnBody` 4、ctx 两处 2、`emitPlan` splice 1、`gateFail`→`ice` 1 |
+  | `gateFail` | 18 | 编译器自证 ✓ | 全部是“上面几行刚保证的查表必中”：drain 区间、switch 臂/else、body 槽、label block、pass 自己的表 |
+  | `declineMark` | 7 | 用户可写形状 ✓ | 5 处形状谓词 ＋ `assertLowered` 失败后的 `emit_shape`（裁定明确保留非 panic 自检） |
+  | `return false` | 171 | 形状/保守分析 ✓（3 处移到 `ice`） | 88 处在 8 行内无名，逐个复核后全是谓词（`prologueSeedsField`/`tagIn`/`contains`/`isBodyMember`/`suspendInLoopBody`/`fieldIsNamedContainer`）或递归传播（`walk`/`emitBody`/`assertEmitOrder`/`assertLowered`/`emitStation`/`lowerTries`/`spillAnalyze`/`decodeDriveChain`），首个 `false` 处已在更上层具名 |
+
+  **移位（唯一明确错桶）：`TaskHead.resolve` 的三处消费点** —— 3177（`decline step=drive-task-head`）、
+  4215（`spawnSkip("… no longer match the layout constants")`）、8018（`decline step=task-head`）。头类型由编译器自己的
+  `lib/std/ztask.zig` 声明，用户无法移动字段、改类型、换变体序 ⇒ 属内部不变量。改在数据模型层：`TaskHead.resolve` 返回
+  `!TaskHead`（非可选），每个漂移点直接 `ice` 并点名（缺字段／字段挪位／类型不符／union 未解码／变体缺或挪位／entry 非指针），
+  三个消费点退化为一句 `try`；两个 decline 标签与只剩它用的 `variantMatches` 助手一并删除。
+  - 证据：漂移无法从用户程序构造（`@Task()` 是内建），按 D32/D34/D8 惯例**不做故障注入**，故 panic 分支无测试；正例由
+    553 例里所有 spawn/drive 路径踩过。中途做过一次变异构建（把 `z_task_field_canceling` 临时改成 4，不提交）确认新检查
+    不是死代码，随后还原重建，指纹 `9ceaef4b` 与变异前逐字一致。
+  - 水线（指纹 `9ceaef4b`）：正 553/553、拒 63/63 ＋ 16 闸（`rc=0`；`decline` 标签少两个属预期）、单元 64/64、探针 8/8。
+    收尾时两处注释（`untagged union … must decline` → `must stop`）重写后指纹 `e896741e`，正例与拒降按新指纹重测全绿；
+    单元/探针测在语义相同的 `9ceaef4b` 上。
+  - 保留的观察点（已核实用户可达，不改）：8018 之前的 `site_of.count() != 0 and task_ty_opt == null` →
+    `decline step=task-ty`。泛型 z_fn 的 declaration 分析返回 poison 类型，`zRecordUserRetTy` 对 poison 直接返回、不登记
+    task 类型，而该体同样可能带站点 ⇒ 用户可达，decline 正确。
 
 ### Q2 终端钩子的签名校验完全依赖 Sema 的旧结论（跨阶段假设）
 
