@@ -1788,6 +1788,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `5dc240d2` | D36 / 站点类型配对 | `decodeStationSite`、`lowerTries`、`condArmOf`、`ownerBodyOf`、`expandSpawnOne`、`payloadWindow`、`blockStaysOnStack`、`PseudoLoc` |
 | `73290590` | 命名（switch 视图） | `OrderWalk`、`Emitter` |
 | `12bdd494` | D9/D14/D25/D28/D29/D33/D37 注释批 | 25 个声明（纯注释） |
+| `d5f17fdb` | D47 | `Survey`（`drain_bodies`/`run`）、`Emitter.drainBodyFor`、`planWalk` |
 
 ## 覆盖表（第二轮）
 
@@ -1797,7 +1798,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U26 | 460–958 | `BodyRef`/`BodyCursor`、`ice`/`gateFail`/`assertAlways`、`TerminalSeq`/`resolveTerminalHook`、`assertHookIsLastTouch`/`emitTerminalSequence`、`verifyLoweredAir`/`verifyBody` | ✅ 已读 | `e06f068c` |
 | U27 | 960–1690 | `FrameLayout`/`FrameAccess`/`ParamLoad`/`ResultPointer`/`EntryDispatch`、`zLowerFnBody`（两相＋D8＋残留）、`countZPseudos`/`firstResidueTag`、`surveyBodyMembers`、`compChildCall` | ✅ 已读 | `1d397fa0` |
 | U28 | 1690–2450 | `decodeStationSite`、`ZSite`、`Walker`（spawn 记录解码 / loop 尾判据）、`collectUnenumerated` | ✅ 已读 | `1d397fa0` |
-| U29 | 2450–3160 | `ZSnapshot`、assert 族、`Survey`、`expandDrive`、`decodeDriveChain` | ⬜ | — |
+| U29 | 2450–3160 | `ZSnapshot`、assert 族、`Survey`、`expandDrive`、`decodeDriveChain` | ✅ 已读 | `d5f17fdb` |
 | U30 | 3160–4110 | `driveActorInner`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`writeOwnBody`/`writeSwitchBody`/`writeDrainBody`/`writeBodyAt`、`ownerBodyOf`、`expandResumeOne`/`expandCancelOne` | ⬜ | — |
 | U31 | 4110–4600 | `expandSpawnOne` | ⬜ | — |
 | U32 | 4600–5900 | `lowerTries`、`spillAnalyze`、`allocStaysOnStack`、`pseudoReadsStayInRun`、`blockStaysOnStack`、`payloadWindow`、`auditPrintedOperands*`、`walkUser`、`RefWalker` | ⬜ | — |
@@ -1974,6 +1975,54 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
 
 **发现：D45（新开，未修）＋ D46（追根后新增，确定性拒绝）** —— 见下节。
 
+## U29 记录（2450–3160）
+
+范围：`FuncDrain`/`copyFuncDrains`、`ZSnapshot`（capture/restore/release）、`assertLowered` ＋
+`assertChildren`/`assertEmitOrder`、`dropFrameKeys`、`InstTable`、`UsersIndex`/`UsersCursor`、`Survey`
+（`run`/`addBody`/`walkBody`/`isLive`/`suspendInLoopBody`/`innermostLoop`/`mark`/`fits`）、`expandDrive`、
+`DriveDecode`/`decodeDriveChain`。
+
+**五问**
+
+1. **目的**：`ZSnapshot` 是“改后只读”原则的制度化回滚（z_fn 体要么整体降下、要么原样退回）；断言族是成功路上
+   的自证；`Survey` 是降级前对 Sema 原始 body 树的只读建模（body 归属、suspend 点表、loop 祖先）；`expandDrive`/
+   `decodeDriveChain` 把 `@resume`/`@cancel` 解码成驱动的输入集合并逐个展开。
+2. **只覆盖声称的路？** 逐项对账：
+   - `restore` 复原 `tags`/`datas`/`extra`/`drains`，`air_extra` 的 shrink 在 memcpy 之后（与“drain 偏移被
+     shrink 弄脏”的注释同序）；回滚只缩短、不增长，与 `BodyRef` 的长度检查契约一致。
+   - 回滚完备性（本轮逐表核对写入方）：pass 内唯一被写的编译级表是 `z_frame_ty_of`（发布 8821／丢弃
+     `dropFrameKeys`，两者对称）；`z_drain_ranges` 在 pass 内只有 `getPtr` 重指（`writeDrainBody` 等），由
+     `restore` 复原；`z_fn_user_ret_types`/`z_fn_task_types`/`z_call_edges` 全在前端写；`z_actor_ret_ty`/
+     `z_task_ty`/`z_ctx_validated` 是编译级幂等事实（同一次编译对所有函数同值），无需回滚。
+   - `Survey.run` 的 drain 段：`copyFuncDrains` 是这份 map 的唯一读者，drain 序号在 `drain_ranges`/
+     `drain_sites`/`drain_bodies` 三表里同序；spawn 展开后的重建会 `survey.deinit` 后重新 `planBegin`
+     （即 `Survey{}` 重跑）。
+   - `expandDrive` 每轮先 `verifyLoweredAir` 再读 AIR；终止性由 `skipped` 单调增长 ＋ 伪指令有限保证。
+3. **新契约**：`Survey.drain_bodies`——drain 的 body id 落表即记，不再由序号推导（见 D47）。
+4. **自检前件**：`assertLowered` 只在成功路跑；`InstTable.setFresh` 断言“一枚指令只属于一个 body”，
+   这条前件正是 D47 里“drain 的嵌套 body 夹在中间”的根据；`emit-verify-duplicate` 把 D47 的错指变成响亮 decline。
+5. **锚点覆盖失败路径**：D8（comptime 剪枝体仍被认领，见下观察 1）、D33（`InstTable`/`UsersIndex` 越界答“无”）、
+   D43（`expandDrive` 的 `skipped` 走 `decline`）——与代码一致。
+
+**发现：D47（新开，已修）＋ D48（新开，未修）**，另有五条记录级观察。
+
+### 记录级观察（U29，不算发现）
+
+1. **survey 自审只可能过度报告**：`Survey.run` 末尾对全表扫 `.z_yield`（不看 `isLive`），理论上会把 Sema 弃用的
+   槽位算成“走查盲点”。但 `isLive` 在这里反而**错**：盲点恰恰是 `body_of` 没记到的指令，用 `isLive` 过滤会把
+   它要抓的东西滤掉。方向因此是安全的（只能误 decline，不会静默放过），且 `zfn-pruned-yield` 形状（D8）已实测
+   不产生弃用 `z_yield` 槽位。
+2. **双重 snapshot 各自必要**：`zLowerFnBody` 在相一之前拍一张（回滚 drain/spawn 展开），`lowerBody` 在相一之后
+   再拍一张（回滚发射）。z_fn 体因此有两份 AIR 拷贝；两份都必需，不是重复。
+3. **`assertLowered` 的 `main_idx + 1 >= extra_items.len`** 对空 main body 会 decline，但 z_fn 必有 z 构造、
+   main body 至少含 `ret`，该形状不可达——防御性判断，保留。
+4. **`decodeDriveChain` 直读 `air_extra[pseudo_payload]`/`+1`** 无显式边界检查：越界只可能是自身不变式破坏
+   （payload 由 `zirZResume`/`zirZCancel` 写），bounds panic 已是响亮失败；按 Q1 可加 `ice` 前缀换一条具名消息，
+   价值不大，记录备查。
+5. **`copyFuncDrains` 的“同序”依赖**：编号对齐依赖 `AutoArrayHashMap` 保插入序且 `z_drain_ranges` 只增不删。
+   今天成立（全仓无删除点），但这是隐形前件；D47 用 `drain_bodies` 把 **id** 解耦了，剩下的只是三张表之间的
+   相对顺序，注释已写明。
+
 ### D45 扩展守卫 `z_expand_active` 是编译全局集合，被当“同线程递归”守卫用；跨线程同时解码同一 callee 会把合法程序判成 decline · 并发/可用性 · 中低危
 
 - **2026-10-21 新增（U28 复核）**：`decodeStationSite`（1736-1749）与 `expandSpawnOne`（4195-4208）在等待
@@ -2104,3 +2153,38 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   二进制指纹 `5b7ae684…` 与提交态逐字节一致。没有这一步，`LayoutSignature` 只是一段永不触发的代码。
 - **零散**：`tests-probe/void-switch-plain.zig` 在探针矩阵里 CRASH（rc=134）；系统 Zig 0.15.2 同形同样崩（rc=139），
   是上游 `airSwitchBr` 的 void 操作数缺口，与本轮无关（该文件头注释早已写明这一点）。
+
+### D47 cancel drain 的 body id 由 `drain_body_base + i` 推导，靠前 drain 带嵌套 body 时指错 · 正确性/可用性 · 高（已修）
+
+**症状**：同一 z_fn 体里两个以上带活 defer 的 `z_call` 站点，且**靠前**那个站点的 drain 里含容器
+（最普通：`defer { if (c) ... }`）时，编译以 `decline step=emit-verify-duplicate tag=cmp_eq` →
+`error: z pass could not lower z_call: emit_shape` 拒掉一个合法程序。
+
+**机理**：`Survey.run` 用 `addBody` 逐个登记 drain——先 append drain 自身，再 `walkBody` 把它的嵌套 body
+（`if` 的 then/else、`block`、`try`、`switch` 臂、`dbg_inline_block`）append 在后面。所以第 i 个 drain 的 id 是
+`drain_body_base + Σ(k_j, j<i)`（k_j ＝ 第 j 个 drain 的嵌套 body 数），而 `drainBodyFor` 直接返回 `base + i`。
+第二个站点于是拿到第一个 drain 的 then-body：那批指令已在第一个站点的 cancel 臂发射过一次，第二次发射撞上
+发射器的 `emit-verify-duplicate` 自校验 ⇒ 响亮 decline（若那批指令恰好没被发射过，退化为**静默跑错 defer**）。
+
+**修复（数据模型层，R3-22 口径）**：`Survey` 增 `drain_bodies`，在 drain 落表那一刻记录它的 body id；
+`drainBodyFor` 查表，不再做算术。`drain_body_base` 保留原义（第一个 drain body 的 id），`planWalk` 从它走到
+表尾（覆盖 drain 及其嵌套 body）。顺手修正 `copyFuncDrains` 与字段文档里“`drain_body_base + i` 是第 i 个条目的
+id”这条错误断言。
+
+**证据**：新测试 `tests/cancel-drain-two-sites.zig`——三站点，前两站点各带嵌套 body，cancel 落在第三站点，断言
+四个活 defer 各跑一次、调用点之后声明的 defer 不跑。无修复时该文件编译失败（上面那条 decline），修复后通过
+（正例 556/556）。对照件（两站点、drain 全平）本来就能过，说明触发条件正是“靠前 drain 的嵌套 body”。
+同类排查：全文件 `_base +` 只有这一处按序号推导 body id，其余 `_base` 是帧字段编号常量。
+
+### D48 残留伪指令的**报告**集合比**检查**集合窄（`z_task`/`z_task_ty` 不在 `countZPseudos`）· 诊断 · 低
+
+- 三处集合：`countZPseudos`/`firstResidueTag` ＝ `{z_call, z_spawn, z_yield, z_resume, z_cancel}`（5 枚）；
+  `assertEmitOrder` 的残留拦截 ＝ 再加 `z_task`/`z_task_ty`（7 枚＝“必须被展开”的完整集合）；`Air.hasZTag`
+  再多 `z_label`/`z_br`/`z_condbr`（10 枚——那三个是 pass 自己留给 codegen 的 planted 标签，**不该**算残留）。
+- 后果：一枚 `z_task`/`z_task_ty` 残留不进报告的 `pseudos=` 计数。z_fn 体仍会经 `unclaimed_empty` 报
+  `this z_fn (emit_shape)`，只是不点名标签；plain 体这一层完全不报，交给 codegen 的 `zPseudoResidue`（响亮报错，
+  不会静默编译错）。因此是诊断面问题，不是正确性问题。
+- 副产品：`firstResidueTag(sema) orelse gateFail("residue without a residual tag")` 里的 `gateFail` 不可达
+  （两个扫描用同一集合），是一条永假的保险丝。
+- 建议（未做，等裁定）：把 7 枚残留标签收敛成 `Air.isZResidueTag`，由 `countZPseudos`/`firstResidueTag`/
+  `assertEmitOrder` 与 `llvm.zig` 的 `zPseudoResidue` 分支共用；`hasZTag` 保持 10 枚（它答的是另一个问题）。
