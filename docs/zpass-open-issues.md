@@ -142,7 +142,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `9acc76f630077d6830f724ba623fbe0ef9265fe13e766f8a782c55e7221a52af`
+指纹 `dd20e8384ec7326f73262c493ce3e8f9aa323fdd06d3bd69922c7da083a21fd9`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
@@ -186,4 +186,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 变异验证过（把 `intersectDominators` 改成保留较浅者 ⇒ 菱形单测立刻失败），回退后源码指纹复原。四条腿全量重测。
 **2026-10-21 深夜（`9acc76f6…`，D60）**：`LayoutSignature.verify` 的注释补上"扫描只覆盖展开新增的指令、
 既有指令被改写的另一半由 `spill_defs` 比对兜住"。纯注释，行为面零变化，四条腿全量重测。
+**2026-10-21 凌晨（`dd20e838…`，D61）**：两处分节标记把"第一次 AIR 增长"说错位——分析段头写着
+`read-only` 却以 `lowerTries`（每次下降追加两条替身）开头，`Mutation point` 又声称"AIR 改动从这里开始"。
+顺序本身是对的（替身必须先于走查存在），改的是措辞。纯注释，行为面零变化，四条腿全量重测。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。
