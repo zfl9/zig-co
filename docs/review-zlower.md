@@ -2012,3 +2012,13 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   `tests/` 的正例，不要先钉成“应当拒绝”的用例——那会把缺陷固化成契约）。
 - **顺带**：D45 的 thread-local 想法在此收束 —— 两条合成同一个设计问题，候选 (A) wait-for 图（等待 ＋ 跨线程环检测）
   或 (C) 帧类型查询化（推荐，顺带删守卫）。等裁定。
+- **2026-10-21 用户裁定（D46 取 (C)，并确认语义）**：`@spawn` 递归／互 spawn **是合法形状，不该被拒**。
+  理由：`z_call` 的子帧在设计上必须**值内联**进父帧（所以环 ⇒ 无限类型，前端 `z_call_edges` 环检查是唯一该拒的递归）；
+  而 `@spawn` 永远 `alloc` 一块新内存，帧不嵌进父帧 ⇒ 即使真的无限递归也是**用户逻辑问题**，编译器不干涉。
+  据此采纳四步修法（数据模型层，`z_lower.zig` 内，不动 `Compilation`/`Sema` 接口）：
+  ① 每个体的 pass 一开始把站点描述作为**不可变副本**发布进 `Zcu`（不能读别人的 live AIR：别人的 pass 正在改写它，
+  那是数据竞争）；② `frameLayoutOf(func)` 变成查询，只沿**站点边**递归（DAG，环 ⇒ `ice`）并记忆化；spawn 站点在
+  lowering 时只查子帧的**大小**，不参与帧构成 ⇒ spawn 环可降；③ 唯一等待点变成“survey 已发布”（条件变量），且
+  survey 必在任何帧查询之前发布 ⇒ 无死锁；`z_expand_active` 整套删除（D45 的跨线程竞态随之消失）；
+  ④ 顺带修 decline 报文：subject 现在取伪指令 tag，spawn 站点被报成 `z_call`。
+  交付：自 spawn／互 spawn 的正例（从 `work/tmp/*spawn-probe.zig` 转 `tests/`，带运行断言）＋ 帧查询环的 `ice` 断言。
