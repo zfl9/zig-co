@@ -1796,6 +1796,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `56c86d3d` | D56 | `FlatPlan.sites`／`planBuild` 的 doc 改实述（站点顺序＝体扫描顺序） |
 | `cf48611d` | D57/D58 | 四处"第二条路"注释改实述；`emitCancelGuard` 的"每个站点"改成 `z_call` ＋ 驱动尾巴 |
 | `10548a68` | D59 | 支配区间补三条单测（菱形／环＋自环／无前驱块），单元 66→69 |
+| `f2ec7007` | D61 | 两处标记把"第一次 AIR 增长"说错位（分节头写 read-only、Mutation point 写首次改写） |
 
 ## 覆盖表（第二轮）
 
@@ -1813,7 +1814,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U34 | 6600–7460 | `collectBodyTagged`、`Emitter` 全体助手、`emitCancelGuard`/`emitYieldRejoin`、`emitStation`、`emitBody` 十四臂 | ✅ 已读 | `d6d3404b` |
 | U35 | 7460–8060 | `blockTargets` 族、`VerifyVisibility`、`dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`/`zFnTaskType`/`naturalPtrType` | ✅ 已读 | `c0200f73` |
 | U36 | 8132–8372 | `planBegin`、`orderWalkFor`、`LayoutSignature`（capture/verify）、`planWalk` | ✅ 已读 | `9acc76f6` |
-| U37 | 8372–8900 | `emitPlan` 前半：计划层→帧布局（站点解码、结果投递、容器槽、局部/产额槽） | ⬜ | — |
+| U37 | 8372–8900 | `emitPlan` 前半：计划层→站点解码→投递三档→容器/局部/产额槽→跨挂起分析 | ✅ 已读 | `dd20e838` |
 | U38 | 8900–9495 | `emitPlan` 后半：帧定稿与发布、spawn 展开＋签名核对、序言、体展开、派发、尾巴、`verifyEmittedBody` 回填 | ⬜ | — |
 | U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⬜ | — |
 
@@ -2787,3 +2788,57 @@ U36 = 计划层的四个声明（8132–8372），U37 = `emitPlan` 前半（计�
   `emit_shape` 覆盖），残留伪指令再由发射器的点名臂拒 —— 两条路指向同一次失败，措辞取更具体的那条。
 - **`alloc_stack`/`station_stack`/`block_stack`/`yield_direct` 是**展开前**的档位决定**（帧定稿时的），重建不会
   更新它们；`verify` 拿旧档位配新段号是自洽的，因为"档位真变了"的那类会先被 `spill_defs` 拦下。
+
+## U37 记录（8372–8900：`emitPlan` 前半——计划层到帧布局）
+
+范围：`emitPlan` 从入口到"帧定稿"之前：视图纪律、范围门（`actorRetTyOf`/`zUserRetTypeOf`/`resolveIesUnion`/
+`void_result`）、参数量与三类隐藏参、`@task` 改写、站点解码（`site_of`）、投递三档（direct/stack/frame）、
+容器槽与局部槽的栈档升降、产额槽与 direct 档、五条普查日志、子帧槽的尺寸与对齐、`loop_switch` 槽。
+
+**五问**
+
+1. **目的**：把"这份体会占多少帧、每个值存哪一档"一次性算定，交给后半段去铺。**所有跨挂起判定都在这半段做完**
+   （走查、溢出、四张档位表），后半段只按表发射、不再决策。
+2. **只覆盖声称的路？**
+   - 投递三档：**direct** 要 `uses == 1 且 all_reads == 1`（多一个消费者就会仍去读伪指令本身，而它不会被铺出来）；
+     **stack** 要 `pseudoReadsStayInRun`；**frame** 是兜底。三档判据各自点名，注释都把"为什么"写了。
+   - 零宽结果：`void` 直接跳过（无位置可投递）；**非 void 零位**且无消费者也跳过、有消费者则**拒体**（消费者会去读一个
+     永不定义的值）。
+   - `@task` 在**任何走查之前**改写成 `bitcast`（就地改标签＋载荷）⇒ 走查看到的是值而不是伪指令。
+   - 声明对齐 `var x: T align(N)`：只在对齐**严格大于**类型自然对齐时才记到槽上。
+3. **新契约**：
+   - `child_ty_max` 与 `child_slot_align` **分开**：最大的子帧类型不一定是对齐最狠的那个，槽尺寸取前者、对齐取后者。
+   - 站点结果/容器/产额的栈档用**入口区 alloca**（每次驱动都重新执行入口区 ⇒ 地址是本驱动的新地址），这正是
+     "同段读写"判据的物理依据；`loop_switch` 的操作数**不能**用这一档（要跨回边挂起），注释写明了。
+4. **自检前件**：`view` 只被用**一次**（`getMainBody()` 抄成索引表 `main`），此后所有读都按索引；`main` 是拷贝，
+   `lowerTries` 的追加不会 dangling。`site_of` 的键集与 `plan.sites` 同源（都跳 `spawn_calls`）。
+5. **锚点**：投递三档各有语料（`l2c-yield-spill`、`yield-slot-ladder`、`value-block-slot-ladder`、
+   `comp-nonvoid-cross-two-segs`）；`demote: loop_carried=9` 是本段的计量读数。
+
+**发现：D61（低危，标记说错位）**——见下节。
+
+### D61 两处分节标记把"第一次 AIR 增长"说错位 · 文档漂移 · 低危
+
+- **症状**（两处，同一根因）：
+  - 分节头 `// ---- Cross-suspend analysis (read-only) ----` 的**第一句**就是 `lowerTries`，而它每次下降都给两条
+    替身 `appendInstIndex`；
+  - `// ---- Mutation point ----` 底下写 "AIR mutation starts here"，但它前面 `@task` 已就地改过标签与载荷、
+    `lowerTries` 已追加过替身。
+- **为什么不是"顺序错了"**：替身必须存在，走查才能"按替身而不是按 try"排那一对（`try_lowered` 查表）；
+  所以追加只能待在分析段里。**顺序对，说的是错的**。
+- **危害**：这个 pass 的切片纪律全挂在"第一次追加在哪"上（函数头注释："Growth starts at `lowerTries`；此后
+  `view` 只能用来做按索引的读"）。标记反过来告诉读者"8727 之前没动过 AIR"，下一个人就会在这里跨 `lowerTries`
+  持有一份借用切片。
+- **改法**：分析段头去掉 `(read-only)` 并写明"下降 try 是本 pass 的第一次增长、它为什么必须在走查之前"；
+  `Mutation point` 改成"发射器自己的合成从这里开始，AIR 早在上面就长过——所以这半段只按索引读，写入的新指令要靠
+  新取的视图才看得见"。**零行为变化**。
+- **证据**：`dd20e838` 重建；四条腿全量（557/557、63/63 ＋ 18 闸、69/69、8/8）；读数与 `9acc76f6` 完全一致。
+
+### 记录级观察（U37）
+
+- **伪指令消费者扫描是三层嵌套**（站点 × 体 × 成员），`countReads` 在里层。`perf-wide-arms-400`（801 体）正压这条
+  形状；与 U34 记的 `childBodyId`/`drainBodyFor` 同源。
+- **五条普查日志只做诊断**（station delivery / value block slot / yield slot / frame bytes / frame padding /
+  alloc promotion），不进任何判据；`alloc promotion: locals=… stack_resident=…` 是"按需提升"的唯一计量出口。
+- **`ret_ptr_insts`/`value_free_yields` 在前半段收集、后半段才用**（`ret_ptr` 指向调用方结果位置；无值产额不占槽）。
+- `frame.audit()` 在帧定稿后立刻跑：槽组的边界与槽表互相核对，此后所有帧访问都从这些边界派生。
