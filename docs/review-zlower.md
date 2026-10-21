@@ -1796,6 +1796,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `56c86d3d` | D56 | `FlatPlan.sites`／`planBuild` 的 doc 改实述（站点顺序＝体扫描顺序） |
 | `cf48611d` | D57/D58 | 四处"第二条路"注释改实述；`emitCancelGuard` 的"每个站点"改成 `z_call` ＋ 驱动尾巴 |
 | `10548a68` | D59 | 支配区间补三条单测（菱形／环＋自环／无前驱块），单元 66→69 |
+| `27c95fcf` | D60 | `LayoutSignature.verify` 补写扫描范围与另一半的归属（`spill_defs` 比对） |
 | `f2ec7007` | D61 | 两处标记把"第一次 AIR 增长"说错位（分节头写 read-only、Mutation point 写首次改写） |
 
 ## 覆盖表（第二轮）
