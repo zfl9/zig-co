@@ -5786,16 +5786,13 @@ fn allocStaysOnStack(
     // and its label stay exactly where they were and the census can read the rest.
     var fired: std.EnumSet(AllocDemote) = .initEmpty();
     var first: ?AllocDemote = null;
-    scan: for (0..inst_count) |user_idx| {
+    for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == alloc_inst) continue;
-        // A walk that fails once a rule has fired cannot change the decision, so the scan stops there
-        // rather than turning a demotion into a compile error; before that point the failure is the
-        // only information available and propagates exactly as it did when the loop returned early.
-        const refs = walkUser(walker, user, .{ .find = alloc_inst }) catch |err| {
-            if (first == null) return err;
-            break :scan;
-        };
+        // An abstention below (`refs.ok == false`) is one more reason to keep the local in the
+        // frame, and the scan continues so the census still sees every rule that fires; an error
+        // is not a shape fact and propagates like every other road in this pass.
+        const refs = try walkUser(walker, user, .{ .find = alloc_inst });
         if (!refs.ok) {
             if (first == null) first = .visitor;
             fired.insert(.visitor);
