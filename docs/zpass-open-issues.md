@@ -142,16 +142,16 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `1d397fa08fc3eb5109f28c10b84fb9e3dcc79c697301fcdb91f6ec58c3b5675f`
+指纹 `5b7ae684e97204818f67c5a19e6d45116b27c7ecd6a63e52e742b1663fb0c771`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
 |---|---|
-| 正例 | **553/553**（`./work/run-tests.sh`） |
-| 拒降 | 63/63 ＋ 17 闸 `rc=0`：`matched=64 uncovered=0 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 正例 | **555/555**（`./work/run-tests.sh`） |
+| 拒降 | 63/63 ＋ 18 闸 `rc=0`：`matched=64 uncovered=0 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 198 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **64/64**（`./work/run-unit.sh`） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
-四条腿在 2026-10-20 深夜于回家机上逐条重测（此前的单元/探针读数测在 `9ceaef4b`，与 `e896741e` 只差两行注释）；
+四条腿在 2026-10-21 按同一指纹 `5b7ae684…` 逐条重测（正例含 spawn 递归两例；探针腿的口径仍是 `perf-` 子集）；
 `e06f068c`（doc 指针改实述）与 `1d397fa0`（把重复的说明合并成一段）都是纯注释改动后的重测，四条腿仍全绿。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。

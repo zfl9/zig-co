@@ -51,8 +51,15 @@ python3 "$SCRIPT_DIR/tools/check-glossary-anchors.py" || status=1
 # a section number. The spec numbers its subsections per part, so inside one section "1.1" has
 # named the classification rule, the must-contain rule and the mix ban. Sites written before the
 # rule are allowlisted and the list only shrinks, so a comment that gains a bare number fails here
-# (work/tools/check-spec-refs.py).
+# (work/tools/check-spec-refs.py). That gate has a mirror for the compiler sources:
+# check-source-doc-refs.py, right below it.
 python3 "$SCRIPT_DIR/tools/check-spec-refs.py" || status=1
+# Source-side mirror of the ratchet: a comment in the compiler states the rule instead of naming a
+# design doc. D23 swept that shape once and D44 caught two that grew back, so the sweep is a gate
+# now. It reads the doc basenames from `docs/`, which upstream files never name, so it stays silent
+# on the upstream comments that cite upstream's own documentation
+# (work/tools/check-source-doc-refs.py).
+python3 "$SCRIPT_DIR/tools/check-source-doc-refs.py" || status=1
 # Delivery ladder check: it runs the one case whose program reaches all three station-delivery
 # tiers (work/tools/check-delivery-ladder.py) and fails when a tier reports no station. The tiers
 # are an optimization, so dropping one is not a compile error, and only the frame is visible in the

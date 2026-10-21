@@ -1834,6 +1834,17 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   要常开就得自配门"。水线：正 553/553、拒 63/63 ＋ 17 闸 `rc=0`、单元 64/64、探针 8/8（`docs/zpass-open-issues.md`
   的"现行水线"已同步到 `e06f068c`）。
 - **候选 (b) 未取**：源码侧的 `docs/`/`*.md` 指针门（加则 17 → 18 闸）等你裁。
+- **2026-10-21 候选 (b) 落地（闸 17 → 18，撤回“未取”）**：你裁“上”，并明确“以后不要再出现此类回归”。
+  新门 `work/tools/check-source-doc-refs.py` 接在 `run-reject.sh` 的 spec-refs 门之后（两条是同一规则的两面：
+  测试注释不引节号、源码注释不引 doc 文件）。判据不是“出现 `docs/` 字样”：上游文件真会引它自己的文档
+  （`docs/LangRef.html`、`docs/protocol-v2`、`docs/pack-format` 等 22 处都在上游代码里），所以门改为“点到了
+  **本仓 `docs/` 里存在的 `.md` 文件名**”，范本从 `docs/` 目录运行时现取（198 个）→ 对上游零误报，对 z 面全覆盖
+  （含上游共通文件里的 z 注释）。两个范围地板防“扫了个空而全绿”：`docs/` 里无 `.md` ⇒ FAIL；`z_lower.zig`
+  不在扫描集 ⇒ FAIL（扫 171 个源文件）。三道自测：① HEAD 干净（rc=0）；② 把 D44 的两条历史形状与一个
+  只有文件名的形状（`zpass-final.md`）同时注回 `z_lower.zig`，门同时点名三行；③ 坏 root 与空 `docs/`
+  分别触发 scope/docs 地板。源码零改动，无需重建；水线重测在新指纹 `5b7ae684…`：正 **555/555**、
+  拒 63/63 ＋ **18** 闸 `rc=0`（`source doc refs OK: 0 occurrence(s) over 171 source file(s), 198 doc(s)`）、
+  单元 64/64、探针 8/8。
 
 ### 记录级观察（U25，不算发现）
 
