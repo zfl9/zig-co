@@ -142,7 +142,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `731689b94005e79a614964ebb4b9779e0ea08ba5928a039df7c8e88bbd07ff54`
+指纹 `d6d3404b6f492d2e4f8fecd23c384c3d141b0d8948c0751293f464c325a8be07`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
@@ -180,4 +180,6 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 正例 557/557、拒 63/63 ＋ 18 闸（`demote: loop_carried=9` 等读数不变）、单元 66/66、探针 8/8。
 **2026-10-21 再晚（`731689b9…`，D56）**：`FlatPlan.sites` 与 `planBuild` 的 doc 把"按体扫描顺序"写成
 "按发射顺序"，改实述（IR 实测：if 体内 yield 的 rank 大于其后父体 yield）。纯注释，行为面零变化，同样四条腿全量重测。
+**2026-10-21 末（`d6d3404b…`，D57/D58）**：五处注释承诺了已退役的"第二条路"（实际 decline 即报错），
+以及取消守卫的"每个站点"改成"每个 `z_call` 站点 ＋ 驱动尾巴翻译 `.canceled`"。纯注释，行为面零变化，四条腿全量重测。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。

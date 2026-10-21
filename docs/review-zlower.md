@@ -1794,6 +1794,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `20342bb7` | D54 | `expandSpawnOne`（两点插入的落空自检） |
 | `1efed6e6` | D55 | `allocStaysOnStack`（错误路改 `try`，与 D51 统一） |
 | `56c86d3d` | D56 | `FlatPlan.sites`／`planBuild` 的 doc 改实述（站点顺序＝体扫描顺序） |
+| `cf48611d` | D57/D58 | 四处"第二条路"注释改实述；`emitCancelGuard` 的"每个站点"改成 `z_call` ＋ 驱动尾巴 |
 
 ## 覆盖表（第二轮）
 
@@ -1808,7 +1809,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U31 | 4216–4726 | `expandSpawn`、`expandSpawnOne` | ✅ 已读 | `e5e9d86b` |
 | U32 | 4726–6290 ＋ 6543+ | 标签集与 comptime 审计、`TryLowered`/`FlatPlan`、`OrderWalk.walk`、`lowerTries`、三条晋级判据（`spillAnalyze`/`allocStaysOnStack`/`blockStaysOnStack`/`pseudoReadsStayInRun`）、`payloadWindow`、`scanUnreportedRefs`/`dataHoldsRef`/`auditPrintedOperands*`、`walkUser`/`placeReads`/`collectBodyTagged` | ✅ 已读 | `93ba0a83` |
 | U33 | 6290–6600 | `auditPrintedOperands*`、`planBuild`（标签/站点/join）、`planAudit` 十条理由、`PseudoTarget` 与 `storeDeliveryOk`/`directDeliveryOk` | ✅ 已读 | `56c86d3d` |
-| U34 | 6490–7340 | `Emitter` 全 struct | ⬜ | — |
+| U34 | 6600–7460 | `collectBodyTagged`、`Emitter` 全体助手、`emitCancelGuard`/`emitYieldRejoin`、`emitStation`、`emitBody` 十四臂 | ✅ 已读 | `d6d3404b` |
 | U35 | 7340–7883 | `dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`、`lowerBody` | ⬜ | — |
 | U36 | 7883–8958 | `emitPlan`（9 笔提交触碰，最密） | ⬜ | — |
 | U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⬜ | — |
@@ -2588,3 +2589,83 @@ id”这条错误断言。
 - **`pcSlotType` 的宽度只由站点数决定**：与 frame 里 pc 槽的实际分配解耦（分配在布局段）。若将来出现
   "站点数变了但布局签名没变"的重建路，pc 宽度会跟着变——今天的 `LayoutSignature` 比的是 `sites` 切片本身，
   所以这种情形已被签名拦住。
+
+## U34 记录（6600–7460：`collectBodyTagged`、`Emitter` 全体助手、`emitStation`、`emitBody`）
+
+范围：`collectBodyTagged`、`Emitter` 的字段与全部助手（`childBodyId(Aux)`/`bodyRef`/`appendWithReads`/
+`emitLabel`/`isValueCarrier`/`blockPtr`/`deliveryPtr`/`drainBodyFor`/`emitCancelGuard`/`emitYieldRejoin`/
+`resumePcRef`/`emitStation`）、`emitBody` 的十四个臂与收尾的 fall-through。读到指纹 `d6d3404b`。
+
+**五问**
+
+1. **目的**：计划唯一的执行者——一次递归把每个体按计划铺下来；站点在伪指令处切开（前半 setup、后半
+   call＋park/done 两路），容器臂各自展开子体，`br`/`ret`/`store` 把值交给共享结果位置，`.trap`/`.unreach`
+   原样落地并终止。
+2. **只覆盖声称的路？**
+   - 结构性 tag 各有专臂（`block`/`dbg_inline_block`/`cond_br`/try 四兄弟/`loop`/`switch`+`loop_switch`/
+     `repeat`/`br`/`ret` 三兄弟/`switch_dispatch`/store 两兄弟/`alloc`/`dbg_stmt`），而 `.else` 里对**仍是容器**
+     的 tag 显式 decline 并点名 ⇒ 新增一种容器 tag 不会静默走"普通值指令"那条路（门形态铁律）。
+   - 未展开的 `z_spawn`/`z_resume`/`z_cancel`/`z_task`/`inferred_alloc*` 也 decline 点名 ⇒ 展开漏一个不会错编译。
+   - `switch`/`cond_br` 的操作数直接是站点伪指令时 decline（"没有寄存器可比"）——今天几乎不可达（跨段读都由
+     `placeReads` 换成 load），属第二道防线。
+3. **新契约**（站点的**次序**是本单元的核心）：
+   - setup（pc←0 ＋ 每个形参写进子帧）**先于** continuation 标签；子帧指针在标签**之后重新派生**（BB 边之前
+     定义的值不支配 continuation）；实参同样在标签之后从子帧的形参槽里**读回**，所以 resume 时拿到的是首次
+     驱动写进去的值。
+   - `z_call` 站点的 pc 指针**每个站点重建**（同上原因）；`yield` 的 pc store 用序言里的指针，因为它在 park 路上、
+     位于标签**之前**。两者不是风格差异，是支配关系。
+   - `br`/`ret`/`store` 三处都对"站点已经写进目的地"的情形跳过写入（直接投递）；`yield` 被刻意当成"什么都不写的站点"。
+   - 标签分工：`done_id`/`yield_id` 两个终局；`next_label` 游标给体内 continuation（guard、try 的 `cont`、
+     loop-switch 头、switch 的 miss 标签），**永不进派发表**。
+4. **自检前件**：
+   - 成员迭代用 `BodyRef.cursor()`（发射会追加 `air_extra`，句柄每次重算基址）——`BodyRef` 的 doc 承诺在这里被兑现。
+   - `switch` 先把 case 计划抄进自有 list，再发射（借来的切片只在那一个具名的窗口里活着）；loop-switch 的操作数
+     从帧槽读回，头标签在 store 之后打开。
+   - `assertPrologueSeeded` 就在 setup 序列铺完之后跑（pc ＋ 每个形参槽），漏写一个槽在发射处就暴露，不会等到 resume。
+   - 守卫只挂在 `z_call` 站点的 done 路上（见 D58）。
+5. **锚点**：`tests/control-yield-in-if.zig`（臂内 yield）、`tests/cancel-loop-station.zig`、
+   `tests/switch-continue-*` 族（loop-switch 头 ＋ `switch_dispatch`）、`tests/value-block-slot-ladder.zig`
+   （`br` 投递）、`perf-wide-arms-400`（801 个体，量的是"随体数增长的工作"）。
+
+**发现：D57、D58（已修）**——见下节。
+
+### D57 五处注释承诺一条已经被退役的"第二条路" · 文档漂移 · 中危（读代码的人会误判 decline 的后果）
+
+- **症状**：`Part 19` 段头（5021）说"a decline leaves the shape to the shape-driven pass with its pseudos
+  intact (codegen then reports each one by name)"；`Emitter` 的 doc（6663）说"the caller's snapshot restores
+  and **the existing pipeline keeps it**"；`verifyEmittedBody` 的 doc（7805）说"where the caller falls back
+  to the old path"；`lowerBody` 的 doc（8031）说"restores exactly what the shape-driven pipeline handed
+  over"；`emitStation` 里还有一句"exactly the one the shape-driven path passes back on its re-call"。
+- **实际行为**：decline → `lowerBody` 回滚 ＋ `dropFrameKeys` → `zLowerFnBody` 里
+  `unclaimed_residue or unclaimed_empty` 必然成立 → **报错**（要么点名残留伪指令，要么点名 decline 理由）。
+  形驱动路径已经退役，没有第二条路。`zPseudoResidue` 只是后端的兜底，decline 的体**到不了**后端
+  （拒降腿的 `pseudo residue check: OK (no backend backstop fired)` 就是这个意思）。
+- **危害**：这四句话会把"某形状被拒"读成"某形状绕道成功"。而这正是 master 目标"合法程序零拒绝"最容易
+  被读反的地方——判 decline 严重性的人会按注释以为它退化成慢路。
+- **改法**：四处改为实述（decline 回滚后**报错**、无第二条路、`zPseudoResidue` 是兜底），并把 `emitStation`
+  那句幽灵比较改成"子任务本来就会拿到的值"。证据：构建 ＋ 四条腿全量，行为零变化。
+
+### D58 `emitCancelGuard` 的 doc 把"每个站点"当成前提，实际只挂 `z_call`；真正让"无需函数级 drain"成立的是驱动尾巴 · 文档漂移 · 中危
+
+- **症状**（6841–6852 原文）："a suspended comp is parked at a station … so the flag always meets a guard
+  before the body ends. **This guard is emitted on every station**, which is the premise the argument rests on"。
+- **实际**：守卫只在 `.@"z_call"` 臂里经 `emitStation` 挂出；`yield` 走的是另一条路——写 pc、跳 `yield_id`
+  park，resume 时从**不带守卫**的 continuation 进来。
+- **为什么仍然安全**（这才是正确的理由）：驱动尾巴把"返回 `.done` 而 `canceling` 为真"翻译成 `.canceled`
+  （`with_canceling` 只有在 resume/cancel 驱动时为真，spawn 首驱为假）。所以带着标志走到体尾的体是
+  **退休为 canceled**，不会静默正常完成。剩下的差别是"要不要回卷 defer"：comp 不可能停在 yield（混用是编译
+  错误），actor 可以——而 yield 处取消按 spec 是**协作式**的（actor 自己读 `canceling` 或驱动者写进去的实参），
+  不查就接受"跳过 defer"的代价。
+- **改法**：那段改写成上面这套因果（谁挂守卫、谁不挂、为什么不需要函数级 drain）；证据同上，行为零变化。
+
+### 记录级观察（U34，不算发现）
+
+- **体查找是线性扫描**：`childBodyId`/`childBodyIdAux` 每遇一个容器扫一遍 `survey.bodies`，`drainBodyFor` 每站
+  扫一遍 `drain_sites` ⇒ 宽体是 O(bodies²)。这正是 `perf-wide-arms-400`（801 个体）量的东西，探针在册，
+  没有单独的"case 很多"的 switch 形状被钉。
+- **`switch` 落成比较链**（每个 item 一条 `cmp+condbr`，每个 range 两条 ＋ `and`），跳表交给 LLVM 自己认；
+  这是设计选择而非缺陷，但**没有探针钉住"case 多"这一维**（`perf-wide-arms-400` 钉的是体数）。
+- **`emitYieldRejoin` 的 `task_ty orelse return false` 今天不可达**（`emitPlan` 先按 `yield-task-ty` 拒过一次）。
+  它与 `emitCancelGuard` 的 `gateFail` 不对称，但方向是对的：上游那道门若被移除，decline 比 ICE 安全。
+- **`.cond_br` 与 `switch` 的"操作数直接是站点"decline 几乎不可达**（跨段读都被换成了 load），属第二道防线，
+  与 D57 相反——这里多一道防线没有坏处，因为它只会在真出问题时把体拒掉而不是错编译。
