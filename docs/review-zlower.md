@@ -1793,6 +1793,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `e7200aa4` | D48 后续（纯排版） | 10 处伪指令标签清单改按因果排序，超长守卫折行 |
 | `20342bb7` | D54 | `expandSpawnOne`（两点插入的落空自检） |
 | `1efed6e6` | D55 | `allocStaysOnStack`（错误路改 `try`，与 D51 统一） |
+| `56c86d3d` | D56 | `FlatPlan.sites`／`planBuild` 的 doc 改实述（站点顺序＝体扫描顺序） |
 
 ## 覆盖表（第二轮）
 
@@ -1806,7 +1807,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U30 | 3337–4185 | `driveActorInner`、`Arm`/`PseudoLoc`/`sameBody`/`CondArm`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`singleBodyWindow`/`ownBodyOf`/`writeOwnBody`、`drainRangeOf`/`ownerBodyOf`/`writeDrainBody`/`writeSwitchBody`/`writeBodyAt`、`spliceAtLoc`/`clobberPseudo`、`expandResumeOne`/`expandCancelOne` | ✅ 已读 | `3e63feb1` |
 | U31 | 4216–4726 | `expandSpawn`、`expandSpawnOne` | ✅ 已读 | `e5e9d86b` |
 | U32 | 4726–6290 ＋ 6543+ | 标签集与 comptime 审计、`TryLowered`/`FlatPlan`、`OrderWalk.walk`、`lowerTries`、三条晋级判据（`spillAnalyze`/`allocStaysOnStack`/`blockStaysOnStack`/`pseudoReadsStayInRun`）、`payloadWindow`、`scanUnreportedRefs`/`dataHoldsRef`/`auditPrintedOperands*`、`walkUser`/`placeReads`/`collectBodyTagged` | ✅ 已读 | `93ba0a83` |
-| U33 | 5900–6500 | `planBuild`、`planAudit`、`PseudoLoc`、投递分级 | ⬜ | — |
+| U33 | 6290–6600 | `auditPrintedOperands*`、`planBuild`（标签/站点/join）、`planAudit` 十条理由、`PseudoTarget` 与 `storeDeliveryOk`/`directDeliveryOk` | ✅ 已读 | `56c86d3d` |
 | U34 | 6490–7340 | `Emitter` 全 struct | ⬜ | — |
 | U35 | 7340–7883 | `dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`、`lowerBody` | ⬜ | — |
 | U36 | 7883–8958 | `emitPlan`（9 笔提交触碰，最密） | ⬜ | — |
@@ -2522,3 +2523,68 @@ id”这条错误断言。
 - **`LayoutSignature.verify` 里那条展开后走查用 `catch continue` 吞掉错误**：与 D55 同类，但它是**检查**而非判据，
   且只在 spawn 重建路上跑；今天走查不产生错误，所以这条吞并同样不可达。记在这里，免得将来给 `visit` 加错误路时
   把这条检查悄悄削弱。
+
+## U33 记录（6290–6600：`planBuild`、`planAudit`、`PseudoTarget` 三形状）
+
+范围：`auditRequested`/`auditPrintedOperands(Gated)`/`auditSkips`、**`planBuild`**、**`planAudit`**、
+`PseudoTarget`、`storeDeliveryOk`/`directDeliveryOk`。（`walkUser`/`relinkSiteArgs`/`placeReads` 在 6543 之后，
+随 U32 的判据一起读过。）读到指纹 `56c86d3d`。
+
+**五问**
+
+1. **目的**：把 survey 的结构变成发射器能直接消费的**名字表**——每个体一个标签、每个容器一个 join 标签、
+   每个站点一个 continuation 标签与一个稠密 rank；再做一轮结构自检；最后定义"站点结果落在哪里"的三种
+   单消费者形状（`ret`／取值 `br`／store）。
+2. **只覆盖声称的路？**
+   - `planBuild` 覆盖的体集合与 `survey.bodies` 一一对应；读不回成员的体**跳过**，而 `planAudit` 的
+     "tabled body without readable members" 负责报出——两条路合起来才完整（缺一边就是静默少站点）。
+   - 站点表的唯一例外是 `spawn_calls`：`@spawn` 那条合成 `z_call` 不占 continuation、不进站点表（D46）。
+   - `planAudit` 十条理由各有结构前件；**唯一非局部**的是 loop 尾 `repeat`：前件分两半，前半
+     AstGen 侧结构成立（`whileExpr` 无条件把 `repeat` 挂在 loop body 末尾，`AstGen.zig:6675+169`），
+     后半"本 pass 的展开不动尾部"成立的原因也清楚——展开只发生在伪指令的位置上，而伪指令在 loop body 里
+     也一定排在 `repeat` 之前。
+   - 三种投递形状之外的每个形状（多消费者、`catch` 绑定、comptime 操作数……）都走 caller 侧槽位，
+     `directDeliveryOk`/`storeDeliveryOk` 只是"能不能省掉这一层"，判错只会退槽位、不会写错类型。
+3. **新契约**（本单元最要紧的一条）：**标签在 `[0, label_count)` 上稠密、没有空号**。发射器紧接着把
+   `label_count`、`+1`、`+2` 当作自己的 done／yield／next 三个标签（`Emitter` 初始化处），所以任何一个
+   空号都会与它们撞车。`planAudit` 的等式 `label_count == bodies + containers + sites` 是这条的守护，
+   `label_count` 从 1 起算（入口体固定拿标签 0）正是为了让等式成立。
+4. **自检前件**：`pcSlotType` 的边界是**精确**的——255 个站点取 u8，而 pc 存的是 `rank + 1 ∈ [1, 255]`；
+   站点为 0 时也取 u8，此时 pc 从不写入。另有一条本单元必须记住的事实：**`planAudit` 的每一条理由都是
+   "拒掉这个体"**（decline → `lowerBody` 回滚 → `unclaimed_empty` 报错），不是"换个路继续"。所以每条理由
+   都必须由构造成立，而不是"语料里没出现过"。
+5. **锚点**：`tests/control-yield-in-if.zig`、`tests/control-yield-in-switch.zig`、
+   `tests/many-stations-wide-dispatch.zig`（宽派发），`tests/loop-break-zcall-value.zig`（`br` 投递）；
+   loop 尾判据的失败路径只能造形状验证（把 `repeat` 换成别的即报 `loop body without a repeat tail`）。
+
+**发现：D56（已修）**——见下节。
+
+### D56 `FlatPlan.sites` 与 `planBuild` 的 doc 都声称"按发射顺序"，实际是"按体扫描顺序" · 文档漂移 · 低危
+
+- **症状**：`FlatPlan.sites` 写"in emitter layout order: a container's child bodies come before the parent
+  member that follows that container"，`planBuild` 写"scanning bodies in id order scans instructions in
+  source order"。两句话都不成立：`planBuild` 对每个体**一次扫完它的全部成员**，然后才轮到子体，所以
+  父体里"位于容器之后"的站点排在子体里的站点**前面**。
+- **实测（不是推演）**：`if (flag) { _ = @yield(); } _ = @yield(); return 7;` 编出 LLVM IR：
+  `switch i8 %pc, [0 → ZLabel, 1 → ZLabel1, 2 → ZLabel2]`；`ZLabel1`（case 1）是**父体后一个 yield** 的
+  恢复点（`store i32 7` 后返回），`ZLabel2`（case 2）是 **if 体内 yield** 的恢复点（续到 if 之后的代码）。
+  布局上 if 体内那个在前，rank 却更大。probe 在 `work/tmp/u33-site-order.zig`（scratch，不提交）。
+- **为什么不是 bug**：rank 只是**名字**。站点存 `rank + 1`、派发表按 `sites` 同序生成，两者同源，
+  所以无论表是什么顺序，pc 值与分发目标都一致；发射顺序另有归属（`OrderWalk.stations`/`seg_of`）。
+- **改法**：两条注释改成实述——扫描是确定的（0 号体成员在前，其余按体 id），**不是**发射顺序；
+  并写明为什么不依赖顺序（同源派生）＋顺序只由计数承担（稠密无空号，见上面第 3 条）。
+- **证据**：构建 ＋ 四条腿全量（正 557/557、拒 63/63 ＋ 18 闸、单元 66/66、探针 8/8），行为面零变化。
+
+### 记录级观察（U33，不算发现）
+
+- **`planAudit` 第一条理由不可达**：`!survey.complete` 在 `planBegin` 里已经先拒过一次；这条是防御性重复，
+  留着无害（它只会让"理由文案"多一种拼写），但它也提示：审计的错误文案有两处来源，`declineMark` 只记第一个。
+- **`planAudit` 里 loop 尾判据的前件有一半在外单位**：它同时断言"本 pass 的所有展开都不动 loop body 的尾部"。
+  今天成立的理由（伪指令在 `repeat` 之前、展开只改伪指令位置）已写进注释，属于跨单位契约，改动展开逻辑时要
+  重新看这一条。
+- **`auditPrintedOperandsGated` 的视图处理**：每轮重取 `airViewOf`，并在长度变化时**停止**审计（打印类型／值
+  可能解析并追加 AIR）——与 D42 同一条纪律，但方向相反（那里要求重取，这里要求识别"取不到稳定视图"）。读数
+  已进 `operand-audit` 闸（`audit done: 0 findings (59 impure scopes)`）。
+- **`pcSlotType` 的宽度只由站点数决定**：与 frame 里 pc 槽的实际分配解耦（分配在布局段）。若将来出现
+  "站点数变了但布局签名没变"的重建路，pc 宽度会跟着变——今天的 `LayoutSignature` 比的是 `sites` 切片本身，
+  所以这种情形已被签名拦住。
