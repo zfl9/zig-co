@@ -7802,6 +7802,75 @@ fn intersectDominators(a_in: u32, b_in: u32, idom: []const u32, rpo_index: []con
     return a;
 }
 
+test "the dominator intervals answer dominance over a diamond" {
+    const gpa = std.testing.allocator;
+    // The visibility test asks `tin[D] <= tin[B] and tout[B] <= tout[D]`, so the answer is checked
+    // through that relation rather than through the numbering the walk happens to produce.
+    const Dom = struct {
+        fn holds(tin: []const u32, tout: []const u32, dominator: u32, block: u32) bool {
+            return tin[dominator] <= tin[block] and tout[block] <= tout[dominator];
+        }
+    };
+    // 0 -> 1, 0 -> 2, 1 -> 3, 2 -> 3
+    const edges = [_]u32{ 1, 2, 3, 3 };
+    const edge_start = [_]u32{ 0, 2, 3, 4, 4 };
+    var tin: [4]u32 = undefined;
+    var tout: [4]u32 = undefined;
+    var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &tin, &tout);
+    defer reachable.deinit(gpa);
+    for (0..4) |block| try std.testing.expect(reachable.isSet(block));
+    // The entry dominates every block; neither arm dominates the join, and neither dominates the
+    // other arm -- the two claims a one-pass walk over reverse postorder would also get right.
+    for (0..4) |block| try std.testing.expect(Dom.holds(&tin, &tout, 0, @intCast(block)));
+    try std.testing.expect(!Dom.holds(&tin, &tout, 1, 3));
+    try std.testing.expect(!Dom.holds(&tin, &tout, 2, 3));
+    try std.testing.expect(!Dom.holds(&tin, &tout, 1, 2));
+    try std.testing.expect(!Dom.holds(&tin, &tout, 2, 1));
+}
+
+test "a back edge and a self loop leave the loop body under its header" {
+    const gpa = std.testing.allocator;
+    const Dom = struct {
+        fn holds(tin: []const u32, tout: []const u32, dominator: u32, block: u32) bool {
+            return tin[dominator] <= tin[block] and tout[block] <= tout[dominator];
+        }
+    };
+    // 0 -> 1, 1 -> 2, 2 -> 1 (back edge), 2 -> 2 (self loop), 2 -> 3
+    const edges = [_]u32{ 1, 2, 1, 2, 3 };
+    const edge_start = [_]u32{ 0, 1, 2, 5, 5 };
+    var tin: [4]u32 = undefined;
+    var tout: [4]u32 = undefined;
+    var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &tin, &tout);
+    defer reachable.deinit(gpa);
+    for (0..4) |block| try std.testing.expect(reachable.isSet(block));
+    try std.testing.expect(Dom.holds(&tin, &tout, 0, 3));
+    // The header dominates the body and everything the body reaches.
+    try std.testing.expect(Dom.holds(&tin, &tout, 1, 2));
+    try std.testing.expect(Dom.holds(&tin, &tout, 1, 3));
+    // The body does not dominate the header: the entry reaches it without going through the body.
+    try std.testing.expect(!Dom.holds(&tin, &tout, 2, 1));
+}
+
+test "an unreachable block keeps the sentinel so no interval test matches it" {
+    const gpa = std.testing.allocator;
+    // 0 -> 1; block 2 has no predecessor at all.
+    const edges = [_]u32{1};
+    const edge_start = [_]u32{ 0, 1, 1, 1 };
+    var tin: [3]u32 = undefined;
+    var tout: [3]u32 = undefined;
+    var reachable = try dominatorIntervals(gpa, 3, &edges, &edge_start, &tin, &tout);
+    defer reachable.deinit(gpa);
+    try std.testing.expect(reachable.isSet(0));
+    try std.testing.expect(reachable.isSet(1));
+    try std.testing.expect(!reachable.isSet(2));
+    try std.testing.expectEqual(std.math.maxInt(u32), tin[2]);
+    try std.testing.expectEqual(std.math.maxInt(u32), tout[2]);
+    // `VerifyVisibility` consults `reachable` before the intervals, so the sentinel never decides a
+    // question on its own; this pins that it cannot answer `true` by accident either way.
+    try std.testing.expect(!(tin[2] <= tin[1] and tout[1] <= tout[2]));
+    try std.testing.expect(!(tin[1] <= tin[2] and tout[2] <= tout[1]));
+}
+
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
 /// every instruction an operand names is already defined on every road that reaches the use, and
 /// no slot pointer the body dereferences claims more alignment than its storage actually has.
