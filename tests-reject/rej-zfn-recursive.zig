@@ -2,8 +2,9 @@
 // A recursive z_fn (a z_call to itself): the synthesized frame embeds a union of every
 // z_call target's frame, so a self-call makes the frame an infinitely sized recursive type.
 // Sema records the z_call edges between z_fns and reports the cycle at the call that closes
-// it; the pass would otherwise decline silently (its expansion re-entry guard, `z_expand_active`)
-// and leave the generic pseudo-instruction backstop at codegen. See
+// it; the pass cannot lower it either (the child frame is embedded in the caller's, so a cycle
+// never publishes one) and declines at the station's frame lookup, which leaves the front-end
+// diagnostic as the only one the user sees. See
 // tests-reject/rej-zfn-recursive-indirect.zig for the indirect form (it cycles a -> b -> c -> a)
 // and for why an
 // unused cycle is not rejected (bodies that no code path needs are never analyzed, so they

@@ -1,0 +1,46 @@
+// A worker that spawns its own type. The front end only rejects a `z_call` cycle, because a
+// station's child frame is embedded in the caller's frame and a cycle would be infinitely sized; a
+// spawned child lives in its own task allocation and the parent only stores a pointer, so a spawn
+// cycle is a program, not a shape error. Each level counts itself and waits for its child, so the
+// test fails if any level is skipped or if the recursion collapses into a direct call.
+const std = @import("std");
+
+var live_levels = std.atomic.Value(u32).init(0);
+
+pub const ZTaskContext = struct {
+    pub const Result = error{OutOfMemory}!u32;
+    pub const ResumeArg = struct {};
+};
+
+z_fn climb(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
+    _ = live_levels.fetchAdd(1, .monotonic);
+    if (depth == 0) return 0;
+    const child = try @spawn(gpa, climb, .{ gpa, depth - 1 });
+    while (child.state == .yielded) @resume(child, .{});
+    _ = @yield();
+    const below = switch (child.state) {
+        .done => |value| try value,
+        else => return 0,
+    };
+    return depth + below;
+}
+
+pub fn main() !void {
+    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    const gpa = gpa_state.allocator();
+    const root = try @spawn(gpa, climb, .{ gpa, @as(u32, 3) });
+    while (root.state == .yielded) @resume(root, .{});
+    const got: u32 = try root.state.done;
+    // 3 + 2 + 1 + 0
+    if (got != 6) {
+        std.debug.print("FAIL spawn-self-recursive: got {d} want 6\n", .{got});
+        return error.SnapshotViolation;
+    }
+    // One body per level, not one body reused: a collapsed recursion would count once.
+    const levels = live_levels.load(.monotonic);
+    if (levels != 4) {
+        std.debug.print("FAIL spawn-self-recursive: {d} bodies ran, want 4\n", .{levels});
+        return error.SnapshotViolation;
+    }
+    std.debug.print("ok spawn-self-recursive: {d} over {d} levels\n", .{ got, levels });
+}

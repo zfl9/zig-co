@@ -105,7 +105,9 @@ pub const ZTaskContext = struct {
 
 * `defer` / `errdefer` **体内**挂起（`@yield` 或 `z_call`）✓；
 * **comptime 内**使用原语（`@yield`/`z_call`/`@spawn`/`@resume`/`@cancel`/`@task` ✓）；
-* **递归**（直接 ✓ 或间接 ✓）。
+* **递归**（直接 ✓ 或间接 ✓）—— 指 `z_call` 链上的递归：站点的子帧按值内联进父帧，环会让帧成为无限
+  类型，所以前端在闭合环的那次调用上报错。`@spawn` 的递归（自 spawn / 互相 spawn）**不受此限** ✓：
+  子任务单独分配，父帧只存指针，环只是用户程序。
 
 **b) `z_fn` 自身的形状** ✓：
 

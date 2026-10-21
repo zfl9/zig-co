@@ -1990,6 +1990,11 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   ⇒ 跨线程后到者即便不因守卫 decline，也会在帧表查空处 decline。**改 thread-local 不改变结果**，只会丢掉今天这层
   “跨线程环”的提前拒绝（并可能把两个线程的帧依赖变成互相等待）。本条的真正根因与下一条 D46 同源：
   帧类型是“各体 pass 的被动副作用”，而不是可按需求值的查询。
+- **2026-10-21 后续（守卫已删）**：D46 的落地把帧发布提前到展开之前，`z_expand_active` 随之整套删除（帧表 ＋
+  `is_analyzed` 已足够截断递归）。因此本条原来的“守卫内的竞态”不再存在：跨线程后到者现在走的是
+  `spawnSkip("the child registered no frame type")` 或 `decodeStationSite` 的 `return null` —— 仍是同一种误拒，
+  只是入口只剩一个。要把它变成正确行为仍需 wait-for 图（等待 ＋ 跨线程环检测），本条因此仍开放，降为“跨线程布局尚无
+  等待机制”。
 
 ### D46 `@spawn` 递归（自 spawn / 互 spawn 环）被扩展守卫拒绝，尽管 spawn 的子帧不嵌进父帧 · 可用性/正确性 · 中危
 
@@ -2043,3 +2048,30 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   (C) **延期＋再分析**：环上的后到者先发布布局、把该站点留作伪指令并报“deferred”，父体拿到已发布布局后请求再分析子体；
   只对环上体多跑一遍 pass，稳态零开销。代价是要穿过 `ensureFuncBodyUpToDate` 增加第三种结局并接回上游调度，且必须加
   “再次布局与首次逐字段相等”的自校验（不等 = `ice`），否则两套布局会把任务分配大小写坏。
+- **2026-10-21 落地（取 (A′)，含一处设计修正）**：实现时发现上面三案还缺一条前提。`@spawn` 自己合成的那条
+  `z_call`（`Air.ZSpawn.call`，装子调用的实参表）在旧顺序里由 phase 1 的展开消耗掉，survey/plan 从没见过它；
+  把展开挑到布局之后就露出了它：站点解码会把它当站点（自 spawn 时还直接查不到帧 ⇒ decline），`planBuild` 会给它
+  一条 continuation 与 pc 槽，`OrderWalk` 会把它算成一个 segment。它其实**不是站点**：没有 continuation、不向站点点位
+  交付、也不构成挂起 ⇒ 新增 `SpawnCalls` 表（从 `.z_spawn` 的 `call` 字段收集）并在三处站点枚举（站点解码、
+  `planBuild`、`OrderWalk`）统一跳过，帧布局因此与展开后完全一致。落地形态：
+  ① 帧在**构建完成、发射之前**发布（`z_frame_ty_of.put` 从 emitPlan 末尾前移），随后展开本站点；
+  ② 站点展开只对 z_fn 体后置；普通函数体保持旧顺序（它没有自己的帧）；
+  ③ plan 层抽成 `planBegin`/`planWalk`，展开后按新体重建 survey/plan/顺序走查/spill 用户索引，帧的槽决策不重算；
+  重建后用 `LayoutSignature` 自校验（pc 类型、站点表、alloc/站点结果/值容器/resume/loop-switch 五张请求表、spill def 表
+  逐项相等，且展开区间内不得用栈级值跨 segment），任一不等即 `ice` —— 调用者已经按发布的帧给任务分配了大小，
+  两套布局就是内存破坏；
+  ④ `z_expand_active` 整套删除：帧表 ＋ `is_analyzed`（分析一开始就置位）已经截断递归，守卫只剩一条“跨线程后到者”
+  的假拒绝路径；两处消费点各少一段锁舞蹈。删时撞过一次 double-unlock（错误路上 `ensureFuncBodyUpToDate` 返回时锁是
+  自由的，`defer unlock` 就炸；20 个 reject 用例崩成 rc=134），已按“错误路先重新加锁”修好。
+- **证据**：`tests/spawn-self-recursive.zig`（worker 生成自身，4 层各计数一次，断言深度和 6）与
+  `tests/spawn-mutual-recursive.zig`（ping/pong 互 spawn，两个方向各断言一次）；正例 **555/555**（553＋2）；
+  reject **63/63 ＋ 17 gates** 全绿且水位不变（`demote: loop_carried=9`、`coverage: 902`、`anchors=82`、
+  air lockstep `tags=222 narrow=35 overrides=35 cited=8 arms=195`、walk lockstep `extra_rows=34`）；
+  unit **64/64**。
+  `work/tools/check-walk-lockstep.py` 的 `ZSpawn` 行从“固定 5 槽”升级为“固定 5 槽 ＋ 尾部 init 实参表”
+  （`TRAILING_TABLE["ZSpawn"]`，附 writer 出处 `Sema.zirZSpawn`；liveness 到不了 fork tag，所以没有上游对侧），
+  并把 `Ref offsets` 的 Air.zig 对账从“只查非 trailing 行”扩到所有 extra 行。
+- **仍开放**：跨线程“布局尚未发布”的 miss 仍是**优雅 decline**（旧守卫那条路换成了 `spawnSkip("the child registered no
+  frame type")` / `decodeStationSite` 返回 null）。要把它变成等待需要 wait-for 图（跨线程环检测），未做，仍记在 D45 名下。
+- **零散**：`tests-probe/void-switch-plain.zig` 在探针矩阵里 CRASH（rc=134）；系统 Zig 0.15.2 同形同样崩（rc=139），
+  是上游 `airSwitchBr` 的 void 操作数缺口，与本轮无关（该文件头注释早已写明这一点）。

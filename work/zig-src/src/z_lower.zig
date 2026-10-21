@@ -1379,13 +1379,13 @@ pub fn zLowerFnBody(
 
     // Two phases, in this order, for every analyzed body.
     //
-    // Phase one expands the driver pseudo-instructions (`@spawn`/`@resume`/`@cancel`) into ordinary
-    // AIR, wherever they sit: the same synthesizers serve a plain function and a z_fn body, because
-    // the spawn stores the actor address in the task head and the drive reads it back from there, so
-    // neither cares which kind of body the pseudo-instruction came from. Their order does not matter
-    // either (each rewrites only its own pseudos), both are append-only (value and index references
-    // stay stable), and each inner loop consumes one pseudo per round, so they converge with no cap.
-    // A pseudo that cannot be expanded stays in the AIR and the exit check below reports it.
+    // Phase one expands the driver pseudo-instructions into ordinary AIR, wherever they sit: the same
+    // synthesizers serve a plain function and a z_fn body, because the spawn stores the actor address
+    // in the task head and the drive reads it back from there, so neither cares which kind of body
+    // the pseudo-instruction came from. Their order does not matter either (each rewrites only its
+    // own pseudos), they are append-only (value and index references stay stable), and each inner
+    // loop consumes one pseudo per round, so they converge with no cap. A pseudo that cannot be
+    // expanded stays in the AIR and the exit check below reports it.
     //
     // Phase two is the z_fn lowering: it registers the frame type and lays the body down with its
     // prologue, entry dispatch and terminal tail, which is also where `@task()` becomes a read of the
@@ -1396,6 +1396,13 @@ pub fn zLowerFnBody(
     // later as whatever touched it first (a spawn named its own site, as `z_call ... spawn_shape`,
     // pointing away from the declaration that is actually misshapen). The emitter carries a body with
     // no station (a spawn-only actor is one), so the shape is admitted rather than declined.
+    //
+    // A z_fn body's `@spawn` sites belong to phase two, between its layout and its emission: a site
+    // sizes the child's task allocation from the child frame and types its prologue from it, so it
+    // can only run once every frame it reads is published -- its own (a worker spawning its own
+    // type) and its partner's (a mutual pair, where each member publishes before expanding). Phase
+    // one therefore expands only the drives there; a plain body has no frame and expands its sites
+    // in phase one, where the old order is still the whole story.
     //
     // The front end bans a body that mixes a source-level z_call with @yield. A @spawn contributes
     // one synthesized z_call of its own (the child's entry call, `Air.ZSpawn.call`), so the calls
@@ -1421,7 +1428,13 @@ pub fn zLowerFnBody(
     const driver_pseudos = record.z_spawn_count + record.z_resume_count + record.z_cancel_count;
     if (driver_pseudos > 0) {
         try expandDrive(pt, sema, &decline);
-        try expandSpawn(pt, sema, &decline);
+        // A z_fn body's spawn sites wait for its own layout: a site sizes the child's task
+        // allocation from the child frame and types the prologue's frame pointer from it, so a
+        // worker spawning its own type has no frame to read until this body published one, and a
+        // mutual pair reads the partner's layout the same way (each member publishes before it
+        // expands anything). The emitter expands them, right after publishing; a plain body has no
+        // frame of its own, so it keeps this order.
+        if (!is_z_fn) try expandSpawn(pt, sema, &decline);
     }
 
     if (is_z_fn) {
@@ -1685,6 +1698,47 @@ fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
 
 // ==== Part 10: station decoding ====
 
+/// The `z_call` pseudo-instructions that a `@spawn` owns. The front end synthesizes one per spawn to
+/// carry the child's argument table, and the spawn expansion replaces it with the child's entry
+/// call. It is not a station: it has no continuation of its own, delivers no result through the
+/// station slot, and surrounds no suspension -- so every walk that enumerates stations skips it, or
+/// the layout would reserve a pc entry, a segment and a slot for a site the emitted body no longer
+/// has.
+const SpawnCalls = struct {
+    items: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+
+    /// Collect the table from the AIR as it stands. The front end's `ZSpawn.call` field always names
+    /// a `z_call`, so a record that names anything else is an internal break, not a shape to refuse.
+    fn collect(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError!SpawnCalls {
+        var calls = SpawnCalls{};
+        errdefer calls.deinit(gpa);
+        const tags = sema.air_instructions.items(.tag);
+        const datas = sema.air_instructions.items(.data);
+        for (tags, 0..) |tag, inst_idx| {
+            if (tag != .z_spawn) continue;
+            const payload = datas[inst_idx].ty_pl.payload;
+            const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[payload + 1]);
+            const zcall = zcall_ref.toIndexAllowNone() orelse
+                ice("z_spawn %{d} carries no z_call", .{inst_idx});
+            if (tags[@intFromEnum(zcall)] != .@"z_call") {
+                ice("z_spawn %{d} names %{} which is not a z_call", .{
+                    inst_idx, @intFromEnum(zcall),
+                });
+            }
+            try calls.items.put(gpa, zcall, {});
+        }
+        return calls;
+    }
+
+    fn deinit(self: *SpawnCalls, gpa: std.mem.Allocator) void {
+        self.items.deinit(gpa);
+    }
+
+    fn contains(self: *const SpawnCalls, inst: Air.Inst.Index) bool {
+        return self.items.contains(inst);
+    }
+};
+
 /// Decode one station's pseudo-instruction into a survey site (the callee/arity/frame rules the
 /// top-level scan enforces; null = out of scope). Shared by the top-level scan and the
 /// catch-join admission so both admit exactly the same stations. The callee-body query
@@ -1730,24 +1784,15 @@ fn decodeStationSite(
         site.args.deinit(gpa);
         site.ptypes.deinit(gpa);
     }
-    {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        if (zcu.z_expand_active.contains(interned_index)) return null;
-        zcu.z_expand_active.put(gpa, interned_index, {}) catch return null;
-        zcu.comp.mutex.unlock();
-        pt.ensureFuncBodyUpToDate(interned_index) catch {
-            // The guard entry has to go on this road too: a failed wait must not leave the callee
-            // marked as already being expanded, or every later station of it declines as a cycle.
-            zcu.comp.mutex.lock();
-            _ = zcu.z_expand_active.swapRemove(interned_index);
-            return null;
-        };
-        // The wait returns with the mutex free (its own contract), and another thread may be
-        // expanding a station of its own, so the table is only touched again under the lock.
-        zcu.comp.mutex.lock();
-        _ = zcu.z_expand_active.swapRemove(interned_index);
-    }
+    // A station's child frame is embedded in this frame, so the child has to be lowered before the
+    // slot can be sized. `is_analyzed` makes this return for a callee that is already being
+    // analyzed, which is what bounds a recursive request: the front end rejects a `z_call` cycle,
+    // and the miss below is then the honest answer for a callee whose layout is not published yet.
+    // The wait runs with the mutex free (its own contract), so it is taken again for the lookup.
+    pt.ensureFuncBodyUpToDate(interned_index) catch {
+        log.debug("decline step=station-ensure", .{});
+        return null;
+    };
     // z-pass: a callee with an inferred error set reports its union unresolved; the body
     // was just ensured above, so the resolved memo must exist (miss = decline, not guess). The
     // resolved union is not written back: `ZSite.child_r_ty` is the pseudo-instruction's own type,
@@ -1992,10 +2037,10 @@ fn Walker(comptime SemaPtr: type) type {
             // function value, which `slot` reads as nothing to read, and the fourth slot is
             // `.none` whenever the context declares `init` (the pass builds the field by calling
             // `init_fn`, not from a value), so `.none` must stay a legal input here. The trailing
-            // arguments belong to the spawn expansion: it runs before every plan walk and copies
-            // them into the new `.call`'s own table (walked through the `.call` arm), and a spawn
-            // it refuses keeps its pseudo and fails loudly (the residue check, or the
-            // `spawn_shape` decline), so no walk ever needs them.
+            // init arguments are references as well, and the layout walk runs before the spawn
+            // expansion: a local or a station result handed to a child that way has to be visible
+            // to the promotion and spill analyses, or a value read across a suspension would be
+            // demoted to stack storage that does not survive it.
             .z_spawn => {
                 const slot_ptrs = [5]*u32{
                     &items[payload],     &items[payload + 1],
@@ -2007,6 +2052,15 @@ fn Walker(comptime SemaPtr: type) type {
                 for (slot_ptrs) |ptr| {
                     const result = walker.slot(
                         @as(Air.Inst.Ref, @enumFromInt(ptr.*)), walker.writableExtra(ptr), ctx,
+                    );
+                    all_ok = all_ok and result.ok;
+                    found = found or result.found;
+                }
+                const init_args_len: usize = @intCast(items[payload + 5]);
+                for (0..init_args_len) |k| {
+                    const extra_ptr = &items[payload + 6 + k];
+                    const result = walker.slot(
+                        @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx,
                     );
                     all_ok = all_ok and result.ok;
                     found = found or result.found;
@@ -4078,9 +4132,10 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     return true;
 }
 
-/// Expand top-level z_spawns one by one in plain fns (alloc adjudication + head init +
-/// first call + state branch). Each pseudo-instruction is independent; any ill-fitting step skips
-/// that one (residue -> codegen `todo()`, baseline behavior).
+/// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
+/// branch). Each pseudo-instruction is independent; any ill-fitting step skips that one (residue ->
+/// codegen `todo()`, baseline behavior). A plain body runs this before its plan exists; a z_fn body
+/// runs it from the emitter, after publishing the frame its sites size themselves from.
 fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -4177,8 +4232,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // queueJob(.codegen_func), so callee never enters codegen (declare internal with no
     // definition, libLLVM parse abort; the spawn0 case). ensure runs the full pipeline
     // (leaf hook registers frame + queues codegen), returning idempotently when already
-    // analyzed. cycle-guard: recursive z_call re-entry means skip (infinite frames
-    // illegal anyway, the outer layer rejects harder).
+    // analyzed. A site whose callee is still being lowered further up this thread's stack reads the
+    // frame the caller published before expanding, which is what makes a spawn cycle lowerable.
     const frame_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -4192,20 +4247,16 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         const owner_nav = callee_key.func.owner_nav;
         if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
-        if (zcu.z_expand_active.contains(interned_index)) return spawnSkip("if (zcu.z_expand_active.contains(interned_index))");
-        zcu.z_expand_active.put(gpa, interned_index, {}) catch return spawnSkip("zcu.z_expand_active.put(gpa, interned_index, {})");
         zcu.comp.mutex.unlock();
         pt.ensureFuncBodyUpToDate(interned_index) catch {
-            // The guard entry has to go on this road too: a failed wait must not leave the child
-            // marked as already being expanded, or every later spawn of it reads as a cycle.
+            // The wait returns with the mutex free on every road, so the block's own release below
+            // still has to find it held.
             zcu.comp.mutex.lock();
-            _ = zcu.z_expand_active.swapRemove(interned_index);
             return spawnSkip("pt.ensureFuncBodyUpToDate(interned_index)");
         };
-        // The wait returns with the mutex free (its own contract), and other threads may be expanding
-        // a spawn of their own, so the tables are only touched again under the lock.
+        // The wait returns with the mutex free (its own contract), so the tables are read again
+        // under the lock.
         zcu.comp.mutex.lock();
-        _ = zcu.z_expand_active.swapRemove(interned_index);
         if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
         if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
@@ -5062,6 +5113,9 @@ const OrderWalk = struct {
     gpa: std.mem.Allocator,
     /// What a lowered try put in its place, so the walk orders the pair rather than the try.
     try_lowered: *const std.AutoHashMapUnmanaged(Air.Inst.Index, TryLowered),
+    /// The spawn-owned `z_call` table: such an instruction takes a position and a segment of its
+    /// own, but it is not a station, so it does not start one.
+    spawn_calls: *const SpawnCalls,
     order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Station instructions in emission order; segment numbers index this list.
     stations: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -5122,9 +5176,16 @@ const OrderWalk = struct {
         var cursor = members.cursor();
         while (cursor.next()) |inst| {
             switch (tagOf(self.sema, inst)) {
-                .z_yield, .@"z_call" => {
+                .z_yield => {
                     try self.record(inst);
                     try self.stations.append(self.gpa, inst);
+                },
+                .@"z_call" => {
+                    // A spawn's argument table is replaced by the child's entry call before the
+                    // emitter runs, and nothing suspends there: it is ordered like an ordinary
+                    // member so its arguments keep a position, and it opens no segment.
+                    try self.record(inst);
+                    if (!self.spawn_calls.contains(inst)) try self.stations.append(self.gpa, inst);
                 },
                 .block => {
                     try self.record(inst);
@@ -6195,7 +6256,11 @@ fn auditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!
 /// Assign labels by walking the survey in body id order. The emit-order assumption is the
 /// survey's own: bodies are tabled in depth-first AIR order and each body's members are
 /// contiguous, so scanning bodies in id order scans instructions in source order.
-fn planBuild(sema: *const Sema, survey: *const Survey) Zcu.SemaError!FlatPlan {
+fn planBuild(
+    sema: *const Sema,
+    survey: *const Survey,
+    spawn_calls: *const SpawnCalls,
+) Zcu.SemaError!FlatPlan {
     const gpa = sema.gpa;
     var plan = FlatPlan{};
     errdefer plan.deinit(gpa);
@@ -6224,6 +6289,9 @@ fn planBuild(sema: *const Sema, survey: *const Survey) Zcu.SemaError!FlatPlan {
                 plan.label_count += 1;
             }
             if (tag != .z_yield and tag != .@"z_call") continue;
+            // A spawn's argument table is not a suspend site (see `SpawnCalls`): it takes no
+            // continuation and no pc entry, so it stays out of the site list.
+            if (spawn_calls.contains(inst)) continue;
             try plan.sites.append(gpa, inst);
             try plan.site_rank.put(gpa, inst, @intCast(plan.sites.items.len - 1));
             try plan.cont_label.put(gpa, inst, plan.label_count);
@@ -7876,6 +7944,245 @@ fn lowerBody(
     return false;
 }
 
+/// Build the survey and the flat plan over the body as it stands, then audit the plan. Both are
+/// pure data over the current AIR, which is why the emitter can run this again after a spawn
+/// expansion changed the body: the lowering tries themselves are not re-run (their stand-ins are
+/// already in the AIR), and the caller carries `plan.try_lowered` across the rebuild.
+fn planBegin(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    func_index: InternPool.Index,
+    survey: *Survey,
+    plan: *FlatPlan,
+    spawn_calls: *const SpawnCalls,
+    /// Lowered-try provenance to adopt instead of discovering it again. A rebuild runs after the
+    /// lowering already left its stand-ins in the body, so the table travels with the plan; the
+    /// caller hands over ownership and clears its own copy.
+    carried_tries: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, TryLowered),
+    decline: *DeclineReason,
+) Zcu.SemaError!bool {
+    const gpa = pt.zcu.gpa;
+    try survey.run(sema, func_index, airViewOf(sema).getMainBody());
+    if (!survey.complete) {
+        declineMark(decline, .{ .survey = survey.reason });
+        return false;
+    }
+    plan.* = try planBuild(sema, survey, spawn_calls);
+    if (carried_tries) |carried| {
+        plan.try_lowered = carried.*;
+        carried.* = .empty;
+    }
+    plan.unreported_ref = try scanUnreportedRefs(sema, gpa);
+    if (planAudit(sema, plan, survey)) |audit_reason| {
+        log.debug("plan audit fail: {s}", .{audit_reason});
+        declineMark(decline, .{ .plan_audit = audit_reason });
+        return false;
+    }
+    return true;
+}
+
+/// The emission-order walk over one body's plan. It borrows the plan's lowered-try table, so a
+/// rebuild after a spawn expansion points the walk at the plan that owns it at that moment.
+fn orderWalkFor(
+    sema: *Sema,
+    survey: *const Survey,
+    gpa: std.mem.Allocator,
+    plan: *FlatPlan,
+    spawn_calls: *const SpawnCalls,
+) OrderWalk {
+    return .{
+        .sema = sema,
+        .survey = survey,
+        .gpa = gpa,
+        .try_lowered = &plan.try_lowered,
+        .spawn_calls = spawn_calls,
+    };
+}
+
+/// What the frame was built from, captured before a spawn expansion appends anything, so the
+/// rebuild can prove it asks for the same layout. A difference means the expansion introduced a slot
+/// (or a value that crosses a suspension) the published frame does not carry: a caller sizes a task
+/// from that frame, and the body running inside it would then disagree with the allocation, so the
+/// check aborts rather than emitting a body that does not fit its own frame.
+const LayoutSignature = struct {
+    inst_count: u32,
+    pc_ty: Type,
+    sites: []Air.Inst.Index,
+    alloc_insts: []Air.Inst.Index,
+    station_slot_req: []Air.Inst.Index,
+    value_blocks: []Air.Inst.Index,
+    yield_slot_req: []Air.Inst.Index,
+    loop_switch_insts: []Air.Inst.Index,
+    spill_defs: []Air.Inst.Index,
+
+    /// The slot-bearing constructs the emitter collects from the survey, in the order the frame took
+    /// them.
+    const Lists = struct {
+        alloc_insts: []const Air.Inst.Index,
+        station_slot_req: []const Air.Inst.Index,
+        value_blocks: []const Air.Inst.Index,
+        yield_slot_req: []const Air.Inst.Index,
+        loop_switch_insts: []const Air.Inst.Index,
+    };
+
+    /// Tiers the frame decided on. A value the emitter keeps on the stack instead of in a frame slot
+    /// lives for one drive only, so a use the expansion adds may not cross a suspension: it would
+    /// read storage the next drive never wrote.
+    const StackTiers = struct {
+        alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+        station_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
+        block_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
+        yield_direct: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    };
+
+    fn capture(
+        gpa: std.mem.Allocator,
+        inst_count: u32,
+        plan: *const FlatPlan,
+        spill: *const SpillPlan,
+        lists: Lists,
+    ) Zcu.SemaError!LayoutSignature {
+        var signature = LayoutSignature{
+            .inst_count = inst_count,
+            .pc_ty = plan.pc_ty,
+            .sites = &.{},
+            .alloc_insts = &.{},
+            .station_slot_req = &.{},
+            .value_blocks = &.{},
+            .yield_slot_req = &.{},
+            .loop_switch_insts = &.{},
+            .spill_defs = &.{},
+        };
+        errdefer signature.deinit(gpa);
+        signature.sites = try gpa.dupe(Air.Inst.Index, plan.sites.items);
+        signature.alloc_insts = try gpa.dupe(Air.Inst.Index, lists.alloc_insts);
+        signature.station_slot_req = try gpa.dupe(Air.Inst.Index, lists.station_slot_req);
+        signature.value_blocks = try gpa.dupe(Air.Inst.Index, lists.value_blocks);
+        signature.yield_slot_req = try gpa.dupe(Air.Inst.Index, lists.yield_slot_req);
+        signature.loop_switch_insts = try gpa.dupe(Air.Inst.Index, lists.loop_switch_insts);
+        signature.spill_defs = try gpa.dupe(Air.Inst.Index, spill.defs.items);
+        return signature;
+    }
+
+    fn deinit(self: *LayoutSignature, gpa: std.mem.Allocator) void {
+        gpa.free(self.sites);
+        gpa.free(self.alloc_insts);
+        gpa.free(self.station_slot_req);
+        gpa.free(self.value_blocks);
+        gpa.free(self.yield_slot_req);
+        gpa.free(self.loop_switch_insts);
+        gpa.free(self.spill_defs);
+        self.* = undefined;
+    }
+
+    /// Abort unless the rebuilt plan asks for the captured layout. Every comparison names the fact
+    /// that differs, because a hit here means the expansion and the frame disagree about a slot and
+    /// no later check can repair it.
+    fn verify(
+        self: *const LayoutSignature,
+        pt: Zcu.PerThread,
+        plan: *const FlatPlan,
+        spill: *const SpillPlan,
+        order_walk: *const OrderWalk,
+        lists: Lists,
+        tiers: StackTiers,
+    ) void {
+        if (plan.pc_ty.toIntern() != self.pc_ty.toIntern()) {
+            ice("spawn expansion changed the program-counter type the frame sized", .{});
+        }
+        if (!std.mem.eql(Air.Inst.Index, self.sites, plan.sites.items)) {
+            ice("spawn expansion changed the station/yield site list the frame sized", .{});
+        }
+        if (!std.mem.eql(Air.Inst.Index, self.alloc_insts, lists.alloc_insts)) {
+            ice("spawn expansion changed the local list the frame sized", .{});
+        }
+        if (!std.mem.eql(Air.Inst.Index, self.station_slot_req, lists.station_slot_req)) {
+            ice("spawn expansion changed the station-result list the frame sized", .{});
+        }
+        if (!std.mem.eql(Air.Inst.Index, self.value_blocks, lists.value_blocks)) {
+            ice("spawn expansion changed the value-container list the frame sized", .{});
+        }
+        if (!std.mem.eql(Air.Inst.Index, self.yield_slot_req, lists.yield_slot_req)) {
+            ice("spawn expansion changed the resume-value list the frame sized", .{});
+        }
+        if (!std.mem.eql(Air.Inst.Index, self.loop_switch_insts, lists.loop_switch_insts)) {
+            ice("spawn expansion changed the loop-switch list the frame sized", .{});
+        }
+        if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
+            ice("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
+        }
+        // Every use the expansion added must stay in the segment that owns the storage it reads: a
+        // value the frame left on the stack lives for one drive, so a read from a later segment
+        // would take the next drive's unwritten storage.
+        const sema = order_walk.sema;
+        const air_len: u32 = @intCast(sema.air_instructions.len);
+        var walker = RefReader{ .sema = sema };
+        var operands: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer operands.deinit(pt.zcu.gpa);
+        var inst_idx: u32 = self.inst_count;
+        while (inst_idx < air_len) : (inst_idx += 1) {
+            const inst: Air.Inst.Index = @enumFromInt(inst_idx);
+            operands.clearRetainingCapacity();
+            const outcome = walkUser(&walker, inst, .{ .collect = &operands }) catch continue;
+            if (!outcome.ok) continue;
+            const inst_seg = order_walk.seg_of.get(inst) orelse continue;
+            for (operands.items) |operand| {
+                const on_stack = tiers.alloc_stack.contains(operand) or
+                    tiers.station_stack.contains(operand) or
+                    tiers.block_stack.contains(operand) or
+                    tiers.yield_direct.contains(operand);
+                if (!on_stack) continue;
+                const operand_seg = order_walk.seg_of.get(operand) orelse continue;
+                if (operand_seg != inst_seg) {
+                    ice("spawn expansion reads stack-tier value %{} from a later segment", .{
+                        @intFromEnum(operand),
+                    });
+                }
+            }
+        }
+    }
+};
+
+/// Build the emission-order walk and the spill plan. The order tables are sized here, once the
+/// lowering tries have appended every stand-in they will: the walks only record body members, all of
+/// them Sema-era indices, and a query for an instruction appended after this point is a query about
+/// something no walk recorded.
+fn planWalk(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    survey: *const Survey,
+    plan: *FlatPlan,
+    order_walk: *OrderWalk,
+    spill: *SpillPlan,
+    decline: *DeclineReason,
+) Zcu.SemaError!bool {
+    const gpa = pt.zcu.gpa;
+    const order_inst_count: u32 = @intCast(sema.air_instructions.len);
+    try order_walk.seg_of.reset(gpa, order_inst_count);
+    try order_walk.pos_of.reset(gpa, order_inst_count);
+    if (!try order_walk.walk(0)) {
+        log.debug("decline step=order-walk", .{});
+        return false;
+    }
+    // A drain body is not reachable from the entry body, so it needs an explicit walk. That walk
+    // is what gives its members their suspend segment -- past every station, which is where the
+    // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
+    // consumer of a station result. Without it a drain reading the z_call result kept the pseudo
+    // operand, which nothing defines, and the verify pass declined the body.
+    var drain_body_id: u32 = survey.drain_body_base;
+    while (drain_body_id < survey.bodies.items.len) : (drain_body_id += 1) {
+        if (!try order_walk.walk(drain_body_id)) {
+            log.debug("decline step=order-walk-drain", .{});
+            return false;
+        }
+    }
+    if (!try spillAnalyze(pt, sema, order_walk, plan.unreported_ref, spill, decline)) {
+        log.debug("decline step=spill-type", .{});
+        return false;
+    }
+    return true;
+}
+
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
 /// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
 /// under the caller's snapshot, so any decline leaves the AIR as it was.
@@ -7898,19 +8205,15 @@ fn emitPlan(
     // ---- Plan layer (read-only) ----
     var survey = Survey{};
     defer survey.deinit(gpa);
-    try survey.run(sema, func_index, view.getMainBody());
-    if (!survey.complete) {
-        declineMark(decline, .{ .survey = survey.reason });
-        return false;
-    }
-    var plan = try planBuild(sema, &survey);
+    var plan = FlatPlan{};
     defer plan.deinit(gpa);
-    plan.unreported_ref = try scanUnreportedRefs(sema, gpa);
-    if (planAudit(sema, &plan, &survey)) |audit_reason| {
-        log.debug("plan audit fail: {s}", .{audit_reason});
-        declineMark(decline, .{ .plan_audit = audit_reason });
-        return false;
-    }
+    // A spawn site is still a pseudo-instruction here (a z_fn body expands its sites after this
+    // layout), and the `z_call` it owns is an argument table, not a station: the table tells every
+    // walk below which pseudo-instructions to skip, so the layout matches the body the emitter
+    // lays down once the sites are expanded.
+    var spawn_calls = try SpawnCalls.collect(sema, gpa);
+    defer spawn_calls.deinit(gpa);
+    if (!try planBegin(pt, sema, func_index, &survey, &plan, &spawn_calls, null, decline)) return false;
 
     // ---- Scope gate (no appends before this point) ----
     const actor_ty = actorRetTyOf(zcu) orelse {
@@ -8006,6 +8309,7 @@ fn emitPlan(
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
             if (tagOf(sema, inst) != .@"z_call") continue;
+            if (spawn_calls.contains(inst)) continue;
             const site = try decodeStationSite(pt, sema, inst) orelse {
                 log.debug("decline step=decode", .{});
                 return false;
@@ -8189,45 +8493,23 @@ fn emitPlan(
     // plan from the emission order makes the criterion data flow rather than shape, so a
     // scalar and an aggregate take the same road. Runs before the frame, because the slots it
     // asks for are part of the layout.
-    var order_walk = OrderWalk{
-        .sema = sema,
-        .survey = &survey,
-        .gpa = gpa,
-        .try_lowered = &plan.try_lowered,
-    };
+    var order_walk = orderWalkFor(sema, &survey, gpa, &plan, &spawn_calls);
     defer order_walk.deinit();
     if (!try lowerTries(pt, sema, &survey, &plan, decline)) {
         log.debug("decline step=try-lower", .{});
         return false;
     }
-    // The order tables are sized here, once the lowering tries have appended every stand-in they
-    // will: the walks below only record body members, all of them Sema-era indices, and a query for
-    // an instruction appended after this point is a query about something no walk recorded.
-    const order_inst_count: u32 = @intCast(sema.air_instructions.len);
-    try order_walk.seg_of.reset(gpa, order_inst_count);
-    try order_walk.pos_of.reset(gpa, order_inst_count);
-    if (!try order_walk.walk(0)) {
-        log.debug("decline step=order-walk", .{});
-        return false;
-    }
-    // A drain body is not reachable from the entry body, so it needs an explicit walk. That walk
-    // is what gives its members their suspend segment -- past every station, which is where the
-    // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
-    // consumer of a station result. Without it a drain reading the z_call result kept the pseudo
-    // operand, which nothing defines, and the verify pass declined the body.
-    var drain_body_id: u32 = survey.drain_body_base;
-    while (drain_body_id < survey.bodies.items.len) : (drain_body_id += 1) {
-        if (!try order_walk.walk(drain_body_id)) {
-            log.debug("decline step=order-walk-drain", .{});
-            return false;
-        }
-    }
     var spill = SpillPlan{};
     defer spill.deinit(gpa);
-    if (!try spillAnalyze(pt, sema, &order_walk, plan.unreported_ref, &spill, decline)) {
-        log.debug("decline step=spill-type", .{});
-        return false;
-    }
+    if (!try planWalk(
+        pt,
+        sema,
+        &survey,
+        &plan,
+        &order_walk,
+        &spill,
+        decline,
+    )) return false;
     // One shared child slot: a child is done before its parent proceeds, so stations never
     // overlap. The slot is sized for the largest child frame and every station re-derives its own
     // frame pointer by bitcast, so a body may call children whose frames differ. The slot also
@@ -8511,6 +8793,85 @@ fn emitPlan(
         log.debug("frame padding: pc={d} params={d} locals={d} spills={d} child={d} tail={d}", .{
             padding[0], padding[1], padding[2], padding[3], padding[4], tail,
         });
+    }
+    // The frame is final here. Publishing it before the rest of the body is emitted is what makes a
+    // spawn cycle lowerable: a site sizes the child's task allocation from the child frame and types
+    // its prologue from it, so a worker spawning its own type reads the frame of the body it is
+    // inside, and a mutual pair reads the partner's layout, which that partner published before it
+    // expanded anything. A body that declines after this point drops the entry again
+    // (`dropFrameKeys`).
+    {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        try zcu.z_frame_ty_of.put(gpa, func_index, frame_ty.toIntern());
+        try zcu.z_frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(owner_nav)), frame_ty.toIntern());
+    }
+    // Spawn sites expand here: after the layout whose frame they size, and before the emitter lays
+    // the body down. They append instructions and splice them into bodies, so the plan-layer tables
+    // above describe the pre-expansion body and are rebuilt when anything was expanded. The frame is
+    // not rebuilt -- a caller already sized a task from the frame published above, so the body
+    // running inside it has to carry the same slots, and the check below proves the rebuild asks
+    // for exactly that layout instead of assuming it.
+    var spawn_sites: u32 = 0;
+    for (sema.air_instructions.items(.tag)) |tag| {
+        if (tag == .z_spawn) spawn_sites += 1;
+    }
+    if (spawn_sites != 0) {
+        var layout = try LayoutSignature.capture(gpa, @intCast(sema.air_instructions.len), &plan, &spill, .{
+            .alloc_insts = alloc_insts.items,
+            .station_slot_req = station_slot_req.items,
+            .value_blocks = value_blocks.items,
+            .yield_slot_req = yield_slot_req.items,
+            .loop_switch_insts = loop_switch_insts.items,
+        });
+        defer layout.deinit(gpa);
+        try expandSpawn(pt, sema, decline);
+        if (sema.air_instructions.len != layout.inst_count) {
+            var carried_tries = plan.try_lowered;
+            defer carried_tries.deinit(gpa);
+            plan.try_lowered = .empty;
+            // The spill slots belong to the frame above, not to the analysis: the rebuild re-derives
+            // which definitions need one (the signature check then proves the set is unchanged),
+            // while the slot numbers themselves stay the ones the frame reserved.
+            var carried_slots = spill.slot_of;
+            defer carried_slots.deinit(gpa);
+            spill.slot_of = .empty;
+            survey.deinit(gpa);
+            plan.deinit(gpa);
+            order_walk.deinit();
+            spill.deinit(gpa);
+            survey = .{};
+            plan = .{};
+            spill = .{};
+            order_walk = orderWalkFor(sema, &survey, gpa, &plan, &spawn_calls);
+            if (!try planBegin(
+                pt,
+                sema,
+                func_index,
+                &survey,
+                &plan,
+                &spawn_calls,
+                &carried_tries,
+                decline,
+            )) {
+                return false;
+            }
+            if (!try planWalk(pt, sema, &survey, &plan, &order_walk, &spill, decline)) return false;
+            spill.slot_of = carried_slots;
+            carried_slots = .empty;
+            layout.verify(pt, &plan, &spill, &order_walk, .{
+                .alloc_insts = alloc_insts.items,
+                .station_slot_req = station_slot_req.items,
+                .value_blocks = value_blocks.items,
+                .yield_slot_req = yield_slot_req.items,
+                .loop_switch_insts = loop_switch_insts.items,
+            }, .{
+                .alloc_stack = &alloc_stack,
+                .station_stack = &station_stack,
+                .block_stack = &block_stack,
+                .yield_direct = &yield_direct,
+            });
+        }
     }
     const frame_ptr_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());
     const child_slot = if (frame.has_child) frame.childSlot() else 0;
@@ -8921,12 +9282,6 @@ fn emitPlan(
         gpa,
     )) return false;
     try writer.setMainBody(z_main.items);
-    {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        try zcu.z_frame_ty_of.put(gpa, func_index, frame_ty.toIntern());
-        try zcu.z_frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(owner_nav)), frame_ty.toIntern());
-    }
     log.debug("emit func={} bodies={} sites={}", .{
         @intFromEnum(func_index), plan.body_label.items.len, plan.sites.items.len,
     });

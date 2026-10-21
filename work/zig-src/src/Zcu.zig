@@ -186,15 +186,12 @@ intern_pool: InternPool = .empty,
 
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// z-pass: z_fn frame types (key=func instance; used by spawn expansion and inlined
-/// compositor child frames). Registered on successful lowering; callers skip when missing.
+/// compositor child frames), published before a body expands its own sites so a spawn cycle can
+/// read the frame of a body that is still being lowered. Callers skip the site when the entry is
+/// missing (a callee whose pass has not reached its layout on another thread); `is_analyzed` makes
+/// a nested analysis request return, so the table itself is what bounds the recursion.
 /// Guarded by comp.mutex.
 z_frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-pass: re-entry guard for nested synchronous analysis from the pass (a z_call callee in
-/// `decodeStationSite` and a spawn callee in `expandSpawn`): key=func, present while that
-/// callee is being brought up to date. A recursive z_call, or a second thread expanding the
-/// same callee, hits `contains` and takes the safe skip (decline) instead of re-entering.
-/// Guarded by comp.mutex.
-z_expand_active: std.AutoArrayHashMapUnmanaged(InternPool.Index, void) = .empty,
 /// z-pass: z_fn user return types (key=func_index; key=owner_nav stores template level).
 /// ActorRet is the ABI return; user returns travel the result pointer/state.done - the
 /// side table records UserRet. Guard: comp.mutex (multithreaded analysis).
@@ -2842,7 +2839,6 @@ pub fn deinit(zcu: *Zcu) void {
         for (zcu.failed_types.values()) |value| value.destroy(gpa);
         zcu.analysis_in_progress.deinit(gpa);
         zcu.z_frame_ty_of.deinit(gpa);
-        zcu.z_expand_active.deinit(gpa);
         zcu.z_fn_user_ret_types.deinit(gpa);
         zcu.z_fn_task_types.deinit(gpa);
         zcu.z_drain_ranges.deinit(gpa);

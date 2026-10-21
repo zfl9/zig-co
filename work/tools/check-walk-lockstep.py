@@ -26,19 +26,18 @@ Four checks:
       assembly, shuffles) resolve through the extra table below.
   extra_agreement: every extra() arm decoding references must match the extra
       struct Air.zig declares: fixed structs pin their Ref offsets on both
-      sides, trailing conventions (call args, aggregate elements, assembly
-      references, shuffle operands) stay registered with their writer citation.
-      An arm without a row, or a row without an arm, fails.
+      sides, trailing conventions (call args, spawn init arguments, aggregate
+      elements, assembly references, shuffle operands) stay registered with
+      their writer citation. An arm without a row, or a row without an arm,
+      fails.
       Boundary: these rows pin the arms that decode through extra(). A visit()
       arm that read fixed extra offsets by hand would have no row, and the
       payload-window scans cannot reach extra words either, so nothing here
-      would hold its shape; the one such arm (the first `.z_spawn` slots) now
-      decodes through extra() and carries a row, and the trailing init
-      arguments it leaves alone stay outside the walk for the reason its arm
-      states. A new hand decode therefore needs either a move into extra() or a
-      check here that reads it in place.
-  trailing_agreement: the trailing conventions (call args, aggregate elements,
-      assembly references, shuffle operands) are pinned as the operand chains
+      would hold its shape; the one such arm (the `.z_spawn` slots) decodes
+      through extra() and carries a row. A new hand decode therefore needs
+      either a move into extra() or a check here that reads it in place.
+  trailing_agreement: the trailing conventions (call args, spawn init arguments,
+      aggregate elements, assembly references, shuffle operands) are pinned as the operand chains
       each side reads: the walk's arm, every upstream reader of the same
       record, the count word and length call each side takes its length from,
       and the relation between them (the word a table starts past, the order
@@ -135,7 +134,9 @@ EXTRA_TABLE = {
     "AtomicRmw": ({"atomic_rmw"}, {0}, None, "extra"),
     "Call": ({"call", "call_always_tail", "call_never_tail", "call_never_inline"},
              set(), "trailing Ref table: Air.Call documents one Ref per args_len", "extra"),
-    "ZSpawn": ({"z_spawn"}, {0, 1, 2, 3, 4}, None, "extra"),
+    "ZSpawn": ({"z_spawn"}, {0, 1, 2, 3, 4}, "trailing Ref table: Air.ZSpawn declares "
+               "init_args_len after its five Refs, and the front end writes the init "
+               "arguments as Refs after the record", "extra"),
     "aggregate": ({"aggregate_init"}, set(), "trailing Ref table: liveness reads "
                   "items[payload..][0..len] as Refs, length from the aggregate type", "visit"),
     "assembly": ({"assembly"}, set(), "trailing Ref table: liveness reads outputs "
@@ -167,6 +168,18 @@ EXTRA_SKIP_CITED = {
 # is the tag. A tag of None scopes the whole function body, which is how Air.zig's unwrap
 # helpers (no switch) are read.
 TRAILING_TABLE = {
+    "ZSpawn": {
+        "citation": "the front end writes init_args_len as the sixth word and the init arguments "
+                    "as Refs after the ZSpawn record (Sema.zirZSpawn); the walk reads the five "
+                    "declared Ref fields, the count word and then that table. Liveness never "
+                    "reaches a fork tag, so this row has no upstream reader to pin against, and "
+                    "the layout walk needs the table before the spawn expansion consumes it",
+        "ours": ("extra", "z_spawn",
+                 ["payload", "payload+1", "payload+2", "payload+3", "payload+4", "payload+5",
+                  "payload+6+k"],
+                 (), ()),
+        "theirs": [],
+    },
     "Call": {
         "citation": "Air.Call declares one args_len word; the walk reads it at payload and the "
                     "Ref table at payload + 1 + k, and both liveness readers slice extra.end "
@@ -701,7 +714,7 @@ def main():
                                         "skip": skip, "span": span})
     row_tags = {}
     for struct, (tags, offsets, trailing, where) in EXTRA_TABLE.items():
-        if where == "extra" and trailing is None:
+        if where == "extra":
             fields = air_struct_fields(air_file.record, struct)
             got = ref_offsets(fields)
             if got != offsets:
