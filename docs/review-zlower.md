@@ -1961,7 +1961,7 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
    与处置计数一致）、D15①（spawn 解码搬进 `extra()` ＋ 门行）、D35(b)（loop 体尾 `repeat` 检查在 `planAudit`
    6293-6295，Walker 侧只留注释指向它）、D36(a)（`ptypes` 用户前缀）——四条处置与代码一致。
 
-**发现：D45（新开，未修）** —— 见下节。
+**发现：D45（新开，未修）＋ D46（追根后新增，确定性拒绝）** —— 见下节。
 
 ### D45 扩展守卫 `z_expand_active` 是编译全局集合，被当“同线程递归”守卫用；跨线程同时解码同一 callee 会把合法程序判成 decline · 并发/可用性 · 中低危
 
@@ -1981,3 +1981,34 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   能稳定撞窗口的探针（callee 体内放入大量类型/编译期工作），否则改动无法验证。
 - 顺带（同一处代码形状）：两份副本都是“`defer unlock` ＋ 中途显式 `unlock`/`lock`”。今天每条 return 前恰好持一把锁
   （已逐路径核对平衡），但新增一条中途 return 就会 double-unlock。提取 claim/release 助手可同时消掉重复与该隐患。
+- **2026-10-21 更正（thread-local 不是修法）**：查 `is_analyzed` 的时机后，本条的定位需要收窄。证据链：
+  ① `analyze_func` 作业跑在 `comp.thread_pool` 上（`Compilation.zig:5140`）⇒ 体分析确实并行；
+  ② `analyzeFnBodyInner` 在**开头**就 `func.setAnalyzed(ip)`（`PerThread.zig:2802`），而 `analysis_in_progress`
+  在 pass 前就被 `swapRemove`（同一文件 3020 附近）；
+  ③ `ensureFuncBodyUpToDate` 见 `func.analysisUnordered(ip).is_analyzed` 就直接返回（其主体第 33 行附近）；
+  ④ 子帧类型是在子体 pass 的**末尾**（`emitPlan` 里写 `z_frame_ty_of`）才发布。
+  ⇒ 跨线程后到者即便不因守卫 decline，也会在帧表查空处 decline。**改 thread-local 不改变结果**，只会丢掉今天这层
+  “跨线程环”的提前拒绝（并可能把两个线程的帧依赖变成互相等待）。本条的真正根因与下一条 D46 同源：
+  帧类型是“各体 pass 的被动副作用”，而不是可按需求值的查询。
+
+### D46 `@spawn` 递归（自 spawn / 互 spawn 环）被扩展守卫拒绝，尽管 spawn 的子帧不嵌进父帧 · 可用性/正确性 · 中危
+
+- **2026-10-21 新增（U28 复核，D45 追根）**：两个最小件都确定性失败，报文是
+  `error: z pass could not lower z_call: spawn_shape`（注意：站点是 `@spawn`，报文却写 `z_call`）。
+  - 自 spawn：`z_fn rec(n) error{OutOfMemory}!u32 { … try @spawn(gpa, rec, .{n-1}) … }`；
+  - 互 spawn：`ping` spawn `pong`、`pong` spawn `ping`。
+  `--debug-log z_lower` 两例都先出现 `spawn skip: if (zcu.z_expand_active.contains(interned_index))`。
+- **机理**：守卫的 claim 覆盖**整个 callee 分析**（含其内部展开），所以 spawn 环在第二次进入同一 callee 时命中
+  `contains`；即使删掉守卫，也会退到 `spawnSkip("the child registered no frame type")`（子帧在子体 pass 末尾才发布）。
+- **为什么这不该被拒**：`z_call` 的子帧**嵌进**调用者帧（所以环 ⇒ 无限帧，前端 `z_call_edges` 环检查已拒）；而
+  `@spawn` 的子帧在**子任务自己的分配**里，父帧只存指针，spawn 环不构成无限类型。守卫注释里
+  “infinite frames illegal anyway”的论证只对站点边成立，`@spawn` 递归（worker 树/池的自然写法）是合法形状 ⇒
+  今天是以“不支持”的口吻拒绝合法程序，且报文点错原语。
+- **根修方向（数据模型层）**：把帧类型从“pass 的副作用”变成**查询**：`frameTypeOf(zcu, func)` 按需计算并记忆化，
+  依赖边只取站点边（嵌入边）——站点边无环（前端已拒递归 z_fn）⇒ 可拓扑求值；spawn 站点只读子帧的**大小**，
+  而大小不依赖 spawn 边 ⇒ 递归 spawn 可降。随之 `z_expand_active` 整套可删（它同时是 D45 那个跨线程竞态的来源）。
+  这是两相流水线之上的一次结构性调整（阶段顺序：分析完可达体 → 按站点 DAG 求帧 → 逐体 lower），不是局部补丁。
+- **证据件**：`work/tmp/selfspawn-probe.zig`、`work/tmp/mutualspawn-probe.zig`（当前留在 scratch；修好后应转成
+  `tests/` 的正例，不要先钉成“应当拒绝”的用例——那会把缺陷固化成契约）。
+- **顺带**：D45 的 thread-local 想法在此收束 —— 两条合成同一个设计问题，候选 (A) wait-for 图（等待 ＋ 跨线程环检测）
+  或 (C) 帧类型查询化（推荐，顺带删守卫）。等裁定。
