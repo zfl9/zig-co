@@ -2535,8 +2535,9 @@ fn copyFuncDrains(
 }
 
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
-/// but success, leftover pseudos -> codegen `todo()` with old semantics; orphaned mutations
-/// never leak - the institutional backstop of the mutate-then-read-only principle).
+/// but success, so a failed attempt leaves its pseudo-instructions for the caller to decline by
+/// name; orphaned mutations never leak - the institutional backstop of the
+/// mutate-then-read-only principle).
 /// Rollback boundary contract (silent-corruption backstop): every body handle in the pass is
 /// a function-local BodyRef, so none outlives the lowering attempt that created it; restore
 /// is the only length shrink in the pass, and any handle that ever did cross it trips
@@ -3212,15 +3213,17 @@ const Survey = struct {
     }
 };
 
-/// Expand top-level z_resume/z_cancel one by one in plain fns (caller-side drive shared;
-/// cancel sets canceling + skips already-set branches). Yield-value
-/// materialization on the callee side left for later implementation, so leaves with
-/// cross-block uses of z_yield are still skipped (deny-listed).
+/// Expand the body's z_resume/z_cancel pseudos one by one, wherever the search reaches them: the
+/// main body, block/loop bodies, both cond arms, every switch case and its else body, and the
+/// cancel drains -- the one body kind no container references (a defer's clone, so only a z_fn
+/// body has one). The drive itself is driver-side work, so this runs for both body kinds: phase
+/// one expands every function's drives, and a z_fn body reaches its own sites and drains the same
+/// way a plain body does (cancel sets canceling + skips already-set branches).
 /// The task operand only has to be a `*@Task()` value: the actor address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
-/// Each pseudo-instruction is independent; any ill-fitting step skips that one (residue -> codegen
-/// `todo()`, baseline behavior).
+/// Each pseudo-instruction is independent; any ill-fitting step skips that one, and a leftover
+/// pseudo-instruction then declines the body by name instead of reaching the backend.
 fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -3368,14 +3371,27 @@ fn driveActorInner(
     const actor_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        if (zcu.z_actor_ret_ty == .none) return null;
+        if (zcu.z_actor_ret_ty == .none) {
+            // No z function has had its return type rewritten yet, so there is no actor return to
+            // compare against. The drive roads see a task value only after a spawn resolved its
+            // actor, which rewrites that actor's return type first; a miss here would mean the
+            // front end changed that order.
+            log.debug("decline step=drive-no-actor-ret t={}", .{@intFromEnum(task_ref)});
+            return null;
+        }
         break :blk Type.fromInterned(zcu.z_actor_ret_ty);
     };
     const actor_yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
     // Zero-width ResumeArg (void/struct{}) has no payload to store; set only the tag
     // (LLVM has nothing to move).
     const arg_ty = view.typeOf(arg_ref, ip);
-    const need_arg_payload = (arg_ty.abiSizeSema(pt) catch return null) != 0;
+    // A size failure is not a shape mismatch: `OutOfMemory` has to surface as itself, and an
+    // `AnalysisFail` means the error is already reported, so swallowing it would let this body's
+    // analysis finish on top of a failed dependency.
+    const need_arg_payload = (arg_ty.abiSizeSema(pt) catch |err| {
+        log.debug("fail step=drive-arg-size err={s}", .{@errorName(err)});
+        return err;
+    }) != 0;
 
     var writer = LowerWriter{ .sema = sema };
     var synthesized: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -3468,8 +3484,9 @@ fn driveActorInner(
     // Derive the frame offset from the alignment the spawn stored in the head:
     // `alignForward(S, A) = ((S - 1) | (A - 1)) + 1` with `S = @sizeOf(@Task())`. Reading a
     // stored offset back would cost the same load but keep two definitions of the layout;
-    // recomputing from the frame type is impossible here (the task type is keyed by the
-    // actor signature, so actors sharing a signature share the type but not their frames).
+    // recomputing from the frame type is impossible here: `@Task()` is one type per compilation
+    // (`std.ztask.Task(Context, Result, ResumeArg)` read from the root context), while a frame
+    // belongs to one actor instantiation, so the head cannot name the frame it was allocated with.
     // The or-shape needs no wrapping arithmetic (`A >= 1`, so `A - 1` cannot underflow).
     const alloc_align_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
@@ -3493,7 +3510,11 @@ fn driveActorInner(
     // a view across appends). The handle is a task *pointer*; the size the derivation needs
     // is the struct's.
     const task_ty = airViewOf(sema).typeOf(task_ref, ip).childType(zcu);
-    const task_size = task_ty.abiSizeSema(pt) catch return null;
+    // Same rule as `arg_ty` above: propagate the failure instead of degrading it to a decline.
+    const task_size = task_ty.abiSizeSema(pt) catch |err| {
+        log.debug("fail step=drive-task-size err={s}", .{@errorName(err)});
+        return err;
+    };
     const align_minus_one_idx = try writer.appendSub(
         alloc_align_value_idx.toRef(),
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
@@ -4037,18 +4058,27 @@ fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.I
     setPayload(sema, owner, new_cond_extra);
 }
 
-/// Splice the owner body (insert items at pos; via readBody/writeBody, main/block/cond
-/// arms unified).
+/// Splice the owner body (insert items after pos; main body, block/loop/inlined bodies, cond
+/// arms, switch cases and the switch else body, drains -- the arms `ownerBodyOf` answers).
 fn spliceAtLoc(sema: *Sema, location: PseudoLoc, items: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var rebuilt_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer rebuilt_body.deinit(gpa);
     var owner_scan = ownerBodyOf(sema, location).cursor();
+    var inserted = false;
     while (owner_scan.next()) |member| {
         const k = owner_scan.pos - 1;
         try rebuilt_body.append(gpa, member);
-        if (k == location.pos) try rebuilt_body.appendSlice(gpa, items);
+        if (k == location.pos) {
+            try rebuilt_body.appendSlice(gpa, items);
+            inserted = true;
+        }
     }
+    // The locator handed over this pseudo-instruction moments ago and nothing rewrites a body in
+    // between, so a position that no member matches means that contract broke. Writing the body
+    // back without the expansion would drop a drive (the task stays suspended) or a spawn (the
+    // child never starts) in silence, which is the one outcome the pass must never produce.
+    if (!inserted) gateFail("splice position not in its body");
     try writeBodyAt(sema, location, rebuilt_body.items);
 }
 
@@ -4179,9 +4209,10 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
 }
 
 /// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
-/// branch). Each pseudo-instruction is independent; any ill-fitting step skips that one (residue ->
-/// codegen `todo()`, baseline behavior). A plain body runs this before its plan exists; a z_fn body
-/// runs it from the emitter, after publishing the frame its sites size themselves from.
+/// branch). Each pseudo-instruction is independent; any ill-fitting step skips that one, and a
+/// leftover pseudo-instruction then declines the body by name instead of reaching the backend.
+/// A plain body runs this before its plan exists; a z_fn body runs it from the emitter, after
+/// publishing the frame its sites size themselves from.
 fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -4314,8 +4345,14 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // Measure Task + state union (resolveFields failure propagates; a broken task head =
     // a systemic error reported loudly).
     try task_ty.resolveFields(pt);
-    const task_size = task_ty.abiSizeSema(pt) catch return spawnSkip("const task_size = task_ty.abiSizeSema(pt)");
-    const frame_size = frame_ty.abiSizeSema(pt) catch return spawnSkip("const frame_size = frame_ty.abiSizeSema(pt)");
+    const task_size = task_ty.abiSizeSema(pt) catch |err| {
+        log.debug("fail step=spawn-task-size err={s}", .{@errorName(err)});
+        return err;
+    };
+    const frame_size = frame_ty.abiSizeSema(pt) catch |err| {
+        log.debug("fail step=spawn-frame-size err={s}", .{@errorName(err)});
+        return err;
+    };
     // One allocation holds the task head and the frame that trails it, and the head is reached
     // through a `*Task` that claims the task's natural alignment, so the allocation is requested
     // with the alignment both halves need. Neither half dominates: a task head aligns to its
@@ -4516,7 +4553,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     if (zcu.z_ctx_validated != ctx_ty.toIntern()) {
         ice("spawn head built from a context type Sema never validated", .{});
     }
-    const ctx_size = ctx_ty.abiSizeSema(pt) catch return spawnSkip("const ctx_size = ctx_ty.abiSizeSema(pt)");
+    const ctx_size = ctx_ty.abiSizeSema(pt) catch |err| {
+        log.debug("fail step=spawn-ctx-size err={s}", .{@errorName(err)});
+        return err;
+    };
     {
         const ctx_ptr_idx = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
@@ -4966,7 +5006,7 @@ const LowerWriter = struct {
 // ==== Part 19: flat plan over the survey ====
 // The one lowering road for a z_fn body: build a plan from the survey, then lay the bodies down.
 // Building a plan appends nothing to the AIR, so a decline leaves the shape to the shape-driven
-// pass with its pseudos intact (codegen reports the `todo()`, as on the baseline).
+// pass with its pseudos intact (codegen then reports each one by name, `zPseudoResidue`).
 
 /// The two halves the flat path puts in a try's place: a flag that says whether the operand
 /// holds an error, and the payload read the value consumers follow. The try instruction itself
