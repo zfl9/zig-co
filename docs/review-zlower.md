@@ -2073,5 +2073,9 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   并把 `Ref offsets` 的 Air.zig 对账从“只查非 trailing 行”扩到所有 extra 行。
 - **仍开放**：跨线程“布局尚未发布”的 miss 仍是**优雅 decline**（旧守卫那条路换成了 `spawnSkip("the child registered no
   frame type")` / `decodeStationSite` 返回 null）。要把它变成等待需要 wait-for 图（跨线程环检测），未做，仍记在 D45 名下。
+- **自校验有牙（一次性 mutation 验证，已回退）**：把 `SpawnCalls.collect` 改成“只排除第一个 spawn 的 `z_call`”
+  （即让同一体内第二个 spawn 的 `z_call` 被当成站点），一个双 spawn 同体的最小件立刻停在
+  `z_lower ICE: spawn expansion changed the station/yield site list the frame sized`。回退后重建，
+  二进制指纹 `5b7ae684…` 与提交态逐字节一致。没有这一步，`LayoutSignature` 只是一段永不触发的代码。
 - **零散**：`tests-probe/void-switch-plain.zig` 在探针矩阵里 CRASH（rc=134）；系统 Zig 0.15.2 同形同样崩（rc=139），
   是上游 `airSwitchBr` 的 void 操作数缺口，与本轮无关（该文件头注释早已写明这一点）。
