@@ -1790,6 +1790,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `12bdd494` | D9/D14/D25/D28/D29/D33/D37 注释批 | 25 个声明（纯注释） |
 | `d5f17fdb` | D47 | `Survey`（`drain_bodies`/`run`）、`Emitter.drainBodyFor`、`planWalk` |
 | `7faae793` | D48 | `Air.isZResidueTag`/`isZPlantedTag`/`hasZTag`、`countZPseudos`/`firstResidueTag`/`assertEmitOrder`、`llvm.zig` 的残留拦截 |
+| `e7200aa4` | D48 后续（纯排版） | 10 处伪指令标签清单改按因果排序，超长守卫折行 |
 
 ## 覆盖表（第二轮）
 

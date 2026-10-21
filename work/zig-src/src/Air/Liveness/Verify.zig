@@ -584,7 +584,8 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             },
             // z-pass: z_* never reaches liveness (LLVM path skips analysis;
             // the pass expands every one pre-codegen). Fail loud if the invariant breaks.
-            .z_yield, .z_task, .z_task_ty, .z_spawn, .z_resume, .z_cancel, .@"z_call", .z_label, .z_br, .z_condbr => unreachable,
+            .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
+            .z_label, .z_br, .z_condbr => unreachable,
         }
     }
 }

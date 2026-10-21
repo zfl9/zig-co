@@ -3426,7 +3426,8 @@ fn genBodyInner(f: *Function, body: []const Air.Inst.Index) Error!void {
             // zig fmt: off
             .inferred_alloc, .inferred_alloc_comptime => unreachable,
             // z-pass: the pass expands these pseudo-instructions; none may reach the backend.
-            .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_br, .z_condbr => unreachable,
+            .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
+            .z_label, .z_br, .z_condbr => unreachable,
 
             .arg      => try airArg(f, inst),
 

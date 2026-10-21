@@ -1907,9 +1907,12 @@ pub const NullTerminatedString = enum(u32) {
 /// never lowers truthfully -- the pass's reporter counts these, its success-path assert rejects them,
 /// and codegen reports the leftover instead of emitting a call to an actor ABI it cannot see. The
 /// planted `z_label`/`z_br`/`z_condbr` are not residue: those are what the pass leaves *for* codegen.
+/// Listed by cause, not in the enum's declaration order: `z_yield` is the primitive suspension, a
+/// `z_call` suspends only because the callee it inlines reaches one, then the spawn and driver
+/// constructs, then the `@task()` artifacts.
 pub fn isZResidueTag(tag: Inst.Tag) bool {
     return switch (tag) {
-        .@"z_call", .z_spawn, .z_yield, .z_resume, .z_cancel, .z_task, .z_task_ty => true,
+        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty => true,
         else => false,
     };
 }

@@ -142,7 +142,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `5bb61a853f362c43cbc489cdc5f121c414744511e20df842cf4d5af18b2394bb`
+指纹 `e7200aa41b0dfb098be44cefb439374f1739983457bc648949e19bd06ed1555a`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
@@ -154,6 +154,10 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 四条腿在 2026-10-21 按同一指纹 `5bb61a85…` 逐条重测（该指纹是 D48 的谓词统一后的重建：正例 556，单元因新增两枚
 单测从 64 变 66；正例含 spawn 递归两例；探针腿的口径仍是 `perf-` 子集）；
+`e7200aa4…` 只改伪指令标签清单的书写顺序（按因果：`z_yield` → `z_call` → `z_spawn` → `z_resume` → `z_cancel` →
+`z_task` → `z_task_ty`，switch 分支/list 元素顺序，无代码路径变化），因此按代表性 case 抽查而非全量：
+`run-tests.sh spawn cancel drain zcall zfn switch` 187/187、`run-reject.sh zfn recursive residue` 16/16 ＋ 全局闸绿、
+单元 66/66；上表其余读数沿用 `5bb61a85…` 的全量测量；
 `a66f6266…`（D47 的修复 ＋ 新测试，正例 555→556）与 `9295cdf1…`（D45 关闭的注释订正）上也逐条重测过，
 读数同表；
 `e06f068c`（doc 指针改实述）与 `1d397fa0`（把重复的说明合并成一段）都是纯注释改动后的重测，四条腿仍全绿。

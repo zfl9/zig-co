@@ -293,7 +293,7 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             // Legalize; a residue passes through unchanged).
             // z-pass: z_br/z_condbr pass through the same way (synthesized by z_lower; a terminator
             // has nothing to legalize).
-            .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task,
+            .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
             .z_label, .z_br, .z_condbr,
             => {},
             inline .add,
