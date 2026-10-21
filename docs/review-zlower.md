@@ -2155,6 +2155,13 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   二进制指纹 `5b7ae684…` 与提交态逐字节一致。没有这一步，`LayoutSignature` 只是一段永不触发的代码。
 - **零散**：`tests-probe/void-switch-plain.zig` 在探针矩阵里 CRASH（rc=134）；系统 Zig 0.15.2 同形同样崩（rc=139），
   是上游 `airSwitchBr` 的 void 操作数缺口，与本轮无关（该文件头注释早已写明这一点）。
+- **2026-10-21 夜间复核补充（回家机读完这批提交后记）**：`emitPlan` 发布帧时写两把键（`func_index` 与
+  `owner_nav`），`dropFrameKeys` 对称地删两把。但 `owner_nav` 那把是**同 owner 的实例共享的单槽**：任一实例
+  decline 时撤掉的是最后一次发布的那一项（可能是兄弟实例的）。今天不会造成误拒——站点/spawn 站点的 callee 必然
+  是已分析的体，它自己的实例键已在（`owner_nav` 只是回退缓存），所以最坏退化为多走一次
+  `ensureFuncBodyUpToDate`；`decodeStationSite` 侧 miss 只会发生在 callee 自身 decline 的编译里（已在失败）。
+  记在这里是因为 `lowerBody` 的注释把两把键都说成“这个体注册的”，它没提共享；U36 读发布/丢弃这一对时把这句
+  收紧，并考虑是否值得在 `dropFrameKeys` 的注释里点明“可能撤掉兄弟实例的那一项、但兄弟会重新发布”。
 
 ### D47 cancel drain 的 body id 由 `drain_body_base + i` 推导，靠前 drain 带嵌套 body 时指错 · 正确性/可用性 · 高（已修）
 
