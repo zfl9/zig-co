@@ -1801,7 +1801,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U27 | 960–1690 | `FrameLayout`/`FrameAccess`/`ParamLoad`/`ResultPointer`/`EntryDispatch`、`zLowerFnBody`（两相＋D8＋残留）、`countZPseudos`/`firstResidueTag`、`surveyBodyMembers`、`compChildCall` | ✅ 已读 | `1d397fa0` |
 | U28 | 1690–2450 | `decodeStationSite`、`ZSite`、`Walker`（spawn 记录解码 / loop 尾判据）、`collectUnenumerated` | ✅ 已读 | `1d397fa0` |
 | U29 | 2450–3160 | `ZSnapshot`、assert 族、`Survey`、`expandDrive`、`decodeDriveChain` | ✅ 已读 | `d5f17fdb` |
-| U30 | 3160–4110 | `driveActorInner`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`writeOwnBody`/`writeSwitchBody`/`writeDrainBody`/`writeBodyAt`、`ownerBodyOf`、`expandResumeOne`/`expandCancelOne` | ⬜ | — |
+| U30 | 3337–4185 | `driveActorInner`、`Arm`/`PseudoLoc`/`sameBody`/`CondArm`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`singleBodyWindow`/`ownBodyOf`/`writeOwnBody`、`drainRangeOf`/`ownerBodyOf`/`writeDrainBody`/`writeSwitchBody`/`writeBodyAt`、`spliceAtLoc`/`clobberPseudo`、`expandResumeOne`/`expandCancelOne` | ✅ 已读 | `3e63feb1` |
 | U31 | 4110–4600 | `expandSpawnOne` | ⬜ | — |
 | U32 | 4600–5900 | `lowerTries`、`spillAnalyze`、`allocStaysOnStack`、`pseudoReadsStayInRun`、`blockStaysOnStack`、`payloadWindow`、`auditPrintedOperands*`、`walkUser`、`RefWalker` | ⬜ | — |
 | U33 | 5900–6500 | `planBuild`、`planAudit`、`PseudoLoc`、投递分级 | ⬜ | — |
@@ -2203,3 +2203,138 @@ id”这条错误断言。
   `the residue predicate splits the fork's tags…` 钉 7＋3 的划分，新 `z_*` 标签若不归类即失败。四条腿在同一指纹
   `5bb61a85…` 上重测：**556/556**、63/63 ＋ 18 闸、单元 **66/66**、探针 8/8；`air data lockstep arms=195` 与
   `pseudo residue check: OK` 均未变。
+
+## U30 记录（3337–4185）
+
+范围：`driveActorInner`（guard 合成、帧偏移推导、三参 re-call、终局序列接线）、`Arm`/`PseudoLoc`/`sameBody`/
+`CondArm`、`PseudoKind`/`wantPseudoTag`、`findUnskipped(Rec)`（含 drain 扫描与 switch 臂递归）、
+`locatePseudoBody`/`locatePseudoRec`、`condArmOf`、`OwnBodyWindow`/`singleBodyWindow`/`ownBodyOf`、
+`writeOwnBody`、`drainRangeOf`/`ownerBodyOf`/`writeDrainBody`/`writeSwitchBody`/`writeBodyAt`、
+`spliceAtLoc`/`clobberPseudo`、`expandResumeOne`/`expandCancelOne`。z_lower 的这一段自 `d5f17fdb` 起逐字节未变
+（`git diff d5f17fdb..HEAD -- z_lower.zig` 的 4 个 hunk 全在 `zLowerFnBody` 与 `assertEmitOrder` 里），故读到
+提交记 `3e63feb1`（指纹 `e7200aa4…`，该笔只改标签清单书写顺序，不碰本段）。
+
+读法：全文逐行 ＋ 四处跨层核对 ＋ 一次实测：
+
+1. `Air.unwrapSwitch`（`Air.zig:2259`）的读取次序对照 `writeSwitchBody` 的写入次序与预留算式；
+2. `z_drain_ranges` 的写侧（`Sema.zirZDeferDrain`）对照读侧三处扫描与 `writeDrainBody`；
+3. `Air.CondBr`/`Air.SwitchBr` 的 extra 字段数对照两处 `ensureUnusedCapacity` 的预留；
+4. `std.ztask.Task` 的泛型参数对照 `Zcu.z_task_ty` 的自述；
+5. 实测：`switch` 的 else 臂里放 `@resume`（本段唯一没有锚点的分支），见记录级观察。
+
+已核清：
+
+- **`writeSwitchBody` 与读取侧逐字同形**：`SwitchBr{cases_len, else_body_len}` → hint 袋（`divCeil(cases_len+1, 10)`
+  字）→ 每 case 的 `Case{items_len, ranges_len, body_len}` ＋ items ＋ ranges（2 字/条）＋ body → else body；
+  `unwrapSwitch` 正是按 `branch_hints_start = extra.end`、`cases_start = extra.end + 袋数` 读，写入次序与之一致。
+  预留量 `rebuilt_words - old_len + replacement.len` 恰为"头部 2 ＋ 袋 ＋ Σ(case 头 3 ＋ items ＋ ranges×2 ＋ body)
+  ＋ else"，随后全套 `AssumeCapacity` 消耗，不多不少 ⇒ 写不出一份"读起来错位"的载荷。
+- **读侧在预留之后重建**：`view` 只服务预留前的只读丈量，`ensureUnusedCapacity` 之后重新 `airViewOf`（预留本身可能
+  搬店），此后不再增长 ⇒ `hints` 与各 `case.items`/`case.body` 全程有效；目标在店尾、源在老载荷内 ⇒ 无重叠。
+- **`loop_switch_br` 与 `switch_br` 同形**：`unwrapSwitch` 同等处理两者，载荷都是 `pl_op` ＋ `SwitchBr`，
+  `setPayload` 的白名单也含两者；回写只换 payload 指针，`pl_op.operand` 原地不动（D41 的零宽操作数形态因此不受
+  影响）。
+- **drain 的搜索/定位/写入三方对称**：`findUnskipped`、`locatePseudoBody`、`drainRangeOf` 都在 `comp.mutex` 下取
+  条目、按 `sema.air_extra` 读成员；写入是"先 append 再改条目"（旧成员留孤儿，与容器回写同形）；递归进成员时
+  用与主搜索同一套 `singleBodyWindow`/`unwrapSwitch` ⇒ **两者的到达集合逐位相同**，只在"直接成员"这一层多一次
+  写侧返回（`.drain_body` ＋ `drain_site`）。
+- **drain 不会与主 body 重复**：`Sema.zirZDeferDrain` 把 defer 克隆进侧子块分析（"never inline … referenced by no
+  body"），同一伪指令只属于一个 body；`clobberPseudo` 之后即使重扫也不会再命中原伪指令。
+- **`sameBody` 的判据配得上用途**：`owner`/`arm`/`drain_site`/`case_idx` 四元组足以回答"是否同一 body"（`pos` 不
+  参与，那正是它要问的问题）；`expandSpawnOne` 用它比较 alloc/inner/zcall/pseudo 四处，以及对每个同体用户参数
+  求 `task_init_pos`——drain 按 site、switch 臂按 case 区分，不会把两个 drain 或两个 case 误判成同一体。
+- **`Arm` 六值在 `ownerBodyOf`/`writeBodyAt` 闭合**：`.body` → `setMainBody`/`writeOwnBody`，cond 两臂 →
+  `condArmOf`，switch 两臂 → `switchArmOf`（`orelse gateFail`），drain → `drainRangeOf`（`orelse gateFail`）⇒
+  没有"落到兜底就静默写错体"的面。
+- **cancel 的端点门与置位点同源**：`store_true` 只在 gate 的 else 臂（终态不置位、不驱动），`is_terminal =
+  done ∨ canceled`，两个 join 都 `br` 到 gate block，gate block 之后那条 `br` 离开外层臂；`emitTerminalSequence
+  (with_canceling = true)` 在 re-call 之后读同一 `canceling` 位区分 `.canceled`/`.done`。
+- **失败路径不静默**：decode/inner 失败均 `log.debug("decline step=…")` 后返回 false，调用者 `skipped.put` 并收尾
+  `declineMark(.drive_shape)`；伪指令不 clobber ⇒ 残留响亮拒绝。
+
+发现：**D49–D53**（新增）。疑点：无新增。
+
+### D49 `expandDrive` 的文档三处与现行流水线不符（"top-level"、"in plain fns"、z_yield 值仍"deny-list"）· 文档漂移 · 低危
+
+- **症状**（`z_lower.zig:3215-3218`）："Expand **top-level** z_resume/z_cancel one by one **in plain fns** …
+  Yield-value materialization on the callee side **left for later implementation**, so leaves with cross-block
+  uses of z_yield are **still skipped (deny-listed)**."
+- **机理**：三句都被后续弧线作废，而同一改造只改了兄弟函数：`expandSpawn` 的同段已改成"A plain body runs this
+  before its plan exists; a z_fn body runs it from the emitter"（`4183`），`expandDrive` 这一份漏改。
+  "top-level" 被 D17/D40 作废——`findUnskipped` 现在递归 cond 双臂、每个 case 与 else 体、单体容器，并**额外扫
+  drain**；"in plain fns" 与本函数正文直接矛盾（`zLowerFnBody:1430` 对任何体都调它，而 drain 扫描只对 z_fn 体有
+  意义——`z_drain_ranges` 只有 z_fn 的 defer 克隆会写）；"deny-listed" 的机制已不存在（全文件 `deny` 只剩这一行
+  注释），z_yield 的值由发射器物化（`8524` 一族、锚点 `tests/leaf-aggregate-result-yield.zig`）。
+- **处置候选**：三句改实述，并在正文点明"drain 是这条路唯一的非容器来源"。
+
+### D50 残留伪指令的兜底仍被四处注释写成 `codegen todo()`，与 `zPseudoResidue` 的自述相反 · 文档漂移 · 低危
+
+- **症状**：`z_lower.zig` 四处——`2538`（`ZSnapshot` doc："leftover pseudos -> codegen `todo()` with old
+  semantics"）、`3223`（`expandDrive`："residue -> codegen `todo()`, baseline behavior"）、`4183`（`expandSpawn`
+  同句）、`4969`（Part 19 前言："codegen reports the `todo()`, as on the baseline"）。
+- **机理**：残留早已不是 `todo()`。`llvm.zig:4836-4840` 的 `zPseudoResidue` doc 明写 "This is not an
+  unimplemented feature (hence not `todo`), and not an unreachable either"，报文是 "`{s} was not lowered by the
+  z pass (usually a consequence of an earlier error)`"，另有 `work/tools/check-pseudo-residue.sh` 常驻盯这条
+  兜底。四处把 D48 弧线之前的旧语义当现行事实；其中 `ZSnapshot` 那处与后端自述**直接互相矛盾**（同一份树里
+  两说）。
+- **处置候选**：四处改实述为"残留 → 具名拒绝：pass 侧 decline、codegen 侧 `zPseudoResidue`"。
+
+### D51 `abiSizeSema` 的 OOM/AnalysisFail 在 5 处被当成"形状不符"吞掉，同一 API 另 6 处 `try` 传播 · 诊断/错误处理 · 低-中危
+
+- **症状**：吞掉处 `3378`（`arg_ty`，drive）、`3496`（`task_ty`，drive）、`4317`/`4318`（`task_ty`/`frame_ty`，
+  spawn）、`4519`（`ctx_ty`，spawn）；传播处 `8713`/`8731`/`8768`/`8814`/`8826`/`8841`（发射器内的六处 `try`）。
+- **机理**：`abiSizeSema` 的错误集是 `SemaError = error{OutOfMemory, AnalysisFail}`（`Zcu.zig:2799`）。
+  ① `OutOfMemory` 被降级成 decline ⇒ 用户看到 "z pass could not lower …" 而不是 OOM（Zig 的约定是 OOM 必须向上
+  传播，`catch` 吞掉它属于错误处理缺陷）。② `AnalysisFail` 的契约是"错误已报到"，吞掉它会让本函数的分析照常
+  走到底，并在已失败的依赖之上多报一条"不支持这个形状"的假错误（能否真的走到这条分支未证——今天更像防未来；
+  但按契约它必须上抛）。drive 侧两条连名字都没有：只有调用者的 `decline step=resume-inner`/`cancel-inner`，
+  而 spawn 侧至少 `spawnSkip("…")` 逐条点名（点的是源码文本）。同一 API 在同一文件里两种处置，不是有意设计。
+- **处置候选**：五处改为 `catch |err| { log.debug("decline step=… reason=… err={s}", …); return err; }`（形状不符
+  仍走 decline，`SemaError` 原样上抛）；drive 侧三条 `return null` 各带自己的名字。
+
+### D52 `driveActorInner` 说 `@Task()`"按 actor 签名"键控，实际每次编译只有一种 · 文档漂移 · 低危
+
+- **症状**（`z_lower.zig:3470-3472`）："recomputing from the frame type is impossible here (the task type is keyed
+  by the actor signature, so actors sharing a signature share the type but not their frames)."
+- **机理**：`@Task()` 的类型是 `std.ztask.Task(Context, Result, ResumeArg)`（`lib/std/ztask.zig:52-56`），三个参数
+  全部来自**编译根**的 `ZTaskContext`（`Sema.zGetTaskTypes` 从 `root` 查），因此每次编译只有一种 `@Task()` 类型——
+  `Zcu.z_task_ty` 自己的 doc 就写着 "(lazily evaluated once, shared by all z_fns)"。（`z_fn_task_types` 那张按 func
+  键控的表存的是同一个 interned 索引，是用来回答"这个函数有没有 task head"，不是类型同一性。）
+- **后果**：结论（"读回偏移会留两份布局定义、按帧类型重算不可能"）仍然成立，但**理由写反了**：不可重算的原因不是
+  "签名不同 ⇒ 类型不同"，而是"头类型全编译共享、帧属于某一个 spawn 站点/实例，头里没有回指"。按现注释推理会得出
+  "不同签名的 actor 有不同的 `@Task()` 类型"（错），进而误判别名关系（同一 `*@Task()` 可以指向任一 actor 的帧）。
+- **处置候选**：改实述，"the head type is one per compilation (`std.ztask.Task(Context, Result, ResumeArg)`); the
+  frame belongs to a particular actor instantiation, so the head cannot name it"。
+
+### D53 `spliceAtLoc` 在 `pos` 越界时静默不插入且仍报成功 ⇒ 驱动/派生序列可静默消失 · 自检有效性（脆弱）· 低危
+
+- **症状**（`z_lower.zig:4042-4052`）：`while (owner_scan.next()) |member| { …; if (k == location.pos)
+  appendSlice(items); }`——若 `location.pos` 落空（`>= body.len`，或该 body 在定位之后被换过），循环照走完，
+  `writeBodyAt` 把**原样的 body** 写回去，函数返回成功，调用者随即 `clobberPseudo` 把伪指令改成空操作。
+- **机理**：净效果是"驱动/派生序列凭空消失，编译继续"。对 `@resume`/`@cancel` 是任务永远停在挂起态（挂死或结果错），
+  对 `@spawn` 是子任务从未开始 ⇒ 静默错编译，正是本仓明令禁止的失败模式。今天 `pos` 由同一轮 `locatePseudoBody`
+  现算、定位与拼接之间没有体改写（`driveActorInner` 只 append 指令），所以是不变量；但三条写入路（main/cond/
+  switch/drain）都靠它，四条路任一被后续改造就会破。
+- **处置候选**：循环后加一道断言——`inserted` 标志或 `location.pos < body_len` 前置检查，失败走
+  `gateFail("splice position not in its body")`；同时把 doc 里的"main/block/cond arms unified"补上 switch 两臂与
+  drain。
+
+### 记录级观察（U30，不算发现）
+
+- **`switch` 的 else 臂回写是本段唯一没有锚点的分支**：现有锚点 `tests/resume-in-label-switch-arm.zig` 只在两个
+  case 臂里驱动（else 臂只是 `break :sw`），`zcall-arm-family.zig`/`cancel-switch-station.zig` 覆盖的是站点/call 在
+  臂内。已实测一个 else 臂驱动的合法程序（`work/tmp/switch-else-resume.zig`，staged 为
+  `tests-probe/probe-switch-else-resume.zig`）：**PASS**，断言 else 臂确实驱动一次且子任务到达 `.done` ⇒ 缺口是覆盖
+  而非缺陷；`writeSwitchBody` 的 `arm == .switch_else` 分支、`locatePseudoRec` 的 else 扫描、`ownerBodyOf` 的
+  `.switch_else` 三处都靠这一例才能被钉住。是否转正为 `tests/` 待裁定（正例计数会 +1）。
+- **`writeSwitchBody` 的 `arm` 参数仍是宽 `Arm`**：`condArmOf` 为了"不能把 `.body` 传进来静默答 else 臂"专门收窄成
+  `CondArm`（D36），而 `writeSwitchBody` 对同样的错误只在运行时 `gateFail("switch arm to rewrite was not found")`。
+  不是缺陷（失败是响亮的），但同一形状两种严格度，收口时可考虑 `SwitchArm = enum { case_body, switch_else }`。
+- **drain 的"加锁遍历"重复三份**（`findUnskipped`/`locatePseudoBody`/`drainRangeOf`），锁粒度还不同（前两处持锁
+  做整棵递归，第三处只读一个条目）。纯读，无死锁面；但如果以后要改键或加条目来源，三处得同时改。
+- **`z_drain_ranges` 的 `put` 会覆盖同键**（`Sema.zirZDeferDrain`）：AstGen 保证每个站点只发一条 drain 指令、且一个
+  站点只有一条记录，所以今天不触发；若将来允许一个站点挂多条 drain，静默覆盖会让靠前那条永不运行。
+- **`expandCancelOne` 在终态路径上仍会发一次 `canceling` 读**：`cancel_ptr`/`is_canceling` 在 gate 之外发，只有
+  `store_true` 被放进 gate 的 else 臂。语义正确（只读），代价是一次多余 load；与"终态不动"的口径不冲突。
+- **`driveActorInner` 的 guard `cond_br` 仍不带 branch hint**（U9 已记，未变）：坏臂该是 `.cold`，只影响布局。
+- `spliceAtLoc` 的 doc 仍写"main/block/cond arms unified"，没提 switch 两臂与 drain（与 D53 的处置合并改）。
