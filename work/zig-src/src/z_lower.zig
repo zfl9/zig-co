@@ -5021,8 +5021,9 @@ const LowerWriter = struct {
 
 // ==== Part 19: flat plan over the survey ====
 // The one lowering road for a z_fn body: build a plan from the survey, then lay the bodies down.
-// Building a plan appends nothing to the AIR, so a decline leaves the shape to the shape-driven
-// pass with its pseudos intact (codegen then reports each one by name, `zPseudoResidue`).
+// Building a plan appends nothing to the AIR, so a decline rolls the body back untouched -- and
+// then fails the compilation, naming the decline: there is no second road to hand the shape to.
+// The backend's `zPseudoResidue` arm is a backstop that a declined body never reaches.
 
 /// The two halves the flat path puts in a try's place: a flag that says whether the operand
 /// holds an error, and the payload read the value consumers follow. The try instruction itself
@@ -6659,9 +6660,9 @@ fn collectBodyTagged(
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, stations cut at each pseudo, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
-/// slot, rematerialization, a loop back-edge or an error-union container declines; the
-/// caller's snapshot restores and the existing pipeline keeps it. `emitBody` reports whether
-/// the body terminated on every path.
+/// slot, rematerialization, a loop back-edge or an error-union container declines; the caller
+/// rolls the body back untouched and fails the compilation with the decline named. `emitBody`
+/// reports whether the body terminated on every path.
 const Emitter = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -6839,14 +6840,17 @@ const Emitter = struct {
     /// ahead of the `.done` return, so a cancel unwinds the scopes the task had entered instead
     /// of skipping them (an unentered defer is not in the recorded set, so it does not run).
     ///
-    /// Cutting rather than continuing is also what keeps a function-end drain unnecessary: a
-    /// pending cancel can only come from driving a suspended task, a suspended comp is parked at
-    /// a station (a comp's only suspension point is `z_call`, and mixing it with `@yield` is a
-    /// compile error), and that station's done road is on the way back -- so the flag always meets
-    /// a guard before the body ends. This guard is emitted on every station, which is the premise
-    /// the argument rests on: a shape whose station completion road bypassed it, or a suspension
-    /// point that is not a station, would put a body at its end with the flag still set and need
-    /// the function-end drain after all.
+    /// Cutting rather than continuing is also what keeps a function-end drain unnecessary, and the
+    /// reason is the drive tail rather than this guard alone: the tail marks a body that returned
+    /// `.done` while `canceling` is set as `.canceled`, so a body reaching its end with the flag
+    /// still set retires canceled rather than silently running to a normal completion. Two shapes
+    /// reach that end. A comp cannot: its only suspension point is `z_call` (mixing it with
+    /// `@yield` is a compile error), so its suspended road comes back through a guard. An actor
+    /// can: a yield parks at the static exit and is re-entered at its own continuation, which
+    /// deliberately has no guard because a yield is where cancellation is cooperative -- the actor
+    /// reads `canceling` (or the argument the driver stored) and returns, and the defers a body
+    /// skips on that road are the agreed cost of not checking. The guard below is therefore
+    /// emitted on every `z_call` station, not on every suspension point.
     fn emitCancelGuard(self: *Emitter, pseudo: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
         const task_ty = self.task_ty orelse gateFail("cancel guard without a task type");
         const bool_ref = Air.internedToRef(.bool_type);
@@ -6991,7 +6995,7 @@ const Emitter = struct {
         // the dispatch jumps into, which is what the flat verifier rejects and what LLVM refuses
         // to compile outright. The setup above wrote every argument into the child frame's
         // parameter slots, so read them back from there -- on a resume that is the first drive's
-        // value, exactly the one the shape-driven path passes back on its re-call.
+        // value, which is what the child would have been given anyway.
         var call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
         defer call_args.deinit(self.gpa);
         var arg_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -7802,7 +7806,7 @@ fn intersectDominators(a_in: u32, b_in: u32, idom: []const u32, rpo_index: []con
 /// every instruction an operand names is already defined on every road that reaches the use, and
 /// no slot pointer the body dereferences claims more alignment than its storage actually has.
 /// The backend reports a broken module without naming the body; declining here keeps the failure
-/// inside the pass, where the caller falls back to the old path. An instruction the operand walk
+/// inside the pass, where the decline itself is the report. An instruction the operand walk
 /// cannot answer for is recorded in `decline` as `walk_unsupported`, so the wording names the
 /// construct instead of the stage that noticed it.
 fn verifyEmittedBody(
@@ -8033,7 +8037,7 @@ fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type
 }
 
 /// Lower one z_fn body with the flat emitter under a snapshot: it owns the whole body or none of
-/// it, so a decline restores exactly what the shape-driven pipeline handed over. The frame keys are
+/// it, so a decline restores the AIR to the state the pass found it in. The frame keys are
 /// dropped as well: registration only happens on the success road, but dropping them here keeps the
 /// entry's "declined means nothing registered" rule true wherever that road ends.
 fn lowerBody(
