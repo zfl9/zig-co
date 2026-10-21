@@ -1812,7 +1812,9 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U33 | 6290–6600 | `auditPrintedOperands*`、`planBuild`（标签/站点/join）、`planAudit` 十条理由、`PseudoTarget` 与 `storeDeliveryOk`/`directDeliveryOk` | ✅ 已读 | `56c86d3d` |
 | U34 | 6600–7460 | `collectBodyTagged`、`Emitter` 全体助手、`emitCancelGuard`/`emitYieldRejoin`、`emitStation`、`emitBody` 十四臂 | ✅ 已读 | `d6d3404b` |
 | U35 | 7460–8060 | `blockTargets` 族、`VerifyVisibility`、`dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`/`zFnTaskType`/`naturalPtrType` | ✅ 已读 | `c0200f73` |
-| U36 | 7883–8958 | `emitPlan`（9 笔提交触碰，最密） | ⬜ | — |
+| U36 | 8132–8372 | `planBegin`、`orderWalkFor`、`LayoutSignature`（capture/verify）、`planWalk` | ✅ 已读 | `9acc76f6` |
+| U37 | 8372–8900 | `emitPlan` 前半：计划层→帧布局（站点解码、结果投递、容器槽、局部/产额槽） | ⬜ | — |
+| U38 | 8900–9495 | `emitPlan` 后半：帧定稿与发布、spawn 展开＋签名核对、序言、体展开、派发、尾巴、`verifyEmittedBody` 回填 | ⬜ | — |
 | U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⬜ | — |
 
 ## U25 记录（1–460）
@@ -2728,3 +2730,60 @@ id”这条错误断言。
   少一条边的后果与 `gateFail` 的方向相反（更宽松），所以这条只能靠语料 ＋ 那条 `gateFail` 兜。
 - **`dominatorIntervals` 每次为每个体分配约十个临时数组**（frames/state/post/pred_start/preds/cursor/idom/
   rpo_index/child_start/children）。量级是 O(块数)，可接受；若将来出现"宽体"热点，这里是一处可合并的分配。
+
+## U36 记录（8132–8372：计划层可重建 ＋ 签名自校验 ＋ 走查/溢出分析入口）
+
+**单元边界改切**：原表把 U36 写作 7883–8958，但那一段把 1063 行的 `emitPlan` 从中间切开。本轮按函数落点重切：
+U36 = 计划层的四个声明（8132–8372），U37 = `emitPlan` 前半（计划层→帧布局），U38 = `emitPlan` 后半
+（帧发布→展开→签名核对→发射→派发→尾巴→`verifyEmittedBody` 回填）。读到指纹 `9acc76f6`。
+
+**五问**
+
+1. **目的**：D46 之后"计划层"必须能在 spawn 展开后**原样重跑一遍**，于是拆成可重入的四件：
+   `planBegin`（调查＋计划＋审计，纯数据）、`orderWalkFor`（把走查句柄重新绑到当前 plan 上）、
+   `LayoutSignature`（展开前把"帧从什么算出来的"抄一份，展开后逐项比对，不等即 ice）、
+   `planWalk`（发射序走查＋drain 走查＋溢出分析）。
+2. **只覆盖声称的路？**
+   - `planBegin` 的 `carried_tries`：`planBuild` 先跑（它不碰 `try_lowered`），随后把调用方的表**搬进来**并把
+     调用方那份清空 ⇒ 所有权单向移动。`planBuild` 失败时表仍在调用方手里（`defer deinit` 收），采纳后失败则由
+     `plan` 的 `deinit` 收 —— **两条失败路都不漏**。
+   - `planWalk` 的 drain 走查是**必须的**（drain 体从入口不可达），注释把旧伤写清了（缺它时 drain 里的
+     `z_call` 结果保留伪指令操作数 ⇒ verify 拒体）。
+   - `LayoutSignature.verify` 的栈档扫描只扫**展开后新增**的指令；这一半的覆盖面由"溢出集比对"补上（见 D60）。
+3. **新契约**：
+   - `planWalk` 必须在 `lowerTries` 之后跑（替身已经进 AIR、走查表按当时的 AIR 长度定尺），而重建时
+     **不重跑** `lowerTries`（替身已在 AIR 里，表靠 `carried_tries` 搬过去）；
+   - 重建时的次序是硬约束：`planBegin` → `planWalk`（`seg_of`/`pos_of` 会 `reset` 清空重录）→
+     `verify`。扫描之所以能看见新增指令的段号，正是因为 `verify` 排在重建走查**之后**；
+   - `spawn_calls` **不重采**（展开把 `z_spawn` 的 `z_call` 换成了首驱 call，重采会丢掉这条"不开段"的豁免）。
+4. **自检前件**：`InstTable.reset` 是"定尺＋全填哨兵"（`values.resize` ＋ `@memset`），不是只扩容 ⇒ 重建不会读到
+   上一轮的旧段号。`seg_of` 的段号是**全局**的（`stations.items.len`，跨体累加），所以跨体比较有意义。
+5. **锚点**：`tests/spawn-self-recursive.zig`、`tests/spawn-mutual-recursive.zig`（展开后重建这条路）；
+   签名里的各条 `ice` 属"不可能发生"声明，不可达 ⇒ 按先例不设钉。
+
+**发现：D60（低危，注释只写了规则没写分工）**——见下节。代码本身未发现缺陷。
+
+### D60 栈档扫描只说"展开新增的读必须同段"，没说另一半由谁管 · 注释不完整 · 低危
+
+- **症状**：`LayoutSignature.verify` 的注释把规则写成"**Every** use the expansion added must stay in the
+  segment that owns the storage it reads"，读起来像这条规则的全部执行者就是下面那个扫描。于是两个问题没人回答：
+  ①为什么只扫 `inst_count` 之后的指令；②展开**改写**某条既有指令的操作数（`relinkSiteArgs`/`placeReads` 也是
+  改写）时，谁管。
+- **实情**：另一半是同函数上方那句 `spill_defs` 比对。重建的 `planWalk` 会在**改写后的整条 AIR** 上重跑
+  `spillAnalyze`，一个"现在必须跨挂起"的值就会进 `spill.defs`，比对不等即 ice，而那条 ice 的措辞正是
+  "moved a value across a suspension the published frame has no slot for"。两半合起来才完整，注释只写了一半。
+- **改法**：补三句写明扫描范围（`inst_count` 之后＝展开新增的那批）与另一条路的归属。**零行为变化**。
+- **为什么不加钉**：这条 ice 要成立得让展开把某条既有指令的操作数改成跨段读，今天造不出这样的程序；
+  按 D51/D55 先例只改注释、不设不可达的钉，改完四条腿全量重测。
+
+### 记录级观察（U36）
+
+- **`verify` 内部的检查顺序是有意的但没写**：各条 `ice` 比对全在栈档扫描之前。若把扫描提到前面，一个"重建后
+  本应下沉为 spill"的值会先在扫描处以"读越段"的名字报出来（措辞指向错误的原因）。当前顺序下 `spill_defs`
+  先拒 ⇒ 消息准确。顺序正确，但只靠代码顺序维持。
+- **`emitPlan` 顶部那句"Growth starts at `lowerTries`"确实成立**：`lowerTries` 之前只有 `planBegin`/`planWalk`
+  层次的只读操作，`view` 的值拷贝在此之前已被 `main_owned` 抄空（`main` 之后只当索引表用）。
+- **`expandSpawn` 跳过的伪指令不即时中止**：`declineMark(.spawn_shape)` 先落（first-wins，原因不被后来的
+  `emit_shape` 覆盖），残留伪指令再由发射器的点名臂拒 —— 两条路指向同一次失败，措辞取更具体的那条。
+- **`alloc_stack`/`station_stack`/`block_stack`/`yield_direct` 是**展开前**的档位决定**（帧定稿时的），重建不会
+  更新它们；`verify` 拿旧档位配新段号是自洽的，因为"档位真变了"的那类会先被 `spill_defs` 拦下。
