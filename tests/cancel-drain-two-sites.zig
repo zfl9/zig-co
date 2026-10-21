@@ -1,0 +1,65 @@
+const std = @import("std");
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
+// Three cancel-drain sites in one body, the first two holding a nested body (the `if` inside the
+// defer). A drain's members live in `air_extra`, so the survey tables the drain as a body and walks
+// it -- and that walk tables the nested then/else bodies right after it. Cancelling at the third
+// site must run exactly the defers live there, in one pass: the outer one, the second site's block
+// one and the third site's two. The defer declared after the call is not registered at the site, so
+// the cut must not run it. Pinned (2026-10-21): the site-to-drain lookup used to assume the i-th
+// drain body sat at `drain_body_base + i`, which the nested bodies of an earlier drain break -- the
+// third site then ran the first drain's then-body, and emitting its instructions a second time
+// failed the emitter's duplicate check.
+var g_first: u32 = 0;
+var g_second: u32 = 0;
+var g_third: u32 = 0;
+var g_fourth: u32 = 0;
+var g_after: u32 = 0;
+
+z_fn leaf() u32 {
+    _ = @yield();
+    return 7;
+}
+
+z_fn worker(a: u32) u32 {
+    defer {
+        if (a == 0) g_first += 1;
+    }
+    _ = z_call leaf();
+    {
+        defer g_second += 10;
+        _ = z_call leaf();
+        {
+            defer g_third += 100;
+            defer {
+                if (a == 0) g_fourth += 1000;
+            }
+            const r = z_call leaf();
+            defer g_after += 1;
+            return r + a;
+        }
+    }
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{0});
+    // One resume parks the leaf's yield, the next lets the leaf return and the done road continue.
+    // Two resumes therefore leave the body parked inside the third site's leaf.
+    for (0..2) |_| {
+        if (rt.state != .yielded) return error.WantParked;
+        @resume(rt, .{});
+    }
+    if (rt.state != .yielded) return error.WantParkedAtThird;
+    @cancel(rt, .{});
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state != .canceled) return error.WantCanceled;
+    if (g_first != 1) return error.OuterDeferMissing;
+    if (g_second != 10) return error.SecondBlockDeferMissing;
+    if (g_third != 100) return error.ThirdDeferMissing;
+    if (g_fourth != 1000) return error.ThirdNestedDeferMissing;
+    if (g_after != 0) return error.UnregisteredDeferRan;
+}

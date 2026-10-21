@@ -2477,7 +2477,7 @@ test "the narrow window table names each tag once and stays inside the payload" 
 const FuncDrain = struct { key: Zcu.ZDrainKey, range: Zcu.ZDrainRange };
 
 /// Copy the drains of one function in map order -- the order the survey tables drain bodies in, so
-/// `drain_body_base + i` stays the id of the i-th entry. The lock covers the copy only: a
+/// both tables number the i-th entry the same way. The lock covers the copy only: a
 /// concurrent analysis can grow the map, and only the copy stays valid after unlocking.
 fn copyFuncDrains(
     zcu: *Zcu,
@@ -2931,11 +2931,16 @@ const Survey = struct {
     /// stood when the survey started.
     body_of: InstTable = .{},
     yields: std.ArrayListUnmanaged(YieldSite) = .empty,
-    /// One body per recorded cancel drain, with the site it unwinds. A drain is a body like any
+    /// One entry per recorded cancel drain, with the site it unwinds. A drain is a body like any
     /// other -- its members live in `air_extra`, so the plan gives it labels and the order walk
-    /// orders it -- and `drain_body_base + i` is the body id of `drain_ranges.items[i]`.
+    /// orders it -- and the three drain tables are indexed by the same drain ordinal.
     drain_ranges: std.ArrayListUnmanaged(Zcu.ZDrainRange) = .empty,
     drain_sites: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
+    /// The body each drain was tabled as. Recorded at table time rather than derived: a drain's
+    /// nested bodies are tabled between it and the next drain, so the ids are not contiguous.
+    drain_bodies: std.ArrayListUnmanaged(u32) = .empty,
+    /// The first drain body's id; from here on the body table holds the drains and their nested
+    /// bodies (the part of the tree the entry body cannot reach).
     drain_body_base: u32 = 0,
     /// Instruction count at survey time. Everything Sema emitted is below this line;
     /// lowering's own appends are above it (see isLive).
@@ -2951,6 +2956,7 @@ const Survey = struct {
         self.yields.deinit(gpa);
         self.drain_ranges.deinit(gpa);
         self.drain_sites.deinit(gpa);
+        self.drain_bodies.deinit(gpa);
     }
 
     /// Downgrade (first-cause sticky + loud).
@@ -3028,6 +3034,7 @@ const Survey = struct {
         }
         self.drain_body_base = @intCast(self.bodies.items.len);
         for (self.drain_ranges.items, 0..) |range, i| {
+            try self.drain_bodies.append(gpa, @intCast(self.bodies.items.len));
             try self.addBody(sema, null, .drain_body, @intCast(i), 0,
                 @ptrCast(sema.air_extra.items[range.off..][0..range.len]), 0);
         }
@@ -6724,7 +6731,7 @@ const Emitter = struct {
     /// by site exactly as Sema recorded them, so this needs no lock.
     fn drainBodyFor(self: *Emitter, site: Air.Inst.Ref) ?u32 {
         for (self.survey.drain_sites.items, 0..) |ref, i| {
-            if (ref == site) return self.survey.drain_body_base + @as(u32, @intCast(i));
+            if (ref == site) return self.survey.drain_bodies.items[i];
         }
         return null;
     }
@@ -8174,7 +8181,9 @@ fn planWalk(
     // is what gives its members their suspend segment -- past every station, which is where the
     // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
     // consumer of a station result. Without it a drain reading the z_call result kept the pseudo
-    // operand, which nothing defines, and the verify pass declined the body.
+    // operand, which nothing defines, and the verify pass declined the body. The walk runs over
+    // every body the survey tabled from the first drain on, which is the drains plus the containers
+    // inside them.
     var drain_body_id: u32 = survey.drain_body_base;
     while (drain_body_id < survey.bodies.items.len) : (drain_body_id += 1) {
         if (!try order_walk.walk(drain_body_id)) {
