@@ -8673,7 +8673,11 @@ fn emitPlan(
         log.debug("decline step=yield-task-ty", .{});
         return false;
     }
-    // ---- Cross-suspend analysis (read-only) ----
+    // ---- Cross-suspend analysis ----
+    // The try lowering below is the pass's first AIR growth, and it has to sit here rather than in
+    // the frame block: the walk orders a lowered try through the two stand-ins that stand in its
+    // place, so they have to be in the AIR before the walks begin. From that append on, nothing
+    // reads the body through the view captured at the top; those reads go by index.
     // A value the walk keeps in a register must not be read across a station: the resume edge
     // enters at a continuation label that no pre-suspend definition dominates. Deriving the
     // plan from the emission order makes the criterion data flow rather than shape, so a
@@ -8722,9 +8726,11 @@ fn emitPlan(
 
     // ---- Mutation point ----
     const base_refs = try BaseRefs.derive(pt, actor_ty, plan.pc_ty);
-    // AIR mutation starts here. The writer appends instructions and the body lists below name the
-    // ones that belong to a body, so a synthesized instruction -- a slot pointer, a stack slot for
-    // a station result -- is laid down by appearing in one of them.
+    // The emitter's own synthesis starts here, not the first mutation of the AIR: the try stand-ins
+    // above already grew it, and `@task` was rewritten in place before that. What this half reads it
+    // reads by index -- the copied body list and fresh views -- and the writer's appends below are
+    // only visible through the latter. A synthesized instruction -- a slot pointer, a stack slot for
+    // a station result -- is laid down by appearing in one of the body lists below.
     var writer = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
