@@ -4691,13 +4691,29 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // arms uniformly through writeBodyAt).
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer new_body.deinit(gpa);
+    // The locators above handed over both positions moments ago and nothing rewrites a body in
+    // between, so a position no member matches means that contract broke. The two chunks fail
+    // differently: a missing prologue leaves the task head uninitialized and the body reads
+    // instructions that belong to no container (the verifier catches that one), while a missing
+    // first-call branch loses the outcome of the child's first drive and nothing refers to it any
+    // more, so it would go quiet. Both are checked here so neither road can.
+    var inserted_init = false;
+    var inserted_branch = false;
     var owner_scan = ownerBodyOf(sema, pseudo_body_loc).cursor();
     while (owner_scan.next()) |inst| {
         const k = owner_scan.pos - 1;
         try new_body.append(gpa, inst);
-        if (k == task_init_pos) try new_body.appendSlice(gpa, task_init_insts.items);
-        if (k == param_pos) try new_body.appendSlice(gpa, state_branch_insts.items);
+        if (k == task_init_pos) {
+            try new_body.appendSlice(gpa, task_init_insts.items);
+            inserted_init = true;
+        }
+        if (k == param_pos) {
+            try new_body.appendSlice(gpa, state_branch_insts.items);
+            inserted_branch = true;
+        }
     }
+    if (!inserted_init) gateFail("spawn prologue position not in its body");
+    if (!inserted_branch) gateFail("spawn first-call branch position not in its body");
     try writeBodyAt(sema, pseudo_body_loc, new_body.items);
     {
         const live_tags = sema.air_instructions.items(.tag);
