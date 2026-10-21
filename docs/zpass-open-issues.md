@@ -147,8 +147,8 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 | 腿 | 读数 |
 |---|---|
-| 正例 | **557/557**（`./work/run-tests.sh`；本指纹只抽样，计数见下注） |
-| 拒降 | 63/63 ＋ 18 闸 `rc=0`：`matched=64 uncovered=0 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 198 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 正例 | **557/557**（`./work/run-tests.sh`；2026-10-21 夜间于回家机上**全量**实测，见下注） |
+| 拒降 | 63/63 ＋ 18 闸 `rc=0`：`matched=64 uncovered=0 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 199 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **66/66**（`./work/run-unit.sh`） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
@@ -166,5 +166,9 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 `run-tests.sh zcall zfn cancel defer` **134/134**、`run-reject.sh zfn residue drain` **16/16** ＋ 全局闸绿
 （`pseudo residue check: OK`、`air data … arms=195`、`guards=30/25/0/5`、`source doc refs 0 over 171`）、单元
 **66/66**；上表正例的 557 ＝ `5bb61a85…` 的全量 556 ＋ 新钉单跑 PASS，尚未做全量重跑；
+**2026-10-21 夜间补测（欠账落实）**：回家机 `git pull` 后在 `c52bc608…` 上重建（指纹逐字节相同 ⇒ 跨机可复现），
+四条腿全量重测：正例 **557/557**（全量，非合成数）、拒降 63/63 ＋ **18** 闸 `rc=0`、单元 **66/66**、探针 **8/8**。
+由此确认办公室的抽样结论成立，本表不再有"合成数"。新门读数里的 doc 计数随 `docs/` 变动（同一棵树上是 199；
+办公室测的 198 是他们当时的 `docs/` 少了本仓新加的一份交接档），引用时连同代码树一起引，不要跨树比这个数。
 `e06f068c`（doc 指针改实述）与 `1d397fa0`（把重复的说明合并成一段）都是纯注释改动后的重测，四条腿仍全绿。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。
