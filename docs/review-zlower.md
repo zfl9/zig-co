@@ -1796,7 +1796,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U25 | 1-460 | Part 1 banner、布局常数、`structFieldIndexByName`/`variantIndexByName`/`TaskHead`、Part 2 头、`PrologueSlots`/`assertPrologueSeeded`/`prologueSeedsField`、`airViewOf`/`tagOf`/`dataOf`/`dataPtrOf`/`setTag`/`setPayload`、`BodyRef` 头 | ✅ 已读 | `e896741e` |
 | U26 | 460–958 | `BodyRef`/`BodyCursor`、`ice`/`gateFail`/`assertAlways`、`TerminalSeq`/`resolveTerminalHook`、`assertHookIsLastTouch`/`emitTerminalSequence`、`verifyLoweredAir`/`verifyBody` | ✅ 已读 | `e06f068c` |
 | U27 | 960–1690 | `FrameLayout`/`FrameAccess`/`ParamLoad`/`ResultPointer`/`EntryDispatch`、`zLowerFnBody`（两相＋D8＋残留）、`countZPseudos`/`firstResidueTag`、`surveyBodyMembers`、`compChildCall` | ✅ 已读 | `1d397fa0` |
-| U28 | 1690–2450 | `decodeStationSite`、`ZSite`、`Walker`（spawn 记录解码 / loop 尾判据）、`collectUnenumerated` | ⬜ | — |
+| U28 | 1690–2450 | `decodeStationSite`、`ZSite`、`Walker`（spawn 记录解码 / loop 尾判据）、`collectUnenumerated` | ✅ 已读 | `1d397fa0` |
 | U29 | 2450–3160 | `ZSnapshot`、assert 族、`Survey`、`expandDrive`、`decodeDriveChain` | ⬜ | — |
 | U30 | 3160–4110 | `driveActorInner`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`writeOwnBody`/`writeSwitchBody`/`writeDrainBody`/`writeBodyAt`、`ownerBodyOf`、`expandResumeOne`/`expandCancelOne` | ⬜ | — |
 | U31 | 4110–4600 | `expandSpawnOne` | ⬜ | — |
@@ -1930,3 +1930,54 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   故保留；若将来诊断行改格式，这个字段会立刻退化成 D39 的形状，删除时记得同步 `ZFnRecord` 注释。
 - `firstResidueTag` 命名的是"指令表里第一个"，不保证是"该负责的那个"；它与 `countZPseudos` 配对、
   且注释已说明，报告文案用 `subject` 抽象这层不确定性。可接受。
+
+## U28 记录（1690–2450）
+
+范围：`decodeStationSite`、`ZSite`、`Walker`（`memberOperands`/`extra`/`visitStationArgs`/`visit`）、
+`RefWalker`/`RefReader`、`UnenumeratedFieldReport`/`container_fields`/`mentions`/`collectUnenumerated`
+＋ build-time 检查 ＋ 四枚单测（`collectUnenumerated` 两枚、载荷窗口两枚），`copyFuncDrains` 头。
+
+**五问**
+
+1. **目的**：把一个 `z_call` 站点解码成 survey 能用的 `ZSite`（callee、用户实参＋对应参数类型、子帧类型、子 UserRet），
+   并把“操作数走查”做成覆盖 AIR 全 tag 的反射式读取。
+2. **只覆盖声称的路？** 逐字段与生产者对账（本轮实测，U28 的计划风险点）：
+   - `z_call` 伪指令 payload ＝ `Air.Call{args_len}` ＋ 一个尾词（inner `.call` 的指令索引）：Sema 两处构造
+     （`zirZCall` 7836-7848、`zirZSpawn` 8186-8195）一致；`decodeStationSite` 读 `items[payload+1]`、
+     `visitStationArgs` 读同一位置 ⇒ 一致。
+   - 内层 `.call` 的实参表 ＝ 用户实参 ＋ 三个隐参：`decodeStationSite` 用 `extra_idx - z_hidden_param_count`
+     切用户前缀，`ptypes` 同样切前缀（D36(a)）⇒ `args[i]`↔`ptypes[i]` 由构造成立。
+   - `z_spawn` 的 `Air.ZSpawn` ＝ 5 个 Ref ＋ `init_args_len` ＋ 尾随 init 实参：`extra()` 只读 0..4（字面偏移），
+     尾随实参交给扩展（D15①），门行 `{0..4}` 由 `check-walk-lockstep.py` 从 `Air.zig` 反推再与本侧比对。
+   - `z_resume`/`z_cancel` ＝ Bin 对；`z_yield`/`z_task`/`z_task_ty` ＝ ty_op；`z_label`/`z_br`/`z_condbr` ＝ 纯 id
+     ⇒ 与 `print.zig` 分组一致。
+3. **新契约**：`slot` 用 `toIndexAllowNone` 把 `.none` 读作空槽（`.z_spawn` 的 `ctx_value`/`init_fn` 可为 `.none`）；
+   `collect` 的分配失败答 `ok=false`（decline 是安全方向）；`RefReader` 的可写地址供给在 comptime 剪成 null（D13）；
+   `memberOperands` 反射 ＋ `collectUnenumerated` 的 build-time 检查 ＋ `container_fields` 三件套把“漏读引用”
+   变成编译错误而不是静默漏边。
+4. **自检前件**：`report.items[16]` 溢出时静默不增，但 `report.len != 0` 已足以让 `@compileError` 触发（失败仍响）；
+   两个单测分别钉“嵌套字段”和“`Air.Inst.Data` 全字段”。
+5. **锚点覆盖失败路径**：D13（只读实例：现 8 处 `.find`、2 处 `.collect`、2 处 `.verify` 走 `RefReader`，
+   与处置计数一致）、D15①（spawn 解码搬进 `extra()` ＋ 门行）、D35(b)（loop 体尾 `repeat` 检查在 `planAudit`
+   6293-6295，Walker 侧只留注释指向它）、D36(a)（`ptypes` 用户前缀）——四条处置与代码一致。
+
+**发现：D45（新开，未修）** —— 见下节。
+
+### D45 扩展守卫 `z_expand_active` 是编译全局集合，被当“同线程递归”守卫用；跨线程同时解码同一 callee 会把合法程序判成 decline · 并发/可用性 · 中低危
+
+- **2026-10-21 新增（U28 复核）**：`decodeStationSite`（1736-1749）与 `expandSpawnOne`（4195-4208）在等待
+  `ensureFuncBodyUpToDate(callee)` 前把 callee 记入 `zcu.z_expand_active`（`Zcu` 上的全局表），等待返回后删除。
+  两处都在 `zLowerFnBody` 的 pass 里，而 pass **不在** `comp.mutex` 下运行（`PerThread.analyzeFnBodyInner:3038`
+  只给共享表上短锁），Zig 默认按 CPU 核数并行分析 ⇒ 两个函数各自带同一 callee 的站点时可同时进解码。
+- 后果：后到线程看到 `contains(callee)` 就 `return null`（站点）或 `spawnSkip`（spawn）⇒ 该体的伪指令留下 ⇒
+  残留检查报“z pass could not lower …”。合法程序按调度被判失败；不会误编译，但是**非确定性拒绝**。
+- 守卫的真实用途是**同线程自递归**（A 体里有对 B 的站点、B 体里有对 A 的站点；无限帧本就非法）；跨线程的等待
+  已由 `ensureFuncBodyUpToDate` 自己串行化（后到者阻塞到前者完成），不需要也不该由本守卫改写结果。
+- 处置候选：(a) 守卫键改为“线程 id ＋ callee”或换成 thread-local 集合（推荐：递归仍被挡，跨线程后到者正常等待）；
+  (b) 表值存 `claiming_thread`，命中但线程不同 ⇒ 等待而非 decline；(c) 记录不改（不推荐：失败形态非确定性）。
+- 证据（本轮）：探针 `work/tmp/race-expand-guard.zig`（两个 z_fn 各自 `z_call` 同一个 24 次 yield 的 callee，
+  `main` 同时 spawn 两者）连编 **60 次 rc 全 0**、`--debug-log z_lower` 无 `decline step=`/`spawn skip` 行
+  ⇒ **今天未复现**；窗口 ＝ callee 体分析时长，该规模撞不上。结论记为“结构上可达、未观测”；修复前应先补一条
+  能稳定撞窗口的探针（callee 体内放入大量类型/编译期工作），否则改动无法验证。
+- 顺带（同一处代码形状）：两份副本都是“`defer unlock` ＋ 中途显式 `unlock`/`lock`”。今天每条 return 前恰好持一把锁
+  （已逐路径核对平衡），但新增一条中途 return 就会 double-unlock。提取 claim/release 助手可同时消掉重复与该隐患。
