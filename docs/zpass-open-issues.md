@@ -142,12 +142,12 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `e7200aa41b0dfb098be44cefb439374f1739983457bc648949e19bd06ed1555a`
+指纹 `c52bc60897f235a72335303da5801b58b318a3c814e8ddcee791374b7d9e5a2e`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
 |---|---|
-| 正例 | **556/556**（`./work/run-tests.sh`） |
+| 正例 | **557/557**（`./work/run-tests.sh`；本指纹只抽样，计数见下注） |
 | 拒降 | 63/63 ＋ 18 闸 `rc=0`：`matched=64 uncovered=0 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 198 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **66/66**（`./work/run-unit.sh`） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
@@ -160,5 +160,11 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 单元 66/66；上表其余读数沿用 `5bb61a85…` 的全量测量；
 `a66f6266…`（D47 的修复 ＋ 新测试，正例 555→556）与 `9295cdf1…`（D45 关闭的注释订正）上也逐条重测过，
 读数同表；
+`c52bc608…`（D49–D53 处置：三处注释改实述 ＋ `abiSizeSema` 的 `OutOfMemory`/`AnalysisFail` 由"当成形状不符"
+改为上抛 ＋ `spliceAtLoc` 加一条不可达断言，另新增 `tests/resume-in-switch-else.zig`）：行为面只动错误路径与一条
+不可达断言，按抽样纪律未跑全量——`run-tests.sh resume switch spawn drain` **81/81**（含新钉）、
+`run-tests.sh zcall zfn cancel defer` **134/134**、`run-reject.sh zfn residue drain` **16/16** ＋ 全局闸绿
+（`pseudo residue check: OK`、`air data … arms=195`、`guards=30/25/0/5`、`source doc refs 0 over 171`）、单元
+**66/66**；上表正例的 557 ＝ `5bb61a85…` 的全量 556 ＋ 新钉单跑 PASS，尚未做全量重跑；
 `e06f068c`（doc 指针改实述）与 `1d397fa0`（把重复的说明合并成一段）都是纯注释改动后的重测，四条腿仍全绿。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。

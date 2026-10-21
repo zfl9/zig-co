@@ -2266,6 +2266,10 @@ id”这条错误断言。
   意义——`z_drain_ranges` 只有 z_fn 的 defer 克隆会写）；"deny-listed" 的机制已不存在（全文件 `deny` 只剩这一行
   注释），z_yield 的值由发射器物化（`8524` 一族、锚点 `tests/leaf-aggregate-result-yield.zig`）。
 - **处置候选**：三句改实述，并在正文点明"drain 是这条路唯一的非容器来源"。
+- **2026-10-21 处置（`fa65779d`）**：三句改实述——首段改为"the body's z_resume/z_cancel pseudos，
+  wherever the search reaches them"，逐条列出 main／block/loop／cond 双臂／每个 switch case 与 else 体／
+  cancel drain，并写明"drive 是驱动侧工作，所以两种体都跑；drain 是唯一没有容器引用的体，只有 z_fn 有"；
+  末句改成"落空的伪指令随后按名 decline 本 body"（与 D50 同句收口）。
 
 ### D50 残留伪指令的兜底仍被四处注释写成 `codegen todo()`，与 `zPseudoResidue` 的自述相反 · 文档漂移 · 低危
 
@@ -2278,6 +2282,9 @@ id”这条错误断言。
   兜底。四处把 D48 弧线之前的旧语义当现行事实；其中 `ZSnapshot` 那处与后端自述**直接互相矛盾**（同一份树里
   两说）。
 - **处置候选**：四处改实述为"残留 → 具名拒绝：pass 侧 decline、codegen 侧 `zPseudoResidue`"。
+- **2026-10-21 处置（`fa65779d`）**：四处改实述。`ZSnapshot` 改为"failed attempt 把伪指令留给调用者按名
+  decline"；`expandDrive`/`expandSpawn` 两处改为"落空的伪指令按名 decline 本 body，而不是走到后端"；Part 19
+  前言改为"codegen 随后按名报告（`zPseudoResidue`）"。四处与 `llvm.zig` 的自述现在一致。
 
 ### D51 `abiSizeSema` 的 OOM/AnalysisFail 在 5 处被当成"形状不符"吞掉，同一 API 另 6 处 `try` 传播 · 诊断/错误处理 · 低-中危
 
@@ -2291,6 +2298,12 @@ id”这条错误断言。
   而 spawn 侧至少 `spawnSkip("…")` 逐条点名（点的是源码文本）。同一 API 在同一文件里两种处置，不是有意设计。
 - **处置候选**：五处改为 `catch |err| { log.debug("decline step=… reason=… err={s}", …); return err; }`（形状不符
   仍走 decline，`SemaError` 原样上抛）；drive 侧三条 `return null` 各带自己的名字。
+- **2026-10-21 处置（`fa65779d`）**：五处改为 `catch |err| { log.debug("fail step=… err={s}"); return err; }`
+  （`OutOfMemory`/`AnalysisFail` 原样上抛，与同文件另 6 处 `try` 统一）；drive 侧第三条（`z_actor_ret_ty ==
+  .none`）保留 decline 但带上名字 `step=drive-no-actor-ret`，并在注释里写明前件（见过 task 值必然先有过
+  spawn，而 spawn 解析 actor 时先改写它的返回类型）。**证据**：构建 ＋ 单元 66/66 ＋ 抽样 `resume switch spawn
+  drain` 81/81、`zcall zfn cancel defer` 134/134 ＋ 拒降腿 `zfn residue drain` 16/16 且全局闸绿；错误路径不进
+  正例，故不设新钉（无程序可触发）。
 
 ### D52 `driveActorInner` 说 `@Task()`"按 actor 签名"键控，实际每次编译只有一种 · 文档漂移 · 低危
 
@@ -2305,6 +2318,8 @@ id”这条错误断言。
   "不同签名的 actor 有不同的 `@Task()` 类型"（错），进而误判别名关系（同一 `*@Task()` 可以指向任一 actor 的帧）。
 - **处置候选**：改实述，"the head type is one per compilation (`std.ztask.Task(Context, Result, ResumeArg)`); the
   frame belongs to a particular actor instantiation, so the head cannot name it"。
+- **2026-10-21 处置（`fa65779d`）**：按候选改实述——"`@Task()` 每次编译一种（`std.ztask.Task(Context, Result,
+  ResumeArg)` 读自根上下文），而帧属于某一个 actor 实例，所以头无法命名它"。
 
 ### D53 `spliceAtLoc` 在 `pos` 越界时静默不插入且仍报成功 ⇒ 驱动/派生序列可静默消失 · 自检有效性（脆弱）· 低危
 
@@ -2318,6 +2333,9 @@ id”这条错误断言。
 - **处置候选**：循环后加一道断言——`inserted` 标志或 `location.pos < body_len` 前置检查，失败走
   `gateFail("splice position not in its body")`；同时把 doc 里的"main/block/cond arms unified"补上 switch 两臂与
   drain。
+- **2026-10-21 处置（`fa65779d`）**：取 `inserted` 标志 ＋ `gateFail("splice position not in its body")`，并在
+  注释里写明前件与后果（位置由刚交出伪指令的定位器给出、其间无体改写 ⇒ 落空即契约破裂；静默写回会丢一次
+  drive／spawn）。doc 同时补上 switch 两臂与 drain。按 Q1 分桶这属于"编译器自检"⇒ `gateFail`（经 `ice` 发声）。
 
 ### 记录级观察（U30，不算发现）
 
@@ -2326,7 +2344,9 @@ id”这条错误断言。
   臂内。已实测一个 else 臂驱动的合法程序（`work/tmp/switch-else-resume.zig`，staged 为
   `tests-probe/probe-switch-else-resume.zig`）：**PASS**，断言 else 臂确实驱动一次且子任务到达 `.done` ⇒ 缺口是覆盖
   而非缺陷；`writeSwitchBody` 的 `arm == .switch_else` 分支、`locatePseudoRec` 的 else 扫描、`ownerBodyOf` 的
-  `.switch_else` 三处都靠这一例才能被钉住。是否转正为 `tests/` 待裁定（正例计数会 +1）。
+  `.switch_else` 三处都靠这一例才能被钉住。是否转正为 `tests/` 待裁定（正例计数会 +1）。`.switch_else` 三处都靠这一例才能被钉住。
+  **已转正（`80b59fed`）**：升为 `tests/resume-in-switch-else.zig`（头部记下它钉什么、以及 switch 回写之前会
+  以哪条 decline 失败），正例计数 556 → **557**。
 - **`writeSwitchBody` 的 `arm` 参数仍是宽 `Arm`**：`condArmOf` 为了"不能把 `.body` 传进来静默答 else 臂"专门收窄成
   `CondArm`（D36），而 `writeSwitchBody` 对同样的错误只在运行时 `gateFail("switch arm to rewrite was not found")`。
   不是缺陷（失败是响亮的），但同一形状两种严格度，收口时可考虑 `SwitchArm = enum { case_body, switch_else }`。
