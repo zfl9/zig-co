@@ -1465,7 +1465,7 @@ pub fn zLowerFnBody(
     // can hand a live pseudo over. Plain functions never orphan (in-place expansion only), and a
     // decline restores the pristine body, where table presence equals reachability.
     const claimed = record.lowered;
-    const residue = countZPseudos(sema);
+    const residue = countZPseudos(sema.air_instructions.items(.tag));
     // An unclaimed body reaches this check two ways: it kept a pseudo-instruction, or the road that
     // ran declined and rolled the body back to one that never carried any (every z construct sat in a
     // branch Sema pruned). The first report names the leftover; the second has nothing to point at,
@@ -1501,7 +1501,8 @@ pub fn zLowerFnBody(
             // A leftover names itself; a body the decline rolled back has none, so the declaration
             // is the subject instead.
             const kind: ?Air.Inst.Tag = if (unclaimed_residue)
-                firstResidueTag(sema) orelse gateFail("residue without a residual tag")
+                firstResidueTag(sema.air_instructions.items(.tag)) orelse
+                    gateFail("residue without a residual tag")
             else
                 null;
             const subject: []const u8 = if (kind) |tag| @tagName(tag) else "this z_fn";
@@ -1555,34 +1556,72 @@ pub fn zLowerFnBody(
 
 }
 
-/// Count the pseudo-instructions the pass still has to expand. A residual one is a pseudo-instruction
-/// this pass could not expand; the exit check reports it, and the backend arms stay as the backstop only.
+/// Count the residue pseudo-instructions the exit check reports -- the tags `Air.isZResidueTag` names,
+/// which are also the ones the success-path assert rejects and the backend's backstop reports.
 ///
-/// `z_task` and `z_task_ty` are deliberately not counted: they are value-shaped pseudo-instructions
-/// the backend lowers on its own, so a body that keeps them is not a residue. Counting them would
-/// inflate the census and, because `@task()` sits earlier in the body than the pseudo-instruction
-/// that failed, let the report name one with nothing to expand instead of the one to blame.
-fn countZPseudos(sema: *const Sema) usize {
+/// `z_task` and `z_task_ty` count too. They are value-shaped, but nothing lowers them on the way out:
+/// the emitter rewrites both, and the backend reports a leftover instead of guessing, so a body that
+/// keeps one is a residue like any other. Excluding them would hide exactly the leftover the assert is
+/// about to reject; naming one first would blame a prologue artifact instead of the pseudo-instruction
+/// that failed, which is why the census counts all seven while `firstResidueTag` prefers an expandable
+/// tag. The planted `z_label`/`z_br`/`z_condbr` are the ones that do not count: they are what the pass
+/// leaves *for* codegen.
+fn countZPseudos(tags: []const Air.Inst.Tag) usize {
     var count: usize = 0;
-    for (sema.air_instructions.items(.tag)) |tag| {
-        switch (tag) {
-            .@"z_call", .z_spawn, .z_yield, .z_resume, .z_cancel => count += 1,
-            else => {},
-        }
+    for (tags) |tag| {
+        if (Air.isZResidueTag(tag)) count += 1;
     }
     return count;
 }
 
-/// First residual pseudo-instruction for the error report (same set as `countZPseudos`). Paired with
-/// it: call only when the count is nonzero, so null here means the two scans disagree.
-fn firstResidueTag(sema: *const Sema) ?Air.Inst.Tag {
-    for (sema.air_instructions.items(.tag)) |tag| {
+/// First residual pseudo-instruction for the error report, over the same predicate as `countZPseudos`
+/// (so a non-zero count always names a tag; the `orelse` at the call site is a tripwire against a
+/// future second scan drifting away). `z_task`/`z_task_ty` are named only when nothing else is left:
+/// they are prologue artifacts the emitter rewrites, and `@task()` usually stands earlier in the body
+/// than the pseudo-instruction that failed, so naming one first would blame the wrong construct.
+fn firstResidueTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
+    var task_only: ?Air.Inst.Tag = null;
+    for (tags) |tag| {
+        if (!Air.isZResidueTag(tag)) continue;
         switch (tag) {
-            .@"z_call", .z_spawn, .z_yield, .z_resume, .z_cancel => return tag,
-            else => {},
+            .z_task, .z_task_ty => {
+                if (task_only == null) task_only = tag;
+            },
+            else => return tag,
         }
     }
-    return null;
+    return task_only;
+}
+
+// The reporter has to see what the success-path assert rejects: a leftover `z_task` used to be
+// invisible to this scan (the set stopped at the five source-spelled pseudos), so the decline that
+// the assert caused could not name it. The planted labels are the mirror case -- they are what the
+// pass leaves for codegen, so counting them would make every lowered body look like a residue. When
+// a prologue artifact and an expandable pseudo both survive, the expandable one is the subject.
+test "the residue reporter counts and names every pseudo, and leaves the planted labels alone" {
+    const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .@"z_call" };
+    try std.testing.expectEqual(@as(usize, 2), countZPseudos(&tags));
+    try std.testing.expectEqual(Air.Inst.Tag.@"z_call", firstResidueTag(&tags).?);
+    const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task_ty, .z_task };
+    try std.testing.expectEqual(Air.Inst.Tag.z_task_ty, firstResidueTag(&prologue_only).?);
+    try std.testing.expectEqual(null, firstResidueTag(&[_]Air.Inst.Tag{ .arg, .z_label, .z_condbr }));
+}
+
+// The residue question has one answer, asked from three places (this file's reporter, its success-path
+// assert, and the backend's backstop). The fork's tags have to land in exactly one of the two
+// classes, so a new pseudo-instruction cannot be quietly counted as already lowered. Both counts are
+// pinned too: moving a tag from one class to the other is a decision, not a detail.
+test "the residue predicate splits the fork's tags into exactly the expanded and the planted" {
+    var residues: usize = 0;
+    var planted: usize = 0;
+    for (std.enums.values(Air.Inst.Tag)) |tag| {
+        if (!std.mem.startsWith(u8, @tagName(tag), "z_")) continue;
+        const is_residue = Air.isZResidueTag(tag);
+        try std.testing.expect(is_residue != Air.isZPlantedTag(tag));
+        if (is_residue) residues += 1 else planted += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 7), residues);
+    try std.testing.expectEqual(@as(usize, 3), planted);
 }
 
 /// The members of one switch arm: `case_idx` names a case, `null` names the else body. Switch
@@ -2702,12 +2741,9 @@ fn assertEmitOrder(
         const inst_idx = @intFromEnum(inst);
         if (inst_idx >= tags.len) return false;
         const tag = tags[inst_idx];
-        switch (tag) {
-            .z_yield, .z_task, .z_task_ty, .z_spawn, .z_resume, .z_cancel, .@"z_call" => {
-                log.debug("zassert: residual pseudo {s} %{}", .{ @tagName(tag), inst_idx });
-                return false;
-            },
-            else => {},
+        if (Air.isZResidueTag(tag)) {
+            log.debug("zassert: residual pseudo {s} %{}", .{ @tagName(tag), inst_idx });
+            return false;
         }
         if (tag == .br) {
             const block_inst = datas[inst_idx].br.block_inst;

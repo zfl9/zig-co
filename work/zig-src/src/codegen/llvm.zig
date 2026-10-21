@@ -4918,7 +4918,17 @@ pub const FuncGen = struct {
         for (body, 0..) |inst, i| {
             if (fgIsUnused(self, inst) and !self.air.mustLower(inst, ip)) continue;
 
-            const val: Builder.Value = switch (air_tags[@intFromEnum(inst)]) {
+            // z-pass backstop: a residue pseudo-instruction here means z_lower never expanded it. Report
+            // it as a plain error (not `todo`: this is not an unimplemented feature, and not an
+            // unreachable either). z_call must never lower as an ordinary call (actor ABI
+            // inconsistent). The usual cause is an earlier error: the pass skips a
+            // pseudo-instruction it cannot fit, and the skip reason is logged under
+            // --debug-log z_lower. The set is `Air.isZResidueTag`; the arm inside the switch below
+            // lists the same tags only because a tag switch has to stay exhaustive.
+            const inst_tag = air_tags[@intFromEnum(inst)];
+            if (Air.isZResidueTag(inst_tag)) return self.zPseudoResidue(inst_tag);
+
+            const val: Builder.Value = switch (inst_tag) {
                 // zig fmt: off
                 .add            => try self.airAdd(inst, .normal),
                 .add_optimized  => try self.airAdd(inst, .fast),
@@ -5235,22 +5245,14 @@ pub const FuncGen = struct {
                     if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
                     break :res res;
                 },
-                // z-pass backstop: a pseudo-instruction here means z_lower never expanded it. Report
-                // it as a plain error (not `todo`: this is not an unimplemented feature, and not an
-                // unreachable either). z_call must never lower as an ordinary call (actor ABI
-                // inconsistent). The usual cause is an earlier error: the pass skips a
-                // pseudo-instruction it cannot fit, and the skip reason is logged under
-                // --debug-log z_lower.
-                .@"z_call" => return self.zPseudoResidue(.@"z_call"),
-                .z_yield => return self.zPseudoResidue(.z_yield),
-                .z_task_ty => return self.zPseudoResidue(.z_task_ty),
-                .z_spawn => return self.zPseudoResidue(.z_spawn),
-                .z_resume => return self.zPseudoResidue(.z_resume),
-                .z_cancel => return self.zPseudoResidue(.z_cancel),
-                .z_task => return self.zPseudoResidue(.z_task),
                 // z-pass plant-label: z_label pure labeling (cuts blocks, no value, via
                 // airZLabel).
                 .z_label          => { try self.airZLabel(inst); continue; },
+                // z-pass: the residues were reported before the switch, so reaching this arm would take
+                // a tag that `Air.isZResidueTag` stopped naming; it exists to keep the switch
+                // exhaustive over `Air.Inst.Tag`.
+                .@"z_call", .z_spawn, .z_yield, .z_resume, .z_cancel, .z_task, .z_task_ty =>
+                    unreachable,
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
                     const res = try self.airCall(inst, switch (tag) {
                         .call              => .auto,

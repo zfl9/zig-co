@@ -1903,14 +1903,32 @@ pub const NullTerminatedString = enum(u32) {
     }
 };
 
-/// z-pass: whether the body still carries a z tag -- a pseudo-instruction the pass did not expand, or the
-/// pass's own `z_label`/`z_br`/`z_condbr`. `Air.Liveness` treats every one as `unreachable`, so
-/// codegen asks this before deciding whether to analyze a body.
-pub fn hasZTag(air: Air) bool {
-    for (air.instructions.items(.tag)) |tag| switch (tag) {
-        .z_yield, .z_task, .z_task_ty, .z_spawn, .z_resume, .z_cancel, .@"z_call", .z_label, .z_br, .z_condbr => return true,
-        else => {},
+/// z-pass: whether the tag is a pseudo-instruction the lowering has to expand. A body that keeps one
+/// never lowers truthfully -- the pass's reporter counts these, its success-path assert rejects them,
+/// and codegen reports the leftover instead of emitting a call to an actor ABI it cannot see. The
+/// planted `z_label`/`z_br`/`z_condbr` are not residue: those are what the pass leaves *for* codegen.
+pub fn isZResidueTag(tag: Inst.Tag) bool {
+    return switch (tag) {
+        .@"z_call", .z_spawn, .z_yield, .z_resume, .z_cancel, .z_task, .z_task_ty => true,
+        else => false,
     };
+}
+
+/// z-pass: whether the tag is one the lowering leaves behind on purpose, for codegen to lay down.
+pub fn isZPlantedTag(tag: Inst.Tag) bool {
+    return switch (tag) {
+        .z_label, .z_br, .z_condbr => true,
+        else => false,
+    };
+}
+
+/// z-pass: whether the body still carries a z tag -- a residue pseudo-instruction or a planted
+/// label/branch. `Air.Liveness` treats every one as `unreachable`, so codegen asks this before
+/// deciding whether to analyze a body.
+pub fn hasZTag(air: Air) bool {
+    for (air.instructions.items(.tag)) |tag| {
+        if (isZResidueTag(tag) or isZPlantedTag(tag)) return true;
+    }
     return false;
 }
 
