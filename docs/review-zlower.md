@@ -2022,3 +2022,24 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   survey 必在任何帧查询之前发布 ⇒ 无死锁；`z_expand_active` 整套删除（D45 的跨线程竞态随之消失）；
   ④ 顺带修 decline 报文：subject 现在取伪指令 tag，spawn 站点被报成 `z_call`。
   交付：自 spawn／互 spawn 的正例（从 `work/tmp/*spawn-probe.zig` 转 `tests/`，带运行断言）＋ 帧查询环的 `ice` 断言。
+- **2026-10-21 开工勘查：该四步对“自 spawn”可落地，对“互 spawn”前提不成立（设计待裁）**。逐点实测：
+  ① pass 顺序是 `zLowerFnBody` →（phase 1）`expandDrive`/`expandSpawn` 展开全部伪指令 →（phase 2）`lowerBody`→
+  `emitPlan`：survey → plan → 站点解码 → alloc 收集 → 顺序走查 → spill 分析 → **帧构建** → 发射 → 最后才
+  `z_frame_ty_of.put`；
+  ② 帧的槽集合里 `spill.defs` 来自对**展开后**体的顺序走查，`site_of.child_ty` 来自站点 callee 的帧，二者都在展开之后 ⇒
+  帧不可能在展开前算出来；而 survey/plan 记录的是体的*连续成员窗口*，展开后的 splice 会让窗口失效 ⇒ “先布局后展开”必须
+  再把 survey/plan 重跑一遍；
+  ③ AIR 是每分析一份的 `Sema` 私有（`PerThread.zig:3044`），子体 pass 结束后其 AIR 不复存在 ⇒ 跨体“先占位、后回填”不可行；
+  ④ 于是：调用者展开 spawn 站点时需要子帧的**大小**，而子帧只在子体 pass 末尾发布；环上的两个体互相等 ⇒ 只能拒绝。
+  守卫换成 thread-local 或按边类型拆分都不改变这一点（缺的是帧本身，不是锁）。
+- **但真正的结论是好消息**：帧布局**不依赖任何 spawn 站点**（spawn 序言不占帧槽，站点的值是伪指令自身），帧大小也不
+  沿 spawn 边传递——只有**站点边**（值内联子帧）参与帧构成，而站点边由前端环检查保证无环。所以 spawn 环纯粹是**调度**
+  问题（谁先发布布局），不是数据模型上的无限类型。据此三个可选实现，等裁定：
+  (A′) **布局先于 spawn 展开**：所有体先算布局并发布，再展开 spawn，再发射；需要“布局走查”能在 `.z_spawn` 仍在体内时
+  跑（教 walker 枚举该伪指令的 operands，否则局部量会被误判为“无使用”而降级到栈），且发射前要重跑 survey/plan/walk
+  ⇒ 每体多一遍 plan 级开销（需先量化）。
+  (B) **仅自 spawn**：站点在“callee 就是当前体”时先发射自帧占位（size/align/`*Frame` 指针类型/pc 字段），帧建好后在同一
+  体内回填；布局唯一且终局。互 spawn 仍拒（AIR 私有，见③）。
+  (C) **延期＋再分析**：环上的后到者先发布布局、把该站点留作伪指令并报“deferred”，父体拿到已发布布局后请求再分析子体；
+  只对环上体多跑一遍 pass，稳态零开销。代价是要穿过 `ensureFuncBodyUpToDate` 增加第三种结局并接回上游调度，且必须加
+  “再次布局与首次逐字段相等”的自校验（不等 = `ice`），否则两套布局会把任务分配大小写坏。
