@@ -5040,8 +5040,12 @@ const TryLowered = struct {
 const FlatPlan = struct {
     body_label: std.ArrayListUnmanaged(u32) = .empty,
     cont_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    /// Suspend sites (z_yield and z_call) in emitter layout order: a container's child bodies
-    /// come before the parent member that follows that container.
+    /// Suspend sites (z_yield and z_call) in the deterministic scan order `planBuild` uses: body
+    /// 0's whole member list, then each tabled body's members in id order. That is not emission
+    /// order -- a member following a container is laid down after that container's body yet is
+    /// scanned before it -- and nothing here needs it to be: the rank is a dense name, and the pc
+    /// store and the dispatch case are both derived from this one list, so the pair agrees
+    /// whichever order the list is in. Emission order lives in `OrderWalk`.
     sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Zero-based position of a suspend site inside `sites`. The pc records one more than this,
     /// because the entry dispatch lists the entry label first and every continuation after it in
@@ -6355,9 +6359,11 @@ fn auditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!
     }
 }
 
-/// Assign labels by walking the survey in body id order. The emit-order assumption is the
-/// survey's own: bodies are tabled in depth-first AIR order and each body's members are
-/// contiguous, so scanning bodies in id order scans instructions in source order.
+/// Assign labels and site ranks by scanning the survey in body id order. The scan is
+/// deterministic but it is not emission order, and the plan does not need it to be: a label is a
+/// unique name handed to the emitter, never a position, and what the rest of the pass consumes is
+/// the count -- labels dense over [0, label_count) with none spare, because the emitter reserves
+/// the three labels directly above `label_count` for its done, yield and next blocks.
 fn planBuild(
     sema: *const Sema,
     survey: *const Survey,
