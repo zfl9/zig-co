@@ -1795,6 +1795,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `1efed6e6` | D55 | `allocStaysOnStack`（错误路改 `try`，与 D51 统一） |
 | `56c86d3d` | D56 | `FlatPlan.sites`／`planBuild` 的 doc 改实述（站点顺序＝体扫描顺序） |
 | `cf48611d` | D57/D58 | 四处"第二条路"注释改实述；`emitCancelGuard` 的"每个站点"改成 `z_call` ＋ 驱动尾巴 |
+| `10548a68` | D59 | 支配区间补三条单测（菱形／环＋自环／无前驱块），单元 66→69 |
 
 ## 覆盖表（第二轮）
 
@@ -1810,7 +1811,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U32 | 4726–6290 ＋ 6543+ | 标签集与 comptime 审计、`TryLowered`/`FlatPlan`、`OrderWalk.walk`、`lowerTries`、三条晋级判据（`spillAnalyze`/`allocStaysOnStack`/`blockStaysOnStack`/`pseudoReadsStayInRun`）、`payloadWindow`、`scanUnreportedRefs`/`dataHoldsRef`/`auditPrintedOperands*`、`walkUser`/`placeReads`/`collectBodyTagged` | ✅ 已读 | `93ba0a83` |
 | U33 | 6290–6600 | `auditPrintedOperands*`、`planBuild`（标签/站点/join）、`planAudit` 十条理由、`PseudoTarget` 与 `storeDeliveryOk`/`directDeliveryOk` | ✅ 已读 | `56c86d3d` |
 | U34 | 6600–7460 | `collectBodyTagged`、`Emitter` 全体助手、`emitCancelGuard`/`emitYieldRejoin`、`emitStation`、`emitBody` 十四臂 | ✅ 已读 | `d6d3404b` |
-| U35 | 7340–7883 | `dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`、`lowerBody` | ⬜ | — |
+| U35 | 7460–8060 | `blockTargets` 族、`VerifyVisibility`、`dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`/`zFnTaskType`/`naturalPtrType` | ✅ 已读 | `c0200f73` |
 | U36 | 7883–8958 | `emitPlan`（9 笔提交触碰，最密） | ⬜ | — |
 | U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⬜ | — |
 
@@ -2669,3 +2670,61 @@ id”这条错误断言。
   它与 `emitCancelGuard` 的 `gateFail` 不对称，但方向是对的：上游那道门若被移除，decline 比 ICE 安全。
 - **`.cond_br` 与 `switch` 的"操作数直接是站点"decline 几乎不可达**（跨段读都被换成了 load），属第二道防线，
   与 D57 相反——这里多一道防线没有坏处，因为它只会在真出问题时把体拒掉而不是错编译。
+
+## U35 记录（7460–8060：`blockTargets` 族、支配关系、`verifyEmittedBody`、三个小助手）
+
+范围：`blockTargets`/`branchTargetBlock`/`switchBodyTargets`、`VerifyVisibility`、`dominatorIntervals`、
+`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`、`zFnTaskType`、`naturalPtrType`、`lowerBody`、
+`planBegin` 开头。读到指纹 `c0200f73`。
+
+**五问**
+
+1. **目的**：发射后的**唯一一道结构性自检**——把铺下来的体切成基本块、建一次支配树，再逐个操作数回答
+   "定义是否支配使用"，外加"每条指令只落一次"和"帧派生指针不得虚报对齐"两条。它拒掉的是错编译，
+   所以它自己错了就是**拒掉合法程序**。
+2. **只覆盖声称的路？**
+   - `blockTargets` 认 `z_br`/`z_condbr`/`switch`（含 else）/`ret` 三兄弟/`unreach`/`trap`/跑到头落下一块；
+     **入口派发**那条边单独处理（case 体在 `air_extra` 里，一次 `z_br` 一条），注释写明了缺它的后果：
+     "resume 路会走出图，一个 resume 能绕过的定义就会被当成支配者"。
+   - 任何分支 id 不在 `label_block` 里 ⇒ `gateFail`。方向是对的：**少一条边只能让"看起来支配"变宽**，
+     所以宁可响亮失败，不能静默降级。
+   - 对齐检查只覆盖"从帧基址取的 `struct_field_ptr`"与结果指针（帧基址自身的 cast、用户 `bitcast`、
+     arm 路径的逐臂 cast 都明写在盲区里）——盲区是**声明过**的，不是漏的。
+3. **新契约**：可见性 = 同块内更早且不是 `z_label`，**或**区间包含（`tin[def] <= tin[use] && tout[use] <= tout[def]`）；
+   入口不可达的块对外一律答"可见"（死代码里不判），定义在不可达块而用在可达块则答不可见（真悬空）。
+4. **自检前件**：
+   - `pos_of` 覆盖的是**整条 `z_main`**：`arg`、帧访问、pc 指针、结果指针都在 0 号块里 ⇒ 支配一切可达块；
+     这正是"动态边之后实参要从子帧槽读回"的对偶面。
+   - `unreported_ref` 按计划时刻的长度定尺，读时带 `inst_idx < len` 判断 ⇒ 发射期新增的指令不受它的标记，
+     但照常被验（它们的操作数在 0 号块里）。
+   - 支配树用 CHK（reverse postorder 上反复取前驱的 LCA），注释写明为什么要反复：发射出来的图可以不可归约。
+5. **锚点**：语料 557 ＋ **本轮新增三条单测**（D59）；对齐检查由 `tests/vector-shuffle-splat.zig`、
+   `tests/shuffle-const-bound.zig`、`tests/vector-value-cross.zig` 三钉。
+
+**发现：D59（空白，已补）**——见下节。代码本身未发现缺陷。
+
+### D59 支配区间（`dominatorIntervals`/`intersectDominators`）是"错了就拒合法程序"的唯一算法，却没有任何单测 · 测试空白 · 中危
+
+- **症状**：全文件 12 个单测覆盖了帧布局、pc 宽度、残留谓词、操作数走查、`br` 命名，**没有一条**覆盖支配树。
+  它的判据只靠 557 个程序端到端兜着——而一条支配算错的后果是**decline ⇒ 报错**，不是错编译，
+  也就是说这个错误方向恰恰是"合法程序零拒绝"最不能接受的。
+- **补法**：三条图钉，全部读**区间关系**（与 `VerifyVisibility` 用同一个判据），不读编号：
+  - 菱形（0→1,2→3）：入口支配全部；两臂互不支配、都不支配 join；
+  - 带回边与自环的环（0→1→2→1、2→2、2→3）：头支配体与体后，体不支配头；
+  - 无前驱块：`reachable` 未置位、`tin`/`tout` 保持哨兵 ⇒ 区间判据不可能"碰巧"答真。
+- **有牙证据**：把 `intersectDominators` 改成"保留较浅的那个"（`if (rpo_index[a] < rpo_index[b]) return a;`），
+  菱形立刻在 `!Dom.holds(&tin, &tout, 2, 3)` 处失败（"臂支配 join"）——这正是关系判错时最先塌的那一格；
+  回退后 `69/69` 通过，源码指纹复原为 `c0200f73`。
+- **代价**：单元 66 → **69**；构建指纹随之变化，四条腿全量重测（见下表）。
+
+### 记录级观察（U35，不算发现）
+
+- **`verifyEmittedBody` 用的是 `visit` 而不是 `walkUser`** ⇒ 站点的实参**不**作为操作数被验。这不是漏：
+  setup 在 continuation 标签**之前**把每个实参写进子帧（这条 store 的操作数照常被验），call 在标签之后
+  从子帧槽读回 ⇒ 实参值不需要支配 call。把这条写进记录，免得日后被当成缺口补一遍。
+- **失败路的诊断扫描是 O(air 长度)**：每枚不可见操作数会把整张 AIR 逐个 `visit(.find)` 一遍，只为把
+  肇事者点名。只在 decline 路上跑（跑完立即返回）✅。
+- **`blockTargets` 的边完整性没有闸**：`check-walk-lockstep` 管的是"走查臂 vs 发射臂"，不管 CFG 边。
+  少一条边的后果与 `gateFail` 的方向相反（更宽松），所以这条只能靠语料 ＋ 那条 `gateFail` 兜。
+- **`dominatorIntervals` 每次为每个体分配约十个临时数组**（frames/state/post/pred_start/preds/cursor/idom/
+  rpo_index/child_start/children）。量级是 O(块数)，可接受；若将来出现"宽体"热点，这里是一处可合并的分配。

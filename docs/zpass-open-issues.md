@@ -142,14 +142,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `d6d3404b6f492d2e4f8fecd23c384c3d141b0d8948c0751293f464c325a8be07`
+指纹 `c0200f7397a4d44603a6e1017435ad9547b2ba7c164113248dde8475ab899513`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
 |---|---|
 | 正例 | **557/557**（`./work/run-tests.sh`） |
 | 拒降 | 63/63 ＋ 18 闸 `rc=0`：`matched=64 uncovered=0 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 199 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
-| 单元 | **66/66**（`./work/run-unit.sh`） |
+| 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
 四条腿在 2026-10-21 按同一指纹 `5bb61a85…` 逐条重测（该指纹是 D48 的谓词统一后的重建：正例 556，单元因新增两枚
@@ -182,4 +182,6 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 "按发射顺序"，改实述（IR 实测：if 体内 yield 的 rank 大于其后父体 yield）。纯注释，行为面零变化，同样四条腿全量重测。
 **2026-10-21 末（`d6d3404b…`，D57/D58）**：五处注释承诺了已退役的"第二条路"（实际 decline 即报错），
 以及取消守卫的"每个站点"改成"每个 `z_call` 站点 ＋ 驱动尾巴翻译 `.canceled`"。纯注释，行为面零变化，四条腿全量重测。
+**2026-10-21 收尾（`c0200f73…`，D59）**：支配区间补三条单测（菱形／回边＋自环／无前驱块），单元 **66 → 69**；
+变异验证过（把 `intersectDominators` 改成保留较浅者 ⇒ 菱形单测立刻失败），回退后源码指纹复原。四条腿全量重测。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。
