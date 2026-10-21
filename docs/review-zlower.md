@@ -1791,6 +1791,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `d5f17fdb` | D47 | `Survey`（`drain_bodies`/`run`）、`Emitter.drainBodyFor`、`planWalk` |
 | `7faae793` | D48 | `Air.isZResidueTag`/`isZPlantedTag`/`hasZTag`、`countZPseudos`/`firstResidueTag`/`assertEmitOrder`、`llvm.zig` 的残留拦截 |
 | `e7200aa4` | D48 后续（纯排版） | 10 处伪指令标签清单改按因果排序，超长守卫折行 |
+| `20342bb7` | D54 | `expandSpawnOne`（两点插入的落空自检） |
 
 ## 覆盖表（第二轮）
 
@@ -1802,8 +1803,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U28 | 1690–2450 | `decodeStationSite`、`ZSite`、`Walker`（spawn 记录解码 / loop 尾判据）、`collectUnenumerated` | ✅ 已读 | `1d397fa0` |
 | U29 | 2450–3160 | `ZSnapshot`、assert 族、`Survey`、`expandDrive`、`decodeDriveChain` | ✅ 已读 | `d5f17fdb` |
 | U30 | 3337–4185 | `driveActorInner`、`Arm`/`PseudoLoc`/`sameBody`/`CondArm`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`singleBodyWindow`/`ownBodyOf`/`writeOwnBody`、`drainRangeOf`/`ownerBodyOf`/`writeDrainBody`/`writeSwitchBody`/`writeBodyAt`、`spliceAtLoc`/`clobberPseudo`、`expandResumeOne`/`expandCancelOne` | ✅ 已读 | `3e63feb1` |
-| U31 | 4110–4600 | `expandSpawnOne` | ⬜ | — |
-| U32 | 4600–5900 | `lowerTries`、`spillAnalyze`、`allocStaysOnStack`、`pseudoReadsStayInRun`、`blockStaysOnStack`、`payloadWindow`、`auditPrintedOperands*`、`walkUser`、`RefWalker` | ⬜ | — |
+| U31 | 4216–4726 | `expandSpawn`、`expandSpawnOne` | ✅ 已读 | `e5e9d86b` |
+| U32 | 4726–5900 | `lowerTries`、`spillAnalyze`、`allocStaysOnStack`、`pseudoReadsStayInRun`、`blockStaysOnStack`、`payloadWindow`、`auditPrintedOperands*`、`walkUser`、`RefWalker` | ⬜ | — |
 | U33 | 5900–6500 | `planBuild`、`planAudit`、`PseudoLoc`、投递分级 | ⬜ | — |
 | U34 | 6490–7340 | `Emitter` 全 struct | ⬜ | — |
 | U35 | 7340–7883 | `dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`、`lowerBody` | ⬜ | — |
@@ -2365,3 +2366,79 @@ id”这条错误断言。
   `store_true` 被放进 gate 的 else 臂。语义正确（只读），代价是一次多余 load；与"终态不动"的口径不冲突。
 - **`driveActorInner` 的 guard `cond_br` 仍不带 branch hint**（U9 已记，未变）：坏臂该是 `.cold`，只影响布局。
 - `spliceAtLoc` 的 doc 仍写"main/block/cond arms unified"，没提 switch 两臂与 drain（与 D53 的处置合并改）。
+
+## U31 记录（4216–4726）
+
+范围：`expandSpawn`（轮次循环 ＋ `spawnSkip`）与 **`expandSpawnOne`**（约 460 行，本文件最密的单函数）。
+读到的提交：`e5e9d86b`（指纹）；本段最近三次改动是 `3f29899b`（帧先发布 → 删 `z_expand_active` 守卫与两段锁舞蹈）、
+`fa65779d`（三处 `abiSizeSema` 改上抛）、`d5f17fdb`（本段未动）。
+
+**五问**
+
+1. **目的**：把一个 `z_spawn` 伪指令展开成"分配 ＋ 任务头初始化 ＋ 子体首驱调用 ＋ 首驱结局分支"，
+   并把伪指令原地改写成 `wrap_errunion_payload(task)`（子调用那条合成的 `z_call` 改成 `dbg_empty_stmt`）。
+2. **只覆盖声称的路？** 逐段与生产者对账：
+   - **载荷**：`Air.ZSpawn` 五槽（allocator/zcall/alloc/ctx_value/init_fn）＋ `init_args_len` ＋ 尾随 init 实参；
+     本函数读 `+1..+5`、`+6..`，**`+0`（allocator）不读**——它已由 Sema 内联进 alloc 助手的调用里。
+     `Walker.extra` 的门行（固定 5 槽 ＋ `TRAILING_TABLE["ZSpawn"]`）与之一致。
+   - **隐藏实参回填**：内层 `.call` 的实参表 ＝ 用户实参 ＋ 3 个隐参。回填下标 `payload + n - 2`、`-1`、`+n`
+     ——因为实参占 `payload+1 .. payload+n`，末三个恰是 #(n-2)、#(n-1)、#n，三个写都在实参span 内、不越界；
+     alloc 助手那侧 `args_len == 3` 已先断言，写 `+2`/`+3` 同理。
+   - **解密期/合成期分离**：所有借用切片（`init_args_owned`、`user_args_owned`、`arg_tys`）在第一次 append 之前拷完；
+     合成期只按索引写、按活取读（`dataOf`/`air_extra.items` 现取）。**decode 期的 `view` 没有跨进合成期**：
+     `view.typeOf` 的两处（用户实参类型、alloc 成功值）都在合成期横幅之前。
+   - **`ctx` 两条路**：无 `init` ⇒ 默认值 store（零尺寸跳过）；有 `init` ⇒ 先 `struct_field_ptr` 再 `appendCall`，
+     并把该字段从 store 形状的覆盖率断言里排除（注释写明为什么这不算削弱）。`z_ctx_validated` 的身份断言在此
+     第三次出现（Q2 三处之一）✓。
+3. **新契约**：错误集 `Zcu.SemaError!bool`——`false` ＝ 形状不符（调用者记 `skipped`、残留伪指令按名 decline），
+   错误一律上抛（`spawn-task-size`/`spawn-frame-size`/`spawn-ctx-size` 三处 `catch` 现各自点 `fail step=` 后原样返回）。
+   帧表查询的**锁契约**：`defer unlock` ＋ 中途 `unlock`/`lock` 配对，在 `ensureFuncBodyUpToDate` 失败路上
+   "先重新加锁再 return" 是唯一能让 `defer` 不 double-unlock 的写法（D46 落地时在此崩过 20 个用例）。
+4. **自检前件**：
+   - `task_init_pos >= param_pos ⇒ skip`：前件"同体用户实参的位置 < 内层调用位置"由 Sema 的发射顺序保证
+     （操作数先于使用），该判断是防线而非主路。
+   - `assertPrologueSeeded` 覆盖 5 个头部字段（entry/alloc_align/alloc_size/state/canceling）＋ 帧 pc ＋ 每个形参槽；
+     `ctx` 在有 `init` 时不计（由 call 写）——**这三条自检在合成期结束、写回之前跑**，即断言的对象正是要落进 body 的那批指令。
+   - `frame_start + frame_size <= u32max` 保证后面对 `alloc_align`/`alloc_size` 的 `@intCast(u32)` 安全（frame_start 是
+     alloc_align 的整数倍）。
+5. **锚点**：`tests/spawn-*` 一族（self/mutual-recursive、userdata、align-request、vector-arg、oom-handling、
+   task-alloc-count）＋ `tests/task-head-layout.zig` 钉字段；`ctx-on-finish` 钉终态钩子。
+
+**发现：D54（已修）**——见下节。
+
+### D54 `expandSpawnOne` 的两点插入在位置落空时静默丢块（与 D53 同形，后果更重）· 自检有效性 · 中危
+
+- **症状**（原 `4689-4699`）：`while (owner_scan.next())` 里两个 `if (k == task_init_pos)` / `if (k == param_pos)`
+  直接 `appendSlice`，循环后**不检查是否真的插进去过**，随后照常 `writeBodyAt` 写回并 `clobberPseudo`。
+- **两种落空的后果不同**：
+  - 丢**任务头初始化**：`task_idx`/`frame_ptr_idx` 等仍被改写后的伪指令与内层调用的隐参引用，但它们不属于任何 body
+    ⇒ 发射器的支配/可用性检查抓到"引用了没有位置的指令"（`decline step=emit-verify-place`）⇒ 响亮失败。
+  - 丢**首驱结局分支**：那批指令只被彼此的块体引用，body 里没有别人指它们 ⇒ 它们安静地消失，子体首驱的
+    `yielded`/`done` 结局不再被记录，而任务分配与首驱调用都已发生 ⇒ **静默错编译**。
+- **为什么该修**：与 D53（`spliceAtLoc`）是同一形状、同一函数族，而 D53 已在 `fa65779d` 加了 `inserted` ＋ `gateFail`；
+  本处是双点插入、其中一点恰是"安静"的那一半。今天两份位置都由同一轮 `locatePseudoBody` 现算、其间没有体改写
+  （合成期只 append 指令，不改 body 成员），所以是不变量——这正是 D53 被接受的理由，此处同理。
+- **处置**：加 `inserted_init`/`inserted_branch` 两个标志，循环后各一条 `gateFail`（消息分别点名"prologue"与
+  "first-call branch"，因为**两条路的失败面不同**，注释里写了这个区别）。
+- **证据（有牙，一次性变异验证）**：把 `if (k == param_pos)` 临时改成 `if (k == param_pos + 1000000)`
+  ⇒ `tests/spawn-self-recursive.zig` 立刻崩在
+  `z_lower ICE: gate-guaranteed invariant violated: spawn first-call branch position not in its body`
+  （traceback 落在 `expandSpawnOne` → `expandSpawn`）。回退后重建，指纹回到 `e5e9d86b…` 与改动后逐字节一致。
+- 同类排查：全文件按位置插入 body 的地方只有三处——`spliceAtLoc`（已修）、本处（本次修）、
+  `writeSwitchBody`/`writeBodyAt`（整段重建，位置只用于"插在哪"）。
+
+### 记录级观察（U31，不算发现）
+
+- **`owner_nav` 帧回退给的是"模板帧"**：`frame_ty` 查询是"实例键 → owner 键"，而 owner 键是同一 owner 下
+  **所有实例共享的单槽**（后发布者覆盖）。若它命中一个**别的实例**的帧，本处会拿它算 `frame_size`/`alloc_align`
+  ⇒ 分配大小错。今天不可达：spawn 站点的 callee 必然是已分析的体（Sema 必须先解析它才能建内层调用），
+  它自己的帧在展开前就已发布（D46 的先后关系），所以实例键必在；owner 回退只在"callee 自己 decline"的编译里命中。
+  但它与 `dropFrameKeys` 撤掉共享键那一点是同一处脆弱面，两者应一起在 U36 读发布/丢弃时收紧注释。
+- **`spawnSkip` 的理由文本仍是源码片段**（`"if (tagOf(sema, inner_idx) != .call)"` 一类），只有
+  `"the child registered no frame type"` 是叙述句。Q1 的结论是"理由文本是唯一记录"，那么代码片段的可读性就是这套
+  诊断的上限；改成叙述句是纯文案改动，等一次批量收口，不必单独提交。
+- **`arg_tys` 与 `user_args_owned` 按下标配对**，长度由同一次解码得出（`arg_tys` 逐个 `append`，不跳过、不补）
+  ⇒ 配对由构造成立，这正是站点侧 `ptypes` 前缀规则的同形做法。
+- **分配大小与 `Task.free` 的闭环**：头部存 `alloc_align` 与 `alloc_size` 两个 32 位字段，`frame_start` 由
+  `alignForward(task_size, alloc_align)` 现算而不落表 ⇒ 驱动侧与 `free` 各自按同一函数重算，不存在"存了一份偏移、
+  改了一处忘另一处"的面（与"取址即 `use_shape`"同族的口径）。

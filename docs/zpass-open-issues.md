@@ -142,12 +142,12 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `c52bc60897f235a72335303da5801b58b318a3c814e8ddcee791374b7d9e5a2e`
+指纹 `e5e9d86b5ad641f58d116f1e420da7f9f9e5682640d3f39b07353ebe1105e39a`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
 |---|---|
-| 正例 | **557/557**（`./work/run-tests.sh`；2026-10-21 夜间于回家机上**全量**实测，见下注） |
+| 正例 | **557/557**（`./work/run-tests.sh`） |
 | 拒降 | 63/63 ＋ 18 闸 `rc=0`：`matched=64 uncovered=0 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 199 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **66/66**（`./work/run-unit.sh`） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
@@ -171,4 +171,8 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 由此确认办公室的抽样结论成立，本表不再有"合成数"。新门读数里的 doc 计数随 `docs/` 变动（同一棵树上是 199；
 办公室测的 198 是他们当时的 `docs/` 少了本仓新加的一份交接档），引用时连同代码树一起引，不要跨树比这个数。
 `e06f068c`（doc 指针改实述）与 `1d397fa0`（把重复的说明合并成一段）都是纯注释改动后的重测，四条腿仍全绿。
+**2026-10-21 深夜（`e5e9d86b…`，D54）**：`expandSpawnOne` 的两点插入加了落空自检（与 D53 同形的另一半）。
+出口按构造不可达（位置刚由定位器给出、其间无体改写），行为面零变化，但按纪律仍**全量**重测四条腿：
+正例 557/557、拒降 63/63 ＋ 18 闸、单元 66/66、探针 8/8；自检本身用一次性变异验证过（把 `param_pos` 改成
+永不匹配 ⇒ `tests/spawn-self-recursive.zig` 立刻崩在新加的 `gateFail` 上，回退后指纹逐字节复原）。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。
