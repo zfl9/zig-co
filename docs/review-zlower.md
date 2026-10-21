@@ -1789,6 +1789,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `73290590` | 命名（switch 视图） | `OrderWalk`、`Emitter` |
 | `12bdd494` | D9/D14/D25/D28/D29/D33/D37 注释批 | 25 个声明（纯注释） |
 | `d5f17fdb` | D47 | `Survey`（`drain_bodies`/`run`）、`Emitter.drainBodyFor`、`planWalk` |
+| `7faae793` | D48 | `Air.isZResidueTag`/`isZPlantedTag`/`hasZTag`、`countZPseudos`/`firstResidueTag`/`assertEmitOrder`、`llvm.zig` 的残留拦截 |
 
 ## 覆盖表（第二轮）
 
@@ -2004,7 +2005,7 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
 5. **锚点覆盖失败路径**：D8（comptime 剪枝体仍被认领，见下观察 1）、D33（`InstTable`/`UsersIndex` 越界答“无”）、
    D43（`expandDrive` 的 `skipped` 走 `decline`）——与代码一致。
 
-**发现：D47（新开，已修）＋ D48（新开，未修）**，另有五条记录级观察。
+**发现：D47（新开，已修）＋ D48（新开，按裁定已修）**，另有五条记录级观察。
 
 ### 记录级观察（U29，不算发现）
 
@@ -2188,3 +2189,16 @@ id”这条错误断言。
   （两个扫描用同一集合），是一条永假的保险丝。
 - 建议（未做，等裁定）：把 7 枚残留标签收敛成 `Air.isZResidueTag`，由 `countZPseudos`/`firstResidueTag`/
   `assertEmitOrder` 与 `llvm.zig` 的 `zPseudoResidue` 分支共用；`hasZTag` 保持 10 枚（它答的是另一个问题）。
+- **2026-10-21 处置（用户裁定“统一集合”，落地于 `7faae793`）**：`Air.isZResidueTag`（7 枚＝必须被展开的伪指令）与
+  `Air.isZPlantedTag`（3 枚＝pass 留给 codegen 的 planted 标签）成为唯一出处，`hasZTag` 由两者拼成（仍是 10 枚，
+  它答的是“这具 body 还有没有 z 标签”）；`countZPseudos`/`firstResidueTag`/`assertEmitOrder` 改问判定，
+  `llvm.zig` 的 7 条 `zPseudoResidue` 臂收成“switch 之前一次判定 ＋ 一条只为穷尽性的 `unreachable` 臂”。
+  缺口随之关闭：`z_task`/`z_task_ty` 残留现在会计数（z_fn 体经 reporter 报出并点名，plain 体则由 codegen 拦下）。
+  **原 doc 的两条理由分开处置**：其一“backend 自己会降”是**事实错误**（`llvm.zig` 一直把两者当残留报错），删掉并
+  在注释里写明为什么错；其二“`@task()` 常排在失败伪指令之前，点名会指错对象”是**真的**，因此 `firstResidueTag`
+  保留偏好——先给可展开的那一个，只剩序言产物时才点 `z_task`/`z_task_ty`。
+  **证据（有牙）**：两枚单测。`the residue reporter counts and names every pseudo…` 钉“`z_task` 计入、混合时主体
+  给 `z_call`、只剩序言产物时才点 `z_task_ty`”；把它退回旧的 5 枚 switch 后该测试立刻失败（`expected 2, found 1`）。
+  `the residue predicate splits the fork's tags…` 钉 7＋3 的划分，新 `z_*` 标签若不归类即失败。四条腿在同一指纹
+  `5bb61a85…` 上重测：**556/556**、63/63 ＋ 18 闸、单元 **66/66**、探针 8/8；`air data lockstep arms=195` 与
+  `pseudo residue check: OK` 均未变。
