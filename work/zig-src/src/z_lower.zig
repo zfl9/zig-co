@@ -8294,7 +8294,10 @@ const LayoutSignature = struct {
         }
         // Every use the expansion added must stay in the segment that owns the storage it reads: a
         // value the frame left on the stack lives for one drive, so a read from a later segment
-        // would take the next drive's unwritten storage.
+        // would take the next drive's unwritten storage. The scan covers the instructions appended
+        // since the capture -- those are the ones the expansion added -- and the comparison above is
+        // the other half: the rebuild re-derived the spill set over the whole rewritten body, so a
+        // value that now has to cross a suspension is named there instead.
         const sema = order_walk.sema;
         const air_len: u32 = @intCast(sema.air_instructions.len);
         var walker = RefReader{ .sema = sema };
