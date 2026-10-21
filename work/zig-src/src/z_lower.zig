@@ -1786,8 +1786,11 @@ fn decodeStationSite(
     }
     // A station's child frame is embedded in this frame, so the child has to be lowered before the
     // slot can be sized. `is_analyzed` makes this return for a callee that is already being
-    // analyzed, which is what bounds a recursive request: the front end rejects a `z_call` cycle,
-    // and the miss below is then the honest answer for a callee whose layout is not published yet.
+    // analyzed, which means the request is re-entrant: the callee is a body further up this thread's
+    // own analysis stack, so the edges leading here are stations and the callee closes a `z_call`
+    // ring. Sema rejects that ring at the call that closes it, and the miss below is the honest
+    // answer for it -- a ring has no bottom whose frame could be published. Analysis is
+    // single-threaded, so "already analyzed" never means "being lowered on another thread".
     // The wait runs with the mutex free (its own contract), so it is taken again for the lookup.
     pt.ensureFuncBodyUpToDate(interned_index) catch {
         log.debug("decline step=station-ensure", .{});
@@ -4233,7 +4236,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // definition, libLLVM parse abort; the spawn0 case). ensure runs the full pipeline
     // (leaf hook registers frame + queues codegen), returning idempotently when already
     // analyzed. A site whose callee is still being lowered further up this thread's stack reads the
-    // frame the caller published before expanding, which is what makes a spawn cycle lowerable.
+    // frame the caller published before expanding, which is what makes a spawn cycle lowerable; a
+    // miss after the ensure below therefore means either a ring of stations (only stations can ask
+    // for a frame that is not published yet, since this site runs after its own is) or a callee whose
+    // analysis failed -- both leave the compilation failing before this site matters.
     const frame_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();

@@ -187,9 +187,14 @@ intern_pool: InternPool = .empty,
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// z-pass: z_fn frame types (key=func instance; used by spawn expansion and inlined
 /// compositor child frames), published before a body expands its own sites so a spawn cycle can
-/// read the frame of a body that is still being lowered. Callers skip the site when the entry is
-/// missing (a callee whose pass has not reached its layout on another thread); `is_analyzed` makes
-/// a nested analysis request return, so the table itself is what bounds the recursion.
+/// read the frame of the body it is inside. A caller skips the site when the entry is missing, and
+/// there are only two ways to miss: the callee's pass is still running further up this thread's
+/// analysis stack, or the callee's analysis failed (the compilation is failing either way). The
+/// first is a ring of stations -- a spawn site runs after its own frame is published, so a spawn
+/// edge cannot ask for a frame that does not exist yet -- and Sema rejects a ring at the call that
+/// closes it. Analysis is single-threaded (the work-queue loop runs every job as
+/// `PerThread.Id.main`), so no frame is ever being built on another thread. If that ever changes,
+/// this skip has to become a wait: a missing frame would then be a race, not a ring.
 /// Guarded by comp.mutex.
 z_frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-pass: z_fn user return types (key=func_index; key=owner_nav stores template level).

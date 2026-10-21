@@ -2006,6 +2006,20 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   `spawnSkip("the child registered no frame type")` 或 `decodeStationSite` 的 `return null` —— 仍是同一种误拒，
   只是入口只剩一个。要把它变成正确行为仍需 wait-for 图（等待 ＋ 跨线程环检测），本条因此仍开放，降为“跨线程布局尚无
   等待机制”。
+- **2026-10-21 第二次证伪（本条关闭：跨线程并不存在）**：上一条的“仍开放”建立在“分析并行”这个前提上，而该前提是错的。
+  代码根据：`Compilation.zig` 的 `work:` 循环是 `processOneJob` 的**唯一**调用点，且写死 `@intFromEnum(Zcu.PerThread.Id.main)`
+  （该段注释也自述“single-threaded main work queue”）；而 `ensureFuncBodyUpToDate` 的全部来源——`analyze_func` 作业
+  句柄、Sema 内的两处、`z_lower` 的两处——都在这条队列上（worker 线程跑的是 AstGen 文件作业与 `codegen_func`/链接作业，
+  它们不再触发体分析）。所以 `zLowerFnBody` 永不并发：**同一体不会在两个线程上跑，不同体也不会重叠**。
+  实测：临时插桩（全局原子计数 ＋ threadlocal 嵌套深度，测“几个线程同时在 z-pass 体里”），在 5 个程序上
+  （两个 stress 件、一个 8 入口件、一个 2 入口件、一个 multi-spawn 件；后三者都共享一个胖 callee）跨线程并发
+  **恒为 1**；插桩已回退，指纹复原。
+  ⇒ 帧 miss 只剩两种成因：① 站点环（只有站点能要到未发布的帧，spawn 站点跑在自己帧发布之后；而环会被前端在闭合
+  那处拒掉），② callee 分析已失败（编译本来就在告错）。两种都已是失败编译，“跳过”就是正确语义 —— 没有可等的东西，
+  因此**不引入等待机制**（先前计划的“发布状态 ＋ 条件变量 ＋ 广播 ＋ 同线程不自等”一并撤销）。
+  处置：只订正措辞——`Zcu.z_frame_ty_of` 的文档与 `decodeStationSite`/`expandSpawnOne` 两处查询点的注释原来说
+  “帧可能在另一个线程还没建好”，改成实测事实，并写明**若上游哪天把主队列并行化，这个 skip 必须改为 wait**（否则从
+  “环的诚实回答”变成“合法程序的误拒”）。本条**关闭**。
 
 ### D46 `@spawn` 递归（自 spawn / 互 spawn 环）被扩展守卫拒绝，尽管 spawn 的子帧不嵌进父帧 · 可用性/正确性 · 中危
 
