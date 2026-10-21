@@ -1792,6 +1792,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `7faae793` | D48 | `Air.isZResidueTag`/`isZPlantedTag`/`hasZTag`、`countZPseudos`/`firstResidueTag`/`assertEmitOrder`、`llvm.zig` 的残留拦截 |
 | `e7200aa4` | D48 后续（纯排版） | 10 处伪指令标签清单改按因果排序，超长守卫折行 |
 | `20342bb7` | D54 | `expandSpawnOne`（两点插入的落空自检） |
+| `1efed6e6` | D55 | `allocStaysOnStack`（错误路改 `try`，与 D51 统一） |
 
 ## 覆盖表（第二轮）
 
@@ -1804,7 +1805,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U29 | 2450–3160 | `ZSnapshot`、assert 族、`Survey`、`expandDrive`、`decodeDriveChain` | ✅ 已读 | `d5f17fdb` |
 | U30 | 3337–4185 | `driveActorInner`、`Arm`/`PseudoLoc`/`sameBody`/`CondArm`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`singleBodyWindow`/`ownBodyOf`/`writeOwnBody`、`drainRangeOf`/`ownerBodyOf`/`writeDrainBody`/`writeSwitchBody`/`writeBodyAt`、`spliceAtLoc`/`clobberPseudo`、`expandResumeOne`/`expandCancelOne` | ✅ 已读 | `3e63feb1` |
 | U31 | 4216–4726 | `expandSpawn`、`expandSpawnOne` | ✅ 已读 | `e5e9d86b` |
-| U32 | 4726–5900 | `lowerTries`、`spillAnalyze`、`allocStaysOnStack`、`pseudoReadsStayInRun`、`blockStaysOnStack`、`payloadWindow`、`auditPrintedOperands*`、`walkUser`、`RefWalker` | ⬜ | — |
+| U32 | 4726–6290 ＋ 6543+ | 标签集与 comptime 审计、`TryLowered`/`FlatPlan`、`OrderWalk.walk`、`lowerTries`、三条晋级判据（`spillAnalyze`/`allocStaysOnStack`/`blockStaysOnStack`/`pseudoReadsStayInRun`）、`payloadWindow`、`scanUnreportedRefs`/`dataHoldsRef`/`auditPrintedOperands*`、`walkUser`/`placeReads`/`collectBodyTagged` | ✅ 已读 | `93ba0a83` |
 | U33 | 5900–6500 | `planBuild`、`planAudit`、`PseudoLoc`、投递分级 | ⬜ | — |
 | U34 | 6490–7340 | `Emitter` 全 struct | ⬜ | — |
 | U35 | 7340–7883 | `dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`、`lowerBody` | ⬜ | — |
@@ -2442,3 +2443,82 @@ id”这条错误断言。
 - **分配大小与 `Task.free` 的闭环**：头部存 `alloc_align` 与 `alloc_size` 两个 32 位字段，`frame_start` 由
   `alignForward(task_size, alloc_align)` 现算而不落表 ⇒ 驱动侧与 `free` 各自按同一函数重算，不存在"存了一份偏移、
   改了一处忘另一处"的面（与"取址即 `use_shape`"同族的口径）。
+
+## U32 记录（4726–6290，＋ 6543 起的操作数走查散件）
+
+范围：`LowerWriter` 的写助手、`FlatPlan`/`TryLowered`、六张标签集与两份 comptime 审计、`SpillPlan`/`OrderWalk`
+（`walk`/`record`/`childBodyId(Aux)`/`isBodyMember`）、`countReads`/`noteAllocStore`、**`lowerTries`**、
+`LivenessSubject`/`parentBody`/`commonLoopBody`/`subjectRedefinedBefore`/`useIsLoopCarried`/`stationRunsAfterUse`、
+`buildUsersIndex`、**`spillAnalyze`**、`AllocDemote`/**`allocStaysOnStack`**、**`pseudoReadsStayInRun`**、
+`brNamesContainer(Live)` ＋ 单测、**`blockStaysOnStack`**、`allocUseIsPlainAccess`、`air_data_payload_bytes`/
+`narrow_window_tags`/`code_cited_window_tags`/`payloadWindow`、`dataHoldsRef`/`reportMissedRef`/`scanUnreportedRefs`、
+`auditPrintedOperands(Gated)`/`auditSkips`；顺序走查的契约件 `walkUser`/`relinkSiteArgs`/`placeReads`/
+`surveyBodyRef`/`collectBodyTagged` 一并读（它们不在本区间但本单元的三条判据全靠它们）。
+`planBuild`/`planAudit`（6364–6543）留给 U33。读到指纹 `93ba0a83`（D55 修后的重建；本段其余部分在
+`e5e9d86b` 上读，两者之间只有 `allocStaysOnStack` 那一行）。
+
+**五问**
+
+1. **目的**：本单元是"计划 → 帧"之间的分析层：①六张标签集把"哪些 tag 是容器／进寄存器／不发射／不读／
+   保留空记录"各写在**一处**，两份 comptime 审计保证不漏不重；②`OrderWalk` 把扁平化后的发射顺序写下来
+   （容器的子体先于其后的成员），让"定义支配使用"可以用位置比较回答；③三条晋级判据（跨挂起溢出、
+   局部留栈、容器留栈）＋ 伪指令结果的 run 判据，全部是数据流而非形状；④载荷窗口 ＋ 漏读引用审计，
+   让"操作数走查"的答案在三个判据里可以当证据用。
+2. **只覆盖声称的路？** 逐条核过：
+   - `OrderWalk.walk` 必须与发射器下潜**同一批 tag**——`check-walk-lockstep.py` 就是这条的锁门
+     （读数 `visit=218 live=222 abstract=4 extra_rows=34`）；`planAudit` 再拒掉读不回成员的体。
+   - `record` 把 `seg_of`/`pos_of` 写进稠密表，`seg_of` 取"当前已见站点数"⇒ 同 run 的读落在同一个号上；
+     D46 的设计修正（`spawn_calls`：占位置、不开段）在 `walk` 的 `.@"z_call"` 臂里逐字可见。
+   - `try` 四臂都要求 `try_lowered` 有项；顺序也核了：`orderWalkFor` → `lowerTries`（填表）→ `planWalk`
+     （`walk` 读表）⇒ 走查看到的是替身对，不是原 try。
+   - `subjectRedefinedBefore` 只枚举**本 body 自己的成员**（`surveyBodyMembers` 不返回后代）⇒ 注释里
+     "子体内的写不算屏障"由构造成立，`tests/loop-carried-local.zig` 的第二个形状就是它的见证。
+   - `allocStaysOnStack` 的三处"看不到的引用"口径一致：站点的实参副本（`site_of` 逐项比）、未枚举引用
+     （`unreported_ref` 标记 ＋ `dataHoldsRef` 探针）、走查弃权（`visitor`）——三者都走保守方向（留帧）。
+3. **新契约**：`InstTable.get` 越界答"没有"（表在 `planWalk` 按当时的指令数定尺，之后 append 的指令一律无位置）；
+   `AllocDemote` 七变体把"为什么留帧"变成可计数的普查（首个原因对外、其余只进日志，`demote: loop_carried=9`
+   就是这么来的）；`payloadWindow` 由**反射**取成员宽度，`narrow_window_tags`/`code_cited_window_tags` 由
+   `check-air-data-lockstep.py` 从 `Air.zig` 反推比对。
+4. **自检前件**：`spillAnalyze` 在 `buildUsersIndex` 之前拍的 `view` 仍然有效——两者都不往 AIR 追加
+   （D42 的检查在这里是"无事发生"，已核）；`LayoutSignature` 重建时带走 `try_lowered` 与 `slot_of`
+   ⇒ 不会重复造替身、也不会重排槽号；`pseudoReadsStayInRun` 的 `run_seg = seg_of(pseudo) + 1` 与
+   `record` 的"先记段号、再记站点"次序一致。
+5. **锚点**：`tests/loop-carried-local.zig`（屏障半边）、`tests/container-slot-loop-carried.zig`、
+   `tests/value-block-slot-ladder.zig`、`tests/yield-slot-ladder.zig`（run 判据三档）、
+   `brNamesContainer` 的单测（四条臂：投递／携带／无关／comptime 操作数）。失败路径的锚点仍是
+   `work/tmp` 的 census 探针 ＋ 拒降腿的 `demote:` 读数。
+
+**发现：D55（已修）**——见下节。
+
+### D55 `allocStaysOnStack` 在"已有降级决定"后吞掉走查的 `OutOfMemory`/`AnalysisFail`，与 D51 立的口径相反 · 错误处理 · 低危（今天不可达）
+
+- **症状**（原 `5791-5796`）：`walkUser(...) catch |err| { if (first == null) return err; break :scan; }`。
+  即：一旦某条规则已经触发过（`first != null`），后续走查返回的**错误**被当成"再扫也没用"而丢掉。
+- **与 D51 的关系**：D51（2026-10-21，办公室）刚把 `abiSizeSema` 的 `OutOfMemory`/`AnalysisFail` 从"当成形状不符"
+  改为**一律上抛**，理由是 OOM 必须传播、`AnalysisFail` 的契约是"错误已报到"。本处是同一文件里最后一处反向处置。
+  第一轮 U16 读过此处并记为"有意为之（不能再把降级翻成编译错误）"——那条判断说的是**弃权**（`refs.ok == false`），
+  而代码里的 `catch` 抓的是**错误**，注释也把两者当成一件事。
+- **可达性**：今天**不可达**。`Walker.visit` 虽然声明 `Zcu.SemaError!VisitResult`，但它不返回错误——`.collect`
+  的分配失败被折成 `ok = false`，其余模式都是纯读。所以这个 `catch` 是死路，吞不掉任何真实失败。
+- **为什么仍然改**：这正是本项目接受 D53/D54 的理由——不变量今天成立不是不写守卫的理由；而这里更直接，
+  同一个函数的另一条错误路（`try spill.ty_of.put`）已经在传播，读代码的人会以为"分析失败可以容忍"。
+  改法：`try walkUser(...)`（弃权路仍在下面处理），注释改写为"弃权只在已有决定后停扫、错误一律传播"，
+  顺手删掉因此不再被 `break` 使用的 `scan:` 标签。
+- **证据**：构建 ＋ 四条腿全量（正 557/557、拒 63/63 ＋ 18 闸、单元 66/66、探针 8/8）。按 D51 的先例，错误路径
+  不设新钉（没有程序能触发它）；变异验证也不适用——要触发得先给 `Walker.visit` 造一条错误路，那是另一件事。
+
+### 记录级观察（U32，不算发现）
+
+- **四处 `std.debug.assert` 落在本单元的"值位置"上**：`InstTable.set` 的边界、`setFresh` 的边界与"空槽"、
+  `UsersIndex` 的同类，外加 `Survey` 的 `parent < body_id`。本仓的口径（`assertAlways` 的 doc）明说这类
+  "值位置／`orelse`／`else =>`"的自检应恒开，而这四处用的是会被 ReleaseFast 编掉的 `std.debug.assert`。
+  今天没有风险：stage3 恒 Debug，且 `planWalk` 按当时的指令数定尺。留作**策略项**——把它们换成恒开检查要付
+  每条记录一次比较，代价可忽略，但属于"哪些自检必须恒开"的一次统一裁量，不单独改。
+- **`OrderWalk.record` 用 `set`（后写覆盖）而不是 `setFresh`**：单成员归属由 `Survey` 登记时的 `setFresh` 保证，
+  所以这里不需要再断言一次。但若将来有第二个走查路径登记同一成员，`pos_of` 会**静默**取后一次的位置（而 `order`
+  里会出现两次），位置比较随之失真。与上一条同属"自检强度"的话题。
+- **`lowerTries` 的重写是 O(tries × 指令数)**：每个 try 对全表每枚指令走一次 `walkUser(.replace)`（替身不在任何
+  body 里，无法用反向索引）。语料里每个体的 try 数很小，故未进性能弧；若将来遇到"一屏 try"的形状，这里是二次项。
+- **`LayoutSignature.verify` 里那条展开后走查用 `catch continue` 吞掉错误**：与 D55 同类，但它是**检查**而非判据，
+  且只在 spawn 重建路上跑；今天走查不产生错误，所以这条吞并同样不可达。记在这里，免得将来给 `visit` 加错误路时
+  把这条检查悄悄削弱。
