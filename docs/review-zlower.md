@@ -1837,6 +1837,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U45 | AIR 支撑面 | `Air.zig` 标签与查询、`print.zig`、`types_resolved`、`Legalize`、`Liveness`/`Verify` | ✅ 已读 | `1f3d2a10` |
 | U46 | 后端面 | `codegen/llvm.zig` 的 z 处理与残渣回退、五个被裁后端 ＋ C 后端的回退臂、`-fno-llvm`/`-ofmt=c` 的裁剪行为 | ✅ 已读 | `4a44a205` |
 | U47 | 类型身份面 | `InternPool` 的 `is_z_fn` 与两处实例化传递、`Type.isZFn`/`actorAbiHiddenStart`/`fmt`、Sema 声明期返回改写 | ✅ 已读 | `e4f78767` |
+| U48 | 状态面 | `Zcu` 的 z 边表/单例生命周期与锁、pass 调用点、单线程事实、回滚与发布-撤回 | ✅ 已读 | `67eb2857` |
 
 ## U25 记录（1–460）
 
@@ -3726,3 +3727,87 @@ head 标签"（`z_lower.zig:7481–7500`，注释写明"what follows this case i
   矛盾的 "Asserts the type is a function"。改后该行超宽，按 `zig fmt` 的块状写法折行。
   验证（源码改动 ⇒ 四条腿全量）：`run-tests.sh` 557/557、`run-reject.sh` 65/65（注解 66 匹配、
   mismatch 0）、`run-unit.sh` 69/69、`check-guard-coverage.sh` 25/25 gaps=0；指纹 `fbd83716…`。
+
+## U48 记录（状态面：`Zcu` 的 z 边表生命周期、锁与单线程事实、pass 调用点）
+
+范围：`src/Zcu.zig`——z 字段与锁说明 186–231、deinit 2847–2856、`zUserRetTypeOf` 4088–4105 ·
+`src/Sema.zig`——`zGetActorRetTy` 6931–6976、`zRecordUserRetTy` 7040–7070、`zGetTaskTypes` 7180–7290
+（`z_task_ty` 发布）、`z_ctx_validated` 发布 7440–7462、drain 记录 7630–7645、`z_call_edges`
+7768–7812 · `src/z_lower.zig`——terminal hook 断言 610–640、body 前置断言 1365–1375、station 帧查找
+1855–1885、回滚写回 2600–2615、`drainRangeOf` 3905–3920、spawn 头断言 4575–4590、帧发布 9010–9022 ·
+`src/Zcu/PerThread.zig`——UserRet 缺失 panic 2838–2850、pass hook 3038–3046 · `src/Compilation.zig`——
+唯一 job 执行点 5010–5018。
+
+**五问**
+
+1. **目的**：z 语义有六份**跨阶段**状态没法放进 InternPool——帧类型（spawn 与站点要用，且要在自身
+   站点展开前发布）、UserRet（类型里的返回是 ActorRet）、任务头类型、drain 区间、`z_call` 边、两个
+   单例（ActorRet 类型、`@Task()` 头类型、已验证的 ctx 类型）。它们要活过"分析 → pass → 代码生成"，
+   还要在失败/回滚时**不留下悬空状态**。
+2. **只覆盖声称的路？** 逐项核过：
+   - **deinit 完整**：五张表全部 deinit，`z_call_edges` 的**内层 list 逐个 deinit**（2849–2856）——没有
+     只放 map 外壳的漏法。
+   - **锁的纪律**：所有写入/读取都取 `comp.mutex`（Sema 8 处取锁点与 6 处写入一一对应；`z_lower` 在
+     1873／2605／3911／9490 等处读也取锁；帧表写入 9017–9021 取锁）。没有"某处忘了锁"。
+   - **`z_task_ty` 的免锁发布是必要条件**，不是偏好：`zGetTaskTypes` 内要先做声明分析（ctx 类型、
+     `std.ztask.Task` 实例化），而那条分析自己会取 `comp.mutex`；所有 7 个调用点都遵守"先取任务类型、
+     后取锁"（7055–7056 的注释把规则写在 `zRecordUserRetTy` 里），因此发布槽只能在锁外写。
+   - **`z_ctx_validated` 是三项一体的断言**：分析期在"建/驱动任务的站点"发布（7440–7462），pass 在
+     三处对比身份（terminal hook 633、body 前置 1373、spawn 头 4581），不一致即 `ice`——把"Sema 已经
+     校验过 hook 签名"从注释变成被检查的事实。
+   - **回滚不留悬空**：`ZSnapshot.restore` 先把 `air_extra` 缩回并在同一临界区把 drain 区间写回
+     （2600–2615），否则 rollback 会让偏移指向已丢弃的字节；`dropFrameKeys` 负责把已发布但最终拒收的
+     帧键删掉（9011 注释）。
+   - **单线程事实**：`Compilation.zig:5010–5018` 是 `processOneJob` 的**唯一**调用点，恒传
+     `PerThread.Id.main`；`Zcu.z_frame_ty_of` 的长注把"缺表 = 环或已失败、不是竞态"论证建立在这条事实上，
+     并要求"若将来并行，跳过必须改成等待"——与 station 查找处 `ensureFuncBodyUpToDate` 的重入语义
+     （1855–1866：重入即环，Sema 在闭合环的那次调用上拒绝）一致。
+3. **新契约**：三份"单例"各有归属——`z_actor_ret_ty`（锁内懒发布）、`z_task_ty`（锁外幂等发布，调用点
+   规则保证不在锁内调 `zGetTaskTypes`）、`z_ctx_validated`（分析期发布、pass 断言，免锁的理由是读写同在
+   分析线程）；`zUserRetTypeOf` 是 UserRet 的唯一查询口（func → owner_nav → 泛型 owner_nav 三级回退），
+   全 miss 由各调用点决定"用户错误 / decline / `ice`"（PerThread 的选法是 `panic`：缺失意味着 body 会对
+   着 ActorRet 做 return/try 检查，比崩更糟）。
+4. **自检有效性**：锁纪律一致（见上）；回滚写回与 `dropFrameKeys` 把"发布-撤回"闭合；`z_ctx_validated`
+   的三处身份断言把跨阶段依赖变成 ICE。**脆弱面（记而不改）**：文档把锁的理由写成"multithreaded
+   analysis"，而本仓分析是单线程；`zGetTaskTypes` 的注释仍说"调用它时 `comp.mutex` 已持有"，实际 7 个
+   调用点都改成了"先取锁前推导"——两条都属理由漂移（D75／D76），结论（免锁、幂等发布）仍然正确。
+5. **锚点**：`tests/` 里所有 spawn/站点/drain 用例（帧表与 drain 区间的活路）、`tests-reject/` 的
+   `rej-zfn-recursive{,-indirect}.zig`（环的拒绝在 Sema，pass 只是 backstop）、`tests/ctx-on-finish.zig`
+   （`z_ctx_validated` 的正例），以及本单元新增的锁点清单（Sema 8 处、`z_lower` 4 处、帧发布 1 处）。
+
+**发现：D75（`z_ctx_validated` 的读者/时机说明错）＋ D76（锁理由整族漂移）——见下节。**
+
+## D75 `z_ctx_validated` 的免锁理由点错了读者与时机 · 文档准确性 · 低危
+
+**症状**：`src/Zcu.zig:218–225` 写"Written on every `zGetTaskInfo` call and **read after analysis**, so
+it takes no lock: … **the only reader is codegen**, which runs after this compilation's last analysis"。
+实际读者是 `z_lower.zig` 的 633（terminal hook）、1373（body 前置断言）、4581（spawn 头断言）——
+三处都在**分析期**、与被写的 Sema 同一线程；代码生成从不读这个槽（`grep z_ctx_validated` 只有 Zcu
+字段、Sema 写、z_lower 三读）。
+
+**为什么改**：这句话把"同线程读写"（强保证）说成"跨线程但时序靠后"（弱保证，且本仓的代码生成线程
+与后续分析**并行**，所以原话若为真反而是不安全的）。它的结论（免锁）对，依据错；后续任何人按这句话去
+推理跨线程可见性都会走偏。
+
+**处置候选**：改写为实述——"分析期发布（建/驱动任务的站点），读者是 pass 在同一线程上的三处断言；
+分析在本仓是单线程（`Compilation.zig:5017` 恒 `Id.main`），所以免锁；若将来并行，这三处读必须重新论证"。
+
+## D76 锁的理由整族漂移：写着"multithreaded analysis"，本仓只有单线程 · 文档准确性 · 低危
+
+**症状（三处同族）**：
+1. `Zcu.zig` 的 `z_fn_user_ret_types`／`z_fn_task_types`／`z_call_edges`／`z_drain_ranges` 四张表都注
+   "Guard: comp.mutex (multithreaded analysis)"；
+2. `z_lower.zig:3908–3909`（`drainRangeOf`）注"the map's other writer is a **concurrent analysis of a
+   different function**"；
+3. `Sema.zig:7260–7266`（`z_task_ty` 发布）注"no lock is available anyway -- `zRecordUserRetTy` reaches
+   this function with `comp.mutex` already held"——该前件已不成立：`zRecordUserRetTy` 先把任务类型算完
+   再取锁（7055–7056 的注释就是这条规则），7 个调用点全部如此。
+
+**事实**：`Compilation.zig:5010–5018` 是 `processOneJob` 的唯一调用点，恒传 `PerThread.Id.main` ⇒ 分析
+（含 pass）严格单线程；四张表的读者也全在分析线程（pass 或 Sema），代码生成不读它们。锁本身**一致地
+取**（Sema 8 处、`z_lower` 4 处），所以没有竞态、没有正确性问题，只是"为什么加锁"的文字与本仓不符。
+
+**处置候选**：(a) 三处统一改成"锁保留给将来可能并行的分析队列；今天 `processOneJob` 只在 `Id.main` 上
+跑（`Compilation.zig:5017`），读者与写者同线程，锁无竞争"；`z_task_ty` 那段改成实述（免锁是因为发布
+幂等、且调用点规则要求不在锁内推导任务类型；不要写已不成立的"已持有锁"）。(b) 只改 `z_task_ty` 那段。
+建议 (a)：四张表的锁注释是同一族的同一个理由，分散着改只会留下半句真话。
