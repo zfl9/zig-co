@@ -1817,7 +1817,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U35 | 7460–8060 | `blockTargets` 族、`VerifyVisibility`、`dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`/`zFnTaskType`/`naturalPtrType` | ✅ 已读 | `c0200f73` |
 | U36 | 8132–8372 | `planBegin`、`orderWalkFor`、`LayoutSignature`（capture/verify）、`planWalk` | ✅ 已读 | `9acc76f6` |
 | U37 | 8372–8900 | `emitPlan` 前半：计划层→站点解码→投递三档→容器/局部/产额槽→跨挂起分析 | ✅ 已读 | `dd20e838` |
-| U38 | 8900–9504 | `emitPlan` 后半：帧定稿与发布、spawn 展开＋签名核对、序言、体展开、派发、尾巴、`verifyEmittedBody` 回填 | ⬜ | — |
+| U38 | 8900–9504 | `emitPlan` 后半：帧定稿与发布、spawn 展开＋签名核对、序言、体展开、派发、尾巴、`verifyEmittedBody` 回填 | ✅ 已读 | `8f327130` |
 | U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⬜ | — |
 
 ## U25 记录（1–460）
@@ -2879,3 +2879,100 @@ store 落在发射器的续行（同一段）里 —— 这是"栈档 = 同一�
   这不是零散顺手改：八处是 D57 同族的一次补扫，扫法（grep 关键词 + 逐个读整段）写在这里以便下次复用。
 - **顺带更正的行号**：覆盖表 U38 原写 8900–**9495**，实际文件 9504 行（D61 的注释增行后没回填）；深夜交接档
   §七 的行号同理偏 2–24 行，那份是冻结合同的日期档，不改写，以本表为准。
+
+## U38 记录（8900–9504：`emitPlan` 后半——帧定稿到 `verifyEmittedBody` 回填）
+
+范围：帧定稿（`frame.audit` ＋ 字节/填补普查）→ **发布**（D46 A′，两把键）→ **spawn 展开 ＋
+`LayoutSignature` 核对**（含计划层重建）→ **序言**（帧访问、结果指针、参数/局部/返回指针的重定向、溢出材料、
+`loop_switch`/值容器/站点结果/产额的 slot 指针、入口派发）→ **`emitBody`** → 双尾 → `verifyEmittedBody` →
+取消排水接线契约。读到指纹 `8f327130`（D62 之后的注释树；行为面与 `dd20e838` 逐字相同）。
+
+**五问**
+
+1. **目的**：把前半段算出的档位变成具体指令，并在交回 Sema 之前自证结构。三件事的顺序是硬约束：
+   **先定稿并发布帧**（spawn 站点要按子帧定量）→ **再展开 spawn 并重建计划层**（展开会往体里拼接材料，
+   旧计划描述的是展开前的体）→ **最后铺序言与体**（所有 slot 指针都落在派发之前，所以支配每个续行）。
+2. **只覆盖声称的路？**
+   - 展开的触发条件是"全 AIR 还有 `.z_spawn` 标签"，不是"还有未跳过的站点"：被跳过（decline）的 spawn 留在
+     原地 ⇒ 展开后长度不变 ⇒ 不重建；随后发射器的 `.z_spawn` 臂按名拒绝整体。两条路指向同一次失败。
+   - 重建的所有权是单向移动：`try_lowered` 与 `spill.slot_of` 搬出→置空→重建后搬回（`defer` 防二次释放），
+     `survey`/`plan`/`spill`/`order_walk` 先 deinit 再重建，`spawn_calls` **不重采**（见观察）。
+   - 序言三轮重定向（用户参数；局部 ＋ `ret_ptr`；溢出 def）都铺在**任何标签之前**，替换引用的定义支配所有
+     读者；每轮收尾都用 `dataHoldsRef` 复查"走查漏掉的引用"，漏一条就 `reportMissedRef` ＋ 拒绝。
+   - 站点实参要三条一起才覆盖全：`walkUser` 走内层调用表、`site_of` 的 `args` 槽单独改写、`placeReads` 里
+     再由 `relinkSiteArgs` 补一次。缺任一条，实参副本就会指着没被铺出的指令。
+   - 栈档的"同一个驱动内写完读"落在**指针**上而不是一条 caller-side store 上（见 U37 开放问题）：调用方只造
+     指针材料（栈档在入口区 alloca、帧档在续行现场派生），写是子体通过结果指针自己做的那一次。
+3. **新契约**：
+   - 发布写两把键（`func_index` 与 `owner_nav`）；`owner_nav` 是**同 owner 实例共享的单槽**（U30/U31 记过），
+     `dropFrameKeys` 对称删两把，最坏退化是多算一次 `ensureFuncBodyUpToDate`。
+   - 重建**不重跑** `lowerTries`（替身已在 AIR 里），且 `planWalk` 必须早于 `layout.verify`——段表按重建时的
+     AIR 长度定尺，展开新增的指令才有段号。
+   - `LayoutSignature.verify` 里真正有牙的是三条：`pc_ty`、`sites`、`spill_defs`。`sites` 相等等价于
+     "站点集合与顺序不变"，而展开只往体内拼接**非站点**材料（展开合成的是 field_ptr/store/bitcast/call/
+     ptr_add/load/cmp/switch_br/cond_br/br/z_label/wrap_errunion_payload），所以段号编号随之不变——前半段
+     做的档位决定（`alloc_stack`/`station_stack`/`block_stack`/`yield_direct`）因此仍成立。其余五条见 D63。
+   - 排水接线契约：`z_drain_ranges` 记录过的每个站点都必须出现在 `emitter.drains_used` 里，否则 **ice** 而不是
+     decline（decline 会被读成"这个形状不支持"，而它其实是漏接线的 bug）。
+4. **自检前件**：
+   - `frame.audit()` 在发布前把槽组边界与槽表对平，此后所有帧访问都由这些边界派生。
+   - `assertPrologueSeeded` 在站点 setup 铺完后立刻跑（pc ＋ 每个形参槽）：漏写一个槽在发射处就暴露，不必等
+     resume。序言那份（参数槽）在参数循环里同理。
+   - 产额直接档对 `task_ty_opt.?` 的解包有上游门：`yield_slot_req` 非空而 task 类型缺失时已按 `yield-task-ty`
+     拒过，且 `yield_direct ⊆ yield_slot_req`。
+   - 参数循环用**展开前的** `main` 找 `.arg`、用**展开后的** `inst_count` 做重定向：两者都对——参数不会被
+     拼接，而拼接材料里的实参引用必须被重定向（内层首驱调用的用户实参正是指着那批 `.arg`）。
+   - `placeReads` 只对没有直接投递形状的站点跑（`station_slot_req`）；直接投递的体里伪指令不被铺出，所以多一个
+     消费者就会读出未定义值——由 `uses == 1 and all_reads == 1` 拦住。
+5. **锚点**：`tests/spawn-self-recursive.zig`、`spawn-mutual-recursive.zig`（发布→展开→重建）、
+   `tests/cancel-drain-two-sites.zig`（排水契约）、`tests/value-block-slot-ladder.zig` 与
+   `tests/yield-slot-ladder.zig`（三档投递）、`tests/stress-promote-many.zig`（局部提升）、
+   `perf-wide-arms-400`（体数，量的是本段的 `childBodyId`/`drainBodyFor` 线性扫描）。
+
+**U37 留的开放问题（已解，不是发现）**：栈档站点结果的"写"不是调用方的一条 store，而是**子体通过结果指针
+自己写的那一次**；调用方只造指针。三种档位的指针材料分别是：栈档＝入口区 alloca（`emitPlan` 在帧段就把它
+append 进 `z_main`，每次驱动重跑入口区 ⇒ 指针是本驱动的新地址）；帧档＝在站点续行现场 `field_ptr` 派生（与
+读同段）；直接投递＝消费者自己的位置。所以"栈档＝同一驱动内写完读"由三件事共同保证：入口区重跑（地址新鲜）、
+`pseudoReadsStayInRun`（读都在 `seg_of+1`）、子体在本次调用的 done 路上写入。U37 记录里"那条 store 落在续行"
+把"指针材料的段"写成了"写的段"，实质结论不变。**无发现。**
+
+**发现：D63（待裁定）**——见下节。
+
+### D63 `LayoutSignature.verify` 的五条清单比对是自比（恒真），而它想防的"展开引入需要帧槽的构造"无人检查 · 自检有效性 · 低危
+
+- **症状**：`capture` 把 `alloc_insts`/`station_slot_req`/`value_blocks`/`yield_slot_req`/`loop_switch_insts`
+  dup 进签名；`verify` 把这五份与 `lists.*.items` 比——而 `emitPlan` 在 capture 与 verify 两处传的是**同一批
+  `ArrayList.items`**（`alloc_insts` 等从头到尾只采集一次），所以五条 `std.mem.eql` 恒为真。
+- **与 doc 的冲突**：`verify` 的 doc 写 "Every comparison names the fact that differs, because a hit here means
+  the expansion and the frame disagree about a slot"，读起来这八条都在守帧；实际只有 `pc_ty`、`sites`、
+  `spill_defs` 三条能命中。
+- **为什么今天不出事**：帧**故意不重建**（调用方已按发布出去的帧给子任务分配过），所以展开必须不改变槽需求；
+  而 `sites` 相等（真检查）＋"展开只合成非站点材料"（读代码可知）已经把站点集合钉住，`spill_defs` 把
+  "现在必须跨挂起"的值钉住。五张表本身也确实不会变——但它们**没被验证**，只是被假设。
+- **危害**：这是"检查读起来很强、实际恒真"的那一类，比没有检查更糟：下一个改动展开合成物的人会以为"加了
+  帧槽需求会被这道门拦住"，而它不会。与 D53/D54 同族（静默面），但这里连静默都不是，是假阳性保证。
+- **处置候选**（都要用户裁定，本段不改）：
+  - **(a) 一条标签白名单**：在 `verify` 末尾那个"扫展开新增指令"的循环里，先断言每条新增指令的 tag 属于
+    "展开会合成的那一组"（`call`/`store`/`load`/`field_ptr`/`bitcast`/`ptr_add`/`cmp`/`switch_br`/`cond_br`/
+    `br`/`z_label`/`wrap_errunion_payload`/`optional_payload` 等），不含 `.alloc`/`.z_yield`/带值
+    `.block`/`.loop_switch_br`/`.ret_ptr`/`z_call`。这一条就把"五张表不可能变"从假设变成**机证**，且失败是
+    响亮 ICE；顺带还能把那条扫描里"走查弃权就 `continue`"的洞补上（不认识的 tag 直接失败）。
+  - **(b) 重建后重新采集四条纯扫描**（局部/值容器/产额/loop_switch）并真比对。`station_slot_req` 带着决策
+    （`countReads` ＋ 三档阶梯），重新采集要复制一套判据，不建议。
+  - 无论选哪条，五条自比都应从 `verify` 里消失或改成"输入不变"的断言——留着伪装成守门最危险。
+
+**记录级观察（U38，不算发现）**
+
+- **"`spawn_calls` 不重采"的理由比实际强**：展开成功后那条内层 `z_call` 已被就地改成 `dbg_empty_stmt`
+  （`live_tags[zcall_idx] = .dbg_empty_stmt`），所以重采只会收集到"被跳过的 spawn"，集合与展开前等价。保留
+  展开前的集合仍然更省更安全，但 U36 记录里"重采就丢掉豁免"的说法描述了一个被 clobber 抹掉的状态。
+- **`verify` 的段扫描有两处 `continue`**（走查报错、走查弃权）：检查因此可能漏掉一条真正跨段的读。D63(a) 的
+  白名单能把"弃权"变成硬失败，比现在好；这也是 U32 记录里那条"与 D55 同类"的落点。
+- **`spawn_sites` 用全 AIR 标签计数、`expandSpawn` 用体扫描定位**：一个不在任何体里的 `.z_spawn` 会让计数
+  非零却什么都不展开（今天不可达——Sema 切掉的是内层调用，不是伪指令）。计数也可以顺手做成 `survey` 的副产物。
+- **序言三轮重定向都是"对全 AIR 每条指令调一次 `visit(.replace)`"** ⇒ O(参数数 × 指令数)。参数少，未进性能弧；
+  若将来出现"参数很多"的形状，这里是二次项。
+- **`emitStation` 的 doc 里 "resets the child counter"** 指子帧的 pc 槽（写 0），"counter" 容易被读成站点
+  计数器；纯文案，留待一次批量收口。
+- **`main`（展开前的体拷贝）在展开后仍被用于两处**：找 `.arg`、拼 `z_main` 首部。两处都只认 `.arg`，
+  拼接不会动它们，所以过期无害；但这是一个"过期切片仍然可用"的例子，值得在 doc 上写明它只用于参数。
