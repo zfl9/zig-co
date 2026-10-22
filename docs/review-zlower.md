@@ -4133,3 +4133,18 @@ pure 作用域内），说明**没有漏掉现存违规**，但规则的"活着"
 "是否扫净"从记忆变成断言；约 40 行，复用现有 `bounded()`/`IDENT`，不引入新依赖。
 (b) 另立 `check-retired-names.py` ＋"退役名清单"文件并接进 `run-reject.sh` 电池：覆盖更广（能抓历史
 遗留），但需要一份逐名维护的清单且要回溯补齐，成本高于 (a)。建议 (a)。
+
+### D82 处置（2026-10-22，`d4dda88e`）
+
+- 新增 `--verify-sweep <old[,old…]> [--except <prefix>]`：读 `git ls-files`（受控文件即纪律的边界，
+  二进制/不可解码文件跳过），按同一 `bounded()` 规则统计旧名残留，**有残留即 `exit 1` 并逐条打印
+  `file:line: name`**（默认最多 40 行，超出折叠为 `... and N more`），末尾一行给出总数与涉及文件数。
+  与改名模式互斥（混用报错"run it after the per-file renames"），非 git 工作树直接拒绝（而不是"扫 0 条
+  通过"）。21k 文件约 3.3s。
+- **双向验证**：已退役的 `z_user_ret` 今天只存活在**叙述该改名**的记录里——`--except docs/` 下
+  `sweep: OK`，不加豁免则 `exit 1` 并列出 9 处 3 个文件；**活名字** `machine_ret_ty` `exit 1` 列出 4 处
+  2 个文件；混用参数与非仓库目录各报专用错误。
+- 文档侧把两步序列写进 `work/tools/README.md`、`docs/conventions.md`（工具表）、
+  `docs/zpass-port-checklist.md`（命名节），使"改完必扫"成为流程的一部分。
+- 备注：`AGENTS.md` §6.4 是该纪律的权威表述，本次未改（属用户文件）；其原文"要把每一处引用扫掉"现在
+  有了可执行断言。
