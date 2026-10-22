@@ -1834,6 +1834,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U42 | Sema 交叉面 | 隐藏参数、`funcCommon` 注册、`analyzeCall` 的 z 分支、IES 影子实例、强制门 | ✅ 已读 | `f5fe060c` |
 | U43 | `Zcu` ＋ `std` | `Zcu` 的 z 槽位/表、`lib/std/ztask.zig` | ✅ 已读 | `87deb7f6` |
 | U44 | AstGen z 面 | 两个保留字、隐藏形参、分类扫描、五个原语与排水发射、ZIR 载荷/打印 | ✅ 已读 | `61934309` |
+| U45 | AIR 支撑面 | `Air.zig` 标签与查询、`print.zig`、`types_resolved`、`Legalize`、`Liveness`/`Verify` | ✅ 已读 | `1f3d2a10` |
 
 ## U25 记录（1–460）
 
@@ -3439,3 +3440,92 @@ otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免
   位读取；`zNoteYield`/`zNoteCall` 不加第三条门。**指纹不变**（本次只改 `docs/`），四条腿读数沿用
   `e4b1c3f4…`；两条探针（`work/tmp/u44/p9-nosuspend-yield.zig`、`pg-zcall-cut.zig`）记录的就是
   "静默无效"的现行行为，行为不变。
+
+## U45 记录（AIR 的 z 面：标签、查询、打印、Liveness、Legalize、类型完成性）
+
+范围：`src/Air.zig` 的 z 标签声明 916–963、载荷 1315–1368、`typeOf` 1695–1701／1735–1747／1759–1762／
+1802–1812、残渣/植入分类与 `hasZTag` 1906–1937、`mustLower` 1942–2022／2150–2170 · `src/Air/print.zig`
+295–320、`writeZSpawn` 777–797、`writeZLabelId`/`writeZCondBr` 798–820、`writeZCallPseudo` 822–828 ·
+`src/Air/types_resolved.zig` 141–201、390–406 · `src/Air/Legalize.zig` 291–298 · `src/Air/Liveness.zig`
+688–691／989–992 · `src/Air/Liveness/Verify.zig` 585–588 · 门禁侧 `src/codegen.zig:88–102`、
+`src/Compilation/Config.zig:357–370`、`src/Zcu/PerThread.zig:4479–4519`、`src/dev.zig:334–337`、
+`build.zig:237–249`。
+
+**五问**
+
+1. **目的**：AIR 是 Sema 与后端之间唯一的契约面。z 面在这里分三件事：**十个标签的分类**（七个待展开的
+   残渣：`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/`z_task`/`z_task_ty`，三个 pass 自己产给后端
+   的植入标签：`z_label`/`z_br`/`z_condbr`）、**查询答案的唯一出处**（`typeOf`、`mustLower`、`isNoReturn`
+   经由 `.noreturn` 分组、`typeOfIndex`），以及**Codes/校验层的"看不到"声明**（Liveness 全标
+   `unreachable`、Legalize 原样放行、类型完成性逐字段查）。
+2. **只覆盖声称的路？** 十个标签在六个穷举 switch 里各有一处落点，且**两套分类拼起来正好是全集**：
+   `isZResidueTag`(7) ＋ `isZPlantedTag`(3) ＝ `hasZTag`(10)，由 `z_lower` 的锁步测试枚举全部
+   `z_` 前缀标签并钉住 7/3 两个计数（新增标签会立刻变红）——这条锁步是 U45 面上最结实的东西。
+   逐个核对：
+   - **`typeOf`**：`z_resume`/`z_cancel`/`z_spawn` 在 ty_pl 组（显式存 R 型）、`z_yield`/`z_task` 在 ty_op
+     组、`z_label` 恒 `.void`、`z_br`/`z_condbr` 恒 `.noreturn`（与上游 `br`/`cond_br` 同组）、`z_call` 取
+     ty 里显式存的 UserRet（`ActorRet` 是被调者 ABI 返回）。**唯一 `unreachable`** 是 `z_task_ty`，而它
+     **从不产生**（`Sema.zirZTaskTy:7711–7719` 直接返回 interned 类型值；另两个类型值节点
+     `z_resume_arg_ty`/`z_ctx_init_args_ty` 连 AIR 标签都没有）。该结论台账已有记录（R3 批次
+     "`z_task_ty` 从不产生 ⇒ 各处全是防御项"，`docs/review-report.md:834`），本次复核确认仍成立。
+   - **`mustLower`**：残渣里只有**副作用**成员必降（`z_call`/`z_spawn`/`z_resume`/`z_cancel`，外加
+     `z_yield`——挂起是副作用，不能因结果未用被剪掉）；`z_task`/`z_task_ty` 归纯值组；植入的三枚
+     **必降**（BB 边界与终结子副作用）。这正是 R2-25 的处置，复核无漂移。
+   - **`print.zig`**：`z_call` 只打 `ty + args_len`（孤儿 inner `.call` 的索引不打印）、`z_spawn` 打全五个
+     引用 ＋ init 实参数组、`z_label`/`z_br` 共用一个 `id=` 打印（载荷同构）、`z_condbr` 打 cond ＋ t/f。
+     `z_yield`/`z_task`/`z_task_ty` 走 `writeTyOp`、`z_resume`/`z_cancel` 走 `writeTyPlBin`。
+   - **`types_resolved`**：`z_call` 那一臂不只查自己（R 型），还**钻进孤儿 inner `.call`** 查 callee ＋ 全部
+     实参（Sema 把 inner call 切出块流，没有 body 走得到它，pass 却要吃它的 callee/args）；`z_spawn` 查
+     allocator/call/alloc ＋ 两个可 `.none` 的 ctx 引用 ＋ 尾部 init 实参；`z_condbr` 查 cond；
+     `z_label`/`z_br` 无可查（id 是立即数）；`z_task_ty` 是空臂。
+   - **Liveness/Verify**：十个标签全在 `unreachable` 组（两处 `matchOperand*`/`analyzeOperands` ＋ Verify 的
+     `verifyBody`）。支撑不是"pass 会展开它们"，而是 `codegen.wantsLiveness` 对
+     `.stage2_llvm` 返 `!air.hasZTag()`：带任一 z 标签的 body 走 deliveness（全量发射），无 z 标签的 body
+     走上游 liveness。**肢体验证**：`-fno-llvm` 在本仓被 `Config.zig` 的 slimming 分支静默改判为 LLVM
+     （`if (target_util.hasLlvmSupport(...)) break :b true;`），实测同源程序 `-fno-llvm` 与 `-fllvm` 的
+     `.text` 段 **md5 完全相同** ⇒ 非 LLVM 后端的 z 臂在本构建里不可达；`dev.check` 对它们本是
+     `@panic("development environment llvm_only does not support feature ...")`（`build.zig:237–249` 把
+     `llvm_only` 定为"永久立场"，`-Ddev=full` 才是上游对照构建）。
+   - **Legalize**：十个标签原样放行（残渣"泄漏即报"由后端兜，植入标签无需合法化），`legalizeFeatures`
+     对 x86_64 等后端本就不在链上。
+3. **新契约**：`hasZTag` 是"这个 body 能不能跑 `Air.Liveness`"的**唯一**判据（不是 `is_z_fn`：普通的、
+   已展开的、部分失败残留的 body 都按同一把尺子量）；`isZResidueTag ∪ isZPlantedTag = z 标签全集` 是
+   `z_lower` 锁步测试钉住的分类完备性；`z_call` 的孤儿 inner call 由 `types_resolved` 负责查，**不**由
+   任何 body 走查负责。
+4. **自检有效性**：锁步测试（7/3 计数 ＋ 互斥断言）、`z_lower` 的"计数与点名用同一谓词"tripwire、
+   `types_resolved` 对孤儿 call 的 tag 断言（`!= .call` ⇒ false）都在正确的层面上。**脆弱面（记而不改）**：
+   Liveness 的三处注释把"到不了"归因于"pass 会展开每一条"，而植入标签恰恰是 pass **造**出来留给后端的、
+   残渣在"分析已失败"的路径上也**会**残留到后端（`zpass-final.md:698` 与 `codegen.zig` 的注释都写对了，
+   代码注释没跟上）——见 D70。
+5. **锚点**：`src/z_lower.zig` 的两条分类测试（`the residue reporter counts and names every pseudo...`、
+   `the residue predicate splits the fork's tags into exactly the expanded and the planted`）、
+   `tests/basic-3yields.zig`（植入标签的实跑）、`tests-reject/` 的残渣拒绝样本，以及
+   `work/tools/check-air-data-lockstep.py`（载荷窗口与 Air.zig 文档锁步）。
+
+**发现：D70（注释把 liveness 豁免归因到错的机制）——见下节。既有处置复核：R2-25（`mustLower`
+副作用分组）、R2-29（`hasZTag` 判据）、R3-15（残渣点名先后）、R3 批次"`z_task_ty` 从不产生"全部仍然成立，
+不重复立项。**
+
+## D70 liveness 豁免的注释归因错机制：三种 z 标签各靠不同的门，注释只说了一种 · 文档准确性 · 低危
+
+**症状**：`src/Air/Liveness.zig:688–691` 与 `:989–992`、`src/Air/Liveness/Verify.zig:585–588` 三处同一句
+注释——"z_* never reaches liveness（LLVM path skips analysis; the pass expands every one pre-codegen）"。
+括号里第二条对**十个标签中的三个不成立**：`z_label`/`z_br`/`z_condbr` 不是被展开的，是 pass 亲手**造**给
+后端当扁平 CFG 用的；而七个残渣里，`z_call`/`z_spawn` 的内层 call 之外，其余成员在"分析已失败"的路径上
+**会**被留在 body 里交给后端兜底（这正是 `llvm.zig` 残留拦截臂存在的原因）。真正让它们到不了 liveness 的
+是 `codegen.wantsLiveness` 的 `!air.hasZTag()`（`src/codegen.zig:96–101`），而那条路的成立还需要
+"本构建只有 LLVM 后端"（`Config.zig` 的 slimming ＋ `build.zig` 的 `llvm_only` 永久立场）。
+
+**为什么值得改**：这段注释是"往 Liveness 里加一条 z 臂是否安全"的唯一现场说明；它现在把**条件性**
+（LLVM 唯一）说成**结构性**（pass 必然展开），并且把植入标签这一类整个漏掉。`docs/zpass-final.md:698` 与
+`src/codegen.zig` 的注释都已写对（扁平 label CFG 不建模 structured CFG；残渣体跳过），代码现场反而落后于
+规范。特指性后果：若有人以 `-Ddev=full` 构建并让 x86_64 跑 z body，读这段注释会以为"反正 pass 展开了"，
+而实际会在 `unreachable` 处 panic（该构建下 `genBody` 对同样十个标签也是 `unreachable`，所以只是换了
+一个 panic 点，但归因更难）。
+
+**处置候选**：(a) 三处注释统一改用规范里的说法（"带任一 z 标签的 body 由 `codegen.wantsLiveness` 的
+`!air.hasZTag()` 排除在 liveness 之外：残渣即便在失败路径上漏下来也被同一判据挡住，植入标签是扁平 CFG 的
+替代品、本模块不建模；此处 fail loud"），并顺手把 `print.zig:299–305` 那句"z_task_ty never reaches the AIR
+dump, so this arm is unreachable"改准（该臂对 `z_yield`/`z_task` 是**防御性**的，因为 AIR dump 只发生在
+pass 之后）。(b) 只在规范里保留、代码注释不动。建议 (a)——纯注释、零行为，四个文件五处，且以规范文本为
+准；改后按注释类改动抽样跑腿。
