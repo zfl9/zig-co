@@ -276,6 +276,31 @@ const TaskHead = struct {
         if (entry_ty.zigTypeTag(zcu) != .pointer) {
             ice("Task head field 'entry' is not a pointer", .{});
         }
+        // The entry signature is the actor ABI: the drive calls through it with exactly three
+        // erased arguments (task, frame, result), and the spawn writes the field with a bitcast,
+        // which accepts any function pointer type. So the parameters are proved here or nowhere.
+        const entry_fn_ty = zcu.typeToFunc(entry_ty.childType(zcu)) orelse
+            ice("Task head field 'entry' does not point at a function", .{});
+        const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
+        const optional_anyopaque_ptr_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
+        const entry_params = entry_fn_ty.param_types.get(ip);
+        if (entry_params.len != 3 or
+            entry_params[0] != anyopaque_ptr_ty.toIntern() or
+            entry_params[1] != anyopaque_ptr_ty.toIntern() or
+            entry_params[2] != optional_anyopaque_ptr_ty.toIntern())
+        {
+            ice("Task head field 'entry' does not take (*anyopaque, *anyopaque, ?*anyopaque)", .{});
+        }
+        // The return leg is compared only once Sema has published ActorRet: a body can be decoded
+        // before any z_fn declaration rewrote its return type, and the drive declines that case by
+        // name (`drive-no-actor-ret`). Everywhere else the published type is the one the drive's
+        // yielded/done comparison is built from, so a different return here would type that
+        // comparison against the wrong enum.
+        if (actorRetTyOf(zcu)) |actor_ret_ty| {
+            if (entry_fn_ty.return_type != actor_ret_ty.toIntern()) {
+                ice("Task head field 'entry' does not return the ActorRet Sema resolved", .{});
+            }
+        }
         return .{
             .state_union_ty = state_union_ty,
             .tag_ty = tag_ty,
