@@ -1829,6 +1829,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `43b7bc5e` | D86 | `on_finish` 是 `z_fn` 时同一诊断报两次：机理候选与决定性实验入账（未改行为） |
 | `355bb2d6` | D87 | 上游文件里四处注释改掉已退役的阶段划分与旧计数 |
 | `dc4a16f2` | D88/D89 | D88：四条用户可达的 z 诊断无钉（含探针形状）；D89：operand audit 的独立性声明对 z tag 不成立 |
+| `27802b4d` | D90 | `.zon` 里出现 `z_call` 的 ICE：注释改成实述（行为维持上游 parity，优雅拒绝留待裁定） |
 
 ## 覆盖表（第二轮）
 
@@ -4460,7 +4461,7 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
   `keyword_z_call` 照常进 AST；`ZonGen.expr` 用 `unreachable` 收它，而注释写"the parser rejects it first"。
 - 上游对照：同类节点（`switch_case`/`assign`/`for_range`…）上游同样是 `unreachable` ⇒ "崩溃"这类不是本 fork 造的；
   **本 fork 造的是触发面**——0.15.2 之前 `z_call` 只是标识符，`.x = z_call f()` 是普通解析错误。
-- 处置：本轮只把注释改成实述（`lib/std/zig/ZonGen.zig`），行为维持上游 parity；若要优于上游，
+- 处置：本轮只把注释改成实述（`lib/std/zig/ZonGen.zig`，`27802b4d`），行为维持上游 parity；若要优于上游，
   候选是把 `z_call`（以及 `fn_proto` 里的 `z_fn`）改成 `compile_errors` 的优雅拒绝。归入"待裁定"。
 
 ### 记录级观察（不是缺陷，别顺手改）
