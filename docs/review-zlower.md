@@ -1854,7 +1854,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U36 | 8132–8372 | `planBegin`、`orderWalkFor`、`LayoutSignature`（capture/verify）、`planWalk` | ✅ 已读 | `9acc76f6` |
 | U37 | 8372–8900 | `emitPlan` 前半：计划层→站点解码→投递三档→容器/局部/产额槽→跨挂起分析 | ✅ 已读 | `dd20e838` |
 | U38 | 8900–9504 | `emitPlan` 后半：帧定稿与发布、spawn 展开＋签名核对、序言、体展开、派发、尾巴、`verifyEmittedBody` 回填 | ✅ 已读 | `8f327130` |
-| U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⏳ 分单元 | — |
+| U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ✅ 由 U39–U43 覆盖（办公室）；本机对账见 U54 | `f5fe060c` / `87deb7f6` |
 | 上游残差 | `src/**` ＋ `lib/std/**`（除 `z_lower.zig`） | 34 个文件、+3343/−82 的 z hunk：钉子在不在（门/语料/结构） | ✅ 已读 | `dc4a16f2` |
 | U39 | Sema 6931–7530 | `zGetActorRetTy`、`zEvalGenericRetTy`、`zRecordUserRetTy`、`zUserRetTyOfInnerCall`/`zUserRetTyOfCallee`、`zSpawnResultAgree`、`zGetTaskTypes`、`zGetTaskInfo`（钩子校验）、保留字段护栏、`zGuardRuntime` | ✅ 已读 | `f5fe060c` |
 | U40 | Sema 7530–8010 | `failZFnOrdinaryCall`、`zirZYield`、`zirZDeferDrain`、`zirZTask`、三个类型节点、`zirZResumeCancel`、`zCallRecordEdge`/`zCallReaches`、`zCallExpand`、`zirZCall` | ✅ 已读 | `f5fe060c` |
@@ -1871,6 +1871,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U51 | 纪律工具之一 | 源码索引／表达式事实／CLI 模式与基线夹具、重命名工具的不变量与覆盖面 | ✅ 已读 | `84a6ddb7` |
 | U52 | 引擎面 | `run.sh` 的判词/绿集/记账不变量、崩溃判定、陈旧指纹、缓存隔离与运行纪律 | ✅ 已读 | `f28eb820` |
 | U53 | 构建面 | `build.sh` 的两种深度与成功才写戳、`source-stamp.sh` 的指纹范围与陈旧判定 | ✅ 已读 | `dd487fce` |
+| U54 | z 栈对账（本机） | U39 三条承重结论逐条实测 ＋ 保留字段护栏五形状探针 ＋ `zSpawnResultAgree`/`zEvalGenericRetTy` | ✅ 已读 | `b003f45e` |
 
 ## U25 记录（1–460）
 
@@ -3084,6 +3085,9 @@ append 进 `z_main`，每次驱动重跑入口区 ⇒ 指针是本驱动的新�
 4. **自检有效性**：pass 的三处 ice 前件由 Sema 保证，U39 核实成立（三处登记都过 `zGetTaskInfo`；无体声明
    不登记，而 z_fn 没有 extern 形式）。`zCheckReservedTaskStore` 的 `z_task_ty == .none` 早退不是漏洞：
    指针的类型只可能来自 `@Task()` 解析，那一步已在本线程发布。
+   （2026-10-22 订正：登记路径已改为只取身份 `zGetTaskTypes`，本条的"三处登记都过 `zGetTaskInfo`"与
+   "那一步已在本线程发布"的归属都不再准确，理由改由"任何 z_fn 体只能经站点到达"承担 —— 见 **U54 / D92**；
+   早退本身经探针实测仍成立，发布点是 `zGetTaskTypes`。）
 5. **锚点**：`tests/ctx-on-finish.zig`（三条终止路都跑钩子）、`tests/task-head-layout.zig`（头预算）、
    `tests-reject/rej-task-head-*.zig` 四条（整头/保留字段/状态载荷/状态续行写入）。
 
@@ -4535,3 +4539,104 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 - `Air/Liveness` 的两处 `unreachable` 与 spec §5.6 一致；"liveness 只服务 `fgIsUnused`/`canElideLoad`"
   这句在本树里实测成立（`src/codegen/llvm.zig:10009-10022` 是唯一消费点）。
 - 未做：`codegen/c.zig` 与四个 arch 后端的 z 臂**没有**编译验证（本构建编不进来），只有"结构上不可达"这一层结论。
+
+## U54 记录（本机：z 栈三条承重结论的对账 ＋ 保留字段护栏的声称逐条实测）
+
+范围：`zGetTaskTypes` 7184（`@Task()` 身份的发布点）· `zGetTaskInfo` 的 `z_ctx_validated` 发布 7479 ·
+`zRecordUserRetTy` 7044 · `zSpawnResultAgree` 7100 · `zEvalGenericRetTy` 6984 · 保留字段三件 7500–7585 ·
+`zGuardRuntime` 7585；pass 侧三个读者 `z_lower.zig:622/633`、`1373`、`4581`；探针九份在 `work/tmp/u59/`。
+读到代码树 `b003f45e`。
+
+覆盖表把 U37+ 挂成 ⏳，但办公室的 U39–U43 已把三处目标读完（`Sema` z 面、`Zcu` 槽位、`lib/std/ztask.zig`），
+所以本机不重读，只做两件事：把 U39 结论里**承重**的三条逐条实测，并补两个从未被任何单元点名的残留
+（`zTaskReservedFieldName`、`zGuardRuntime`）。
+
+**五问**
+
+1. **目的**：`z_task_ty` 与 `z_ctx_validated` 是 Sema→pass 的两个承重槽：前者让 store 边拒保留字段，
+   后者让 pass 敢按"签名已验"去调钩子。本单元检验"每个前件在它被用的那一刻都已成立"。
+2. **只覆盖声称的路？**（逐条实测）
+   - **保留字段护栏的早退**：`zCheckReservedTaskStore` 的 `z_task_ty == .none` 早退声称"这个编译里没有任务头
+     就不必管"。发布点是 `zGetTaskTypes`（7270）而**不是** `zGetTaskInfo`，且 `@Task()` 的任何命名（含形参类型）
+     都要过那里 ⇒ 早退成立。探针 `before.zig`（helper 的 store 先于 spawn 被分析）与 `after.zig`（后于）
+     **都**被拒，说明与分析顺序无关。
+   - **五形状**（都在 z_fn 体内，护栏已激活）：`const p: *@Task() = @task(); p.canceling = true` 拒 ·
+     `@task().state.done = 7` 拒（报 `state`）· `@task().state = .{ .done = 7 }` 拒 ·
+     `@ptrCast` 成 `[*]u8` 后写字节 **过** · 同指针 `@memset` **过**。后两条正是 doc 声明的逃逸。
+   - **按值嵌进别的 struct**：`Wrap{ head: @Task(), pad: u64 }` 的 `w.head.canceling` 与 `w.head.state.done`
+     都拒。原因是走查看的是**每个字段指针的基址类型**（`*Task`），与指针来源无关 ⇒ 只有类型擦除才逃逸。
+   - **`zSpawnResultAgree` 的子集规则与 pass 的用法一致**：payload 必须恒等（pass 的 result 槽只有一种类型，
+     不同 payload 就得插强制转换），错误集按 `actor ⊆ Result` 且 `anyerror` 只在 Result 侧放宽（错误值按
+     全局名字表编码，子集值落进更宽的集合是同一表示）。方向不可反：`actor` 侧 `anyerror`、Result 侧窄 ⇒ 拒。
+   - **`zEvalGenericRetTy`**：泛型的返回类型在实例化时求值（`generic_block` 换成模板的 `Zir`/`InstMap`），
+     推断错误集时用 `declared_ret_ty` 已解析的集合拼回 —— 与 U39 的描述一致。
+3. **新契约**：`z_task_ty` 的语义是"本编译存在任务头类型"，由**第一次 `@Task()` 命名**确立；
+   `z_ctx_validated` 的语义是"根的钩子签名验过"，由**第一个创建或驱动任务的动作**确立。两者都是
+   "首个读者即写者"的幂等 memo，都不加锁（`Zcu.zig:219-236` 的 doc 已写清）。
+4. **自检有效性**：pass 侧只有"存在性"一条 `ice`（`z_ctx_validated == .none`），身份比对在
+   `resolveTerminalHook` 与 spawn 头的 ctx 字段两处 —— 与 `z_lower.zig:1369-1373` 的 doc 一致。
+   但登记路径已换：`zRecordUserRetTy` 现在只取身份（`zGetTaskTypes`），钩子校验全留给站点，
+   于是 U39 item 2/4 的"三处登记都过 `zGetTaskInfo`"不再是事实（见 D92）。
+5. **锚点**：`tests-reject/rej-task-head-field-store.zig`（本单元确认它钉的正是"z_fn 体内"这一种）、
+   `rej-task-head-whole-store.zig`、`tests/spawn-userdata-write.zig`（ctx 可写的正例）、
+   `tests/spawn-result-errset-*.zig` 三例（子集规则）。
+
+**发现：D91（护栏 doc 把"交给别的函数"当逃逸，实测不成立）、D92（台账 U39 的登记路径已过期）——见下两节。**
+
+### 记录级观察（本单元）
+
+- `zGuardRuntime`（7585）名不副实：它 guard 的是"这些原语不能出现在 comptime 里"，读起来像
+  `@setRuntimeSafety` 那一类守卫。doc 写清了，名字没有。候选 `zRequireRuntime` / `zGuardNotComptime`；
+  改名牵连五个调用点，要走 `work/tools/rename-identifiers.py`，本轮只记录。
+- 保留字段名表 `z_task_reserved_fields` 里 `ctx` 缺席，就是"唯一可写"的表达；Sema 按名判、pass 也按名证明，
+  两侧都不按位置，所以两者之间不需要交叉检查 —— 这条 U39 说了，本单元补一句"为什么不需要"。
+
+## D91 保留字段护栏的 doc 把"把地址交给别的函数"列为逃逸，实测那照样被拒 · 文档准确性 · 低危
+
+**症状**：`zCheckReservedTaskStore` 的 doc 说两处逃逸"by construction"：一是"an address that leaves the
+tracked chain by being handed to another function (the callee stores through its pointer parameter)"，
+二是"a write that never reaches `storePtr2` at all (say a `@memset` over the head bytes)"。
+
+**实测**（`work/tmp/u59/before.zig`、`after.zig`、`emb.zig`、`emb2.zig`）：
+
+| 形状 | 结果 |
+| --- | --- |
+| `fn helper(t: *@Task()) void { t.canceling = true; }`，在 spawn 前被分析 | **拒** |
+| 同上，在 spawn 后被分析 | **拒** |
+| `Wrap{ head: @Task(), pad: u64 }` 的 `w.head.canceling` | **拒** |
+| 同上 `w.head.state.done = 7`（穿 bitcast 与 union 载荷） | **拒** |
+| `@ptrCast` 成 `[*]u8` 后写字节 | 过（类型擦除，真逃逸） |
+| 同指针 `@memset` | 过（绕过 `storePtr2`，真逃逸） |
+
+**机理**：走查判定的是**每个字段指针的基址类型**是否就是任务头，与指针从哪来无关。`t.canceling` 的基址
+是 `t`，类型就是 `*@Task()`；`w.head.canceling` 的基址是 `field_ptr(w, 0)`，类型也是 `*@Task()`。所以
+"交给别的函数"本身**不是**逃逸条件——逃逸只发生在类型被抹掉（`[*]u8`/`*anyopaque`/`@ptrCast`）或写入
+绕开 `storePtr2`（`@memset`/`@memcpy`/看不见体的被调者）时。
+
+**危害**：反向的文档偏差。这句把护栏说得比实际弱，读者会以为"传参就破防"，评审时可能"确认"一个假洞，
+也可能为了堵它把判定从"字段名"改成"字段地址不可取"——那会误拒 `@task().canceling` 的读，而读是协作的
+基本手段（doc 自己说的）。低估和高估一样会把人带偏。
+
+**处置候选**：改 doc 那半句，把逃逸写成"类型擦除"与"没经过 `storePtr2` 的写法"两件，并点名探针形状。
+纯注释，按既有裁定不重建、不跑腿。
+
+## D92 台账 U39 的"三处登记都过 `zGetTaskInfo`"已过期：现在登记只取身份 · 记录准确性 · 低危
+
+**症状**：U39 item 2 写"三处都调 `zGetTaskInfo`，所以『每个 z_fn 体下降前 `z_ctx_validated` 已发布』成立"，
+item 4 又用它当自检有效性的依据。现码 `zRecordUserRetTy`（`Sema.zig:7044`）调的是 `zGetTaskTypes`，
+其 doc 明写 "hook validation belongs to the sites that create or drive a task"。
+
+**来历**：拆掉"`z_fn` 声明分析 → 钩子校验 → 回到该声明"的自指环时改的就是这一处（`tests-probe` 之外的
+登记路径），代码与 pass 侧 doc（`z_lower.zig:1373`）都已经按新事实写；只有台账的旧结论停在改之前。
+
+**结论是否仍成立**：成立，但理由换了——不再靠"登记时验过"，而靠"**任何 z_fn 体都只能经站点到达**"：
+`@spawn`/`@yield`/`@task`/`@resume`/`@cancel` 与 `z_call` 五种入口在分析时都会校验上下文，而 z_fn 不能被
+取地址、当 fnptr、export 或普通调用（`tests-reject/rej-zfn-address|as-fnptr|export|direct-call-zfn` 四条钉住）。
+于是可达性归纳：最外层站点必校验，体内的 `z_call` 又把它推给下一层。
+
+**危害**：台账是唯一记录处。理由过期后，下一个人若按 U39 去"恢复 `zGetTaskInfo`"，就会把 D66 那个自指环
+原样复活（那次的症状是声明分析里再进声明分析）。而"结论对、理由错"的记录比"结论错"更难发现——
+它每次被引用都看起来已验证。
+
+**处置候选**：U39 处追加日期行指向本单元（不改旧记录），并在 `zRecordUserRetTy` 的 doc 里补一句
+"登记只取身份，发布靠站点"（若那句已足够清楚则不动）。不涉及行为。
