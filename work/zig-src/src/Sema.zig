@@ -7521,11 +7521,12 @@ fn zTaskReservedFieldName(ip: *const InternPool, task_ty: InternPool.Index, fiel
 /// covers the payload of `state` (`task.state.done = result`).
 ///
 /// Two escapes stay open by construction, both needing alias or range analysis the frontend does not
-/// have, so the documentation states the limit instead of implying the field is safe: an address
-/// that leaves the tracked chain by being handed to another function (the callee stores through its
-/// pointer parameter) and a write that never reaches `storePtr2` at all (say a `@memset` over the
-/// head bytes). A `const` alias stays caught, because the alias still names the field-pointer
-/// instruction; only a copy that crosses a function boundary or bypasses the store path escapes.
+/// have, so the documentation states the limit instead of implying the field is safe: a pointer whose
+/// type has been erased (`[*]u8`, `*anyopaque`, `@ptrCast`) and a write that never reaches `storePtr2`
+/// at all (say a `@memset` over the head bytes). Handing the address to another function is *not* an
+/// escape: the walk reads the base type of each field pointer, so a store through a `*@Task()`
+/// parameter is caught wherever it happens, and so is a head embedded by value in another struct. A
+/// `const` alias stays caught too, because the alias still names the field-pointer instruction.
 fn zCheckReservedTaskStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air.Inst.Ref) CompileError!void {
     const zcu = sema.pt.zcu;
     if (zcu.z_task_ty == .none) return; // no task head in this compilation: nothing to guard
