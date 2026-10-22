@@ -3529,3 +3529,11 @@ otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免
 dump, so this arm is unreachable"改准（该臂对 `z_yield`/`z_task` 是**防御性**的，因为 AIR dump 只发生在
 pass 之后）。(b) 只在规范里保留、代码注释不动。建议 (a)——纯注释、零行为，四个文件五处，且以规范文本为
 准；改后按注释类改动抽样跑腿。
+
+- **2026-10-22 处置 (a)（`ecd14c33`）**：三处 Liveness/Verify 注释与 `print.zig` 的臂注释改写为真实机制——
+  带任一 z 标签的 body 由 `codegen.wantsLiveness` 的 `!Air.hasZTag()` 排除（植入的
+  `z_label`/`z_br`/`z_condbr` 是 pass 造的扁平 label CFG、本模块不建模；残渣只在"分析已失败"时漏到
+  codegen），`print.zig` 那臂则点明它对 `z_yield`/`z_task` 是**防御性**的（dump 只在 pass 之后跑）、真正
+  不可能的只有 `z_task_ty`（Sema 把 `@Task()` 求成 interned 类型值，不造指令）。纯注释、零行为。
+  验证：重建（`8d4ae2c0…`），`run-tests.sh basic zcall zfn` 107/107、`run-reject.sh` 65/65、
+  `run-unit.sh` 69/69、guard coverage 25/25 gaps=0。
