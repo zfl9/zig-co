@@ -3428,3 +3428,14 @@ otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免
 `@spawn`/`@resume` 环、并在 nosuspend 里声明嵌套 z_fn）。(b) 承认方言里 `nosuspend` 无意义：改 langref、
 在 z-guide 记一笔，把关键字降级为无操作。建议 (a)——约 10 行、与既有 defer 门同构，且让 langref 那句承诺
 重新成真；`@spawn`/`@resume`/`@cancel`/`@task()` 保持放行（它们不挂起调用者，已有探针为证）。
+
+- **2026-10-22 裁定 (b)（仅文档：本节与 `z-guide.md` §4）**：方言里 `nosuspend` **无意义**，降级为纯标记。用户裁定：这套是
+  Zig 0.10.1 时期的语料，与 z 原语完全无关联；**`work/zig-src/doc/langref.html.in` 属于上游语料，不改**
+  （只在台账里记明它与本方言无关，不追改上游文档）。
+  **处置**：`docs/z-guide.md` §4 表下加一条提示——`nosuspend`（连同裸 `suspend`/`resume`）是 async/await
+  时代的遗留关键字，是纯标记：既不报错也不限制挂起，`nosuspend { _ = @yield(); }` 与 `nosuspend z_call f()`
+  照常挂起；判断"这段挂不挂起"只看 `@yield`/`z_call` 本身。
+  **不动代码**：`GenZir.nosuspend_node` 仍是标记，只供"嵌套 nosuspend"诊断与 `@call` 的 `is_nosuspend`
+  位读取；`zNoteYield`/`zNoteCall` 不加第三条门。**指纹不变**（本次只改 `docs/`），四条腿读数沿用
+  `e4b1c3f4…`；两条探针（`work/tmp/u44/p9-nosuspend-yield.zig`、`pg-zcall-cut.zig`）记录的就是
+  "静默无效"的现行行为，行为不变。

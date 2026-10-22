@@ -101,6 +101,10 @@ pub const ZTaskContext = struct {
 | `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.yielded`/`.resuming`/`.done`/`.canceled` ✓） |
 | `@task()` | `z_fn` 内 | 取当前任务句柄 ✓（普通函数里用 ⇒ 编译错 ✓） |
 
+> `nosuspend` 关键字（连同裸 `suspend`/`resume`）是 async/await 时代的遗留语料 ✓，与本方言原语**无关** ✗：
+> `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend z_call f()`
+> 照常挂起 ✓（2026-10-22 实测，台账 D69）。判断“这段挂不挂起”只看 `@yield`/`z_call` 本身 ✓。
+
 ## 5. 会被**编译期拒绝**的形状（下列全部有 `tests-reject/` 用例钉子 ✓；除此之外“合法形状被拒”已无已知项，见台账 D17 / D8）
 
 **a) 语言层的“窄拒绝清单”** ✓（spec §5.2 ✓ —— 这三类是**有意**保留的拒绝 ✓）：
