@@ -4053,7 +4053,7 @@ pure 作用域内），说明**没有漏掉现存违规**，但规则的"活着"
 `impure scopes` 数为 0，即 FAIL 并打印"锚点消失，请更新审计"（与 D78 同一修法，`walk-lockstep` 的
 `MIN_*` 是同类先例）。(b) 只做 ①②，不加门限——下次重命名照旧静默。建议 (a)。
 
-### D81 处置（2026-10-22，`3a0dbbdb`）
+### D81 处置（2026-10-22，`d7dea0bc`）
 
 - **删规则**：`impure_borrow`（以 `const … = bodyOf(` 为判据）与 `raw_bodyof`（以 `bodyOf(` 为判据）
   连同文档段一并删除。理由写进文档串：裸 body 切片原语已不存在，`BodyRef` 是 `(end,len)` 且 append
