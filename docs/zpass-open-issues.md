@@ -142,7 +142,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `81f4b24c1942575b7b7360547d407495758eb28b18119a2ef768c4ca6ae152b5`
+指纹 `87deb7f6fef1b1247e69bfb3610420209c27e978db807e6a38901655aad33c7e`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
@@ -204,6 +204,9 @@ append 一条 `.alloc` ⇒ `spawn-self-recursive` 崩在新 ICE 上，回退后�
 （幂等 memo ＋ 读者先自写；加锁会与 `zRecordUserRetTy` 自死锁），并修一处换行残留的重复词——**纯注释**，按裁定
 抽样：`run-tests.sh spawn ctx yield resume cancel` **123/123**、`run-reject.sh task-head` **2/2** ＋ 18 闸 `rc=0`。
 上表四条读数仍记在 `de1210b8` 那棵树上；本指纹只做了抽样，未重跑全量。
+**2026-10-22（`87deb7f6…`，D67）**：`zirZDeferDrain` 的 drain 锚点改为**入口取** ＋ 体分析后用
+`std.debug.assert` 自查（把 AstGen 的"defer 里禁 `z_call`/`@yield`"变成 Sema 侧可检事实），表键也用局部；
+行为逐字不变的硬化，四条腿全量重测（本表读数就在这棵树上）。
 **2026-10-21 深夜交接（`dd20e838` 不变）**：交接档落盘使 doc 计数 199 → 200（本门按运行时 `docs/` 树取
 文件名集，代码树未动、指纹不变的核验依据就是 `.source-stamp` 仍是 `dd20e838…`）。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。

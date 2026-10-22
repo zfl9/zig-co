@@ -1800,6 +1800,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `f2ec7007` | D61 | 两处标记把"第一次 AIR 增长"说错位（分节头写 read-only、Mutation point 写首次改写） |
 | `8f327130` | D62 | 八处注释把已退役的形驱动管线当活概念（"第二条路"/"shape-driven passes"） |
 | `84c5155f` | D63 | `LayoutSignature.verify` 的五条自比换成展开合成物白名单（机证） |
+| `a35356f7` | D64/D65 | 两处 z 槽位（`z_task_ty`/`z_ctx_validated`）的发布论证改实述；修一处换行残留的重复词 |
+| `7c982d6b` | D67 | `zirZDeferDrain` 的锚点改为入口取 ＋ 体后自查（跳文件禁令变成 Sema 侧断言） |
 
 ## 覆盖表（第二轮）
 
@@ -3237,5 +3239,8 @@ otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免
 `std.debug.assert(sema.z_last_zcall == site and sema.z_last_zcall_func == site_func)` 把那条跳文件禁令变成
 自查，后续一律用局部——行为逐字不变，但"以后放开禁令"会硬崩而不是静默错绑；(b) 只补注释。建议 (a)。
 
-
-
+- **2026-10-22 处置（`7c982d6b`）**：取 (a)。进函数先取 `site`/`site_func`，体分析后用
+  `std.debug.assert(sema.z_last_zcall == site and sema.z_last_zcall_func == site_func)` 把那条跳文件禁令
+  变成 Sema 侧的自查，后续一律用局部（表键也一样）。行为逐字不变，所以新增的"钉子"不是用例而是断言＋本来就有的
+  四条 reject 例（`rej-defer-zcall`/`rej-errdefer-zcall`/`rej-defer-suspend`/`rej-errdefer-suspend`）。
+  四条腿全量（`87deb7f6…`）：正例 **557/557**、拒降 **63/63 ＋ 18 闸**、单元 **69/69**、探针 **8/8**。
