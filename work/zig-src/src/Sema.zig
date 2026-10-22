@@ -7567,6 +7567,13 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     const zcu = sema.pt.zcu;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_drain;
     const drain_body = sema.code.bodySlice(inst_data.index, inst_data.len);
+    // The anchor names the `z_call` site this instruction follows in the ZIR stream, so it belongs
+    // to the point before the body analysis below -- that analysis is exactly where "now" stops
+    // being this instruction's position. AstGen bans `z_call` (and `@yield`) inside defer/errdefer,
+    // so the body cannot move the anchor; the assertion turns that cross-file rule into a checked
+    // fact instead of a reason to read the slot late.
+    const site = sema.z_last_zcall;
+    const site_func = sema.z_last_zcall_func;
     var sub = block.makeSubBlock();
     defer sub.instructions.deinit(sema.gpa);
     // A drain body is closed by a trailing `.break_inline` exactly like a defer body, so the walk
@@ -7576,9 +7583,10 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
         error.ComptimeBreak => {},
         else => |e| return e,
     };
+    std.debug.assert(sema.z_last_zcall == site and sema.z_last_zcall_func == site_func);
     // Empty drains never reach here (AstGen skips emission); degrade to a skip.
     if (sub.instructions.items.len == 0) return .void_value;
-    if (sema.z_last_zcall == .none or sema.z_last_zcall_func != sema.func_index) return .void_value;
+    if (site == .none or site_func != sema.func_index) return .void_value;
     // Record the members the way every other AIR body is recorded: as an `air_extra` slice of
     // instruction indices. That makes the drain a body the lowering can table and label like any
     // other, so its members reach the emitter through the same walk -- and the cross-suspend
@@ -7594,7 +7602,7 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     defer zcu.comp.mutex.unlock();
     try zcu.z_drain_ranges.put(sema.gpa, .{
         .func = sema.func_index,
-        .site = sema.z_last_zcall,
+        .site = site,
     }, .{ .off = off, .len = @intCast(members.len) });
     return .void_value;
 }
