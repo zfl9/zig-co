@@ -3622,3 +3622,11 @@ head 标签"（`z_lower.zig:7481–7500`，注释写明"what follows this case i
 
 **处置候选**：(a) 补上同一条查询（一行，行为不变，让"每个终结子都守约"成立）；(b) 只把观察写进注释。
 按 D69 的裁定精神（不为不可达路径加半吊子守卫），建议 (b)，除非将来 pass 不再改写 loop-switch 分派。
+
+- **2026-10-22 处置 D71 (a)（`920947c3`）**：六处回退臂注释换成共用一句（"unreachable here；残渣已报/已展开，
+  植入的三枚是 pass 的扁平 CFG、只有 LLVM 实现，本构建把其余后端全裁掉"），x86_64/wasm/riscv64/sparc64/
+  c.zig/aarch64 `Select.zig` 逐字一致。纯注释、零行为。
+- **2026-10-22 处置 D72 (b)（`920947c3`）**：`llvm.zig` 的 `.switch_dispatch` 臂加注释说明它是唯一不查
+  `zTerminatorFollowedByLabel` 的 noreturn 臂及原因（pass 把 loop-switch 的 `switch_dispatch` 改写成
+  `z_condbr` 链 ＋ `z_br`；仍带它的 body 要么是普通函数、要么是被降级拒绝且已失败的体），**不加守卫**。
+  验证：重建（`a3fea351…`），`run-tests.sh basic zcall zfn cancel spawn` 160/160、`run-unit.sh` 69/69。
