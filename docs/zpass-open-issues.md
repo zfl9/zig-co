@@ -142,7 +142,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `dd20e8384ec7326f73262c493ce3e8f9aa323fdd06d3bd69922c7da083a21fd9`
+指纹 `8f327130fd146e4be1f69983e3c381adb0c54be4b963da59d73c7a62f686f167`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
@@ -189,6 +189,11 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 **2026-10-21 凌晨（`dd20e838…`，D61）**：两处分节标记把"第一次 AIR 增长"说错位——分析段头写着
 `read-only` 却以 `lowerTries`（每次下降追加两条替身）开头，`Mutation point` 又声称"AIR 改动从这里开始"。
 顺序本身是对的（替身必须先于走查存在），改的是措辞。纯注释，行为面零变化，四条腿全量重测。
+**2026-10-22（`8f327130…`，D62）**：八处注释把已退役的形驱动管线当活概念（"第二条路"/"falls back"/
+"shape-driven passes"），全部改为实述——纯注释，行为面零变化，按**用户裁定**（注释与排版改动不必全量）抽样：
+`run-tests.sh spawn switch resume cancel drain` **107/107**、`run-reject.sh zfn residue` **16/16** 且 `rc=0`，全局闸
+绿（`pseudo residue check: OK`、`guards=30/25/0/5`、`air data … arms=195`、`source doc refs 0 over 171`）。
+同一笔把覆盖表 U38 的区间从 8900–9495 更正为 8900–**9504**（文件实际行数）。
 **2026-10-21 深夜交接（`dd20e838` 不变）**：交接档落盘使 doc 计数 199 → 200（本门按运行时 `docs/` 树取
 文件名集，代码树未动、指纹不变的核验依据就是 `.source-stamp` 仍是 `dd20e838…`）。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。

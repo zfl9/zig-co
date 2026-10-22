@@ -1798,6 +1798,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `10548a68` | D59 | 支配区间补三条单测（菱形／环＋自环／无前驱块），单元 66→69 |
 | `27c95fcf` | D60 | `LayoutSignature.verify` 补写扫描范围与另一半的归属（`spill_defs` 比对） |
 | `f2ec7007` | D61 | 两处标记把"第一次 AIR 增长"说错位（分节头写 read-only、Mutation point 写首次改写） |
+| `8f327130` | D62 | 八处注释把已退役的形驱动管线当活概念（"第二条路"/"shape-driven passes"） |
 
 ## 覆盖表（第二轮）
 
@@ -1816,7 +1817,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U35 | 7460–8060 | `blockTargets` 族、`VerifyVisibility`、`dominatorIntervals`/`intersectDominators`、`verifyEmittedBody`、`resolveIesUnion`/`zFnTaskType`/`naturalPtrType` | ✅ 已读 | `c0200f73` |
 | U36 | 8132–8372 | `planBegin`、`orderWalkFor`、`LayoutSignature`（capture/verify）、`planWalk` | ✅ 已读 | `9acc76f6` |
 | U37 | 8372–8900 | `emitPlan` 前半：计划层→站点解码→投递三档→容器/局部/产额槽→跨挂起分析 | ✅ 已读 | `dd20e838` |
-| U38 | 8900–9495 | `emitPlan` 后半：帧定稿与发布、spawn 展开＋签名核对、序言、体展开、派发、尾巴、`verifyEmittedBody` 回填 | ⬜ | — |
+| U38 | 8900–9504 | `emitPlan` 后半：帧定稿与发布、spawn 展开＋签名核对、序言、体展开、派发、尾巴、`verifyEmittedBody` 回填 | ⬜ | — |
 | U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⬜ | — |
 
 ## U25 记录（1–460）
@@ -2850,3 +2851,31 @@ U36 = 计划层的四个声明（8132–8372），U37 = `emitPlan` 前半（计�
 store 落在发射器的续行（同一段）里 —— 这是"栈档 = 同一个驱动内写完读"的最后一块拼图，但它写着的位置要等 U38 把
 `emitStation` 的 done 路读完才能钉死：直接投递档没有这条 store（子任务直接写消费者位置），栈/帧两档有。
 不先假定，读到再做结论；若发现写入点与"同段"判据不对应，那就是一条真发现而不是注释问题。
+
+## D62（2026-10-22，办公室）：八处注释把已退役的形驱动管线当成活概念 · 文档漂移 · 中危
+
+- **来路**：D57 修掉"decline 之后还有第二条路"的五处说法，但清扫不完整。把 `z_lower.zig` 按
+  `shape-driven|second road|falls back|decline by name` 全文件再扫一遍，仍剩八处同类文字：
+  - "第二条路"族四处：`ZSnapshot` 的 doc（原 2534，"leaves its pseudo-instructions for the caller to
+    **decline by name**"）、`expandDrive`（原 3226）与 `expandSpawn`（原 4213）的"**declines the body by name**
+    instead of reaching the backend"、`emitPlan` 尾巴（原 9465）的"declines and **falls back** instead of
+    reaching the backend as a broken module"。
+  - "形驱动还在读同一份视图"族四处：`FrameAccess` 的 doc（原 1231-1235，"the **shape-driven rewrites** around
+    them interleave …"）、`ParamLoad` 的 doc（原 1252-1254，"the unit **both the leaf and the compositor** hand
+    to their operand rewriter (the rewriter stays **per body kind**)"）、`visitStationArgs`（原 2125-2127）与
+    `walkUser`（原 6544）的"would change the view **the shape-driven passes** were written against"。
+- **为什么错**：形驱动路已退役，两相合并后只有一条路。实际行为是 `zLowerFnBody:1474` 的
+  `unclaimed_residue`／`unclaimed_empty` ⇒ **报错**：残留伪指令点名 tag，被回滚的体点名 decline 理由；后端
+  `zPseudoResidue` 是到不了的兜底。而 `emitFrameAccess`/`emitParamLoad` 各只有**一个**调用点（都在
+  `emitPlan` 内），操作数改写者也只有一个（`placeReads` ＋ 序言内联的那一轮），没有"按体种类分开"这回事。
+- **危害**：与 D57 同一误读面——"被拒 = 退化成慢路"。`falls back` 那句最硬：它是这四句里唯一把后果直接写反的。
+  另四处会让读者以为还有另一套消费者需要维护，从而在改动 `visit`/`walkUser` 的边界时做错的取舍。
+- **改法**：八处全部改为实述——后果写"报错并点名"，机制写"`visit` 只回答单条指令自己的载荷，需要看到站点实参的
+  扫描显式走 `visitStationArgs`/`walkUser`"，归属写"唯一调用点"。`ParamLoad` 一句同时点明序言会把参数的每个使用
+  改指向这条 load（含 `site_of` 的实参副本），这才是它真实的下游。
+- **证据**：纯注释，行为面零变化；构建得指纹 `8f327130…`，按**用户裁定**（注释/排版改动不必全量）抽样：
+  `run-tests.sh spawn switch resume cancel drain` **107/107**、`run-reject.sh zfn residue` **16/16 ＋ rc=0** 且全局
+  闸绿（`pseudo residue check: OK`、`guards=30/25/0/5`、`air data … arms=195`、`source doc refs 0 over 171`）。
+  这不是零散顺手改：八处是 D57 同族的一次补扫，扫法（grep 关键词 + 逐个读整段）写在这里以便下次复用。
+- **顺带更正的行号**：覆盖表 U38 原写 8900–**9495**，实际文件 9504 行（D61 的注释增行后没回填）；深夜交接档
+  §七 的行号同理偏 2–24 行，那份是冻结合同的日期档，不改写，以本表为准。
