@@ -3964,7 +3964,7 @@ error set is rejected).`（`container-readonly-cross`、`nested-spawn-two-level`
 `tests/zfn-fs-write.zig` 的死指针（指向正例孪生）。纯注释，不动用例体与断言。(b) 顺手把这些用例改成
 `!T` 推断集——会改变被测形状，超出文档修整的范围，不建议。建议 (a)。
 
-### D80 处置（2026-10-22，`3ed9a575`）
+### D80 处置（2026-10-22，`99eb0861`）
 
 - 13 处 NOTE 改成实述："错误集在此显式写出，好让 spawn 签名共用同一个根结果类型；z_fn 的推断集也支持
   （`tests/zfn-inferred-errset-fs-write.zig`）"。复核对应用例的 `ZTaskContext.Result` 确实与写出的集合
