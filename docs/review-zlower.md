@@ -3180,4 +3180,62 @@ otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免
 "在进度"状态（`z_ctx_validated` 三态：未验/在验/已验），内层重入跳过、外层报真正的签名错。建议先 (a)，
 (b) 待裁定。
 
+## U42 记录（Sema 交叉面：隐藏参数、注册四象、`z_fn` 位传播、强制门）
+
+范围：`z_hidden_param_count` 8413 · `CallArgsInfo.trailing_undefs`/`count()` 8465–8492 · `analyzeArg` 的
+隐藏形参填充 8507 · `analyzeCall` 的 z 门 8620 · IES 返回类型回退 36559 · 泛型实例出生时的 `is_z_fn` 位
+（`InternPool.getFuncInstance` 9668 / `getFuncInstanceIes` 9812）· `funcCommon` 的 `z_user_ret` 块 10813–10900 ·
+`zirBuiltinCall`/`zirCall` 的双层禁普通调用 · `coerceExtra` 顶部的 z_fn 强制门 29968 · `funcCommon` 读取
+`.is_z_fn` 27007 · AstGen 侧的隐藏形参追加与四条禁令（4440–4466）。
+
+**五问**
+
+1. **目的**：把"z_fn 是另一种函数"这件事摊到上游的每一个交叉面上：参数计数、泛型实例、推断错误集、强制转换、
+   声明分析。每一面都要么显式分支，要么有理由保持不变。
+2. **只覆盖声称的路？**
+   - **隐藏形参**：类型是 AstGen 追加的无名 `*anyopaque`/`*anyopaque`/`?*anyopaque`（位置语义，布局无关）；
+     `analyzeArg` 对 `real_arg_idx >= num_args` 的实参填 `undefValue(声明的隐藏类型)`，`count()` 把
+     `trailing_undefs` 算进总数。三个站点（`zirZCall`/`zirZFieldCall`/`zirZSpawn`）都设 3，且都先把用户侧
+     元数核一遍再交给 `checkCallArgumentCount`（否则报错会带出隐藏形参的数目）。
+   - **四个象限都登记了 UserRet**：非泛型＋显式（`z_user_ret` 的 nav 块 ＋ `zRecordUserRetTy` 双键）、
+     非泛型＋IES（`func_decl` 的 IES 块）、泛型＋显式（实例出生）、泛型＋IES（实例出生 ＋ 影子实例双键）。
+     四路都调 `zGetTaskInfo`，所以 `z_ctx_validated` 在"体被下降"之前总已发布（U39 的第 4 问）。
+   - **`is_z_fn` 位随实例化传播**：`getFuncInstance` 与 `getFuncInstanceIes` 都从 generic owner 复制该位，
+     否则泛型 z_fn 实例会看起来像普通函数、普通调用得以进闸（静默 ABI 错）。
+   - **IES 的返回类型回退**：z_fn 声明返回是 ActorRet，`ip.errorUnionSet(ActorRet)` 会读到错字段；
+     `resolveInferredErrorSetOfFunc` 改从 `zUserRetTypeOf(func_index)` 取 union，其余形状不变。
+   - **强制门**：`coerceExtra` 顶部按 `isZFn` 位拒绝跨类转换（告警专用——真正的拦是类型恒等：`is_z_fn`
+     是 FuncType 的一部分，两边的 interned index 不同）；`z_fn`→函数指针退化在门的下方根本到不了。
+   - **普通调用的三层禁**（`zirCall`/`zirBuiltinCall`/`analyzeCall`）用一个助手统一文案；`analyzeCall` 那层
+     用 `operation != .@"z_call"` 作为唯一豁免口——三处 `z_call` 站点都传 `.@"z_call"`。
+3. **新契约**：`z_hidden_param_count` 的唯一来源是 `AstGen`（Sema 转引），`Zir`/`InternPool`/`z_lower` 都不再
+   定义第二份；隐藏形参的**位置**语义（task/frame/result）由 AstGen 的追加顺序与 pass 的回填顺序对齐。
+4. **自检有效性**：`zCallExpand` 的"上游只 append"依赖由 `assert(block.instructions.items.len >= call_start)`
+   点名；`coerceExtra` 的门只是诊断，真正的约束是类型恒等（即使门被绕过，`eql` 也不会相等）。
+5. **锚点**：`tests/zfn-generic-*.zig`（八个泛型交叉例）、`tests/zfn-inferred-*.zig`、
+   `tests-reject/rej-zfn-*.zig`（递归、跨挂起推断集、强制面）、`tests-fail/fail-call-zmodifier.zig`。
+
+**发现：D67（drain 锚点在体分析之后读取，安全只靠 AstGen 的禁令）——见下节。**
+
+### D67 `zirZDeferDrain` 在体分析**之后**读 `z_last_zcall` 锚，安全性仅由 AstGen 的"defer 里禁 z_call"提供 · 脆弱面 · 低危
+
+**症状**：`zirZDeferDrain` 先 `analyzeBodyInner(&sub, drain_body)`，然后才读
+`if (sema.z_last_zcall == .none or sema.z_last_zcall_func != sema.func_index) return .void_value;` 并拿
+`sema.z_last_zcall` 做表键。锚的语义是"本函数在这条指令**之前**的最后一个 `z_call` 站点"，而读取点却在
+一段任意分析之后。
+
+**机理**：唯一写锚的是 `zCallExpand`（`sema.z_last_zcall = pseudo`）。今天不会出事，因为 AstGen 在
+`zCallExpr` 里用 `z_defer_depth > 0` 硬禁了 `z_call`-in-defer/errdefer（`@yield` 同样禁），所以 drain 体里
+不可能出现本函数的 z_call。这是一个**跳文件契约**：Sema 侧的代码形状（读在分析之后）只在那个禁令成立时
+正确；将来若放开"defer 里可以 z_call"（例如把取消时的派生调用当特性），锚会静默绑到内层站点上——
+`z_drain_ranges` 的 `(func, site)` 键会被错站覆盖，取消臂插错或丢掉一段 defer。
+
+实测确认：`z_call` 写在 `defer` 体内直接报 `error: z_call inside defer or errdefer`（AstGen:10414），所以该形状
+今天不可达；这条发现的价值在于"不可达"是另一份文件保证的，而读取点没有把它变成自查。
+
+**处置候选**：(a) 进函数就取锚（`site`/`site_func` 两个局部），体分析之后用
+`std.debug.assert(sema.z_last_zcall == site and sema.z_last_zcall_func == site_func)` 把那条跳文件禁令变成
+自查，后续一律用局部——行为逐字不变，但"以后放开禁令"会硬崩而不是静默错绑；(b) 只补注释。建议 (a)。
+
+
 
