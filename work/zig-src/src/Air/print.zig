@@ -296,9 +296,10 @@ const Writer = struct {
             // args_len).
             .@"z_call" => try w.writeZCallPseudo(s, inst),
 
-            // z-pass primitive pseudo-instruction printing (mainly for --verbose-air verification of
-            // Sema emission).
-            // z_task_ty never reaches the AIR dump, so this arm is unreachable.
+            // z-pass: residue pseudo-instruction printing. A dump only runs after the pass, so
+            // reaching here means the body kept one anyway -- the case where analysis already failed
+            // and the backstop reports it. Only `z_task_ty` cannot appear: Sema evaluates `@Task()` to
+            // an interned type value and creates no instruction for it.
             .z_yield,
             .z_task,
             .z_task_ty,
