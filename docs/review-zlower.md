@@ -1841,6 +1841,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U49 | 门禁面之一 | `run-reject.sh` 校验电池、注解检查、guard 覆盖与 allowlist、pseudo-residue 门、两道锁步门的谓词自检 | ✅ 已读 | `564d6f7e` |
 | U50 | 门禁面之二 | 环形携带／投递阶梯／调度形状／操作数审计／借用审计的锚点与门限面 | ✅ 已读 | `449a5e2c` |
 | U51 | 纪律工具之一 | 源码索引／表达式事实／CLI 模式与基线夹具、重命名工具的不变量与覆盖面 | ✅ 已读 | `84a6ddb7` |
+| U52 | 引擎面 | `run.sh` 的判词/绿集/记账不变量、崩溃判定、陈旧指纹、缓存隔离与运行纪律 | ✅ 已读 | `f28eb820` |
 
 ## U25 记录（1–460）
 
@@ -4148,3 +4149,72 @@ pure 作用域内），说明**没有漏掉现存违规**，但规则的"活着"
   `docs/zpass-port-checklist.md`（命名节），使"改完必扫"成为流程的一部分。
 - 备注：`AGENTS.md` §6.4 是该纪律的权威表述，本次未改（属用户文件）；其原文"要把每一处引用扫掉"现在
   有了可执行断言。
+
+## U52 记录（矩阵引擎 `run.sh` 与四个包装器）
+
+范围：`work/run.sh:1–466`（引擎全文）、`run-tests.sh`／`run-reject.sh`／`run-probe.sh`／`run-bug.sh`／
+`run-unit.sh` 的包装关系。
+
+**五问**
+
+1. **目的**：一个引擎跑四个矩阵（`tests`／`tests-reject`／`tests-probe`／`tests-bug`），套件身份只经两个
+   ENV 变量传递（`ZIG_CO_SUITE_DIR`／`ZIG_CO_SUITE_MODE`），判词表固定为
+   `PASS|REJECT|COMPILED|RUNFAIL|TIMEOUT|CRASH`，绿集由 MODE 决定（forward: PASS，reverse: REJECT）。
+   摘要行形状统一，并在末尾用一条**记账不变量**（`counted==total` 且 `other==0`）保证"没有判词会静默消失"。
+2. **只覆盖声称的路？**
+   - **崩溃判定两条腿**：`rc>=128`（SIGABRT/SIGSEGV/被 OOM killer 杀的 SIGKILL 都要算）＋日志里的
+     `panicked|internal compiler error|llvm error|segmentation fault|reached unreachable`；后者先滤掉
+     `--verbose-air` 的 AIR 转储行（`Begin/End Function AIR` 与 `%数字` 开头），否则 dump 里的
+     `OperationAborted`/`unreach` 会假阳。
+   - **判词唯一性**：每个 case 的 OUT 文件必须恰好一条判词形状的行，否则记 RUNFAIL 并列出 stray 行
+     （调度/输出污染的兜底）。
+   - **陈旧判定**：`source-stamp` 指纹与 `build.sh` 记录比对，源码变了就拒绝跑（`ZIG_CO_ALLOW_STALE=1`
+     显式放行）；时间戳不能代替指纹（git pull／切分支会改 mtime）。
+   - **缓存隔离**：项目私有 `.zig-cache`／`.zig-global-cache`（本 fork 与 stock zig 都报 0.15.2，全局缓存
+     会串味）；二进制 sha256 作为 `Z_STAMP`，编译器内容一变就整目录清空；两档容量预算按"整目录丢弃"
+     而不是删单条（`o/` 名与 `z/` 条目无静态映射）。
+   - **运行纪律**：同套件 pid 锁（并发会踩"最新 N 个保留"的删除与符号链接改写）、按数量保留日志、
+     `RUN_ROOT` 剩余空间 <4G 直接退出 3、`TMPDIR` 收敛到项目内并 2h TTL、每例编译/运行预算
+     （注释明确记录"60s 与 900s 判词一致"，超时即真挂）。
+   - **诊断面**：红例直接打印编译错误行／崩溃栈尾／运行输出尾，完整日志留在 RUN_DIR。
+3. **新契约**：判词词表与摘要形状被 `classify()`、四个包装器与全部门禁脚本共同消费；每例证据文件名固定
+   为 `t_<case>.c.log`（门禁脚本按此读取）；套件目录下**只有顶层 `*.zig` 是案例**（`tests/lib/` 不是）。
+4. **自检有效性**：记账不变量、stray 判词守卫、崩溃假阳过滤、陈旧指纹门都是"防静默"的机制，且都有
+   注释说明为什么必须存在。两处**缺口**见 D83／D84。
+5. **锚点**：`work/log/run-<short>.pid`、`work/log/run-<short>` 符号链接、`work/log/.test-cache-stamp`、
+   `t_<case>.{c,r}.log`；探针：`work/tmp/u50/{nomatch,privroot}.log`。
+
+**发现：D83（私有 `RUN_ROOT` 会把“最新一次运行”的符号链接指成悬空）＋ D84（过滤关键字零命中时退出 0，
+打错字读作全绿）——见下节。**
+
+## D83 私有 `RUN_ROOT` 的运行把 `work/log/run-tests` 指成悬空链接 · 引擎 · 低危
+
+**症状**：`run.sh:98` 用 `ln -sfn "$(basename "$RUN_DIR")" "$LOG_DIR/run-${SHORT}"`——链接目标是
+**basename**，隐含假设 `RUN_DIR` 就在 `$LOG_DIR` 下。四道门禁（`check-carrier-reach.py`、
+`check-delivery-ladder.py`、`check-dispatch-shape.py`、`check-operand-audit.py`）都以
+`ZIG_CO_RUN_ROOT=work/log/gate-*` 跑 `run-tests.sh`，于是：
+
+  `ZIG_CO_RUN_ROOT=work/log/gate-test ./work/run-tests.sh zcall-method-syntax`
+  ⇒ `work/log/run-tests -> run-tests-1022-175343`，而该目录其实在 `work/log/gate-test/` 下 ⇒ **悬空**。
+
+引擎头部把这条链接描述为"引擎保持指向最新一次运行的符号链接"，而 `run-reject.sh` 每次都会跑这几道门，
+所以 `work/log/run-tests` 在正常流程里**长期是坏的**。今天没有工具按它找日志（`docs/zpass-open-issues.md`
+用 `ls -td work/log/run-tests-*`，门禁脚本读自己私有根的 `dirs[-1]`），因此危害限于"人按链接找不到最新
+日志"以及"最新运行的指向在一段时间内是错的"。
+
+**处置候选**：(a) 建议——链接目标改为**相对 `LOG_DIR` 的真实相对路径**：
+`ln -sfn "$(realpath --relative-to="$LOG_DIR" "$RUN_DIR")" ...`（GNU coreutils，已实测
+`realpath --relative-to=work/log work/log/gate-test/x` ⇒ `gate-test/x`）；`RUN_ROOT` 在仓库外时得到
+`../..` 形式的路径，仍然正确。(b) `RUN_ROOT != LOG_DIR` 时不改全局链接——会把"最新"留在旧运行上，语义
+更差。建议 (a)，一行改动。
+
+## D84 过滤关键字零命中时 `run.sh` 退出 0：打错一个字母就是"绿" · 引擎 · 低危
+
+**症状**：`total=0` 时引擎打印 `no cases matched in <dir>/` 并 **`exit 0`**。而过滤是 OR-子串匹配
+（`match_name`），所以零命中只可能是**打错字**或案例已被改名：两种都该是错误，现在却与"全部通过"同码。
+实测 `./work/run-tests.sh zzz-no-such-case` ⇒ `exit=0`。门禁脚本本身有兜底（`t_<case>.c.log` 缺失即
+`sys.exit`），但人手动抽样、或新写的脚本只看退出码，就会被读成绿。
+
+**处置候选**：(a) 建议——`total=0` 时打印 `no cases matched …` 并以 **`exit 2`**（与引擎已有的用法错误码
+一致）退出，报文提示"检查过滤关键字（子串匹配，OR）"。`run-reject.sh` 包装器会把这个状态带到自身退出码，
+行为一致。(b) 保持不变，靠门脚本各自的 missing-log 兜底——对人不友好。建议 (a)。
