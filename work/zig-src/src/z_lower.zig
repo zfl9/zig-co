@@ -4727,6 +4727,27 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     return true;
 }
 
+/// The tags one spawn expansion appends: the task-head stores, the frame material, the first drive
+/// and the state branch that reads its outcome, all built by `expandSpawnOne` and `driveActorInner`
+/// (including the void blocks and the empty-statement placeholder the terminal sequence uses).
+/// `LayoutSignature.verify` requires every instruction appended after the capture to be one of these,
+/// which is what proves the published frame still fits: the frame is not rebuilt (a caller already
+/// sized a task from it), and each tag kept out -- `.alloc` (local slot), a value-carrying
+/// `.block`/`.loop`/`.dbg_inline_block` (container slot), `.z_yield` (resume slot), `.loop_switch_br`
+/// (operand slot), `.ret_ptr` (result location), `.z_call` (station table) -- would ask for storage
+/// the frame does not have. Adding a tag here is therefore a promise that it feeds no frame input.
+fn spawnSynthesisTag(sema: *const Sema, inst: Air.Inst.Index) bool {
+    return switch (tagOf(sema, inst)) {
+        .struct_field_ptr, .store, .load, .bitcast, .intcast, .cmp_eq, .call,
+        .wrap_optional, .set_union_tag, .get_union_tag, .ptr_add, .slice_elem_ptr,
+        .add, .sub, .bit_or, .cond_br, .br, .unreach, .dbg_empty_stmt => true,
+        // The expansion's own control-flow containers are void: a value-carrying one would take a
+        // frame slot, which is exactly the class this check exists to keep out.
+        .block => dataOf(sema, inst).ty_pl.ty.toType().toIntern() == .void_type,
+        else => false,
+    };
+}
+
 // ==== Part 18: LowerWriter + emission helpers ====
 /// AIR append writer (hook points have no Block context; operate on sema arrays
 /// directly).
@@ -8182,30 +8203,17 @@ fn orderWalkFor(
 }
 
 /// What the frame was built from, captured before a spawn expansion appends anything, so the
-/// rebuild can prove it asks for the same layout. A difference means the expansion introduced a slot
-/// (or a value that crosses a suspension) the published frame does not carry: a caller sizes a task
-/// from that frame, and the body running inside it would then disagree with the allocation, so the
-/// check aborts rather than emitting a body that does not fit its own frame.
+/// rebuild can prove the published frame still fits the body. Three facts are re-derived and compared
+/// (the pc type, the site list, the spill set); the rest of the frame's inputs -- locals, station
+/// results, value containers, resume values, loop-switch operands -- are collected once and never
+/// re-collected, so what keeps them valid is that the expansion appends nothing able to feed one (see
+/// `spawnSynthesisTag`). A difference means the body would disagree with the allocation a caller
+/// already sized from that frame, so the check aborts rather than emitting it.
 const LayoutSignature = struct {
     inst_count: u32,
     pc_ty: Type,
     sites: []Air.Inst.Index,
-    alloc_insts: []Air.Inst.Index,
-    station_slot_req: []Air.Inst.Index,
-    value_blocks: []Air.Inst.Index,
-    yield_slot_req: []Air.Inst.Index,
-    loop_switch_insts: []Air.Inst.Index,
     spill_defs: []Air.Inst.Index,
-
-    /// The slot-bearing constructs the emitter collects from the survey, in the order the frame took
-    /// them.
-    const Lists = struct {
-        alloc_insts: []const Air.Inst.Index,
-        station_slot_req: []const Air.Inst.Index,
-        value_blocks: []const Air.Inst.Index,
-        yield_slot_req: []const Air.Inst.Index,
-        loop_switch_insts: []const Air.Inst.Index,
-    };
 
     /// Tiers the frame decided on. A value the emitter keeps on the stack instead of in a frame slot
     /// lives for one drive only, so a use the expansion adds may not cross a suspension: it would
@@ -8222,73 +8230,42 @@ const LayoutSignature = struct {
         inst_count: u32,
         plan: *const FlatPlan,
         spill: *const SpillPlan,
-        lists: Lists,
     ) Zcu.SemaError!LayoutSignature {
         var signature = LayoutSignature{
             .inst_count = inst_count,
             .pc_ty = plan.pc_ty,
             .sites = &.{},
-            .alloc_insts = &.{},
-            .station_slot_req = &.{},
-            .value_blocks = &.{},
-            .yield_slot_req = &.{},
-            .loop_switch_insts = &.{},
             .spill_defs = &.{},
         };
         errdefer signature.deinit(gpa);
         signature.sites = try gpa.dupe(Air.Inst.Index, plan.sites.items);
-        signature.alloc_insts = try gpa.dupe(Air.Inst.Index, lists.alloc_insts);
-        signature.station_slot_req = try gpa.dupe(Air.Inst.Index, lists.station_slot_req);
-        signature.value_blocks = try gpa.dupe(Air.Inst.Index, lists.value_blocks);
-        signature.yield_slot_req = try gpa.dupe(Air.Inst.Index, lists.yield_slot_req);
-        signature.loop_switch_insts = try gpa.dupe(Air.Inst.Index, lists.loop_switch_insts);
         signature.spill_defs = try gpa.dupe(Air.Inst.Index, spill.defs.items);
         return signature;
     }
 
     fn deinit(self: *LayoutSignature, gpa: std.mem.Allocator) void {
         gpa.free(self.sites);
-        gpa.free(self.alloc_insts);
-        gpa.free(self.station_slot_req);
-        gpa.free(self.value_blocks);
-        gpa.free(self.yield_slot_req);
-        gpa.free(self.loop_switch_insts);
         gpa.free(self.spill_defs);
         self.* = undefined;
     }
 
-    /// Abort unless the rebuilt plan asks for the captured layout. Every comparison names the fact
+    /// Abort unless the rebuilt plan still fits the published frame. Every comparison names the fact
     /// that differs, because a hit here means the expansion and the frame disagree about a slot and
-    /// no later check can repair it.
+    /// no later check can repair it. `try` is for the operand walk's own failure: an allocation that
+    /// fails while a check runs is still an allocation that failed.
     fn verify(
         self: *const LayoutSignature,
         pt: Zcu.PerThread,
         plan: *const FlatPlan,
         spill: *const SpillPlan,
         order_walk: *const OrderWalk,
-        lists: Lists,
         tiers: StackTiers,
-    ) void {
+    ) Zcu.SemaError!void {
         if (plan.pc_ty.toIntern() != self.pc_ty.toIntern()) {
             ice("spawn expansion changed the program-counter type the frame sized", .{});
         }
         if (!std.mem.eql(Air.Inst.Index, self.sites, plan.sites.items)) {
             ice("spawn expansion changed the station/yield site list the frame sized", .{});
-        }
-        if (!std.mem.eql(Air.Inst.Index, self.alloc_insts, lists.alloc_insts)) {
-            ice("spawn expansion changed the local list the frame sized", .{});
-        }
-        if (!std.mem.eql(Air.Inst.Index, self.station_slot_req, lists.station_slot_req)) {
-            ice("spawn expansion changed the station-result list the frame sized", .{});
-        }
-        if (!std.mem.eql(Air.Inst.Index, self.value_blocks, lists.value_blocks)) {
-            ice("spawn expansion changed the value-container list the frame sized", .{});
-        }
-        if (!std.mem.eql(Air.Inst.Index, self.yield_slot_req, lists.yield_slot_req)) {
-            ice("spawn expansion changed the resume-value list the frame sized", .{});
-        }
-        if (!std.mem.eql(Air.Inst.Index, self.loop_switch_insts, lists.loop_switch_insts)) {
-            ice("spawn expansion changed the loop-switch list the frame sized", .{});
         }
         if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
             ice("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
@@ -8296,9 +8273,9 @@ const LayoutSignature = struct {
         // Every use the expansion added must stay in the segment that owns the storage it reads: a
         // value the frame left on the stack lives for one drive, so a read from a later segment
         // would take the next drive's unwritten storage. The scan covers the instructions appended
-        // since the capture -- those are the ones the expansion added -- and the comparison above is
-        // the other half: the rebuild re-derived the spill set over the whole rewritten body, so a
-        // value that now has to cross a suspension is named there instead.
+        // since the capture -- those are the ones the expansion added -- and the spill comparison
+        // above is the other half: the rebuild re-derived the spill set over the whole rewritten
+        // body, so a value that now has to cross a suspension is named there instead.
         const sema = order_walk.sema;
         const air_len: u32 = @intCast(sema.air_instructions.len);
         var walker = RefReader{ .sema = sema };
@@ -8307,9 +8284,24 @@ const LayoutSignature = struct {
         var inst_idx: u32 = self.inst_count;
         while (inst_idx < air_len) : (inst_idx += 1) {
             const inst: Air.Inst.Index = @enumFromInt(inst_idx);
+            // The frame's remaining inputs were collected before the expansion and are never
+            // re-collected, so this is what proves they cannot have changed: nothing able to feed one
+            // was appended. A value-carrying container or an `alloc` here would take a slot the
+            // published frame does not have.
+            if (!spawnSynthesisTag(sema, inst)) {
+                ice("spawn expansion synthesized {s}, which the published frame was not sized for", .{
+                    @tagName(tagOf(sema, inst)),
+                });
+            }
             operands.clearRetainingCapacity();
-            const outcome = walkUser(&walker, inst, .{ .collect = &operands }) catch continue;
-            if (!outcome.ok) continue;
+            const outcome = try walkUser(&walker, inst, .{ .collect = &operands });
+            // Every tag above is one this walk reads, so an abstention means the walk regressed -- and
+            // an instruction it skips is a stack-tier read the scan below never sees.
+            if (!outcome.ok) {
+                ice("spawn expansion synthesized a {s} instruction the operand walk does not read", .{
+                    @tagName(tagOf(sema, inst)),
+                });
+            }
             const inst_seg = order_walk.seg_of.get(inst) orelse continue;
             for (operands.items) |operand| {
                 const on_stack = tiers.alloc_stack.contains(operand) or
@@ -9010,13 +9002,7 @@ fn emitPlan(
         if (tag == .z_spawn) spawn_sites += 1;
     }
     if (spawn_sites != 0) {
-        var layout = try LayoutSignature.capture(gpa, @intCast(sema.air_instructions.len), &plan, &spill, .{
-            .alloc_insts = alloc_insts.items,
-            .station_slot_req = station_slot_req.items,
-            .value_blocks = value_blocks.items,
-            .yield_slot_req = yield_slot_req.items,
-            .loop_switch_insts = loop_switch_insts.items,
-        });
+        var layout = try LayoutSignature.capture(gpa, @intCast(sema.air_instructions.len), &plan, &spill);
         defer layout.deinit(gpa);
         try expandSpawn(pt, sema, decline);
         if (sema.air_instructions.len != layout.inst_count) {
@@ -9052,13 +9038,7 @@ fn emitPlan(
             if (!try planWalk(pt, sema, &survey, &plan, &order_walk, &spill, decline)) return false;
             spill.slot_of = carried_slots;
             carried_slots = .empty;
-            layout.verify(pt, &plan, &spill, &order_walk, .{
-                .alloc_insts = alloc_insts.items,
-                .station_slot_req = station_slot_req.items,
-                .value_blocks = value_blocks.items,
-                .yield_slot_req = yield_slot_req.items,
-                .loop_switch_insts = loop_switch_insts.items,
-            }, .{
+            try layout.verify(pt, &plan, &spill, &order_walk, .{
                 .alloc_stack = &alloc_stack,
                 .station_stack = &station_stack,
                 .block_stack = &block_stack,
