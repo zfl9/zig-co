@@ -20,7 +20,8 @@ z_fn leaf(x: u32) error{OutOfMemory}!u32 {
     _ = @yield();
     return x * 10;
 }
-// NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
+// NOTE: the error set is spelled out so the spawn signatures name one root result type; an
+// inferred set works in a z_fn too (tests/zfn-inferred-errset-fs-write.zig).
 z_fn mid(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
     const sub = try @spawn(gpa, leaf, .{7});
     // wait for the subtask to finish

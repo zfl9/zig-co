@@ -12,7 +12,8 @@ pub const ZTaskContext = struct {
 // (no method call). p14/nested/unmanaged crash at the yield line or the method call --
 // this probe separates value saving from the method call.
 // Expect: 42 (6*7).
-// NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
+// NOTE: the error set is spelled out so the spawn signatures name one root result type; an
+// inferred set works in a z_fn too (tests/zfn-inferred-errset-fs-write.zig).
 z_fn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     var list: std.ArrayListUnmanaged(u32) = .empty;
     defer list.deinit(alloc2);

@@ -7,7 +7,8 @@ pub const ZTaskContext = struct {
 };
 // ArrayListUnmanaged (the 0.15 recommended form) append across a suspend.
 // Expect: 42 (6*7).
-// NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
+// NOTE: the error set is spelled out so the spawn signatures name one root result type; an
+// inferred set works in a z_fn too (tests/zfn-inferred-errset-fs-write.zig).
 z_fn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     var list: std.ArrayListUnmanaged(u32) = .empty;
     defer list.deinit(alloc2);

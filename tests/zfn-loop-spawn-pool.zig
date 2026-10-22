@@ -23,7 +23,8 @@ z_fn leaf(v: u32) error{OutOfMemory}!u32 {
     return v * 10;
 }
 
-// NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
+// NOTE: the error set is spelled out so the spawn signatures name one root result type; an
+// inferred set works in a z_fn too (tests/zfn-inferred-errset-fs-write.zig).
 z_fn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
     _ = @yield();
     var sum: u32 = 0;
