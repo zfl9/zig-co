@@ -1819,7 +1819,12 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U36 | 8132–8372 | `planBegin`、`orderWalkFor`、`LayoutSignature`（capture/verify）、`planWalk` | ✅ 已读 | `9acc76f6` |
 | U37 | 8372–8900 | `emitPlan` 前半：计划层→站点解码→投递三档→容器/局部/产额槽→跨挂起分析 | ✅ 已读 | `dd20e838` |
 | U38 | 8900–9504 | `emitPlan` 后半：帧定稿与发布、spawn 展开＋签名核对、序言、体展开、派发、尾巴、`verifyEmittedBody` 回填 | ✅ 已读 | `8f327130` |
-| U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⬜ | — |
+| U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⏳ 分单元 | — |
+| U39 | Sema 6931–7530 | `zGetActorRetTy`、`zEvalGenericRetTy`、`zRecordUserRetTy`、`zUserRetTyOfInnerCall`/`zUserRetTyOfCallee`、`zSpawnResultAgree`、`zGetTaskTypes`、`zGetTaskInfo`（钩子校验）、保留字段护栏、`zGuardRuntime` | ✅ 已读 | `f5fe060c` |
+| U40 | Sema 7530–8010 | `failZFnOrdinaryCall`、`zirZYield`、`zirZDeferDrain`、`zirZTask`、三个类型节点、`zirZResumeCancel`、`zCallRecordEdge`/`zCallReaches`、`zCallExpand`、`zirZCall` | ✅ 已读 | `f5fe060c` |
+| U41 | Sema 8010–8240 | `zirZFieldCall`、`zirZSpawn`（join 骨架、OOM 臂、ctx 两种形状、错误迹） | ✅ 已读 | `f5fe060c` |
+| U42 | Sema 交叉面 | 隐藏参数、`funcCommon` 注册、`analyzeCall` 的 z 分支、IES 影子实例、强制门 | ⬜ | — |
+| U43 | `Zcu` ＋ `std` | `Zcu` 的 z 槽位/表、`lib/std/ztask.zig` | ⬜ | — |
 
 ## U25 记录（1–460）
 
@@ -2994,3 +2999,175 @@ append 进 `z_main`，每次驱动重跑入口区 ⇒ 指针是本驱动的新�
   计数器；纯文案，留待一次批量收口。
 - **`main`（展开前的体拷贝）在展开后仍被用于两处**：找 `.arg`、拼 `z_main` 首部。两处都只认 `.arg`，
   拼接不会动它们，所以过期无害；但这是一个"过期切片仍然可用"的例子，值得在 doc 上写明它只用于参数。
+
+## U39 记录（Sema 6931–7530：返回类型侧表、`@Task()` 派生、钩子校验、保留字段护栏）
+
+范围：`zGetActorRetTy` 6933 · `zEvalGenericRetTy` 6983 · `zRecordUserRetTy` 7044 ·
+`zUserRetTyOfInnerCall` 7072 · `zSpawnResultAgree` 7095 · `zUserRetTyOfCallee` 7146 · `ZTaskTypes` 7168 ·
+`zGetTaskTypes` 7180 · `zGetTaskInfo` 7273（含两段钩子校验与 `z_ctx_validated` 发布）· 保留字段三件
+7442–7516 · `zGuardRuntime` 7525。读到指纹 `f5fe060c`（U39–U41 同一棵树）。
+
+**五问**
+
+1. **目的**：把 `std.ztask` 里的用户声明翻成编译期事实——`ActorRet` 的两臂顺序（pass 按 0/1 编码）、
+   UserRet 侧表（`z_fn_user_ret_types`）、`@Task()` 的头类型（实例化 `std.ztask.Task`）、两个钩子的签名、
+   以及"这个上下文类型已经验过"的凭证 `z_ctx_validated`。这一段不做任何代码生成。
+2. **只覆盖声称的路？**
+   - `zGetActorRetTy` 是两段式：锁内只读缓存、锁外解析、锁内写回；解析时按名证明枚举**恰好两臂且顺序为
+     (yielded, done)**——因为 pass 用 0/1 寻址。
+   - `zRecordUserRetTy` 在锁**之前**先做 poison 早退（泛型模板的 UserRet 不可知），然后双键登记
+     （`func_index` ＋ `owner_nav`），并且**在持锁状态下**调用 `zGetTaskInfo`。这一条是 U40 的伏笔：
+     `zGetTaskTypes` 不能自己加锁，加锁就自死锁。
+   - 登记点共三处：`funcCommon` 的非 IES 非泛型（10818 的 nav 块 ＋ 10915 的 `zRecordUserRetTy`）、
+     IES 分支（10865）、泛型实例出生（8999）。三处都调 `zGetTaskInfo`，所以"每个 z_fn 体下降前
+     `z_ctx_validated` 已发布"成立（pass 的 ice 前件可信）。
+   - `zSpawnResultAgree` 不是恒等而是**强制**：payload 必须恒等，错误集按子集（推断集先按需解析），
+     `anyerror` 只在 result 侧放宽；不匹配时回传已解析的类型供调用方打印。
+   - `zGetTaskTypes` 的快路径在实例化**之前**，这是"钩子签名里写 `@Task()` 时重入能命中缓存"的原因
+     （见 D66：它只覆盖这一种重入）。`ctx` 的类型检查（非 void 必须是 struct）在快路径之前，所以
+     "缓存已存在"不会跳过它。
+   - `zCheckReservedTaskStore` 只挂在 store 上（读合法：`@task().canceling` 是协作的基本手段）：整头赋值
+     直接拒，字段链靠 `struct_field_ptr*`/`bitcast` 回溯到任务头（深度上限 8），按**字段名**判保留；
+     两条出口（指针交给别的函数后由它写、`@memset` 之类绕过 store 路）写在 doc 里，没有假装兜住。
+3. **新契约**：`z_ctx_validated` 的生产者是 `zGetTaskInfo`，消费者是 pass 三处（`resolveTerminalHook`
+   的不等即 ice、`zLowerFnBody` 的 `.none` 即 ice、spawn 头部 ctx 字段）；`z_task_ty` 的消费者是保留字段
+   护栏（读）与 `TaskHead.resolve`（按名 ＋ 按类型证明）。两槽都没有"清理"路径——一次编译一个上下文，
+   这是设计。
+4. **自检有效性**：pass 的三处 ice 前件由 Sema 保证，U39 核实成立（三处登记都过 `zGetTaskInfo`；无体声明
+   不登记，而 z_fn 没有 extern 形式）。`zCheckReservedTaskStore` 的 `z_task_ty == .none` 早退不是漏洞：
+   指针的类型只可能来自 `@Task()` 解析，那一步已在本线程发布。
+5. **锚点**：`tests/ctx-on-finish.zig`（三条终止路都跑钩子）、`tests/task-head-layout.zig`（头预算）、
+   `tests-reject/rej-task-head-*.zig` 四条（整头/保留字段/状态载荷/状态续行写入）。
+
+**发现：D64（`z_ctx_validated`/`z_task_ty` 的"锁"描述与实现不符）、D65（换行残留的重复词）——见下节。**
+
+## U40 记录（Sema 7530–8010：z 原语、取消排水、`z_call` 公共体）
+
+范围：`failZFnOrdinaryCall` 7534 · `zirZYield` 7540 · `zirZDeferDrain` 7560 · `zirZTask` 7598 ·
+`zirZResumeArgTy` 7615 · `zirZCtxInitArgsTy` 7630 · `zirZTaskTy` 7663 · `zirZResumeCancel` 7674 ·
+`zCallRecordEdge` 7720 · `zCallReaches` 7744 · `ZCallSite`/`zCallExpand` 7766 · `zirZFieldCall` 7868 ·
+`zirZCall` 7938。
+
+**五问**
+
+1. **目的**：把四个 z 原语（`@yield`/`@task`/`@resume`/`@cancel`）落成伪指令，把 drain 落成"表项 ＋ 一段
+   无主 AIR"，把 `z_call` 落成"内层真调用 ＋ 外层伪指令"。共同约束是：**伪指令只承载类型与载荷，语义全在
+   pass**；Sema 只保证"能到达 pass 的东西是自洽的"。
+2. **只覆盖声称的路？**
+   - `@resume/@cancel`：静态类型必须**严格等于** `*@Task()`（恒等，不强制转换），实参向 `ResumeArg` 强制；
+     载荷是 `Air.Bin{t, arg}`。
+   - drain：子块分析（不内联、正常流不执行），成员以 `air_extra` 切片登记，键是 `(func, 上一个 z_call 站点)`。
+     AstGen 每个 `z_call` 表达式**恰好**发一条 drain（`zCallExpr` 里单点调用），所以键唯一；空 drain 与
+     "无关联站点"都退化成跳过。
+   - `z_call` 公共体：`analyzeCall` 之后**按块列表位置**切掉 `[inner_pos, len)`，实参求值前缀保留（pass 要的
+     是实参的来源）；外层伪指令载荷 = `Call{args_len + 3 hidden + bound}` ＋ 一个尾词（内层 `.call` 的 index）。
+     `ensure_result_used` 用 **UserRet** 判，不用 ActorRet——这是"用户层面的丢弃检查"与 ABI 的分离点。
+   - `@yield`/`@task`/`@resume`/`@cancel`/`@spawn` 先过 `zGuardRuntime`（comptime 拒）；类型节点
+     （`@Task()`、ResumeArg、init 形参元组）**故意**不过——它们只合成类型，comptime 合法。
+   - 环检测：`zCallRecordEdge` 只在能解析到 `.func` 时记边，`zCallReaches` 做 DFS；两条失败路（分配失败、
+     间接被调）都退化成"无环"，由 pass 的重入守卫兜底——doc 明写了"backstop 不是安全网"。
+3. **新契约**：`z_last_zcall`/`z_last_zcall_func` 是**跨原语的单槽锚**（drain 靠它绑定站点），在 `Sema` 结构体
+   上（62–66 行），每次 `z_call` 结尾重写；drain 只在**同一函数**内绑定（跨函数即丢弃）。伪指令的 UserRet
+   类型来自 `zUserRetTyOfInnerCall`（实例优先、声明兜底）。
+4. **自检有效性**：`zCallExpand` 的两条 `assert`（块列表没退回、内层调用是指令）都是"上游只 append"的事实；
+   切开后缀不会让 AIR 引用失效（后备存储保留），这一点 U38 的 pass 侧也依赖（按位置而非 index）。
+5. **锚点**：`tests/cancel-drain-two-sites.zig`（两个站点的两段 drain）、`tests-reject/rej-mix-yield-zcall.zig`、
+   `tests/inferred-zcall-cross-suspend.zig`（推断集实例）、`tests/spawn-self-recursive.zig`（环诊断形态）。
+
+**发现：无。**（`put` 覆盖语义、单槽锚的限界见"记录级观察"。）
+
+## U41 记录（Sema 8010–8240：`@spawn` 站点）
+
+范围：`zirZFieldCall` 7868（字段语法收口，与 7938 同一个公共体）· `zirZSpawn` 8008–8240（实参展开、
+`spawn_alloc` 占位调用、`is_non_err` 叉 ＋ join 骨架、OOM 臂、内层首调、Result 同意、ctx 两种形状、错误迹）。
+
+**五问**
+
+1. **目的**：把 `@spawn(alloc, f, args[, ctx_init])` 落成"一个错误联合值 ＋ 一个 `z_spawn` 伪指令"：错误路
+   （OOM）由 Sema 用原生 `is_non_err` 叉 ＋ join 骨架自己搭完（pass 不手造跨类型错误返回），成功路把
+   `[]u8`、内层首调、ctx 初值、`init` 的实参一起装进伪指令。
+2. **只覆盖声称的路？**
+   - 三个隐藏实参在 `spread` 尾部用 `undefValue` 填（task/frame/result），由 pass 按实参个数回填；
+   - `spawn_alloc(alloc, 0, 1)` 的两个占位（长度 0、对齐 1）——对齐取 1 不是 0，因为 `Alignment.fromByteUnits(0)`
+     会 assert，degrade 路径上必须仍是合法值；
+   - ctx 两种形状在叉与 join **之前**定形（`init` 存在 ⇒ 解第四实参元组；否则 `structInitEmpty`；有第四实参
+     而无 `init` ⇒ 报错），所以产出支配每个使用点；
+   - `init` 声明在单发编译下不会被分析 ⇒ 显式 `ensureFuncBodyUpToDate`，否则 pass 的调用落到无体声明；
+   - 错误迹：任一实参是 error 类型才插 `save_err_return_trace_index`，且插在 ok 臂**入口**（OOM 叉之后）。
+3. **新契约**：`z_spawn` 载荷 = `{allocator, call(内层 z_call 伪指令), alloc(解包出的 []u8), ctx_value,
+   init_fn, init_args}`；`join` 块的体只有一条 `cond_br`，两臂 br 回 join。`@spawn` 的结果类型是显式
+   `error{OutOfMemory}!*@Task()`（不靠推断）。
+4. **自检有效性**：`init_args_ty.isTuple` 用 `std.debug.assert`（AstGen 已按 `z_ctx_init_args_ty` 定类型）——
+   Sema 没有 `ice`，这里沿用上游的 assert 约定，不是遗漏。
+5. **锚点**：`tests/spawn-userdata-{default,init-runtime-args,write}.zig`、`tests/spawn-oom-handling.zig`（OOM 臂）、
+   `tests/spawn-result-errset-{subset,dual-payload,dual-set,superset}.zig`、`tests/spawn-align-request.zig`。
+
+**发现：D66（z_fn 钩子被诊断成 `dependency loop detected`）——见下节。**
+
+**记录级观察（U39–U41，不算发现）**
+
+- **`zGetTaskInfo` 没有快路径**：每个 `@yield`/`@task`/`@resume`/`@cancel`/`@spawn` 都会重跑两段钩子校验
+  （命名空间查找 ＋ `analyzeNavRef` ＋ 签名检查）。缓存只覆盖 `Task` 实例化，所以 `zGetTaskTypes` 注释里的
+  "repeat calls are cheap" 只在实例化这一层成立。
+- **`zEvalGenericRetTy` 是手抄上游** `analyzeCall` 的 poison 臂（注释明说是为了保持上游可移植性），漂移只能
+  靠测试兜住；这是一处已知的"两份同构逻辑"。
+- **drain 表键 `(func, site)` 的唯一性**依赖 AstGen 每个站点只发一条 drain；`put` 的**覆盖**语义则是重分析所需
+  （同一函数重分析会换一段范围）。两件事都没写在 doc 里，读表的人容易以为"一站点一段"是表保证的。
+- **`zCallExpand` 的"按块列表位置切"**：被丢掉的后缀留下未使用的 AIR 槽位，所以块位置与 AIR index 会分家
+  ——pass 侧 `emitPlan` 用位置、站点表用 index，这条不对称是既有设计（U38 已读）。
+- **`zirZSpawn` 的 `spread` 尾部 undef**：三个隐藏形参的类型来自 `func_ty`（已含 `z_fn` 位），所以
+  `undefValue` 的是 `*anyopaque`/`*frame`/`*Result` 这类真实类型，不是 `undefined` 类型。
+
+### D64 `z_ctx_validated`/`z_task_ty` 的 "Guard: comp.mutex" 与 "written once" 与实现不符 · 并发/文档 · 低危
+
+**症状**：`Zcu.zig` 对 `z_ctx_validated` 写 "Guard: comp.mutex (written once, in the task-info slow path)"；
+`zGetTaskTypes` 写 "No lock here: this path already runs under the compilation mutex"；`zGetTaskInfo` 写
+"Same lock story as `z_task_ty` above"。三句都不成立：
+
+- `zGetTaskInfo` 每次调用都跑两段钩子校验，并在结尾**无条件**写 `zcu.z_ctx_validated`：不是 "written once"，
+  也不是只有 slow path 写。
+- 它的十个调用点里，只有 `zRecordUserRetTy`（7062）是在**持锁状态**下调用的；其余九处（`@yield`、`@task`、
+  `@resume`/`@cancel`、ResumeArg 节点、ctx 形参元组节点、`@Task()` 节点、`@spawn`、`funcCommon` 两处、
+  泛型实例出生）都不持锁。所以 "already runs under the compilation mutex" 只对一处成立。
+
+**机理与为何今天不出错**：`zRecordUserRetTy` 持 `comp.mutex` 调 `zGetTaskInfo`，所以槽位的写**不能**再加锁
+（自死锁），注释便把它反向写成"调用者已持锁"。真正让今天安全的是两件事，都与锁无关：
+
+1. 两槽都是**幂等 memo**：值只由 root 的声明推出，每个写者写进的是同一个 interned index，写多少次都一样；
+2. 读侧每个读者在读到它之前都在**本线程**写过一次——`*@Task()` 类型的值或指针不可能不经 `@Task()` 解析
+   而存在；pass 的读又发生在分析之后。最坏读到 `.none`，而 `.none` 的读者要么自己重推（`zGetTaskTypes`
+   快路径），要么在 pass 里被 `ice` 抳住。
+
+**风险面**：如果将来有读者把 `.none` 当成"没有上下文"的真值（`zCheckReservedTaskStore` 就是这么读
+`z_task_ty` 的，且 `.none` 时**放行**），而该读者不满足"本线程先写过"这个未成文前提，护栏会静默失效。
+现在它能满足，但前提没写在任何地方。
+
+**处置候选**：(a) 只改文案（三处注释 ＋ `Zcu.zig` 的 guard 行），把"锁"换成上面这条幂等 memo 的事实，并
+写明"加锁会与 `zRecordUserRetTy` 自死锁"；(b) 把写真正放进 `comp.mutex`，同时把 `zRecordUserRetTy` 改成
+锁外先调 `zGetTaskInfo`——改动更大，还要重审 `z_task_ty` 的竞争。建议 (a)。
+
+### D65 注释换行残留的重复词 "The / The context declaration" · 文档 · 极低
+
+`src/Sema.zig:7622`：`zirZCtxInitArgsTy` 的 doc 第一行以 `... only Sema can name it. The` 结尾，下一行以
+`The context declaration lives ...` 开头——手写换行把 "The The" 拆到了两行。全文扇描（去注释前缀后比较行尾词与
+下一行首词）只有这一处；`src/Sema.zig:6` 与 `34477` 的 "the the" 是上游原文，不动。
+
+### D66 把钩子声明成 `z_fn` 时报 `dependency loop detected` 而不是签名错 · 诊断质量 · 低危
+
+**症状**：`ZTaskContext.on_finish`（或 `init`）写成 `z_fn` 时，用户看到的是
+`error: dependency loop detected`（指问钩子声明），而不是 `zGetTaskInfo` 里准备好的两条签名错
+（"must take *@This() and *@Task() as its two parameters" / "must return void"）。
+
+**机理**：钩子校验块在 `zGetTaskInfo` 里**无条件**执行（缓存只短路 `Task` 实例化）。钩子若是 z_fn，
+`analyzeNavRef` 拉起它的 `funcCommon` → `zRecordUserRetTy` → `zGetTaskInfo` → 又回到钩子校验 →
+`analyzeNavRef` 撞上正在分析的声明，上游就报循环。实测无挂死（`timeout 40` 内报错返回）。
+
+**注释不符**：`zGetTaskInfo` 里那句 "that re-entry is what a `dependency loop detected` failure would
+otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免**经 `@Task()` 类型节点**的那条重入；
+钩子自身是 z_fn 时整段校验重入，缓存拦不住。
+
+**处置候选**：(a) 注释补上这条限界（承认 z_fn 钩子会以循环报错收场），零风险；(b) 给钩子校验加一个
+"在进度"状态（`z_ctx_validated` 三态：未验/在验/已验），内层重入跳过、外层报真正的签名错。建议先 (a)，
+(b) 待裁定。
+
+
