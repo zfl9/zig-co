@@ -7263,12 +7263,14 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     try sema.declareDependency(.{ .interned = task_ty.toIntern() });
 
     // Publish the head type for the reserved-field store guard, which wants to recognize a task head
-    // without re-deriving it. No lock: the value is a function of the root declarations, so every
-    // writer stores the same interned index, and no lock is available anyway -- `zRecordUserRetTy`
-    // reaches this function with `comp.mutex` already held. A reader therefore sees either `.none`
-    // (and re-derives) or the type; the reserved-field guard cannot see `.none` for a head-typed
-    // pointer, because naming `@Task()` is what creates one, and that analysis published the slot on
-    // the reading thread first.
+    // without re-deriving it. No lock, for two reasons that both hold today: the value is a function
+    // of the root declarations, so every writer stores the same interned index; and this function's
+    // own body analyzes declarations below (the context type, the `Task` instantiation), which take
+    // `comp.mutex` themselves, so a caller already holding it would deadlock. Call sites therefore
+    // derive the task types before locking, a rule `zRecordUserRetTy` states and every site follows.
+    // A reader sees either `.none` (and re-derives) or the type; the reserved-field guard cannot see
+    // `.none` for a head-typed pointer, because naming `@Task()` is what creates one, and that
+    // analysis published the slot on the reading thread first.
     if (zcu.z_task_ty == .none) zcu.z_task_ty = task_ty.toIntern();
 
     return .{

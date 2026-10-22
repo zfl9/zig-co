@@ -3905,8 +3905,8 @@ fn writeOwnBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Ins
 }
 
 /// The range a drain's members live in, read under `comp.mutex` (the expansion roads re-point it
-/// when they splice the drain; the map's other writer is a concurrent analysis of a different
-/// function).
+/// when they splice the drain; the other writers are analyses of other functions, which today run on
+/// this same thread, so the lock is uncontended -- it stays for a future parallel queue).
 fn drainRangeOf(sema: *const Sema, site: Air.Inst.Ref) Zcu.ZDrainRange {
     const zcu = sema.pt.zcu;
     zcu.comp.mutex.lock();

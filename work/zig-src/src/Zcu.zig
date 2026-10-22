@@ -199,15 +199,17 @@ analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 z_frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-pass: z_fn user return types (key=func_index; key=owner_nav stores template level).
 /// ActorRet is the ABI return; user returns travel the result pointer/state.done - the
-/// side table records UserRet. Guard: comp.mutex (multithreaded analysis).
+/// side table records UserRet. Guard: comp.mutex, uncontended today (analysis runs every job as
+/// `PerThread.Id.main`); the lock stays for a future parallel queue.
 z_fn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-pass: z_fn task header types (key=func_index; key=owner_nav stores template level;
 /// isomorphic with the UserRet side table). Hidden task params already erased to *anyopaque;
 /// the pass consults this table when it needs the true layout (state field 2 / union
-/// payload). Guard: comp.mutex (multithreaded analysis).
+/// payload). Guard: comp.mutex, uncontended today (see `z_fn_user_ret_types`).
 z_fn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-pass: cancel-drain AIR ranges, keyed by analyzing func + `z_call`-site AIR ref. Guard:
-/// comp.mutex (the emitter reads it after analysis).
+/// comp.mutex (the emitter reads it after the body's analysis; uncontended today, see
+/// `z_fn_user_ret_types`).
 z_drain_ranges: std.AutoArrayHashMapUnmanaged(ZDrainKey, ZDrainRange) = .empty,
 /// z-pass: the `std.ztask.ActorRet` type (lazily evaluated once, shared by all z_fns).
 z_actor_ret_ty: InternPool.Index = .none,
@@ -219,15 +221,16 @@ z_task_ty: InternPool.Index = .none,
 /// (`.void_type` when the root declares no `ZTaskContext`). One context governs a compilation
 /// (`zGetTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
 /// asserts it before filling in the actor ABI, turning "Sema already checked" into a checked fact
-/// rather than a comment. Written on every `zGetTaskInfo` call and read after analysis, so it takes
-/// no lock: the value is the root declarations' function (every writer stores the same index), and
-/// the only reader is codegen, which runs after this compilation's last analysis.
+/// rather than a comment. Written on the sites that create or drive a task and read by the pass on
+/// the same thread, so it takes no lock; analysis runs every job as `PerThread.Id.main`
+/// (`Compilation.zig`), so no reader runs anywhere else. A parallel analysis queue would have to
+/// re-derive that, not just add a lock, because the three readers are semantic assertions.
 z_ctx_validated: InternPool.Index = .none,
 /// z-pass: z_call edges between z_fns (caller instance -> callee instances), recorded by
 /// Sema. A synthesized frame embeds the frames of every z_call target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes
 /// a cycle is where the dedicated diagnostic is reported, backstopped by the pass, which
-/// can only decline silently. Guard: comp.mutex (multithreaded analysis).
+/// can only decline silently. Guard: comp.mutex, uncontended today (see `z_fn_user_ret_types`).
 z_call_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmanaged(InternPool.Index)) = .empty,
 /// The ErrorMsg memory is owned by the `AnalUnit`, using Module's general purpose allocator.
 failed_analysis: std.AutoArrayHashMapUnmanaged(AnalUnit, *ErrorMsg) = .empty,
