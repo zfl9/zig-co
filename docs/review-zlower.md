@@ -3244,3 +3244,49 @@ otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免
   变成 Sema 侧的自查，后续一律用局部（表键也一样）。行为逐字不变，所以新增的"钉子"不是用例而是断言＋本来就有的
   四条 reject 例（`rej-defer-zcall`/`rej-errdefer-zcall`/`rej-defer-suspend`/`rej-errdefer-suspend`）。
   四条腿全量（`87deb7f6…`）：正例 **557/557**、拒降 **63/63 ＋ 18 闸**、单元 **69/69**、探针 **8/8**。
+
+## U43 记录（`Zcu` 的 z 槽位/表 ＋ `lib/std/ztask.zig`）
+
+范围：`Zcu.zig` 的五个表（`z_frame_ty_of` 199 · `z_fn_user_ret_types` 203 · `z_fn_task_types` 208 ·
+`z_drain_ranges` 211 · `z_call_edges` 227）与三个槽（`z_actor_ret_ty` 213 · `z_task_ty` 218 ·
+`z_ctx_validated` 226）、`ZDrainKey`/`ZDrainRange` 376–390、deinit 2849–2856、读取助手
+`zUserRetTypeOf` 4093 与 `z_lower.zFnTaskType` 8101；`lib/std/ztask.zig` 全文（`Task` 头、`ActorRet`、
+`spawn_alloc`、`free`）。
+
+**五问**
+
+1. **目的**：三槽两表是 Sema↔pass 之间**唯一**的共享状态（其余都走 AIR 本身）。这一段检验"每个共享面都
+   有主人、都有锁说法、都有释放"。
+2. **只覆盖声称的路？**
+   - 五个表都有一行 guard 说明，且实现与之一致：`zUserRetTypeOf`/`zFnTaskType` 在锁内读；
+     `zRecordUserRetTy`（含 `zGetTaskInfo` 整段）、`funcCommon` 两处、泛型实例出生、`dropFrameKeys`、
+     发布帧、drain 的 `put` 都在锁内写；deinit 五个全释放（`z_call_edges` 的嵌套 list 逐个释放）。
+   - 两个**槽**（`z_actor_ret_ty` 与 D64 处理过的另两个）走的是"幂等 memo ＋ 读者先自写"，不是锁。
+   - `ZDrainRange` 按值持有 `(off,len)` 而不是切片：并发增长 `air_extra` 不会让别人的切片失效——这条
+     写在 doc 里，且 pass 侧确实按 off/len 重新取。
+   - `lib/std/ztask.zig` 的头字段注释逐条说出"谁写、谁读、为什么是这个宽度"（`alloc_align`/`alloc_size`
+     的 u32 与 4 GiB 界、`entry` 的擦除指针、`state` 五臂、`ctx` 归用户）。
+3. **新契约**：`@Task()` 头是编译器自己的 std 文件，所以"头与 pass 不一致"等于两个编译器文件失配，
+   处理方式是 `ice` 而不是 decline（`TaskHead.resolve` 的 doc 明写）。
+4. **自检有效性**：`TaskHead.resolve` 逐字段按**名**证明位置、逐字段证明类型（u32/u32/bool/带标签 union）、
+   五个 state 臂按名对号；**`entry` 只证明"是指针"**——见 D68。
+5. **锚点**：`tests/task-head-layout.zig`、`tests-reject/rej-task-head-*.zig` 四条、`tests/task-alloc-count.zig`。
+
+**发现：D68（`entry` 的签名不参与证明，而驱动按固定三元调用它）——见下节。**
+
+### D68 `TaskHead.resolve` 只证明 `entry` 是"指针"，它的三元签名是驱动的硬契约却无人证明 · 自检有效性 · 低危
+
+**症状**：`z_lower.zig:275` 只检查 `entry_ty.zigTypeTag == .pointer`。而：
+
+- spawn 侧把它写成 `bitcast(entry_ty, 被调函数值)`（4519），bitcast 在不同签名的函数指针之间是合法的；
+- 驱动侧按**固定的三元**调用它：`call entry(task, frame, result)`（3568–3577）；
+- `std/ztask.zig` 的 `entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet` 是**仓内**文件，
+  它自己的 doc 写着"重命名或重排字段必须同步到 pass，失配会响亮失败"——但重排 entry 的**形参**不会响亮失败，
+  三个实参会按错位置落地（第三个是 optional，混起来更难看出来）。
+
+**机理**：头契约里其余每个字段都有"按名 ＋ 按类型"两条证明，`entry` 只有第一条；签名被隐式信任。这与
+`TaskHead.resolve` doc 里"nothing is trusted by position"矛盾（虽然它紧接着就诚实写明是"pointer entry"）。
+
+**处置候选**：(a) 在 `resolve` 里把 `entry_ty` 解到函数类型，证明三个形参恰为 `*anyopaque`/`*anyopaque`/
+`?*anyopaque`、返回恰为 `z_actor_ret_ty`（槽未发布时跳过返回那一条并注明，驱动侧本来就有
+`drive-no-actor-ret` 拒绝路）；(b) 只改注释。建议 (a)——约 12 行，失配即 `ice`（编译器自有文件失配的桶）。
