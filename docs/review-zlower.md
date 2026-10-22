@@ -4342,3 +4342,128 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 - **处置候选**：①`on_finish` 块把 `analyzeNavRef` 挪到 `is_z_fn` 判断之后（`is_z_fn` 只需声明类型，
   普通 `fn` 的后半段才需要体进队列）；②`zGetTaskInfo` 对同一 `ctx_ty` 的失败做一次性记录（第一条带上下文，
   后续直接返回 `error.AnalysisFail`）。①更小、更局部，且与 `init` 块的形状对齐。
+
+## 上游文件 z 残差逐 hunk 审计（2026-10-22，第二轮收尾半轮）
+
+**基线**：`work/zig-src/.git-official` 的 HEAD（`e4cbd752 Release 0.15.2`）与工作树相减
+（`git --git-dir=.git-official --work-tree=. diff HEAD -- src lib/std`）：**34 个文件，+3343/−82**。
+（`src/z_lower.zig` 不在其中——它是新文件，归第一/二轮逐行精读。）
+
+**本轮只回答一个问题**：每处上游文件里的 z 改动，是否都被门禁或探针钉住。
+"钉住"分三档：**门**（静态检查工具）、**语料**（正例/拒降/探针跑到它）、**结构**（不可达或每次编译必经）。
+
+### 逐文件结论
+
+| 文件 | z 改动 | 钉子 |
+| --- | --- | --- |
+| `src/Air.zig` | 10 个 tag、4 个载荷（`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`）、`isZResidueTag`/`isZPlantedTag`/`hasZTag`、`typeOfIndex`/`mustLower` 分派 | **门** `air-data-lockstep`（`tags=222 narrow=35 overrides=35 cited=8 arms=195`）＋ `pseudo residue` 闸 ＋ 正例 557 |
+| `src/Air/Legalize.zig` | 10 个 tag 直通 | **语料**：LLVM 的 `legalizeFeatures` 非 null，每个 z 体都过 Legalize，正例即证 |
+| `src/Air/Liveness.zig`、`Air/Liveness/Verify.zig` | 3 处 `unreachable`（"无 z 体的 liveness"不变式） | **结构**：`wantsLiveness` 的 `!air.hasZTag()` 豁免；stage3 是 Debug，豁免一失效 557 正例立刻 `unreachable`。判据在 spec §5.6（2026-09-30 裁定） |
+| `src/Air/print.zig` | 10 个打印臂 ＋ scalar `select` 一支 | **门** `check-operand-audit`（5 pins、10 completions、857 条指令的"第二意见"）——独立性有缺口，见 D89 |
+| `src/Air/types_resolved.zig` | 10 个 tag 的类型/引用检查 | **结构**：`Compilation.processOneJob` 每个 codegen 作业都跑 `typesFullyResolved`，每次编译即证 |
+| `src/Type.zig` | `z_fn (` 渲染、tuple 声明对齐三处（`abiAlignmentInner`/`fieldAlignmentInner`/`structFieldOffset`）、`isZFn`、`actorAbiHiddenStart` | **语料**：诊断文案（`rej-*` 打印 z_fn 类型）、对齐族（`tests/frame-align-32-cross.zig`、`frame-align-child-mixed.zig`、`frame-align-zero-sized-cross.zig`、`spawn-align-request.zig`）、全体 z_fn（隐藏参起点） |
+| `src/InternPool.zig` | `TupleType.aligns`（flag 门控、按字节打包尾随）、`func_type.is_z_fn`（占原 `_: u9` 的 1 位）、`GetFuncDeclIesKey.func_return_override`、error-union 哈希/相等的条件化 | **语料**：对齐族同上；IES 族（`zfn-erru-*`、`inferred-zcall-*`、`spawn-result-errset-*`）。`aligns` 用 `any_aligned_fields` 门控 ⇒ 普通 tuple 的键与 extra 字节不变（缓存兼容） |
+| `src/Zcu.zig` | 6 张 z 侧表（帧/用户返回/任务头/drain 范围/call 边）、2 个惰性槽（`z_actor_ret_ty`/`z_task_ty`）、`z_ctx_validated`、`zUserRetTypeOf` 三级链、`assertSafetyTagLayout`、测试锚 | **结构**：`assertSafetyTagLayout` 由每次 ZIR 缓存重载触发；表由全体 z_fn 语料；锚由 `run-unit` 计数（删锚即掉 15 例） |
+| `src/Zcu/PerThread.zig` | `z_body_ret_ty`（miss 即 `std.debug.panic`）、`zLowerFnBody` 钩子位置、`wantsLiveness(…, air)` 传参 | **语料**：钩子＝整个语料。`fn_ret_ty` 是 body 期 `return`/`try` 检查的基准，错则**静默错编译**，而 panik 守卫今天造不出触发器（记录级观察 ①） |
+| `src/Sema.zig` | 1654 行：ZIR 十个节点的分析、钩子校验、`@spawn` 站点、保留字段护栏、`zGuardRuntime` | 见 **D88**：45 条新诊断里 20 条有注解钉、5 条在 guard allowlist、6 条只能由改 `lib/std` 触发、**4 条用户可达但未钉** |
+| `src/codegen/llvm.zig` | 342 行：10 个 tag 的发射、`zGetLabelBlock`、dispatch `switch`、`spawn_alloc` 的 size 回填 | **语料**：正例 557 ＋ `tests-probe/llvm-nyi-*`（10 例）＋ **门** `dispatch-shape`（`switch=1 indirectbr=0 blockaddress=0`） |
+| `src/codegen.zig` | `wantsLiveness(pt, nav, air)` 的 `.stage2_llvm => !air.hasZTag()` | **结构＋语料**：同 `Air/Liveness` 行；注释里另加了一句 aarch64 缺 liveness 的说明（与 z 无关，见观察 ③） |
+| `src/codegen/c.zig`、`arch/{x86_64,riscv64,sparc64,wasm}/CodeGen.zig`、`codegen/aarch64/Select.zig` | 10 个 tag 的 `unreachable`（"本构建只编 LLVM"） | **结构**：`dev.env == .llvm_only` ⇒ 这些后端编不进来。无钉（有意），矩阵写错的表现是运行时 panic，不是静默 |
+| `src/Compilation/Config.zig` | 强制 LLVM（`hasLlvmSupport`）、强制 LLD（`use_llvm`） | "强制生效"由每个构建即证；注释里"无 LLVM 支持的目标仍回落到优雅错误"那句**无钉**（语料里没有这类目标） |
+| `src/main.zig` | `-fno-llvm`、`-fno-lld` 静默忽略 | **无钉**（有意：CLI 语义变更没有 golden）；改坏的表现是"用户以为换了后端"，只在读数里看得出来 |
+| `src/dev.zig` | `Env.llvm_only` ＋ 25 项 `supports` 矩阵 | **无钉**；矩阵错一项的表现是后端 `unreachable` panic |
+| `src/zig_llvm.cpp` | `assertions_on` 恒 `true`（替掉 `#ifndef NDEBUG`） | **无钉**（读代码才看得见）。它是"删掉 liveness 这道门之后换上的门"——LLVM verifier 常开 |
+| `src/print_zir.zig` | 5 个 ZIR tag 的打印 ＋ `writeZSpawn`/`writeDeferDrain` | 间接：`--debug-log` 转储路径；**门** `zir-data-lockstep` 管表不管打印 |
+| `lib/std/zig/Zir.zig` | `Tag` u8→u16（上游 u8 已用 251/256）、10 个 ZIR tag、`z_defer_drain` 载荷、`Data.FieldEnum` 与 union 字段对齐的 comptime 审计 | **门** `zir-data-lockstep`；comptime 审计是新增的结构自检（上游没有） |
+| `lib/std/zig/AstGen.zig` | 隐藏参追加（`z_hidden_param_count = 3`）、分类（yield/call 互斥、空 z_fn 拒）、defer 深度禁挂起、`z_call` 解析与站点 drain 拼接、3 个 `nodeImplies*` 分支 | **语料**：拒降 67 例覆盖每条错误文案（`z_fn cannot be inline/exported/variadic`、`@yield outside z_fn`、`z_fn cannot mix …`、`z_fn must contain …`、`… inside defer or errdefer`、`z_call operand must be a function call`）；drain 三层的"空⇒无指令⇒无表项⇒无拼接"约定由 drain 族测试钉住 |
+| `lib/std/zig/tokenizer.zig`、`Ast.zig`、`Ast/Render.zig`、`Parse.zig` | 两个关键字、`z_call` AST 节点、`z_call` 操作数只吃后缀表达式 | **语料**：`tests/zcall-in-return.zig`（`return z_call leaf(5) + 1`）钉优先级；`ast-check` 走 `firstToken`/`lastToken` |
+| `lib/std/zig/AstRlAnnotate.zig` | `z_call` 与 5 个 z 内建的结果位置标注 | **未钉**：它不在编译路径（`lib/std/zig.zig` 只有 `_ = AstRlAnnotate;`），AST 门的 fixture 无 z 形状且用系统 Zig 跑（观察 ④） |
+| `lib/std/zig/ZonGen.zig` | `.@"z_call" => unreachable` | 注释称"parser 先拒"——**实测为假**，见 **D90** |
+| `lib/std/std.zig` | `pub const ztask` | **语料**：全体 `@Task()` 例子 |
+| `lib/std/zig/BuiltinFn.zig` | 6 个 z 内建的名字与元数 | **语料**：元数错则 `@spawn` 的"3 或 4 个实参"分支走不到 |
+
+### 发现
+
+**D87 上游文件里四处注释仍在讲已退役的阶段划分 · 文档漂移 · 低危 · 已修（`355bb2d6`）**
+
+- `src/Sema.zig:1308`：`z-pass syntax-stage stub: 6 primitive ZIR nodes rejected gracefully` —— Sema 早已
+  自己发射 AIR 伪指令，节点也不是 6 个（十个：三个类型助手 ＋ 六个原语 ＋ drain）；
+- `lib/std/zig/AstGen.zig:9421`：`the Sema stub rejects first; instruction emission … belong to the z_lower stage`
+  —— 发射在 Sema，展开才在 pass；
+- `src/Zcu.zig` 测试锚：`10 tests silently drop` —— 实测 `grep -c '^test ' src/z_lower.zig` ＝ **15**；
+- `src/Air.zig` 的 `z_task_ty` doc：`Evaluates to a *@Task() type value`，读起来像有生产者；实际
+  `@Task()` 求值成 interned 类型值、不发指令（`Air/print.zig` 与 `Air/types_resolved.zig` 两处早写明）。
+- 处置：四处改实述；计数改成"那些测试"、节点数改成点名集合，避免下次再漂。纯注释 ⇒ 按 2026-10-22 裁定
+  不重建、不跑腿。**这一类（把退役机制写成现行）已是第三次出现**（D62、D57，本轮 D87）——共同点是
+  注释里写了"谁在哪一阶段干活"，而阶段划分变过两次。
+
+**D88 四条用户可达的 z 诊断没有钉子 · 测试空白 · 低危**
+
+把 `src/Sema.zig` 新增的 45 条诊断（按文案去重）与 `tests-reject/` 的 68 条注解逐条对表：
+
+| 分类 | 条数 | 处置 |
+| --- | --- | --- |
+| 有注解钉 | 20 | 无需动 |
+| 在 `work/tools/guard-coverage-allowlist.txt`（结构兜底，写了理由） | 5 | 无需动 |
+| 只能由改 `lib/std/ztask.zig` 触发（`std.ztask[.Task/.ActorRet/.spawn_alloc] not found`、`ActorRet` 形状/顺序两条） | 6 | 记录级，不建议钉 |
+| 驱动形态（`z feature requires compilation root` / `… the standard library`） | 2 | 记录级 |
+| **用户可达但无钉** | **4** | 见下 |
+| 其余（`expected 4 argument(s)` 一族） | 8 | 部分与 coercion 文案同族，见下 |
+
+**可达到但未钉的四条**（`work/tmp/u56/{a,b,c}.zig`，未提交）：
+
+1. `ZTaskContext.init must be a function` —— `init` 写成常量即可（`pub const init = 5;`）；
+2. `ZTaskContext.init must be neither generic nor variadic` —— `init` 写变参即可（泛型那半不可达：
+   泛型必带 comptime 参数，会先被"must not take comptime parameters"拦下）；
+3. `ZTaskContext.on_finish must be neither generic nor variadic` —— 同上，变参可达；
+4. `@spawn` 第四参元组元数错 —— 走的是上游 coercion 文案（实测 `expected at most 0 tuple fields; found 2`），
+   不是 z 文案，但同样没有例子钉住"第四参形状"这一层。
+   （`expected {d} argument(s)` 两条 z 文案对应"元组字段过少"一侧，同族、同样无钉。）
+- 处置候选：补 3–4 条 `tests-reject/rej-spawn-ctx-*` 小例。**未在本轮动手**——按"发现先入账、后统一处置"，
+  且新增用例要按探针→转正流程走。
+
+**D89 `check-operand-audit.py` 的独立性声明对 z tag 不成立 · 文档 · 低危**
+
+- docstring 写：`the audit trusts the printer's table. It is upstream code (this fork changed only the
+  scalar select arm), so it is a second opinion rather than an authority`。
+- 实际：本 fork 还给 `src/Air/print.zig` 加了 **10 个 z 打印臂**（`writeZSpawn`/`writeZLabelId`/
+  `writeZCondBr`/`writeZCallPseudo` ＋ residue 一族）。于是对恰好最需要第二意见的 z tag，
+  两侧（走查与打印表）是同一批人写的：它能抓"走查 vs 打印表"漂移，但**不是**独立意见。
+- 处置候选：docstring 改实述 ＋ 在 blind spots 增一条"z tag 的打印臂也来自本 fork"。
+
+**D90 `.zon` 里出现 `z_call` ⇒ 编译器 panic（新关键字把优雅解析错误变成 ICE）· 低危 · 已改注释**
+
+- 复现：`printf '.{ .x = z_call f(), .y = 1 }\n' > bad.zon && ./zig fmt --ast-check bad.zon`
+  ⇒ `thread … panic: reached unreachable code`，`ZonGen.zig:134`（`.@"z_call" => unreachable`），exit 134。
+- 机理：`parseZon` 不执行子集检查（上游自己的 TODO 写着"还没 set flag 去 enforce"），
+  `keyword_z_call` 照常进 AST；`ZonGen.expr` 用 `unreachable` 收它，而注释写"the parser rejects it first"。
+- 上游对照：同类节点（`switch_case`/`assign`/`for_range`…）上游同样是 `unreachable` ⇒ "崩溃"这类不是本 fork 造的；
+  **本 fork 造的是触发面**——0.15.2 之前 `z_call` 只是标识符，`.x = z_call f()` 是普通解析错误。
+- 处置：本轮只把注释改成实述（`lib/std/zig/ZonGen.zig`），行为维持上游 parity；若要优于上游，
+  候选是把 `z_call`（以及 `fn_proto` 里的 `z_fn`）改成 `compile_errors` 的优雅拒绝。归入"待裁定"。
+
+### 记录级观察（不是缺陷，别顺手改）
+
+1. **`src/Zcu/PerThread.zig` 的 `std.debug.panic` 守卫**：`zUserRetTypeOf` 返回 null 时报
+   "user return type of z_fn not registered"。它守的是"body 期 return/try 按错的类型检查"这条静默错编译路，
+   而今天造不出触发器（`funcCommon` 必注册、poison 声明不进 body 分析）⇒ 无钉、也不该为它造钉子。
+2. **`assertions_on` 恒 `true`**（`src/zig_llvm.cpp`）：这张门只在 LLVM 侧，ReleaseFast 也开着。
+   它在替 liveness 那道门（spec §5.4 的退役记录）承重，却没有任何读数能看出它是否还在——只有读代码。
+3. `src/codegen.zig` 的 `wantsLiveness` 里给 `.stage2_aarch64` 加的那句
+   `One major missing MIR feature is liveness data. This feature only impacts performance.`
+   与 z 无关（讲 aarch64 自托管后端缺 liveness），像是后来追加的上游口味注释；放这里读起来像 z 的理由。
+4. **`AstRlAnnotate.zig` 的 z 分支不在编译路径**：`lib/std/zig.zig` 只有 `_ = AstRlAnnotate;`（编译存活、
+   无人调用），AST 门的 fixture 也没有 z 形状 ⇒ 这 6 个分支今天只有"能编译"这一个性质。
+5. `Air/print.zig` 的 z 打印臂没有直接钉子；它的覆盖完全依赖 `check-operand-audit` 的 5 个 pin。
+   任何"打印器静默漏打"的回归只有在那 5 例里才可见。
+6. `-fno-llvm`/`-fno-lld` 的静默忽略、`dev.Env.llvm_only` 矩阵、`Config.resolve` 的强制分支，三者是一组
+   决策而不是缺陷；但它们都没有读数，改坏的唯一征兆是"用户以为换了后端/链接器"。
+
+### 方法边界
+
+- `src/codegen/llvm.zig`（342 行）与 `src/Sema.zig`（1654 行）不再逐行重读：办公室的 U39–U53 已逐段记录过，
+  本轮只做**钉子核对**——对 Sema 按"诊断文案 ↔ 拒降注解/allowlist"机检（D88），对 LLVM 按门读数核对
+  （`dispatch-shape`、`llvm-nyi-*` 10 例、正例 557）。
+- `Air/Liveness` 的两处 `unreachable` 与 spec §5.6 一致；"liveness 只服务 `fgIsUnused`/`canElideLoad`"
+  这句在本树里实测成立（`src/codegen/llvm.zig:10009-10022` 是唯一消费点）。
+- 未做：`codegen/c.zig` 与四个 arch 后端的 z 臂**没有**编译验证（本构建编不进来），只有"结构上不可达"这一层结论。
