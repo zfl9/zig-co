@@ -347,7 +347,13 @@ pub fn print(ty: Type, writer: *std.io.Writer, pt: Zcu.PerThread) std.io.Writer.
             if (fn_info.is_noinline) {
                 try writer.writeAll("noinline ");
             }
-            try writer.writeAll("fn (");
+            // z-pass: the actor bit is part of the type's identity (a plain fn never coerces with a
+            // z_fn), so the rendering has to say which one it is.
+            if (fn_info.is_z_fn) {
+                try writer.writeAll("z_fn (");
+            } else {
+                try writer.writeAll("fn (");
+            }
             const param_types = fn_info.param_types.get(&zcu.intern_pool);
             for (param_types, 0..) |param_ty, i| {
                 if (i != 0) try writer.writeAll(", ");
@@ -2423,7 +2429,7 @@ pub fn fnCallingConvention(ty: Type, zcu: *const Zcu) std.builtin.CallingConvent
 }
 
 /// z-pass: whether the function type is a z_fn (actor semantics; calls must go through z_lower lowering).
-/// Asserts the type is a function (unwrap one pointer level beforehand if needed).
+/// Non-function types (a pointer to one included) are false: unwrap a pointer level first.
 pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
     // z-pass: non-fn types are always false (the InternPool key is a union; skipping the tag check
     // would read the wrong field).

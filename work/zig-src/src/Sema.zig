@@ -10868,7 +10868,7 @@ fn funcCommon(
     // types rather than the whole task info: the info is derived only where a task is created or
     // driven, and deriving it here would run the context's hook validation inside a hook's own
     // declaration analysis -- a `z_fn` hook would then resolve itself to check itself.
-    const z_user_ret: ?Type = if (!is_z_fn) null else blk: {
+    const machine_ret_ty: ?Type = if (!is_z_fn) null else blk: {
         if (inferred_error_set) {
             break :blk try sema.zGetActorRetTy(block, ret_ty_src);
         }
@@ -10904,7 +10904,10 @@ fn funcCommon(
             .is_z_fn = is_z_fn,
             // z-pass: a concrete z_fn declares the ActorRet machine return; its error
             // union still comes back for the user-return side table (see below).
-            .func_return_override = if (is_z_fn) (z_user_ret orelse bare_return_type).toIntern() else .none,
+            .func_return_override = if (is_z_fn)
+                (machine_ret_ty orelse bare_return_type).toIntern()
+            else
+                .none,
 
             .zir_body_inst = try block.trackZir(func_inst),
             .lbrace_line = src_locs.lbrace_line,
@@ -10945,7 +10948,7 @@ fn funcCommon(
         .param_types = param_types,
         .noalias_bits = noalias_bits,
         .comptime_bits = comptime_bits,
-        .return_type = (z_user_ret orelse bare_return_type).toIntern(),
+        .return_type = (machine_ret_ty orelse bare_return_type).toIntern(),
         .cc = cc,
         .is_var_args = var_args,
         .is_generic = is_generic,

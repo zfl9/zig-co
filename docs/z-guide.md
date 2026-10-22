@@ -158,6 +158,8 @@ pub const ZTaskContext = struct {
 * 具体**驱动次数**（除测试钉子外 ✓）、生成的 IR/机器码形状、诊断文案与日志格式 ✓；
 * 编译期 codegen 的 liveness/deliveness 策略 ✓（含 z tag 的 body 用 deliveness、其余走上游 liveness ✓）——实现细节，别依赖其剪枝行为 ✓；
 * 跨版本 ABI ✓（本仓是给 0.15.2 的改造 ✓，别与上游二进制混用 ✓）。
+* `@typeName`/`@typeInfo` 看到的 `z_fn` 类型是**机器签名** ✓：含 AstGen 追加的三个隐藏形参、返回 `ActorRet` ✓
+  （类型名以 `z_fn (` 开头，与普通 `fn (` 区分 ✓）；用户写的返回类型在编译器侧表里、不在类型里 ✗。
 
 ## 8. 参考
 
