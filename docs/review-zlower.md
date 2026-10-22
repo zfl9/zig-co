@@ -1839,6 +1839,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U47 | 类型身份面 | `InternPool` 的 `is_z_fn` 与两处实例化传递、`Type.isZFn`/`actorAbiHiddenStart`/`fmt`、Sema 声明期返回改写 | ✅ 已读 | `e4f78767` |
 | U48 | 状态面 | `Zcu` 的 z 边表/单例生命周期与锁、pass 调用点、单线程事实、回滚与发布-撤回 | ✅ 已读 | `67eb2857` |
 | U49 | 门禁面之一 | `run-reject.sh` 校验电池、注解检查、guard 覆盖与 allowlist、pseudo-residue 门、两道锁步门的谓词自检 | ✅ 已读 | `564d6f7e` |
+| U50 | 门禁面之二 | 环形携带／投递阶梯／调度形状／操作数审计／借用审计的锚点与门限面 | ✅ 已读 | `449a5e2c` |
 
 ## U25 记录（1–460）
 
@@ -3972,3 +3973,82 @@ error set is rejected).`（`container-readonly-cross`、`nested-spawn-two-level`
 - `tests/zfn-fs-write.zig` 的死指针改成指向正例孪生（`tests/zfn-inferred-errset-fs-write.zig`），不再
   引用已改名并随后删除的 `rej-zfn-fs-write.zig`。
 - 全仓复查：`grep 'inferred error set is rejected'` 归零。纯注释，抽样跑受影响用例＋推断集家族 **7/7 PASS**。
+
+## U50 记录（门禁面之二：环形携带／投递阶梯／调度形状／操作数审计／借用审计）
+
+范围：`work/tools/check-carrier-reach.py`、`check-delivery-ladder.py`、`check-dispatch-shape.py`、
+`check-operand-audit.py`、`audit-borrows.py`（`check-walk-lockstep.py` 属已关闭弧，只核其"锚点/
+门限"面）。
+
+**五问**
+
+1. **目的**：这四道运行时门都在钉"**优化档位／规则是否还活着**"——它们守护的东西**丢掉也不报错**：
+   循环携带判据失效 → 帧变大仍全绿；投递阶梯中档消失 → 槽回到 stack 仍全绿；调度形状退回间接跳转
+   → 程序照跑、字节不变，只有 IR 与内联能力受损；操作数审计被关掉 → 计数器全零。
+2. **只覆盖声称的路？** 逐项核：
+   - `check-carrier-reach.py`：三枚钉子跑一遍、解析 `carried: kind=pseudo|container|spill` 与
+     `alloc demote: reason=loop_carried`，任一 kind 或该 reason 为 0 即失败；**缺 census 行也会被抓**
+     （计数为 0 ⇒ gaps），所以改文案是响亮的，不是静默的。盲点自述三条（可达≠正确、census 计数被信任、
+     求和掩盖单例）。
+   - `check-delivery-ladder.py`：三例分别覆盖站结果三层、容器槽两层、yield 槽两层；`census_totals`
+     在**该例没有 census 行**时直接 `sys.exit("no census …")` ⇒ 同样响亮。盲点自述三条。
+   - `check-dispatch-shape.py`：读 `--verbose-llvm-ir` 的 pass 前 IR，要求 ≥2 个 actor 定义、≥3 个
+     "带 switch 的 actor"，然后逐体内 `indirectbr`/`blockaddress` 必须为 0；IR 文件缺失、函数不闭合、
+     数目不足都是失败。用"是否含 switch"区分 actor 与普通函数，并用计数把"actor 丢了 switch"变成失败
+     ——正是它自述的盲点 2 的补偿。
+   - `check-operand-audit.py`：六枚钉子开 `ZIG_CO_AUDIT_AIR_OPERANDS`，逐例要求"审计确实跑过"
+     （`audits==0` 即失败）、总覆盖不得为 0、任一计数器非零即失败，并把**逐行计数与审计自己打印的
+     汇总互相核对**（两者不一致也失败）——这条交叉校验是"三条正则同时腐化"的兜底。盲点自述四条。
+   - `audit-borrows.py`：七条规则（`bound_get`／`impure_borrow`／`cursorless_loop`／`raw_bodyof`／
+     `use_after_growth`／`slice_return`／`carrier_slice`），纯度用"直接增长模式 ∪ 调用图不动点"求出
+     （`Walker.visit/extra` 自动为 pure），`use_after_growth` 故意分支不敏感（文本序即风险）。
+   - `check-walk-lockstep.py`：`MIN_TAGS`/`MIN_VISIT_TAGS`/`MIN_LIVE_TAGS`/`MIN_EXTRA_ROWS` 门限 ＋
+     解析失败即 FAIL，属"锚点存在性"已自检的一类。
+3. **新契约**：这四道门把"优化档位必须可达"写成可执行断言，并统一采用"缺行＝失败"（carrier-reach、
+   delivery-ladder、operand-audit）或"缺闸＝失败"（dispatch-shape 的计数、walk-lockstep 的门限）。
+4. **自检有效性**：前四道门都不会因文案/用例改名而静默通过；`audit-borrows.py` 是唯一例外——它是
+   **纯文本锚定**且无门限，见 D81。
+5. **锚点**：`tests/{pseudo-slot-loop-carried,while-let-loop-suspend,control-loop-continue-label,
+   zcall-result-three-tier,value-block-slot-ladder,yield-slot-ladder,zcall-chain-result,
+   zcall-multi-sites,switch-yield-cross,spawn-ctx-init-runtime-args}.zig` 全部存在；
+   判据锚点为 `carried: kind=`／`alloc demote: reason=`／三组 `… slot:`／`switch `/`indirectbr`／
+   `no disagreement over N instruction`。
+
+**发现：D81（借用审计的两条规则自 `08045ff8` 起已是死规则，且无锚点门限）——见下节。**
+
+## D81 借用审计的 `bodyOf` 锚点已随重命名消失：两条规则恒不触发，工具仍报 0 findings · 工具 · 中危
+
+**症状**：`audit-borrows.py` 逐文本匹配 `z_lower.zig`。它的两个规则以 `bodyOf(` 为锚：
+
+- `impure_borrow`：`bindpat = r"const (\w+)\s*(?::[^=]+)?=\s*bodyOf\("`（:245）
+- `raw_bodyof`：`if "bodyOf(" not in line … continue`（:308）
+
+而 `bodyOf` 在 `08045ff8`（"replace borrowed body slices with offset handles and cursors"）已被
+`borrowBody(`／`bodyRefOf(` 取代——**今天 `grep -c 'bodyOf(' src/z_lower.zig` 为 0**。于是两条规则
+的判据永远不成立，工具照旧打印 `audit done: 0 findings (59 impure scopes)` 并 `exit 0`，`run-reject.sh`
+也照旧绿。实测：把 `bindpat` 换成 `(?:borrowBody|bodyRefOf)\(` 后仍是 0 findings（14 处具名绑定都在
+pure 作用域内），说明**没有漏掉现存违规**，但规则的"活着"完全是巧合而非机制。
+
+同族腐化（同一根因：锚点无存在性校验）：
+
+- 文档串仍把 `bodyOf` 当作现行原语（:13、:19、:28"the two reviewed primitives (bodyOf, BodyRef.get)"）。
+- `PURE_BODY_NAMES` 六项里三项已不存在：`collectBodyTaggedIn`、`collectBodyAllocsIn`、`bodyOf`
+  （现存的只有 `verifyBody`／`findUnskippedRec`／`locatePseudoRec`）。
+- `BODY_NAMES` 27 个名字里 **15 个**在源码中已不出现（`container_body`、`cond_members`、`wrap_body`、
+  `pre_body`、`orig_cond_body`、`orig_then`、`orig_else`、`orig_loop_body`、`then_now`、`block_now`、
+  `member_slice`、`owner_body`、`arm_body`、`old_body`、`keep_other`）。
+- `RET_SLICE_OK = {"bodyOf", "get"}` 同样含已删原名。
+
+**为何中危而非低危**：这是 `run-reject.sh` 电池里唯一**没有锚点自检**的门（其余四道缺 census/缺闸
+即失败，`walk-lockstep` 有 `MIN_*` 门限），而它的职责正是"守住会被无声遗忘的借用纪律"。下一次重命名
+（本仓常态：D74 刚做过一次）会让更多规则悄悄熄火，且**不会有任何信号**。
+
+**处置候选**：(a) 建议——① 删除 `impure_borrow` 与 `raw_bodyof` 两条规则及其文档段：前者的主体
+（把裸 body **切片**绑到名字）已随"句柄化"消失且**绑句柄不是危险**（句柄是 `(end,len)`，append 安全），
+后者要求"`bodyOf(` 只能出现在构造器里"在 `bodyOf` 不复存在后是无对象约束；真正仍存在的危险由
+`bound_get`（绑 `.get()` 切片）＋`use_after_growth`（表切片跨增长）＋`cursorless_loop` 覆盖，删规则不丢
+防护。② 清掉 `PURE_BODY_NAMES`／`RET_SLICE_OK`／`BODY_NAMES` 里的死名字，文档串改成实述（`borrowBody`/
+`bodyRefOf`/`BodyRef.get`）。③ 加**锚点门限**：`borrowBody(`、`bodyRefOf(`、`BodyCursor`、`.get()`、
+`air_extra.items`、增长模式（`addExtra`/`ensureUnusedCapacity`/`writer.`）任一在源码中计数为 0，或
+`impure scopes` 数为 0，即 FAIL 并打印"锚点消失，请更新审计"（与 D78 同一修法，`walk-lockstep` 的
+`MIN_*` 是同类先例）。(b) 只做 ①②，不加门限——下次重命名照旧静默。建议 (a)。
