@@ -17,9 +17,15 @@ case may document several meaningful diagnostics). Free-form follow-up comments 
 expectation; it never depends on directory-name semantics. Cascades that only appear after error
 recovery (e.g. the z_lower pseudo-instruction backstop) are deliberately **not** annotated.
 
-## Current disposition table (27 items)
+## Current disposition table (the guards of the original arc)
 
-### By-design guards (24 files): architecture limits, alternatives in per-file comments
+These rows cover the guards that existed when the table was written. The suite has grown past them,
+and the newer families state their reason in the file header instead of one row per file (spawn
+context hooks, task head and state stores, comptime bans, inferred error sets, argument shapes), so
+the table is an index to the earliest guards rather than a listing of the directory: `ls` is the
+listing.
+
+### By-design guards (one row per guard, alternatives in per-file comments)
 
 | Case | Rejection reason | Nature |
 |---|---|---|
@@ -35,7 +41,7 @@ recovery (e.g. the z_lower pseudo-instruction backstop) are deliberately **not**
 | `rej-call-zmodifier-quoted.zig` | `.@"z_call"` as an @call modifier (quoted spelling reaches Sema): `enum 'builtin.CallModifier' has no member named 'z_call'` | Sema guard |
 | `rej-mix-yield-zcall.zig` | z_fn mixes z_call and @yield in one declaration | compositor-shape guard |
 | `rej-zcall-arg-extra.zig` / `rej-zcall-arg-missing.zig` | z_call user-arity mismatch (hidden params not counted) | arity guard |
-| `rej-zcall-operand-not-call.zig` / `rej-zcall-method-syntax.zig` | z_call's operand shape: a non-call operand, and a `.field_access` callee (namespace-qualified or method syntax alike -- the gate is syntactic, AstGen cannot tell them apart; binding the callee to a local is the workaround) | syntax gate pair at one site |
+| `rej-zcall-operand-not-call.zig` | z_call's operand shape: a non-call operand. A `.field_access` callee is accepted now (positive coverage: `tests/zcall-method-syntax.zig`), and the gate is syntactic, so binding the callee to a local is the generic workaround | syntax gate |
 | `rej-spawn-args-not-tuple.zig` / `rej-spawn-result-type-mismatch.zig` | the two `@spawn` misuse classes: a non-tuple argument operand, and an actor whose declared return type differs from `ZTaskContext.Result` | spawn-site guards |
 | `rej-zfn-export.zig` / `rej-zfn-variadic.zig` / `rej-zfn-callconv.zig` | declaration modifiers that conflict with the hidden actor ABI: `export`, variadic parameters, an explicit calling convention (`inline` is pinned separately) | `fnDeclInner` entry guards, triggered by the declaration alone |
 | `rej-zcall-in-comptime.zig` | z_call inside comptime blocks | comptime guard |
