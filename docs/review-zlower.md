@@ -1836,6 +1836,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U44 | AstGen z 面 | 两个保留字、隐藏形参、分类扫描、五个原语与排水发射、ZIR 载荷/打印 | ✅ 已读 | `61934309` |
 | U45 | AIR 支撑面 | `Air.zig` 标签与查询、`print.zig`、`types_resolved`、`Legalize`、`Liveness`/`Verify` | ✅ 已读 | `1f3d2a10` |
 | U46 | 后端面 | `codegen/llvm.zig` 的 z 处理与残渣回退、五个被裁后端 ＋ C 后端的回退臂、`-fno-llvm`/`-ofmt=c` 的裁剪行为 | ✅ 已读 | `4a44a205` |
+| U47 | 类型身份面 | `InternPool` 的 `is_z_fn` 与两处实例化传递、`Type.isZFn`/`actorAbiHiddenStart`/`fmt`、Sema 声明期返回改写 | ✅ 已读 | `e4f78767` |
 
 ## U25 记录（1–460）
 
@@ -3630,3 +3631,86 @@ head 标签"（`z_lower.zig:7481–7500`，注释写明"what follows this case i
   `zTerminatorFollowedByLabel` 的 noreturn 臂及原因（pass 把 loop-switch 的 `switch_dispatch` 改写成
   `z_condbr` 链 ＋ `z_br`；仍带它的 body 要么是普通函数、要么是被降级拒绝且已失败的体），**不加守卫**。
   验证：重建（`a3fea351…`），`run-tests.sh basic zcall zfn cancel spawn` 160/160、`run-unit.sh` 69/69。
+
+## U47 记录（类型身份面：`InternPool` 的 z 位与键、`Type` 的 z 助手、Sema 的返回类型改写）
+
+范围：`src/InternPool.zig`——`Key.FuncType.is_z_fn` 2217–2256（字段/eql/hash）、`TypeFunction.Flags`
+6086–6097、`extraFuncType` 7557–7570、`GetFuncTypeKey.is_z_fn` 9196／`getFuncType` 9235–9240、
+`GetFuncDeclIesKey.is_z_fn` ＋ `func_return_override` 9405–9422、`getFuncDeclIes` 9500–9512、
+`getFuncInstance` 9655–9670、`getFuncInstanceIes` 9805–9815 · `src/Type.zig`——`isZFn` 2423–2432、
+`actorAbiHiddenStart` 2434–2447、`fmt` 的 `.func_type` 臂 347–382 · `src/Sema.zig`——声明期返回类型改写
+10860–10960 · `src/Value.zig`——零命中（值从不携带 z 语义）。
+
+**五问**
+
+1. **目的**：`z_fn` 与 `fn` 必须是**两种类型**，且这个位要活过泛型实例化（含推断错误集路径），否则
+   "普通 fn 赋给 z_fn 变量" 会在 coercion 处被放行、而 actor ABI 早已按 z_fn 收窄——静默误编译。
+2. **只覆盖声称的路？** 逐条核过：
+   - **键级身份**：`is_z_fn` 同时进 `eql` 与 `hash`（2241／2256 两行成对），`TypeFunction.Flags` 的
+     packed u32 里占一位（6086–6097），`extraFuncType` 原样取回（7566）；`GetFuncTypeKey`/`GetFuncDeclIesKey`
+     默认 `false`，普通函数类型构造点无需改动。两个 `Get*Key` 结构体都显式带该字段 ⇒ 漏传会编译错而不是
+     静默取默认值。
+   - **实例化传递**：`getFuncInstance` 与 `getFuncInstanceIes` 都从 `generic_owner_ty.is_z_fn` 复制
+     （9666–9668／9811–9813），注释点明"每个单态化都保持 actor 语义"；`unwrapCoercedFunc` 取的是泛型
+     owner 的类型，所以 `@TypeOf` 经 coercion 包装后仍拿得到位。实证：`tests/zfn-generic-{param,two-types,
+     multi-instance,nested-outer,array-N,error-union-explicit,opt-return,return-T}-cross.zig` 全绿（U42 读）。
+   - **声明期返回类型改写**（本单元新核实）：z_fn 的**函数类型返回 ActorRet**（机器返回），用户返回类型进
+     `zcu.z_fn_user_ret_types` 侧表（nav 键 ＋ 实例键双写），任务头类型进 `z_fn_task_types`；IES 路径用
+     `func_return_override` 把池里的 `return_type` 直接换成 ActorRet，同时把 `func_decl.error_union` 写进
+     侧表（10880–10960）。所以"类型里的返回"与"用户写的返回"是两份数据，别混。
+   - **助手**：`Type.isZFn` 对非函数类型返回 false（注释仍写"Asserts the type is a function"——文字落后，
+     见 D74）；`actorAbiHiddenStart` 是全仓唯一的"减三个"点（U46 已验证 LLVM 三处消费者共用它），
+     `count < 3` 时 `assert`（前端不变量，不是可恢复错误）。
+   - **零命中面**：`Value.zig` 无 z 语义；`InternPool` 里除 `FuncType` 外无第二个 z 键（`z_task_ty` 等是
+     `Zcu` 侧记忆，U43 已读）。
+3. **新契约**：`Key.FuncType.is_z_fn` 是位在类型层的唯一出处（下游 `Type.isZFn`／LLVM 迭代器跳过／
+   coercion gate 全部经它）；"类型返回 = ActorRet、用户返回在侧表" 是声明期契约，读用户返回必须走
+   `Zcu.zFnUserRetType`（nav→实例→泛型 owner 三级回退，4096–4101）。
+4. **自检有效性**：`eql`/`hash` 两处成对（只写一处会静默把两种类型 intern 成一个）；两个 `Get*Key` 显式
+   字段；泛型传递有 8 个跨挂起用例钉住。**脆弱面**：类型的**渲染**不带这个位——`Type.fmt` 的 `.func_type`
+   臂无条件写 `"fn ("`（350），于是 coercion 诊断只能手写 "to z_fn"（Sema:30027–30029），而 `@typeName`
+   给出的字符串与普通 fn **逐字不可区分**（D73）。
+5. **锚点**：`tests-reject/rej-coerce-plain-fn-to-zfn.zig`（"cannot convert 'fn (u32) u32' to z_fn"）、
+   `rej-zfn-as-fnptr.zig`（"cannot convert z_fn to 'fn () void'"）、`tests/zfn-generic-*` 八例、
+   `rej-zfn-inferred-errset-*`（IES 路径），以及本单元的两枚反射探针
+   （`work/tmp/u47/{typename,ident}.zig`）。
+
+**发现：D73（类型的渲染丢失 z 位）＋ D74（`z_user_ret` 命名与 `isZFn` 注释落后）——见下节。**
+
+## D73 `Type.fmt` 把 z_fn 类型渲染成 `fn (...)`：类型身份在诊断与 `@typeName` 里不可见 · 诊断质量 · 中危
+
+**症状**：`@typeName(@TypeOf(helper))` 输出
+`fn (u32, *anyopaque, *anyopaque, ?*anyopaque) ztask.ActorRet`——**只有 `fn`**，与普通函数同一写法；而
+`@TypeOf(helper) == @TypeOf(plain)` 是 **false**（探针 `work/tmp/u47/ident.zig`），`@typeInfo(...).fn.params`
+有 **4** 个形参（1 用户 ＋ 3 隐藏）。同一台编译器里，用户在诊断与反射里看到的类型与类型系统认定的类型不同。
+
+**机理**：`Type.fmt` 的 `.func_type` 臂（`src/Type.zig:347–357`）只有 `noinline ` 与 `fn (` 两个前缀，
+从不读 `fn_info.is_z_fn`；所以需要区分两者的唯一一处（coercion 诊断，Sema:30027–30029）只能手写
+"cannot convert … to z_fn"／"cannot convert z_fn to …"，等于绕开了渲染器。对比：`noinline` 是**会**被渲染
+的——同一个臂已经在处理"修饰位影响类型身份"的情形，z 位只是漏了。
+
+**影响**：任何把 z_fn 类型与普通 fn 类型并排打印的诊断都不可区分（"expected 'fn (u32) u32', found
+'fn (u32) u32'" 这类）；`@typeName` 被当作稳定名字使用时会误导（用户以为可以按该签名直接调用）。反射
+看到 3 个隐藏形参与 `ActorRet` 返回是**机器签名**，与 spec 272 行的口径一致（隐藏形参 ＋ ActorRet 是
+既成契约），所以问题只在**关键字缺失**，不在于反射暴露机器签名。
+
+**处置候选**：(a) `Type.fmt` 的 `.func_type` 臂按 `fn_info.is_z_fn` 写 `"z_fn ("`（1 行，紧随 `noinline `
+之后），并在 `z-guide.md` §7 不承诺一节加一句"`@typeName`/`@typeInfo` 看到的是**机器签名**（含三个隐藏形参
+与 `ActorRet` 返回），用户返回类型不在类型里"。(b) 保持现状，只在 guide 记一句。建议 (a)：这一改让两类
+非互转类型在任何诊断里都可区分，成本 1 行；两枚 reject 注解（`rej-coerce-plain-fn-to-zfn`、
+`rej-zfn-as-fnptr`）都是对**普通 fn** 类型的打印，不受影响（已核对），其它 1 处 `@typeName` 用例
+（`tests/errset-error-path.zig`）不涉及 z_fn。
+
+## D74 两处小失真：`z_user_ret` 装的是机器返回；`isZFn` 注释说 assert 而实现是总函数 · 命名/文档 · 低危
+
+**症状 1**：`Sema.zig:10876–10890` 的局部 `z_user_ret: ?Type` 两个分支都 `break :blk actor_ret`／
+`zGetActorRetTy(...)`——它**永远**是 ActorRet（机器返回），名字却叫 `user_ret`，并在 10948／10906 两处被
+当作"类型里的返回"使用；真正的用户返回在 `z_fn_user_ret_types` 侧表里（同一段注释说得对，名字说反了）。
+**症状 2**：`Type.isZFn`（2423–2426）的文档写 "Asserts the type is a function"，实现却是
+`if (ty.zigTypeTag(zcu) != .@"fn") return false;`——实现是总函数且注释里另有一句解释了"非函数恒 false"，
+两句话在同一段里互相矛盾。
+
+**处置候选**：(a) 用 `work/tools/rename-identifiers.py` 把 `z_user_ret` 改名为 `actor_ret`（两处引用，
+纯改名），并把 `isZFn` 的文档改成实述（"非函数类型返回 false"），删掉与之矛盾的第一句。(b) 只改注释、
+不改名。建议 (a)——名字是这段逻辑最容易误读的地方（"类型返回是 user ret" 这一误读会直接推出错误的 ABI
+结论）。
