@@ -2790,6 +2790,8 @@ U36 = 计划层的四个声明（8132–8372），U37 = `emitPlan` 前半（计�
 
 **发现：D60（低危，注释只写了规则没写分工）**——见下节。代码本身未发现缺陷。
 
+**2026-10-22 补正（读完办公室的 U38 记录后加，不改上文）**：本节第 1 问把 `LayoutSignature` 写成"展开前抄一份、展开后逐项比对"，这只对 `pc_ty`/`sites`/`spill_defs` 三条成立——另外五条（局部/站点结果/值容器/产额/`loop_switch`）的"比对"其实是**自比**（`capture` 抄的就是 `verify` 拿来比的那对标量），恒真。该问题由 U38 记为 **D63** 并以 `84c5155f` 处置（`spawnSynthesisTag` 白名单机证 ＋ 删掉五条自比）；D60 那条注释补写与处置后的事实不冲突（`spill_defs` 比对仍是真检查），故保留原文，只在此挂号。
+
 ### D60 栈档扫描只说"展开新增的读必须同段"，没说另一半由谁管 · 注释不完整 · 低危
 
 - **症状**：`LayoutSignature.verify` 的注释把规则写成"**Every** use the expansion added must stay in the
@@ -4312,3 +4314,31 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 - 抽样验证（二进制功能未变，仅身份串变）：`run-tests.sh basic zcall zfn cancel spawn` **160/160**；
   `run-unit.sh` **69/69**。
 - 同步文档：`docs/build-guide.md`（要点速览的陈旧检测条目）、`docs/conventions.md`（§4 日志与取证纪律）。
+
+## D86 同一个 hook 错误被报两次：`on_finish` 是 `z_fn` 时 `@spawn` 路径产出两条一字不差的诊断 · 诊断质量 · 低危
+
+- **症状**：`tests-reject/rej-spawn-ctx-on-finish-zfn.zig` 的日志里同一位置、同一措辞的错误出现**两次**——
+  第一次带引用链（`referenced by: callMain …`），第二次裸报。这正是水线里那条 `uncovered=1` 的来源
+  （`annotation check: cases=67 annotations=68 matched=68 uncovered=1`）；此前只被当成读数记下，没有解释。
+- **最小复现**（`work/tmp/u54/`，未提交）：
+  - `a.zig`＝上下文里写 `z_fn on_finish(self, task: *@Task())` ＋ `main` 里一次 `@spawn` ⇒ **2 条**；
+  - `e.zig`＝同 `a.zig` 但钩子**去掉 `@Task()` 形参**（只留 `self`）⇒ **仍是 2 条**；
+  - `c.zig`＝同 `a.zig` 但把 `@spawn` 换成 `@task()` ⇒ **1 条**；
+  - `f.zig`＝钩子改成普通 `fn`（无错）⇒ 0 条。
+  - 对照：`tests-reject/rej-spawn-ctx-init-zfn.zig`（`init` 是 `z_fn`）与 `on_finish` 的另外三个变体
+    （`returns-value` / `second-param` / `suspend`）在日志里都只有 **1 条**。
+- **结构性不对称**（读代码可知，不是猜测）：`on_finish` 的校验块在 `is_z_fn` 判断**之前**调
+  `sema.analyzeNavRef(block, src, hook_nav)`（为了解析类型并让钩子体进代码生成队列）；`init` 的校验块
+  **完全不调** `analyzeNavRef`（只读 `namespaceLookup` 已经给出的声明类型）。
+- **机理（候选，尚未证死）**：`analyzeNavRef` 对**未分析过**的 `z_fn` 声明会走 `zRecordUserRetTy`
+  ⇒ `zGetTaskInfo`（台账 §D 群已有的链）⇒ 再次进入 `on_finish` 校验块 ⇒ 第二条报告。`e.zig` 去掉
+  `@Task()` 仍然重复，说明重入**不是**经钩子签名里的 `@Task()`（那条路只到 `zGetTaskTypes` 的缓存）。
+  `init` 只报一次与"`init` 块不调 `analyzeNavRef`"一致。
+  **决定性实验（未做）**：在 `zGetTaskInfo` 入口加临时计数（`work/tmp` 仪器、用完删净核指纹），跑 `a.zig`
+  与 `c.zig` 各一次，看进入次数是 2 与 1 还是别的组合。
+- **危害**：纯诊断噪音（不误编译、不影响退出码），但它是"同一个错误只报一次"这条 Sema 惯例的破口，
+  且把水线读数里的 `uncovered=1` 挂在那里没人认领。`uncovered=1` 本身**不应**用第二条重复注解去消掉——
+  那等于把重复钉成期望行为。
+- **处置候选**：①`on_finish` 块把 `analyzeNavRef` 挪到 `is_z_fn` 判断之后（`is_z_fn` 只需声明类型，
+  普通 `fn` 的后半段才需要体进队列）；②`zGetTaskInfo` 对同一 `ctx_ty` 的失败做一次性记录（第一条带上下文，
+  后续直接返回 `error.AnalysisFail`）。①更小、更局部，且与 `init` 块的形状对齐。
