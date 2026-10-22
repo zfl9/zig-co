@@ -24,9 +24,13 @@ Blind spots, by construction:
     and that segfaulted the compiler, so its operands are covered by the container criteria instead;
   * `br` and `repeat` are out of scope: their rendering prints a body or loop target as a bare
     index, which is not an operand list;
-  * the audit trusts the printer's table. It is upstream code (this fork changed only the scalar
-    select arm), so it is a second opinion rather than an authority, and a printer that is wrong in
-    the same direction as the walk would read as agreement.
+  * the audit trusts the printer's table. Most of it is upstream code -- this fork changed the
+    scalar select arm and added the arms for the ten z tags -- so the second opinion is a
+    different implementation of the same question ("which references does this tag hold?"), not
+    an independent one: a printer that is wrong in the same direction as the walk reads as
+    agreement. That gap is widest exactly where it matters most, because the z-tag arms are the
+    ones this fork wrote; what they can still catch is the walk and the printer drifting apart.
+    The audit is therefore a cross-check of two tables, not a proof that either is right.
 
 Usage:
     python3 work/tools/check-operand-audit.py
