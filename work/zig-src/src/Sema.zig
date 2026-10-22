@@ -7581,9 +7581,10 @@ fn zCheckReservedTaskStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air
     }
 }
 
-/// z-pass shared: z primitives banned inside comptime (suspends/tasks have no runtime
-/// semantics).
-fn zGuardRuntime(sema: *Sema, block: *Block, src: LazySrcLoc, name: []const u8) CompileError!void {
+/// z-pass shared: refuse a z primitive in a comptime scope. A suspend or a task has no comptime
+/// semantics to fold to, so reaching here means the program asked for something that cannot exist --
+/// the diagnostic names which primitive.
+fn zFailIfComptime(sema: *Sema, block: *Block, src: LazySrcLoc, name: []const u8) CompileError!void {
     if (block.isComptime()) {
         return sema.fail(block, src, "{s} cannot be used in comptime blocks", .{name});
     }
@@ -7601,7 +7602,7 @@ fn failZFnOrdinaryCall(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError
 fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.zGuardRuntime(block, src, "@yield");
+    try sema.zFailIfComptime(block, src, "@yield");
     const info = try sema.zGetTaskInfo(block, src);
     return block.addInst(.{
         .tag = .z_yield,
@@ -7667,7 +7668,7 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
 fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.zGuardRuntime(block, src, "@task");
+    try sema.zFailIfComptime(block, src, "@task");
     const info = try sema.zGetTaskInfo(block, src);
     return block.addInst(.{
         .tag = .z_task,
@@ -7750,7 +7751,7 @@ fn zirZResumeCancel(
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.zGuardRuntime(block, src, name);
+    try sema.zFailIfComptime(block, src, name);
     const info = try sema.zGetTaskInfo(block, src);
     const t_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const arg_src = block.builtinCallArgSrc(inst_data.src_node, 1);
@@ -8080,7 +8081,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const extra = sema.code.extraData(Zir.Inst.ZSpawn, inst_data.payload_index).data;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.zGuardRuntime(block, src, "@spawn");
+    try sema.zFailIfComptime(block, src, "@spawn");
     const func_src = block.builtinCallArgSrc(inst_data.src_node, 1);
     const args_src = block.builtinCallArgSrc(inst_data.src_node, 2);
 
