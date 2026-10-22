@@ -212,13 +212,16 @@ z_drain_ranges: std.AutoArrayHashMapUnmanaged(ZDrainKey, ZDrainRange) = .empty,
 /// z-pass: the `std.ztask.ActorRet` type (lazily evaluated once, shared by all z_fns).
 z_actor_ret_ty: InternPool.Index = .none,
 /// z-pass: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
-/// consults it when it refuses a user store to a head field the pass owns.
+/// consults it when it refuses a user store to a head field the pass owns. Publication story and the
+/// lock question: see `z_ctx_validated` below.
 z_task_ty: InternPool.Index = .none,
 /// z-pass: the context type whose `init` and `on_finish` signatures Sema has validated
 /// (`.void_type` when the root declares no `ZTaskContext`). One context governs a compilation
 /// (`zGetTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
 /// asserts it before filling in the actor ABI, turning "Sema already checked" into a checked fact
-/// rather than a comment. Guard: comp.mutex (written once, in the task-info slow path).
+/// rather than a comment. Written on every `zGetTaskInfo` call and read after analysis, so it takes
+/// no lock: the value is the root declarations' function (every writer stores the same index), and
+/// the one caller holding `comp.mutex` (`zRecordUserRetTy`) is why the writer must not take it.
 z_ctx_validated: InternPool.Index = .none,
 /// z-pass: z_call edges between z_fns (caller instance -> callee instances), recorded by
 /// Sema. A synthesized frame embeds the frames of every z_call target, so a cycle

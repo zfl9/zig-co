@@ -7257,9 +7257,12 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     try sema.declareDependency(.{ .interned = task_ty.toIntern() });
 
     // Publish the head type for the reserved-field store guard, which wants to recognize a task head
-    // without re-deriving it. No lock here: this path already runs under the compilation mutex (taking
-    // it again is an immediate deadlock), and the guard reads the slot from the same analysis context,
-    // so the writer and the reader share one critical section.
+    // without re-deriving it. No lock: the value is a function of the root declarations, so every
+    // writer stores the same interned index, and no lock is available anyway -- `zRecordUserRetTy`
+    // reaches this function with `comp.mutex` already held. A reader therefore sees either `.none`
+    // (and re-derives) or the type; the reserved-field guard cannot see `.none` for a head-typed
+    // pointer, because naming `@Task()` is what creates one, and that analysis published the slot on
+    // the reading thread first.
     if (zcu.z_task_ty == .none) zcu.z_task_ty = task_ty.toIntern();
 
     return .{
@@ -7414,8 +7417,11 @@ fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     }
     // Both hooks are now checked against the one context type this compilation has, so publish it:
     // the pass fills in the actor ABI from the same type and asserts this slot before trusting the
-    // signatures it does not re-read (`resolveTerminalHook`, the spawn head's ctx field). Same lock
-    // story as `z_task_ty` above -- this path already runs under the compilation mutex.
+    // signatures it does not re-read (`resolveTerminalHook`, the spawn head's ctx field). This runs on
+    // every call, not once, because the hook checks above re-run with it. Same publication story as
+    // `z_task_ty`: no lock, since the value is the root declarations' function (idempotent) and the
+    // one caller that holds `comp.mutex` -- `zRecordUserRetTy` -- is the reason the writer must not
+    // take it.
     zcu.z_ctx_validated = ctx_ty.toIntern();
     // `!*@Task()`: explicit error set (spawn failure only OOM, no deduction needed).
     const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
@@ -7620,7 +7626,7 @@ fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
 }
 
 /// `@spawn`'s optional fourth argument needs a result location, and only Sema can name it. The
-/// The context declaration lives in the compilation root, and the expected type follows from whether
+/// context declaration lives in the compilation root, and the expected type follows from whether
 /// it declares `init`: with one, the argument is that function's parameters (a positional tuple,
 /// so a literal shapes itself into the right arity and a wrong value fails as a coercion error at
 /// the argument itself); without one, the spawn site does not accept the argument at all, and the
