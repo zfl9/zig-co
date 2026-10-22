@@ -4218,3 +4218,16 @@ pure 作用域内），说明**没有漏掉现存违规**，但规则的"活着"
 **处置候选**：(a) 建议——`total=0` 时打印 `no cases matched …` 并以 **`exit 2`**（与引擎已有的用法错误码
 一致）退出，报文提示"检查过滤关键字（子串匹配，OR）"。`run-reject.sh` 包装器会把这个状态带到自身退出码，
 行为一致。(b) 保持不变，靠门脚本各自的 missing-log 兜底——对人不友好。建议 (a)。
+
+### D83／D84 处置（2026-10-22，`b3c5e3f9`）
+
+- **D83 (a)**：`run.sh:98` 的链接目标由 `basename` 改为
+  `realpath --relative-to="$LOG_DIR" "$RUN_DIR"`，注释写明"私有 `RUN_ROOT` 的运行在子目录里，basename
+  会让链接悬空"。实测：私有根运行后 `work/log/run-tests -> gate-test/run-tests-1022-175823` 且**可解析**；
+  默认根运行仍指向 `run-tests-…` 并有效；`RUN_ROOT` 在仓库外时得到 `../…` 形式路径（仍正确）。
+- **D84 (a)**：`total=0` 改为打印
+  `ERROR: no cases matched in <dir>/ (filter: <keywords>)` ＋ 一行"过滤是 OR 子串，先查拼写"，
+  以 **`exit 2`** 退出；引擎既有用法错误同码。实测：直接跑与经 `run-reject.sh` 包装器均得 `exit=2`
+  （包装器随后仍跑静态检查，整体判红由该状态承担）；正常过滤运行不受影响。
+- 验证：`bash -n` 通过；单例正跑/拒降跑均绿（`annotation check: OK cases=1 …`、`guards=35/29/0/6`、
+  `audit done: 0 findings`）。
