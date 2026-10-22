@@ -1855,9 +1855,9 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `85eddd5a` | D93 | D36 的尾行“选项 (a) 仍待裁”作废（(a) 已落地，代码为证）；只订正记录 |
 | `85eddd5a` | D94 | 盘点发现 28 条无行：8 条第二轮的已补（本表上半），20 条第一轮只有批次名，待办 |
 | `1f9a08a2` | D95 | operand audit 跳过全部 z tag（实测 `tag=z_*` 零条）：docstring 与现状反向，实验待做 |
-| `1f9a08a2` | D96 | `--help` 仍承诺 `-fno-llvm` 阻止 LLVM，而旗标被丢掉；修法与 golden 已写 |
+| `1f9a08a2` | D96 | 判词已收回（2026-10-22 用户裁定设计如此）：行为不动，只要把理由写进不钉清单 |
 | `63e53aa8` | D97 | `llvm_only` 矩阵的 `else` 让上游新增后端特性默认开启；候选是 comptime 断言或意图单测 |
-| `63e53aa8` | D98 | `z_body_ret_ty` miss 用 panic 而 Q1 分桶要求 `ice`；`Zcu/PerThread.zig` 无 `ice` 助手 |
+| `63e53aa8` | D98 | 已收回（2026-10-22）：`ice` 为 z_lower 私有且前缀指名 z_lower；上游无 ICE 助手，`panic` 合其惯用法 |
 | `63e53aa8` | D99 | allowlist 六条理由是散文，一条也没引到具体拒降例；候选：引 `rej-*` ＋ 门断言存在 |
 
 ## 覆盖表（第二轮）
@@ -4455,7 +4455,7 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 | `src/codegen.zig` | `wantsLiveness(pt, nav, air)` 的 `.stage2_llvm => !air.hasZTag()` | **结构＋语料**：同 `Air/Liveness` 行；注释里另加了一句 aarch64 缺 liveness 的说明（与 z 无关，见观察 ③） |
 | `src/codegen/c.zig`、`arch/{x86_64,riscv64,sparc64,wasm}/CodeGen.zig`、`codegen/aarch64/Select.zig` | 10 个 tag 的 `unreachable`（"本构建只编 LLVM"） | **结构**：`dev.env == .llvm_only` ⇒ 这些后端编不进来。无钉（有意），矩阵写错的表现是运行时 panic，不是静默 |
 | `src/Compilation/Config.zig` | 强制 LLVM（`hasLlvmSupport`）、强制 LLD（`use_llvm`） | "强制生效"由每个构建即证；注释里"无 LLVM 支持的目标仍回落到优雅错误"那句**无钉**（语料里没有这类目标） |
-| `src/main.zig` | `-fno-llvm`、`-fno-lld` 静默忽略 | **无钉**（有意：CLI 语义变更没有 golden）；改坏的表现是"用户以为换了后端"，只在读数里看得出来 |
+| `src/main.zig` | `-fno-llvm`、`-fno-lld` 静默忽略 | 有意无钉（用户裁定 2026-10-22：本 fork 只有一条后端/链结器路，旗标是兼容入口，报错会打断上游脚本；理由与证据见 D96 尾部） |
 | `src/dev.zig` | `Env.llvm_only` ＋ 25 项 `supports` 矩阵 | **无钉**；矩阵错一项的表现是后端 `unreachable` panic |
 | `src/zig_llvm.cpp` | `assertions_on` 恒 `true`（替掉 `#ifndef NDEBUG`） | **无钉**（读代码才看得见）。它是"删掉 liveness 这道门之后换上的门"——LLVM verifier 常开 |
 | `src/print_zir.zig` | 5 个 ZIR tag 的打印 ＋ `writeZSpawn`/`writeDeferDrain` | 间接：`--debug-log` 转储路径；**门** `zir-data-lockstep` 管表不管打印 |
@@ -4754,6 +4754,18 @@ the printer drifting apart"，并把"the z-tag arms are the ones this fork wrote
 **处置候选**：(a) 改文案 ＋ stderr 提示 ＋ 一条 golden；(b) 只改文案。这是"有意不钉"清单里唯一一条
 **可以顺手钉住**的。
 
+**2026-10-22 改判（用户裁定"设计如此"）：本条的判词收回。** 三条事实：
+
+1. 本仓没有任何脚本传这两个旗标（`grep -rn -- "-fno-llvm" work/*.sh tests*` ⇒ **0**）。它们是给上游
+   工具链/第三方构建用的兼容入口，作用就是"被接受而不报错"。
+2. 本 fork 没有非 LLVM 路径可回落（`Config.resolve` 强制 LLVM/LLD），旗标**没有可兑现的语义**：
+   要么无声接受，要么报错。报错会打断带该旗标的构建脚本，正是 port-friendly 要避免的。
+3. `--help` 的措辞是上游原文；本仓的价值取向是与上游逐行对读，改它只制造 diff 噪音。
+
+因此：**行为（静默忽略）正确，不动**。真正缺的不是修复，而是把这条决策写进"有意不钉"清单并写下
+理由，免得下一次有人把它当漏钉而加一条报错。残留风险只指向外部：若某个 CI 矩阵以 `-fno-llvm` 期望
+跑"非 LLVM 后端"，它会静默拿到 LLVM——那不是本仓能修正的误读。
+
 ## 对"有意不钉 / allowlist / 独立性边界"清单的评估（2026-10-22，本机）
 
 **为什么单列一节**：这十项不是缺陷，是**决策**。决策要么有读数、要么没有；没有读数的决策会被下一次
@@ -4763,11 +4775,11 @@ the printer drifting apart"，并把"the z-tag arms are the ones this fork wrote
 
 | # | 项 | 决策理由 | 真实风险 | 判词 |
 |---|---|---|---|---|
-| 1 | `main.zig` 的 `-fno-llvm`/`-fno-lld` 静默忽略 | "CLI 语义无 golden" | `--help` 仍在承诺"阻止使用 LLVM"（`main.zig:462`） | **不合理 → D96** |
+| 1 | `main.zig` 的 `-fno-llvm`/`-fno-lld` 静默忽略 | "CLI 语义无 golden" | `--help` 仍在承诺"阻止使用 LLVM"（`main.zig:462`） | 设计如此（2026-10-22 改判，见 D96 尾部） |
 | 2 | `dev.zig` 的 `llvm_only` 矩阵 | "错一项就 panic" | 收尾是 `else => Env.full.supports(feature)`（`dev.zig:95`），**失败方向是 open**：上游新增的 backend feature 默认"开" | 合理但可加固 → **D97** |
 | 3 | `Config.zig` 强制 LLVM/LLD | 每次构建即证 | 注释里"无 LLVM 支持的目标仍优雅报错"造不出触发器（所有目标都有 LLVM 支持） | 注释过度承诺 |
 | 4 | `zig_llvm.cpp` 的 `assertions_on = true` | 替代退役的 liveness 门 | **零读数**：它是 ReleaseFast 下唯一的 IR 验证（`zig_llvm.cpp:79`，用在 317/358 的输入/输出 `VerifierPass`），被 `#ifndef NDEBUG` 包回去无人知晓 | 合理但必须补读数 |
-| 5 | `PerThread.zig` 的 `std.debug.panic`（`PerThread.zig:2850`） | 守静默错编译，今天造不出触发器 | 响亮、不会错编译；但 Q1 裁定的分桶是"编译器自身不变量 → `ice`" | 合理，但与 Q1 不一致 → **D98** |
+| 5 | `PerThread.zig` 的 `std.debug.panic`（`PerThread.zig:2850`） | 守静默错编译，今天造不出触发器 | 响亮、不会错编译；但 Q1 裁定的分桶是"编译器自身不变量 → `ice`" | 合理（2026-10-22 收回 D98：`ice` 私有且前缀指名 z_lower） |
 | 6 | `AstRlAnnotate.zig` 的 6 个 z 分支 | 不在编译路径（`lib/std/zig.zig:921` 只有 `_ = AstRlAnnotate;`） | switch 穷尽性会在上游启用时给编译错误 | 合理，零行动 |
 | 7 | 四个被裁后端 ＋ `codegen/c.zig` 的 `unreachable` | `dev.env == .llvm_only` ⇒ 编不进来 | 风险全部由 #2 的矩阵承担 | 合理（依赖 #2） |
 
@@ -4821,6 +4833,9 @@ deny-by-default（需特性分类），或加 comptime 断言把 `Feature` 枚�
 5. **D97 意图单测**：7 后端 false / LLVM true / 4 链接器 false。成本：20 行。
 6. **D99**：allowlist 每条引一个 `rej-*`，门顺手断言文件存在。成本：6 行 ＋ 10 行门。
 
+**2026-10-22 订正（用户裁定）**：上表第 2 项（D96）与第 4 项（D98）**撤回**，理由见两节尾部的改判段。
+剩下待做：① D95 实验；② `assertions_on` 源码门；③ D97 意图单测；④ D99 引拒降例。
+
 ## D97 `llvm_only` 矩阵的 `else` 分支让上游新增的后端特性默认开启 · 车门形状 · 低危
 
 **症状**：`src/dev.zig:95` 的 `else => Env.full.supports(feature)`。矩阵显式列了 15 项
@@ -4855,6 +4870,19 @@ deny-by-default（需特性分类），或加 comptime 断言把 `Feature` 枚�
 
 **处置候选**：(a) `Zcu` 加 `ice`（与 `z_lower` 同格式），本处改用；(b) 保持 `panic` 但在注释里写明
 "Q1 第一桶，因无助手而先用 panic"——两者都可，但必须选一个，不能什么都不写。
+
+**2026-10-22 收回（用户裁定）——这条不是发现，是误用。** 三条事实：
+
+1. `ice` 在 `z_lower.zig:532` 是 **private** 函数，消息前缀就是 `"z_lower ICE: "`。从
+   `Zcu/PerThread.zig` 调用既编不过，就算提成 pub 也会让前缀**指名错模块**。
+2. 上游**没有** ICE 助手：全树 `internal compiler error` 零命中，`ice` 仅 z_lower 一处；上游对
+   "不可能"的既有写法就是 `@panic`/`std.debug.panic` 加一句模块自己的话（`std.builtin is corrupt`、
+   `zig installation bug: …`）。
+3. Q1 的分桶定的是**身份**（按"谁能修" → 响亮 panic，而非优雅拒降）；`PerThread` 这条正是这个身份，
+   机制上用它所在模块的惯用法不是偏离。
+
+唯一保留的观察：`z-pass:` 前缀在全仓只出现这一次。若将来出现第二处 z hunk 崩溃，再决定要不要一个
+跨模块的共用前缀；为一个站点加 helper 不值得。
 
 ## D99 guard allowlist 的六条理由都是散文，没有一条引到具体的拒降例 · 记录结构 · 低危
 
