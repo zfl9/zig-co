@@ -1842,6 +1842,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U50 | 门禁面之二 | 环形携带／投递阶梯／调度形状／操作数审计／借用审计的锚点与门限面 | ✅ 已读 | `449a5e2c` |
 | U51 | 纪律工具之一 | 源码索引／表达式事实／CLI 模式与基线夹具、重命名工具的不变量与覆盖面 | ✅ 已读 | `84a6ddb7` |
 | U52 | 引擎面 | `run.sh` 的判词/绿集/记账不变量、崩溃判定、陈旧指纹、缓存隔离与运行纪律 | ✅ 已读 | `f28eb820` |
+| U53 | 构建面 | `build.sh` 的两种深度与成功才写戳、`source-stamp.sh` 的指纹范围与陈旧判定 | ✅ 已读 | `dd487fce` |
 
 ## U25 记录（1–460）
 
@@ -4231,3 +4232,70 @@ pure 作用域内），说明**没有漏掉现存违规**，但规则的"活着"
   （包装器随后仍跑静态检查，整体判红由该状态承担）；正常过滤运行不受影响。
 - 验证：`bash -n` 通过；单例正跑/拒降跑均绿（`annotation check: OK cases=1 …`、`guards=35/29/0/6`、
   `audit done: 0 findings`）。
+
+## U53 记录（构建地基：`build.sh` 与 `source-stamp.sh`）
+
+范围：`work/build.sh:1–330`（全文）、`work/tools/source-stamp.sh:1–36`（全文）。
+
+**五问**
+
+1. **目的**：构建唯一的入口，两种深度共用一条产品线——`full`（cmake 配置＋`zig2.c` 重生成＋C++ 桥＋
+   stage3）与 `incremental`（`build/zig2 build stage3`，跳过 wasm2c 与 C++ 链，因为 zig2 的缓存按文件内容
+   键控）。指纹（`source-stamp.sh`）是构建与测试之间**共享的同一个定义**：`build.sh` 成功后写戳，`run.sh`
+   跑矩阵前比对，两处用同一函数所以不可能对"编译自哪些源码"有分歧。
+2. **只覆盖声称的路？** 逐条核：
+   - **指纹用内容不用 mtime**（git pull／切分支会改 mtime 而不改内容），路径进摘要且相对根目录（移动
+     checkout 不变），`LC_ALL=C` 绝对排序（UTF-8 排序会把同一棵树的顺序打乱）。
+   - **只在成功时写戳**：`on_exit` 要求 `rc==0` **且**日志里有 `BUILD_DONE`（注释解释为什么不用
+     grep "error:" 判成败——插桩行 `error: z-tmp …` 会误伤）；失败时旧戳保留，正好继续描述磁盘上的
+     旧二进制。
+   - **空指纹拒绝构建**：`0.15.2+ztask.` 这种尾点版本会被 `std.SemanticVersion.parse` 拒（`Builtin.zig`
+     的 `catch unreachable`），所以空指纹必须先在这里失败。
+   - **身份与校验同源**：`SOURCE_FP` 同时作为 `-Dversion-metadata` 与戳内容，binary 自称的版本与
+     `run.sh` 比对的戳不可能不一致；`incremental` 从 `build/stage3.args` 读参数（一份定义），只把
+     version-metadata 重新给值（该文件冻结的是上次配置时的树）。
+   - **模式解析**：auto 需要 `build/zig2`＋`config.h`＋`CMakeCache.txt`；强制 incremental 另外要求
+     `build/stage3.args`，缺任何一项都在开头报错（而不是在 zig2 深处抛出隐晦错误）。
+   - **full 必清两缓存**（ZIR 布局/语法变化后缓存产物会误解析）；**ast 预检**只查脏文件（省一次 7-17m）；
+     cmake 半程 `-j6`，zig 半程不给 `-j`（zig 自己按核心数开池）。
+   - **运行纪律**：pid 锁、日志保留 1 份、`TMPDIR` 收敛＋2h TTL、两档缓存预算按整目录丢弃。
+3. **新契约**：指纹＝"编译器编译自的那些源码"；`run.sh` 在任何矩阵前用它判定结果是否可信。
+4. **自检有效性**：空指纹拒绝、成功才写戳、模式与理由入日志、`BUILD_DONE` 标记都是防静默的机制。
+   **唯一缺口在指纹的"范围"本身**——见 D85。
+5. **锚点**：实测指纹覆盖 **712** 个 `.zig` 文件（`src`＋`lib/std`＋`build.zig`）；而编译器还编译
+   `src/zig_llvm.cpp`／`src/zig_clang.cpp`（`build.zig:1204–1205` 的 `addCSourceFiles`，另有 2 个 `.h`）、
+   `lib/compiler/aro*.zig`（`build.zig:776`／`:780` 的 root source），并由 `CMakeLists.txt` 与
+   `build.zig.zon` 配置——合计 **936** 个文件。**负控**（`work/tmp/u53/tree`，直接 source 该函数）：
+
+   | 改动 | 指纹 |
+   |---|---|
+   | 基线 | `888ba167…` |
+   | `src/b.cpp` | `888ba167…`（**不变**） |
+   | `CMakeLists.txt` | `888ba167…`（**不变**） |
+   | `lib/compiler/aro.zig` | `888ba167…`（**不变**） |
+   | `src/a.zig` | `d9275af2…`（变化，符合预期） |
+
+**发现：D85（指纹的范围漏掉编译器的一半构建输入，`run.sh` 的"结果可信"判定会假通过）——见下节。**
+
+## D85 指纹只覆盖 `*.zig`，漏掉 C++ 源、`lib/compiler`、`CMakeLists.txt`：陈旧编译器被判为可信 · 构建 · 中危
+
+**症状**：`source-stamp.sh` 的扫描是
+`find src lib/std build.zig -name '*.zig' -print0`。于是下列**编译器构建输入**不在摘要里：
+
+- `src/*.cpp`（`zig_llvm.cpp`、`zig_clang.cpp` 等 6 个）与 `src/*.h`（2 个）——`build.zig:1204–1205`
+  把它们编进 stage3；
+- `lib/compiler/**`（84 个受控文件，含 `aro`／`aro_translate_c`）——`build.zig:776,780` 作为 root source
+  模块编进编译器（`src/translate_c.zig:8` 的 `@import("aro")`）；
+- `CMakeLists.txt`（定义 stage3 的构建参数与版本注入）与 `build.zig.zon`。
+
+后果是一条**假通过**路径：`build.sh` 头部自己写着"改 `CMakeLists.txt`／`src/*.cpp` 等引导链必须 `--full`"，
+但如果只跑了 `--incremental`（或干脆没重建），指纹**不变**，`run.sh` 的陈旧检查照旧放行，矩阵结果被当作
+"用当前源码构建的编译器"产出。`CMakeLists.txt` 这一支尤其尖锐：`incremental` 路径**根本不读它**（参数来自
+上次配置冻结的 `build/stage3.args`），所以它对增量构建既无效果、对指纹也无痕迹——两头都看不见。
+
+**处置候选**：(a) 建议——把扫描范围改成编译器的真实输入集，并纳入非 `.zig` 文件：
+`find src lib/std lib/compiler build.zig build.zig.zon CMakeLists.txt -type f -print0`（712→936 文件；
+实测 41ms→44ms，代价可忽略）。副作用是**正确方向**的：改 `.cpp`／`CMakeLists`／`aro` 会同时改变
+version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判定一起变。文档串的 "Scope:" 段同步改写。
+(b) 只在 `build.sh` 里对这几类文件做"是否比戳新"的时间检查——回到 mtime 判据，且解决不了 `--incremental`
+忽略 `CMakeLists.txt` 的问题。建议 (a)。
