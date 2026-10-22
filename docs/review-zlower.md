@@ -3811,3 +3811,13 @@ it takes no lock: … **the only reader is codegen**, which runs after this comp
 跑（`Compilation.zig:5017`），读者与写者同线程，锁无竞争"；`z_task_ty` 那段改成实述（免锁是因为发布
 幂等、且调用点规则要求不在锁内推导任务类型；不要写已不成立的"已持有锁"）。(b) 只改 `z_task_ty` 那段。
 建议 (a)：四张表的锁注释是同一族的同一个理由，分散着改只会留下半句真话。
+
+- **2026-10-22 处置 D75＋D76 (a)（`08fd195b`）**：`Zcu.zig` 四张表的锁说明统一改成"`comp.mutex`，今天无竞争
+  （分析每个 job 都在 `PerThread.Id.main` 上跑），锁留给将来并行的队列"；`z_drain_ranges` 保留"emitter 在体
+  分析之后读"的事实；`z_ctx_validated` 改成实述（写者＝建/驱动任务的站点、读者＝pass 同线程三处断言，
+  单线程由 `Compilation.zig` 保证，并行化时必须重新论证而不是加把锁）；`Sema.zGetTaskTypes` 的发布说明删掉
+  已不成立的"调用时锁已持有"，改写成两条真理由（发布幂等 ＋ 下方声明分析自取锁，故调用点必须先推导后取锁）；
+  `z_lower.drainRangeOf` 的"concurrent analysis of a different function"改成"同一线程上的其它函数分析，
+  今天无竞争"。
+  口径：**纯注释改动不重建、不跑腿**（用户 2026-10-22 裁定）；本次改动到达时重建已跑过（`f8e880d2…`），
+  故指纹与源码一致，测试按裁定跳过。
