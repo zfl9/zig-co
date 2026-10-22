@@ -1840,6 +1840,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U48 | 状态面 | `Zcu` 的 z 边表/单例生命周期与锁、pass 调用点、单线程事实、回滚与发布-撤回 | ✅ 已读 | `67eb2857` |
 | U49 | 门禁面之一 | `run-reject.sh` 校验电池、注解检查、guard 覆盖与 allowlist、pseudo-residue 门、两道锁步门的谓词自检 | ✅ 已读 | `564d6f7e` |
 | U50 | 门禁面之二 | 环形携带／投递阶梯／调度形状／操作数审计／借用审计的锚点与门限面 | ✅ 已读 | `449a5e2c` |
+| U51 | 纪律工具之一 | 源码索引／表达式事实／CLI 模式与基线夹具、重命名工具的不变量与覆盖面 | ✅ 已读 | `84a6ddb7` |
 
 ## U25 记录（1–460）
 
@@ -4072,3 +4073,63 @@ pure 作用域内），说明**没有漏掉现存违规**，但规则的"活着"
   锚点 + "no impure scope" 共 9 条 findings。正控：真源码 `audit done: 0 findings (59 impure scopes)`。
 - 验证：反向拒降全量 **67/67**、annotation 68 matched / 0 mismatch、pseudo residue OK、
   `guards=35/29/0/6`、`audit done: 0 findings (59 impure scopes)`。
+
+## U51 记录（纪律工具之一：源码索引／表达式事实／CLI 模式、重命名工具）
+
+范围：`work/tools/zig_source_ast.zig`、`zig_source_ast_index.zig`、`zig_source_ast_facts.zig`、
+`zig_source_ast_cli.zig`、`run-zig-source-ast.sh`、`rename-identifiers.py`
+（`zig_source_ast_client.py`/`air_source_facts.py`/`source_expr_facts.py` 只核其消费面）。
+
+**五问**
+
+1. **目的**：`zig_source_ast*` 是两道锁步门（air／walk）与文档锚点检查共同依赖的**事实底座**：把 AST 压成
+   函数／switch／case／container／field 与五类表达式事实（`member`／`index`／`call`／`struct_literal`／
+   `array_literal`），事实只带 **span**，源文本留在磁盘上由消费方解析。`rename-identifiers.py` 是重命名
+   纪律的执行者（AGENTS §6.4 要求用它而不是手写替换）。
+2. **只覆盖声称的路？**
+   - **索引**：`build` 对 `fullFnProto`/`fullSwitch`/`fullSwitchCase` 失败一律 `error.UnsupportedAst`
+     （响亮，不静默跳过）；container 由 var_decl/container_field 的初始化节点反推，`declarationName`
+     跳过 `pub`/类型注解；`documentationText` 反向收集整段 doc comment（多条 `///` 不被折成首行）；
+     父子关系用"span 包含 + 最短者胜"。
+   - **事实**：走 **token 流**而非字符扫描，所以注释与字符串永远贡献不了 `.name`／括号／`+`（有测试钉住）；
+     `runStart` 反向跨 `identifier`/`period` 与被闭合的 `]`/`)` 组，因此 `datas[idx].ty_pl.payload`
+     的 base 精确到 `datas[idx]`；`splitTopLevel` 按深度切顶层操作数（`+`／`,`）；`is_slice` 认
+     顶层 `..`；`structDesignators` 只收深度 0 的 `.name = token`，值不是单 token 时记空 span（消费方
+     可区分"没有字面值"）；`typedListUnderscore` 靠 `[_]` 前缀把"类型化列表"与"struct 体／块"分开
+     （有测试钉住 struct 体不得被读成列表）。
+   - **CLI**：`SchemaVersion=2` 与基线夹具绑定（改形状＝改版本＋刷夹具，"夹具 diff 就是变更评审"）；
+     `run-zig-source-ast.sh` 要求系统 Zig **恰为 0.15.2**（事实带字节 span，换版本后比对无意义）并把
+     `zig test` 与 `zig run` 一并纳入该守卫。
+   - **重命名工具**：七条前置条件（必须已声明／旧名必须出现／新名不得已存在／新名非关键字／两侧都是
+     标识符／新旧集合不相交／每个替换两侧必须是非标识符字符），外加**字节级往返证明**（新名映射回旧名
+     必须逐字节还原输入；旧名映射到新名必须逐字节等于重写结果）与 `mkstemp`+`os.replace` 原子写。
+3. **新契约**：事实层只承诺"带 span 的这五类形状"；需要别的形状的消费方必须自己声明（walk 门就用
+   `sys.exit("no tag list matches the declaration …")` 履行了这条）。重命名工具只承诺**单文件**内正确。
+4. **自检有效性**：索引／事实各有多枚测试（含否定面：注释与字符串、struct 体 vs 列表、切片 vs 元素读）；
+   CLI 有 schema 版本与基线夹具；重命名工具有往返证明。**唯一缺口在覆盖面而非正确性**：工具一次处理一个
+   文件，"是否把仓库里每一处都改到了"不在它的任何一条不变量里——见 D82。
+5. **锚点**：三枚探针（`work/tmp/u50/probe-list-shapes.zig`）实测 `typedListUnderscore` 的形状边界：
+   `[_]u8{1,2}` 产出 `array_literal`（base=`u8`），而 `[_][]const u8{…}` 与 `[_]*const u8{…}` **不产出**
+   （回退在 `l_bracket`／`const` 关键字处停住）。今天没有任何消费方依赖这两种形状（walk 门的标签表是
+   `[_]Air.Inst.Tag{…}`，缺形状时它显式失败），故记为**观测**而非缺陷。
+
+**发现：D82（重命名工具无法表达"全仓扫净"这条纪律，正是 D79／D81 的根因）——见下节。**
+
+## D82 `rename-identifiers.py` 只管一个文件，"扫净全仓"没有任何检查 · 工具 · 中危
+
+**症状**：AGENTS §6.4 的纪律是"重命名要把**仓库里每一处引用**都扫掉，历史文档也在内"。工具的实际接口是
+`--file <one file>`，每次调用只校验该文件内的七条不变量，**从不检查旧名是否还在别处**。于是"扫净"完全
+靠人记得再跑一遍 `grep`，而本仓近两轮已经撞了两次：`rej-*` 死指针（D79）、`audit-borrows.py` 以
+`bodyOf(` 为锚却随 `08045ff8` 失效（D81）。两次都是"重命名做对了单文件、漏了引用文件"，而且都没有任何
+信号。
+
+**为何中危**：它不是代码缺陷，却是**缺陷生成器**——被漏掉的那一侧通常是工具／门禁里的锚点或测试头部的
+交叉引用，失效后仍然全绿（D81 就是这样静默了整轮）。而这类腐化只能靠"事后读者多看一眼"发现。
+
+**处置候选**：(a) 建议——给工具加一个**校验模式** `--verify-sweep <old[,old…]> [--except <path-prefix>]`
+（不需要 `--file`）：用 `git ls-files -z` 枚举受版本控制的文本文件，按同一 `bounded()` 规则统计旧名残留，
+**有任何残留即 `exit 1` 并逐文件列出命中行**，`--except` 供确实要保留的历史（例如 `docs/sessions/**`、
+`ref/**`）显式豁免。这样纪律的执行序列变成"逐文件 `--file … --map …`，最后 `--verify-sweep`"，把
+"是否扫净"从记忆变成断言；约 40 行，复用现有 `bounded()`/`IDENT`，不引入新依赖。
+(b) 另立 `check-retired-names.py` ＋"退役名清单"文件并接进 `run-reject.sh` 电池：覆盖更广（能抓历史
+遗留），但需要一份逐名维护的清单且要回溯补齐，成本高于 (a)。建议 (a)。
