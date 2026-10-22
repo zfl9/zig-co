@@ -3929,3 +3929,37 @@ FAIL（"gate predicate no longer exists at the reported site"）。约 5 行，�
 指向新址），并加一句"本表覆盖最初一批守卫；此后按族命名的新案例把理由写在文件头，按前缀即可检索"
 ——3–4 行改动，不重复文件头已有的论证。(b) 重建全表（补 34 行）——与"约束只陈述一次"相冲突，
 且随案例增长持续腐化。建议 (a)。
+
+### D79 处置（2026-10-22，`f1f7fd7f`）
+
+- 表头 `(27 items)`／`(24 files)` 换成实述：本表是**最初一批守卫的索引**，目录清单看 `ls`；并点名此后
+  按族新增的家族（spawn 上下钩子、任务头/状态 store、comptime 禁令、推断错误集、参数形状）把理由写在
+  文件头，不再一行一文件。这样表不再承诺"列全"，也就不需要随案例增长重建。
+- 那一行 `.field_access` 的"两个形状拒绝"已不成立：`c303d94b` 之后 field 语法**被接受**，正例是
+  `tests/zcall-method-syntax.zig`（该文件头也写明它"replaces tests-reject/rej-zcall-method-syntax.zig"）。
+  行文改成只描述"操作数必须是一个调用"，并指出正例与新式的通用绕法（把 callee 绑到局部）。
+- `tests-reject/rej-zcall-operand-not-call.zig` 头部对已删除案例的"pairs with"指针同步改写。
+- **修正我自己的一条**：`rej-panic-parity.zig` 的提及在"已转正"段落里是**过去时叙事**
+  （"became the product bug … later green as tests/panic-zfn-noreturn.zig"），不是活索引，保持原样。
+- 纯注释／文档改动，未跑矩阵（注解与用例体未动）。
+
+## D80 十三个活测试仍声称"z_fn 的推断错误集被拒"——该限制 2026-09-28 已毕业 · 文档 · 低危
+
+**症状**：`tests/` 里 13 个文件带同一句 `// NOTE: inferred error set explicitized (z_fn with inferred
+error set is rejected).`（`container-readonly-cross`、`nested-spawn-two-level`、`alloc-free-cross`、
+`unmanaged-arraylist-cross`、`hashmap-param-cross`、`nested-generic-cross`、`methodchain-arena-cross`、
+`string-slice-cross`、`errdefer-cross-suspend`、`zfn-loop-spawn-pool`、`unmanaged-hashmap-cross`、
+`p14-string-hashmap-cross`、`list-ptr-container-cross`），而限制早已毕业：`tests/zfn-inferred-errset-fs-write.zig`
+自己就是"推断集在 z_fn 里能用"的正例（`!void` ＋ spawn Result 按 `anyerror` 强制），`zfn-inferred-ret`、
+`zfn-inferred-errset-{anytype,comptime-type}-cross` 同族。`tests/zfn-fs-write.zig` 更直接：它写着
+"pinned by tests-reject/rej-zfn-fs-write.zig"，而那个钉子经 `d48ee84a` 改名、
+三个改名后的文件**随后全部删除**（毕业），指针指向一个不存在的文件。
+
+**危害**：这些 NOTE 就贴在 `z_fn` 声明上方（例如 `tests/zfn-loop-spawn-pool.zig:26` 的
+`error{OutOfMemory}!u32`），读者会以为"显式写错误集是必须的"，于是新用例继续照抄一条已不存在的限制；
+而真相是"只是一个风格选择（让 spawn 签名共用一个根结果类型）"。
+
+**处置候选**：(a) 把 13 处 NOTE 改成实述："错误集在此显式写出，好让 spawn 签名共用同一个根结果类型
+（z_fn 的推断集本身是支持的，见 `tests/zfn-inferred-errset-fs-write.zig`）"，并修掉
+`tests/zfn-fs-write.zig` 的死指针（指向正例孪生）。纯注释，不动用例体与断言。(b) 顺手把这些用例改成
+`!T` 推断集——会改变被测形状，超出文档修整的范围，不建议。建议 (a)。
