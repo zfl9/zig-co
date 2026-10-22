@@ -1854,6 +1854,11 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `fa65779d` | D49–D53 | 伪指令定位与写回族：`abiSizeSema` 改为上抛、三处注释实述、`spliceAtLoc` 补不可达断言 |
 | `85eddd5a` | D93 | D36 的尾行“选项 (a) 仍待裁”作废（(a) 已落地，代码为证）；只订正记录 |
 | `85eddd5a` | D94 | 盘点发现 28 条无行：8 条第二轮的已补（本表上半），20 条第一轮只有批次名，待办 |
+| `1f9a08a2` | D95 | operand audit 跳过全部 z tag（实测 `tag=z_*` 零条）：docstring 与现状反向，实验待做 |
+| `1f9a08a2` | D96 | `--help` 仍承诺 `-fno-llvm` 阻止 LLVM，而旗标被丢掉；修法与 golden 已写 |
+| `63e53aa8` | D97 | `llvm_only` 矩阵的 `else` 让上游新增后端特性默认开启；候选是 comptime 断言或意图单测 |
+| `63e53aa8` | D98 | `z_body_ret_ty` miss 用 panic 而 Q1 分桶要求 `ice`；`Zcu/PerThread.zig` 无 `ice` 助手 |
+| `63e53aa8` | D99 | allowlist 六条理由是散文，一条也没引到具体拒降例；候选：引 `rej-*` ＋ 门断言存在 |
 
 ## 覆盖表（第二轮）
 
