@@ -4052,3 +4052,23 @@ pure 作用域内），说明**没有漏掉现存违规**，但规则的"活着"
 `air_extra.items`、增长模式（`addExtra`/`ensureUnusedCapacity`/`writer.`）任一在源码中计数为 0，或
 `impure scopes` 数为 0，即 FAIL 并打印"锚点消失，请更新审计"（与 D78 同一修法，`walk-lockstep` 的
 `MIN_*` 是同类先例）。(b) 只做 ①②，不加门限——下次重命名照旧静默。建议 (a)。
+
+### D81 处置（2026-10-22，`3a0dbbdb`）
+
+- **删规则**：`impure_borrow`（以 `const … = bodyOf(` 为判据）与 `raw_bodyof`（以 `bodyOf(` 为判据）
+  连同文档段一并删除。理由写进文档串：裸 body 切片原语已不存在，`BodyRef` 是 `(end,len)` 且 append
+  安全，而存活下来的切片危险由 `bound_get`／`use_after_growth`／`cursorless_loop` 覆盖。
+  **先测后删**：把 `bindpat` 换成 `(?:borrowBody|bodyRefOf)\(` 实跑仍是 0 findings（14 处具名句柄绑定
+  全在 pure 作用域），确认删除不丢防护。
+- **清死名字**：`PURE_BODY_NAMES` 整表删除（唯一使用者是被删规则，且 6 项里 3 项已不存在）、
+  `RET_SLICE_OK` → `{"get"}`、`BODY_NAMES` 27→12（去掉 15 个源码中已不出现的名字）、
+  `BODY_SLICE_TXT`/`AIR_SRC`/`BORROW_SRC` 去掉 `bodyOf\(` 分支；文档串改成实述
+  （`borrowBody`/`bodyRefOf`/`BodyRef.get`）。
+- **锚点门限**（D78 同修法）：扫描前先计数 `borrowBody(`／`bodyRefOf(`／`BodyCursor`／`.get()`／
+  `air_extra.items`／`addExtra(`／`ensureUnusedCapacity`／`fn restore`，任一为 0 即
+  `ANCHOR CHECK! … the audit keys on it` 失败；`impure scopes == 0` 同样失败（纯度模型已死）。
+- **负控**：① 源码副本把 `borrowBody(` 改名 → `exit=1`，报文点名该锚点；② 把 `addExtra(` 改名 →
+  `exit=1`（`impure scopes` 54 仍在，说明门限抓的是锚点而非副作用）；③ 传一个只有 pure 函数的小文件 →
+  锚点 + "no impure scope" 共 9 条 findings。正控：真源码 `audit done: 0 findings (59 impure scopes)`。
+- 验证：反向拒降全量 **67/67**、annotation 68 matched / 0 mismatch、pseudo residue OK、
+  `guards=35/29/0/6`、`audit done: 0 findings (59 impure scopes)`。
