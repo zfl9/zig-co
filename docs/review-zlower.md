@@ -3714,3 +3714,15 @@ head 标签"（`z_lower.zig:7481–7500`，注释写明"what follows this case i
 纯改名），并把 `isZFn` 的文档改成实述（"非函数类型返回 false"），删掉与之矛盾的第一句。(b) 只改注释、
 不改名。建议 (a)——名字是这段逻辑最容易误读的地方（"类型返回是 user ret" 这一误读会直接推出错误的 ABI
 结论）。
+
+- **2026-10-22 处置 D73 (a)（`12fafaf4`）**：`Type.fmt` 的 `.func_type` 臂按 `fn_info.is_z_fn` 写
+  `"z_fn ("`（紧随 `noinline `），机器形参列表与 `ActorRet` 返回保持不变。实测
+  `@typeName(@TypeOf(helper))` → `z_fn (u32, *anyopaque, *anyopaque, ?*anyopaque) ztask.ActorRet`，
+  与普通 `fn (u32) u32` 一眼可分；`@TypeOf(helper) == @TypeOf(plain)` 仍为 `false`。`docs/z-guide.md`
+  §7 加一句"`@typeName`/`@typeInfo` 看到的是机器签名（含三个隐藏形参与 `ActorRet` 返回）"。
+  两枚 reject 注解打印的都是普通 fn 类型，未受影响（全量 reject 通过）。
+- **2026-10-22 处置 D74 (a)（`12fafaf4`）**：`rename-identifiers.py` 把 `z_user_ret` → `machine_ret_ty`
+  （3 处，工具校验往返）；`Type.isZFn` 的文档改成实述（非函数类型返回 false、需先解一层指针），删掉与实现
+  矛盾的 "Asserts the type is a function"。改后该行超宽，按 `zig fmt` 的块状写法折行。
+  验证（源码改动 ⇒ 四条腿全量）：`run-tests.sh` 557/557、`run-reject.sh` 65/65（注解 66 匹配、
+  mismatch 0）、`run-unit.sh` 69/69、`check-guard-coverage.sh` 25/25 gaps=0；指纹 `fbd83716…`。
