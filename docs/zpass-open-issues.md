@@ -142,7 +142,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `8f327130fd146e4be1f69983e3c381adb0c54be4b963da59d73c7a62f686f167`
+指纹 `de1210b8a649820fae8f946a754904d52c275ee177ef0b8ea58bd21a166c9c23`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
@@ -194,6 +194,12 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 `run-tests.sh spawn switch resume cancel drain` **107/107**、`run-reject.sh zfn residue` **16/16** 且 `rc=0`，全局闸
 绿（`pseudo residue check: OK`、`guards=30/25/0/5`、`air data … arms=195`、`source doc refs 0 over 171`）。
 同一笔把覆盖表 U38 的区间从 8900–9495 更正为 8900–**9504**（文件实际行数）。
+**2026-10-22（`de1210b8…`，D63）**：`LayoutSignature.verify` 的五条自比换掉——它们把 capture 的 dup 与同一批
+调用方数组比，恒真；代之以 `spawnSynthesisTag` 白名单，对 `[capture_len, air_len)` 的每条指令要求"一次展开会
+合成的东西"，否定即 ICE。这是**行为面可变**的自检改动（不是纯注释）：错误改上抛、弃权改 ICE，所以四条腿全量
+重测：正例 **557/557**、拒降 **63/63 ＋ 18 闸**（`pseudo residue OK`、`guards=30/25/0/5`、
+`air data … arms=195`、`source doc refs 0 over 171`）、单元 **69/69**、探针 **8/8**；另有一次性变异验证（多
+append 一条 `.alloc` ⇒ `spawn-self-recursive` 崩在新 ICE 上，回退后指纹逐字节复原）。
 **2026-10-21 深夜交接（`dd20e838` 不变）**：交接档落盘使 doc 计数 199 → 200（本门按运行时 `docs/` 树取
 文件名集，代码树未动、指纹不变的核验依据就是 `.source-stamp` 仍是 `dd20e838…`）。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。

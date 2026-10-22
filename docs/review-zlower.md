@@ -1799,6 +1799,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `27c95fcf` | D60 | `LayoutSignature.verify` 补写扫描范围与另一半的归属（`spill_defs` 比对） |
 | `f2ec7007` | D61 | 两处标记把"第一次 AIR 增长"说错位（分节头写 read-only、Mutation point 写首次改写） |
 | `8f327130` | D62 | 八处注释把已退役的形驱动管线当活概念（"第二条路"/"shape-driven passes"） |
+| `84c5155f` | D63 | `LayoutSignature.verify` 的五条自比换成展开合成物白名单（机证） |
 
 ## 覆盖表（第二轮）
 
@@ -2936,7 +2937,7 @@ append 进 `z_main`，每次驱动重跑入口区 ⇒ 指针是本驱动的新�
 `pseudoReadsStayInRun`（读都在 `seg_of+1`）、子体在本次调用的 done 路上写入。U37 记录里"那条 store 落在续行"
 把"指针材料的段"写成了"写的段"，实质结论不变。**无发现。**
 
-**发现：D63（待裁定）**——见下节。
+**发现：D63（已处置，`84c5155f`）**——见下节。
 
 ### D63 `LayoutSignature.verify` 的五条清单比对是自比（恒真），而它想防的"展开引入需要帧槽的构造"无人检查 · 自检有效性 · 低危
 
@@ -2960,6 +2961,23 @@ append 进 `z_main`，每次驱动重跑入口区 ⇒ 指针是本驱动的新�
   - **(b) 重建后重新采集四条纯扫描**（局部/值容器/产额/loop_switch）并真比对。`station_slot_req` 带着决策
     （`countReads` ＋ 三档阶梯），重新采集要复制一套判据，不建议。
   - 无论选哪条，五条自比都应从 `verify` 里消失或改成"输入不变"的断言——留着伪装成守门最危险。
+
+- **2026-10-22 处置（`84c5155f`）**：取候选 (a) 的机证形态，并把它落成三件一起。
+  ① **白名单**：新增 `spawnSynthesisTag`（放在 `expandSpawnOne` 之后，作为"一次展开会 append 什么"的
+  单一声明），`verify` 对 `[capture_len, air_len)` 的每条指令先过它，不在表内即
+  `ice("spawn expansion synthesized {s}, which the published frame was not sized for")`。`.block` 是唯一按
+  **类型**判的 tag（展开自造的容器都是 void；带值容器会占块槽——正是这条检查要挡的类）。
+  ② **删掉五条自比**（连 `Lists` 载体一起），只留 `pc_ty`/`sites`/`spill_defs` 三条能命中的比较，并在
+  struct 的 doc 里把"三条重算比对 ＋ 其余输入靠'没加进来'来保"写清。
+  ③ **两个洞一并堵上**：`walkUser` 的错误不再 `catch continue`（`verify` 改 `Zcu.SemaError!void`，单调用点
+  `try`）；走查弃权不再静默跳过，而是 ICE——白名单里的每个 tag 都是这条走查能读的，所以弃权只可能是走查回归，
+  而静默跳过会让一条栈档跨段读从扫描里漏掉。
+- **证据（双侧）**：不响＝全语料 557/557（含 spawn 族与自递归/互递归形状）说明白名单**完备**；必响＝一次性在
+  `expandSpawnOne` 里多 append 一条 `.alloc`，`tests/spawn-self-recursive.zig` 立刻崩在
+  `verify` 的新 ICE 上（traceback 落 `verify` → `emitPlan`），回退后重建指纹逐字节复原为 `de1210b8…`。
+- **四条腿**（`de1210b8…`，全量实测）：正例 557/557、拒降 63/63 ＋ 18 闸 `rc=0`、单元 69/69、探针 8/8。
+- **未取 (b) 的理由**：四条纯扫描重采要复制采集循环，而 `station_slot_req` 带 `countReads` ＋ 三档阶梯的决策，
+  重采等于把判据写第二遍；白名单一条更强也更短——它回答的是"以后会不会有东西碰帧"，而 (b) 只回答"这一次是否一样"。
 
 **记录级观察（U38，不算发现）**
 
