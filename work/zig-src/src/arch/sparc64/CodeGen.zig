@@ -479,7 +479,9 @@ fn genBody(self: *Self, body: []const Air.Inst.Index) InnerError!void {
         self.reused_operands = @TypeOf(self.reused_operands).initEmpty();
         switch (air_tags[@intFromEnum(inst)]) {
             // zig fmt: off
-            // z-pass: pseudo-instructions expand in the pass and must not reach the backend.
+            // z-pass: unreachable here. Residues are reported or already expanded; the planted
+            // `z_label`/`z_br`/`z_condbr` are the pass's flat CFG, implemented by LLVM alone
+            // (this build compiles every other backend out).
             .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
             .z_label, .z_br, .z_condbr => unreachable,
             .ptr_add => try self.airPtrArithmetic(inst, .ptr_add),

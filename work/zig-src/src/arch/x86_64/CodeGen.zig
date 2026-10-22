@@ -2306,7 +2306,9 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
         cg.reused_operands = .initEmpty();
         try cg.inst_tracking.ensureUnusedCapacity(cg.gpa, 1);
         switch (air_tags[@intFromEnum(inst)]) {
-            // z-pass: pseudo-instructions expand in the pass and must not reach the backend.
+            // z-pass: unreachable here. Residues are reported or already expanded; the planted
+            // `z_label`/`z_br`/`z_condbr` are the pass's flat CFG, implemented by LLVM alone
+            // (this build compiles every other backend out).
             .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
             .z_label, .z_br, .z_condbr => unreachable,
             .select => try cg.airSelect(inst),

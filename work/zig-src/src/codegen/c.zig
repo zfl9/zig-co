@@ -3425,7 +3425,9 @@ fn genBodyInner(f: *Function, body: []const Air.Inst.Index) Error!void {
         const result_value = switch (air_tags[@intFromEnum(inst)]) {
             // zig fmt: off
             .inferred_alloc, .inferred_alloc_comptime => unreachable,
-            // z-pass: the pass expands these pseudo-instructions; none may reach the backend.
+            // z-pass: unreachable here. Residues are reported or already expanded; the planted
+            // `z_label`/`z_br`/`z_condbr` are the pass's flat CFG, implemented by LLVM alone
+            // (this build compiles every other backend out).
             .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
             .z_label, .z_br, .z_condbr => unreachable,
 

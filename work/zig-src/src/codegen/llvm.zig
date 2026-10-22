@@ -5160,6 +5160,11 @@ pub const FuncGen = struct {
                 // Instructions that are known to always be `noreturn` based on their tag.
                 .br              => return self.airBr(inst),
                 .repeat          => return self.airRepeat(inst),
+                // z-pass: the one no-return arm that does not consult `zTerminatorFollowedByLabel`.
+                // The pass rewrites every loop-switch `switch_dispatch` into a `z_condbr` chain plus a
+                // `z_br` back to its head, so a body that still carries one is either a plain function
+                // (where the upstream silent stop is correct) or a declined one, whose compile has
+                // already failed.
                 .switch_dispatch => return self.airSwitchDispatch(inst),
                 .cond_br         => {
                     try self.airCondBr(inst);
