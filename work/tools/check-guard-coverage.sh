@@ -10,9 +10,12 @@
 # uncovered guards, so coverage holes are found by tooling instead of by memory.
 #
 # Guard inventory: string literals passed to the failing helpers of the two guard files (the
-# AstGen syntax gates and the Sema semantic gates), kept when the text names a z surface
-# (z_fn/z_call/@yield/...) and contains a space, so bare tag spellings like "z_call" are not
-# mistaken for messages. assertAlways invariant messages are deliberately out of scope: they are
+# AstGen syntax gates and the Sema semantic gates), kept when the text names a z surface and
+# contains a space, so bare tag spellings like "z_call" are not mistaken for messages. A z surface
+# is either a primitive (`z_fn`, `z_call`, `@yield`, `@spawn`, `@resume`, `@cancel`, `@task`,
+# `@Task`) or the context type (`ZTaskContext`): the two hook validators report against the
+# declaration the user wrote, so their messages name the field family and no primitive, and the
+# earlier vocabulary walked straight past them -- three of them shipped with no pin at all. assertAlways invariant messages are deliberately out of scope: they are
 # internal backstops, not user-facing guards, and no case can reach them by design.
 #
 # Coverage: a guard is covered when some `// error:` annotation contains its text -- the same
@@ -69,7 +72,7 @@ guard_literals() {
 
 # z-surface messages only, one line per distinct message (first site wins).
 guard_inventory() {
-    guard_literals | grep -E $'\t.*(z_fn|z_call|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task|@Task)' \
+    guard_literals | grep -E $'\t.*(z_fn|z_call|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task|@Task|ZTaskContext)' \
         | LC_ALL=C sort -u -t$'\t' -k2,2
 }
 
