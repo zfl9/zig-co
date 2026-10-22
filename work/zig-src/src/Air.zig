@@ -923,7 +923,9 @@ pub const Inst = struct {
         /// field stored explicitly; the pass builds result slots from ty).
         @"z_call",
         /// `@Task()`: task type pseudo-instruction. Uses the `ty_op` field (operand = void_value).
-        /// Evaluates to a *@Task() type value.
+        /// No producer remains: Sema evaluates `@Task()` to the interned type value and emits no
+        /// instruction, so this tag is listed for the shape tables' sake (see `Air/print.zig` and
+        /// `Air/types_resolved.zig`, whose arms record the same fact).
         z_task_ty,
         /// `@yield()`: suspend pseudo-instruction. Uses the `ty_op` field (operand = void_value).
         /// Result type = ResumeArg (the @yield expression value).

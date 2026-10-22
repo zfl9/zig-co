@@ -1305,8 +1305,9 @@ fn analyzeBodyInner(
             .atomic_rmw                   => try sema.zirAtomicRmw(block, inst),
             .mul_add                      => try sema.zirMulAdd(block, inst),
             .builtin_call                 => try sema.zirBuiltinCall(block, inst),
-            // z-pass syntax-stage stub: 6 primitive ZIR nodes rejected gracefully (AIR
-            // pseudo-instruction emission + expansion belong to later stages).
+            // z-pass: the coroutine primitives and the three helpers around them. Sema emits the
+            // AIR pseudo-instructions here (the drain node side-stores its range instead);
+            // expanding them is the lowering pass's job.
             .@"z_call"                     => try sema.zirZCall(block, inst),
             .z_task_ty                    => try sema.zirZTaskTy(block, inst),
             .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),

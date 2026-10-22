@@ -9418,9 +9418,10 @@ fn builtinCall(
             }
             return rvalue(gz, ri, result, node);
         },
-        // z-pass coroutine primitives: emit standalone ZIR instructions only (the Sema stub rejects first;
-        // instruction emission and semantic expansion belong to the z_lower stage). The argument count
-        // is checked generically through info.param_count.
+        // z-pass coroutine primitives: emit standalone ZIR instructions only. Sema turns them into
+        // AIR pseudo-instructions and the z_lower stage expands those, so this layer records the
+        // written shape and nothing else. The argument count is checked generically through
+        // info.param_count.
         .yield => {
             // z-pass: @yield is only allowed inside a z_fn (leaf classification plus registration).
             try zNoteYield(gz.astgen, node);

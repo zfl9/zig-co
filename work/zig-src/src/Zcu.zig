@@ -47,7 +47,7 @@ test "z_lower unit tests are reachable from the test graph" {
     // Anchor: Zcu is the bridge pulling z_lower into test-unit (its production importer,
     // PerThread, is not in the test graph). Referencing the record type forces semantic
     // analysis of z_lower, which registers its inline unit tests. If this anchor is
-    // removed, 10 tests silently drop from the suite with no failure.
+    // removed, those tests silently drop from the suite with no failure.
     _ = z_lower.ZFnRecord;
 }
 const ZonGen = std.zig.ZonGen;
