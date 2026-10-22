@@ -142,7 +142,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `87deb7f6fef1b1247e69bfb3610420209c27e978db807e6a38901655aad33c7e`
+指纹 `9794432fc5ad1751b969283757ecf379540f3abcc2a9bc395533f70605e23e54`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
@@ -207,6 +207,10 @@ append 一条 `.alloc` ⇒ `spawn-self-recursive` 崩在新 ICE 上，回退后�
 **2026-10-22（`87deb7f6…`，D67）**：`zirZDeferDrain` 的 drain 锚点改为**入口取** ＋ 体分析后用
 `std.debug.assert` 自查（把 AstGen 的"defer 里禁 `z_call`/`@yield`"变成 Sema 侧可检事实），表键也用局部；
 行为逐字不变的硬化，四条腿全量重测（本表读数就在这棵树上）。
+**2026-10-22（`9794432f…`，D68）**：`TaskHead.resolve` 补证 `entry` 的三元签名（`*anyopaque`、
+`*anyopaque`、`?*anyopaque`）与返回 `ActorRet`——只证"是指针"不够，因为 spawn 用 bitcast 写入、驱动按固定
+三元调用。四条腿全量重测（本表读数就在这棵树上）；变异证据：对调 `ztask.zig` 的 `entry` 末两形参 ⇒ 首个 spawn
+例崩在新 ICE，回退后指纹逐字节复原。
 **2026-10-21 深夜交接（`dd20e838` 不变）**：交接档落盘使 doc 计数 199 → 200（本门按运行时 `docs/` 树取
 文件名集，代码树未动、指纹不变的核验依据就是 `.source-stamp` 仍是 `dd20e838…`）。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。

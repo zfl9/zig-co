@@ -1802,6 +1802,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `84c5155f` | D63 | `LayoutSignature.verify` 的五条自比换成展开合成物白名单（机证） |
 | `a35356f7` | D64/D65 | 两处 z 槽位（`z_task_ty`/`z_ctx_validated`）的发布论证改实述；修一处换行残留的重复词 |
 | `7c982d6b` | D67 | `zirZDeferDrain` 的锚点改为入口取 ＋ 体后自查（跳文件禁令变成 Sema 侧断言） |
+| `730c7a56` | D68 | `TaskHead.resolve` 补证 `entry` 的三元签名与返回类型 |
 
 ## 覆盖表（第二轮）
 
@@ -1825,8 +1826,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U39 | Sema 6931–7530 | `zGetActorRetTy`、`zEvalGenericRetTy`、`zRecordUserRetTy`、`zUserRetTyOfInnerCall`/`zUserRetTyOfCallee`、`zSpawnResultAgree`、`zGetTaskTypes`、`zGetTaskInfo`（钩子校验）、保留字段护栏、`zGuardRuntime` | ✅ 已读 | `f5fe060c` |
 | U40 | Sema 7530–8010 | `failZFnOrdinaryCall`、`zirZYield`、`zirZDeferDrain`、`zirZTask`、三个类型节点、`zirZResumeCancel`、`zCallRecordEdge`/`zCallReaches`、`zCallExpand`、`zirZCall` | ✅ 已读 | `f5fe060c` |
 | U41 | Sema 8010–8240 | `zirZFieldCall`、`zirZSpawn`（join 骨架、OOM 臂、ctx 两种形状、错误迹） | ✅ 已读 | `f5fe060c` |
-| U42 | Sema 交叉面 | 隐藏参数、`funcCommon` 注册、`analyzeCall` 的 z 分支、IES 影子实例、强制门 | ⬜ | — |
-| U43 | `Zcu` ＋ `std` | `Zcu` 的 z 槽位/表、`lib/std/ztask.zig` | ⬜ | — |
+| U42 | Sema 交叉面 | 隐藏参数、`funcCommon` 注册、`analyzeCall` 的 z 分支、IES 影子实例、强制门 | ✅ 已读 | `f5fe060c` |
+| U43 | `Zcu` ＋ `std` | `Zcu` 的 z 槽位/表、`lib/std/ztask.zig` | ✅ 已读 | `87deb7f6` |
 
 ## U25 记录（1–460）
 
@@ -3290,3 +3291,10 @@ otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免
 **处置候选**：(a) 在 `resolve` 里把 `entry_ty` 解到函数类型，证明三个形参恰为 `*anyopaque`/`*anyopaque`/
 `?*anyopaque`、返回恰为 `z_actor_ret_ty`（槽未发布时跳过返回那一条并注明，驱动侧本来就有
 `drive-no-actor-ret` 拒绝路）；(b) 只改注释。建议 (a)——约 12 行，失配即 `ice`（编译器自有文件失配的桶）。
+
+- **2026-10-22 处置（`730c7a56`）**：取 (a)。`resolve` 里把 `entry_ty` 解到函数类型，证明三个形参为
+  `*anyopaque`/`*anyopaque`/`?*anyopaque`、返回为 `actorRetTyOf(zcu)`（槽未发布时跳过返回腿，注释写明
+  为什么可以跳：驱动侧本就有 `drive-no-actor-ret` 拒绝）。**双侧证据**：不响＝全语料 557/557；必响＝一次性把
+  `lib/std/ztask.zig` 的 `entry` 末两个形参类型对调，`tests/spawn-self-recursive.zig` 立刻崩在新 ICE 上
+  （traceback 落 `z_lower.zig:292` 的 `resolve` ← `decodeDriveChain`），回退后指纹逐字节复原
+  `9794432f…`。四条腿全量（该指纹）：正例 **557/557**、拒降 **63/63 ＋ 18 闸**、单元 **69/69**、探针 **8/8**。
