@@ -3895,3 +3895,37 @@ it takes no lock: … **the only reader is codegen**, which runs after this comp
 FAIL（"gate predicate no longer exists at the reported site"）。约 5 行，与 `check-air-data-lockstep.py`
 的 `tag_shape`（"解析失败必须响亮"）同一种自检思路。(b) 让门改为匹配结构化标记（例如 stderr 里加固定
 前缀），改动面更大。建议 (a)。
+
+### D77／D78 处置（2026-10-22，`bfb4363d`）
+
+- **D77 (a)**：词汇表加 `@Task`（`check-guard-coverage.sh:68`），inventory 30→35；新增钉
+  `tests-reject/rej-resume-task-operand.zig`／`rej-cancel-task-operand.zig`（同一句柄的两个入口，
+  分开钉住，防"只保一个入口"）；`failed to synthesize @Task() type` 进 allowlist（理由：只有
+  `std.ztask.Task` 不再产出类型值才可达，用户可达的失败都在更早处报）；判据补上反向（"模板前缀以注解
+  开头且注解 ≥20 列"），`on_finish … second parameter, found '{f}'` 由此正常计入。反向判据**只**能
+  命中"注解是报文模板的字面子串"的情形（模板头无占位符），因此它认下的覆盖一定是注解检查也会认的，
+  不会替一条对不上的注解作保。**负控**：修前跑门得到两条 `GAP`（`expected '*@Task()'`、
+  `failed to synthesize`），补钉＋白名单后 `guards=35 covered=29 gaps=0 allowlisted=6`。
+- **D78 (a)**：`check-pseudo-residue.sh` 在 grep 日志之前先 grep 源文件（`llvm.zig` 里必须仍有
+  该片段），否则 FAIL 并指出"门会静默通过"；同一思路给覆盖门加了"inventory 为空即扫描失败"（改名
+  失败助手会让它扫出 0 条却报 OK）。两条**负控**都用伪造根目录跑过：分别以 `exit=1`（报文迁移）与
+  `exit=2`（inventory 空）失败并打印预期理由。
+  验证：反向拒降全量 **67/67**，`annotation check: OK cases=67 annotations=68 matched=68
+  mismatch=0`，`pseudo residue check: OK`，`guards=35 covered=29 gaps=0 allowlisted=6`，电池其余闸全绿。
+
+## D79 `tests-reject/README.md` 的处置表已陈旧：计数、两个不存在的案例名、34 个未列案例 · 文档 · 低危
+
+**症状**：表头写 `## Current disposition table (27 items)` 与 `### By-design guards (24 files)`，
+盘上是 **67** 个案例；表里点名的 35 个名字中 `rej-panic-parity.zig`（早已转正为
+`tests/panic-zfn-noreturn.zig`）与 `rej-zcall-method-syntax.zig`（改名/并入 operand 形状对）**已不存在**；
+另有 **34** 个案例完全未列（全部 `rej-spawn-ctx-*` 族、`rej-task-*` 族、三个 `*-in-comptime` 禁令、
+`rej-spawn-result-errset-*` 三条、`rej-zcall-arg-void`、`rej-spawn-arity` 等）。
+
+**为何低危而非忽略**：该表是 suite 的"为什么这案子该被拒"的索引，读者按它找案例；名字指空会让
+`grep` 失败，计数错会让"还剩多少条 by-design 守卫"这类判断失去依据。但它不是门禁（无工具读它），
+且每条案例文件自带"为什么"注释，信息并未丢失。
+
+**处置候选**：(a) **最小诚实化**：表头计数改成实际值，删掉两个死名字所在行的过时条目（或标注"已转正"
+指向新址），并加一句"本表覆盖最初一批守卫；此后按族命名的新案例把理由写在文件头，按前缀即可检索"
+——3–4 行改动，不重复文件头已有的论证。(b) 重建全表（补 34 行）——与"约束只陈述一次"相冲突，
+且随案例增长持续腐化。建议 (a)。
