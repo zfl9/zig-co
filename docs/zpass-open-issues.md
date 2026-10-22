@@ -142,15 +142,20 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `e4b1c3f449c9c10466189a71d65f7181d140266bf14b002fa96fc670bc6d1a63`
-（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
+指纹 `fbc9e1903fc6da1bd16df3debf06ae959147a63f235f102f00c7ef3feadb4ffc`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比；2026-10-22 D86/D88/D89/D90 处置后刷新）：
 
 | 腿 | 读数 |
 |---|---|
 | 正例 | **557/557**（`./work/run-tests.sh`） |
-| 拒降 | 65/65 ＋ 18 闸 `rc=0`：`matched=66 uncovered=1 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 201 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | **70/70 ＋ 20 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=45 covered=39 gaps=0 allowlisted=6` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 201 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
+
+本批相对上一行的变化都属于"读数该变"的那一类：拒降 67 → **70**（D88 补三条钩子签名钉子）、闸 18 → **20**
+（新增 `check-duplicate-diagnostics.sh` 与 `check-zon-z-keywords.sh`）、`uncovered` 1 → **0**（D86 的重复诊断消失）、
+`guards` 35 → **45**、`covered` 29 → **39**（D88 把 `ZTaskContext` 纳入清单）。正例、单元、探针三条腿读数不变。
+下面的日期条目是历史记录，不随本块刷新；引用旧条目时连指纹一起引。
 
 四条腿在 2026-10-21 按同一指纹 `5bb61a85…` 逐条重测（该指纹是 D48 的谓词统一后的重建：正例 556，单元因新增两枚
 单测从 64 变 66；正例含 spawn 递归两例；探针腿的口径仍是 `perf-` 子集）；
@@ -221,4 +226,13 @@ append 一条 `.alloc` ⇒ `spawn-self-recursive` 崩在新 ICE 上，回退后�
 doc 计数 200 → **201**（两份新交接档；本门按 `docs/` 树现取文件名集，与代码树无关）。
 **2026-10-22 上游文件审计半轮（`226f7441…` 不变）**：台账新增「上游文件 z 残差逐 hunk 审计」一节（基线 `.git-official` 0.15.2，34 文件 +3343/−82）与 D87–D90；其中 D87/D90 只改注释（`355bb2d6`/`27802b4d`），按 2026-10-22 的裁定**不重建、不跑腿** ⇒ 指纹 `226f7441…` 描述的是「最后一次重建的那棵树」，此后 5 处注释改动不在其内（`.source-stamp` 仍是该值，不是遗留在旧提交）。
 `uncovered=1` 的来历已入账（台账 **D86**）：`on_finish` 是 `z_fn` 时 `@spawn` 路径把同一条诊断报两次。
+**2026-10-22 处置批（`fbc9e190…`，D86/D88/D89/D90）：** 四项都在本机建完并全量重测四条腿。
+D86 的机理由实测改写（两次顺序入口、深度都是 1：`zirZSpawn` 与 `zirZYield` 各调一次，**不是**重入），
+修法是把 `zGetTaskInfo` 拆成外壳＋Inner，失败记在 `zcu.z_ctx_validation_failed` 上，后到者只带
+`error.AnalysisFail`（上游对"依赖已失败"的协议）；`uncovered` 因此从 1 归 0。
+D88 补三条钩子签名钉子，并把 `ZTaskContext` 纳入守卫清单（35/29 → 45/39，gaps 仍 0）。
+D89 改 docstring（z tag 的打印臂也来自本 fork ⇒ 两侧同源）。D90 把 `ZonGen` 的 `.@"z_call"` 从
+`unreachable` 改成点名拒绝，行为**优于**上游（上游同类节点仍崩，但那类节点从来不是关键字）。
+新增两道门：`check-duplicate-diagnostics.sh`（同一 `file:line:col: error:` 出现两次即 FAIL，合成转录验证有牙）
+与 `check-zon-z-keywords.sh`（三 fixture 含阳性对照，对着修前的编译器实测 FAIL）。闸 18 → 20。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。

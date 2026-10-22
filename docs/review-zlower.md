@@ -1829,7 +1829,12 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `43b7bc5e` | D86 | `on_finish` 是 `z_fn` 时同一诊断报两次：机理候选与决定性实验入账（未改行为） |
 | `355bb2d6` | D87 | 上游文件里四处注释改掉已退役的阶段划分与旧计数 |
 | `dc4a16f2` | D88/D89 | D88：四条用户可达的 z 诊断无钉（含探针形状）；D89：operand audit 的独立性声明对 z tag 不成立 |
-| `27802b4d` | D90 | `.zon` 里出现 `z_call` 的 ICE：注释改成实述（行为维持上游 parity，优雅拒绝留待裁定） |
+| `27802b4d` | D90 | `.zon` 里出现 `z_call` 的 ICE：注释改成实述（行为当时维持上游 parity） |
+| `4ff3d236` | D86 | `zGetTaskInfo` 拆外壳 ＋ `zcu.z_ctx_validation_failed`：钩子校验失败只报一次（实测机理：两个独立体各调一次，非重入） |
+| `b076f977` | D88 | 补三条 `rej-spawn-ctx-*` 钉子；guard 词汇表加 `ZTaskContext`（清单 35 → 45，gaps 仍 0） |
+| `c148bb3f` | D90 | `ZonGen` 的 `.@"z_call"` 从 `unreachable` 改为点名拒绝（比上游好，不是与上游不同） |
+| `6da3f01d` | D86/D90 钉子 | 新门 `check-zon-z-keywords.sh`（三 fixture，含阳性对照）与 `check-duplicate-diagnostics.sh`（同一错误行出现两次即 FAIL），均已挂进 `run-reject.sh` |
+| `fed451c3` | D89 | operand audit 的 docstring 改实述：z tag 的打印臂也来自本 fork，两侧同源 |
 
 ## 覆盖表（第二轮）
 
@@ -1850,6 +1855,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U37 | 8372–8900 | `emitPlan` 前半：计划层→站点解码→投递三档→容器/局部/产额槽→跨挂起分析 | ✅ 已读 | `dd20e838` |
 | U38 | 8900–9504 | `emitPlan` 后半：帧定稿与发布、spawn 展开＋签名核对、序言、体展开、派发、尾巴、`verifyEmittedBody` 回填 | ✅ 已读 | `8f327130` |
 | U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ⏳ 分单元 | — |
+| 上游残差 | `src/**` ＋ `lib/std/**`（除 `z_lower.zig`） | 34 个文件、+3343/−82 的 z hunk：钉子在不在（门/语料/结构） | ✅ 已读 | `dc4a16f2` |
 | U39 | Sema 6931–7530 | `zGetActorRetTy`、`zEvalGenericRetTy`、`zRecordUserRetTy`、`zUserRetTyOfInnerCall`/`zUserRetTyOfCallee`、`zSpawnResultAgree`、`zGetTaskTypes`、`zGetTaskInfo`（钩子校验）、保留字段护栏、`zGuardRuntime` | ✅ 已读 | `f5fe060c` |
 | U40 | Sema 7530–8010 | `failZFnOrdinaryCall`、`zirZYield`、`zirZDeferDrain`、`zirZTask`、三个类型节点、`zirZResumeCancel`、`zCallRecordEdge`/`zCallReaches`、`zCallExpand`、`zirZCall` | ✅ 已读 | `f5fe060c` |
 | U41 | Sema 8010–8240 | `zirZFieldCall`、`zirZSpawn`（join 骨架、OOM 臂、ctx 两种形状、错误迹） | ✅ 已读 | `f5fe060c` |
@@ -4356,14 +4362,43 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
   ⇒ `zGetTaskInfo`（台账 §D 群已有的链）⇒ 再次进入 `on_finish` 校验块 ⇒ 第二条报告。`e.zig` 去掉
   `@Task()` 仍然重复，说明重入**不是**经钩子签名里的 `@Task()`（那条路只到 `zGetTaskTypes` 的缓存）。
   `init` 只报一次与"`init` 块不调 `analyzeNavRef`"一致。
-  **决定性实验（未做）**：在 `zGetTaskInfo` 入口加临时计数（`work/tmp` 仪器、用完删净核指纹），跑 `a.zig`
-  与 `c.zig` 各一次，看进入次数是 2 与 1 还是别的组合。
+  **决定性实验（当时未做；2026-10-22 已完成，见本节末「实测与处置」——候选机理被推翻）**：在 `zGetTaskInfo`
+  入口加临时计数，跑 `a.zig` 与 `c.zig` 各一次。
 - **危害**：纯诊断噪音（不误编译、不影响退出码），但它是"同一个错误只报一次"这条 Sema 惯例的破口，
   且把水线读数里的 `uncovered=1` 挂在那里没人认领。`uncovered=1` 本身**不应**用第二条重复注解去消掉——
   那等于把重复钉成期望行为。
-- **处置候选**：①`on_finish` 块把 `analyzeNavRef` 挪到 `is_z_fn` 判断之后（`is_z_fn` 只需声明类型，
-  普通 `fn` 的后半段才需要体进队列）；②`zGetTaskInfo` 对同一 `ctx_ty` 的失败做一次性记录（第一条带上下文，
-  后续直接返回 `error.AnalysisFail`）。①更小、更局部，且与 `init` 块的形状对齐。
+- **处置候选（已被下面的实测否决）**：①`on_finish` 块把 `analyzeNavRef` 挪到 `is_z_fn` 判断之后；
+  ②`zGetTaskInfo` 对同一 `ctx_ty` 的失败做一次性记录（第一条带上下文，后续直接返回 `error.AnalysisFail`）。
+
+### 2026-10-22 实测与处置（本机，`4ff3d236`）
+
+**决定性实验**（临时仪器：`zGetTaskInfo` 入口的 `threadlocal` 深度/计数 ＋ 环境开关打印，外加
+`on_finish` 块 `analyzeNavRef` 前后各一个标记；两次重建后仪器已删净，最终指纹见水线）：
+
+| 变体 | 入口次数 | 深度 | 调用者（符号栈顶） |
+| --- | --- | --- | --- |
+| `a.zig`（`on_finish` 是 `z_fn`，含 `@Task()` 形参） | 2 | 都是 **1**（顺序、非嵌套） | 第 1 次 `zirZSpawn`、第 2 次 `zirZYield` |
+| `e.zig`（同上但钩子删掉 `@Task()` 形参） | 2 | 都是 1 | 同 `a.zig` |
+| `init` 是 `z_fn` 的变体（`work/tmp/u58`） | **1** | 1 | 只有 `zirZSpawn` |
+| `@task()` 单点（`c.zig`） | 0（先被 `@task outside z_fn` 拦住） | — | — |
+
+**结论（候选机理被推翻）**：重复**不是** `analyzeNavRef` 的重入——`on_finish` 块里 `analyzeNavRef` 的
+"after" 标记在同一层打出来了，紧接着才出现第二次入口。真实机理是：`zGetTaskInfo` 被**多个独立体**
+调用（`@spawn` 站点、`@yield`、`@task()`），按设计每次都重跑钩子校验（它自己的注释就写着"runs on
+`every call, not once`"），而每次重跑都把同一个声明错误**重新报一遍**。`init` 变体只报一次也不是
+形状差异：那是分析顺序——spawn 站点的失败先发生，`leaf` 的体没被分析到；`on_finish` 变体里
+`leaf` 的 `@yield` 抢先跑了一遍，于是第二次。**旧记录里"`init` 不调 `analyzeNavRef` 所以只报一次"的
+结构性解释因此作废**（`e.zig` 删掉 `@Task()` 仍重复，这一条早就说明重入不经钩子签名）。
+
+**处置**（`4ff3d236`）：`zGetTaskInfo` 拆成"薄外壳 ＋ `zGetTaskInfoInner`"。外壳先查
+`zcu.z_ctx_validation_failed`，命中就直接答 `error.AnalysisFail`；否则跑 Inner 并在这个错误上置位。
+`OutOfMemory` 不置位、照旧上抛（D51 口径）。这正是上游对"依赖已失败"的协议：**第二个体只带轨迹、
+不复述错误**。实测：两个重复变体各剩 1 条；`rej-spawn-ctx-on-finish-zfn` 从 2 条降到 1 条。
+
+**钉子**：新增 `work/tools/check-duplicate-diagnostics.sh`（读拒降转录，同一 `file:line:col: error:`
+出现两次即 FAIL；空目录/零错误行是地板失败），已挂进 `run-reject.sh`。它对本轮语料读
+`logs=70 error_lines=71 duplicates=0`；合成转录（同一行写两遍）实测 FAIL ⇒ 有牙。注解门原先
+容忍"未被注解覆盖的错误行"（级联时合法），这层容忍正是 D86 长期以 `uncovered=1` 挂在读数里的原因。
 
 ## 上游文件 z 残差逐 hunk 审计（2026-10-22，第二轮收尾半轮）
 
@@ -4441,8 +4476,13 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 4. `@spawn` 第四参元组元数错 —— 走的是上游 coercion 文案（实测 `expected at most 0 tuple fields; found 2`），
    不是 z 文案，但同样没有例子钉住"第四参形状"这一层。
    （`expected {d} argument(s)` 两条 z 文案对应"元组字段过少"一侧，同族、同样无钉。）
-- 处置候选：补 3–4 条 `tests-reject/rej-spawn-ctx-*` 小例。**未在本轮动手**——按"发现先入账、后统一处置"，
-  且新增用例要按探针→转正流程走。
+- 处置（2026-10-22，`b076f977`）：三条用户可达的都补了钉子——`rej-spawn-ctx-init-not-function.zig`、
+  `rej-spawn-ctx-init-varargs.zig`、`rej-spawn-ctx-on-finish-varargs.zig`（变参两条要 `callconv(.c)` 才过得了
+  语言自身的规则，所以看着有点特别）。第四条**故意不钉**：它的文案是上游 coercion 的句子，钉住等于把别人的措辞
+  当自己的契约。
+  顺带修掉根因：`check-guard-coverage.sh` 的词汇表只认 z 原语（`z_fn`/`z_call`/`@yield`…），而钩子校验器的
+  文案说的是声明（`ZTaskContext.init must …`），整族都在门外 ⇒ 词汇表加 `ZTaskContext`，清单 35 → **45**
+  条，新用例把洞填上：`guards=45 covered=39 gaps=0 allowlisted=6`。
 
 **D89 `check-operand-audit.py` 的独立性声明对 z tag 不成立 · 文档 · 低危**
 
@@ -4451,9 +4491,10 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 - 实际：本 fork 还给 `src/Air/print.zig` 加了 **10 个 z 打印臂**（`writeZSpawn`/`writeZLabelId`/
   `writeZCondBr`/`writeZCallPseudo` ＋ residue 一族）。于是对恰好最需要第二意见的 z tag，
   两侧（走查与打印表）是同一批人写的：它能抓"走查 vs 打印表"漂移，但**不是**独立意见。
-- 处置候选：docstring 改实述 ＋ 在 blind spots 增一条"z tag 的打印臂也来自本 fork"。
+- 处置（2026-10-22，`fed451c3`）：docstring 改实述——承认 z tag 的打印臂也来自本 fork，于是对它们两侧同源；
+  同时写清它仍有的价值：抓"两张表漂移"（真正的常见失败），不证明任何一侧正确。
 
-**D90 `.zon` 里出现 `z_call` ⇒ 编译器 panic（新关键字把优雅解析错误变成 ICE）· 低危 · 已改注释**
+**D90 `.zon` 里出现 `z_call` ⇒ 编译器 panic（新关键字把优雅解析错误变成 ICE）· 低危 · 已修**
 
 - 复现：`printf '.{ .x = z_call f(), .y = 1 }\n' > bad.zon && ./zig fmt --ast-check bad.zon`
   ⇒ `thread … panic: reached unreachable code`，`ZonGen.zig:134`（`.@"z_call" => unreachable`），exit 134。
@@ -4461,8 +4502,13 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
   `keyword_z_call` 照常进 AST；`ZonGen.expr` 用 `unreachable` 收它，而注释写"the parser rejects it first"。
 - 上游对照：同类节点（`switch_case`/`assign`/`for_range`…）上游同样是 `unreachable` ⇒ "崩溃"这类不是本 fork 造的；
   **本 fork 造的是触发面**——0.15.2 之前 `z_call` 只是标识符，`.x = z_call f()` 是普通解析错误。
-- 处置：本轮只把注释改成实述（`lib/std/zig/ZonGen.zig`，`27802b4d`），行为维持上游 parity；若要优于上游，
-  候选是把 `z_call`（以及 `fn_proto` 里的 `z_fn`）改成 `compile_errors` 的优雅拒绝。归入"待裁定"。
+- 处置（2026-10-22）：先改注释（`27802b4d`），再按"比上游好"改行为（`c148bb3f`）——`ZonGen.expr` 的
+  `.@"z_call"` 臂改成 `addErrorNode(node, "keyword 'z_call' is not allowed in ZON", .{})`，与邻座的
+  `keyword 'comptime' is not allowed in ZON` / `types are not available in ZON` 同一口径；`z_fn` 不需要
+  单独一臂（`fn_proto` 家族已被当作"类型"拒掉，实测两种写法都报优雅错误）。
+  **钉子**：新增 `work/tools/check-zon-z-keywords.sh`（三份 fixture：普通 .zon 必须过，作为阳性对照；
+  `z_call`/`z_fn` 必须"报错且不 panic"），已挂进 `run-reject.sh`。对着修前的编译器跑它确实 FAIL（panic），
+  修后读 `fixtures=3 refusals=2 panics=0`。
 
 ### 记录级观察（不是缺陷，别顺手改）
 
