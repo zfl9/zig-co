@@ -1835,6 +1835,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `c148bb3f` | D90 | `ZonGen` 的 `.@"z_call"` 从 `unreachable` 改为点名拒绝（比上游好，不是与上游不同） |
 | `6da3f01d` | D86/D90 钉子 | 新门 `check-zon-z-keywords.sh`（三 fixture，含阳性对照）与 `check-duplicate-diagnostics.sh`（同一错误行出现两次即 FAIL），均已挂进 `run-reject.sh` |
 | `fed451c3` | D89 | operand audit 的 docstring 改实述：z tag 的打印臂也来自本 fork，两侧同源 |
+| `f54c5f63` | D91 | 保留字段护栏的 doc 把“交给别的函数”当逃逸——实测不成立（按基址类型判），改写成“类型擦除 / 绕过 `storePtr2`” |
+| `fa5751bf` | D92 | 台账 U39 的“三处登记都过 `zGetTaskInfo`”过期；U39 加日期行，理由改由可达性承担 |
 
 ## 覆盖表（第二轮）
 
