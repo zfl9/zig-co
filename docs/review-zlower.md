@@ -4702,3 +4702,49 @@ argument i pairs with `ptypes[i]` by construction"。⇒ (a) 已落地，"仍待
 (a) 逐条 `git log -S` 考古后补行（准确，约 20 次搜索）；
 (b) 补一张"批次 → 提交"小表（省事，但要先确认每个批次确实落在一笔提交里——`Batch B` 混了重命名与
 语句移动，恐怕不是一笔）。
+
+## D95 operand audit 跳过**全部** z tag，而它的 docstring 说 z 打印臂的漂移正是它能抓的东西 · 门禁盲点 · 中危
+
+**症状**：`z_lower.zig` 的 `auditSkips` 是 `tagIn(&zpass_tags, tag) or tagIn(&audit_skip_tags, tag) or
+containerTag(tag)`，而 `zpass_tags` 就是十个 z tag 全体。于是审计**从不对 z tag 调用打印器**。
+
+**实测**（不是推论）：跑过审计门后统计它自己的渲染日志——
+
+```
+grep -rhoE 'rendering [0-9]+/[0-9]+ tag=z_[a-zA-Z_]+' work/log/gate-operand-audit | wc -l   # => 0
+```
+
+同批日志里上游 tag 有 857 条（`dbg_stmt` 94、`struct_field_ptr` 87……），z tag **一条也没有**。
+
+**与记录矛盾的地方**：`check-operand-audit.py` 的 blind spots 写着"what they can still catch is the walk and
+the printer drifting apart"，并把"the z-tag arms are the ones this fork wrote"当成最宽缺口——但那是在说
+"两表同源所以不独立"；实际是**零覆盖**，连漂移也抓不到。`auditSkips` 自己的注释只解释了容器族与
+`br`/`repeat`（"渲染体目标为裸 `%N`"），**未提 z tag**——跳过理由是事后看不出来的。
+
+**为什么可能本就该跳**：`z_label`/`z_br` 打印的是 `id=N`（不是 `%N`），`z_condbr` 才是值引用；如果审计的
+`RefReader` 不认 z 载荷，硬开会把"打印器读了、走查没报"刷成一片失败。但这恰好给出两条出路：要么把
+`z_call`/`z_yield`/`z_spawn`/`z_resume`/`z_cancel`/`z_task` 六个**值操作数** tag 开回来（三个标签类继续跳），
+要么把"z tag 不在本审计范围"像 `br`/`repeat` 那样写进 blind spots——别让 docstring 承诺它做不到的事。
+
+**危害**：这是全仓唯一一处"打印器 vs 走查"的差分检查。十个 z 打印臂全由本 fork 写，其中 `z_spawn`
+要打 5 个 Ref 槽加变长 `init_args`——错位不崩，只会让 dump 误导排查，而今天没有任何自动手段能发现。
+
+**处置候选**：(a) 把跳过集窄到 `{z_label, z_br}`（`z_condbr` 是值引用，可审），跑一次门看是否真有分歧；
+有分歧就是实打实的 walk/printer 漂移。(b) 只改文档（blind spots 加一条"z tag 全跳"）。
+(a) 才是能出读数的那个，代价是重建两次（仪器纪律）。
+
+## D96 `--help` 仍在说"`-fno-llvm` 阻止用 LLVM"，实际该旗标被静默丢掉 · 文档与 CLI · 低危
+
+**症状**：`src/main.zig:462` 的帮助文本是 ` -fno-llvm  Prevent using LLVM as the codegen backend`，
+而 1476 行的处理已经改成"忽略"（注释写 "z-pass backend slimming: `-fno-llvm` is silently ignored"）。
+`-fno-lld` 同形。
+
+**为什么算问题**：这不是"未钉"而是"文案与行为相反"。用户读 `--help` 得到的行为承诺，编译器不履行也不
+提示；与 D84（过滤零命中退 0）同一族：**静默的不一致会把"绿"变成假象**。
+
+**两种低成本纠法**：把帮助文本改成 "ignored: this build always uses LLVM" 并在解析处打一行 stderr 提示；
+或者直接报错（更响亮，但会打断带该旗标的脚本）。两者都能钉：一条 golden 断言 stderr 出现该提示
+（引擎本来就存编译日志，读一行就够）。
+
+**处置候选**：(a) 改文案 ＋ stderr 提示 ＋ 一条 golden；(b) 只改文案。这是"有意不钉"清单里唯一一条
+**可以顺手钉住**的。
