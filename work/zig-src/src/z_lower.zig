@@ -1229,10 +1229,9 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
 }
 
 /// Frame access material shared by every body kind: the cast frame pointer and the program
-/// counter slot pointer. Synthesis only; placement in the emitted body stays with the caller
-/// (the leaf assembles the parts after the entry label, the compositor paths append them at the
-/// body head), because the shape-driven rewrites around them interleave with their own body's
-/// decisions.
+/// counter slot pointer. Synthesis only; the caller places the pair in the emitted body. There is
+/// one such caller -- the flat path appends both right after the entry label, following the
+/// parameter definitions they read -- so placement is a local decision, not a per-body-kind one.
 const FrameAccess = struct {
     casted_idx: Air.Inst.Index,
     pc_ptr_idx: Air.Inst.Index,
@@ -1249,9 +1248,8 @@ fn emitFrameAccess(
     return .{ .casted_idx = casted_idx, .pc_ptr_idx = pc_ptr_idx };
 }
 
-/// One frame parameter load: the slot pointer plus the load, the unit both the leaf and the
-/// compositor hand to their operand rewriter (the rewriter stays per body kind because each
-/// one decides which uses are live and what a failed rewrite means).
+/// One frame parameter load: the slot pointer plus the load. The prologue lays the pair down and
+/// points every use of the parameter at the load, `site_of` argument copies included.
 const ParamLoad = struct {
     field_ptr: Air.Inst.Index,
     load: Air.Inst.Index,
@@ -2122,9 +2120,9 @@ fn Walker(comptime SemaPtr: type) type {
     /// Visit the argument table of the call a `z_call` pseudo-instruction owns. The inner call is cut
     /// out of the block flow, so it is not a body member and has no segment of its own: no body scan
     /// reaches its arguments, and the pseudo-instruction stands in for it without duplicating a ref
-    /// (the args stay in the inner table). Not folded into `visit`, because the shape-driven passes
-    /// read those same arguments through their own survey and must keep the operand view they
-    /// were written against.
+    /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
+    /// own payload: the pseudo's payload holds an index, not the operands, so a scan that has to
+    /// see the station's arguments asks for them here (`walkUser`).
     fn visitStationArgs(walker: *Self, pseudo: Air.Inst.Index, ctx: VisitContext) VisitResult {
         const tags = walker.sema.air_instructions.items(.tag);
         if (tags[@intFromEnum(pseudo)] != .@"z_call") return .{ .ok = true, .found = false };
@@ -2535,8 +2533,9 @@ fn copyFuncDrains(
 }
 
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
-/// but success, so a failed attempt leaves its pseudo-instructions for the caller to decline by
-/// name; orphaned mutations never leak - the institutional backstop of the
+/// but success, so a failed attempt leaves its pseudo-instructions in place, where the pass names
+/// them and fails the compilation -- a leftover names its tag, a rolled-back body names the
+/// decline; orphaned mutations never leak - the institutional backstop of the
 /// mutate-then-read-only principle).
 /// Rollback boundary contract (silent-corruption backstop): every body handle in the pass is
 /// a function-local BodyRef, so none outlives the lowering attempt that created it; restore
@@ -3222,8 +3221,9 @@ const Survey = struct {
 /// The task operand only has to be a `*@Task()` value: the actor address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
-/// Each pseudo-instruction is independent; any ill-fitting step skips that one, and a leftover
-/// pseudo-instruction then declines the body by name instead of reaching the backend.
+/// Each pseudo-instruction is independent: an ill-fitting step skips that one, and a leftover
+/// pseudo-instruction is then named when the body fails -- the residual tag on a plain body, the
+/// decline's reason on a z_fn body. The backend's residue arm is a backstop neither road reaches.
 fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -4209,8 +4209,9 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
 }
 
 /// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
-/// branch). Each pseudo-instruction is independent; any ill-fitting step skips that one, and a
-/// leftover pseudo-instruction then declines the body by name instead of reaching the backend.
+/// branch). Each pseudo-instruction is independent: an ill-fitting step skips that one, and a
+/// leftover pseudo-instruction is then named when the body fails (residual tag or decline reason),
+/// never handed to the backend's residue arm.
 /// A plain body runs this before its plan exists; a z_fn body runs it from the emitter, after
 /// publishing the frame its sites size themselves from.
 fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
@@ -6540,8 +6541,8 @@ fn directDeliveryOk(
 
 /// Find or replace `def` in `user`, station arguments included. The flat path reads a station's
 /// operands from the call its pseudo-instruction owns, so a value that reaches one has to be
-/// visible here; `visit` alone stops at the pseudo-instruction, and widening it would change the
-/// view the shape-driven passes were written against.
+/// visible here; `visit` alone stops at the pseudo-instruction because it answers for that
+/// instruction's own payload (see `visitStationArgs`), so this walk asks twice.
 /// The find-only call sites hand this the read-only walker instance: the walk answers about one
 /// operand slot per instruction and never rewrites one.
 fn walkUser(
@@ -9462,7 +9463,7 @@ fn emitPlan(
         try writer.appendRet(base_refs.yielded_ref),
     });
     // The body is complete here: check it before the pass commits, so a structural mistake
-    // declines and falls back instead of reaching the backend as a broken module.
+    // declines and names itself instead of reaching the backend as a broken module.
     try auditPrintedOperands(sema, gpa);
     if (!try verifyEmittedBody(
         sema,
