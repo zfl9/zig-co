@@ -7051,6 +7051,9 @@ pub fn zRecordUserRetTy(
     if (bare_return_type.isGenericPoison()) return;
     const ip = &sema.pt.zcu.intern_pool;
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
+    // Derived before the lock: the task types may have to analyze declarations (the context type),
+    // and that analysis takes `comp.mutex` itself where it records a z table.
+    const task_types = try sema.zGetTaskTypes(block, src);
     sema.pt.zcu.comp.mutex.lock();
     defer sema.pt.zcu.comp.mutex.unlock();
     // func (decl/instance) and owner_nav dual keys: body time may look up from either
@@ -7058,10 +7061,11 @@ pub fn zRecordUserRetTy(
     try sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, func_index, bare_return_type.toIntern());
     try sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern());
     // Task side table registered isomorphically (hidden task params erased, the pass's
-    // only origin; mutex already held).
-    const task_info = try sema.zGetTaskInfo(block, src);
-    try sema.pt.zcu.z_fn_task_types.put(sema.gpa, func_index, task_info.task_ty.toIntern());
-    try sema.pt.zcu.z_fn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_info.task_ty.toIntern());
+    // only origin; mutex already held). Only the task type is recorded, so only the task
+    // types are derived: hook validation belongs to the sites that create or drive a task.
+    const task_ty_idx = task_types.task_ty.toIntern();
+    try sema.pt.zcu.z_fn_task_types.put(sema.gpa, func_index, task_ty_idx);
+    try sema.pt.zcu.z_fn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_ty_idx);
 }
 
 /// z-pass: look up a z_fn UserRet from an analyzed inner call. The call's
@@ -7175,8 +7179,10 @@ const ZTaskTypes = struct {
 /// z-pass: derive the `@Task()` head type from the root `ZTaskContext` (pure type derivation:
 /// no hook validation here). The result is published to `zcu.z_task_ty` before returning, so a
 /// re-entrant call -- resolving a hook signature that itself names `@Task()` -- hits the cache
-/// instead of re-deriving. Runs under the compilation mutex like the rest of Sema; the slot's
-/// only other reader is the reserved-field store guard.
+/// instead of re-deriving. The slot's only other reader is the reserved-field store guard, and its
+/// doc says why the store needs no lock. Callers must not hold `comp.mutex` across this call:
+/// deriving the type analyzes declarations, and an analysis that records a z table takes that mutex
+/// itself.
 fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskTypes {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -7273,6 +7279,29 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     };
 }
 
+/// z-pass: refuse a `z_fn` where the task context requires a hook. A hook is called directly by
+/// the spawn site (`init`) or by the pass (`on_finish`), with the declared parameters and nothing
+/// else, while a `z_fn`'s machine signature appends the three hidden actor parameters and returns
+/// ActorRet -- so a `z_fn` hook cannot be called at all. Reported at the hook's own declaration:
+/// the mistake is the `z_fn` keyword there, while the validation that finds it runs wherever a task
+/// is created.
+fn failZHookIsZFn(
+    sema: *Sema,
+    block: *Block,
+    hook_nav: InternPool.Nav.Index,
+    comptime member: []const u8,
+) CompileError {
+    return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(
+            sema.pt.zcu.navSrcLoc(hook_nav),
+            "ZTaskContext." ++ member ++ " must be an ordinary function, not a z_fn",
+            .{},
+        );
+        errdefer msg.destroy(sema.gpa);
+        break :msg msg;
+    });
+}
+
 fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -7300,12 +7329,16 @@ fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     var init_param_tys: []const Type = &.{};
     if (ctx_ty.toIntern() != .void_type) {
         const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
-        if (try sema.namespaceLookupVal(block, src, ctx_ns, str_init)) |init_ref| {
+        if (try sema.namespaceLookup(block, src, ctx_ns, str_init)) |init_nav| {
+            const init_ref = try sema.analyzeNavVal(block, src, init_nav);
             const init_decl_ty = sema.typeOf(init_ref);
             if (init_decl_ty.zigTypeTag(zcu) != .@"fn") {
                 return sema.fail(block, src, "ZTaskContext.init must be a function", .{});
             }
             const init_fn_info = zcu.typeToFunc(init_decl_ty).?;
+            // Checked before the arity checks below: they count the hidden actor parameters a
+            // `z_fn` carries, so a `z_fn` hook would be reported as a stray-argument mismatch.
+            if (init_fn_info.is_z_fn) return failZHookIsZFn(sema, block, init_nav, "init");
             const init_params = init_fn_info.param_types.get(ip);
             if (init_params.len == 0) {
                 return sema.fail(
@@ -7376,6 +7409,8 @@ fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
                 return sema.fail(block, src, "ZTaskContext.on_finish must be a function", .{});
             }
             const hook_info = zcu.typeToFunc(hook_ty).?;
+            // Same rule, same order as `init` above.
+            if (hook_info.is_z_fn) return failZHookIsZFn(sema, block, hook_nav, "on_finish");
             const hook_params = hook_info.param_types.get(ip);
             if (hook_params.len != 2) {
                 return sema.fail(
@@ -7419,9 +7454,8 @@ fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     // the pass fills in the actor ABI from the same type and asserts this slot before trusting the
     // signatures it does not re-read (`resolveTerminalHook`, the spawn head's ctx field). This runs on
     // every call, not once, because the hook checks above re-run with it. Same publication story as
-    // `z_task_ty`: no lock, since the value is the root declarations' function (idempotent) and the
-    // one caller that holds `comp.mutex` -- `zRecordUserRetTy` -- is the reason the writer must not
-    // take it.
+    // `z_task_ty`: no lock, since the value is the root declarations' function (every writer stores
+    // the same index) and the reader is codegen, which runs after this compilation's last analysis.
     zcu.z_ctx_validated = ctx_ty.toIntern();
     // `!*@Task()`: explicit error set (spawn failure only OOM, no deduction needed).
     const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
@@ -9052,18 +9086,18 @@ fn analyzeCall(
                     inst_declared_ret,
                     func_ret_ty_src,
                 );
-                const task_info = try sema.zGetTaskInfo(block, call_src);
+                const task_types = try sema.zGetTaskTypes(block, call_src);
                 zcu.comp.mutex.lock();
                 defer zcu.comp.mutex.unlock();
                 try zcu.z_fn_user_ret_types.put(sema.gpa, func_instance, inst_ret_ty.toIntern());
-                try zcu.z_fn_task_types.put(sema.gpa, func_instance, task_info.task_ty.toIntern());
+                try zcu.z_fn_task_types.put(sema.gpa, func_instance, task_types.task_ty.toIntern());
                 // Resolution addresses the inferred set's owner (the shadow), while
                 // call sites address the runtime instance: register UserRet (and task)
                 // under both keys (same EU).
                 if (fn_zir_info.inferred_error_set) {
                     const shadow_owner = ip.iesFuncIndex(ip.errorUnionSet(inst_ret_ty.toIntern()));
                     try zcu.z_fn_user_ret_types.put(sema.gpa, shadow_owner, inst_ret_ty.toIntern());
-                    try zcu.z_fn_task_types.put(sema.gpa, shadow_owner, task_info.task_ty.toIntern());
+                    try zcu.z_fn_task_types.put(sema.gpa, shadow_owner, task_types.task_ty.toIntern());
                 }
             }
             if (zcu.comp.debugIncremental()) {
@@ -10829,6 +10863,11 @@ fn funcCommon(
     // back to owner). Neither ActorRet nor the task type depends on UserRet, so an inferred UserRet
     // only defers its own registration: concrete functions register at declaration,
     // generic templates at instantiation (each instance owns its inferred set).
+    //
+    // What a declaration records from the task side is the task type alone, so it asks for the task
+    // types rather than the whole task info: the info is derived only where a task is created or
+    // driven, and deriving it here would run the context's hook validation inside a hook's own
+    // declaration analysis -- a `z_fn` hook would then resolve itself to check itself.
     const z_user_ret: ?Type = if (!is_z_fn) null else blk: {
         if (inferred_error_set) {
             break :blk try sema.zGetActorRetTy(block, ret_ty_src);
@@ -10837,11 +10876,11 @@ fn funcCommon(
         const ret_idx = bare_return_type.toIntern();
         if (!ret_poison) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
-            const task_info = try sema.zGetTaskInfo(block, ret_ty_src);
+            const task_types = try sema.zGetTaskTypes(block, ret_ty_src);
             zcu.comp.mutex.lock();
             defer zcu.comp.mutex.unlock();
             try zcu.z_fn_user_ret_types.put(sema.gpa, nav_ty, ret_idx);
-            try zcu.z_fn_task_types.put(sema.gpa, nav_ty, task_info.task_ty.toIntern());
+            try zcu.z_fn_task_types.put(sema.gpa, nav_ty, task_types.task_ty.toIntern());
         }
         break :blk actor_ret;
     };
@@ -10878,13 +10917,13 @@ fn funcCommon(
         // body behind it and never resolves; instances register their own UserRet at birth.
         if (is_z_fn and !is_generic and !ret_poison and func_decl.error_union != .none) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
-            const task_info = try sema.zGetTaskInfo(block, ret_ty_src);
+            const task_types = try sema.zGetTaskTypes(block, ret_ty_src);
             zcu.comp.mutex.lock();
             defer zcu.comp.mutex.unlock();
             try zcu.z_fn_user_ret_types.put(sema.gpa, func_index, func_decl.error_union);
             try zcu.z_fn_user_ret_types.put(sema.gpa, nav_ty, func_decl.error_union);
-            try zcu.z_fn_task_types.put(sema.gpa, func_index, task_info.task_ty.toIntern());
-            try zcu.z_fn_task_types.put(sema.gpa, nav_ty, task_info.task_ty.toIntern());
+            try zcu.z_fn_task_types.put(sema.gpa, func_index, task_types.task_ty.toIntern());
+            try zcu.z_fn_task_types.put(sema.gpa, nav_ty, task_types.task_ty.toIntern());
         }
         return finishFunc(
             sema,

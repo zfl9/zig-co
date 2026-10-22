@@ -617,14 +617,15 @@ const TerminalSeq = struct {
 /// placeholder, keeping one shape for both cases). Mirrors `Sema.lookupInNamespace` (public
 /// declarations first, then private ones -- a hook is an ordinary member).
 ///
-/// The signature is not re-read here, and the reason is a producer the pass can name: `funcCommon`
-/// routes every z_fn declaration through `zRecordUserRetTy`, which calls `zGetTaskInfo` before any
-/// body is analyzed, and that slow path validates `on_finish` (arity, `*@This()`, `*@Task()`, void
-/// return, no comptime/generic/variadic parameters) and publishes the context type in
-/// `zcu.z_ctx_validated`. One context governs the compilation, so the one slot is the whole truth.
-/// The assertion below reads the slot instead of trusting the comment: a path that lowers an actor
-/// without that analysis fails loudly here rather than emitting a call with a signature nobody
-/// checked. `ensureNavValUpToDate` is the same reliance stated for the hook's body.
+/// The signature is not re-read here, and the reason is a producer the pass can name: `zGetTaskInfo`
+/// validates `on_finish` (arity, `*@This()`, `*@Task()`, void return, no comptime/generic/variadic
+/// parameters, not a `z_fn`) and publishes the context type in `zcu.z_ctx_validated`. That call
+/// belongs to the sites that create or drive a task -- every `@spawn`, `@yield`, `@task`, `@resume`
+/// and `@cancel` -- so an actor body was created by a `@spawn` whose analysis validated the hooks
+/// before the body could even be analyzed. One context governs the compilation, so the one slot is
+/// the whole truth. The assertion below reads the slot instead of trusting the comment: a path that
+/// lowers an actor without that analysis fails loudly here rather than emitting a call with a
+/// signature nobody checked. `ensureNavValUpToDate` is the same reliance stated for the hook's body.
 fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -1363,10 +1364,11 @@ pub fn zLowerFnBody(
     const is_z_fn = Type.fromInterned(func.ty).isZFn(zcu);
     // Every z_fn body is laid down against the actor ABI the context type defines: head field order,
     // result slot, and the `init`/`on_finish` signatures the pass calls without re-reading them. Sema
-    // publishes that type after validating both signatures, so assert it was published before a body
-    // is lowered. Presence only here: the identity is compared at the two places that spell the shape
-    // out (the terminal hook and the spawn head's ctx field), because deriving the type from the task
-    // type's field table does not work on every path (an inferred-error-set spawn re-enters body
+    // validates both signatures and publishes that type wherever a task is created or driven, and a
+    // z_fn body only exists once something drove or spawned it, so assert it was published before a
+    // body is lowered. Presence only here: the identity is compared at the two places that spell the
+    // shape out (the terminal hook and the spawn head's ctx field), because deriving the type from the
+    // task type's field table does not work on every path (an inferred-error-set spawn re-enters body
     // analysis while that instantiation is still being resolved).
     if (is_z_fn and zcu.z_ctx_validated == .none) {
         ice("z_fn body lowered before Sema validated its context type", .{});

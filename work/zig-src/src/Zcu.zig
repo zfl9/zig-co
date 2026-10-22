@@ -221,7 +221,7 @@ z_task_ty: InternPool.Index = .none,
 /// asserts it before filling in the actor ABI, turning "Sema already checked" into a checked fact
 /// rather than a comment. Written on every `zGetTaskInfo` call and read after analysis, so it takes
 /// no lock: the value is the root declarations' function (every writer stores the same index), and
-/// the one caller holding `comp.mutex` (`zRecordUserRetTy`) is why the writer must not take it.
+/// the only reader is codegen, which runs after this compilation's last analysis.
 z_ctx_validated: InternPool.Index = .none,
 /// z-pass: z_call edges between z_fns (caller instance -> callee instances), recorded by
 /// Sema. A synthesized frame embeds the frames of every z_call target, so a cycle
