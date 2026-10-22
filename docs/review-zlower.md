@@ -882,6 +882,10 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
     钩子只跑一次且看到正确 tag。此前 `on_finish` **零测试**，这条信任链从未被正例踩过。
   - 水线（指纹 `4f42e0d8`）：正 **553/553**、拒 63/63 ＋ 16 闸（`rc=0`，锚点 82/stale 0）、单元 64/64、
     探针 8/8；其余读数逐字未变。
+  - **2026-10-22 上段“每个 z_fn 声明都会经过”的发布者已被 D66 处置取代**（`01bb6438`，见 D66 处置）：
+    `funcCommon`/`zRecordUserRetTy`/泛型实例三处只登记 task 类型，钩子校验改由**创建/驱动 task 的站点**（`@spawn`
+    等）承担。"没有缺口"的结论不变，理由更直接：pass 下降的每个 actor 体都由某次 `@spawn` 造出，而那次分析的
+    钩子校验在体被分析之前就已完成；三处 `ice` 断言一字未动。
 
 ## 单元记录
 
@@ -1803,6 +1807,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `a35356f7` | D64/D65 | 两处 z 槽位（`z_task_ty`/`z_ctx_validated`）的发布论证改实述；修一处换行残留的重复词 |
 | `7c982d6b` | D67 | `zirZDeferDrain` 的锚点改为入口取 ＋ 体后自查（跳文件禁令变成 Sema 侧断言） |
 | `730c7a56` | D68 | `TaskHead.resolve` 补证 `entry` 的三元签名与返回类型 |
+| `01bb6438` | D66 | 声明期只登记 task 类型（拆掉钩子校验的自指循环）＋ `z_fn` 钩子报在自身声明上 |
 
 ## 覆盖表（第二轮）
 
@@ -3182,6 +3187,33 @@ otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免
 **处置候选**：(a) 注释补上这条限界（承认 z_fn 钩子会以循环报错收场），零风险；(b) 给钩子校验加一个
 "在进度"状态（`z_ctx_validated` 三态：未验/在验/已验），内层重入跳过、外层报真正的签名错。建议先 (a)，
 (b) 待裁定。
+
+- **2026-10-22 处置（`01bb6438`）**：两条腿一起做，走的是"消因"，不是 (a) 的认账也不是 (b) 的三态。
+
+  **① 把循环拆掉（根因）**：四个登记点真正用的只有 `task_ty`，却都调 `zGetTaskInfo`——声明分析因此顺手
+  把钩子校验拉了起来。改为调 `zGetTaskTypes`（纯类型派生、从不校验）：`funcCommon` 两处、`zRecordUserRetTy`、
+  泛型实例出生。`z_fn` 钩子的声明分析于是能正常完成，钩子类型可解析，校验看到的是**已解析的类型**，而不是
+  "正在分析中"。`zRecordUserRetTy` 同时把 `zGetTaskTypes` 挪到**取锁之前**：派生会分析声明，而那类分析在记
+  z 表时自己取 `comp.mutex`（旧写法在持锁状态下做嵌套分析）。
+  **② 把错名字说出来**：两段钩子校验在**算术前**加 `is_z_fn` 检查，走新助手 `failZHookIsZFn`，报在**钩子自己
+  的声明**上（`zcu.navSrcLoc`），文案 `ZTaskContext.<init|on_finish> must be an ordinary function, not a z_fn`。
+  放在算术前是必要的：`z_fn` 的 `FuncType` 带三个隐藏形参，算术语会把它报成"多了一个参数"（实测文案是
+  `must take *@This() and *@Task() as its two parameters`）。
+  **③ 不变量换主人**：`z_ctx_validated` 的发布者从"每个 z_fn 声明"变成"**创建/驱动 task 的站点**"
+  （`@spawn`/`@yield`/`@task`/`@resume`/`@cancel` 仍调 `zGetTaskInfo`）。`resolveTerminalHook` 与
+  `zLowerFnBody` 的注释、`Zcu.z_ctx_validated` 的锁故事、`zGetTaskTypes` 的"持锁调用"句同步改写；论证换成
+  "pass 下降的每个 actor 体都由某次 `@spawn` 造出来，而那次分析在体被分析之前就跑完了校验"。三处 `ice` 不变。
+
+  **两侧证据**：不响＝四条腿全量（`e4b1c3f4…`）：正例 557/557、拒降 65/65（新增 2 例）＋18 闸、单元 69/69、
+  探针 8/8（`perf-` 子集；全套 13 例为 12 pass ＋ 1 例旧的 `void-switch-plain` 崩）。必响＝`work/tmp/d66/` 的
+  `on_finish` 与 `init` 两个探针：修复前报 `error: dependency loop detected`，修复后指在 `z_fn` 关键字上；
+  `@Task()` 形参变体与"多一个形参"变体也验过。
+  **钉子**：`tests-reject/rej-spawn-ctx-on-finish-zfn.zig`、`tests-reject/rej-spawn-ctx-init-zfn.zig`。
+
+  **取舍**：(a) 只是把现状写成注释，下一次形状变化还会以循环冒出来；(b) 能让外层报签名错，但要新增共享状态、
+  处理失败回滚与跨线程跳过，报出来的仍是用户没写过的 `ActorRet`。消因后 (b) 不再需要：重入本身不存在了。
+  **残余**：`z_fn` 钩子的体里若没有 `@yield`/`z_call`，AstGen 会先报它自己的 `z_fn must contain z_call or
+  @yield`（D8 的文案），新诊断只在"语法上是合法 z_fn"时才轮到。
 
 ## U42 记录（Sema 交叉面：隐藏参数、注册四象、`z_fn` 位传播、强制门）
 

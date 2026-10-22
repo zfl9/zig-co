@@ -142,13 +142,13 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `9794432fc5ad1751b969283757ecf379540f3abcc2a9bc395533f70605e23e54`
+指纹 `e4b1c3f449c9c10466189a71d65f7181d140266bf14b002fa96fc670bc6d1a63`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
 |---|---|
 | 正例 | **557/557**（`./work/run-tests.sh`） |
-| 拒降 | 63/63 ＋ 18 闸 `rc=0`：`matched=64 uncovered=0 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 200 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | 65/65 ＋ 18 闸 `rc=0`：`matched=66 uncovered=1 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 200 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
@@ -211,6 +211,9 @@ append 一条 `.alloc` ⇒ `spawn-self-recursive` 崩在新 ICE 上，回退后�
 `*anyopaque`、`?*anyopaque`）与返回 `ActorRet`——只证"是指针"不够，因为 spawn 用 bitcast 写入、驱动按固定
 三元调用。四条腿全量重测（本表读数就在这棵树上）；变异证据：对调 `ztask.zig` 的 `entry` 末两形参 ⇒ 首个 spawn
 例崩在新 ICE，回退后指纹逐字节复原。
+**2026-10-22（`e4b1c3f4…`，D66）**：拆掉"`z_fn` 声明分析 → 钩子校验 → 回到该声明"的自指环（四处登记只取
+`task_ty`，改调 `zGetTaskTypes`），并在两段钩子校验最前面报 `z_fn` 钩子（指在钩子自己的声明上）。
+拒降腿 +2 例（65/65），其余三条腿读数不变；四条腿全量重测（本表读数就在这棵树上）。
 **2026-10-21 深夜交接（`dd20e838` 不变）**：交接档落盘使 doc 计数 199 → 200（本门按运行时 `docs/` 树取
 文件名集，代码树未动、指纹不变的核验依据就是 `.source-stamp` 仍是 `dd20e838…`）。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。
