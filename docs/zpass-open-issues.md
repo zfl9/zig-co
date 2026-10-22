@@ -145,6 +145,11 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 指纹 `fbc9e1903fc6da1bd16df3debf06ae959147a63f235f102f00c7ef3feadb4ffc`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比；2026-10-22 D86/D88/D89/D90 处置后刷新）：
 
+指纹是目前**最后一面四条腿全量测过**的树。其后的 `fb6fbf3c…`（`f22f0a02` 把私有助手 `zGuardRuntime`
+改名为 `zFailIfComptime`）按“标识符改名轻量验证”口径测：正例 **189/189** 子集（`yield resume cancel spawn task
+zcall`）、拒降 **70/70 ＋ 20 闸** 全量（它们直接钉着这五个 comptime 拒绝文案）、单元 **69/69**、探针 **8/8**；
+正例 557 的全量读数仍出自 `fbc9e190…`，不跨指纹混引。
+
 | 腿 | 读数 |
 |---|---|
 | 正例 | **557/557**（`./work/run-tests.sh`） |

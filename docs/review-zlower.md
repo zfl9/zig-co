@@ -1858,7 +1858,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U38 | 8900–9504 | `emitPlan` 后半：帧定稿与发布、spawn 展开＋签名核对、序言、体展开、派发、尾巴、`verifyEmittedBody` 回填 | ✅ 已读 | `8f327130` |
 | U37+ | z 栈扩面 | `Sema.zig` z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig` | ✅ 由 U39–U43 覆盖（办公室）；本机对账见 U54 | `f5fe060c` / `87deb7f6` |
 | 上游残差 | `src/**` ＋ `lib/std/**`（除 `z_lower.zig`） | 34 个文件、+3343/−82 的 z hunk：钉子在不在（门/语料/结构） | ✅ 已读 | `dc4a16f2` |
-| U39 | Sema 6931–7530 | `zGetActorRetTy`、`zEvalGenericRetTy`、`zRecordUserRetTy`、`zUserRetTyOfInnerCall`/`zUserRetTyOfCallee`、`zSpawnResultAgree`、`zGetTaskTypes`、`zGetTaskInfo`（钩子校验）、保留字段护栏、`zGuardRuntime` | ✅ 已读 | `f5fe060c` |
+| U39 | Sema 6931–7530 | `zGetActorRetTy`、`zEvalGenericRetTy`、`zRecordUserRetTy`、`zUserRetTyOfInnerCall`/`zUserRetTyOfCallee`、`zSpawnResultAgree`、`zGetTaskTypes`、`zGetTaskInfo`（钩子校验）、保留字段护栏、`zFailIfComptime` | ✅ 已读 | `f5fe060c` |
 | U40 | Sema 7530–8010 | `failZFnOrdinaryCall`、`zirZYield`、`zirZDeferDrain`、`zirZTask`、三个类型节点、`zirZResumeCancel`、`zCallRecordEdge`/`zCallReaches`、`zCallExpand`、`zirZCall` | ✅ 已读 | `f5fe060c` |
 | U41 | Sema 8010–8240 | `zirZFieldCall`、`zirZSpawn`（join 骨架、OOM 臂、ctx 两种形状、错误迹） | ✅ 已读 | `f5fe060c` |
 | U42 | Sema 交叉面 | 隐藏参数、`funcCommon` 注册、`analyzeCall` 的 z 分支、IES 影子实例、强制门 | ✅ 已读 | `f5fe060c` |
@@ -3056,7 +3056,7 @@ append 进 `z_main`，每次驱动重跑入口区 ⇒ 指针是本驱动的新�
 范围：`zGetActorRetTy` 6933 · `zEvalGenericRetTy` 6983 · `zRecordUserRetTy` 7044 ·
 `zUserRetTyOfInnerCall` 7072 · `zSpawnResultAgree` 7095 · `zUserRetTyOfCallee` 7146 · `ZTaskTypes` 7168 ·
 `zGetTaskTypes` 7180 · `zGetTaskInfo` 7273（含两段钩子校验与 `z_ctx_validated` 发布）· 保留字段三件
-7442–7516 · `zGuardRuntime` 7525。读到指纹 `f5fe060c`（U39–U41 同一棵树）。
+7442–7516 · `zFailIfComptime` 7585（2026-10-22 由 `zGuardRuntime` 改名）。读到指纹 `f5fe060c`（U39–U41 同一棵树）。
 
 **五问**
 
@@ -3116,7 +3116,7 @@ append 进 `z_main`，每次驱动重跑入口区 ⇒ 指针是本驱动的新�
    - `z_call` 公共体：`analyzeCall` 之后**按块列表位置**切掉 `[inner_pos, len)`，实参求值前缀保留（pass 要的
      是实参的来源）；外层伪指令载荷 = `Call{args_len + 3 hidden + bound}` ＋ 一个尾词（内层 `.call` 的 index）。
      `ensure_result_used` 用 **UserRet** 判，不用 ActorRet——这是"用户层面的丢弃检查"与 ABI 的分离点。
-   - `@yield`/`@task`/`@resume`/`@cancel`/`@spawn` 先过 `zGuardRuntime`（comptime 拒）；类型节点
+   - `@yield`/`@task`/`@resume`/`@cancel`/`@spawn` 先过 `zFailIfComptime`（comptime 拒）；类型节点
      （`@Task()`、ResumeArg、init 形参元组）**故意**不过——它们只合成类型，comptime 合法。
    - 环检测：`zCallRecordEdge` 只在能解析到 `.func` 时记边，`zCallReaches` 做 DFS；两条失败路（分配失败、
      间接被调）都退化成"无环"，由 pass 的重入守卫兜底——doc 明写了"backstop 不是安全网"。
@@ -4428,7 +4428,7 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 | `src/InternPool.zig` | `TupleType.aligns`（flag 门控、按字节打包尾随）、`func_type.is_z_fn`（占原 `_: u9` 的 1 位）、`GetFuncDeclIesKey.func_return_override`、error-union 哈希/相等的条件化 | **语料**：对齐族同上；IES 族（`zfn-erru-*`、`inferred-zcall-*`、`spawn-result-errset-*`）。`aligns` 用 `any_aligned_fields` 门控 ⇒ 普通 tuple 的键与 extra 字节不变（缓存兼容） |
 | `src/Zcu.zig` | 6 张 z 侧表（帧/用户返回/任务头/drain 范围/call 边）、2 个惰性槽（`z_actor_ret_ty`/`z_task_ty`）、`z_ctx_validated`、`zUserRetTypeOf` 三级链、`assertSafetyTagLayout`、测试锚 | **结构**：`assertSafetyTagLayout` 由每次 ZIR 缓存重载触发；表由全体 z_fn 语料；锚由 `run-unit` 计数（删锚即掉 15 例） |
 | `src/Zcu/PerThread.zig` | `z_body_ret_ty`（miss 即 `std.debug.panic`）、`zLowerFnBody` 钩子位置、`wantsLiveness(…, air)` 传参 | **语料**：钩子＝整个语料。`fn_ret_ty` 是 body 期 `return`/`try` 检查的基准，错则**静默错编译**，而 panik 守卫今天造不出触发器（记录级观察 ①） |
-| `src/Sema.zig` | 1654 行：ZIR 十个节点的分析、钩子校验、`@spawn` 站点、保留字段护栏、`zGuardRuntime` | 见 **D88**：45 条新诊断里 20 条有注解钉、5 条在 guard allowlist、6 条只能由改 `lib/std` 触发、**4 条用户可达但未钉** |
+| `src/Sema.zig` | 1654 行：ZIR 十个节点的分析、钩子校验、`@spawn` 站点、保留字段护栏、`zFailIfComptime` | 见 **D88**：45 条新诊断里 20 条有注解钉、5 条在 guard allowlist、6 条只能由改 `lib/std` 触发、**4 条用户可达但未钉** |
 | `src/codegen/llvm.zig` | 342 行：10 个 tag 的发射、`zGetLabelBlock`、dispatch `switch`、`spawn_alloc` 的 size 回填 | **语料**：正例 557 ＋ `tests-probe/llvm-nyi-*`（10 例）＋ **门** `dispatch-shape`（`switch=1 indirectbr=0 blockaddress=0`） |
 | `src/codegen.zig` | `wantsLiveness(pt, nav, air)` 的 `.stage2_llvm => !air.hasZTag()` | **结构＋语料**：同 `Air/Liveness` 行；注释里另加了一句 aarch64 缺 liveness 的说明（与 z 无关，见观察 ③） |
 | `src/codegen/c.zig`、`arch/{x86_64,riscv64,sparc64,wasm}/CodeGen.zig`、`codegen/aarch64/Select.zig` | 10 个 tag 的 `unreachable`（"本构建只编 LLVM"） | **结构**：`dev.env == .llvm_only` ⇒ 这些后端编不进来。无钉（有意），矩阵写错的表现是运行时 panic，不是静默 |
@@ -4546,12 +4546,12 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 
 范围：`zGetTaskTypes` 7184（`@Task()` 身份的发布点）· `zGetTaskInfo` 的 `z_ctx_validated` 发布 7479 ·
 `zRecordUserRetTy` 7044 · `zSpawnResultAgree` 7100 · `zEvalGenericRetTy` 6984 · 保留字段三件 7500–7585 ·
-`zGuardRuntime` 7585；pass 侧三个读者 `z_lower.zig:622/633`、`1373`、`4581`；探针九份在 `work/tmp/u59/`。
+`zFailIfComptime` 7585；pass 侧三个读者 `z_lower.zig:622/633`、`1373`、`4581`；探针九份在 `work/tmp/u59/`。
 读到代码树 `b003f45e`。
 
 覆盖表把 U37+ 挂成 ⏳，但办公室的 U39–U43 已把三处目标读完（`Sema` z 面、`Zcu` 槽位、`lib/std/ztask.zig`），
 所以本机不重读，只做两件事：把 U39 结论里**承重**的三条逐条实测，并补两个从未被任何单元点名的残留
-（`zTaskReservedFieldName`、`zGuardRuntime`）。
+（`zTaskReservedFieldName`、`zFailIfComptime` 的原名 `zGuardRuntime`）。
 
 **五问**
 
@@ -4587,9 +4587,14 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 
 ### 记录级观察（本单元）
 
-- `zGuardRuntime`（7585）名不副实：它 guard 的是"这些原语不能出现在 comptime 里"，读起来像
-  `@setRuntimeSafety` 那一类守卫。doc 写清了，名字没有。候选 `zRequireRuntime` / `zGuardNotComptime`；
-  改名牵连五个调用点，要走 `work/tools/rename-identifiers.py`，本轮只记录。
+- 原名 `zGuardRuntime`（7585）名不副实：它拒的是“这些原语不能出现在 comptime 里”，读起来像
+  `@setRuntimeSafety` 那一类守卫。doc 写清了，名字没有。**已改名 `zFailIfComptime`**（2026-10-22，
+  `f22f0a02`）：选它而不是 `zRequireRuntime`，是因为同文件里 `requireRuntimeBlock` 有四十多个调用点，
+  名字一撞读者会问“它是不是调了那个”；也不是 `zGuardNotComptime`，否定式短语本身不达意。
+  `zFailIfComptime` 说的是“在 comptime 里就报错”，与 `failZFnOrdinaryCall` 同一族（负责发诊断的助手用
+  `fail*`），五个调用点都用 `work/tools/rename-identifiers.py` 改，doc 同时改成说“为什么”
+  （comptime 里没有可折叠的语义）。验证按“标识符改名轻量”口径：正例 189 子集、拒降全量 70/70 ＋ 20 闸、
+  单元 69/69、探针 8/8。
 - 保留字段名表 `z_task_reserved_fields` 里 `ctx` 缺席，就是"唯一可写"的表达；Sema 按名判、pass 也按名证明，
   两侧都不按位置，所以两者之间不需要交叉检查 —— 这条 U39 说了，本单元补一句"为什么不需要"。
 
