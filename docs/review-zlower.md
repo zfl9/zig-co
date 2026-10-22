@@ -1833,6 +1833,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U41 | Sema 8010–8240 | `zirZFieldCall`、`zirZSpawn`（join 骨架、OOM 臂、ctx 两种形状、错误迹） | ✅ 已读 | `f5fe060c` |
 | U42 | Sema 交叉面 | 隐藏参数、`funcCommon` 注册、`analyzeCall` 的 z 分支、IES 影子实例、强制门 | ✅ 已读 | `f5fe060c` |
 | U43 | `Zcu` ＋ `std` | `Zcu` 的 z 槽位/表、`lib/std/ztask.zig` | ✅ 已读 | `87deb7f6` |
+| U44 | AstGen z 面 | 两个保留字、隐藏形参、分类扫描、五个原语与排水发射、ZIR 载荷/打印 | ✅ 已读 | `61934309` |
 
 ## U25 记录（1–460）
 
@@ -3330,3 +3331,100 @@ otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免
   `lib/std/ztask.zig` 的 `entry` 末两个形参类型对调，`tests/spawn-self-recursive.zig` 立刻崩在新 ICE 上
   （traceback 落 `z_lower.zig:292` 的 `resolve` ← `decodeDriveChain`），回退后指纹逐字节复原
   `9794432f…`。四条腿全量（该指纹）：正例 **557/557**、拒降 **63/63 ＋ 18 闸**、单元 **69/69**、探针 **8/8**。
+
+## U44 记录（AstGen z 面：关键字、隐藏形参、分类扫描、发射点）
+
+范围：`lib/std/zig/AstGen.zig` 的 z 面逐条（词法/语法旁支在 `tokenizer.zig`/`Parse.zig`/`Ast.zig`/
+`Ast/Render.zig`，ZIR 载荷与打印在 `Zir.zig`/`print_zir.zig`）：模块状态 57–95、deinit 284 · 无体 `z_fn`
+的 `func_fancy` 位 1440–1447 · `nosuspendExpr` 1226–1243 · defer 深度 3207–3211 · `fnDeclInner` 四段
+（4183–4187 无体、4294–4316 关键字/入栈/深度隔离、4440–4462 变参与隐藏形参、4618–4641 `is_z_fn` 与分类）·
+`addFunc` 的 fancy 位 12385／12451–12471 · 内置分支 9421–9489 · 助手 10397–10520 · `addEnsureResult`
+2909–2918 · `nodeMayEvalToError` 10704–10706 · `nodeImpliesComptimeOnly` 11272–11279 ·
+`nodeImpliesMoreThanOnePossibleValue` 11030–11038 · test 体的 `.is_z_fn = false` 5034–5039。
+
+**五问**
+
+1. **目的**：AstGen 是 z 语法的**唯一生产者**——两个保留字（`z_fn`/`z_call`）、隐藏形参的三元尾巴、每个函数体
+   的"叶/合成/空"分类、三个 z 原语的嵌套门（必须在 z_fn 内、禁 defer 区），以及五个 `@` 原语、`z_call`、
+   取消排水站点的 ZIR 发射。Sema 只消费，pass 只消费 Sema 的结论。
+2. **只覆盖声称的路？** 14 个 AstGen guard 全有钉子（`guards=30 covered=25 gaps=0 allowlisted=5`，5 条白名单
+   全在 Sema 侧）；逐个入口核过：
+   - **两个保留字**：`tokenizer.zig:59–60` 是唯一词法入口；`Parse.zig` 里 `z_fn` 与 `fn` 共用 `fn_proto`
+     （672–675，`main_token` 保留原关键字 ⇒ `Render` 原样还原），`z_call` 是前缀表达式但只吃**一个后缀
+     表达式**（2027–2038：`z_call f() + 1` ＝ `(z_call f()) + 1`），与 `nosuspend`/`comptime` 同一条渲染臂
+     （`Render.zig:400`）。
+   - **无体/修饰符**：无体 `z_fn` 在 `extern` 规则**之前**报 "requires a body"（4184–4186）；`inline`/`export`/
+     显式 callconv 三条硬禁，`noinline` 放行（不改 ABI）（4298–4306）；变参在参数分析**之后**报
+     （4440–4441，禁的是 ABI 而非语法）。
+   - **隐藏形参**：三元尾巴追加在用户形参之后（4443–4490）：手搓 `ptr_type`（mutable、allowzero=false、
+     size=.one、无 sentinel/align/addrspace/bit_range，末位包 `optional_type`）；名字 `.empty`（同 `_`，不进
+     `params_scope`，所以返回类型与后续形参都看不见它）；走与可见形参**同一条 `addParam` 通道**（参数体＝
+     类型指令＋收尾 `break_inline`，`hidden_expected == hidden_param_inst` 断言）。位置语义 task/frame/result
+     由 Sema/pass 按位绑定，类型本身与布局无关。
+   - **`is_z_fn` 的载体**：`func_fancy` 的 `bits.is_z_fn`（12385／12471）；扁平 `.func` 没有 bits 字段，所以
+     条件里含 `args.is_z_fn`（12452–12454）——"z_fn 必然 fancy"是结构结论，不是约定。函数**类型**（无体
+     `fn_proto`，1440–1447）与 test 体（5034–5039，恒 false）也各自正确。
+   - **分类扫描**：读完整个体之后读 `items[z_scope_base]`（4627–4641）：`has_yield && has_call` ⇒ 混用禁；
+     两者皆无 ⇒ "must contain"；读**索引**而非指针（嵌套入栈可能重分配），每层函数体各自一份（容器声明不入栈
+     ⇒ 容器里的 `z_call` 仍记在所属 z_fn 头上，词法口径）。分类是**词法**的：comptime 死分支里的 z 节点照样
+     计入；反过来，唯一 `z_call` 是死站点时，体降到 pass 里就是零站点的合成帧
+     （`work/tmp/u44/comptime-dead-zcall-only.zig` 编译并跑通：spawn→drive→done=2）。`@spawn`/`@resume`/
+     `@cancel`/`@task()` **不计入**分类：只驱动别的 task 的 z_fn 仍是叶（`work/tmp/u44/pc-spawn-nosuspend2.zig`
+     的 `mid` ＝ 叶 ＋ 死 `z_call` ＋ 内层 spawn 环）。
+   - **嵌套门**：`zNoteYield`/`zNoteCall` 先看栈顶 `is_z_fn`（空栈或普通函数 ⇒ "outside z_fn"），再看
+     `z_defer_depth`（⇒ "inside defer or errdefer"）；`@task()` 只要在 z_fn 内、**不进** defer 禁令（它不挂起）。
+     深度是**执行区**性质：`fnDeclInner` 存旧值置 0（4314–4316），所以 defer 里声明的嵌套 z_fn 的
+     `@yield`/`z_call` 合法（`work/tmp/u44/pe-nested-in-defer.zig`、`pf-call-in-defer.zig` 均编译通过）。
+   - **发射点**：`@yield`→`.z_yield`（un_node）、`@task`→`.z_task`、`@Task()`→`.z_task_ty`、
+     `@resume`/`@cancel`→先取 task 操作数、再用 `.z_resume_arg_ty` 做**实参结果位置**、然后 `.z_resume`/
+     `.z_cancel`（pl_node Bin）、`@spawn`→先自己核 3/4 元数（`BuiltinFn` 里 `param_count = null`，通用检查
+     不能先响），再 allocator/callee/args，第 4 参经 `.z_ctx_init_args_ty` 结果位置成形（9421–9489）。
+     `@resume`/`@cancel` 共用这招，所以结构体字面量直接按 ResumeArg 落地（与 `@as` 同理）。
+   - **`z_call` 的两个形态**：直呼 ⇒ `.@"z_call"` ＋ `Call` 载荷；方法语法 ⇒ `.field_call` ＋ `flags.is_z_call`
+     （`Call` 载荷没有接收者槽）；两者之后都**恰好一条** `.z_defer_drain`（10482–10518），所以每个站点在 ZIR
+     流里是 `call; drain` 相邻两条，Sema 用 `z_last_zcall` 锚定（D67）。
+   - **排水体**：空体（无活 plain defer）⇒ 不发射指令（三层契约第一层）；非空 ⇒ 成员从共享缓冲的子块里 splice
+     进 extra、补收尾 `break_inline`，等子块回卷后再**用调用者的 gz** 发 `.z_defer_drain{index,len}`（注释点名
+     缓冲共享的别名风险与 splice 必须在 unstack 之前）；`assert(extra.len - index == body_len)` 把
+     `countBodyLen` 与 `appendBody` 的账钉在一起。`fn_block orelse return` 只在 comptime 容器区可达，而 Sema
+     先一步以 comptime 禁 `z_call` 拒绝（`work/tmp/u44/p7-zcall-container-only.zig` 实测报
+     "z_call cannot be used in comptime blocks"，排水不发射也无害）。
+3. **新契约**：`z_hidden_param_count = 3` 的定义只此一处（`pub`、无类型 comptime_int），Sema 8461、z_lower 98、
+   `Type.zig` 2445（`zUserParamCount`）全部转引；隐藏形参**永远在末尾**（含泛型/anytype/comptime 形参的情形），
+   所以"N 个用户形参 ＋ 3"对实例同样成立（U42）。`ZFnScope` 只有三个 bool，分类是声明期一次性词法结论，
+   不随实例化重跑。
+4. **自检有效性**：`hidden_expected == hidden_param_inst` 把"索引预言"变成断言；排水体长度断言把两条账钉在
+   一起；分类按索引取值的注释点明重分配风险。**脆弱面（记而不改）**：`zEmitSiteDrain` 的 `fn_block orelse
+   return` 是保守跳过——要变成静默丢排水，需要"非 comptime 却 `fn_block == null`"的路径，今天不存在
+   （容器区全是 comptime，Sema 先拒）；不为此加半吊子断言。
+5. **锚点**：`tests-reject/rej-{mix-yield-zcall,zcall-method-syntax,zcall-arg-void,zcall-arg-extra,defer-zcall,
+   errdefer-zcall,defer-suspend,errdefer-suspend,zfn-recursive}.zig`、`tests-fail/fail-yield-in-plain-fn.zig`、
+   `tests-probe/bnd-zcall-in-cond.zig`，以及 AstGen 那 14 条 guard 的钉子（`check-guard-coverage.sh -v`）。
+
+**发现：D69（`nosuspend` 对仅有的两种挂起形式静默无效）——见下节。**
+
+## D69 `nosuspend` 对 `@yield`/`z_call` 静默无效：作用域内的挂起点照样挂起 · 契约缺口 · 中危
+
+**症状**：`work/tmp/u44/p9-nosuspend-yield.zig`——`nosuspend { _ = @yield(); }` 正常编译，运行期照样挂起
+（驱动方观察到 1 轮 resume）。`work/tmp/u44/pg-zcall-cut.zig`——`f` 在 `nosuspend z_call g()` 之后的那行
+打印**只在驱动方 resume 之后**才出现，并且外层 spawn 在子任务首次挂起时就返回了 yielded：证明 `f` 的帧
+确实在该站点被切走，而不是"调用返回后继续"。
+
+**承诺**：langref 仍在（`work/zig-src/doc/langref.html.in:7559–7565`）写明 `nosuspend` 是"作用域内不到达任何
+挂起点"的标记，并逐条列出"用 `suspend` 是编译错误"。本方言里**仅有的两种挂起形式**正是 `@yield` 与
+`z_call`；`@spawn`/`@resume`/`@cancel`/`@task()` 都不挂起调用者（`pc-spawn-nosuspend2.zig`：`mid` 用
+`nosuspend` 包住 `@spawn`，并在自己体内把子任务驱动到完成，主驱动方 `rounds=0`、`mid_entries=1`；
+`pg-zcall-cut.zig` 的 `@resume` 环同理不切 `f`）。
+
+**机理**：`nosuspendExpr`（AstGen 1226–1243）只设 `GenZir.nosuspend_node`（`gz` 字段，`makeSubBlock` 会继承），
+**不发射任何 ZIR**——它是 async 模型退役后的遗留物，今天只有"嵌套 nosuspend"诊断与 `@call` 的
+`is_nosuspend` 位读它，Sema 无从得知（`zirZYield`/`zirZCall` 也就无从拒绝）。于是两条 AstGen 门
+（`zNoteYield`/`zNoteCall`：z_fn 归属 ＋ defer 禁令）之外没有第三条，而 pass 侧拿到的是已展开的挂起。
+
+**处置候选**：(a) AstGen 加 `z_nosuspend_depth` 计数，与 `z_defer_depth` 同构（`nosuspendExpr` 进出加减、
+`fnDeclInner` 存旧值置 0 ⇒ **执行区**语义：defer 里或 nosuspend 里声明的嵌套 z_fn 都不受外层禁令影响，
+`ph-nested-zfn-in-nosuspend.zig` 今天合法、修复后必须继续合法），`zNoteYield`/`zNoteCall` 各加一条
+`@yield inside nosuspend` / `z_call inside nosuspend`；钉子＝两枚 reject ＋ 一枚正例（nosuspend 里跑
+`@spawn`/`@resume` 环、并在 nosuspend 里声明嵌套 z_fn）。(b) 承认方言里 `nosuspend` 无意义：改 langref、
+在 z-guide 记一笔，把关键字降级为无操作。建议 (a)——约 10 行、与既有 defer 门同构，且让 langref 那句承诺
+重新成真；`@spawn`/`@resume`/`@cancel`/`@task()` 保持放行（它们不挂起调用者，已有探针为证）。
