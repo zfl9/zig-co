@@ -148,7 +148,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 | 腿 | 读数 |
 |---|---|
 | 正例 | **557/557**（`./work/run-tests.sh`） |
-| 拒降 | 65/65 ＋ 18 闸 `rc=0`：`matched=66 uncovered=1 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 200 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | 65/65 ＋ 18 闸 `rc=0`：`matched=66 uncovered=1 mismatch=0 noann=0 nofile=0` · `guards=30 covered=25 gaps=0 allowlisted=5` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0 occurrence(s) over 0 (file, section) pair(s)` · `source doc refs 0 occurrence(s) over 171 source file(s), 201 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
@@ -216,4 +216,8 @@ append 一条 `.alloc` ⇒ `spawn-self-recursive` 崩在新 ICE 上，回退后�
 拒降腿 +2 例（65/65），其余三条腿读数不变；四条腿全量重测（本表读数就在这棵树上）。
 **2026-10-21 深夜交接（`dd20e838` 不变）**：交接档落盘使 doc 计数 199 → 200（本门按运行时 `docs/` 树取
 文件名集，代码树未动、指纹不变的核验依据就是 `.source-stamp` 仍是 `dd20e838…`）。
+**2026-10-22（`226f7441…`，办公室批）：** 水线表整体换到 `226f7441`（拒降 67 例、guard 词汇表补 `@Task`、
+指纹范围改为编译器全部构建输入）；回家机 `git pull` 后重建，指纹**逐字节相同**（跨机可复现），拒降腿本地复测 67/67 ＋ 18 闸 `rc=0`。
+doc 计数 200 → **201**（两份新交接档；本门按 `docs/` 树现取文件名集，与代码树无关）。
+`uncovered=1` 的来历已入账（台账 **D86**）：`on_finish` 是 `z_fn` 时 `@spawn` 路径把同一条诊断报两次。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。
