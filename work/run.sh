@@ -94,8 +94,10 @@ RUN_STAMP="$(date +%m%d-%H%M%S)"
 RUN_DIR="$RUN_ROOT/run-${SHORT}-${RUN_STAMP}"; mkdir -p "$RUN_DIR"
 LOG_FILE="$RUN_DIR/matrix.log"
 echo $$ > "$PID_FILE"
-# -n replaces an existing symlink instead of descending into it.
-ln -sfn "$(basename "$RUN_DIR")" "$LOG_DIR/run-${SHORT}"
+# -n replaces an existing symlink instead of descending into it. The target is a path relative to
+# LOG_DIR, not a bare basename: a run under a private ZIG_CO_RUN_ROOT (every gate uses one) lives in a
+# subdirectory of the log dir, and a basename would leave this link dangling.
+ln -sfn "$(realpath --relative-to="$LOG_DIR" "$RUN_DIR")" "$LOG_DIR/run-${SHORT}"
 exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
@@ -403,7 +405,13 @@ pool_run() {
 
 mapfile -t CASES < <(collect_cases)
 total=${#CASES[@]}
-[ "$total" -eq 0 ] && { echo "no cases matched in $DIR/"; exit 0; }
+# A filter that matches nothing is a misspelled keyword or a renamed case, never a green run: the
+# filter is an OR of substrings, so an empty match means the intended cases were not found.
+if [ "$total" -eq 0 ]; then
+    echo "ERROR: no cases matched in $DIR/ (filter: ${FILTER_ARGS[*]:-<none>})" >&2
+    echo "  the filter is an OR of substrings; check the keywords before reading this as green." >&2
+    exit 2
+fi
 echo "=== $SHORT matrix start: $total cases, $JOBS slots, mode=$ZIG_CO_SUITE_MODE ==="
 # Provenance for future forensics: an outsized per-case log is only explicable with the
 # flags that produced it (e.g. --verbose-llvm-ir dumps the whole module into every .c.log).
