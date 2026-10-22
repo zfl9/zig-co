@@ -1,0 +1,4 @@
+// Fixture for check-zon-z-keywords.sh: `z_fn` in a .zon file is refused by the shared "types are
+// not available in ZON" arm, because the parser routes the keyword through `fn_proto`. Pinned so a
+// future z_fn-specific arm cannot turn this back into a panic.
+.{ .x = z_fn () void }

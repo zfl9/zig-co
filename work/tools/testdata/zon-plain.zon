@@ -1,0 +1,8 @@
+// Control fixture for check-zon-z-keywords.sh: ordinary data, no z keyword. Must pass
+// `zig fmt --ast-check` with exit 0, so the negative fixtures' failures mean the keyword was
+// refused rather than the reader refusing everything.
+.{
+    .name = .probe,
+    .version = "0.0.1",
+    .paths = .{"."},
+}

@@ -24,6 +24,10 @@ run_link="$SCRIPT_DIR/log/run-reject"
 # summary stays adjacent to it at the end of the log (a `tail` sees both).
 if [ -d "$run_link" ]; then
     "$SCRIPT_DIR/tools/check-reject-annotations.sh" "$run_link" || status=1
+    # Every other gate here reads structure; this one reads the transcript for a shape that is
+    # always a bug: the same error line twice, which means a validation was re-run instead of its
+    # result being propagated (work/tools/check-duplicate-diagnostics.sh).
+    "$SCRIPT_DIR/tools/check-duplicate-diagnostics.sh" "$run_link" || status=1
 else
     echo "annotation check skipped: $run_link not found (no run transcript)" >&2
 fi
@@ -35,6 +39,11 @@ fi
 # Static check: it reads the guard inventory and the case files, not the transcript, so a
 # keyword-filtered run still gets the global answer.
 "$SCRIPT_DIR/tools/check-guard-coverage.sh" || status=1
+
+# Static check on a code path no other suite touches: the ZON reader must refuse the z keywords
+# instead of hitting an `unreachable`, which used to be reachable through `zig fmt --ast-check`
+# on a hand-written .zon (work/tools/check-zon-z-keywords.sh).
+"$SCRIPT_DIR/tools/check-zon-z-keywords.sh" || status=1
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.

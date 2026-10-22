@@ -14,6 +14,8 @@ names the one right tool per need.
 | `check-reject-annotations.sh` | every `// error:` annotation of a `tests-reject/` case matches the first error the case actually gets | `run-reject.sh` |
 | `check-pseudo-residue.sh` | the pass never hands a residual pseudo-instruction to the backend | `run-reject.sh` |
 | `check-guard-coverage.sh` | every decline guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason | `run-reject.sh` |
+| `check-zon-z-keywords.sh` | the ZON reader refuses `z_call`/`z_fn` with a message, never a panic (positive control included) | `run-reject.sh` |
+| `check-duplicate-diagnostics.sh` | no reject log prints the same error line twice (one mistake, one diagnostic) | `run-reject.sh` |
 | `audit-borrows.py` | value borrows in `z_lower.zig` do not outlive their storage (borrowed slices, views read after an append) | `run-reject.sh` |
 | `check-zir-data-lockstep.py` | `Zir.Inst.Data` and `Data.FieldEnum` stay in lockstep (the ZIR cache safety tag) | `run-reject.sh` |
 | `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it | `run-reject.sh` |
