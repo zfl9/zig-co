@@ -3146,11 +3146,21 @@ append 进 `z_main`，每次驱动重跑入口区 ⇒ 指针是本驱动的新�
 写明"加锁会与 `zRecordUserRetTy` 自死锁"；(b) 把写真正放进 `comp.mutex`，同时把 `zRecordUserRetTy` 改成
 锁外先调 `zGetTaskInfo`——改动更大，还要重审 `z_task_ty` 的竞争。建议 (a)。
 
+- **2026-10-22 处置（`a35356f7`）**：取 (a)，四处文案改成一件事——槽位是幂等 memo，写不加锁且**不能**加锁
+  （`zRecordUserRetTy` 持锁重入），读侧的保证是"每个读者在读到它之前已在**本线程**发布过"（`*@Task()` 值不
+  存在没经过 `@Task()` 派生），保留字段护栏的 `.none` 早退就是靠这条。改到：`Zcu.zig` 的 `z_ctx_validated`
+  guard 行、`z_task_ty` 的指向句、`zGetTaskTypes` 的 "No lock here" 段、`zGetTaskInfo` 的 "Same lock story"
+  句。纯注释，按裁定抽样：`run-tests.sh spawn ctx yield resume cancel` **123/123**、`run-reject.sh task-head`
+  **2/2** ＋ 全局闸 `rc=0`；指纹 `81f4b24c…`。
+
 ### D65 注释换行残留的重复词 "The / The context declaration" · 文档 · 极低
 
 `src/Sema.zig:7622`：`zirZCtxInitArgsTy` 的 doc 第一行以 `... only Sema can name it. The` 结尾，下一行以
-`The context declaration lives ...` 开头——手写换行把 "The The" 拆到了两行。全文扇描（去注释前缀后比较行尾词与
+`The context declaration lives ...` 开头——手写换行把 "The The" 拆到了两行。全文扫描（去注释前缀后比较行尾词与
 下一行首词）只有这一处；`src/Sema.zig:6` 与 `34477` 的 "the the" 是上游原文，不动。
+
+- **2026-10-22 处置（`a35356f7`）**：把两行并成一句（`... only Sema can name it. The context declaration
+  lives ...`），后面的换行重排以保持宽度；同一笔的抽样与 D64 共用。
 
 ### D66 把钩子声明成 `z_fn` 时报 `dependency loop detected` 而不是签名错 · 诊断质量 · 低危
 

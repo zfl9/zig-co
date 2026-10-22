@@ -142,7 +142,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `de1210b8a649820fae8f946a754904d52c275ee177ef0b8ea58bd21a166c9c23`
+指纹 `81f4b24c1942575b7b7360547d407495758eb28b18119a2ef768c4ca6ae152b5`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）：
 
 | 腿 | 读数 |
@@ -200,6 +200,10 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 重测：正例 **557/557**、拒降 **63/63 ＋ 18 闸**（`pseudo residue OK`、`guards=30/25/0/5`、
 `air data … arms=195`、`source doc refs 0 over 171`）、单元 **69/69**、探针 **8/8**；另有一次性变异验证（多
 append 一条 `.alloc` ⇒ `spawn-self-recursive` 崩在新 ICE 上，回退后指纹逐字节复原）。
+**2026-10-22（`81f4b24c…`，D64＋D65）**：两处 z 槽位（`z_task_ty`/`z_ctx_validated`）的发布论证改为实述
+（幂等 memo ＋ 读者先自写；加锁会与 `zRecordUserRetTy` 自死锁），并修一处换行残留的重复词——**纯注释**，按裁定
+抽样：`run-tests.sh spawn ctx yield resume cancel` **123/123**、`run-reject.sh task-head` **2/2** ＋ 18 闸 `rc=0`。
+上表四条读数仍记在 `de1210b8` 那棵树上；本指纹只做了抽样，未重跑全量。
 **2026-10-21 深夜交接（`dd20e838` 不变）**：交接档落盘使 doc 计数 199 → 200（本门按运行时 `docs/` 树取
 文件名集，代码树未动、指纹不变的核验依据就是 `.source-stamp` 仍是 `dd20e838…`）。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。
