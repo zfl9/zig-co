@@ -4748,3 +4748,120 @@ the printer drifting apart"，并把"the z-tag arms are the ones this fork wrote
 
 **处置候选**：(a) 改文案 ＋ stderr 提示 ＋ 一条 golden；(b) 只改文案。这是"有意不钉"清单里唯一一条
 **可以顺手钉住**的。
+
+## 对"有意不钉 / allowlist / 独立性边界"清单的评估（2026-10-22，本机）
+
+**为什么单列一节**：这十项不是缺陷，是**决策**。决策要么有读数、要么没有；没有读数的决策会被下一次
+"顺手改"推翻而无人察觉。本节把每项的判词与成本写下来，供压缩上下文后复盘。
+
+**评估口径**：① 会被什么改坏？② 坏了怎么发现？③ 钉住的成本是多少？
+
+| # | 项 | 决策理由 | 真实风险 | 判词 |
+|---|---|---|---|---|
+| 1 | `main.zig` 的 `-fno-llvm`/`-fno-lld` 静默忽略 | "CLI 语义无 golden" | `--help` 仍在承诺"阻止使用 LLVM"（`main.zig:462`） | **不合理 → D96** |
+| 2 | `dev.zig` 的 `llvm_only` 矩阵 | "错一项就 panic" | 收尾是 `else => Env.full.supports(feature)`（`dev.zig:95`），**失败方向是 open**：上游新增的 backend feature 默认"开" | 合理但可加固 → **D97** |
+| 3 | `Config.zig` 强制 LLVM/LLD | 每次构建即证 | 注释里"无 LLVM 支持的目标仍优雅报错"造不出触发器（所有目标都有 LLVM 支持） | 注释过度承诺 |
+| 4 | `zig_llvm.cpp` 的 `assertions_on = true` | 替代退役的 liveness 门 | **零读数**：它是 ReleaseFast 下唯一的 IR 验证（`zig_llvm.cpp:79`，用在 317/358 的输入/输出 `VerifierPass`），被 `#ifndef NDEBUG` 包回去无人知晓 | 合理但必须补读数 |
+| 5 | `PerThread.zig` 的 `std.debug.panic`（`PerThread.zig:2850`） | 守静默错编译，今天造不出触发器 | 响亮、不会错编译；但 Q1 裁定的分桶是"编译器自身不变量 → `ice`" | 合理，但与 Q1 不一致 → **D98** |
+| 6 | `AstRlAnnotate.zig` 的 6 个 z 分支 | 不在编译路径（`lib/std/zig.zig:921` 只有 `_ = AstRlAnnotate;`） | switch 穷尽性会在上游启用时给编译错误 | 合理，零行动 |
+| 7 | 四个被裁后端 ＋ `codegen/c.zig` 的 `unreachable` | `dev.env == .llvm_only` ⇒ 编不进来 | 风险全部由 #2 的矩阵承担 | 合理（依赖 #2） |
+
+**为什么 #3 只当观察**：这句话今天不可证伪也不可证真——本构建的 LLVM 支持所有目标，那个分支的
+入参不存在。硬要钉就得造一个"无 LLVM 支持的目标"，那是向 LLVM 构建要事实而不是向本仓要。处置：
+把注释从"仍有优雅回落"降为"未实测"（一行），或者干脆删掉这半句。
+
+**为什么 #4 值得一条门**：`assertions_on` 不只是 LLVM 的调试开关，它是**替代 liveness 门的那道门**
+（spec §5.4 的退役记录）。它的失败形状是"ReleaseFast 下验证器静默消失"，而本仓所有测试都在 Debug
+下跑 ⇒ 没有任何读数能看出它还在。可钉的形态：读 `zig_llvm.cpp`，断言 `static const bool assertions_on = true;`
+存在且不在 `#if`/`#ifndef` 之下（10 行，与 `check-zon-z-keywords.sh` 同类的源码形状门）。
+
+**为什么 #2 的 open 失败方向值得改**：`llvm_only` 的形状是"`full` 减去后端/链接器族"，所以 `else`
+必须放过非后端特性——但这意味着**上游新增 `.amdgpu_backend` 之类会默认通过**。两条出路：按族
+deny-by-default（需特性分类），或加 comptime 断言把 `Feature` 枚举里所有 `*_backend`/`*_linker` 族成员
+逐个列出（枚举可反射，约 20 行）。另建议一条单测钉**意图**（7 个后端 false、LLVM true、4 个链接器 false）
+而不是钉整张表。
+
+### allowlist 六条的评估（→ D99）
+
+策略是对的：文件头写明"只有证明无源形状可达、或另有钉子覆盖同一用户可见情形，才准进表；只是
+'还没写'的缺口不许进表"——这比多数项目的 allowlist 严。
+
+弱点：六条里五条的理由是**散文断言**（"AstGen rejects a z_call operand that is not a call first"、
+"`z_call callee must be a z_fn` fires first"），没有点出**是哪条拒降例**在保证这件事。若那条前置拒降
+被删或被放宽，allowlist 读数仍是 `allowlisted=6`——洞会悄悄开。
+
+### D88 第四参（判词：**正确，维持**）
+
+容易误读的一点：**规则本身有钉**——`rej-spawn-ctx-init-required.zig` 钉的是"`ZTaskContext` 没有
+`init` 就不收第四参"，文案是 z 自己的。未钉的只是 **arity 变体**（`init` 零参、`@spawn` 给两元组），
+它落到上游 coercion 的句子 `expected at most 0 tuple fields; found 2`。
+钉它的代价：上游一改措辞我们的语料就红，而且红的是**别人的句子**。要钉行为而不钉文案，就得给标注门
+加"任意错误"能力，那会撕开"每条注解必须是具体文案"这条纪律。代价大于收益。
+
+### 系统性结论
+
+三种钉子（门 / 语料 / 结构）的分布合理，但**"结构"这一档目前全是散文断言**："这些后端编不进来"、
+"这个文件没人调用"、"这个常量恒为真"、"这个旗标被忽略"。它们都是**十个字符就能读出来的源码形状**，
+而读它们的成本远低于一次考古。所以：**结构断言应当写成结构检查，否则它只是"某人某天读过一遍"。**
+可落地的四条：#4 的 `assertions_on`、#6 的 `_ = AstRlAnnotate`、#2 的矩阵意图、#1 的旗标处理。
+
+### 处置优先级（按"能否出读数"排）
+
+1. **D95 实验**：把跳过集窄到 `{z_label, z_br}`，重建后跑审计门——要么发现 z 打印器与走查真分歧
+   （真 bug），要么把六个值操作数 tag 的覆盖钉住。成本：两次重建。
+2. **D96**：文案 ＋ stderr 提示 ＋ 一条 golden。成本：10 行 ＋ 1 案例。
+3. **#4 源码门**：`assertions_on` 恒真且不被条件包裹。成本：10 行。
+4. **D98**：`panic → ice`——注意 `Zcu/PerThread.zig` 里**没有** `ice` 助手（`z_lower.zig` 才有），
+   所以不是一行：要么在 `Zcu` 加一个同口径的，要么把 `ice` 提成共用。
+5. **D97 意图单测**：7 后端 false / LLVM true / 4 链接器 false。成本：20 行。
+6. **D99**：allowlist 每条引一个 `rej-*`，门顺手断言文件存在。成本：6 行 ＋ 10 行门。
+
+## D97 `llvm_only` 矩阵的 `else` 分支让上游新增的后端特性默认开启 · 车门形状 · 低危
+
+**症状**：`src/dev.zig:95` 的 `else => Env.full.supports(feature)`。矩阵显式列了 15 项
+（`.llvm_backend` true；10 个后端 false；`.lld`/`.macho` true；8 个链结器 false），其余落到 `full`。
+
+**机理**：`llvm_only` 的语义是"`full` 减去后端/链结器族"，所以 `else` 必须放过非后端特性。但它
+同时也是**上游新增后端特性的默认值**：假设上游加 `.amdgpu_backend` 并把 `full` 里它的值设为 true，
+本仓的 `llvm_only` 就自动"支持"了一个已被剪掉的后端，`dev.check` 不再 panic。
+
+**影响面**：失败方向是 open，但"支持"一个不存在的后端多数会以链结错误或 `unreachable` 收场——不是
+静默错编译。真正的问题是**语义承诺与实际行为反向**：注释说"Only the LLVM backend survives"，代码
+却对未知后端默认放行。
+
+**处置候选**：(a) comptime 断言：反射 `Feature` 枚举，凡名字以 `_backend`/`_linker` 结尾的成员，都
+必须在显式名单里（约 20 行）；(b) 单测钉意图（弱一些，但能抓住"把某个后端改回 true"）。
+
+## D98 `Zcu/PerThread.zig` 的内部不变量用 `std.debug.panic`，与 Q1 的 `ice` 分桶不一致 · 错误身份 · 低危
+
+**症状**：`src/Zcu/PerThread.zig:2850`：`std.debug.panic("z-pass: user return type of z_fn not registered
+(func {})", .{func_index})`。它守的是"body 期 return/try 按错类型检查"这条静默错编译路。
+
+**与裁定的冲突**：Q1（`docs/zpass-policy.md` 的 "In-process failures: which identity a failure gets"）
+的分桶是：**编译器自身不变量 → `ice`**（用户无从触达，优雅拒降会把排查方向引到用户程序）；用户可修
+→ decline；gate 保证的不可能 → `gateFail`。`z_body_ret_ty` miss 属于第一桶。
+
+**为什么今天不是一行**：`ice` 定义在 `z_lower.zig`，`Zcu/PerThread.zig` 里没有同口径助手（grep 无
+`fn ice`），所以要么在 `Zcu` 加一个（消息前缀、是否带源码位置需要对齐），要么把 `ice` 提成共用。
+这大概是当初直接用 `std.debug.panic` 的原因，但没有写下来。
+
+**危害**：两份"不可能"的报告形状不同——一个带 `z-pass ICE` 前缀与上下文，一个是裸 panic 串。
+排查时按前缀 grep 会漏掉这一处；规范上的分桶也因此不是全量成立。
+
+**处置候选**：(a) `Zcu` 加 `ice`（与 `z_lower` 同格式），本处改用；(b) 保持 `panic` 但在注释里写明
+"Q1 第一桶，因无助手而先用 panic"——两者都可，但必须选一个，不能什么都不写。
+
+## D99 guard allowlist 的六条理由都是散文，没有一条引到具体的拒降例 · 记录结构 · 低危
+
+**症状**：`work/tools/guard-coverage-allowlist.txt` 六条，理由是 "Sema AIR-shape backstop: AstGen rejects a
+`z_call` operand that is not a call first"、"same backstop, on the `@spawn` side"、"`zCalleeUserRetTy`
+fallback chain; … `z_call callee must be a z_fn` / `@spawn target must be a z_fn` fire first" 之类。
+**没有一条写出"由哪个 `tests-reject/` 用例保证它不可达"**。
+
+**机理**：allowlist 的门槛是"证明无源形状可达"，但"证明"以散文形式存在、不可检。那条前置拒降若被
+删或放宽，被 allowlisted 的守卫就会变成唯一报错点，而读数仍是 `guards=45 covered=39 gaps=0
+allowlisted=6`——看不出任何变化。
+
+**处置候选**：每条理由里写 `rej-*` 文件名（例：`rej-zcall-operand-not-call.zig`、`rej-call-auto-zfn.zig`），
+并让 `check-guard-coverage.sh` 顺手断言这些文件存在且仍带对应 `// error:`。成本：6 行文档 ＋ 约 10 行门。
+这样"不可达"从一句话变成一条可检的引用。
