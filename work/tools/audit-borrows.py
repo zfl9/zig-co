@@ -1,23 +1,15 @@
 #!/usr/bin/env python3
 """Borrow-lifetime audit for work/zig-src/src/z_lower.zig.
 
-Seven borrow rules, each named for the violation it flags. bound_get,
-impure_borrow, cursorless_loop and raw_bodyof cover AIR *body* borrows (BodyRef
-discipline). use_after_growth covers the sibling class: *instruction-table*
-borrows (`.items(.tag/.data)`, `air_extra.items`). slice_return covers the
-materialization that keeps slipping through: a helper that borrows a body and
-returns it as a slice instead of a handle; carrier_slice covers the same slice
-hidden in a carrier type.
+Five rules police this file. A sixth and seventh were retired with the handle refactor, not renamed:
+no primitive returns a bare body slice any more, and a `BodyRef` is `(end, len)` offsets that survive
+an append, so binding one is not a hazard. The slice paths that survive are the ones below.
 
   bound_get. No `.get()` result is ever bound to a name (every consumption calls get itself).
-  impure_borrow. Every named `= bodyOf(` borrow must live in a pure function; impure
-      functions must use handles/cursors.
   cursorless_loop. Every `for (body)` loop over an AIR-sourced body must go through a
       BodyCursor when the enclosing function is impure. A body-named variable
       re-bound from an owned buffer (`x = local.items`) no longer borrows AIR,
       so later loops over it are not flagged.
-  raw_bodyof. `bodyOf(` may only appear inside handle constructors (borrowBody/bodyRefOf),
-      the BodyRef.get primitive itself, or provably append-free recursion.
   use_after_growth. In any function that (transitively) grows the AIR tables, no named
       table-slice bind may have a use textually after a growth that touches its
       own table. `air_instructions` binds (tag/data slices, Air views) care only
@@ -25,8 +17,7 @@ hidden in a carrier type.
       Read live per use (tagOf/dataOf) instead.
   slice_return. A function that borrows a body must not return it as `[]const Air.Inst.Index`
       (or an optional of it): return a `BodyRef` handle so callers cannot bind a
-      slice across a growth point. The two reviewed primitives (bodyOf,
-      BodyRef.get) are allowlisted.
+      slice across a growth point. The reviewed handle read (BodyRef.get) is allowlisted.
   carrier_slice. Nor may it return the slice hidden in a carrier type (a `const T = []const
       Air.Inst.Index` alias, or a struct/union with such a field): the caller
       binding `t.field` across its own appends is the same hazard.
@@ -44,6 +35,10 @@ Cross-file calls are assumed pure: every AIR append reachable from this pass
 goes through a direct pattern textually in this file (the pass owns its
 tables); the reviewed query-only externals are resolveValue/typeOfIndex/
 zigTypeTag/abiSize family (InternPool growth never moves AIR slices).
+
+Anchor check: every rule here is a textual pattern, so the words they key on are counted before the
+scan and a zero count fails the audit. Without that, a rename that misses this file turns a rule into
+a no-op that still reports a clean sweep - which is how two rules retired unnoticed.
 
 use_after_growth is deliberately branch-insensitive (bind < growth < use textually = flag):
 safety must not depend on which branch ran. A returning branch that appends
@@ -76,31 +71,22 @@ EXTRA_GROWTH = re.compile(
 # Body names whose `for (...)` iteration is a borrow risk when AIR-sourced.
 BODY_NAMES = {
     "body", "arm", "loop_body", "block_body", "then_body", "else_body",
-    "container_body", "cond_members", "wrap_body", "pre_body",
-    "orig_cond_body", "orig_then", "orig_else", "orig_loop_body",
-    "child_body", "then_now", "block_now", "member_slice", "owner_body",
-    "main_body", "arm_body", "old_body", "other_arm", "keep_other",
-    "cond", "then_arm", "else_arm",
+    "child_body", "cond", "then_arm", "else_arm", "main_body", "other_arm",
 }
 # A body-named bind is AIR-sourced when its RHS comes from a borrow constructor;
 # an owned buffer (`x = local.items`) re-binds the name away from AIR.
 AIR_SRC = re.compile(
-    r"bodyOf\(|borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|surveyBodyRef\(|getMainBody\("
+    r"borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|surveyBodyRef\(|getMainBody\("
 )
-# Read-only recursion that legitimately uses the bare bodyOf slice.
-PURE_BODY_NAMES = {
-    "collectBodyTaggedIn", "collectBodyAllocsIn", "verifyBody", "findUnskippedRec",
-    "locatePseudoRec", "bodyOf",
-}
-# Reviewed slice-returning primitives (see slice_return): the constructor and the handle
-# read. Any other body-slice return is a materialization hazard.
-RET_SLICE_OK = {"bodyOf", "get"}
+# Reviewed slice-returning primitive (see slice_return): the handle read. Any other body-slice
+# return is a materialization hazard.
+RET_SLICE_OK = {"get"}
 RET_SLICE = re.compile(r"\)\s*[^;{]*\??\[\]const Air\.Inst\.Index")
 # carrier_slice support: a carrier type holds the body slice behind a name, so a helper can
 # return it without the return type ever spelling the slice out.
 BODY_SLICE_TXT = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
 BORROW_SRC = re.compile(
-    r"bodyOf\(|borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|surveyBodyRef\(|getMainBody\("
+    r"borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|surveyBodyRef\(|getMainBody\("
 )
 
 
@@ -234,26 +220,40 @@ def main() -> int:
     def sname(k):
         return scopes[k][0] if k != -1 else "<top>"
 
+    # Anchor existence: every rule is a textual pattern, so a rename that misses this file turns a
+    # rule into a no-op without changing a single finding count -- which is how `bodyOf` retired two
+    # rules unnoticed. These words are what the rules and the purity model are built on, so a zero
+    # count means the scan no longer measures the lowering it claims to audit.
+    text = "\n".join(raw)
+    anchors = (
+        ("borrowBody(", 1),
+        ("bodyRefOf(", 1),
+        ("BodyCursor", 1),
+        (".get()", 1),
+        ("air_extra.items", 1),
+        ("addExtra(", 1),
+        ("ensureUnusedCapacity", 1),
+        ("fn restore", 1),
+    )
+    for anchor, least in anchors:
+        found = text.count(anchor)
+        if found < least:
+            failures.append(
+                f"ANCHOR CHECK! '{anchor}' appears {found} time(s): the audit keys on it, "
+                f"so a rename left this scan measuring nothing"
+            )
+    if not impure:
+        failures.append(
+            "ANCHOR CHECK! no impure scope: the growth patterns matched nothing, so the purity "
+            "model is dead"
+        )
+
     # bound_get: bound get() results (bare `= <handle>.get();` - binding a live slice).
     for i, line in enumerate(raw):
         if not iscode(line):
             continue
         if re.search(r"=\s*\w[\w.]*\.get\(\)\s*;", line):
             failures.append(f"bound_get CHECK! line@{i + 1}: bound get() result: {line.strip()[:90]}")
-
-    # impure_borrow: named bodyOf borrows must sit in pure scopes.
-    bindpat = re.compile(r"const (\w+)\s*(?::[^=]+)?=\s*bodyOf\(")
-    for i, line in enumerate(raw):
-        if not iscode(line):
-            continue
-        m = bindpat.search(line)
-        if not m:
-            continue
-        k = scope_of(i + 1)
-        if k in impure:
-            failures.append(
-                f"impure_borrow CHECK! line@{i + 1} {sname(k)}: named bodyOf borrow in impure scope"
-            )
 
     # cursorless_loop: cursor-less `for (body)` iteration over an AIR-sourced body in an
     # impure scope. Owned re-binds (`main_body = norm_body.items`) are exempt.
@@ -299,19 +299,6 @@ def main() -> int:
                 f"cursorless_loop CHECK! line@{i + 1} {sname(k)}: cursor-less iteration over "
                 f"'{name}' in impure scope (manual review)"
             )
-
-    # raw_bodyof: bodyOf call sites restricted to handle constructors (same statement,
-    # +-4 lines for wrapped calls), the get() primitive, and append-free recursion.
-    for i, line in enumerate(raw):
-        if not iscode(line):
-            continue
-        if "bodyOf(" not in line or "fn bodyOf" in line:
-            continue
-        k = scope_of(i + 1)
-        window = "".join(raw[max(0, i - 4):i + 1])
-        ok = sname(k) in PURE_BODY_NAMES or "borrowBody" in window or "bodyRefOf" in window
-        if not ok:
-            failures.append(f"raw_bodyof CHECK! line@{i + 1} {sname(k)}: raw bodyOf use: {line.strip()[:90]}")
 
     # use_after_growth: no use of a bound table slice after a growth that touches its own
     # table. Two bind shapes: raw table slices, and Air views (airViewOf
