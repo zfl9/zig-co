@@ -4299,3 +4299,16 @@ pure 作用域内），说明**没有漏掉现存违规**，但规则的"活着"
 version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判定一起变。文档串的 "Scope:" 段同步改写。
 (b) 只在 `build.sh` 里对这几类文件做"是否比戳新"的时间检查——回到 mtime 判据，且解决不了 `--incremental`
 忽略 `CMakeLists.txt` 的问题。建议 (a)。
+
+### D85 处置（2026-10-22，`e9e36480`）
+
+- 指纹范围改为编译器的真实输入集，且**不按文件类型过滤**：
+  `find src lib/std lib/compiler build.zig build.zig.zon CMakeLists.txt -type f`（712→936 文件，
+  实测 41ms→44ms）。文档串的 "Scope:" 段重写并写明"文件类型过滤正是上一次丢掉一半输入的方式"。
+- **先负控后落盘**：在 `work/tmp/u53/tree` 上对四类文件各改一次，新范围下四个值**全不相同**（修前四个
+  全等于基线）。
+- 按新定义重建 stage3（`--incremental`，3m50s）：`zig version` 输出
+  `0.15.2+ztask.226f7441…`，`build/stage3/.source-stamp` 同步为 `226f7441…`，`run.sh` 的陈旧门不再拒绝。
+- 抽样验证（二进制功能未变，仅身份串变）：`run-tests.sh basic zcall zfn cancel spawn` **160/160**；
+  `run-unit.sh` **69/69**。
+- 同步文档：`docs/build-guide.md`（要点速览的陈旧检测条目）、`docs/conventions.md`（§4 日志与取证纪律）。
