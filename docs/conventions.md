@@ -136,7 +136,10 @@
 - 编译器二进制陈旧检测：**按内容指纹，不按 mtime**。`work/build.sh` 构建成功时
   把源码树的 sha256 写入 `work/zig-src/build/stage3/.source-stamp`，
   `work/run.sh` 在跑矩阵前重算并比对，不一致则拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。
-  判定逻辑集中在 `work/tools/source-stamp.sh`（两脚本 source 同一份）。
+  判定逻辑集中在 `work/tools/source-stamp.sh`（两脚本 source 同一份）。指纹覆盖**编译器的全部
+  构建输入**：`src/`（含 CMake 链接进去的 `.cpp`/`.h`）、`lib/std/`、`lib/compiler/`、`build.zig`、
+  `build.zig.zon`、`CMakeLists.txt`，且**不按文件类型过滤**——只扫 `*.zig` 时 C++ 源、`aro` 模块与
+  构建配置都在摘要之外，陈旧二进制会被判为可信。
   指纹按**字节序**计算（脚本内 `export LC_ALL=C`），跨机可比：曾出现同一份源码在宿主
   UTF-8 collation 下算出不同值（`sort` 按 locale 重排文件列表）；行尾 CRLF 是另一独立因素。
   **构建输出必须看到「构建成功」行**；失败构建不会写新戳，旧戳继续描述磁盘上那个旧二进制。
