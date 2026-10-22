@@ -226,6 +226,14 @@ z_task_ty: InternPool.Index = .none,
 /// (`Compilation.zig`), so no reader runs anywhere else. A parallel analysis queue would have to
 /// re-derive that, not just add a lock, because the three readers are semantic assertions.
 z_ctx_validated: InternPool.Index = .none,
+/// z-pass: set once a context validation has failed and been reported. `zGetTaskInfo` re-runs the
+/// hook checks on every call (they are cheap and the sites that call it are independent: a spawn
+/// site, a `@yield`, a `@task()`), so a context mistake would otherwise be reported once per
+/// analyzing body that asked -- the same declaration, the same message, two or more times. The
+/// first failure records it here; later callers fail the plain `AnalysisFail` way, which is the
+/// protocol for a body whose dependency already failed (they carry the trace, they do not restate
+/// the error). Same single-threaded story as `z_ctx_validated` above.
+z_ctx_validation_failed: bool = false,
 /// z-pass: z_call edges between z_fns (caller instance -> callee instances), recorded by
 /// Sema. A synthesized frame embeds the frames of every z_call target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes

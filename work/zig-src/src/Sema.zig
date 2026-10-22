@@ -7305,7 +7305,24 @@ fn failZHookIsZFn(
     });
 }
 
+/// The context validation is state on the compilation, not on a body: the hooks it checks belong to
+/// one root declaration, and the sites that ask for the task types are independent (a spawn site, a
+/// `@yield`, a `@task()`). So the first failure reports and records itself; every later caller gets
+/// the plain `AnalysisFail` a body whose dependency failed is supposed to carry, instead of printing
+/// the same declaration mistake again. Without this, one typo in the context printed two identical
+/// errors as soon as a second body asked (a spawn site and the callee's `@yield` both do).
 fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
+    const zcu = sema.pt.zcu;
+    if (zcu.z_ctx_validation_failed) return error.AnalysisFail;
+    return zGetTaskInfoInner(sema, block, src) catch |err| {
+        // `AnalysisFail` is the already-reported channel (a fresh error, or a transitive one); other
+        // errors (OutOfMemory) are not this state and pass through untouched.
+        if (err == error.AnalysisFail) zcu.z_ctx_validation_failed = true;
+        return err;
+    };
+}
+
+fn zGetTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
