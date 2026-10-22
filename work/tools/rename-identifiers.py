@@ -18,15 +18,24 @@ deliberately strict and refuses to write unless every invariant below holds:
   * the write goes through a same-directory temporary file plus os.replace, so a failure never
     leaves a partially written file behind.
 
+Two modes answer different halves of one discipline. The first rewrites one file and proves it left
+nothing else on its lines alone; the second proves the old name is gone from the repository, which
+the first cannot see. A rename is only complete once both hold: a reference left behind in tooling or
+a test header is not a stale string, it is an anchor that reads as live and silently stops matching.
+Historical records that narrate a rename are the one legitimate exception, and they are named
+explicitly with --except rather than assumed.
+
 Usage:
     rename-identifiers.py --file src/z_lower.zig --map zIce=ice,zGateFail=gateFail [--dry-run]
+    rename-identifiers.py --verify-sweep zIce,zGateFail [--except docs/sessions/] [--except ref/]
 
-Prints the replacement count per name; exits 1 without writing on any violation.
+Prints the replacement count per name, or the sweep's verdict; exits 1 on any violation.
 """
 
 import argparse
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -89,15 +98,95 @@ def rewrite(text, name, replacement):
     return bounded(name).sub(replacement, text)
 
 
+def parse_names(entries):
+    """Parse the sweep's name list: identifiers only, deduplicated, order preserved."""
+    names = []
+    for entry in entries:
+        for item in entry.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if not IDENT.fullmatch(item):
+                fail("sweep name %r is not an identifier" % item)
+            if item not in names:
+                names.append(item)
+    if not names:
+        fail("empty sweep list")
+    return names
+
+
+def tracked_files():
+    """Every path git knows about, relative to the repository root."""
+    listing = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"], check=False, capture_output=True, text=True
+    )
+    if listing.returncode != 0:
+        fail("not inside a git work tree, so a sweep has nothing to enumerate")
+    root = listing.stdout.strip()
+    listing = subprocess.run(
+        ["git", "-C", root, "ls-files", "-z"], check=False, capture_output=True
+    )
+    if listing.returncode != 0:
+        fail("git ls-files failed under %s" % root)
+    names = listing.stdout.decode("utf-8", "surrogateescape").split("\0")
+    return root, [name for name in names if name]
+
+
+def verify_sweep(names, excepts, printed_limit=40):
+    """Prove the names are gone from the repository, or report every place they are not."""
+    root, files = tracked_files()
+    scanned = 0
+    hits = []
+    for name in files:
+        if any(name.startswith(prefix) for prefix in excepts):
+            continue
+        path = os.path.join(root, name)
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError):
+            # Binary or unreadable: it cannot hold an identifier reference we could fix.
+            continue
+        scanned += 1
+        for old in names:
+            for match in bounded(old).finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                hits.append((name, line, old))
+    if not hits:
+        print("sweep: OK  %d file(s) scanned, no occurrence of: %s" % (scanned, ", ".join(names)))
+        return
+    for name, line, old in hits[:printed_limit]:
+        print("%s:%d: %s" % (name, line, old))
+    if len(hits) > printed_limit:
+        print("... and %d more" % (len(hits) - printed_limit))
+    print("sweep: FAIL  %d occurrence(s) of %s in %d file(s)"
+          % (len(hits), ", ".join(names), len({hit[0] for hit in hits})))
+    sys.exit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--file", required=True)
-    parser.add_argument("--map", required=True, action="append", dest="entries",
+    parser.add_argument("--file")
+    parser.add_argument("--map", action="append", dest="entries",
                         help="old=new[,old=new...]; repeatable")
     parser.add_argument("--allow-undeclared", action="store_true",
                         help="skip the declaration check (call sites in other files)")
     parser.add_argument("--dry-run", action="store_true", help="report without writing")
+    parser.add_argument("--verify-sweep", action="append", dest="sweep", metavar="OLD[,OLD...]",
+                        help="check that the old names are gone from the repository")
+    parser.add_argument("--except", action="append", dest="excepts", default=[], metavar="PREFIX",
+                        help="path prefix the sweep may skip (repeatable)")
     args = parser.parse_args()
+
+    if args.sweep:
+        if args.file or args.entries:
+            fail("--verify-sweep is a standalone check; run it after the per-file renames")
+        verify_sweep(parse_names(args.sweep), args.excepts)
+        return
+    if not args.file or not args.entries:
+        fail("a rename needs --file and --map (or use --verify-sweep)")
+    if args.excepts:
+        fail("--except belongs to --verify-sweep")
 
     pairs = parse_map(args.entries)
     with open(args.file, "r", encoding="utf-8") as handle:

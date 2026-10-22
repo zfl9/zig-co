@@ -98,7 +98,7 @@
 | 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/tools/check-reject-annotations.sh [-v] [logdir]`（run-reject.sh **自动附带调用**，无需手动） |
 | tests-probe/ 探针矩阵（六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
-| 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写；**禁止** `sed -i`／随手脚本替换） |
+| 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写），全部改完后跑 `--verify-sweep old[,old...] [--except PREFIX]` 断言旧名已从全仓消失（**禁止** `sed -i`／随手脚本替换） |
 | 文件收纳 | 按 §1 表：tests*/ 与 work/tmp、work/log 各司其职 |
 
 - 探针/用例一律进 `tests-probe/`（git 跟踪），禁止放 `work/tmp/` 后手拼命令行循环。

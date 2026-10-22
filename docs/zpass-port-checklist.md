@@ -22,6 +22,7 @@
    API），以及 **z_lower 自己的 pub API**（`zLowerFnBody`/`ZFnRecord`）。专用新文件内部的
    工具函数与类型**不带** z 前缀（`ice`/`gateFail`/`assertAlways`/`assertLowered` 等）。
    机械重命名走 `work/tools/rename-identifiers.py`（词边界＋双向字节等价证明＋原子写），
+   改完用 `--verify-sweep old` 断言旧名已从全仓（工具与测试头部的锚点也在内）消失；
    禁止 `sed -i`／随手脚本替换。
 6. **上游零删除复核**：`git diff <old> <new> -- src/ lib/std/` 逐 hunk 看——本仓只允许新增；
    出现删除行时必须能证明那是上游吸收了我们先前的 z 改动，否则视为移植风险。

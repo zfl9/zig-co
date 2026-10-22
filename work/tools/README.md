@@ -55,7 +55,7 @@ reproducible rather than becoming a claim.
 | `census-mixed-zfn.py` | `<dir>` | what sits inside mixed z_fn bodies: `docs/discussions/2026-09-14-d1-mixing-route.md` |
 | `check-air-view-liveness.py` | `[file]` (default `z_lower.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, and cheap enough to become a gate if wanted |
 | `check-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
-| `rename-identifiers.py` | `--file F --map old=new[,old=new...]` | identifier renames: word boundaries plus a round-trip proof, per `AGENTS.md` §6 |
+| `rename-identifiers.py` | `--file F --map old=new[,old=new...]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames: word boundaries plus a round-trip proof per file, and a repository sweep that fails on any surviving occurrence, per `AGENTS.md` §6 |
 | `rewrite-dispatch-to-switch.py` | stdin/stdout over pre-optimization IR | the indirect-branch versus switch-dispatch measurement: `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` |
 | `rewrite-mixed-zfn.py` | `<dir>...` | the spec 1.1 split of inherited mixed specimens (dry run first) |
 | `apply-comment-map.py`, `comment-align.py`, `wrap-comments.py` | see each usage block | the English translation rounds: the comment table, its alignment, and column-limit wrapping |
