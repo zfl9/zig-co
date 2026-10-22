@@ -15,6 +15,10 @@
 # a bogus backstop error, which the annotation check counted as `uncovered` without failing.
 # This gate pins the invariant the tolerance hid.
 #
+# The fragment it greps for belongs to another file, so an empty scan is only meaningful while that
+# fragment still exists: the gate re-reads the message site first and fails when the wording moved,
+# because a reworded diagnostic would otherwise leave this check green forever.
+#
 # Usage: ./work/run-reject.sh invokes this against its transcript. Manual use:
 #   ./work/tools/check-pseudo-residue.sh [log-dir]
 #   log-dir defaults to work/log/run-reject (the symlink the matrix keeps pointing at its
@@ -29,6 +33,12 @@ if [ ! -d "$LOG_DIR" ]; then
 fi
 # Anchor on the stable part of the wording so a note appended to the message does not hide it.
 pattern='was not lowered by the z pass'
+backstop_src="$ROOT_DIR/work/zig-src/src/codegen/llvm.zig"
+if ! grep -qF -- "$pattern" "$backstop_src" 2>/dev/null; then
+    echo "pseudo residue check: FAIL -- the backstop message is gone from ${backstop_src#"$ROOT_DIR"/}" >&2
+    echo "  the gate greps logs for it and would pass silently; update the pattern here and in llvm.zig" >&2
+    exit 1
+fi
 hits="$(grep -rl -- "$pattern" "$LOG_DIR"/*.log 2>/dev/null)"
 if [ -n "$hits" ]; then
     echo "backend pseudo-instruction backstop fired (a residue-bearing body reached codegen):"

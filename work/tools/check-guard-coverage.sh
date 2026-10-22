@@ -17,6 +17,10 @@
 #
 # Coverage: a guard is covered when some `// error:` annotation contains its text -- the same
 # substring relation check-reject-annotations.sh uses, so an annotation may carry extra context.
+# The reverse direction counts too when the annotation has substance (20 columns): a case may stop
+# pinning where the rendering starts ("... as its second parameter" while the template continues
+# ", found '{f}'"), and that annotation prefixes the template's literal head instead of containing
+# it. Requiring both directions keeps one short annotation from claiming a family of messages.
 # Messages that are intentionally unpinned go into guard-coverage-allowlist.txt, one message per
 # line (trailing ` # reason` comments allowed); that file is the only place a gap may be silenced,
 # so the allowlist doubles as the record of which guards are knowingly untested.
@@ -65,7 +69,7 @@ guard_literals() {
 
 # z-surface messages only, one line per distinct message (first site wins).
 guard_inventory() {
-    guard_literals | grep -E $'\t.*(z_fn|z_call|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task)' \
+    guard_literals | grep -E $'\t.*(z_fn|z_call|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task|@Task)' \
         | LC_ALL=C sort -u -t$'\t' -k2,2
 }
 
@@ -117,6 +121,14 @@ while IFS=$'\t' read -r site msg; do
             break
         fi
     done
+    if [ "$hit" = no ] && [ "${#probe}" -ge 20 ]; then
+        for annotation in "${annotations[@]}"; do
+            if [ "${#annotation}" -ge 20 ] && [[ "$probe" == "$annotation"* ]]; then
+                hit=yes
+                break
+            fi
+        done
+    fi
     if [ "$hit" = yes ]; then
         covered=$((covered + 1))
         if [ "$VERBOSE" = yes ]; then
@@ -134,6 +146,14 @@ while IFS=$'\t' read -r site msg; do
     gaps=$((gaps + 1))
     printf 'GAP       %s  (%s)\n' "$msg" "${site#"$ROOT_DIR"/}"
 done < <(guard_inventory)
+
+# An empty inventory would report a clean sweep of nothing, which is what a renamed failing helper
+# would look like, so treat it as a failure of the scan rather than a verdict.
+if [ "$guards" -eq 0 ]; then
+    echo "guard coverage: FAIL -- no z-surface guard literals found in the guard sources" >&2
+    echo "  the helpers or the z vocabulary changed; update the scan instead of trusting it" >&2
+    exit 2
+fi
 
 verdict=OK
 if [ "$gaps" -ne 0 ]; then verdict=FAIL; fi
