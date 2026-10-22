@@ -1838,6 +1838,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U46 | 后端面 | `codegen/llvm.zig` 的 z 处理与残渣回退、五个被裁后端 ＋ C 后端的回退臂、`-fno-llvm`/`-ofmt=c` 的裁剪行为 | ✅ 已读 | `4a44a205` |
 | U47 | 类型身份面 | `InternPool` 的 `is_z_fn` 与两处实例化传递、`Type.isZFn`/`actorAbiHiddenStart`/`fmt`、Sema 声明期返回改写 | ✅ 已读 | `e4f78767` |
 | U48 | 状态面 | `Zcu` 的 z 边表/单例生命周期与锁、pass 调用点、单线程事实、回滚与发布-撤回 | ✅ 已读 | `67eb2857` |
+| U49 | 门禁面之一 | `run-reject.sh` 校验电池、注解检查、guard 覆盖与 allowlist、pseudo-residue 门、两道锁步门的谓词自检 | ✅ 已读 | `564d6f7e` |
 
 ## U25 记录（1–460）
 
@@ -3821,3 +3822,76 @@ it takes no lock: … **the only reader is codegen**, which runs after this comp
   今天无竞争"。
   口径：**纯注释改动不重建、不跑腿**（用户 2026-10-22 裁定）；本次改动到达时重建已跑过（`f8e880d2…`），
   故指纹与源码一致，测试按裁定跳过。
+
+## U49 记录（门禁面之一：`run-reject.sh` 的校验电池、注解检查、guard 覆盖、两道锁步门）
+
+范围：`work/run-reject.sh:1–100`（电池编排）· `work/tools/check-reject-annotations.sh:1–120` ·
+`work/tools/check-guard-coverage.sh` ＋ `guard-coverage-allowlist.txt` · `work/tools/check-pseudo-residue.sh` ·
+`work/tools/check-zir-data-lockstep.py`、`check-air-data-lockstep.py`（后两者只核其"谓词失效是否响亮"）。
+
+**五问**
+
+1. **目的**：矩阵只报每例的**第一条**错，所以"拒绝面"需要三层独立校验：注解**保真**（每条注解都真被
+   某条错误行满足）、guard **完备**（每个 z 面 guard 都有钉子）、以及"兜底不得触发"（residue 回退出现在
+   任何日志里都是 pass 的 bug）。外加两道**位置锁步**（ZIR 载荷 union ↔ FieldEnum、AIR 载荷窗口 ↔
+   文档 ↔ walker），防的是"改一处、另一处静默错位"。
+2. **只覆盖声称的路？** 逐项核过：
+   - **编排**：电池里 12 道门的注释各自说明"为什么矩阵/注解检查看不见这类腐化"（例如 ladder 门：
+     丢掉一档仍是合法程序、只有 IR 看得见；dispatch 门：改回计算地址仍能跑）。**过滤运行仍跑静态门**
+     （注解/pseudo-residue 按 transcript 子集，其余全局）——这条设计让抽样运行不留洞。
+   - **注解检查**：一条日志行只能满足一条注解（重复匹配守卫），三种失败判决（MISMATCH/NOANN/NOFILE）
+     各有语义；"未覆盖的错误行不失败"被明确限定为级联容忍，并把"residue 级联"单独交给 pseudo-residue
+     门（历史：21 例曾把兜底错误洗成 uncovered）。
+   - **guard 覆盖**：inventory 来自 AstGen/Sema 失败助手的字面量（含空格才算消息），按 z 词汇过滤，
+     覆盖判据是注解 **包含** 模板前缀（`{` 前，短于 12 列则用全串）；**唯一允许压掉缺口的地方**是
+     allowlist（5 条，理由分别为两条 AST 形状兜底与 `zCalleeUserRetTy` 的三步不可达链，U44 已核）。
+   - **pseudo-residue**：锚 "was not lowered by the z pass" 的稳定片段；命中即失败并列出日志。它把
+     "residue 回退臂从不触发"从注释变成门（与 U46 的 `zPseudoResidue` 结构化报错互补）。
+   - **锁步两道**：ZIR 门逐字段比较 `Data` union 与 `Data.FieldEnum` 的位置（错位会让缓存标签解码成
+     别的成员、诊断丢在格式化 panic 里）；AIR 门把 Air.zig 文档、`z_lower` 两张窗口表、walker 臂三方
+     互相对照，解析失败即 FAIL（`tag_shape` 检查专门钉"解析必须响亮"）。
+3. **新契约**：z 面的"拒绝规范"由三处共同定义且互相闭合——注解（保真）、guard 覆盖（完备）、
+   pseudo-residue（兜底静默）；锁步门定义"载荷表与文档/枚举必须同时移动"。
+4. **自检有效性**：注解检查的"一条日志行只满足一条注解"是该门最结实的地方（防重复/防宽串）；
+   guard 覆盖的 allowlist 是唯一静默点且每条都写了理由；两道锁步门在解析失败时都响亮。**脆弱面**：
+   guard 覆盖的**词汇表**与 pseudo-residue 的**消息锚**都把"谓词是否还存在"当作默认成立——见 D77／D78。
+5. **锚点**：`tests-reject/` 全量（65 例、66 条注解）、`guard-coverage-allowlist.txt` 的 5 条、
+   `check-*lockstep*` 两份解析器、以及本单元的两枚探针（`@Task` 词汇缺口与 `@resume` 操作数 guard）。
+
+**发现：D77（guard 覆盖词汇表漏 `@Task`，藏着一个无钉的 z 面 guard）＋ D78（pseudo-residue 门与消息
+字面量耦合，改文案即静默失效）——见下节。**
+
+## D77 guard 覆盖的词汇表漏 `@Task`：五个 z 面 guard 在门外，其中一个根本没有钉子 · 门禁盲点 · 中危
+
+**症状**：`check-guard-coverage.sh:66–68` 的 z 词汇过滤是
+`z_fn|z_call|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task`——**没有 `@Task`**
+（大小写敏感）。于是 Sema 里五条提到 `@Task` 的失败消息不在 inventory 里（`guards=30` 不含它们）：
+`ZTaskContext.on_finish must take *@Task() as its second parameter, found '{f}'`、
+`cannot assign to @Task().{s}: the head field is reserved …`、`cannot assign to the whole @Task(): …`、
+`expected '*@Task()', found '{f}'`、`failed to synthesize @Task() type`。
+**其中第四条完全没有钉子**：`@resume/@cancel` 的操作数类型检查（`zirZResumeCancel`）没有任何
+`tests-reject/` 用例——探针 `work/tmp/u47/probe-resume-bad-operand.zig`（`@resume(@as(u32, 42), .{})`）
+实测报 `error: expected '*@Task()', found 'u32'`，而 `grep -rn "expected '\*@Task()'" tests-reject/` 为空。
+这正是该门存在的理由（"defer-depth 门曾只覆盖 @yield 而漏了 z_call"）在另一个词汇上的重演：门看不见它，
+所以缺口一直绿。
+
+**处置候选**：(a) 词汇表加 `@Task`（1 行），并按结果把缺口补成钉子：新增
+`tests-reject/rej-resume-task-operand.zig`（`@resume` 传非 `*@Task()`）与可选 `@cancel` 孪生例；
+`failed to synthesize @Task() type` 进 allowlist（理由：`std.ztask.Task` 实例化失败才可达，用户可达的
+错误都在更早的位置报）。(b) 只加词汇表、把新暴露的缺口留作 GAP 待下次处理（门会红，不可接受）。
+建议 (a)；另需注意：加词汇后 `on_finish … second parameter, found '{f}'` 会**假缺口**——注解写到
+`parameter` 为止，而模板前缀一直延伸到 `, found '`，现有"注解包含模板前缀"判据两边都不成立。修法二选一：
+① 判据再加一条"模板前缀**以注解开头**且注解长度 ≥20"（该注解是模板前缀的前缀，语义上确属覆盖）；
+② 把该诊断的 `, found '{f}'` 挪进 note（改文案，牵动别的注解）。建议 ①：判据层面的小扩展，不动诊断。
+
+## D78 pseudo-residue 门与 llvm.zig 的消息字面量耦合：改一句文案，门就永远绿 · 门禁盲点 · 低危
+
+**症状**：`check-pseudo-residue.sh` 用固定片段 `was not lowered by the z pass` 在 reject 日志里 grep
+（注释自称"锚定稳定片段"）。该片段只存在于 `llvm.zig` 的 `zPseudoResidue` 消息里；一旦那句话被改写
+（像 D62 那批 stale 注释一样是常态），门**不会失败**，它只会再也匹配不到任何东西——从"兜底不得触发"
+退化成"什么都不检查"，而输出仍是 `OK (no backend backstop fired)`。
+
+**处置候选**：(a) 门在 grep 日志之前先 grep 源文件：`zPseudoResidue` 的消息里必须仍含该片段，否则
+FAIL（"gate predicate no longer exists at the reported site"）。约 5 行，与 `check-air-data-lockstep.py`
+的 `tag_shape`（"解析失败必须响亮"）同一种自检思路。(b) 让门改为匹配结构化标记（例如 stderr 里加固定
+前缀），改动面更大。建议 (a)。
