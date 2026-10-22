@@ -1835,6 +1835,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U43 | `Zcu` ＋ `std` | `Zcu` 的 z 槽位/表、`lib/std/ztask.zig` | ✅ 已读 | `87deb7f6` |
 | U44 | AstGen z 面 | 两个保留字、隐藏形参、分类扫描、五个原语与排水发射、ZIR 载荷/打印 | ✅ 已读 | `61934309` |
 | U45 | AIR 支撑面 | `Air.zig` 标签与查询、`print.zig`、`types_resolved`、`Legalize`、`Liveness`/`Verify` | ✅ 已读 | `1f3d2a10` |
+| U46 | 后端面 | `codegen/llvm.zig` 的 z 处理与残渣回退、五个被裁后端 ＋ C 后端的回退臂、`-fno-llvm`/`-ofmt=c` 的裁剪行为 | ✅ 已读 | `4a44a205` |
 
 ## U25 记录（1–460）
 
@@ -3537,3 +3538,87 @@ pass 之后）。(b) 只在规范里保留、代码注释不动。建议 (a)—�
   不可能的只有 `z_task_ty`（Sema 把 `@Task()` 求成 interned 类型值，不造指令）。纯注释、零行为。
   验证：重建（`8d4ae2c0…`），`run-tests.sh basic zcall zfn` 107/107、`run-reject.sh` 65/65、
   `run-unit.sh` 69/69、guard coverage 25/25 gaps=0。
+
+## U46 记录（后端面：LLVM 的 z 处理 ＋ 被裁掉的五个后端与 C 后端的回退臂）
+
+范围：`src/codegen/llvm.zig`——FuncGen 的 z 状态 4730–4741／4828、原型收窄 1526–1545／2631–2649、
+参数迭代器 12925–12941、`airArg` 9781–9811、`airCall` 的跳过 5377–5460、终结子契约 5162–5256／
+6143–6161、标签与跳转 6130–6212、残渣回退 4840–4852／4918–4927、按引用返回的兜底 8303–8315／
+8346–8360、debug 参数跳过 · `src/codegen/c.zig:3426–3431`、`src/arch/{x86_64:2308–2311,
+wasm:1789–1792, riscv64:1391–1394, sparc64:481–484}/CodeGen.zig`、`src/codegen/aarch64/Select.zig:253–262` ·
+门禁 `src/Compilation/Config.zig:357–370`、`src/dev.zig:334–337`、`src/link.zig:535`。
+
+**五问**
+
+1. **目的**：把 pass 的输出（扁平 label CFG ＋ 三个隐藏形参的 actor ABI）落成 LLVM IR，并在任何
+   "pass 该展开却没展开" 的泄漏上**响亮失败**而不是猜。被裁掉的五个后端与 C 后端只保留"停住误编译"的
+   回退臂。
+2. **只覆盖声称的路？** 逐条核过：
+   - **原型收窄只有一处**：`iterateParamTypes` 让 `zig_index` 从 `Type.actorAbiHiddenStart` 起跳，
+     原型、实参填充、调用点**共用**同一个迭代器（12925–12941 的注释就是这个论证），所以"只发末尾三个"
+     在三处不会漂移。Debug 信息（2631–2649）也同样从该起点只追加隐藏三参的 DWARF 类型。
+   - **AIR 实参的边界靠序数**：`z_arg_ordinal < actorAbiHiddenStart(is_z_fn, z_total_args)`；`z_total_args`
+     在函数入口对整张指令表数 `.arg`（1536–1545）。两个量都等于"运行时用户参数个数 ＋ 3"，与
+     `param_types.len` 口径一致（泛型/comptime 形参两侧都已被擦除）。用户 `.arg` 没有 LLVM 形参可对，
+     返回按引用形状的 `undef`（理由写在 9790–9803：pass 已把它们的用处改成帧加载，编造值反而会在
+     Builder 断言处炸在伪指令报错之前）。`.arg` 的 `mustLower=true` 保证这条通道不会被 liveness 剪掉。
+   - **调用点**：`airCall` 经同一迭代器从 `z_skip` 起读实参 ⇒ 用户实参不出现在 LLVM 调用里（它们在帧里，
+     由站点自己写入），只传 (task, frame, result)。`airWrapErrUnionPayload`/`...Err` 的按引用兜底
+     （8303–8315、8346–8360）处理的是"降级失败的 z_fn 体把用户错误联合挂在 ActorRet ABI 下"这一态：
+     没有 sret 槽就退回本地 alloca，让值作为普通操作数到达 `ret`。
+   - **终结子契约**：`zTerminatorFollowedByLabel`（6143–6161）只对 `is_z_fn` 生效，紧跟的必须是
+     `.z_label`，否则 `std.debug.panic`（内部不变量，Q1 口径＝ICE）；所有 noreturn 类臂（`br`/`cond_br`/
+     `switch_br`/`loop_switch_br`/`loop`/`z_br`/`z_condbr`/`ret*`/`trap`/`unreach`/noreturn 的 `block`）
+     都查它，`z_label` 自身"已终结就只挪游标"（6172–6187）。`is_z_fn` 这个判据的**经验根据**：对
+     `tests/cancel-basic.zig`、`tests/spawn-oom-handling.zig`、`tests/inline-helper-spawn-resume.zig`、
+     `tests/zcall-catch-if-fallback.zig` 取 `--verbose-air`，植入标签**只**出现在 z_fn 名下（普通函数里
+     的 `@spawn` 展开是直线代码、无标签），与 6153–6156 的注释一致。
+   - **标签与跳转**：`zGetLabelBlock` 懒建 BB（前向跳转合法）；`airZLabel` 在已终结块只挪游标、否则补一条
+     fall-through `br`；`airZBr`/`airZCondBr` 各自给目标加 `incoming`；进入同一 id 多次就是多次 `incoming`
+     （无幂等特判，注释明说）。
+   - **残渣回退**：`genBody` 在 switch 之前先过 `Air.isZResidueTag`，命中即 `zPseudoResidue`
+     （"…was not lowered by the z pass (usually a consequence of an earlier error)"），走 CodegenFail 而
+     不是 `todo`/`unreachable`；switch 里那七个臂只为了让 switch 穷举。
+   - **被裁掉的后端**：五个自托管后端与 C 后端、aarch64 指令选择各有一处同名 `unreachable` 组，覆盖全部
+     十个标签；本构建 `llvm_only`（`build.zig:237–249`）下它们到不了（`dev.check` 先 `@panic`，实测
+     `-ofmt=c` 在 `link.zig:535` 报 "development environment llvm_only does not support feature c_linker"），
+     `-fno-llvm` 也被 `Config.zig` 静默改判为 LLVM（`.text` 段与 `-fllvm` 逐字节相同，U45 实测）。
+3. **新契约**："原型/实参/调用只发隐藏三参" 由**一个迭代器起点**定义；"z_fn 体里终结子后只允许 `z_label`"
+   由 `zTerminatorFollowedByLabel` 定义并 panic 兜底；"残渣绝不进代码生成" 由 `genBody` 的前置判据定义，
+   与 `Air.isZResidueTag`（U45）同源。
+4. **自检有效性**：残渣判据在 switch 之前、且用结构化报错（不是 `unreachable`）；终结子契约用 panic 而不
+   是静默截断（截断的后果是空 BB → LLVM verifier 报错，会更难归因）；debug 参数与调用点共用迭代器起点，
+   不存在第二处减法。**脆弱面（记而不改）**：`switch_dispatch` 是唯一**不查** `zTerminatorFollowedByLabel`
+   的 noreturn 臂（5155 直接 `return`）——今天无害：pass 把 loop-switch 的 `switch_dispatch` 整体改写成
+   `z_condbr` 链 ＋ `z_br`（`z_lower.zig:7481–7500`："what follows this case is dead"），普通函数体又是
+   `is_z_fn=false`；但"每个终结子都守约"这句话少一臂，属观察项（D72）。
+5. **锚点**：`tests/` 全量（z 体实跑）、`tests/spawn-oom-handling.zig`（普通函数里的 OOM 分支不带标签）、
+   `tests/inline-helper-*.zig`（内联助手把站点带进 z_fn）、`--verbose-air` 的每函数切分，以及 U45 的
+   `Air.isZResidueTag` 锁步测试。
+
+**发现：D71（六个被裁后端的回退臂注释重复了 D70 的错误归因）＋ D72（`switch_dispatch` 少一臂）——见下节。**
+
+## D71 被裁后端的回退臂注释重复了 D70 的错误归因 · 文档准确性 · 低危
+
+**症状**：`src/arch/x86_64/CodeGen.zig:2309–2311`、`wasm:1790–1792`、`riscv64:1392–1394`、
+`sparc64:482–484`、`src/codegen/c.zig:3427–3429`、`src/codegen/aarch64/Select.zig:253–262` 六处同一句
+"pseudo-instructions expand in the pass and must not reach the backend"，而列表里含
+`z_label`/`z_br`/`z_condbr`——这三枚正是 pass **造**给后端的（LLVM 有对应实现：`airZLabel`/`airZBr`/
+`airZCondBr`）。真实情况是：这六个后端在本构建**不可达人**，若放开 `-Ddev=full` 让它们跑降级后的 z 体，
+它们会在此 panic——与 D70 已修的三处注释是同一类错误，只是落在死代码里。
+
+**处置候选**：(a) 把六处注释改成与 D70 一致的说法（"残渣到不了这里；植入标签是 pass 留给后端的扁平
+CFG，这些后端不支持——本构建把它们裁掉，放开后此处就是停住点"）。(b) 不动死代码里的注释。
+建议 (a) 的折中：六处共用一句最短说明，避免以后有人照着这行去"实现" `z_label` 而不知道契约。
+
+## D72 `zTerminatorFollowedByLabel` 的覆盖少一臂：`switch_dispatch` 直接 `return` · 契约完整性 · 低危
+
+**症状**：`src/codegen/llvm.zig:5155` 的 `.switch_dispatch => return self.airSwitchDispatch(inst),` 是唯一
+不查询终结子契约的 noreturn 臂；其余十一条臂都先查再决定 `continue`/`return`。
+
+**为什么今天无害**：pass 在 walk 阶段就把 loop-switch 的 `switch_dispatch` 改写成"写入 slot ＋ `z_br` 回
+head 标签"（`z_lower.zig:7481–7500`，注释写明"what follows this case is dead"），所以 z_fn 体里不会出现
+`switch_dispatch`；普通函数体 `is_z_fn=false`，契约函数直接返 false，走上游语义。
+
+**处置候选**：(a) 补上同一条查询（一行，行为不变，让"每个终结子都守约"成立）；(b) 只把观察写进注释。
+按 D69 的裁定精神（不为不可达路径加半吊子守卫），建议 (b)，除非将来 pass 不再改写 loop-switch 分派。
