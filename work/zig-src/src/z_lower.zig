@@ -3572,102 +3572,128 @@ fn decodeDriveChain(
 /// caller handles splice + pseudo). All inputs value-copied through DriveDecode (the
 /// entry type rides along; the entry itself is loaded at emission time).
 /// Shape failures (theoretically unreachable, decode already verified) return null.
+///
+/// The sequence is built in steps, and each step owns the instructions it creates: it appends them
+/// to the list it is handed, so "this instruction belongs to the drive" is a property of the step
+/// rather than of a line someone remembered to add. The list matters to both callers and they would
+/// break differently without a member: `spliceAtLoc` places it after the pseudo-instruction, while
+/// the cancel road hands the list over as an arm body, where a missing instruction simply does not
+/// execute. `emitTerminalSequence` is the one step whose instructions stay out of the list -- they
+/// live in the arms of the block it is handed -- and it documents that rule itself.
 fn driveActorInner(
     pt: Zcu.PerThread,
     sema: *Sema,
     decode: *const DriveDecode,
 ) Zcu.SemaError!?std.ArrayListUnmanaged(Air.Inst.Index) {
-    const zcu = pt.zcu;
-    const gpa = zcu.gpa;
-    const ip = &zcu.intern_pool;
-    const task_ref = decode.task_ref;
-    const arg_ref = decode.arg_ref;
-    const state_union_ty = decode.state_union_ty;
-    const tag_ty = decode.tag_ty;
-    const result_ty = decode.result_ty;
-    const entry_ty = decode.entry_ty;
-    const view = airViewOf(sema);
+    // Read-only, and before a single instruction exists: a decline leaves the AIR untouched, so the
+    // caller can skip the pseudo-instruction and keep the baseline body.
+    const actor_ty = driveActorRetTy(pt.zcu, decode.task_ref) orelse return null;
+    const gpa = pt.zcu.gpa;
+    var writer = LowerWriter{ .sema = sema };
+    var synthesized: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    const state_ptr_idx = try emitDriveGuard(&writer, pt, &synthesized, decode);
+    try emitDriveResumeStore(&writer, pt, &synthesized, decode, state_ptr_idx);
+    const operands = try emitDriveCalleeOperands(&writer, pt, &synthesized, decode, state_ptr_idx);
+    const recall_idx = try emitDriveRecall(&writer, pt, &synthesized, decode, operands);
+    // Dispatch on what the actor returned: a Sema native-if, where both arms branch to the block
+    // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
+    const actor_yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
+    const is_yielded_idx = try writer.appendCmpEq(recall_idx.toRef(), actor_yielded_ref);
+    try synthesized.append(gpa, is_yielded_idx);
+    const outer_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = .void_type,
+        .payload = 0,
+    } } });
+    try synthesized.append(gpa, outer_block_idx);
+    try emitTerminalSequence(sema, pt, &writer, decode.tag_ty, .{
+        .outer_block_idx = outer_block_idx,
+        .is_yielded_idx = is_yielded_idx,
+        .state_ptr_idx = state_ptr_idx,
+        .task_ref = decode.task_ref,
+        .ctx_ty = decode.ctx_ty,
+        .with_canceling = true,
+    });
+    // Hand drive synthesis products to the caller (exp ownership transfers, never deinit).
+    return synthesized;
+}
 
-    // -- synthesis time (appends; re-fetch reads, index writes) --
-    const usize_ty = Type.fromInterned(.usize_type);
-    const u32_ty = Type.fromInterned(.u32_type);
-    const bytes_ptr_ref = Air.internedToRef((try pt.ptrType(.{
-        .child = .u8_type,
-        .flags = .{ .size = .many },
-    })).toIntern());
-    const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(state_union_ty)).toIntern());
-    const result_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(result_ty)).toIntern());
-    const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
-    const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
-    const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(
-        try pt.optionalType(anyopaque_ptr_ty.toIntern()),
-    )).toIntern());
-    const resuming_tag = try actorFieldRef(pt, tag_ty, z_state_resuming);
-    const yielded_tag = try actorFieldRef(pt, tag_ty, z_state_yielded);
-    // The gate and its mutex live in `actorRetTyOf`; this route adds only the step-specific log.
-    // A drive sees a task value only after a spawn resolved its actor, and that rewrite sets the
-    // flow type first, so a miss would mean the front end changed that order.
-    const actor_ty = actorRetTyOf(zcu) orelse {
+/// Actor return type a drive compares against, or null when this body cannot build a drive.
+///
+/// `actorRetTyOf` owns the gate and its mutex; this route adds only the step name. The value is read
+/// once and carried: the slot is per compilation and another function's lowering may set it, so a
+/// second read late in the synthesis could name a different actor.
+fn driveActorRetTy(zcu: *Zcu, task_ref: Air.Inst.Ref) ?Type {
+    return actorRetTyOf(zcu) orelse {
+        // A drive only ever sees a task value after a spawn resolved its actor, and that rewrite
+        // sets the flow type first, so a miss would mean the front end changed that order.
         log.debug("decline step=drive-no-actor-ret t={}", .{@intFromEnum(task_ref)});
         return null;
     };
-    const actor_yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
-    // Zero-width ResumeArg (void/struct{}) has no payload to store; set only the tag
-    // (LLVM has nothing to move).
-    const arg_ty = view.typeOf(arg_ref, ip);
-    const need_arg_payload = (try abiSizeOrFail(pt, "drive-arg-size", arg_ty)) != 0;
+}
 
-    var writer = LowerWriter{ .sema = sema };
-    var synthesized: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    // drive guard (the driver/state pairing rule, fail-fast): resume admits only
-    // .yielded states; cancel admits only .yielded states (already-set skip branches live
-    // outside, see expandCancelOne). Everything else
-    // (.spawning/.resuming/.done/.canceled) -> safety panic (.reached_unreachable).
-    // Synthesize a safetyPanic call, not a bare .unreach: bare .unreach is only an
-    // `unreachable` instruction at the LLVM layer (llvm.zig airUnreach) with no panic
-    // call - LLVM keeps the panic path only on seeing `call panic; unreachable`; pure
-    // unreach blocks may be pruned as unreachable (guard probes prove by passing:
-    // terminal re-drives landing in pure unreach blocks get silently skipped).
-    // Isomorphic with Sema.zirUnreachable: safetyPanic(.reached_unreachable) when
-    // wantSafety. Official semantics: Debug/ReleaseSafe -> panic; ReleaseFast/ReleaseSmall
-    // -> bare .unreach (zero cost, UB). The pass layer has no Block (no want_safety
-    // override); decide by function-level optimizeMode (@setRuntimeSafety fine-grained
-    // override not yet supported, see Sema.wantSafety). t is *Task: state_p taken straight
-    // through the state field (the drive side knows the Task type, no side table needed).
-    // Official-semantics gate: synthesize panic calls only in safety mode (isomorphic
-    // with Sema.analyzeUnreachable conditions).
+/// Drive guard: a drive proceeds only from `.yielded` (resume and cancel agree; the cancel road's
+/// already-set skip branches live in `expandCancelOne`). Every other state -- `.spawning`,
+/// `.resuming`, `.done`, `.canceled` -- traps the way a source-level `unreachable` does.
+///
+/// Returns the task's state field pointer, which the rest of the sequence and the terminal emitter
+/// write through: the address is fixed once the spawn allocated the task, and the drive side knows
+/// the `Task` type from its own decode, so no side table is involved.
+///
+/// Membership: the field pointer, its load, the tag read and the wrapping `block` join `out`. The
+/// panic call, the sealing `unreach`, the join branch and the dual-arm branch do not -- they are
+/// reachable through that block's body, and rooting them here as well would duplicate them into a
+/// second body and strand the arms.
+///
+/// The panic is a synthesized `call` followed by `unreach`, never a bare `unreach`. At the LLVM
+/// layer a bare `unreach` is a single `unreachable` instruction with no call, and LLVM keeps a panic
+/// path only after seeing `call panic; unreachable`; a block holding nothing but the terminator may
+/// be pruned as unreachable (the guard probes prove this by passing: a terminal re-drive landing in
+/// such a block is silently skipped). Isomorphic with `Sema.zirUnreachable`, which picks
+/// `safetyPanic(.reached_unreachable)` when `wantSafety` is set: Debug and ReleaseSafe panic,
+/// ReleaseFast and ReleaseSmall keep the bare `unreach` (zero cost, undefined behavior). The pass
+/// layer has no `Block` and therefore no `@setRuntimeSafety` override to honor, so the function's
+/// optimize mode decides -- the coarse half of `Sema.wantSafety`.
+fn emitDriveGuard(
+    writer: *LowerWriter,
+    pt: Zcu.PerThread,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    decode: *const DriveDecode,
+) Zcu.SemaError!Air.Inst.Index {
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const sema = writer.sema;
+    const gpa = zcu.gpa;
     const want_safety = switch (zcu.optimizeMode()) {
         .Debug, .ReleaseSafe => true,
         .ReleaseFast, .ReleaseSmall => false,
     };
-    // The task address is fixed once the spawn allocated it, so one pointer to the state field
-    // serves both the guard and the sequence below.
-    const state_ptr_idx = try writer.appendFieldPtr(state_ptr_ref, task_ref, z_task_field_state);
-    try synthesized.append(gpa, state_ptr_idx);
+    const state_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(decode.state_union_ty)).toIntern()),
+        decode.task_ref,
+        z_task_field_state,
+    );
+    try out.append(gpa, state_ptr_idx);
     const guard_state_value = try writer.appendLoad(
-        Air.internedToRef(state_union_ty.toIntern()),
+        Air.internedToRef(decode.state_union_ty.toIntern()),
         state_ptr_idx.toRef(),
     );
-    try synthesized.append(gpa, guard_state_value);
+    try out.append(gpa, guard_state_value);
     const guard_tag_idx = try writer.appendInstIndex(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef(tag_ty.toIntern()),
+        .ty = Air.internedToRef(decode.tag_ty.toIntern()),
         .operand = guard_state_value.toRef(),
     } } });
-    try synthesized.append(gpa, guard_tag_idx);
+    try out.append(gpa, guard_tag_idx);
+    const yielded_tag = try actorFieldRef(pt, decode.tag_ty, z_state_yielded);
     const guard_is_yielded = try writer.appendCmpEq(guard_tag_idx.toRef(), yielded_tag);
-    try synthesized.append(gpa, guard_is_yielded);
+    try out.append(gpa, guard_is_yielded);
     const guard_block = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
         .payload = 0,
     } } });
-    // Bad arm: safety panic call (reached_unreachable) + unreach sealing the tail -
-    // isomorphic with Sema.zirUnreachable (safetyPanic when wantSafety; llvm.zig
-    // airUnreach confirms a bare .unreach is only an `unreachable` instruction with no
-    // panic call, prunable by LLVM). panic_fn taken from builtin
-    // (ensureMemoizedStateUpToDate called straight from the pass layer, equivalent to
-    // Sema.getPanicIdFunc's inner half; declareDependency is a no-op off-incremental, so
-    // skipped); .call hand-synthesized (0 args, actor re-call isomorphic appendInstIndex
-    // written directly, no Block needed).
+    // The panic entry comes straight from builtin: the pass layer calls
+    // `ensureMemoizedStateUpToDate` itself, which is the inner half of `Sema.getPanicIdFunc`, and
+    // the `declareDependency` half is a no-op off-incremental. The `.call` is hand-synthesized with
+    // zero arguments, the same shape the actor re-call uses.
     const guard_panic_call: ?Air.Inst.Index = blk: {
         if (!want_safety) break :blk null;
         if (!zcu.backendSupportsFeature(.panic_fn)) break :blk null;
@@ -3697,130 +3723,191 @@ fn driveActorInner(
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{guard_cond_br}));
         setPayload(sema, guard_block, guard_block_extra);
     }
-    try synthesized.append(gpa, guard_block);
-    // Set state to .resuming (transient; rewritten to yielded/done by ActorRet after the
-    // re-call returns).
-    const resume_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), resuming_tag);
-    try synthesized.append(gpa, resume_state_idx);
-    if (need_arg_payload) {
-        const payload_ptr_idx = try writer.appendFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
-            state_ptr_idx.toRef(),
-            z_state_resuming,
-        );
-        const arg_store_idx = try writer.appendStore(payload_ptr_idx.toRef(), arg_ref);
-        try synthesized.appendSlice(gpa, &.{ payload_ptr_idx, arg_store_idx });
-    }
-    // Derive the frame offset from the alignment the spawn stored in the head:
-    // `alignForward(S, A) = ((S - 1) | (A - 1)) + 1` with `S = @sizeOf(@Task())`. Reading a
-    // stored offset back would cost the same load but keep two definitions of the layout;
-    // recomputing from the frame type is impossible here: `@Task()` is one type per compilation
-    // (`std.ztask.Task(Context, Result, ResumeArg)` read from the root context), while a frame
-    // belongs to one actor instantiation, so the head cannot name the frame it was allocated with.
-    // The or-shape needs no wrapping arithmetic (`A >= 1`, so `A - 1` cannot underflow).
+    try out.append(gpa, guard_block);
+    return state_ptr_idx;
+}
+
+/// Move the task into `.resuming` and hand the resume argument to the actor.
+///
+/// The tag is transient: the actor's return path rewrites it to `.yielded` or `.done` once the
+/// re-call returns. The argument goes into the state union's `.resuming` payload, and only when it
+/// occupies bytes: a zero-width `ResumeArg` (`void`, `struct {}`) has nothing to move.
+fn emitDriveResumeStore(
+    writer: *LowerWriter,
+    pt: Zcu.PerThread,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    decode: *const DriveDecode,
+    state_ptr_idx: Air.Inst.Index,
+) Zcu.SemaError!void {
+    const zcu = pt.zcu;
+    const gpa = zcu.gpa;
+    const arg_ty = airViewOf(writer.sema).typeOf(decode.arg_ref, &zcu.intern_pool);
+    // Measure before creating anything: a size failure is not a shape mismatch, it propagates and
+    // aborts the pass, and the AIR should not be left holding half a store when the measurement
+    // itself cannot complete.
+    const need_arg_payload = (try abiSizeOrFail(pt, "drive-arg-size", arg_ty)) != 0;
+    const resume_state_idx = try writer.appendSetUnionTag(
+        state_ptr_idx.toRef(),
+        try actorFieldRef(pt, decode.tag_ty, z_state_resuming),
+    );
+    try out.append(gpa, resume_state_idx);
+    if (!need_arg_payload) return;
+    const payload_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
+        state_ptr_idx.toRef(),
+        z_state_resuming,
+    );
+    const arg_store_idx = try writer.appendStore(payload_ptr_idx.toRef(), decode.arg_ref);
+    try out.appendSlice(gpa, &.{ payload_ptr_idx, arg_store_idx });
+}
+
+/// What the actor re-call carries after the task handle: the frame the actor reads its parameters
+/// from and writes its locals into, and the slot it writes its result through (a typed null when the
+/// result type is `void`).
+const RecallOperands = struct {
+    frame: Air.Inst.Ref,
+    result: Air.Inst.Ref,
+};
+
+/// The two pointers the actor re-call carries, in the shape its ABI triple expects.
+///
+/// The frame offset is derived from the alignment the spawn stored in the head, with
+/// `alignForward(S, A) = ((S - 1) | (A - 1)) + 1` and `S = @sizeOf(@Task())`. Reading a stored offset
+/// back would cost the same load but keep two definitions of the layout, and recomputing it from the
+/// frame type is impossible here: `@Task()` is one type per compilation
+/// (`std.ztask.Task(Context, Result, ResumeArg)` read from the root context), while a frame belongs
+/// to one actor instantiation, so the head cannot name the frame it was allocated with. The or-shape
+/// needs no wrapping arithmetic: `A >= 1`, so `A - 1` cannot underflow.
+///
+/// The result slot takes the same shape as a spawn's: a `void` result passes a typed null, anything
+/// else the address of the state union's `.done` payload, wrapped in the same optional so the actor
+/// sees one parameter type on both roads.
+fn emitDriveCalleeOperands(
+    writer: *LowerWriter,
+    pt: Zcu.PerThread,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    decode: *const DriveDecode,
+    state_ptr_idx: Air.Inst.Index,
+) Zcu.SemaError!RecallOperands {
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const sema = writer.sema;
+    const gpa = zcu.gpa;
+    const usize_ty = Type.fromInterned(.usize_type);
+    const u32_ty = Type.fromInterned(.u32_type);
+    const bytes_ptr_ref = Air.internedToRef((try pt.ptrType(.{
+        .child = .u8_type,
+        .flags = .{ .size = .many },
+    })).toIntern());
     const alloc_align_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
-        task_ref,
+        decode.task_ref,
         z_task_field_alloc_align,
     );
-    try synthesized.append(gpa, alloc_align_ptr_idx);
-    // The head keeps the alignment in 32 bits; the byte arithmetic below is pointer-sized,
-    // so it is widened once here.
+    try out.append(gpa, alloc_align_ptr_idx);
+    // The head keeps the alignment in 32 bits; the byte arithmetic below is pointer-sized, so it is
+    // widened once here.
     const alloc_align_u32_idx = try writer.appendLoad(
         Air.internedToRef(u32_ty.toIntern()),
         alloc_align_ptr_idx.toRef(),
     );
-    try synthesized.append(gpa, alloc_align_u32_idx);
+    try out.append(gpa, alloc_align_u32_idx);
     const alloc_align_value_idx = try writer.appendIntcast(
         Air.internedToRef(usize_ty.toIntern()),
         alloc_align_u32_idx.toRef(),
     );
-    try synthesized.append(gpa, alloc_align_value_idx);
-    // Fresh view: the appends above may have reallocated the instruction backing (never hold
-    // a view across appends). The handle is a task *pointer*; the size the derivation needs
-    // is the struct's.
-    const task_ty = airViewOf(sema).typeOf(task_ref, ip).childType(zcu);
+    try out.append(gpa, alloc_align_value_idx);
+    // Fresh read: the appends above may have reallocated the instruction backing (never hold a read
+    // across appends). The handle is a task *pointer*; the size the derivation needs is the
+    // struct's.
+    const task_ty = airViewOf(sema).typeOf(decode.task_ref, ip).childType(zcu);
     const task_size = try abiSizeOrFail(pt, "drive-task-size", task_ty);
     const align_minus_one_idx = try writer.appendSub(
         alloc_align_value_idx.toRef(),
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
     );
-    try synthesized.append(gpa, align_minus_one_idx);
+    try out.append(gpa, align_minus_one_idx);
     const aligned_size_idx = try writer.appendOr(
         Air.internedToRef((try pt.intValue(usize_ty, task_size - 1)).toIntern()),
         align_minus_one_idx.toRef(),
     );
-    try synthesized.append(gpa, aligned_size_idx);
+    try out.append(gpa, aligned_size_idx);
     const frame_start_idx = try writer.appendAdd(
         aligned_size_idx.toRef(),
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
     );
-    try synthesized.append(gpa, frame_start_idx);
-    const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task_ref);
-    try synthesized.append(gpa, task_bytes_idx);
+    try out.append(gpa, frame_start_idx);
+    const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, decode.task_ref);
+    try out.append(gpa, task_bytes_idx);
     const frame_bytes_idx = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
         .ty = bytes_ptr_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_start_idx.toRef() }),
     } } });
-    try synthesized.append(gpa, frame_bytes_idx);
+    try out.append(gpa, frame_bytes_idx);
+    const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
+    const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
+    const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const frame_ptr_idx = try writer.appendBitcast(anyopaque_ptr_ref, frame_bytes_idx.toRef());
-    try synthesized.append(gpa, frame_ptr_idx);
-    // result slot (same shape as spawn: void passes typed null; non-void takes the
-    // state.done payload).
-    const result_ref: Air.Inst.Ref = if (result_ty.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
-        const result_ptr_idx = try writer.appendFieldPtr(result_ptr_ref, state_ptr_idx.toRef(), z_state_done);
-        try synthesized.append(gpa, result_ptr_idx);
+    try out.append(gpa, frame_ptr_idx);
+    const result_ref: Air.Inst.Ref = if (decode.result_ty.toIntern() == .void_type)
+        Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern())
+    else blk: {
+        const result_ptr_idx = try writer.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(decode.result_ty)).toIntern()),
+            state_ptr_idx.toRef(),
+            z_state_done,
+        );
+        try out.append(gpa, result_ptr_idx);
         const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ref, result_ptr_idx.toRef());
-        try synthesized.append(gpa, result_any_ptr);
+        try out.append(gpa, result_any_ptr);
         const wrapped_optional = try writer.appendWrapOptional(
-            Air.internedToRef((try pt.optionalType(anyopaque_ptr_ty.toIntern())).toIntern()),
+            Air.internedToRef(opt_anyopaque_ty.toIntern()),
             result_any_ptr.toRef(),
         );
-        try synthesized.append(gpa, wrapped_optional);
+        try out.append(gpa, wrapped_optional);
         break :blk wrapped_optional.toRef();
     };
-    // Re-call the actor through the entry the spawn expansion stored. The callee is a
-    // runtime value here, so the call carries only the ABI triple: an actor's leading
-    // user params live in the frame (the spawn/z_call first entry stores them there) and
-    // the ABI narrowing dropped them from the prototype, hence the erased entry type
-    // (`is_z_fn` false: no skipping, three args exactly).
+    return .{ .frame = frame_ptr_idx.toRef(), .result = result_ref };
+}
+
+/// Re-call the actor through the entry the spawn expansion stored in the head.
+///
+/// The callee is a runtime value here, so the call carries only the ABI triple: an actor's leading
+/// user parameters live in the frame (the spawn and `z_call` first entries store them there), and the
+/// ABI narrowing dropped them from the prototype -- hence the erased entry type, which is not a
+/// `z_fn` (no skipping, exactly three arguments).
+fn emitDriveRecall(
+    writer: *LowerWriter,
+    pt: Zcu.PerThread,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    decode: *const DriveDecode,
+    operands: RecallOperands,
+) Zcu.SemaError!Air.Inst.Index {
+    const zcu = pt.zcu;
+    const sema = writer.sema;
+    const gpa = zcu.gpa;
     const entry_ptr_idx = try writer.appendFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(entry_ty)).toIntern()),
-        task_ref,
+        Air.internedToRef((try pt.singleMutPtrType(decode.entry_ty)).toIntern()),
+        decode.task_ref,
         z_task_field_entry,
     );
-    try synthesized.append(gpa, entry_ptr_idx);
-    const entry_val_idx = try writer.appendLoad(Air.internedToRef(entry_ty.toIntern()), entry_ptr_idx.toRef());
-    try synthesized.append(gpa, entry_val_idx);
+    try out.append(gpa, entry_ptr_idx);
+    const entry_val_idx = try writer.appendLoad(
+        Air.internedToRef(decode.entry_ty.toIntern()),
+        entry_ptr_idx.toRef(),
+    );
+    try out.append(gpa, entry_val_idx);
     const call_pay = try sema.addExtra(Air.Call{ .args_len = 3 });
     try sema.air_extra.ensureUnusedCapacity(gpa, 3);
-    sema.air_extra.appendAssumeCapacity(@intFromEnum(task_ref));
-    sema.air_extra.appendAssumeCapacity(@intFromEnum(frame_ptr_idx.toRef()));
-    sema.air_extra.appendAssumeCapacity(@intFromEnum(result_ref));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(decode.task_ref));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(operands.frame));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(operands.result));
     const recall_idx = try writer.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
         .operand = entry_val_idx.toRef(),
         .payload = call_pay,
     } } });
-    try synthesized.append(gpa, recall_idx);
-    // State branch (Sema native-if isomorphic: outer + dual-arm br, EXP-B spawn0 case
-    // discipline).
-    const is_yielded_idx = try writer.appendCmpEq(recall_idx.toRef(), actor_yielded_ref);
-    try synthesized.append(gpa, is_yielded_idx);
-    const outer_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
-        .ty = .void_type,
-        .payload = 0,
-    } } });
-    try synthesized.append(gpa, outer_block_idx);
-    try emitTerminalSequence(sema, pt, &writer, decode.tag_ty, .{
-        .outer_block_idx = outer_block_idx,
-        .is_yielded_idx = is_yielded_idx,
-        .state_ptr_idx = state_ptr_idx,
-        .task_ref = task_ref,
-        .ctx_ty = decode.ctx_ty,
-        .with_canceling = true,
-    });
-    // Hand drive synthesis products to the caller (exp ownership transfers, never deinit).
-    return synthesized;
+    try out.append(gpa, recall_idx);
+    return recall_idx;
 }
 
 // ==== Pseudo-instruction location and write-back ====
