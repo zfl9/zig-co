@@ -320,6 +320,7 @@ const TaskHead = struct {
 };
 
 // ==== AIR reader, setters and rejection gates ====
+
 /// AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so
 /// logic functions below stay on the semantic backbone. Port touches this section.
 /// Views rebuild on every call: appends may reallocate, never hold one across appends.
@@ -865,6 +866,7 @@ fn emitTerminalSequence(
 }
 
 // ==== Pass entry, frame layout and prologue ====
+
 /// Base interned types/refs the flat emitter derives once at entry (drive/spawn derive
 /// their own - the member set differs). Pure intern-pool values: derive once, then unwrap
 /// only the members used here. The mutex for the actor ret type lives in actorRetTyOf
@@ -1733,6 +1735,7 @@ fn surveyBodyMembers(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bo
 }
 
 // ==== Composite call and union helpers ====
+
 /// Synthesize a compositor child call (callee + owned user args + the hidden triple;
 /// params share the source with inner).
 fn compChildCall(
@@ -1916,6 +1919,7 @@ const ZSite = struct {
 };
 
 // ==== Operand walker: find, replace, verify ====
+
 /// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
 /// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
 /// `Ref` fields by reflection, so an operand slot cannot be skipped or invented; layer-2
@@ -2542,6 +2546,7 @@ test "the narrow window table names each tag once and stays inside the payload" 
 }
 
 // ==== Self-verification asserts ====
+
 /// One cancel drain: the `z_call` site whose cancel arm runs it, and the `air_extra` range that
 /// holds its members. Sema records one per site while it analyzes the body, behind `comp.mutex`,
 /// and the expansion roads re-point a range when they splice a drain (the members themselves are
@@ -2824,6 +2829,7 @@ fn assertEmitOrder(
 }
 
 // ==== Body survey and its index tables ====
+
 /// Rollback hygiene: drop this function's frame registration (template keys go too;
 /// layouts belong to rejected bodies, never reused downstream).
 fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
@@ -4790,6 +4796,7 @@ fn spawnSynthesisTag(sema: *const Sema, inst: Air.Inst.Index) bool {
 }
 
 // ==== LowerWriter and emission helpers ====
+
 /// AIR append writer (hook points have no Block context; operate on sema arrays
 /// directly).
 const LowerWriter = struct {
@@ -5083,6 +5090,7 @@ const LowerWriter = struct {
 };
 
 // ==== Plan layer: tag sets, plans and analyses ====
+
 // The one lowering road for a z_fn body: build a plan from the survey, then lay the bodies down.
 // Building a plan appends nothing to the AIR, so a decline rolls the body back untouched -- and
 // then fails the compilation, naming the decline: there is no second road to hand the shape to.
