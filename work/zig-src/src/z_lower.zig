@@ -8481,44 +8481,11 @@ fn verifyEmittedBody(
         }
         pos_of.set(inst, @intCast(pos));
     }
-    // A pointer the pass takes out of a frame slot may not claim more alignment than the frame has:
-    // it arrives as the byte slice spawn_alloc returned, and the result pointer a callee writes
-    // through points into its caller's frame for the same reason. An aligned claim is a lie LLVM
-    // acts on, and for a `@Vector` slot it becomes an aligned move that faults as soon as the
-    // buffer lands low (pinned by tests/vector-shuffle-splat.zig and tests/shuffle-const-bound.zig). The frame base cast is not checked
-    // itself, since nothing dereferences it: every field pointer taken from it is, which is how the
-    // pass reaches its slots. The arm path casts the frame again per arm and is not covered here;
-    // it takes the same pointer types from the same place. Keep the check: the allocation is now
-    // requested with the alignment of its type, so a slot pointer claiming anything the frame does
-    // not guarantee is a regression, and aligning the frame itself is the recorded open decision.
-    //
-    // NOTE: the walk deliberately stops at the pointers the pass itself takes from the frame base.
-    // Following it through user `bitcast`s would flag pointer types the program asked for, for
-    // locals that live in the frame: a `*@Vector(4, u32)` from a promoted local claims the vector
-    // alignment the source language promises. That claim is true by construction now -- the frame
-    // offset is padded to the frame's alignment and the allocation base carries it -- so this check
-    // demands the natural type, and a byte-aligned placeholder no longer satisfies it.
-    // A site that builds the placeholder fails here rather than at the first misaligned access
-    // (pinned by tests/vector-value-cross.zig).
-    const zcu = sema.pt.zcu;
-    for (body) |inst| {
-        const frame_field = switch (tagOf(sema, inst)) {
-            .struct_field_ptr => blk: {
-                const field = view.extraData(Air.StructField, dataOf(sema, inst).ty_pl.payload).data;
-                const base = field.struct_operand.toIndexAllowNone() orelse break :blk false;
-                break :blk base == frame_base;
-            },
-            else => false,
-        };
-        const is_result_ptr = if (result_ptr) |idx| inst == idx else false;
-        if (!frame_field and !is_result_ptr) continue;
-        const ty = view.typeOfIndex(inst, &zcu.intern_pool);
-        const want = try naturalPtrType(sema.pt, ty.childType(zcu));
-        if (ty.toIntern() != want.toIntern()) {
-            log.debug("decline step=emit-verify-slot-align tag={s}", .{@tagName(tagOf(sema, inst))});
-            return false;
-        }
-    }
+    // The slot pointers may not claim more alignment than the frame guarantees: an aligned claim is
+    // a lie LLVM acts on, and for a `@Vector` slot it becomes an aligned move that faults as soon as
+    // the buffer lands low. The rule and its stop condition are in `verifySlotAlign`.
+    if (!try verifySlotAlign(sema, body, frame_base, result_ptr)) return false;
+
     // Roads between blocks, built once. The visibility test below asks about a use's block and a
     // definition's block for every operand it walks, and rescanning a block per question is what
     // made this check quadratic in the instruction count.
@@ -8610,6 +8577,53 @@ fn verifyEmittedBody(
                 });
                 return false;
             }
+        }
+    }
+    return true;
+}
+
+/// Every pointer the pass takes out of the frame must claim exactly the alignment the frame
+/// guarantees, and nothing more.
+///
+/// The frame arrives as the byte slice `spawn_alloc` returned, and the result pointer a callee writes
+/// through points into its caller's frame for the same reason. The frame base cast is not checked
+/// itself, since nothing dereferences it: every field pointer taken from it is, which is how the
+/// pass reaches its slots. The arm path casts the frame again per arm and is not covered here; it
+/// takes the same pointer types from the same place. Keep the check: the allocation is now requested
+/// with the alignment of its type, so a slot pointer claiming anything the frame does not guarantee
+/// is a regression, and aligning the frame itself is the recorded open decision.
+///
+/// NOTE: the walk deliberately stops at the pointers the pass itself takes from the frame base.
+/// Following it through user `bitcast`s would flag pointer types the program asked for, for locals
+/// that live in the frame: a `*@Vector(4, u32)` from a promoted local claims the vector alignment
+/// the source language promises, and that claim is true by construction -- the frame offset is
+/// padded to the frame's alignment and the allocation base carries it. So the demand is the natural
+/// type, which a byte-aligned placeholder no longer satisfies; a site that builds the placeholder
+/// fails here rather than at the first misaligned access (`tests/vector-value-cross.zig`).
+fn verifySlotAlign(
+    sema: *Sema,
+    body: []const Air.Inst.Index,
+    frame_base: Air.Inst.Index,
+    result_ptr: ?Air.Inst.Index,
+) Zcu.SemaError!bool {
+    const zcu = sema.pt.zcu;
+    const view = airViewOf(sema);
+    for (body) |inst| {
+        const from_frame = switch (tagOf(sema, inst)) {
+            .struct_field_ptr => blk: {
+                const field = view.extraData(Air.StructField, dataOf(sema, inst).ty_pl.payload).data;
+                const base = field.struct_operand.toIndexAllowNone() orelse break :blk false;
+                break :blk base == frame_base;
+            },
+            else => false,
+        };
+        const is_result_ptr = if (result_ptr) |idx| inst == idx else false;
+        if (!from_frame and !is_result_ptr) continue;
+        const ty = view.typeOfIndex(inst, &zcu.intern_pool);
+        const want = try naturalPtrType(sema.pt, ty.childType(zcu));
+        if (ty.toIntern() != want.toIntern()) {
+            log.debug("decline step=emit-verify-slot-align tag={s}", .{@tagName(tagOf(sema, inst))});
+            return false;
         }
     }
     return true;
