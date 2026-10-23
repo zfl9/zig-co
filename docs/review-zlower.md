@@ -1885,6 +1885,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `3e079545` | D108 | 读 drive 时消掉三处重复（`actorRetTyOf`、单一 state 指针、`abiSizeOrFail`）；线性流契约的结构化改法待排 |
 | `f81a51f5` | D108 (a) | 合成拆成五个步骤，每步自持它造的指令与 `append`；`emitDriveSequence` 263 → 36 行；前置 ref 下沉 ⇒ `DriveRefs` 候选作废 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
+| `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
 | `adb87eaf` | D100 | 做 pin 时发现：词汇表漏 `std.ztask` 一族（四条守卫在门外，含 `@Task()` 链上的四条）；两个候选待裁 |
 | `5e035077` | D100 处置 | 裁定 (a)：词汇表加 `std[.]ztask`，实测 45→**51** 条（比候选多两条）；六条全部 allowlist ＋ pin（五条 source、一条 `tests/actor-ret-encoding.zig`）；新 pin 形式 `pin: tests/…` |
@@ -5365,17 +5366,22 @@ append）」和「synthesis（append，读必须按索引重取）」拼在一�
 - 另把入口改名为 `emitDriveSequence`（`b02bc076`，原名 `driveActorInner` 无对应 outer，且新家族四个
   兄弟都以 `emitDrive` 开头），全仓活引用一次扫完。
 
-遗留：(b) 仍开；(c) 作废。**同类候选（读时新发现）**：`expandSpawnOne` 的合成前导仍是同一形状（
+遗留：**(b) 已落地（`4d8de9b1`）**：`Sema.wantSafetyByMode` 成为模式级判据的唯一家，`Block.wantSafety`
+（加 scope 覆盖 ＋ comptime 短路）、`Block.wantSafeTypes`（只加 scope 覆盖）、pass 的守卫三处都改调它；
+差异只剩在调用点：pass 没有 `Block`，所以 `@setRuntimeSafety(false)` 里的驱动仍会被守卫 —— 这句已写在调用处
+而不是括号里。新单测钉四个模式的方向（unit **69 → 70**）。后端与 `c.zig` 仍各自持一份表（它们自己决定
+codegen，不在本条范围）。(c) 作废。**同类候选**：`expandSpawnOne` 的合成前导仍是同一形状（
 `state_ptr_ref`／`result_ptr_ref`／`opt_anyopaque_null_ref` 一整排前置 ref，然后一大段线性 append），
 本轮的拆法可直接搬；但它是 303 行、且一半是首驱动（first-drive）分支，需要单独一轮读。
 
-验证口径（2026-10-23，本机全量）：重建通过（`--incremental`；`.zig-cache` 4117M 超 4096M 上限，触发
-整体重编 6m30s；指纹 `b7283187…`），四条腿归位：tests **558/558**、reject **70/70 ＋ 23 闸（exit 0）**、
-unit **69/69**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。两个读数变化都该变：
+验证口径（2026-10-23，本机全量，两次）：(a) 后重建 `b7283187…`（`.zig-cache` 超限整体重编 6m30s）；
+(b) 后重建 `45369f65…`（3m13s）。四条腿（(b) 后重跑）：tests **558/558**、reject **70/70 ＋ 闸 exit 0**、
+unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。两个读数变化都该变：
 
 - 审计 impure scope 68 → **72**：新增四个 append 方法（`emitDriveGuard`／`emitDriveResumeStore`／
-  `emitDriveCalleeOperands`／`emitDriveRecall`），与内联时同责；`driveActorRetTy` 不 append，故不计。
+  `emitDriveCalleeOperands`／`emitDriveRecall`），与内联时同责；`driveActorRetTy` 不 append，故不计；(b)
+  不再改变这个数。
 - `z renderings` 与基线逐字相同（`z_call=5 z_condbr=21 z_yield=12`）：D95 地板仍拿得到真读数，
-  说明拆分没有把驱动打印臂漏出审计。
+  说明两次改动都没把驱动打印臂漏出审计。
 
-据此 D108 的 (a) 收尾：契约已是结构（每步自持），不再是“某人某天读过一遍”。
+据此 D108 的 (a)(b) 收尾：契约已是结构（每步自持），规则已只有一个家。
