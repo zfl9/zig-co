@@ -142,29 +142,31 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `da8d287dd2b00c07d25a23e3a321af9ce01283fae238eb1dc0526b3d64d4f701`
+指纹 `9bf8ad5343a2e0f5eebc5b74cba87414c1dd85c66cf2919ef7542198e7b598b6`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比；
-2026-10-23 `615580de`（operand audit 去掉 z tag 豁免）重建后**全量四条腿**重测并刷新；
-上一棵全量树是 `fb6fbf3c…`）：
+2026-10-23 `bffc33c9`（`dev.zig` 的 comptime 分类断言）重建后**全量四条腿**重测并刷新；
+上一棵全量树是 `da8d287d…`）：
 
-本批只动审计面：`z_lower.zig` 的 `auditSkips` 不再跳过六个值操作数 z tag（实验读数：z 渲染 0 → 38、
-分歧 0），并给门加了"`z_condbr` 零渲染即 FAIL"的下限。审计是 opt-in（`ZIG_CO_AUDIT_AIR_OPERANDS`），
-不改编译器输出，但它在编译路径上，所以按纪律仍全量四条腿重测。更早的 `fb6fbf3c…`（改名树）与
-`fbc9e190…` 的读数见下方历史条目，不与本棵树混引。
+本批两件事，都是把"造不出读数的决策"变成可检的形状：`env.supports(.llvm_only, …)` 的两个被剪族族
+（`*_backend`/`*_linker`）从"新成员默认开"改成"未分类就编不过"（comptime 反射枚举，三组副本变异
+验证有牙）；`zig_llvm.cpp` 的 `assertions_on` 从"零读数"变成闸二十一（旗标恒真、不在任何 `#if` 内、
+两个 `VerifierPass()` 各自被它前一行门住）。两条都不改程序语义，但都在编译路径上，按纪律全量四条腿
+重测。更早的 `da8d287d…`／`fb6fbf3c…`／`fbc9e190…` 的读数见下方历史条目，不与本棵树混引。
 
 | 腿 | 读数 |
 |---|---|
 | 正例 | **557/557**（`./work/run-tests.sh`） |
-| 拒降 | **70/70 ＋ 20 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=45 covered=39 gaps=0 allowlisted=6` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | **70/70 ＋ 21 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=45 covered=39 gaps=0 allowlisted=6` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
 从 2026-10-22 的水线（`226f7441…`，拒降 67／闸 18）到本块的变化都属于"读数该变"的那一类：拒降 67 → **70**
 （D88 补三条钩子签名钉子）、闸 18 → **20**（新增 `check-duplicate-diagnostics.sh` 与
 `check-zon-z-keywords.sh`）、`uncovered` 1 → **0**（D86 的重复诊断消失）、`guards` 35 → **45**、
-`covered` 29 → **39**（D88 把 `ZTaskContext` 纳入清单）。`fbc9e190 → fb6fbf3c` 只是改名；
-`fb6fbf3c → da8d287d` 只动审计的跳过集与门限（opt-in 调试面），三条腿读数逐项相同，只有审计门多了一行
-`z renderings`。下面的日期条目是历史记录，不随本块刷新；引用旧条目时连指纹一起引。
+`covered` 29 → **39**（D88 把 `ZTaskContext` 纳入清单）；闸 20 → **21** 是 `check-ir-verifier.sh`。
+`fbc9e190 → fb6fbf3c` 只是改名；`fb6fbf3c → da8d287d` 只动审计的跳过集与门限（opt-in 调试面）；
+`da8d287d → 9bf8ad53` 只动 `dev.zig` 的分类断言与新增的门——三条腿读数逐项相同。
+下面的日期条目是历史记录，不随本块刷新；引用旧条目时连指纹一起引。
 
 四条腿在 2026-10-21 按同一指纹 `5bb61a85…` 逐条重测（该指纹是 D48 的谓词统一后的重建：正例 556，单元因新增两枚
 单测从 64 变 66；正例含 spawn 递归两例；探针腿的口径仍是 `perf-` 子集）；
@@ -265,3 +267,12 @@ D89 改 docstring（z tag 的打印臂也来自本 fork ⇒ 两侧同源）。D9
 即 FAIL（用旧形状的合成转录验证过有牙）。四条腿全量重测：正例 **557/557**、拒降 **70/70 ＋ 20 闸**、
 单元 **69/69**、探针 **8/8**。D95 处置节见台账；剩下三步是 `assertions_on` 源码门、D97 意图单测、
 D99 引拒降例。
+**2026-10-23（`9bf8ad53…`，D97 ＋ `assertions_on` 门）：** 两个"造不出读数"的决策变成可检形状。
+① `dev.zig` 加 comptime 断言（反射 `Feature`）：名字以 `_backend`/`_linker` 结尾的成员，`llvm_only`
+下必须答得与分类一致，否则**编不过**——把"上游新增后端默认开"的 open 失败方向关上；副本变异三组
+（未分类的 `amdgpu_backend`、backend 翻回 true、linker 翻回 true）逐组红。
+② 新门 `check-ir-verifier.sh`（闸二十一）：`assertions_on` 恒真、不在任何 `#if` 内、两个
+`VerifierPass()` 各自被它门住；六种变异（`#ifndef NDEBUG` 包裹、翻 false、删一个门、改名、站点进
+`#if 0`、重复定义）逐组红，文件缺失退 2。
+四条腿全量：正例 **557/557**、拒降 **70/70 ＋ 21 闸**、单元 **69/69**、探针 **8/8**。
+剩下：D99 引拒降例，D94 的 20 条第一轮表行。

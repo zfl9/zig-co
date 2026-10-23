@@ -1858,6 +1858,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `615580de` | D95 处置 | 跳过集窄到标签类；修后 z 渲染 0→38、分歧 0；新门限：`z_condbr` 零渲染即 FAIL（合成转录验证有牙） |
 | `1f9a08a2` | D96 | 判词已收回（2026-10-22 用户裁定设计如此）：行为不动，只要把理由写进不钉清单 |
 | `63e53aa8` | D97 | `llvm_only` 矩阵的 `else` 让上游新增后端特性默认开启；候选是 comptime 断言或意图单测 |
+| `bffc33c9` | D97 处置 | 改用 comptime 断言（反射 `Feature`）：未分类的 `*_backend`/`*_linker` 直接编不过；三组副本变异验证有牙 |
+| `22ae2f4c` | 评估 #4（`assertions_on` 零读数） | 新门 `check-ir-verifier.sh`：旗标恒真、不在任何 `#if` 内、两个 `VerifierPass()` 均被它门住；闸 20 → 21 |
 | `63e53aa8` | D98 | 已收回（2026-10-22）：`ice` 为 z_lower 私有且前缀指名 z_lower；上游无 ICE 助手，`panic` 合其惯用法 |
 | `63e53aa8` | D99 | allowlist 六条理由是散文，一条也没引到具体拒降例；候选：引 `rej-*` ＋ 门断言存在 |
 
@@ -4866,9 +4868,11 @@ deny-by-default（需特性分类），或加 comptime 断言把 `Feature` 枚�
 **2026-10-22 订正（用户裁定）**：上表第 2 项（D96）与第 4 项（D98）**撤回**，理由见两节尾部的改判段。
 剩下待做：① D95 实验；② `assertions_on` 源码门；③ D97 意图单测；④ D99 引拒降例。
 
-**2026-10-23 进展：① D95 已做完并落地（`615580de`）**。实验结论写进了 D95 的处置节：跳过集窄到标签类
-后 z 渲染 0→38、分歧 0；同时揭出审计点位于展开之后 ⇒ 能审的只有残留类，`z_condbr` 是唯一带值操作数的
-fork 自写打印臂（21 条）。门已加限：`z_condbr` 零渲染即 FAIL。剩下 ②③④ 不变。
+**2026-10-23 进展：① D95 已做完并落地（`615580de`）、③ D97 已落地（`bffc33c9`）、② `assertions_on`
+源码门已落地（`22ae2f4c`）。** 三条的读数写进各自的处置节：D95 跳过集窄到标签类后 z 渲染 0→38、分歧 0
+（并揭出审计点在展开之后）；D97 改用 comptime 断言而不是单测，把“上游新增后端默认开”从 open 变 closed；
+`assertions_on` 现在有门（恒真 ＋ 不在任何 `#if` 内 ＋ 两个 `VerifierPass()` 各自被它门住）。
+剩下 ④ D99 引拒降例，以及 D94 的 20 条第一轮表行。
 
 ## D97 `llvm_only` 矩阵的 `else` 分支让上游新增的后端特性默认开启 · 车门形状 · 低危
 
@@ -4884,7 +4888,32 @@ fork 自写打印臂（21 条）。门已加限：`z_condbr` 零渲染即 FAIL�
 却对未知后端默认放行。
 
 **处置候选**：(a) comptime 断言：反射 `Feature` 枚举，凡名字以 `_backend`/`_linker` 结尾的成员，都
-必须在显式名单里（约 20 行）；(b) 单测钉意图（弱一些，但能抓住"把某个后端改回 true"）。
+必须在显式名单里（约 20 行）；(b) 单测钉意图（弱一些，但能抓住“把某个后端改回 true”）。
+
+### D97 处置（2026-10-23，`bffc33c9`）
+
+选了 (a)，而且做得比候选更强：不是“在名单里”，而是**答错就编不过**。`dev.zig` 里加一个 comptime 块，
+用 `std.meta.fields(Feature)` 逐个反射：名字以 `_backend` 结尾的成员，`Env.supports(.llvm_only, f)`
+必须**恰好**在 `f == .llvm_backend` 时为 true；`_linker` 同理（只放 `.lld_linker`/`.macho_linker`）。
+其余特性不受影响——它们本来就应当落到 `full`（命令族一律保留），fallthrough 的**本意**没变，
+变的是两个被剪族族的默认方向：从 open 改成 closed。
+
+**为什么不用单测（候选 (b)）**：单测只能钉住“当前这 11 个后端/10 个链结器的答案”，而上游明天加一个
+`.amdgpu_backend` 时单测仍然全绿——它只能钉回归，不能钉**新成员**。comptime 断言在每一次构建都跑，
+所以带来新特性的人在拉代码的那一刻就被要求分类；这也正是把“结构断言写成结构检查”那条结论的重心。
+
+**负控（对 `dev.zig` 的副本，用真实文本编译）**：
+
+| 变异 | 结果 |
+| --- | --- |
+| 原样副本 | 编译通过（断言成立） |
+| 新增未分类的 `amdgpu_backend` | `error: z-pass backend slimming: classify this *_backend feature in Env.supports` |
+| 把 `.x86_backend` 从 false 表改成 `=> true` | 同上（backend） |
+| 把 `.elf_linker` 改成 `=> true` | `… classify this *_linker feature …` |
+
+副本取自真实文件（只把 `build_options` 导入换成 `pub const env: Env = .full;`，因为那是模块依赖），
+所以测到的是同一段代码文本，不是重写的影子实现。四条腿在重建后全量重测（正例 557、拒降 70 ＋ 21 闸、
+单元 69、探针 8），指纹 `9bf8ad53…`。
 
 ## D98 `Zcu/PerThread.zig` 的内部不变量用 `std.debug.panic`，与 Q1 的 `ice` 分桶不一致 · 错误身份 · 低危
 
