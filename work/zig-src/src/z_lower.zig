@@ -3193,9 +3193,6 @@ const Survey = struct {
     /// The first drain body's id; from here on the body table holds the drains and their nested
     /// bodies (the part of the tree the entry body cannot reach).
     drain_body_base: u32 = 0,
-    /// Instruction count at survey time. Everything Sema emitted is below this line;
-    /// lowering's own appends are above it (see isLive).
-    orig_inst_count: u32 = 0,
     complete: bool = true,
     /// First downgrade reason (sticky; resident for forensics).
     reason: Reason = .none,
@@ -3242,18 +3239,6 @@ const Survey = struct {
         return self.bodies.items[body_id].enclosing_loop;
     }
 
-    /// True when `inst` is a live instruction: a member of a walked body, or an index
-    /// appended by lowering itself (frame material, rejoin arms, ret copies). Sema's
-    /// instruction table is append-only: a superseded Sema-era index survives as an
-    /// abandoned slot whose Data is stale and which is not a member of any body. A flat
-    /// scan over the index range must skip those (visiting one can fabricate a reference
-    /// to a live instruction from undefined payload), while still visiting lowering's own
-    /// synthesized instructions - they are real and must receive slot rewrites too.
-    fn isLive(self: *const Survey, inst: Air.Inst.Index) bool {
-        if (self.body_of.contains(inst)) return true;
-        return @intFromEnum(inst) >= self.orig_inst_count;
-    }
-
     fn run(
         self: *Survey,
         sema: *const Sema,
@@ -3261,8 +3246,7 @@ const Survey = struct {
         main_body: []const Air.Inst.Index,
     ) Zcu.SemaError!void {
         const gpa = sema.gpa;
-        self.orig_inst_count = @intCast(sema.air_instructions.len);
-        try self.body_of.reset(gpa, self.orig_inst_count);
+        try self.body_of.reset(gpa, @intCast(sema.air_instructions.len));
         try self.bodies.append(gpa, .{
             .owner = null,
             .slot = .main,
