@@ -155,8 +155,8 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 | 腿 | 读数 |
 |---|---|
-| 正例 | **557/557**（`./work/run-tests.sh`） |
-| 拒降 | **70/70 ＋ 21 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=45 covered=39 gaps=0 allowlisted=6 pins=10` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 正例 | **558/558**（`./work/run-tests.sh`；D100 新增 `tests/actor-ret-encoding.zig`） |
+| 拒降 | **70/70 ＋ 21 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
@@ -284,3 +284,10 @@ D99 引拒降例。
 与两条 `ActorRet` 形状/序检查）根本不在清单里——与 D77 的 `@Task` 同一族，待裁定是否加词汇表。
 只有工具/文档变动，指纹不变；拒降腿重测 70/70 ＋ 21 闸。
 剩下：D94 的 20 条第一轮表行，D100 的裁定。
+**2026-10-23（`9bf8ad53…` 不变，D100 裁定 (a)）：** 词汇表加 `std[.]ztask`，实测清单 **45 → 51**（比候选
+多两条：`std.ztask.Task not found` 与 `std.ztask.spawn_alloc not found`，同在 `@Task()`/spawn 链上）。
+六条全部 allowlist ＋ pin（五条 `source:…has(…)`；枚举顺序那条改用正例 `tests/actor-ret-encoding.zig`
+——它断言 `ActorRet` 两个变体编码为 0/1，是那个 ABI 事实的正面陈述，重排枚举先在它这里红）。pin 因此多
+第三种形式 `pin: tests/<file>.zig`（验存在且仍带断言），改指不存在的用例已验 FAIL。
+读数：`guards=51 covered=39 gaps=0 allowlisted=12 pins=16`；正例 **558/558**；拒降 70/70 ＋ 21 闸。
+剩余：D94 的 20 条第一轮表行。

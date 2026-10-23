@@ -1864,6 +1864,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `63e53aa8` | D99 | allowlist 六条理由是散文，一条也没引到具体拒降例；候选：引 `rej-*` ＋ 门断言存在 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
 | `adb87eaf` | D100 | 做 pin 时发现：词汇表漏 `std.ztask` 一族（四条守卫在门外，含 `@Task()` 链上的四条）；两个候选待裁 |
+| `5e035077` | D100 处置 | 裁定 (a)：词汇表加 `std[.]ztask`，实测 45→**51** 条（比候选多两条）；六条全部 allowlist ＋ pin（五条 source、一条 `tests/actor-ret-encoding.zig`）；新 pin 形式 `pin: tests/…` |
 
 ## 覆盖表（第二轮）
 
@@ -4999,3 +5000,29 @@ allowlisted=6`——看不出任何变化。
 **候选**：(a) 词汇表加 `std\.ztask`，四条进清单并用 `pin: source:…` 形式allowlist（`guards` 45→49、
 `allowlisted` 6→10）；(b) 只把这一条记在这里，等换 `std` 的负控（`--zig-lib-dir` 指向缺 `ztask` 的 lib）
 真能造出来再一起做。判词：**(a) 成本 2 行词汇 ＋ 4 行 allowlist，但会改变保护面**，先记账等裁定。
+
+### D100 处置（2026-10-23，`5e035077`，用户裁定 (a)）
+
+做了 (a)，而实测出的数量比候选多：加 `std[.]ztask` 进词汇后清单从 **45 升到 51**，不是 45→49——除
+候选里那四条，同一链上还有 `std.ztask.Task not found`（`@Task()` 的头部类型 decl）与
+`std.ztask.spawn_alloc not found`（spawn 前导调用的分配器助手）。两条都在 `lib/std/ztask.zig` 里
+declared，所以同模式处理。
+
+**这六条都不可从用例面钉**：它们只在随仓发的 `lib/std/ztask.zig` 不再声明它所声明的时候触发，而拒降矩阵
+恒用本树 `std`。于是分两类钉：
+
+- 五条（模块/头部/枚举/助手查找）用 `pin: source:…has(…)`：`pub fn Task(`、`pub const ActorRet = enum {`、
+  `pub fn spawn_alloc(`；
+- 顺序那一条（`variants must be (yielded, done) in that order`）**改用真正可观测处钉**：新增正例
+  `tests/actor-ret-encoding.zig`，断言 `@intFromEnum(ActorRet.yielded) == 0` 与 `done == 1`。它是这个
+  ABI 事实的正面陈述，也是那条守卫成为"backstop"而不是"唯一报错点"的理由：重排枚举先在这个用例里红，
+  带着原因。
+
+因此 pin 新增第三种形式 `pin: tests/<file>.zig`（门验存在且仍带断言），带牙证明：把这条 pin 改指向不存在的
+用例 ⇒ `allowlist pin: FAIL -- tests/actor-ret-gone.zig does not exist`。
+
+**读数**：`guards=51 covered=39 gaps=0 allowlisted=12 pins=16`（原 45/39/0/6/10）；正例 +1 例（新用例单跑
+PASS），拒降 70/70 ＋ 21 闸。无源码改动，指纹不变（`9bf8ad53…`）。
+
+**一个未覆盖分支**："用例存在但没有断言"（`@panic|expect` 检测）今天是自明的：新用例一删体就会红，所以不再
+造额外变异证明。
