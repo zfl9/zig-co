@@ -1790,8 +1790,7 @@ fn genInst(cg: *CodeGen, inst: Air.Inst.Index) InnerError!void {
         // z-pass: unreachable here. Residues are reported or already expanded; the planted
         // `z_label`/`z_br`/`z_condbr` are the pass's flat CFG, implemented by LLVM alone
         // (this build compiles every other backend out).
-        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
-        .z_label, .z_br, .z_condbr => unreachable,
+        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty, .z_label, .z_br, .z_condbr => unreachable,
 
         .add => cg.airBinOp(inst, .add),
         .add_sat => cg.airSatBinOp(inst, .add),

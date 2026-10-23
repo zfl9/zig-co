@@ -689,8 +689,7 @@ pub fn categorizeOperand(
         // such body (`!Air.hasZTag`): the planted `z_label`/`z_br`/`z_condbr` are the pass's flat
         // label CFG, which this module does not model, and a residue pseudo-instruction only reaches
         // codegen when analysis already failed. Fail loud if the invariant breaks.
-        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
-        .z_label, .z_br, .z_condbr => unreachable,
+        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty, .z_label, .z_br, .z_condbr => unreachable,
     }
 }
 
@@ -992,8 +991,7 @@ fn analyzeInst(
         // such body (`!Air.hasZTag`): the planted `z_label`/`z_br`/`z_condbr` are the pass's flat
         // label CFG, which this module does not model, and a residue pseudo-instruction only reaches
         // codegen when analysis already failed. Fail loud if the invariant breaks.
-        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
-        .z_label, .z_br, .z_condbr => unreachable,
+        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty, .z_label, .z_br, .z_condbr => unreachable,
 
         .trap,
         .unreach,

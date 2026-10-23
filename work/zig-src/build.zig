@@ -285,8 +285,11 @@ pub fn build(b: *std.Build) !void {
             // commit hash, giving the dev version 0.15.2+ztask.<commit_hash>.
             const git_rev = b.runAllowFail(&[_][]const u8{
                 "git",
-                "-C", b.build_root.path orelse ".",
-                "rev-parse", "--short=9", "HEAD",
+                "-C",
+                b.build_root.path orelse ".",
+                "rev-parse",
+                "--short=9",
+                "HEAD",
             }, &code, .Ignore) catch {
                 break :v version_string;
             };
@@ -339,8 +342,11 @@ pub fn build(b: *std.Build) !void {
                 // `git rev-parse` so the dev version still carries a commit hash.
                 const git_rev = b.runAllowFail(&[_][]const u8{
                     "git",
-                    "-C", b.build_root.path orelse ".",
-                    "rev-parse", "--short=9", "HEAD",
+                    "-C",
+                    b.build_root.path orelse ".",
+                    "rev-parse",
+                    "--short=9",
+                    "HEAD",
                 }, &code, .Ignore) catch {
                     break :v version_string;
                 };

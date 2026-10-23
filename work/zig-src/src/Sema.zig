@@ -8204,8 +8204,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             .{},
         );
     } else {
-        ctx_ref = if (info.ctx_ty.toIntern() == .void_type) .void_value else
-            try sema.structInitEmpty(block, info.ctx_ty, src, src);
+        ctx_ref = if (info.ctx_ty.toIntern() == .void_type) .void_value else try sema.structInitEmpty(block, info.ctx_ty, src, src);
     }
     const spawn_eu_ref = Air.internedToRef(info.spawn_ret_ty.toIntern());
     const sa_eu_ty = sema.typeOf(sa_call);
@@ -8217,10 +8216,12 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // exists; same skeleton dance as the pass EXP-B outer block).
     const join_ref = try block.addInst(.{
         .tag = .block,
-        .data = .{ .ty_pl = .{
-            .ty = spawn_eu_ref,
-            .payload = undefined, // filled below
-        } },
+        .data = .{
+            .ty_pl = .{
+                .ty = spawn_eu_ref,
+                .payload = undefined, // filled below
+            },
+        },
     });
     // Fresh insts always materialize as indices; the join target needs Index form.
     const join_idx = join_ref.toIndexAllowNone() orelse unreachable;
