@@ -79,9 +79,13 @@ AIR_SRC = re.compile(
     r"borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|surveyBodyRef\(|getMainBody\("
 )
 # Reviewed slice-returning primitive (see slice_return): the handle read. Any other body-slice
-# return is a materialization hazard.
+# return is a materialization hazard. Both checks read the return type only: a parameter spelled
+# `[]const Air.Inst.Index` is a borrowed input the caller still owns, while the danger is handing
+# one back across an append. Searching the whole signature flagged every helper that took a body
+# right after a generic argument list (`...(Air.Inst.Index), main: []const Air.Inst.Index`).
 RET_SLICE_OK = {"get"}
-RET_SLICE = re.compile(r"\)\s*[^;{]*\??\[\]const Air\.Inst\.Index")
+RET_SLICE = re.compile(r"\??\[\]const Air\.Inst\.Index")
+RET_PARAMS_BODY_SLICE = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
 # carrier_slice support: a carrier type holds the body slice behind a name, so a helper can
 # return it without the return type ever spelling the slice out.
 BODY_SLICE_TXT = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
@@ -406,11 +410,33 @@ def main() -> int:
         return names
 
     carriers = collect_carriers()
+
+    def return_type(sig):
+        """Text after the parameter list's closing paren.
+
+        The slice hazard is the return type: a parameter that is itself a body slice is a borrow
+        the caller still owns (and the caller is where the append happens). Scanning the whole
+        signature instead made the check depend on how a parameter list was spelled.
+        """
+        start = sig.find("(")
+        if start < 0:
+            return sig[start:]
+        depth = 0
+        for i in range(start, len(sig)):
+            if sig[i] == "(":
+                depth += 1
+            elif sig[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    return sig[i + 1 :]
+        return sig[start:]
+
     for k, (name, s, e) in enumerate(scopes):
         if name in RET_SLICE_OK:
             continue
         sig = signature(k)
-        if RET_SLICE.search(sig):
+        ret = return_type(sig)
+        if RET_SLICE.search(ret):
             failures.append(
                 f"slice_return CHECK! line@{s + 1} {name}: body borrow returned as a slice "
                 f"(return a BodyRef handle)"
@@ -420,7 +446,7 @@ def main() -> int:
         if not BORROW_SRC.search(body_text):
             continue
         for carrier in sorted(carriers):
-            if re.search(r"\)\s*[^;{]*\b%s\b" % re.escape(carrier), sig):
+            if re.search(r"\b%s\b" % re.escape(carrier), ret):
                 failures.append(
                     f"carrier_slice CHECK! line@{s + 1} {name}: body borrow returned inside "
                     f"'{carrier}' (return a BodyRef handle)"

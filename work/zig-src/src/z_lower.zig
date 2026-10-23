@@ -9159,6 +9159,152 @@ const Layout = struct {
     }
 };
 
+/// Redirect every use of a function-level value at the prologue material that replaces it: the
+/// parameters get a frame load, a local that kept its frame slot gets a slot pointer, and the
+/// return pointer becomes the caller's result location. Runs before any label or dispatch lands,
+/// because the operand walker declines unknown tags (`z_label` among them) and the replacement
+/// refs have to dominate every reader. A reference the walk did not enumerate is a miss the body
+/// cannot be laid down with, so each value is verified after its rewrite.
+fn rewriteFunctionStorage(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    writer: *LowerWriter,
+    z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
+    tables: *PlanTables,
+    layout: *const Layout,
+    casted_idx: Air.Inst.Index,
+    result_ptr: ?ResultPointer,
+    user_args: std.ArrayListUnmanaged(Air.Inst.Index),
+    main: []const Air.Inst.Index,
+    decline: *DeclineReason,
+) Zcu.SemaError!bool {
+    const zcu = pt.zcu;
+    const gpa = sema.gpa;
+    // Parameters take the frame: load each slot and swap every use.
+    {
+        var walker = RefWalker{ .sema = sema };
+        var param_idx: u32 = 0;
+        for (main) |arg_inst| {
+            if (tagOf(sema, arg_inst) != .arg) continue;
+            param_idx += 1;
+            if (param_idx > user_args.items.len) break;
+            const param = try emitParamLoad(pt, writer, casted_idx, arg_inst, param_idx);
+            try z_main.appendSlice(gpa, &.{ param.field_ptr, param.load });
+            const inst_count: u32 = @intCast(sema.air_instructions.len);
+            for (0..inst_count) |j| {
+                const user: Air.Inst.Index = @enumFromInt(j);
+                if (user == arg_inst) continue;
+                const outcome = try walker.visit(user, .{
+                    .replace = .{ .old = arg_inst, .new = param.load.toRef() },
+                });
+                if (!outcome.ok) {
+                    log.debug("decline step=rewrite", .{});
+                    markWalkUnsupported(decline, sema, user);
+                    return false;
+                }
+                // The walk replaced every reference it enumerated, so a reference still in place
+                // is one it did not see; the body cannot be laid down with it left behind.
+                if (dataHoldsRef(sema, user, arg_inst)) |word| {
+                    reportMissedRef(sema, user, arg_inst, word);
+                    return false;
+                }
+            }
+            var site_it = tables.site_of.valueIterator();
+            while (site_it.next()) |site| {
+                for (site.args.items) |*arg_slot| {
+                    if (arg_slot.toIndexAllowNone()) |arg_idx| {
+                        if (arg_idx == arg_inst) arg_slot.* = param.load.toRef();
+                    }
+                }
+            }
+        }
+    }
+    // Locals and the return pointer: the slot pointer (or the caller's result location) is laid
+    // down ahead of every body position, so the whole table can be rewritten in one pass.
+    {
+        var walker = RefWalker{ .sema = sema };
+        const inst_count: u32 = @intCast(sema.air_instructions.len);
+        for (tables.alloc_insts.items) |alloc_inst| {
+            // A local that stays on the stack keeps its own storage: there is no slot pointer to
+            // send its uses at, and the body lays the `alloc` down itself.
+            if (layout.alloc_stack.contains(alloc_inst)) continue;
+            const slot_ptr = try writer.appendFieldPtr(
+                Air.internedToRef((try naturalPtrType(
+                    pt,
+                    dataOf(sema, alloc_inst).ty.childType(zcu),
+                )).toIntern()),
+                casted_idx.toRef(),
+                tables.alloc_slot.get(alloc_inst).?,
+            );
+            try z_main.append(gpa, slot_ptr);
+            // The station arguments are a copy the emitter reads later, so they need the same
+            // redirect: a body that hands a local's address to a child would otherwise pass the
+            // `alloc` the body never lays down.
+            {
+                var site_it = tables.site_of.valueIterator();
+                while (site_it.next()) |site| {
+                    for (site.args.items) |*arg_slot| {
+                        if (arg_slot.toIndexAllowNone()) |arg_idx| {
+                            if (arg_idx == alloc_inst) arg_slot.* = slot_ptr.toRef();
+                        }
+                    }
+                }
+            }
+            for (0..inst_count) |j| {
+                const user: Air.Inst.Index = @enumFromInt(j);
+                if (user == alloc_inst) continue;
+                const outcome = try walker.visit(user, .{
+                    .replace = .{ .old = alloc_inst, .new = slot_ptr.toRef() },
+                });
+                if (!outcome.ok) {
+                    log.debug("decline step=alloc-rewrite", .{});
+                    markWalkUnsupported(decline, sema, user);
+                    return false;
+                }
+                if (dataHoldsRef(sema, user, alloc_inst)) |word| {
+                    reportMissedRef(sema, user, alloc_inst, word);
+                    return false;
+                }
+            }
+        }
+        // A return pointer only exists for a composite result, so a void body never carries
+        // one; the absent result location is therefore never needed here.
+        if (tables.ret_ptr_insts.items.len != 0 and result_ptr == null) {
+            log.debug("decline step=ret-ptr-void", .{});
+            return false;
+        }
+        for (tables.ret_ptr_insts.items) |ret_ptr_inst| {
+            {
+                var site_it = tables.site_of.valueIterator();
+                while (site_it.next()) |site| {
+                    for (site.args.items) |*arg_slot| {
+                        if (arg_slot.toIndexAllowNone()) |arg_idx| {
+                            if (arg_idx == ret_ptr_inst) arg_slot.* = result_ptr.?.ref;
+                        }
+                    }
+                }
+            }
+            for (0..inst_count) |j| {
+                const user: Air.Inst.Index = @enumFromInt(j);
+                if (user == ret_ptr_inst) continue;
+                const outcome = try walker.visit(user, .{
+                    .replace = .{ .old = ret_ptr_inst, .new = result_ptr.?.ref },
+                });
+                if (!outcome.ok) {
+                    log.debug("decline step=ret-ptr-rewrite", .{});
+                    markWalkUnsupported(decline, sema, user);
+                    return false;
+                }
+                if (dataHoldsRef(sema, user, ret_ptr_inst)) |word| {
+                    reportMissedRef(sema, user, ret_ptr_inst, word);
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 fn emitPlan(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -9266,7 +9412,6 @@ fn emitPlan(
     const site_of = &tables.site_of;
     const block_slot = &tables.block_slot;
     const station_slot = &tables.station_slot;
-    const alloc_slot = &tables.alloc_slot;
     const yield_slot = &tables.yield_slot;
     const loop_switch_slot = &tables.loop_switch_slot;
     const loop_switch_ptr = &tables.loop_switch_ptr;
@@ -9275,8 +9420,6 @@ fn emitPlan(
     const value_free_yields = &tables.value_free_yields;
     const value_blocks = tables.value_blocks;
     const station_slot_req = tables.station_slot_req;
-    const alloc_insts = tables.alloc_insts;
-    const ret_ptr_insts = tables.ret_ptr_insts;
     const yield_slot_req = tables.yield_slot_req;
     const task_ty_opt = tables.task_ty;
 
@@ -9497,132 +9640,19 @@ fn emitPlan(
         result_ty,
     );
     if (result_ptr) |ptr| try z_main.appendSlice(gpa, &ptr.insts);
-    // Parameters take the frame: load each slot and swap every use. Runs before the dispatch,
-    // because the operand walker declines unknown tags (`z_label` among them) and would
-    // otherwise refuse the rewrite.
-    {
-        var walker = RefWalker{ .sema = sema };
-        var param_idx: u32 = 0;
-        for (main) |arg_inst| {
-            if (tagOf(sema, arg_inst) != .arg) continue;
-            param_idx += 1;
-            if (param_idx > user_args.items.len) break;
-            const param = try emitParamLoad(pt, &writer, casted_idx, arg_inst, param_idx);
-            try z_main.appendSlice(gpa, &.{ param.field_ptr, param.load });
-            const inst_count: u32 = @intCast(sema.air_instructions.len);
-            for (0..inst_count) |j| {
-                const user: Air.Inst.Index = @enumFromInt(j);
-                if (user == arg_inst) continue;
-                const outcome = try walker.visit(user, .{
-                    .replace = .{ .old = arg_inst, .new = param.load.toRef() },
-                });
-                if (!outcome.ok) {
-                    log.debug("decline step=rewrite", .{});
-                    markWalkUnsupported(decline, sema, user);
-                    return false;
-                }
-                // The walk replaced every reference it enumerated, so a reference still in place
-                // is one it did not see; the body cannot be laid down with it left behind.
-                if (dataHoldsRef(sema, user, arg_inst)) |word| {
-                    reportMissedRef(sema, user, arg_inst, word);
-                    return false;
-                }
-            }
-            var site_it = site_of.valueIterator();
-            while (site_it.next()) |site| {
-                for (site.args.items) |*arg_slot| {
-                    if (arg_slot.toIndexAllowNone()) |arg_idx| {
-                        if (arg_idx == arg_inst) arg_slot.* = param.load.toRef();
-                    }
-                }
-            }
-        }
-    }
-    // Locals and the return pointer: uses are redirected at the prologue material (a frame
-    // slot pointer, or the caller's result location) before any label or dispatch lands. That
-    // material is laid down ahead of every body position, so those replacement refs dominate
-    // every reader and the whole table can be rewritten in one pass.
-    {
-        var walker = RefWalker{ .sema = sema };
-        const inst_count: u32 = @intCast(sema.air_instructions.len);
-        for (alloc_insts.items) |alloc_inst| {
-            // A local that stays on the stack keeps its own storage: there is no slot pointer to
-            // send its uses at, and the body lays the `alloc` down itself.
-            if (alloc_stack.contains(alloc_inst)) continue;
-            const slot_ptr = try writer.appendFieldPtr(
-                Air.internedToRef((try naturalPtrType(
-                    pt,
-                    dataOf(sema, alloc_inst).ty.childType(zcu),
-                )).toIntern()),
-                casted_idx.toRef(),
-                alloc_slot.get(alloc_inst).?,
-            );
-            try z_main.append(gpa, slot_ptr);
-            // The station arguments are a copy the emitter reads later, so they need the same
-            // redirect: a body that hands a local's address to a child would otherwise pass the
-            // `alloc` the body never lays down.
-            {
-                var site_it = site_of.valueIterator();
-                while (site_it.next()) |site| {
-                    for (site.args.items) |*arg_slot| {
-                        if (arg_slot.toIndexAllowNone()) |arg_idx| {
-                            if (arg_idx == alloc_inst) arg_slot.* = slot_ptr.toRef();
-                        }
-                    }
-                }
-            }
-            for (0..inst_count) |j| {
-                const user: Air.Inst.Index = @enumFromInt(j);
-                if (user == alloc_inst) continue;
-                const outcome = try walker.visit(user, .{
-                    .replace = .{ .old = alloc_inst, .new = slot_ptr.toRef() },
-                });
-                if (!outcome.ok) {
-                    log.debug("decline step=alloc-rewrite", .{});
-                    markWalkUnsupported(decline, sema, user);
-                    return false;
-                }
-                if (dataHoldsRef(sema, user, alloc_inst)) |word| {
-                    reportMissedRef(sema, user, alloc_inst, word);
-                    return false;
-                }
-            }
-        }
-        // A return pointer only exists for a composite result, so a void body never carries
-        // one; the absent result location is therefore never needed here.
-        if (ret_ptr_insts.items.len != 0 and result_ptr == null) {
-            log.debug("decline step=ret-ptr-void", .{});
-            return false;
-        }
-        for (ret_ptr_insts.items) |ret_ptr_inst| {
-            {
-                var site_it = site_of.valueIterator();
-                while (site_it.next()) |site| {
-                    for (site.args.items) |*arg_slot| {
-                        if (arg_slot.toIndexAllowNone()) |arg_idx| {
-                            if (arg_idx == ret_ptr_inst) arg_slot.* = result_ptr.?.ref;
-                        }
-                    }
-                }
-            }
-            for (0..inst_count) |j| {
-                const user: Air.Inst.Index = @enumFromInt(j);
-                if (user == ret_ptr_inst) continue;
-                const outcome = try walker.visit(user, .{
-                    .replace = .{ .old = ret_ptr_inst, .new = result_ptr.?.ref },
-                });
-                if (!outcome.ok) {
-                    log.debug("decline step=ret-ptr-rewrite", .{});
-                    markWalkUnsupported(decline, sema, user);
-                    return false;
-                }
-                if (dataHoldsRef(sema, user, ret_ptr_inst)) |word| {
-                    reportMissedRef(sema, user, ret_ptr_inst, word);
-                    return false;
-                }
-            }
-        }
-    }
+    if (!try rewriteFunctionStorage(
+        pt,
+        sema,
+        &writer,
+        &z_main,
+        &tables,
+        &layout,
+        casted_idx,
+        result_ptr,
+        user_args,
+        main,
+        decline,
+    )) return false;
     // Cross-suspend values: a parked definition takes a frame slot pointer issued in the
     // prologue, a store laid down right after the definition, and a load placed at every use
     // that sits in a later segment. The definition dominates its uses, so the store runs on
