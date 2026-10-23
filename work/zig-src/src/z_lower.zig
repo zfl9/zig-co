@@ -6300,30 +6300,31 @@ fn scanUnreportedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool 
     return marked;
 }
 
-/// The AIR tags this fork adds. Their printers are part of the fork too, so rendering them is not
-/// a second opinion and the differential audit below steps over them.
-const zpass_tags = [_]Air.Inst.Tag{
-    .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel,
-    .z_task,  .z_task_ty,  .z_label, .z_br,     .z_condbr,
-};
-
-/// Tags whose rendering names a body or loop target as a bare `%N` rather than a value reference.
-/// Evidence: a full-suite audit pass reported only these two, and every hit was a block or loop
-/// target. Rendering those tags is therefore not an operand list.
-const audit_skip_tags = [_]Air.Inst.Tag{ .br, .repeat };
+/// Tags whose rendering names a branch, loop or label target instead of a value: upstream's `br`
+/// prints the block target as a bare `%N` and `repeat` its loop, and the fork's `z_label`/`z_br`
+/// print `id=N`. Rendering those tags is therefore not an operand list. Evidence for the upstream
+/// pair: a full-suite audit pass reported only these two, and every hit was a block or loop target.
+/// The z label class joins them because its rendering carries no reference at all (`Air/print.zig`
+/// `writeZLabelId`); skipping it costs nothing, since there is nothing to disagree about.
+const audit_skip_tags = [_]Air.Inst.Tag{ .br, .repeat, .z_label, .z_br };
 
 comptime {
-    auditTagSetsDisjoint(&zpass_tags, &container_tags);
-    auditTagSetsDisjoint(&audit_skip_tags, &zpass_tags);
+    auditTagSetsDisjoint(&audit_skip_tags, &container_tags);
 }
 
 /// The audit covers the value-operand tags only. Container tags render their bodies, which the
 /// pass rewrites: after a rewrite the printer walks extra-array spans the pass is mid-way through
 /// editing, and dereferencing one segfaulted the compiler under a live audit. Bodies are covered
 /// by the container-family criteria instead.
+///
+/// No z tag is exempt by authorship. What the audit can actually see of them is decided by where
+/// it runs (end of `emitBody`): the pseudo-instructions that expand -- `z_call`, `z_spawn`,
+/// `z_resume`, `z_cancel` -- are already gone, so the residue class is what gets rendered. Of
+/// those, `z_condbr` holds a value operand and is covered (`check-operand-audit.py` pins the
+/// renderings so a future skip cannot quietly take it back), `z_yield` prints `@void_value` (its
+/// only operand is the void the suspension yields), and the label class is in the skip set above.
 fn auditSkips(tag: Air.Inst.Tag) bool {
-    return tagIn(&zpass_tags, tag) or
-        tagIn(&audit_skip_tags, tag) or
+    return tagIn(&audit_skip_tags, tag) or
         containerTag(tag);
 }
 

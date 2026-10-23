@@ -23,7 +23,7 @@ names the one right tool per need.
 | `check-dispatch-shape.py` | an actor resumes through a switch over dense indexes, not through a computed address | `run-reject.sh` |
 | `check-delivery-ladder.py` | the delivery tiers stay reachable (station results, container slots, yield values) | `run-reject.sh` |
 | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `run-reject.sh` |
-| `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs and reports no disagreement | `run-reject.sh` |
+| `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs, reports no disagreement, and renders the z tags that carry a value operand | `run-reject.sh` |
 | `check-glossary-anchors.py` | every code anchor in `docs/zpass-glossary.md` still names a symbol that exists | `run-reject.sh` |
 | `check-spec-refs.py` | a test comment states the constraint it relies on instead of a spec section number; the allowlist baseline is empty and only shrinks | `run-reject.sh` |
 | `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silence on upstream files that cite upstream's own docs, since it matches the basenames this repo's `docs/` holds | `run-reject.sh` |

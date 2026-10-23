@@ -23,14 +23,23 @@ Blind spots, by construction:
   * the container family is out of scope: rendering a container walks the body the pass rewrites,
     and that segfaulted the compiler, so its operands are covered by the container criteria instead;
   * `br` and `repeat` are out of scope: their rendering prints a body or loop target as a bare
-    index, which is not an operand list;
+    index, which is not an operand list. The fork's `z_label`/`z_br` join them for the same reason
+    (they print `id=N` and hold no value operand);
+  * the z tags are not exempt, but the audit site decides what it can see: it runs at the end of a
+    body's emission, so the pseudo-instructions that expand (`z_call`, `z_spawn`, `z_resume`,
+    `z_cancel`) are gone by then and what remains is the residue the pass writes. Of that class
+    `z_condbr` holds a value operand and is covered -- measured: 21 renderings over the pins, no
+    disagreement -- while `z_yield` renders `@void_value` and the label class prints ids. The
+    coverage floor below fails the gate if the z renderings disappear again, because a skip set
+    that grows back to "every z tag" reads exactly like a clean audit;
+  * the payloads the audit cannot reach are checked by the walk lockstep gates instead
+    (`check-walk-lockstep.py` pins `z_spawn`'s five reference offsets and the tag tables);
   * the audit trusts the printer's table. Most of it is upstream code -- this fork changed the
     scalar select arm and added the arms for the ten z tags -- so the second opinion is a
     different implementation of the same question ("which references does this tag hold?"), not
     an independent one: a printer that is wrong in the same direction as the walk reads as
-    agreement. That gap is widest exactly where it matters most, because the z-tag arms are the
-    ones this fork wrote; what they can still catch is the walk and the printer drifting apart.
-    The audit is therefore a cross-check of two tables, not a proof that either is right.
+    agreement. The audit is therefore a cross-check of two tables, not a proof that either is
+    right.
 
 Usage:
     python3 work/tools/check-operand-audit.py
@@ -58,6 +67,13 @@ RUN_ROOT = "work/log/gate-operand-audit"
 # How many disagreement lines are quoted per pin; the counts are always printed in full.
 NAMED_LIMIT = 3
 AUDIT_RUN = re.compile(r"no disagreement over (\d+) instruction")
+Z_RENDER = re.compile(r"rendering \d+/\d+ tag=(z_[a-zA-Z_]+)")
+# The z tags this gate must see rendered. `z_condbr` is the one residue tag that carries a value
+# operand, so it is the fork-written printer arm whose drift this audit can actually catch; the
+# label class prints ids and `z_yield` prints `@void_value`, so they cannot contribute a reference.
+# A floor of zero z renderings is what the skip set read like before the skip was narrowed, and it
+# is indistinguishable from a clean audit in the counters.
+Z_REQUIRED = ("z_condbr",)
 MISS = re.compile(r"printer renders \S+ reading %\d+ but the walk does not report it")
 PAST_AIR = re.compile(r"printer renders \S+ as %\d+, past the \d+ air instruction")
 AIR_CHANGED = re.compile(r"air changed under the audit")
@@ -77,6 +93,7 @@ class Pin:
         self.summary_misses = 0
         self.summary_past_air = 0
         self.samples: list[str] = []
+        self.z_renders: dict[str, int] = {}
 
     def note(self, line: str) -> None:
         """Account for one audit line, quoting the first few disagreements."""
@@ -85,6 +102,10 @@ class Pin:
             self.audits += 1
             self.insts += int(match.group(1))
             return
+        z_render = Z_RENDER.search(line)
+        if z_render is not None:
+            tag = z_render.group(1)
+            self.z_renders[tag] = self.z_renders.get(tag, 0) + 1
         in_air = PAST_AIR.search(line) is not None
         if MISS.search(line) is not None or in_air or AIR_CHANGED.search(line) is not None:
             if in_air:
@@ -158,10 +179,29 @@ def audit_totals(run_dir: Path) -> list[Pin]:
     return pins
 
 
+def z_floor_problems(z_counts: dict[str, int]) -> list[str]:
+    """The z-rendering floor: reasons the audit's z coverage is not what this gate promises."""
+    return [
+        f"the audit rendered none of {tag}: the z skip set took back a tag that has a value "
+        "operand, so the fork's own printer arms are unreported again"
+        for tag in Z_REQUIRED
+        if z_counts.get(tag, 0) == 0
+    ]
+
+
 def main() -> int:
     run_dir, run_rc, run_tail = run_pins()
     pins = audit_totals(run_dir)
     print(f"coverage: {sum(pin.insts for pin in pins)} instruction(s) over {len(pins)} pin(s)")
+    z_counts: dict[str, int] = {}
+    for pin in pins:
+        for tag, count in pin.z_renders.items():
+            z_counts[tag] = z_counts.get(tag, 0) + count
+    if z_counts:
+        rendered = " ".join(f"{tag}={count}" for tag, count in sorted(z_counts.items()))
+        print(f"z renderings: {rendered}")
+    else:
+        print("z renderings: none")
     # A pin that fails is a failure on its own, and so is a pin whose audit never ran. Both are
     # reported together with the coverage, because a disabled audit makes the counters read zero:
     # the failure alone would send a reader to the wrong place.
@@ -174,6 +214,9 @@ def main() -> int:
         problems.append(f"no audit ran for {', '.join(silent)}: is ZIG_CO_AUDIT_AIR_OPERANDS still honoured?")
     if sum(pin.insts for pin in pins) == 0:
         problems.append("the audit covered no instruction at all")
+    missing_z = z_floor_problems(z_counts)
+    if missing_z:
+        problems.extend(missing_z)
     if problems:
         sys.exit("\n".join(problems))
     return 0
