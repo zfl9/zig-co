@@ -156,7 +156,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 | 腿 | 读数 |
 |---|---|
 | 正例 | **558/558**（`./work/run-tests.sh`；D100 新增 `tests/actor-ret-encoding.zig`） |
-| 拒降 | **70/70 ＋ 21 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | **70/70 ＋ 22 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
@@ -296,3 +296,9 @@ D99 引拒降例。
 证据表（每条一个 `-S` 串或 hunk 描述），表头写死的“18 笔”也去掉——它曾与 72 行共存。二十条全部一次命中：
 当初的修复各自归一笔，缺的只是映射，**病理是“映射从未落盘”而不是“修复散落”**。
 D1–D100 至此全部有落地行或裁定行，本轮台账无待办。
+**2026-10-23（`9bf8ad53…` 不变，D101/D102）：**补完最后一块未读的表面——`build.zig` ＋ `CMakeLists.txt`
+（+103/−32），上一半轮的范围只到 `src lib/std`。四条决策各自归类：`enable_llvm` 默认开（语料）、错配构建
+拒绝（**新门**）、`stage3.args` 的 `llvm_only` 与 `CMakeLists.txt` 的声明（门＋结构）、`OUTPUT`→无条件
+target（结构：stage3 没重建则版本元数据是旧的，`run.sh` 陈旧门 exit 2）。新门 `check-build-config.sh`
+（闸 **21 → 22**）：实跑 `zig build --help` 验错配被点名拒绝，加两条源形状；四份变异副本各自红。
+另记 D102（`-Dversion-metadata=` 空串 ⇒ `0.15.2+ztask.`，今天不可达，一行候选）。

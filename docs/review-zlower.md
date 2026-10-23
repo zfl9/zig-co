@@ -1868,6 +1868,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `adb87eaf` | D100 | 做 pin 时发现：词汇表漏 `std.ztask` 一族（四条守卫在门外，含 `@Task()` 链上的四条）；两个候选待裁 |
 | `5e035077` | D100 处置 | 裁定 (a)：词汇表加 `std[.]ztask`，实测 45→**51** 条（比候选多两条）；六条全部 allowlist ＋ pin（五条 source、一条 `tests/actor-ret-encoding.zig`）；新 pin 形式 `pin: tests/…` |
 | `12bdd494` / `66008c48` / `5dc240d2` / `59b3cfa4` | D94 处置 | 第一轮 20 条发现逐条考古到四笔提交（批次名→提交表＋逐条证据表补在下节）；批次名不再不可检索 |
+| `c8b9d0e7` | D101 | 构建系统 delta（`build.zig` ＋ `CMakeLists.txt`，+103/−32）从未以代码身份审过；补逐 hunk 表（含四条有意无钉的理由）＋ 新门 `check-build-config.sh`（闸 21 → 22） |
+| `c8b9d0e7` | D102 | `-Dversion-metadata=` 空串 ⇒ `0.15.2+ztask.`（非法 build metadata）；今天不可达，一行候选待裁 |
 
 **2026-10-23 补表（第一轮 20 条，逐条考古）**：D94 说这 20 条“只有批次名”，而批次名在 git 里不可检索。
 逐条核到提交后，真正的结构是：**20 条落在 4 笔提交上**——缺陷不在修复本身，而在“批次 → 提交”这层映射
@@ -4611,6 +4613,44 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 - `Air/Liveness` 的两处 `unreachable` 与 spec §5.6 一致；"liveness 只服务 `fgIsUnused`/`canElideLoad`"
   这句在本树里实测成立（`src/codegen/llvm.zig:10009-10022` 是唯一消费点）。
 - 未做：`codegen/c.zig` 与四个 arch 后端的 z 臂**没有**编译验证（本构建编不进来），只有"结构上不可达"这一层结论。
+- **范围补记（2026-10-23）**：本节只覆盖 `-- src lib/std`（34 文件）；`build.zig` 与 `CMakeLists.txt`
+  当时在范围外且未被别的单元选中，已在下一节「构建系统残差逐 hunk 审计」补齐（D101）。
+
+## 构建系统残差逐 hunk 审计（2026-10-23，第二轮收尾二）
+
+**为什么单独立一节**：上一节「上游文件 z 残差逐 hunk 审计」的范围是 `-- src lib/std`（34 文件），
+所以 `work/zig-src` 相对基线（`4f9203a4` ＝ 纯上游 0.15.2）的 delta 里，**只有 `build.zig` 与
+`CMakeLists.txt` 两份从未以代码身份被读过**：**+103/−32**（`build.zig` +28/−5、`CMakeLists.txt` +75/−27）。
+它们不是 z 运行时逻辑，但 fork 的立场恰恰在这里落地：stage3 只编 LLVM、stage3 的缓存键跟源码指纹走、
+错配的构建选项在配图前就被拒。
+
+### 逐 hunk 结论
+
+| hunk | z 改动 | 钉子 |
+| --- | --- | --- |
+| `build.zig`：`enable_llvm` 默认值 `static_llvm` → `!only_c` | LLVM 是唯一存活后端，默认开；`-Donly-c` 引导路径仍关 | **语料**：没 LLVM 后端就编不出任何 z_fn（558 正例首例即红）；`-Denable-llvm=false` 仍可显式造对比构建 |
+| `build.zig`：`dev_env` 默认 `.full` → `.llvm_only` | 开发与发布两种构建都只编 LLVM 后端 | **有意无钉**：两条构建路径都显式传 `-Ddev`（CMake 的 `ZIG_STAGE3_DEV_ENV`、`stage3.args` 第 8 行），默认值只影响直接 `zig build` 手搓的人；错拿 `.full` 的表现是后端集变大，不报错 |
+| `build.zig`：拒绝 `dev_env == .llvm_only and !enable_llvm` | 错配会造出“translate-c 运行时才失败”的编译器 | **门**（本次新增）：`check-build-config.sh` 实跑 `zig build --help` 带这对旗标，断言 exit≠0 且报文点名两个旗标。这条是承重的：默认值就是 `llvm_only`，任何 `zig build -Denable-llvm=false` 都会踩到 |
+| `build.zig`：新增 `-Dversion-metadata` | 用源码指纹替掉 git describe 的 build metadata（stage3 缓存键跟内容走） | **语料/结构**：`work/build.sh` 每笔都传指纹，版本串是水线机制的一部分（跨机逐字节一致；`run.sh` 的陈旧门也读它）⇒ 形状错会立刻在读数里现形 |
+| `CMakeLists.txt`：`ZIG_STAGE3_DEV_ENV "llvm_only"` ＋ 追加进 `ZIG_BUILD_ARGS` | stage3 的 slim 化真正落地处 | **门**（源形状，同上一行）＋ **结构**：`stage3.args` 写盘后被增量路径逐行读回；`build.sh` 把它列为 configure 产出物，缺了就报错 |
+| `CMakeLists.txt`：`stage3` 从 `add_custom_command(OUTPUT …)` 改为无条件 `add_custom_target(COMMAND …)` | 上游的 `OUTPUT` 形状让“改了源码也不重建”成为默认行为 | **结构**：stage3 没重建 ⇒ 二进制里的版本元数据仍是旧的 ⇒ `work/run.sh` 的陈旧门拒绝（exit 2），不会静默拿旧编译器跑 |
+| `CMakeLists.txt`：bootstrap 侧去掉 `-Dversion-string` 与 `-Denable-llvm`；仅在显式 pin 时转发版本 | 注释记录了实测：configure 期冻结的值在增量路径会过期（465 commits 前的 configure 一直用旧 hash 重链接） | **结构/语料**：同上版本串一行；LLVM 侧由 `build.zig` 默认值接管（第一行） |
+| 注释转英文、`ZIG_VERSION` help 文案、`cache-rebuild marker` 删除 | 无行为 | — |
+
+### 发现
+
+**D101 构建系统 delta 从未以代码身份被审（103 行新增）· 覆盖缺口 · 低危 · 已处置（本节 ＋ 新门）**
+
+上一半轮的声明是“每处上游文件里的 z 改动是否都被门禁或探针钉住”，范围写的是 `-- src lib/std`；`build.zig`
+与 `CMakeLists.txt` 在范围外，此后也没被别的单元选中。危害不是“有未知 bug”，而是**覆盖声明看起来是全域的**：
+读者会以为整个 delta 都按 hunk 过了。处置：本表 ＋ 把可检的三条做成门（闸 21 → 22），其余写明为何不钉。
+
+**D102 `-Dversion-metadata=` 空串会产出带尾点的版本串 · 形状 · 低危**
+
+`if (opt_version_metadata) |metadata| break :v b.fmt("{s}.{s}", …)` 对空串也会拼一个点 ⇒
+`0.15.2+ztask.`，而 semver 的 build metadata 标识符不允许为空。今天不可达：`work/build.sh` 恒传指纹，
+CMake 只在非空时追加（`if(NOT "${ZIG_STAGE3_VERSION_METADATA}" STREQUAL "")`）。候选：把空串当未传（
+`if (metadata.len != 0)`，一行）。代价是一笔编译器源码改动 ⇒ 重建 ＋ 四条腿；先记账。
 
 ## U54 记录（本机：z 栈三条承重结论的对账 ＋ 保留字段护栏的声称逐条实测）
 
