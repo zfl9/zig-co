@@ -87,6 +87,19 @@
   位于 Part 2 的区间里。
 - 处置建议：删掉空 banner 与导航图那一行，或把导航条目改指 493–514（二选一，看是否仍想保留 Part 号作稳定标识）。
 - **2026-10-19 处置（Batch A）**：删掉空壳 banner 与导航条目；“rejection gates” 并入 Part 2 行（`ice`/`gateFail`/`assertAlways` 确在 493–514，属 Part 2 区间）。Part 号不再承诺连续，无 Part 4。
+- **2026-10-23 处置（根因，`a247dac7`）**：“不再承诺连续”只治了症状：再把 10 个 banner 排开看，被删掉后留下空号的是 **4–8、11、12、14（九个）**——导航图仍在列它们，读者无法从中分辨“这里本来有东西”与“这里什么都没有”。同时那句“Part 号作为稳定标识”的理由已院空：全文件**没有任何一处**用“Part N”互相引用（grep 可证）。于是整体改成**语义小节名**，导航图重复同一串名字，并加门 `check-section-map.sh`（闸 22 → 23）：导航图与 banner 的内容与顺序必须一致、名字不得重复、每节至少含一个声明（最后一条正是 D1 的形状）。旧编号 → 新名对照（历史记录里的“Part N”按此表读）：
+
+  | 旧 | 新 |
+  | --- | --- |
+  | Part 2 | AIR reader, setters and rejection gates |
+  | Part 3 | Pass entry, frame layout and prologue |
+  | Part 9 | Composite call and union helpers |
+  | Part 10 ＋ Part 13 | Station decoding (ZSite)（两节合一） |
+  | Part 15 | Operand walker: find, replace, verify |
+  | Part 16 | Self-verification asserts |
+  | Part 17 | 拆为 Body survey and its index tables / Drive chain decode and expansion / Pseudo-instruction location and write-back / Resume, cancel and spawn expansion |
+  | Part 18 | LowerWriter and emission helpers |
+  | Part 19 | 拆为 Plan layer: tag sets, plans and analyses / Plan build and audit / Emitter / Emitted-body verification / Lowering entry and plan walk / Emit plan |
 
 ### D2 "the ~60 `@ptrCast` sites" 计数已陈旧 · 文档漂移 · 低危
 
@@ -1870,6 +1883,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `12bdd494` / `66008c48` / `5dc240d2` / `59b3cfa4` | D94 处置 | 第一轮 20 条发现逐条考古到四笔提交（批次名→提交表＋逐条证据表补在下节）；批次名不再不可检索 |
 | `c8b9d0e7` | D101 | 构建系统 delta（`build.zig` ＋ `CMakeLists.txt`，+103/−32）从未以代码身份审过；补逐 hunk 表（含四条有意无钉的理由）＋ 新门 `check-build-config.sh`（闸 21 → 22） |
 | `c8b9d0e7` | D102 | `-Dversion-metadata=` 空串 ⇒ `0.15.2+ztask.`（非法 build metadata）；今天不可达，一行候选待裁 |
+| `a247dac7` | D1 根因处置 | 10 个 Part banner 改语义小节名（剩 9 个空号，导航图仍在列它们；而那套编号已无任何引用者）；新增门 `check-section-map.sh`（闸 22 → 23），导航图 ↔ banner 内容与顺序、重名、空节三项可检 |
 
 **2026-10-23 补表（第一轮 20 条，逐条考古）**：D94 说这 20 条“只有批次名”，而批次名在 git 里不可检索。
 逐条核到提交后，真正的结构是：**20 条落在 4 笔提交上**——缺陷不在修复本身，而在“批次 → 提交”这层映射

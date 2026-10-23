@@ -156,7 +156,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 | 腿 | 读数 |
 |---|---|
 | 正例 | **558/558**（`./work/run-tests.sh`；D100 新增 `tests/actor-ret-encoding.zig`） |
-| 拒降 | **70/70 ＋ 22 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | **70/70 ＋ 23 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
@@ -302,3 +302,11 @@ D1–D100 至此全部有落地行或裁定行，本轮台账无待办。
 target（结构：stage3 没重建则版本元数据是旧的，`run.sh` 陈旧门 exit 2）。新门 `check-build-config.sh`
 （闸 **21 → 22**）：实跑 `zig build --help` 验错配被点名拒绝，加两条源形状；四份变异副本各自红。
 另记 D102（`-Dversion-metadata=` 空串 ⇒ `0.15.2+ztask.`，今天不可达，一行候选）。
+**2026-10-23（注释-only 变更 `a247dac7`，指纹待重建）：**`z_lower.zig` 的 10 个 `Part N` banner 改成
+**语义小节名**（拆成 17 节），导航图重复同一串名字；旧编号→新名对照在台账 D1 节。原因：九个旧号
+（4–8、11、12、14）被删后只剩空号，导航图仍在列它们（D1 的同类），而那套“稳定标识”的理由已
+无人使用——全文件没有任何一处引“Part N”。新门 `check-section-map.sh`（闸 **22 → 23**）：导航图 ↔ banner
+内容与顺序、重名、空节三检；五份变异副本（改名、删条目、换序、空节、重名）逐组红，实树 `sections=17`。
+此次只改注释 ⇒ 未重建：**本块指纹仍是一次构建的 `9bf8ad53…`**，而工作树已不同；下次全量前先
+`./work/build.sh`，或显式 `ZIG_CO_ALLOW_STALE=1`（后者就是为这种情形存在的）。拒降腿已在 `ZIG_CO_ALLOW_STALE=1`
+下重测 70/70 ＋ 23 闸。
