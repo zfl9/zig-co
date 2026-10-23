@@ -2,9 +2,16 @@
 # Only add an entry after checking that no source shape can reach the guard (an internal
 # structural backstop) or that another pin already covers the same user-visible situation.
 # A gap that is merely "not written yet" does not belong here: it stays reported.
-z_call inner call must be an instruction # Sema AIR-shape backstop: AstGen rejects a z_call operand that is not a call first
-z_spawn inner call must be an instruction # same backstop, on the @spawn side
-z_fn callee must be resolvable # zCalleeUserRetTy fallback chain; its own doc says a miss "should never happen" since z_fn declarations always register, and "z_call callee must be a z_fn" / "@spawn target must be a z_fn" fire first
-z_fn callee must be a function # same lookup, second step of the same unreachable chain
-z_fn callee user return type not resolved yet # same lookup, final step of the same unreachable chain
-failed to synthesize @Task() type # internal: fires only when calling std.ztask.Task stops yielding a type value; every user-reachable failure in that chain reports earlier ("std.ztask not found", "std.ztask.Task not found")
+#
+# Every entry must carry at least one machine-checked pin, because a reason nobody can re-run is
+# how these entries outlived their evidence: `check-guard-coverage.sh` verifies each pin before it
+# honors the entry. Two forms, both cheap to re-check:
+#   pin: tests-reject/<file>.zig       the case that makes the guard unreachable; it must exist and
+#                                      still carry a `// error:` annotation
+#   pin: source:<path> has("<text>")   the source fact that makes it unreachable
+z_call inner call must be an instruction # the operand is proven a call (pin: tests-reject/rej-zcall-operand-not-call.zig) and the callee a z_fn (pin: tests-reject/rej-zcall-plain-callee.zig), so the inner call cannot fold and analyzeCall always appends an instruction
+z_spawn inner call must be an instruction # same shape on the spawn side: the target is proven a z_fn (pin: tests-reject/rej-spawn-not-zfn.zig), so the synthesized inner call cannot fold to a value
+z_fn callee must be resolvable # the callee is proven a z_fn before this lookup (pin: tests-reject/rej-zcall-plain-callee.zig, pin: tests-reject/rej-spawn-not-zfn.zig), and a z_fn value always resolves
+z_fn callee must be a function # second step of the same chain on the same resolved value (pin: tests-reject/rej-zcall-plain-callee.zig, pin: tests-reject/rej-spawn-not-zfn.zig)
+z_fn callee user return type not resolved yet # final step of the same chain: registration happens in funcCommon, and the lookup's own doc calls a miss "should never happen" (pin: tests-reject/rej-zcall-plain-callee.zig, pin: tests-reject/rej-spawn-not-zfn.zig)
+failed to synthesize @Task() type # the call to std.ztask.Task has to fold to a type; the declarations it reads are in this tree (pin: source:work/zig-src/lib/std/ztask.zig has("pub fn Task("))

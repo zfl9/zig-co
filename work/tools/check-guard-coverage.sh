@@ -1,7 +1,10 @@
 #!/bin/bash
 # check-guard-coverage.sh -- list z-pass guard messages that no tests-reject/ case pins.
 #
-# Usage: ./work/tools/check-guard-coverage.sh [-v|--verbose]
+# Usage: ./work/tools/check-guard-coverage.sh [-v|--verbose] [--allowlist PATH]
+#
+# `--allowlist` exists so the gate can be pointed at a mutated copy of the file: the pin checks are
+# the part most likely to rot, and a check that cannot be seen failing is a check nobody trusts.
 #
 # Why: check-reject-annotations.sh proves that every annotation matches a real error (fidelity),
 # but nothing proves the converse. A guard can exist with no case exercising it, which is how the
@@ -26,7 +29,9 @@
 # it. Requiring both directions keeps one short annotation from claiming a family of messages.
 # Messages that are intentionally unpinned go into guard-coverage-allowlist.txt, one message per
 # line (trailing ` # reason` comments allowed); that file is the only place a gap may be silenced,
-# so the allowlist doubles as the record of which guards are knowingly untested.
+# so the allowlist doubles as the record of which guards are knowingly untested. Each entry carries
+# a machine-checked pin -- a `tests-reject/` case or a source fact -- and this gate re-checks them
+# before honoring the entry, so an allowlisted gap cannot outlive the evidence that justified it.
 #
 # Output: one GAP line per uncovered guard plus a single closing summary line, so a caller can
 # tail the log and still see the summary above it; -v also lists the covered guards. Exit status 1
@@ -43,9 +48,21 @@ CASE_DIR="$ROOT_DIR/tests-reject"
 ALLOWLIST="$SCRIPT_DIR/guard-coverage-allowlist.txt"
 
 VERBOSE=no
-case "${1:-}" in
-    -v|--verbose) VERBOSE=yes; shift ;;
-esac
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -v|--verbose) VERBOSE=yes ;;
+        --allowlist)
+            shift
+            ALLOWLIST="${1:-}"
+            if [ -z "$ALLOWLIST" ]; then
+                echo "usage: $0 [-v|--verbose] [--allowlist PATH]" >&2
+                exit 2
+            fi
+            ;;
+        *) echo "usage: $0 [-v|--verbose] [--allowlist PATH]" >&2; exit 2 ;;
+    esac
+    shift
+done
 
 for src in "${GUARD_SOURCES[@]}"; do
     if [ ! -f "$src" ]; then
@@ -87,6 +104,52 @@ allowlisted() {
     done < "$ALLOWLIST"
     return 1
 }
+
+# Re-check what every allowlist entry claims. An entry whose reason cannot be run again is an
+# entry nobody reviews: the six that prompted this check all named a guard, a promise and nothing
+# that could fail. Pin forms are documented in the allowlist itself.
+pin_failures=0
+pin_count=0
+verify_allowlist_pins() {
+    [ -f "$ALLOWLIST" ] || return 0
+    local line message pins path literal
+    while IFS= read -r line; do
+        case "$line" in ''|'#'*) continue ;; esac
+        message="${line%% #*}"
+        pins=0
+        while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            pins=$((pins + 1))
+            pin_count=$((pin_count + 1))
+            if [ ! -f "$CASE_DIR/$(basename "$path")" ]; then
+                echo "allowlist pin: FAIL -- ${path} does not exist (entry: ${message})" >&2
+                pin_failures=$((pin_failures + 1))
+            elif ! grep -q '^// error:' "$CASE_DIR/$(basename "$path")"; then
+                echo "allowlist pin: FAIL -- ${path} carries no '// error:' annotation (entry: ${message})" >&2
+                pin_failures=$((pin_failures + 1))
+            fi
+        done < <(grep -oE 'pin: tests-reject/[A-Za-z0-9_.-]+\.zig' <<< "$line" | sed 's/^pin: //')
+        while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            pins=$((pins + 1))
+            pin_count=$((pin_count + 1))
+            literal=$(sed -E 's/^.*has\("([^"]+)"\).*$/\1/' <<< "$path")
+            path=$(sed -E 's/^pin: source:([^ ]+) has.*$/\1/' <<< "$path")
+            if [ ! -f "$ROOT_DIR/$path" ]; then
+                echo "allowlist pin: FAIL -- ${path} does not exist (entry: ${message})" >&2
+                pin_failures=$((pin_failures + 1))
+            elif ! grep -qF -- "$literal" "$ROOT_DIR/$path"; then
+                echo "allowlist pin: FAIL -- ${path} no longer contains '${literal}' (entry: ${message})" >&2
+                pin_failures=$((pin_failures + 1))
+            fi
+        done < <(grep -oE 'pin: source:[^ ]+ has\("[^"]+"\)' <<< "$line")
+        if [ "$pins" -eq 0 ]; then
+            echo "allowlist pin: FAIL -- no pin for entry: ${message}" >&2
+            pin_failures=$((pin_failures + 1))
+        fi
+    done < "$ALLOWLIST"
+}
+verify_allowlist_pins
 
 shopt -s nullglob
 annotations=()
@@ -159,9 +222,9 @@ if [ "$guards" -eq 0 ]; then
 fi
 
 verdict=OK
-if [ "$gaps" -ne 0 ]; then verdict=FAIL; fi
-printf 'guard coverage: %s  guards=%d covered=%d gaps=%d allowlisted=%d\n' \
-    "$verdict" "$guards" "$covered" "$gaps" "$silenced"
-if [ "$gaps" -ne 0 ]; then
+if [ "$gaps" -ne 0 ] || [ "$pin_failures" -ne 0 ]; then verdict=FAIL; fi
+printf 'guard coverage: %s  guards=%d covered=%d gaps=%d allowlisted=%d pins=%d\n' \
+    "$verdict" "$guards" "$covered" "$gaps" "$silenced" "$pin_count"
+if [ "$gaps" -ne 0 ] || [ "$pin_failures" -ne 0 ]; then
     exit 1
 fi
