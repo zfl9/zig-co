@@ -1900,6 +1900,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `6839758e` | D106（B） | `emitPlan` 396 → 387：`BodyPrologue` 合并 11 参自由函数与 13 字段结构；`redirectUses`/`loadRedirect`/`payloadStatePointer`；`placeReads` 10 参→3；`BodyParams`/`lowerTaskPseudo`/`loads_by_user`/`store_by_def` |
 | `d576f75e` | D106（C1） | `emitPlan` 387 → 362：`Emitter` 13 个转发字段换 `tables`/`layout` 指针（34→23 字段），`emitPlan` 9 个别名消失 |
 | `2c7ba4f4` | D106（C2） | `SpillPlan.users` → `OrderWalk.users`（全 pass 反向边索引），`spillAnalyze` 取 `*OrderWalk` |
+| `906ece8b` | D107（a） | `expandSpawnOne` 480 → 306：解码半变 `SpawnSite.decode`（`?SpawnSite`、拒绝先于分配、三列表归 `deinit`） |
+| `96e6e5fa` | D107（b） | `decode` 138 行无嵌套：子帧查找 → `resolveChildFrameType`（互斥协议一个家）；三种拒绝共一行 `spawnSkipLog`；工具认 `inline fn` |
 
 **2026-10-23 补表（第一轮 20 条，逐条考古）**：D94 说这 20 条“只有批次名”，而批次名在 git 里不可检索。
 逐条核到提交后，真正的结构是：**20 条落在 4 笔提交上**——缺陷不在修复本身，而在“批次 → 提交”这层映射
@@ -5257,3 +5259,43 @@ probe `perf-` **8/8**；指纹 `d37a6049…`。
 **记录未修**：`reportFrameBytes` 在 debug 日志关闭时仍算 size/offset（原代码内联时同样如此，非本轮
 引入；加日志级别早退即可）；`emitSpills` 返回 `!bool` 而 `emitDispatchSlots` 返回 `!void`（前者可
 decline，后者只有 OOM——不对称是对的，但 doc 未写明理由）。
+
+## D107 `expandSpawnOne` 的唯一不变量只写在注释里 · 结构 · 中危
+
+**症状**：`emitPlan` 切完之后全档最长函数是 `expandSpawnOne`（480 行）。它把「decode（只读，不许
+append）」和「synthesis（append，读必须按索引重取）」拼在一起，两半之间只有一行注释。这条边界正是
+`use_after_growth` 一族 bug（v6 案例：splice 读已释放内存、写出垃圾体）的唯一防线，而它没有任何
+结构承载：新增一次 append 就能悄悄打破它，编译器、门、四条腿都不会响。
+
+**机理**：解码半的产物是 20 多个局部 `const`，其中 3 个是持有堆分配的 `ArrayListUnmanaged`；合成半
+跨行引用它们，于是「这是解码产物」和「这是合成局部」在文本上无法区分。三个 `defer deinit` 分散在
+函数前 40 行内，任何一个提前 `return`（25 处拒绝）都可能漏释放 —— 只是当时每一处都在分配之前。
+
+**处置（`906ece8b`）**：解码半成为 `SpawnSite.decode`，返回 `?SpawnSite`。
+1. **拒绝路径零分配**：所有读取与校验先做完（25 处 `spawnSkipSite`），最后才做三次拷贝，
+   `errdefer` 只覆盖那三次 OOM。于是「拒绝」不需要清理，也不可能漏清理。
+2. **拷贝即字段**：三个列表成为结构体字段，`SpawnSite.deinit` 是唯一所有权声明，
+   `expandSpawnOne` 只有一句 `defer site.deinit(gpa)`。
+3. **合成半只读 `site.*`**：41 处裸标识符改为字段访问（脚本按「代码段内出现次数」断言后执行，
+   注释里的同名文字单独改写为不带旧名的话）；合成半仍按索引重取，因为每次 `addExtra` 都可能导致
+   `air_extra` 重新分配。
+
+**处置（`96e6e5fa`）**：解码里唯一嵌套控制流是子帧类型查找 —— `blk` 里 `defer` 放锁、
+`ensureFuncBodyUpToDate` 前后显式 unlock/lock，因为那次等待会重入编译并**带着已释放的锁返回**。正确性
+写在 13 行注释里、注释粘在匿名 block 上，等于说「这块想要一个名字」。抽出
+`resolveChildFrameType(pt, callee: InternPool.Index) !?Type`（表查找 + 互斥协议 + 等待），`decode`
+138 行无嵌套。三种拒绝形状共用一行 `spawnSkipLog`：`spawnSkip`(bool) / `spawnSkipSite`(site) /
+`spawnSkipType`(frame type)。`spawnSkipNull` 改名 `spawnSkipSite`（它回答站点，不回答「null」）。
+
+**工具**：`rename-identifiers.py` 原先只认 `fn`/`const`/`var`（可带 `pub`），不认 `inline fn`，而这次
+要改的函数正好是 `inline fn`。补上 `inline`/`noinline`/`extern`/`export` 前缀；四份夹具
+`work/tmp/u66/{a-inline,b-nodecl,c-callsite,d-ok}.zig` 钉住「`inline` 声明被接受」「只有调用点的文件
+仍被拒绝」两条。
+
+**读数**：`expandSpawnOne` 480 → **306**，`SpawnSite.decode` 138，`resolveChildFrameType` 43；全档最长
+函数变为 `emitBody` 463（未读、未动）。四条腿：tests **558/558**、reject **70/70 ＋ 23 闸**
+（`audit done: 0 findings (67 impure scopes)`）、unit **69/69**、probe `perf-` **8/8**；
+指纹 `6466f347…` → `7219b2a8…`。
+
+**记录未修**：合成半里「任务头 + 帧参数 + 覆盖断言」仍是一段约 150 行的直线代码（从 `task_init_insts`
+建起到 `assertPrologueSeeded` 结束）；它有单一职责，切它只是为了行长，属于「要不要」而不是「该不该」。
