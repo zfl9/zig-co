@@ -142,19 +142,24 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `5738580401629393fae09437e0c55b624e42933c75247dfbe689612f1ffe0d86`
+指纹 `d37a6049953a0616459819c6578c201665b935f873a854acdd8e974e56a8b1de`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比；
-2026-10-23 `47fb6e77`（`emitPlan` 再两刀）重建后**全量四条腿**重测并刷新；
-上一棵全量树是 `bed1f870…`，其前的历史见下方条目）：
+2026-10-23 `2c7ba4f4`（坏味道审查三批落地）重建后**全量四条腿**重测并刷新；
+上一棵全量树是 `57385804…`，其前的历史见下方条目）：
 
 本批是代码坏味道清理：`Survey.isLive`（零引用方法）连同只被它读的 `orig_inst_count` 字段删除；
-`emitPlan` 从 **1,134 行** 切到 **396 行**——`PlanTables`（站位/交付/容器/存储四张表）、
-`Layout.init`（帧布局与“谁不占帧”的判定同处）、`rewriteFunctionStorage`（参数/局部/返回指针的重写
-三连）、`CrossSuspend`（溢出物化 + 派发槽指针 + 三种交付读改写，10 参 `placeReads` 缩成 6 参方法）、
-`Params`/`splitParams`/`rewriteTaskPseudo`、`reportFrameBytes` 六刀，每刀后重建并跑四条腿。
+`emitPlan` 从 **1,134 行** 切到 **362 行**——`PlanTables`（站位/交付/容器/存储四张表）、
+`Layout.init`（帧布局与“谁不占帧”的判定同处）、`BodyPrologue`（重写三连 + 溢出物化 + 三种交付读
+改写合成一个拥有者；11 参自由函数与 13 字段结构合一）、`BodyParams`/`splitBodyParams`/
+`lowerTaskPseudo`、`reportFrameBytes` 七刀。审查后三批结构修（D106）：B 批 `6839758e`（`BodyPrologue`
++ `redirectUses` + `loadRedirect` + `payloadStatePointer`，`placeReads` 10 参 → 3 参）、C1 `d576f75e`
+（`Emitter` 13 个转发字段换成 `tables`/`layout` 指针，34 → 23 字段，`emitPlan` 9 个别名消失）、
+C2 `2c7ba4f4`（`SpillPlan.users` 移到 `OrderWalk.users`——它是全 pass 的反向边索引，不是溢出数据）。
 顺带发现 `audit-borrows.py` 的 `slice_return` 把参数当返回值，已改成只看返回类型（D105）。
 分割记录与剩余改签计划见 `docs/sessions/2026-10-23-emitplan-split.md`（再往下要先把
-`survey`/`plan`/`spill`/`order_walk`/`spawn_calls` 命名成一个状态对象，那会同时消掉六个函数的 5–8 个位置参数）。
+`survey`/`plan`/`spill`/`order_walk`/`spawn_calls` 命名成一个状态对象，那会同时消掉
+`planBegin`(10 参)/`planWalk`(8)/`planTables`(8)/`orderWalkFor`(6)/`lowerTries`(6)/`planAudit`(3)
+的位置参数）。
 两件顺带的整顿：`check-build-config.sh` 改用 `$ROOT_DIR/zig`（原用 PATH 上的 stock zig 评价 fork 的
 `build.zig`，“能过”只是两个客户端的巧合），`run-zig-source-ast.sh` 保留 stock 0.15.2 并注明理由
 （其基线夹具写死 0.15.2，换 fork 二进制直接 `BaselineDescribesAnotherZig`）。
@@ -162,7 +167,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 | 腿 | 读数 |
 |---|---|
 | 正例 | **558/558**（`./work/run-tests.sh`；D100 新增 `tests/actor-ret-encoding.zig`） |
-| 拒降 | **70/70 ＋ 23 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `section map OK sections=17` · `audit done: 0 findings (66 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | **70/70 ＋ 23 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `section map OK sections=17` · `audit done: 0 findings (67 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 204 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 

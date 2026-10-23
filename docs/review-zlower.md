@@ -1897,6 +1897,9 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `df1e5f07` | 拆分 ＋ D105 | `emitPlan` 750 → 634：`rewriteFunctionStorage`；同笔修 `audit-borrows.py` 把参数当返回的误报（只读返回类型，三份变异验证） |
 | `f4acc38d` | 拆分 | `emitPlan` 634 → 429：`CrossSuspend`（溢出物化 + 派发槽指针 + 三种交付读改写，10 参 `placeReads` 缩成 6 参方法）＋ `reportFrameBytes` |
 | `47fb6e77` | 拆分 | `emitPlan` 429 → 396：`Params` ＋ `splitParams` ＋ `rewriteTaskPseudo`（三个 `undefined` 局部变有名结构） |
+| `6839758e` | D106（B） | `emitPlan` 396 → 387：`BodyPrologue` 合并 11 参自由函数与 13 字段结构；`redirectUses`/`loadRedirect`/`payloadStatePointer`；`placeReads` 10 参→3；`BodyParams`/`lowerTaskPseudo`/`loads_by_user`/`store_by_def` |
+| `d576f75e` | D106（C1） | `emitPlan` 387 → 362：`Emitter` 13 个转发字段换 `tables`/`layout` 指针（34→23 字段），`emitPlan` 9 个别名消失 |
+| `2c7ba4f4` | D106（C2） | `SpillPlan.users` → `OrderWalk.users`（全 pass 反向边索引），`spillAnalyze` 取 `*OrderWalk` |
 
 **2026-10-23 补表（第一轮 20 条，逐条考古）**：D94 说这 20 条“只有批次名”，而批次名在 git 里不可检索。
 逐条核到提交后，真正的结构是：**20 条落在 4 笔提交上**——缺陷不在修复本身，而在“批次 → 提交”这层映射
@@ -5214,3 +5217,43 @@ PASS），拒降 70/70 ＋ 21 闸。无源码改动，指纹不变（`9bf8ad53�
 
 **一个未覆盖分支**："用例存在但没有断言"（`@panic|expect` 检测）今天是自明的：新用例一删体就会红，所以不再
 造额外变异证明。
+
+## D106 新抽出区域的坏味道审查：长参数表、命名歧义、住在别处的索引 · 结构 · 中危
+
+**背景**：`emitPlan` 拆分（`9fdbe239`…`47fb6e77`）之后对新代码做了一轮审查，逐条列出坏味道并分三批
+处置。审查范围是**本轮新写的**区域（`PlanTables`/`planTables`、`Layout.init`、`rewriteFunctionStorage`、
+`CrossSuspend`、`Params`/`splitParams`/`rewriteTaskPseudo`、`reportFrameBytes`），不是全档重审。
+
+**B 批（`6839758e`）——同一个上下文被拆成两半**：
+
+- `rewriteFunctionStorage` 是 **11 个位置参数**的自由函数，`CrossSuspend` 是 **13 个字段**的结构体，两者
+  描述的是同一段"发射体序言期材料"；`emitPlan` 先填 11 个参数、再填 13 个字段名。合并为 `BodyPrologue`
+  （不叫 `Prologue`：`PrologueSlots`/`assertPrologueSeeded` 已占用驱动侧任务序言），重写变方法，11 参
+  列表消失。
+- 三段重定向循环（参数/局部/`ret_ptr`）各写一遍同样的 20 行 ⇒ `redirectUses`；`emitSpills` 与
+  `placeReads` 各写一遍同样的"造 load → 登记 → walk → relink" ⇒ `loadRedirect`。
+- `placeReads` 的 `users` 参数在 3/3 调用点都是 `&spill.users`（噪声）；`decline_step` 字符串唯一用途是
+  一行日志（把日志文案当 API）⇒ 参数去掉，各形状在自己的方法里写自己的 step。
+- `no_direct` 读不出语义 ⇒ `payloadStatePointer` 方法。
+- 命名：`Params`(4 义)/`splitParams`/`user` ⇒ `BodyParams`/`splitBodyParams`/`user_args`；
+  `rewriteTaskPseudo` ⇒ `lowerTaskPseudo`（`lower` 改 tag，`rewrite` 换操作数）；`use_loads`/`def_store`
+  ⇒ `loads_by_user`/`store_by_def` + `LoadsByUser`/`StoreByDef` 别名（同类型原先 3 处拼法不一）。
+- 注释里的 "eight-argument call" 与事实（10 参）不符 ⇒ 改为陈述规则，不写会腐烂的数字。
+
+**C1（`d576f75e`）——`Emitter` 手抄 `PlanTables`**：34 个字段里 13 个是 `PlanTables`/`Layout` 的只读转发，
+`emitPlan` 为此维持 9 个"声明一次、用一次"的指针别名。改为 `tables: *const PlanTables` +
+`layout: *const Layout`，34 → 23 字段，别名与 13 行字面量消失。
+
+**C2（`2c7ba4f4`）——索引住错地方**：`SpillPlan.users` 不是溢出数据：`planWalk` 的 slot 需求扫描为
+**不溢出**的值读它，三种交付读改写也读它；只有最初的写入者（溢出分析）是溢出的。移到
+`OrderWalk.users`（它正是按发射序建立的），`spillAnalyze` 随之取 `*OrderWalk`（它是填索引的人，
+`*const` 只能撒谎）。
+
+**读数**：`emitPlan` **1,134 → 362 行**；`BodyPrologue` 方法 12–41 行，最长 `rewriteStorage` 41；
+全档最长的位置参数表从 11 降到 `planBegin` 的 10（下一批的目标）。四条腿：tests **558/558**、
+reject **70/70 ＋ 23 闸**（`audit done: 0 findings (67 impure scopes)`）、unit **69/69**、
+probe `perf-` **8/8**；指纹 `d37a6049…`。
+
+**记录未修**：`reportFrameBytes` 在 debug 日志关闭时仍算 size/offset（原代码内联时同样如此，非本轮
+引入；加日志级别早退即可）；`emitSpills` 返回 `!bool` 而 `emitDispatchSlots` 返回 `!void`（前者可
+decline，后者只有 OOM——不对称是对的，但 doc 未写明理由）。

@@ -1,7 +1,7 @@
 # `emitPlan` 拆分（2026-10-23）
 
 起点：`emitPlan` **1,134 行**、184 个局部声明、36 个自然段（尺寸普查见
-`docs/sessions/2026-10-23-zlower-size-census.md`）。终点（本轮）：**396 行**。每一刀都是
+`docs/sessions/2026-10-23-zlower-size-census.md`）。终点（本轮）：**362 行**。每一刀都是
 "整段原样搬到新函数、只改访问路径"，每刀后重建 compiler 并跑全量四条腿。
 
 | 提交 | 切出 | 搬走 | 剩余 |
@@ -11,6 +11,8 @@
 | `df1e5f07` | `rewriteFunctionStorage`（参数 / 局部 / 返回指针的一次性重写与漏改检查） | 116 行 | 634 |
 | `f4acc38d` | `CrossSuspend` + `reportFrameBytes`（跨 suspend 物化与三种交付读改写；帧字节诊断） | 205 行 | 429 |
 | `47fb6e77` | `Params` + `splitParams` + `rewriteTaskPseudo`（参数切分与 `@task` 改写） | 33 行 | 396 |
+| `6839758e` | `BodyPrologue` 合并 11 参自由函数 + 13 字段结构；`redirectUses`/`loadRedirect`/`payloadStatePointer` | 9 行 | 387 |
+| `d576f75e` | `Emitter` 改持 `tables`/`layout` 指针（34 → 23 字段），`emitPlan` 9 个别名消失 | 25 行 | 362 |
 
 ## 每次切分的形状
 
@@ -30,7 +32,7 @@
   把"少于三个隐藏参数即不可降级"这一结构前提与计数器放在同一处（原来是一个 `undefined`
   三元组加一段内联循环）。
 
-## 剩下的 396 行与下一刀
+## 剩下的 362 行与下一刀
 
 剩下的不再是"一段可搬的代码"，而是八步编排（读表 → 取作用域门 → 建表 → 分析 → 排版 → 发布帧 →
 扩展 spawn → 发射 → 提交）。它们共享 `survey`/`plan`/`spill`/`order_walk`/`spawn_calls` 这一组
@@ -43,6 +45,14 @@
 前者是"解码一个 spawn 站点 → 发射它"两半合一，适合先抽一个 `SpawnSite` 解码结构（它现在有
 十多个 `const` 在函数头部分批解出，中间夹着 `spawnSkip` 早退）；后者按位点分块。**不建议**动
 `Walker.visit`（362 行、222 个 tag 分支），那边的价值是单点穷尽性。
+
+## 审查后的三批结构修（D106）
+
+对磨出来的新区域做了一轮坏味道审查（长参数表、命名、住的错的索引），结论与处置记在
+`docs/review-zlower.md` 的 D106。三批分别是：B 批 `6839758e`（`BodyPrologue` 合并重写与物化两半，
+`placeReads` 10 参 → 3 参）、C1 `d576f75e`（`Emitter` 不再手抄 `PlanTables`/`Layout`）与 C2 `2c7ba4f4`
+（`SpillPlan.users` → `OrderWalk.users`）。两条**记录未修**：`reportFrameBytes` 在日志关闭时仍算
+size/offset，`emitSpills`(`!bool`) 与 `emitDispatchSlots`(`!void`) 的不对称缺一句 doc 理由。
 
 ## 同轮发现的另一个坏味道
 
