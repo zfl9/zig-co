@@ -5862,13 +5862,12 @@ fn noteAllocStore(sema: *Sema, rhs: Air.Inst.Ref, site: []const u8) void {
 /// the value an ordinary register value the cross-suspend analysis can carry. The instruction
 /// itself keeps its shape, so the survey still finds the error path it owns, and the emitter
 /// lays the road down with the rest of the body.
-fn lowerTries(
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    survey: *const Survey,
-    plan: *FlatPlan,
-    decline: *DeclineReason,
-) Zcu.SemaError!bool {
+fn lowerTries(run: *PlanRun) Zcu.SemaError!bool {
+    const pt = run.pt;
+    const sema = run.sema;
+    const survey = &run.survey;
+    const plan = &run.plan;
+    const decline = run.decline;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     const ip = &zcu.intern_pool;
@@ -6886,7 +6885,10 @@ fn planBuild(
 /// every branch/fall-through names a label it can reach. A downgraded survey walk leaves
 /// bodies unvisited, so the plan would silently miss sites; that is reported rather than
 /// papered over. Null = the plan was derived soundly.
-fn planAudit(sema: *const Sema, plan: *const FlatPlan, survey: *const Survey) ?[]const u8 {
+fn planAudit(run: *const PlanRun) ?[]const u8 {
+    const sema: *const Sema = run.sema;
+    const plan = &run.plan;
+    const survey = &run.survey;
     if (!survey.complete) return "survey walk downgraded";
     if (plan.body_label.items.len != survey.bodies.items.len) return "body label count mismatch";
     if (plan.cont_label.count() != plan.sites.items.len) return "continuation label count mismatch";
@@ -8570,25 +8572,120 @@ fn lowerBody(
     return false;
 }
 
-/// Build the survey and the flat plan over the body as it stands, then audit the plan. Both are
-/// pure data over the current AIR, which is why the emitter can run this again after a spawn
-/// expansion changed the body: the lowering tries themselves are not re-run (their stand-ins are
-/// already in the AIR), and the caller carries `plan.try_lowered` across the rebuild.
-fn planBegin(
+/// One body's plan layer: the survey of its bodies, the flat plan built over that survey, the
+/// spawn-owned call table every walk skips, the emission-order walk over the plan, and the spill plan
+/// that walk derives -- plus the lowering context they all read.
+///
+/// Each step that follows took five to eight positional parameters before it took the run, and the
+/// rebuild after a spawn expansion repeated every one of them; naming the state they share is what
+/// lets a step say `run` and nothing else. What a step *produces* stays out of the struct:
+/// `planTables` hands its tables back, and the frame, together with the spill slot numbers it
+/// reserves, belongs to `Layout`.
+const PlanRun = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     func_index: InternPool.Index,
-    survey: *Survey,
-    plan: *FlatPlan,
-    spawn_calls: *const SpawnCalls,
+    decline: *DeclineReason,
+
+    survey: Survey,
+    plan: FlatPlan,
+    /// Collected once and never rebuilt: a spawn expansion changes what a site expands into, not
+    /// which pseudo-instructions the spawn owns, so the table survives `reset`.
+    spawn_calls: SpawnCalls,
+    order_walk: OrderWalk,
+    spill: SpillPlan,
+
+    /// Build a run where it lives. In place rather than by value because the walk borrows the other
+    /// fields: a `PlanRun` copied away would leave that borrow pointing into the original. Every field
+    /// is named here, so one added later is a compile error rather than memory `deinit` reads blind.
+    fn init(
+        run: *PlanRun,
+        pt: Zcu.PerThread,
+        sema: *Sema,
+        func_index: InternPool.Index,
+        decline: *DeclineReason,
+    ) Zcu.SemaError!void {
+        run.* = .{
+            .pt = pt,
+            .sema = sema,
+            .func_index = func_index,
+            .decline = decline,
+            .survey = .{},
+            .plan = .{},
+            .spill = .{},
+            .spawn_calls = try SpawnCalls.collect(sema, pt.zcu.gpa),
+            .order_walk = undefined,
+        };
+        // Last, once the fields it borrows exist.
+        run.order_walk = run.orderWalk();
+    }
+
+    fn allocator(run: *const PlanRun) std.mem.Allocator {
+        return run.pt.zcu.gpa;
+    }
+
+    fn deinit(run: *PlanRun) void {
+        const gpa = run.allocator();
+        run.survey.deinit(gpa);
+        run.plan.deinit(gpa);
+        run.spawn_calls.deinit(gpa);
+        run.order_walk.deinit();
+        run.spill.deinit(gpa);
+    }
+
+    /// Re-derive the plan layer after a spawn expansion appended instructions and spliced them into
+    /// bodies, so the tables describing the pre-expansion body are stale. The frame is not rebuilt
+    /// (a caller has already sized a task from its published type) and neither is the spawn table.
+    ///
+    /// The spill slot *numbering* survives: those slots were reserved in the frame, and the re-derived
+    /// analysis only decides which definitions need one -- the caller's signature check proves that
+    /// set is unchanged. So the map stays where it is instead of being carried across the reset by
+    /// hand; `SpillPlan.deinit` would free it, so a reset that dropped the whole plan would have to
+    /// empty the field first and move the map back in afterwards.
+    fn reset(run: *PlanRun) void {
+        const gpa = run.allocator();
+        run.survey.deinit(gpa);
+        run.plan.deinit(gpa);
+        run.order_walk.deinit();
+        run.spill.defs.deinit(gpa);
+        run.spill.ty_of.deinit(gpa);
+        run.survey = .{};
+        run.plan = .{};
+        run.spill.defs = .empty;
+        run.spill.ty_of = .empty;
+        run.order_walk = run.orderWalk();
+    }
+
+    /// The walk borrows the plan's lowered-try table, so a rebuild points it at the plan that owns that
+    /// table at that moment.
+    fn orderWalk(run: *PlanRun) OrderWalk {
+        return .{
+            .sema = run.sema,
+            .survey = &run.survey,
+            .gpa = run.allocator(),
+            .try_lowered = &run.plan.try_lowered,
+            .spawn_calls = &run.spawn_calls,
+        };
+    }
+};
+
+/// Build the survey and the flat plan over the body as it stands, then audit the plan. Both are
+/// pure data over the current AIR, which is why the emitter can run this again after a spawn
+/// expansion changed the body: the lowering tries themselves are not re-run (their stand-ins are
+/// already in the AIR), and the caller carries `run.plan.try_lowered` across the rebuild.
+fn planBegin(
+    run: *PlanRun,
     /// Lowered-try provenance to adopt instead of discovering it again. A rebuild runs after the
     /// lowering already left its stand-ins in the body, so the table travels with the plan; the
     /// caller hands over ownership and clears its own copy.
     carried_tries: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, TryLowered),
-    decline: *DeclineReason,
 ) Zcu.SemaError!bool {
-    const gpa = pt.zcu.gpa;
-    try survey.run(sema, func_index, airViewOf(sema).getMainBody());
+    const sema = run.sema;
+    const survey = &run.survey;
+    const plan = &run.plan;
+    const spawn_calls = &run.spawn_calls;
+    const decline = run.decline;
+    try survey.run(sema, run.func_index, airViewOf(sema).getMainBody());
     if (!survey.complete) {
         declineMark(decline, .{ .survey = survey.reason });
         return false;
@@ -8598,31 +8695,13 @@ fn planBegin(
         plan.try_lowered = carried.*;
         carried.* = .empty;
     }
-    plan.unreported_ref = try scanUnreportedRefs(sema, gpa);
-    if (planAudit(sema, plan, survey)) |audit_reason| {
+    plan.unreported_ref = try scanUnreportedRefs(sema, run.allocator());
+    if (planAudit(run)) |audit_reason| {
         log.debug("plan audit fail: {s}", .{audit_reason});
         declineMark(decline, .{ .plan_audit = audit_reason });
         return false;
     }
     return true;
-}
-
-/// The emission-order walk over one body's plan. It borrows the plan's lowered-try table, so a
-/// rebuild after a spawn expansion points the walk at the plan that owns it at that moment.
-fn orderWalkFor(
-    sema: *Sema,
-    survey: *const Survey,
-    gpa: std.mem.Allocator,
-    plan: *FlatPlan,
-    spawn_calls: *const SpawnCalls,
-) OrderWalk {
-    return .{
-        .sema = sema,
-        .survey = survey,
-        .gpa = gpa,
-        .try_lowered = &plan.try_lowered,
-        .spawn_calls = spawn_calls,
-    };
 }
 
 /// What the frame was built from, captured before a spawn expansion appends anything, so the
@@ -8747,15 +8826,14 @@ const LayoutSignature = struct {
 /// lowering tries have appended every stand-in they will: the walks only record body members, all of
 /// them Sema-era indices, and a query for an instruction appended after this point is a query about
 /// something no walk recorded.
-fn planWalk(
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    survey: *const Survey,
-    plan: *FlatPlan,
-    order_walk: *OrderWalk,
-    spill: *SpillPlan,
-    decline: *DeclineReason,
-) Zcu.SemaError!bool {
+fn planWalk(run: *PlanRun) Zcu.SemaError!bool {
+    const pt = run.pt;
+    const sema = run.sema;
+    const survey = &run.survey;
+    const plan = &run.plan;
+    const order_walk = &run.order_walk;
+    const spill = &run.spill;
+    const decline = run.decline;
     const gpa = pt.zcu.gpa;
     const order_inst_count: u32 = @intCast(sema.air_instructions.len);
     try order_walk.seg_of.reset(gpa, order_inst_count);
@@ -9016,18 +9094,15 @@ const PlanTables = struct {
 /// Build the pre-layout tables, or report the decline that stopped them. The two collection passes
 /// are separate because they answer different questions; sharing the table keeps the call site from
 /// having to carry sixteen collections by hand.
-fn planTables(
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    func_index: InternPool.Index,
-    survey: *const Survey,
-    spawn_calls: *const SpawnCalls,
-    result_ty: Type,
-    decline: *DeclineReason,
-) Zcu.SemaError!?PlanTables {
+fn planTables(run: *PlanRun, result_ty: Type) Zcu.SemaError!?PlanTables {
+    const pt = run.pt;
+    const sema = run.sema;
+    const survey = &run.survey;
+    const spawn_calls = &run.spawn_calls;
+    const decline = run.decline;
     const gpa = sema.gpa;
     var tables = PlanTables{};
-    if (!try tables.collectSites(pt, sema, func_index, survey, spawn_calls, result_ty, decline)) {
+    if (!try tables.collectSites(pt, sema, run.func_index, survey, spawn_calls, result_ty, decline)) {
         tables.deinit(gpa);
         return null;
     }
@@ -9774,17 +9849,14 @@ fn emitPlan(
     log.debug("plan func={} air_len={}", .{ func_index, sema.air_instructions.len });
 
     // ---- Plan layer (read-only) ----
-    var survey = Survey{};
-    defer survey.deinit(gpa);
-    var plan = FlatPlan{};
-    defer plan.deinit(gpa);
     // A spawn site is still a pseudo-instruction here (a z_fn body expands its sites after this
     // layout), and the `z_call` it owns is an argument table, not a station: the table tells every
     // walk below which pseudo-instructions to skip, so the layout matches the body the emitter
     // lays down once the sites are expanded.
-    var spawn_calls = try SpawnCalls.collect(sema, gpa);
-    defer spawn_calls.deinit(gpa);
-    if (!try planBegin(pt, sema, func_index, &survey, &plan, &spawn_calls, null, decline)) return false;
+    var run: PlanRun = undefined;
+    try PlanRun.init(&run, pt, sema, func_index, decline);
+    defer run.deinit();
+    if (!try planBegin(&run, null)) return false;
 
     // ---- Scope gate (no appends before this point) ----
     const actor_ty = actorRetTyOf(zcu) orelse {
@@ -9825,10 +9897,10 @@ fn emitPlan(
     // parameter: rewrite the pseudo into the bitcast that names it, the same rewrite the leaf makes,
     // so the walk lays it down as an ordinary value and the cross-suspend analysis sees a value
     // rather than a pseudo.
-    try lowerTaskPseudo(sema, &survey, params.task, gpa);
+    try lowerTaskPseudo(sema, &run.survey, params.task, gpa);
     // The tables are built before the frame (it sizes what they ask for) and keep filling while the
     // frame fills the slot maps; the prologue then rewrites the station arguments in place.
-    var tables = (try planTables(pt, sema, func_index, &survey, &spawn_calls, result_ty, decline)) orelse return false;
+    var tables = (try planTables(&run, result_ty)) orelse return false;
     defer tables.deinit(gpa);
 
     // ---- Cross-suspend analysis ----
@@ -9841,33 +9913,21 @@ fn emitPlan(
     // plan from the emission order makes the criterion data flow rather than shape, so a
     // scalar and an aggregate take the same road. Runs before the frame, because the slots it
     // asks for are part of the layout.
-    var order_walk = orderWalkFor(sema, &survey, gpa, &plan, &spawn_calls);
-    defer order_walk.deinit();
-    if (!try lowerTries(pt, sema, &survey, &plan, decline)) {
+    if (!try lowerTries(&run)) {
         log.debug("decline step=try-lower", .{});
         return false;
     }
-    var spill = SpillPlan{};
-    defer spill.deinit(gpa);
-    if (!try planWalk(
-        pt,
-        sema,
-        &survey,
-        &plan,
-        &order_walk,
-        &spill,
-        decline,
-    )) return false;
+    if (!try planWalk(&run)) return false;
     // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: its operand lives
     // in an AIR slot that the dispatch writes back, so the lowering gives that operand a frame slot
     // of its own. The containers come from every body the survey tabled -- a drain holds one too --
     // collected before any append below.
     var loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer loop_switch_insts.deinit(gpa);
-    try collectBodyTagged(sema, &survey, .loop_switch_br, &loop_switch_insts, gpa);
+    try collectBodyTagged(sema, &run.survey, .loop_switch_br, &loop_switch_insts, gpa);
 
     // ---- Mutation point ----
-    const base_refs = try BaseRefs.derive(pt, actor_ty, plan.pc_ty);
+    const base_refs = try BaseRefs.derive(pt, actor_ty, run.plan.pc_ty);
     // The emitter's own synthesis starts here, not the first mutation of the AIR: the try stand-ins
     // above already grew it, and `@task` was rewritten in place before that. What this half reads it
     // reads by index -- the copied body list and fresh views -- and the writer's appends below are
@@ -9881,9 +9941,9 @@ fn emitPlan(
         pt,
         sema,
         &tables,
-        &plan,
-        &order_walk,
-        &spill,
+        &run.plan,
+        &run.order_walk,
+        &run.spill,
         params.user_args,
         loop_switch_insts,
         child,
@@ -9921,43 +9981,22 @@ fn emitPlan(
         if (tag == .z_spawn) spawn_sites += 1;
     }
     if (spawn_sites != 0) {
-        var signature = try LayoutSignature.capture(gpa, @intCast(sema.air_instructions.len), &plan, &spill);
+        var signature = try LayoutSignature.capture(
+            gpa,
+            @intCast(sema.air_instructions.len),
+            &run.plan,
+            &run.spill,
+        );
         defer signature.deinit(gpa);
         try expandSpawn(pt, sema, decline);
         if (sema.air_instructions.len != signature.inst_count) {
-            var carried_tries = plan.try_lowered;
+            var carried_tries = run.plan.try_lowered;
             defer carried_tries.deinit(gpa);
-            plan.try_lowered = .empty;
-            // The spill slots belong to the frame above, not to the analysis: the rebuild re-derives
-            // which definitions need one (the signature check then proves the set is unchanged),
-            // while the slot numbers themselves stay the ones the frame reserved.
-            var carried_slots = spill.slot_of;
-            defer carried_slots.deinit(gpa);
-            spill.slot_of = .empty;
-            survey.deinit(gpa);
-            plan.deinit(gpa);
-            order_walk.deinit();
-            spill.deinit(gpa);
-            survey = .{};
-            plan = .{};
-            spill = .{};
-            order_walk = orderWalkFor(sema, &survey, gpa, &plan, &spawn_calls);
-            if (!try planBegin(
-                pt,
-                sema,
-                func_index,
-                &survey,
-                &plan,
-                &spawn_calls,
-                &carried_tries,
-                decline,
-            )) {
-                return false;
-            }
-            if (!try planWalk(pt, sema, &survey, &plan, &order_walk, &spill, decline)) return false;
-            spill.slot_of = carried_slots;
-            carried_slots = .empty;
-            try signature.verify(pt, &plan, &spill, &order_walk, .{
+            run.plan.try_lowered = .empty;
+            run.reset();
+            if (!try planBegin(&run, &carried_tries)) return false;
+            if (!try planWalk(&run)) return false;
+            try signature.verify(pt, &run.plan, &run.spill, &run.order_walk, .{
                 .alloc_stack = &layout.alloc_stack,
                 .station_stack = &layout.station_stack,
                 .block_stack = &layout.block_stack,
@@ -10006,8 +10045,8 @@ fn emitPlan(
         .z_main = &z_main,
         .tables = &tables,
         .layout = &layout,
-        .spill = &spill,
-        .order_walk = &order_walk,
+        .spill = &run.spill,
+        .order_walk = &run.order_walk,
         .params = params,
         .main = main,
         .casted_idx = casted_idx,
@@ -10028,7 +10067,7 @@ fn emitPlan(
     var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
     defer dispatch_ids.deinit(gpa);
     try dispatch_ids.append(gpa, 0);
-    for (plan.sites.items) |site| try dispatch_ids.append(gpa, plan.cont_label.get(site).?);
+    for (run.plan.sites.items) |site| try dispatch_ids.append(gpa, run.plan.cont_label.get(site).?);
     const entry = try emitEntryDispatch(
         &writer,
         frame_access.pc_ptr_idx.toRef(),
@@ -10045,8 +10084,8 @@ fn emitPlan(
         .sema = sema,
         .gpa = gpa,
         .writer = writer,
-        .survey = &survey,
-        .plan = &plan,
+        .survey = &run.survey,
+        .plan = &run.plan,
         .base_refs = base_refs,
         .frame_access = frame_access,
         .result_ptr = result_ptr,
@@ -10054,9 +10093,9 @@ fn emitPlan(
         .child_ty = child.ty,
         .task_arg_ref = params.task.toRef(),
         .child_slot = child_slot,
-        .done_id = plan.label_count,
-        .yield_id = plan.label_count + 1,
-        .next_label = plan.label_count + 2,
+        .done_id = run.plan.label_count,
+        .yield_id = run.plan.label_count + 1,
+        .next_label = run.plan.label_count + 2,
         .tables = &tables,
         .layout = &layout,
         .body = z_main,
@@ -10073,9 +10112,9 @@ fn emitPlan(
     }
     // Twin tails: done carries the delivered result, exit hands control to the driver.
     try z_main.appendSlice(gpa, &.{
-        try writer.appendZLabel(plan.label_count),
+        try writer.appendZLabel(run.plan.label_count),
         try writer.appendRet(base_refs.done_ref),
-        try writer.appendZLabel(plan.label_count + 1),
+        try writer.appendZLabel(run.plan.label_count + 1),
         try writer.appendRet(base_refs.yielded_ref),
     });
     // The body is complete here: check it before the pass commits, so a structural mistake
@@ -10086,13 +10125,13 @@ fn emitPlan(
         z_main.items,
         frame_access.casted_idx,
         if (result_ptr) |rp| rp.insts[1] else null,
-        plan.unreported_ref,
+        run.plan.unreported_ref,
         decline,
         gpa,
     )) return false;
     try writer.setMainBody(z_main.items);
     log.debug("emit func={} bodies={} sites={}", .{
-        @intFromEnum(func_index), plan.body_label.items.len, plan.sites.items.len,
+        @intFromEnum(func_index), run.plan.body_label.items.len, run.plan.sites.items.len,
     });
     // Cancel-drain wiring contract: every station whose site recorded a drain must have spliced it
     // onto its cancel arm. A recorded range no guard consumed would leave the scopes the task had
@@ -10101,7 +10140,7 @@ fn emitPlan(
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        for (plan.sites.items) |site| {
+        for (run.plan.sites.items) |site| {
             const hit = zcu.z_drain_ranges.get(.{
                 .func = func_index,
                 .site = site.toRef(),
