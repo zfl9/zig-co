@@ -5369,4 +5369,13 @@ append）」和「synthesis（append，读必须按索引重取）」拼在一�
 `state_ptr_ref`／`result_ptr_ref`／`opt_anyopaque_null_ref` 一整排前置 ref，然后一大段线性 append），
 本轮的拆法可直接搬；但它是 303 行、且一半是首驱动（first-drive）分支，需要单独一轮读。
 
-验证口径：本机按用户裁定不重建，只过 `ast-check` 与 `fmt --check`，四条腿留给建得动的机器。
+验证口径（2026-10-23，本机全量）：重建通过（`--incremental`；`.zig-cache` 4117M 超 4096M 上限，触发
+整体重编 6m30s；指纹 `b7283187…`），四条腿归位：tests **558/558**、reject **70/70 ＋ 23 闸（exit 0）**、
+unit **69/69**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。两个读数变化都该变：
+
+- 审计 impure scope 68 → **72**：新增四个 append 方法（`emitDriveGuard`／`emitDriveResumeStore`／
+  `emitDriveCalleeOperands`／`emitDriveRecall`），与内联时同责；`driveActorRetTy` 不 append，故不计。
+- `z renderings` 与基线逐字相同（`z_call=5 z_condbr=21 z_yield=12`）：D95 地板仍拿得到真读数，
+  说明拆分没有把驱动打印臂漏出审计。
+
+据此 D108 的 (a) 收尾：契约已是结构（每步自持），不再是“某人某天读过一遍”。
