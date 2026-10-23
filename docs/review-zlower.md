@@ -1862,6 +1862,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `22ae2f4c` | 评估 #4（`assertions_on` 零读数） | 新门 `check-ir-verifier.sh`：旗标恒真、不在任何 `#if` 内、两个 `VerifierPass()` 均被它门住；闸 20 → 21 |
 | `63e53aa8` | D98 | 已收回（2026-10-22）：`ice` 为 z_lower 私有且前缀指名 z_lower；上游无 ICE 助手，`panic` 合其惯用法 |
 | `63e53aa8` | D99 | allowlist 六条理由是散文，一条也没引到具体拒降例；候选：引 `rej-*` ＋ 门断言存在 |
+| `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
+| `adb87eaf` | D100 | 做 pin 时发现：词汇表漏 `std.ztask` 一族（四条守卫在门外，含 `@Task()` 链上的四条）；两个候选待裁 |
 
 ## 覆盖表（第二轮）
 
@@ -4961,3 +4963,39 @@ allowlisted=6`——看不出任何变化。
 **处置候选**：每条理由里写 `rej-*` 文件名（例：`rej-zcall-operand-not-call.zig`、`rej-call-auto-zfn.zig`），
 并让 `check-guard-coverage.sh` 顺手断言这些文件存在且仍带对应 `// error:`。成本：6 行文档 ＋ 约 10 行门。
 这样"不可达"从一句话变成一条可检的引用。
+
+### D99 处置（2026-10-23，`adb87eaf`）
+
+按候选做了，并多给一个出口：`failed to synthesize @Task() type` 那一条**没有任何用例能钉**（它只在
+`std.ztask.Task` 不再折成类型时触发），所以 pin 有两种形式：
+
+- `pin: tests-reject/<file>.zig` —— 门断言文件存在**且仍带 `// error:` 注解**；
+- `pin: source:<path> has("<literal>")` —— 门断言那个字面仍在文件里（本条用在 `pub fn Task(` 上）。
+
+无 pin 的条目直接 FAIL。实读数：**六条条目共 10 个 pin**（五条引用两个 z_fn callee 用例
+`rej-zcall-plain-callee.zig` / `rej-spawn-not-zfn.zig`，它们在两个调用原语上各自确保"callee 已是 z_fn"，
+所以 `zUserRetTyOfCallee` 的三个分支与"inner call 是指令"两个守卫都不可达）。
+摘要行因此多一列：`guards=45 covered=39 gaps=0 allowlisted=6 pins=10`。
+
+**有牙证明**（`--allowlist` 参数就是为这件事加的，否则这道门的失败面看不见）：剥光 pin、pin 指向不存在的
+用例、source 字面被改、source 文件被移——四种变异各报一条点名条目与引用的 FAIL；原文件 `pins=10` 绿。
+
+**一个未能覆盖的分支**："用例存在但没有 `// error:` 注解"今天无法触发（70 个用例全带注解）；代码保留，
+因为它抓的正是"某个用例悄悄丢掉注解"这个腐化形状。
+
+## D100 guard 词汇表漏了 `std.ztask` 一族：四条守卫在门外，其中一条就在 `@Task()` 链上 · 门禁覆盖 · 低危
+
+**发现经过**：做 D99 的 pin 时统计 `zUserRetTyOfCallee` 与 `zGetTaskTy` 的守卫，发现
+`std.ztask not found`、`std.ztask.ActorRet not found`、`std.ztask.ActorRet must be an enum declaring
+(yielded, done)`、`std.ztask.ActorRet variants must be (yielded, done) in that order: …` 四条全在
+`check-guard-coverage.sh` 的清单之外——词汇表只认 `z_fn`/`z_call`/`@…`/`ZTaskContext`，而这四条的名字是
+`std.ztask`。它们与 D77 的 `@Task` 同一族：**词汇表按"消息里出现哪个 z 表面"筛选，而新写的一族守卫用了
+另一个名词**。
+
+**为什么这四条今天不可钉**：它们只在用户把 `--zig-lib-dir` 指向另一个 `std`（或本仓 `ztask.zig` 被改）时
+触发，而拒降矩阵恒用随仓发的 `lib/std`。所以真正的钉子是**源事实**（D99 刚给 pin 加了这种形式），
+而不是用例。
+
+**候选**：(a) 词汇表加 `std\.ztask`，四条进清单并用 `pin: source:…` 形式allowlist（`guards` 45→49、
+`allowlisted` 6→10）；(b) 只把这一条记在这里，等换 `std` 的负控（`--zig-lib-dir` 指向缺 `ztask` 的 lib）
+真能造出来再一起做。判词：**(a) 成本 2 行词汇 ＋ 4 行 allowlist，但会改变保护面**，先记账等裁定。
