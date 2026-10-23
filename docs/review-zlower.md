@@ -1885,6 +1885,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `3e079545` | D108 | 读 drive 时消掉三处重复（`actorRetTyOf`、单一 state 指针、`abiSizeOrFail`）；线性流契约的结构化改法待排 |
 | `f81a51f5` | D108 (a) | 合成拆成五个步骤，每步自持它造的指令与 `append`；`emitDriveSequence` 263 → 36 行；前置 ref 下沉 ⇒ `DriveRefs` 候选作废 |
 | `61f2563a` | D109 | `PlanRun` 成为计划层的名字：35 个位置参数 → 7（5 个是 `run`）；`SpillPlan.slot_of` 的 9 行搬出／搬回由 `reset()` 取代（槽号原地存活）；`emitPlan` 362 → 326 行 |
+| `931a1ccf` | D110 | spawn 合成拆成四个步骤（head／ctx／frame／result），各自自持 ref 与 append；编排保留顺序敏感的四段；303 → 141 行；三 sink 的 append 序列逐条不变 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -1985,6 +1986,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U54 | z 栈对账（本机） | U39 三条承重结论逐条实测 ＋ 保留字段护栏五形状探针 ＋ `zSpawnResultAgree`/`zEvalGenericRetTy` | ✅ 已读 | `b003f45e` |
 | U55 | 3436–3825 ＋ 747–860 ＋ 4293–4322 | `expandDrive`／`DriveDecode`／`decodeDriveChain`／`emitDriveSequence`／`emitTerminalSequence`／`spliceAtLoc`／`clobberPseudo` | ✅ 已读 | `3e079545` |
 | U56 | 9835–10160 ＋ 5865–5948 ＋ 6889–6964 ＋ 8575–8700 ＋ 8821–8834 ＋ 9089–9103 | `emitPlan` 的计划层（五张表与重建路）＋ `planBegin`／`PlanRun`／`planWalk`／`planTables`／`lowerTries`／`planAudit` | ✅ 已读 | `61f2563a` |
+| U57 | 4837–4977 ＋ 4604–4836 ＋ 4979–5230 | `expandSpawnOne` 全文、`SpawnSite.decode`（含两处按索引后填的结构保证）、四个新合成步骤 | ✅ 已读 | `931a1ccf` |
 
 ## U25 记录（1–460）
 
@@ -5427,3 +5429,43 @@ unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。
 exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。两个不变量读数未动：
 审计 impure scope **72**、`z renderings` 与基线逐字相同（`z_call=5 z_condbr=21 z_yield=12`）—— 一个
 不发射任何新指令的重构必须如此。`expandSpawnOne` 仍是 303 行、`emitBody` 343 行，两者都在下一步候选里。
+
+## D110 `expandSpawnOne` 把三个阶段与两个按索引后填堆在一个函数里 · 结构 · 中危
+
+**症状**：303 行里其实已经有五个阶段（前导 ref 计算、任务头＋ctx＋帧＋结果槽的直线合成、前导覆盖
+断言、两处按索引后填、首驱动分支与拼装），但没有任何一个有自己的名字。前导那三十多个 ref（
+`usize_ty`…`actor_yielded_ref`）里，扣除定义之后**每条只被一个阶段使用**（实测 `uses=2` 即“定义＋唯一
+一次使用”；只有 `usize_ty`／`u32_ty`／`anyopaque_ptr_*`／`bytes_ptr_ref`／`child_pc_ty` 几个到 3–4），
+所以它们本身就是“一个函数干五件事”的症状。
+
+**机理**：三类风险叠加。
+
+1. **主导关系只靠阅读顺序**：帧指针必须在任务指针之后、结果槽必须在 state 指针之后，它们今天是
+   同一条直线流里的先后行，删一行或换一段不会编译错，只会让 AIR 引用一个定义不支配它的值。
+2. **前导与使用相距几十行**：`opt_anyopaque_null_ref` 在 40 行外只用于 void 结果的分支，
+   `child_pc_zero` 只用于帧的 pc 存储——读到中段时无法判断哪些 ref 仍活。
+3. **两处按索引后填与它们所填的调用相距不远，但偏移含义只在注释里**（`alloc_call_payload + 2/+3`、
+   `arg_ref_count - 2/-1/0`）。本次读代码确认这两处的结构保证在 decode：`alloc` 那个 extra 块的
+   `arg_count == 3` 被断言，`inner` 的尾三槽由 `z_hidden_param_count = 3`（`std.zig.AstGen.zig:95`，
+   最后一个是 `?*anyopaque`）定义，所以**不是缺陷**，但读代码时必须自己走这一趟才能确认。
+
+**处置（`931a1ccf`）**：按“谁造这些指令”拆成四个步骤，每个步骤自持它算的 ref 与 append：
+
+| 步骤 | 产出 | 自持的 ref |
+|---|---|---|
+| `emitSpawnHead` | `SpawnHead{task, state_ptr}` | `*Task`／`*bool`／`*state`／entry 类型／两个 32 位 shape |
+| `emitSpawnCtx` | `ctx_size: u64` | 自然指钁＋`z_ctx_validated` 身份断言 |
+| `emitSpawnFrame` | `SpawnFrame{typed, erased}` | `[*]u8`／`*anyopaque`／`frame_start`／pc 类型与零值 |
+| `emitSpawnResultOperand` | `Air.Inst.Ref` | `*R`／`*anyopaque`／`?*anyopaque` 与具型 null |
+
+留在我编排里的是顺序敏感的四段（覆盖断言 → 后填 → 首驱动分支 → 拼装＋pseudo 改写），那里“阅读顺序
+就是发射顺序”是它们唯一的契约。303 → **141** 行；四个新步骤最大者 88 行，都不进 `fn-census --top 8`。
+
+**Δ0 的依据**：按三个 sink（`task_init_insts`／`state_branch_insts`／`new_body`）把新旧源码里的 append
+语句抽出来逐条比对：**19／2／3 条，顺序与实参逐条相同**，两处 `addExtra` 的载荷也未变。唯一的语义
+位置变动是 `z_actor_ret_ty == .none` 的 decline 从“第一次 append 之前”移到读它的分支里；这在观察上
+等价，因为 `lowerBody` 持有的 `ZSnapshot` 会把整个 body 的合成退回（不 surviving 任何本次合成的指令）。
+
+**验证口径（2026-10-23，本机全量）**：重建指纹 `2f961b26…`；tests **558/558**、reject **70/70 ＋ 闸
+exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。读数：审计 impure scope
+**72 → 76**（四个新增的 append 步骤，各负其旧责）；`z renderings` 逐字不变。
