@@ -1886,6 +1886,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `f81a51f5` | D108 (a) | 合成拆成五个步骤，每步自持它造的指令与 `append`；`emitDriveSequence` 263 → 36 行；前置 ref 下沉 ⇒ `DriveRefs` 候选作废 |
 | `61f2563a` | D109 | `PlanRun` 成为计划层的名字：35 个位置参数 → 7（5 个是 `run`）；`SpillPlan.slot_of` 的 9 行搬出／搬回由 `reset()` 取代（槽号原地存活）；`emitPlan` 362 → 326 行 |
 | `931a1ccf` | D110 | spawn 合成拆成四个步骤（head／ctx／frame／result），各自自持 ref 与 append；编排保留顺序敏感的四段；303 → 141 行；三 sink 的 append 序列逐条不变 |
+| `5ed80bf1` | D111 | `emitChild` 把块／内联块／循环三臂的四步协议收成一处；落点差异由 slot 自己命名；`emitBody` 343 → 312 行；decline 日志文本逐字不变 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -1987,6 +1988,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U55 | 3436–3825 ＋ 747–860 ＋ 4293–4322 | `expandDrive`／`DriveDecode`／`decodeDriveChain`／`emitDriveSequence`／`emitTerminalSequence`／`spliceAtLoc`／`clobberPseudo` | ✅ 已读 | `3e079545` |
 | U56 | 9835–10160 ＋ 5865–5948 ＋ 6889–6964 ＋ 8575–8700 ＋ 8821–8834 ＋ 9089–9103 | `emitPlan` 的计划层（五张表与重建路）＋ `planBegin`／`PlanRun`／`planWalk`／`planTables`／`lowerTries`／`planAudit` | ✅ 已读 | `61f2563a` |
 | U57 | 4837–4977 ＋ 4604–4836 ＋ 4979–5230 | `expandSpawnOne` 全文、`SpawnSite.decode`（含两处按索引后填的结构保证）、四个新合成步骤 | ✅ 已读 | `931a1ccf` |
+| U58 | 7702–8044 | `emitBody` 全文：二十个臂与控制流交接（容器臂、`cond_br`、`try` 族、`br`／`ret`、switch 两臂、`trap`／`unreach`、尾 join） | ✅ 已读 | `5ed80bf1` |
 
 ## U25 记录（1–460）
 
@@ -5469,3 +5471,29 @@ exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **
 **验证口径（2026-10-23，本机全量）**：重建指纹 `2f961b26…`；tests **558/558**、reject **70/70 ＋ 闸
 exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。读数：审计 impure scope
 **72 → 76**（四个新增的 append 步骤，各负其旧责）；`z renderings` 逐字不变。
+
+## D111 容器子体的发射协议散在三个臂里 · 结构 · 低危
+
+**症状**：`emitBody` 的 `.block`／`.dbg_inline_block`／`.loop` 三个臂逐行写着同四步：从容器上取子 body、
+取这个容器的 after 标签（兄弟成员恢复处）、递归发射子体、补上 after 标签。三处升 8–12 行，共 32 行。
+
+**机理**：这不是巧合而是**协议**：那个标签是子体子树里任何 `br` 的落点，漏掉它只有合成体校验器会报
+（分支目标无标签）——而这是“跑完四腿就绿”的错法，因为三个臂都在主干路径上，漏写不可能被一个用例
+同时盖住而不被覆盖。同时也解释了为什么容器臂读起来像拷贝：不一致的只有一样东西，它却拱在四
+份拷贝里。
+
+**处置（`5ed80bf1`）**：`emitChild(inst, slot, step) !bool`。子体跑完自己的末尾后去哪里，这个唯一差异
+由 slot 自己命名（`loop_body` → 回环头，其余 → after 标签），不额外拿一个布尔标志；为什么不加标志写在
+helper 的 doc 里（循环体尾巴总是 `repeat`，且 plan audit 拒绝其他尾巴，所以不会有东西从循环体里掉出来）。
+三个臂各剩一行。decline 日志文本逐字不变：`step` 是参数，拼进原来的 `body-walk-X-body`／`-join` 六条串。
+
+**为何不把另外三个相似臂一并收进去**（这是本条的边界，写下来免得下一个人重试）：`.cond_br` 必须在
+追加终结符**之前**拿到两个子标签且自己没有 join；`try` 的 join 同样先于分支（分支目标要用它）；
+`switch_br`／`switch_dispatch` 发的是 case 链而不是单独一个子体。
+
+**Δ0 的依据**：三个臂发出的是同样的调用、同样的顺序；唯一变化是 decline 日志由常量串变为格式化串，
+文本相同。`emitBody` 343 → **312** 行。
+
+**验证口径（2026-10-24，本机全量）**：重建指纹 `f2fbbda7…`；tests **558/558**、reject **70/70 ＋ 闸
+exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。审计 impure scope 仍
+**76**（helper 经 `emitBody`／`emitLabel` 发射，不算新的 append 步骤）；`z renderings` 逐字不变。
