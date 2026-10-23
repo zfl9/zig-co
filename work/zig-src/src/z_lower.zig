@@ -9566,6 +9566,74 @@ const CrossSuspend = struct {
     }
 };
 
+/// A z_fn body's parameters in the order the actor ABI lays them down: the user's own first, then
+/// the three hidden ones (the task pointer, the frame pointer and the result pointer).
+const Params = struct {
+    user: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    task: Air.Inst.Index,
+    frame: Air.Inst.Index,
+    result: Air.Inst.Index,
+
+    fn deinit(self: *Params, gpa: std.mem.Allocator) void {
+        self.user.deinit(gpa);
+    }
+};
+
+/// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
+/// three hidden parameters cannot be lowered: the ABI always passes them, so the count is a
+/// structural precondition of the actor calling convention rather than a shape to support.
+fn splitParams(
+    sema: *const Sema,
+    main: []const Air.Inst.Index,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!?Params {
+    var arg_count: u32 = 0;
+    for (main) |inst| {
+        if (tagOf(sema, inst) == .arg) arg_count += 1;
+    }
+    if (arg_count < z_hidden_param_count) {
+        log.debug("decline step=arg-count count={d}", .{arg_count});
+        return null;
+    }
+    const user_count = arg_count - z_hidden_param_count;
+    var params: Params = .{ .task = undefined, .frame = undefined, .result = undefined };
+    errdefer params.deinit(gpa);
+    var seen: u32 = 0;
+    for (main) |inst| {
+        if (tagOf(sema, inst) != .arg) continue;
+        seen += 1;
+        if (seen <= user_count) {
+            try params.user.append(gpa, inst);
+        } else if (seen == user_count + 1) {
+            params.task = inst;
+        } else if (seen == user_count + 2) {
+            params.frame = inst;
+        } else if (seen == user_count + 3) {
+            params.result = inst;
+        }
+    }
+    return params;
+}
+
+/// Rewrite every `@task()` pseudo in the body into the bitcast that names the hidden task parameter.
+/// The pseudo has no instruction of its own; the walk lays this one down as an ordinary value, so
+/// the cross-suspend analysis sees a value rather than a construct it would have to special-case.
+fn rewriteTaskPseudo(
+    sema: *Sema,
+    survey: *const Survey,
+    task_arg: Air.Inst.Index,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    var task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer task_defs.deinit(gpa);
+    try collectBodyTagged(sema, survey, .z_task, &task_defs, gpa);
+    for (task_defs.items) |inst| {
+        const ty = dataOf(sema, inst).ty_op.ty;
+        setTag(sema, inst, .bitcast);
+        dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
+    }
+}
+
 fn emitPlan(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -9628,46 +9696,13 @@ fn emitPlan(
         log.debug("decline step=empty-main", .{});
         return false;
     }
-    // Hidden parameters follow the user parameters (task, frame, result).
-    var user_args: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer user_args.deinit(gpa);
-    var task_arg: Air.Inst.Index = undefined;
-    var frame_arg: Air.Inst.Index = undefined;
-    var result_arg: Air.Inst.Index = undefined;
-    {
-        var arg_count: u32 = 0;
-        for (main) |inst| {
-            if (tagOf(sema, inst) == .arg) arg_count += 1;
-        }
-        if (arg_count < z_hidden_param_count) {
-            log.debug("decline step=arg-count count={d}", .{arg_count});
-            return false;
-        }
-        const user_count = arg_count - z_hidden_param_count;
-        var seen: u32 = 0;
-        for (main) |inst| {
-            if (tagOf(sema, inst) != .arg) continue;
-            seen += 1;
-            if (seen <= user_count) try user_args.append(gpa, inst) else if (seen == user_count + 1) task_arg = inst else if (seen == user_count + 2) frame_arg = inst else if (seen == user_count + 3) result_arg = inst;
-        }
-    }
-    // `@task()` reads the body's own task pointer, which the actor ABI already passes as a
-    // hidden parameter: rewrite the pseudo into the bitcast that names it, the same rewrite the
-    // leaf makes, so the walk lays it down as an ordinary value and the cross-suspend analysis
-    // sees a value rather than a pseudo.
-    {
-        var task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer task_defs.deinit(gpa);
-        try collectBodyTagged(sema, &survey, .z_task, &task_defs, gpa);
-        for (task_defs.items) |inst| {
-            const ty = dataOf(sema, inst).ty_op.ty;
-            setTag(sema, inst, .bitcast);
-            dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
-        }
-    }
-    // The tables are built before the frame (it sizes what they ask for) and read through pointers
-    // below: the frame fills the slot maps and the prologue rewrites the station arguments in place,
-    // so the tail mutates what this function owns. The list copies are read-only views.
+    var params = (try splitParams(sema, main, gpa)) orelse return false;
+    defer params.deinit(gpa);
+    // `@task()` reads the body's own task pointer, which the actor ABI already passes as a hidden
+    // parameter: rewrite the pseudo into the bitcast that names it, the same rewrite the leaf makes,
+    // so the walk lays it down as an ordinary value and the cross-suspend analysis sees a value
+    // rather than a pseudo.
+    try rewriteTaskPseudo(sema, &survey, params.task, gpa);
     // The tables are built before the frame (it sizes what they ask for) and read through pointers
     // below: the frame fills the slot maps and the prologue rewrites the station arguments in place,
     // so the tail mutates what this function owns.
@@ -9736,7 +9771,7 @@ fn emitPlan(
         &plan,
         &order_walk,
         &spill,
-        user_args,
+        params.user,
         loop_switch_insts,
         child,
         &writer,
@@ -9831,7 +9866,7 @@ fn emitPlan(
     const frame_access = try emitFrameAccess(
         &writer,
         frame_ptr_ref,
-        frame_arg.toRef(),
+        params.frame.toRef(),
         base_refs.pc_ptr_ty_ref,
     );
     const casted_idx = frame_access.casted_idx;
@@ -9842,7 +9877,7 @@ fn emitPlan(
         pt,
         &writer,
         base_refs.anyopaque_ptr_ref,
-        result_arg.toRef(),
+        params.result.toRef(),
         result_ty,
     );
     if (result_ptr) |ptr| try z_main.appendSlice(gpa, &ptr.insts);
@@ -9855,7 +9890,7 @@ fn emitPlan(
         &layout,
         casted_idx,
         result_ptr,
-        user_args,
+        params.user,
         main,
         decline,
     )) return false;
@@ -9886,7 +9921,7 @@ fn emitPlan(
     try material.emitDispatchSlots(loop_switch_insts.items);
     if (!try material.placeContainerReads()) return false;
     if (!try material.placeStationReads()) return false;
-    if (!try material.placeYieldReads(task_arg)) return false;
+    if (!try material.placeYieldReads(params.task)) return false;
     // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
     // continuation, in site order, and case k jumps to the k'th entry of that table. planAudit
     // proved every site carries a continuation label, so the unwrap below cannot trap.
@@ -9917,7 +9952,7 @@ fn emitPlan(
         .result_ptr = result_ptr,
         .result_ty = result_ty,
         .child_ty = child.ty,
-        .task_arg_ref = task_arg.toRef(),
+        .task_arg_ref = params.task.toRef(),
         .child_slot = child_slot,
         .done_id = plan.label_count,
         .yield_id = plan.label_count + 1,
