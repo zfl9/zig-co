@@ -1775,7 +1775,9 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 - “读到提交”一列记**代码树指纹**（第二轮全程同一棵树；指纹与水线绑定，跨机可比）。
 - 档位 C 的下半段（z 栈扩面：`Sema.zig` 的 z 面、`Zcu.z_ctx_validated`、`lib/std/ztask.zig`）排在 U36 之后。
 
-## 处置 ↔ 落地提交对照（18 笔）
+## 处置 ↔ 落地提交对照
+
+行数不再写进标题：这张表只追加，写死的计数是最先腐烂的那一位（曾是“18 笔”，实际 72 行）。
 
 | 提交 | 台账归属 | 触碰的声明（本文件） |
 |---|---|---|
@@ -1865,6 +1867,46 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
 | `adb87eaf` | D100 | 做 pin 时发现：词汇表漏 `std.ztask` 一族（四条守卫在门外，含 `@Task()` 链上的四条）；两个候选待裁 |
 | `5e035077` | D100 处置 | 裁定 (a)：词汇表加 `std[.]ztask`，实测 45→**51** 条（比候选多两条）；六条全部 allowlist ＋ pin（五条 source、一条 `tests/actor-ret-encoding.zig`）；新 pin 形式 `pin: tests/…` |
+| `12bdd494` / `66008c48` / `5dc240d2` / `59b3cfa4` | D94 处置 | 第一轮 20 条发现逐条考古到四笔提交（批次名→提交表＋逐条证据表补在下节）；批次名不再不可检索 |
+
+**2026-10-23 补表（第一轮 20 条，逐条考古）**：D94 说这 20 条“只有批次名”，而批次名在 git 里不可检索。
+逐条核到提交后，真正的结构是：**20 条落在 4 笔提交上**——缺陷不在修复本身，而在“批次 → 提交”这层映射
+从未写下来。先把映射写下来（批次名从此可查），再逐条列证据。
+
+| 批次名（处置行原文） | 提交 | 批次内的发现 |
+| --- | --- | --- |
+| `Batch A`（注释与文字） | `12bdd494` | D1 D2 D5 D9 D14 D21 D23 D25 D28 D29 D31 D33 D37 |
+| `Batch B`（代码清理与死码） | `66008c48` | D3（注释半）D4 D7 D11 D12 D16 D18 D24 D26 D39 |
+| `数据模型批次` | `5dc240d2` | D10 D20 D22 D27 D30 D36 |
+| `审计/诊断批次` | `59b3cfa4` | D6 D19 D32 D34 |
+| `U20 单元记录` | 非提交：D6 在 U20 的交叉回答；落地在 `59b3cfa4` | D6（回答半） |
+
+| 发现 | 提交 | 核到的证据 |
+| --- | --- | --- |
+| D1 | `12bdd494` | `-S'Part 4: classified rejection gates'`：空 banner 与导航条目同笔删除 |
+| D2 | `12bdd494` | `-S'~60 @ptrCast'`：计数改成不带数字的表述 |
+| D3 | `66008c48` ＋ `e93ead69` | Batch B 在字段 doc 点明“只喂 rollback 日志”；两相合并把三 flag 并成 `ZFnRecord.lowered` |
+| D5 | `12bdd494` | hook doc 从“钩子之后 pass 不再触碰”收窄为“在承载它的那条臂内” |
+| D6 | `59b3cfa4` | `verifyBody` 改为复用 `assertChildren`；窗口边界统一为 `container {s} %{d} does not decode` |
+| D7 | `66008c48` | `pc_ptr_ty_ref`（类型 ref）与 `pc_field_ptr`（值 ref）拆名 |
+| D10 | `5dc240d2` | `child_r_ty` 降 `const`；判据改为 `resolveIesUnion(...) == null`，写回局部的死赋值删除 |
+| D11 | `66008c48` | `child_result_ref` → `child_frame_ref`、`null_ref_arg` → `result_ref_arg` |
+| D12 | `66008c48` | 两个 `appendSlice` 挪到所有 null 出口之后（errdefer 仍只盖 OOM） |
+| D16 | `66008c48` | `ZSnapshot.capture` 前两笔分配各跟 `errdefer`；`verifyEmittedBody` 半条已证伪并撤回 |
+| D20 | `5dc240d2` | 新增 `CondArm{then_body, else_body}`，`condArmOf` 改收窄枚举 |
+| D21 | `12bdd494` | 末句改为“the reason text is the only record of the step” |
+| D22 | `5dc240d2` | 补 `!= .func ⇒ spawnSkip("the spawn callee is not a function value")` |
+| D23 | `12bdd494` | `-S'conventions 7.1'`、`-S'Spec chapter 4'`、`-S'Spec 1.1'` 三条引用同笔清零 |
+| D27 | `5dc240d2` | 删前置 `.find`，改用 `.replace` 的 `found` 判成员性（用户遍历两遍降一遍） |
+| D30 | `5dc240d2` | 三处 `!found` 先查 `unreported_ref[user_idx]`，逐字扫描降为 O(1) 查表 |
+| D31 | `12bdd494` | 源码最后一处 `oracle` 改成 `the rendering` |
+| D32 | `59b3cfa4` | `planAudit` 成员读取改 `orelse return "tabled body without readable members"`；owner 检查提到读取之前 |
+| D34 | `59b3cfa4` | 站点循环补 `cont_label.contains` ⇒ `"site without a continuation label"`；`.?` 处注记已证 |
+| D39 | `66008c48` | `yield_count` 声明与自增同笔删除（`z_yield_count` 是另一标识符，未动） |
+
+考古方法记一笔，便于复核：先用 `git log -S'<该处置必然动到的串>'` 收窄到候选（如 `-S'pc_ptr_ty_ref'`、
+`-S'Part 4: classified rejection gates'`），再 `git show <候选> -- src/z_lower.zig` 里看那条 hunk 是否就是处置
+描述的改动。二十条全部一次命中，说明当初的修复确实各归一笔——缺的只是这层映射。
 
 ## 覆盖表（第二轮）
 
@@ -4711,8 +4753,14 @@ argument i pairs with `ptypes[i]` by construction"。⇒ (a) 已落地，"仍待
 **处置**（2026-10-22）：8 条第二轮的已补（`e06f068c`/`96ea217e`/`02afcb6e`/`3f29899b`/`fa65779d`）。
 20 条第一轮留作待办，两条候选：
 (a) 逐条 `git log -S` 考古后补行（准确，约 20 次搜索）；
-(b) 补一张"批次 → 提交"小表（省事，但要先确认每个批次确实落在一笔提交里——`Batch B` 混了重命名与
+(b) 补一张“批次 → 提交”小表（省事，但要先确认每个批次确实落在一笔提交里——`Batch B` 混了重命名与
 语句移动，恐怕不是一笔）。
+
+**2026-10-23 处置（选 (a)，连 (b) 一并做了）**：二十条逐条考古，结果比预期干净——**每条批次恰好落在一笔提交**
+（`Batch A`=`12bdd494`、`Batch B`=`66008c48`、`数据模型批次`=`5dc240d2`、`审计/诊断批次`=`59b3cfa4`），
+所以候选 (b) 担心的"混了重命名与语句移动"实际都在同一笔里。因此两项都做了：批次→提交表（批次名从此可查）
+与逐条证据表（每条一个 `-S` 串或 hunk 描述）都写在后面“2026-10-23 补表”里。
+二十条全部一次命中，说明当初的修复各自归一笔，缺的只是映射——**病理不在“20 次修复散落”，而在“映射从未落盘”**。
 
 ## D95 operand audit 跳过**全部** z tag，而它的 docstring 说 z 打印臂的漂移正是它能抓的东西 · 门禁盲点 · 中危
 
@@ -4876,6 +4924,9 @@ deny-by-default（需特性分类），或加 comptime 断言把 `Feature` 枚�
 （并揭出审计点在展开之后）；D97 改用 comptime 断言而不是单测，把“上游新增后端默认开”从 open 变 closed；
 `assertions_on` 现在有门（恒真 ＋ 不在任何 `#if` 内 ＋ 两个 `VerifierPass()` 各自被它门住）。
 剩下 ④ D99 引拒降例，以及 D94 的 20 条第一轮表行。
+
+**2026-10-23 收官：④ D99 已落地（`adb87eaf`），D100 随之出生并处置（`5e035077`），D94 的 20 条已补表（见台账
+“2026-10-23 补表”）。** D1–D100 至此每一条都有落地行或裁定行，本轮台账不再有待办。
 
 ## D97 `llvm_only` 矩阵的 `else` 分支让上游新增的后端特性默认开启 · 车门形状 · 低危
 
