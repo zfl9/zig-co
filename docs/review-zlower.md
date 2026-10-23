@@ -1887,6 +1887,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `61f2563a` | D109 | `PlanRun` 成为计划层的名字：35 个位置参数 → 7（5 个是 `run`）；`SpillPlan.slot_of` 的 9 行搬出／搬回由 `reset()` 取代（槽号原地存活）；`emitPlan` 362 → 326 行 |
 | `931a1ccf` | D110 | spawn 合成拆成四个步骤（head／ctx／frame／result），各自自持 ref 与 append；编排保留顺序敏感的四段；303 → 141 行；三 sink 的 append 序列逐条不变 |
 | `5ed80bf1` | D111 | `emitChild` 把块／内联块／循环三臂的四步协议收成一处；落点差异由 slot 自己命名；`emitBody` 343 → 312 行；decline 日志文本逐字不变 |
+| `bfb74f97` | D112／D113 | 措辞表抽出为 `reportDeclineAtSource`（switch 体逐字节未动，reject 钉住的文案逐字再现）；`verifyLoweredAir` 在回滚路径上的理由补到调用处；`zLowerFnBody` 226 → 185 行 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -1989,6 +1990,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U56 | 9835–10160 ＋ 5865–5948 ＋ 6889–6964 ＋ 8575–8700 ＋ 8821–8834 ＋ 9089–9103 | `emitPlan` 的计划层（五张表与重建路）＋ `planBegin`／`PlanRun`／`planWalk`／`planTables`／`lowerTries`／`planAudit` | ✅ 已读 | `61f2563a` |
 | U57 | 4837–4977 ＋ 4604–4836 ＋ 4979–5230 | `expandSpawnOne` 全文、`SpawnSite.decode`（含两处按索引后填的结构保证）、四个新合成步骤 | ✅ 已读 | `931a1ccf` |
 | U58 | 7702–8044 | `emitBody` 全文：二十个臂与控制流交接（容器臂、`cond_br`、`try` 族、`br`／`ret`、switch 两臂、`trap`／`unreach`、尾 join） | ✅ 已读 | `5ed80bf1` |
+| U59 | 1380–1605 ＋ 2827–2900 ＋ 2773–2820 ＋ 937–1010 ＋ 3023–3033 ＋ 75–101 | `zLowerFnBody` 全文、`assertLowered`、`ZSnapshot`、`verifyLoweredAir`／`verifyBody`、`dropFrameKeys`、`DeclineReason`／`declineMark` | ✅ 已读 | `bfb74f97` |
 
 ## U25 记录（1–460）
 
@@ -5497,3 +5499,43 @@ helper 的 doc 里（循环体尾巴总是 `repeat`，且 plan audit 拒绝其�
 **验证口径（2026-10-24，本机全量）**：重建指纹 `f2fbbda7…`；tests **558/558**、reject **70/70 ＋ 闸
 exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。审计 impure scope 仍
 **76**（helper 经 `emitBody`／`emitLabel` 发射，不算新的 append 步骤）；`z renderings` 逐字不变。
+
+## D112 `zLowerFnBody` 同时是流水线又是措辞表 · 结构 · 中危
+
+**症状**：`zLowerFnBody` 226 行，其中 94 行是出口报告（两形状分类 → 已失败分支 ― 新鲜诊断分支），
+而函数的 docstring 只描述后者（“A residual pseudo-instruction at exit is reported here… The backend
+pseudo-instruction arms stay as the anti-miscompile backstop only”）。**文档只写了报告那一半**，就是
+“一个函数干两件事”的现成证据。报告内部还并存两种相反的失败协议：已失败时给一个无诊断的裸
+`error.AnalysisFail`（诊断归 Sema），否则自己造诊断——两者相隔三十行。
+
+**处置（`bfb74f97`）**：措辞那一半抽出为 `reportDeclineAtSource(sema, fn_src, decline, kind)`，4 个
+参数（不是 D109 那种 35 个参数共享五张表），返回错误而不是“边报边返”。switch 体逐字节未动，所以
+reject 钉住的又本（`rej-spawn-skip-ctx-none`）仍逐字出现——这就是搬移无漂移的直接证据。裸失败那一支
+留原地：它没有话可说，其全部要点就是“诊断归 Sema”。
+
+**为何 `kind` 留在调用处**：它需要 `unclaimed_residue` 与一次 AIR 扫描（`firstResidueTag`），而且它是
+“**为什么**判为未认领”的一部分；把“为什么”与“说什么”放在不同地方，helper 才能不拿着 AIR 干活。
+
+**读下来的五条“是设计、不是洞”**（本条的副产，不另立项）：① `ZSnapshot.restore` 不只回拷三张表，
+还把 drain range 逐个指回去（`air_extra` 一缩，旧偏移就悬空）；② 全库只有一处写 `z_frame_ty_of`
+（:10057 写 `func_index` 与 `owner_nav` 两个键），`dropFrameKeys` 恰好删这两个；③ `failed_analysis`
+无锁读与上游同形（`Sema.zig:2673`／`38950`、`Type.zig:3841`）；④ `verifyBody` 不查“有无残留伪指令”，
+所以 pristine body 在回滚路径上不会误报；⑤ `else => @tagName(decline)` 不是黑话泄漏：
+`tests-reject/rej-spawn-skip-ctx-none.zig:1` 逐字钉着 `z pass could not lower z_call: spawn_shape`。
+
+**验证口径（2026-10-24，本机全量）**：重建指纹 `9c86f294…`；tests **558/558**、reject **70/70 ＋ 闸
+exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）；impure scope 仍 **76**，
+`z renderings` 逐字不变；reject 日志里 `rej-spawn-skip-ctx-none` 输出的文案逐字未变。`zLowerFnBody`
+226 → **185** 行。
+
+## D113 `verifyLoweredAir` 在回滚路径上为何仍要跑，未写 · 文档 · 低危
+
+**症状**：`verifyLoweredAir(sema)` 无条件调用，包括紧跟在一个已经把身体退回原样的回滚块之后。读代码
+的人很自然会问“都退回了还验什么”，而下一行只是报告段的注释，没给理由。
+
+**机理**：`ZSnapshot.restore` 会截短 `air_instructions`、`shrink` `air_extra`，并把每个 drain range
+指回被恢复的区间。退回后的 AIR 是否自洽（成员索引不越界、drain range 不指到 restored extra 之外）
+只有这里能在同一帧里当场逮住；下面的报告只**数伪指令 tag**，看不见悬空索引。
+
+**处置（`bfb74f97`）**：四行注释附在调用处，把“restore 干了什么 → 这里察什么 → 报告段为何察不到”
+一并写上。纯注释，与 D112 同一次重建兼跑四腿。
