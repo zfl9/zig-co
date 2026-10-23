@@ -1502,6 +1502,10 @@ pub fn zLowerFnBody(
         }
     }
 
+    // Runs even where the block above rolled the body back: the restore truncated `air_instructions`,
+    // shrank `air_extra` and re-pointed the drain ranges at it, so a member index or a drain range
+    // left dangling by that is exactly what this catches. The report below reads the restored AIR
+    // only to count pseudo tags, which cannot see a dangling index.
     verifyLoweredAir(sema);
 
     // Residual pseudos have nowhere else to go: the backend arms exist only to stop a miscompile,
@@ -1554,54 +1558,71 @@ pub fn zLowerFnBody(
                     gateFail("residue without a residual tag")
             else
                 null;
-            const subject: []const u8 = if (kind) |tag| @tagName(tag) else "this z_fn";
-            const err_msg = switch (decline) {
-                .survey => |survey_reason| switch (survey_reason) {
-                    .nest_depth => try sema.errMsg(
-                        fn_src,
-                        "z pass could not lower {s}: control-flow nesting deeper than {d} levels is not supported",
-                        .{ subject, max_body_nesting },
-                    ),
-                    else => try sema.errMsg(
-                        fn_src,
-                        "z pass could not lower {s} ({s})",
-                        .{ subject, @tagName(survey_reason) },
-                    ),
-                },
-                .plan_audit => |audit_reason| try sema.errMsg(
-                    fn_src,
-                    "z pass could not lower {s}: {s}",
-                    .{ subject, audit_reason },
-                ),
-                // The construct is the subject here, not a residual pseudo-instruction: naming
-                // the untouched one would point the user away from the instruction the walk
-                // could not rewrite. The tag itself is in the log line above.
-                .walk_unsupported => |abstained_tag| blk: {
-                    if (walkAbstainNote(abstained_tag)) |note| break :blk try sema.errMsg(
-                        fn_src,
-                        "z pass could not lower this function: {s}",
-                        .{note},
-                    );
-                    break :blk try sema.errMsg(
-                        fn_src,
-                        "z pass could not lower this function: unsupported instruction {s}",
-                        .{@tagName(abstained_tag)},
-                    );
-                },
-                .none => try sema.errMsg(
-                    fn_src,
-                    "z pass could not lower {s}: unknown",
-                    .{subject},
-                ),
-                else => try sema.errMsg(
-                    fn_src,
-                    "z pass could not lower {s}: {s}",
-                    .{ subject, @tagName(decline) },
-                ),
-            };
-            return sema.failWithOwnedErrorMsg(null, err_msg);
+            return reportDeclineAtSource(sema, fn_src, decline, kind);
         }
     }
+}
+
+/// Word a decline as a diagnostic at the function's source: the location, the severity and the
+/// message are decided here, so every decline the pass reports reads the same way.
+///
+/// `kind` is the residual pseudo-instruction the body still carries, or `null` when the decline
+/// rolled the body back to one that names nothing; then the declaration is the subject, because
+/// naming an instruction the walk never touched would point away from the shape that could not be
+/// lowered. A stage with wording of its own spells it out -- a nesting cap reads its limit, a plan
+/// audit its reason -- and a stage without any yet names the stage itself.
+fn reportDeclineAtSource(
+    sema: *Sema,
+    fn_src: Zcu.LazySrcLoc,
+    decline: DeclineReason,
+    kind: ?Air.Inst.Tag,
+) Zcu.SemaError {
+    const subject: []const u8 = if (kind) |tag| @tagName(tag) else "this z_fn";
+    const err_msg = switch (decline) {
+        .survey => |survey_reason| switch (survey_reason) {
+            .nest_depth => try sema.errMsg(
+                fn_src,
+                "z pass could not lower {s}: control-flow nesting deeper than {d} levels is not supported",
+                .{ subject, max_body_nesting },
+            ),
+            else => try sema.errMsg(
+                fn_src,
+                "z pass could not lower {s} ({s})",
+                .{ subject, @tagName(survey_reason) },
+            ),
+        },
+        .plan_audit => |audit_reason| try sema.errMsg(
+            fn_src,
+            "z pass could not lower {s}: {s}",
+            .{ subject, audit_reason },
+        ),
+        // The construct is the subject here, not a residual pseudo-instruction: naming
+        // the untouched one would point the user away from the instruction the walk
+        // could not rewrite. The tag itself is in the log line above.
+        .walk_unsupported => |abstained_tag| blk: {
+            if (walkAbstainNote(abstained_tag)) |note| break :blk try sema.errMsg(
+                fn_src,
+                "z pass could not lower this function: {s}",
+                .{note},
+            );
+            break :blk try sema.errMsg(
+                fn_src,
+                "z pass could not lower this function: unsupported instruction {s}",
+                .{@tagName(abstained_tag)},
+            );
+        },
+        .none => try sema.errMsg(
+            fn_src,
+            "z pass could not lower {s}: unknown",
+            .{subject},
+        ),
+        else => try sema.errMsg(
+            fn_src,
+            "z pass could not lower {s}: {s}",
+            .{ subject, @tagName(decline) },
+        ),
+    };
+    return sema.failWithOwnedErrorMsg(null, err_msg);
 }
 
 /// Count the residue pseudo-instructions the exit check reports -- the tags `Air.isZResidueTag` names,
