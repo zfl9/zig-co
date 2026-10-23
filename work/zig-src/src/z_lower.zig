@@ -6868,48 +6868,6 @@ fn relinkSiteArgs(
     }
 }
 
-/// Replace every read of `def` with a `load` from `slot_ptr`, placed right where the read
-/// stands, so the load shares the arm with its consumer and no join can route around it. Only an
-/// instruction the walk lays down can dangle, and a `br` into a container is that container's
-/// delivery rather than a read of its result. `slot_ptr` must already stand in the prologue.
-/// The returned kind is the caller's log line; when the walk abstained rather than answering for
-/// the instruction, `decline` records the tag it abstained on, so the user-visible wording can
-/// name the construct instead of the stage.
-fn placeReads(
-    sema: *Sema,
-    writer: *LowerWriter,
-    use_loads: *std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)),
-    site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
-    users: *const UsersIndex,
-    def: Air.Inst.Index,
-    def_ty: Type,
-    slot_ptr: Air.Inst.Index,
-    decline: *DeclineReason,
-    gpa: std.mem.Allocator,
-) Zcu.SemaError!bool {
-    var walker = RefWalker{ .sema = sema };
-    var user_cursor = users.usersCursor(def);
-    while (user_cursor.next()) |user| {
-        if (user == def) continue;
-        const user_tag = tagOf(sema, user);
-        if (readsNothing(user_tag)) continue;
-        if (user_tag == .br and dataOf(sema, user).br.block_inst == def) continue;
-        const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
-        const entry = try use_loads.getOrPut(gpa, user);
-        if (!entry.found_existing) entry.value_ptr.* = .empty;
-        try entry.value_ptr.append(gpa, load);
-        const outcome = try walkUser(&walker, user, .{
-            .replace = .{ .old = def, .new = load.toRef() },
-        });
-        if (!outcome.ok) {
-            markWalkUnsupported(decline, sema, user);
-            return false;
-        }
-        relinkSiteArgs(site_of, user, def, load.toRef());
-    }
-    return true;
-}
-
 /// Live body handle for a survey body id; body 0 is the main body, every other body reads
 /// back through its owner. Returns a handle, never a slice: callers iterate with `cursor()` so
 /// appends cannot dangle the iteration.
@@ -9305,6 +9263,309 @@ fn rewriteFunctionStorage(
     return true;
 }
 
+/// Frame-byte decomposition (diagnostic only): how much of the frame each group owns, and how many
+/// bytes between the groups no slot owns. It is reported before any minimization argument, so the
+/// size of each group is measured rather than assumed; the groups sum can trail the frame size by
+/// the struct padding the ABI adds.
+fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type) Zcu.SemaError!void {
+    const group_bounds = [_]struct { start: u32, present: bool }{
+        .{ .start = 0, .present = true }, // pc
+        .{ .start = frame.pc_end, .present = true }, // params
+        .{ .start = frame.localBase(), .present = frame.has_locals }, // locals
+        .{ .start = frame.spill_start, .present = frame.has_spills }, // spills
+        .{ .start = frame.child_start, .present = frame.has_child }, // child
+    };
+    var sizes = [_]u64{0} ** group_bounds.len;
+    // Padding is attributed to the group whose first field follows it: field alignment inside a
+    // group and the alignment of the next group's first field are two different currencies in a
+    // layout change, so they are counted apart. The frame's own tail padding is counted on its own.
+    var padding = [_]u64{0} ** group_bounds.len;
+    var tail: u64 = 0;
+    {
+        // Resolve the layout first: `structFieldOffset` asserts it, and this is the first place that
+        // asks for the frame tuple's offsets.
+        const frame_size = try frame_ty.abiSizeSema(pt);
+        var previous_end: u64 = 0;
+        for (group_bounds, 0..) |group, group_index| {
+            if (!group.present) continue;
+            var end: u32 = @intCast(frame.types.items.len);
+            for (group_bounds[group_index + 1 ..]) |next| {
+                if (next.present) {
+                    end = next.start;
+                    break;
+                }
+            }
+            for (group.start..end) |field_index| {
+                const field_size = try Type.fromInterned(frame.types.items[field_index]).abiSizeSema(pt);
+                const offset = frame_ty.structFieldOffset(field_index, pt.zcu);
+                if (offset > previous_end) padding[group_index] += offset - previous_end;
+                previous_end = offset + field_size;
+                sizes[group_index] += field_size;
+            }
+        }
+        if (frame_size > previous_end) tail = frame_size - previous_end;
+    }
+    // The frame's own alignment is what bounds the padding a different field order could still
+    // remove: a layout free to reorder fields packs them without internal gaps, so only the final
+    // rounding to this alignment is unavoidable.
+    const frame_align_bytes = frame_ty.abiAlignment(pt.zcu).toByteUnits() orelse 0;
+    log.debug("frame bytes: pc={d} params={d} locals={d} spills={d} child={d} total={d} " ++
+        "align={d}", .{
+        sizes[0],          sizes[1], sizes[2], sizes[3], sizes[4], try frame_ty.abiSizeSema(pt),
+        frame_align_bytes,
+    });
+    log.debug("frame padding: pc={d} params={d} locals={d} spills={d} child={d} tail={d}", .{
+        padding[0], padding[1], padding[2], padding[3], padding[4], tail,
+    });
+}
+
+/// Loads to splice in front of a reader, keyed by the reader. A value crossing a suspension is
+/// read back where it stands, and more than one slot can deliver the same instruction, so a
+/// reader may hold several loads.
+const LoadsByUser = std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index));
+
+/// The material that keeps a value alive across a suspension, and the reads that consume it: a
+/// spilled definition gets a slot pointer and a store where it is defined, and every reader in a
+/// later segment gets a load. The three delivery shapes differ only in where the slot lives (a
+/// frame field, an alloca-promoted station slot, or the resume payload the driver fills), so they
+/// share this walker and these tables instead of repeating the same eight-argument call per shape.
+/// Everything here mutates the prologue's AIR, so the struct is built after the frame is final and
+/// before the emitter runs; the emitter then reads `use_loads` and `def_store` back.
+const CrossSuspend = struct {
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    gpa: std.mem.Allocator,
+    writer: *LowerWriter,
+    z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
+    tables: *PlanTables,
+    layout: *const Layout,
+    spill: *SpillPlan,
+    order_walk: *const OrderWalk,
+    use_loads: *LoadsByUser,
+    def_store: *std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
+    casted_idx: Air.Inst.Index,
+    decline: *DeclineReason,
+
+    /// Lay down a spilled definition: its slot pointer, the store that fills it, and a load at
+    /// every reader the segment order puts after the definition. The definition dominates its
+    /// readers, so the store runs on every road that reaches one; the slot pointer keeps every
+    /// such load valid after the suspension.
+    fn emitSpills(self: *CrossSuspend) Zcu.SemaError!bool {
+        // The users index was built before this material existed, so the walk below visits the
+        // instructions that existed then; the material itself carries no cross-suspend operand.
+        for (self.spill.defs.items) |def| {
+            const slot = self.spill.slot_of.get(def).?;
+            const def_ty = self.spill.ty_of.get(def).?;
+            const slot_ptr = try self.writer.appendFieldPtr(
+                Air.internedToRef((try naturalPtrType(self.pt, def_ty)).toIntern()),
+                self.casted_idx.toRef(),
+                slot,
+            );
+            try self.z_main.append(self.gpa, slot_ptr);
+            const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
+            noteAllocStore(self.sema, def.toRef(), "spill-def");
+            try self.def_store.put(self.gpa, def, store);
+            const def_seg = self.order_walk.seg_of.get(def).?;
+            var spill_walker = RefWalker{ .sema = self.sema };
+            var user_cursor = self.spill.users.usersCursor(def);
+            while (user_cursor.next()) |user| {
+                if (user == def) continue;
+                const use_seg = self.order_walk.seg_of.get(user) orelse continue;
+                // The spill set was derived with the same loop-carried clause, so a user the loop
+                // carries back has to be rewritten here as well: skipping it would leave the
+                // original value live across the suspension the frame slot exists to survive.
+                if (use_seg <= def_seg) {
+                    if (!useIsLoopCarried(self.sema, self.order_walk, user, .{ .value = def })) continue;
+                    log.debug("carried: kind=spill user={d} anchor={d}", .{
+                        @intFromEnum(user), @intFromEnum(def),
+                    });
+                }
+                const load = try self.writer.appendLoad(
+                    Air.internedToRef(def_ty.toIntern()),
+                    slot_ptr.toRef(),
+                );
+                const entry = try self.use_loads.getOrPut(self.gpa, user);
+                if (!entry.found_existing) entry.value_ptr.* = .empty;
+                try entry.value_ptr.append(self.gpa, load);
+                const outcome = try walkUser(&spill_walker, user, .{
+                    .replace = .{ .old = def, .new = load.toRef() },
+                });
+                if (!outcome.ok) {
+                    log.debug("decline step=spill-rewrite", .{});
+                    markWalkUnsupported(self.decline, self.sema, user);
+                    return false;
+                }
+                relinkSiteArgs(&self.tables.site_of, user, def, load.toRef());
+            }
+        }
+        return true;
+    }
+
+    /// Issue the dispatch slot pointers in the prologue, like every other slot. A re-drive runs
+    /// that zone again, so a continuation loads and stores the slot this drive owns. A zero-width
+    /// operand took no frame slot (the frame block above ties slot presence to width), so it has no
+    /// slot pointer either: the head and the dispatch arms read that absence as "no store".
+    fn emitDispatchSlots(self: *CrossSuspend, insts: []const Air.Inst.Index) Zcu.SemaError!void {
+        for (insts) |inst| {
+            const slot = self.tables.loop_switch_slot.get(inst) orelse continue;
+            const operand = dataOf(self.sema, inst).pl_op.operand;
+            const operand_ty = airViewOf(self.sema).typeOf(operand, &self.pt.zcu.intern_pool);
+            const field_ptr = try self.writer.appendFieldPtr(
+                Air.internedToRef((try naturalPtrType(self.pt, operand_ty)).toIntern()),
+                self.casted_idx.toRef(),
+                slot,
+            );
+            try self.z_main.append(self.gpa, field_ptr);
+            try self.tables.loop_switch_ptr.put(self.gpa, inst, field_ptr);
+        }
+    }
+
+    /// Point every reader of `def` that stands in a later segment at a fresh load of `slot_ptr`.
+    /// The load takes the read's own place, so it shares the arm with its consumer and no join can
+    /// route around it; only an instruction the walk lays down can dangle, and a `br` into a
+    /// container is that container's delivery, not a read of its result. `decline_step` names this
+    /// delivery shape in the log, and the abstained tag goes into `decline` so the user-visible
+    /// wording can name the construct instead of the stage.
+    fn placeReads(
+        self: *CrossSuspend,
+        users: *const UsersIndex,
+        def: Air.Inst.Index,
+        def_ty: Type,
+        slot_ptr: Air.Inst.Index,
+        decline_step: []const u8,
+    ) Zcu.SemaError!bool {
+        var walker = RefWalker{ .sema = self.sema };
+        var user_cursor = users.usersCursor(def);
+        while (user_cursor.next()) |user| {
+            if (user == def) continue;
+            const user_tag = tagOf(self.sema, user);
+            if (readsNothing(user_tag)) continue;
+            if (user_tag == .br and dataOf(self.sema, user).br.block_inst == def) continue;
+            const load = try self.writer.appendLoad(
+                Air.internedToRef(def_ty.toIntern()),
+                slot_ptr.toRef(),
+            );
+            const entry = try self.use_loads.getOrPut(self.gpa, user);
+            if (!entry.found_existing) entry.value_ptr.* = .empty;
+            try entry.value_ptr.append(self.gpa, load);
+            const outcome = try walkUser(&walker, user, .{
+                .replace = .{ .old = def, .new = load.toRef() },
+            });
+            if (!outcome.ok) {
+                log.debug("decline step={s}", .{decline_step});
+                markWalkUnsupported(self.decline, self.sema, user);
+                return false;
+            }
+            relinkSiteArgs(&self.tables.site_of, user, def, load.toRef());
+        }
+        return true;
+    }
+
+    /// A value-carrying container delivers its result into its own frame slot, or into the alloca
+    /// that stands in for one when the read stays in the same run. The slot pointer is issued in
+    /// the prologue, so the read stays valid across a suspend as well.
+    fn placeContainerReads(self: *CrossSuspend) Zcu.SemaError!bool {
+        for (self.tables.value_blocks.items) |block_inst| {
+            const block_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
+            const slot_ptr = if (self.layout.block_stack.get(block_inst)) |alloc_idx| alloc_idx else blk: {
+                const field_ptr = try self.writer.appendFieldPtr(
+                    Air.internedToRef((try naturalPtrType(self.pt, block_ty)).toIntern()),
+                    self.casted_idx.toRef(),
+                    self.tables.block_slot.get(block_inst).?,
+                );
+                try self.z_main.append(self.gpa, field_ptr);
+                break :blk field_ptr;
+            };
+            if (!try self.placeReads(
+                &self.spill.users,
+                block_inst,
+                block_ty,
+                slot_ptr,
+                "block-reads",
+            )) return false;
+        }
+        return true;
+    }
+
+    /// A station's result lands in the caller-side slot the frame reserved for it, or in the alloca
+    /// that serves the single consumer in this run.
+    fn placeStationReads(self: *CrossSuspend) Zcu.SemaError!bool {
+        for (self.tables.station_slot_req.items) |pseudo| {
+            const pseudo_site = self.tables.site_of.get(pseudo).?;
+            const station_ty = pseudo_site.child_r_ty;
+            const slot_ptr = if (self.layout.station_stack.get(pseudo)) |alloc_idx| alloc_idx else blk: {
+                const field_ptr = try self.writer.appendFieldPtr(
+                    Air.internedToRef((try naturalPtrType(self.pt, station_ty)).toIntern()),
+                    self.casted_idx.toRef(),
+                    self.tables.station_slot.get(pseudo).?,
+                );
+                try self.z_main.append(self.gpa, field_ptr);
+                break :blk field_ptr;
+            };
+            if (!try self.placeReads(
+                &self.spill.users,
+                pseudo,
+                station_ty,
+                slot_ptr,
+                "station-reads",
+            )) return false;
+        }
+        return true;
+    }
+
+    /// A resume value is delivered out of band: the driver writes the argument into the task
+    /// payload, so a read that happens before the next suspension reads it in place there, with no
+    /// slot and no consumer to write for. Only a read that crosses a further suspension needs the
+    /// frame slot the rejoin arm fills, and its field pointer is laid down once per yield.
+    fn placeYieldReads(self: *CrossSuspend, task_arg: Air.Inst.Index) Zcu.SemaError!bool {
+        const no_direct = self.layout.yield_direct.count() == 0;
+        const direct_state_ptr: ?Air.Inst.Index = if (no_direct) null else state_blk: {
+            const task_ty = self.tables.task_ty.?;
+            const task_ptr = try self.writer.appendBitcast(
+                Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
+                task_arg.toRef(),
+            );
+            const state_ty = task_ty.fieldType(z_task_field_state, self.pt.zcu);
+            const state_ptr = try self.writer.appendFieldPtr(
+                Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
+                task_ptr.toRef(),
+                z_task_field_state,
+            );
+            try self.z_main.appendSlice(self.gpa, &.{ task_ptr, state_ptr });
+            break :state_blk state_ptr;
+        };
+        for (self.tables.yield_slot_req.items) |inst| {
+            const yield_ty = dataOf(self.sema, inst).ty_op.ty.toType();
+            const yield_ptr_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
+            const slot_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
+                const payload_ptr = try self.writer.appendFieldPtr(
+                    yield_ptr_ref,
+                    direct_state_ptr.?.toRef(),
+                    z_state_resuming,
+                );
+                try self.z_main.append(self.gpa, payload_ptr);
+                break :payload_slot payload_ptr;
+            } else frame_slot: {
+                const field_ptr = try self.writer.appendFieldPtr(
+                    yield_ptr_ref,
+                    self.casted_idx.toRef(),
+                    self.tables.yield_slot.get(inst).?,
+                );
+                try self.z_main.append(self.gpa, field_ptr);
+                break :frame_slot field_ptr;
+            };
+            if (!try self.placeReads(
+                &self.spill.users,
+                inst,
+                yield_ty,
+                slot_ptr,
+                "yield-reads",
+            )) return false;
+        }
+        return true;
+    }
+};
+
 fn emitPlan(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -9407,20 +9668,19 @@ fn emitPlan(
     // The tables are built before the frame (it sizes what they ask for) and read through pointers
     // below: the frame fills the slot maps and the prologue rewrites the station arguments in place,
     // so the tail mutates what this function owns. The list copies are read-only views.
+    // The tables are built before the frame (it sizes what they ask for) and read through pointers
+    // below: the frame fills the slot maps and the prologue rewrites the station arguments in place,
+    // so the tail mutates what this function owns.
     var tables = (try planTables(pt, sema, func_index, &survey, &spawn_calls, result_ty, decline)) orelse return false;
     defer tables.deinit(gpa);
     const site_of = &tables.site_of;
     const block_slot = &tables.block_slot;
     const station_slot = &tables.station_slot;
     const yield_slot = &tables.yield_slot;
-    const loop_switch_slot = &tables.loop_switch_slot;
     const loop_switch_ptr = &tables.loop_switch_ptr;
     const pseudo_target = &tables.pseudo_target;
     const dropped_store = &tables.dropped_store;
     const value_free_yields = &tables.value_free_yields;
-    const value_blocks = tables.value_blocks;
-    const station_slot_req = tables.station_slot_req;
-    const yield_slot_req = tables.yield_slot_req;
     const task_ty_opt = tables.task_ty;
 
     // ---- Cross-suspend analysis ----
@@ -9493,61 +9753,7 @@ fn emitPlan(
     // access is derived from them, so the boundaries are checked against the list before either
     // reads them.
     frame.audit();
-    // Frame-byte decomposition (diagnostic only): how much of the frame each group owns. It is
-    // reported before any minimization argument, so the size of each group is measured rather
-    // than assumed. The groups sum can trail the frame size by the struct padding the ABI adds.
-    {
-        const group_bounds = [_]struct { start: u32, present: bool }{
-            .{ .start = 0, .present = true }, // pc
-            .{ .start = frame.pc_end, .present = true }, // params
-            .{ .start = frame.localBase(), .present = frame.has_locals }, // locals
-            .{ .start = frame.spill_start, .present = frame.has_spills }, // spills
-            .{ .start = frame.child_start, .present = frame.has_child }, // child
-        };
-        var sizes = [_]u64{0} ** group_bounds.len;
-        // Padding census (diagnostic only): the bytes no slot owns, attributed to the group whose
-        // first field follows them. Field alignment inside a group and the alignment of the next
-        // group's first field are two different currencies in a layout change, so they are counted
-        // apart, and the frame's own tail padding is counted on its own.
-        var padding = [_]u64{0} ** group_bounds.len;
-        var tail: u64 = 0;
-        {
-            // Resolve the layout first: `structFieldOffset` asserts it, and this block is the
-            // first place that asks for the frame tuple's offsets.
-            const frame_size = try frame_ty.abiSizeSema(pt);
-            var previous_end: u64 = 0;
-            for (group_bounds, 0..) |group, group_index| {
-                if (!group.present) continue;
-                var end: u32 = @intCast(frame.types.items.len);
-                for (group_bounds[group_index + 1 ..]) |next| {
-                    if (next.present) {
-                        end = next.start;
-                        break;
-                    }
-                }
-                for (group.start..end) |field_index| {
-                    const field_size = try Type.fromInterned(frame.types.items[field_index]).abiSizeSema(pt);
-                    const offset = frame_ty.structFieldOffset(field_index, pt.zcu);
-                    if (offset > previous_end) padding[group_index] += offset - previous_end;
-                    previous_end = offset + field_size;
-                    sizes[group_index] += field_size;
-                }
-            }
-            if (frame_size > previous_end) tail = frame_size - previous_end;
-        }
-        // The frame's own alignment is what bounds the padding a different field order could still
-        // remove: a layout free to reorder fields packs them without internal gaps, so only the
-        // final rounding to this alignment is unavoidable.
-        const frame_align_bytes = frame_ty.abiAlignment(zcu).toByteUnits() orelse 0;
-        log.debug("frame bytes: pc={d} params={d} locals={d} spills={d} child={d} total={d} " ++
-            "align={d}", .{
-            sizes[0],          sizes[1], sizes[2], sizes[3], sizes[4], try frame_ty.abiSizeSema(pt),
-            frame_align_bytes,
-        });
-        log.debug("frame padding: pc={d} params={d} locals={d} spills={d} child={d} tail={d}", .{
-            padding[0], padding[1], padding[2], padding[3], padding[4], tail,
-        });
-    }
+    try reportFrameBytes(pt, frame, frame_ty);
     // The frame is final here. Publishing it before the rest of the body is emitted is what makes a
     // spawn cycle lowerable: a site sizes the child's task allocation from the child frame and types
     // its prologue from it, so a worker spawning its own type reads the frame of the body it is
@@ -9653,11 +9859,7 @@ fn emitPlan(
         main,
         decline,
     )) return false;
-    // Cross-suspend values: a parked definition takes a frame slot pointer issued in the
-    // prologue, a store laid down right after the definition, and a load placed at every use
-    // that sits in a later segment. The definition dominates its uses, so the store runs on
-    // every road that reaches one; the slot pointer keeps every such load valid.
-    var use_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
+    var use_loads: LoadsByUser = .empty;
     defer {
         var load_it = use_loads.valueIterator();
         while (load_it.next()) |loads| loads.deinit(gpa);
@@ -9665,172 +9867,26 @@ fn emitPlan(
     }
     var def_store: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
     defer def_store.deinit(gpa);
-    if (spill.defs.items.len != 0) {
-        // The index was built before this material existed, so the rewrite below visits the
-        // instructions that existed before it; the material itself carries no cross-suspend operand.
-        for (spill.defs.items) |def| {
-            const slot = spill.slot_of.get(def).?;
-            const def_ty = spill.ty_of.get(def).?;
-            const slot_ptr = try writer.appendFieldPtr(
-                Air.internedToRef((try naturalPtrType(pt, def_ty)).toIntern()),
-                casted_idx.toRef(),
-                slot,
-            );
-            try z_main.append(gpa, slot_ptr);
-            const store = try writer.appendStore(slot_ptr.toRef(), def.toRef());
-            noteAllocStore(sema, def.toRef(), "spill-def");
-            try def_store.put(gpa, def, store);
-            const def_seg = order_walk.seg_of.get(def).?;
-            var spill_walker = RefWalker{ .sema = sema };
-            var user_cursor = spill.users.usersCursor(def);
-            while (user_cursor.next()) |user| {
-                if (user == def) continue;
-                const use_seg = order_walk.seg_of.get(user) orelse continue;
-                // The spill set was derived with the same loop-carried clause, so a user the loop
-                // carries back has to be rewritten here as well: skipping it would leave the original
-                // value live across the suspension the frame slot exists to survive.
-                if (use_seg <= def_seg) {
-                    if (!useIsLoopCarried(sema, &order_walk, user, .{ .value = def })) continue;
-                    log.debug("carried: kind=spill user={d} anchor={d}", .{
-                        @intFromEnum(user), @intFromEnum(def),
-                    });
-                }
-                const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
-                const entry = try use_loads.getOrPut(gpa, user);
-                if (!entry.found_existing) entry.value_ptr.* = .empty;
-                try entry.value_ptr.append(gpa, load);
-                const outcome = try walkUser(&spill_walker, user, .{
-                    .replace = .{ .old = def, .new = load.toRef() },
-                });
-                if (!outcome.ok) {
-                    log.debug("decline step=spill-rewrite", .{});
-                    markWalkUnsupported(decline, sema, user);
-                    return false;
-                }
-                relinkSiteArgs(site_of, user, def, load.toRef());
-            }
-        }
-    }
-    // The dispatch slot pointers are issued in the prologue, like every other slot: a re-drive runs
-    // that zone again, so a continuation loads and stores the slot this drive owns.
-    for (loop_switch_insts.items) |inst| {
-        // A zero-width operand took no frame slot (see the frame block above), so it has no slot
-        // pointer to issue either: the head and dispatch arms read that absence as "no store".
-        const slot = loop_switch_slot.get(inst) orelse continue;
-        const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
-        const field_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, operand_ty)).toIntern()),
-            casted_idx.toRef(),
-            slot,
-        );
-        try z_main.append(gpa, field_ptr);
-        try loop_switch_ptr.put(gpa, inst, field_ptr);
-    }
-    // A value-carrying container delivers its result into its own frame slot, and a station's
-    // result lands in the caller-side slot the frame reserved for it. Both are then values like
-    // any other: every consumer reads the slot back where it stands, so the read shares the arm
-    // with its consumer and no join can route around it. The slot pointers are issued in the
-    // prologue, so a read stays valid across a suspend as well.
-    for (value_blocks.items) |block_inst| {
-        const block_ty = dataOf(sema, block_inst).ty_pl.ty.toType();
-        const slot_ptr = if (block_stack.get(block_inst)) |alloc_idx| alloc_idx else blk: {
-            const slot = block_slot.get(block_inst).?;
-            const field_ptr = try writer.appendFieldPtr(
-                Air.internedToRef((try naturalPtrType(pt, block_ty)).toIntern()),
-                casted_idx.toRef(),
-                slot,
-            );
-            try z_main.append(gpa, field_ptr);
-            break :blk field_ptr;
-        };
-        if (!try placeReads(
-            sema,
-            &writer,
-            &use_loads,
-            site_of,
-            &spill.users,
-            block_inst,
-            block_ty,
-            slot_ptr,
-            decline,
-            gpa,
-        )) {
-            log.debug("decline step=block-reads", .{});
-            return false;
-        }
-    }
-    for (station_slot_req.items) |pseudo| {
-        const pseudo_site = site_of.get(pseudo).?;
-        const station_ty = pseudo_site.child_r_ty;
-        const ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, station_ty)).toIntern());
-        const slot_ptr = if (station_stack.get(pseudo)) |alloc_idx| alloc_idx else blk: {
-            const field_ptr = try writer.appendFieldPtr(ptr_ty_ref, casted_idx.toRef(), station_slot.get(pseudo).?);
-            try z_main.append(gpa, field_ptr);
-            break :blk field_ptr;
-        };
-        if (!try placeReads(
-            sema,
-            &writer,
-            &use_loads,
-            site_of,
-            &spill.users,
-            pseudo,
-            station_ty,
-            slot_ptr,
-            decline,
-            gpa,
-        )) {
-            log.debug("decline step=station-reads", .{});
-            return false;
-        }
-    }
-    // A resume value is delivered out of band: the driver writes the argument into the task payload,
-    // so a read that happens before the next suspension reads it in place there, with no slot and no
-    // consumer to write for. Only a read that crosses a further suspension needs the frame slot the
-    // rejoin arm fills, and its field pointer is laid down in the prologue once per yield.
-    const direct_state_ptr: ?Air.Inst.Index = if (yield_direct.count() == 0) null else state_blk: {
-        const task_ty = task_ty_opt.?;
-        const task_ptr = try writer.appendBitcast(
-            Air.internedToRef((try pt.singleMutPtrType(task_ty)).toIntern()),
-            task_arg.toRef(),
-        );
-        const state_ty = task_ty.fieldType(z_task_field_state, pt.zcu);
-        const state_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(state_ty)).toIntern()),
-            task_ptr.toRef(),
-            z_task_field_state,
-        );
-        try z_main.appendSlice(gpa, &.{ task_ptr, state_ptr });
-        break :state_blk state_ptr;
+    var material = CrossSuspend{
+        .pt = pt,
+        .sema = sema,
+        .gpa = gpa,
+        .writer = &writer,
+        .z_main = &z_main,
+        .tables = &tables,
+        .layout = &layout,
+        .spill = &spill,
+        .order_walk = &order_walk,
+        .use_loads = &use_loads,
+        .def_store = &def_store,
+        .casted_idx = casted_idx,
+        .decline = decline,
     };
-    for (yield_slot_req.items) |inst| {
-        const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-        const yield_ptr_ref = Air.internedToRef((try naturalPtrType(pt, yield_ty)).toIntern());
-        const slot_ptr: Air.Inst.Index = if (yield_direct.contains(inst)) payload_slot: {
-            const payload_ptr = try writer.appendFieldPtr(yield_ptr_ref, direct_state_ptr.?.toRef(), z_state_resuming);
-            try z_main.append(gpa, payload_ptr);
-            break :payload_slot payload_ptr;
-        } else frame_slot: {
-            const field_ptr = try writer.appendFieldPtr(yield_ptr_ref, casted_idx.toRef(), yield_slot.get(inst).?);
-            try z_main.append(gpa, field_ptr);
-            break :frame_slot field_ptr;
-        };
-        if (!try placeReads(
-            sema,
-            &writer,
-            &use_loads,
-            site_of,
-            &spill.users,
-            inst,
-            yield_ty,
-            slot_ptr,
-            decline,
-            gpa,
-        )) {
-            log.debug("decline step=yield-reads", .{});
-            return false;
-        }
-    }
+    if (!try material.emitSpills()) return false;
+    try material.emitDispatchSlots(loop_switch_insts.items);
+    if (!try material.placeContainerReads()) return false;
+    if (!try material.placeStationReads()) return false;
+    if (!try material.placeYieldReads(task_arg)) return false;
     // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
     // continuation, in site order, and case k jumps to the k'th entry of that table. planAudit
     // proved every site carries a continuation label, so the unwrap below cannot trap.
