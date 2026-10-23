@@ -1895,6 +1895,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `9fdbe239` | 拆分 | `emitPlan` 1,134 → 957：`PlanTables` ＋ `planTables`（站位解码 / 交付策略 / 容器表 / 存储表） |
 | `53682685` | 拆分 | `emitPlan` 957 → 750：`Layout.init` ＋ `childSlotSummary`（帧布局与“谁不占帧”的判定） |
 | `df1e5f07` | 拆分 ＋ D105 | `emitPlan` 750 → 634：`rewriteFunctionStorage`；同笔修 `audit-borrows.py` 把参数当返回的误报（只读返回类型，三份变异验证） |
+| `f4acc38d` | 拆分 | `emitPlan` 634 → 429：`CrossSuspend`（溢出物化 + 派发槽指针 + 三种交付读改写，10 参 `placeReads` 缩成 6 参方法）＋ `reportFrameBytes` |
+| `47fb6e77` | 拆分 | `emitPlan` 429 → 396：`Params` ＋ `splitParams` ＋ `rewriteTaskPseudo`（三个 `undefined` 局部变有名结构） |
 
 **2026-10-23 补表（第一轮 20 条，逐条考古）**：D94 说这 20 条“只有批次名”，而批次名在 git 里不可检索。
 逐条核到提交后，真正的结构是：**20 条落在 4 笔提交上**——缺陷不在修复本身，而在“批次 → 提交”这层映射
