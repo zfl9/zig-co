@@ -5299,3 +5299,17 @@ append）」和「synthesis（append，读必须按索引重取）」拼在一�
 
 **记录未修**：合成半里「任务头 + 帧参数 + 覆盖断言」仍是一段约 150 行的直线代码（从 `task_init_insts`
 建起到 `assertPrologueSeeded` 结束）；它有单一职责，切它只是为了行长，属于「要不要」而不是「该不该」。
+
+## D107 续：`emitBody` 的 switch 臂（`3fed209f`）
+
+`emitBody` 的 `.switch_br, .loop_switch_br` 臂长 124 行，是整趟走查里唯一同时持有五份分配的地方
+（case 体、每 case 的项数、项、每 case 的区间数、区间）。它还带着一条自己的协议：**先收集再发射**
+—— 发射会 append `air_extra`，从而搬走 case 迭代器正在读的借用切片；这条规矩当时只写在臂首的
+两行注释里，而臂是匿名的。
+
+抽出 `emitSwitch(inst, join)` 后：`emitBody` **463 → 343**、`emitSwitch` 124。tag 的语义仍然只在一处
+可见（臂变成一次调用 + 一个 terminator `return true`），所以没有把「一个 tag 的含义」拆散 —— 这
+正是 `Walker.visit` 不做同样处理的原因（那边的臂是穷尽性的一部分，这里的臂只是子体递归）。
+
+读数：四条腿全绿（tests 558/558、reject 70/70 ＋ 23 闸、unit 69/69、probe 8/8），指纹 `05cc22e1…`；
+审计的 impure scope 67 → **68**（新方法 append body，与内联时同责 —— 计数变化本身是该变的读数）。

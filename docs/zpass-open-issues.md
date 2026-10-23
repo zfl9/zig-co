@@ -142,22 +142,22 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `7219b2a8c57f66b4be430505bd86124a3a9a02c96015e5e593c6bce7ed08db98`
+指纹 `05cc22e1f066cc4554e3444b3b121355c57ba9915894507c84ee1ad463f3cf3d`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比；
-2026-10-23 `96e6e5fa`（`expandSpawnOne` 两刀）重建后**全量四条腿**重测并刷新；
-上一棵全量树是 `d37a6049…`，其前的历史见下方条目）：
+2026-10-23 `3fed209f`（`emitSwitch`）重建后**全量四条腿**重测并刷新；
+上一棵全量树是 `7219b2a8…`，其前的历史见下方条目）：
 
-本块接在 `emitPlan` 七刀之后：最长函数从 `emitPlan` 换成了 `expandSpawnOne`（480 行），而它的
-「decode 只读 / synthesis 只 append」边界当时只写在注释里。`906ece8b` 把解码半变成
-`SpawnSite.decode`（返回解码结果或 `null`，三个参数列表拷贝成为结构体字段，`deinit` 单一所有权；
-拒绝路径在第一次分配之前全部返回）⇒ `expandSpawnOne` **480 → 306**；`96e6e5fa` 把解码里唯一的
-嵌套控制流（子帧类型查找的互斥协议 + `ensureFuncBodyUpToDate` 等待）命名为
-`resolveChildFrameType`，并让三种拒绝形状（bool / decoded site / frame type）共用一行
-`spawnSkipLog` ⇒ `decode` 138 行无嵌套。同轮补 `rename-identifiers.py` 的 `inline fn` 声明识别
-（这次重命名需要的声明就在文件里，工具却拒了）。
-上一块是坏味道审查三批（D106）：`emitPlan` 1,134 → **362**，`Emitter` 34 → 23 字段，
-`SpillPlan.users` → `OrderWalk.users`。分割记录见 `docs/sessions/2026-10-23-emitplan-split.md` 与
-`docs/sessions/2026-10-23-spawn-site-split.md`。全档最长函数现为 `emitBody` 463 行（尚未读、未动）。
+本块接在 `expandSpawnOne` 两刀之后，最长函数换成了 `emitBody`（463 行）。`3fed209f` 把它的
+switch 臂（124 行：收集每个 case 的体/项/区间五张表 → 按源序发比较链 → 递归各臂）抽成
+`emitSwitch`：这条臂是整趟走查里唯一同时持有五份分配的地方，且带自己的规矩 —— **先收集再发射**，
+因为发射会 append `air_extra`、搬走 case 迭代器正在读的借用切片。`emitBody` **463 → 343**，
+`emitSwitch` 124；审计的 impure scope **67 → 68**（新方法 append body，与内联时同责）。
+前两块分别是 `expandSpawnOne` 480 → 306（`SpawnSite.decode` 承接解码半，`906ece8b`；
+`resolveChildFrameType` ＋ 统一拒绝日志，`96e6e5fa`）与坏味道审查三批（D106：`emitPlan`
+1,134 → **362**、`Emitter` 34 → 23 字段、`SpillPlan.users` → `OrderWalk.users`）。
+分割记录见 `docs/sessions/2026-10-23-{emitplan-split,spawn-site-split,handoff-home}.md`。
+全档最长函数现为 `Walker.visit` 与 `emitPlan` 各 362 行；前者**不动**（222 个 tag 分支的单点
+穷尽性），后者再切要先给 `survey`/`plan`/`spill`/`order_walk`/`spawn_calls` 一个名字。
 两件顺带的整顿：`check-build-config.sh` 改用 `$ROOT_DIR/zig`（原用 PATH 上的 stock zig 评价 fork 的
 `build.zig`，“能过”只是两个客户端的巧合），`run-zig-source-ast.sh` 保留 stock 0.15.2 并注明理由
 （其基线夹具写死 0.15.2，换 fork 二进制直接 `BaselineDescribesAnotherZig`）。
@@ -165,7 +165,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 | 腿 | 读数 |
 |---|---|
 | 正例 | **558/558**（`./work/run-tests.sh`；D100 新增 `tests/actor-ret-encoding.zig`） |
-| 拒降 | **70/70 ＋ 23 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `section map OK sections=17` · `audit done: 0 findings (67 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 205 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | **70/70 ＋ 23 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `section map OK sections=17` · `audit done: 0 findings (68 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 206 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
