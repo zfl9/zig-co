@@ -18,6 +18,7 @@ names the one right tool per need.
 | `check-duplicate-diagnostics.sh` | no reject log prints the same error line twice (one mistake, one diagnostic) | `run-reject.sh` |
 | `check-ir-verifier.sh` | the LLVM verifier stays in the pipeline: `assertions_on` reads `true`, sits outside every `#if`, and gates both `VerifierPass()` sites | `run-reject.sh` |
 | `check-build-config.sh` | the build-system stance holds: the mismatched `-Ddev=llvm_only -Denable-llvm=false` pair is rejected by name, `build/stage3.args` pins `llvm_only`, and `CMakeLists.txt` still declares that setting | `run-reject.sh` |
+| `check-section-map.sh` | the navigation map at the top of `z_lower.zig` lists exactly the section banners, in order, with no duplicate or empty section | `run-reject.sh` |
 | `audit-borrows.py` | value borrows in `z_lower.zig` do not outlive their storage (borrowed slices, views read after an append) | `run-reject.sh` |
 | `check-zir-data-lockstep.py` | `Zir.Inst.Data` and `Data.FieldEnum` stay in lockstep (the ZIR cache safety tag) | `run-reject.sh` |
 | `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it | `run-reject.sh` |

@@ -53,6 +53,10 @@ fi
 # the same suite as the slimmed one, and the mismatched option pair only surfaces in a hand
 # invocation (work/tools/check-build-config.sh).
 "$SCRIPT_DIR/tools/check-build-config.sh" || status=1
+# The navigation map at the top of z_lower.zig is prose, and it outlived its sections once: it listed
+# parts 4 through 8, 11, 12 and 14 with nothing behind them. The numbering is gone, so the map and the
+# section banners are checked against each other in order (work/tools/check-section-map.sh).
+"$SCRIPT_DIR/tools/check-section-map.sh" || status=1
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.

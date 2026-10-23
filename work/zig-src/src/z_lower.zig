@@ -7,21 +7,30 @@
 //! Hook point: end of `PerThread.analyzeFnBodyInner` (Sema alive, AIR finalized, Liveness not started).
 //! Ordering contract: the pass runs before Liveness/Legalize/all backends and must
 //! unconditionally expand every pseudo-instruction.
-// Navigation map (file order; section banners mark each part; banners are
-// comment-only, code never moves for them). Part numbers are stable identifiers: deleting
-// a section leaves its number unused rather than shifting every later one, so the
-// references scattered through this file keep pointing at the same code.
-//   Part 1: file header (the doc comment above) + this map.
-//   Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...) + rejection gates (ice/gateFail/assertAlways).
-//   Part 3: frame/task routing (BaseRefs/verifyBody/FrameLayout/zLowerFnBody).
-//   Part 9: comp small helpers (compChildCall/maxUnionTy/...).
-//   Part 10: station decoding (decodeStationSite).
-//   Part 13: survey types (ZSite).
-//   Part 15: RefWalker (operand find/replace/verify).
-//   Part 16: assert self-verification family.
-//   Part 17: drive/expand/spawn/pseudo machinery.
-//   Part 18: LowerWriter + emission helpers.
-//   Part 19: flat plan over the survey.
+// Navigation map (file order; every section banner repeats the name below). Sections are named,
+// not numbered. The numbers this file used to carry were stable identifiers by design, so
+// deleting a section left its number unused -- which is how the map came to list parts 4 through
+// 8, 11, 12 and 14 as if they existed. A name cannot leave a gap, and a gate
+// (`work/tools/check-section-map.sh`) fails when this map and the banners disagree in content or
+// in order, so the map cannot drift from the file either. Banners are comment-only: code never
+// moves for them, and a section may be split or merged by editing banners alone.
+//   AIR reader, setters and rejection gates
+//   Pass entry, frame layout and prologue
+//   Composite call and union helpers
+//   Station decoding (ZSite)
+//   Operand walker: find, replace, verify
+//   Self-verification asserts
+//   Body survey and its index tables
+//   Drive chain decode and expansion
+//   Pseudo-instruction location and write-back
+//   Resume, cancel and spawn expansion
+//   LowerWriter and emission helpers
+//   Plan layer: tag sets, plans and analyses
+//   Plan build and audit
+//   Emitter
+//   Emitted-body verification
+//   Lowering entry and plan walk
+//   Emit plan
 const std = @import("std");
 const build_options = @import("build_options");
 const Air = @import("Air.zig");
@@ -310,7 +319,7 @@ const TaskHead = struct {
     }
 };
 
-// ==== Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...) ====
+// ==== AIR reader, setters and rejection gates ====
 /// AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so
 /// logic functions below stay on the semantic backbone. Port touches this section.
 /// Views rebuild on every call: appends may reallocate, never hold one across appends.
@@ -855,7 +864,7 @@ fn emitTerminalSequence(
     );
 }
 
-// ==== Part 3: frame/task routing (BaseRefs/verifyBody/FrameLayout/routes) ====
+// ==== Pass entry, frame layout and prologue ====
 /// Base interned types/refs the flat emitter derives once at entry (drive/spawn derive
 /// their own - the member set differs). Pure intern-pool values: derive once, then unwrap
 /// only the members used here. The mutex for the actor ret type lives in actorRetTyOf
@@ -1723,7 +1732,7 @@ fn surveyBodyMembers(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bo
     }
 }
 
-// ==== Part 9: comp small helpers (compChildCall/maxUnionTy/...) ====
+// ==== Composite call and union helpers ====
 /// Synthesize a compositor child call (callee + owned user args + the hidden triple;
 /// params share the source with inner).
 fn compChildCall(
@@ -1760,7 +1769,7 @@ fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
     return ty;
 }
 
-// ==== Part 10: station decoding ====
+// ==== Station decoding (ZSite) ====
 
 /// The `z_call` pseudo-instructions that a `@spawn` owns. The front end synthesizes one per spawn to
 /// carry the child's argument table, and the spawn expansion replaces it with the child's entry
@@ -1891,7 +1900,6 @@ fn decodeStationSite(
     return site;
 }
 
-// ==== Part 13: survey types ===
 /// One admitted `z_call` station as the survey sees it: the callee ref, the user arguments
 /// together with their parameter types (both lists carry the user prefix; the hidden trailing
 /// parameters are dropped at decode, so argument i pairs with `ptypes[i]` by construction), the
@@ -1907,7 +1915,7 @@ const ZSite = struct {
     child_r_ty: Type,
 };
 
-// ==== Part 15: RefWalker (operand find/replace/verify) ====
+// ==== Operand walker: find, replace, verify ====
 /// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
 /// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
 /// `Ref` fields by reflection, so an operand slot cannot be skipped or invented; layer-2
@@ -2533,7 +2541,7 @@ test "the narrow window table names each tag once and stays inside the payload" 
     }
 }
 
-// ==== Part 16: assert self-verification family ====
+// ==== Self-verification asserts ====
 /// One cancel drain: the `z_call` site whose cancel arm runs it, and the `air_extra` range that
 /// holds its members. Sema records one per site while it analyzes the body, behind `comp.mutex`,
 /// and the expansion roads re-point a range when they splice a drain (the members themselves are
@@ -2815,7 +2823,7 @@ fn assertEmitOrder(
     return true;
 }
 
-// ==== Part 17: drive/expand/spawn/pseudo machinery ====
+// ==== Body survey and its index tables ====
 /// Rollback hygiene: drop this function's frame registration (template keys go too;
 /// layouts belong to rejected bodies, never reused downstream).
 fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
@@ -3239,6 +3247,8 @@ const Survey = struct {
     }
 };
 
+// ==== Drive chain decode and expansion ====
+
 /// Expand the body's z_resume/z_cancel pseudos one by one, wherever the search reaches them: the
 /// main body, block/loop bodies, both cond arms, every switch case and its else body, and the
 /// cancel drains -- the one body kind no container references (a defer's clone, so only a z_fn
@@ -3621,6 +3631,8 @@ fn driveActorInner(
     // Hand drive synthesis products to the caller (exp ownership transfers, never deinit).
     return synthesized;
 }
+
+// ==== Pseudo-instruction location and write-back ====
 
 /// Locate result: which body a member sits in and where. `owner` is the container instruction
 /// that holds the body, null for the main body and for a drain (which no container owns); `arm`
@@ -4116,6 +4128,8 @@ fn clobberPseudo(sema: *Sema, pseudo: Air.Inst.Index) void {
     live_tags[@intFromEnum(pseudo)] = .dbg_empty_stmt;
     live_datas[@intFromEnum(pseudo)] = .{ .no_op = {} };
 }
+
+// ==== Resume, cancel and spawn expansion ====
 
 /// Expand a single z_resume. true on success; false on shape mismatch (caller skips,
 /// leftover pseudos preserve the baseline).
@@ -4775,7 +4789,7 @@ fn spawnSynthesisTag(sema: *const Sema, inst: Air.Inst.Index) bool {
     };
 }
 
-// ==== Part 18: LowerWriter + emission helpers ====
+// ==== LowerWriter and emission helpers ====
 /// AIR append writer (hook points have no Block context; operate on sema arrays
 /// directly).
 const LowerWriter = struct {
@@ -5068,7 +5082,7 @@ const LowerWriter = struct {
     }
 };
 
-// ==== Part 19: flat plan over the survey ====
+// ==== Plan layer: tag sets, plans and analyses ====
 // The one lowering road for a z_fn body: build a plan from the survey, then lay the bodies down.
 // Building a plan appends nothing to the AIR, so a decline rolls the body back untouched -- and
 // then fails the compilation, naming the decline: there is no second road to hand the shape to.
@@ -6410,6 +6424,8 @@ fn auditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!
     }
 }
 
+// ==== Plan build and audit ====
+
 /// Assign labels and site ranks by scanning the survey in body id order. The scan is
 /// deterministic but it is not emission order, and the plan does not need it to be: a label is a
 /// unique name handed to the emitter, never a position, and what the rest of the pass consumes is
@@ -6706,6 +6722,8 @@ fn collectBodyTagged(
         }
     }.lessThan);
 }
+
+// ==== Emitter ====
 
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, stations cut at each pseudo, and `br`/`ret`
@@ -7562,6 +7580,8 @@ const Emitter = struct {
     }
 };
 
+// ==== Emitted-body verification ====
+
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
 /// `z_condbr`, the case targets of the entry dispatch, or simply the next block when the block
 /// runs off its end.
@@ -8155,6 +8175,8 @@ fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type
     });
 }
 
+// ==== Lowering entry and plan walk ====
+
 /// Lower one z_fn body with the flat emitter under a snapshot: it owns the whole body or none of
 /// it, so a decline restores the AIR to the state the pass found it in. The frame keys are
 /// dropped as well: registration only happens on the success road, but dropping them here keeps the
@@ -8389,6 +8411,8 @@ fn planWalk(
     }
     return true;
 }
+
+// ==== Emit plan ====
 
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
 /// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
