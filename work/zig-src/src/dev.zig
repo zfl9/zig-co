@@ -1,3 +1,5 @@
+const std = @import("std");
+
 pub const Env = enum {
     /// zig1 features
     /// - `-ofmt=c` only
@@ -265,6 +267,28 @@ pub const Env = enum {
         return true;
     }
 };
+
+// z-pass backend slimming: the two families `llvm_only` narrows are checked by name at compile
+// time. Written as an assertion rather than a test because the failure direction is the point:
+// the `else` arm above answers `full` for anything it does not recognise, so a backend or linker
+// upstream adds later would be *enabled* in a build whose whole purpose is "LLVM only" -- and no
+// test can see that, because the new backend simply works. A feature that arrives under either
+// name now stops the compiler from building until someone classifies it here.
+comptime {
+    for (std.meta.fields(Feature)) |field| {
+        const feature: Feature = @enumFromInt(field.value);
+        if (std.mem.endsWith(u8, field.name, "_backend")) {
+            if (Env.supports(.llvm_only, feature) != (feature == .llvm_backend)) {
+                @compileError("z-pass backend slimming: classify this *_backend feature in Env.supports");
+            }
+        } else if (std.mem.endsWith(u8, field.name, "_linker")) {
+            const kept = feature == .lld_linker or feature == .macho_linker;
+            if (Env.supports(.llvm_only, feature) != kept) {
+                @compileError("z-pass backend slimming: classify this *_linker feature in Env.supports");
+            }
+        }
+    }
+}
 
 pub const Feature = enum {
     build_exe_command,
