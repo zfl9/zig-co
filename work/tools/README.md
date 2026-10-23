@@ -57,6 +57,7 @@ reproducible rather than becoming a claim.
 | `gen-station-shape.py` | `STATIONS` | the station-dense cost shape (promoted probe: `tests-probe/perf-station-dense-100.zig`): §2.7, §2.8 |
 | `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals and demotion reasons: `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md` |
 | `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement: the `PlantSurvey` case in `docs/review-report.md` |
+| `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth and the `isLive` dead-method read: `docs/sessions/2026-10-23-zlower-size-census.md` |
 | `census-mixed-zfn.py` | `<dir>` | what sits inside mixed z_fn bodies: `docs/discussions/2026-09-14-d1-mixing-route.md` |
 | `check-air-view-liveness.py` | `[file]` (default `z_lower.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, and cheap enough to become a gate if wanted |
 | `check-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |

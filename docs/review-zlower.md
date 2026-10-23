@@ -1889,6 +1889,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `c8b9d0e7` | D101 | 构建系统 delta（`build.zig` ＋ `CMakeLists.txt`，+103/−32）从未以代码身份审过；补逐 hunk 表（含四条有意无钉的理由）＋ 新门 `check-build-config.sh`（闸 21 → 22） |
 | `c8b9d0e7` | D102 | `-Dversion-metadata=` 空串 ⇒ `0.15.2+ztask.`（非法 build metadata）；今天不可达，一行候选待裁 |
 | `a247dac7` | D1 根因处置 | 10 个 Part banner 改语义小节名（剩 9 个空号，导航图仍在列它们；而那套编号已无任何引用者）；新增门 `check-section-map.sh`（闸 22 → 23），导航图 ↔ banner 内容与顺序、重名、空节三项可检 |
+| `2db36e6d` | D103 | 退役旧 lowering 路时删光 `Survey.isLive` 的六个调用点却留下方法（4 行）与两处 doc 指针；尺寸普查测得 243 个函数里唯一零引用者；候选：删方法＋改 doc（与 `emitPlan` 切分同批重建） |
 
 **2026-10-23 补表（第一轮 20 条，逐条考古）**：D94 说这 20 条“只有批次名”，而批次名在 git 里不可检索。
 逐条核到提交后，真正的结构是：**20 条落在 4 笔提交上**——缺陷不在修复本身，而在“批次 → 提交”这层映射
@@ -4670,6 +4671,24 @@ version-metadata 与戳，从而让 stage3 的缓存键与 `run.sh` 的可信判
 `0.15.2+ztask.`，而 semver 的 build metadata 标识符不允许为空。今天不可达：`work/build.sh` 恒传指纹，
 CMake 只在非空时追加（`if(NOT "${ZIG_STAGE3_VERSION_METADATA}" STREQUAL "")`）。候选：把空串当未传（
 `if (metadata.len != 0)`，一行）。代价是一笔编译器源码改动 ⇒ 重建 ＋ 四条腿；先记账。
+
+## D103 `Survey.isLive` 是死代码：六个调用点在 `2db36e6d` 一起消失，方法留到今天 · 死码 · 低危
+
+**症状**：`z_lower.zig` 的 `Survey.isLive`（4 行）在 `src` ＋ `lib/std` 全树除定义外**零引用**；它的六个
+调用点（`survey.isLive(user)` 扫描，`625b1096` 引入）在 `2db36e6d`“退役旧 lowering 路”里一并删除，方法与
+两处 doc 指针（`orig_inst_count` 的 doc 写 “see isLive”，以及它自己那句）留在原地。`orig_inst_count` 本身
+仍有合法用途（`body_of.reset` 的容量），不随之失效。
+
+**为什么一直没被发现**：`dead-decl-scan.py` 只扫顶层声明（其 doc 自述“容器内声明不可见”，当年
+`FrameLayout.appendCarriers` 同样漏过）；Zig 不对未使用的私有方法报错；而台账 U29/U32 的记录说
+“`isLive` 的判据 ✓”——写下时是真的，失效发生在之后的退役提交里。
+
+**实测**（2026-10-23 尺寸普查，`docs/sessions/2026-10-23-zlower-size-census.md`）：243 个函数里全仓引用数
+为 1 的只有它（`zLowerFnBody` 是 `Zcu/PerThread.zig` 的外部调用，不是死码）；同次普查给出的大函数与增长
+归因也记在那份档里。
+
+**候选**：删掉方法并改写两处 doc（4 行方法 ＋ 2 行注释）；代价是一笔源码改动 ⇒ 重建 ＋ 四条腿。未做，
+与 `emitPlan` 切分（同需重建）一起排。
 
 ## U54 记录（本机：z 栈三条承重结论的对账 ＋ 保留字段护栏的声称逐条实测）
 
