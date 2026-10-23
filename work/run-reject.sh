@@ -44,6 +44,11 @@ fi
 # instead of hitting an `unreachable`, which used to be reachable through `zig fmt --ast-check`
 # on a hand-written .zon (work/tools/check-zon-z-keywords.sh).
 "$SCRIPT_DIR/tools/check-zon-z-keywords.sh" || status=1
+# Static check on the LLVM verifier, which is the only reader of the finished IR now that the
+# liveness gate is retired. A release build compiles `assertions_on` out and no test can tell, so
+# the flag and its two `VerifierPass` sites are checked as source shape
+# (work/tools/check-ir-verifier.sh).
+"$SCRIPT_DIR/tools/check-ir-verifier.sh" || status=1
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.
