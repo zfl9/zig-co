@@ -6942,44 +6942,38 @@ const Emitter = struct {
     next_label: u32,
     /// Real Task layout of this z_fn, for the cancel guard. A body with no station never reads
     /// it, so a miss only forbids a station body.
-    task_ty: ?Type,
-    site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
-    block_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
     /// Frame slot a station result lands in when no single delivery shape can carry it; the
     /// child writes it and every consumer reads it.
-    station_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
     /// Pseudos whose result goes through a stack slot the entry zone allocates: their reads stay in
     /// the run that produces the result, so the slot need not survive a suspension.
-    station_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
     /// Value containers whose slot went to the entry zone for the same reason.
-    block_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
-    pseudo_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget),
     /// Stores a station result already filled, so the walk drops them.
-    dropped_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     /// Locals the promotion decision left on the stack: the prologue assigns them no frame slot,
     /// so the body has to lay their `alloc` down for the storage to have a definition.
-    alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     body: std.ArrayListUnmanaged(Air.Inst.Index),
     /// Station pseudos whose cancel-drain members this emission spliced. The plan's success path
     /// compares them against the drains Sema recorded (see the wiring contract there); a drain that
     /// was recorded but never spliced would silently skip the defers live at its site.
     drains_used: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Yield sites whose resume value has no runtime bits, so the rejoin arm can be skipped.
-    value_free_yields: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
     /// needs one: the next resume overwrites the payload the driver wrote, so the copy is what
     /// outlives it.
-    yield_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
     /// Yield resume values read straight out of the task payload. The driver writes the argument
     /// before dispatching, and every read of such a value happens in the run that resumes past the
     /// yield, so the payload is the slot: no frame space, no alloca, and no copy.
-    yield_direct: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     /// Frame slot holding a loop switch's operand: the head dispatch loads it and every
     /// `switch_dispatch` stores the next operand there before handing control back.
-    loop_switch_ptr: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
     /// Head label of each loop switch, opened where the switch stands and jumped back to by its
     /// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
     loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// The tables built before the frame: the station map, the values that deliver through a slot,
+    /// and the function-level storage the prologue rewired. Read-only from here on; the owner is
+    /// `PlanTables`, and the emitter only asks it questions.
+    tables: *const PlanTables,
+    /// The finished frame layout: which slots exist, and the two promotion tiers (an entry-zone
+    /// alloca instead of a frame slot) that decide where a delivered value is read from.
+    layout: *const Layout,
     /// Store that parks a cross-suspend definition into its slot, laid down right after the
     /// definition itself.
     store_by_def: *const StoreByDef,
@@ -7040,8 +7034,8 @@ const Emitter = struct {
     /// every non-void container reachable from the walk is in one list or the other, so a miss in
     /// both is an invariant break.
     fn blockPtr(self: *Emitter, block_inst: Air.Inst.Index) Zcu.SemaError!SlotPtr {
-        if (self.block_stack.get(block_inst)) |alloc_idx| return .{ .ptr = alloc_idx, .needs_append = false };
-        const slot = self.block_slot.get(block_inst) orelse gateFail("container slot in neither the stack nor the frame list");
+        if (self.layout.block_stack.get(block_inst)) |alloc_idx| return .{ .ptr = alloc_idx, .needs_append = false };
+        const slot = self.tables.block_slot.get(block_inst) orelse gateFail("container slot in neither the stack nor the frame list");
         const block_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
         const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, block_ty)).toIntern());
         const field_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
@@ -7052,16 +7046,16 @@ const Emitter = struct {
     /// single delivery shape can carry it, the shape's own location otherwise, and the function
     /// result location by default.
     fn deliveryPtr(self: *Emitter, pseudo: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
-        if (self.station_stack.get(pseudo)) |alloc_idx| return alloc_idx.toRef();
-        if (self.station_slot.get(pseudo)) |slot| {
-            const site = self.site_of.get(pseudo) orelse gateFail("station frame slot without a site record");
+        if (self.layout.station_stack.get(pseudo)) |alloc_idx| return alloc_idx.toRef();
+        if (self.tables.station_slot.get(pseudo)) |slot| {
+            const site = self.tables.site_of.get(pseudo) orelse gateFail("station frame slot without a site record");
             const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_r_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
             try self.body.append(self.gpa, slot_ptr);
             return slot_ptr.toRef();
         }
         if (self.result_ptr == null) return null;
-        const target = self.pseudo_target.get(pseudo) orelse return self.result_ptr.?.ref;
+        const target = self.tables.pseudo_target.get(pseudo) orelse return self.result_ptr.?.ref;
         return switch (target) {
             .result => self.result_ptr.?.ref,
             .block => |block_inst| blk: {
@@ -7105,7 +7099,7 @@ const Emitter = struct {
     /// skips on that road are the agreed cost of not checking. The guard below is therefore
     /// emitted on every `z_call` station, not on every suspension point.
     fn emitCancelGuard(self: *Emitter, pseudo: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
-        const task_ty = self.task_ty orelse gateFail("cancel guard without a task type");
+        const task_ty = self.tables.task_ty orelse gateFail("cancel guard without a task type");
         const bool_ref = Air.internedToRef(.bool_type);
         const bool_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
         const task_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
@@ -7139,7 +7133,7 @@ const Emitter = struct {
         inst: Air.Inst.Index,
         slot: u32,
     ) Zcu.SemaError!bool {
-        const task_ty = self.task_ty orelse return false;
+        const task_ty = self.tables.task_ty orelse return false;
         const yield_ty = dataOf(self.sema, inst).ty_op.ty.toType();
         const state_ty = task_ty.fieldType(z_task_field_state, self.pt.zcu);
         const task_ptr = try self.writer.appendBitcast(
@@ -7179,7 +7173,7 @@ const Emitter = struct {
     }
 
     fn emitStation(self: *Emitter, pseudo: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
-        const site = self.site_of.get(pseudo) orelse {
+        const site = self.tables.site_of.get(pseudo) orelse {
             log.debug("decline step=station-site", .{});
             return false;
         };
@@ -7333,7 +7327,7 @@ const Emitter = struct {
                 // the promotion decision left on the stack is the exception: nothing else defines
                 // its storage, so its `alloc` is laid down here, where its uses run.
                 .alloc => {
-                    if (self.alloc_stack.contains(inst)) try self.body.append(self.gpa, inst);
+                    if (self.layout.alloc_stack.contains(inst)) try self.body.append(self.gpa, inst);
                 },
                 .ret_ptr => {},
                 .block => {
@@ -7372,7 +7366,7 @@ const Emitter = struct {
                     const cond = dataOf(self.sema, inst).pl_op.operand;
                     if (cond.toIndexAllowNone()) |cond_idx| {
                         // A cross-suspend value would need a load this walk cannot place.
-                        if (self.site_of.contains(cond_idx)) {
+                        if (self.tables.site_of.contains(cond_idx)) {
                             log.debug("decline step=body-walk-cond-site", .{});
                             return false;
                         }
@@ -7436,8 +7430,8 @@ const Emitter = struct {
                     };
                     // A valued yield is claimed by one of the two tiers; a zero-width one is
                     // claimed by neither and needs no lowering at all.
-                    const has_slot = self.yield_direct.contains(inst) or self.yield_slot.contains(inst);
-                    if (!has_slot and !self.value_free_yields.contains(inst)) {
+                    const has_slot = self.layout.yield_direct.contains(inst) or self.tables.yield_slot.contains(inst);
+                    if (!has_slot and !self.tables.value_free_yields.contains(inst)) {
                         log.debug("decline step=body-walk-yield-value", .{});
                         return false;
                     }
@@ -7456,7 +7450,7 @@ const Emitter = struct {
                     try self.emitLabel(cont_id);
                     // Only a frame slot is filled here: a direct-tier value is read where the driver
                     // left it, so there is nothing to copy.
-                    if (self.yield_slot.get(inst)) |slot| {
+                    if (self.tables.yield_slot.get(inst)) |slot| {
                         if (!try self.emitYieldRejoin(inst, slot)) {
                             log.debug("decline step=body-walk-yield-task", .{});
                             return false;
@@ -7500,7 +7494,7 @@ const Emitter = struct {
                         // value in hand, so it is copied into the slot here. A `yield` is a
                         // station that writes nothing, so it is left alone as well.
                         const from_station = if (br_data.operand.toIndexAllowNone()) |operand_idx|
-                            self.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield
+                            self.tables.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield
                         else
                             false;
                         if (!from_station) {
@@ -7529,7 +7523,7 @@ const Emitter = struct {
                     } else if (operand == .void_value) {
                         // Void result: the driver reads no value.
                     } else if (operand.toIndexAllowNone()) |operand_idx| {
-                        if (self.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield) {
+                        if (self.tables.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield) {
                             // A call wrote the result location directly. A yield is a station
                             // too, but one that writes nothing: a yield whose resume value has
                             // runtime bits already declined in the body walk, so a yield reads
@@ -7600,7 +7594,7 @@ const Emitter = struct {
                         // A station result has no register to compare against: it would need a
                         // delivery location of its own first. Everything else arrives as a real
                         // value, a read the operand rewrite placed included.
-                        if (self.site_of.contains(operand_idx)) {
+                        if (self.tables.site_of.contains(operand_idx)) {
                             log.debug("decline step=body-walk-switch-operand", .{});
                             return false;
                         }
@@ -7613,7 +7607,7 @@ const Emitter = struct {
                         const head_label = self.next_label;
                         self.next_label += 1;
                         try self.loop_switch_head.put(self.gpa, inst, head_label);
-                        if (self.loop_switch_ptr.get(inst)) |slot_ptr| {
+                        if (self.tables.loop_switch_ptr.get(inst)) |slot_ptr| {
                             const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
                             try self.body.append(self.gpa, head);
                             try self.emitLabel(head_label);
@@ -7692,12 +7686,12 @@ const Emitter = struct {
                         log.debug("decline step=body-walk-dispatch-head", .{});
                         return false;
                     };
-                    if (self.loop_switch_ptr.get(br.block_inst)) |slot_ptr| {
+                    if (self.tables.loop_switch_ptr.get(br.block_inst)) |slot_ptr| {
                         if (br.operand.toIndexAllowNone()) |operand_idx| {
                             // Same rule as the switch head: a station result still standing here
                             // has no register to store, so the read placement would have declined
                             // first.
-                            if (self.site_of.contains(operand_idx)) {
+                            if (self.tables.site_of.contains(operand_idx)) {
                                 log.debug("decline step=body-walk-dispatch-operand", .{});
                                 return false;
                             }
@@ -7717,7 +7711,7 @@ const Emitter = struct {
                 // A store whose value a station already delivered into that destination: the
                 // child wrote it, so the store itself carries no code.
                 .store, .store_safe => {
-                    if (!self.dropped_store.contains(inst)) try self.body.append(self.gpa, inst);
+                    if (!self.tables.dropped_store.contains(inst)) try self.body.append(self.gpa, inst);
                 },
                 else => {
                     // A container this slice does not lay down (loop/try and friends) would
@@ -9643,20 +9637,10 @@ fn emitPlan(
     // so the walk lays it down as an ordinary value and the cross-suspend analysis sees a value
     // rather than a pseudo.
     try lowerTaskPseudo(sema, &survey, params.task, gpa);
-    // The tables are built before the frame (it sizes what they ask for) and read through pointers
-    // below: the frame fills the slot maps and the prologue rewrites the station arguments in place,
-    // so the tail mutates what this function owns.
+    // The tables are built before the frame (it sizes what they ask for) and keep filling while the
+    // frame fills the slot maps; the prologue then rewrites the station arguments in place.
     var tables = (try planTables(pt, sema, func_index, &survey, &spawn_calls, result_ty, decline)) orelse return false;
     defer tables.deinit(gpa);
-    const site_of = &tables.site_of;
-    const block_slot = &tables.block_slot;
-    const station_slot = &tables.station_slot;
-    const yield_slot = &tables.yield_slot;
-    const loop_switch_ptr = &tables.loop_switch_ptr;
-    const pseudo_target = &tables.pseudo_target;
-    const dropped_store = &tables.dropped_store;
-    const value_free_yields = &tables.value_free_yields;
-    const task_ty_opt = tables.task_ty;
 
     // ---- Cross-suspend analysis ----
     // The try lowering below is the pass's first AIR growth, and it has to sit here rather than in
@@ -9720,10 +9704,6 @@ fn emitPlan(
     defer layout.deinit(gpa);
     const frame = &layout.frame;
     const frame_ty = layout.frame_ty;
-    const alloc_stack = &layout.alloc_stack;
-    const station_stack = &layout.station_stack;
-    const block_stack = &layout.block_stack;
-    const yield_direct = &layout.yield_direct;
     // The census below slices the slot list by the recorded group boundaries and every frame
     // access is derived from them, so the boundaries are checked against the list before either
     // reads them.
@@ -9789,10 +9769,10 @@ fn emitPlan(
             spill.slot_of = carried_slots;
             carried_slots = .empty;
             try signature.verify(pt, &plan, &spill, &order_walk, .{
-                .alloc_stack = alloc_stack,
-                .station_stack = station_stack,
-                .block_stack = block_stack,
-                .yield_direct = yield_direct,
+                .alloc_stack = &layout.alloc_stack,
+                .station_stack = &layout.station_stack,
+                .block_stack = &layout.block_stack,
+                .yield_direct = &layout.yield_direct,
             });
         }
     }
@@ -9888,20 +9868,9 @@ fn emitPlan(
         .done_id = plan.label_count,
         .yield_id = plan.label_count + 1,
         .next_label = plan.label_count + 2,
-        .task_ty = task_ty_opt,
-        .site_of = site_of,
-        .block_slot = block_slot,
-        .station_slot = station_slot,
-        .station_stack = station_stack,
-        .block_stack = block_stack,
-        .pseudo_target = pseudo_target,
-        .dropped_store = dropped_store,
-        .alloc_stack = alloc_stack,
+        .tables = &tables,
+        .layout = &layout,
         .body = z_main,
-        .value_free_yields = value_free_yields,
-        .yield_slot = yield_slot,
-        .yield_direct = yield_direct,
-        .loop_switch_ptr = loop_switch_ptr,
         .store_by_def = &store_by_def,
         .loads_by_user = &loads_by_user,
     };
