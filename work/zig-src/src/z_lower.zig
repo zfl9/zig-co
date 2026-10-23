@@ -4478,193 +4478,261 @@ inline fn spawnSkip(reason: []const u8) bool {
     return false;
 }
 
-/// Expand a single z_spawn. true on success; false on shape mismatch (caller skips,
-/// leftover pseudos preserve the baseline). Convention: decode time (reads) strictly
-/// separated from synthesis time (appends) - appends may reallocate arrays,
-/// invalidating items slices held by decode; synthesis-time reads always re-fetch,
-/// writes always by index.
+/// The decode half's refusal (`SpawnSite.decode`): the same record, answered with a decoded site
+/// instead of a boolean.
+inline fn spawnSkipNull(reason: []const u8) ?SpawnSite {
+    log.debug("spawn skip: {s}", .{reason});
+    return null;
+}
+
+/// One spawn site, decoded from the pseudo-instruction and the three instructions Sema emitted
+/// around it: the `alloc` Plan-B join, the inner `.call`, and the `z_call` that wraps it. Sema
+/// stores the site's shape as a `ZSpawn{allocator, zcall, alloc, ctx_value, init_fn, init_args_len}`
+/// payload followed by the `init` arguments, and the call's hidden slots are backfilled later.
+///
+/// Decoding only reads. Every field here is either a value the synthesis half needs (a type, a
+/// reference, a position) or an owned copy of a span, because synthesis appends to `air_extra` and
+/// an append may reallocate the array a borrowed slice points into. A site that does not fit the
+/// expansion decodes to `null` before any copy is made, so the refusal path allocates nothing.
+const SpawnSite = struct {
+    /// The pseudo-instruction's own type, `Eu = !*@Task()`: the rewritten value and the `*Task`
+    /// payload pointer are interned from it.
+    error_union: Type,
+    task_ty: Type,
+    frame_ty: Type,
+    result_ty: Type,
+    /// The task's state union and its tag type, as measured by `TaskHead.resolve`.
+    state_union_ty: Type,
+    tag_ty: Type,
+    /// The Plan-B `alloc` join's success value (`[]u8`) and the payload of the `.call` that produced
+    /// it: two of its hidden arguments are backfilled with the allocation shape once the frame is
+    /// measured.
+    alloc_ref: Air.Inst.Ref,
+    alloc_call_payload: u32,
+    /// The context construction Sema decided on: either a value to store (`.none` function), or the
+    /// `init` function to call (its receiver is the head's own ctx field).
+    ctx_ref: Air.Inst.Ref,
+    init_fn_ref: Air.Inst.Ref,
+    /// The inner `.call` (first actor drive, rewritten with its hidden slots) and the `z_call`
+    /// wrapper (turned into an empty statement, the spawn value coming from the pseudo).
+    inner_idx: Air.Inst.Index,
+    zcall_idx: Air.Inst.Index,
+    /// Allocation shape: the task head's size padded up to `alloc_align`, the frame that trails it,
+    /// and the alignment both halves need.
+    frame_start: u64,
+    frame_size: u64,
+    alloc_align: u64,
+    /// Where the two synthesized chunks go: the body that owns the pseudo-instruction, the position
+    /// after everything the prologue reads, and the position of the first actor call.
+    body_loc: PseudoLoc,
+    task_init_pos: usize,
+    param_pos: usize,
+    /// Owned copies of the two argument lists and the user arguments' types.
+    init_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
+    user_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
+    arg_tys: std.ArrayListUnmanaged(Type) = .empty,
+
+    fn deinit(self: *SpawnSite, gpa: std.mem.Allocator) void {
+        self.init_args.deinit(gpa);
+        self.user_args.deinit(gpa);
+        self.arg_tys.deinit(gpa);
+    }
+
+    /// Decode one `z_spawn` pseudo-instruction. `null` means the shape does not fit a spawn
+    /// expansion; the refusing step names itself in the log and the caller skips the
+    /// pseudo-instruction, leaving it for the residual report.
+    fn decode(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!?SpawnSite {
+        const zcu = pt.zcu;
+        const ip = &zcu.intern_pool;
+        const view = airViewOf(sema);
+        const pseudo_ty = dataOf(sema, pseudo).ty_pl.ty.toType();
+        if (pseudo_ty.zigTypeTag(zcu) != .error_union) return spawnSkipNull("if (pseudo_ty.zigTypeTag(zcu) != .error_union)");
+        const task_ty = pseudo_ty.errorUnionPayload(zcu).childType(zcu);
+        const pseudo_payload = dataOf(sema, pseudo).ty_pl.payload;
+        const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
+        const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 2]);
+        const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 3]);
+        const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 4]);
+        const init_args_len: usize = @intCast(sema.air_extra.items[pseudo_payload + 5]);
+        if (init_fn_ref == .none and init_args_len != 0) return spawnSkipNull("init_fn and init args disagree");
+        const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[pseudo_payload + 6 ..][0..init_args_len]);
+        // zcall: R + the inner .call's trailing Index.
+        const zcall_idx = zcall_ref.toIndexAllowNone() orelse return spawnSkipNull("const zcall_idx = zcall_ref.toIndexAllowNone()");
+        if (tagOf(sema, zcall_idx) != .@"z_call") return spawnSkipNull("if (tagOf(sema, zcall_idx) != .@\"z_call\")");
+        const zcall_ty_pl = dataOf(sema, zcall_idx).ty_pl;
+        const result_ty = zcall_ty_pl.ty.toType();
+        const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[zcall_ty_pl.payload + 1]);
+        // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
+        if (tagOf(sema, inner_idx) != .call) return spawnSkipNull("if (tagOf(sema, inner_idx) != .call)");
+        const inner_call_op = dataOf(sema, inner_idx).pl_op;
+        const inner_call_payload = inner_call_op.payload;
+        const arg_count: usize = @intCast(sema.air_extra.items[inner_call_payload]);
+        if (arg_count < z_hidden_param_count) return spawnSkipNull("if (arg_count < z_hidden_param_count)");
+        const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_payload + 1 ..][0..arg_count]);
+        const user_args = inner_call_args[0 .. arg_count - z_hidden_param_count];
+        const callee_value = (sema.resolveValue(inner_call_op.operand) catch return spawnSkipNull("const callee_value = (sema.resolveValue(inner_call_op.operand)")) orelse return spawnSkipNull("const callee_value = (sema.resolveValue(inner_call_op.operand)");
+        // Look up frame in the table (key order: func instance -> owner_nav template, same as
+        // z_fn_user_ret_types). On miss synchronously analyze callee through the normal path
+        // (queue async, the caller hook always runs first; generic nesting sets precedent).
+        // Must use ensureFuncBodyUpToDate, never analyzeFnBodyInner: the latter only sets
+        // Sema's is_analyzed flag yet skips analyzeFuncBody's trailing
+        // queueJob(.codegen_func), so callee never enters codegen (declare internal with no
+        // definition, libLLVM parse abort; the spawn0 case). ensure runs the full pipeline
+        // (leaf hook registers frame + queues codegen), returning idempotently when already
+        // analyzed. A site whose callee is still being lowered further up this thread's stack reads the
+        // frame the caller published before expanding, which is what makes a spawn cycle lowerable; a
+        // miss after the ensure below therefore means either a ring of stations (only stations can ask
+        // for a frame that is not published yet, since this site runs after its own is) or a callee whose
+        // analysis failed -- both leave the compilation failing before this site matters.
+        const frame_ty = blk: {
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            const interned_index = callee_value.toIntern();
+            if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
+            // Sema refuses a spawn target that is not a function value, and the station decoder guards
+            // the same unpack; keeping the guard local means a future non-function callee declines
+            // instead of reading the wrong union field.
+            const callee_key = ip.indexToKey(interned_index);
+            if (callee_key != .func) return spawnSkipNull("the spawn callee is not a function value");
+            const owner_nav = callee_key.func.owner_nav;
+            if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
+                break :blk Type.fromInterned(owner_frame_ty);
+            zcu.comp.mutex.unlock();
+            pt.ensureFuncBodyUpToDate(interned_index) catch {
+                // The wait returns with the mutex free on every road, so the block's own release below
+                // still has to find it held.
+                zcu.comp.mutex.lock();
+                return spawnSkipNull("pt.ensureFuncBodyUpToDate(interned_index)");
+            };
+            // The wait returns with the mutex free (its own contract), so the tables are read again
+            // under the lock.
+            zcu.comp.mutex.lock();
+            if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
+            if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
+                break :blk Type.fromInterned(owner_frame_ty);
+            return spawnSkipNull("the child registered no frame type");
+        };
+        // Measure Task + state union (resolveFields failure propagates; a broken task head =
+        // a systemic error reported loudly).
+        try task_ty.resolveFields(pt);
+        const task_size = task_ty.abiSizeSema(pt) catch |err| {
+            log.debug("fail step=spawn-task-size err={s}", .{@errorName(err)});
+            return err;
+        };
+        const frame_size = frame_ty.abiSizeSema(pt) catch |err| {
+            log.debug("fail step=spawn-frame-size err={s}", .{@errorName(err)});
+            return err;
+        };
+        // One allocation holds the task head and the frame that trails it, and the head is reached
+        // through a `*Task` that claims the task's natural alignment, so the allocation is requested
+        // with the alignment both halves need. Neither half dominates: a task head aligns to its
+        // `entry` pointer (8) while a vector parameter or a promoted vector local in the frame asks
+        // for 16 or more.
+        const task_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnSkipNull("const task_align = task_ty.abiAlignment(zcu).toByteUnits()");
+        const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnSkipNull("const frame_align = frame_ty.abiAlignment(zcu).toByteUnits()");
+        const alloc_align: u64 = @max(task_align, frame_align);
+        // Frame start offset: the head is sized for a `*Task` alone, so the frame is padded up
+        // to a multiple of the allocation alignment. The drive layer derives this same value
+        // from the stored alignment, so the padding is decided once, here, where the frame
+        // type is known (and both sides compute `alignForward(S, A)`, never the old
+        // frame-align-only form).
+        const frame_start: u64 = std.mem.alignForward(u64, task_size, alloc_align);
+        // The head stores the allocation size in 32 bits, so a task that does not fit has no
+        // representation there: refuse loudly instead of truncating. (The retired `frame_off`
+        // field carried the same limit on the offset; the alignment now stored fits trivially.)
+        if (frame_start + frame_size > std.math.maxInt(u32)) {
+            return spawnSkipNull("if (frame_start + frame_size > std.math.maxInt(u32))");
+        }
+        const head = try TaskHead.resolve(pt, task_ty);
+        // alloc shape: Sema Plan-B join (unwrap_errunion_payload of a helper .call with
+        // exactly 3 args; success value is []u8). The OOM error road lives in Sema's err
+        // arm; the pass consumes only the success value.
+        const alloc_idx = alloc_ref.toIndexAllowNone() orelse return spawnSkipNull("const alloc_idx = alloc_ref.toIndexAllowNone()");
+        if (tagOf(sema, alloc_idx) != .unwrap_errunion_payload) return spawnSkipNull("if (tagOf(sema, alloc_idx) != .unwrap_errunion_payload)");
+        const alloc_call_ref = dataOf(sema, alloc_idx).ty_op.operand;
+        const alloc_call_idx = alloc_call_ref.toIndexAllowNone() orelse return spawnSkipNull("const alloc_call_idx = alloc_call_ref.toIndexAllowNone()");
+        if (tagOf(sema, alloc_call_idx) != .call) return spawnSkipNull("if (tagOf(sema, alloc_call_idx) != .call)");
+        const alloc_call_payload = dataOf(sema, alloc_call_idx).pl_op.payload;
+        if (sema.air_extra.items[alloc_call_payload] != 3) return spawnSkipNull("if (sema.air_extra.items[alloc_call_payload] != 3)");
+        // try success values must not be error unions (helper signature fixed at EU![]u8,
+        // success values always []u8).
+        if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnSkipNull("if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union)");
+        // Locate (all must hit in the same body with alloc < inner < zcall < pseudo;
+        // block-nested owners consistent).
+        const alloc_loc = locatePseudoBody(sema, alloc_idx) orelse return spawnSkipNull("const alloc_loc = locatePseudoBody(sema, alloc_idx)");
+        const inner_loc = locatePseudoBody(sema, inner_idx) orelse return spawnSkipNull("const inner_loc = locatePseudoBody(sema, inner_idx)");
+        const zcall_loc = locatePseudoBody(sema, zcall_idx) orelse return spawnSkipNull("const zcall_loc = locatePseudoBody(sema, zcall_idx)");
+        const pseudo_loc = locatePseudoBody(sema, pseudo) orelse return spawnSkipNull("const pseudo_loc = locatePseudoBody(sema, pseudo)");
+        if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, zcall_loc) or
+            !sameBody(zcall_loc, pseudo_loc))
+        {
+            return spawnSkipNull("if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, zcall_loc) or " ++
+                "!sameBody(zcall_loc, pseudo_loc))");
+        }
+        const alloc_pos = alloc_loc.pos;
+        const param_pos = inner_loc.pos;
+        const zcall_pos = zcall_loc.pos;
+        const pseudo_pos = pseudo_loc.pos;
+        if (!(alloc_pos < param_pos and param_pos < zcall_pos and zcall_pos < pseudo_pos)) return spawnSkipNull("if (!(alloc_pos < param_pos and param_pos < zcall_pos and zcall_pos < pseudo_pos))");
+        // Splice point for the task prologue. The prologue reads the alloc and every user arg, so
+        // it must follow the last of them. Sema emits an argument where its expression sits, and a
+        // slice argument materializes (array_to_slice) only just before the call, hence after the
+        // alloc: anchoring at the alloc alone puts those stores ahead of the instructions they
+        // read, which breaks dominance and leaves air.value returning null for them. Arguments
+        // defined in an enclosing body already dominate the prologue, so only same-body ones
+        // constrain the position (an operand of the inner call is by construction defined in the
+        // same body or an enclosing one).
+        var task_init_pos = alloc_pos;
+        for (user_args) |user_arg| {
+            const user_arg_idx = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
+            const user_arg_loc = locatePseudoBody(sema, user_arg_idx) orelse return spawnSkipNull("const user_arg_loc = locatePseudoBody(sema, user_arg_idx)");
+            if (!sameBody(user_arg_loc, pseudo_loc)) continue;
+            if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
+        }
+        if (task_init_pos >= param_pos) return spawnSkipNull("if (task_init_pos >= param_pos)"); // the prologue must stay ahead of the call
+        // -- copies: the only allocations below, so every refusal above left nothing behind --
+        var site = SpawnSite{
+            .error_union = pseudo_ty,
+            .task_ty = task_ty,
+            .frame_ty = frame_ty,
+            .result_ty = result_ty,
+            .state_union_ty = head.state_union_ty,
+            .tag_ty = head.tag_ty,
+            .alloc_ref = alloc_ref,
+            .alloc_call_payload = alloc_call_payload,
+            .ctx_ref = ctx_ref,
+            .init_fn_ref = init_fn_ref,
+            .inner_idx = inner_idx,
+            .zcall_idx = zcall_idx,
+            .frame_start = frame_start,
+            .frame_size = frame_size,
+            .alloc_align = alloc_align,
+            .body_loc = pseudo_loc,
+            .task_init_pos = task_init_pos,
+            .param_pos = param_pos,
+        };
+        errdefer site.deinit(zcu.gpa);
+        try site.init_args.appendSlice(zcu.gpa, init_args);
+        try site.user_args.appendSlice(zcu.gpa, user_args);
+        try site.arg_tys.ensureTotalCapacity(zcu.gpa, @intCast(user_args.len));
+        for (user_args) |user_arg| site.arg_tys.appendAssumeCapacity(view.typeOf(user_arg, ip));
+        return site;
+    }
+};
+
+/// Expand a single z_spawn: synthesize the task head, the frame's parameters and the first drive
+/// from what `SpawnSite.decode` read, then splice both chunks into the body that owns the
+/// pseudo-instruction. true on success; false on shape mismatch (caller skips, leftover pseudos
+/// preserve the baseline). The split is by data boundary: decode reads and copies, synthesis
+/// appends (so its reads re-fetch by index, and its writes go by index).
 fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    const ip = &zcu.intern_pool;
-    // -- decode time (read-only, no appends; reads stay live per use so later synthesis
-    // appends cannot dangle them - use_after_growth) --
-    // pseudo: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, ctx_value, init_fn,
-    // init_args_len} + init arguments (trailing).
-    const view = airViewOf(sema);
-    const pseudo_ty = dataOf(sema, pseudo).ty_pl.ty.toType();
-    if (pseudo_ty.zigTypeTag(zcu) != .error_union) return spawnSkip("if (pseudo_ty.zigTypeTag(zcu) != .error_union)");
-    const spawn_error_union = pseudo_ty;
-    const task_ty = spawn_error_union.errorUnionPayload(zcu).childType(zcu);
-    const pseudo_payload = dataOf(sema, pseudo).ty_pl.payload;
-    const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
-    const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 2]);
-    const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 3]);
-    // ctx construction, decided by Sema: a context type without `init` arrives as the
-    // field value to store, one with `init` arrives as the function to call plus the spawn
-    // site's arguments (its receiver, `&task.ctx`, is computed below from the head).
-    const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 4]);
-    const init_args_len: usize = @intCast(sema.air_extra.items[pseudo_payload + 5]);
-    if (init_fn_ref == .none and init_args_len != 0) return spawnSkip("init_fn and init args disagree");
-    // Copy the borrowed span now: synthesis-time addExtra may reallocate extra, and the call
-    // is emitted long after the decode (the v6 use_after_growth case).
-    var init_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
-    defer init_args_owned.deinit(gpa);
-    if (init_args_len != 0) {
-        const init_args_span = sema.air_extra.items[pseudo_payload + 6 ..][0..init_args_len];
-        const init_args_borrowed: []const Air.Inst.Ref = @ptrCast(init_args_span);
-        try init_args_owned.appendSlice(gpa, init_args_borrowed);
-    }
-    // zcall: R + the inner .call's trailing Index.
-    const zcall_idx = zcall_ref.toIndexAllowNone() orelse return spawnSkip("const zcall_idx = zcall_ref.toIndexAllowNone()");
-    if (tagOf(sema, zcall_idx) != .@"z_call") return spawnSkip("if (tagOf(sema, zcall_idx) != .@\"z_call\")");
-    const zcall_ty_pl = dataOf(sema, zcall_idx).ty_pl;
-    const result_ty = zcall_ty_pl.ty.toType();
-    const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[zcall_ty_pl.payload + 1]);
-    // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
-    if (tagOf(sema, inner_idx) != .call) return spawnSkip("if (tagOf(sema, inner_idx) != .call)");
-    const inner_call_op = dataOf(sema, inner_idx).pl_op;
-    const inner_call_payload = inner_call_op.payload;
-    const arg_count: usize = @intCast(sema.air_extra.items[inner_call_payload]);
-    if (arg_count < z_hidden_param_count) return spawnSkip("if (arg_count < z_hidden_param_count)");
-    const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_payload + 1 ..][0..arg_count]);
-    // Call extra holds no callee (callee lives in pl_op.operand): [user args.., hidden
-    // x3]. Copy user args into an owned array: synthesis-time addExtra may reallocate
-    // extra, dangling borrowed slices (the v6 case: splice reading freed memory writes
-    // garbage bodies). Refs are value types; copying guards against reallocation.
-    const user_args = inner_call_args[0 .. arg_count - z_hidden_param_count];
-    var user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
-    defer user_args_owned.deinit(gpa);
-    try user_args_owned.appendSlice(gpa, user_args);
-    const callee_value = (sema.resolveValue(inner_call_op.operand) catch return spawnSkip("const callee_value = (sema.resolveValue(inner_call_op.operand)")) orelse return spawnSkip("const callee_value = (sema.resolveValue(inner_call_op.operand)");
-    // Look up frame in the table (key order: func instance -> owner_nav template, same as
-    // z_fn_user_ret_types). On miss synchronously analyze callee through the normal path
-    // (queue async, the caller hook always runs first; generic nesting sets precedent).
-    // Must use ensureFuncBodyUpToDate, never analyzeFnBodyInner: the latter only sets
-    // Sema's is_analyzed flag yet skips analyzeFuncBody's trailing
-    // queueJob(.codegen_func), so callee never enters codegen (declare internal with no
-    // definition, libLLVM parse abort; the spawn0 case). ensure runs the full pipeline
-    // (leaf hook registers frame + queues codegen), returning idempotently when already
-    // analyzed. A site whose callee is still being lowered further up this thread's stack reads the
-    // frame the caller published before expanding, which is what makes a spawn cycle lowerable; a
-    // miss after the ensure below therefore means either a ring of stations (only stations can ask
-    // for a frame that is not published yet, since this site runs after its own is) or a callee whose
-    // analysis failed -- both leave the compilation failing before this site matters.
-    const frame_ty = blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        const interned_index = callee_value.toIntern();
-        if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
-        // Sema refuses a spawn target that is not a function value, and the station decoder guards
-        // the same unpack; keeping the guard local means a future non-function callee declines
-        // instead of reading the wrong union field.
-        const callee_key = ip.indexToKey(interned_index);
-        if (callee_key != .func) return spawnSkip("the spawn callee is not a function value");
-        const owner_nav = callee_key.func.owner_nav;
-        if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
-            break :blk Type.fromInterned(owner_frame_ty);
-        zcu.comp.mutex.unlock();
-        pt.ensureFuncBodyUpToDate(interned_index) catch {
-            // The wait returns with the mutex free on every road, so the block's own release below
-            // still has to find it held.
-            zcu.comp.mutex.lock();
-            return spawnSkip("pt.ensureFuncBodyUpToDate(interned_index)");
-        };
-        // The wait returns with the mutex free (its own contract), so the tables are read again
-        // under the lock.
-        zcu.comp.mutex.lock();
-        if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
-        if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
-            break :blk Type.fromInterned(owner_frame_ty);
-        return spawnSkip("the child registered no frame type");
-    };
-    // Measure Task + state union (resolveFields failure propagates; a broken task head =
-    // a systemic error reported loudly).
-    try task_ty.resolveFields(pt);
-    const task_size = task_ty.abiSizeSema(pt) catch |err| {
-        log.debug("fail step=spawn-task-size err={s}", .{@errorName(err)});
-        return err;
-    };
-    const frame_size = frame_ty.abiSizeSema(pt) catch |err| {
-        log.debug("fail step=spawn-frame-size err={s}", .{@errorName(err)});
-        return err;
-    };
-    // One allocation holds the task head and the frame that trails it, and the head is reached
-    // through a `*Task` that claims the task's natural alignment, so the allocation is requested
-    // with the alignment both halves need. Neither half dominates: a task head aligns to its
-    // `entry` pointer (8) while a vector parameter or a promoted vector local in the frame asks
-    // for 16 or more.
-    const task_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnSkip("const task_align = task_ty.abiAlignment(zcu).toByteUnits()");
-    const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnSkip("const frame_align = frame_ty.abiAlignment(zcu).toByteUnits()");
-    const alloc_align: u64 = @max(task_align, frame_align);
-    // Frame start offset: the head is sized for a `*Task` alone, so the frame is padded up
-    // to a multiple of the allocation alignment. The drive layer derives this same value
-    // from the stored alignment, so the padding is decided once, here, where the frame
-    // type is known (and both sides compute `alignForward(S, A)`, never the old
-    // frame-align-only form).
-    const frame_start: u64 = std.mem.alignForward(u64, task_size, alloc_align);
-    // The head stores the allocation size in 32 bits, so a task that does not fit has no
-    // representation there: refuse loudly instead of truncating. (The retired `frame_off`
-    // field carried the same limit on the offset; the alignment now stored fits trivially.)
-    if (frame_start + frame_size > std.math.maxInt(u32)) {
-        return spawnSkip("if (frame_start + frame_size > std.math.maxInt(u32))");
-    }
-    const head = try TaskHead.resolve(pt, task_ty);
-    const state_union_ty = head.state_union_ty;
-    const tag_ty = head.tag_ty;
-    // User arg types (fetched all at once before synthesis-time appends).
-    var arg_tys: std.ArrayListUnmanaged(Type) = .empty;
-    defer arg_tys.deinit(gpa);
-    for (user_args_owned.items) |user_arg| try arg_tys.append(gpa, view.typeOf(user_arg, ip));
-    // alloc shape: Sema Plan-B join (unwrap_errunion_payload of a helper .call with
-    // exactly 3 args; success value is []u8). The OOM error road lives in Sema's err
-    // arm; the pass consumes only the success value.
-    const alloc_idx = alloc_ref.toIndexAllowNone() orelse return spawnSkip("const alloc_idx = alloc_ref.toIndexAllowNone()");
-    if (tagOf(sema, alloc_idx) != .unwrap_errunion_payload) return spawnSkip("if (tagOf(sema, alloc_idx) != .unwrap_errunion_payload)");
-    const alloc_call_ref = dataOf(sema, alloc_idx).ty_op.operand;
-    const alloc_call_idx = alloc_call_ref.toIndexAllowNone() orelse return spawnSkip("const alloc_call_idx = alloc_call_ref.toIndexAllowNone()");
-    if (tagOf(sema, alloc_call_idx) != .call) return spawnSkip("if (tagOf(sema, alloc_call_idx) != .call)");
-    const alloc_call_payload = dataOf(sema, alloc_call_idx).pl_op.payload;
-    if (sema.air_extra.items[alloc_call_payload] != 3) return spawnSkip("if (sema.air_extra.items[alloc_call_payload] != 3)");
-    // try success values must not be error unions (helper signature fixed at EU![]u8,
-    // success values always []u8).
-    if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnSkip("if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union)");
-    // Locate (all must hit in the same body with alloc < inner < zcall < pseudo;
-    // block-nested owners consistent).
-    const alloc_loc = locatePseudoBody(sema, alloc_idx) orelse return spawnSkip("const alloc_loc = locatePseudoBody(sema, alloc_idx)");
-    const inner_loc = locatePseudoBody(sema, inner_idx) orelse return spawnSkip("const inner_loc = locatePseudoBody(sema, inner_idx)");
-    const zcall_loc = locatePseudoBody(sema, zcall_idx) orelse return spawnSkip("const zcall_loc = locatePseudoBody(sema, zcall_idx)");
-    const pseudo_loc = locatePseudoBody(sema, pseudo) orelse return spawnSkip("const pseudo_loc = locatePseudoBody(sema, pseudo)");
-    if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, zcall_loc) or
-        !sameBody(zcall_loc, pseudo_loc))
-    {
-        return spawnSkip("if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, zcall_loc) or " ++
-            "!sameBody(zcall_loc, pseudo_loc))");
-    }
-    const pseudo_body_loc = pseudo_loc;
-    const alloc_pos = alloc_loc.pos;
-    const param_pos = inner_loc.pos;
-    const zcall_pos = zcall_loc.pos;
-    const pseudo_pos = pseudo_loc.pos;
-    if (!(alloc_pos < param_pos and param_pos < zcall_pos and zcall_pos < pseudo_pos)) return spawnSkip("if (!(alloc_pos < param_pos and param_pos < zcall_pos and zcall_pos < pseudo_pos))");
-    // Splice point for the task prologue. The prologue reads the alloc and every user arg, so
-    // it must follow the last of them. Sema emits an argument where its expression sits, and a
-    // slice argument materializes (array_to_slice) only just before the call, hence after the
-    // alloc: anchoring at the alloc alone puts those stores ahead of the instructions they
-    // read, which breaks dominance and leaves air.value returning null for them. Arguments
-    // defined in an enclosing body already dominate the prologue, so only same-body ones
-    // constrain the position (an operand of the inner call is by construction defined in the
-    // same body or an enclosing one).
-    var task_init_pos = alloc_pos;
-    for (user_args_owned.items) |user_arg| {
-        const user_arg_idx = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
-        const user_arg_loc = locatePseudoBody(sema, user_arg_idx) orelse return spawnSkip("const user_arg_loc = locatePseudoBody(sema, user_arg_idx)");
-        const same_body = sameBody(user_arg_loc, pseudo_body_loc);
-        if (!same_body) continue;
-        if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
-    }
-    if (task_init_pos >= param_pos) return spawnSkip("if (task_init_pos >= param_pos)"); // the prologue must stay ahead of the call
-
+    // Decode is read-only; everything the synthesis half still needs was either copied by
+    // `SpawnSite.decode` (the three argument lists) or is re-read by index, because every append
+    // below may reallocate `air_extra`.
+    var site = (try SpawnSite.decode(pt, sema, pseudo)) orelse return false;
+    defer site.deinit(gpa);
     // -- synthesis time (appends; re-fetch reads, index writes) --
     const usize_ty = Type.fromInterned(.usize_type);
     const u32_ty = Type.fromInterned(.u32_type);
@@ -4672,8 +4740,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     const bool_ty = Type.fromInterned(.bool_type);
     const void_ty = Type.fromInterned(.void_type);
     const void_ref = Air.internedToRef(void_ty.toIntern());
-    const spawn_eu_ref = Air.internedToRef(spawn_error_union.toIntern());
-    const task_ptr_ref = Air.internedToRef(spawn_error_union.errorUnionPayload(zcu).toIntern());
+    const spawn_eu_ref = Air.internedToRef(site.error_union.toIntern());
+    const task_ptr_ref = Air.internedToRef(site.error_union.errorUnionPayload(zcu).toIntern());
     const u8_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u8_ty)).toIntern());
     // Byte-arithmetic carriers must be [*]u8 (.many): ptr_add on *u8 (.one) emits a
     // dual-index GEP as if "pointing at an array" (illegal); on .many it emits a single
@@ -4683,9 +4751,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         .flags = .{ .size = .many },
     })).toIntern());
     const bool_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
-    const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(state_union_ty)).toIntern());
-    const result_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(result_ty)).toIntern());
-    const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
+    const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
+    const result_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(site.result_ty)).toIntern());
+    const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(site.frame_ty)).toIntern());
     const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
     const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
     // void-R result slot's typed null: untyped .null_value must not enter call args
@@ -4694,23 +4762,23 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(
         try pt.optionalType(anyopaque_ptr_ty.toIntern()),
     )).toIntern());
-    const total_ref = Air.internedToRef((try pt.intValue(usize_ty, frame_start + frame_size)).toIntern());
+    const total_ref = Air.internedToRef((try pt.intValue(usize_ty, site.frame_start + site.frame_size)).toIntern());
     // The offset computed above, handed to the first frame access of this same spawn; the
     // drive layer derives this same value from the stored alignment, so both agree by
     // computing the same function rather than by sharing a stored offset.
-    const frame_start_ref = Air.internedToRef((try pt.intValue(usize_ty, frame_start)).toIntern());
+    const frame_start_ref = Air.internedToRef((try pt.intValue(usize_ty, site.frame_start)).toIntern());
     // Both head fields hold 32 bits (see ztask.Task): the alignment for the drive layer's
     // offset derivation and for `Task.free`, and the size of the whole allocation because
     // Zig's `free` takes the length, so a task that outlived the scope that spawned it can
     // still hand its bytes back. The fit is checked where the frame is measured, above.
-    const alloc_align_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(alloc_align)))).toIntern());
-    const alloc_size_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(frame_start + frame_size)))).toIntern());
-    // The alignment the allocation must satisfy (see alloc_align); backfilled into the Sema
+    const alloc_align_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(site.alloc_align)))).toIntern());
+    const alloc_size_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(site.frame_start + site.frame_size)))).toIntern());
+    // The alignment the allocation must satisfy (see `SpawnSite.alloc_align`); backfilled into the Sema
     // placeholder like the total.
-    const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, alloc_align)).toIntern());
-    const child_pc_ty = frame_ty.fieldType(z_frame_field_pc, zcu);
+    const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());
+    const child_pc_ty = site.frame_ty.fieldType(z_frame_field_pc, zcu);
     const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
-    const spawning_tag = try actorFieldRef(pt, tag_ty, z_state_spawning);
+    const spawning_tag = try actorFieldRef(pt, site.tag_ty, z_state_spawning);
     const actor_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -4729,7 +4797,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // Sema's err arm).
     const base_idx = try writer.appendInstIndex(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
         .ty = u8_ptr_ref,
-        .payload = try sema.addExtra(Air.Bin{ .lhs = alloc_ref, .rhs = .zero_usize }),
+        .payload = try sema.addExtra(Air.Bin{ .lhs = site.alloc_ref, .rhs = .zero_usize }),
     } } });
     try task_init_insts.append(gpa, base_idx);
     const task_idx = try writer.appendBitcast(task_ptr_ref, base_idx.toRef());
@@ -4745,7 +4813,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // chain in scope (a task's data pointer does not name its actor, and the same
     // `@Task()` type is shared by every actor of the same signature). Type + field offset
     // come from the task type itself, so the layout stays defined in one place.
-    const entry_ty = task_ty.fieldType(z_task_field_entry, zcu);
+    const entry_ty = site.task_ty.fieldType(z_task_field_entry, zcu);
     const entry_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(entry_ty)).toIntern()),
         task_idx.toRef(),
@@ -4753,7 +4821,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     );
     const entry_val_idx = try writer.appendBitcast(
         Air.internedToRef(entry_ty.toIntern()),
-        dataOf(sema, inner_idx).pl_op.operand,
+        dataOf(sema, site.inner_idx).pl_op.operand,
     );
     const entry_store_idx = try writer.appendStore(entry_ptr_idx.toRef(), entry_val_idx.toRef());
     try task_init_insts.appendSlice(gpa, &.{ entry_ptr_idx, entry_val_idx, entry_store_idx });
@@ -4783,7 +4851,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // field is fully built before `@spawn` hands the task out. A zero-sized ctx has an
     // address but no bytes: the field pointer and the `init` call are still emitted, while the
     // default-value store is skipped (there is nothing to write).
-    const ctx_ty = task_ty.fieldType(z_task_field_ctx, zcu);
+    const ctx_ty = site.task_ty.fieldType(z_task_field_ctx, zcu);
     // The head's ctx field is filled from this type, either with Sema's default value or by calling
     // `init` -- whose signature Sema validated against this same type. Assert the identity instead of
     // trusting it, so a second context appearing in a compilation cannot be used silently.
@@ -4801,17 +4869,17 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
             z_task_field_ctx,
         );
         try task_init_insts.append(gpa, ctx_ptr_idx);
-        if (init_fn_ref == .none) {
+        if (site.init_fn_ref == .none) {
             if (ctx_size > 0) {
-                const ctx_store_idx = try writer.appendStore(ctx_ptr_idx.toRef(), ctx_ref);
+                const ctx_store_idx = try writer.appendStore(ctx_ptr_idx.toRef(), site.ctx_ref);
                 try task_init_insts.append(gpa, ctx_store_idx);
             }
         } else {
             var init_call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
             defer init_call_args.deinit(gpa);
             try init_call_args.appendSlice(gpa, &.{ctx_ptr_idx.toRef()});
-            try init_call_args.appendSlice(gpa, init_args_owned.items);
-            const init_call_idx = try writer.appendCall(init_fn_ref, init_call_args.items);
+            try init_call_args.appendSlice(gpa, site.init_args.items);
+            const init_call_idx = try writer.appendCall(site.init_fn_ref, init_call_args.items);
             try task_init_insts.append(gpa, init_call_idx);
         }
     }
@@ -4833,8 +4901,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     );
     const pc_store_idx = try writer.appendStore(pc_ptr_idx.toRef(), child_pc_zero);
     try task_init_insts.appendSlice(gpa, &.{ pc_ptr_idx, pc_store_idx });
-    for (user_args_owned.items, 0..) |user_arg, cursor| {
-        const arg_ty = arg_tys.items[cursor];
+    for (site.user_args.items, 0..) |user_arg, cursor| {
+        const arg_ty = site.arg_tys.items[cursor];
         // The frame is trailing memory of the task allocation. The allocation carries the
         // alignment of both halves, but the frame starts at the task head's size, so a slot's
         // address is only guaranteed byte alignment when the frame's own alignment divides it.
@@ -4856,7 +4924,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         // stores. That call sits in this same prologue, unconditionally, so the coverage it
         // checks for the other fields is not weakened -- only the way this one field gets
         // written is no longer visible to a store-shaped check.
-        if (ctx_size > 0 and init_fn_ref == .none) {
+        if (ctx_size > 0 and site.init_fn_ref == .none) {
             head_fields[head_count] = z_task_field_ctx;
             head_count += 1;
         }
@@ -4868,13 +4936,13 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
             .fields = head_fields[0..head_count],
         }, "spawn", "@Task() head");
         assertPrologueSeeded(sema, task_init_insts.items, frame_typed_idx.toRef(), .{
-            .param_count = user_args_owned.items.len,
+            .param_count = site.user_args.items.len,
         }, "spawn", "frame");
     }
     // result slot: void R passes typed null (callee ignores); non-void takes the
     // state.done payload. Arg types must match callee params (?*anyopaque): *R -> bitcast
     // *anyopaque -> wrap_optional.
-    const result_ref: Air.Inst.Ref = if (result_ty.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
+    const result_ref: Air.Inst.Ref = if (site.result_ty.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
         const result_ptr_idx = try writer.appendFieldPtr(result_ptr_ref, state_ptr_idx.toRef(), z_state_done);
         try task_init_insts.append(gpa, result_ptr_idx);
         const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ref, result_ptr_idx.toRef());
@@ -4889,13 +4957,13 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // Backfill hidden slots (write by index; extra reallocation never affects indices).
     {
         const extra_items = sema.air_extra.items;
-        extra_items[alloc_call_payload + 2] = @intFromEnum(total_ref);
-        extra_items[alloc_call_payload + 3] = @intFromEnum(alloc_align_ref);
+        extra_items[site.alloc_call_payload + 2] = @intFromEnum(total_ref);
+        extra_items[site.alloc_call_payload + 3] = @intFromEnum(alloc_align_ref);
     }
     {
         const live_datas = sema.air_instructions.items(.data);
         const extra_items = sema.air_extra.items;
-        const backfill_payload = live_datas[@intFromEnum(inner_idx)].pl_op.payload;
+        const backfill_payload = live_datas[@intFromEnum(site.inner_idx)].pl_op.payload;
         const arg_ref_count: usize = @intCast(extra_items[backfill_payload]);
         extra_items[backfill_payload + arg_ref_count - 2] = @intFromEnum(task_idx.toRef());
         extra_items[backfill_payload + arg_ref_count - 1] = @intFromEnum(frame_ptr_idx.toRef());
@@ -4905,7 +4973,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // native-if isomorphic: outer block + dual-arm br. Arms always end with br
     // (structural requirement: block arms must converge with a terminator, br carrying
     // the block result; the spawn0 case is the counterexample).
-    const actor_result_ref: Air.Inst.Ref = inner_idx.toRef();
+    const actor_result_ref: Air.Inst.Ref = site.inner_idx.toRef();
     const is_yielded_idx = try writer.appendCmpEq(actor_result_ref, actor_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_idx);
     const outer_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -4913,7 +4981,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         .payload = 0,
     } } });
     try state_branch_insts.append(gpa, outer_block_idx);
-    try emitTerminalSequence(sema, pt, &writer, tag_ty, .{
+    try emitTerminalSequence(sema, pt, &writer, site.tag_ty, .{
         .outer_block_idx = outer_block_idx,
         .is_yielded_idx = is_yielded_idx,
         .state_ptr_idx = state_ptr_idx,
@@ -4924,7 +4992,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // splice + pseudo eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload
     // which is the task value). cur_body must be re-fetched: synthesis-time addExtra may
     // reallocate extra, dangling decode-time borrowed slices (the v6 case: reading freed
-    // memory writes garbage bodies). task_init_pos/param_pos are position values, immune to reallocation.
+    // memory writes garbage bodies). The recorded positions are plain integers, immune to reallocation.
     // Block nesting: dual-point insertion inside the home body (main/block bodies/cond
     // arms uniformly through writeBodyAt).
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -4937,27 +5005,27 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // more, so it would go quiet. Both are checked here so neither road can.
     var inserted_init = false;
     var inserted_branch = false;
-    var owner_scan = ownerBodyOf(sema, pseudo_body_loc).cursor();
+    var owner_scan = ownerBodyOf(sema, site.body_loc).cursor();
     while (owner_scan.next()) |inst| {
         const k = owner_scan.pos - 1;
         try new_body.append(gpa, inst);
-        if (k == task_init_pos) {
+        if (k == site.task_init_pos) {
             try new_body.appendSlice(gpa, task_init_insts.items);
             inserted_init = true;
         }
-        if (k == param_pos) {
+        if (k == site.param_pos) {
             try new_body.appendSlice(gpa, state_branch_insts.items);
             inserted_branch = true;
         }
     }
     if (!inserted_init) gateFail("spawn prologue position not in its body");
     if (!inserted_branch) gateFail("spawn first-call branch position not in its body");
-    try writeBodyAt(sema, pseudo_body_loc, new_body.items);
+    try writeBodyAt(sema, site.body_loc, new_body.items);
     {
         const live_tags = sema.air_instructions.items(.tag);
         const live_datas = sema.air_instructions.items(.data);
-        live_tags[@intFromEnum(zcall_idx)] = .dbg_empty_stmt;
-        live_datas[@intFromEnum(zcall_idx)] = .{ .no_op = {} };
+        live_tags[@intFromEnum(site.zcall_idx)] = .dbg_empty_stmt;
+        live_datas[@intFromEnum(site.zcall_idx)] = .{ .no_op = {} };
         live_tags[@intFromEnum(pseudo)] = .wrap_errunion_payload;
         live_datas[@intFromEnum(pseudo)] = .{ .ty_op = .{ .ty = spawn_eu_ref, .operand = task_idx.toRef() } };
     }
