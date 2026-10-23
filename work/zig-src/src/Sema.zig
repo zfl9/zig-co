@@ -337,6 +337,19 @@ pub const InstMap = struct {
     }
 };
 
+/// Whether this build mode turns runtime safety on by default: Debug and ReleaseSafe do,
+/// ReleaseFast and ReleaseSmall trade the checks for speed. This is the mode half of the rule only.
+/// `Block.wantSafety` adds the scope override (`@setRuntimeSafety`) and the comptime
+/// short-circuit on top of it; `Block.wantSafeTypes` takes the scope override without the comptime
+/// case, because a union's runtime tag is part of its layout and must not depend on where the type
+/// was first referenced. The lowering pass has no `Block` at all, so this is the answer it consults.
+pub fn wantSafetyByMode(optimize_mode: std.builtin.OptimizeMode) bool {
+    return switch (optimize_mode) {
+        .Debug, .ReleaseSafe => true,
+        .ReleaseFast, .ReleaseSmall => false,
+    };
+}
+
 /// This is the context needed to semantically analyze ZIR instructions and
 /// produce AIR instructions.
 /// This is a temporary structure stored on the stack; references to it are valid only
@@ -531,22 +544,12 @@ pub const Block = struct {
     }
 
     fn wantSafeTypes(block: *const Block) bool {
-        return block.want_safety orelse switch (block.sema.pt.zcu.optimizeMode()) {
-            .Debug => true,
-            .ReleaseSafe => true,
-            .ReleaseFast => false,
-            .ReleaseSmall => false,
-        };
+        return block.want_safety orelse wantSafetyByMode(block.sema.pt.zcu.optimizeMode());
     }
 
     fn wantSafety(block: *const Block) bool {
         if (block.isComptime()) return false; // runtime safety checks are pointless in comptime blocks
-        return block.want_safety orelse switch (block.sema.pt.zcu.optimizeMode()) {
-            .Debug => true,
-            .ReleaseSafe => true,
-            .ReleaseFast => false,
-            .ReleaseSmall => false,
-        };
+        return block.want_safety orelse wantSafetyByMode(block.sema.pt.zcu.optimizeMode());
     }
 
     pub fn getFileScope(block: *Block, zcu: *Zcu) *Zcu.File {

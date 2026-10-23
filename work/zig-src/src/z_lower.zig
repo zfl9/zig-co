@@ -3649,10 +3649,8 @@ fn driveActorRetTy(zcu: *Zcu, task_ref: Air.Inst.Ref) ?Type {
 /// path only after seeing `call panic; unreachable`; a block holding nothing but the terminator may
 /// be pruned as unreachable (the guard probes prove this by passing: a terminal re-drive landing in
 /// such a block is silently skipped). Isomorphic with `Sema.zirUnreachable`, which picks
-/// `safetyPanic(.reached_unreachable)` when `wantSafety` is set: Debug and ReleaseSafe panic,
-/// ReleaseFast and ReleaseSmall keep the bare `unreach` (zero cost, undefined behavior). The pass
-/// layer has no `Block` and therefore no `@setRuntimeSafety` override to honor, so the function's
-/// optimize mode decides -- the coarse half of `Sema.wantSafety`.
+/// `safetyPanic(.reached_unreachable)` when `wantSafety` is set; the mode answer that decides it
+/// comes from `Sema.wantSafetyByMode`, and the call below says what the pass cannot honor.
 fn emitDriveGuard(
     writer: *LowerWriter,
     pt: Zcu.PerThread,
@@ -3663,10 +3661,12 @@ fn emitDriveGuard(
     const ip = &zcu.intern_pool;
     const sema = writer.sema;
     const gpa = zcu.gpa;
-    const want_safety = switch (zcu.optimizeMode()) {
-        .Debug, .ReleaseSafe => true,
-        .ReleaseFast, .ReleaseSmall => false,
-    };
+    // The guard traps the way a source-level `unreachable` does, so it asks the same mode question
+    // every other safety decision asks: `Sema.wantSafetyByMode` owns the answer. The pass cannot
+    // take the finer-grained route -- a `Block` carries `@setRuntimeSafety` and the comptime
+    // short-circuit, and the pass has neither, so a drive inside a `@setRuntimeSafety(false)` scope
+    // is still guarded.
+    const want_safety = Sema.wantSafetyByMode(zcu.optimizeMode());
     const state_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(decode.state_union_ty)).toIntern()),
         decode.task_ref,
@@ -3725,6 +3725,16 @@ fn emitDriveGuard(
     }
     try out.append(gpa, guard_block);
     return state_ptr_idx;
+}
+
+test "the drive guard's safety decision follows the build mode" {
+    // The pass has no `Block`, so the mode default is the whole answer it gets; this pins the
+    // direction a mistaken flip would break. The scope override the pass cannot see is covered by
+    // `tests/setrt-cross.zig`, which runs a `@setRuntimeSafety` body end to end.
+    try std.testing.expect(Sema.wantSafetyByMode(.Debug));
+    try std.testing.expect(Sema.wantSafetyByMode(.ReleaseSafe));
+    try std.testing.expect(!Sema.wantSafetyByMode(.ReleaseFast));
+    try std.testing.expect(!Sema.wantSafetyByMode(.ReleaseSmall));
 }
 
 /// Move the task into `.resuming` and hand the resume argument to the actor.
