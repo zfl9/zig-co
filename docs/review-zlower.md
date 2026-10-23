@@ -1884,6 +1884,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `63e53aa8` | D99 | allowlist 六条理由是散文，一条也没引到具体拒降例；候选：引 `rej-*` ＋ 门断言存在 |
 | `3e079545` | D108 | 读 drive 时消掉三处重复（`actorRetTyOf`、单一 state 指针、`abiSizeOrFail`）；线性流契约的结构化改法待排 |
 | `f81a51f5` | D108 (a) | 合成拆成五个步骤，每步自持它造的指令与 `append`；`emitDriveSequence` 263 → 36 行；前置 ref 下沉 ⇒ `DriveRefs` 候选作废 |
+| `61f2563a` | D109 | `PlanRun` 成为计划层的名字：35 个位置参数 → 7（5 个是 `run`）；`SpillPlan.slot_of` 的 9 行搬出／搬回由 `reset()` 取代（槽号原地存活）；`emitPlan` 362 → 326 行 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -1983,6 +1984,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U53 | 构建面 | `build.sh` 的两种深度与成功才写戳、`source-stamp.sh` 的指纹范围与陈旧判定 | ✅ 已读 | `dd487fce` |
 | U54 | z 栈对账（本机） | U39 三条承重结论逐条实测 ＋ 保留字段护栏五形状探针 ＋ `zSpawnResultAgree`/`zEvalGenericRetTy` | ✅ 已读 | `b003f45e` |
 | U55 | 3436–3825 ＋ 747–860 ＋ 4293–4322 | `expandDrive`／`DriveDecode`／`decodeDriveChain`／`emitDriveSequence`／`emitTerminalSequence`／`spliceAtLoc`／`clobberPseudo` | ✅ 已读 | `3e079545` |
+| U56 | 9835–10160 ＋ 5865–5948 ＋ 6889–6964 ＋ 8575–8700 ＋ 8821–8834 ＋ 9089–9103 | `emitPlan` 的计划层（五张表与重建路）＋ `planBegin`／`PlanRun`／`planWalk`／`planTables`／`lowerTries`／`planAudit` | ✅ 已读 | `61f2563a` |
 
 ## U25 记录（1–460）
 
@@ -5385,3 +5387,43 @@ unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。
   说明两次改动都没把驱动打印臂漏出审计。
 
 据此 D108 的 (a)(b) 收尾：契约已是结构（每步自持），规则已只有一个家。
+
+## D109 计划层的共享状态没有名字：35 个位置参数，重建路把其中三份整段重抄 · 结构 · 中危
+
+**症状**：`emitPlan` 的计划层是五个并列局部（`survey`／`plan`／`spawn_calls`／`order_walk`／`spill`），
+六个步骤各按位置参数接走：`planBegin` 8 参、`planWalk` 7、`planTables` 7、`orderWalkFor` 5、
+`lowerTries` 5、`planAudit` 3，合计 **35**。spawn 展开后的重建路在 `emitPlan` 体内把前三个的实参表
+**逐字又抄一遍**（`planBegin` 8 参、`planWalk` 7 参、`orderWalkFor` 5 参），唯一差别是 `carried_tries`
+从 `null` 变成 `&carried_tries`。
+
+**机理**：三件事叠加。
+
+1. **位置参数是隐式接口**。计划层加第六张表要动六个签名 ＋ 三个重建调用点；而实参几乎全是指针，读调用
+   点只能靠数位置。
+2. **`SpillPlan.slot_of` 的交接协议只靠“行序”维持**（9 行）：搬出 → `slot_of = .empty` → `spill.deinit`
+   → …… → 搬回。安全性完全落在 `slot_of = .empty` 位于 `spill.deinit` **之前**这一条上：该行若被删或
+   顺序被调换，`deinit` 会 free 掉刚搬出的 map，随后的搬回等于装进悬空指针，而 prologue 的 `emitSpills`
+   在重建之后才读它（`spill.slot_of.get(def).?`）。只有“既有 spill、又有 spawn 展开”的 body 会走到这
+   条路 —— 与 D108 同族：四腿未必覆盖，失败形状是静默错编译而不是测试变红。
+3. **“哪些状态重建、哪些跨过去”没有名字**：survey／plan／order_walk／`spill.{defs,ty_of}` 重建，
+   `spawn_calls`／`slot_of` 跨过去，`try_lowered` 由 caller 交出再收回 —— 五条事实散在 20 行里。
+
+**处置（`61f2563a`）**：`PlanRun` 成为计划层的名字。
+
+| 项 | 处置 |
+|---|---|
+| 字段 | `pt`／`sema`／`func_index`／`decline` ＋ `survey`／`plan`／`spawn_calls`／`order_walk`／`spill` |
+| 构造 | `init` **原地**建：walk 借出同结构体字段，按值返回必然悬垂；`run.* = .{…}` 整体赋值 ⇒ 将来加字段是编译错误，不会被 `deinit` 读到 |
+| 重建 | `reset()`：只重建 survey／plan／order_walk／`spill.{defs,ty_of}`；**`slot_of` 原地不动**（槽号属 frame，重新派生只决定“哪些定义需要槽”，签名检查证明集合不变），`spawn_calls` 不动 |
+| walk | `orderWalk()` 取代 `orderWalkFor`（同一件事现在是“run 造自己的 walk”，指向自己的字段，故 `reset` 能重新指向） |
+| 六步 | 统一 `fn xxx(run: *PlanRun, …)`：`planBegin(carried_tries)`／`planTables(result_ty)`／`lowerTries()`／`planWalk()`／`planAudit()` ⇒ **35 → 7**（其中 5 个是 `run`） |
+| 交接协议 | 9 行搬出／搬回从 `emitPlan` 消失，改为 `run.reset()`；理由写在 `reset` 的 doc（“`SpillPlan.deinit` 会 free 它，所以丢掉整份计划的 reset 必须先把字段清空再搬回” —— 现在不必搬） |
+
+**Δ0 的依据**：步骤体**逐字未动**，只多一段把 `run` 字段接成同名局部的 prelude（与每个函数本就有的
+`const gpa = pt.zcu.gpa;` 同形）；仅三处取值改成 `run.func_index`／`run.allocator()`。所以这是签名级
+改动，不是行为改动。`emitPlan` 362 → **326** 行。
+
+**验证口径（2026-10-23，本机全量）**：重建指纹 `cb391d92…`；tests **558/558**、reject **70/70 ＋ 闸
+exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）。两个不变量读数未动：
+审计 impure scope **72**、`z renderings` 与基线逐字相同（`z_call=5 z_condbr=21 z_yield=12`）—— 一个
+不发射任何新指令的重构必须如此。`expandSpawnOne` 仍是 303 行、`emitBody` 343 行，两者都在下一步候选里。
