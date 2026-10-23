@@ -5479,14 +5479,11 @@ const SpillPlan = struct {
     defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
     slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    /// Reverse edges, built with the analysis and read by the two placement passes.
-    users: UsersIndex = .{},
 
     fn deinit(self: *SpillPlan, gpa: std.mem.Allocator) void {
         self.defs.deinit(gpa);
         self.ty_of.deinit(gpa);
         self.slot_of.deinit(gpa);
-        self.users.deinit(gpa);
     }
 };
 
@@ -5516,12 +5513,18 @@ const OrderWalk = struct {
     /// even though a container's child bodies are laid down between them, so two members of one
     /// body compare by position, and "runs at or before" is a position test.
     pos_of: InstTable = .{},
+    /// Reverse edges over this order: which instructions read a given definition. Every consumer of
+    /// "does this value need a slot, and where does its read go" asks this one index (the spill
+    /// analysis and all three delivery placements), so it belongs to the walk that fixes the order
+    /// rather than to any one plan built on top of it.
+    users: UsersIndex = .{},
 
     fn deinit(self: *OrderWalk) void {
         self.order.deinit(self.gpa);
         self.stations.deinit(self.gpa);
         self.seg_of.deinit(self.gpa);
         self.pos_of.deinit(self.gpa);
+        self.users.deinit(self.gpa);
     }
 
     fn childBodyId(self: *const OrderWalk, owner: Air.Inst.Index, slot: Survey.Slot) ?u32 {
@@ -5951,7 +5954,7 @@ fn buildUsersIndex(
 fn spillAnalyze(
     pt: Zcu.PerThread,
     sema: *Sema,
-    order_walk: *const OrderWalk,
+    order_walk: *OrderWalk,
     unreported_ref: []const bool,
     spill: *SpillPlan,
     decline: *DeclineReason,
@@ -5963,7 +5966,7 @@ fn spillAnalyze(
     const station_count: u32 = @intCast(order_walk.stations.items.len);
     // The placement passes run for containers and stations even when nothing spills, so the index is
     // built (and its walk checked) before the early answer below.
-    if (!try buildUsersIndex(sema, order_walk, unreported_ref, &spill.users, decline, gpa)) return false;
+    if (!try buildUsersIndex(sema, order_walk, unreported_ref, &order_walk.users, decline, gpa)) return false;
     if (station_count == 0) return true;
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.
@@ -5972,7 +5975,7 @@ fn spillAnalyze(
         if (!registerValue(tagOf(sema, def))) continue;
         const def_seg = order_walk.seg_of.get(def) orelse continue;
         needs_slot = false;
-        var user_cursor = spill.users.usersCursor(def);
+        var user_cursor = order_walk.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             const use_seg = order_walk.seg_of.get(user) orelse continue;
@@ -9336,7 +9339,7 @@ const BodyPrologue = struct {
             try self.store_by_def.put(self.gpa, def, store);
             const def_seg = self.order_walk.seg_of.get(def).?;
             var spill_walker = RefWalker{ .sema = self.sema };
-            var user_cursor = self.spill.users.usersCursor(def);
+            var user_cursor = self.order_walk.users.usersCursor(def);
             while (user_cursor.next()) |user| {
                 if (user == def) continue;
                 const use_seg = self.order_walk.seg_of.get(user) orelse continue;
@@ -9386,7 +9389,7 @@ const BodyPrologue = struct {
     /// names its own delivery shape in the log.
     fn placeReads(self: *BodyPrologue, def: Air.Inst.Index, def_ty: Type, slot_ptr: Air.Inst.Index) Zcu.SemaError!bool {
         var walker = RefWalker{ .sema = self.sema };
-        var user_cursor = self.spill.users.usersCursor(def);
+        var user_cursor = self.order_walk.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             const user_tag = tagOf(self.sema, user);
