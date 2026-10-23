@@ -2,6 +2,11 @@
 set -eu
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# Deliberately the stock compiler, not ./zig: the tool reports spans of the upstream AST, and its
+# checked-in baseline fixture names the compiler that produced it (0.15.2). The fork binary reports
+# `0.15.2+ztask.<hash>` and the baseline test refuses it, which is the same guard by another route.
+# Run this script with `zig` on PATH meaning stock 0.15.2; everything else in the repository uses
+# the fork binary.
 expected_version="0.15.2"
 actual_version="$(zig version)"
 

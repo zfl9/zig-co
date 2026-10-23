@@ -235,6 +235,11 @@ release：0.15.2+ztask
 **Zig 语法坑**：块体 `for` 后禁 `;`；`z_*` tag 用引号形式（`.@"z_call"`）；
 Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 
+**格式化**：一律用仓库根的 `./zig fmt`（符号链接到 stage3）。系统 `zig`（stock 0.15.2）不认识
+`z_call` 这些 fork 关键字，会把 `.@"z_call"` 的引号当成冗余去掉，随后 `Zir.zig`／`ZonGen.zig` 直接
+解析失败（`expected type expression, found 'z_call'`）。`zig fmt` 只在同一编译器内幂等：fork 与
+stock 的输出不同，且 stock 的输出**不能编译**。同理，任何“拿系统 zig 试一下”的捷径在 fork 源码上都不成立。
+
 ### 7.1 `air_extra` 借用纪律
 
 **背景**：`Sema.air_extra` 是 lowering 既**读**又**增**的单条数组，而 Zig 无借用检查。

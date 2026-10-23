@@ -40,10 +40,6 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-if ! command -v zig >/dev/null 2>&1; then
-    echo "build config: cannot run -- no 'zig' on PATH to evaluate the build script" >&2
-    exit 2
-fi
 if [ ! -f "$BUILD_DIR/build.zig" ]; then
     echo "build config: $BUILD_DIR has no build.zig" >&2
     exit 2
@@ -55,9 +51,20 @@ fail() {
     failures=$((failures + 1))
 }
 
+# The compiler that evaluates the build script must be the fork's own: `z_call` is a keyword here
+# (lib/std/zig/tokenizer.zig) while the stock 0.15.2 tokenizer reads it as an identifier, so the
+# two disagree about what the tree says. Nothing in this check is about formatting, but the same
+# token rules decide whether build.zig parses at all, and a stock compiler would be testing stock
+# semantics against a fork's build script.
+ZIG_BIN="${ZIG_BIN:-$ROOT_DIR/zig}"
+if [ ! -x "$ZIG_BIN" ]; then
+    echo "build config: cannot run -- no fork compiler at $ZIG_BIN (build it with ./work/build.sh)" >&2
+    exit 2
+fi
+
 # The build script has to evaluate at all before any of the assertions below mean anything: an
 # unreadable tree would otherwise make the mismatch check "pass" because everything fails.
-help_out=$(cd "$BUILD_DIR" && zig build --help 2>&1) || {
+help_out=$(cd "$BUILD_DIR" && "$ZIG_BIN" build --help 2>&1) || {
     fail "the build script does not evaluate (zig build --help failed)"
     printf '%s\n' "$help_out" | head -5 >&2
 }
@@ -70,7 +77,7 @@ fi
 # 1. The mismatched pair is refused, and refused by the named check rather than by option
 # parsing: the message has to mention both flags.
 mismatch_rc=0
-mismatch_out=$(cd "$BUILD_DIR" && zig build --help -Ddev=llvm_only -Denable-llvm=false 2>&1) || mismatch_rc=$?
+mismatch_out=$(cd "$BUILD_DIR" && "$ZIG_BIN" build --help -Ddev=llvm_only -Denable-llvm=false 2>&1) || mismatch_rc=$?
 if [ "$mismatch_rc" -eq 0 ]; then
     fail "-Ddev=llvm_only -Denable-llvm=false was accepted (exit 0); it builds a compiler whose translate-c fails at runtime"
 elif ! printf '%s\n' "$mismatch_out" | grep -q -- '-Ddev=llvm_only'; then

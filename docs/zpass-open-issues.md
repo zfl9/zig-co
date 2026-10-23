@@ -142,21 +142,22 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `9bf8ad5343a2e0f5eebc5b74cba87414c1dd85c66cf2919ef7542198e7b598b6`
+指纹 `fa27d5de5e1d59c7f4b1c5fc7df52726b8efd7e577265f16a011c70af7ab3052`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比；
-2026-10-23 `bffc33c9`（`dev.zig` 的 comptime 分类断言）重建后**全量四条腿**重测并刷新；
-上一棵全量树是 `da8d287d…`）：
+2026-10-23 `7c8a0259`（全部 fork 源码用 `./zig fmt` 格式化）重建后**全量四条腿**重测并刷新；
+上一棵全量树是 `9bf8ad53…`，其前的历史见下方条目）：
 
-本批两件事，都是把"造不出读数的决策"变成可检的形状：`env.supports(.llvm_only, …)` 的两个被剪族族
-（`*_backend`/`*_linker`）从"新成员默认开"改成"未分类就编不过"（comptime 反射枚举，三组副本变异
-验证有牙）；`zig_llvm.cpp` 的 `assertions_on` 从"零读数"变成闸二十一（旗标恒真、不在任何 `#if` 内、
-两个 `VerifierPass()` 各自被它前一行门住）。两条都不改程序语义，但都在编译路径上，按纪律全量四条腿
-重测。更早的 `da8d287d…`／`fb6fbf3c…`／`fbc9e190…` 的读数见下方历史条目，不与本棵树混引。
+本批把“格式化”从口头习惯变成可重放的事实：`z_lower.zig` 的 `Walker` 成员体自 `2096951c` 起有 450 行
+缩进偏差，另有一批 `.@"z_call"` 的引号依赖与行宽／列对齐问题。用系统 stock `zig fmt` 会先去引号，
+树随即解析失败（`Zir.zig`／`ZonGen.zig`），所以一律 `./zig fmt`；规则已写入 `docs/conventions.md` §7。
+两件顺带的整顿：`check-build-config.sh` 改用 `$ROOT_DIR/zig`（原用 PATH 上的 stock zig 评价 fork 的
+`build.zig`，“能过”只是两个客户端的巧合），`run-zig-source-ast.sh` 保留 stock 0.15.2 并注明理由
+（其基线夹具写死 0.15.2，换 fork 二进制直接 `BaselineDescribesAnotherZig`）。
 
 | 腿 | 读数 |
 |---|---|
 | 正例 | **558/558**（`./work/run-tests.sh`；D100 新增 `tests/actor-ret-encoding.zig`） |
-| 拒降 | **70/70 ＋ 23 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | **70/70 ＋ 23 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `section map OK sections=17` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 

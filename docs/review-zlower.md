@@ -1890,6 +1890,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `c8b9d0e7` | D102 | `-Dversion-metadata=` 空串 ⇒ `0.15.2+ztask.`（非法 build metadata）；今天不可达，一行候选待裁 |
 | `a247dac7` | D1 根因处置 | 10 个 Part banner 改语义小节名（剩 9 个空号，导航图仍在列它们；而那套编号已无任何引用者）；新增门 `check-section-map.sh`（闸 22 → 23），导航图 ↔ banner 内容与顺序、重名、空节三项可检 |
 | `2db36e6d` | D103 | 退役旧 lowering 路时删光 `Survey.isLive` 的六个调用点却留下方法（4 行）与两处 doc 指针；尺寸普查测得 243 个函数里唯一零引用者；候选：删方法＋改 doc（与 `emitPlan` 切分同批重建） |
+| `7c8a0259` | D104 | 系统 `zig fmt` 把 13 处 `.@"z_call"` 去引号 ⇒ 构建在 `Zir.zig`／`ZonGen.zig` 解析失败；改用 `./zig fmt`（fork 关键字表）；同笔修掉 `Walker` 成员体 450 行的 4 格偏差（自 `2096951c`）；`check-build-config.sh` 改用 `$ROOT_DIR/zig` |
 
 **2026-10-23 补表（第一轮 20 条，逐条考古）**：D94 说这 20 条“只有批次名”，而批次名在 git 里不可检索。
 逐条核到提交后，真正的结构是：**20 条落在 4 笔提交上**——缺陷不在修复本身，而在“批次 → 提交”这层映射
@@ -4689,6 +4690,36 @@ CMake 只在非空时追加（`if(NOT "${ZIG_STAGE3_VERSION_METADATA}" STREQUAL 
 
 **候选**：删掉方法并改写两处 doc（4 行方法 ＋ 2 行注释）；代价是一笔源码改动 ⇒ 重建 ＋ 四条腿。未做，
 与 `emitPlan` 切分（同需重建）一起排。
+
+## D104 用系统 `zig fmt` 格式化 fork 源码会把树弄坏（`z_call` 是关键字的后果）· 工具 · 中危
+
+**症状**：用 `zig`（PATH 上的 stock 0.15.2）对 36 个 fork 源码跑 `zig fmt`，随后构建在
+`Zir.zig:1086` 报 `expected type expression, found 'z_call'`（`ZonGen.zig:132` 报同类解析错误）。
+
+**机理**：fork 在 `lib/std/zig/tokenizer.zig:59` 把 `z_call` 声明为**关键字**，所以源码里每一处
+都是 `.@"z_call"`（`docs/conventions.md` 年代已久的“语法坑”条目）。stock 0.15.2 的 tokenizer 没有这个
+关键字，格式化器便判定引号冗余，把 **13 处**全部去掉；fork 的 parser 读到的就是关键字而它要求的
+是标识符。`zig fmt` 只在同一编译器内幂等：fork 与 stock 的输出不同，且 stock 的输出不能编译。
+
+**真正该修的东西被这次事故一起显现**：`Walker(...)` 返回结构体的成员体有 **450 行缩进少了 4 格**
+（`return struct {` 的成员应为 8 格），自 `2096951c`（“expand long-tail terse identifiers” 批量扫）
+起就在。`zig ast-check` 不看缩进、编译器也不看，所以逐行审过这一节也没发现。两个格式化器在这点
+上一致，这也是最后采用的那笔提交的主体（占 diff 的 80%）。
+
+**实测**：fork `./zig fmt` 下 36 个动过的文件里只有 **8 个**脏，合计 **+816/−550**（1,366 行，其中
+`z_lower.zig` 1,312）；`lib/std/ztask.zig` 与未改的上游文件本就干净。`./zig ast-check` 全部 36 个通过；
+重建后四条腿：tests **558/558**、reject **70/70 ＋ 23 闸**、unit **69/69**、probe `perf-` **8/8**；
+指纹 `fa27d5de…`。
+
+**处置（`7c8a0259`）**：改字符串不再依赖运气——`docs/conventions.md` §7 写入“格式化一律 `./zig fmt`”
+与理由；`check-build-config.sh` 改用 `$ROOT_DIR/zig`（原来用 PATH 上的 stock zig 去评价 fork 的
+`build.zig`，虽然当时能过，但是靠两个编译器的巧合）；`run-zig-source-ast.sh` **保持** stock 0.15.2：
+它的基线夹具写死“由 0.15.2 产出”，换 fork 二进制会直接报 `BaselineDescribesAnotherZig`（实测），
+所以那处是刻意而非遗漏，已在脚本头注明。
+
+**副作用**：`z_lower.zig` 的 1,312 行格式化（含 450 行重缩进）使本档与台账里记录的行号整体偏移，
+`z_lower.zig` 相关行号最多 +280（改名 +24、格式化 +256）。引用行号一律以现树 `grep -n` 为准；
+记录里的行号是写下时的树。
 
 ## U54 记录（本机：z 栈三条承重结论的对账 ＋ 保留字段护栏的声称逐条实测）
 
