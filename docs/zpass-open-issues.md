@@ -142,27 +142,29 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `fb6fbf3c4baeac74c1de12db8c0a35e044783370a014b845d7a27af268e206f2`
+指纹 `da8d287dd2b00c07d25a23e3a321af9ce01283fae238eb1dc0526b3d64d4f701`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比；
-2026-10-23 办公室侧重建后**全量四条腿**重测并刷新；此前的全量树是 `fbc9e190…`）：
+2026-10-23 `615580de`（operand audit 去掉 z tag 豁免）重建后**全量四条腿**重测并刷新；
+上一棵全量树是 `fb6fbf3c…`）：
 
-`fb6fbf3c…` 是 `f22f0a02`（私有助手 `zGuardRuntime` → `zFailIfComptime`）之后的树。改名当时只做了轻量
-验证（正例 189/189 子集、拒降 70/70 ＋ 20 闸）；2026-10-23 办公室侧重建后**补齐全量**，二进制版本串
-逐字节等于该指纹，四条腿读数见下表——因此本块不再有"某条腿挂在上一棵树"的欠账。此前那棵全量树
-`fbc9e190…` 仍可供追溯，但不与这棵树混引。
+本批只动审计面：`z_lower.zig` 的 `auditSkips` 不再跳过六个值操作数 z tag（实验读数：z 渲染 0 → 38、
+分歧 0），并给门加了"`z_condbr` 零渲染即 FAIL"的下限。审计是 opt-in（`ZIG_CO_AUDIT_AIR_OPERANDS`），
+不改编译器输出，但它在编译路径上，所以按纪律仍全量四条腿重测。更早的 `fb6fbf3c…`（改名树）与
+`fbc9e190…` 的读数见下方历史条目，不与本棵树混引。
 
 | 腿 | 读数 |
 |---|---|
 | 正例 | **557/557**（`./work/run-tests.sh`） |
-| 拒降 | **70/70 ＋ 20 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=45 covered=39 gaps=0 allowlisted=6` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | **70/70 ＋ 20 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=45 covered=39 gaps=0 allowlisted=6` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
 从 2026-10-22 的水线（`226f7441…`，拒降 67／闸 18）到本块的变化都属于"读数该变"的那一类：拒降 67 → **70**
 （D88 补三条钩子签名钉子）、闸 18 → **20**（新增 `check-duplicate-diagnostics.sh` 与
 `check-zon-z-keywords.sh`）、`uncovered` 1 → **0**（D86 的重复诊断消失）、`guards` 35 → **45**、
-`covered` 29 → **39**（D88 把 `ZTaskContext` 纳入清单）。`fbc9e190 → fb6fbf3c` 只是改名，四条腿读数逐项相同。
-下面的日期条目是历史记录，不随本块刷新；引用旧条目时连指纹一起引。
+`covered` 29 → **39**（D88 把 `ZTaskContext` 纳入清单）。`fbc9e190 → fb6fbf3c` 只是改名；
+`fb6fbf3c → da8d287d` 只动审计的跳过集与门限（opt-in 调试面），三条腿读数逐项相同，只有审计门多了一行
+`z renderings`。下面的日期条目是历史记录，不随本块刷新；引用旧条目时连指纹一起引。
 
 四条腿在 2026-10-21 按同一指纹 `5bb61a85…` 逐条重测（该指纹是 D48 的谓词统一后的重建：正例 556，单元因新增两枚
 单测从 64 变 66；正例含 spawn 递归两例；探针腿的口径仍是 `perf-` 子集）；
@@ -254,3 +256,12 @@ D89 改 docstring（z tag 的打印臂也来自本 fork ⇒ 两侧同源）。D9
 记过这件事），门按运行时 `docs/` 树现取文件名集，与代码树无关。水线表因此整体换到 `fb6fbf3c…`，
 "正例 557 仍挂在上一棵树"的欠账清掉。下一步是台账 **D95** 的实验（把 `auditSkips` 的跳过集窄到
 `{z_label, z_br}`，两次重建），以及 `assertions_on` 源码形状门、D97 意图单测、D99 引拒降例。
+**2026-10-23（`da8d287d…`，D95 实验落地）：** operand audit 的跳过集从"全部十个 z tag"窄到标签类
+（`{br, repeat, z_label, z_br}` ＋ 容器族），`zpass_tags` 删除。读数：z tag 渲染 **0 → 38**
+（`z_condbr=21`、`z_yield=12`、`z_call=5`），分歧仍 **0**；上游 tag 的 857 条不受影响。
+实验同时揭出第二层事实：审计点在 `emitBody` 末尾，会展开的伪指令（`z_call`/`z_spawn`/`z_resume`/
+`z_cancel`）那时已不在 AIR 里——所以 D95 原先"把六个值操作数 tag 开回来"的候选本身是空的，真正
+能审的只有残留类，`z_condbr` 是其中唯一带值操作数的 fork 自写打印臂。门新加下限：`z_condbr` 零渲染
+即 FAIL（用旧形状的合成转录验证过有牙）。四条腿全量重测：正例 **557/557**、拒降 **70/70 ＋ 20 闸**、
+单元 **69/69**、探针 **8/8**。D95 处置节见台账；剩下三步是 `assertions_on` 源码门、D97 意图单测、
+D99 引拒降例。
