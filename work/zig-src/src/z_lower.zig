@@ -7699,6 +7699,35 @@ const Emitter = struct {
         return true;
     }
 
+    /// Lay down a container's child body, then the label its remaining members resume at.
+    ///
+    /// Where a child hands control when it runs off its own end differs by container, and the body
+    /// slot names which: a block's members fall through to the join after it, while a loop body's
+    /// tail is a `repeat`, so a fall-through there is the next iteration and targets the loop head.
+    /// Sema only builds the loop shape with that tail (a body that never returns is merged into the
+    /// outer loop) and the plan audit rejects any other, so nothing else falls out of a loop body.
+    ///
+    /// `step` is the name the container answers to in the decline log.
+    fn emitChild(
+        self: *Emitter,
+        inst: Air.Inst.Index,
+        slot: Survey.Slot,
+        step: []const u8,
+    ) Zcu.SemaError!bool {
+        const child_id = self.childBodyId(inst, slot) orelse {
+            log.debug("decline step=body-walk-{s}-body", .{step});
+            return false;
+        };
+        const join = self.plan.after_label.get(inst) orelse {
+            log.debug("decline step=body-walk-{s}-join", .{step});
+            return false;
+        };
+        const falls_to = if (slot == .loop_body) self.plan.body_label.items[child_id] else join;
+        if (!try self.emitBody(child_id, falls_to)) return false;
+        try self.emitLabel(join);
+        return true;
+    }
+
     fn emitBody(self: *Emitter, body_id: u32, join: ?u32) Zcu.SemaError!bool {
         if (body_id != 0) try self.emitLabel(self.plan.body_label.items[body_id]);
         const members = self.bodyRef(body_id) orelse return false;
@@ -7731,28 +7760,10 @@ const Emitter = struct {
                 },
                 .ret_ptr => {},
                 .block => {
-                    const child_id = self.childBodyId(inst, .block_body) orelse {
-                        log.debug("decline step=body-walk-block-body", .{});
-                        return false;
-                    };
-                    const block_join = self.plan.after_label.get(inst) orelse {
-                        log.debug("decline step=body-walk-block-join", .{});
-                        return false;
-                    };
-                    if (!try self.emitBody(child_id, block_join)) return false;
-                    try self.emitLabel(block_join);
+                    if (!try self.emitChild(inst, .block_body, "block")) return false;
                 },
                 .dbg_inline_block => {
-                    const child_id = self.childBodyId(inst, .inline_body) orelse {
-                        log.debug("decline step=body-walk-inline-body", .{});
-                        return false;
-                    };
-                    const inline_join = self.plan.after_label.get(inst) orelse {
-                        log.debug("decline step=body-walk-inline-join", .{});
-                        return false;
-                    };
-                    if (!try self.emitBody(child_id, inline_join)) return false;
-                    try self.emitLabel(inline_join);
+                    if (!try self.emitChild(inst, .inline_body, "inline")) return false;
                 },
                 .cond_br => {
                     const then_id = self.childBodyId(inst, .then_body) orelse {
@@ -7862,20 +7873,7 @@ const Emitter = struct {
                 // `br` breaks out to is the container's own after label, where the members that
                 // follow the loop resume.
                 .loop => {
-                    const child_id = self.childBodyId(inst, .loop_body) orelse {
-                        log.debug("decline step=body-walk-loop-body", .{});
-                        return false;
-                    };
-                    const loop_join = self.plan.after_label.get(inst) orelse {
-                        log.debug("decline step=body-walk-loop-join", .{});
-                        return false;
-                    };
-                    // The tail of a loop body is a `repeat`, so a fall-through would repeat.
-                    // Sema only builds this shape with that tail (a body that never returns is
-                    // merged into the outer loop), and the plan audit rejects a loop body whose
-                    // tail is anything else, so nothing falls out of it here.
-                    if (!try self.emitBody(child_id, self.plan.body_label.items[child_id])) return false;
-                    try self.emitLabel(loop_join);
+                    if (!try self.emitChild(inst, .loop_body, "loop")) return false;
                 },
                 .repeat => {
                     const loop_inst = dataOf(self.sema, inst).repeat.loop_inst;
