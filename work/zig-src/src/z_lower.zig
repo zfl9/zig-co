@@ -596,6 +596,19 @@ fn actorFieldRef(pt: Zcu.PerThread, actor_ty: Type, field: u32) !Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, field)).toIntern());
 }
 
+/// Size of `ty` for this instantiation, or the failure that prevented measuring it.
+///
+/// A size failure is not a shape mismatch, so it must not be degraded to a decline: `OutOfMemory`
+/// has to surface as itself, and an `AnalysisFail` means the error is already reported, so
+/// swallowing it would let the body's analysis finish on top of a failed dependency. Callers name
+/// the step they were measuring; nothing else differs between them.
+fn abiSizeOrFail(pt: Zcu.PerThread, step: []const u8, ty: Type) Zcu.SemaError!u64 {
+    return ty.abiSizeSema(pt) catch |err| {
+        log.debug("fail step={s} err={s}", .{ step, @errorName(err) });
+        return err;
+    };
+}
+
 /// What `emitTerminalSequence` needs from its caller. Both terminal routes (the drive
 /// expansion and the spawn first drive) emit the same native-if shape, so the sequence and
 /// everything that hangs off it -- the terminal hook call and the assertion that nothing
@@ -3591,30 +3604,18 @@ fn driveActorInner(
     )).toIntern());
     const resuming_tag = try actorFieldRef(pt, tag_ty, z_state_resuming);
     const yielded_tag = try actorFieldRef(pt, tag_ty, z_state_yielded);
-    const actor_ty = blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        if (zcu.z_actor_ret_ty == .none) {
-            // No z function has had its return type rewritten yet, so there is no actor return to
-            // compare against. The drive roads see a task value only after a spawn resolved its
-            // actor, which rewrites that actor's return type first; a miss here would mean the
-            // front end changed that order.
-            log.debug("decline step=drive-no-actor-ret t={}", .{@intFromEnum(task_ref)});
-            return null;
-        }
-        break :blk Type.fromInterned(zcu.z_actor_ret_ty);
+    // The gate and its mutex live in `actorRetTyOf`; this route adds only the step-specific log.
+    // A drive sees a task value only after a spawn resolved its actor, and that rewrite sets the
+    // flow type first, so a miss would mean the front end changed that order.
+    const actor_ty = actorRetTyOf(zcu) orelse {
+        log.debug("decline step=drive-no-actor-ret t={}", .{@intFromEnum(task_ref)});
+        return null;
     };
     const actor_yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
     // Zero-width ResumeArg (void/struct{}) has no payload to store; set only the tag
     // (LLVM has nothing to move).
     const arg_ty = view.typeOf(arg_ref, ip);
-    // A size failure is not a shape mismatch: `OutOfMemory` has to surface as itself, and an
-    // `AnalysisFail` means the error is already reported, so swallowing it would let this body's
-    // analysis finish on top of a failed dependency.
-    const need_arg_payload = (arg_ty.abiSizeSema(pt) catch |err| {
-        log.debug("fail step=drive-arg-size err={s}", .{@errorName(err)});
-        return err;
-    }) != 0;
+    const need_arg_payload = (try abiSizeOrFail(pt, "drive-arg-size", arg_ty)) != 0;
 
     var writer = LowerWriter{ .sema = sema };
     var synthesized: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -3639,9 +3640,14 @@ fn driveActorInner(
         .Debug, .ReleaseSafe => true,
         .ReleaseFast, .ReleaseSmall => false,
     };
-    const guard_state_ptr = try writer.appendFieldPtr(state_ptr_ref, task_ref, z_task_field_state);
-    try synthesized.append(gpa, guard_state_ptr);
-    const guard_state_value = try writer.appendLoad(Air.internedToRef(state_union_ty.toIntern()), guard_state_ptr.toRef());
+    // The task address is fixed once the spawn allocated it, so one pointer to the state field
+    // serves both the guard and the sequence below.
+    const state_ptr_idx = try writer.appendFieldPtr(state_ptr_ref, task_ref, z_task_field_state);
+    try synthesized.append(gpa, state_ptr_idx);
+    const guard_state_value = try writer.appendLoad(
+        Air.internedToRef(state_union_ty.toIntern()),
+        state_ptr_idx.toRef(),
+    );
     try synthesized.append(gpa, guard_state_value);
     const guard_tag_idx = try writer.appendInstIndex(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
         .ty = Air.internedToRef(tag_ty.toIntern()),
@@ -3694,8 +3700,6 @@ fn driveActorInner(
     try synthesized.append(gpa, guard_block);
     // Set state to .resuming (transient; rewritten to yielded/done by ActorRet after the
     // re-call returns).
-    const state_ptr_idx = try writer.appendFieldPtr(state_ptr_ref, task_ref, z_task_field_state);
-    try synthesized.append(gpa, state_ptr_idx);
     const resume_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), resuming_tag);
     try synthesized.append(gpa, resume_state_idx);
     if (need_arg_payload) {
@@ -3736,11 +3740,7 @@ fn driveActorInner(
     // a view across appends). The handle is a task *pointer*; the size the derivation needs
     // is the struct's.
     const task_ty = airViewOf(sema).typeOf(task_ref, ip).childType(zcu);
-    // Same rule as `arg_ty` above: propagate the failure instead of degrading it to a decline.
-    const task_size = task_ty.abiSizeSema(pt) catch |err| {
-        log.debug("fail step=drive-task-size err={s}", .{@errorName(err)});
-        return err;
-    };
+    const task_size = try abiSizeOrFail(pt, "drive-task-size", task_ty);
     const align_minus_one_idx = try writer.appendSub(
         alloc_align_value_idx.toRef(),
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
@@ -4586,14 +4586,8 @@ const SpawnSite = struct {
         // Measure Task + state union (resolveFields failure propagates; a broken task head =
         // a systemic error reported loudly).
         try task_ty.resolveFields(pt);
-        const task_size = task_ty.abiSizeSema(pt) catch |err| {
-            log.debug("fail step=spawn-task-size err={s}", .{@errorName(err)});
-            return err;
-        };
-        const frame_size = frame_ty.abiSizeSema(pt) catch |err| {
-            log.debug("fail step=spawn-frame-size err={s}", .{@errorName(err)});
-            return err;
-        };
+        const task_size = try abiSizeOrFail(pt, "spawn-task-size", task_ty);
+        const frame_size = try abiSizeOrFail(pt, "spawn-frame-size", frame_ty);
         // One allocation holds the task head and the frame that trails it, and the head is reached
         // through a `*Task` that claims the task's natural alignment, so the allocation is requested
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
@@ -4876,10 +4870,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     if (zcu.z_ctx_validated != ctx_ty.toIntern()) {
         ice("spawn head built from a context type Sema never validated", .{});
     }
-    const ctx_size = ctx_ty.abiSizeSema(pt) catch |err| {
-        log.debug("fail step=spawn-ctx-size err={s}", .{@errorName(err)});
-        return err;
-    };
+    const ctx_size = try abiSizeOrFail(pt, "spawn-ctx-size", ctx_ty);
     {
         const ctx_ptr_idx = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
