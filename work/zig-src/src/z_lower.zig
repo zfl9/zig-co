@@ -8649,6 +8649,254 @@ fn planWalk(
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
 /// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
 /// under the caller's snapshot, so any decline leaves the AIR as it was.
+/// Everything the layout and the emitter read back after the body has been planned: the station map,
+/// the values that need a delivery slot, and the function-level storage the prologue rewires. It is
+/// built before the frame because the frame sizes what these tables ask for, and it outlives the
+/// frame because the emitter reads it again when it places the reads.
+const PlanTables = struct {
+    site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite) = .empty,
+    value_blocks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    block_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    task_ty: ?Type = null,
+    pseudo_target: std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget) = .empty,
+    dropped_store: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    station_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    station_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    alloc_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    value_free_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    yield_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    yield_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    loop_switch_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    loop_switch_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+
+    fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
+        var site_it = self.site_of.valueIterator();
+        while (site_it.next()) |site| {
+            site.args.deinit(gpa);
+            site.ptypes.deinit(gpa);
+        }
+        self.site_of.deinit(gpa);
+        self.value_blocks.deinit(gpa);
+        self.block_slot.deinit(gpa);
+        self.pseudo_target.deinit(gpa);
+        self.dropped_store.deinit(gpa);
+        self.station_slot.deinit(gpa);
+        self.station_slot_req.deinit(gpa);
+        self.alloc_insts.deinit(gpa);
+        self.alloc_slot.deinit(gpa);
+        self.ret_ptr_insts.deinit(gpa);
+        self.value_free_yields.deinit(gpa);
+        self.yield_slot_req.deinit(gpa);
+        self.yield_slot.deinit(gpa);
+        self.loop_switch_slot.deinit(gpa);
+        self.loop_switch_ptr.deinit(gpa);
+    }
+
+    /// What the body holds: every station (decoded once, because the decode can decline), the
+    /// container values that deliver their result through a slot, and the task layout their cancel
+    /// guards read. The station-result policy lives here too: a single consumer of a delivery shape
+    /// gets the value written straight into its destination, anything else asks for a slot.
+    fn collectSites(
+        self: *PlanTables,
+        pt: Zcu.PerThread,
+        sema: *Sema,
+        func_index: InternPool.Index,
+        survey: *const Survey,
+        spawn_calls: *const SpawnCalls,
+        result_ty: Type,
+        decline: *DeclineReason,
+    ) Zcu.SemaError!bool {
+        const zcu = pt.zcu;
+        const gpa = sema.gpa;
+        // Decode every station up front: the emitter needs the callee and the argument types, and
+        // the decode itself can decline. A pseudo is the only value that crosses a suspend, and
+        // every station writes the shared result location, so the child result type must be the
+        // function's own result type.
+        for (survey.bodies.items, 0..) |_, body_id| {
+            const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse {
+                log.debug("decline step=body-members body={d}", .{body_id});
+                return false;
+            };
+            var member_cursor = members.cursor();
+            while (member_cursor.next()) |inst| {
+                if (tagOf(sema, inst) != .@"z_call") continue;
+                if (spawn_calls.contains(inst)) continue;
+                const site = try decodeStationSite(pt, sema, inst) orelse {
+                    log.debug("decline step=decode", .{});
+                    return false;
+                };
+                try self.site_of.put(gpa, inst, site);
+            }
+        }
+        // A station's done road checks the task's cancel flag, so the flat body needs the real Task
+        // layout: without the registry entry there is no field to read, and an unguarded station
+        // would run the caller's effectful tail after a cancel request.
+        self.task_ty = zFnTaskType(zcu, func_index);
+        // The actor bodies below read the task head directly (cancel flag, state union, frame
+        // offset). A root actor reaches no spawn site that would have proved the head against the
+        // layout constants, so every actor body is proved at the one entrance the flat emitter has:
+        // the resolve call is the check, and it panics on a head that drifted.
+        if (self.task_ty) |task_ty| {
+            // Field names and types are read here, and a root actor never passes a spawn site, so the
+            // declaration is resolved before it is inspected.
+            try task_ty.resolveFields(pt);
+            _ = try TaskHead.resolve(pt, task_ty);
+        }
+        if (self.site_of.count() != 0 and self.task_ty == null) {
+            log.debug("decline step=task-ty", .{});
+            return false;
+        }
+        // A station result is a value like any other. When it has exactly one consumer and that
+        // consumer is a delivery shape, the child writes that location itself and no material is
+        // needed. Otherwise the result lands in a caller-side frame slot and every consumer reads
+        // the slot back where it stands, which covers any number of consumers and any consumer
+        // shape. A result with no runtime bits has nothing to park, so it needs the single consumer
+        // the delivery material knows.
+        // Stores a station result already filled, so the walk drops them instead of overwriting the
+        // delivered value with the register one.
+        {
+            var pseudo_it = self.site_of.keyIterator();
+            while (pseudo_it.next()) |pseudo| {
+                var target: ?PseudoTarget = null;
+                var uses: u32 = 0;
+                for (survey.bodies.items, 0..) |_, body_id| {
+                    const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse continue;
+                    var member_cursor = members.cursor();
+                    while (member_cursor.next()) |inst| {
+                        const tag = tagOf(sema, inst);
+                        const operand_ref: Air.Inst.Ref = switch (tag) {
+                            .br => dataOf(sema, inst).br.operand,
+                            .ret, .ret_safe => dataOf(sema, inst).un_op,
+                            // Only the stored value counts: a result used as the address of a store
+                            // names no destination to deliver into.
+                            .store, .store_safe => dataOf(sema, inst).bin_op.rhs,
+                            else => continue,
+                        };
+                        const operand_idx = operand_ref.toIndexAllowNone() orelse continue;
+                        if (operand_idx != pseudo.*) continue;
+                        uses += 1;
+                        target = switch (tag) {
+                            .br => .{ .block = dataOf(sema, inst).br.block_inst },
+                            .ret, .ret_safe => .result,
+                            .store, .store_safe => .{ .store = inst },
+                            else => gateFail("pseudo use past the br/ret/store filter above"),
+                        };
+                    }
+                }
+                const pseudo_site = self.site_of.get(pseudo.*).?;
+                // A child whose result type is `void` returns no value at all: it needs no delivery
+                // location and no slot, and the walk lays down its `br` or `ret` without material
+                // whatever the consumer count is.
+                if (pseudo_site.child_r_ty.toIntern() == .void_type) continue;
+                // The direct write below serves exactly one consumer, so it stands only when the
+                // delivery shape above is the *only* read: another consumer would keep reading the
+                // pseudo itself, which nothing lays down.
+                const all_reads = try countReads(sema, pseudo.*, decline) orelse {
+                    log.debug("decline step=pseudo-reads", .{});
+                    return false;
+                };
+                if (uses == 1 and all_reads == 1) {
+                    const resolved = target.?;
+                    // A shape the direct write cannot serve drops to the slot below.
+                    if (directDeliveryOk(pt, sema, resolved, pseudo_site.child_r_ty, result_ty)) {
+                        if (resolved == .store) try self.dropped_store.put(gpa, resolved.store, {});
+                        try self.pseudo_target.put(gpa, pseudo.*, resolved);
+                        continue;
+                    }
+                }
+                if (!pseudo_site.child_r_ty.hasRuntimeBits(zcu)) {
+                    // A result with no bits and no consumer needs no delivery location at all; the
+                    // remaining consumer shapes are the ones the walk handles without material.
+                    if (uses == 0) continue;
+                    log.debug("decline step=pseudo-use count={d}", .{uses});
+                    return false;
+                }
+                try self.station_slot_req.append(gpa, pseudo.*);
+            }
+            for (survey.bodies.items, 0..) |_, body_id| {
+                const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse continue;
+                var member_cursor = members.cursor();
+                while (member_cursor.next()) |inst| {
+                    const tag = tagOf(sema, inst);
+                    // A loop that produces a value delivers it through the `br` that breaks out,
+                    // exactly as a `block` delivers its own, and an inlined call's body is a block
+                    // in every way that matters here. A `noreturn` container never breaks
+                    // out, so it holds no storage at all.
+                    switch (tag) {
+                        .block, .loop, .dbg_inline_block => {},
+                        else => continue,
+                    }
+                    const block_ty = dataOf(sema, inst).ty_pl.ty.toType().toIntern();
+                    if (block_ty == .void_type or block_ty == .noreturn_type) continue;
+                    try self.value_blocks.append(gpa, inst);
+                }
+            }
+        }
+        return true;
+    }
+
+    /// What the prologue has to rewire: locals and the return pointer are function-level storage,
+    /// so every `alloc` takes a frame slot and `ret_ptr` becomes the caller's result location. A
+    /// yield whose resume value has runtime bits is a value like any other, and its body needs the
+    /// same task layout the cancel guard reads.
+    fn collectStorage(self: *PlanTables, pt: Zcu.PerThread, sema: *Sema, survey: *const Survey) Zcu.SemaError!bool {
+        const zcu = pt.zcu;
+        const gpa = sema.gpa;
+        for (survey.bodies.items, 0..) |_, body_id| {
+            const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse continue;
+            var member_cursor = members.cursor();
+            while (member_cursor.next()) |inst| {
+                switch (tagOf(sema, inst)) {
+                    .alloc => try self.alloc_insts.append(gpa, inst),
+                    .ret_ptr => try self.ret_ptr_insts.append(gpa, inst),
+                    .z_yield => {
+                        if (dataOf(sema, inst).ty_op.ty.toType().hasRuntimeBits(zcu)) {
+                            try self.yield_slot_req.append(gpa, inst);
+                        } else {
+                            try self.value_free_yields.put(gpa, inst, {});
+                        }
+                    },
+                    else => {},
+                }
+            }
+        }
+        // A valued yield reads the resume payload out of the task, so its body needs the same real
+        // Task layout the cancel guard reads; without the registry entry there is no field to read.
+        if (self.yield_slot_req.items.len != 0 and self.task_ty == null) {
+            log.debug("decline step=yield-task-ty", .{});
+            return false;
+        }
+        return true;
+    }
+};
+
+/// Build the pre-layout tables, or report the decline that stopped them. The two collection passes
+/// are separate because they answer different questions; sharing the table keeps the call site from
+/// having to carry sixteen collections by hand.
+fn planTables(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    func_index: InternPool.Index,
+    survey: *const Survey,
+    spawn_calls: *const SpawnCalls,
+    result_ty: Type,
+    decline: *DeclineReason,
+) Zcu.SemaError!?PlanTables {
+    const gpa = sema.gpa;
+    var tables = PlanTables{};
+    if (!try tables.collectSites(pt, sema, func_index, survey, spawn_calls, result_ty, decline)) {
+        tables.deinit(gpa);
+        return null;
+    }
+    if (!try tables.collectStorage(pt, sema, survey)) {
+        tables.deinit(gpa);
+        return null;
+    }
+    return tables;
+}
+
 fn emitPlan(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -8748,205 +8996,28 @@ fn emitPlan(
             dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
         }
     }
-    // Decode every station up front: the emitter needs the callee and the argument types, and
-    // the decode itself can decline. A pseudo is the only value that crosses a suspend, and
-    // every station writes the shared result location, so the child result type must be the
-    // function's own result type.
-    var site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite) = .empty;
-    defer {
-        var site_it = site_of.valueIterator();
-        while (site_it.next()) |site| {
-            site.args.deinit(gpa);
-            site.ptypes.deinit(gpa);
-        }
-        site_of.deinit(gpa);
-    }
-    for (survey.bodies.items, 0..) |_, body_id| {
-        const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse {
-            log.debug("decline step=body-members body={d}", .{body_id});
-            return false;
-        };
-        var member_cursor = members.cursor();
-        while (member_cursor.next()) |inst| {
-            if (tagOf(sema, inst) != .@"z_call") continue;
-            if (spawn_calls.contains(inst)) continue;
-            const site = try decodeStationSite(pt, sema, inst) orelse {
-                log.debug("decline step=decode", .{});
-                return false;
-            };
-            try site_of.put(gpa, inst, site);
-        }
-    }
-    // A z_fn body is an actor whatever it holds: callers reach it through the hidden
-    // task/frame/result parameters, so even a body with no station and no yield has to be laid
-    // down with the prologue and the tail that marks the task done. Station-less actors arrive
-    // here once a spawn-only body is claimed (an @spawn plus a @resume drive loop, no z_call of
-    // its own), so the shape is admitted rather than declined; a body that the emitter still
-    // cannot carry rolls back at its arm and leaves a pseudo for codegen.
-    // Every non-void `block` owns a frame slot, so a block result never aliases the function
-    // result and may have any type. The slots are collected before the frame because the var
-    // group has to be appended before the child slot.
-    var value_blocks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer value_blocks.deinit(gpa);
-    var block_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
-    defer block_slot.deinit(gpa);
-    // A station's done road checks the task's cancel flag, so the flat body needs the real Task
-    // layout: without the registry entry there is no field to read, and an unguarded station
-    // would run the caller's effectful tail after a cancel request.
-    const task_ty_opt = zFnTaskType(zcu, func_index);
-    // The actor bodies below read the task head directly (cancel flag, state union, frame
-    // offset). A root actor reaches no spawn site that would have proved the head against the
-    // layout constants, so every actor body is proved at the one entrance the flat emitter has:
-    // the resolve call is the check, and it panics on a head that drifted.
-    if (task_ty_opt) |task_ty| {
-        // Field names and types are read here, and a root actor never passes a spawn site, so the
-        // declaration is resolved before it is inspected.
-        try task_ty.resolveFields(pt);
-        _ = try TaskHead.resolve(pt, task_ty);
-    }
-    if (site_of.count() != 0 and task_ty_opt == null) {
-        log.debug("decline step=task-ty", .{});
-        return false;
-    }
-    // A station result is a value like any other. When it has exactly one consumer and that
-    // consumer is a delivery shape, the child writes that location itself and no material is
-    // needed. Otherwise the result lands in a caller-side frame slot and every consumer reads
-    // the slot back where it stands, which covers any number of consumers and any consumer
-    // shape. A result with no runtime bits has nothing to park, so it needs the single consumer
-    // the delivery material knows.
-    var pseudo_target: std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget) = .empty;
-    defer pseudo_target.deinit(gpa);
-    // Stores a station result already filled, so the walk drops them instead of overwriting the
-    // delivered value with the register one.
-    var dropped_store: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
-    defer dropped_store.deinit(gpa);
-    var station_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
-    defer station_slot.deinit(gpa);
-    var station_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer station_slot_req.deinit(gpa);
-    {
-        var pseudo_it = site_of.keyIterator();
-        while (pseudo_it.next()) |pseudo| {
-            var target: ?PseudoTarget = null;
-            var uses: u32 = 0;
-            for (survey.bodies.items, 0..) |_, body_id| {
-                const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse continue;
-                var member_cursor = members.cursor();
-                while (member_cursor.next()) |inst| {
-                    const tag = tagOf(sema, inst);
-                    const operand_ref: Air.Inst.Ref = switch (tag) {
-                        .br => dataOf(sema, inst).br.operand,
-                        .ret, .ret_safe => dataOf(sema, inst).un_op,
-                        // Only the stored value counts: a result used as the address of a store
-                        // names no destination to deliver into.
-                        .store, .store_safe => dataOf(sema, inst).bin_op.rhs,
-                        else => continue,
-                    };
-                    const operand_idx = operand_ref.toIndexAllowNone() orelse continue;
-                    if (operand_idx != pseudo.*) continue;
-                    uses += 1;
-                    target = switch (tag) {
-                        .br => .{ .block = dataOf(sema, inst).br.block_inst },
-                        .ret, .ret_safe => .result,
-                        .store, .store_safe => .{ .store = inst },
-                        else => gateFail("pseudo use past the br/ret/store filter above"),
-                    };
-                }
-            }
-            const pseudo_site = site_of.get(pseudo.*).?;
-            // A child whose result type is `void` returns no value at all: it needs no delivery
-            // location and no slot, and the walk lays down its `br` or `ret` without material
-            // whatever the consumer count is.
-            if (pseudo_site.child_r_ty.toIntern() == .void_type) continue;
-            // The direct write below serves exactly one consumer, so it stands only when the
-            // delivery shape above is the *only* read: another consumer would keep reading the
-            // pseudo itself, which nothing lays down.
-            const all_reads = try countReads(sema, pseudo.*, decline) orelse {
-                log.debug("decline step=pseudo-reads", .{});
-                return false;
-            };
-            if (uses == 1 and all_reads == 1) {
-                const resolved = target.?;
-                // A shape the direct write cannot serve drops to the slot below.
-                if (directDeliveryOk(pt, sema, resolved, pseudo_site.child_r_ty, result_ty)) {
-                    if (resolved == .store) try dropped_store.put(gpa, resolved.store, {});
-                    try pseudo_target.put(gpa, pseudo.*, resolved);
-                    continue;
-                }
-            }
-            if (!pseudo_site.child_r_ty.hasRuntimeBits(zcu)) {
-                // A result with no bits and no consumer needs no delivery location at all; the
-                // remaining consumer shapes are the ones the walk handles without material.
-                if (uses == 0) continue;
-                log.debug("decline step=pseudo-use count={d}", .{uses});
-                return false;
-            }
-            try station_slot_req.append(gpa, pseudo.*);
-        }
-        for (survey.bodies.items, 0..) |_, body_id| {
-            const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse continue;
-            var member_cursor = members.cursor();
-            while (member_cursor.next()) |inst| {
-                const tag = tagOf(sema, inst);
-                // A loop that produces a value delivers it through the `br` that breaks out,
-                // exactly as a `block` delivers its own, and an inlined call's body is a block
-                // in every way that matters here. A `noreturn` container never breaks
-                // out, so it holds no storage at all.
-                switch (tag) {
-                    .block, .loop, .dbg_inline_block => {},
-                    else => continue,
-                }
-                const block_ty = dataOf(sema, inst).ty_pl.ty.toType().toIntern();
-                if (block_ty == .void_type or block_ty == .noreturn_type) continue;
-                try value_blocks.append(gpa, inst);
-            }
-        }
-    }
-    // Locals and the return pointer are function-level storage: every `alloc` takes a frame
-    // slot and `ret_ptr` becomes the caller's result location, so both survive a suspend and
-    // neither needs per-value spill reasoning. The prologue redirects their uses; the body walk
-    // skips the originals. A yield whose resume value has runtime bits is a value like any
-    // other: the rejoin arm reads it out of the task into a slot of its own.
-    var alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer alloc_insts.deinit(gpa);
-    var alloc_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
-    defer alloc_slot.deinit(gpa);
-    var ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer ret_ptr_insts.deinit(gpa);
-    var value_free_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
-    defer value_free_yields.deinit(gpa);
-    var yield_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer yield_slot_req.deinit(gpa);
-    var yield_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
-    defer yield_slot.deinit(gpa);
-    var loop_switch_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
-    defer loop_switch_slot.deinit(gpa);
-    var loop_switch_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
-    defer loop_switch_ptr.deinit(gpa);
-    for (survey.bodies.items, 0..) |_, body_id| {
-        const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse continue;
-        var member_cursor = members.cursor();
-        while (member_cursor.next()) |inst| {
-            switch (tagOf(sema, inst)) {
-                .alloc => try alloc_insts.append(gpa, inst),
-                .ret_ptr => try ret_ptr_insts.append(gpa, inst),
-                .z_yield => {
-                    if (dataOf(sema, inst).ty_op.ty.toType().hasRuntimeBits(zcu)) {
-                        try yield_slot_req.append(gpa, inst);
-                    } else {
-                        try value_free_yields.put(gpa, inst, {});
-                    }
-                },
-                else => {},
-            }
-        }
-    }
-    // A valued yield reads the resume payload out of the task, so its body needs the same real
-    // Task layout the cancel guard reads; without the registry entry there is no field to read.
-    if (yield_slot_req.items.len != 0 and task_ty_opt == null) {
-        log.debug("decline step=yield-task-ty", .{});
-        return false;
-    }
+    // The tables are built before the frame (it sizes what they ask for) and read through pointers
+    // below: the frame fills the slot maps and the prologue rewrites the station arguments in place,
+    // so the tail mutates what this function owns. The list copies are read-only views.
+    var tables = (try planTables(pt, sema, func_index, &survey, &spawn_calls, result_ty, decline)) orelse return false;
+    defer tables.deinit(gpa);
+    const site_of = &tables.site_of;
+    const block_slot = &tables.block_slot;
+    const station_slot = &tables.station_slot;
+    const alloc_slot = &tables.alloc_slot;
+    const yield_slot = &tables.yield_slot;
+    const loop_switch_slot = &tables.loop_switch_slot;
+    const loop_switch_ptr = &tables.loop_switch_ptr;
+    const pseudo_target = &tables.pseudo_target;
+    const dropped_store = &tables.dropped_store;
+    const value_free_yields = &tables.value_free_yields;
+    const value_blocks = tables.value_blocks;
+    const station_slot_req = tables.station_slot_req;
+    const alloc_insts = tables.alloc_insts;
+    const ret_ptr_insts = tables.ret_ptr_insts;
+    const yield_slot_req = tables.yield_slot_req;
+    const task_ty_opt = tables.task_ty;
+
     // ---- Cross-suspend analysis ----
     // The try lowering below is the pass's first AIR growth, and it has to sit here rather than in
     // the frame block: the walk orders a lowered try through the two stand-ins that stand in its
@@ -9048,7 +9119,7 @@ fn emitPlan(
                     &order_walk,
                     &walker,
                     plan.unreported_ref,
-                    &pseudo_target,
+                    pseudo_target,
                     inst,
                 )) {
                     const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, block_ty));
@@ -9075,7 +9146,7 @@ fn emitPlan(
                     &walker,
                     plan.unreported_ref,
                     inst,
-                    &site_of,
+                    site_of,
                     &demote,
                 )) {
                     log.debug("alloc demote: reason={s}", .{@tagName(demote)});
@@ -9551,7 +9622,7 @@ fn emitPlan(
                     markWalkUnsupported(decline, sema, user);
                     return false;
                 }
-                relinkSiteArgs(&site_of, user, def, load.toRef());
+                relinkSiteArgs(site_of, user, def, load.toRef());
             }
         }
     }
@@ -9591,7 +9662,7 @@ fn emitPlan(
             sema,
             &writer,
             &use_loads,
-            &site_of,
+            site_of,
             &spill.users,
             block_inst,
             block_ty,
@@ -9616,7 +9687,7 @@ fn emitPlan(
             sema,
             &writer,
             &use_loads,
-            &site_of,
+            site_of,
             &spill.users,
             pseudo,
             station_ty,
@@ -9663,7 +9734,7 @@ fn emitPlan(
             sema,
             &writer,
             &use_loads,
-            &site_of,
+            site_of,
             &spill.users,
             inst,
             yield_ty,
@@ -9711,19 +9782,19 @@ fn emitPlan(
         .yield_id = plan.label_count + 1,
         .next_label = plan.label_count + 2,
         .task_ty = task_ty_opt,
-        .site_of = &site_of,
-        .block_slot = &block_slot,
-        .station_slot = &station_slot,
+        .site_of = site_of,
+        .block_slot = block_slot,
+        .station_slot = station_slot,
         .station_stack = &station_stack,
         .block_stack = &block_stack,
-        .pseudo_target = &pseudo_target,
-        .dropped_store = &dropped_store,
+        .pseudo_target = pseudo_target,
+        .dropped_store = dropped_store,
         .alloc_stack = &alloc_stack,
         .body = z_main,
-        .value_free_yields = &value_free_yields,
-        .yield_slot = &yield_slot,
+        .value_free_yields = value_free_yields,
+        .yield_slot = yield_slot,
         .yield_direct = &yield_direct,
-        .loop_switch_ptr = &loop_switch_ptr,
+        .loop_switch_ptr = loop_switch_ptr,
         .def_store = &def_store,
         .use_loads = &use_loads,
     };
