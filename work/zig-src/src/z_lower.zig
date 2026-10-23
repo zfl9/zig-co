@@ -5632,6 +5632,13 @@ const FlatPlan = struct {
     /// Per-instruction flag: the payload names a reference the operand walk does not report, so that
     /// instruction's operand list is short and a verification built on the walk cannot be trusted.
     /// Filled by `scanUnreportedRefs`, consulted by the two verify families.
+    ///
+    /// The marks cover the AIR as it stood when the plan was audited, and nothing after it: the site
+    /// syntheses and the whole emission append past the end of this slice, so a consumer's
+    /// `inst_idx < unreported_ref.len` half is that exemption, not a bounds check. It is sound by
+    /// construction rather than by accident -- those instructions are built by `LowerWriter`, which
+    /// lays down each tag's canonical payload -- so a miss there could only be a writer bug, the one
+    /// class of miss this tripwire cannot cover.
     unreported_ref: []bool = &.{},
 
     fn deinit(self: *FlatPlan, gpa: std.mem.Allocator) void {
