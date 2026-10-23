@@ -4843,183 +4843,17 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     var site = (try SpawnSite.decode(pt, sema, pseudo)) orelse return false;
     defer site.deinit(gpa);
     // -- synthesis time (appends; re-fetch reads, index writes) --
-    const usize_ty = Type.fromInterned(.usize_type);
-    const u32_ty = Type.fromInterned(.u32_type);
-    const u8_ty = Type.fromInterned(.u8_type);
-    const bool_ty = Type.fromInterned(.bool_type);
-    const void_ty = Type.fromInterned(.void_type);
-    const void_ref = Air.internedToRef(void_ty.toIntern());
-    const spawn_eu_ref = Air.internedToRef(site.error_union.toIntern());
-    const task_ptr_ref = Air.internedToRef(site.error_union.errorUnionPayload(zcu).toIntern());
-    const u8_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u8_ty)).toIntern());
-    // Byte-arithmetic carriers must be [*]u8 (.many): ptr_add on *u8 (.one) emits a
-    // dual-index GEP as if "pointing at an array" (illegal); on .many it emits a single
-    // index. slice_elem_ptr results are still *u8 (upstream shape).
-    const bytes_ptr_ref = Air.internedToRef((try pt.ptrType(.{
-        .child = .u8_type,
-        .flags = .{ .size = .many },
-    })).toIntern());
-    const bool_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
-    const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
-    const result_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(site.result_ty)).toIntern());
-    const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(site.frame_ty)).toIntern());
-    const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
-    const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
-    // void-R result slot's typed null: untyped .null_value must not enter call args
-    // directly (LLVM lowerValue .null explodes; the normal road has Sema coerce to typed
-    // null at call sites).
-    const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(
-        try pt.optionalType(anyopaque_ptr_ty.toIntern()),
-    )).toIntern());
-    const total_ref = Air.internedToRef((try pt.intValue(usize_ty, site.frame_start + site.frame_size)).toIntern());
-    // The offset computed above, handed to the first frame access of this same spawn; the
-    // drive layer derives this same value from the stored alignment, so both agree by
-    // computing the same function rather than by sharing a stored offset.
-    const frame_start_ref = Air.internedToRef((try pt.intValue(usize_ty, site.frame_start)).toIntern());
-    // Both head fields hold 32 bits (see ztask.Task): the alignment for the drive layer's
-    // offset derivation and for `Task.free`, and the size of the whole allocation because
-    // Zig's `free` takes the length, so a task that outlived the scope that spawned it can
-    // still hand its bytes back. The fit is checked where the frame is measured, above.
-    const alloc_align_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(site.alloc_align)))).toIntern());
-    const alloc_size_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(site.frame_start + site.frame_size)))).toIntern());
-    // The alignment the allocation must satisfy (see `SpawnSite.alloc_align`); backfilled into the Sema
-    // placeholder like the total.
-    const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());
-    const child_pc_ty = site.frame_ty.fieldType(z_frame_field_pc, zcu);
-    const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
-    const spawning_tag = try actorFieldRef(pt, site.tag_ty, z_state_spawning);
-    const actor_ty = blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        if (zcu.z_actor_ret_ty == .none) return spawnSkip("if (zcu.z_actor_ret_ty == .none)");
-        break :blk Type.fromInterned(zcu.z_actor_ret_ty);
-    };
-    const actor_yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
-
     var writer = LowerWriter{ .sema = sema };
     var task_init_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer task_init_insts.deinit(gpa);
     var state_branch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer state_branch_insts.deinit(gpa);
-    // EXP-A: slice-head init + frame placement + params + result slot (alloc is the
-    // Sema Plan-B join ok-arm unwrap []u8, no unpacking; the OOM error road stays in
-    // Sema's err arm).
-    const base_idx = try writer.appendInstIndex(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
-        .ty = u8_ptr_ref,
-        .payload = try sema.addExtra(Air.Bin{ .lhs = site.alloc_ref, .rhs = .zero_usize }),
-    } } });
-    try task_init_insts.append(gpa, base_idx);
-    const task_idx = try writer.appendBitcast(task_ptr_ref, base_idx.toRef());
-    try task_init_insts.append(gpa, task_idx);
-    const cancel_ptr_idx = try writer.appendFieldPtr(bool_ptr_ref, task_idx.toRef(), z_task_field_canceling);
-    const cancel_st_idx = try writer.appendStore(cancel_ptr_idx.toRef(), .bool_false);
-    try task_init_insts.appendSlice(gpa, &.{ cancel_ptr_idx, cancel_st_idx });
-    const state_ptr_idx = try writer.appendFieldPtr(state_ptr_ref, task_idx.toRef(), z_task_field_state);
-    const spawning_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), spawning_tag);
-    try task_init_insts.appendSlice(gpa, &.{ state_ptr_idx, spawning_state_idx });
-    // Drive entry: erase the actor address into the task head. The drive synthesis
-    // (`@resume`/`@cancel`) loads it and calls through it, so a driver needs no spawn
-    // chain in scope (a task's data pointer does not name its actor, and the same
-    // `@Task()` type is shared by every actor of the same signature). Type + field offset
-    // come from the task type itself, so the layout stays defined in one place.
-    const entry_ty = site.task_ty.fieldType(z_task_field_entry, zcu);
-    const entry_ptr_idx = try writer.appendFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(entry_ty)).toIntern()),
-        task_idx.toRef(),
-        z_task_field_entry,
-    );
-    const entry_val_idx = try writer.appendBitcast(
-        Air.internedToRef(entry_ty.toIntern()),
-        dataOf(sema, site.inner_idx).pl_op.operand,
-    );
-    const entry_store_idx = try writer.appendStore(entry_ptr_idx.toRef(), entry_val_idx.toRef());
-    try task_init_insts.appendSlice(gpa, &.{ entry_ptr_idx, entry_val_idx, entry_store_idx });
-    // Allocation alignment: what the drive layer's offset derivation and `Task.free` read
-    // back (both 32-bit head fields; the fit was checked where the frame was measured).
-    const alloc_align_ptr_idx = try writer.appendFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
-        task_idx.toRef(),
-        z_task_field_alloc_align,
-    );
-    const alloc_align_store_idx = try writer.appendStore(alloc_align_ptr_idx.toRef(), alloc_align_u32_ref);
-    try task_init_insts.appendSlice(gpa, &.{ alloc_align_ptr_idx, alloc_align_store_idx });
-    // Allocation size: what `free` needs (Zig's allocator takes the length, so a task whose spawn
-    // scope is gone could not otherwise hand its allocation back).
-    const alloc_size_ptr_idx = try writer.appendFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
-        task_idx.toRef(),
-        z_task_field_alloc_size,
-    );
-    const alloc_size_store_idx = try writer.appendStore(alloc_size_ptr_idx.toRef(), alloc_size_u32_ref);
-    try task_init_insts.appendSlice(gpa, &.{ alloc_size_ptr_idx, alloc_size_store_idx });
-    // The ctx field, constructed one of two ways. Without `init` on the context type, Sema built
-    // the type's default value (what a literal of that type with no field named would hold) and the
-    // head stores it. With `init`, the head instead calls it on the field's own address, which is
-    // the only way a value can come to hold that address (a self-referential node points at
-    // itself); the call runs here, after the allocation and before the first actor call, so the
-    // field is fully built before `@spawn` hands the task out. A zero-sized ctx has an
-    // address but no bytes: the field pointer and the `init` call are still emitted, while the
-    // default-value store is skipped (there is nothing to write).
-    const ctx_ty = site.task_ty.fieldType(z_task_field_ctx, zcu);
-    // The head's ctx field is filled from this type, either with Sema's default value or by calling
-    // `init` -- whose signature Sema validated against this same type. Assert the identity instead of
-    // trusting it, so a second context appearing in a compilation cannot be used silently.
-    if (zcu.z_ctx_validated != ctx_ty.toIntern()) {
-        ice("spawn head built from a context type Sema never validated", .{});
-    }
-    const ctx_size = try abiSizeOrFail(pt, "spawn-ctx-size", ctx_ty);
-    {
-        const ctx_ptr_idx = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
-            task_idx.toRef(),
-            z_task_field_ctx,
-        );
-        try task_init_insts.append(gpa, ctx_ptr_idx);
-        if (site.init_fn_ref == .none) {
-            if (ctx_size > 0) {
-                const ctx_store_idx = try writer.appendStore(ctx_ptr_idx.toRef(), site.ctx_ref);
-                try task_init_insts.append(gpa, ctx_store_idx);
-            }
-        } else {
-            var init_call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
-            defer init_call_args.deinit(gpa);
-            try init_call_args.appendSlice(gpa, &.{ctx_ptr_idx.toRef()});
-            try init_call_args.appendSlice(gpa, site.init_args.items);
-            const init_call_idx = try writer.appendCall(site.init_fn_ref, init_call_args.items);
-            try task_init_insts.append(gpa, init_call_idx);
-        }
-    }
-    const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task_idx.toRef());
-    try task_init_insts.append(gpa, task_bytes_idx);
-    const frame_bytes_idx = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
-        .ty = bytes_ptr_ref,
-        .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_start_ref }),
-    } } });
-    try task_init_insts.append(gpa, frame_bytes_idx);
-    const frame_ptr_idx = try writer.appendBitcast(anyopaque_ptr_ref, frame_bytes_idx.toRef());
-    try task_init_insts.append(gpa, frame_ptr_idx);
-    const frame_typed_idx = try writer.appendBitcast(frame_ptr_ref, frame_ptr_idx.toRef());
-    try task_init_insts.append(gpa, frame_typed_idx);
-    const pc_ptr_idx = try writer.appendFieldPtr(
-        Air.internedToRef((try naturalPtrType(pt, child_pc_ty)).toIntern()),
-        frame_typed_idx.toRef(),
-        z_frame_field_pc,
-    );
-    const pc_store_idx = try writer.appendStore(pc_ptr_idx.toRef(), child_pc_zero);
-    try task_init_insts.appendSlice(gpa, &.{ pc_ptr_idx, pc_store_idx });
-    for (site.user_args.items, 0..) |user_arg, cursor| {
-        const arg_ty = site.arg_tys.items[cursor];
-        // The frame is trailing memory of the task allocation. The allocation carries the
-        // alignment of both halves, but the frame starts at the task head's size, so a slot's
-        // address is only guaranteed byte alignment when the frame's own alignment divides it.
-        const fp_idx = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern()),
-            frame_typed_idx.toRef(),
-            z_frame_field_param_base + cursor,
-        );
-        const arg_store_idx = try writer.appendStore(fp_idx.toRef(), user_arg);
-        try task_init_insts.appendSlice(gpa, &.{ fp_idx, arg_store_idx });
-    }
+    // EXP-A: the task head, the ctx field, the frame with its parameters, and the result slot (the
+    // alloc is the Sema Plan-B join's ok-arm unwrap `[]u8`, so nothing here unpacks it; the OOM road
+    // stays in Sema's err arm).
+    const head = try emitSpawnHead(&writer, pt, &site, &task_init_insts);
+    const ctx_size = try emitSpawnCtx(&writer, pt, &site, head.task, &task_init_insts);
+    const frame = try emitSpawnFrame(&writer, pt, &site, head.task, &task_init_insts);
     // Prologue coverage: the head fields, the frame's program counter and every parameter slot are
     // written here, before the first actor call, and nothing later adds those writes.
     {
@@ -5038,32 +4872,28 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
             head_fields[head_count] = field;
             head_count += 1;
         }
-        assertPrologueSeeded(sema, task_init_insts.items, task_idx.toRef(), .{
+        assertPrologueSeeded(sema, task_init_insts.items, head.task.toRef(), .{
             .fields = head_fields[0..head_count],
         }, "spawn", "@Task() head");
-        assertPrologueSeeded(sema, task_init_insts.items, frame_typed_idx.toRef(), .{
+        assertPrologueSeeded(sema, task_init_insts.items, frame.typed.toRef(), .{
             .param_count = site.user_args.items.len,
         }, "spawn", "frame");
     }
-    // result slot: void R passes typed null (callee ignores); non-void takes the
-    // state.done payload. Arg types must match callee params (?*anyopaque): *R -> bitcast
-    // *anyopaque -> wrap_optional.
-    const result_ref: Air.Inst.Ref = if (site.result_ty.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
-        const result_ptr_idx = try writer.appendFieldPtr(result_ptr_ref, state_ptr_idx.toRef(), z_state_done);
-        try task_init_insts.append(gpa, result_ptr_idx);
-        const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ref, result_ptr_idx.toRef());
-        try task_init_insts.append(gpa, result_any_ptr);
-        const wrapped_optional = try writer.appendWrapOptional(
-            Air.internedToRef((try pt.optionalType(anyopaque_ptr_ty.toIntern())).toIntern()),
-            result_any_ptr.toRef(),
-        );
-        try task_init_insts.append(gpa, wrapped_optional);
-        break :blk wrapped_optional.toRef();
-    };
+    // The result operand goes after the coverage check, which reads the prologue as the head, the
+    // ctx field and the frame leave it.
+    const result_ref = try emitSpawnResultOperand(&writer, pt, &site, head.state_ptr, &task_init_insts);
     // Backfill hidden slots (write by index; extra reallocation never affects indices).
     {
+        const usize_ty = Type.fromInterned(.usize_type);
+        const total_ref = Air.internedToRef((try pt.intValue(
+            usize_ty,
+            site.frame_start + site.frame_size,
+        )).toIntern());
         const extra_items = sema.air_extra.items;
         extra_items[site.alloc_call_payload + 2] = @intFromEnum(total_ref);
+        // The alignment the allocation must satisfy (see `SpawnSite.alloc_align`), backfilled into
+        // the Sema placeholder like the total.
+        const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());
         extra_items[site.alloc_call_payload + 3] = @intFromEnum(alloc_align_ref);
     }
     {
@@ -5071,28 +4901,35 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         const extra_items = sema.air_extra.items;
         const backfill_payload = live_datas[@intFromEnum(site.inner_idx)].pl_op.payload;
         const arg_ref_count: usize = @intCast(extra_items[backfill_payload]);
-        extra_items[backfill_payload + arg_ref_count - 2] = @intFromEnum(task_idx.toRef());
-        extra_items[backfill_payload + arg_ref_count - 1] = @intFromEnum(frame_ptr_idx.toRef());
+        extra_items[backfill_payload + arg_ref_count - 2] = @intFromEnum(head.task.toRef());
+        extra_items[backfill_payload + arg_ref_count - 1] = @intFromEnum(frame.erased.toRef());
         extra_items[backfill_payload + arg_ref_count] = @intFromEnum(result_ref);
     }
     // EXP-B: first-call state branch (inserted after inner; ar value read in place). Sema
     // native-if isomorphic: outer block + dual-arm br. Arms always end with br
     // (structural requirement: block arms must converge with a terminator, br carrying
     // the block result; the spawn0 case is the counterexample).
+    const actor_ty = blk: {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        if (zcu.z_actor_ret_ty == .none) return spawnSkip("if (zcu.z_actor_ret_ty == .none)");
+        break :blk Type.fromInterned(zcu.z_actor_ret_ty);
+    };
+    const actor_yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
     const actor_result_ref: Air.Inst.Ref = site.inner_idx.toRef();
     const is_yielded_idx = try writer.appendCmpEq(actor_result_ref, actor_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_idx);
     const outer_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
-        .ty = void_ref,
+        .ty = Air.internedToRef(.void_type),
         .payload = 0,
     } } });
     try state_branch_insts.append(gpa, outer_block_idx);
     try emitTerminalSequence(sema, pt, &writer, site.tag_ty, .{
         .outer_block_idx = outer_block_idx,
         .is_yielded_idx = is_yielded_idx,
-        .state_ptr_idx = state_ptr_idx,
-        .task_ref = task_idx.toRef(),
-        .ctx_ty = ctx_ty,
+        .state_ptr_idx = head.state_ptr,
+        .task_ref = head.task.toRef(),
+        .ctx_ty = site.task_ty.fieldType(z_task_field_ctx, zcu),
         .with_canceling = false,
     });
     // splice + pseudo eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload
@@ -5133,9 +4970,261 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         live_tags[@intFromEnum(site.zcall_idx)] = .dbg_empty_stmt;
         live_datas[@intFromEnum(site.zcall_idx)] = .{ .no_op = {} };
         live_tags[@intFromEnum(pseudo)] = .wrap_errunion_payload;
-        live_datas[@intFromEnum(pseudo)] = .{ .ty_op = .{ .ty = spawn_eu_ref, .operand = task_idx.toRef() } };
+        const spawn_eu_ref = Air.internedToRef(site.error_union.toIntern());
+        live_datas[@intFromEnum(pseudo)] = .{ .ty_op = .{
+            .ty = spawn_eu_ref,
+            .operand = head.task.toRef(),
+        } };
     }
     return true;
+}
+
+/// The task head a spawn synthesis builds: the `*Task` every head field hangs off, and its state
+/// field pointer, which the first-call branch and the result slot both read back.
+const SpawnHead = struct {
+    task: Air.Inst.Index,
+    state_ptr: Air.Inst.Index,
+};
+
+/// Lay down one task head: the address the allocator returned, the fields that must hold before the
+/// actor runs, and the allocation shape `Task.free` reads back.
+///
+/// Every field written here is read later by machinery this file does not own: the cancel flag, the
+/// state tag (`.spawning`), the actor entry the driver calls through, and the two 32-bit shape
+/// fields -- the alignment for the drive layer's offset derivation and the size for `Task.free`,
+/// whose allocator takes a length so a task that outlived its spawn scope can still hand its bytes
+/// back. The ctx field is not here: it is built from a value or by a call, so it has a step of its
+/// own (`emitSpawnCtx`).
+fn emitSpawnHead(
+    writer: *LowerWriter,
+    pt: Zcu.PerThread,
+    site: *const SpawnSite,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+) Zcu.SemaError!SpawnHead {
+    const zcu = pt.zcu;
+    const gpa = zcu.gpa;
+    const sema = writer.sema;
+    const u32_ty = Type.fromInterned(.u32_type);
+    const u8_ty = Type.fromInterned(.u8_type);
+    const bool_ty = Type.fromInterned(.bool_type);
+    const u8_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u8_ty)).toIntern());
+    const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
+    const bool_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
+    const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
+    const task_ptr_ref = Air.internedToRef(site.error_union.errorUnionPayload(zcu).toIntern());
+    const spawning_tag = try actorFieldRef(pt, site.tag_ty, z_state_spawning);
+    // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
+    // allocation, which is where the head starts.
+    const base_idx = try writer.appendInstIndex(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
+        .ty = u8_ptr_ref,
+        .payload = try sema.addExtra(Air.Bin{ .lhs = site.alloc_ref, .rhs = .zero_usize }),
+    } } });
+    try out.append(gpa, base_idx);
+    const task_idx = try writer.appendBitcast(task_ptr_ref, base_idx.toRef());
+    try out.append(gpa, task_idx);
+    const cancel_ptr_idx = try writer.appendFieldPtr(bool_ptr_ref, task_idx.toRef(), z_task_field_canceling);
+    const cancel_st_idx = try writer.appendStore(cancel_ptr_idx.toRef(), .bool_false);
+    try out.appendSlice(gpa, &.{ cancel_ptr_idx, cancel_st_idx });
+    const state_ptr_idx = try writer.appendFieldPtr(state_ptr_ref, task_idx.toRef(), z_task_field_state);
+    const spawning_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), spawning_tag);
+    try out.appendSlice(gpa, &.{ state_ptr_idx, spawning_state_idx });
+    // Drive entry: erase the actor address into the task head. The drive synthesis (`@resume` and
+    // `@cancel`) loads it and calls through it, so a driver needs no spawn chain in scope (a task's
+    // data pointer does not name its actor, and the same `@Task()` type is shared by every actor of
+    // the same signature). Type and field offset come from the task type itself, so the layout stays
+    // defined in one place.
+    const entry_ty = site.task_ty.fieldType(z_task_field_entry, zcu);
+    const entry_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(entry_ty)).toIntern()),
+        task_idx.toRef(),
+        z_task_field_entry,
+    );
+    const entry_val_idx = try writer.appendBitcast(
+        Air.internedToRef(entry_ty.toIntern()),
+        dataOf(sema, site.inner_idx).pl_op.operand,
+    );
+    const entry_store_idx = try writer.appendStore(entry_ptr_idx.toRef(), entry_val_idx.toRef());
+    try out.appendSlice(gpa, &.{ entry_ptr_idx, entry_val_idx, entry_store_idx });
+    const alloc_align_u32_ref = Air.internedToRef((try pt.intValue(
+        u32_ty,
+        @as(u32, @intCast(site.alloc_align)),
+    )).toIntern());
+    const alloc_size_u32_ref = Air.internedToRef((try pt.intValue(
+        u32_ty,
+        @as(u32, @intCast(site.frame_start + site.frame_size)),
+    )).toIntern());
+    const alloc_align_ptr_idx = try writer.appendFieldPtr(
+        u32_ptr_ref,
+        task_idx.toRef(),
+        z_task_field_alloc_align,
+    );
+    const alloc_align_store_idx = try writer.appendStore(alloc_align_ptr_idx.toRef(), alloc_align_u32_ref);
+    try out.appendSlice(gpa, &.{ alloc_align_ptr_idx, alloc_align_store_idx });
+    const alloc_size_ptr_idx = try writer.appendFieldPtr(
+        u32_ptr_ref,
+        task_idx.toRef(),
+        z_task_field_alloc_size,
+    );
+    const alloc_size_store_idx = try writer.appendStore(alloc_size_ptr_idx.toRef(), alloc_size_u32_ref);
+    try out.appendSlice(gpa, &.{ alloc_size_ptr_idx, alloc_size_store_idx });
+    return .{ .task = task_idx, .state_ptr = state_ptr_idx };
+}
+
+/// Build the head's ctx field, the one head field with two shapes: Sema's default value stored into
+/// it, or the context type's `init` called on the field's own address -- the latter being the only
+/// way a value can come to hold that address (a self-referential node points at itself). The call
+/// runs here, after the allocation and before the first actor call, so the field is fully built
+/// before `@spawn` hands the task out. A zero-sized ctx has an address but no bytes: the field
+/// pointer and the `init` call are still emitted, while the default-value store is skipped because
+/// there is nothing to write.
+///
+/// Returns the context's size, which decides both whether that store exists and whether the
+/// prologue coverage check counts the field as seeded by one.
+fn emitSpawnCtx(
+    writer: *LowerWriter,
+    pt: Zcu.PerThread,
+    site: *const SpawnSite,
+    task: Air.Inst.Index,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+) Zcu.SemaError!u64 {
+    const zcu = pt.zcu;
+    const gpa = zcu.gpa;
+    const ctx_ty = site.task_ty.fieldType(z_task_field_ctx, zcu);
+    // The head's ctx field is filled from this type, either with Sema's default value or by calling
+    // `init` -- whose signature Sema validated against this same type. Assert the identity instead
+    // of trusting it, so a second context appearing in a compilation cannot be used silently.
+    if (zcu.z_ctx_validated != ctx_ty.toIntern()) {
+        ice("spawn head built from a context type Sema never validated", .{});
+    }
+    const ctx_size = try abiSizeOrFail(pt, "spawn-ctx-size", ctx_ty);
+    const ctx_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
+        task.toRef(),
+        z_task_field_ctx,
+    );
+    try out.append(gpa, ctx_ptr_idx);
+    if (site.init_fn_ref == .none) {
+        if (ctx_size > 0) {
+            const ctx_store_idx = try writer.appendStore(ctx_ptr_idx.toRef(), site.ctx_ref);
+            try out.append(gpa, ctx_store_idx);
+        }
+    } else {
+        var init_call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+        defer init_call_args.deinit(gpa);
+        try init_call_args.appendSlice(gpa, &.{ctx_ptr_idx.toRef()});
+        try init_call_args.appendSlice(gpa, site.init_args.items);
+        const init_call_idx = try writer.appendCall(site.init_fn_ref, init_call_args.items);
+        try out.append(gpa, init_call_idx);
+    }
+    return ctx_size;
+}
+
+/// The frame address in the two shapes the prologue needs: `*Frame` for the field pointers and
+/// parameter stores, and a `*anyopaque`, which is the shape the actor's hidden frame parameter holds
+/// and the one the inner call is backfilled with.
+const SpawnFrame = struct {
+    typed: Air.Inst.Index,
+    erased: Air.Inst.Index,
+};
+
+/// Place the frame in the tail of the task allocation: its bytes, the program counter that makes the
+/// first drive a resume at label 0, and every user argument.
+///
+/// The frame is trailing memory of the task allocation. The allocation carries the alignment of both
+/// halves, but the frame starts at the task head's size, so a slot's address is only guaranteed
+/// alignment when the frame's own alignment divides that offset -- which the decode arranged when it
+/// padded the head up to the allocation alignment.
+fn emitSpawnFrame(
+    writer: *LowerWriter,
+    pt: Zcu.PerThread,
+    site: *const SpawnSite,
+    task: Air.Inst.Index,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+) Zcu.SemaError!SpawnFrame {
+    const zcu = pt.zcu;
+    const gpa = zcu.gpa;
+    const sema = writer.sema;
+    const usize_ty = Type.fromInterned(.usize_type);
+    // Byte-arithmetic carriers must be [*]u8 (.many): ptr_add on *u8 (.one) emits a dual-index GEP
+    // as if "pointing at an array" (illegal); on .many it emits a single index. slice_elem_ptr
+    // results are still *u8 (upstream shape).
+    const bytes_ptr_ref = Air.internedToRef((try pt.ptrType(.{
+        .child = .u8_type,
+        .flags = .{ .size = .many },
+    })).toIntern());
+    const anyopaque_ptr_ref = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern());
+    // The frame start offset: the drive layer derives this same value from the stored alignment, so
+    // both agree by computing the same function rather than by sharing a stored offset.
+    const frame_start_ref = Air.internedToRef((try pt.intValue(usize_ty, site.frame_start)).toIntern());
+    const child_pc_ty = site.frame_ty.fieldType(z_frame_field_pc, zcu);
+    const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
+    const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task.toRef());
+    try out.append(gpa, task_bytes_idx);
+    const frame_bytes_idx = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
+        .ty = bytes_ptr_ref,
+        .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_start_ref }),
+    } } });
+    try out.append(gpa, frame_bytes_idx);
+    const frame_ptr_idx = try writer.appendBitcast(anyopaque_ptr_ref, frame_bytes_idx.toRef());
+    try out.append(gpa, frame_ptr_idx);
+    const frame_typed_idx = try writer.appendBitcast(
+        Air.internedToRef((try pt.singleMutPtrType(site.frame_ty)).toIntern()),
+        frame_ptr_idx.toRef(),
+    );
+    try out.append(gpa, frame_typed_idx);
+    const pc_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try naturalPtrType(pt, child_pc_ty)).toIntern()),
+        frame_typed_idx.toRef(),
+        z_frame_field_pc,
+    );
+    const pc_store_idx = try writer.appendStore(pc_ptr_idx.toRef(), child_pc_zero);
+    try out.appendSlice(gpa, &.{ pc_ptr_idx, pc_store_idx });
+    for (site.user_args.items, 0..) |user_arg, cursor| {
+        const arg_ty = site.arg_tys.items[cursor];
+        const fp_idx = try writer.appendFieldPtr(
+            Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern()),
+            frame_typed_idx.toRef(),
+            z_frame_field_param_base + cursor,
+        );
+        const arg_store_idx = try writer.appendStore(fp_idx.toRef(), user_arg);
+        try out.appendSlice(gpa, &.{ fp_idx, arg_store_idx });
+    }
+    return .{ .typed = frame_typed_idx, .erased = frame_ptr_idx };
+}
+
+/// Build the result operand the inner call is handed: the `state.done` payload for a non-void result
+/// (`*R` bitcast to `*anyopaque`, then wrapped optional, matching the hidden parameter's type), or a
+/// typed null for a void result, which the callee ignores.
+///
+/// The null is typed rather than an untyped `.null_value`: an untyped null must not enter call
+/// arguments directly (the LLVM lowerer's `.null` path explodes on it), while the normal road has
+/// Sema coerce to a typed null at the call site.
+fn emitSpawnResultOperand(
+    writer: *LowerWriter,
+    pt: Zcu.PerThread,
+    site: *const SpawnSite,
+    state_ptr: Air.Inst.Index,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+) Zcu.SemaError!Air.Inst.Ref {
+    const gpa = pt.zcu.gpa;
+    const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
+    const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
+    const optional_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
+    const optional_anyopaque_ref = Air.internedToRef(optional_anyopaque_ty.toIntern());
+    if (site.result_ty.toIntern() == .void_type) {
+        return Air.internedToRef((try pt.nullValue(optional_anyopaque_ty)).toIntern());
+    }
+    const result_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(site.result_ty)).toIntern()),
+        state_ptr.toRef(),
+        z_state_done,
+    );
+    try out.append(gpa, result_ptr_idx);
+    const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ref, result_ptr_idx.toRef());
+    try out.append(gpa, result_any_ptr);
+    const wrapped_optional = try writer.appendWrapOptional(optional_anyopaque_ref, result_any_ptr.toRef());
+    try out.append(gpa, wrapped_optional);
+    return wrapped_optional.toRef();
 }
 
 /// The tags one spawn expansion appends: the task-head stores, the frame material, the first drive
