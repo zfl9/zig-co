@@ -7388,6 +7388,138 @@ const Emitter = struct {
         return true;
     }
 
+    /// Lay down a switch as a compare chain and then its arms: each case's items and ranges are
+    /// compared in source order (first match wins), a miss falls through to the next comparison,
+    /// and the chain ends by branching to the else arm. `switch_br` compares the operand where the
+    /// switch stands; `loop_switch_br` first stores it into the frame slot the plan gave the switch
+    /// and compares a fresh load of that slot at the head its `switch_dispatch` instructions jump
+    /// back to, because a loop switch re-enters its own dispatch and cannot read the operand once.
+    /// Returns false when a case body, the else body or the loop-switch slot is missing.
+    fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!bool {
+        // Collect the case plan first: emitting appends to `air_extra`, which would
+        // move the switch's borrowed item slices.
+        var case_body_ids: std.ArrayListUnmanaged(u32) = .empty;
+        defer case_body_ids.deinit(self.gpa);
+        var case_item_counts: std.ArrayListUnmanaged(u32) = .empty;
+        defer case_item_counts.deinit(self.gpa);
+        var case_items: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+        defer case_items.deinit(self.gpa);
+        var case_range_counts: std.ArrayListUnmanaged(u32) = .empty;
+        defer case_range_counts.deinit(self.gpa);
+        var case_ranges: std.ArrayListUnmanaged([2]Air.Inst.Ref) = .empty;
+        defer case_ranges.deinit(self.gpa);
+        var else_body_id: u32 = undefined;
+        {
+            // Named for the window's sake: the case slices are borrowed from this view,
+            // and the collection below appends nothing (the emitting walk follows the
+            // reservation rule instead).
+            const view = airViewOf(self.sema);
+            const unwrapped = view.unwrapSwitch(inst);
+            var case_iter = unwrapped.iterateCases();
+            while (case_iter.next()) |switch_case| {
+                const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse {
+                    log.debug("decline step=body-walk-switch-case", .{});
+                    return false;
+                };
+                try case_body_ids.append(self.gpa, case_body);
+                try case_item_counts.append(self.gpa, @intCast(switch_case.items.len));
+                try case_items.appendSlice(self.gpa, switch_case.items);
+                try case_range_counts.append(self.gpa, @intCast(switch_case.ranges.len));
+                try case_ranges.appendSlice(self.gpa, switch_case.ranges);
+            }
+            else_body_id = self.childBodyIdAux(inst, .switch_else, 0) orelse {
+                log.debug("decline step=body-walk-switch-else", .{});
+                return false;
+            };
+        }
+        var switch_operand = dataOf(self.sema, inst).pl_op.operand;
+        if (switch_operand.toIndexAllowNone()) |operand_idx| {
+            // A station result has no register to compare against: it would need a
+            // delivery location of its own first. Everything else arrives as a real
+            // value, a read the operand rewrite placed included.
+            if (self.tables.site_of.contains(operand_idx)) {
+                log.debug("decline step=body-walk-switch-operand", .{});
+                return false;
+            }
+        }
+        // A loop switch re-enters its own dispatch, so its operand cannot be read once
+        // where the switch stands: the head stores the initial operand into the frame
+        // slot the plan gave this switch, opens the label its `switch_dispatch`
+        // instructions jump back to, and compares a fresh load of that slot there.
+        if (tagOf(self.sema, inst) == .loop_switch_br) {
+            const head_label = self.next_label;
+            self.next_label += 1;
+            try self.loop_switch_head.put(self.gpa, inst, head_label);
+            if (self.tables.loop_switch_ptr.get(inst)) |slot_ptr| {
+                const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
+                try self.body.append(self.gpa, head);
+                try self.emitLabel(head_label);
+                const slot_ty = airViewOf(self.sema).typeOf(
+                    switch_operand,
+                    &self.pt.zcu.intern_pool,
+                );
+                const loaded = try self.writer.appendLoad(
+                    Air.internedToRef(slot_ty.toIntern()),
+                    slot_ptr.toRef(),
+                );
+                try self.body.append(self.gpa, loaded);
+                switch_operand = loaded.toRef();
+            } else {
+                // A zero-width operand took no slot, so there is no store and no load.
+                // An item or a range would still need a comparison of that operand,
+                // which no zero-width type can be switched on that way: refuse that
+                // shape by name instead of emitting a comparison the backend cannot
+                // carry.
+                if (case_items.items.len != 0 or case_ranges.items.len != 0) {
+                    log.debug("decline step=body-walk-loop-switch-zero-width", .{});
+                    return false;
+                }
+                try self.emitLabel(head_label);
+            }
+        }
+        var item_cursor: usize = 0;
+        var range_cursor: usize = 0;
+        for (case_body_ids.items, case_item_counts.items, case_range_counts.items) |case_body, count, range_count| {
+            const case_label = self.plan.body_label.items[case_body];
+            for (case_items.items[item_cursor..][0..count]) |item| {
+                const cmp = try self.writer.appendCmpEq(switch_operand, item);
+                const miss_label = self.next_label;
+                self.next_label += 1;
+                try self.body.appendSlice(self.gpa, &.{
+                    cmp,
+                    try self.writer.appendZCondBr(cmp.toRef(), case_label, miss_label),
+                });
+                try self.emitLabel(miss_label);
+            }
+            item_cursor += count;
+            // A range case is an inclusive interval, so it takes two comparisons the
+            // case label sees as one condition: the same chain shape as an item, with
+            // the conjunction standing in for the equality. Emitting one comparison
+            // per range and leaving the case order alone keeps first-match-wins.
+            for (case_ranges.items[range_cursor..][0..range_count]) |range| {
+                const cmp_lo = try self.writer.appendCmpGte(switch_operand, range[0]);
+                const cmp_hi = try self.writer.appendCmpLte(switch_operand, range[1]);
+                const both = try self.writer.appendBoolAnd(cmp_lo.toRef(), cmp_hi.toRef());
+                const miss_label = self.next_label;
+                self.next_label += 1;
+                try self.body.appendSlice(self.gpa, &.{
+                    cmp_lo,
+                    cmp_hi,
+                    both,
+                    try self.writer.appendZCondBr(both.toRef(), case_label, miss_label),
+                });
+                try self.emitLabel(miss_label);
+            }
+            range_cursor += range_count;
+        }
+        try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
+        for (case_body_ids.items) |case_body| {
+            if (!try self.emitBody(case_body, join)) return false;
+        }
+        if (!try self.emitBody(else_body_id, join)) return false;
+        return true;
+    }
+
     fn emitBody(self: *Emitter, body_id: u32, join: ?u32) Zcu.SemaError!bool {
         if (body_id != 0) try self.emitLabel(self.plan.body_label.items[body_id]);
         const members = self.bodyRef(body_id) orelse return false;
@@ -7642,127 +7774,7 @@ const Emitter = struct {
                     return true;
                 },
                 .switch_br, .loop_switch_br => {
-                    // Collect the case plan first: emitting appends to `air_extra`, which would
-                    // move the switch's borrowed item slices.
-                    var case_body_ids: std.ArrayListUnmanaged(u32) = .empty;
-                    defer case_body_ids.deinit(self.gpa);
-                    var case_item_counts: std.ArrayListUnmanaged(u32) = .empty;
-                    defer case_item_counts.deinit(self.gpa);
-                    var case_items: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
-                    defer case_items.deinit(self.gpa);
-                    var case_range_counts: std.ArrayListUnmanaged(u32) = .empty;
-                    defer case_range_counts.deinit(self.gpa);
-                    var case_ranges: std.ArrayListUnmanaged([2]Air.Inst.Ref) = .empty;
-                    defer case_ranges.deinit(self.gpa);
-                    var else_body_id: u32 = undefined;
-                    {
-                        // Named for the window's sake: the case slices are borrowed from this view,
-                        // and the collection below appends nothing (the emitting walk follows the
-                        // reservation rule instead).
-                        const view = airViewOf(self.sema);
-                        const unwrapped = view.unwrapSwitch(inst);
-                        var case_iter = unwrapped.iterateCases();
-                        while (case_iter.next()) |switch_case| {
-                            const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse {
-                                log.debug("decline step=body-walk-switch-case", .{});
-                                return false;
-                            };
-                            try case_body_ids.append(self.gpa, case_body);
-                            try case_item_counts.append(self.gpa, @intCast(switch_case.items.len));
-                            try case_items.appendSlice(self.gpa, switch_case.items);
-                            try case_range_counts.append(self.gpa, @intCast(switch_case.ranges.len));
-                            try case_ranges.appendSlice(self.gpa, switch_case.ranges);
-                        }
-                        else_body_id = self.childBodyIdAux(inst, .switch_else, 0) orelse {
-                            log.debug("decline step=body-walk-switch-else", .{});
-                            return false;
-                        };
-                    }
-                    var switch_operand = dataOf(self.sema, inst).pl_op.operand;
-                    if (switch_operand.toIndexAllowNone()) |operand_idx| {
-                        // A station result has no register to compare against: it would need a
-                        // delivery location of its own first. Everything else arrives as a real
-                        // value, a read the operand rewrite placed included.
-                        if (self.tables.site_of.contains(operand_idx)) {
-                            log.debug("decline step=body-walk-switch-operand", .{});
-                            return false;
-                        }
-                    }
-                    // A loop switch re-enters its own dispatch, so its operand cannot be read once
-                    // where the switch stands: the head stores the initial operand into the frame
-                    // slot the plan gave this switch, opens the label its `switch_dispatch`
-                    // instructions jump back to, and compares a fresh load of that slot there.
-                    if (tagOf(self.sema, inst) == .loop_switch_br) {
-                        const head_label = self.next_label;
-                        self.next_label += 1;
-                        try self.loop_switch_head.put(self.gpa, inst, head_label);
-                        if (self.tables.loop_switch_ptr.get(inst)) |slot_ptr| {
-                            const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
-                            try self.body.append(self.gpa, head);
-                            try self.emitLabel(head_label);
-                            const slot_ty = airViewOf(self.sema).typeOf(
-                                switch_operand,
-                                &self.pt.zcu.intern_pool,
-                            );
-                            const loaded = try self.writer.appendLoad(
-                                Air.internedToRef(slot_ty.toIntern()),
-                                slot_ptr.toRef(),
-                            );
-                            try self.body.append(self.gpa, loaded);
-                            switch_operand = loaded.toRef();
-                        } else {
-                            // A zero-width operand took no slot, so there is no store and no load.
-                            // An item or a range would still need a comparison of that operand,
-                            // which no zero-width type can be switched on that way: refuse that
-                            // shape by name instead of emitting a comparison the backend cannot
-                            // carry.
-                            if (case_items.items.len != 0 or case_ranges.items.len != 0) {
-                                log.debug("decline step=body-walk-loop-switch-zero-width", .{});
-                                return false;
-                            }
-                            try self.emitLabel(head_label);
-                        }
-                    }
-                    var item_cursor: usize = 0;
-                    var range_cursor: usize = 0;
-                    for (case_body_ids.items, case_item_counts.items, case_range_counts.items) |case_body, count, range_count| {
-                        const case_label = self.plan.body_label.items[case_body];
-                        for (case_items.items[item_cursor..][0..count]) |item| {
-                            const cmp = try self.writer.appendCmpEq(switch_operand, item);
-                            const miss_label = self.next_label;
-                            self.next_label += 1;
-                            try self.body.appendSlice(self.gpa, &.{
-                                cmp,
-                                try self.writer.appendZCondBr(cmp.toRef(), case_label, miss_label),
-                            });
-                            try self.emitLabel(miss_label);
-                        }
-                        item_cursor += count;
-                        // A range case is an inclusive interval, so it takes two comparisons the
-                        // case label sees as one condition: the same chain shape as an item, with
-                        // the conjunction standing in for the equality. Emitting one comparison
-                        // per range and leaving the case order alone keeps first-match-wins.
-                        for (case_ranges.items[range_cursor..][0..range_count]) |range| {
-                            const cmp_lo = try self.writer.appendCmpGte(switch_operand, range[0]);
-                            const cmp_hi = try self.writer.appendCmpLte(switch_operand, range[1]);
-                            const both = try self.writer.appendBoolAnd(cmp_lo.toRef(), cmp_hi.toRef());
-                            const miss_label = self.next_label;
-                            self.next_label += 1;
-                            try self.body.appendSlice(self.gpa, &.{
-                                cmp_lo,
-                                cmp_hi,
-                                both,
-                                try self.writer.appendZCondBr(both.toRef(), case_label, miss_label),
-                            });
-                            try self.emitLabel(miss_label);
-                        }
-                        range_cursor += range_count;
-                    }
-                    try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
-                    for (case_body_ids.items) |case_body| {
-                        if (!try self.emitBody(case_body, join)) return false;
-                    }
-                    if (!try self.emitBody(else_body_id, join)) return false;
+                    if (!try self.emitSwitch(inst, join)) return false;
                     return true;
                 },
                 .switch_dispatch => {
