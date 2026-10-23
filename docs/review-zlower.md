@@ -1891,6 +1891,10 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `a247dac7` | D1 根因处置 | 10 个 Part banner 改语义小节名（剩 9 个空号，导航图仍在列它们；而那套编号已无任何引用者）；新增门 `check-section-map.sh`（闸 22 → 23），导航图 ↔ banner 内容与顺序、重名、空节三项可检 |
 | `2db36e6d` | D103 | 退役旧 lowering 路时删光 `Survey.isLive` 的六个调用点却留下方法（4 行）与两处 doc 指针；尺寸普查测得 243 个函数里唯一零引用者；候选：删方法＋改 doc（与 `emitPlan` 切分同批重建） |
 | `7c8a0259` | D104 | 系统 `zig fmt` 把 13 处 `.@"z_call"` 去引号 ⇒ 构建在 `Zir.zig`／`ZonGen.zig` 解析失败；改用 `./zig fmt`（fork 关键字表）；同笔修掉 `Walker` 成员体 450 行的 4 格偏差（自 `2096951c`）；`check-build-config.sh` 改用 `$ROOT_DIR/zig` |
+| `13727253` | D103 | 删除零引用的 `Survey.isLive`（4 行）与只被它读的 `orig_inst_count` 字段；`body_of.reset` 容量就地取 `sema.air_instructions.len` |
+| `9fdbe239` | 拆分 | `emitPlan` 1,134 → 957：`PlanTables` ＋ `planTables`（站位解码 / 交付策略 / 容器表 / 存储表） |
+| `53682685` | 拆分 | `emitPlan` 957 → 750：`Layout.init` ＋ `childSlotSummary`（帧布局与“谁不占帧”的判定） |
+| `df1e5f07` | 拆分 ＋ D105 | `emitPlan` 750 → 634：`rewriteFunctionStorage`；同笔修 `audit-borrows.py` 把参数当返回的误报（只读返回类型，三份变异验证） |
 
 **2026-10-23 补表（第一轮 20 条，逐条考古）**：D94 说这 20 条“只有批次名”，而批次名在 git 里不可检索。
 逐条核到提交后，真正的结构是：**20 条落在 4 笔提交上**——缺陷不在修复本身，而在“批次 → 提交”这层映射
@@ -4691,6 +4695,12 @@ CMake 只在非空时追加（`if(NOT "${ZIG_STAGE3_VERSION_METADATA}" STREQUAL 
 **候选**：删掉方法并改写两处 doc（4 行方法 ＋ 2 行注释）；代价是一笔源码改动 ⇒ 重建 ＋ 四条腿。未做，
 与 `emitPlan` 切分（同需重建）一起排。
 
+**2026-10-23 处置（`13727253`）**：方法删除；随之失效的是 `orig_inst_count` 字段——它唯一的读者就是
+`isLive`（用于区分 Sema 时代下标与本次 pass 自己追加的指令），而剩下的唯一用途是 `body_of.reset` 的
+容量提示，就地取 `sema.air_instructions.len` 即可，所以字段与那两句 “see isLive” 的 doc 一起删掉，
+不留下指向空处的指针。四条腿：tests **558/558**、reject **70/70 ＋ 23 闸**、unit **69/69**、probe
+`perf-` **8/8**（指纹 `076a2d4c…`）。
+
 ## D104 用系统 `zig fmt` 格式化 fork 源码会把树弄坏（`z_call` 是关键字的后果）· 工具 · 中危
 
 **症状**：用 `zig`（PATH 上的 stock 0.15.2）对 36 个 fork 源码跑 `zig fmt`，随后构建在
@@ -4720,6 +4730,22 @@ CMake 只在非空时追加（`if(NOT "${ZIG_STAGE3_VERSION_METADATA}" STREQUAL 
 **副作用**：`z_lower.zig` 的 1,312 行格式化（含 450 行重缩进）使本档与台账里记录的行号整体偏移，
 `z_lower.zig` 相关行号最多 +280（改名 +24、格式化 +256）。引用行号一律以现树 `grep -n` 为准；
 记录里的行号是写下时的树。
+
+## D105 借出审计把“参数是 body slice”当成“返回 body slice” · 工具（门自误报） · 低危
+
+**症状**：拆分 `emitPlan` 时新建 `rewriteFunctionStorage(…, main: []const Air.Inst.Index, …)`，拒降腿
+报 `slice_return CHECK! line@9168 rewriteFunctionStorage: body borrow returned as a slice`，但该函数
+返回 `bool`。
+
+**机理**：`audit-borrows.py` 的 `slice_return` 用 `\)\s*[^;{]*\??\[\]const Air\.Inst\.Index` 搜**整个签名**，
+而签名里只要有一个泛型实参列表以 `)` 结束（`std.ArrayListUnmanaged(Air.Inst.Index)`），其后的
+`main: []const Air.Inst.Index` 就整段匹配上。规则本意是“不得把借来的 body 交还出去”——参数是调用方
+仍持有的借用，真正危险的是返回值。同理 `carrier_slice` 也只该看返回类型。
+
+**处置（`df1e5f07`）**：两处改为只读**返回类型**（从参数列表的闭合括号之后算起，括号深度计数）。
+三份变异副本验证有牙：`a-slice-return` ⇒ `slice_return CHECK! … leakSlice`；`b-carrier-return` ⇒
+`carrier_slice CHECK! … leakCarrier`；`c-slice-param` ⇒ 0 findings（即本次误报的形状已被正确地忽略）。
+实树 `audit done: 0 findings (61 impure scopes)`。
 
 ## U54 记录（本机：z 栈三条承重结论的对账 ＋ 保留字段护栏的声称逐条实测）
 
