@@ -4,8 +4,9 @@
 A bad batch rename is indistinguishable from a working one until much later, so this tool is
 deliberately strict and refuses to write unless every invariant below holds:
 
-  * each old name must be declared in the target file (`fn`/`const`/`var`, optionally `pub`)
-    unless --allow-undeclared is given (cross-file call sites are not declarations);
+  * each old name must be declared in the target file (`fn`/`const`/`var`, optionally `pub` and
+    one of `inline`/`noinline`/`extern`/`export`) unless --allow-undeclared is given (cross-file
+    call sites are not declarations);
   * each old name must occur at least once, and no new name may occur anywhere in the file
     (no collision with an existing symbol or a half-finished rename);
   * no new name may be a Zig keyword, and both sides must look like identifiers;
@@ -91,7 +92,7 @@ def parse_map(entries):
 
 
 def declared(text, name):
-    return re.search(r"(?m)^\s*(?:pub\s+)?(?:fn|const|var)\s+" + re.escape(name) + r"\b", text) is not None
+    return re.search(r"(?m)^\s*(?:pub\s+)?(?:inline\s+|noinline\s+|extern\s+|export\s+)?(?:fn|const|var)\s+" + re.escape(name) + r"\b", text) is not None
 
 
 def rewrite(text, name, replacement):
