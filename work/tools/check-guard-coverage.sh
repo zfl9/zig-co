@@ -16,9 +16,10 @@
 # AstGen syntax gates and the Sema semantic gates), kept when the text names a z surface and
 # contains a space, so bare tag spellings like "z_call" are not mistaken for messages. A z surface
 # is either a primitive (`z_fn`, `z_call`, `@yield`, `@spawn`, `@resume`, `@cancel`, `@task`,
-# `@Task`) or the context type (`ZTaskContext`): the two hook validators report against the
-# declaration the user wrote, so their messages name the field family and no primitive, and the
-# earlier vocabulary walked straight past them -- three of them shipped with no pin at all. assertAlways invariant messages are deliberately out of scope: they are
+# `@Task`), the context type (`ZTaskContext`), or the declarations the primitives read
+# (`std.ztask`): the hook validators report against the field family, and the `@Task()`/`ActorRet`
+# chain reports against the std module, so a vocabulary that only knew primitives walked straight
+# past both families. assertAlways invariant messages are deliberately out of scope: they are
 # internal backstops, not user-facing guards, and no case can reach them by design.
 #
 # Coverage: a guard is covered when some `// error:` annotation contains its text -- the same
@@ -45,6 +46,7 @@ GUARD_SOURCES=(
     "$ROOT_DIR/work/zig-src/src/Sema.zig"
 )
 CASE_DIR="$ROOT_DIR/tests-reject"
+POSITIVE_DIR="$ROOT_DIR/tests"
 ALLOWLIST="$SCRIPT_DIR/guard-coverage-allowlist.txt"
 
 VERBOSE=no
@@ -89,7 +91,7 @@ guard_literals() {
 
 # z-surface messages only, one line per distinct message (first site wins).
 guard_inventory() {
-    guard_literals | grep -E $'\t.*(z_fn|z_call|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task|@Task|ZTaskContext)' \
+    guard_literals | grep -E $'\t.*(z_fn|z_call|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task|@Task|ZTaskContext|std[.]ztask)' \
         | LC_ALL=C sort -u -t$'\t' -k2,2
 }
 
@@ -129,6 +131,21 @@ verify_allowlist_pins() {
                 pin_failures=$((pin_failures + 1))
             fi
         done < <(grep -oE 'pin: tests-reject/[A-Za-z0-9_.-]+\.zig' <<< "$line" | sed 's/^pin: //')
+        # A positive case can be the pin too: it asserts the invariant the guard is a backstop for,
+        # so if the invariant moved the positive case fails first. It has to carry an assertion,
+        # otherwise deleting the body would leave the pin looking intact.
+        while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            pins=$((pins + 1))
+            pin_count=$((pin_count + 1))
+            if [ ! -f "$POSITIVE_DIR/$(basename "$path")" ]; then
+                echo "allowlist pin: FAIL -- ${path} does not exist (entry: ${message})" >&2
+                pin_failures=$((pin_failures + 1))
+            elif ! grep -qE '@panic|expect' "$POSITIVE_DIR/$(basename "$path")"; then
+                echo "allowlist pin: FAIL -- ${path} carries no assertion (entry: ${message})" >&2
+                pin_failures=$((pin_failures + 1))
+            fi
+        done < <(grep -oE 'pin: tests/[A-Za-z0-9_.-]+\.zig' <<< "$line" | sed 's/^pin: //')
         while IFS= read -r path; do
             [ -n "$path" ] || continue
             pins=$((pins + 1))
