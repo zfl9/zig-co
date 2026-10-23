@@ -8897,6 +8897,268 @@ fn planTables(
     return tables;
 }
 
+/// The shared child-frame slot: one child is done before its parent proceeds, so stations never
+/// overlap and a single slot serves them all. Its size is the largest child frame and its alignment
+/// the strictest among them; a leaf has no station, so the slot is absent rather than empty.
+const ChildSlot = struct {
+    ty: ?Type = null,
+    alignment: InternPool.Alignment = .none,
+};
+
+fn childSlotSummary(pt: Zcu.PerThread, site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite)) ChildSlot {
+    const zcu = pt.zcu;
+    var child = ChildSlot{};
+    var site_it = site_of.valueIterator();
+    while (site_it.next()) |site| {
+        child.ty = maxUnionTy(child.ty, site.child_ty, zcu);
+        child.alignment = child.alignment.max(site.child_ty.abiAlignment(zcu));
+    }
+    return child;
+}
+
+/// The frame the emitter addresses, in the group order it depends on (pc, params, locals, spills,
+/// child), plus the values that never need a frame slot at all: a container result or a station
+/// result whose reads all stay in the run that produces it becomes an entry-zone alloca, because
+/// the frame's reason to exist -- surviving a suspension -- does not apply to it. Deciding that and
+/// laying the frame out happen together, since the decision is what asks for the slots.
+const Layout = struct {
+    frame: FrameLayout = .{},
+    frame_ty: Type = undefined,
+    alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    station_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+    block_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+    yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+
+    fn init(
+        pt: Zcu.PerThread,
+        sema: *Sema,
+        tables: *PlanTables,
+        plan: *const FlatPlan,
+        order_walk: *const OrderWalk,
+        spill: *SpillPlan,
+        user_args: std.ArrayListUnmanaged(Air.Inst.Index),
+        loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index),
+        child: ChildSlot,
+        writer: *LowerWriter,
+        z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
+    ) Zcu.SemaError!Layout {
+        const zcu = pt.zcu;
+        const gpa = sema.gpa;
+        var layout = Layout{};
+        errdefer layout.deinit(gpa);
+        const frame = &layout.frame;
+        try frame.appendPc(gpa, plan.pc_ty);
+        for (user_args.items) |arg_inst| {
+            try frame.appendParam(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
+        }
+        // A loop switch keeps its operand in the frame: the head dispatch loads the slot, and every
+        // `switch_dispatch` stores the next operand there before handing control back. The slot is
+        // what carries that operand across the back edge, a suspension inside a case body included,
+        // so it cannot take the entry-zone alloca tier a same-run container result uses. A
+        // zero-width operand (`switch (@as(void, {}))`) has nothing to carry across that edge: it
+        // gets no slot, so the head emits neither a store nor a load and a re-dispatch only
+        // branches back.
+        for (loop_switch_insts.items) |inst| {
+            const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
+            if (operand_ty.abiSize(zcu) == 0) continue;
+            const slot = try frame.appendLocal(gpa, operand_ty.toIntern());
+            try tables.loop_switch_slot.put(gpa, inst, slot);
+        }
+        // A value container takes the same ladder as a station result: writes and reads that share
+        // one run need no frame space, so the slot becomes an entry-zone alloca instead. The
+        // alloca is issued here and appended once, and the reader below takes it as it is.
+        {
+            var walker = RefReader{ .sema = sema };
+            for (tables.value_blocks.items) |inst| {
+                const block_ty = dataOf(sema, inst).ty_pl.ty.toType();
+                if (try blockStaysOnStack(
+                    sema,
+                    order_walk,
+                    &walker,
+                    plan.unreported_ref,
+                    &tables.pseudo_target,
+                    inst,
+                )) {
+                    const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, block_ty));
+                    try z_main.append(gpa, alloc_idx);
+                    try layout.block_stack.put(gpa, inst, alloc_idx);
+                    continue;
+                }
+                const slot = try frame.appendLocal(gpa, block_ty.toIntern());
+                try tables.block_slot.put(gpa, inst, slot);
+            }
+        }
+        // On-demand promotion: a local whose accesses stay inside the segment that defines it
+        // needs no frame space, because no suspension can outlive it. The decision
+        // leans conservative -- anything the visitor cannot see or classify puts the local back in
+        // the frame -- and the count below is the measurement that judges it.
+        {
+            var walker = RefReader{ .sema = sema };
+            var stack_resident: u32 = 0;
+            for (tables.alloc_insts.items) |inst| {
+                var demote: AllocDemote = .no_segment;
+                if (!try allocStaysOnStack(
+                    sema,
+                    order_walk,
+                    &walker,
+                    plan.unreported_ref,
+                    inst,
+                    &tables.site_of,
+                    &demote,
+                )) {
+                    log.debug("alloc demote: reason={s}", .{@tagName(demote)});
+                    continue;
+                }
+                try layout.alloc_stack.put(gpa, inst, {});
+                stack_resident += 1;
+            }
+            log.debug("alloc promotion: locals={d} stack_resident={d}", .{
+                tables.alloc_insts.items.len, stack_resident,
+            });
+        }
+        for (tables.alloc_insts.items) |inst| {
+            if (layout.alloc_stack.contains(inst)) continue;
+            const alloc_ty = dataOf(sema, inst).ty;
+            const local_ty = alloc_ty.childType(zcu);
+            const slot = try frame.appendLocal(gpa, local_ty.toIntern());
+            // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
+            // would honor it. The frame is that storage now, so the declaration travels with the
+            // slot. It says something new only when it exceeds what the local's type already asks
+            // for, and that is the only case worth recording.
+            const declared_align = alloc_ty.ptrAlignment(zcu);
+            if (declared_align.compare(.gt, local_ty.abiAlignment(zcu))) {
+                frame.requireSlotAlign(slot, declared_align);
+            }
+            try tables.alloc_slot.put(gpa, inst, slot);
+        }
+        // Delivery ladder: a station result reaches its consumer directly, or through a stack slot,
+        // or through a frame slot. The stack tier is the one whose reads all stay in the run that
+        // produces the result: the child writes there and the caller reads there inside one drive,
+        // so the frame's reason to exist, surviving a suspension, does not apply. The alloca sits in
+        // the entry zone, which dominates every continuation (a re-drive is a fresh call that runs
+        // that zone again), so the pointer a child receives is always the one this drive allocated;
+        // a child that suspends and resumes takes the fresh pointer from the result argument of its
+        // next call.
+        {
+            var walker = RefReader{ .sema = sema };
+            for (tables.station_slot_req.items) |pseudo| {
+                if (!try pseudoReadsStayInRun(
+                    sema,
+                    order_walk,
+                    &walker,
+                    plan.unreported_ref,
+                    pseudo,
+                )) continue;
+                const pseudo_site = tables.site_of.get(pseudo).?;
+                const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, pseudo_site.child_r_ty));
+                try z_main.append(gpa, alloc_idx);
+                try layout.station_stack.put(gpa, pseudo, alloc_idx);
+            }
+        }
+        for (tables.station_slot_req.items) |pseudo| {
+            if (layout.station_stack.contains(pseudo)) continue;
+            const pseudo_site = tables.site_of.get(pseudo).?;
+            const slot = try frame.appendLocal(gpa, pseudo_site.child_r_ty.toIntern());
+            try tables.station_slot.put(gpa, pseudo, slot);
+        }
+        // Delivery census (diagnostic): how each station result reaches its consumer, by tier, and
+        // what each tier costs in bytes of the result type. The stack count is the number of results
+        // that left the frame, so the two byte counts size what the ladder bought.
+        {
+            var stack_bytes: u64 = 0;
+            var frame_bytes: u64 = 0;
+            for (tables.station_slot_req.items) |pseudo| {
+                const slot_bytes = try tables.site_of.get(pseudo).?.child_r_ty.abiSizeSema(pt);
+                if (layout.station_stack.contains(pseudo)) {
+                    stack_bytes += slot_bytes;
+                } else {
+                    frame_bytes += slot_bytes;
+                }
+            }
+            log.debug("station delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+                tables.pseudo_target.count(), layout.station_stack.count(), tables.station_slot.count(), stack_bytes, frame_bytes,
+            });
+        }
+        // Value-container census (diagnostic): which tier each container slot took, and what each
+        // tier costs in bytes of the delivered type. A container whose writes and reads share one
+        // run leaves the frame the way a station result does.
+        {
+            var stack_bytes: u64 = 0;
+            var frame_bytes: u64 = 0;
+            for (tables.value_blocks.items) |inst| {
+                const slot_bytes = try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
+                if (layout.block_stack.contains(inst)) {
+                    stack_bytes += slot_bytes;
+                } else {
+                    frame_bytes += slot_bytes;
+                }
+            }
+            log.debug("value block slot: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+                layout.block_stack.count(), tables.block_slot.count(), stack_bytes, frame_bytes,
+            });
+        }
+        // A yield's resume value takes the same ladder the station results and the container slots
+        // take. The driver writes the argument into the task's payload before dispatching, so a read
+        // that happens before the next suspension reads it in place and needs no slot at all: there
+        // the payload is the slot. A read that crosses a further suspension reads a slot in the frame
+        // that the rejoin arm fills, because a copy is the only thing that outlives the payload.
+        {
+            var walker = RefReader{ .sema = sema };
+            for (tables.yield_slot_req.items) |inst| {
+                const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
+                if (try pseudoReadsStayInRun(
+                    sema,
+                    order_walk,
+                    &walker,
+                    plan.unreported_ref,
+                    inst,
+                )) {
+                    try layout.yield_direct.put(gpa, inst, {});
+                    continue;
+                }
+                const slot = try frame.appendLocal(gpa, yield_ty.toIntern());
+                try tables.yield_slot.put(gpa, inst, slot);
+            }
+        }
+        // Yield-slot census (diagnostic): which tier each resume value took, and how many bytes of the
+        // resume type each tier carries. The direct tier needs no frame space, so its byte count is
+        // the traffic it keeps out of the frame.
+        {
+            var direct_bytes: u64 = 0;
+            var frame_bytes: u64 = 0;
+            for (tables.yield_slot_req.items) |inst| {
+                const slot_bytes = try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
+                if (layout.yield_direct.contains(inst)) {
+                    direct_bytes += slot_bytes;
+                } else {
+                    frame_bytes += slot_bytes;
+                }
+            }
+            log.debug("yield slot: direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+                layout.yield_direct.count(), tables.yield_slot.count(), direct_bytes, frame_bytes,
+            });
+        }
+        for (spill.defs.items) |def| {
+            const slot = try frame.appendSpill(gpa, spill.ty_of.get(def).?.toIntern());
+            try spill.slot_of.put(gpa, def, slot);
+        }
+        if (child.ty) |child_ty| {
+            const slot = try frame.appendChild(gpa, child_ty.toIntern());
+            frame.requireSlotAlign(slot, child.alignment);
+        }
+        layout.frame_ty = try frame.tupleType(gpa, pt);
+        return layout;
+    }
+
+    fn deinit(self: *Layout, gpa: std.mem.Allocator) void {
+        self.frame.deinit(gpa);
+        self.alloc_stack.deinit(gpa);
+        self.station_stack.deinit(gpa);
+        self.block_stack.deinit(gpa);
+        self.yield_direct.deinit(gpa);
+    }
+};
+
 fn emitPlan(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -9045,22 +9307,6 @@ fn emitPlan(
         &spill,
         decline,
     )) return false;
-    // One shared child slot: a child is done before its parent proceeds, so stations never
-    // overlap. The slot is sized for the largest child frame and every station re-derives its own
-    // frame pointer by bitcast, so a body may call children whose frames differ. The slot also
-    // carries the strictest alignment among those children, so a frame that asks for more than the
-    // largest one does still lands on its own boundary. A leaf has no station at all, so the union
-    // is absent rather than empty.
-    var child_slot_align: InternPool.Alignment = .none;
-    const child_ty_max: ?Type = blk: {
-        var max_child: ?Type = null;
-        var site_it = site_of.valueIterator();
-        while (site_it.next()) |site| {
-            max_child = maxUnionTy(max_child, site.child_ty, zcu);
-            child_slot_align = child_slot_align.max(site.child_ty.abiAlignment(zcu));
-        }
-        break :blk max_child;
-    };
     // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: its operand lives
     // in an AIR slot that the dispatch writes back, so the lowering gives that operand a frame slot
     // of its own. The containers come from every body the survey tabled -- a drain holds one too --
@@ -9079,218 +9325,27 @@ fn emitPlan(
     var writer = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
-    var frame = FrameLayout{};
-    defer frame.deinit(gpa);
-    var alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
-    defer alloc_stack.deinit(gpa);
-    var station_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
-    defer station_stack.deinit(gpa);
-    var block_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
-    defer block_stack.deinit(gpa);
-    var yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
-    defer yield_direct.deinit(gpa);
-    const frame_ty: Type = blk: {
-        try frame.appendPc(gpa, plan.pc_ty);
-        for (user_args.items) |arg_inst| {
-            try frame.appendParam(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
-        }
-        // A loop switch keeps its operand in the frame: the head dispatch loads the slot, and every
-        // `switch_dispatch` stores the next operand there before handing control back. The slot is
-        // what carries that operand across the back edge, a suspension inside a case body included,
-        // so it cannot take the entry-zone alloca tier a same-run container result uses. A
-        // zero-width operand (`switch (@as(void, {}))`) has nothing to carry across that edge: it
-        // gets no slot, so the head emits neither a store nor a load and a re-dispatch only
-        // branches back.
-        for (loop_switch_insts.items) |inst| {
-            const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
-            if (operand_ty.abiSize(zcu) == 0) continue;
-            const slot = try frame.appendLocal(gpa, operand_ty.toIntern());
-            try loop_switch_slot.put(gpa, inst, slot);
-        }
-        // A value container takes the same ladder as a station result: writes and reads that share
-        // one run need no frame space, so the slot becomes an entry-zone alloca instead. The
-        // alloca is issued here and appended once, and the reader below takes it as it is.
-        {
-            var walker = RefReader{ .sema = sema };
-            for (value_blocks.items) |inst| {
-                const block_ty = dataOf(sema, inst).ty_pl.ty.toType();
-                if (try blockStaysOnStack(
-                    sema,
-                    &order_walk,
-                    &walker,
-                    plan.unreported_ref,
-                    pseudo_target,
-                    inst,
-                )) {
-                    const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, block_ty));
-                    try z_main.append(gpa, alloc_idx);
-                    try block_stack.put(gpa, inst, alloc_idx);
-                    continue;
-                }
-                const slot = try frame.appendLocal(gpa, block_ty.toIntern());
-                try block_slot.put(gpa, inst, slot);
-            }
-        }
-        // On-demand promotion: a local whose accesses stay inside the segment that defines it
-        // needs no frame space, because no suspension can outlive it. The decision
-        // leans conservative -- anything the visitor cannot see or classify puts the local back in
-        // the frame -- and the count below is the measurement that judges it.
-        {
-            var walker = RefReader{ .sema = sema };
-            var stack_resident: u32 = 0;
-            for (alloc_insts.items) |inst| {
-                var demote: AllocDemote = .no_segment;
-                if (!try allocStaysOnStack(
-                    sema,
-                    &order_walk,
-                    &walker,
-                    plan.unreported_ref,
-                    inst,
-                    site_of,
-                    &demote,
-                )) {
-                    log.debug("alloc demote: reason={s}", .{@tagName(demote)});
-                    continue;
-                }
-                try alloc_stack.put(gpa, inst, {});
-                stack_resident += 1;
-            }
-            log.debug("alloc promotion: locals={d} stack_resident={d}", .{
-                alloc_insts.items.len, stack_resident,
-            });
-        }
-        for (alloc_insts.items) |inst| {
-            if (alloc_stack.contains(inst)) continue;
-            const alloc_ty = dataOf(sema, inst).ty;
-            const local_ty = alloc_ty.childType(zcu);
-            const slot = try frame.appendLocal(gpa, local_ty.toIntern());
-            // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
-            // would honor it. The frame is that storage now, so the declaration travels with the
-            // slot. It says something new only when it exceeds what the local's type already asks
-            // for, and that is the only case worth recording.
-            const declared_align = alloc_ty.ptrAlignment(zcu);
-            if (declared_align.compare(.gt, local_ty.abiAlignment(zcu))) {
-                frame.requireSlotAlign(slot, declared_align);
-            }
-            try alloc_slot.put(gpa, inst, slot);
-        }
-        // Delivery ladder: a station result reaches its consumer directly, or through a stack slot,
-        // or through a frame slot. The stack tier is the one whose reads all stay in the run that
-        // produces the result: the child writes there and the caller reads there inside one drive,
-        // so the frame's reason to exist, surviving a suspension, does not apply. The alloca sits in
-        // the entry zone, which dominates every continuation (a re-drive is a fresh call that runs
-        // that zone again), so the pointer a child receives is always the one this drive allocated;
-        // a child that suspends and resumes takes the fresh pointer from the result argument of its
-        // next call.
-        {
-            var walker = RefReader{ .sema = sema };
-            for (station_slot_req.items) |pseudo| {
-                if (!try pseudoReadsStayInRun(
-                    sema,
-                    &order_walk,
-                    &walker,
-                    plan.unreported_ref,
-                    pseudo,
-                )) continue;
-                const pseudo_site = site_of.get(pseudo).?;
-                const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, pseudo_site.child_r_ty));
-                try z_main.append(gpa, alloc_idx);
-                try station_stack.put(gpa, pseudo, alloc_idx);
-            }
-        }
-        for (station_slot_req.items) |pseudo| {
-            if (station_stack.contains(pseudo)) continue;
-            const pseudo_site = site_of.get(pseudo).?;
-            const slot = try frame.appendLocal(gpa, pseudo_site.child_r_ty.toIntern());
-            try station_slot.put(gpa, pseudo, slot);
-        }
-        // Delivery census (diagnostic): how each station result reaches its consumer, by tier, and
-        // what each tier costs in bytes of the result type. The stack count is the number of results
-        // that left the frame, so the two byte counts size what the ladder bought.
-        {
-            var stack_bytes: u64 = 0;
-            var frame_bytes: u64 = 0;
-            for (station_slot_req.items) |pseudo| {
-                const slot_bytes = try site_of.get(pseudo).?.child_r_ty.abiSizeSema(pt);
-                if (station_stack.contains(pseudo)) {
-                    stack_bytes += slot_bytes;
-                } else {
-                    frame_bytes += slot_bytes;
-                }
-            }
-            log.debug("station delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-                pseudo_target.count(), station_stack.count(), station_slot.count(), stack_bytes, frame_bytes,
-            });
-        }
-        // Value-container census (diagnostic): which tier each container slot took, and what each
-        // tier costs in bytes of the delivered type. A container whose writes and reads share one
-        // run leaves the frame the way a station result does.
-        {
-            var stack_bytes: u64 = 0;
-            var frame_bytes: u64 = 0;
-            for (value_blocks.items) |inst| {
-                const slot_bytes = try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
-                if (block_stack.contains(inst)) {
-                    stack_bytes += slot_bytes;
-                } else {
-                    frame_bytes += slot_bytes;
-                }
-            }
-            log.debug("value block slot: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-                block_stack.count(), block_slot.count(), stack_bytes, frame_bytes,
-            });
-        }
-        // A yield's resume value takes the same ladder the station results and the container slots
-        // take. The driver writes the argument into the task's payload before dispatching, so a read
-        // that happens before the next suspension reads it in place and needs no slot at all: there
-        // the payload is the slot. A read that crosses a further suspension reads a slot in the frame
-        // that the rejoin arm fills, because a copy is the only thing that outlives the payload.
-        {
-            var walker = RefReader{ .sema = sema };
-            for (yield_slot_req.items) |inst| {
-                const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-                if (try pseudoReadsStayInRun(
-                    sema,
-                    &order_walk,
-                    &walker,
-                    plan.unreported_ref,
-                    inst,
-                )) {
-                    try yield_direct.put(gpa, inst, {});
-                    continue;
-                }
-                const slot = try frame.appendLocal(gpa, yield_ty.toIntern());
-                try yield_slot.put(gpa, inst, slot);
-            }
-        }
-        // Yield-slot census (diagnostic): which tier each resume value took, and how many bytes of the
-        // resume type each tier carries. The direct tier needs no frame space, so its byte count is
-        // the traffic it keeps out of the frame.
-        {
-            var direct_bytes: u64 = 0;
-            var frame_bytes: u64 = 0;
-            for (yield_slot_req.items) |inst| {
-                const slot_bytes = try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
-                if (yield_direct.contains(inst)) {
-                    direct_bytes += slot_bytes;
-                } else {
-                    frame_bytes += slot_bytes;
-                }
-            }
-            log.debug("yield slot: direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
-                yield_direct.count(), yield_slot.count(), direct_bytes, frame_bytes,
-            });
-        }
-        for (spill.defs.items) |def| {
-            const slot = try frame.appendSpill(gpa, spill.ty_of.get(def).?.toIntern());
-            try spill.slot_of.put(gpa, def, slot);
-        }
-        if (child_ty_max) |child_ty| {
-            const slot = try frame.appendChild(gpa, child_ty.toIntern());
-            frame.requireSlotAlign(slot, child_slot_align);
-        }
-        break :blk try frame.tupleType(gpa, pt);
-    };
+    const child = childSlotSummary(pt, &tables.site_of);
+    var layout = try Layout.init(
+        pt,
+        sema,
+        &tables,
+        &plan,
+        &order_walk,
+        &spill,
+        user_args,
+        loop_switch_insts,
+        child,
+        &writer,
+        &z_main,
+    );
+    defer layout.deinit(gpa);
+    const frame = &layout.frame;
+    const frame_ty = layout.frame_ty;
+    const alloc_stack = &layout.alloc_stack;
+    const station_stack = &layout.station_stack;
+    const block_stack = &layout.block_stack;
+    const yield_direct = &layout.yield_direct;
     // The census below slices the slot list by the recorded group boundaries and every frame
     // access is derived from them, so the boundaries are checked against the list before either
     // reads them.
@@ -9373,10 +9428,10 @@ fn emitPlan(
         if (tag == .z_spawn) spawn_sites += 1;
     }
     if (spawn_sites != 0) {
-        var layout = try LayoutSignature.capture(gpa, @intCast(sema.air_instructions.len), &plan, &spill);
-        defer layout.deinit(gpa);
+        var signature = try LayoutSignature.capture(gpa, @intCast(sema.air_instructions.len), &plan, &spill);
+        defer signature.deinit(gpa);
         try expandSpawn(pt, sema, decline);
-        if (sema.air_instructions.len != layout.inst_count) {
+        if (sema.air_instructions.len != signature.inst_count) {
             var carried_tries = plan.try_lowered;
             defer carried_tries.deinit(gpa);
             plan.try_lowered = .empty;
@@ -9409,11 +9464,11 @@ fn emitPlan(
             if (!try planWalk(pt, sema, &survey, &plan, &order_walk, &spill, decline)) return false;
             spill.slot_of = carried_slots;
             carried_slots = .empty;
-            try layout.verify(pt, &plan, &spill, &order_walk, .{
-                .alloc_stack = &alloc_stack,
-                .station_stack = &station_stack,
-                .block_stack = &block_stack,
-                .yield_direct = &yield_direct,
+            try signature.verify(pt, &plan, &spill, &order_walk, .{
+                .alloc_stack = alloc_stack,
+                .station_stack = station_stack,
+                .block_stack = block_stack,
+                .yield_direct = yield_direct,
             });
         }
     }
@@ -9775,7 +9830,7 @@ fn emitPlan(
         .frame_access = frame_access,
         .result_ptr = result_ptr,
         .result_ty = result_ty,
-        .child_ty = child_ty_max,
+        .child_ty = child.ty,
         .task_arg_ref = task_arg.toRef(),
         .child_slot = child_slot,
         .done_id = plan.label_count,
@@ -9785,15 +9840,15 @@ fn emitPlan(
         .site_of = site_of,
         .block_slot = block_slot,
         .station_slot = station_slot,
-        .station_stack = &station_stack,
-        .block_stack = &block_stack,
+        .station_stack = station_stack,
+        .block_stack = block_stack,
         .pseudo_target = pseudo_target,
         .dropped_store = dropped_store,
-        .alloc_stack = &alloc_stack,
+        .alloc_stack = alloc_stack,
         .body = z_main,
         .value_free_yields = value_free_yields,
         .yield_slot = yield_slot,
-        .yield_direct = &yield_direct,
+        .yield_direct = yield_direct,
         .loop_switch_ptr = loop_switch_ptr,
         .def_store = &def_store,
         .use_loads = &use_loads,
