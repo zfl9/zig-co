@@ -49,6 +49,10 @@ fi
 # the flag and its two `VerifierPass` sites are checked as source shape
 # (work/tools/check-ir-verifier.sh).
 "$SCRIPT_DIR/tools/check-ir-verifier.sh" || status=1
+# The fork's build-system stance, which no test can see: a stage3 built with every backend passes
+# the same suite as the slimmed one, and the mismatched option pair only surfaces in a hand
+# invocation (work/tools/check-build-config.sh).
+"$SCRIPT_DIR/tools/check-build-config.sh" || status=1
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.
