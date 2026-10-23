@@ -557,7 +557,7 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 1. Sema `zGetTaskInfo`：Task 合成加第 4 字段（类型上式）。
 2. pass spawn 展开：init 序列加 entry store（callee 符号→擦除→store）。
-3. pass drive 合成（`driveActorInner`）：callee 来源由"同体 spawn 链反查"改为"task.entry load"。
+3. pass drive 合成（`emitDriveSequence`）：callee 来源由"同体 spawn 链反查"改为"task.entry load"。
    同体链可退化为断言/优化（entry 恒对得上），跨函数即通。
 4. Sema：用户 store `.entry` 拦截（clean error，有定位）。
 5. 零改动：`z_task_field_*` 常量、frame 版式、spawn_alloc（`@sizeOf` 自动计入 +1 ptr）、

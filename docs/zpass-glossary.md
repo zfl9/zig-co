@@ -10,7 +10,7 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | leaf / comp | z_fn 体的两种**语义**形（leaf 只含 `@yield`，comp 只含 `z_call`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 z_fn lowering 路吃下全部形状 | `ZFnRecord.lowered` |
-| drive | 相一（展开）：resume/cancel 合成（actor 驱动帧） | `driveActorInner` / `expandDrive` |
+| drive | 相一（展开）：resume/cancel 合成（actor 驱动帧） | `emitDriveSequence` / `expandDrive` |
 | spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 
 ## 结构概念

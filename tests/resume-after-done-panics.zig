@@ -1,6 +1,6 @@
 const std = @import("std");
 
-// The drive guard (z_lower.zig driveActorInner) admits only a `.yielded` task, so resuming a
+// The drive guard (z_lower.zig emitDriveSequence) admits only a `.yielded` task, so resuming a
 // finished one is a use-after-terminal: the pass must turn it into a safety panic
 // (`panic.reachedUnreachable`) in Debug/ReleaseSafe. This pins the positive path -- the panic
 // has to actually fire, and only after `.done` was reached -- so a refactor that silently

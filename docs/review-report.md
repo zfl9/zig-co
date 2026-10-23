@@ -229,7 +229,7 @@
      comp-legacy 审计对象已随旧路退役消失 ✓（Q-04 节）；帧字节基线已按提升后口径重打 ✓（`zpass-perf-baseline.md`）；
      `log.debug` 有意不做 ✓（是普查依赖的常备诊断）；**垃圾 pc 校验免做** ✓ —— 前置（有界索引派发）已满足，
      但触发面已结构性消失：pc 只由 pass 写（`@resume`/`@cancel` 不收 pc），重驱动有终态守卫
-     （`driveActorInner` 只放行 `.yielded`，其余态（`.spawning`/`.resuming`/`.done`/`.canceled`）走 `reached_unreachable`
+     （`emitDriveSequence` 只放行 `.yielded`，其余态（`.spawning`/`.resuming`/`.done`/`.canceled`）走 `reached_unreachable`
      安全 panic；`resume-after-done.zig`、`resume-after-done-panics.zig`、`cancel-after-done.zig` 钉住），
      越界 pc 至多选到分派 else 臂（安全构建 panic，ReleaseFast 是 `unreach`，与上游同语义）。
      zig-0.10.1 的 `gen_assert_resume_id` 针对的是“pc 可来自用户/间接跳转”的设计，本设计两者皆无 ⇒ 加了只会是死码。

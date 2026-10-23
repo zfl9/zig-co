@@ -14,7 +14,7 @@
 ## 方法与纪律
 
 - **单元切分**：每单元 300–700 行；大函数（`emitPlan` 1063 行、`expandSpawnOne` 441、泛型 `Walker` 431、
-  `driveActorInner` 239）先按其内部注释分段，再定为子单元。
+  `emitDriveSequence` 239）先按其内部注释分段，再定为子单元。
 - **覆盖判据**：单元读完 → 覆盖表标 ✅（附读到的提交）→ 结论写进本文件（"无发现"也要写）。
   没记录的读等于没读。
 - **十面镜子**（每单元重复）：① 边界（extra 偏移/切片长度/索引算术）② 读写对称（append↔decode）
@@ -43,7 +43,7 @@
 | U6 | 1805–2401 | 泛型 `Walker` + `RefWalker` | ✅ 已读 | `fa6dc949` |
 | U7 | 2402–2639 | `ZSnapshot` + assert 自校验族 | ✅ 已读 | `c0e96436` |
 | U8 | 2640–3164 | `InstTable`/`UsersIndex`、`Survey`、`expandDrive`、`decodeDriveChain` | ✅ 已读 | `dd5142a1` |
-| U9 | 3165–3403 | `driveActorInner` | ✅ 已读 | `c78bdf5e` |
+| U9 | 3165–3403 | `emitDriveSequence` | ✅ 已读 | `c78bdf5e` |
 | U10 | 3403–3784 | resume/cancel 展开（含 `expandCancelOne`） | ✅ 已读 | `9adc356a` |
 | U11 | 3785–3818 | `expandSpawn` 入口、`spawnSkip` | ✅ 已读 | `4c448dd0` |
 | U12 | 3819–4260 | `expandSpawnOne` | ✅ 已读 | `413f1368` |
@@ -1227,7 +1227,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 本单元的探针找工作花了两次试错（`const` 常量把 switch comptime 折叠、`var` 未变更被拒）—— 形状探针必须让分支值**运行期**可见，
   否则测的不是目标形状（已写进探针注释与 README）。
 
-### U9（3165–3403）`driveActorInner`
+### U9（3165–3403）`emitDriveSequence`
 
 读法：全文逐行 ＋ 三条跨层核对（Sema 的 panic 合成、`.resuming` 读写两侧、共享表访问的锁纪律）＋ 合成序列的发射次序推演。
 
@@ -1259,7 +1259,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - **合成的 cond_br 恒不带 branch hint**（`appendCondBr` 的 `branch_hints = .{}`）：guard 的坏臂本该是 `.cold`
   （Sema 对等价的 `if (!c) unreachable;` 会先置 `sema.branch_hint = .cold`），plan 的再入臂同理。只影响布局/优化，不影响语义；
   而重写路径已保留原 hints ⇒ 只有"新造"的这几处是 `.none`。
-- `driveActorInner` 的第二个 `catch return null`（`task_ty.abiSizeSema`，3324）发生在**已 append 若干指令之后**：
+- `emitDriveSequence` 的第二个 `catch return null`（`task_ty.abiSizeSema`，3324）发生在**已 append 若干指令之后**：
   这些被丢弃的合成指令留在 AIR 里（不是任何 body 的成员）。actor 路由有快照 ⇒ 回滚回收；plain 路由不回滚，
   但任何 skip 都会以残留伪指令收尾 ⇒ 编译必然失败 ⇒ 只存在于失败编译里（与 D16 同族，只是资源是 AIR 槽不是堆），
   且这些槽都是形状完整的指令，不会制造 `isLive` 注释里那种“陈旧 Data”危险。
@@ -1302,7 +1302,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - `setMainBody`（4549）/`writeOwnBody`/`writeBodyAt` 的 reserve-then-copy 语义只在**输入不是 AIR 借出切片**时成立：
   今天三个调用者（3605/4249/8501）传的都是本地 `ArrayList` ⇒ 安全 ✓；其中只有 `writeBodyAt` 的 cond 路径把这条要求写进了注释，另两处没有 —— 收口时值得写明。
 - `writeBodyAt` 的 `.body` 分流里，`owner == null`（主体）与 `owner != null`（单体容器）走两个写手，而读侧 `ownerBodyOf` 是同一个分流 ⇒ 读写对称 ✓。
-- `expandCancelOne` 在 `store_true`/前缀三件套已 append 后仍可能 `return false`（`driveActorInner` 返回 null）⇒ 丢弃的合成指令留在失败编译里（与 U9 的同名观察合流）。
+- `expandCancelOne` 在 `store_true`/前缀三件套已 append 后仍可能 `return false`（`emitDriveSequence` 返回 null）⇒ 丢弃的合成指令留在失败编译里（与 U9 的同名观察合流）。
 - 全档的**原地 tag 改写**共四处（`setTag` 7575、`clobberPseudo` 3668、`expandSpawnOne` 4253/4255），后三处都同时改 data（`no_op`/`ty_op`）✓——
   "改 tag 必改 data"这条纪律 3/3 成立（`dbg_empty_stmt` 的 data 是 `no_op`，由 `code_cited_window_tags` 行 ＋ 数据锁步门钉住）；
   但只有一处走 `setTag`，而它不管 data ⇒ 配对规则没有单一出口，可考虑一个成对的改写助手。
@@ -1804,7 +1804,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `59c9d24c` | D43 | `zLowerFnBody` |
 | `16a38f71` | Q2 | `TerminalSeq`、`resolveTerminalHook`、`zLowerFnBody`、`expandSpawnOne` |
 | `96d596df` | Q1 | `TaskHead`、`variantIndexByName`、`decodeDriveChain`、`expandSpawnOne`、`emitPlan` |
-| `494ecbb2` | D17 / D42 | `setTag`/`setPayload`/`firstResidueTag`/`surveyBodyMembers`/`driveActorInner`/`findUnskippedRec`/`locatePseudoRec`/`condArmOf`/`ownerBodyOf`/`write*Body` |
+| `494ecbb2` | D17 / D42 | `setTag`/`setPayload`/`firstResidueTag`/`surveyBodyMembers`/`emitDriveSequence`/`findUnskippedRec`/`locatePseudoRec`/`condArmOf`/`ownerBodyOf`/`write*Body` |
 | `8c2a7a64` | D40（drain 侧） | `ZSnapshot`、`ownerBodyOf`、`expandSpawnOne`、`verifyLoweredAir`、`collectUnenumerated`、`findUnskipped`、`locatePseudoBody`、`writeOwnBody`、`lowerBody` |
 | `211d500b` | D40 配套重构 | `bodyRefOf`、`surveyBodyRef`、`emitPlan`、`setPayload` |
 | `afb3de26` | D41 | `Emitter`、`emitPlan` |
@@ -1952,7 +1952,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U27 | 960–1690 | `FrameLayout`/`FrameAccess`/`ParamLoad`/`ResultPointer`/`EntryDispatch`、`zLowerFnBody`（两相＋D8＋残留）、`countZPseudos`/`firstResidueTag`、`surveyBodyMembers`、`compChildCall` | ✅ 已读 | `1d397fa0` |
 | U28 | 1690–2450 | `decodeStationSite`、`ZSite`、`Walker`（spawn 记录解码 / loop 尾判据）、`collectUnenumerated` | ✅ 已读 | `1d397fa0` |
 | U29 | 2450–3160 | `ZSnapshot`、assert 族、`Survey`、`expandDrive`、`decodeDriveChain` | ✅ 已读 | `d5f17fdb` |
-| U30 | 3337–4185 | `driveActorInner`、`Arm`/`PseudoLoc`/`sameBody`/`CondArm`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`singleBodyWindow`/`ownBodyOf`/`writeOwnBody`、`drainRangeOf`/`ownerBodyOf`/`writeDrainBody`/`writeSwitchBody`/`writeBodyAt`、`spliceAtLoc`/`clobberPseudo`、`expandResumeOne`/`expandCancelOne` | ✅ 已读 | `3e63feb1` |
+| U30 | 3337–4185 | `emitDriveSequence`、`Arm`/`PseudoLoc`/`sameBody`/`CondArm`、`findUnskipped(Rec)`、`locatePseudo{Body,Rec}`、`condArmOf`、`singleBodyWindow`/`ownBodyOf`/`writeOwnBody`、`drainRangeOf`/`ownerBodyOf`/`writeDrainBody`/`writeSwitchBody`/`writeBodyAt`、`spliceAtLoc`/`clobberPseudo`、`expandResumeOne`/`expandCancelOne` | ✅ 已读 | `3e63feb1` |
 | U31 | 4216–4726 | `expandSpawn`、`expandSpawnOne` | ✅ 已读 | `e5e9d86b` |
 | U32 | 4726–6290 ＋ 6543+ | 标签集与 comptime 审计、`TryLowered`/`FlatPlan`、`OrderWalk.walk`、`lowerTries`、三条晋级判据（`spillAnalyze`/`allocStaysOnStack`/`blockStaysOnStack`/`pseudoReadsStayInRun`）、`payloadWindow`、`scanUnreportedRefs`/`dataHoldsRef`/`auditPrintedOperands*`、`walkUser`/`placeReads`/`collectBodyTagged` | ✅ 已读 | `93ba0a83` |
 | U33 | 6290–6600 | `auditPrintedOperands*`、`planBuild`（标签/站点/join）、`planAudit` 十条理由、`PseudoTarget` 与 `storeDeliveryOk`/`directDeliveryOk` | ✅ 已读 | `56c86d3d` |
@@ -1979,7 +1979,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U52 | 引擎面 | `run.sh` 的判词/绿集/记账不变量、崩溃判定、陈旧指纹、缓存隔离与运行纪律 | ✅ 已读 | `f28eb820` |
 | U53 | 构建面 | `build.sh` 的两种深度与成功才写戳、`source-stamp.sh` 的指纹范围与陈旧判定 | ✅ 已读 | `dd487fce` |
 | U54 | z 栈对账（本机） | U39 三条承重结论逐条实测 ＋ 保留字段护栏五形状探针 ＋ `zSpawnResultAgree`/`zEvalGenericRetTy` | ✅ 已读 | `b003f45e` |
-| U55 | 3436–3825 ＋ 747–860 ＋ 4293–4322 | `expandDrive`／`DriveDecode`／`decodeDriveChain`／`driveActorInner`／`emitTerminalSequence`／`spliceAtLoc`／`clobberPseudo` | ✅ 已读 | `3e079545` |
+| U55 | 3436–3825 ＋ 747–860 ＋ 4293–4322 | `expandDrive`／`DriveDecode`／`decodeDriveChain`／`emitDriveSequence`／`emitTerminalSequence`／`spliceAtLoc`／`clobberPseudo` | ✅ 已读 | `3e079545` |
 
 ## U25 记录（1–460）
 
@@ -2384,7 +2384,7 @@ id”这条错误断言。
 
 ## U30 记录（3337–4185）
 
-范围：`driveActorInner`（guard 合成、帧偏移推导、三参 re-call、终局序列接线）、`Arm`/`PseudoLoc`/`sameBody`/
+范围：`emitDriveSequence`（guard 合成、帧偏移推导、三参 re-call、终局序列接线）、`Arm`/`PseudoLoc`/`sameBody`/
 `CondArm`、`PseudoKind`/`wantPseudoTag`、`findUnskipped(Rec)`（含 drain 扫描与 switch 臂递归）、
 `locatePseudoBody`/`locatePseudoRec`、`condArmOf`、`OwnBodyWindow`/`singleBodyWindow`/`ownBodyOf`、
 `writeOwnBody`、`drainRangeOf`/`ownerBodyOf`/`writeDrainBody`/`writeSwitchBody`/`writeBodyAt`、
@@ -2483,7 +2483,7 @@ id”这条错误断言。
   drain` 81/81、`zcall zfn cancel defer` 134/134 ＋ 拒降腿 `zfn residue drain` 16/16 且全局闸绿；错误路径不进
   正例，故不设新钉（无程序可触发）。
 
-### D52 `driveActorInner` 说 `@Task()`"按 actor 签名"键控，实际每次编译只有一种 · 文档漂移 · 低危
+### D52 `emitDriveSequence` 说 `@Task()`"按 actor 签名"键控，实际每次编译只有一种 · 文档漂移 · 低危
 
 - **症状**（`z_lower.zig:3470-3472`）："recomputing from the frame type is impossible here (the task type is keyed
   by the actor signature, so actors sharing a signature share the type but not their frames)."
@@ -2506,7 +2506,7 @@ id”这条错误断言。
   `writeBodyAt` 把**原样的 body** 写回去，函数返回成功，调用者随即 `clobberPseudo` 把伪指令改成空操作。
 - **机理**：净效果是"驱动/派生序列凭空消失，编译继续"。对 `@resume`/`@cancel` 是任务永远停在挂起态（挂死或结果错），
   对 `@spawn` 是子任务从未开始 ⇒ 静默错编译，正是本仓明令禁止的失败模式。今天 `pos` 由同一轮 `locatePseudoBody`
-  现算、定位与拼接之间没有体改写（`driveActorInner` 只 append 指令），所以是不变量；但三条写入路（main/cond/
+  现算、定位与拼接之间没有体改写（`emitDriveSequence` 只 append 指令），所以是不变量；但三条写入路（main/cond/
   switch/drain）都靠它，四条路任一被后续改造就会破。
 - **处置候选**：循环后加一道断言——`inserted` 标志或 `location.pos < body_len` 前置检查，失败走
   `gateFail("splice position not in its body")`；同时把 doc 里的"main/block/cond arms unified"补上 switch 两臂与
@@ -2534,7 +2534,7 @@ id”这条错误断言。
   站点只有一条记录，所以今天不触发；若将来允许一个站点挂多条 drain，静默覆盖会让靠前那条永不运行。
 - **`expandCancelOne` 在终态路径上仍会发一次 `canceling` 读**：`cancel_ptr`/`is_canceling` 在 gate 之外发，只有
   `store_true` 被放进 gate 的 else 臂。语义正确（只读），代价是一次多余 load；与"终态不动"的口径不冲突。
-- **`driveActorInner` 的 guard `cond_br` 仍不带 branch hint**（U9 已记，未变）：坏臂该是 `.cold`，只影响布局。
+- **`emitDriveSequence` 的 guard `cond_br` 仍不带 branch hint**（U9 已记，未变）：坏臂该是 `.cold`，只影响布局。
 - `spliceAtLoc` 的 doc 仍写"main/block/cond arms unified"，没提 switch 两臂与 drain（与 D53 的处置合并改）。
 
 ## U31 记录（4216–4726）
@@ -5318,11 +5318,11 @@ append）」和「synthesis（append，读必须按索引重取）」拼在一�
 
 ## D108 drive 合成的“线性流”契约只靠每条 `append` 的写法维持 · 结构 · 中危
 
-**症状**：`driveActorInner`（263 行）造约 35 条指令，其中一部分必须进 `synthesized`（owner body 的
+**症状**：`emitDriveSequence`（263 行）造约 35 条指令，其中一部分必须进 `synthesized`（owner body 的
 线性流），另一部分**必须不进**（只活在 block／cond 臂体里：`guard_join_br`、`guard_unreach_idx`、
 `guard_panic_call`，以及 `emitTerminalSequence` 造的一切）。判据只有一条隐含约定：造完之后有没有跟一句
 `synthesized.append`。`emitTerminalSequence` 的 doc 把“臂体不进列表”的理由写清了，但那条规则在
-`driveActorInner` 里没有结构痕迹。
+`emitDriveSequence` 里没有结构痕迹。
 
 **机理**：`synthesized` 的消费者有两个，失败模式不同——
 
@@ -5334,7 +5334,7 @@ append）」和「synthesis（append，读必须按索引重取）」拼在一�
 
 **本批已做**（`3e079545`，读代码时顺手消的三处重复，均零行为变化）：
 
-1. `driveActorInner` 不再自建 `z_actor_ret_ty` 的互斥读，改调 `actorRetTyOf`（同一把锁与同一道门只有
+1. `emitDriveSequence` 不再自建 `z_actor_ret_ty` 的互斥读，改调 `actorRetTyOf`（同一把锁与同一道门只有
    一个家；decline 日志同时移出临界区）；
 2. 守卫与后续序列不再各造一条 `struct_field_ptr(state)`（一个驱动展开少一条指令、少一个同义名）；
 3. 五处 `abiSizeSema` 的失败塑形收进 `abiSizeOrFail`（“尺寸失败不是形状不匹配，禁止降级为 decline”
@@ -5343,7 +5343,7 @@ append）」和「synthesis（append，读必须按索引重取）」拼在一�
 **剩余三项候选**（都未做，按收益／风险排序）：
 
 - **(a) 把契约变成结构**：把合成按组抽成函数（守卫／帧指针推导／召回），每组自持“我的输出是线性流”
-  或“我只造臂体”，于是“这条 append 该不该写”从逐条判断变成函数属性。做后 `driveActorInner` 降到
+  或“我只造臂体”，于是“这条 append 该不该写”从逐条判断变成函数属性。做后 `emitDriveSequence` 降到
   ~100 行编排，且 `emitTerminalSequence` 的 doc 规则有了同级兄弟。
 - **(b) `want_safety` 重写了 `Sema.wantSafety` 的模式判据**（同一张四模式表）。pass 拿不到 `Block`，
   重复在今天是必然的，但规则应只有一处：让 Sema 暴露按 `optimizeMode` 的判据（`block.want_safety`

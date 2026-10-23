@@ -3580,7 +3580,7 @@ fn decodeDriveChain(
 /// the cancel road hands the list over as an arm body, where a missing instruction simply does not
 /// execute. `emitTerminalSequence` is the one step whose instructions stay out of the list -- they
 /// live in the arms of the block it is handed -- and it documents that rule itself.
-fn driveActorInner(
+fn emitDriveSequence(
     pt: Zcu.PerThread,
     sema: *Sema,
     decode: *const DriveDecode,
@@ -4418,7 +4418,7 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
         log.debug("decline step=resume-decode pseudo=%{}", .{@intFromEnum(pseudo)});
         return false;
     }
-    var synthesized = (try driveActorInner(pt, sema, &decode)) orelse {
+    var synthesized = (try emitDriveSequence(pt, sema, &decode)) orelse {
         log.debug("decline step=resume-inner pseudo=%{} t=%{}", .{
             @intFromEnum(pseudo), @intFromEnum(decode.task_ref),
         });
@@ -4453,7 +4453,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     );
     const is_canceling_idx = try writer.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_idx.toRef());
     const store_true_idx = try writer.appendStore(cancel_ptr_idx.toRef(), .bool_true);
-    var synthesized = (try driveActorInner(pt, sema, &decode)) orelse {
+    var synthesized = (try emitDriveSequence(pt, sema, &decode)) orelse {
         log.debug("decline step=cancel-inner pseudo=%{}", .{@intFromEnum(pseudo)});
         return false;
     };
@@ -4471,7 +4471,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     // re-judged, so a cancel that arrives
     // after the actor retired leaves the task exactly as it is -- no flag, no drive. A suspended
     // task is driver-visible, so that is the one arm that sets the flag and drives; the transient
-    // states are unreachable from a driver (the drive is synchronous, see driveActorInner) and
+    // states are unreachable from a driver (the drive is synchronous, see emitDriveSequence) and
     // fall through to the drive guard, which reports them as the misuse they are.
     const state_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try naturalPtrType(pt, decode.state_union_ty)).toIntern()),
@@ -5129,7 +5129,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
 }
 
 /// The tags one spawn expansion appends: the task-head stores, the frame material, the first drive
-/// and the state branch that reads its outcome, all built by `expandSpawnOne` and `driveActorInner`
+/// and the state branch that reads its outcome, all built by `expandSpawnOne` and `emitDriveSequence`
 /// (including the void blocks and the empty-statement placeholder the terminal sequence uses).
 /// `LayoutSignature.verify` requires every instruction appended after the capture to be one of these,
 /// which is what proves the published frame still fits: the frame is not rebuilt (a caller already
