@@ -1888,6 +1888,9 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `931a1ccf` | D110 | spawn 合成拆成四个步骤（head／ctx／frame／result），各自自持 ref 与 append；编排保留顺序敏感的四段；303 → 141 行；三 sink 的 append 序列逐条不变 |
 | `5ed80bf1` | D111 | `emitChild` 把块／内联块／循环三臂的四步协议收成一处；落点差异由 slot 自己命名；`emitBody` 343 → 312 行；decline 日志文本逐字不变 |
 | `bfb74f97` | D112／D113 | 措辞表抽出为 `reportDeclineAtSource`（switch 体逐字节未动，reject 钉住的文案逐字再现）；`verifyLoweredAir` 在回滚路径上的理由补到调用处；`zLowerFnBody` 226 → 185 行 |
+| `db14b2fe` | D114 | `FlatPlan.unreported_ref` 写明标记覆盖规划时的 AIR、越界即豁免、以及为何按构造成立 |
+| `095061ed` | D115 | 槽指针对齐规则抽出为 `verifySlotAlign`（4 参数，规格进 doc）；`verifyEmittedBody` 176 → 143 行；终态与已测树 `8858e78b` 逐字节相同 |
+| —（不计修） | D116 | 三段 census 是门锚点（`check-delivery-ladder.py` 任一层 0 槽即 FAIL），保持与各自阶梯同处 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -1991,6 +1994,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U57 | 4837–4977 ＋ 4604–4836 ＋ 4979–5230 | `expandSpawnOne` 全文、`SpawnSite.decode`（含两处按索引后填的结构保证）、四个新合成步骤 | ✅ 已读 | `931a1ccf` |
 | U58 | 7702–8044 | `emitBody` 全文：二十个臂与控制流交接（容器臂、`cond_br`、`try` 族、`br`／`ret`、switch 两臂、`trap`／`unreach`、尾 join） | ✅ 已读 | `5ed80bf1` |
 | U59 | 1380–1605 ＋ 2827–2900 ＋ 2773–2820 ＋ 937–1010 ＋ 3023–3033 ＋ 75–101 | `zLowerFnBody` 全文、`assertLowered`、`ZSnapshot`、`verifyLoweredAir`／`verifyBody`、`dropFrameKeys`、`DeclineReason`／`declineMark` | ✅ 已读 | `bfb74f97` |
+| U60 | 8441–8616 ＋ 8618–8700 ＋ 7950–8010 | `verifyEmittedBody`、`blockTargets`、`dominatorIntervals`／`VerifyVisibility`、`verifySlotAlign` | ✅ 已读 | `095061ed` |
+| U61 | 9277–9496 ＋ `blockStaysOnStack`／`allocStaysOnStack`／`pseudoReadsStayInRun` | `Layout.init` 全文（13 步：组序、五条阶梯、三段 census、spill、child、tuple） | ✅ 已读 | `095061ed` |
 
 ## U25 记录（1–460）
 
@@ -5539,3 +5544,46 @@ exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **
 
 **处置（`bfb74f97`）**：四行注释附在调用处，把“restore 干了什么 → 这里察什么 → 报告段为何察不到”
 一并写上。纯注释，与 D112 同一次重建兼跑四腿。
+
+## D114 未被报告的引用标记的“覆盖范围”写在守卫里而没写进语义 · 文档 · 中低危
+
+**症状**：`plan.unreported_ref` 是规划审计时一次性填的（`:8806`），长度＝**当时**的 AIR；而 spawn 合成
+与整段发射都在它之后追加指令。四个消费点（`assertEmitOrder`、`verifyEmittedBody`、`buildUsersIndex`、
+`alloc` 探针）都写 `inst_idx < unreported_ref.len and unreported_ref[inst_idx]`，但只有 `buildUsersIndex`
+写了“标记本身的作用”，**没人写半个条件里的“越界那半是豁免”**。读者极易把它读成防御性边界检查，从而
+高估这道 tripwire 的覆盖。
+
+**机理与为何它按构造成立**：越界那批指令全由 `LowerWriter` 造（每个 `appendX` 都按 tag 的规范载荷布
+局），所以那里出现“漏报的引用”只能是 writer 自身的 bug——而那正是这道 tripwire 无法覆盖的一类。
+
+**处置（`db14b2fe`）**：写在 `FlatPlan.unreported_ref` 的字段 doc 上（消费者读的就是字段）：标记只
+覆盖规划时的 AIR、越界即豁免、以及“按构造成立”的理由。
+
+## D115 `verifyEmittedBody` 把四道检查之一写在函数中间 · 结构 · 低危
+
+**症状**：该函数查四件事（一次落地 / 槽指针对齐 / 块与边 / 支配可见性），但第二件的规格注释长 20 行，
+把函数读成了“注释三明治”：读者得绕过一整条规则才能看到下一道检查。而那条规则本身是一个遍历全体、
+只拿四个输入（`frame_base`／`result_ptr`／`body`／`sema`）的循环。
+
+**处置（`095061ed`）**：`verifySlotAlign(sema, body, frame_base, result_ptr)`，规格做成 doc；调用点
+只留一句摘要。`verifyEmittedBody` **176 → 143**，新函数 39。纯搬移：循环体就是原来那段，只把一个
+局部布尔改名为 `from_frame`（它回答的正是这件事）。终态与已测树 `8858e78b` **逐字节相同**（`git diff`
+为空），所以读数不需要重建就成立。
+
+**验证口径（2026-10-24，本机全量）**：重建指纹 `8858e78b…`；tests **558/558**、reject **70/70 ＋ 闸
+exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **8/8**）；impure scope 仍 **76**，
+`z renderings` 逐字不变。
+
+## D116 三段 census 是门锚点、不是噪音 · 记录不计修 · 低危
+
+**症状（初读印象）**：`Layout.init` 220 行里有 42 行（**19%**）是三段“census”（station 交付阶梯／
+值容器槽／yield 槽），只为了打一行日志，看上去属于可清理的测量噪声。
+
+**机理与裁定**：它们是**门的锚点**。`work/tools/check-delivery-ladder.py` 解析 `station delivery:`／
+`value block slot:`／`yield slot:` 三行，**某一层报 0 个槽就 FAIL**（该门自述其盲区：只证“可达”不
+证“总是选它”）；`frame-bytes-census.py` 解析第四段 `frame bytes:`。所以这 19% 是承重结构：不能删、不能
+改名、也不能挪到离它所度量的阶梯太远的地方——否则日志还在、读它的人却找不到对应决策。
+
+**副产事实（与已记未修的 `reportFrameBytes` 同族）**：census 里的 `try abiSizeSema` 在日志关闭时照算
+（Zig 在调用点求值 log 实参）。不是缺陷（尺寸算不出来帧也就建不出来），只是代价；
+`reportFrameBytes` 那条已单独立账，此处仅记录同源。
