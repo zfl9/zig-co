@@ -142,24 +142,26 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `fbc9e1903fc6da1bd16df3debf06ae959147a63f235f102f00c7ef3feadb4ffc`
-（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比；2026-10-22 D86/D88/D89/D90 处置后刷新）：
+指纹 `fb6fbf3c4baeac74c1de12db8c0a35e044783370a014b845d7a27af268e206f2`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比；
+2026-10-23 办公室侧重建后**全量四条腿**重测并刷新；此前的全量树是 `fbc9e190…`）：
 
-指纹是目前**最后一面四条腿全量测过**的树。其后的 `fb6fbf3c…`（`f22f0a02` 把私有助手 `zGuardRuntime`
-改名为 `zFailIfComptime`）按“标识符改名轻量验证”口径测：正例 **189/189** 子集（`yield resume cancel spawn task
-zcall`）、拒降 **70/70 ＋ 20 闸** 全量（它们直接钉着这五个 comptime 拒绝文案）、单元 **69/69**、探针 **8/8**；
-正例 557 的全量读数仍出自 `fbc9e190…`，不跨指纹混引。
+`fb6fbf3c…` 是 `f22f0a02`（私有助手 `zGuardRuntime` → `zFailIfComptime`）之后的树。改名当时只做了轻量
+验证（正例 189/189 子集、拒降 70/70 ＋ 20 闸）；2026-10-23 办公室侧重建后**补齐全量**，二进制版本串
+逐字节等于该指纹，四条腿读数见下表——因此本块不再有"某条腿挂在上一棵树"的欠账。此前那棵全量树
+`fbc9e190…` 仍可供追溯，但不与这棵树混引。
 
 | 腿 | 读数 |
 |---|---|
 | 正例 | **557/557**（`./work/run-tests.sh`） |
-| 拒降 | **70/70 ＋ 20 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=45 covered=39 gaps=0 allowlisted=6` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 201 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
+| 拒降 | **70/70 ＋ 20 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=45 covered=39 gaps=0 allowlisted=6` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `audit done: 0 findings (59 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 202 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
 | 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
 | 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
 
-本批相对上一行的变化都属于"读数该变"的那一类：拒降 67 → **70**（D88 补三条钩子签名钉子）、闸 18 → **20**
-（新增 `check-duplicate-diagnostics.sh` 与 `check-zon-z-keywords.sh`）、`uncovered` 1 → **0**（D86 的重复诊断消失）、
-`guards` 35 → **45**、`covered` 29 → **39**（D88 把 `ZTaskContext` 纳入清单）。正例、单元、探针三条腿读数不变。
+从 2026-10-22 的水线（`226f7441…`，拒降 67／闸 18）到本块的变化都属于"读数该变"的那一类：拒降 67 → **70**
+（D88 补三条钩子签名钉子）、闸 18 → **20**（新增 `check-duplicate-diagnostics.sh` 与
+`check-zon-z-keywords.sh`）、`uncovered` 1 → **0**（D86 的重复诊断消失）、`guards` 35 → **45**、
+`covered` 29 → **39**（D88 把 `ZTaskContext` 纳入清单）。`fbc9e190 → fb6fbf3c` 只是改名，四条腿读数逐项相同。
 下面的日期条目是历史记录，不随本块刷新；引用旧条目时连指纹一起引。
 
 四条腿在 2026-10-21 按同一指纹 `5bb61a85…` 逐条重测（该指纹是 D48 的谓词统一后的重建：正例 556，单元因新增两枚
@@ -245,3 +247,10 @@ D89 改 docstring（z tag 的打印臂也来自本 fork ⇒ 两侧同源）。D9
 新增两道门：`check-duplicate-diagnostics.sh`（同一 `file:line:col: error:` 出现两次即 FAIL，合成转录验证有牙）
 与 `check-zon-z-keywords.sh`（三 fixture 含阳性对照，对着修前的编译器实测 FAIL）。闸 18 → 20。
 本表为此后读数的基线：指纹变了先重建再重测，不拿旧读数比新代码。
+**2026-10-23（`fb6fbf3c…`，办公室侧补齐全量）：** 回家机的改名树在这里重建，版本串
+`0.15.2+ztask.fb6fbf3c…` 与家机逐字节相同（跨机复现再次成立），随后四条腿**全量**重测：
+正例 **557/557**、拒降 **70/70 ＋ 20 闸 `rc=0`**、单元 **69/69**、探针 **8/8**。读数与家机逐项一致，
+唯一差异是 `source doc refs … 201 → 202 doc(s)`——家机测那条门时本档的交接文件还没落盘（`58d3801c`
+记过这件事），门按运行时 `docs/` 树现取文件名集，与代码树无关。水线表因此整体换到 `fb6fbf3c…`，
+"正例 557 仍挂在上一棵树"的欠账清掉。下一步是台账 **D95** 的实验（把 `auditSkips` 的跳过集窄到
+`{z_label, z_br}`，两次重建），以及 `assertions_on` 源码形状门、D97 意图单测、D99 引拒降例。
