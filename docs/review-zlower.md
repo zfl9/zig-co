@@ -1882,6 +1882,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `22ae2f4c` | 评估 #4（`assertions_on` 零读数） | 新门 `check-ir-verifier.sh`：旗标恒真、不在任何 `#if` 内、两个 `VerifierPass()` 均被它门住；闸 20 → 21 |
 | `63e53aa8` | D98 | 已收回（2026-10-22）：`ice` 为 z_lower 私有且前缀指名 z_lower；上游无 ICE 助手，`panic` 合其惯用法 |
 | `63e53aa8` | D99 | allowlist 六条理由是散文，一条也没引到具体拒降例；候选：引 `rej-*` ＋ 门断言存在 |
+| `3e079545` | D108 | 读 drive 时消掉三处重复（`actorRetTyOf`、单一 state 指针、`abiSizeOrFail`）；线性流契约的结构化改法待排 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
 | `adb87eaf` | D100 | 做 pin 时发现：词汇表漏 `std.ztask` 一族（四条守卫在门外，含 `@Task()` 链上的四条）；两个候选待裁 |
 | `5e035077` | D100 处置 | 裁定 (a)：词汇表加 `std[.]ztask`，实测 45→**51** 条（比候选多两条）；六条全部 allowlist ＋ pin（五条 source、一条 `tests/actor-ret-encoding.zig`）；新 pin 形式 `pin: tests/…` |
@@ -1978,6 +1979,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | U52 | 引擎面 | `run.sh` 的判词/绿集/记账不变量、崩溃判定、陈旧指纹、缓存隔离与运行纪律 | ✅ 已读 | `f28eb820` |
 | U53 | 构建面 | `build.sh` 的两种深度与成功才写戳、`source-stamp.sh` 的指纹范围与陈旧判定 | ✅ 已读 | `dd487fce` |
 | U54 | z 栈对账（本机） | U39 三条承重结论逐条实测 ＋ 保留字段护栏五形状探针 ＋ `zSpawnResultAgree`/`zEvalGenericRetTy` | ✅ 已读 | `b003f45e` |
+| U55 | 3436–3825 ＋ 747–860 ＋ 4293–4322 | `expandDrive`／`DriveDecode`／`decodeDriveChain`／`driveActorInner`／`emitTerminalSequence`／`spliceAtLoc`／`clobberPseudo` | ✅ 已读 | `3e079545` |
 
 ## U25 记录（1–460）
 
@@ -5313,3 +5315,41 @@ append）」和「synthesis（append，读必须按索引重取）」拼在一�
 
 读数：四条腿全绿（tests 558/558、reject 70/70 ＋ 23 闸、unit 69/69、probe 8/8），指纹 `05cc22e1…`；
 审计的 impure scope 67 → **68**（新方法 append body，与内联时同责 —— 计数变化本身是该变的读数）。
+
+## D108 drive 合成的“线性流”契约只靠每条 `append` 的写法维持 · 结构 · 中危
+
+**症状**：`driveActorInner`（263 行）造约 35 条指令，其中一部分必须进 `synthesized`（owner body 的
+线性流），另一部分**必须不进**（只活在 block／cond 臂体里：`guard_join_br`、`guard_unreach_idx`、
+`guard_panic_call`，以及 `emitTerminalSequence` 造的一切）。判据只有一条隐含约定：造完之后有没有跟一句
+`synthesized.append`。`emitTerminalSequence` 的 doc 把“臂体不进列表”的理由写清了，但那条规则在
+`driveActorInner` 里没有结构痕迹。
+
+**机理**：`synthesized` 的消费者有两个，失败模式不同——
+
+- **resume 路**：`spliceAtLoc(loc, synthesized.items)` 插到 pseudo 之后。少一条 ⇒ 它不在 owner body；
+  若它又被臂体引用，dominance／可达性会错，`verifyEmittedBody` 会报（响，但是一次误判排查）。
+- **cancel 路**：`synthesized.items` 直接成为 gate 的 else 臂体（`gate_arm.appendSlice`）。**少一条就少
+  一条执行**，而 AIR 仍然自洽 —— 这正是静默错编译的形状（新加一条合成指令、忘 append、编译器与
+  四条腿全绿）。
+
+**本批已做**（`3e079545`，读代码时顺手消的三处重复，均零行为变化）：
+
+1. `driveActorInner` 不再自建 `z_actor_ret_ty` 的互斥读，改调 `actorRetTyOf`（同一把锁与同一道门只有
+   一个家；decline 日志同时移出临界区）；
+2. 守卫与后续序列不再各造一条 `struct_field_ptr(state)`（一个驱动展开少一条指令、少一个同义名）；
+3. 五处 `abiSizeSema` 的失败塑形收进 `abiSizeOrFail`（“尺寸失败不是形状不匹配，禁止降级为 decline”
+   只有一个家）。
+
+**剩余三项候选**（都未做，按收益／风险排序）：
+
+- **(a) 把契约变成结构**：把合成按组抽成函数（守卫／帧指针推导／召回），每组自持“我的输出是线性流”
+  或“我只造臂体”，于是“这条 append 该不该写”从逐条判断变成函数属性。做后 `driveActorInner` 降到
+  ~100 行编排，且 `emitTerminalSequence` 的 doc 规则有了同级兄弟。
+- **(b) `want_safety` 重写了 `Sema.wantSafety` 的模式判据**（同一张四模式表）。pass 拿不到 `Block`，
+  重复在今天是必然的，但规则应只有一处：让 Sema 暴露按 `optimizeMode` 的判据（`block.want_safety`
+  仍由 Sema 自己拼），pass 调它。风险低、改动小。
+- **(c) 10 个前置 ref 要不要收进 `DriveRefs`**：`BaseRefs` 是扁平发射器的同款结构，驱动器“自取自己
+  那份”是有意为之（注释写明成员集不同）。收进去省 8 行但多一个类型，**倾向不做**。
+
+**状态**：本批只做了三项重复消除；剩余三项属“要不要”而非“该不该”，等与 `emitPlan` 的签名级重构
+一起排。验证口径：本机按用户裁定不重建，只过 `ast-check` 与 `fmt --check`，四条腿留给建得动的机器。
