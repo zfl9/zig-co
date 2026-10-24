@@ -969,8 +969,162 @@ R5-01（新打开的可达路径用常量堆）、R5-04（无门的 12 处重复
 都是同一个毛病：改动本身合理，但下一任读者拿不到足够信息去判断“我改上游这里时会不会碎”。
 本轮的三条正面判词（R5-07/08/09）则恰好相反：它们把“为什么这样就够”写在了代码旁边。
 
-## 19. 后续轮次
+## 20. 第 6 轮（一）：帧、任务头与三道守卫
 
-| 轮次 | 范围 | 关注 |
+前五轮读的是“对上游改了什么”。第六轮换问题：这 10,443 行自己是否自洽。按职责簇分五段，
+每段 1,200–2,900 行；不再重审台账已关闭的 D 项。
+
+本段（S1，L1–1583）是**基础设施 + 字节布局**：`ice`/`gateFail`/`assertAlways` 三道守卫、
+`BodyRef`/`Borrow` 借用体系、`TaskHead`、`FrameLayout`、`emitTerminalSequence`、`zLowerFnBody`。
+
+### 20.1 三道守卫，每一道都写了“为什么不用更省事的那个”
+
+三个函数、共 40 行 doc，写了三道不同的爆炸等级：
+
+- **`ice`**（41 处）：表格读错或活句柄下回滚。理由：“continuing would risk a silent miscompile,
+  which is strictly worse than refusing to compile”。
+- **`gateFail`**（20 处）：门保证过但改写后可能失效的不变量（“drain range vanished under a
+  rollback”、“splice position not in its body”）。理由不选 `unreachable`：“`unreachable` is
+  undefined behavior in a Release-built compiler (the guard can be optimized away and execution
+  continues with garbage), while the pass's safety net must never depend on how the compiler itself
+  was built”。
+- **`assertAlways`**（18 处）：pass 自己必须维持的不变量。理由不选 `debug.assert`：后者“is stripped
+  without runtime safety”。
+
+第三道的用法有严格的偏好声明：“Prefer `gateFail` where the bad path is unreachable by
+construction (value positions, `orelse`, `else =>`) and the value must still be produced.”
+
+读数支持这套体系真的在用，不是摆设：`assertAlways` 18 处里有 **14 处在 `FrameLayout`**，
+`gateFail` 20 处全部落在“改写后找位置”与“回滚”上，`ice` 的 76% 在 S1 的布局计算里。
+边界很清楚：**算错 = ice，认不得 = decline，门保证 = gateFail**。
+
+对比第 5 轮的 `llvm.zig`：那边对同类“内部不变量违反”用裸 `std.debug.panic`（R5-03）。
+同一棵树上两种纪律，这是本档里最清楚的一条“成熟度不均匀”。
+
+### 20.2 `FrameLayout`：14 个断言 + 一个说清了“为什么必须 always-on”的 doc
+
+`audit` 的 doc 是这一轮最值钱的一段：
+
+> Every frame field index the body reads is derived from these numbers, and the frame-byte census
+> slices the slot list by them, so **a boundary that disagrees with the list is a silent mis-offset
+> rather than a visible failure** -- an always-on check, not a debug one.
+
+断言分两层，不重复：**增量断言**在 `advance`/`appendPc`/`appendChild`/`childSlot`（“哪一步错了”），
+**整体断言**在 `audit`（“整体错了”），后者只在构造完成时与 `emitPlan` 前各调一次，不是每次
+append 都调。
+
+### 20.3 `TaskHead`：四重验证，且论证了“为什么这不是拒降”
+
+`resolve` 的 doc 两句话交代了两层设计：
+
+> Nothing is trusted by position: every reserved field is resolved **by name** and compared against
+> the layout constant the emitter encodes, its type is checked against the AIR the emitter builds
+> for it, and the state variants are proved to sit in the order the tag constants name.
+>
+> A mismatch panics. The head type is declared by this compiler's own `lib/std/ztask.zig`, so no
+> user program can move a field [...] **declining would report "not supported yet" against code
+> that is not the one at fault**.
+
+第二句是判词级别的理由：拒降会把责任指向用户代码，而错的可能是两个编译器文件不一致。
+同一个判断在 `assertPrologueSeeded` 里又出现一次（“panic rather than decline, because a decline
+would hide the broken prologue behind the fallback lowering”）。
+
+### 20.4 `zLowerFnBody`：75 行注释面对 100 行代码
+
+入口函数前有一段 75 行的注释（两相顺序、为何 spawn 属第二相、为何 prune 过的 branch 仍要进第二相、
+为何混用是 ice 而不是拒降）。密度高，但没有一句是复述代码：每段都在解释一个“看上去可以更简单的
+做法为什么不行”。其中最具体的是 `z_ctx_validated` 的检查为何只查存在性而不查身份：
+
+> Presence only here: the identity is compared at the two places that spell the shape out [...],
+> because deriving the type from the task type's field table does not work on every path (an
+> inferred-error-set spawn re-enters body analysis while that instantiation is still being resolved).
+
+## 21. 第 6 轮（一）发现
+
+| 编号 | 严重度 | 判词 |
 |---|---|---|
-| 6 | `src/z_lower.zig` + `lib/std/ztask.zig`（10,578 行） | 内部自洽（性质与上游 diff 不同） |
+| R6-01 | 中低 | `zLowerFnBody` 两次扫“全表”的语义正确，但它依赖的上游前提**一字未写**：`sema.air_instructions` 只含当前 body（证据在跨文件的 `PerThread.zig` 里）；前提一变，六计数器会误报 ice、residue 检查会看到别的函数的 pseudo |
+| R6-02 | 低 | `FrameLayout.audit` 的 doc 声称 `param_count` **精确**计数 param 槽，但代码只有 `after_params <= len`（上界）；`param_count` 偏小且无 locals/spills/child 时全部断言通过——正是 doc 要防的 silent mis-offset |
+| R6-03 | 低 | `assertPrologueSeeded` 只认“字段指针的基址就是 `base`”一个形状；若 prologue 将来经中间指针写，它不会漏报而是**误报 ice**，而这个前提也没写 |
+| R6-04 | 观察·好 | 三道守卫的 doc 各写了“为什么不用更省事的那个”（`unreachable` 在 Release 编译器里 UB、`debug.assert` 无 safety 被剥、63 槽以上 shift UB） |
+| R6-05 | 观察·好 | `TaskHead.resolve` 四重验证（名字 / 位置常量 / 类型 / 变体序）＋“为何是 panic 而不是 decline”的论证 |
+| R6-06 | 观察·好 | `assertPrologueSeeded` 把“靠散文论证的覆盖”变成了机器检查；`audit` 的 doc 说清了“为何必须 always-on” |
+| R6-07 | 观察 | 断言密度：10,443 行里只有 **5 个**运行期 `std.debug.assert`，而 `ice` 41 / `gateFail` 20 / `assertAlways` 18。选择正确，代价是 RF 构建里布局不变量完全托在 `ice`/`assertAlways` 上 |
+
+### R6-01：一个未写明的跨文件前提
+
+```zig
+const tags = sema.air_instructions.items(.tag);
+for (tags) |tag| { ... record.z_call_count += 1; ... }
+...
+if (record.z_call_count < record.z_spawn_count) ice("z_spawn without its synthesized z_call in the body", .{});
+if (record.z_yield_count > 0 and record.z_call_count > record.z_spawn_count) {
+    ice("z_fn body holds both a source z_call and @yield ...", .{});
+}
+```
+
+这两条 ice 说的是“**body**”，而循环看起来在扫**整个编译单元**的指令表。按字面读，
+只要一个文件里函数 A 用 `z_call`、函数 B 用 `@yield`（都合法，`tests/mixed-yield-zcall-defer-cross.zig`
+正是这个形状），就该误报。它没有，因为：
+
+```zig
+// src/Zcu/PerThread.zig, analyzeBody 返回路径的 defer
+try z_lower.zLowerFnBody(pt, func_index, &sema, .{ ... });
+defer {
+    sema.air_instructions = .empty;
+    sema.air_extra = .empty;
+}
+return .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+```
+
+Sema 的 AIR 表是 **per-body 工作区**，返回时被 move 并置空。所以“扫全表”等于“扫本 body”，
+两条 ice 的措辞正确。
+
+问题只在于：这个前提让你花了时间怀疑它，而 `z_lower` 里**没有一句话**交代。
+它属于“借用上游不变量”的第二例（第一例是 R4-02 的标量 `select`），但可以一行注释就关上：
+
+> `sema.air_instructions` holds this body alone -- `Sema.analyzeBody` hands the tables over and
+> empties them on return -- so a scan of the table is a scan of the body.
+
+### R6-02：doc 声称的等式，代码只查了上界
+
+`audit` 的 doc：“`param_count` counts **exactly** the param slots that follow the pc slot”。
+代码的全部相关断言是：
+
+```zig
+const after_params = self.pc_end + self.param_count;
+assertAlways(after_params <= len, "frame layout boundaries run past the slots");
+```
+
+上界有了，等式没有。`param_count` 偏小且 `has_locals`/`has_spills`/`has_child` 全为假时，
+剩下的断言（`local_start == 0`、`spill_start == 0`、`child_start == 0`）全过，
+而帧的 param 区被截短——正是这份 doc 自己说要防的 silent mis-offset。
+
+可查性也差：`FrameLayout` 只记 `local_start`，没有 `param_start`，所以“实际 param 槽数”
+事后不得而知。两个方向：在 `appendParam` 里维护一个计数器并断言等式，或把 doc 从“exactly”
+降级为“至少”。前者更符合这份 doc 的精神，代价是多一个字段。
+
+## 22. 第 6 轮（一）结论
+
+**这一段的成熟度明显高于前五轮读过的任何一部分。**
+
+三道守卫的 doc 是本档里唯一把“为什么不用更简单的做法”逐个写下来的地方，而且写的是**语言级别的
+陷阱**（`unreachable` 在 Release 编译器里的 UB、`debug.assert` 在无 safety 时被剥、`n << 64` 的
+shift UB），不是风格偏好。`TaskHead` 与 `assertPrologueSeeded` 各有一句“为什么这里必须 panic 而不能
+拒降”，理由都是同一个精准的判断：拒降会把责任指向错误的代码。
+
+**逻辑自洽：主链自洽，三条缺口都在“检查写了，但没盖到底”。**
+R6-01（局部与全局的等价靠跨文件前提）、R6-02（doc 说 exactly、代码查上界）、
+R6-03（检查器的适用形状没写）。三条都不会错编译，但每一条都能让下一个人花半小时怀疑代码。
+这与第 5 轮的结论惊人地一致：**改动本身都对，缺的是把影响面说出来**。
+
+## 23. 后续轮次
+
+第 6 轮剩余四段（均不再重审已关闭的台账 D 项）：
+
+| 段 | 行区间 | 主体 | 主题 |
+|---|---|---|---|
+| 二 | 1584–3555 | 拒降诊断 + `Walker` / `Survey` | 什么形状认不出，拒降是否说满 |
+| 三 | 3556–5333 | station/site 识别 + `SpawnSite` / `expandSpawnOne` | spawn/cancel 四段展开的边界 |
+| 四 | 5334–8210 | `LowerWriter` / `FlatPlan` / `OrderWalk` / `Emitter` | 发射（`Emitter` 890 行是大头） |
+| 五 | 8211–10443 | `verifyEmittedBody` / `PlanRun` / `Layout` / `BodyPrologue` / `emitPlan` | 自检与查表 |
