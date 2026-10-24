@@ -1898,6 +1898,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | —（本笔纯注释） | D121 | 六条 Sema→pass 发布/消费边的“谁保证先发布”首次成表：全有 miss 语义，无缺口；唯一硬断言（`z_drain_ranges`）与唯一反向边（`ensureFuncBodyUpToDate`）的规矩各自记录 |
 | —（本笔纯注释） | D122 | 回滚对称性普查：39 个外部写点收敛到四类全局状态，四类全部对称，无第五处；两层 snapshot 与双重 `dropFrameKeys` 是幂等换防御；`z_frame_ty_of` 模板键的三处注释订正（原“永不被下游复用”在多实例下不成立） |
 | —（新增门，无源码改动） | D123 | 发射顺序自检的三层分工首次成表；两处容器枚举相距五千行无门钉住 → 新门 `check-body-container-lockstep.py`（门行 20 → 21，三份变异各自红）；顺手清闸数口径（以 `run-reject.sh` 的门行为准） |
+| —（门补强，无源码改动） | D124 | 订正 D123：容器枚举是三份（`container_tags` 是兜底那份，缺失最静默）；门加到三处全等，新增两份变异；闸数口径落进 `run-reject.sh` 顶部 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -5849,3 +5850,43 @@ switch tag ⇒ `assertEmitOrder does not expand loop_switch_br`。实树：
 
 **验证**：本笔无编译器源码改动（`z_lower.zig` 未动），不重建；水线仍 `482e32e0…`。拒降腿全量：
 **70/70**、闸 **exit 0**（新门实测输出见上）。
+
+## D124 `verifyEmittedBody` 只保证“至多一次”，“至少一次”靠三条判据接力 · 自检结构 · 中低危
+
+（本节订正 D123 的一个说法：容器枚举不是“两处”而是“三处”，而上一笔的门只钉了两处。）
+
+**来路**：D123 把三层分工写了下来，但只到“谁查什么”。顺着第二层的边界追问：`verifyEmittedBody` 的 doc
+写 “every instruction lands exactly once”，而实现里 `pos_of` 只查**重复**（至多一次），全函数没有任何
+“输入里的每条是否都在输出里”的检查。那“至少一次”谁兜？
+
+**答案：三条判据接力，而第三条恰是上一笔漏掉的那份副本。**
+
+| 环节 | 判据 | 失败时 |
+|---|---|---|
+| 每条输入指令都进主 switch | `emitBody` 的显式臂 ＋ `else` 臂 | — |
+| `else` 臂不静默透传一个容器 | `containerTag(tag)` ⇒ decline | 响亮（`body-walk-container`） |
+| 其余的未知 tag | **原样透传**给后端 | 后端自己的 switch（`unreachable`／`todo`） |
+| body 根本没被走（容器臂缺失） | D123 的门（静态）＋ 上一行的运行时 decline | 门 FAIL ／ decline |
+
+所以“至少一次”是**结构性**的：AIR 里每条指令要么有臂、要么有具名拒绝、要么原样交给后端；不是靠某一次
+集合比对。`verifyEmittedBody` 只负责“至多一次”（重复定义会让后端拿到两份定义，使用者跟随先到那一份），
+分工因此没有空白。
+
+**上一笔的门不完整（本笔补上）**：容器枚举有**三份**手写副本——① `container_tags` 常量表（`emitBody` 的
+`else` 臂读它做兜底）；② `assertChildren` 的 switch 臂；③ `emitBody` 的容器臂。D123 只钉了 ② 与 ③，
+而缺失后果**最静默的恰恰是 ①**：`container_tags` 漏一个容器时，`else` 臂不再认它是容器，于是把带 body 的
+指令**原样透传**给后端，body 里的指令全部丢失，而 pass 侧一声不响。
+
+**处置**：门加第三条全等判据（`container_tags` == `assertChildren` ∪ switch 特判 == `emitBody` 容器臂，双向），
+输出改为 “agree in all three places”；新增两份变异：删 `container_tags` 的 `.dbg_inline_block` ⇒
+`container_tags is missing containers the walk knows: dbg_inline_block`；给 `container_tags` 塞 `.repeat` ⇒
+`container_tags names tags that carry no body: repeat`。连同 D123 的三份，**五份变异全红**。
+
+**闸数口径落进脚本顶部**（D123 的收尾）：`run-reject.sh` 开头的注释写明“闸数就是本文中 `|| status=1` 结尾的
+行数”，并给出 `grep -cE '\|\| status=1$' work/run-reject.sh`，同时记下台账曾把 `check-section-map.sh` 内部的
+三个子检查算成门，于是出现 22／23 与实际 20 的矛盾。
+
+**判词**：无正确性缺口（三条判据接力，且第三处现在有门），但 D123 的“锁步”只锁了两份，**漏的是兜底那份**
+——这是“门自己也要被审”的实例，故本节单独立条而不并进 D123。
+
+**验证**：门与脚本注释，无编译器源码改动 ⇒ 不重建，水线 `482e32e0…`；拒降腿全量 **70/70**、闸 **exit 0**。

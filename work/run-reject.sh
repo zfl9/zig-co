@@ -14,6 +14,12 @@
 # (source guards vs the pins on disk, no transcript), so it runs for a filtered subset too, and
 # it closes the hole the annotation check cannot see: the annotation check proves every pin maps
 # to a real error, this one proves every error has a pin.
+#
+# How many gates there are: the number of lines below that end in `|| status=1`, nothing else.
+# The ledger once quoted 22 and then 23 while this file held 20, because sub-checks inside one
+# gate script (check-section-map.sh runs three) had been counted as gates. Quote the row count:
+#     grep -cE '\|\| status=1$' work/run-reject.sh
+# Each gate's own line comment above it says what it catches and what would notice otherwise.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 export ZIG_CO_SUITE_DIR="tests-reject"
 export ZIG_CO_SUITE_MODE="reverse"

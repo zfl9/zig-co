@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Keep the two enumerations of AIR body containers in step.
+"""Keep the three enumerations of AIR body containers in step.
 
-`assertChildren` says which instructions carry a body, and `emitBody` says which ones it lays a
-body down for. They are the same set seen from two ends: one is what the order check walks into,
-the other is what the emitter expands. It lives in two functions five thousand lines apart, and the
-two failures are not symmetric. Adding a container to `emitBody` alone makes the order check skip a
-body the emitter lays down -- the check gets weaker and nothing says so. Adding one to
-`assertChildren` alone makes the emitter treat a container as a leaf, which drops the body's
-instructions and fails the emitted-body walk loudly. Only the first one needs a gate.
+`assertChildren` says which instructions carry a body, `emitBody` says which ones it lays a body
+down for, and `container_tags` is the list the emitter's fallback arm reads to refuse a container it
+did not lay down. They are the same set seen from three ends, and the three failures are not
+symmetric. Adding a container to `emitBody` alone makes the order check skip a body the emitter lays
+down -- the check gets weaker and nothing says so. Adding one to `assertChildren` alone makes the
+emitter treat a container as a leaf, which drops the body's instructions and fails the emitted-body
+walk loudly. Adding one to `container_tags` alone is the quietest of the three: the fallback arm is
+what refuses a container the switch above did not name, so a container missing from the list gets
+passed through to the backend as if it were a leaf instruction, and nothing in the pass notices.
 
-The rule, then: `emitBody`'s body-expanding arms and `assertChildren`'s arms plus the two switch
-tags its callers expand specially must be the same set. An arm counts as body-expanding when its
-body calls `emitChild`, `emitBody` or `emitSwitch`; that is what separates a container from
-`repeat`, whose arm names a loop body but appends a branch.
+So the rule is one set in three places: `container_tags`, `assertChildren`'s arms plus the two
+switch tags its callers expand specially, and the tags whose `emitBody` arm expands a body. An arm
+counts as body-expanding when its body calls `emitChild`, `emitBody` or `emitSwitch`; that is what
+separates a container from `repeat`, whose arm names a loop body but appends a branch.
 
 Usage:
     python3 work/tools/check-body-container-lockstep.py [--file work/zig-src/src/z_lower.zig]
@@ -75,12 +77,30 @@ def arms(lines: list[str], span: tuple[int, int], selector: str) -> list[tuple[s
     return found
 
 
+def tag_list(lines: list[str], name: str) -> set[str]:
+    """The tags of a `const <name> = [_]Air.Inst.Tag{ ... };` list."""
+    start = None
+    for index, line in enumerate(lines):
+        if re.search(r"const %s = \[_\]Air\.Inst\.Tag\{" % name, line):
+            start = index
+            break
+    if start is None:
+        raise SystemExit("tag list %s not found" % name)
+    text = ""
+    for line in lines[start:]:
+        text += line
+        if "};" in line:
+            break
+    return set(re.findall(r"\.@?\"?([A-Za-z_]\w*)\"?", text.split("{", 1)[1]))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--file", default="work/zig-src/src/z_lower.zig", type=Path)
     args = parser.parse_args()
 
     lines = args.file.read_text().splitlines()
+    listed = tag_list(lines, "container_tags")
     checks: set[str] = set()
     for tags, body in arms(lines, fn_span(lines, "assertChildren"), "tags[inst_idx]"):
         checks |= tags
@@ -110,7 +130,15 @@ def main() -> int:
         if only_emits:
             print("emitBody expands bodies assertChildren never walks into: %s" % ", ".join(only_emits))
         return 1
-    print("body containers agree: %s" % " ".join(sorted(checks)))
+    absent = sorted(checks - listed)
+    extra = sorted(listed - checks)
+    if absent or extra:
+        if absent:
+            print("container_tags is missing containers the walk knows: %s" % ", ".join(absent))
+        if extra:
+            print("container_tags names tags that carry no body: %s" % ", ".join(extra))
+        return 1
+    print("body containers agree in all three places: %s" % " ".join(sorted(checks)))
     return 0
 
 
