@@ -62,17 +62,22 @@
 
 第二轮（处置增量复核，档位 C）另起章节，见文末。
 
-## 状态（2026-10-20 收口核查）
+## 状态（2026-10-24 收口核查）
 
-- **覆盖**：24/24 单元 ✅（`z_lower.zig` 8535 行全读完）。
-- **发现**：D1–D43 **全部有处置行**（每条末尾都有一条日期行写明做法、证据与水线）；条目里未处置的“候选/待裁”字样
-  都留在先前的现象描述里，已被后来的处置行取代。
+- **覆盖**：**62/62** 行覆盖表全部 ✅（`z_lower.zig` 现 **10386** 行；U1–U61 ＋ 上游残差 ＋ U37+ 六个面）。
+- **发现**：D1–**D133** 连续无缺号，**每条都有处置行或裁定行**（处置表每行可检索；D116 这类“记录不计修”
+  也有行，写作 `—（不计修）`）。
 - **疑点**：Q1（失败身份分桶）已裁定并写进 `docs/zpass-policy.md`，站点普查完成；Q2（钩子签名跨阶段信任）以
   spawn-meta 横切关闭（`Zcu.z_ctx_validated` ＋ 三处 `ice`）。
-- **按裁定保留的待办**：无。D23 的 tests 族已于 2026-10-20 全清（`tests*/` 与 `tests-reject/README.md` 的最后
-  45 处 spec 节号引用改成实述），`check-spec-refs.py` 的基线随之**排空**（0 处），从此任何新引用直接 FAIL。
-- **记录级观察**：95 条（23 组，按单元），均显式标注“不算发现”；其中两条带“需要时再归拢”的延期措辞
-  （`uses`/`countReads` 的 O(站点数 × 指令数) 形状；诊断 census 会影响编译期成本与布局解析时机），属记账而非欠账。
+- **按裁定保留的待办**：**无**。三处常被误读成待办的地方写在这里：
+  - **D102**（`-Dversion-metadata=` 空串 ⇒ 带尾点的版本串）：用户 2026-10-24 明示“今日不可达，不处理” ⇒
+    本条保持**记账**，不排活。
+  - **D45／D46**（跨线程帧 miss）：D132 复核确认**两条都已关闭**（D45 的第二次证伪：主队列单线程；D46 取
+    A′ 已落地）。D46 段尾那句“仍开放”已追加订正行。
+  - **D32／D34 的 OOM 故障注入**：属**口径声明**（OOM 无法确定性触发），不是欠账。
+- **记录级观察**：44 段，均显式标注“不算发现”。原“需要时再归拢”的三条已于 D133 逐条处置（一条改实述、
+  一条量化后归性能弧、一条结案）。D23 的 tests 族已于 2026-10-20 全清（`tests*/` 与 `tests-reject/README.md`
+  的最后 45 处 spec 节号引用改成实述），`check-spec-refs.py` 的基线随之**排空**（0 处）。
 
 ## 发现
 
@@ -1905,6 +1910,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `c0fd05f4` ＋ 本笔 | D128 | 同一张门的反向：臂 37 = container 10 ＋ non_register 24 ＋ 3 例外（`store`／`store_safe`／`switch_dispatch`，各带理由）；四条判据＋五份变异；顺手修掉门自己的假阳性（`std.debug.assert` 被当成两个 tag） |
 | `ba4ee2b2` ＋ 本笔 | D129／D130 | `assertEmitOrder` 的结构引用清单漏了 `switch_dispatch`（同形状：`br.block_inst`）→ 加进同一检查，四腿**全量**证明零拒绝；同时说明“终结符不终止走查”为何不是遗漏；`non_register_tags` 改按机制分组（每组一行理由） |
 | `f9b8ac68` ＋ 本笔 | D131 | 结构引用清单收进谓词 `structuralRefTag`／`structuralRefTarget`（清单只剩一处，比门更根本）；`verifyEmittedBody` 的 tag 知识四处清单普查；`blockTargets` 的隐式前提（输出体里没有源控制流）写进 doc；Δ0：四腿全量与上一棵逐项相同 |
+| `ed60f541` ＋ 本笔 | D132 | D45／D46 逐条对**代码**复核：两条都已关闭（`processOneJob` 唯一调用点仍 `Id.main`、`z_expand_active` 零命中、两个 spawn 递归正例在册）；D46 段尾“仍开放”追加订正行；D76 同族四处 `concurrent` 措辞改成“本线程栈更深处的分析” |
+| `ed60f541` ＋ 本笔 | D133 | 三条记录级观察逐条处置：`emitStation` 的 “child counter” → “child's pc slot”（假描述）；`countReads` 的二次项**量化**为 1100 站点 × 4418 AIR ≈ 486 万次 `walkUser`，收敛要改投递分级结果 ⇒ 归性能弧；诊断 census 结案（D117 已裁定 comptime 早退不可行） |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -2363,6 +2370,15 @@ pointer）全部改 `ice`，`variantMatches` 已删（`variantIndexByName` 直�
   并把 `Ref offsets` 的 Air.zig 对账从“只查非 trailing 行”扩到所有 extra 行。
 - **仍开放**：跨线程“布局尚未发布”的 miss 仍是**优雅 decline**（旧守卫那条路换成了 `spawnSkip("the child registered no
   frame type")` / `decodeStationSite` 返回 null）。要把它变成等待需要 wait-for 图（跨线程环检测），未做，仍记在 D45 名下。
+- **2026-10-24 订正（上面这条“仍开放”已被 D45 的第二次证伪推翻，不要按它排活）**：那句写在 D45 关闭
+  **之前**。D45 段内 2026-10-21 的第二次证伪证明主队列单线程（`Compilation.zig` 的 `work:` 循环是
+  `processOneJob` 的唯一调用点，恒传 `PerThread.Id.main`），跨线程并发并不存在 ⇒ “跨线程布局尚未发布”
+  没有对象，“wait-for 图”随之撤销。今天帧 miss 只剩两种成因（站点环被 Sema 拒、callee 分析已失败），
+  两种情况都已在失败编译里，“跳过”就是正确语义。
+  **2026-10-24 复核**：`processOneJob` 的唯一调用点仍写死 `Id.main`（`Compilation.zig:5017`）；
+  `z_expand_active` 全树**零命中**；`resolveChildFrameType` 的三层回退（callee 帧 → 模板键 → 等待后重查）
+  仍在（`z_lower.zig:4842`）；`Zcu.z_frame_ty_of` 的 doc 已写成实测事实并留下“若上游并行化则此 skip 必须
+  变 wait”的前件。结论不变，本条**无待办**。
 - **自校验有牙（一次性 mutation 验证，已回退）**：把 `SpawnCalls.collect` 改成“只排除第一个 spawn 的 `z_call`”
   （即让同一体内第二个 spawn 的 `z_call` 被当成站点），一个双 spawn 同体的最小件立刻停在
   `z_lower ICE: spawn expansion changed the station/yield site list the frame sized`。回退后重建，
@@ -6131,3 +6147,46 @@ a block”）是**唯一**分块依据；② `blockTargets` 的块间边：`z_br
 **Δ0 证据**：①是纯抽取（三分支 → 谓词＋目标选择，逐条等价），②是纯注释。重建 `f9b8ac68…`，四腿
 **全量**读数与 `ba4ee2b2…` **逐项相同**：正例 **558/558**、拒降 **70/70 ＋ 22 闸**、单元 **70/70**、
 探针 **12 ＋ 1 文档化崩溃**。
+
+## D132 D45／D46 复核：两条都已关闭，“仍开放”是写早了的记账 · 记录准确性 · 低危
+
+**来路**：用户要求重新调研 D45／D46（“似乎之前调研过”）。逐条对代码复核，不是对着台账复核。
+
+| 条 | 台账判词 | 代码现状（2026-10-24） |
+|---|---|---|
+| D45 跨线程误拒 | **已关闭**（2026-10-21 第二次证伪：主队列单线程） | ✓ `Compilation.zig:5017` 仍是 `processOneJob` 的唯一调用点、恒传 `PerThread.Id.main`；`Zcu.z_frame_ty_of` 的 doc 已写实测事实 ＋ “若并行化则此 skip 必须变 wait” |
+| D46 spawn 递归被拒 | **已落地**（取 A′：帧先发布再展开 spawn） | ✓ `tests/spawn-self-recursive.zig`、`tests/spawn-mutual-recursive.zig` 在 558 例里绿灯；`resolveChildFrameType` 三层回退仍在；`z_expand_active` 全树**零命中** |
+
+**真发现（一处记录矛盾）**：D46 段尾那句“**仍开放**… 要把它变成等待需要 wait-for 图，未做，仍记在 D45
+名下”写在 D45 关闭**之前**，之后没更新。按“读最后一条处置行”的口径它已经作废，但它长得和真欠账一样——
+正是 D93 那类假待办。订正就写在原行下方（追加不覆写），并附本次复核的四处代码依据。
+
+**顺带清掉 D76 同族的四处漏网**（`concurrent` 措辞在单线程仓里仍是假理由）：
+
+| 位置 | 旧理由 | 新表述 |
+|---|---|---|
+| `dropFrameKeys` 锁 | “a **concurrent lower** can be registering a frame of its own” | 锁是**所有 z 表的统一协议**，今天分析全在 `Id.main` 上跑 ⇒ 无竞争；put 会 rehash，所以删也必须在这套纪律内 |
+| `copyFuncDrains` 的拷贝理由 | “a **concurrent analysis** can grow the map” | 拷贝的理由是 **callee 的分析跑在本线程栈更深处**（`ensureFuncBodyUpToDate`）会增长表，以及解锁后引用失效 |
+| `locatePseudo*` 的扫描理由 | 同上 | 同上 |
+| `Zcu.ZDrainRange` 的“按值持有” | “a **concurrent analysis** growing the map” | “同一线程栈更深处的分析增长表也失效不了别的函数的 `air_extra` 切片” |
+
+复核：`grep -rn concurrent` 在 `z_lower.zig`／`Zcu.zig`／`Sema.zig` **零命中**；`ast-check`＋`fmt --check` 通过。
+
+## D133 三条记录级观察的处置：一条改实施、一条量化记账、一条结案 · 记录 · 低危
+
+台账“状态”段把三条写成“需要时再归拢”的延期措辞。逐条判：
+
+1. **`emitStation` doc 的 “resets the child counter”**（D63 记录级）——**假**：代码写的是子帧的 **pc 槽置 0**
+   （`z_frame_field_pc` 的 `appendStore(…, 0)`），“counter” 会被读成站点计数器。**已改**为 “first entry zeroes
+   the child's pc slot and writes the parameters”。
+2. **`uses`／`countReads` 的 O(站点数 × 指令数)**——**量化了，未优化**。实测语料最大形：
+   `tests/many-stations-wide-dispatch.zig` 一个体 **1100 站点 × AIR 4418** ⇒ 投递分级段的理论扫描量约
+   **486 万次 `walkUser`**。但收敛扫描域（全 AIR → survey 体成员）会**改变投递分级结果**（全 AIR 扫会把
+   不在任何体里的读者也算进去，因而偏保守），必须配帧字节 census 与四腿全量才敢动 ⇒ 归**性能弧**，不顺手做。
+   读数留在本条，不另开账。
+3. **诊断 census 无条件跑会顺带解析布局**——**结案**：D117 已裁定 comptime 早退不可行（日志级别是运行期
+   `--debug-log` scope 过滤：Debug 下恒真省不下、release 下恒假会把 census 编掉）。三处 census 的循环是
+   **线性**（站点／容器／产额表），不是二次项；影响的是布局解析时机而非正确性。维持现状。
+
+**读数**：纯注释改动，按 D76 先例重建但不跑四腿：`ed60f541…`；抽样正例 **35/35**（spawn／station／
+switch-yield／perf-wide／many-stations 五个关键字），拒降 **70/70 ＋ 22 闸 exit 0**。
