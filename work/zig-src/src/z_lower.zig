@@ -2974,8 +2974,8 @@ fn assertChildren(sema: *const Sema, inst: Air.Inst.Index) ?ZChildren {
 /// come first; always holds for legal AIR).
 /// seen monotonically never cleared (terminators/labels don't clear: emitting needs only
 /// computed values to not crash; true dominance violations go to the verifier).
-/// Structural references (br/repeat) check only full-set members (non-values, no null
-/// risk).
+/// Structural references (br/repeat/switch_dispatch) check only full-set members (non-values, no
+/// null risk).
 fn assertEmitOrder(
     sema: *Sema,
     body: []const Air.Inst.Index,
@@ -3007,6 +3007,12 @@ fn assertEmitOrder(
         } else if (tag == .repeat) {
             const loop_inst = datas[inst_idx].repeat.loop_inst;
             if (!full.contains(loop_inst)) {
+                return false;
+            }
+        } else if (tag == .switch_dispatch) {
+            // Same shape as `br`: the re-dispatch names its switch by index and the emitter turns
+            // that into a label, so a target outside the body set would leave the body entirely.
+            if (!full.contains(datas[inst_idx].br.block_inst)) {
                 return false;
             }
         }
@@ -5677,15 +5683,41 @@ const container_tags = [_]Air.Inst.Tag{
     .switch_br, .loop_switch_br, .dbg_inline_block,
 };
 
-/// Tags the flat emitter does not keep in a register, besides the containers: framed storage
-/// (alloc/ret_ptr), no-code decorations, pseudos and terminators. A terminator has no consumer,
-/// and the rest shape the body instead of producing a value the cross-suspend analysis could weigh.
+/// Tags the flat emitter does not keep in a register, besides the containers. Each group below
+/// answers with its own mechanism; a tag that turns up in none of them is a decision nobody made.
 const non_register_tags = [_]Air.Inst.Tag{
-    .arg,      .alloc,          .ret_ptr,     .inferred_alloc, .inferred_alloc_comptime,
-    .dbg_stmt, .dbg_empty_stmt, .dbg_var_val, .dbg_var_ptr,    .dbg_arg_inline,
-    .br,       .ret,            .ret_safe,    .ret_load,       .repeat,
-    .unreach,  .trap,           .z_yield,     .@"z_call",      .z_spawn,
-    .z_resume, .z_cancel,       .z_task,      .z_task_ty,
+    // Framed storage: the value always lives in a slot, because the pass rewrote every use to
+    // point at it.
+    .alloc,
+    .ret_ptr,
+    .inferred_alloc,
+    .inferred_alloc_comptime,
+    // A parameter definition: the prologue stores the argument where its uses read it.
+    .arg,
+    // No-code decorations: no instruction is laid down (see `emitted_nothing_tags`), except the two
+    // whose record is kept for the debugger (see `kept_void_tags`).
+    .dbg_stmt,
+    .dbg_empty_stmt,
+    .dbg_var_val,
+    .dbg_var_ptr,
+    .dbg_arg_inline,
+    // Pseudos: expanded by the pass or refused by name; `z_yield` is the one that survives into the
+    // body, which is why it is laid down rather than expanded.
+    .z_yield,
+    .@"z_call",
+    .z_spawn,
+    .z_resume,
+    .z_cancel,
+    .z_task,
+    .z_task_ty,
+    // Terminators and the loop edge: no consumer, so nothing is worth keeping.
+    .br,
+    .ret,
+    .ret_safe,
+    .ret_load,
+    .repeat,
+    .unreach,
+    .trap,
 };
 
 /// Tags the body walk emits no instruction for: the record names a value the flattening takes

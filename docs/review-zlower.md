@@ -1903,6 +1903,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `d2a7770c` ＋ 本笔 | D126 | 第三类（188 tag 补集）普查：doc 的“留在寄存器里”对副作用类为假 → 改写成“补集＋`tag_count` 兜底＋可见性检查兜底”；`audit_skip_tags` 与另两表的关系经权衡后**决定不设断言**（会阻止合法设计）并记明理由 |
 | `c0fd05f4` ＋ 本笔 | D127 | `non_register_tags` 24 个成员的落点矩阵：17 具名臂 ＋ 7 具名拒绝 ＋ **0 透传**；“落点必须有名字”没门 → 新门 `check-tag-placement.py`（闸 21 → 22，两份变异各自红）；`kept_void_tags` doc 补边界（不是“所有无值 tag”） |
 | `c0fd05f4` ＋ 本笔 | D128 | 同一张门的反向：臂 37 = container 10 ＋ non_register 24 ＋ 3 例外（`store`／`store_safe`／`switch_dispatch`，各带理由）；四条判据＋五份变异；顺手修掉门自己的假阳性（`std.debug.assert` 被当成两个 tag） |
+| `ba4ee2b2` ＋ 本笔 | D129／D130 | `assertEmitOrder` 的结构引用清单漏了 `switch_dispatch`（同形状：`br.block_inst`）→ 加进同一检查，四腿**全量**证明零拒绝；同时说明“终结符不终止走查”为何不是遗漏；`non_register_tags` 改按机制分组（每组一行理由） |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -6046,3 +6047,50 @@ itself`），所以它不能在不说话的情况下长大。
 
 **读数**：源码未改 ⇒ 不重建，水线仍 `c0fd05f4…`。拒降 **70/70 ＋ 22 闸 exit 0**，新门输出
 `emitBody arms accounted for: 37 = 10 container + 24 non-register + 3 declared exception(s)`。
+
+## D129 `assertEmitOrder` 的结构引用清单漏了 `switch_dispatch` · 行为加严 · 低危
+
+**来路**：D128 把 `emitBody` 的臂算清后，回头查第三处 tag 知识——`assertEmitOrder`。它对 tag 的判断只有
+三处：① `Air.isZResidueTag(tag)` ⇒ 残留伪指令即拒；② **结构引用**（目标以索引而非操作数携带）⇒ `full`
+membership；③ switch 容器 ⇒ 展开臂。
+
+**发现**：② 的注释写着 `br`/`repeat`，代码也只有这两个分支——但 **`switch_dispatch` 是同一形状的结构
+引用**：它的 `br.block_inst` 指向所属 switch，发射时由 `loop_switch_head` 翻成 label。注释的清单漏了它，
+代码也就没查。
+
+**后果评估（不是漏洞，但是不对称）**：目标真不在 `full` 里时，`emitBody` 会在 `loop_switch_head.get` miss
+处 `decline step=body-walk-dispatch-head` ⇒ **不会静默**。所以这是“晚一步、弱一点”。但 `br`/`repeat` 在
+自检层就拒、`switch_dispatch` 要到发射期才拒——同一类错误两处判据不一致，读代码的人会以为结构引用只有
+两种。
+
+**处置**：`switch_dispatch` 加进同一检查（与 `br` 共用 `datas[inst_idx].br.block_inst`），注释的清单同步
+改成 `br/repeat/switch_dispatch`。
+
+**零拒绝验证**：这是**加严**，必须证明合法程序一个不掉 ⇒ 四腿**全量**（不是抽样）：正例 **558/558**、
+拒降 **70/70 ＋ 22 闸**、单元 **70/70**、探针 **12 ＋ 1 文档化崩溃**。全绿。
+
+**为何不给“终结符”建枚举**：`assertEmitOrder` 对 `ret`/`trap`/`unreach`/`repeat` **不做任何特殊处理**
+——`seen` 单调不清空（注释已写 “terminators/labels don't clear: emitting needs only computed values to not
+crash; true dominance violations go to the verifier”）。所以“哪些 tag 终止走查”在这里**没有对象**：没有
+终结符分支，也就没有未登记的默认。真支配检查在 `verifyEmittedBody`（输出侧、按块）与后端（SSA 终判）
+——三层分工见 D123。
+
+**读数**：`ba4ee2b2…`（四腿**全量**）：正例 **558/558**、拒降 **70/70 ＋ 22 闸 exit 0**、单元 **70/70**、
+探针 **12 PASS ＋ 1 文档化崩溃**。
+
+## D130 `non_register_tags` 的二十四个成员按机制分组（②） · 注释结构 · 低危
+
+旧 doc 是一段散文（“framed storage, no-code decorations, pseudos and terminators”），四类混在一处，
+没人说得清 `arg` 属于哪一类。改成**表内分组 ＋ 每组一行机制**：
+
+| 组 | 成员 | 机制 |
+|---|---|---|
+| framed storage | `alloc` `ret_ptr` `inferred_alloc` `inferred_alloc_comptime` | 值总在槽里（pass 已把每个 use 改写成槽指针） |
+| parameter definition | `arg` | prologue 把实参存到 uses 读的地方 |
+| no-code decorations | `dbg_stmt` `dbg_empty_stmt` `dbg_var_val` `dbg_var_ptr` `dbg_arg_inline` | 不发码（两个保留记录给调试器） |
+| pseudos | `z_yield` `z_call` `z_spawn` `z_resume` `z_cancel` `z_task` `z_task_ty` | 被展开或按名拒绝；`z_yield` 是唯一活进 body 的 |
+| terminators | `br` `ret` `ret_safe` `ret_load` `repeat` `unreach` `trap` | 无消费者 |
+
+表头改成“每组都有自己的机制；不属于任何一组的 tag 就是一个没人做过的决定”——与 D128 的“零余额”
+同一条纪律，这次用在**表内**。代价：24 行变三十行（一行一 tag），但每个成员的理由就在它旁边；
+`zig fmt --check` 通过。
