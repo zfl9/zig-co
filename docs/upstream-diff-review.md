@@ -1430,11 +1430,159 @@ const actor_ty = blk: {
 这不是大问题，但它是“用代码文本描述代码”的典型病，而且违反两条已有纪律：
 AGENTS.md 第 2 节的“不复述代码”，与 D135 刚刚确立的“日志与报文同一变量”。
 
-## 28. 后续轮次
+## 28. 第 6 轮（四）：发射器与它的 comptime 门
 
-第 6 轮剩余两段（均不再重审已关闭的台账 D 项）：
+本段（S4，L5334–8210，2,877 行，全文件最大的一段）：`LowerWriter`（二十个 `append*` 便利方法 + `appendZSwitchBr`）、`FlatPlan` 的 tag 集合与谓词、`OrderWalk`、一组数据流分析（`spillAnalyze` / `allocStaysOnStack` / `allocUseIsPlainAccess`）、`planBuild` / `planAudit`、以及 890 行的 `Emitter`（`emitStation` 134、`emitSwitch` 128、`emitBody` ~330）。
+
+主题是**分类**：十个 z tag、几十个上游 tag，每一个都必须落进一个可命名的集合，否则发射器不知道怎么处理它。
+
+### 28.1 本档最硬的一组门：六条 comptime 断言
+
+`FlatPlan` 上方有一段 40 行的 `comptime` 块，把 tag 集合之间的关系当成了可编译的断言：
+
+```zig
+auditTagSetsDisjoint(&container_tags, &non_register_tags);
+auditTagSet(&no_read_tags, &emitted_nothing_tags);
+auditTagSet(&emitted_nothing_tags, &non_register_tags);
+auditTagSet(&kept_void_tags, &non_register_tags);
+auditTagSetsDisjoint(&kept_void_tags, &emitted_nothing_tags);
+if (tagIn(&no_read_tags, .dbg_arg_inline)) @compileError("no_read_tags must not hold dbg_arg_inline: the walk reads the value it names");
+if (@typeInfo(Air.Inst.Tag).@"enum".fields.len != tag_count) @compileError(...);
+```
+
+七条断言，每条都带一句理由，而最后一条是本档最实用的一句：
+
+```
+"Air.Inst.Tag now holds {d} tags, {d} when the tag sets were written; place the new tag"
+```
+
+上游新增一个 tag，编译停在这里并告诉你“写集合的时候是 262，现在是 263，去放这个新 tag”。
+这不是一个“可能有问题”的警告，是一个必须回答的问题。
+
+### 28.2 `registerValue`：为什么用减法
+
+```zig
+fn registerValue(tag: Air.Inst.Tag) bool {
+    if (containerTag(tag)) return false;
+    return !tagIn(&non_register_tags, tag);
+}
+```
+
+它的 doc 把“为什么不用显式白名单”论证得像一段证明：
+
+> The test is a subtraction because most of the enum produces a value, and `tag_count` fails the build
+> when upstream adds a tag, so **a new one cannot fall into this answer unnoticed**. [...] if one ever
+> did, the emitted-body walk would refuse the body rather than let a read cross a station without a
+> definition. They are not listed above because **a set there earns its place by making a decision
+> explicit**.
+
+三层：减法安全（新 tag 默认有值，且 `tag_count` 会先炸）、兜底存在（发射后走查会拒）、列表有门槛（“一个集合只有把一个决定写清楚才配存在”）。
+
+相邻的 `kept_void_tags` 则反过来，主动声明自己的**适用范围**：
+
+> This is not the whole of "laid down without a value" -- `z_yield`, the terminators and `repeat`
+> define nothing either -- but it is the group whose `emitBody` arm asserts membership here, so **the
+> set names that group rather than classifying every value-less tag**.
+
+这一句直接消掉了“这个集合不完整”这个假问题。
+
+### 28.3 差分审计：拿上游打印器当第二意见
+
+`auditPrintedOperands` 是整个 pass 里唯一的“两个独立实现互相校对”：
+
+> Upstream's printer enumerates an instruction's operands from **its own per-tag table**, so a
+> reference it renders as `%N` while the operand walk answers that it does not hold that reference is
+> **a walk miss on record**.
+
+实现分两步：渲染一条指令 → 从文本里抽出所有 `%N` → 逐个问走查器“你报过这个引用吗”。
+不一致就 `log.err`。三个细节让它可用：
+
+- **防悬垂**：“Rendering a type or a value can resolve it, and resolution can append to the same AIR
+  the printer is reading, so the view is re-taken every round and **a length change stops the audit**”。
+- **不默认付代价**：`comptime build_options.enable_debug_extensions` + 环境变量
+  `ZIG_CO_AUDIT_AIR_OPERANDS`，两层都是默认关。
+- **渲染结果被另一个门钉住**：doc 里提到 `check-operand-audit.py` pins the renderings，
+  所以“将来某个 tag 静默地被 skip 掉”会被另一个门抓住。
+
+### 28.4 `emitBody`：三层兜底，但门的话没搬过来
+
+`emitBody` 的 `else` 分支不只是一个兜底，它里面还有两层：先拒 `containerTag`，
+再按 tag 分别处理 `trap`/`unreach`（铺下并停）、七个 pseudo（拒）、其余（铺下 + spill store）。
+注释说：
+
+> The fallback that keeps "every input instruction is answered for" true even for a tag the named arms
+> above have never heard of.
+
+而 `check-tag-placement.py` 对这个结构的描述更精确：`non_register_tags` 的每个成员必须在
+**自己的臂**或**兜底臂的拒绝名单**里。两种说法不是同一件事：前者说“什么都不会掉”，
+后者说“这 24 个 tag 一定有地方去”。
+
+我一度怀疑这个门被数字骗了（因为 `z_spawn`/`z_resume`/`z_cancel`/`z_task`/`z_task_ty` 五个在
+`emitBody` 里没有自己的臂，只出现在兜底拒绝名单里），于是去读了门本身：它的 doc 第一句就是
+“an arm of its own, **or a name in the fallback arm's refusal list**”，而输出里的 37 = 10 + 24 + 3
+也不是按 tag 数能推出来的（一个臂可以覆盖多个 tag）。**门是对的，我的怀疑是错的。**
+
+但这个证伪过程本身就是发现：**门的判据写在门里，没写在被门检查的代码旁**。一个读 `emitBody`
+的人不会知道有一条脚本在盯着那五个 z tag。
+
+## 29. 第 6 轮（四）发现
+
+| 编号 | 严重度 | 判词 |
+|---|---|---|
+| R6-24 | 低 | `emitBody` 的两处 `std.debug.assert(emitsNothing(inst_tag))` / `assert(tagIn(&kept_void_tags, ...))` 检查的是 **comptime 集合成员关系**，写成运行期断言而且在 RF 构建里消失；一条 `inline for` 就能在编译期完成 |
+| R6-25 | 低 | `check-tag-placement.py` 的判据（“自己的臂或兜底拒绝名单”）比 `emitBody` 旁的注释精确得多，而代码旁没有任何一句指向那扇门 |
+| R6-26 | 观察·好 | 七条 comptime 断言，每条带理由；`tag_count` 不一致时报“写集合时多少、现在多少、去放新 tag” |
+| R6-27 | 观察·好 | `registerValue` 的减法论证（三层：默认有值 + `tag_count` 先炸 + 发射后走查兜底）与 `kept_void_tags` 的主动适用范围声明 |
+| R6-28 | 观察·好 | `auditPrintedOperands` 差分审计：上游打印器当第二意见，防悬垂、默认关闭、渲染结果被另一个门钉住 |
+| R6-29 | 观察 | 我怀疑 tag placement 门按臂数计数有漏，查证后门是对的（两种形态都认）——记录这个证伪过程本身，因为它的副产品是 R6-25 |
+
+### R6-24：一条 `inline for` 就能替掉的两处断言
+
+```zig
+.dbg_var_val, .dbg_var_ptr, .dbg_arg_inline => std.debug.assert(emitsNothing(inst_tag)),
+.dbg_stmt, .dbg_empty_stmt => {
+    std.debug.assert(tagIn(&kept_void_tags, inst_tag));
+    try self.body.append(self.gpa, inst);
+},
+```
+
+`emitsNothing` 读的是 `emitted_nothing_tags`（comptime 常量），`tagIn` 也是 comptime
+可求值的。而 switch 的臂已经把 tag 集合写死了，所以这两个断言**根本不需要运行期**：把三个 tag
+写进一个 `comptime` 块里 `assertAlways` 等价地检查 `emitted_nothing_tags`，
+就能在编译期硬失败，而不是在 RF 构建里静静消失。
+
+这不是孤例，而是与 R6-11 同构：**只要两边都是 comptime 常量，写在运行期就是选错了层次**。
+
+### R6-25：门在门里说话
+
+`emitBody` 的兜底注释解释了“为什么兜底”，但没解释“为什么这七个 tag 必须在兜底名单里”。
+真正的原因在 `check-tag-placement.py` 的 doc 里：
+
+> A tag in the set that has no arm falls through to the fallback, which carries an unrecognised
+> instruction verbatim to the backend. For a value instruction that is the correct answer; for one
+> the pass has already declared it will not keep, **it means the pass believes someone else will
+> handle it and nobody was told**.
+
+最后一句是全档里对“静默”最好的定义。它应该在代码旁边。
+
+## 30. 第 6 轮（四）结论
+
+**这一段的门是全档最硬的：七条 comptime 断言把“集合之间的关系”变成了可编译的命题，
+而 `registerValue` 的减法论证把“为什么不写白名单”论证成了一个形式证明。**
+
+发射器本体也守得住：三层兜底、借用铁律（“the cursor re-derives the body base on every read”）、
+`emitChild` 的 comptime step 拼接、`auditPrintedOperands` 的差分审计。
+
+**两条发现都是“层次选错”，不是“想错”**：R6-24 把 comptime 能定的事实拖到了运行期（还在 RF 里消失），
+R6-25 把门的判据留在了门里。加上前三段，第六轮的发现已经聚成一条清晰的规律：
+
+> 这 10,443 行的**判断**几乎都是对的；错的是**发现位置**——把一个不变量写在了不生效的地方
+> （运行期的 `debug.assert`、不完整的集合、别的文件里的前提、门里的判据）。
+
+## 31. 后续轮次
+
+第 6 轮最后一段（不再重审已关闭的台账 D 项）：
 
 | 段 | 行区间 | 主体 | 主题 |
 |---|---|---|---|
-| 四 | 5334–8210 | `LowerWriter` / `FlatPlan` / `OrderWalk` / `Emitter` | 发射（`Emitter` 890 行是大头） |
-| 五 | 8211–10443 | `verifyEmittedBody` / `PlanRun` / `Layout` / `BodyPrologue` / `emitPlan` | 自检与查表 |
+| 五 | 8211–10443 | `dominatorIntervals` / `verifyEmittedBody` / `PlanRun` / `Layout` / `BodyPrologue` / `emitPlan` | 自检与查表 |
