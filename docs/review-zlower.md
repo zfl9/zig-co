@@ -1913,6 +1913,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `ed60f541` ＋ 本笔 | D132 | D45／D46 逐条对**代码**复核：两条都已关闭（`processOneJob` 唯一调用点仍 `Id.main`、`z_expand_active` 零命中、两个 spawn 递归正例在册）；D46 段尾“仍开放”追加订正行；D76 同族四处 `concurrent` 措辞改成“本线程栈更深处的分析” |
 | `ed60f541` ＋ 本笔 | D133 | 三条记录级观察逐条处置：`emitStation` 的 “child counter” → “child's pc slot”（假描述）；`countReads` 的二次项**量化**为 1100 站点 × 4418 AIR ≈ 486 万次 `walkUser`，收敛要改投递分级结果 ⇒ 归性能弧；诊断 census 结案（D117 已裁定 comptime 早退不可行） |
 | `ed60f541` ＋ 本笔 | D134 | 坏味道六维普查（新仪器 `zlower-smell-census.py` ＋ 普查档）：大函数 20／长参数 8／深嵌套 5／长行 107／缺 doc 102／逃生口 88；DRY 真候选 5 对（drain 体枚举样板 4 份）；一致性三项均为有意分工；**一条真发现**：`emitBody` 的 18 个具名 decline step 用户不可见（待裁定） |
+| `7c8255a4` ＋ 本笔 | D135 | D134 三条处置：`emit_shape` 带 step 名＋`Emitter.declineStep`（日志与报文同一变量，26 处；mutation 证词 `z_yield (mutation-probe)`）；`DrainBodies` 迭代器（`z_drain_ranges.iterator` 5→1，`capture` 签名收窄）；只补 `verifyBody`／`maxUnionTy` 两个 doc（另四个的契约已在返回 struct 上） |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -6224,3 +6225,71 @@ expansion loop's own reason”），唯独发射器的 18 个 step 留在 debug 
 没有一处钉它为当前行为）。**未做，等裁定**。
 
 **D103 的复测**：262 个函数名在 `src` ＋ `lib/std` 全树里出现次数 ≤1 的为 **0**（死码面仍干净）。
+
+## D135 D134 的三条处置：报文带上 step、drain 枚举收成一处、两个 doc 补齐 · 诊断＋一致性 · 中低危
+
+用户裁定修 F1（诊断可见性）、F2（drain 枚举一致性）、F5（补 doc）。三件事的落地：
+
+### F1：`emitBody` 的具名步骤进入用户报文
+
+`DeclineReason.emit_shape` 从**无载荷变体**改成 `emit_shape: []const u8`（step 名），并给 `Emitter` 加
+`decline: *DeclineReason` 字段。
+
+关键是**双真相消除**：新增 `Emitter.declineStep(comptime step)` / `declineStepTag(comptime step, tag)`，
+把“打日志”与“记原因”合成一个动作：
+
+```zig
+    fn declineStep(self: *Emitter, comptime step: []const u8) void {
+        log.debug("decline step=" ++ step, .{});
+        declineMark(self.decline, .{ .emit_shape = step });
+    }
+```
+
+于是 **26 处**（`emitBody` 18 ＋ `emitSwitch` 4 ＋ `emitStation` 4）从“只 log”变成“log ＋ mark”，而且
+日志与报文用的是**同一个变量**——以后不可能一处改名另一处忘。`emitChild` 的 `step` 参数改成
+`comptime`，两处动态名（`body-walk-{s}-body`/`-join`）改成编译期拼接。
+
+报文形态与 `.survey` 的非特例分支保持一致（同一个句型）：
+
+```
+z pass could not lower z_call (body-walk-br-join)
+```
+
+兜底两个名字：`lowerBody` 自己 mark `"emit"`（无 step 的发射期反射），`zLowerFnBody` 的自检失败 path
+mark `"assert-lowered"`（它是“lowering 成功但自检拒了”，不是发射步骤）。`unclaimed_residue` 的日志
+`detail=` 字段也带上 step。
+
+**有牙证词（一次性 mutation，已回滚）**：在 `emitBody` 入口插 `if (body_id == 0) { self.declineStep("mutation-probe");
+return false; }`，重建后编 `tests/basic-yield.zig` 得到
+`error: z pass could not lower z_yield (mutation-probe)`——而改动前同一形状报的是
+`z pass could not lower z_yield: emit_shape`。回滚后重建，指纹回到 `7c8255a4…`，与 mutation 前的树
+**逐字节一致**。
+
+### F2：drain 体枚举收成一处（`DrainBodies`）
+
+四处手写样板（`verifyLoweredAir`／`copyFuncDrains`／`findUnskipped`／`locatePseudoBody`）收成一个
+迭代器，锁、`func_index` 过滤、空 range 跳过、`@ptrCast` 切片全部只剩**一份**：
+
+```zig
+    var bodies = DrainBodies.init(sema);
+    defer bodies.deinit();
+    while (bodies.next()) |body| { ... }
+```
+
+副产品：`copyFuncDrains` 与 `ZSnapshot.capture` 的 `func_index` 参数变得无用（它们都从 `sema` 取），
+于是签名收窄（`capture(sema)`）。`z_drain_ranges.iterator()` 的出现次数：**5 → 1**。
+
+注意一处仪器式的细节：`z_drain_ranges` 是 `AutoArrayHashMapUnmanaged` 而非 `AutoHashMapUnmanaged`，
+第一版迭代器类型写错，`build` 直接报错——**这正是“先型别后行为”的好处**：错在编译期，不是运行期。
+
+### F5：六个候选里只有两个真需要 doc
+
+普查档按“导出级函数无 `///`”列了 6 个。逐个读过后：**只有 `verifyBody` 与 `maxUnionTy` 真缺**。
+另外四个（`emitFrameAccess`／`emitParamLoad`／`emitResultPointer`／`emitEntryDispatch`）的契约**已经写在
+它们返回的 struct 上**（`FrameAccess`／`ParamLoad`／`ResultPointer`／`EntryDispatch` 都有完整 doc），
+函数名也已自解释——再给函数加一段就是 `AGENTS.md` 第 2 节明的“复述代码”噪音。所以只补两处，
+并把 `maxUnionTy` **体内**那段契约注释提升为 `///`（体内不再重复）。
+
+**读数**：`7c8255a4…`，四腿**全量**（F1 改了用户可见报文，不能只抽样）：正例 **558/558**、
+拒降 **70/70 ＋ 22 闸**、单元 **70/70**、探针 **12 ＋ 1 文档化崩溃**——与基线逐项相同，说明改动只影响
+报文文本，没有形状被新拒或新放。
