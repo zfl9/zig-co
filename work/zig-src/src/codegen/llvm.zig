@@ -2320,13 +2320,29 @@ pub const Object = struct {
                         const debug_fwd_ref = try o.builder.debugForwardReference();
 
                         for (tuple.types.get(ip), tuple.values.get(ip), 0..) |field_ty, field_val, i| {
-                            if (field_val != .none or !Type.fromInterned(field_ty).hasRuntimeBits(zcu)) continue;
+                            if (field_val != .none) continue;
 
-                            const field_size = Type.fromInterned(field_ty).abiSize(zcu);
                             // Match the layout `lowerType` emits for the same tuple: a declared
                             // field alignment raises the field's own, so the debug member offsets
                             // must read it through `fieldAlignment` too.
                             const field_align = ty.fieldAlignment(i, zcu);
+                            if (!Type.fromInterned(field_ty).hasRuntimeBits(zcu)) {
+                                // A zero-bit field occupies no bytes, but its alignment still moves
+                                // where the next field begins: `lowerType` emits that padding and
+                                // `structFieldOffset` applies the same forward. Skipping without
+                                // forwarding would misplace every member after it. The field itself
+                                // is not listed -- it has no storage for the debugger to describe.
+                                //
+                                // Only a tuple whose zero-bit field has no comptime value reaches
+                                // this point. An ordinary `[0]T` field carries `.{}` as its value
+                                // and takes the `field_val != .none` road above, which has no layout
+                                // effect; the tuples that land here are synthesized, which is why no
+                                // plain Zig source can be written to exercise it.
+                                offset = field_align.forward(offset);
+                                continue;
+                            }
+
+                            const field_size = Type.fromInterned(field_ty).abiSize(zcu);
                             const field_offset = field_align.forward(offset);
                             offset = field_offset + field_size;
 
