@@ -2970,12 +2970,26 @@ fn assertChildren(sema: *const Sema, inst: Air.Inst.Index) ?ZChildren {
     return children;
 }
 
+/// Tags whose target is a body index rather than an operand: `br` and `switch_dispatch` name the
+/// container control leaves for, `repeat` names the loop it re-enters. The operand walk cannot see
+/// them -- the field holds an index, not a ref -- so the order check compares the target against
+/// the body set itself. Keeping the list here is what stops the check from covering two of the
+/// three while its comment claims all of them.
+fn structuralRefTag(tag: Air.Inst.Tag) bool {
+    return tag == .br or tag == .repeat or tag == .switch_dispatch;
+}
+
+/// The index a structural reference carries: a `repeat` names its loop, the other two name a block.
+fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
+    return if (tag == .repeat) data.repeat.loop_inst else data.br.block_inst;
+}
+
 /// True emission-order DFS (codegen translates in order straight through, defs must
 /// come first; always holds for legal AIR).
 /// seen monotonically never cleared (terminators/labels don't clear: emitting needs only
 /// computed values to not crash; true dominance violations go to the verifier).
-/// Structural references (br/repeat/switch_dispatch) check only full-set members (non-values, no
-/// null risk).
+/// Structural references (`structuralRefTag`) check only full-set members (non-values, no null
+/// risk).
 fn assertEmitOrder(
     sema: *Sema,
     body: []const Air.Inst.Index,
@@ -2999,20 +3013,8 @@ fn assertEmitOrder(
             log.debug("zassert: residual pseudo {s} %{}", .{ @tagName(tag), inst_idx });
             return false;
         }
-        if (tag == .br) {
-            const block_inst = datas[inst_idx].br.block_inst;
-            if (!full.contains(block_inst)) {
-                return false;
-            }
-        } else if (tag == .repeat) {
-            const loop_inst = datas[inst_idx].repeat.loop_inst;
-            if (!full.contains(loop_inst)) {
-                return false;
-            }
-        } else if (tag == .switch_dispatch) {
-            // Same shape as `br`: the re-dispatch names its switch by index and the emitter turns
-            // that into a label, so a target outside the body set would leave the body entirely.
-            if (!full.contains(datas[inst_idx].br.block_inst)) {
+        if (structuralRefTag(tag)) {
+            if (!full.contains(structuralRefTarget(datas[inst_idx], tag))) {
                 return false;
             }
         }
@@ -8142,6 +8144,12 @@ const Emitter = struct {
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
 /// `z_condbr`, the case targets of the entry dispatch, or simply the next block when the block
 /// runs off its end.
+///
+/// The scan never meets a source branch, because the emitter rewrites every one of them: a `br` and
+/// a `repeat` become a `z_br` at emission, and a `switch_dispatch` becomes a store plus a jump. A
+/// source control-flow tag arriving here would mean the body does not match what this graph
+/// assumes, and the fallthrough below is the only answer the scan gives without asking -- which is
+/// what makes that rewrite a precondition rather than an optimisation.
 fn blockTargets(
     sema: *const Sema,
     body: []const Air.Inst.Index,

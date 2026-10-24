@@ -1904,6 +1904,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `c0fd05f4` ＋ 本笔 | D127 | `non_register_tags` 24 个成员的落点矩阵：17 具名臂 ＋ 7 具名拒绝 ＋ **0 透传**；“落点必须有名字”没门 → 新门 `check-tag-placement.py`（闸 21 → 22，两份变异各自红）；`kept_void_tags` doc 补边界（不是“所有无值 tag”） |
 | `c0fd05f4` ＋ 本笔 | D128 | 同一张门的反向：臂 37 = container 10 ＋ non_register 24 ＋ 3 例外（`store`／`store_safe`／`switch_dispatch`，各带理由）；四条判据＋五份变异；顺手修掉门自己的假阳性（`std.debug.assert` 被当成两个 tag） |
 | `ba4ee2b2` ＋ 本笔 | D129／D130 | `assertEmitOrder` 的结构引用清单漏了 `switch_dispatch`（同形状：`br.block_inst`）→ 加进同一检查，四腿**全量**证明零拒绝；同时说明“终结符不终止走查”为何不是遗漏；`non_register_tags` 改按机制分组（每组一行理由） |
+| `f9b8ac68` ＋ 本笔 | D131 | 结构引用清单收进谓词 `structuralRefTag`／`structuralRefTarget`（清单只剩一处，比门更根本）；`verifyEmittedBody` 的 tag 知识四处清单普查；`blockTargets` 的隐式前提（输出体里没有源控制流）写进 doc；Δ0：四腿全量与上一棵逐项相同 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -6094,3 +6095,39 @@ crash; true dominance violations go to the verifier”）。所以“哪些 tag 
 表头改成“每组都有自己的机制；不属于任何一组的 tag 就是一个没人做过的决定”——与 D128 的“零余额”
 同一条纪律，这次用在**表内**。代价：24 行变三十行（一行一 tag），但每个成员的理由就在它旁边；
 `zig fmt --check` 通过。
+
+## D131 “结构引用清单”收进谓词，`blockTargets` 的隐式前提写进 doc · 结构性重写 · 低危
+
+**①**：D129 给 `assertEmitOrder` 补了 `switch_dispatch`，但那只治了这一次——注释里的清单与代码里的分支
+仍是**两个副本**，下次照样能漂。这次把清单收进一个谓词：
+
+```zig
+fn structuralRefTag(tag: Air.Inst.Tag) bool {
+    return tag == .br or tag == .repeat or tag == .switch_dispatch;
+}
+
+fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
+    return if (tag == .repeat) data.repeat.loop_inst else data.br.block_inst;
+}
+```
+
+三个分支合成一个 `if (structuralRefTag(tag))`，`assertEmitOrder` 的注释改成引用谓词名。**清单只剩一处**，
+加第四个结构引用不可能只改一半。这比再加一道门更根本：门能发现漂移，谓词让漂移无法发生。
+
+**② `verifyEmittedBody` 的 tag 知识清单普查**：它对 tag 的判断散在四处——① `z_label` 划块（“A label opens
+a block”）是**唯一**分块依据；② `blockTargets` 的块间边：`z_br`／`z_condbr`／`switch_br`·`loop_switch_br`
+（entry dispatch）／`ret`·`ret_safe`·`ret_load`·`unreach`·`trap` 无后继／其余 fallthrough；③ 可见性检查本身
+（`walker.visit`，无 tag 知识）；④ `verifySlotAlign`（按指令形态，无 tag 表）。
+
+**真发现**：`blockTargets` 依赖一个从未写下的前提——**输出体里没有源控制流**。`br`／`repeat` 在发射时
+变成 `z_br`（`.br` 臂 `appendZBr`，`.repeat` 臂也是），`switch_dispatch` 变成 store ＋ `z_br`。若哪天
+这些臂直接 append 源指令，`blockTargets` 会把它们当普通指令继续扫，于是**多了一条 fallthrough 边**
+⇒ 支配关系放宽 ⇒ 可见性检查变松，而**没有任何门或断言会响**。
+
+**处置**：把这个前提写进 `blockTargets` 的 doc（三段），说明“扫描见不到源分支是因为发射重写了它们，
+所以那条 fallthrough 是扫描唯一不提问的回答——这个重写是**前提**而不是优化”。不做硬断言：gateFail 会让
+用户程序崩，而正确性已经由“前提＋发射侧”保证，前提就该写在它被依赖的地方。
+
+**Δ0 证据**：①是纯抽取（三分支 → 谓词＋目标选择，逐条等价），②是纯注释。重建 `f9b8ac68…`，四腿
+**全量**读数与 `ba4ee2b2…` **逐项相同**：正例 **558/558**、拒降 **70/70 ＋ 22 闸**、单元 **70/70**、
+探针 **12 ＋ 1 文档化崩溃**。
