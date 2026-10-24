@@ -1891,6 +1891,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `db14b2fe` | D114 | `FlatPlan.unreported_ref` 写明标记覆盖规划时的 AIR、越界即豁免、以及为何按构造成立 |
 | `095061ed` | D115 | 槽指针对齐规则抽出为 `verifySlotAlign`（4 参数，规格进 doc）；`verifyEmittedBody` 176 → 143 行；终态与已测树 `8858e78b` 逐字节相同 |
 | —（不计修） | D116 | 三段 census 是门锚点（`check-delivery-ladder.py` 任一层 0 槽即 FAIL），保持与各自阶梯同处 |
+| —（订正，无代码改动） | D117 | “加日志级别早退”不成立：本编译器的日志级别是**运行期**过滤（`main.zig` 的 `--debug-log` scope 列表），comptime 谓词在 Debug 下恒真（省不下）、在 release 下恒假（会把 census 编掉） |
+| `9d6ea333` | D118 | `emitSpills`／`emitDispatchSlots` 补 doc，写出“会 walk 的 prologue 步骤答 `!bool`”这条规则；纯注释，抽样 `spill` 17/17、`switch` 39/39 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -5587,3 +5589,43 @@ exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **
 **副产事实（与已记未修的 `reportFrameBytes` 同族）**：census 里的 `try abiSizeSema` 在日志关闭时照算
 （Zig 在调用点求值 log 实参）。不是缺陷（尺寸算不出来帧也就建不出来），只是代价；
 `reportFrameBytes` 那条已单独立账，此处仅记录同源。
+
+## D117 “加日志级别早退”这条处置建议是错的（撤回） · 订正 · 中危（若照做）
+
+`emitPlan` 切分那一段的 `记录未修` 里写着：`reportFrameBytes` 在 debug 日志关闭时仍算 size/offset，
+“加日志级别早退即可”。本轮核实后发现**这条建议不成立**，并因此不动代码。
+
+**证据（三处，均在树内可查）**：
+
+1. `zig-src/src/main.zig:44-54`：`std_options.log_level` 按**构建模式**取 `.debug`／`.info`／`.err`。
+2. `zig-src/src/main.zig:139-163` 的 `log()`：debug 行是否落地是**运行期**决定——先看
+   `level > log_level or level > .info`，命中后再看 `build_options.enable_logging` 与 `--debug-log <scope>`
+   的 `log_scopes` 列表。也就是说 `--debug-log z_lower` 能在**任何**开了 `enable_logging` 的构建里
+   打开这些行。
+3. `zig-src/build.zig:258`：`enable_logging` 默认 `is_debug`，可用 `-Dlog` 在 release 构建里显式打开。
+
+**推论（为什么两种写法都不对）**：想用的谓词只能是 comptime 的
+`std.log.logEnabled(.debug, .z_lower)`。它在 Debug 构建里恒为 `true`——而那正是门跑的那份二进制
+（`work/run.sh:104` 用 `stage3/bin/zig`）——**一分钱也省不下**；它在 ReleaseSafe／Fast／Small
+里恒为 `false`，于是把 census 从“用 `-Dlog` 明确要求了日志的 release 构建”里一起编掉了，门读到的
+就是零行。
+
+**结论**：这份编译器里**不存在**“这行 debug 会不会打印”的 comptime 谓词，所以那条建议无法实现。
+代价（每体几十次 `abiSizeSema`，而且都是已解析的 tuple）是“census 可由 `--debug-log` 运行期选择”
+的价钱，不修。另有第二个理由不宜整体早退：`reportFrameBytes` 里 `try frame_ty.abiSizeSema(pt)` 兼着
+**首次解析帧 tuple 布局**的职责（`structFieldOffset` 会断言已解析），整函数早退会推移解析时点。
+
+## D118 六个 prologue 步骤里只有一个返回 `!void` · 文档 · 低危
+
+**症状**：`BodyPrologue` 的构造序列是 `rewriteStorage()`／`emitSpills()`／`emitDispatchSlots()`／
+`placeContainerReads()`／`placeStationReads()`／`placeYieldReads()`，六个里五个返回 `!bool`，只有
+`emitDispatchSlots` 返回 `!void`。没有 doc 的情况下读起来像遗留不对称。
+
+**机理**：不对称是对的，理由是“这条步骤里有没有 walk”。前者们都要问
+`RefWalker`／`RefReader`“这个指令的操作数是什么”，而 walk 可以**弃权**（`ok = false`）——那个形状
+无法枚举，只能 decline；`emitDispatchSlots` 只读 `tables.loop_switch_slot` 并追加一个 field pointer，
+它与 AIR 之间没有任何 walk，所以只剩 OOM。
+
+**处置（`9d6ea333`）**：两处各补 doc，并把规则写成一句可检查的话：**会 walk 的 prologue 步骤答 `!bool`**。
+纯注释；按注释改动的既有裁定只抽样：重建指纹 `f175deb9…`、`run-tests.sh spill` **17/17**、
+`run-tests.sh switch` **39/39**。
