@@ -433,11 +433,220 @@ Sema 只读这两个 bit。这条链每一环都只有一处判定，没有第�
 规约）。两者的共同点是“不在编译主链上，所以测试与 review 都容易跳过”——这正是需要写下来的
 理由。
 
-## 10. 后续轮次
+## 10. 第 3 轮：`src/Sema.zig` 的 22 行删除与语义改写
+
+`Sema.zig` 是全 diff 最大的一块上游侵入（+1,684/−22），但删除只有 22 行。把每一行删除看完，
+它们可以归成五处，每处都是“为了让 lowering pass 能问一个问题”。
+
+### 10.1 五处改写点
+
+**① `wantSafetyByMode` 提取（−12 行，两处完全相同）**
+
+`Block.wantSafety` 与 `Block.wantSafeTypes` 各自内联了一遍“Debug/ReleaseSafe → true，
+ReleaseFast/ReleaseSmall → false”的 switch，提取成 `pub fn wantSafetyByMode(optimize_mode)`。
+
+这是**中性重构 + 一个导出**：三个调用者的差异被写进了 doc——`wantSafetyByMode` 只是模式那一半；
+`Block.wantSafety` 在其上叠 scope override（`@setRuntimeSafety`）与 comptime 短路；
+`Block.wantSafeTypes` 叠 scope override 但**不叠 comptime 短路**，因为“union 的 runtime tag 是布局
+的一部分，不能取决于类型首次被引用的位置”。最后一句是这个函数存在的理由：lowering pass 没有
+`Block`，所以它只能问模式那一半。
+
+**② `resolveValue` 从 `fn` 变 `pub fn`（−0 行逻辑）**
+
+只改可见性，z_lower 需要它。无逻辑改动。
+
+**③ `zirRef` / `zirDeclRef` 拒绝对 z_fn 取地址**
+
+两处各加一个 `isZFn` 判定，报 `cannot take address of z_fn`。`zirRef` 的注释说明覆盖范围：
+“decl_ref always matches rl.ref, i.e. the explicit-addressing context; value-taking goes through
+`decl_val`, unaffected”——即两个入口合起来恰好盖住了“取地址”，而按值使用不被牵连。
+
+**④ `zirCall` / `analyzeCall` 拦截 z_fn 的普通调用**
+
+`zirCall` 在拿到 `callee_ty` 后、`checkCallArgumentCount` **之前**判定，注释给出了顺序理由：
+
+> the check must precede arity, otherwise the hidden params inflate arity, masking "must z_call"
+> as an arity error (0-param z_fns hit first)
+
+这条注释是好的：它记录的是**一个若弄错就难以反推的顺序依赖**。`analyzeCall` 里同一个判定又出现
+一次（`operation != .@"z_call" and func_ty.isZFn`），两处入口不同、错误来自同一个
+`failZFnOrdinaryCall`，所以文案一致——不是重复的第二个真相。
+
+`zirCall` 里还有一行分流：`if (kind == .field and extra.data.flags.is_z_call) return
+sema.zirZFieldCall(block, inst);`——这就是第 2 轮说的 `is_z_call` bit 的消费点。
+
+**⑤ `funcCommon` 的返回类型改写（本轮最深的一处）**
+
+z_fn 的 `FuncType.return_type` **不是**用户写的返回类型，而是 `ActorRet`（`std.ztask` 里的枚举）。
+用户返回类型进侧表 `z_fn_user_ret_types`，task 类型进 `z_fn_task_types`。
+
+设计意图写在注释里：“Neither ActorRet nor the task type depends on UserRet, so an inferred
+UserRet only defers its own registration”。好处很大：上游所有看 `FuncType.return_type` 的地方
+（AIR 类型推导、LLVM 后端、ABI 计算）看到的都是一个合法的枚举类型，**不需要任何 z 知识**。
+
+落地靠 `InternPool.getFuncDeclIes` 的新参数 `func_return_override`：该参数为 `.none` 时行为与上游
+完全一致，为 z_fn 时才替换。这是“上游 API 加一个可选参数”式的侵入，而不是改语义。
+
+侧表的键链是三层（`Zcu.zUserRetTypeOf` 的 doc 写得很清楚）：`func_index`（实例或 decl）→ 函数的
+`owner_nav` → `generic_owner` 的 `owner_nav`。写入方共七处，分三类：
+
+| 写入点 | 键 | 何时 |
+|---|---|---|
+| `funcCommon` 的 `machine_ret_ty` 块 | 只 `owner_nav` | 非 inferred，且 `getFuncDecl*` 尚未产生 func_index |
+| `funcCommon` 的 inferred 分支 | `func_index` + `owner_nav` | 非泛型的 inferred z_fn |
+| `analyzeCall` 的泛型实例分支 | `func_instance` +（有 shadow 时）`shadow_owner` | 泛型实例出生 |
+| `zRecordUserRetTy` | `func_index` + `owner_nav` | `has_body` 且非 inferred |
+
+“generic owner 在 declaration tip 只有 nav 可写”是有意限制（doc 写了），所以“只写 nav”不是漏写。
+但其中一处是冗余的，见 R3-03。
+
+泛型 + inferred 的情形靠一个 **shadow 实例**：同一个实例化重新 `getFuncInstance` 一次，
+`bare_return_type` 换成解析出来的 user payload、`inferred_error_set = true`，该实例**永不被调用或
+引用**，只用来托管 error set。注释给了必要性：“Without it the instance EU would leak into the
+prologue compare (Air derives .call types from callees)”——即 prologue 的比较直接读
+`FuncType.return_type`，如果那不是机器类型，比较就错了。
+
+### 10.2 `InternPool` 的配套改动
+
+- `Key.FuncType.is_z_fn: bool` **同时**进了 `eql` 与 `hash`。两处都必须加，否则 intern pool 会把
+  两个不同的函数类型判成相等。这是正确的做法，也是这类改动最容易被漏掉的地方。
+- `Key.TupleType.aligns` 新字段，四处同步：`hash`（`sliceAsBytes`）、`eql`（`mem.eql(Alignment)`）、
+  `static_keys` 的 `empty_tuple_type`、以及 `Type.zig` 那侧的使用。
+  `Alignment` 是 `enum(u6)`（无 padding、1 字节，`none = 63`），所以 `sliceAsBytes` 读到的是
+  确定字节，不会把未定义的 padding 抳进 hash。
+- `func` 的 `hash` / `eql` 里把 `ty_info.return_type = ip.errorUnionPayload(...)` 改成先判
+  `== .error_union_type` 再剥，否则 z_fn 的 `ActorRet` 返回会被当成 error union 去剥 payload。
+  两处（hash 与 eql）**必须同步**，它们确实同步了。
+
+### 10.3 `Type.zig` 的四处
+
+- `print` 把 `fn (` 改成按 `is_z_fn` 输出 `z_fn (`。理由写在旁边：actor 位是类型身份的一部分，
+  plain fn 与 z_fn 不互相 coerce，所以渲染必须说清楚是哪个。
+- 新增 `isZFn`，前置 `zigTypeTag != .@"fn"` 的判定，注释解释了为什么不能省：`InternPool` 的 key
+  是 union，不看 tag 就读错字段。
+- 新增 `actorAbiHiddenStart(is_z_fn, count)`，把“参数从哪个下标开始是隐藏尾”收成一个函数 +
+  一个 `assert(count >= z_hidden_param_count)`，注释说这是“Single definition of a subtraction the
+  LLVM backend used to spell out at every site”。
+- tuple 的 `abiAlignmentInner` / `fieldAlignmentInner` / `structFieldOffset` 三处读 `declared_aligns`。
+  前两处是纯新增（`max` 上声明值）；`structFieldOffset` 改写了旧逻辑，见 R3-01。
+
+### 10.4 拍完后的读数
+
+`Sema.zig` 里 z 相关的新增函数名可以当目录：`zirZCall` / `zirZFieldCall` / `zirZTaskTy` /
+`zirZResumeArgTy` / `zirZCtxInitArgsTy` / `zirZYield` / `zirZSpawn` / `zirZResumeCancel` /
+`zirZTask` / `zirZDeferDrain`，加上 `zGetActorRetTy` / `zGetTaskTypes` / `zGetTaskInfo` /
+`zUserRetTypeOf` / `zRecordUserRetTy` / `zEvalGenericRetTy` / `zGetTaskTypes` 这一组。
+后者是本轮真正的复杂度所在：它把“z_fn 的用户返回类型”从上游的 `FuncType` 里抽出来，变成一张需要
+四类写入点、三层键链、一个 shadow 实例维持的表。
+
+## 11. 第 3 轮发现
+
+| 编号 | 严重度 | 判词 |
+|---|---|---|
+| R3-01 | 中 | `structFieldOffset` 的 tuple 分支改写了**零位字段**的处理，影响**所有 tuple**而不只是 z 的；与 `lowerType` 一致，但注释没说清影响面 |
+| R3-02 | 中低 | `llvm.zig` 的 `lowerDebugType` tuple 分支仍跳过零位字段，与 `structFieldOffset` 的新口径不同 ⇒ debug info 的成员偏移可能偏小 |
+| R3-03 | 低 | `funcCommon` 的 `machine_ret_ty` 块里两对 nav-only put 会被后续路径同值覆写（冗余注册） |
+| R3-04 | 观察·好 | `zirCall` 的 z_fn 检查放在 arity 之前，注释记录了“隐藏参数抬高 arity 会把 must-z_call 伪装成 arity 错”这个顺序依赖 |
+| R3-05 | 观察·好 | `zGetActorRetTy` 把“`ActorRet` 的变体必须为 `(yielded, done)`”当作 ABI 契约校验，放在按名解析处 |
+| R3-06 | 观察·好 | `actorAbiHiddenStart` 把后端多处减法收成一个函数，并带 `assert` |
+| R3-07 | 观察·好 | `Key.FuncType.is_z_fn` 同时进 `eql` 与 `hash`；`func` 的 hash/eql 里“只剥 error union”两处同步 |
+| R3-08 | 观察·好 | `TupleType.aligns` 用空 slice 保持普通 tuple 零成本；`Alignment` 是 `enum(u6)` 所以 `sliceAsBytes` hash 确定 |
+| R3-09 | 观察 | `funcCommon` 只取 task **types** 而不取 task **info**，注释给了理由：完整 info 会跑 context 的 hook 校验，而 hook 自己是 z_fn ⇒ 会自己解析自己 |
+
+### R3-01：`structFieldOffset` 对零位字段的口径变了，而且不只影响 z
+
+旧代码把两类字段归为一类跳过：
+
+```zig
+if (field_val != .none or !Type.fromInterned(field_ty).hasRuntimeBits(zcu)) {
+    // comptime field
+    if (i == index) return offset;
+    continue;
+}
+```
+
+新代码只让 comptime 字段（`field_val != .none`）跳过，零位字段**照常参与对齐**：
+
+```zig
+const declared_align = if (declared_aligns.len == 0) .none else declared_aligns[i];
+const field_align = Type.fromInterned(field_ty).abiAlignment(zcu).max(declared_align);
+big_align = big_align.max(field_align);
+offset = field_align.forward(offset);
+if (i == index) return offset;
+if (!Type.fromInterned(field_ty).hasRuntimeBits(zcu)) continue;  // 零位：不推进 offset，但确实参与过对齐
+```
+
+`LLVM` 后端的 `lowerType` 确实先取 `fieldAlignment` 再检查 `hasRuntimeBitsIgnoreComptime`
+（`src/codegen/llvm.zig` 的 struct 分支，两者相差约 13 行），所以**新代码与它一致，旧代码不一致**。
+就一个含“零位但声明对齐更高”字段的 tuple 而言，旧代码会算出比后端更小的 offset。
+
+问题不在修，而在**注释没说这件事的影响面**：它只写“matching `lowerType`……a frame slot for an
+over-aligned zero-sized local is exactly this shape”，读者得到的印象是“为了 z 的帧槽做的对齐”，
+而实际上这条路径对**任何** tuple 都生效（`declared_aligns.len == 0` 时 `declared_align = .none`，
+但零位字段的 `abiAlignment` 仍会抬高 `big_align`）。
+
+这属于 port 风险：上游若在 tuple 布局上做任何改动，这里是 fork 已经改过的位置，需要重新比对一次，
+而注释里没有“上游此处与我们不同”的提示。
+
+### R3-02：debug 信息的 tuple 偏移没跟上
+
+`lowerDebugType` 的 tuple 分支仍用旧口径：
+
+```zig
+for (tuple.types.get(ip), tuple.values.get(ip), 0..) |field_ty, field_val, i| {
+    if (field_val != .none or !Type.fromInterned(field_ty).hasRuntimeBits(zcu)) continue;
+    ...
+    const field_align = ty.fieldAlignment(i, zcu);
+    const field_offset = field_align.forward(offset);
+    offset = field_offset + field_size;
+```
+
+`ty.fieldAlignment(i, zcu)` 本身已经含 declared align（`fieldAlignmentInner` 的 tuple 分支改了），
+但零位字段的“先对齐、不推 offset”这一步被 `continue` 吞掉了。结果是：一个后面跟着高对齐零位字段的
+runtime 字段，`structFieldOffset` 会先 forward 再取值，而 debug info 不会。
+
+后果限于调试信息（成员偏移标错），不影响代码生成，所以定为中低。但它是同一个布局算法在两处的
+分叉，与 R3-01 同源，一并记下。
+
+### R3-03：`machine_ret_ty` 块里的两对 put 永远被覆写
+
+`funcCommon` 里 z_fn 的两条后继路径——`inferred_error_set` 分支的 10955–10958、以及 `has_body`
+分支的 `zRecordUserRetTy`——都会写 `owner_nav` 键（值相同），所以 `machine_ret_ty` 块里那两对
+nav-only put 在任何成功路径上都是多余的。它存在的唯一解释是“在 FuncType 被 intern 之前就有人查”，
+而代码里并不存在这样的查询。
+
+不是 bug（值相同、幂等），但它让“侧表到底由谁负责写”变成了四类写入点而不是三类，与
+`zUserRetTypeOf` 的三层键链 doc 对不上。属于可清理项。
+
+## 12. 第 3 轮结论
+
+**设计 ok：是，“把 z_fn 的返回类型换成机器类型 + 侧表存用户类型”是本轮最正确的判断。**
+
+它把 z 的语义差异挤到了**创建函数类型的那一刻**，而不是渗透到每一个读 `FuncType.return_type`
+的地方。代价是 — 张表、三层键链、一个 shadow 实例，以及四类写入点；收益是 AIR 推导、LLVM 后端、
+ABI 计算全部不需要知道 z 的存在。相比之下，“在 `FuncType` 里加一个 `user_return_type` 字段”
+会简单得多，但会让上游每一处读返回类型的地方都要选一个。
+
+**port-friendly：中上，但这是全 diff 里最需要小心的一块。**
+
+五处改写里，两处是零风险（`resolveValue` 变 pub、`wantSafetyByMode` 提取等价），两处是“加可选
+参数”（`func_return_override`、`is_z_fn` 字段），只有一处（`structFieldOffset` 的零位字段口径）
+**改了一个所有 tuple 都走的算法**。既然它已经与 `lowerType` 一致，就该把这个事实写成 port note，
+而不是写成“为了帧槽”。
+
+**逻辑自洽：主链自洽，两处分叉。**
+
+主链：AstGen 给 `FuncType.is_z_fn` 位 → Sema 在 `funcCommon` 把它换成 `ActorRet` 返回并把
+UserRet 写入侧表 → 侧表通过 `func_instance` / `owner_nav` / `generic_owner.owner_nav` 三层查询 →
+z_lower 与后端只读机器类型。这条链每一步都只有一个真相。
+
+两处分叉：一是 tuple 布局（`structFieldOffset` 与 `lowerDebugType`，R3-02），二是侧表的写入点
+（四类而不是 doc 说的三类，R3-03）。两者都不是错的，但都是“同一件事有两个说法”。
+
+## 13. 后续轮次
 
 | 轮次 | 范围 | 关注 |
 |---|---|---|
-| 3 | `src/Sema.zig`（22 行删除 + 5 处改写点） | 是否破坏上游语义 |
 | 4 | `src/Air.zig` 167 行（z tag 族、`hasZTag`、`isZResidueTag`） | tag 分类是否自洽 |
 | 5 | `src/codegen/llvm.zig` 314 行 + 四后端 backstop | 唯一后端是否真够 |
 | 6 | `src/z_lower.zig` + `lib/std/ztask.zig`（10,578 行） | 内部自洽（性质与上游 diff 不同） |
