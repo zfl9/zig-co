@@ -394,8 +394,8 @@ pub const ZDrainKey = struct {
 /// AIR table because a defer body containing an inline block registers that block's body in a list
 /// of its own, which leaves gaps that the container instruction already accounts for; taking the
 /// table span instead would re-emit those nested instructions at the top level and corrupt the
-/// body. Held by value: a concurrent analysis growing the map cannot invalidate a slice of
-/// `air_extra` belonging to another function.
+/// body. Held by value: an analysis further down the same thread's stack growing the map cannot
+/// invalidate a slice of `air_extra` belonging to another function.
 pub const ZDrainRange = struct {
     off: u32,
     len: u32,

@@ -2766,8 +2766,9 @@ test "the narrow window table names each tag once and stays inside the payload" 
 const FuncDrain = struct { key: Zcu.ZDrainKey, range: Zcu.ZDrainRange };
 
 /// Copy the drains of one function in map order -- the order the survey tables drain bodies in, so
-/// both tables number the i-th entry the same way. The lock covers the copy only: a
-/// concurrent analysis can grow the map, and only the copy stays valid after unlocking.
+/// both tables number the i-th entry the same way. The lock covers the copy only: the analysis of a
+/// callee runs further down this thread's stack and can grow the map, and only the copy stays valid
+/// after unlocking.
 fn copyFuncDrains(
     zcu: *Zcu,
     func_index: InternPool.Index,
@@ -3063,8 +3064,9 @@ fn assertEmitOrder(
 fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    // The table's readers and writers all work under the compiler mutex (a concurrent lower can
-    // be registering a frame of its own, and a put can rehash), so the removal does too.
+    // The table's readers and writers all take the compiler mutex: that is the protocol every z
+    // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
+    // contention today. A put can rehash, so the removal has to be inside the same discipline.
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     _ = zcu.z_frame_ty_of.swapRemove(func_index);
@@ -4013,8 +4015,8 @@ fn findUnskipped(
     // The cancel drains are bodies too, and no container references them: a pseudo-instruction
     // inside a `defer` (the drain is that defer's clone) would otherwise never be found, and the
     // emitter would refuse the leftover pseudo of a shape the expansions could have carried. The
-    // map is read under `comp.mutex` (a concurrent analysis can grow it) and the members are this
-    // function's own `air_extra`, so the scan needs no copy.
+    // map is read under `comp.mutex` (a callee's analysis further down this thread's stack can grow
+    // it) and the members are this function's own `air_extra`, so the scan needs no copy.
     const zcu = sema.pt.zcu;
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
@@ -7523,7 +7525,7 @@ const Emitter = struct {
         return true;
     }
 
-    /// Cut one station: first entry resets the child counter and writes the parameters, the
+    /// Cut one station: first entry zeroes the child's pc slot and writes the parameters, the
     /// continuation label is the dynamic resume target, and the call either parks the actor
     /// (yielded) or falls into the done tail. The child writes the shared result location, so
     /// the pseudo needs no load on this side.
