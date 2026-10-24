@@ -9712,6 +9712,12 @@ const BodyPrologue = struct {
     /// every reader the segment order puts after the definition. The definition dominates its
     /// readers, so the store runs on every road that reaches one; the slot pointer keeps every
     /// such load valid after the suspension.
+    /// Lay down the slot pointer and the definition's store for every spilled value, then point each
+    /// reader that stands in a later segment at a fresh load of that slot.
+    ///
+    /// Answers `false` when the operand walk abstains on a reader: the shape it cannot enumerate is a
+    /// decline the caller has to report, not a failure to allocate. Every prologue step that walks
+    /// answers this way; `emitDispatchSlots`, which walks nothing, is the one that does not.
     fn emitSpills(self: *BodyPrologue) Zcu.SemaError!bool {
         // The users index was built before this material existed, so the walk below visits the
         // instructions that existed then; the material itself carries no cross-suspend operand.
@@ -9756,6 +9762,13 @@ const BodyPrologue = struct {
     /// that zone again, so a continuation loads and stores the slot this drive owns. A zero-width
     /// operand took no frame slot (the frame block above ties slot presence to width), so it has no
     /// slot pointer either: the head and the dispatch arms read that absence as "no store".
+    /// Lay down the frame slot pointer of every loop-switch operand, keyed by the switch: the head
+    /// loads it, and each `switch_dispatch` stores the next operand through it before handing control
+    /// back.
+    ///
+    /// Answers nothing but OOM, which is the whole difference from the steps around it: this one reads
+    /// the plan's tables and appends a field pointer, so no walk stands between it and the AIR and
+    /// nothing here can decline.
     fn emitDispatchSlots(self: *BodyPrologue, insts: []const Air.Inst.Index) Zcu.SemaError!void {
         for (insts) |inst| {
             const slot = self.tables.loop_switch_slot.get(inst) orelse continue;
