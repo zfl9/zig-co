@@ -1900,6 +1900,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | —（新增门，无源码改动） | D123 | 发射顺序自检的三层分工首次成表；两处容器枚举相距五千行无门钉住 → 新门 `check-body-container-lockstep.py`（门行 20 → 21，三份变异各自红）；顺手清闸数口径（以 `run-reject.sh` 的门行为准） |
 | —（门补强，无源码改动） | D124 | 订正 D123：容器枚举是三份（`container_tags` 是兜底那份，缺失最静默）；门加到三处全等，新增两份变异；闸数口径落进 `run-reject.sh` 顶部 |
 | `726c5010` ＋ 本笔 | D125 | 六张 tag 表交叉矩阵：两条语义关系（`kept_void ⟂ emitted_nothing`、`dbg_arg_inline ∉ no_read`）无牙 → 两条 comptime 断言＋两份变异各自红；`emitBody` 兜底臂 doc 补“三条接力”；水线表从 `05cc22e1…` 刷到 `726c5010…` 并按实测重写读数 |
+| `d2a7770c` ＋ 本笔 | D126 | 第三类（188 tag 补集）普查：doc 的“留在寄存器里”对副作用类为假 → 改写成“补集＋`tag_count` 兜底＋可见性检查兜底”；`audit_skip_tags` 与另两表的关系经权衡后**决定不设断言**（会阻止合法设计）并记明理由 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -5932,3 +5933,33 @@ switch。这是 D124 那张表的第一行（“每条输入指令都进主 swit
 
 **读数**（`726c5010…`，四腿**全量**）：正例 **558/558**、拒降 **70/70 ＋ 21 闸 exit 0**、单元 **70/70**、
 探针 **12 PASS ＋ 1 文档化崩溃**（`void-switch-plain`，既有基线，上游同形同样崩）。
+
+## D126 `registerValue` 的第三类是 188 个 tag 的补集，doc 却把它说成“留在寄存器里” · 注释订正 · 低危
+
+**来路**：`registerValue(tag) = !containerTag(tag) && !tagIn(&non_register_tags, tag)` —— 第三类是**补集**
+（222 − 10 − 24 = **188**），不是一张表。问它“边界在哪”，得到的是“默认值”。把 188 个成员全列出来扫一遍：
+里面既有产值指令，也有约二十个不产值但有副作用的（`store`／`store_safe`、`memset`／`memcpy`／`memmove`、
+`atomic_store_*`、`vector_store_elem`、`c_va_end`、`set_union_tag`、`prefetch`、`breakpoint`、`z_label`／`z_br` 等）。
+而原 doc 写的是 “True for the instructions the flat emitter lays down in place, i.e. keeps in a register”——
+对 `store` 这句话是**假的**：它不留在寄存器里，它是副作用。
+
+**为什么没把它们移进 `non_register_tags`**：移与不移**行为等价**——spill 分析对它们问的是“有没有跨段用户”，
+而没人把副作用的结果当操作数 ⇒ 无用户 ⇒ 不占槽。所以移表只是措辞工程；而移错一个**产值**指令就会真的
+漏掉一个跨段槽。风险不对称 ⇒ 不改表，改 doc。
+
+**doc 新写三件事**：① 判据是补集；② `tag_count` 断言是上游新增 tag 的兜底（新 tag 不会静默落进来）；
+③ 副作用类落在这里的代价仅是“用户索引答 no use”，若哪天真有用户，`verifyEmittedBody` 的可见性检查会
+**拒绝**这个 body，而不是让一次读跨过 station 却没定义。
+
+**判词**：无正确性缺口，一处 doc 过强。名字 `registerValue` 对这个类里的副作用 tag 也不准，但它的唯一读者
+（`spillAnalyze`）问的正是“这个定义要不要跨段存活”，改名要连读者一起议 ⇒ 记在案、暂不动。
+
+**① `audit_skip_tags` 的关系：考虑过，决定不钉。** 它与 `emitted_nothing`／`kept_void` 都无交集，但不设新断言，
+理由两条：① 收益低——三族 tag 名字完全不同域（分支目标 vs debug 记录），误编辑风险近零；② 代价真实——
+钉 `audit_skip ⟂ emitted_nothing` 会**阻止**一个完全合法的将来设计：一个“渲染里没有值引用、也确实不发射”的
+新 debug tag 同时属于两者毫不矛盾。门要挡的是错误，不是可能性。它真正的准入条件（“渲染不是操作数列表”）
+已有人守：`check-operand-audit.py` 的 coverage floor 一旦 `z_condbr` 等渲染消失就红，而 `br`／`repeat` 的
+渲染由上游拥有。所以这一项**记录而不动手**。
+
+**验证**：纯注释 ⇒ 重建 `d2a7770c…`；抽样 spawn **26/26**、generic **21/21**、zcall **54/54**。全量四腿读数沿用
+`726c5010…`（注释不改行为，且 D125 刚全量过），水线表已按此标注。

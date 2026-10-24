@@ -5764,7 +5764,16 @@ fn containerTag(tag: Air.Inst.Tag) bool {
     return tagIn(&container_tags, tag);
 }
 
-/// True for the instructions the flat emitter lays down in place, i.e. keeps in a register.
+/// True for a tag that can be the definition side of a cross-suspend value: everything outside the
+/// two sets above.
+///
+/// The test is a subtraction because most of the enum produces a value, and `tag_count` fails the
+/// build when upstream adds a tag, so a new one cannot fall into this answer unnoticed. Side-effect
+/// tags that define nothing (`store`, the memory and atomic stores, `prefetch`) are in this class
+/// too. Nothing names their result, so the user index answers "no use" and no slot is planned; if
+/// one ever did, the emitted-body walk would refuse the body rather than let a read cross a station
+/// without a definition. They are not listed above because a set there earns its place by making a
+/// decision explicit.
 fn registerValue(tag: Air.Inst.Tag) bool {
     if (containerTag(tag)) return false;
     return !tagIn(&non_register_tags, tag);
