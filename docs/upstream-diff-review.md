@@ -969,7 +969,7 @@ R5-01（新打开的可达路径用常量堆）、R5-04（无门的 12 处重复
 都是同一个毛病：改动本身合理，但下一任读者拿不到足够信息去判断“我改上游这里时会不会碎”。
 本轮的三条正面判词（R5-07/08/09）则恰好相反：它们把“为什么这样就够”写在了代码旁边。
 
-## 20. 第 6 轮（一）：帧、任务头与三道守卫
+## 19. 第 6 轮（一）：帧、任务头与三道守卫
 
 前五轮读的是“对上游改了什么”。第六轮换问题：这 10,443 行自己是否自洽。按职责簇分五段，
 每段 1,200–2,900 行；不再重审台账已关闭的 D 项。
@@ -977,7 +977,7 @@ R5-01（新打开的可达路径用常量堆）、R5-04（无门的 12 处重复
 本段（S1，L1–1583）是**基础设施 + 字节布局**：`ice`/`gateFail`/`assertAlways` 三道守卫、
 `BodyRef`/`Borrow` 借用体系、`TaskHead`、`FrameLayout`、`emitTerminalSequence`、`zLowerFnBody`。
 
-### 20.1 三道守卫，每一道都写了“为什么不用更省事的那个”
+### 19.1 三道守卫，每一道都写了“为什么不用更省事的那个”
 
 三个函数、共 40 行 doc，写了三道不同的爆炸等级：
 
@@ -1001,7 +1001,7 @@ construction (value positions, `orelse`, `else =>`) and the value must still be 
 对比第 5 轮的 `llvm.zig`：那边对同类“内部不变量违反”用裸 `std.debug.panic`（R5-03）。
 同一棵树上两种纪律，这是本档里最清楚的一条“成熟度不均匀”。
 
-### 20.2 `FrameLayout`：14 个断言 + 一个说清了“为什么必须 always-on”的 doc
+### 19.2 `FrameLayout`：14 个断言 + 一个说清了“为什么必须 always-on”的 doc
 
 `audit` 的 doc 是这一轮最值钱的一段：
 
@@ -1013,7 +1013,7 @@ construction (value positions, `orelse`, `else =>`) and the value must still be 
 **整体断言**在 `audit`（“整体错了”），后者只在构造完成时与 `emitPlan` 前各调一次，不是每次
 append 都调。
 
-### 20.3 `TaskHead`：四重验证，且论证了“为什么这不是拒降”
+### 19.3 `TaskHead`：四重验证，且论证了“为什么这不是拒降”
 
 `resolve` 的 doc 两句话交代了两层设计：
 
@@ -1029,7 +1029,7 @@ append 都调。
 同一个判断在 `assertPrologueSeeded` 里又出现一次（“panic rather than decline, because a decline
 would hide the broken prologue behind the fallback lowering”）。
 
-### 20.4 `zLowerFnBody`：75 行注释面对 100 行代码
+### 19.4 `zLowerFnBody`：75 行注释面对 100 行代码
 
 入口函数前有一段 75 行的注释（两相顺序、为何 spawn 属第二相、为何 prune 过的 branch 仍要进第二相、
 为何混用是 ice 而不是拒降）。密度高，但没有一句是复述代码：每段都在解释一个“看上去可以更简单的
@@ -1039,7 +1039,7 @@ would hide the broken prologue behind the fallback lowering”）。
 > because deriving the type from the task type's field table does not work on every path (an
 > inferred-error-set spawn re-enters body analysis while that instantiation is still being resolved).
 
-## 21. 第 6 轮（一）发现
+## 20. 第 6 轮（一）发现
 
 | 编号 | 严重度 | 判词 |
 |---|---|---|
@@ -1104,7 +1104,7 @@ assertAlways(after_params <= len, "frame layout boundaries run past the slots");
 事后不得而知。两个方向：在 `appendParam` 里维护一个计数器并断言等式，或把 doc 从“exactly”
 降级为“至少”。前者更符合这份 doc 的精神，代价是多一个字段。
 
-## 22. 第 6 轮（一）结论
+## 21. 第 6 轮（一）结论
 
 **这一段的成熟度明显高于前五轮读过的任何一部分。**
 
@@ -1118,7 +1118,7 @@ R6-01（局部与全局的等价靠跨文件前提）、R6-02（doc 说 exactly�
 R6-03（检查器的适用形状没写）。三条都不会错编译，但每一条都能让下一个人花半小时怀疑代码。
 这与第 5 轮的结论惊人地一致：**改动本身都对，缺的是把影响面说出来**。
 
-## 23. 后续轮次
+## 22. 后续轮次
 
 第 6 轮剩余四段（均不再重审已关闭的台账 D 项）：
 
