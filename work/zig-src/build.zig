@@ -266,7 +266,18 @@ pub fn build(b: *std.Build) !void {
     const opt_version_metadata = b.option([]const u8, "version-metadata", "Replace the build metadata git would supply (the part after '+ztask.').");
     const version_slice = if (opt_version_string) |version| version else v: {
         const version_string = b.fmt("{d}.{d}.{d}+ztask", .{ zig_version.major, zig_version.minor, zig_version.patch });
-        if (opt_version_metadata) |metadata| break :v b.fmt("{s}.{s}", .{ version_string, metadata });
+        // An empty metadata spells "0.15.2+ztask.", which `std.SemanticVersion.parse` rejects and
+        // `src/Builtin.zig` runs with `catch unreachable` -- a compiler that cannot compile anything.
+        // `work/build.sh` refuses an empty fingerprint before it ever calls here; this guard covers
+        // a direct `zig build -Dversion-metadata=`, which has no such caller.
+        if (opt_version_metadata) |metadata| {
+            if (metadata.len == 0) {
+                std.debug.print("error: -Dversion-metadata must not be empty: the version " ++
+                    "would end in a trailing dot, which std.SemanticVersion rejects\n", .{});
+                std.process.exit(1);
+            }
+            break :v b.fmt("{s}.{s}", .{ version_string, metadata });
+        }
 
         if (!std.process.can_spawn) {
             std.debug.print("error: version info cannot be retrieved from git. Zig version must be provided using -Dversion-string\n", .{});
