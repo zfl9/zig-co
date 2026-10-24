@@ -5699,6 +5699,9 @@ const emitted_nothing_tags = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_a
 const no_read_tags = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr };
 
 /// Tags whose record is laid down although it defines no value: a line, a column, nothing else.
+/// This is not the whole of "laid down without a value" -- `z_yield`, the terminators and `repeat`
+/// define nothing either -- but it is the group whose `emitBody` arm asserts membership here, so
+/// the set names that group rather than classifying every value-less tag.
 const kept_void_tags = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 
 fn tagIn(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {

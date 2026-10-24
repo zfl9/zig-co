@@ -24,6 +24,7 @@ names the one right tool per need.
 | `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it | `run-reject.sh` |
 | `check-walk-lockstep.py` | the operand walk in `z_lower.zig` visits what upstream liveness calls visible, and abstains by name where it does not | `run-reject.sh` |
 | `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case | `run-reject.sh` |
+| `check-tag-placement.py` | every tag the emitter declares it will not keep in a register is answered by an arm in `emitBody`, not passed through to the backend | `run-reject.sh` |
 | `check-dispatch-shape.py` | an actor resumes through a switch over dense indexes, not through a computed address | `run-reject.sh` |
 | `check-delivery-ladder.py` | the delivery tiers stay reachable (station results, container slots, yield values) | `run-reject.sh` |
 | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `run-reject.sh` |

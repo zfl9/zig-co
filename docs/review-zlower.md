@@ -1901,6 +1901,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | —（门补强，无源码改动） | D124 | 订正 D123：容器枚举是三份（`container_tags` 是兜底那份，缺失最静默）；门加到三处全等，新增两份变异；闸数口径落进 `run-reject.sh` 顶部 |
 | `726c5010` ＋ 本笔 | D125 | 六张 tag 表交叉矩阵：两条语义关系（`kept_void ⟂ emitted_nothing`、`dbg_arg_inline ∉ no_read`）无牙 → 两条 comptime 断言＋两份变异各自红；`emitBody` 兜底臂 doc 补“三条接力”；水线表从 `05cc22e1…` 刷到 `726c5010…` 并按实测重写读数 |
 | `d2a7770c` ＋ 本笔 | D126 | 第三类（188 tag 补集）普查：doc 的“留在寄存器里”对副作用类为假 → 改写成“补集＋`tag_count` 兜底＋可见性检查兜底”；`audit_skip_tags` 与另两表的关系经权衡后**决定不设断言**（会阻止合法设计）并记明理由 |
+| `c0fd05f4` ＋ 本笔 | D127 | `non_register_tags` 24 个成员的落点矩阵：17 具名臂 ＋ 7 具名拒绝 ＋ **0 透传**；“落点必须有名字”没门 → 新门 `check-tag-placement.py`（闸 21 → 22，两份变异各自红）；`kept_void_tags` doc 补边界（不是“所有无值 tag”） |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -5963,3 +5964,46 @@ switch。这是 D124 那张表的第一行（“每条输入指令都进主 swit
 
 **验证**：纯注释 ⇒ 重建 `d2a7770c…`；抽样 spawn **26/26**、generic **21/21**、zcall **54/54**。全量四腿读数沿用
 `726c5010…`（注释不改行为，且 D125 刚全量过），水线表已按此标注。
+
+## D127 `non_register_tags` 二十四个成员的落点普查：零缺口，但“落点必须有名字”从未被钉 · 自检结构 · 低危
+
+**来路**：D126 说清 `registerValue` 的第三类后，回头看第二张表本身——`non_register_tags` 的 24 个成员是否
+都真的“不留在寄存器里”，以及它们在 `emitBody` 里各自落到哪。
+
+**矩阵（机械核对）**：
+
+| 落点 | 数量 | 成员 |
+|---|---|---|
+| `emitBody` 主 switch 的具名臂 | 17 | `arg alloc br dbg_arg_inline dbg_empty_stmt dbg_stmt dbg_var_ptr dbg_var_val repeat ret ret_load ret_ptr ret_safe trap unreach z_call z_yield` |
+| `else` 臂内层 switch 的具名拒绝 | 7 | `inferred_alloc inferred_alloc_comptime z_spawn z_resume z_cancel z_task z_task_ty` |
+| **落到原样透传** | **0** | — |
+
+矩阵说的是：这张表声明“这些 tag 不由 pass 留在寄存器里”，而它们**全部被 pass 亲自署理**——要么自己的臂，
+要么拒绝名单，**没有一个是靠 `else` 臂的原样透传**。
+
+**为何这不是巧合而该被钉**：若某天有人把一个 pass 应当展开的 tag 加进 `non_register_tags` 却忘了写臂
+（或从臂里删掉一个仍留在表里的 tag），它会静默走透传——**pass 已经声明“我不留它”，然后把它交给后端**。
+这正是 D124 第三种静默的形状（容器漏进 `container_tags`），只是这次漏的是拒绝名单。
+
+**处置**：新门 `work/tools/check-tag-placement.py`（闸 21 → **22**）：`non_register_tags` 的每个成员必须在
+`emitBody` 的 span 里以一个**臂标签**（剥注释后行首为 `.`）出现。两条宽容度是故意的：① 一条只为说
+“这里什么都不做”的臂（`.arg => {}`）也算——它是一句**陈述**而不是漏口；② 只查一个方向（表 → 臂），
+反向不查（臂里的 `store`／`switch_dispatch` 不在表里，它们属于第三类）。
+
+**两份变异各自红**：从 `emitBody` 的 `.ret, .ret_safe, .ret_load` 臂里删 `.ret_load` ⇒
+`non_register_tags members with no arm in emitBody: ret_load`；把 `.prefetch` 加进 `non_register_tags`
+（它在 `emitBody` 无臂）⇒ 报 `prefetch`。
+
+**仪器的坑（第二次，同类）**：第一版变异的 `replace('.ret_load,', '')` **打空**——那一行是
+`.ret, .ret_safe, .ret_load =>`，`ret_load` 后面没有逗号，于是“变异未红”看起来像“门无牙”。变异的
+must-match 也要断言（改成 `assert patched` 后立刻红）。与 D123 那次（变异打错位置）是同一族错误：
+**验证仪器本身也要被验证**。
+
+**附带订正一处名字暗示**：`kept_void_tags` 的旧 doc 让“发码但不定义值”读起来像完备分类，而 `z_yield`、
+`ret*`、`repeat` 同样发码无值却不在其中。补一句边界：这张表是“`emitBody` 那条臂断言成员的那一组”，
+不是“所有无值 tag 的集合”。
+
+**判词**：无正确性缺口；一条不变量从“靠人眼”变成“靠门”。
+
+**读数**：`c0fd05f4…`（纯注释重建）。拒降 **70/70 ＋ 22 闸 exit 0**（新门实测输出见上）；正例抽样
+spawn **26/26**、generic **21/21**。

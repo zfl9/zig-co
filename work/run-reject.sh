@@ -127,6 +127,12 @@ python3 "$SCRIPT_DIR/tools/check-walk-lockstep.py" || status=1
 # and fails the emitted-body walk loudly. The same set is what makes the switch arms special-cased
 # in exactly the two walks that need it (work/tools/check-body-container-lockstep.py).
 python3 "$SCRIPT_DIR/tools/check-body-container-lockstep.py" || status=1
+# Tag placement: every member of `non_register_tags` is a tag the pass says it will not keep in a
+# register, so `emitBody` has to answer for it by name. Without that, the fallback arm carries the
+# instruction verbatim to the backend, which is right for a value instruction and wrong for one the
+# pass already promised to handle: a fork pseudo-instruction reaching the backend unexpanded is the
+# shape this catches (work/tools/check-tag-placement.py).
+python3 "$SCRIPT_DIR/tools/check-tag-placement.py" || status=1
 # Source-index tool tests: the baseline fixture is what pins the JSON shape the two lockstep
 # gates above read, and nothing else notices a schema change that stays valid JSON -- the
 # client checks the fields it consumes, not the ones a change adds, drops or re-spans. The
