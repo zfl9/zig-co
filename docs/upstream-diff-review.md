@@ -643,10 +643,147 @@ z_lower 与后端只读机器类型。这条链每一步都只有一个真相。
 两处分叉：一是 tuple 布局（`structFieldOffset` 与 `lowerDebugType`，R3-02），二是侧表的写入点
 （四类而不是 doc 说的三类，R3-03）。两者都不是错的，但都是“同一件事有两个说法”。
 
-## 13. 后续轮次
+## 13. 第 4 轮：`src/Air.zig` 的 z tag 族
+
+范围：`Air.zig` +167、`Air/print.zig` +79/−2、`Air/Legalize.zig` +16、`Air/Liveness.zig` +11、
+`Air/Liveness/Verify.zig` +6、`Air/types_resolved.zig` +53。全部是加法（除 print 里两行）。
+
+### 13.1 十个 tag，三种身份
+
+十个新 tag 按“谁产生”分三类，这个划分比按名字分更有用：
+
+| 身份 | tag | 谁产生 |
+|---|---|---|
+| Sema 发射的 pseudo | `z_call` `z_yield` `z_spawn` `z_resume` `z_cancel` `z_task` | Sema（要 z_lower 展开） |
+| pass 铺下的标签/跳转 | `z_label` `z_br` `z_condbr` | z_lower 合成，**留给** codegen |
+| 无 producer | `z_task_ty` | **无人** |
+
+前两类的区分被写成了两个谓词：`isZResidueTag`（7 个：前一类 + `z_task_ty`）与
+`isZPlantedTag`（3 个），`hasZTag` 是它们的并集。doc 把“为什么 codegen 要先问一句”写清楚了：
+`Air.Liveness` 把所有这些 tag 当 `unreachable`，所以带 z tag 的 body 根本不应进 liveness。
+
+`isZResidueTag` 的成员顺序**故意不是枚举声明序**，注释给了排序原则：“先 primitive suspension
+（`z_yield`），再 `z_call`（它只是囚为内联的 callee 遇到了挂起），然后 spawn 与 driver 构造，最后
+`@task()` 的产物”。这是把“报告时先提谁”当设计写下来。
+
+### 13.2 载荷：两个值得学的形状
+
+**`z_call` 不拥有操作数。** 它的载荷是 `ty_pl` + `Call{args_len}` + **一个尾随 word：内层 `.call`
+的指令索引**（`Index`，不是 `Ref`）。doc 解释了为什么：“Sema cuts that call out of the block flow,
+so no body owns it and callee + args stay in its own argument table: the pseudo-instruction names it
+structurally and owns no operand.”
+
+这带来一个普通验证盖不到的洞：内层 `.call` 成了**孤儿指令**（不在任何 body 里，body walk 永远
+不会走到）。`Air/types_resolved.zig` 为此单开一个臂，把孤儿重新当一个 call 验证（callee 形状 +
+每个 arg 的 ref），注释写明“the pass re-reads callee+args from it, so validate the orphan's shape
+and operands here”。这是本轮最好的样板：一个特殊的表示法，配一段专门为它写的验证。
+
+**`ZBr = ZLabel` 别名**，理由一句话：“same label id, one struct means one fewer port alignment”。
+`ZCondBr` 才需要自己的结构（两个 id）。
+
+`ZSpawn` 有七个字段，其中 `ctx_value` 与 `init_fn` **互斥**（一方非 `.none` 时另一方为 `.none`），
+后面跟可变长度的 `init_args`。两侧（`Zir.ZSpawn` 与 `Air.ZSpawn`）各写了一条 NOTE 说明“同名但不同
+阶段、不同载荷”，这是必要的：两个结构确实叫同一个名字。
+
+### 13.3 六张表的一致性
+
+新 tag 必须进入每一个对 `Air.Inst.Tag` 穷尽的 switch。编译器能强制校穷尽性，所以漏改不会静默；
+真正的风险在带 `else` 的 switch。本轮逐一核对的六张表：
+
+- `typeOfIndex`：分三组（`ty_pl` 取 ty / `ty_op` 取 ty / noreturn）
+- `mustLower`：分三组，每组带理由（静态跳转与 `z_label` 必有 BB 边界副作用；effectful pseudo 必 lower；
+  `z_task`/`z_task_ty` 是纯值可跳）
+- `Legalize`：全部 pass-through（pass 在 Legalize 之前就已展开）
+- `Liveness` ×2 + `Verify`：全部 `unreachable`（有 `codegen.wantsLiveness` 的 `hasZTag` 豁免作为前提）
+- `print.zig`：每个 tag 一个写函数，而不是挤进一个通用打印
+- `types_resolved.zig`：按载荷形状分组校验，孤儿 `.call` 单独一个臂
+
+### 13.4 一个被借用的上游指令
+
+`Air/print.zig` 的 `writeSelect` 被改了两行：上游打印器直接 `typeOfIndex(inst).childType(zcu)`，
+因为 `select` 的结果总是 vector。z 这边改用标量 select 做路由，于是打印器得先判 `zigTypeTag`。
+
+代码里的理由写的是“legal for both Liveness and LLVM, which treat it as scalar”——这是事实，但它
+靠的是**上游没有给 `select` 加标量断言**，而不是上游承诺过标量可用。见 R4-02。
+
+## 14. 第 4 轮发现
+
+| 编号 | 严重度 | 判词 |
+|---|---|---|
+| R4-01 | 中 | AIR 层的 `z_task_ty` 是**零 producer 的死 tag**，被 15 处代码列举，同一事实在 3 处注释里各解释一遍，还有一条单元测试把不可能的状态固化成了规约 |
+| R4-02 | 中 | z_lower 用**标量** `select` 做路由，print.zig 为此放宽了上游“select 必为 vector”的假设；这是借用上游指令的未承诺用法 |
+| R4-03 | 观察·好 | `types_resolved.zig` 为 `z_call` 的孤儿内层 `.call` 单开验证臂，补上了 body walk 盖不到的洞 |
+| R4-04 | 观察·好 | `isZResidueTag` / `isZPlantedTag` / `hasZTag` 三分：两个身份谓词 + 一个并集，且成员按**成因**排序 |
+| R4-05 | 观察·好 | `z_call` 不拥有操作数（尾随一个内层 call 的 `Index`），避免重复维护 callee/args |
+| R4-06 | 观察·好 | `ZBr = ZLabel` 别名、`mustLower` 三组各带理由、`print.zig` 每个 tag 一个写函数 |
+
+### R4-01：一个没有 producer 的 tag
+
+`z_task_ty` 的 AIR 形态**不存在**。Sema 的 `zirZTaskTy` 直接把 `@Task()` 求值成 interned 类型值，
+不发射任何指令；这一点在**三个地方**各写了一遍：
+
+- `Air.zig` 的 tag doc：“No producer remains ... this tag is listed for the shape tables' sake”
+- `Air/print.zig`：“Only `z_task_ty` cannot appear: Sema evaluates `@Task()` to an interned type
+  value and creates no instruction for it.”
+- `Air/types_resolved.zig`：“z_task_ty never reaches the AIR dump ... nothing to check”
+
+但它仍然被列进了 **15 处**：四个 arch 后端（`unreachable`）与 `c` / `llvm` / `aarch64/Select`
+的 residue 报告臂、`Liveness` 三处、`Liveness/Verify`、`Legalize`、`print`、`types_resolved`、
+以及 `z_lower` 里的五处（`firstResidueTag`、一个 tag 表、两处名单、一条单元测试）。
+
+最直接的问题在测试（`src/z_lower.zig`）：
+
+```zig
+const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task_ty, .z_task };
+try std.testing.expectEqual(Air.Inst.Tag.z_task_ty, firstResidueTag(&prologue_only).?);
+```
+
+它构造了一个**不可能出现的 tag 数组**，并断言“会先报 `z_task_ty`”。而上一行测试的注释说
+“`z_task`/`z_task_ty` are prologue artifacts the emitter rewrites”——`z_task` 确实是（Sema 在
+prologue 发射），`z_task_ty` **不是**。“两个词并列，一个真一个假”就是这条发现的全部。
+
+按“不留死能力”的纪律，这里应该删：AIR 层的 `z_task_ty` tag、六张表里的对应臂、`firstResidueTag`
+的 `task_only` 分支里的 `z_task_ty`、以及那条断言（改成 `z_task`）。代价是十几处机械改动 + 全量
+四腿；收益是消除一条永远不可达的 residue 报告路径、一个假规约、三份重复解释。
+
+### R4-02：借来的标量 select
+
+z_lower 用 `select` 做标量路由（少于两种候选时选一个），而 `select` 在上游的语义是向量的逐元素
+选择：只有 `typeOfIndex` 返回 vector 时，`childType` 才是元素类型。打印器为此改成先判 tag，
+注释说“legal for both Liveness and LLVM, which treat it as scalar”。
+
+这句话是真的：LLVM 的 `select` 指令本身就支持标量，Liveness 不关心。但它靠的是**上游没写断言**，
+不是上游承诺支持。一旦上游给 `select` 加“必须为 vector”的断言或合法化（这类检查在上游是会加的），
+z_lower 会碎，而碎的位置是一个看起来无关的寄存器分配前置步骤。
+
+这是本档里第一处“fork 依赖上游的未声明宽容”。两个处理方向：要么在 `Air.zig` 的 `select` doc 旁
+记一句 port note，要么 z_lower 换一个不借用的形式（`z_condbr` 已经是现成的静态跳转）。
+
+## 15. 第 4 轮结论
+
+**设计 ok：是，而且“residue / planted”这个二分是本轮最好的抽象。**
+
+它把一个容易溜走的语义区分（“这个 tag 是没改完的残留” vs “这个 tag 是故意留给后端的”）变成了
+两个可以调用的谓词，于是三个问同一问题的位置（z_lower 的 reporter、它的成功路 assert、后端的
+backstop）拿到的是同一个答案。`hasZTag` 再把两者合成一个“这个 body 不该进 liveness”的判断，
+与 `Liveness` 里的 `unreachable` 配对，前后一致。
+
+**port-friendly：好，但有两处需要 port note。**
+
+十张表都加了臂，编译器强制的穷尽性使得“漏改”不可能静默；风险集中在两处：`z_task_ty` 这个死
+能力（R4-01，越早删越便宜）与借用的标量 `select`（R4-02，一支 port note 就够）。
+
+**逻辑自洽：主链自洽，一处不自洽。**
+
+主链：Sema 发射六种 pseudo → z_lower 展开并留下三种 planted → codegen 只看到 master 指令与三种
+planted。这条链的每一环都能用谓词验证。
+
+不自洽的就是 R4-01：三处注释说“它不会出现”，而七处代码把它当可能出现的东西处理。这不是矛盾
+（代码更保守），但保守在这里没有对象——它是“不敢删”而不是“防万一”，因为没有任何路径能产生它。
+
+## 16. 后续轮次
 
 | 轮次 | 范围 | 关注 |
 |---|---|---|
-| 4 | `src/Air.zig` 167 行（z tag 族、`hasZTag`、`isZResidueTag`） | tag 分类是否自洽 |
 | 5 | `src/codegen/llvm.zig` 314 行 + 四后端 backstop | 唯一后端是否真够 |
 | 6 | `src/z_lower.zig` + `lib/std/ztask.zig`（10,578 行） | 内部自洽（性质与上游 diff 不同） |
