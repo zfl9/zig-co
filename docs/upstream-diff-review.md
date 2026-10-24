@@ -1786,7 +1786,22 @@ port-friendly 决定；`z_call` 复用 `Inst.Call`/`Inst.FieldCall` 载荷 + 一
 | R4-02 | **已修** | `d2b3cd97` | `Air.zig` 的 `select` doc 加 port note：借用的是“无人断言”，不是承诺 |
 | R3-01 | **已修** | `d2b3cd97` | `Type.zig` 的零位字段注释改成“规则不是 z 特有的，每个 tuple 偏移都走这里” |
 | R2-01 | **已修** | `d2b3cd97` | 删 `Zir.zig` 的裸文档引用（判据本来就在代码里） |
-| R1-01 | 记账 | — | 一行修法已知（`if (metadata.len != 0)`），今日不可达 |
+| R1-01 | **已修** | `f3d4b1ee` | `build.zig` 拒绝空 metadata（与 `work/build.sh:98` 同口径 fail loudly；实测空串 exit 1） |
+
+### 2026-10-24：P0 批（四条会碎或指错方向的）
+
+| 编号 | 处置 | 提交 | 落点与判词 |
+|---|---|---|---|
+| R5-01 | **判词下调** | `2afe5201` | 不是语义矛盾：`save_err_return_trace_index` 由 Sema 按**模块级** `error_tracing`＋输入是否可能为 error 发射，trace 的安装按**函数级** `has_error_trace`。两层判断留出窗口，0 是死值。严重度 中 → 低（注释精度） |
+| R3-02 | **已修** | `ea50a417` | `lowerDebugType` 的 tuple 分支跟上已改口径：零位字段 forward 但不列出。`lowerType` / `structFieldOffset` / `lowerDebugType` 三处现在一致 |
+| R2-02 | **已修** | `876857bc` | `AstRlAnnotate` 拆成三臂：`@resume`/`@cancel` 的 `args[1]`、`@spawn` 的 `args[3]` 用 `type_only`。今天两路碰不到（`nodes_need_rl` 只记 ptr 标记），但两处说法相反是定时炸弹 |
+| R1-01 | **已修** | `f3d4b1ee` | 守卫其实在**源头**（`build.sh:98` 一个检查覆盖两个消费点）；缺的是 `build.zig` 自身，补上后空串实测 exit 1 |
+
+R5-01 的调研顺带回答了一个悬了一整轮的问题：**为什么 z body 会发射 `save_err_return_trace_index` 却没有 trace**。
+答案是两层判断（模块级发射条件 vs 函数级安装条件）在旧 pruning 下从不相遇，deliveness 全量发射之后才相遇。
+
+R3-02 则推翻了一个预设：以为能写探针验证，实际写不出来——普通 Zig 的零位字段值总是 comptime，
+那个分支只有 fork 合成的 tuple 能进。于是这条修复靠“三处口径一致”论证，而不是靠跑一个程序。
 
 R4-01 的删除证实了 §29 那条“能力死而不删”的判断：删掉之后没任何东西碎，`tag_count` 门把新旧
 数字对得清清楚楚，单元测试从断言一个不可能的状态变为断言一个真实的状态。
