@@ -781,9 +781,196 @@ planted。这条链的每一环都能用谓词验证。
 不自洽的就是 R4-01：三处注释说“它不会出现”，而七处代码把它当可能出现的东西处理。这不是矛盾
 （代码更保守），但保守在这里没有对象——它是“不敢删”而不是“防万一”，因为没有任何路径能产生它。
 
-## 16. 后续轮次
+## 17. 第 5 轮：`src/codegen/llvm.zig` 与五个后端 backstop
+
+范围：`llvm.zig` +313/−28、`codegen.zig` +9/−1、`c.zig` +6、四个 arch 后端各 +4~6、
+`aarch64/Select.zig` +14。这是全 diff 里唯一“拿掉一个上游能力”的地方。
+
+### 17.1 deliveness：把一个上游不变量变成可选
+
+`FuncGen.liveness` 从 `Air.Liveness` 变成 `?Air.Liveness`，`wantsLiveness` 多了一个 `air` 参数：
+
+```zig
+-stage2_llvm => true,
++.stage2_llvm => !air.hasZTag(),
+```
+
+理由链条完整：`Air.Liveness` 把十个 z tag 全当 `unreachable`，所以带 z tag 的 body 不能进去；
+于是“有没有 liveness”从一个事实变成了一个变量，六处使用点要逐个处理：
+
+- `fgIsUnused(fg, inst)`：`liveness orelse return false`（不省）
+- `canElideLoad`：`liveness == null` 时直接 `return false`（不省拷贝）
+- `airCall` 与另外两处：`self.liveness.isUnused(...)` → `fgIsUnused(self, ...)`
+
+取舍是对的：liveness 要建模 CFG，而 z 的 flat label CFG（`z_label`/`z_br`）不在它的模型里；
+与其教它认识新 CFG，不如关掉它并倚 LLVM 自己的 DCE。代价是 z_fn body 失去了死代码消除与 load 拷贝
+消除——一个可以从字面上赏析的代价（每条指令都发射）。
+
+### 17.2 planted label 的 lowering
+
+三个指令的 lowering 加起来不到 40 行，但有一个不显然的点：**前向跳转**。body 按 walk 顺序发射，
+一个 `z_br` 可能先于它目标 `z_label` 被碰到，所以 BB 必须**懒建**：
+
+```zig
+fn zGetLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
+    if (self.z_label_bbs.get(id)) |bb| return bb;
+    const bb = try self.wip.block(0, "ZLabel");
+    try self.z_label_bbs.put(self.gpa, id, bb);
+    return bb;
+}
+```
+
+`airZLabel` 分两种情况：未终止的块要 `br` 进 label 块（fall-through 也是一条边，`incoming += 1`）；
+已终止的块只移 cursor（这个 label 就是前面那条静态跳转的目标，不再发新分支）。
+
+### 17.3 terminator 之后还能有 label
+
+上游 `genBody` 的每个 terminator 臂都 `return`（终止符之后不可能有指令）。但 pass 把合成工作铺在
+`z_label` 后面，所以 z_fn 的 body 里 terminator 后面允许跟 `z_label`。
+
+处理是一个三行小函数，在 **12 个 terminator 臂**里各调用一次：
+
+```zig
+if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+return;
+```
+
+函数本身对 plain fn 直接 `return false`（保留上游的静默停止，不去看），对 z_fn 则是：后面是
+`z_label` 就继续，**其他任何东西都 panic**。后半个决定是对的：静默停止会把 pass 铺下的指令丢掉，
+而那只会以“未终止的基本块”的形式在 LLVM 里报出来。
+
+### 17.4 actor ABI 的入口只有一行
+
+一个 z_fn 的 ABI 只传尾部三个隐藏参数（用户参数由 callee 从帧里读），而 prototype / 实参填充 /
+`airCall` 三处消费者共享同一个迭代器，于是一个赋值就够：
+
+```zig
+const z_skip = Type.actorAbiHiddenStart(fn_info.is_z_fn, fn_info.param_types.len);
+return .{ ..., .zig_index = z_skip, ... };
+```
+
+这是第 3 轮 `actorAbiHiddenStart` 的消费点，注释一句话交代了为什么三处会自然一致：
+“zig_index jumping is the narrowing; all consumers (lowerTypeFn/args fill/airCall) naturally agree”。
+
+### 17.5 tuple 对齐的三处配套
+
+`lowerType`、常量字面量与 debug 信息三处把 `abiAlignment(field_ty)` 换成 `fieldAlignment(i, zcu)`，
+因为后者才含 declared alignment（第 3 轮的 `TupleType.aligns`）。三处注释各自说明了它的必要性
+（“LLVM lays out the padding below the same way”、“the constant's padding has to line up with the
+struct type it is parsed against”、“the debug member offsets must read it through `fieldAlignment`
+too”），但它们与 R3-01 / R3-02 是同一个故事的两半，见那两条。
+
+### 17.6 五个后端只留了 backstop
+
+`x86_64` / `riscv64` / `sparc64` / `wasm` / `c` / `aarch64-Select` 六处各加一个以 `unreachable` 收尾
+的 tag 名单，**注释逐字相同**：
+
+```
+// z-pass: unreachable here. Residues are reported or already expanded; the planted
+// `z_label`/`z_br`/`z_condbr` are the pass's flat CFG, implemented by LLVM alone
+// (this build compiles every other backend out).
+```
+
+这六处**永远不会执行**：`dev.env == .llvm_only` 已把这些后端编译掉了（第 1 轮的四层结构）。
+它们是“编译期排除 + 运行期兜底”的双保险，与 R4-01 的 `z_task_ty` 交叉（六处名单里都有它）。
+
+## 18. 第 5 轮发现
+
+| 编号 | 严重度 | 判词 |
+|---|---|---|
+| R5-01 | 中 | `airSaveErrReturnTraceIndex` 对 `err_ret_trace == .none` 返回 0（“per spec”），而相邻的 `airErrReturnTrace` 保留 `assert` 并说“a miss is a real mismatch”——同文件对同类缺失两种说法，且这条路径是 deliveness **首次打开**的 |
+| R5-02 | 低 | 源码注释里的 `(review section 8)` 与 `(per spec)` 是裸文档引用，无法解析，`check-source-doc-refs.py` 也看不见（与 R2-01 同族） |
+| R5-03 | 低 | 同类“内部不变量违反”在 z_lower 是 `ice(...)`（有体系与日志 scope），在 `llvm.zig` 是裸 `std.debug.panic` |
+| R5-04 | 中低 | `zTerminatorFollowedByLabel` 的 **12 处**调用是无门的机械重复：上游新增一个 terminator 臂时不会想到要加这一行 ⇒ 静默截断 |
+| R5-05 | 低 | 注释说 `.switch_dispatch` 是“the one no-return arm that does not consult”，实际有**三个**（`.br`、`.repeat`、`.switch_dispatch`）；前两个被 z_lower 重写成 `z_br`，理由成立但没写 |
+| R5-06 | 低 | 六个后端的 backstop 是逐字相同的注释 + 同一份 tag 名单；连同 `Liveness` ×2 与 `Verify` ×1，**同一个不变量有 9 处**描述 |
+| R5-07 | 观察·好 | `iterateParamTypes` 一行 `zig_index = z_skip` 让三处消费者自然一致 |
+| R5-08 | 观察·好 | `zTerminatorFollowedByLabel` 对 plain fn 完全不看（保留上游静默停止），对 z_fn 用 panic 而非静默丢指令 |
+| R5-09 | 观察·好 | deliveness 把可选 liveness 收进两个小函数，每处标 “conservatively correct”，剩下的交给 LLVM DCE |
+| R5-10 | 观察·好 | `wantsLiveness` 的 doc 说清了“plain function 只在分析已失败并留下 z tag 时才发生” |
+
+### R5-01：同一个文件里两种“缺失”
+
+这两条指令相邻，缺的也是同一个东西（`err_ret_trace`），但处理相反：
+
+```zig
+fn airErrReturnTrace(...) !Builder.Value {
+    // ... keep the assert: a miss is a real front-end/back-end mismatch, not a pruning artifact.
+    assert(self.err_ret_trace != .none);
+    return self.err_ret_trace;
+}
+
+fn airSaveErrReturnTraceIndex(...) !Builder.Value {
+    ...
+    if (self.err_ret_trace == .none) {
+        // z-pass deliveness: under the old pruning this instruction always died before
+        // ever emitting; now take the 0 road per spec.
+        return o.builder.intValue(field_llvm_ty, 0);
+    }
+```
+
+左边说“缺失就是前后端不一致，要炸”；右边说“缺失就写 0”。注释自己承认了原因：
+**这条路径以前不可达**，是 deliveness 把它打开的（旧 liveness 把这条指令 prune 掉了，所以
+`err_ret_trace == .none` 的 z_fn body 从没发射过它）。
+
+真正的问题不是写 0 还是 assert，而是**为什么一个 z_fn 会发射 `save_err_return_trace_index` 却没有
+trace**。两种可能：要么它不该发射（前端 bug，应该 assert 抓），要么“没有 trace 但可观测”是合法
+状态（那 doc 应说明何时成立）。现在的注释用“per spec”盖过去了，而“spec”是一个裸词。
+
+这是本档里唯一一处“新打开的可达路径用一个常量堆了过去”的地方，值得在下一轮动它之前先回答上面
+那个问题。
+
+### R5-04：12 处无门的重复
+
+```zig
+.br              => return self.airBr(inst),
+.repeat          => return self.airRepeat(inst),
+.switch_dispatch => return self.airSwitchDispatch(inst),
+.cond_br         => { try self.airCondBr(inst); if (self.zTerminatorFollowedByLabel(...)) continue; return; },
+.switch_br       => { ... }   // 同样 3 行
+...
+```
+
+12 个臂里各插一行 `if (...) continue;`。这个写法保持了上游“每臂 return”的骨架（局部 diff、易读），
+代价是它是一条**没有门的规则**：上游将来新增第 13 个 terminator，编译器只强制那个臂存在，
+不会提醒它需要这一行，而后果是静默截断（pass 铺下的指令不发射）。
+
+把 12 处合成一个 wrapper 会改动上游 `genBody` 的控制流骨架（每臂从 `return` 变成 `return wrapper()`），
+不是中性重构。成本更低的防锉是**让它可计数**：在 `zTerminatorFollowedByLabel` 的 doc 里写清
+“每个 terminator 臂都必须调用它，共 12 处”，以后 `grep -c zTerminatorFollowedByLabel` 就能与
+`Air` 的 terminator 数量对账。
+
+### R5-05：一句“the one”实际是三个
+
+```zig
+// z-pass: the one no-return arm that does not consult `zTerminatorFollowedByLabel`.
+.switch_dispatch => return self.airSwitchDispatch(inst),
+```
+
+但紧接在上面的 `.br` 与 `.repeat` 也是直接 `return`，没调用。它们不需要调用的理由是成立的——
+z_lower 把 `br` / `repeat` 重写成 `z_br`（`structuralRefTag` 的三个成员里就有它俩，见 D129/D131）——
+但注释写的是“the one”，读者会得到两个错误印象之一：其他两处是遗漏，或者只要照顾
+`switch_dispatch`。
+
+## 19. 第 5 轮结论
+
+**设计 ok：是，而且 deliveness 是本档里最诚实的一个取舍。**
+
+它没有假装“给 liveness 加一点对 z CFG 的理解”，也没有把 `Air.Liveness` 改成“能识别十个 z tag”
+（那会让一个只存在三周的 CFG 形状污染一个上游分析）。它做的是：把“有 liveness”变成一个可选的
+事实，在六个使用点写清楚退化语义，剩下的交给 LLVM。代价明码标价——z body 的每条指令都发射。
+
+**port-friendly：中上。** 除了 tag 名单与三个小函数，真正的改动只有两处：`liveness` 变可选
+（六处使用点）与 `wantsLiveness` 加一个参数。planted label 的 lowering 是一个自包含的
+~80 行块，它不往上游的任何数据结构里塞东西。
+
+**逻辑自洽：六处新发现里有三条指向同一个模式——“局部改了，但没说清影响面”。**
+R5-01（新打开的可达路径用常量堆）、R5-04（无门的 12 处重复）、R5-05（“the one” 实际三个）
+都是同一个毛病：改动本身合理，但下一任读者拿不到足够信息去判断“我改上游这里时会不会碎”。
+本轮的三条正面判词（R5-07/08/09）则恰好相反：它们把“为什么这样就够”写在了代码旁边。
+
+## 20. 后续轮次
 
 | 轮次 | 范围 | 关注 |
 |---|---|---|
-| 5 | `src/codegen/llvm.zig` 314 行 + 四后端 backstop | 唯一后端是否真够 |
 | 6 | `src/z_lower.zig` + `lib/std/ztask.zig`（10,578 行） | 内部自洽（性质与上游 diff 不同） |
