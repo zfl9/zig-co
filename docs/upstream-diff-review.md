@@ -1118,13 +1118,169 @@ R6-01（局部与全局的等价靠跨文件前提）、R6-02（doc 说 exactly�
 R6-03（检查器的适用形状没写）。三条都不会错编译，但每一条都能让下一个人花半小时怀疑代码。
 这与第 5 轮的结论惊人地一致：**改动本身都对，缺的是把影响面说出来**。
 
-## 22. 后续轮次
+## 22. 第 6 轮（二）：诊断、走查与普查
 
-第 6 轮剩余四段（均不再重审已关闭的台账 D 项）：
+本段（S2，L1584–3555）四个主体：拒降报文出口（`reportDeclineAtSource`）、
+AIR 操作数走查器（`Walker`，636 行）、comptime 反射门（`collectUnenumerated`/`mentions`）、
+体树普查（`Survey`，286 行）。
+
+### 22.1 五种报文形态，一份声称统一的 doc
+
+`reportDeclineAtSource` 的 doc 说：“the location, the severity and the message are decided here,
+**so every decline the pass reports reads the same way**”。分支实际给出的是三种句型：
+
+| 分支 | 报文 |
+|---|---|
+| `.survey(fits_*)` | `z pass could not lower z_call (fits_try)` |
+| `.emit_shape(step)` | `z pass could not lower z_call (body-walk-br-join)` |
+| `.plan_audit(reason)` | `z pass could not lower z_call: <一句话>` |
+| `.spawn_shape` / `.drive_shape` | `z pass could not lower z_call: spawn_shape` |
+| `.survey(nest_depth)` | `z pass could not lower z_call: control-flow nesting deeper than N levels is not supported` |
+| `.walk_unsupported(tag)` | `z pass could not lower **this function**: unsupported instruction break_inline` |
+
+`.walk_unsupported` 的主语换掉是有理由的，而且写了：“The construct is the subject here, not a
+residual pseudo-instruction: naming the untouched one would point the user away from the instruction
+the walk could not rewrite.” 但 `.survey(fits_*)` 与 `.spawn_shape`/`.drive_shape` 都是“裸枚举名”，
+一个用括号一个用冒号——而 `emit_shape` 的注释恰好声明了“The wording matches the survey case
+above: what stopped, in parentheses”，说明括号形式是有意选定的。
+
+于是本轮的第一个不自洽是：“same way” 是目标，实现只有一半对齐。
+
+### 22.2 D135 只修了一半
+
+上一个弧把 `.emit_shape` 从无载荷变体改成 `[]const u8`，理由是“日志与报文同一变量，用户能看到哪一步
+挡住的”。但同一类拒降还有两个变体没有这样做：
+
+```zig
+if (skipped.count() != 0) {
+    log.debug("decline step=drive-skip skipped={} pseudo(s) keep the baseline", .{skipped.count()});
+    declineMark(decline, .drive_shape);   // 无载荷：用户看不到 skipped 多少
+}
+```
+
+日志里已经有 `skipped=N` 这个具体信息，报文里却只有 `drive_shape` 这个词。
+`.spawn_shape` 同形（`declineMark(decline, .spawn_shape)`）。
+
+这不是新 bug，是一个已交付弧的**遗漏项**：同类修正没扫完。
+
+### 22.3 走查器：三层设计 + 一个 comptime 反射门
+
+`Walker` 的 doc 把整个设计说清了：layer-1 按 tag 的 `Air.Inst.Data` 成员**反射**枚举 `Ref` 字段，
+layer-2 处理 extras 里的 Ref，未知 tag 返回 `ok=false`。三条约束都写了理由，其中最重的是：
+
+> The declared member is the one **hand-maintained link**: its `Ref` fields are the operand slots,
+> `Index` fields name containers, and plain integers are payloads.
+
+这个“手工维护的连接”有一个 comptime 门守着：`mentions` 递归扫一个类型里有没有 `Air.Inst.Ref`，
+且它的 `@typeInfo` switch **没有 `else`**：“a kind this version does not know stops the build,
+where the decision belongs”。
+
+读到这里就发现门自身的一个缺口：报告容器是 `items: [16][]const u8`，而 `add` 满了就**静默丢弃**
+（`if (self.len >= self.items.len) return;`）。同一段代码里，一个检查做到了“未知就停构建”，
+另一个检查却在自己的报告环节静默截断。
+
+### 22.4 `Survey`：三个表、两种紧张度
+
+`Survey` 用三张平行表记录 cancel drain：`drain_ranges` / `drain_sites` / `drain_bodies`，
+写入点在同一个循环里各 append 一次，读取点是按下标交叉索引：
+
+```zig
+for (self.survey.drain_sites.items, 0..) |ref, i| {
+    if (ref == site) return self.survey.drain_bodies.items[i];
+}
+```
+
+这意义上是“下标就是身份”，但**没有任何长度等式断言**。对比同一个文件里的 `FrameLayout`：
+那边 14 个 `assertAlways` 把“组边界与槽数一致”围得水泼不入，这边三个按位配对的表只有一条注释。
+
+同一个文件里的两种紧张度，是本轮最直接的“自洽性”证据：**不是没有工具，而是工具没有均匀使用**。
+
+## 23. 第 6 轮（二）发现
+
+| 编号 | 严重度 | 判词 |
+|---|---|---|
+| R6-08 | 低 | `reportDeclineAtSource` 的 doc 声称每种拒降“reads the same way”，实际三种句型；`.survey(fits_*)` 与 `.spawn_shape`/`.drive_shape` 都是裸枚举名，一个括号一个冒号 |
+| R6-09 | 中低 | D135 只把 `.emit_shape` 的日志与报文统一了；`.drive_shape` 的日志有 `skipped=N`、报文只有一个词，`.spawn_shape` 同形 |
+| R6-10 | 低 | `UnenumeratedFieldReport` 的 cap 16 满则静默丢弃；同一段的 `mentions` 却做到了“未知 kind 停构建”——门有牙，门的报告容器没牙 |
+| R6-11 | 低中 | `Survey.run` 的 `std.debug.assert(parent < body_id)` 守的是本文件自己的拓扑不变量（`addBody` 保证），应走 `assertAlways`；RF 构建里它消失 |
+| R6-12 | 中低 | `Survey` 三张 drain 表按下标交叉索引，无长度等式断言；同文件 `FrameLayout` 有 14 个 |
+| R6-13 | 低中 | `assert` 前缀覆盖两种失败语义：`assertAlways`/`assertPrologueSeeded`/`assertHookIsLastTouch` 是 ICE（`void`），`assertLowered`/`assertEmitOrder`/`assertChildren` 返回 `bool`/`?T` |
+| R6-14 | 观察·好 | `Walker` 三层设计、tag 分组跟随 `print.zig`、“未知泄漏到 else 而非猜”、`read_only` comptime 剪枝让 const 侧结构上不可能写 |
+| R6-15 | 观察·好 | `mentions` 的 `@typeInfo` switch 穷尽且无 `else`；“未知 kind 停构建”是“门必须有牙”的教科书形态 |
+| R6-16 | 观察·好 | `assertLowered` 的 BFS 注释：“A width bound here would be a shape check in disguise”——解释了为什么不设上限 |
+| R6-17 | 观察 | `Survey.run` 的 self-audit 是 O(yields × tags) 的双重循环，而它要证的事实（每个 yield 都进表）可以用一个等式表达；yield 数很小，实际无害 |
+
+### R6-13：六分之三的 `assert`
+
+| 函数 | 返回 | 失败时 |
+|---|---|---|
+| `assertAlways` | `void` | ICE |
+| `assertPrologueSeeded` | `void` | ICE |
+| `assertHookIsLastTouch` | `void` | ICE |
+| `assertLowered` | `SemaError!bool` | 回滚 → 拒降 |
+| `assertEmitOrder` | `SemaError!bool` | 回滚 → 拒降 |
+| `assertChildren` | `?ZChildren` | 返回 `null`（调用方 `return false`）|
+
+本文件自己的命名纪律把“assert”当“引擎内部错误”，而这六个函数一半不是。后三个的 doc 都补了
+“false = rollback + explicit rejection”，但那只对读 doc 的人有效。这是 AGENTS.md
+“用名字表达意图”的直接反例：`assertX()` 让人以为是“必真，否则 ICE”，而实际上可能是“我不确定，
+你拒降吧”。
+
+### R6-10：一个能被填满的门
+
+```zig
+const UnenumeratedFieldReport = struct {
+    items: [16][]const u8 = undefined,
+    len: usize = 0,
+    fn add(self: *UnenumeratedFieldReport, path: []const u8) void {
+        if (self.len >= self.items.len) return;   // 静默丢弃
+        ...
+    }
+};
+```
+
+它的 doc 说“The list exists to be reported by the build-time check below”，而调用方是 comptime，
+所以 `@compileError` 完全可用。改成溢出即编译错，就把“16 够不够”从隐性假设变成显式约束。
+这与 `mentions` 的做法一致：那里的“未知 kind”不是跳过而是停构建。
+
+### R6-11：一个该上而没上的守卫
+
+```zig
+for (self.bodies.items, 0..) |*info, body_id| {
+    const parent = parentBody(self, @intCast(body_id)) orelse continue;
+    std.debug.assert(parent < body_id);
+    info.enclosing_loop = ...
+}
+```
+
+父先于子是本文件 `addBody` 自己保证的（“body ids are assigned parent-first”），完全在 `assertAlways`
+的适用范围内（“an invariant the pass itself must uphold”）。用 `debug.assert` 意味着：一个
+ReleaseFast 构建的编译器里，拓扑序错位不会报错，只会算出错位的 `enclosing_loop`。
+**注意这是本段里唯一一处该上而没上的**，不是一片漫溃；正因如此它是一条明确的修正候选。
+
+## 24. 第 6 轮（二）结论
+
+**这一段的主体设计同样很硬：`Walker` 的三层 + comptime 反射 + 穷尽 `@typeInfo`，是本档里
+最严密的一组机器。**
+
+`read_only` 的 comptime 剪枝尤其难得：它不是靠注释说“这里只读”，而是让 const 侧
+**结构上拿不到可变指针**（`writableRef`/`writableExtra` 直接返回 `null`）。
+`mentions` 的无 `else` 穷尽 switch 是“门必须有牙”的标准答案。
+
+**但六条发现全部指向同一件事：同一套标准没有被均匀使用。**
+`mentions` 未知 kind 停构建，`UnenumeratedFieldReport` 满了静默丢弃（R6-10）；`FrameLayout`
+有 14 个断言，`Survey` 三张表零个（R6-12）；`assertAlways` 体系存在而 `Survey` 用 `debug.assert`
+（R6-11）；D135 统一了 `emit_shape` 的日志与报文，`drive_shape` 不动（R6-09）。
+
+**这不是设计错误，是执行不均。**它意味着修法很便宜：每一条都是“把已有的做法搬到旁边那个
+漏掉的地方”，而不是发明新机制。
+
+## 25. 后续轮次
+
+第 6 轮剩余三段（均不再重审已关闭的台账 D 项）：
 
 | 段 | 行区间 | 主体 | 主题 |
 |---|---|---|---|
-| 二 | 1584–3555 | 拒降诊断 + `Walker` / `Survey` | 什么形状认不出，拒降是否说满 |
 | 三 | 3556–5333 | station/site 识别 + `SpawnSite` / `expandSpawnOne` | spawn/cancel 四段展开的边界 |
 | 四 | 5334–8210 | `LowerWriter` / `FlatPlan` / `OrderWalk` / `Emitter` | 发射（`Emitter` 890 行是大头） |
 | 五 | 8211–10443 | `verifyEmittedBody` / `PlanRun` / `Layout` / `BodyPrologue` / `emitPlan` | 自检与查表 |
