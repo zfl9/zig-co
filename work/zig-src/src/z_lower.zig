@@ -67,12 +67,22 @@ pub const ZFnRecord = struct {
     lowered: bool = false,
 };
 
-/// First decline cause, sticky; read once at the terminal check. Classes, not sites: the funnel
-/// that declines names its class, so leaf sites stay untouched. Survey keeps its own detail and
-/// the plan audit keeps its string (both static lifetimes); the operand walk keeps the tag it
-/// could not rewrite, because that tag is the input fact the wording names; the body walk keeps
-/// the name of the step it stopped at, and everything else the emitter cannot carry defaults to
-/// the stage name at the lowerBody funnel.
+/// Why the pass gave up on a body: the first cause sticks, and two audiences read it for different
+/// facts.
+///
+/// The diagnostic, built by `reportDeclineAtSource`, names **the construct the user wrote** --
+/// `spawn_shape`, `drive_shape`, `walk_unsupported(<tag>)` -- because that is the thing they can act
+/// on. The debug log wants **the step inside the pass** that gave up (`drive-skip`,
+/// `emit-verify-dominance`), which is why several variants carry a step name; `reportDeclineAtSource`
+/// still words those by variant and not by step. `emit_shape` is the one exception: it carries the
+/// name of whichever of the emitter's refusal steps stopped, because a message that named only the
+/// kind could not tell them apart.
+///
+/// Classes, not sites: the funnel that declines names its class, so leaf sites stay untouched.
+/// Survey keeps its own detail and the plan audit keeps its string (both static lifetimes); the
+/// operand walk keeps the tag it could not rewrite, because that tag is the input fact the wording
+/// names; the body walk keeps the name of the step it stopped at, and everything else the emitter
+/// cannot carry defaults to the stage name at the lowerBody funnel.
 const DeclineReason = union(enum) {
     none,
     survey: Survey.Reason,
@@ -85,8 +95,11 @@ const DeclineReason = union(enum) {
     /// and it already exists for the debug log, so it travels to the user's message rather than
     /// being left behind; `"emit"` is the funnel's own name for a refusal that has no step.
     emit_shape: []const u8,
-    spawn_shape,
-    drive_shape,
+    /// A `@spawn` the survey could not shape. The step reaches the debug log; the message names the
+    /// construct, since the user wrote a `@spawn` and not a step inside the pass.
+    spawn_shape: []const u8,
+    /// A `z_call` chain the decode could not shape. Split the same way as `spawn_shape`.
+    drive_shape: []const u8,
 };
 
 /// First cause sticks (mark() precedent); later declines only add debug breadcrumbs.
@@ -1541,7 +1554,9 @@ pub fn zLowerFnBody(
                 .plan_audit => |audit_reason| audit_reason,
                 .walk_unsupported => |abstained_tag| @tagName(abstained_tag),
                 .emit_shape => |step| step,
-                else => "-",
+                .spawn_shape => |step| step,
+                .drive_shape => |step| step,
+                .none => "-",
             };
             // A condition line, not a failure signal: this branch is taken because a *user* error is
             // already recorded (`failed_analysis` holds Sema's diagnostics), and the user is about to
@@ -3574,7 +3589,7 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
     }
     if (skipped.count() != 0) {
         log.debug("decline step=drive-skip skipped={} pseudo(s) keep the baseline", .{skipped.count()});
-        declineMark(decline, .drive_shape);
+        declineMark(decline, .{ .drive_shape = "drive-skip" });
     }
 }
 
@@ -4643,7 +4658,7 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
             try skipped.put(gpa, pseudo, {});
         }
     }
-    if (skipped.count() != 0) declineMark(decline, .spawn_shape);
+    if (skipped.count() != 0) declineMark(decline, .{ .spawn_shape = "spawn-skip" });
 }
 
 /// Name the step that refused a spawn pseudo-instruction. A skipped pseudo-instruction is recorded by
