@@ -1912,6 +1912,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `f9b8ac68` ＋ 本笔 | D131 | 结构引用清单收进谓词 `structuralRefTag`／`structuralRefTarget`（清单只剩一处，比门更根本）；`verifyEmittedBody` 的 tag 知识四处清单普查；`blockTargets` 的隐式前提（输出体里没有源控制流）写进 doc；Δ0：四腿全量与上一棵逐项相同 |
 | `ed60f541` ＋ 本笔 | D132 | D45／D46 逐条对**代码**复核：两条都已关闭（`processOneJob` 唯一调用点仍 `Id.main`、`z_expand_active` 零命中、两个 spawn 递归正例在册）；D46 段尾“仍开放”追加订正行；D76 同族四处 `concurrent` 措辞改成“本线程栈更深处的分析” |
 | `ed60f541` ＋ 本笔 | D133 | 三条记录级观察逐条处置：`emitStation` 的 “child counter” → “child's pc slot”（假描述）；`countReads` 的二次项**量化**为 1100 站点 × 4418 AIR ≈ 486 万次 `walkUser`，收敛要改投递分级结果 ⇒ 归性能弧；诊断 census 结案（D117 已裁定 comptime 早退不可行） |
+| `ed60f541` ＋ 本笔 | D134 | 坏味道六维普查（新仪器 `zlower-smell-census.py` ＋ 普查档）：大函数 20／长参数 8／深嵌套 5／长行 107／缺 doc 102／逃生口 88；DRY 真候选 5 对（drain 体枚举样板 4 份）；一致性三项均为有意分工；**一条真发现**：`emitBody` 的 18 个具名 decline step 用户不可见（待裁定） |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -6190,3 +6191,36 @@ a block”）是**唯一**分块依据；② `blockTargets` 的块间边：`z_br
 
 **读数**：纯注释改动，按 D76 先例重建但不跑四腿：`ed60f541…`；抽样正例 **35/35**（spawn／station／
 switch-yield／perf-wide／many-stations 五个关键字），拒降 **70/70 ＋ 22 闸 exit 0**。
+
+## D134 坏味道六维普查：一条诊断缺口、五条记账 · 测量 · 低危
+
+**来路**：用户要求测大函数、长参数列表、晦涩逻辑、注释不规范、hack、DRY，外加命名与逻辑一致性。
+
+**仪器**（新，已入 `work/tools/README.md`）：`work/tools/zlower-smell-census.py` —— 一节一个味道，
+每节带口径；复用 `fn-census.py` 的掩码与行号（不另存一份），own 行按**合并后的内嵌区间**扣减（第一版把
+“内嵌声明个数”当行数扣，把 comptime 工厂 `Walker` 误报成 617 行大函数——仪器自身的 bug，已修）。
+**档案**：`docs/sessions/2026-10-24-zlower-smell-census.md`（冻结历史，含读数、判词、复现命令）。
+
+**读数**（`ed60f541…`，10,386 行／288 个 `fn`）：
+
+| 维度 | 读数 | 判词 |
+|---|---|---|
+| 大函数 | ≥80 own 行 **20 个**；最大 `visit` 362、`emitPlan` 328、`emitBody` 316、`Layout.init` 208 | 三次拆分（D109–D111）都已生效：`emitPlan` 1,118→328、`emitBody` 458→316、`expandSpawnOne` 478→144 |
+| 长参数 | ≥8 的 **8 个**（`Layout.init` **12**）；中位数 3 | 维持（F3）：拆分的产物，参数全是调用点既有局部，改 struct 不减少信息量 |
+| 嵌套 | 深度 ≥7 的 **5 个**（`verifyEmittedBody` 8、`emitBody` 8） | 记账（F6）：8 层都来自“遍历 × 分派 × 三态返回”，拆它要先定边界 |
+| 行宽 | >110 列 **107 行**（code 76／含字符串 31），最宽 259 | 记账（F4）：**不是纪律违反**——`conventions.md` 无行宽条款，`zig fmt` 不折注释/字符串，同仓 `Sema.zig` 有 975 行同形 |
+| 注释 | **102/288** 无 `///`；`TODO/FIXME/HACK` **0**；非 ASCII **0** | 只有 **6 个实质函数**值得补（F5），下轮做 |
+| hack | `ice` 41／`gateFail` 22／`unreachable` 15／`assert` 10／`@panic` 0 | 四族分工与 `docs/zpass-policy.md` 一致，无“拿 panic 当错误处理” |
+| DRY | 4-gram Jaccard ≥0.40 的 **9 对**，去掉构造性重叠后 **5 对真候选** | F2：drain 体枚举样板 **4 份**（六行逐字相同），记账不修 |
+| 一致性 | `site`/`station` 112/3、`child`/`callee` 39/11、`idx`/`index` 57/37；锁 lock 17／unlock 16 | 前三项都是**有意分工**（术语表、帧语义 vs 函数语义、上游 `Air.Inst.Index` 惯例）；唯一不配对的锁是 `resolveChildFrameType`，故意的且 doc 已写明 |
+
+**真发现（F1，待裁定）**：`emitBody` 有 **18 处**具名 decline step（`body-walk-br-join`、
+`body-walk-repeat`、`body-walk-station-site`…），但全部只 `log.debug`；`DeclineReason` 只有 `lowerBody`
+（L8775）兜底 mark `.emit_shape`，于是用户报文永远是 `z pass could not lower z_call: emit_shape`。
+**这已是半程工程**：`spawn_shape`／`drive_shape` 早就上浮（探针 README 记着“`emit_shape` now also carry the
+expansion loop's own reason”），唯独发射器的 18 个 step 留在 debug 日志里。失败时最有信息量的一句只有开发者
+能看到。修法：`emit_shape` 带 step 名 ＋ `Emitter` 加 `decline` 指针 ＋ 18 处 mark ＋ 报文加一分支。
+代价是**行为改变（用户可见文案）＋ 全量四腿**；测试面预期不动（8 个文件只是把 `emit_shape` 记作历史，
+没有一处钉它为当前行为）。**未做，等裁定**。
+
+**D103 的复测**：262 个函数名在 `src` ＋ `lib/std` 全树里出现次数 ≤1 的为 **0**（死码面仍干净）。
