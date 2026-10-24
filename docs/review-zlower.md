@@ -1918,6 +1918,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
 | `adb87eaf` | D100 | 做 pin 时发现：词汇表漏 `std.ztask` 一族（四条守卫在门外，含 `@Task()` 链上的四条）；两个候选待裁 |
+| `d617c409`／`251da6f0`／`9e996f62` ＋ 本笔 | D136 | diff review 三条处置落地：删 AIR 层 `z_task_ty` 死 tag（9 个后端臂 ＋ 5 处 `z_lower` 列举，`tag_count` 222→221，单元测试从断言不可能状态改为断言真实状态）；`spawn_shape`／`drive_shape` 加载荷**只喂日志**（`@tagName` 使报文与钉文一字未变，四腿读数逐项相同）；三条 port note 落到现场（标量 `select`／tuple 零位字段不是 z 特有／删 `Zir.zig` 裸文档引用）。**附带一条判词订正**：R6-30 “`declineStep` 只盖住一半”不成立（四十处手写日志本来就不 mark，报文由 9 个外层 mark 点按构造命名） |
 | `5e035077` | D100 处置 | 裁定 (a)：词汇表加 `std[.]ztask`，实测 45→**51** 条（比候选多两条）；六条全部 allowlist ＋ pin（五条 source、一条 `tests/actor-ret-encoding.zig`）；新 pin 形式 `pin: tests/…` |
 | `12bdd494` / `66008c48` / `5dc240d2` / `59b3cfa4` | D94 处置 | 第一轮 20 条发现逐条考古到四笔提交（批次名→提交表＋逐条证据表补在下节）；批次名不再不可检索 |
 | `c8b9d0e7` | D101 | 构建系统 delta（`build.zig` ＋ `CMakeLists.txt`，+103/−32）从未以代码身份审过；补逐 hunk 表（含四条有意无钉的理由）＋ 新门 `check-build-config.sh`（闸 21 → 22） |
