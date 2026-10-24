@@ -5742,6 +5742,14 @@ comptime {
     auditTagSet(&no_read_tags, &emitted_nothing_tags);
     auditTagSet(&emitted_nothing_tags, &non_register_tags);
     auditTagSet(&kept_void_tags, &non_register_tags);
+    // A record the walk lays down and a record it emits nothing for cannot be the same tag: the
+    // first claims the body holds it, the second claims nothing of it reaches the body.
+    auditTagSetsDisjoint(&kept_void_tags, &emitted_nothing_tags);
+    // `dbg_arg_inline` emits nothing, yet its operand is still read, so it must stay out of the
+    // no-read set. Folding it in would silently stop a read the delivery rules count on.
+    if (tagIn(&no_read_tags, .dbg_arg_inline)) {
+        @compileError("no_read_tags must not hold dbg_arg_inline: the walk reads the value it names");
+    }
     if (@typeInfo(Air.Inst.Tag).@"enum".fields.len != tag_count) {
         @compileError(std.fmt.comptimePrint(
             "Air.Inst.Tag now holds {d} tags, {d} when the tag sets were written; place the new tag",
@@ -8031,10 +8039,14 @@ const Emitter = struct {
                     if (!self.tables.dropped_store.contains(inst)) try self.body.append(self.gpa, inst);
                 },
                 else => {
-                    // A container this slice does not lay down (loop/try and friends) would
-                    // leave its child body unattached; the alloc-likes and pseudos need their
-                    // own framing. Every other value instruction keeps the source position
-                    // (the operand rewriter already points it at its storage).
+                    // The fallback that keeps "every input instruction is answered for" true even
+                    // for a tag the named arms above have never heard of. A container this slice
+                    // does not lay down (loop/try and friends) would leave its child body
+                    // unattached, so it is refused by name instead of being carried on; the
+                    // alloc-likes and pseudos need their own framing. What remains is a value
+                    // instruction whose source position the operand rewriter already points at
+                    // its storage, so carrying it verbatim is the answer, and the backend's own
+                    // switch takes the question from there.
                     if (containerTag(tagOf(self.sema, inst))) {
                         log.debug("decline step=body-walk-container tag={s}", .{@tagName(tagOf(self.sema, inst))});
                         return false;

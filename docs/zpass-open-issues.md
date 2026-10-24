@@ -142,12 +142,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `05cc22e1f066cc4554e3444b3b121355c57ba9915894507c84ee1ad463f3cf3d`
+指纹 `726c50105b44e1fd5af0b45bfadd32d05ea68251dd56c9e619faf70f73d35bf4`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比；
-2026-10-23 `3fed209f`（`emitSwitch`）重建后**全量四条腿**重测并刷新；
-上一棵全量树是 `7219b2a8…`，其前的历史见下方条目）：
+2026-10-24 D125（`container_tags` 兜底断言 ＋ `emitBody` 兜底臂 doc）重建后**全量四条腿**重测并刷新）。
+本表此前停在 `05cc22e1…` 未跟树：其间每次重建只在台账记读数，于是表里的单元 69/69 与探针 8/8 早已是旧值，
+闸数 23 也与脚本实际（本笔之前 20、本笔之后 21）不符——闸数的正确口径见台账 D123／D124。故本次一并按实测刷新：
+单元 69 → **70**、探针 8 → **12 PASS ＋ 1 文档化崩溃**、闸 23 → **21**（不是删门，是口径订正）。
 
-本块接在 `expandSpawnOne` 两刀之后，最长函数换成了 `emitBody`（463 行）。`3fed209f` 把它的
+上一块（`emitSwitch` 拆分）接在 `expandSpawnOne` 两刀之后，最长函数换成了 `emitBody`（463 行）。`3fed209f` 把它的
 switch 臂（124 行：收集每个 case 的体/项/区间五张表 → 按源序发比较链 → 递归各臂）抽成
 `emitSwitch`：这条臂是整趟走查里唯一同时持有五份分配的地方，且带自己的规矩 —— **先收集再发射**，
 因为发射会 append `air_extra`、搬走 case 迭代器正在读的借用切片。`emitBody` **463 → 343**，
@@ -165,9 +167,9 @@ switch 臂（124 行：收集每个 case 的体/项/区间五张表 → 按源�
 | 腿 | 读数 |
 |---|---|
 | 正例 | **558/558**（`./work/run-tests.sh`；D100 新增 `tests/actor-ret-encoding.zig`） |
-| 拒降 | **70/70 ＋ 23 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `section map OK sections=17` · `audit done: 0 findings (68 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 206 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` |
-| 单元 | **69/69**（`./work/run-unit.sh`；D59 补三条支配区间单测） |
-| 探针 | **8/8**（`./work/run-probe.sh -j8 perf-`） |
+| 拒降 | **70/70 ＋ 21 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=51 covered=39 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `section map OK sections=17` · `audit done: 0 findings (76 impure scopes)` · `anchors=82 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 206 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=222 narrow=35 overrides=35 cited=8 arms=195` · `walk tags=222 visit=218 live=222 extra_rows=34 abstain=4` · `body containers agree in all three places` |
+| 单元 | **70/70**（`./work/run-unit.sh`） |
+| 探针 | **12 PASS ＋ 1 文档化崩溃**（`./work/run-probe.sh` 全套 13 例；崩的是既有的 `void-switch-plain`，上游同形同样崩；`perf-` 子集 **8/8**） |
 
 从 2026-10-22 的水线（`226f7441…`，拒降 67／闸 18）到本块的变化都属于"读数该变"的那一类：拒降 67 → **70**
 （D88 补三条钩子签名钉子）、闸 18 → **20**（新增 `check-duplicate-diagnostics.sh` 与

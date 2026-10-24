@@ -1899,6 +1899,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | —（本笔纯注释） | D122 | 回滚对称性普查：39 个外部写点收敛到四类全局状态，四类全部对称，无第五处；两层 snapshot 与双重 `dropFrameKeys` 是幂等换防御；`z_frame_ty_of` 模板键的三处注释订正（原“永不被下游复用”在多实例下不成立） |
 | —（新增门，无源码改动） | D123 | 发射顺序自检的三层分工首次成表；两处容器枚举相距五千行无门钉住 → 新门 `check-body-container-lockstep.py`（门行 20 → 21，三份变异各自红）；顺手清闸数口径（以 `run-reject.sh` 的门行为准） |
 | —（门补强，无源码改动） | D124 | 订正 D123：容器枚举是三份（`container_tags` 是兜底那份，缺失最静默）；门加到三处全等，新增两份变异；闸数口径落进 `run-reject.sh` 顶部 |
+| `726c5010` ＋ 本笔 | D125 | 六张 tag 表交叉矩阵：两条语义关系（`kept_void ⟂ emitted_nothing`、`dbg_arg_inline ∉ no_read`）无牙 → 两条 comptime 断言＋两份变异各自红；`emitBody` 兜底臂 doc 补“三条接力”；水线表从 `05cc22e1…` 刷到 `726c5010…` 并按实测重写读数 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -5890,3 +5891,44 @@ switch tag ⇒ `assertEmitOrder does not expand loop_switch_br`。实树：
 ——这是“门自己也要被审”的实例，故本节单独立条而不并进 D123。
 
 **验证**：门与脚本注释，无编译器源码改动 ⇒ 不重建，水线 `482e32e0…`；拒降腿全量 **70/70**、闸 **exit 0**。
+
+## D125 六张 tag 集合表的交叉只断了五条，两条语义关系无牙 · 自检结构 · 低危
+
+**来路**：D124 把 `container_tags` 的兜底作用说清后，剩的问题是这些表彼此的关系。文件里有**六张**
+tag 集合（`container_tags` 10、`non_register_tags` 24、`emitted_nothing_tags` 3、`no_read_tags` 2、
+`kept_void_tags` 2、`audit_skip_tags` 4），comptime 断언只有五条关系加一条枚举计数。把 6×6 的交叉全列出来，
+逐对问“这两个问题能不能对同一个 tag 同时成立”：
+
+**已断言（六条）**：① `container ⟂ non_register`；② `no_read ⊆ emitted_nothing`；③ `emitted_nothing ⊆ non_register`；
+④ `kept_void ⊆ non_register`；⑤ `audit_skip ⟂ container`；⑥ `Air.Inst.Tag` 枚举大小 == 222（上游增删 ⇒ 构建停）。
+
+**矩阵里没断言的 15 对，其中 9 对由 ⊆ 传递白得**（例如 `no_read ⟂ container` 由 ②＋③＋① 得出）。
+剩下两对既不传递、也无断言：
+
+| 关系 | 语义 | 无牙的后果 |
+|---|---|---|
+| `kept_void ⟂ emitted_nothing` | 一边是“记录被放下”，一边是“什么都不发射” | 同一 tag 同时成立自相矛盾：`emitBody` 会放下它，而 `emitsNothing` 说它没进 body |
+| `dbg_arg_inline ∉ no_read_tags` | doc 明写 “stays out on purpose”（它的值仍被读，算进交付规则） | 有人“顺手”把它加进 `no_read` ⇒ ② 仍成立（仍 ⊆）⇒ **静默关掉一次读**，交付规则少算一个 use |
+
+**处置**：
+- `auditTagSetsDisjoint(&kept_void_tags, &emitted_nothing_tags)`（复用既有函数）；
+- comptime `if (tagIn(&no_read_tags, .dbg_arg_inline)) @compileError(...)` —— 把 doc 里的 “on purpose”
+  变成拒绝条件。
+- 两份变异各自实测红：给 `no_read_tags` 加 `.dbg_arg_inline` ⇒ `no_read_tags must not hold dbg_arg_inline:
+the walk reads the value it names`（`z_lower.zig:5751`，构建 exit 1）；给 `kept_void_tags` 加 `.dbg_var_val`
+   ⇒ `tag sets overlap on dbg_var_val`（`:5732`，构建 exit 1）。还原后重建指纹回到 `726c5010…`，逐字节相同。
+
+**① 同步改了那条兜底臂的 doc**：`emitBody` 的 `else` 臂原来只说“容器不放下会留一个无主的子 body”，
+没说这一臂是“每条输入指令都被回答”的**兜底**、也没说“未知 tag 原样给后端”是一个**决定**而非遗漏。
+新注释写明三层：容器按名拒绝 → 伪指令族拒绝（它们需要自己的框架）→ 其余原样带走，问题交给后端自己的
+switch。这是 D124 那张表的第一行（“每条输入指令都进主 switch”）在代码里的唯一落点，原来只有反推可得。
+
+**附带发现：水线表早已不跟树**。`docs/zpass-open-issues.md` 的“现行水线（唯一基准）”停在 `05cc22e1…`，
+读数还是单元 69/69、探针 8/8、闸 23——而台账里早就记过单元 70/70 与探针 12＋1（D 组各笔），闸数也一直是
+口径误解（D123）。一个自称“唯一基准”的表不跟树，比没有它更坑：下一个人会拿旧读数比新代码。本笔一并刷到
+`726c5010…` 并按实测重写四行读数（含新门那一行），同时写明“此前未跟树”的原因与本次订正。
+
+**判词**：无正确性缺口；两条新断言把“应该是”变成“不这样就不编译”，而水线表的修修是纪律问题不是代码问题。
+
+**读数**（`726c5010…`，四腿**全量**）：正例 **558/558**、拒降 **70/70 ＋ 21 闸 exit 0**、单元 **70/70**、
+探针 **12 PASS ＋ 1 文档化崩溃**（`void-switch-plain`，既有基线，上游同形同样崩）。
