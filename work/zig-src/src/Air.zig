@@ -721,6 +721,12 @@ pub const Inst = struct {
         shuffle_two,
         /// Constructs a vector element-wise from `a` or `b` based on `pred`.
         /// Uses the `pl_op` field with `pred` as operand, and payload `Bin`.
+        ///
+        /// z-pass port note: the lowering also emits a **scalar** `select` to route between fewer
+        /// than two candidates -- a use upstream neither documents nor asserts against. It works
+        /// because the backends treat `select` as scalar-or-vector and LLVM has a scalar form, but
+        /// the permission is silence, not a contract: if upstream ever legalizes `select` as
+        /// vector-only, the break shows up as a rejected body in the lowering, not in a backend.
         select,
 
         /// Given dest pointer and value, set all elements at dest to value.

@@ -3392,8 +3392,11 @@ pub fn structFieldOffset(ty: Type, index: usize, zcu: *const Zcu) u64 {
                 // A declared alignment raises the field type's own; the type still decides where
                 // the next field begins. This runs even for zero-bit fields, whose address can
                 // still be observed (and aligned): `lowerType` applies the declared alignment
-                // before checking runtime bits, so skipping it here would disagree on padding
-                // (a frame slot for an over-aligned zero-sized local is exactly this shape).
+                // before checking runtime bits, so skipping it here would disagree on padding.
+                // The z pass found this through a frame slot for an over-aligned zero-sized
+                // local, but the shape is not what the rule is about: every tuple offset goes
+                // through this loop, so an upstream change to tuple layout has to be compared
+                // against this branch, not tested with a z program.
                 const declared_align = if (declared_aligns.len == 0) .none else declared_aligns[i];
                 const field_align = Type.fromInterned(field_ty).abiAlignment(zcu).max(declared_align);
                 big_align = big_align.max(field_align);

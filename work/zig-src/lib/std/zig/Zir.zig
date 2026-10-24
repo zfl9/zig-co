@@ -167,8 +167,9 @@ pub const Inst = struct {
     /// See `data_field_map` for a list of which `Data` fields are used by each `Tag`.
     // z-pass: the upstream u8 tag space is exhausted (251/256) and the z-pass tags need slots
     // beyond 255, so it widens to u16.
-    // Port note: if upstream later widens or reclaims tags itself, this can be reverted (see
-    // z-semantics-spec).
+    // Port note: if upstream later widens or reclaims tags itself, this can be reverted. The
+    // judgement lives here rather than in a document, because the revert is a code edit and the
+    // condition is about code.
     pub const Tag = enum(u16) {
         /// Arithmetic addition, asserts no integer overflow.
         /// Uses the `pl_node` union field. Payload is `Bin`.
