@@ -7812,8 +7812,11 @@ fn zCallRecordEdge(sema: *Sema, block: *Block, callee_src: LazySrcLoc, callee: I
 }
 
 /// z-pass: reachability in the recorded z_call graph (depth-first; the graphs are tiny).
-/// A failed allocation reports "no cycle": this diagnostic improves the message, the pass
-/// backstop remains the guarantee.
+/// Caller holds `comp.mutex`, and the walk cannot take it itself: the edges it reads are the ones the
+/// same critical section is appending to (`zCallRecordEdge` records, then asks whether the edge just
+/// recorded closed a cycle), so graph and new edge have to be one state, and `comp.mutex` is not
+/// recursive -- a second lock here would deadlock on the caller's. A failed allocation reports
+/// "no cycle": this diagnostic improves the message, the pass backstop remains the guarantee.
 fn zCallReaches(zcu: *const Zcu, gpa: Allocator, from: InternPool.Index, target: InternPool.Index) bool {
     var visited: std.AutoHashMapUnmanaged(InternPool.Index, void) = .empty;
     defer visited.deinit(gpa);

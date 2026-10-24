@@ -1894,6 +1894,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | —（订正，无代码改动） | D117 | “加日志级别早退”不成立：本编译器的日志级别是**运行期**过滤（`main.zig` 的 `--debug-log` scope 列表），comptime 谓词在 Debug 下恒真（省不下）、在 release 下恒假（会把 census 编掉） |
 | `9d6ea333` | D118 | `emitSpills`／`emitDispatchSlots` 补 doc，写出“会 walk 的 prologue 步骤答 `!bool`”这条规则；纯注释，抽样 `spill` 17/17、`switch` 39/39 |
 | —（纯文档） | D119 | 台账核查：三行“指纹冒充提交”就地订正、三行缺失行补齐、两表列头改为实述；D 编号与 U 表均连续 |
+| —（本笔纯注释） | D120 | 九张 z 表的写者／读者／锁矩阵首见天日（新工具 `zcu-table-census.py`）：一条真缺口——`zCallReaches` 的锁前件无任何 doc 写，已补；其余八项有据不改 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -5670,3 +5671,60 @@ exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **
 `e06f068c`→`048bcdd3`，原指纹留在括号里）；三行缺失按 `git log -S` 取证补齐（D15 `80334419`＋`ecc1bc43`；
 D50／D52 `fa65779d`）；两张表的末列头改为实述“读到（提交或指纹）”。纯文档，不重建不跑腿；
 水线沿用 `f175deb9…`。
+
+## D120 九张 z 表的“谁写谁读”只写在散文里，从未与代码对过 · 协议文档 · 低危
+
+**来路**：`Zcu` 的九个 `z_*` 状态（五张表 ＋ 四个标量）每个都带一段 doc 自述：谁写、谁读、哪把锁盖。
+doc 是散文，于是它可以在代码长出第三个写者时原地不动，而读者只能靠通读全仓才知道真相。这次把
+“写者／删除者／读者／是否持锁”机械抽出来与散文对照。台账前面只在 D112（`z_frame_ty_of` 写—删对称）与
+D113（回滚路径）里点过单张表，九张从未摆在同一张矩阵上。
+
+**仪器**：`work/tools/zcu-table-census.py`（新增，一次性普查工具，不接在任何闸里，索引在
+`work/tools/README.md` 的 one-off 表）。字段集合从 `Zcu.zig` 的 `z_*` 声明读，不手维护列表——新表一声明就
+进普查，而那一刻它的散文必然还没写。两条判据刻意放宽，否则矩阵会当场说谎：`getPtr` 只有后续几行真的
+通过指针赋值才算写（同一个 API 既用于拷出也用于重指）；锁覆盖用“从所在函数首行到这个访问点的净深度”，
+且 `defer … unlock()` 在访问点算**仍持有**——pass 为可重入等待手动放锁再取锁，固定行窗会把
+`resolveChildFrameType` 那四次读全误判成无锁。
+
+**矩阵（`6960be0b…` 的树；本笔只动 docstring，访问点数量与锁状态不变，行号相应平移）**：
+
+| 字段 | 写 | 删 | 读 | 未持锁的访问点 |
+|---|---|---|---|---|
+| `z_frame_ty_of` | 2 | 2 | 6 | — |
+| `z_fn_user_ret_types` | 7 | 0 | 3 | — |
+| `z_fn_task_types` | 7 | 0 | 3 | — |
+| `z_drain_ranges` | 3 | 0 | 6 | — |
+| `z_actor_ret_ty` | 1 | 0 | 5 | — |
+| `z_task_ty` | 1 | 0 | 4 | 全部（声明处 doc 已论证） |
+| `z_ctx_validated` | 1 | 0 | 3 | 全部（同上） |
+| `z_ctx_validation_failed` | 1 | 0 | 1 | 全部（引用上一条） |
+| `z_call_edges` | 1 | 0 | 2 | `zCallReaches` 的 `get`（靠调用点持锁） |
+
+**判词（一条改、四条不改）**：
+
+1. **真缺口一条**：`zCallReaches` 唯一的读者调用点在 `zCallRecordEdge` 的锁块里，函数自身不取锁；
+   表 doc 写 “Guard: comp.mutex”，而该函数 doc 只讲算法与“分配失败报无环”，**全仓没有一处写这个前件**。
+   于是“能不能直接调它”只能靠读调用点推断——单线程下不炸，但一个以后真上并行分析队列的地方会静默无锁。
+2. **两处散文是对的，只是不在声明处**——普查的价值一半在于证明“没写在一处”≠“没写”：
+   `z_drain_ranges` 的三个写者各有自己的 doc（`FuncDrain` 写“Sema 每站点记一条、扩展路会重指一次”、
+   `ZSnapshot.drains` 写“回滚要把 entry 指回去”、`writeDrainBody` 写“锁只盖 entry 写、没人删条目”）；
+   `z_actor_ret_ty` 的锁故事在 `zGetActorRetTy` 的 doc 与该函数体内的两段锁里。表 doc 因此只提读者，不算漏。
+3. **九个状态、三种锁策略，都是有意**：`z_actor_ret_ty` 持锁（值靠解析声明得来，而解析会重入编译并自己取锁，
+   所以两段锁中间必须放锁）；`z_task_ty` 不持锁（值是根声明的类型，编译开始前就存在，`Sema.zig:7480` 写了理由）；
+   `z_ctx_validated`／`z_ctx_validation_failed` 不持锁（单线程 ＋ 那几个读者是语义断言，声明处 doc 已论证
+   “并行队列要重新推导，而不只是加把锁”）。三种并存必须记一笔，否则下一个人会以为锁是可选项。
+4. **只增表与可删表的分界是阶段**：`z_frame_ty_of` 有对称的 `dropFrameKeys`（发射期能失败并回滚）；
+   另外三张表只增不删（都是分析期产物，分析失败即整个分析单元失败）。`z_drain_ranges` 虽被 pass 回写，
+   仍只增——`writeDrainBody` 把旧成员原地遗弃，该函数 doc 已写明。
+5. **双键写点的键策略是“能写几键写几键”**：`z_fn_user_ret_types`／`z_fn_task_types` 各七组写点——
+   声明 tip 阶段只有 `nav`（还没有 `func_index`）、`funcCommon` 之后写 `func` ＋ `nav`、实例化路径写
+   `func_instance` ＋ `shadow_owner`（推断错误集时）。推断与非推断两条路互斥（推断那条在分支末尾
+   `return finishFunc`），所以同一个 `nav` 键的覆盖顺序确定、值同源（都是那次 `funcCommon` 的用户返回类型），
+   不存在“谁后写谁赢”的不确定性。
+
+**处置**：只改 `zCallReaches` 的 docstring——写出前件（调用者持 `comp.mutex`）与理由（它读的边正是同一临界区
+正在追加的，图与新边必须是同一个状态；且 `comp.mutex` 不是递归锁，调用点已持有时这里再取会死锁）。
+其余八项按上面的判词**不改**。
+
+**验证**：纯注释（`Sema.zig` 的 docstring ＋ 新工具 ＋ 本段）。重建指纹 `6960be0b…`，按既有裁定只抽样两条：
+`run-tests.sh spawn` **26/26**、`run-tests.sh zcall` **54/54**。
