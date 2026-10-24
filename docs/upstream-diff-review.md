@@ -781,12 +781,12 @@ planted。这条链的每一环都能用谓词验证。
 不自洽的就是 R4-01：三处注释说“它不会出现”，而七处代码把它当可能出现的东西处理。这不是矛盾
 （代码更保守），但保守在这里没有对象——它是“不敢删”而不是“防万一”，因为没有任何路径能产生它。
 
-## 17. 第 5 轮：`src/codegen/llvm.zig` 与五个后端 backstop
+## 16. 第 5 轮：`src/codegen/llvm.zig` 与五个后端 backstop
 
 范围：`llvm.zig` +313/−28、`codegen.zig` +9/−1、`c.zig` +6、四个 arch 后端各 +4~6、
 `aarch64/Select.zig` +14。这是全 diff 里唯一“拿掉一个上游能力”的地方。
 
-### 17.1 deliveness：把一个上游不变量变成可选
+### 16.1 deliveness：把一个上游不变量变成可选
 
 `FuncGen.liveness` 从 `Air.Liveness` 变成 `?Air.Liveness`，`wantsLiveness` 多了一个 `air` 参数：
 
@@ -806,7 +806,7 @@ planted。这条链的每一环都能用谓词验证。
 与其教它认识新 CFG，不如关掉它并倚 LLVM 自己的 DCE。代价是 z_fn body 失去了死代码消除与 load 拷贝
 消除——一个可以从字面上赏析的代价（每条指令都发射）。
 
-### 17.2 planted label 的 lowering
+### 16.2 planted label 的 lowering
 
 三个指令的 lowering 加起来不到 40 行，但有一个不显然的点：**前向跳转**。body 按 walk 顺序发射，
 一个 `z_br` 可能先于它目标 `z_label` 被碰到，所以 BB 必须**懒建**：
@@ -823,7 +823,7 @@ fn zGetLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
 `airZLabel` 分两种情况：未终止的块要 `br` 进 label 块（fall-through 也是一条边，`incoming += 1`）；
 已终止的块只移 cursor（这个 label 就是前面那条静态跳转的目标，不再发新分支）。
 
-### 17.3 terminator 之后还能有 label
+### 16.3 terminator 之后还能有 label
 
 上游 `genBody` 的每个 terminator 臂都 `return`（终止符之后不可能有指令）。但 pass 把合成工作铺在
 `z_label` 后面，所以 z_fn 的 body 里 terminator 后面允许跟 `z_label`。
@@ -839,7 +839,7 @@ return;
 `z_label` 就继续，**其他任何东西都 panic**。后半个决定是对的：静默停止会把 pass 铺下的指令丢掉，
 而那只会以“未终止的基本块”的形式在 LLVM 里报出来。
 
-### 17.4 actor ABI 的入口只有一行
+### 16.4 actor ABI 的入口只有一行
 
 一个 z_fn 的 ABI 只传尾部三个隐藏参数（用户参数由 callee 从帧里读），而 prototype / 实参填充 /
 `airCall` 三处消费者共享同一个迭代器，于是一个赋值就够：
@@ -852,7 +852,7 @@ return .{ ..., .zig_index = z_skip, ... };
 这是第 3 轮 `actorAbiHiddenStart` 的消费点，注释一句话交代了为什么三处会自然一致：
 “zig_index jumping is the narrowing; all consumers (lowerTypeFn/args fill/airCall) naturally agree”。
 
-### 17.5 tuple 对齐的三处配套
+### 16.5 tuple 对齐的三处配套
 
 `lowerType`、常量字面量与 debug 信息三处把 `abiAlignment(field_ty)` 换成 `fieldAlignment(i, zcu)`，
 因为后者才含 declared alignment（第 3 轮的 `TupleType.aligns`）。三处注释各自说明了它的必要性
@@ -860,7 +860,7 @@ return .{ ..., .zig_index = z_skip, ... };
 struct type it is parsed against”、“the debug member offsets must read it through `fieldAlignment`
 too”），但它们与 R3-01 / R3-02 是同一个故事的两半，见那两条。
 
-### 17.6 五个后端只留了 backstop
+### 16.6 五个后端只留了 backstop
 
 `x86_64` / `riscv64` / `sparc64` / `wasm` / `c` / `aarch64-Select` 六处各加一个以 `unreachable` 收尾
 的 tag 名单，**注释逐字相同**：
@@ -874,7 +874,7 @@ too”），但它们与 R3-01 / R3-02 是同一个故事的两半，见那两�
 这六处**永远不会执行**：`dev.env == .llvm_only` 已把这些后端编译掉了（第 1 轮的四层结构）。
 它们是“编译期排除 + 运行期兜底”的双保险，与 R4-01 的 `z_task_ty` 交叉（六处名单里都有它）。
 
-## 18. 第 5 轮发现
+## 17. 第 5 轮发现
 
 | 编号 | 严重度 | 判词 |
 |---|---|---|
@@ -952,7 +952,7 @@ z_lower 把 `br` / `repeat` 重写成 `z_br`（`structuralRefTag` 的三个成�
 但注释写的是“the one”，读者会得到两个错误印象之一：其他两处是遗漏，或者只要照顾
 `switch_dispatch`。
 
-## 19. 第 5 轮结论
+## 18. 第 5 轮结论
 
 **设计 ok：是，而且 deliveness 是本档里最诚实的一个取舍。**
 
@@ -969,7 +969,7 @@ R5-01（新打开的可达路径用常量堆）、R5-04（无门的 12 处重复
 都是同一个毛病：改动本身合理，但下一任读者拿不到足够信息去判断“我改上游这里时会不会碎”。
 本轮的三条正面判词（R5-07/08/09）则恰好相反：它们把“为什么这样就够”写在了代码旁边。
 
-## 20. 后续轮次
+## 19. 后续轮次
 
 | 轮次 | 范围 | 关注 |
 |---|---|---|
