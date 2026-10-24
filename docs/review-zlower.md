@@ -33,7 +33,7 @@
 
 ## 覆盖表
 
-| 单元 | 行区间 | 区域（就近函数/结构） | 状态 | 读到提交 |
+| 单元 | 行区间 | 区域（就近函数/结构） | 状态 | 读到（提交或指纹） |
 |---|---|---|---|---|
 | U1 | 1–260 | 文件头、导航图、布局常数、`TaskHead`/`resolve` | ✅ 已读 | `f2f54d45` |
 | U2 | 261–876 | AIR reader helpers、`BodyCursor`/`BodyRef`、`ice`/`gateFail`/`assertAlways`、prologue/terminal 自检族 | ✅ 已读 | `3a1ee53a` |
@@ -1819,7 +1819,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `12bdd494` | D9/D14/D25/D28/D29/D33/D37 注释批 | 25 个声明（纯注释） |
 | `d5f17fdb` | D47 | `Survey`（`drain_bodies`/`run`）、`Emitter.drainBodyFor`、`planWalk` |
 | `7faae793` | D48 | `Air.isZResidueTag`/`isZPlantedTag`/`hasZTag`、`countZPseudos`/`firstResidueTag`/`assertEmitOrder`、`llvm.zig` 的残留拦截 |
-| `e7200aa4` | D48 后续（纯排版） | 10 处伪指令标签清单改按因果排序，超长守卫折行 |
+| `3e63feb1` | D48 后续（纯排版） | 10 处伪指令标签清单改按因果排序，超长守卫折行（指纹 `e7200aa4`） |
 | `20342bb7` | D54 | `expandSpawnOne`（两点插入的落空自检） |
 | `1efed6e6` | D55 | `allocStaysOnStack`（错误路改 `try`，与 D51 统一） |
 | `56c86d3d` | D56 | `FlatPlan.sites`／`planBuild` 的 doc 改实述（站点顺序＝体扫描顺序） |
@@ -1827,7 +1827,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `10548a68` | D59 | 支配区间补三条单测（菱形／环＋自环／无前驱块），单元 66→69 |
 | `27c95fcf` | D60 | `LayoutSignature.verify` 补写扫描范围与另一半的归属（`spill_defs` 比对） |
 | `f2ec7007` | D61 | 两处标记把"第一次 AIR 增长"说错位（分节头写 read-only、Mutation point 写首次改写） |
-| `8f327130` | D62 | 八处注释把已退役的形驱动管线当活概念（"第二条路"/"shape-driven passes"） |
+| `e904d5ca` | D62 | 八处注释把已退役的形驱动管线当活概念（"第二条路"/"shape-driven passes"）（指纹 `8f327130`） |
 | `84c5155f` | D63 | `LayoutSignature.verify` 的五条自比换成展开合成物白名单（机证） |
 | `a35356f7` | D64/D65 | 两处 z 槽位（`z_task_ty`/`z_ctx_validated`）的发布论证改实述；修一处换行残留的重复词 |
 | `7c982d6b` | D67 | `zirZDeferDrain` 的锚点改为入口取 ＋ 体后自查（跳文件禁令变成 Sema 侧断言） |
@@ -1867,7 +1867,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 
 | 提交 | 发现 | 处置 |
 | --- | --- | --- |
-| `e06f068c` | D44(a) | 两条注释改成规则实述，源码不再出现 `docs/` 或 `*.md` 指针 |
+| `048bcdd3` | D44(a) | 两条注释改成规则实述，源码不再出现 `docs/` 或 `*.md` 指针（指纹 `e06f068c`） |
 | `96ea217e` | D44(b) | 新增源码侧门 `check-source-doc-refs.py`（闸 17 → 18） |
 | `02afcb6e` | D45 | 跨线程帧缺失的疑问关闭（分析单线程 ⇒ 那条路不存在），只订正措辞 |
 | `3f29899b` | D46 | 帧先发布再展开 spawn 站点，`@spawn` 自/互 spawn 不再被扩展守卫拒；新增递归钉 |
@@ -1893,6 +1893,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | —（不计修） | D116 | 三段 census 是门锚点（`check-delivery-ladder.py` 任一层 0 槽即 FAIL），保持与各自阶梯同处 |
 | —（订正，无代码改动） | D117 | “加日志级别早退”不成立：本编译器的日志级别是**运行期**过滤（`main.zig` 的 `--debug-log` scope 列表），comptime 谓词在 Debug 下恒真（省不下）、在 release 下恒假（会把 census 编掉） |
 | `9d6ea333` | D118 | `emitSpills`／`emitDispatchSlots` 补 doc，写出“会 walk 的 prologue 步骤答 `!bool`”这条规则；纯注释，抽样 `spill` 17/17、`switch` 39/39 |
+| —（纯文档） | D119 | 台账核查：三行“指纹冒充提交”就地订正、三行缺失行补齐、两表列头改为实述；D 编号与 U 表均连续 |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -1955,9 +1956,22 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 `-S'Part 4: classified rejection gates'`），再 `git show <候选> -- src/z_lower.zig` 里看那条 hunk 是否就是处置
 描述的改动。二十条全部一次命中，说明当初的修复确实各归一笔——缺的只是这层映射。
 
+**2026-10-24 补表（台账核查）**：把台账本身当代码查了一遍（D1–D118 编号是否连续、每行“提交”能否解析、
+U 表是否连续）。结果：编号无缺（核查时 131 条条目 = 118 个编号 ＋ 13 个“处置／续”小节；本节自己即第 119 个）；U1–U61 连续
+（多出的 `U37+` 是显式补充行）。三处缺口按下表补齐；另有三行把**构建指纹**写进了“提交”列，已就地订正
+（`e7200aa4`→`3e63feb1`、`8f327130`→`e904d5ca`、`e06f068c`→`048bcdd3`，原指纹留在括号里）；两张表的
+末列头也改为实述“读到（提交或指纹）”——第二轮的行本来就记指纹（见上文“读到的提交：`e5e9d86b`（指纹）”），
+一个列头两种含义正是核查时最容易读错的地方。
+
+| 提交 | 发现 | 处置 |
+| --- | --- | --- |
+| `80334419` ＋ `ecc1bc43` | D15 | 有日期处置却无行：`visit` 的 `.z_spawn` 臂注释写清“只解前四槽”的机理边界（③，`80334419`）；解码搬进 `extra()` 并登记门的 `ZSpawn` 行（①，`ecc1bc43`；`extra_rows` 33→34）（指纹 `f20f6870`） |
+| `fa65779d` | D50 | 有日期处置却无行：四处“残留 ⇒ codegen `todo()`”改成实述（pass 侧 decline、codegen 侧 `zPseudoResidue`） |
+| `fa65779d` | D52 | 有日期处置却无行：`emitDriveSequence` 的“按 actor 签名键控”改成实述（每次编译一种 `@Task()`，帧属于实例） |
+
 ## 覆盖表（第二轮）
 
-| 单元 | 行区间 | 函数 | 状态 | 读到提交 |
+| 单元 | 行区间 | 函数 | 状态 | 读到（提交或指纹） |
 |---|---|---|---|---|
 | U25 | 1-460 | Part 1 banner、布局常数、`structFieldIndexByName`/`variantIndexByName`/`TaskHead`、Part 2 头、`PrologueSlots`/`assertPrologueSeeded`/`prologueSeedsField`、`airViewOf`/`tagOf`/`dataOf`/`dataPtrOf`/`setTag`/`setPayload`、`BodyRef` 头 | ✅ 已读 | `e896741e` |
 | U26 | 460–958 | `BodyRef`/`BodyCursor`、`ice`/`gateFail`/`assertAlways`、`TerminalSeq`/`resolveTerminalHook`、`assertHookIsLastTouch`/`emitTerminalSequence`、`verifyLoweredAir`/`verifyBody` | ✅ 已读 | `e06f068c` |
@@ -5629,3 +5643,30 @@ exit 0**、unit **70/70**、probe **12 PASS ＋ 1 文档化崩溃**（`perf-` **
 **处置（`9d6ea333`）**：两处各补 doc，并把规则写成一句可检查的话：**会 walk 的 prologue 步骤答 `!bool`**。
 纯注释；按注释改动的既有裁定只抽样：重建指纹 `f175deb9…`、`run-tests.sh spill` **17/17**、
 `run-tests.sh switch` **39/39**。
+
+## D119 台账自身的完整性从未被当成过的对象检验 · 记录结构 · 低危
+
+**症状（核查前的状态）**：`docs/review-zlower.md` 是全部发现的唯一去处，但它的三条自述纪律（编号连续、
+每发现必在对照表有行、U 表连续）一直靠人工维护，**没有任何一次机械核查过**——这是一个“记录本身没有门”的
+缺口，而它比代码缺口的隐蔽性更高：一条无行的发现，下一个读台账的人看不到它存在。
+
+**核查方法（可重跑，只读）**：
+
+1. **编号**：匹配 `^(#{2,3}\s+|\*\*)(D\d+)\b`（两种书写风格都用），比 1..max 集合。
+2. **对照表**：对每行的 8–40 位十六进制首列跑 `git cat-file -e <sha>^{commit}`；不可解析的逐个看上下文。
+3. **U 表**：匹配 `^\|\s*(U\d+\+?)\s*\|`，比 1..max 集合。
+4. **覆盖**：对每个 D 号查它是否出现在**任意一行表格**里（不局限某一列），避免因两个表列序相反而误报。
+
+**量到的结果与处置**：
+
+| 项 | 结果 |
+|---|---|
+| D 编号 | 1–118 无缺；131 条条目 = 118 编号 ＋ 13 个“处置／续”小节（合法重号） |
+| U 表 | U1–U61 连续；`U37+` 是显式补充行 |
+| 对照表 sha | 尾 170 个不同 token 中 22 个不可解析：**19 个是已正确标注的构建指纹**（“指纹 `xxx`”），**3 个是缺陷**——指纹被写进了“提交”列 |
+| 行覆盖 | 3 条发现（D15、D50、D52）有日期处置却无行 |
+
+**处置（本笔）**：三行“指纹冒充提交”就地订正（`e7200aa4`→`3e63feb1`、`8f327130`→`e904d5ca`、
+`e06f068c`→`048bcdd3`，原指纹留在括号里）；三行缺失按 `git log -S` 取证补齐（D15 `80334419`＋`ecc1bc43`；
+D50／D52 `fa65779d`）；两张表的末列头改为实述“读到（提交或指纹）”。纯文档，不重建不跑腿；
+水线沿用 `f175deb9…`。
