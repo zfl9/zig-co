@@ -1923,6 +1923,11 @@ fn decodeStationSite(
         const owner_nav = ip.indexToKey(interned_index).func.owner_nav;
         if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
+        // Reached only when the callee published nothing, which `ensureFuncBodyUpToDate` above has
+        // already reduced to two cases: a re-entrant callee (a ring, which Sema rejects) or a failed
+        // one (whose keys `dropFrameKeys` removed). The template key is tried anyway as depth, and it
+        // can only hold the last instance of that template -- the func key is what makes an answer
+        // exact, so this fallback must never be the thing an admitted program relies on.
         if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
         return null;
@@ -3039,8 +3044,14 @@ fn assertEmitOrder(
 
 // ==== Body survey and its index tables ====
 
-/// Rollback hygiene: drop this function's frame registration (template keys go too;
-/// layouts belong to rejected bodies, never reused downstream).
+/// Rollback hygiene: drop this function's frame registration.
+///
+/// The template key is shared rather than owned -- every instance of one generic template publishes
+/// under the same owner nav -- so this can remove an entry another live instance wrote. It is safe
+/// for a reason outside this table: a callee whose lowering failed reports that from
+/// `ensureFuncBodyUpToDate`, and both readers ask that first and decline on the error, so a failed
+/// body is never reached through either key, and no admitted program reads a template key hoping
+/// for a specific instance.
 fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -10106,6 +10117,13 @@ fn emitPlan(
     // inside, and a mutual pair reads the partner's layout, which that partner published before it
     // expanded anything. A body that declines after this point drops the entry again
     // (`dropFrameKeys`).
+    //
+    // Two keys, one layout. The func key is the one every reader wants: it names one instance, and a
+    // lookup that reaches it cannot be about any other body. The owner-nav key is the template's
+    // slot, and every instance of one generic template writes it, so it holds the last instance that
+    // published. Readers fall back to it only when the func key missed, which means the callee did
+    // not publish -- and that is either a ring (`decodeStationSite`) or a failed callee, and both
+    // decline before the fallback can say something. It is depth, not a second answer.
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();

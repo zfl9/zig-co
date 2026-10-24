@@ -1895,6 +1895,8 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `9d6ea333` | D118 | `emitSpills`／`emitDispatchSlots` 补 doc，写出“会 walk 的 prologue 步骤答 `!bool`”这条规则；纯注释，抽样 `spill` 17/17、`switch` 39/39 |
 | —（纯文档） | D119 | 台账核查：三行“指纹冒充提交”就地订正、三行缺失行补齐、两表列头改为实述；D 编号与 U 表均连续 |
 | —（本笔纯注释） | D120 | 九张 z 表的写者／读者／锁矩阵首见天日（新工具 `zcu-table-census.py`）：一条真缺口——`zCallReaches` 的锁前件无任何 doc 写，已补；其余八项有据不改 |
+| —（本笔纯注释） | D121 | 六条 Sema→pass 发布/消费边的“谁保证先发布”首次成表：全有 miss 语义，无缺口；唯一硬断言（`z_drain_ranges`）与唯一反向边（`ensureFuncBodyUpToDate`）的规矩各自记录 |
+| —（本笔纯注释） | D122 | 回滚对称性普查：39 个外部写点收敛到四类全局状态，四类全部对称，无第五处；两层 snapshot 与双重 `dropFrameKeys` 是幂等换防御；`z_frame_ty_of` 模板键的三处注释订正（原“永不被下游复用”在多实例下不成立） |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -5728,3 +5730,73 @@ D113（回滚路径）里点过单张表，九张从未摆在同一张矩阵上�
 
 **验证**：纯注释（`Sema.zig` 的 docstring ＋ 新工具 ＋ 本段）。重建指纹 `6960be0b…`，按既有裁定只抽样两条：
 `run-tests.sh spawn` **26/26**、`run-tests.sh zcall` **54/54**。
+
+## D121 六条 Sema→pass 的发布/消费边，没人把“谁保证先发布”写下来 · 协议文档 · 低危
+
+**来路**：D120 量的是“谁写谁读”的**静态集合**，回答不了另一个问题：这两个访问点属于不同文件、不同阶段（Sema 分析期
+vs pass 发射期），**谁保证发布先于消费**？一条边若只有“调用序凑巧成立”而无 miss 语义，静默读到一个陈值就是错编译。
+
+**矩阵（六条 Sema→pass，一条反向，两条表内）**：
+
+| 表 | 发布 | 消费（pass 侧） | miss 的语义 | 保证 |
+|---|---|---|---|---|
+| `z_actor_ret_ty` | `zGetActorRetTy`（funcCommon 期惰性） | `actorRetTyOf`、`expandSpawnOne` | decline（`step=no-actor` / `spawnSkip`） | 分析序 ＋ decline |
+| `z_ctx_validated` | `zGetTaskInfoInner`（创建/驱动任务的站点） | `zLowerFnBody`（只看 presence）、`resolveTerminalHook`、`emitSpawnCtx`（比身份） | **ice** | 体存在 ⇒ 必有过 drove/spawn（1397 行注释的论证） |
+| `z_fn_user_ret_types` | 三组写点（tip ／ funcCommon ／ 实例化） | `zUserRetTypeOf`（pass 内一处） | decline（`step=no-ret-ty`） | 分析序 ＋ decline |
+| `z_fn_task_types` | 同上一对七点同步 | `zFnTaskType` | decline | 同上 |
+| `z_drain_ranges` | `zirZDeferDrain`（分析 body 时） | 五处（iterator ／ getPtr ／ get） | **gateFail ／ ice** | Sema 先记、pass 后跑；pass 自己回写 |
+| `z_task_ty` | `zGetTaskTypes` | **pass 不读**（只 Sema 读） | — | — |
+| `z_frame_ty_of` | **pass 自己**（`emitPlan`） | pass 两处（station 解码 ／ spawn 等待） | decline | D112／D113 |
+
+**唯一的反向边**：pass → Sema 的重入只有 `pt.ensureFuncBodyUpToDate`（`decodeStationSite` 与
+`resolveChildFrameType` 两处）。规矩两条，两处都遵守：等待在**放锁**状态下跑（它会重入编译），返回后**重新加锁**
+读表；等待返回错误时**直接 decline**，不去读表——这条是 D122 里“删掉的帧键安全”的前提。
+
+**判词：无缺口，但四种“缺”的语义分层是真实的**：
+
+1. 六条边全部有 miss 语义，没有一条把 miss 当合法值——这是“合法程序零拒绝”底下的那一层。
+2. **四种缺失处置分居**，各自说明“这是谁的错”：`decline` 带名（`step=…`，用户形状不支持）、`decline` 不带名
+   （只剩 OOM 的步骤）、`ice`（编译器自相矛盾）、`gateFail`（自检契约破裂）。
+3. **`z_drain_ranges` 是唯一硬断言**（其余五条都是 decline），这不是不一致而是有意：Sema 记录的 drain 集合与
+   pass 枚举的 drain 体必须锁步，不同步就是编译器 bug，用噪音大的门把它叫出来比 decline 成“形状不支持”更诚实。
+4. `z_task_ty` 是唯一“发布了但 pass 不读”的表——它的读者全在 Sema（拒绝用户写 pass 拥有的头字段），
+   所以它在跨文件面上不构成边。
+
+## D122 回滚对称性：pass 到底碰几类全局状态，有没有第五处 · 失败路径 · 中低危
+
+**来路**：`ZSnapshot` 的 doc 只说它覆盖什么，没人回答两个问题：pass 一共会写多少处**比一个尝试活得久**的状态？
+每一处是不是都有对称的恢复？漏一处就是“失败的体把脏状态留给下一个体”的静默错编译。
+
+**仪器**：扫 `z_lower.zig` 里所有对**外部接收者**（`zcu`／`pt`／`comp`／`sema`）的字段赋值与容器调用（不去重地向
+实例：`put`／`append`／`shrink`／`ensure`／`swapRemove`／`len =`…）。命中 **39 个写点、13 个函数**，收敛到**四类**：
+
+| 全局状态 | 写点 | 恢复 |
+|---|---|---|
+| `sema.air_instructions`（tags ／ datas ／ 长度） | 11 个函数（发射、三处 body 改写、spawn 合成…） | `ZSnapshot.tags`／`datas` 拷回 ＋ `len` 重置 |
+| `sema.air_extra` | 同上（append 与 ensure 族） | `ZSnapshot.extra` 拷回 ＋ `shrinkRetainingCapacity` |
+| `zcu.z_drain_ranges` | Sema 记一条 ＋ pass 两处回写（回滚恢复、体改写重指） | `ZSnapshot.drains` 逐条回指（键消失则 `gateFail`） |
+| `zcu.z_frame_ty_of` | `emitPlan` 两键 | `dropFrameKeys` 对称两删 |
+
+**没有第五处**：`sema.air_values` 在整个 z_lower 里一次都没被写（仪器零命中）；`intern_pool` 的新增不回滚，
+因为 intern 是幂等的共享哈希（同一类型重 intern 得同一索引）。
+
+**三条结构事实（都是“冗余换防御”，不改）**：
+
+1. **两层 snapshot**：`zLowerFnBody` 在 phase one 之前捕获一次（`expandDrive` 也在它之后跑），`lowerBody` 在
+   phase one 之后再捕获一次。内层还原回“phase one 之后”，外层还原回“phase one 之前”；`lowerBody` 失败时两层
+   都跑，靠 `restore` 幂等。外层那次不可替代的场景是 `lowerBody` 成功但 `assertLowered` 失败。
+2. **`dropFrameKeys` 也被调两次**（`lowerBody` 内 ＋ `zLowerFnBody` 的 else 支），靠 `swapRemove` 幂等。
+3. **plain 体有意不回滚**：snapshot 只在 `is_z_fn` 时捕获。这不对称之所以安全：plain 体的扩展**就地**改写，
+   失败以残留报告（`zPseudoResidue`），而 `z_drain_ranges` 与 `air_extra` 是**同步前进**的（要么都回滚，
+   要么都指向新位置），不会出现“表指向已截短的 extra”。
+
+**顺带订正的三处注释（本笔唯一的改动）**：`z_frame_ty_of` 的模板键是**同模板所有实例共写的一个槽**，原 doc 写
+“layouts belong to rejected bodies, **never reused downstream**”——多实例下不成立（`dropFrameKeys` 会删掉另一活实例
+写的键，并且该键**确实有下游读者**，只是两者都被更强的保证挡在前面）。真正让删除安全的是：callee 失败时
+`ensureFuncBodyUpToDate` 先返回错误，两个读者都在**查表之前** decline。三处各补一段：`emitPlan` 发布处（两个键的
+分工与“深度而非第二答案”）、`dropFrameKeys`（共享槽 ＋ 安全性来源）、`decodeStationSite` 的回退点（可达到的两
+种情形，以及“准入程序绝不能依赖它”）。
+
+**验证**：纯注释（三处注释，零代码行改动：`git diff` 的增行全是 `//`）。重建指纹 `482e32e0…`，抽样两条：
+`run-tests.sh generic` **21/21**（含 `generic-spawn-two-instances`、`zfn-generic-multi-instance-cross`）、
+`run-tests.sh spawn` **26/26**。
