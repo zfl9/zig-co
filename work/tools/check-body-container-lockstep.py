@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Keep the two enumerations of AIR body containers in step.
+
+`assertChildren` says which instructions carry a body, and `emitBody` says which ones it lays a
+body down for. They are the same set seen from two ends: one is what the order check walks into,
+the other is what the emitter expands. It lives in two functions five thousand lines apart, and the
+two failures are not symmetric. Adding a container to `emitBody` alone makes the order check skip a
+body the emitter lays down -- the check gets weaker and nothing says so. Adding one to
+`assertChildren` alone makes the emitter treat a container as a leaf, which drops the body's
+instructions and fails the emitted-body walk loudly. Only the first one needs a gate.
+
+The rule, then: `emitBody`'s body-expanding arms and `assertChildren`'s arms plus the two switch
+tags its callers expand specially must be the same set. An arm counts as body-expanding when its
+body calls `emitChild`, `emitBody` or `emitSwitch`; that is what separates a container from
+`repeat`, whose arm names a loop body but appends a branch.
+
+Usage:
+    python3 work/tools/check-body-container-lockstep.py [--file work/zig-src/src/z_lower.zig]
+"""
+import argparse
+import re
+import sys
+from pathlib import Path
+
+FN_START = re.compile(r"^\s*(?:pub )?fn (\w+)\(")
+ARM = re.compile(r"^\s*(\.[A-Za-z_@\"].*?)=>\s*")
+SWITCH_TAGS = {"switch_br", "loop_switch_br"}
+EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
+
+
+def fn_span(lines: list[str], name: str) -> tuple[int, int]:
+    """Line range of one function body, from its `fn` line to the line before the next one."""
+    start = None
+    for index, line in enumerate(lines):
+        match = FN_START.match(line)
+        if match and match.group(1) == name:
+            start = index
+            break
+    if start is None:
+        raise SystemExit("function %s not found" % name)
+    depth = 0
+    opened = False
+    for index in range(start, len(lines)):
+        depth += lines[index].count("{") - lines[index].count("}")
+        opened = opened or "{" in lines[index]
+        if opened and depth <= 0:
+            return start, index
+    raise SystemExit("function %s is unterminated" % name)
+
+
+def arms(lines: list[str], span: tuple[int, int], selector: str) -> list[tuple[set[str], str]]:
+    """Bodies of a switch's arms, keyed by the tag set each arm names."""
+    start, end = span
+    switch_line = None
+    for index in range(start, end):
+        if re.search(r"switch \(%s\)" % re.escape(selector), lines[index]):
+            switch_line = index
+            break
+    if switch_line is None:
+        raise SystemExit("switch (%s) not found in the given span" % selector)
+    found = []
+    index = switch_line + 1
+    while index < end:
+        match = ARM.match(lines[index])
+        if not match:
+            index += 1
+            continue
+        tags = set(re.findall(r"\.@?\"?([A-Za-z_]\w*)\"?", match.group(1)))
+        body = []
+        index += 1
+        while index < end and not ARM.match(lines[index]):
+            body.append(lines[index])
+            index += 1
+        found.append((tags, "\n".join(body)))
+    return found
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--file", default="work/zig-src/src/z_lower.zig", type=Path)
+    args = parser.parse_args()
+
+    lines = args.file.read_text().splitlines()
+    checks: set[str] = set()
+    for tags, body in arms(lines, fn_span(lines, "assertChildren"), "tags[inst_idx]"):
+        checks |= tags
+    # The callers expand a switch's arms one by one, because a switch holds one body per case and
+    # `assertChildren`'s two slots cannot. Both walks have to do it, or one of them skips the arms.
+    special = set()
+    for name in ("assertLowered", "assertEmitOrder"):
+        span = fn_span(lines, name)
+        text = "\n".join(lines[span[0] : span[1]])
+        missing = sorted(tag for tag in SWITCH_TAGS if "== .%s" % tag not in text)
+        if missing:
+            print("%s does not expand %s" % (name, ", ".join(missing)))
+            return 1
+        special |= SWITCH_TAGS
+    checks |= special
+
+    emits: set[str] = set()
+    for tags, body in arms(lines, fn_span(lines, "emitBody"), "inst_tag"):
+        if any(marker in body for marker in EXPANDS):
+            emits |= tags
+
+    only_checks = sorted(checks - emits)
+    only_emits = sorted(emits - checks)
+    if only_checks or only_emits:
+        if only_checks:
+            print("assertChildren checks bodies emitBody never expands: %s" % ", ".join(only_checks))
+        if only_emits:
+            print("emitBody expands bodies assertChildren never walks into: %s" % ", ".join(only_emits))
+        return 1
+    print("body containers agree: %s" % " ".join(sorted(checks)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

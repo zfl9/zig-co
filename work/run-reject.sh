@@ -114,6 +114,13 @@ python3 "$SCRIPT_DIR/tools/check-air-data-lockstep.py" || status=1
 # upstream liveness reads, skips must be empty on both sides, and abstains exactly listed.
 # Faults on any side fail loudly (work/tools/check-walk-lockstep.py).
 python3 "$SCRIPT_DIR/tools/check-walk-lockstep.py" || status=1
+# Body container lockstep: `assertChildren` (what the order check walks into) and `emitBody` (what
+# the emitter expands) enumerate the same set from two ends five thousand lines apart, and their
+# two failures are not symmetric. A container the emitter expands but the order check does not walk
+# into only weakens the check, and nothing says so; the other direction drops a body's instructions
+# and fails the emitted-body walk loudly. The same set is what makes the switch arms special-cased
+# in exactly the two walks that need it (work/tools/check-body-container-lockstep.py).
+python3 "$SCRIPT_DIR/tools/check-body-container-lockstep.py" || status=1
 # Source-index tool tests: the baseline fixture is what pins the JSON shape the two lockstep
 # gates above read, and nothing else notices a schema change that stays valid JSON -- the
 # client checks the fields it consumes, not the ones a change adds, drops or re-spans. The

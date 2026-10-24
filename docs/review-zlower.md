@@ -1897,6 +1897,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | —（本笔纯注释） | D120 | 九张 z 表的写者／读者／锁矩阵首见天日（新工具 `zcu-table-census.py`）：一条真缺口——`zCallReaches` 的锁前件无任何 doc 写，已补；其余八项有据不改 |
 | —（本笔纯注释） | D121 | 六条 Sema→pass 发布/消费边的“谁保证先发布”首次成表：全有 miss 语义，无缺口；唯一硬断言（`z_drain_ranges`）与唯一反向边（`ensureFuncBodyUpToDate`）的规矩各自记录 |
 | —（本笔纯注释） | D122 | 回滚对称性普查：39 个外部写点收敛到四类全局状态，四类全部对称，无第五处；两层 snapshot 与双重 `dropFrameKeys` 是幂等换防御；`z_frame_ty_of` 模板键的三处注释订正（原“永不被下游复用”在多实例下不成立） |
+| —（新增门，无源码改动） | D123 | 发射顺序自检的三层分工首次成表；两处容器枚举相距五千行无门钉住 → 新门 `check-body-container-lockstep.py`（门行 20 → 21，三份变异各自红）；顺手清闸数口径（以 `run-reject.sh` 的门行为准） |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -5800,3 +5801,51 @@ vs pass 发射期），**谁保证发布先于消费**？一条边若只有“�
 **验证**：纯注释（三处注释，零代码行改动：`git diff` 的增行全是 `//`）。重建指纹 `482e32e0…`，抽样两条：
 `run-tests.sh generic` **21/21**（含 `generic-spawn-two-instances`、`zfn-generic-multi-instance-cross`）、
 `run-tests.sh spawn` **26/26**。
+
+## D123 发射顺序自检是三层分工，而两处容器枚举相距五千行、只靠人眼同步 · 自检结构 · 低危
+
+**来路**：`assertEmitOrder` 的 doc 只说 “True emission-order DFS … always holds for legal AIR”。它没说自己
+**不看什么**，也没说与另外两层怎么分工；而它的容器枚举（`assertChildren` 加两处 switch 特判）与发射侧的
+容器枚举（`emitBody` 的臂）是**同一个集合的两个副本**，相距 ~5000 行，没有任何门钉住。
+
+**量到的三层（本次普查）**：
+
+| 层 | 输入 | 查什么 | 不查什么 |
+|---|---|---|---|
+| `assertLowered` ＋ `assertEmitOrder` | **输入 AIR 的 body 树**（main ＋ 容器体，switch 臂单独展开） | 残留伪指令、`.br`/`.repeat` 目标在全集内、`unreported_ref` 未漏报、use-before-def | **不看 drain body**（成员在 `air_extra` 的独立切片里，不是体）；不做支配／SSA |
+| `verifyEmittedBody` | **输出扁平序列**（块由 `z_label` 划分） | 重复定义、槽对齐、每条引用在其块内可见（支配区间） | 不看输入 AIR |
+| 后端 | LLVM IR | dominance／SSA 终判 | — |
+
+**为何“输入侧不看 drain”不是缺口**：drain 成员由 pass 合成、按发射顺序 append 进扁平序列，它们在
+**输出侧**被 `verifyEmittedBody` 的可见性检查完整覆盖；输入侧不看它们，恰恰因为输入 AIR 里 drain 不是
+“体”而是“范围”。两层互补，不是两层各漏一半。
+
+**真缺口（本次唯一改动）**：两处容器枚举没有门。失败不对称——`emitBody` 加臂而 `assertChildren` 忘加
+⇒ 顺序检查**静默变弱**（新容器的体不被走）；反向则**响亮**（漏发射的体会让输出侧 `pos_of` miss）。
+
+**处置**：新门 `work/tools/check-body-container-lockstep.py`（闸行 20 → 21），三条判据：
+
+1. `assertChildren` 的臂集合 ∪ `{switch_br, loop_switch_br}` == `emitBody` 里“臂体调用
+   `emitChild`／`emitBody`／`emitSwitch`”的 tag 集合——这三个调用正是“这是一个容器”的定义（`.repeat`
+   的臂点名一个环体但不递归，所以不算）；
+2. `assertLowered` 与 `assertEmitOrder` **两处**都必须有 switch 特判（少一处即 FAIL——否则 switch 臂
+   静默不进任何顺序检查）；
+3. 集合非空（解析失败不当成通过）。
+
+**有牙验证（三份变异，均 FAIL）**：删 `assertChildren` 的 `.dbg_inline_block` 臂 ⇒
+`assertChildren checks bodies emitBody never expands: dbg_inline_block`；给 `emitBody` 的 `.repeat` 臂插一句
+`emitChild` ⇒ `emitBody expands bodies assertChildren never walks into: repeat`；`assertEmitOrder` 只剩一个
+switch tag ⇒ `assertEmitOrder does not expand loop_switch_br`。实树：
+`body containers agree: block cond_br dbg_inline_block loop loop_switch_br switch_br try try_cold try_ptr try_ptr_cold`
+（十个 tag、六种 payload）。
+
+**仪器的坑（记一笔）**：第一版变异全部打在**错误的位置**——文件里第一个 `.repeat => {` 在另一个 walk 里
+（:7080），第一个 `tag == .switch_br` 在 :974——于是“变异未红”看起来像“门无牙”。变异也必须用函数 span
+定位，否则验的是别的代码。
+
+**附带清一个计数口径**：台账某些行记“闸 22 → 23”（`a247dac7` 那笔），而 `run-reject.sh` 当时的门行数
+实测就是 **20**。两者不一致的原因是**层级混用**（把 `check-section-map.sh` 内部的子检查也算成了门）；
+以脚本行为准：`grep -cE '\|\| status=1$' work/run-reject.sh`。本节就是按这个口径记的（20 → 21）。
+
+**验证**：本笔无编译器源码改动（`z_lower.zig` 未动），不重建；水线仍 `482e32e0…`。拒降腿全量：
+**70/70**、闸 **exit 0**（新门实测输出见上）。
