@@ -1275,12 +1275,166 @@ ReleaseFast 构建的编译器里，拓扑序错位不会报错，只会算出�
 **这不是设计错误，是执行不均。**它意味着修法很便宜：每一条都是“把已有的做法搬到旁边那个
 漏掉的地方”，而不是发明新机制。
 
-## 25. 后续轮次
+## 25. 第 6 轮（三）：改写 AIR 与 spawn 的四段展开
 
-第 6 轮剩余三段（均不再重审已关闭的台账 D 项）：
+本段（S3，L3556–5333）：drive 展开（`expandDrive`）、伪指令位置查找、`BodyRef` 的六个写入器、
+`expandResumeOne`/`expandCancelOne`、`SpawnSite`（198 行 struct）与 `expandSpawnOne`。
+
+主题是**改写别人的 AIR 而不弄坏它**。
+
+### 25.1 借用铁律的教科书实现
+
+`writeBodyAt` 的 cond 分支把三步顺序写在注释里，并给出悬垂的具体后果：
+
+```zig
+// Reserve the header plus both arms before borrowing anything from air_extra. A slice taken before
+// this reservation would dangle once the array grows, and reading it back would splice freed
+// memory into the body (debug fills freed memory with 0xAA, an instruction index that names
+// nothing). The lengths are values, so sizing the reservation needs no borrow, and every append
+// after it is AssumeCapacity.
+try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.CondBr).@"struct".fields.len + new_then_len + new_else_len);
+```
+
+保证办法是：**先读长度（值），再预留，然后全程 AssumeCapacity**。预留后数组不会再移动，
+所以随后取的切片与算好的下标永远有效。同一段还补了第二句：“Derived after the last growth below none
+follows [...] which cannot move the store, so these immediates stay exact”。
+
+`assertLowered`/`LowerWriter` 里同样的顺序反复出现，但只有这一处把“为什么”和“否则会怎样”
+一并写了。
+
+### 25.2 `spliceAtLoc`：把“静默”写成行为后果
+
+```zig
+// The locator handed over this pseudo-instruction moments ago and nothing rewrites a body in
+// between, so a position that no member matches means that contract broke. Writing the body back
+// without the expansion would drop a drive (the task stays suspended) or a spawn (the child never
+// starts) in silence, which is the one outcome the pass must never produce.
+if (!inserted) gateFail("splice position not in its body");
+```
+
+这是本档里“为什么必须 panic”写得最好的一处：它不说“不变量被破坏”，而是说“一张任务将永远挂起，
+或一个子任务永不启动”。
+
+### 25.3 `spawnSkip` 族：28 个拒绝点，25 个用源码文本当理由
+
+四个 `inline fn`（`spawnSkipLog` / `spawnSkip` / `spawnSkipSite` / `spawnSkipType`）按返回类型分工，
+doc 写得很好：
+
+> A skipped pseudo-instruction is recorded by the caller and left in the AIR, where it surfaces as a
+> residual tag [...] **the reason text is the only record of which step refused, so every refusal
+> names itself where it happens.**
+
+问题在那个“名字”长什么样。28 处调用里只有 3 处是人类可读的短语，其余 25 处是 **源代码条件文本**：
+
+| 实际传入 | 人类可读？ |
+|---|---|
+| `"the child registered no frame type"` | ✓ |
+| `"the spawn callee is not a function value"` | ✓ |
+| `"init_fn and init args disagree"` | ✓ |
+| `"if (pseudo_ty.zigTypeTag(zcu) != .error_union)"` | ✗ |
+| `"if (sema.air_extra.items[alloc_call_payload] != 3)"` | ✗（3 是什么？）|
+| `"if (!(alloc_pos < param_pos and param_pos < zcall_pos and zcall_pos < pseudo_pos))"` | ✗ |
+| `"const callee_value = (sema.resolveValue(inner_call_op.operand)"` | ✗ **而且括号不闭合** |
+
+最后一行是证据：字符串是手抄代码抄下来的，而且抄错了。这同时是双真相——条件改了，字符串
+不会跟着变。
+
+对比 D135 给 `emit_shape` 的做法（`declineStep(comptime step)` + 短名如 `body-walk-br-join`），
+两套风格相差很远，而后者已经被证明可行。
+
+### 25.4 `SpawnSite`：三段契约写在一张 struct 上
+
+它的 doc 把 decode 阶段的边界钉得很死：
+
+> Decoding only reads. Every field here is either a value the synthesis half needs or **an owned
+> copy of a span**, because synthesis appends to `air_extra` and an append may reallocate the array
+> a borrowed slice points into. A site that does not fit the expansion decodes to `null` before any
+> copy is made, **so the refusal path allocates nothing**.
+
+“拒绝路径零分配”这一句不是修饰：`spawnSkipSite` 真的在 `deinit` 之前就 `return null`，
+所以 25 个拒绝点都不会泄漏。这是把资源纪律写成了一句可验证的断言。
+
+## 26. 第 6 轮（三）发现
+
+| 编号 | 严重度 | 判词 |
+|---|---|---|
+| R6-18 | 中 | `spawnSkip*` 的 28 处 reason 里 25 处是源码条件文本（含一处括号不闭合），而 `declineStep` 已证明短名可行；doc 声称这是“唯一记录”，但它只进日志、不进报文，且与代码是双真相 |
+| R6-03 | 中（升级）| S1 里判断“将来可能误报”的 store-shaped 检查，在 S3 找到**已经发生的例外**：ctx 通过 `init` call 写，不经过 store，代码用散文论证绕过 |
+| R6-19 | 观察·好 | `zGetActorRetTy` 的三段锁（lock-read / unlock-compute / lock-write）避开了“持锁触发分析”；`ActorRet` 的变体序校验（“the declaration order belongs to the ABI contract”）与 `TaskHead` 同一哲学 |
+| R6-20 | 观察·好 | `writeBodyAt` 把“预留—借用—AssumeCapacity”的顺序与悬垂后果（0xAA）一并写下 |
+| R6-21 | 观察·好 | `spliceAtLoc` 把“为什么必须 panic”写到行为层：一张任务将永远挂起，或一个子任务永不启动 |
+| R6-22 | 观察·好 | `SpawnSite` 的三段契约（只读 / owned copy / 拒绝路径零分配），后者是可验证的资源纪律 |
+| R6-23 | 观察 | `expandSpawnOne` 里只为读 `z_actor_ret_ty` 加锁，而周围大量 `Zcu` 字段无锁读；核实后无问题（所有读走 `actorRetTyOf` 或同一把锁），但这个不对称本身值得注意 |
+
+### R6-03 的跨段交叉验证
+
+S1 里我说：“若 prologue 将来经中间指针写，`assertPrologueSeeded` 会误报 ice。”S3 给出了证据：
+那个“将来”已经是现在。
+
+```zig
+// The ctx field counts as seeded when the context type declares `init`: the field is then built by
+// the call emitted above rather than by a store, and the guard only reads stores. That call sits
+// in this same prologue, unconditionally, so the coverage it checks for the other fields is not
+// weakened -- only the way this one field gets written is no longer visible to a store-shaped check.
+if (ctx_size > 0 and site.init_fn_ref == .none) {
+    head_fields[head_count] = z_task_field_ctx;
+    head_count += 1;
+}
+```
+
+这段代码在诚实地说：“这个检查看不见这一种写”。论证（“同一 prologue、无条件”）是对的，
+但它是散文，不是机器。若将来有人把 ctx 的 `init` 调用移出 prologue，这段代码不会报错。
+
+### R6-18：25 个拒绝点，没有一个人话
+
+```zig
+if (frame_start + frame_size > std.math.maxInt(u32))
+    return spawnSkipSite("if (frame_start + frame_size > std.math.maxInt(u32))");
+```
+
+这两个字符串几乎逐字相同，因为一个是代码、一个是拄下来的代码。读者在日志里看到的是
+`spawn skip: if (frame_start + frame_size > std.math.maxInt(u32))`，而不是
+`spawn skip: frame-too-large`。
+
+这不影响正确性，但它是 D135 判词的直接反例：D135 把“日志与报文同一变量”当双真相消除的手段，
+这边又把日志内容变成了“代码的副本”。而且 doc 自己说这是“**只有**一份记录”，
+所以改善日志就是改善唯一线索。
+
+### R6-23：一个不对称的锁
+
+`expandSpawnOne` 里：
+
+```zig
+const actor_ty = blk: {
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    if (zcu.z_actor_ret_ty == .none) return spawnSkip("...");
+    break :blk Type.fromInterned(zcu.z_actor_ret_ty);
+};
+```
+
+而周围大量 `zcu.gpa`、`zcu.intern_pool` 是无锁读。核实后结论是**没问题**（`Zcu` 的不可变字段不
+需要锁，`z_actor_ret_ty` 是惰性缓存所以需要），但这处应当写成疑问而不是记录：
+为什么这里不直接调 `actorRetTyOf(zcu)`（它在 3719 与 10137 都是这么用的）？一个已经存在的
+封装在第三个调用点被内联重写，是“为什么不一致”的最小例证。
+
+## 27. 第 6 轮（三）结论
+
+**这一段的核心机制是全档最危险的一段代码，也是写得最谨慎的一段。**
+
+它在一个没有借用检查器的语言里改写别人正在用的数组：预留、借用、AssumeCapacity 追加，
+三步顺序一步错就是悬垂切片；它要往六个不同形态的容器里插入指令，一个位置算错就是“任务永远挂起”；
+它还要保证 25 个拒绝点都不泄漏。这三件事它都做了，而且把“否则会怎样”写在了旁边。
+
+**但它的日志是这套代码里最弱的一环。** 25 个拒绝点把源码条件抄成字符串，其中一处抄错了括号。
+这不是大问题，但它是“用代码文本描述代码”的典型病，而且违反两条已有纪律：
+AGENTS.md 第 2 节的“不复述代码”，与 D135 刚刚确立的“日志与报文同一变量”。
+
+## 28. 后续轮次
+
+第 6 轮剩余两段（均不再重审已关闭的台账 D 项）：
 
 | 段 | 行区间 | 主体 | 主题 |
 |---|---|---|---|
-| 三 | 3556–5333 | station/site 识别 + `SpawnSite` / `expandSpawnOne` | spawn/cancel 四段展开的边界 |
 | 四 | 5334–8210 | `LowerWriter` / `FlatPlan` / `OrderWalk` / `Emitter` | 发射（`Emitter` 890 行是大头） |
 | 五 | 8211–10443 | `verifyEmittedBody` / `PlanRun` / `Layout` / `BodyPrologue` / `emitPlan` | 自检与查表 |
