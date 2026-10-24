@@ -1902,6 +1902,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `726c5010` ＋ 本笔 | D125 | 六张 tag 表交叉矩阵：两条语义关系（`kept_void ⟂ emitted_nothing`、`dbg_arg_inline ∉ no_read`）无牙 → 两条 comptime 断言＋两份变异各自红；`emitBody` 兜底臂 doc 补“三条接力”；水线表从 `05cc22e1…` 刷到 `726c5010…` 并按实测重写读数 |
 | `d2a7770c` ＋ 本笔 | D126 | 第三类（188 tag 补集）普查：doc 的“留在寄存器里”对副作用类为假 → 改写成“补集＋`tag_count` 兜底＋可见性检查兜底”；`audit_skip_tags` 与另两表的关系经权衡后**决定不设断言**（会阻止合法设计）并记明理由 |
 | `c0fd05f4` ＋ 本笔 | D127 | `non_register_tags` 24 个成员的落点矩阵：17 具名臂 ＋ 7 具名拒绝 ＋ **0 透传**；“落点必须有名字”没门 → 新门 `check-tag-placement.py`（闸 21 → 22，两份变异各自红）；`kept_void_tags` doc 补边界（不是“所有无值 tag”） |
+| `c0fd05f4` ＋ 本笔 | D128 | 同一张门的反向：臂 37 = container 10 ＋ non_register 24 ＋ 3 例外（`store`／`store_safe`／`switch_dispatch`，各带理由）；四条判据＋五份变异；顺手修掉门自己的假阳性（`std.debug.assert` 被当成两个 tag） |
 | `b02bc076` | D108 改名 | `driveActorInner` → `emitDriveSequence`（无 outer、新家族四个兄弟同前缀）；全仓活引用一次扫完，`--verify-sweep` 无残留 |
 | `4d8de9b1` | D108 (b) | `Sema.wantSafetyByMode` 成为模式级判据的唯一家（Sema 两份 ＋ pass 一份 → 一）；差异留在调用点；新单测钉四模式，unit 69 → 70 |
 | `adb87eaf` | D99 处置 | 每条条目必须有可重跑的 pin（`tests-reject/…` 或用例外的 `source:…has(…)`），门逐条验；六条共 10 pin，摘要多一列 `pins=10` |
@@ -6007,3 +6008,41 @@ must-match 也要断言（改成 `assert patched` 后立刻红）。与 D123 那
 
 **读数**：`c0fd05f4…`（纯注释重建）。拒降 **70/70 ＋ 22 闸 exit 0**（新门实测输出见上）；正例抽样
 spawn **26/26**、generic **21/21**。
+
+## D128 `emitBody` 的三十七个具名臂各有理由，而门只查了一个方向 · 自检结构 · 低危
+
+**来路**：D127 的门只问“`non_register_tags` 的每个成员有没有臂”，**没问反面**：`emitBody` 的臂里有没有
+tag 既不属容器、也不属不产寄存器、也没人记过为什么给它一条臂。机械判定：臂 **37** 个 = container **10**
+＋ non_register **24** ＋ **3 条例外**。
+
+**三条例外（这就是“哪些臂需要理由”的答案，每条都有机制）**：
+
+| tag | 臂做什么 | 为什么不跟 `else` 的默认走 |
+|---|---|---|
+| `store`／`store_safe` | `if (!dropped_store.contains(inst)) append` | 决定是**按指令**的（station 已把值交付到目的地的 store 不再发码），不是按 tag 一刀切 |
+| `switch_dispatch` | append 槽写入 ＋ 跳回 head | pass 自造的 loop-switch 再派发，两张表都不认识它 |
+
+**没有第四条**：37 − 10 − 24 − 3 = **0**。这条“零余额”才是①想要的东西：每个具名臂都对应一个说得出
+名字的理由，没有“顺手加个臂”。
+
+**②的处置：给门加反向判据，并把例外写成带理由的清单**（四条）：① `non_register_tags ⊆ arms`（原判据）；
+② `arms − container − non_register ⊆ EXCEPTIONS`（每条都有登记）；③ `EXCEPTIONS ⊆ arms`（清单不得腐烂：
+臂没了就必须删清单）；④ `EXCEPTIONS ∩ (container ∪ non_register) = ∅`（例外不得同时是表成员）。
+每条例外都带一句理由（`per-instruction dropped_store check`、`loop-switch re-dispatch the pass lays down
+itself`），所以它不能在不说话的情况下长大。
+
+**为何不扩到 `assertChildren`／`emitSwitch`**：`assertChildren` 的臂集合已由容器门（D123／D124）与
+`container_tags`、`emitBody` 容器臂三方差住；`emitSwitch` 是辅助函数，没有自己的 tag 表（它对每个 case
+递归 `emitBody`）⇒ 没有可查的落点。反向（臂 → 理由）才是缺的那一半，已补。
+
+**门自己的一处假阳性（本次修掉）**：第一版 `arm_tags` 把整行所有 `.name` 都抽，于是
+`.dbg_var_val, .dbg_var_ptr, .dbg_arg_inline => std.debug.assert(emitsNothing(inst_tag)),`
+这一行多抽了 `debug` 与 `assert` 两个“tag”，臂数被算成 39 而不是 37。修法是单行臂只读 `=>` **之前**的
+标签区。这个 bug 当时不影响主判据（子集查询），但会让反向判据误报——**只有加第二条判据时才会暴露**，
+所以“门自身也要被审”不是口号。
+
+**五份变异全红**：删 `.ret_load` 臂、声明 `.prefetch` 无臂、给 `.prefetch` 加臂但不登记、把例外
+`switch_dispatch` 的臂删掉、把 `store` 同时写进 `non_register_tags`——四种消息各不相同。
+
+**读数**：源码未改 ⇒ 不重建，水线仍 `c0fd05f4…`。拒降 **70/70 ＋ 22 闸 exit 0**，新门输出
+`emitBody arms accounted for: 37 = 10 container + 24 non-register + 3 declared exception(s)`。
