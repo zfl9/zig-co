@@ -844,11 +844,25 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
     switch (info.tag) {
         // z-pass: the @Task() type instruction (zero arguments, no result-location semantics).
         .import, .Task => return false,
-        // z-pass primitive instructions: every argument is an ordinary expression
-        // (no result-location semantics).
-        .cancel, .@"resume", .spawn, .task, .yield => {
-            for (args) |arg_node| {
-                _ = try astrl.expr(arg_node, block, ResultInfo.none);
+        // z-pass primitive instructions. `@task` and `@yield` take no argument at all. `@resume`
+        // and `@cancel` hand the task an ordinary expression and the argument a type without a
+        // pointer, the way `@as` does; `@spawn` does the same for its optional fourth
+        // (context-init) argument. The type itself comes from an instruction AstGen emits, so
+        // `type_only` -- there is a type, there is no pointer -- is the whole of what a
+        // syntax-level pass can say about it.
+        .task, .yield => return false,
+        .@"resume", .cancel => {
+            for (args, 0..) |arg_node, i| {
+                _ = try astrl.expr(arg_node, block, if (i == 1) ResultInfo.type_only else ResultInfo.none);
+            }
+            return false;
+        },
+        .spawn => {
+            // `@spawn` declares no `param_count` (AstGen validates 3-or-4 itself), so the length
+            // check above did not run; indexing through the loop keeps a malformed call from
+            // reaching past the argument list.
+            for (args, 0..) |arg_node, i| {
+                _ = try astrl.expr(arg_node, block, if (i == 3) ResultInfo.type_only else ResultInfo.none);
             }
             return false;
         },
