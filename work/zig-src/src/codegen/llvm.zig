@@ -8192,6 +8192,12 @@ pub const FuncGen = struct {
         // only for a function that carries a trace -- the caller parameter for `cc == .auto`, or
         // the `set_err_return_trace` prologue `setupErrorReturnTrace` installs for `cc != .auto`
         // (a mustLower instruction, so deliveness emits it too).
+        //
+        // The two Sema emitters differ in how they guard that claim: `getErrorReturnTrace` checks
+        // `has_error_trace` before emitting, while `popErrorReturnTrace` does not -- it runs only
+        // where an error value flows, which is exactly where a trace exists. Saving the trace index
+        // is the one operation that can run without a trace, and it takes the zero road below
+        // rather than reading this field.
         assert(self.err_ret_trace != .none);
         return self.err_ret_trace;
     }
@@ -8216,8 +8222,16 @@ pub const FuncGen = struct {
         const field_alignment = struct_ty.fieldAlignment(field_index, zcu);
         const field_ty = struct_ty.fieldType(field_index, zcu);
         if (self.err_ret_trace == .none) {
-            // z-pass deliveness: under the old pruning this instruction always died before
-            // ever emitting; now take the 0 road per spec.
+            // z-pass deliveness: this function owns no trace, so the index being saved has no
+            // reader -- `@errorReturnTrace()` is null here, and the field this instruction names
+            // belongs to the trace that does not exist. Zero is therefore a dead value: no
+            // instruction downstream can observe a difference.
+            //
+            // The instruction is in this body at all because Sema decides to emit it from the
+            // module's `error_tracing` and from whether an input may hold an error, not from
+            // whether *this* function owns a trace. Old pruning deleted it before the backend ever
+            // saw it; deliveness emits every instruction, so the case is answered here instead of
+            // being assumed away.
             const field_llvm_ty = try o.lowerType(pt, field_ty);
             return o.builder.intValue(field_llvm_ty, 0);
         }
