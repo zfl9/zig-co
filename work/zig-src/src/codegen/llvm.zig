@@ -5256,7 +5256,7 @@ pub const FuncGen = struct {
                 // z-pass: the residues were reported before the switch, so reaching this arm would take
                 // a tag that `Air.isZResidueTag` stopped naming; it exists to keep the switch
                 // exhaustive over `Air.Inst.Tag`.
-                .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty =>
+                .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task =>
                     unreachable,
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
                     const res = try self.airCall(inst, switch (tag) {

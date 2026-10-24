@@ -1641,12 +1641,12 @@ fn reportDeclineAtSource(
 /// Count the residue pseudo-instructions the exit check reports -- the tags `Air.isZResidueTag` names,
 /// which are also the ones the success-path assert rejects and the backend's backstop reports.
 ///
-/// `z_task` and `z_task_ty` count too. They are value-shaped, but nothing lowers them on the way out:
-/// the emitter rewrites both, and the backend reports a leftover instead of guessing, so a body that
-/// keeps one is a residue like any other. Excluding them would hide exactly the leftover the assert is
-/// about to reject; naming one first would blame a prologue artifact instead of the pseudo-instruction
-/// that failed, which is why the census counts all seven while `firstResidueTag` prefers an expandable
-/// tag. The planted `z_label`/`z_br`/`z_condbr` are the ones that do not count: they are what the pass
+/// `z_task` counts too. It is value-shaped, but nothing lowers it on the way out: the emitter
+/// rewrites it, and the backend reports a leftover instead of guessing, so a body that keeps one is a
+/// residue like any other. Excluding it would hide exactly the leftover the assert is about to
+/// reject; naming it first would blame a prologue artifact instead of the pseudo-instruction that
+/// failed, which is why the census counts all six while `firstResidueTag` prefers an expandable tag.
+/// The planted `z_label`/`z_br`/`z_condbr` are the ones that do not count: they are what the pass
 /// leaves *for* codegen.
 fn countZPseudos(tags: []const Air.Inst.Tag) usize {
     var count: usize = 0;
@@ -1658,15 +1658,15 @@ fn countZPseudos(tags: []const Air.Inst.Tag) usize {
 
 /// First residual pseudo-instruction for the error report, over the same predicate as `countZPseudos`
 /// (so a non-zero count always names a tag; the `orelse` at the call site is a tripwire against a
-/// future second scan drifting away). `z_task`/`z_task_ty` are named only when nothing else is left:
-/// they are prologue artifacts the emitter rewrites, and `@task()` usually stands earlier in the body
-/// than the pseudo-instruction that failed, so naming one first would blame the wrong construct.
+/// future second scan drifting away). `z_task` is named only when nothing else is left: it is a
+/// prologue artifact the emitter rewrites, and `@task()` usually stands earlier in the body than the
+/// pseudo-instruction that failed, so naming it first would blame the wrong construct.
 fn firstResidueTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
     var task_only: ?Air.Inst.Tag = null;
     for (tags) |tag| {
         if (!Air.isZResidueTag(tag)) continue;
         switch (tag) {
-            .z_task, .z_task_ty => {
+            .z_task => {
                 if (task_only == null) task_only = tag;
             },
             else => return tag,
@@ -1684,8 +1684,8 @@ test "the residue reporter counts and names every pseudo, and leaves the planted
     const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .@"z_call" };
     try std.testing.expectEqual(@as(usize, 2), countZPseudos(&tags));
     try std.testing.expectEqual(Air.Inst.Tag.@"z_call", firstResidueTag(&tags).?);
-    const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task_ty, .z_task };
-    try std.testing.expectEqual(Air.Inst.Tag.z_task_ty, firstResidueTag(&prologue_only).?);
+    const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task };
+    try std.testing.expectEqual(Air.Inst.Tag.z_task, firstResidueTag(&prologue_only).?);
     try std.testing.expectEqual(null, firstResidueTag(&[_]Air.Inst.Tag{ .arg, .z_label, .z_condbr }));
 }
 
@@ -1702,7 +1702,7 @@ test "the residue predicate splits the fork's tags into exactly the expanded and
         try std.testing.expect(is_residue != Air.isZPlantedTag(tag));
         if (is_residue) residues += 1 else planted += 1;
     }
-    try std.testing.expectEqual(@as(usize, 7), residues);
+    try std.testing.expectEqual(@as(usize, 6), residues);
     try std.testing.expectEqual(@as(usize, 3), planted);
 }
 
@@ -2438,7 +2438,6 @@ fn Walker(comptime SemaPtr: type) type {
                 .c_va_copy,
                 .z_yield,
                 .z_task,
-                .z_task_ty,
                 => return walker.memberOperands(&datas[@intFromEnum(idx)].ty_op, ctx),
                 // Members with no value operand (no_op, ty, arg, dbg_stmt, repeat, ty_nav,
                 // inferred_alloc*): the type slots decode to null and the rest are indexes or
@@ -5718,7 +5717,7 @@ const FlatPlan = struct {
 /// quietly loses a member -- is decided in one place instead of drifting apart at the call sites.
 /// The comptime audit below turns both mistakes into build errors, and a tag `Air.Inst.Tag` gains
 /// on an upstream merge stops the build until it is placed in the set it belongs to.
-const tag_count: usize = 222;
+const tag_count: usize = 221;
 
 /// Tags that own a child body and a join position.
 const container_tags = [_]Air.Inst.Tag{
@@ -5752,7 +5751,6 @@ const non_register_tags = [_]Air.Inst.Tag{
     .z_resume,
     .z_cancel,
     .z_task,
-    .z_task_ty,
     // Terminators and the loop edge: no consumer, so nothing is worth keeping.
     .br,
     .ret,
@@ -8173,7 +8171,6 @@ const Emitter = struct {
                         .z_resume,
                         .z_cancel,
                         .z_task,
-                        .z_task_ty,
                         => {
                             self.declineStepTag("body-walk-tag", tagOf(self.sema, inst));
                             return false;

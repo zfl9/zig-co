@@ -3428,7 +3428,7 @@ fn genBodyInner(f: *Function, body: []const Air.Inst.Index) Error!void {
             // z-pass: unreachable here. Residues are reported or already expanded; the planted
             // `z_label`/`z_br`/`z_condbr` are the pass's flat CFG, implemented by LLVM alone
             // (this build compiles every other backend out).
-            .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
+            .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task,
             .z_label, .z_br, .z_condbr => unreachable,
 
             .arg      => try airArg(f, inst),

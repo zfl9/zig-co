@@ -299,7 +299,6 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             .z_resume,
             .z_cancel,
             .z_task,
-            .z_task_ty,
             .z_label,
             .z_br,
             .z_condbr,

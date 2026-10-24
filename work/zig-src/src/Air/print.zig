@@ -298,11 +298,9 @@ const Writer = struct {
 
             // z-pass: residue pseudo-instruction printing. A dump only runs after the pass, so
             // reaching here means the body kept one anyway -- the case where analysis already failed
-            // and the backstop reports it. Only `z_task_ty` cannot appear: Sema evaluates `@Task()` to
-            // an interned type value and creates no instruction for it.
+            // and the backstop reports it.
             .z_yield,
             .z_task,
-            .z_task_ty,
             => try w.writeTyOp(s, inst),
 
             .z_resume,

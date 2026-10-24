@@ -9,7 +9,7 @@ not an accident of how the switch happens to be written -- it is the claim the s
 the set that has no arm falls through to the fallback, which carries an unrecognised instruction
 verbatim to the backend. For a value instruction that is the correct answer; for one the pass has
 already declared it will not keep, it means the pass believes someone else will handle it and nobody
-was told. A fork pseudo-instruction (`z_spawn`, `z_task_ty`) reaching the backend unexpanded is
+was told. A fork pseudo-instruction (`z_spawn`, `z_task`) reaching the backend unexpanded is
 exactly this shape of silence.
 
 Second, the arms themselves. An arm exists because the tag needs treatment other than the fallback's

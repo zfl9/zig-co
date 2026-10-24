@@ -922,11 +922,6 @@ pub const Inst = struct {
         /// pseudo-instruction names it structurally and owns no operand. Result type = UserRet (ty
         /// field stored explicitly; the pass builds result slots from ty).
         @"z_call",
-        /// `@Task()`: task type pseudo-instruction. Uses the `ty_op` field (operand = void_value).
-        /// No producer remains: Sema evaluates `@Task()` to the interned type value and emits no
-        /// instruction, so this tag is listed for the shape tables' sake (see `Air/print.zig` and
-        /// `Air/types_resolved.zig`, whose arms record the same fact).
-        z_task_ty,
         /// `@yield()`: suspend pseudo-instruction. Uses the `ty_op` field (operand = void_value).
         /// Result type = ResumeArg (the @yield expression value).
         z_yield,
@@ -1809,10 +1804,6 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
             return .fromInterned(ip.funcTypeReturnType(callee_ty.toIntern()));
         },
 
-        // z-pass: z_task_ty never hits the disk (Sema returns the type value directly);
-        // this arm unreachable.
-        .z_task_ty => unreachable,
-
         .slice_elem_val, .ptr_elem_val, .array_elem_val => {
             const ptr_ty = air.typeOf(datas[@intFromEnum(inst)].bin_op.lhs, ip);
             return ptr_ty.childTypeIp(ip);
@@ -1914,7 +1905,7 @@ pub const NullTerminatedString = enum(u32) {
 /// constructs, then the `@task()` artifacts.
 pub fn isZResidueTag(tag: Inst.Tag) bool {
     return switch (tag) {
-        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty => true,
+        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task => true,
         else => false,
     };
 }
@@ -2168,7 +2159,6 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .work_group_id,
         // z-pass: pure-value pseudo-instructions (skipping lowering when unused is fine).
         .z_task,
-        .z_task_ty,
         => false,
 
         .is_non_null_ptr, .is_null_ptr, .is_non_err_ptr, .is_err_ptr => air.typeOf(data.un_op, ip).isVolatilePtrIp(ip),

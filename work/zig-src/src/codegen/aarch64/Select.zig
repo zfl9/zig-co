@@ -255,7 +255,6 @@ pub fn analyze(isel: *Select, air_body: []const Air.Inst.Index) !void {
         // `z_label`/`z_br`/`z_condbr` are the pass's flat CFG, implemented by LLVM alone
         // (this build compiles every other backend out).
         .@"z_call",
-        .z_task_ty,
         .z_yield,
         .z_spawn,
         .z_resume,

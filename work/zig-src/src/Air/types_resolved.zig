@@ -196,10 +196,6 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 if (!checkRef(data.pl_op.operand, zcu)) return false;
             },
 
-            // z-pass: z_task_ty never reaches the AIR dump (Sema returns the type value directly),
-            // nothing to check.
-            .z_task_ty => {},
-
             .block,
             .loop,
             => {
