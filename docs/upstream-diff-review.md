@@ -1579,10 +1579,166 @@ R6-25 把门的判据留在了门里。加上前三段，第六轮的发现已�
 > 这 10,443 行的**判断**几乎都是对的；错的是**发现位置**——把一个不变量写在了不生效的地方
 > （运行期的 `debug.assert`、不完整的集合、别的文件里的前提、门里的判据）。
 
-## 31. 后续轮次
+## 31. 第 6 轮（五）：自检、查表与发射终点
 
-第 6 轮最后一段（不再重审已关闭的台账 D 项）：
+本段（S5，L8211–10443）：控制流图与支配区间（`blockTargets` / `dominatorIntervals`，322 行）、
+`verifyEmittedBody` + `verifySlotAlign`、`LayoutSignature`、`PlanTables`、`Layout`、`BodyPrologue`、
+`emitPlan`。
 
-| 段 | 行区间 | 主体 | 主题 |
+### 31.1 「在这里拒降」与「在这里 ICE」的分界终于是可读的
+
+`verifyEmittedBody` 的 doc 解释了为什么失败不交给后端：
+
+> The backend reports a broken module **without naming the body**; declining here keeps the failure
+> inside the pass, where **the decline itself is the report**.
+
+而同一个文件末尾的 cancel-drain 检查走向另一头：
+
+> A recorded range no guard consumed would leave the scopes the task had entered unrun while the
+> task still reports `.canceled`, so this aborts rather than declining -- **a decline would read as
+> an unsupported shape instead of the bug it is**.
+
+两句话合起来就是整份 diff 的拒降哲学：**能让报文指向“这个形状不支持”的就拒降，
+会让用户以为是“不支持”而实际是编译器 bug 的就 ICE**。
+
+### 31.2 支配区间：把一个 O(blocks × insts) 的集合换成了关系
+
+```zig
+// Roads between blocks, built once. The visibility test below asks about a use's block and a
+// definition's block for every operand it walks, and **rescanning a block per question is what made
+// this check quadratic in the instruction count**.
+```
+
+这句注释是性能历史的化石（“what made this check quadratic”），而且它旁边紧跟着两条区间：
+每个块只交出自己的 `[lo, hi)`，可见性由支配关系回答：
+
+> Each block hands the walk its own range, so **a use is answered from the same relation the
+> materialized set used to hold**.
+
+`verifySlotAlign` 的失败理由同样具体到字节：
+
+> an aligned claim is a lie LLVM acts on, and for a `@Vector` slot it becomes an aligned move that
+> **faults as soon as the buffer lands low**.
+
+## 32. 第 6 轮（五）发现
+
+| 编号 | 严重度 | 判词 |
+|---|---|---|
+| R6-30 | 中 | `decline step=` 的两种形态共存：`declineStep()` 26 处（全在 `Emitter` 内），手写 `log.debug("decline step=…")` **41 处**（散在全文件）。D135 的“step 名进用户报文”只在 `Emitter` 内生效，其余 41 处只进日志 |
+| R6-31 | 低 | `emitPlan` 末尾的 cancel-drain 接线检查用线性查表（`for (drains_used)`），site 多时 O(n²)；当前 drains 极少，实际无害 |
+| R6-32 | 观察·好 | cancel-drain 接线契约是**两个来源的交叉验证**（计划侧 site 全集 vs 发射侧 `drains_used` 子集），证据是“任务报告 `.canceled` 但作用域没跑” |
+| R6-33 | 观察·好 | `verifyEmittedBody` 把可见性从“物化集合”改成“支配区间 + 每块自己的范围”，注释记录了它曾是 O(n²) |
+| R6-34 | 观察·好 | 拒降与 ICE 的分界写成两句可操作的话：“the decline itself is the report” / “a decline would read as an unsupported shape instead of the bug it is” |
+| R6-35 | 观察 | `emitPlan` 尾部读 `zcu.z_drain_ranges` 时加锁（与 `actorRetTyOf` 同策略），而周围 `run.plan` 无锁——可接受，但“什么时候需要锁”没有一条写下来的规则 |
+
+### R6-30：D135 只盖住了十分之四
+
+D135 把 26 处 `emitBody`/`emitSwitch`/`emitStation` 的失败点收进了 `declineStep`，理由是“双真相消除”。
+但全文件现在有 **43 处** `decline step=`，其中：
+
+| 形态 | 数量 | 位置 | mark 行为 |
 |---|---|---|---|
-| 五 | 8211–10443 | `dominatorIntervals` / `verifyEmittedBody` / `PlanRun` / `Layout` / `BodyPrologue` / `emitPlan` | 自检与查表 |
+| `declineStep()` / `declineStepTag()` | 26 | 全在 `Emitter` | mark 具体 step ⇒ 进报文 |
+| 手写 `log.debug("decline step=…")` | 41 | 散在全文件 | 多数不 mark，由调用方 mark 兜底名 |
+
+手写的 41 处分布得很均匀：drive 5、resume/cancel 4、emit-verify 6、PlanTables 6、
+BodyPrologue 5、emitPlan 6、order-walk/spill 3、users-index 2、其他 4。
+
+**后果是用户报文只有一个笼统的名字**：例如 `verifyEmittedBody` 的六个失败点各自在日志里
+叫 `emit-verify-duplicate` / `emit-verify-dominance` / `emit-verify-slot-align`，但它们全部走到
+`lowerBody` 的漏斗 mark `"emit"`，用户看到的是：
+
+```
+z pass could not lower z_call (emit)
+```
+
+而不是 `(emit-verify-dominance)`。也就是说，D135 建立的“step 名进报文”机制已存在、已验证、
+可复用，只是**只给一个 struct 接上了线**。这与 R6-09（`spawn_shape`/`drive_shape` 无载荷）
+是同一件事的两个尺度：D135 的弧没有扫完。
+
+修的代价也很清楚：要么把这 41 处也改成 `declineStep`（但其中大多数不是 `Emitter` 的方法，
+需要把 `decline` 指针铺到这些函数），要么承认“只有 `Emitter` 内部的失败点名自己”，
+把 41 处的手写行降级为纯日志并在 doc 里写明。**当前的状态是两者都不是。**
+
+## 33. 第 6 轮结论
+
+**五段读完，10,443 行的内部自洽性可以概括为一句话：判断几乎全对，位置经常选错。**
+
+三条证据链：
+
+1. **守卫层次选错**：`debug.assert` 用在 RF 会消失的地方（R6-11）、comptime 事实拖到运行期（R6-24）、
+   `assert` 前缀名不副实（R6-13）。
+2. **守卫覆盖不均**：`FrameLayout` 14 个断言 vs `Survey` 三张表零个（R6-12）；
+   `mentions` 对未知停构建 vs 报告容器静默截断（R6-10）；`declineStep` 26 处 vs 手写 41 处（R6-30）。
+3. **前提与判据不在现场**：`sema.air_instructions` 是 per-body（R6-01）、
+   prologue 检查的适用形状（R6-03）、tag placement 门的判据（R6-25）。
+
+而它的**优点也是同一种形状的**：每一处写得最好的代码，都是把“为什么”和“否则会怎样”写在了用得着它的
+旁边——`spliceAtLoc` 的“任务永远挂起”、`writeBodyAt` 的 0xAA、`registerValue` 的三层论证、
+`kept_void_tags` 的适用范围、拒降与 ICE 的两句话分界。
+
+**这个对比本身就是结论**：这代码库已经有一套成熟的“把理由写在现场”的写法，
+但它只被用了大约一半的地方。剩下的地方不是写错了，而是**没写**。
+
+## 34. 六轮总答
+
+回到开头的三个问题。
+
+### 34.1 z 方言设计是否 ok
+
+**是，而且“最小化”这个方向选对了。**
+
+两个关键字（`z_fn`、`z_call`）只因为需要语法位置才存在，其余六个能力全做 builtin；
+`z_fn` 复用上游 `fn_proto` 让上游所有 `fn_proto` 遍历零改动，这是整个 fork 里最重要的
+port-friendly 决定；`z_call` 复用 `Inst.Call`/`Inst.FieldCall` 载荷 + 一个 `is_z_call` bit
+（`PackedArgsLen` u27→u26），没有新增载荷族。
+
+最深的一个设计决定是 `FuncType.return_type = ActorRet` + 侧表存 `UserRet`（第 3 轮）：
+它把 z 差异挤到“创建函数类型那一刻”，于是上游**所有读返回类型的地方**（AIR 推导、LLVM、ABI）
+零 z 知识。代价是一张三层键链的侧表与一个 shadow 实例——这是正确的代价。
+
+### 34.2 是否 port-friendly
+
+**中上，且真正需要担心的只有五条。**
+
+硬数据：上游侵入 **+3,598/−124**，改写强度 **3.3%**，真正需要人脑逐行审的改写点 **5 处**，
+而其中三处（版本推导、构建、`dev.zig`）恰好是**最可替换**的部分。
+
+需要 port note 的五条（按风险）：
+
+| 编号 | 风险 |
+|---|---|
+| R4-02 | 用标量 `select` 做路由——靠的是上游没写断言，不是承诺 |
+| R3-01 | `structFieldOffset` 的 tuple 零位字段口径改了**所有** tuple 都走的算法，注释只说“为帧槽” |
+| R4-01 | AIR 层的 `z_task_ty` 是零 producer 的死 tag，被 15 处列举、4 处注释重复解释 |
+| R2-01 | `Zir.zig` 的 port note 引裸文档名，`check-source-doc-refs.py` 看不见 |
+| R1-01 | `-Dversion-metadata` 空串守卫三家不对称（一行可修） |
+
+真正的判断是：**上游若改这五个地方，你会知道**（前两条会碎，后三条只是脏）。
+反方向的风险更大：上游新增一个 `Air.Inst.Tag` 会停在 `tag_count` 门上（这是设计得最好的一处）。
+
+### 34.3 是否逻辑自洽
+
+**主链自洽；不自洽全部集中在“发现位置”，而不是“判断内容”。**
+
+主链三段都能用谓词验证：Sema 发射六种 pseudo → `isZResidueTag` 识别、z_lower 展开并留下
+`isZPlantedTag` 三种 → codegen 只看到 master 指令与三种 planted，`hasZTag` 给 Liveness 一条绕道。
+
+不自洽的形态高度收敛，六轮共 81 条发现里只有四种：
+
+1. **能力死而不删**（R4-01）——唯一的“真死代码”，也是唯一按“不留死能力”纪律应该直接删的。
+2. **同一个决定两种说法**（R5-01 的 0 路 vs assert、R5-05 的 “the one” 实际三个、R6-08 的
+   “same way” 三种句型）——doc 与实际分岔，而分岔的那边没有门。
+3. **同一个工具用了一半**（R6-09/R6-30 的 `declineStep`、R6-10 的静默截断、R6-12 的零断言）——
+   修法最便宜。
+4. **前提不在现场**（R6-01、R6-03、R6-25、R5-04 的 12 处无门重复）——风险最长远。
+
+第 4 类最值得先动：它不产生错误代码，但每一次都让下一个读代码的人花半小时怀疑。
+而本档里那些写得最好的段落（三道守卫的 doc、`registerValue` 的三层、cancel-drain 接线与拒降分界的两句）
+证明了**这个团队会写这类东西**——只是没有写满。
+
+### 34.4 一句话
+
+> 这是一个在**判断力**上已经完成、在**守卫分布**上约完成一半的 fork：
+> 它知道自己为什么对，但只在大约一半的地方把这件事写下来，
+> 而错的那一半里，没有一处是错在想法上。
