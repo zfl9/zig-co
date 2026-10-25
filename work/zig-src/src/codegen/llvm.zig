@@ -5176,11 +5176,13 @@ pub const FuncGen = struct {
                 // Instructions that are known to always be `noreturn` based on their tag.
                 .br              => return self.airBr(inst),
                 .repeat          => return self.airRepeat(inst),
-                // z-pass: the one no-return arm that does not consult `zTerminatorFollowedByLabel`.
-                // The pass rewrites every loop-switch `switch_dispatch` into a `z_condbr` chain plus a
-                // `z_br` back to its head, so a body that still carries one is either a plain function
-                // (where the upstream silent stop is correct) or a declined one, whose compile has
-                // already failed.
+                // z-pass: one of the three no-return arms that skip `zTerminatorFollowedByLabel`,
+                // the other two being `br` and `repeat` (the pass rewrites those into `z_br`, so
+                // their arms only reach a plain or a declined body). This tag is not rewritten: a
+                // loop-switch `switch_dispatch` becomes a `z_condbr` chain plus a `z_br` back to its
+                // head, so a body that still carries one is either a plain function (where the
+                // upstream silent stop is correct) or a declined one, whose compile has already
+                // failed.
                 .switch_dispatch => return self.airSwitchDispatch(inst),
                 .cond_br         => {
                     try self.airCondBr(inst);
@@ -6186,6 +6188,9 @@ pub const FuncGen = struct {
         if (i + 1 >= body.len) return false;
         const follower = tags[@intFromEnum(body[i + 1])];
         if (follower == .z_label) return true;
+        // `ice` belongs to `z_lower`, which owns the decline log scope; this file has no such
+        // machinery, so the contract break reports itself. The message carries the pass's name
+        // because the layout it describes is the pass's decision, not the backend's.
         std.debug.panic(
             "z_lower contract violation: terminator followed by .{s} (expected .z_label)",
             .{@tagName(follower)},
@@ -10044,8 +10049,9 @@ pub const FuncGen = struct {
     /// safely return the operand without making a copy.
     ///
     /// The first instruction of `body_tail` is the one whose copy we want to elide.
-    /// z-pass deliveness (review section 8): null = emit everything (conservatively
-    /// correct, LLVM DCE as backstop).
+    /// z-pass deliveness: a null liveness means emit everything. That is conservatively correct --
+    /// nothing is dropped that the backend would have kept -- and LLVM's own DCE is what recovers
+    /// the difference, which is why the pass may skip the analysis instead of running it to prune.
     fn fgIsUnused(fg: *const FuncGen, inst: Air.Inst.Index) bool {
         const l = fg.liveness orelse return false;
         return l.isUnused(inst);

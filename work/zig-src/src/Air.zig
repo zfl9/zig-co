@@ -1909,6 +1909,13 @@ pub const NullTerminatedString = enum(u32) {
 /// Listed by cause, not in the enum's declaration order: `z_yield` is the primitive suspension, a
 /// `z_call` suspends only because the callee it inlines reaches one, then the spawn and driver
 /// constructs, then the `@task()` artifacts.
+///
+/// These two sets are also what the codegen backstops enumerate as `unreachable`, and that is the
+/// reason the lists exist at all: the x86_64, wasm, riscv64, sparc64, C and aarch64-select backends,
+/// both `Air.Liveness` switches and its verifier each spell out residue-plus-planted (nine tags),
+/// while the LLVM backend names the residues alone because it gives the three planted tags real arms.
+/// A z tag added here has to be added to those nine lists too; one left behind panics the first time
+/// a body reaches it, which is what makes the duplication tolerable rather than dangerous.
 pub fn isZResidueTag(tag: Inst.Tag) bool {
     return switch (tag) {
         .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task => true,

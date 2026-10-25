@@ -1429,6 +1429,10 @@ pub fn zLowerFnBody(
     var record: ZFnRecord = .{ .is_z_fn = is_z_fn };
     // First decline cause for the terminal report; funnels below mark it, leaf sites untouched.
     var decline: DeclineReason = .none;
+    // `sema.air_instructions` holds this body alone: `Sema.analyzeBody` hands the tables over to its
+    // caller and empties them on return, so scanning the whole table is scanning the body. That is
+    // what makes the per-body counters below -- and the two `ice` calls that read them -- correct;
+    // the premise lives in a different file, which is why it is stated here rather than assumed.
     const tags = sema.air_instructions.items(.tag);
     for (tags) |tag| {
         switch (tag) {
@@ -4982,10 +4986,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         var head_fields: [1 + z_task_seeded_head_fields.len]usize = undefined;
         var head_count: usize = 0;
         // The ctx field counts as seeded when the context type declares `init`: the field is then
-        // built by the call emitted above rather than by a store, and the guard only reads
-        // stores. That call sits in this same prologue, unconditionally, so the coverage it
-        // checks for the other fields is not weakened -- only the way this one field gets
-        // written is no longer visible to a store-shaped check.
+        // built by `emitSpawnCtx`'s call rather than by a store, and this guard reads stores. That
+        // call is unconditional and appends to the same `task_init_insts` list the checks below read,
+        // so the coverage of the other fields is not weakened -- only the way this one field gets
+        // written is invisible to a store-shaped check. The premise lives in `emitSpawnCtx`: if the
+        // call ever moves out of the prologue, or becomes conditional, this line silently starts
+        // claiming a field nobody wrote, so that is the function to revisit alongside this one.
         if (ctx_size > 0 and site.init_fn_ref == .none) {
             head_fields[head_count] = z_task_field_ctx;
             head_count += 1;
@@ -8204,6 +8210,13 @@ const Emitter = struct {
                     // instruction whose source position the operand rewriter already points at
                     // its storage, so carrying it verbatim is the answer, and the backend's own
                     // switch takes the question from there.
+                    //
+                    // A tag the pass has already declared it will not keep must not take this road.
+                    // Reaching the fallback would mean the pass believes someone else will handle
+                    // it, and nobody was told -- the instruction travels to the backend as if it
+                    // were a leaf. That line is held by `work/tools/check-tag-placement.py`: every
+                    // tag in `non_register_tags` needs an arm of its own or a name in this arm's
+                    // refusal list, and the check names the ones it finds missing.
                     if (containerTag(tagOf(self.sema, inst))) {
                         self.declineStepTag("body-walk-container", tagOf(self.sema, inst));
                         return false;
