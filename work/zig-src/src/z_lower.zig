@@ -308,12 +308,12 @@ const TaskHead = struct {
         const entry_fn_ty = zcu.typeToFunc(entry_ty.childType(zcu)) orelse
             ice("Task head field 'entry' does not point at a function", .{});
         const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
-        const optional_anyopaque_ptr_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
+        const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
         const entry_params = entry_fn_ty.param_types.get(ip);
         if (entry_params.len != 3 or
             entry_params[0] != anyopaque_ptr_ty.toIntern() or
             entry_params[1] != anyopaque_ptr_ty.toIntern() or
-            entry_params[2] != optional_anyopaque_ptr_ty.toIntern())
+            entry_params[2] != opt_anyopaque_ty.toIntern())
         {
             ice("Task head field 'entry' does not take (*anyopaque, *anyopaque, ?*anyopaque)", .{});
         }
