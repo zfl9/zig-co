@@ -25,6 +25,7 @@ names the one right tool per need.
 | `check-walk-lockstep.py` | the operand walk in `z_lower.zig` visits what upstream liveness calls visible, and abstains by name where it does not | `run-reject.sh` |
 | `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case | `run-reject.sh` |
 | `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself | `run-reject.sh` |
+| `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why | `run-reject.sh` |
 | `check-dispatch-shape.py` | an actor resumes through a switch over dense indexes, not through a computed address | `run-reject.sh` |
 | `check-delivery-ladder.py` | the delivery tiers stay reachable (station results, container slots, yield values) | `run-reject.sh` |
 | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `run-reject.sh` |

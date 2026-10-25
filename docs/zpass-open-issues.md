@@ -142,16 +142,20 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `c7569934eeb2cb0c3339e476a48c21306f95fc4ff40663b1c46642f990a20991`
+指纹 `ebd4c1f9ef74e4060ef482c967282d2663645507f49e3e687bdc40cedeb59bd9`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-2026-10-24 P0 四条（R5-01 错误回溯注释、R3-02 调试信息零位字段、R2-02 结果位置标注、R1-01 空版本元数据）：
-R5-01 纯注释（重建＋抽样 errtrace／errunion）；R3-02 改 `llvm.zig` 后四腿**全量**（正例 **558/558**、
-拒降 **70/70 ＋ 22 闸**、单元 **70/70**、探针 **12 ＋ 1 文档化崩溃**）；R2-02 改 `AstRlAnnotate` 后
-四腿全量并多跑 16 个 `zig-source-ast` 工具测试；R1-01 只改 `build.zig`，两者路径实测（空串 exit 1、
-正常构建产出 `c7569934…`），抽样 basic 10/10 与 hello 1/1。
-上一笔三批（删 `z_task_ty` 死 tag；`spawn_shape`／`drive_shape` 加载荷；三条 port note）：
-前两笔改源码，各自四腿**全量**（读数逐项与 `7c8255a4…` 相同）；第三笔纯注释，
-按 D76 先例只重建拿指纹。
+2026-10-25 P1 六条（守卫补齐：`FrameLayout.audit` 等式、溢出即编译错、两处 `debug.assert` → `assertAlways`、
+三张 drain 表长度、comptime 事实搬进 comptime 块、terminator 新门）：`z_lower.zig` 那批四腿**全量**
+（正例 **558/558**、拒降 **70/70**、单元 **70/70**、探针 **12 ＋ 1 文档化崩溃**）；随后只加 `llvm.zig`
+注释与新门，重建后验收 **23 闸**（新门计入）与 ret 30/30、zcall 54/54；新门两份变异各自红。
+最后一次重建是紧凑化整理（长短断言改回单行、`drain_count` 局部变量、两个 message 缩短），
+仅字面量与排版变动。
+**fmt 口径**：一律用 `work/zig-src/build/stage3/bin/zig fmt`；宿主 0.15.2 的 `zig fmt` 会对
+`Air.zig`／`Sema.zig`／`print_zir.zig`／`z_lower.zig` 报假阳性（它想删 `@"z_call"` 的冗余引号，
+而 fork 的 fmt 全过）。本次触及的四个文件均已 fmt-clean。
+上一批 P0 四条（错误回溯注释、调试信息零位字段、结果位置标注、空版本元数据）：
+R5-01 纯注释（重建＋抽样）；R3-02 改 `llvm.zig` 后四腿全量；R2-02 改 `AstRlAnnotate` 后四腿全量
+并多跑 16 个 `zig-source-ast` 工具测试；R1-01 只改 `build.zig`（空串 exit 1 实测）。
 上一笔 D135（`emit_shape` 带 step 名 ＋ `DrainBodies` 迭代器 ＋ 两个 doc）改了**用户可见报文**，
 所以四腿**全量**重测：正例 **558/558**、拒降 **70/70 ＋ 22 闸**、单元 **70/70**、探针 **12 ＋ 1 文档化崩溃**
 ——与基线逐项相同，说明只有文本变了，没有形状被新拒或新放。
