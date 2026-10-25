@@ -1900,6 +1900,30 @@ R6-13 还顺带使本节上方的判词表变成历史：1214/1227 两行里写�
 **28/28 清零**：P0 四条、P1 六条、P2 七条、P3 三条、P4 两条、P5 六条。P5 里两条（R1-04、R3-03）的处置
 靠**实测或查证**才站得住：一条推翻了起草时的假设（行为并不一致），一条找出了删除的**唯一**失败前提。
 
+### 2026-10-25：处置弧的自我 review（19 笔全部复审）
+
+审的是**处置本身**，不是上游 diff：逐笔读 `git diff`，把每条注释里的**可验证声称**都拿去对代码。
+
+| 笔 | 内容 | 结论 |
+|---|---|---|
+| `ea50a417` | R3-02 零位字段 offset | **核实** `structFieldOffset` 的 tuple 分支确实“先 forward 再 continue”，与 `lowerDebugType` 新分支同形 |
+| `876857bc` | R2-02 三臂 | `@resume`/`@cancel` 的 `args[1]`、`@spawn` 的 `args[3]` 与 AstGen 的 `.rl` 对齐 |
+| `71061cac` | R1-01 空 metadata | 两个声称实测：`SemanticVersion.parse("0.15.2+ztask.")` → `error.InvalidVersion`；`Builtin.zig:58` 确实是 `catch unreachable` |
+| `b84e9c99` | P1 五处 ＋ 新门 | `audit` 的 `else-if` 链**完备**（只约束“第一个存在的组”，因为前面各组宽度为 0；spills 组多槽所以后面只能 `>=`）。门做了变异：把 `.br` 臂改成多行块 ⇒ 门立即 FAIL 并点名缺 `br` |
+| `75fb7362` | P3 改名/报文 | 29 个 reason 全是症状名；两处多行改动语义不变；报文统一不影响钉文（70/70 ＋ 注释检查） |
+| `c5f019c5` | P4 五条测试 | 已变异验证（`z_call` 从错误 token 渲染 ⇒ 三条红） |
+| `29ab7b49`/`70b100ff` | 格式化 232 文件 | **逐文件去空白哈希**：唯一差异是 `control-if-else-chain.zig` 的 switch prong trailing comma（fmt 添加，无语义） |
+| `c6cd576b` | P5 三处 | `z_call` 转调传 `ri` 无害（`.call` 臂不看它）；删 machine 块后 `zGetTaskTypes` 由 `zRecordUserRetTy` 调 |
+| `1802fe28` | CMake | 登记从两处合一；`GIT_DIR_STATUS != 0` 时无依赖正确（版本号也不会用 git） |
+| `a4bd8945` | Config 注释 | 报文实测 |
+| `ca6057a8` | R6-31/R6-35 | hash set 的 `deinit`/`put`/`contains` 三处对称 |
+| `f09bf373` | P2 注释 | R6-01 的前提核实：`PerThread.zig:3043` 的 `defer` 确实 `air_instructions = .empty` |
+
+**没有发现 bug。** 两处值得记：
+
+1. **我自己的一次误判**。审 `check-terminator-arms.py` 时判定 `DIRECT_ARM` 只认单行是缺口——多行写的 skip 臂会逃逸。实测否决：多行后 `skipping` 集合少一个，门立刻 FAIL 并点名。门比审它的人以为的严。这条留在这里是因为“看起来能绕过的门”必须真的去绕一次才知道。
+2. **一处注释不完整**（`ca6057a8` 引入）。`drains_used` 改 set 的注释只讲了渐近收益，没讲 drain 站点今天极少、常数成本反而更高。补上了：这个改动买的是**对的容器**，不是实测提速。
+
 R4-01 的删除证实了 §29 那条“能力死而不删”的判断：删掉之后没任何东西碎，`tag_count` 门把新旧
 数字对得清清楚楚，单元测试从断言一个不可能的状态变为断言一个真实的状态。
 

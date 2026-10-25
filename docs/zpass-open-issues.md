@@ -142,7 +142,11 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `2b9c9a7b0a56dfcd868bb5d0d7fa3fae4bdf1a6c4221f4f89311e88c9d93e03e`
+指纹 `69089d1408719c0a9d42ef36cd5bb7e2f9e278796ea55d0133256bc6f2a86a15`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-25 处置弧**自我 review**（19 笔逐笔复审）：12 笔实质改动无 bug；唯一修正是一处注释不完整
+（`drains_used` 改 set 只讲渐近收益，未讲常数成本）。验证：**558/558** ＋ **70/70 ＋ 23 闸**。
+（上一水线 `2b9c9a7b0a56dfcd868bb5d0d7fa3fae4bdf1a6c4221f4f89311e88c9d93e03e`。）
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-25 P5 六条（杂项）——**diff review 的 28 条 OPEN 全部清零**：R1-02 CMake 依赖改
 `rev-parse --absolute-git-dir`（并两处合一）；R1-03/R1-04 把 LLVM-only 早退杀死的两个上游错误写进

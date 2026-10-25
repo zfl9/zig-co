@@ -7438,6 +7438,9 @@ const Emitter = struct {
     /// was recorded but never spliced would silently skip the defers live at its site.
     /// A set rather than a list: the only question asked of it is membership, one lookup per
     /// recorded site, where a list would make the check quadratic in the number of drain sites.
+    /// The gain is asymptotic and drain sites are rare today, so this buys the right container
+    /// rather than a measured speedup -- the list was also fine at present sizes, just for a reason
+    /// that stops holding as soon as one body carries many cancel sites.
     drains_used: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     /// Yield sites whose resume value has no runtime bits, so the rejoin arm can be skipped.
     /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
