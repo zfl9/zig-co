@@ -4757,7 +4757,7 @@ inline fn spawnSkipType(reason: []const u8) ?Type {
 
 /// One spawn site, decoded from the pseudo-instruction and the three instructions Sema emitted
 /// around it: the `alloc` Plan-B join, the inner `.call`, and the `z_call` that wraps it. Sema
-/// stores the site's shape as a `ZSpawn{allocator, zcall, alloc, ctx_value, init_fn, init_args_len}`
+/// stores the site's shape as a `ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len}`
 /// payload followed by the `init` arguments, and the call's hidden slots are backfilled later.
 ///
 /// Decoding only reads. Every field here is either a value the synthesis half needs (a type, a
@@ -8825,9 +8825,9 @@ fn verifyEmittedBody(
 /// through points into its caller's frame for the same reason. The frame base cast is not checked
 /// itself, since nothing dereferences it: every field pointer taken from it is, which is how the
 /// pass reaches its slots. The arm path casts the frame again per arm and is not covered here; it
-/// takes the same pointer types from the same place. Keep the check: the allocation is now requested
-/// with the alignment of its type, so a slot pointer claiming anything the frame does not guarantee
-/// is a regression, and aligning the frame itself is the recorded open decision.
+/// takes the same pointer types from the same place. Keep the check: the allocation is requested
+/// with the alignment of both halves and the frame offset is padded up to it, so a slot pointer
+/// claiming anything the frame does not guarantee is a regression.
 ///
 /// NOTE: the walk deliberately stops at the pointers the pass itself takes from the frame base.
 /// Following it through user `bitcast`s would flag pointer types the program asked for, for locals
