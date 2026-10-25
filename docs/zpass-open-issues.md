@@ -142,6 +142,10 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `0bd84055d0563159927e51f4e2969f0a71d87b74d5e267836b1a1edc6ba769b7`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-25 `z_lower.zig` 注释全文普查：2,772 行注释、183 个注释块逐块核对，5 个发现（过时数字、孤儿文档、不指名的引用、字段名错、过时的“未决事项”）全部修正。四腿 **558/558** ＋ **70/70 ＋ 23 闸** ＋ 70/70。
+（上一水线 `cc892575849e5383ec2a750ac364b9cd7cdd5f627a2558dac6823b792ab507dc`。）
 指纹 `cc892575849e5383ec2a750ac364b9cd7cdd5f627a2558dac6823b792ab507dc`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-25 `emitBody` 拆分：321 → **136 行**，嵌套 8 层 → **6 层**，七个大臂抽成方法；门
