@@ -1858,6 +1858,32 @@ R6-13 的两处意外收获：`check-body-container-lockstep.py` 里写死了 `a
 R6-13 还顺带使本节上方的判词表变成历史：1214/1227 两行里写的 `assertLowered` 现在是 `checkLowered`，
 保留原文是因为它是**当时的观察**，而处置记在这里。
 
+### 2026-10-25：P4 批（fmt 规约与卫生，两条）
+
+| 编号 | 处置 | 提交 | 落点与判词 |
+|---|---|---|---|
+| R2-03 | **已修**（补 5 条测试） | `c5f019c5` | `parser_test.zig` 从 344 → 349 条：`z_fn` 声明、`z_fn` 指针类型、`z_call`、`z_call` 优先级、`z_call` 成员后缀。`z_fn` 只靠 `fn_proto` 的 main token 活着、`z_call` 只在 `renderExpression` 一个臂里，所以往返是唯一能钉住的东西。**变异验证**：让 `z_call` 从错误的 token 渲染 ⇒ 三条测试当场打印 diff 并失败 |
+| R2-04 | **已修**（210 个文件） | `29ab7b49` | `tests/` **210 / 559 → 0**，+926/−284，无 token 变化；558/558 仍绿。判词范围外顺手清楚了 `tests-reject`（18）/`tests-probe`（4）：`70b100ff` |
+
+**两个测量陷阱，都值得记**：
+
+1. **R2-03 的跑法**。`zig test` 的 `@import("std")` 解析到 `zig env` 的 `std_dir`，即**构建时的 lib 快照**
+   （`work/zig-src/build/stage3/lib/zig/std`）。所以改 `work/zig-src/lib/std/zig/Ast/Render.zig` 再跑
+   `zig test lib/std/zig/parser_test.zig`，测的是**上一次构建**——第一次变异“毫无反应”正是这个原因。
+   正确跑法两者都要：显式指 lib，且测试文件必须在模块树外（否则 `file exists in modules 'test' and 'std'`）：
+
+   ```
+   cp work/zig-src/lib/std/zig/parser_test.zig work/tmp/p4/parser_test.zig
+   ./zig test --zig-lib-dir work/zig-src/lib work/tmp/p4/parser_test.zig
+   ```
+
+2. **R2-04 的计数**。`zig fmt --check <dir>` 对**目录**会把不可 parse 的文件报成格式问题：
+   `tests-reject/rej-call-zmodifier.zig` 钉的就是 `@call(.z_call, …)` 的 parse 失败，fmt 拒绝它，
+   于是目录形式 exit=1 而实际 **0 个文件不合规**。诚实的形式是逐文件：
+   `find <dir> -name '*.zig' | xargs zig fmt --check`。
+
+两种陷阱同一个形状：**工具默认读的不是你以为的那份东西**，而两者都先给出了“正常”的读数。
+
 R4-01 的删除证实了 §29 那条“能力死而不删”的判断：删掉之后没任何东西碎，`tag_count` 门把新旧
 数字对得清清楚楚，单元测试从断言一个不可能的状态变为断言一个真实的状态。
 

@@ -142,8 +142,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `20a489949f62e2d42e46ec16ece6372f3e1e04c2e403e1c5f95503f18cd07fc0`
+指纹 `1393a685d67b3fd3a4c62ecef3e6abd3d0dcc4017b64ebff00fc9c58b0c81b63`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-25 P4 两条（fmt 规约与卫生）：R2-03 `parser_test.zig` 补 **5** 条 fmt 往返测试（344→349），
+变异验证有效；R2-04 `tests/` **210/559 → 0**（+926/−284，无 token 变化，558/558 仍绿），
+顺手也清了 `tests-reject`（18）/`tests-probe`（4），四个目录现在全部 **0 不合规**。
+**两个计量陷阱已记入 `upstream-diff-review.md` §36 P4 批**：`zig test` 默认读构建快照的 std（必须
+`--zig-lib-dir` ＋ 测试文件移出模块树）；`fmt --check <dir>` 把不可 parse 的文件报成格式问题
+（必须逐文件 `find | xargs`）。
 2026-10-25 P3 三条（报文与命名契约）：R6-18 把 29 处 `spawnSkip*` 的 reason 从源码条件文本改成症状名；
 R6-08 把 `.survey(else)` 与 `.emit_shape` 的括号改冒号（现在真的只有一种句型，且与 `tests/` 里
 8 处注释引用的写法一致）；R6-13 重命名三个非 ICE 的 `assert*`。四腿**全量**：正例 **558/558**、
