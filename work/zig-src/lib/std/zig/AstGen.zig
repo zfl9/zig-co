@@ -10400,26 +10400,36 @@ fn zFnTop(astgen: *AstGen) ?*ZFnScope {
     return &astgen.z_fn_stack.items[astgen.z_fn_stack.items.len - 1];
 }
 
+/// Locate the innermost z_fn for a construct that is only legal inside one, naming the construct in
+/// the diagnostic. Reporting is all that is left to do when it is not there, so the `try` at every
+/// caller reads as "stop here if this already failed".
+fn zFnTopOrFail(
+    astgen: *AstGen,
+    node: Ast.Node.Index,
+    comptime what: []const u8,
+) InnerError!*ZFnScope {
+    const top = astgen.zFnTop() orelse return astgen.failNode(node, what ++ " outside z_fn", .{});
+    if (!top.is_z_fn) return astgen.failNode(node, what ++ " outside z_fn", .{});
+    return top;
+}
+
 /// z-pass: registers `@yield`. It must be inside a z_fn (leaf), otherwise it is rejected gracefully.
 fn zNoteYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
-    const top = astgen.zFnTop() orelse return astgen.failNode(node, "@yield outside z_fn", .{});
-    if (!top.is_z_fn) return astgen.failNode(node, "@yield outside z_fn", .{});
+    const top = try zFnTopOrFail(astgen, node, "@yield");
     if (astgen.z_defer_depth > 0) return astgen.failNode(node, "@yield inside defer or errdefer", .{});
     top.has_yield = true;
 }
 
 /// z-pass: registers `z_call`. It must be inside a z_fn (compositor), otherwise it is rejected gracefully.
 fn zNoteCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
-    const top = astgen.zFnTop() orelse return astgen.failNode(node, "z_call outside z_fn", .{});
-    if (!top.is_z_fn) return astgen.failNode(node, "z_call outside z_fn", .{});
+    const top = try zFnTopOrFail(astgen, node, "z_call");
     if (astgen.z_defer_depth > 0) return astgen.failNode(node, "z_call inside defer or errdefer", .{});
     top.has_call = true;
 }
 
 /// z-pass: `@task()` must be inside any z_fn (it reads the actor task parameter; a plain fn has no actor).
 fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
-    const top = astgen.zFnTop() orelse return astgen.failNode(node, "@task outside z_fn", .{});
-    if (!top.is_z_fn) return astgen.failNode(node, "@task outside z_fn", .{});
+    _ = try zFnTopOrFail(astgen, node, "@task");
 }
 
 /// z-pass: splice a cancel-drain sub-body into extra and emit its instruction. Must not be called

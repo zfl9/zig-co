@@ -351,21 +351,16 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
         },
 
         // z-pass: look through the wrapper and annotate the inner call the same way (a call does
-        // not consume a result location;
-        // an illegal inner call is left for AstGen to report, so this returns false conservatively).
-        // NOTE: mirrors the `.call` family's `return false` above, whose upstream comment reads
-        // "TODO: once function calls are passed result locations this will change". When upstream
-        // resolves that, change this branch with it -- the wrapper is only as transparent as the
-        // call it hides.
+        // not consume a result location). Delegating rather than restating the `.call` family's body
+        // is what keeps the two rulings in step: the wrapper is only as transparent as the call it
+        // hides, so when upstream stops returning `false` there, this branch follows for free.
         .@"z_call" => {
             const inner = tree.nodeData(node).node;
             var buf: [1]Ast.Node.Index = undefined;
-            const full = tree.fullCall(&buf, inner) orelse return false;
-            _ = try astrl.expr(full.ast.fn_expr, block, ResultInfo.none);
-            for (full.ast.params) |param_node| {
-                _ = try astrl.expr(param_node, block, ResultInfo.type_only);
-            }
-            return false;
+            // An operand that is not a call is an illegal shape AstGen reports; stay conservative
+            // here rather than annotating a call that is not there.
+            if (tree.fullCall(&buf, inner) == null) return false;
+            return astrl.expr(inner, block, ri);
         },
 
         .@"return" => {

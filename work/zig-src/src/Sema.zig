@@ -10897,22 +10897,13 @@ fn funcCommon(
     // types rather than the whole task info: the info is derived only where a task is created or
     // driven, and deriving it here would run the context's hook validation inside a hook's own
     // declaration analysis -- a `z_fn` hook would then resolve itself to check itself.
-    const machine_ret_ty: ?Type = if (!is_z_fn) null else blk: {
-        if (inferred_error_set) {
-            break :blk try sema.zGetActorRetTy(block, ret_ty_src);
-        }
-        const actor_ret = try sema.zGetActorRetTy(block, ret_ty_src);
-        const ret_idx = bare_return_type.toIntern();
-        if (!ret_poison) {
-            const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
-            const task_types = try sema.zGetTaskTypes(block, ret_ty_src);
-            zcu.comp.mutex.lock();
-            defer zcu.comp.mutex.unlock();
-            try zcu.z_fn_user_ret_types.put(sema.gpa, nav_ty, ret_idx);
-            try zcu.z_fn_task_types.put(sema.gpa, nav_ty, task_types.task_ty.toIntern());
-        }
-        break :blk actor_ret;
-    };
+    //
+    // The user return type is deliberately *not* registered here. Both continuations below write it
+    // (the declared-set branch through the four keys, `zRecordUserRetTy` at body time), and a write
+    // in this block would only be reached by the second of them -- same keys, same values. A
+    // no-body `z_fn` would be the one path that needs it, and AstGen rejects those declarations
+    // outright ("z_fn declaration requires a body").
+    const machine_ret_ty: ?Type = if (!is_z_fn) null else try sema.zGetActorRetTy(block, ret_ty_src);
     const param_types = block.params.items(.ty);
 
     if (inferred_error_set) {
