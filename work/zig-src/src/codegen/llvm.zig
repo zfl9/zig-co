@@ -6168,6 +6168,14 @@ pub const FuncGen = struct {
     /// stop and is not inspected at all; inside a z_fn, any other follower is a lowering bug and
     /// aborts the build rather than dropping the instructions behind it (a dropped label would
     /// otherwise surface only as an unterminated basic block).
+    ///
+    /// Eleven arms in `genBody` consult this, each with the same two lines -- `if (...) continue;`
+    /// then `return`: `cond_br`, `switch_br`, `loop_switch_br`, `loop`, `z_br`, `z_condbr`, `ret`,
+    /// `ret_safe`, `ret_load`, `trap` and `unreach`. Three no-return arms deliberately skip it --
+    /// `br`, `repeat` and `switch_dispatch` -- each with its reason written beside the arm. The
+    /// count is stated here because `work/tools/check-terminator-arms.py` counts it back against
+    /// the source: an arm added without the call would leave the pass's followers unemitted, and
+    /// the result is a truncated body rather than a rejection.
     fn zTerminatorFollowedByLabel(
         self: *FuncGen,
         tags: []const Air.Inst.Tag,

@@ -134,6 +134,13 @@ python3 "$SCRIPT_DIR/tools/check-body-container-lockstep.py" || status=1
 # backend; a fork pseudo-instruction arriving unexpanded is the shape that catches. Without the
 # second, an arm is a decision nobody wrote down (work/tools/check-tag-placement.py).
 python3 "$SCRIPT_DIR/tools/check-tag-placement.py" || status=1
+# Terminator arms: `genBody` returns the moment a terminator is emitted, while the pass plants
+# `z_label` work behind terminators -- so an arm that returns without asking leaves the pass's
+# followers unemitted. The body still compiles and the label block is simply never filled, which is
+# the quiet shape this gate exists for. Eleven arms consult the check and three skip it on purpose
+# (each says why beside the arm); a new no-return arm compiles fine in either half, so the split is
+# counted rather than reviewed (work/tools/check-terminator-arms.py).
+python3 "$SCRIPT_DIR/tools/check-terminator-arms.py" || status=1
 # Source-index tool tests: the baseline fixture is what pins the JSON shape the two lockstep
 # gates above read, and nothing else notices a schema change that stays valid JSON -- the
 # client checks the fields it consumes, not the ones a change adds, drops or re-spans. The

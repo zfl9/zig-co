@@ -1151,6 +1151,17 @@ const FrameLayout = struct {
             assertAlways(self.local_start < len, "frame layout locals group is empty");
         } else {
             assertAlways(self.local_start == 0, "frame layout absent locals group keeps a start");
+            // An absent group occupies zero width, so whatever group exists next starts exactly
+            // where the params end. Without these, a `param_count` short of the slots actually
+            // appended would open a gap here while every check above stayed satisfied -- the silent
+            // mis-offset the doc on this function promises to catch.
+            if (self.has_spills) {
+                assertAlways(self.spill_start == after_params, "frame layout spill group leaves a gap");
+            } else if (self.has_child) {
+                assertAlways(self.child_start == after_params, "frame layout child group leaves a gap");
+            } else {
+                assertAlways(len == after_params, "frame layout slot list runs past the params");
+            }
         }
         // Spills follow the locals, and a present group is never empty.
         if (self.has_spills) {
@@ -2644,7 +2655,12 @@ const UnenumeratedFieldReport = struct {
     len: usize = 0,
 
     fn add(self: *UnenumeratedFieldReport, path: []const u8) void {
-        if (self.len >= self.items.len) return;
+        // `add` only runs at comptime (the caller is a `comptime` block), so overflow can fail the
+        // build. Returning instead would turn the capacity into a silent cap: the seventeenth field
+        // would simply stop being reported, and a check that covers less would read as complete.
+        if (self.len >= self.items.len) {
+            @compileError("UnenumeratedFieldReport is full: raise the capacity");
+        }
         self.items[self.len] = path;
         self.len += 1;
     }
@@ -3396,12 +3412,23 @@ const Survey = struct {
             try self.drain_bodies.append(gpa, @intCast(self.bodies.items.len));
             try self.addBody(sema, null, .drain_body, @intCast(i), 0, @ptrCast(sema.air_extra.items[range.off..][0..range.len]), 0);
         }
+        // The three drain tables are read by one drain ordinal: `drainBodyFor` looks a body up by
+        // the site it found in `drain_sites`, and the owner-payload switch indexes `drain_ranges` by
+        // the ordinal it stored. A table filled with a different count would pair a site with another
+        // drain's body -- a wrong unwind target rather than a visible failure -- and the two fills are
+        // separate loops, which is exactly why this is worth checking.
+        const drain_count = self.drain_ranges.items.len;
+        assertAlways(drain_count == self.drain_sites.items.len, "survey drain ranges and sites disagree");
+        assertAlways(drain_count == self.drain_bodies.items.len, "survey drain ranges and bodies disagree");
         // Loop ancestry, filled once every body is tabled. A body's loop ancestors are its parent
         // body's, plus that parent itself when it is a loop; body ids are assigned parent-first (a
         // body is tabled before its members are walked), so one pass in id order suffices.
         for (self.bodies.items, 0..) |*info, body_id| {
             const parent = parentBody(self, @intCast(body_id)) orelse continue;
-            std.debug.assert(parent < body_id);
+            // Parent-first numbering is `addBody`'s own promise, and this loop reads the parent's
+            // entry as already filled; a ReleaseFast build that let the order slip would compute an
+            // `enclosing_loop` from a stale entry instead of reporting the mistake.
+            assertAlways(parent < body_id, "survey body ids are not parent-first");
             info.enclosing_loop = if (self.bodies.items[parent].slot == .loop_body)
                 parent
             else
@@ -5836,6 +5863,20 @@ comptime {
     // A record the walk lays down and a record it emits nothing for cannot be the same tag: the
     // first claims the body holds it, the second claims nothing of it reaches the body.
     auditTagSetsDisjoint(&kept_void_tags, &emitted_nothing_tags);
+    // The two debug-record arms in `emitBody` restate these memberships. Checking them here rather
+    // than in the arm is the difference between a build failure and nothing at all: the arm would be
+    // comparing a comptime constant against tags it already names, and a ReleaseFast compiler drops
+    // the assertion.
+    for ([_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline }) |tag| {
+        if (!emitsNothing(tag)) {
+            @compileError(@tagName(tag) ++ " must stay in emitted_nothing_tags: the emission drops it");
+        }
+    }
+    for ([_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt }) |tag| {
+        if (!tagIn(&kept_void_tags, tag)) {
+            @compileError(@tagName(tag) ++ " must stay in kept_void_tags: the emission lays it down");
+        }
+    }
     // `dbg_arg_inline` emits nothing, yet its operand is still read, so it must stay out of the
     // no-read set. Folding it in would silently stop a read the delivery rules count on.
     if (tagIn(&no_read_tags, .dbg_arg_inline)) {
@@ -7909,12 +7950,11 @@ const Emitter = struct {
                 // container that produced the value is flattened away. An inlined call's
                 // parameter record belongs to the inline scope the backend opens around the
                 // body, which the flat walk never enters, so laying it down here would claim an
-                // argument number in the enclosing scope.
-                .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline => std.debug.assert(emitsNothing(inst_tag)),
-                .dbg_stmt, .dbg_empty_stmt => {
-                    std.debug.assert(tagIn(&kept_void_tags, inst_tag));
-                    try self.body.append(self.gpa, inst);
-                },
+                // argument number in the enclosing scope. The membership that makes this arm safe
+                // is asserted with the tag sets, where it fails the build instead of vanishing from
+                // a ReleaseFast one.
+                .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline => {},
+                .dbg_stmt, .dbg_empty_stmt => try self.body.append(self.gpa, inst),
                 // Frame framing: the prologue redirected every use at a slot pointer (or the
                 // caller's result location), so the originals carry no code of their own. A local
                 // the promotion decision left on the stack is the exception: nothing else defines
