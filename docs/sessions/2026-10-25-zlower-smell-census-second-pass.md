@@ -141,3 +141,28 @@ decode 结果，字段多是**事实多**，不是逻辑多。没有具体后果
 `docs` 只问"有没有 `///`"，就不问"这个 `///` 说的是不是它下面那个东西"。
 
 本轮全部为测量，未改代码。S1／S2／S3 待裁定。
+
+## 6. 处置（同日）
+
+三条都落地，各一笔提交：
+
+| 发现 | 提交 | 做法 |
+|---|---|---|
+| S1 | `99346af4` | 10 段各归其位：9 段到 `PlanTables` 的字段，1 段其实属于 `Layout.yield_direct`；`body`／`loop_switch_head` 各留一句说它们自己是什么 |
+| S2 | `8c37e853` | 挂到 `Survey`（与 `innermostLoop`／`suspendInLoopBody` 同族），14 个调用点改 `self.survey.`，净减 13 行 |
+| S3 | `cbd1bc4e` | `optional_anyopaque_ptr_ty` → `opt_anyopaque_ty`，2 行 |
+
+两处判断值得记：
+
+- **S1 里有一段不属于任何 `PlanTables` 字段**。它的原话是 “Yield resume values read straight out of
+the task payload”，描述的是 `Layout.yield_direct`——那张表决一个 resume 值到底要不要 slot。若按
+“注释一定属于被搬走的字段”去配，它会配给 `yield_slot`，那就把“用 payload”和“用 frame slot”
+两件相反的事写在了同一个字段上。
+- **S3 的长名字其实更准**（它是 optional 的**指针**类型）。它输给多数派：`BaseRefs` 那个字段已经
+叫 `opt_anyopaque_ty` 且有 7 处引用，而上一行 `pt.optionalType(anyopaque_ptr_ty.toIntern())` 已经
+把“什么被 optional 了”写清楚了。
+
+`rename-identifiers.py` 拒了 S3：它禁止新名已在文件里出现（防半改名的设计），而合并到既有名字正是
+它禁止的形态。两行手工改，用“旧名 0 残留”验证。
+
+处置后的读数：`orphan docs: 0`、`small copies: 0`。

@@ -142,7 +142,11 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `69089d1408719c0a9d42ef36cd5bb7e2f9e278796ea55d0133256bc6f2a86a15`
+指纹 `1ed7d8bf1f320e22bcf33e31a2ac6eefa9f5f16619be033e4bc675ba1957750a`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-25 第二轮坏味道普查（盲区三维）＋ 三条处置：孤儿文档各归其位、重复查找合并到 `Survey`、
+`anyopaque` optional 统一拼法。四腿 **558/558** ＋ **70/70 ＋ 23 闸** ＋ 12+1 ＋ 70/70。
+（上一水线 `69089d1408719c0a9d42ef36cd5bb7e2f9e278796ea55d0133256bc6f2a86a15`。）
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-25 处置弧**自我 review**（19 笔逐笔复审）：12 笔实质改动无 bug；唯一修正是一处注释不完整
 （`drains_used` 改 set 只讲渐近收益，未讲常数成本）。验证：**558/558** ＋ **70/70 ＋ 23 闸**。
