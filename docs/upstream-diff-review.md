@@ -1843,6 +1843,21 @@ R3-02 则推翻了一个预设：以为能写探针验证，实际写不出来�
 确认 **8 处列 9 个**（六个后端 ＋ `Liveness` ×2 ＋ `Verify`）、`llvm.zig` 列 **6 个**（planted 三个有真臂）。
 `aarch64/Select.zig` 又是第三种形态（trailing comma ＋ `=> unreachable` 单独一行），需单独确认。
 
+### 2026-10-25：P3 批（报文与命名契约，三条）
+
+| 编号 | 处置 | 提交 | 落点与判词 |
+|---|---|---|---|
+| R6-08 | **已修**（统一报文） | `20a48994` | `.survey(else)` 与 `.emit_shape` 的括号改冒号 ⇒ 现在**真的**只有一种句型（subject ＋ 冒号 ＋ 什么停了），doc 的 “reads the same way” 因此成立。依据：唯一一条 `// error:` 钉文是 `spawn_shape`（本来就走冒号），而 `tests/` 里 8 处注释引用的 `z pass could not lower z_call: emit_shape` **本来就写的冒号**——代码比注释落后 |
+| R6-13 | **已修**（重命名） | `20a48994` | `assertLowered`→`checkLowered`、`assertEmitOrder`→`checkEmitOrder`、`assertChildren`→`childrenOf`（第三个根本不是断言，是返回 `?ZChildren` 的解码器）。三个剩下的 `assert*` 全是 void/ICE。命名纪律写进 `assertAlways` 的 doc |
+| R6-18 | **已修**（29 处改名） | `20a48994` | `spawnSkip*` 的 reason 从源码条件文本改成症状名（`frame-too-large` 而非 `if (frame_start + frame_size > std.math.maxInt(u32))`）。doc 写清为什么：条件的副本是代码的第二个陈述，两者会漂——与 `declineStep` 同一理由 |
+
+R6-13 的两处意外收获：`check-body-container-lockstep.py` 里写死了 `assertChildren`/`assertLowered`
+（重命名后门直接红），`check-glossary-anchors.py` 报 `stale anchor: assertLowered`。
+**两个门都按设计工作了**，这就是纪律“重命名要扫全仓”的现场验证。
+
+R6-13 还顺带使本节上方的判词表变成历史：1214/1227 两行里写的 `assertLowered` 现在是 `checkLowered`，
+保留原文是因为它是**当时的观察**，而处置记在这里。
+
 R4-01 的删除证实了 §29 那条“能力死而不删”的判断：删掉之后没任何东西碎，`tag_count` 门把新旧
 数字对得清清楚楚，单元测试从断言一个不可能的状态变为断言一个真实的状态。
 

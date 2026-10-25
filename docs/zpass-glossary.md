@@ -27,7 +27,7 @@
 | 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`block_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的 station，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`block_slot`，跨挂起） | `blockStaysOnStack` / `brNamesContainerLive` |
 | yield 结果槽阶梯（两档） | `@yield` 恢复值走同一阶梯：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **帧槽**（`yield_slot`，跨挂起 ⇒ 重入臂在续点复制进槽）。判据同站/容器（`pseudoReadsStayInRun`）；**复制只有帧档需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldRejoin` / `pseudoReadsStayInRun` |
 | site | 识别期容器记录（伪指令＋args＋child_ty…；sites＝主干容器表，arm_sites＝臂内容器表，loop/switch_site＝容器描述） | `ZSite` 族 |
-| twin tails | yield/done 双尾（ret.yielded / ret.done 出口对） | `assertLowered` 附近 |
+| twin tails | yield/done 双尾（ret.yielded / ret.done 出口对） | `checkLowered` 附近 |
 | ZTaskContext | 源语声明钩子（root 里声明）：**只声明类型**（`Result`/`ResumeArg`）+ 运行时载荷字段，无行为；结构体本体内联进 `Task.ctx` | `Sema.zGetTaskInfo` |
 | 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `z_task_field_*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
 | 任务头（task head） | 一次分配里**位于帧之前的那一段**（TCB + 内联 `ctx`）；不承诺“纯控制块”——含用户载荷故不等同于行业 TCB；亦不用 `header`（生态义偏“描述性元数据”） | `lib/std/ztask.zig` `Task` |
@@ -76,7 +76,7 @@
 |---|---|---|
 | gate（门） | 形状校验（`if (!cond) return false`）；154+ 道，防火墙非债 | 全文件 |
 | 软拒漏斗 | 形状软拒（首因 sticky；终端检查一次；残留伪指令即报 Sema 错误） | `declineMark` / `DeclineReason` |
-| assert* | 自建结构断言（引用完整性 / 零伪指令残留 / 发射序 DFS） | `assertLowered` 等 |
+| assert* / check* | `assert*` = 必真否则 ICE（`assertAlways`、`assertPrologueSeeded`、`assertHookIsLastTouch`）；`check*` = 判定，失败由调用方拒降（`checkLowered`、`checkEmitOrder`） | `assertAlways` 的 doc |
 | 快照回滚 | 非成功即 restore + drop frame 键（孤儿不外泄） | `ZSnapshot` / `dropFrameKeys` |
 | live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |
 | deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |

@@ -113,7 +113,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 
 * **症状**：站数足够多的合法 z_fn 被拒。最小复现：1100 个 `@yield()`（或一行 `inline for` 展开到同样宽度）
   ⇒ `error: z pass could not lower z_yield: emit_shape`。
-* **机理**：`assertLowered` 的容器 BFS 带着一条 `max_bodies = 1024` 上界，注释把它写成“防御性工作上界”；
+* **机理**：`checkLowered` 的容器 BFS 带着一条 `max_bodies = 1024` 上界，注释把它写成“防御性工作上界”；
   但发射体的**入口分派每站一臂**，每个 case 体都入队一个“体” ⇒ 上界被合法宽度命中（站数 ≥1023）。它不是
   工作量上界，是**形状悬崖**：BFS 收集的体是嵌套的、每个只入队一次，走查对 AIR 线性，本不需要上界。
 * **处置**：删除上界；回归钉 `tests/many-stations-wide-dispatch.zig`（`inline for` 展开 1100 站，编译并
@@ -142,10 +142,16 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `f277528e0e9c658c440957f681a912ba738ec60083cf5e5962619132276c4c85`
+指纹 `20a489949f62e2d42e46ec16ece6372f3e1e04c2e403e1c5f95503f18cd07fc0`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-25 P3 三条（报文与命名契约）：R6-18 把 29 处 `spawnSkip*` 的 reason 从源码条件文本改成症状名；
+R6-08 把 `.survey(else)` 与 `.emit_shape` 的括号改冒号（现在真的只有一种句型，且与 `tests/` 里
+8 处注释引用的写法一致）；R6-13 重命名三个非 ICE 的 `assert*`。四腿**全量**：正例 **558/558**、
+拒降 **70/70 ＋ 23 闸**、单元 **70/70**、探针 **12 ＋ 1 文档化崩溃**。
+**重命名扫全仓**（纪律现场验证）：6 处代码声明/调用之外，还拉到 `check-body-container-lockstep.py`
+（写死了旧名，重命名后门直接红）与 `check-glossary-anchors.py`（`stale anchor`）；两个门都按设计工作。
 2026-10-25 P2 七条（判据不在现场，全改注释）：三个源码文件仅注释变动，重建后验收 **23 闸** 与
-zcall 54/54、mixed 6/6；二进制约等于前一笔（＋32 字节，注释不参与）。
+zcall 54/54、mixed 6/6。
 **fmt 口径**（重要）：一律用仓库根目录的 `./zig`（symlink 到 `work/zig-src/build/stage3/bin/zig`），
 **不能用宿主 `zig`**。fork 新增了 `z_fn`/`z_call` 两个关键字，宿主 0.15.2 的 fmt 会报四个假阳性
 （它想删掉 `@"z_call"` 这类合法标识符上的冗余引号），而 fork 的 fmt 对同样四个文件全过。

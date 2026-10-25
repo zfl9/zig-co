@@ -168,7 +168,7 @@ dominance gate already spilled exactly that use, so the limit only had to admit 
 Second, opening that gate exposed a latent emission-order bug: pass2 pins a dbg decoration whose
 operand is a `.arg` at the top of the body, but the params-take-frame rewrite swaps that operand to
 a load appended to the prologue, so the decoration ended up before its own definition and
-`assertLowered` rolled the whole function back. The dbg family is now emitted after the prologue and
+`checkLowered` rolled the whole function back. The dbg family is now emitted after the prologue and
 the rewrite blocks, before the segment bodies. The case graduated to
 `tests/shadowed-const-cross.zig`; G3 is therefore 13, and `tests/cross-segment-tail-value.zig` pins
 the first gate on its own.
@@ -395,7 +395,7 @@ activation turned up.
 - **cancel-basic -> tests/cancel-basic.zig** (2026-09-13, was G3): not a walker gap at all. The leaf
   rewrote `z_task` into `bitcast(task_arg)` while scanning only the top-level body, but
   `@task().canceling` keeps its z_task inside the if-arm's block -- the leaf reported `plant-ok`,
-  then `assertLowered` saw the leftover pseudo-instruction and rolled everything back. Rewriting now uses the
+  then `checkLowered` saw the leftover pseudo-instruction and rolled everything back. Rewriting now uses the
   recursive body walker, and the case's final state assertion was aligned to the runtime's
   terminal `.canceled` (spec 5.5; the returned value is discarded by design).
 - **asm-cross -> tests/asm-cross.zig** (2026-09-13, was G3): same walker gap as the atomic store --

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Keep the three enumerations of AIR body containers in step.
 
-`assertChildren` says which instructions carry a body, `emitBody` says which ones it lays a body
+`childrenOf` says which instructions carry a body, `emitBody` says which ones it lays a body
 down for, and `container_tags` is the list the emitter's fallback arm reads to refuse a container it
 did not lay down. They are the same set seen from three ends, and the three failures are not
 symmetric. Adding a container to `emitBody` alone makes the order check skip a body the emitter lays
-down -- the check gets weaker and nothing says so. Adding one to `assertChildren` alone makes the
+down -- the check gets weaker and nothing says so. Adding one to `childrenOf` alone makes the
 emitter treat a container as a leaf, which drops the body's instructions and fails the emitted-body
 walk loudly. Adding one to `container_tags` alone is the quietest of the three: the fallback arm is
 what refuses a container the switch above did not name, so a container missing from the list gets
 passed through to the backend as if it were a leaf instruction, and nothing in the pass notices.
 
-So the rule is one set in three places: `container_tags`, `assertChildren`'s arms plus the two
+So the rule is one set in three places: `container_tags`, `childrenOf`'s arms plus the two
 switch tags its callers expand specially, and the tags whose `emitBody` arm expands a body. An arm
 counts as body-expanding when its body calls `emitChild`, `emitBody` or `emitSwitch`; that is what
 separates a container from `repeat`, whose arm names a loop body but appends a branch.
@@ -102,12 +102,12 @@ def main() -> int:
     lines = args.file.read_text().splitlines()
     listed = tag_list(lines, "container_tags")
     checks: set[str] = set()
-    for tags, body in arms(lines, fn_span(lines, "assertChildren"), "tags[inst_idx]"):
+    for tags, body in arms(lines, fn_span(lines, "childrenOf"), "tags[inst_idx]"):
         checks |= tags
     # The callers expand a switch's arms one by one, because a switch holds one body per case and
-    # `assertChildren`'s two slots cannot. Both walks have to do it, or one of them skips the arms.
+    # `childrenOf`'s two slots cannot. Both walks have to do it, or one of them skips the arms.
     special = set()
-    for name in ("assertLowered", "assertEmitOrder"):
+    for name in ("checkLowered", "checkEmitOrder"):
         span = fn_span(lines, name)
         text = "\n".join(lines[span[0] : span[1]])
         missing = sorted(tag for tag in SWITCH_TAGS if "== .%s" % tag not in text)
@@ -126,9 +126,9 @@ def main() -> int:
     only_emits = sorted(emits - checks)
     if only_checks or only_emits:
         if only_checks:
-            print("assertChildren checks bodies emitBody never expands: %s" % ", ".join(only_checks))
+            print("childrenOf checks bodies emitBody never expands: %s" % ", ".join(only_checks))
         if only_emits:
-            print("emitBody expands bodies assertChildren never walks into: %s" % ", ".join(only_emits))
+            print("emitBody expands bodies childrenOf never walks into: %s" % ", ".join(only_emits))
         return 1
     absent = sorted(checks - listed)
     extra = sorted(listed - checks)
