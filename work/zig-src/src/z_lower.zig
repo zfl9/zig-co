@@ -7414,7 +7414,6 @@ const Emitter = struct {
     frame_access: FrameAccess,
     /// Null for a void body: there is no result location to hand a child.
     result_ptr: ?ResultPointer,
-    result_ty: Type,
     /// Null for a leaf body: no `z_call` site exists, so the frame carries no child union.
     child_ty: ?Type,
     task_arg_ref: Air.Inst.Ref,
@@ -10449,7 +10448,6 @@ fn emitPlan(
         .base_refs = base_refs,
         .frame_access = frame_access,
         .result_ptr = result_ptr,
-        .result_ty = result_ty,
         .child_ty = child.ty,
         .task_arg_ref = params.task.toRef(),
         .child_slot = child_slot,
