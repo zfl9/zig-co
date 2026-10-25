@@ -7436,7 +7436,9 @@ const Emitter = struct {
     /// Station pseudos whose cancel-drain members this emission spliced. The plan's success path
     /// compares them against the drains Sema recorded (see the wiring contract there); a drain that
     /// was recorded but never spliced would silently skip the defers live at its site.
-    drains_used: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// A set rather than a list: the only question asked of it is membership, one lookup per
+    /// recorded site, where a list would make the check quadratic in the number of drain sites.
+    drains_used: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     /// Yield sites whose resume value has no runtime bits, so the rejoin arm can be skipped.
     /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
     /// needs one: the next resume overwrites the payload the driver wrote, so the copy is what
@@ -7599,7 +7601,7 @@ const Emitter = struct {
             // The drain is a body like any other: its label, its members and the branch back to
             // the retirement road all come from the ordinary walk.
             if (!try self.emitBody(body_id, self.done_id)) return false;
-            try self.drains_used.append(self.gpa, pseudo);
+            try self.drains_used.put(self.gpa, pseudo, {});
         }
         return true;
     }
@@ -10502,6 +10504,12 @@ fn emitPlan(
     // onto its cancel arm. A recorded range no guard consumed would leave the scopes the task had
     // entered unrun while the task still reports `.canceled`, so this aborts rather than declining
     // -- a decline would read as an unsupported shape instead of the bug it is.
+    //
+    // The lock is here and nowhere else in this function because this is the only part that reads a
+    // Zcu table. `run.plan`, `emitter` and the writer above are this analysis's own state -- one
+    // `Sema` owns them, and every job runs as `PerThread.Id.main` today -- so locking them would
+    // guard nothing. The rule is the one written on the tables themselves: `comp.mutex` guards the
+    // Zcu side tables, not the pass's working set.
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -10511,11 +10519,7 @@ fn emitPlan(
                 .site = site.toRef(),
             }) orelse continue;
             if (hit.len == 0) continue;
-            var spliced = false;
-            for (emitter.drains_used.items) |used_site| {
-                if (used_site == site) spliced = true;
-            }
-            if (!spliced) ice(
+            if (!emitter.drains_used.contains(site)) ice(
                 "cancel drain for z_call site %{} was never spliced",
                 .{@intFromEnum(site)},
             );
