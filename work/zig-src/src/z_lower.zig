@@ -3390,6 +3390,27 @@ const Survey = struct {
         return self.bodies.items[body_id].enclosing_loop;
     }
 
+    /// Body id of the child an instruction owns in `slot`. The scan is linear because a survey holds
+    /// one entry per body and a caller looks up a handful of them; an index would have to be rebuilt
+    /// whenever `addBody` appends, which is the more expensive thing to keep correct.
+    fn childBodyId(self: *const Survey, owner: Air.Inst.Index, slot: Slot) ?u32 {
+        for (self.bodies.items, 0..) |info, body_id| {
+            const candidate = info.owner orelse continue;
+            if (candidate == owner and info.slot == slot) return @intCast(body_id);
+        }
+        return null;
+    }
+
+    /// Switch containers table one body per case (`aux_data` = case index) plus the else body, so
+    /// the case bodies need the index in the lookup.
+    fn childBodyIdAux(self: *const Survey, owner: Air.Inst.Index, slot: Slot, aux: u32) ?u32 {
+        for (self.bodies.items, 0..) |info, body_id| {
+            const candidate = info.owner orelse continue;
+            if (candidate == owner and info.slot == slot and info.aux_data == aux) return @intCast(body_id);
+        }
+        return null;
+    }
+
     fn run(
         self: *Survey,
         sema: *const Sema,
@@ -6001,22 +6022,6 @@ const OrderWalk = struct {
         self.users.deinit(self.gpa);
     }
 
-    fn childBodyId(self: *const OrderWalk, owner: Air.Inst.Index, slot: Survey.Slot) ?u32 {
-        for (self.survey.bodies.items, 0..) |info, body_id| {
-            const candidate = info.owner orelse continue;
-            if (candidate == owner and info.slot == slot) return @intCast(body_id);
-        }
-        return null;
-    }
-
-    fn childBodyIdAux(self: *const OrderWalk, owner: Air.Inst.Index, slot: Survey.Slot, aux: u32) ?u32 {
-        for (self.survey.bodies.items, 0..) |info, body_id| {
-            const candidate = info.owner orelse continue;
-            if (candidate == owner and info.slot == slot and info.aux_data == aux) return @intCast(body_id);
-        }
-        return null;
-    }
-
     /// Whether an instruction is a member of any surveyed body. The walk records what it visits, so
     /// this tells a coverage miss apart from an instruction the lowering synthesized: a stand-in is
     /// appended to the AIR but belongs to no body, and the parking stores are exactly those.
@@ -6055,25 +6060,25 @@ const OrderWalk = struct {
                 },
                 .block => {
                     try self.record(inst);
-                    const child = self.childBodyId(inst, .block_body) orelse return false;
+                    const child = self.survey.childBodyId(inst, .block_body) orelse return false;
                     if (!try self.walk(child)) return false;
                 },
                 .dbg_inline_block => {
                     // An inlined call is a block whose body carries the inline debug scope: lay
                     // the body down here and let it hand control back through the same join.
                     try self.record(inst);
-                    const child = self.childBodyId(inst, .inline_body) orelse return false;
+                    const child = self.survey.childBodyId(inst, .inline_body) orelse return false;
                     if (!try self.walk(child)) return false;
                 },
                 .loop => {
                     try self.record(inst);
-                    const child = self.childBodyId(inst, .loop_body) orelse return false;
+                    const child = self.survey.childBodyId(inst, .loop_body) orelse return false;
                     if (!try self.walk(child)) return false;
                 },
                 .cond_br => {
                     try self.record(inst);
-                    const then_id = self.childBodyId(inst, .then_body) orelse return false;
-                    const else_id = self.childBodyId(inst, .else_body) orelse return false;
+                    const then_id = self.survey.childBodyId(inst, .then_body) orelse return false;
+                    const else_id = self.survey.childBodyId(inst, .else_body) orelse return false;
                     if (!try self.walk(then_id)) return false;
                     if (!try self.walk(else_id)) return false;
                 },
@@ -6087,10 +6092,10 @@ const OrderWalk = struct {
                     const unwrapped = view.unwrapSwitch(inst);
                     var case_iter = unwrapped.iterateCases();
                     while (case_iter.next()) |switch_case| {
-                        const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse return false;
+                        const case_body = self.survey.childBodyIdAux(inst, .case_body, switch_case.idx) orelse return false;
                         if (!try self.walk(case_body)) return false;
                     }
-                    const else_body = self.childBodyIdAux(inst, .switch_else, 0) orelse return false;
+                    const else_body = self.survey.childBodyIdAux(inst, .switch_else, 0) orelse return false;
                     if (!try self.walk(else_body)) return false;
                 },
                 .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
@@ -6100,7 +6105,7 @@ const OrderWalk = struct {
                     const lowered = self.try_lowered.get(inst) orelse return false;
                     try self.record(lowered.flag);
                     try self.record(lowered.payload);
-                    const child = self.childBodyId(inst, .try_body) orelse return false;
+                    const child = self.survey.childBodyId(inst, .try_body) orelse return false;
                     if (!try self.walk(child)) return false;
                 },
                 else => {
@@ -7451,24 +7456,6 @@ const Emitter = struct {
     /// on roads that no station continuation dominates, so it reads the slot where it stands.
     loads_by_user: *const LoadsByUser,
 
-    fn childBodyId(self: *Emitter, owner: Air.Inst.Index, slot: Survey.Slot) ?u32 {
-        for (self.survey.bodies.items, 0..) |info, body_id| {
-            const candidate = info.owner orelse continue;
-            if (candidate == owner and info.slot == slot) return @intCast(body_id);
-        }
-        return null;
-    }
-
-    /// Switch containers table one body per case (`aux_data` = case index) plus the else
-    /// body, so the case bodies need the index in the lookup.
-    fn childBodyIdAux(self: *Emitter, owner: Air.Inst.Index, slot: Survey.Slot, aux: u32) ?u32 {
-        for (self.survey.bodies.items, 0..) |info, body_id| {
-            const candidate = info.owner orelse continue;
-            if (candidate == owner and info.slot == slot and info.aux_data == aux) return @intCast(body_id);
-        }
-        return null;
-    }
-
     fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
         return surveyBodyRef(self.sema, self.survey, body_id);
     }
@@ -7798,7 +7785,7 @@ const Emitter = struct {
             const unwrapped = view.unwrapSwitch(inst);
             var case_iter = unwrapped.iterateCases();
             while (case_iter.next()) |switch_case| {
-                const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse {
+                const case_body = self.survey.childBodyIdAux(inst, .case_body, switch_case.idx) orelse {
                     self.declineStep("body-walk-switch-case");
                     return false;
                 };
@@ -7808,7 +7795,7 @@ const Emitter = struct {
                 try case_range_counts.append(self.gpa, @intCast(switch_case.ranges.len));
                 try case_ranges.appendSlice(self.gpa, switch_case.ranges);
             }
-            else_body_id = self.childBodyIdAux(inst, .switch_else, 0) orelse {
+            else_body_id = self.survey.childBodyIdAux(inst, .switch_else, 0) orelse {
                 self.declineStep("body-walk-switch-else");
                 return false;
             };
@@ -7930,7 +7917,7 @@ const Emitter = struct {
         slot: Survey.Slot,
         comptime step: []const u8,
     ) Zcu.SemaError!bool {
-        const child_id = self.childBodyId(inst, slot) orelse {
+        const child_id = self.survey.childBodyId(inst, slot) orelse {
             self.declineStep("body-walk-" ++ step ++ "-body");
             return false;
         };
@@ -7981,11 +7968,11 @@ const Emitter = struct {
                     if (!try self.emitChild(inst, .inline_body, "inline")) return false;
                 },
                 .cond_br => {
-                    const then_id = self.childBodyId(inst, .then_body) orelse {
+                    const then_id = self.survey.childBodyId(inst, .then_body) orelse {
                         self.declineStep("body-walk-then-body");
                         return false;
                     };
-                    const else_id = self.childBodyId(inst, .else_body) orelse {
+                    const else_id = self.survey.childBodyId(inst, .else_body) orelse {
                         self.declineStep("body-walk-else-body");
                         return false;
                     };
@@ -8016,7 +8003,7 @@ const Emitter = struct {
                         self.declineStep("body-walk-try-lowered");
                         return false;
                     };
-                    const try_body_id = self.childBodyId(inst, .try_body) orelse {
+                    const try_body_id = self.survey.childBodyId(inst, .try_body) orelse {
                         self.declineStep("body-walk-try-body");
                         return false;
                     };
