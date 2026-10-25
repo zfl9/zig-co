@@ -166,3 +166,45 @@ the task payload”，描述的是 `Layout.yield_direct`——那张表决一个
 它禁止的形态。两行手工改，用“旧名 0 残留”验证。
 
 处置后的读数：`orphan docs: 0`、`small copies: 0`。
+
+## 7. 横扫：同样的检测器跑其它文件
+
+仪器接受任意路径，所以这三个维度不必只看 `z_lower.zig`。把我们改过的十六个文件全跑一遍：
+
+| 文件 | 行数 | `small copies` | `orphan docs` |
+|---|---|---|---|
+| `src/z_lower.zig` | 10,522 | 0 | 0 |
+| `src/Zcu.zig` | 4,921 | 2（上游）| 0 |
+| `src/Zcu/PerThread.zig` | 4,550 | 0 | 0 |
+| `src/Air/Liveness.zig` | 2,080 | 0 | 0 |
+| `src/Air/Liveness/Verify.zig` | 651 | 0 | 0 |
+| `src/Air/Legalize.zig` | 2,925 | 0 | 0 |
+| `src/Air/types_resolved.zig` | 583 | 0 | 0 |
+| `src/Air/print.zig` | 1,137 | 0 | 0 |
+| `src/Air.zig` | 2,341 | 0 | 0 |
+| `lib/std/ztask.zig` | 135 | 0 | 0 |
+| `lib/std/zig/Zir.zig` | 5,418 | 0 | 0 |
+| `lib/std/zig/AstRlAnnotate.zig` | 1,136 | 0 | 0 |
+| `lib/std/zig/tokenizer.zig` | 1,773 | 0 | 0 |
+| `lib/std/zig/Parse.zig` | 3,768 | 0 | 0 |
+| `lib/std/zig/Ast.zig` | 4,152 | 0 | 0 |
+| **`lib/std/zig/AstGen.zig`** | **14,431** | **0** | **0** |
+
+上游大文件也有命中，但命中都是上游的：
+
+| 文件 | 行数 | `small copies` | 判定 |
+|---|---|---|---|
+| `src/codegen/llvm.zig` | 13,810 | 19 | 每 AIR 指令一个转发臂（`airAnd`／`airOr` 各 6 行）——上游形态 |
+| `src/Sema.zig` | 39,314 | 8 | 每 ZIR 指令一个 arm（`zirFrameType`／`zirResume`…）——上游形态 |
+| `src/Zcu.zig` | 4,921 | 2 | 两个独立 `Optional` 各自的 sentinel `unwrap`——上游的 parallel enum 设计 |
+
+三条判定都核过：`llvm.zig` 那 19 对里 **0 个**函数是我们新增的（grep `z[A-Z]` 无命中）；`Zcu.zig` 的两处
+`unwrap` 分别属于 `Nav.Optional` 与 `File.Optional`，两者都用 `none = maxInt(u32)` 这个 sentinel，展开
+自然同形。
+
+**最有力的一个读数**：`AstGen.zig` 是我们 z 方言改动最密的上游文件（14,431 行），两个新维度**都是 0**。
+
+横扫也照出仪器自己的一个误导：`llvm.zig` 的 19 对看上去像 19 处该抽的东西，实际是“每个 tag 一个臂”的
+必然同形。仪器现在在命中 ≥ 8 时印一句说明，`z_lower.zig`（0 对）不印。
+
+结论：这两个检测器在**我们自己的代码**里已经清零；剩余命中是上游的既有形态，不属于本仓的修理范围。

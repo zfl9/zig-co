@@ -288,6 +288,9 @@ def main() -> int:
     print(f"\n== small copies: {len(narrow)} pairs of 4-11 line bodies with 4-gram Jaccard >= 0.80 ==")
     for jaccard, n1, l1, n2, l2 in narrow[: args.top]:
         print(f"  {jaccard:.2f}  {n1}(L{l1})  <->  {n2}(L{l2})")
+    if len(narrow) >= 8:
+        print("  (a file that forwards one AIR instruction or ZIR tag per arm shares those arms'")
+        print("   shape by construction: `airAnd` and `airOr` differ in the opcode, not in the body)")
 
     # Orphan docs: a field doc that runs long without a blank `///` means several sections were
     # glued together when the fields they described moved away.
