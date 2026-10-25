@@ -3971,6 +3971,49 @@ test "zig fmt: nosuspend" {
     );
 }
 
+// The dialect adds two keywords and one expression node, so each form they introduce needs a round
+// trip here: without these, a change to `Render` or the lexeme table could drop the `z` or lose the
+// prefix and nothing would notice. `z_fn` reuses the `fn_proto` nodes and `z_call` reuses the
+// `defer`-like prefix shape, which is exactly why the round trip is the thing worth pinning.
+test "zig fmt: z_fn declaration" {
+    try testCanonical(
+        \\z_fn square(x: u32) u32 {
+        \\    return x * x;
+        \\}
+        \\
+    );
+}
+
+test "zig fmt: z_fn pointer type" {
+    try testCanonical(
+        \\const Holder = struct {
+        \\    cb: *const z_fn (u32) u32,
+        \\};
+        \\
+    );
+}
+
+test "zig fmt: z_call" {
+    try testCanonical(
+        \\const a = z_call square(7);
+        \\
+    );
+}
+
+test "zig fmt: z_call binds tighter than a binary operator" {
+    try testCanonical(
+        \\const b = z_call square(7) + 1;
+        \\
+    );
+}
+
+test "zig fmt: z_call with a member suffix" {
+    try testCanonical(
+        \\const c = z_call Holder.cb(2);
+        \\
+    );
+}
+
 test "zig fmt: Block after if" {
     try testCanonical(
         \\test {
