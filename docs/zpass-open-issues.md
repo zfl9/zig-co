@@ -142,8 +142,15 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `1393a685d67b3fd3a4c62ecef3e6abd3d0dcc4017b64ebff00fc9c58b0c81b63`
+指纹 `2b9c9a7b0a56dfcd868bb5d0d7fa3fae4bdf1a6c4221f4f89311e88c9d93e03e`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-25 P5 六条（杂项）——**diff review 的 28 条 OPEN 全部清零**：R1-02 CMake 依赖改
+`rev-parse --absolute-git-dir`（并两处合一）；R1-03/R1-04 把 LLVM-only 早退杀死的两个上游错误写进
+注释（R1-04 实测后才知两处**结果不同**：上游走 self-hosted 能编，fork 报
+`EmittingBinaryRequiresLlvmLibrary`）；R2-05/R2-06 消两处同形复制；R3-03 删 `machine_ret_ty`
+的冗余写入（前提 `!has_body && is_z_fn` 不可达，由 `AstGen.zig:4185` 保证）；R6-31 `drains_used`
+改 set；R6-35 写清锁的边界。四腿全量：**558/558**（含 5 个 drain 用例）、**70/70 ＋ 23 闸**、
+**70/70**、**12 ＋ 1**。
 2026-10-25 P4 两条（fmt 规约与卫生）：R2-03 `parser_test.zig` 补 **5** 条 fmt 往返测试（344→349），
 变异验证有效；R2-04 `tests/` **210/559 → 0**（+926/−284，无 token 变化，558/558 仍绿），
 顺手也清了 `tests-reject`（18）/`tests-probe`（4），四个目录现在全部 **0 不合规**。
