@@ -142,7 +142,11 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `1ed7d8bf1f320e22bcf33e31a2ac6eefa9f5f16619be033e4bc675ba1957750a`
+指纹 `8e4c3123ebe24b847dc1f16de1410f68318f45b12af479000ba3dc4726d8ea46`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-25 坏味道横扫（16 文件 113k 行，我们自己的代码两项全 0，含 `AstGen.zig`）＋ S4 判定
+（`Emitter` 不是阶段混住）＋ 死字段 `result_ty` 删除。四腿 **558/558** ＋ **70/70 ＋ 23 闸** ＋ 12+1 ＋ 70/70。
+（上一水线 `1ed7d8bf1f320e22bcf33e31a2ac6eefa9f5f16619be033e4bc675ba1957750a`。）
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-25 第二轮坏味道普查（盲区三维）＋ 三条处置：孤儿文档各归其位、重复查找合并到 `Survey`、
 `anyopaque` optional 统一拼法。四腿 **558/558** ＋ **70/70 ＋ 23 闸** ＋ 12+1 ＋ 70/70。
