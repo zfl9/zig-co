@@ -3,7 +3,10 @@
 // without `init` builds its head from the type's default field values and has nowhere to put a
 // value supplied at the spawn site.
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 
 z_fn leaf() u32 {
     _ = @yield();

@@ -6,7 +6,10 @@
 // first-pass depth 0), so a real fix can only live in AstGen.
 // This probe becomes a permanent rejection anchor.
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 z_fn leaf(v: u32) error{Boom}!void {

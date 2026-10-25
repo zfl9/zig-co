@@ -8,7 +8,9 @@ pub const ZTaskContext = struct {
 // Compile-heavy by design; select it with `run-probe.sh perf-`.
 fn bulk(x0: u32) u32 {
     var x = x0;
-    if (x == 0) { x = x0; }
+    if (x == 0) {
+        x = x0;
+    }
     if (x == 1) {}
     if (x == 2) {}
     if (x == 3) {}

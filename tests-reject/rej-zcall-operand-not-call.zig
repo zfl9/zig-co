@@ -4,7 +4,10 @@
 // ever sees a callee. A `.field_access` callee is accepted now (positive coverage:
 // tests/zcall-method-syntax.zig), so the shape gate only rejects operands that are not calls.
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 z_fn leaf(v: u32) u32 {

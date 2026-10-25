@@ -6,6 +6,12 @@
 // pseudo-instruction of its own (the must-contain rule). Cascades that follow error recovery (for example
 // the z_lower pseudo-instruction backstop) are deliberately not annotated.
 const std = @import("std");
-z_fn leaf() u32 { return 1; }
-fn plain_b() u32 { return z_call leaf(); }
-pub fn main() !void { _ = plain_b(); }
+z_fn leaf() u32 {
+    return 1;
+}
+fn plain_b() u32 {
+    return z_call leaf();
+}
+pub fn main() !void {
+    _ = plain_b();
+}

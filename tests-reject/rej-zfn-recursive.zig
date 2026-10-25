@@ -28,6 +28,6 @@ z_fn fact(n: u32, acc: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, fact, .{4, 1});
+    const rt = try @spawn(alloc, fact, .{ 4, 1 });
     _ = rt;
 }

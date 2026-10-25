@@ -10,406 +10,1206 @@ pub const ZTaskContext = struct {
 z_fn capped(x0: u32) u32 {
     var x = x0;
     const c = x == 0;
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
-    if (c) { unreachable; }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
+    if (c) {
+        unreachable;
+    }
     x +%= 1;
     _ = @yield();
     return x;

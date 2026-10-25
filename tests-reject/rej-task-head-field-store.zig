@@ -3,7 +3,9 @@
 // store either fakes a cancel request or drops a real one. Reads stay legal -- sensing
 // `@task().canceling` is how an actor cooperates with cancelling.
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+};
 
 z_fn actor() u32 {
     _ = @yield();
