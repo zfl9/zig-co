@@ -363,6 +363,15 @@ pub fn resolve(options: Options) ResolveError!Config {
         // so any other choice would hit a `dev.check` noreturn. `-fno-llvm`
         // is ignored at the CLI (see main.zig); exotic targets without LLVM
         // support still fall through to the graceful errors below.
+        //
+        // Two consequences worth naming, because both are live errors upstream and dead here:
+        //
+        // * `error.EmittingLlvmModuleRequiresLlvmBackend` below cannot fire: reaching it needs
+        //   `use_llvm == false` on a target this line already claimed for LLVM. The direction
+        //   matches, so it stays as a backstop rather than a path.
+        // * `-fno-libllvm -femit-bin` reports `EmittingBinaryRequiresLlvmLibrary` instead of
+        //   compiling through a self-hosted backend, because those backends no longer exist in this
+        //   build. Same verdict -- no machine code without the LLVM library -- one step earlier.
         if (target_util.hasLlvmSupport(target, target.ofmt)) break :b true;
 
         // If emitting to LLVM bitcode object format, must use LLVM backend.
