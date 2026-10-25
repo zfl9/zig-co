@@ -1827,6 +1827,22 @@ R3-02 则推翻了一个预设：以为能写探针验证，实际写不出来�
 是有理由的不 consult）。R5-04 原判词给的修法是“doc 写清让 `grep -c` 可对账”，实际做成了真正的门——
 因为“数一个数字”本身无人守，而新臂落错半边的后果是静默截断。
 
+### 2026-10-25：P2 批（判据不在现场，七条全改注释）
+
+| 编号 | 处置 | 提交 | 落点与判词 |
+|---|---|---|---|
+| R5-02 | **已修** | `f09bf373` | 删掉 `(review section 8)` 裸文档引用（`check-source-doc-refs.py` 看不见这种写法），把 deliveness 的论证写出来；**这是最后一处** |
+| R5-03 | **已修** | `f09bf373` | `llvm.zig` 唯一一句 `std.debug.panic` 旁说明为何不用 `ice`：`ice` 是 `z_lower` 的 decline 体系，跨模块拿不到 |
+| R5-05 | **已修** | `f09bf373` | “the one” → “one of the three”，并说明 `br`/`repeat` 被重写为 `z_br`、`switch_dispatch` 不被重写 |
+| R5-06 | **已修**（注释，非门） | `f09bf373` | `Air.isZResidueTag` 的 doc 写清两集合与 9 处 backstop 的关系。**判词“低”是对的**：漏改会 panic 而非静默，与 R5-04 的静默截断不同——那条要门，这条不要 |
+| R6-01 | **已修** | `f09bf373` | per-body 前提（`Sema.analyzeBody` 把表交出去并清空）写在计数器旁，因为它决定两条 `ice` 的语义 |
+| R6-03 | **已修**（注释） | `f09bf373` | ctx 豁免的散文改成“前提在 `emitSpawnCtx`”。**否决机器化**：`emitSpawnCtx` 无条件 `appendCall` 到同一个 `out`，机器检查等于复述它已由构造保证的事实 |
+| R6-25 | **已修** | `f09bf373` | `emitBody` 兜底补“为何拒绝名单里的 tag 不能走这条路”，并把 `check-tag-placement.py` 里那句 “the pass believes someone else will handle it, and nobody was told” 搬到现场 |
+
+测量插曲：要在 `Air.zig` 写“九处”，正则以 `\.\"z_\w+\"` 匹配时漏了 `@`，第一次数出 7 个；补上后
+确认 **8 处列 9 个**（六个后端 ＋ `Liveness` ×2 ＋ `Verify`）、`llvm.zig` 列 **6 个**（planted 三个有真臂）。
+`aarch64/Select.zig` 又是第三种形态（trailing comma ＋ `=> unreachable` 单独一行），需单独确认。
+
 R4-01 的删除证实了 §29 那条“能力死而不删”的判断：删掉之后没任何东西碎，`tag_count` 门把新旧
 数字对得清清楚楚，单元测试从断言一个不可能的状态变为断言一个真实的状态。
 

@@ -142,17 +142,17 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
-指纹 `ebd4c1f9ef74e4060ef482c967282d2663645507f49e3e687bdc40cedeb59bd9`
+指纹 `f277528e0e9c658c440957f681a912ba738ec60083cf5e5962619132276c4c85`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-25 P2 七条（判据不在现场，全改注释）：三个源码文件仅注释变动，重建后验收 **23 闸** 与
+zcall 54/54、mixed 6/6；二进制约等于前一笔（＋32 字节，注释不参与）。
+**fmt 口径**（重要）：一律用仓库根目录的 `./zig`（symlink 到 `work/zig-src/build/stage3/bin/zig`），
+**不能用宿主 `zig`**。fork 新增了 `z_fn`/`z_call` 两个关键字，宿主 0.15.2 的 fmt 会报四个假阳性
+（它想删掉 `@"z_call"` 这类合法标识符上的冗余引号），而 fork 的 fmt 对同样四个文件全过。
 2026-10-25 P1 六条（守卫补齐：`FrameLayout.audit` 等式、溢出即编译错、两处 `debug.assert` → `assertAlways`、
 三张 drain 表长度、comptime 事实搬进 comptime 块、terminator 新门）：`z_lower.zig` 那批四腿**全量**
 （正例 **558/558**、拒降 **70/70**、单元 **70/70**、探针 **12 ＋ 1 文档化崩溃**）；随后只加 `llvm.zig`
 注释与新门，重建后验收 **23 闸**（新门计入）与 ret 30/30、zcall 54/54；新门两份变异各自红。
-最后一次重建是紧凑化整理（长短断言改回单行、`drain_count` 局部变量、两个 message 缩短），
-仅字面量与排版变动。
-**fmt 口径**：一律用 `work/zig-src/build/stage3/bin/zig fmt`；宿主 0.15.2 的 `zig fmt` 会对
-`Air.zig`／`Sema.zig`／`print_zir.zig`／`z_lower.zig` 报假阳性（它想删 `@"z_call"` 的冗余引号，
-而 fork 的 fmt 全过）。本次触及的四个文件均已 fmt-clean。
 上一批 P0 四条（错误回溯注释、调试信息零位字段、结果位置标注、空版本元数据）：
 R5-01 纯注释（重建＋抽样）；R3-02 改 `llvm.zig` 后四腿全量；R2-02 改 `AstRlAnnotate` 后四腿全量
 并多跑 16 个 `zig-source-ast` 工具测试；R1-01 只改 `build.zig`（空串 exit 1 实测）。
