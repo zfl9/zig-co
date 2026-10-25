@@ -142,6 +142,11 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `cc892575849e5383ec2a750ac364b9cd7cdd5f627a2558dac6823b792ab507dc`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-25 `emitBody` 拆分：321 → **136 行**，嵌套 8 层 → **6 层**，七个大臂抽成方法；门
+`check-body-container-lockstep.py` 跟进一跳委托（变异验证过）。四腿 **558/558** ＋ **70/70 ＋ 23 闸** ＋ 12+1 ＋ 70/70。
+（上一水线 `8e4c3123ebe24b847dc1f16de1410f68318f45b12af479000ba3dc4726d8ea46`。）
 指纹 `8e4c3123ebe24b847dc1f16de1410f68318f45b12af479000ba3dc4726d8ea46`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-25 坏味道横扫（16 文件 113k 行，我们自己的代码两项全 0，含 `AstGen.zig`）＋ S4 判定
