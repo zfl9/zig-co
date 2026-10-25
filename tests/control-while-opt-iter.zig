@@ -7,7 +7,10 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn step(v: u32) u32 { _ = @yield(); return v + 1; }
+z_fn step(v: u32) u32 {
+    _ = @yield();
+    return v + 1;
+}
 z_fn worker() u32 {
     var it: ?u32 = 0;
     var hops: u32 = 0;

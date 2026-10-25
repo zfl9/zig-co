@@ -28,4 +28,3 @@ pub fn main() !void {
     }
     std.debug.print("ok switch-scalar-cross: {d}\n", .{got});
 }
-

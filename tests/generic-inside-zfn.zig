@@ -3,8 +3,13 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-fn twice(comptime T: type, v: T) T { return v * 2; }
-z_fn leaf(v: u32) u32 { _ = @yield(); return v; }
+fn twice(comptime T: type, v: T) T {
+    return v * 2;
+}
+z_fn leaf(v: u32) u32 {
+    _ = @yield();
+    return v;
+}
 z_fn worker() u32 {
     const a = twice(u32, 21);
     const b = z_call leaf(a);

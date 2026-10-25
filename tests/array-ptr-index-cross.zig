@@ -23,4 +23,3 @@ pub fn main() !void {
     }
     std.debug.print("ok array-ptr-index-cross: {d}\n", .{got});
 }
-

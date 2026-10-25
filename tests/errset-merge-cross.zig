@@ -30,4 +30,3 @@ pub fn main() !void {
     }
     std.debug.print("ok errset-merge-cross: {d}\n", .{got});
 }
-

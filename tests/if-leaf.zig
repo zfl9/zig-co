@@ -3,7 +3,10 @@
 // Status (Slice A landed): PASS, RUN=0 (true path: g=1 -> 101 through one yield; false path: g=1000
 // straight to done).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 z_fn leaf(c: bool, v: u32) u32 {

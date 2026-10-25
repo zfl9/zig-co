@@ -5,7 +5,9 @@ pub const ZTaskContext = struct {
 };
 // std.sort.block sorts an in-frame slice, rewrites it and reads across a suspend.
 // Expect: 16 (1*10+6).
-fn lt(_: void, a: u32, b: u32) bool { return a < b; }
+fn lt(_: void, a: u32, b: u32) bool {
+    return a < b;
+}
 z_fn job() u32 {
     var arr = [_]u32{ 4, 1, 3, 2 };
     std.sort.block(u32, &arr, {}, lt);
@@ -25,4 +27,3 @@ pub fn main() !void {
     }
     std.debug.print("ok sort-slice-cross: {d}\n", .{got});
 }
-

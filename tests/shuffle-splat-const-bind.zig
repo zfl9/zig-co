@@ -29,4 +29,3 @@ pub fn main() !void {
     }
     std.debug.print("ok shuffle-splat-cross: {d}\n", .{got});
 }
-

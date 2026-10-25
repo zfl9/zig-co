@@ -2,7 +2,10 @@
 // Expect (status quo): REJECT (plant-loop-nyi: loop_depth>0).
 // Target: PASS, RUN=0 (n=3: done after 3 yields, rv==6).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 
 z_fn leaf(n: u32) u32 {
     var i: u32 = 0;

@@ -24,4 +24,3 @@ pub fn main() !void {
     }
     std.debug.print("ok errname-int-cross: {d}\n", .{got});
 }
-

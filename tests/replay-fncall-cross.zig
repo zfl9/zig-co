@@ -6,7 +6,9 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-fn g(y: u32) u32 { return y * 2; }
+fn g(y: u32) u32 {
+    return y * 2;
+}
 z_fn job() u32 {
     var x: u32 = 1;
     const v = g(x);

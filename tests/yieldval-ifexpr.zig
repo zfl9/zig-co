@@ -4,7 +4,10 @@
 // Structure: the br use point is inside the arm (R region, correct); the outside use is the
 // container result (an ordinary scalar spill, correct), so no garbage can be read.
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = u32;
+};
 
 z_fn leaf(n: u32) u32 {
     const v = if (n > 0) @yield() else 0;

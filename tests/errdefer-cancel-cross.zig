@@ -4,7 +4,10 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 var cleaned: bool = false;
-z_fn faily() anyerror!u32 { _ = @yield(); return error.Boom; }
+z_fn faily() anyerror!u32 {
+    _ = @yield();
+    return error.Boom;
+}
 z_fn worker() anyerror!u32 {
     errdefer cleaned = true;
     const v = try z_call faily();

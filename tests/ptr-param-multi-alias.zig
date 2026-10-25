@@ -19,7 +19,7 @@ z_fn swap(a: *u32, b: *u32) u32 {
 z_fn same_target(p1: *u32, p2: *u32) u32 {
     _ = @yield();
     p1.* += 1;
-    p2.* += 10;  // alias: the same target
+    p2.* += 10; // alias: the same target
     return p1.*;
 }
 

@@ -4,7 +4,10 @@
 // the reject point is only in the pass (z_call whole-function TODO). PASS after keep-body (the
 // error return goes through the ret rewrite done path).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = anyerror!u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = anyerror!u32;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

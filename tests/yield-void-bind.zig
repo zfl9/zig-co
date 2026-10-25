@@ -15,6 +15,9 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, job, .{});
     while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 5) { std.debug.print("FAIL yield-void-bind: {d}\n", .{rt.state.done}); return error.SnapshotViolation; }
+    if (rt.state.done != 5) {
+        std.debug.print("FAIL yield-void-bind: {d}\n", .{rt.state.done});
+        return error.SnapshotViolation;
+    }
     std.debug.print("ok yield-void-bind: {d}\n", .{rt.state.done});
 }

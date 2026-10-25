@@ -23,4 +23,3 @@ pub fn main() !void {
     }
     std.debug.print("ok bitrev-byteswap-cross: {d}\n", .{got});
 }
-

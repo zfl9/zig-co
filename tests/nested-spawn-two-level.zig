@@ -36,6 +36,9 @@ pub fn main() !void {
     const rt = try @spawn(gpa, mid, .{gpa});
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = try rt.state.done;
-    if (got != 111) { std.debug.print("FAIL p01: got {d} want 111\n", .{got}); return error.SnapshotViolation; }
+    if (got != 111) {
+        std.debug.print("FAIL p01: got {d} want 111\n", .{got});
+        return error.SnapshotViolation;
+    }
     std.debug.print("ok p01: {d}\n", .{got});
 }

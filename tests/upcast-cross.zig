@@ -35,4 +35,3 @@ pub fn main() !void {
     }
     std.debug.print("ok upcast-cross: {d}\n", .{got});
 }
-

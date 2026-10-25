@@ -7,8 +7,12 @@ pub const ZTaskContext = struct {
 // Expect: the normal 42.
 const F = *const fn (u32) u32;
 var use_dbl: bool = true;
-fn dbl(x: u32) u32 { return x * 2; }
-fn inc(x: u32) u32 { return x + 1; }
+fn dbl(x: u32) u32 {
+    return x * 2;
+}
+fn inc(x: u32) u32 {
+    return x + 1;
+}
 z_fn job() u32 {
     var fp: F = undefined;
     if (use_dbl) fp = dbl else fp = inc; // The branch is chosen at runtime (a global var prevents folding)

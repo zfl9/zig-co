@@ -14,7 +14,7 @@ z_fn worker(n: u32, p: Point, b: bool) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{2, Point{ .x = 10, .y = 20 }, true});
+    const rt = try @spawn(alloc, worker, .{ 2, Point{ .x = 10, .y = 20 }, true });
     // One suspension; drive exactly to completion (the original second resume re-drove).
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 33) return error.ValueMismatch;

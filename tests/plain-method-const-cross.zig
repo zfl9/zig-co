@@ -11,7 +11,12 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-const S = struct { v: u32, fn get(self: S) u32 { return self.v; } };
+const S = struct {
+    v: u32,
+    fn get(self: S) u32 {
+        return self.v;
+    }
+};
 z_fn job() u32 {
     const s: S = .{ .v = 5 };
     const x = s.get();

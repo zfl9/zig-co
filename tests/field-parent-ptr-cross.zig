@@ -25,4 +25,3 @@ pub fn main() !void {
     }
     std.debug.print("ok field-parent-ptr-cross: {d}\n", .{got});
 }
-

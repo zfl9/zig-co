@@ -3,7 +3,10 @@
 // done payload == 1 and g == 10001 (the defer ran; hand-computed value confirmed by the run).
 // Target (keep-body): PASS, RUN=0 (done payload == 1 and g == 10001; the defer must run).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

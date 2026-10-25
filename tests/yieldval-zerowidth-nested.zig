@@ -3,7 +3,10 @@
 // Expect: PASS, RUN=0 (k=1 -> resume(.{}) -> done(7)).
 const std = @import("std");
 const U = struct {};
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = U; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = U;
+};
 
 z_fn leaf(k: u32) u32 {
     const v = if (k > 0) @yield() else U{};

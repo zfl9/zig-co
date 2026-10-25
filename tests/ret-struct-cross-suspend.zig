@@ -20,7 +20,8 @@ pub fn main() !void {
     const rt = try @spawn(gpa, job, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done.a != 3 or rt.state.done.b != 4) {
-        std.debug.print("FAIL p02: got {any}\n", .{rt.state.done}); return error.SnapshotViolation;
+        std.debug.print("FAIL p02: got {any}\n", .{rt.state.done});
+        return error.SnapshotViolation;
     }
     std.debug.print("ok p02: {d},{d}\n", .{ rt.state.done.a, rt.state.done.b });
 }

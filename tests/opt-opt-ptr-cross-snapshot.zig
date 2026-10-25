@@ -25,4 +25,3 @@ pub fn main() !void {
     }
     std.debug.print("ok opt-opt-ptr-cross: {d}\n", .{got});
 }
-

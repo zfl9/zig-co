@@ -16,7 +16,7 @@ z_fn leaf(v: u32) u32 {
 }
 z_fn worker() u32 {
     defer std.debug.print("d1 ", .{});
-    var a: u32 = z_call leaf(1);   // suspend point 1 (leaf's first suspend is consumed by @spawn)
+    var a: u32 = z_call leaf(1); // suspend point 1 (leaf's first suspend is consumed by @spawn)
     _ = &a;
     defer std.debug.print("d2 ", .{});
     // suspend point 2; b does not cross a suspend (used directly in the return)

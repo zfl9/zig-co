@@ -31,4 +31,3 @@ pub fn main() !void {
     }
     std.debug.print("ok crypto-random-cross: {d}\n", .{got});
 }
-

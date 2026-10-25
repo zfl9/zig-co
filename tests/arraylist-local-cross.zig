@@ -6,7 +6,10 @@ pub const ZTaskContext = struct {
 // ArrayList append across a suspend (the list itself lives on the stack -- pointer stability is
 // guaranteed by the allocator). The `try` on each append is what reaches the tail of an error
 // road that suspends in the middle, so the case pins the sum the appends actually carried.
-z_fn leaf(v: u32) u32 { _ = @yield(); return v * 10; }
+z_fn leaf(v: u32) u32 {
+    _ = @yield();
+    return v * 10;
+}
 // The spec's z-element classification forbids mixing z_call and @yield in one body, so the bare
 // suspension this case was written with becomes a call into this leaf: the leaf owns the parking,
 // the station connects.

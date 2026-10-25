@@ -3,7 +3,10 @@
 // Expect: PASS, RUN=0 (out == 5+1111, the same leaf-side semantics as loc1b; a single leaf here g:
 // 0->1->11, x=5, out=16).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = void; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = void;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 z_fn leaf(out: *u32) void {

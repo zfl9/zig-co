@@ -3,7 +3,10 @@ pub const ZTaskContext = struct {
     pub const Result = error{ BadA, BadB }!u16;
     pub const ResumeArg = struct {};
 };
-z_fn which(take_first: bool) []const u8 { _ = @yield(); return if (take_first) "alpha" else "beta"; }
+z_fn which(take_first: bool) []const u8 {
+    _ = @yield();
+    return if (take_first) "alpha" else "beta";
+}
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
 // inferred set works in a z_fn too (tests/zfn-inferred-errset-fs-write.zig).
 // The spec's z-element classification forbids mixing z_call and @yield in one body: the bare

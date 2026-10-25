@@ -6,10 +6,17 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 { _ = @yield(); return v + 100; }
+z_fn leaf(v: u32) u32 {
+    _ = @yield();
+    return v + 100;
+}
 z_fn worker(n: ?u32) u32 {
     var r: u32 = 0;
-    if (n) |v| { r = z_call leaf(v); } else { r = 9; }
+    if (n) |v| {
+        r = z_call leaf(v);
+    } else {
+        r = 9;
+    }
     const w = n orelse 3;
     return r + w;
 }

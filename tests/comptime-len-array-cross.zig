@@ -10,7 +10,9 @@ pub const ZTaskContext = struct {
 };
 // A compile-time-evaluated array length (blen(4)) across a suspend.
 // Expect: 42.
-fn blen(n: u32) u32 { return n * 2; }
+fn blen(n: u32) u32 {
+    return n * 2;
+}
 z_fn job() u32 {
     var buf: [blen(4)]u32 = [_]u32{0} ** 8;
     buf[3] = 42;
@@ -28,4 +30,3 @@ pub fn main() !void {
     }
     std.debug.print("ok comptime-len-array-cross: {d}\n", .{got});
 }
-

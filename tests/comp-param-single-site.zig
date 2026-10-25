@@ -22,7 +22,7 @@ z_fn comp(x: u32) void {
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const t = try @spawn(gpa.allocator(), comp, .{ @as(u32, 41) });
+    const t = try @spawn(gpa.allocator(), comp, .{@as(u32, 41)});
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

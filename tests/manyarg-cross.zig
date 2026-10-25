@@ -20,4 +20,3 @@ pub fn main() !void {
     }
     std.debug.print("ok manyarg-cross: {d}\n", .{got});
 }
-

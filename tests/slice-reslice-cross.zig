@@ -25,4 +25,3 @@ pub fn main() !void {
     }
     std.debug.print("ok slice-reslice-cross: {d}\n", .{got});
 }
-

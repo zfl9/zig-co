@@ -36,6 +36,9 @@ pub fn main() !void {
     const rc = try @spawn(gpa, consumer, .{});
     while (rp.state == .yielded) @resume(rp, .{});
     while (rc.state == .yielded) @resume(rc, .{});
-    if (rc.state.done != 100) { std.debug.print("FAIL spin-handshake: {d}\n", .{rc.state.done}); return error.SnapshotViolation; }
+    if (rc.state.done != 100) {
+        std.debug.print("FAIL spin-handshake: {d}\n", .{rc.state.done});
+        return error.SnapshotViolation;
+    }
     std.debug.print("ok spin-handshake: {d}\n", .{rc.state.done});
 }

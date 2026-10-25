@@ -8,11 +8,24 @@ pub const ZTaskContext = struct {
 };
 
 const Big = struct {
-    a: u64, b: u64, c: u64, d: u64,
-    e: u64, f: u64, g: u64, h: u64,
-    i: u64, j: u64, k: u64, l: u64,
-    m: u64, n: u64, o: u64, p: u64,
-    q: u64, r: u64,
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+    e: u64,
+    f: u64,
+    g: u64,
+    h: u64,
+    i: u64,
+    j: u64,
+    k: u64,
+    l: u64,
+    m: u64,
+    n: u64,
+    o: u64,
+    p: u64,
+    q: u64,
+    r: u64,
 };
 
 z_fn bigsum(v: Big) u64 {
@@ -25,9 +38,24 @@ pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const big = Big{
-        .a = 1, .b = 2, .c = 3, .d = 4, .e = 5, .f = 6, .g = 7, .h = 8,
-        .i = 9, .j = 10, .k = 11, .l = 12, .m = 13, .n = 14, .o = 15, .p = 16,
-        .q = 17, .r = 18,
+        .a = 1,
+        .b = 2,
+        .c = 3,
+        .d = 4,
+        .e = 5,
+        .f = 6,
+        .g = 7,
+        .h = 8,
+        .i = 9,
+        .j = 10,
+        .k = 11,
+        .l = 12,
+        .m = 13,
+        .n = 14,
+        .o = 15,
+        .p = 16,
+        .q = 17,
+        .r = 18,
     };
     const rt = try @spawn(gpa, bigsum, .{big});
     while (rt.state == .yielded) @resume(rt, .{});

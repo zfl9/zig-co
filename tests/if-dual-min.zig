@@ -2,7 +2,10 @@
 // Status (split frozen, A will finish): REJECT (multi-suspend gate).
 // Target (A): PASS, RUN=0 (v=5: yield -> ret=7; v=0: yield -> ret=9).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 
 z_fn leaf(v: u32) u32 {
     if (v > 0) {

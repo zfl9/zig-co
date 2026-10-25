@@ -6,7 +6,9 @@ pub const ZTaskContext = struct {
 // plain boundaries inside a z_fn plus an anytype generic.
 // Inside a z_fn, call a plain helper in the same segment, then @yield and use the anytype generic
 // result; verifies that the plain boundary and dedup do not interfere.
-fn plainHelper(x: u32) u32 { return x * 2; }
+fn plainHelper(x: u32) u32 {
+    return x * 2;
+}
 z_fn leafAdd(a: u32, b: u32) u32 {
     // Pseudo-instruction required of a z_fn body (this helper is the chain's leaf).
     _ = @yield();

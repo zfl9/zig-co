@@ -21,7 +21,7 @@ pub fn main() !void {
         return error.SnapshotViolation;
     } else |e| {
         if (e != error.Trigger or g_ev != 100) {
-            std.debug.print("FAIL errdefer-cross: e={s} g_ev={d}\n", .{@errorName(e), g_ev});
+            std.debug.print("FAIL errdefer-cross: e={s} g_ev={d}\n", .{ @errorName(e), g_ev });
             return error.SnapshotViolation;
         }
         std.debug.print("ok errdefer-cross: err propagated, g_ev={d}\n", .{g_ev});

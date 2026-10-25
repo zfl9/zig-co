@@ -5,7 +5,10 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // Format string construction across a suspend (a real async IO scenario: building a message in two segments)
-z_fn leaf(v: u32) u32 { _ = @yield(); return v; }
+z_fn leaf(v: u32) u32 {
+    _ = @yield();
+    return v;
+}
 // The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (z_call
 // only connects; the leaf owns the parking).

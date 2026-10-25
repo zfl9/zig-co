@@ -10,7 +10,9 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-fn plain(v: u32) u32 { return v + 1; }
+fn plain(v: u32) u32 {
+    return v + 1;
+}
 z_fn mid(n: u32) u32 {
     var sum: u32 = 0;
     var i: u32 = 0;

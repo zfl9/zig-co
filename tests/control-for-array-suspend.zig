@@ -7,7 +7,10 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 { _ = @yield(); return v * 2; }
+z_fn leaf(v: u32) u32 {
+    _ = @yield();
+    return v * 2;
+}
 // The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (z_call
 // only connects; the leaf owns the parking).

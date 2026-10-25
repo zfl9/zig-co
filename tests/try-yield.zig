@@ -2,7 +2,10 @@
 // Expect (flatten status quo): REJECT (try/try_cold land in the deny-list, whole-function TODO).
 // Target (keep-body): PASS, RUN=0 (with v=5 done payload == 100, hand-computed, pending run verification).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 fn fallible(v: u32) !u32 {

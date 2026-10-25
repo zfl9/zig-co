@@ -4,7 +4,10 @@
 // Numeric: inner R=7; leafB tail g=1111; 7+1000+1111=2118.
 // Expect: link succeeds, RUN=0 (done payload == 2118).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 z_fn inner() u32 {

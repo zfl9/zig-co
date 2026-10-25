@@ -7,12 +7,19 @@ pub const ZTaskContext = struct {
 // across the suspend. The prong that returns an error takes a different road out of the
 // dispatch, so the arm's tail is that prong's own terminal. Expect 3*(4+8) = 36.
 const Ev = union(enum) { inc: u32, nop };
-z_fn leaf(v: u32) u32 { _ = @yield(); return v * 3; }
+z_fn leaf(v: u32) u32 {
+    _ = @yield();
+    return v * 3;
+}
 z_fn worker(e: Ev) u32 {
     var r: u32 = 0;
     switch (e) {
-        .inc => |x| { r = z_call leaf(x); },
-        .nop => { r = 7; },
+        .inc => |x| {
+            r = z_call leaf(x);
+        },
+        .nop => {
+            r = 7;
+        },
     }
     const out = z_call leaf(r);
     return out;

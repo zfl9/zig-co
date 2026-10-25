@@ -22,6 +22,9 @@ pub fn main() !void {
     const rt = try @spawn(gpa.allocator(), worker, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     // i=0: v=1 sum=1 yield 1->2; i=1: v=2 sum=4 yield 6; i=2: v=3 sum=9 yield 12
-    if (rt.state.done != 12) { std.debug.print("FAIL inlinefor-comptime-var: {d}\n", .{rt.state.done}); return error.InlineForComptimeVarFail; }
+    if (rt.state.done != 12) {
+        std.debug.print("FAIL inlinefor-comptime-var: {d}\n", .{rt.state.done});
+        return error.InlineForComptimeVarFail;
+    }
     std.debug.print("ok inlinefor-comptime-var: {d}\n", .{rt.state.done});
 }

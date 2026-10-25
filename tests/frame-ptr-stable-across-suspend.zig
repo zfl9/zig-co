@@ -14,13 +14,16 @@ z_fn job() u32 {
     const p: *u32 = &v;
     _ = @yield();
     p.* = 9;
-    return v;  // Writing through the in-frame pointer, v reads back 9
+    return v; // Writing through the in-frame pointer, v reads back 9
 }
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, job, .{});
     while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 9) { std.debug.print("FAIL frame-ptr-stable: {d}\n", .{rt.state.done}); return error.SnapshotViolation; }
+    if (rt.state.done != 9) {
+        std.debug.print("FAIL frame-ptr-stable: {d}\n", .{rt.state.done});
+        return error.SnapshotViolation;
+    }
     std.debug.print("ok frame-ptr-stable: {d}\n", .{rt.state.done});
 }

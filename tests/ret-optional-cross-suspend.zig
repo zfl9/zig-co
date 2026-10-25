@@ -15,10 +15,19 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, job, .{true});
     while (rt.state == .yielded) @resume(rt, .{});
-    const v = rt.state.done orelse { std.debug.print("FAIL ret-optional: null\n", .{}); return error.SnapshotViolation; };
-    if (v != 42) { std.debug.print("FAIL ret-optional: {d}\n", .{v}); return error.SnapshotViolation; }
+    const v = rt.state.done orelse {
+        std.debug.print("FAIL ret-optional: null\n", .{});
+        return error.SnapshotViolation;
+    };
+    if (v != 42) {
+        std.debug.print("FAIL ret-optional: {d}\n", .{v});
+        return error.SnapshotViolation;
+    }
     const rt2 = try @spawn(gpa, job, .{false});
     while (rt2.state == .yielded) @resume(rt2, .{});
-    if (rt2.state.done != null) { std.debug.print("FAIL ret-optional: expected null\n", .{}); return error.SnapshotViolation; }
+    if (rt2.state.done != null) {
+        std.debug.print("FAIL ret-optional: expected null\n", .{});
+        return error.SnapshotViolation;
+    }
     std.debug.print("ok ret-optional: {d} + null\n", .{v});
 }

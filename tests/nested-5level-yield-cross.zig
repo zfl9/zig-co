@@ -16,11 +16,31 @@ z_fn leaf(x: u32) u32 {
 z_fn yield_leaf() void {
     _ = @yield();
 }
-z_fn l4(x: u32) u32 { const r = z_call leaf(x); _ = z_call yield_leaf(); return r; }
-z_fn l3(x: u32) u32 { const r = z_call l4(x); _ = z_call yield_leaf(); return r; }
-z_fn l2(x: u32) u32 { const r = z_call l3(x); _ = z_call yield_leaf(); return r; }
-z_fn l1(x: u32) u32 { const r = z_call l2(x); _ = z_call yield_leaf(); return r; }
-z_fn worker(x: u32) u32 { const r = z_call l1(x); _ = z_call yield_leaf(); return r; }
+z_fn l4(x: u32) u32 {
+    const r = z_call leaf(x);
+    _ = z_call yield_leaf();
+    return r;
+}
+z_fn l3(x: u32) u32 {
+    const r = z_call l4(x);
+    _ = z_call yield_leaf();
+    return r;
+}
+z_fn l2(x: u32) u32 {
+    const r = z_call l3(x);
+    _ = z_call yield_leaf();
+    return r;
+}
+z_fn l1(x: u32) u32 {
+    const r = z_call l2(x);
+    _ = z_call yield_leaf();
+    return r;
+}
+z_fn worker(x: u32) u32 {
+    const r = z_call l1(x);
+    _ = z_call yield_leaf();
+    return r;
+}
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{5});

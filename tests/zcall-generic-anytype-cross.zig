@@ -19,6 +19,9 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{});
     while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 7) { std.debug.print("FAIL zcall-generic-anytype: {d}\n", .{rt.state.done}); return error.ZCallGenericAnytypeFail; }
+    if (rt.state.done != 7) {
+        std.debug.print("FAIL zcall-generic-anytype: {d}\n", .{rt.state.done});
+        return error.ZCallGenericAnytypeFail;
+    }
     std.debug.print("ok zcall-generic-anytype: {d}\n", .{rt.state.done});
 }

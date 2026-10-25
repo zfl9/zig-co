@@ -35,4 +35,3 @@ pub fn main() !void {
     }
     std.debug.print("ok int-ptr-roundtrip-cross: {d}\n", .{got});
 }
-

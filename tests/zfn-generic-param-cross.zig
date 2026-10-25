@@ -18,7 +18,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const arr = [_]u8{ 1, 2, 3 };
-    const rt = try @spawn(alloc, gen, .{u8, &arr});
+    const rt = try @spawn(alloc, gen, .{ u8, &arr });
     while (rt.state == .yielded) @resume(rt, .{});
     // Generic instance semantics: len of []const u8 = 3
     if (rt.state.done != 3) return error.GenericResultMismatch;

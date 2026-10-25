@@ -7,7 +7,9 @@ pub const ZTaskContext = struct {
 // -- once the frame-slot mechanism
 // is restored, address-taking and re-derived references produce a new pointer (no leftover from the
 // entry segment). Value assertion: 20.
-fn use_ptr(p: *u32) u32 { return p.*; }
+fn use_ptr(p: *u32) u32 {
+    return p.*;
+}
 z_fn worker() u32 {
     var i: u32 = 10;
     _ = @yield();

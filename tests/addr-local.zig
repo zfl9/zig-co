@@ -4,7 +4,10 @@
 // including the copy a station argument carries, so the suspended half reads what the first half
 // wrote. RUN=0 (done payload == 16: 5+1+10, hand-computed).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 
 z_fn leaf(p: *u32) void {
     p.* += 1;

@@ -20,7 +20,8 @@ pub fn main() !void {
     const rt = try @spawn(gpa, fill, .{ &buf, @as(usize, 8) });
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 8 or buf[7] != 14) {
-        std.debug.print("FAIL comptime-const-arg: {d} {d}\n", .{ rt.state.done, buf[7] }); return error.SnapshotViolation;
+        std.debug.print("FAIL comptime-const-arg: {d} {d}\n", .{ rt.state.done, buf[7] });
+        return error.SnapshotViolation;
     }
     std.debug.print("ok comptime-const-arg: {d} {d}\n", .{ rt.state.done, buf[7] });
 }

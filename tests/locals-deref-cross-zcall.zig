@@ -3,7 +3,10 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf() u32 { _ = @yield(); return 3; }
+z_fn leaf() u32 {
+    _ = @yield();
+    return 3;
+}
 z_fn worker() u32 {
     var x: u32 = 10;
     const p: *u32 = &x;

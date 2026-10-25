@@ -23,4 +23,3 @@ pub fn main() !void {
     }
     std.debug.print("ok big-union-cross: {d}\n", .{got});
 }
-

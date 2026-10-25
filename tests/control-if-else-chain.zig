@@ -3,7 +3,14 @@ pub const ZTaskContext = struct {
     pub const Result = error{}!u8;
     pub const ResumeArg = struct {};
 };
-z_fn grade(s: u32) []const u8 { _ = @yield(); return switch (s) { 0...59 => "F", 60...89 => "B", else => "A" }; }
+z_fn grade(s: u32) []const u8 {
+    _ = @yield();
+    return switch (s) {
+        0...59 => "F",
+        60...89 => "B",
+        else => "A",
+    };
+}
 // The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (z_call
 // only connects; the leaf owns the parking).

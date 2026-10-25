@@ -4,7 +4,10 @@
 // g trace: leafA head 1 -> tail 11; leafB(100) head 111 -> tail 1111; done = 7+1111=1118.
 // Expect: link succeeds, RUN=0 (done payload == 1118).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 z_fn leafA() void {

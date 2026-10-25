@@ -10,7 +10,10 @@
 //   iteration 3 base=48, stop -> return 47
 const std = @import("std");
 const Ev = union(enum) { tick: u32, stop: void };
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = Ev; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = Ev;
+};
 
 z_fn loop() u32 {
     var n: u32 = 0;
@@ -40,7 +43,7 @@ pub fn main() !void {
         .yielded => {},
         else => return error.NotYielded3,
     }
-    @resume(t, .{.stop = {}});
+    @resume(t, .{ .stop = {} });
     switch (t.state) {
         .done => |v| {
             if (v != 47) return error.BadRes;

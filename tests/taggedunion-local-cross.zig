@@ -6,7 +6,10 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 { _ = @yield(); return v; }
+z_fn leaf(v: u32) u32 {
+    _ = @yield();
+    return v;
+}
 const St = union(enum) {
     num: u32,
     pair: struct { a: u32, b: u32 },

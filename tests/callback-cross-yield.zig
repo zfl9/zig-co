@@ -7,7 +7,9 @@ pub const ZTaskContext = struct {
 // Inside a z_fn, const cb = S.f is bound, then @yield, then a call; verifies function pointers and
 // container methods across segments through a frame slot.
 const S = struct {
-    fn add(a: u32, b: u32) u32 { return a + b; }
+    fn add(a: u32, b: u32) u32 {
+        return a + b;
+    }
 };
 z_fn worker() u32 {
     const cb = S.add;

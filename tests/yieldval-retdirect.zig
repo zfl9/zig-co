@@ -2,7 +2,10 @@
 // edge (res_store must sync the new rejoin-arm keys).
 // Expect: PASS, RUN=0 (resume(41) -> done(41)).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = u32;
+};
 
 z_fn leaf() u32 {
     const v = @yield();

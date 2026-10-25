@@ -20,12 +20,12 @@ z_fn yield_leaf() void {
     _ = @yield();
 }
 z_fn parent() u32 {
-    var acc: u32 = 100;         // frame locals slot (across a suspend)
+    var acc: u32 = 100; // frame locals slot (across a suspend)
     const r1 = z_call leaf_a(10); // the z_call result is bound first (it does not cross)
     acc += r1; // 111 (the acc read is after the z_call, it does not cross a suspend)
     _ = z_call yield_leaf(); // suspend (acc crosses the suspend: a frame slot)
     const r2 = z_call leaf_b(20);
-    acc += r2;                  // 151
+    acc += r2; // 151
     return acc;
 }
 pub fn main() !void {

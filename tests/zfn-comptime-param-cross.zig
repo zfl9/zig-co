@@ -23,11 +23,11 @@ z_fn mixed(comptime T: type, comptime base: T, v: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, rep, .{3, 5});
+    const rt = try @spawn(alloc, rep, .{ 3, 5 });
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 15) return error.ComptimeValueMismatch;
     // A mixed shape: comptime type + comptime value + runtime value on the same fn
-    const rt2 = try @spawn(alloc, mixed, .{u8, 100, 55});
+    const rt2 = try @spawn(alloc, mixed, .{ u8, 100, 55 });
     while (rt2.state == .yielded) @resume(rt2, .{});
     if (rt2.state.done != 155) return error.MixedComptimeMismatch;
 }

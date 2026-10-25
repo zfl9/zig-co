@@ -35,8 +35,8 @@ pub fn main() !void {
     // to completion (re-driving done is UB; the original extra resumes re-drove).
     while (rt1.state == .yielded) @resume(rt1, .{});
     while (rt2.state == .yielded) @resume(rt2, .{});
-        std.debug.print("VAL[rt1]={d}\n", .{rt1.state.done});
-if (rt1.state.done != 10) return error.ValueMismatch1;
-        std.debug.print("VAL[rt2]={d}\n", .{rt2.state.done});
-if (rt2.state.done != 20) return error.ValueMismatch2;
+    std.debug.print("VAL[rt1]={d}\n", .{rt1.state.done});
+    if (rt1.state.done != 10) return error.ValueMismatch1;
+    std.debug.print("VAL[rt2]={d}\n", .{rt2.state.done});
+    if (rt2.state.done != 20) return error.ValueMismatch2;
 }

@@ -7,7 +7,11 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const E = error{ TooBig, TooSmall };
-z_fn maybe(v: u32) E!u32 { _ = @yield(); if (v > 10) return error.TooBig; return v; }
+z_fn maybe(v: u32) E!u32 {
+    _ = @yield();
+    if (v > 10) return error.TooBig;
+    return v;
+}
 // The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (z_call
 // only connects; the leaf owns the parking).

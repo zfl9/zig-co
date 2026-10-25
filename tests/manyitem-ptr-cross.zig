@@ -23,4 +23,3 @@ pub fn main() !void {
     }
     std.debug.print("ok manyitem-ptr-cross: {d}\n", .{got});
 }
-

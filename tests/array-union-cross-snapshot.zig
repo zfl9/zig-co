@@ -27,4 +27,3 @@ pub fn main() !void {
     }
     std.debug.print("ok array-union-cross: {d}\n", .{got});
 }
-

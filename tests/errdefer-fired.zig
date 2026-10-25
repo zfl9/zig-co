@@ -7,7 +7,10 @@
 // 5001 would require t2's leaf not to run, contradicting the task model (the "pending run
 // verification" was never checked; the run shows t2done g=5002).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = anyerror!u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = anyerror!u32;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

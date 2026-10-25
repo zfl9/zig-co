@@ -24,6 +24,9 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, job, .{});
     while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 9) { std.debug.print("FAIL selfref-ptr: {d}\n", .{rt.state.done}); return error.SnapshotViolation; }
+    if (rt.state.done != 9) {
+        std.debug.print("FAIL selfref-ptr: {d}\n", .{rt.state.done});
+        return error.SnapshotViolation;
+    }
     std.debug.print("ok selfref-ptr: {d}\n", .{rt.state.done});
 }

@@ -2,7 +2,10 @@
 // passing through.
 // Expect: PASS, RUN=0 (k=9 -> suspend -> resume -> done(101), g=100; k=1 -> straight to done(11), g=10).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = u32;
+};
 var g: u32 = 0;
 
 z_fn leaf(k: u32) u32 {

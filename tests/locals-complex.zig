@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // Nested array [2][3]u32: array_type(2, array_type(3, u32)) -- the elem instruction resolves
 // recursively and lazily
 // ?u32: optional_type--*const u32: ptr_type--E!u32: error_union_type
-const Err = error{ Bad };
+const Err = error{Bad};
 z_fn worker() u32 {
     var grid: [2][3]u32 = .{ .{ 1, 2, 3 }, .{ 4, 5, 6 } };
     const opt: ?u32 = 7;

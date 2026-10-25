@@ -13,7 +13,9 @@ pub const ZTaskContext = struct {
 fn Wrap(comptime T: type) type {
     return struct {
         v: T,
-        fn get(self: @This()) T { return self.v; }
+        fn get(self: @This()) T {
+            return self.v;
+        }
     };
 }
 z_fn job() u32 {

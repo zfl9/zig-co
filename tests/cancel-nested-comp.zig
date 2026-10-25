@@ -4,7 +4,10 @@
 // returns naturally -> the done join sees
 // canceling -> inner rewinds (ret 7 never runs, the following leafB never runs); end state canceled, g==11.
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
 var g: u32 = 0;
 
 z_fn leafA() void {

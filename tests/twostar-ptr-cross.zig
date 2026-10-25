@@ -24,4 +24,3 @@ pub fn main() !void {
     }
     std.debug.print("ok twostar-ptr-cross: {d}\n", .{got});
 }
-

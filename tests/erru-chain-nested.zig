@@ -24,7 +24,7 @@ z_fn yield_leaf() void {
 }
 z_fn handler(id: u32) E!u32 {
     _ = z_call yield_leaf();
-    const v = try z_call fetch(id);  // error propagation
+    const v = try z_call fetch(id); // error propagation
     return v + 1;
 }
 

@@ -2,7 +2,10 @@
 // common state-machine shape).
 // Expect: PASS, RUN=0 (k=1 -> 3 resumes -> done(3); k=0 -> straight to done(3), no suspend).
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = u32;
+};
 
 z_fn leaf(k: u32) u32 {
     var i: u32 = 0;

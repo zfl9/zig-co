@@ -40,4 +40,3 @@ pub fn main() !void {
     }
     std.debug.print("ok comptime-if-cross: {d}\n", .{got});
 }
-

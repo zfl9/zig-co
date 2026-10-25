@@ -25,4 +25,3 @@ pub fn main() !void {
     }
     std.debug.print("ok extern-struct-cross: {d}\n", .{got});
 }
-

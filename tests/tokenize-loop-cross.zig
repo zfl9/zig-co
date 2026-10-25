@@ -27,4 +27,3 @@ pub fn main() !void {
     }
     std.debug.print("ok tokenize-loop-cross: {d}\n", .{got});
 }
-
