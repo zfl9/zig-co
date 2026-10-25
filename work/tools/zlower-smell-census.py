@@ -19,6 +19,16 @@ Sections and what counts:
   duplication  function pairs whose 4-gram token sets overlap (Jaccard >= threshold). Token
             grams catch structural copies that a line-set comparison misses when statements are
             reordered; a container and its method overlap by construction, which the tool says
+  small copies  the same measure restricted to bodies of 4-11 lines, which the section above
+            filters out. A five-line lookup written twice is invisible to the 12-line floor and
+            invisible to a reader, because neither copy looks worth abstracting
+  orphan docs  a field carrying a doc block of 10+ lines with no blank `///` in it. A field doc
+            is one to three lines; ten unbroken lines on `body` means the docs of several fields
+            were left behind when those fields moved, and they now describe nothing. Raising the
+            floor past 10 keeps whole-paragraph field docs (`unreported_ref`) out of the report
+  abbreviations  how often a short spelling and its full form both appear (`opt_` vs `optional_`,
+            `idx` vs `index`). Both sides being common is the finding; one side being universal
+            is not
 
 Usage:
   python3 work/tools/zlower-smell-census.py                 # default: work/zig-src/src/z_lower.zig
@@ -256,6 +266,87 @@ def main() -> int:
     for jaccard, n1, l1, n2, l2 in pairs[: args.top]:
         print(f"  {jaccard:.2f}  {n1}(L{l1})  <->  {n2}(L{l2})")
     print("  (a container and its own method overlap by construction: the method's body is a subset)")
+
+    # Small copies: the section above drops anything under 12 lines, which is exactly where a
+    # duplicated lookup hides -- neither copy is long enough to look worth abstracting.
+    small = []
+    for f in fns:
+        body = masked[f["body"][0] : f["body"][1]]
+        count = len(body.strip().splitlines())
+        if not 4 <= count <= 11:
+            continue
+        toks = re.findall(r"[A-Za-z_]\w*|\.\w+|[{}()\[\];,.:=<>!&|+\-*/%@]", body)
+        small.append((f["name"], f["line"], set(tuple(toks[i : i + 4]) for i in range(len(toks) - 3))))
+    narrow = []
+    for (n1, l1, g1), (n2, l2, g2) in itertools.combinations(small, 2):
+        if not g1 or not g2:
+            continue
+        jaccard = len(g1 & g2) / len(g1 | g2)
+        if jaccard >= 0.8:
+            narrow.append((jaccard, n1, l1, n2, l2))
+    narrow.sort(reverse=True)
+    print(f"\n== small copies: {len(narrow)} pairs of 4-11 line bodies with 4-gram Jaccard >= 0.80 ==")
+    for jaccard, n1, l1, n2, l2 in narrow[: args.top]:
+        print(f"  {jaccard:.2f}  {n1}(L{l1})  <->  {n2}(L{l2})")
+
+    # Orphan docs: a field doc that runs long without a blank `///` means several sections were
+    # glued together when the fields they described moved away.
+    field_line = re.compile(r"^\s{4}[a-z_]\w*\s*:\s*\S")
+    orphans = []
+    i = 0
+    while i < len(lines):
+        if lines[i].lstrip().startswith("///"):
+            start = i
+            while i < len(lines) and lines[i].lstrip().startswith("///"):
+                i += 1
+            block = lines[start:i]
+            blank = sum(1 for b in block if b.strip() == "///")
+            target = lines[i] if i < len(lines) else ""
+            if len(block) >= 10 and blank == 0 and field_line.match(target):
+                orphans.append((len(block), start + 1, target.strip()))
+        else:
+            i += 1
+    print(f"\n== orphan docs: {len(orphans)} field docs of 10+ unbroken lines ==")
+    for length, line_no, target in orphans:
+        print(f"  {length:>3} lines  L{line_no:<6} -> {target[:64]}")
+
+    # Abbreviations: both spellings in common use is the finding; a lone spelling is a convention.
+    prose_free = re.sub(r'"(?:[^"\\]|\\.)*"', " ", re.sub(r"//[^\n]*", " ", source))
+    idents = collections.Counter(re.findall(r"[A-Za-z_]\w*", prose_free))
+
+    def spelled(stem: str) -> int:
+        # Whole identifiers, underscore-separated parts, and camelCase prefixes only. A stem that
+        # merely ends a word is not evidence: `Capacity` ends in `ty` and says nothing about how
+        # this file abbreviates `type`. Missing a camelCase suffix (`resultTy`) is the cheaper
+        # error than counting every `-ity` noun in the file.
+        pattern = re.compile(
+            r"^(?:%s$|%s_|.*_%s(?:_|$)|%s(?=[A-Z]))" % (stem, stem, stem, stem)
+        )
+        return sum(n for word, n in idents.items() if pattern.search(word))
+
+    pairs = [
+        ("opt", "optional"), ("idx", "index"), ("ty", "type"), ("ptr", "pointer"),
+        ("len", "length"), ("ref", "reference"), ("arg", "argument"), ("val", "value"),
+        ("cnt", "count"), ("buf", "buffer"), ("pos", "position"), ("num", "number"),
+    ]
+    both = []
+    for short, long in pairs:
+        a, b = spelled(short), spelled(long)
+        if min(a, b) >= 3:
+            both.append((min(a, b), short, a, long, b))
+    both.sort(reverse=True)
+    print(f"\n== abbreviations: {len(both)} stems spelled both ways at least 3 times each ==")
+    for _, short, a, long, b in both:
+        print(f"  {short:<8}{a:>5}   {long:<10}{b:>5}")
+        # Counts alone mislead: `type` is mostly InternPool constant names (`u32_type`), which is an
+        # upstream convention rather than this file spelling `ty` two ways. The names are the fact.
+        for stem in (short, long):
+            pattern = re.compile(
+                r"^(?:%s$|%s_|.*_%s(?:_|$)|%s(?=[A-Z]))" % (stem, stem, stem, stem)
+            )
+            hits = sorted(((n, w) for w, n in idents.items() if pattern.search(w)), reverse=True)[:4]
+            print(f"    {stem:<9} " + ", ".join(f"{w} ({n})" for n, w in hits))
+    print("  (a lone spelling is a convention -- `inst`/`len`/`ref` have no long form in this file)")
     return 0
 
 
