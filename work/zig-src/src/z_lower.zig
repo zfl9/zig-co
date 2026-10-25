@@ -127,7 +127,7 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 /// reads or rewrites a body: a tighter cap reads the emitter's own shapes as missing and declines
 /// them, while deeper bodies decline through the survey's `.nest_depth` mark. One nested runtime
 /// construct costs two levels (its `then` and `else` bodies), so the cap admits half as many source
-/// levels: at 256, the deepest shape that lowered was 128 nested `if`s, and 129 already declined.
+/// levels: 1024 admits about 512 nested `if`s, and a shape at 520 source levels declines cleanly.
 ///
 /// It bounds work, not the stack: the frontend's own recursion is the practical ceiling for source
 /// nesting (400 levels analyze, a few thousand exhaust AstGen), and nothing that deep reaches this
@@ -340,7 +340,6 @@ const TaskHead = struct {
 
 /// AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so
 /// logic functions below stay on the semantic backbone. Port touches this section.
-/// Views rebuild on every call: appends may reallocate, never hold one across appends.
 /// Slots one prologue must seed on one base, checked against the writes the expansion emitted.
 const PrologueSlots = struct {
     /// Field indices to require on this base.
@@ -429,7 +428,8 @@ fn prologueSeedsField(
     return false;
 }
 
-/// Read-only AIR view over the live Sema tables.
+/// Read-only AIR view over the live Sema tables. Views rebuild on every call: appends may
+/// reallocate, never hold one across appends.
 fn airViewOf(sema: *const Sema) Air {
     return .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
 }
@@ -500,7 +500,8 @@ fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
 /// held_slice. Single-statement whole-slice consumption (owned copies, length checks) uses get()
 ///     directly: no statement intervenes, so no growth can land in between.
 /// Handles cover sema-backed bodies only. Owned side buffers are stable by ownership (their
-/// only hazard is same-buffer append-while-iterate, audited separately - see audit script);
+/// only hazard is same-buffer append-while-iterate, audited separately by
+/// `work/tools/audit-borrows.py`);
 /// mixed-provenance iterations in append-free functions stay raw slices by necessity.
 const BodyRef = struct {
     sema: *const Sema, // borrow source: base re-derived live on every read (Walker precedent)
