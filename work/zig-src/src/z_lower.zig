@@ -7967,107 +7967,18 @@ const Emitter = struct {
                     if (!try self.emitChild(inst, .inline_body, "inline")) return false;
                 },
                 .cond_br => {
-                    const then_id = self.survey.childBodyId(inst, .then_body) orelse {
-                        self.declineStep("body-walk-then-body");
-                        return false;
-                    };
-                    const else_id = self.survey.childBodyId(inst, .else_body) orelse {
-                        self.declineStep("body-walk-else-body");
-                        return false;
-                    };
-                    const cond = dataOf(self.sema, inst).pl_op.operand;
-                    if (cond.toIndexAllowNone()) |cond_idx| {
-                        // A cross-suspend value would need a load this walk cannot place.
-                        if (self.tables.site_of.contains(cond_idx)) {
-                            self.declineStep("body-walk-cond-site");
-                            return false;
-                        }
-                    }
-                    const branch = try self.writer.appendZCondBr(cond, self.plan.body_label.items[then_id], self.plan.body_label.items[else_id]);
-                    try self.body.append(self.gpa, branch);
-                    // A cond_br is a terminator, and its arms continue after it, which is this
-                    // body's own continuation.
-                    if (!try self.emitBody(then_id, join)) return false;
-                    if (!try self.emitBody(else_id, join)) return false;
-                    return true;
+                    return try self.emitCondBrArm(inst, join);
                 },
                 .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
-                    // The two halves laid down here are the ones the lowering put in this
-                    // instruction's place. The payload read comes before the branch so it
-                    // dominates the road that carries the value on, and a set flag means the
-                    // operand holds no error, so the fall-through road is the one that stays.
-                    // The error road is a body that returns, so its delivery is the walk's
-                    // usual `ret` rewrite.
-                    const lowered = self.plan.try_lowered.get(inst) orelse {
-                        self.declineStep("body-walk-try-lowered");
-                        return false;
-                    };
-                    const try_body_id = self.survey.childBodyId(inst, .try_body) orelse {
-                        self.declineStep("body-walk-try-body");
-                        return false;
-                    };
-                    const try_join = self.plan.after_label.get(inst) orelse {
-                        self.declineStep("body-walk-try-join");
-                        return false;
-                    };
-                    const cont = self.next_label;
-                    self.next_label += 1;
-                    // The stand-ins are not body members, so the reads the analysis placed for
-                    // them arrive with them rather than through the member hook above.
-                    try self.appendWithReads(lowered.flag);
-                    try self.appendWithReads(lowered.payload);
-                    if (self.store_by_def.get(lowered.payload)) |store| try self.body.append(self.gpa, store);
-                    const branch = try self.writer.appendZCondBr(
-                        lowered.flag.toRef(),
-                        cont,
-                        self.plan.body_label.items[try_body_id],
-                    );
-                    try self.body.append(self.gpa, branch);
-                    if (!try self.emitBody(try_body_id, try_join)) return false;
-                    try self.emitLabel(try_join);
-                    try self.emitLabel(cont);
+                    if (!try self.emitTryArm(inst)) return false;
                 },
                 .@"z_call" => {
-                    const after_label = self.next_label;
-                    self.next_label += 1;
-                    if (!try self.emitStation(inst, after_label)) return false;
-                    try self.emitLabel(after_label);
+                    if (!try self.emitCallArm(inst)) return false;
                 },
                 // A yield parks the actor at the static exit tail after recording the
                 // continuation; the driver re-enters it through the pc dispatch.
                 .z_yield => {
-                    const cont_id = self.plan.cont_label.get(inst) orelse {
-                        self.declineStep("body-walk-yield-cont");
-                        return false;
-                    };
-                    // A valued yield is claimed by one of the two tiers; a zero-width one is
-                    // claimed by neither and needs no lowering at all.
-                    const has_slot = self.layout.yield_direct.contains(inst) or self.tables.yield_slot.contains(inst);
-                    if (!has_slot and !self.tables.value_free_yields.contains(inst)) {
-                        self.declineStep("body-walk-yield-value");
-                        return false;
-                    }
-                    const resume_rank = self.plan.site_rank.get(inst) orelse {
-                        self.declineStep("body-walk-yield-rank");
-                        return false;
-                    };
-                    const pc_value = try self.resumePcRef(resume_rank);
-                    const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_idx.toRef(), pc_value);
-                    // The constant needs no instruction of its own, exactly as the entry store does
-                    // not: the store carries it as an operand ref.
-                    try self.body.appendSlice(self.gpa, &.{pc_store});
-                    // The park path leaves the body; the values a later segment reads are read
-                    // where they are used, on either road.
-                    try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_id));
-                    try self.emitLabel(cont_id);
-                    // Only a frame slot is filled here: a direct-tier value is read where the driver
-                    // left it, so there is nothing to copy.
-                    if (self.tables.yield_slot.get(inst)) |slot| {
-                        if (!try self.emitYieldRejoin(inst, slot)) {
-                            self.declineStep("body-walk-yield-task");
-                            return false;
-                        }
-                    }
+                    if (!try self.emitYieldArm(inst)) return false;
                 },
                 // A loop body is entered by falling into it and re-entered from the `repeat` at
                 // its own tail; a resume edge jumps to the continuation inside it. The join a
@@ -8077,115 +7988,19 @@ const Emitter = struct {
                     if (!try self.emitChild(inst, .loop_body, "loop")) return false;
                 },
                 .repeat => {
-                    const loop_inst = dataOf(self.sema, inst).repeat.loop_inst;
-                    const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse {
-                        self.declineStep("body-walk-repeat");
-                        return false;
-                    };
-                    try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[loop_body_id]));
-                    return true;
+                    return try self.emitRepeatArm(inst);
                 },
                 .br => {
-                    const br_data = dataOf(self.sema, inst).br;
-                    const target_block = br_data.block_inst;
-                    if (self.isValueCarrier(target_block)) {
-                        // A station writes the block's slot itself; every other source is a
-                        // value in hand, so it is copied into the slot here. A `yield` is a
-                        // station that writes nothing, so it is left alone as well.
-                        const from_station = if (br_data.operand.toIndexAllowNone()) |operand_idx|
-                            self.tables.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield
-                        else
-                            false;
-                        if (!from_station) {
-                            const slot = try self.blockPtr(target_block);
-                            const store = try self.writer.appendStore(slot.ptr.toRef(), br_data.operand);
-                            noteAllocStore(self.sema, br_data.operand, "block-value");
-                            if (slot.needs_append) {
-                                try self.body.appendSlice(self.gpa, &.{ slot.ptr, store });
-                            } else {
-                                try self.body.append(self.gpa, store);
-                            }
-                        }
-                    }
-                    const target = self.plan.after_label.get(target_block) orelse {
-                        self.declineStep("body-walk-br-join");
-                        return false;
-                    };
-                    try self.body.append(self.gpa, try self.writer.appendZBr(target));
-                    return true;
+                    return try self.emitBrArm(inst);
                 },
                 .ret, .ret_safe, .ret_load => {
-                    const operand = dataOf(self.sema, inst).un_op;
-                    if (tagOf(self.sema, inst) == .ret_load) {
-                        // The composite went through `ret_ptr`, which the prologue redirected
-                        // at the caller's result location, so the value is already in place.
-                    } else if (operand == .void_value) {
-                        // Void result: the driver reads no value.
-                    } else if (operand.toIndexAllowNone()) |operand_idx| {
-                        if (self.tables.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield) {
-                            // A call wrote the result location directly. A yield is a station
-                            // too, but one that writes nothing: a yield whose resume value has
-                            // runtime bits already declined in the body walk, so a yield reads
-                            // here only when there are no bits to store.
-                        } else {
-                            // A definition from an earlier segment, and a container's own
-                            // result, both reach this instruction as the read the rewrite
-                            // placed at it, so the value is in hand and dominates here.
-                            const result_ptr = self.result_ptr orelse {
-                                self.declineStep("body-walk-ret-result");
-                                return false;
-                            };
-                            const store = try self.writer.appendStore(result_ptr.ref, operand);
-                            noteAllocStore(self.sema, operand, "ret-deliver");
-                            try self.body.append(self.gpa, store);
-                        }
-                    } else {
-                        const result_ptr = self.result_ptr orelse {
-                            self.declineStep("body-walk-ret-result");
-                            return false;
-                        };
-                        const store = try self.writer.appendStore(result_ptr.ref, operand);
-                        noteAllocStore(self.sema, operand, "ret-deliver");
-                        try self.body.append(self.gpa, store);
-                    }
-                    try self.body.append(self.gpa, try self.writer.appendZBr(self.done_id));
-                    return true;
+                    return try self.emitRetArm(inst);
                 },
                 .switch_br, .loop_switch_br => {
-                    if (!try self.emitSwitch(inst, join)) return false;
-                    return true;
+                    return try self.emitSwitch(inst, join);
                 },
                 .switch_dispatch => {
-                    // The re-dispatch of a loop switch: store this case's operand into the switch's
-                    // slot and jump back to the head that reads it. `block_inst` names the switch
-                    // (an index, so the operand is the only word to carry) and the instruction is a
-                    // terminator, so what follows this case is dead.
-                    const br = dataOf(self.sema, inst).br;
-                    const head_label = self.loop_switch_head.get(br.block_inst) orelse {
-                        self.declineStep("body-walk-dispatch-head");
-                        return false;
-                    };
-                    if (self.tables.loop_switch_ptr.get(br.block_inst)) |slot_ptr| {
-                        if (br.operand.toIndexAllowNone()) |operand_idx| {
-                            // Same rule as the switch head: a station result still standing here
-                            // has no register to store, so the read placement would have declined
-                            // first.
-                            if (self.tables.site_of.contains(operand_idx)) {
-                                self.declineStep("body-walk-dispatch-operand");
-                                return false;
-                            }
-                        }
-                        try self.body.appendSlice(self.gpa, &.{
-                            try self.writer.appendStore(slot_ptr.toRef(), br.operand),
-                            try self.writer.appendZBr(head_label),
-                        });
-                    } else {
-                        // A zero-width switch took no slot, so the re-dispatch carries nothing: the
-                        // head it returns to holds no comparison, and the branch is the whole
-                        // instruction.
-                        try self.body.append(self.gpa, try self.writer.appendZBr(head_label));
-                    }
-                    return true;
+                    return try self.emitSwitchDispatchArm(inst);
                 },
                 // A store whose value a station already delivered into that destination: the
                 // child wrote it, so the store itself carries no code.
@@ -8249,6 +8064,237 @@ const Emitter = struct {
         // after the body, so nothing needs to be branched to.
         const target = join orelse return true;
         try self.body.append(self.gpa, try self.writer.appendZBr(target));
+        return true;
+    }
+
+    /// Lay down a conditional branch and the two arms it leads to.
+    ///
+    /// The instruction is a terminator, and its arms continue after it, which is this body's own
+    /// continuation -- the same one the member loop would have reached, so both arms are emitted
+    /// with the caller's `join` rather than a join of their own.
+    fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!bool {
+        const then_id = self.survey.childBodyId(inst, .then_body) orelse {
+            self.declineStep("body-walk-then-body");
+            return false;
+        };
+        const else_id = self.survey.childBodyId(inst, .else_body) orelse {
+            self.declineStep("body-walk-else-body");
+            return false;
+        };
+        const cond = dataOf(self.sema, inst).pl_op.operand;
+        if (cond.toIndexAllowNone()) |cond_idx| {
+            // A cross-suspend value would need a load this walk cannot place.
+            if (self.tables.site_of.contains(cond_idx)) {
+                self.declineStep("body-walk-cond-site");
+                return false;
+            }
+        }
+        const branch = try self.writer.appendZCondBr(cond, self.plan.body_label.items[then_id], self.plan.body_label.items[else_id]);
+        try self.body.append(self.gpa, branch);
+        if (!try self.emitBody(then_id, join)) return false;
+        if (!try self.emitBody(else_id, join)) return false;
+        return true;
+    }
+
+    /// Lay down the two halves a `try` was lowered into, then walk the error arm.
+    ///
+    /// The payload read comes before the branch so it dominates the road that carries the value on,
+    /// and a set flag means the operand holds no error, so the fall-through road is the one that
+    /// stays. The error road is a body that returns, so its delivery is the walk's usual `ret`
+    /// rewrite.
+    fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
+        const lowered = self.plan.try_lowered.get(inst) orelse {
+            self.declineStep("body-walk-try-lowered");
+            return false;
+        };
+        const try_body_id = self.survey.childBodyId(inst, .try_body) orelse {
+            self.declineStep("body-walk-try-body");
+            return false;
+        };
+        const try_join = self.plan.after_label.get(inst) orelse {
+            self.declineStep("body-walk-try-join");
+            return false;
+        };
+        const cont = self.next_label;
+        self.next_label += 1;
+        // The stand-ins are not body members, so the reads the analysis placed for them arrive with
+        // them rather than through the member hook in the member loop.
+        try self.appendWithReads(lowered.flag);
+        try self.appendWithReads(lowered.payload);
+        if (self.store_by_def.get(lowered.payload)) |store| try self.body.append(self.gpa, store);
+        const branch = try self.writer.appendZCondBr(
+            lowered.flag.toRef(),
+            cont,
+            self.plan.body_label.items[try_body_id],
+        );
+        try self.body.append(self.gpa, branch);
+        if (!try self.emitBody(try_body_id, try_join)) return false;
+        try self.emitLabel(try_join);
+        try self.emitLabel(cont);
+        return true;
+    }
+
+    /// Lay down one call station and the label its continuation starts at.
+    ///
+    /// The continuation's number is taken here, before the station emits, because the station draws
+    /// numbers of its own from the same counter while it works.
+    fn emitCallArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
+        const after_label = self.next_label;
+        self.next_label += 1;
+        if (!try self.emitStation(inst, after_label)) return false;
+        try self.emitLabel(after_label);
+        return true;
+    }
+
+    /// Park the actor for a `yield`, recording the continuation the driver re-enters through.
+    fn emitYieldArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
+        const cont_id = self.plan.cont_label.get(inst) orelse {
+            self.declineStep("body-walk-yield-cont");
+            return false;
+        };
+        // A valued yield is claimed by one of the two tiers; a zero-width one is claimed by neither
+        // and needs no lowering at all.
+        const has_slot = self.layout.yield_direct.contains(inst) or self.tables.yield_slot.contains(inst);
+        if (!has_slot and !self.tables.value_free_yields.contains(inst)) {
+            self.declineStep("body-walk-yield-value");
+            return false;
+        }
+        const resume_rank = self.plan.site_rank.get(inst) orelse {
+            self.declineStep("body-walk-yield-rank");
+            return false;
+        };
+        const pc_value = try self.resumePcRef(resume_rank);
+        const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_idx.toRef(), pc_value);
+        // The constant needs no instruction of its own, exactly as the entry store does not: the
+        // store carries it as an operand ref.
+        try self.body.appendSlice(self.gpa, &.{pc_store});
+        // The park path leaves the body; the values a later segment reads are read where they are
+        // used, on either road.
+        try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_id));
+        try self.emitLabel(cont_id);
+        // Only a frame slot is filled here: a direct-tier value is read where the driver left it, so
+        // there is nothing to copy.
+        if (self.tables.yield_slot.get(inst)) |slot| {
+            if (!try self.emitYieldRejoin(inst, slot)) {
+                self.declineStep("body-walk-yield-task");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// Close a loop body by branching back to the body it repeats.
+    fn emitRepeatArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
+        const loop_inst = dataOf(self.sema, inst).repeat.loop_inst;
+        const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse {
+            self.declineStep("body-walk-repeat");
+            return false;
+        };
+        try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[loop_body_id]));
+        return true;
+    }
+
+    /// Branch to a block, copying the carried value into the block's slot first when it has one.
+    fn emitBrArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
+        const br_data = dataOf(self.sema, inst).br;
+        const target_block = br_data.block_inst;
+        if (self.isValueCarrier(target_block)) {
+            // A station writes the block's slot itself; every other source is a value in hand, so it
+            // is copied into the slot here. A `yield` is a station that writes nothing, so it is
+            // left alone as well.
+            const from_station = if (br_data.operand.toIndexAllowNone()) |operand_idx|
+                self.tables.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield
+            else
+                false;
+            if (!from_station) {
+                const slot = try self.blockPtr(target_block);
+                const store = try self.writer.appendStore(slot.ptr.toRef(), br_data.operand);
+                noteAllocStore(self.sema, br_data.operand, "block-value");
+                if (slot.needs_append) {
+                    try self.body.appendSlice(self.gpa, &.{ slot.ptr, store });
+                } else {
+                    try self.body.append(self.gpa, store);
+                }
+            }
+        }
+        const target = self.plan.after_label.get(target_block) orelse {
+            self.declineStep("body-walk-br-join");
+            return false;
+        };
+        try self.body.append(self.gpa, try self.writer.appendZBr(target));
+        return true;
+    }
+
+    /// Deliver a result and leave the body.
+    ///
+    /// Most results are already where the driver reads them, so the arm's job is to decide which of
+    /// the three ways that happened and store only when it did not.
+    fn emitRetArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
+        const operand = dataOf(self.sema, inst).un_op;
+        if (tagOf(self.sema, inst) == .ret_load) {
+            // The composite went through `ret_ptr`, which the prologue redirected at the caller's
+            // result location, so the value is already in place.
+        } else if (operand == .void_value) {
+            // Void result: the driver reads no value.
+        } else if (operand.toIndexAllowNone()) |operand_idx| {
+            if (self.tables.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield) {
+                // A call wrote the result location directly. A yield is a station too, but one that
+                // writes nothing: a yield whose resume value has runtime bits already declined in
+                // the body walk, so a yield reads here only when there are no bits to store.
+            } else {
+                // A definition from an earlier segment, and a container's own result, both reach
+                // this instruction as the read the rewrite placed at it, so the value is in hand
+                // and dominates here.
+                const result_ptr = self.result_ptr orelse {
+                    self.declineStep("body-walk-ret-result");
+                    return false;
+                };
+                const store = try self.writer.appendStore(result_ptr.ref, operand);
+                noteAllocStore(self.sema, operand, "ret-deliver");
+                try self.body.append(self.gpa, store);
+            }
+        } else {
+            const result_ptr = self.result_ptr orelse {
+                self.declineStep("body-walk-ret-result");
+                return false;
+            };
+            const store = try self.writer.appendStore(result_ptr.ref, operand);
+            noteAllocStore(self.sema, operand, "ret-deliver");
+            try self.body.append(self.gpa, store);
+        }
+        try self.body.append(self.gpa, try self.writer.appendZBr(self.done_id));
+        return true;
+    }
+
+    /// Re-dispatch a loop switch: store this case's operand into the switch's slot and jump back to
+    /// the head that reads it.
+    ///
+    /// `block_inst` names the switch (an index, so the operand is the only word to carry) and the
+    /// instruction is a terminator, so what follows this case is dead.
+    fn emitSwitchDispatchArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
+        const br = dataOf(self.sema, inst).br;
+        const head_label = self.loop_switch_head.get(br.block_inst) orelse {
+            self.declineStep("body-walk-dispatch-head");
+            return false;
+        };
+        if (self.tables.loop_switch_ptr.get(br.block_inst)) |slot_ptr| {
+            if (br.operand.toIndexAllowNone()) |operand_idx| {
+                // Same rule as the switch head: a station result still standing here has no
+                // register to store, so the read placement would have declined first.
+                if (self.tables.site_of.contains(operand_idx)) {
+                    self.declineStep("body-walk-dispatch-operand");
+                    return false;
+                }
+            }
+            try self.body.appendSlice(self.gpa, &.{
+                try self.writer.appendStore(slot_ptr.toRef(), br.operand),
+                try self.writer.appendZBr(head_label),
+            });
+        } else {
+            // A zero-width switch took no slot, so the re-dispatch carries nothing: the head it
+            // returns to holds no comparison, and the branch is the whole instruction.
+            try self.body.append(self.gpa, try self.writer.appendZBr(head_label));
+        }
         return true;
     }
 };

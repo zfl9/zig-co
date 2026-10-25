@@ -13,8 +13,9 @@ passed through to the backend as if it were a leaf instruction, and nothing in t
 
 So the rule is one set in three places: `container_tags`, `childrenOf`'s arms plus the two
 switch tags its callers expand specially, and the tags whose `emitBody` arm expands a body. An arm
-counts as body-expanding when its body calls `emitChild`, `emitBody` or `emitSwitch`; that is what
-separates a container from `repeat`, whose arm names a loop body but appends a branch.
+counts as body-expanding when its body calls `emitChild`, `emitBody` or `emitSwitch`, or hands the
+work to a helper that does; that is what separates a container from `repeat`, whose arm names a loop
+body but appends a branch.
 
 Usage:
     python3 work/tools/check-body-container-lockstep.py [--file work/zig-src/src/z_lower.zig]
@@ -77,6 +78,32 @@ def arms(lines: list[str], span: tuple[int, int], selector: str) -> list[tuple[s
     return found
 
 
+def expands(lines: list[str], body: str) -> bool:
+    """Whether an arm lays a body down, directly or through the helper it delegates to.
+
+    An arm that decides what to emit and then hands the emission to a method named for it is still
+    the arm that expands that body. Reading only the arm's own text would call it non-expanding,
+    which is the quieter half of the mistake this check guards: the emitter would lay the body down
+    while the order check skipped it.
+
+    One hop, not the whole call graph. The question is whether *this arm* expands a body, and an arm
+    that delegates expands it exactly when the method it names does. Following the chain further
+    would answer a different question -- `emitCallArm` hands its work to `emitStation`, which lays
+    down a child's entry through machinery every site shares, so the chain reaches `emitChild` from
+    a tag that carries no body at all. At that depth the check would call every tag a container.
+    """
+    if any(marker in body for marker in EXPANDS):
+        return True
+    for match in re.finditer(r"self\.(\w+)\(", body):
+        try:
+            helper = fn_span(lines, match.group(1))
+        except SystemExit:
+            continue
+        if any(marker in "\n".join(lines[helper[0] : helper[1]]) for marker in EXPANDS):
+            return True
+    return False
+
+
 def tag_list(lines: list[str], name: str) -> set[str]:
     """The tags of a `const <name> = [_]Air.Inst.Tag{ ... };` list."""
     start = None
@@ -119,7 +146,7 @@ def main() -> int:
 
     emits: set[str] = set()
     for tags, body in arms(lines, fn_span(lines, "emitBody"), "inst_tag"):
-        if any(marker in body for marker in EXPANDS):
+        if expands(lines, body):
             emits |= tags
 
     only_checks = sorted(checks - emits)
