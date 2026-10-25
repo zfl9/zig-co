@@ -7422,16 +7422,8 @@ const Emitter = struct {
     /// Label cursor for the continuation that follows a station inside its own body; these
     /// are local to the flat body and never enter the dispatch table.
     next_label: u32,
-    /// Real Task layout of this z_fn, for the cancel guard. A body with no station never reads
-    /// it, so a miss only forbids a station body.
-    /// Frame slot a station result lands in when no single delivery shape can carry it; the
-    /// child writes it and every consumer reads it.
-    /// Pseudos whose result goes through a stack slot the entry zone allocates: their reads stay in
-    /// the run that produces the result, so the slot need not survive a suspension.
-    /// Value containers whose slot went to the entry zone for the same reason.
-    /// Stores a station result already filled, so the walk drops them.
-    /// Locals the promotion decision left on the stack: the prologue assigns them no frame slot,
-    /// so the body has to lay their `alloc` down for the storage to have a definition.
+    /// The body under construction: instructions in the order this emission lays them down. The
+    /// walk appends, and nothing reads it until the finished body is handed back.
     body: std.ArrayListUnmanaged(Air.Inst.Index),
     /// Station pseudos whose cancel-drain members this emission spliced. The plan's success path
     /// compares them against the drains Sema recorded (see the wiring contract there); a drain that
@@ -7442,15 +7434,6 @@ const Emitter = struct {
     /// rather than a measured speedup -- the list was also fine at present sizes, just for a reason
     /// that stops holding as soon as one body carries many cancel sites.
     drains_used: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-    /// Yield sites whose resume value has no runtime bits, so the rejoin arm can be skipped.
-    /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
-    /// needs one: the next resume overwrites the payload the driver wrote, so the copy is what
-    /// outlives it.
-    /// Yield resume values read straight out of the task payload. The driver writes the argument
-    /// before dispatching, and every read of such a value happens in the run that resumes past the
-    /// yield, so the payload is the slot: no frame space, no alloca, and no copy.
-    /// Frame slot holding a loop switch's operand: the head dispatch loads it and every
-    /// `switch_dispatch` stores the next operand there before handing control back.
     /// Head label of each loop switch, opened where the switch stands and jumped back to by its
     /// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
     loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
@@ -9223,19 +9206,36 @@ fn planWalk(run: *PlanRun) Zcu.SemaError!bool {
 /// frame because the emitter reads it again when it places the reads.
 const PlanTables = struct {
     site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite) = .empty,
+    /// Value containers whose slot went to the entry zone: every read of one stays in the run that
+    /// produces it, so the slot need not survive a suspension.
     value_blocks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     block_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Real Task layout of this z_fn, for the cancel guard. A body with no station never reads
+    /// it, so a miss only forbids a station body.
     task_ty: ?Type = null,
+    /// Pseudos whose result goes through a stack slot the entry zone allocates: their reads stay in
+    /// the run that produces the result, so the slot need not survive a suspension.
     pseudo_target: std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget) = .empty,
+    /// Stores a station result already filled, so the walk drops them.
     dropped_store: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    /// Frame slot a station result lands in when no single delivery shape can carry it; the
+    /// child writes it and every consumer reads it.
     station_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     station_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Locals the promotion decision left on the stack: the prologue assigns them no frame slot,
+    /// so the body has to lay their `alloc` down for the storage to have a definition.
     alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     alloc_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Yield sites whose resume value has no runtime bits, so the rejoin arm can be skipped.
     value_free_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     yield_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
+    /// needs one: the next resume overwrites the payload the driver wrote, so the copy is what
+    /// outlives it.
     yield_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Frame slot holding a loop switch's operand: the head dispatch loads it and every
+    /// `switch_dispatch` stores the next operand there before handing control back.
     loop_switch_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     loop_switch_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 
@@ -9492,6 +9492,9 @@ const Layout = struct {
     alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     station_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     block_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+    /// Yield resume values read straight out of the task payload. The driver writes the argument
+    /// before dispatching, and every read of such a value happens in the run that resumes past the
+    /// yield, so the payload is the slot: no frame space, no alloca, and no copy.
     yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
     fn init(
