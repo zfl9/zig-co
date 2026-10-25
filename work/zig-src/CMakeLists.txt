@@ -66,6 +66,20 @@ if("${ZIG_VERSION}" STREQUAL "")
     # main zig-co repo, so git -C finds the parent .git upward. Skip the EXISTS .git check and
     # judge by the git exit code instead (git errors out without a repo -> take the fallback).
     if(GIT_EXE)
+        # Watch the real git directory, not "${PROJECT_SOURCE_DIR}/.git": this tree has no `.git` of
+        # its own, so that literal names a file which does not exist and CMake would silently never
+        # re-configure when a commit lands. `--absolute-git-dir` reports where the same upward search
+        # landed. Registered once, ahead of both version branches, because a new commit changes both.
+        execute_process(
+            COMMAND ${GIT_EXE} -C "${PROJECT_SOURCE_DIR}" rev-parse --absolute-git-dir
+            RESULT_VARIABLE GIT_DIR_STATUS
+            OUTPUT_VARIABLE GIT_DIR
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        if(GIT_DIR_STATUS EQUAL "0")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GIT_DIR}/HEAD")
+        endif()
+
         # dev build: append the commit hash (build metadata) whether describe fails (no tag) or succeeds
         execute_process(
             COMMAND ${GIT_EXE} -C "${PROJECT_SOURCE_DIR}" describe --match *.*.* --tags --abbrev=9
@@ -74,7 +88,6 @@ if("${ZIG_VERSION}" STREQUAL "")
             OUTPUT_STRIP_TRAILING_WHITESPACE
             ERROR_QUIET)
         if(EXIT_STATUS EQUAL "0")
-            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/.git/HEAD")
             if(GIT_DESCRIBE MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)$")
                 # Tagged release version: 0.15.2+ztask (base already carries +ztask; keep as is)
                 set(GIT_TAG ${CMAKE_MATCH_1})
@@ -118,7 +131,6 @@ if("${ZIG_VERSION}" STREQUAL "")
                 OUTPUT_STRIP_TRAILING_WHITESPACE
                 ERROR_QUIET)
             if(REV_EXIT EQUAL "0")
-                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/.git/HEAD")
                 set(RESOLVED_ZIG_VERSION "${RESOLVED_ZIG_VERSION}.${GIT_COMMIT_HASH}")
             endif()
         endif()
