@@ -289,10 +289,11 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
         const inst: Air.Inst.Index = @enumFromInt(l.air_extra.items[body_start + body_index]);
         inst: switch (l.air_instructions.items(.tag)[@intFromEnum(inst)]) {
             .arg => {},
-            // z-pass: pseudo-instructions need no legalization (the pass expands them before
-            // Legalize; a residue passes through unchanged).
-            // z-pass: z_br/z_condbr pass through the same way (synthesized by z_lower; a terminator
-            // has nothing to legalize).
+            // z-pass: nothing here needs legalizing, for one of two reasons. The residue pseudos
+            // (`Air.isZResidueTag`) are expanded by the pass before Legalize runs, so one reaching
+            // this point means analysis already failed and it passes through unchanged. The label,
+            // branch and conditional branch (`Air.isZPlantedTag`) are the flat label CFG the
+            // lowering plants for codegen, and a terminator has nothing to legalize.
             .z_yield,
             .@"z_call",
             .z_spawn,
