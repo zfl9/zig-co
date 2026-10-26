@@ -6447,3 +6447,10 @@ D151 修完第一区后，剩下的 1,187 行逐行读代价高、收益不确�
 **筛子 ≠ 阅读**：工单外的 512 行是没有具体断言的设计理由，按区顺读时一并看。
 
 | `b80fbf69` ＋ 本笔 | D152 | 短注释弧的机械筛子与抽样核对。两道筛子全干净：反引号标识符 288/288 在树内可解析、注释点名的 8 条路径全存在 ⇒ 没有"指向空气"的注释，腐烂只可能是语义级。把含数字/绝对量词的块排成工单（248 块 / 655 行）取代线性重读。抽查 5 处"会腐烂的具体断言"全部成立（`frame_off` 已退役、`z_hidden_param_count=3`、`setrt-cross.zig` 存在且内容相符、"Six is exact" 是上界推导、yield-direct 档描述与代码结构一致）。抓到并修掉一处：`lowerBody` 的 "registration only happens on the success road" 为假 —— 发布在 `emitPlan` 中段、其后还有两道可拒绝步骤，已改为实述 |
+
+**追记（同一批次，答"`ZFnRecord` 为何 pub"）**：`pub` 只为一个模块外读者 —— `Zcu.zig` 的
+`test "z_lower unit tests are reachable from the test graph"` 里那句 `_ = z_lower.ZFnRecord;`。
+`z_lower` 的生产导入者（`PerThread`）不在测试图里，于是用一个类型引用把本文件拉进测试图，
+让 16 个内联单测注册进来；锚点删掉，测试会**静默**从套件消失（注释里原本就写了这一条）。
+记录本身从不跨模块边界：除声明外，全树只有 `zLowerFnBody` 里的一个栈上局部。这个理由原先只写在
+**另一个文件**里，声明处没有指针，已补进 `ZFnRecord` 的 doc —— 判据要写在读它的地方旁边（D139 口径）。
