@@ -6521,7 +6521,10 @@ const AllocDemote = enum {
     /// isolation could not be proven and the frame keeps it. The hit is an internal invariant
     /// break and is reported, never believed (`reportMissedRef`).
     missed_ref,
-    later_segment,
+    /// The definition and the use sit in different suspend segments -- an inequality, not an order
+    /// test. A container's child body is laid down before the member that follows it, so a use can
+    /// come earlier in emission order and still cross a suspension; only "same segment" is free.
+    different_segment,
     loop_carried,
     use_shape,
 };
@@ -6612,8 +6615,8 @@ fn allocStaysOnStack(
             continue;
         };
         if (user_seg != alloc_seg) {
-            if (first == null) first = .later_segment;
-            fired.insert(.later_segment);
+            if (first == null) first = .different_segment;
+            fired.insert(.different_segment);
         }
         // A use the loop carries back to at or before the station reads the slot after the
         // suspension, even though no station sits between the two in statement order.
