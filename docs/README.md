@@ -31,6 +31,7 @@
 | `zpass-port-checklist.md` | **上游拉取/rebase 必走**：`z_lower` 的隐式假设清单（顶层布局 pin + 人肉项） |
 | `build-guide.md` | 构建与环境：`./work/build.sh` 单入口（全量/增量自动判定） |
 | `review-zlower.md` | **现行 review 台账**（`z_lower.zig` 逐行精读）：覆盖表（24 单元）、发现索引（连续编号，随单元推进）、疑点 Q1/Q2、逐单元记录；新发现与疑点只进这里（裁定后另开修法提交） |
+| `zlower-alloc-promotion.md` | **按需提升机制**：段的定义、`AllocDemote` 七条规则（判据/理由/伪代码例子）、判定顺序、实测分布与复现命令；回答“locals/spills 是不是无脑全量提到 frame” |
 | `review-report.md` | **历史 review 报告**（冻结）：R2/R3 两轮的结论与处置；2026-10-18 起不再追加，新发现走 `review-zlower.md` |
 
 > ★ = 长期档（跨会话引用）；其余为工具性/流程性档 ✓。
