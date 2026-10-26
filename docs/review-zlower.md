@@ -6538,3 +6538,42 @@ container"（实测 `addBody(..., null, .drain_body, ...)`）、`buildUsersIndex
 （工单外仍有 512 行无具体断言的设计理由，随区读）。
 
 | `d4293079` ＋ 本笔 | D154 | 短注释弧第二区 = Plan 层（196 行 / 87 块）逐块读完，两处说错、均注释级修正：`useIsLoopCarried` 的"屏障半边要扫成员"只对 local 成立（value 是一次成员判断＋位置比较，而主力路径恰是 `.value`），改为"站点半边是必要条件"的实述；`brNamesContainer` 把"walk 报的 operand 读"写成了"walk 不报"，改为按 target/operand 分开陈述。其余按主题逐条对过均成立（字段族、稠密表缺席语义、三个交付点、try/spawn 两条臂、去重、demote 原因、窗口表反射、审计解析等） |
+
+## D155 短注释弧：Emit plan 层（184 行）一处双错、一处会腐烂 · 注释 · 低危
+
+第三区 = `Emit plan`（`9249–10584`，短注释 184 行 / 87 块）。最要紧的一处是**整句两个分句都假**：
+
+```zig
+// A pseudo is the only value that crosses a suspend, and every station writes the shared result
+// location, so the child result type must be the function's own result type.
+```
+
+- **"pseudo 是唯一跨挂起的值"**：早就不成立 —— 溢出计划让任意寄存器值跨挂起（`spillAnalyze` 对
+  每个 `registerValue` 定义提问），非标量值同样走槽（`docs/zpass-open-issues.md` §1「非标量值跨挂起
+  —— 已关闭」）。
+- **"子结果类型必须是函数自己的结果类型"**：**反了**，而且有正例钉着它 ——
+  `tests/zcall-child-result-type-free.zig` 开头就写"No Result gate applies to a z_call callee: the
+  same z_fn may serve a caller whose result type differs… The station therefore delivers through a
+  slot of the child's own type"。`decodeStationSite` 里的 `child_r_ty` 取的正是**pseudo 自己的
+  `ty_pl.ty`**，没有任何与函数结果类型的比较。
+
+已改为实述：解码前置是因为发射器需要被调方与参数类型、且解码本身可能拒绝；子结果类型是 pseudo 自己的，
+落点由交付材料决定（并点名那个正例）。
+
+**第二处（策略性，非误述）**：`planTables` 的 doc 写着"keeps the call site from having to carry
+**sixteen** collections by hand"。今天 `PlanTables` 恰好 16 个字段，但这是个会腐烂的数字（D107 的
+"eight-argument call" 已经栽过两次）。已改成"every collection that they fill"。
+
+**本区其余逐条核过且成立**：`PlanTables` 16 个字段各自的"谁填谁读"（`site_of` 解码一次、
+`dropped_store` 让走查跳过已填的站结果、`station_slot`/`yield_slot`/`loop_switch_slot`/`alloc_slot`
+的分档语义、`value_free_yields`、`pseudo_target`）、`task_ty` 的两条（无站点就不读；root actor 在
+平发射器唯一入口做 `TaskHead.resolve`、漂移即 panic）、`value_blocks` 的"单消费者直写 → 否则落槽"
+四步、`loop` 与 `inline` 容器的交付、`ret_ptr`/`alloc` 的重定向、`yield` 的直读档与"再跨一次挂起才要槽"、
+`blocksBetween`/`writersOf` 三条（原体长度、越界即合成物、站点表不是视图）、三处诊断为实时计量、
+`emitFrameAccess`/`param`/`dispatch` 的顺序、以及 `emitPlan` 全段的阶段注释（scope gate、@task 重写、
+loop_switch 槽、tables-before-frame、快照与收尾）。
+
+**弧的进度**：短块 539 块 / 1,263 行；已读 **476 行**（96 ＋ 196 ＋ 184），剩 787 行
+（下一区：Emitter 137 → Resume/cancel/spawn 93 → 其余小段）。
+
+| `1e3e4951` ＋ 本笔 | D155 | 短注释弧第三区 = Emit plan（184 行 / 87 块）。一处**双错**：`planTables` 解码前的理由写着"pseudo 是唯一跨挂起的值"（溢出计划早已推翻）且"子结果类型必须是函数自己的"（与 `tests/zcall-child-result-type-free.zig` 相反、代码取的是 pseudo 自己的 `ty_pl.ty`）——改为实述并点名正例。一处会腐烂的数字："sixteen collections" 改掉（`PlanTables` 今天恰好 16 字段）。其余按主题逐条核过均成立 |

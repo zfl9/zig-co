@@ -9330,9 +9330,10 @@ const PlanTables = struct {
         const zcu = pt.zcu;
         const gpa = sema.gpa;
         // Decode every station up front: the emitter needs the callee and the argument types, and
-        // the decode itself can decline. A pseudo is the only value that crosses a suspend, and
-        // every station writes the shared result location, so the child result type must be the
-        // function's own result type.
+        // the decode itself can decline. The child result type is the pseudo-instruction's own, not
+        // the function's -- a `z_call` may deliver a type the caller's result does not carry
+        // (`tests/zcall-child-result-type-free.zig`) -- so the delivery material decides where the
+        // value lands rather than assuming one location for every station.
         for (survey.bodies.items, 0..) |_, body_id| {
             const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse {
                 log.debug("decline step=body-members body={d}", .{body_id});
@@ -9493,7 +9494,7 @@ const PlanTables = struct {
 
 /// Build the pre-layout tables, or report the decline that stopped them. The two collection passes
 /// are separate because they answer different questions; sharing the table keeps the call site from
-/// having to carry sixteen collections by hand.
+/// having to carry every collection that they fill.
 fn planTables(run: *PlanRun, result_ty: Type) Zcu.SemaError!?PlanTables {
     const pt = run.pt;
     const sema = run.sema;
