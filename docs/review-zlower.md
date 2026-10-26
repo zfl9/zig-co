@@ -6849,3 +6849,28 @@ D163 初版按提案 §4.2 把 `-O4` 改写成 `-O3`（理由"避免每次 depre
    review 的 pack；契约是 recipe，不是 pack。源码零改动 ⇒ 指纹仍是 `0ed17c17…`。
 
 | — | D165 | 上游基线可复现：新工具 `fetch-upstream-baseline.sh`（clone ＋ pin 核对 ＋ 两个静默前置条件 `core.bare`/`read-tree`）；合计从"上次时点读数"改为实测 39 文件 / +3,759 / −142（旧 36 / +3,598 / −124 用同命令在 `96abf22c` 树上复现，逐文件 19 行对账）；纠正 §36 的"36 → 37"；派生量更新（14,530 行、73.2%、3.6%）；基线不入库的理由写明（可重导出，契约是 recipe ＋ pin）。源码零改动 ⇒ 指纹 `0ed17c17…` 不变 |
+
+## D166 发射后验证层精读：验什么、漏什么、凭什么可信 · 记录 · 中危（它自己是薄弱点）
+
+详细记录：`docs/sessions/2026-10-26-emitted-body-verifier-reading.md`。要点：
+
+1. **定位纠正**：它不是"第二套 lowering"，不重算计划 / 不重跑 liveness / 不重发射，只从**成品体**上
+   重验**关系**。真实职能是"这个形状我证明不了安全 ⇒ 明确拒绝"这条 decline 契约的可执行判据。
+2. **验五条**：单次落位、槽对齐声明、支配可见性、未上报操作数记账、drain 已消费（末项是 `ice`）。
+   历史证据 5 例（`2026-09-16-handoff-morning.md` §19：4 例同段直读 `z_call` 结果、1 例 `alloc`→
+   `store` 漏改），修后 rollbacks 5 → 1。
+3. **"成熟编译器没有这层"是错的**（实测行数）：LLVM `Verifier.cpp` 7,758、Swift SIL 7,162、
+   V8 2,297、Cranelift 1,963、rustc `validate.rs` 1,565、Go `ssa/check.go` 631；协程 pass 自己更有
+   自白 —— `CoroSplit.cpp:1192-1196` 的 `#ifndef NDEBUG` + "we don't entirely trust this pass"。
+   本仓分工一致：L1 通用良构由 LLVM Verifier 承担（`check-ir-verifier.sh` 钉住无条件在场，付 0 行），
+   L2 z 专属关系 615 行（5.8%）。
+4. **四个盲点**：语义错看不见（slot/pc/drain 值）、不可达块豁免、对齐检查只跟 frame 派生指针（口径
+   已写明）、**真缺口：`z_lower.zig:8713` 的 `label_block.put` 无存在性检查** ⇒ 两个 `z_label` 共用
+   同一 id 时后者覆盖前者，CFG 静默接错块；`pos_of` 的重复检测查的是同一 `Air.Inst.Index` 落位两次，
+   抓不到这种。当前 id 由计数器分配（"不可能发生"），但那是**靠构造不靠检查**的假设。
+5. **强化计划**：P1 = Debug-only 故障注入（照 `auditPrintedOperands` / `ZIG_CO_AUDIT_AIR_OPERANDS`
+   既有先例）＋ 新门逐个注入断言"被指名拒绝"，顺带把 `dup-label-id` 从盲点变成 `gateFail`；
+   P2（可选）= 把 Sema 无关半边抽成泛型纯函数，用手写坏体做单测。
+6. 源码零改动 ⇒ 指纹仍 `0ed17c17…`；四腿无需重跑（纯文档落账）。
+
+| — | D166 | 发射后验证层精读：定位纠正（结构检查器 + decline 契约的判据，不是第二套 lowering）；验 5 条 / 漏 4 类（语义错、不可达豁免、对齐跟随边界、**`label_block.put` 重复 label id 的真缺口**）；上游验证器实测（LLVM 7,758 / Swift 7,162 / V8 2,297 / Cranelift 1,963 / rustc 1,565 / Go 631，`CoroSplit` 自白）；P1 注入闸 ＋ P2 纯函数抽取计划。源码零改动 ⇒ 指纹 `0ed17c17…` |
