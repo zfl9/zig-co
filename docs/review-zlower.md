@@ -6607,3 +6607,37 @@ loop_switch 槽、tables-before-frame、快照与收尾）。
 Body survey 62 · Drive 48 · Lowering entry 38 · Self-check 34 · 其余 52）。
 
 | `57acff8b` ＋ 本笔 | D156 | 短注释弧第四区 = Emitter（137 行 / 72 块）。无语义级错话；一处自相矛盾（range 臂"两次比较/一个条件"紧接着写"每 range 一次比较"，代码是 gte＋lte＋and）已改。字段族、三档交付落点、站/取消守卫、三种 join、range 的 first-match-wins、`drainBodyFor` 的"读 survey 副本所以无需锁"等逐条核过成立 |
+
+## D157 短注释弧：展开层（93 行）全对，入口层（118 行）一处夸大 · 注释 · 低危
+
+第五、六区连读。
+
+**Resume/cancel/spawn 展开（`4579–5415`，短注释 93 行 / 45 块）零发现。** 逐条核过且成立：
+两条 `SpawnSite` 记录的"z_call = R ＋ 内层 call 的尾随 Index"与"内层 call = 被调方 ＋ 用户实参
+（尾部三个隐藏槽稍后回填）"（对照 `decode` 里的 `payload + 1` 与 `arg_count - z_hidden_param_count`）、
+`EXP-A`/`EXP-B` 两段的分工（头/ctx/帧/结果槽 vs 第一条 drive 的状态分支）、`resolveChildFrameType`
+的两条锁注释（"wait 返回时锁是自由的，所以失败路要自己重新持锁；成功路也必须重新持锁再读表"，
+与代码的 `unlock → ensure → lock` 两处一字不差）、`decode` 只读 vs 合成追加（三条列表由
+`SpawnSite.decode` 复制）、`alloc_align`/`frame_start` 的"两边各自算同一个函数而不是共享一个存储值"、
+`[*]u8` 载体规则（`*u8` 上 `ptr_add` 会发出双索引 GEP）、`spawnSynthesisTag` 排除值容器。
+
+**Pass entry / 帧布局 / prologue（`906–1823`，短注释 118 行 / 66 块）一处夸大。** `verifyBody` 的
+递归预算守卫写着"**Deeper than any written body**"，与 `max_body_nesting` 自己的 doc 冲突：那个常量
+明说"1024 层 ≈ 512 源级，520 源级的形状会被干净拒绝"。也就是说**写得出**比守卫更深的体，
+只是它们在 survey 就被拒了；这句会把"这里不是嵌套上限、上限在 survey"这个真意思读成"上限不会拒真实程序"。
+已改为实述（上限归 survey，这里是没走过 survey 的体的失控递归兜底）。
+
+**本区其余逐条核过且成立**：`BaseRefs` 的"先取 actor ret（兼作 gate）"、`verifyBody` 与
+`childrenOf` 共用解码所以不会漂、`verifyLoweredAir` 在回滚之后仍要跑的理由、`FrameLayout` 的六条
+（`.none` 声明对齐的承诺、`pc_end`/`param_count` 是总量、组秩只许前进、每个槽都是运行期字段所以
+value 列表保持 `.none`、`requireSlotAlign` 的两种来源、空组零宽与"mis-offset"告警）、
+`emitFrameAccess`/`ParamLoad`/`ResultPointer`/`EntryDispatch` 的四段材料与其"只有一个调用方"、
+`zLowerFnBody` 的两相与三处 `ice`、`reportDeclineAtSource` 的三种主语选择、残标问题的"三处提问、
+两类划分、两个计数都钉住"、`switchArmOf` 的借用时机、`try`/`try_ptr` 共用槽位。
+另：单测注释"spill group starts at slot three, not two"与场景吻合（pc=0、两个 local=1,2）。
+
+**弧的进度**：短块 539 块 / 1,263 行；已读 **824 行**（96 ＋ 196 ＋ 184 ＋ 137 ＋ 93 ＋ 118），
+剩 439 行（Operand walker 73 · Emitted-body 68 · Pseudo 64 · Body survey 62 · Drive 48 ·
+Lowering entry 38 · Self-check 34 · 其余 52）。
+
+| `798db8fb` ＋ 本笔 | D157 | 短注释弧第五区（展开 93 行）零发现；第六区（入口/帧布局 118 行）一处夸大：“Deeper than any written body” 与 `max_body_nesting` 的 doc 冲突（520 源级的体写得出、只是在 survey 被拒），改为“上限归 survey，这里是兜底”。两区的锁协议、EXP-A/B 分工、帧组规则、四种入口材料等逐条核过成立 |

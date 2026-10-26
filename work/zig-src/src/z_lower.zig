@@ -990,7 +990,8 @@ fn verifyBody(
     body: []const Air.Inst.Index,
     depth: usize,
 ) void {
-    // Deeper than any written body; the walkers report runaway nesting on their own.
+    // The nesting limit is the survey's (`max_body_nesting` declines past it); this is the
+    // runaway-recursion backstop for a body that never went through the survey.
     if (depth > max_body_nesting) return;
     const tags = sema.air_instructions.items(.tag);
     const inst_count = tags.len;
