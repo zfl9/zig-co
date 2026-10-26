@@ -248,8 +248,10 @@ const TaskHead = struct {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
         const struct_type = zcu.typeToStruct(task_ty) orelse ice("Task head is not a struct", .{});
-        // The ctx index is asserted but not carried: every reader of that field reaches it through
-        // the named lookup itself (`&@task().ctx`, the head's `ctx` store, `init`), never by index.
+        // The ctx index is asserted but not carried: `TaskHead` has no ctx field, so this proves the
+        // constant matches the declaration, and every reader then uses the constant itself (the ctx
+        // type on both routes, `@task().ctx`, the head's ctx store). Nothing else checks that
+        // constant, so dropping the assertion would leave those readers with a number nobody proved.
         _ = fieldIndex(struct_type, ip, "ctx", z_task_field_ctx);
         const entry = fieldIndex(struct_type, ip, "entry", z_task_field_entry);
         const alloc_align = fieldIndex(struct_type, ip, "alloc_align", z_task_field_alloc_align);
@@ -338,8 +340,9 @@ const TaskHead = struct {
 
 // ==== AIR reader, setters and rejection gates ====
 
-/// AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so
-/// logic functions below stay on the semantic backbone. Port touches this section.
+// AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so logic
+// functions below stay on the semantic backbone. Port touches this section.
+
 /// Slots one prologue must seed on one base, checked against the writes the expansion emitted.
 const PrologueSlots = struct {
     /// Field indices to require on this base.
@@ -616,7 +619,12 @@ fn appendFieldPayload(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
     return sema.addExtra(Air.StructField{ .struct_operand = operand, .field_index = field });
 }
 
-/// ActorRet tag value as an AIR ref (tag order = the state enum constants above).
+/// An enum value of `actor_ty` as an AIR ref: the actor-return comparison and the state union tag.
+/// Neither order is trusted from here -- `TaskHead.resolve` proves the state variants by name and
+/// `zGetActorRetTy` proves the two actor returns -- so a reorder fails at the head, not here.
+///
+/// The name reads as "ActorRet", while most call sites pass the state tag type; the rename is a code
+/// change and is recorded as one rather than folded into a comment fix.
 fn actorFieldRef(pt: Zcu.PerThread, actor_ty: Type, field: u32) !Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, field)).toIntern());
 }

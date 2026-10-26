@@ -61,6 +61,7 @@ reproducible rather than becoming a claim.
 | `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals and demotion reasons: `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md` |
 | `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement: the `PlantSurvey` case in `docs/review-report.md` |
 | `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth and the `isLive` dead-method read: `docs/sessions/2026-10-23-zlower-size-census.md` |
+| `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region, which the line-by-line reading never covered: `docs/review-zlower.md` D151 |
 | `zlower-smell-census.py` | `[file] [--top N] [--min-jaccard F] [--width N]` | maintainability smells in one pass: size, arity, brace depth, line width, missing `///`, escape-hatch counts, and token-gram duplication: `docs/sessions/2026-10-24-zlower-smell-census.md` |
 | `census-mixed-zfn.py` | `<dir>` | what sits inside mixed z_fn bodies: `docs/discussions/2026-09-14-d1-mixing-route.md` |
 | `zcu-table-census.py` | `[--src work/zig-src/src] [--tsv]` | the writer/reader/lock matrix behind the z tables' doc comments, and the one precondition no doc stated: `docs/review-zlower.md` D120 |

@@ -6380,3 +6380,33 @@ emit 出来的 LLVM 类型                            = { i8, i8 }
 | `50f12896` ＋ 本笔 | D149 | 复核两处“论证而非演示”的修复。**A**：`ea50a417` 的 tuple 零位字段偏移修正确认成立，并给出了 commit 未给的可达性原因 —— tuple 的偏移与**大小**同由 `structFieldOffset` 定义（`abiSizeInner` 的 tuple 分支就是 `structFieldOffset(field_count)`），另两处是 `lowerType` 与 `lowerDebugType`；而**零位字段的类型只有一个可能值**，`Sema` 因此把它记成 comptime 字段，源码 tuple 一律走 `field_val != .none` 分支（探针：`@sizeOf=2`／`@alignOf=1`／`d02=1`／LLVM `{i8,i8}`／`is_comptime=true` 五处一致）。**第四个读者** `lowerValue` 的 tuple 分支先跳零位字段再读对齐 ⇒ 对“合成 tuple + declared align”不一致，但今天不可达（没有合成 tuple 的常量）且是上游形态，记录不改。**B**：`PlanRun.reset` 搬 `spill.slot_of` 的安全性逐环成立 —— 槽号是 `defs` 序的纯函数、`verify` 比较**有序**的 `spill.defs`、`reset` 不 deinit 该映射、`try_lowered` 移走即清空、新增指令由 `spawnSynthesisTag` ＋ 栈档同段判据兜住。**补上一处未写的前提**：比较不读 `spill.ty_of`，成立的理由是“展开不改写既有指令的类型”，已写进 `LayoutSignature` 的 doc |
 
 | `073c12f6` ＋ 本笔 | D150 | 架构账（纯文档，无代码改动）：10,575 行按角色分九区首次给出预算（ABI/AIR 纪律 905 · 帧与入口 918 · 站点与手术 1,581 · walker 与自检工具 1,136 · 展开 875 · Plan 1,667 · 发射 1,220 · 发射后验证 615 · 编排 1,658），并逐区给"必要性与代价"。结论：无整块可删区（`dead-decl-scan` 0、容器方法无引用者仅导出函数、`TODO/FIXME/HACK` 0）；最大结构成本是五个容器（1,786 行 / 17%）承载同一份材料的四种形状，最大不可见面是 1,283 行短注释；**建议不动**三处：手术层（AIR 共享 `air_extra` 的固有代价）、tag 投影合（15 个投影已被 comptime 关系 ＋ `tag_count` ＋ 3 道门钉住，合并等于以已验证性质换美观）、`emitPlan` 再切（八步顺序就是语义） |
+
+## D151 短注释弧开轮：1–4 行注释从未被人读过，第一区三处说错 · 注释 · 低危
+
+**来路**：远程交接 §4③ 记着"1–4 行短注释约 1,283 行从未人工读过"；D148 只覆盖了 ≥5 行的块
+（183 块、5 处发现）。新仪器 `work/tools/short-comment-census.py` 把这个集合变成可枚举的边界，
+并复现了两个数字：≥5 行 183 块 / 1,498 行、≤4 行 **557 块 / 1,283 行**（逐字节对上远程口径，
+说明取块规则一致：同前缀连续行，遇空行或前缀变化即断）。
+
+**第一区 = prelude ＋ AIR 读取/写回（1–905 行，短注释 96 行）**。逐块对代码核过，三处说错：
+
+1. **`PrologueSlots` 的 doc 被两行"本节说明"顶掉了**（341–343）。那两行写的是整节的话
+   （"AIR layout/emission helpers: upstream trailing-layout knowledge lives only here… Port touches
+   this section."），紧贴在 banner 之下、却落在 `const PrologueSlots` 的 `///` 里，于是这个结构体
+   的文档读起来像在讲移植。已拆：两行改 `//` 节内说明（空行隔开），结构体 doc 只留它自己那一句。
+2. **`actorFieldRef` 的 doc 说"ActorRet tag value"**（619）。实测 13 个调用点里 9 个传的是
+   **state 联合的 tag 类型**（`z_state_*`），4 个才是 ActorRet（`z_actor_*`）；"tag order = the state
+   enum constants above" 这个括号对两边各说了一半。已改为实述（两个族都点明，顺序由
+   `TaskHead.resolve`/`zGetActorRetTy` 按名证明，不在这里）。**函数名本身**（`actorFieldRef` 却在
+   多数站点喂 state tag）属代码改动，已记不改：改名要走 `rename-identifiers.py` ＋ 四条腿。
+3. **"never by index" 是假的**（251–252）。原文说 ctx 字段"每个读者都经具名查找、从不按索引"，
+   实测有六处直接用 `z_task_field_ctx`（`appendTerminalHookSlot` 的头字段指针、两条路由的
+   `fieldType(ctx)`、spawn 的 `head_fields` 登记、`emitSpawnCtx`）。真正成立的说法是：
+   **常量在这里被证明等于声明顺序，之后读者直接用常量**；而且这是唯一证明它的地方。已按此改写。
+
+**未发现**：该区其余短注释（`BodyRef`/`BodyCursor` 的急校验与回滚绊线、`setPayload` 的
+`ty_pl`/`pl_op` 映射、`fieldPtrBase` 的两种 payload 形状、`ice` 的常开语义、`mark()` 先例、
+`TerminalSeq` 的两条终端路由、"Six is exact" 与 `outer_else[6]`）逐条与代码对过，均成立。
+其中 "Six is exact" 是**数组上界的推导**（cancel 臂 3 + hook 1–2 + join 1），不是会腐烂的计数。
+
+| `073c12f6` ＋ 本笔 | D151 | 短注释弧开轮（新仪器 `short-comment-census.py`，复现 183 块/1,498 行 与 557 块/1,283 行 两个口径）。第一区（1–905，短注释 96 行）三处说错、全部注释级修正：`PrologueSlots` 的 doc 被两行节内说明顶掉（拆开）；`actorFieldRef` 的 doc 只说 ActorRet 而 9/13 站点喂 state tag（改实述；**改名记不改**）；ctx 字段"never by index"实测六处直接按索引（改为"常量在此被证明、读者直接用常量"）。其余逐条对过无错 |
