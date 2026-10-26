@@ -9076,6 +9076,14 @@ fn planBegin(
 /// re-collected, so what keeps them valid is that the expansion appends nothing able to feed one (see
 /// `spawnSynthesisTag`). A difference means the body would disagree with the allocation a caller
 /// already sized from that frame, so the check aborts rather than emitting it.
+///
+/// The spill set is the whole of what the rebuild must re-ask about slots: the rebuild carries the
+/// definition-to-slot map instead of re-deriving it, and `Layout.init` numbers slots by iterating
+/// that same set in order over a frame that is not rebuilt, so an equal list means the carried
+/// numbers are what a rebuild would have produced. The slot's *size* comes from the definition's
+/// type, which the comparison does not read; that is safe because the expansion preserves the type
+/// of every instruction it rewrites (`z_spawn` keeps its `Eu`, `z_call` becomes a tag that carries
+/// no value) and appends nothing a spill set can contain.
 const LayoutSignature = struct {
     inst_count: u32,
     pc_ty: Type,

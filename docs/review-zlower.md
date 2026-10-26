@@ -6306,3 +6306,75 @@ return false; }`，重建后编 `tests/basic-yield.zig` 得到
 **读数**：`7c8255a4…`，四腿**全量**（F1 改了用户可见报文，不能只抽样）：正例 **558/558**、
 拒降 **70/70 ＋ 22 闸**、单元 **70/70**、探针 **12 ＋ 1 文档化崩溃**——与基线逐项相同，说明改动只影响
 报文文本，没有形状被新拒或新放。
+
+## D149 复核两处“论证而非演示”的修复 · 记录（一条判为无缺口，一条补上未写的前提） · 低危
+
+前一轮把 `ea50a417`（tuple 零位字段的 debug-info 偏移）与 `PlanRun.reset`/`LayoutSignature.verify`
+标为“值得独立复核”，理由是两者的正确性都靠**别的调用点**论证，没有能被普通源码触发的用例。这里是
+复核结论。
+
+### A. `ea50a417`：零位字段的偏移规则，四读其三 · 无缺口
+
+先说清**权威在哪**：tuple 的偏移与**大小**都由同一个循环定义 —— `Type.abiSizeInner` 的 tuple 分支
+就是 `ty.structFieldOffset(field_count, zcu)`（把“一个越界索引”当“末端”用）。所以 `structFieldOffset`
+不是“三个读者之一”，它是规则本身；另外两处是 `lowerType` 的 tuple 分支（LLVM 结构体的成员与 padding）
+与 `lowerDebugType` 的 tuple 分支（给调试器的成员描述）。`ea50a417` 修的是第三处，改成与它自己
+注释里已经声明的两处一致：零位字段**要 forward 自己的对齐**（`field_align.forward`），再跳过（不占
+成员、不加 size）。这一条经读码确认成立，且三处取对齐的方式现在完全同源（都走 `fieldAlignment`，
+即 `abiAlignment.max(declared)`）。
+
+更值得记的是**可达性**，它比修复本身更容易出错。commit 说“写不出普通源码来触发”，复核给出了
+**原因**：零位字段的**类型只有一个可能值**（`[0]u128` 的空数组），而 `Sema` 用
+`typeHasOnePossibleValue` 把这样的操作数记成 **comptime 字段**（`values[i] != .none`），于是
+tuple 布局循环的第一条 `if (field_val != .none) continue` 就把它整个跳过了 —— 连对齐都不看。
+源码侧的三个探针互相印证：
+
+```
+@sizeOf(@TypeOf(.{x: u8, z: [0]u128, y: u8}))  = 2      （不是 32）
+@alignOf                                        = 1      （不是 16）
+&a[2] - &a[0]                                   = 1
+emit 出来的 LLVM 类型                            = { i8, i8 }
+```
+
+三者一致，且 `@typeInfo` 对那个零位字段报 `is_comptime=true` —— 也就是说“源码 tuple 走 comptime 分支”
+是**唯一的理由**，不是“碰巧对齐没变化”。能被 forward 改变偏移的，只有 `values == .none` 的 tuple，
+即 `Type.tuple(...)` 合成的那些（本 pass 的帧类型，以及 `**`/`++` 的合成结果；后两者的 `.none`
+只出现在源码里本来就运行期的字段上，零位字段进不去）。
+
+**第四个读者（记录，不改）**：`lowerValue` 的 tuple 分支先按 `hasRuntimeBitsIgnoreComptime` 跳过零位
+字段、**之后**才读对齐，因此对“合成的 zero-bit + declared align”tuple，它与上面三处不一致。它今天
+不可达（没有“合成 tuple 的常量”这种值：帧类型只经指针使用），属于**上游形态**（0.15.2 同形，本 fork
+只把那里的 `abiAlignment` 换成了 `fieldAlignment`）。按“风险不对称时才动”的口径不动它，但记在这里：
+若将来出现帧类型的常量，这条会以 `assert(llvm_index == llvm_len)`（ReleaseFast 下失效）或未初始化的
+`fields[llvm_index]` 的形式暴露，而不是静默错值。
+
+### B. `PlanRun.reset` 与 `LayoutSignature.verify`：被搬运的 slot 映射凭什么还能用 · 无缺口
+
+重建路径的结构是：`LayoutSignature.capture`（pc 类型 / site 列表 / spill 定义列表 / AIR 长度）
+→ `expandSpawn` → 长度变了才 `run.reset()` → `planBegin` + `planWalk` → `signature.verify`。被搬运的
+状态只有 `spill.slot_of`（定义 → 槽号）；`reset` 明确**不碰**它，只重新推导 `survey`/`plan`/
+`order_walk`/`spill.defs`/`spill.ty_of`。
+
+为什么搬运安全，逐环：
+
+1. **槽号是 `defs` 序的纯函数**：`Layout.init` 里对 `spill.defs.items` 顺序调用
+   `frame.appendSpill` 并登记 `slot_of`，是顺序分配，而帧本身不重建。`verify` 用 `std.mem.eql` 比较 `spill.defs`（**有序**），所以“集合相同”
+   与“编号相同”是同一件事 —— 顺序不同也会被点名。
+2. **`defs` 是全量的**：`planWalk` 的重建对**整个重写后的体**重新推导，不只是新增指令；一个因为
+   展开而变成跨挂起的值会出现在新列表里，从而被比较抓住（这也正是 `LayoutSignature` doc 里
+   “the rebuild re-derives the spill set over the whole rewritten body” 的意思）。
+3. **搬运不泄漏**：旧的隐患（`spill.slot_of = .empty` 必须排在 `spill.deinit` 之前）已由结构消除 ——
+   `reset` 根本不 deinit `slot_of`。`try_lowered` 的移交同样是“搬走即清空”（`carried.* = .empty`），
+   所以调用点的 `defer carried_tries.deinit` 释放的是空 map。
+4. **新增指令不能喂帧**：`spawnSynthesisTag` 白名单 + 操作数走查 + “栈档值不得跨段读”三件套，
+   覆盖了 `defs` 比较管不到的另一半（值留在栈上只活一次 drive）。
+
+**补上一条未写的前提**：比较不读 `spill.ty_of`，而槽的**大小**来自定义的类型。这一点成立的理由是
+“展开不改写既有指令的类型”（`z_spawn` 改写成 `wrap_errunion_payload` 时保留 `Eu`，`z_call` 变成
+不携带值的 tag），但原文没写。已补进 `LayoutSignature` 的 doc —— 判据要写在读它的地方旁边（D139 的
+同一口径）。
+
+**读数**：本条只加注释，不改行为，按 2026-10-22 的裁定不重建、不跑四条腿；`ast-check` 与
+`fmt --check` 为 0，`audit-borrows` 仍 `0 findings (83 impure scopes)`。
+
+| `50f12896` ＋ 本笔 | D149 | 复核两处“论证而非演示”的修复。**A**：`ea50a417` 的 tuple 零位字段偏移修正确认成立，并给出了 commit 未给的可达性原因 —— tuple 的偏移与**大小**同由 `structFieldOffset` 定义（`abiSizeInner` 的 tuple 分支就是 `structFieldOffset(field_count)`），另两处是 `lowerType` 与 `lowerDebugType`；而**零位字段的类型只有一个可能值**，`Sema` 因此把它记成 comptime 字段，源码 tuple 一律走 `field_val != .none` 分支（探针：`@sizeOf=2`／`@alignOf=1`／`d02=1`／LLVM `{i8,i8}`／`is_comptime=true` 五处一致）。**第四个读者** `lowerValue` 的 tuple 分支先跳零位字段再读对齐 ⇒ 对“合成 tuple + declared align”不一致，但今天不可达（没有合成 tuple 的常量）且是上游形态，记录不改。**B**：`PlanRun.reset` 搬 `spill.slot_of` 的安全性逐环成立 —— 槽号是 `defs` 序的纯函数、`verify` 比较**有序**的 `spill.defs`、`reset` 不 deinit 该映射、`try_lowered` 移走即清空、新增指令由 `spawnSynthesisTag` ＋ 栈档同段判据兜住。**补上一处未写的前提**：比较不读 `spill.ty_of`，成立的理由是“展开不改写既有指令的类型”，已写进 `LayoutSignature` 的 doc |
