@@ -134,6 +134,14 @@ def main(argv):
         )
         return 1
 
+    if occ == 0:
+        # Zero is the target state, not an empty scan: the corpus carries no spec references and the
+        # allowlist has nothing left to grandfather. Reporting it as "0 occurrence(s) over 0 pair(s),
+        # all allowlisted" reads like a gate that looked at nothing, which is the opposite of what it
+        # just proved.
+        print("spec refs OK: none in the corpus, allowlist empty (that is the target state)")
+        return 0
+
     print(
         f"spec refs OK: {occ} occurrence(s) over {len(found)} (file, section) pair(s), "
         f"all allowlisted ({allow_path.name})"
