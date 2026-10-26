@@ -7143,6 +7143,94 @@ fn auditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!
     }
 }
 
+/// Fault injection for the emitted-body verifier's own tests. A verifier nobody has watched reject
+/// anything has teeth only on paper, so `work/tools/check-zverifier-teeth.sh` plants one defect per
+/// run and records which check named it.
+///
+/// Three of the four mutations only touch the emitted body -- the list the walk produced -- because
+/// that list is exactly what the verifier is handed. The exception is `align`, which has to build a
+/// pointer, so it appends an instruction to the air first; that is safe here because the append
+/// happens before the verifier sizes anything and the verifier reads the air only through the body
+/// it was given. A defect that needs a field changed inside an existing instruction cannot be
+/// planted at all: `dup-label-id` is one, since label ids live in `air_extra`, and its guard is
+/// shown to fire by a source mutation instead.
+///
+/// Compiled out where debug extensions are not built and inert without `ZIG_CO_ZVERIFY_MUTATE`, the
+/// way `auditPrintedOperands` is.
+fn mutateEmittedBody(
+    sema: *Sema,
+    writer: *LowerWriter,
+    body: *std.ArrayListUnmanaged(Air.Inst.Index),
+    frame_base: Air.Inst.Ref,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    if (comptime build_options.enable_debug_extensions) {
+        const what = std.posix.getenv("ZIG_CO_ZVERIFY_MUTATE") orelse return;
+        try mutateEmittedBodyGated(sema, writer, body, frame_base, what, gpa);
+    }
+}
+
+fn mutateEmittedBodyGated(
+    sema: *Sema,
+    writer: *LowerWriter,
+    body: *std.ArrayListUnmanaged(Air.Inst.Index),
+    frame_base: Air.Inst.Ref,
+    what: []const u8,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    if (std.mem.eql(u8, what, "duplicate")) {
+        // One instruction laid down twice: the backend would hold two definitions of one value and
+        // its uses would follow whichever copy came first.
+        for (body.items) |inst| {
+            if (tagOf(sema, inst) == .z_label) continue;
+            return body.append(gpa, inst);
+        }
+        return;
+    }
+    if (std.mem.eql(u8, what, "drop-label")) {
+        // A label a branch names, taken away: the target resolves to no block. The entry label is
+        // skipped because no branch names it.
+        for (body.items, 0..) |inst, pos| {
+            if (pos == 0 or tagOf(sema, inst) != .z_label) continue;
+            _ = body.orderedRemove(pos);
+            return;
+        }
+        return;
+    }
+    if (std.mem.eql(u8, what, "dominance")) {
+        // Swap an adjacent definition with the instruction that reads it, so the read stands before
+        // the definition on the same road. Reachability is untouched, which is what makes the
+        // visibility test answer "no" instead of "unreachable, therefore fine".
+        var walker = RefWalker{ .sema = sema };
+        var pos: usize = 1;
+        while (pos < body.items.len) : (pos += 1) {
+            const def = body.items[pos - 1];
+            if (tagOf(sema, def) == .z_label) continue;
+            const hit = try walker.visit(body.items[pos], .{ .find = def });
+            if (!hit.ok or !hit.found) continue;
+            body.items[pos - 1] = body.items[pos];
+            body.items[pos] = def;
+            return;
+        }
+        return;
+    }
+    if (std.mem.eql(u8, what, "align")) {
+        // A frame-derived pointer claiming one byte of alignment: the address is aligned, the
+        // promise is not, and LLVM is entitled to act on the promise.
+        const byte_typed = try sema.pt.ptrType(.{
+            .child = .u32_type,
+            .flags = .{ .alignment = .@"1" },
+        });
+        const fake = try writer.appendFieldPtr(
+            Air.internedToRef(byte_typed.toIntern()),
+            frame_base,
+            0,
+        );
+        return body.append(gpa, fake);
+    }
+    log.err("unknown ZIG_CO_ZVERIFY_MUTATE value: {s}", .{what});
+}
+
 // ==== Plan build and audit ====
 
 /// Assign labels and site ranks by scanning the survey in body id order. The scan is
@@ -8730,6 +8818,7 @@ fn verifyEmittedBody(
     for (body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
             log.debug("decline step=emit-verify-duplicate tag={s}", .{@tagName(tagOf(sema, inst))});
+            declineMark(decline, .{ .emit_shape = "emit-verify-duplicate" });
             return false;
         }
         pos_of.set(inst, @intCast(pos));
@@ -8737,7 +8826,7 @@ fn verifyEmittedBody(
     // The slot pointers may not claim more alignment than the frame guarantees: an aligned claim is
     // a lie LLVM acts on, and for a `@Vector` slot it becomes an aligned move that faults as soon as
     // the buffer lands low. The rule and its stop condition are in `verifySlotAlign`.
-    if (!try verifySlotAlign(sema, body, frame_base, result_ptr)) return false;
+    if (!try verifySlotAlign(sema, body, frame_base, result_ptr, decline)) return false;
 
     // Roads between blocks, built once. The visibility test below asks about a use's block and a
     // definition's block for every operand it walks, and rescanning a block per question is what
@@ -8784,20 +8873,25 @@ fn verifyEmittedBody(
                 log.debug("decline step=emit-verify-missed-ref tag={s} user={d} pos={d}", .{
                     @tagName(tagOf(sema, inst)), inst_idx, pos,
                 });
+                declineMark(decline, .{ .emit_shape = "emit-verify-missed-ref" });
                 return false;
             }
             visibility.at_pos = @intCast(pos);
             const result = try walker.visit(inst, .{ .verify = .{ .visibility = &visibility } });
             if (!result.ok) {
-                // The walk cannot answer for this instruction, so the body the emitter laid down
-                // holds a shape it cannot verify: that is the cause to report, the operand scan
-                // below only names the use site for the log.
-                markWalkUnsupported(decline, sema, inst);
+                // The walk answered "no" for one of two different reasons, and the message says
+                // which. An operand the emitter laid down before its definition means the pass
+                // wrote a body it cannot justify; a tag the walk cannot decode at all is a shape it
+                // refuses rather than a body it produced. The scan runs first because finding the
+                // operand is what tells the two apart, and the message that names the wrong one
+                // sends the reader looking for a missing feature instead of a misordered body.
+                var invisible = false;
                 for (0..sema.air_instructions.len) |candidate_usize| {
                     const candidate: Air.Inst.Index = @enumFromInt(candidate_usize);
                     if (visibility.contains(candidate)) continue;
                     const hit = try walker.visit(inst, .{ .find = candidate });
                     if (!hit.found) continue;
+                    invisible = true;
                     log.debug("decline step=emit-verify-operand ref={d} tag={s} user={s} user_pos={d}", .{
                         candidate_usize, @tagName(tagOf(sema, candidate)), @tagName(tagOf(sema, inst)), pos,
                     });
@@ -8825,9 +8919,15 @@ fn verifyEmittedBody(
                     });
                     break;
                 }
-                log.debug("decline step=emit-verify-dominance tag={s} block={d}", .{
-                    @tagName(tagOf(sema, inst)), block,
-                });
+                if (invisible) {
+                    log.debug("decline step=emit-verify-dominance tag={s} block={d}", .{
+                        @tagName(tagOf(sema, inst)), block,
+                    });
+                    declineMark(decline, .{ .emit_shape = "emit-verify-dominance" });
+                } else {
+                    // No operand explains it, so the tag itself is what the walk cannot decode.
+                    markWalkUnsupported(decline, sema, inst);
+                }
                 return false;
             }
         }
@@ -8858,6 +8958,7 @@ fn verifySlotAlign(
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,
     result_ptr: ?Air.Inst.Index,
+    decline: *DeclineReason,
 ) Zcu.SemaError!bool {
     const zcu = sema.pt.zcu;
     const view = airViewOf(sema);
@@ -8876,6 +8977,7 @@ fn verifySlotAlign(
         const want = try naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
             log.debug("decline step=emit-verify-slot-align tag={s}", .{@tagName(tagOf(sema, inst))});
+            declineMark(decline, .{ .emit_shape = "emit-verify-slot-align" });
             return false;
         }
     }
@@ -10601,6 +10703,10 @@ fn emitPlan(
     // The body is complete here: check it before the pass commits, so a structural mistake
     // declines and names itself instead of reaching the backend as a broken module.
     try auditPrintedOperands(sema, gpa);
+    // A verifier is worth what it has been watched rejecting, so this sits between the audit and
+    // the check: what it breaks is exactly the body the check is about to read. Inert unless
+    // `ZIG_CO_ZVERIFY_MUTATE` names a defect, and compiled out where debug extensions are not built.
+    try mutateEmittedBody(sema, &writer, &z_main, frame_access.casted_idx.toRef(), gpa);
     if (!try verifyEmittedBody(
         sema,
         z_main.items,

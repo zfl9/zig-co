@@ -67,6 +67,10 @@ fi
 # wrong level still links and still passes, so the loss is the level itself and the cached object key
 # that cannot tell O1 from O3 (work/tools/check-c-opt-flags.sh).
 "$SCRIPT_DIR/tools/check-c-opt-flags.sh" || status=1
+# That the emitted-body verifier actually rejects things, and names which check did it. A working
+# tree exercises only the passing side of it, so nothing else distinguishes a verifier that checks
+# from one that returns true (work/tools/check-zverifier-teeth.sh).
+"$SCRIPT_DIR/tools/check-zverifier-teeth.sh" || status=1
 # The navigation map at the top of z_lower.zig is prose, and it outlived its sections once: it listed
 # parts 4 through 8, 11, 12 and 14 with nothing behind them. The numbering is gone, so the map and the
 # section banners are checked against each other in order (work/tools/check-section-map.sh).
