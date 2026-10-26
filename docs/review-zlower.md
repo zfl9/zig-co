@@ -6641,3 +6641,37 @@ value 列表保持 `.none`、`requireSlotAlign` 的两种来源、空组零宽�
 Lowering entry 38 · Self-check 34 · 其余 52）。
 
 | `798db8fb` ＋ 本笔 | D157 | 短注释弧第五区（展开 93 行）零发现；第六区（入口/帧布局 118 行）一处夸大：“Deeper than any written body” 与 `max_body_nesting` 的 doc 冲突（520 源级的体写得出、只是在 survey 被拒），改为“上限归 survey，这里是兜底”。两区的锁协议、EXP-A/B 分工、帧组规则、四种入口材料等逐条核过成立 |
+
+## D158 短注释弧收束：余下 422 行全部读完，一处会腐烂的数字 · 注释 · 低危
+
+本次连读余下五段：`1824–4578`（复合/站点解码 ＋ 操作数 walker ＋ 调查索引表 ＋ 伪指令写回，
+293 行）、`8303–8917`（落盘体验证，69 行）、`5416–5728`（LowerWriter，27 行）、`8918–9248`
+（入口与 plan 行走，33 行）。**唯一一处**：`UnenumeratedFieldReport.add` 的容量注释用
+"the **seventeenth** field" 举例 —— 容量是紧邻的 `[16]`，把容量调大这条就立刻说谎（与 D155 的
+"sixteen collections" 同类）。改为"超出容量的字段"讲规则。
+
+**核过且成立的（挑重点）**：操作数反射的整张分类账（`ty_pl`/`pl_op`/`ty_op`/`no_op` 四族逐 tag、
+`AggregateInit` 的元素表、`TryPtr` 的 ptr 在 extra、`Call` 的 args 表、`AtomicRmw`、`repeat` 的
+四字节窗口与其 lockstep 闸、`container_fields` 两条"`Air.Inst.Index` 字段不是操作数"的记录）、
+`UnenumeratedFieldReport` 的 comptime `@compileError` 与 `holdsNeedle` 的穷尽 kind 列表（未知 kind
+停在编译期，不当作"不含"）、调查索引表的三条不变量（`InstTable` 越界答"无"、`body_of` 唯一占用者、
+`UsersIndex` 句柄重读不持有切片）、`enclosing_loop` 的 parent-first 前提与其 ReleaseFast 告警、
+五处 `comp.mutex` 纪律（表的读写、排空 range 的重指向、`DrainBodies` 的复制理由）、
+伪指令搜索/定位/写回三者**必须同深**的论证、`cond_br` 双臂与 `switch` 全负载的重序列化、
+`AssumeCapacity` 预留后 store 不再移动的链条、以及落盘体验证的支配树机器（入口分派是唯一
+`zb_switch` 其 case 体在 `air_extra`，所以那条边必须补；RPO 支配、区间判可见、
+`reachable` 先于区间、`verifySlotAlign` 的"对齐谎言"与 `@Vector` 的对齐移动）、
+"每条指令只落盘一次"与"低索引＝源指令 / 越界＝合成材料"的判据。
+
+**一道独立核对**：`appendZSwitchBr` 在整个文件里只有一处调用（`1404`，入口分派），
+所以"入口分派是落盘体唯一的 switch"这句是**结构事实**而非印象。
+
+## 弧的收束数字
+
+工具按块枚举：**≤4 行短块 537 块 / 1,256 行**（D151 拆开一处 doc 后由 539/1,263 变为此数）；
+按段读完后用区间覆盖复核：**未读块 0**。全程 11 处注释修错 ＋ 1 处记名未改
+（`actorFieldRef` 改名，属代码改动）＋ 1 笔源码改动（测试锚点，D153）。
+12 个区里 5 个区零发现，说明这套注释的准确率本来就高 —— 值得记下来的是那 11 处**都在
+"性能理由反了"或"规矩写反了"这一类**，而不是错别字。
+
+| `b3940e2b` ＋ 本笔 | D158 | 短注释弧收束：余下五段（1824–4578、8303–8917、5416–5728、8918–9248）读完，一处 "the seventeenth field" 会随容量调整而说谎，改为规则表述；`appendZSwitchBr` 只被调用一次，独立验证了"入口分派是唯一 switch"。工具复核：537 块 / 1,256 行全覆盖，未读块 0 |

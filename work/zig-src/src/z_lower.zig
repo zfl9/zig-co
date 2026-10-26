@@ -2680,8 +2680,8 @@ const UnenumeratedFieldReport = struct {
 
     fn add(self: *UnenumeratedFieldReport, path: []const u8) void {
         // `add` only runs at comptime (the caller is a `comptime` block), so overflow can fail the
-        // build. Returning instead would turn the capacity into a silent cap: the seventeenth field
-        // would simply stop being reported, and a check that covers less would read as complete.
+        // build. Returning instead would turn the capacity into a silent cap: a field past it would
+        // simply stop being reported, and a check that covers less would read as complete.
         if (self.len >= self.items.len) {
             @compileError("UnenumeratedFieldReport is full: raise the capacity");
         }
