@@ -6410,3 +6410,40 @@ emit 出来的 LLVM 类型                            = { i8, i8 }
 其中 "Six is exact" 是**数组上界的推导**（cancel 臂 3 + hook 1–2 + join 1），不是会腐烂的计数。
 
 | `073c12f6` ＋ 本笔 | D151 | 短注释弧开轮（新仪器 `short-comment-census.py`，复现 183 块/1,498 行 与 557 块/1,283 行 两个口径）。第一区（1–905，短注释 96 行）三处说错、全部注释级修正：`PrologueSlots` 的 doc 被两行节内说明顶掉（拆开）；`actorFieldRef` 的 doc 只说 ActorRet 而 9/13 站点喂 state tag（改实述；**改名记不改**）；ctx 字段"never by index"实测六处直接按索引（改为"常量在此被证明、读者直接用常量"）。其余逐条对过无错 |
+
+## D152 短注释弧：两道机械筛子先跑，再逐条核可核的断言 · 注释 · 低危
+
+D151 修完第一区后，剩下的 1,187 行逐行读代价高、收益不确定。先上两道**机械筛子**（对全部短块，
+不只已读区），因为"注释指向一个已改名的符号或已删的文件"是这类腐烂里最常见、也最容易判定的：
+
+| 筛子 | 范围 | 结果 |
+|---|---|---|
+| 反引号里点名的标识符是否存在 | 288 个 token（`src/` 全树) | **0 个找不到**（`z_lower.zig` 内解析 288/288） |
+| 注释里点名的文件路径是否存在 | 8 条（`tests*`/`lib/std`/`work/tools`/`src`） | **8/8 存在** |
+
+两道都干净，说明没有"指向空气"的注释；腐烂若存在只能是**语义级**（规则改了而话没改）。
+于是把可疑块（含数字、或含 never/always/only/every/exactly/must/cannot 这类绝对量词）排成队列：
+**248 块 / 655 行**（第一区之外）。这批就是后续逐条核对的工单，而不是线性重读 1,283 行。
+
+**本轮逐条核过并成立的**（抽样自工单，都是"会腐烂的具体断言"这一类）：
+
+* `frame_off` 已退役、"alignment now stored fits trivially"（4873–4875）：`lib/std/ztask.zig` 中
+  `frame_off` 出现 **0** 次 ✓。
+* "three hidden ones"（10180–10181）：`AstGen.z_hidden_param_count = 3` ✓（且是读来的，不是抄的）。
+* `tests/setrt-cross.zig`（3909–3911）：文件存在，且该单测确实只钉 `wantSafetyByMode` 的方向、
+  把 scope override 交给那个测试 ✓。
+* "Six is exact"（826）：是 `outer_else[6]` 的上界推导（cancel 臂 3 + hook 1–2 + join 1），
+  不是会腐烂的计数 ✓（D151 已记）。
+* "body 0 is the main body"、"three argument lists"、"payload is the slot"（yield direct 档）
+  三处与代码结构一致 ✓。
+
+**本轮抓到并修掉一处**：`lowerBody` 的 doc 说"registration only happens on the success road"——
+**不成立**。帧的发布发生在 `emitPlan` 中段（`z_frame_ty_of` 写入），其后还有两道可拒绝的步骤
+（spawn 展开、`planBegin`/`planWalk` 重建），所以一条失败的路**可能已经登记过**；`dropFrameKeys`
+存在的理由正是这个，原文却把它写成了"多余但保留"。已改为实述（发布在中段 ⇒ 失败路要清）。
+
+**弧的进度**（可复现口径：`short-comment-census.py`）：短块 539 块 / 1,263 行（D151 的两处拆分
+使总行数从 1,283 变为 1,263）；已逐块读完 1 区（96 行）；剩余 1,167 行中 655 行在工单上。
+**筛子 ≠ 阅读**：工单外的 512 行是没有具体断言的设计理由，按区顺读时一并看。
+
+| `b80fbf69` ＋ 本笔 | D152 | 短注释弧的机械筛子与抽样核对。两道筛子全干净：反引号标识符 288/288 在树内可解析、注释点名的 8 条路径全存在 ⇒ 没有"指向空气"的注释，腐烂只可能是语义级。把含数字/绝对量词的块排成工单（248 块 / 655 行）取代线性重读。抽查 5 处"会腐烂的具体断言"全部成立（`frame_off` 已退役、`z_hidden_param_count=3`、`setrt-cross.zig` 存在且内容相符、"Six is exact" 是上界推导、yield-direct 档描述与代码结构一致）。抓到并修掉一处：`lowerBody` 的 "registration only happens on the success road" 为假 —— 发布在 `emitPlan` 中段、其后还有两道可拒绝步骤，已改为实述 |

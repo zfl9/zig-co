@@ -8926,9 +8926,10 @@ fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type
 // ==== Lowering entry and plan walk ====
 
 /// Lower one z_fn body with the flat emitter under a snapshot: it owns the whole body or none of
-/// it, so a decline restores the AIR to the state the pass found it in. The frame keys are
-/// dropped as well: registration only happens on the success road, but dropping them here keeps the
-/// entry's "declined means nothing registered" rule true wherever that road ends.
+/// it, so a decline restores the AIR to the state the pass found it in. The frame keys are dropped
+/// too, because publication happens mid-plan -- before a spawn expansion and a plan rebuild that can
+/// still decline -- so a failed road may have registered one. The entry's rule is "declined means
+/// nothing registered", and this line is what makes it true wherever the road ends.
 fn lowerBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
