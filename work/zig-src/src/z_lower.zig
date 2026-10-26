@@ -6356,10 +6356,11 @@ fn useIsLoopCarried(
     const survey = order_walk.survey;
     const use_body = survey.body_of.get(use_inst) orelse return false;
     const use_pos = order_walk.pos_of.get(use_inst) orelse return false;
-    // The station half answers first because it is the cheap half: it reads two positions and
-    // compares loop ancestry, while the barrier half scans every member of the read's body. A read
-    // no station can follow in a loop the read shares is settled by the station half alone, and the
-    // spill pair loop asks that question body-count squared times.
+    // The station half answers first because it is a necessary condition: no station that can
+    // follow the read in a loop the read shares settles the question as false on its own. What the
+    // barrier half costs depends on the subject -- one membership and position comparison for a
+    // value, a scan of the read's body members for a local -- and the spill pair loop asks this
+    // question body-count squared times.
     if (!stationRunsAfterUse(order_walk, use_inst)) return false;
     return !subjectRedefinedBefore(sema, order_walk, subject, use_body, use_pos);
 }
@@ -6690,9 +6691,9 @@ fn pseudoReadsStayInRun(
     return true;
 }
 
-/// Whether a `br` names a container in one of the two ways the use walk does not report: as the
-/// operand it carries, which is a read of the value, or as its target, which is the delivery that
-/// writes the container's slot.
+/// Whether a `br` names a container: as its target, the delivery that writes the container's slot
+/// (the use walk does not report it), or as the operand it carries, an ordinary read of the value
+/// that the walk does report.
 fn brNamesContainerLive(sema: *Sema, inst: Air.Inst.Index, block_inst: Air.Inst.Index) bool {
     return brNamesContainer(tagOf(sema, inst), dataOf(sema, inst), block_inst);
 }

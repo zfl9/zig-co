@@ -6502,3 +6502,39 @@ D151 修完第一区后，剩下的 1,187 行逐行读代价高、收益不确�
 "先记为 pub 的理由、再发现不需要"这条轨迹可查。
 
 | `b9cf0efb` ＋ 本笔 | D153 | 测试锚点形态：机制读清（`ScanDeclIter.scanDecl` 扫命名空间时收 `test` 声明，且只收 `main_mod`）＋ 最小复现五变体（类型/`&f`/`comptime &f`/裸 `f`/无锚点 ⇒ 3/3、3/3、3/3、3/3、1/1；`&` 版本让被测函数进二进制，裸引用不进）。据此锚点改 `_ = z_lower.zLowerFnBody;`，`ZFnRecord` 收回私有，`Zcu.zig` 注释写明为何是裸引用。四条腿全量：558／70＋23 闸／单元 **70**（掉测试会是 54，这是判据）／探针 12＋1、`perf-` 8/8；新指纹 `f9a1224f…` |
+
+## D154 短注释弧：Plan 层（196 行）两处说错 · 注释 · 低危
+
+工单上的第一大区。逐块读完 Plan 层（`5737–7143`，短注释 196 行 / 87 块），两处说错：
+
+1. **"屏障半边要扫读方 body 的每个成员"只对 local 成立**（`useIsLoopCarried`，
+   6359–6362）。原文把这个当作"站点半边先答"的理由（"站点半边是便宜的那半"）。但
+   `subjectRedefinedBefore` 自己的 doc 写得很清楚：**value 的重新定义判据是一次成员判断 ＋ 一次
+   位置比较**（`body_of(def) == body_id` ＋ `def_pos < use_pos`），只有 **local** 才要扫成员。
+   而 `spillAnalyze` 正是用 `.value` 提问的，于是"便宜的那半"在主力路径上恰好说反。
+   已改成实述：站点半边先答是因为它是**必要条件**（没有站点能跟在读之后 ⇒ 直接否），
+   屏障半边的代价按 subject 分两种。这条是性能弧（`InstTable` 稠密化/`setFresh`）留下的陈旧话。
+
+2. **"两条路里的一条是 use walk 不报的"混了两种情形**（`brNamesContainer`，6693–6695）。
+   原文："`br` 以两种 use walk **不报**的方式命名容器：它携带的 operand（这是对值的读），
+   或它的 target（这是写容器槽的交付）。"——operand 这一路**恰好是 walk 会报的**普通操作数读，
+   只有 target 不报。紧挨着的单测注释反而写对了（"A branch carrying the container's value
+   reads it"）。已改成按事实分开陈述。
+
+**本区逐条核过且成立的**（不逐一引用行号，按主题）：`FlatPlan` 的字段族（`pc_ty` 的稠密宽度与
+`pcSlotType` 一致、`sites`/`site_rank` 的 `rank+1` 约定、`after_label`/`loop_body_of`、
+`label_count` 的稠密区间、`unreported_ref` 的越界豁免）、`OrderWalk` 的 `seg_of`/`pos_of` 稠密性与
+"后追加指令答缺席"（与 `InstTable` 的 `unset` 约定同源）、`users` 索引的三个交付点
+（`placeReads` 恰好三个调用点：block/station/yield 交付）、`z_call` 臂"占位置不开段"、
+`try` 臂"走查的是替身对"、`lowerTries` 的三条（先收集再追加、每 try 取视图、指针操作数走
+`is_non_err_ptr`）、`LivenessSubject` 两种 subject 的差别、`parentBody` 的"entry 与 drain 都没有
+container"（实测 `addBody(..., null, .drain_body, ...)`）、`buildUsersIndex` 的三条（未报引用即拒绝、
+按 user 去重、`seg_of` 缺席即跳过）、`allocStaysOnStack` 的 demote 原因族与"第一原因先定、
+其余入 census"、`allocUseIsPlainAccess` 的访问分类、`narrow_window_tags` 与
+`payload_window` 的反射取值 ＋ 稠密性 comptime 检查、`brNamesContainer` 的 5 条单测、
+打印器对照审计的"每轮重取视图 + 长度变化即停"与 `%N`/`%tN`/`%bN` 解析。
+
+**弧的进度**：短块 539 块 / 1,263 行；已读 **292 行**（第一区 96 ＋ Plan 层 196），剩 971 行
+（工单外仍有 512 行无具体断言的设计理由，随区读）。
+
+| `d4293079` ＋ 本笔 | D154 | 短注释弧第二区 = Plan 层（196 行 / 87 块）逐块读完，两处说错、均注释级修正：`useIsLoopCarried` 的"屏障半边要扫成员"只对 local 成立（value 是一次成员判断＋位置比较，而主力路径恰是 `.value`），改为"站点半边是必要条件"的实述；`brNamesContainer` 把"walk 报的 operand 读"写成了"walk 不报"，改为按 target/operand 分开陈述。其余按主题逐条对过均成立（字段族、稠密表缺席语义、三个交付点、try/spawn 两条臂、去重、demote 原因、窗口表反射、审计解析等） |
