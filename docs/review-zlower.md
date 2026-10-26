@@ -6736,3 +6736,27 @@ stack_bytes=4 frame_bytes=4`），证明搬动后诊断仍然活着且读数一�
 之后要守的东西。
 
 | — | D160 | `Layout.init` 按 D159 落地：三条普查抽成 `reportTierCensus`（放在 `reportFrameBytes` 旁，日志顺序逐行不变）、四段阶梯连成一段、参数 11 → 9（`run: *PlanRun`）、220 → 200 行；不抽阶梯、不合并槽表。四腿逐项同水线（指纹 `b51a76a5…`）＋ 普查行阳性对照 |
+
+## D161 `emitPlan` 顺序契约落地 ＋ 一枚恒常钉 · 结构/防御 · 低危
+
+按 D159 §3 执行，**不动任何段的顺序，不新增 banner**。
+
+1. **顺序契约**写进 `fn emitPlan` 的 doc：按名字列九段（plan layer → scope gate → first growth →
+   layout → publish → expand → prologue → emission → verification），每段一句"为什么必须在这里"，
+   不复述实现细节、不写步数字号（D150 的"八步"是近似，按名字写才不会腐烂）。
+2. **恒常钉**：进入时取 `entry_air_len`，在 `lowerTries` 之前比一次，不等则 `ice`。它把 banner 上
+   "no appends before this point" 从**说明**变成**可执行**：这半段若有人 append，坏的不是性能而是
+   悬垂切片（顶部那份 body 拷贝、`view` 快照、按 Sema 期索引建的表），正是本文件最常引用的事故类型。
+   成本：每个 z_fn 体一次整数比较。
+
+**有牙证据（变异验证）**：在钉之前临时插一条真实 append（复制第 0 条指令的 tag/data），重建后跑
+`zcall-result-three-tier` —— 编译器在该测试上以 `z_lower ICE: plan layer appended instructions before
+the first growth: entry=… now=…` 中止，栈帧指向 `z_lower.zig:10385` 的 `emitPlan`；撤回变异后重建，
+全部 558 例通过 ⇒ 钉子既不漏报也不误报。
+
+**验证**：`ast-check`／`fmt --check` 干净；四条腿全量在新指纹 `dc2f838d…` 下：正例 **558/558**、
+拒降 **70/70 ＋ 23 闸**（`guards=49 covered=37 gaps=0 pins=16`、`audit 0 findings (83 impure scopes)`、
+`anchors=86 stale=0`、`tags=221 arms=194`、`emitBody 36`、terminator 11/3）、单元 **70/70**、
+探针 **12 ＋ 1**、`perf-` **8/8**；`.source-stamp` 与树指纹一致。
+
+| — | D161 | `emitPlan` 顺序契约（doc 按名字列九段：plan layer → scope gate → first growth → layout → publish → expand → prologue → emission → verification）＋ "首次增长前不许 append" 的恒常钉（`entry_air_len` 比对，`ice` 点名）。变异验证有牙（插一条 append ⇒ 单例 ICE 中止；撤回 ⇒ 558 全过）。四腿在新指纹 `dc2f838d…` 下逐项同水线 |

@@ -10262,6 +10262,35 @@ fn lowerTaskPseudo(
     }
 }
 
+/// Lower one z_fn body: plan it, lay its frame out, expand its spawn sites, emit the flat body and
+/// check it before handing it back.
+///
+/// The stages below run in the only order that works, and each one names what breaks when it moves,
+/// because the order is this function's content rather than its presentation:
+///
+///   . plan layer     — the survey, plan and audit describe the body as Sema left it, so they run
+///                      before anything is appended; the body list is copied out for the same reason,
+///                      since a later append moves the storage a live slice points into.
+///   . scope gate     — refusals here cost nothing: nothing has been appended yet, so a decline
+///                      leaves the instruction stream exactly as the caller's snapshot will restore it.
+///   . first growth   — the try stand-ins appear here and never earlier: the walk below orders them
+///                      like any other definition, so they must exist before it starts.
+///   . layout         — the frame asks the order walk for its evidence (segment and emission
+///                      position) and takes its spill slots from the plan, so both have to be
+///                      complete; the slot maps it fills are what the prologue rewrites through.
+///   . publish        — the frame is registered before the spawn sites expand, because a site sizes
+///                      the child's task allocation from the child frame, and that is also what lets
+///                      a worker spawn its own type.
+///   . expand         — expansion mutates bodies, so the plan is rebuilt over the new AIR and
+///                      `LayoutSignature` proves the rebuild still asks for the published layout
+///                      instead of trusting that it does.
+///   . prologue       — the shared material is laid down after the expansion (it must describe the
+///                      final bodies) and before any body is emitted, because the bodies use it; the
+///                      argument definitions and the frame access come first for that reason.
+///   . emission       — the walk lays down every plan body, then the two terminal tails: a body that
+///                      runs off its end falls through into the tail that follows it.
+///   . verification   — the finished body is checked before it is committed, and the drain contract
+///                      reads what emission recorded.
 fn emitPlan(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -10276,7 +10305,8 @@ fn emitPlan(
     const view = airViewOf(sema);
     // The body length before this pass appends anything: an AIR index at or past it names
     // material this pass synthesized, which is what tells a missed redirect from a late one.
-    log.debug("plan func={} air_len={}", .{ func_index, sema.air_instructions.len });
+    const entry_air_len = sema.air_instructions.len;
+    log.debug("plan func={} air_len={}", .{ func_index, entry_air_len });
 
     // ---- Plan layer (read-only) ----
     // A spawn site is still a pseudo-instruction here (a z_fn body expands its sites after this
@@ -10343,6 +10373,15 @@ fn emitPlan(
     // plan from the emission order makes the criterion data flow rather than shape, so a
     // scalar and an aggregate take the same road. Runs before the frame, because the slots it
     // asks for are part of the layout.
+    // The read-only half ends here, and that is pinned rather than stated: an instruction appended
+    // above this line would invalidate the body list copied at the top, the capture-time `view` and
+    // every table built over Sema-era indices, and the damage would surface as a dangling slice
+    // rather than as a wrong answer. The try stand-ins are the first growth on purpose.
+    if (sema.air_instructions.len != entry_air_len) {
+        ice("plan layer appended instructions before the first growth: entry={d} now={d}", .{
+            entry_air_len, sema.air_instructions.len,
+        });
+    }
     if (!try lowerTries(&run)) {
         log.debug("decline step=try-lower", .{});
         return false;

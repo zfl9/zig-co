@@ -142,6 +142,15 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `dc2f838dff091a5634091b10d94655f79f1a08a8e093514b830db956e263047d`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-26 两项结构落地（D160 ＋ D161）：`Layout.init` 的三条投递普查抽成 `reportTierCensus`
+（放在 `reportFrameBytes` 旁，日志顺序逐行不变）⇒ 四段阶梯连成一段、参数 **11 → 9**（`run: *PlanRun`）、
+220 → **200 行**；`emitPlan` 补上按名字列段的**顺序契约** doc，并把"首次增长前不许 append"从注释变成
+**恒常钉**（`entry_air_len` 比对 ＋ `ice`）。四条腿全量并逐项与上一水线相同：正例 **558/558**、
+拒降 **70/70 ＋ 23 闸**、单元 **70/70**、探针 **12 ＋ 1**、`perf-` **8/8**。钉子的牙用变异验证过
+（插一条真 append ⇒ 单例在中止点 ICE；撤回 ⇒ 558 全过）。
+（上一水线 `e1da7139d468b19a652cb0aad8cd733f60491a488a6123f131cbeb898c7fad7b`。）
 指纹 `e1da7139d468b19a652cb0aad8cd733f60491a488a6123f131cbeb898c7fad7b`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-26 短注释弧收尾：`z_lower.zig` 的 **537 个不超过四行的注释块 / 1,256 行**逐块读完（工具
