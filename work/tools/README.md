@@ -75,6 +75,8 @@ reproducible rather than becoming a claim.
 | `apply-comment-map.py`, `comment-align.py`, `wrap-comments.py` | see each usage block | the English translation rounds: the comment table, its alignment, and column-limit wrapping |
 | `zir-union-layout-probe.zig` | `./zig run --cache-dir work/tmp/tools-cache work/tools/zir-union-layout-probe.zig` | the hidden safety tag's offset and width, the premise §9 of `conventions.md` builds on; the byte dump includes uninitialized padding |
 
+| `fetch-upstream-baseline.sh` | `[--check] [-- <path>...]` | the baseline the whole diff is measured against: clones the pinned `0.15.2` tag when missing, repairs the two silent prerequisites (`core.bare`, missing index), and prints the diff totals: `docs/upstream-diff-review.md` §0 |
+
 ## Retired
 
 `census-demote-behind.py` was deleted once its reading entered

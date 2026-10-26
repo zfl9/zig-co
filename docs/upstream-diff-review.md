@@ -2,14 +2,35 @@
 
 目的是回答三个问题：**z 方言的设计是否 ok**、**是否 port-friendly**、**是否逻辑自洽**。
 
-基线是上游 `0.15.2`（`e4cbd752 Release 0.15.2`）。fork 的源码树 `work/zig-src` 没有自己的 `.git`，
-上游历史留在 `.git-official`（一个裸 git-dir），所以差分是：
+基线是上游 `0.15.2`（tag 指向 `e4cbd752c8c05f131051f8c873cff7823177d7d3`）。fork 的源码树
+`work/zig-src` 没有自己的 `.git`；上游历史留在 `work/zig-src/.git-official` —— 一个**裸的、depth-1
+的 tag 克隆**，被 `.gitignore` 忽略（`/work/zig-src/.git-official/`）。
+
+它不进版本控制不是遗漏，而是它的可再生性：下面这条命令就能从公开 URL 重新导出它（实测 36 MB、约
+一分钟），而把一份可重导出的历史塞进仓库只会得到一份没人 review 的 pack。**契约是 recipe ＋ pin**，
+两者都编码在 `work/tools/fetch-upstream-baseline.sh` 里（缺基线时自动克隆并核对 pin；`--check` 只核对出来
+的 HEAD 是不是 `e4cbd752`）：
 
 ```sh
 cd work/zig-src
-git --git-dir=.git-official --work-tree=. diff 0.15.2 --stat
-git --git-dir=.git-official --work-tree=. diff 0.15.2 -U8 -- <file>
+git clone --bare --depth 1 --branch 0.15.2 https://github.com/ziglang/zig.git .git-official
+git --git-dir=.git-official config core.bare false   # 否则 --work-tree 被忽略，什么都不会比较
+git --git-dir=.git-official read-tree HEAD           # 裸克隆没有索引；缺它则整树报"全删"
 ```
+
+中间两条缺了会伪装成"整个上游被重写"：索引为空时 `diff 0.15.2` 把每个文件都当删除，本树上是
+`0 added / 949986 deleted`。这是本仓库踩过的坑，所以它们在脚本里是硬编码步骤而不是提示。之后差分仍是：
+
+```sh
+cd work/zig-src
+git --git-dir=.git-official --work-tree="$PWD" diff 0.15.2 --stat
+git --git-dir=.git-official --work-tree="$PWD" diff 0.15.2 -U8 -- <file>
+```
+
+从仓库根一次拿到合计、且先核对 pin：`./work/tools/fetch-upstream-baseline.sh -- src lib build.zig CMakeLists.txt`。
+
+`--depth 1` 的克隆会警告 `refs/tags/0.15.2 … is not a commit!` —— 浅 tag 克隆的固定噪音；tag 对象本身
+已取到（`git cat-file -t 0.15.2` ⇒ `tag`），`diff 0.15.2` 可用。
 
 新文件（`src/z_lower.zig`、`lib/std/ztask.zig`）是未跟踪状态，不在 `diff` 里，用 `wc -l` 计。
 
@@ -17,14 +38,44 @@ git --git-dir=.git-official --work-tree=. diff 0.15.2 -U8 -- <file>
 
 | 项 | 数 |
 |---|---|
-| 修改的上游文件 | **36** |
-| 新增文件 | **2**（`src/z_lower.zig` 10,443 行、`lib/std/ztask.zig` 135 行） |
-| 上游侵入 | **+3,598 / −124** |
-| 新增总量 | 10,443 + 135 + 3,598 = **14,176 行** |
-| `z_lower` 占比 | **73.7%** |
-| 改写强度 | 124 / (3,598 + 124) = **3.3%** |
+| 修改的上游文件 | **39** |
+| 新增文件 | **2**（`src/z_lower.zig` 10,636 行、`lib/std/ztask.zig` 135 行） |
+| 上游侵入 | **+3,759 / −142** |
+| 新增总量 | 10,636 + 135 + 3,759 = **14,530 行** |
+| `z_lower` 占比 | **73.2%** |
+| 改写强度 | 142 / (3,759 + 142) = **3.6%** |
 
-有删除的文件只有 15 个，删除总计 124 行；其余 21 个文件是**纯加法**。
+有删除的文件只有 17 个，删除总计 142 行；其余 22 个文件是**纯加法**。
+
+读数时点：2026-10-26，pin `e4cbd752`，命令 `git --git-dir=.git-official --work-tree="$PWD" diff
+--numstat 0.15.2`（即 `./work/tools/fetch-upstream-baseline.sh -- src lib build.zig CMakeLists.txt`）。
+上一版记录的 36 文件 / +3,598 / −124 是在 `96abf22c` 时点量的；用同一条命令重建那个时点的树，复现得到
+**36 / +3,598 / −124**，逐文件差异如下（"增量"两列是 added/deleted 各自的变化量，负数表示变少）：
+
+| 文件 | 上次 | 现在 | 增量 | 来源 |
+|---|---|---|---|---|
+| `CMakeLists.txt` | +107/−21 | +120/−22 | +13/+1 | 构建接线 |
+| `build.zig` | +67/−9 | +78/−9 | +11/+0 | 构建接线 |
+| `lib/compiler/build_runner.zig` | — | +10/−6 | 新增文件 | `zig build` 默认全量摘要 |
+| `lib/std/zig/AstGen.zig` | +348/−5 | +358/−5 | +10/+0 | z 语法落地 |
+| `lib/std/zig/AstRlAnnotate.zig` | +28/−1 | +37/−1 | +9/+0 | z 高亮 |
+| `lib/std/zig/Zir.zig` | +152/−5 | +153/−5 | +1/+0 | z 指令落地 |
+| `lib/std/zig/parser_test.zig` | — | +43/−0 | 新增文件 | `zig fmt` 对 z 关键字往返回归 |
+| `src/Air.zig` | +166/−0 | +169/−0 | +3/+0 | z 相关 Air 标签 |
+| `src/Air/Legalize.zig` | +15/−0 | +14/−0 | −1/+0 | 注释/归属整理 |
+| `src/Air/print.zig` | +78/−2 | +76/−2 | −2/+0 | 注释/归属整理 |
+| `src/Air/types_resolved.zig` | +52/−0 | +48/−0 | −4/+0 | 注释/归属整理 |
+| `src/Compilation.zig` | — | +9/−8 | 新增文件 | C/C++ 优化级别映射 |
+| `src/Compilation/Config.zig` | +15/−0 | +24/−0 | +9/+0 | zpass 配置 |
+| `src/Sema.zig` | +1683/−22 | +1674/−22 | −9/+0 | z 语义落地后的收敛 |
+| `src/Type.zig` | +53/−6 | +56/−6 | +3/+0 | 同上 |
+| `src/Zcu.zig` | +128/−0 | +130/−0 | +2/+0 | 同上 |
+| `src/codegen/aarch64/Select.zig` | +13/−0 | +12/−0 | −1/+0 | 注释/归属整理 |
+| `src/codegen/llvm.zig` | +313/−29 | +358/−30 | +45/+1 | 元组零 bit debug-info 偏移等上游修复 |
+| `src/main.zig` | +6/−2 | +16/−4 | +10/+2 | `zig cc -O` 原样转发 |
+
+其余 20 个文件两时点完全相同。39 = 36 + 本轮新增的三个文件（`build_runner.zig`、`parser_test.zig`、
+`Compilation.zig`），行数增量 +161/−18 与上表逐行相加一致。
 
 ## 2. 按角色分组
 
@@ -1958,5 +2009,7 @@ R4-01 的删除证实了 §29 那条“能力死而不删”的判断：删掉�
 | 钉子 | 新门 `work/tools/check-c-opt-flags.sh`（`run-reject.sh` 第 25 道）：参数表 ＋ 模块模式映射 ＋ 两条路端到端跑起来 |
 | 上游同步要点 | 上游的 `-O2` 是**有意选择**（注释给了 UB 论证）。合并上游时若它仍写 `-O2`，这是我们的差异而不是上游回归；`check-c-opt-flags.sh` 会先红，按 `docs/zpass-port-checklist.md` 处置 |
 
-修改的上游文件仍是 37 个（这两个文件已在其中），因此 §1 的计数不变；`+3,598/−124` 这个合计
-仍是上一次的时点读数，理由同上一条。
+**§1 的计数已按 pin 重新测量**：39 个文件，+3,759/−142（见 §1 的读数时点与逐文件对账）。本节初稿写
+的"36 → 37"偏小：`lib/std/zig/parser_test.zig` 的 43 行在 `c5f019c5` 就已落地，`src/Compilation.zig`
+随后落地，所以 D162 之后实际是 39 而不是 37 —— 记在这里而不是悄悄改掉，因为"增量靠猜"正是下一次
+要对账的原因。
