@@ -2205,6 +2205,15 @@ fn buildOutputType(
                             mem.eql(u8, level, "0"))
                         {
                             mod_opts.optimize_mode = .Debug;
+                        }
+                        // A module mode has four coarse levels and cannot carry what `-O1` and `-O2`
+                        // ask for, so the original spelling travels too: Clang honours the last `-O`
+                        // on the line, which makes this one win over the flag the mode itself asks
+                        // for, and the argument list is part of the cached object key.
+                        if (mem.eql(u8, level, "4")) {
+                            // Clang reads -O4 as a deprecated alias for -O3, so forward the level it
+                            // means rather than the spelling that warns on every use.
+                            try cc_argv.append(arena, "-O3");
                         } else {
                             try cc_argv.appendSlice(arena, it.other_args);
                         }

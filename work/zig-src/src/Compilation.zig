@@ -7235,17 +7235,18 @@ pub fn addCCArgs(
                     try argv.append("-O0");
                 },
                 .ReleaseSafe => {
-                    // See the comment in the BuildModeFastRelease case for why we pass -O2 rather
-                    // than -O3 here.
+                    // C and C++ have no safety checks to trade away, so the conservative level stays:
+                    // ReleaseSafe promises checks rather than the best code, and an explicit
+                    // `zig cc -O...` request overrides this default through the forwarded arguments.
                     try argv.append("-O2");
                 },
                 .ReleaseFast => {
-                    // Here we pass -O2 rather than -O3 because, although we do the equivalent of
-                    // -O3 in Zig code, the justification for the difference here is that Zig
-                    // has better detection and prevention of undefined behavior, so -O3 is safer for
-                    // Zig code than it is for C code. Also, C programmers are used to their code
-                    // running in -O2 and thus the -O3 path has been tested less.
-                    try argv.append("-O2");
+                    // ReleaseFast promises the best code this compiler can produce, so C and C++ get
+                    // the level that means the same thing to Clang. Upstream passes -O2 here,
+                    // arguing that Zig's own undefined-behaviour checking makes -O3 safer for Zig
+                    // code than for C code; this fork gives both modes the same level instead, and a
+                    // `zig cc -O1`/`-O2` request still gets exactly the level it asked for.
+                    try argv.append("-O3");
                 },
                 .ReleaseSmall => {
                     try argv.append("-Os");

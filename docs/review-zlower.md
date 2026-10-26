@@ -6783,3 +6783,25 @@ the first growth: entry=… now=…` 中止，栈帧指向 `z_lower.zig:10385` �
 12＋1、`perf-` 8/8，其余读数逐项不变。
 
 | — | D162 | fork 默认值（提案二）：`build_runner.zig` 非 watch 默认 `.failures` → `.all`（watch 保 `.new`）＋ 帮助文本/注释同步；新增门 `check-build-summary-default.sh`（行为级，闸 23 → 24，安装副本变异验证有牙）；决定不静默内部构建日志；账本记 `lib/compiler/build_runner.zig`（36 → 37）。四腿在 `70d184dd…` 下逐项同水线 |
+
+## D163 C/C++ 优化级别映射落地（提案一）· 行为 · 中危（改了产品默认）
+
+- `src/Compilation.zig`：`addCCArgs` 的 `.ReleaseFast` **`-O2` → `-O3`**；`.ReleaseSafe` 原来
+  "See the comment in the BuildModeFastRelease case…" 的交叉引用在被引用的那句消失后会悬空，
+  改为自足表述。`Debug`/`ReleaseSmall`/`Lld.zig` 未动。
+- `src/main.zig`：`.optimize` 分支把所有级别都转发进 `cc_argv`（原来只转发未知级别，
+  `-O1/-O2/-O3/-Ofast` 全被吞掉），`-O4` 归一化为 `-O3`（Clang 视其为 deprecated alias）。
+- **新门** `work/tools/check-c-opt-flags.sh`（第 **25** 道闸）钉三层：`zig cc` 九级参数表、
+  `build-exe` 四模式映射（`-O3/-O2/-Os/-O0`）、以及两条路**端到端跑起来**（转发若弄坏参数列表，
+  只有这一层会红）。
+- **牙口**：改前用同一个门跑旧编译器 ⇒ `FAIL: 'zig cc -O1' reaches Clang as '-O2', expected '-O1'`；
+  `--zig /usr/local/bin/zig`（stock）复现同一条 ⇒ 门读的是真编译器。改后 ⇒ OK。
+- **缓存**：独立缓存目录下 O1/O2/O3 三次编译留下 **3 条** C 对象缓存条目（改前共用一条）；
+  探针在 O2/O3 下机器码相同，所以判据是缓存条目数与参数表，不是哈希。
+- **一处副作用已记**：`addCCArgs` 的另一调用方 `src/libs/wasi_libc.zig` 在 wasi 目标下也拿到
+  `-O3`，本仓语料不含该目标。
+- **腿的口径（本轮显式收窄）**：只编译 .zig 的语料走不到 `addCCArgs`，所以 `run-tests`/`run-probe`
+  无判别力（正例跑了一次 558/558 仅作旁证）；判别层 = 新门 ＋ `run-unit` **70/70**。
+  这个口径写进了水线表，避免以后把"跑过全量"误当成"这条路径被验证过"。
+
+| — | D163 | 提案一落地：`addCCArgs` `ReleaseFast` → `-O3`（`.ReleaseSafe` 交叉引用注释改自足）、`zig cc` 全级别转发 ＋ `-O4`→`-O3`；新门 `check-c-opt-flags.sh`（闸 24 → 25，三层：参数表/模式映射/端到端运行），牙口用改前编译器与 stock 双重复现；缓存条目 1 → 3。腿按判别性收窄：门 ＋ 单元 70/70，z 语料不构成证据（已记入水线） |

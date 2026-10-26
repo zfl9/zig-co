@@ -1,6 +1,7 @@
 # C/C++ 优化级别映射修正提案
 
-日期：2026-10-26。状态：**提案，未实施**。
+日期：2026-10-26。状态：**已实施**（`src/Compilation.zig` ＋ `src/main.zig` ＋ 新门
+`work/tools/check-c-opt-flags.sh`；落地决定见文末「实施记录」）。
 
 调研对象：本仓 `work/zig-src`（Zig 0.15.2 fork，内置 Clang/LLD 20.1.8）。
 行号是当前工作树的时点读数，会随源码漂移；实现时以函数名和代码形状为准。
@@ -566,3 +567,44 @@ LTO：      --lto-O3
 5. 按 §5.3 检查缓存分离。
 6. 跑 §5.6 的回归。
 7. 提交前 `git diff` 逐 hunk 审阅，确认没有中文注释、阶段标记或无关改动。
+
+---
+
+## 10. 实施记录（2026-10-26）
+
+**改动**（`src/Compilation.zig` +9/−8、`src/main.zig` +9/−0）：
+
+1. `.ReleaseFast` 的 C/C++ 级别 `-O2` → **`-O3`**。旧注释（"Zig 自有 UB 检测，所以 `-O3` 对 C 更危险"）
+   改写为事实：本 fork 让两个模式给出同一级别，而 `zig cc -O1/-O2` 仍然拿到它要的那一级。
+2. `.ReleaseSafe` 的注释原来写 "See the comment in the BuildModeFastRelease case for why we pass -O2
+   rather than -O3 here" —— 被引用的那句已经不存在，改为自足表述（C/C++ 没有安全检查可换，
+   ReleaseSafe 承诺的是检查不是最好的代码）。
+3. `.optimize` 分支：粗粒度 `optimize_mode` 照旧设置，**所有**级别都把原始拼写转发进 `cc_argv`；
+   单独把 `-O4` 归一化为 `-O3`（Clang 把它当 deprecated alias，直接转发会每次告警）。
+4. 未改 `.Debug`、`.ReleaseSmall`、`Lld.zig`（与提案一致）。
+
+**副作用一处，需记住**：`addCCArgs` 还有一个调用方 `src/libs/wasi_libc.zig` —— 目标为 wasi 时
+wasi-libc 的 C 源也会按模块模式编译，因此在 `ReleaseFast` 下同样变成 `-O3`。本仓测试语料不含
+wasi 目标，所以这条路径没有腿能看见。
+
+**验证（按"判别性"选择，不是按惯性全跑）**：改的是 C/C++ 编译路径与 `zig cc` 的参数转发，
+z 正例语料 **看不见** 这条路径 —— 只编译 .zig 的用例无论改前改后都走不到 `addCCArgs`，
+`run-tests` / `run-probe` 跑绿不构成证据（跑了一次 558/558，只作"没顺手弄坏别处"的旁证）。
+真正有判别力的三层：
+
+1. **参数表**：`zig cc` 九个级别逐一落到同级别（`-O4` → `-O3`），`-O4` 无 deprecated 告警；
+2. **模块模式**：`build-exe` 四条 `-O<Mode>` 的 C 编译行分别是 `-O3` / `-O2` / `-Os` / `-O0`
+   （`zig build` 也走这条，因为它把 `-OReleaseFast` 传给子编译）；
+3. **端到端跑起来**：`zig cc -O2` 编出的程序、`build-exe -OReleaseFast` 链接 C 与 Zig 的程序，
+   都必须跑出正确结果 —— 转发若把参数列表弄坏，这一层才会红。
+
+**新门** `work/tools/check-c-opt-flags.sh`（`run-reject.sh` 第 **25** 道）把上面三层全部钉住。
+**牙口**：改前用同一个门跑旧编译器 ⇒ `FAIL: 'zig cc -O1' reaches Clang as '-O2', expected '-O1'`；
+改后 ⇒ OK。另用 `--zig /usr/local/bin/zig`（stock 0.15.2）复现同一条失败，说明门读的是真编译器、
+不是常量。
+
+**缓存**：`-O1/-O2/-O3` 在独立缓存目录下各自留下一条 C 对象缓存（三次编译 ⇒ 3 个缓存条目），
+这正是改前缺失的分离：旧实现把原始 `-O` 吞掉，三个级别共用同一键。简单探针在 O2/O3 下可能
+生成相同机器码，所以哈希不是判据，缓存条目数与参数表才是。
+
+**回归**：`run-unit` **70/70**；`check-source-doc-refs` 干净；四条腿里的 z 语料见上文口径说明。

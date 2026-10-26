@@ -63,6 +63,10 @@ fi
 # silent successful build is the upstream shape, so every other gate stays green while the default
 # that this fork documents is gone (work/tools/check-build-summary-default.sh).
 "$SCRIPT_DIR/tools/check-build-summary-default.sh" || status=1
+# What `zig cc` and a module mode actually hand Clang. No other check can see it: C compiled at the
+# wrong level still links and still passes, so the loss is the level itself and the cached object key
+# that cannot tell O1 from O3 (work/tools/check-c-opt-flags.sh).
+"$SCRIPT_DIR/tools/check-c-opt-flags.sh" || status=1
 # The navigation map at the top of z_lower.zig is prose, and it outlived its sections once: it listed
 # parts 4 through 8, 11, 12 and 14 with nothing behind them. The numbering is gone, so the map and the
 # section banners are checked against each other in order (work/tools/check-section-map.sh).

@@ -142,6 +142,16 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `06a89ae40b9ad54a4451222958811924b71edb4b39136fcfa53058e921808745`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-26 C/C++ 优化级别映射落定（提案 `docs/discussions/2026-10-26-c-cpp-optimization-level-mapping.md`）：
+`addCCArgs` 的 `ReleaseFast` 改 `-O3`，`.ReleaseSafe` 的交叉引用注释改自足；`zig cc` 的所有 `-O`
+级别都转发进 `cc_argv`（`-O4` → `-O3`），于是级别既到达 Clang 也进入 C 对象缓存键。新增门
+`check-c-opt-flags.sh`（拒降腿第 **25** 道）：参数表（九级）＋ 模块模式映射 ＋ 两条路端到端跑起来。
+**本轮的腿按判别性选择**：改的是 C/C++ 编译路径，只编译 .zig 的正例语料走不到 `addCCArgs`，
+所以 `run-tests`/`run-probe` 不构成证据（正例跑了一次 558/558 仅作旁证）；判别层是门本身
+（改前旧编译器 ⇒ 门 FAIL；`--zig /usr/local/bin/zig` 复现同一条失败）与 `run-unit` **70/70**。
+（上一水线 `70d184dd49bced82280feda6c701b6edeb9f104fa5658a0dcb95a0818e110e54`。）
 指纹 `70d184dd49bced82280feda6c701b6edeb9f104fa5658a0dcb95a0818e110e54`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-26 fork 默认值落定（提案 `docs/discussions/2026-10-26-zig-build-summary-default.md`）：
