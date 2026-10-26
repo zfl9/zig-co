@@ -490,15 +490,21 @@ C/C++ 相关测试；如果出现由 O3 暴露的 UB，应按真实缺陷处理�
 
 实现完成后逐项确认：
 
-- [ ] `git diff` 只涉及 `src/Compilation.zig` 和 `src/main.zig`；没有改 `Lld.zig`。
-- [ ] `ReleaseFast` 的 C/C++ 编译行为为 `-O3`。
-- [ ] `ReleaseSafe` 仍为 `-O2`，`ReleaseSmall` 仍为 `-Os`，`Debug` 仍为 `-O0`。
-- [ ] `zig cc/c++ -O1/-O2/-O3/-Ofast/-Og/-Os/-Oz` 的最终 flag 与请求一致。
-- [ ] `zig cc -O4` 归一化为 `-O3`，且不产生 deprecated 警告。
-- [ ] 不同 `-O` 级别使用不同 C 对象缓存键；`-O4` 与 `-O3` 可共用。
-- [ ] `./work/run-tests.sh`、`./work/run-reject.sh`、`./work/run-unit.sh` 通过。
-- [ ] 源码注释全部为英文，且没有日期、阶段编号或过程代号。
-- [ ] 没有为了迎合当前实现修改测试期望。
+- [x] `git diff` 只涉及 `src/Compilation.zig` 和 `src/main.zig`；没有改 `Lld.zig`。
+- [x] `ReleaseFast` 的 C/C++ 编译行为为 `-O3`。
+- [x] `ReleaseSafe` 仍为 `-O2`，`ReleaseSmall` 仍为 `-Os`，`Debug` 仍为 `-O0`。
+- [x] `zig cc/c++ -O1/-O2/-O3/-Ofast/-Og/-Os/-Oz` 的最终 flag 与请求一致。
+- [x] ~~`zig cc -O4` 归一化为 `-O3`，且不产生 deprecated 警告。~~ —— **已由 D164 撤销**：改为原样转发，
+      `-O4` 由 driver 视为 `-O3` 并给出 `[-Wdeprecated]` 告警（`-Werror` 下报错并给出修法）。
+      "消掉告警"这个验收条件本身就是错的：告警是用户唯一的换代信号。
+- [x] ~~不同 `-O` 级别使用不同缓存键；`-O4` 与 `-O3` 可共用。~~ —— **已由 D164 改写**：每个级别各自一条，
+      包括 `-O4` 与 `-O3` 也分开（缓存键记录调用方原话）；门用"两拼写两条目 ＋ 同拼写两次仍一条"的
+      对照钉住这条性质。
+- [x] 判别性腿通过：新门 `check-c-opt-flags.sh`（闸 25）＋ `run-unit` 70/70 ＋ `run-reject` 70/70（闸全绿）。
+      `run-tests`/`run-probe` 对这条路径无判别力（只编译 .zig 的用例走不到 `addCCArgs`），
+      正例 558/558 仅作旁证 —— 口径见 `docs/zpass-open-issues.md` 水线表。
+- [x] 源码注释全部为英文，且没有日期、阶段编号或过程代号。
+- [x] 没有为了迎合当前实现修改测试期望（门的期望按实测写，改前旧编译器与 stock 各红一次）。
 
 ---
 
