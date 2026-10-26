@@ -6715,3 +6715,24 @@ D150 风险表里的两项结构候选，先读清代码与逻辑再决定（新
 给 `Layout.init` 的输出造结构体（五个输出分属三个归属，打包会造出第四种）。
 
 | — | D159 | 两项结构候选调研（`docs/sessions/2026-10-26-layout-init-and-emitplan-order-reading.md`）：`Layout.init` 只抽三条普查（54 行）+ 参数 11→9，不抽四条阶梯（四格差异即设计）；`emitPlan` 十一段顺序逐段核出"谁钉住谁"，只补 doc 契约 + 一枚"首次增长前不许 append"的恒常钉。另推翻"普查白算"的初判：stage3 恒 Debug ⇒ `log.debug` 实参真的求值 |
+
+## D160 `Layout.init` 落地：三条普查归位、参数 11 → 9 · 结构 · 低危
+
+按 D159 的结论执行，未抽任何阶梯。
+
+- 三条普查（站结果／值容器／yield 恢复值，共 54 行）抽成 `reportTierCensus(pt, sema, tables, layout)`，
+  放在 `reportFrameBytes` 之后（同种、同处）：纯读、对布局零影响，日志顺序逐行保持
+  （`alloc promotion` → `station delivery` → `value block slot` → `yield slot`）。
+- `init` 里三条阶梯之间的两次插入没有了：值容器 → alloc → 站结果 → yield 四段阶梯现在连成一段，
+  其后再是"溢出槽 ＋ 子帧槽 ＋ 收口"。
+- 参数 `plan`／`order_walk`／`spill` 三个指针换成 `run: *PlanRun`（D107 先例），**11 → 9**；
+  函数体 220 → 200 行（含签名），调用点同时少三行。
+- 没动四条阶梯、没合并 `tables.*_slot` 与 `layout.*_stack`（归属不同，见 D159 §2.5）。
+
+**验证**：`ast-check`／`fmt --check` 干净；四条腿全量在指纹 `b51a76a5…` 下逐项与上一水线相同
+（558／70＋23 闸／单元 70／探针 12＋1、`perf-` 8/8）；**阳性对照**：`ZIG_CO_ZFLAGS="--debug-log z_lower"` 跑
+`zcall-result-three-tier`，四条普查行按原顺序原样打出（该体两站一栈一帧：`stack=1 frame=1
+stack_bytes=4 frame_bytes=4`），证明搬动后诊断仍然活着且读数一致 —— 这正是 D159 推翻"编译期门掉"
+之后要守的东西。
+
+| — | D160 | `Layout.init` 按 D159 落地：三条普查抽成 `reportTierCensus`（放在 `reportFrameBytes` 旁，日志顺序逐行不变）、四段阶梯连成一段、参数 11 → 9（`run: *PlanRun`）、220 → 200 行；不抽阶梯、不合并槽表。四腿逐项同水线（指纹 `b51a76a5…`）＋ 普查行阳性对照 |

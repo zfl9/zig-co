@@ -9553,10 +9553,8 @@ const Layout = struct {
     fn init(
         pt: Zcu.PerThread,
         sema: *Sema,
+        run: *PlanRun,
         tables: *PlanTables,
-        plan: *const FlatPlan,
-        order_walk: *const OrderWalk,
-        spill: *SpillPlan,
         user_args: std.ArrayListUnmanaged(Air.Inst.Index),
         loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index),
         child: ChildSlot,
@@ -9568,7 +9566,7 @@ const Layout = struct {
         var layout = Layout{};
         errdefer layout.deinit(gpa);
         const frame = &layout.frame;
-        try frame.appendPc(gpa, plan.pc_ty);
+        try frame.appendPc(gpa, run.plan.pc_ty);
         for (user_args.items) |arg_inst| {
             try frame.appendParam(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
         }
@@ -9594,9 +9592,9 @@ const Layout = struct {
                 const block_ty = dataOf(sema, inst).ty_pl.ty.toType();
                 if (try blockStaysOnStack(
                     sema,
-                    order_walk,
+                    &run.order_walk,
                     &walker,
-                    plan.unreported_ref,
+                    run.plan.unreported_ref,
                     &tables.pseudo_target,
                     inst,
                 )) {
@@ -9620,9 +9618,9 @@ const Layout = struct {
                 var demote: AllocDemote = .no_segment;
                 if (!try allocStaysOnStack(
                     sema,
-                    order_walk,
+                    &run.order_walk,
                     &walker,
-                    plan.unreported_ref,
+                    run.plan.unreported_ref,
                     inst,
                     &tables.site_of,
                     &demote,
@@ -9665,9 +9663,9 @@ const Layout = struct {
             for (tables.station_slot_req.items) |pseudo| {
                 if (!try pseudoReadsStayInRun(
                     sema,
-                    order_walk,
+                    &run.order_walk,
                     &walker,
-                    plan.unreported_ref,
+                    run.plan.unreported_ref,
                     pseudo,
                 )) continue;
                 const pseudo_site = tables.site_of.get(pseudo).?;
@@ -9682,42 +9680,6 @@ const Layout = struct {
             const slot = try frame.appendLocal(gpa, pseudo_site.child_r_ty.toIntern());
             try tables.station_slot.put(gpa, pseudo, slot);
         }
-        // Delivery census (diagnostic): how each station result reaches its consumer, by tier, and
-        // what each tier costs in bytes of the result type. The stack count is the number of results
-        // that left the frame, so the two byte counts size what the ladder bought.
-        {
-            var stack_bytes: u64 = 0;
-            var frame_bytes: u64 = 0;
-            for (tables.station_slot_req.items) |pseudo| {
-                const slot_bytes = try tables.site_of.get(pseudo).?.child_r_ty.abiSizeSema(pt);
-                if (layout.station_stack.contains(pseudo)) {
-                    stack_bytes += slot_bytes;
-                } else {
-                    frame_bytes += slot_bytes;
-                }
-            }
-            log.debug("station delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-                tables.pseudo_target.count(), layout.station_stack.count(), tables.station_slot.count(), stack_bytes, frame_bytes,
-            });
-        }
-        // Value-container census (diagnostic): which tier each container slot took, and what each
-        // tier costs in bytes of the delivered type. A container whose writes and reads share one
-        // run leaves the frame the way a station result does.
-        {
-            var stack_bytes: u64 = 0;
-            var frame_bytes: u64 = 0;
-            for (tables.value_blocks.items) |inst| {
-                const slot_bytes = try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
-                if (layout.block_stack.contains(inst)) {
-                    stack_bytes += slot_bytes;
-                } else {
-                    frame_bytes += slot_bytes;
-                }
-            }
-            log.debug("value block slot: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-                layout.block_stack.count(), tables.block_slot.count(), stack_bytes, frame_bytes,
-            });
-        }
         // A yield's resume value takes the same ladder the station results and the container slots
         // take. The driver writes the argument into the task's payload before dispatching, so a read
         // that happens before the next suspension reads it in place and needs no slot at all: there
@@ -9729,9 +9691,9 @@ const Layout = struct {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
                 if (try pseudoReadsStayInRun(
                     sema,
-                    order_walk,
+                    &run.order_walk,
                     &walker,
-                    plan.unreported_ref,
+                    run.plan.unreported_ref,
                     inst,
                 )) {
                     try layout.yield_direct.put(gpa, inst, {});
@@ -9741,27 +9703,10 @@ const Layout = struct {
                 try tables.yield_slot.put(gpa, inst, slot);
             }
         }
-        // Yield-slot census (diagnostic): which tier each resume value took, and how many bytes of the
-        // resume type each tier carries. The direct tier needs no frame space, so its byte count is
-        // the traffic it keeps out of the frame.
-        {
-            var direct_bytes: u64 = 0;
-            var frame_bytes: u64 = 0;
-            for (tables.yield_slot_req.items) |inst| {
-                const slot_bytes = try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
-                if (layout.yield_direct.contains(inst)) {
-                    direct_bytes += slot_bytes;
-                } else {
-                    frame_bytes += slot_bytes;
-                }
-            }
-            log.debug("yield slot: direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
-                layout.yield_direct.count(), tables.yield_slot.count(), direct_bytes, frame_bytes,
-            });
-        }
-        for (spill.defs.items) |def| {
-            const slot = try frame.appendSpill(gpa, spill.ty_of.get(def).?.toIntern());
-            try spill.slot_of.put(gpa, def, slot);
+        try reportTierCensus(pt, sema, tables, &layout);
+        for (run.spill.defs.items) |def| {
+            const slot = try frame.appendSpill(gpa, run.spill.ty_of.get(def).?.toIntern());
+            try run.spill.slot_of.put(gpa, def, slot);
         }
         if (child.ty) |child_ty| {
             const slot = try frame.appendChild(gpa, child_ty.toIntern());
@@ -9834,6 +9779,73 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
     log.debug("frame padding: pc={d} params={d} locals={d} spills={d} child={d} tail={d}", .{
         padding[0], padding[1], padding[2], padding[3], padding[4], tail,
     });
+}
+
+/// Tier census of the three delivery ladders (diagnostic only): how each value reaches its
+/// consumer, and what each tier carries in bytes of the delivered type. A stack-tier value occupies
+/// no frame slot, so its byte count is the traffic the ladder keeps out of the frame. Every count is
+/// a property of the decisions rather than of the order the ladders ran in, which is why they are all
+/// reported here, after the last ladder, instead of between them.
+fn reportTierCensus(
+    pt: Zcu.PerThread,
+    sema: *const Sema,
+    tables: *const PlanTables,
+    layout: *const Layout,
+) Zcu.SemaError!void {
+    // Delivery census (diagnostic): how each station result reaches its consumer, by tier, and
+    // what each tier costs in bytes of the result type. The stack count is the number of results
+    // that left the frame, so the two byte counts size what the ladder bought.
+    {
+        var stack_bytes: u64 = 0;
+        var frame_bytes: u64 = 0;
+        for (tables.station_slot_req.items) |pseudo| {
+            const slot_bytes = try tables.site_of.get(pseudo).?.child_r_ty.abiSizeSema(pt);
+            if (layout.station_stack.contains(pseudo)) {
+                stack_bytes += slot_bytes;
+            } else {
+                frame_bytes += slot_bytes;
+            }
+        }
+        log.debug("station delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+            tables.pseudo_target.count(), layout.station_stack.count(), tables.station_slot.count(), stack_bytes, frame_bytes,
+        });
+    }
+    // Value-container census (diagnostic): which tier each container slot took, and what each
+    // tier costs in bytes of the delivered type. A container whose writes and reads share one
+    // run leaves the frame the way a station result does.
+    {
+        var stack_bytes: u64 = 0;
+        var frame_bytes: u64 = 0;
+        for (tables.value_blocks.items) |inst| {
+            const slot_bytes = try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
+            if (layout.block_stack.contains(inst)) {
+                stack_bytes += slot_bytes;
+            } else {
+                frame_bytes += slot_bytes;
+            }
+        }
+        log.debug("value block slot: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+            layout.block_stack.count(), tables.block_slot.count(), stack_bytes, frame_bytes,
+        });
+    }
+    // Yield-slot census (diagnostic): which tier each resume value took, and how many bytes of the
+    // resume type each tier carries. The direct tier needs no frame space, so its byte count is
+    // the traffic it keeps out of the frame.
+    {
+        var direct_bytes: u64 = 0;
+        var frame_bytes: u64 = 0;
+        for (tables.yield_slot_req.items) |inst| {
+            const slot_bytes = try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
+            if (layout.yield_direct.contains(inst)) {
+                direct_bytes += slot_bytes;
+            } else {
+                frame_bytes += slot_bytes;
+            }
+        }
+        log.debug("yield slot: direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+            layout.yield_direct.count(), tables.yield_slot.count(), direct_bytes, frame_bytes,
+        });
+    }
 }
 
 /// Loads to splice in front of a reader, keyed by the reader. A value crossing a suspension is
@@ -10358,10 +10370,8 @@ fn emitPlan(
     var layout = try Layout.init(
         pt,
         sema,
+        &run,
         &tables,
-        &run.plan,
-        &run.order_walk,
-        &run.spill,
         params.user_args,
         loop_switch_insts,
         child,
