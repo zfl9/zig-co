@@ -45,10 +45,12 @@ const Zoir = std.zig.Zoir;
 
 test "z_lower unit tests are reachable from the test graph" {
     // Anchor: Zcu is the bridge pulling z_lower into test-unit (its production importer,
-    // PerThread, is not in the test graph). Referencing the record type forces semantic
-    // analysis of z_lower, which registers its inline unit tests. If this anchor is
-    // removed, those tests silently drop from the suite with no failure.
-    _ = z_lower.ZFnRecord;
+    // PerThread, is not in the test graph). Naming any declaration of the file forces its
+    // namespace scan, which is what registers the inline unit tests. A plain (non-`&`) function
+    // reference is enough: `&` would emit the body, and a type reference would need a public type
+    // the module does not otherwise have. If this anchor is removed, those tests silently drop
+    // from the suite with no failure.
+    _ = z_lower.zLowerFnBody;
 }
 const ZonGen = std.zig.ZonGen;
 

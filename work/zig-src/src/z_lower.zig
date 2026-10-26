@@ -54,12 +54,7 @@ const log = std.log.scoped(.z_lower);
 /// One lowering record per analyzed function: the pseudo-instruction census the phases read, and
 /// whether the body was laid down. A body may carry none of the counted tags (every z construct sat
 /// in a branch Sema pruned) and still be lowered.
-///
-/// `pub` for one reader outside this file: the test anchor in `Zcu.zig` names this type to pull
-/// `z_lower` into the unit-test graph, whose production importer (`PerThread`) is not in it. The
-/// record itself never crosses the module boundary -- its only other use is a stack local in
-/// `zLowerFnBody`.
-pub const ZFnRecord = struct {
+const ZFnRecord = struct {
     is_z_fn: bool,
     z_call_count: u32 = 0,
     z_spawn_count: u32 = 0,

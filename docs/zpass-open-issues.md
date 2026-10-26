@@ -223,7 +223,7 @@ switch 臂（124 行：收集每个 case 的体/项/区间五张表 → 按源�
 | 腿 | 读数 |
 |---|---|
 | 正例 | **558/558**（`./work/run-tests.sh`；D100 新增 `tests/actor-ret-encoding.zig`） |
-| 拒降 | **70/70 ＋ 23 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=49 covered=37 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `section map OK sections=17` · `audit done: 0 findings (83 impure scopes)` · `anchors=86 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 210 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=221 narrow=35 overrides=35 cited=8 arms=194` · `walk tags=221 visit=217 live=221 extra_rows=34 abstain=4` · `body containers agree in all three places` · `every non-register tag has an arm` · `emitBody arms accounted for: 36 = 10 container + 23 non-register + 3 declared exception(s)` · `check-terminator-arms: 11 consulting arms, 3 skipping arms` |
+| 拒降 | **70/70 ＋ 23 闸 `rc=0`**：`cases=70 annotations=71 matched=71 uncovered=0 mismatch=0 noann=0 nofile=0` · `duplicate diagnostics OK logs=70 error_lines=71 duplicates=0` · `pseudo residue OK` · `guards=49 covered=37 gaps=0 allowlisted=12 pins=16` · `zon z keywords OK fixtures=3 refusals=2 panics=0` · `ir verifier OK flag=unconditional verifier_sites=2` · `build config OK stage3_dev=llvm_only mismatch=rejected` · `section map OK sections=17` · `audit done: 0 findings (83 impure scopes)` · `anchors=86 searched=5 stale=0` · `spec refs 0` · `source doc refs 0 occurrence(s) over 171 source file(s), 211 doc(s)` · 四形状 `switch=1 indirectbr=0 blockaddress=0` · `demote: loop_carried=9` · `coverage: 902 instruction(s) over 6 pin(s)` · `z renderings: z_call=5 z_condbr=21 z_yield=12` · `air data tags=221 narrow=35 overrides=35 cited=8 arms=194` · `walk tags=221 visit=217 live=221 extra_rows=34 abstain=4` · `body containers agree in all three places` · `every non-register tag has an arm` · `emitBody arms accounted for: 36 = 10 container + 23 non-register + 3 declared exception(s)` · `check-terminator-arms: 11 consulting arms, 3 skipping arms` |
 | 单元 | **70/70**（`./work/run-unit.sh`） |
 | 探针 | **12 PASS ＋ 1 文档化崩溃**（`./work/run-probe.sh` 全套 13 例；崩的是既有的 `void-switch-plain`，上游同形同样崩；`perf-` 子集 **8/8**） |
 
@@ -238,6 +238,13 @@ switch 臂（124 行：收集每个 case 的体/项/区间五张表 → 按源�
   证据是拒降的注解匹配仍 `71/71`（那 3 个用例按原文各自钉着）。`gaps=0` 说明没有守卫因此失去覆盖。
 - `audit 76 → 83 impure scopes`、`anchors 82 → 86`、`doc(s) 206 → 210`：新拆出的步骤各自成为 append 的位置
   （D108／D110／D146），文档与锚点随本批新档与 D136–D148 条目增加。
+
+**2026-10-26 测试锚点改造（`f9a1224f…`）**：`Zcu.zig` 里拉 `z_lower` 进测试图的那句锚点，从
+`_ = z_lower.ZFnRecord;` 改成 `_ = z_lower.zLowerFnBody;`，`ZFnRecord` 随之收回私有（D153）。锚点机制
+读的是 `ScanDeclIter.scanDecl`：**命名空间被扫到**就收该文件的 `test` 声明，与引用的是类型还是函数无关；
+最小复现还证明 `&f` 会让被测函数真的进二进制、裸引用不会（`work/tmp/u68/` 五变体，含"删掉锚点就只剩
+1/1"的对照）。四条腿全量且逐项与上表相同（558／70＋23 闸／单元 70／探针 12＋1、`perf-` 8/8），单元仍
+**70/70** 正是判据：那 16 个内联测试若掉队，总数会变成 54。本表的 `doc(s)` 读数随之 210 → **211**。
 
 从 2026-10-22 的水线（`226f7441…`，拒降 67／闸 18）到本块的变化都属于"读数该变"的那一类：拒降 67 → **70**
 （D88 补三条钩子签名钉子）、闸 18 → **20**（新增 `check-duplicate-diagnostics.sh` 与
