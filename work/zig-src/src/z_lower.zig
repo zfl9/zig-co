@@ -8710,7 +8710,14 @@ fn verifyEmittedBody(
         pos_block[pos] = block;
         if (tag == .z_label) {
             const id = view.extraData(Air.ZLabel, dataOf(sema, inst).ty_pl.payload).data.id;
-            try label_block.put(gpa, id, block);
+            // Two labels sharing one id would have the second silently replace the first, and every
+            // branch naming that id would reach the wrong block, with the dominance answers that
+            // block produces following it. Ids come from a single counter, so a repeat says the
+            // counter is wrong -- the pass, not the program -- and a decline would report it as an
+            // unsupported shape.
+            const entry = try label_block.getOrPut(gpa, id);
+            if (entry.found_existing) gateFail("duplicate z_label id");
+            entry.value_ptr.* = block;
         }
     }
     const block_count: u32 = @intCast(starts.items.len);
