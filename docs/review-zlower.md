@@ -6577,3 +6577,33 @@ loop_switch 槽、tables-before-frame、快照与收尾）。
 （下一区：Emitter 137 → Resume/cancel/spawn 93 → 其余小段）。
 
 | `1e3e4951` ＋ 本笔 | D155 | 短注释弧第三区 = Emit plan（184 行 / 87 块）。一处**双错**：`planTables` 解码前的理由写着"pseudo 是唯一跨挂起的值"（溢出计划早已推翻）且"子结果类型必须是函数自己的"（与 `tests/zcall-child-result-type-free.zig` 相反、代码取的是 pseudo 自己的 `ty_pl.ty`）——改为实述并点名正例。一处会腐烂的数字："sixteen collections" 改掉（`PlanTables` 今天恰好 16 字段）。其余按主题逐条核过均成立 |
+
+## D156 短注释弧：Emitter 层（137 行）只剩一处自相矛盾 · 注释 · 低危
+
+第四区 = `Emitter`（`7409–8310`，短注释 137 行 / 72 块）。这一区**没有语义级错话**，只抓到一处
+自相矛盾：`emitSwitch` 的 range 臂前两句说"range 需要**两次**比较、被 case 标签看成**一个**条件"，
+第三句紧接着说"每 range 只发**一次**比较"。代码是 `cmp_gte` ＋ `cmp_lte` ＋ `bool_and`（两次比较
+一个条件），所以第三句的 comparison 应为 condition。已改。
+
+**本区逐条核过且成立的**（按主题）：
+
+* `Emitter` 的 23 个字段doc：`result_ptr`/`child_ty` 的 null 语义、`done_id`/`yield_id` 的命名理由、
+  `next_label` 只在本体内、`body` 的"没人读直到交回"、`loop_switch_head`、`tables`/`layout` 的只读
+  归属、`store_by_def`/`loads_by_user` 的两个方向、`drains_used` 的 set 理由。
+* 交付三档的落点：`valueBlockSlotPtr` 的"两处必居其一，都miss即不变量破"、`stationResultPtr` 的三路、
+  `yield` 的直读/槽两档、`ret` 臂四路（`ret_load`/void/站结果/值在手）与其"yield 有运行期位时早已
+  在改写处降级"的判断。
+* 帧版式：`emitStation` 的"子帧 pc/参数在 call 前写完、resume 从 continuation 重新进入"、
+  `emitCancelGuard` 的"无条件走 guard"与其对 `emitCancelGuard` 注释的引用、
+  `drainBodyFor` 读的是 survey 自己的副本（因此 `needs no lock` 成立 —— 与 `zcu.z_drain_ranges`
+  的锁纪律无关，D120 那张矩阵管的是另一条边）。
+* 控制流：`while`/`block`/`loop` 三种 join，`repeat` 回跳，`loop_switch_br` 的重分派与零宽形状、
+  range 臂的 first-match-wins、`br` 携带值写块槽、`?`/else 臂的 else 标签。
+* 收尾：`emitPlan` 的 `twin tails`、`verifyEmittedBody` 前的"提交前检查"、`declineStep` 的"日志与
+  用户报文同名同源"。
+
+**弧的进度**：短块 539 块 / 1,263 行；已读 **613 行**（96 ＋ 196 ＋ 184 ＋ 137），剩 650 行
+（Resume/cancel/spawn 93 · Pass entry 118 · Operand walker 73 · Emitted-body 68 · Pseudo 64 ·
+Body survey 62 · Drive 48 · Lowering entry 38 · Self-check 34 · 其余 52）。
+
+| `57acff8b` ＋ 本笔 | D156 | 短注释弧第四区 = Emitter（137 行 / 72 块）。无语义级错话；一处自相矛盾（range 臂"两次比较/一个条件"紧接着写"每 range 一次比较"，代码是 gte＋lte＋and）已改。字段族、三档交付落点、站/取消守卫、三种 join、range 的 first-match-wins、`drainBodyFor` 的"读 survey 副本所以无需锁"等逐条核过成立 |

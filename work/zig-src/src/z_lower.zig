@@ -7871,7 +7871,7 @@ const Emitter = struct {
             item_cursor += count;
             // A range case is an inclusive interval, so it takes two comparisons the
             // case label sees as one condition: the same chain shape as an item, with
-            // the conjunction standing in for the equality. Emitting one comparison
+            // the conjunction standing in for the equality. Emitting one condition
             // per range and leaving the case order alone keeps first-match-wins.
             for (case_ranges.items[range_cursor..][0..range_count]) |range| {
                 const cmp_lo = try self.writer.appendCmpGte(switch_operand, range[0]);
