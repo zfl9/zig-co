@@ -142,6 +142,23 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `e1da7139d468b19a652cb0aad8cd733f60491a488a6123f131cbeb898c7fad7b`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-26 短注释弧收尾：`z_lower.zig` 的 **537 个不超过四行的注释块 / 1,256 行**逐块读完（工具
+`work/tools/short-comment-census.py --list 1 4`，再用区间覆盖复核"未读块 0"），十二个区里修 **11 处**
+说错的注释 —— 都是"理由反了"或"规矩反了"，没有一处错别字 —— 另记 1 处改名（属代码改动，未做）。
+四条腿全量并**逐项与上一水线相同**：正例 **558/558**、拒降 **70/70 ＋ 23 闸**
+（`guards=49 covered=37 gaps=0 pins=16`、`audit 0 findings (83 impure scopes)`、`anchors=86 stale=0`、
+`tags=221 arms=194`、`emitBody arms 36`、terminator 11/3）、单元 **70/70**（`z_lower` 过滤 22/22）、
+探针 **12 ＋ 1**（`void-switch-plain` 既定崩溃）、`perf-` **8/8**。逐项相同正是这次要的证据：
+注释编辑没有碰到任何一行代码。
+（上一水线 `f9a1224f58ececcce7099932378ebc6863945a1321a63c1f0cb7db762e573d22`。）
+指纹 `f9a1224f58ececcce7099932378ebc6863945a1321a63c1f0cb7db762e573d22`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-26 测试锚点改造（D153）：锚点从 `_ = z_lower.ZFnRecord;` 改成 `_ = z_lower.zLowerFnBody;`，
+`ZFnRecord` 收回私有；机制读的是"命名空间被扫到"，最小复现证明 `&f` 会让被测函数进二进制、裸引用不会。
+四条腿全量逐项与上表相同，单元 **70/70** 正是判据（那 16 个内联测试若掉队会变成 54）。详见下方锚点条目。
+（上一水线 `0bd84055d0563159927e51f4e2969f0a71d87b74d5e267836b1a1edc6ba769b7`。）
 指纹 `0bd84055d0563159927e51f4e2969f0a71d87b74d5e267836b1a1edc6ba769b7`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-25 `z_lower.zig` 注释全文普查：2,772 行注释、183 个注释块逐块核对，5 个发现（过时数字、孤儿文档、不指名的引用、字段名错、过时的“未决事项”）全部修正。四腿 **558/558** ＋ **70/70 ＋ 23 闸** ＋ 70/70。
