@@ -142,6 +142,10 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `750f72f176d270e20a8ffb60ad4b8ad8b8bbb6983a29f289aa622942468b3949`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-26 验证器拒绝可判读 ＋ 故障注入门：四个拒绝点交出 `emit_shape`，支配失败不再被报成“不支持这个指令”；新门 `check-zverifier-teeth.sh` 四种植入各被指名拒绝，闸 25 → **26**。四腿 **558/558** ＋ **70/70 ＋ 26 闸** ＋ 70/70 ＋ 12 探针 ＋ 1 例文档化崩溃。
+（上一水线 `0ed17c17849df9acd2d975c2070095222150a65e74142fe65a85c4e7c4701e70`。）
 指纹 `0ed17c17849df9acd2d975c2070095222150a65e74142fe65a85c4e7c4701e70`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-26 `-O4` 归一化撤销（D164）：`zig cc` 原样转发用户拼写，`-O4` 由 driver 视为 `-O3` 并给
