@@ -142,15 +142,25 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `0ed17c17849df9acd2d975c2070095222150a65e74142fe65a85c4e7c4701e70`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-26 `-O4` 归一化撤销（D164）：`zig cc` 原样转发用户拼写，`-O4` 由 driver 视为 `-O3` 并给
+deprecated 告警（`-Werror` 下直接报错），门改钉"原样转发"（`-O3` 与 `-O4` 各一条缓存条目 ＋ 同拼写
+两次仍一条的对照）。门与单元腿保持绿（25 闸、单元 70/70）。
+（上一水线 `06a89ae40b9ad54a4451222958811924b71edb4b39136fcfa53058e921808745`。）
 指纹 `06a89ae40b9ad54a4451222958811924b71edb4b39136fcfa53058e921808745`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-26 C/C++ 优化级别映射落定（提案 `docs/discussions/2026-10-26-c-cpp-optimization-level-mapping.md`）：
 `addCCArgs` 的 `ReleaseFast` 改 `-O3`，`.ReleaseSafe` 的交叉引用注释改自足；`zig cc` 的所有 `-O`
-级别都转发进 `cc_argv`（`-O4` → `-O3`），于是级别既到达 Clang 也进入 C 对象缓存键。新增门
+级别都**原样**转发进 `cc_argv`（`-O4` 也原样转发：由 driver 归一到 `-O3` 并给出 deprecated 告警，
+fork 不改写用户拼写），于是级别既到达 Clang 也进入 C 对象缓存键。新增门
 `check-c-opt-flags.sh`（拒降腿第 **25** 道）：参数表（九级）＋ 模块模式映射 ＋ 两条路端到端跑起来。
 **本轮的腿按判别性选择**：改的是 C/C++ 编译路径，只编译 .zig 的正例语料走不到 `addCCArgs`，
 所以 `run-tests`/`run-probe` 不构成证据（正例跑了一次 558/558 仅作旁证）；判别层是门本身
 （改前旧编译器 ⇒ 门 FAIL；`--zig /usr/local/bin/zig` 复现同一条失败）与 `run-unit` **70/70**。
+指纹 `06a89ae4…` 那一版曾把 `-O4` 归一化成 `-O3`，本轮撤销（实测：告警是用户唯一的换代信号、
+`-Werror` 下直接报错并给出修法；改写一个拼写是没人要求的策略，且别名表归 Clang 维护），门因此改钉
+"原样转发"——`-O3` 与 `-O4` 必须各留一条缓存条目，并带"同拼写两次仍一条"的对照。
 （上一水线 `70d184dd49bced82280feda6c701b6edeb9f104fa5658a0dcb95a0818e110e54`。）
 指纹 `70d184dd49bced82280feda6c701b6edeb9f104fa5658a0dcb95a0818e110e54`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。

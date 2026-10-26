@@ -11,9 +11,9 @@
 #
 # Two layers are checked, because they decide separately:
 #
-#  1. `zig cc -O<level>` must reach Clang as that same level, with the one documented exception that
-#     `-O4` is forwarded as `-O3` (Clang's own spelling; forwarding the alias would warn on every
-#     use). `-O0` and `-Og` intentionally land on different levels, as they do in Clang.
+#  1. `zig cc -O<level>` must reach Clang as that same level. The spelling is forwarded as written,
+#     so two cases move Clang's way rather than ours: `-O0` and `-Og` are different levels to the
+#     driver, and `-O4` arrives as itself and is translated by the driver to `-O3`.
 #  2. a module mode must reach it as the level this fork promises: ReleaseFast -O3,
 #     ReleaseSafe -O2, ReleaseSmall -Os, Debug -O0. This is the path `zig build` takes as well -- it
 #     passes `-OReleaseFast` to the child compilation, which arrives here through `addCCArgs`.
@@ -96,9 +96,21 @@ Os -Os
 Oz -Oz
 TABLE
 
-if "$ZIG" cc -O4 -### -c "$SCRATCH/probe.c" 2>&1 | grep -qi 'deprecated'; then
-    fail "'zig cc -O4' still forwards Clang's deprecated alias"
-fi
+# The spelling has to survive to the cached object key: rewriting `-O4` (or any alias) into the level
+# it means would collapse the two requests onto one cache entry and lose what the caller asked for.
+# The control right after it is what makes the count trustworthy -- the same spelling twice must stay
+# one entry, so an entry per spelling means the argument list carried the difference.
+rm -rf "$SCRATCH/cache"
+mkdir -p "$SCRATCH/cache"
+# `-Wno-deprecated` keeps the log quiet about a diagnostic this gate is not testing; it is added to
+# both invocations, so the spelling stays the only difference between them.
+"$ZIG" cc -O3 -Wno-deprecated -c "$SCRATCH/probe.c" -o "$SCRATCH/key_o3.o"
+"$ZIG" cc -O4 -Wno-deprecated -c "$SCRATCH/probe.c" -o "$SCRATCH/key_o4.o"
+entries_two=$(find "$SCRATCH/cache" -name '*.o' | wc -l)
+[ "$entries_two" -eq 2 ] || fail "'zig cc -O3' and '-O4' share a cache entry ($entries_two, expected 2): the spelling was rewritten"
+"$ZIG" cc -O3 -Wno-deprecated -c "$SCRATCH/probe.c" -o "$SCRATCH/key_o3_again.o"
+entries_one=$(find "$SCRATCH/cache" -name '*.o' | wc -l)
+[ "$entries_one" -eq 2 ] || fail "repeating one spelling added a cache entry ($entries_one), so the count above proves nothing"
 
 # One fresh local cache per mode: a cached C object prints no Clang line at all, and the check would
 # then pass by comparing an empty string.

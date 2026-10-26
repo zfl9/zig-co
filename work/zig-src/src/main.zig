@@ -2210,13 +2210,12 @@ fn buildOutputType(
                         // ask for, so the original spelling travels too: Clang honours the last `-O`
                         // on the line, which makes this one win over the flag the mode itself asks
                         // for, and the argument list is part of the cached object key.
-                        if (mem.eql(u8, level, "4")) {
-                            // Clang reads -O4 as a deprecated alias for -O3, so forward the level it
-                            // means rather than the spelling that warns on every use.
-                            try cc_argv.append(arena, "-O3");
-                        } else {
-                            try cc_argv.appendSlice(arena, it.other_args);
-                        }
+                        //
+                        // The spelling is forwarded as written, deprecated aliases included. What
+                        // `-O4` means is the driver's business -- it treats the flag as `-O3` and
+                        // says so -- and rewriting one alias here would be a policy nobody asked
+                        // for, kept in step with Clang's option table by hand.
+                        try cc_argv.appendSlice(arena, it.other_args);
                     },
                     .debug => {
                         mod_opts.strip = false;
