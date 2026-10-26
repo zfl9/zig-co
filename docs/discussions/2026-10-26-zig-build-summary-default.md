@@ -1,6 +1,7 @@
 # 让 `zig build` 默认 `--summary all`：fork 级修改提案
 
-日期：2026-10-26。状态：**提案，未实施**。
+日期：2026-10-26。状态：**已实施**（`lib/compiler/build_runner.zig` ＋ 新门
+`work/tools/check-build-summary-default.sh`；落地决定见文末「实施记录」）。
 
 调研对象：本仓 `work/zig-src`（Zig 0.15.2 fork，含 z 方言与其它 fork 个性化修改）。
 行号是当前工作树的时点读数，会随源码漂移；实现时以函数名和代码形状为准。
@@ -353,3 +354,35 @@ build runner 输出的依赖，需评估是否值得；本提案不强制要求�
 
 如果只做第 1-3 步，这个 fork 的普通 `zig build` 就已经默认 `--summary all`；第 4-6 步是让这次
 个性化修改在日志、文档和后续上游同步中保持可解释。
+
+---
+
+## 8. 实施记录（2026-10-26）
+
+**改动**（`lib/compiler/build_runner.zig`，+10/−6）：
+
+1. `Run.summary` 默认值非 watch 分支 `.failures` → `.all`，并在该行上方写明"这是 fork 默认、
+   watch 保留上游判断、`--summary` 两者都能覆盖"。
+2. `printUsage` 五行：`all` 标 `(default)`、`new` 标 `(default with --watch)`、`failures` 去掉
+   `(Default)`。
+3. 成功路径注释改写：说明本 fork 的默认是全量摘要，`failures` / `none` 才是"退回沉默"。
+
+**§6.1 的决定：不静默内部构建日志。** 理由是两条路径必须一致：增量路径由 `work/build.sh` 直接跑
+`zig2 build`，全量路径由 `cmake --build` 跑同一条命令，参数都来自 `build/stage3.args`；只在
+`work/build.sh` 里追加 `--summary failures` 会让两条路径的日志形状不同，而把 flag 放进
+`CMakeLists.txt` 又要动一个上游文件的构建配方。另外，stage3 构建的步骤树本身是有用证据
+（哪些 step 命中缓存），而构建日志本来就落在 `work/log/build-*.log` 里，终端只读末尾几行。
+
+**§6.2 的决定：把行为钉住。** 新增门 `work/tools/check-build-summary-default.sh`，挂在
+`work/run-reject.sh`（现为 **24** 道门）。它读三种调用加帮助文本的**行为**而不是源码：默认成功
+必须打出 `Build Summary`；`--summary failures` 与 `--summary none` 必须沉默；`--help` 不得再称
+`failures` 是默认。门带 `--zig` 参数用于变异验证：把**安装副本**里那一行改回 `.failures`，门立刻
+以 `FAIL: the default 'zig build' printed no summary` 失败；恢复后即 OK（安装副本在构建期读取，
+所以这一步不需要重建）。
+
+**§6.3 的决定：账本已记。** `docs/upstream-diff-review.md` 末尾追加了这次 fork 差异的条目
+（修改的上游文件 36 → **37**），并注明该档的总量合计仍是上一次的时点读数。
+
+**验证**：`./work/build.sh --incremental` 重建；`cmp` 源码与安装副本一致；`./zig build` 打出
+`Build Summary: 1/1 steps succeeded` / `install cached`；两条显式静默分支无输出；四条腿全量在指纹
+`70d184dd…` 下逐项与上一水线相同（558／70＋24 闸／70／12＋1、`perf-` 8/8）。

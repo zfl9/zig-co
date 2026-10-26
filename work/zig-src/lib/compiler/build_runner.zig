@@ -421,7 +421,11 @@ pub fn main() !void {
         .prominent_compile_errors = prominent_compile_errors,
 
         .claimed_rss = 0,
-        .summary = summary orelse if (watch) .new else .failures,
+        // This fork prints the full summary for a plain `zig build`; upstream stays silent unless
+        // asked. `--watch` keeps the upstream default, because a rebuild loop that printed the whole
+        // tree every round would bury the changes it exists to show, and `--summary` overrides
+        // either default.
+        .summary = summary orelse if (watch) .new else .all,
         .ttyconf = ttyconf,
         .stderr = stderr,
         .thread_pool = undefined,
@@ -724,8 +728,8 @@ fn runStepNames(
         }
     }
 
-    // A proper command line application defaults to silently succeeding.
-    // The user may request verbose mode if they have a different preference.
+    // A proper command line application defaults to silently succeeding. This fork's default is the
+    // full summary instead, so `failures` and `none` are what opt back into that silence.
     const failures_only = switch (run.summary) {
         .failures, .none => true,
         else => false,
@@ -1353,9 +1357,9 @@ fn printUsage(b: *std.Build, w: *Writer) !void {
         \\  --color [auto|off|on]        Enable or disable colored error messages
         \\  --prominent-compile-errors   Buffer compile errors and display at end
         \\  --summary [mode]             Control the printing of the build summary
-        \\    all                        Print the build summary in its entirety
-        \\    new                        Omit cached steps
-        \\    failures                   (Default) Only print failed steps
+        \\    all                        Print the build summary in its entirety (default)
+        \\    new                        Omit cached steps (default with --watch)
+        \\    failures                   Only print failed steps
         \\    none                       Do not print the build summary
         \\  -j<N>                        Limit concurrent jobs (default is to use all CPU cores)
         \\  --maxrss <bytes>             Limit memory usage (default is to use available memory)

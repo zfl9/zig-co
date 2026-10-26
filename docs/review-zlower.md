@@ -6760,3 +6760,26 @@ the first growth: entry=… now=…` 中止，栈帧指向 `z_lower.zig:10385` �
 探针 **12 ＋ 1**、`perf-` **8/8**；`.source-stamp` 与树指纹一致。
 
 | — | D161 | `emitPlan` 顺序契约（doc 按名字列九段：plan layer → scope gate → first growth → layout → publish → expand → prologue → emission → verification）＋ "首次增长前不许 append" 的恒常钉（`entry_air_len` 比对，`ice` 点名）。变异验证有牙（插一条 append ⇒ 单例 ICE 中止；撤回 ⇒ 558 全过）。四腿在新指纹 `dc2f838d…` 下逐项同水线 |
+
+## D162 fork 默认值落地：`zig build` 默认打印全量摘要 · 行为 · 低危
+
+按 `docs/discussions/2026-10-26-zig-build-summary-default.md` 实施（两提案中的第二个，先做小的那个）。
+
+- `lib/compiler/build_runner.zig`（+10/−6）：非 watch 默认 `.failures` → `.all`，并写明为何 watch 保留
+  `.new`；`printUsage` 五行同步（`all` = default、`new` = default with `--watch`、`failures` 去掉
+  `(Default)`）；成功路注释从"默认沉默"改为事实。
+- **不静默内部构建日志**：增量路径与 `cmake --build` 全量路径跑的是同一条命令、同一份
+  `build/stage3.args`，只在 `work/build.sh` 里加 `--summary failures` 会让两条路径形状不同；而步骤树
+  本身是"哪些 step 命中缓存"的证据，日志落在 `work/log/build-*.log`。
+- **钉子**：新门 `work/tools/check-build-summary-default.sh`（`run-reject.sh` 第 **24** 道）。它读行为不是
+  源码：默认成功必须出 `Build Summary`、`--summary failures`／`none` 必须沉默、`--help` 不得再称
+  `failures` 是默认；自带 `--zig` 便于变异。**牙口**：把安装副本那一行改回 `.failures` ⇒ 门立即
+  `FAIL: the default 'zig build' printed no summary`，恢复 ⇒ OK（安装副本在构建期读取，这一步不需要重建）。
+- **账本**：`docs/upstream-diff-review.md` 追加第 36 节（修改的上游文件 36 → **37**），并注明 §1 的
+  合计是上一次的时点读数、本机没有 `.git-official` 所以不重算。
+
+**验证**：`cmp` 源码 ↔ 安装副本一致；`./zig build` 打出 `Build Summary: 1/1 steps succeeded` ＋
+`install cached`；两条显式静默分支无输出。四条腿全量在指纹 `70d184dd…` 下：558／70＋**24 闸**／70／
+12＋1、`perf-` 8/8，其余读数逐项不变。
+
+| — | D162 | fork 默认值（提案二）：`build_runner.zig` 非 watch 默认 `.failures` → `.all`（watch 保 `.new`）＋ 帮助文本/注释同步；新增门 `check-build-summary-default.sh`（行为级，闸 23 → 24，安装副本变异验证有牙）；决定不静默内部构建日志；账本记 `lib/compiler/build_runner.zig`（36 → 37）。四腿在 `70d184dd…` 下逐项同水线 |

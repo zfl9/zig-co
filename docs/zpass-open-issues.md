@@ -142,6 +142,16 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `70d184dd49bced82280feda6c701b6edeb9f104fa5658a0dcb95a0818e110e54`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-26 fork 默认值落定（提案 `docs/discussions/2026-10-26-zig-build-summary-default.md`）：
+`lib/compiler/build_runner.zig` 把非 watch 的 `zig build` 默认摘要从 `.failures` 改为 `.all`
+（`--watch` 保留 `.new`，帮助文本与成功路注释同步），并新增门 `check-build-summary-default.sh`
+挂在拒降腿 —— **闸 23 → 24**。门读的是行为：默认成功必须打出 `Build Summary`，`--summary
+failures`／`none` 必须沉默，`--help` 不得再称 `failures` 是默认；牙口用安装副本变异验证过
+（改回 `.failures` ⇒ 门 FAIL，恢复 ⇒ OK，无需重建）。四条腿全量并逐项与上一水线相同：
+正例 **558/558**、拒降 **70/70 ＋ 24 闸**、单元 **70/70**、探针 **12 ＋ 1**、`perf-` **8/8**。
+（上一水线 `dc2f838dff091a5634091b10d94655f79f1a08a8e093514b830db956e263047d`。）
 指纹 `dc2f838dff091a5634091b10d94655f79f1a08a8e093514b830db956e263047d`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-26 两项结构落地（D160 ＋ D161）：`Layout.init` 的三条投递普查抽成 `reportTierCensus`

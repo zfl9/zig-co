@@ -1929,3 +1929,18 @@ R4-01 的删除证实了 §29 那条“能力死而不删”的判断：删掉�
 
 三条 port note 的共同点：它们写的都是“**读者会误以为这是 z 专用的**”。语法、tuple 布局、
 `select` 的标量用法——三处都能被一个只读 z 代码的人闭门造车地验证，而真正的判据在上游。
+
+## 36. 2026-10-26 新增 fork 差异：`lib/compiler/build_runner.zig`
+
+这一处不属于 z 语义，属于 fork 的个性化默认值，但它同样是一条上游侵入，所以记在这里。
+
+| 项 | 值 |
+|---|---|
+| 文件 | `lib/compiler/build_runner.zig`（+10/−6） |
+| 内容 | `Run.summary` 的非 watch 默认 `.failures` → `.all`；`printUsage` 五行把 `all` 标为默认、`new` 标为 `--watch` 默认、`failures` 去掉 `(Default)`；成功路径注释改成事实 |
+| 为什么放在这一层 | runner 已拥有完整解析，默认值放在解析终点最小；`build.zig`、`std.Build`、参数注入与自定义 runner 四条路都被逐个排除（见 `docs/discussions/2026-10-26-zig-build-summary-default.md` §5） |
+| 钉子 | 新门 `work/tools/check-build-summary-default.sh`（`run-reject.sh` 第 24 道，读三种调用的行为而非源码；变异验证读安装副本那一行即 FAIL） |
+| 上游同步要点 | 上游若日后自己改默认值或帮助文本，`check-build-summary-default.sh` 会先红；合并时按 `docs/zpass-port-checklist.md` 处置，不要静默保留两份默认 |
+
+**修改的上游文件 36 → 37**。§1 的 `+3,598 / −124` 与新增总量仍是上一次的时点读数，没有重算：
+本机没有 `.git-official`，无法对官方树做整树 diff；这次只登记增量，不伪造合计。
