@@ -23,12 +23,30 @@
 | `blockTargets` / `switchBodyTargets` / `branchTargetBlock` | 8324–8427 | 从成品体反推 CFG：`z_br`、`z_condbr`、入口 `switch_br`（case 体在 extra 里须单独解）、无终止符则落到下一块 | 目标无 label ⇒ `gateFail`（**abort 非 decline**） |
 | `dominatorIntervals` + `intersectDominators` | 8466–8591 | CHK 迭代求 idom ＋ 前序区间 ＋ 可达位集 | 纯函数；3 个单测（8611/8637/8660） |
 | `VerifyVisibility.contains` | 8428–8464 | 同块看位置（label 不算定义）、跨块看区间、**不可达块一律答 true** | 供 walker 的 `.verify` 模式 |
-| `scanUnreportedRefs` | 7011–7040 | **暴力扫 `data` 字节窗口**里像 ref 的 u32，再问 walker 是否上报 | 打 `missed_ref` 点，下游 decline |
+| `scanUnreportedRefs` | 7011–7040 | 在 `data` 的**按 tag 收窄的窗口**里找**位精确**的 ref 编码（bit 31 置位、4 字节对齐），命中才问 walker 是否上报 | 打 `missed_ref` 点，下游 decline |
 | `auditPrintedOperands` | 7071–7080 | 已有先例：`enable_debug_extensions` ＋ `ZIG_CO_AUDIT_AIR_OPERANDS` 环境变量的调试扩展 | 仅审计，不参与语义 |
 | 邻近断言层 | 3100/9502 等 | `checkEmitOrder`（序）、`assertLowered`（提交后）、drain 未拼接 `ice` | abort |
 
-`scanUnreportedRefs` 的推导方式是这条链上最值得记住的一点：它**不靠手写表**，而是把 `data`
-当字节窗口暴力找 ref，再问 walker 是否上报 —— 所以"新增 tag 忘上报操作数"不会静默通过。
+`scanUnreportedRefs` 是这条链上最值得记住的一点，但它粗看像"暴力扫"，实际有四处约束让它成为
+**精确 cross-check**：
+
+1. **针是位精确的**：`Air.Inst.Ref` 的指令引用把 bit 31 置位（`Air.zig` 的 `toIndexAllowNone`
+   按此判定），所以普通 u32（label id、extra 下标、长度、标志位）**不可能**误配。
+2. **步长 = `@alignOf(Air.Inst.Ref)`**：步长错位会拼出跨字段的假匹配，这是实测踩过的坑（注释里有）。
+3. **窗口宽度来自类型**：`payload_window` 用 `@sizeOf(@FieldType(Air.Inst.Data, member))` 生成
+   `[tag_count]u8` 表；成员归属是两张表（`narrow_window_tags` 35 条、`code_cited_window_tags` 8 条），
+   而**不是凭感觉**：`work/tools/check-air-data-lockstep.py` 从 `Air.zig` 的 per-tag 文档注释
+   （"Uses the `X` field."）反推出"应当收窄"的集合，与这两张表锁步比对，漂移即 FAIL。
+4. **失败方向保守**：命中 ⇒ `log.err` + 打标 ⇒ 下游 decline 或把局部保守地放进帧，**从不放行更优档位**；
+   所以假阳性的代价是多一次 decline，不是错编译。
+
+两个真实的限制（这才是要记住的）：
+
+- **只管 `data` 里的内联 ref**。操作数存在 `air_extra` 里的 tag（`aggregate_init` 的元素、`switch_br`
+  的 case 体与实参、`call` 实参……）在 `data` 里只有一个普通 Extra 下标，针扫**看不见**它们；
+  那部分只由 221 臂 walker ＋ `check-walk-lockstep` ＋ 语料把关。
+- **只能发现"漏报"，发现不了"报错"**：walker 报了 A 而实际是 B，针扫无从判断（它只回答"这个 ref
+  有没有被上报"）。
 
 ## 3. 它验的五条，各自挡住哪一种静默错编译
 
