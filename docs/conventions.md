@@ -266,7 +266,7 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 
 **持有规则**：body 一律经 `BodyRef`（offset 句柄，每次 `get()` 从 live 表重算 base）
 或 `BodyCursor`（循环形，每次 `next()` 都重算 base）持有；禁止把 body 切片绑定在可能增长的语句两边。
-完整借用规则与门（`work/tools/audit-borrows.py`）见 `docs/zpass-policy.md`“Borrow discipline”节，
+完整借用规则与门（`work/tools/audit-borrows.py`）见 `docs/failure-handling.md`“借用纪律”节，
 以该节为准，本节只保留写法范式。
 
 ## 8. 命名纪律（禁不透明代号）
