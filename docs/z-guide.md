@@ -84,6 +84,15 @@ pub const ZTaskContext = struct {
       `Typed inits do not use RLS for language simplicity`）⇒ 先聚合成一个临时值再拷进去，**多一次整块拷贝**。
       逐字段写 `self.a = x` 同样零拷贝。注意这不是优化器的作为：两种写法生成的 AIR 与优化级别无关，
       Debug 与 ReleaseSmall 一样。完整源码考据见 `docs/discussions/2026-09-25-result-location-semantics.md`。
+  * **有 `on_finish`**（`pub fn on_finish(self: *@This(), task: *@Task()) void`）⇒ 每次进入**终态**时
+    调用一次，且**只在终态**（`.yielded` 上不跑）✓。第二参必需：钩子是普通函数，拿不到
+    `*@Task()` 就够不着任务。三条终态路线都跑它：spawn 首驱直达 `.done`、驱到 `.done`、驱到
+    `.canceled` ✓（钉子 `tests/spawn-ctx-on-finish.zig` ✓，含与 `init` 共存的形状）。
+    **顺序不变量** ✓：终局判定后**先提交终态 tag**（`canceling ? .canceled : .done`），**再**调钩子——
+    所以钩子里读 `task.state` 看到的就是终态；读到别的，说明框架提前动了任务、或钩子跑错了路线。
+    **钩子之后不得再读 task** ✓：它是任务存活的最后一个用户代码点，适合做释放
+    （见 §6 的 refcount 模式）。
+
 * `@spawn` 的目标**必须**是 `z_fn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
   （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,result-type-mismatch}.zig` ✓）；
   参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-arity.zig` ✓）。
@@ -105,7 +114,7 @@ pub const ZTaskContext = struct {
 > `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend z_call f()`
 > 照常挂起 ✓（2026-10-22 实测，台账 D69）。判断“这段挂不挂起”只看 `@yield`/`z_call` 本身 ✓。
 
-## 5. 会被**编译期拒绝**的形状（下列全部有 `tests-reject/` 用例钉子 ✓；除此之外“合法形状被拒”已无已知项，见台账 D17 / D8）
+## 5. 会被**编译期拒绝**的形状（a)–e) 全部有 `tests-reject/` 用例钉子 ✓；f) 是深度包线，**无语料钉子**、由前端自身递归先挡住；除此之外“合法形状被拒”已无已知项，见台账 D17 / D8）
 
 **a) 语言层的“窄拒绝清单”** ✓（spec §5.2 ✓ —— 这三类是**有意**保留的拒绝 ✓）：
 
@@ -138,7 +147,14 @@ pub const ZTaskContext = struct {
   反过来，`const p = &t.canceling; p.* = true` 这类**常量别名仍被拦** ✓（Sema 仍解析到同一条字段指针指令；2026-09-30 实测）。
 
 > 口径 ✓：**“合法程序零拒绝”** ✓ —— 除上述清单外，任何合法形状都应被接受 ✓；
-> 目前这道线是**语料测得**的 ✓（480+ 用例 + 156 种形状组合 ✓），不是形式化保证 ✓。
+> 目前这道线是**语料测得**的 ✓（558 例正例 ＋ 156 种形状组合 ✓），不是形式化保证 ✓。
+
+**f) 嵌套深度包线** ✓（实现策略，不是语言规则）：一个 `z_fn` 体的 body 嵌套上限是 **1024 层**
+（`max_body_nesting`）。源级每层条件构造占两级（`then` 与 `else` 各是一个 body），所以相当于
+**约 512 层源级 `if`**；520 层的形状会**干净拒绝**（指名理由，不会崩）✓。
+这是一条 **fail-fast 策略**而非功能边界：前端的自身递归才是源级嵌套的实际天花板（约 400 层能分析，
+几千层耗尽 AstGen），手写代码到不了这里；越过包线是秒级拒绝，不用先付前端的代价。
+**宽度不在此列** ✓ —— 400 臂的探针 body 数超过这个上限照样下降 ✓。
 
 ## 6. 运行时注意（都是实测过的行为 ✓）
 
@@ -149,8 +165,17 @@ pub const ZTaskContext = struct {
   取消者若持有错误（`error` 值 ✓）也一并被放弃 ✓（`tests/cancel-try-call.zig` ✓）。
 * **句柄可以放进数组** ✓，**动态下标**也支持 ✓（`tests/task-array-dynamic-index.zig` ✓）；
   早期注释里“数组句柄不下降”的说法**已作废** ✗。
-* **`@spawn` 用 `alloc` 分配 `Task` + 帧** ✓；帧尺寸与对齐由编译器决定 ✓，回收由调用方按 `@spawn` 的请求释放 ✓
-  （`tests/task-alloc-count.zig` ✓）；`alloc_size > u32` 的形状会在**编译期**被拒 ✓。
+* **`@spawn` 用 `alloc` 分配 `Task` + 帧** ✓；帧尺寸与对齐由编译器决定 ✓；回收走
+  `Task.free(task, allocator)` ✓（`tests/task-alloc-count.zig` ✓）—— 字节长度与对齐从任务头按位传回分配器，
+  所以必须用**同一个** allocator ✓。**前置条件：只在终态**（`.done` / `.canceled`）调用 ✓；
+  安全构建里对挂起任务调用会 `assert` 失败 ✓（挂起态释放会把续体帧搞浅，属于配对错误，与“重驱终态”同一条规则）✓。
+  `alloc_size > u32` 的形状会在**编译期**被拒 ✓。
+* **refcount ＋ `launch` 模式** ✓（范本 `tests/task-ctx-refcount.zig` ✓）：框架**不**内置引用计数
+  （Zig 没有析构函数），推荐在 `ctx` 上做用户态计数 —— 两个用户侧方法 `ref`（取一份）／`unref`
+  （放一份，归零就 `Task.free`）；`on_finish` 就是**执行流那一份的 `unref`**（框架保证它在终态调用、
+  之后不再碰任务 ⇒ 在钩子里释放是安全的 ✓）；创建者用 `defer` 配对自己的份额（C++ `z_Ref` RAII 的用户态答案）；
+  `launch` 包装器**开头就丢掉创建者的份额**，于是钩子里的 `unref` 归零、在钩子内释放，句柄此后不再被命名 ✓。
+  范本里用 `@fieldParentPtr` 从 `ctx` 回推到任务头 ✓，通用分配器的 clean bill 就是“每个任务恰好释放一次”的证据 ✓。
 
 ## 7. 不承诺（实现细节，别依赖 ✗）
 

@@ -8,9 +8,10 @@
 //   4. cancelPending() = timeout eviction (cooperative @cancel).
 //   5. shutdownAll() = graceful shutdown (bulk cancel, then resume each task to completion).
 //
-// Note: this library stays pseudo-free on purpose: @resume/@cancel pseudo-instructions inside generic
-// bodies do not lower (the pass visits concrete roots only), so driving always lives in
-// the test mains (one small loop each); the library keeps the schedule policy (ready table).
+// Note: driving lives in the test mains (one small loop each) and the library keeps the schedule
+// policy (ready table). That split is a readability choice, not a pass limitation: a drive also works
+// from a generic body, an array element, or a function that never spawned the task
+// (`tests/resume-cross-function.zig`, `tests/task-array-dynamic-index.zig`).
 // Done-ness is tracked in the caller's sigs table (1 = complete), preserving the original
 // convention; completion is done-or-canceled (both terminal).
 
@@ -48,9 +49,9 @@ pub fn isReady(ready: []const ReadySpec, fd: u32, round: u32) bool {
     return false;
 }
 
-// Inline-driver contract: tasks stay individually named (the pass resolves drives via
-// the same-body spawn chain); unroll one block per task, preserving the original
-// round convention (the final all-done round counts):
+// Inline-driver contract: tasks stay individually named so the unrolled driver reads one block per
+// task. A drive does not need the spawn in scope (`tests/resume-cross-function.zig`). Preserving the
+// original round convention (the final all-done round counts):
 //   var rounds: u32 = 0;
 //   while (true) {
 //       rounds += 1;
