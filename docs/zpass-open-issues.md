@@ -142,6 +142,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `0ee93a9cb9b565be2f5afc3763d693c93b0929e2693be4ad07f7a8bca7a1169d`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-27 locals 侧的按需比率（D177）：`local promotion: defs=… slots=…` 覆盖站结果／容器／
+allocs／resume／循环 switch 五档；全量 **926 候选 → 537 槽（58.0%）**，42.0% 未进帧；
+`locals` 组 3,753 B / 12,207（30.7%，均帧 3.8 B，993 帧）。四腿 **558/558** ＋
+**70/70 ＋ 26 闸** ＋ 70/70 ＋ 12 探针 ＋ 1 例文档化崩溃（本机实测）。
+（上一水线 `0233bea08b6cad98e075972cf64e00cfef4c4751019e9443b6f50a91dbc10beb`。）
+
 指纹 `0233bea08b6cad98e075972cf64e00cfef4c4751019e9443b6f50a91dbc10beb`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-27 spills 侧的按需比率读数（D176）：`spillAnalyze` 记候选数，槽位落盘处打

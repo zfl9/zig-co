@@ -33,6 +33,10 @@ DEMOTE_RE = re.compile(r"alloc demote: reason=(\w+)")
 # The on-demand spill ratio. A definition whose uses all stay in its own segment never gets a
 # frame slot, so the gap between the two numbers is what the linear test keeps in registers.
 SPILL_RE = re.compile(r"spill promotion: defs=(\d+) slots=(\d+)")
+# The same question for the local group: station results, containers, allocs, resume values and
+# loop-switch operands that asked for a slot against the ones that took one. The gap is what the
+# delivery ladder kept on the stack or delivered in place.
+LOCAL_RE = re.compile(r"local promotion: defs=(\d+) slots=(\d+)")
 
 
 def newest_log_dir() -> Path:
@@ -63,9 +67,14 @@ def main() -> int:
     spill_slots = 0
     spill_lines = 0
     spill_cases = 0
+    local_defs = 0
+    local_slots = 0
+    local_lines = 0
+    local_cases = 0
     for path in sorted(log_dir.glob("t_*.c.log")):
         case_frames = 0
         case_spills = 0
+        case_locals = 0
         file_carried: set[str] = set()
         file_demoted: set[str] = set()
         for line in path.read_text(errors="replace").splitlines():
@@ -79,6 +88,12 @@ def main() -> int:
                 entry = table.setdefault(hit.group(1), [0, 0])
                 entry[0] += 1
                 seen.add(hit.group(1))
+            match = LOCAL_RE.search(line)
+            if match is not None:
+                local_defs += int(match.group(1))
+                local_slots += int(match.group(2))
+                local_lines += 1
+                case_locals += 1
             match = SPILL_RE.search(line)
             if match is not None:
                 spill_defs += int(match.group(1))
@@ -127,6 +142,7 @@ def main() -> int:
             demoted[key][1] += 1
         cases += 1 if case_frames else 0
         spill_cases += 1 if case_spills else 0
+        local_cases += 1 if case_locals else 0
     if frames == 0:
         sys.exit(f"no frame lines in {log_dir} (rerun with --debug-log z_lower)")
 
@@ -140,6 +156,17 @@ def main() -> int:
         print(f"{name:>9} {value:>8} {value / frames:>10.1f} {100 * value / total_bytes:>6.1f}%")
     print(f"{'sum':>9} {total_bytes:>8} {total_bytes / frames:>10.1f}")
     print(f"{'padding':>9} {realm_bytes - total_bytes:>8} {(realm_bytes - total_bytes) / frames:>10.1f}")
+
+    if local_lines:
+        if local_slots > local_defs:
+            sys.exit(f"local census: {local_slots} slot(s) over {local_defs} candidate(s)")
+        off_frame = local_defs - local_slots
+        share = 100 * local_slots / local_defs
+        print("\nlocal placement (station results, containers, allocs, resume values, switch operands):")
+        print(f"{'candidates':>12} {local_defs:>8}")
+        print(f"{'slots':>12} {local_slots:>8} ({share:.1f}% of candidates)")
+        print(f"{'off frame':>12} {off_frame:>8} ({100 - share:.1f}%)")
+        print(f"  over {local_lines} planned body(ies) in {local_cases} case(s); loop-switch operands have no other tier")
 
     if spill_lines:
         if spill_slots > spill_defs:

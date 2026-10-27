@@ -6976,3 +6976,48 @@ case 依赖它守住的那行源码，行移动就要跟着改 —— 这个成�
 **水线**（本机，指纹 `0233bea0…`）：正例 **558/558**（含一轮 `--debug-log` 跑）＋ 拒降 **70/70 ＋ 26 闸**
 （`zverifier teeth OK` 用新二进制重跑）＋ 单元 **70/70** ＋ 探针 12 PASS ＋ 1 例文档化崩溃。
 | `0233bea0` | D176 | **spills 按需比率读数**：`SpillPlan.candidates` ＋ 落槽处 `spill promotion: defs=… slots=…`（不在分析处打：计划重建会重算），`frame-bytes-census.py` 新增该节与自检。实测 **8,365 → 207（2.5%）**、97.5% 留寄存器；`spills` 组 1,260 B / 12,207（10.3%，均帧 1.3 B，993 帧）。结论：只做 spill 槽位复用的天花板 = 全帧 10.3%，主战场在 `locals`（3,753 B / 30.7%，缺同形状分母）。四腿 558/558 ＋ 70/70 ＋ 26 闸 ＋ 70/70 ＋ 12 探针 ＋ 1 崩溃 |
+
+## D177 locals 侧的按需比率：926 候选 → 537 槽（58.0%），槽位复用的规模在 locals 不在 spills · 源码小改 ＋ 全量实测 · 低危
+
+动机：D176 把 spills 侧变成了比率，结论是"只做 spill 槽位复用天花板 10.3%"，于是要看 locals 侧
+—— 但它缺同形状的分母（站结果／容器／allocs／resume 各有自己的阶梯行，没有合计）。
+
+实现（`work/zig-src/src/z_lower.zig`，`reportTierCensus` 末尾）：
+
+- 候选 = `pseudo_target.count()` ＋ `station_slot_req.items.len` ＋ `value_blocks.items.len` ＋
+  `alloc_insts.items.len` ＋ `yield_slot_req.items.len` ＋ `loop_switch_slot.count()`。
+- 槽位 = `station_slot` ＋ `block_slot` ＋ (`alloc_insts` − `alloc_stack`) ＋ `yield_slot` ＋
+  `loop_switch_slot`。
+- 形状：`local promotion: defs=<候选> slots=<槽位>`，`candidates > 0` 时打；`frame-bytes-census.py`
+  新增该节 ＋ `slots > defs` 自检。
+
+**两次修正都来自"与阶梯行对账"**（这条读数最值得留的部分）：
+
+1. 第一版站结果只数 `pseudo_target` —— 它只装**直接投递**的那一档；改用 `station_slot_req` 又漏掉
+   直接档。正确是**两者相加**：`pseudo_target`（直接）＋ `station_slot_req`（要槽位的，随后分栈/帧）。
+   证据：`t_arraylist-local-cross`（direct=0／stack=2 ⇒ 漏 2）与 `t_branch-promote-if-else`
+   （direct=2／stack=0 ⇒ 漏 2）分别把两个方向暴露出来。
+2. 对账口径是"四条阶梯线的候选/槽位之和"，与聚合行比：**911 / 522 vs 926 / 537**，差额
+   **15 / 15** 恰是循环 switch 那一档（没有自己的阶梯行，且只有帧档）。差额相等 ⇒ 聚合没有漏掉
+   第二个未登记的阶梯。
+
+实测（`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh`，轮次 `run-tests-1027-115942`）：
+
+| 阶梯 | 候选 | 槽位 | 未进帧 |
+|---|---|---|---|
+| `alloc` | 437 | 391 | 46（栈） |
+| 站结果 | 306 | 81 | 225（栈 177 ＋ 直接 48） |
+| 值容器 | 109 | 43 | 66（栈） |
+| resume 值 | 59 | 7 | 52（直接） |
+| 循环 switch | 15 | 15 | 0 |
+| **合计** | **926** | **537（58.0%）** | **389（42.0%）** |
+
+帧字节（同轮，993 帧）：`locals` **3,753 B / 12,207（30.7%）**、均帧 **3.8 B**；一个本地槽平均 ≈7.0 B。
+
+**判断（槽位复用）**：规模在 locals（537 槽 / 3,753 B），spills 只有 207 槽 / 1,260 B。但本读数
+**不回答"复用能省多少"**：那需要槽位生命周期的重叠信息（哪些槽区间不相交），这一层还没有读数；
+不要把槽位数当收益。若要做复用，下一个读数是"每帧最大同时在用槽位数"。
+
+**水线**（本机，指纹 `0ee93a9c…`）：正例 **558/558** ＋ 拒降 **70/70 ＋ 26 闸**（`zverifier teeth OK`
+用新二进制）＋ 单元 **70/70** ＋ 探针 12 PASS ＋ 1 例文档化崩溃。
+| `0ee93a9c` | D177 | **locals 按需比率**：`local promotion: defs=… slots=…` 覆盖站结果／容器／allocs／resume／循环 switch 五档，`frame-bytes-census.py` 新增该节与自检。全量 **926 → 537（58.0%）**，389（42.0%）未进帧；`locals` 组 3,753 B / 12,207（30.7%，均帧 3.8 B）。两次修正来自与阶梯行对账：站结果候选 = `pseudo_target`（直接）＋ `station_slot_req`（要槽位）；合计与四阶梯之和差 15/15 = 循环 switch 档（无独立阶梯行）。判断：复用规模在 locals，但重叠信息还没有读数。四腿 558/558 ＋ 70/70 ＋ 26 闸 ＋ 70/70 ＋ 12 探针 ＋ 1 崩溃 |

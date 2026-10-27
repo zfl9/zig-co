@@ -141,6 +141,10 @@ Kept, permanently (`log.debug`, env-gated):
   * `frame bytes: pc= params= locals= spills= child= total= ...` -- the frame byte census
     (`work/tools/frame-bytes-census.py` parses this exact shape, group names included).
   * `frame padding: pc= params= locals= spills= child= tail=...` -- the per-group padding
+  * `local promotion: defs=... slots=...` -- per laid-down frame, the values that asked for a local
+    slot (station results, value containers, allocs, resume values, loop-switch operands) against the
+    ones that took one. `work/tools/frame-bytes-census.py` aggregates it next to the spill ratio; the
+    tier lines above explain which ladder moved each value off the frame.
   * `spill promotion: defs=... slots=...` -- per laid-down frame, the register-value definitions
     the emission order offered and how many of them needed a frame slot; the gap is what the linear
     test keeps in registers. `work/tools/frame-bytes-census.py` aggregates the ratio. Logged where

@@ -9976,6 +9976,31 @@ fn reportTierCensus(
             layout.yield_direct.count(), tables.yield_slot.count(), direct_bytes, frame_bytes,
         });
     }
+    // Local-slot census (diagnostic): values that asked for a local slot against the ones that took
+    // one, over every tier that can ask (station results, value containers, allocs, resume values,
+    // loop-switch operands). The frame table reports the local group's bytes, not how many slots it
+    // holds, so this is the denominator a slot-reuse change would be argued from. A tier that keeps
+    // its values on the stack contributes candidates but no slots: that difference is the placement
+    // working, not a defect.
+    {
+        const alloc_candidates = tables.alloc_insts.items.len;
+        // A station result is a candidate whether it went out directly (`pseudo_target`) or asked
+        // for a slot (`station_slot_req`, later split into the stack and frame tiers). Counting
+        // only one of the two maps loses whichever half the body happens to use.
+        const candidates = tables.pseudo_target.count() + tables.station_slot_req.items.len +
+            tables.value_blocks.items.len +
+            alloc_candidates +
+            tables.yield_slot_req.items.len +
+            tables.loop_switch_slot.count();
+        const slots = tables.station_slot.count() +
+            tables.block_slot.count() +
+            (alloc_candidates - layout.alloc_stack.count()) +
+            tables.yield_slot.count() +
+            tables.loop_switch_slot.count();
+        if (candidates > 0) {
+            log.debug("local promotion: defs={d} slots={d}", .{ candidates, slots });
+        }
+    }
 }
 
 /// Loads to splice in front of a reader, keyed by the reader. A value crossing a suspension is

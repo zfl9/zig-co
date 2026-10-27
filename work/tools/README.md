@@ -41,6 +41,18 @@ names the one right tool per need.
 Run one directly as `python3 work/tools/<name>.py ...`, or `./work/tools/<name>.sh`; the drivers
 pass the corpus or the log directory as arguments.
 
+## Standalone verification
+
+Not part of the water line: needs a Linux host with `qemu-*-static`, Node, `flock`, GNU
+`find`/`timeout`, and `file` (plus `llvm-objdump`/`llvm-readelf` for the Mach-O/BPF checks).
+A full run is 106 cases; `--quick` is 36. Run it after a compiler change that touches the LLVM
+path, MachO linking, or target driver tables.
+
+| tool | purpose | notes |
+|---|---|---|
+| `check-cross-targets.sh` | cross-compile capability matrix: Linux 7 architectures × gnu/musl × 4 modes under qemu, wasm32-wasi under Node, wasm32-freestanding, Windows 3 architectures, macOS aarch64/x86_64, BPF `build-obj` | `--quick` for ReleaseSafe; `--suite`/`--filter` for a narrow rerun; refuses a stale stage3; logs under `work/log/run-cross-*` |
+| `cross-target-probes/` | assertion-carrying `plain.zig` / `zprobe.zig` / `zprobe_bpf.zig` fixtures and the Node WASI runner | not a test corpus; used only by the matrix |
+
 ## Libraries
 
 | library | used by |
@@ -60,7 +72,7 @@ reproducible rather than becoming a claim.
 |---|---|---|
 | `gen-deep-shape.py` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes: `docs/zpass-perf-baseline.md` §2.6, §2.10 |
 | `gen-station-shape.py` | `STATIONS` | the station-dense cost shape (promoted probe: `tests-probe/perf-station-dense-100.zig`): §2.7, §2.8 |
-| `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, and the on-demand spill ratio (`spill promotion: defs=… slots=…`): `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md`, `docs/zlower-alloc-promotion.md` §6.4 |
+| `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, and the on-demand ratios (`local promotion: defs=… slots=…`, `spill promotion: defs=… slots=…`): `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md`, `docs/zlower-alloc-promotion.md` §6.4 |
 | `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement: the `PlantSurvey` case in `docs/review-report.md` |
 | `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth and the `isLive` dead-method read: `docs/sessions/2026-10-23-zlower-size-census.md` |
 | `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region, which the line-by-line reading never covered: `docs/review-zlower.md` D151 |

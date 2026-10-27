@@ -1,0 +1,14 @@
+# Cross-target probe fixtures
+
+Inputs for `work/tools/check-cross-targets.sh`. These are not the test corpus; they are small,
+assertion-carrying probes that can be compiled for every supported cross target.
+
+| file | role |
+|---|---|
+| `plain.zig` | ordinary functions, `export fn`, and a `main` that returns non-zero on mismatch |
+| `zprobe.zig` | ordinary function plus `z_fn`, `@spawn`, `@yield`, and `@resume`; runs as an executable |
+| `zprobe_bpf.zig` | the same z probe behind an `export fn probe`, so `build-obj` keeps the z code |
+| `run-wasi.js` | Node `node:wasi` runner that returns the wasm program's exit code |
+
+The probes use a static `FixedBufferAllocator` so the test measures target code generation, not
+the host allocator. `plain.zig` and `zprobe.zig` return 0 only when their expected values match.
