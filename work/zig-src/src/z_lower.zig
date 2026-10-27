@@ -16,7 +16,7 @@
 // moves for them, and a section may be split or merged by editing banners alone.
 //   AIR reader, setters and rejection gates
 //   Pass entry, frame layout and prologue
-//   Composite call and union helpers
+//   Child call and union helpers
 //   Station decoding (ZSite)
 //   Operand walker: find, replace, verify
 //   Self-verification asserts
@@ -78,7 +78,8 @@ const ZFnRecord = struct {
 /// name of whichever of the emitter's refusal steps stopped, because a message that named only the
 /// kind could not tell them apart.
 ///
-/// Classes, not sites: the funnel that declines names its class, so leaf sites stay untouched.
+/// Classes, not sites: a funnel that declines names its class, so a site that never trips one
+/// leaves the reason at `.none`.
 /// Survey keeps its own detail and the plan audit keeps its string (both static lifetimes); the
 /// operand walk keeps the tag it could not rewrite, because that tag is the input fact the wording
 /// names; the body walk keeps the name of the step it stopped at, and everything else the emitter
@@ -945,9 +946,8 @@ const BaseRefs = struct {
     }
 };
 
-/// Actor ret type of the function being lowered (set by Sema per z function;
-/// mutex-guarded read). Null = not an actor function - every comp domain gates on this
-/// before deriving base refs.
+/// Actor ret type Sema resolved for this compilation (lazily cached, mutex-guarded read).
+/// Null = no z_fn has asked for it yet; every reader gates on that null before deriving base refs.
 fn actorRetTyOf(zcu: *Zcu) ?Type {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
@@ -1830,11 +1830,11 @@ fn surveyBodyMembers(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bo
     }
 }
 
-// ==== Composite call and union helpers ====
+// ==== Child call and union helpers ====
 
-/// Synthesize a compositor child call (callee + owned user args + the hidden triple;
+/// Synthesize the child's call (callee + owned user args + the hidden triple;
 /// params share the source with inner).
-fn compChildCall(
+fn synthesizeChildCall(
     pt: Zcu.PerThread,
     sema: *Sema,
     writer: *LowerWriter,
@@ -2979,8 +2979,8 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!bool {
             if (@intFromEnum(inst) >= tags.len) {
                 return false;
             }
-            // Expand switch arms (comp switch container; childrenOf fixed slots cannot
-            // hold multiple arms).
+            // Expand switch arms (the switch's extra data holds each arm as a separate body;
+            // `childrenOf`'s fixed slots cannot hold multiple arms).
             const inst_tag = tags[@intFromEnum(inst)];
             if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
                 const switch_view = airViewOf(sema);
@@ -3137,8 +3137,8 @@ fn checkEmitOrder(
             return false;
         }
         try seen.put(sema.gpa, inst, {});
-        // Expand switch arms (comp switch container; childrenOf fixed slots cannot hold
-        // multiple arms).
+        // Expand switch arms (the switch's extra data holds each arm as a separate body;
+        // `childrenOf`'s fixed slots cannot hold multiple arms).
         if (tag == .switch_br or tag == .loop_switch_br) {
             const switch_view = airViewOf(sema);
             const unwrapped_switch = switch_view.unwrapSwitch(inst);
@@ -4612,8 +4612,8 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
 /// driving). true on success; false on shape mismatch (caller skips,
 /// leftover pseudos preserve the baseline). Outer native if (is_cancel? skip : set-bit +
 /// drive); drive all inside the else arm, the main splice takes only [cancel_ptr, is_c,
-/// outer] (single home, yield-value discipline). .canceled finale translation left to the
-/// compositor/root boundary (actors return only yielded/done).
+/// outer] (single home, yield-value discipline). `.canceled` finale translation is left to the
+/// terminal sequence (a body returns only yielded/done to its caller).
 fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     var decode: DriveDecode = undefined;
@@ -4963,12 +4963,13 @@ const SpawnSite = struct {
 /// `ensureFuncBodyUpToDate`, never `analyzeFnBodyInner`: the latter only sets Sema's `is_analyzed`
 /// flag and skips `analyzeFuncBody`'s trailing `queueJob(.codegen_func)`, so the callee never enters
 /// codegen (declared internal with no definition, libLLVM parse abort; the spawn0 case). The full
-/// pipeline registers the frame through the leaf hook and queues codegen, and returns idempotently
-/// when the callee is already analyzed. A site whose callee is still being lowered further up this
-/// thread's stack reads the frame the caller published before expanding, which is what makes a spawn
-/// cycle lowerable; a miss after the ensure below therefore means either a ring of stations (only
-/// stations can ask for a frame that is not published yet, since this site runs after its own is) or a
-/// callee whose analysis failed -- both leave the compilation failing before this site matters.
+/// pipeline registers the frame through the normal body path and queues codegen, and returns
+/// idempotently when the callee is already analyzed. A site whose callee is still being lowered
+/// further up this thread's stack reads the frame the caller published before expanding, which is
+/// what makes a spawn cycle lowerable; a miss after the ensure below therefore means either a ring
+/// of stations (only stations can ask for a frame that is not published yet, since this site runs
+/// after its own is) or a callee whose analysis failed -- both leave the compilation failing before
+/// this site matters.
 ///
 /// The wait is why the mutex protocol lives in one place: `ensureFuncBodyUpToDate` re-enters the
 /// compilation and returns with the mutex released, so the two read windows are bracketed by explicit
@@ -7658,11 +7659,11 @@ const Emitter = struct {
     /// reason is the drive tail rather than this guard alone: the tail marks a body that returned
     /// `.done` while `canceling` is set as `.canceled`, so a body reaching its end with the flag
     /// still set retires canceled rather than silently running to a normal completion. Two shapes
-    /// reach that end. A comp cannot: its only suspension point is `z_call` (mixing it with
-    /// `@yield` is a compile error), so its suspended road comes back through a guard. An actor
-    /// can: a yield parks at the static exit and is re-entered at its own continuation, which
-    /// deliberately has no guard because a yield is where cancellation is cooperative -- the actor
-    /// reads `canceling` (or the argument the driver stored) and returns, and the defers a body
+    /// reach that end. A body whose only suspension point is `z_call` cannot: mixing it with
+    /// `@yield` is a compile error, so its suspended road comes back through a guard. A body that
+    /// yields can: a yield parks at the static exit and is re-entered at its own continuation,
+    /// which deliberately has no guard because a yield is where cancellation is cooperative -- the
+    /// body reads `canceling` (or the argument the driver stored) and returns, and the defers a body
     /// skips on that road are the agreed cost of not checking. The guard below is therefore
     /// emitted on every `z_call` station, not on every suspension point.
     fn emitCancelGuard(self: *Emitter, pseudo: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
@@ -7825,7 +7826,7 @@ const Emitter = struct {
             try arg_body.appendSlice(self.gpa, &.{ param_ptr, param_load });
             try call_args.append(self.gpa, param_load.toRef());
         }
-        const call = try compChildCall(
+        const call = try synthesizeChildCall(
             self.pt,
             self.sema,
             &self.writer,

@@ -108,7 +108,7 @@
   | --- | --- |
   | Part 2 | AIR reader, setters and rejection gates |
   | Part 3 | Pass entry, frame layout and prologue |
-  | Part 9 | Composite call and union helpers |
+  | Part 9 | Child call and union helpers |
   | Part 10 ＋ Part 13 | Station decoding (ZSite)（两节合一） |
   | Part 15 | Operand walker: find, replace, verify |
   | Part 16 | Self-verification asserts |
@@ -7106,6 +7106,29 @@ child"这一结构差异**。证据：
 不变项：`docs/zpass-final.md` §1.1 的 compositor/leaf 是**源码形状分类**（混用禁令），仍然有效；
 `docs/zpass-glossary.md` 已写明"不再是 lowering 路由"，与代码一致。
 
-**待裁定**：① 用 `rename-identifiers.py` 把 `compChildCall` 改名（全仓扫引用，含 glossary 锚点）；
-② 重写上表 8 处注释；③ 重写 port checklist §3 为 `non_register_tags` 口径。
-| `cad428d8` | D180 | **leaf/comp 核对**：lowering 只有一条路（`ZFnRecord` 无 kind；单入口 `zLowerFnBody`；结构差异只有 child：`child_ty`/`ChildSlot`/`has_child` 均源于有无 `z_call`）；`leaf` 标识符 0 处（`\bcomp\b` 35 处：31 处 `zcu.comp`、4 处注释）。残留：标识符 `compChildCall`、8 处注释（含已不存在的 "leaf hook"、"comp switch container"）。文档失效 1 处：`zpass-port-checklist.md` §3 的"三处 else-drop/`top_kept`"已不存在（grep 12 处，`top_kept` 0 处），应按 `non_register_tags` ＋ `check-tag-placement.py` 重写。只读核对，待裁定清理批次 |
+**处置（2026-10-27，用户批准清理）**：
+
+1. `compChildCall` → `synthesizeChildCall`（`rename-identifiers.py`，声明＋调用共 2 处）；段头改
+   "Child call and union helpers"。
+2. 上表 8 处注释重写；`Zcu.zig:191` 的 "compositor child frames" 改 "child frames"；
+   `zpass-glossary.md` 两行（hidden args 锚点改新名、prologue 锚点去 "leaf/comp"）。
+3. `zpass-port-checklist.md` §3 改为：`grep 'else => {},'` 逐处定级（fail-closed 通过／fail-open
+   必须显式 reject），未列出标签由 `non_register_tags` ＋ `check-tag-placement.py` 兜底。
+
+**门抓到的（值得留）**：改名后 `check-section-map.sh` 立刻 FAIL ——
+"entry 3 disagrees: map line 19 says 'Composite call and union helpers', banner line 1833 says
+'Child call and union helpers'"。我只改了 banner、没改文件顶部的导航图，这正是该闸存在的理由；
+"没改逻辑"不等于"不用跑门"。已同步两者，闸转 OK（sections=17）。
+
+**sweep 的合法豁免**（叙述旧名的历史行，与 D174 的 `later_segment` 同例）：
+
+```bash
+python3 work/tools/rename-identifiers.py --verify-sweep compChildCall \
+    --except docs/sessions/ --except docs/archive/ --except docs/review-zlower.md \
+    --except docs/review-report.md --except docs/discussions/
+# sweep: OK  21223 file(s) scanned, no occurrence of: compChildCall
+```
+
+**验证**（用户裁定：无逻辑改动 ⇒ build ＋ 抽样即可）：build OK；抽样 **113/113**
+（`zcall spawn drain cancel`）；`run-reject.sh` **rc=0**（70/70 ＋ 全部闸绿）；未跑全量四腿。
+| `d9655194` | D180 | **leaf/comp 核对**：lowering 只有一条路（`ZFnRecord` 无 kind；单入口 `zLowerFnBody`；结构差异只有 child：`child_ty`/`ChildSlot`/`has_child` 均源于有无 `z_call`）；`leaf` 标识符 0 处（`\bcomp\b` 35 处：31 处 `zcu.comp`、4 处注释）。残留：标识符 `compChildCall`、8 处注释（含已不存在的 "leaf hook"、"comp switch container"）。文档失效 1 处：`zpass-port-checklist.md` §3 的"三处 else-drop/`top_kept`"已不存在（grep 12 处，`top_kept` 0 处），应按 `non_register_tags` ＋ `check-tag-placement.py` 重写。**已清理**（`synthesizeChildCall`、8 处注释、port checklist §3 重写）；`check-section-map.sh` 当场抓到漏改的导航图（闸有牙的又一例）。build ＋ 抽样 113/113 ＋ reject rc=0 |

@@ -37,7 +37,7 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | frame | actor 帧（尾随 Task 头之后的元组）；槽区 = pc + params/locals/spills/child（组序 = `FrameLayout` 的 rank） | `FrameLayout` / `z_frame_ty_of` |
-| prologue | 帧头派生：casted（bitcast 帧指针）/pc_ptr/base/param loads/result | leaf/comp 装配头 |
+| prologue | 帧头派生：casted（bitcast 帧指针）/pc_ptr/base/param loads/result | z_fn 体装配头 |
 | spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 站结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpill` / `spillAnalyze` |
 | resume_id | 恢复站编号 = survey 序 + 1；存 pc、作跳转目标 | `plan.cont_label` |
 | entry | 首入口：pc=0 经 dispatch 直达的第一个站 | `emitEntryDispatch` |
@@ -82,7 +82,7 @@
 | deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |
 | PseudoLoc / splice | 定位伪指令所在 body 并原位改写（写回整 body） | `locatePseudoBody` / `spliceAtLoc` |
 | RefWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefWalker` |
-| hidden args | z_call 前的隐藏实参区（`z_hidden_param_count`） | `compChildCall` |
+| hidden args | z_call 前的隐藏实参区（`z_hidden_param_count`） | `synthesizeChildCall` |
 | shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `Survey`；论证与四实现对照见 `docs/discussions/2026-09-14-uniform-lowering-study.md` |
 
 ## 历史代号（已退役，2026-09-28 起不再解码）

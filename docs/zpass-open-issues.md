@@ -142,6 +142,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `d965519410ff0d9ab5e68f5a377cf59480a79363cd2f1ac4f9a0089420420933`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-27 D180 措辞清理（改名 `compChildCall`→`synthesizeChildCall` ＋ 8 处注释 ＋
+port checklist §3 重写，无逻辑改动）：build OK、抽样 **113/113**（`zcall spawn drain cancel`）、
+`run-reject.sh` **rc=0**（70/70 ＋ 26 闸，含被改名触发的 `check-section-map.sh` 已同步）。
+全量四腿未重跑（用户裁定：无逻辑改动）。
+（前一条水线 `cad428d8…`，跨端 MachO 复测。）
+
 指纹 `cad428d89b088b3d28754da72eda9843fe3d66f303a17ba135f4c75ee8fb4588`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-27 跨端 MachO 修复（`fac0ea38`，只动 `src/link/MachO/Atom.zig` ＋ 工具）之后的复测：

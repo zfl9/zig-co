@@ -11,9 +11,10 @@
 2. **Data/extra 布局**：diff `Air.Inst.Data` 联合＋各 `extraData` 结构→复核 walker
    `visit/extra` 分支、`bodyOf`、`pay+N` 偏移。Index/Ref 改 tag 类型时顶层
    comptime pin 先爆，仍需人肉确认新布局语义。
-3. **三处 emit-listed-else-drop**：`grep -n "else => {},"` 定位 leaf 首段／comp
-   top-kept／prologue 三处发射——新标签若可达其位置，必须入列发射或入拒，
-   不许静默丢弃（top_kept 纪律，门链复核）。
+3. **emit 侧的 else-drop**：`grep -n "else => {}," src/z_lower.zig` 的每处命中逐一定级 ——
+   fail-closed（reject／false／null／ok=false）通过；fail-open（空体跳过且下游无门兜底）
+   必须改显式 reject。发射主开关对未列出的标签由 `non_register_tags` ＋
+   `check-tag-placement.py` 兜底：集合内每个标签要么有专属臂、要么在拒降名列表里，缺一即 FAIL。
 4. **resolveValue 语义**：diff `Sema.zig resolveValue` 系——survey 七处 `sema_mut`
    调用依赖其"失败可转拒绝"语义；上游若改其错误发射/缓存行为，重估三处
    const-shadow 例外。

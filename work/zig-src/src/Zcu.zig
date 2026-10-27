@@ -187,8 +187,8 @@ embed_table: std.ArrayHashMapUnmanaged(
 intern_pool: InternPool = .empty,
 
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
-/// z-pass: z_fn frame types (key=func instance; used by spawn expansion and inlined
-/// compositor child frames), published before a body expands its own sites so a spawn cycle can
+/// z-pass: z_fn frame types (key=func instance; used by spawn expansion and inlined child
+/// frames), published before a body expands its own sites so a spawn cycle can
 /// read the frame of the body it is inside. A caller skips the site when the entry is missing, and
 /// there are only two ways to miss: the callee's pass is still running further up this thread's
 /// analysis stack, or the callee's analysis failed (the compilation is failing either way). The
