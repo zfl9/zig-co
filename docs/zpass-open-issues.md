@@ -142,6 +142,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `cad428d89b088b3d28754da72eda9843fe3d66f303a17ba135f4c75ee8fb4588`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-27 跨端 MachO 修复（`fac0ea38`，只动 `src/link/MachO/Atom.zig` ＋ 工具）之后的复测：
+zpass 侧源码与前一条指纹相同，四腿 **558/558** ＋ **70/70 ＋ 26 闸** ＋ 70/70 ＋ 12 探针 ＋
+1 例文档化崩溃；13 闸牙 sweep 13/13。D176／D177／D178 的读数不受影响（口径在 z_lower），
+本条证明的是这台二进制在当前树上仍然全绿。
+（前一条水线 `d60efd11…`，D178。）
+
 指纹 `d60efd11d505a47bb31a9f874acdf08f4b681fd8b749b20501dc73d1d649e04b`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-27 槽位复用上界（D178）：`local promotion` 补 `frame_fields`／`bytes`／`max_slot`；
