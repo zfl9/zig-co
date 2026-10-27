@@ -1,10 +1,8 @@
 # 失败处理：拒绝通道、诊断与返回约定
 
-> 起因：审计 #6（拒绝原因表）与 #18（返回约定）。计数在 `work/zig-src/src/z_lower.zig` 上于
-> 2026-09-22 重测（扁平发射器收尾后：`.rejected` 调查联合通道与 `todo` 缺口通道都已退役，最后
-> 5 个 `unreachable` 站点改成 `gateFail`）；下面的规则对本 pass 的新代码有约束力。
-> 伴生档：`archive/2026-09-10-marker-lifecycle.md` —— plant 流水线时代的伪指令状态机与排障；
-> 那份记录保留当时的叫法，因为冻结快照引的是当时的代码。
+> 下面的规则对本 pass 的新代码有约束力。计数口径见 §1 表格后的 grep 命令。
+> 伴生档：`archive/2026-09-10-marker-lifecycle.md`（plant 流水线时代的伪指令状态机与排障；那里
+> 保留当时的命名，读的时候注意）。
 
 ## 拒绝通道：什么情况用哪个机制
 
@@ -16,7 +14,7 @@
 | `assert*` | 8 | 对本 pass 自己的产出做事后自检（快照 ＋ 回滚套件：3 个函数，`assertLowered` ×1 / `assertChildren` ×3 / `assertEmitOrder` ×4 个调用点）。失败 = 编译器 bug，与输入形状无关。 | 改写之后、Liveness 之前 |
 | `gateFail(why)` | 18 | 改写之后的 fail-fast，用于**门已经保证不可能**的情况。也用在必须有值的表达式位置（`orelse`、`catch`、`else =>`）。每个站点都点名被违反的法规。绝不用于拒绝输入。经 `ice` panic。 | 门之后的装配 |
 | `ice(fmt, args)` | 14 | 内部不变量被破坏：编译器对自己程序的陈述互相矛盾，用户写什么都造成不了它。带着被违反的事实 panic。 | 任意位置 |
-| `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。2026-09-12 清掉 29 处，最后 5 处漏网的在 2026-09-22 补完。 | — |
+| `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
 处数是 2026-10-20 的调用点数（重新数时一个函数定义算一处）：
 
@@ -30,8 +28,8 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 永远不为了省行数删掉。
 
 已退役，没有活调用方＋下文一条诊断记录就别重新引入：`return .rejected`（`PlantSurveyOutcome`
-调查联合通道，随 `plantSurveyShape` 一起死的）和 `todo(cond, why)`（"收进来但还没实现"的缺口
-日志；扁平发射器收尾后零调用方，helper 已于 2026-09-22 删除）。
+调查联合通道，随 `plantSurveyShape` 一起删除）和 `todo(cond, why)`（“收进来但还没实现”的缺口
+日志；零调用方，helper 已删除）。
 
 ## 进程内失败：按"谁能修"分类
 
@@ -61,7 +59,7 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 
 本 pass 边读 AIR 表边改它，表一长就重新分配，所以 append 之前借出来的体切片在 append 之后就是
 悬垂的（三起事故：`writeBodyAt` 的 0xAA、`expandSpawnOne` v6、region 成员在 ReleaseFast 下静默
-降级；硬化在 `08045ff8`）。下面的规则对新代码有约束力：
+降级）。下面的规则对新代码有约束力：
 
 - 体一律经 `BodyRef`（偏移句柄，`get()` 每次重读都从活表重新推基址）或 `BodyCursor`（循环形态，
   `next()` 每步重推）持有。**绝不**把体切片绑住再跨过可能 append 的代码。句柄活过回滚时
@@ -87,8 +85,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 - `assertAlways(ok, why)` —— 语句位置的不变量断言；`std.debug.assert` 在关掉运行时安全后会被编译
   掉，然后顺着内存里碰巧的内容往下跑 —— 那是静默的错编，不是报告。
 
-所以本 pass **禁用 `unreachable`**（2026-09-12：改掉 29 处；2026-09-22：最后 5 处漏网的也改完）：
-编译器一旦带优化构建，它就是未定义行为，守卫可以被优化掉，然后拿着垃圾继续执行。AIR 绊线
+所以本 pass **禁用 `unreachable`**：编译器一旦带优化构建，它就是未定义行为，守卫可以被优化掉，
+然后拿着垃圾继续执行。AIR 绊线
 （`verifyLoweredAir`）现在也在所有构建模式下跑；只有它那条"仅诊断"的分配失败路径会提前返回。
 
 构建模式：`work/build.sh` 把 stage3 钉在 Debug（`-DZIG_STAGE3_OPTIMIZE=Debug`），因为 release
@@ -156,8 +154,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   引用、打印器与走查的分歧、审计期间 AIR 被搬动）。命中了就让门失败。**不要**在没有门盯着的情况下
   加 `log.err` 行。
 
-已退役：`cfg split: TODO ...` —— 随 `todo` 缺口 helper 一起死的（2026-09-22）；只有出现活调用方
-才重新引入。
+已退役：`cfg split: TODO ...` —— 随 `todo` 缺口 helper 一起删除；只有出现活调用方才重新引入。
 
 不保留：排查时临时加的探针。探针回答了它的问题之后，结论进 `docs/`、探针删掉；值得留的东西就并进
 上面那张表，同时把契约（形状与消费者）写下来。

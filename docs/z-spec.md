@@ -28,7 +28,7 @@
 - `2026-09-05-zpass-keepbody.md`、`-task-entry.md`、`-pointer-promotion.md` 全文 → 本文 §2–§4
   （标题降级，节号不动；技术节逐字，仅 §2 §4 末补一条二分说明（已标注）；过程尾收敛为定案顺序见 §5.1／补丁已合入 §1，避免双源）。
 - 原三决策档已删；spec 原文件留 3 行桩（保 `conventions.md` 等历史引用可达）。
-- 审计档 `2026-09-05-z-pass-review.md` 为已落实档案（问题由 `fe436c5f` 解决），不并入，见 §5.5。
+- 审计档 `2026-09-05-z-pass-review.md` 为已落实档案（问题全部解决），不并入，见 §5.5。
 - 基线快照：z-pass @ `37d4d4af`，探针 47＝37PASS＋10REJECT（benign）＋0crash。
 
 ---
@@ -194,7 +194,7 @@ Frame(f) = {
                // 站结果、`@yield` 的 resume 值
     spills,    // 溢出槽（**按需**：同段留寄存器的值不进这里）：值溢出、环回跨越；
                // 站结果**不在**本组（走 `locals`）；组秩在 `locals` 之后
-    child,     // z_call 子帧逻辑 union 单槽（帧内联，无动态分配；旧案提交 `91dbed5c`：单字段 =
+    child,     // z_call 子帧逻辑 union 单槽（帧内联，无动态分配；当年旧案：单字段 =
                // max child frame（按 `abiSize` 取最大，**等大保留先者** ⇒ 选择与候选顺序无关），
                // 槽的声明对齐取所有候选 `abiAlignment` 的最大；站点内 bitcast 到各自 callee
                // 帧型（LLVM 零指令）；顺序 z_call 同时至多一子活跃；对齐 z_task `_z_subtask_u`）
@@ -320,7 +320,7 @@ Frame(f) = {
    （注·与 z_task 对等性：`z_call` 宏 = [placement-new 子（标定后故首入一次）＋label＋重调＋
    子 done 显式析构＋`is_canceled → return`（≈§5.5.4 done-case 检查）]；差异仅两项语言层：
    (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）。
-   dispatch/label/cancel/children-union 逐字同构（union 旧案提交 `91dbed5c`）。）
+   dispatch/label/cancel/children-union 逐字同构（union 旧案同构）。）
 
 #### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = 恢复点偏移（&&label − &&base，actor 内计算）
@@ -431,7 +431,7 @@ Frame(f) = {
   - caller 只写整数 0（可命名），地址物化全在 actor 内 → root/嵌套统一，解决
     caller 跨函数命名 callee label 的不可能性；bool+select 备选（v2）作废
   - LLVM 全现成 IR（blockaddress/ptrtoint/sub/add/inttoptr/indirectbr），已落地
-    原语 `z_blockaddr`/`z_indirectbr`（`8b1d18c6`）零改动；offset 合成用现有 AIR sub/add
+    原语 `z_blockaddr`/`z_indirectbr` 零改动；offset 合成用现有 AIR sub/add
   - 物理表示变更，可观察行为不变（首入→start、无分支、无哨兵）
   - ✗ **2026-09-19 取代** ✓：pc 由“相对 &base 偏移”改为**稠密序号**（0 = 入口；k+1 = 第 k 个 `site_rank`），入口由 `indirectbr(base + pc)` 改为**稠密 `switch`**（case 体 = 一跳 `z_br` ✓，default = `unreachable` ✓ —— pass 是 pc 唯一写者 ✓）。
     **动因** = LLVM 对含 `indirectbr` 或 `blockaddress` 的**被调方**是硬性 never-inline（实测 remark：`uninlinable pattern (indirect branch)` / `blockaddress used outside of callbr`）⇒ 旧形状下 z_call 链永不内联 ✗；新形状下同模块里 4 actor 链折叠为 1 ✓（真 pass 输出实测 ✓）。
@@ -689,7 +689,7 @@ keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓�
 ### 5.4 基线与已落实项
 
 - 基线：z-pass @ `37d4d4af`，探针 47＝37PASS＋10REJECT（benign，Sema 拒绝探针）＋0crash。
-- 已落实：`fe436c5f` 工程债（魔法数常量化＋去类型化 comptime_int）＋spec 三处补注
+- 已落实：工程债（魔法数常量化＋去类型化 comptime_int）＋spec 三处补注
   （§1 §5.2 责任条款／§1 §5.5 无标记／§1 §4 门卫局限）；审计档
   `docs/sessions/2026-09-05-z-pass-review.md`（已提交，档案）。
 - Task/Frame 字段字节最优（对齐锁定，省无可省；证明见会话）；性能杠杆只剩按需精度（phase-2）。

@@ -52,7 +52,7 @@
 | `src/Air.zig` | 新 Tag 只增 ✓（`z_spawn`/`z_call`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
 | `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
 | `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；可见性与 `ret_ty` 容纳 ✓ | 形状矩阵 ✓ |
-| `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，如 `63920d35` ✓ 把四处 ABI 收窄并为一处 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/check-dispatch-shape.py` ✓ |
+| `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/check-dispatch-shape.py` ✓ |
 | `src/arch/*/CodeGen.zig`、`src/codegen/c.zig`、`aarch64/Select.zig`、`src/Air/Legalize.zig` | 占位 / 哨兵容纳 ✓ | 构建即验 ✓ |
 | `src/dev.zig`、`src/Compilation/Config.zig`、`src/main.zig` | Env/Feature 门控 ✓（上游新增 `Feature` 必须逐条显式归类 ✓：`.llvm_only` 的 `else` 委托 `.full` 是 Env 委托惯用法，非漏网 ✓）、`use_llvm`/`use_lld` 强制位 ✓、CLI 静默忽略 ✓ | 构建 ✓ |
 | `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | `work/tools/check-c-opt-flags.sh` ✓ |
@@ -69,7 +69,7 @@
 `run-unit.sh` ✓）、`src/Compilation.zig`（`zig cc -O*` 原样转发，门 `check-c-opt-flags.sh` ✓）。
 三项都属“fork 个性化”而非 z 语义，但同样是上游侵入，pull 时必须逐个看 ✓。
 
-**新增依赖边（2026-09-21 走查差分审计 ✓，`dacd719b` ✓）**：`z_lower.zig` 现直接 `@import`
+**新增依赖边**：`z_lower.zig` 现直接 `@import`
 `Air/print.zig` ✓ 与 `build_options` ✓（审计调用上游打印器作第二意见 ✓）⇒ 上游改以下任一点即
 **编译期红** ✓（不是静默失配 ✗）：`Air.print.writeInst` 的签名 ✓、`std.io.Writer.Allocating` 的 API ✓、
 `build_options.enable_debug_extensions` ✓（审计整体由其门控 ✓）。审计本体另由
