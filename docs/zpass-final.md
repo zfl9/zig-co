@@ -189,11 +189,15 @@ Frame(f) = {
                // @yield/站结果就绪时写常量（一条 store），
                // 全程无分支：入口恒 `switch(pc)`（无 blockaddress、无 indirectbr ✓）
     params,    // user params 槽（首入一次性 store）
-    locals,    // 跨挂起局部变量槽（**按需提升**：只有跨挂起的 alloc 才进这里，见 §3.1）
-    spills,    // 溢出槽（条件站结果、值溢出、环回跨越；组秩在 `locals` 之后）
+    locals,    // body 需要稳定槽位身份的局部存储（**按需**：栈层成立就不进这里，见 §3.1）：
+               // 环回携带的循环 switch 操作数、值容器/block 结果、未得栈籍的 alloc 局部、
+               // 站结果、`@yield` 的 resume 值
+    spills,    // 溢出槽（**按需**：同段留寄存器的值不进这里）：值溢出、环回跨越；
+               // 站结果**不在**本组（走 `locals`）；组秩在 `locals` 之后
     child,     // z_call 子帧逻辑 union 单槽（帧内联，无动态分配；旧案提交 `91dbed5c`：单字段 =
-               // max child frame（abiSize 最大，tie 取 abiAlign 最大），站点内 bitcast 到各自 callee
-               // 帧型（LLVM 零指令）；顺序 z_call 同时至多一子活跃；对齐 z_task _z_subtask_u）
+               // max child frame（按 `abiSize` 取最大，**等大保留先者** ⇒ 选择与候选顺序无关），
+               // 槽的声明对齐取所有候选 `abiAlignment` 的最大；站点内 bitcast 到各自 callee
+               // 帧型（LLVM 零指令）；顺序 z_call 同时至多一子活跃；对齐 z_task `_z_subtask_u`）
 };
 // 无 result 字段！结果由发起者提供的 result 指针承接（见 §5.2 与 result 指针模型条）
 ```

@@ -1033,7 +1033,7 @@ fn pcSlotType(site_count: usize) Type {
 
 /// Frame layout builder. A frame is a tuple whose field order is the contract every body kind
 /// shares: the program counter first, the user parameters next, then the locals, then the
-/// spills (cond-station result, val-spills, loop crossings) and finally the child union.
+/// spills (val-spills, loop crossings) and finally the child union.
 /// Callers hand in the slot sets, so a layout stays a pure function of those sets instead of
 /// tracking the shape of the body that asked for it.
 ///
