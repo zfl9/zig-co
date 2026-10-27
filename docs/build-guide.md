@@ -1,6 +1,5 @@
 # 编译器构建指南（zig 0.15.2）
 
-> 日期：2026-08-13 首版，2026-08-31 修订（V86 瘦身 + 单 LLVM 模式 + sessions 收纳）。
 > 产物：`work/zig-src/build/stage3/bin/zig`（改过的编译器），用于开发与测试。
 > **单一入口 `work/build.sh` 自动适配双环境**：默认按 bootstrap 树（`build/zig2`、`config.h`、
 > `CMakeCache.txt`）是否齐备自动选全量/增量，`--full` / `--incremental` 可强制；
@@ -51,7 +50,7 @@ sudo apt install cmake gcc g++
 - **网络**：git push 需 SSH 到 github（`git@github.com:zfl9/zig-co.git`，私有仓库）；
   WSL2 的 NAT 网络一般直通，无需额外配置。
 
-## 2. 构建步骤（⚠️ 必须混合模式：zig2 Release + stage3 Debug，坑 13）
+## 2. 构建步骤（⚠️ 必须混合模式：zig2 Release + stage3 Debug）
 
 ```bash
 cd work/zig-src
@@ -66,9 +65,9 @@ cmake --build build -j 8
 > 上述手动步骤仅供查参数；**常规一律 `work/build.sh --full`**（它带上 gcc 版本自适应的
 > target 选择、缓存清理、ast 预检与自治日志）。
 
-**⚠️ 坑 13（最痛的教训）**：**不要用纯 Release / ReleaseFast 构建 stage3**——编译器自身
+**⚠️ 最痛的教训**：**不要用纯 Release / ReleaseFast 构建 stage3**——编译器自身
 panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删调试符号（gdb 全 ???），
-崩溃时**零信息**，排查全靠猜。昨晚（家里）构建的 release 版本就是这个坑。
+崩溃时**零信息**，排查全靠猜。
 **必须 `-DZIG_STAGE3_OPTIMIZE=Debug`**（fork 的 CMakeLists 新增开关，自动不 strip），
 断言全开 + panic 消息 + 完整调试符号（gdb 可追栈）。
 
@@ -79,7 +78,7 @@ panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删调�
 | `-DZIG_STAGE3_OPTIMIZE=Debug` | **stage3 Debug（必须）** | fork 新增 cache 变量，解耦 zig2/stage3 优化；设置后自动不 `-Dstrip` |
 | `-DCMAKE_BUILD_TYPE=Release` | zig2 Release（快） | zig2 只是 stage3 构建的驱动进程，必须快 |
 | `-DZIG_SHARED_LLVM=on` | 动态链接系统 `libLLVM-20.so` | 本地开发推荐：链接快、二进制小、峰值内存低 |
-| `-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39` | 显式 target（坑 14/15） | 必须显式而非 native；.2.39 与 Ubuntu 24.04 系统 glibc 2.39 完全匹配 |
+| `-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39` | 显式 target（`.sframe` / C23 符号两条） | 必须显式而非 native；.2.39 与 Ubuntu 24.04 系统 glibc 2.39 完全匹配 |
 | `-DZIG_EXTRA_BUILD_ARGS` | 额外 zig build 参数（透传） | **不要**用它传 `-j`（见下）；分号会被 cmake 拆坏 |
 | `cmake --build -j N` | cmake/make 层并行度（gcc 编 C/C++） | 与 zig 层分开控制 |
 
@@ -90,14 +89,14 @@ panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删调�
 | cmake/make bootstrap | **gcc/cc1** 编 11 个 C/C++ 单元（含 229MB `zig1.c` + 249MB `zig2.c`） | **`-j6`**（`cmake --build build -j6`）：不传则完全串行（实测 6 个 2s 任务 = 12.2s vs 2.1s）；不设上限则小内存机器有风险 |
 | `zig2 build`（stage3） | **zig 自身** | **不传 `-j`**：zig 自管线程池与内存预算，默认即全部 CPU 核（`build_runner` 帮助原文 “default is to use all CPU cores”）|
 
-### 坑 14/15 在 Ubuntu 24.04 的说明
+### 显式 target 在 Ubuntu 24.04 的说明
 
-坑 14（gcc 16 crt1.o 的 .sframe）和坑 15（glibc 2.44 的 C23 符号重定向）是 **Arch 新
-工具链专属**，Ubuntu 24.04（gcc 13 + glibc 2.39）不触发。但**显式 target 依然推荐**：
+`.sframe` 链接失败（gcc 15+ crt1.o）和 C23 符号重定向（glibc 2.44 的 `__isoc23_strtol`）
+是 **Arch 新工具链专属**，Ubuntu 24.04（gcc 13 + glibc 2.39）不触发。但**显式 target 依然推荐**：
 `x86_64-linux-gnu.2.39` 的 glibc 符号集 = Ubuntu 24.04 系统 glibc（2.39）——完全匹配，
-且避免 native 推断的任何意外（坑 14 的 R_X86_64_PC64 类问题）。
+且避免 native 推断的任何意外（如 `R_X86_64_PC64` 那类）。
 
-## 2.1 快速迭代循环（2026-08-31 V86 单 LLVM 模式，比 cmake 全流程快 2–3 倍）
+## 2.1 快速迭代循环（单 LLVM 模式，比 cmake 全流程快 2–3 倍）
 
 改 `src/*.zig` / `lib/std/zig/*.zig` 后**不要跑 cmake 全流程**（zig2.c 重生成 + C 编译
 = 7–17 分钟），直接用 zig2 增量构建 stage3（`work/build.sh` 默认即走此路）：
@@ -107,7 +106,7 @@ work/build.sh              # 自动判定为增量 = build/zig2 build ... -Dopti
 work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需要）
 ```
 
-**为什么增量路径不直接走 `cmake --build`**（2026-09-11 实测教训）：CMake 从 `COMMAND` 里的
+**为什么增量路径不直接走 `cmake --build`**（实测教训）：CMake 从 `COMMAND` 里的
 `zig2` 引用推导出**目标级依赖** `stage3 → zig2`，而 `zig2` 依赖全部编译器源文件
 （`ZIG_STAGE2_SOURCES`）。于是改任意 `.zig` 都会连带重生成 `zig2.c`（需 zig1.wasm + 系统
 `cc1`）→ **7 分钟**。直调 `zig2 build` 跳过整条链，只重编变化文件。
@@ -132,7 +131,7 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 | | Arch（本机） | Ubuntu 24.04 LTS / WSL2 |
 |---|---|---|
 | LLVM 前缀 | `/usr/lib/llvm20`（无横线） | `/usr/lib/llvm-20`（**有横线**） |
-| gcc | 16 → 显式 target（坑 14/15） | 13 → native 构建 |
+| gcc | 16 → 显式 target（`.sframe` / C23 符号） | 13 → native 构建 |
 | glibc | 2.44 → 需 zig 自带 csu | 2.39 → 系统 csu 匹配 |
 
 `work/build.sh` 探测 LLVM 前缀并按 gcc 主版本决定 target；**切勿**手抄另一台机器的路径
@@ -150,7 +149,7 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 | 改用户代码（examples） | 秒级 |
 
 **原理**：zig2 = zig1.wasm 编译当前源码树的产物（等价官方每日构建），其 .zig-cache
-按文件内容哈希缓存；只要源码保持旧语法（坑 4 的 `.@"z_yield"` 转义），zig2 就能编译
+按文件内容哈希缓存；只要源码保持旧语法（`.@"z_yield"` 这类转义），zig2 就能编译
 新源码，无需重建 zig2。
 
 **实测排除**：`-fincremental` flag **更慢**（7m38s vs 5m05s）——zig 的 incremental 是
@@ -158,7 +157,7 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 
 **需要 cmake 全流程（重建 zig2）的场景**：zig1.wasm 快照与源码语法不兼容（官方同步）时。
 
-## 2.2 开发构建 vs 发布构建（坑 13 教训 + 最优方案）
+## 2.2 开发构建 vs 发布构建（最优方案）
 
 | 用途 | `-DCMAKE_BUILD_TYPE` | `-DZIG_STAGE3_OPTIMIZE` | 效果 |
 |---|---|---|---|
@@ -171,12 +170,12 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 本项目 fork 新增 `ZIG_STAGE3_OPTIMIZE` cache 变量解耦（CMakeLists.txt，约 924 行）。
 设置后自动不追加 `-Dstrip`。
 
-**Arch Linux 本地构建（2026-08-14 实测打通）**：
+**Arch Linux 本地构建**：
 
 ```bash
 # LLVM 20 全家桶（官方 extra 仓库，与 llvm22 共存：/usr/lib/llvm20 隔离目录，Conflicts: None）
 sudo pacman -S llvm20 clang20 lld20
-# zig 构建接入（坑 14：必须显式 target，否则 gcc 16 的 .sframe 链接失败）：
+# zig 构建接入（必须显式 target，否则 gcc 15+ 的 .sframe 链接失败）：
 cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm20 \
       -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=Debug \
       -DZIG_TARGET_TRIPLE=x86_64-linux-gnu -DZIG_TARGET_MCPU=x86_64 \
@@ -184,12 +183,13 @@ cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm20 \
 cmake --build build -j6
 ```
 
-**坑 14（Arch + gcc 16 专属）**：`-DZIG_TARGET_TRIPLE=native`（默认）时 stage3 链接报
-`unhandled relocation type R_X86_64_PC64`（crt1.o 的 .sframe section）——gcc 15+
-的 crt1.o 带 .sframe，zig 0.15.2 的 lld 20 处理不了。显式
-`-DZIG_TARGET_TRIPLE=x86_64-linux-gnu` 后 zig 用自带 glibc csu（无 .sframe）绕过。
+**`.sframe` 链接失败（Arch + gcc 15+ 专属）**：`-DZIG_TARGET_TRIPLE=native`（默认）时 stage3 链接报
+`unhandled relocation type R_X86_64_PC64`（crt1.o 的 `.sframe` section）。注意报错的是**当年自研的
+stub ELF linker**，不是 LLD —— `llvm_only` 下那条路已不可达，LLD 会静默丢弃 `.sframe`
+（完整考据见 `docs/discussions/2026-10-27-sframe-crt-link-failure-attribution.md`）。显式
+`-DZIG_TARGET_TRIPLE=x86_64-linux-gnu` 后 zig 用自带 glibc csu（无 `.sframe`）绕过。
 
-**坑 15（2026-08-14，glibc 版本符号集）**：显式 `x86_64-linux-gnu`（不带 glibc 版本）时
+**glibc 版本符号集（gcc 16 + glibc 2.44 头文件）**：显式 `x86_64-linux-gnu`（不带 glibc 版本）时
 stage3 链接报 `undefined symbol: __isoc23_strtol / __libc_single_threaded`
 （来自 zig_llvm.cpp.o，gcc 16 + glibc 2.44 头文件把 strtol 重定向为 C23 符号）。
 **根因**：不带版本后缀时 zig 用低版本 glibc 符号集（缺 isoc23）。
@@ -198,7 +198,7 @@ __isoc23_strtol（2.38 引入），运行时要求系统 glibc >= 2.39）。
 最小复现：g++ 编译 `#include <stdlib.h>` + strtol 调用的 .o，`zig build-exe .o -lc`
 默认 gnu 报 undefined，`-target x86_64-linux-gnu.2.39` 成功。
 
-**为什么 Release+strip 是坑（坑 13）**：编译器自身 panic 在 ReleaseFast 下被优化成 unreachable（UB，
+**为什么 Release+strip 不行**：编译器自身 panic 在 ReleaseFast 下被优化成 unreachable（UB，
 直接 SIGSEGV 无输出），`-Dstrip` 再删掉调试符号（gdb 全 ???）——崩溃时零信息，排查全靠猜。
 CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追加。
 
@@ -219,14 +219,14 @@ CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追�
 | `build/stage3/bin/zig` | **最终编译器**（自举：zig2 用 zig 源码全量编译出） |
 | `build/zig1.c` / `zig2.c` | wasm2c 中间产物（自动生成，勿改） |
 
-## 5. 踩坑记录（2026-08-13）
+## 5. 踩坑记录
 
 1. **缺 cmake**：pip 用户级安装被 PEP 668 拒绝（externally-managed）；最终系统 apt 安装。
 2. **缺 `libclang-20-dev` / `liblld-20-dev`**：运行时包在但头文件包缺，cmake `find_package(clang 20)` / `find_package(lld 20)` 报 NOTFOUND（`CLANG_INCLUDE_DIRS` / `LLD_LIBRARIES`）。
-3. **`ZIG_EXTRA_BUILD_ARGS` 传 `-j`**：`"-j;8"` 被 cmake 分号拆成两个参数、`8` 丢失，zig build 报 `unable to parse jobs count ''`；改粘连 `-j8` 解决（build_runner 帮助原文 `-j<N>`）。**2026-09-11 起不再用它传 `-j`**：stage3 的并行度完全交给 zig（见 §2.1 的策略表），该变量只作透传通道。
+3. **`ZIG_EXTRA_BUILD_ARGS` 传 `-j`**：`"-j;8"` 被 cmake 分号拆成两个参数、`8` 丢失，zig build 报 `unable to parse jobs count ''`；改粘连 `-j8` 解决（build_runner 帮助原文 `-j<N>`）。**不要用它传 `-j`**：stage3 的并行度完全交给 zig（见 §2.1 的策略表），该变量只作透传通道。
 4. **LLVM 版本**：0.15.2 绑 major 20；本机 20.1.8 与官方 release 的 20.1.2 同系列、ABI 兼容，无需自编 LLVM。
 5. **Ubuntu 24.04 没有 llvm-20 官方包**（只有 llvm-18）——`apt install llvm-20-dev` 直接失败；必须 apt.llvm.org 的 `llvm.sh 20`（见 §1.1）。Ubuntu 隔离目录 `/usr/lib/llvm-20`（带横线）vs Arch `/usr/lib/llvm20`（无横线）——两个脚本已自动检测。
-6. **坑 13 重演（2026-08-14 晚，家里）**：纯 Release 构建的 stage3 无调试信息——编译器 panic 时零输出、gdb 全 ???，完全无法排查。**混合模式（`-DZIG_STAGE3_OPTIMIZE=Debug`）是唯一正确的开发构建**，见 §2。
+6. **纯 Release 构建的 stage3**：无调试信息——编译器 panic 时零输出、gdb 全 ???，完全无法排查。**混合模式（`-DZIG_STAGE3_OPTIMIZE=Debug`）是唯一正确的开发构建**，见 §2。
 
 ## 6. 后台构建（本项目脚本，自治落盘）
 

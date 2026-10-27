@@ -1,4 +1,4 @@
-# 坑14 归因复查：`.sframe` 链接失败是 stub ELF linker，不是 LLD
+# `.sframe` 链接失败归因复查：是 stub ELF linker，不是 LLD
 
 > 日期：2026-10-27（家，Ubuntu 24.04 + GCC 14.2 + binutils 2.42）
 > 触发问题：native target 时 Arch Linux + GCC 16 上 `crt*.o` 的「某个 section 无法处理」错误
@@ -18,7 +18,7 @@
 
 ## 2. 真实错误与根因
 
-`git show f96b084f`（"坑14"，2026-08-14）在 `docs/progress.md` 记下的原文：
+`git show f96b084f`（2026-08-14 那次失败，`docs/progress.md` 记为「坑 14」）记下的原文：
 
 ```
 fatal linker error: unhandled relocation type R_X86_64_PC64
@@ -88,10 +88,10 @@ section 类型是 **`0x6ffffff4`（`SHT_GNU_SFRAME`，GNU 保留区间，紧邻 
 | stage3 `zig build-exe hello.zig`（native） | **exit 0** |
 | stage3 `zig cc hello.c`（native） | **exit 0** + `warning: zig cannot build new glibc version 2.44.0; providing instead 2.42.0` |
 | stage3 `zig build-exe hello.zig -target x86_64-linux-gnu` | exit 0 |
-| **stage3 `zig build-exe h.zig -lc`（坑14 的精确姿势）** | **exit 0** |
+| **stage3 `zig build-exe h.zig -lc`（当年的原始失败姿势）** | **exit 0** |
 | 同上 + `-target x86_64-linux-gnu` | exit 0 |
 
-结论：**坑14 的原始触发姿势在现行 stage3 上不再失败。**
+结论：**当年那个触发姿势在现行 stage3 上不再失败。**
 
 ## 5. bootstrap 的后端裁剪现状
 
@@ -137,7 +137,7 @@ zig1 只负责把源码译成 C，所以只需要 C 后端与 C linker。`.llvm_
 3. **构建后核对两件事**：
    ```sh
    cat work/zig-src/build/stage3/.source-stamp     # 应与家侧构件指纹一致（若源码树一致）
-   work/zig-src/build/stage3/bin/zig build-exe <某测试> -lc   # 坑14 的精确姿势，期望 exit 0
+   work/zig-src/build/stage3/bin/zig build-exe <某测试> -lc   # 当年的失败姿势，期望 exit 0
    ```
    第二条是关键回归：它在 2026-08-14 会报 `unhandled relocation type R_X86_64_PC64`。
 
@@ -181,7 +181,7 @@ readelf -r crt1_arch.o | sed -n '/.rela.sframe/,/^$/p'
 # 对照：旧 GNU ld 才不认识
 ld -r crt1_arch.o -o gnu_out.o     # binutils 2.42 会打印 "no .sframe will be created"
 
-# 坑14 的精确姿势（stage3 在 Arch 容器里，需挂 LLVM 20 运行库）
+# 当年那个触发姿势（stage3 在 Arch 容器里，需挂 LLVM 20 运行库）
 zig build-exe h.zig -lc            # 期望 exit 0；2026-08-14 会报 R_X86_64_PC64
 ```
 

@@ -31,7 +31,7 @@
    `@frameAddress`、`primitives.zig` 的 `anyframe`。
 7. **收尾**：照既有纪律全矩阵双绿后合入（Debug＋ReleaseFast reject 集 diff 全同）。
 
-## 本仓触碰的上游文件：pull 时的核对顺序（2026-09-21 首版，2026-10-27 增补 ✓）
+## 本仓触碰的上游文件：pull 时的核对顺序
 
 > 权威明细（逐文件 `+n/−m` 与 MOD 计数 ✓）= `docs/upstream-diff-review.md` §1（2026-10-26 按 pin 重测：
 > **39 文件 / +3,759 / −142**）✓；历史逐 hunk 记录见 `docs/sessions/2026-09-11-port-diff-audit.md` §2
@@ -60,11 +60,11 @@
 | `lib/std/zig/parser_test.zig` | `zig fmt` 对 z 关键字的往返回归 ✓ | `./work/run-unit.sh` ✓ |
 | `src/z_lower.zig`、`lib/std/ztask.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（单文件隔离 ✓） | `./work/run-tests.sh` 全量 ✓ |
 
-**新增面（自 2026-09-11 审计以来 ✓）**：A6 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
+**新增面 ✓**：A6 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
 `print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + `z_lower.zig` ✓
 （后三者正是上表“风险最高”那一档 ✓ ⇒ 拉上游时**逐 hunk** 看 ✓）。
 
-**2026-10-26 新增三项** ✓：`lib/compiler/build_runner.zig`（`zig build` 摘要默认值，门
+**新增三项** ✓：`lib/compiler/build_runner.zig`（`zig build` 摘要默认值，门
 `check-build-summary-default.sh` ✓）、`lib/std/zig/parser_test.zig`（`zig fmt` 对 z 关键字的往返，
 `run-unit.sh` ✓）、`src/Compilation.zig`（`zig cc -O*` 原样转发，门 `check-c-opt-flags.sh` ✓）。
 三项都属“fork 个性化”而非 z 语义，但同样是上游侵入，pull 时必须逐个看 ✓。

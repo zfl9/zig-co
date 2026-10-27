@@ -85,12 +85,12 @@
 | hidden args | z_call 前的隐藏实参区（`z_hidden_param_count`） | `appendChildCall` |
 | shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `Survey`；论证与四实现对照见 `docs/discussions/2026-09-14-uniform-lowering-study.md` |
 
-## 历史代号（已退役，2026-09-28 起不再解码）
+## 历史代号（已退役，不再解码）
 
 `item N` / `D1`–`D9` / `G1`–`G6` / `B1`–`B9` / `C1`–`C3` / `L1`–`L2d` / `S0`–`S3` /
 `P0`–`P4` / `R1`–`R7` / `FIND-NN` 等字母＋序号已随台账瘦身退役，不再是活文档的导航。
 读旧 sessions/discussions 遇到时按上下文理解；新写内容一律用实名，不得新造（见 `conventions.md` §8）。
-原解码表见 git 历史（本文件 2026-09-28 前版本）。
+原解码表见 git 历史（本文件的旧版本）。
 
 **不算代号、无需改**：活文档的章节号（如 `docs/z-spec.md` §1.1、本文件上方各节）是导航；
 用例文件名、脚本名、函数名、分支名里的描述性单词也都是实名。

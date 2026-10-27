@@ -144,7 +144,7 @@ pub const ZTaskContext = struct {
 * **写** `@Task()` 的 `entry` / `alloc_align` / `alloc_size` / `state`（含 `state.done = x` 穿透）/ `canceling` ⇒ 编译错 ✓（整头 `t.* = v` 也拒 ✓）；
 * **读**全部合法 ✓（`@task().canceling` 是协作取消的正规读法 ✓）；**`ctx` 是唯一可写字段** ✓；
 * **边界** ✗：守卫只看 `storePtr2` 的指针链，所以两类写法**拦不住** ✗：①地址经**函数参数**离开跟踪链（callee 在其指针参数上写）✓；②不经 store 路径的写（`@memset`/`@memcpy` 等）✓ —— 别把保留字段当本地可改状态 ✓。
-  反过来，`const p = &t.canceling; p.* = true` 这类**常量别名仍被拦** ✓（Sema 仍解析到同一条字段指针指令；2026-09-30 实测）。
+  反过来，`const p = &t.canceling; p.* = true` 这类**常量别名仍被拦** ✓（Sema 仍解析到同一条字段指针指令；实测）。
 
 > 口径 ✓：**“合法程序零拒绝”** ✓ —— 除上述清单外，任何合法形状都应被接受 ✓；
 > 目前这道线是**语料测得**的 ✓（558 例正例 ＋ 156 种形状组合 ✓），不是形式化保证 ✓。
