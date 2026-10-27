@@ -7068,3 +7068,44 @@ case 依赖它守住的那行源码，行移动就要跟着改 —— 这个成�
 
 至此验证器弧线的四个决定点全部有结论（1/2 已实施，3/4 按判据否决，P3 见 D170），不再有"待定"项。
 | `8dd56954` | D179 | **验证器弧线结案**：P2（纯函数抽取＋坏体单测）与语义 oracle 均按判据**不做**（用户 2026-10-27 决定），各留重开判据；连同 D170（P3 否决），§8 四个决定点全部有结论，无"待定"。仅文档 |
+
+## D180 leaf/compositor 已不是 lowering 分支：代码核对一致，残留只有措辞与一个标识符 · 只读核对 · 低危
+
+核对问题（用户提出）：`z_lower` 里是否还有 leaf 与 comp 的区分？答案：**没有分支，只有"计划里有没有
+child"这一结构差异**。证据：
+
+- `ZFnRecord`（57）只有 `is_z_fn` ＋ 六个 pseudo 计数 ＋ `lowered`，没有 kind/leaf/comp 字段。
+- 唯一入口 `zLowerFnBody`（1425），调用点一处（`Zcu/PerThread.zig:3038`）；两相流水线吃下全部形状。
+- `leaf` 作为标识符 0 处；`\bcomp\b` 的 35 处命中里 31 处是 `zcu.comp` 族（Compilation，与组合子
+  无关）、4 处是注释；另有 `compChildCall`（声明＋调用 2 处，下表的唯一标识符残留）。
+- 结构差异只有 child：`LowerParams.child_ty: ?Type`（7529，"Null for a leaf body"）、`ChildSlot.ty`
+  默认 null（9642）、`FrameLayout.has_child/child_start`；`child_ty` 的唯一来源是 `z_call` 站点
+  （9653/10746）。即 leaf ＝ 计划里没有 `z_call` 的 z_fn，不是另一种体。
+- 仍然真实的区分是**混用禁令**（1514：`z_yield_count > 0 && z_call_count > z_spawn_count` ⇒ ice），
+  那是 spec §1.1 的**源码分类约束**，不是 lowering 路由。
+
+残留（措辞层面，非功能）：
+
+| 位置 | 内容 | 判定 |
+|---|---|---|
+| `z_lower.zig:1837`、`7828` | 标识符 `compChildCall`；段头 "Composite call and union helpers"；doc "Synthesize a compositor child call" | **唯一标识符残留**，改名候选：`synthesizeChildCall` |
+| `949` | "every comp domain gates on this" | comp 已退役，改述"每个 z_fn body" |
+| `2982`、`3140` | "comp switch container" | 8 月旧词，读者无法解码 |
+| `4616` | "compositor/root boundary" | 同上，改述 actor 边界 |
+| `7661` | "A comp cannot / An actor can" | 语义对（只含 `z_call` 的体），词已退役 |
+| `4966` | "registers the frame through the leaf hook" | **机制名已不存在**（无 leaf hook；现行即 `zLowerFnBody`） |
+| `Zcu.zig:191` | "inlined compositor child frames" | 同上，改述 child frame |
+| `z_lower.zig:81` | "leaf sites stay untouched" | 歧义（此处想说的应是"无需 decline 的站点"） |
+
+文档侧一处**失效**（不是措辞问题）：`docs/zpass-port-checklist.md` §3 写"三处 emit-listed-else-drop：
+`grep -n "else => {},"` 定位 leaf 首段／comp top-kept／prologue 三处"。实测该 grep 现在命中 **12 处**，
+且 `top_kept` 在代码里 **0 处**、不存在 leaf/comp 两个发射段。现行对应物是
+`non_register_tags` 集合 ＋ `check-tag-placement.py`（D175 有牙证据）。下次上游拉取会按这条失效指引
+做事，应重写。
+
+不变项：`docs/zpass-final.md` §1.1 的 compositor/leaf 是**源码形状分类**（混用禁令），仍然有效；
+`docs/zpass-glossary.md` 已写明"不再是 lowering 路由"，与代码一致。
+
+**待裁定**：① 用 `rename-identifiers.py` 把 `compChildCall` 改名（全仓扫引用，含 glossary 锚点）；
+② 重写上表 8 处注释；③ 重写 port checklist §3 为 `non_register_tags` 口径。
+| `cad428d8` | D180 | **leaf/comp 核对**：lowering 只有一条路（`ZFnRecord` 无 kind；单入口 `zLowerFnBody`；结构差异只有 child：`child_ty`/`ChildSlot`/`has_child` 均源于有无 `z_call`）；`leaf` 标识符 0 处（`\bcomp\b` 35 处：31 处 `zcu.comp`、4 处注释）。残留：标识符 `compChildCall`、8 处注释（含已不存在的 "leaf hook"、"comp switch container"）。文档失效 1 处：`zpass-port-checklist.md` §3 的"三处 else-drop/`top_kept`"已不存在（grep 12 处，`top_kept` 0 处），应按 `non_register_tags` ＋ `check-tag-placement.py` 重写。只读核对，待裁定清理批次 |
