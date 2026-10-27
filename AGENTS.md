@@ -16,11 +16,16 @@ This repository enforces strict engineering standards aligned with top-tier open
 
 ---
 
-## 2. Code Commenting Standards
+## 2. Comments & Documentation Standards
 
 * **Focus on Context, Intent, and Rationale ("Why", Not "What"):**
   * Do NOT write redundant comments that merely restate self-explanatory code (e.g., avoid `i++; // increment i`). This creates visual noise.
   * Comments must clarify **WHY** a particular solution was chosen, document **complex algorithmic logic**, explain **non-obvious workarounds**, or provide crucial **architectural context**.
+* **Record Present State and Rationale, Never Change History:**
+  * A file -- code, comment, or document -- states what is true now and why it is that way. What changed, when, in which commit, and how many sites were converted are facts about the revision history. Git stores them; a copy inside the file is a second ledger, maintained by hand, that goes stale at the next edit and then actively misleads.
+  * Write the rule, the invariant, and the reasoning that makes them necessary. Do not narrate the route that arrived at them. "Counts are call sites as of 2026-10-20" is a measurement vintage and stays; "re-measured on 2026-09-22 after the flat-emitter closeout" is a changelog entry and belongs in the commit message.
+  * Retention test, applied before writing: if the sentence were deleted, would a reader still act correctly? If yes, it is history. If no, it is state or rationale, and it stays. A change record fails this test because the reader needs the current rule, not the sequence that produced it.
+  * Exactly three kinds of date survive it. A **measurement vintage**, because a number without its date cannot be trusted. A **decision's authority** ("ruled by the user on 2026-10-20"), because git records the commit, not who approved the rule. And a **correction that prevents misreading** ("superseded on 2026-09-19: the earlier shape was X"), because without it a reader implements the rule it replaced. Provenance of a ruling is not a narrative of how the ruling was reached.
 * **Eliminate Transient and Arbitrary Labels:**
   * NEVER include transient phase/version markers or temporal identifiers in code or comments (e.g., `Phase 1`, `P2`, `Stage 3`, `v2_fix`, `Temp feature`).
   * Temporary tasks or deferred work must follow standard tags (`TODO:`, `FIXME:`, `HACK:`, `NOTE:`) accompanied by clear technical descriptions.
@@ -36,7 +41,8 @@ This repository enforces strict engineering standards aligned with top-tier open
   * Use clear, semantic names that express intent without requiring comments.
   * Strictly forbid arbitrary, cryptic, or overly aggressive abbreviations (e.g., do NOT use `usr_mgr`, `chk_auth`, `ret_val`, `proc_data`, `idx_map`).
 * **No Opaque Process Codenames:**
-  * NEVER use bare letter-number tags (`G6`, `item 18`, `L2b`, `B1`, `V75`, `R3`) or phase/stage labels in code, comments, docs, filenames, commit messages, branch names, or conversation.
+  * NEVER use bare letter-number tags (`G6`, `item 18`, `L2b`, `B1`, `V75`, `R3`), incident ordinals (`坑 14`, `pit 14`, `bug #7`), or phase/stage labels in code, comments, docs, filenames, commit messages, branch names, or conversation.
+  * An ordinal means something only to whoever kept the counter. A reader who arrives later cannot decode it, and the counter's list is itself history that git already holds. Cite the incident by what it was -- the symptom and its mechanism -- and a reader needs no lookup table.
   * Name the thing instead: symptom + mechanism + case filename (e.g., `cancel rollback skipping user defer`). Cross-references use section names in parentheses after the real name, never a bare number.
   * Exception: `docs/review-zlower.md` uses stable `D<n>`/`U<n>` anchors because that ledger predates this rule; the anchor is an index, not the name. New findings still state symptom + mechanism first, and references write the name followed by the anchor.
   * Dated snapshots (`docs/sessions/**`, `docs/archive/**`) are frozen history and exempt.
