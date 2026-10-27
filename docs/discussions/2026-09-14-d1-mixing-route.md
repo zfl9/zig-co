@@ -4,7 +4,7 @@
 状态：**已裁定 A：维持禁令（用户 2026-09-14）**；本文保留完整的原始理由复核与处置口径
 裁定依据：用户判断"这是旧 master 旧 spec 资产与新 zpass spec 的冲突，测试资产是继承来的，应改测试"
 影响面：`tests-bug/` **62 例**（inbox 的 ~83%，见该目录 README 的 G1 组）
-决策对象：`docs/zpass-final.md:53`「混用 z_call 与 @yield → 编译错」这条 spec 边界
+决策对象：`docs/z-spec.md` §1.1「混用 `z_call` 与 `@yield` → 编译错」这条 spec 边界
 
 > 本文原先提出的推荐是 B′（仅允许 void `@yield` 混用）。裁定为 A ⇒ **B′ 不实施** ✗。
 > 下文 §1–§4 作为"如果哪天真要放宽"的备查材料保留；§6 起是裁定后的复核与执行口径。
@@ -17,7 +17,7 @@
 
 | 位置 | 内容 |
 |---|---|
-| spec | `docs/zpass-final.md:53`：混用 → 编译错（**设计边界**，非未做） |
+| spec | `docs/z-spec.md` §1.1：混用 → 编译错（**设计边界**，非未做） |
 | AstGen | `lib/std/zig/AstGen.zig:4621`：每个 z_fn 一次词法扫描，`z_fn_stack` 的 `has_yield` 与 `has_call` 同时为真即 `failNode("z_fn cannot mix z_call and @yield")` |
 | z_lower 路由表 | `src/z_lower.zig:582/603`：`lowerLeaf` 要求 `yield>0 且 call==0`；`lowerCompositor` 要求 `call>0 且 yield==0`。混用时**两个 plant 都不认领** ⇒ pseudo-instruction 泄漏 ⇒ 后端 backstop `TODO (LLVM): z_call pseudo-instruction reached codegen` |
 
@@ -84,14 +84,14 @@
 - **不做**混用体里的 `@spawn`（1 例）：与 D2（drive 层 spawn-in-zfn）同源，合并处理。
 - **不要**在 AstGen 里做"按形状"的判定（它只有词法信息，且泛型实例化不重跑）：守卫只用
   "`@yield` 是否带值"这一条词法可得的事实。
-- 放宽是**语言面**变更 ⇒ 需同步 `docs/zpass-final.md` 的 spec 表述与 `tests-reject/` 的对应 pin
+- 放宽是**语言面**变更 ⇒ 需同步 `docs/z-spec.md` 的 spec 表述与 `tests-reject/` 的对应 pin
   （若有）；并在 tests/ 增补一条混用的正例钉子。
 
 ---
 
 ## 6. 裁定（用户 2026-09-14）：A 维持禁令
 
-**裁定**：维持 `zpass-final.md:53`，**不改 spec、不改 AstGen**。62 例（继承资产）由**修复测试**消解。
+**裁定**：维持 `z-spec.md` §1.1 的混用禁令，**不改 spec、不改 AstGen**。62 例（继承资产）由**修复测试**消解。
 
 **用户给出的依据**（原话要点）：master 旧架构（旧 spec）与新的 zpass spec 存在冲突；`tests/` 与
 `tests-bug/` 实为**旧 spec 时代的资产**，是继承过来的，所以我们应改 `tests-bug/` 下的 case，避免

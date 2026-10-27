@@ -1,6 +1,6 @@
 # z 语言使用指南（zig-co 的协作式并发原语）
 
-> 面向**使用者** ✓。语义的权威定义在 `docs/zpass-final.md`（spec ✓）；本档只讲“怎么写、什么会被拒、什么不承诺” ✓。
+> 面向**使用者** ✓。语义的权威定义在 `docs/z-spec.md`（spec ✓）；本档只讲“怎么写、什么会被拒、什么不承诺” ✓。
 > 本档列出的每条限制都已由 `tests/`（期望通过）或 `tests-reject/`（期望被拒）实测钉住 ✓。
 
 ---
@@ -195,5 +195,5 @@ pub const ZTaskContext = struct {
 
 ## 8. 参考
 
-`docs/zpass-final.md`（spec ✓ 权威）· `docs/glossary.md`（术语 ✓）· `docs/open-issues.md`（已知问题、状态与发布对账 ✓）·
+`docs/z-spec.md`（spec ✓ 权威）· `docs/glossary.md`（术语 ✓）· `docs/open-issues.md`（已知问题、状态与发布对账 ✓）·
 `tests/`（可跑的形状库 ✓）· `tests-reject/`（拒绝清单 ✓）。

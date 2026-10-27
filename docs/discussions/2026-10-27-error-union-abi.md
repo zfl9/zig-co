@@ -2,7 +2,7 @@
 
 > **落档（2026-10-27）**：为回答“error union 是否是 `union { err, payload }`、是否用两个独立寄存器、`try`/`catch` 是否有解包开销”做的源码调研。结论对理解本仓的错误路径与帧布局有参考价值，故独立成文。状态：源码考据完成，无代码改动。
 >
-> **判据口径**：`docs/discussions/` 只作参考、**不作判据**；行为以 `docs/zpass-final.md` 和实际编译器为准。行号是当前 `work/zig-src`（Zig 0.15.2 fork）的时点读数，会随上游漂移；每条证据同时给函数名锚点。
+> **判据口径**：`docs/discussions/` 只作参考、**不作判据**；行为以 `docs/z-spec.md` 和实际编译器为准。行号是当前 `work/zig-src`（Zig 0.15.2 fork）的时点读数，会随上游漂移；每条证据同时给函数名锚点。
 >
 > **实测目标**：x86_64-linux，默认 `--error-limit`。IR/汇编用官方 0.15.2 实测；`work/zig-src` 的 vendor 基线就是 0.15.2，本仓 stage3 由同一源码构建。范围是普通函数的 error union；`z_fn` 的 `ActorRet` 包装不在本文范围。
 

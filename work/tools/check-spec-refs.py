@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ratchet the spec section references the test corpus carries.
 
-`docs/zpass-final.md` numbers its subsections per part, so a bare "spec 1.1" does not tell a reader
+`docs/z-spec.md` numbers its subsections per part, so a bare "spec 1.1" does not tell a reader
 which rule it means: inside section 1 alone that number has named the classification constraint, the
 "must contain a z element" rule and the mix ban, in comments that sit a few lines apart. A pointer
 also rots -- a renumbering leaves every one of them naming a different clause.

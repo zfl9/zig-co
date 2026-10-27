@@ -416,7 +416,7 @@ reverted”），但落点有问题，见 R2-01。
 
 正确落点应当是**代码自己**：注释已经说清了“upstream 若扩宽或回收 tag 就可以撤回”，把
 `(see z-semantics-spec)` 删掉，判据就完整了。若确实需要指路，应该指向活的规格档（
-`docs/zpass-final.md` 或术语表），而且用脚本能看见的形式。
+`docs/z-spec.md` 或术语表），而且用脚本能看见的形式。
 
 ### R2-02：`@resume` / `@cancel` / `@spawn` 参数的结果位置，两处说法相反
 

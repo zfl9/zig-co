@@ -1,7 +1,7 @@
 // Task pool inside an actor: the actor parks once, then spawns a leaf per loop iteration,
 // drives each one with @resume and aggregates the results. Assertion: (1+2+3+4)*10 = 100.
 //
-// Shape note (2026-09-17 correction, spec docs/zpass-final.md): @spawn/@resume/@cancel are ordinary
+// Shape note (2026-09-17 correction, spec docs/z-spec.md): @spawn/@resume/@cancel are ordinary
 // primitives that may appear in any function (a plain fn may spawn and drive; the file's own main
 // does), while a z_fn is *defined* by containing @yield or z_call -- the table at the primitives
 // section lists them as "anywhere" but @yield as leaf-only and @task as z_fn-only. A spawn target
