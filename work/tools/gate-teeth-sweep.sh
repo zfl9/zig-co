@@ -126,7 +126,7 @@ expect_red zir 'not in lockstep' python3 "$TOOLS/check-zir-data-lockstep.py" "$T
 
 # 7. glossary anchors: one anchor renamed to a symbol that does not exist.
 prepare gloss
-cp "$ROOT/docs/zpass-glossary.md" "$T/gloss/glossary.md"
+cp "$ROOT/docs/glossary.md" "$T/gloss/glossary.md"
 python3 - "$T/gloss/glossary.md" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()

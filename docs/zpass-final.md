@@ -50,7 +50,7 @@ z_fn name(params) T { body }
 - **返回类型 R 必须在 spawn 点可解析**：R 参与 ABI（`ActorRet`）与帧布局（§2 的 root frame 尾随、§5.1 的
   spawn 分配式）。显式错误集声明时即定；**推断错误集（`!T`）亦支持**（具体与泛型）：
   具体函数在声明处登记，泛型函数每实例各拥其集，spawn 点按需 resolve 并按 coercion 判定
-  Result 一致；解不出的集响亮失败，不进 codegen。设计细节见台账 `docs/zpass-open-issues.md`
+  Result 一致；解不出的集响亮失败，不进 codegen。设计细节见台账 `docs/open-issues.md`
   「z_fn 推断错误集」节（已关闭）。
 - 分类约束（z 元素间）：
   - **compositor**：含 `z_call`（无 `@yield`）
@@ -216,7 +216,7 @@ Frame(f) = {
 
 **成本上界（实测，2026-09-22）**：全量 497 例 / 895 帧 ⇒ 均帧 **15.2 B**（组和 11.9 + padding 3.3）；
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，
-且 `pc` 必留 field 0 ⇒ 真实更少 ⇒ **帧版式重设计不予采纳**（实测见 `docs/zpass-perf-baseline.md` §2.5）。
+且 `pc` 必留 field 0 ⇒ 真实更少 ⇒ **帧版式重设计不予采纳**（实测见 `docs/perf-baseline.md` §2.5）。
 
 ### 4. Lowering 模型（z_lower.zig pass 核心）
 
@@ -526,7 +526,7 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 ### 9. 状态
 
-已决策（7/8/9/10 用户确认 2026-09-05，关账），并已落地；后续状态见 `docs/zpass-open-issues.md` 的水线。
+已决策（7/8/9/10 用户确认 2026-09-05，关账），并已落地；后续状态见 `docs/open-issues.md` 的水线。
 
 ---
 
@@ -648,7 +648,7 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 
 ### 8. 状态
 
-已决策，并已落地；后续状态见 `docs/zpass-open-issues.md` 的水线。
+已决策，并已落地；后续状态见 `docs/open-issues.md` 的水线。
 
 ---
 
@@ -693,7 +693,7 @@ keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓�
 
 ### 5.5 状态
 
-施工已结束；本文档保留为语义与决策的权威记录，当前状态见 `docs/zpass-open-issues.md` 的水线。
+施工已结束；本文档保留为语义与决策的权威记录，当前状态见 `docs/open-issues.md` 的水线。
 
 ### 5.6 liveness 与 deliveness（2026-09-30，用户确认）
 

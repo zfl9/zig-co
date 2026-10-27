@@ -11,7 +11,7 @@
 ## 状态与判据
 
 出厂判据 = spec 的 §5.1 第 7 条：**零拒绝（窄拒绝清单除外）+ Debug/ReleaseFast/ReleaseSmall 三档行为一致**。
-当前水线、剩余工作与逐项对账只维护在 `docs/zpass-open-issues.md`；本文不复制数字，避免第二份会过期的状态。
+当前水线、剩余工作与逐项对账只维护在 `docs/open-issues.md`；本文不复制数字，避免第二份会过期的状态。
 
 后端：**仅 LLVM**（自研机器码后端已移除，C 后端只用于 bootstrap）。尚未打 tag，发布口径见活台账。
 
@@ -72,8 +72,8 @@
 |---|---|
 | 写 z 代码，或查哪些形状会被编译期拒绝 | `docs/z-guide.md` |
 | 看语言与 ABI 的**定义**（最高判据） | `docs/zpass-final.md` |
-| 看**现在**的状态、剩余工作与离出厂对账 | `docs/zpass-open-issues.md`（活台账，唯一状态源） |
+| 看**现在**的状态、剩余工作与离出厂对账 | `docs/open-issues.md`（活台账，唯一状态源） |
 | 看 fork 相对上游的完整差异 | `docs/upstream-diff-review.md` |
 | 参与开发前读纪律 | `docs/conventions.md` |
-| 看性能数字（帧字节 / 指令数）与复现命令 | `docs/zpass-perf-baseline.md` |
+| 看性能数字（帧字节 / 指令数）与复现命令 | `docs/perf-baseline.md` |
 | 找任何一份文档 | `docs/README.md`（含权威层级与收纳约定） |

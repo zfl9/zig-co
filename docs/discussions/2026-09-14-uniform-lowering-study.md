@@ -6,7 +6,7 @@
 >   现行约 7444 行，单 flat 发射器 + `FlatPlan`/`CfgSurvey`），仅作时点证据。
 > - §2.1 分派已有 09-19 更正注；现行是稠密序号 + `switch`（门 `work/tools/check-dispatch-shape.py`）。
 > - §6 四阶段全部收口：spike → 两段式统一发射器 → 省略层（三档阶梯 + 按需提升，spec §3.1）→
->   帧单一构造器 + verifier + 组合生成器（`work/tools/gen-shape-matrix.py` + `docs/zpass-perf-baseline.md`）。
+>   帧单一构造器 + verifier + 组合生成器（`work/tools/gen-shape-matrix.py` + `docs/perf-baseline.md`）。
 > - §7 五项待决全部关闭（第 5 项指向的统一指令档亦已归档，为本目录 `2026-09-14-unified-frame-and-lowering.md`）。
 
 日期：2026-09-14（晚）。状态：**研究完成，结论已用，归档（2026-09-22）**。
@@ -87,7 +87,7 @@ Sema 产出**三种不同容器布局**（见 `2026-09-14-container-interior-sta
 真正要改的仍然只有轴 A（变换单元与层次）。若日后做扁平化，把入口分派换成“有界索引 + `switch`”是**低风险、正交**的
 局部改进（顺带获得垃圾 pc 可校验性与优化器可见性），非先决条件。
 
-上述分派事实已同步进权威术语表（`../zpass-glossary.md` 的 `dispatch`／`pc` 条），此后以术语表为准。
+上述分派事实已同步进权威术语表（`../glossary.md` 的 `dispatch`／`pc` 条），此后以术语表为准。
 
 ---
 

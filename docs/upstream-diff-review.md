@@ -1991,7 +1991,7 @@ R4-01 的删除证实了 §29 那条“能力死而不删”的判断：删掉�
 | 内容 | `Run.summary` 的非 watch 默认 `.failures` → `.all`；`printUsage` 五行把 `all` 标为默认、`new` 标为 `--watch` 默认、`failures` 去掉 `(Default)`；成功路径注释改成事实 |
 | 为什么放在这一层 | runner 已拥有完整解析，默认值放在解析终点最小；`build.zig`、`std.Build`、参数注入与自定义 runner 四条路都被逐个排除（见 `docs/discussions/2026-10-26-zig-build-summary-default.md` §5） |
 | 钉子 | 新门 `work/tools/check-build-summary-default.sh`（`run-reject.sh` 第 24 道，读三种调用的行为而非源码；变异验证读安装副本那一行即 FAIL） |
-| 上游同步要点 | 上游若日后自己改默认值或帮助文本，`check-build-summary-default.sh` 会先红；合并时按 `docs/zpass-port-checklist.md` 处置，不要静默保留两份默认 |
+| 上游同步要点 | 上游若日后自己改默认值或帮助文本，`check-build-summary-default.sh` 会先红；合并时按 `docs/port-checklist.md` 处置，不要静默保留两份默认 |
 
 **修改的上游文件 36 → 39**。§1 已按 pin 重测（39 个文件，+3,759/−142）；本节初稿写的“36 → 37”
 少了 `lib/std/zig/parser_test.zig` 的 43 行与 `src/Compilation.zig`，订正见 §38。
@@ -2007,7 +2007,7 @@ R4-01 的删除证实了 §29 那条“能力死而不删”的判断：删掉�
 | 为什么值得改 | 粗粒度 `OptimizeMode` 只有四级，`zig cc -O1/-O2/-O3` 全被折成同一级，连 C 对象缓存键都相同；改后级别既到达 Clang 也进入缓存键 |
 | 已知副作用 | `addCCArgs` 的另一个调用方 `src/libs/wasi_libc.zig` 在 wasi 目标下也会拿到 `-O3`；本仓语料不含 wasi 目标 |
 | 钉子 | 新门 `work/tools/check-c-opt-flags.sh`（`run-reject.sh` 第 25 道）：参数表 ＋ 模块模式映射 ＋ 两条路端到端跑起来 |
-| 上游同步要点 | 上游的 `-O2` 是**有意选择**（注释给了 UB 论证）。合并上游时若它仍写 `-O2`，这是我们的差异而不是上游回归；`check-c-opt-flags.sh` 会先红，按 `docs/zpass-port-checklist.md` 处置 |
+| 上游同步要点 | 上游的 `-O2` 是**有意选择**（注释给了 UB 论证）。合并上游时若它仍写 `-O2`，这是我们的差异而不是上游回归；`check-c-opt-flags.sh` 会先红，按 `docs/port-checklist.md` 处置 |
 
 **§1 的计数已按 pin 重新测量**：39 个文件，+3,759/−142（见 §1 的读数时点与逐文件对账）。§37 初稿写
 的“36 → 37”偏小：`lib/std/zig/parser_test.zig` 的 43 行在 `c5f019c5` 就已落地，`src/Compilation.zig`

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that the code anchors in docs/zpass-glossary.md still name real symbols.
+"""Check that the code anchors in docs/glossary.md still name real symbols.
 
 The glossary promises that every entry points at a function or constant a reader can grep for.
 Refactors rename and delete those symbols, and the table then lies silently: a reader follows an
@@ -25,7 +25,7 @@ Blind spots, by construction:
     which is why the tool prints rather than fails.
 
 Usage:
-    check-glossary-anchors.py [--glossary docs/zpass-glossary.md] [--source <file>]... [--allow <name>]...
+    check-glossary-anchors.py [--glossary docs/glossary.md] [--source <file>]... [--allow <name>]...
 """
 
 import argparse
@@ -53,7 +53,7 @@ RECORD_HEADING = "## 历史代号"
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--glossary", default="docs/zpass-glossary.md")
+    parser.add_argument("--glossary", default="docs/glossary.md")
     parser.add_argument("--source", action="append", default=[], help="add a file to search (repeatable)")
     parser.add_argument("--allow", action="append", default=[], help="anchor to treat as intentional (repeatable)")
     return parser.parse_args(argv)

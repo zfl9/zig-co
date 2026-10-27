@@ -329,7 +329,7 @@ build runner 输出的依赖，需评估是否值得；本提案不强制要求�
 
 如果 `docs/upstream-diff-review.md` 仍是 fork 差异的权威账本，应把
 `lib/compiler/build_runner.zig` 加入修改文件清单，更新文件计数与差异说明；上游同步时按
-`docs/zpass-port-checklist.md` 的流程检查这一处是否被上游吸收或改写。
+`docs/port-checklist.md` 的流程检查这一处是否被上游吸收或改写。
 
 这是本提案引入的唯一非 z 语义改动，但它属于 fork 已接受的个性化范围；把它记录在案，比让它成为
 一处无主的上游文件差异更重要。

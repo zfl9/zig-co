@@ -33,7 +33,7 @@ names the one right tool per need.
 | `check-delivery-ladder.py` | the delivery tiers stay reachable (station results, container slots, yield values) | `run-reject.sh` |
 | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `run-reject.sh` |
 | `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs, reports no disagreement, and renders the z tags that carry a value operand | `run-reject.sh` |
-| `check-glossary-anchors.py` | every code anchor in `docs/zpass-glossary.md` still names a symbol that exists | `run-reject.sh` |
+| `check-glossary-anchors.py` | every code anchor in `docs/glossary.md` still names a symbol that exists | `run-reject.sh` |
 | `check-spec-refs.py` | a test comment states the constraint it relies on instead of a spec section number; the allowlist baseline is empty and only shrinks | `run-reject.sh` |
 | `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silence on upstream files that cite upstream's own docs, since it matches the basenames this repo's `docs/` holds | `run-reject.sh` |
 | `run-zig-source-ast.sh` | builds and runs the source index bridge; `test` feeds it its baseline fixture | `run-reject.sh` |
@@ -71,7 +71,7 @@ reproducible rather than becoming a claim.
 
 | tool | how to run | record |
 |---|---|---|
-| `gen-deep-shape.py` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes: `docs/zpass-perf-baseline.md` §2.6, §2.10 |
+| `gen-deep-shape.py` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes: `docs/perf-baseline.md` §2.6, §2.10 |
 | `gen-station-shape.py` | `STATIONS` | the station-dense cost shape (promoted probe: `tests-probe/perf-station-dense-100.zig`): §2.7, §2.8 |
 | `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, and the on-demand ratios (`local promotion: defs=… slots=…`, `spill promotion: defs=… slots=…`) and the
 slot-reuse ceiling (`bytes - max_slot`, with `slots == frame_fields` and slot bytes == frame table
@@ -95,4 +95,4 @@ as exit conditions): `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md`, `
 ## Retired
 
 `census-demote-behind.py` was deleted once its reading entered
-`docs/zpass-perf-baseline.md` §3; that row is the record now.
+`docs/perf-baseline.md` §3; that row is the record now.

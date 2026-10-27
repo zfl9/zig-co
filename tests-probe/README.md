@@ -8,7 +8,7 @@ instrument is listed below.
 ## Current probes
 
 Timing class (`./work/run-probe.sh -j8 perf-`; numbers live in
-`docs/zpass-perf-baseline.md` §2.6–§2.8):
+`docs/perf-baseline.md` §2.6–§2.8):
 
 | file | shape |
 |---|---|

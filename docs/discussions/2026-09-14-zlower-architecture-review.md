@@ -124,4 +124,4 @@ D9 §4 写"**stage 0 spike：`CfgSurvey` 已具备一半**"——**这句要打�
 | 发射端不变量 | `work/zig-src/src/codegen/llvm.zig`（`airCondBr` "No need to reset the insert cursor…" + `appendCondBr` 的 join 契约） |
 | D9 根因与四实现对照 | `2026-09-14-uniform-lowering-study.md` |
 | C 本体设计（A/B/C 与 C1–C5） | `2026-09-14-container-interior-station.md` |
-| 决策台账（D1–D9） | `../zpass-open-issues.md` §5.0 |
+| 决策台账（D1–D9） | `../open-issues.md`（旧节号已随台账重组消失） |
