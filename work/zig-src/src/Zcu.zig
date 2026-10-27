@@ -237,7 +237,7 @@ z_ctx_validated: InternPool.Index = .none,
 /// the error). Same single-threaded story as `z_ctx_validated` above.
 z_ctx_validation_failed: bool = false,
 /// z-pass: z_call edges between z_fns (caller instance -> callee instances), recorded by
-/// Sema. A synthesized frame embeds the frames of every z_call target, so a cycle
+/// Sema. The frame the pass builds embeds the frames of every z_call target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes
 /// a cycle is where the dedicated diagnostic is reported, backstopped by the pass, which
 /// can only decline silently. Guard: comp.mutex, uncontended today (see `z_fn_user_ret_types`).

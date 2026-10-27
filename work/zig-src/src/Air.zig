@@ -943,7 +943,7 @@ pub const Inst = struct {
         /// `@task()`: current task pointer pseudo-instruction. Uses the `ty_op` field (operand =
         /// void_value). Result type = *@Task() (the pass maps it to the actor task param).
         z_task,
-        /// `z_label(id)`: basic block label (synthesized by z_lower, never emitted by
+        /// `z_label(id)`: basic block label (built by z_lower, never emitted by
         /// Sema). Semantics = master `label`: labels the start of an LLVM basic block
         /// (following instructions land in the new block). It is the target of the static
         /// jumps below, and blocks are built lazily by id, so a forward jump needs no
@@ -952,14 +952,14 @@ pub const Inst = struct {
         /// Upstream counterpart: `label`. Uses the `ty_pl` field with the `ZLabel` payload.
         /// Result type = void.
         z_label,
-        /// `z_br(id)`: static direct jump terminator (synthesized by z_lower, never emitted
+        /// `z_br(id)`: static direct jump terminator (built by z_lower, never emitted
         /// by Sema). Semantics = master `br` minus the block version: `br label[id]`
         /// (targets always label in the same function, BBs lazily built via
         /// zGetLabelBlock). Every statically known target takes this; the entry dispatch is
         /// the only dynamic jump and is a `switch_br` over dense indexes. Uses the `ty_pl`
         /// field with the `ZBr` payload. Result type = noreturn.
         z_br,
-        /// `z_condbr(cond, t_id, f_id)`: static conditional jump terminator (synthesized by
+        /// `z_condbr(cond, t_id, f_id)`: static conditional jump terminator (built by
         /// z_lower). Semantics = master `cond_br` minus the body version:
         /// `brCond(cond, label[t], label[f])`. Uses the `pl_op` field (operand = cond) with
         /// the `ZCondBr` payload. Result type = noreturn.

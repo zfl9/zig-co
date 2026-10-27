@@ -274,7 +274,7 @@ const TaskHead = struct {
         }
         // The tag type is read below, and only a resolved union has one: `unionTagType` asserts that
         // the field types are resolved. Resolving the task struct does not resolve the field types
-        // of a union it contains, and the only other reader of this union - the guard synthesis -
+        // of a union it contains, and the only other reader of this union - the guard build -
         // runs in safety builds alone, so a body the pass meets in a ReleaseFast or ReleaseSmall
         // module can arrive with the union still open. Resolving here, at the one entrance every
         // actor body passes, keeps the pass independent of who else looked at the type first.
@@ -1045,7 +1045,7 @@ fn pcSlotType(site_count: usize) Type {
 /// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because the station
 /// addresses them by position (`1 + arg_pos`), so those two are pinned; every group after them is
 /// reached through a recorded field index, so their order is free. What is left reads as identity,
-/// inputs, the body's own locals, the parking slots the pass synthesizes for values that cross a
+/// inputs, the body's own locals, the parking slots the pass adds for values that cross a
 /// suspension, and the nested frame a callee writes into.
 const FrameLayout = struct {
     types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
@@ -1324,7 +1324,7 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
 }
 
 /// Frame access material shared by every body kind: the cast frame pointer and the program
-/// counter slot pointer. Synthesis only; the caller places the pair in the emitted body. There is
+/// counter slot pointer. Construction only; the caller places the pair in the emitted body. There is
 /// one such caller -- the flat path appends both right after the entry label, following the
 /// parameter definitions they read -- so placement is a local decision, not a per-body-kind one.
 const FrameAccess = struct {
@@ -1478,7 +1478,7 @@ pub fn zLowerFnBody(
     // Two phases, in this order, for every analyzed body.
     //
     // Phase one expands the driver pseudo-instructions into ordinary AIR, wherever they sit: the same
-    // synthesizers serve a plain function and a z_fn body, because the spawn stores the actor address
+    // expanders serve a plain function and a z_fn body, because the spawn stores the actor address
     // in the task head and the drive reads it back from there, so neither cares which kind of body
     // the pseudo-instruction came from. Their order does not matter either (each rewrites only its
     // own pseudos), they are append-only (value and index references stay stable), and each inner
@@ -1503,13 +1503,14 @@ pub fn zLowerFnBody(
     // in phase one, where the old order is still the whole story.
     //
     // The front end bans a body that mixes a source-level z_call with @yield. A @spawn contributes
-    // one synthesized z_call of its own (the child's entry call, `Air.ZSpawn.call`), so the calls
-    // above one per spawn are the ones the source spelled -- the only ones that ban is about. Seeing
+    // one z_call of its own, added by the front end (the child's entry call, `Air.ZSpawn.call`), so
+    // the calls above one per spawn are the ones the source spelled -- the only ones that ban is
+    // about. Seeing
     // such a call next to a yield here means the two layers disagree about a program the compiler
     // built itself, so it crashes instead of picking a lowering for a shape the semantics do not
     // define.
     if (record.z_call_count < record.z_spawn_count) {
-        ice("z_spawn without its synthesized z_call in the body", .{});
+        ice("z_spawn without its companion z_call in the body", .{});
     }
     if (record.z_yield_count > 0 and record.z_call_count > record.z_spawn_count) {
         ice("z_fn body holds both a source z_call and @yield (the front end admits one or the other)", .{});
@@ -1832,9 +1833,9 @@ fn surveyBodyMembers(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bo
 
 // ==== Child call and union helpers ====
 
-/// Synthesize the child's call (callee + owned user args + the hidden triple;
+/// Append the child's call (callee + owned user args + the hidden triple;
 /// params share the source with inner).
-fn synthesizeChildCall(
+fn appendChildCall(
     pt: Zcu.PerThread,
     sema: *Sema,
     writer: *LowerWriter,
@@ -1870,7 +1871,7 @@ fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
 
 // ==== Station decoding (ZSite) ====
 
-/// The `z_call` pseudo-instructions that a `@spawn` owns. The front end synthesizes one per spawn to
+/// The `z_call` pseudo-instructions that a `@spawn` owns. The front end adds one per spawn to
 /// carry the child's argument table, and the spawn expansion replaces it with the child's entry
 /// call. It is not a station: it has no continuation of its own, delivers no result through the
 /// station slot, and surrounds no suspension -- so every walk that enumerates stations skips it, or
@@ -3296,7 +3297,7 @@ const UsersCursor = struct {
 };
 
 /// Body survey - recursive body-tree walk (observes only, never decides; emission changes
-/// zero behavior). Runs before all gates and synthesis (REJECT bodies covered too),
+/// zero behavior). Runs before all gates and any AIR append (REJECT bodies covered too),
 /// taking Sema's original bodies as input (zero appends at survey time, extra slice
 /// borrows stable; every record is an index, naturally immune to reallocation). Outputs
 /// body membership + suspend point table (inputs to the segment split / loop structure
@@ -3747,7 +3748,7 @@ fn decodeDriveChain(
     return true;
 }
 
-/// Synthesize drive (shared by resume/cancel): state set to .resuming + arg into slot +
+/// Build the drive (shared by resume/cancel): state set to .resuming + arg into slot +
 /// frame/result derivation + actor re-call + yielded/done native if. Return exp (the
 /// caller handles splice + pseudo). All inputs value-copied through DriveDecode (the
 /// entry type rides along; the entry itself is loaded at emission time).
@@ -3770,21 +3771,21 @@ fn emitDriveSequence(
     const actor_ty = driveActorRetTy(pt.zcu, decode.task_ref) orelse return null;
     const gpa = pt.zcu.gpa;
     var writer = LowerWriter{ .sema = sema };
-    var synthesized: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    const state_ptr_idx = try emitDriveGuard(&writer, pt, &synthesized, decode);
-    try emitDriveResumeStore(&writer, pt, &synthesized, decode, state_ptr_idx);
-    const operands = try emitDriveCalleeOperands(&writer, pt, &synthesized, decode, state_ptr_idx);
-    const recall_idx = try emitDriveRecall(&writer, pt, &synthesized, decode, operands);
+    var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    const state_ptr_idx = try emitDriveGuard(&writer, pt, &sequence, decode);
+    try emitDriveResumeStore(&writer, pt, &sequence, decode, state_ptr_idx);
+    const operands = try emitDriveCalleeOperands(&writer, pt, &sequence, decode, state_ptr_idx);
+    const recall_idx = try emitDriveRecall(&writer, pt, &sequence, decode, operands);
     // Dispatch on what the actor returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
     const actor_yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
     const is_yielded_idx = try writer.appendCmpEq(recall_idx.toRef(), actor_yielded_ref);
-    try synthesized.append(gpa, is_yielded_idx);
+    try sequence.append(gpa, is_yielded_idx);
     const outer_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
         .payload = 0,
     } } });
-    try synthesized.append(gpa, outer_block_idx);
+    try sequence.append(gpa, outer_block_idx);
     try emitTerminalSequence(sema, pt, &writer, decode.tag_ty, .{
         .outer_block_idx = outer_block_idx,
         .is_yielded_idx = is_yielded_idx,
@@ -3793,15 +3794,15 @@ fn emitDriveSequence(
         .ctx_ty = decode.ctx_ty,
         .with_canceling = true,
     });
-    // Hand drive synthesis products to the caller (exp ownership transfers, never deinit).
-    return synthesized;
+    // Hand the drive's products to the caller (exp ownership transfers, never deinit).
+    return sequence;
 }
 
 /// Actor return type a drive compares against, or null when this body cannot build a drive.
 ///
 /// `actorRetTyOf` owns the gate and its mutex; this route adds only the step name. The value is read
 /// once and carried: the slot is per compilation and another function's lowering may set it, so a
-/// second read late in the synthesis could name a different actor.
+/// second read late in the build could name a different actor.
 fn driveActorRetTy(zcu: *Zcu, task_ref: Air.Inst.Ref) ?Type {
     return actorRetTyOf(zcu) orelse {
         // A drive only ever sees a task value after a spawn resolved its actor, and that rewrite
@@ -3824,7 +3825,7 @@ fn driveActorRetTy(zcu: *Zcu, task_ref: Air.Inst.Ref) ?Type {
 /// reachable through that block's body, and rooting them here as well would duplicate them into a
 /// second body and strand the arms.
 ///
-/// The panic is a synthesized `call` followed by `unreach`, never a bare `unreach`. At the LLVM
+/// The panic is a `call` the pass builds, followed by `unreach`, never a bare `unreach`. At the LLVM
 /// layer a bare `unreach` is a single `unreachable` instruction with no call, and LLVM keeps a panic
 /// path only after seeing `call panic; unreachable`; a block holding nothing but the terminator may
 /// be pruned as unreachable (the guard probes prove this by passing: a terminal re-drive landing in
@@ -3872,7 +3873,7 @@ fn emitDriveGuard(
     } } });
     // The panic entry comes straight from builtin: the pass layer calls
     // `ensureMemoizedStateUpToDate` itself, which is the inner half of `Sema.getPanicIdFunc`, and
-    // the `declareDependency` half is a no-op off-incremental. The `.call` is hand-synthesized with
+    // the `declareDependency` half is a no-op off-incremental. The `.call` is built by hand with
     // zero arguments, the same shape the actor re-call uses.
     const guard_panic_call: ?Air.Inst.Index = blk: {
         if (!want_safety) break :blk null;
@@ -4384,8 +4385,8 @@ fn drainRangeOf(sema: *const Sema, site: Air.Inst.Ref) Zcu.ZDrainRange {
     return entry.*;
 }
 
-/// Re-fetch the owner body (called after synthesis; the offset handle stays valid across
-/// the appends synthesis performs). The main body has no container: convert its live slice
+/// Re-fetch the owner body (called after the appends; the offset handle stays valid across
+/// them). The main body has no container: convert its live slice
 /// at the borrow point (no append happens inside this call, so the conversion is exact).
 fn ownerBodyOf(sema: *const Sema, pseudo_loc: PseudoLoc) BodyRef {
     switch (pseudo_loc.arm) {
@@ -4596,14 +4597,14 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
         log.debug("decline step=resume-decode pseudo=%{}", .{@intFromEnum(pseudo)});
         return false;
     }
-    var synthesized = (try emitDriveSequence(pt, sema, &decode)) orelse {
+    var sequence = (try emitDriveSequence(pt, sema, &decode)) orelse {
         log.debug("decline step=resume-inner pseudo=%{} t=%{}", .{
             @intFromEnum(pseudo), @intFromEnum(decode.task_ref),
         });
         return false;
     };
-    defer synthesized.deinit(gpa);
-    try spliceAtLoc(sema, decode.pseudo_loc, synthesized.items);
+    defer sequence.deinit(gpa);
+    try spliceAtLoc(sema, decode.pseudo_loc, sequence.items);
     clobberPseudo(sema, pseudo);
     return true;
 }
@@ -4631,11 +4632,11 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     );
     const is_canceling_idx = try writer.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_idx.toRef());
     const store_true_idx = try writer.appendStore(cancel_ptr_idx.toRef(), .bool_true);
-    var synthesized = (try emitDriveSequence(pt, sema, &decode)) orelse {
+    var sequence = (try emitDriveSequence(pt, sema, &decode)) orelse {
         log.debug("decline step=cancel-inner pseudo=%{}", .{@intFromEnum(pseudo)});
         return false;
     };
-    defer synthesized.deinit(gpa);
+    defer sequence.deinit(gpa);
     const outer_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
         .payload = 0,
@@ -4678,7 +4679,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     var gate_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer gate_arm.deinit(gpa);
     try gate_arm.append(gpa, store_true_idx);
-    try gate_arm.appendSlice(gpa, synthesized.items);
+    try gate_arm.appendSlice(gpa, sequence.items);
     try gate_arm.append(gpa, try writer.appendBr(gate_block_idx, .void_value));
     const gate_cond_idx = try writer.appendCondBr(is_terminal_idx.toRef(), &.{gate_skip_br_idx}, gate_arm.items);
     {
@@ -4746,7 +4747,7 @@ inline fn spawnSkipLog(reason: []const u8) void {
     log.debug("spawn skip: {s}", .{reason});
 }
 
-/// Refuse from the synthesis half, which answers a boolean.
+/// Refuse from the emit half, which answers a boolean.
 inline fn spawnSkip(reason: []const u8) bool {
     spawnSkipLog(reason);
     return false;
@@ -4769,8 +4770,9 @@ inline fn spawnSkipType(reason: []const u8) ?Type {
 /// stores the site's shape as a `ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len}`
 /// payload followed by the `init` arguments, and the call's hidden slots are backfilled later.
 ///
-/// Decoding only reads. Every field here is either a value the synthesis half needs (a type, a
-/// reference, a position) or an owned copy of a span, because synthesis appends to `air_extra` and
+/// Decoding only reads. Every field here is either a value the emit half needs (a type, a
+/// reference, a position) or an owned copy of a span, because the emit half appends to
+/// `air_extra` and
 /// an append may reallocate the array a borrowed slice points into. A site that does not fit the
 /// expansion decodes to `null` before any copy is made, so the refusal path allocates nothing.
 const SpawnSite = struct {
@@ -4801,7 +4803,7 @@ const SpawnSite = struct {
     frame_start: u64,
     frame_size: u64,
     alloc_align: u64,
-    /// Where the two synthesized chunks go: the body that owns the pseudo-instruction, the position
+    /// Where the two chunks the pass builds go: the body that owns the pseudo-instruction, the position
     /// after everything the prologue reads, and the position of the first actor call.
     body_loc: PseudoLoc,
     task_init_pos: usize,
@@ -5004,20 +5006,20 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     return spawnSkipType("child-frame-not-registered");
 }
 
-/// Expand a single z_spawn: synthesize the task head, the frame's parameters and the first drive
+/// Expand a single z_spawn: build the task head, the frame's parameters and the first drive
 /// from what `SpawnSite.decode` read, then splice both chunks into the body that owns the
 /// pseudo-instruction. true on success; false on shape mismatch (caller skips, leftover pseudos
-/// preserve the baseline). The split is by data boundary: decode reads and copies, synthesis
-/// appends (so its reads re-fetch by index, and its writes go by index).
+/// preserve the baseline). The split is by data boundary: decode reads and copies, the emit
+/// half appends (so its reads re-fetch by index, and its writes go by index).
 fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    // Decode is read-only; everything the synthesis half still needs was either copied by
+    // Decode is read-only; everything the emit half still needs was either copied by
     // `SpawnSite.decode` (the three argument lists) or is re-read by index, because every append
     // below may reallocate `air_extra`.
     var site = (try SpawnSite.decode(pt, sema, pseudo)) orelse return false;
     defer site.deinit(gpa);
-    // -- synthesis time (appends; re-fetch reads, index writes) --
+    // -- emit time (appends; re-fetch reads, index writes) --
     var writer = LowerWriter{ .sema = sema };
     var task_init_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer task_init_insts.deinit(gpa);
@@ -5110,7 +5112,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         .with_canceling = false,
     });
     // splice + pseudo eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload
-    // which is the task value). cur_body must be re-fetched: synthesis-time addExtra may
+    // which is the task value). cur_body must be re-fetched: emit-time addExtra may
     // reallocate extra, dangling decode-time borrowed slices (the v6 case: reading freed
     // memory writes garbage bodies). The recorded positions are plain integers, immune to reallocation.
     // Block nesting: dual-point insertion inside the home body (main/block bodies/cond
@@ -5156,7 +5158,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     return true;
 }
 
-/// The task head a spawn synthesis builds: the `*Task` every head field hangs off, and its state
+/// The task head the spawn expansion builds: the `*Task` every head field hangs off, and its state
 /// field pointer, which the first-call branch and the result slot both read back.
 const SpawnHead = struct {
     task: Air.Inst.Index,
@@ -5205,7 +5207,7 @@ fn emitSpawnHead(
     const state_ptr_idx = try writer.appendFieldPtr(state_ptr_ref, task_idx.toRef(), z_task_field_state);
     const spawning_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), spawning_tag);
     try out.appendSlice(gpa, &.{ state_ptr_idx, spawning_state_idx });
-    // Drive entry: erase the actor address into the task head. The drive synthesis (`@resume` and
+    // Drive entry: erase the actor address into the task head. The drive build (`@resume` and
     // `@cancel`) loads it and calls through it, so a driver needs no spawn chain in scope (a task's
     // data pointer does not name its actor, and the same `@Task()` type is shared by every actor of
     // the same signature). Type and field offset come from the task type itself, so the layout stays
@@ -5413,7 +5415,7 @@ fn emitSpawnResultOperand(
 /// `.block`/`.loop`/`.dbg_inline_block` (container slot), `.z_yield` (resume slot), `.loop_switch_br`
 /// (operand slot), `.ret_ptr` (result location), `.z_call` (station table) -- would ask for storage
 /// the frame does not have. Adding a tag here is therefore a promise that it feeds no frame input.
-fn spawnSynthesisTag(sema: *const Sema, inst: Air.Inst.Index) bool {
+fn spawnExpansionTag(sema: *const Sema, inst: Air.Inst.Index) bool {
     return switch (tagOf(sema, inst)) {
         .struct_field_ptr, .store, .load, .bitcast, .intcast, .cmp_eq, .call, .wrap_optional, .set_union_tag, .get_union_tag, .ptr_add, .slice_elem_ptr, .add, .sub, .bit_or, .cond_br, .br, .unreach, .dbg_empty_stmt => true,
         // The expansion's own control-flow containers are void: a value-carrying one would take a
@@ -5679,7 +5681,7 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass: synthesize z_br (static direct jump; void result; id carried by the ZBr
+    // z-pass: append z_br (static direct jump; void result; id carried by the ZBr
     // payload).
     fn appendZBr(writer: *LowerWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try writer.sema.addExtra(Air.ZBr{ .id = id });
@@ -5689,7 +5691,7 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass: synthesize z_condbr (static conditional direct jump; operand = cond;
+    // z-pass: append z_condbr (static conditional direct jump; operand = cond;
     // targets carried by the ZCondBr payload).
     fn appendZCondBr(
         writer: *LowerWriter,
@@ -5704,7 +5706,7 @@ const LowerWriter = struct {
         } } });
     }
 
-    /// Synthesize cond_br (branch bodies need exclusive extra; re-entry arms always end
+    /// Append cond_br (branch bodies need exclusive extra; re-entry arms always end
     /// with br to converge, a structural requirement).
     fn appendCondBr(
         writer: *LowerWriter,
@@ -6037,7 +6039,7 @@ const OrderWalk = struct {
     }
 
     /// Whether an instruction is a member of any surveyed body. The walk records what it visits, so
-    /// this tells a coverage miss apart from an instruction the lowering synthesized: a stand-in is
+    /// this tells a coverage miss apart from an instruction the lowering built: a stand-in is
     /// appended to the AIR but belongs to no body, and the parking stores are exactly those.
     fn isBodyMember(self: *const OrderWalk, inst: Air.Inst.Index) bool {
         for (self.survey.bodies.items, 0..) |_, body_id| {
@@ -6163,7 +6165,7 @@ fn countReads(sema: *Sema, def: Air.Inst.Index, decline: *DeclineReason) Zcu.Sem
     return count;
 }
 
-/// Name the site when a synthesized store hands an `alloc` address to a slot. A local's address
+/// Name the site when a store the pass inserts hands an `alloc` address to a slot. A local's address
 /// is frame storage in its own right, so the redirect never touches the `alloc` itself; storing
 /// that address again would keep an operand the body never lays down.
 fn noteAllocStore(sema: *Sema, rhs: Air.Inst.Ref, site: []const u8) void {
@@ -7826,7 +7828,7 @@ const Emitter = struct {
             try arg_body.appendSlice(self.gpa, &.{ param_ptr, param_load });
             try call_args.append(self.gpa, param_load.toRef());
         }
-        const call = try synthesizeChildCall(
+        const call = try appendChildCall(
             self.pt,
             self.sema,
             &self.writer,
@@ -8910,8 +8912,8 @@ fn verifyEmittedBody(
                     });
                     // A store names two operands and the walker may read only one of them, so the
                     // shape it was handed has to be on the record: a low AIR index is a source
-                    // instruction, one past the end of the body at plan time is synthesized
-                    // material that captured an operand before the redirect ran.
+                    // instruction, one past the end of the body at plan time is material the pass
+                    // built that captured an operand before the redirect ran.
                     switch (tagOf(sema, inst)) {
                         .store, .store_safe => {
                             const bin = dataOf(sema, inst).bin_op;
@@ -9208,7 +9210,7 @@ fn planBegin(
 /// (the pc type, the site list, the spill set); the rest of the frame's inputs -- locals, station
 /// results, value containers, resume values, loop-switch operands -- are collected once and never
 /// re-collected, so what keeps them valid is that the expansion appends nothing able to feed one (see
-/// `spawnSynthesisTag`). A difference means the body would disagree with the allocation a caller
+/// `spawnExpansionTag`). A difference means the body would disagree with the allocation a caller
 /// already sized from that frame, so the check aborts rather than emitting it.
 ///
 /// The spill set is the whole of what the rebuild must re-ask about slots: the rebuild carries the
@@ -9297,8 +9299,8 @@ const LayoutSignature = struct {
             // re-collected, so this is what proves they cannot have changed: nothing able to feed one
             // was appended. A value-carrying container or an `alloc` here would take a slot the
             // published frame does not have.
-            if (!spawnSynthesisTag(sema, inst)) {
-                ice("spawn expansion synthesized {s}, which the published frame was not sized for", .{
+            if (!spawnExpansionTag(sema, inst)) {
+                ice("spawn expansion built {s}, which the published frame was not sized for", .{
                     @tagName(tagOf(sema, inst)),
                 });
             }
@@ -9307,7 +9309,7 @@ const LayoutSignature = struct {
             // Every tag above is one this walk reads, so an abstention means the walk regressed -- and
             // an instruction it skips is a stack-tier read the scan below never sees.
             if (!outcome.ok) {
-                ice("spawn expansion synthesized a {s} instruction the operand walk does not read", .{
+                ice("spawn expansion built a {s} instruction the operand walk does not read", .{
                     @tagName(tagOf(sema, inst)),
                 });
             }
@@ -10071,7 +10073,7 @@ const BodyPrologue = struct {
     /// declines unknown tags (`z_label` among them) and the replacement refs have to dominate every
     /// reader.
     fn rewriteStorage(self: *BodyPrologue) Zcu.SemaError!bool {
-        // The body as it stood before any of this material existed. A synthesized slot pointer or
+        // The body as it stood before any of this material existed. A slot pointer the pass built, or
         // load carries no function-level value, so only the original instructions can hold a
         // reference that needs redirecting -- and reading the count once keeps each rewrite linear
         // in the body instead of in what the rewrites themselves append.
@@ -10484,7 +10486,7 @@ fn emitPlan(
     // `extra` pointer (`getMainBody`), and every instruction read takes a fresh `airViewOf(sema)`.
     const view = airViewOf(sema);
     // The body length before this pass appends anything: an AIR index at or past it names
-    // material this pass synthesized, which is what tells a missed redirect from a late one.
+    // material this pass built, which is what tells a missed redirect from a late one.
     const entry_air_len = sema.air_instructions.len;
     log.debug("plan func={} air_len={}", .{ func_index, entry_air_len });
 
@@ -10577,10 +10579,10 @@ fn emitPlan(
 
     // ---- Mutation point ----
     const base_refs = try BaseRefs.derive(pt, actor_ty, run.plan.pc_ty);
-    // The emitter's own synthesis starts here, not the first mutation of the AIR: the try stand-ins
+    // The emitter's own appends start here, not the first mutation of the AIR: the try stand-ins
     // above already grew it, and `@task` was rewritten in place before that. What this half reads it
     // reads by index -- the copied body list and fresh views -- and the writer's appends below are
-    // only visible through the latter. A synthesized instruction -- a slot pointer, a stack slot for
+    // only visible through the latter. An instruction the pass built -- a slot pointer, a stack slot for
     // a station result -- is laid down by appearing in one of the body lists below.
     var writer = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;

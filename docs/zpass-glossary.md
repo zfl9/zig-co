@@ -82,7 +82,7 @@
 | deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |
 | PseudoLoc / splice | 定位伪指令所在 body 并原位改写（写回整 body） | `locatePseudoBody` / `spliceAtLoc` |
 | RefWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefWalker` |
-| hidden args | z_call 前的隐藏实参区（`z_hidden_param_count`） | `synthesizeChildCall` |
+| hidden args | z_call 前的隐藏实参区（`z_hidden_param_count`） | `appendChildCall` |
 | shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `Survey`；论证与四实现对照见 `docs/discussions/2026-09-14-uniform-lowering-study.md` |
 
 ## 历史代号（已退役，2026-09-28 起不再解码）

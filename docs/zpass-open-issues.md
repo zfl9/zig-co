@@ -142,9 +142,17 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `711219edad6dd839e12d5633b8fe8ed992815033f68710ffdff331eecd7ae9fa`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-27 D181：`synthesize` 词族从自有源码清除（子调用构造函数改 `appendChildCall`，与
+`appendCall` 同族；spawn 展开白名单改 `spawnExpansionTag`；drive 序列累加器改名 `sequence`；35 处注释 ＋ 3 条诊断文本改 build/append 动词；allowlist pin 同步）。自有 6 文件
+`grep -i synthesi` 0 命中，残留 13 处为上游原文（基线比对）。build OK、抽样
+**113/113**、`run-reject.sh` **rc=0**（70/70 ＋ 26 闸）。全量四腿未重跑（无逻辑改动）。
+（前一条水线 `d9655194…`，D180。）
+
 指纹 `d965519410ff0d9ab5e68f5a377cf59480a79363cd2f1ac4f9a0089420420933`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-2026-10-27 D180 措辞清理（改名 `compChildCall`→`synthesizeChildCall` ＋ 8 处注释 ＋
+2026-10-27 D180 措辞清理（子调用构造函数改名，见 D180／D181 ＋ 8 处注释 ＋
 port checklist §3 重写，无逻辑改动）：build OK、抽样 **113/113**（`zcall spawn drain cancel`）、
 `run-reject.sh` **rc=0**（70/70 ＋ 26 闸，含被改名触发的 `check-section-map.sh` 已同步）。
 全量四腿未重跑（用户裁定：无逻辑改动）。
@@ -423,7 +431,7 @@ switch 臂（124 行：收集每个 case 的体/项/区间五张表 → 按源�
 绿（`pseudo residue check: OK`、`guards=30/25/0/5`、`air data … arms=195`、`source doc refs 0 over 171`）。
 同一笔把覆盖表 U38 的区间从 8900–9495 更正为 8900–**9504**（文件实际行数）。
 **2026-10-22（`de1210b8…`，D63）**：`LayoutSignature.verify` 的五条自比换掉——它们把 capture 的 dup 与同一批
-调用方数组比，恒真；代之以 `spawnSynthesisTag` 白名单，对 `[capture_len, air_len)` 的每条指令要求"一次展开会
+调用方数组比，恒真；代之以 `spawnExpansionTag` 白名单，对 `[capture_len, air_len)` 的每条指令要求"一次展开会
 合成的东西"，否定即 ICE。这是**行为面可变**的自检改动（不是纯注释）：错误改上抛、弃权改 ICE，所以四条腿全量
 重测：正例 **557/557**、拒降 **63/63 ＋ 18 闸**（`pseudo residue OK`、`guards=30/25/0/5`、
 `air data … arms=195`、`source doc refs 0 over 171`）、单元 **69/69**、探针 **8/8**；另有一次性变异验证（多

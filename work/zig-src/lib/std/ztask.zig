@@ -1,6 +1,6 @@
 //! Task header type of the z coroutine runtime.
 //!
-//! `@Task()` is synthesized by Sema instantiating this file's `Task` generic per the
+//! `@Task()` is built by Sema instantiating this file's `Task` generic per the
 //! root `ZTaskContext`.
 //! Single shape only: only `*@Task()` (erased); no value types, no variants. The frame
 //! trails the head in one allocation: `@spawn` allocates `alignForward(head_size,
@@ -44,7 +44,7 @@ pub const ActorRet = enum {
     done,
 };
 
-/// Template from which the compiler synthesizes `@Task()`. All params instantiated by
+/// Template from which the compiler builds `@Task()`. All params instantiated by
 /// Sema from `ZTaskContext`:
 /// * `Context`: the `ZTaskContext` body itself (empty struct when undeclared)
 /// * `Result`: `ZTaskContext.Result` (root result type; spawn target return check)
@@ -75,7 +75,7 @@ pub fn Task(
         /// body needs no store and gets none.
         ctx: Context,
         /// Drive entry (z-pass reserved): erased address of the root actor. `@spawn` writes
-        /// it, the drive synthesis loads it, so the task carries its own identity and a
+        /// it, the drive build loads it, so the task carries its own identity and a
         /// driver needs no spawn chain in scope. A hand-written literal missing it is a
         /// compile error of its own (no default declared).
         entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet,

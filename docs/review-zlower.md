@@ -7108,7 +7108,8 @@ child"这一结构差异**。证据：
 
 **处置（2026-10-27，用户批准清理）**：
 
-1. `compChildCall` → `synthesizeChildCall`（`rename-identifiers.py`，声明＋调用共 2 处）；段头改
+1. `compChildCall` → `synthesizeChildCall`（`rename-identifiers.py`，声明＋调用共 2 处；**该名在 D181
+   再改为 `appendChildCall`**，理由见 D181 的动词家族对照）；段头改
    "Child call and union helpers"。
 2. 上表 8 处注释重写；`Zcu.zig:191` 的 "compositor child frames" 改 "child frames"；
    `zpass-glossary.md` 两行（hidden args 锚点改新名、prologue 锚点去 "leaf/comp"）。
@@ -7132,3 +7133,50 @@ python3 work/tools/rename-identifiers.py --verify-sweep compChildCall \
 **验证**（用户裁定：无逻辑改动 ⇒ build ＋ 抽样即可）：build OK；抽样 **113/113**
 （`zcall spawn drain cancel`）；`run-reject.sh` **rc=0**（70/70 ＋ 全部闸绿）；未跑全量四腿。
 | `d9655194` | D180 | **leaf/comp 核对**：lowering 只有一条路（`ZFnRecord` 无 kind；单入口 `zLowerFnBody`；结构差异只有 child：`child_ty`/`ChildSlot`/`has_child` 均源于有无 `z_call`）；`leaf` 标识符 0 处（`\bcomp\b` 35 处：31 处 `zcu.comp`、4 处注释）。残留：标识符 `compChildCall`、8 处注释（含已不存在的 "leaf hook"、"comp switch container"）。文档失效 1 处：`zpass-port-checklist.md` §3 的"三处 else-drop/`top_kept`"已不存在（grep 12 处，`top_kept` 0 处），应按 `non_register_tags` ＋ `check-tag-placement.py` 重写。**已清理**（`synthesizeChildCall`、8 处注释、port checklist §3 重写）；`check-section-map.sh` 当场抓到漏改的导航图（闸有牙的又一例）。build ＋ 抽样 113/113 ＋ reject rc=0 |
+
+## D181 "synthesize" 一词从代码里清除：命名要落在动词家族上，不落在来源描述上 · 改名 ＋ 注释重写 · 低危
+
+起因：D180 把 `compChildCall` 改成了 `synthesizeChildCall`，用户问"这个词是否足够好"。核对后判定**不够好**，
+理由有三条，第二条是决定性的：
+
+1. **同文件同动作已有两个动词**：`LowerWriter.appendCall`（通用单条 `.call`）与本函数（子调用＋隐藏
+   三件套）。一个 `append`、一个 `synthesize`，读者会以为它们分属两个阶段。
+2. **`synthesize` 在本文件里是"来源属性"，不是"构造动作"**：注释里的 "a synthesized instruction" 指
+   "源码里没有、pass 造出来的"，用来修饰**产物**；把它用作"造一条指令"的动词，等于让名字承担注释的活。
+   上游 Zig 本身几乎不用这个词（`src/` 里除 z 注释只有 clang 的一个 flag 名）。
+3. **跨编译器惯例**：构造 IR 的主流动词是 create／build／emit／lower —— LLVM `IRBuilder::CreateCall`、
+   `TargetLowering::LowerCall`；Clang `CodeGenFunction::EmitCall`；GCC `build_call_expr`／`gimplify_call_expr`／
+   `expand_call`；rustc `lower_call`／`Builder::call`；Swift `emitApply`／`createApply`；Cranelift
+   `InstBuilder::call`；Go `walkCall`／`ssagen.(*state).call`。"synthesize" 在各家多用于**产物**
+   （synthesized conformance／impl），不作构造动词。
+
+落点：**`appendChildCall`** —— 与 `appendCall`／`appendFieldPtr`／`appendStore` 同族（单条 AIR），
+`Child` 一词承担与 `appendCall` 的差异（隐藏三件套）。次选 `emitChildCall`（与 `emit*` 同族，但与已有的
+`emitChild`＝发射**子体**易混）；`buildChildCall` 跨编译器最熟但本文件没有 `build` 动词，等于新造约定。
+
+**"代码里不再出现 synthesize"** 的执行范围（用户要求）：我们拥有的源码 —— `z_lower.zig`、`Air.zig`、
+`Sema.zig`、`Zcu.zig`、`codegen/llvm.zig`、`lib/std/ztask.zig`。第一轮只查了动词原形
+（`grep synthesiz`），漏掉大写开头与名词族；补查 `grep -i synthesi` 后又清掉 `Synthesis`／`synthesis`
+（decode／synthesis 两半 → decode／**emit** 两半）与标识符 `spawnSynthesisTag`。
+
+残留 **13 处全部是上游原文**，用 `.git-official` 基线逐文件比对证明（同文件计数相同、内容未动）：
+`link/Wasm.zig`×1、`link/Wasm/Flush.zig`×1、`link/MachO/InternalObject.zig`×2、`link/MachO/Object.zig`×4、
+`arch/sparc64/CodeGen.zig`×4、`clang_options_data.zig`×1。
+
+具体改动：
+
+| 类别 | 数量 | 例 |
+|---|---|---|
+| 标识符 | 2 | `synthesizeChildCall` → `appendChildCall`（2 处）；`spawnSynthesisTag` → `spawnExpansionTag`（3 处） |
+| 局部变量 | 12 | drive 序列累加器 `synthesized` → `sequence`（`emitDriveSequence`／`expandResumeOne`／`expandCancelOne`） |
+| 注释 | 35 | "synthesized z_call" → "z_call … added by the front end"；"hand-synthesized" → "built by hand"；"synthesized store" → "store the pass inserts"；"synthesis half" → "emit half"；"Synthesize drive" → "Build the drive" 等 |
+| 诊断/ice 文本 | 3 | `failed to synthesize @Task() type` → `failed to build …`；两条 spawn 断言改 `built` |
+| 工具 | 1 | `guard-coverage-allowlist.txt` 的 pin 文本随消息同步（否则守卫覆盖门会以"未覆盖"报错） |
+
+**验证**：`grep -rni synthesi` 在上述 6 个自有文件 **0 命中**；其余 13 处经基线比对为上游原文。
+build OK；抽样 **113/113**（`zcall spawn drain cancel`）；`run-reject.sh` **rc=0**（70/70 ＋ 26 闸，
+含被消息改名牵动的 `check-guard-coverage.sh`）。
+
+**教训**：改名要问"这个名字属于哪一个动词家族"，而不只是"它是否描述了这件事"。`synthesize` 描述的是
+**来源**，`append` 描述的是**动作**；函数名该说动作。
+| `711219ed` | D181 | **`synthesize` 词族从自有源码清除（D180 的命名复议）**：`synthesizeChildCall` → `appendChildCall`（与 `appendCall` 同族）；`spawnSynthesisTag` → `spawnExpansionTag`；12 个 `synthesized` 局部变量 → `sequence`；35 处注释（含 decode／synthesis → decode／emit 两半）＋ 3 条诊断/ice 文本改为 build/append 动词；allowlist pin 与 `zpass-open-issues` 的活锚点同步。跨编译器对照：create/build/emit/lower 是构造 IR 的主流动词，synthesize 只描述产物。验证：`grep -i synthesi` 在 6 个自有文件 0 命中，残留 13 处经 `.git-official` 比对为上游原文；build ＋ 抽样 113/113 ＋ reject rc=0 |

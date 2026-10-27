@@ -7262,7 +7262,7 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     task_args_buf[2] = Air.internedToRef(resume_ty.toIntern());
     const task_ref = try sema.analyzeCall(block, task_fn_ref, task_fn_ty, src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &task_args_buf } }, null, .call);
     const task_val = try sema.resolveValue(task_ref) orelse
-        return sema.fail(block, src, "failed to synthesize @Task() type", .{});
+        return sema.fail(block, src, "failed to build @Task() type", .{});
     const task_ty = task_val.toType();
     try sema.declareDependency(.{ .interned = task_ty.toIntern() });
 
@@ -7683,7 +7683,7 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 }
 
 /// z-pass: target type-values of `@resume/@cancel` args (ResumeArg, for AstGen rl
-/// analysis of args). Pure type synthesis, no runtime semantics; comptime admitted
+/// analysis of args). Pure type construction, no runtime semantics; comptime admitted
 /// (type-bit computation always legal).
 fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
@@ -7730,7 +7730,7 @@ fn zirZCtxInitArgsTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
 }
 
 /// z-pass: `@Task()` -> task type-value (the type of *@Task(), for driver-side
-/// annotations). Pure type synthesis (instantiating std.ztask.Task, no runtime
+/// annotations). Pure type construction (instantiating std.ztask.Task, no runtime
 /// semantics), admitted at comptime/type bits (function signature annotations go through
 /// comptime type analysis; banning here would leave driver code typeless).
 fn zirZTaskTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
@@ -7783,7 +7783,7 @@ fn zirZResumeCancel(
 /// becomes `.z_call` for pass expansion. callee must be a z_fn (type-bit decision,
 /// function pointers covered the same); banned inside comptime.
 /// z-pass: record the z_call edge caller -> callee and reject a call that closes a cycle.
-/// The synthesized frame embeds the frame of every z_call target, so a cycle
+/// The frame the pass builds embeds the frame of every z_call target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type. The pass meets that
 /// shape through its expansion re-entry guard, but it can only decline silently and leave
 /// the user with the generic pseudo-instruction backstop at codegen; recording the edges here catches
@@ -7865,7 +7865,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     const args_info = site.args_info;
 
     // z-pass: a z_fn that z_calls itself (directly or through other z_fns) would make the
-    // synthesized frame embed its own frame. Diagnose the cycle at this call site.
+    // frame the pass builds embed its own frame. Diagnose the cycle at this call site.
     if (try sema.resolveValue(func)) |callee_val| {
         switch (zcu.intern_pool.indexToKey(callee_val.toIntern())) {
             .func => try zCallRecordEdge(sema, block, site.callee_src, callee_val.toIntern()),

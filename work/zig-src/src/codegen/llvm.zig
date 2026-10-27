@@ -2336,8 +2336,8 @@ pub const Object = struct {
                                 // Only a tuple whose zero-bit field has no comptime value reaches
                                 // this point. An ordinary `[0]T` field carries `.{}` as its value
                                 // and takes the `field_val != .none` road above, which has no layout
-                                // effect; the tuples that land here are synthesized, which is why no
-                                // plain Zig source can be written to exercise it.
+                                // effect; the tuples that land here are built by the compiler, which is
+                                // why no plain Zig source can be written to exercise it.
                                 offset = field_align.forward(offset);
                                 continue;
                             }
@@ -5214,7 +5214,7 @@ pub const FuncGen = struct {
                 // same-body z_label, which must continue (an upstream-style return would
                 // exit genBody skipping everything, leaving the follower label blocks empty
                 // -> broken module). With no followers, return (the block is already
-                // terminated). Nothing but a synthesized label may follow, which is what
+                // terminated). Nothing but a label the pass inserts may follow, which is what
                 // zTerminatorFollowedByLabel asserts.
                 .z_br             => {
                     try self.airZBr(inst);
@@ -6164,7 +6164,7 @@ pub const FuncGen = struct {
     }
 
     /// z-pass terminator contract, enforced for z_fn bodies alone. Upstream returns the moment a
-    /// terminator is emitted; the pass lays synthesized work down behind `z_label` blocks, so a
+    /// terminator is emitted; the pass lays its own work down behind `z_label` blocks, so a
     /// terminator in a z_fn body may be followed by a same-body `z_label` and `genBody` must
     /// continue past it. A plain function never receives that layout, so it keeps upstream's silent
     /// stop and is not inspected at all; inside a z_fn, any other follower is a lowering bug and
