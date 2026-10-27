@@ -5,9 +5,9 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-// The callee is declared after its caller. Declaration order is not supposed to matter, and the
-// site decode depends on the child's frame type having been registered by the child's own
-// lowering, so this probe pins that the analysis order, not the source order, is what supplies it.
+// The callee is declared after its caller. Declaration order must not matter, and the site decode
+// depends on the child's frame type having been registered by the child's own lowering, so this pins
+// that the analysis order, not the source order, supplies it.
 z_fn worker() u32 {
     const r = z_call leaf(3);
     return r;

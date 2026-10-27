@@ -21,11 +21,7 @@ Shape probes (each header states its expected result or rejection):
 
 | file | purpose |
 |---|---|
-| `resume-in-catch-body.zig` | drive from a catch body |
-| `resume-in-if-arm.zig` | drive from an `if` arm |
-| `spawn-in-if-arm.zig` | spawn from an `if` arm |
 | `void-switch-plain.zig` | upstream control for the zero-width `loop_switch_br` operand |
-| `zcall-child-declared-later.zig` | child declared after the call site |
 
 `multi-module-context/` is not run-probe runnable: the engine compiles one file per case, so the
 two-module control is run directly from the repository root:
