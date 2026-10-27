@@ -33,7 +33,7 @@
 
 > ★ = 长期档（跨会话引用）；其余为工具性/流程性档。
 >
-> **冻结/重定向**：`review-report.md` 已移入 `docs/archive/2026-10-18-review-report.md`；根目录同名文件只保留重定向说明。
+> **冻结**：早期 review 报告已移入 `docs/archive/2026-10-18-review-report.md`。
 > 历史 `sessions/`、`discussions/`、`archive/` 不在此表；需要时用 `ls` / `grep` / `git log` 检索。
 
 ## 参考材料（`ref/`，非文档）
