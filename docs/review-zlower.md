@@ -6904,3 +6904,41 @@ D163 初版按提案 §4.2 把 `-O4` 改写成 `-O3`（理由"避免每次 depre
 | `afc2e802` | D172 | **三个上游文件的注释普查：1 个发现**。范围先量后定：`Zcu.zig` 4,923 行/820 注释、`Air/Liveness.zig` 2,080/159、`Air/Legalize.zig` 2,925/153，共 46 个 ≥5 行块；对上游基线 `e4cbd752` 的足迹是 **+154/−0**（纯新增，未改任何上游行）⇒ 普查对象锁定这 154 行（978 行上游注释不是本仓责任）。**机械筛（五维中的三维）**：backtick 失效引用 13 条**全为假阳性**——`b`、`x`、`b.instructions`、`a.extra` 是参数名；冗余 0；计数陈述 22 条均为自然语言（如 `one of the inputs`），非结构断言。**逐行核对通过**：① 注释反复依赖的前提“analysis runs every job as `PerThread.Id.main`”成立——`processOneJob` 全仓唯一调用点在 `performAllTheWork` 主循环（`Compilation.zig:5017`），而 `workerUpdateFile` 虽在 thread pool 上跑并 `activate(@enumFromInt(tid))`，只做 AstGen 不跑 Sema；② `z_ctx_validated` 称“the three readers are semantic assertions” **准确**（`z_lower.zig:688/1442/5272`）；③ `assertSafetyTagLayout` 的“two probes use different fields”与代码一致（`pl_node` vs `pl_tok`）。**发现**：`Air/Legalize.zig` 的 `legalizeBody` 把 9 个 tag 收进一个 `=> {}` 臂，两行注释分别解释了residue（6 个）与 `z_br`/`z_condbr`，**`z_label` 两类都不属于**——它既不是被 pass 展开的 pseudo，也不是 terminator。改为按 `Air.zig` 已有的两个谓词命名两类（`Air.isZResidueTag` / `Air.isZPlantedTag`），读者可据此 grep；判据来自 `Air.zig:1919/1927`。**查证为合理的重复**：`Air/Liveness.zig` 同一段 4 行注释出现两次（L688 `analyzeInst`、L990 另一函数），两个函数各自需要，读者可能只读其中一处，故保留而非改成交叉引用 |
 | 无代码改动 | D173 | **其余 36 个上游侵入文件的注释：0 个新发现**。范围：对基线 `e4cbd752` 全仓 **39 文件 / +3,760 / −142**；其中我们新增的注释行 **1,140 行**（`Sema.zig` 444、`codegen/llvm.zig` 160、`AstGen.zig` 114、`Air.zig` 103、`Zir.zig` 66，五个文件占 78%）。**方法（三层，不是逐行）**：① 机械筛三维（backtick 失效引用 21 条／冗余 6 条／计数陈述）——失效引用**全为假阳性**，是泛型占位符（`T`/`A`/`B`/`S`/`N`）、参数（`a`/`b`/`r`）、语法标记（`_`）、slice sentinel（`s`）；冗余 6 条里 4 条是 TODO 或探针把代码行当注释，其余是上游注释不在范围内。② **最易腐烂的三类声明逐条核**（这是本轮的主体）：**结构数字** —— `llvm.zig` “three no-return arms ... the other two being `br` and `repeat`” **准确**（`br`/`repeat`/`switch_dispatch` 直接 return，`cond_br`/`switch_br`/`loop_switch_br`/`loop` 四处调用 `zTerminatorFollowedByLabel`）；`Air.zig` “the LLVM backend ... gives the three planted tags real arms” **准确**（`.z_label` L5273、`.z_br` L5219、`.z_condbr` L5224 各有臂）；`Sema.zig` “three layers (zirCall, zirBuiltinCall, analyzeCall)” **准确**（三个函数都在）；`Zcu.zig` “the three readers are semantic assertions” **准确**（`z_lower.zig:688/1442/5272`）。**跨文件符号** —— `Block.wantSafety`/`Block.wantSafeTypes` 都在（`Sema.zig:546/550`）、`resolved_ret_ty` 确在 `analyzeCall` 内（L8913）、`std.ztask.ActorRet` 变体序 `yielded`=0/`done`=1 与注释一致、`Air.isZResidueTag`（6 个）与 `Air.isZPlantedTag`（3 个）如注释所述分工。**时间性声明** —— 全仓仅 7 条含 `today`/`currently`，其中 5 条依赖同一前提“analysis runs every job as `PerThread.Id.main`”；该前提**实测成立**：`processOneJob` 全仓唯一调用点在 `performAllTheWork` 主循环（`Compilation.zig:5017`），而 `workerUpdateFile` 虽在 thread pool 上跑并 `activate(@enumFromInt(tid))`，只做 AstGen 不跑 Sema。`build.zig` 的“only `-Donly-c` turns it off”与 `orelse !only_c` 一致。③ 大文件**首行扫描**（887 行 / 78%）确认每条注释都在讲机制而非复述代码。**覆盖边界（诚实）**：不是逐行读完 1,140 行，而是“结构化核对 ＋ 可腐烂声明逐条核 ＋ 全量首行扫描”；剩余约 250 行小文件注释只经过机械筛与首行扫描 |
 | `333ce50f` | D174 | **`AllocDemote.later_segment` 改名 `different_segment`：名字比判据窄**。触发点是从外面读这段代码时被误导：判据写的是 `if (user_seg != alloc_seg)`，而理由是 `later_segment` —— **不等**，不是**更晚**。在发射顺序里 container 的 child body 先于其后的成员落位，所以 `user_seg < alloc_seg` 是真实形状（那时日志写 `later_segment`，而 use 在**更早**的段）；保守方向没错，但读日志的人会以为只有更晚的段才降级。**改动**：变体名（3 处：声明 ＋ `first` 赋值 ＋ `fired.insert`）＋ 变体 doc 写明 `an inequality, not an order test` 并解释 child body 的先落位。**活文档同步**（AGENTS.md：改名要扫全仓，只有 dated snapshot 豁免）：`docs/review-zlower.md` ×2（`.local` 兜底描述、七变体清单）、`docs/zpass-final.md`（**规格契约** 读它的指令与它同段，否则 …）、`docs/zpass-perf-baseline.md`（理由分布读数行）—— 后者的**数值仍是当时测得的**，只有名字同步。**冻结豁免**：`docs/sessions/**` 6 个文件保留旧名（dated snapshot，AGENTS.md 明文豁免）。**工具**：`work/tools/rename-identifiers.py`，需 `--allow-undeclared` —— 它的声明检查只认 `fn`/`const`/`var`，enum 变体是裸标识符加逗号，不在其内；这是工具的能力边界而非纪律松动，故用 grep 补上声明存在性的证明（L6524 声明、L6615/6616 使用 = 3 处，与工具报的 3 处一致）。**安全性先查后改**：`reason=` 名字不被任何门读取（`check-carrier-reach.py` 只用 `loop_carried`）、`frame-bytes-census.py` 的 `DEMOTE_RE` 是 `reason=(\w+)` **通配**抓取 ⇒ 改名自适应。**验证**：`--verify-sweep later_segment --except docs/sessions/` ⇒ `OK 21260 files`；`fmt --check` ＋ `ast-check` 通过；水线 `333ce50f7461574edd23fda1b043599ab7e249ebcd9890157d7c9c4c4ddcb66e`；四腿 **558/558** ＋ **70/70 ＋ 26 闸** ＋ 70/70 ＋ 12 探针 ＋ 1 例文档化崩溃 |
+
+## D175 门的牙：13 道没有红路径实证的闸，逐个用污染输入证明会红 · 一次性审计 · 无语义改动
+
+动机：D171 的自检发现 26 道闸里有 13 道只有"绿过"，没有"被观测到红过"的证据 —— 而绿不
+区分"读代码的检查"与"总返回成功的检查"。方法：每道闸污染**一个**输入，要求 ① 退出码非零
+② 报文点到**预期规则**（不是崩溃/无关错），然后把输入还原；全程不碰源码语义，指纹
+`333ce50f…` 不变。
+
+四类注入路径（闸对输入的开放程度不同）：路径参数（`audit-borrows.py`、两个 lockstep 闸、
+`--file`/`--glossary`/`--root`）、临时根目录（两个 doc 闸）、日志目录（两个诊断闸）、就地植入后还原
+（ZON fixtures，闸自己定位路径）。
+
+| 闸 | 污染 | 观测到的报文 |
+|---|---|---|
+| `audit-borrows.py` | 追加 `const stolen_handle = body_handle.get();` | `bound_get CHECK! line@… bound get() result` |
+| `check-air-data-lockstep.py` | `.alloc` 覆盖行 `"ty"` → `"bin_op"` | `alloc: table says bin_op, Air.zig documents ty`（并 `override says …`） |
+| `check-walk-lockstep.py` | `.atomic_load` 臂读成 `.reduce` | `atomic_load: visit reads reduce, liveness reads atomic_load` |
+| `check-body-container-lockstep.py` | `container_tags` 去掉 `.dbg_inline_block` | `container_tags is missing containers the walk knows: dbg_inline_block` |
+| `check-tag-placement.py` | `non_register_tags` 加 `.breakpoint` | `non_register_tags members with no arm in emitBody: breakpoint` |
+| `check-zir-data-lockstep.py` | `FieldEnum` 删 `pl_node` | `Data/FieldEnum are not in lockstep (25 fields, 24 members)` |
+| `check-glossary-anchors.py` | 锚点 `emitDriveSequence` → `…Gone` | `stale anchor: emitDriveSequenceGone` |
+| `check-ir-verifier.sh` | `assertions_on` → `false` | `ir verifier: FAIL -- the flag is set to false somewhere …` |
+| `check-source-doc-refs.py` | 临时根里注释写 `docs/design.md` | `doc reference in source: …/planted.zig:1: design.md` |
+| `check-spec-refs.py` | 正例目录里种 `// spec 5.2` | `new spec reference: tests/zz-teeth-spec-ref.zig spec 5.2 (line 1)` |
+| `check-zon-z-keywords.sh` | 负例 fixture 换成正例内容 | `zon-z-call.zon: expected a refusal, exit 0` |
+| `check-reject-annotations.sh` | 真实 reject 日志删掉 `error:` 行 | `annotation check: FAIL … matched=0 mismatch=1` |
+| `check-duplicate-diagnostics.sh` | 真实日志里把同一 `error:` 行再印一次 | `duplicate diagnostics check: FAIL  duplicate(s)=1 over 1 log(s)` |
+
+**读数**：13/13 都在污染后红，且报文点名预期规则（无一是崩溃或无关错）。此后输入全部还原，
+`git status` 干净。
+
+**固化为工具**：`work/tools/gate-teeth-sweep.sh`（不进 `run-reject.sh`，理由写在头注释里：每个
+case 依赖它守住的那行源码，行移动就要跟着改 —— 这个成本属于审计，不属于矩阵）。没有
+`work/log/run-reject` 时两个日志闸 **skip 并报 skip**，不伪装成 pass。
+
+**边界**：这是"闸会对它声称的输入响"的证据，不是"闸覆盖完整"的证据；后者由各闸自己的盲区小节
+（`check-spec-refs.py`、`check-source-doc-refs.py`、`check-glossary-anchors.py` 等）声明。
+| `333ce50f` | D175 | **13 道闸的牙逐个实测**：污染一个输入 ⇒ 要求非零退出 ＋ 报文点到预期规则 ⇒ 还原。13/13 红且指名（`bound_get`／`alloc: table says bin_op…`／`atomic_load: visit reads reduce…`／`container_tags is missing…`／`non_register_tags members with no arm…`／`(25 fields, 24 members)`／`stale anchor: emitDriveSequenceGone`／`ir verifier: FAIL -- the flag is set to false`／`doc reference in source`／`new spec reference`／`expected a refusal, exit 0`／`matched=0 mismatch=1`／`duplicate(s)=1`）。输入全部还原、`git status` 干净、指纹不变。固化为 `work/tools/gate-teeth-sweep.sh`（手动，不进矩阵：case 依赖被守的那行源码，行移动需同步改） |

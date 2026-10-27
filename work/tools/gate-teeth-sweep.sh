@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# gate-teeth-sweep.sh -- show that the source-reading gates go red when their input is doctored.
+#
+# A gate nobody has watched fail is a gate only in name. Most gates in this directory are wired into
+# `run-reject.sh` and are exercised on every run, but "the tree is green" never distinguishes a check
+# that reads from one that returns success, and the self-audit recorded a batch whose red path had no
+# evidence. This tool re-establishes that evidence on demand: for each gate it doctors one input,
+# requires a non-zero exit *and* the specific wording, and reverts.
+#
+# Not a gate itself, and deliberately not wired into `run-reject.sh`: every case depends on an exact
+# line of the source it guards, so the mutations need updating whenever that line moves. That cost
+# belongs to an audit, not to the matrix. Run it after touching a gate, or when a gate is added.
+#
+# Four routes, because the gates differ in what they let the caller override:
+#   * a path argument (`audit-borrows.py`, the two lockstep gates, `--file`/`--glossary`/`--root`);
+#   * a scratch root for the two doc gates;
+#   * a log directory for the two diagnostics gates (needs a prior `./work/run-reject.sh`);
+#   * in-place planting with a revert for the zon fixtures, which the gate locates itself.
+#
+# Requires `./zig` (the zon case compiles fixtures). Usage: ./work/tools/gate-teeth-sweep.sh
+set -uo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+TOOLS="$SCRIPT_DIR"
+set -uo pipefail
+ROOT=/root/zig-co
+T="$ROOT/work/tmp/gate-teeth-sweep"
+pass=0
+fail=0
+skip=0
+
+prepare() { rm -rf "$T/$1"; mkdir -p "$T/$1"; }
+
+# expect_red <case> <regex> <command...>
+expect_red() {
+    local name="$1" want="$2"
+    shift 2
+    local log="$T/$name.out"
+    "$@" >"$log" 2>&1
+    local rc=$?
+    if [ "$rc" -eq 0 ]; then
+        echo "SWEEP FAIL $name: exited 0, expected red"
+        fail=$((fail + 1))
+        return
+    fi
+    if ! grep -qE "$want" "$log"; then
+        echo "SWEEP FAIL $name: red but did not name '$want'"
+        head -4 "$log" | sed 's/^/    /'
+        fail=$((fail + 1))
+        return
+    fi
+    echo "SWEEP PASS $name: rc=$rc named /$want/"
+    pass=$((pass + 1))
+}
+
+# 1. audit-borrows: a bound .get() result.
+prepare borrow
+cp "$ROOT/work/zig-src/src/z_lower.zig" "$T/borrow/z_lower.zig"
+printf '\nconst stolen_handle = body_handle.get();\n' >>"$T/borrow/z_lower.zig"
+expect_red borrow 'bound_get CHECK' python3 "$TOOLS/audit-borrows.py" "$T/borrow/z_lower.zig"
+
+# 2. air-data lockstep: one override row names a member the write does not use.
+prepare airdata
+cp "$ROOT/work/zig-src/src/z_lower.zig" "$T/airdata/z_lower.zig"
+python3 - "$T/airdata/z_lower.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = '.{ .tag = .alloc, .member = "ty" },'
+assert t.count(old) == 1
+p.write_text(t.replace(old, '.{ .tag = .alloc, .member = "bin_op" },', 1))
+PY
+expect_red airdata 'override says' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata/z_lower.zig" "$ROOT/work/zig-src/src/Air.zig"
+
+# 3. walk lockstep: the walk reads a member liveness does not.
+prepare walk
+cp "$ROOT/work/zig-src/src/z_lower.zig" "$T/walk/z_lower.zig"
+python3 - "$T/walk/z_lower.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = ".atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),"
+assert t.count(old) == 1
+new = ".atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].reduce, ctx),"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red walk 'liveness (member|reads)' python3 "$TOOLS/check-walk-lockstep.py" \
+    "$T/walk/z_lower.zig" "$ROOT/work/zig-src/src/Air.zig" "$ROOT/work/zig-src/src/Air/Liveness.zig"
+
+# 4. body containers: a container dropped from the fallback refusal list.
+prepare body
+cp "$ROOT/work/zig-src/src/z_lower.zig" "$T/body/z_lower.zig"
+python3 - "$T/body/z_lower.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "    .switch_br, .loop_switch_br, .dbg_inline_block,\n};"
+assert t.count(old) == 1
+p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,\n};", 1))
+PY
+expect_red body 'container_tags is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
+    --file "$T/body/z_lower.zig"
+
+# 5. tag placement: a tag declared non-register with no arm of its own.
+prepare tagplace
+cp "$ROOT/work/zig-src/src/z_lower.zig" "$T/tagplace/z_lower.zig"
+python3 - "$T/tagplace/z_lower.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "const non_register_tags = [_]Air.Inst.Tag{\n"
+assert t.count(old) == 1
+p.write_text(t.replace(old, old + "    .breakpoint,\n", 1))
+PY
+expect_red tagplace 'non_register_tags members with no arm' python3 "$TOOLS/check-tag-placement.py" \
+    --file "$T/tagplace/z_lower.zig"
+
+# 6. ZIR data lockstep: a FieldEnum member removed.
+prepare zir
+cp "$ROOT/work/zig-src/lib/std/zig/Zir.zig" "$T/zir/Zir.zig"
+python3 - "$T/zir/Zir.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "            pl_node,\n"
+assert t.count(old) == 1
+p.write_text(t.replace(old, "", 1))
+PY
+expect_red zir 'not in lockstep' python3 "$TOOLS/check-zir-data-lockstep.py" "$T/zir/Zir.zig"
+
+# 7. glossary anchors: one anchor renamed to a symbol that does not exist.
+prepare gloss
+cp "$ROOT/docs/zpass-glossary.md" "$T/gloss/glossary.md"
+python3 - "$T/gloss/glossary.md" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+for candidate in ("emitDriveSequence", "spillAnalyze", "zLowerFnBody"):
+    if "`%s`" % candidate in t:
+        p.write_text(t.replace("`%s`" % candidate, "`%sGone`" % candidate, 1))
+        print("renamed anchor:", candidate)
+        break
+else:
+    raise SystemExit("no anchor to rename")
+PY
+expect_red gloss 'stale anchor' python3 "$TOOLS/check-glossary-anchors.py" --glossary "$T/gloss/glossary.md"
+
+# 8. IR verifier: the assertion flag switched off in a copy.
+prepare irv
+cp "$ROOT/work/zig-src/src/zig_llvm.cpp" "$T/irv/zig_llvm.cpp"
+python3 - "$T/irv/zig_llvm.cpp" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "static const bool assertions_on = true;"
+assert t.count(old) == 1
+p.write_text(t.replace(old, "static const bool assertions_on = false;", 1))
+PY
+expect_red irv 'FAIL' bash "$TOOLS/check-ir-verifier.sh" --file "$T/irv/zig_llvm.cpp"
+
+# 9. source doc refs: a source comment naming a doc file, in a scratch root.
+prepare docref
+mkdir -p "$T/docref/docs" "$T/docref/work/zig-src/src" "$T/docref/work/zig-src/lib/std"
+: >"$T/docref/docs/design.md"
+: >"$T/docref/work/zig-src/lib/std/ztask.zig"
+printf 'pub const zLowerFnBody = 1;\n' >"$T/docref/work/zig-src/src/z_lower.zig"
+printf '// see docs/design.md for the rule\npub const x = 1;\n' >"$T/docref/work/zig-src/src/planted.zig"
+expect_red docref 'doc reference in source' python3 "$TOOLS/check-source-doc-refs.py" --root "$T/docref"
+
+# 10. spec refs: a spec number planted in the real corpus, then reverted.
+spec_case="$ROOT/tests/zz-teeth-spec-ref.zig"
+printf '// spec 5.2\npub fn main() void {}\n' >"$spec_case"
+expect_red specref 'new spec reference' python3 "$TOOLS/check-spec-refs.py"
+rm -f "$spec_case"
+
+# 11. zon keywords: a negative fixture replaced by the positive one, then reverted.
+fx="$ROOT/work/tools/testdata/zon-z-call.zon"
+cp "$fx" "$T/zon-z-call.zon.orig"
+trap 'rm -f "$spec_case"; [ -f "$T/zon-z-call.zon.orig" ] && cp "$T/zon-z-call.zon.orig" "$fx"' EXIT
+cp "$ROOT/work/tools/testdata/zon-plain.zon" "$fx"
+expect_red zon 'FAIL' bash "$TOOLS/check-zon-z-keywords.sh"
+cp "$T/zon-z-call.zon.orig" "$fx"
+
+# 12. reject annotations: a real case log with its error line removed.
+prepare annot
+log=$(ls "$ROOT/work/log/run-reject/t_"*.log 2>/dev/null | head -1 || true)
+if [ -z "$log" ]; then
+    echo "SWEEP SKIP annot: no work/log/run-reject logs (run ./work/run-reject.sh first)"
+    skip=$((skip + 1))
+else
+cp "$log" "$T/annot/$(basename "$log")"
+python3 - "$T/annot/$(basename "$log")" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text(errors="replace").splitlines(True)
+kept = [l for l in lines if "error:" not in l]
+assert len(kept) != len(lines), "no error line in the chosen log"
+p.write_text("".join(kept))
+PY
+expect_red annot 'FAIL' bash "$TOOLS/check-reject-annotations.sh" "$T/annot"
+fi
+
+# 13. duplicate diagnostics: a real case log with its error line printed twice.
+prepare dup
+log=$(ls "$ROOT/work/log/run-reject/t_"*.log 2>/dev/null | head -1 || true)
+if [ -z "$log" ]; then
+    echo "SWEEP SKIP dup: no work/log/run-reject logs (run ./work/run-reject.sh first)"
+    skip=$((skip + 1))
+else
+cp "$log" "$T/dup/$(basename "$log")"
+python3 - "$T/dup/$(basename "$log")" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text(errors="replace").splitlines(True)
+first = next(l for l in lines if "error:" in l)
+p.write_text("".join(lines + [first]))
+PY
+expect_red dup 'duplicate diagnostics check: FAIL' bash "$TOOLS/check-duplicate-diagnostics.sh" "$T/dup"
+fi
+
+echo "sweep: pass=$pass fail=$fail skip=$skip"
+exit $((fail > 0))

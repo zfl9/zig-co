@@ -67,6 +67,9 @@ reproducible rather than becoming a claim.
 | `zlower-smell-census.py` | `[file] [--top N] [--min-jaccard F] [--width N]` | maintainability smells in one pass: size, arity, brace depth, line width, missing `///`, escape-hatch counts, and token-gram duplication: `docs/sessions/2026-10-24-zlower-smell-census.md` |
 | `census-mixed-zfn.py` | `<dir>` | what sits inside mixed z_fn bodies: `docs/discussions/2026-09-14-d1-mixing-route.md` |
 | `zcu-table-census.py` | `[--src work/zig-src/src] [--tsv]` | the writer/reader/lock matrix behind the z tables' doc comments, and the one precondition no doc stated: `docs/review-zlower.md` D120 |
+| `gate-teeth-sweep.sh` | no arguments; needs `./zig` and, for the two log gates, a prior
+`./work/run-reject.sh` | each gate's red path: one doctored input per gate, asserted on exit code
+and wording, then reverted; the 13 gates that had no recorded evidence: `docs/review-zlower.md` D175 |
 | `check-air-view-liveness.py` | `[file]` (default `z_lower.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, and cheap enough to become a gate if wanted |
 | `check-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
 | `rename-identifiers.py` | `--file F --map old=new[,old=new...]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames: word boundaries plus a round-trip proof per file, and a repository sweep that fails on any surviving occurrence, per `AGENTS.md` §6 |
