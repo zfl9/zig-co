@@ -620,14 +620,12 @@ fn appendFieldPayload(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
     return sema.addExtra(Air.StructField{ .struct_operand = operand, .field_index = field });
 }
 
-/// An enum value of `actor_ty` as an AIR ref: the actor-return comparison and the state union tag.
-/// Neither order is trusted from here -- `TaskHead.resolve` proves the state variants by name and
-/// `zGetActorRetTy` proves the two actor returns -- so a reorder fails at the head, not here.
-///
-/// The name reads as "ActorRet", while most call sites pass the state tag type; the rename is a code
-/// change and is recorded as one rather than folded into a comment fix.
-fn actorFieldRef(pt: Zcu.PerThread, actor_ty: Type, field: u32) !Air.Inst.Ref {
-    return Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, field)).toIntern());
+/// One field of the enum type `enum_ty` as an AIR ref, named by its field index. Callers need it for
+/// both enums involved: the task head's state union tag and the actor return. Neither order is
+/// trusted from here -- `TaskHead.resolve` proves the state variants by name and `zGetActorRetTy`
+/// proves the two actor returns -- so a reorder fails at the head, not here.
+fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
+    return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field)).toIntern());
 }
 
 /// Size of `ty` for this instantiation, or the failure that prevented measuring it.
@@ -821,7 +819,7 @@ fn emitTerminalSequence(
     const gpa = sema.gpa;
     const yielded_state_idx = try writer.appendSetUnionTag(
         seq.state_ptr_idx.toRef(),
-        try actorFieldRef(pt, tag_ty, z_state_yielded),
+        try enumFieldRef(pt, tag_ty, z_state_yielded),
     );
     const yield_br_idx = try writer.appendBr(seq.outer_block_idx, .void_value);
     // Outer done arm: the canceling check nests one block deep, the spawn route stores
@@ -853,11 +851,11 @@ fn emitTerminalSequence(
         );
         const canceled_state_idx = try writer.appendSetUnionTag(
             seq.state_ptr_idx.toRef(),
-            try actorFieldRef(pt, tag_ty, z_state_canceled),
+            try enumFieldRef(pt, tag_ty, z_state_canceled),
         );
         const done_state_idx = try writer.appendSetUnionTag(
             seq.state_ptr_idx.toRef(),
-            try actorFieldRef(pt, tag_ty, z_state_done),
+            try enumFieldRef(pt, tag_ty, z_state_done),
         );
         // Nested native if: actor done -> (canceling ? canceled : done). Both then/else br
         // to join.
@@ -883,7 +881,7 @@ fn emitTerminalSequence(
     } else {
         const done_state_idx = try writer.appendSetUnionTag(
             seq.state_ptr_idx.toRef(),
-            try actorFieldRef(pt, tag_ty, z_state_done),
+            try enumFieldRef(pt, tag_ty, z_state_done),
         );
         outer_else = .{ done_state_idx, undefined, undefined, undefined, undefined, undefined };
         outer_else_len = 1;
@@ -935,8 +933,8 @@ const BaseRefs = struct {
         return .{
             .pc_ty = pc_ty,
             .pc_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, pc_ty)).toIntern()),
-            .yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded),
-            .done_ref = try actorFieldRef(pt, actor_ty, z_actor_done),
+            .yielded_ref = try enumFieldRef(pt, actor_ty, z_actor_yielded),
+            .done_ref = try enumFieldRef(pt, actor_ty, z_actor_done),
             .anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
             .opt_anyopaque_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
             .null_opt = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
@@ -3778,7 +3776,7 @@ fn emitDriveSequence(
     const recall_idx = try emitDriveRecall(&writer, pt, &sequence, decode, operands);
     // Dispatch on what the actor returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
-    const actor_yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
+    const actor_yielded_ref = try enumFieldRef(pt, actor_ty, z_actor_yielded);
     const is_yielded_idx = try writer.appendCmpEq(recall_idx.toRef(), actor_yielded_ref);
     try sequence.append(gpa, is_yielded_idx);
     const outer_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -3864,7 +3862,7 @@ fn emitDriveGuard(
         .operand = guard_state_value.toRef(),
     } } });
     try out.append(gpa, guard_tag_idx);
-    const yielded_tag = try actorFieldRef(pt, decode.tag_ty, z_state_yielded);
+    const yielded_tag = try enumFieldRef(pt, decode.tag_ty, z_state_yielded);
     const guard_is_yielded = try writer.appendCmpEq(guard_tag_idx.toRef(), yielded_tag);
     try out.append(gpa, guard_is_yielded);
     const guard_block = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -3939,7 +3937,7 @@ fn emitDriveResumeStore(
     const need_arg_payload = (try abiSizeOrFail(pt, "drive-arg-size", arg_ty)) != 0;
     const resume_state_idx = try writer.appendSetUnionTag(
         state_ptr_idx.toRef(),
-        try actorFieldRef(pt, decode.tag_ty, z_state_resuming),
+        try enumFieldRef(pt, decode.tag_ty, z_state_resuming),
     );
     try out.append(gpa, resume_state_idx);
     if (!need_arg_payload) return;
@@ -4665,8 +4663,8 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
         .ty = Air.internedToRef(decode.tag_ty.toIntern()),
         .operand = state_value_idx.toRef(),
     } } });
-    const is_done_idx = try writer.appendCmpEq(state_tag_idx.toRef(), try actorFieldRef(pt, decode.tag_ty, z_state_done));
-    const is_canceled_idx = try writer.appendCmpEq(state_tag_idx.toRef(), try actorFieldRef(pt, decode.tag_ty, z_state_canceled));
+    const is_done_idx = try writer.appendCmpEq(state_tag_idx.toRef(), try enumFieldRef(pt, decode.tag_ty, z_state_done));
+    const is_canceled_idx = try writer.appendCmpEq(state_tag_idx.toRef(), try enumFieldRef(pt, decode.tag_ty, z_state_canceled));
     const is_terminal_idx = try writer.appendBoolOr(is_done_idx.toRef(), is_canceled_idx.toRef());
     const gate_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
@@ -5094,7 +5092,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         if (zcu.z_actor_ret_ty == .none) return spawnSkip("actor-ret-type-missing");
         break :blk Type.fromInterned(zcu.z_actor_ret_ty);
     };
-    const actor_yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
+    const actor_yielded_ref = try enumFieldRef(pt, actor_ty, z_actor_yielded);
     const actor_result_ref: Air.Inst.Ref = site.inner_idx.toRef();
     const is_yielded_idx = try writer.appendCmpEq(actor_result_ref, actor_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_idx);
@@ -5191,7 +5189,7 @@ fn emitSpawnHead(
     const bool_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
     const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
     const task_ptr_ref = Air.internedToRef(site.error_union.errorUnionPayload(zcu).toIntern());
-    const spawning_tag = try actorFieldRef(pt, site.tag_ty, z_state_spawning);
+    const spawning_tag = try enumFieldRef(pt, site.tag_ty, z_state_spawning);
     // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
     // allocation, which is where the head starts.
     const base_idx = try writer.appendInstIndex(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
