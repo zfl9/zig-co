@@ -27,10 +27,14 @@ var actor_ok: bool = false;
 z_fn job() u32 {
     const t = @task();
     const Task = @TypeOf(t.*);
-    // Only the ctx pointer is in hand, the shape a callback has: no head pointer is passed in.
-    const recovered: *Task = @alignCast(@fieldParentPtr("ctx", &t.ctx));
+    // Two routes to the same pointer. The helper takes a `*const` view; the hand-written cast
+    // cannot -- Zig rejects `@fieldParentPtr` that would discard const, so the manual route needs
+    // the mutable pointer. Both are checked so the helper cannot drift from the documented spelling.
+    const ctx_view: *const @TypeOf(t.ctx) = &t.ctx;
+    const via_helper = Task.fromCtx(ctx_view);
+    const manual: *Task = @alignCast(@fieldParentPtr("ctx", &t.ctx));
     // The context payload lives inside the head, so recovery stays exact across a suspension.
-    actor_ok = recovered == t and t.ctx.count == 7;
+    actor_ok = via_helper == t and manual == t and t.ctx.count == 7;
     _ = @yield();
     return t.ctx.count;
 }
@@ -40,10 +44,14 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
 
     const t = try @spawn(gpa, job, .{}, .{});
-    // The driver side performs the same recovery from `&t.ctx`: if the cast were only valid inside
-    // the actor, this would disagree.
-    const recovered: *@Task() = @alignCast(@fieldParentPtr("ctx", &t.ctx));
-    if (recovered != t) return error.FieldParentPtrMismatch;
+    // The driver side performs the same recovery from a read-only view of `&t.ctx`: if the cast
+    // were only valid inside the actor, this would disagree.
+    // The driver side performs the same recovery from a read-only view of `&t.ctx`: only the helper
+    // accepts one, since Zig rejects a `@fieldParentPtr` that would discard const.
+    const ctx_view: *const @TypeOf(t.ctx) = &t.ctx;
+    const via_helper: *@Task() = .fromCtx(ctx_view);
+    const manual: *@Task() = @alignCast(@fieldParentPtr("ctx", &t.ctx));
+    if (via_helper != t or manual != t) return error.FieldParentPtrMismatch;
 
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {

@@ -176,6 +176,13 @@ pub const ZTaskContext = struct {
   之后不再碰任务 ⇒ 在钩子里释放是安全的 ✓）；创建者用 `defer` 配对自己的份额（C++ `z_Ref` RAII 的用户态答案）；
   `launch` 包装器**开头就丢掉创建者的份额**，于是钩子里的 `unref` 归零、在钩子内释放，句柄此后不再被命名 ✓。
   范本里用 `@fieldParentPtr` 从 `ctx` 回推到任务头 ✓，通用分配器的 clean bill 就是“每个任务恰好释放一次”的证据 ✓。
+* **从 `ctx` 回推任务** ✓：`const t: *@Task() = .fromCtx(&someone.ctx);`（decl literal；
+  也可写 `@Task().fromCtx(p)`）。参数是 `*const Context`、返回可变的 `*@Task()` —— 与 C 的
+  `container_of` 同构：**前提是**这个 ctx 确实是某个活任务的 `ctx` 字段（`@spawn` 分配的、`init` 写过的），
+  那种值永远可变，`*const` 只是调用方的只读视角；回推一份独立副本、或回推已释放的任务，是 UB ✓。
+  手写 `@alignCast(@fieldParentPtr("ctx", p))` 只能从**可变**指针出发（Zig 拒绝隐式丢掉 const）；
+  并且**不要**写 `@alignCast(@ptrCast(p))` —— `ctx` 偏移不是 0，那个写法能编译但指针落在错的字节上 ✓。
+  钉子 `tests/task-ctx-recover-small-align.zig`（小对齐 ctx，两条路都钉）与 `tests/task-ctx-refcount.zig` ✓。
 
 ## 7. 不承诺（实现细节，别依赖 ✗）
 

@@ -44,12 +44,14 @@ var parent_ok: bool = false;
 
 z_fn owned_job() u32 {
     const t = @task();
-    // Only `&ctx` in hand: the head carries the payload inline, so the outer task
-    // pointer is recoverable exactly. This is how code holding just a ctx pointer --
-    // e.g. a callback -- reaches the task without the framework handing it over.
+    // Only `&ctx` in hand: the head carries the payload inline, so the outer task pointer is
+    // recoverable exactly. This is how code holding just a ctx pointer -- e.g. a callback --
+    // reaches the task without the framework handing it over. The read-only view is enough: the
+    // helper discards the const because a live task's context is always mutable.
     const Task = @TypeOf(t.*);
-    const recovered: *Task = @fieldParentPtr("ctx", &t.ctx);
-    parent_ok = recovered == t;
+    const ctx_view: *const @TypeOf(t.ctx) = &t.ctx;
+    const recovered = Task.fromCtx(ctx_view);
+    parent_ok = recovered == t and Task.fromCtx(&t.ctx) == t;
     _ = @yield();
     return 11;
 }

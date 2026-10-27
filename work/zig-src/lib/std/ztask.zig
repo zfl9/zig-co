@@ -118,6 +118,22 @@ pub fn Task(
         /// or the resume arg).
         canceling: bool,
 
+        /// Recover the task whose head holds this context -- the inverse of `@task().ctx`.
+        /// `@fieldParentPtr` subtracts the real comptime offset, so this tracks the field order
+        /// automatically; `@ptrCast` would not, because `ctx` does not sit at offset 0 -- the head
+        /// fields that precede it grow with `Result`. `@alignCast` restates the head's alignment,
+        /// which every live task satisfies.
+        ///
+        /// The const is discarded on purpose, the way C's `container_of` does: the argument must be
+        /// the `ctx` field of a live task, and such a value is always mutable -- `@spawn`
+        /// allocated it, the context `init` writes it, and user code may write it. A
+        /// `*const Context` is the caller's read-only view, not an immutable object. Recovering
+        /// from any other context -- a standalone copy, or one whose task was already freed -- is
+        /// undefined behaviour.
+        pub fn fromCtx(ctx: *const Context) *@This() {
+            return @alignCast(@fieldParentPtr("ctx", @constCast(ctx)));
+        }
+
         /// Hand the task's one allocation back. Only a terminal task can be freed: freeing
         /// a suspended task would strand its continuation's frame, so safety builds refuse
         /// and optimized builds treat it as a pairing violation (same rule as re-driving a
