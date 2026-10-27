@@ -265,3 +265,15 @@ exercise the cast), and `tests/spawn-ctx-init-selfref.zig` (the `&task.ctx` self
 3. If the runtime adopts option C (self pointer in `ctx`), record that choice next to the refcount
    pattern, because the two share the `init` hook and the same ask (a stable task pointer from a
    context-only callback).
+
+**Closed out 2026-10-27**: items 1 and 2 landed. `Task.fromCtx` is option B exactly as scoped -- a
+user-facing helper, no pass change, no head change -- and its full matrix ran because
+`lib/std/ztask.zig` is a compiler contract (`12d94265`). The alignment-4 case exists under the
+suggested name and asserts in safe builds (`243389a4`); it pins two routes rather than one, because
+the hand-written cast and the helper turn out not to accept the same arguments: Zig rejects a
+`@fieldParentPtr` that would discard const, so only the helper can take a read-only view of `ctx`.
+That was not known when this list was written, and it is the stronger argument for the helper.
+
+Item 3 stays conditional, and correctly so: the runtime library is not written yet, so there is no
+"adopts option C" decision to record. When that work starts, the note belongs beside the refcount
+pattern, as this item says.
