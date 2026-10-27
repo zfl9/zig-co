@@ -142,6 +142,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `0233bea08b6cad98e075972cf64e00cfef4c4751019e9443b6f50a91dbc10beb`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-27 spills 侧的按需比率读数（D176）：`spillAnalyze` 记候选数，槽位落盘处打
+`spill promotion: defs=… slots=…`；全量 **8,365 候选 → 207 槽（2.5%）**，97.5% 留寄存器；
+`spills` 组 1,260 B / 12,207（10.3%，均帧 1.3 B）。四腿 **558/558** ＋ **70/70 ＋ 26 闸** ＋
+70/70 ＋ 12 探针 ＋ 1 例文档化崩溃（本机实测）。
+（上一水线 `333ce50f7461574edd23fda1b043599ab7e249ebcd9890157d7c9c4c4ddcb66e`。）
+
 > 办公室 2026-10-26 用 detached worktree ＋ `zig_co_source_fingerprint` 复算了本表四个指纹
 > （`45b8f877`／`750f72f1`／`afc2e802`／`333ce50f`），与台账首列一致；腿的读数标注了测它的机器。
 

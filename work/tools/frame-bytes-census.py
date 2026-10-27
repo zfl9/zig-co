@@ -30,6 +30,9 @@ PADDING_RE = re.compile(
 PADDING_PARTS = (*GROUPS, "tail")
 CARRIED_RE = re.compile(r"carried: kind=(\w+)")
 DEMOTE_RE = re.compile(r"alloc demote: reason=(\w+)")
+# The on-demand spill ratio. A definition whose uses all stay in its own segment never gets a
+# frame slot, so the gap between the two numbers is what the linear test keeps in registers.
+SPILL_RE = re.compile(r"spill promotion: defs=(\d+) slots=(\d+)")
 
 
 def newest_log_dir() -> Path:
@@ -56,8 +59,13 @@ def main() -> int:
     # a rule that fires often in one shape is not mistaken for a rule that covers many shapes.
     carried: dict[str, list[int]] = {}
     demoted: dict[str, list[int]] = {}
+    spill_defs = 0
+    spill_slots = 0
+    spill_lines = 0
+    spill_cases = 0
     for path in sorted(log_dir.glob("t_*.c.log")):
         case_frames = 0
+        case_spills = 0
         file_carried: set[str] = set()
         file_demoted: set[str] = set()
         for line in path.read_text(errors="replace").splitlines():
@@ -71,6 +79,12 @@ def main() -> int:
                 entry = table.setdefault(hit.group(1), [0, 0])
                 entry[0] += 1
                 seen.add(hit.group(1))
+            match = SPILL_RE.search(line)
+            if match is not None:
+                spill_defs += int(match.group(1))
+                spill_slots += int(match.group(2))
+                spill_lines += 1
+                case_spills += 1
             match = PADDING_RE.search(line)
             if match is not None:
                 pad_values = [int(part) for part in match.groups()]
@@ -112,6 +126,7 @@ def main() -> int:
         for key in file_demoted:
             demoted[key][1] += 1
         cases += 1 if case_frames else 0
+        spill_cases += 1 if case_spills else 0
     if frames == 0:
         sys.exit(f"no frame lines in {log_dir} (rerun with --debug-log z_lower)")
 
@@ -125,6 +140,17 @@ def main() -> int:
         print(f"{name:>9} {value:>8} {value / frames:>10.1f} {100 * value / total_bytes:>6.1f}%")
     print(f"{'sum':>9} {total_bytes:>8} {total_bytes / frames:>10.1f}")
     print(f"{'padding':>9} {realm_bytes - total_bytes:>8} {(realm_bytes - total_bytes) / frames:>10.1f}")
+
+    if spill_lines:
+        if spill_slots > spill_defs:
+            sys.exit(f"spill census: {spill_slots} slot(s) over {spill_defs} candidate(s)")
+        kept = spill_defs - spill_slots
+        share = 100 * kept / spill_defs
+        print("\nspill placement (bodies that offered a slot candidate):")
+        print(f"{'candidates':>12} {spill_defs:>8}")
+        print(f"{'slots':>12} {spill_slots:>8} ({100 - share:.1f}% of candidates)")
+        print(f"{'in register':>12} {kept:>8} ({share:.1f}%)")
+        print(f"  over {spill_lines} planned body(ies) in {spill_cases} case(s); a slot is one frame field")
 
     if padding_frames:
         print(f"\npadding by following group ({padding_frames} frame(s) reported it):")

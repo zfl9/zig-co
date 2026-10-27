@@ -141,6 +141,11 @@ Kept, permanently (`log.debug`, env-gated):
   * `frame bytes: pc= params= locals= spills= child= total= ...` -- the frame byte census
     (`work/tools/frame-bytes-census.py` parses this exact shape, group names included).
   * `frame padding: pc= params= locals= spills= child= tail=...` -- the per-group padding
+  * `spill promotion: defs=... slots=...` -- per laid-down frame, the register-value definitions
+    the emission order offered and how many of them needed a frame slot; the gap is what the linear
+    test keeps in registers. `work/tools/frame-bytes-census.py` aggregates the ratio. Logged where
+    the slots are laid down, not where the analysis runs: a plan rebuild re-runs the analysis with
+    an equal set, so logging there would count one body twice.
     census, parsed by the same tool.
   * `station delivery: direct=... stack=... frame=...` /
     `value block slot: stack=... frame=...` / `yield slot: direct=... frame=...` --

@@ -316,6 +316,25 @@ debug(z_lower): alloc promotion: locals=1 stack_resident=0
 **本轮抽样**（14 个含 suspend 的测试点）：`locals=33 stack_resident=0`；分布 `loop_carried` 20、
 `different_segment` 10、`use_shape` 2、`no_segment` 1。
 
+### 6.4 spills 侧的按需比率（2026-10-27，`run-tests-1027-110039`）
+
+`spill promotion: defs=<候选> slots=<槽位>` 把 spill 那一半的"按需"变成可量化的比率：
+
+| 量 | 值 |
+|---|---|
+| 候选（有段、需要判定的寄存器值定义） | **8,365** |
+| 实际拿到槽位 | **207（2.5%）** |
+| 同段留在寄存器 | **8,158（97.5%）** |
+| 覆盖 | 989 个 planned body / 552 例；993 帧 |
+
+对照帧字节（同一轮）：`spills` 组 **1,260 B**（组和 12,207 的 **10.3%**，均帧 **1.3 B**），
+即一个 spill 槽平均 ≈6.1 B。
+
+**判据价值**：槽位复用（`appendSpill`/`appendLocal` 一 def 一槽）若只针对 spills，上限就是这
+1,260 B —— 全帧的 10.3%，均帧 1.3 B；而 97.5% 的候选本来就没进帧，复用它们无从谈起。要做复用，
+主战场是 `locals`（3,753 B / 30.7%），而 locals 侧目前**没有**同形状的"候选 vs 槽位"读数 ——
+这是下一个该补的分母，不是本文的结论。
+
 ### 6.3 三个隔离探针（2026-10-26，`work/tmp/framecensus/`）
 
 | 形状 | 读数 |
@@ -333,8 +352,8 @@ debug(z_lower): alloc promotion: locals=1 stack_resident=0
   而非"赚"，它只在单段 local 上省字节。
 - **槽位不复用**：`FrameLayout.appendSpill`/`appendLocal` 每个 def 一个独立槽位，生命周期不重叠
   的两个 spill 也不共享。这是简单换帧尺寸，**没有记录成决定**。
-- **spills 侧的按需收益未单独测量**：`spillAnalyze` 的 `needs_slot` 判据清楚，但没有对应的比率
-  日志（`alloc promotion` 只覆盖 locals）。要做的话需新加一条 spill 比率行，或走
-  `frame-bytes-census.py` 比帧字节。
+- **spills 侧的比率已可量**（2026-10-27 起）：`spillAnalyze` 把候选数记进 `SpillPlan.candidates`，
+  槽位落盘处打 `spill promotion: defs=… slots=…`（**不在**分析处打：计划重建会用相等的集合重跑
+  分析，打在那里会把一个体算两次）。全量读数见 §6.4：候选 **8,365** → 槽位 **207（2.5%）**。
 - 本文的七条规则描述针对 **locals**；`spillAnalyze` 用的是同一套段/循环判据，但规则集更小
   （只有 `use_seg > def_seg` 与 `useIsLoopCarried`，没有 `station_arg`/`use_shape` 那类形状检查）。

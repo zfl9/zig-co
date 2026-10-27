@@ -5982,6 +5982,9 @@ fn readsNothing(tag: Air.Inst.Tag) bool {
 /// road.
 const SpillPlan = struct {
     defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Register-value definitions the emission order offered (the denominator of the promotion
+    /// ratio). Not the slot count: `defs.items.len` is that.
+    candidates: u32 = 0,
     ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
     slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 
@@ -6460,9 +6463,14 @@ fn spillAnalyze(
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.
     var needs_slot = false;
+    // Census inputs for the slot-reuse question: how many register-value definitions the emission
+    // order offers, and how many of them needed a frame slot. The difference is what the linear test
+    // keeps in registers, so the ratio is the denominator any reuse change has to beat.
+    var candidates: u32 = 0;
     for (order_walk.order.items) |def| {
         if (!registerValue(tagOf(sema, def))) continue;
         const def_seg = order_walk.seg_of.get(def) orelse continue;
+        candidates += 1;
         needs_slot = false;
         var user_cursor = order_walk.users.usersCursor(def);
         while (user_cursor.next()) |user| {
@@ -6507,6 +6515,7 @@ fn spillAnalyze(
         try spill.ty_of.put(gpa, def, def_ty);
         try spill.defs.append(gpa, def);
     }
+    spill.candidates = candidates;
     return true;
 }
 
@@ -9141,6 +9150,7 @@ const PlanRun = struct {
         run.plan = .{};
         run.spill.defs = .empty;
         run.spill.ty_of = .empty;
+        run.spill.candidates = 0;
         run.order_walk = run.orderWalk();
     }
 
@@ -9819,6 +9829,14 @@ const Layout = struct {
         for (run.spill.defs.items) |def| {
             const slot = try frame.appendSpill(gpa, run.spill.ty_of.get(def).?.toIntern());
             try run.spill.slot_of.put(gpa, def, slot);
+        }
+        // Reported here rather than in `spillAnalyze` because a plan rebuild re-runs that analysis
+        // with an equal set: logging there would count one body twice, and the ratio is exactly the
+        // number a slot-reuse change would be argued from.
+        if (run.spill.candidates > 0) {
+            log.debug("spill promotion: defs={d} slots={d}", .{
+                run.spill.candidates, run.spill.defs.items.len,
+            });
         }
         if (child.ty) |child_ty| {
             const slot = try frame.appendChild(gpa, child_ty.toIntern());

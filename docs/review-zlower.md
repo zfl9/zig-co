@@ -6942,3 +6942,37 @@ case 依赖它守住的那行源码，行移动就要跟着改 —— 这个成�
 **边界**：这是"闸会对它声称的输入响"的证据，不是"闸覆盖完整"的证据；后者由各闸自己的盲区小节
 （`check-spec-refs.py`、`check-source-doc-refs.py`、`check-glossary-anchors.py` 等）声明。
 | `333ce50f` | D175 | **13 道闸的牙逐个实测**：污染一个输入 ⇒ 要求非零退出 ＋ 报文点到预期规则 ⇒ 还原。13/13 红且指名（`bound_get`／`alloc: table says bin_op…`／`atomic_load: visit reads reduce…`／`container_tags is missing…`／`non_register_tags members with no arm…`／`(25 fields, 24 members)`／`stale anchor: emitDriveSequenceGone`／`ir verifier: FAIL -- the flag is set to false`／`doc reference in source`／`new spec reference`／`expected a refusal, exit 0`／`matched=0 mismatch=1`／`duplicate(s)=1`）。输入全部还原、`git status` 干净、指纹不变。固化为 `work/tools/gate-teeth-sweep.sh`（手动，不进矩阵：case 依赖被守的那行源码，行移动需同步改） |
+
+## D176 spills 侧的按需比率：候选 8,365 → 槽位 207（2.5%），槽位复用的战场不在 spills · 源码小改 ＋ 全量实测 · 低危
+
+动机：交接档把"spills 侧加一条比率读数"列为下一步（小、可量化、为槽位复用提供判据）。此前只有
+`frame bytes: spills=<字节>`，没有"多少定义被判定需要槽位"的分母，所以"按需省了多少"无法量化。
+
+实现（`work/zig-src/src/z_lower.zig`）：
+
+- `spillAnalyze` 数**候选**：`registerValue(tagOf(def))` 且 `seg_of` 有值的定义，记进
+  `SpillPlan.candidates`；`PlanRun.reset` 清零。
+- 读数打在 **`Layout.init` 落槽处**，不是分析处：计划重建（spawn 展开后）会用**相等的集合**重跑
+  `spillAnalyze`，打在分析处会把一个体算两次，而这个比率正是槽位复用论证要用的数。
+- 形状：`spill promotion: defs=<候选> slots=<已得槽位>`，仅当 `candidates > 0` 时打；`slots` 取
+  `spill.defs.items.len`（一个 def 一个槽位）。
+- `frame-bytes-census.py` 新增一节（`SPILL_RE`）与自检：`slots > defs` 立即退出（读错了要响）。
+
+实测（`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh`，轮次 `run-tests-1027-110039`，
+558 例）：
+
+| 量 | 值 |
+|---|---|
+| 候选 | **8,365**（989 个 planned body / 552 例） |
+| 槽位 | **207（2.5%）** |
+| 留寄存器 | **8,158（97.5%）** |
+| `spills` 组字节 | **1,260 / 12,207（10.3%）**，均帧 **1.3 B**（993 帧） |
+
+**判断（回答交接档第 4 项"槽位复用，先确认收益"）**：只做 spills 的槽位复用，天花板是这 1,260 B
+（全帧 10.3%、均帧 1.3 B）；而 97.5% 的候选根本没进帧。**槽位复用若要做，主战场是 `locals`
+（3,753 B / 30.7%）**，而 locals 侧缺同形状的"候选 vs 槽位"分母 —— 那是下一个要补的读数，不是本文
+的结论。这条判断把"要不要动帧版式"从直觉变成了可比的数字。
+
+**水线**（本机，指纹 `0233bea0…`）：正例 **558/558**（含一轮 `--debug-log` 跑）＋ 拒降 **70/70 ＋ 26 闸**
+（`zverifier teeth OK` 用新二进制重跑）＋ 单元 **70/70** ＋ 探针 12 PASS ＋ 1 例文档化崩溃。
+| `0233bea0` | D176 | **spills 按需比率读数**：`SpillPlan.candidates` ＋ 落槽处 `spill promotion: defs=… slots=…`（不在分析处打：计划重建会重算），`frame-bytes-census.py` 新增该节与自检。实测 **8,365 → 207（2.5%）**、97.5% 留寄存器；`spills` 组 1,260 B / 12,207（10.3%，均帧 1.3 B，993 帧）。结论：只做 spill 槽位复用的天花板 = 全帧 10.3%，主战场在 `locals`（3,753 B / 30.7%，缺同形状分母）。四腿 558/558 ＋ 70/70 ＋ 26 闸 ＋ 70/70 ＋ 12 探针 ＋ 1 崩溃 |
