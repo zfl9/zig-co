@@ -157,6 +157,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `50508c6d68015151964bbf2bfdf8fb5095a487ad46e007c84ee4e583ff2d6dae`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-27 D184：`actorFieldRef` ⇒ `enumFieldRef`（14 处：1 声明 ＋ 13 调用）＋ 参数 `actor_ty` ⇒
+`enum_ty` ＋ doc 改为按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
+（558 ＋ 4 探针转正 ＋ 1 新钉子）、拒降 **70/70 ＋ 26 闸**、单元 **70/70**、探针 **8 ＋ 1 例文档化崩溃**。
+（前一条水线 `74c2b48c…`，D183 `Task.fromCtx`；再前 `f3373619…`，D182 文档收口。
+两次中间构建的读数分别为 563/563 与抽样 13/13＋12/12，完整记录见 `review-zlower.md` D182–D184。）
+
 指纹 `711219edad6dd839e12d5633b8fe8ed992815033f68710ffdff331eecd7ae9fa`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-27 D181：`synthesize` 词族从自有源码清除（子调用构造函数改 `appendChildCall`，与
