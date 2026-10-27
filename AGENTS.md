@@ -59,6 +59,11 @@ This repository enforces strict engineering standards aligned with top-tier open
   * Keep edits minimal and focused strictly on the requested task. Do not touch unrelated code or reformat untouched files to avoid noisy diffs.
   * Always verify boundary conditions, lifecycle allocations, and failure paths when refactoring.
 
+* **Casts:**
+  * Forbid `@constCast`. The compiler's const qualifier is a promise the callee cannot verify, and a cast that discards it silently converts a bug into undefined behaviour. `@fieldParentPtr` and `@ptrCast` refuse to discard const for the same reason; do not work around them.
+  * The sole sanctioned exception is a contract-based recovery, where the value's membership in a mutable outer object is a documented precondition of the API that performs the cast -- the way C's `container_of` does. Such a cast lives in exactly one place, carries its precondition in the doc comment, and states what makes the value mutable (`Task.fromCtx` is the reference case: the argument must be a live task's `ctx` field, and `@spawn` allocated that head). Anywhere else, the answer is a `*const` parameter and a `*const` result.
+  * Prefer `@alignCast(@fieldParentPtr(...))` over `@alignCast(@ptrCast(...))`: the field's offset is comptime-known and may be nonzero, so a `@ptrCast` produces a pointer into the wrong bytes while still compiling.
+
 ---
 
 ## 5. Git & Commit Guidelines
