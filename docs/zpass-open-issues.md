@@ -278,7 +278,8 @@ failures`／`none` 必须沉默，`--help` 不得再称 `failures` 是默认；�
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-26 短注释弧收尾：`z_lower.zig` 的 **537 个不超过四行的注释块 / 1,256 行**逐块读完（工具
 `work/tools/short-comment-census.py --list 1 4`，再用区间覆盖复核"未读块 0"），十二个区里修 **11 处**
-说错的注释 —— 都是"理由反了"或"规矩反了"，没有一处错别字 —— 另记 1 处改名（属代码改动，未做）。
+说错的注释 —— 都是"理由反了"或"规矩反了"，没有一处错别字 —— 另记 1 处改名（`actorFieldRef` ⇒
+`enumFieldRef`；属代码改动，当时未做，**2026-10-27 已做**，见 `review-zlower.md` D184）。
 四条腿全量并**逐项与上一水线相同**：正例 **558/558**、拒降 **70/70 ＋ 23 闸**
 （`guards=49 covered=37 gaps=0 pins=16`、`audit 0 findings (83 impure scopes)`、`anchors=86 stale=0`、
 `tags=221 arms=194`、`emitBody arms 36`、terminator 11/3）、单元 **70/70**（`z_lower` 过滤 22/22）、
