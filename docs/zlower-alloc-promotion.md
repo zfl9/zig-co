@@ -316,6 +316,23 @@ debug(z_lower): alloc promotion: locals=1 stack_resident=0
 **本轮抽样**（14 个含 suspend 的测试点）：`locals=33 stack_resident=0`；分布 `loop_carried` 20、
 `different_segment` 10、`use_shape` 2、`no_segment` 1。
 
+### 6.6 槽位复用的上界：942 B，不做（2026-10-27，`run-tests-1027-122644`）
+
+`local promotion` 补齐了 `frame_fields`／`bytes`／`max_slot`，于是"完美复用能省多少"有了**上界**：
+每帧至少留一个槽 ⇒ 省下 ≤ `bytes - max_slot`。
+
+| 量 | 值 |
+|---|---|
+| 上界（全语料 494 body） | **942 B** ＝ 均 1.91 B/body、**0.95 B/帧** |
+| 0 或 1 个本地槽的 body | **398 / 494（80.6%）** |
+| 槽数分布 | 0:145、1:253、2:63、3:24、4:3、5:2、8:1、10:1、16:1、30:1 |
+
+**结论：槽位复用不做**（按实测否决，不是"以后再说"）。上界已 <1 B/帧，真实收益更小（生命周期重叠、
+大小/对齐兼容只会继续压缩）；八成 body 连共享机会都没有。若重开，需要的证据是语料形状改变。
+
+三处对账（工具内置，不符即退出）：`slots == frame_fields`（537/537）、槽字节 == 帧表 `locals`
+（3,753）、与四条阶梯线之和差 15/15（循环 switch 档）。
+
 ### 6.5 locals 侧的按需比率（2026-10-27，`run-tests-1027-115942`）
 
 `local promotion: defs=<候选> slots=<槽位>` 覆盖**全部**会要本地槽位的阶梯，不只是 allocs：
@@ -374,8 +391,9 @@ debug(z_lower): alloc promotion: locals=1 stack_resident=0
 - **实战收益 ≈ 0**（抽样 0/33 驻留）。这不是缺陷：z 程式的 local 几乎必然跨 suspend，
   `loop_carried` 占多数说明"循环里的 local 基本都不驻留"是真实形状。这个机制的价值是"不亏"
   而非"赚"，它只在单段 local 上省字节。
-- **槽位不复用**：`FrameLayout.appendSpill`/`appendLocal` 每个 def 一个独立槽位，生命周期不重叠
-  的两个 spill 也不共享。这是简单换帧尺寸，**没有记录成决定**。
+- **槽位不复用 —— 已实测否决（§6.6，D178）**：`FrameLayout.appendSpill`/`appendLocal` 每个 def
+  一个独立槽位。上界 `bytes - max_slot` 全语料 **942 B（0.95 B/帧）**、八成 body 只有 0 或 1 个
+  本地槽 ⇒ 不值得做；理由已从"没记录成决定"升级为"有上界的否决"。
 - **spills 侧的比率已可量**（2026-10-27 起）：`spillAnalyze` 把候选数记进 `SpillPlan.candidates`，
   槽位落盘处打 `spill promotion: defs=… slots=…`（**不在**分析处打：计划重建会用相等的集合重跑
   分析，打在那里会把一个体算两次）。全量读数见 §6.4：候选 **8,365** → 槽位 **207（2.5%）**。

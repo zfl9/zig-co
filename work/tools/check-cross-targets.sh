@@ -2,8 +2,9 @@
 # check-cross-targets.sh -- cross-compile capability matrix for the fork's LLVM-only builds.
 #
 # Builds and runs the small probes in work/tools/cross-target-probes/ against every target the
-# fork claims to support. Linux executables are run under qemu-static; WASI modules are run with
-# Node's node:wasi; macOS and Windows are build-only because this host has neither runtime.
+# fork claims to support. Linux (12 architectures x gnu/musl) executables are run under
+# qemu-static; WASI modules are run with Node's node:wasi; macOS and Windows are build-only
+# because this host has neither runtime.
 #
 # The matrix is deliberately assertion-carrying: the probes return non-zero when the expected
 # values do not match. A build that links but computes the wrong result is a failure here.
@@ -186,6 +187,16 @@ if want_suite linux; then
         "mips-linux-gnu:qemu-mips-static:mips-be-gnu"
         "mipsel-linux-musl:qemu-mipsel-static:mips-le-musl"
         "mipsel-linux-gnu:qemu-mipsel-static:mips-le-gnu"
+        "mips64-linux-musl:qemu-mips64-static:mips64-be-musl"
+        "mips64-linux-gnuabi64:qemu-mips64-static:mips64-be-gnu"
+        "mips64el-linux-musl:qemu-mips64el-static:mips64-le-musl"
+        "mips64el-linux-gnuabi64:qemu-mips64el-static:mips64-le-gnu"
+        "powerpc64le-linux-musl:qemu-ppc64le-static:powerpc64le-musl"
+        "powerpc64le-linux-gnu:qemu-ppc64le-static:powerpc64le-gnu"
+        "s390x-linux-musl:qemu-s390x-static:s390x-musl"
+        "s390x-linux-gnu:qemu-s390x-static:s390x-gnu"
+        "loongarch64-linux-musl:qemu-loongarch64-static:loongarch64-musl"
+        "loongarch64-linux-gnu:qemu-loongarch64-static:loongarch64-gnu"
         "riscv64-linux-musl:qemu-riscv64-static:riscv64-musl"
         "riscv64-linux-gnu:qemu-riscv64-static:riscv64-gnu"
     )

@@ -10,14 +10,16 @@
 
 ## 1. 结论先行
 
-1. **LLVM 后端的交叉编译主路径正常**：Linux 七个架构 × `gnu`/`musl` × 四个优化档，
-   共 **56/56** 构建并用 qemu-static 运行通过；z 探针（普通 `fn` + `z_fn` + `@spawn`/`@yield`/`@resume`）
-   没有出现目标相关的语义偏差。
+1. **LLVM 后端的交叉编译主路径正常**：Linux 十二个架构 × `gnu`/`musl` × 四个优化档，
+   共 **96/96** 构建并用 qemu-static 运行通过；z 探针（普通 `fn` + `z_fn` + `@spawn`/`@yield`/`@resume`）
+   没有出现目标相关的语义偏差。初始七个架构是 **56/56**（编译 `0233bea0`），后来补入的
+   mips64/mips64el、powerpc64le、s390x、loongarch64 是 **40/40**（编译 `a123e400`）。
 2. **wasm32-wasi 正常**：plain 与 zprobe 各四个优化档，共 **8/8** 构建并在 Node `node:wasi` 下运行通过；
    `wasm32-freestanding` 的 plain/zprobe 也都能构建。
-3. **Windows 三架构正常构建**：x86_64 / x86 / aarch64 × 四个优化档，共 **12/12** 构建通过；
-   本机没有 wine，未做运行验证。
-4. **macOS aarch64 正常构建**：四个优化档都通过，产物有 `LC_MAIN`，arm64 产物带 ad-hoc `LC_CODE_SIGNATURE`。
+3. **Windows 三架构正常构建**：x86_64 / x86 / aarch64 × 四个优化档的 zprobe，再加三个
+   ReleaseSafe plain，共 **15/15** 构建通过；本机没有 wine，未做运行验证。
+4. **macOS aarch64 正常构建**：四个优化档的 zprobe 加 ReleaseSafe plain，共 **5/5** 通过；
+   产物有 `LC_MAIN`，arm64 产物带 ad-hoc `LC_CODE_SIGNATURE`。
 5. **唯一确认的回归是 x86_64-macos**：`Debug`/`ReleaseSafe` 链接阶段编译器 abort，
    `ReleaseFast`/`ReleaseSmall` 正常；上游 0.15.2 同目标四个档都正常。
    根因不是 z lowering，而是 **MachO 链接器保留了，但它的 x86_64 TLV/GOT relaxation 仍然依赖被 `llvm_only` 裁掉的
@@ -93,13 +95,13 @@ Windows / macOS 也跑四档。BPF 另外记录 `Debug`/`ReleaseSafe` 的已知�
 
 | 目标 | 构建 | 运行 | 结果 |
 |---|---|---|---|
-| Linux：x86_64 / x86 / arm / aarch64 / mips(BE) / mipsel / riscv64，gnu + musl | PASS | qemu-static | **56/56** |
+| Linux：x86_64 / x86 / arm / aarch64 / mips(BE/LE) / mips64(BE/LE) / powerpc64le / s390x / loongarch64 / riscv64，gnu + musl | PASS | qemu-static | **96/96**（初始 7 架构 56/56 + 扩展 5 架构 40/40） |
 | wasm32-wasi，plain + zprobe | PASS | Node WASI | **8/8** |
 | wasm32-freestanding，plain + zprobe | PASS | 未跑 | **8/8 build** |
-| Windows：x86_64 / x86 / aarch64，gnu | PASS | 无 wine | **12/12 build** |
-| macOS aarch64 | PASS | 无 runner | 4/4 build |
-| macOS x86_64 | ReleaseFast / ReleaseSmall PASS；Debug / ReleaseSafe FAIL | 未跑 | **回归，见 §4** |
-| BPF bpfel / bpfeb | `build-obj` ReleaseFast/Small PASS；`build-exe` FAIL | 无 runner | 与上游一致，见 §3.5 |
+| Windows：x86_64 / x86 / aarch64，gnu（四档 zprobe + ReleaseSafe plain） | PASS | 无 wine | **15/15 build** |
+| macOS aarch64（四档 zprobe + ReleaseSafe plain） | PASS | 无 runner | **5/5 build** |
+| macOS x86_64（四档 zprobe + Debug/ReleaseSafe plain） | ReleaseFast / ReleaseSmall PASS；Debug / ReleaseSafe FAIL | 未跑 | **2 PASS / 4 FAIL，见 §4** |
+| BPF bpfel / bpfeb | `build-obj` ReleaseFast/Small PASS；`build-exe` FAIL | 无 runner | **8/8 obj，见 §3.5** |
 
 ### 3.1 Linux
 
@@ -112,18 +114,43 @@ arm-linux-musleabihf     arm-linux-gnueabihf
 aarch64-linux-musl       aarch64-linux-gnu
 mips-linux-musl          mips-linux-gnu
 mipsel-linux-musl        mipsel-linux-gnu
+mips64-linux-musl        mips64-linux-gnuabi64
+mips64el-linux-musl      mips64el-linux-gnuabi64
+powerpc64le-linux-musl   powerpc64le-linux-gnu
+s390x-linux-musl         s390x-linux-gnu
+loongarch64-linux-musl   loongarch64-linux-gnu
 riscv64-linux-musl       riscv64-linux-gnu
 ```
 
+前七个架构是初始 `0233bea0` 矩阵的 **56/56**；后五个架构是后来补入脚本的 **40/40**
+（stage3 `a123e400`，四个优化档，qemu-static 全部 rc=0）。当前脚本的 Linux suite 是
+**12 架构 × 2 ABI × 4 档 = 96 case**。
+
 每个目标四个优化档，`build-exe` 后由 qemu-static 执行，全部 rc=0。覆盖到：
 
-- 32 位 x86 与 32 位 ARM；
-- 大端 MIPS 与小端 MIPS；
-- riscv64；
+- 32 位 x86/ARM 与 64 位 aarch64/riscv64；
+- mips/mipsel 与 mips64/mips64el（32/64 位、大/小端）；
+- ppc64le、s390x、loongarch64；
 - glibc 与 musl 两条 libc 路径；
 - Debug 与三个 Release 档。
 
 z 任务语义在以上目标上没有出现字节序、指针宽度或 ABI 差异。
+
+`arm-linux-*eabihf` 的默认 CPU 是 Zig 的 ARMv6KZ 基线（VFP），不是 ARMv7；矩阵当前只测
+目标默认 CPU，不扫 `-mcpu` 变体。
+
+#### 3.1.1 默认矩阵之外的 Linux 目标
+
+为控制运行时间，默认矩阵没有收录以下长尾目标；它们在 `a123e400` 上做了 ReleaseSafe
+zprobe 的构建 + qemu-static 运行抽查，均 rc=0：
+
+- `powerpc` / `powerpc64`（大端 32/64 位）；
+- `riscv32`（嵌入式）；
+- `armeb` / `aarch64_be`（大端 ARM）；
+- `sparc64`（只有 `gnu`；musl 没有 sparc64 端口）。
+
+这些组合不属于当前主流桌面/服务器目标；需要时再加独立的 `linux-extra` suite，避免默认
+矩阵从 146 case 继续膨胀。
 
 ### 3.2 wasm
 
@@ -390,11 +417,12 @@ ModRM、SIB、disp32、REX 前缀都不变，因此不需要完整的 encoder/Di
 
 ### 6.2 矩阵回归
 
-> 脚本自验（2026-10-27，stage3 `a123e400…`）：全矩阵 106 case 得到 **102 PASS + 4 个预期的
-> x86_64-macos Debug/ReleaseSafe CRASH**，其余 suite 全绿；修复后以 **106/106** 为准。
+> 脚本自验（2026-10-27，stage3 `a123e400…`）：全矩阵 146 case 得到 **142 PASS + 4 个预期的
+> x86_64-macos Debug/ReleaseSafe CRASH**，其余 suite 全绿；新增的 mips64/mips64el、
+> powerpc64le、s390x、loongarch64 共 40 case 全部 PASS。修复后以 **146/146** 为准。
 
 ```sh
-# 日常快速门：ReleaseSafe，约 36 个 case
+# 日常快速门：ReleaseSafe，46 个 case
 ./work/tools/check-cross-targets.sh --quick
 
 # 只跑某个 suite 或某个 case 子串
@@ -402,7 +430,7 @@ ModRM、SIB、disp32、REX 前缀都不变，因此不需要完整的 encoder/Di
 ./work/tools/check-cross-targets.sh --suite wasm --quick
 ./work/tools/check-cross-targets.sh --suite bpf
 
-# 全矩阵：106 个 case，Linux 四档 + wasm/Windows/macOS/BPF
+# 全矩阵：146 个 case，Linux 四档 + wasm/Windows/macOS/BPF
 ./work/tools/check-cross-targets.sh -j4
 ```
 

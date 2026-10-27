@@ -36,7 +36,9 @@ SPILL_RE = re.compile(r"spill promotion: defs=(\d+) slots=(\d+)")
 # The same question for the local group: station results, containers, allocs, resume values and
 # loop-switch operands that asked for a slot against the ones that took one. The gap is what the
 # delivery ladder kept on the stack or delivered in place.
-LOCAL_RE = re.compile(r"local promotion: defs=(\d+) slots=(\d+)")
+LOCAL_RE = re.compile(
+    r"local promotion: defs=(\d+) slots=(\d+) frame_fields=(\d+) bytes=(\d+) max_slot=(\d+)"
+)
 
 
 def newest_log_dir() -> Path:
@@ -71,6 +73,10 @@ def main() -> int:
     local_slots = 0
     local_lines = 0
     local_cases = 0
+    local_fields = 0
+    local_bytes = 0
+    local_ceiling = 0
+    local_share: dict[int, int] = {}
     for path in sorted(log_dir.glob("t_*.c.log")):
         case_frames = 0
         case_spills = 0
@@ -90,8 +96,19 @@ def main() -> int:
                 seen.add(hit.group(1))
             match = LOCAL_RE.search(line)
             if match is not None:
-                local_defs += int(match.group(1))
-                local_slots += int(match.group(2))
+                defs, slots, fields, slot_bytes, max_slot = map(int, match.groups())
+                if slots != fields:
+                    sys.exit(
+                        f"local census: {slots} slot(s) but {fields} frame field(s) in {path.name}; "
+                        "a slot was appended outside the counted tiers"
+                    )
+                local_defs += defs
+                local_slots += slots
+                local_fields += fields
+                local_bytes += slot_bytes
+                # One slot always survives, so sharing every slot could recover at most the rest.
+                local_ceiling += slot_bytes - max_slot
+                local_share[slots] = local_share.get(slots, 0) + 1
                 local_lines += 1
                 case_locals += 1
             match = SPILL_RE.search(line)
@@ -167,6 +184,16 @@ def main() -> int:
         print(f"{'slots':>12} {local_slots:>8} ({share:.1f}% of candidates)")
         print(f"{'off frame':>12} {off_frame:>8} ({100 - share:.1f}%)")
         print(f"  over {local_lines} planned body(ies) in {local_cases} case(s); loop-switch operands have no other tier")
+        if local_bytes != totals[GROUPS.index("locals")]:
+            sys.exit(
+                f"local census: {local_bytes} slot byte(s) but the frame table reports "
+                f"{totals[GROUPS.index('locals')]} for the locals group"
+            )
+        at_most = sum(count for slots, count in local_share.items() if slots <= 1)
+        print(f"  reuse ceiling: {local_ceiling} B (bytes - largest slot, every body), "
+              f"{local_ceiling / local_lines:.2f} B per body")
+        print(f"  bodies with 0 or 1 local slot: {at_most} of {local_lines} "
+              f"({100 * at_most / local_lines:.1f}%) -- sharing cannot help them")
 
     if spill_lines:
         if spill_slots > spill_defs:

@@ -142,6 +142,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+指纹 `d60efd11d505a47bb31a9f874acdf08f4b681fd8b749b20501dc73d1d649e04b`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-27 槽位复用上界（D178）：`local promotion` 补 `frame_fields`／`bytes`／`max_slot`；
+上界 = `bytes - max_slot` ⇒ 全语料 **942 B**（494 body，0.95 B/帧），**80.6% 的 body 只有 0 或
+1 个本地槽** ⇒ 复用不做。四腿 **558/558** ＋ **70/70 ＋ 26 闸** ＋ 70/70 ＋ 12 探针 ＋
+1 例文档化崩溃；13 闸牙 sweep 13/13（本机实测）。
+（上一水线 `0ee93a9cb9b565be2f5afc3763d693c93b0929e2693be4ad07f7a8bca7a1169d`。）
+
 指纹 `0ee93a9cb9b565be2f5afc3763d693c93b0929e2693be4ad07f7a8bca7a1169d`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-27 locals 侧的按需比率（D177）：`local promotion: defs=… slots=…` 覆盖站结果／容器／

@@ -9997,8 +9997,32 @@ fn reportTierCensus(
             (alloc_candidates - layout.alloc_stack.count()) +
             tables.yield_slot.count() +
             tables.loop_switch_slot.count();
+        // The frame's own local fields, in the same breath as the decision counts: `bytes` is what the
+        // frame spends on them and `max_slot` the largest one, so a reader can bound what sharing
+        // slots could ever recover (`bytes - max_slot`, since at least one slot survives). The
+        // field count has to equal the slot count -- a slot appended outside the tiers counted above
+        // would be a census that silently covers less, so it is printed and compared by the tool
+        // instead of asserted here: this is a diagnostic, and a diagnostic that aborts the compiler
+        // is worse than one that reports the drift.
+        const frame = &layout.frame;
+        const local_start = frame.localBase();
+        const local_end: u32 = if (frame.has_spills)
+            frame.spill_start
+        else if (frame.has_child)
+            frame.child_start
+        else
+            @intCast(frame.types.items.len);
+        var local_bytes: u64 = 0;
+        var max_slot: u64 = 0;
+        for (frame.types.items[local_start..local_end]) |field_ty| {
+            const field_size = try Type.fromInterned(field_ty).abiSizeSema(pt);
+            local_bytes += field_size;
+            max_slot = @max(max_slot, field_size);
+        }
         if (candidates > 0) {
-            log.debug("local promotion: defs={d} slots={d}", .{ candidates, slots });
+            log.debug("local promotion: defs={d} slots={d} frame_fields={d} bytes={d} max_slot={d}", .{
+                candidates, slots, local_end - local_start, local_bytes, max_slot,
+            });
         }
     }
 }
