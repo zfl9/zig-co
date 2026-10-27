@@ -165,6 +165,15 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 （前一条水线 `74c2b48c…`，D183 `Task.fromCtx`；再前 `f3373619…`，D182 文档收口。
 两次中间构建的读数分别为 563/563 与抽样 13/13＋12/12，完整记录见 `review-zlower.md` D182–D184。）
 
+> **待验证（Arch 主机，下个工作日）**：上面这个指纹只在家侧（Ubuntu 24.04／GCC 14.2）验过。
+> Arch 主机（GCC 16、glibc 2.44、binutils 2.47）上需跑一次 `./work/build.sh --full`，
+> 两件事：① 自举链在当前树是否仍绿（`-DZIG_TARGET_TRIPLE` 会由 `gcc -dumpversion ≥ 16` 自动选中）；
+> ② 「坑 14 的精确姿势」`stage3/bin/zig build-exe <test> -lc` 是否仍 exit 0。
+> 取证清单与三种错误措辞的分层判据（`fatal linker error` = stub linker／`error in <f> (.sframe)`
+> = 旧 GNU ld／`unknown ... type` = LLD）写在
+> `docs/discussions/2026-10-27-sframe-crt-link-failure-attribution.md` §6。本条指针放这里，
+> 是因为 `discussions/` 按 `docs/README.md` 的约定不进索引表，而这项验证不能跟着一起被埋。
+
 指纹 `711219edad6dd839e12d5633b8fe8ed992815033f68710ffdff331eecd7ae9fa`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-27 D181：`synthesize` 词族从自有源码清除（子调用构造函数改 `appendChildCall`，与
