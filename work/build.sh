@@ -246,13 +246,20 @@ if [ "$BUILD_MODE" = "full" ]; then
     fi
 fi
 
-# The Arch host (gcc 16+, glibc 2.44) ships a crt1.o with .sframe that ld.lld cannot read
-# and headers that redirect strtol to C23 symbols, so that environment must name a target and
-# use zig's bundled glibc csu. Ubuntu 24.04 (gcc 13, glibc 2.39) builds natively; there an
-# explicit target sends zig looking for system libraries (z/zstd/xml2) inside the LLVM
-# directories only, where they are absent. This only decides what a fresh configure records;
-# the incremental path reads the values back from the generated argument file instead of
-# re-deriving them.
+# The Arch host (gcc 16+, glibc 2.44) needs an explicit target rather than native inference, for a
+# reason that is not the one originally recorded here. SFrame (`.sframe`, section type 0x6ffffff4)
+# arrived in gcc 15+ crt objects carrying `R_X86_64_PC64` relocations; the stub ELF linker that used
+# to do the linking reported "unhandled relocation type R_X86_64_PC64" on them, which is why the
+# explicit triple was introduced. That linker is no longer reachable: `llvm_only` compiles out
+# `.elf_linker`, and LLD drops `.sframe` (relocations and all) without complaining -- measured, and
+# `.eh_frame` survives so unwinding is unaffected. What still argues for the explicit triple is the
+# glibc version: zig 0.15.2 bundles up to 2.42 while Arch ships 2.44, so native inference picks the
+# system crt objects instead of zig's bundled csu. The explicit target makes that a declaration.
+# Arch also has headers that redirect strtol to C23 symbols, which native inference would follow.
+# Ubuntu 24.04 (gcc 13, glibc 2.39) builds natively; there an explicit target sends zig looking for
+# system libraries (z/zstd/xml2) inside the LLVM directories only, where they are absent. This only
+# decides what a fresh configure records; the incremental path reads the values back from the
+# generated argument file instead of re-deriving them.
 GCC_MAJOR="$(gcc -dumpversion 2>/dev/null | cut -d. -f1)"
 if [ -n "$GCC_MAJOR" ] && [ "$GCC_MAJOR" -ge 16 ] 2>/dev/null; then
     CMAKE_TARGET_ARGS="-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39 -DZIG_TARGET_MCPU=x86_64"
