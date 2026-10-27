@@ -28,6 +28,15 @@
 > ④ `ActorRet` 的 **2 个变体序**（`yielded`/`done`）—— 在 `Sema.zGetActorRetTy`。
 > 帧侧不需要名字表：帧元组是 pass **自己造**的，无外部声明可改序。
 
+> **2026-10-27 用户复核（解除 BLOCKED）**：`docs/sessions/2026-10-27-evening-ztask-port-gap-handoff.md`
+> §2 把五条语义列为“需用户裁定（BLOCKED：不要自行改 spec / 实现）”—— 全局单一 `Result`、
+> 全局单一 `ResumeArg` ＋ root-only `ZTaskContext`、禁 mix（`@yield` ＋ `z_call`）、终态规则
+> （不可重驱 / 挂起不可 free / 关机策略）、`init`/`on_finish`/`free` 的形状约束。
+> 用户当场确认：**这五条都是预期内的设计，不是缺口、不是待办** —— 与本节“一律不动”一致。
+> 那份交接保留为**参考**（逐条写了证据、与 C++ ztask 的差异、实测的 head 成本：`Result` 换 64B
+> 结构 ⇒ head 32 → 96），但**不再带阻塞含义**；port 时按现行契约实现，不要为“更顺手”去放宽。
+> 冻结历史不改写，故新状态只记在这里。
+
 ### 诚实边界（原路线图，已退役；§4）
 
 * 曾有两处被写错的“缺口”，已改正：① `yield` 之后的尾巴**不是缺口**（leaf 协作式、comp 强制回卷 ⇒ 规格如此）；
