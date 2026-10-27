@@ -166,10 +166,17 @@ sed -n '8687,8829p;8324,8466p;8849,8887p' work/zig-src/src/z_lower.zig
 curl -sL https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-20.1.0/llvm/lib/IR/Verifier.cpp | wc -l
 ```
 
-## 8. 待讨论的决定点
+## 8. 待讨论的决定点（2026-10-26 夜后的状态）
 
-1. 是否接受"为测试在编译器里加一个 Debug-only 注入点"（P1 的前件）。
-2. `dup-label-id` 修成 `gateFail`（abort）还是可 decline？前者与 `branchTargetBlock` 一致，后者更宽容。
-3. P2 的纯函数单测是否进单元腿（`run-unit`），还是留在 `z_lower.zig` 的 `test` 块里随编译跑。
-4. 是否需要一个**语义** oracle（解释执行 plan 对照发射体）—— 那才是真正的第二套实现，成本 1–2k 行，
-   且它想抓的错误目前由真实执行测试在抓。
+1. **已定：接受 Debug-only 注入点**。实现在 `75cacd93`（D169）：`mutateEmittedBody` 照
+   `auditPrintedOperands` 的形状（`comptime enable_debug_extensions` ＋ `ZIG_CO_ZVERIFY_MUTATE`），
+   新门 `check-zverifier-teeth.sh`（闸 26）四种植入各被指名拒绝，控制组必须编过并跑过。
+2. **已定：`gateFail`**。实现在 `ec636b1d`（D168）：id 来自单一计数器，重复是 pass 的错，
+   decline 会把它报成“不支持这个形状”；与 `branchTargetBlock` 的处理一致。
+3. **仍待定**：P2 的纯函数单测放单元腿还是留在 `z_lower.zig` 的 `test` 块。
+4. **仍待定**（倾向不做）：语义 oracle（解释 plan 对照发射体）成本 1–2k 行，而它想抓的错误目前由
+   真实执行测试在抓。若要动，先给一个它独有的、执行测试抓不到的错误类。
+
+另：**P3（窗口改类型派生）已否决**（`8361c90a`，D170）：`ty_pl` 的两个字段 bit31 全为 0 ⇒ 最常见
+成员结构上不可能假命中；四个用例实测 0 命中；成本 O(z_fn × air_len) 在噪声下。留作“真观测到假命中
+再加精确区间”。

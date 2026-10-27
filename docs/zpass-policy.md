@@ -120,6 +120,12 @@ inside the compiler binary, not in the target.
 Every diagnostic line is a contract with whoever greps it later, so the set is closed and every
 member has a stated purpose. Adding a line means adding it to this list.
 
+Seeing them: `log.debug` output needs the scope filter, and a Debug build does not imply it --
+`--debug-log z_lower` on the invocation, or `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh`
+for a corpus run. Grepping an ordinary invocation returns nothing, which reads exactly like the lines
+not existing (one detour came from this: `alloc promotion` is the only measurement outlet for
+on-demand promotion, so a silent filter looks like a silent mechanism).
+
 Kept, permanently (`log.debug`, env-gated):
 
   * `decline step=<site>` -- one label per decline site, named rather than numbered.

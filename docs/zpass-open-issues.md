@@ -142,13 +142,36 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 现行水线（唯一基准）
 
+> 办公室 2026-10-26 用 detached worktree ＋ `zig_co_source_fingerprint` 复算了本表四个指纹
+> （`45b8f877`／`750f72f1`／`afc2e802`／`333ce50f`），与台账首列一致；腿的读数标注了测它的机器。
+
+指纹 `333ce50f7461574edd23fda1b043599ab7e249ebcd9890157d7c9c4c4ddcb66e`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-26 `AllocDemote.later_segment` 改名 `different_segment`（D174）：判据是 `!=`，
+不是“更晚”；container 的 child body 先于其后的成员落位，所以 `user_seg < alloc_seg`
+是真实形状。四腿（家端实测）**558/558** ＋ **70/70 ＋ 26 闸** ＋ 70/70 ＋ 12 探针 ＋
+1 例文档化崩溃。办公室只复核了指纹与闸数，未重跑。
+（上一水线 `afc2e80277f50f3de90a2701aea261999c889de1d874324e8240d253a4d91545`。）
+
 指纹 `afc2e80277f50f3de90a2701aea261999c889de1d874324e8240d253a4d91545`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-26 三个上游文件（`Zcu.zig`／`Air/Liveness.zig`／`Air/Legalize.zig`）注释普查：足迹 +154/−0，逐行核对 154 行，1 个发现（`Legalize.zig` 的 `.z_label` 缺理由）已修。四腿 **558/558** ＋ **70/70 ＋ 26 闸** ＋ 70/70 ＋ 12 探针 ＋ 1 例文档化崩溃。
 （上一水线 `750f72f176d270e20a8ffb60ad4b8ad8b8bbb6983a29f289aa622942468b3949`。）
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-26 验证器拒绝可判读 ＋ 故障注入门：四个拒绝点交出 `emit_shape`，支配失败不再被报成“不支持这个指令”；新门 `check-zverifier-teeth.sh` 四种植入各被指名拒绝，闸 25 → **26**。四腿 **558/558** ＋ **70/70 ＋ 26 闸** ＋ 70/70 ＋ 12 探针 ＋ 1 例文档化崩溃。
+（上一水线 `45b8f8770c7024460e50cf640029e5166d44e12c1621f8435634e6c48ed0a89c`。）
+
+指纹 `45b8f8770c7024460e50cf640029e5166d44e12c1621f8435634e6c48ed0a89c`
+（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+2026-10-26 两个 `z_label` 共用一个 id 改为拒编（D168）：`label_block.put` 的静默覆盖
+会让引用该 id 的分支走到错误的块，而查重复的探针比较的是 `Air.Inst.Index`，对这类重复
+失明。改为 `getOrPut` ＋ `found_existing ⇒ gateFail("duplicate z_label id")` —— id 来自
+单一计数器，重复说明计数器错了（pass 的错，不是程序的），decline 会把它报成“不支持这个
+形状”。证据用源码变异（钉住 `after_label` ⇒ 真实 `loop` 体 abort），因为 id 存在
+`air_extra`、注入点造不出。四腿（家端实测）558/558 ＋ 70/70 ＋ **25 闸** ＋ 70/70 ＋
+12 探针 ＋ 1 例文档化崩溃。
 （上一水线 `0ed17c17849df9acd2d975c2070095222150a65e74142fe65a85c4e7c4701e70`。）
+
 指纹 `0ed17c17849df9acd2d975c2070095222150a65e74142fe65a85c4e7c4701e70`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-26 `-O4` 归一化撤销（D164）：`zig cc` 原样转发用户拼写，`-O4` 由 driver 视为 `-O3` 并给
