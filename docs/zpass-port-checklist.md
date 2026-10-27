@@ -31,10 +31,11 @@
    `@frameAddress`、`primitives.zig` 的 `anyframe`。
 7. **收尾**：照既有纪律全矩阵双绿后合入（Debug＋ReleaseFast reject 集 diff 全同）。
 
-## 本仓触碰的上游文件：pull 时的核对顺序（2026-09-21 补 ✓）
+## 本仓触碰的上游文件：pull 时的核对顺序（2026-09-21 首版，2026-10-27 增补 ✓）
 
-> 权威明细（逐文件 `+n/−m` 与 MOD 计数 ✓）= `docs/sessions/2026-09-11-port-diff-audit.md` §2 ✓；
-> 本节只回答“**先看哪个文件、每处靠什么钉子**” ✓。上方 1–7 条流程不变 ✓，本节是它们的**落点清单** ✓。
+> 权威明细（逐文件 `+n/−m` 与 MOD 计数 ✓）= `docs/upstream-diff-review.md` §1（2026-10-26 按 pin 重测：
+> **39 文件 / +3,759 / −142**）✓；历史逐 hunk 记录见 `docs/sessions/2026-09-11-port-diff-audit.md` §2
+> （36 文件时点）✓。本节只回答“**先看哪个文件、每处靠什么钉子**” ✓；上方 1–7 条流程不变 ✓。
 
 **推荐阅读顺序** ✓：`Zir.zig` ✓ → `AstGen.zig`/`BuiltinFn.zig`（语言面 ✓）→ `Sema.zig`（AIR 生成 ✓）→
 `Air.zig`/`Air/*`（AIR 表 ✓）→ `z_lower.zig`（消费面 ✓）→ `Type.zig`/`InternPool.zig`/`codegen/llvm.zig`
@@ -54,11 +55,19 @@
 | `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，如 `63920d35` ✓ 把四处 ABI 收窄并为一处 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/check-dispatch-shape.py` ✓ |
 | `src/arch/*/CodeGen.zig`、`src/codegen/c.zig`、`aarch64/Select.zig`、`src/Air/Legalize.zig` | 占位 / 哨兵容纳 ✓ | 构建即验 ✓ |
 | `src/dev.zig`、`src/Compilation/Config.zig`、`src/main.zig` | Env/Feature 门控 ✓（上游新增 `Feature` 必须逐条显式归类 ✓：`.llvm_only` 的 `else` 委托 `.full` 是 Env 委托惯用法，非漏网 ✓）、`use_llvm`/`use_lld` 强制位 ✓、CLI 静默忽略 ✓ | 构建 ✓ |
+| `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | `work/tools/check-c-opt-flags.sh` ✓ |
+| `lib/compiler/build_runner.zig` | `zig build` 成功摘要默认 `.all`；帮助文本与默认值一致 ✓ | `work/tools/check-build-summary-default.sh` ✓ |
+| `lib/std/zig/parser_test.zig` | `zig fmt` 对 z 关键字的往返回归 ✓ | `./work/run-unit.sh` ✓ |
 | `src/z_lower.zig`、`lib/std/ztask.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（单文件隔离 ✓） | `./work/run-tests.sh` 全量 ✓ |
 
 **新增面（自 2026-09-11 审计以来 ✓）**：A6 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
 `print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + `z_lower.zig` ✓
-（后三者正是 §4“风险最高”那一档 ✓ ⇒ 拉上游时**逐 hunk** 看 ✓）。
+（后三者正是上表“风险最高”那一档 ✓ ⇒ 拉上游时**逐 hunk** 看 ✓）。
+
+**2026-10-26 新增三项** ✓：`lib/compiler/build_runner.zig`（`zig build` 摘要默认值，门
+`check-build-summary-default.sh` ✓）、`lib/std/zig/parser_test.zig`（`zig fmt` 对 z 关键字的往返，
+`run-unit.sh` ✓）、`src/Compilation.zig`（`zig cc -O*` 原样转发，门 `check-c-opt-flags.sh` ✓）。
+三项都属“fork 个性化”而非 z 语义，但同样是上游侵入，pull 时必须逐个看 ✓。
 
 **新增依赖边（2026-09-21 走查差分审计 ✓，`dacd719b` ✓）**：`z_lower.zig` 现直接 `@import`
 `Air/print.zig` ✓ 与 `build_options` ✓（审计调用上游打印器作第二意见 ✓）⇒ 上游改以下任一点即

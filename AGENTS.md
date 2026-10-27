@@ -38,6 +38,7 @@ This repository enforces strict engineering standards aligned with top-tier open
 * **No Opaque Process Codenames:**
   * NEVER use bare letter-number tags (`G6`, `item 18`, `L2b`, `B1`, `V75`, `R3`) or phase/stage labels in code, comments, docs, filenames, commit messages, branch names, or conversation.
   * Name the thing instead: symptom + mechanism + case filename (e.g., `cancel rollback skipping user defer`). Cross-references use section names in parentheses after the real name, never a bare number.
+  * Exception: `docs/review-zlower.md` uses stable `D<n>`/`U<n>` anchors because that ledger predates this rule; the anchor is an index, not the name. New findings still state symptom + mechanism first, and references write the name followed by the anchor.
   * Dated snapshots (`docs/sessions/**`, `docs/archive/**`) are frozen history and exempt.
 * **Exceptions for Single-Letter/Short Names:**
   * Ultra-short or single-letter names are ONLY allowed in trivial, localized scopes:

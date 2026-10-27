@@ -11,20 +11,31 @@
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/gen-shape-matrix.py metrics` | **156 形状矩阵**（`tests-gen/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`actor_insts` / `actor_blocks`（该例所有 actor 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
-| `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（**495 例** ✓） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
+| `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 558，见活台账水线） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
 * **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
   ✗ **不可**用 `-femit-llvm-ir`（= 优化**后** ✓，`.post_ir_path` ✓）= LLVM 版本相关 ✗，同一份 AIR 会给出不同数字 ✓。
-* 语料口径 ✓：156 形状是**极端形状扫描** ✓（帧天然偏大 ✓）；490 语料是**真实用例** ✓。两者的“均帧”**本来就不该相等** ✗（见 §2 ✓）。
+* 语料口径 ✓：156 形状是**极端形状扫描** ✓（帧天然偏大 ✓）；**当时的** 490 语料是**真实用例** ✓（当前 558）。两者的“均帧”**本来就不该相等** ✗（见 §2 ✓）。
 
 ---
 
-## 2. 当前基线 ✓（2026-09-19 ✓，提交 `69948cd5` ✓，Debug ✓；下面两小节是**历史快照** ✓，已挂取代指针 ✓）
+## 2. 基线快照（按时间追加；最新读数见 §2.0）
+
+### 2.0 当前读数索引
+
+| 问题 | 最新记录 | 说明 |
+|---|---|---|
+| 156 形状矩阵 `frame_bytes` / `actor_insts` / `actor_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
+| 全量 `tests/` 帧分解 | **12,207 B / 993 帧**（2026-10-27，`zpass-open-issues.md` 水线） | 仪器 `frame-bytes-census.py`；当前语料 558 |
+| pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 站点密集三类 |
+| 复现 | `python3 work/tools/gen-shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ⇒ `python3 work/tools/frame-bytes-census.py` | 口径见 §1 |
+
+> §2.1–§2.11 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
 
 ### 2.1 156 形状矩阵 ✓（`run-gen-0919-120836/metrics.tsv` ✓）
 
-⚠️ **已被 §3 的 `69948cd5` / `9899b7d4` 行取代 ✗**（pc 位宽 ✓）：当前 `frame_bytes` 合计 **8072** ✓，`actor_insts` **14109** ✓，`actor_blocks` **4201** ✓（复现 ✓：`run-gen-0919-224543/metrics.tsv` ✓）。下列数字保留为该提交的**历史快照** ✓。
+⚠️ **已被 §3 的 `69948cd5` / `9899b7d4` 行取代 ✗**（pc 位宽 ✓）：最后一次矩阵 `frame_bytes` 合计 **8072** ✓，`actor_insts` **14109** ✓，`actor_blocks` **4201** ✓（复现 ✓：`run-gen-0919-224543/metrics.tsv` ✓）。下列数字保留为该提交的**历史快照** ✓。
 
 | 量 | 合计 | 均/例 | 最大 |
 |---|---|---|---|
@@ -114,7 +125,7 @@
   （`verifyEmittedBody` 不在其中 ✓）。pair 计数 ✓：`defs=408 × insts=2824 ⇒ pairs=1 152 192` ✓，其中 99.8% 进
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
 * **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）；
-  机制、Δ0 等价性证据与水线见 `docs/review-report.md` 的“z_fn 的代价还有一条宽度轴”条目处置节 ✓。
+  机制、Δ0 等价性证据与水线见 `docs/archive/2026-10-18-review-report.md` 的“z_fn 的代价还有一条宽度轴”条目处置节 ✓。
 * **深层轴（站点埋深 vs 站点在顶层）✓**：同形同深、只移动站点位置；形状由 `work/tools/gen-deep-shape.py`
   生成 ✓（`gen-deep-shape.py LEVELS {buried,top,plain}` ✓，`plain` = 同形普通函数 ✓）。包线内（100 层 ✓）可直接测 ✓；
   包线外（400 层 ✓）需临时把 `max_body_nesting` 抬到 1e6 的构建 ✓（本档为此建了两个临时二进制 ✗，用完即回退 ✓）。
@@ -259,7 +270,7 @@ verify 本就只有十几毫秒 ✓，落回噪声 ✓。水线 538 · 63 · 64 
 
 ## 4. 诚实边界 ✗
 
-* **语料测得** ✓（156 + 490 ✓），对任意程序**无证明** ✗ —— 与“零拒绝”判据同性质 ✓（见 `docs/zpass-final.md` §5.1 出厂判据 ✓）。
+* **语料测得** ✓（156 + 当时的 490；当前 558 ✓），对任意程序**无证明** ✗ —— 与“零拒绝”判据同性质 ✓（见 `docs/zpass-final.md` §5.1 出厂判据 ✓）。
 * **不含二进制尺寸** ✗（未测 ✓）；`actor_insts` 是**静态计数** ✓ 不是执行成本 ✓；wall-clock 自 §2.6 起**只对两个宽体形状**有数 ✓（其余形状仍无 ✗）✓。
 * 直投/栈槽/帧槽三档的收益 = **帧字节** ✓，**不是寄存器** ✗（已由优化后 IR 实测证伪 ✓，见 `sessions/2026-09-19-hardening-round.md` §1-③ ✓）。
 * 均帧跨语料不可比 ✓（§2.1 55.15 ✗ vs §2.2 15.9 ✓）；引用数字时必须写清**仪器 + 语料 + 提交** ✓。

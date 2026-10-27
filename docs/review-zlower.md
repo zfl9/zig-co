@@ -1,12 +1,12 @@
 # z_lower.zig 逐行精读台账
 
-本轮目标：把 `work/zig-src/src/z_lower.zig`（8535 行 / 122 个顶层 fn）**逐行**读完并收口。
-这是本轮唯一的记录处，**不再往 `review-report.md` 追加**（那份报告保留为历史，其中的 `R2-`/`R3-` 编号属冻结历史）。
+本轮目标：把 `work/zig-src/src/z_lower.zig`（起点 8535 行 / 122 个顶层 fn）**逐行**读完并收口。
+这是本轮唯一的记录处，**不再往 `review-report.md` 追加**（那份报告已冻结并移入 `docs/archive/2026-10-18-review-report.md`，其中的 `R2-`/`R3-` 编号属冻结历史）。
 
 ## 开轮背景
 
 - 起点提交 `f2f54d45`，编译器指纹 `919f54d9`，水线：正向 539/539 · reject 16 门 · 单测 64/64 · 探针 8/8。
-- 上一轮（`review-report.md` 的 R2）只把 `z_lower.zig` 读到"骨架印象 + 若干区域深读"，明确声明
+- 上一轮（已归档 review report 的 R2）只把 `z_lower.zig` 读到"骨架印象 + 若干区域深读"，明确声明
   **Part 17 展开链、Part 18/19 发射器主体未逐行**；其后又有大批落地（稠密序号 + `switch` 分派、
   ②④⑥ 稠密化、verify 支配树重写、宽度上界删除、包线 1024），这些都没被逐行复查过。
 - 本轮按**固定行区间**切单元推进，不按文件里的 Part 编号组织（Part 号只在需要指路时提）。
@@ -32,6 +32,8 @@
   `750f72f1`／`afc2e802`／`333ce50f`）已由办公室从 detached worktree 复核一致。
 - **证据**：能机器化的一律挂门或探针；可疑处先 `tests-probe/` + `work/run-probe.sh`，确认后带断言转正 `tests/`；
   临时仪器用 `ZIG_CO_AUDIT_*` 开关，**用完删净并核指纹复原**。
+- **路径口径**：条目按**当时**的树记录；`tests-probe/`、`tests-fail/`、`work/tmp/` 里的临时形状在转正、改名或
+  删除后不再回改，按主题在 `tests/`、`tests-reject/` 或 git history 里找；活文件以当前树为准。
 - **暂停条件**：任何单元一旦暴露"结构性模式"问题（例如 extra 编码不一致），**立即停止纵读**，先全仓扫同类形状，
   扫完再回队列——否则同类问题会在后面重复撞见。
 - 本文件只做记录；发现要改源码时另开独立提交（测试即规约：先探针、后修复、带钉子）。
@@ -65,12 +67,12 @@
 | U23 | 7782–7849 | `emitPlan` 跨挂起分析：`OrderWalk`/drain 走、`spillAnalyze` 调用、child 槽并集、`loop_switch_br` 收集 | ✅ 已读 | `5d90cc30` |
 | U24 | 7850–8535 | `emitPlan` 突变点→发射：帧梯级、前导材料、四族 use 改写、`placeReads`、入口分派、`Emitter` 驱动、提交 | ✅ 已读 | `08cc6263` |
 
-第二轮（处置增量复核，档位 C）另起章节，见文末。
+第二轮（处置增量复核，档位 C）另起章节，见文末；U25–U61 的覆盖记录也在文末，完整清点见状态节的 62/62。
 
-## 状态（2026-10-24 收口核查）
+## 状态（2026-10-27 刷新）
 
-- **覆盖**：**62/62** 行覆盖表全部 ✅（`z_lower.zig` 现 **10386** 行；U1–U61 ＋ 上游残差 ＋ U37+ 六个面）。
-- **发现**：D1–**D133** 连续无缺号，**每条都有处置行或裁定行**（处置表每行可检索；D116 这类“记录不计修”
+- **覆盖**：**62/62** 行覆盖表全部 ✅（`z_lower.zig` 现 **10822** 行；U1–U61 ＋ 上游残差 ＋ U37+ 六个面）。
+- **发现**：D1–**D181** 连续无缺号，**每条都有处置行或裁定行**（处置表每行可检索；D116 这类“记录不计修”
   也有行，写作 `—（不计修）`）。
 - **疑点**：Q1（失败身份分桶）已裁定并写进 `docs/zpass-policy.md`，站点普查完成；Q2（钩子签名跨阶段信任）以
   spawn-meta 横切关闭（`Zcu.z_ctx_validated` ＋ 三处 `ice`）。
@@ -259,7 +261,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
     发射器再出现类似缺口时别再静默”，这一点写进了代码注释。
   - **水线（指纹 `7cfe3a33`）**：正 **550/550**（+2）、拒 63/63 ＋ 16 闸、单元 64/64、perf 探针 8/8；
     读数**逐字不变**（无新增追加者 ⇒ 借出审计仍 `59 impure scopes`、walk lockstep 仍 `extra_rows=34`）。
-  - **活文档**：`zpass-roadmap.md` 头部“最后一个形状缺口”改成三个（本笔之前已收两个：switch 臂 `494ecbb2`、
+  - **活文档**：当时的路线图（`zpass-roadmap.md`，已退役）头部“最后一个形状缺口”改成三个（本笔之前已收两个：switch 臂 `494ecbb2`、
     零宽 switch `afb3de26`）；`z-guide.md` §5 标题补一句“合法形状的拒绝缺口已无已知项（台账 D17/D8）”。
 - **2026-10-20 后续（路由合并为两相，行为不变，指纹 `7b88dbfc`）**：按用户裁定的流水线模型，把 `zLowerFnBody` 的
   三条互斥路由改成**两相**——相一（`driver_pseudos = spawn + resume + cancel > 0` ⇒ `expandDrive`＋`expandSpawn`，
@@ -423,7 +425,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   ⇒ 机制就卡在 **switch 臂**这一条上（不是"非单体容器"这一大类），而 `@yield`/`z_call` 落在 switch 臂的用例今天全绿（`tests/cancel-switch-station.zig`、
   `tests/switch-continue-case-suspend.zig`）——它们走的是自己的 walk／站点机器，不过这个搜索。
 - **与台账的关系**：2026-09-07 快照（`docs/sessions/2026-09-07-handoff-l2-nested.md`）与 2026-09-08 账本都记过"switch 臂不进"，但**活文档**里没有：
-  `zpass-roadmap.md` 头部写着"**无已知形状缺口**"，`z-guide.md` §5 写着拒绝清单"全部有 `tests-reject/` 用例钉子"——两句今天都不成立。
+  当时的路线图（`zpass-roadmap.md`，已退役）头部写着"**无已知形状缺口**"，`z-guide.md` §5 写着拒绝清单"全部有 `tests-reject/` 用例钉子"——两句今天都不成立。
   而 spec（`zpass-final.md`:73）把"完成探测 = 用户 `switch (task.state)`"写成推荐写法，把 `@resume` 放进该 switch 的臂里正是最自然的组合。
 - **影响面**：plain 与 actor 两条路由共用这一个搜索（1452-1453 / 1475-1476 调 `expandDrive`/`expandSpawn`）⇒ 同一缺口；
   发射侧**不拦**（survey/plan/emitter 都覆盖 switch 臂 —— 见 D6 的对照表）⇒ 缺的只是"搜索＋回写"这一段。
@@ -523,7 +525,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 
 - 4466：`// cases (conventions 7.1: reserve once, then write with `Assume` calls only).`
   而 `docs/conventions.md` 确有 `### 7.1 air_extra 借用纪律`（内容与此处规则一致）⇒ 引用**准确**，但方向是**源码→doc**，正是被禁的那个方向。
-- 同形先例已清过：`review-report.md` R2-24（`CMakeLists.txt:42` 引 `conventions.md §6` 等）在 `c598665a` 全数改为 rationale 内联（"与‘源码注释不引 doc’同精神"）；本处是同一扫除的漏网。
+- 同形先例已清过：已归档 review report 的 R2-24（`CMakeLists.txt:42` 引 `conventions.md §6` 等）在 `c598665a` 全数改为 rationale 内联（"与‘源码注释不引 doc’同精神"）；本处是同一扫除的漏网。
 - **家族成员（本单元补齐；当时报的条数 3 是错的，见下一条更正）**：`5235` 的 `Spec 1.1 asks for non-scalar values across suspends`、
   `5250` 的 `Spec chapter 4 asks for exactly this: …` —— 指向的是规范（`docs/zpass-final.md`）而非 doc，指针形态相同（节号会随规范改版而漂移）；
   其余源文件（含上游）只有“the language spec / C99 spec”这类泛指，无项目节号引用。
@@ -626,7 +628,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 
 - 背景：`conventions.md` §8（2026-10-18，`60cba0b9`）禁用借来的英文行话（例子里点名 `oracle`/`golden`/`harness`），自检口径是“连云一起 grep”；
   那笔共改 10 个文件（3 篇文档、3 个测试、2 个工具脚本、1 篇会话档、`docs/README.md`），之后没人再跑过 §8 的那条 grep。
-- 实测残留（活跃集；冻结档 `docs/sessions/**` 与 `docs/review-report.md` 不计）：
+- 实测残留（活跃集；冻结档 `docs/sessions/**` 与 `docs/archive/2026-10-18-review-report.md` 不计）：
   - `oracle`：`work/zig-src/src/z_lower.zig:5826`（`auditPrintedOperandsGated` 注释）。写入时间 2026-09-21（`dacd719b`）**早于** §8
     ⇒ 属**清扫漏网**，不是违规写作；但它是源码树里唯一的残留，恰好就是 §8 举的那个例子。
   - `golden`：`work/tools/zig_source_ast_cli.zig` 10 处（含**标识符** `GoldenFile`/`GoldenDirectory`、测试名里的 checked-in golden、输出串 golden refreshed）、
@@ -1855,7 +1857,7 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 | `a35356f7` | D75 | 两个任务类型槽的发布论证改实述（读者/时机/无锁理由） |
 | `08fd195b` | D76 | 五张 z 侧表的锁理由从「多线程分析」改成本仓的单线程事实 |
 | `bfb4363d` | D77/D78 | guard 词汇表补 `@Task` 并补两钉；residue 门先重读消息点、覆盖谓词加反向匹配 |
-| `f1f7fd7f` | D79 | `tests-reject/README.md` 的处置表按现行 67 例重写 |
+| `f1f7fd7f` | D79 | `tests-reject/README.md` 的处置表按现行 67 例重写；该表已于 2026-10-27 删除，见 D79 处置补记 |
 | `99eb0861` | D80 | 13 个活测试的注释不再声称「z_fn 推断错误集被拒」（该限制已毕业） |
 | `d7dea0bc` | D81 | 借用审计退役两条锚在 `bodyOf(` 上的死规则，并把锚点钉住 |
 | `d4dda88e` | D82 | `rename-identifiers.py` 新增 `--verify-sweep`：重命名后扫全仓证明旧名消失 |
@@ -3696,7 +3698,7 @@ otherwise report" 暗示"先发布缓存"能避免这类循环——它只避免
      ty 里显式存的 UserRet（`ActorRet` 是被调者 ABI 返回）。**唯一 `unreachable`** 是 `z_task_ty`，而它
      **从不产生**（`Sema.zirZTaskTy:7711–7719` 直接返回 interned 类型值；另两个类型值节点
      `z_resume_arg_ty`/`z_ctx_init_args_ty` 连 AIR 标签都没有）。该结论台账已有记录（R3 批次
-     "`z_task_ty` 从不产生 ⇒ 各处全是防御项"，`docs/review-report.md:834`），本次复核确认仍成立。
+     "`z_task_ty` 从不产生 ⇒ 各处全是防御项"，`docs/archive/2026-10-18-review-report.md:837`），本次复核确认仍成立。
    - **`mustLower`**：残渣里只有**副作用**成员必降（`z_call`/`z_spawn`/`z_resume`/`z_cancel`，外加
      `z_yield`——挂起是副作用，不能因结果未用被剪掉）；`z_task`/`z_task_ty` 归纯值组；植入的三枚
      **必降**（BB 边界与终结子副作用）。这正是 R2-25 的处置，复核无漂移。
@@ -4167,6 +4169,8 @@ FAIL（"gate predicate no longer exists at the reported site"）。约 5 行，�
 - **修正我自己的一条**：`rej-panic-parity.zig` 的提及在"已转正"段落里是**过去时叙事**
   （"became the product bug … later green as tests/panic-zfn-noreturn.zig"），不是活索引，保持原样。
 - 纯注释／文档改动，未跑矩阵（注解与用例体未动）。
+- **2026-10-27 后续**：该表在 `docs/` 清理中整体删除；现在 `tests-reject/README.md` 只保留注解约定、
+  upstream async 说明与提交纪律，守卫清单由 `check-guard-coverage.sh` ＋ 每个文件头维护。
 
 ## D80 十三个活测试仍声称"z_fn 的推断错误集被拒"——该限制 2026-09-28 已毕业 · 文档 · 低危
 
@@ -7126,7 +7130,7 @@ child"这一结构差异**。证据：
 ```bash
 python3 work/tools/rename-identifiers.py --verify-sweep compChildCall \
     --except docs/sessions/ --except docs/archive/ --except docs/review-zlower.md \
-    --except docs/review-report.md --except docs/discussions/
+    --except docs/discussions/
 # sweep: OK  21223 file(s) scanned, no occurrence of: compChildCall
 ```
 

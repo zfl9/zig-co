@@ -1,3 +1,5 @@
+> Archived 2026-10-27 from `tests-bug/README.md`: the inbox has been empty since 2026-10-16. The live README is now a short inbox note; this file preserves the resolved-bug ledger. New bookings: see `docs/conventions.md` §3.
+
 # tests-bug -- triage inbox (sorted in 2026-09-12)
 
 Source: every non-PASS case moved out of tests/ (tests/ now holds only greens).

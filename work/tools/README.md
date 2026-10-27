@@ -29,6 +29,7 @@ names the one right tool per need.
 | `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself | `run-reject.sh` |
 | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why | `run-reject.sh` |
 | `check-dispatch-shape.py` | an actor resumes through a switch over dense indexes, not through a computed address | `run-reject.sh` |
+| `check-zverifier-teeth.sh` | each `verifyEmittedBody` refusal names its cause, and four planted mutations are rejected by name while the control compiles and runs | `run-reject.sh` |
 | `check-delivery-ladder.py` | the delivery tiers stay reachable (station results, container slots, yield values) | `run-reject.sh` |
 | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `run-reject.sh` |
 | `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs, reports no disagreement, and renders the z tags that carry a value operand | `run-reject.sh` |
@@ -75,15 +76,13 @@ reproducible rather than becoming a claim.
 | `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, and the on-demand ratios (`local promotion: defs=… slots=…`, `spill promotion: defs=… slots=…`) and the
 slot-reuse ceiling (`bytes - max_slot`, with `slots == frame_fields` and slot bytes == frame table
 as exit conditions): `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md`, `docs/zlower-alloc-promotion.md` §6.4 |
-| `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement: the `PlantSurvey` case in `docs/review-report.md` |
+| `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement: the `PlantSurvey` case in `docs/archive/2026-10-18-review-report.md` |
 | `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth and the `isLive` dead-method read: `docs/sessions/2026-10-23-zlower-size-census.md` |
 | `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region, which the line-by-line reading never covered: `docs/review-zlower.md` D151 |
 | `zlower-smell-census.py` | `[file] [--top N] [--min-jaccard F] [--width N]` | maintainability smells in one pass: size, arity, brace depth, line width, missing `///`, escape-hatch counts, and token-gram duplication: `docs/sessions/2026-10-24-zlower-smell-census.md` |
 | `census-mixed-zfn.py` | `<dir>` | what sits inside mixed z_fn bodies: `docs/discussions/2026-09-14-d1-mixing-route.md` |
 | `zcu-table-census.py` | `[--src work/zig-src/src] [--tsv]` | the writer/reader/lock matrix behind the z tables' doc comments, and the one precondition no doc stated: `docs/review-zlower.md` D120 |
-| `gate-teeth-sweep.sh` | no arguments; needs `./zig` and, for the two log gates, a prior
-`./work/run-reject.sh` | each gate's red path: one doctored input per gate, asserted on exit code
-and wording, then reverted; the 13 gates that had no recorded evidence: `docs/review-zlower.md` D175 |
+| `gate-teeth-sweep.sh` | no arguments; needs `./zig` and, for the two log gates, a prior `./work/run-reject.sh` | each gate's red path: one doctored input per gate, asserted on exit code and wording, then reverted; the 13 gates that had no recorded evidence: `docs/review-zlower.md` D175 |
 | `check-air-view-liveness.py` | `[file]` (default `z_lower.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, and cheap enough to become a gate if wanted |
 | `check-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
 | `rename-identifiers.py` | `--file F --map old=new[,old=new...]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames: word boundaries plus a round-trip proof per file, and a repository sweep that fails on any surviving occurrence, per `AGENTS.md` §6 |
@@ -91,7 +90,6 @@ and wording, then reverted; the 13 gates that had no recorded evidence: `docs/re
 | `rewrite-mixed-zfn.py` | `<dir>...` | the spec 1.1 split of inherited mixed specimens (dry run first) |
 | `apply-comment-map.py`, `comment-align.py`, `wrap-comments.py` | see each usage block | the English translation rounds: the comment table, its alignment, and column-limit wrapping |
 | `zir-union-layout-probe.zig` | `./zig run --cache-dir work/tmp/tools-cache work/tools/zir-union-layout-probe.zig` | the hidden safety tag's offset and width, the premise §9 of `conventions.md` builds on; the byte dump includes uninitialized padding |
-
 | `fetch-upstream-baseline.sh` | `[--check] [-- <path>...]` | the baseline the whole diff is measured against: clones the pinned `0.15.2` tag when missing, repairs the two silent prerequisites (`core.bare`, missing index), and prints the diff totals: `docs/upstream-diff-review.md` §0 |
 
 ## Retired

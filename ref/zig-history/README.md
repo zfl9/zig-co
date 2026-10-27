@@ -17,7 +17,7 @@
 | 语法层删除 | **0.15.0**（2025） | — | Ast/AstGen/Parse/tokenizer 的 async 归零；Sema 报错残留至 0.15.2（:2478） |
 | 残留清除 | **0.16-dev** PR #24362（2025-07-08） | — | 删除 async/await 关键字 token、@frameSize、Sema 报错、旧测试文件 |
 
-> ★ 2026-08 用 GitHub API 实证，详见 `docs/history-verification.md`。
+> ★ 2026-08 用 GitHub API 实证，详见 `docs/discussions/2026-08-13-history-verification.md`。
 
 ## 0.4.0（LLVM coro 时代）用的 intrinsic 清单
 

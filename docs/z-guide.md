@@ -163,5 +163,5 @@ pub const ZTaskContext = struct {
 
 ## 8. 参考
 
-`docs/zpass-final.md`（spec ✓ 权威）· `docs/zpass-glossary.md`（术语 ✓）· `docs/zpass-open-issues.md`（已知问题与状态 ✓）·
-`docs/zpass-roadmap.md`（剩余工作与发布对账 ✓）· `tests/`（可跑的形状库 ✓）· `tests-reject/`（拒绝清单 ✓）。
+`docs/zpass-final.md`（spec ✓ 权威）· `docs/zpass-glossary.md`（术语 ✓）· `docs/zpass-open-issues.md`（已知问题、状态与发布对账 ✓）·
+`tests/`（可跑的形状库 ✓）· `tests-reject/`（拒绝清单 ✓）。
