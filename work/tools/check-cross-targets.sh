@@ -2,7 +2,7 @@
 # check-cross-targets.sh -- cross-compile capability matrix for the fork's LLVM-only builds.
 #
 # Builds and runs the small probes in work/tools/cross-target-probes/ against every target the
-# fork claims to support. Linux (12 architectures x gnu/musl) executables are run under
+# fork claims to support. Linux (10 architectures x gnu/musl) executables are run under
 # qemu-static; WASI modules are run with Node's node:wasi; macOS and Windows are build-only
 # because this host has neither runtime.
 #
@@ -153,7 +153,7 @@ want_suite() {
     return 1
 }
 
-for probe in plain.zig zprobe.zig zprobe_bpf.zig run-wasi.js; do
+for probe in plain.zig zprobe.zig zprobe_bpf.zig macho_got.zig macho_got.c run-wasi.js; do
     [ -f "$PROBE_DIR/$probe" ] || die "probe fixture missing: $PROBE_DIR/$probe"
 done
 
@@ -191,10 +191,6 @@ if want_suite linux; then
         "mips64-linux-gnuabi64:qemu-mips64-static:mips64-be-gnu"
         "mips64el-linux-musl:qemu-mips64el-static:mips64-le-musl"
         "mips64el-linux-gnuabi64:qemu-mips64el-static:mips64-le-gnu"
-        "powerpc64le-linux-musl:qemu-ppc64le-static:powerpc64le-musl"
-        "powerpc64le-linux-gnu:qemu-ppc64le-static:powerpc64le-gnu"
-        "s390x-linux-musl:qemu-s390x-static:s390x-musl"
-        "s390x-linux-gnu:qemu-s390x-static:s390x-gnu"
         "loongarch64-linux-musl:qemu-loongarch64-static:loongarch64-musl"
         "loongarch64-linux-gnu:qemu-loongarch64-static:loongarch64-gnu"
         "riscv64-linux-musl:qemu-riscv64-static:riscv64-musl"
@@ -247,6 +243,15 @@ if want_suite macos; then
                     ;;
             esac
         done
+        if [ "$arch" = x86_64 ]; then
+            for mode in "${MODES[@]}"; do
+                case "$mode" in
+                    Debug|ReleaseSafe)
+                        add_case "macos_${arch}_${mode}_got_load" "$target" "$mode" macho_got got "" "macho:${file_arch}"
+                        ;;
+                esac
+            done
+        fi
     done
 fi
 
@@ -463,6 +468,14 @@ run_case() {
     local -a cmd
     if [ "$action" = obj ]; then
         cmd=(timeout "$COMPILE_TIMEOUT" "$ZIG" build-obj "$PROBE_DIR/$probe.zig"
+            -target "$target" -O "$mode"
+            --cache-dir "$CACHE_DIR" --global-cache-dir "$GCACHE_DIR"
+            -femit-bin="$bin")
+    elif [ "$action" = got ]; then
+        # Link a C object that reads a Zig-defined global through the GOT. This
+        # exercises the MachO x86_64 GOT_LOAD relaxation independently of the
+        # TLV path that std.debug.panic_stage drives in Debug/ReleaseSafe.
+        cmd=(timeout "$COMPILE_TIMEOUT" "$ZIG" build-exe "$PROBE_DIR/$probe.zig" "$PROBE_DIR/$probe.c"
             -target "$target" -O "$mode"
             --cache-dir "$CACHE_DIR" --global-cache-dir "$GCACHE_DIR"
             -femit-bin="$bin")

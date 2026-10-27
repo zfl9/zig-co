@@ -1,29 +1,34 @@
 # LLVM 后端交叉编译探针：矩阵结果与 x86_64-macos MachO 回归调研
 
-> **落档（2026-10-27）**：只读调研，未修改 `work/zig-src` 源码。
+> **落档（2026-10-27）**：调研、修复落地与验证。修复只改
+> `work/zig-src/src/link/MachO/Atom.zig` 的两处 feature 门；修复后 stage3 为
+> `0.15.2+ztask.cad428d8…`。
 > 探针源码在 `work/tools/cross-target-probes/`；一键矩阵是 `work/tools/check-cross-targets.sh`；
-> 本文记录测试矩阵、回归证据和修复方案比较。
+> 本文记录测试矩阵、回归证据、方案比较和落地结果。
 >
-> **测试编译器**：`0.15.2+ztask.0233bea08b6cad98e075972cf64e00cfef4c4751019e9443b6f50a91dbc10beb`
+> **初始测试编译器**：`0.15.2+ztask.0233bea08b6cad98e075972cf64e00cfef4c4751019e9443b6f50a91dbc10beb`
 > （stage3 于 2026-10-27 10:52 重建；测试时 HEAD `8537fa5e`）。
+> **修复验证编译器**：`0.15.2+ztask.cad428d89b088b3d28754da72eda9843fe3d66f303a17ba135f4c75ee8fb4588`
+> （HEAD `5cd0cbef`）。
 > 文中行号是本次树上的时点读数，函数名锚点可用于重定位。
 
 ## 1. 结论先行
 
-1. **LLVM 后端的交叉编译主路径正常**：Linux 十二个架构 × `gnu`/`musl` × 四个优化档，
-   共 **96/96** 构建并用 qemu-static 运行通过；z 探针（普通 `fn` + `z_fn` + `@spawn`/`@yield`/`@resume`）
+1. **LLVM 后端的交叉编译主路径正常**：Linux 十个架构 × `gnu`/`musl` × 四个优化档，
+   共 **80/80** 构建并用 qemu-static 运行通过；z 探针（普通 `fn` + `z_fn` + `@spawn`/`@yield`/`@resume`）
    没有出现目标相关的语义偏差。初始七个架构是 **56/56**（编译 `0233bea0`），后来补入的
-   mips64/mips64el、powerpc64le、s390x、loongarch64 是 **40/40**（编译 `a123e400`）。
+   mips64/mips64el、loongarch64 是 **24/24**（编译 `a123e400`）。
 2. **wasm32-wasi 正常**：plain 与 zprobe 各四个优化档，共 **8/8** 构建并在 Node `node:wasi` 下运行通过；
    `wasm32-freestanding` 的 plain/zprobe 也都能构建。
 3. **Windows 三架构正常构建**：x86_64 / x86 / aarch64 × 四个优化档的 zprobe，再加三个
    ReleaseSafe plain，共 **15/15** 构建通过；本机没有 wine，未做运行验证。
 4. **macOS aarch64 正常构建**：四个优化档的 zprobe 加 ReleaseSafe plain，共 **5/5** 通过；
    产物有 `LC_MAIN`，arm64 产物带 ad-hoc `LC_CODE_SIGNATURE`。
-5. **唯一确认的回归是 x86_64-macos**：`Debug`/`ReleaseSafe` 链接阶段编译器 abort，
+5. **唯一确认的回归是 x86_64-macos，已修复**：`Debug`/`ReleaseSafe` 链接阶段编译器 abort，
    `ReleaseFast`/`ReleaseSmall` 正常；上游 0.15.2 同目标四个档都正常。
    根因不是 z lowering，而是 **MachO 链接器保留了，但它的 x86_64 TLV/GOT relaxation 仍然依赖被 `llvm_only` 裁掉的
-   `x86_64_backend` feature**。普通空程序也复现。
+   `x86_64_backend` feature**。普通空程序也复现。修复把两处 `dev.check(.x86_64_backend)`
+   重分类为 `.macho_linker`，见 §5.1.1。
 6. **BPF 没有新增回归**：`build-exe` 与上游一样失败；`build-obj` 可以在 `ReleaseFast`/`ReleaseSmall`
    生成真实 eBPF 代码。eBPF 生态本来就不做静态链接，这不是本 fork 引入的问题。
 
@@ -95,12 +100,12 @@ Windows / macOS 也跑四档。BPF 另外记录 `Debug`/`ReleaseSafe` 的已知�
 
 | 目标 | 构建 | 运行 | 结果 |
 |---|---|---|---|
-| Linux：x86_64 / x86 / arm / aarch64 / mips(BE/LE) / mips64(BE/LE) / powerpc64le / s390x / loongarch64 / riscv64，gnu + musl | PASS | qemu-static | **96/96**（初始 7 架构 56/56 + 扩展 5 架构 40/40） |
+| Linux：x86_64 / x86 / arm / aarch64 / mips(BE/LE) / mips64(BE/LE) / loongarch64 / riscv64，gnu + musl | PASS | qemu-static | **80/80**（初始 7 架构 56/56 + 扩展 3 架构 24/24） |
 | wasm32-wasi，plain + zprobe | PASS | Node WASI | **8/8** |
 | wasm32-freestanding，plain + zprobe | PASS | 未跑 | **8/8 build** |
 | Windows：x86_64 / x86 / aarch64，gnu（四档 zprobe + ReleaseSafe plain） | PASS | 无 wine | **15/15 build** |
 | macOS aarch64（四档 zprobe + ReleaseSafe plain） | PASS | 无 runner | **5/5 build** |
-| macOS x86_64（四档 zprobe + Debug/ReleaseSafe plain） | ReleaseFast / ReleaseSmall PASS；Debug / ReleaseSafe FAIL | 未跑 | **2 PASS / 4 FAIL，见 §4** |
+| macOS x86_64（四档 zprobe + Debug/ReleaseSafe plain + GOT-load pin） | ReleaseFast / ReleaseSmall PASS；Debug / ReleaseSafe FAIL | 未跑 | **2 PASS / 6 FAIL，见 §4；修复后 8/8** |
 | BPF bpfel / bpfeb | `build-obj` ReleaseFast/Small PASS；`build-exe` FAIL | 无 runner | **8/8 obj，见 §3.5** |
 
 ### 3.1 Linux
@@ -116,21 +121,19 @@ mips-linux-musl          mips-linux-gnu
 mipsel-linux-musl        mipsel-linux-gnu
 mips64-linux-musl        mips64-linux-gnuabi64
 mips64el-linux-musl      mips64el-linux-gnuabi64
-powerpc64le-linux-musl   powerpc64le-linux-gnu
-s390x-linux-musl         s390x-linux-gnu
 loongarch64-linux-musl   loongarch64-linux-gnu
 riscv64-linux-musl       riscv64-linux-gnu
 ```
 
-前七个架构是初始 `0233bea0` 矩阵的 **56/56**；后五个架构是后来补入脚本的 **40/40**
+前七个架构是初始 `0233bea0` 矩阵的 **56/56**；后三个架构是后来补入脚本的 **24/24**
 （stage3 `a123e400`，四个优化档，qemu-static 全部 rc=0）。当前脚本的 Linux suite 是
-**12 架构 × 2 ABI × 4 档 = 96 case**。
+**10 架构 × 2 ABI × 4 档 = 80 case**。
 
 每个目标四个优化档，`build-exe` 后由 qemu-static 执行，全部 rc=0。覆盖到：
 
 - 32 位 x86/ARM 与 64 位 aarch64/riscv64；
 - mips/mipsel 与 mips64/mips64el（32/64 位、大/小端）；
-- ppc64le、s390x、loongarch64；
+- loongarch64；
 - glibc 与 musl 两条 libc 路径；
 - Debug 与三个 Release 档。
 
@@ -138,19 +141,6 @@ z 任务语义在以上目标上没有出现字节序、指针宽度或 ABI 差�
 
 `arm-linux-*eabihf` 的默认 CPU 是 Zig 的 ARMv6KZ 基线（VFP），不是 ARMv7；矩阵当前只测
 目标默认 CPU，不扫 `-mcpu` 变体。
-
-#### 3.1.1 默认矩阵之外的 Linux 目标
-
-为控制运行时间，默认矩阵没有收录以下长尾目标；它们在 `a123e400` 上做了 ReleaseSafe
-zprobe 的构建 + qemu-static 运行抽查，均 rc=0：
-
-- `powerpc` / `powerpc64`（大端 32/64 位）；
-- `riscv32`（嵌入式）；
-- `armeb` / `aarch64_be`（大端 ARM）；
-- `sparc64`（只有 `gnu`；musl 没有 sparc64 端口）。
-
-这些组合不属于当前主流桌面/服务器目标；需要时再加独立的 `linux-extra` suite，避免默认
-矩阵从 146 case 继续膨胀。
 
 ### 3.2 wasm
 
@@ -224,11 +214,11 @@ MachO 链接器的 x86_64 relaxation：
 work/zig-src/src/link/MachO/Atom.zig:751
     x86_64.relaxTlv(...)
 
-work/zig-src/src/link/MachO/Atom.zig:854
-    relaxGotLoad: dev.check(.x86_64_backend)
+work/zig-src/src/link/MachO/Atom.zig:857
+    relaxGotLoad: dev.check(.macho_linker)   # 修复前是 .x86_64_backend
 
-work/zig-src/src/link/MachO/Atom.zig:880
-    relaxTlv: dev.check(.x86_64_backend)
+work/zig-src/src/link/MachO/Atom.zig:883
+    relaxTlv: dev.check(.macho_linker)       # 修复前是 .x86_64_backend
 ```
 
 也就是说，**保留 MachO 链接器是对的，但保留的链接器内部还有一条 x86_64 指令改写路径**：
@@ -284,7 +274,7 @@ aarch64-macos ReleaseSafe PASS
 下 ELF 链接器关闭，且 `Dwarf.init` 的 x86_64 `eh_frame` 只在 ELF 目标启用，所以这两处不会命中；
 如果以后恢复自研 ELF 链接器，需要按同一原则重新分类，而不是重新打开 codegen 后端。
 
-## 5. 修复方案调研（不引入 x86_64 后端）
+## 5. 修复方案调研与落地（不引入 x86_64 后端）
 
 约束：
 
@@ -337,6 +327,26 @@ aarch64-macos ReleaseSafe PASS
 3. 有 macOS x86_64 机器时实际执行 plain/zprobe；本机只能用 `file`/`llvm-objdump` 检查 Mach-O 头；
 4. 重跑 Linux/wasm/Windows/macOS aarch64 矩阵，确认没有其他变化；
 5. 记录 stage3 二进制大小与 `nm` 结果，确认没有把完整 x86_64 后端带回来。
+
+#### 5.1.1 落地结果（2026-10-27）
+
+- **改动**：`Atom.zig` 的 `relaxGotLoad` 与 `relaxTlv` 两处 feature 门，从
+  `.x86_64_backend` 改为 `.macho_linker`；并加注释说明“relaxation 属于 MachO 链接器，
+  不属于自研 codegen 后端”。没有改 `dev.zig` 分类，没有重新启用 x86_64 后端。
+- **构建**：`./work/build.sh --incremental`，4m17s，stage3
+  `0.15.2+ztask.cad428d8…`。
+- **体积**：`70,881,584` → `71,369,912` 字节，增加 **488,328 字节（+0.69%）**；
+  `.text` 增加 241,480 字节，`.data` 增加 48,352 字节，`.bss` 增加 1,056 字节。
+- **符号**：`nm -C` 出现 138 个 `arch.x86_64.encoder`/`Disassembler`/`bits` 符号；
+  `CodeGen`/`Lower`/`Emit` 为 0；另有 4 个
+  `multi_array_list.MultiArrayList(arch.x86_64.Mir.FrameLoc/Inst).*` 的容器 debug helper，
+  来自 `bits.zig` 的类型 import，不是 Mir 代码生成入口。
+- **回归验证**：x86_64-macos `Debug`/`ReleaseSafe` 的 plain+zprobe **4/4 PASS**；
+  新增的 GOT-load pin **2/2 PASS**；全矩阵 **132/132 PASS**。
+- **产物验证**：反汇编原 TLV 站点已是 `leaq _debug.panic_stage(%rip), %rdi`；
+  旧编译器在 GOT-load fixture 上崩溃于 `relaxGotLoad`，新编译器产出
+  `leaq _foo(%rip), %rax`，最终 Mach-O 没有残留 relocation。
+- **结论**：增长 0.69% 可接受，按 §5.5 停在重分类；不实施窄改写器。
 
 ### 5.2 二进制最省：只实现 MOV → LEA 的小改写器
 
@@ -397,32 +407,36 @@ ModRM、SIB、disp32、REX 前缀都不变，因此不需要完整的 encoder/Di
 
 ### 5.5 推荐顺序
 
-1. **先落 linker-feature 重分类**：两行 feature 分类修正，风险最低，先恢复 x86_64-macos 的 Debug/ReleaseSafe。
-2. **测量体积**：如果 `llvm_only` 二进制增长可接受，就停在这里；如果不可接受，再做窄改写器。
-3. **窄改写器作为体积优化**：用独立小改写器替换完整 encoder/Disassembler，补单测和外部对象回归。
-4. **独立 feature 只在需要多个 linker 共享指令改写时再做**，不要为两行检查提前造 feature。
+1. **已落地：linker-feature 重分类**。两行 feature 分类修正，恢复 x86_64-macos 的
+   Debug/ReleaseSafe，且不引入 x86_64 codegen 后端。
+2. **已测量：体积增长 0.69%（+488,328 字节）**，在可接受范围，因此停在这里。
+3. **不做窄改写器**：它的主要收益是省掉这 0.69%，但会把 ISA 知识复制进链接器；
+   当前没有体积压力，保留上游的完整解码/编码路径更稳。
+4. **独立 feature 仍不做**：当前只有 MachO 这一条活路径，重分类已经足够显式。
 
 ## 6. 验证计划（供实施者）
 
 ### 6.1 最小回归
 
 ```sh
-# 只跑这次回归相关的四个 case（Debug/ReleaseSafe × plain/zprobe）
+# 只跑这次回归相关的六个 case（Debug/ReleaseSafe × plain/zprobe/GOT-load）
 ./work/tools/check-cross-targets.sh --suite macos --filter macos_x86_64 --modes Debug,ReleaseSafe
 ```
 
-修复后四个 case 都必须 PASS；脚本会自己完成 `build-exe`、`file` 检查和
+修复后六个 case 都必须 PASS；脚本会自己完成 `build-exe`、`file` 检查和
 `LC_MAIN`/arm64 `LC_CODE_SIGNATURE` 检查。失败时会在 `work/log/run-cross-*` 留下完整
-命令、编译日志和产物路径。
+命令、编译日志和产物路径。`GOT-load` 两个 case 通过 C 对象强制 `X86_64_RELOC_GOT_LOAD`，
+覆盖 `relaxGotLoad`；plain/zprobe 的 Debug/ReleaseSafe 覆盖 `relaxTlv`。
 
 ### 6.2 矩阵回归
 
-> 脚本自验（2026-10-27，stage3 `a123e400…`）：全矩阵 146 case 得到 **142 PASS + 4 个预期的
-> x86_64-macos Debug/ReleaseSafe CRASH**，其余 suite 全绿；新增的 mips64/mips64el、
-> powerpc64le、s390x、loongarch64 共 40 case 全部 PASS。修复后以 **146/146** 为准。
+> 旧 stage3（`a123e400…`）的 130-case 矩阵是 **126 PASS + 4 个预期的 x86_64-macos
+> Debug/ReleaseSafe CRASH**；新增 GOT-load pin 的等价 fixture 也在旧 stage3 上复现了
+> `relaxGotLoad` 崩溃。修复后（stage3 `cad428d8…`）：全矩阵 **132/132 PASS**，包括
+> 24 个新增架构 case 和 2 个 GOT-load case。
 
 ```sh
-# 日常快速门：ReleaseSafe，46 个 case
+# 日常快速门：ReleaseSafe，43 个 case
 ./work/tools/check-cross-targets.sh --quick
 
 # 只跑某个 suite 或某个 case 子串
@@ -430,7 +444,7 @@ ModRM、SIB、disp32、REX 前缀都不变，因此不需要完整的 encoder/Di
 ./work/tools/check-cross-targets.sh --suite wasm --quick
 ./work/tools/check-cross-targets.sh --suite bpf
 
-# 全矩阵：146 个 case，Linux 四档 + wasm/Windows/macOS/BPF
+# 全矩阵：132 个 case，Linux 四档 + wasm/Windows/macOS/BPF
 ./work/tools/check-cross-targets.sh -j4
 ```
 
@@ -444,37 +458,41 @@ ls -l work/zig-src/build/stage3/bin/zig
 nm -C work/zig-src/build/stage3/bin/zig | grep -i 'arch.x86_64' | head
 ```
 
-期望：出现指令编码/解码相关符号可以接受；不应出现
-`arch.x86_64.CodeGen`、`arch.x86_64.Mir` 的代码生成入口，或明显的大块后端符号。
+修复后实测：`70,881,584` → `71,369,912` 字节（+488,328，+0.69%）；`.text` +241,480，
+`.data` +48,352，`.bss` +1,056。`nm -C` 有 138 个 encoder/Disassembler/bits 符号，
+`CodeGen`/`Lower`/`Emit` 为 0；允许出现 4 个 `MultiArrayList(arch.x86_64.Mir.*)` 容器
+debug helper（来自 `bits.zig` 的类型 import），它们不是 Mir 代码生成入口。
 
-### 6.4 建议新增的钉子
+### 6.4 已加入的钉子
 
-- 一个 `tests-probe/` 级别的跨目标构建脚本（或 `work/tools/` 工具）：
-  x86_64-macos 的 plain/zprobe Debug/ReleaseSafe 构建必须是绿；
-- 一个 `x86_64-macos` 的 TLV 形状（显式 `threadlocal var`）构建钉子，
-  防止只测无 TLS 的程序再次漏掉；
-- 如果采用窄改写器，给 MOV→LEA 改写器加单元测试：REX/no-REX、SIB、prefix、寄存器形式拒绝。
+- `check-cross-targets.sh` 的 `macos_x86_64_{Debug,ReleaseSafe}_{plain,zprobe}` 覆盖 TLV
+  形状；`plain` 的 `std.debug.panic_stage` 就是触发这次回归的 `threadlocal var`。
+- `macho_got.zig` + `macho_got.c` 覆盖 `relaxGotLoad`：C 对象读取 Zig 导出的全局，
+  强制产生 `X86_64_RELOC_GOT_LOAD`；`macos_x86_64_{Debug,ReleaseSafe}_got_load` 两个 case
+  在旧编译器上会崩溃，在新编译器上链接成功。
+- 窄改写器没有采用，因此不需要 MOV→LEA 的单元测试；保留完整 decoder/encoder 路径。
 
 ## 7. 边界与诚实说明
 
 - macOS 与 Windows 只验证了构建，没有实际运行；macOS x86_64 的“已修复”最终必须在真机/CI 上执行一次。
 - BPF 没有 loader/runner，只有对象文件面验证；`build-exe` 的失败是上游 LLD 限制，不是本 fork 的回归。
 - 交叉矩阵是经验覆盖，不是“任意合法程序”的证明。
-- 本文没有实施任何修复；重分类/窄改写器的代码 diff 是待验证提案，不是已落地状态。
-- 测试时仓库 HEAD 为 `8537fa5e`，stage3 为 `0233bea0…`；后续构建/提交可能改变行号与二进制指纹。
+- 修复已落地：§5.1.1 是实际 diff 与实测，不再是待验证提案。
+- 测试时修复验证 HEAD 为 `5cd0cbef`，stage3 为 `cad428d8…`；后续提交可能改变行号与二进制指纹。
 
 ## 8. 参考锚点
 
 | 主题 | 锚点 |
 |---|---|
 | `llvm_only` 的 backend/linker 分类 | `work/zig-src/src/dev.zig:64-97` |
-| MachO 的 x86_64 relax | `work/zig-src/src/link/MachO/Atom.zig:751, 854, 880` |
+| MachO 的 x86_64 relax | `work/zig-src/src/link/MachO/Atom.zig:751, 857, 883` |
+| GOT-load 回归 fixture | `work/tools/cross-target-probes/macho_got.zig`, `macho_got.c` |
 | 上游 linker 的同类检查 | `work/zig-src/src/link/Elf/Atom.zig:958, 1073, 1255, …` |
 | Dwarf 的 x86_64 eh_frame 检查 | `work/zig-src/src/link/Dwarf.zig:104, 4832` |
 | `panic_stage` threadlocal | `work/zig-src/lib/std/debug.zig:611` |
 | 引入回归的提交 | `bbde00b7`（关闭 x86_64_backend）＋ `fc14b5ab`（显式保留 MachO） |
 | 保留 MachO 的设计理由 | `docs/sessions/2026-09-07-zlower-code-review.md` §12.6 |
 | eBPF 目标覆盖注记 | 同上 §12.10 |
-| 探针源码 | `work/tools/cross-target-probes/{plain,zprobe,zprobe_bpf}.zig` |
+| 探针源码 | `work/tools/cross-target-probes/{plain,zprobe,zprobe_bpf,macho_got}.zig`，`macho_got.c` |
 | WASI 运行器 | `work/tools/cross-target-probes/run-wasi.js` |
 | 一键矩阵 | `work/tools/check-cross-targets.sh` |

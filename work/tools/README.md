@@ -45,12 +45,12 @@ pass the corpus or the log directory as arguments.
 
 Not part of the water line: needs a Linux host with `qemu-*-static`, Node, `flock`, GNU
 `find`/`timeout`, and `file` (plus `llvm-objdump`/`llvm-readelf` for the Mach-O/BPF checks).
-A full run is 146 cases; `--quick` is 46. Run it after a compiler change that touches the LLVM
+A full run is 132 cases; `--quick` is 43. Run it after a compiler change that touches the LLVM
 path, MachO linking, or target driver tables.
 
 | tool | purpose | notes |
 |---|---|---|
-| `check-cross-targets.sh` | cross-compile capability matrix: Linux 12 architectures × gnu/musl × 4 modes under qemu, wasm32-wasi under Node, wasm32-freestanding, Windows 3 architectures, macOS aarch64/x86_64, BPF `build-obj` | `--quick` for ReleaseSafe; `--suite`/`--filter` for a narrow rerun; refuses a stale stage3; logs under `work/log/run-cross-*` |
+| `check-cross-targets.sh` | cross-compile capability matrix: Linux 10 architectures × gnu/musl × 4 modes under qemu, wasm32-wasi under Node, wasm32-freestanding, Windows 3 architectures, macOS aarch64/x86_64 (including the x86_64 GOT-load link pin), BPF `build-obj` | `--quick` for ReleaseSafe; `--suite`/`--filter` for a narrow rerun; refuses a stale stage3; logs under `work/log/run-cross-*` |
 | `cross-target-probes/` | assertion-carrying `plain.zig` / `zprobe.zig` / `zprobe_bpf.zig` fixtures and the Node WASI runner | not a test corpus; used only by the matrix |
 
 ## Libraries
