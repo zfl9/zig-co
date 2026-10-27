@@ -12,10 +12,9 @@
 > （待办事项、现行设计依据、可复现命令）。条目编号已随引用清零全部退役
 > （2026-09-29），各节以实名标识，不再新造编号（`docs/review-zlower.md` 的 D/U 稳定锚点不在此列）。
 >
-> **水线历史同样不在这里**（2026-10-27 清理）：本节只记**当前**水线。历史指纹与当时的读数用
-> `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 取（两个路径都要给，否则只看到改名后的
-> 那一半），或用 `git log -S '<fingerprint>'` 精确反查；
-> 每条改动的读数另有 `docs/review-zlower.md` 的 D 记录承载。
+> **水线历史不在这里**：本节只记**当前**水线。历史指纹用
+> `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 查（两个路径都给，才覆盖改名前后），
+> 单条用 `git log -S '<fingerprint>'` 反查；每次改动的读数另见 `docs/review-zlower.md` 的 D 记录。
 
 ---
 
@@ -121,7 +120,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 （558 ＋ 4 探针转正 ＋ 1 新钉子）、拒降 **70/70 ＋ 26 闸**、单元 **70/70**、探针 **8 ＋ 1 例文档化崩溃**。
 （前一条水线 `74c2b48c…`，D183 `Task.fromCtx`；再前 `f3373619…`，D182 文档收口。
 两次中间构建的读数分别为 563/563 与抽样 13/13＋12/12，完整记录见 `review-zlower.md` D182–D184。
-更早的 19 条水线在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md`。）
+更早的水线在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。）
 
 > **待验证（Arch 主机，下个工作日）**：上面这个指纹只在家侧（Ubuntu 24.04／GCC 14.2）验过。
 > Arch 主机（GCC 16、glibc 2.44、binutils 2.47）上需跑一次 `./work/build.sh --full`，
