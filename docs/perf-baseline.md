@@ -200,7 +200,7 @@
 
 * **⑥（`6a21d857`，仅 `.value` 半边）**：`subjectRedefinedBefore` 对 value 主体从“扫全 body 找那一条定义”改为
   `body_of(def) == body_id and pos_of(def) < use_pos`（两个稠密数组读）。成员枚举“不含子孙 body”这条性质改由
-  `InstTable.setFresh`（一条指令只能被一个 body 登记）在**登记处**把关 —— 覆盖面比原来的扫描断言更广。
+  `InstTable.setOnce`（一条指令只能被一个 body 登记）在**登记处**把关 —— 覆盖面比原来的扫描断言更广。
   等价性用临时 `ZIG_CO_AUDIT_LOOP_BARRIER` 差分（旧扫描 vs 新答案）证明：538 语料 + 64 单测 + 四个热点形状
   零分歧，对照实现删净。站点密集形状**减半**（5.68→2.89s），宽体几乎不动 —— 它们的 barrier 代价本来就是查找，
   已随 ② 走掉。
