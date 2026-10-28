@@ -15,7 +15,7 @@ so this gate reads the census the lowering prints and fails when a tier reports 
 
 Three pins carry it, one per ladder, and all run in a single engine invocation because the keyword
 filter matches any of the names: `tests/zcall-result-three-tier.zig` claims all three call-result tiers,
-`tests/value-block-slot-ladder.zig` claims both container tiers, and `tests/yield-slot-ladder.zig` claims
+`tests/value-container-slot-ladder.zig` claims both container tiers, and `tests/yield-slot-ladder.zig` claims
 both yield tiers together with the loop shapes that make the tier decision dangerous (a value written
 and read inside one iteration is safe, a read that crosses the iteration's second yield is not). The
 census is summed over the actors of each case, and the per-actor split is not asserted: a refactor may
@@ -40,16 +40,16 @@ import sys
 from pathlib import Path
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
-CASES = ("zcall-result-three-tier", "value-block-slot-ladder", "yield-slot-ladder")
+CASES = ("zcall-result-three-tier", "value-container-slot-ladder", "yield-slot-ladder")
 RUN_ROOT = "work/log/gate-delivery-ladder"
 CALL_RESULT_TIERS = ("direct", "stack", "frame")
-BLOCK_TIERS = ("stack", "frame")
+CONTAINER_TIERS = ("stack", "frame")
 YIELD_TIERS = ("direct", "frame")
 CALL_RESULT_CENSUS = re.compile(
     r"call result delivery: direct=(\d+) stack=(\d+) frame=(\d+)"
     r" stack_bytes=(\d+) frame_bytes=(\d+)"
 )
-BLOCK_CENSUS = re.compile(r"value block slot: stack=(\d+) frame=(\d+)")
+CONTAINER_CENSUS = re.compile(r"value container slot: stack=(\d+) frame=(\d+)")
 YIELD_CENSUS = re.compile(r"yield slot: direct=(\d+) frame=(\d+)")
 
 
@@ -95,7 +95,7 @@ def main() -> int:
     gaps: list[str] = []
     for case, pattern, names in (
         (CASES[0], CALL_RESULT_CENSUS, CALL_RESULT_TIERS),
-        (CASES[1], BLOCK_CENSUS, BLOCK_TIERS),
+        (CASES[1], CONTAINER_CENSUS, CONTAINER_TIERS),
         (CASES[2], YIELD_CENSUS, YIELD_TIERS),
     ):
         totals = census_totals(run_dir / f"t_{case}.c.log", pattern, len(names))

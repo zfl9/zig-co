@@ -6771,7 +6771,7 @@ test "a br names a container through its target or its operand, and nothing else
 /// caught by the plain call-site test, without the redefinition barrier: the delivery is a write this
 /// loop cannot name on its own, and guessing one would be exactly the error the barrier exists to
 /// prevent.
-fn blockStaysOnStack(
+fn valueContainerStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
     walker: *RefReader,
@@ -6814,7 +6814,7 @@ fn blockStaysOnStack(
     var pseudo_it = pseudo_target.iterator();
     while (pseudo_it.next()) |entry| {
         const targets_container = switch (entry.value_ptr.*) {
-            .block => |block| block == block_inst,
+            .container => |container| container == block_inst,
             else => false,
         };
         if (!targets_container) continue;
@@ -7378,12 +7378,12 @@ fn planAudit(run: *const PlanRun) ?[]const u8 {
 }
 
 /// Where a call result value lands when it has exactly one consumer and that consumer is a
-/// delivery shape: a `ret` reads the function result location, a `br` into a value `block` reads
+/// delivery shape: a `ret` reads the function result location, a `br` into a value container reads
 /// that block's own frame slot, and a store names its destination directly. Every other consumer
 /// shape (and every multi-consumer call site) takes the caller-side slot instead.
 const PseudoTarget = union(enum) {
     result,
-    block: Air.Inst.Index,
+    container: Air.Inst.Index,
     /// The single consumer is a store of the result, so the store steps aside for the child's
     /// own write. The instruction is kept because its destination only becomes final after the
     /// prologue redirects it at a frame slot or the caller's result location.
@@ -7421,7 +7421,7 @@ fn directDeliveryOk(
 ) bool {
     return switch (target) {
         .result => result_ty.toIntern() == child_result_ty.toIntern(),
-        .block => |block_inst| dataOf(sema, block_inst).ty_pl.ty.toType().toIntern() ==
+        .container => |container_inst| dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
             child_result_ty.toIntern(),
         .store => |store_inst| storeDeliveryOk(pt, sema, store_inst, child_result_ty),
     };
@@ -7601,11 +7601,11 @@ const Emitter = struct {
     /// and reads share one run, otherwise the frame slot. The slot list is built with the frame, and
     /// every non-void container reachable from the walk is in one list or the other, so a miss in
     /// both is an invariant break.
-    fn blockPtr(self: *Emitter, block_inst: Air.Inst.Index) Zcu.SemaError!SlotPtr {
-        if (self.layout.block_stack.get(block_inst)) |alloc_idx| return .{ .ptr = alloc_idx, .needs_append = false };
-        const slot = self.tables.block_slot.get(block_inst) orelse gateFail("container slot in neither the stack nor the frame list");
-        const block_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
-        const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, block_ty)).toIntern());
+    fn valueContainerPtr(self: *Emitter, block_inst: Air.Inst.Index) Zcu.SemaError!SlotPtr {
+        if (self.layout.value_container_stack.get(block_inst)) |alloc_idx| return .{ .ptr = alloc_idx, .needs_append = false };
+        const slot = self.tables.value_container_slot.get(block_inst) orelse gateFail("container slot in neither the stack nor the frame list");
+        const container_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
+        const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, container_ty)).toIntern());
         const field_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
         return .{ .ptr = field_ptr, .needs_append = true };
     }
@@ -7626,8 +7626,8 @@ const Emitter = struct {
         const target = self.tables.pseudo_target.get(pseudo) orelse return self.result_ptr.?.ref;
         return switch (target) {
             .result => self.result_ptr.?.ref,
-            .block => |block_inst| blk: {
-                const slot = try self.blockPtr(block_inst);
+            .container => |container_inst| blk: {
+                const slot = try self.valueContainerPtr(container_inst);
                 if (slot.needs_append) try self.body.append(self.gpa, slot.ptr);
                 break :blk slot.ptr.toRef();
             },
@@ -8319,7 +8319,7 @@ const Emitter = struct {
             else
                 false;
             if (!from_suspend) {
-                const slot = try self.blockPtr(target_block);
+                const slot = try self.valueContainerPtr(target_block);
                 const store = try self.writer.appendStore(slot.ptr.toRef(), br_data.operand);
                 noteAllocStore(self.sema, br_data.operand, "block-value");
                 if (slot.needs_append) {
@@ -9230,7 +9230,7 @@ const LayoutSignature = struct {
     const StackTiers = struct {
         alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
         call_result_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
-        block_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
+        value_container_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
         yield_direct: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     };
 
@@ -9315,7 +9315,7 @@ const LayoutSignature = struct {
             for (operands.items) |operand| {
                 const on_stack = tiers.alloc_stack.contains(operand) or
                     tiers.call_result_stack.contains(operand) or
-                    tiers.block_stack.contains(operand) or
+                    tiers.value_container_stack.contains(operand) or
                     tiers.yield_direct.contains(operand);
                 if (!on_stack) continue;
                 const operand_seg = order_walk.seg_of.get(operand) orelse continue;
@@ -9383,8 +9383,8 @@ const PlanTables = struct {
     call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
     /// Value containers whose slot went to the entry zone: every read of one stays in the run that
     /// produces it, so the slot need not survive a suspension.
-    value_blocks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    block_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    value_containers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    value_container_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Real Task layout of this z_fn, for the cancel guard. A body with no call site never reads
     /// it, so a miss only forbids a call-site body.
     task_ty: ?Type = null,
@@ -9421,8 +9421,8 @@ const PlanTables = struct {
             site.param_tys.deinit(gpa);
         }
         self.call_site_of.deinit(gpa);
-        self.value_blocks.deinit(gpa);
-        self.block_slot.deinit(gpa);
+        self.value_containers.deinit(gpa);
+        self.value_container_slot.deinit(gpa);
         self.pseudo_target.deinit(gpa);
         self.dropped_store.deinit(gpa);
         self.call_result_slot.deinit(gpa);
@@ -9522,7 +9522,7 @@ const PlanTables = struct {
                         if (operand_idx != pseudo.*) continue;
                         uses += 1;
                         target = switch (tag) {
-                            .br => .{ .block = dataOf(sema, inst).br.block_inst },
+                            .br => .{ .container = dataOf(sema, inst).br.block_inst },
                             .ret, .ret_safe => .result,
                             .store, .store_safe => .{ .store = inst },
                             else => gateFail("pseudo use past the br/ret/store filter above"),
@@ -9572,9 +9572,9 @@ const PlanTables = struct {
                         .block, .loop, .dbg_inline_block => {},
                         else => continue,
                     }
-                    const block_ty = dataOf(sema, inst).ty_pl.ty.toType().toIntern();
-                    if (block_ty == .void_type or block_ty == .noreturn_type) continue;
-                    try self.value_blocks.append(gpa, inst);
+                    const container_ty = dataOf(sema, inst).ty_pl.ty.toType().toIntern();
+                    if (container_ty == .void_type or container_ty == .noreturn_type) continue;
+                    try self.value_containers.append(gpa, inst);
                 }
             }
         }
@@ -9667,7 +9667,7 @@ const Layout = struct {
     frame_ty: Type = undefined,
     alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-    block_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+    value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     /// Yield resume values read straight out of the task payload. The driver writes the argument
     /// before dispatching, and every read of such a value happens in the run that resumes past the
     /// yield, so the payload is the slot: no frame space, no alloca, and no copy.
@@ -9711,9 +9711,9 @@ const Layout = struct {
         // alloca is issued here and appended once, and the reader below takes it as it is.
         {
             var walker = RefReader{ .sema = sema };
-            for (tables.value_blocks.items) |inst| {
-                const block_ty = dataOf(sema, inst).ty_pl.ty.toType();
-                if (try blockStaysOnStack(
+            for (tables.value_containers.items) |inst| {
+                const container_ty = dataOf(sema, inst).ty_pl.ty.toType();
+                if (try valueContainerStaysOnStack(
                     sema,
                     &run.order_walk,
                     &walker,
@@ -9721,13 +9721,13 @@ const Layout = struct {
                     &tables.pseudo_target,
                     inst,
                 )) {
-                    const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, block_ty));
+                    const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, container_ty));
                     try z_main.append(gpa, alloc_idx);
-                    try layout.block_stack.put(gpa, inst, alloc_idx);
+                    try layout.value_container_stack.put(gpa, inst, alloc_idx);
                     continue;
                 }
-                const slot = try frame.appendLocal(gpa, block_ty.toIntern());
-                try tables.block_slot.put(gpa, inst, slot);
+                const slot = try frame.appendLocal(gpa, container_ty.toIntern());
+                try tables.value_container_slot.put(gpa, inst, slot);
             }
         }
         // On-demand promotion: a local whose accesses stay inside the segment that defines it
@@ -9851,7 +9851,7 @@ const Layout = struct {
         self.frame.deinit(gpa);
         self.alloc_stack.deinit(gpa);
         self.call_result_stack.deinit(gpa);
-        self.block_stack.deinit(gpa);
+        self.value_container_stack.deinit(gpa);
         self.yield_direct.deinit(gpa);
     }
 };
@@ -9947,16 +9947,16 @@ fn reportTierCensus(
     {
         var stack_bytes: u64 = 0;
         var frame_bytes: u64 = 0;
-        for (tables.value_blocks.items) |inst| {
+        for (tables.value_containers.items) |inst| {
             const slot_bytes = try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
-            if (layout.block_stack.contains(inst)) {
+            if (layout.value_container_stack.contains(inst)) {
                 stack_bytes += slot_bytes;
             } else {
                 frame_bytes += slot_bytes;
             }
         }
-        log.debug("value block slot: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-            layout.block_stack.count(), tables.block_slot.count(), stack_bytes, frame_bytes,
+        log.debug("value container slot: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+            layout.value_container_stack.count(), tables.value_container_slot.count(), stack_bytes, frame_bytes,
         });
     }
     // Yield-slot census (diagnostic): which tier each resume value took, and how many bytes of the
@@ -9989,12 +9989,12 @@ fn reportTierCensus(
         // for a slot (`call_result_slot_req`, later split into the stack and frame tiers). Counting
         // only one of the two maps loses whichever half the body happens to use.
         const candidates = tables.pseudo_target.count() + tables.call_result_slot_req.items.len +
-            tables.value_blocks.items.len +
+            tables.value_containers.items.len +
             alloc_candidates +
             tables.yield_slot_req.items.len +
             tables.loop_switch_slot.count();
         const slots = tables.call_result_slot.count() +
-            tables.block_slot.count() +
+            tables.value_container_slot.count() +
             (alloc_candidates - layout.alloc_stack.count()) +
             tables.yield_slot.count() +
             tables.loop_switch_slot.count();
@@ -10278,18 +10278,18 @@ const BodyPrologue = struct {
     /// that stands in for one when the read stays in the same run. The slot pointer is issued in
     /// the prologue, so the read stays valid across a suspend as well.
     fn placeContainerReads(self: *BodyPrologue) Zcu.SemaError!bool {
-        for (self.tables.value_blocks.items) |block_inst| {
-            const block_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
-            const slot_ptr = if (self.layout.block_stack.get(block_inst)) |alloc_idx| alloc_idx else blk: {
+        for (self.tables.value_containers.items) |block_inst| {
+            const container_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
+            const slot_ptr = if (self.layout.value_container_stack.get(block_inst)) |alloc_idx| alloc_idx else blk: {
                 const field_ptr = try self.writer.appendFieldPtr(
-                    Air.internedToRef((try naturalPtrType(self.pt, block_ty)).toIntern()),
+                    Air.internedToRef((try naturalPtrType(self.pt, container_ty)).toIntern()),
                     self.frame_ptr_inst.toRef(),
-                    self.tables.block_slot.get(block_inst).?,
+                    self.tables.value_container_slot.get(block_inst).?,
                 );
                 try self.z_main.append(self.gpa, field_ptr);
                 break :blk field_ptr;
             };
-            if (!try self.placeReads(block_inst, block_ty, slot_ptr)) {
+            if (!try self.placeReads(block_inst, container_ty, slot_ptr)) {
                 log.debug("decline step=block-reads", .{});
                 return false;
             }
@@ -10653,7 +10653,7 @@ fn emitPlan(
             try signature.verify(pt, &run.plan, &run.spill, &run.order_walk, .{
                 .alloc_stack = &layout.alloc_stack,
                 .call_result_stack = &layout.call_result_stack,
-                .block_stack = &layout.block_stack,
+                .value_container_stack = &layout.value_container_stack,
                 .yield_direct = &layout.yield_direct,
             });
         }

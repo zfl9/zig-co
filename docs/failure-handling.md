@@ -125,7 +125,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/frame-bytes-census.py` 聚合
   比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
   会把同一个体数两次。
-- `call result delivery: direct=... stack=... frame=...` / `value block slot: stack=... frame=...` /
+- `call result delivery: direct=... stack=... frame=...` / `value container slot: stack=... frame=...` /
   `yield slot: direct=... frame=...` —— 投递阶梯普查
   （`work/tools/check-delivery-ladder.py` 解析这些形状）。
 - `carried: kind=... user=... anchor=...` —— 跨挂起点载体普查（`work/tools/check-carrier-reach.py`；
