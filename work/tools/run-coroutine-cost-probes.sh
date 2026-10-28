@@ -122,6 +122,7 @@ run_probe task-sizes ReleaseFast no
 run_probe head-offsets ReleaseFast no
 run_probe head-ctx-growth ReleaseFast no
 run_probe head-layout-proposal ReleaseFast no
+run_probe head-align-cap ReleaseFast no
 for head in void u32 u64 array resume-arg big-payload; do
     run_probe "head-result-$head" ReleaseFast no
 done

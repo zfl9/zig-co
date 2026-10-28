@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 LINE_RE = re.compile(
-    r"frame bytes: pc=(\d+) params=(\d+) body_slots=(\d+) spills=(\d+) child=(\d+) total=(\d+) "
+    r"frame bytes: pc=(\d+) params=(\d+) (?:body_slots|locals)=(\d+) spills=(\d+) child=(\d+) total=(\d+) "
     r"align=(\d+)"
 )
 GROUPS = ("pc", "params", "body_slots", "spills", "child")
@@ -25,7 +25,7 @@ GROUPS = ("pc", "params", "body_slots", "spills", "child")
 # two are different currencies in a layout change: field alignment inside a group, the alignment of
 # the next group's first field, and the frame-level rounding at the end.
 PADDING_RE = re.compile(
-    r"frame padding: pc=(\d+) params=(\d+) body_slots=(\d+) spills=(\d+) child=(\d+) tail=(\d+)"
+    r"frame padding: pc=(\d+) params=(\d+) (?:body_slots|locals)=(\d+) spills=(\d+) child=(\d+) tail=(\d+)"
 )
 PADDING_PARTS = (*GROUPS, "tail")
 CARRIED_RE = re.compile(r"carried: kind=(\w+)")

@@ -6,6 +6,9 @@
 > `docs/open-issues.md`**，语义/契约改动以 `docs/z-spec.md` 为准。本文的“建议”不改变
 > `open-issues.md` §0 的现行范围纪律（本轮只优化 `z_lower.zig` 内部实现，语义与 actor ABI 不动）。
 >
+> **2026-10-28 追加**：目标口径、u16-only 复核、u16 上限与大 buffer 的结论见 **§10**；
+> 与前文冲突时以 §10 为准。
+>
 > **基线**：源码 HEAD `59935c70`（`work/zig-src/src/z_lower.zig` 与 `work/zig-src/lib/std/ztask.zig`
 > 相对 `027d1f71` 无差异），
 > stage3 指纹 `0.15.2+ztask.50508c6d68015151964bbf2bfdf8fb5095a487ad46e007c84ee4e583ff2d6dae`。
@@ -26,10 +29,11 @@
    “头＋帧”按每例的 `Result` 折算后均值 **47.6 B/任务**；再按分配器 size-class 取整是
    **71.5 B/任务**（二次幂类）或 **60.8 B/任务**（glibc）。现有基线只统计帧，
    **低报了每任务真实占用的约 3–4.5 倍**。
-3. **最大的单点内存杠杆是头 32→24 B**：把 `alloc_align` 收窄到 `u16` 并让 `canceling` 落进头的
-   padding，`state` 保持 `union(enum)` 不动。模拟布局实测：void **24→16**、u32 **32→24**、
-   u64 **40→32**；语料折算均值 71.5→**53.6 B（−25%）**（二次幂类）、60.8→**55.2 B（−9%）**（glibc），
-   drive 侧 ALU **不增加**。这是 spec 级改动，需用户拍板，不属于本轮“语义不动”的范围。
+3. **头 32→24 B**：**只把 `alloc_align` 收窄到 `u16`**，`state`/`canceling` 的声明顺序保持不动
+   （复核见 §10.2：u16 单独就够，`canceling` 前移对尺寸无影响）。模拟布局实测：void **24→16**、
+   u32 **32→24**、u64 **40→32**；语料折算均值 71.5→**53.6 B**（二次幂类）、60.8→**55.2 B**（glibc）。
+   但 −25% 集中在 **502/999 个 ≤8 B 帧**的 minimal 任务；单线程 c/glibc 的边际只有 **5.4 B**（§10.4）。
+   drive 侧 ALU **不增加**；这是 spec 级改动，需用户拍板，不属于本轮“语义不动”的范围。
 4. **大 `Result`/`ResumeArg` 按 size-class 直接翻倍**：64 B 载荷让头 32→96，任务从 64 类跳到
    128 类；每个任务都付，哪怕它永远不 `done`。设计上是有意内联（`state.done` / `state.resuming`），
    代价应写进使用指南（小 `Result`、胖载荷用指针/box）。
@@ -37,12 +41,14 @@
    任何下标/字段/取址都会把整个聚合局部量钉进帧。实测一个**只在首个挂起之前使用**的 1 KB buffer
    仍进帧（`alloc_size=1068`，二次幂分配器 2048 B/任务）。语料里影响很小
    （带 `use_shape` 降级行的用例中，帧内 locals 合计 1442 B / 90 帧，均 16 B/帧；是上界），
-   但这是**新程序上的真实成本**。
+   但这是**新程序上的真实成本**。**用户已确认这是目标优化**：现行 `stayOnStack` 规则太保守、太死板，
+   要按 segment 活跃性针对性地放宽（§10.6）。
 6. **Debug 构建与 `GeneralPurposeAllocator` 会严重误导观感**：Debug 下 `@resume` ≈7.2–7.6 ns
    （ReleaseFast 1.1–1.2）；`DebugAllocator` 在 Debug 下每次 alloc/free ≈ **26 µs**、最小任务 RSS
    **163 B**（`stack_trace_frames=6` 的栈回溯＋safety 元数据），一次一个的 spawn/free 循环在
    ReleaseFast 下也要 **10.5 µs/对**（空 bucket 归还页 ⇒ 反复 mmap/munmap）。这些是分配器的成本，
-   不是协程的成本；文档/示例目前都推荐 GPA，应加口径提醒。
+   不是协程的成本；文档/示例目前都推荐 GPA，应加口径提醒。分配器的单线程/多线程口径见 §10.5；
+   池化不是本仓/std 的职责。
 7. **帧版式不需要重做**：复跑 padding 地板 2.8 B/帧、可回收 0.6 B/帧（18.7%），与
    `docs/perf-baseline.md` §2.5 的结论一致；一次 resume 的内存操作约“4 load ＋ 3 store ＋ 1 间接调用”，
    已无结构性的浪费可挖。优化应投向头与分配器，而不是帧。
@@ -402,11 +408,12 @@ GPA **25.7/26.7 µs**（alloc/free 各 6 帧栈回溯）。
 可作为对照自检：同一批帧用“头＋帧＋类”重算一遍，两个读数应一致。
 这是纯仪器/文档改动，不碰语义。
 
-### 6.2 头 32→24 B：最大的单点内存杠杆（spec 决定）
+### 6.2 头 32→24 B（spec 决定；收益重算见 §10.4）
 
-做法（**布局模拟**，不是已实现）：`alloc_align: u16`（字节对齐；`A` 超过 32768 时响亮拒绝，那是
-u16 能表示的最大 2 的幂）＋ 把 `canceling` 声明挪到 `state` 之前，让自动布局把 1 B 的 bool 放进
-union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
+做法（**布局模拟**，不是已实现）：**只把 `alloc_align` 改 `u16`**（字节对齐；`A` 超过 32768 时
+响亮拒绝，那是 u16 能表示的最大 2 的幂）。**不需要把 `canceling` 挪到 `state` 之前**：Zig 的
+自动布局会重排字段，u16 单独就把 head 收到 24/16/32（§10.2 的 `u16-only` 与 `u16-move` 同尺寸；
+`canceling` 前移只改声明索引/偏移，不改 size）。模拟布局（`head-layout-proposal.zig`）：
 
 | 配置 | 现在 | 提案 |
 |---|---|---|
@@ -414,25 +421,32 @@ union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
 | `u32` / `{}` | 32 | **24** |
 | `u64` / `{}` | 40 | **32** |
 | `u32` / 8 B `ResumeArg` | 32 | 32（不减） |
+| `u32` / 4 B `ctx` | 32 | 32（不减） |
 
-* 语料折算：请求 47.6→39.6；二次幂 **71.5→53.6（−25%）**；glibc 60.8→55.2（−9%）。
+* 语料折算：请求 47.6→39.6；二次幂 **71.5→53.6**（−25% 集中在 **502/999 个 ≤8 B 帧**，见 §10.4）；
+  glibc 60.8→55.2（−9%）。
 * drive 的 `alloc_align` 读取由 u32 变 u16（zero-extend），ALU **不增**；`Task.free` 同值回传。
-* 代价：`TaskHead.resolve` 的字段索引/类型常量、`docs/z-spec.md` §1 §2 的字段表、
-  `tests/task-head-layout.zig`（void 配置 24→16）都要改；**这是 std↔pass 契约面的改动，属 spec 决定**，
-  不落在本轮“语义不动”的范围里。若不做，应把“32 B 头是当前预算”写进基线，避免读者按 15.7 B 估容量。
+* 代价：`TaskHead.resolve` 的 `alloc_align` 类型、`docs/z-spec.md` §1 §2 的字段表、
+  `tests/task-head-layout.zig`（void 配置 24→16）都要改；`state`/`canceling` 的声明索引**不变**
+  （不搬字段）。**这是 std↔pass 契约面的改动，属 spec 决定**，不落在本轮“语义不动”的范围里。
+  若不做，应把“32 B 头是当前预算”写进基线，避免读者按 15.7 B 估容量。
 * 现有读 `alloc_align` 的钉子（`tests/spawn-align-request.zig` 把它与 allocator 的字节对齐比较，
   `tests/frame-align-zero-sized-cross.zig` 比 64）在 u16 下仍成立：字段当 `usize` 用时自动扩展；
-  1 KB 级帧的 `A` 也远在 32768 以内。
-* 风险点：`u16` 能表示的 2 的幂上限是 32768；更大的 `frame_align` 在现实代码里没有，但需要一条
-  响亮的拒绝路径。`ctx` 的增长台阶不受影响。
+  1 KB 级帧的 `A` 也远在 32768 以内；64 KiB/2 MiB 对齐的帧内 buffer 是例外，见 §10.3。
+* 风险点：`u16` 能表示的 2 的幂上限是 **32768**（不是 65535；65536 才是第一个失败的 2 的幂）。
+  正常帧的 `A` 是 8/16/32/64，32768 足够；64 KiB/2 MiB 对齐的**帧内** buffer 会让每任务 ≥64 KiB/
+  ≥2 MiB（实测 64 KiB 对齐的 u32 局部量 ⇒ `alloc_size=196608`，§10.3），应把这类 buffer 移出帧。
+  需要一条**编译期**拒绝路径；若要求无上限，改用 u8 log2（§10.3）。
+* `ctx` 的增长台阶并非完全不受影响：`ctx=4` 32→32（不省），`ctx=8` 40→32，`ctx=16` 48→40；
+  `u32`＋8 B `ResumeArg` 32→32（§10.2）。
 
 ### 6.3 分配器口径：GPA/Debug 的数字不是协程开销（建议先做）
 
 * 明确“任务密集/基准测试不要用 `GeneralPurposeAllocator` 的 Debug 配置”：实测 163 B/任务、
-  26 µs/对（alloc+free）；推荐 `smp_allocator`、arena 或自定义池。
-* 建议 std 侧提供一个 **task 池/尺寸类分配器**（64 B 粒度）：33→64、1064→2048 的跳档是二次幂
-  size-class 的固有行为，池化可同时消掉内存浪费与 mmap 抖动；`spawn_alloc` 的 raw 接口已经允许
-  任意分配器接入，不需要新的编译器机制。
+  26 µs/对（alloc+free）。分配器口径按线程模型拆（§10.5）：**单线程 c/glibc 或池**；
+  **多线程每线程独立 loop** 用 smp 的 per-thread slab 或每线程 c；不要跨线程共享任务。
+* **池化不是本仓/std 的职责**：`@spawn` 已经接受任意 `Allocator`，框架可以用 `std.heap` 的
+  object pool 或自己的 size-class 池；33→64、1064→2048 的跳档由池自己决定，不需要新的编译器机制。
 * 基准文档里凡引用 Debug 数字处标注“未优化”，避免把 7 ns 级当协程开销。
 
 ### 6.4 大帧 × 二次幂 size-class（文档化）
@@ -441,7 +455,7 @@ union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
 建议在 `docs/z-guide.md` 的运行期注意与 `docs/perf-baseline.md` 的口径里各加一句，或由池分配器
 按 64 B 粒度兜住。
 
-### 6.5 `use_shape` 的保守面：同 run 的聚合局部量仍进帧（记档，可选精化）
+### 6.5 `use_shape` 的保守面：同 run 的聚合局部量仍进帧（目标优化）
 
 判据只承认 `load` / `dbg_var_ptr` / `dbg_var_val` / “目标为本地的 `store`”
 （`work/zig-src/src/z_lower.zig` 的 `allocUseIsPlainAccess`）；`elem_ptr` / `struct_field_ptr` / 取址一律 `use_shape` ⇒ 整个聚合进帧
@@ -454,10 +468,12 @@ union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
 | 1 KB buffer（下标访问） | 1024 | 1068 | **2048** |
 
 语料里带 `use_shape` 降级行的用例共 90 帧，这些帧的 locals 合计 1442 B（均 16 B/帧；
-这是上界，同帧可能还有别的降级原因），影响小；但**新程序里的
-“临时大 buffer”会直接变成每任务内存**。可选精化：把“派生指针的全部使用者都在同一 segment 且
-从未发布（不进 call、不落内存）”视为普通访问——局部逃逸分析，收益按形状而定，优先级低于
-6.1/6.3。短期建议在指南里给 workaround（临时 buffer 放普通 `fn`、或从 arena 取）。
+这是上界，同帧可能还有别的降级原因），**语料里影响小，但新程序里的“临时大 buffer”会直接变成
+每任务内存**——用户已确认这是典型情形，且现行 `stayOnStack` 规则**太保守、太死板**，要针对性
+优化（§10.6）。目标：按 **segment 的局部活跃性**——派生指针的全部使用者都在同一 segment、且
+从未发布（不进 call、不落内存）⇒ 留栈；跨挂起才进帧。z_lower 内部改动，不改 spec；先做
+1 KB buffer 的探针/测试。优先级高于 head−8 的 8 B（对 buffer 重的程序），低于 6.1/6.6 的
+仪器/钉子。短期 workaround：临时 buffer 放普通 `fn`、或从 arena 取、或帧内只放指针/slice。
 
 ### 6.6 头预算钉子只覆盖 `void` 配置（小项）
 
@@ -469,6 +485,8 @@ union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
 
 * **帧版式重排**：地板 2.8 B/帧、可回收 0.6 B/帧（18.7% padding），实测否决；复跑同值，不应重开。
 * **`alloc_align` vs 帧偏移**：存偏移与存对齐同为 4 B，派生式只多 `sub/or/GEP`；现状等价，换不来净收益。
+* **`canceling` 前移**：u16 后 head 尺寸不变（§10.2），只改声明索引/偏移；不要为了“符合文档”
+  去搬字段。
 * **首驱入口**：`@spawn` 的首驱已被 LLVM 内联进 spawn 点，省 `switch(pc=0)` 的第二入口没有可测收益。
 * **`canceling` 的站点检查**：一次字节读＋分支，已含在 0.19 ns/层内。
 * **`state` 的 tag 存取**：本构建是 1 字节 load/store（`cmp byte ptr [...]`），无掩码开销。
@@ -480,13 +498,13 @@ union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
 
 | 活文档 | 本轮核对 |
 |---|---|
-| `docs/perf-baseline.md` §2.2/§2.5 | 帧分解 15.7 B、padding 3.4、地板 2.8、可回收 0.6，**复跑同值**；但该档的索引仍写 993 帧，当前语料是 999 帧（脚本口径未变，只是语料长大）。 |
+| `docs/perf-baseline.md` §2.2/§2.5 | 帧分解 15.7 B、padding 3.4、地板 2.8、可回收 0.6，**复跑同值**；但该档的索引仍写 993 帧，当前语料是 999 帧（**键名从 `locals` 改为 `body_slots`**，语义未变；旧 census 需要兼容解析，见 §10.7）。 |
 | `docs/z-spec.md` §1 §3.1 “成本上界” | 结论仍成立（重排 ≤4%），本轮 999 帧复算一致。 |
-| `docs/z-spec.md` §1 §2 头表 | `alloc_align: u32` + 声明顺序就是 32 B 头的来源；`tests/task-head-layout.zig` 只钉了 `void` 配置。 |
+| `docs/z-spec.md` §1 §2 头表 | `alloc_align: u32` 是 32 B 头的来源；改 `u16` 后是 24/16/32（§10.2），`canceling` 不需要前移；`tests/task-head-layout.zig` 只钉了 `void`，要补矩阵（§6.6）。 |
 | `docs/sessions/2026-10-27-evening-ztask-port-gap-handoff.md` §2.1/§2.2 | “64 B `Result` ⇒ head 96”实测成立（8 字节对齐载荷）；`[64]u8` 是 88。 |
 | `docs/discussions/2026-10-26-alloc-promotion-on-demand.md` §3 ⑦/§6 | `use_shape` 的判据与分布复跑一致；本档补了“按字节看”的可见例子。 |
 | `docs/z-guide.md` §6 | 已有 refcount/free 的注意事项；**缺**“分配器选择”与“大载荷/大帧的 size-class”两句。 |
-| `work/zig-src/lib/std/ztask.zig` 头注释 | “alignment 32 bits：永远碰不到上限”在 `u32` 下成立；若采纳 6.2 的 `u16`，需要把这条注释与拒绝条件一起改。 |
+| `work/zig-src/lib/std/ztask.zig` 头注释 | “alignment 32 bits：永远碰不到上限”在 `u32` 下成立；若采纳 §10.2 的 `u16`，注释要改成 32768 上限/编译期拒绝（§10.3）。 |
 
 ---
 
@@ -499,13 +517,14 @@ union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
   比值只能读作“同一量级”，不能读成精确开销。
 * **配对读数的边界**：`bench-resume` 的配对是 z 先跑、状态机后跑；同轮内频率也会小幅变化。
   绝对 z 成本的重复性（1.1–1.2 ns）好于比值的重复性。
-* **折算误差**：§2.3 的“头”按 `Result` 类型推导，ctx（11 例）与结构体大小的少数例外未逐例实测；
-  误差约 ±2 B/任务。
+* **折算误差**：§2.3 的“头”按 `Result` 类型推导；`head_for` 对 `anyerror!u32`/`?u32`/`[64]u8`/
+  ctx 会低估，误差不是 ±2 B 能覆盖的。§6.1 的实际头诊断优先（§10.7）。
 * **RSS 粒度**：页级、含分配器元数据与页打包；`/proc/self/statm` 不含未触碰页的细账。
 * **头偏移不是 ABI**：§3.1 的偏移是本构建的自动布局读数；`docs/z-spec.md` 明确用户不得依赖偏移，
   只有字段的**声明索引**是 pass 的契约。
-* **未测**：二进制尺寸、多线程/跨线程驱动、NUMA/PMU 计数、`@cancel` 的时延分布、DebugAllocator
-  之外的自定义分配器。
+* **未测**：二进制尺寸、跨线程驱动、NUMA/PMU 计数、`@cancel` 的时延分布、DebugAllocator 之外的
+  自定义分配器。**目标口径**是每线程独立 loop、无窃取（§10.1），false sharing 不适用；
+  跨线程迁移仍不测。
 * **C++ 对照是 `sizeof`**，不是运行期对比；有栈协程的 8–64 KB 是参考区间，未在本仓实测。
 * **Debug 读数不代表 Release**：Debug 的 ≈7.2–7.6 ns 与 26 µs alloc 是未优化 + safety + 栈回溯的合成，
   不能拿来评价协程设计。
@@ -524,3 +543,131 @@ union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
 
 本轮**没有**任何源码改动；探针与单入口已入库（`tests-probe/coroutine-cost/`、`work/tools/`），
 复现命令与读数见 §2.2/§2.4。
+
+> **2026-10-28 追加**：目标口径、u16-only、u16 上限与大 buffer 的最终顺序见 **§10.8**；
+> 本节 1–3 的顺序被 §10.8 取代。
+
+---
+
+## 10. 目标口径复核与结论（2026-10-28 追加）
+
+本节记录落档后的复核与用户裁定。它**修正** §1 第 3 条、§6.2、§6.3、§6.5、§7、§8 的若干表述；
+与前文冲突时以本节为准。
+
+### 10.1 目标：单线程事件循环，每线程独立任务
+
+* 主线是**单线程 event loop**；允许每个线程有自己的循环和任务，**不做 work stealing、任务不跨线程**。
+  因此此前关于 head−8 的 **false sharing 反对理由撤回**：同一 64 B 行上的两个 32 B 任务只被本线程访问，
+  不会出现两核互相弹行；§3.4 的“一任务一线”不再是硬约束，head−8 的 32 B 类可以放心用。
+* 分配器口径按线程模型拆开（§10.5）：单线程用 c/glibc 或池；多线程每线程独立 loop 用 smp 的
+  per-thread slab 或每线程 c；不跨线程共享任务。
+* **池化不是本仓/std 的职责**：`@spawn` 已经接受任意 `Allocator`，框架可以用 `std.heap` 的
+  object pool 或自己的 size-class 池；本文只留“框架可做”的备注，不再建议 std 新增 task 池。
+
+### 10.2 头 −8 B：u16 单独就够，canceling 前移不必要
+
+* `head-layout-proposal.zig` 现在并列三种写法（与 `@Task()` 同字段顺序的普通 struct）：
+  - `u16-only`：只把 `alloc_align` 改 `u16`，`canceling` 仍在 `state` 之后；
+  - `u16-move`：再把 `canceling` 挪到 `state` 之前；
+  - `proposal`：`alloc_size`/`alloc_align`/`canceling`/`state` 的重排写法。
+  实测三者 **void 16 / u32 24 / u64 32 / u32+8 B RA 32**，完全同尺寸；u32 的偏移（u16-only）：
+  `entry=0, alloc_size=8, state=12, alloc_align=20, canceling=22`，head 24。
+* 原因：Zig 的自动布局会重排字段；`u32` 头的 10 B padding 被 `u16` 腾出的空间和 1 B 的
+  `canceling` 填掉，`canceling` 在源码里声明在 `state` 前后都不影响 **size**（只影响它在
+  void 配置里的偏移，14/15 对调）。
+* 因此 §1 第 3 条/§6.2 的“把 canceling 挪到 state 之前”改为**可选、对尺寸无影响**；最小改动是
+  **只改 `alloc_align: u16`**。`TaskHead.resolve` 只需改 `alloc_align` 的期望类型；
+  `state`/`canceling` 的声明索引不变。spec §1/§2 字段表、`tests/task-head-layout.zig`、
+  stage3 指纹仍要跟，但比“搬字段”少一圈。
+* 例外（必须写进表）：`ctx=4` 32→**32**（不省；4 B 正好吃掉空洞），`ctx=8` 40→32，
+  `ctx=16` 48→40；`u32`＋8 B `ResumeArg` 32→32；`A≥16` 的 13 帧被 `alignForward` 吃掉，
+  实际请求按对齐修正后是 47.73→39.81（与 47.59→39.59 差约 0.2 B）。
+
+### 10.3 u16 的上限：32768，不是 65535；65536 才是第一个失败值
+
+* `alloc_align` 是 `A = max(@alignOf(@Task()), @alignOf(frame))`，**一定是 2 的幂**；
+  `u16` 能表示的最大 2 的幂是 **32768**。65535 本身不是合法对齐值，所以“达到 65535”这个问法
+  应改成“达到 65536”：**65536 是第一个装不进 u16 的 2 的幂**。
+* 达到 65536 的条件：`z_fn` 的某个局部量/字段类型显式 `align(65536)`（或更大），frame_align
+  被抬到 65536。实测 `head-align-cap.zig`（`smp_allocator`，`Result=u32`，局部量
+  `struct { x: u32 align(65536) }`）：
+  `head=32 alloc_align=65536 alloc_size=196608 frame_off=65536 frame=131072`
+  ⇒ 一个 64 KiB 对齐的 u32 让**每任务 192 KiB**（3×64 KiB），其中帧 128 KiB。
+  这不是“多 8 B”的问题，而是**帧内大对齐 buffer 本身**的代价；`u16` 在这里只是拒绝一个
+  已经很不划算的布局。
+* 正常程序的对齐：1/2/4/8/16/32/64（标量、SIMD、cache line）、4096（页）；32768/65536 极少；
+  2 MiB/1 GiB hugepage 若放进帧更贵（每任务 ≥2 MiB），通常应把 buffer 放帧外，帧内只放
+  指针/slice（16 B），此时 `A` 回到 8/16，u16 完全够。
+* 方案：
+  - **u16 字节 + spawn 处编译期 `@compileError`**（`A > 32768`）：语义不变，热路径零成本；
+    `A` 在 `@spawn` 点是 comptime 已知，拒绝可以发生在 lowering，而不是运行期 `@intCast` 陷阱。
+  - **u8 log2**：同样 16/24/32，无实际上限（`A` 到 2^63 级）；代价是每次 resume/free 多一条
+    `1 << log2` 的 `shl`；字段语义从“字节”变“log2”，`spawn-align-request` 等测试要解码。
+  - **u32 + cancel 高位**：不省 void 的 8 B，且每次读 `canceling`/`alloc_align` 多一条 `and`；
+    不推荐。
+* 建议：本目标（单线程、无窃取、帧内通常 ≤64 B 对齐）选 **u16 字节 + 编译期拒绝**；若框架确实
+  需要 64 KiB/2 MiB 对齐的**帧内** buffer，选 **u8 log2**，或先把该 buffer 移出帧（与 §10.6
+  的 `use_shape` 一起解决）。
+
+### 10.4 头 −8 B 的收益重算（单线程目标）
+
+* 语料 999 帧：**502 帧 64→32**、27 帧 128→64、1 帧 256→128，其余 469 帧不变；smp 71.5→53.6，
+  glibc 60.8→55.2。−25% 的真实含义是“502 个 ≤8 B 帧的 minimal 任务掉一个类”，不是每任务都省 25%。
+* 分配器对比：c/glibc 现状 **60.8 B** 已经优于 smp 现状 **71.5 B**；head−8 后 c **55.2 B**、
+  smp **53.6 B**。单线程主线优先 c/glibc，head−8 的边际是 **5.4 B/任务（−9%）**；只有 smp 才是
+  **17.9 B（−25%）**。
+* false sharing 撤回（§10.1）：32 B 类两条任务同线只被本线程访问；head−8 可以按内存收益算，
+  不需要再为 cache line 隔离保留 64 B 类。
+* 结论：head−8 值得做，但在单线程 c/glibc 上要按 **5.4 B** 而不是 25% 评估 spec 成本；
+  若最终用 smp，则 17.9 B。
+
+### 10.5 分配器：单线程 c/glibc，多线程每线程独立
+
+| 分配器 | RSS minimal/medium/big | 生命周期 z / 裸 alloc |
+|---|---|---|
+| libc（c） | 47 / 64 / 1071 | 9 / 8 ns |
+| smp | 64 / 64 / 2048 | 25 / 23 ns |
+| GPA-RF | 64 / 64 / 2114 | 10,517 / 10,239 ns |
+| GPA-Debug | 163 / 163 / 2148 | 25,746 / 26,655 ns |
+
+* 单线程：c/glibc 在内存和生命周期上都优于 smp；§6.3 的“推荐 smp_allocator”改为条件式。
+* 多线程（每线程独立 loop、任务不跨线程）：smp 的 per-thread slab 或每线程 c/池，避免全局 malloc
+  争用；不要跨线程共享任务。
+* 池化：不是本仓/std 的职责；框架可以用 `std.heap` 的 object pool 或自己的 size-class 池
+  （33→64、1064→2048 的跳档由池自己决定）；`spawn_alloc` 的 raw 接口不需要改。
+* GPA-Debug 的 163 B/26 µs 只作为“测量工具”记录，不能拿来评价协程。
+
+### 10.6 栈上大 buffer：确定为目标优化（不是可选项）
+
+* 1 KB buffer（`promotion-tier-buffer.zig`）：frame locals 1024、alloc_size 1068、smp 2048；
+  它只在首个挂起前使用，却因 `elem_ptr` 被整块提升。这是真实程序里**比 head−8 更大**的每任务
+  内存项（head−8 对它是 0）。
+* 现状判据 `allocUseIsPlainAccess` 只认 `load`/`dbg_var_ptr`/`dbg_var_val`/目标为本地的 `store`；
+  `elem_ptr`/`struct_field_ptr`/取址一律 `use_shape`。
+* 目标优化：按 **segment 的局部活跃性**——聚合的所有使用都在首个可能挂起之前、且从未发布
+  （不进 call、不落内存）⇒ 留栈；跨挂起才进帧。z_lower 内部改动，不改 spec；先做探针/测试：
+  1 KB buffer 的 `frame bytes` 应为 0；跨挂起版本仍应进帧；`alloc_size`/RSS 对照。
+* 短期 workaround（`z-guide`）：临时 buffer 放普通 `fn`、从 arena 取，或帧内只放指针/slice。
+* 优先级：高于 head−8 的 8 B（对 buffer 重的程序），低于 §6.1/§6.6 的仪器/钉子。
+
+### 10.7 其他复核
+
+* **旧 census 键名**：`run-tests-1027-233019` 的日志是 `locals=`（旧编译器）；当前
+  `frame-bytes-census.py`/`corpus-footprint.py` 只认 `body_slots=`（槽位角色重命名之后）。
+  两个脚本已改为兼容 `(?:body_slots|locals)`；§7 的“脚本口径未变”修正为“键名改了，语义未变”。
+* **`head_for` 是启发式**：只按 `Result` 估头；`anyerror!u32`/`?u32`/`[64]u8`/`Pair`/12 个带
+  ctx 的用例会低估；本次旧 census 还有 8 个测试名在 `tests/` 里找不到。§6.1 的 spawn 诊断
+  （head/frame/alloc/align）优先；之后用实际头重算，不要继续把 47.6/53.6 当成精确值。
+* `perf-baseline.md` §2.0 索引 993→999；`tests/task-head-layout.zig` 只钉 `void` 24，
+  补 `u32`/`u64`/`ctx` 矩阵（§6.6）。
+* `head-align-cap.zig` 入库；它把“64 KiB 帧内对齐 = 192 KiB/任务”固定成可复跑的读数。
+
+### 10.8 顺序与结论
+
+1. **先做无 spec**：§6.1 仪器；§10.7 的 parser/`head_for`/`perf-baseline`；§6.6 的钉子；
+   §10.5 的分配器口径；§10.6 的 1 KB buffer 探针与 segment 活跃性。
+2. **spec**：§10.2 的 **u16-only**（不要搬 `canceling`）；§10.3 的 cap 选择（u16+编译期拒绝，
+   或 u8 log2）；§10.4 的收益按 **5.4 B（c）/ 17.9 B（smp）** 算；false sharing 已撤回。
+3. **不做**：§6.7 的帧重排/偏移/首驱/cancel 检查/state tag/同块；§10.2 的 `canceling` 前移
+   （对尺寸无影响，只改声明索引）。
+4. 目标单线程：head−8 值得做，但**先做分配器与大 buffer**；池化不是本仓职责，框架自便。
