@@ -63,6 +63,10 @@ pub fn actorAbiHiddenStart(is_z_fn: bool, count: u32) u32 {
 参数发一条 `.arg`（`one possible value` 的参数直接绑常量）。因此 `void` 之类单值参数根本没有
 `.arg`，既不进帧，也没有 store/load；`comptime` 参数同理。
 
+> **2026-10-28 补注**：本段的“既不进帧，也没有 store/load”只在 **callee 侧** 成立。站点侧的
+> `emitSpawnFrame` / `emitChildCall` 仍按完整实参列表 store/load，导致单值运行期形参的帧槽
+> 错位；见 `docs/discussions/2026-10-28-zfn-param-support-review.md` 与 `docs/open-issues.md`。
+
 ## 4. 值路径：站点写、callee 读、正文改指
 
 ### 4.1 站点侧
