@@ -1,0 +1,31 @@
+// Empty error set with a ZST success payload: Result = error{}!Empty. The error union has only the
+// success value, but its error code still occupies bytes; check that the result path handles the
+// zero-sized payload without inventing an error.
+const std = @import("std");
+
+const E = error{};
+const Empty = struct {};
+
+pub const ZTaskContext = struct {
+    pub const Result = E!Empty;
+    pub const ResumeArg = struct {};
+};
+
+z_fn actor() E!Empty {
+    _ = @yield();
+    return .{};
+}
+
+pub fn main() !void {
+    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    const a = gpa_state.allocator();
+    const t = try @spawn(a, actor, .{});
+    while (t.state == .yielded) @resume(t, .{});
+    switch (t.state) {
+        .done => |v| {
+            const got = v catch return error.UnexpectedError;
+            if (@sizeOf(@TypeOf(got)) != 0) return error.BadResult;
+        },
+        else => return error.NotDone,
+    }
+}

@@ -1,0 +1,32 @@
+// A runtime packed struct with a u0 field as the spawn Result. Expect: .done, zero-sized.
+// The literal-return control passed; this keeps the value in a runtime local across a suspension.
+const std = @import("std");
+
+const PackedZero = packed struct {
+    z: u0 = 0,
+};
+
+pub const ZTaskContext = struct {
+    pub const Result = PackedZero;
+    pub const ResumeArg = struct {};
+};
+
+z_fn actor(flag: bool) PackedZero {
+    var p: PackedZero = .{};
+    if (flag) p.z = 0;
+    _ = @yield();
+    return p;
+}
+
+pub fn main() !void {
+    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    const a = gpa_state.allocator();
+    const t = try @spawn(a, actor, .{true});
+    while (t.state == .yielded) @resume(t, .{});
+    switch (t.state) {
+        .done => |v| {
+            if (@sizeOf(@TypeOf(v)) != 0) return error.BadResult;
+        },
+        else => return error.NotDone,
+    }
+}
