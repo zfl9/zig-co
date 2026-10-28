@@ -8,9 +8,9 @@ pub const ZTaskContext = struct {
 // references. The frame-slot collection enumerates the survey's bodies -- a drain is one of them
 // -- so the drain's switch gets the operand slot its head store and its `switch_dispatch` share,
 // and the cancel road runs the whole `continue :switch` cycle. Before that enumeration the
-// function was declined whole (`z pass could not lower z_call: emit_shape`, debug
-// `decline step=body-walk-loop-switch-slot`), because the main-body-rooted collection never saw
-// the drain.
+// function was declined whole (`z pass could not lower z_call: body-walk-loop-switch-slot`, debug
+// `decline step=body-walk-loop-switch-slot`), because the main-body-rooted collection never saw the
+// drain.
 const Phase = enum { a, b };
 var g_tail: u32 = 0;
 z_fn leaf(v: u32) u32 {

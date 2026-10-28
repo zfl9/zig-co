@@ -39,7 +39,7 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return false`（append 前，无改动），或 `declineMark(reason)` 加声明处的具名报告。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | 快照＋回滚套件（`assertLowered`/`assertChildren`/`assertEmitOrder`：还原本体重、记 `zassert … rollback`、在声明处拒绝 `emit_shape`），必须有值时用 `gateFail`。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | 快照＋回滚套件（`assertLowered`/`assertChildren`/`assertEmitOrder`：还原本体重、记 `zassert … rollback`、在声明处拒绝 `emit_step`），必须有值时用 `gateFail`。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `ice()`：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
 `gateFail` 经 `ice` panic（"gate-guaranteed invariant violated: …"），所以响的那一族是 `ice` 和
@@ -50,7 +50,7 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 少了配对的 `z_call` → `ice`；Task 头偏离发射器编码的版式常量（字段移位、类型变了、state 变体
 重排）→ `ice`，因为这个头类型来自编译器自己的 `lib/std/ztask.zig`；z_fn 降完却没有快照 →
 `ice`；零宽度的 switch 操作数 → 具名拒绝（`body-walk-loop-switch-zero-width`）；事后验证失败 →
-`zassert … rollback` 加 `emit_shape`。
+`zassert … rollback` 加 `emit_step`。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫早期是路由条件，路由并成两相之后它是
 `ice`。二，`ice` 的报文要点名两个互相矛盾的事实，绝不只写 "unreachable"（下文直接禁用）。

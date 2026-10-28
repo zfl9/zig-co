@@ -13,8 +13,8 @@ pub const ZTaskContext = struct {
 //
 // Pinned (2026-10-21): the else prong drives exactly once and the child finishes. Before the
 // switch write-back existed the leftover pseudo rolled the function back
-// (`z pass could not lower z_call: emit_shape`); the drive inside a case prong is covered by
-// the labeled-switch case above, this file covers the else prong.
+// through a named body-walk step; the drive inside a case prong is covered by the labeled-switch
+// case above, this file covers the else prong.
 var g_drives: u32 = 0;
 z_fn counter(limit: u32) u32 {
     var i: u32 = 0;

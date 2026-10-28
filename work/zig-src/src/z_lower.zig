@@ -65,16 +65,36 @@ const ZFnRecord = struct {
     lowered: bool = false,
 };
 
+/// Why one `@spawn` pseudo-instruction stayed in the AIR, split between the debug step and the
+/// user-facing cause. `step` is the stable `--debug-log z_lower` key; `cause` is the only part the
+/// diagnostic may translate. An unrecognized shape stays `.unclassified`, so the message names the
+/// construct without leaking an internal step.
+const SpawnSkip = struct {
+    step: []const u8,
+    cause: Cause = .unclassified,
+
+    const Cause = union(enum) {
+        unclassified,
+        frame_too_large: FrameTooLarge,
+    };
+
+    const FrameTooLarge = struct {
+        allocation_size: u64,
+        frame_size: u64,
+        max_size: u64,
+    };
+};
+
 /// Why the pass gave up on a body: the first cause sticks, and two audiences read it for different
 /// facts.
 ///
 /// The diagnostic, built by `reportDeclineAtSource`, names **the construct the user wrote** --
-/// `spawn_shape`, `drive_shape`, `walk_unsupported(<tag>)` -- because that is the thing they can act
-/// on. The debug log wants **the step inside the pass** that gave up (`drive-skip`,
-/// `emit-verify-dominance`), which is why several variants carry a step name; `reportDeclineAtSource`
-/// still words those by variant and not by step. `emit_shape` is the one exception: it carries the
-/// name of whichever of the emitter's refusal steps stopped, because a message that named only the
-/// kind could not tell them apart.
+/// `this @spawn`, `this function`, `unsupported instruction <tag>` -- because that is the thing they
+/// can act on. The debug log wants **the step inside the pass** that gave up (`drive-skip`,
+/// `emit-verify-dominance`). Payloads named `*_step` are normally debug-only; `emit_step` is the
+/// exception because the self-verification gate pins each planted mutation to a step name, so that
+/// one name stays in the message. `spawn_skip` carries the structured cause whose numbers the user
+/// can act on.
 ///
 /// Classes, not sites: a funnel that declines names its class, so a site that never trips one
 /// leaves the reason at `.none`.
@@ -84,21 +104,21 @@ const ZFnRecord = struct {
 /// cannot carry defaults to the stage name at the lowerBody funnel.
 const DeclineReason = union(enum) {
     none,
-    survey: Survey.Reason,
-    plan_audit: []const u8,
+    survey_reason: Survey.Reason,
+    plan_reason: []const u8,
     /// An instruction the operand walk abstains on: the rewrite walks record the tag they were
     /// handed, and `walkAbstainNote` turns it into wording. Marked before the emitter gives up, so
-    /// it outranks the stage default (`emit_shape`) and the message names a construct.
-    walk_unsupported: Air.Inst.Tag,
+    /// it outranks the stage default (`emit_step`) and the message names a construct.
+    walk_tag: Air.Inst.Tag,
     /// The body walk stopped at a named step. The name is the most specific fact about the refusal
-    /// and it already exists for the debug log, so it travels to the user's message rather than
-    /// being left behind; `"emit"` is the funnel's own name for a refusal that has no step.
-    emit_shape: []const u8,
-    /// A `@spawn` the survey could not shape. The step reaches the debug log; the message names the
-    /// construct, since the user wrote a `@spawn` and not a step inside the pass.
-    spawn_shape: []const u8,
-    /// A `z_call` chain the decode could not shape. Split the same way as `spawn_shape`.
-    drive_shape: []const u8,
+    /// and the self-verification gate pins it, so the diagnostic prints it; the variant name itself
+    /// does not leak.
+    emit_step: []const u8,
+    /// A `@spawn` the expansion skipped. `step` reaches the debug log; `cause` carries the
+    /// user-facing fact and is never rendered as a raw tag.
+    spawn_skip: SpawnSkip,
+    /// A `z_call` chain the decode could not shape. The step is debug-only, like `emit_step`.
+    drive_step: []const u8,
 };
 
 /// First cause sticks (mark() precedent); later declines only add debug breadcrumbs.
@@ -113,7 +133,7 @@ fn declineMark(slot: *DeclineReason, reason: DeclineReason) void {
 /// that keeps looking, a tier decision that falls back to a frame slot, and the self-checks that
 /// report their own verdict.
 fn markWalkUnsupported(decline: *DeclineReason, sema: *const Sema, user: Air.Inst.Index) void {
-    declineMark(decline, .{ .walk_unsupported = tagOf(sema, user) });
+    declineMark(decline, .{ .walk_tag = tagOf(sema, user) });
 }
 
 /// z-pass hidden parameter count (task/frame/result), read from the producer's definition in
@@ -1431,8 +1451,8 @@ fn emitEntryDispatch(
 /// the tag, and the message names the tag itself rather than inventing one.
 fn walkAbstainNote(tag: Air.Inst.Tag) ?[]const u8 {
     return switch (tag) {
-        // GPU-target instructions: a native body never carries them.
-        .wasm_memory_size, .work_group_id, .work_group_size, .work_item_id => null,
+        .wasm_memory_size => "the wasm_memory_size instruction is only available on the wasm target",
+        .work_group_id, .work_group_size, .work_item_id => "a work-group builtin is only available on a GPU target",
         else => null,
     };
 }
@@ -1510,8 +1530,8 @@ pub fn zLowerFnBody(
     // AIR holds, including one whose z constructs all sat in branches Sema pruned: the front end
     // judges the source form and this step judges the AIR, so neither sees the other's fact. That
     // shape used to fall through every route -- unclaimed, it registered no frame type and failed
-    // later as whatever touched it first (a spawn named its own site, as `z_call ... spawn_shape`,
-    // pointing away from the declaration that is actually misshapen). The emitter carries a body with
+    // later as whatever touched it first, as a generic spawn decline pointing away from the
+    // declaration that is actually misshapen. The emitter carries a body with
     // no call site (a spawn-only actor is one), so the shape is admitted rather than declined.
     //
     // A z_fn body's `@spawn` sites belong to the z_fn lowering, between its layout and its emission:
@@ -1563,7 +1583,7 @@ pub fn zLowerFnBody(
             // The funnel marks the stage default itself; a decline that got past it needs the mark
             // here, and the body goes back to its pristine form either way.
             if (ok) {
-                declineMark(&decline, .{ .emit_shape = "assert-lowered" });
+                declineMark(&decline, .{ .emit_step = "assert-lowered" });
                 log.debug("zassert z_fn rollback func={}", .{@intFromEnum(func_index)});
             }
             if (snapshot) |*held| held.restore(sema) else ice("z_fn lowering without a snapshot", .{});
@@ -1602,12 +1622,12 @@ pub fn zLowerFnBody(
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
             const decline_tag: []const u8 = @tagName(decline);
             const decline_detail: []const u8 = switch (decline) {
-                .survey => |survey_reason| @tagName(survey_reason),
-                .plan_audit => |audit_reason| audit_reason,
-                .walk_unsupported => |abstained_tag| @tagName(abstained_tag),
-                .emit_shape => |step| step,
-                .spawn_shape => |step| step,
-                .drive_shape => |step| step,
+                .survey_reason => |survey_reason| @tagName(survey_reason),
+                .plan_reason => |plan_reason| plan_reason,
+                .walk_tag => |walk_tag| @tagName(walk_tag),
+                .emit_step => |step| step,
+                .spawn_skip => |skip| skip.step,
+                .drive_step => |step| step,
                 .none => "-",
             };
             // A condition line, not a failure signal: this branch is taken because a *user* error is
@@ -1637,15 +1657,27 @@ pub fn zLowerFnBody(
 
 /// Word a decline as a diagnostic at the function's source: the location, the severity and the
 /// message are decided here, so every decline the pass reports reads the same way -- the subject,
-/// a colon, and what stopped. A stage that has a name for its step contributes that name; one with
-/// something to say spells it out. Both land in the same slot, which is what keeps a reader from
-/// having to learn the reporting stage before reading the message.
+/// a colon, and what stopped. The variant chooses the subject and the wording. `drive_step` is
+/// debug-only; `emit_step` is the exception because the self-verification gate pins its name.
 ///
 /// `residual_tag` is the residual pseudo-instruction the body still carries, or `null` when the decline
 /// rolled the body back to one that names nothing; then the declaration is the subject, because
 /// naming an instruction the walk never touched would point away from the shape that could not be
-/// lowered. A stage with wording of its own spells it out -- a nesting cap reads its limit, a plan
-/// audit its reason -- and a stage without any yet names the stage itself.
+/// lowered. A refusal that has wording of its own spells it out -- a nesting cap reads its limit, a
+/// plan audit its reason, a spawn skip its structured cause.
+fn surveyReasonNote(reason: Survey.Reason) []const u8 {
+    return switch (reason) {
+        .none => "the body survey did not complete",
+        .nest_depth => "control-flow nesting exceeds the supported limit",
+        .fits_block => "a block body extends past the AIR extra table",
+        .fits_cond => "a cond_br arm extends past the AIR extra table",
+        .fits_try => "a try body extends past the AIR extra table",
+        .fits_try_ptr => "a try_ptr body extends past the AIR extra table",
+        .fits_inline => "an inline block body extends past the AIR extra table",
+        .audit => "the body survey missed a z_yield",
+    };
+}
+
 fn reportDeclineAtSource(
     sema: *Sema,
     fn_src: Zcu.LazySrcLoc,
@@ -1654,7 +1686,7 @@ fn reportDeclineAtSource(
 ) Zcu.SemaError {
     const subject: []const u8 = if (residual_tag) |tag| @tagName(tag) else "this z_fn";
     const err_msg = switch (decline) {
-        .survey => |survey_reason| switch (survey_reason) {
+        .survey_reason => |survey_reason| switch (survey_reason) {
             .nest_depth => try sema.errMsg(
                 fn_src,
                 "z pass could not lower {s}: control-flow nesting deeper than {d} levels is not supported",
@@ -1663,27 +1695,19 @@ fn reportDeclineAtSource(
             else => try sema.errMsg(
                 fn_src,
                 "z pass could not lower {s}: {s}",
-                .{ subject, @tagName(survey_reason) },
+                .{ subject, surveyReasonNote(survey_reason) },
             ),
         },
-        .plan_audit => |audit_reason| try sema.errMsg(
+        .plan_reason => |plan_reason| try sema.errMsg(
             fn_src,
             "z pass could not lower {s}: {s}",
-            .{ subject, audit_reason },
-        ),
-        // The body walk's step is the most specific fact about the refusal, and it is the same name
-        // its debug line carries, so a reader can follow the message into the log without guessing
-        // at a translation.
-        .emit_shape => |step| try sema.errMsg(
-            fn_src,
-            "z pass could not lower {s}: {s}",
-            .{ subject, step },
+            .{ subject, plan_reason },
         ),
         // The construct is the subject here, not a residual pseudo-instruction: naming
         // the untouched one would point the user away from the instruction the walk
         // could not rewrite. The tag itself is in the log line above.
-        .walk_unsupported => |abstained_tag| blk: {
-            if (walkAbstainNote(abstained_tag)) |note| break :blk try sema.errMsg(
+        .walk_tag => |walk_tag| blk: {
+            if (walkAbstainNote(walk_tag)) |note| break :blk try sema.errMsg(
                 fn_src,
                 "z pass could not lower this function: {s}",
                 .{note},
@@ -1691,18 +1715,39 @@ fn reportDeclineAtSource(
             break :blk try sema.errMsg(
                 fn_src,
                 "z pass could not lower this function: unsupported instruction {s}",
-                .{@tagName(abstained_tag)},
+                .{@tagName(walk_tag)},
             );
         },
+        // The body walk's step is the name the self-verification gate pins (each planted mutation
+        // must be rejected by name), so it stays in the message; the variant name itself does not.
+        .emit_step => |step| try sema.errMsg(
+            fn_src,
+            "z pass could not lower {s}: {s}",
+            .{ subject, step },
+        ),
+        .spawn_skip => |skip| switch (skip.cause) {
+            .frame_too_large => |info| try sema.errMsg(
+                fn_src,
+                "z pass could not lower this @spawn: the task head plus child frame needs " ++
+                    "{d} bytes (child frame {d}), but the task head stores the allocation size " ++
+                    "in a u32 (maximum {d})",
+                .{ info.allocation_size, info.frame_size, info.max_size },
+            ),
+            .unclassified => try sema.errMsg(
+                fn_src,
+                "z pass could not lower this @spawn: the spawn shape was not recognized",
+                .{},
+            ),
+        },
+        .drive_step => |_| try sema.errMsg(
+            fn_src,
+            "z pass could not lower this function: a @resume or @cancel could not be expanded",
+            .{},
+        ),
         .none => try sema.errMsg(
             fn_src,
             "z pass could not lower {s}: unknown",
             .{subject},
-        ),
-        else => try sema.errMsg(
-            fn_src,
-            "z pass could not lower {s}: {s}",
-            .{ subject, @tagName(decline) },
         ),
     };
     return sema.failWithOwnedErrorMsg(null, err_msg);
@@ -2676,7 +2721,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // suspend, so the shape stays rejected; a matching body without a shuffle runs fine.
                 // Uncovered: no arm claims this tag, so the walk cannot say which of its words are
                 // references. The rewrite walks read that as "cannot rewrite" and decline the
-                // function, recording the tag (`walk_unsupported`) whose wording `walkAbstainNote`
+                // function, recording the tag (`walk_tag`) whose wording `walkAbstainNote`
                 // owns; the walk lockstep gate keeps this set equal to the acknowledged abstain set.
                 // Skipping the function is the baseline-safe direction; coverage grows with probes.
                 else => return .{ .ok = false, .found = false },
@@ -3681,7 +3726,7 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
     }
     if (skipped.count() != 0) {
         log.debug("decline step=drive-skip skipped={} pseudo(s) keep the baseline", .{skipped.count()});
-        declineMark(decline, .{ .drive_shape = "drive-skip" });
+        declineMark(decline, .{ .drive_step = "drive-skip" });
     }
 }
 
@@ -4747,10 +4792,31 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     return true;
 }
 
+/// Decode a spawn site or the reason it was refused. A `null` would lose the step and the cause
+/// between the decoder and the diagnostic, so the refusal travels with both.
+const SpawnDecode = union(enum) {
+    site: SpawnSite,
+    skip: SpawnSkip,
+};
+
+/// Resolve a child frame type or the reason the lookup was refused.
+const ChildFrameLookup = union(enum) {
+    frame_ty: Type,
+    skip: SpawnSkip,
+};
+
+/// One spawn expansion: either the AIR was rewritten, or the site was skipped with the reason
+/// the caller keeps for the first refusal.
+const SpawnOutcome = union(enum) {
+    done,
+    skip: SpawnSkip,
+};
+
 /// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
 /// branch). Each pseudo-instruction is independent: an ill-fitting step skips that one, and a
 /// leftover pseudo-instruction is then named when the body fails (residual tag or decline reason),
-/// never handed to the backend's residue arm.
+/// never handed to the backend's residue arm. The first skipped site's reason is the one marked:
+/// `declineMark` keeps the first cause, so a later skip must not overwrite it.
 /// A plain body runs this before its plan exists; a z_fn body runs it from the emitter, after
 /// publishing the frame its sites size themselves from.
 fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
@@ -4758,6 +4824,7 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
     const gpa = zcu.gpa;
     var skipped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer skipped.deinit(gpa);
+    var first_skip: ?SpawnSkip = null;
     while (true) {
         // The same tripwire the drive loop runs: each round rewrites the AIR and the next round's
         // search reads it, so a rewrite that left a body pointing outside itself is reported
@@ -4766,11 +4833,15 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
         // Block-nested locating (recursive DFS; first unskipped z_spawn wins).
         const target = findUnskipped(sema, .spawn, &skipped);
         const pseudo = target orelse break;
-        if (!try expandSpawnOne(pt, sema, pseudo)) {
-            try skipped.put(gpa, pseudo, {});
+        switch (try expandSpawnOne(pt, sema, pseudo)) {
+            .done => {},
+            .skip => |skip| {
+                if (first_skip == null) first_skip = skip;
+                try skipped.put(gpa, pseudo, {});
+            },
         }
     }
-    if (skipped.count() != 0) declineMark(decline, .{ .spawn_shape = "spawn-skip" });
+    if (first_skip) |skip| declineMark(decline, .{ .spawn_skip = skip });
 }
 
 /// Name the step that refused a spawn pseudo-instruction. A skipped pseudo-instruction is recorded by
@@ -4780,27 +4851,34 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
 ///
 /// The names are symptoms, not source: `frame-too-large` rather than the condition it stands for. A
 /// copy of the condition would be a second statement of what the code already says, and the two drift
-/// apart the first time either changes -- the same reasoning `declineStep` follows.
+/// apart the first time either changes -- the same reasoning `declineStep` follows. The step stays
+/// the log key; the structured cause is the part the user-facing diagnostic may translate.
 inline fn spawnSkipLog(reason: []const u8) void {
     log.debug("spawn skip: {s}", .{reason});
 }
 
-/// Refuse from the emit half, which answers a boolean.
-inline fn spawnSkip(reason: []const u8) bool {
+/// Refuse from the emit half.
+inline fn spawnSkip(reason: []const u8) SpawnOutcome {
     spawnSkipLog(reason);
-    return false;
+    return .{ .skip = .{ .step = reason } };
 }
 
-/// Refuse from a decoder that answers with the value it decoded.
-inline fn spawnSkipSite(reason: []const u8) ?SpawnSite {
+/// Refuse from the decoder that answers with the site it decoded.
+inline fn spawnSkipSite(reason: []const u8) SpawnDecode {
     spawnSkipLog(reason);
-    return null;
+    return .{ .skip = .{ .step = reason } };
+}
+
+/// Refuse from the decoder with a structured cause reached through `spawnSkipSite`.
+inline fn spawnSkipSiteCause(reason: []const u8, cause: SpawnSkip.Cause) SpawnDecode {
+    spawnSkipLog(reason);
+    return .{ .skip = .{ .step = reason, .cause = cause } };
 }
 
 /// Refuse from the child-frame lookup, which answers with a type.
-inline fn spawnSkipType(reason: []const u8) ?Type {
+inline fn spawnSkipType(reason: []const u8) ChildFrameLookup {
     spawnSkipLog(reason);
-    return null;
+    return .{ .skip = .{ .step = reason } };
 }
 
 /// One spawn site, decoded from the pseudo-instruction and the three instructions Sema emitted
@@ -4813,7 +4891,7 @@ inline fn spawnSkipType(reason: []const u8) ?Type {
 /// reference, a position) or an owned copy of a span, because the emit half appends to
 /// `air_extra` and
 /// an append may reallocate the array a borrowed slice points into. A site that does not fit the
-/// expansion decodes to `null` before any copy is made, so the refusal path allocates nothing.
+/// expansion decodes to `.skip` before any copy is made, so the refusal path allocates nothing.
 const SpawnSite = struct {
     /// The pseudo-instruction's own type, `Eu = !*@Task()`: the rewritten value and the `*Task`
     /// payload pointer are interned from it.
@@ -4859,10 +4937,10 @@ const SpawnSite = struct {
         self.arg_tys.deinit(gpa);
     }
 
-    /// Decode one `z_spawn` pseudo-instruction. `null` means the shape does not fit a spawn
+    /// Decode one `z_spawn` pseudo-instruction. A `.skip` means the shape does not fit a spawn
     /// expansion; the refusing step names itself in the log and the caller skips the
     /// pseudo-instruction, leaving it for the residual report.
-    fn decode(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!?SpawnSite {
+    fn decode(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!SpawnDecode {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
         const view = airViewOf(sema);
@@ -4893,8 +4971,11 @@ const SpawnSite = struct {
         const user_args = inner_call_args[0 .. arg_count - z_hidden_param_count];
         const callee_value = (sema.resolveValue(inner_call_op.operand) catch
             return spawnSkipSite("callee-unresolved")) orelse return spawnSkipSite("callee-not-a-value");
-        // A `null` here is a refusal the resolver already named in its log.
-        const frame_ty = (try resolveChildFrameType(pt, callee_value.toIntern())) orelse return null;
+        // A `.skip` here is a refusal the resolver already named in its log.
+        const frame_ty = switch (try resolveChildFrameType(pt, callee_value.toIntern())) {
+            .frame_ty => |frame_ty| frame_ty,
+            .skip => |skip| return .{ .skip = skip },
+        };
         // Measure Task + state union (resolveFields failure propagates; a broken task head =
         // a systemic error reported loudly).
         try task_ty.resolveFields(pt);
@@ -4916,8 +4997,13 @@ const SpawnSite = struct {
         const frame_start: u64 = std.mem.alignForward(u64, task_size, alloc_align);
         // The head stores the allocation size in 32 bits, so a task that does not fit has no
         // representation there: refuse loudly instead of truncating.
-        if (frame_start + frame_size > std.math.maxInt(u32)) {
-            return spawnSkipSite("frame-too-large");
+        const allocation_size = frame_start + frame_size;
+        if (allocation_size > std.math.maxInt(u32)) {
+            return spawnSkipSiteCause("frame-too-large", .{ .frame_too_large = .{
+                .allocation_size = allocation_size,
+                .frame_size = frame_size,
+                .max_size = @as(u64, std.math.maxInt(u32)),
+            } });
         }
         const head = try TaskHead.resolve(pt, task_ty);
         // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
@@ -4993,7 +5079,7 @@ const SpawnSite = struct {
         try site.user_args.appendSlice(zcu.gpa, user_args);
         try site.arg_tys.ensureTotalCapacity(zcu.gpa, @intCast(user_args.len));
         for (user_args) |user_arg| site.arg_tys.appendAssumeCapacity(view.typeOf(user_arg, ip));
-        return site;
+        return .{ .site = site };
     }
 };
 
@@ -5015,12 +5101,12 @@ const SpawnSite = struct {
 /// The wait is why the mutex protocol lives in one place: `ensureFuncBodyUpToDate` re-enters the
 /// compilation and returns with the mutex released, so the two read windows are bracketed by explicit
 /// unlock/lock while the `defer` covers the function's own reads on every road out.
-fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaError!?Type {
+fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaError!ChildFrameLookup {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (zcu.z_frame_ty_of.get(callee)) |owner_frame_ty| return Type.fromInterned(owner_frame_ty);
+    if (zcu.z_frame_ty_of.get(callee)) |owner_frame_ty| return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
     // Sema refuses a spawn target that is not a function value, and the call-site decoder guards the
     // same unpack; keeping the guard local means a future non-function callee declines instead of
     // reading the wrong union field.
@@ -5028,7 +5114,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     if (callee_key != .func) return spawnSkipType("callee-not-a-function");
     const owner_nav = callee_key.func.owner_nav;
     if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
-        return Type.fromInterned(owner_frame_ty);
+        return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
     zcu.comp.mutex.unlock();
     pt.ensureFuncBodyUpToDate(callee) catch {
         // The wait returns with the mutex free on every road, so the function's own release still has
@@ -5039,24 +5125,28 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     // The wait returns with the mutex free (its own contract), so the tables are read again under the
     // lock.
     zcu.comp.mutex.lock();
-    if (zcu.z_frame_ty_of.get(callee)) |owner_frame_ty| return Type.fromInterned(owner_frame_ty);
+    if (zcu.z_frame_ty_of.get(callee)) |owner_frame_ty| return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
     if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
-        return Type.fromInterned(owner_frame_ty);
+        return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
     return spawnSkipType("child-frame-not-registered");
 }
 
 /// Expand a single z_spawn: build the task head, the frame's parameters and the first drive
 /// from what `SpawnSite.decode` read, then splice both chunks into the body that owns the
-/// pseudo-instruction. true on success; false on shape mismatch (caller skips, leftover pseudos
-/// preserve the baseline). The split is by data boundary: decode reads and copies, the emit
-/// half appends (so its reads re-fetch by index, and its writes go by index).
-fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!bool {
+/// pseudo-instruction. `.done` on success; `.skip` carries the refusing step and cause (the
+/// caller skips, and leftover pseudos preserve the baseline). The split is by data boundary:
+/// decode reads and copies, the emit half appends (so its reads re-fetch by index, and its
+/// writes go by index).
+fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!SpawnOutcome {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     // Decode is read-only; everything the emit half still needs was either copied by
     // `SpawnSite.decode` (the three argument lists) or is re-read by index, because every append
     // below may reallocate `air_extra`.
-    var site = (try SpawnSite.decode(pt, sema, pseudo)) orelse return false;
+    var site = switch (try SpawnSite.decode(pt, sema, pseudo)) {
+        .site => |site| site,
+        .skip => |skip| return .{ .skip = skip },
+    };
     defer site.deinit(gpa);
     // -- emit time (appends; re-fetch reads, index writes) --
     var writer = LowerWriter{ .sema = sema };
@@ -5195,7 +5285,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
             .operand = head.task.toRef(),
         } };
     }
-    return true;
+    return .done;
 }
 
 /// The task head the spawn expansion builds: the `*Task` every head field hangs off, and its state
@@ -8047,13 +8137,13 @@ const Emitter = struct {
     /// the mark the funnel's stage name (`emit`) would be all that is left of a specific refusal.
     fn declineStep(self: *Emitter, comptime step: []const u8) void {
         log.debug("decline step=" ++ step, .{});
-        declineMark(self.decline, .{ .emit_shape = step });
+        declineMark(self.decline, .{ .emit_step = step });
     }
 
     /// Same, for a step whose line also names the instruction's tag.
     fn declineStepTag(self: *Emitter, comptime step: []const u8, tag: Air.Inst.Tag) void {
         log.debug("decline step=" ++ step ++ " tag={s}", .{@tagName(tag)});
-        declineMark(self.decline, .{ .emit_shape = step });
+        declineMark(self.decline, .{ .emit_step = step });
     }
 
     /// Lay down a container's child body, then the label its remaining members resume at.
@@ -8826,7 +8916,7 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
 /// no slot pointer the body dereferences claims more alignment than its storage actually has.
 /// The backend reports a broken module without naming the body; declining here keeps the failure
 /// inside the pass, where the decline itself is the report. An instruction the operand walk
-/// cannot answer for is recorded in `decline` as `walk_unsupported`, so the wording names the
+/// cannot answer for is recorded in `decline` as `walk_tag`, so the wording names the
 /// construct instead of the stage that noticed it.
 fn verifyEmittedBody(
     sema: *Sema,
@@ -8874,7 +8964,7 @@ fn verifyEmittedBody(
     for (body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
             log.debug("decline step=emit-verify-duplicate tag={s}", .{@tagName(tagOf(sema, inst))});
-            declineMark(decline, .{ .emit_shape = "emit-verify-duplicate" });
+            declineMark(decline, .{ .emit_step = "emit-verify-duplicate" });
             return false;
         }
         pos_of.set(inst, @intCast(pos));
@@ -8929,7 +9019,7 @@ fn verifyEmittedBody(
                 log.debug("decline step=emit-verify-missed-ref tag={s} user={d} pos={d}", .{
                     @tagName(tagOf(sema, inst)), inst_idx, pos,
                 });
-                declineMark(decline, .{ .emit_shape = "emit-verify-missed-ref" });
+                declineMark(decline, .{ .emit_step = "emit-verify-missed-ref" });
                 return false;
             }
             visibility.at_pos = @intCast(pos);
@@ -8979,7 +9069,7 @@ fn verifyEmittedBody(
                     log.debug("decline step=emit-verify-dominance tag={s} block={d}", .{
                         @tagName(tagOf(sema, inst)), block,
                     });
-                    declineMark(decline, .{ .emit_shape = "emit-verify-dominance" });
+                    declineMark(decline, .{ .emit_step = "emit-verify-dominance" });
                 } else {
                     // No operand explains it, so the tag itself is what the walk cannot decode.
                     markWalkUnsupported(decline, sema, inst);
@@ -9033,7 +9123,7 @@ fn verifySlotAlign(
         const want = try naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
             log.debug("decline step=emit-verify-slot-align tag={s}", .{@tagName(tagOf(sema, inst))});
-            declineMark(decline, .{ .emit_shape = "emit-verify-slot-align" });
+            declineMark(decline, .{ .emit_step = "emit-verify-slot-align" });
             return false;
         }
     }
@@ -9107,7 +9197,7 @@ fn lowerBody(
     defer snapshot.release(sema);
     if (try emitPlan(pt, func_index, sema, decline)) return true;
     // Everything the emitter cannot carry defaults here; specific causes above stick first.
-    declineMark(decline, .{ .emit_shape = "emit" });
+    declineMark(decline, .{ .emit_step = "emit" });
     snapshot.restore(sema);
     dropFrameKeys(pt, func_index);
     return false;
@@ -9229,7 +9319,7 @@ fn planBegin(
     const decline = run.decline;
     try survey.run(sema, run.func_index, airViewOf(sema).getMainBody());
     if (!survey.complete) {
-        declineMark(decline, .{ .survey = survey.reason });
+        declineMark(decline, .{ .survey_reason = survey.reason });
         return false;
     }
     plan.* = try planBuild(sema, survey, spawn_calls);
@@ -9240,7 +9330,7 @@ fn planBegin(
     plan.unreported_ref = try scanUnreportedRefs(sema, run.allocator());
     if (planAudit(run)) |audit_reason| {
         log.debug("plan audit fail: {s}", .{audit_reason});
-        declineMark(decline, .{ .plan_audit = audit_reason });
+        declineMark(decline, .{ .plan_reason = audit_reason });
         return false;
     }
     return true;

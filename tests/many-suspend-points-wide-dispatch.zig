@@ -6,8 +6,8 @@ pub const ZTaskContext = struct {
 // The emitted entry dispatch carries one arm per suspend point, so the suspend point count is a shape the pass
 // has to lower, not a work bound it may decline on. This body has 1100 of them, past the 1024-body
 // cap the self-check used to impose (every dispatch arm is one body in the emitted body's tree);
-// the cap declined the program with `z pass could not lower z_yield: emit_shape`, which is why the
-// cap is gone rather than raised. `inline for` is only here to keep the shape one line wide: the
+// the cap declined the program through a named body-walk step, which is why the cap is gone rather
+// than raised. `inline for` is only here to keep the shape one line wide: the
 // unrolled iterations are separate `z_yield` instructions, hence separate suspend points.
 z_fn many_suspend_points(x0: u32) u32 {
     @setEvalBranchQuota(4000);
