@@ -16,6 +16,11 @@ deliberately strict and refuses to write unless every invariant below holds:
   * the rewritten text must be byte-identical to the input after mapping the new names back
     (and the input after mapping the old names forward), which proves that nothing else on any
     line changed -- a hit inside a string literal or in prose that must stay put is caught;
+  * with --allow-merge, several old spellings of one concept may fold into a name the file
+    already uses. That rewrite is not invertible, so the proof changes shape: every old and new
+    name is collapsed to one sentinel on both sides and the results must be equal, every old
+    name must be gone, and every target must account for exactly its old occurrences plus the
+    ones folded into it. Together they pin every byte and every identifier just as tightly;
   * an optional line scope (`--scope-lines START:END`) rewrites only that inclusive slice, and
     the same proof runs inside the slice while the prefix and suffix must remain byte-identical.
     This names a scope-local binding without renaming every other binding with the same spelling.
@@ -32,6 +37,7 @@ explicitly with --except rather than assumed.
 Usage:
     rename-identifiers.py --file src/z_lower.zig --map zIce=ice,zGateFail=gateFail [--dry-run]
     rename-identifiers.py --file src/z_lower.zig --map slot=first_reason --scope-lines 125:127
+    rename-identifiers.py --file src/z_lower.zig --map state_ptr_idx=state_ptr_inst,state_ptr=state_ptr_inst --allow-merge
     rename-identifiers.py --verify-sweep zIce,zGateFail [--except docs/sessions/] [--except ref/]
 
 Prints the replacement count per name, or the sweep's verdict; exits 1 on any violation.
@@ -64,7 +70,7 @@ def fail(msg):
     sys.exit(1)
 
 
-def parse_map(entries):
+def parse_map(entries, allow_merge):
     pairs = []
     for entry in entries:
         for item in entry.split(","):
@@ -87,8 +93,8 @@ def parse_map(entries):
     news = [new for _, new in pairs]
     if len(set(olds)) != len(olds):
         fail("duplicate old name in the table")
-    if len(set(news)) != len(news):
-        fail("duplicate new name in the table")
+    if len(set(news)) != len(news) and not allow_merge:
+        fail("duplicate new name in the table (use --allow-merge to fold spellings together)")
     clash = sorted(set(olds) & set(news))
     if clash:
         fail("old/new sets overlap (chained rename): %s" % ", ".join(clash))
@@ -101,6 +107,17 @@ def declared(text, name):
 
 def rewrite(text, name, replacement):
     return bounded(name).sub(replacement, text)
+
+
+SENTINEL = "\x00"
+
+
+def canonical(text, names):
+    """Collapse every name to one sentinel, so two texts compare equal exactly when they differ
+    only in those identifiers."""
+    for name in sorted(names, key=len, reverse=True):
+        text = rewrite(text, name, SENTINEL)
+    return text
 
 
 def parse_names(entries):
@@ -176,6 +193,8 @@ def main():
                         help="old=new[,old=new...]; repeatable")
     parser.add_argument("--allow-undeclared", action="store_true",
                         help="skip the declaration check (call sites in other files)")
+    parser.add_argument("--allow-merge", action="store_true",
+                        help="fold several old spellings into one existing name; proves the rewrite by canonical form and occurrence accounting")
     parser.add_argument("--scope-lines", metavar="START:END",
                         help="rewrite only this inclusive 1-based line slice; prove the prefix and suffix untouched")
     parser.add_argument("--dry-run", action="store_true", help="report without writing")
@@ -195,7 +214,7 @@ def main():
     if args.excepts:
         fail("--except belongs to --verify-sweep")
 
-    pairs = parse_map(args.entries)
+    pairs = parse_map(args.entries, args.allow_merge)
     with open(args.file, "r", encoding="utf-8") as handle:
         original = handle.read()
 
@@ -220,7 +239,7 @@ def main():
         found = len(bounded(old).findall(scoped_source))
         if found == 0:
             fail("old name %r does not occur in %s%s" % (old, args.file, scope_label))
-        if len(bounded(new).findall(original)) != 0:
+        if not args.allow_merge and len(bounded(new).findall(original)) != 0:
             fail("new name %r already occurs in %s" % (new, args.file))
         if not args.allow_undeclared and not declared(scoped_source, old):
             fail("old name %r is not declared in %s%s (use --allow-undeclared for call sites)"
@@ -233,20 +252,8 @@ def main():
         rewritten_source = rewrite(rewritten_source, old, new)
     rewritten = original[:scope_start] + rewritten_source + original[scope_end:]
 
-    # Byte-level proof: mapping the new names back must reproduce the input exactly, and
-    # mapping the input forward must reproduce the rewrite. Anything else on any line changed.
-    # In a scoped rename the proof runs on the slice, while the prefix and suffix must stay
-    # byte-identical so a same-named binding outside the slice cannot be touched.
-    def map_back(text):
-        for old, new in pairs:
-            text = rewrite(text, new, old)
-        return text
-
-    def map_forward(text):
-        for old, new in pairs:
-            text = rewrite(text, old, new)
-        return text
-
+    # Byte-level proof. Inside a scoped rename the proof runs on the slice, while the prefix and
+    # suffix must stay byte-identical so a same-named binding outside the slice cannot be touched.
     if args.scope_lines:
         prefix = original[:scope_start]
         suffix = original[scope_end:]
@@ -255,15 +262,46 @@ def main():
             fail("scoped rewrite changed the prefix")
         if rewritten[suffix_start:] != suffix:
             fail("scoped rewrite changed the suffix")
-        if map_back(rewritten_source) != scoped_source:
-            fail("scoped rewrite changed bytes that are not table names (mapping back differs)")
-        if map_forward(scoped_source) != rewritten_source:
-            fail("scoped rewrite is not the faithful forward mapping (mapping forward differs)")
+
+    if args.allow_merge:
+        # The round trip cannot inverse a fold, so the proof is the canonical form plus a count:
+        # equality after every old and new name collapses to one sentinel, no old name left, and
+        # each target carrying exactly its previous occurrences plus the ones folded into it.
+        names = {old for old, _ in pairs} | {new for _, new in pairs}
+        if canonical(rewritten_source, names) != canonical(scoped_source, names):
+            fail("rewrite changed bytes that are not table names (canonical form differs)")
+        for old, _ in pairs:
+            if bounded(old).search(rewritten_source):
+                fail("old name %r survives the rewrite" % old)
+        for new in sorted({new for _, new in pairs}):
+            folded = sum(counts[old] for old, target in pairs if target == new)
+            before = len(bounded(new).findall(scoped_source))
+            after = len(bounded(new).findall(rewritten_source))
+            if after != before + folded:
+                fail("target %r has %d occurrence(s), expected %d" % (new, after, before + folded))
     else:
-        if map_back(rewritten) != original:
-            fail("rewrite changed bytes that are not table names (mapping back differs)")
-        if map_forward(original) != rewritten:
-            fail("rewrite is not the faithful forward mapping (mapping forward differs)")
+        # Mapping the new names back must reproduce the input exactly, and mapping the input
+        # forward must reproduce the rewrite. Anything else on any line changed.
+        def map_back(text):
+            for old, new in pairs:
+                text = rewrite(text, new, old)
+            return text
+
+        def map_forward(text):
+            for old, new in pairs:
+                text = rewrite(text, old, new)
+            return text
+
+        if args.scope_lines:
+            if map_back(rewritten_source) != scoped_source:
+                fail("scoped rewrite changed bytes that are not table names (mapping back differs)")
+            if map_forward(scoped_source) != rewritten_source:
+                fail("scoped rewrite is not the faithful forward mapping (mapping forward differs)")
+        else:
+            if map_back(rewritten) != original:
+                fail("rewrite changed bytes that are not table names (mapping back differs)")
+            if map_forward(original) != rewritten:
+                fail("rewrite is not the faithful forward mapping (mapping forward differs)")
 
     for old, new in pairs:
         print("%-22s -> %-22s %d" % (old, new, counts[old]))
