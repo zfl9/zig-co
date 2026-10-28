@@ -1318,8 +1318,9 @@ pub const Call = struct {
 /// The `call` chain's inner z_call pseudo-instruction (whose trailing index names the inner
 /// `.call` holding callee + args); the `alloc` chain's Sema co-emitted native try ref (operand is the
 /// `spawn_alloc(alloc, 0)` call, size placeholder backfilled by the pass; success value
-/// is []u8, Sema owns the error road, plan A). At expansion the pass wraps the inner
-/// call with alloc adjudication + head init + first call. Result type = `!*@Task()`.
+/// is []u8, Sema owns the error road through the allocator try-unwrap join). At expansion the
+/// pass wraps the inner call with alloc adjudication + head init + first call.
+/// Result type = `!*@Task()`.
 ///
 /// NOTE: shares its name with `Zir.Inst.ZSpawn`, which is a different payload for a different
 /// stage (the ZIR-side node carries allocator/callee/args as written by the frontend). This

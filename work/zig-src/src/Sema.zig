@@ -8134,7 +8134,8 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // failing allocator surfaces as error.OutOfMemory on @spawn's own error union
     // and user catch/try/orelse all observe it. The error road always belongs to
     // Sema (both arms built here with full trace/IES/coerce; the pass must never
-    // hand-make cross-type error returns, see the spawn0 isNextRet/ret_ptr case).
+    // hand-make cross-type error returns; see the counterexample where the task value is
+    // returned through `isNextRet`/`ret_ptr`).
     // The ok arm carries the success []u8 into the inner first call; the pass
     // expansion splices after the unwrap, before the first call.
     const sa_file_scope = block.getFileScope(zcu);
@@ -8219,7 +8220,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Polarity mirrors the err-trace pop: ok likely, OOM unlikely.
     const is_ok = try block.addUnOp(.is_non_err, sa_call);
     // Join skeleton (forward-declared; arms br back to it, body filled once the cond
-    // exists; same skeleton dance as the pass EXP-B outer block).
+    // exists; same dual-arm block skeleton as the spawn expansion's outer block).
     const join_ref = try block.addInst(.{
         .tag = .block,
         .data = .{

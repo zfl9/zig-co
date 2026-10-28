@@ -8,9 +8,7 @@
 //! Ordering contract: the pass runs before Liveness/Legalize/all backends and must
 //! unconditionally expand every pseudo-instruction.
 // Navigation map (file order; every section banner repeats the name below). Sections are named,
-// not numbered. The numbers this file used to carry were stable identifiers by design, so
-// deleting a section left its number unused -- which is how the map came to list parts 4 through
-// 8, 11, 12 and 14 as if they existed. A name cannot leave a gap, and a gate
+// not numbered, so adding or removing one cannot leave a gap. A gate
 // (`work/tools/check-section-map.sh`) fails when this map and the banners disagree in content or
 // in order, so the map cannot drift from the file either. Banners are comment-only: code never
 // moves for them, and a section may be split or merged by editing banners alone.
@@ -51,7 +49,7 @@ const Zcu = @import("Zcu.zig");
 
 const log = std.log.scoped(.z_lower);
 
-/// One lowering record per analyzed function: the pseudo-instruction census the phases read, and
+/// One lowering record per analyzed function: the pseudo-instruction census the pass reads, and
 /// whether the body was laid down. A body may carry none of the counted tags (every z construct sat
 /// in a branch Sema pruned) and still be lowered.
 const ZFnRecord = struct {
@@ -1474,32 +1472,32 @@ pub fn zLowerFnBody(
         record.z_cancel_count, record.z_task_count,
     });
 
-    // Two phases, in this order, for every analyzed body.
+    // Two steps, in this order, for every analyzed body.
     //
-    // Phase one expands the driver pseudo-instructions into ordinary AIR, wherever they sit: the same
-    // expanders serve a plain function and a z_fn body, because the spawn stores the actor address
-    // in the task head and the drive reads it back from there, so neither cares which kind of body
-    // the pseudo-instruction came from. Their order does not matter either (each rewrites only its
-    // own pseudos), they are append-only (value and index references stay stable), and each inner
-    // loop consumes one pseudo per round, so they converge with no cap. A pseudo that cannot be
-    // expanded stays in the AIR and the exit check below reports it.
+    // The driver expansion first rewrites the driver pseudo-instructions into ordinary AIR, wherever
+    // they sit: the same expanders serve a plain function and a z_fn body, because the spawn stores
+    // the actor address in the task head and the drive reads it back from there, so neither cares
+    // which kind of body the pseudo-instruction came from. Their order does not matter either (each
+    // rewrites only its own pseudos), they are append-only (value and index references stay stable),
+    // and each inner loop consumes one pseudo per round, so they converge with no cap. A pseudo that
+    // cannot be expanded stays in the AIR and the exit check below reports it.
     //
-    // Phase two is the z_fn lowering: it registers the frame type and lays the body down with its
-    // prologue, entry dispatch and terminal tail, which is also where `@task()` becomes a read of the
-    // hidden task parameter -- an ABI fact only this phase knows. It runs for every z_fn body whatever
-    // the AIR holds, including one whose z constructs all sat in branches Sema pruned: the front end
-    // judges the source form and this phase judges the AIR, so neither sees the other's fact. That
+    // The z_fn lowering then registers the frame type and lays the body down with its prologue,
+    // entry dispatch and terminal tail, which is also where `@task()` becomes a read of the hidden
+    // task parameter -- an ABI fact only this step knows. It runs for every z_fn body whatever the
+    // AIR holds, including one whose z constructs all sat in branches Sema pruned: the front end
+    // judges the source form and this step judges the AIR, so neither sees the other's fact. That
     // shape used to fall through every route -- unclaimed, it registered no frame type and failed
     // later as whatever touched it first (a spawn named its own site, as `z_call ... spawn_shape`,
     // pointing away from the declaration that is actually misshapen). The emitter carries a body with
     // no call site (a spawn-only actor is one), so the shape is admitted rather than declined.
     //
-    // A z_fn body's `@spawn` sites belong to phase two, between its layout and its emission: a site
-    // sizes the child's task allocation from the child frame and types its prologue from it, so it
-    // can only run once every frame it reads is published -- its own (a worker spawning its own
-    // type) and its partner's (a mutual pair, where each member publishes before expanding). Phase
-    // one therefore expands only the drives there; a plain body has no frame and expands its sites
-    // in phase one, where the old order is still the whole story.
+    // A z_fn body's `@spawn` sites belong to the z_fn lowering, between its layout and its emission:
+    // a site sizes the child's task allocation from the child frame and types its prologue from it,
+    // so it can only run once every frame it reads is published -- its own (a worker spawning its
+    // own type) and its partner's (a mutual pair, where each member publishes before expanding).
+    // The driver expansion therefore handles only the drives there; a plain body has no frame and
+    // expands its sites during driver expansion, where the drive order is still the whole story.
     //
     // The front end bans a body that mixes a source-level z_call with @yield. A @spawn contributes
     // one z_call of its own, added by the front end (the child's entry call, `Air.ZSpawn.call`), so
@@ -1516,7 +1514,7 @@ pub fn zLowerFnBody(
     }
 
     // A z_fn body rolls back as a whole -- the expansions included -- so the snapshot is taken before
-    // phase one. Plain functions take none: their expansions rewrite in place, and a failure is
+    // driver expansion. Plain functions take none: their expansions rewrite in place, and a failure is
     // reported as residue, which already fails the compilation the body would have been emitted in.
     var snapshot: ?ZSnapshot = if (is_z_fn) try ZSnapshot.capture(sema) else null;
     defer {
@@ -3631,9 +3629,9 @@ const Survey = struct {
 /// Expand the body's z_resume/z_cancel pseudos one by one, wherever the search reaches them: the
 /// main body, block/loop bodies, both cond arms, every switch case and its else body, and the
 /// cancel drains -- the one body kind no container references (a defer's clone, so only a z_fn
-/// body has one). The drive itself is driver-side work, so this runs for both body kinds: phase
-/// one expands every function's drives, and a z_fn body reaches its own sites and drains the same
-/// way a plain body does (cancel sets canceling + skips already-set branches).
+/// body has one). The drive itself is driver-side work, so this runs for both body kinds: the
+/// driver expansion handles every function's drives, and a z_fn body reaches its own sites and
+/// drains the same way a plain body does (cancel sets canceling + skips already-set branches).
 /// The task operand only has to be a `*@Task()` value: the actor address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
@@ -4765,9 +4763,10 @@ inline fn spawnSkipType(reason: []const u8) ?Type {
 }
 
 /// One spawn site, decoded from the pseudo-instruction and the three instructions Sema emitted
-/// around it: the `alloc` Plan-B join, the inner `.call`, and the `z_call` that wraps it. Sema
-/// stores the site's shape as a `ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len}`
-/// payload followed by the `init` arguments, and the call's hidden slots are backfilled later.
+/// around it: the allocator try-unwrap join, the inner `.call`, and the `z_call` that wraps it.
+/// Sema stores the site's shape as a
+/// `ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len}` payload followed by the
+/// `init` arguments, and the call's hidden slots are backfilled later.
 ///
 /// Decoding only reads. Every field here is either a value the emit half needs (a type, a
 /// reference, a position) or an owned copy of a span, because the emit half appends to
@@ -4785,9 +4784,9 @@ const SpawnSite = struct {
     /// The task's state union and its tag type, as measured by `TaskHead.resolve`.
     state_union_ty: Type,
     tag_ty: Type,
-    /// The Plan-B `alloc` join's success value (`[]u8`) and the payload of the `.call` that produced
-    /// it: two of its hidden arguments are backfilled with the allocation shape once the frame is
-    /// measured.
+    /// The allocator try-unwrap join's success value (`[]u8`) and the payload of the `.call` that
+    /// produced it: two of its hidden arguments are backfilled with the allocation shape once the
+    /// frame is measured.
     alloc_ref: Air.Inst.Ref,
     alloc_call_payload: u32,
     /// The context construction Sema decided on: either a value to store (`.none` function), or the
@@ -4875,14 +4874,13 @@ const SpawnSite = struct {
         // frame-align-only form).
         const frame_start: u64 = std.mem.alignForward(u64, task_size, alloc_align);
         // The head stores the allocation size in 32 bits, so a task that does not fit has no
-        // representation there: refuse loudly instead of truncating. (The retired `frame_off`
-        // field carried the same limit on the offset; the alignment now stored fits trivially.)
+        // representation there: refuse loudly instead of truncating.
         if (frame_start + frame_size > std.math.maxInt(u32)) {
             return spawnSkipSite("frame-too-large");
         }
         const head = try TaskHead.resolve(pt, task_ty);
-        // alloc shape: Sema Plan-B join (unwrap_errunion_payload of a helper .call with
-        // exactly 3 args; success value is []u8). The OOM error road lives in Sema's err
+        // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
+        // with exactly 3 args; success value is []u8). The OOM error road lives in Sema's err
         // arm; the pass consumes only the success value.
         const alloc_idx = alloc_ref.toIndexAllowNone() orelse return spawnSkipSite("alloc-ref-not-an-index");
         if (tagOf(sema, alloc_idx) != .unwrap_errunion_payload) return spawnSkipSite("alloc-not-unwrapped");
@@ -4964,8 +4962,8 @@ const SpawnSite = struct {
 ///
 /// `ensureFuncBodyUpToDate`, never `analyzeFnBodyInner`: the latter only sets Sema's `is_analyzed`
 /// flag and skips `analyzeFuncBody`'s trailing `queueJob(.codegen_func)`, so the callee never enters
-/// codegen (declared internal with no definition, libLLVM parse abort; the spawn0 case). The full
-/// pipeline registers the frame through the normal body path and queues codegen, and returns
+/// codegen (the callee is declared internal with no definition, so libLLVM aborts on the module).
+/// The full pipeline registers the frame through the normal body path and queues codegen, and returns
 /// idempotently when the callee is already analyzed. A site whose callee is still being lowered
 /// further up this thread's stack reads the frame the caller published before expanding, which is
 /// what makes a spawn cycle lowerable; a miss after the ensure below therefore means either a ring
@@ -5025,9 +5023,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     defer task_init_insts.deinit(gpa);
     var state_branch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer state_branch_insts.deinit(gpa);
-    // EXP-A: the task head, the ctx field, the frame with its parameters, and the result slot (the
-    // alloc is the Sema Plan-B join's ok-arm unwrap `[]u8`, so nothing here unpacks it; the OOM road
-    // stays in Sema's err arm).
+    // The task head, the ctx field, the frame with its parameters, and the result slot. The alloc
+    // is the Sema allocator try-unwrap join's ok-arm unwrap `[]u8`, so nothing here unpacks it; the
+    // OOM road stays in Sema's err arm.
     const head = try emitSpawnHead(&writer, pt, &site, &task_init_insts);
     const ctx_size = try emitSpawnCtx(&writer, pt, &site, head.task, &task_init_insts);
     const frame = try emitSpawnFrame(&writer, pt, &site, head.task, &task_init_insts);
@@ -5084,10 +5082,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         extra_items[backfill_payload + arg_ref_count - 1] = @intFromEnum(frame.erased.toRef());
         extra_items[backfill_payload + arg_ref_count] = @intFromEnum(result_ref);
     }
-    // EXP-B: first-call state branch (inserted after inner; ar value read in place). Sema
-    // native-if isomorphic: outer block + dual-arm br. Arms always end with br
-    // (structural requirement: block arms must converge with a terminator, br carrying
-    // the block result; the spawn0 case is the counterexample).
+    // First-call state branch, inserted after the inner call; the actor result is read in place.
+    // Sema native-if isomorphic: outer block + dual-arm br. Arms always end with br
+    // (structural requirement: block arms must converge with a terminator, br carrying the block
+    // result; writing the task value through `ret` is the counterexample).
     const actor_ret_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -5112,9 +5110,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         .checks_canceling = false,
     });
     // splice + pseudo eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload
-    // which is the task value). cur_body must be re-fetched: emit-time addExtra may
-    // reallocate extra, dangling decode-time borrowed slices (the v6 case: reading freed
-    // memory writes garbage bodies). The recorded positions are plain integers, immune to reallocation.
+    // which is the task value). The owning body must be re-fetched: emit-time addExtra may
+    // reallocate extra, so decode-time borrowed slices dangle; reading one after the append reads
+    // freed memory and writes garbage bodies. The recorded positions are plain integers, immune to
+    // reallocation.
     // Block nesting: dual-point insertion inside the home body (main/block bodies/cond
     // arms uniformly through writeBodyAt).
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
