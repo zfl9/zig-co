@@ -17,7 +17,7 @@
 //   AIR reader, setters and rejection gates
 //   Pass entry, frame layout and prologue
 //   Child call and union helpers
-//   Station decoding (ZSite)
+//   Station decoding (CallSite)
 //   Operand walker: find, replace, verify
 //   Self-verification asserts
 //   Body survey and its index tables
@@ -1342,7 +1342,7 @@ fn emitFrameAccess(
 }
 
 /// One frame parameter load: the slot pointer plus the load. The prologue lays the pair down and
-/// points every use of the parameter at the load, `site_of` argument copies included.
+/// points every use of the parameter at the load, `call_site_of` argument copies included.
 const ParamLoad = struct {
     field_ptr: Air.Inst.Index,
     load: Air.Inst.Index,
@@ -1867,7 +1867,7 @@ fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
     return ty;
 }
 
-// ==== Station decoding (ZSite) ====
+// ==== Station decoding (CallSite) ====
 
 /// The `z_call` pseudo-instructions that a `@spawn` owns. The front end adds one per spawn to
 /// carry the child's argument table, and the spawn expansion replaces it with the child's entry
@@ -1918,7 +1918,7 @@ fn decodeStationSite(
     pt: Zcu.PerThread,
     sema_mut: *Sema,
     pseudo: Air.Inst.Index,
-) Zcu.SemaError!?ZSite {
+) Zcu.SemaError!?CallSite {
     const sema: *const Sema = sema_mut;
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -1946,7 +1946,7 @@ fn decodeStationSite(
     if (callee_info.comptime_bits != 0) return null;
     if (callee_info.param_types.len < z_hidden_param_count) return null;
     if (user_arg_refs.len != callee_info.param_types.len - z_hidden_param_count) return null;
-    var site = ZSite{
+    var site = CallSite{
         .callee_ref = callee_ref,
         .args = .empty,
         .param_tys = .empty,
@@ -1971,7 +1971,7 @@ fn decodeStationSite(
     };
     // z-pass: a callee with an inferred error set reports its union unresolved; the body
     // was just ensured above, so the resolved memo must exist (miss = decline, not guess). The
-    // resolved union is not written back: `ZSite.child_result_ty` is the pseudo-instruction's own type,
+    // resolved union is not written back: `CallSite.child_result_ty` is the pseudo-instruction's own type,
     // the type identity every AIR use of the station was built against, and the delivery tiers
     // keep the pre-resolution form (an inferred-error-set callee delivers through its slot).
     if (try resolveIesUnion(pt, child_result_ty) == null) {
@@ -2010,7 +2010,7 @@ fn decodeStationSite(
 /// parameters are dropped at decode, so argument i pairs with `param_tys[i]` by construction), the
 /// child frame type and the child's user result type. A child frame is persistent and the child
 /// re-drives through its own dispatch, so re-calling child k is idempotent.
-const ZSite = struct {
+const CallSite = struct {
     callee_ref: Air.Inst.Ref,
     args: std.ArrayListUnmanaged(Air.Inst.Ref),
     param_tys: std.ArrayListUnmanaged(InternPool.Index),
@@ -3346,7 +3346,7 @@ const Survey = struct {
     /// other -- its members live in `air_extra`, so the plan gives it labels and the order walk
     /// orders it -- and the three drain tables are indexed by the same drain ordinal.
     drain_ranges: std.ArrayListUnmanaged(Zcu.ZDrainRange) = .empty,
-    drain_sites: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
+    drain_owners: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
     /// The body each drain was tabled as. Recorded at table time rather than derived: a drain's
     /// nested bodies are tabled between it and the next drain, so the ids are not contiguous.
     drain_bodies: std.ArrayListUnmanaged(u32) = .empty,
@@ -3363,7 +3363,7 @@ const Survey = struct {
         self.body_of.deinit(gpa);
         self.yields.deinit(gpa);
         self.drain_ranges.deinit(gpa);
-        self.drain_sites.deinit(gpa);
+        self.drain_owners.deinit(gpa);
         self.drain_bodies.deinit(gpa);
     }
 
@@ -3449,7 +3449,7 @@ const Survey = struct {
             try copyFuncDrains(sema, &drains, gpa);
             for (drains.items) |drain| {
                 try self.drain_ranges.append(gpa, drain.range);
-                try self.drain_sites.append(gpa, drain.key.site);
+                try self.drain_owners.append(gpa, drain.key.site);
             }
         }
         self.drain_body_base = @intCast(self.bodies.items.len);
@@ -3458,12 +3458,12 @@ const Survey = struct {
             try self.addBody(sema, null, .drain_body, @intCast(i), 0, @ptrCast(sema.air_extra.items[range.off..][0..range.len]), 0);
         }
         // The three drain tables are read by one drain ordinal: `drainBodyFor` looks a body up by
-        // the site it found in `drain_sites`, and the owner-payload switch indexes `drain_ranges` by
+        // the site it found in `drain_owners`, and the owner-payload switch indexes `drain_ranges` by
         // the ordinal it stored. A table filled with a different count would pair a site with another
         // drain's body -- a wrong unwind target rather than a visible failure -- and the two fills are
         // separate loops, which is exactly why this is worth checking.
         const drain_count = self.drain_ranges.items.len;
-        assertAlways(drain_count == self.drain_sites.items.len, "survey drain ranges and sites disagree");
+        assertAlways(drain_count == self.drain_owners.items.len, "survey drain ranges and sites disagree");
         assertAlways(drain_count == self.drain_bodies.items.len, "survey drain ranges and bodies disagree");
         // Loop ancestry, filled once every body is tabled. A body's loop ancestors are its parent
         // body's, plus that parent itself when it is a loop; body ids are assigned parent-first (a
@@ -5765,13 +5765,13 @@ const FlatPlan = struct {
     /// scanned before it -- and nothing here needs it to be: the rank is a dense name, and the pc
     /// store and the dispatch case are both derived from this one list, so the pair agrees
     /// whichever order the list is in. Emission order lives in `OrderWalk`.
-    sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Zero-based position of a suspend site inside `sites`. The pc records one more than this,
+    suspend_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Zero-based position of a suspend site inside `suspend_sites`. The pc records one more than this,
     /// because the entry dispatch lists the entry label first and every continuation after it in
     /// site order: a resume stores `rank + 1`, the case index whose target is the continuation.
     /// A dense index rather than an address, so resuming needs neither a label address nor an
     /// indirect branch.
-    site_rank: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    suspend_ordinal: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Frame slot type of the program counter, wide enough for the largest rank. A dense index
     /// only needs the width its values ask for, so the pc of a function with few enough sites
     /// fits in a byte where a byte offset would have taken four.
@@ -5801,8 +5801,8 @@ const FlatPlan = struct {
         if (self.unreported_ref.len != 0) gpa.free(self.unreported_ref);
         self.body_label.deinit(gpa);
         self.cont_label.deinit(gpa);
-        self.sites.deinit(gpa);
-        self.site_rank.deinit(gpa);
+        self.suspend_sites.deinit(gpa);
+        self.suspend_ordinal.deinit(gpa);
         self.after_label.deinit(gpa);
         self.loop_body_of.deinit(gpa);
         self.try_lowered.deinit(gpa);
@@ -6554,7 +6554,7 @@ fn allocStaysOnStack(
     walker: *RefReader,
     unreported_ref: []const bool,
     alloc_inst: Air.Inst.Index,
-    site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
+    call_site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
     demote: *AllocDemote,
 ) Zcu.SemaError!bool {
     const alloc_seg = order_walk.seg_of.get(alloc_inst) orelse {
@@ -6568,7 +6568,7 @@ fn allocStaysOnStack(
     // cannot see them. Handing a local's address to a child is the shape that outlives the segment
     // by definition, so the copies are checked here instead of relying on the owning pseudo's tag.
     {
-        var site_it = site_of.valueIterator();
+        var site_it = call_site_of.valueIterator();
         while (site_it.next()) |site| {
             for (site.args.items) |arg_slot| {
                 const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
@@ -7287,13 +7287,13 @@ fn planBuild(
             // A spawn's argument table is not a suspend site (see `SpawnCalls`): it takes no
             // continuation and no pc entry, so it stays out of the site list.
             if (spawn_calls.contains(inst)) continue;
-            try plan.sites.append(gpa, inst);
-            try plan.site_rank.put(gpa, inst, @intCast(plan.sites.items.len - 1));
+            try plan.suspend_sites.append(gpa, inst);
+            try plan.suspend_ordinal.put(gpa, inst, @intCast(plan.suspend_sites.items.len - 1));
             try plan.cont_label.put(gpa, inst, plan.label_count);
             plan.label_count += 1;
         }
     }
-    plan.pc_ty = pcSlotType(plan.sites.items.len);
+    plan.pc_ty = pcSlotType(plan.suspend_sites.items.len);
     return plan;
 }
 
@@ -7308,22 +7308,22 @@ fn planAudit(run: *const PlanRun) ?[]const u8 {
     const survey = &run.survey;
     if (!survey.complete) return "survey walk downgraded";
     if (plan.body_label.items.len != survey.bodies.items.len) return "body label count mismatch";
-    if (plan.cont_label.count() != plan.sites.items.len) return "continuation label count mismatch";
-    if (plan.site_rank.count() != plan.sites.items.len) return "continuation rank count mismatch";
-    for (plan.sites.items, 0..) |site, rank| {
+    if (plan.cont_label.count() != plan.suspend_sites.items.len) return "continuation label count mismatch";
+    if (plan.suspend_ordinal.count() != plan.suspend_sites.items.len) return "continuation rank count mismatch";
+    for (plan.suspend_sites.items, 0..) |site, rank| {
         // The count check above only balances totals, so each site is checked for both keys it
         // needs downstream. The pc store and the dispatch case both derive from the rank, so a
         // rank that drifts from the site order would send a resume to the wrong continuation,
         // and the dispatch reads its label straight out of the map.
         if (!plan.cont_label.contains(site)) return "site without a continuation label";
-        if ((plan.site_rank.get(site) orelse return "missing continuation rank") != @as(u32, @intCast(rank))) {
+        if ((plan.suspend_ordinal.get(site) orelse return "missing continuation rank") != @as(u32, @intCast(rank))) {
             return "continuation rank does not follow the site order";
         }
     }
-    if (plan.label_count != plan.body_label.items.len + plan.after_label.count() + plan.sites.items.len) {
+    if (plan.label_count != plan.body_label.items.len + plan.after_label.count() + plan.suspend_sites.items.len) {
         return "label cursor does not match the issued labels";
     }
-    for (plan.sites.items) |site| {
+    for (plan.suspend_sites.items) |site| {
         if (!survey.body_of.contains(site)) return "suspend site outside every tabled body";
     }
     for (survey.yields.items) |yield_pos| {
@@ -7452,12 +7452,12 @@ fn walkUser(
 /// read can sit past a terminator or in another arm, and storing it would leave this setup reading
 /// an operand that does not dominate it.
 fn relinkSiteArgs(
-    site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
+    call_site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
     pseudo: Air.Inst.Index,
     def: Air.Inst.Index,
     replacement: Air.Inst.Ref,
 ) void {
-    const site = site_of.getPtr(pseudo) orelse return;
+    const site = call_site_of.getPtr(pseudo) orelse return;
     for (site.args.items) |*arg_slot| {
         const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
         if (arg_idx == def) arg_slot.* = replacement;
@@ -7531,10 +7531,10 @@ const Emitter = struct {
     task_arg_ref: Air.Inst.Ref,
     child_slot: u32,
     /// Terminal label for a completed actor body (`ActorRet.done`).
-    done_id: u32,
+    done_label: u32,
     /// Terminal label for a suspended actor body (`ActorRet.yielded`). Named after the variant
     /// rather than an exit, because the same word has to fit both terminal labels.
-    yield_id: u32,
+    yield_label: u32,
     /// Label cursor for the continuation that follows a station inside its own body; these
     /// are local to the flat body and never enter the dispatch table.
     next_label: u32,
@@ -7616,7 +7616,7 @@ const Emitter = struct {
     fn deliveryPtr(self: *Emitter, pseudo: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
         if (self.layout.station_stack.get(pseudo)) |alloc_idx| return alloc_idx.toRef();
         if (self.tables.station_slot.get(pseudo)) |slot| {
-            const site = self.tables.site_of.get(pseudo) orelse gateFail("station frame slot without a site record");
+            const site = self.tables.call_site_of.get(pseudo) orelse gateFail("station frame slot without a site record");
             const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_result_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
             try self.body.append(self.gpa, slot_ptr);
@@ -7641,7 +7641,7 @@ const Emitter = struct {
     /// live plain defers (the common case: nothing to unwind). The survey keyed the drain bodies
     /// by site exactly as Sema recorded them, so this needs no lock.
     fn drainBodyFor(self: *Emitter, site: Air.Inst.Ref) ?u32 {
-        for (self.survey.drain_sites.items, 0..) |ref, i| {
+        for (self.survey.drain_owners.items, 0..) |ref, i| {
             if (ref == site) return self.survey.drain_bodies.items[i];
         }
         return null;
@@ -7679,12 +7679,12 @@ const Emitter = struct {
         const cancel_label = if (drain_body) |body_id|
             self.plan.body_label.items[body_id]
         else
-            self.done_id;
+            self.done_label;
         try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), cancel_label, cont_label));
         if (drain_body) |body_id| {
             // The drain is a body like any other: its label, its members and the branch back to
             // the retirement road all come from the ordinary walk.
-            if (!try self.emitBody(body_id, self.done_id)) return false;
+            if (!try self.emitBody(body_id, self.done_label)) return false;
             try self.drains_used.put(self.gpa, pseudo, {});
         }
         return true;
@@ -7741,11 +7741,11 @@ const Emitter = struct {
     }
 
     fn emitStation(self: *Emitter, pseudo: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
-        const site = self.tables.site_of.get(pseudo) orelse {
+        const site = self.tables.call_site_of.get(pseudo) orelse {
             self.declineStep("station-site");
             return false;
         };
-        const cont_id = self.plan.cont_label.get(pseudo) orelse {
+        const continuation_label = self.plan.cont_label.get(pseudo) orelse {
             self.declineStep("station-cont");
             return false;
         };
@@ -7789,7 +7789,7 @@ const Emitter = struct {
         }, "call station", "child frame");
         // The dynamic edge enters at the continuation, so the child frame pointer is derived
         // again on this side of the label instead of borrowing the setup's value.
-        try self.emitLabel(cont_id);
+        try self.emitLabel(continuation_label);
         const resume_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
         const resume_typed = try self.writer.appendBitcast(child_mut_site_ref, resume_ptr.toRef());
         const child_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, resume_typed.toRef());
@@ -7837,7 +7837,7 @@ const Emitter = struct {
             result_arg,
         );
         const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
-        const resume_rank = self.plan.site_rank.get(pseudo) orelse {
+        const resume_rank = self.plan.suspend_ordinal.get(pseudo) orelse {
             self.declineStep("station-rank");
             return false;
         };
@@ -7858,7 +7858,7 @@ const Emitter = struct {
         // used. The done road passes the cancel guard first.
         const guard_label = self.next_label;
         self.next_label += 1;
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.yield_id, guard_label));
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.yield_label, guard_label));
         try self.emitLabel(guard_label);
         // Unconditional on purpose: every station's done road goes through the guard, which is
         // what makes "a body cannot reach its end with the cancel flag set" hold (see the note on
@@ -7916,7 +7916,7 @@ const Emitter = struct {
             // A station result has no register to compare against: it would need a
             // delivery location of its own first. Everything else arrives as a real
             // value, a read the operand rewrite placed included.
-            if (self.tables.site_of.contains(operand_idx)) {
+            if (self.tables.call_site_of.contains(operand_idx)) {
                 self.declineStep("body-walk-switch-operand");
                 return false;
             }
@@ -8196,7 +8196,7 @@ const Emitter = struct {
         const cond = dataOf(self.sema, inst).pl_op.operand;
         if (cond.toIndexAllowNone()) |cond_idx| {
             // A cross-suspend value would need a load this walk cannot place.
-            if (self.tables.site_of.contains(cond_idx)) {
+            if (self.tables.call_site_of.contains(cond_idx)) {
                 self.declineStep("body-walk-cond-site");
                 return false;
             }
@@ -8260,7 +8260,7 @@ const Emitter = struct {
 
     /// Park the actor for a `yield`, recording the continuation the driver re-enters through.
     fn emitYieldArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
-        const cont_id = self.plan.cont_label.get(inst) orelse {
+        const continuation_label = self.plan.cont_label.get(inst) orelse {
             self.declineStep("body-walk-yield-cont");
             return false;
         };
@@ -8271,7 +8271,7 @@ const Emitter = struct {
             self.declineStep("body-walk-yield-value");
             return false;
         }
-        const resume_rank = self.plan.site_rank.get(inst) orelse {
+        const resume_rank = self.plan.suspend_ordinal.get(inst) orelse {
             self.declineStep("body-walk-yield-rank");
             return false;
         };
@@ -8282,8 +8282,8 @@ const Emitter = struct {
         try self.body.appendSlice(self.gpa, &.{pc_store});
         // The park path leaves the body; the values a later segment reads are read where they are
         // used, on either road.
-        try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_id));
-        try self.emitLabel(cont_id);
+        try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
+        try self.emitLabel(continuation_label);
         // Only a frame slot is filled here: a direct-tier value is read where the driver left it, so
         // there is nothing to copy.
         if (self.tables.yield_slot.get(inst)) |slot| {
@@ -8315,7 +8315,7 @@ const Emitter = struct {
             // is copied into the slot here. A `yield` is a station that writes nothing, so it is
             // left alone as well.
             const from_station = if (br_data.operand.toIndexAllowNone()) |operand_idx|
-                self.tables.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield
+                self.tables.call_site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield
             else
                 false;
             if (!from_station) {
@@ -8349,7 +8349,7 @@ const Emitter = struct {
         } else if (operand == .void_value) {
             // Void result: the driver reads no value.
         } else if (operand.toIndexAllowNone()) |operand_idx| {
-            if (self.tables.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield) {
+            if (self.tables.call_site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield) {
                 // A call wrote the result location directly. A yield is a station too, but one that
                 // writes nothing: a yield whose resume value has runtime bits already declined in
                 // the body walk, so a yield reads here only when there are no bits to store.
@@ -8374,7 +8374,7 @@ const Emitter = struct {
             noteAllocStore(self.sema, operand, "ret-deliver");
             try self.body.append(self.gpa, store);
         }
-        try self.body.append(self.gpa, try self.writer.appendZBr(self.done_id));
+        try self.body.append(self.gpa, try self.writer.appendZBr(self.done_label));
         return true;
     }
 
@@ -8393,7 +8393,7 @@ const Emitter = struct {
             if (br.operand.toIndexAllowNone()) |operand_idx| {
                 // Same rule as the switch head: a station result still standing here has no
                 // register to store, so the read placement would have declined first.
-                if (self.tables.site_of.contains(operand_idx)) {
+                if (self.tables.call_site_of.contains(operand_idx)) {
                     self.declineStep("body-walk-dispatch-operand");
                     return false;
                 }
@@ -9221,7 +9221,7 @@ fn planBegin(
 const LayoutSignature = struct {
     inst_count: u32,
     pc_ty: Type,
-    sites: []Air.Inst.Index,
+    suspend_sites: []Air.Inst.Index,
     spill_defs: []Air.Inst.Index,
 
     /// Tiers the frame decided on. A value the emitter keeps on the stack instead of in a frame slot
@@ -9243,17 +9243,17 @@ const LayoutSignature = struct {
         var signature = LayoutSignature{
             .inst_count = inst_count,
             .pc_ty = plan.pc_ty,
-            .sites = &.{},
+            .suspend_sites = &.{},
             .spill_defs = &.{},
         };
         errdefer signature.deinit(gpa);
-        signature.sites = try gpa.dupe(Air.Inst.Index, plan.sites.items);
+        signature.suspend_sites = try gpa.dupe(Air.Inst.Index, plan.suspend_sites.items);
         signature.spill_defs = try gpa.dupe(Air.Inst.Index, spill.defs.items);
         return signature;
     }
 
     fn deinit(self: *LayoutSignature, gpa: std.mem.Allocator) void {
-        gpa.free(self.sites);
+        gpa.free(self.suspend_sites);
         gpa.free(self.spill_defs);
         self.* = undefined;
     }
@@ -9273,7 +9273,7 @@ const LayoutSignature = struct {
         if (plan.pc_ty.toIntern() != self.pc_ty.toIntern()) {
             ice("spawn expansion changed the program-counter type the frame sized", .{});
         }
-        if (!std.mem.eql(Air.Inst.Index, self.sites, plan.sites.items)) {
+        if (!std.mem.eql(Air.Inst.Index, self.suspend_sites, plan.suspend_sites.items)) {
             ice("spawn expansion changed the station/yield site list the frame sized", .{});
         }
         if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
@@ -9380,7 +9380,7 @@ fn planWalk(run: *PlanRun) Zcu.SemaError!bool {
 /// built before the frame because the frame sizes what these tables ask for, and it outlives the
 /// frame because the emitter reads it again when it places the reads.
 const PlanTables = struct {
-    site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite) = .empty,
+    call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
     /// Value containers whose slot went to the entry zone: every read of one stays in the run that
     /// produces it, so the slot need not survive a suspension.
     value_blocks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -9415,12 +9415,12 @@ const PlanTables = struct {
     loop_switch_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 
     fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
-        var site_it = self.site_of.valueIterator();
+        var site_it = self.call_site_of.valueIterator();
         while (site_it.next()) |site| {
             site.args.deinit(gpa);
             site.param_tys.deinit(gpa);
         }
-        self.site_of.deinit(gpa);
+        self.call_site_of.deinit(gpa);
         self.value_blocks.deinit(gpa);
         self.block_slot.deinit(gpa);
         self.pseudo_target.deinit(gpa);
@@ -9471,7 +9471,7 @@ const PlanTables = struct {
                     log.debug("decline step=decode", .{});
                     return false;
                 };
-                try self.site_of.put(gpa, inst, site);
+                try self.call_site_of.put(gpa, inst, site);
             }
         }
         // A station's done road checks the task's cancel flag, so the flat body needs the real Task
@@ -9488,7 +9488,7 @@ const PlanTables = struct {
             try task_ty.resolveFields(pt);
             _ = try TaskHead.resolve(pt, task_ty);
         }
-        if (self.site_of.count() != 0 and self.task_ty == null) {
+        if (self.call_site_of.count() != 0 and self.task_ty == null) {
             log.debug("decline step=task-ty", .{});
             return false;
         }
@@ -9501,7 +9501,7 @@ const PlanTables = struct {
         // Stores a station result already filled, so the walk drops them instead of overwriting the
         // delivered value with the register one.
         {
-            var pseudo_it = self.site_of.keyIterator();
+            var pseudo_it = self.call_site_of.keyIterator();
             while (pseudo_it.next()) |pseudo| {
                 var target: ?PseudoTarget = null;
                 var uses: u32 = 0;
@@ -9529,7 +9529,7 @@ const PlanTables = struct {
                         };
                     }
                 }
-                const pseudo_site = self.site_of.get(pseudo.*).?;
+                const pseudo_site = self.call_site_of.get(pseudo.*).?;
                 // A child whose result type is `void` returns no value at all: it needs no delivery
                 // location and no slot, and the walk lays down its `br` or `ret` without material
                 // whatever the consumer count is.
@@ -9646,10 +9646,10 @@ const ChildSlot = struct {
     alignment: InternPool.Alignment = .none,
 };
 
-fn childSlotSummary(pt: Zcu.PerThread, site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite)) ChildSlot {
+fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite)) ChildSlot {
     const zcu = pt.zcu;
     var child = ChildSlot{};
-    var site_it = site_of.valueIterator();
+    var site_it = call_site_of.valueIterator();
     while (site_it.next()) |site| {
         child.ty = maxUnionTy(child.ty, site.child_ty, zcu);
         child.alignment = child.alignment.max(site.child_ty.abiAlignment(zcu));
@@ -9745,7 +9745,7 @@ const Layout = struct {
                     &walker,
                     run.plan.unreported_ref,
                     inst,
-                    &tables.site_of,
+                    &tables.call_site_of,
                     &demote,
                 )) {
                     log.debug("alloc demote: reason={s}", .{@tagName(demote)});
@@ -9791,7 +9791,7 @@ const Layout = struct {
                     run.plan.unreported_ref,
                     pseudo,
                 )) continue;
-                const pseudo_site = tables.site_of.get(pseudo).?;
+                const pseudo_site = tables.call_site_of.get(pseudo).?;
                 const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, pseudo_site.child_result_ty));
                 try z_main.append(gpa, alloc_idx);
                 try layout.station_stack.put(gpa, pseudo, alloc_idx);
@@ -9799,7 +9799,7 @@ const Layout = struct {
         }
         for (tables.station_slot_req.items) |pseudo| {
             if (layout.station_stack.contains(pseudo)) continue;
-            const pseudo_site = tables.site_of.get(pseudo).?;
+            const pseudo_site = tables.call_site_of.get(pseudo).?;
             const slot = try frame.appendLocal(gpa, pseudo_site.child_result_ty.toIntern());
             try tables.station_slot.put(gpa, pseudo, slot);
         }
@@ -9930,7 +9930,7 @@ fn reportTierCensus(
         var stack_bytes: u64 = 0;
         var frame_bytes: u64 = 0;
         for (tables.station_slot_req.items) |pseudo| {
-            const slot_bytes = try tables.site_of.get(pseudo).?.child_result_ty.abiSizeSema(pt);
+            const slot_bytes = try tables.call_site_of.get(pseudo).?.child_result_ty.abiSizeSema(pt);
             if (layout.station_stack.contains(pseudo)) {
                 stack_bytes += slot_bytes;
             } else {
@@ -10121,7 +10121,7 @@ const BodyPrologue = struct {
         // below enumerate more (or fewer) references; one order for all three redirects keeps this
         // method the only place either happens.
         {
-            var site_it = self.tables.site_of.valueIterator();
+            var site_it = self.tables.call_site_of.valueIterator();
             while (site_it.next()) |site| {
                 for (site.args.items) |*arg_slot| {
                     if (arg_slot.toIndexAllowNone()) |arg_idx| {
@@ -10172,7 +10172,7 @@ const BodyPrologue = struct {
             .replace = .{ .old = def, .new = load.toRef() },
         });
         if (!outcome.ok) return false;
-        relinkSiteArgs(&self.tables.site_of, user, def, load.toRef());
+        relinkSiteArgs(&self.tables.call_site_of, user, def, load.toRef());
         return true;
     }
 
@@ -10301,7 +10301,7 @@ const BodyPrologue = struct {
     /// that serves the single consumer in this run.
     fn placeStationReads(self: *BodyPrologue) Zcu.SemaError!bool {
         for (self.tables.station_slot_req.items) |pseudo| {
-            const pseudo_site = self.tables.site_of.get(pseudo).?;
+            const pseudo_site = self.tables.call_site_of.get(pseudo).?;
             const station_ty = pseudo_site.child_result_ty;
             const slot_ptr = if (self.layout.station_stack.get(pseudo)) |alloc_idx| alloc_idx else blk: {
                 const field_ptr = try self.writer.appendFieldPtr(
@@ -10585,7 +10585,7 @@ fn emitPlan(
     var writer = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
-    const child = childSlotSummary(pt, &tables.site_of);
+    const child = childSlotSummary(pt, &tables.call_site_of);
     var layout = try Layout.init(
         pt,
         sema,
@@ -10721,7 +10721,7 @@ fn emitPlan(
     var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
     defer dispatch_ids.deinit(gpa);
     try dispatch_ids.append(gpa, 0);
-    for (run.plan.sites.items) |site| try dispatch_ids.append(gpa, run.plan.cont_label.get(site).?);
+    for (run.plan.suspend_sites.items) |site| try dispatch_ids.append(gpa, run.plan.cont_label.get(site).?);
     const entry = try emitEntryDispatch(
         &writer,
         frame_access.pc_ptr_idx.toRef(),
@@ -10747,8 +10747,8 @@ fn emitPlan(
         .child_ty = child.ty,
         .task_arg_ref = params.task.toRef(),
         .child_slot = child_slot,
-        .done_id = run.plan.label_count,
-        .yield_id = run.plan.label_count + 1,
+        .done_label = run.plan.label_count,
+        .yield_label = run.plan.label_count + 1,
         .next_label = run.plan.label_count + 2,
         .tables = &tables,
         .layout = &layout,
@@ -10789,7 +10789,7 @@ fn emitPlan(
     )) return false;
     try writer.setMainBody(z_main.items);
     log.debug("emit func={} bodies={} sites={}", .{
-        @intFromEnum(func_index), run.plan.body_label.items.len, run.plan.sites.items.len,
+        @intFromEnum(func_index), run.plan.body_label.items.len, run.plan.suspend_sites.items.len,
     });
     // Cancel-drain wiring contract: every station whose site recorded a drain must have spliced it
     // onto its cancel arm. A recorded range no guard consumed would leave the scopes the task had
@@ -10804,7 +10804,7 @@ fn emitPlan(
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        for (run.plan.sites.items) |site| {
+        for (run.plan.suspend_sites.items) |site| {
             const hit = zcu.z_drain_ranges.get(.{
                 .func = func_index,
                 .site = site.toRef(),

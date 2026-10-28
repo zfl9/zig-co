@@ -26,7 +26,7 @@
 | station 投递阶梯（三档） | 站结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`station_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`station_slot`，跨挂起必须） | `deliveryPtr` / `pseudoReadsStayInRun` |
 | 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`block_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的 station，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`block_slot`，跨挂起） | `blockStaysOnStack` / `brNamesContainerLive` |
 | yield 结果槽阶梯（两档） | `@yield` 恢复值走同一阶梯：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **帧槽**（`yield_slot`，跨挂起 ⇒ 重入臂在续点复制进槽）。判据同站/容器（`pseudoReadsStayInRun`）；**复制只有帧档需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldRejoin` / `pseudoReadsStayInRun` |
-| site | 识别期容器记录（伪指令＋args＋child_ty…；sites＝主干容器表，arm_sites＝臂内容器表，loop/switch_site＝容器描述） | `ZSite` 族 |
+| site | 识别期静态记录：`CallSite`（`z_call`）/ `YieldSite` / `SpawnSite` | `CallSite` 族 |
 | twin tails | yield/done 双尾（ret.yielded / ret.done 出口对） | `checkLowered` 附近 |
 | ZTaskContext | 源语声明钩子（root 里声明）：**只声明类型**（`Result`/`ResumeArg`）+ 运行时载荷字段，无行为；结构体本体内联进 `Task.ctx` | `Sema.zGetTaskInfo` |
 | 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `z_task_field_*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
@@ -44,7 +44,7 @@
 | resume 1..N | 挂起点恢复站；每站 = **重入**（rejoin：label + 值还原）+ **调用**（call） | `emitStation` |
 | 重入 | 恢复站的前半段（**代码段视角**）：重入点 label + 把跨挂起态还原为帧内可读态（child 指针/值重派生；yield 的 resume 值从 task payload 装入帧槽）。与 **mat（物化）** 是**同一张 `yield_slot` 表的两个视角**——**mat（物化）** 是**规划视角**（哪些值需要进槽），**重入** 是**发射视角**（那段代码长什么样）；两术语并存，不合并 | `emitStation` / `emitYieldRejoin` |
 | dispatch（派发） | entry 的 [pc load, switch] 动态分派：pc 是**稠密序号**（见下条），case 值 = 0..N−1、case 体是一跳到对应恢复点的 `z_br`；**不取 blockaddress、不含 indirectbr**（这两样正是 LLVM 的 never-inline 理由 ✓ 故派发形状直接决定 actor 能不能被内联）；LLVM 自己可能把稠密 switch 降成 rodata 跳表 ✓ 不影响可内联性 ✓ 函数内除 entry 外**全静态** `z_br`/`z_condbr` | `appendZSwitchBr` 调用点 |
-| pc | 帧首槽（`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `site_rank` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目） | `z_frame_field_pc` / `site_rank` / `resumePcRef` / `appendZSwitchBr` |
+| pc | 帧首槽（`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `suspend_ordinal` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目） | `z_frame_field_pc` / `suspend_ordinal` / `resumePcRef` / `appendZSwitchBr` |
 | dispatch_ids | 派发表 = [0, resume 1..N, yield, done] | `emitPlan` 表装配 |
 | setup 段 | 每站首次进入段 | `emitStation` |
 | mat（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → **resume 点 load**（从帧槽读回；与 `重入` 的“装入帧槽”反向）的映射 | `Emitter.yield_slot` |
@@ -63,8 +63,8 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| yield | 挂起出口：actor 返回 `ActorRet.yielded`（驱动侧看到挂起） | `Emitter.yield_id` |
-| done | 完成出口：actor 返回 `ActorRet.done` | `Emitter.done_id` |
+| yield | 挂起出口：actor 返回 `ActorRet.yielded`（驱动侧看到挂起） | `Emitter.yield_label` |
+| done | 完成出口：actor 返回 `ActorRet.done` | `Emitter.done_label` |
 | join | 双臂 → 尾站汇入点（join shape；pc 永不取） | `plan.after_label` |
 | sink | 双臂完成汇入点（sink shape 单站；pc 永不取） | `plan.after_label` |
 | 条件站 / 臂站恢复点 | loop/switch 体内的站恢复点 | `emitStation` |
