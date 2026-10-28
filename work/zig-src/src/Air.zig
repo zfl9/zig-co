@@ -959,9 +959,9 @@ pub const Inst = struct {
         /// the only dynamic jump and is a `switch_br` over dense indexes. Uses the `ty_pl`
         /// field with the `ZBr` payload. Result type = noreturn.
         z_br,
-        /// `z_condbr(cond, t_id, f_id)`: static conditional jump terminator (built by
+        /// `z_condbr(cond, then_label, else_label)`: static conditional jump terminator (built by
         /// z_lower). Semantics = master `cond_br` minus the body version:
-        /// `brCond(cond, label[t], label[f])`. Uses the `pl_op` field (operand = cond) with
+        /// `brCond(cond, label[then], label[else])`. Uses the `pl_op` field (operand = cond) with
         /// the `ZCondBr` payload. Result type = noreturn.
         z_condbr,
 
@@ -1354,10 +1354,11 @@ pub const ZLabel = struct {
 /// port alignment).
 pub const ZBr = ZLabel;
 /// z-pass `z_condbr` payload (stored in extra, passed via `pl_op.payload`; operand =
-/// cond).
+/// cond). Both fields are label numbers assigned by the pass, the same space `ZLabel.id`
+/// draws from.
 pub const ZCondBr = struct {
-    t_id: u32,
-    f_id: u32,
+    then_label: u32,
+    else_label: u32,
 };
 /// This data is stored inside extra, with two sets of trailing `Inst.Ref`:
 /// * 0. the then body, according to `then_body_len`.

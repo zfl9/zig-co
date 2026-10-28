@@ -6230,17 +6230,17 @@ pub const FuncGen = struct {
         _ = try self.wip.br(bb);
     }
 
-    /// z-pass: `z_condbr(cond, t, f)` lowering = static conditional jump
-    /// (`brCond(cond, label[t], label[f])`; weights none, hints have nowhere to live).
+    /// z-pass: `z_condbr(cond, then_label, else_label)` lowering = static conditional jump
+    /// (`brCond(cond, label[then], label[else])`; weights none, hints have nowhere to live).
     fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZCondBr, pl_op.payload).data;
         const cond = try self.resolveInst(pl_op.operand);
-        const t_bb = try self.zGetLabelBlock(extra.t_id);
-        const f_bb = try self.zGetLabelBlock(extra.f_id);
-        t_bb.ptr(&self.wip).incoming += 1;
-        f_bb.ptr(&self.wip).incoming += 1;
-        _ = try self.wip.brCond(cond, t_bb, f_bb, .none);
+        const then_bb = try self.zGetLabelBlock(extra.then_label);
+        const else_bb = try self.zGetLabelBlock(extra.else_label);
+        then_bb.ptr(&self.wip).incoming += 1;
+        else_bb.ptr(&self.wip).incoming += 1;
+        _ = try self.wip.brCond(cond, then_bb, else_bb, .none);
     }
 
     fn airRepeat(self: *FuncGen, inst: Air.Inst.Index) !void {

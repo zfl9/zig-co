@@ -806,7 +806,7 @@ const Writer = struct {
         const pl_op = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = w.air.extraData(Air.ZCondBr, pl_op.payload).data;
         try w.writeOperand(s, inst, 0, pl_op.operand);
-        try s.print(", t={d}, f={d}", .{ extra.t_id, extra.f_id });
+        try s.print(", then={d}, else={d}", .{ extra.then_label, extra.else_label });
     }
 
     fn writeZCallPseudo(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
