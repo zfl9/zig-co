@@ -60,9 +60,9 @@ path, MachO linking, or target driver tables.
 part of the water line: its readings depend on the optimization level, several rows need `-lc` for
 the libc baseline, and each probe takes its workload from arguments.
 
-| tool | how to run | record |
+| tool | how to run | produces |
 |---|---|---|
-| `run-coroutine-cost-probes.sh` | `[--slow] [keyword...]`; builds under `work/tmp/coroutine-cost/` and leaves the repository alone | the per-task memory and per-resume numbers, their method and their caveats: `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` |
+| `run-coroutine-cost-probes.sh` | `[--slow] [keyword...]`; builds under `work/tmp/coroutine-cost/` and leaves the repository alone | the per-task memory and per-resume numbers, their method and their caveats |
 
 ## Libraries
 
@@ -74,36 +74,34 @@ the libc baseline, and each probe takes its workload from arguments.
 | `zfn_bodies.py` | `census-mixed-zfn.py`, `check-spawn-meta.py`, `rewrite-mixed-zfn.py` |
 | `guard-coverage-allowlist.txt`, `spec-refs-allowlist.txt`, `testdata/` | `check-guard-coverage.sh`, `check-spec-refs.py`, the bridge's baseline fixture |
 
-## One-off tools (kept as the record)
+## One-off tools
 
-Not wired anywhere. Each one produced a measurement or a migration the docs cite, so it stays
-reproducible rather than becoming a claim.
+Not wired anywhere. Each produced a measurement or a migration that a document cites by tool name,
+so the number can be re-derived instead of taken on faith.
 
-| tool | how to run | record |
+| tool | how to run | produced |
 |---|---|---|
-| `gen-deep-shape.py` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes: `docs/perf-baseline.md` §2.6, §2.10 |
-| `gen-station-shape.py` | `STATIONS` | the station-dense cost shape (promoted probe: `tests-probe/perf-station-dense-100.zig`): §2.7, §2.8 |
-| `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, and the on-demand ratios (`local promotion: defs=… slots=…`, `spill promotion: defs=… slots=…`) and the
-slot-reuse ceiling (`bytes - max_slot`, with `slots == frame_fields` and slot bytes == frame table
-as exit conditions): `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md`, `docs/discussions/2026-10-26-alloc-promotion-on-demand.md` §6.4 |
-| `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement: the `PlantSurvey` case in `docs/archive/2026-10-18-review-report.md` |
-| `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth and the `isLive` dead-method read: `docs/sessions/2026-10-23-zlower-size-census.md` |
-| `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region, which the line-by-line reading never covered: `docs/archive/2026-10-28-zlower-review-ledger.md` D151 |
-| `zlower-smell-census.py` | `[file] [--top N] [--min-jaccard F] [--width N]` | maintainability smells in one pass: size, arity, brace depth, line width, missing `///`, escape-hatch counts, and token-gram duplication: `docs/sessions/2026-10-24-zlower-smell-census.md` |
-| `census-mixed-zfn.py` | `<dir>` | what sits inside mixed z_fn bodies: `docs/discussions/2026-09-14-d1-mixing-route.md` |
-| `zcu-table-census.py` | `[--src work/zig-src/src] [--tsv]` | the writer/reader/lock matrix behind the z tables' doc comments, and the one precondition no doc stated: `docs/archive/2026-10-28-zlower-review-ledger.md` D120 |
-| `gate-teeth-sweep.sh` | no arguments; needs `./zig` and, for the two log gates, a prior `./work/run-reject.sh` | each gate's red path: one doctored input per gate, asserted on exit code and wording, then reverted; the 13 gates that had no recorded evidence: `docs/archive/2026-10-28-zlower-review-ledger.md` D175 |
-| `check-air-view-liveness.py` | `[file]` (default `z_lower.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, and cheap enough to become a gate if wanted |
+| `gen-deep-shape.py` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes |
+| `gen-station-shape.py` | `STATIONS` | the station-dense cost shape (promoted as `tests-probe/perf-station-dense-100.zig`) |
+| `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, the on-demand ratios (`local promotion: defs=… slots=…`, `spill promotion: defs=… slots=…`) and the slot-reuse ceiling (`bytes - max_slot`; exits on `slots == frame_fields` or slot bytes disagreeing with the frame table) |
+| `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement (the `PlantSurvey` case) |
+| `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth, and the `isLive` dead-method read |
+| `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region |
+| `zlower-smell-census.py` | `[file] [--top N] [--min-jaccard F] [--width N]` | maintainability smells in one pass: size, arity, brace depth, line width, missing `///`, escape-hatch counts, token-gram duplication |
+| `census-mixed-zfn.py` | `<dir>` | what sits inside mixed z_fn bodies |
+| `zcu-table-census.py` | `[--src work/zig-src/src] [--tsv]` | the writer/reader/lock matrix behind the z tables' doc comments, and the precondition none of them stated |
+| `gate-teeth-sweep.sh` | no arguments; needs `./zig` and, for the two log gates, a prior `./work/run-reject.sh` | each gate's red path: one doctored input per gate, asserted on exit code and wording, then reverted |
+| `check-air-view-liveness.py` | `[file]` (default `z_lower.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, cheap enough to become a gate |
 | `check-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
-| `rename-identifiers.py` | `--file F --map old=new[,old=new...]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames: word boundaries plus a round-trip proof per file, and a repository sweep that fails on any surviving occurrence, per `AGENTS.md` §6 |
-| `rewrite-dispatch-to-switch.py` | stdin/stdout over pre-optimization IR | the indirect-branch versus switch-dispatch measurement: `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` |
+| `rename-identifiers.py` | `--file F --map old=new[,old=new...]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames with word boundaries and a round-trip proof per file, plus a repository sweep that fails on any survivor |
+| `rewrite-dispatch-to-switch.py` | stdin/stdout over pre-optimization IR | the indirect-branch versus switch-dispatch measurement |
 | `rewrite-mixed-zfn.py` | `<dir>...` | the spec 1.1 split of inherited mixed specimens (dry run first) |
-| `apply-comment-map.py`, `comment-align.py`, `wrap-comments.py` | see each usage block | the English translation rounds: the comment table, its alignment, and column-limit wrapping |
-| `zir-union-layout-probe.zig` | `./zig run --cache-dir work/tmp/tools-cache work/tools/zir-union-layout-probe.zig` | the hidden safety tag's offset and width, the premise §9 of `conventions.md` builds on; the byte dump includes uninitialized padding |
-| `corpus-footprint.py` | `[RUN_DIR] [--root .]` | adds the task head and the allocator size class to a frame census and projects the head-8 layout: `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §2.3, §4.2 |
-| `fetch-upstream-baseline.sh` | `[--check] [-- <path>...]` | the baseline the whole diff is measured against: clones the pinned `0.15.2` tag when missing, repairs the two silent prerequisites (`core.bare`, missing index), and prints the diff totals: `docs/fork-divergence.md` §0 |
+| `apply-comment-map.py`, `comment-align.py`, `wrap-comments.py` | see each usage block | the English translation rounds: the comment table, its alignment, column-limit wrapping |
+| `zir-union-layout-probe.zig` | `./zig run --cache-dir work/tmp/tools-cache work/tools/zir-union-layout-probe.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
+| `corpus-footprint.py` | `[RUN_DIR] [--root .]` | the task head and the allocator size class added to a frame census, plus the head-8 layout projection |
+| `fetch-upstream-baseline.sh` | `[--check] [-- <path>...]` | the baseline the whole diff is measured against: clones the pinned `0.15.2` tag when missing, repairs the two silent prerequisites (`core.bare`, missing index), and prints the diff totals |
 
 ## Retired
 
-`census-demote-behind.py` was deleted once its reading entered
-`docs/perf-baseline.md` §3; that row is the record now.
+`census-demote-behind.py` was deleted once its demotion census became a fixed reading in the
+performance baseline; that row is the record now.

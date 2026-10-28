@@ -299,6 +299,8 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 该标签**不落盘**，ZIR 缓存回读时由 `src/Zcu.zig` 的
 `loadZirCacheBody` 用 `Inst.Tag.data_tags[tag]` **重建**。Zig 的隐式标签是**按联合字段位置**取值，
 所以 `Data` 的字段表与 `Data.FieldEnum` 成员表必须**同序同数**：这是上游的隐含约定，从未被写下来也没有检查。
+标签的偏移与宽度可用 `work/tools/zir-union-layout-probe.zig` 现场复测（写一个已知字段后转储整个
+联合的字节，不必推断）。
 
 **配方（改 `Zir.Inst.Data` 时）**：
 1. 新 ZIR tag **优先映射到已存在的** `FieldEnum` 成员；
