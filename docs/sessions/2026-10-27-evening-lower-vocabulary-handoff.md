@@ -4,6 +4,13 @@
 > 路径（见 §6），本档**没有**替它提交。动手前先 `git log -1` ＋ `git status` 复核，
 > 不要顺手提交别人未落盘的文件。
 
+> **2026-10-28 文档更名**：本档之后的一轮提交给活文档改了名 —— spec 是 `docs/z-spec.md`，
+> 失败处理是 `docs/failure-handling.md`，术语表是 `docs/glossary.md`，台账是 `docs/open-issues.md`，
+> 性能基线是 `docs/perf-baseline.md`，上游清单是 `docs/port-checklist.md`；本档里的 `zpass-*`
+> 路径按这份对照读。当前水线与读数以 `docs/open-issues.md` §5 为准 —— 本档 §1／§5 的数字是
+> 2026-10-27 的测量口径（语料此后增至 563）。与 lowering 有关的后续处置见 `docs/review-zlower.md`
+> D182–D184；**账本拆分**已列为 `docs/open-issues.md` §3.1 的第一项。
+
 ## 0. 一句话状态
 
 `z_lower` 这条线**没有活口**：功能面活台账无未关闭待办，验证器弧线四个决定点全部有结论，
