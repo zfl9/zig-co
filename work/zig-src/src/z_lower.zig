@@ -137,6 +137,27 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 /// in the test suite has more bodies than this cap and lowers fine.
 const max_body_nesting = 1024;
 
+/// What kind of body a survey entry is: the function body, a child body owned by a container, or a
+/// cancel drain. One enum serves the survey, the pseudo locator and the emitter because the same
+/// fact answers all three: who owns the body, which payload shape reads it back, and where an
+/// inserted instruction belongs. A single-body container names its concrete kind
+/// (`block_body`/`loop_body`/`inline_body`) rather than a catch-all, so a pseudo location can
+/// answer its owner body without re-reading the owner tag.
+const BodyKind = enum {
+    /// The function body; no container owns it.
+    main,
+    block_body,
+    loop_body,
+    then_body,
+    else_body,
+    try_body,
+    case_body,
+    switch_else,
+    inline_body,
+    /// A cancel drain recorded in `z_drain_ranges`; no container owns it.
+    drain_body,
+};
+
 /// z-pass layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
 /// site with the context type's own default value), entry, alloc_align, alloc_size, state, canceling },
 /// frame tuple = { pc, params, body_slots, spills, child } (param/body-slot/spill slots always
@@ -1773,29 +1794,29 @@ fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?BodyRe
 }
 
 /// Members of a survey body, read back from its owner's payload. The dispatch mirrors
-/// walkBody's registration (one place per slot shape). The main body has no owner (callers
-/// hold its slice themselves); null = slot not tabled or payload not understood.
+/// walkBody's registration (one place per body kind). The main body has no owner (callers
+/// hold its slice themselves); null = body kind not tabled or payload not understood.
 /// Returned as an offset handle: the caller reads through get, so later appends cannot
 /// dangle it.
 fn surveyBodyMembers(sema: *const Sema, survey: *const Survey, body_id: u32) ?BodyRef {
     const info = survey.bodies.items[body_id];
     // A drain has no owner container: its members are the ones Sema recorded for the site, in the
     // `air_extra` shape every other body uses.
-    if (info.slot == .drain_body) {
+    if (info.body_kind == .drain_body) {
         const range = survey.drain_ranges.items[info.aux_data];
         return bodyRefOf(sema, @ptrCast(sema.air_extra.items[range.off..][0..range.len]));
     }
     const owner = info.owner orelse return null;
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
-    switch (info.slot) {
+    switch (info.body_kind) {
         .block_body, .loop_body => {
             const block_extra = view.extraData(Air.Block, datas[@intFromEnum(owner)].ty_pl.payload);
             return borrowBody(sema, block_extra.end, block_extra.data.body_len);
         },
         .then_body, .else_body => {
             const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(owner)].pl_op.payload);
-            if (info.slot == .then_body)
+            if (info.body_kind == .then_body)
                 return borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
             return borrowBody(
                 sema,
@@ -3322,14 +3343,13 @@ const UsersCursor = struct {
 /// line by line, only the segment-number source changes (pos/yields -> survey suspend
 /// ordinals).
 const Survey = struct {
-    const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body, case_body, switch_else, inline_body, drain_body };
     /// One walked body. `loop_depth` counts the loop bodies that are this body or enclose it;
     /// `enclosing_loop` names the innermost loop body strictly above it, `null` when no loop does.
     /// Following that field from any body walks its loop ancestors outermost-ward, which is what
     /// `commonLoopBody` compares instead of climbing owner links per query.
     const BodyInfo = struct {
         owner: ?Air.Inst.Index,
-        slot: Slot,
+        body_kind: BodyKind,
         aux_data: u32,
         loop_depth: u32,
         enclosing_loop: ?u32,
@@ -3385,7 +3405,7 @@ const Survey = struct {
     /// records, never decides).
     fn suspendInLoopBody(self: *const Survey) bool {
         for (self.yields.items) |yield_pos| {
-            if (self.bodies.items[yield_pos.body].slot == .loop_body) return true;
+            if (self.bodies.items[yield_pos.body].body_kind == .loop_body) return true;
         }
         return false;
     }
@@ -3395,27 +3415,27 @@ const Survey = struct {
     /// `enclosing_loop`, so the walk stays on loop ancestors and `null` answers "outside every
     /// loop" without touching the body map.
     fn innermostLoop(self: *const Survey, body_id: u32) ?u32 {
-        if (self.bodies.items[body_id].slot == .loop_body) return body_id;
+        if (self.bodies.items[body_id].body_kind == .loop_body) return body_id;
         return self.bodies.items[body_id].enclosing_loop;
     }
 
-    /// Body id of the child an instruction owns in `slot`. The scan is linear because a survey holds
+    /// Body id of the child an instruction owns in `body_kind`. The scan is linear because a survey holds
     /// one entry per body and a caller looks up a handful of them; an index would have to be rebuilt
     /// whenever `addBody` appends, which is the more expensive thing to keep correct.
-    fn childBodyId(self: *const Survey, owner: Air.Inst.Index, slot: Slot) ?u32 {
+    fn childBodyId(self: *const Survey, owner: Air.Inst.Index, body_kind: BodyKind) ?u32 {
         for (self.bodies.items, 0..) |info, body_id| {
             const candidate = info.owner orelse continue;
-            if (candidate == owner and info.slot == slot) return @intCast(body_id);
+            if (candidate == owner and info.body_kind == body_kind) return @intCast(body_id);
         }
         return null;
     }
 
     /// Switch containers table one body per case (`aux_data` = case index) plus the else body, so
     /// the case bodies need the index in the lookup.
-    fn childBodyIdAux(self: *const Survey, owner: Air.Inst.Index, slot: Slot, aux: u32) ?u32 {
+    fn childBodyIdAux(self: *const Survey, owner: Air.Inst.Index, body_kind: BodyKind, aux: u32) ?u32 {
         for (self.bodies.items, 0..) |info, body_id| {
             const candidate = info.owner orelse continue;
-            if (candidate == owner and info.slot == slot and info.aux_data == aux) return @intCast(body_id);
+            if (candidate == owner and info.body_kind == body_kind and info.aux_data == aux) return @intCast(body_id);
         }
         return null;
     }
@@ -3430,7 +3450,7 @@ const Survey = struct {
         try self.body_of.reset(gpa, @intCast(sema.air_instructions.len));
         try self.bodies.append(gpa, .{
             .owner = null,
-            .slot = .main,
+            .body_kind = .main,
             .aux_data = 0,
             .loop_depth = 0,
             .enclosing_loop = null,
@@ -3474,7 +3494,7 @@ const Survey = struct {
             // entry as already filled; a ReleaseFast build that let the order slip would compute an
             // `enclosing_loop` from a stale entry instead of reporting the mistake.
             assertAlways(parent < body_id, "survey body ids are not parent-first");
-            info.enclosing_loop = if (self.bodies.items[parent].slot == .loop_body)
+            info.enclosing_loop = if (self.bodies.items[parent].body_kind == .loop_body)
                 parent
             else
                 self.bodies.items[parent].enclosing_loop;
@@ -3507,7 +3527,7 @@ const Survey = struct {
         self: *Survey,
         sema: *const Sema,
         owner: ?Air.Inst.Index,
-        slot: Slot,
+        body_kind: BodyKind,
         aux_data: u32,
         loop_depth: u32,
         child: []const Air.Inst.Index,
@@ -3517,7 +3537,7 @@ const Survey = struct {
         const body_id: u32 = @intCast(self.bodies.items.len);
         try self.bodies.append(gpa, .{
             .owner = owner,
-            .slot = slot,
+            .body_kind = body_kind,
             .aux_data = aux_data,
             .loop_depth = loop_depth,
             .enclosing_loop = null,
@@ -3562,8 +3582,8 @@ const Survey = struct {
                     }
                     const child_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
                     const child_depth = if (tag == .loop) loop_depth + 1 else loop_depth;
-                    const slot: Slot = if (tag == .loop) .loop_body else .block_body;
-                    try self.addBody(sema, inst, slot, 0, child_depth, child_body.get(), nest_depth);
+                    const body_kind: BodyKind = if (tag == .loop) .loop_body else .block_body;
+                    try self.addBody(sema, inst, body_kind, 0, child_depth, child_body.get(), nest_depth);
                 },
                 .cond_br => {
                     const payload = datas[@intFromEnum(inst)].pl_op.payload;
@@ -4102,30 +4122,25 @@ fn emitDriveRecall(
 // ==== Pseudo-instruction location and write-back ====
 
 /// Locate result: which body a member sits in and where. `owner` is the container instruction
-/// that holds the body, null for the main body and for a drain (which no container owns); `arm`
-/// says which of that container's bodies it is, `case_idx` which case of a switch arm, and
-/// `drain_site` names the drain when it is one (two drains are different bodies even though
-/// neither has an owner).
-const Arm = enum { body, then_body, else_body, case_body, switch_else, drain_body };
+/// that holds the body, null for the main body and for a drain (which no container owns);
+/// `body_kind` says which of that container's bodies it is, `case_idx` which case of a switch
+/// arm, and `drain_site` names the drain when it is one (two drains are different bodies even
+/// though neither has an owner).
 const PseudoLoc = struct {
     owner: ?Air.Inst.Index,
-    arm: Arm,
+    body_kind: BodyKind,
     pos: usize,
     drain_site: Air.Inst.Ref = .none,
-    /// Names the case when `arm` is `.case_body`; unused by the other arms.
+    /// Names the case when `body_kind` is `.case_body`; unused by every other kind.
     case_idx: u32 = 0,
 };
 
 /// Whether two located members sit in the same body (a drain is identified by its site, a switch
 /// arm by the case it belongs to).
 fn sameBody(lhs: PseudoLoc, rhs: PseudoLoc) bool {
-    return lhs.owner == rhs.owner and lhs.arm == rhs.arm and
+    return lhs.owner == rhs.owner and lhs.body_kind == rhs.body_kind and
         lhs.drain_site == rhs.drain_site and lhs.case_idx == rhs.case_idx;
 }
-
-/// The two bodies a `cond_br` can own, split out of `Arm` so `condArmOf` cannot be handed `.body`
-/// and silently answer its else arm.
-const CondArm = enum { then_body, else_body };
 
 /// Which pseudo-instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
 /// layer), `.spawn` = z_spawn. z_call and z_yield are found by their own walks, not through this
@@ -4216,7 +4231,7 @@ fn findUnskippedRec(
 fn locatePseudoBody(sema: *Sema, target: Air.Inst.Index) ?PseudoLoc {
     var main_scan = bodyRefOf(sema, airViewOf(sema).getMainBody()).cursor();
     while (main_scan.next()) |inst| {
-        if (inst == target) return .{ .owner = null, .arm = .body, .pos = main_scan.pos - 1 };
+        if (inst == target) return .{ .owner = null, .body_kind = .main, .pos = main_scan.pos - 1 };
     }
     if (locatePseudoRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0)) |found| {
         return found;
@@ -4229,7 +4244,7 @@ fn locatePseudoBody(sema: *Sema, target: Air.Inst.Index) ?PseudoLoc {
         for (body.members, 0..) |member, pos| {
             if (member == target) return .{
                 .owner = null,
-                .arm = .drain_body,
+                .body_kind = .drain_body,
                 .pos = pos,
                 .drain_site = body.key.site,
             };
@@ -4259,7 +4274,7 @@ fn locatePseudoRec(
             const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
             var then_scan = then_body.cursor();
             while (then_scan.next()) |member| {
-                if (member == target) return .{ .owner = inst, .arm = .then_body, .pos = then_scan.pos - 1 };
+                if (member == target) return .{ .owner = inst, .body_kind = .then_body, .pos = then_scan.pos - 1 };
             }
             if (locatePseudoRec(sema, then_body.get(), target, depth + 1)) |found| return found;
             const else_body = borrowBody(
@@ -4269,7 +4284,7 @@ fn locatePseudoRec(
             );
             var else_scan = else_body.cursor();
             while (else_scan.next()) |member| {
-                if (member == target) return .{ .owner = inst, .arm = .else_body, .pos = else_scan.pos - 1 };
+                if (member == target) return .{ .owner = inst, .body_kind = .else_body, .pos = else_scan.pos - 1 };
             }
             if (locatePseudoRec(sema, else_body.get(), target, depth + 1)) |found| return found;
             continue;
@@ -4282,7 +4297,7 @@ fn locatePseudoRec(
                 for (switch_case.body, 0..) |member, pos| {
                     if (member == target) return .{
                         .owner = inst,
-                        .arm = .case_body,
+                        .body_kind = .case_body,
                         .pos = pos,
                         .case_idx = switch_case.idx,
                     };
@@ -4291,7 +4306,7 @@ fn locatePseudoRec(
             }
             const else_body = case_iter.elseBody();
             for (else_body, 0..) |member, pos| {
-                if (member == target) return .{ .owner = inst, .arm = .switch_else, .pos = pos };
+                if (member == target) return .{ .owner = inst, .body_kind = .switch_else, .pos = pos };
             }
             if (locatePseudoRec(sema, else_body, target, depth + 1)) |found| return found;
             continue;
@@ -4300,7 +4315,11 @@ fn locatePseudoRec(
         const child_body = borrowBody(sema, window.start, window.len);
         var child_scan = child_body.cursor();
         while (child_scan.next()) |member| {
-            if (member == target) return .{ .owner = inst, .arm = .body, .pos = child_scan.pos - 1 };
+            if (member == target) return .{
+                .owner = inst,
+                .body_kind = window.body_kind,
+                .pos = child_scan.pos - 1,
+            };
         }
         if (locatePseudoRec(sema, child_body.get(), target, depth + 1)) |found| return found;
     }
@@ -4309,35 +4328,44 @@ fn locatePseudoRec(
 
 /// cond arm read/write (symmetric: read arm slices / write back the whole cond payload;
 /// hints kept). Returns an offset handle: the arm stays readable across later appends.
-fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, arm: CondArm) BodyRef {
+///
+/// Only `.then_body` and `.else_body` name an arm here. A single `BodyKind` also names bodies a
+/// `cond_br` cannot own, so the wrong kind fails loud instead of silently reading the else arm.
+fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) BodyRef {
     const payload = dataOf(sema, owner).pl_op.payload;
     const view = airViewOf(sema);
     const cond_extra = view.extraData(Air.CondBr, payload);
     const then_len: usize = cond_extra.data.then_body_len;
     const else_len: usize = cond_extra.data.else_body_len;
-    return switch (arm) {
+    return switch (body_kind) {
         .then_body => borrowBody(sema, cond_extra.end, @intCast(then_len)),
         .else_body => borrowBody(sema, cond_extra.end + then_len, @intCast(else_len)),
+        else => gateFail("cond_br arm body kind expected"),
     };
 }
 
 /// Body window of the single body a container instruction owns. This is the one place that
-/// knows the set of single-body containers and their extra layouts: `dbg_inline_block` is the
-/// slot pseudos travel in when an `inline fn` is inlined into a caller, and its extra is
-/// `DbgInlineBlock{func, body_len}` rather than `Block{body_len}` - one word more. A switch is a
-/// multi-body container whose arms are read one case at a time (`switchArmOf`), so it stays out of
-/// this helper.
-const OwnBodyWindow = struct { start: usize, len: u32 };
+/// knows the set of single-body containers, their body kind and their extra layouts:
+/// `dbg_inline_block` is the slot pseudos travel in when an `inline fn` is inlined into a caller,
+/// and its extra is `DbgInlineBlock{func, body_len}` rather than `Block{body_len}` - one word
+/// more. A switch is a multi-body container whose arms are read one case at a time
+/// (`switchArmOf`), so it stays out of this helper.
+const OwnBodyWindow = struct { body_kind: BodyKind, start: usize, len: u32 };
 fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?OwnBodyWindow {
-    switch (tagOf(sema, inst)) {
+    const inst_tag = tagOf(sema, inst);
+    switch (inst_tag) {
         .block, .loop => {
             const extra = airViewOf(sema).extraData(Air.Block, dataOf(sema, inst).ty_pl.payload);
-            return .{ .start = extra.end, .len = extra.data.body_len };
+            return .{
+                .body_kind = if (inst_tag == .loop) .loop_body else .block_body,
+                .start = extra.end,
+                .len = extra.data.body_len,
+            };
         },
         .dbg_inline_block => {
             const payload = dataOf(sema, inst).ty_pl.payload;
             const extra = airViewOf(sema).extraData(Air.DbgInlineBlock, payload);
-            return .{ .start = extra.end, .len = extra.data.body_len };
+            return .{ .body_kind = .inline_body, .start = extra.end, .len = extra.data.body_len };
         },
         else => return null,
     }
@@ -4387,11 +4415,9 @@ fn drainRangeOf(sema: *const Sema, site: Air.Inst.Ref) Zcu.ZDrainRange {
 /// them). The main body has no container: convert its live slice
 /// at the borrow point (no append happens inside this call, so the conversion is exact).
 fn ownerBodyOf(sema: *const Sema, pseudo_loc: PseudoLoc) BodyRef {
-    switch (pseudo_loc.arm) {
-        .body => {
-            if (pseudo_loc.owner == null) return bodyRefOf(sema, airViewOf(sema).getMainBody());
-            return ownBodyOf(sema, pseudo_loc.owner.?);
-        },
+    switch (pseudo_loc.body_kind) {
+        .main => return bodyRefOf(sema, airViewOf(sema).getMainBody()),
+        .block_body, .loop_body, .inline_body => return ownBodyOf(sema, pseudo_loc.owner.?),
         .then_body => return condArmOf(sema, pseudo_loc.owner.?, .then_body),
         .else_body => return condArmOf(sema, pseudo_loc.owner.?, .else_body),
         .case_body => return switchArmOf(sema, pseudo_loc.owner.?, pseudo_loc.case_idx) orelse
@@ -4402,6 +4428,7 @@ fn ownerBodyOf(sema: *const Sema, pseudo_loc: PseudoLoc) BodyRef {
             const range = drainRangeOf(sema, pseudo_loc.drain_site);
             return borrowBody(sema, range.off, range.len);
         },
+        .try_body => gateFail("try body is not a located pseudo body"),
     }
 }
 
@@ -4431,14 +4458,20 @@ fn writeDrainBody(sema: *Sema, site: Air.Inst.Ref, replacement: []const Air.Inst
 /// front of every arm that follows it, so a rewrite that changed one body's length cannot be
 /// patched in place. The reservation is taken before anything is borrowed, and every append after
 /// it is AssumeCapacity, so the source words stay put while the new payload is written.
+/// `body_kind` must name a switch body (`.case_body` or `.switch_else`); any other kind is a
+/// caller bug and fails loud before the payload is touched.
 fn writeSwitchBody(
     sema: *Sema,
     owner: Air.Inst.Index,
-    arm: Arm,
+    body_kind: BodyKind,
     case_idx: u32,
     replacement: []const Air.Inst.Index,
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
+    switch (body_kind) {
+        .case_body, .switch_else => {},
+        else => gateFail("switch body kind expected"),
+    }
     // The view copies the extra table's pointer and length, so it is only good until something can
     // move that store: the sizing walk below is read-only, and the writing walk re-derives the view
     // after the reservation. Every append after that is AssumeCapacity, so the store stays put.
@@ -4453,9 +4486,9 @@ fn writeSwitchBody(
     while (case_iter.next()) |switch_case| {
         rebuilt_words += @typeInfo(Air.SwitchBr.Case).@"struct".fields.len +
             switch_case.items.len + switch_case.ranges.len * 2 + switch_case.body.len;
-        if (arm == .case_body and switch_case.idx == case_idx) replaced_old_len = switch_case.body.len;
+        if (body_kind == .case_body and switch_case.idx == case_idx) replaced_old_len = switch_case.body.len;
     }
-    if (arm == .switch_else) replaced_old_len = unwrapped.else_body_len;
+    if (body_kind == .switch_else) replaced_old_len = unwrapped.else_body_len;
     const old_len = replaced_old_len orelse gateFail("switch arm to rewrite was not found");
     try sema.air_extra.ensureUnusedCapacity(gpa, rebuilt_words - old_len + replacement.len);
     // Every append below is AssumeCapacity against that reservation, so none of them can move the
@@ -4466,12 +4499,12 @@ fn writeSwitchBody(
     const hints = rebuilt_view.extra.items[rebuilt.branch_hints_start..][0..hint_bag_count];
     const new_payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
         .cases_len = rebuilt.cases_len,
-        .else_body_len = @intCast(if (arm == .switch_else) replacement.len else rebuilt.else_body_len),
+        .else_body_len = @intCast(if (body_kind == .switch_else) replacement.len else rebuilt.else_body_len),
     });
     for (hints) |bag| sema.air_extra.appendAssumeCapacity(bag);
     var write_iter = rebuilt.iterateCases();
     while (write_iter.next()) |switch_case| {
-        const body = if (arm == .case_body and switch_case.idx == case_idx)
+        const body = if (body_kind == .case_body and switch_case.idx == case_idx)
             replacement
         else
             switch_case.body;
@@ -4487,7 +4520,7 @@ fn writeSwitchBody(
         }
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(body));
     }
-    const else_body = if (arm == .switch_else) replacement else write_iter.elseBody();
+    const else_body = if (body_kind == .switch_else) replacement else write_iter.elseBody();
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
     setPayload(sema, owner, new_payload);
 }
@@ -4498,21 +4531,28 @@ fn writeSwitchBody(
 fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var writer = LowerWriter{ .sema = sema };
-    if (location.arm == .drain_body) {
-        try writeDrainBody(sema, location.drain_site, replacement);
-        return;
-    }
-    if (location.arm == .case_body or location.arm == .switch_else) {
-        try writeSwitchBody(sema, location.owner.?, location.arm, location.case_idx, replacement);
-        return;
-    }
-    if (location.arm == .body) {
-        if (location.owner == null) {
+    switch (location.body_kind) {
+        .drain_body => {
+            try writeDrainBody(sema, location.drain_site, replacement);
+            return;
+        },
+        .case_body, .switch_else => {
+            try writeSwitchBody(sema, location.owner.?, location.body_kind, location.case_idx, replacement);
+            return;
+        },
+        .main => {
             try writer.setMainBody(replacement);
             return;
-        }
-        try writeOwnBody(sema, location.owner.?, replacement);
-        return;
+        },
+        .block_body, .loop_body, .inline_body => {
+            try writeOwnBody(sema, location.owner.?, replacement);
+            return;
+        },
+        .then_body, .else_body => {},
+        // `singleBodyWindow` does not reach a try body, so the locator never names one; if a
+        // later walker widens the search it must also teach this write-back the try payload shape
+        // rather than silently rewriting it as a block.
+        .try_body => gateFail("try body is not a located pseudo body"),
     }
     const owner = location.owner.?;
     const extra_idx = dataOf(sema, owner).pl_op.payload;
@@ -4526,7 +4566,7 @@ fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.I
     const hints = cond_extra.data.branch_hints;
     const old_then_len: usize = cond_extra.data.then_body_len;
     const old_else_len: usize = cond_extra.data.else_body_len;
-    const in_then = location.arm == .then_body;
+    const in_then = location.body_kind == .then_body;
     const new_then_len: usize = if (in_then) replacement.len else old_then_len;
     const new_else_len: usize = if (in_then) old_else_len else replacement.len;
     try sema.air_extra.ensureUnusedCapacity(
@@ -4553,7 +4593,7 @@ fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.I
 }
 
 /// Splice the owner body (insert items after pos; main body, block/loop/inlined bodies, cond
-/// arms, switch cases and the switch else body, drains -- the arms `ownerBodyOf` answers).
+/// arms, switch cases and the switch else body, drains -- the bodies `ownerBodyOf` answers).
 fn spliceAtLoc(sema: *Sema, location: PseudoLoc, items: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var rebuilt_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -7267,7 +7307,7 @@ fn planBuild(
         // The entry body keeps the pc base (label 0); every other body takes a fresh label.
         try plan.body_label.append(gpa, if (body_id == 0) 0 else plan.label_count);
         if (body_id != 0) plan.label_count += 1;
-        if (body_info.slot == .loop_body) {
+        if (body_info.body_kind == .loop_body) {
             if (body_info.owner) |owner| try plan.loop_body_of.put(gpa, owner, @intCast(body_id));
         }
         // The main body carries no owner, so its members come from the view directly; every
@@ -7339,7 +7379,7 @@ fn planAudit(run: *const PlanRun) ?[]const u8 {
     for (survey.bodies.items, 0..) |body_info, body_id| {
         // Owner and fall-through come first so they are checked even for a body whose members
         // cannot be read back below; each reported reason then names the actual gap.
-        switch (body_info.slot) {
+        switch (body_info.body_kind) {
             .main, .block_body, .loop_body, .drain_body => {},
             else => {
                 const owner = body_info.owner orelse return "child body without an owner container";
@@ -7358,7 +7398,7 @@ fn planAudit(run: *const PlanRun) ?[]const u8 {
         // and the expansions substitute members without dropping the tail. Checking the tail here
         // makes that shape a mechanism: anything else declines instead of turning a fall-through
         // into a back edge.
-        if (body_info.slot == .loop_body) {
+        if (body_info.body_kind == .loop_body) {
             if (members.len == 0) return "loop body without a tail";
             const tail_tag = tags[@intFromEnum(members[members.len - 1])];
             if (tail_tag != .repeat) return "loop body without a repeat tail";
@@ -8019,7 +8059,7 @@ const Emitter = struct {
     /// Lay down a container's child body, then the label its remaining members resume at.
     ///
     /// Where a child hands control when it runs off its own end differs by container, and the body
-    /// slot names which: a block's members fall through to the join after it, while a loop body's
+    /// kind names which: a block's members fall through to the join after it, while a loop body's
     /// tail is a `repeat`, so a fall-through there is the next iteration and targets the loop head.
     /// Sema only builds the loop shape with that tail (a body that never returns is merged into the
     /// outer loop) and the plan audit rejects any other, so nothing else falls out of a loop body.
@@ -8028,10 +8068,10 @@ const Emitter = struct {
     fn emitChild(
         self: *Emitter,
         inst: Air.Inst.Index,
-        slot: Survey.Slot,
+        body_kind: BodyKind,
         comptime step: []const u8,
     ) Zcu.SemaError!bool {
-        const child_id = self.survey.childBodyId(inst, slot) orelse {
+        const child_id = self.survey.childBodyId(inst, body_kind) orelse {
             self.declineStep("body-walk-" ++ step ++ "-body");
             return false;
         };
@@ -8039,7 +8079,7 @@ const Emitter = struct {
             self.declineStep("body-walk-" ++ step ++ "-join");
             return false;
         };
-        const falls_to = if (slot == .loop_body) self.plan.body_label.items[child_id] else join;
+        const falls_to = if (body_kind == .loop_body) self.plan.body_label.items[child_id] else join;
         if (!try self.emitBody(child_id, falls_to)) return false;
         try self.emitLabel(join);
         return true;

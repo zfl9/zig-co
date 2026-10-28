@@ -20,7 +20,7 @@
 | pseudo-instruction（伪指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象：待展开的五个（`z_yield`/`z_call`/`z_resume`/`z_cancel`/`z_spawn`）；`z_task`/`z_task_ty` 是值形成员、由后端自降。未被展开的即残留（residue）。不是汇编伪操作 | `wantPseudoTag` / `Air.hasZTag` |
 | survey | 对 Sema 原始体的递归体树扫描（纯读）：输出 body 归属 + 挂起点表 + 段号 | `Survey` |
 | segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal），与 resume id 同源 | `Survey` |
-| body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录） | `Survey.BodyInfo` |
+| body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录；种类统一为 `BodyKind`） | `Survey.BodyInfo` / `BodyKind` |
 | suspend point | z_yield/z_call 挂起点（跨它 def→use 需 spill 或经帧） | `Survey.YieldSite` |
 | call site（调用点） | 识别期 `z_call` 记录（`CallSite`）：callee/args/param_tys/child frame；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
 | call result 投递阶梯（三档） | 调用结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`call_result_slot`，跨挂起必须） | `deliveryPtr` / `pseudoReadsStayInRun` |
