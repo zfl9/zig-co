@@ -54,6 +54,16 @@ path, MachO linking, or target driver tables.
 | `check-cross-targets.sh` | cross-compile capability matrix: Linux 10 architectures × gnu/musl × 4 modes under qemu, wasm32-wasi under Node, wasm32-freestanding, Windows 3 architectures, macOS aarch64/x86_64 (including the x86_64 GOT-load link pin), BPF `build-obj` | `--quick` for ReleaseSafe; `--suite`/`--filter` for a narrow rerun; refuses a stale stage3; logs under `work/log/run-cross-*` |
 | `cross-target-probes/` | assertion-carrying `plain.zig` / `zprobe.zig` / `zprobe_bpf.zig` fixtures and the Node WASI runner | not a test corpus; used only by the matrix |
 
+## Coroutine cost probes (standalone)
+
+`tests-probe/coroutine-cost/` holds the task memory and resume cost instruments. The suite is not
+part of the water line: its readings depend on the optimization level, several rows need `-lc` for
+the libc baseline, and each probe takes its workload from arguments.
+
+| tool | how to run | record |
+|---|---|---|
+| `run-coroutine-cost-probes.sh` | `[--slow] [keyword...]`; builds under `work/tmp/coroutine-cost/` and leaves the repository alone | the per-task memory and per-resume numbers, their method and their caveats: `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` |
+
 ## Libraries
 
 | library | used by |
@@ -90,6 +100,7 @@ as exit conditions): `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md`, `
 | `rewrite-mixed-zfn.py` | `<dir>...` | the spec 1.1 split of inherited mixed specimens (dry run first) |
 | `apply-comment-map.py`, `comment-align.py`, `wrap-comments.py` | see each usage block | the English translation rounds: the comment table, its alignment, and column-limit wrapping |
 | `zir-union-layout-probe.zig` | `./zig run --cache-dir work/tmp/tools-cache work/tools/zir-union-layout-probe.zig` | the hidden safety tag's offset and width, the premise §9 of `conventions.md` builds on; the byte dump includes uninitialized padding |
+| `corpus-footprint.py` | `[RUN_DIR] [--root .]` | adds the task head and the allocator size class to a frame census and projects the head-8 layout: `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §2.3, §4.2 |
 | `fetch-upstream-baseline.sh` | `[--check] [-- <path>...]` | the baseline the whole diff is measured against: clones the pinned `0.15.2` tag when missing, repairs the two silent prerequisites (`core.bare`, missing index), and prints the diff totals: `docs/upstream-diff-review.md` §0 |
 
 ## Retired

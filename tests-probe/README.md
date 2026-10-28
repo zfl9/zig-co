@@ -23,6 +23,12 @@ Shape probes (each header states its expected result or rejection):
 |---|---|
 | `void-switch-plain.zig` | upstream control for the zero-width `loop_switch_br` operand |
 
+`coroutine-cost/` holds the task memory and resume cost instruments. It is not run-probe
+runnable: the readings need `ReleaseFast`/`ReleaseSafe` (the engine compiles Debug), several rows
+need `-lc` for the libc baseline, and each probe takes its workload from arguments. Run it through
+`./work/tools/run-coroutine-cost-probes.sh [--slow] [keyword...]`; the numbers and their reading
+live in `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md`.
+
 `multi-module-context/` is not run-probe runnable: the engine compiles one file per case, so the
 two-module control is run directly from the repository root:
 

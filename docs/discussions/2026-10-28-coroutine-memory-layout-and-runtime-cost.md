@@ -1,7 +1,7 @@
 # 协程内存布局与运行期开销评估
 
-> **落档（2026-10-28）**：只读评估。探针实测，**未改编译器源码**；所有探针在 `work/tmp/review/`
-> （gitignore），可删。
+> **落档（2026-10-28）**：只读评估。探针实测，**未改编译器源码**；探针已入库到
+> `tests-probe/coroutine-cost/`，单入口与折算脚本在 `work/tools/`（见 §2.2、§2.4）。
 > **性质**：参考记录，不作判据；可执行项若要转正，按 `docs/README.md` 的层级**只改
 > `docs/open-issues.md`**，语义/契约改动以 `docs/z-spec.md` 为准。本文的“建议”不改变
 > `open-issues.md` §0 的现行范围纪律（本轮只优化 `z_lower.zig` 内部实现，语义与 actor ABI 不动）。
@@ -66,23 +66,26 @@
 
 ### 2.2 探针清单
 
+下表路径省略 `tests-probe/coroutine-cost/` 前缀；`work/tools/` 行另行注明。
+
 | 探针/脚本 | 量什么 |
 |---|---|
-| `bench_resume.zig` | 单任务 N 次 yield/resume，对手写 `switch` 状态机（同工作量、`noinline` 驱动）；`z` / `native` / `pair`（同进程配对）三种模式 |
-| `bench_spawn.zig` | `spawn→首驱→resume 到终态→free` vs 同尺寸裸 `alloc/free`；分配器 c/smp/arena/GPA |
-| `bench_rr.zig` | 10–100k 任务轮转驱动（工作集效应） |
-| `bench_wide.zig` | 64 个顺序站点的派发（jump table）vs 64 case 手写状态机 |
-| `chain_1/2/4/8/16.zig` | `z_call` 链深对单次 resume 的影响 |
-| `mem_shapes.zig` | `/proc` RSS/任务，三种帧形状 × c/smp/GPA |
-| `sizes.zig` | `@Task()` 头尺寸/字段偏移；三种形状的 `alloc_size`/`alloc_align` |
-| `head-*.zig` / `head_off.zig` / `head_big.zig` | 主流头配置的偏移；`Result`/`ResumeArg` 变大时的头尺寸 |
-| `head_ctx.zig` | `ctx` 0–32 B 的头增长台阶 |
-| `head_proto.zig` | “头 −8 B”提案的布局模拟（普通 struct，非真 `@Task()`） |
-| `tier.zig` / `tier2.zig` | 按需提升阶梯：标量 / 结构体 / 数组，同 run vs 跨挂起 |
-| `argcopy.zig` | 1 KB 参数是否经临时副本；顺带确认头的真实偏移 |
-| `ztask_size.cpp` / `ztask_nest.cpp` | C++ 原型 `~/ztask` 的 `sizeof` 与嵌套台阶 |
+| `bench-resume.zig` | 单任务 N 次 yield/resume，对手写 `switch` 状态机（同工作量、`noinline` 驱动）；`z` / `native` / `pair`（同进程配对）三种模式 |
+| `bench-spawn.zig` | `spawn→首驱→resume 到终态→free` vs 同尺寸裸 `alloc/free`；分配器 c/smp/arena/GPA |
+| `bench-round-robin.zig` | 10–100k 任务轮转驱动（工作集效应） |
+| `bench-wide-dispatch.zig` | 64 个顺序站点的派发（jump table）vs 64 case 手写状态机 |
+| `chain-depth-1/2/4/8/16.zig` | `z_call` 链深对单次 resume 的影响 |
+| `mem-shapes.zig` | `/proc` RSS/任务，三种帧形状 × c/smp/GPA |
+| `task-sizes.zig` | `@Task()` 头尺寸/字段偏移；三种形状的 `alloc_size`/`alloc_align` |
+| `head-result-{void,u32,u64,array,resume-arg,big-payload}.zig` / `head-offsets.zig` | 头尺寸随 `Result`/`ResumeArg` 的台阶；主流配置的字段偏移 |
+| `head-ctx-growth.zig` | `ctx` 0–32 B 的头增长台阶 |
+| `head-layout-proposal.zig` | “头 −8 B”提案的布局模拟（普通 struct，非真 `@Task()`） |
+| `promotion-tier-buffer.zig` / `promotion-tier-aggregates.zig` | 按需提升阶梯：标量 / 结构体 / 数组，同 run vs 跨挂起 |
+| `spawn-arg-copy.zig` | 1 KB 参数是否经临时副本；顺带确认头的真实偏移 |
+| `cpp/ztask-size.cpp` / `cpp/ztask-nest.cpp` | C++ 原型 `~/ztask` 的 `sizeof` 与嵌套台阶 |
+| `work/tools/run-coroutine-cost-probes.sh` | 单入口：按每行的优化档 / `-lc` / 参数构建并运行上述探针 |
 | `work/tools/frame-bytes-census.py` | 全量语料帧分解（与仓库同仪器） |
-| `work/tmp/review/corpus-footprint.py` | 把帧普查折算成“头＋帧＋size-class”的每任务均值（§2.3 的实现） |
+| `work/tools/corpus-footprint.py` | 把帧普查折算成“头＋帧＋size-class”的每任务均值（§2.3 的实现） |
 
 ### 2.3 语料级“每任务占用”的折算算法与误差
 
@@ -107,25 +110,21 @@
 # 全量语料 + 帧普查（本轮读数：run-tests-1027-233019）
 ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh -j16
 python3 work/tools/frame-bytes-census.py "$(ls -td work/log/run-tests-* | head -1)"
-python3 work/tmp/review/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
+python3 work/tools/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
 
-# 运行期/内存探针
-cd work/tmp/review
-Z=../../../zig
-C="--cache-dir ../review-cache --global-cache-dir ../review-gcache"
-$Z run bench_resume.zig -OReleaseFast $C -- 5000000 pair
-$Z run bench_resume.zig -ODebug        $C -- 5000000 pair
-$Z run bench_rr.zig     -OReleaseFast $C -- 100000 2000000 s
-$Z run bench_spawn.zig  -OReleaseFast $C -lc -- 200000 z c
-$Z run bench_spawn.zig  -ODebug        $C -lc -- 100000 z g
-$Z run mem_shapes.zig   -OReleaseFast $C -lc -- 300000 s minimal
-$Z run tier2.zig        -OReleaseFast $C
-$Z build-exe chain_4.zig -OReleaseFast $C -femit-llvm-ir=chain4.opt.ll -fno-emit-bin
-$Z build-exe wide_64.zig -OReleaseFast $C -femit-asm=wide_64.s -fno-emit-bin
+# 运行期/内存探针：单入口（--slow 追加 GPA/Debug 行；关键字可过滤）
+./work/tools/run-coroutine-cost-probes.sh
+./work/tools/run-coroutine-cost-probes.sh --slow
+./work/tools/run-coroutine-cost-probes.sh bench-resume chain-depth
 
-# C++ 原型对照（~ 为 ztask 仓库）
-g++ -std=c++20 -I ~/ztask/src -o ztask_size ztask_size.cpp && ./ztask_size
-g++ -std=c++20 -I ~/ztask/src -o ztask_nest ztask_nest.cpp && ./ztask_nest
+# C++ 原型对照由 runner 在 ~/ztask/src（或 $ZTASK_SRC）存在时自动执行；
+# 需要优化后 IR / 汇编时，用 runner 的缓存目录直接构建：
+./zig build-exe tests-probe/coroutine-cost/chain-depth-4.zig -OReleaseFast \
+  --cache-dir work/tmp/coroutine-cost/cache --global-cache-dir work/tmp/coroutine-cost/gcache \
+  -femit-llvm-ir=work/tmp/chain4.opt.ll -fno-emit-bin
+./zig build-exe tests-probe/coroutine-cost/bench-wide-dispatch.zig -OReleaseFast \
+  --cache-dir work/tmp/coroutine-cost/cache --global-cache-dir work/tmp/coroutine-cost/gcache \
+  -femit-asm=work/tmp/wide.s -fno-emit-bin
 ```
 
 ---
@@ -313,7 +312,7 @@ size-class 推到下一个**（实测：头 32＋帧 32 = 64 是 64 类；头 40
 
 ### 5.2 每次 resume 的 IR / 内存操作
 
-以 `bench_resume` 的优化后 IR 为例（`Result=u64`、`ResumeArg={ev:u32}`、帧 32 B）：
+以 `bench-resume` 的优化后 IR 为例（`Result=u64`、`ResumeArg={ev:u32}`、帧 32 B）：
 
 * drive：`load state.tag`（门卫）、`store tag=resuming`、`store resuming.payload`、
   `load alloc_align`（u32）、`zext`、`sub/or/GEP-add`（帧基址）、`load entry`、**间接 call**；
@@ -331,8 +330,8 @@ GEP 的 `+1` 与 `zext` 另算，量级仍是噪声）。
 |---|---|---|---|---|---|
 | ps/resume（best-of-3） | 1,380 | 1,618 | 1,868 | 2,982 | 4,223 |
 
-每层 ≈ **+0.19 ns**（绝对基数随机器状态漂移，斜率是结论）。`chain_4.zig` 的优化后 IR 里**只剩 `lvl4` 一个函数**
-（`leaf`/`lvl1..3` 全部内联，0 条该链的 `call`）⇒ 链成本是“每层一次 `pc` load/switch ＋ 一次
+每层 ≈ **+0.19 ns**（绝对基数随机器状态漂移，斜率是结论）。`chain-depth-4.zig` 的优化后 IR 里**只剩 `level4` 一个函数**
+（`leaf`/`level1..3` 全部内联，0 条该链的 `call`）⇒ 链成本是“每层一次 `pc` load/switch ＋ 一次
 `canceling` 检查”，没有调用开销。
 
 ### 5.4 宽体派发
@@ -399,15 +398,15 @@ GPA **25.7/26.7 µs**（alloc/free 各 6 帧栈回溯）。
 **47.6 B**，二次幂类 **71.5 B**，glibc **60.8 B**。
 
 建议：在 `@spawn` 解码处加一条诊断（例如 `head={d} frame={d} alloc={d} alloc_align={d}`），
-让 census 能汇总“每任务请求字节 ＋ size-class 分布”；本档的 `corpus-footprint.py`
-（`work/tmp/review/`，gitignored）可作为对照自检：同一批帧用“头＋帧＋类”重算一遍，两个读数应一致。
+让 census 能汇总“每任务请求字节 ＋ size-class 分布”；本档的 `work/tools/corpus-footprint.py`
+可作为对照自检：同一批帧用“头＋帧＋类”重算一遍，两个读数应一致。
 这是纯仪器/文档改动，不碰语义。
 
 ### 6.2 头 32→24 B：最大的单点内存杠杆（spec 决定）
 
 做法（**布局模拟**，不是已实现）：`alloc_align: u16`（字节对齐；`A` 超过 32768 时响亮拒绝，那是
 u16 能表示的最大 2 的幂）＋ 把 `canceling` 声明挪到 `state` 之前，让自动布局把 1 B 的 bool 放进
-union 尾部的 padding。模拟布局（`head_proto.zig`）：
+union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
 
 | 配置 | 现在 | 提案 |
 |---|---|---|
@@ -498,7 +497,7 @@ union 尾部的 padding。模拟布局（`head_proto.zig`）：
 * **噪声**：WSL2 的 ±20–30%（同一二进制跨分钟可漂 10–20%）；文中给的是 best-of-N，不是统计学分布。
   尤其是“z vs 手写状态机”的比值：z 的驱动内联、对照的 drive 是 `noinline`，两者形状不同，
   比值只能读作“同一量级”，不能读成精确开销。
-* **配对读数的边界**：`bench_resume` 的配对是 z 先跑、状态机后跑；同轮内频率也会小幅变化。
+* **配对读数的边界**：`bench-resume` 的配对是 z 先跑、状态机后跑；同轮内频率也会小幅变化。
   绝对 z 成本的重复性（1.1–1.2 ns）好于比值的重复性。
 * **折算误差**：§2.3 的“头”按 `Result` 类型推导，ctx（11 例）与结构体大小的少数例外未逐例实测；
   误差约 ±2 B/任务。
@@ -523,4 +522,5 @@ union 尾部的 padding。模拟布局（`head_proto.zig`）：
 3. **不改**：6.7 列出的项（帧重排、偏移 vs 对齐、首驱入口、canceling 检查）都已实测无净收益或
    已由 LLVM 内联覆盖；不要为了“看起来更优”重开。
 
-本轮**没有**任何源码改动；探针可随时删除，复现命令与读数已完整记在本文。
+本轮**没有**任何源码改动；探针与单入口已入库（`tests-probe/coroutine-cost/`、`work/tools/`），
+复现命令与读数见 §2.2/§2.4。

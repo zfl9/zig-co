@@ -1,0 +1,39 @@
+// [coroutine cost: chain depth] One suspension per level through a z_call chain of depth 1;
+// the slope over depths is the per-level cost. Run: ./work/tools/run-coroutine-cost-probes.sh chain-depth
+// Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §5.3.
+const std = @import("std");
+pub const ZTaskContext = struct {
+    pub const Result = u64;
+    pub const ResumeArg = struct { ev: u32 };
+};
+var sink: u64 = 0;
+z_fn leaf(rounds: u64) u64 {
+    var i: u64 = 0;
+    var acc: u64 = 0;
+    while (i < rounds) : (i += 1) {
+        const ev = @yield();
+        acc +%= ev.ev;
+    }
+    return acc;
+}
+z_fn level1(rounds: u64) u64 {
+    const r = z_call leaf(rounds);
+    return r + 1;
+}
+pub fn main() !void {
+    var args = std.process.args();
+    _ = args.next();
+    const rounds = try std.fmt.parseInt(u64, args.next() orelse "1000000", 10);
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+    const alloc = gpa.allocator();
+    const t = try @spawn(alloc, level1, .{rounds});
+    var timer = try std.time.Timer.start();
+    while (t.state == .yielded) @resume(t, .{ .ev = 1 });
+    const ns = timer.read();
+    sink +%= t.state.done;
+    const d = @as(u64, 1);
+    std.debug.print("depth={d} rounds={d} ns_total={d} ps_per_resume={d}\n", .{ d, rounds, ns, (ns * 1000) / rounds });
+    std.debug.print("result={d}\n", .{sink});
+    t.free(alloc);
+}

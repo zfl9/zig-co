@@ -1,0 +1,33 @@
+// [coroutine cost: promotion] A 1 KB buffer used before the suspension vs across it: the
+// use_shape rule keeps both in the frame. Run: ./work/tools/run-coroutine-cost-probes.sh promotion-tier
+// Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.5.
+const std = @import("std");
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
+z_fn transient(seed: u32) u32 {
+    var buf: [1024]u8 = undefined;
+    buf[0] = @intCast(seed);
+    const v = buf[0];
+    _ = @yield();
+    return v;
+}
+z_fn crossing(seed: u32) u32 {
+    var buf: [1024]u8 = undefined;
+    buf[0] = @intCast(seed);
+    _ = @yield();
+    return buf[0];
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+    const alloc = gpa.allocator();
+    const a = try @spawn(alloc, transient, .{7});
+    const b = try @spawn(alloc, crossing, .{7});
+    std.debug.print("transient alloc_size={d} crossing alloc_size={d}\n", .{ a.alloc_size, b.alloc_size });
+    while (a.state == .yielded) @resume(a, .{});
+    while (b.state == .yielded) @resume(b, .{});
+    a.free(alloc);
+    b.free(alloc);
+}
