@@ -111,6 +111,66 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 
 ## 3. 待办事项
 
+### z_fn 零位运行期形参的帧槽错位（open，正确性）
+
+**状态**：open（2026-10-28 记录；本轮未改编译器源码）。
+
+| 项 | 内容 |
+|---|---|
+| 症状 | 合法的 `z_fn` 带**运行期单值形参**（`void`、`struct {}`、`[0]T`、单变体 `enum`/`union(enum)`，以及 `anytype`/泛型 `T` 实例化成这些）时：`void` 与单变体 `enum`/`union` 编译期 ICE；`struct {}`/`[0]u8`/泛型 `T` 静默算错；零位参数后面跟 `*u32` 时运行时空指针崩溃。站点还会向帧外写（越界 store）。不是干净拒绝，也不在 spec 的窄拒绝清单里。 |
+| 机制 | `Zcu/PerThread.zig` 的 `analyzeFnBodyInner` 只给**运行期且不止一个可能值**的参数发 `.arg`；帧布局（`Layout.init`/`splitBodyParams`）和 callee 加载（`BodyPrologue.rewriteStorage`）按 `.arg` 序列建槽/取槽。站点（`emitSpawnFrame`/`emitChildCall`）却按**完整声明实参列表**的 `1 + arg_pos` 写/读帧，中间出现单值参数后槽号整体错位。`assertPrologueSeeded` 只按 `args.len` 检查“字段 1..n 有 store”，不比较帧字段类型/上界，因此没有兜住；并且它要求每个实参都有 store，反而促成了非法的 `void`/零位 store。 |
+| 影响 | 合法程序静默错码/内存不安全/编译器崩溃；违反 spec “普通 fn 改 z_fn 加 `@yield`/`z_call` 即应编译运行正确”与 `failure-handling.md` 的“零静默错”。正确性优先于性能工作。 |
+| 复现 | `./work/run-probe.sh zfn-param`。当前读数（2026-10-28）：`pass=2 reject=0 compiled=0 runfail=7 timeout=0 crash=4 (total=13)`。最小样例：`tests-probe/zfn-param-empty-spawn.zig`（空 struct 首参，done=1，期望 11）、`tests-probe/zfn-param-void.zig`（ICE）、`tests-probe/zfn-param-empty-pointer.zig`（null 解引用）、`tests-probe/zfn-param-generic-zero-type.zig`（泛型 `T = Empty`，0，期望 10/20）。 |
+| 修法 | 见 `docs/discussions/2026-10-28-zfn-param-support-review.md` §5：调用实参数组保持完整（codegen 的 `ParamTypeIterator` 用它定位隐藏三元组）；帧槽只给 `typeHasOnePossibleValue` 为 null 的参数；站点用两个游标（`arg_pos`/`slot_pos`），spawn 与 z_call 都跳过单值参数的 store/load；站点和 callee 共用同一谓词；`assertPrologueSeeded` 改传槽数并增加字段上界/类型检查；callee 的 `.arg` 序列本来就是槽序列，布局不改。 |
+| 验收 | 13 个 `zfn-param-*` 探针全 PASS；新增正向用例（spawn/z_call、首/中/末、指针、泛型/anytype、comptime 控制）进 `tests/`；`./work/run-tests.sh`、`./work/run-reject.sh` 全绿；`--verbose-llvm-ir` 不再出现整帧之后的 GEP 或 void store/load；纯 comptime 参数帧仍 `params=0`。 |
+| 回归钉 | 当前 `tests-probe/zfn-param-*` 是 triage 钉子；修复落地后按 `tests-probe/README.md` 转进 `tests/`，并把本条目移入 §2 的已关闭表，按现有格式写症状 + 机制 + 钉子，不新造编号。 |
+| 非目标 | 普通参数“每个参数一个帧槽、未做首段寄存器/按需落帧”的优化；全局单一 `Result`/`ResumeArg`；`@typeInfo` 暴露隐藏 ABI 参数；hook 禁止 comptime 形参。均不在本条目内。 |
+
+### z_fn 零位值存储路径触发 LLVM zero-bit lower（open，正确性）
+
+**状态**：open（2026-10-28 实测；本轮未改编译器源码）。
+
+| 项 | 内容 |
+|---|---|
+| 症状 | 合法的零位值进入 z_lower 创建的结果/容器 store 时编译期崩溃。已确认：`zst-return-one-enum`、`zst-zcall-one-enum`（单变体 enum）、`zst-scalar-u0-return`、`zst-scalar-u0-zcall`（`u0` 标量）、`zst-scalar-union-runtime-return`、`zst-scalar-union-block`（runtime 单变体 union）、`zst-scalar-array-u0-runtime-return`（runtime `[1]u0`）、`zst-scalar-packed-u0-runtime-return`（runtime zero-bit packed struct）。字面量控件 `zst-return-one-union`、`zst-scalar-array-u0-return`、`zst-scalar-packed-u0-return` 仍 PASS，说明 PASS 可能只是 OPV/void 折叠，不是后端安全。 |
+| 机制 | `airStore` 在零位 store guard 之前先 `resolveInst(rhs)`，于是 `lowerValue`/`lowerType` 先撞上零位：`u0` 标量走 `lowerBigInt -> intType(0)`；单变体 union 走 `lowerType(union) -> lowerType(enum tag) -> lowerType(.u0_type)`；`[1]u0` 走 `lowerType(array child)`；zero-bit packed struct 走 `lowerType(backing int)`。`emitRetArm` 只跳过 `.void_value`，`emitBrArm` 的 `isValueCarrier` 只排除 `void`/`noreturn`，`emitChildCall` 对非 void 子结果仍建立结果指针；`emitSpawnFrame`/`emitChildCall` 的参数槽和 `emitSpills` 也没有按零位过滤。这些 store 在 `FuncGen.store` 的 `!hasRuntimeBits` 短路之前已经触发值 lower。 |
+| 影响 | 合法程序编译崩溃，不是干净拒绝；违反 spec “普通 fn 改 z_fn 加 `@yield`/`z_call` 即应编译运行正确”。字面量 PASS 还会掩盖回归，导致错误的验收结论。 |
+| 复现 | `./work/run-probe.sh zst-scalar- zst-consumer- zst-yield-enum-call zst-yield-empty-store`。当前读数（2026-10-28）：`pass=12 reject=3 crash=6 (total=21)`。崩溃探针：`zst-scalar-u0-return`、`zst-scalar-u0-zcall`、`zst-scalar-union-runtime-return`、`zst-scalar-union-block`、`zst-scalar-array-u0-runtime-return`、`zst-scalar-packed-u0-runtime-return`。 |
+| 修法 | 所有 z_lower 创建的零位 store 都不发射，并把使用点取该类型的 OPV 常量：`emitRetArm`、`emitBrArm`、`emitChildCall` 的直写、`emitSpawnFrame`/`emitChildCall` 的参数槽、`emitSpills`。不要只在 LLVM 后端给 `intType(0)` 或 `lowerType(.u0_type)` 加守卫，因为零位值仍需要 OPV 语义；也不要只修 enum，union/array/packed/u0 都会从不同入口撞上。 |
+| 验收 | 上述 6 个崩溃探针 PASS；`zst-return-one-enum`、`zst-zcall-one-enum` PASS；runtime 控件 `zst-scalar-u0-local`、`zst-scalar-u0-field`、`zst-scalar-u0-volatile-store`、`zst-scalar-array-u0`、`zst-scalar-packed-u0`、`zst-scalar-enum-local-call` 不回归；`./work/run-tests.sh`、`./work/run-reject.sh` 全绿；IR 中不出现 `i0`/void store/load 或零位数组/packed 的 lower。 |
+| 回归钉 | 当前 `tests-probe/zst-return-one-enum.zig`、`zst-zcall-one-enum.zig`、`zst-scalar-u0-return.zig`、`zst-scalar-u0-zcall.zig`、`zst-scalar-union-runtime-return.zig`、`zst-scalar-union-block.zig`、`zst-scalar-array-u0-runtime-return.zig`、`zst-scalar-packed-u0-runtime-return.zig` 是 triage 钉子；字面量版本只作控制组。修复后转进 `tests/` 并移入 §2 已关闭表。 |
+| 非目标 | 零位 `@yield`/`z_call` 值在普通消费者处的物化（另有条目）；零位 loop switch 的过严拒绝（另有条目）；零位运行期形参的帧槽错位（另有条目）。 |
+
+### 零位 yield / z_call 值在普通消费者处未物化（open，NYI/正确性）
+
+**状态**：open（2026-10-28 实测；本轮未改编译器源码）。
+
+| 项 | 内容 |
+|---|---|
+| 症状 | 合法的零位值被普通消费者使用时，z pass 以验证器错误拒绝：`zst-yield-empty-use`（`@yield()` 的 `Empty` 传给普通函数）、`zst-zcall-empty-two-uses`（`Empty` 结果被两个普通调用使用）、`zst-consumer-single-call`（只有一个普通调用也失败）、`zst-yield-enum-call`（单变体 enum `ResumeArg` 传给普通调用）报 `emit-verify-dominance`；`zst-consumer-br-two`（两个 `br` 消费同一零位结果）报 `emit`。`zst-consumer-optional-wrap`、`zst-consumer-volatile-store`、`zst-yield-empty-store` PASS，但分别是 Sema 折叠/空操作，不能证明消费者完整。 |
+| 机制 | `PlanTables.collectStorage` 把 `!hasRuntimeBits` 的 `z_yield` 放进 `value_free_yields`，但 `BodyPrologue.placeYieldReads` 只处理 `yield_slot_req`，使用点没有被改写成任何值；`PlanTables.collectSites` 对 `!child_result_ty.hasRuntimeBits` 的 `z_call` 结果不建槽，`uses` 又只统计 `br`/`ret`/`store`，普通调用实参和其他消费者不进入交付决策。单次普通调用已经足以留下未定义的 `z_yield`/`z_call`；两个 `br` 则在 `uses` 上触发拒绝。 |
+| 影响 | 合法程序被干净拒绝（不是静默错码），但与“普通 fn 改 z_fn 即可工作”的目标冲突；如果绕过验证器，后续会出现未定义值。 |
+| 复现 | `./work/run-probe.sh zst-yield-empty-use zst-zcall-empty-two-uses zst-consumer-single-call zst-consumer-br-two zst-yield-enum-call`；当前读数（2026-10-28）：`pass=0 reject=5`。 |
+| 修法 | 零位值必须有物化路径：对 `!hasRuntimeBits` 且 `typeHasOnePossibleValue != null` 的 yield/call 结果，把所有读者改写成该 OPV 常量；不要只跳过 slot。`uses`/读者统计不能只覆盖 `br`/`ret`/`store`，应通过 `OrderWalk.users` 或等价索引覆盖普通调用实参、容器/可选/错误 union 包装、地址/比较等所有读者。无值类型（`noreturn`/空 enum/空 error set）走 unreachable/拒绝，不能当 OPV。 |
+| 验收 | `zst-yield-empty-use`、`zst-zcall-empty-two-uses`、`zst-consumer-single-call`、`zst-consumer-br-two`、`zst-yield-enum-call` PASS；`zst-yield-one-enum`、`zst-yield-zero-array`、`zst-zcall-empty-discard`、`zst-zcall-empty-ret`、`zst-zcall-empty-store`、`zst-consumer-optional-wrap` 不回归；IR/验证器不再出现未定义的 `z_yield`/`z_call` 使用点。 |
+| 回归钉 | `tests-probe/zst-yield-empty-use.zig`、`zst-zcall-empty-two-uses.zig`、`zst-consumer-single-call.zig`、`zst-consumer-br-two.zig`、`zst-yield-enum-call.zig`；修复后转进 `tests/` 并移入 §2 已关闭表。 |
+| 非目标 | 零位值的结果/容器 store ICE（另有条目）；普通非零位结果的按需落帧优化。 |
+
+### 零位 loop switch 带 case item 被拒绝（open，过严拒绝）
+
+**状态**：open（2026-10-28 实测；本轮未改编译器源码）。
+
+| 项 | 内容 |
+|---|---|
+| 症状 | `tests-probe/zst-loop-switch-one-enum.zig` 是合法程序：操作数为单变体 enum，`switch` 有一个 `.only` case 并通过 `continue :sw .only` 回边。当前报 `z pass could not lower z_yield: body-walk-loop-switch-zero-width`，在进入 codegen 前被拒。同一类型的普通 `switch`（`zst-switch-one-enum.zig`）PASS。 |
+| 机制 | `Emitter.emitSwitch` 对 `loop_switch_br` 的零位操作数有显式分支：有 case item/range 时直接 `declineStep("body-walk-loop-switch-zero-width")`，理由是无法对一个零位值发比较。单变体类型有唯一值，比较应折叠成常量分支，而不是拒绝。 |
+| 影响 | 合法程序被拒绝；不是错码，但违反最小惊讶原则。 |
+| 复现 | `./work/run-probe.sh zst-loop-switch-one-enum`；当前 `REJECT`。 |
+| 修法 | 对单值零位操作数，按 OPV 折叠 case 选择/直接分支；只有无值类型才按 unreachable 处理。保留普通 `switch` 的零位路径不回归。 |
+| 验收 | `zst-loop-switch-one-enum` PASS；`zst-switch-one-enum`、`tests/switch-continue-void-operand.zig` 不回归。 |
+| 回归钉 | `tests-probe/zst-loop-switch-one-enum.zig`；修复后转进 `tests/` 并移入 §2 已关闭表。 |
+| 非目标 | 普通 switch 的零位比较（当前实测 PASS）；零位返回/yield/z_call 的物化（另有条目）。 |
+
 ### `emit_step` 把验证器名与 body-walk 名一起送进用户报文（open，诊断质量）
 
 **状态**：open（2026-10-28 记录；`caf4ce55` 的已知保留，本轮未改）。
@@ -136,6 +196,9 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 ./work/run-tests.sh            # 正向全量（研发期用关键词过滤）
 ./work/run-reject.sh           # 拒绝全量 + 门（guard 覆盖、借用审计、锁步门）
 ./work/run-probe.sh            # 探针矩阵（triage，绿即毕业）
+./work/run-probe.sh zfn-param  # 零位形参已知失败批（§3 的“z_fn 零位运行期形参的帧槽错位”），修复前不应全绿
+./work/run-probe.sh zst-        # 零位返回值/局部量/yield/z_call 结果批
+./work/run-probe.sh comptime-param-  # comptime 形参位置批
 ./work/run-bug.sh              # 缺陷池（现为空）
 ```
 
@@ -159,6 +222,11 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 两次中间构建的读数分别为 563/563 与抽样 13/13＋12/12，完整记录见
 `docs/archive/2026-10-28-zlower-review-ledger.md` 的 D182–D184。
 更早的水线在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。）
+
+> **2026-10-28 探针池变更**：新增 13 个 `zfn-param-*` 已知失败探针（§3 的“z_fn 零位运行期形参的帧槽错位”），
+> `./work/run-probe.sh zfn-param` 当前为 2 PASS / 7 RUNFAIL / 4 CRASH。上面的“探针 8 ＋ 1 例
+> 文档化崩溃”是本次变更前的读数；全量四腿水线待该缺陷修复后重测，不把旧读数当新基线。
+> **2026-10-28 ZST/comptime 探针读数**：第一批 `./work/run-probe.sh zst-` 为 **18 PASS / 3 REJECT / 2 CRASH**（23 例，含一个名字匹配的 comptime 探针）；runtime/consumer 第二批为 **12 PASS / 3 REJECT / 6 CRASH**（21 例，字面量 PASS 已发现是 OPV 折叠的假阳性）；两批合并的 `./work/run-probe.sh zst-` 为 **30 PASS / 6 REJECT / 8 CRASH**（44 例）。`./work/run-probe.sh comptime-param-` 为 **5/5 PASS**。`zfn-param` 仍为 **2 PASS / 7 RUNFAIL / 4 CRASH**，参数帧槽错位尚未修复。全量四腿水线仍未重测；上述是 triage 读数，不是新基线。
 
 > **待验证（Arch 主机，下个工作日）**：上面这个指纹只在家侧（Ubuntu 24.04／GCC 14.2）验过。
 > Arch 主机（GCC 16、glibc 2.44、binutils 2.47）上需跑一次 `./work/build.sh --full`，
@@ -187,7 +255,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
   - `yield value placement: direct= frame= direct_bytes= frame_bytes=`
 - `frame-bytes-census.py`、`check-delivery-ladder.py`、`work/tools/README.md`、`docs/failure-handling.md` 已同步；`check-walk-lockstep.py` 的 walker 方法名从 `slot` 改为 `visitOperand`。
 - `docs/glossary.md` 增加 `slot` 定义：帧/栈/任务载荷存储单元；AIR 操作数字段、实参列表元素、输出参数不叫 slot。
-- 保留 `ChildSlot`（shared child slot 的 type/alignment 规格）与所有真槽名（`slot_ptr`、`slot_of`、`*_slot`、`largest_slot_bytes` 等）；`Layout` / `_req` 等留给后续单点批次。
+- 保留 `ChildSlot`（shared child slot 的 type/alignment 规格）与所有真槽名（`slot_ptr`、`slot_of`、`*_slot`、`max_slot_bytes` 等）；`Layout` / `_req` 等留给后续单点批次。
 
 ### 验证
 
@@ -200,13 +268,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 注意
 
-- 工作区另有未提交的 **zfn-param / ZST / comptime-param** 文档与探针，不属于本批；交接提交不要把它们混入。
-- 日志键是硬接口：旧日志目录不会被删除，但新工具只解析新键名；重新生成 census 时必须重跑测试。
+- 本批提交同时纳入了 **zfn-param / ZST / comptime-param** 的文档与探针（§3 与 §5 的新读数）；它们不再是“未提交”批次，后续接手按 §3 的 open 条目处理。
+- 日志键是硬接口：旧日志目录仍可读，但旧键名不再被新工具解析；重新生成 census 时必须重跑测试。
 - `emit_step` 的验证器名/body-walk 名共用问题见 §3，尚未实施拆分。
 - `rename-identifiers.py --scope-lines` 使用 1-based 行号，行号只在当次文件状态下有效；后续文件增长时不要复用旧范围。
 
 ### 回家接续
 
 1. 先跑一次 `./work/run-reject.sh` 确认 `walk lockstep` 与本批提交一致。
-2. 下一批建议继续 `docs/discussions/2026-10-28-zlower-naming-review.md` 的“单点名不副实”清单（`tag_ty`、`Layout`、`LivenessSubject` 等），或先处理 §3 的 `emit_step` 拆分。
-3. 不要为了通过测试弱化 `check-zverifier-teeth.sh`；`emit_step` 的修法是拆 `emit_verify_step` / `emit_walk_step`，不是删验证器名。
+2. 零位工作从 §3 的“z_fn 零位值存储路径触发 LLVM zero-bit lower”和“零位 yield / z_call 值在普通消费者处未物化”开始；先跑 `./work/run-probe.sh zst-`，当前为 30 PASS / 6 REJECT / 8 CRASH，不能把字面量 PASS 当验收。
+3. 下一批建议继续 `docs/discussions/2026-10-28-zlower-naming-review.md` 的“单点名不副实”清单（`tag_ty`、`Layout`、`LivenessSubject` 等），或先处理 §3 的 `emit_step` 拆分。
+4. 不要为了通过测试弱化 `check-zverifier-teeth.sh`；`emit_step` 的修法是拆 `emit_verify_step` / `emit_walk_step`，不是删验证器名。

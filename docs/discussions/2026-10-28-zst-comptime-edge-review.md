@@ -334,7 +334,7 @@ union 控件则 CRASH，说明这里的 PASS 是字面量/OPV 折叠，不是“
 ## 9. 第二轮发散：字面量 PASS 的假阳性与新的零位 store
 
 第一轮把“字面量返回”当成类型路径的证据，但零位值在 Sema 里可能被折成 void/OPV 常量，
-于是同一类型只要换成 runtime 局部量就会走到真正的 lowering。以下 20 个探针全部在
+于是同一类型只要换成 runtime 局部量就会走到真正的 lowering。以下 21 个探针全部在
 `tests-probe/`，命令与读数：
 
 ```text
