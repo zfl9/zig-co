@@ -147,7 +147,7 @@ pub const ZTaskContext = struct {
   （均为 2 的幂），两式都等于 `S`。⇒ 实现须统一用 `A` 计算（消除“二者恰好相等”的隐式依赖）。
 - **成本**（已审议）：每次 drive 额外 2 条 ALU（`add` + `and`；`S` 常量折叠掉），load 条数不变
   （改前 load `frame_off`、改后 load `alloc_align`，均一条 u32 load）；`A` 是运行时值 ⇒ **LLVM 不可折叠**
-  （drive 侧是独立合成体，不知该 task 来自哪个 `@spawn` 站点）⇒ ReleaseSmall 下同样存在，
+  （drive 侧是独立合成体，不知该 task 来自哪个 `@spawn` 点）⇒ ReleaseSmall 下同样存在，
   但相对一次 drive 的全部工作属噪声级（OoO 下与相邻指令并行）。**取舍**：省 4 B 常驻内存 > 2 条瞬时 ALU；
   **附带消除** `frame_off ≤ u32` 约束（不再存它），`alloc_size: u32` 的长度上限仍在
 - **用户可见性**：`alloc_align` 是头保留字段（用户禁写）；`tests/spawn-align-request.zig` 改读它并现算偏移
@@ -184,19 +184,19 @@ pub const ZTaskContext = struct {
 
 ```zig
 Frame(f) = {
-    pc,        // 程序计数器：**稠密序号**（0 = 入口；k+1 = 第 k 个挂起点，序 = `plan.sites` 顺序 ✓）
-               // **位宽自适应**：按站点数取 u8/u16/u32（见 §3.1）；首入 = 0；
-               // @yield/站结果就绪时写常量（一条 store），
+    pc,        // 程序计数器：**稠密序号**（0 = 入口；k+1 = 第 k 个挂起点，序 = `suspend_sites` 顺序 ✓）
+               // **位宽自适应**：按挂起点数取 u8/u16/u32（见 §3.1）；首入 = 0；
+               // @yield/调用结果就绪时写常量（一条 store），
                // 全程无分支：入口恒 `switch(pc)`（无 blockaddress、无 indirectbr ✓）
     params,    // user params 槽（首入一次性 store）
     locals,    // body 需要稳定槽位身份的局部存储（**按需**：栈层成立就不进这里，见 §3.1）：
                // 环回携带的循环 switch 操作数、值容器/block 结果、未得栈籍的 alloc 局部、
-               // 站结果、`@yield` 的 resume 值
+               // 调用结果、`@yield` 的 resume 值
     spills,    // 溢出槽（**按需**：同段留寄存器的值不进这里）：值溢出、环回跨越；
-               // 站结果**不在**本组（走 `locals`）；组秩在 `locals` 之后
+               // 调用结果**不在**本组（走 `locals`）；组秩在 `locals` 之后
     child,     // z_call 子帧逻辑 union 单槽（帧内联，无动态分配；当年旧案：单字段 =
                // max child frame（按 `abiSize` 取最大，**等大保留先者** ⇒ 选择与候选顺序无关），
-               // 槽的声明对齐取所有候选 `abiAlignment` 的最大；站点内 bitcast 到各自 callee
+               // 槽的声明对齐取所有候选 `abiAlignment` 的最大；调用点内 bitcast 到各自 callee
                // 帧型（LLVM 零指令）；顺序 z_call 同时至多一子活跃；对齐 z_task `_z_subtask_u`）
 };
 // 无 result 字段！结果由发起者提供的 result 指针承接（见 §5.2 与 result 指针模型条）
@@ -206,13 +206,13 @@ Frame(f) = {
 
 **提升判据（“按需提升”的可执行口径）**：`alloc` 仅在下列六条**全部不成立**时留在**栈**上，否则进帧 ——
 ① 该局部不属于任何段（`no_segment`）；② 读它的指令与它同段（否则 `different_segment`）；③ 无读被环回携带
-（`loop_carried`）；④ 每次读都是普通访问（否则 `use_shape`）；⑤ 它不作为站点实参交给子任务（`station_arg`）；
+（`loop_carried`）；④ 每次读都是普通访问（否则 `use_shape`）；⑤ 它不作为调用实参交给子任务（`call_arg`）；
 ⑥ 走查对该指令的枚举没有漏参考（`missed_ref`，属**内部不变量破** ⇒ 一律进帧并报 `log.err`）。
 **语义边界**：局部进帧是**跨挂起存活的必然**，不是“分析尚未完成”；栈局部只在“其地址不跨挂起”时可证。
 
 **帧版式不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后按 `params → locals → spills → child` **组秩递增**
-（`FrameLayout.audit` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
-`pc` 位宽自适应（按站点数取 u8/u16/u32）；帧起始偏移 = `alignForward(@sizeOf(@Task()), alloc_align)`、对齐 = `frame_align(f)`。
+（`assertLayout` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
+`pc` 位宽自适应（按挂起点数取 u8/u16/u32）；帧起始偏移 = `alignForward(@sizeOf(@Task()), alloc_align)`、对齐 = `frame_align(f)`。
 
 **成本上界（实测，2026-09-22）**：全量 497 例 / 895 帧 ⇒ 均帧 **15.2 B**（组和 11.9 + padding 3.3）；
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，
@@ -226,7 +226,7 @@ Frame(f) = {
   lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store）
 - 入口 dispatch：**恒稠密 `switch(frame.pc)`**（无首入分支、零特殊技巧；`blockaddress` 与
   `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/tools/check-dispatch-shape.py`）；
-  pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/站结果就绪后 = 该恢复点的稠密序号
+  pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/调用结果就绪后 = 该恢复点的稠密序号
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
   门卫合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
   静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：伪指令未载 safety 位，真需时再加）
@@ -325,7 +325,7 @@ Frame(f) = {
 
 #### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = 恢复点偏移（&&label − &&base，actor 内计算）
-2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 站点）
+2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 点）
 3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值**（**不切 tag**：`.resuming` 存留整个 drive，见 §6.5）→ 继续执行
 
 #### 5.4 @resume(t, arg)
@@ -357,7 +357,7 @@ Frame(f) = {
 6. **取消路径上的结果槽语义（统一口径：root 与嵌套 callee 一致）**：
    - callee 的 `return` **确实会写入**发起者提供的 result 指针——root/spawn 情形 = `&task.state.done` payload，
      `z_call` 情形 = **caller 槽**（可能是 caller 的原生局部量，也可能是 caller 帧里的 spill 槽位）；
-   - 但回卷**不读取、不消费、也不对它跑任何 defer** ✗ —— caller 在站点 done 路上即被切断 ⇒ 该槽成为
+   - 但回卷**不读取、不消费、也不对它跑任何 defer** ✗ —— caller 在调用点 done 路上即被切断 ⇒ 该槽成为
      “写了没人看”的值；root 情形再由终局 tag `.canceled` 使其不可达 ✓（`.canceled` 与 `.done` 互斥 ⇒
      payload 永不成为可观察结果 ✓）；
    - ⇒ **root actor 与嵌套 callee 的语义模型完全一致** ✓：结果被丢弃是**设计如此** ✓，而协作是全部前提 ✓。

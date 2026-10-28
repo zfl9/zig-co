@@ -96,7 +96,7 @@ VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
 # arms use. A member read is only comparable when both sides read the same receiver.
 LIVE_RECEIVERS = ("instructions.items(.data)", "inst_datas", "inst_data", "inst.data")
 # The walker methods a covering arm calls. A skip arm calls none of them.
-WALKER_METHODS = ("memberOperands", "extra", "slot", "visitStationArgs", "writableRef", "writableExtra")
+WALKER_METHODS = ("memberOperands", "extra", "slot", "visitCallArgs", "writableRef", "writableExtra")
 # Upstream helpers whose body the arm's meaning depends on: an arm that calls one of these
 # reads whatever the helper reads, so the gate follows the call into the helper body.
 HELPER_PREFIXES = ("analyzeInst", "unwrapShuffle", "unwrapSwitch")

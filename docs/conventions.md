@@ -287,7 +287,7 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
    实现各答一遍并逐项比对）”，不写 `oracle`；写“基线快照”不写 `golden`；写“跑套件的脚本”不写
    `harness`）。“中文＋英文行话”的生造混合词（如 `差分 oracle`）尤其要避免：它和代号一样，
    读者查不到、含义只在下笔人脑子里。**例外**：术语表收录的项目自有术语保留英文原形
-   （pass / spill / station / pseudo-instruction 等）。自检时连云一起 grep
+   （pass / spill / pseudo-instruction 等）。自检时连云一起 grep
    （`grep -niE '\b(oracle|golden|harness)\b' <新写文件>`）。
 9. **禁事故序号**：不写 `坑 14` / `pit 14` / `bug #7` 这类事故编号。编号只对维护计数器的人有意义，
    后来的人解码不了；而计数器的那张清单本身就是 git 保管的历史。按事故的样子引用它

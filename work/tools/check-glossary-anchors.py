@@ -5,7 +5,7 @@ The glossary promises that every entry points at a function or constant a reader
 Refactors rename and delete those symbols, and the table then lies silently: a reader follows an
 anchor, finds nothing, and loses trust in the whole table. This tool extracts every backticked
 token from the glossary, discards the ones that are not code anchors (retired decision and
-slice labels, R_-prefixed station notation), and checks the rest against the pass sources. A
+slice labels, R_-prefixed resume notation), and checks the rest against the pass sources. A
 dotted token is checked by its last segment, so `Sema.zGetTaskInfo` looks for zGetTaskInfo.
 
 The check is deliberately one-directional: it reports anchors that no longer exist, never a source
@@ -42,7 +42,7 @@ DEFAULT_SOURCES = (
 )
 
 # Tokens that are labels or notation rather than symbols: retired decision or slice ids,
-# and the R_-prefixed station-label notation the prose uses.
+# and the R_-prefixed resume-label notation the prose uses.
 LABEL = re.compile(r"^[A-Z][A-Za-z]?[0-9][A-Za-z]?$")
 NOTATION = re.compile(r"^R_[A-Za-z]+$")
 TOKEN = re.compile(r"`([A-Za-z_][A-Za-z0-9_.]*)`")

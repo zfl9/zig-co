@@ -33,7 +33,7 @@ DEMOTE_RE = re.compile(r"alloc demote: reason=(\w+)")
 # The on-demand spill ratio. A definition whose uses all stay in its own segment never gets a
 # frame slot, so the gap between the two numbers is what the linear test keeps in registers.
 SPILL_RE = re.compile(r"spill promotion: defs=(\d+) slots=(\d+)")
-# The same question for the local group: station results, containers, allocs, resume values and
+# The same question for the local group: call results, containers, allocs, resume values and
 # loop-switch operands that asked for a slot against the ones that took one. The gap is what the
 # delivery ladder kept on the stack or delivered in place.
 LOCAL_RE = re.compile(
@@ -179,7 +179,7 @@ def main() -> int:
             sys.exit(f"local census: {local_slots} slot(s) over {local_defs} candidate(s)")
         off_frame = local_defs - local_slots
         share = 100 * local_slots / local_defs
-        print("\nlocal placement (station results, containers, allocs, resume values, switch operands):")
+        print("\nlocal placement (call results, containers, allocs, resume values, switch operands):")
         print(f"{'candidates':>12} {local_defs:>8}")
         print(f"{'slots':>12} {local_slots:>8} ({share:.1f}% of candidates)")
         print(f"{'off frame':>12} {off_frame:>8} ({100 - share:.1f}%)")

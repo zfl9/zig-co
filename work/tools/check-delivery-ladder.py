@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check that the delivery tiers stay reachable, for station results, container slots and yield values.
+"""Check that the delivery tiers stay reachable, for call results, container slots and yield values.
 
-The emitter picks one of three tiers per station result: the value passes straight through when the
+The emitter picks one of three tiers per call result: the value passes straight through when the
 consumer is the single delivery shape, it is held in an entry-block slot when every read stays inside
 the run that produces it, and it goes into the frame only when a read crosses a suspension. A value
 container's slot takes the same ladder, with the container's own writes and reads deciding, and so does
@@ -14,7 +14,7 @@ existing. Which tier a program reached is only visible in a run,
 so this gate reads the census the lowering prints and fails when a tier reports no slot.
 
 Three pins carry it, one per ladder, and all run in a single engine invocation because the keyword
-filter matches any of the names: `tests/zcall-result-three-tier.zig` claims all three station tiers,
+filter matches any of the names: `tests/zcall-result-three-tier.zig` claims all three call-result tiers,
 `tests/value-block-slot-ladder.zig` claims both container tiers, and `tests/yield-slot-ladder.zig` claims
 both yield tiers together with the loop shapes that make the tier decision dangerous (a value written
 and read inside one iteration is safe, a read that crosses the iteration's second yield is not). The
@@ -42,11 +42,11 @@ from pathlib import Path
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
 CASES = ("zcall-result-three-tier", "value-block-slot-ladder", "yield-slot-ladder")
 RUN_ROOT = "work/log/gate-delivery-ladder"
-STATION_TIERS = ("direct", "stack", "frame")
+CALL_RESULT_TIERS = ("direct", "stack", "frame")
 BLOCK_TIERS = ("stack", "frame")
 YIELD_TIERS = ("direct", "frame")
-STATION_CENSUS = re.compile(
-    r"station delivery: direct=(\d+) stack=(\d+) frame=(\d+)"
+CALL_RESULT_CENSUS = re.compile(
+    r"call result delivery: direct=(\d+) stack=(\d+) frame=(\d+)"
     r" stack_bytes=(\d+) frame_bytes=(\d+)"
 )
 BLOCK_CENSUS = re.compile(r"value block slot: stack=(\d+) frame=(\d+)")
@@ -94,7 +94,7 @@ def main() -> int:
     run_dir = run_pins()
     gaps: list[str] = []
     for case, pattern, names in (
-        (CASES[0], STATION_CENSUS, STATION_TIERS),
+        (CASES[0], CALL_RESULT_CENSUS, CALL_RESULT_TIERS),
         (CASES[1], BLOCK_CENSUS, BLOCK_TIERS),
         (CASES[2], YIELD_CENSUS, YIELD_TIERS),
     ):

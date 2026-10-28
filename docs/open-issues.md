@@ -45,7 +45,7 @@
 ### 诚实边界（原路线图，已退役）
 
 * 曾有两处被写错的“缺口”，已改正：① `yield` 之后的尾巴**不是缺口**（leaf 协作式、comp 强制回卷 ⇒ 规格如此）；
-  ② loop/if/switch 内站点**早已被守卫**（关卡无条件，且已有 pin 覆盖）。
+  ② loop/if/switch 内挂起点**早已被守卫**（关卡无条件，且已有 pin 覆盖）。
 * 版本串/指纹只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据，不拿指纹对账）。
 
 ---
@@ -84,14 +84,14 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 问题 | 判词（一句话） | 回归钉 |
 |---|---|---|
 | z_fn 推断错误集 | 运行时实例逐位同显式泛型（ActorRet 机器返回），每实例另立 analysis-only 影子（用户 payload）经上游原生路径解析该集，双键注册同一 EU；`Air.typeOf(.call)` 动态派生 ⇒ 实例必须是机器类型 | `tests/zfn-inferred-errset-{comptime-type,anytype,comptime-errpath}-cross.zig`；原 reject 双实例同 Result 写法按 payload-exact 语义不可满足，已删 |
-| 条件站族 | 旧识别器随旧发射器全删，问题自行消解，**无需实施** | `tests/zcall-arm-family.zig` |
+| 条件恢复点族 | 旧识别器随旧发射器全删，问题自行消解，**无需实施** | `tests/zcall-arm-family.zig` |
 | `@shuffle` / `@splat` 跨挂起 | walker 弃权是安全网；槽指针按自然对齐后整类收口 | `tests/vector-shuffle-splat.zig`、`tests/shuffle-const-bound.zig` |
 | 非标量值跨挂起 | 普通 `optional`/`union`/`struct`/`array`/`vector`/`error_union` 值跨挂起走同一 spill 路 | `tests/erru-*-cross.zig`、`tests/nested-region-aggregate-cross.zig` |
 | `z_resume` 是否受限 | **曾记错并已更正**：禁混用的是 `z_call` ＋ `@yield`，`@resume` 的位置在 spec 里是“任意” ⇒ `@yield` ＋ `@resume` 的体一直在降 | `tests/leaf-drives-tasks.zig`（跨自身挂起持子任务句柄、两次 `@resume`、`@cancel` 读到 `.canceled`） |
 | 用户写 `.entry` | 保留头五字段读放行、写禁；报文按字段点名。已知边界（非漏洞）：经函数参数逃逸的指针、`@memset` 一类绕过 store 的写需要别名分析，前端没有 | `tests-reject/rej-task-head-field-store.zig`、`rej-task-head-whole-store.zig`、`rej-task-state-payload-store.zig` |
 | 递归 z_fn 诊断 | 直接自调用报专用诊断 ⇒ 属**语义性**拒绝，不是 NYI | `tests-reject/rej-zfn-recursive.zig` |
 | `switch ... continue :label` | 真支持：`loop_switch_br` 降成可降级容器，操作数进帧槽，头部分派 `load 槽 → switch_br`，`switch_dispatch` 存槽回跳；槽随帧存续 | `tests/switch-continue-*.zig` 全族 |
-| 宽分派形状悬崖 | `checkLowered` 的 `max_bodies = 1024` 被"每站一臂"的合法宽度命中；它不是工作量上界而是**形状悬崖**，走查本就线性 ⇒ **删上界**。凡再遇到"内部上界把合法宽度/深度读成形状"的写法，按本条办：删上界，或换成语义判据，并补回归钉 | `tests/many-stations-wide-dispatch.zig`（`inline for` 展开 1100 站，跑对 `done=8`） |
+| 宽分派形状悬崖 | `checkLowered` 的 `max_bodies = 1024` 被"每个挂起点一臂"的合法宽度命中；它不是工作量上界而是**形状悬崖**，走查本就线性 ⇒ **删上界**。凡再遇到"内部上界把合法宽度/深度读成形状"的写法，按本条办：删上界，或换成语义判据，并补回归钉 | `tests/many-stations-wide-dispatch.zig`（`inline for` 展开 1100 个挂起点，跑对 `done=8`） |
 
 ### 2.1 现行否决与重开判据
 

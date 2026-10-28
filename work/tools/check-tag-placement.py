@@ -34,7 +34,7 @@ TAG = re.compile(r"\.@?\"?([A-Za-z_]\w*)\"?")
 # reason beyond "container" and "not a register value": the decision is per instruction rather than
 # per tag. Each entry names why, so the list cannot grow without someone saying what the arm does.
 EXCEPTIONS = {
-    # A store whose value a station already delivered into that destination carries no code, so the
+    # A store whose value a call site already delivered into that destination carries no code, so the
     # arm asks `dropped_store` per instruction instead of treating the tag uniformly.
     "store": "per-instruction `dropped_store` check",
     "store_safe": "per-instruction `dropped_store` check",

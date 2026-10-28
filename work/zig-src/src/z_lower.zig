@@ -17,7 +17,7 @@
 //   AIR reader, setters and rejection gates
 //   Pass entry, frame layout and prologue
 //   Child call and union helpers
-//   Station decoding (CallSite)
+//   Call site decoding (CallSite)
 //   Operand walker: find, replace, verify
 //   Self-verification asserts
 //   Body survey and its index tables
@@ -1040,7 +1040,7 @@ fn pcSlotType(site_count: usize) Type {
 /// the group positions, so the position arithmetic lives here once instead of at every
 /// construction site.
 ///
-/// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because the station
+/// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because the call site
 /// addresses them by position (`1 + arg_pos`), so those two are pinned; every group after them is
 /// reached through a recorded field index, so their order is free. What is left reads as identity,
 /// inputs, the body's own locals, the parking slots the pass adds for values that cross a
@@ -1110,7 +1110,7 @@ const FrameLayout = struct {
     }
 
     /// Append a slot to the locals group: storage the body itself names (a local that cannot stay on
-    /// the stack, a station result slot, a yield result slot).
+    /// the stack, a call result slot, a yield result slot).
     fn appendLocal(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
         self.advance(2);
         if (!self.has_locals) {
@@ -1491,7 +1491,7 @@ pub fn zLowerFnBody(
     // shape used to fall through every route -- unclaimed, it registered no frame type and failed
     // later as whatever touched it first (a spawn named its own site, as `z_call ... spawn_shape`,
     // pointing away from the declaration that is actually misshapen). The emitter carries a body with
-    // no station (a spawn-only actor is one), so the shape is admitted rather than declined.
+    // no call site (a spawn-only actor is one), so the shape is admitted rather than declined.
     //
     // A z_fn body's `@spawn` sites belong to phase two, between its layout and its emission: a site
     // sizes the child's task allocation from the child frame and types its prologue from it, so it
@@ -1867,12 +1867,12 @@ fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
     return ty;
 }
 
-// ==== Station decoding (CallSite) ====
+// ==== Call site decoding (CallSite) ====
 
 /// The `z_call` pseudo-instructions that a `@spawn` owns. The front end adds one per spawn to
 /// carry the child's argument table, and the spawn expansion replaces it with the child's entry
-/// call. It is not a station: it has no continuation of its own, delivers no result through the
-/// station slot, and surrounds no suspension -- so every walk that enumerates stations skips it, or
+/// call. It is not a suspend point: it has no continuation of its own, delivers no result through the
+/// call result slot, and surrounds no suspension -- so every walk that enumerates suspend points skips it, or
 /// the layout would reserve a pc entry, a segment and a slot for a site the emitted body no longer
 /// has.
 const SpawnCalls = struct {
@@ -1910,11 +1910,11 @@ const SpawnCalls = struct {
     }
 };
 
-/// Decode one station's pseudo-instruction into a survey site (the callee/arity/frame rules the
+/// Decode one call site's pseudo-instruction into a survey site (the callee/arity/frame rules the
 /// top-level scan enforces; null = out of scope). Shared by the top-level scan and the
-/// catch-join admission so both admit exactly the same stations. The callee-body query
+/// catch-join admission so both admit exactly the same call sites. The callee-body query
 /// is the upstream read the scan already performs; miss paths append no AIR.
-fn decodeStationSite(
+fn decodeCallSite(
     pt: Zcu.PerThread,
     sema_mut: *Sema,
     pseudo: Air.Inst.Index,
@@ -1957,22 +1957,22 @@ fn decodeStationSite(
         site.args.deinit(gpa);
         site.param_tys.deinit(gpa);
     }
-    // A station's child frame is embedded in this frame, so the child has to be lowered before the
+    // A call site's child frame is embedded in this frame, so the child has to be lowered before the
     // slot can be sized. `is_analyzed` makes this return for a callee that is already being
     // analyzed, which means the request is re-entrant: the callee is a body further up this thread's
-    // own analysis stack, so the edges leading here are stations and the callee closes a `z_call`
+    // own analysis stack, so the edges leading here are call sites and the callee closes a `z_call`
     // ring. Sema rejects that ring at the call that closes it, and the miss below is the honest
     // answer for it -- a ring has no bottom whose frame could be published. Analysis is
     // single-threaded, so "already analyzed" never means "being lowered on another thread".
     // The wait runs with the mutex free (its own contract), so it is taken again for the lookup.
     pt.ensureFuncBodyUpToDate(interned_index) catch {
-        log.debug("decline step=station-ensure", .{});
+        log.debug("decline step=call-ensure", .{});
         return null;
     };
     // z-pass: a callee with an inferred error set reports its union unresolved; the body
     // was just ensured above, so the resolved memo must exist (miss = decline, not guess). The
     // resolved union is not written back: `CallSite.child_result_ty` is the pseudo-instruction's own type,
-    // the type identity every AIR use of the station was built against, and the delivery tiers
+    // the type identity every AIR use of the call site was built against, and the delivery tiers
     // keep the pre-resolution form (an inferred-error-set callee delivers through its slot).
     if (try resolveIesUnion(pt, child_result_ty) == null) {
         log.debug("decline step=ies-unresolved", .{});
@@ -2005,7 +2005,7 @@ fn decodeStationSite(
     return site;
 }
 
-/// One admitted `z_call` station as the survey sees it: the callee ref, the user arguments
+/// One admitted `z_call` call-site record as the survey sees it: the callee ref, the user arguments
 /// together with their parameter types (both lists carry the user prefix; the hidden trailing
 /// parameters are dropped at decode, so argument i pairs with `param_tys[i]` by construction), the
 /// child frame type and the child's user result type. A child frame is persistent and the child
@@ -2015,8 +2015,8 @@ const CallSite = struct {
     args: std.ArrayListUnmanaged(Air.Inst.Ref),
     param_tys: std.ArrayListUnmanaged(InternPool.Index),
     child_ty: Type,
-    /// Child user R (the pseudo-instruction's result type; void = void child). A non-void station's
-    /// result is delivered through a slot the frame carries (see station_slot).
+    /// Child user R (the pseudo-instruction's result type; void = void child). A non-void call site's
+    /// result is delivered through a slot the frame carries (see call_result_slot).
     child_result_ty: Type,
 };
 
@@ -2231,7 +2231,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // `.none` whenever the context declares `init` (the pass builds the field by calling
                 // `init_fn`, not from a value), so `.none` must stay a legal input here. The trailing
                 // init arguments are references as well, and the layout walk runs before the spawn
-                // expansion: a local or a station result handed to a child that way has to be visible
+                // expansion: a local or a call result handed to a child that way has to be visible
                 // to the promotion and spill analyses, or a value read across a suspension would be
                 // demoted to stack storage that does not survive it.
                 .z_spawn => {
@@ -2285,8 +2285,8 @@ fn Walker(comptime SemaPtr: type) type {
         /// reaches its arguments, and the pseudo-instruction stands in for it without duplicating a ref
         /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
         /// own payload: the pseudo's payload holds an index, not the operands, so a scan that has to
-        /// see the station's arguments asks for them here (`walkUser`).
-        fn visitStationArgs(walker: *Self, pseudo: Air.Inst.Index, ctx: VisitContext) VisitResult {
+        /// see the call site's arguments asks for them here (`walkUser`).
+        fn visitCallArgs(walker: *Self, pseudo: Air.Inst.Index, ctx: VisitContext) VisitResult {
             const tags = walker.sema.air_instructions.items(.tag);
             if (tags[@intFromEnum(pseudo)] != .@"z_call") return .{ .ok = true, .found = false };
             const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(pseudo)].ty_pl.payload;
@@ -2590,7 +2590,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // z_call = Call{args_len} payload + one trailing word, which is the inner `.call`'s
                 // instruction index (an `Index`, not a `Ref`): Sema cuts that call out of the block
                 // flow, so no body owns it and callee + args stay in its own argument table, walked by
-                // `visitStationArgs` right after this arm returns. The pseudo-instruction owns no
+                // `visitCallArgs` right after this arm returns. The pseudo-instruction owns no
                 // operand of its own here.
                 .@"z_call" => return .{ .ok = true, .found = false },
                 // z_spawn = ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len} plus
@@ -2972,7 +2972,7 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!bool {
     // for-range would snapshot the initial length). Nothing bounds how many bodies it collects:
     // bodies nest, so each one is appended once and the walk stays linear in the AIR it scans.
     // A width bound here would be a shape check in disguise -- an emitted entry dispatch carries
-    // one arm per station, so a body with thousands of stations, all legal, would be declined.
+    // one arm per suspend point, so a body with thousands of suspend points, all legal, would be declined.
     while (body_idx < bodies.items.len) : (body_idx += 1) {
         for (bodies.items[body_idx]) |inst| {
             if (@intFromEnum(inst) >= tags.len) {
@@ -4246,7 +4246,7 @@ fn locatePseudoRec(
     depth: usize,
 ) ?PseudoLoc {
     // Reach has to match the search that handed over the target (findUnskippedRec): a pseudo
-    // admitted there but not locatable here declines a station the emitter would have carried,
+    // admitted there but not locatable here declines a suspend point the emitter would have carried,
     // which looks like a missing shape rather than a depth cap.
     if (depth > max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
@@ -4967,7 +4967,7 @@ const SpawnSite = struct {
 /// idempotently when the callee is already analyzed. A site whose callee is still being lowered
 /// further up this thread's stack reads the frame the caller published before expanding, which is
 /// what makes a spawn cycle lowerable; a miss after the ensure below therefore means either a ring
-/// of stations (only stations can ask for a frame that is not published yet, since this site runs
+/// of call sites (only call sites can ask for a frame that is not published yet, since this site runs
 /// after its own is) or a callee whose analysis failed -- both leave the compilation failing before
 /// this site matters.
 ///
@@ -4980,7 +4980,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     if (zcu.z_frame_ty_of.get(callee)) |owner_frame_ty| return Type.fromInterned(owner_frame_ty);
-    // Sema refuses a spawn target that is not a function value, and the station decoder guards the
+    // Sema refuses a spawn target that is not a function value, and the call-site decoder guards the
     // same unpack; keeping the guard local means a future non-function callee declines instead of
     // reading the wrong union field.
     const callee_key = ip.indexToKey(callee);
@@ -5411,7 +5411,7 @@ fn emitSpawnResultOperand(
 /// which is what proves the published frame still fits: the frame is not rebuilt (a caller already
 /// sized a task from it), and each tag kept out -- `.alloc` (local slot), a value-carrying
 /// `.block`/`.loop`/`.dbg_inline_block` (container slot), `.z_yield` (resume slot), `.loop_switch_br`
-/// (operand slot), `.ret_ptr` (result location), `.z_call` (station table) -- would ask for storage
+/// (operand slot), `.ret_ptr` (result location), `.z_call` (call-site table) -- would ask for storage
 /// the frame does not have. Adding a tag here is therefore a promise that it feeds no frame input.
 fn spawnExpansionTag(sema: *const Sema, inst: Air.Inst.Index) bool {
     return switch (tagOf(sema, inst)) {
@@ -5958,7 +5958,7 @@ fn containerTag(tag: Air.Inst.Tag) bool {
 /// build when upstream adds a tag, so a new one cannot fall into this answer unnoticed. Side-effect
 /// tags that define nothing (`store`, the memory and atomic stores, `prefetch`) are in this class
 /// too. Nothing names their result, so the user index answers "no use" and no slot is planned; if
-/// one ever did, the emitted-body walk would refuse the body rather than let a read cross a station
+/// one ever did, the emitted-body walk would refuse the body rather than let a read cross a suspend point
 /// without a definition. They are not listed above because a set there earns its place by making a
 /// decision explicit.
 fn registerValue(tag: Air.Inst.Tag) bool {
@@ -6009,12 +6009,12 @@ const OrderWalk = struct {
     /// What a lowered try put in its place, so the walk orders the pair rather than the try.
     try_lowered: *const std.AutoHashMapUnmanaged(Air.Inst.Index, TryLowered),
     /// The spawn-owned `z_call` table: such an instruction takes a position and a segment of its
-    /// own, but it is not a station, so it does not start one.
+    /// own, but it is not a suspend point, so it does not start one.
     spawn_calls: *const SpawnCalls,
     order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Station instructions in emission order; segment numbers index this list.
-    stations: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Suspend segment of an instruction: the number of stations strictly before it. Both order
+    /// Suspend-point instructions in emission order; segment numbers index this list.
+    suspend_points: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Suspend segment of an instruction: the number of suspend points strictly before it. Both order
     /// tables are dense over the instruction range as it stood when the walks began, so an
     /// instruction appended later (the emitter's own loads and stores) answers absence.
     seg_of: InstTable = .{},
@@ -6030,7 +6030,7 @@ const OrderWalk = struct {
 
     fn deinit(self: *OrderWalk) void {
         self.order.deinit(self.gpa);
-        self.stations.deinit(self.gpa);
+        self.suspend_points.deinit(self.gpa);
         self.seg_of.deinit(self.gpa);
         self.pos_of.deinit(self.gpa);
         self.users.deinit(self.gpa);
@@ -6051,7 +6051,7 @@ const OrderWalk = struct {
     }
 
     fn record(self: *OrderWalk, inst: Air.Inst.Index) Zcu.SemaError!void {
-        self.seg_of.set(inst, @intCast(self.stations.items.len));
+        self.seg_of.set(inst, @intCast(self.suspend_points.items.len));
         self.pos_of.set(inst, @intCast(self.order.items.len));
         try self.order.append(self.gpa, inst);
     }
@@ -6063,14 +6063,14 @@ const OrderWalk = struct {
             switch (tagOf(self.sema, inst)) {
                 .z_yield => {
                     try self.record(inst);
-                    try self.stations.append(self.gpa, inst);
+                    try self.suspend_points.append(self.gpa, inst);
                 },
                 .@"z_call" => {
                     // A spawn's argument table is replaced by the child's entry call before the
                     // emitter runs, and nothing suspends there: it is ordered like an ordinary
                     // member so its arguments keep a position, and it opens no segment.
                     try self.record(inst);
-                    if (!self.spawn_calls.contains(inst)) try self.stations.append(self.gpa, inst);
+                    if (!self.spawn_calls.contains(inst)) try self.suspend_points.append(self.gpa, inst);
                 },
                 .block => {
                     try self.record(inst);
@@ -6115,7 +6115,7 @@ const OrderWalk = struct {
                 .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
                     // The instruction was taken apart, so what the walk orders is the pair that
                     // stands in its place; the error path is a body like any other and the
-                    // stations inside it take their segments in emission order.
+                    // suspend points inside it take their segments in emission order.
                     const lowered = self.try_lowered.get(inst) orelse return false;
                     try self.record(lowered.flag);
                     try self.record(lowered.payload);
@@ -6133,7 +6133,7 @@ const OrderWalk = struct {
 };
 
 /// Count the reads of `def` that the emitter will lay down: every instruction the walk covers
-/// that names it as an operand. The station delivery rules ask this rather than counting delivery
+/// that names it as an operand. The call result delivery rules ask this rather than counting delivery
 /// shapes, because a consumer that is not a delivery shape (a comparison, an arithmetic step)
 /// reads the pseudo where it stands. Null = the shared walker refused an instruction, which means
 /// the caller must decline rather than mis-count.
@@ -6277,7 +6277,7 @@ fn parentBody(survey: *const Survey, body_id: u32) ?u32 {
     return survey.body_of.get(owner);
 }
 
-/// Whether both bodies sit inside one loop body. A station there can run before the next execution
+/// Whether both bodies sit inside one loop body. A suspend point there can run before the next execution
 /// of anything the loop holds, which is the case a statement order cannot express.
 ///
 /// The two loop-ancestor chains are precomputed, so they are compared in lockstep outwards: a chain
@@ -6346,9 +6346,9 @@ fn subjectRedefinedBefore(
     }
 }
 
-/// Whether a station can run between the read and that read's next execution, so the value the
+/// Whether a suspend point can run between the read and that read's next execution, so the value the
 /// storage held before the suspension is read back from storage the suspension has destroyed. Only
-/// a loop can do that: every other edge is forward, so a use that a station follows linearly is
+/// a loop can do that: every other edge is forward, so a use that a suspend point follows linearly is
 /// already covered by the segment comparison this complements. The loop head is written down once,
 /// which is why the linear segments match even though the second iteration runs it after the
 /// suspension.
@@ -6361,29 +6361,29 @@ fn useIsLoopCarried(
     const survey = order_walk.survey;
     const use_body = survey.body_of.get(use_inst) orelse return false;
     const use_pos = order_walk.pos_of.get(use_inst) orelse return false;
-    // The station half answers first because it is a necessary condition: no station that can
+    // The suspend point half answers first because it is a necessary condition: no suspend point that can
     // follow the read in a loop the read shares settles the question as false on its own. What the
     // barrier half costs depends on the subject -- one membership and position comparison for a
     // value, a scan of the read's body members for a local -- and the spill pair loop asks this
     // question body-count squared times.
-    if (!stationRunsAfterUse(order_walk, use_inst)) return false;
+    if (!suspendPointRunsAfterUse(order_walk, use_inst)) return false;
     return !subjectRedefinedBefore(sema, order_walk, subject, use_body, use_pos);
 }
 
-/// The station half of the test above, without the redefinition barrier: a station at or after a read
+/// The suspend point half of the test above, without the redefinition barrier: a suspend point at or after a read
 /// in a loop body the read shares can run between that read and its next execution, because the back
 /// edge re-enters the body. Callers whose slot has no write this pass can name use it directly, which
 /// is the conservative side of the same question -- a re-established value costs frame bytes, while a
 /// missed one is a read of storage the suspension destroyed.
-fn stationRunsAfterUse(order_walk: *const OrderWalk, use_inst: Air.Inst.Index) bool {
+fn suspendPointRunsAfterUse(order_walk: *const OrderWalk, use_inst: Air.Inst.Index) bool {
     const survey = order_walk.survey;
     const use_body = survey.body_of.get(use_inst) orelse return false;
     const use_pos = order_walk.pos_of.get(use_inst) orelse return false;
-    for (order_walk.stations.items) |station| {
-        const station_pos = order_walk.pos_of.get(station) orelse continue;
-        if (station_pos < use_pos) continue;
-        const station_body = survey.body_of.get(station) orelse continue;
-        if (commonLoopBody(survey, use_body, station_body)) return true;
+    for (order_walk.suspend_points.items) |suspend_point| {
+        const suspend_pos = order_walk.pos_of.get(suspend_point) orelse continue;
+        if (suspend_pos < use_pos) continue;
+        const suspend_body = survey.body_of.get(suspend_point) orelse continue;
+        if (commonLoopBody(survey, use_body, suspend_body)) return true;
     }
     return false;
 }
@@ -6456,11 +6456,11 @@ fn spillAnalyze(
     const gpa = sema.gpa;
     const view = airViewOf(sema);
     const ip = &zcu.intern_pool;
-    const station_count: u32 = @intCast(order_walk.stations.items.len);
-    // The placement passes run for containers and stations even when nothing spills, so the index is
+    const suspend_point_count: u32 = @intCast(order_walk.suspend_points.items.len);
+    // The placement passes run for containers and suspend points even when nothing spills, so the index is
     // built (and its walk checked) before the early answer below.
     if (!try buildUsersIndex(sema, order_walk, unreported_ref, &order_walk.users, decline, gpa)) return false;
-    if (station_count == 0) return true;
+    if (suspend_point_count == 0) return true;
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.
     var needs_slot = false;
@@ -6478,7 +6478,7 @@ fn spillAnalyze(
             if (user == def) continue;
             const use_seg = order_walk.seg_of.get(user) orelse continue;
             // A use in a later segment is the linear test. A use the loop carries back to at or
-            // before the station is the one statement order cannot express, and it needs the slot
+            // before the suspend point is the one statement order cannot express, and it needs the slot
             // just the same: the next iteration reads a value the suspension has already taken.
             if (use_seg <= def_seg and
                 !useIsLoopCarried(sema, order_walk, user, .{ .value = def })) continue;
@@ -6525,7 +6525,7 @@ fn spillAnalyze(
 /// the one whose necessity is worth proving.
 const AllocDemote = enum {
     no_segment,
-    station_arg,
+    call_arg,
     visitor,
     /// The operand walk did not enumerate a reference the encoder wrote down, so the local's
     /// isolation could not be proven and the frame keeps it. The hit is an internal invariant
@@ -6564,7 +6564,7 @@ fn allocStaysOnStack(
         log.debug("alloc no segment: side=alloc tag={s}", .{@tagName(tagOf(sema, alloc_inst))});
         return false;
     };
-    // A station copies its operands from `air_extra` into the child frame, so the word search below
+    // A call site copies its operands from `air_extra` into the child frame, so the word search below
     // cannot see them. Handing a local's address to a child is the shape that outlives the segment
     // by definition, so the copies are checked here instead of relying on the owning pseudo's tag.
     {
@@ -6573,7 +6573,7 @@ fn allocStaysOnStack(
             for (site.args.items) |arg_slot| {
                 const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
                 if (arg_idx == alloc_inst) {
-                    demote.* = .station_arg;
+                    demote.* = .call_arg;
                     return false;
                 }
             }
@@ -6628,8 +6628,8 @@ fn allocStaysOnStack(
             if (first == null) first = .different_segment;
             fired.insert(.different_segment);
         }
-        // A use the loop carries back to at or before the station reads the slot after the
-        // suspension, even though no station sits between the two in statement order.
+        // A use the loop carries back to at or before the suspend point reads the slot after the
+        // suspension, even though no suspend point sits between the two in statement order.
         if (useIsLoopCarried(sema, order_walk, user, .{ .local = alloc_inst })) {
             if (first == null) first = .loop_carried;
             fired.insert(.loop_carried);
@@ -6654,16 +6654,16 @@ fn allocStaysOnStack(
 }
 
 /// Whether every read of a pseudo-instruction's result stays in the run that produces it. The
-/// pseudo-instruction is recorded in the segment that ends with it (`seg_of` counts the stations
+/// pseudo-instruction is recorded in the segment that ends with it (`seg_of` counts the suspend points
 /// strictly before an instruction), so the reads that share its run sit in the segment right after
-/// it; a read one station further out has crossed a suspension, and only the frame can hold the
+/// it; a read one suspend point further out has crossed a suspension, and only the frame can hold the
 /// value. Same shape as the local-promotion test above, except that the definition is the
 /// pseudo-instruction itself. Both kinds of pseudo-instruction that carry a result use it: a
-/// station's child writes the result in the run that resumes past the pseudo-instruction, and a
+/// call site's child writes the result in the run that resumes past the pseudo-instruction, and a
 /// yield's rejoin arm copies the task payload into its slot in that same run, so in both cases the
 /// reads are the caller's own uses and no later write reaches the slot. A read the loop carries back
-/// is caught by the station test below: the segment comparison alone cannot see it, because the loop
-/// head is written down once and its second iteration runs after the station the first iteration
+/// is caught by the suspend point test below: the segment comparison alone cannot see it, because the loop
+/// head is written down once and its second iteration runs after the suspend point the first iteration
 /// stopped at.
 fn pseudoReadsStayInRun(
     sema: *Sema,
@@ -6692,7 +6692,7 @@ fn pseudoReadsStayInRun(
         }
         const user_seg = order_walk.seg_of.get(user) orelse return false;
         if (user_seg != run_seg) return false;
-        // A read the loop carries back runs after a station even though it is written down in this
+        // A read the loop carries back runs after a suspend point even though it is written down in this
         // same run, and the pseudo's own earlier execution in that body means the slot write has
         // already happened in the run that reaches this read.
         if (useIsLoopCarried(sema, order_walk, user, .{ .value = pseudo })) {
@@ -6763,12 +6763,12 @@ test "a br names a container through its target or its operand, and nothing else
 /// is written where the container's value is delivered and read by its consumers, so the writes and
 /// the reads all have to share one run. Consumers are the uses the walk reports, but a delivery is
 /// not always one of them, so it is found two other ways: a `br` that names the container, and a
-/// station that hands the child this container's pointer, which records the container as the
+/// call site that hands the child this container's pointer, which records the container as the
 /// pseudo-instruction's target and writes the slot in the run that resumes the body past it. The
 /// segment is not anchored on the container itself: that instruction is the header standing before
 /// the body that breaks out of it, so its own segment is the earliest of the group, and demanding
 /// reads there would refuse slots that stay inside a single later run. A read the loop carries back is
-/// caught by the plain station test, without the redefinition barrier: the delivery is a write this
+/// caught by the plain call-site test, without the redefinition barrier: the delivery is a write this
 /// loop cannot name on its own, and guessing one would be exactly the error the barrier exists to
 /// prevent.
 fn blockStaysOnStack(
@@ -6798,7 +6798,7 @@ fn blockStaysOnStack(
             }
             if (!brNamesContainerLive(sema, user, block_inst)) continue;
         }
-        if (stationRunsAfterUse(order_walk, user)) {
+        if (suspendPointRunsAfterUse(order_walk, user)) {
             log.debug("carried: kind=container user={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(block_inst),
             });
@@ -7377,10 +7377,10 @@ fn planAudit(run: *const PlanRun) ?[]const u8 {
     return null;
 }
 
-/// Where a station's result value lands when it has exactly one consumer and that consumer is a
+/// Where a call result value lands when it has exactly one consumer and that consumer is a
 /// delivery shape: a `ret` reads the function result location, a `br` into a value `block` reads
 /// that block's own frame slot, and a store names its destination directly. Every other consumer
-/// shape (and every multi-consumer station) takes the caller-side slot instead.
+/// shape (and every multi-consumer call site) takes the caller-side slot instead.
 const PseudoTarget = union(enum) {
     result,
     block: Air.Inst.Index,
@@ -7390,7 +7390,7 @@ const PseudoTarget = union(enum) {
     store: Air.Inst.Index,
 };
 
-/// Whether a station result may land in a store's destination instead of through that store.
+/// Whether a call result may land in a store's destination instead of through that store.
 /// The child writes at its `ret`, which is where the store would have written, so the two agree
 /// on what the destination holds and on everything read afterwards. A volatile destination
 /// keeps its store, because its write is an observable event with a programmed position. The
@@ -7427,10 +7427,10 @@ fn directDeliveryOk(
     };
 }
 
-/// Find or replace `def` in `user`, station arguments included. The flat path reads a station's
+/// Find or replace `def` in `user`, call arguments included. The flat path reads a call site's
 /// operands from the call its pseudo-instruction owns, so a value that reaches one has to be
 /// visible here; `visit` alone stops at the pseudo-instruction because it answers for that
-/// instruction's own payload (see `visitStationArgs`), so this walk asks twice.
+/// instruction's own payload (see `visitCallArgs`), so this walk asks twice.
 /// The find-only call sites hand this the read-only walker instance: the walk answers about one
 /// operand slot per instruction and never rewrites one.
 fn walkUser(
@@ -7440,11 +7440,11 @@ fn walkUser(
 ) Zcu.SemaError!@TypeOf(walker.*).VisitResult {
     const direct = try walker.visit(user, ctx);
     if (!direct.ok) return direct;
-    const args = walker.visitStationArgs(user, ctx);
+    const args = walker.visitCallArgs(user, ctx);
     return .{ .ok = args.ok, .found = direct.found or args.found };
 }
 
-/// A station copies its operands into the child frame from the plan, and the emitter reads that
+/// A call site copies its operands into the child frame from the plan, and the emitter reads that
 /// copy, so a rewritten operand has to reach it as well. The copy exists because the live argument
 /// slice points into `air_extra`, which the emitter itself appends to: a slice held across those
 /// appends would dangle. Only the site whose own pseudo the walk just rewrote may take
@@ -7507,7 +7507,7 @@ fn collectBodyTagged(
 // ==== Emitter ====
 
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
-/// bodies inline, `cond_br` arms as branches, stations cut at each pseudo, and `br`/`ret`
+/// bodies inline, `cond_br` arms as branches, suspend points cut at each pseudo, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
 /// slot, rematerialization, a loop back-edge or an error-union container declines; the caller
 /// rolls the body back untouched and fails the compilation with the decline named. `emitBody`
@@ -7535,13 +7535,13 @@ const Emitter = struct {
     /// Terminal label for a suspended actor body (`ActorRet.yielded`). Named after the variant
     /// rather than an exit, because the same word has to fit both terminal labels.
     yield_label: u32,
-    /// Label cursor for the continuation that follows a station inside its own body; these
+    /// Label cursor for the continuation that follows a suspend point inside its own body; these
     /// are local to the flat body and never enter the dispatch table.
     next_label: u32,
     /// The body under construction: instructions in the order this emission lays them down. The
     /// walk appends, and nothing reads it until the finished body is handed back.
     body: std.ArrayListUnmanaged(Air.Inst.Index),
-    /// Station pseudos whose cancel-drain members this emission spliced. The plan's success path
+    /// Call-site pseudos whose cancel-drain members this emission spliced. The plan's success path
     /// compares them against the drains Sema recorded (see the wiring contract there); a drain that
     /// was recorded but never spliced would silently skip the defers live at its site.
     /// A set rather than a list: the only question asked of it is membership, one lookup per
@@ -7553,7 +7553,7 @@ const Emitter = struct {
     /// Head label of each loop switch, opened where the switch stands and jumped back to by its
     /// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
     loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    /// The tables built before the frame: the station map, the values that deliver through a slot,
+    /// The tables built before the frame: the call-site map, the values that deliver through a slot,
     /// and the function-level storage the prologue rewired. Read-only from here on; the owner is
     /// `PlanTables`, and the emitter only asks it questions.
     tables: *const PlanTables,
@@ -7564,7 +7564,7 @@ const Emitter = struct {
     /// definition itself.
     store_by_def: *const StoreByDef,
     /// Loads that bring a parked value back, keyed by the instruction that uses it. A use sits
-    /// on roads that no station continuation dominates, so it reads the slot where it stands.
+    /// on roads that no suspend point continuation dominates, so it reads the slot where it stands.
     loads_by_user: *const LoadsByUser,
 
     fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
@@ -7610,13 +7610,13 @@ const Emitter = struct {
         return .{ .ptr = field_ptr, .needs_append = true };
     }
 
-    /// Pointer a station hands the child for its result: the caller-side frame slot when no
+    /// Pointer a call site hands the child for its result: the caller-side frame slot when no
     /// single delivery shape can carry it, the shape's own location otherwise, and the function
     /// result location by default.
     fn deliveryPtr(self: *Emitter, pseudo: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
-        if (self.layout.station_stack.get(pseudo)) |alloc_idx| return alloc_idx.toRef();
-        if (self.tables.station_slot.get(pseudo)) |slot| {
-            const site = self.tables.call_site_of.get(pseudo) orelse gateFail("station frame slot without a site record");
+        if (self.layout.call_result_stack.get(pseudo)) |alloc_idx| return alloc_idx.toRef();
+        if (self.tables.call_result_slot.get(pseudo)) |slot| {
+            const site = self.tables.call_site_of.get(pseudo) orelse gateFail("call result frame slot without a call-site record");
             const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_result_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
             try self.body.append(self.gpa, slot_ptr);
@@ -7637,7 +7637,7 @@ const Emitter = struct {
         };
     }
 
-    /// The body the survey tabled for one station's cancel drain, or null when the site had no
+    /// The body the survey tabled for one call site's cancel drain, or null when the site had no
     /// live plain defers (the common case: nothing to unwind). The survey keyed the drain bodies
     /// by site exactly as Sema recorded them, so this needs no lock.
     fn drainBodyFor(self: *Emitter, site: Air.Inst.Ref) ?u32 {
@@ -7647,7 +7647,7 @@ const Emitter = struct {
         return null;
     }
 
-    /// The done road of a station checks the task's cancel flag before any of the caller's own
+    /// The done road of a call site checks the task's cancel flag before any of the caller's own
     /// code runs. A pending cancel cuts the rest of this body: without the cut a
     /// cancel-driven resume would run the effectful tail (counter bumps, global stores) that the
     /// request is meant to stop. The cut still owes
@@ -7665,7 +7665,7 @@ const Emitter = struct {
     /// which deliberately has no guard because a yield is where cancellation is cooperative -- the
     /// body reads `canceling` (or the argument the driver stored) and returns, and the defers a body
     /// skips on that road are the agreed cost of not checking. The guard below is therefore
-    /// emitted on every `z_call` station, not on every suspension point.
+    /// emitted on every `z_call` call site, not on every suspension point.
     fn emitCancelGuard(self: *Emitter, pseudo: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
         const task_ty = self.tables.task_ty orelse gateFail("cancel guard without a task type");
         const bool_ref = Air.internedToRef(.bool_type);
@@ -7730,7 +7730,7 @@ const Emitter = struct {
         return true;
     }
 
-    /// Cut one station: first entry zeroes the child's pc slot and writes the parameters, the
+    /// Cut one call site: first entry zeroes the child's pc slot and writes the parameters, the
     /// continuation label is the dynamic resume target, and the call either parks the actor
     /// (yielded) or falls into the done tail. The child writes the shared result location, so
     /// the pseudo needs no load on this side.
@@ -7740,17 +7740,17 @@ const Emitter = struct {
         return Air.internedToRef((try self.pt.intValue(self.base_refs.pc_ty, rank + 1)).toIntern());
     }
 
-    fn emitStation(self: *Emitter, pseudo: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
+    fn emitChildCall(self: *Emitter, pseudo: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
         const site = self.tables.call_site_of.get(pseudo) orelse {
-            self.declineStep("station-site");
+            self.declineStep("call-site");
             return false;
         };
         const continuation_label = self.plan.cont_label.get(pseudo) orelse {
-            self.declineStep("station-cont");
+            self.declineStep("call-cont");
             return false;
         };
         const child_ty = self.child_ty orelse {
-            self.declineStep("station-child");
+            self.declineStep("call-child");
             return false;
         };
         const child_mut_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, child_ty)).toIntern());
@@ -7778,7 +7778,7 @@ const Emitter = struct {
                 z_frame_field_param_base + arg_pos,
             );
             const param_store = try self.writer.appendStore(param_ptr.toRef(), arg_ref);
-            noteAllocStore(self.sema, arg_ref, "station-param");
+            noteAllocStore(self.sema, arg_ref, "call-param");
             try self.body.appendSlice(self.gpa, &.{ param_ptr, param_store });
         }
         // Prologue coverage for the child frame: the program counter and every parameter slot are
@@ -7786,7 +7786,7 @@ const Emitter = struct {
         // label, so the slots it reads back hold the values written on the first drive.
         assertPrologueSeeded(self.sema, self.body.items[setup_begin..], setup_typed.toRef(), .{
             .param_count = site.args.items.len,
-        }, "call station", "child frame");
+        }, "child call", "child frame");
         // The dynamic edge enters at the continuation, so the child frame pointer is derived
         // again on this side of the label instead of borrowing the setup's value.
         try self.emitLabel(continuation_label);
@@ -7806,7 +7806,7 @@ const Emitter = struct {
             null;
         const result_arg: Air.Inst.Ref = if (result_opt) |opt| opt.toRef() else self.base_refs.null_opt;
         // The dynamic edge enters at the continuation, so the call's operands have to be read on
-        // this side of the label: a value defined before the station does not dominate a block
+        // this side of the label: a value defined before the call site does not dominate a block
         // the dispatch jumps into, which is what the flat verifier rejects and what LLVM refuses
         // to compile outright. The setup above wrote every argument into the child frame's
         // parameter slots, so read them back from there -- on a resume that is the first drive's
@@ -7838,7 +7838,7 @@ const Emitter = struct {
         );
         const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
         const resume_rank = self.plan.suspend_ordinal.get(pseudo) orelse {
-            self.declineStep("station-rank");
+            self.declineStep("call-rank");
             return false;
         };
         const pc_value = try self.resumePcRef(resume_rank);
@@ -7860,7 +7860,7 @@ const Emitter = struct {
         self.next_label += 1;
         try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.yield_label, guard_label));
         try self.emitLabel(guard_label);
-        // Unconditional on purpose: every station's done road goes through the guard, which is
+        // Unconditional on purpose: every call site's done road goes through the guard, which is
         // what makes "a body cannot reach its end with the cancel flag set" hold (see the note on
         // emitCancelGuard).
         if (!try self.emitCancelGuard(pseudo, after_label)) return false;
@@ -7913,7 +7913,7 @@ const Emitter = struct {
         }
         var switch_operand = dataOf(self.sema, inst).pl_op.operand;
         if (switch_operand.toIndexAllowNone()) |operand_idx| {
-            // A station result has no register to compare against: it would need a
+            // A call result has no register to compare against: it would need a
             // delivery location of its own first. Everything else arrives as a real
             // value, a read the operand rewrite placed included.
             if (self.tables.call_site_of.contains(operand_idx)) {
@@ -8114,7 +8114,7 @@ const Emitter = struct {
                 .switch_dispatch => {
                     return try self.emitSwitchDispatchArm(inst);
                 },
-                // A store whose value a station already delivered into that destination: the
+                // A store whose value a call site already delivered into that destination: the
                 // child wrote it, so the store itself carries no code.
                 .store, .store_safe => {
                     if (!self.tables.dropped_store.contains(inst)) try self.body.append(self.gpa, inst);
@@ -8246,14 +8246,14 @@ const Emitter = struct {
         return true;
     }
 
-    /// Lay down one call station and the label its continuation starts at.
+    /// Lay down one child call and the label its continuation starts at.
     ///
-    /// The continuation's number is taken here, before the station emits, because the station draws
+    /// The continuation's number is taken here, before the child call emits, because the call site draws
     /// numbers of its own from the same counter while it works.
     fn emitCallArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
         const after_label = self.next_label;
         self.next_label += 1;
-        if (!try self.emitStation(inst, after_label)) return false;
+        if (!try self.emitChildCall(inst, after_label)) return false;
         try self.emitLabel(after_label);
         return true;
     }
@@ -8311,14 +8311,14 @@ const Emitter = struct {
         const br_data = dataOf(self.sema, inst).br;
         const target_block = br_data.block_inst;
         if (self.isValueCarrier(target_block)) {
-            // A station writes the block's slot itself; every other source is a value in hand, so it
-            // is copied into the slot here. A `yield` is a station that writes nothing, so it is
+            // A call site writes the block's slot itself; every other source is a value in hand, so it
+            // is copied into the slot here. A `yield` is a suspend point that writes nothing, so it is
             // left alone as well.
-            const from_station = if (br_data.operand.toIndexAllowNone()) |operand_idx|
+            const from_suspend = if (br_data.operand.toIndexAllowNone()) |operand_idx|
                 self.tables.call_site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield
             else
                 false;
-            if (!from_station) {
+            if (!from_suspend) {
                 const slot = try self.blockPtr(target_block);
                 const store = try self.writer.appendStore(slot.ptr.toRef(), br_data.operand);
                 noteAllocStore(self.sema, br_data.operand, "block-value");
@@ -8350,7 +8350,7 @@ const Emitter = struct {
             // Void result: the driver reads no value.
         } else if (operand.toIndexAllowNone()) |operand_idx| {
             if (self.tables.call_site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield) {
-                // A call wrote the result location directly. A yield is a station too, but one that
+                // A call wrote the result location directly. A yield is a suspend point too, but one that
                 // writes nothing: a yield whose resume value has runtime bits already declined in
                 // the body walk, so a yield reads here only when there are no bits to store.
             } else {
@@ -8391,7 +8391,7 @@ const Emitter = struct {
         };
         if (self.tables.loop_switch_ptr.get(br.block_inst)) |slot_ptr| {
             if (br.operand.toIndexAllowNone()) |operand_idx| {
-                // Same rule as the switch head: a station result still standing here has no
+                // Same rule as the switch head: a call result still standing here has no
                 // register to store, so the read placement would have declined first.
                 if (self.tables.call_site_of.contains(operand_idx)) {
                     self.declineStep("body-walk-dispatch-operand");
@@ -9205,7 +9205,7 @@ fn planBegin(
 
 /// What the frame was built from, captured before a spawn expansion appends anything, so the
 /// rebuild can prove the published frame still fits the body. Three facts are re-derived and compared
-/// (the pc type, the site list, the spill set); the rest of the frame's inputs -- locals, station
+/// (the pc type, the site list, the spill set); the rest of the frame's inputs -- locals, call
 /// results, value containers, resume values, loop-switch operands -- are collected once and never
 /// re-collected, so what keeps them valid is that the expansion appends nothing able to feed one (see
 /// `spawnExpansionTag`). A difference means the body would disagree with the allocation a caller
@@ -9229,7 +9229,7 @@ const LayoutSignature = struct {
     /// read storage the next drive never wrote.
     const StackTiers = struct {
         alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-        station_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
+        call_result_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
         block_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
         yield_direct: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     };
@@ -9274,7 +9274,7 @@ const LayoutSignature = struct {
             ice("spawn expansion changed the program-counter type the frame sized", .{});
         }
         if (!std.mem.eql(Air.Inst.Index, self.suspend_sites, plan.suspend_sites.items)) {
-            ice("spawn expansion changed the station/yield site list the frame sized", .{});
+            ice("spawn expansion changed the call-site/yield site list the frame sized", .{});
         }
         if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
             ice("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
@@ -9314,7 +9314,7 @@ const LayoutSignature = struct {
             const inst_seg = order_walk.seg_of.get(inst) orelse continue;
             for (operands.items) |operand| {
                 const on_stack = tiers.alloc_stack.contains(operand) or
-                    tiers.station_stack.contains(operand) or
+                    tiers.call_result_stack.contains(operand) or
                     tiers.block_stack.contains(operand) or
                     tiers.yield_direct.contains(operand);
                 if (!on_stack) continue;
@@ -9350,9 +9350,9 @@ fn planWalk(run: *PlanRun) Zcu.SemaError!bool {
         return false;
     }
     // A drain body is not reachable from the entry body, so it needs an explicit walk. That walk
-    // is what gives its members their suspend segment -- past every station, which is where the
+    // is what gives its members their suspend segment -- past every suspend point, which is where the
     // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
-    // consumer of a station result. Without it a drain reading the z_call result kept the pseudo
+    // consumer of a call result. Without it a drain reading the z_call result kept the pseudo
     // operand, which nothing defines, and the verify pass declined the body. The walk runs over
     // every body the survey tabled from the first drain on, which is the drains plus the containers
     // inside them.
@@ -9375,7 +9375,7 @@ fn planWalk(run: *PlanRun) Zcu.SemaError!bool {
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
 /// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
 /// under the caller's snapshot, so any decline leaves the AIR as it was.
-/// Everything the layout and the emitter read back after the body has been planned: the station map,
+/// Everything the layout and the emitter read back after the body has been planned: the call-site map,
 /// the values that need a delivery slot, and the function-level storage the prologue rewires. It is
 /// built before the frame because the frame sizes what these tables ask for, and it outlives the
 /// frame because the emitter reads it again when it places the reads.
@@ -9385,18 +9385,18 @@ const PlanTables = struct {
     /// produces it, so the slot need not survive a suspension.
     value_blocks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     block_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    /// Real Task layout of this z_fn, for the cancel guard. A body with no station never reads
-    /// it, so a miss only forbids a station body.
+    /// Real Task layout of this z_fn, for the cancel guard. A body with no call site never reads
+    /// it, so a miss only forbids a call-site body.
     task_ty: ?Type = null,
     /// Pseudos whose result goes through a stack slot the entry zone allocates: their reads stay in
     /// the run that produces the result, so the slot need not survive a suspension.
     pseudo_target: std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget) = .empty,
-    /// Stores a station result already filled, so the walk drops them.
+    /// Stores a call result already filled, so the walk drops them.
     dropped_store: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-    /// Frame slot a station result lands in when no single delivery shape can carry it; the
+    /// Frame slot a call result lands in when no single delivery shape can carry it; the
     /// child writes it and every consumer reads it.
-    station_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    station_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    call_result_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    call_result_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Locals the promotion decision left on the stack: the prologue assigns them no frame slot,
     /// so the body has to lay their `alloc` down for the storage to have a definition.
     alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -9425,8 +9425,8 @@ const PlanTables = struct {
         self.block_slot.deinit(gpa);
         self.pseudo_target.deinit(gpa);
         self.dropped_store.deinit(gpa);
-        self.station_slot.deinit(gpa);
-        self.station_slot_req.deinit(gpa);
+        self.call_result_slot.deinit(gpa);
+        self.call_result_slot_req.deinit(gpa);
         self.alloc_insts.deinit(gpa);
         self.alloc_slot.deinit(gpa);
         self.ret_ptr_insts.deinit(gpa);
@@ -9437,9 +9437,9 @@ const PlanTables = struct {
         self.loop_switch_ptr.deinit(gpa);
     }
 
-    /// What the body holds: every station (decoded once, because the decode can decline), the
+    /// What the body holds: every call site (decoded once, because the decode can decline), the
     /// container values that deliver their result through a slot, and the task layout their cancel
-    /// guards read. The station-result policy lives here too: a single consumer of a delivery shape
+    /// guards read. The call-result policy lives here too: a single consumer of a delivery shape
     /// gets the value written straight into its destination, anything else asks for a slot.
     fn collectSites(
         self: *PlanTables,
@@ -9453,11 +9453,11 @@ const PlanTables = struct {
     ) Zcu.SemaError!bool {
         const zcu = pt.zcu;
         const gpa = sema.gpa;
-        // Decode every station up front: the emitter needs the callee and the argument types, and
+        // Decode every call site up front: the emitter needs the callee and the argument types, and
         // the decode itself can decline. The child result type is the pseudo-instruction's own, not
         // the function's -- a `z_call` may deliver a type the caller's result does not carry
         // (`tests/zcall-child-result-type-free.zig`) -- so the delivery material decides where the
-        // value lands rather than assuming one location for every station.
+        // value lands rather than assuming one location for every call site.
         for (survey.bodies.items, 0..) |_, body_id| {
             const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse {
                 log.debug("decline step=body-members body={d}", .{body_id});
@@ -9467,15 +9467,15 @@ const PlanTables = struct {
             while (member_cursor.next()) |inst| {
                 if (tagOf(sema, inst) != .@"z_call") continue;
                 if (spawn_calls.contains(inst)) continue;
-                const site = try decodeStationSite(pt, sema, inst) orelse {
+                const site = try decodeCallSite(pt, sema, inst) orelse {
                     log.debug("decline step=decode", .{});
                     return false;
                 };
                 try self.call_site_of.put(gpa, inst, site);
             }
         }
-        // A station's done road checks the task's cancel flag, so the flat body needs the real Task
-        // layout: without the registry entry there is no field to read, and an unguarded station
+        // A call site's done road checks the task's cancel flag, so the flat body needs the real Task
+        // layout: without the registry entry there is no field to read, and an unguarded call site
         // would run the caller's effectful tail after a cancel request.
         self.task_ty = zFnTaskType(zcu, func_index);
         // The actor bodies below read the task head directly (cancel flag, state union, frame
@@ -9492,13 +9492,13 @@ const PlanTables = struct {
             log.debug("decline step=task-ty", .{});
             return false;
         }
-        // A station result is a value like any other. When it has exactly one consumer and that
+        // A call result is a value like any other. When it has exactly one consumer and that
         // consumer is a delivery shape, the child writes that location itself and no material is
         // needed. Otherwise the result lands in a caller-side frame slot and every consumer reads
         // the slot back where it stands, which covers any number of consumers and any consumer
         // shape. A result with no runtime bits has nothing to park, so it needs the single consumer
         // the delivery material knows.
-        // Stores a station result already filled, so the walk drops them instead of overwriting the
+        // Stores a call result already filled, so the walk drops them instead of overwriting the
         // delivered value with the register one.
         {
             var pseudo_it = self.call_site_of.keyIterator();
@@ -9557,7 +9557,7 @@ const PlanTables = struct {
                     log.debug("decline step=pseudo-use count={d}", .{uses});
                     return false;
                 }
-                try self.station_slot_req.append(gpa, pseudo.*);
+                try self.call_result_slot_req.append(gpa, pseudo.*);
             }
             for (survey.bodies.items, 0..) |_, body_id| {
                 const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse continue;
@@ -9638,9 +9638,9 @@ fn planTables(run: *PlanRun, result_ty: Type) Zcu.SemaError!?PlanTables {
     return tables;
 }
 
-/// The shared child-frame slot: one child is done before its parent proceeds, so stations never
+/// The shared child-frame slot: one child is done before its parent proceeds, so call sites never
 /// overlap and a single slot serves them all. Its size is the largest child frame and its alignment
-/// the strictest among them; a leaf has no station, so the slot is absent rather than empty.
+/// the strictest among them; a leaf has no call site, so the slot is absent rather than empty.
 const ChildSlot = struct {
     ty: ?Type = null,
     alignment: InternPool.Alignment = .none,
@@ -9658,7 +9658,7 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
 }
 
 /// The frame the emitter addresses, in the group order it depends on (pc, params, locals, spills,
-/// child), plus the values that never need a frame slot at all: a container result or a station
+/// child), plus the values that never need a frame slot at all: a container result or a call
 /// result whose reads all stay in the run that produces it becomes an entry-zone alloca, because
 /// the frame's reason to exist -- surviving a suspension -- does not apply to it. Deciding that and
 /// laying the frame out happen together, since the decision is what asks for the slots.
@@ -9666,7 +9666,7 @@ const Layout = struct {
     frame: FrameLayout = .{},
     frame_ty: Type = undefined,
     alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-    station_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+    call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     block_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     /// Yield resume values read straight out of the task payload. The driver writes the argument
     /// before dispatching, and every read of such a value happens in the run that resumes past the
@@ -9706,7 +9706,7 @@ const Layout = struct {
             const slot = try frame.appendLocal(gpa, operand_ty.toIntern());
             try tables.loop_switch_slot.put(gpa, inst, slot);
         }
-        // A value container takes the same ladder as a station result: writes and reads that share
+        // A value container takes the same ladder as a call result: writes and reads that share
         // one run need no frame space, so the slot becomes an entry-zone alloca instead. The
         // alloca is issued here and appended once, and the reader below takes it as it is.
         {
@@ -9773,7 +9773,7 @@ const Layout = struct {
             }
             try tables.alloc_slot.put(gpa, inst, slot);
         }
-        // Delivery ladder: a station result reaches its consumer directly, or through a stack slot,
+        // Delivery ladder: a call result reaches its consumer directly, or through a stack slot,
         // or through a frame slot. The stack tier is the one whose reads all stay in the run that
         // produces the result: the child writes there and the caller reads there inside one drive,
         // so the frame's reason to exist, surviving a suspension, does not apply. The alloca sits in
@@ -9783,7 +9783,7 @@ const Layout = struct {
         // next call.
         {
             var walker = RefReader{ .sema = sema };
-            for (tables.station_slot_req.items) |pseudo| {
+            for (tables.call_result_slot_req.items) |pseudo| {
                 if (!try pseudoReadsStayInRun(
                     sema,
                     &run.order_walk,
@@ -9794,16 +9794,16 @@ const Layout = struct {
                 const pseudo_site = tables.call_site_of.get(pseudo).?;
                 const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, pseudo_site.child_result_ty));
                 try z_main.append(gpa, alloc_idx);
-                try layout.station_stack.put(gpa, pseudo, alloc_idx);
+                try layout.call_result_stack.put(gpa, pseudo, alloc_idx);
             }
         }
-        for (tables.station_slot_req.items) |pseudo| {
-            if (layout.station_stack.contains(pseudo)) continue;
+        for (tables.call_result_slot_req.items) |pseudo| {
+            if (layout.call_result_stack.contains(pseudo)) continue;
             const pseudo_site = tables.call_site_of.get(pseudo).?;
             const slot = try frame.appendLocal(gpa, pseudo_site.child_result_ty.toIntern());
-            try tables.station_slot.put(gpa, pseudo, slot);
+            try tables.call_result_slot.put(gpa, pseudo, slot);
         }
-        // A yield's resume value takes the same ladder the station results and the container slots
+        // A yield's resume value takes the same ladder the call results and the container slots
         // take. The driver writes the argument into the task's payload before dispatching, so a read
         // that happens before the next suspension reads it in place and needs no slot at all: there
         // the payload is the slot. A read that crosses a further suspension reads a slot in the frame
@@ -9850,7 +9850,7 @@ const Layout = struct {
     fn deinit(self: *Layout, gpa: std.mem.Allocator) void {
         self.frame.deinit(gpa);
         self.alloc_stack.deinit(gpa);
-        self.station_stack.deinit(gpa);
+        self.call_result_stack.deinit(gpa);
         self.block_stack.deinit(gpa);
         self.yield_direct.deinit(gpa);
     }
@@ -9923,27 +9923,27 @@ fn reportTierCensus(
     tables: *const PlanTables,
     layout: *const Layout,
 ) Zcu.SemaError!void {
-    // Delivery census (diagnostic): how each station result reaches its consumer, by tier, and
+    // Delivery census (diagnostic): how each call result reaches its consumer, by tier, and
     // what each tier costs in bytes of the result type. The stack count is the number of results
     // that left the frame, so the two byte counts size what the ladder bought.
     {
         var stack_bytes: u64 = 0;
         var frame_bytes: u64 = 0;
-        for (tables.station_slot_req.items) |pseudo| {
+        for (tables.call_result_slot_req.items) |pseudo| {
             const slot_bytes = try tables.call_site_of.get(pseudo).?.child_result_ty.abiSizeSema(pt);
-            if (layout.station_stack.contains(pseudo)) {
+            if (layout.call_result_stack.contains(pseudo)) {
                 stack_bytes += slot_bytes;
             } else {
                 frame_bytes += slot_bytes;
             }
         }
-        log.debug("station delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-            tables.pseudo_target.count(), layout.station_stack.count(), tables.station_slot.count(), stack_bytes, frame_bytes,
+        log.debug("call result delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+            tables.pseudo_target.count(), layout.call_result_stack.count(), tables.call_result_slot.count(), stack_bytes, frame_bytes,
         });
     }
     // Value-container census (diagnostic): which tier each container slot took, and what each
     // tier costs in bytes of the delivered type. A container whose writes and reads share one
-    // run leaves the frame the way a station result does.
+    // run leaves the frame the way a call result does.
     {
         var stack_bytes: u64 = 0;
         var frame_bytes: u64 = 0;
@@ -9978,22 +9978,22 @@ fn reportTierCensus(
         });
     }
     // Local-slot census (diagnostic): values that asked for a local slot against the ones that took
-    // one, over every tier that can ask (station results, value containers, allocs, resume values,
+    // one, over every tier that can ask (call results, value containers, allocs, resume values,
     // loop-switch operands). The frame table reports the local group's bytes, not how many slots it
     // holds, so this is the denominator a slot-reuse change would be argued from. A tier that keeps
     // its values on the stack contributes candidates but no slots: that difference is the placement
     // working, not a defect.
     {
         const alloc_candidates = tables.alloc_insts.items.len;
-        // A station result is a candidate whether it went out directly (`pseudo_target`) or asked
-        // for a slot (`station_slot_req`, later split into the stack and frame tiers). Counting
+        // A call result is a candidate whether it went out directly (`pseudo_target`) or asked
+        // for a slot (`call_result_slot_req`, later split into the stack and frame tiers). Counting
         // only one of the two maps loses whichever half the body happens to use.
-        const candidates = tables.pseudo_target.count() + tables.station_slot_req.items.len +
+        const candidates = tables.pseudo_target.count() + tables.call_result_slot_req.items.len +
             tables.value_blocks.items.len +
             alloc_candidates +
             tables.yield_slot_req.items.len +
             tables.loop_switch_slot.count();
-        const slots = tables.station_slot.count() +
+        const slots = tables.call_result_slot.count() +
             tables.block_slot.count() +
             (alloc_candidates - layout.alloc_stack.count()) +
             tables.yield_slot.count() +
@@ -10042,7 +10042,7 @@ const StoreByDef = std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index);
 /// redirects, the slots for spilled values and for delivered results, and the reads that consume them.
 /// A spilled definition and a delivered result take the same road (a slot pointer laid down ahead of
 /// the body, a store where the value is defined, a load at every reader); the shapes differ only in
-/// where that slot lives -- a frame field, an alloca-promoted station slot, or the resume payload the
+/// where that slot lives -- a frame field, an alloca-promoted call result slot, or the resume payload the
 /// driver fills -- which is why they share this walker and these tables instead of repeating the
 /// argument list per shape. Everything here mutates the AIR being built, so the struct is built once
 /// the frame is final (the frame decides which slot a value gets) and lives until the emitter reads
@@ -10113,11 +10113,11 @@ const BodyPrologue = struct {
     }
 
     /// Swap every use of `old` for `new` among the body's first `inst_count` instructions, then the
-    /// station argument tables (a copy the emitter reads later, so it needs the same redirect). A
+    /// call argument tables (a copy the emitter reads later, so it needs the same redirect). A
     /// reference still in place afterwards is one the walk did not see, and the body cannot be laid
     /// down with it left behind. `step` names the rewrite in the decline log.
     fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: Air.Inst.Ref, step: []const u8) Zcu.SemaError!bool {
-        // The station tables are not a view of the AIR, so rewriting them first cannot make the walk
+        // The call-site tables are not a view of the AIR, so rewriting them first cannot make the walk
         // below enumerate more (or fewer) references; one order for all three redirects keeps this
         // method the only place either happens.
         {
@@ -10297,23 +10297,23 @@ const BodyPrologue = struct {
         return true;
     }
 
-    /// A station's result lands in the caller-side slot the frame reserved for it, or in the alloca
+    /// A call result lands in the caller-side slot the frame reserved for it, or in the alloca
     /// that serves the single consumer in this run.
-    fn placeStationReads(self: *BodyPrologue) Zcu.SemaError!bool {
-        for (self.tables.station_slot_req.items) |pseudo| {
+    fn placeCallResultReads(self: *BodyPrologue) Zcu.SemaError!bool {
+        for (self.tables.call_result_slot_req.items) |pseudo| {
             const pseudo_site = self.tables.call_site_of.get(pseudo).?;
-            const station_ty = pseudo_site.child_result_ty;
-            const slot_ptr = if (self.layout.station_stack.get(pseudo)) |alloc_idx| alloc_idx else blk: {
+            const call_result_ty = pseudo_site.child_result_ty;
+            const slot_ptr = if (self.layout.call_result_stack.get(pseudo)) |alloc_idx| alloc_idx else blk: {
                 const field_ptr = try self.writer.appendFieldPtr(
-                    Air.internedToRef((try naturalPtrType(self.pt, station_ty)).toIntern()),
+                    Air.internedToRef((try naturalPtrType(self.pt, call_result_ty)).toIntern()),
                     self.frame_ptr_inst.toRef(),
-                    self.tables.station_slot.get(pseudo).?,
+                    self.tables.call_result_slot.get(pseudo).?,
                 );
                 try self.z_main.append(self.gpa, field_ptr);
                 break :blk field_ptr;
             };
-            if (!try self.placeReads(pseudo, station_ty, slot_ptr)) {
-                log.debug("decline step=station-reads", .{});
+            if (!try self.placeReads(pseudo, call_result_ty, slot_ptr)) {
+                log.debug("decline step=call-result-reads", .{});
                 return false;
             }
         }
@@ -10490,7 +10490,7 @@ fn emitPlan(
 
     // ---- Plan layer (read-only) ----
     // A spawn site is still a pseudo-instruction here (a z_fn body expands its sites after this
-    // layout), and the `z_call` it owns is an argument table, not a station: the table tells every
+    // layout), and the `z_call` it owns is an argument table, not a suspend point: the table tells every
     // walk below which pseudo-instructions to skip, so the layout matches the body the emitter
     // lays down once the sites are expanded.
     var run: PlanRun = undefined;
@@ -10539,7 +10539,7 @@ fn emitPlan(
     // rather than a pseudo.
     try lowerTaskPseudo(sema, &run.survey, params.task, gpa);
     // The tables are built before the frame (it sizes what they ask for) and keep filling while the
-    // frame fills the slot maps; the prologue then rewrites the station arguments in place.
+    // frame fills the slot maps; the prologue then rewrites the call arguments in place.
     var tables = (try planTables(&run, result_ty)) orelse return false;
     defer tables.deinit(gpa);
 
@@ -10548,7 +10548,7 @@ fn emitPlan(
     // the frame block: the walk orders a lowered try through the two stand-ins that stand in its
     // place, so they have to be in the AIR before the walks begin. From that append on, nothing
     // reads the body through the view captured at the top; those reads go by index.
-    // A value the walk keeps in a register must not be read across a station: the resume edge
+    // A value the walk keeps in a register must not be read across a suspend point: the resume edge
     // enters at a continuation label that no pre-suspend definition dominates. Deriving the
     // plan from the emission order makes the criterion data flow rather than shape, so a
     // scalar and an aggregate take the same road. Runs before the frame, because the slots it
@@ -10581,7 +10581,7 @@ fn emitPlan(
     // above already grew it, and `@task` was rewritten in place before that. What this half reads it
     // reads by index -- the copied body list and fresh views -- and the writer's appends below are
     // only visible through the latter. An instruction the pass built -- a slot pointer, a stack slot for
-    // a station result -- is laid down by appearing in one of the body lists below.
+    // a call result -- is laid down by appearing in one of the body lists below.
     var writer = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
@@ -10616,7 +10616,7 @@ fn emitPlan(
     // lookup that reaches it cannot be about any other body. The owner-nav key is the template's
     // slot, and every instance of one generic template writes it, so it holds the last instance that
     // published. Readers fall back to it only when the func key missed, which means the callee did
-    // not publish -- and that is either a ring (`decodeStationSite`) or a failed callee, and both
+    // not publish -- and that is either a ring (`decodeCallSite`) or a failed callee, and both
     // decline before the fallback can say something. It is depth, not a second answer.
     {
         zcu.comp.mutex.lock();
@@ -10652,7 +10652,7 @@ fn emitPlan(
             if (!try planWalk(&run)) return false;
             try signature.verify(pt, &run.plan, &run.spill, &run.order_walk, .{
                 .alloc_stack = &layout.alloc_stack,
-                .station_stack = &layout.station_stack,
+                .call_result_stack = &layout.call_result_stack,
                 .block_stack = &layout.block_stack,
                 .yield_direct = &layout.yield_direct,
             });
@@ -10674,7 +10674,7 @@ fn emitPlan(
     const frame_ptr_inst = frame_access.frame_ptr_inst;
     try z_main.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_idx });
     // The result pointer is the shared delivery location; a void body has none, so it emits no
-    // material and its stations hand the child nothing.
+    // material and its call sites hand the child nothing.
     const result_ptr: ?ResultPointer = if (void_result) null else try emitResultPointer(
         pt,
         &writer,
@@ -10713,7 +10713,7 @@ fn emitPlan(
     if (!try prologue.emitSpills()) return false;
     try prologue.emitDispatchSlots(loop_switch_insts.items);
     if (!try prologue.placeContainerReads()) return false;
-    if (!try prologue.placeStationReads()) return false;
+    if (!try prologue.placeCallResultReads()) return false;
     if (!try prologue.placeYieldReads(params.task)) return false;
     // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
     // continuation, in site order, and case k jumps to the k'th entry of that table. planAudit
@@ -10791,7 +10791,7 @@ fn emitPlan(
     log.debug("emit func={} bodies={} sites={}", .{
         @intFromEnum(func_index), run.plan.body_label.items.len, run.plan.suspend_sites.items.len,
     });
-    // Cancel-drain wiring contract: every station whose site recorded a drain must have spliced it
+    // Cancel-drain wiring contract: every call site whose record includes a drain must have spliced it
     // onto its cancel arm. A recorded range no guard consumed would leave the scopes the task had
     // entered unrun while the task still reports `.canceled`, so this aborts rather than declining
     // -- a decline would read as an unsupported shape instead of the bug it is.

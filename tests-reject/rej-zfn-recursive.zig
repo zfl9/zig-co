@@ -3,7 +3,7 @@
 // z_call target's frame, so a self-call makes the frame an infinitely sized recursive type.
 // Sema records the z_call edges between z_fns and reports the cycle at the call that closes
 // it; the pass cannot lower it either (the child frame is embedded in the caller's, so a cycle
-// never publishes one) and declines at the station's frame lookup, which leaves the front-end
+// never publishes one) and declines at the call site's frame lookup, which leaves the front-end
 // diagnostic as the only one the user sees. See
 // tests-reject/rej-zfn-recursive-indirect.zig for the indirect form (it cycles a -> b -> c -> a)
 // and for why an

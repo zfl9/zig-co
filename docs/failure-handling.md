@@ -12,7 +12,7 @@
 | `declineMark(reason)` | 7 | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。 | append 之后的拒绝路径 |
 | `assertAlways(ok, why)` | 18 | 本 pass 自己要守的内部法规，常开断言（调查里的伪指令位置、体句柄）。失败 = 编译器 bug，与输入形状无关。 | 就地，紧挨着那条法规 |
 | `assert*` | 8 | 对本 pass 自己的产出做事后自检（快照 ＋ 回滚套件：3 个函数，`assertLowered` ×1 / `assertChildren` ×3 / `assertEmitOrder` ×4 个调用点）。失败 = 编译器 bug，与输入形状无关。 | 改写之后、Liveness 之前 |
-| `gateFail(why)` | 18 | 改写之后的 fail-fast，用于**门已经保证不可能**的情况。也用在必须有值的表达式位置（`orelse`、`catch`、`else =>`）。每个站点都点名被违反的法规。绝不用于拒绝输入。经 `ice` panic。 | 门之后的装配 |
+| `gateFail(why)` | 18 | 改写之后的 fail-fast，用于**门已经保证不可能**的情况。也用在必须有值的表达式位置（`orelse`、`catch`、`else =>`）。每个失败点都点名被违反的法规。绝不用于拒绝输入。经 `ice` panic。 | 门之后的装配 |
 | `ice(fmt, args)` | 14 | 内部不变量被破坏：编译器对自己程序的陈述互相矛盾，用户写什么都造成不了它。带着被违反的事实 panic。 | 任意位置 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
@@ -105,9 +105,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 
 长期保留（`log.debug`，靠环境变量开）：
 
-- `decline step=<site>` —— 每个拒绝站点一个标签，用名字不用编号。普查靠数这些行，而一个新加的
-  拒绝如果没有标签，正是静默拒绝藏起来的方式。标签会有歧义的站点带后缀
-  （`step=body-walk-<shape>`、`step=emit-verify-<kind>`、`step=station-<kind>`、`step=yield-<kind>`）。
+- `decline step=<site>` —— 每个拒绝点一个标签，用名字不用编号。普查靠数这些行，而一个新加的
+  拒绝如果没有标签，正是静默拒绝藏起来的方式。标签会有歧义的拒绝点带后缀
+  （`step=body-walk-<shape>`、`step=emit-verify-<kind>`、`step=call-<kind>`、`step=yield-<kind>`）。
 - `plan func=...` 与 `emit func=...` —— 每个 z_fn 体各一行，在过滤日志里把一个函数的降级过程括起来。
 - `func {} is_z_fn=... pseudos call=... spawn=... yield=... resume=... cancel=... task=...` ——
   每函数伪指令普查；残留伪指令逃到后端时，这是第一刀。
@@ -117,7 +117,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   （`work/tools/frame-bytes-census.py` 按这个确切形状解析，连组名一起）。
 - `frame padding: pc= params= locals= spills= child= tail=...` —— 每个分组的 padding。
 - `local promotion: defs=... slots=... frame_fields=... bytes=... max_slot=...` —— 每个落成的帧上，
-  申请过 local 槽的值（站结果、值容器、alloc、resume 值、loop-switch 操作数）对上了实际拿到槽的
+  申请过 local 槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）对上了实际拿到槽的
   数量，外加该帧自己的 local 字段数、字节与最大槽号。`frame_fields` 必须等于 `slots`：在计数档位
   之外塞进去的槽，否则会读成"全覆盖"。`bytes - max_slot` 给出槽位复用最多还能省多少的上界。
   `work/tools/frame-bytes-census.py` 聚合这行，两处对不上就退出。
@@ -125,10 +125,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/frame-bytes-census.py` 聚合
   比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
   会把同一个体数两次。
-- `station delivery: direct=... stack=... frame=...` / `value block slot: stack=... frame=...` /
+- `call result delivery: direct=... stack=... frame=...` / `value block slot: stack=... frame=...` /
   `yield slot: direct=... frame=...` —— 投递阶梯普查
   （`work/tools/check-delivery-ladder.py` 解析这些形状）。
-- `carried: kind=... user=... anchor=...` —— 跨站载体普查（`work/tools/check-carrier-reach.py`；
+- `carried: kind=... user=... anchor=...` —— 跨挂起点载体普查（`work/tools/check-carrier-reach.py`；
   `frame-bytes-census.py` 也读它）。
 - `alloc demote: reason=...` / `alloc demote also: ...` / `alloc no segment: ...` /
   `alloc promotion: ...` / `note=store-of-alloc ...` —— 降级、段、提升三种分析要 grep 的分类行
@@ -168,4 +168,4 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   （形状走 false/null）。
 - `!bool`：可失败谓词。
 - `void` / `!void`：过程（不可失败/可失败）。
-- `*Of` 识别器：把站点结构快照下来，或返回 null；调查期间不改写 AIR（改写只发生在装配阶段）。
+- `*Of` 识别器：把挂起点结构快照下来，或返回 null；调查期间不改写 AIR（改写只发生在装配阶段）。
