@@ -62,7 +62,7 @@ const ZFnRecord = struct {
     z_task_count: u32 = 0,
     /// The z_fn body was laid down and proved clean: frame registered, no live pseudo-instruction
     /// left. The exit check reports a body that is not; plain functions never set it.
-    lowered: bool = false,
+    is_lowered: bool = false,
 };
 
 /// Why one `@spawn` pseudo-instruction stayed in the AIR, split between the debug step and the
@@ -1006,6 +1006,9 @@ fn actorRetTyOf(zcu: *Zcu) ?Type {
 ///
 /// Member uniqueness is deliberately not checked here: the rewrite re-lists one value under
 /// several roads (segment replay), so a repeated member is a normal shape once the pass has run.
+///
+/// A violation panics (`ice`): an AIR table contradicting itself is the pass breaking its own
+/// invariant, never a shape a program can have.
 fn verifyLoweredAir(sema: *const Sema) void {
     verifyBody(sema, airViewOf(sema).getMainBody(), 0);
     // A drain is a body this pass lays down too, and the expansion roads rewrite one when a
@@ -1529,7 +1532,7 @@ pub fn zLowerFnBody(
     // task parameter -- an ABI fact only this step knows. It runs for every z_fn body whatever the
     // AIR holds, including one whose z constructs all sat in branches Sema pruned: the front end
     // judges the source form and this step judges the AIR, so neither sees the other's fact. That
-    // shape used to fall through every route -- unclaimed, it registered no frame type and failed
+    // shape used to fall through every route -- not lowered, it registered no frame type and failed
     // later as whatever touched it first, as a generic spawn decline pointing away from the
     // declaration that is actually misshapen. The emitter carries a body with
     // no call site (a spawn-only actor is one), so the shape is admitted rather than declined.
@@ -1578,7 +1581,7 @@ pub fn zLowerFnBody(
     if (is_z_fn) {
         const ok = try lowerBody(pt, func_index, sema, &decline);
         if (ok and try checkLowered(sema)) {
-            record.lowered = true;
+            record.is_lowered = true;
         } else {
             // The funnel marks the stage default itself; a decline that got past it needs the mark
             // here, and the body goes back to its pristine form either way.
@@ -1602,23 +1605,23 @@ pub fn zLowerFnBody(
     // a compilation that is already failing gets a bare `error.AnalysisFail` with no second
     // diagnostic, which the caller records as a transitive failure and keeps out of codegen (a
     // second error would only double-report).
-    // A road that claimed the body may orphan the pseudos it replaced (dead code the backend never
-    // visits; checkLowered already proved the reachable bodies clean), so only an unclaimed body
-    // can hand a live pseudo over. Plain functions never orphan (in-place expansion only), and a
-    // decline restores the pristine body, where table presence equals reachability.
-    const claimed = record.lowered;
+    // A lowering road that succeeded may orphan the pseudos it replaced (dead code the backend
+    // never visits; checkLowered already proved the reachable bodies clean), so only a body that was
+    // not lowered can hand a live pseudo over. Plain functions never orphan (in-place expansion
+    // only), and a decline restores the pristine body, where table presence equals reachability.
+    const lowered = record.is_lowered;
     const residue = countResidualPseudos(sema.air_instructions.items(.tag));
-    // An unclaimed body reaches this check two ways: it kept a pseudo-instruction, or the road that
-    // ran declined and rolled the body back to one that never carried any (every z construct sat in a
-    // branch Sema pruned). The first report names the leftover; the second has nothing to point at,
-    // so it names the decline -- without it the declaration would fail here silently and surface
-    // later from whatever touched the function first.
-    const unclaimed_residue = residue != 0 and (!is_z_fn or !claimed);
-    const unclaimed_empty = residue == 0 and is_z_fn and !claimed and switch (decline) {
+    // A body that was not lowered reaches this check two ways: it kept a pseudo-instruction, or the
+    // road that ran declined and rolled the body back to one that never carried any (every z
+    // construct sat in a branch Sema pruned). The first report names the leftover; the second has
+    // nothing to point at, so it names the decline -- without it the declaration would fail here
+    // silently and surface later from whatever touched the function first.
+    const not_lowered_residue = residue != 0 and (!is_z_fn or !lowered);
+    const not_lowered_empty = residue == 0 and is_z_fn and !lowered and switch (decline) {
         .none => false,
         else => true,
     };
-    if (unclaimed_residue or unclaimed_empty) {
+    if (not_lowered_residue or not_lowered_empty) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
             const decline_tag: []const u8 = @tagName(decline);
             const decline_detail: []const u8 = switch (decline) {
@@ -1645,7 +1648,7 @@ pub fn zLowerFnBody(
         } else {
             // A leftover names itself; a body the decline rolled back has none, so the declaration
             // is the subject instead.
-            const residual_tag: ?Air.Inst.Tag = if (unclaimed_residue)
+            const residual_tag: ?Air.Inst.Tag = if (not_lowered_residue)
                 firstResidueTag(sema.air_instructions.items(.tag)) orelse
                     gateFail("residue without a residual tag")
             else
@@ -6013,9 +6016,9 @@ fn tagIn(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
     return false;
 }
 
-/// Report a set that repeats a tag, and a `subset` member missing from `superset`. Both are
-/// claims about the sets above, so a wrong edit fails the build naming the tag.
-fn auditTagSet(comptime subset: []const Air.Inst.Tag, comptime superset: []const Air.Inst.Tag) void {
+/// Fail the build when a set repeats a tag or when a `subset` member is missing from `superset`.
+/// Both are claims about the sets above, so a wrong edit fails at comptime naming the tag.
+fn assertTagSet(comptime subset: []const Air.Inst.Tag, comptime superset: []const Air.Inst.Tag) void {
     inline for (subset, 0..) |member, index| {
         inline for (subset, 0..) |earlier, earlier_index| {
             if (earlier_index < index and member == earlier) {
@@ -6030,8 +6033,8 @@ fn auditTagSet(comptime subset: []const Air.Inst.Tag, comptime superset: []const
     }
 }
 
-/// Report a tag named by both sets: the two questions want one answer each.
-fn auditTagSetsDisjoint(comptime left: []const Air.Inst.Tag, comptime right: []const Air.Inst.Tag) void {
+/// Fail the build when a tag is named by both sets: the two questions want one answer each.
+fn assertTagSetsDisjoint(comptime left: []const Air.Inst.Tag, comptime right: []const Air.Inst.Tag) void {
     inline for (left) |member| {
         inline for (right) |candidate| {
             if (member == candidate) @compileError("tag sets overlap on " ++ @tagName(member));
@@ -6043,13 +6046,13 @@ comptime {
     // The sets answer different questions, so their relationships are the claim: containers are
     // never also a laid-down value, and everything with no code in it is outside the register
     // values by construction.
-    auditTagSetsDisjoint(&container_tags, &non_register_tags);
-    auditTagSet(&no_read_tags, &emitted_nothing_tags);
-    auditTagSet(&emitted_nothing_tags, &non_register_tags);
-    auditTagSet(&kept_void_tags, &non_register_tags);
+    assertTagSetsDisjoint(&container_tags, &non_register_tags);
+    assertTagSet(&no_read_tags, &emitted_nothing_tags);
+    assertTagSet(&emitted_nothing_tags, &non_register_tags);
+    assertTagSet(&kept_void_tags, &non_register_tags);
     // A record the walk lays down and a record it emits nothing for cannot be the same tag: the
     // first claims the body holds it, the second claims nothing of it reaches the body.
-    auditTagSetsDisjoint(&kept_void_tags, &emitted_nothing_tags);
+    assertTagSetsDisjoint(&kept_void_tags, &emitted_nothing_tags);
     // The two debug-record arms in `emitBody` restate these memberships. Checking them here rather
     // than in the arm is the difference between a build failure and nothing at all: the arm would be
     // comparing a comptime constant against tags it already names, and a ReleaseFast compiler drops
@@ -6295,14 +6298,14 @@ fn countReads(sema: *Sema, def: Air.Inst.Index, decline: *DeclineReason) Zcu.Sem
     return count;
 }
 
-/// Name the site when a store the pass inserts hands an `alloc` address to a slot. A local's address
+/// Name the step when a store the pass inserts hands an `alloc` address to a slot. A local's address
 /// is frame storage in its own right, so the redirect never touches the `alloc` itself; storing
 /// that address again would keep an operand the body never lays down.
-fn noteAllocStore(sema: *Sema, rhs: Air.Inst.Ref, site: []const u8) void {
+fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, step: []const u8) void {
     const idx = rhs.toIndex() orelse return;
     if (tagOf(sema, idx) != .alloc) return;
-    log.debug("note=store-of-alloc site={s} idx={d} air_len={d}", .{
-        site, @intFromEnum(idx), sema.air_instructions.len,
+    log.debug("note=store-of-alloc step={s} idx={d} air_len={d}", .{
+        step, @intFromEnum(idx), sema.air_instructions.len,
     });
 }
 
@@ -7185,10 +7188,10 @@ fn scanUnreportedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool 
 /// pair: a full-suite audit pass reported only these two, and every hit was a block or loop target.
 /// The z label class joins them because its rendering carries no reference at all (`Air/print.zig`
 /// `writeZLabelId`); skipping it costs nothing, since there is nothing to disagree about.
-const audit_skip_tags = [_]Air.Inst.Tag{ .br, .repeat, .z_label, .z_br };
+const operand_audit_skip_tags = [_]Air.Inst.Tag{ .br, .repeat, .z_label, .z_br };
 
 comptime {
-    auditTagSetsDisjoint(&audit_skip_tags, &container_tags);
+    assertTagSetsDisjoint(&operand_audit_skip_tags, &container_tags);
 }
 
 /// The audit covers the value-operand tags only. Container tags render their bodies, which the
@@ -7202,8 +7205,8 @@ comptime {
 /// those, `z_condbr` holds a value operand and is covered (`check-operand-audit.py` pins the
 /// renderings so a future skip cannot quietly take it back), `z_yield` prints `@void_value` (its
 /// only operand is the void the suspension yields), and the label class is in the skip set above.
-fn auditSkips(tag: Air.Inst.Tag) bool {
-    return tagIn(&audit_skip_tags, tag) or
+fn skipsOperandAudit(tag: Air.Inst.Tag) bool {
+    return tagIn(&operand_audit_skip_tags, tag) or
         containerTag(tag);
 }
 
@@ -7244,7 +7247,7 @@ fn auditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!
         const air = airViewOf(sema);
         const tags = sema.air_instructions.items(.tag);
         const inst_tag = tags[inst_idx];
-        if (auditSkips(inst_tag)) continue;
+        if (skipsOperandAudit(inst_tag)) continue;
         log.debug("operand audit: rendering {d}/{d} tag={s}", .{ inst_idx, live_count, @tagName(inst_tag) });
         var aw: std.io.Writer.Allocating = .init(gpa);
         defer aw.deinit();
@@ -7404,7 +7407,7 @@ fn planBuild(
         // other body reads back through its owner's payload. No appends happen in this walk,
         // so the borrowed slices stay stable. A body whose members cannot be read back is a
         // survey registration bug: this loop has no failure channel, so it skips, and
-        // `planAudit` rejects any plan built this way rather than shipping an incomplete site
+        // `checkPlan` rejects any plan built this way rather than shipping an incomplete site
         // table.
         const members = if (body_id == 0)
             airViewOf(sema).getMainBody()
@@ -7435,7 +7438,7 @@ fn planBuild(
 /// every branch/fall-through names a label it can reach. A downgraded survey walk leaves
 /// bodies unvisited, so the plan would silently miss sites; that is reported rather than
 /// papered over. Null = the plan was derived soundly.
-fn planAudit(run: *const PlanRun) ?[]const u8 {
+fn checkPlan(run: *const PlanRun) ?[]const u8 {
     const sema: *const Sema = run.sema;
     const plan = &run.plan;
     const survey = &run.survey;
@@ -7624,7 +7627,7 @@ fn collectBodyTagged(
     for (survey.bodies.items, 0..) |_, body_id| {
         // No appends happen in this walk, so the borrowed member slices stay stable. A body
         // whose members cannot be read back is a survey registration bug: skip it here (this
-        // loop has no failure channel) and let `planAudit` reject the plan it would build.
+        // loop has no failure channel) and let `checkPlan` reject the plan it would build.
         const body = surveyBodyRef(sema, survey, @intCast(body_id)) orelse continue;
         for (body.get()) |inst| {
             if (tags[@intFromEnum(inst)] == want) try out.append(gpa, inst);
@@ -7912,7 +7915,7 @@ const Emitter = struct {
                 z_frame_field_param_base + arg_pos,
             );
             const param_store = try self.writer.appendStore(param_ptr.toRef(), arg_ref);
-            noteAllocStore(self.sema, arg_ref, "call-param");
+            logAllocStore(self.sema, arg_ref, "call-param");
             try self.body.appendSlice(self.gpa, &.{ param_ptr, param_store });
         }
         // Prologue coverage for the child frame: the program counter and every parameter slot are
@@ -8455,7 +8458,7 @@ const Emitter = struct {
             if (!from_suspend) {
                 const slot = try self.valueContainerPtr(target_block);
                 const store = try self.writer.appendStore(slot.ptr.toRef(), br_data.operand);
-                noteAllocStore(self.sema, br_data.operand, "block-value");
+                logAllocStore(self.sema, br_data.operand, "block-value");
                 if (slot.needs_append) {
                     try self.body.appendSlice(self.gpa, &.{ slot.ptr, store });
                 } else {
@@ -8496,7 +8499,7 @@ const Emitter = struct {
                     return false;
                 };
                 const store = try self.writer.appendStore(result_ptr.ref, operand);
-                noteAllocStore(self.sema, operand, "ret-deliver");
+                logAllocStore(self.sema, operand, "ret-deliver");
                 try self.body.append(self.gpa, store);
             }
         } else {
@@ -8505,7 +8508,7 @@ const Emitter = struct {
                 return false;
             };
             const store = try self.writer.appendStore(result_ptr.ref, operand);
-            noteAllocStore(self.sema, operand, "ret-deliver");
+            logAllocStore(self.sema, operand, "ret-deliver");
             try self.body.append(self.gpa, store);
         }
         try self.body.append(self.gpa, try self.writer.appendZBr(self.done_label));
@@ -8919,6 +8922,8 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
 /// inside the pass, where the decline itself is the report. An instruction the operand walk
 /// cannot answer for is recorded in `decline` as `walk_tag`, so the wording names the
 /// construct instead of the stage that noticed it.
+///
+/// Returns false with the reason recorded in `decline`; a program shape never panics here.
 fn verifyEmittedBody(
     sema: *Sema,
     body: []const Air.Inst.Index,
@@ -9100,6 +9105,8 @@ fn verifyEmittedBody(
 /// padded to the frame's alignment and the allocation base carries it. So the demand is the natural
 /// type, which a byte-aligned placeholder no longer satisfies; a site that builds the placeholder
 /// fails here rather than at the first misaligned access (`tests/vector-value-cross.zig`).
+///
+/// Returns false with the reason recorded in `decline`, like `verifyEmittedBody`.
 fn verifySlotAlign(
     sema: *Sema,
     body: []const Air.Inst.Index,
@@ -9329,7 +9336,7 @@ fn planBegin(
         carried.* = .empty;
     }
     plan.unreported_ref = try scanUnreportedRefs(sema, run.allocator());
-    if (planAudit(run)) |audit_reason| {
+    if (checkPlan(run)) |audit_reason| {
         log.debug("plan audit fail: {s}", .{audit_reason});
         declineMark(decline, .{ .plan_reason = audit_reason });
         return false;
@@ -10334,7 +10341,7 @@ const BodyPrologue = struct {
             );
             try self.z_main.append(self.gpa, slot_ptr);
             const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
-            noteAllocStore(self.sema, def.toRef(), "spill-def");
+            logAllocStore(self.sema, def.toRef(), "spill-def");
             try self.store_by_def.put(self.gpa, def, store);
             const def_seg = self.order_walk.seg_of.get(def).?;
             var spill_walker = RefWalker{ .sema = self.sema };
@@ -10851,7 +10858,7 @@ fn emitPlan(
     if (!try prologue.placeCallResultReads()) return false;
     if (!try prologue.placeYieldReads(params.task)) return false;
     // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
-    // continuation, in site order, and case k jumps to the k'th entry of that table. planAudit
+    // continuation, in site order, and case k jumps to the k'th entry of that table. checkPlan
     // proved every site carries a continuation label, so the unwrap below cannot trap.
     var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
     defer dispatch_ids.deinit(gpa);
