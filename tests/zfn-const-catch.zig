@@ -1,6 +1,6 @@
 // An explicit-type const binding of a catch-unwrapped result plus a cross-suspend use.
 // In AstGen a const inside a z_fn always takes the alloc+store slow path (the is_z_fn flag),
-// which lets it flow into the existing explicit-type local promotion chain and get a frame slot.
+// which lets it flow into the existing explicit-type body slot placement chain and get a frame slot.
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = u32;

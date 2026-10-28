@@ -30,7 +30,7 @@ import re
 import sys
 
 FRAME = re.compile(
-    r"frame bytes: pc=\d+ params=\d+ locals=\d+ spills=\d+ child=\d+ total=(\d+) align=(\d+)"
+    r"frame bytes: pc=\d+ params=\d+ body_slots=\d+ spills=\d+ child=\d+ total=(\d+) align=(\d+)"
 )
 
 

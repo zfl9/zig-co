@@ -83,7 +83,7 @@ so the number can be re-derived instead of taken on faith.
 |---|---|---|
 | `gen-deep-shape.py` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes |
 | `gen-suspend-point-shape.py` | `SUSPEND_POINTS` | the suspend-point-dense cost shape (promoted as `tests-probe/perf-suspend-point-dense-100.zig`) |
-| `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, the on-demand ratios (`local promotion: defs=… slots=…`, `spill promotion: defs=… slots=…`) and the slot-reuse ceiling (`bytes - max_slot`; exits on `slots == frame_fields` or slot bytes disagreeing with the frame table) |
+| `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, the on-demand ratios (`body slot placement: candidates=… slots=…`, `spill placement: candidates=… slots=…`) and the slot-reuse ceiling (`bytes - max_slot`; exits on `slots == frame_fields` or slot bytes disagreeing with the frame table) |
 | `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement (the `PlantSurvey` case) |
 | `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth, and the `isLive` dead-method read |
 | `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region |

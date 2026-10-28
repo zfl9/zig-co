@@ -101,7 +101,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 怎么看：`log.debug` 需要开 scope 过滤，Debug 构建本身**不**代表就会打 —— 调用时加
 `--debug-log z_lower`，或者全量跑时用 `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh`。
 普通调用下 grep 什么都拿不到，看起来和"这行根本不存在"一模一样（有人为此绕过一次弯路：
-`alloc promotion` 是按需提升唯一的观测口，过滤没开就像机制没干活）。
+`local stack residency` 是按需提升唯一的观测口，过滤没开就像机制没干活）。
 
 长期保留（`log.debug`，靠环境变量开）：
 
@@ -113,16 +113,17 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   每函数伪指令普查；残留伪指令逃到后端时，这是第一刀。
 - `survey: func=... bodies=... yields=... in_loopbody=... complete=... reason=...` —— 每函数的调查
   结论（体/挂起点数、是否 loop body、完整性及其原因）。
-- `frame bytes: pc= params= locals= spills= child= total= ...` —— 帧字节普查
+- `frame bytes: pc= params= body_slots= spills= child= total= ...` —— 帧字节普查
   （`work/tools/frame-bytes-census.py` 按这个确切形状解析，连组名一起）。
-- `frame padding: pc= params= locals= spills= child= tail=...` —— 每个分组的 padding。
-- `local promotion: defs=... slots=... frame_fields=... bytes=... max_slot=...` —— 每个落成的帧上，
-  申请过 local 槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）对上了实际拿到槽的
-  数量，外加该帧自己的 local 字段数、字节与最大槽号。`frame_fields` 必须等于 `slots`：在计数档位
-  之外塞进去的槽，否则会读成"全覆盖"。`bytes - max_slot` 给出槽位复用最多还能省多少的上界。
+- `frame padding: pc= params= body_slots= spills= child= tail=...` —— 每个分组的 padding。
+- `body slot placement: candidates=... slots=... frame_fields=... bytes=... max_slot=...` ——
+  每个落成的帧上，申请过 body 槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
+  对上了实际拿到槽的数量，外加该帧自己的 body-slot 字段数、字节与最大槽号。`frame_fields`
+  必须等于 `slots`：在计数档位之外塞进去的槽，否则会读成"全覆盖"。`bytes - max_slot` 给出
+  槽位复用最多还能省多少的上界。
   `work/tools/frame-bytes-census.py` 聚合这行，两处对不上就退出。
-- `spill promotion: defs=... slots=...` —— 每个落成的帧上，发射顺序提供了多少个寄存器值定义、其中
-  多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/frame-bytes-census.py` 聚合
+- `spill placement: candidates=... slots=...` —— 每个落成的帧上，发射顺序提供了多少个寄存器值
+  定义、其中多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/frame-bytes-census.py` 聚合
   比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
   会把同一个体数两次。
 - `call result delivery: direct=... stack=... frame=...` / `value container slot: stack=... frame=...` /
@@ -130,8 +131,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   （`work/tools/check-delivery-ladder.py` 解析这些形状）。
 - `carried: kind=... user=... anchor=...` —— 跨挂起点载体普查（`work/tools/check-carrier-reach.py`；
   `frame-bytes-census.py` 也读它）。
-- `alloc demote: reason=...` / `alloc demote also: ...` / `alloc no segment: ...` /
-  `alloc promotion: ...` / `note=store-of-alloc ...` —— 降级、段、提升三种分析要 grep 的分类行
+- `local demote: reason=...` / `local demote also: ...` / `local no segment: ...` /
+  `local stack residency: ...` / `note=store-of-alloc ...` —— 降级、段、提升三种分析要 grep 的分类行
   （记录在 `docs/sessions/2026-09-18-c1-alloc-census.md` 与帧字节/ROI 文档里；帧字节那行是唯一
   有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的分类，所以这些名字是分析
   的一部分，不是装饰。

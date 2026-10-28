@@ -46,7 +46,7 @@ RUN_ROOT = "work/log/gate-carrier-reach"
 CARRIED_KINDS = ("pseudo", "container", "spill")
 LOOP_CARRIED_REASON = "loop_carried"
 CARRIED_CENSUS = re.compile(r"carried: kind=(\w+) ")
-DEMOTE_CENSUS = re.compile(r"alloc demote: reason=(\w+)")
+DEMOTE_CENSUS = re.compile(r"local demote: reason=(\w+)")
 
 
 def run_pins() -> tuple[Path, int, str]:
