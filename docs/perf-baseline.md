@@ -172,14 +172,14 @@
 ### 2.8 溢出配对代价：② 稠密化落地 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
 
 口径同 §2.6 / §2.7（每个形状一个全新 cache ✓、`-fno-emit-bin` ✓）；形状均取自 `tests-probe/perf-*` ✓
-（挂起点密集档由 `work/tools/gen-station-shape.py 100` 生成 ✓）。
+（挂起点密集档由 `work/tools/gen-suspend-point-shape.py 100` 生成 ✓）。
 
 | 形状 | ② 之前 | ② 之后 | 倍数 |
 |---|---|---|---|
 | `perf-wide-arms-400`（1 个挂起点） | 5.03s | **4.11s** | 1.22× |
 | `perf-wide-sequence-400` | 5.71s | **4.00s** | 1.43× |
 | `perf-deep-100-buried` | 2.967s | **2.864s** | 1.04× |
-| `perf-station-dense-100`（100 个挂起点） | 26.84s | **5.68s** | **4.72×** |
+| `perf-suspend-point-dense-100`（100 个挂起点） | 26.84s | **5.68s** | **4.72×** |
 
 * **改动**（`0cf73c9b` ✓）：`body_of`/`seg_of`/`pos_of` 从哈希表改为按 AIR 索引稠密数组 ✓
   （`InstTable` ✓：`unset` = 旧有的“无条目”✓；越界查询 = 发射期 append 的指令 ✓ 同样答缺席 ✓）⇒ 每对 7 次哈希查找 →
@@ -195,7 +195,7 @@
 |---|---|---|---|---|
 | `perf-wide-arms-400` | 4.11s | 4.08s | **3.97s** | 72.04s（18.1×） |
 | `perf-wide-sequence-400` | 4.00s | 4.02s | **3.84s** | 133.32s（34.7×） |
-| `perf-station-dense-100` | 5.68s | **2.89s** | **2.79s** | 26.84s（9.6×） |
+| `perf-suspend-point-dense-100` | 5.68s | **2.89s** | **2.79s** | 26.84s（9.6×） |
 | `perf-deep-100-buried` | 2.864s | 2.82s | 2.82s | 2.967s |
 
 * **⑥（`6a21d857`，仅 `.value` 半边）**：`subjectRedefinedBefore` 对 value 主体从“扫全 body 找那一条定义”改为
@@ -241,7 +241,7 @@
 |---|---|---|
 | `perf-wide-arms-400` | 3.97s | **2.79 / 3.16s** |
 | `perf-wide-sequence-400` | 3.84s | **2.82 / 2.88s** |
-| `perf-station-dense-100` | 2.79s | 2.80 / 2.88s |
+| `perf-suspend-point-dense-100` | 2.79s | 2.80 / 2.88s |
 | `perf-deep-100-buried` | 2.82s | 2.81 / 2.82s |
 
 arms / seq 各降 ≈0.8–1.0s ✓，与 §2.10 仪器给出的 verify 884ms / 1042ms 吻合 ✓；挂起点密集与 deep-100 的

@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// A station result of vector type: the callee writes it through the result pointer the caller
+// A call result of vector type: the callee writes it through the result pointer the caller
 // handed over, which points into the caller's frame. The frame reaches a body as the byte slice
 // spawn_alloc returned, so the callee may not claim more alignment for that destination than a
 // byte, or the store becomes an aligned move that faults on a frame that landed low.

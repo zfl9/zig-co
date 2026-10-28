@@ -1,6 +1,6 @@
 // A `while (it) |cur|` optional-capture loop whose iterator is the result of a z_call, so the
 // capture crosses the suspend and is also written back into the loop variable; the next round's
-// station argument is then a value defined in the previous segment. Expect 5 hops (0->1->2->3->4,
+// call argument is then a value defined in the previous segment. Expect 5 hops (0->1->2->3->4,
 // then the null branch).
 const std = @import("std");
 pub const ZTaskContext = struct {

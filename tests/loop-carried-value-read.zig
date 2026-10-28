@@ -1,9 +1,9 @@
-// Nail: a value bound before a loop and read inside it, with the station that closes each iteration
+// Nail: a value bound before a loop and read inside it, with the suspend point that closes each iteration
 // standing after the read, so the read and the delivery share one linear segment. The value is a
 // runtime value (a folded constant never reaches a slot) and the block breaks out of two arms, since
 // Sema folds a single-break block away. Two rules hold this case: the allocation clause demotes the
 // local that carries the value (that is the carrier here, together with the value-spill clause), and
-// the container clause fires as a second vote on the same slot. The station test alone cannot see it,
+// the container clause fires as a second vote on the same slot. The suspend point test alone cannot see it,
 // because the loop head is written down once. Expected result: (7 + 42) * 3 + 7 = 154.
 const std = @import("std");
 

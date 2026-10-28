@@ -12,7 +12,7 @@ z_fn leaf(v: u32) u32 {
 }
 // The spec's z-element classification forbids mixing z_call and @yield in one body, so the bare
 // suspension this case was written with becomes a call into this leaf: the leaf owns the parking,
-// the station connects.
+// the suspend point connects.
 // The error set is explicit because an inferred one is rejected for a z_fn.
 z_fn yield_leaf() void {
     _ = @yield();

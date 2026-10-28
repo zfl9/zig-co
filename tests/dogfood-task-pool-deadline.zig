@@ -76,7 +76,7 @@ pub fn main() !void {
     }
     // Semantics, not timing: a cancelled worker ends in the terminal canceled state and contributes
     // nothing to the totals, while the fast one carries its own result out. How many drives a cancel
-    // takes to be honored depends on which station the task sat in when it arrived (observed between
+    // takes to be honored depends on which suspend point the task sat in when it arrived (observed between
     // one and three extra drives here, and two in the minimal probe), so this pins an upper bound
     // instead of an exact round.
     if (fast.state.done != 4) return error.FastResultWant4;

@@ -91,7 +91,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 用户写 `.entry` | 保留头五字段读放行、写禁；报文按字段点名。已知边界（非漏洞）：经函数参数逃逸的指针、`@memset` 一类绕过 store 的写需要别名分析，前端没有 | `tests-reject/rej-task-head-field-store.zig`、`rej-task-head-whole-store.zig`、`rej-task-state-payload-store.zig` |
 | 递归 z_fn 诊断 | 直接自调用报专用诊断 ⇒ 属**语义性**拒绝，不是 NYI | `tests-reject/rej-zfn-recursive.zig` |
 | `switch ... continue :label` | 真支持：`loop_switch_br` 降成可降级容器，操作数进帧槽，头部分派 `load 槽 → switch_br`，`switch_dispatch` 存槽回跳；槽随帧存续 | `tests/switch-continue-*.zig` 全族 |
-| 宽分派形状悬崖 | `checkLowered` 的 `max_bodies = 1024` 被"每个挂起点一臂"的合法宽度命中；它不是工作量上界而是**形状悬崖**，走查本就线性 ⇒ **删上界**。凡再遇到"内部上界把合法宽度/深度读成形状"的写法，按本条办：删上界，或换成语义判据，并补回归钉 | `tests/many-stations-wide-dispatch.zig`（`inline for` 展开 1100 个挂起点，跑对 `done=8`） |
+| 宽分派形状悬崖 | `checkLowered` 的 `max_bodies = 1024` 被"每个挂起点一臂"的合法宽度命中；它不是工作量上界而是**形状悬崖**，走查本就线性 ⇒ **删上界**。凡再遇到"内部上界把合法宽度/深度读成形状"的写法，按本条办：删上界，或换成语义判据，并补回归钉 | `tests/many-suspend-points-wide-dispatch.zig`（`inline for` 展开 1100 个挂起点，跑对 `done=8`） |
 
 ### 2.1 现行否决与重开判据
 

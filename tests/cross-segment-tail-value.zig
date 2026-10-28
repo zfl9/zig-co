@@ -1,5 +1,5 @@
 // Boundary nail: a non-void task whose tail return consumes a value computed after the first
-// suspend. The value's only other use is the second station's argument, which the station
+// suspend. The value's only other use is the second call site's argument, which the call site
 // setup serves directly, so the tail needs the value's spill slot.
 const std = @import("std");
 pub const ZTaskContext = struct {

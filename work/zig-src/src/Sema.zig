@@ -7649,7 +7649,7 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     // Record the members the way every other AIR body is recorded: as an `air_extra` slice of
     // instruction indices. That makes the drain a body the lowering can table and label like any
     // other, so its members reach the emitter through the same walk -- and the cross-suspend
-    // read of a station result lands inside the drain, ahead of the instruction that reads it,
+    // read of a call result lands inside the drain, ahead of the instruction that reads it,
     // instead of after it. The list is not contiguous with the AIR table and does not need to
     // be: a defer body holding an inline block registers that block's body in a list of its own,
     // and the container instruction already accounts for it.
@@ -7890,7 +7890,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
         return sema.fail(block, site.call_src, "z_call inner call must be an instruction", .{});
     // Cut the inner actor call out of the block flow; users see only the outer pseudo.
     // The argument-evaluation prefix [call_start, inner_pos) STAYS in the flow: the z-pass
-    // re-emits the station and needs the sources of computed arguments (constants and .arg
+    // re-emits the call site and needs the sources of computed arguments (constants and .arg
     // params carry none). The cut is by list POSITION, not by AIR index: dropped instructions
     // leave abandoned AIR slots behind, so positions and indices drift apart and slicing at
     // an index would expose uninitialized list entries. Port note: analyzeCall only appends,
@@ -7910,7 +7910,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // word holding the inner `.call`'s instruction Index (callee + args all live on
     // inner, the pseudo owns no duplicates). Method syntax contributes one extra
     // argument: the receiver, which analyzeCall prepends from `args_info`'s bound arg
-    // and the station must copy like any other.
+    // and the call site must copy like any other.
     const bound_args: u32 = switch (args_info) {
         .zir_call => |call| @intFromBool(call.bound_arg != .none),
         else => 0,

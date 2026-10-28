@@ -10,14 +10,14 @@ pub const ZTaskContext = struct {
 var picks: u32 = 0;
 
 // The leaf whose result becomes the new switch operand: it suspends before answering, so the
-// operand is a station result crossing a suspension.
+// operand is a call result crossing a suspension.
 z_fn pick(x: u32) State {
     picks += 1;
     _ = @yield();
     return @enumFromInt(x);
 }
 
-// The dispatch operand is that station's result: the case hands the switch whatever the child
+// The dispatch operand is that call site's result: the case hands the switch whatever the child
 // returned, which is what ends the loop.
 z_fn machine() State {
     sw: switch (@as(State, .start)) {

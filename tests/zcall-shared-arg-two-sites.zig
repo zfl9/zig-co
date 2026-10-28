@@ -3,9 +3,9 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// One cross-suspend value handed to two z_call stations in sequence. Each station's setup must
-// read the load the pass placed for that station; a shared plan-copy rewrite made the second
-// setup read the first station's load, which does not dominate it, and the flat emitter handed
+// One cross-suspend value handed to two z_call sites in sequence. Each call site's setup must
+// read the load the pass placed for that call site; a shared plan-copy rewrite made the second
+// setup read the first call site's load, which does not dominate it, and the flat emitter handed
 // LLVM a module that aborted with "Instruction does not dominate all uses". Expect 2.
 z_fn child(v: u32) u32 {
     _ = @yield();

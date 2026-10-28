@@ -1,5 +1,5 @@
 // An if-capture `|v|` whose payload is the z_call argument, plus an `orelse` on the same optional
-// after the station: the capture is not a formal parameter, so its argument slot has to be read
+// after the suspend point: the capture is not a formal parameter, so its argument slot has to be read
 // back on the far side of the continuation label. Expect 6+100 + 6 = 112.
 const std = @import("std");
 pub const ZTaskContext = struct {

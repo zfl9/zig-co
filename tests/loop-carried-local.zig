@@ -10,7 +10,7 @@
 // an order-only barrier, because another rule demotes that local anyway. Expected: 4 * 22 + 7 = 95.
 //
 // The third shape puts the two ends in different bodies: every write to the local happens before the
-// outer loop, the read sits in the inner loop body, and the station sits in the outer loop body, so
+// outer loop, the read sits in the inner loop body, and the suspend point sits in the outer loop body, so
 // the clause that demotes the local is the loop-carried one. Removing that clause re-settles the
 // decision but not the value -- the native slot the read lands in still holds what the write left
 // there -- so this shape pins the result of a legal program rather than the clause.

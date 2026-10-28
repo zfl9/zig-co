@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// A vector argument crossing a station: the caller stores it into the child frame's parameter
+// A vector argument crossing a suspend point: the caller stores it into the child frame's parameter
 // slot and the callee reads it back from there, so both ends write and read frame-owned storage
 // that only guarantees byte alignment. The result is a vector as well, which pins the result
 // pointer on the way back.

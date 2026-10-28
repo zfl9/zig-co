@@ -14,8 +14,8 @@ Timing class (`./work/run-probe.sh -j8 perf-`; numbers live in
 |---|---|
 | `perf-wide-arms-400.zig` / `-plain` | 400 arms sharing one condition / same shape outside the pass |
 | `perf-wide-sequence-400.zig` / `-plain` | 400 sequential aggregates with a trailing suspension / plain twin |
-| `perf-deep-100-{buried,top,plain}.zig` | 100 nested runtime `if`s; station innermost, after the nest, or absent |
-| `perf-station-dense-100.zig` | 100 stations in one loop |
+| `perf-deep-100-{buried,top,plain}.zig` | 100 nested runtime `if`s; suspend point innermost, after the nest, or absent |
+| `perf-suspend-point-dense-100.zig` | 100 suspend points in one loop |
 
 Shape probes (each header states its expected result or rejection):
 

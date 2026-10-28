@@ -3,8 +3,8 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Cancel unwinding out of a station whose continuation is a container result that the function
-// tail then reads. Both arms hold a station and the arms deliver into a shared slot, so the read
+// Cancel unwinding out of a call site whose continuation is a container result that the function
+// tail then reads. Both arms contain a call site and deliver into a shared slot, so the read
 // of `r` happens after the merge -- exactly the shape where a missing guard would let user code
 // read a result the unwound callee never wrote (undef), i.e. a silent wrong value rather than a
 // visible failure. Pinned (2026-09-17): g_d1 must be 1, g_d2 must be 0, terminal state `.canceled`.

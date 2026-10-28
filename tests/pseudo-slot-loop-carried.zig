@@ -1,8 +1,8 @@
-// Nail: a pseudo-instruction's result slot delivered before a loop and read inside it, with the station that
+// Nail: a pseudo-instruction's result slot delivered before a loop and read inside it, with the call site that
 // closes the iteration standing after the read. The read shares the pseudo-instruction's own segment, so the
 // linear criterion hands the slot the direct tier; the second iteration then reads whatever the
 // driver wrote at the next resume instead of the value the first resume delivered. The yield case
-// resumes with 1, 2, 3, so a stale read shows up in the sum (3 correct, 6 stale), and the station
+// resumes with 1, 2, 3, so a stale read shows up in the sum (3 correct, 6 stale), and the call site
 // case reads a child result the same way while a second child stands after the read. Disabling the
 // loop-carried clause in `pseudoReadsStayInRun` turns the yield case red, which is this
 // file's reason to exist. Expected results: 1 + 1 + 1 = 3 and 3 * 10 + (0 + 2 + 4) = 36.
@@ -29,7 +29,7 @@ z_fn child(v: u32) u32 {
     return v * 2;
 }
 
-z_fn station_bound_before_loop(n: u32) u32 {
+z_fn call_result_bound_before_loop(n: u32) u32 {
     const a = z_call child(n);
     var acc: u32 = 0;
     var i: u32 = 0;
@@ -54,7 +54,7 @@ pub fn main() !void {
     }
     if (t.state.done != 3) return error.YieldBoundWant3;
 
-    const s = try @spawn(alloc, station_bound_before_loop, .{5});
+    const s = try @spawn(alloc, call_result_bound_before_loop, .{5});
     while (s.state == .yielded) @resume(s, 0);
-    if (s.state.done != 36) return error.StationBoundWant36;
+    if (s.state.done != 36) return error.CallResultBoundWant36;
 }

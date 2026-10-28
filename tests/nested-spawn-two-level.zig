@@ -5,7 +5,7 @@
 // R = !u32) and also called by `mid` through z_call (non-root callee).
 // Blockers (all red here): (1) no pass claims a z_fn body containing z_spawn (leaf gate
 // bans spawn, compositor demands z_call, drive gate demands a plain fn); (2) `try` on a
-// z_call result needs post-station control flow; (3) the pass must then nest a driven
+// z_call result needs post-call-site control flow; (3) the pass must then nest a driven
 // child task inside a compositor. Minimal !u32 root spawn outside a z_fn is green.
 // History: the symtab crash was closed by an earlier fix round; the runtime infinite loop (the subtask
 // completion signal was not returned) was fixed alongside by normalized type resolution

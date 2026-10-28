@@ -1,6 +1,6 @@
 // Container-admission boundary nails: a safety guard whose operand setup the survey hoists
-// into the surrounding flow, a straight-line scope block wrapping a station, and a value
-// computed between two stations that a later station consumes. All three used to sit outside
+// into the surrounding flow, a straight-line scope block wrapping a suspend point, and a value
+// computed between two suspend points that a later suspend point consumes. All three used to sit outside
 // the survey's container admission.
 const std = @import("std");
 pub const ZTaskContext = struct {
@@ -13,7 +13,7 @@ z_fn leaf(v: u32) u32 {
     return v;
 }
 
-// Safety guard between two stations; the guard's comparison reads a value that was computed
+// Safety guard between two suspend points; the guard's comparison reads a value that was computed
 // before the first suspend, so the hoisted setup is what keeps the spill registration aware
 // of that cross-segment read.
 z_fn guard_between(n: u32) u32 {
@@ -24,7 +24,7 @@ z_fn guard_between(n: u32) u32 {
     return n;
 }
 
-// Straight-line scope block wrapping the first station, with the guard inside it.
+// Straight-line scope block wrapping the first suspend point, with the guard inside it.
 z_fn scope_wrapped(n: u32) u32 {
     {
         const v_in = n + 1;
@@ -35,7 +35,7 @@ z_fn scope_wrapped(n: u32) u32 {
     return n;
 }
 
-// Value computed between the stations and consumed by the second one.
+// Value computed between the suspend points and consumed by the second one.
 z_fn cross_value_arg(n: u32) u32 {
     _ = z_call leaf(n);
     const w = n + 10;

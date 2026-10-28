@@ -3,8 +3,8 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Cancel unwinding out of a station inside a switch prong. The prong bodies are separate surveyed
-// bodies, so a guard that only covered members of the entry body would miss this site entirely and
+// Cancel unwinding out of a call site inside a switch prong. The prong bodies are separate surveyed
+// bodies, so a guard that only covered members of the entry body would miss this call site entirely and
 // the function's tail would run with the cancel pending. Pinned (2026-09-17): g_d1 must be 1, g_d2
 // must be 0, terminal state `.canceled`.
 var g_d1: u32 = 0;

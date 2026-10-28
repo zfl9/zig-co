@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Two tasks alternating, each with z_call + @yield + debug.print inside a z_fn loop (printing
 // changes the stack shape -- the pinned "loop-head reserved slot polluted by the stderr writer"
-// scenario). The station argument is the loop state, so its slot is read on the far side of the
+// scenario). The call argument is the loop state, so its slot is read on the far side of the
 // continuation label. Expect ra=rb=465.
 z_fn leaf(v: u32) u32 {
     _ = @yield();

@@ -8,7 +8,7 @@ z_fn child(v: u32) error{ErrA}!u32 {
     return v * 10;
 }
 // The catch result is bound to a const and then returned. This is the shape the catch-join
-// work landed: it lowers even though the station result is an error union, and the fallback is
+// work landed: it lowers even though the call result is an error union, and the fallback is
 // a constant. Its sibling -- catching directly in the tail expression, `return z_call c() catch 0;`
 // -- is a distinct shape that still rejects (shape matrix case catch-const--err-u32), so the two
 // are pinned apart on purpose.

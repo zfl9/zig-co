@@ -7,11 +7,11 @@ z_fn callee() u32 {
     _ = @yield();
     return 7;
 }
-// Post-station early return: the station's pseudo-instruction feeds the container predicate, so its use
-// point sits in the early-return predicate chain -- a spliced part of the station segment
+// Post-call-site early return: the call site's pseudo-instruction feeds the container predicate, so its use
+// point sits in the early-return predicate chain -- a spliced part of the call-site segment
 // (emitSegFlow re-emits that chain at the container position), not a top-level segment
 // member. Both roads are driven: the fallthrough (root) and the taken early exit (early).
-// Pre-station early return is the leaf-side sibling (bnd-early-ret).
+// Pre-call-site early return is the leaf-side sibling (bnd-early-ret).
 z_fn root() ?u32 {
     const v = z_call callee();
     if (v != 7) return null;

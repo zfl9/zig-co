@@ -4,8 +4,8 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // The shared-argument shape with a plain register definition (the spill road) instead of a
-// value container: both roads sync a station's plan copy, so both must relink only the station
-// they rewrote. The second station's setup read the first station's load here too (the
+// value container: both roads sync a call site's plan copy, so both must relink only the call site
+// they rewrote. The second call site's setup read the first call site's load here too (the
 // dangling-operand road), so this pins the spill side of the same rule. Expect 6.
 z_fn child(v: u32) u32 {
     _ = @yield();

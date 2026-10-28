@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Generate a shape matrix of z_fn specimens and classify what the matrix found.
 
-The pass decides how a value crosses a station by recognising the *source* shape Sema left
+The pass decides how a value crosses a call site by recognising the *source* shape Sema left
 behind, so its blind spots are combinations rather than single constructs. Hand-written specimens
 cannot cover that space: the corpus grew one shape family at a time, which is why the bug
 inbox keeps arriving in families. This tool builds the space instead: a *scenario* is a
-station position template, a *profile* is the station result type, and a *case* is their
+call-site position template, a *profile* is the call result type, and a *case* is their
 intersection.
 
 Every generated case is a legal program, so the specification's acceptance line ("a legal
@@ -43,7 +43,7 @@ SUITE_MODE = "forward"
 SCALAR = "scalar"
 
 
-# ---- profiles: the station result type, its child body, and how main asserts the value ----
+# ---- profiles: the call result type, its child body, and how main asserts the value ----
 # `check` closes the case: the driver has already run to a terminal state, so a wrong value
 # must surface as a non-zero exit (the engine reports the error name in its RUNFAIL detail).
 PROFILES = [
@@ -131,8 +131,8 @@ def scenario_switch_arms(rt, ca, cb):
 
 
 def scenario_loop_body(rt, ca, cb):
-    # Assign the station value on every iteration instead of discarding it: the expected
-    # value then stays the profile's station value, so one check per profile covers the
+    # Assign the call result on every iteration instead of discarding it: the expected
+    # value then stays the profile's call result value, so one check per profile covers the
     # matrix (a discarding loop would assert the fallback constant instead).
     return (f"    _ = flag;\n    var r: {rt} = {ca};\n    var i: u32 = 0;\n"
             f"    while (i < 2) : (i += 1) {{\n        r = z_call child(1);\n    }}\n    return r;")
@@ -160,26 +160,26 @@ def scenario_catch_const(rt, ca, cb):
     return f"    _ = flag;\n    return z_call child(1) catch {ca};"
 
 
-# ---- scenarios: station position templates ----
+# ---- scenarios: call-site position templates ----
 # `applies` gates a scenario to the profiles where the construct type-checks (an error path
 # only exists for an error union, and so on), so a red cell always names a lowering question
 # rather than a generator mistake. `booked` names the ledger entry or design slice that
 # already owns a red cell: without it a known gap would look like a new finding, and with it
 # a genuinely new gap would hide behind the known one.
 SCENARIOS = [
-    dict(name="tail-return", body=scenario_tail_return, booked="landed: direct tail station"),
+    dict(name="tail-return", body=scenario_tail_return, booked="landed: direct tail call site"),
     dict(name="if-one-arm-return", body=scenario_if_one_arm_return,
-         booked="landed: arm returns the station result"),
+         booked="landed: arm returns the call result"),
     dict(name="if-one-arm-store", body=scenario_if_one_arm_store,
-         booked="slice C1 (single-arm station)"),
+         booked="slice C1 (single-arm call site)"),
     dict(name="if-one-arm-store-other-const", body=scenario_if_one_arm_store_other_const,
-         booked="slice C1 (single-arm station)"),
+         booked="slice C1 (single-arm call site)"),
     dict(name="if-both-arms-store", body=scenario_if_both_arms_store,
          booked="landed: both arms deliver into one local"),
     dict(name="if-both-arms-return", body=scenario_if_both_arms_return,
-         booked="open: both arms return a station result"),
+         booked="open: both arms return a call result"),
     dict(name="switch-arms", body=scenario_switch_arms, booked="slice C3 (N-arm container)"),
-    dict(name="loop-body", body=scenario_loop_body, booked="slice C4 (station in a loop body)"),
+    dict(name="loop-body", body=scenario_loop_body, booked="slice C4 (call site in a loop body)"),
     dict(name="nested-if", body=scenario_nested_if, booked="slice C5 (nested container)"),
     dict(name="block-break", body=scenario_block_break,
          booked="ledger: labeled-block-break-zcall"),

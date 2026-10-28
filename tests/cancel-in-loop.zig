@@ -1,4 +1,4 @@
-// z_call inside a loop with the cancel arriving while the child is parked: the station's done
+// z_call inside a loop with the cancel arriving while the child is parked: the call site's done
 // road checks the task's cancel flag, so the rest of the body -- the accumulator
 // add and the `@task().canceling` check behind it -- never runs, and the finale is the terminal
 // `.canceled` state. The value the body would have returned is discarded by design, exactly as

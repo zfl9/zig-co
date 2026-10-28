@@ -1,4 +1,4 @@
-// [coroutine cost: dispatch] 64 sequential stations (a jump table in the actor) against a
+// [coroutine cost: dispatch] 64 sequential suspend points (a jump table in the actor) against a
 // hand-written 64-case state machine. Run: ./work/tools/run-coroutine-cost-probes.sh bench-wide-dispatch
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §5.4.
 // the actor) against a hand-written 64-case state machine with the same control flow.

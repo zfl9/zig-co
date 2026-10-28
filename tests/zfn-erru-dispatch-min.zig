@@ -1,4 +1,4 @@
-// Minimal return-dispatch tail: a single station whose error-union result is returned
+// Minimal return-dispatch tail: a single call site whose error-union result is returned
 // directly. Sema lowers `return <dynamic error union>` to a bare cond over is_non_err
 // with a ret on both arms; the join-block convergence (see rewriteRetDispatch) carries
 // both roads to the terminal delivery, which stores the complete error-union value.

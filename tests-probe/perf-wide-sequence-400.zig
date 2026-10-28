@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // Timing probe: 400 sequential ifs in one z_fn body with a suspension after them (801 AIR
-// bodies), the width shape with a station. Reading it next to `perf-wide-arms-400.zig` says
+// bodies), the width shape with a suspend point. Reading it next to `perf-wide-arms-400.zig` says
 // whether the cost tracks definitions or bodies.
 // Compile-heavy by design; select it with `run-probe.sh perf-`.
 z_fn bulk(x0: u32) u32 {

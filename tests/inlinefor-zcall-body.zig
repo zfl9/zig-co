@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// z_call inside an `inline for` body: unrolling leaves one station per round and the
+// z_call inside an `inline for` body: unrolling leaves one call site per round and the
 // accumulator crosses every suspend. Expect: 0*10+1*10+2*10+3*10 = 60.
 z_fn foo(item: u32) u32 {
     _ = @yield();

@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 
 // A body whose only z construct sits in a branch Sema prunes: it is lowered as a leaf with nothing
 // to suspend at. The file uses it in both roles at once, because the callee role is the one that
-// needs a frame *region*: a call is a station boundary, so the callee gets its own dispatch byte and
+// needs a frame *region*: a call is a call-site boundary, so the callee gets its own dispatch byte and
 // its own spilled locals inside the caller's frame even though it never suspends itself.
 const off = false;
 
@@ -39,7 +39,7 @@ pub fn main() !void {
         if (t.state != .done) return error.WantDoneAfterSpawn;
         if (t.state.done != 7) return error.WantSeven;
     }
-    { // callee role: the compositor drives the call and the value crosses the station
+    { // callee role: the compositor drives the call and the value crosses the call site
         const c = try @spawn(gpa, caller, .{gpa});
         while (c.state == .yielded) @resume(c, .{});
         if (c.state != .done) return error.WantDoneCaller;

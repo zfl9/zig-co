@@ -4,15 +4,15 @@
 // dispatching. A read that happens before the next suspension therefore reads the payload in place and
 // needs no slot at all, the direct tier; only a read that crosses a further suspension needs a slot in
 // the frame, because the next resume overwrites the payload and a copy is the only thing that outlives
-// it. The tier decision is the same one the station result and the container slot take, so the same
+// it. The tier decision is the same one the call result and the container slot take, so the same
 // criterion decides it.
 //
 // `yield_same_run` reads its value in the run the driver wrote it, so no slot is needed;
 // `yield_crossing` reads its first value only after a second yield, so that slot stays in the frame
 // while the second one does not. The loop cases are the ones a per-iteration reuse can get wrong: the
 // driver writes the payload again on every resume, so a value read inside one iteration is still safe,
-// while a value whose read crosses the iteration's second yield is not. `station_loop_crossing` is the
-// same distinction one ladder over, for a station result: the first child's value is read after the
+// while a value whose read crosses the iteration's second yield is not. `call_result_loop_crossing` is the
+// same distinction one ladder over, for a call result: the first child's value is read after the
 // second child has run, so a stack slot would hand the reader a word from a later drive.
 //
 // The delivery-ladder gate reads the census this file prints and fails when a tier reports no slot.
@@ -60,7 +60,7 @@ z_fn yield_loop_crossing(n: u32) u32 {
     return acc;
 }
 
-z_fn station_loop_crossing(n: u32) u32 {
+z_fn call_result_loop_crossing(n: u32) u32 {
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
@@ -84,5 +84,5 @@ pub fn main() !void {
     if (try drive(alloc, yield_crossing, .{}, 4) != 5) return error.YieldCrossingWant5;
     if (try drive(alloc, yield_loop_same_run, .{3}, 7) != 21) return error.YieldLoopSameRunWant21;
     if (try drive(alloc, yield_loop_crossing, .{3}, 7) != 21) return error.YieldLoopCrossingWant21;
-    if (try drive(alloc, station_loop_crossing, .{3}, 0) != 24) return error.StationLoopCrossingWant24;
+    if (try drive(alloc, call_result_loop_crossing, .{3}, 0) != 24) return error.CallResultLoopCrossingWant24;
 }

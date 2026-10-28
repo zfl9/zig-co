@@ -1,10 +1,10 @@
-// A value container's slot takes the same ladder a station result does. In `in_run` the block's value
+// A value container's slot takes the same ladder a call result does. In `in_run` the block's value
 // is consumed in the run that wrote it, so the slot only has to live as long as that run; in
-// `crossing` the station runs between the container's delivery and its only read, so the value has to
+// `crossing` the call site runs between the container's delivery and its only read, so the value has to
 // survive the suspension and only the frame can hold it. Both containers break out of two arms,
 // because a labeled block with a single break is folded away by Sema and never reaches the lowering,
 // and the operand order is part of the pin: operands are evaluated left to right, so the container
-// has to stand in the left operand for its delivery to precede the station that follows it.
+// has to stand in the left operand for its delivery to precede the call site that follows it.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

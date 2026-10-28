@@ -3,9 +3,9 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// An error-union value crossing a z_call station rather than a plain @yield. The
+// An error-union value crossing a z_call rather than a plain @yield. The
 // graduated siblings all exercise the leaf road, so this pins the compositor road for the same type
-// family: the snapshot has to survive the site's frame slot and the resume edge, and the stale-read
+// family: the snapshot has to survive the call site's frame slot and the resume edge, and the stale-read
 // answer (+100) is distinct from the correct one.
 z_fn child(x: u32) u32 {
     _ = @yield();
@@ -25,8 +25,8 @@ pub fn main() !void {
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 42) {
-        std.debug.print("FAIL erru-station-cross: got {d} want 42\n", .{got});
+        std.debug.print("FAIL erru-call-site-cross: got {d} want 42\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok erru-station-cross: {d}\n", .{got});
+    std.debug.print("ok erru-call-site-cross: {d}\n", .{got});
 }

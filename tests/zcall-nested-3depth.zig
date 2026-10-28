@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Computed z_call args: the pass re-emits the station from the station table, so argument
+// Computed z_call args: the pass re-emits the call site from the call-site table, so argument
 // sources must stay in the flow -- Sema keeps the argument-evaluation prefix and cuts only
 // the inner actor call itself (bisection 2026-09-12: .arg/constant args were the only
 // expressible kind while the whole interval was dropped).

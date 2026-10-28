@@ -1,7 +1,7 @@
 // Boundary survey bnd-addr-local: &var as a pointer argument, read and written across the suspend
 // (a live promotion case).
 // The pointer now rides the frame: the flat path redirects the local's address to its frame slot,
-// including the copy a station argument carries, so the suspended half reads what the first half
+// including the copy a call argument carries, so the suspended half reads what the first half
 // wrote. RUN=0 (done payload == 16: 5+1+10, hand-computed).
 const std = @import("std");
 pub const ZTaskContext = struct {

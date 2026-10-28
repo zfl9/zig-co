@@ -1,9 +1,9 @@
 const std = @import("std");
 // Pinned (2026-09-18): the chain half of the cancel x error-union semantics. A root comp probes a COMP
-// callee (catch), and that comp in turn probes a LEAF (try). A cancel must cut both stations, so no
+// callee (catch), and that comp in turn probes a LEAF (try). A cancel must cut both call sites, so no
 // probe, arm or tail runs anywhere in the chain, and the task ends .canceled.
-// The single-station half lives in tests/cancel-try-call.zig; tests/cancel-no-tail-effects.zig pins the
-// same chain without probes. Together they show the guard is about the station, not about the callee's
+// The single-call-site half lives in tests/cancel-try-call.zig; tests/cancel-no-tail-effects.zig pins the
+// same chain without probes. Together they show the guard is about the call site, not about the callee's
 // kind: a leaf that returns an error and a comp that is force-unwound (its own result never written)
 // reach the caller exactly alike.
 // The state is the observable contract, not .done: the root's result type is an error union and after a

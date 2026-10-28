@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Two tasks alternate, each running a z_call inside a loop whose station argument is the loop
+// Two tasks alternate, each running a z_call inside a loop whose call argument is the loop
 // counter, so every round's argument is a value the previous segment defined and the resume edge
 // has to carry. Expect a=sum(1..20), b=sum(11..30): different ranges, which is what verifies the
 // frame reads of the loop-head parameter.

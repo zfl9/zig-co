@@ -192,7 +192,7 @@ analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// read the frame of the body it is inside. A caller skips the site when the entry is missing, and
 /// there are only two ways to miss: the callee's pass is still running further up this thread's
 /// analysis stack, or the callee's analysis failed (the compilation is failing either way). The
-/// first is a ring of stations -- a spawn site runs after its own frame is published, so a spawn
+/// first is a ring of spawn sites -- a spawn site runs after its own frame is published, so a spawn
 /// edge cannot ask for a frame that does not exist yet -- and Sema rejects a ring at the call that
 /// closes it. Analysis is single-threaded (the work-queue loop runs every job as
 /// `PerThread.Id.main`), so no frame is ever being built on another thread. If that ever changes,
