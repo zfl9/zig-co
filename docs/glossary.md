@@ -9,7 +9,7 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| leaf / comp | z_fn 体的两种**语义**形（leaf 只含 `@yield`，comp 只含 `z_call`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 z_fn lowering 路吃下全部形状 | `ZFnRecord.lowered` |
+| leaf / comp | z_fn 体的两种**语义**形（leaf 只含 `@yield`，comp 只含 `z_call`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 z_fn lowering 路吃下全部形状 | `FnLoweringRecord.is_lowered` |
 | drive | 相一（展开）：resume/cancel 合成（actor 驱动帧） | `emitDriveSequence` / `expandDrive` |
 | spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 
@@ -78,7 +78,7 @@
 | gate（门） | 形状校验（`if (!cond) return false`）；154+ 道，防火墙非债 | 全文件 |
 | 软拒漏斗 | 形状软拒（首因 sticky；终端检查一次；残留伪指令即报 Sema 错误） | `declineMark` / `DeclineReason` |
 | assert* / check* | `assert*` = 必真否则 ICE（`assertAlways`、`assertPrologueSeeded`、`assertHookIsLastTouch`）；`check*` = 判定，失败由调用方拒降（`checkLowered`、`checkEmitOrder`） | `assertAlways` 的 doc |
-| 快照回滚 | 非成功即 restore + drop frame 键（孤儿不外泄） | `ZSnapshot` / `dropFrameKeys` |
+| 快照回滚 | 非成功即 restore + drop frame 键（孤儿不外泄） | `AirSnapshot` / `dropFrameKeys` |
 | live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |
 | deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |
 | PseudoLoc / splice | 定位伪指令所在 body 并原位改写（写回整 body） | `locatePseudoBody` / `spliceAtLoc` |

@@ -20,7 +20,7 @@
    const-shadow 例外。
 5. **命名与 z 元素**：只在三处带 z（都是为了跨版本 diff 可检索）——上游文件内的 z 新增
    （关键字/原语/`is_z_fn` 位/`z_hidden_param_count` 等）、跨模块的 z 符号（各自的 pub
-   API），以及 **z_lower 自己的 pub API**（`zLowerFnBody`/`ZFnRecord`）。专用新文件内部的
+   API），以及 **z_lower 自己的 pub API**（`zLowerFnBody`/`FnLoweringRecord`）。专用新文件内部的
    工具函数与类型**不带** z 前缀（`ice`/`gateFail`/`assertAlways`/`checkLowered` 等）。
    机械重命名走 `work/tools/rename-identifiers.py`（词边界＋双向字节等价证明＋原子写），
    改完用 `--verify-sweep old` 断言旧名已从全仓（工具与测试头部的锚点也在内）消失；

@@ -453,7 +453,7 @@ def main() -> int:
                 )
                 break
 
-    # Rollback uniqueness: only ZSnapshot.restore may shrink tables.
+    # Rollback uniqueness: only AirSnapshot.restore may shrink tables.
     for i, line in enumerate(raw):
         if not iscode(line):
             continue

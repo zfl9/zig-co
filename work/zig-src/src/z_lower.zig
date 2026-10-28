@@ -52,7 +52,7 @@ const log = std.log.scoped(.z_lower);
 /// One lowering record per analyzed function: the pseudo-instruction census the pass reads, and
 /// whether the body was laid down. A body may carry none of the counted tags (every z construct sat
 /// in a branch Sema pruned) and still be lowered.
-const ZFnRecord = struct {
+const FnLoweringRecord = struct {
     is_z_fn: bool,
     z_call_count: u32 = 0,
     z_spawn_count: u32 = 0,
@@ -274,7 +274,7 @@ fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool
 /// declining would report "not supported yet" against code that is not the one at fault.
 const TaskHead = struct {
     state_union_ty: Type,
-    tag_ty: Type,
+    state_tag_ty: Type,
     /// The `.done` payload type: the z_fn's user return type (UserRet).
     result_ty: Type,
     entry_ty: Type,
@@ -332,7 +332,7 @@ const TaskHead = struct {
         try state_union_ty.resolveFields(pt);
         // Ask for the tag type before decoding the union: an untagged union has no variant order
         // to check, so it must stop here rather than reach the tag decoder.
-        const tag_ty = state_union_ty.unionTagType(zcu) orelse ice("Task state union is untagged", .{});
+        const state_tag_ty = state_union_ty.unionTagType(zcu) orelse ice("Task state union is untagged", .{});
         const union_type = zcu.typeToUnion(state_union_ty) orelse
             ice("Task state union does not decode", .{});
         const tag_type = union_type.loadTagType(ip);
@@ -383,7 +383,7 @@ const TaskHead = struct {
         }
         return .{
             .state_union_ty = state_union_ty,
-            .tag_ty = tag_ty,
+            .state_tag_ty = state_tag_ty,
             .result_ty = state_union_ty.unionFieldTypeByIndex(z_state_done, zcu),
             .entry_ty = entry_ty,
         };
@@ -536,7 +536,7 @@ fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
 ///
 /// Load-bearing invariants, stated once here:
 /// 1. Append-only: nothing compacts or removes air_extra entries during lowering (the only
-///    length shrink in the pass is ZSnapshot.restore, i.e. rollback itself).
+///    length shrink in the pass is AirSnapshot.restore, i.e. rollback itself).
 /// 2. No cross-rollback use: a handle must not outlive the lowering attempt that created it
 ///    (all handles are function-local; restore truncates the length, tripping the check).
 /// Both violations fail loud in get, with runtime safety on or off.
@@ -705,7 +705,7 @@ const TerminalSequence = struct {
     /// owner body, because the `outer_cond` reads it from inside the block.
     is_yielded_idx: Air.Inst.Index,
     /// Field pointer to the task's `state` union.
-    state_ptr_idx: Air.Inst.Index,
+    state_ptr_inst: Air.Inst.Index,
     task_ref: Air.Inst.Ref,
     /// ctx type (head field 0); void when the root declares no ZTaskContext. The hook is
     /// resolved from this type, so both routes carry it rather than re-deriving it.
@@ -864,13 +864,13 @@ fn emitTerminalSequence(
     sema: *Sema,
     pt: Zcu.PerThread,
     writer: *LowerWriter,
-    tag_ty: Type,
+    state_tag_ty: Type,
     sequence: TerminalSequence,
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
     const yielded_state_idx = try writer.appendSetUnionTag(
-        sequence.state_ptr_idx.toRef(),
-        try enumFieldRef(pt, tag_ty, z_state_yielded),
+        sequence.state_ptr_inst.toRef(),
+        try enumFieldRef(pt, state_tag_ty, z_state_yielded),
     );
     const yield_br_idx = try writer.appendBr(sequence.outer_block_idx, .void_value);
     // Outer done arm: the canceling check nests one block deep, the spawn route stores
@@ -901,12 +901,12 @@ fn emitTerminalSequence(
             cancel_ptr_idx.toRef(),
         );
         const canceled_state_idx = try writer.appendSetUnionTag(
-            sequence.state_ptr_idx.toRef(),
-            try enumFieldRef(pt, tag_ty, z_state_canceled),
+            sequence.state_ptr_inst.toRef(),
+            try enumFieldRef(pt, state_tag_ty, z_state_canceled),
         );
         const done_state_idx = try writer.appendSetUnionTag(
-            sequence.state_ptr_idx.toRef(),
-            try enumFieldRef(pt, tag_ty, z_state_done),
+            sequence.state_ptr_inst.toRef(),
+            try enumFieldRef(pt, state_tag_ty, z_state_done),
         );
         // Nested native if: actor done -> (canceling ? canceled : done). Both then/else br
         // to join.
@@ -931,8 +931,8 @@ fn emitTerminalSequence(
         outer_else_len = 3;
     } else {
         const done_state_idx = try writer.appendSetUnionTag(
-            sequence.state_ptr_idx.toRef(),
-            try enumFieldRef(pt, tag_ty, z_state_done),
+            sequence.state_ptr_inst.toRef(),
+            try enumFieldRef(pt, state_tag_ty, z_state_done),
         );
         outer_else = .{ done_state_idx, undefined, undefined, undefined, undefined, undefined };
         outer_else_len = 1;
@@ -973,10 +973,10 @@ const BaseRefs = struct {
     yielded_ref: Air.Inst.Ref,
     done_ref: Air.Inst.Ref,
     anyopaque_ptr_ty: Type,
-    anyopaque_ptr_ref: Air.Inst.Ref,
+    anyopaque_ptr_ty_ref: Air.Inst.Ref,
     opt_anyopaque_ty: Type,
-    opt_anyopaque_ref: Air.Inst.Ref,
-    null_opt: Air.Inst.Ref,
+    opt_anyopaque_ty_ref: Air.Inst.Ref,
+    null_opt_anyopaque_ref: Air.Inst.Ref,
 
     fn derive(pt: Zcu.PerThread, actor_ret_ty: Type, pc_ty: Type) Zcu.SemaError!BaseRefs {
         const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
@@ -986,9 +986,9 @@ const BaseRefs = struct {
             .pc_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, pc_ty)).toIntern()),
             .yielded_ref = try enumFieldRef(pt, actor_ret_ty, z_actor_yielded),
             .done_ref = try enumFieldRef(pt, actor_ret_ty, z_actor_done),
-            .anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
-            .opt_anyopaque_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
-            .null_opt = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
+            .anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
+            .opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
+            .null_opt_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
             .anyopaque_ptr_ty = anyopaque_ptr_ty,
             .opt_anyopaque_ty = opt_anyopaque_ty,
         };
@@ -1381,18 +1381,18 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
 /// parameter definitions they read -- so placement is a local decision, not a per-body-kind one.
 const FrameAccess = struct {
     frame_ptr_inst: Air.Inst.Index,
-    pc_ptr_idx: Air.Inst.Index,
+    pc_ptr_inst: Air.Inst.Index,
 };
 
 fn emitFrameAccess(
     writer: *LowerWriter,
-    frame_ptr_ref: Air.Inst.Ref,
+    frame_ptr_ty_ref: Air.Inst.Ref,
     frame_arg_ref: Air.Inst.Ref,
     pc_ptr_ty_ref: Air.Inst.Ref,
 ) Zcu.SemaError!FrameAccess {
-    const frame_ptr_inst = try writer.appendBitcast(frame_ptr_ref, frame_arg_ref);
-    const pc_ptr_idx = try writer.appendFieldPtr(pc_ptr_ty_ref, frame_ptr_inst.toRef(), z_frame_field_pc);
-    return .{ .frame_ptr_inst = frame_ptr_inst, .pc_ptr_idx = pc_ptr_idx };
+    const frame_ptr_inst = try writer.appendBitcast(frame_ptr_ty_ref, frame_arg_ref);
+    const pc_ptr_inst = try writer.appendFieldPtr(pc_ptr_ty_ref, frame_ptr_inst.toRef(), z_frame_field_pc);
+    return .{ .frame_ptr_inst = frame_ptr_inst, .pc_ptr_inst = pc_ptr_inst };
 }
 
 /// One frame parameter load: the slot pointer plus the load. The prologue lays the pair down and
@@ -1411,8 +1411,8 @@ fn emitParamLoad(
 ) Zcu.SemaError!ParamLoad {
     const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
     const arg_ty_ref = Air.internedToRef(arg_ty.toIntern());
-    const arg_ptr_ref = Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern());
-    const field_ptr = try writer.appendFieldPtr(arg_ptr_ref, frame_ptr_inst.toRef(), field);
+    const arg_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern());
+    const field_ptr = try writer.appendFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
     const param_load = try writer.appendLoad(arg_ty_ref, field_ptr.toRef());
     return .{ .field_ptr = field_ptr, .load = param_load };
 }
@@ -1427,11 +1427,11 @@ const ResultPointer = struct {
 fn emitResultPointer(
     pt: Zcu.PerThread,
     writer: *LowerWriter,
-    anyopaque_ptr_ref: Air.Inst.Ref,
+    anyopaque_ptr_ty_ref: Air.Inst.Ref,
     result_arg_ref: Air.Inst.Ref,
     result_ty: Type,
 ) Zcu.SemaError!ResultPointer {
-    const optional_value = try writer.appendOptionalPayload(anyopaque_ptr_ref, result_arg_ref);
+    const optional_value = try writer.appendOptionalPayload(anyopaque_ptr_ty_ref, result_arg_ref);
     const result_ptr_cast = try writer.appendBitcast(
         Air.internedToRef((try naturalPtrType(pt, result_ty)).toIntern()),
         optional_value.toRef(),
@@ -1448,12 +1448,12 @@ const EntryDispatch = struct {
 
 fn emitEntryDispatch(
     writer: *LowerWriter,
-    pc_field_ptr: Air.Inst.Ref,
+    pc_ptr_ref: Air.Inst.Ref,
     pc_ty: Type,
-    target_ids: []const u32,
+    target_labels: []const u32,
 ) Zcu.SemaError!EntryDispatch {
-    const pc_idx = try writer.appendLoad(Air.internedToRef(pc_ty.toIntern()), pc_field_ptr);
-    const dispatch_idx = try writer.appendZSwitchBr(pc_idx.toRef(), pc_ty, target_ids);
+    const pc_idx = try writer.appendLoad(Air.internedToRef(pc_ty.toIntern()), pc_ptr_ref);
+    const dispatch_idx = try writer.appendZSwitchBr(pc_idx.toRef(), pc_ty, target_labels);
     return .{ .pc_idx = pc_idx, .dispatch_idx = dispatch_idx };
 }
 
@@ -1495,7 +1495,7 @@ pub fn zLowerFnBody(
         ice("z_fn body lowered before Sema validated its context type", .{});
     }
 
-    var record: ZFnRecord = .{ .is_z_fn = is_z_fn };
+    var record: FnLoweringRecord = .{ .is_z_fn = is_z_fn };
     // First decline cause for the terminal report; funnels below mark it, leaf sites untouched.
     var decline: DeclineReason = .none;
     // `sema.air_instructions` holds this body alone: `Sema.analyzeBody` hands the tables over to its
@@ -1571,7 +1571,7 @@ pub fn zLowerFnBody(
     // A z_fn body rolls back as a whole -- the expansions included -- so the snapshot is taken before
     // driver expansion. Plain functions take none: their expansions rewrite in place, and a failure is
     // reported as residue, which already fails the compilation the body would have been emitted in.
-    var snapshot: ?ZSnapshot = if (is_z_fn) try ZSnapshot.capture(sema) else null;
+    var snapshot: ?AirSnapshot = if (is_z_fn) try AirSnapshot.capture(sema) else null;
     defer {
         if (snapshot) |*held| held.release(sema);
     }
@@ -1950,7 +1950,7 @@ fn appendChildCall(
 /// earlier candidate so the choice stays independent of visit order. Alignment is not decided here --
 /// the slot declares the strictest alignment of its candidates, so a smaller frame asking for more is
 /// served by where the slot sits, not by a different storage type.
-fn widerChildFrameTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
+fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
     const ty = current orelse return candidate;
     if (candidate.abiSize(zcu) > ty.abiSize(zcu)) return candidate;
     return ty;
@@ -2039,7 +2039,7 @@ fn decodeCallSite(
         .callee_ref = callee_ref,
         .args = .empty,
         .param_tys = .empty,
-        .child_ty = undefined,
+        .child_frame_ty = undefined,
         .child_result_ty = child_result_ty,
     };
     errdefer {
@@ -2067,7 +2067,7 @@ fn decodeCallSite(
         log.debug("decline step=ies-unresolved", .{});
         return null;
     }
-    site.child_ty = blk: {
+    site.child_frame_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         const owner_nav = ip.indexToKey(interned_index).func.owner_nav;
@@ -2103,7 +2103,7 @@ const CallSite = struct {
     callee_ref: Air.Inst.Ref,
     args: std.ArrayListUnmanaged(Air.Inst.Ref),
     param_tys: std.ArrayListUnmanaged(InternPool.Index),
-    child_ty: Type,
+    child_frame_ty: Type,
     /// Child user R (the pseudo-instruction's result type; void = void child). A non-void call site's
     /// result is delivered through a slot the frame carries (see call_result_slot).
     child_result_ty: Type,
@@ -2988,7 +2988,7 @@ fn copyFuncDrains(
 /// globals are dropped explicitly by the caller (dropFrameKeys).
 /// extra fully copied (including hidden-operand backfills and other in-place overwrite
 /// entries; the main_block entry listed, restored together).
-const ZSnapshot = struct {
+const AirSnapshot = struct {
     tags: []Air.Inst.Tag = &.{},
     datas: []Air.Inst.Data = &.{},
     extra: []u32 = &.{},
@@ -2999,7 +2999,7 @@ const ZSnapshot = struct {
 
     /// The snapshot belongs to the body `sema` is analysing: the drain ranges it holds are filtered by
     /// `sema.func_index`, and `restore` writes back through the same handle.
-    fn capture(sema: *Sema) Zcu.SemaError!ZSnapshot {
+    fn capture(sema: *Sema) Zcu.SemaError!AirSnapshot {
         const gpa = sema.gpa;
         const tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag));
         errdefer gpa.free(tags);
@@ -3012,7 +3012,7 @@ const ZSnapshot = struct {
         try copyFuncDrains(sema, &drains, gpa);
         return .{ .tags = tags, .datas = datas, .extra = extra, .drains = try drains.toOwnedSlice(gpa) };
     }
-    fn restore(self: *const ZSnapshot, sema: *Sema) void {
+    fn restore(self: *const AirSnapshot, sema: *Sema) void {
         @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
         @memcpy(sema.air_instructions.items(.data)[0..self.datas.len], self.datas);
         sema.air_instructions.len = self.tags.len;
@@ -3029,7 +3029,7 @@ const ZSnapshot = struct {
             entry.* = drain.range;
         }
     }
-    fn release(self: *ZSnapshot, sema: *Sema) void {
+    fn release(self: *AirSnapshot, sema: *Sema) void {
         const gpa = sema.gpa;
         gpa.free(self.tags);
         gpa.free(self.datas);
@@ -3751,9 +3751,9 @@ const DriveDecode = struct {
     task_ref: Air.Inst.Ref,
     arg_ref: Air.Inst.Ref,
     state_union_ty: Type,
-    tag_ty: Type,
+    state_tag_ty: Type,
     result_ty: Type, // The task's UserRet payload (what `.done` carries).
-    entry_ty: Type, // Erased actor pointer (task field 3, spawn-written)
+    entry_ty: Type, // Erased actor entry pointer (task `entry` field, spawn-written)
     ctx_ty: Type, // ctx type (head field 0); void when the root declares no ZTaskContext.
     pseudo_loc: PseudoLoc, // Driver block nesting: pseudo membership (body/cond arm) +
     // position
@@ -3803,7 +3803,7 @@ fn decodeDriveChain(
     try task_ty.resolveLayout(pt);
     const head = try TaskHead.resolve(pt, task_ty);
     const state_union_ty = head.state_union_ty;
-    const tag_ty = head.tag_ty;
+    const state_tag_ty = head.state_tag_ty;
     const result_ty = head.result_ty;
     const entry_ty = head.entry_ty;
     // Locate pseudo membership (main top level + block/loop nesting; decode-time
@@ -3818,7 +3818,7 @@ fn decodeDriveChain(
         .task_ref = task_ref,
         .arg_ref = arg_ref,
         .state_union_ty = state_union_ty,
-        .tag_ty = tag_ty,
+        .state_tag_ty = state_tag_ty,
         .result_ty = result_ty,
         .entry_ty = entry_ty,
         .ctx_ty = task_ty.fieldType(z_task_field_ctx, zcu),
@@ -3851,9 +3851,9 @@ fn emitDriveSequence(
     const gpa = pt.zcu.gpa;
     var writer = LowerWriter{ .sema = sema };
     var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    const state_ptr_idx = try emitDriveGuard(&writer, pt, &sequence, decode);
-    try emitDriveResumeStore(&writer, pt, &sequence, decode, state_ptr_idx);
-    const operands = try emitDriveCalleeOperands(&writer, pt, &sequence, decode, state_ptr_idx);
+    const state_ptr_inst = try emitDriveGuard(&writer, pt, &sequence, decode);
+    try emitDriveResumeStore(&writer, pt, &sequence, decode, state_ptr_inst);
+    const operands = try emitDriveCalleeOperands(&writer, pt, &sequence, decode, state_ptr_inst);
     const drive_call_idx = try emitDriveCall(&writer, pt, &sequence, decode, operands);
     // Dispatch on what the actor returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
@@ -3865,10 +3865,10 @@ fn emitDriveSequence(
         .payload = 0,
     } } });
     try sequence.append(gpa, outer_block_idx);
-    try emitTerminalSequence(sema, pt, &writer, decode.tag_ty, .{
+    try emitTerminalSequence(sema, pt, &writer, decode.state_tag_ty, .{
         .outer_block_idx = outer_block_idx,
         .is_yielded_idx = is_yielded_idx,
-        .state_ptr_idx = state_ptr_idx,
+        .state_ptr_inst = state_ptr_inst,
         .task_ref = decode.task_ref,
         .ctx_ty = decode.ctx_ty,
         .checks_canceling = true,
@@ -3927,23 +3927,23 @@ fn emitDriveGuard(
     // short-circuit, and the pass has neither, so a drive inside a `@setRuntimeSafety(false)` scope
     // is still guarded.
     const want_safety = Sema.wantSafetyByMode(zcu.optimizeMode());
-    const state_ptr_idx = try writer.appendFieldPtr(
+    const state_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(decode.state_union_ty)).toIntern()),
         decode.task_ref,
         z_task_field_state,
     );
-    try out.append(gpa, state_ptr_idx);
+    try out.append(gpa, state_ptr_inst);
     const guard_state_value = try writer.appendLoad(
         Air.internedToRef(decode.state_union_ty.toIntern()),
-        state_ptr_idx.toRef(),
+        state_ptr_inst.toRef(),
     );
     try out.append(gpa, guard_state_value);
     const guard_tag_idx = try writer.appendInstIndex(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef(decode.tag_ty.toIntern()),
+        .ty = Air.internedToRef(decode.state_tag_ty.toIntern()),
         .operand = guard_state_value.toRef(),
     } } });
     try out.append(gpa, guard_tag_idx);
-    const yielded_tag = try enumFieldRef(pt, decode.tag_ty, z_state_yielded);
+    const yielded_tag = try enumFieldRef(pt, decode.state_tag_ty, z_state_yielded);
     const guard_is_yielded = try writer.appendCmpEq(guard_tag_idx.toRef(), yielded_tag);
     try out.append(gpa, guard_is_yielded);
     const guard_block = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -3984,7 +3984,7 @@ fn emitDriveGuard(
         setPayload(sema, guard_block, guard_block_extra);
     }
     try out.append(gpa, guard_block);
-    return state_ptr_idx;
+    return state_ptr_inst;
 }
 
 test "the drive guard's safety decision follows the build mode" {
@@ -4007,7 +4007,7 @@ fn emitDriveResumeStore(
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     decode: *const DriveDecode,
-    state_ptr_idx: Air.Inst.Index,
+    state_ptr_inst: Air.Inst.Index,
 ) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -4017,14 +4017,14 @@ fn emitDriveResumeStore(
     // itself cannot complete.
     const need_arg_payload = (try abiSizeOrFail(pt, "drive-arg-size", arg_ty)) != 0;
     const resume_state_idx = try writer.appendSetUnionTag(
-        state_ptr_idx.toRef(),
-        try enumFieldRef(pt, decode.tag_ty, z_state_resuming),
+        state_ptr_inst.toRef(),
+        try enumFieldRef(pt, decode.state_tag_ty, z_state_resuming),
     );
     try out.append(gpa, resume_state_idx);
     if (!need_arg_payload) return;
     const payload_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
-        state_ptr_idx.toRef(),
+        state_ptr_inst.toRef(),
         z_state_resuming,
     );
     const arg_store_idx = try writer.appendStore(payload_ptr_idx.toRef(), decode.arg_ref);
@@ -4057,7 +4057,7 @@ fn emitDriveCalleeOperands(
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     decode: *const DriveDecode,
-    state_ptr_idx: Air.Inst.Index,
+    state_ptr_inst: Air.Inst.Index,
 ) Zcu.SemaError!DriveCallOperands {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -4065,7 +4065,7 @@ fn emitDriveCalleeOperands(
     const gpa = zcu.gpa;
     const usize_ty = Type.fromInterned(.usize_type);
     const u32_ty = Type.fromInterned(.u32_type);
-    const bytes_ptr_ref = Air.internedToRef((try pt.ptrType(.{
+    const bytes_ptr_ty_ref = Air.internedToRef((try pt.ptrType(.{
         .child = .u8_type,
         .flags = .{ .size = .many },
     })).toIntern());
@@ -4107,28 +4107,28 @@ fn emitDriveCalleeOperands(
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
     );
     try out.append(gpa, frame_start_idx);
-    const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, decode.task_ref);
+    const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ty_ref, decode.task_ref);
     try out.append(gpa, task_bytes_idx);
     const frame_bytes_idx = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
-        .ty = bytes_ptr_ref,
+        .ty = bytes_ptr_ty_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_start_idx.toRef() }),
     } } });
     try out.append(gpa, frame_bytes_idx);
     const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
-    const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
+    const anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
-    const frame_ptr_idx = try writer.appendBitcast(anyopaque_ptr_ref, frame_bytes_idx.toRef());
+    const frame_ptr_idx = try writer.appendBitcast(anyopaque_ptr_ty_ref, frame_bytes_idx.toRef());
     try out.append(gpa, frame_ptr_idx);
     const result_ref: Air.Inst.Ref = if (decode.result_ty.toIntern() == .void_type)
         Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern())
     else blk: {
         const result_ptr_idx = try writer.appendFieldPtr(
             Air.internedToRef((try pt.singleMutPtrType(decode.result_ty)).toIntern()),
-            state_ptr_idx.toRef(),
+            state_ptr_inst.toRef(),
             z_state_done,
         );
         try out.append(gpa, result_ptr_idx);
-        const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ref, result_ptr_idx.toRef());
+        const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ty_ref, result_ptr_idx.toRef());
         try out.append(gpa, result_any_ptr);
         const wrapped_optional = try writer.appendWrapOptional(
             Air.internedToRef(opt_anyopaque_ty.toIntern()),
@@ -4751,21 +4751,21 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     // task is driver-visible, so that is the one arm that sets the flag and drives; the transient
     // states are unreachable from a driver (the drive is synchronous, see emitDriveSequence) and
     // fall through to the drive guard, which reports them as the misuse they are.
-    const state_ptr_idx = try writer.appendFieldPtr(
+    const state_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try naturalPtrType(pt, decode.state_union_ty)).toIntern()),
         decode.task_ref,
         z_task_field_state,
     );
     const state_value_idx = try writer.appendLoad(
         Air.internedToRef(decode.state_union_ty.toIntern()),
-        state_ptr_idx.toRef(),
+        state_ptr_inst.toRef(),
     );
     const state_tag_idx = try writer.appendInstIndex(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef(decode.tag_ty.toIntern()),
+        .ty = Air.internedToRef(decode.state_tag_ty.toIntern()),
         .operand = state_value_idx.toRef(),
     } } });
-    const is_done_idx = try writer.appendCmpEq(state_tag_idx.toRef(), try enumFieldRef(pt, decode.tag_ty, z_state_done));
-    const is_canceled_idx = try writer.appendCmpEq(state_tag_idx.toRef(), try enumFieldRef(pt, decode.tag_ty, z_state_canceled));
+    const is_done_idx = try writer.appendCmpEq(state_tag_idx.toRef(), try enumFieldRef(pt, decode.state_tag_ty, z_state_done));
+    const is_canceled_idx = try writer.appendCmpEq(state_tag_idx.toRef(), try enumFieldRef(pt, decode.state_tag_ty, z_state_canceled));
     const is_terminal_idx = try writer.appendBoolOr(is_done_idx.toRef(), is_canceled_idx.toRef());
     const gate_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
@@ -4790,7 +4790,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     var else_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer else_arm.deinit(gpa);
     try else_arm.appendSlice(gpa, &.{
-        state_ptr_idx,   state_value_idx, state_tag_idx,  is_done_idx,
+        state_ptr_inst,  state_value_idx, state_tag_idx,  is_done_idx,
         is_canceled_idx, is_terminal_idx, gate_block_idx, outer_else_br_idx,
     });
     const outer_cond_idx = try writer.appendCondBr(is_canceling_idx.toRef(), &.{then_br_idx}, else_arm.items);
@@ -4918,7 +4918,7 @@ const SpawnSite = struct {
     child_result_ty: Type,
     /// The task's state union and its tag type, as measured by `TaskHead.resolve`.
     state_union_ty: Type,
-    tag_ty: Type,
+    state_tag_ty: Type,
     /// The allocator try-unwrap join's success value (`[]u8`) and the payload of the `.call` that
     /// produced it: two of its hidden arguments are backfilled with the allocation shape once the
     /// frame is measured.
@@ -5076,7 +5076,7 @@ const SpawnSite = struct {
             .frame_ty = frame_ty,
             .child_result_ty = child_result_ty,
             .state_union_ty = head.state_union_ty,
-            .tag_ty = head.tag_ty,
+            .state_tag_ty = head.state_tag_ty,
             .alloc_ref = alloc_ref,
             .alloc_call_payload = alloc_call_payload,
             .ctx_ref = ctx_ref,
@@ -5205,7 +5205,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     }
     // The result operand goes after the coverage check, which reads the prologue as the head, the
     // ctx field and the frame leave it.
-    const result_ref = try emitSpawnResultOperand(&writer, pt, &site, head.state_ptr, &task_init_insts);
+    const result_ref = try emitSpawnResultOperand(&writer, pt, &site, head.state_ptr_inst, &task_init_insts);
     // Backfill hidden slots (write by index; extra reallocation never affects indices).
     {
         const usize_ty = Type.fromInterned(.usize_type);
@@ -5248,10 +5248,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         .payload = 0,
     } } });
     try state_branch_insts.append(gpa, outer_block_idx);
-    try emitTerminalSequence(sema, pt, &writer, site.tag_ty, .{
+    try emitTerminalSequence(sema, pt, &writer, site.state_tag_ty, .{
         .outer_block_idx = outer_block_idx,
         .is_yielded_idx = is_yielded_idx,
-        .state_ptr_idx = head.state_ptr,
+        .state_ptr_inst = head.state_ptr_inst,
         .task_ref = head.task.toRef(),
         .ctx_ty = site.task_ty.fieldType(z_task_field_ctx, zcu),
         .checks_canceling = false,
@@ -5295,9 +5295,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         live_tags[@intFromEnum(site.z_call_inst)] = .dbg_empty_stmt;
         live_datas[@intFromEnum(site.z_call_inst)] = .{ .no_op = {} };
         live_tags[@intFromEnum(pseudo)] = .wrap_errunion_payload;
-        const spawn_eu_ref = Air.internedToRef(site.error_union_ty.toIntern());
+        const spawn_eu_ty_ref = Air.internedToRef(site.error_union_ty.toIntern());
         live_datas[@intFromEnum(pseudo)] = .{ .ty_op = .{
-            .ty = spawn_eu_ref,
+            .ty = spawn_eu_ty_ref,
             .operand = head.task.toRef(),
         } };
     }
@@ -5308,7 +5308,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
 /// field pointer, which the first-call branch and the result slot both read back.
 const SpawnHead = struct {
     task: Air.Inst.Index,
-    state_ptr: Air.Inst.Index,
+    state_ptr_inst: Air.Inst.Index,
 };
 
 /// Lay down one task head: the address the allocator returned, the fields that must hold before the
@@ -5332,27 +5332,27 @@ fn emitSpawnHead(
     const u32_ty = Type.fromInterned(.u32_type);
     const u8_ty = Type.fromInterned(.u8_type);
     const bool_ty = Type.fromInterned(.bool_type);
-    const u8_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u8_ty)).toIntern());
-    const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
-    const bool_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
-    const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
-    const task_ptr_ref = Air.internedToRef(site.error_union_ty.errorUnionPayload(zcu).toIntern());
-    const spawning_tag = try enumFieldRef(pt, site.tag_ty, z_state_spawning);
+    const u8_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u8_ty)).toIntern());
+    const u32_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
+    const bool_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
+    const state_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
+    const task_ptr_ty_ref = Air.internedToRef(site.error_union_ty.errorUnionPayload(zcu).toIntern());
+    const spawning_tag = try enumFieldRef(pt, site.state_tag_ty, z_state_spawning);
     // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
     // allocation, which is where the head starts.
     const base_idx = try writer.appendInstIndex(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
-        .ty = u8_ptr_ref,
+        .ty = u8_ptr_ty_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = site.alloc_ref, .rhs = .zero_usize }),
     } } });
     try out.append(gpa, base_idx);
-    const task_idx = try writer.appendBitcast(task_ptr_ref, base_idx.toRef());
+    const task_idx = try writer.appendBitcast(task_ptr_ty_ref, base_idx.toRef());
     try out.append(gpa, task_idx);
-    const cancel_ptr_idx = try writer.appendFieldPtr(bool_ptr_ref, task_idx.toRef(), z_task_field_canceling);
+    const cancel_ptr_idx = try writer.appendFieldPtr(bool_ptr_ty_ref, task_idx.toRef(), z_task_field_canceling);
     const cancel_st_idx = try writer.appendStore(cancel_ptr_idx.toRef(), .bool_false);
     try out.appendSlice(gpa, &.{ cancel_ptr_idx, cancel_st_idx });
-    const state_ptr_idx = try writer.appendFieldPtr(state_ptr_ref, task_idx.toRef(), z_task_field_state);
-    const spawning_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), spawning_tag);
-    try out.appendSlice(gpa, &.{ state_ptr_idx, spawning_state_idx });
+    const state_ptr_inst = try writer.appendFieldPtr(state_ptr_ty_ref, task_idx.toRef(), z_task_field_state);
+    const spawning_state_idx = try writer.appendSetUnionTag(state_ptr_inst.toRef(), spawning_tag);
+    try out.appendSlice(gpa, &.{ state_ptr_inst, spawning_state_idx });
     // Drive entry: erase the actor address into the task head. The drive build (`@resume` and
     // `@cancel`) loads it and calls through it, so a driver needs no spawn chain in scope (a task's
     // data pointer does not name its actor, and the same `@Task()` type is shared by every actor of
@@ -5379,20 +5379,20 @@ fn emitSpawnHead(
         @as(u32, @intCast(site.frame_start + site.frame_size)),
     )).toIntern());
     const alloc_align_ptr_idx = try writer.appendFieldPtr(
-        u32_ptr_ref,
+        u32_ptr_ty_ref,
         task_idx.toRef(),
         z_task_field_alloc_align,
     );
     const alloc_align_store_idx = try writer.appendStore(alloc_align_ptr_idx.toRef(), alloc_align_u32_ref);
     try out.appendSlice(gpa, &.{ alloc_align_ptr_idx, alloc_align_store_idx });
     const alloc_size_ptr_idx = try writer.appendFieldPtr(
-        u32_ptr_ref,
+        u32_ptr_ty_ref,
         task_idx.toRef(),
         z_task_field_alloc_size,
     );
     const alloc_size_store_idx = try writer.appendStore(alloc_size_ptr_idx.toRef(), alloc_size_u32_ref);
     try out.appendSlice(gpa, &.{ alloc_size_ptr_idx, alloc_size_store_idx });
-    return .{ .task = task_idx, .state_ptr = state_ptr_idx };
+    return .{ .task = task_idx, .state_ptr_inst = state_ptr_inst };
 }
 
 /// Build the head's ctx field, the one head field with two shapes: Sema's default value stored into
@@ -5473,37 +5473,37 @@ fn emitSpawnFrame(
     // Byte-arithmetic carriers must be [*]u8 (.many): ptr_add on *u8 (.one) emits a dual-index GEP
     // as if "pointing at an array" (illegal); on .many it emits a single index. slice_elem_ptr
     // results are still *u8 (upstream shape).
-    const bytes_ptr_ref = Air.internedToRef((try pt.ptrType(.{
+    const bytes_ptr_ty_ref = Air.internedToRef((try pt.ptrType(.{
         .child = .u8_type,
         .flags = .{ .size = .many },
     })).toIntern());
-    const anyopaque_ptr_ref = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern());
+    const anyopaque_ptr_ty_ref = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern());
     // The frame start offset: the drive layer derives this same value from the stored alignment, so
     // both agree by computing the same function rather than by sharing a stored offset.
     const frame_start_ref = Air.internedToRef((try pt.intValue(usize_ty, site.frame_start)).toIntern());
     const child_pc_ty = site.frame_ty.fieldType(z_frame_field_pc, zcu);
     const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
-    const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task.toRef());
+    const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ty_ref, task.toRef());
     try out.append(gpa, task_bytes_idx);
     const frame_bytes_idx = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
-        .ty = bytes_ptr_ref,
+        .ty = bytes_ptr_ty_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_start_ref }),
     } } });
     try out.append(gpa, frame_bytes_idx);
-    const frame_ptr_idx = try writer.appendBitcast(anyopaque_ptr_ref, frame_bytes_idx.toRef());
+    const frame_ptr_idx = try writer.appendBitcast(anyopaque_ptr_ty_ref, frame_bytes_idx.toRef());
     try out.append(gpa, frame_ptr_idx);
     const frame_typed_idx = try writer.appendBitcast(
         Air.internedToRef((try pt.singleMutPtrType(site.frame_ty)).toIntern()),
         frame_ptr_idx.toRef(),
     );
     try out.append(gpa, frame_typed_idx);
-    const pc_ptr_idx = try writer.appendFieldPtr(
+    const pc_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try naturalPtrType(pt, child_pc_ty)).toIntern()),
         frame_typed_idx.toRef(),
         z_frame_field_pc,
     );
-    const pc_store_idx = try writer.appendStore(pc_ptr_idx.toRef(), child_pc_zero);
-    try out.appendSlice(gpa, &.{ pc_ptr_idx, pc_store_idx });
+    const pc_store_idx = try writer.appendStore(pc_ptr_inst.toRef(), child_pc_zero);
+    try out.appendSlice(gpa, &.{ pc_ptr_inst, pc_store_idx });
     for (site.user_args.items, 0..) |user_arg, cursor| {
         const arg_ty = site.arg_tys.items[cursor];
         const fp_idx = try writer.appendFieldPtr(
@@ -5528,26 +5528,26 @@ fn emitSpawnResultOperand(
     writer: *LowerWriter,
     pt: Zcu.PerThread,
     site: *const SpawnSite,
-    state_ptr: Air.Inst.Index,
+    state_ptr_inst: Air.Inst.Index,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
 ) Zcu.SemaError!Air.Inst.Ref {
     const gpa = pt.zcu.gpa;
     const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
-    const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
-    const optional_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
-    const optional_anyopaque_ref = Air.internedToRef(optional_anyopaque_ty.toIntern());
+    const anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
+    const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
+    const opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern());
     if (site.child_result_ty.toIntern() == .void_type) {
-        return Air.internedToRef((try pt.nullValue(optional_anyopaque_ty)).toIntern());
+        return Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
     }
     const result_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(site.child_result_ty)).toIntern()),
-        state_ptr.toRef(),
+        state_ptr_inst.toRef(),
         z_state_done,
     );
     try out.append(gpa, result_ptr_idx);
-    const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ref, result_ptr_idx.toRef());
+    const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ty_ref, result_ptr_idx.toRef());
     try out.append(gpa, result_any_ptr);
-    const wrapped_optional = try writer.appendWrapOptional(optional_anyopaque_ref, result_any_ptr.toRef());
+    const wrapped_optional = try writer.appendWrapOptional(opt_anyopaque_ty_ref, result_any_ptr.toRef());
     try out.append(gpa, wrapped_optional);
     return wrapped_optional.toRef();
 }
@@ -5779,7 +5779,7 @@ const LowerWriter = struct {
         writer: *LowerWriter,
         operand: Air.Inst.Ref,
         switch_pc_ty: Type,
-        target_ids: []const u32,
+        target_labels: []const u32,
     ) Zcu.SemaError!Air.Inst.Index {
         const sema = writer.sema;
         // The out-of-range road is unreachable: the pass is the only writer of the pc, it stores
@@ -5790,24 +5790,24 @@ const LowerWriter = struct {
         // Every case jump is created first: emitting one appends its own payload to `air_extra`,
         // and a growing append inside the stretch below would land in the middle of this switch's
         // cases (reserve once, then write with `Assume` calls only).
-        const case_jumps = try sema.gpa.alloc(Air.Inst.Index, target_ids.len);
+        const case_jumps = try sema.gpa.alloc(Air.Inst.Index, target_labels.len);
         defer sema.gpa.free(case_jumps);
-        for (target_ids, 0..) |target_id, index| case_jumps[index] = try writer.appendZBr(target_id);
+        for (target_labels, 0..) |target_label, index| case_jumps[index] = try writer.appendZBr(target_label);
 
         const case_items = caseExtraItems(.{ .items_len = 1, .ranges_len = 0, .body_len = 1 });
-        const hint_bags = (target_ids.len + 1 + 9) / 10;
+        const hint_bags = (target_labels.len + 1 + 9) / 10;
         const case_words = case_items.len + 2; // the case header, its value and its jumping body
         const payload_words = @typeInfo(Air.SwitchBr).@"struct".fields.len +
-            hint_bags + target_ids.len * case_words + 1; // the trailing out-of-range body
+            hint_bags + target_labels.len * case_words + 1; // the trailing out-of-range body
         const first_word = sema.air_extra.items.len;
         try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
         const payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
-            .cases_len = @intCast(target_ids.len),
+            .cases_len = @intCast(target_labels.len),
             .else_body_len = 1,
         });
         // The pass emits no branch hints, so the bags are zero filled.
         sema.air_extra.appendNTimesAssumeCapacity(0, hint_bags);
-        for (target_ids, 0..) |_, index| {
+        for (target_labels, 0..) |_, index| {
             const case_index: u32 = @intCast(index);
             const case_int = try sema.pt.intValue(switch_pc_ty, case_index);
             const case_value = Air.internedToRef(case_int.toIntern());
@@ -5842,10 +5842,10 @@ const LowerWriter = struct {
     fn appendZCondBr(
         writer: *LowerWriter,
         cond: Air.Inst.Ref,
-        then_id: u32,
-        else_id: u32,
+        then_label: u32,
+        else_label: u32,
     ) Zcu.SemaError!Air.Inst.Index {
-        const payload = try writer.sema.addExtra(Air.ZCondBr{ .t_id = then_id, .f_id = else_id });
+        const payload = try writer.sema.addExtra(Air.ZCondBr{ .t_id = then_label, .f_id = else_label });
         return writer.appendInstIndex(.{ .tag = .z_condbr, .data = .{ .pl_op = .{
             .operand = cond,
             .payload = payload,
@@ -6702,15 +6702,15 @@ fn localStaysOnStack(
     order_walk: *const OrderWalk,
     walker: *RefReader,
     unreported_ref: []const bool,
-    alloc_inst: Air.Inst.Index,
+    local_inst: Air.Inst.Index,
     call_site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
     demote: *LocalDemote,
 ) Zcu.SemaError!bool {
-    const alloc_seg = order_walk.seg_of.get(alloc_inst) orelse {
+    const local_seg = order_walk.seg_of.get(local_inst) orelse {
         demote.* = .no_segment;
         // Name the side that failed: the criterion cannot tell a dead local apart from a walk that
         // never reached this instruction, and only the tag says which shape is behind the demotion.
-        log.debug("local no segment: side=alloc tag={s}", .{@tagName(tagOf(sema, alloc_inst))});
+        log.debug("local no segment: side=alloc tag={s}", .{@tagName(tagOf(sema, local_inst))});
         return false;
     };
     // A call site copies its operands from `air_extra` into the child frame, so the word search below
@@ -6721,7 +6721,7 @@ fn localStaysOnStack(
         while (site_it.next()) |site| {
             for (site.args.items) |arg_entry| {
                 const arg_idx = arg_entry.toIndexAllowNone() orelse continue;
-                if (arg_idx == alloc_inst) {
+                if (arg_idx == local_inst) {
                     demote.* = .call_arg;
                     return false;
                 }
@@ -6737,11 +6737,11 @@ fn localStaysOnStack(
     var first: ?LocalDemote = null;
     for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
-        if (user == alloc_inst) continue;
+        if (user == local_inst) continue;
         // An abstention below (`refs.ok == false`) is one more reason to keep the local in the
         // frame, and the scan continues so the census still sees every rule that fires; an error
         // is not a shape fact and propagates like every other road in this pass.
-        const refs = try walkInstruction(walker, user, .{ .find = alloc_inst });
+        const refs = try walkInstruction(walker, user, .{ .find = local_inst });
         if (!refs.ok) {
             if (first == null) first = .walk_abstained;
             fired.insert(.walk_abstained);
@@ -6753,8 +6753,8 @@ fn localStaysOnStack(
             // instruction, so the probe runs off the common path; the local still keeps its frame
             // slot and the miss is reported instead of being believed.
             if (user_idx < unreported_ref.len and unreported_ref[user_idx]) {
-                if (dataHoldsRef(sema, user, alloc_inst)) |word| {
-                    reportMissedRef(sema, user, alloc_inst, word);
+                if (dataHoldsRef(sema, user, local_inst)) |word| {
+                    reportMissedRef(sema, user, local_inst, word);
                     if (first == null) first = .missed_ref;
                     fired.insert(.missed_ref);
                 }
@@ -6773,17 +6773,17 @@ fn localStaysOnStack(
             fired.insert(.no_segment);
             continue;
         };
-        if (user_seg != alloc_seg) {
+        if (user_seg != local_seg) {
             if (first == null) first = .different_segment;
             fired.insert(.different_segment);
         }
         // A use the loop carries back to at or before the suspend point reads the slot after the
         // suspension, even though no suspend point sits between the two in statement order.
-        if (useIsLoopCarried(sema, order_walk, user, .{ .local = alloc_inst })) {
+        if (useIsLoopCarried(sema, order_walk, user, .{ .local = local_inst })) {
             if (first == null) first = .loop_carried;
             fired.insert(.loop_carried);
         }
-        if (!allocUseIsPlainAccess(sema, user, alloc_inst)) {
+        if (!localUseIsPlainAccess(sema, user, local_inst)) {
             if (first == null) first = .use_shape;
             fired.insert(.use_shape);
         }
@@ -6794,7 +6794,7 @@ fn localStaysOnStack(
         while (fired_it.next()) |hidden| {
             if (hidden == reason) continue;
             log.debug("local demote also: alloc={d} reason={s} also={s}", .{
-                @intFromEnum(alloc_inst), @tagName(reason), @tagName(hidden),
+                @intFromEnum(local_inst), @tagName(reason), @tagName(hidden),
             });
         }
         return false;
@@ -6982,7 +6982,7 @@ fn valueContainerStaysOnStack(
 /// whose destination is the local, or a debug decoration. Everything else -- a derivation, a call
 /// argument, a returned address -- publishes the address, and a published address can outlive
 /// the segment, so the local moves into the frame.
-fn allocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_inst: Air.Inst.Index) bool {
+fn localUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, local_inst: Air.Inst.Index) bool {
     switch (tagOf(sema, user)) {
         .load,
         .dbg_var_ptr,
@@ -6994,7 +6994,7 @@ fn allocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_inst: Ai
             // A store's data is { lhs = destination, rhs = stored value }, so writing through the
             // local is an access while storing the local itself publishes its address.
             const dest = dataOf(sema, user).bin_op.lhs.toIndexAllowNone() orelse return false;
-            return dest == alloc_inst;
+            return dest == local_inst;
         },
         // The atomic family stays outside on purpose: reading its data layout would buy frame bytes
         // in a shape nobody writes, and the conservative side of on-demand promotion is to move
@@ -7676,7 +7676,7 @@ const Emitter = struct {
     /// Null for a void body: there is no result location to hand a child.
     result_ptr: ?ResultPointer,
     /// Null for a leaf body: no `z_call` site exists, so the frame carries no child union.
-    child_ty: ?Type,
+    child_slot_ty: ?Type,
     task_arg_ref: Air.Inst.Ref,
     child_slot: u32,
     /// Terminal label for a completed actor body (`ActorRet.done`).
@@ -7818,12 +7818,12 @@ const Emitter = struct {
     /// emitted on every `z_call` call site, not on every suspension point.
     fn emitCancelGuard(self: *Emitter, pseudo: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
         const task_ty = self.tables.task_ty orelse gateFail("cancel guard without a task type");
-        const bool_ref = Air.internedToRef(.bool_type);
-        const bool_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
-        const task_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
-        const task_cast = try self.writer.appendBitcast(task_ptr_ref, self.task_arg_ref);
-        const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ref, task_cast.toRef(), z_task_field_canceling);
-        const cancel_load = try self.writer.appendLoad(bool_ref, cancel_ptr.toRef());
+        const bool_ty_ref = Air.internedToRef(.bool_type);
+        const bool_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
+        const task_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
+        const task_cast = try self.writer.appendBitcast(task_ptr_ty_ref, self.task_arg_ref);
+        const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ty_ref, task_cast.toRef(), z_task_field_canceling);
+        const cancel_load = try self.writer.appendLoad(bool_ty_ref, cancel_ptr.toRef());
         try self.body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
         const drain_body = self.drainBodyFor(pseudo.toRef());
         const cancel_label = if (drain_body) |body_id|
@@ -7858,24 +7858,24 @@ const Emitter = struct {
             Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
             self.task_arg_ref,
         );
-        const state_ptr = try self.writer.appendFieldPtr(
+        const state_ptr_inst = try self.writer.appendFieldPtr(
             Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
             task_ptr.toRef(),
             z_task_field_state,
         );
-        const yield_ptr_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
+        const yield_ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
         // The resuming payload is the state union's resuming variant; the head check that every
         // actor body runs proves the constant still names it.
-        const payload_ptr = try self.writer.appendFieldPtr(yield_ptr_ref, state_ptr.toRef(), z_state_resuming);
+        const payload_ptr = try self.writer.appendFieldPtr(yield_ptr_ty_ref, state_ptr_inst.toRef(), z_state_resuming);
         const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
         const slot_ptr = try self.writer.appendFieldPtr(
-            yield_ptr_ref,
+            yield_ptr_ty_ref,
             self.frame_access.frame_ptr_inst.toRef(),
             slot,
         );
         const slot_store = try self.writer.appendStore(slot_ptr.toRef(), payload_load.toRef());
         try self.body.appendSlice(self.gpa, &.{
-            task_ptr, state_ptr, payload_ptr, payload_load, slot_ptr, slot_store,
+            task_ptr, state_ptr_inst, payload_ptr, payload_load, slot_ptr, slot_store,
         });
         return true;
     }
@@ -7899,17 +7899,17 @@ const Emitter = struct {
             self.declineStep("call-cont");
             return false;
         };
-        const child_ty = self.child_ty orelse {
+        const child_slot_ty = self.child_slot_ty orelse {
             self.declineStep("call-child");
             return false;
         };
-        const child_mut_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, child_ty)).toIntern());
-        const child_mut_site_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_ty)).toIntern());
+        const child_mut_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, child_slot_ty)).toIntern());
+        const child_mut_site_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_frame_ty)).toIntern());
         const setup_begin = self.body.items.len;
         const setup_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
         const setup_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_ptr.toRef());
         // The callee's frame, so the pc slot width comes from the callee's own layout.
-        const child_pc_ty = site.child_ty.fieldType(z_frame_field_pc, self.pt.zcu);
+        const child_pc_ty = site.child_frame_ty.fieldType(z_frame_field_pc, self.pt.zcu);
         const setup_pc_ptr = try self.writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(self.pt, child_pc_ty)).toIntern()),
             setup_typed.toRef(),
@@ -7942,19 +7942,19 @@ const Emitter = struct {
         try self.emitLabel(continuation_label);
         const resume_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
         const resume_typed = try self.writer.appendBitcast(child_mut_site_ref, resume_ptr.toRef());
-        const child_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, resume_typed.toRef());
+        const child_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, resume_typed.toRef());
         const delivery_ptr = try self.deliveryPtr(pseudo);
         // A void result reaches the child as a null pointer, so it stores nothing; the rest of
         // the delivery material only exists when there is a location to fill.
         const result_any: ?Air.Inst.Index = if (delivery_ptr) |ptr|
-            try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, ptr)
+            try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, ptr)
         else
             null;
         const result_opt: ?Air.Inst.Index = if (result_any) |any|
-            try self.writer.appendWrapOptional(self.base_refs.opt_anyopaque_ref, any.toRef())
+            try self.writer.appendWrapOptional(self.base_refs.opt_anyopaque_ty_ref, any.toRef())
         else
             null;
-        const result_arg: Air.Inst.Ref = if (result_opt) |opt| opt.toRef() else self.base_refs.null_opt;
+        const result_arg: Air.Inst.Ref = if (result_opt) |opt| opt.toRef() else self.base_refs.null_opt_anyopaque_ref;
         // The dynamic edge enters at the continuation, so the call's operands have to be read on
         // this side of the label: a value defined before the call site does not dominate a block
         // the dispatch jumps into, which is what the flat verifier rejects and what LLVM refuses
@@ -7992,17 +7992,17 @@ const Emitter = struct {
             return false;
         };
         const pc_value = try self.resumePcRef(resume_rank);
-        const pc_field = try self.writer.appendFieldPtr(
+        const pc_ptr_inst = try self.writer.appendFieldPtr(
             self.base_refs.pc_ptr_ty_ref,
             self.frame_access.frame_ptr_inst.toRef(),
             z_frame_field_pc,
         );
-        const pc_store = try self.writer.appendStore(pc_field.toRef(), pc_value);
+        const pc_store = try self.writer.appendStore(pc_ptr_inst.toRef(), pc_value);
         try self.body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any });
         try self.body.appendSlice(self.gpa, arg_body.items);
         if (result_any) |any| try self.body.append(self.gpa, any);
         if (result_opt) |opt| try self.body.append(self.gpa, opt);
-        try self.body.appendSlice(self.gpa, &.{ call, cmp, pc_field, pc_store });
+        try self.body.appendSlice(self.gpa, &.{ call, cmp, pc_ptr_inst, pc_store });
         // The call either parked the actor or fell through with the child done; both roads end
         // at the continuation, where the values a later segment reads are read where they are
         // used. The done road passes the cancel guard first.
@@ -8219,7 +8219,7 @@ const Emitter = struct {
                 // the promotion decision left on the stack is the exception: nothing else defines
                 // its storage, so its `alloc` is laid down here, where its uses run.
                 .alloc => {
-                    if (self.layout.alloc_stack.contains(inst)) try self.body.append(self.gpa, inst);
+                    if (self.layout.local_stack.contains(inst)) try self.body.append(self.gpa, inst);
                 },
                 .ret_ptr => {},
                 .block => {
@@ -8426,7 +8426,7 @@ const Emitter = struct {
             return false;
         };
         const pc_value = try self.resumePcRef(resume_rank);
-        const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_idx.toRef(), pc_value);
+        const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_inst.toRef(), pc_value);
         // The constant needs no instruction of its own, exactly as the entry store does not: the
         // store carries it as an operand ref.
         try self.body.appendSlice(self.gpa, &.{pc_store});
@@ -8941,7 +8941,7 @@ fn verifyEmittedBody(
     sema: *Sema,
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,
-    result_ptr: ?Air.Inst.Index,
+    result_ptr_inst: ?Air.Inst.Index,
     unreported_ref: []const bool,
     decline: *DeclineReason,
     gpa: std.mem.Allocator,
@@ -8991,7 +8991,7 @@ fn verifyEmittedBody(
     // The slot pointers may not claim more alignment than the frame guarantees: an aligned claim is
     // a lie LLVM acts on, and for a `@Vector` slot it becomes an aligned move that faults as soon as
     // the buffer lands low. The rule and its stop condition are in `verifySlotAlign`.
-    if (!try verifySlotAlign(sema, body, frame_base, result_ptr, decline)) return false;
+    if (!try verifySlotAlign(sema, body, frame_base, result_ptr_inst, decline)) return false;
 
     // Roads between blocks, built once. The visibility test below asks about a use's block and a
     // definition's block for every operand it walks, and rescanning a block per question is what
@@ -9124,7 +9124,7 @@ fn verifySlotAlign(
     sema: *Sema,
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,
-    result_ptr: ?Air.Inst.Index,
+    result_ptr_inst: ?Air.Inst.Index,
     decline: *DeclineReason,
 ) Zcu.SemaError!bool {
     const zcu = sema.pt.zcu;
@@ -9138,7 +9138,7 @@ fn verifySlotAlign(
             },
             else => false,
         };
-        const is_result_ptr = if (result_ptr) |idx| inst == idx else false;
+        const is_result_ptr = if (result_ptr_inst) |idx| inst == idx else false;
         if (!from_frame and !is_result_ptr) continue;
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
         const want = try naturalPtrType(sema.pt, ty.childType(zcu));
@@ -9214,7 +9214,7 @@ fn lowerBody(
     sema: *Sema,
     decline: *DeclineReason,
 ) Zcu.SemaError!bool {
-    var snapshot = try ZSnapshot.capture(sema);
+    var snapshot = try AirSnapshot.capture(sema);
     defer snapshot.release(sema);
     if (try emitPlan(pt, func_index, sema, decline)) return true;
     // Everything the emitter cannot carry defaults here; specific causes above stick first.
@@ -9382,7 +9382,7 @@ const FrameSignature = struct {
     /// lives for one drive only, so a use the expansion adds may not cross a suspension: it would
     /// read storage the next drive never wrote.
     const StackTiers = struct {
-        alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+        local_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
         call_result_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
         value_container_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
         yield_direct: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
@@ -9467,7 +9467,7 @@ const FrameSignature = struct {
             }
             const inst_seg = order_walk.seg_of.get(inst) orelse continue;
             for (operands.items) |operand| {
-                const on_stack = tiers.alloc_stack.contains(operand) or
+                const on_stack = tiers.local_stack.contains(operand) or
                     tiers.call_result_stack.contains(operand) or
                     tiers.value_container_stack.contains(operand) or
                     tiers.yield_direct.contains(operand);
@@ -9550,15 +9550,15 @@ const PlanTables = struct {
     /// Frame slot a call result lands in when no single delivery shape can carry it; the
     /// child writes it and every consumer reads it.
     call_result_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    call_result_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    call_result_slot_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Locals the promotion decision left on the stack: the prologue assigns them no frame slot,
     /// so the body has to lay their `alloc` down for the storage to have a definition.
-    alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    alloc_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    local_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    local_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Yield sites whose resume value has no runtime bits, so the rejoin arm can be skipped.
     zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-    yield_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    yield_slot_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
     /// needs one: the next resume overwrites the payload the driver wrote, so the copy is what
     /// outlives it.
@@ -9580,12 +9580,12 @@ const PlanTables = struct {
         self.pseudo_target.deinit(gpa);
         self.dropped_store.deinit(gpa);
         self.call_result_slot.deinit(gpa);
-        self.call_result_slot_req.deinit(gpa);
-        self.alloc_insts.deinit(gpa);
-        self.alloc_slot.deinit(gpa);
+        self.call_result_slot_requests.deinit(gpa);
+        self.local_insts.deinit(gpa);
+        self.local_slot.deinit(gpa);
         self.ret_ptr_insts.deinit(gpa);
         self.zero_width_yields.deinit(gpa);
-        self.yield_slot_req.deinit(gpa);
+        self.yield_slot_requests.deinit(gpa);
         self.yield_slot.deinit(gpa);
         self.loop_switch_slot.deinit(gpa);
         self.loop_switch_ptr.deinit(gpa);
@@ -9711,7 +9711,7 @@ const PlanTables = struct {
                     log.debug("decline step=pseudo-use count={d}", .{uses});
                     return false;
                 }
-                try self.call_result_slot_req.append(gpa, pseudo.*);
+                try self.call_result_slot_requests.append(gpa, pseudo.*);
             }
             for (survey.bodies.items, 0..) |_, body_id| {
                 const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse continue;
@@ -9747,11 +9747,11 @@ const PlanTables = struct {
             var member_cursor = members.cursor();
             while (member_cursor.next()) |inst| {
                 switch (tagOf(sema, inst)) {
-                    .alloc => try self.alloc_insts.append(gpa, inst),
+                    .alloc => try self.local_insts.append(gpa, inst),
                     .ret_ptr => try self.ret_ptr_insts.append(gpa, inst),
                     .z_yield => {
                         if (dataOf(sema, inst).ty_op.ty.toType().hasRuntimeBits(zcu)) {
-                            try self.yield_slot_req.append(gpa, inst);
+                            try self.yield_slot_requests.append(gpa, inst);
                         } else {
                             try self.zero_width_yields.put(gpa, inst, {});
                         }
@@ -9762,7 +9762,7 @@ const PlanTables = struct {
         }
         // A valued yield reads the resume payload out of the task, so its body needs the same real
         // Task layout the cancel guard reads; without the registry entry there is no field to read.
-        if (self.yield_slot_req.items.len != 0 and self.task_ty == null) {
+        if (self.yield_slot_requests.items.len != 0 and self.task_ty == null) {
             log.debug("decline step=yield-task-ty", .{});
             return false;
         }
@@ -9805,8 +9805,8 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
     var child = ChildSlot{};
     var site_it = call_site_of.valueIterator();
     while (site_it.next()) |site| {
-        child.ty = widerChildFrameTy(child.ty, site.child_ty, zcu);
-        child.alignment = child.alignment.max(site.child_ty.abiAlignment(zcu));
+        child.ty = widerChildFrameType(child.ty, site.child_frame_ty, zcu);
+        child.alignment = child.alignment.max(site.child_frame_ty.abiAlignment(zcu));
     }
     return child;
 }
@@ -9819,7 +9819,7 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
 const SlotLayout = struct {
     frame: FrameLayout = .{},
     frame_ty: Type = undefined,
-    alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    local_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     /// Yield resume values read straight out of the task payload. The driver writes the argument
@@ -9891,7 +9891,7 @@ const SlotLayout = struct {
         {
             var walker = RefReader{ .sema = sema };
             var stack_resident: u32 = 0;
-            for (tables.alloc_insts.items) |inst| {
+            for (tables.local_insts.items) |inst| {
                 var demote: LocalDemote = .no_segment;
                 if (!try localStaysOnStack(
                     sema,
@@ -9905,15 +9905,15 @@ const SlotLayout = struct {
                     log.debug("local demote: reason={s}", .{@tagName(demote)});
                     continue;
                 }
-                try layout.alloc_stack.put(gpa, inst, {});
+                try layout.local_stack.put(gpa, inst, {});
                 stack_resident += 1;
             }
             log.debug("local stack residency: allocs={d} stack_resident={d}", .{
-                tables.alloc_insts.items.len, stack_resident,
+                tables.local_insts.items.len, stack_resident,
             });
         }
-        for (tables.alloc_insts.items) |inst| {
-            if (layout.alloc_stack.contains(inst)) continue;
+        for (tables.local_insts.items) |inst| {
+            if (layout.local_stack.contains(inst)) continue;
             const alloc_ty = dataOf(sema, inst).ty;
             const local_ty = alloc_ty.childType(zcu);
             const slot = try frame.appendBodySlot(gpa, local_ty.toIntern());
@@ -9925,7 +9925,7 @@ const SlotLayout = struct {
             if (declared_align.compare(.gt, local_ty.abiAlignment(zcu))) {
                 frame.requireSlotAlign(slot, declared_align);
             }
-            try tables.alloc_slot.put(gpa, inst, slot);
+            try tables.local_slot.put(gpa, inst, slot);
         }
         // Delivery ladder: a call result reaches its consumer directly, or through a stack slot,
         // or through a frame slot. The stack tier is the one whose reads all stay in the run that
@@ -9937,7 +9937,7 @@ const SlotLayout = struct {
         // next call.
         {
             var walker = RefReader{ .sema = sema };
-            for (tables.call_result_slot_req.items) |pseudo| {
+            for (tables.call_result_slot_requests.items) |pseudo| {
                 if (!try pseudoReadsStayInRun(
                     sema,
                     &run.order_walk,
@@ -9951,7 +9951,7 @@ const SlotLayout = struct {
                 try layout.call_result_stack.put(gpa, pseudo, alloc_idx);
             }
         }
-        for (tables.call_result_slot_req.items) |pseudo| {
+        for (tables.call_result_slot_requests.items) |pseudo| {
             if (layout.call_result_stack.contains(pseudo)) continue;
             const pseudo_site = tables.call_site_of.get(pseudo).?;
             const slot = try frame.appendBodySlot(gpa, pseudo_site.child_result_ty.toIntern());
@@ -9964,7 +9964,7 @@ const SlotLayout = struct {
         // that the rejoin arm fills, because a copy is the only thing that outlives the payload.
         {
             var walker = RefReader{ .sema = sema };
-            for (tables.yield_slot_req.items) |inst| {
+            for (tables.yield_slot_requests.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
                 if (try pseudoReadsStayInRun(
                     sema,
@@ -9993,8 +9993,8 @@ const SlotLayout = struct {
                 run.spill.candidates, run.spill.defs.items.len,
             });
         }
-        if (child.ty) |child_ty| {
-            const slot = try frame.appendChild(gpa, child_ty.toIntern());
+        if (child.ty) |child_slot_ty| {
+            const slot = try frame.appendChild(gpa, child_slot_ty.toIntern());
             frame.requireSlotAlign(slot, child.alignment);
         }
         layout.frame_ty = try frame.tupleType(gpa, pt);
@@ -10003,7 +10003,7 @@ const SlotLayout = struct {
 
     fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
         self.frame.deinit(gpa);
-        self.alloc_stack.deinit(gpa);
+        self.local_stack.deinit(gpa);
         self.call_result_stack.deinit(gpa);
         self.value_container_stack.deinit(gpa);
         self.yield_direct.deinit(gpa);
@@ -10083,7 +10083,7 @@ fn reportTierCensus(
     {
         var stack_bytes: u64 = 0;
         var frame_bytes: u64 = 0;
-        for (tables.call_result_slot_req.items) |pseudo| {
+        for (tables.call_result_slot_requests.items) |pseudo| {
             const slot_bytes = try tables.call_site_of.get(pseudo).?.child_result_ty.abiSizeSema(pt);
             if (layout.call_result_stack.contains(pseudo)) {
                 stack_bytes += slot_bytes;
@@ -10119,7 +10119,7 @@ fn reportTierCensus(
     {
         var direct_bytes: u64 = 0;
         var frame_bytes: u64 = 0;
-        for (tables.yield_slot_req.items) |inst| {
+        for (tables.yield_slot_requests.items) |inst| {
             const slot_bytes = try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
             if (layout.yield_direct.contains(inst)) {
                 direct_bytes += slot_bytes;
@@ -10138,18 +10138,18 @@ fn reportTierCensus(
     // its values on the stack contributes candidates but no slots: that difference is the placement
     // working, not a defect.
     {
-        const alloc_candidates = tables.alloc_insts.items.len;
+        const local_candidates = tables.local_insts.items.len;
         // A call result is a candidate whether it went out directly (`pseudo_target`) or asked
-        // for a slot (`call_result_slot_req`, later split into the stack and frame tiers). Counting
+        // for a slot (`call_result_slot_requests`, later split into the stack and frame tiers). Counting
         // only one of the two maps loses whichever half the body happens to use.
-        const candidates = tables.pseudo_target.count() + tables.call_result_slot_req.items.len +
+        const candidates = tables.pseudo_target.count() + tables.call_result_slot_requests.items.len +
             tables.value_containers.items.len +
-            alloc_candidates +
-            tables.yield_slot_req.items.len +
+            local_candidates +
+            tables.yield_slot_requests.items.len +
             tables.loop_switch_slot.count();
         const slots = tables.call_result_slot.count() +
             tables.value_container_slot.count() +
-            (alloc_candidates - layout.alloc_stack.count()) +
+            (local_candidates - layout.local_stack.count()) +
             tables.yield_slot.count() +
             tables.loop_switch_slot.count();
         // The frame's own body-slot fields, in the same breath as the decision counts: `bytes` is
@@ -10240,20 +10240,20 @@ const BodyPrologue = struct {
             try self.z_main.appendSlice(self.gpa, &.{ param.field_ptr, param.load });
             if (!try self.redirectUses(inst_count, arg_inst, param.load.toRef(), "rewrite")) return false;
         }
-        for (self.tables.alloc_insts.items) |alloc_inst| {
+        for (self.tables.local_insts.items) |local_inst| {
             // A local that stays on the stack keeps its own storage: there is no slot pointer to
             // send its uses at, and the body lays the `alloc` down itself.
-            if (self.layout.alloc_stack.contains(alloc_inst)) continue;
+            if (self.layout.local_stack.contains(local_inst)) continue;
             const slot_ptr = try self.writer.appendFieldPtr(
                 Air.internedToRef((try naturalPtrType(
                     self.pt,
-                    dataOf(self.sema, alloc_inst).ty.childType(self.pt.zcu),
+                    dataOf(self.sema, local_inst).ty.childType(self.pt.zcu),
                 )).toIntern()),
                 self.frame_ptr_inst.toRef(),
-                self.tables.alloc_slot.get(alloc_inst).?,
+                self.tables.local_slot.get(local_inst).?,
             );
             try self.z_main.append(self.gpa, slot_ptr);
-            if (!try self.redirectUses(inst_count, alloc_inst, slot_ptr.toRef(), "alloc-rewrite")) return false;
+            if (!try self.redirectUses(inst_count, local_inst, slot_ptr.toRef(), "alloc-rewrite")) return false;
         }
         // A return pointer only exists for a composite result, so a void body never carries one; the
         // absent result location is therefore never needed here.
@@ -10455,7 +10455,7 @@ const BodyPrologue = struct {
     /// A call result lands in the caller-side slot the frame reserved for it, or in the alloca
     /// that serves the single consumer in this run.
     fn placeCallResultReads(self: *BodyPrologue) Zcu.SemaError!bool {
-        for (self.tables.call_result_slot_req.items) |pseudo| {
+        for (self.tables.call_result_slot_requests.items) |pseudo| {
             const pseudo_site = self.tables.call_site_of.get(pseudo).?;
             const call_result_ty = pseudo_site.child_result_ty;
             const slot_ptr = if (self.layout.call_result_stack.get(pseudo)) |alloc_idx| alloc_idx else blk: {
@@ -10481,12 +10481,12 @@ const BodyPrologue = struct {
     /// frame slot the rejoin arm fills, and its field pointer is laid down once per yield.
     fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!bool {
         const direct_state_ptr = try self.payloadStatePointer(task_arg);
-        for (self.tables.yield_slot_req.items) |inst| {
+        for (self.tables.yield_slot_requests.items) |inst| {
             const yield_ty = dataOf(self.sema, inst).ty_op.ty.toType();
-            const yield_ptr_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
+            const yield_ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
             const slot_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
                 const payload_ptr = try self.writer.appendFieldPtr(
-                    yield_ptr_ref,
+                    yield_ptr_ty_ref,
                     direct_state_ptr.?.toRef(),
                     z_state_resuming,
                 );
@@ -10494,7 +10494,7 @@ const BodyPrologue = struct {
                 break :payload_slot payload_ptr;
             } else frame_slot: {
                 const field_ptr = try self.writer.appendFieldPtr(
-                    yield_ptr_ref,
+                    yield_ptr_ty_ref,
                     self.frame_ptr_inst.toRef(),
                     self.tables.yield_slot.get(inst).?,
                 );
@@ -10519,13 +10519,13 @@ const BodyPrologue = struct {
             task_arg.toRef(),
         );
         const state_ty = task_ty.fieldType(z_task_field_state, self.pt.zcu);
-        const state_ptr = try self.writer.appendFieldPtr(
+        const state_ptr_inst = try self.writer.appendFieldPtr(
             Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
             task_ptr.toRef(),
             z_task_field_state,
         );
-        try self.z_main.appendSlice(self.gpa, &.{ task_ptr, state_ptr });
-        return state_ptr;
+        try self.z_main.appendSlice(self.gpa, &.{ task_ptr, state_ptr_inst });
+        return state_ptr_inst;
     }
 };
 
@@ -10666,8 +10666,8 @@ fn emitPlan(
     });
     // z-pass: an inferred error set resolves at body end (this body is fully analyzed by
     // pass time); size the concrete union, and decline loudly while it is still open.
-    if (try resolveIesUnion(pt, result_ty)) |resolved_r_ty| {
-        result_ty = resolved_r_ty;
+    if (try resolveIesUnion(pt, result_ty)) |resolved| {
+        result_ty = resolved;
     } else {
         log.debug("decline step=ies-unresolved", .{});
         return false;
@@ -10806,14 +10806,14 @@ fn emitPlan(
             if (!try buildPlan(&run, &carried_tries)) return false;
             if (!try planWalk(&run)) return false;
             try signature.verify(pt, &run.plan, &run.spill, &run.order_walk, .{
-                .alloc_stack = &layout.alloc_stack,
+                .local_stack = &layout.local_stack,
                 .call_result_stack = &layout.call_result_stack,
                 .value_container_stack = &layout.value_container_stack,
                 .yield_direct = &layout.yield_direct,
             });
         }
     }
-    const frame_ptr_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());
+    const frame_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());
     const child_slot = if (frame.has_child) frame.childSlot() else 0;
     // The argument instructions are the parameters' definitions; the frame access below reads
     // them, so they are emitted first and the body walk skips them.
@@ -10822,18 +10822,18 @@ fn emitPlan(
     }
     const frame_access = try emitFrameAccess(
         &writer,
-        frame_ptr_ref,
+        frame_ptr_ty_ref,
         params.frame.toRef(),
         base_refs.pc_ptr_ty_ref,
     );
     const frame_ptr_inst = frame_access.frame_ptr_inst;
-    try z_main.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_idx });
+    try z_main.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
     // The result pointer is the shared delivery location; a void body has none, so it emits no
     // material and its call sites hand the child nothing.
     const result_ptr: ?ResultPointer = if (void_result) null else try emitResultPointer(
         pt,
         &writer,
-        base_refs.anyopaque_ptr_ref,
+        base_refs.anyopaque_ptr_ty_ref,
         params.result.toRef(),
         result_ty,
     );
@@ -10873,15 +10873,15 @@ fn emitPlan(
     // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
     // continuation, in site order, and case k jumps to the k'th entry of that table. checkPlan
     // proved every site carries a continuation label, so the unwrap below cannot trap.
-    var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
-    defer dispatch_ids.deinit(gpa);
-    try dispatch_ids.append(gpa, 0);
-    for (run.plan.suspend_sites.items) |site| try dispatch_ids.append(gpa, run.plan.cont_label.get(site).?);
+    var dispatch_labels: std.ArrayListUnmanaged(u32) = .empty;
+    defer dispatch_labels.deinit(gpa);
+    try dispatch_labels.append(gpa, 0);
+    for (run.plan.suspend_sites.items) |site| try dispatch_labels.append(gpa, run.plan.cont_label.get(site).?);
     const entry = try emitEntryDispatch(
         &writer,
-        frame_access.pc_ptr_idx.toRef(),
+        frame_access.pc_ptr_inst.toRef(),
         base_refs.pc_ty,
-        dispatch_ids.items,
+        dispatch_labels.items,
     );
     try z_main.appendSlice(gpa, &.{ entry.pc_idx, entry.dispatch_idx });
     try z_main.append(gpa, try writer.appendZLabel(0));
@@ -10899,7 +10899,7 @@ fn emitPlan(
         .base_refs = base_refs,
         .frame_access = frame_access,
         .result_ptr = result_ptr,
-        .child_ty = child.ty,
+        .child_slot_ty = child.ty,
         .task_arg_ref = params.task.toRef(),
         .child_slot = child_slot,
         .done_label = run.plan.label_count,
