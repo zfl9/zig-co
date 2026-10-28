@@ -273,8 +273,8 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 
 1. **禁新造代号**：不得引入 `item N` / `G1` / `D3` / `T5` / `slice ③` / `L2d` / `S1` / `R7`
    这类“字母＋序号”标签，也不得给同一个字母开新家。
-   **例外**：`docs/review-zlower.md` 的 `D<n>`/`U<n>` 是早于本条纪律的稳定锚点（锚点是索引，不是名字）；
-   新发现仍以症状＋机理命名，引用时先实名、后括号锚点；不得再新造其他字母＋序号标签。
+   **例外**：`docs/archive/` 里归档账本的 `D<n>`/`U<n>` 是早于本条纪律的稳定锚点（锚点是索引，
+   不是名字）；这些锚点只活在历史档里，新写的活文档不再造编号。
 2. **写事情的名字，不写编号**：写“cancel 回卷跳过用户 defer”、
    “只加两个惰性 ZIR tag 就崩的命名空间扫描崩溃”、“统一发射器的跨挂起 spill 路由”，
    而不是写 `G6` / `item 18` / `L2b`。**症状＋机理＋用例文件名**就是天然标识。
@@ -323,7 +323,7 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
   文件里再抄一份，就是一本手工维护的第二本账，下次编辑就开始过期。
 - **相对时间**：“昨晚”“上次”“目前这版”——比日期更糟，一周后完全无法还原。
 - **变更叙述**：“2026-09-22 重测，`.rejected` 通道退役，最后 5 个 `unreachable` 改成 `gateFail`”
-  ⇒ 它们是 git log 的条目与 `docs/review-zlower.md` 的判词，不该穿过两份账。
+  ⇒ 它们是 git log 的条目与 `docs/open-issues.md` 的判词，不该穿过两份账。
 
 **三种日期例外（只有这三种）**：
 

@@ -1,4 +1,8 @@
-# z_lower.zig 逐行精读台账
+# z_lower.zig 逐行精读台账（归档快照）
+
+> 2026-10-28 从 `docs/review-zlower.md` 冻结：本档是逐行精读的过程记录，D/U 编号只作历史索引。
+> 现行裁定与重开判据在 `docs/open-issues.md` §2／§2.1；差异处置批次在
+> `docs/archive/2026-10-28-upstream-diff-review-dispositions.md`。
 
 本轮目标：把 `work/zig-src/src/z_lower.zig`（起点 8535 行 / 122 个顶层 fn）**逐行**读完并收口。
 这是本轮唯一的记录处，**不再往 `review-report.md` 追加**（那份报告已冻结并移入 `docs/archive/2026-10-18-review-report.md`，其中的 `R2-`/`R3-` 编号属冻结历史）。

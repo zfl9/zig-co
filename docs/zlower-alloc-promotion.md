@@ -159,7 +159,8 @@ z_fn root() u32 {
 
 **名字为什么是"不同"而不是"更晚"**：判据是 `!=`。发射顺序里 container 的 child body 先于其后
 的成员落位，所以 use 可能落在**更早**的段号上，而它照样跨过了挂起点。
-（该变体原名 `later_segment`，2026-10-26 改名，理由与扫尾范围见 `review-zlower.md` D174。）
+（该变体原名 `later_segment`，2026-10-26 改名，理由与扫尾范围见
+`docs/archive/2026-10-28-zlower-review-ledger.md` 的 D174。）
 
 ### ⑥ `loop_carried` —— 循环把它带回到挂起点之后
 

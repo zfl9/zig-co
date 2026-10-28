@@ -44,7 +44,7 @@ This repository enforces strict engineering standards aligned with top-tier open
   * NEVER use bare letter-number tags (`G6`, `item 18`, `L2b`, `B1`, `V75`, `R3`), incident ordinals (`坑 14`, `pit 14`, `bug #7`), or phase/stage labels in code, comments, docs, filenames, commit messages, branch names, or conversation.
   * An ordinal means something only to whoever kept the counter. A reader who arrives later cannot decode it, and the counter's list is itself history that git already holds. Cite the incident by what it was -- the symptom and its mechanism -- and a reader needs no lookup table.
   * Name the thing instead: symptom + mechanism + case filename (e.g., `cancel rollback skipping user defer`). Cross-references use section names in parentheses after the real name, never a bare number.
-  * Exception: `docs/review-zlower.md` uses stable `D<n>`/`U<n>` anchors because that ledger predates this rule; the anchor is an index, not the name. New findings still state symptom + mechanism first, and references write the name followed by the anchor.
+  * Exception: the archived review ledgers under `docs/archive/` keep their stable `D<n>`/`U<n>` anchors because they predate this rule; there the anchor is an index inside a frozen document, not a name. New findings state symptom + mechanism first and live in `docs/open-issues.md`; a reference to an archived anchor writes the name followed by the anchor, and no new letter-plus-number tag is minted.
   * Dated snapshots (`docs/sessions/**`, `docs/archive/**`) are frozen history and exempt.
 * **Exceptions for Single-Letter/Short Names:**
   * Ultra-short or single-letter names are ONLY allowed in trivial, localized scopes:

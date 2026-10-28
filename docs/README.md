@@ -27,13 +27,14 @@
 | `perf-baseline.md` | **性能基线**（帧字节 / 分配对齐 / 发射指令数）：两个仪器的口径与复现命令、当前读数索引、历史快照、诚实边界；**凡动帧版式/投递必追一行** |
 | `port-checklist.md` | **上游拉取/rebase 必走**：本仓触碰的上游文件与每处钉子（顶层布局 pin + 人肉项） |
 | `build-guide.md` | 构建与环境：`./work/build.sh` 单入口（全量/增量自动判定） |
-| `review-zlower.md` | **现行 review 台账**（`z_lower.zig` 逐行精读）：覆盖表 62/62（U1–U61）、发现索引（D 编号只作稳定锚点，正文以症状命名）、疑点 Q1/Q2 已关闭；新发现只进这里（裁定后另开修法提交） |
 | `zlower-alloc-promotion.md` | **按需提升机制**：段的定义、`AllocDemote` 七条规则（判据/理由/伪代码例子）、判定顺序、实测分布与复现命令；回答“locals/spills 是不是无脑全量提到 frame” |
-| `upstream-diff-review.md` ★ | **fork 差异账本**：相对上游 0.15.2 的逐文件 diff、六轮 review 结论、新增差异的处置；基线 recipe 与 pin |
+| `upstream-diff-review.md` ★ | **fork 差异账本**：相对上游 0.15.2 的逐文件 diff、六轮 review 结论、新增差异的记录；基线 recipe 与 pin。六轮的处置批次已归档 |
 
 > ★ = 长期档（跨会话引用）；其余为工具性/流程性档。
 >
-> **冻结**：早期 review 报告已移入 `docs/archive/2026-10-18-review-report.md`。
+> **冻结**：早期 review 报告已移入 `docs/archive/2026-10-18-review-report.md`；`z_lower.zig` 的
+> 逐行精读账本已移入 `docs/archive/2026-10-28-zlower-review-ledger.md`（活判据在
+> `open-issues.md` §2／§2.1）。
 > 历史 `sessions/`、`discussions/`、`archive/` 不在此表；需要时用 `ls` / `grep` / `git log` 检索。
 
 ## 参考材料（`ref/`，非文档）
