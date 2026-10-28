@@ -1314,25 +1314,27 @@ pub const Call = struct {
     args_len: u32,
 };
 
-/// z-pass `@spawn` pseudo-instruction payload (stored in extra, passed via `ty_pl.payload`).
-/// The `call` chain's inner z_call pseudo-instruction (whose trailing index names the inner
-/// `.call` holding callee + args); the `alloc` chain's Sema co-emitted native try ref (operand is the
-/// `spawn_alloc(alloc, 0)` call, size placeholder backfilled by the pass; success value
-/// is []u8, Sema owns the error road through the allocator try-unwrap join). At expansion the
-/// pass wraps the inner call with alloc adjudication + head init + first call.
-/// Result type = `!*@Task()`.
+/// z-pass `@spawn` pseudo-instruction payload (stored in extra, passed via `ty_pl.payload`):
+/// the values Sema derived for the site, followed by the trailing `init` arguments. At expansion
+/// the pass turns it into allocator adjudication + head init + the child's first call, and
+/// backfills that call's hidden slots. Result type = `!*@Task()`.
 ///
-/// NOTE: shares its name with `Zir.Inst.ZSpawn`, which is a different payload for a different
-/// stage (the ZIR-side node carries allocator/callee/args as written by the frontend). This
-/// side holds what Sema derived from it: the allocator chain, the inner z_call and its alloc,
-/// plus how the head's ctx field comes into existence. A context type without `init` gets
-/// the field's value materialized here (`ctx_value`, built from the type's own default field
-/// values); one that declares `init` gets `init_fn` and the spawn site's arguments, which the
-/// pass assembles into a call whose receiver is `&task.ctx` (see `Air.ZSpawn.init_fn`).
+/// NOTE: shares its name with `Zir.Inst.ZSpawn`, which is a different payload at a different
+/// stage (the ZIR-side node carries allocator/callee/args as written by the frontend). This side
+/// holds what Sema derived from it, plus how the head's ctx field comes into existence: a context
+/// type without `init` gets the field's value materialized here (`ctx_value`, built from the type's
+/// own default field values); one that declares `init` gets `init_fn` and the spawn site's
+/// arguments, which the pass assembles into a call whose receiver is `&task.ctx` (see
+/// `Air.ZSpawn.init_fn`).
 pub const ZSpawn = struct {
+    /// The allocator value the allocation comes from (the spawn site's allocator argument).
     allocator: Inst.Ref,
-    call: Inst.Ref,
-    alloc: Inst.Ref,
+    /// The `z_call` pseudo-instruction around the child's first `.call`. Not that `.call` itself:
+    /// the pseudo is what the pass turns into a no-op and what carries the hidden argument slots.
+    call_pseudo: Inst.Ref,
+    /// The allocation: the `[]u8` the allocator try produced (payload of its error union). The head
+    /// is carved out of its first bytes and the frame fills the rest.
+    allocation: Inst.Ref,
     /// The head's `ctx` field value materialized by Sema when the context type declares no `init`
     /// (its own default field values; `.void_value` for a `void` context). `.none` when `init_fn`
     /// is present: the pass builds the field by calling `init_fn` with `&task.ctx` instead.

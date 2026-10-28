@@ -170,15 +170,15 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 if (!checkRef(bin.rhs, zcu)) return false;
             },
 
-            // z-pass: reference checks for the `z_spawn` pseudo-instruction (the allocator and the
-            // inner call), plus the context value / init function (each `.none` when the other form
-            // is used) and the trailing init arguments.
+            // z-pass: reference checks for the `z_spawn` pseudo-instruction (the allocator, the
+            // `z_call` pseudo-instruction and the allocation), plus the context value / init function
+            // (each `.none` when the other form is used) and the trailing init arguments.
             .z_spawn => {
                 const extra = air.extraData(Air.ZSpawn, data.ty_pl.payload);
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
                 if (!checkRef(extra.data.allocator, zcu)) return false;
-                if (!checkRef(extra.data.call, zcu)) return false;
-                if (!checkRef(extra.data.alloc, zcu)) return false;
+                if (!checkRef(extra.data.call_pseudo, zcu)) return false;
+                if (!checkRef(extra.data.allocation, zcu)) return false;
                 if (extra.data.ctx_value != .none and !checkRef(extra.data.ctx_value, zcu)) return false;
                 if (extra.data.init_fn != .none and !checkRef(extra.data.init_fn, zcu)) return false;
                 const init_args: []const Air.Inst.Ref = @ptrCast(

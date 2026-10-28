@@ -8290,8 +8290,8 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     );
     const payload = sema.addExtraAssumeCapacity(Air.ZSpawn{
         .allocator = alloc_ref,
-        .call = pseudo,
-        .alloc = sa_mem,
+        .call_pseudo = pseudo,
+        .allocation = sa_mem,
         .ctx_value = ctx_ref,
         .init_fn = info.init_fn,
         .init_args_len = @intCast(init_args.len),

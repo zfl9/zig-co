@@ -2644,7 +2644,7 @@ pub const Object = struct {
 
                 // z-pass: actors lower only the trailing (task,frame,result), matching the
                 // prototype.
-                const z_start = Type.actorAbiHiddenStart(fn_info.is_z_fn, fn_info.param_types.len);
+                const z_start = Type.zActorAbiHiddenStart(fn_info.is_z_fn, fn_info.param_types.len);
                 for (z_start..fn_info.param_types.len) |i| {
                     const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[i]);
                     if (!param_ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
@@ -9839,7 +9839,7 @@ pub const FuncGen = struct {
         // z_fn is rejected in the frontend), so the boundary cannot underflow; the helper
         // asserts that where it is relied on, and 0 for an ordinary function keeps every
         // ordinary argument a real one.
-        const is_user_arg = self.z_arg_ordinal < Type.actorAbiHiddenStart(self.is_z_fn, self.z_total_args);
+        const is_user_arg = self.z_arg_ordinal < Type.zActorAbiHiddenStart(self.is_z_fn, self.z_total_args);
         self.z_arg_ordinal += 1;
         if (is_user_arg) {
             const inst_ty = self.typeOfIndex(inst);
@@ -12979,7 +12979,7 @@ fn iterateParamTypes(object: *Object, pt: Zcu.PerThread, fn_info: InternPool.Key
     // prototypes/args/calls uniformly lower only the trailing (task,frame,result).
     // zig_index jumping is the narrowing; all consumers (lowerTypeFn/args fill/airCall)
     // naturally agree.
-    const z_skip = Type.actorAbiHiddenStart(fn_info.is_z_fn, fn_info.param_types.len);
+    const z_skip = Type.zActorAbiHiddenStart(fn_info.is_z_fn, fn_info.param_types.len);
     return .{
         .object = object,
         .pt = pt,

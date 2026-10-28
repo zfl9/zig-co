@@ -2444,7 +2444,7 @@ pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
 /// is the declared parameter count where a prototype is lowered and the body's `.arg` count where
 /// AIR arguments are lowered: both measure the same leading run. Single definition of a
 /// subtraction the LLVM backend used to spell out at every site.
-pub fn actorAbiHiddenStart(is_z_fn: bool, count: u32) u32 {
+pub fn zActorAbiHiddenStart(is_z_fn: bool, count: u32) u32 {
     if (!is_z_fn) return 0;
     // AstGen appends exactly this many params, so an argument list too short for them is a
     // frontend invariant violation, not a case to handle gracefully.

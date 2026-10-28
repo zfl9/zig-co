@@ -1555,7 +1555,7 @@ pub fn zLowerFnBody(
     // expands its sites during driver expansion, where the drive order is still the whole story.
     //
     // The front end bans a body that mixes a source-level z_call with @yield. A @spawn contributes
-    // one z_call of its own, added by the front end (the child's entry call, `Air.ZSpawn.call`), so
+    // one z_call of its own, added by the front end (the child's entry call, `Air.ZSpawn.call_pseudo`), so
     // the calls above one per spawn are the ones the source spelled -- the only ones that ban is
     // about. Seeing
     // such a call next to a yield here means the two layers disagree about a program the compiler
@@ -1967,7 +1967,7 @@ fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
 const SpawnCalls = struct {
     items: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
-    /// Collect the table from the AIR as it stands. The front end's `ZSpawn.call` field always names
+    /// Collect the table from the AIR as it stands. The front end's `ZSpawn.call_pseudo` field always names
     /// a `z_call`, so a record that names anything else is an internal break, not a shape to refuse.
     fn collect(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError!SpawnCalls {
         var calls = SpawnCalls{};
@@ -2312,7 +2312,7 @@ fn Walker(comptime SemaPtr: type) type {
                     }
                     return .{ .ok = all_ok, .found = found };
                 },
-                // z_spawn = ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len} plus
+                // z_spawn = ZSpawn{allocator, call_pseudo, allocation, ctx_value, init_fn, init_args_len} plus
                 // the init arguments trailing the struct: the five Ref fields are the references this
                 // record declares, so the arm reads exactly those offsets, as literals -- a variable
                 // offset would be a trailing convention, and this struct is fixed. `init_fn` is a
@@ -2682,7 +2682,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // `visitCallArgs` right after this arm returns. The pseudo-instruction owns no
                 // operand of its own here.
                 .@"z_call" => return .{ .ok = true, .found = false },
-                // z_spawn = ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len} plus
+                // z_spawn = ZSpawn{allocator, call_pseudo, allocation, ctx_value, init_fn, init_args_len} plus
                 // the init arguments trailing that struct: the decode lives in `extra()`, where the
                 // walk lockstep gate pins its five Ref offsets against the declaration, and this arm
                 // only hands the payload over. A field reorder or an arity change now fails that gate
@@ -4900,7 +4900,7 @@ inline fn spawnSkipType(reason: []const u8) ChildFrameLookup {
 /// One spawn site, decoded from the pseudo-instruction and the three instructions Sema emitted
 /// around it: the allocator try-unwrap join, the inner `.call`, and the `z_call` that wraps it.
 /// Sema stores the site's shape as a
-/// `ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len}` payload followed by the
+/// `ZSpawn{allocator, call_pseudo, allocation, ctx_value, init_fn, init_args_len}` payload followed by the
 /// `init` arguments, and the call's hidden slots are backfilled later.
 ///
 /// Decoding only reads. Every field here is either a value the emit half needs (a type, a

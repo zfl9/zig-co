@@ -779,9 +779,9 @@ const Writer = struct {
         ));
         try w.writeOperand(s, inst, 0, extra.data.allocator);
         try s.writeAll(", ");
-        try w.writeOperand(s, inst, 1, extra.data.call);
+        try w.writeOperand(s, inst, 1, extra.data.call_pseudo);
         try s.writeAll(", ");
-        try w.writeOperand(s, inst, 2, extra.data.alloc);
+        try w.writeOperand(s, inst, 2, extra.data.allocation);
         try s.writeAll(", ctx_value=");
         try w.writeOperand(s, inst, 3, extra.data.ctx_value);
         try s.writeAll(", init_fn=");
