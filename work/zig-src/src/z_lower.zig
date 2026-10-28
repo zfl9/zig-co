@@ -225,6 +225,7 @@ fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool
 const TaskHead = struct {
     state_union_ty: Type,
     tag_ty: Type,
+    /// The `.done` payload type: the z_fn's user return type (UserRet).
     result_ty: Type,
     entry_ty: Type,
 
@@ -325,8 +326,8 @@ const TaskHead = struct {
         // name (`drive-no-actor-ret`). Everywhere else the published type is the one the drive's
         // yielded/done comparison is built from, so a different return here would type that
         // comparison against the wrong enum.
-        if (actorRetTyOf(zcu)) |actor_ret_ty| {
-            if (entry_fn_ty.return_type != actor_ret_ty.toIntern()) {
+        if (actorRetTyOf(zcu)) |expected_actor_ret_ty| {
+            if (entry_fn_ty.return_type != expected_actor_ret_ty.toIntern()) {
                 ice("Task head field 'entry' does not return the ActorRet Sema resolved", .{});
             }
         }
@@ -927,14 +928,14 @@ const BaseRefs = struct {
     opt_anyopaque_ref: Air.Inst.Ref,
     null_opt: Air.Inst.Ref,
 
-    fn derive(pt: Zcu.PerThread, actor_ty: Type, pc_ty: Type) Zcu.SemaError!BaseRefs {
+    fn derive(pt: Zcu.PerThread, actor_ret_ty: Type, pc_ty: Type) Zcu.SemaError!BaseRefs {
         const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
         const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
         return .{
             .pc_ty = pc_ty,
             .pc_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, pc_ty)).toIntern()),
-            .yielded_ref = try enumFieldRef(pt, actor_ty, z_actor_yielded),
-            .done_ref = try enumFieldRef(pt, actor_ty, z_actor_done),
+            .yielded_ref = try enumFieldRef(pt, actor_ret_ty, z_actor_yielded),
+            .done_ref = try enumFieldRef(pt, actor_ret_ty, z_actor_done),
             .anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
             .opt_anyopaque_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
             .null_opt = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
@@ -3671,7 +3672,7 @@ const DriveDecode = struct {
     arg_ref: Air.Inst.Ref,
     state_union_ty: Type,
     tag_ty: Type,
-    result_ty: Type,
+    result_ty: Type, // The task's UserRet payload (what `.done` carries).
     entry_ty: Type, // Erased actor pointer (task field 3, spawn-written)
     ctx_ty: Type, // ctx type (head field 0); void when the root declares no ZTaskContext.
     pseudo_loc: PseudoLoc, // Driver block nesting: pseudo membership (body/cond arm) +
@@ -3766,7 +3767,7 @@ fn emitDriveSequence(
 ) Zcu.SemaError!?std.ArrayListUnmanaged(Air.Inst.Index) {
     // Read-only, and before a single instruction exists: a decline leaves the AIR untouched, so the
     // caller can skip the pseudo-instruction and keep the baseline body.
-    const actor_ty = driveActorRetTy(pt.zcu, decode.task_ref) orelse return null;
+    const actor_ret_ty = driveActorRetTy(pt.zcu, decode.task_ref) orelse return null;
     const gpa = pt.zcu.gpa;
     var writer = LowerWriter{ .sema = sema };
     var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -3776,7 +3777,7 @@ fn emitDriveSequence(
     const recall_idx = try emitDriveRecall(&writer, pt, &sequence, decode, operands);
     // Dispatch on what the actor returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
-    const actor_yielded_ref = try enumFieldRef(pt, actor_ty, z_actor_yielded);
+    const actor_yielded_ref = try enumFieldRef(pt, actor_ret_ty, z_actor_yielded);
     const is_yielded_idx = try writer.appendCmpEq(recall_idx.toRef(), actor_yielded_ref);
     try sequence.append(gpa, is_yielded_idx);
     const outer_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -4779,7 +4780,8 @@ const SpawnSite = struct {
     error_union_ty: Type,
     task_ty: Type,
     frame_ty: Type,
-    result_ty: Type,
+    /// The child call's result type (the callee's UserRet).
+    child_result_ty: Type,
     /// The task's state union and its tag type, as measured by `TaskHead.resolve`.
     state_union_ty: Type,
     tag_ty: Type,
@@ -4839,7 +4841,7 @@ const SpawnSite = struct {
         const zcall_idx = zcall_ref.toIndexAllowNone() orelse return spawnSkipSite("zcall-ref-not-an-index");
         if (tagOf(sema, zcall_idx) != .@"z_call") return spawnSkipSite("not-a-zcall");
         const zcall_ty_pl = dataOf(sema, zcall_idx).ty_pl;
-        const result_ty = zcall_ty_pl.ty.toType();
+        const child_result_ty = zcall_ty_pl.ty.toType();
         const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[zcall_ty_pl.payload + 1]);
         // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
         if (tagOf(sema, inner_idx) != .call) return spawnSkipSite("inner-not-a-call");
@@ -4931,7 +4933,7 @@ const SpawnSite = struct {
             .error_union_ty = pseudo_ty,
             .task_ty = task_ty,
             .frame_ty = frame_ty,
-            .result_ty = result_ty,
+            .child_result_ty = child_result_ty,
             .state_union_ty = head.state_union_ty,
             .tag_ty = head.tag_ty,
             .alloc_ref = alloc_ref,
@@ -5086,13 +5088,13 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // native-if isomorphic: outer block + dual-arm br. Arms always end with br
     // (structural requirement: block arms must converge with a terminator, br carrying
     // the block result; the spawn0 case is the counterexample).
-    const actor_ty = blk: {
+    const actor_ret_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         if (zcu.z_actor_ret_ty == .none) return spawnSkip("actor-ret-type-missing");
         break :blk Type.fromInterned(zcu.z_actor_ret_ty);
     };
-    const actor_yielded_ref = try enumFieldRef(pt, actor_ty, z_actor_yielded);
+    const actor_yielded_ref = try enumFieldRef(pt, actor_ret_ty, z_actor_yielded);
     const actor_result_ref: Air.Inst.Ref = site.inner_idx.toRef();
     const is_yielded_idx = try writer.appendCmpEq(actor_result_ref, actor_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_idx);
@@ -5388,11 +5390,11 @@ fn emitSpawnResultOperand(
     const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
     const optional_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const optional_anyopaque_ref = Air.internedToRef(optional_anyopaque_ty.toIntern());
-    if (site.result_ty.toIntern() == .void_type) {
+    if (site.child_result_ty.toIntern() == .void_type) {
         return Air.internedToRef((try pt.nullValue(optional_anyopaque_ty)).toIntern());
     }
     const result_ptr_idx = try writer.appendFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(site.result_ty)).toIntern()),
+        Air.internedToRef((try pt.singleMutPtrType(site.child_result_ty)).toIntern()),
         state_ptr.toRef(),
         z_state_done,
     );
@@ -10499,7 +10501,7 @@ fn emitPlan(
     if (!try planBegin(&run, null)) return false;
 
     // ---- Scope gate (no appends before this point) ----
-    const actor_ty = actorRetTyOf(zcu) orelse {
+    const actor_ret_ty = actorRetTyOf(zcu) orelse {
         log.debug("decline step=no-actor", .{});
         return false;
     };
@@ -10576,7 +10578,7 @@ fn emitPlan(
     try collectBodyTagged(sema, &run.survey, .loop_switch_br, &loop_switch_insts, gpa);
 
     // ---- Mutation point ----
-    const base_refs = try BaseRefs.derive(pt, actor_ty, run.plan.pc_ty);
+    const base_refs = try BaseRefs.derive(pt, actor_ret_ty, run.plan.pc_ty);
     // The emitter's own appends start here, not the first mutation of the AIR: the try stand-ins
     // above already grew it, and `@task` was rewritten in place before that. What this half reads it
     // reads by index -- the copied body list and fresh views -- and the writer's appends below are
