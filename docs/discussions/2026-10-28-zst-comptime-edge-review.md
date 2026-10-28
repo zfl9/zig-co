@@ -339,9 +339,9 @@ union 控件则 CRASH，说明这里的 PASS 是字面量/OPV 折叠，不是“
 
 ```text
 ./work/run-probe.sh zst-scalar- zst-consumer- zst-yield-enum-call zst-yield-empty-store
-pass=11 reject=3 crash=6 (total=20)
+pass=12 reject=3 crash=6 (total=21)
 
-./work/run-probe.sh zst-   # both batches: pass=29 reject=6 crash=8 (total=43)
+./work/run-probe.sh zst-   # both batches: pass=30 reject=6 crash=8 (total=44)
 ```
 
 ### 9.1 字面量 PASS 不等于 runtime 安全
@@ -394,6 +394,7 @@ emitRetArm / emitBrArm / emitChildCall
 | `zst-consumer-single-call` | REJECT `emit-verify-dominance` | 一个普通调用消费 `z_call` 的 `Empty` 结果；`uses` 只统计 br/ret/store，所以 `uses==0` |
 | `zst-consumer-br-two` | REJECT `emit` | 两个 br 消费同一结果；`uses==2`，零位无 slot |
 | `zst-yield-enum-call` | REJECT `emit-verify-dominance` | `@yield()` 的单变体 enum 传给普通调用 |
+| `zst-consumer-switch-call` | PASS | `switch` 的 `z_call` 子结果是 void 且只有 else；不能外推到非 void 结果 |
 | `zst-consumer-optional-wrap` | PASS | optional wrap 被 Sema 折叠，不能据此认为消费者路径完整 |
 | `zst-consumer-volatile-store` | PASS | `Empty` 的 volatile store 没有形成真实值路径，控制组意义有限 |
 | `zst-yield-empty-store` | PASS | 零位 `@yield` 值存局部量再读；Sema 折叠了这条路径 |
@@ -426,9 +427,9 @@ emitRetArm / emitBrArm / emitChildCall
    `.vector`，没有跳过 `hasRuntimeBits == false`。如果某个零位值真的被 spill（不是被 Sema
    折叠成常量），`emitSpills` 的 `store` 会重复 9.2。需要构造“runtime 零位值跨挂起”的
    spill 形状，而不是普通 local。
-3. **`switch (z_call ...)`**：`emitSwitch` 对任何 `call_site_of` 操作数直接
-   `body-walk-switch-operand`。这不是零位专属，但零位结果本可 OPV 折叠；`child returns void`
-   的 `switch (z_call child())` 是干净的待测形状。
+3. **非 void 的 `switch (z_call ...)`**：`zst-consumer-switch-call` 已经证明 “void 子结果 +
+   只有 else” 通过；`emitSwitch` 对非 void call 结果仍可能 `body-walk-switch-operand`。这不是
+   零位专属，需用 `u32` 子结果另开探针，不能把 void 控件当成零位结论。
 4. **`@intFromEnum` / `@tagName` 的 runtime 零位 enum**：可能生成 `u0` 中间值；如果 Sema
    不折叠，会走 9.2 的 `intType(0)`。`zst-scalar-enum-local-call` 只测了普通调用。
 5. **`[0]u0` / `@Vector(0, u0)`**：`lowerType` 的 array/vector 分支先 lower 元素类型，长度为零
