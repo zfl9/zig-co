@@ -251,6 +251,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 - 日志键改为可读的投递/放置术语（工具与文档已同步）：
   - `body slot placement: candidates= placed= frame_fields= bytes= largest_bytes=`
   - `spill placement: candidates= placed=`
+  - `call result delivery: direct= stack= frame= stack_bytes= frame_bytes=`
   - `value container placement: stack= frame= stack_bytes= frame_bytes=`
   - `yield value placement: direct= frame= direct_bytes= frame_bytes=`
 - `frame-bytes-census.py`、`check-delivery-ladder.py`、`work/tools/README.md`、`docs/failure-handling.md` 已同步；`check-walk-lockstep.py` 的 walker 方法名从 `slot` 改为 `visitOperand`。
