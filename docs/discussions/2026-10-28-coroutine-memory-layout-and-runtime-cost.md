@@ -183,7 +183,7 @@ python3 work/tools/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)
   （其中 558 例出帧）、999 帧，组和 12,261 B，一致。
 * **padding 地板 2,784 B（2.8/帧）**，可回收 **642 B（0.6/帧 = 观测 padding 的 18.7%）** ⇒
   “自由重排最多省 4% 均帧”，与本仓已做的否决记录一致。**不建议重开帧版式**。
-* 按需提升（`docs/zlower-alloc-promotion.md` §6 复跑）：locals 候选 933、进帧 540（57.9%）、
+* 按需提升（`docs/discussions/2026-10-26-alloc-promotion-on-demand.md` §6 复跑）：locals 候选 933、进帧 540（57.9%）、
   留栈 393（42.1%）；spills 候选 8,415、进帧 208（**2.5%**）、留寄存器 8,207（97.5%）。
   槽位复用上界仍是 **942 B / 1.89 B per body**，80.7% 的 body 只有 0–1 个 local 槽 ⇒ 共享无意义。
 * 最大帧：320 B（`frame-align-child-mixed`，child=208）、264/260 B（`manyarg-64-cross`）、
@@ -445,7 +445,7 @@ union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
 
 判据只承认 `load` / `dbg_var_ptr` / `dbg_var_val` / “目标为本地的 `store`”
 （`work/zig-src/src/z_lower.zig` 的 `allocUseIsPlainAccess`）；`elem_ptr` / `struct_field_ptr` / 取址一律 `use_shape` ⇒ 整个聚合进帧
-（`docs/zlower-alloc-promotion.md` §3 ⑦）。实测（都只在首个挂起前使用）：
+（`docs/discussions/2026-10-26-alloc-promotion-on-demand.md` §3 ⑦）。实测（都只在首个挂起前使用）：
 
 | 形状 | frame locals | alloc_size | 二次幂类 |
 |---|---|---|---|
@@ -484,7 +484,7 @@ union 尾部的 padding。模拟布局（`head-layout-proposal.zig`）：
 | `docs/z-spec.md` §1 §3.1 “成本上界” | 结论仍成立（重排 ≤4%），本轮 999 帧复算一致。 |
 | `docs/z-spec.md` §1 §2 头表 | `alloc_align: u32` + 声明顺序就是 32 B 头的来源；`tests/task-head-layout.zig` 只钉了 `void` 配置。 |
 | `docs/sessions/2026-10-27-evening-ztask-port-gap-handoff.md` §2.1/§2.2 | “64 B `Result` ⇒ head 96”实测成立（8 字节对齐载荷）；`[64]u8` 是 88。 |
-| `docs/zlower-alloc-promotion.md` §3 ⑦/§6 | `use_shape` 的判据与分布复跑一致；本档补了“按字节看”的可见例子。 |
+| `docs/discussions/2026-10-26-alloc-promotion-on-demand.md` §3 ⑦/§6 | `use_shape` 的判据与分布复跑一致；本档补了“按字节看”的可见例子。 |
 | `docs/z-guide.md` §6 | 已有 refcount/free 的注意事项；**缺**“分配器选择”与“大载荷/大帧的 size-class”两句。 |
 | `work/zig-src/lib/std/ztask.zig` 头注释 | “alignment 32 bits：永远碰不到上限”在 `u32` 下成立；若采纳 6.2 的 `u16`，需要把这条注释与拒绝条件一起改。 |
 

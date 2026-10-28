@@ -85,7 +85,7 @@ reproducible rather than becoming a claim.
 | `gen-station-shape.py` | `STATIONS` | the station-dense cost shape (promoted probe: `tests-probe/perf-station-dense-100.zig`): §2.7, §2.8 |
 | `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, and the on-demand ratios (`local promotion: defs=… slots=…`, `spill promotion: defs=… slots=…`) and the
 slot-reuse ceiling (`bytes - max_slot`, with `slots == frame_fields` and slot bytes == frame table
-as exit conditions): `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md`, `docs/zlower-alloc-promotion.md` §6.4 |
+as exit conditions): `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md`, `docs/discussions/2026-10-26-alloc-promotion-on-demand.md` §6.4 |
 | `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement: the `PlantSurvey` case in `docs/archive/2026-10-18-review-report.md` |
 | `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth and the `isLive` dead-method read: `docs/sessions/2026-10-23-zlower-size-census.md` |
 | `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region, which the line-by-line reading never covered: `docs/archive/2026-10-28-zlower-review-ledger.md` D151 |
