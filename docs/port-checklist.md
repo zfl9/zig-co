@@ -33,8 +33,8 @@
 
 ## 本仓触碰的上游文件：pull 时的核对顺序
 
-> 权威明细（逐文件 `+n/−m` 与 MOD 计数 ✓）= `docs/upstream-diff-review.md` §1（2026-10-26 按 pin 重测：
-> **39 文件 / +3,759 / −142**）✓；历史逐 hunk 记录见 `docs/sessions/2026-09-11-port-diff-audit.md` §2
+> 权威明细（逐文件 `+n/−m` 与 MOD 计数 ✓）= `docs/fork-divergence.md` §2（2026-10-28 按 pin 重测：
+> **40 文件 / +3,765 / −144**）✓；历史逐 hunk 记录见 `docs/sessions/2026-09-11-port-diff-audit.md` §2
 > （36 文件时点）✓。本节只回答“**先看哪个文件、每处靠什么钉子**” ✓；上方 1–7 条流程不变 ✓。
 
 **推荐阅读顺序** ✓：`Zir.zig` ✓ → `AstGen.zig`/`BuiltinFn.zig`（语言面 ✓）→ `Sema.zig`（AIR 生成 ✓）→

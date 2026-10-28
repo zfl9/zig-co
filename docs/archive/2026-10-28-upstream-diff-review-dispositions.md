@@ -1,6 +1,7 @@
 # 上游 diff review 的处置批次（归档快照）
 
-> 本档是 `docs/upstream-diff-review.md` 第 36 节的冻结副本：六轮 review 的发现按批处置的记录。
+> 本档是当时的 `upstream-diff-review.md` 第 36 节的冻结副本（该档现名 `docs/fork-divergence.md`）：
+> 六轮 review 的发现按批处置的记录。
 > 它记录的是**当时怎么处置**，不是现在的规则；现行契约与判据在 `docs/open-issues.md`，
 > 差异的当前形状用 `work/tools/fetch-upstream-baseline.sh` 现场量。
 
