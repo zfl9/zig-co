@@ -83,7 +83,7 @@ so the number can be re-derived instead of taken on faith.
 |---|---|---|
 | `gen-deep-shape.py` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes |
 | `gen-suspend-point-shape.py` | `SUSPEND_POINTS` | the suspend-point-dense cost shape (promoted as `tests-probe/perf-suspend-point-dense-100.zig`) |
-| `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, the on-demand ratios (`body slot placement: candidates=… slots=…`, `spill placement: candidates=… slots=…`) and the slot-reuse ceiling (`bytes - max_slot`; exits on `slots == frame_fields` or slot bytes disagreeing with the frame table) |
+| `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals, demotion reasons, the on-demand ratios (`body slot placement: candidates=… placed=…`, `spill placement: candidates=… placed=…`) and the slot-reuse ceiling (`bytes - largest_bytes`; exits on `placed == frame_fields` or slot bytes disagreeing with the frame table) |
 | `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement (the `PlantSurvey` case) |
 | `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth, and the `isLive` dead-method read |
 | `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region |
@@ -93,7 +93,7 @@ so the number can be re-derived instead of taken on faith.
 | `gate-teeth-sweep.sh` | no arguments; needs `./zig` and, for the two log gates, a prior `./work/run-reject.sh` | each gate's red path: one doctored input per gate, asserted on exit code and wording, then reverted |
 | `check-air-view-liveness.py` | `[file]` (default `z_lower.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, cheap enough to become a gate |
 | `check-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
-| `rename-identifiers.py` | `--file F --map old=new[,old=new...]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames with word boundaries and a round-trip proof per file, plus a repository sweep that fails on any survivor |
+| `rename-identifiers.py` | `--file F --map old=new[,old=new...] [--scope-lines START:END]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames with word boundaries and a round-trip proof per file, plus a repository sweep that fails on any survivor; a line scope renames one binding without touching a same-named binding elsewhere |
 | `rewrite-dispatch-to-switch.py` | stdin/stdout over pre-optimization IR | the indirect-branch versus switch-dispatch measurement |
 | `rewrite-mixed-zfn.py` | `<dir>...` | the spec 1.1 split of inherited mixed specimens (dry run first) |
 | `apply-comment-map.py`, `comment-align.py`, `wrap-comments.py` | see each usage block | the English translation rounds: the comment table, its alignment, column-limit wrapping |

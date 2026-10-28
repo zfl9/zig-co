@@ -37,6 +37,7 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | frame | actor 帧（尾随 Task 头之后的元组）；槽区 = pc + params/body_slots/spills/child（组序 = `FrameLayout` 的 rank） | `FrameLayout` / `z_frame_ty_of` |
+| slot | 帧/栈/任务载荷中的存储单元（字段或编号）；AIR 操作数字段、实参列表元素、输出参数不叫 slot | `FrameLayout.appendSlot` / `*_slot` |
 | prologue | 帧头派生：casted（bitcast 帧指针）/pc_ptr/base/param loads/result | z_fn 体装配头 |
 | spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 恢复点结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpill` / `spillAnalyze` |
 | resume_id | 恢复点编号 = survey 序 + 1；存 pc、作跳转目标 | `plan.cont_label` |

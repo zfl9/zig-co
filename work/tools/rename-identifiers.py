@@ -16,6 +16,9 @@ deliberately strict and refuses to write unless every invariant below holds:
   * the rewritten text must be byte-identical to the input after mapping the new names back
     (and the input after mapping the old names forward), which proves that nothing else on any
     line changed -- a hit inside a string literal or in prose that must stay put is caught;
+  * an optional line scope (`--scope-lines START:END`) rewrites only that inclusive slice, and
+    the same proof runs inside the slice while the prefix and suffix must remain byte-identical.
+    This names a scope-local binding without renaming every other binding with the same spelling.
   * the write goes through a same-directory temporary file plus os.replace, so a failure never
     leaves a partially written file behind.
 
@@ -28,6 +31,7 @@ explicitly with --except rather than assumed.
 
 Usage:
     rename-identifiers.py --file src/z_lower.zig --map zIce=ice,zGateFail=gateFail [--dry-run]
+    rename-identifiers.py --file src/z_lower.zig --map slot=first_reason --scope-lines 125:127
     rename-identifiers.py --verify-sweep zIce,zGateFail [--except docs/sessions/] [--except ref/]
 
 Prints the replacement count per name, or the sweep's verdict; exits 1 on any violation.
@@ -172,6 +176,8 @@ def main():
                         help="old=new[,old=new...]; repeatable")
     parser.add_argument("--allow-undeclared", action="store_true",
                         help="skip the declaration check (call sites in other files)")
+    parser.add_argument("--scope-lines", metavar="START:END",
+                        help="rewrite only this inclusive 1-based line slice; prove the prefix and suffix untouched")
     parser.add_argument("--dry-run", action="store_true", help="report without writing")
     parser.add_argument("--verify-sweep", action="append", dest="sweep", metavar="OLD[,OLD...]",
                         help="check that the old names are gone from the repository")
@@ -193,38 +199,76 @@ def main():
     with open(args.file, "r", encoding="utf-8") as handle:
         original = handle.read()
 
+    scope_start = 0
+    scope_end = len(original)
+    scope_label = ""
+    if args.scope_lines:
+        parts = args.scope_lines.split(":")
+        if len(parts) != 2 or not all(part.isdigit() for part in parts):
+            fail("--scope-lines expects START:END with 1-based line numbers")
+        first, last = (int(part) for part in parts)
+        lines = original.splitlines(keepends=True)
+        if first < 1 or last < first or last > len(lines):
+            fail("--scope-lines %s is outside the file's %d line(s)" % (args.scope_lines, len(lines)))
+        scope_start = sum(len(line) for line in lines[: first - 1])
+        scope_end = sum(len(line) for line in lines[:last])
+        scope_label = " (lines %d-%d)" % (first, last)
+
+    scoped_source = original[scope_start:scope_end]
     counts = {}
     for old, new in pairs:
-        found = len(bounded(old).findall(original))
+        found = len(bounded(old).findall(scoped_source))
         if found == 0:
-            fail("old name %r does not occur in %s" % (old, args.file))
+            fail("old name %r does not occur in %s%s" % (old, args.file, scope_label))
         if len(bounded(new).findall(original)) != 0:
             fail("new name %r already occurs in %s" % (new, args.file))
-        if not args.allow_undeclared and not declared(original, old):
-            fail("old name %r is not declared in %s (use --allow-undeclared for call sites)"
-                 % (old, args.file))
+        if not args.allow_undeclared and not declared(scoped_source, old):
+            fail("old name %r is not declared in %s%s (use --allow-undeclared for call sites)"
+                 % (old, args.file, scope_label))
         counts[old] = found
 
     # Longest first, so a name that prefixes another cannot consume the longer match.
-    rewritten = original
+    rewritten_source = scoped_source
     for old, new in sorted(pairs, key=lambda pair: -len(pair[0])):
-        rewritten = rewrite(rewritten, old, new)
+        rewritten_source = rewrite(rewritten_source, old, new)
+    rewritten = original[:scope_start] + rewritten_source + original[scope_end:]
 
     # Byte-level proof: mapping the new names back must reproduce the input exactly, and
     # mapping the input forward must reproduce the rewrite. Anything else on any line changed.
-    mapped_back = rewritten
-    mapped_forward = original
-    for old, new in pairs:
-        mapped_back = rewrite(mapped_back, new, old)
-        mapped_forward = rewrite(mapped_forward, old, new)
-    if mapped_back != original:
-        fail("rewrite changed bytes that are not table names (mapping back differs)")
-    if mapped_forward != rewritten:
-        fail("rewrite is not the faithful forward mapping (mapping forward differs)")
+    # In a scoped rename the proof runs on the slice, while the prefix and suffix must stay
+    # byte-identical so a same-named binding outside the slice cannot be touched.
+    def map_back(text):
+        for old, new in pairs:
+            text = rewrite(text, new, old)
+        return text
+
+    def map_forward(text):
+        for old, new in pairs:
+            text = rewrite(text, old, new)
+        return text
+
+    if args.scope_lines:
+        prefix = original[:scope_start]
+        suffix = original[scope_end:]
+        suffix_start = len(rewritten) - len(suffix)
+        if rewritten[:scope_start] != prefix:
+            fail("scoped rewrite changed the prefix")
+        if rewritten[suffix_start:] != suffix:
+            fail("scoped rewrite changed the suffix")
+        if map_back(rewritten_source) != scoped_source:
+            fail("scoped rewrite changed bytes that are not table names (mapping back differs)")
+        if map_forward(scoped_source) != rewritten_source:
+            fail("scoped rewrite is not the faithful forward mapping (mapping forward differs)")
+    else:
+        if map_back(rewritten) != original:
+            fail("rewrite changed bytes that are not table names (mapping back differs)")
+        if map_forward(original) != rewritten:
+            fail("rewrite is not the faithful forward mapping (mapping forward differs)")
 
     for old, new in pairs:
         print("%-22s -> %-22s %d" % (old, new, counts[old]))
-    print("%s: %d name(s), %d replacement(s)" % (args.file, len(pairs), sum(counts.values())))
+    print("%s: %d name(s), %d replacement(s)%s" % (
+        args.file, len(pairs), sum(counts.values()), scope_label))
     if args.dry_run:
         print("dry run: not written")
         return

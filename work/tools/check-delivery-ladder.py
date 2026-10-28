@@ -49,8 +49,8 @@ CALL_RESULT_CENSUS = re.compile(
     r"call result delivery: direct=(\d+) stack=(\d+) frame=(\d+)"
     r" stack_bytes=(\d+) frame_bytes=(\d+)"
 )
-CONTAINER_CENSUS = re.compile(r"value container slot: stack=(\d+) frame=(\d+)")
-YIELD_CENSUS = re.compile(r"yield slot: direct=(\d+) frame=(\d+)")
+CONTAINER_CENSUS = re.compile(r"value container placement: stack=(\d+) frame=(\d+)")
+YIELD_CENSUS = re.compile(r"yield value placement: direct=(\d+) frame=(\d+)")
 
 
 def run_pins() -> Path:
@@ -100,7 +100,7 @@ def main() -> int:
     ):
         totals = census_totals(run_dir / f"t_{case}.c.log", pattern, len(names))
         summary = " ".join(f"{name}={count}" for name, count in zip(names, totals))
-        print(f"{case}: {summary} slots={sum(totals)}")
+        print(f"{case}: {summary} total={sum(totals)}")
         gaps += [f"{case}:{name}" for name, count in zip(names, totals) if count == 0]
     if gaps:
         sys.exit(f"delivery ladder gap: no slot reached {', '.join(gaps)}")

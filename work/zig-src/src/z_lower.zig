@@ -122,8 +122,8 @@ const DeclineReason = union(enum) {
 };
 
 /// First cause sticks (mark() precedent); later declines only add debug breadcrumbs.
-fn declineMark(slot: *DeclineReason, reason: DeclineReason) void {
-    if (slot.* == .none) slot.* = reason;
+fn declineMark(first_reason: *DeclineReason, reason: DeclineReason) void {
+    if (first_reason.* == .none) first_reason.* = reason;
 }
 
 /// Record that the operand walk could not answer for an instruction. Every decline site that gives
@@ -489,7 +489,7 @@ fn dataOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Data {
     return sema.air_instructions.items(.data)[@intFromEnum(inst)];
 }
 
-/// Mutable handle to one instruction's data slot (write counterpart of dataOf; take it
+/// Mutable handle to one instruction's data payload (write counterpart of dataOf; take it
 /// fresh per write - appends may reallocate the backing store).
 fn dataPtrOf(sema: *Sema, inst: Air.Inst.Index) *Air.Inst.Data {
     return &sema.air_instructions.items(.data)[@intFromEnum(inst)];
@@ -656,7 +656,7 @@ fn bodyRefOf(sema: *const Sema, body: []const Air.Inst.Index) BodyRef {
     };
 }
 
-/// struct_field_ptr payload slot (centralizes the Air.StructField layout).
+/// struct_field_ptr payload offset (centralizes the Air.StructField layout).
 fn appendFieldPayload(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
     return sema.addExtra(Air.StructField{ .struct_operand = operand, .field_index = field });
 }
@@ -717,8 +717,8 @@ const TerminalSeq = struct {
 /// parameters, not a `z_fn`) and publishes the context type in `zcu.z_ctx_validated`. That call
 /// belongs to the sites that create or drive a task -- every `@spawn`, `@yield`, `@task`, `@resume`
 /// and `@cancel` -- so an actor body was created by a `@spawn` whose analysis validated the hooks
-/// before the body could even be analyzed. One context governs the compilation, so the one slot is
-/// the whole truth. The assertion below reads the slot instead of trusting the comment: a path that
+/// before the body could even be analyzed. One context governs the compilation, so that one entry is
+/// the whole truth. The assertion below reads the entry instead of trusting the comment: a path that
 /// lowers an actor without that analysis fails loudly here rather than emitting a call with a
 /// signature nobody checked. `ensureNavValUpToDate` is the same reliance stated for the hook's body.
 fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
@@ -757,17 +757,17 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
 
 /// z-pass: plant the terminal hook call in a final-state arm, or a placeholder when the
 /// context type declares none (one emitted shape either way). The final tag is committed
-/// before this slot on every arm; the hook is the framework's last touch of the task.
+/// before this hook on every arm; the hook is the framework's last touch of the task.
 /// Writes one instruction (the placeholder) or two (the field pointer plus the call) into
-/// `slot_out`: every operand the call reads must join the same walked arm, or codegen meets
+/// `out_insts`: every operand the call reads must join the same walked arm, or codegen meets
 /// an instruction it never lowered.
-fn appendTerminalHookSlot(
+fn appendTerminalHook(
     writer: *LowerWriter,
     pt: Zcu.PerThread,
     hook_ref: ?Air.Inst.Ref,
     ctx_ty: Type,
     task_ref: Air.Inst.Ref,
-    slot_out: *[2]Air.Inst.Index,
+    out_insts: *[2]Air.Inst.Index,
 ) Zcu.SemaError!usize {
     if (hook_ref) |callee| {
         const ctx_ptr_idx = try writer.appendFieldPtr(
@@ -776,10 +776,10 @@ fn appendTerminalHookSlot(
             z_task_field_ctx,
         );
         const hook_call_idx = try writer.appendCall(callee, &.{ ctx_ptr_idx.toRef(), task_ref });
-        slot_out.* = .{ ctx_ptr_idx, hook_call_idx };
+        out_insts.* = .{ ctx_ptr_idx, hook_call_idx };
         return 2;
     }
-    slot_out[0] = try writer.appendInstIndex(.{
+    out_insts[0] = try writer.appendInstIndex(.{
         .tag = .dbg_empty_stmt,
         .data = .{ .no_op = {} },
     });
@@ -812,14 +812,14 @@ fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) Air.
 /// rather than decline, because a decline would hide a stray post-hook access behind the
 /// fallback lowering (same reasoning as `assertPrologueSeeded`).
 ///
-/// Only direct operands are chased (`task` itself and the slot's field pointer into it); a
+/// Only direct operands are chased (`task` itself and the hook's field pointer into it); a
 /// pointer laundered through another instruction would need the same scrutiny at review.
 fn assertHookIsLastTouch(
     sema: *const Sema,
     arm: []const Air.Inst.Index,
     tail_start: usize,
     task_ref: Air.Inst.Ref,
-    slot_alias: ?Air.Inst.Index,
+    hook_field_ptr_inst: ?Air.Inst.Index,
 ) void {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -836,7 +836,7 @@ fn assertHookIsLastTouch(
             .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
             else => continue,
         };
-        const through_alias = if (slot_alias) |alias| touched == alias.toRef() else false;
+        const through_alias = if (hook_field_ptr_inst) |alias| touched == alias.toRef() else false;
         if (touched == task_ref or through_alias) {
             ice("z pass terminal sequence touches the task after the on_finish hook", .{});
         }
@@ -868,8 +868,8 @@ fn emitTerminalSequence(
     // The terminal hook (when declared) runs after the final tag is committed, on every
     // final-state arm; without one a placeholder keeps the emitted shape identical.
     const hook_ref = try resolveTerminalHook(pt, seq.ctx_ty);
-    var hook_slot: [2]Air.Inst.Index = undefined;
-    const hook_slot_len = try appendTerminalHookSlot(writer, pt, hook_ref, seq.ctx_ty, seq.task_ref, &hook_slot);
+    var hook_insts: [2]Air.Inst.Index = undefined;
+    const hook_inst_count = try appendTerminalHook(writer, pt, hook_ref, seq.ctx_ty, seq.task_ref, &hook_insts);
     var outer_else: [6]Air.Inst.Index = undefined;
     // Six is exact: the canceling arm contributes three (flag pointer, flag load, done block), the
     // hook contributes one or two, and the join branch one.
@@ -928,13 +928,13 @@ fn emitTerminalSequence(
         outer_else_len = 1;
     }
     const done_br_idx = try writer.appendBr(seq.outer_block_idx, .void_value);
-    outer_else[outer_else_len] = hook_slot[0];
-    if (hook_slot_len == 2) outer_else[outer_else_len + 1] = hook_slot[1];
-    outer_else[outer_else_len + hook_slot_len] = done_br_idx;
+    outer_else[outer_else_len] = hook_insts[0];
+    if (hook_inst_count == 2) outer_else[outer_else_len + 1] = hook_insts[1];
+    outer_else[outer_else_len + hook_inst_count] = done_br_idx;
     const outer_cond_idx = try writer.appendCondBr(
         seq.is_yielded_idx.toRef(),
         &.{ yielded_state_idx, yield_br_idx },
-        outer_else[0 .. outer_else_len + hook_slot_len + 1],
+        outer_else[0 .. outer_else_len + hook_inst_count + 1],
     );
     {
         const outer_block_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
@@ -944,10 +944,10 @@ fn emitTerminalSequence(
     }
     assertHookIsLastTouch(
         sema,
-        outer_else[0 .. outer_else_len + hook_slot_len + 1],
-        outer_else_len + hook_slot_len,
+        outer_else[0 .. outer_else_len + hook_inst_count + 1],
+        outer_else_len + hook_inst_count,
         seq.task_ref,
-        if (hook_slot_len == 2) hook_slot[0] else null,
+        if (hook_inst_count == 2) hook_insts[0] else null,
     );
 }
 
@@ -1040,9 +1040,9 @@ fn verifyBody(
         // is the diagnosis, and the pass would otherwise read it out of bounds deeper in).
         if (idx >= inst_count) ice("body member %{d} out of range (air len {d})", .{ idx, inst_count });
         const tag = tags[idx];
-        // The fixed-slot containers decode through the same helper the success-path asserts use,
+        // The fixed-layout containers decode through the same helper the success-path asserts use,
         // so this tripwire and those asserts cannot drift apart. A switch stores variable-width
-        // case records instead of fixed slots and is expanded here, exactly as the callers of
+        // case records instead of fixed-width entries and is expanded here, exactly as the callers of
         // that helper expand it.
         if (tag == .switch_br or tag == .loop_switch_br) {
             const view = airViewOf(sema);
@@ -2090,20 +2090,20 @@ const CallSite = struct {
 
 /// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
 /// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
-/// `Ref` fields by reflection, so an operand slot cannot be skipped or invented; layer-2
+/// `Ref` fields by reflection, so an operand field cannot be skipped or invented; layer-2
 /// handles per-tag extras containing Refs; anything unknown returns ok=false (callers skip
 /// the function, preserving the baseline).
 /// Constraints: no appends inside visit (slice-stability assumption); Ref comparison
 /// always passes the toIndex guard (interned refs of types/consts auto-excluded,
 /// preventing crosstalk).
 /// The declared member is the one hand-maintained link: its `Ref` fields are the operand
-/// slots, `Index` fields name containers (`br.block_inst`, `repeat.loop_inst`), and plain
+/// fields, `Index` fields name containers (`br.block_inst`, `repeat.loop_inst`), and plain
 /// integers are payloads (extra-array offsets, lengths, widths).
 /// Operand walker generic over Sema constness (single traversal, zero drift).
 /// RefReader (*const Sema) is structurally write-incapable: replace writes need a
 /// caller-supplied mutable pointer, and writableRef/writableExtra prune the mutable address before
-/// analysis (comptime branch), so const-side slot calls always carry null (a replace
-/// ctx arriving with null fails loudly in slot, never silently).
+/// analysis (comptime branch), so const-side operand visits always carry null (a replace
+/// ctx arriving with null fails loudly in visitOperand, never silently).
 fn Walker(comptime SemaPtr: type) type {
     const read_only = SemaPtr == *const Sema;
     return struct {
@@ -2116,7 +2116,7 @@ fn Walker(comptime SemaPtr: type) type {
             // Self-check assertion: verify operand reference integrity (visibility miss =
             // dangling -> ok=false; infallible: the scope is read-only, diagnostics go to log).
             verify: VerifyScope,
-            // Enumeration: append every operand slot to the list instead of answering about one
+            // Enumeration: append every operand field to the list instead of answering about one
             // target, so one walk yields the instruction's whole operand list. `found` has no target to
             // answer about here and stays false.
             collect: *std.ArrayListUnmanaged(Air.Inst.Index),
@@ -2148,8 +2148,8 @@ fn Walker(comptime SemaPtr: type) type {
             if (read_only) return null;
             return @ptrCast(ptr);
         }
-        fn slot(walker: *Self, value_ref: Air.Inst.Ref, ptr: ?*Air.Inst.Ref, ctx: VisitContext) VisitResult {
-            // `.none` is a legal slot value (see the `.z_spawn` arm): it names no instruction, so
+        fn visitOperand(walker: *Self, value_ref: Air.Inst.Ref, ptr: ?*Air.Inst.Ref, ctx: VisitContext) VisitResult {
+            // `.none` is a legal operand value (see the `.z_spawn` arm): it names no instruction, so
             // every visit mode treats it as nothing to read. `toIndex` asserts instead.
             const operand_idx = value_ref.toIndexAllowNone() orelse return .{ .ok = true, .found = false };
             switch (ctx) {
@@ -2162,7 +2162,7 @@ fn Walker(comptime SemaPtr: type) type {
                 .collect => |list| {
                     // An allocation failure answers like a shape the walk cannot enumerate: the caller
                     // declines, which is the safe direction for an index whose missing edge would drop
-                    // a slot (the alternative, a fixed operand buffer, would bound the walk's reach).
+                    // an operand (the alternative, a fixed operand buffer, would bound the walk's reach).
                     list.append(walker.sema.gpa, operand_idx) catch
                         return .{ .ok = false, .found = false };
                     return .{ .ok = true, .found = false };
@@ -2181,13 +2181,13 @@ fn Walker(comptime SemaPtr: type) type {
 
         /// Walk the value operands of a `Data` member: the member's `Ref` fields are its operand
         /// slots and nothing else. `Index` fields name containers, plain integers are payloads
-        /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `slot`,
+        /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `visitOperand`,
         /// so enumerating the fields reflectively cannot skip an operand or invent one. Members
         /// without operand fields (void, `Type`, InternPool indexes) answer themselves.
         fn memberOperands(walker: *Self, member_ptr: anytype, ctx: VisitContext) VisitResult {
             const Member = @TypeOf(member_ptr.*);
             if (Member == Air.Inst.Ref) {
-                return walker.slot(member_ptr.*, walker.writableRef(member_ptr), ctx);
+                return walker.visitOperand(member_ptr.*, walker.writableRef(member_ptr), ctx);
             }
             var all_ok = true;
             var found = false;
@@ -2196,7 +2196,7 @@ fn Walker(comptime SemaPtr: type) type {
                     inline for (struct_info.fields) |field| {
                         if (field.type != Air.Inst.Ref) continue;
                         const field_ptr = &@field(member_ptr.*, field.name);
-                        const result = walker.slot(field_ptr.*, walker.writableRef(field_ptr), ctx);
+                        const result = walker.visitOperand(field_ptr.*, walker.writableRef(field_ptr), ctx);
                         all_ok = all_ok and result.ok;
                         found = found or result.found;
                     }
@@ -2212,8 +2212,8 @@ fn Walker(comptime SemaPtr: type) type {
                 fn apply_pair(nested_walker: *Self, pair_idx: u32, inner_ctx: VisitContext) VisitResult {
                     const first_ptr = &nested_walker.sema.air_extra.items[pair_idx];
                     const second_ptr = &nested_walker.sema.air_extra.items[pair_idx + 1];
-                    const first_result = nested_walker.slot(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), nested_walker.writableExtra(first_ptr), inner_ctx);
-                    const second_result = nested_walker.slot(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), nested_walker.writableExtra(second_ptr), inner_ctx);
+                    const first_result = nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), nested_walker.writableExtra(first_ptr), inner_ctx);
+                    const second_result = nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), nested_walker.writableExtra(second_ptr), inner_ctx);
                     return .{ .ok = first_result.ok and second_result.ok, .found = first_result.found or second_result.found };
                 }
             }.apply_pair;
@@ -2241,17 +2241,17 @@ fn Walker(comptime SemaPtr: type) type {
                 .vector_store_elem => return bin_pair(walker, payload, ctx),
                 .struct_field_ptr, .struct_field_val => {
                     const extra_ptr = &items[payload];
-                    return walker.slot(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
+                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 .union_init => {
                     const extra_ptr = &items[payload + 1];
-                    return walker.slot(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
+                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
-                // TryPtr extra (try_ptr): the operand is the leading ptr slot; the trailing
+                // TryPtr extra (try_ptr): the operand is the leading ptr field; the trailing
                 // body is an index table, skipped.
                 .try_ptr, .try_ptr_cold => {
                     const extra_ptr = &items[payload];
-                    return walker.slot(
+                    return walker.visitOperand(
                         @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
                         walker.writableExtra(extra_ptr),
                         ctx,
@@ -2259,15 +2259,15 @@ fn Walker(comptime SemaPtr: type) type {
                 },
                 .field_parent_ptr => {
                     const extra_ptr = &items[payload];
-                    return walker.slot(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
+                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 .cmpxchg_weak, .cmpxchg_strong => {
                     const first_ptr = &items[payload];
                     const second_ptr = &items[payload + 1];
                     const third_ptr = &items[payload + 2];
-                    const first_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), ctx);
-                    const second_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), walker.writableExtra(second_ptr), ctx);
-                    const third_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(third_ptr.*)), walker.writableExtra(third_ptr), ctx);
+                    const first_result = walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), ctx);
+                    const second_result = walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), walker.writableExtra(second_ptr), ctx);
+                    const third_result = walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(third_ptr.*)), walker.writableExtra(third_ptr), ctx);
                     return .{
                         .ok = first_result.ok and second_result.ok and third_result.ok,
                         .found = first_result.found or second_result.found or third_result.found,
@@ -2275,7 +2275,7 @@ fn Walker(comptime SemaPtr: type) type {
                 },
                 .atomic_rmw => {
                     const extra_ptr = &items[payload];
-                    return walker.slot(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
+                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {
                     const operand_count: usize = @intCast(items[payload]);
@@ -2283,7 +2283,7 @@ fn Walker(comptime SemaPtr: type) type {
                     var found = false;
                     for (0..operand_count) |k| {
                         const extra_ptr = &items[payload + 1 + k];
-                        const result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
+                        const result = walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                         all_ok = all_ok and result.ok;
                         found = found or result.found;
                     }
@@ -2293,7 +2293,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // the init arguments trailing the struct: the five Ref fields are the references this
                 // record declares, so the arm reads exactly those offsets, as literals -- a variable
                 // offset would be a trailing convention, and this struct is fixed. `init_fn` is a
-                // function value, which `slot` reads as nothing to read, and the fourth slot is
+                // function value, which `visitOperand` reads as nothing to read, and the fourth field is
                 // `.none` whenever the context declares `init` (the pass builds the field by calling
                 // `init_fn`, not from a value), so `.none` must stay a legal input here. The trailing
                 // init arguments are references as well, and the layout walk runs before the spawn
@@ -2301,15 +2301,15 @@ fn Walker(comptime SemaPtr: type) type {
                 // to the promotion and spill analyses, or a value read across a suspension would be
                 // demoted to stack storage that does not survive it.
                 .z_spawn => {
-                    const slot_ptrs = [5]*u32{
+                    const extra_ref_ptrs = [5]*u32{
                         &items[payload],     &items[payload + 1],
                         &items[payload + 2], &items[payload + 3],
                         &items[payload + 4],
                     };
                     var all_ok = true;
                     var found = false;
-                    for (slot_ptrs) |ptr| {
-                        const result = walker.slot(
+                    for (extra_ref_ptrs) |ptr| {
+                        const result = walker.visitOperand(
                             @as(Air.Inst.Ref, @enumFromInt(ptr.*)),
                             walker.writableExtra(ptr),
                             ctx,
@@ -2320,7 +2320,7 @@ fn Walker(comptime SemaPtr: type) type {
                     const init_args_len: usize = @intCast(items[payload + 5]);
                     for (0..init_args_len) |k| {
                         const extra_ptr = &items[payload + 6 + k];
-                        const result = walker.slot(
+                        const result = walker.visitOperand(
                             @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
                             walker.writableExtra(extra_ptr),
                             ctx,
@@ -2494,7 +2494,7 @@ fn Walker(comptime SemaPtr: type) type {
                     var elem_idx: usize = 0;
                     while (elem_idx < elem_count) : (elem_idx += 1) {
                         const elem_ptr = &items[ty_pl.payload + elem_idx];
-                        const elem_result = walker.slot(
+                        const elem_result = walker.visitOperand(
                             @as(Air.Inst.Ref, @enumFromInt(elem_ptr.*)),
                             walker.writableExtra(elem_ptr),
                             ctx,
@@ -2625,7 +2625,7 @@ fn Walker(comptime SemaPtr: type) type {
                     var found = false;
                     for (0..ref_count) |k| {
                         const ref_ptr = &sema.air_extra.items[asm_extra.end + k];
-                        const ref_result = walker.slot(
+                        const ref_result = walker.visitOperand(
                             @as(Air.Inst.Ref, @enumFromInt(ref_ptr.*)),
                             walker.writableExtra(ref_ptr),
                             ctx,
@@ -2663,7 +2663,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // the init arguments trailing that struct: the decode lives in `extra()`, where the
                 // walk lockstep gate pins its five Ref offsets against the declaration, and this arm
                 // only hands the payload over. A field reorder or an arity change now fails that gate
-                // instead of silently dropping a slot.
+                // instead of silently dropping an operand.
                 .z_spawn => return walker.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // ty_pl + Bin extra (TyPlBin group + z dual channel): lhs/rhs.
                 .slice,
@@ -2706,15 +2706,15 @@ fn Walker(comptime SemaPtr: type) type {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
                     const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
                     const operand_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
-                    return walker.slot(@enumFromInt(operand_ptr.*), walker.writableExtra(operand_ptr), ctx);
+                    return walker.visitOperand(@enumFromInt(operand_ptr.*), walker.writableExtra(operand_ptr), ctx);
                 },
                 .shuffle_two => {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
                     const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
                     const a_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
                     const b_ptr = &sema.air_extra.items[ty_pl.payload + mask_len + 1];
-                    const a_result = walker.slot(@enumFromInt(a_ptr.*), walker.writableExtra(a_ptr), ctx);
-                    const b_result = walker.slot(@enumFromInt(b_ptr.*), walker.writableExtra(b_ptr), ctx);
+                    const a_result = walker.visitOperand(@enumFromInt(a_ptr.*), walker.writableExtra(a_ptr), ctx);
+                    const b_result = walker.visitOperand(@enumFromInt(b_ptr.*), walker.writableExtra(b_ptr), ctx);
                     return .{ .ok = a_result.ok and b_result.ok, .found = a_result.found or b_result.found };
                 },
                 // The fault happens at the shuffle itself on its first execution, not after a
@@ -2732,7 +2732,7 @@ fn Walker(comptime SemaPtr: type) type {
 
 const RefWalker = Walker(*Sema);
 
-/// The find/collect instance: those call sites answer about an operand slot and never rewrite one,
+/// The find/collect instance: those call sites answer about an operand field and never rewrite one,
 /// so they take the read-only walker, whose writable-address suppliers prune to null at comptime.
 /// A replace added to one of them would need a mutable pointer the type cannot hand out.
 const RefReader = Walker(*const Sema);
@@ -2963,8 +2963,8 @@ fn copyFuncDrains(
 /// is the only length shrink in the pass, and any handle that ever did cross it trips
 /// BodyRef.get's length check loud, in every build mode. Side maps are attempt-locals too;
 /// globals are dropped explicitly by the caller (dropFrameKeys).
-/// extra fully copied (including hidden-slot backfills and other in-place overwrite
-/// slots; the main_block slot listed, restored together).
+/// extra fully copied (including hidden-operand backfills and other in-place overwrite
+/// entries; the main_block entry listed, restored together).
 const ZSnapshot = struct {
     tags: []Air.Inst.Tag = &.{},
     datas: []Air.Inst.Data = &.{},
@@ -3249,7 +3249,7 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
 /// question per instruction ("which body is this in", "where does it stand", "which segment"), and
 /// the spill pair loop asks the same questions once per pair: a hash lookup per question was the
 /// pass's dominant cost on wide bodies, an array index is not. `unset` records what the maps
-/// recorded by absence -- an index no walk reached, either a superseded Sema slot or a stand-in
+/// recorded by absence -- an index no walk reached, either a superseded Sema instruction or a stand-in
 /// appended after the table was filled -- and a query past the filled range answers the same way,
 /// so callers need no bounds check of their own.
 const InstTable = struct {
@@ -3261,7 +3261,7 @@ const InstTable = struct {
         self.values.deinit(gpa);
     }
 
-    /// Sizes the table for `count` instructions and clears every slot. Callers size it once the
+    /// Sizes the table for `count` instructions and clears every entry. Callers size it once the
     /// instruction range they will record is settled; only the setters below write inside that
     /// range.
     fn reset(self: *InstTable, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
@@ -6703,8 +6703,8 @@ fn localStaysOnStack(
     {
         var site_it = call_site_of.valueIterator();
         while (site_it.next()) |site| {
-            for (site.args.items) |arg_slot| {
-                const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
+            for (site.args.items) |arg_entry| {
+                const arg_idx = arg_entry.toIndexAllowNone() orelse continue;
                 if (arg_idx == alloc_inst) {
                     demote.* = .call_arg;
                     return false;
@@ -7565,7 +7565,7 @@ fn directDeliveryOk(
 /// visible here; `visit` alone stops at the pseudo-instruction because it answers for that
 /// instruction's own payload (see `visitCallArgs`), so this walk asks twice.
 /// The find-only call sites hand this the read-only walker instance: the walk answers about one
-/// operand slot per instruction and never rewrites one.
+/// operand field per instruction and never rewrites one.
 fn walkUser(
     walker: anytype,
     user: Air.Inst.Index,
@@ -7591,9 +7591,9 @@ fn relinkSiteArgs(
     replacement: Air.Inst.Ref,
 ) void {
     const site = call_site_of.getPtr(pseudo) orelse return;
-    for (site.args.items) |*arg_slot| {
-        const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
-        if (arg_idx == def) arg_slot.* = replacement;
+    for (site.args.items) |*arg_entry| {
+        const arg_idx = arg_entry.toIndexAllowNone() orelse continue;
+        if (arg_idx == def) arg_entry.* = replacement;
     }
 }
 
@@ -7648,7 +7648,7 @@ fn collectBodyTagged(
 const Emitter = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
-    /// Where a named step records itself: `declineStep` writes both the debug line and this slot, so
+    /// Where a named step records itself: `declineStep` writes both the debug line and this field, so
     /// the log and the user's message name the same thing.
     decline: *DeclineReason,
     gpa: std.mem.Allocator,
@@ -7723,18 +7723,19 @@ const Emitter = struct {
         return ty != .void_type and ty != .noreturn_type;
     }
 
-    /// A slot pointer plus whether the caller must lay the instruction down. The distinction is not
-    /// cosmetic: a frame `field_ptr` is built per use, so it has to be appended where it is used,
-    /// while a stack alloca is issued and appended once by the planner, and appending it again from
-    /// a body that already holds it (the entry body is `z_main`) would put one instruction in the
+    /// A slot access: where its pointer instruction stands and whether the caller must lay it down.
+    /// The distinction is not cosmetic: a frame `field_ptr` is built per use, so it has to be
+    /// appended where it is used, while a stack alloca is issued and appended once by the planner,
+    /// and appending it again from a body that already holds it (the entry body is `z_main`) would
+    /// put one instruction in the
     /// list twice, which the emitter verifier rejects.
-    const SlotPtr = struct { ptr: Air.Inst.Index, needs_append: bool };
+    const SlotAccess = struct { ptr: Air.Inst.Index, needs_append: bool };
 
     /// Pointer to a value container's own slot: the entry-zone alloca when the container's writes
     /// and reads share one run, otherwise the frame slot. The slot list is built with the frame, and
     /// every non-void container reachable from the walk is in one list or the other, so a miss in
     /// both is an invariant break.
-    fn valueContainerPtr(self: *Emitter, block_inst: Air.Inst.Index) Zcu.SemaError!SlotPtr {
+    fn valueContainerPtr(self: *Emitter, block_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
         if (self.layout.value_container_stack.get(block_inst)) |alloc_idx| return .{ .ptr = alloc_idx, .needs_append = false };
         const slot = self.tables.value_container_slot.get(block_inst) orelse gateFail("container slot in neither the stack nor the frame list");
         const container_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
@@ -9968,7 +9969,7 @@ const Layout = struct {
         // with an equal set: logging there would count one body twice, and the ratio is exactly the
         // number a slot-reuse change would be argued from.
         if (run.spill.candidates > 0) {
-            log.debug("spill placement: candidates={d} slots={d}", .{
+            log.debug("spill placement: candidates={d} placed={d}", .{
                 run.spill.candidates, run.spill.defs.items.len,
             });
         }
@@ -10088,11 +10089,11 @@ fn reportTierCensus(
                 frame_bytes += slot_bytes;
             }
         }
-        log.debug("value container slot: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+        log.debug("value container placement: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             layout.value_container_stack.count(), tables.value_container_slot.count(), stack_bytes, frame_bytes,
         });
     }
-    // Yield-slot census (diagnostic): which tier each resume value took, and how many bytes of the
+    // Yield value placement census (diagnostic): which tier each resume value took, and how many bytes of the
     // resume type each tier carries. The direct tier needs no frame space, so its byte count is
     // the traffic it keeps out of the frame.
     {
@@ -10106,7 +10107,7 @@ fn reportTierCensus(
                 frame_bytes += slot_bytes;
             }
         }
-        log.debug("yield slot: direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+        log.debug("yield value placement: direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
             layout.yield_direct.count(), tables.yield_slot.count(), direct_bytes, frame_bytes,
         });
     }
@@ -10132,10 +10133,11 @@ fn reportTierCensus(
             tables.yield_slot.count() +
             tables.loop_switch_slot.count();
         // The frame's own body-slot fields, in the same breath as the decision counts: `bytes` is
-        // what the frame spends on them and `max_slot` the largest one, so a reader can bound what sharing
-        // slots could ever recover (`bytes - max_slot`, since at least one slot survives). The
-        // field count has to equal the slot count -- a slot appended outside the tiers counted above
-        // would be a census that silently covers less, so it is printed and compared by the tool
+        // what the frame spends on them and `largest_slot_bytes` the largest field, so a reader can
+        // bound what sharing slots could ever recover (`bytes - largest_slot_bytes`, since at least
+        // one slot survives). The field count has to equal the slot count -- a slot appended
+        // outside the tiers counted above would be a census that silently covers less, so it is
+        // printed and compared by the tool
         // instead of asserted here: this is a diagnostic, and a diagnostic that aborts the compiler
         // is worse than one that reports the drift.
         const frame = &layout.frame;
@@ -10147,15 +10149,15 @@ fn reportTierCensus(
         else
             @intCast(frame.types.items.len);
         var body_slot_bytes: u64 = 0;
-        var max_slot: u64 = 0;
+        var largest_slot_bytes: u64 = 0;
         for (frame.types.items[body_slot_start..body_slot_end]) |field_ty| {
             const field_size = try Type.fromInterned(field_ty).abiSizeSema(pt);
             body_slot_bytes += field_size;
-            max_slot = @max(max_slot, field_size);
+            largest_slot_bytes = @max(largest_slot_bytes, field_size);
         }
         if (candidates > 0) {
-            log.debug("body slot placement: candidates={d} slots={d} frame_fields={d} bytes={d} max_slot={d}", .{
-                candidates, slots, body_slot_end - body_slot_start, body_slot_bytes, max_slot,
+            log.debug("body slot placement: candidates={d} placed={d} frame_fields={d} bytes={d} largest_bytes={d}", .{
+                candidates, slots, body_slot_end - body_slot_start, body_slot_bytes, largest_slot_bytes,
             });
         }
     }
@@ -10256,9 +10258,9 @@ const BodyPrologue = struct {
         {
             var site_it = self.tables.call_site_of.valueIterator();
             while (site_it.next()) |site| {
-                for (site.args.items) |*arg_slot| {
-                    if (arg_slot.toIndexAllowNone()) |arg_idx| {
-                        if (arg_idx == old) arg_slot.* = new;
+                for (site.args.items) |*arg_entry| {
+                    if (arg_entry.toIndexAllowNone()) |arg_idx| {
+                        if (arg_idx == old) arg_entry.* = new;
                     }
                 }
             }

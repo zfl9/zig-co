@@ -111,7 +111,20 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 
 ## 3. 待办事项
 
-当前没有待办条目。结构裁决与重开判据见 §2.1；审查过程的原始记录在
+### `emit_step` 把验证器名与 body-walk 名一起送进用户报文（open，诊断质量）
+
+**状态**：open（2026-10-28 记录；`caf4ce55` 的已知保留，本轮未改）。
+
+| 项 | 内容 |
+|---|---|
+| 症状 | `DeclineReason.emit_step` 的 payload 原样进入用户报文，于是 `body-walk-*` 这类内部步骤名也会出现在源码诊断里，例如 `z pass could not lower z_call: body-walk-tag`；验证器失败则显示 `emit-verify-dominance` 一类名字，读起来像“用户的形状不支持”，实际是编译器自检失败。 |
+| 机制 | `emit_step` 一个字段同时承担两个受众：`Emitter.declineStep` / `declineStepTag` 写入 body-walk 步骤，`verifyEmittedBody` / `verifySlotAlign` 写入验证器步骤；`reportDeclineAtSource` 对两者都直接打印 step。`work/tools/check-zverifier-teeth.sh` 又要求注入失败的报文点名具体自检，四个注入里三个经 `emit_step`（`duplicate` / `dominance` / `align`），`drop-label` 走 `gateFail`。 |
+| 影响 | 用户看到内部步骤而不是可行动的原因；验证器自检失败被措辞成源码形状问题。gate 的精确性因此绑住了所有 body-walk 步骤，而不只是验证器步骤。 |
+| 修法 | 拆成两个 variant：`emit_verify_step`（验证器专用，保留在用户报文里，措辞明确为编译器自检失败）与 `emit_walk_step`（body-walk 专用，只进 debug log；用户报文用通用措辞，若要说得更具体则随 variant 携带 tag，而不是只带 step 名）。`assert-lowered` / `emit` 兜底也归 debug-only 或通用措辞。`check-zverifier-teeth.sh` 不需要改，因为 `emit-verify-*` 仍然可见。 |
+| 验收 | 用户报文不再出现 `body-walk-*`；`emit-verify-*` 仍被四个注入点名；`run-reject.sh`、`check-zverifier-teeth.sh` 全绿；如新增 body-walk 拒绝夹具，其注解钉住人话而非内部步骤。 |
+| 非目标 | 不把 gate 改成读 debug log（那会让用户报文退化成 `emit` 而 CI 仍绿）；不删除验证器名；不在本条内改 `DeclineReason` 之外的诊断结构。 |
+
+结构裁决与重开判据见 §2.1；审查过程的原始记录在
 `docs/archive/2026-10-28-zlower-review-ledger.md`，差异处置批次在
 `docs/archive/2026-10-28-upstream-diff-review-dispositions.md`。
 
@@ -155,3 +168,45 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 > = 旧 GNU ld／`unknown ... type` = LLD）写在
 > `docs/discussions/2026-10-27-sframe-crt-link-failure-attribution.md` §6。本条指针放这里，
 > 是因为 `discussions/` 按 `docs/README.md` 的约定不进索引表，而这项验证不能跟着一起被埋。
+
+---
+
+## 6. 交接状态（2026-10-28）
+
+**当前结论**：`slot` 命名与日志键批次已完成并验证全绿；`emit_step` 的用户报文问题仍是 §3 的 open 条目，留待后续。
+
+### 已完成
+
+- 安全唯一名：`appendTerminalHookSlot` → `appendTerminalHook`、`slot_out` → `out_insts`、`hook_slot` → `hook_insts`、`hook_slot_len` → `hook_inst_count`、`slot_alias` → `hook_field_ptr_inst`、`arg_slot` → `arg_entry`、`SlotPtr` → `SlotAccess`、`slot_ptrs` → `extra_ref_ptrs`（32 处）。
+- 作用域内改名：`declineMark(slot)` → `declineMark(first_reason)`；`Walker.slot` → `Walker.visitOperand`（1 个声明 + 20 个调用）。
+- `work/tools/rename-identifiers.py` 新增 `--scope-lines START:END`：只改包含行范围，前缀/后缀保持逐字节不变；用于上述两个同名局部绑定。
+- 日志键改为可读的投递/放置术语（工具与文档已同步）：
+  - `body slot placement: candidates= placed= frame_fields= bytes= largest_bytes=`
+  - `spill placement: candidates= placed=`
+  - `value container placement: stack= frame= stack_bytes= frame_bytes=`
+  - `yield value placement: direct= frame= direct_bytes= frame_bytes=`
+- `frame-bytes-census.py`、`check-delivery-ladder.py`、`work/tools/README.md`、`docs/failure-handling.md` 已同步；`check-walk-lockstep.py` 的 walker 方法名从 `slot` 改为 `visitOperand`。
+- `docs/glossary.md` 增加 `slot` 定义：帧/栈/任务载荷存储单元；AIR 操作数字段、实参列表元素、输出参数不叫 slot。
+- 保留 `ChildSlot`（shared child slot 的 type/alignment 规格）与所有真槽名（`slot_ptr`、`slot_of`、`*_slot`、`largest_slot_bytes` 等）；`Layout` / `_req` 等留给后续单点批次。
+
+### 验证
+
+- `./work/build.sh --incremental`：OK（2026-10-28 18:19，`f28afc70…`）。
+- `./work/run-unit.sh z_lower`：22/22。
+- 正向抽样 8 例：全 PASS（`zcall-result-three-tier`、`value-container-slot-ladder`、`yield-slot-ladder`、`if-dual-spill`、`spawn-ctx-init-runtime-args`、`drain-spawn`、`pseudo-slot-loop-carried`、`control-loop-continue-label`）。
+- `frame-bytes-census.py` 在新日志上解析成功；`check-delivery-ladder.py` 三组阶梯全绿（`total=4/2/7`）。
+- `./work/run-reject.sh`：70/70 + 全部 26 道闸全绿，包括 `walk lockstep OK`、`zverifier teeth OK`、`anchors=92 stale=0`、`source doc refs OK`。
+- `zig fmt --check`、`zig ast-check`、`git diff --check` 通过。
+
+### 注意
+
+- 工作区另有未提交的 **zfn-param / ZST / comptime-param** 文档与探针，不属于本批；交接提交不要把它们混入。
+- 日志键是硬接口：旧日志目录不会被删除，但新工具只解析新键名；重新生成 census 时必须重跑测试。
+- `emit_step` 的验证器名/body-walk 名共用问题见 §3，尚未实施拆分。
+- `rename-identifiers.py --scope-lines` 使用 1-based 行号，行号只在当次文件状态下有效；后续文件增长时不要复用旧范围。
+
+### 回家接续
+
+1. 先跑一次 `./work/run-reject.sh` 确认 `walk lockstep` 与本批提交一致。
+2. 下一批建议继续 `docs/discussions/2026-10-28-zlower-naming-review.md` 的“单点名不副实”清单（`tag_ty`、`Layout`、`LivenessSubject` 等），或先处理 §3 的 `emit_step` 拆分。
+3. 不要为了通过测试弱化 `check-zverifier-teeth.sh`；`emit_step` 的修法是拆 `emit_verify_step` / `emit_walk_step`，不是删验证器名。

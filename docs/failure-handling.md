@@ -116,18 +116,19 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 - `frame bytes: pc= params= body_slots= spills= child= total= ...` —— 帧字节普查
   （`work/tools/frame-bytes-census.py` 按这个确切形状解析，连组名一起）。
 - `frame padding: pc= params= body_slots= spills= child= tail=...` —— 每个分组的 padding。
-- `body slot placement: candidates=... slots=... frame_fields=... bytes=... max_slot=...` ——
+- `body slot placement: candidates=... placed=... frame_fields=... bytes=... largest_bytes=...` ——
   每个落成的帧上，申请过 body 槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
-  对上了实际拿到槽的数量，外加该帧自己的 body-slot 字段数、字节与最大槽号。`frame_fields`
-  必须等于 `slots`：在计数档位之外塞进去的槽，否则会读成"全覆盖"。`bytes - max_slot` 给出
+  对上了实际拿到槽的数量，外加该帧自己的 body-slot 字段数、字节与最大槽的字节。`frame_fields`
+  必须等于 `placed`：在计数档位之外塞进去的槽，否则会读成"全覆盖"。`bytes - largest_bytes` 给出
   槽位复用最多还能省多少的上界。
   `work/tools/frame-bytes-census.py` 聚合这行，两处对不上就退出。
-- `spill placement: candidates=... slots=...` —— 每个落成的帧上，发射顺序提供了多少个寄存器值
+- `spill placement: candidates=... placed=...` —— 每个落成的帧上，发射顺序提供了多少个寄存器值
   定义、其中多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/frame-bytes-census.py` 聚合
   比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
   会把同一个体数两次。
-- `call result delivery: direct=... stack=... frame=...` / `value container slot: stack=... frame=...` /
-  `yield slot: direct=... frame=...` —— 投递阶梯普查
+- `call result delivery: direct=... stack=... frame=...` /
+  `value container placement: stack=... frame=...` /
+  `yield value placement: direct=... frame=...` —— 投递阶梯普查
   （`work/tools/check-delivery-ladder.py` 解析这些形状）。
 - `carried: kind=... user=... anchor=...` —— 跨挂起点载体普查（`work/tools/check-carrier-reach.py`；
   `frame-bytes-census.py` 也读它）。

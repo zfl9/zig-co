@@ -32,13 +32,13 @@ CARRIED_RE = re.compile(r"carried: kind=(\w+)")
 DEMOTE_RE = re.compile(r"local demote: reason=(\w+)")
 # The on-demand spill ratio. A definition whose uses all stay in its own segment never gets a
 # frame slot, so the gap between the two numbers is what the linear test keeps in registers.
-SPILL_RE = re.compile(r"spill placement: candidates=(\d+) slots=(\d+)")
+SPILL_RE = re.compile(r"spill placement: candidates=(\d+) placed=(\d+)")
 # The same question for the body-slot group: call results, containers, allocs, resume values and
 # loop-switch operands that asked for a slot against the ones that took one. The gap is what the
 # delivery ladder kept on the stack or delivered in place.
 BODY_SLOT_RE = re.compile(
-    r"body slot placement: candidates=(\d+) slots=(\d+) frame_fields=(\d+) "
-    r"bytes=(\d+) max_slot=(\d+)"
+    r"body slot placement: candidates=(\d+) placed=(\d+) frame_fields=(\d+) "
+    r"bytes=(\d+) largest_bytes=(\d+)"
 )
 
 
@@ -97,7 +97,7 @@ def main() -> int:
                 seen.add(hit.group(1))
             match = BODY_SLOT_RE.search(line)
             if match is not None:
-                defs, slots, fields, slot_bytes, max_slot = map(int, match.groups())
+                defs, slots, fields, slot_bytes, largest_slot_bytes = map(int, match.groups())
                 if slots != fields:
                     sys.exit(
                         f"body-slot census: {slots} slot(s) but {fields} frame field(s) in {path.name}; "
@@ -108,7 +108,7 @@ def main() -> int:
                 body_slot_fields += fields
                 body_slot_bytes += slot_bytes
                 # One slot always survives, so sharing every slot could recover at most the rest.
-                body_slot_ceiling += slot_bytes - max_slot
+                body_slot_ceiling += slot_bytes - largest_slot_bytes
                 body_slot_share[slots] = body_slot_share.get(slots, 0) + 1
                 body_slot_lines += 1
                 case_body_slots += 1
@@ -182,7 +182,7 @@ def main() -> int:
         share = 100 * placed_body_slots / body_slot_candidates
         print("\nbody-slot placement (call results, containers, allocs, resume values, switch operands):")
         print(f"{'candidates':>12} {body_slot_candidates:>8}")
-        print(f"{'slots':>12} {placed_body_slots:>8} ({share:.1f}% of candidates)")
+        print(f"{'placed':>12} {placed_body_slots:>8} ({share:.1f}% of candidates)")
         print(f"{'off frame':>12} {off_frame:>8} ({100 - share:.1f}%)")
         print(
             f"  over {body_slot_lines} planned body(ies) in {body_slot_cases} case(s); "
@@ -206,7 +206,7 @@ def main() -> int:
         share = 100 * kept / spill_candidates
         print("\nspill placement (bodies that offered a slot candidate):")
         print(f"{'candidates':>12} {spill_candidates:>8}")
-        print(f"{'slots':>12} {spill_slots:>8} ({100 - share:.1f}% of candidates)")
+        print(f"{'placed':>12} {spill_slots:>8} ({100 - share:.1f}% of candidates)")
         print(f"{'in register':>12} {kept:>8} ({share:.1f}%)")
         print(f"  over {spill_lines} planned body(ies) in {spill_cases} case(s); a slot is one frame field")
 
