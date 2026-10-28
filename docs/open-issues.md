@@ -241,42 +241,84 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ## 6. 交接状态（2026-10-28）
 
-**当前结论**：`slot` 命名与日志键批次已完成并验证全绿；`emit_step` 的用户报文问题仍是 §3 的 open 条目，留待后续。
+**当前结论**：命名审查 `docs/discussions/2026-10-28-zlower-naming-review.md` 的清单已全部落地，
+只剩一条 tag 拼写（下面 §6.1）；四个零位正确性缺陷仍是 §3 的 open 条目，与命名工作无关。
 
-### 已完成
+### 6.1 待办：AIR tag `z_condbr` → `z_cond_br`
 
-- 安全唯一名：`appendTerminalHookSlot` → `appendTerminalHook`、`slot_out` → `out_insts`、`hook_slot` → `hook_insts`、`hook_slot_len` → `hook_inst_count`、`slot_alias` → `hook_field_ptr_inst`、`arg_slot` → `arg_entry`、`SlotPtr` → `SlotAccess`、`slot_ptrs` → `extra_ref_ptrs`（32 处）。
-- 作用域内改名：`declineMark(slot)` → `declineMark(first_reason)`；`Walker.slot` → `Walker.visitOperand`（1 个声明 + 20 个调用）。
-- `work/tools/rename-identifiers.py` 新增 `--scope-lines START:END`：只改包含行范围，前缀/后缀保持逐字节不变；用于上述两个同名局部绑定。
-- 日志键改为可读的投递/放置术语（工具与文档已同步）：
-  - `body slot placement: candidates= placed= frame_fields= bytes= largest_bytes=`
-  - `spill placement: candidates= placed=`
-  - `call result delivery: direct= stack= frame= stack_bytes= frame_bytes=`
-  - `value container placement: stack= frame= stack_bytes= frame_bytes=`
-  - `yield value placement: direct= frame= direct_bytes= frame_bytes=`
-- `frame-bytes-census.py`、`check-delivery-ladder.py`、`work/tools/README.md`、`docs/failure-handling.md` 已同步；`check-walk-lockstep.py` 的 walker 方法名从 `slot` 改为 `visitOperand`。
-- `docs/glossary.md` 增加 `slot` 定义：帧/栈/任务载荷存储单元；AIR 操作数字段、实参列表元素、输出参数不叫 slot。
-- 保留 `ChildSlot`（shared child slot 的 type/alignment 规格）与所有真槽名（`slot_ptr`、`slot_of`、`*_slot`、`max_slot_bytes` 等）；`Layout` / `_req` 等留给后续单点批次。
+审查 §6 的建议，唯一未做的一条：上游的复合 tag 是蛇形（`cond_br`、`switch_br`、
+`loop_switch_br`），`z_condbr` 是族里唯一的驼峰。
 
-### 验证
+改名面（54 处 / 17 个活文件，`grep -rln z_condbr`）：
 
-- `./work/build.sh --incremental`：OK（2026-10-28 18:19，`f28afc70…`）。
+- 源码 14 文件 44 处：`z_lower.zig` 11、`Air.zig` 7（tag 声明、doc、`mustLower`、谓词）、
+  `codegen/llvm.zig` 5（含 `airZCondBr` 的派发臂）、`Air/Liveness.zig` 4、
+  `Air/types_resolved.zig`、`Air/Liveness/Verify.zig`、`Air/Legalize.zig`、`Air/print.zig` 各 1–2，
+  以及 6 个后端 backstop（`codegen/c.zig`、`aarch64/Select.zig`、`x86_64`/`wasm`/`riscv64`/`sparc64` 的 `CodeGen.zig`）。
+- 工具 1 文件 3 处：`work/tools/check-operand-audit.py` 的 `Z_REQUIRED` 与渲染正则（AIR dump 的 tag 文本随之改变，
+  `z renderings: z_call=5 z_condbr=21 z_yield=12` 里的名字会变）。
+- 文档 3 文件 6 处：`docs/z-spec.md`（spec 用 tag 名）、`docs/conventions.md`（§7 命名清单）、`docs/glossary.md`。
+
+做法：`rename-identifiers.py` 逐文件改名（`.z_condbr` / `@"z_condbr"` 两种写法都按词边界命中），
+`--verify-sweep z_condbr` 除去 dated 快照；`Air.zig` 的 tag 声明本身不带引号，改后仍不需要引号
+（`z_cond_br` 不是关键字）。验证：一次 `./work/build.sh --incremental` ＋ `./work/run-unit.sh z_lower`
+＋ 抽样正例（含 `zcall-result-three-tier`、`drain-spawn`）＋ `./work/run-reject.sh` 全量机内门，
+判据是 `z renderings: z_cond_br=21` 且其余两项不变。`ZCondBr` 类型名与 `then_label`/`else_label`
+字段已改完，本次只动 tag 与文本。
+
+### 6.2 命名审查的处置（已落地，勿重开）
+
+六个提交：`6dfecd34`（拒绝/日志动词）、`9aa556b6`（body 表、谓词、drive call）、`fbc6b701`
+（一概念一名：slot/frame/alloc 家族、label、snapshot）、`a35ff36c`（`Air.Inst.Index` 一律 `_inst`、
+偏移与序号留 `_idx`；`ZCondBr.t_id/f_id` → `then_label`/`else_label`）、`e4621b80`
+（`ZSpawn.call/alloc` → `call_pseudo`/`allocation`；`Type.zActorAbiHiddenStart`）、
+`a3d8f890`（改名工具 `--allow-merge`）。
+
+审查提过但**明确不采纳**的项，附理由（再次提及时先读这一节）：
+
+| 建议 | 决定 | 理由 |
+|---|---|---|
+| `TaskHead.result_ty` 等拆成 `task_result_ty`/`fn_result_ty`/`payload_ty` | 保留 `result_ty` | 结构体名已经限定角色，前缀是冗余；`resolved_fn_result_ty` 只简化为 `resolved` |
+| `ResultPointer.result_ptr` → `result_ptrs` | 保留 | 该字段就是「结果指针」这一个指针，复数形式反而误导；真撞名的是校验参数，已改 `result_ptr_inst` |
+| `hint_bag_count`/`hint_bags` | 保留 `bag` | 上游 `Air.zig` 0.15.2 自己的词，改名会让 port diff 与上游词汇分叉 |
+| 全文件 `_idx` → `_inst` 扫荡 | 按语义二分 | 指令值（`Air.Inst.Index`）用 `_inst`，偏移/序号/InternPool 索引用 `_idx`（上游同构：`block_inst` vs `field_idx`） |
+| `zGetTaskInfo` → `getZTaskInfo` | 保留 `zGet*` | 本仓 fork 函数家族是「`z` 在最前 + 正常 Zig 名」（`zCallExpand`/`zEvalGenericRetTy`/`zRecordUserRetTy`），改后会成为唯一例外 |
+| `Recall*` → `ResumeCall*` | 用 `DriveCall*` | 该发射路同时服务 resume 与 cancel |
+| `ZSpawn.call` → `z_call` | 用 `call_pseudo` | `z_call` 是关键字，需 `@"z_call"`；且 `z_call_inst` 已被 pass 用作 `Air.Inst.Index`，Ref 字段同拼写会重演 `state_ptr`/`state_ptr_idx` 事故 |
+| `BaseRefs.null_opt` → `opt_null_ref` | 用 `null_opt_anyopaque_ref` | 限定词顺序的问题让位给「说清是哪种指针」；`opt_anyopaque_ty` 组的后缀已统一 |
+| 用户可见诊断前缀 `z pass`、`z-pass` 散文 | 保留现状 | `z pass` 被 `tests-reject/` 夹具钉住，属产品文案；“the z lowering pass (`z_lower`)” 只在术语表定义一次 |
+| `z_lower` 内部类型/工具带 `Z` 前缀（如 `ZSite`、`ZSnapshot`、`ZFnRecord`） | 去掉 `Z` | 审查结论：`Z` 只给方言/ABI 与 AIR tag；内部已是 `CallSite`/`AirSnapshot`/`FnLoweringRecord`/`ChildBodies` |
+| `dev.Env.llvm_only` 加 z 标记 | 保留自然拼写 | 它出现在用户可见的 `-Ddev=llvm_only` 上，fork 身份由 doc 注释标明 |
+
+`spawnSkipSite` 的步骤串（`"zcall-ref-not-an-index"`、`"not-a-zcall"`、`"zcall-not-located"`）
+是日志值而不是标识符，暂留；若哪天统一，按同族写成 `z-call-*` 并把 `check-*` 工具与用例头一起改。
+
+### 6.3 验证读数（本批 HEAD）
+
+- `./work/build.sh --incremental`：OK（2026-10-28 23:35，源指纹 `387e2ff7…`）。
 - `./work/run-unit.sh z_lower`：22/22。
-- 正向抽样 8 例：全 PASS（`zcall-result-three-tier`、`value-container-slot-ladder`、`yield-slot-ladder`、`if-dual-spill`、`spawn-ctx-init-runtime-args`、`drain-spawn`、`pseudo-slot-loop-carried`、`control-loop-continue-label`）。
-- `frame-bytes-census.py` 在新日志上解析成功；`check-delivery-ladder.py` 三组阶梯全绿（`total=4/2/7`）。
-- `./work/run-reject.sh`：70/70 + 全部 26 道闸全绿，包括 `walk lockstep OK`、`zverifier teeth OK`、`anchors=92 stale=0`、`source doc refs OK`。
-- `zig fmt --check`、`zig ast-check`、`git diff --check` 通过。
+- 正向抽样：`zcall-result-three-tier`、`yield-slot-ladder`、`value-container-slot-ladder`、
+  `if-dual-spill`、`drain-spawn`、`spawn-ctx-init-runtime-args`、`spawn-ctx-init-selfref`、
+  `pseudo-slot-loop-carried`、`control-loop-continue-label` 全 PASS。
+- `./work/run-reject.sh rej-spawn rej-mix-yield`：30/30 全拒，机内门 exit 0；
+  `z renderings: z_call=5 z_condbr=21 z_yield=12`。
+- 静态门（随 reject 运行）：`anchors=92 stale=0`、`walk lockstep`、`body-container lockstep`、
+  `tag placement`、`air-data lockstep`、`delivery ladder`（`total=4/2/7`）、`source doc refs`。
+- 四腿水线仍是 §5 的 `50508c6d…`：命名重构不改行为，等零位缺陷修完再重测，不拿抽样当新基线。
 
-### 注意
+### 6.4 注意
 
-- 本批提交同时纳入了 **zfn-param / ZST / comptime-param** 的文档与探针（§3 与 §5 的新读数）；它们不再是“未提交”批次，后续接手按 §3 的 open 条目处理。
 - 日志键是硬接口：旧日志目录仍可读，但旧键名不再被新工具解析；重新生成 census 时必须重跑测试。
 - `emit_step` 的验证器名/body-walk 名共用问题见 §3，尚未实施拆分。
 - `rename-identifiers.py --scope-lines` 使用 1-based 行号，行号只在当次文件状态下有效；后续文件增长时不要复用旧范围。
+- `check-walk-lockstep.py` 的 `ZSpawn` 行钉的是五个 Ref 字段与 `init_args_len` 的**位置和数量**，
+  字段改名（`call_pseudo`/`allocation`）不影响它；改动顺序或数量才会红。
 
-### 回家接续
+### 6.5 回家接续
 
-1. 先跑一次 `./work/run-reject.sh` 确认 `walk lockstep` 与本批提交一致。
-2. 零位工作从 §3 的“z_fn 零位值存储路径触发 LLVM zero-bit lower”和“零位 yield / z_call 值在普通消费者处未物化”开始；先跑 `./work/run-probe.sh zst-`，当前为 30 PASS / 6 REJECT / 8 CRASH，不能把字面量 PASS 当验收。
-3. 下一批建议继续 `docs/discussions/2026-10-28-zlower-naming-review.md` 的“单点名不副实”清单（`tag_ty`、`Layout`、`LivenessSubject` 等），或先处理 §3 的 `emit_step` 拆分。
-4. 不要为了通过测试弱化 `check-zverifier-teeth.sh`；`emit_step` 的修法是拆 `emit_verify_step` / `emit_walk_step`，不是删验证器名。
+1. 先做 §6.1 的 `z_cond_br` 改名：一次 build ＋ 抽样正例 ＋ reject 机内门。
+2. 之后按 §3 的顺序处理零位缺陷，起点是“z_fn 零位值存储路径触发 LLVM zero-bit lower”与
+   “零位 yield / z_call 值在普通消费者处未物化”；先跑 `./work/run-probe.sh zst-`
+   （30 PASS / 6 REJECT / 8 CRASH，字面量 PASS 是 OPV 折叠假阳性，不能当验收）。
+3. 不要为了通过测试弱化 `check-zverifier-teeth.sh`；`emit_step` 的修法是拆
+   `emit_verify_step` / `emit_walk_step`，不是删验证器名。
