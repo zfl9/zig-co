@@ -47,7 +47,7 @@ zfn name(params) T { body }
 ```
 - 语法 = 普通 fn + `zfn` 关键字标记；**签名与普通 fn 完全一致**（无隐参）
 - **zfn 是普通 fn 的超集**：普通代码（计算/控制流/普通 call/defer/err 处理）全支持
-- **返回类型 R 必须在 spawn 点可解析**：R 参与 ABI（`DriveStatus`）与帧布局（§2 的 root frame 尾随、§5.1 的
+- **UserRet 必须在 spawn 点可解析**：UserRet 参与 ABI（`DriveStatus`）与帧布局（§2 的 root frame 尾随、§5.1 的
   spawn 分配式）。显式错误集声明时即定；**推断错误集（`!T`）亦支持**（具体与泛型）：
   具体函数在声明处登记，泛型函数每实例各拥其集，spawn 点按需 resolve 并按 coercion 判定
   Result 一致；解不出的集响亮失败，不进 codegen。设计细节见台账 `docs/open-issues.md`
@@ -72,12 +72,12 @@ zfn name(params) T { body }
 
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
 - @spawn 目标约束：f 必须 zfn 且 **user return type == Result**（Sema 纯类型检查，零函数体分析；
-  泛型 f 按**实例化后**的 R 逐个比较 —— 同一模板 `f(u8)` 可 spawn、`f(u16)` 被拒）
+  泛型 f 按**实例化后**的 UserRet 逐个比较 —— 同一模板 `f(u8)` 可 spawn、`f(u16)` 被拒）
 - @spawn 第 4 参**可选**（2026-09-20 用户决策）：省略 ≡ `.{ }`，即取 `ZTaskContext` 各字段默认值
   （无默认值的字段 ⇒ 编译错）；给出则该实参的**结果位置就是 `ZTaskContext`** ⇒ 字面量直接成该类型
   （省略字段取默认值）、类型不符报**实参自身**的强转错误；参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments`
 - zcall callee 返回无限制（任何普通 fn 加 zfn 标记即可协程化）；**不设 Result 门** ——
-  同一 zfn 经 zcall 使用时 R 任意，只有作为 @spawn 目标时才比较
+  同一 zfn 经 zcall 使用时 UserRet 任意，只有作为 @spawn 目标时才比较
 
 #### 1.3 root 声明（可选）
 ```zig
@@ -484,7 +484,8 @@ Frame(f) = {
 
 管线顺序：全 suspend 点发现 → 逐个 split（worklist，互不干扰）→ 最终 CFG 上算支配＋可达 → 放 stores/loads。
 支配信息 pass 自算（函数体小，迭代数据流足够，不依赖 Liveness）。
-记 S=suspend 点，R=其 resume 块（split 后 R 仅经 S 可达）。对每条静态 use 边 D→U：
+记 S=suspend 点，R=其 resume 块（split 后 R 仅经 S 可达）。**此 `R` 是数据流证明里的 resume 块记号，
+与已退役的“返回类型 `R`”无关——返回类型一律写 `UserRet`**（代码与注释里也不用单字母缩写）。对每条静态 use 边 D→U：
 
 - U 不从 R 可达 → 不动（suspend 前执行，原值 alive）。
 - D 支配 S → **store 紧跟 D 之后**（S 处不再存，冗余；每路径经 S 必经 D，slot 恒最新），改写 U→load。

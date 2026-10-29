@@ -212,8 +212,17 @@ release：0.15.2+ztask
 最小必要改动）。
 
 **命名**：
-- `z` 是方言限定词，放在被限定的名词前，不做机械前后缀：`getZTaskInfo`、`taskTypeOfZFn`、
-  `is_zfn`、`ZSpawn`、`z_lowering.zig`；内部 helper 按语义决定，不强行加 `z`。
+- `z` 是方言限定词，挂在**被限定的名词**上，动词仍在最前：`getZTaskInfo`、`recordZUserRetTy`、
+  `recordZCallEdge`、`noteZYield`、`expandZCall`、`taskTypeOfZFn`、`is_zfn`、`z_lowering.zig`。
+- 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zTaskReservedFieldName`、`ZSpawn`、
+  `z_label_blocks`。
+- 带标记的判据是**主语是不是方言概念**，不是"这段代码属不属于 fork"：
+  主题是 z 构造的带标记（`writeZSpawn`、`emitZDeferDrain`、`airZCondBr`、`zAbiHiddenStart`），
+  语义与 z 无关的通用 helper 不带（`wantSafetyByMode`、`fgIsUnused`、`currentBlockTerminated`）。
+  上游文件里的 fork 构造天然带 `z`（`zCallExpr`、`ZFnScope`），所以 `grep -E '\bz[A-Z]'` 仍是侵入面清单。
+- tag handler 按上游 1:1 拼法：`zir<Tag>` / `air<Tag>` / `write<Tag>`，`Z` 只出现在 tag 名词的位置
+  （`zirZYield`、`airZCondBr`、`writeZSpawn`）。**不是 tag handler 的 helper 不得套用这套拼法**，
+  否则 "`zir` 前缀 ⇒ 有同名 tag" 的读者与工具会落空（反例见 `zirZCallFromField` 的档注）。
 - 关键字为 `zfn`/`zcall`；AST/ZIR/AIR tag 保持 `z_*` 下划线形式（如 `.z_yield`、`.z_call`）。
 - `zcall` 是源级构造名；只有 tag 及其数据字段使用 `z_call_*`（如 `z_call_count`、`z_call_inst`），源级调用图仍用 `zcall_edges`。
 - tag 列举与 enum 声明顺序：`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/`z_task`；ZIR 辅助类型随后（`z_task_ty`/`z_resume_arg_ty`/`z_ctx_init_args_ty`/`z_defer_drain`）；pass 生成的 `z_label`/`z_br`/`z_cond_br` 最后。按 payload/打印器分组的 switch 臂保持组内序。

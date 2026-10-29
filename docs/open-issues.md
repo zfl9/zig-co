@@ -94,6 +94,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 宽分派形状悬崖 | `checkLowered` 的 `max_bodies = 1024` 被"每个挂起点一臂"的合法宽度命中；它不是工作量上界而是**形状悬崖**，走查本就线性 ⇒ **删上界**。凡再遇到"内部上界把合法宽度/深度读成形状"的写法，按本条办：删上界，或换成语义判据，并补回归钉 | `tests/many-suspend-points-wide-dispatch.zig`（`inline for` 展开 1100 个挂起点，跑对 `done=8`） |
 | tuple 槽的声明对齐只在严格更高时记录 | 版式对声明值取 floor（`max(类型自然对齐, 声明值)`），因此"声明值 == 自然对齐"的写入只增元数据、不改布局。两个记录点（over-aligned local、child 槽装最严子帧）共用 `FrameLayout.requireSlotAlign`，判据只能写在它里面并带上槽类型的 natural，否则后加的调用点会重演"每个带 zcall 的帧都挂 `any_aligned_fields`" | `z_lowering` 单测「a slot records a declared alignment only when it exceeds its type's own」、`tests/frame-align-child-mixed.zig` |
 | tuple 的 declared align 是下界 | 它与 struct field 的 `align` **不是同一种语义**：后者可降低自然对齐，tuple 的 declared 只升不降。`Key.TupleType.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 的注释按 floor 陈述；照 struct 语义去实现或描述，写出的代码与 `Type.zig` 三处实现相反 | 文档项，无运行时钉子；布局语义钉在 `Type.abiAlignmentInner`/`fieldAlignmentInner`/`structFieldOffset` |
+| 上游文件里 fork 标识符的 `z` 标记位置 | 标记挂在**名词**上、动词在前（`getZTaskInfo`/`noteZYield`/`recordZCallEdge`），纯名词短语可以 `z<名词>` 开头（`zCallExpr`）；判据是**主语是不是方言概念**，不是代码属不属于 fork（通用 helper 不带，如 `currentBlockTerminated`/`fgIsUnused`）；`zir<Tag>`/`air<Tag>`/`write<Tag>` 这套拼法只给 tag handler | 规则在 `conventions.md` 命名节；`check-glossary-anchors.py` 与 `check-guard-coverage.sh` 随 `run-reject.sh` 跑 |
 
 ### 2.1 现行否决与重开判据
 
@@ -271,10 +272,11 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `92ce630641f4f4908b3e9fa169019386f903f69c7dc0aea153a489cbee0cb077`
+指纹 `fcfeb178985a10410b7bcd0799bfb06fcb862b030010a09b0eded5a12eeef832`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-10-29 命名收尾批次）：`./work/build.sh` OK（增量）、`z_lowering` 单元 **23/23**、
-定向正例 8/8 与 `switch-continue` 族 12/12；本批只改标识符与注释，未跑全量与拒降。
+最近一次验证（2026-10-29 上游侵入面命名批次）：`./work/build.sh` OK（增量）、`z_lowering` 单元 **23/23**、
+定向正例 **128/128**、拒降 **70/70 ＋ 门 exit 0**（guard coverage 50/0 gaps、anchors 113/0 stale）；
+全量正例矩阵未重跑（本批只改标识符、注释与四条文案）。
 上一条水线（`1a2af6eb…`，tuple 槽对齐批次）：正例 **563/563**、拒降 **70/70 ＋ 门 exit 0**、单元 23/23。
 上一水线记录（2026-10-27 D184）：`enumFieldRef` 统一取任意 enum 的第 n 个字段（14 处：1 声明 ＋ 13 调用），参数改为 `enum_ty`；doc 按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
 （558 ＋ 4 探针转正 ＋ 1 新钉子）、拒降 **70/70 ＋ 26 闸**、单元 **70/70**、探针 **8 ＋ 1 例文档化崩溃**。
@@ -565,3 +567,32 @@ const CallArg = struct {
 **仍保留的同族字符串**：`spawnSkipSite` 的步骤串（`"zcall-ref-not-an-index"`、`"not-a-zcall"`、`"inner-not-a-call"`）。
 它们是 `--debug-log` 的值而非标识符，`check-*` 工具与用例头按原样钉住；真要统一时按同族写成
 `z-call-*`，并把工具与注解一起改。
+
+#### 6.6.10 上游文件侵入面的命名盘点（已收口）
+
+`z_lowering.zig` 是新文件，命名可以自由收敛；**被改的上游文件不行**：那里的名字既不能与上游冲突，
+又要让 fork 的侵入面一眼可查。本节是这一面的盘点。范围 = `git --git-dir=.git-official diff 0.15.2`
+的 40 个改动文件（+3,765/−144）；方法 = 从 `-U0` 的新增行里抽出全部新标识符（58 个函数、13 个新类型、
+`BuiltinFn`/`Air`/`Zir` 的新 tag、用户文案、注释术语），再按**上游邻居的惯例**与 `conventions.md`
+命名节逐类核对。
+
+**已经对的（不动）**：`airZ<tag>`（`airZLabel`/`airZBr`/`airZCondBr`）、`writeZ<tag>`、`zirZ<tag>`
+与上游 `air<Tag>`/`write<Tag>`/`zir<Tag>` 同构；`isZ*`/`hasZ*`/`getZ*`/`recordZ*` 动词前置；
+tag 集合与顺序符合 `conventions.md` 219；新结构体字段的后缀纪律成立（`_ty`/`_fn`/`_src`/`_len`/`_inst`）；
+`BuiltinFn.Tag` 的 `Task`/`@"resume"` 沿用上游 `TypeOf`/`@"export"` 的写法；`GetFuncDeclIesResult`
+与邻居 `GetFuncDeclIesKey` 同构；新增行里无中文、无 `phase`/`v6`/`EXP`/`spawn0` 类代号。
+
+| 发现 | 处置 |
+|---|---|
+| z 标记两种位置：22 个 `z<Verb>` 与 20 个 `verb+Z+Noun`，同一文件里并存（Sema 的 `zCallExpand` 与 `getZTaskInfo`） | `conventions.md` 命名节改写：标记挂在**名词**上、动词在前，判据是"主语是不是方言概念"而不是"代码属不属于 fork"；15 个函数按新规则重拼，2 个纯名词短语保留 |
+| `zirZFieldCall` 不是 tag handler（没有 `.z_field_call`，是 `.field_call` + `is_zcall`） | 改 `zirZCallFromField`，档注首段写明"不是 tag handler"；规则节补一条"非 handler 不得套用 `zir<Tag>` 拼法" |
+| `z_label_bbs`：`bbs` 不在许可缩写表里，且注释自称上游 master 叫 `z_label_blocks` | 改 `z_label_blocks`；删掉"Upstream counterpart: master …)"整句（指移动目标、多余右括号），`BB` 也展开为 "LLVM basic block" |
+| 注释里的 `R` 有三义：返回类型（`*R`）、resume 块（`store pc=R`）、与 label 无关的残留（llvm 的 "R label"） | 返回类型一律写 `UserRet`，resume 块写 words（"a top-level resume block"），llvm 那处删除；spec 侧 3 处"返回类型 R"改 `UserRet`，并在 §5.3 的 `S`/`R` 定义处注明"此 `R` 是 resume 块，与已退役的返回类型记号无关" |
+| `ZDrainKey.site` / `PseudoLoc.drain_site` 与 glossary 的 `site`（识别期记录族）矛盾，而 `z_lowering` 早把这批 ref 叫 `drain_owners` | 改 `ZDrainKey.owner` / `PseudoLoc.drain_owner`；`drainRangeOf`/`writeDrainBody` 的形参与一处循环变量同步为 `owner`（日志串里的 "zcall site" 保留，它描述的正是那个站） |
+| 三张同形表两种构词（`zfn_task_types`/`zfn_user_ret_types` vs `z_frame_ty_of`），且表名带查询函数的 `_of` 后缀 | 统一 `zfn_frame_types`（`zfn_` + 复数名词） |
+| 标记覆盖三处不对齐：`writeDeferDrain` 缺标记、`zCurrentBlockTerminated` 主语通用却带标记、`fgIsUnused` 承载 deliveness 却裸名 | 改 `writeZDeferDrain` / `currentBlockTerminated`；第三处保持裸名（主语是 liveness 而非 z 构造，判据已写进规则节） |
+| 两条用户文案说 "z feature"，其余 60 余条都点名构造 | 改 "the z dialect requires the standard library (std.ztask)" 与 "…a compilation root source file"；前者因此进入 guard 清单，按既有形态补 allowlist 条目（pin: `lib/std/std.zig` 含 `pub const ztask`），不写无证据的豁免 |
+| glossary 两行指向已不存在的标识符（`resume_id`/`dispatch_ids`），`drain`/`UserRet`/`plant`/`R` 无定义 | 两行改 `suspend_ordinal`/`dispatch 表` 并重写定义；新增 `UserRet`、`drain`、`plant / planted`（两义分开）；`R` 移入"历史代号"节（锚点检查按设计跳过该节），写明 `S`/`R` 证明记号的例外 |
+
+**验证**：build OK、单元 23/23、定向正例 128/128、拒降 70/70 ＋ 门 exit 0、anchors 113/0 stale、
+guard coverage 50/0 gaps（新增一条 allowlist 条目带 source pin）。
