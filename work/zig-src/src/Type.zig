@@ -2428,7 +2428,7 @@ pub fn fnCallingConvention(ty: Type, zcu: *const Zcu) std.builtin.CallingConvent
     return zcu.intern_pool.indexToKey(ty.toIntern()).func_type.cc;
 }
 
-/// z-dialect: whether the function type is a zfn (actor semantics; calls must go through z_lower lowering).
+/// z-dialect: whether the function type is a zfn (actor semantics; calls must go through z lowering).
 /// Non-function types (a pointer to one included) are false: unwrap a pointer level first.
 pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
     // z-dialect: non-fn types are always false (the InternPool key is a union; skipping the tag check
@@ -2439,7 +2439,7 @@ pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
 
 /// z-dialect: index where the actor ABI's hidden tail starts, for an argument list of `count`
 /// entries. AstGen appends `z_hidden_param_count` trailing params to a zfn and the callee reads
-/// the leading user params from the frame (z_lower), so lowering starts at the tail and the
+/// the leading user params from the frame (z lowering), so lowering starts at the tail and the
 /// leading user args get no ABI slot; an ordinary function has no tail and starts at 0. `count`
 /// is the declared parameter count where a prototype is lowered and the body's `.arg` count where
 /// AIR arguments are lowered: both measure the same leading run. Single definition of a

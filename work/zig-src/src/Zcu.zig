@@ -39,7 +39,7 @@ const AnalUnit = InternPool.AnalUnit;
 const BuiltinFn = std.zig.BuiltinFn;
 const LlvmObject = @import("codegen/llvm.zig").Object;
 const dev = @import("dev.zig");
-// Used only by the test anchor below (production z_lower_fns map removed).
+// Used only by the test anchor below (production z_lowering_fns map removed).
 const z_lowering = @import("z_lowering.zig");
 const Zoir = std.zig.Zoir;
 

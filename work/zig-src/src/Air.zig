@@ -919,7 +919,7 @@ pub const Inst = struct {
         /// Operand is unused and set to Ref.none
         work_group_id,
 
-        // -- z coroutine primitive pseudo-instructions (z-dialect; Sema emits, the z_lower pass expands
+        // -- z coroutine primitive pseudo-instructions (z-dialect; Sema emits, the z lowering pass expands
         // and rewrites, must never reach codegen) --
         /// `zcall callee(args)`: in-frame inline call pseudo-instruction. Uses the `ty_pl` field with
         /// the `Call` payload (args_len = user args + 3 hidden) plus one trailing word: the inner
@@ -927,7 +927,7 @@ pub const Inst = struct {
         /// block flow, so no body owns it and callee + args stay in its own argument table: the
         /// pseudo-instruction names it structurally and owns no operand. Result type = UserRet (ty
         /// field stored explicitly; the pass builds result slots from ty).
-        @"z_call",
+        z_call,
         /// `@yield()`: suspend pseudo-instruction. Uses the `ty_op` field (operand = void_value).
         /// Result type = ResumeArg (the @yield expression value).
         z_yield,
@@ -943,7 +943,7 @@ pub const Inst = struct {
         /// `@task()`: current task pointer pseudo-instruction. Uses the `ty_op` field (operand =
         /// void_value). Result type = *@Task() (the pass maps it to the actor task param).
         z_task,
-        /// `z_label(id)`: basic block label (built by z_lower, never emitted by
+        /// `z_label(id)`: basic block label (built by z lowering, never emitted by
         /// Sema). Semantics = master `label`: labels the start of an LLVM basic block
         /// (following instructions land in the new block). It is the target of the static
         /// jumps below, and blocks are built lazily by id, so a forward jump needs no
@@ -952,7 +952,7 @@ pub const Inst = struct {
         /// Upstream counterpart: `label`. Uses the `ty_pl` field with the `ZLabel` payload.
         /// Result type = void.
         z_label,
-        /// `z_br(id)`: static direct jump terminator (built by z_lower, never emitted
+        /// `z_br(id)`: static direct jump terminator (built by z lowering, never emitted
         /// by Sema). Semantics = master `br` minus the block version: `br label[id]`
         /// (targets always label in the same function, BBs lazily built via
         /// zGetLabelBlock). Every statically known target takes this; the entry dispatch is
@@ -960,7 +960,7 @@ pub const Inst = struct {
         /// field with the `ZBr` payload. Result type = noreturn.
         z_br,
         /// `z_cond_br(cond, then_label, else_label)`: static conditional jump terminator (built by
-        /// z_lower). Semantics = master `cond_br` minus the body version:
+        /// z lowering). Semantics = master `cond_br` minus the body version:
         /// `brCond(cond, label[then], label[else])`. Uses the `pl_op` field (operand = cond) with
         /// the `ZCondBr` payload. Result type = noreturn.
         z_cond_br,
@@ -1808,7 +1808,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
 
         // z-dialect: zcall's UserRet explicitly stored in ty (ActorRet is the
         // callee's ABI return).
-        .@"z_call" => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
+        .z_call => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const callee_ty = air.typeOf(datas[@intFromEnum(inst)].pl_op.operand, ip);
             return .fromInterned(ip.funcTypeReturnType(callee_ty.toIntern()));
@@ -1922,7 +1922,7 @@ pub const NullTerminatedString = enum(u32) {
 /// a body reaches it, which is what makes the duplication tolerable rather than dangerous.
 pub fn isZResidueTag(tag: Inst.Tag) bool {
     return switch (tag) {
-        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task => true,
+        .z_yield, .z_call, .z_spawn, .z_resume, .z_cancel, .z_task => true,
         else => false,
     };
 }
@@ -2021,7 +2021,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .int_from_float_optimized_safe,
         // z-dialect: effectful pseudo-instructions always lower (calls/allocs/state changes; the pass
         // expands before Legalize).
-        .@"z_call",
+        .z_call,
         .z_spawn,
         .z_resume,
         .z_cancel,

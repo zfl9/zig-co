@@ -442,7 +442,7 @@ Frame(f) = {
 
 > 与 `docs/conventions.md §7` 同源，语义侧重申分工边界。本次 `15a2fd51→8b1d18c6 36 files 1522+` 实证已达最优形态，后续的发射端切片延续此纪律。
 
-**分工**：`Sema` 只发类型正确的 `AIR` 伪指令（`zcall/z_yield/z_spawn/z_resume/z_cancel/z_task` + 入口派发由 `z_lower` 用标准 `switch_br` 合成；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓），跳转拼写 = `z_label`/`z_br`/`z_cond_br`），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lowering.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
+**分工**：`Sema` 只发类型正确的 `AIR` 伪指令（`zcall/z_yield/z_spawn/z_resume/z_cancel/z_task` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓），跳转拼写 = `z_label`/`z_br`/`z_cond_br`），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lowering.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
 
 **最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为伪指令层必须下限——`getZTaskInfo` 合成 `@Task()`、`getZActorRetTy`/`recordZUserRetTy`/`zUserRetTyOfCallee` 维护 `UserRet→ActorRet` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 
@@ -576,7 +576,7 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 ### 5. 状态
 
-**已实施（2026-09-13）**。落地面：`Task` 第 4 字段 + `z_lower` spawn 写入 + drive 改为 `entry` load 后间接调用
+**已实施（2026-09-13）**。落地面：`Task` 第 4 字段 + `z_lowering.zig` spawn 写入 + drive 改为 `entry` load 后间接调用
 （驱动输入集全部从任务值类型推导：帧偏移/状态 union/结果载荷/entry）；用户形参从 actor ABI 彻底抹除本就在
 codegen 侧实现（`llvm.zig` `iterateParamTypes` 的 `zig_index` 跳越 + `airArg` 的 undef 回退），已核对对齐。
 同体 spawn 链反查已删除（`spawnMarkerThroughJoin` 随之退役）。两个在账用例（`stress-100-tasks`、

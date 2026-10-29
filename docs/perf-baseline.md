@@ -11,7 +11,7 @@
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/gen-shape-matrix.py metrics` | **156 形状矩阵**（`tests-gen/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`actor_insts` / `actor_blocks`（该例所有 actor 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
-| `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 558，见活台账水线） | 每帧逐组分解：`pc` / `params` / `body_slots` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
+| `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 558，见活台账水线） | 每帧逐组分解：`pc` / `params` / `body_slots` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
 * **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
@@ -29,7 +29,7 @@
 | 156 形状矩阵 `frame_bytes` / `actor_insts` / `actor_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
 | 全量 `tests/` 帧分解 | **12,207 B / 993 帧**（2026-10-27，`open-issues.md` 水线） | 仪器 `frame-bytes-census.py`；当前语料 558 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
-| 复现 | `python3 work/tools/gen-shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ⇒ `python3 work/tools/frame-bytes-census.py` | 口径见 §1 |
+| 复现 | `python3 work/tools/gen-shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/frame-bytes-census.py` | 口径见 §1 |
 
 > §2.1–§2.11 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
 
@@ -84,7 +84,7 @@
 
 * **仪器 A（临时 ✗）**：`flatCfgWalkUser`（唯一咽喉 ✓，15 处调用全经它 ✓）加**线程本地**计数器 ✓ + 每函数收尾打一行 ✓
   ⇒ 量的是“逐值 × 全指令”那个形状的真实代价 ✓（= use-index 要替换的东西 ✓）。
-  * 命令 ✓（已回退 ✓，重测需重插探针 ✓）：插探针 ⇒ `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ⇒
+  * 命令 ✓（已回退 ✓，重测需重插探针 ✓）：插探针 ⇒ `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒
     `grep -h 'flat cfg walk calls:' t_*.c.log | awk …` 求和 ✓。
   * **读数 ✓（`run-tests-0922-121456` ✓，探针构建 `994d1936…` ✓）**：**895 函数 ✓ / 199,307 次走查 ✓ / 55,891 指令 ✓
     ⇒ 比值 3.57** ✓；p50 **0.85** ✓、p90 4.07 ✓、p99 11.09 ✓、max **69.87** ✗（1 例 29,904/428 ✗；另两例 45.98 ✓ 28.41 ✓）。
@@ -92,7 +92,7 @@
     **p50 < 1** ✓ 说明该形状绝大多数函数**不咬** ✓；尾部（70× ✗）留作将来信号 ✓。**use-index 记账关闭** ✓。
 * **仪器 B（恒常 ✓）**：`frame-bytes-census.py` 新增**帧版式地板** ✓ —— 帧表只报一个 `padding` 数 ✗，该档按
   **每帧自身 `abiAlignment`** 算“内容取整”的**地板** ✓（= 自由重排也去不掉的部分 ✓）。
-  * 命令 ✓：`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ⇒
+  * 命令 ✓：`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒
     `python3 work/tools/frame-bytes-census.py` ✓
     （日志行新增 `align={d}` ✓ ⇒ census 正则**锁步** ✓：老日志不再解析 ✗）。
   * **读数 ✓（`run-tests-0922-122909` ✓）**：地板 **2460 B（2.7/帧）** ✓、**可回收 518 B（0.6/帧 = 实测 padding 的 17.4%）** ✓

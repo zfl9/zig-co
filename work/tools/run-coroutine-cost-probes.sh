@@ -170,7 +170,7 @@ if [ "${#FILTER[@]}" -eq 0 ]; then
     cat <<'EOF'
 
 Corpus-level per-task footprint (needs a full census run):
-  ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh -j16
+  ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh -j16
   python3 work/tools/frame-bytes-census.py "$(ls -td work/log/run-tests-* | head -1)"
   python3 work/tools/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
 EOF

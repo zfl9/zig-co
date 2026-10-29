@@ -2214,7 +2214,7 @@ pub const Key = union(enum) {
         is_var_args: bool,
         is_generic: bool,
         is_noinline: bool,
-        /// z-dialect: a coroutine function (the actor ABI is handled by the z_lower pass; it must not
+        /// z-dialect: a coroutine function (the actor ABI is handled by the z lowering pass; it must not
         /// be interchanged with a plain fn type).
         is_zfn: bool,
 

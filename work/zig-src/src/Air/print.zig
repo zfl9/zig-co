@@ -294,7 +294,7 @@ const Writer = struct {
 
             // z-dialect: the zcall pseudo-instruction (ty_pl/Call; no operands, only the R type and
             // args_len).
-            .@"z_call" => try w.writeZCallPseudo(s, inst),
+            .z_call => try w.writeZCallPseudo(s, inst),
 
             // z-dialect: residue pseudo-instruction printing. A dump only runs after the pass, so
             // reaching here means the body kept one anyway -- the case where analysis already failed

@@ -47,7 +47,7 @@ const Sema = @import("Sema.zig");
 const Type = @import("Type.zig");
 const Zcu = @import("Zcu.zig");
 
-const log = std.log.scoped(.z_lower);
+const log = std.log.scoped(.z_lowering);
 
 /// One lowering record per analyzed function: the pseudo-instruction census the pass reads, and
 /// whether the body was laid down. A body may carry none of the counted tags (every z construct sat
@@ -66,7 +66,7 @@ const FnLoweringRecord = struct {
 };
 
 /// Why one `@spawn` pseudo-instruction stayed in the AIR, split between the debug step and the
-/// user-facing cause. `step` is the stable `--debug-log z_lower` key; `cause` is the only part the
+/// user-facing cause. `step` is the stable `--debug-log z_lowering` key; `cause` is the only part the
 /// diagnostic may translate. An unrecognized shape stays `.unclassified`, so the message names the
 /// construct without leaking an internal step.
 const SpawnSkip = struct {
@@ -612,7 +612,7 @@ const BodyCursor = struct {
 /// misread or rolled back under a live handle - continuing would risk a silent miscompile,
 /// which is strictly worse than refusing to compile.
 fn ice(comptime fmt: []const u8, args: anytype) noreturn {
-    std.debug.panic("z_lower ICE: " ++ fmt, args);
+    std.debug.panic("z_lowering ICE: " ++ fmt, args);
 }
 
 /// Post-rewrite fail-fast for a gate-guaranteed invariant: the surveys proved this cannot
@@ -1505,7 +1505,7 @@ pub fn zLowerFnBody(
     const tags = sema.air_instructions.items(.tag);
     for (tags) |tag| {
         switch (tag) {
-            .@"z_call" => record.zcall_count += 1,
+            .z_call => record.zcall_count += 1,
             .z_spawn => record.z_spawn_count += 1,
             .z_yield => record.z_yield_count += 1,
             .z_resume => record.z_resume_count += 1,
@@ -1646,7 +1646,7 @@ pub fn zLowerFnBody(
             // A condition line, not a failure signal: this branch is taken because a *user* error is
             // already recorded (`failed_analysis` holds Sema's diagnostics), and the user is about to
             // read that error. A second, compiler-flavoured line next to their typo reads like a bug
-            // report; `--debug-log z_lower` still shows it to whoever is chasing a compiler problem,
+            // report; `--debug-log z_lowering` still shows it to whoever is chasing a compiler problem,
             // and a line meant to be always-on would need a gate of its own instead.
             log.debug(
                 "pseudo residue: func={} pseudos={d} decline={s} detail={s} (already failing)",
@@ -1809,9 +1809,9 @@ fn firstResidueTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
 // pass leaves for codegen, so counting them would make every lowered body look like a residue. When
 // a prologue artifact and an expandable pseudo both survive, the expandable one is the subject.
 test "the residue reporter counts and names every pseudo, and leaves the planted labels alone" {
-    const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .@"z_call" };
+    const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .z_call };
     try std.testing.expectEqual(@as(usize, 2), countResidualPseudos(&tags));
-    try std.testing.expectEqual(Air.Inst.Tag.@"z_call", firstResidueTag(&tags).?);
+    try std.testing.expectEqual(Air.Inst.Tag.z_call, firstResidueTag(&tags).?);
     const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task };
     try std.testing.expectEqual(Air.Inst.Tag.z_task, firstResidueTag(&prologue_only).?);
     try std.testing.expectEqual(null, firstResidueTag(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }));
@@ -1980,7 +1980,7 @@ const SpawnCalls = struct {
             const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[payload + 1]);
             const zcall_inst = zcall_ref.toIndexAllowNone() orelse
                 ice("z_spawn %{d} carries no zcall", .{inst_idx});
-            if (tags[@intFromEnum(zcall_inst)] != .@"z_call") {
+            if (tags[@intFromEnum(zcall_inst)] != .z_call) {
                 ice("z_spawn %{d} names %{} which is not a zcall", .{
                     inst_idx, @intFromEnum(zcall_inst),
                 });
@@ -2014,7 +2014,7 @@ fn decodeCallSite(
     const ip = &zcu.intern_pool;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    if (tags[@intFromEnum(pseudo)] != .@"z_call") return null;
+    if (tags[@intFromEnum(pseudo)] != .z_call) return null;
     const child_result_ty: Type = datas[@intFromEnum(pseudo)].ty_pl.ty.toType();
     const pseudo_payload = datas[@intFromEnum(pseudo)].ty_pl.payload;
     const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
@@ -2378,7 +2378,7 @@ fn Walker(comptime SemaPtr: type) type {
         /// see the call site's arguments asks for them here (`walkInstruction`).
         fn visitCallArgs(walker: *Self, pseudo: Air.Inst.Index, ctx: VisitContext) VisitResult {
             const tags = walker.sema.air_instructions.items(.tag);
-            if (tags[@intFromEnum(pseudo)] != .@"z_call") return .{ .ok = true, .found = false };
+            if (tags[@intFromEnum(pseudo)] != .z_call) return .{ .ok = true, .found = false };
             const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(pseudo)].ty_pl.payload;
             const inner_call_inst: Air.Inst.Index = @enumFromInt(walker.sema.air_extra.items[payload + 1]);
             const inner_tag = tags[@intFromEnum(inner_call_inst)];
@@ -2682,7 +2682,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // flow, so no body owns it and callee + args stay in its own argument table, walked by
                 // `visitCallArgs` right after this arm returns. The pseudo-instruction owns no
                 // operand of its own here.
-                .@"z_call" => return .{ .ok = true, .found = false },
+                .z_call => return .{ .ok = true, .found = false },
                 // z_spawn = ZSpawn{allocator, call_pseudo, allocation, ctx_value, init_fn, init_args_len} plus
                 // the init arguments trailing that struct: the decode lives in `extra()`, where the
                 // walk lockstep gate pins its five Ref offsets against the declaration, and this arm
@@ -4972,7 +4972,7 @@ const SpawnSite = struct {
         const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[pseudo_payload + 6 ..][0..init_args_len]);
         // The zcall's `ty_pl`: its result type, then the inner `.call`'s trailing Index.
         const zcall_inst = zcall_ref.toIndexAllowNone() orelse return spawnSkipSite("zcall-ref-not-an-index");
-        if (tagOf(sema, zcall_inst) != .@"z_call") return spawnSkipSite("not-a-zcall");
+        if (tagOf(sema, zcall_inst) != .z_call) return spawnSkipSite("not-a-zcall");
         const zcall_ty_pl = dataOf(sema, zcall_inst).ty_pl;
         const child_result_ty = zcall_ty_pl.ty.toType();
         const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[zcall_ty_pl.payload + 1]);
@@ -5990,7 +5990,7 @@ const non_register_tags = [_]Air.Inst.Tag{
     // Pseudos: expanded by the pass or refused by name; `z_yield` is the one that survives into the
     // body, which is why it is laid down rather than expanded.
     .z_yield,
-    .@"z_call",
+    .z_call,
     .z_spawn,
     .z_resume,
     .z_cancel,
@@ -6212,7 +6212,7 @@ const OrderWalk = struct {
                     try self.record(inst);
                     try self.suspend_points.append(self.gpa, inst);
                 },
-                .@"z_call" => {
+                .z_call => {
                     // A spawn's argument table is replaced by the child's entry call before the
                     // emitter runs, and nothing suspends there: it is ordered like an ordinary
                     // member so its arguments keep a position, and it opens no segment.
@@ -7431,7 +7431,7 @@ fn planBuild(
                 try plan.after_label.put(gpa, inst, plan.label_count);
                 plan.label_count += 1;
             }
-            if (tag != .z_yield and tag != .@"z_call") continue;
+            if (tag != .z_yield and tag != .z_call) continue;
             // A spawn's argument table is not a suspend site (see `SpawnCalls`): it takes no
             // continuation and no pc entry, so it stays out of the site list.
             if (spawn_calls.contains(inst)) continue;
@@ -8231,7 +8231,7 @@ const Emitter = struct {
                 .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
                     if (!try self.emitTryArm(inst)) return false;
                 },
-                .@"z_call" => {
+                .z_call => {
                     if (!try self.emitCallArm(inst)) return false;
                 },
                 // A yield parks the actor at the static exit tail after recording the
@@ -9615,7 +9615,7 @@ const PlanTables = struct {
             };
             var member_cursor = members.cursor();
             while (member_cursor.next()) |inst| {
-                if (tagOf(sema, inst) != .@"z_call") continue;
+                if (tagOf(sema, inst) != .z_call) continue;
                 if (spawn_calls.contains(inst)) continue;
                 const site = try decodeCallSite(pt, sema, inst) orelse {
                     log.debug("decline step=decode", .{});

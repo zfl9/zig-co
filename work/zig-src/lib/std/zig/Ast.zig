@@ -634,7 +634,7 @@ pub fn firstToken(tree: Ast, node: Node.Index) TokenIndex {
         .error_set_decl,
         .@"comptime",
         .@"nosuspend",
-        .@"z_call",
+        .z_call,
         .asm_simple,
         .@"asm",
         .asm_legacy,
@@ -889,7 +889,7 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
         .@"resume",
         .@"nosuspend",
         .@"comptime",
-        .@"z_call",
+        .z_call,
         => n = tree.nodeData(n).node,
 
         .@"catch",
@@ -3887,7 +3887,7 @@ pub const Node = struct {
         /// The `data` field is a `.node` to expr.
         ///
         /// The `main_token` field is the `zcall` token.
-        @"z_call",
+        z_call,
         /// `{lhs rhs}`.
         ///
         /// The `data` field is a `.opt_node_and_opt_node`:

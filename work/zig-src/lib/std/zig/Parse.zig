@@ -2031,7 +2031,7 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
             const z_token = p.nextToken();
             const operand = try p.parseCurlySuffixExpr() orelse return p.fail(.expected_expr);
             return try p.addNode(.{
-                .tag = .@"z_call",
+                .tag = .z_call,
                 .main_token = z_token,
                 .data = .{ .node = operand },
             });

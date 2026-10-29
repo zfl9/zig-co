@@ -1081,11 +1081,11 @@ pub const Inst = struct {
         extended,
 
         // z coroutine primitives (z-dialect architecture; Sema emits only the AIR
-        // pseudo-instructions, the z_lower pass expands the semantics)
+        // pseudo-instructions, the z lowering pass expands the semantics)
         /// `zcall callee(args)`: the in-frame inline subtask call instruction.
         /// Uses the `pl_node` union field with payload `Call`
         /// (flags.packed_modifier is always auto). The AST node is the zcall wrapper node.
-        @"z_call",
+        z_call,
         /// `@Task()`: the task type instruction (evaluates to the task struct type itself; a task
         /// handle is `*@Task()`). Uses the `un_node` field.
         z_task_ty,
@@ -1357,7 +1357,7 @@ pub const Inst = struct {
                 .restore_err_ret_index_unconditional,
                 .restore_err_ret_index_fn_entry,
                 // z-dialect: primitive instructions are never noreturn (the void ones fall through).
-                .@"z_call",
+                .z_call,
                 .z_task_ty,
                 .z_resume_arg_ty,
                 .z_ctx_init_args_ty,
@@ -1654,7 +1654,7 @@ pub const Inst = struct {
                 .array_init_elem_ptr,
                 // z-dialect: the instructions that compute a type/value are not always-void
                 // (z_resume/z_cancel are in the true group).
-                .@"z_call",
+                .z_call,
                 .z_task_ty,
                 .z_resume_arg_ty,
                 .z_ctx_init_args_ty,
@@ -1959,7 +1959,7 @@ pub const Inst = struct {
                 .array_init_elem_type = .bin,
                 .array_init_elem_ptr = .pl_node,
                 // z-dialect primitive instruction data layout (zcall reuses the Call layout)
-                .@"z_call" = .pl_node,
+                .z_call = .pl_node,
                 .z_task_ty = .un_node,
                 .z_resume_arg_ty = .un_node,
                 .z_ctx_init_args_ty = .un_node,
@@ -3169,7 +3169,7 @@ pub const Inst = struct {
     };
 
     /// Payload for `z_spawn` (the whole `@spawn(allocator, f, args)` instruction;
-    /// Sema only emits it and the z_lower pass expands it; args is a source-level tuple expression
+    /// Sema only emits it and the z lowering pass expands it; args is a source-level tuple expression
     /// reference).
     /// Uses the `pl_node` union field.
     ///
@@ -4856,10 +4856,10 @@ fn findTrackableInner(
 
         // z-dialect: zcall reuses the Call payload layout, so its argument bodies need defer tracking
         // just the same.
-        inline .call, .field_call, .@"z_call" => |tag| {
+        inline .call, .field_call, .z_call => |tag| {
             const inst_data = datas[@intFromEnum(inst)].pl_node;
             const extra = zir.extraData(switch (tag) {
-                .call, .@"z_call" => Inst.Call,
+                .call, .z_call => Inst.Call,
                 .field_call => Inst.FieldCall,
                 else => unreachable,
             }, inst_data.payload_index);

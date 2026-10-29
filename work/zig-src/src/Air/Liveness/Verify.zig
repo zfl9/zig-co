@@ -586,7 +586,7 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             // every such body (`!Air.hasZTag`): the planted `z_label`/`z_br`/`z_cond_br` are the
             // pass's flat label CFG, which this module does not model, and a residue
             // pseudo-instruction only reaches codegen when analysis already failed.
-            .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_br, .z_cond_br => unreachable,
+            .z_yield, .z_call, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_br, .z_cond_br => unreachable,
         }
     }
 }

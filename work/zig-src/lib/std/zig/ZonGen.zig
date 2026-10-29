@@ -135,7 +135,7 @@ fn expr(zg: *ZonGen, node: Ast.Node.Index, dest_node: Zoir.Node.Index) Allocator
         // .zon can carry one, and a compile error is what the compiler that reads it should print.
         // `zfn` needs no arm of its own -- the `fn_proto` family above already refuses every
         // function type.
-        .@"z_call" => try zg.addErrorNode(node, "keyword 'zcall' is not allowed in ZON", .{}),
+        .z_call => try zg.addErrorNode(node, "keyword 'zcall' is not allowed in ZON", .{}),
         .assign => unreachable,
         .assign_destructure => unreachable,
         .assign_shl => unreachable,

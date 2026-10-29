@@ -7876,7 +7876,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // AstGen ensures that a call instruction is always preceded by a dbg_stmt instruction.
     const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(site.inst) - 1);
     const call_start: usize = block.instructions.items.len;
-    const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, call_dbg_node, .@"z_call");
+    const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, call_dbg_node, .z_call);
     // Port-note invariant made loud: analyzeCall only appends to the block list, so it must
     // not have shrunk below our entry point; the cut below drops only our own appended suffix.
     // (If upstream ever reuses or backfills here, this fires instead of silently miscutting.)
@@ -7921,7 +7921,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     });
     sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)));
     const pseudo = try block.addInst(.{
-        .tag = .@"z_call",
+        .tag = .z_call,
         .data = .{ .ty_pl = .{
             .ty = Air.internedToRef(user_ret_ty.toIntern()),
             .payload = pseudo_payload,
@@ -8251,7 +8251,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const inner = try sema.analyzeCall(&ok_sub, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
         .src = src,
         .args = spread,
-    } }, null, .@"z_call");
+    } }, null, .z_call);
     const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
     // pseudo-instruction: UserRet type; the pass uses it for Result checks and result
     // slots; the trailing word holds the inner `.call`'s instruction Index (callee + args
@@ -8265,7 +8265,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         return sema.fail(&ok_sub, src, "z_spawn inner call must be an instruction", .{});
     sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)));
     const pseudo = try ok_sub.addInst(.{
-        .tag = .@"z_call",
+        .tag = .z_call,
         .data = .{ .ty_pl = .{
             .ty = Air.internedToRef(user_ret_ty.toIntern()),
             .payload = zcall_payload,
@@ -8484,7 +8484,7 @@ const CallOperation = enum {
     @"error return",
     /// z-dialect: zcall reuses all arg resolution / generic deduction, only the AIR tag
     /// becomes the pseudo-instruction (pass expansion).
-    @"z_call",
+    z_call,
 };
 /// z-dialect: zfn trailing hidden actor param count (task/frame/result). Defined once by the
 /// producer (AstGen); reading it here keeps the compiler's copies from drifting apart.
@@ -8695,7 +8695,7 @@ fn analyzeCall(
     // z-dialect: zfn bans ordinary calls (actor ABI inconsistent with ordinary calls;
     // must `zcall`). Generic zfn declared types already carry the bit, instantiation
     // passes through (see InternPool.getFuncInstance).
-    if (operation != .@"z_call" and func_ty.isZFn(zcu)) {
+    if (operation != .z_call and func_ty.isZFn(zcu)) {
         return sema.failZFnOrdinaryCall(block, func_src);
     }
     if (!callConvIsCallable(func_ty_info.cc)) {
@@ -8993,7 +8993,7 @@ fn analyzeCall(
             const msg = try sema.errMsg(call_src, "runtime {s} not allowed in naked function", .{@tagName(operation)});
             errdefer msg.destroy(gpa);
             switch (operation) {
-                .call, .@"@call", .@"@panic", .@"error return", .@"z_call" => {},
+                .call, .@"@call", .@"@panic", .@"error return", .z_call => {},
                 .@"safety check" => try sema.errNote(call_src, msg, "use @setRuntimeSafety to disable runtime safety", .{}),
             }
             break :msg msg;

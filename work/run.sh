@@ -166,7 +166,7 @@ printf '%s' "$Z_STAMP" > "$STAMP_FILE"
 # ZIG_CO_ZFLAGS: passthrough extra zig compile flags (e.g. --verbose-llvm-ir).
 # Note: --verbose-air/--debug-log need enable_debug_extensions, silently no output
 # on stage3 (dev=llvm_only slimmed) - AIR forensics go through
-# ZIG_CO_ZFLAGS="--debug-log z_lower" (log.debug always available).
+# ZIG_CO_ZFLAGS="--debug-log z_lowering" (log.debug always available).
 # shellcheck disable=SC2206
 ZFLAGS=(${ZIG_CO_ZFLAGS:-})
 CACHE_ARGS=(--cache-dir "$TEST_CACHE" --global-cache-dir "$TEST_GCACHE")

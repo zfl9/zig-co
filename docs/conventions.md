@@ -109,7 +109,7 @@
   依赖单向：薄壳可在引擎跑完后追加自己的后置检查（如 `run-reject.sh` 附带注解对账）；引擎不反向依赖任何薄壳。
 - **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——
   `./zig ast-check <file>`、`./zig build-exe -fllvm --verbose-air <file>`、
-  `--debug-log <scope>`（如 `z_lower`）、`--verbose-llvm-ir` 等，产物落
+  `--debug-log <scope>`（如 `z_lowering`）、`--verbose-llvm-ir` 等，产物落
   `work/tmp|work/log`。
 
 ## 3. 测试用例纪律
@@ -144,7 +144,7 @@
   UTF-8 collation 下算出不同值（`sort` 按 locale 重排文件列表）；行尾 CRLF 是另一独立因素。
   **构建输出必须看到「构建成功」行**；失败构建不会写新戳，旧戳继续描述磁盘上那个旧二进制。
 - **善用 zig debug 选项**（`zig build-exe --help` 可查）：`--verbose-air`、
-  `--verbose-llvm-ir`、`--debug-log [scope]`（常用 scope：`liveness`、`z_lower`）。
+  `--verbose-llvm-ir`、`--debug-log [scope]`（常用 scope：`liveness`、`z_lowering`）。
 - 取证插桩统一 env 开关，仅 env 开启时打印，收口前 grep 确认 0 残留；
   插桩清理本身要过全量矩阵。TEMP 调试打印破案后必删；报案时贴“症状→抓手”而非原始 log 堆砌。
 - 编译期 crash 先补探针（`tests-probe/`）复现再修根因，不许凭猜测下刀。

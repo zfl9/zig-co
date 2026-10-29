@@ -354,7 +354,7 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
         // not consume a result location). Delegating rather than restating the `.call` family's body
         // is what keeps the two rulings in step: the wrapper is only as transparent as the call it
         // hides, so when upstream stops returning `false` there, this branch follows for free.
-        .@"z_call" => {
+        .z_call => {
             const inner = tree.nodeData(node).node;
             var buf: [1]Ast.Node.Index = undefined;
             // An operand that is not a call is an illegal shape AstGen reports; stay conservative

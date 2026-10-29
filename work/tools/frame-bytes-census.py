@@ -9,7 +9,7 @@ region come from decisions the lowering makes. The lowering prints one line per 
 compile logs into group totals, per-group shares and the worst frames.
 
 Usage:
-    ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh
+    ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh
     python3 work/tools/frame-bytes-census.py [log-dir]
 """
 import re
@@ -162,7 +162,7 @@ def main() -> int:
         spill_cases += 1 if case_spills else 0
         body_slot_cases += 1 if case_body_slots else 0
     if frames == 0:
-        sys.exit(f"no frame lines in {log_dir} (rerun with --debug-log z_lower)")
+        sys.exit(f"no frame lines in {log_dir} (rerun with --debug-log z_lowering)")
 
     total_bytes = sum(totals)
     print(

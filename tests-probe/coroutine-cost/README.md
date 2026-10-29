@@ -48,7 +48,7 @@ read the external proto tree (`$ZTASK_SRC`, default `~/ztask/src`); without it t
 The per-task footprint in §4.2 also needs the frame census of a full run:
 
 ```sh
-ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh -j16
+ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh -j16
 python3 work/tools/frame-bytes-census.py "$(ls -td work/log/run-tests-* | head -1)"
 python3 work/tools/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
 ```

@@ -430,10 +430,9 @@ const CallArg = struct {
 
 #### 6.6.8 验证读数（本批 HEAD）
 
-- `./work/build.sh --full`：OK（2026-10-29 12:23，stage3 `7d7d186c…`）。
+- `./work/build.sh --full`：OK（2026-10-29 13:40，stage3 `a695f76b…`，源已去掉 tag 引号）。
 - `./work/run-unit.sh z_lowering`：22/22。
 - `./work/run-tests.sh`：563/563 PASS。
 - `./work/run-reject.sh`：70/70 全拒，机内门 exit 0。
 - `z renderings: z_call=5 z_cond_br=21 z_yield=12`；`check-zverifier-teeth.sh` 4 个注入仍被点名。
-- 编译器源保留 `@"z_call"` 引号形式：checked-in `zig1.wasm` 仍把 `z_call` 当关键字，full bootstrap
-  需要这一兼容拼写；tag 名本身仍是 `z_call`，不涉及用户关键字。
+- 日志 scope 同步为 `z_lowering`：`--debug-log z_lowering`，工具与文档已一起切换。

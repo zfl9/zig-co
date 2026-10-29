@@ -295,7 +295,7 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             // branch and conditional branch (`Air.isZPlantedTag`) are the flat label CFG the
             // lowering plants for codegen, and a terminator has nothing to legalize.
             .z_yield,
-            .@"z_call",
+            .z_call,
             .z_spawn,
             .z_resume,
             .z_cancel,

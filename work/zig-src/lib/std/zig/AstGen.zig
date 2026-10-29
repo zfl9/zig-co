@@ -617,7 +617,7 @@ fn lvalExpr(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Ins
         .tagged_union_enum_tag_trailing,
         .@"comptime",
         .@"nosuspend",
-        .@"z_call",
+        .z_call,
         .error_value,
         => return astgen.failNode(node, "invalid left-hand side to assignment", .{}),
 
@@ -866,7 +866,7 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
             return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?, .call);
         },
 
-        .@"z_call" => return zCallExpr(gz, scope, ri, node),
+        .z_call => return zCallExpr(gz, scope, ri, node),
 
         .unreachable_literal => {
             try emitDbgNode(gz, node);
@@ -2684,7 +2684,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             // For some instructions, modify the zir data
             // so we can avoid a separate ensure_result_used instruction.
             // z-dialect: zcall reuses the Call payload and is handled the same way.
-            .call, .field_call, .@"z_call" => {
+            .call, .field_call, .z_call => {
                 const break_extra = gz.astgen.instructions.items(.data)[@intFromEnum(inst)].pl_node.payload_index;
                 comptime assert(std.meta.fieldIndex(Zir.Inst.Call, "flags") ==
                     std.meta.fieldIndex(Zir.Inst.FieldCall, "flags"));
@@ -9419,7 +9419,7 @@ fn builtinCall(
             return rvalue(gz, ri, result, node);
         },
         // z-dialect coroutine primitives: emit standalone ZIR instructions only. Sema turns them into
-        // AIR pseudo-instructions and the z_lower stage expands those, so this layer records the
+        // AIR pseudo-instructions and the z lowering stage expands those, so this layer records the
         // written shape and nothing else. The argument count is checked generically through
         // info.param_count.
         .yield => {
@@ -10373,7 +10373,7 @@ fn callExpr(
                 .obj_ptr = callee_field.obj_ptr,
                 .field_name_start = callee_field.field_name_start,
                 .flags = .{
-                    .is_zcall = direct_tag == .@"z_call",
+                    .is_zcall = direct_tag == .z_call,
                     .pop_error_return_trace = !propagate_error_trace,
                     .packed_modifier = @intCast(@intFromEnum(modifier)),
                     .args_len = @intCast(call.ast.params.len),
@@ -10485,7 +10485,7 @@ fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
 
 /// z-dialect: `zcall callee(args)`. The Ast is a single-node wrapper (.@"z_call"{node = inner call}),
 /// and ZIR reuses the Call payload layout with the tag changed to `.@"z_call"` (Sema only marks;
-/// z_lower expands).
+/// z lowering expands).
 /// The callee may also be field syntax (`ns.helper(v)`, `self.child(v)`). AstGen cannot tell a
 /// namespace-qualified function from a method -- that depends on the resolved function's first
 /// parameter, which is Sema's business -- so such a call is emitted as a `.field_call` carrying
@@ -10506,7 +10506,7 @@ fn zCallExpr(
     // z-dialect: registers the compositor (must be inside a zfn; the mixing/empty checks live at the
     // fnDeclInner tail).
     try zNoteCall(gz.astgen, node);
-    const result = try callExpr(gz, scope, ri, .none, inner, full, .@"z_call");
+    const result = try callExpr(gz, scope, ri, .none, inner, full, .z_call);
     // z-dialect: cancel-drain for the live plain defers at this site (Sema side-stores the clone
     // range; the flat emitter splices it onto the cancel arm of this site's done road).
     try zEmitSiteDrain(gz, scope);
@@ -10721,7 +10721,7 @@ fn nodeMayEvalToError(tree: *const Ast, start_node: Ast.Node.Index) BuiltinFn.Ev
             .call,
             .call_comma,
             // z-dialect: zcall wraps one call, handled like a possibly-erroring evaluation.
-            .@"z_call",
+            .z_call,
             => return .maybe,
 
             .@"return",
@@ -11046,7 +11046,7 @@ fn nodeImpliesMoreThanOnePossibleValue(tree: *const Ast, start_node: Ast.Node.In
             .builtin_call_two,
             .builtin_call_two_comma,
             // z-dialect: zcall is a single call evaluation (single value, runtime).
-            .@"z_call",
+            .z_call,
             // these are function bodies, not pointers
             .fn_proto_simple,
             .fn_proto_multi,
@@ -11287,7 +11287,7 @@ fn nodeImpliesComptimeOnly(tree: *const Ast, start_node: Ast.Node.Index) bool {
             .builtin_call_two,
             .builtin_call_two_comma,
             // z-dialect: zcall is a single call evaluation (runtime, not comptime-only).
-            .@"z_call",
+            .z_call,
             .ptr_type_aligned,
             .ptr_type_sentinel,
             .ptr_type,

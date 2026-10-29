@@ -254,7 +254,7 @@ pub fn analyze(isel: *Select, air_body: []const Air.Inst.Index) !void {
         // z-dialect: unreachable here. Residues are reported or already expanded; the planted
         // `z_label`/`z_br`/`z_cond_br` are the pass's flat CFG, implemented by LLVM alone
         // (this build compiles every other backend out).
-        .@"z_call",
+        .z_call,
         .z_yield,
         .z_spawn,
         .z_resume,

@@ -4934,12 +4934,12 @@ pub const FuncGen = struct {
         for (body, 0..) |inst, i| {
             if (fgIsUnused(self, inst) and !self.air.mustLower(inst, ip)) continue;
 
-            // z-dialect backstop: a residue pseudo-instruction here means z_lower never expanded it. Report
+            // z-dialect backstop: a residue pseudo-instruction here means z lowering never expanded it. Report
             // it as a plain error (not `todo`: this is not an unimplemented feature, and not an
             // unreachable either). zcall must never lower as an ordinary call (actor ABI
             // inconsistent). The usual cause is an earlier error: the pass skips a
             // pseudo-instruction it cannot fit, and the skip reason is logged under
-            // --debug-log z_lower. The set is `Air.isZResidueTag`; the arm inside the switch below
+            // --debug-log z_lowering. The set is `Air.isZResidueTag`; the arm inside the switch below
             // lists the same tags only because a tag switch has to stay exhaustive.
             const inst_tag = air_tags[@intFromEnum(inst)];
             if (Air.isZResidueTag(inst_tag)) return self.zPseudoResidue(inst_tag);
@@ -6188,11 +6188,11 @@ pub const FuncGen = struct {
         if (i + 1 >= body.len) return false;
         const follower = tags[@intFromEnum(body[i + 1])];
         if (follower == .z_label) return true;
-        // `ice` belongs to `z_lower`, which owns the decline log scope; this file has no such
+        // `ice` belongs to `z lowering`, which owns the decline log scope; this file has no such
         // machinery, so the contract break reports itself. The message carries the pass's name
         // because the layout it describes is the pass's decision, not the backend's.
         std.debug.panic(
-            "z_lower contract violation: terminator followed by .{s} (expected .z_label)",
+            "z lowering contract violation: terminator followed by .{s} (expected .z_label)",
             .{@tagName(follower)},
         );
     }
@@ -9832,7 +9832,7 @@ pub const FuncGen = struct {
         const pt = self.ng.pt;
         const zcu = pt.zcu;
         // z-dialect: actor leading user args have no LLVM params (the prototype already
-        // narrowed); give undef (z_lower already rewrote their uses into frame loads, no
+        // narrowed); give undef (z lowering already rewrote their uses into frame loads, no
         // uses here; Liveness would tombstone; mustLower(.arg)=true so it still reaches
         // here, must handle explicitly).
         // A z function always hides three leading params (AstGen appends them and an extern
@@ -9849,7 +9849,7 @@ pub const FuncGen = struct {
             // leaves every by-ref consumer with a type it does not expect - a call argument
             // that must match the callee's pointer parameter, or a gepStruct + load for an
             // optional/union payload - and that trips a Builder assert before the body's
-            // pseudo-instruction can be reported. Undef is enough because z_lower either rewrote
+            // pseudo-instruction can be reported. Undef is enough because z lowering either rewrote
             // the uses into frame loads or left the body to be rejected at its pseudo-instruction.
             const llvm_arg_ty = if (isByRef(inst_ty, zcu))
                 try o.lowerType(pt, try pt.singleMutPtrType(inst_ty))

@@ -5,7 +5,7 @@
 #
 # Defaults ZIG_CO_ZFLAGS to the flat CFG tracer, because a case here is usually read for
 # its decline step or its AIR shape rather than for a bare verdict. Export ZIG_CO_ZFLAGS
-# yourself to override, for example "--verbose-air --debug-log z_lower".
+# yourself to override, for example "--verbose-air --debug-log z_lowering".
 # Note: an override replaces the default (no append), so a forensics run without
 # --debug-log prints no tracer lines; heavy dumps (e.g. --verbose-llvm-ir, which puts the
 # whole LLVM module into every .c.log) only ever come from an explicit override, and the
@@ -19,7 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 export ZIG_CO_SUITE_DIR="tests-gen"
 export ZIG_CO_SUITE_MODE="forward"
 if [ -z "${ZIG_CO_ZFLAGS:-}" ]; then
-    export ZIG_CO_ZFLAGS="--debug-log z_lower"
+    export ZIG_CO_ZFLAGS="--debug-log z_lowering"
 fi
 # Regenerate unconditionally: tests-gen/ is derived data, so a leftover copy would silently run
 # an older generation. The generator clears stale *.zig first, keeping the run honest.

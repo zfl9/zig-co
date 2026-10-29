@@ -99,7 +99,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 要加一行，就得同时把它加进这张表。
 
 怎么看：`log.debug` 需要开 scope 过滤，Debug 构建本身**不**代表就会打 —— 调用时加
-`--debug-log z_lower`，或者全量跑时用 `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh`。
+`--debug-log z_lowering`，或者全量跑时用 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`。
 普通调用下 grep 什么都拿不到，看起来和"这行根本不存在"一模一样（有人为此绕过一次弯路：
 `local stack residency` 是按需提升唯一的观测口，过滤没开就像机制没干活）。
 

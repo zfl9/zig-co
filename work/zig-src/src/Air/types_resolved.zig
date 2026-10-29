@@ -387,7 +387,7 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             // inner call's instruction index. Sema cuts that inner call out of the block flow, so no
             // body walk reaches it; the pass re-reads callee+args from it, so validate the orphan's
             // shape and operands here (the same checks the `.call` arm above applies).
-            .@"z_call" => {
+            .z_call => {
                 const extra = air.extraData(Air.Call, data.ty_pl.payload);
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
                 const inner: Air.Inst.Index = @enumFromInt(air.extra.items[extra.end]);

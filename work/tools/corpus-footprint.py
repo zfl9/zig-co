@@ -17,7 +17,7 @@ Usage:
     corpus-footprint.py [RUN_DIR] [--root DIR]
 
 RUN_DIR is a `work/log/run-tests-*` directory from a run made with
-`ZIG_CO_ZFLAGS="--debug-log z_lower"`; it defaults to the newest such directory under `--root`.
+`ZIG_CO_ZFLAGS="--debug-log z_lowering"`; it defaults to the newest such directory under `--root`.
 The reading and its caveats live in
 `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §2.3, §4.2.
 """
@@ -41,7 +41,7 @@ def parse_args(argv):
     parser.add_argument(
         "run",
         nargs="?",
-        help="run-tests-* directory of a --debug-log z_lower run (default: newest under --root)",
+        help="run-tests-* directory of a --debug-log z_lowering run (default: newest under --root)",
     )
     parser.add_argument("--root", default=".", help="repository root to read tests/ from")
     return parser.parse_args(argv)

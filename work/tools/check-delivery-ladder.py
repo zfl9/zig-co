@@ -58,7 +58,7 @@ def run_pins() -> Path:
     flags = os.environ.get("ZIG_CO_ZFLAGS", "")
     env = dict(
         os.environ,
-        ZIG_CO_ZFLAGS=f"{flags} --debug-log z_lower".strip(),
+        ZIG_CO_ZFLAGS=f"{flags} --debug-log z_lowering".strip(),
         ZIG_CO_RUN_ROOT=RUN_ROOT,
     )
     run = subprocess.run(

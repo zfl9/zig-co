@@ -7,7 +7,7 @@
 // pins the rejection at the Sema level. The body leads with the sanctioned spelling
 // (`zcall leaf(3)`, which also satisfies the must-contain rule), so the contrast is
 // explicit and the modifier diagnostic is the single cause; error recovery afterwards
-// additionally trips the z_lower pseudo-instruction backstop, which is noise, not the verdict.
+// additionally trips the z lowering pseudo-instruction backstop, which is noise, not the verdict.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
