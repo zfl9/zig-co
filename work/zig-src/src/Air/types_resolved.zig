@@ -190,9 +190,9 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             // z-pass: z_label is a pure label (void, nothing to check; master checks nothing
             // either).
             .z_label => {},
-            // z-pass: z_br has nothing to check (an id immediate); z_condbr checks the cond operand.
+            // z-pass: z_br has nothing to check (an id immediate); z_cond_br checks the cond operand.
             .z_br => {},
-            .z_condbr => {
+            .z_cond_br => {
                 if (!checkRef(data.pl_op.operand, zcu)) return false;
             },
 

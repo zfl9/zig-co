@@ -28,7 +28,7 @@ Blind spots, by construction:
   * the z tags are not exempt, but the audit site decides what it can see: it runs at the end of a
     body's emission, so the pseudo-instructions that expand (`z_call`, `z_spawn`, `z_resume`,
     `z_cancel`) are gone by then and what remains is the residue the pass writes. Of that class
-    `z_condbr` holds a value operand and is covered -- measured: 21 renderings over the pins, no
+    `z_cond_br` holds a value operand and is covered -- measured: 21 renderings over the pins, no
     disagreement -- while `z_yield` renders `@void_value` and the label class prints ids. The
     coverage floor below fails the gate if the z renderings disappear again, because a skip set
     that grows back to "every z tag" reads exactly like a clean audit;
@@ -68,12 +68,12 @@ RUN_ROOT = "work/log/gate-operand-audit"
 NAMED_LIMIT = 3
 AUDIT_RUN = re.compile(r"no disagreement over (\d+) instruction")
 Z_RENDER = re.compile(r"rendering \d+/\d+ tag=(z_[a-zA-Z_]+)")
-# The z tags this gate must see rendered. `z_condbr` is the one residue tag that carries a value
+# The z tags this gate must see rendered. `z_cond_br` is the one residue tag that carries a value
 # operand, so it is the fork-written printer arm whose drift this audit can actually catch; the
 # label class prints ids and `z_yield` prints `@void_value`, so they cannot contribute a reference.
 # A floor of zero z renderings is what the skip set read like before the skip was narrowed, and it
 # is indistinguishable from a clean audit in the counters.
-Z_REQUIRED = ("z_condbr",)
+Z_REQUIRED = ("z_cond_br",)
 MISS = re.compile(r"printer renders \S+ reading %\d+ but the walk does not report it")
 PAST_AIR = re.compile(r"printer renders \S+ as %\d+, past the \d+ air instruction")
 AIR_CHANGED = re.compile(r"air changed under the audit")

@@ -1774,7 +1774,7 @@ fn reportDeclineAtSource(
 /// residue like any other. Excluding it would hide exactly the leftover the assert is about to
 /// reject; naming it first would blame a prologue artifact instead of the pseudo-instruction that
 /// failed, which is why the census counts all six while `firstResidueTag` prefers an expandable tag.
-/// The planted `z_label`/`z_br`/`z_condbr` are the ones that do not count: they are what the pass
+/// The planted `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass
 /// leaves *for* codegen.
 fn countResidualPseudos(tags: []const Air.Inst.Tag) usize {
     var count: usize = 0;
@@ -1814,7 +1814,7 @@ test "the residue reporter counts and names every pseudo, and leaves the planted
     try std.testing.expectEqual(Air.Inst.Tag.@"z_call", firstResidueTag(&tags).?);
     const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task };
     try std.testing.expectEqual(Air.Inst.Tag.z_task, firstResidueTag(&prologue_only).?);
-    try std.testing.expectEqual(null, firstResidueTag(&[_]Air.Inst.Tag{ .arg, .z_label, .z_condbr }));
+    try std.testing.expectEqual(null, firstResidueTag(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }));
 }
 
 // The residue question has one answer, asked from three places (this file's reporter, its success-path
@@ -2614,9 +2614,9 @@ fn Walker(comptime SemaPtr: type) type {
                 .dbg_var_val,
                 .dbg_arg_inline,
                 .wasm_memory_grow,
-                // z_condbr payload is a pure id pair (ZCondBr); only the operand is
+                // z_cond_br payload is a pure id pair (ZCondBr); only the operand is
                 // a true reference.
-                .z_condbr,
+                .z_cond_br,
                 => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
                 // ty_pl + TryPtr extra (try_ptr): the member holds no Refs (type + payload
                 // index); the operand lives in extra (TryPtr.ptr). The trailing body is an
@@ -5774,7 +5774,7 @@ const LowerWriter = struct {
     // dispatch is a switch whose cases are consecutive constants, each one jumping to its
     // continuation. Nothing here takes a block address or an indirect branch, which is what keeps
     // an actor inlinable: LLVM counts both as never-inline patterns. Iron rule: every
-    // statically-known target takes z_br / z_condbr; the switch is the only dynamic form.
+    // statically-known target takes z_br / z_cond_br; the switch is the only dynamic form.
     fn appendZSwitchBr(
         writer: *LowerWriter,
         operand: Air.Inst.Ref,
@@ -5837,7 +5837,7 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass: append z_condbr (static conditional direct jump; operand = cond;
+    // z-pass: append z_cond_br (static conditional direct jump; operand = cond;
     // targets carried by the ZCondBr payload).
     fn appendZCondBr(
         writer: *LowerWriter,
@@ -5846,7 +5846,7 @@ const LowerWriter = struct {
         else_label: u32,
     ) Zcu.SemaError!Air.Inst.Index {
         const payload = try writer.sema.addExtra(Air.ZCondBr{ .then_label = then_label, .else_label = else_label });
-        return writer.appendInstIndex(.{ .tag = .z_condbr, .data = .{ .pl_op = .{
+        return writer.appendInstIndex(.{ .tag = .z_cond_br, .data = .{ .pl_op = .{
             .operand = cond,
             .payload = payload,
         } } });
@@ -7215,7 +7215,7 @@ comptime {
 /// No z tag is exempt by authorship. What the audit can actually see of them is decided by where
 /// it runs (end of `emitBody`): the pseudo-instructions that expand -- `z_call`, `z_spawn`,
 /// `z_resume`, `z_cancel` -- are already gone, so the residue class is what gets rendered. Of
-/// those, `z_condbr` holds a value operand and is covered (`check-operand-audit.py` pins the
+/// those, `z_cond_br` holds a value operand and is covered (`check-operand-audit.py` pins the
 /// renderings so a future skip cannot quietly take it back), `z_yield` prints `@void_value` (its
 /// only operand is the void the suspension yields), and the label class is in the skip set above.
 fn skipsOperandAudit(tag: Air.Inst.Tag) bool {
@@ -8564,7 +8564,7 @@ const Emitter = struct {
 // ==== Emitted-body verification ====
 
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
-/// `z_condbr`, the case targets of the entry dispatch, or simply the next block when the block
+/// `z_cond_br`, the case targets of the entry dispatch, or simply the next block when the block
 /// runs off its end.
 ///
 /// The scan never meets a source branch, because the emitter rewrites every one of them: a `br` and
@@ -8593,7 +8593,7 @@ fn blockTargets(
                 const id = view.extraData(Air.ZBr, data.ty_pl.payload).data.id;
                 return branchTargetBlock(label_block, id, gpa, out);
             },
-            .z_condbr => {
+            .z_cond_br => {
                 const extra = view.extraData(Air.ZCondBr, data.pl_op.payload).data;
                 try branchTargetBlock(label_block, extra.then_label, gpa, out);
                 return branchTargetBlock(label_block, extra.else_label, gpa, out);
@@ -8651,7 +8651,7 @@ fn switchBodyTargets(
                 const id = view.extraData(Air.ZBr, dataOf(sema, inst).ty_pl.payload).data.id;
                 return branchTargetBlock(label_block, id, gpa, out);
             },
-            .z_condbr => {
+            .z_cond_br => {
                 const extra = view.extraData(Air.ZCondBr, dataOf(sema, inst).pl_op.payload).data;
                 try branchTargetBlock(label_block, extra.then_label, gpa, out);
                 return branchTargetBlock(label_block, extra.else_label, gpa, out);

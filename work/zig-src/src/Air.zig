@@ -959,11 +959,11 @@ pub const Inst = struct {
         /// the only dynamic jump and is a `switch_br` over dense indexes. Uses the `ty_pl`
         /// field with the `ZBr` payload. Result type = noreturn.
         z_br,
-        /// `z_condbr(cond, then_label, else_label)`: static conditional jump terminator (built by
+        /// `z_cond_br(cond, then_label, else_label)`: static conditional jump terminator (built by
         /// z_lower). Semantics = master `cond_br` minus the body version:
         /// `brCond(cond, label[then], label[else])`. Uses the `pl_op` field (operand = cond) with
         /// the `ZCondBr` payload. Result type = noreturn.
-        z_condbr,
+        z_cond_br,
 
         pub fn fromCmpOp(op: std.math.CompareOperator, optimized: bool) Tag {
             switch (op) {
@@ -1355,7 +1355,7 @@ pub const ZLabel = struct {
 /// z-pass `z_br` payload (a `ZLabel` alias: same label id, one struct means one fewer
 /// port alignment).
 pub const ZBr = ZLabel;
-/// z-pass `z_condbr` payload (stored in extra, passed via `pl_op.payload`; operand =
+/// z-pass `z_cond_br` payload (stored in extra, passed via `pl_op.payload`; operand =
 /// cond). Both fields are label numbers assigned by the pass, the same space `ZLabel.id`
 /// draws from.
 pub const ZCondBr = struct {
@@ -1764,7 +1764,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         // z-pass: static jump terminators (noreturn; the static counterpart of
         // upstream br/cond_br).
         .z_br,
-        .z_condbr,
+        .z_cond_br,
         .ret,
         .ret_safe,
         .ret_load,
@@ -1909,7 +1909,7 @@ pub const NullTerminatedString = enum(u32) {
 /// z-pass: whether the tag is a pseudo-instruction the lowering has to expand. A body that keeps one
 /// never lowers truthfully -- the pass's reporter counts these, its success-path assert rejects them,
 /// and codegen reports the leftover instead of emitting a call to an actor ABI it cannot see. The
-/// planted `z_label`/`z_br`/`z_condbr` are not residue: those are what the pass leaves *for* codegen.
+/// planted `z_label`/`z_br`/`z_cond_br` are not residue: those are what the pass leaves *for* codegen.
 /// Listed by cause, not in the enum's declaration order: `z_yield` is the primitive suspension, a
 /// `z_call` suspends only because the callee it inlines reaches one, then the spawn and driver
 /// constructs, then the `@task()` artifacts.
@@ -1930,7 +1930,7 @@ pub fn isZResidueTag(tag: Inst.Tag) bool {
 /// z-pass: whether the tag is one the lowering leaves behind on purpose, for codegen to lay down.
 pub fn isZPlantedTag(tag: Inst.Tag) bool {
     return switch (tag) {
-        .z_label, .z_br, .z_condbr => true,
+        .z_label, .z_br, .z_cond_br => true,
         else => false,
     };
 }
@@ -1971,7 +1971,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         // z-pass: static jumps always lower (BB termination side effect; same group as
         // the other jump terminators).
         .z_br,
-        .z_condbr,
+        .z_cond_br,
         // z-pass: z_label always lowers (BB boundary side effect; the label introduces the
         // block a static jump targets).
         .z_label,

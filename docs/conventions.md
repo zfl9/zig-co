@@ -212,7 +212,7 @@ release：0.15.2+ztask
 最小必要改动）。
 
 **命名**：
-- 新增标识一律 `z_`/`Z` 前缀：`z_fn`/`z_call`/`z_yield`/`z_spawn`/`z_resume`/`z_cancel`/`z_task`/`z_label`/`z_br`/`z_condbr`/`is_z_fn`/`isZFn`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`/`ZTask`/`ActorRet`/`ztask`/`z_lower`；
+- 新增标识一律 `z_`/`Z` 前缀：`z_fn`/`z_call`/`z_yield`/`z_spawn`/`z_resume`/`z_cancel`/`z_task`/`z_label`/`z_br`/`z_cond_br`/`is_z_fn`/`isZFn`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`/`ZTask`/`ActorRet`/`ztask`/`z_lower`；
 - 常量跨文件单源：`z_hidden_param_count` 定义在生产者 `AstGen.zig`（`pub`），其余文件从
   `std.zig.AstGen` 读取，同名字面量不得复写；
 - `Type.isZFn`/`FuncType.is_z_fn` 唯一判别位，不另建旁表。
@@ -221,7 +221,7 @@ release：0.15.2+ztask
 - 每处新增首行 `// z-pass：` 或 `/// z-pass：` 段注，写清职责/时序/守卫原因，无注释的新分支视为未完成；
 - `Sema` 侧只留发射层——`Task` 合成/`R→ActorRet` 边表/复用 `analyzeCall` 推导的 `zirZ*`，`port` 时整块 `cp` 即可；
 - `AIR` 新 `tag` 即 `z_lower` 输入契约，其余层仅防御透传；`LLVM` 仅少量 `if(is_z_fn)` 守卫 +
-  `z_label`/`z_br`/`z_condbr` lowering（入口派发 = 标准 `switch_br`）。
+  `z_label`/`z_br`/`z_cond_br` lowering（入口派发 = 标准 `switch_br`）。
 
 **分层**：
 - `tokenizer/Parse/Ast` 仅注关键字/节点；`Zir` 加独立 `tag`；`InternPool/Type` 仅 `is_z_fn` 位；

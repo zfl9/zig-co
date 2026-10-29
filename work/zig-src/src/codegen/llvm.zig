@@ -4750,7 +4750,7 @@ pub const FuncGen = struct {
     z_total_args: u32 = 0,
     /// Consumed AIR `.arg` ordinals (including skipped user args).
     z_arg_ordinal: u32 = 0,
-    /// z-pass plant-label: label id -> LLVM BB (lazily built; `z_br`/`z_condbr` targets).
+    /// z-pass plant-label: label id -> LLVM BB (lazily built; `z_br`/`z_cond_br` targets).
     /// Keyed by id, not inst: the same R label may be deep-cloned into many copies; id is
     /// the logical label identity, inst only one occurrence. Upstream counterpart: master
     /// `z_label_blocks`).
@@ -5179,7 +5179,7 @@ pub const FuncGen = struct {
                 // z-pass: one of the three no-return arms that skip `zTerminatorFollowedByLabel`,
                 // the other two being `br` and `repeat` (the pass rewrites those into `z_br`, so
                 // their arms only reach a plain or a declined body). This tag is not rewritten: a
-                // loop-switch `switch_dispatch` becomes a `z_condbr` chain plus a `z_br` back to its
+                // loop-switch `switch_dispatch` becomes a `z_cond_br` chain plus a `z_br` back to its
                 // head, so a body that still carries one is either a plain function (where the
                 // upstream silent stop is correct) or a declined one, whose compile has already
                 // failed.
@@ -5221,7 +5221,7 @@ pub const FuncGen = struct {
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
-                .z_condbr         => {
+                .z_cond_br        => {
                     try self.airZCondBr(inst);
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
@@ -6172,7 +6172,7 @@ pub const FuncGen = struct {
     /// otherwise surface only as an unterminated basic block).
     ///
     /// Eleven arms in `genBody` consult this, each with the same two lines -- `if (...) continue;`
-    /// then `return`: `cond_br`, `switch_br`, `loop_switch_br`, `loop`, `z_br`, `z_condbr`, `ret`,
+    /// then `return`: `cond_br`, `switch_br`, `loop_switch_br`, `loop`, `z_br`, `z_cond_br`, `ret`,
     /// `ret_safe`, `ret_load`, `trap` and `unreach`. Three no-return arms deliberately skip it --
     /// `br`, `repeat` and `switch_dispatch` -- each with its reason written beside the arm. The
     /// count is stated here because `work/tools/check-terminator-arms.py` counts it back against
@@ -6230,7 +6230,7 @@ pub const FuncGen = struct {
         _ = try self.wip.br(bb);
     }
 
-    /// z-pass: `z_condbr(cond, then_label, else_label)` lowering = static conditional jump
+    /// z-pass: `z_cond_br(cond, then_label, else_label)` lowering = static conditional jump
     /// (`brCond(cond, label[then], label[else])`; weights none, hints have nowhere to live).
     fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;

@@ -302,7 +302,7 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             .z_task,
             .z_label,
             .z_br,
-            .z_condbr,
+            .z_cond_br,
             => {},
             inline .add,
             .add_optimized,

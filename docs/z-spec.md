@@ -442,7 +442,7 @@ Frame(f) = {
 
 > 与 `docs/conventions.md §7` 同源，语义侧重申分工边界。本次 `15a2fd51→8b1d18c6 36 files 1522+` 实证已达最优形态，后续的发射端切片延续此纪律。
 
-**分工**：`Sema` 只发类型正确的 `AIR` 伪指令（`z_call/z_yield/z_spawn/z_resume/z_cancel/z_task` + 入口派发由 `z_lower` 用标准 `switch_br` 合成；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓），跳转拼写 = `z_label`/`z_br`/`z_condbr`），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lower.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
+**分工**：`Sema` 只发类型正确的 `AIR` 伪指令（`z_call/z_yield/z_spawn/z_resume/z_cancel/z_task` + 入口派发由 `z_lower` 用标准 `switch_br` 合成；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓），跳转拼写 = `z_label`/`z_br`/`z_cond_br`），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lower.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
 
 **最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为伪指令层必须下限——`zGetTaskInfo` 合成 `@Task()`、`zGetActorRetTy`/`zRecordUserRetTy`/`zUserRetTyOfCallee` 维护 `UserRet→ActorRet` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 
@@ -470,7 +470,7 @@ Frame(f) = {
   suspend 点只能在指令边界，AIR 里不存在比 split 更原始的形态。
 - 对应表：resume 块头 ≡ label；入口 `switch(pc)`（稠密序号 ✓）≡ goto；
   resume 块内指令原样 ≡ label 间 fallthrough；跳进循环体继续迭代 ≡ resume 块嵌循环体内＋back-edge 照走。
-- label/goto 的 AIR 拼写 = `z_label`/`z_br`/`z_condbr`（唯一动态入口 = 标准 `switch_br`），不再加任何跳转原语。
+- label/goto 的 AIR 拼写 = `z_label`/`z_br`/`z_cond_br`（唯一动态入口 = 标准 `switch_br`），不再加任何跳转原语。
 
 ### 3. Split 规则
 
@@ -703,7 +703,7 @@ keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓�
 
 **为什么 deliveness**：LLVM 后端自带 DCE/GVN；`Air.Liveness` 只服务两件事——跳过“结果未被使用”的纯指令（`fgIsUnused`）与 load 消冗余/重算（`canElideLoad`），都是 IR 卫生，不是正确性硬需求（无 liveness 时 `canElideLoad` 保守 `return false`）。故 pass 生成的 body 采用 **deliveness**：全量发射，交给 LLVM 清理。
 
-**边界**：`wantsLiveness` 的 `.stage2_llvm` 分支仅在 body **无 z tag** 时开 liveness（`!air.hasZTag()`，2026-09-30 落地）。lowered z_fn 必带 `z_label`/`z_br`/`z_condbr`，而 `Air.Liveness` 建模的是**结构化 CFG**（`br.block_inst` + `block_scopes` + 嵌套 body）；flat emitter 产的是**扁平 label CFG**（跳 `z_label(id)`，无对应 block/scope）= 这是“不实现按 label 的数据流分析”的有意取舍，不是缺陷。普通函数、以及经 pass 展开但无 z tag 的普通函数，都走上游 liveness；分析已失败而残留伪指令的 body 也跳过。`Air/Liveness.zig` 对全部 z tag 标 `unreachable` 是**故意的 fail-loud**（伪指令类只在“已失败”编译残留；label 类才是表示鸿沟）。
+**边界**：`wantsLiveness` 的 `.stage2_llvm` 分支仅在 body **无 z tag** 时开 liveness（`!air.hasZTag()`，2026-09-30 落地）。lowered z_fn 必带 `z_label`/`z_br`/`z_cond_br`，而 `Air.Liveness` 建模的是**结构化 CFG**（`br.block_inst` + `block_scopes` + 嵌套 body）；flat emitter 产的是**扁平 label CFG**（跳 `z_label(id)`，无对应 block/scope）= 这是“不实现按 label 的数据流分析”的有意取舍，不是缺陷。普通函数、以及经 pass 展开但无 z tag 的普通函数，都走上游 liveness；分析已失败而残留伪指令的 body 也跳过。`Air/Liveness.zig` 对全部 z tag 标 `unreachable` 是**故意的 fail-loud**（伪指令类只在“已失败”编译残留；label 类才是表示鸿沟）。
 
 **审计清单（deliveness 把负担从“liveness 剪枝”转成“每个发射点未被使用时也要安全”；新增 AIR tag 或改发射点时必须逐个复核）**：
 - `airSaveErrReturnTraceIndex`（`err_ret_trace == .none` 时走 0 路；旧剪枝下此指令恒 dead）

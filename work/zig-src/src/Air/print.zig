@@ -313,7 +313,7 @@ const Writer = struct {
 
             .z_br => try w.writeZLabelId(s, inst),
 
-            .z_condbr => try w.writeZCondBr(s, inst),
+            .z_cond_br => try w.writeZCondBr(s, inst),
 
             .dbg_var_ptr,
             .dbg_var_val,

@@ -241,34 +241,23 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ## 6. 交接状态（2026-10-28）
 
-**当前结论**：命名审查 `docs/discussions/2026-10-28-zlower-naming-review.md` 的清单已全部落地，
-只剩一条 tag 拼写（下面 §6.1）；四个零位正确性缺陷仍是 §3 的 open 条目，与命名工作无关。
+**当前结论**：命名审查 `docs/discussions/2026-10-28-zlower-naming-review.md` 的清单与 AIR tag 拼写均已落地；
+§3 仍有四个零位正确性缺陷和 `emit_step` 诊断条目，均与命名工作无关。
 
-### 6.1 待办：AIR tag `z_condbr` → `z_cond_br`
+### 6.1 已完成：AIR tag `z_cond_br`
 
-审查 §6 的建议，唯一未做的一条：上游的复合 tag 是蛇形（`cond_br`、`switch_br`、
-`loop_switch_br`），`z_condbr` 是族里唯一的驼峰。
+命名审查 §6 的最后一个 tag 拼写项已落地。上游 `Air.Inst.Tag` 的复合 tag 用 snake_case
+（`cond_br`、`switch_br`、`loop_switch_br`、`switch_dispatch`），本仓原 tag 是唯一缺少
+词间下划线的 z tag；现在统一为 `z_cond_br`。`ZCondBr` 类型名与 `appendZCondBr` / `writeZCondBr`
+函数名保持不动：它们遵循类型/函数的命名方式，不是 AIR tag 字面量。
 
-改名面（54 处 / 17 个活文件，`grep -rln z_condbr`）：
-
-- 源码 14 文件 44 处：`z_lower.zig` 11、`Air.zig` 7（tag 声明、doc、`mustLower`、谓词）、
-  `codegen/llvm.zig` 5（含 `airZCondBr` 的派发臂）、`Air/Liveness.zig` 4、
-  `Air/types_resolved.zig`、`Air/Liveness/Verify.zig`、`Air/Legalize.zig`、`Air/print.zig` 各 1–2，
-  以及 6 个后端 backstop（`codegen/c.zig`、`aarch64/Select.zig`、`x86_64`/`wasm`/`riscv64`/`sparc64` 的 `CodeGen.zig`）。
-- 工具 1 文件 3 处：`work/tools/check-operand-audit.py` 的 `Z_REQUIRED` 与渲染正则（AIR dump 的 tag 文本随之改变，
-  `z renderings: z_call=5 z_condbr=21 z_yield=12` 里的名字会变）。
-- 文档 3 文件 6 处：`docs/z-spec.md`（spec 用 tag 名）、`docs/conventions.md`（§7 命名清单）、`docs/glossary.md`。
-
-做法：`rename-identifiers.py` 逐文件改名（`.z_condbr` / `@"z_condbr"` 两种写法都按词边界命中），
-`--verify-sweep z_condbr` 除去 dated 快照；`Air.zig` 的 tag 声明本身不带引号，改后仍不需要引号
-（`z_cond_br` 不是关键字）。验证：一次 `./work/build.sh --incremental` ＋ `./work/run-unit.sh z_lower`
-＋ 抽样正例（含 `zcall-result-three-tier`、`drain-spawn`）＋ `./work/run-reject.sh` 全量机内门，
-判据是 `z renderings: z_cond_br=21` 且其余两项不变。`ZCondBr` 类型名与 `then_label`/`else_label`
-字段已改完，本次只动 tag 与文本。
+改动覆盖 14 个源码文件、`work/tools/check-operand-audit.py`，以及 `docs/z-spec.md`、
+`docs/conventions.md`、`docs/glossary.md` 和本台账。AIR dump 的计数现为
+`z renderings: z_call=5 z_cond_br=21 z_yield=12`；验证见 §6.3。
 
 ### 6.2 命名审查的处置（已落地，勿重开）
 
-六个提交：`6dfecd34`（拒绝/日志动词）、`9aa556b6`（body 表、谓词、drive call）、`fbc6b701`
+六个命名重构提交：`6dfecd34`（拒绝/日志动词）、`9aa556b6`（body 表、谓词、drive call）、`fbc6b701`
 （一概念一名：slot/frame/alloc 家族、label、snapshot）、`a35ff36c`（`Air.Inst.Index` 一律 `_inst`、
 偏移与序号留 `_idx`；`ZCondBr.t_id/f_id` → `then_label`/`else_label`）、`e4621b80`
 （`ZSpawn.call/alloc` → `call_pseudo`/`allocation`；`Type.zActorAbiHiddenStart`）、
@@ -295,16 +284,14 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 6.3 验证读数（本批 HEAD）
 
-- `./work/build.sh --incremental`：OK（2026-10-28 23:35，源指纹 `387e2ff7…`）。
+- `./work/build.sh --incremental`：OK（2026-10-29 09:48，源指纹 `f8a4ca5b…`）。
 - `./work/run-unit.sh z_lower`：22/22。
-- 正向抽样：`zcall-result-three-tier`、`yield-slot-ladder`、`value-container-slot-ladder`、
-  `if-dual-spill`、`drain-spawn`、`spawn-ctx-init-runtime-args`、`spawn-ctx-init-selfref`、
-  `pseudo-slot-loop-carried`、`control-loop-continue-label` 全 PASS。
-- `./work/run-reject.sh rej-spawn rej-mix-yield`：30/30 全拒，机内门 exit 0；
-  `z renderings: z_call=5 z_condbr=21 z_yield=12`。
+- `./work/run-tests.sh`：563/563 PASS。
+- `./work/run-reject.sh`：70/70 全拒，机内门 exit 0；
+  `z renderings: z_call=5 z_cond_br=21 z_yield=12`。
 - 静态门（随 reject 运行）：`anchors=92 stale=0`、`walk lockstep`、`body-container lockstep`、
   `tag placement`、`air-data lockstep`、`delivery ladder`（`total=4/2/7`）、`source doc refs`。
-- 四腿水线仍是 §5 的 `50508c6d…`：命名重构不改行为，等零位缺陷修完再重测，不拿抽样当新基线。
+- 四腿水线仍是 §5 的 `50508c6d…`：tag 改名不改行为，等零位缺陷修完再重测，不拿本轮全量当新水线。
 
 ### 6.4 注意
 
@@ -316,9 +303,9 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 6.5 回家接续
 
-1. 先做 §6.1 的 `z_cond_br` 改名：一次 build ＋ 抽样正例 ＋ reject 机内门。
-2. 之后按 §3 的顺序处理零位缺陷，起点是“z_fn 零位值存储路径触发 LLVM zero-bit lower”与
-   “零位 yield / z_call 值在普通消费者处未物化”；先跑 `./work/run-probe.sh zst-`
-   （30 PASS / 6 REJECT / 8 CRASH，字面量 PASS 是 OPV 折叠假阳性，不能当验收）。
+1. 命名工作已收口；按 §3 的顺序处理零位缺陷，起点是“z_fn 零位值存储路径触发 LLVM zero-bit lower”
+   与“零位 yield / z_call 值在普通消费者处未物化”。
+2. 先跑 `./work/run-probe.sh zst-`（30 PASS / 6 REJECT / 8 CRASH，字面量 PASS 是 OPV 折叠假阳性，
+   不能当验收）。
 3. 不要为了通过测试弱化 `check-zverifier-teeth.sh`；`emit_step` 的修法是拆
    `emit_verify_step` / `emit_walk_step`，不是删验证器名。
