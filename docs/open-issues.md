@@ -274,10 +274,10 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 指纹 `2a5ea71ea6080d580feb629792d6fc8db42aa22effad307c38733c64946b5836`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-10-29 上游侵入面复核批次）：`./work/build.sh` OK、`z_lowering` 单元 **23/23**、
-定向正例 **132/132**、拒降 **70/70 ＋ 门 exit 0**（guard coverage 50/0 gaps、anchors 113/0 stale、
-build summary 默认值检查 OK）；全量正例矩阵未重跑（本批只改标识符与注释）。
-上一条水线（`fcfeb178…`，同主题首轮）：单元 23/23、定向 128/128、拒降 70/70 ＋ 门 exit 0；
+最近一次验证（2026-10-30 全量批次，上游侵入面复核之后）：全量正例 **563/563**（runfail 0、crash 0、
+timeout 0）、`z_lowering` 单元 **23/23**、定向正例 **132/132**、拒降 **70/70 ＋ 门 exit 0**
+（guard coverage 50/0 gaps、anchors 113/0 stale、build summary 默认值检查 OK）。
+上一条水线（`fcfeb178…`，同主题首轮）：单元 23/23、定向 128/128、拒降 70/70 ＋ 门 exit 0，全量未跑；
 再上一条（`1a2af6eb…`，tuple 槽对齐批次）：正例 **563/563**、拒降 **70/70 ＋ 门 exit 0**、单元 23/23。
 上一水线记录（2026-10-27 D184）：`enumFieldRef` 统一取任意 enum 的第 n 个字段（14 处：1 声明 ＋ 13 调用），参数改为 `enum_ty`；doc 按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
 （558 ＋ 4 探针转正 ＋ 1 新钉子）、拒降 **70/70 ＋ 26 闸**、单元 **70/70**、探针 **8 ＋ 1 例文档化崩溃**。
@@ -303,11 +303,18 @@ build summary 默认值检查 OK）；全量正例矩阵未重跑（本批只改
 
 ---
 
-## 6. 交接状态（2026-10-29）
+## 6. 交接状态（2026-10-30）
 
-**当前结论**：命名审查主题已收尾（设计/API 层的处置见 §6.6.9）：命名主体、AIR tag 拼写、
-2026-10-29 的 tag 顺序与 z_call 数据字段对齐全部落地。
-§3 仍有四个零位正确性缺陷和 `emit_step` 诊断条目，均与命名工作无关。
+**当前结论**：命名主题已完全收口，三份记录各管一面——§6.6.9（`z_lowering` 逐节盘点）、
+§6.6.10（上游侵入面的标记规则与首轮处置）、§6.6.11（同面复核的十九项与复核通过清单）。
+水线 `2a5ea71e…` 现在是全绿：全量正例 563/563、拒降 70/70 ＋ 门 exit 0、单元 23/23、定向 132/132。
+
+**下一步**（全部与命名无关）：取 §3 的第一条「zfn 零位运行期形参的帧槽错位」（正确性，13 个用例
+里 pass=2 / runfail=7 / crash=4）。同一族的另外三条（零位 store 触发 LLVM zero-bit lower、
+零位值在普通消费者处未物化、零位 loop switch 过严）共享用例形状，先修第一条可以把判据定下来，
+再依次推进；`emit_step` 报文拆分是诊断质量问题，可独立做。三个优化/边界项排在后面：
+zfn 内 `@branchHint` 等优化面缺口、跨 `-M` module 的 `zcall` 不内联（待裁定）、aligned tuple
+边界收敛（fail-loud 优先）。
 
 ### 6.1 已完成：AIR tag `z_cond_br`
 
@@ -632,7 +639,7 @@ guard coverage 50/0 gaps（新增一条 allowlist 条目带 source pin）。
 都是上游既有词（逐个在 0.15.2 查过），`bare_return_type`/`field_aligns`/`ensure_result_used` 同；
 60 条用户文案无 "z feature" 残留、无中文、无序号；5 条新测试名为描述式。
 
-**验证**：build OK（`0.15.2+ztask.2a5ea71e…`）、单元 23/23、定向正例 132/132、拒降 70/70 ＋ 门 exit 0、
+**验证**：build OK（`0.15.2+ztask.2a5ea71e…`）、全量正例 563/563、单元 23/23、定向正例 132/132、拒降 70/70 ＋ 门 exit 0、
 `rename-identifiers.py --verify-sweep` 对 20 个旧名在 `src/` 与 `lib/std/` 归零；带 `--except` 后的剩余命中
 只有三类，都不是活锚点：本台账与 `conventions.md` 的改名叙述、`docs/discussions/` 与
 `docs/sessions/`/`docs/archive/` 的 dated 记录、`lib/libc` 头里的 `sa_family_t` 与 `virtio_blk.h` 的
