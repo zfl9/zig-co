@@ -215,7 +215,9 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 指纹 `f209f58edb773110590c14254bef6d93b0b0458dbc48b4ff590242be0c204cd7`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-2026-10-27 D184：`enumFieldRef` 统一取任意 enum 的第 n 个字段（14 处：1 声明 ＋ 13 调用），参数改为 `enum_ty`；doc 按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
+最近一次验证（2026-10-29 顺序/命名批次）：正例 **563/563**、拒降 **70/70 ＋ 26 闸**、
+`z_lowering` 单元 **22/22**；探针矩阵未重跑（本批只改 tag 顺序与标识符，行为不变）。
+上一水线记录（2026-10-27 D184）：`enumFieldRef` 统一取任意 enum 的第 n 个字段（14 处：1 声明 ＋ 13 调用），参数改为 `enum_ty`；doc 按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
 （558 ＋ 4 探针转正 ＋ 1 新钉子）、拒降 **70/70 ＋ 26 闸**、单元 **70/70**、探针 **8 ＋ 1 例文档化崩溃**。
 （前一条水线 `74c2b48c…`，D183 `Task.fromCtx`；再前 `f3373619…`，D182 文档收口。
 两次中间构建的读数分别为 563/563 与抽样 13/13＋12/12，完整记录见
@@ -224,8 +226,9 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 > **2026-10-28 探针池变更**：新增 13 个 `zfn-param-*` 已知失败探针（§3 的“zfn 零位运行期形参的帧槽错位”），
 > `./work/run-probe.sh zfn-param` 当前为 2 PASS / 7 RUNFAIL / 4 CRASH。上面的“探针 8 ＋ 1 例
-> 文档化崩溃”是本次变更前的读数；全量四腿水线待该缺陷修复后重测，不把旧读数当新基线。
-> **2026-10-28 ZST/comptime 探针读数**：第一批 `./work/run-probe.sh zst-` 为 **18 PASS / 3 REJECT / 2 CRASH**（23 例，含一个名字匹配的 comptime 探针）；runtime/consumer 第二批为 **12 PASS / 3 REJECT / 6 CRASH**（21 例，字面量 PASS 已发现是 OPV 折叠的假阳性）；两批合并的 `./work/run-probe.sh zst-` 为 **30 PASS / 6 REJECT / 8 CRASH**（44 例）。`./work/run-probe.sh comptime-param-` 为 **5/5 PASS**。`zfn-param` 仍为 **2 PASS / 7 RUNFAIL / 4 CRASH**，参数帧槽错位尚未修复。全量四腿水线仍未重测；上述是 triage 读数，不是新基线。
+> 文档化崩溃”是本次变更前的读数；正例/拒降/单元已在 2026-10-29 重测，探针仍是 triage 读数，
+> 完整四腿水线待零位缺陷修复后重测。
+> **2026-10-28 ZST/comptime 探针读数**：第一批 `./work/run-probe.sh zst-` 为 **18 PASS / 3 REJECT / 2 CRASH**（23 例，含一个名字匹配的 comptime 探针）；runtime/consumer 第二批为 **12 PASS / 3 REJECT / 6 CRASH**（21 例，字面量 PASS 已发现是 OPV 折叠的假阳性）；两批合并的 `./work/run-probe.sh zst-` 为 **30 PASS / 6 REJECT / 8 CRASH**（44 例）。`./work/run-probe.sh comptime-param-` 为 **5/5 PASS**。`zfn-param` 仍为 **2 PASS / 7 RUNFAIL / 4 CRASH**，参数帧槽错位尚未修复。正例/拒降/单元已在 2026-10-29 重测；探针读数仍是 triage，不是新基线。
 
 > **待验证（Arch 主机，下个工作日）**：上面这个指纹只在家侧（Ubuntu 24.04／GCC 14.2）验过。
 > Arch 主机（GCC 16、glibc 2.44、binutils 2.47）上需跑一次 `./work/build.sh --full`，
@@ -238,9 +241,9 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ---
 
-## 6. 交接状态（2026-10-28）
+## 6. 交接状态（2026-10-29）
 
-**当前结论**：命名审查主体与 AIR tag 拼写已落地；2026-10-29 的 z 命名对齐（§6.6）已落地。
+**当前结论**：命名审查主体、AIR tag 拼写与 2026-10-29 的 tag 顺序/z_call 数据字段对齐已落地。
 §3 仍有四个零位正确性缺陷和 `emit_step` 诊断条目，均与命名工作无关。
 
 ### 6.1 已完成：AIR tag `z_cond_br`
@@ -252,7 +255,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 改动覆盖 14 个源码文件、`work/tools/check-operand-audit.py`，以及 `docs/z-spec.md`、
 `docs/conventions.md`、`docs/glossary.md` 和本台账。AIR dump 的计数现为
-`z renderings: z_yield=12 z_call=5 z_cond_br=21`；验证见 §6.3。
+`z renderings: z_yield=12 z_call=5 z_cond_br=21`；验证见 §6.6.8。
 
 ### 6.2 命名审查的处置（2026-10-28，§6.6 改判除外）
 
@@ -281,7 +284,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 `spawnSkipSite` 的步骤串（`"zcall-ref-not-an-index"`、`"not-a-zcall"`、`"zcall-not-located"`）
 是日志值而不是标识符，暂留；若哪天统一，按同族写成 `z-call-*` 并把 `check-*` 工具与用例头一起改。
 
-### 6.3 验证读数（本批 HEAD）
+### 6.3 验证读数（z_cond_br 批次，历史）
 
 - `./work/build.sh --incremental`：OK（2026-10-29 09:48，源指纹 `f8a4ca5b…`）。
 - `./work/run-unit.sh z_lowering`：22/22。
@@ -290,7 +293,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
   `z renderings: z_yield=12 z_call=5 z_cond_br=21`。
 - 静态门（随 reject 运行）：`anchors=92 stale=0`、`walk lockstep`、`body-container lockstep`、
   `tag placement`、`air-data lockstep`、`delivery ladder`（`total=4/2/7`）、`source doc refs`。
-- 四腿水线仍是 §5 的 `50508c6d…`：tag 改名不改行为，等零位缺陷修完再重测，不拿本轮全量当新水线。
+- 当前读数见 §6.6.8；本批 tag 拼写不改行为。
 
 ### 6.4 注意
 
@@ -302,7 +305,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ### 6.5 回家接续
 
-1. 命名审查主体已收口；§6.6 的 z 命名对齐与参数配对已落地。之后按 §3 的顺序处理零位缺陷，
+1. 命名审查主体已收口；§6.6 的 z 命名对齐、参数配对与 tag 顺序已落地。之后按 §3 的顺序处理零位缺陷，
    起点是“zfn 零位值存储路径触发 LLVM zero-bit lower”与“零位 yield / zcall 值在普通消费者处未物化”。
 2. 先跑 `./work/run-probe.sh zst-`（30 PASS / 6 REJECT / 8 CRASH，字面量 PASS 是 OPV 折叠假阳性，
    不能当验收）。
@@ -425,16 +428,17 @@ const CallArg = struct {
 2. `CallArg` 配对（`CallSite` + `SpawnSite`）已落地。
 3. `zGet*`/`zFnTaskType` 改名已落地；`zUserRetTyOfCallee` 等保留原名。
 4. 关键字 `z_fn`/`z_call` → `zfn`/`zcall` 已硬切，parser、render、ZON、测试与文档同步。
-5. 内部 `is_z_fn`/`z_fn_*`/`z_call_*` 字段已改名；AIR/ZIR tag 保持 `z_*`。
+5. 内部 `is_z_fn`/`z_fn_*` 字段已改名；源级 `zcall_edges` 保留，tag 数据字段用 `z_call_*`；AIR/ZIR tag 保持 `z_*`。
 6. `verify*` 家族已按 §6.6.4 拆分并同步文档/工具。
 7. `z_lower.zig` → `z_lowering.zig`，路径与模块别名同步。
 8. public 入口 `lowerFnBody`；ABI 隐藏尾起点 `zAbiHiddenStart`；`getZLabelBlock` 与 `getZ...` 家族一致。
 9. 用户诊断 `z pass` → `z lowering pass`，源码、reject 夹具、注释与门槛脚本同步。
 10. z tag 引号清零；只有关键字作为枚举成员的测试夹具保留必要的 `@"zcall"`。
 11. 工具/指标/测试局部术语清理完成；公开 ABI 类型改为 `DriveStatus`，ctx 恢复 helper 改为 `from_ctx`，活跃树不再使用旧词。
-12. 验证见 §6.6.8。
+12. AIR/ZIR tag 声明与列举按逻辑序重排；tag 数据字段统一为 `z_call_*`，源级 `zcall_edges` 与 `spawnSkipSite` 日志键保留。
+13. 验证见 §6.6.8。
 
-#### 6.6.8 验证读数（本批 HEAD）
+#### 6.6.8 验证读数（当前 HEAD）
 
 - `./work/build.sh`：OK（2026-10-29 18:08，stage3 `f209f58e…`）。
 - `./work/run-unit.sh z_lowering`：22/22（2026-10-29 18:09）。
@@ -442,5 +446,4 @@ const CallArg = struct {
 - `./work/run-reject.sh`：70/70 全拒，机内门 exit 0（2026-10-29 18:15）；`rej-spawn-skip-ctx-none` 已钉住 `z lowering pass could not lower`。
 - `work/tools/check-guard-coverage.sh`：guards=49 covered=37 gaps=0 allowlisted=12 pins=16；`tests/drive-status-encoding.zig` PASS。
 - `z renderings: z_yield=12 z_call=5 z_cond_br=21`；`check-zverifier-teeth.sh` 4 个注入仍被点名；glossary anchors=101 stale=0。
-- 全量（2026-10-29 18:09）：`drive-status-encoding` PASS；`z_lowering` 单元 22/22。
 - 日志 scope 同步为 `z_lowering`：`--debug-log z_lowering`，工具与文档已一起切换。
