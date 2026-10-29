@@ -6813,7 +6813,7 @@ fn zirCall(
     const extra = sema.code.extraData(ExtraType, inst_data.payload_index);
     // z-dialect: field syntax can spell a zcall site. The tag stays `.field_call` because only that
     // payload carries the receiver, so the zcall-ness travels in the flags.
-    if (kind == .field and extra.data.flags.is_zcall) return sema.zirZFieldCall(block, inst);
+    if (kind == .field and extra.data.flags.is_zcall) return sema.zirZCallFromField(block, inst);
     const args_len = extra.data.flags.args_len;
 
     const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
@@ -6951,7 +6951,7 @@ pub fn getZDriveStatusTy(
     const str_ztask = try ip.getOrPutString(sema.gpa, pt.tid, "ztask", .no_embedded_nulls);
     const str_drive_status = try ip.getOrPutString(sema.gpa, pt.tid, "DriveStatus", .no_embedded_nulls);
     const std_file = (pt.doImport(file_scope, "std") catch {
-        return sema.fail(block, src, "z feature requires the standard library", .{});
+        return sema.fail(block, src, "the z dialect requires the standard library (std.ztask)", .{});
     }).file;
     try pt.ensureFileAnalyzed(std_file);
     const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
@@ -6984,7 +6984,7 @@ pub fn getZDriveStatusTy(
 /// comptime args already in `inst_map`. Mirrors the `resolved_ret_ty` poison arm in
 /// `analyzeCall` (kept upstream-pristine on purpose for porting; keep the two in sync
 /// by hand, tests backstop divergence). Precondition: generic callee, `inst_map` populated.
-fn zEvalGenericRetTy(
+fn evalZFnUserRetTy(
     sema: *Sema,
     block: *Block,
     generic_block: *Block,
@@ -7100,7 +7100,7 @@ pub fn zUserRetTyOfInnerCall(
 /// and error sets agree by subset with `anyerror` on top (an inferred set has no writable
 /// spelling, so identity would make it unusable). Null = disagree, caller reports.
 /// Non-error-union shapes keep the old strict identity through the same path.
-fn zSpawnResultAgree(
+fn checkZSpawnResult(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
@@ -7202,7 +7202,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
 
     // root ZTaskContext (defaults: no TCB, result/resume params all void).
     const root_file = (pt.doImport(file_scope, "root") catch {
-        return sema.fail(block, src, "z feature requires compilation root", .{});
+        return sema.fail(block, src, "the z dialect requires a compilation root source file", .{});
     }).file;
     try pt.ensureFileAnalyzed(root_file);
     const root_ns = Type.fromInterned(zcu.fileRootType(root_file)).getNamespaceIndex(zcu);
@@ -7246,7 +7246,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     // Instantiate std.ztask.Task generic (instantiation memoized by InternPool, and the
     // fast path above returns the zcu.z_task_ty memo, so repeat calls are cheap).
     const std_file = (pt.doImport(file_scope, "std") catch {
-        return sema.fail(block, src, "z feature requires the standard library", .{});
+        return sema.fail(block, src, "the z dialect requires the standard library (std.ztask)", .{});
     }).file;
     try pt.ensureFileAnalyzed(std_file);
     const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
@@ -7530,7 +7530,7 @@ fn zTaskReservedFieldName(ip: *const InternPool, task_ty: InternPool.Index, fiel
 /// escape: the walk reads the base type of each field pointer, so a store through a `*@Task()`
 /// parameter is caught wherever it happens, and so is a head embedded by value in another struct. A
 /// `const` alias stays caught too, because the alias still names the field-pointer instruction.
-fn zCheckReservedTaskStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air.Inst.Ref) CompileError!void {
+fn checkZTaskHeadStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air.Inst.Ref) CompileError!void {
     const zcu = sema.pt.zcu;
     if (zcu.z_task_ty == .none) return; // no task head in this compilation: nothing to guard
     const task_ty = zcu.z_task_ty;
@@ -7587,7 +7587,7 @@ fn zCheckReservedTaskStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air
 /// z-dialect shared: refuse a z primitive in a comptime scope. A suspend or a task has no comptime
 /// semantics to fold to, so reaching here means the program asked for something that cannot exist --
 /// the diagnostic names which primitive.
-fn zFailIfComptime(sema: *Sema, block: *Block, src: LazySrcLoc, name: []const u8) CompileError!void {
+fn failIfComptime(sema: *Sema, block: *Block, src: LazySrcLoc, name: []const u8) CompileError!void {
     if (block.isComptime()) {
         return sema.fail(block, src, "{s} cannot be used in comptime blocks", .{name});
     }
@@ -7605,7 +7605,7 @@ fn failZFnOrdinaryCall(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError
 fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.zFailIfComptime(block, src, "@yield");
+    try sema.failIfComptime(block, src, "@yield");
     const info = try sema.getZTaskInfo(block, src);
     return block.addInst(.{
         .tag = .z_yield,
@@ -7631,8 +7631,8 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     // being this instruction's position. AstGen bans `zcall` (and `@yield`) inside defer/errdefer,
     // so the body cannot move the anchor; the assertion turns that cross-file rule into a checked
     // fact instead of a reason to read the slot late.
-    const site = sema.z_last_zcall;
-    const site_func = sema.z_last_zcall_func;
+    const owner = sema.z_last_zcall;
+    const owner_func = sema.z_last_zcall_func;
     var sub = block.makeSubBlock();
     defer sub.instructions.deinit(sema.gpa);
     // A drain body is closed by a trailing `.break_inline` exactly like a defer body, so the walk
@@ -7642,10 +7642,10 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
         error.ComptimeBreak => {},
         else => |e| return e,
     };
-    std.debug.assert(sema.z_last_zcall == site and sema.z_last_zcall_func == site_func);
+    std.debug.assert(sema.z_last_zcall == owner and sema.z_last_zcall_func == owner_func);
     // Empty drains never reach here (AstGen skips emission); degrade to a skip.
     if (sub.instructions.items.len == 0) return .void_value;
-    if (site == .none or site_func != sema.func_index) return .void_value;
+    if (owner == .none or owner_func != sema.func_index) return .void_value;
     // Record the members the way every other AIR body is recorded: as an `air_extra` slice of
     // instruction indices. That makes the drain a body the lowering can table and label like any
     // other, so its members reach the emitter through the same walk -- and the cross-suspend
@@ -7661,7 +7661,7 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     defer zcu.comp.mutex.unlock();
     try zcu.z_drain_ranges.put(sema.gpa, .{
         .func = sema.func_index,
-        .site = site,
+        .owner = owner,
     }, .{ .off = off, .len = @intCast(members.len) });
     return .void_value;
 }
@@ -7671,7 +7671,7 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
 fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.zFailIfComptime(block, src, "@task");
+    try sema.failIfComptime(block, src, "@task");
     const info = try sema.getZTaskInfo(block, src);
     return block.addInst(.{
         .tag = .z_task,
@@ -7754,7 +7754,7 @@ fn zirZResumeCancel(
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.zFailIfComptime(block, src, name);
+    try sema.failIfComptime(block, src, name);
     const info = try sema.getZTaskInfo(block, src);
     const t_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const arg_src = block.builtinCallArgSrc(inst_data.src_node, 1);
@@ -7790,7 +7790,7 @@ fn zirZResumeCancel(
 /// the closing edge while Sema still knows the call site (a direct self-call is the trivial
 /// cycle). Best effort: an unrecorded edge (indirect callee, allocation failure) still ends
 /// in the backstop, which is never the safety net for a wrong compile.
-fn zCallRecordEdge(sema: *Sema, block: *Block, callee_src: LazySrcLoc, callee: InternPool.Index) CompileError!void {
+fn recordZCallEdge(sema: *Sema, block: *Block, callee_src: LazySrcLoc, callee: InternPool.Index) CompileError!void {
     const zcu = sema.pt.zcu;
     const gpa = sema.gpa;
     const caller = sema.func_index;
@@ -7806,18 +7806,18 @@ fn zCallRecordEdge(sema: *Sema, block: *Block, callee_src: LazySrcLoc, callee: I
             if (known == callee) return; // Already discovered; a cycle would have been caught then.
         }
         entry.value_ptr.append(gpa, callee) catch return;
-        cyclic = zCallReaches(zcu, gpa, callee, caller);
+        cyclic = hasZCallPath(zcu, gpa, callee, caller);
     }
     if (cyclic) return sema.fail(block, callee_src, "recursive zfn is not supported", .{});
 }
 
 /// z-dialect: reachability in the recorded zcall graph (depth-first; the graphs are tiny).
 /// Caller holds `comp.mutex`, and the walk cannot take it itself: the edges it reads are the ones the
-/// same critical section is appending to (`zCallRecordEdge` records, then asks whether the edge just
+/// same critical section is appending to (`recordZCallEdge` records, then asks whether the edge just
 /// recorded closed a cycle), so graph and new edge have to be one state, and `comp.mutex` is not
 /// recursive -- a second lock here would deadlock on the caller's. A failed allocation reports
 /// "no cycle": this diagnostic improves the message, the pass backstop remains the guarantee.
-fn zCallReaches(zcu: *const Zcu, gpa: Allocator, from: InternPool.Index, target: InternPool.Index) bool {
+fn hasZCallPath(zcu: *const Zcu, gpa: Allocator, from: InternPool.Index, target: InternPool.Index) bool {
     var visited: std.AutoHashMapUnmanaged(InternPool.Index, void) = .empty;
     defer visited.deinit(gpa);
     var stack: std.ArrayListUnmanaged(InternPool.Index) = .empty;
@@ -7853,7 +7853,7 @@ const ZCallSite = struct {
     args_info: CallArgsInfo,
 };
 
-fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
+fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     const tracy = trace(@src());
     defer tracy.end();
 
@@ -7868,7 +7868,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // frame the pass builds embed its own frame. Diagnose the cycle at this call site.
     if (try sema.resolveValue(func)) |callee_val| {
         switch (zcu.intern_pool.indexToKey(callee_val.toIntern())) {
-            .func => try zCallRecordEdge(sema, block, site.callee_src, callee_val.toIntern()),
+            .func => try recordZCallEdge(sema, block, site.callee_src, callee_val.toIntern()),
             else => {},
         }
     }
@@ -7937,11 +7937,14 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
 }
 
 /// z-dialect: `zcall obj.field(args)` -- the same site as `zirZCall`, reached through field syntax.
+/// Not a tag handler, despite the `zir` prefix: there is no `z_field_call` tag, and the `zir*`
+/// naming otherwise means "handles the tag it is named after".
+///
 /// AstGen emits these as a `.field_call` with `is_zcall` set, because deciding whether the written
 /// callee is a namespace-qualified function or a method needs the resolved function's first
 /// parameter, and only Sema has that. `fieldCallBind` reports which of the two it is; that decides
 /// the arity check and whether the receiver becomes the first argument.
-fn zirZFieldCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const tracy = trace(@src());
     defer tracy.end();
 
@@ -7998,7 +8001,7 @@ fn zirZFieldCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!
         .any_arg_is_error = &input_is_error,
     } };
 
-    return sema.zCallExpand(.{
+    return sema.expandZCall(.{
         .block = block,
         .inst = inst,
         .func = func,
@@ -8064,7 +8067,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .any_arg_is_error = &input_is_error,
     } };
 
-    return sema.zCallExpand(.{
+    return sema.expandZCall(.{
         .block = block,
         .inst = inst,
         .func = func,
@@ -8087,7 +8090,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const extra = sema.code.extraData(Zir.Inst.ZSpawn, inst_data.payload_index).data;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.zFailIfComptime(block, src, "@spawn");
+    try sema.failIfComptime(block, src, "@spawn");
     const func_src = block.builtinCallArgSrc(inst_data.src_node, 1);
     const args_src = block.builtinCallArgSrc(inst_data.src_node, 2);
 
@@ -8143,7 +8146,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const sa_str_ztask = try sa_ip.getOrPutString(sema.gpa, pt.tid, "ztask", .no_embedded_nulls);
     const sa_str_helper = try sa_ip.getOrPutString(sema.gpa, pt.tid, "spawn_alloc", .no_embedded_nulls);
     const sa_std_file = (pt.doImport(sa_file_scope, "std") catch {
-        return sema.fail(block, src, "z feature requires the standard library", .{});
+        return sema.fail(block, src, "the z dialect requires the standard library (std.ztask)", .{});
     }).file;
     try pt.ensureFileAnalyzed(sa_std_file);
     const sa_std_ns = Type.fromInterned(zcu.fileRootType(sa_std_file)).getNamespaceIndex(zcu);
@@ -8272,7 +8275,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         } },
     });
     var shown_ty: Type = undefined;
-    if (try sema.zSpawnResultAgree(&ok_sub, func_src, sema.typeOf(pseudo), info.result_ty, &shown_ty) == null) {
+    if (try sema.checkZSpawnResult(&ok_sub, func_src, sema.typeOf(pseudo), info.result_ty, &shown_ty) == null) {
         return sema.fail(&ok_sub, func_src, "@spawn target must return Result '{f}', found '{f}'", .{
             info.result_ty.fmt(pt), shown_ty.fmt(pt),
         });
@@ -9082,7 +9085,7 @@ fn analyzeCall(
                 // upstream's native resolution. Without it the instance EU would leak
                 // into the prologue compare (Air derives .call types from callees).
                 const inst_declared_ret = if (fn_zir_info.inferred_error_set) inst_eu: {
-                    const shadow_payload = try sema.zEvalGenericRetTy(
+                    const shadow_payload = try sema.evalZFnUserRetTy(
                         block,
                         &generic_block,
                         fn_zir,
@@ -9105,7 +9108,7 @@ fn analyzeCall(
                     zcu.funcInfo(shadow).maxBranchQuota(ip, sema.branch_quota);
                     break :inst_eu ip.indexToKey(zcu.funcInfo(shadow).ty).func_type.return_type;
                 } else func_ty_info.return_type;
-                const inst_ret_ty = try sema.zEvalGenericRetTy(
+                const inst_ret_ty = try sema.evalZFnUserRetTy(
                     block,
                     &generic_block,
                     fn_zir,
@@ -31888,9 +31891,9 @@ fn storePtr2(
     const pt = sema.pt;
     const zcu = pt.zcu;
     // Every store funnels through here, so this is where the task head's reserved fields are
-    // protected (see `zCheckReservedTaskStore`). The expansion's own head stores do not pass through
+    // protected (see `checkZTaskHeadStore`). The expansion's own head stores do not pass through
     // the frontend at all: the pass builds AIR directly.
-    try sema.zCheckReservedTaskStore(block, ptr_src, ptr);
+    try sema.checkZTaskHeadStore(block, ptr_src, ptr);
     const ptr_ty = sema.typeOf(ptr);
     if (ptr_ty.isConstPtr(zcu))
         return sema.fail(block, ptr_src, "cannot assign to constant", .{});

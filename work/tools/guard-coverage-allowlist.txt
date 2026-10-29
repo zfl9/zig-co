@@ -23,3 +23,4 @@ std.ztask.DriveStatus must be an enum declaring (yielded, done) # the declaratio
 std.ztask.DriveStatus variants must be (yielded, done) in that order: the pass encodes yielded as 0 and done as 1 # the order is pinned where it is observable, by the encoding case itself (pin: tests/drive-status-encoding.zig)
 std.ztask.Task not found # second declaration on the same lookup as the entry above: the head type is a generic function declared next to it (pin: source:work/zig-src/lib/std/ztask.zig has("pub fn Task("))
 std.ztask.spawn_alloc not found # the spawn prologue calls the allocator helper by name, and it is declared in this tree (pin: source:work/zig-src/lib/std/ztask.zig has("pub fn spawn_alloc("))
+the z dialect requires the standard library (std.ztask) # the standard library ships with the compiler, so the import succeeds unless lib/std leaves the tree (pin: source:work/zig-src/lib/std/std.zig has("pub const ztask"))

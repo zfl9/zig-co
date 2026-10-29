@@ -4750,11 +4750,10 @@ pub const FuncGen = struct {
     z_total_args: u32 = 0,
     /// Consumed AIR `.arg` ordinals (including skipped user args).
     z_arg_ordinal: u32 = 0,
-    /// z-dialect plant-label: label id -> LLVM BB (lazily built; `z_br`/`z_cond_br` targets).
-    /// Keyed by id, not inst: the same R label may be deep-cloned into many copies; id is
-    /// the logical label identity, inst only one occurrence. Upstream counterpart: master
-    /// `z_label_blocks`).
-    z_label_bbs: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
+    /// z-dialect planted label: label id -> LLVM basic block (built lazily; `z_br`/`z_cond_br`
+    /// targets). Keyed by id, not by instruction: the same label can be deep-cloned into many
+    /// copies, so the id is the label's identity where an instruction is only one occurrence.
+    z_label_blocks: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
 
     err_ret_trace: Builder.Value = .none,
 
@@ -4841,7 +4840,7 @@ pub const FuncGen = struct {
             self.gpa.free(info.case_blocks);
         }
         self.switch_dispatch_info.deinit(gpa);
-        self.z_label_bbs.deinit(gpa);
+        self.z_label_blocks.deinit(gpa);
     }
 
     fn todo(self: *FuncGen, comptime format: []const u8, args: anytype) Error {
@@ -6157,9 +6156,9 @@ pub const FuncGen = struct {
     /// target before the label that opens it has been reached. The block is created on
     /// first mention and filled when its label is reached.
     fn getZLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
-        if (self.z_label_bbs.get(id)) |bb| return bb;
+        if (self.z_label_blocks.get(id)) |bb| return bb;
         const bb = try self.wip.block(0, "ZLabel");
-        try self.z_label_bbs.put(self.gpa, id, bb);
+        try self.z_label_blocks.put(self.gpa, id, bb);
         return bb;
     }
 
@@ -6197,7 +6196,7 @@ pub const FuncGen = struct {
         );
     }
 
-    fn zCurrentBlockTerminated(self: *FuncGen) bool {
+    fn currentBlockTerminated(self: *FuncGen) bool {
         const blk = self.wip.cursor.block.ptrConst(&self.wip);
         if (blk.instructions.items.len == 0) return false;
         return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
@@ -6212,7 +6211,7 @@ pub const FuncGen = struct {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
         const bb = try self.getZLabelBlock(extra.id);
-        if (!self.zCurrentBlockTerminated()) {
+        if (!self.currentBlockTerminated()) {
             bb.ptr(&self.wip).incoming += 1;
             _ = try self.wip.br(bb);
         }

@@ -58,7 +58,7 @@ zfn_stack: std.ArrayListUnmanaged(ZFnScope) = .empty,
 /// z-dialect: the defer/errdefer nesting depth of the current function body (deferStmt adds one while
 /// analyzing; fnDeclInner saves and restores on entry/exit,
 /// an inner function body does not inherit the outer defer region). Suspension sites are banned
-/// inside (see zNoteYield/zNoteCall).
+/// inside (see noteZYield/noteZCall).
 z_defer_depth: u32 = 0,
 /// Maps string table indexes to the first `@import` ZIR instruction
 /// that uses this string as the operand.
@@ -9424,13 +9424,13 @@ fn builtinCall(
         // info.param_count.
         .yield => {
             // z-dialect: @yield is only allowed inside a zfn (leaf classification plus registration).
-            try zNoteYield(gz.astgen, node);
+            try noteZYield(gz.astgen, node);
             const result = try gz.addUnNode(.z_yield, .void_value, node);
             return rvalue(gz, ri, result, node);
         },
         .task => {
             // z-dialect: @task is only allowed inside a zfn (it maps to the zfn task parameter).
-            try zCheckInZFn(gz.astgen, node);
+            try checkInZFn(gz.astgen, node);
             const result = try gz.addUnNode(.z_task, .void_value, node);
             return rvalue(gz, ri, result, node);
         },
@@ -10395,7 +10395,7 @@ fn callExpr(
 }
 
 /// z-dialect: the innermost function scope (null at container level).
-fn zFnTop(astgen: *AstGen) ?*ZFnScope {
+fn zFnScopeTop(astgen: *AstGen) ?*ZFnScope {
     if (astgen.zfn_stack.items.len == 0) return null;
     return &astgen.zfn_stack.items[astgen.zfn_stack.items.len - 1];
 }
@@ -10403,34 +10403,34 @@ fn zFnTop(astgen: *AstGen) ?*ZFnScope {
 /// Locate the innermost zfn for a construct that is only legal inside one, naming the construct in
 /// the diagnostic. Reporting is all that is left to do when it is not there, so the `try` at every
 /// caller reads as "stop here if this already failed".
-fn zFnTopOrFail(
+fn zFnScopeTopOrFail(
     astgen: *AstGen,
     node: Ast.Node.Index,
     comptime what: []const u8,
 ) InnerError!*ZFnScope {
-    const top = astgen.zFnTop() orelse return astgen.failNode(node, what ++ " outside zfn", .{});
+    const top = astgen.zFnScopeTop() orelse return astgen.failNode(node, what ++ " outside zfn", .{});
     if (!top.is_zfn) return astgen.failNode(node, what ++ " outside zfn", .{});
     return top;
 }
 
 /// z-dialect: registers `@yield`. It must be inside a zfn (leaf), otherwise it is rejected gracefully.
-fn zNoteYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
-    const top = try zFnTopOrFail(astgen, node, "@yield");
+fn noteZYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
+    const top = try zFnScopeTopOrFail(astgen, node, "@yield");
     if (astgen.z_defer_depth > 0) return astgen.failNode(node, "@yield inside defer or errdefer", .{});
     top.has_yield = true;
 }
 
 /// z-dialect: registers `zcall`. It must be inside a zfn (compositor), otherwise it is rejected gracefully.
-fn zNoteCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
-    const top = try zFnTopOrFail(astgen, node, "zcall");
+fn noteZCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
+    const top = try zFnScopeTopOrFail(astgen, node, "zcall");
     if (astgen.z_defer_depth > 0) return astgen.failNode(node, "zcall inside defer or errdefer", .{});
     top.has_call = true;
 }
 
 /// z-dialect: `@task()` must be inside any zfn (it reads the zfn task parameter; a plain fn has no
 /// such parameter).
-fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
-    _ = try zFnTopOrFail(astgen, node, "@task");
+fn checkInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
+    _ = try zFnScopeTopOrFail(astgen, node, "@task");
 }
 
 /// z-dialect: splice a cancel-drain sub-body into extra and emit its instruction. Must not be called
@@ -10452,7 +10452,7 @@ fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
 /// site to a skip and records no table entry, and the flat emitter aborts (`ice`) when a recorded
 /// range was never spliced onto its site's cancel arm. The three layers therefore agree on the
 /// contract "no live plain defer -> no instruction -> no entry -> nothing to splice".
-fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
+fn emitZDeferDrain(gz: *GenZir, scope: *Scope) InnerError!void {
     const astgen = gz.astgen;
     const fn_gz = astgen.fn_block orelse return;
     var index: u32 = 0;
@@ -10506,11 +10506,11 @@ fn zCallExpr(
     };
     // z-dialect: registers the compositor (must be inside a zfn; the mixing/empty checks live at the
     // fnDeclInner tail).
-    try zNoteCall(gz.astgen, node);
+    try noteZCall(gz.astgen, node);
     const result = try callExpr(gz, scope, ri, .none, inner, full, .z_call);
     // z-dialect: cancel-drain for the live plain defers at this site (Sema side-stores the clone
     // range; the flat emitter splices it onto the cancel arm of this site's done road).
-    try zEmitSiteDrain(gz, scope);
+    try emitZDeferDrain(gz, scope);
     return result;
 }
 

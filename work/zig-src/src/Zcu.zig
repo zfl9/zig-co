@@ -198,7 +198,7 @@ analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// `PerThread.Id.main`), so no frame is ever being built on another thread. If that ever changes,
 /// this skip has to become a wait: a missing frame would then be a race, not a ring.
 /// Guarded by comp.mutex.
-z_frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+zfn_frame_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-dialect: zfn user return types (key=func_index; key=owner_nav stores template level).
 /// DriveStatus is the ABI return; user returns travel the result pointer/state.done - the
 /// side table records UserRet. Guard: comp.mutex, uncontended today (analysis runs every job as
@@ -385,10 +385,11 @@ incremental_debug_state: if (build_options.enable_debug_extensions) IncrementalD
 cur_analysis_timer: ?Compilation.Timer = null,
 
 generation: u32 = 0,
-/// z-dialect: cancel-drain key. Instances carry their own func_index, so one key suffices.
+/// z-dialect: cancel-drain key: the function instance plus the zcall site that owns the drain.
+/// Instances carry their own func_index, so one key suffices.
 pub const ZDrainKey = struct {
     func: InternPool.Index,
-    site: Air.Inst.Ref,
+    owner: Air.Inst.Ref,
 };
 /// z-dialect: cancel-drain body: the members the side analysis registered, held as an `air_extra`
 /// slice of AIR instruction indices -- the same shape every other AIR body has, so the lowering
@@ -2859,7 +2860,7 @@ pub fn deinit(zcu: *Zcu) void {
         for (zcu.failed_codegen.values()) |value| value.destroy(gpa);
         for (zcu.failed_types.values()) |value| value.destroy(gpa);
         zcu.analysis_in_progress.deinit(gpa);
-        zcu.z_frame_ty_of.deinit(gpa);
+        zcu.zfn_frame_types.deinit(gpa);
         zcu.zfn_user_ret_types.deinit(gpa);
         zcu.zfn_task_types.deinit(gpa);
         zcu.z_drain_ranges.deinit(gpa);

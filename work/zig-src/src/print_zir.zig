@@ -506,7 +506,7 @@ const Writer = struct {
             .@"defer" => try self.writeDefer(stream, inst),
             .defer_err_code => try self.writeDeferErrCode(stream, inst),
             // z-dialect: cancel-drain instructions share the defer body-range layout.
-            .z_defer_drain => try self.writeDeferDrain(stream, inst),
+            .z_defer_drain => try self.writeZDeferDrain(stream, inst),
 
             .declaration => try self.writeDeclaration(stream, inst),
 
@@ -2633,7 +2633,7 @@ const Writer = struct {
         try stream.writeByte(')');
     }
 
-    fn writeDeferDrain(self: *Writer, stream: *std.io.Writer, inst: Zir.Inst.Index) !void {
+    fn writeZDeferDrain(self: *Writer, stream: *std.io.Writer, inst: Zir.Inst.Index) !void {
         const inst_data = self.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_drain;
         const body = self.code.bodySlice(inst_data.index, inst_data.len);
         try self.writeBracedBody(stream, body);

@@ -1453,7 +1453,7 @@ fn emitParamLoad(
 }
 
 /// Non-void result location: unwrap the hidden result argument (`?*anyopaque`) and cast it
-/// to `*R`. Derived once at the entry, so it stays valid across resumes.
+/// to `*UserRet`. Derived once at the entry, so it stays valid across resumes.
 const ResultPointer = struct {
     ref: Air.Inst.Ref,
     insts: [2]Air.Inst.Index,
@@ -2102,14 +2102,14 @@ fn decodeCallSite(
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         const owner_nav = ip.indexToKey(interned_index).func.owner_nav;
-        if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty|
+        if (zcu.zfn_frame_types.get(interned_index)) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
         // Reached only when the callee published nothing, which `ensureFuncBodyUpToDate` above has
         // already reduced to two cases: a re-entrant callee (a ring, which Sema rejects) or a failed
         // one (whose keys `dropFrameKeys` removed). The template key is tried anyway as depth, and it
         // can only hold the last instance of that template -- the func key is what makes an answer
         // exact, so this fallback must never be the thing an admitted program relies on.
-        if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
+        if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
         return null;
     };
@@ -2140,7 +2140,7 @@ const CallSite = struct {
     callee_ref: Air.Inst.Ref,
     user_args: std.ArrayListUnmanaged(CallArg),
     child_frame_ty: Type,
-    /// Child user R (the pseudo-instruction's result type; void = void child). A non-void call site's
+    /// The child's user return type (`UserRet`; void = void child). A non-void call site's
     /// result is delivered through a slot the frame carries (see call_result_slot).
     child_result_ty: Type,
 };
@@ -3299,9 +3299,9 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     // contention today. A put can rehash, so the removal has to be inside the same discipline.
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    _ = zcu.z_frame_ty_of.swapRemove(func_index);
+    _ = zcu.zfn_frame_types.swapRemove(func_index);
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
-    _ = zcu.z_frame_ty_of.swapRemove(@enumFromInt(@intFromEnum(owner_nav)));
+    _ = zcu.zfn_frame_types.swapRemove(@enumFromInt(@intFromEnum(owner_nav)));
 }
 
 /// A table dense over AIR instruction indices. The survey and the order walk each answer one such
@@ -3436,10 +3436,10 @@ const UsersCursor = struct {
 /// Nested split emission (split-in-place). Input = the survey tree (body membership +
 /// suspend points,
 /// position-immune); never re-scans AIR. Splits only directly-containing bodies: head
-/// ends in place with `store pc=R + ret.yielded`, tail (with the original arm-tail ret)
-/// moves to a top-level R; a kept original ret at the R tail is a merge (self-terminating
-/// inside the arm - forced by the cond-noreturn dual-arm inline shape, no M, no
-/// redistribution, no merge blocks). Multiple suspends split iteratively (an R containing
+/// ends in place with `store pc=<ordinal> + ret.yielded`, tail (with the original arm-tail ret)
+/// moves to a top-level resume block; a kept original ret at that block's tail is a merge
+/// (self-terminating inside the arm - forced by the cond-noreturn dual-arm inline shape, no M, no
+/// redistribution, no merge blocks). Multiple suspends split iteratively (a resume block holding
 /// later points still ends store+ret). Invariant: splitting only adds dispatch-table
 /// rows + reorders body indices, never changing any value's def/use membership
 /// semantics - whatever spills still spills (only the segment numbers become suspend
@@ -3566,7 +3566,7 @@ const Survey = struct {
             try copyFuncDrains(sema, &drains, gpa);
             for (drains.items) |drain| {
                 try self.drain_ranges.append(gpa, drain.range);
-                try self.drain_owners.append(gpa, drain.key.site);
+                try self.drain_owners.append(gpa, drain.key.owner);
             }
         }
         self.drain_body_base = @intCast(self.bodies.items.len);
@@ -4221,13 +4221,13 @@ fn emitDriveCall(
 /// Locate result: which body a member sits in and where. `owner` is the container instruction
 /// that holds the body, null for the main body and for a drain (which no container owns);
 /// `body_kind` says which of that container's bodies it is, `case_idx` which case of a switch
-/// arm, and `drain_site` names the drain when it is one (two drains are different bodies even
-/// though neither has an owner).
+/// arm, and `drain_owner` the zcall site that owns the drain when it is one -- two drains are
+/// distinct bodies even though no container owns either.
 const PseudoLoc = struct {
     owner: ?Air.Inst.Index,
     body_kind: BodyKind,
     pos: usize,
-    drain_site: Air.Inst.Ref = .none,
+    drain_owner: Air.Inst.Ref = .none,
     /// Names the case when `body_kind` is `.case_body`; unused by every other kind.
     case_idx: u32 = 0,
 };
@@ -4236,7 +4236,7 @@ const PseudoLoc = struct {
 /// arm by the case it belongs to).
 fn sameBody(lhs: PseudoLoc, rhs: PseudoLoc) bool {
     return lhs.owner == rhs.owner and lhs.body_kind == rhs.body_kind and
-        lhs.drain_site == rhs.drain_site and lhs.case_idx == rhs.case_idx;
+        lhs.drain_owner == rhs.drain_owner and lhs.case_idx == rhs.case_idx;
 }
 
 /// Which pseudo-instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
@@ -4343,7 +4343,7 @@ fn locatePseudoBody(sema: *Sema, target: Air.Inst.Index) ?PseudoLoc {
                 .owner = null,
                 .body_kind = .drain_body,
                 .pos = pos,
-                .drain_site = body.key.site,
+                .drain_owner = body.key.owner,
             };
         }
         if (locatePseudoRec(sema, body.members, target, 0)) |found| return found;
@@ -4499,11 +4499,11 @@ fn writeOwnBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Ins
 /// The range a drain's members live in, read under `comp.mutex` (the expansion roads re-point it
 /// when they splice the drain; the other writers are analyses of other functions, which today run on
 /// this same thread, so the lock is uncontended -- it stays for a future parallel queue).
-fn drainRangeOf(sema: *const Sema, site: Air.Inst.Ref) Zcu.ZDrainRange {
+fn drainRangeOf(sema: *const Sema, owner: Air.Inst.Ref) Zcu.ZDrainRange {
     const zcu = sema.pt.zcu;
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    const entry = zcu.z_drain_ranges.getPtr(.{ .func = sema.func_index, .site = site }) orelse
+    const entry = zcu.z_drain_ranges.getPtr(.{ .func = sema.func_index, .owner = owner }) orelse
         gateFail("drain range missing for a located drain member");
     return entry.*;
 }
@@ -4522,7 +4522,7 @@ fn bodyContaining(sema: *const Sema, pseudo_loc: PseudoLoc) BodyRef {
         .switch_else => return switchArmOf(sema, pseudo_loc.owner.?, null) orelse
             gateFail("switch else body missing for a located arm"),
         .drain_body => {
-            const range = drainRangeOf(sema, pseudo_loc.drain_site);
+            const range = drainRangeOf(sema, pseudo_loc.drain_owner);
             return borrowBody(sema, range.off, range.len);
         },
         .try_body => gateFail("try body is not a located pseudo body"),
@@ -4530,12 +4530,12 @@ fn bodyContaining(sema: *const Sema, pseudo_loc: PseudoLoc) BodyRef {
 }
 
 /// Re-point a drain at a replacement member list. A drain has no container payload to rewrite:
-/// its members are addressed by the site's entry in `zcu.z_drain_ranges`, so the new slice goes
+/// its members are addressed by the owner's entry in `zcu.z_drain_ranges`, so the new slice goes
 /// into `air_extra` and the entry moves to it (append-only: the old members stay behind,
 /// orphaned, exactly as a rewritten container body leaves its old payload behind). The lock
 /// covers the entry write; the entry is the one the locator just read, and nothing removes
 /// entries.
-fn writeDrainBody(sema: *Sema, site: Air.Inst.Ref, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+fn writeDrainBody(sema: *Sema, owner: Air.Inst.Ref, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     // The offset is a value, so it can be taken before the append that may move the store.
     const off: u32 = @intCast(sema.air_extra.items.len);
@@ -4544,7 +4544,7 @@ fn writeDrainBody(sema: *Sema, site: Air.Inst.Ref, replacement: []const Air.Inst
     const zcu = sema.pt.zcu;
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    const entry = zcu.z_drain_ranges.getPtr(.{ .func = sema.func_index, .site = site }) orelse
+    const entry = zcu.z_drain_ranges.getPtr(.{ .func = sema.func_index, .owner = owner }) orelse
         gateFail("drain body rewritten after its range disappeared");
     entry.* = .{ .off = off, .len = @intCast(replacement.len) };
 }
@@ -4633,7 +4633,7 @@ fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.I
     var writer = LowerWriter{ .sema = sema };
     switch (location.body_kind) {
         .drain_body => {
-            try writeDrainBody(sema, location.drain_site, replacement);
+            try writeDrainBody(sema, location.drain_owner, replacement);
             return;
         },
         .case_body, .switch_else => {
@@ -5162,14 +5162,14 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     const ip = &zcu.intern_pool;
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (zcu.z_frame_ty_of.get(callee)) |owner_frame_ty| return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
+    if (zcu.zfn_frame_types.get(callee)) |owner_frame_ty| return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
     // Sema refuses a spawn target that is not a function value, and the call-site decoder guards the
     // same unpack; keeping the guard local means a future non-function callee declines instead of
     // reading the wrong union field.
     const callee_key = ip.indexToKey(callee);
     if (callee_key != .func) return spawnSkipType("callee-not-a-function");
     const owner_nav = callee_key.func.owner_nav;
-    if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
+    if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
         return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
     zcu.comp.mutex.unlock();
     pt.ensureFuncBodyUpToDate(callee) catch {
@@ -5181,8 +5181,8 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     // The wait returns with the mutex free (its own contract), so the tables are read again under the
     // lock.
     zcu.comp.mutex.lock();
-    if (zcu.z_frame_ty_of.get(callee)) |owner_frame_ty| return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
-    if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
+    if (zcu.zfn_frame_types.get(callee)) |owner_frame_ty| return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
+    if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
         return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
     return spawnSkipType("child-frame-not-registered");
 }
@@ -5557,7 +5557,7 @@ fn emitSpawnFrame(
 }
 
 /// Build the result operand the inner call is handed: the `state.done` payload for a non-void result
-/// (`*R` bitcast to `*anyopaque`, then wrapped optional, matching the hidden parameter's type), or a
+/// (`*UserRet` bitcast to `*anyopaque`, then wrapped optional, matching the hidden parameter's type), or a
 /// typed null for a void result, which the callee ignores.
 ///
 /// The null is typed rather than an untyped `.null_value`: an untyped null must not enter call
@@ -10812,8 +10812,8 @@ fn emitPlan(
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        try zcu.z_frame_ty_of.put(gpa, func_index, frame_ty.toIntern());
-        try zcu.z_frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(owner_nav)), frame_ty.toIntern());
+        try zcu.zfn_frame_types.put(gpa, func_index, frame_ty.toIntern());
+        try zcu.zfn_frame_types.put(gpa, @enumFromInt(@intFromEnum(owner_nav)), frame_ty.toIntern());
     }
     // Spawn sites expand here: after the layout whose frame they size, and before the emitter lays
     // the body down. They append instructions and splice them into bodies, so the plan-layer tables
@@ -10995,15 +10995,15 @@ fn emitPlan(
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        for (run.plan.suspend_sites.items) |site| {
+        for (run.plan.suspend_sites.items) |owner| {
             const hit = zcu.z_drain_ranges.get(.{
                 .func = func_index,
-                .site = site.toRef(),
+                .owner = owner.toRef(),
             }) orelse continue;
             if (hit.len == 0) continue;
-            if (!emitter.drains_used.contains(site)) ice(
+            if (!emitter.drains_used.contains(owner)) ice(
                 "cancel drain for zcall site %{} was never spliced",
-                .{@intFromEnum(site)},
+                .{@intFromEnum(owner)},
             );
         }
     }
