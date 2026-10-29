@@ -92,6 +92,8 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 递归 zfn 诊断 | 直接自调用报专用诊断 ⇒ 属**语义性**拒绝，不是 NYI | `tests-reject/rej-zfn-recursive.zig` |
 | `switch ... continue :label` | 真支持：`loop_switch_br` 降成可降级容器，操作数进帧槽，头部分派 `load 槽 → switch_br`，`switch_dispatch` 存槽回跳；槽随帧存续 | `tests/switch-continue-*.zig` 全族 |
 | 宽分派形状悬崖 | `checkLowered` 的 `max_bodies = 1024` 被"每个挂起点一臂"的合法宽度命中；它不是工作量上界而是**形状悬崖**，走查本就线性 ⇒ **删上界**。凡再遇到"内部上界把合法宽度/深度读成形状"的写法，按本条办：删上界，或换成语义判据，并补回归钉 | `tests/many-suspend-points-wide-dispatch.zig`（`inline for` 展开 1100 个挂起点，跑对 `done=8`） |
+| tuple 槽的声明对齐只在严格更高时记录 | 版式对声明值取 floor（`max(类型自然对齐, 声明值)`），因此"声明值 == 自然对齐"的写入只增元数据、不改布局。两个记录点（over-aligned local、child 槽装最严子帧）共用 `FrameLayout.requireSlotAlign`，判据只能写在它里面并带上槽类型的 natural，否则后加的调用点会重演"每个带 zcall 的帧都挂 `any_aligned_fields`" | `z_lowering` 单测「a slot records a declared alignment only when it exceeds its type's own」、`tests/frame-align-child-mixed.zig` |
+| tuple 的 declared align 是下界 | 它与 struct field 的 `align` **不是同一种语义**：后者可降低自然对齐，tuple 的 declared 只升不降。`Key.TupleType.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 的注释按 floor 陈述；照 struct 语义去实现或描述，写出的代码与 `Type.zig` 三处实现相反 | 文档项，无运行时钉子；布局语义钉在 `Type.abiAlignmentInner`/`fieldAlignmentInner`/`structFieldOffset` |
 
 ### 2.1 现行否决与重开判据
 
@@ -184,6 +186,62 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 验收 | 用户报文不再出现 `body-walk-*`；`emit-verify-*` 仍被四个注入点名；`run-reject.sh`、`check-zverifier-teeth.sh` 全绿；如新增 body-walk 拒绝夹具，其注解钉住人话而非内部步骤。 |
 | 非目标 | 不把 gate 改成读 debug log（那会让用户报文退化成 `emit` 而 CI 仍绿）；不删除验证器名；不在本条内改 `DeclineReason` 之外的诊断结构。 |
 
+### zfn 内的优化面缺口（open，优化质量）
+
+**状态**：open（2026-10-29 派发形状审查记录；四项都不影响正确性）。
+
+审查结论：派发形状本身是对的（入口 = `load pc` + dense `switch`，无 `blockaddress`/`indirectbr`；
+`zcall` 与 `@spawn` 首驱都是直接调用，同 module 内可被 LLVM 内联）。下面四项是同一份审查里
+落在优化面的缺口，按修法风险从低到高排：
+
+| 缺口 | 症状与机理 | 修法 | 验收 |
+|---|---|---|---|
+| `@branchHint` 丢失 | `Air.CondBr` 带 `branch_hints`，`Air.ZCondBr` 只有 then/else label；`emitCondBrArm` 与 `emitSwitch` 都没把原 hint 带过去，入口 dispatch 也是零 hint ⇒ zfn 内 `@branchHint(.unlikely)` 不产生 `!prof` | `Air.ZCondBr` 加 hint 字段，`appendZCondBr` 接收并透传，两个发射点从原 AIR 取；入口 dispatch 保持 none | 同形普通函数与 zfn 的 `br` 带同样的 `!prof`（探针形状见 `docs/discussions/2026-10-29-zfn-lowering-dispatch-and-optimization-review.md` §5.4） |
+| 用户 `switch` 降成比较链 | `emitSwitch` 对 `switch_br`/`loop_switch_br` 统一发 item 级 `cmp` + `z_cond_br`（range 用两条比较 + `bool_and`）⇒ 未优化 IR 是 O(N) 链，靠 LLVM 把比较链恢复成 `switch` 或 range check；审查覆盖的三个形状都恢复了，但不是所有形状有保证 | 常规 `switch_br` 直接发 master `switch_br`，case 体用 `z_br` 到标签（与入口 dispatch 的 `appendZSwitchBr` 同构）；只有 `loop_switch_br` 需要比较链 + 帧槽 | IR/汇编对照（Debug 与优化构建各一份）＋ `tests/switch-*` 全族不回归 |
+| 循环内挂起让 loop 多入口 | resume 的 switch case 直接跳进循环体，loop header 不再支配 latch ⇒ `print<loops>` 报不到 natural loop，`LoopInfo` 依赖的 LICM/unroll/vectorize/loop-idiom 都不作用于该循环。**只影响"多轮才挂起一次"的循环**：每轮都挂起的循环在单次 drive 内本来没有回边 | 先量：真实语料里有多少 zfn 循环是"多轮才挂起"；收益成立才设计 loop-aware lowering | 先出 `print<loops>` 统计读数，再谈实现 |
+| hidden params 无 `noalias`/TBAA | task/frame/result 是 `*anyopaque`/`?*anyopaque`（align 1）且无 `noalias` ⇒ LLVM 不能证明 `zcall` 子调用不碰 caller frame 的其他槽，跨调用的帧槽 load 不能转发；`task.entry` 的 load 也不能在 resume 循环里 hoist | 先证别名契约再加：`@spawn` 的 result 指向 `task.state.done` **内部**，task 与 result 重叠 ⇒ 不能对两者都加 `noalias`；更稳的一步是把"entry 不可变"表达成 LLVM 可读的属性 | 跨 module、未内联的 `zcall` 上，caller store → callee → caller reload 的往返消失（探针形状见同文档 §5.3） |
+
+**复现**：`work/tools/check-dispatch-shape.py`（派发形状）＋上表两处引用的探针形状。
+
+**非目标**：帧版式 padding 重排（`docs/perf-baseline.md` 已论证收益 ≤4%）；头部大小随 `Result`/`ResumeArg` 增长（设计取舍）。
+
+### 跨 `-M` module 的 `zcall` 不内联（open，待裁定）
+
+**状态**：open（2026-10-29 探针记录；当前构建的行为，不是 z lowering 的语义）。
+
+| 项 | 内容 |
+|---|---|
+| 症状 | 同一 Zig module 内（同 root 下的 `@import`），`zcall` 的 lowered zfn 可被内联、链可折叠成一个函数；用 `-Mdep` 分模块时，优化后 IR 仍保留 `call fastcc i1 @dep.leaf`，尽管 `dep.leaf` 与 caller 都在最终 module 里且是 `internal fastcc`、无 `noinline`。 |
+| 机制 | 不在 `zcall` lowering 里：pass 发的就是直接调用。差异出在 module 边界与内联时机；本次只确认了现象，机制未定案。 |
+| 影响 | 依赖 `zcall` 链折叠的热路径，跨 package/module 边界时掉出该假设。不是错码。 |
+| 修法 | 先定案"为什么这个构建里 LLVM 不跨 module 内联"，再决定是否给 `zcall` 边加内联提示；后者要跟代码膨胀一起权衡。exported zfn 的形状也未测。 |
+| 验收 | 跨 `-M` 的两个模块在优化构建下二选一：call 消失，或保留 call 且给出机制结论。 |
+| 回归钉 | 暂无（探针未入库；形状写在同文档 §5.3）。 |
+| 非目标 | 同 module 内联（已成立：`tests/zcall-result-three-tier.zig` 的优化后 IR 里 `multi_yield` 被完全内联）。 |
+
+### aligned tuple 的边界收敛（open，潜在错码）
+
+**状态**：open（2026-10-29 对齐审查记录）；三条**当前都不可达**，因为用户源码构造不出
+"字段声明对齐超过自然对齐"的 tuple，而 frame tuple 只经指针使用。一旦内部 frame tuple
+出现在下列通道上，它们是静默错位而不是响亮失败。
+
+| 面 | 症状与机理 | 修法 |
+|---|---|---|
+| `lowerValue` 的 zero-bit 顺序 | tuple 常量路径在 `fieldAlignment`/`forward(offset)` **之前**就 `continue` 跳过零位字段；而 `lowerType` 是"先 forward + 插 padding，再决定是否推进 offset"，`structFieldOffset` 同构 ⇒ 带 declared align 的零位字段既不插 padding 也不计入 `big_align`，末尾 padding 可能偏小，`assert(llvm_index == llvm_len)` 在 ReleaseFast 下失去意义 | 把零位判断移到对齐与 padding 之后，与 `lowerType`/struct 的常量分支同构；退路是在该分支对 `aligns.len != 0 && 零位` fail-loud |
+| 非 LLVM 布局读者 | `link/Dwarf.zig` 的 tuple 成员偏移、`codegen/c/Type.zig` 的 `alignas`、self-hosted `codegen/aarch64/Select.zig` 与 `arch/x86_64/CodeGen.zig` 的 tuple 聚合读写都仍按 `abiAlignment` 手工算 | 改为 `fieldAlignment`/`structFieldOffset`，与 LLVM 主路径共用规则；最低成本是在这些分支对 `aligns.len != 0` 显式未支持 |
+| `@typeInfo` 的 tuple 分支 | `Sema` 的 `.@"struct"` → `.tuple_type` 路径用 `Type.fromInterned(field_ty).abiAlignment(zcu)` 填 `StructField.alignment`，不是 `fieldAlignment` ⇒ 反射值与布局不一致（同一行对 struct 的 `align(N)` 也一样） | 统一走 `fieldAlignment`，或在注释里写明"aligned tuple 是内部类型，不进入 `@typeInfo`" |
+
+**复现**：三条都要先构造内部 aligned tuple 才能触达，属代码走查结论；逐行定位见
+`docs/discussions/2026-10-29-task-frame-alignment-and-tuple-align-review.md` §3.3/§3.4。
+
+**修法纪律**：fail-fast 优先 —— 能让不支持的路径响亮拒绝，就不要让它按自然对齐静默算。
+
+**验收**：`Type.zig`/`InternPool.zig`/`z_lowering.zig` 补 aligned tuple 的单测（`getTupleType` 的 all-`none` 归一化、hash/eql、extra 回读；`abiAlignment`/`structFieldOffset`/`abiSize` 在"声明 < 自然""声明 > 自然""零位字段在中间/末尾"三种形状下的期望值）；普通 tuple 的行为与字节不变。
+
+**回归钉**：暂无（上述单测即钉子）。
+
+**非目标**：把 tuple 的 declared align 变成 struct 字段 `align` 那样的可降语义（spec 已定为 floor，见 §2）。
+
 结构裁决与重开判据见 §2.1；审查过程的原始记录在
 `docs/archive/2026-10-28-zlower-review-ledger.md`，差异处置批次在
 `docs/archive/2026-10-28-upstream-diff-review-dispositions.md`。
@@ -213,10 +271,11 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `f209f58edb773110590c14254bef6d93b0b0458dbc48b4ff590242be0c204cd7`
+指纹 `1a2af6eb78a804e848f57ac914a33291b1d955a0afb5015c33ccad86b1ef180f`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-10-29 顺序/命名批次）：正例 **563/563**、拒降 **70/70 ＋ 26 闸**、
-`z_lowering` 单元 **22/22**；探针矩阵未重跑（本批只改 tag 顺序与标识符，行为不变）。
+最近一次验证（2026-10-29 tuple 槽对齐批次）：`./work/build.sh` 全量 OK、正例 **563/563**、
+拒降 **70/70 ＋ 门 exit 0**、`z_lowering` 单元 **23/23**；探针矩阵未重跑（本批不改探针形状）。
+批次最后一次编辑只动注释，三腿读数不依赖它，故未重跑。
 上一水线记录（2026-10-27 D184）：`enumFieldRef` 统一取任意 enum 的第 n 个字段（14 处：1 声明 ＋ 13 调用），参数改为 `enum_ty`；doc 按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
 （558 ＋ 4 探针转正 ＋ 1 新钉子）、拒降 **70/70 ＋ 26 闸**、单元 **70/70**、探针 **8 ＋ 1 例文档化崩溃**。
 （前一条水线 `74c2b48c…`，D183 `Task.fromCtx`；再前 `f3373619…`，D182 文档收口。
@@ -243,7 +302,8 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 6. 交接状态（2026-10-29）
 
-**当前结论**：命名审查主体、AIR tag 拼写与 2026-10-29 的 tag 顺序/z_call 数据字段对齐已落地。
+**当前结论**：命名审查主题已收尾（设计/API 层的处置见 §6.6.9）：命名主体、AIR tag 拼写、
+2026-10-29 的 tag 顺序与 z_call 数据字段对齐全部落地。
 §3 仍有四个零位正确性缺陷和 `emit_step` 诊断条目，均与命名工作无关。
 
 ### 6.1 已完成：AIR tag `z_cond_br`
@@ -438,7 +498,7 @@ const CallArg = struct {
 12. AIR/ZIR tag 声明与列举按逻辑序重排；tag 数据字段统一为 `z_call_*`，源级 `zcall_edges` 与 `spawnSkipSite` 日志键保留。
 13. 验证见 §6.6.8。
 
-#### 6.6.8 验证读数（当前 HEAD）
+#### 6.6.8 验证读数（顺序/命名批次）
 
 - `./work/build.sh`：OK（2026-10-29 18:08，stage3 `f209f58e…`）。
 - `./work/run-unit.sh z_lowering`：22/22（2026-10-29 18:09）。
@@ -447,3 +507,21 @@ const CallArg = struct {
 - `work/tools/check-guard-coverage.sh`：guards=49 covered=37 gaps=0 allowlisted=12 pins=16；`tests/drive-status-encoding.zig` PASS。
 - `z renderings: z_yield=12 z_call=5 z_cond_br=21`；`check-zverifier-teeth.sh` 4 个注入仍被点名；glossary anchors=101 stale=0。
 - 日志 scope 同步为 `z_lowering`：`--debug-log z_lowering`，工具与文档已一起切换。
+
+#### 6.6.9 命名审查的处置：设计/API 层（已收口）
+
+审查文档 `docs/discussions/2026-10-28-zlower-naming-review.md` §8 的最后一批列了五项"需要用户裁定"，
+全部已有处置：`station` 与 `result/ret/r` 两项是现行裁定，其余三项已随改名落地。
+
+| 项 | 处置 | 依据 |
+|---|---|---|
+| `Air.zig` 的 `z_condbr`、`ZCondBr.t_id/f_id`、`ZSpawn.alloc` | 已改：`z_cond_br`、`then_label`/`else_label`、`allocation` | §6.1、§6.2 |
+| `Z` 前缀含义收窄；`zGet...` 退役 | 已改：`Z` 只给方言/ABI 与 AIR tag；跨文件 helper 用 `verb + Z + Noun`（`getZTaskInfo`、`recordZUserRetTy`、`taskTypeOfZFn`），`zUserRetTyOfCallee` 一类原名保留 | §6.6.1 |
+| `ActorRet` 是否保留 | 已改：公开 ABI 类型改为 `DriveStatus`（用户裁定），`Task.fromCtx` → `from_ctx` | §6.6.6 |
+| `station` → `resume_point` | **不做**：`station` 已随 `CallSite`/`suspend_sites`/`suspend_ordinal` 这组改名整体退役，仓内 0 处。现行词是"挂起点（suspend point）"＋`suspend_ordinal`；再引入 `resume_point` 会与 `ResumeArg` 及 resume 恢复点混淆 | §6.6.6 |
+| `result`/`ret`/`r` 全链路统一 | **维持否决**：`TaskHead.result_ty` 一类保留（结构体名已限定角色，前缀是冗余）；子结果侧已统一为 `child_result_ty` | §6.2 |
+
+概念层那一批同样已收口：`CallSite`、`suspend_sites`、`suspend_ordinal`、`drain_owners`、`BodyKind`、
+`value_container_*`、`body_slot`、`LocalDemote` 均已就位，`fn verify*` 在 `z_lowering.zig` 内计数为 0。
+仅 `spawnSkipSite` 的步骤串（`"zcall-ref-not-an-index"`、`"not-a-zcall"`、`"zcall-not-located"`）仍保留：
+它们是日志值而非标识符，要统一时按同族写成 `z-call-*`，并把 `check-*` 工具与用例头一起改。
