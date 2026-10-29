@@ -2159,8 +2159,11 @@ pub const Key = union(enum) {
         types: Index.Slice,
         /// These elements may be `none`, indicating runtime-known.
         values: Index.Slice,
-        /// Declared alignment per field, the tuple counterpart of a struct field's `align`. Empty
-        /// unless a field declares one, so an ordinary tuple carries exactly the data it did before.
+        /// Declared alignment per field, the tuple counterpart of a struct field's `align` in what
+        /// it can express, but a floor rather than a replacement: the layout uses the larger of this
+        /// and the field type's own alignment, so a declared value raises a field's offset and never
+        /// lowers it. Empty unless a field declares one, so an ordinary tuple carries exactly the
+        /// data it did before.
         aligns: Alignment.Slice,
     };
 
@@ -9119,7 +9122,13 @@ pub const TupleTypeInit = struct {
     values: []const Index,
     /// Declared alignment per field. Empty means no field declares one, which is what every
     /// frontend-built tuple passes; a non-empty slice must have one alignment per field, and an
-    /// explicit alignment replaces the field type's own exactly like a struct field's `align`.
+    /// element may be `none` wherever that field declares nothing.
+    ///
+    /// A declared alignment is a floor, not a replacement: layout takes
+    /// `max(field type alignment, declared)`, whereas a struct field's `align` can lower the natural
+    /// alignment. Passing `none` is therefore the same as passing the field type's own alignment,
+    /// which is why a builder with nothing to raise passes the empty slice and lets the tuple
+    /// intern as an ordinary one.
     field_aligns: []const Alignment = &.{},
 };
 

@@ -1103,8 +1103,8 @@ const FrameLayout = struct {
     types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
     values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
     /// Declared alignment per slot, aligned with `types`. `.none` means the slot takes whatever
-    /// its own type asks for; anything else is a promise the layout has to keep, and a tuple field
-    /// can express it the same way a struct field's `align` does.
+    /// its own type asks for; anything else is a promise above that, which the layout keeps as a
+    /// floor. Nothing records a declaration the slot type already satisfies: see `requireSlotAlign`.
     aligns: std.ArrayListUnmanaged(InternPool.Alignment) = .empty,
     // Group starts; only meaningful for groups the caller appended (see the has_ flags).
     // params_start/param_count stay total: the body slots always start right after them, so an
@@ -1141,12 +1141,22 @@ const FrameLayout = struct {
         return @intCast(self.types.items.len - 1);
     }
 
-    /// Require a slot to start on `declared`, on top of whatever its type already asks for. A slot
-    /// whose storage came from a declaration that carries an alignment above its type's -- an
-    /// over-aligned local, or a child zone holding frames that are over-aligned -- has to keep that
-    /// promise, and a tuple field carries it the way a struct field's `align` does.
-    fn requireSlotAlign(self: *FrameLayout, slot: u32, declared: InternPool.Alignment) void {
-        if (declared == .none) return;
+    /// Require a slot to start on `declared`, above the `natural` alignment its type already asks
+    /// for. A slot whose storage came from a declaration carrying an alignment above its type's --
+    /// an over-aligned local, or a child zone holding frames that are over-aligned -- has to keep
+    /// that promise.
+    ///
+    /// Asking for no more than `natural` records nothing: the layout floors every request to
+    /// `natural`, so the byte would promise nothing while still marking the whole frame tuple
+    /// `any_aligned_fields`, which buys it extra words, a wider key and a distinct type identity.
+    /// A frame carries that metadata only when its layout needs it.
+    fn requireSlotAlign(
+        self: *FrameLayout,
+        slot: u32,
+        declared: InternPool.Alignment,
+        natural: InternPool.Alignment,
+    ) void {
+        if (!declared.compare(.gt, natural)) return;
         self.aligns.items[slot] = self.aligns.items[slot].max(declared);
     }
 
@@ -1353,6 +1363,31 @@ test "frame layout keeps the body-slot base total when no body slot was appended
     try std.testing.expectEqual(@as(u32, 2), layout.childSlot());
     try std.testing.expectEqual(@as(u32, 2), child_index);
     try std.testing.expectEqual(@as(u32, 2), layout.bodySlotBase());
+}
+
+test "a slot records a declared alignment only when it exceeds its type's own" {
+    const gpa = std.testing.allocator;
+    var layout: FrameLayout = .{};
+    defer layout.deinit(gpa);
+
+    try layout.appendPc(gpa, Type.fromInterned(.u32_type));
+    const slot = try layout.appendBodySlot(gpa, .u32_type);
+    const natural: InternPool.Alignment = .@"4";
+
+    // A declaration the type already satisfies would floor to the same offset, so it records
+    // nothing; the byte alone would mark the whole frame tuple `any_aligned_fields`.
+    layout.requireSlotAlign(slot, .@"4", natural);
+    try std.testing.expectEqual(InternPool.Alignment.none, layout.aligns.items[slot]);
+    layout.requireSlotAlign(slot, .@"2", natural);
+    try std.testing.expectEqual(InternPool.Alignment.none, layout.aligns.items[slot]);
+
+    // One that exceeds it is the promise the layout has to keep.
+    layout.requireSlotAlign(slot, .@"16", natural);
+    try std.testing.expectEqual(InternPool.Alignment.@"16", layout.aligns.items[slot]);
+
+    // A weaker later request cannot lower what a stronger one already claimed.
+    layout.requireSlotAlign(slot, .@"8", natural);
+    try std.testing.expectEqual(InternPool.Alignment.@"16", layout.aligns.items[slot]);
 }
 
 test "frame layout accepts a repeated rank and refuses to move backwards" {
@@ -9915,12 +9950,8 @@ const SlotLayout = struct {
             const slot = try frame.appendBodySlot(gpa, local_ty.toIntern());
             // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
             // would honor it. The frame is that storage now, so the declaration travels with the
-            // slot. It says something new only when it exceeds what the local's type already asks
-            // for, and that is the only case worth recording.
-            const declared_align = alloc_ty.ptrAlignment(zcu);
-            if (declared_align.compare(.gt, local_ty.abiAlignment(zcu))) {
-                frame.requireSlotAlign(slot, declared_align);
-            }
+            // slot.
+            frame.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), local_ty.abiAlignment(zcu));
             try tables.local_slot.put(gpa, inst, slot);
         }
         // Delivery ladder: a call result reaches its consumer directly, or through a stack slot,
@@ -9991,7 +10022,7 @@ const SlotLayout = struct {
         }
         if (child.ty) |child_slot_ty| {
             const slot = try frame.appendChild(gpa, child_slot_ty.toIntern());
-            frame.requireSlotAlign(slot, child.alignment);
+            frame.requireSlotAlign(slot, child.alignment, child_slot_ty.abiAlignment(zcu));
         }
         layout.frame_ty = try frame.tupleType(gpa, pt);
         return layout;
