@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 
 const Empty = struct {};
 
-z_fn deref(e: Empty, p: *u32) u32 {
+zfn deref(e: Empty, p: *u32) u32 {
     _ = @yield();
     _ = e;
     return p.*;

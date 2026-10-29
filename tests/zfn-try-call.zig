@@ -1,4 +1,4 @@
-// Combined: try unwrapping an error-union z_call result plus a cross-suspend use (an idiomatic Zig
+// Combined: try unwrapping an error-union zcall result plus a cross-suspend use (an idiomatic Zig
 // construct).
 // The unwrapped try payload crosses multiple segments (two @yields) -- a supported path (measured passing).
 // Note: combining two try-unwrapped results across segments is a known boundary (a residual
@@ -10,22 +10,22 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn maybe(id: u32) anyerror!u32 {
+zfn maybe(id: u32) anyerror!u32 {
     _ = @yield();
     if (id > 10) return error.TooBig;
     return id * 2;
 }
 
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn chef(n: u32) anyerror!u32 {
-    const a = try z_call maybe(n);
-    _ = z_call yield_leaf();
-    _ = z_call yield_leaf();
+zfn chef(n: u32) anyerror!u32 {
+    const a = try zcall maybe(n);
+    _ = zcall yield_leaf();
+    _ = zcall yield_leaf();
     return a;
 }
 

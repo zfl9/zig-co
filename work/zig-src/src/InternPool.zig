@@ -2214,9 +2214,9 @@ pub const Key = union(enum) {
         is_var_args: bool,
         is_generic: bool,
         is_noinline: bool,
-        /// z-pass: a coroutine function (the actor ABI is handled by the z_lower pass; it must not
+        /// z-dialect: a coroutine function (the actor ABI is handled by the z_lower pass; it must not
         /// be interchanged with a plain fn type).
-        is_z_fn: bool,
+        is_zfn: bool,
 
         pub fn paramIsComptime(self: @This(), i: u5) bool {
             assert(i < self.param_types.len);
@@ -2236,7 +2236,7 @@ pub const Key = union(enum) {
                 a.is_var_args == b.is_var_args and
                 a.is_generic == b.is_generic and
                 a.is_noinline == b.is_noinline and
-                a.is_z_fn == b.is_z_fn and
+                a.is_zfn == b.is_zfn and
                 std.meta.eql(a.cc, b.cc);
         }
 
@@ -2251,7 +2251,7 @@ pub const Key = union(enum) {
             std.hash.autoHash(hasher, self.is_var_args);
             std.hash.autoHash(hasher, self.is_generic);
             std.hash.autoHash(hasher, self.is_noinline);
-            std.hash.autoHash(hasher, self.is_z_fn);
+            std.hash.autoHash(hasher, self.is_zfn);
         }
     };
 
@@ -2881,7 +2881,7 @@ pub const Key = union(enum) {
                     std.hash.autoHash(&hasher, func.ty);
                 } else {
                     var ty_info = ip.indexToFuncType(func.ty).?;
-                    // z-pass: an actor return is already canonical; only strip error unions.
+                    // z-dialect: an actor return is already canonical; only strip error unions.
                     if (ip.indexToKey(ty_info.return_type) == .error_union_type) {
                         ty_info.return_type = ip.errorUnionPayload(ty_info.return_type);
                     }
@@ -3037,7 +3037,7 @@ pub const Key = union(enum) {
                     return false;
                 }
                 var a_ty_info = ip.indexToFuncType(a_info.ty).?;
-                // z-pass: see the hash arm above; strip error unions only.
+                // z-dialect: see the hash arm above; strip error unions only.
                 if (ip.indexToKey(a_ty_info.return_type) == .error_union_type) {
                     a_ty_info.return_type = ip.errorUnionPayload(a_ty_info.return_type);
                 }
@@ -6090,7 +6090,7 @@ pub const Tag = enum(u8) {
             has_comptime_bits: bool,
             has_noalias_bits: bool,
             is_noinline: bool,
-            is_z_fn: bool,
+            is_zfn: bool,
             _: u8 = 0,
         };
     };
@@ -6284,7 +6284,7 @@ pub const TypeTuple = struct {
 
     pub const Flags = packed struct(u32) {
         /// Whether the trailing data carries one declared alignment per field. Frontend tuples never
-        /// set it, which leaves their key and extra bytes exactly as they were; the z-pass sets it
+        /// set it, which leaves their key and extra bytes exactly as they were; the z-dialect sets it
         /// when a frame slot has to carry an alignment its field type does not give.
         any_aligned_fields: bool = false,
         _: u31 = 0,
@@ -7563,7 +7563,7 @@ fn extraFuncType(tid: Zcu.PerThread.Id, extra: Local.Extra, extra_index: u32) Ke
         .is_var_args = type_function.data.flags.is_var_args,
         .is_noinline = type_function.data.flags.is_noinline,
         .is_generic = type_function.data.flags.is_generic,
-        .is_z_fn = type_function.data.flags.is_z_fn,
+        .is_zfn = type_function.data.flags.is_zfn,
     };
 }
 
@@ -9193,7 +9193,7 @@ pub const GetFuncTypeKey = struct {
     is_var_args: bool = false,
     is_generic: bool = false,
     is_noinline: bool = false,
-    is_z_fn: bool = false,
+    is_zfn: bool = false,
     section_is_generic: bool = false,
     addrspace_is_generic: bool = false,
 };
@@ -9234,7 +9234,7 @@ pub fn getFuncType(
             .has_noalias_bits = key.noalias_bits != 0,
             .is_generic = key.is_generic,
             .is_noinline = key.is_noinline,
-            .is_z_fn = key.is_z_fn,
+            .is_zfn = key.is_zfn,
         },
     });
 
@@ -9413,8 +9413,8 @@ pub const GetFuncDeclIesKey = struct {
     is_var_args: bool,
     is_generic: bool,
     is_noinline: bool,
-    is_z_fn: bool,
-    /// z-pass: when not `.none`, the declared function type returns this instead of the
+    is_zfn: bool,
+    /// z-dialect: when not `.none`, the declared function type returns this instead of the
     /// inferred-error-set union (the union is still created and linked). Lets an actor-ABI
     /// function keep its machine return while retaining its error set for user returns.
     func_return_override: Index = .none,
@@ -9508,7 +9508,7 @@ pub fn getFuncDeclIes(
             .has_noalias_bits = key.noalias_bits != 0,
             .is_generic = key.is_generic,
             .is_noinline = key.is_noinline,
-            .is_z_fn = key.is_z_fn,
+            .is_zfn = key.is_zfn,
         },
     });
     if (key.comptime_bits != 0) extra.appendAssumeCapacity(.{key.comptime_bits});
@@ -9663,9 +9663,9 @@ pub fn getFuncInstance(
         .noalias_bits = arg.noalias_bits,
         .cc = generic_owner_ty.cc,
         .is_noinline = arg.is_noinline,
-        // z-pass: instantiation carries the z_fn bit through (every monomorphization of a generic
-        // z_fn keeps actor semantics).
-        .is_z_fn = generic_owner_ty.is_z_fn,
+        // z-dialect: instantiation carries the zfn bit through (every monomorphization of a generic
+        // zfn keeps actor semantics).
+        .is_zfn = generic_owner_ty.is_zfn,
     });
 
     const local = ip.getLocal(tid);
@@ -9808,8 +9808,8 @@ pub fn getFuncInstanceIes(
             .has_noalias_bits = arg.noalias_bits != 0,
             .is_generic = false,
             .is_noinline = arg.is_noinline,
-            // z-pass: instantiation carries the z_fn bit through (including the IES path).
-            .is_z_fn = generic_owner_ty.is_z_fn,
+            // z-dialect: instantiation carries the zfn bit through (including the IES path).
+            .is_zfn = generic_owner_ty.is_zfn,
         },
     });
     // no comptime_bits because has_comptime_bits is false

@@ -13,25 +13,25 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-z_fn leafA() void {
+zfn leafA() void {
     g = g + 1;
     _ = @yield();
     g = g + 10;
 }
 
-z_fn leafB() void {
+zfn leafB() void {
     g = g + 100;
     _ = @yield();
     g = g + 1000;
 }
 
-z_fn comp() u32 {
+zfn comp() u32 {
     const pre = g + 1; // pre0
     g = pre;
-    z_call leafA();
+    zcall leafA();
     const m = g * 2; // mid(0)
     g = m;
-    z_call leafB();
+    zcall leafB();
     return g + 7; // tail segment: value = tail-segment def (add)
 }
 

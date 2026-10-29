@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn spinner(id: u32) u32 {
+zfn spinner(id: u32) u32 {
     const carried = blk: {
         if (id > 100) break :blk id * 3;
         break :blk id + 42;

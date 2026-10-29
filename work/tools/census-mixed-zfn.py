@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Census mixed z_fn bodies: which primitives actually sit inside them.
+"""Census mixed zfn bodies: which primitives actually sit inside them.
 
 File-level greps mislead here. Every test driver (`pub fn main`) spawns and resumes, so
 `@spawn`/`@resume` appear in most specimen files without ever sitting inside the mixed body;
 only a per-body scan answers what the one-primitive rule would have to carry.
 
-The scan brace-matches each `z_fn name(...) { ... }` body and counts the primitives inside it, so
+The scan brace-matches each `zfn name(...) { ... }` body and counts the primitives inside it, so
 the output is the input set for the mixing-route decision.
 
 Usage:
@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from zfn_bodies import strip_comments, zfn_bodies  # noqa: E402  (sibling module, shared scan)
 
-PRIMITIVES = ("@yield", "z_call", "@spawn", "@resume", "@cancel", "@task")
+PRIMITIVES = ("@yield", "zcall", "@spawn", "@resume", "@cancel", "@task")
 
 
 def main() -> int:
@@ -31,19 +31,19 @@ def main() -> int:
         for _, _, fn_name, body in zfn_bodies(src):
             code = strip_comments(body)
             has_yield = "@yield" in code
-            has_call = re.search(r"\bz_call\b", code) is not None
+            has_call = re.search(r"\bzcall\b", code) is not None
             if not (has_yield and has_call):
                 continue
             where = f"{path.stem}:{fn_name}"
             if re.search(r"[^_\s]\s*=\s*@yield\(\)", code):
                 value_yield.append(where)
             present = [primitive for primitive in PRIMITIVES if primitive in code]
-            if present == ["@yield", "z_call"]:
+            if present == ["@yield", "zcall"]:
                 plain.append(where)
             else:
                 extra.append(f"{where} -> {','.join(present)}")
-    print(f"mixed z_fn bodies = {len(plain) + len(extra)}")
-    print(f"  void @yield + z_call only : {len(plain)}")
+    print(f"mixed zfn bodies = {len(plain) + len(extra)}")
+    print(f"  void @yield + zcall only : {len(plain)}")
     for row in plain:
         print(f"      {row}")
     print(f"  additional primitives     : {len(extra)}")

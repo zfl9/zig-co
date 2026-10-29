@@ -1,6 +1,6 @@
 const std = @import("std");
 
-// Panic parity: a z_fn whose tail is `@panic` must behave exactly like a plain fn with the
+// Panic parity: a zfn whose tail is `@panic` must behave exactly like a plain fn with the
 // same tail -- compile, then invoke the panic handler at run time (a plain fn compiles and
 // panics; the conditional form is tests/panic-zfn-safe.zig). The synthesized actor ends in a
 // divergent tail (noreturn call + .unreach) instead of reaching the DONE tail, so this pins
@@ -27,7 +27,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn comp() u32 {
+zfn comp() u32 {
     _ = @yield();
     @panic("boom");
 }

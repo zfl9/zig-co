@@ -1,4 +1,4 @@
-// A zero-sized z_call result stored through a volatile pointer. Expect: 1.
+// A zero-sized zcall result stored through a volatile pointer. Expect: 1.
 // Volatile disables direct store delivery, so the result needs a caller-side value path even with no bits.
 const std = @import("std");
 
@@ -13,15 +13,15 @@ fn take(_: Empty) u32 {
     return 1;
 }
 
-z_fn child() Empty {
+zfn child() Empty {
     _ = @yield();
     return .{};
 }
 
-z_fn parent() u32 {
+zfn parent() u32 {
     var value: Empty = .{};
     const p: *volatile Empty = @ptrCast(&value);
-    p.* = z_call child();
+    p.* = zcall child();
     return take(value);
 }
 

@@ -1,4 +1,4 @@
-// A zero-sized z_call result returned directly by the parent. Expect: .done with a zero-sized
+// A zero-sized zcall result returned directly by the parent. Expect: .done with a zero-sized
 // payload. This is the control for the direct-to-result delivery shape (the single-consumer ret).
 const std = @import("std");
 
@@ -9,13 +9,13 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn child() Empty {
+zfn child() Empty {
     _ = @yield();
     return .{};
 }
 
-z_fn parent() Empty {
-    return z_call child();
+zfn parent() Empty {
+    return zcall child();
 }
 
 pub fn main() !void {

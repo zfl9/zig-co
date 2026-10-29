@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keep source comments from pointing at a doc file instead of stating the rule.
 
-The z-pass sources explain *why* a shape is handled the way it is. A comment that says
+The z-dialect sources explain *why* a shape is handled the way it is. A comment that says
 "see docs/<file>.md, section X" looks like documentation and is the opposite: the reader has to leave
 the code to learn the rule, and the pointer rots when the doc is reorganized. D23 swept the tree for
 this shape once, D44 found two sites that grew back (both written by patches meant to fix something
@@ -36,10 +36,10 @@ import sys
 
 SRC_DIR = pathlib.Path("work/zig-src/src")
 EXTRA_FILES = (pathlib.Path("work/zig-src/lib/std/ztask.zig"),)
-# An anchor: the biggest z-pass file, and the one the rule was written for. If the glob or the root
+# An anchor: the biggest z-dialect file, and the one the rule was written for. If the glob or the root
 # is wrong, the scan comes back empty and every check passes, which is the failure mode this floor
 # exists to stop.
-ANCHOR = pathlib.Path("work/zig-src/src/z_lower.zig")
+ANCHOR = pathlib.Path("work/zig-src/src/z_lowering.zig")
 
 DOC_DIR = pathlib.Path("docs")
 MD_NAME = re.compile(r"\b([A-Za-z0-9_.-]+\.md)\b")

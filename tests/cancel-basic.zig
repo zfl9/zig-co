@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // shape that caught the leaf-side z_task rewrite only covering the top-level body (the def
 // inside the arm's block was left behind and rolled the whole leaf back). The mid-air
 // early return plus the `.canceled` finale are the point here.
-z_fn worker() u32 {
+zfn worker() u32 {
     _ = @yield();
     if (@task().canceling) {
         std.debug.print("cancelled ", .{});

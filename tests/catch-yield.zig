@@ -11,7 +11,7 @@ fn fallible(v: u32) !u32 {
     if (v == 0) return error.Zero;
     return v * 2;
 }
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     const a = fallible(v) catch blk: {
         _ = @yield();
         break :blk 99;

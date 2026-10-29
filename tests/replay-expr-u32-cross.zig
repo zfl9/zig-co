@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 };
 // u32 arithmetic bin_op: const v = x*2; x written to 5 afterwards.
 // Semantics expect 2 (a snapshot); the recompute path (slot reference) gives 10.
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 1;
     const v = x * 2;
     x = 5;

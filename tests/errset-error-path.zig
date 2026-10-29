@@ -1,4 +1,4 @@
-// [tests-bug] A z_fn's frame result slot type follows the return expression rather than the
+// [tests-bug] A zfn's frame result slot type follows the return expression rather than the
 // declared return type.
 // Symptom: job declares `E2!u32`: the error path `return error.B` makes rt.result
 //       error{B}!u32 (main can unwrap it with if); the success path `return <bare value>` makes
@@ -18,7 +18,7 @@ pub const ZTaskContext = struct {
 // stripped to the payload? How is the error value encoded? -- the probe only prints, it does not
 // assert (for triage evidence).
 const E2 = error{B};
-z_fn job() E2!u32 {
+zfn job() E2!u32 {
     _ = @yield();
     return error.B;
 }

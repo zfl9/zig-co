@@ -51,7 +51,7 @@ fail() {
     failures=$((failures + 1))
 }
 
-# The compiler that evaluates the build script must be the fork's own: `z_call` is a keyword here
+# The compiler that evaluates the build script must be the fork's own: `zcall` is a keyword here
 # (lib/std/zig/tokenizer.zig) while the stock 0.15.2 tokenizer reads it as an identifier, so the
 # two disagree about what the tree says. Nothing in this check is about formatting, but the same
 # token rules decide whether build.zig parses at all, and a stock compiler would be testing stock

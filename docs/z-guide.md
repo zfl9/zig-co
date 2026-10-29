@@ -7,11 +7,11 @@
 
 ## 1. 是什么 / 不是什么
 
-* **是** ✓：给 Zig 加的**协作式**并发原语 —— `z_fn`（可挂起函数，帧是值类型、零栈外分配 ✓）、
-  `@yield`（挂起点，返回事件 ✓）、`z_call`（**同栈**嵌套调用，子帧内联进父帧 ✓）、
+* **是** ✓：给 Zig 加的**协作式**并发原语 —— `zfn`（可挂起函数，帧是值类型、零栈外分配 ✓）、
+  `@yield`（挂起点，返回事件 ✓）、`zcall`（**同栈**嵌套调用，子帧内联进父帧 ✓）、
   `@spawn`/`@resume`/`@cancel`/`@Task`（任务化与事件驱动 ✓）；
 * **不是** ✗：async/await（上游 0.15 已把 async 语法整体删除 ✓，本仓只做加法 ✓）、也不是生成器（generator ✓）；
-* **协作式** ✓：取消是**请求标志** ✓ —— `@cancel` 置位并驱动一次 ✓，`z_fn` 侧在**挂起点**自查并清理 ✓
+* **协作式** ✓：取消是**请求标志** ✓ —— `@cancel` 置位并驱动一次 ✓，`zfn` 侧在**挂起点**自查并清理 ✓
   （终态 `.canceled` 与 `.done` 互斥 ✓）；不会强行打断 ✓；
 * **后端** ✓：只有 **LLVM** 后端支持 z 原语 ✓（其它后端会遇到 fail-safe 的编译错 ✓）。
 
@@ -25,14 +25,14 @@ pub const ZTaskContext = struct { // 声明钩子：必须在 root 文件里声�
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(v: u32) u32 { // 含 @yield 或 z_call 的函数就是 z_fn
+zfn leaf(v: u32) u32 { // 含 @yield 或 zcall 的函数就是 zfn
     _ = @yield(); // 挂起点：返回事件，控制权交回驱动
     return v;
 }
 
-z_fn worker(n: u32) u32 {
-    const a = z_call leaf(n); // 同栈嵌套调用；结果在同一个 run 里用掉
-    const b = z_call leaf(a + 1); // 实参是普通表达式
+zfn worker(n: u32) u32 {
+    const a = zcall leaf(n); // 同栈嵌套调用；结果在同一个 run 里用掉
+    const b = zcall leaf(a + 1); // 实参是普通表达式
     return a + b;
 }
 
@@ -93,7 +93,7 @@ pub const ZTaskContext = struct {
     **钩子之后不得再读 task** ✓：它是任务存活的最后一个用户代码点，适合做释放
     （见 §6 的 refcount 模式）。
 
-* `@spawn` 的目标**必须**是 `z_fn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
+* `@spawn` 的目标**必须**是 `zfn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
   （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,result-type-mismatch}.zig` ✓）；
   参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-arity.zig` ✓）。
 
@@ -101,43 +101,43 @@ pub const ZTaskContext = struct {
 
 | 原语 | 可用位置 | 语义 |
 |---|---|---|
-| `z_fn` | 容器内函数声明 | 可挂起函数；**必须**含 `@yield` 或 `z_call` ✓；**不**能 `@yield` 与 `z_call` 混用 ✓ |
-| `@yield()` | `z_fn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |
-| `z_call f(args)` | `z_fn` 内（非 comptime） | 同栈调用另一个 `z_fn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓ |
+| `zfn` | 容器内函数声明 | 可挂起函数；**必须**含 `@yield` 或 `zcall` ✓；**不**能 `@yield` 与 `zcall` 混用 ✓ |
+| `@yield()` | `zfn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |
+| `zcall f(args)` | `zfn` 内（非 comptime） | 同栈调用另一个 `zfn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓ |
 | `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ZTaskContext.init` 的实参元组 |
 | `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
 | `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；**终态任务 = no-op** ✓（不追溯改判 ✓） |
 | `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.yielded`/`.resuming`/`.done`/`.canceled` ✓） |
-| `@task()` | `z_fn` 内 | 取当前任务句柄 ✓（普通函数里用 ⇒ 编译错 ✓） |
+| `@task()` | `zfn` 内 | 取当前任务句柄 ✓（普通函数里用 ⇒ 编译错 ✓） |
 
 > `nosuspend` 关键字（连同裸 `suspend`/`resume`）是 async/await 时代的遗留语料 ✓，与本方言原语**无关** ✗：
-> `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend z_call f()`
-> 照常挂起 ✓（2026-10-22 实测，台账 D69）。判断“这段挂不挂起”只看 `@yield`/`z_call` 本身 ✓。
+> `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend zcall f()`
+> 照常挂起 ✓（2026-10-22 实测，台账 D69）。判断“这段挂不挂起”只看 `@yield`/`zcall` 本身 ✓。
 
 ## 5. 会被**编译期拒绝**的形状（a)–e) 全部有 `tests-reject/` 用例钉子 ✓；f) 是深度包线，**无语料钉子**、由前端自身递归先挡住；除此之外“合法形状被拒”已无已知项，见台账 D17 / D8）
 
 **a) 语言层的“窄拒绝清单”** ✓（spec §5.2 ✓ —— 这三类是**有意**保留的拒绝 ✓）：
 
-* `defer` / `errdefer` **体内**挂起（`@yield` 或 `z_call`）✓；
-* **comptime 内**使用原语（`@yield`/`z_call`/`@spawn`/`@resume`/`@cancel`/`@task` ✓）；
-* **递归**（直接 ✓ 或间接 ✓）—— 指 `z_call` 链上的递归：调用点的子帧按值内联进父帧，环会让帧成为无限
+* `defer` / `errdefer` **体内**挂起（`@yield` 或 `zcall`）✓；
+* **comptime 内**使用原语（`@yield`/`zcall`/`@spawn`/`@resume`/`@cancel`/`@task` ✓）；
+* **递归**（直接 ✓ 或间接 ✓）—— 指 `zcall` 链上的递归：调用点的子帧按值内联进父帧，环会让帧成为无限
   类型，所以前端在闭合环的那次调用上报错。`@spawn` 的递归（自 spawn / 互相 spawn）**不受此限** ✓：
   子任务单独分配，父帧只存指针，环只是用户程序。
 
-**b) `z_fn` 自身的形状** ✓：
+**b) `zfn` 自身的形状** ✓：
 
-* 空体 / 无体（`z_fn` 必须含 `@yield` 或 `z_call` ✓）；`inline` ✓；`export` ✓；变参 ✓；非默认调用约定 ✓；
-* 取其地址 ✓ / 当作函数指针 ✓ / 把普通 `fn` 强转成 `z_fn` ✓；
+* 空体 / 无体（`zfn` 必须含 `@yield` 或 `zcall` ✓）；`inline` ✓；`export` ✓；变参 ✓；非默认调用约定 ✓；
+* 取其地址 ✓ / 当作函数指针 ✓ / 把普通 `fn` 强转成 `zfn` ✓；
 * 返回**推断错误集** `!T` ✓（写显式错误集 ✓）。
 
 **c) 调用面** ✓：
 
-* 像普通函数那样调用 `z_fn` ✓（必须走 `z_call` ✓），手工补隐藏参数 ✓，`z` 调用修饰符语法 ✓；
-* `z_call` 的**操作数不是调用** ✓ / 被调者不是 `z_fn` ✓ / 实参个数不符 ✓ / 实参是 `void` ✓；
-* 在普通 `fn` 或 comptime 里用 `z_call` ✓。
+* 像普通函数那样调用 `zfn` ✓（必须走 `zcall` ✓），手工补隐藏参数 ✓，`z` 调用修饰符语法 ✓；
+* `zcall` 的**操作数不是调用** ✓ / 被调者不是 `zfn` ✓ / 实参个数不符 ✓ / 实参是 `void` ✓；
+* 在普通 `fn` 或 comptime 里用 `zcall` ✓。
 
 **d) 任务原语的位置** ✓：`@yield` 在普通 `fn` 或 comptime ✓；`@spawn`/`@resume`/`@cancel` 在 comptime ✓；
-`@spawn` 目标不是 `z_fn` ✓；`@task()` 在普通 `fn` 或 comptime ✓。
+`@spawn` 目标不是 `zfn` ✓；`@task()` 在普通 `fn` 或 comptime ✓。
 
 **e) 任务头的保留字段** ✓（用户决策 2026-09-20 ✓，spec §5.2 ✓）：
 
@@ -149,7 +149,7 @@ pub const ZTaskContext = struct {
 > 口径 ✓：**“合法程序零拒绝”** ✓ —— 除上述清单外，任何合法形状都应被接受 ✓；
 > 目前这道线是**语料测得**的 ✓（558 例正例 ＋ 156 种形状组合 ✓），不是形式化保证 ✓。
 
-**f) 嵌套深度包线** ✓（实现策略，不是语言规则）：一个 `z_fn` 体的 body 嵌套上限是 **1024 层**
+**f) 嵌套深度包线** ✓（实现策略，不是语言规则）：一个 `zfn` 体的 body 嵌套上限是 **1024 层**
 （`max_body_nesting`）。源级每层条件构造占两级（`then` 与 `else` 各是一个 body），所以相当于
 **约 512 层源级 `if`**；520 层的形状会**干净拒绝**（指名理由，不会崩）✓。
 这是一条 **fail-fast 策略**而非功能边界：前端的自身递归才是源级嵌套的实际天花板（约 400 层能分析，
@@ -190,8 +190,8 @@ pub const ZTaskContext = struct {
 * 具体**驱动次数**（除测试钉子外 ✓）、生成的 IR/机器码形状、诊断文案与日志格式 ✓；
 * 编译期 codegen 的 liveness/deliveness 策略 ✓（含 z tag 的 body 用 deliveness、其余走上游 liveness ✓）——实现细节，别依赖其剪枝行为 ✓；
 * 跨版本 ABI ✓（本仓是给 0.15.2 的改造 ✓，别与上游二进制混用 ✓）。
-* `@typeName`/`@typeInfo` 看到的 `z_fn` 类型是**机器签名** ✓：含 AstGen 追加的三个隐藏形参、返回 `ActorRet` ✓
-  （类型名以 `z_fn (` 开头，与普通 `fn (` 区分 ✓）；用户写的返回类型在编译器侧表里、不在类型里 ✗。
+* `@typeName`/`@typeInfo` 看到的 `zfn` 类型是**机器签名** ✓：含 AstGen 追加的三个隐藏形参、返回 `ActorRet` ✓
+  （类型名以 `zfn (` 开头，与普通 `fn (` 区分 ✓）；用户写的返回类型在编译器侧表里、不在类型里 ✗。
 
 ## 8. 参考
 

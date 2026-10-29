@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // variable (the same frame-slot address). Idiomatic use: an async callback context handle.
 // Note: the pointer must not escape the task (after the task is done the scheduler reclaims the
 // frame memory, so an external holder dangles).
-z_fn job() u32 {
+zfn job() u32 {
     var v: u32 = 5;
     const p: *u32 = &v;
     _ = @yield();

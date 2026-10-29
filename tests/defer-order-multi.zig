@@ -9,17 +9,17 @@ fn mark(c: u8) void {
     order[oi] = c;
     oi += 1;
 }
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 5;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     defer mark('A');
     {
         defer mark('B');
     }
     defer mark('C');
-    const v = z_call leaf();
+    const v = zcall leaf();
     return v;
 }
 pub fn main() !void {

@@ -3,25 +3,25 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// An inferred-type var binding a z_call result, used across a suspend: the replay layer already
+// An inferred-type var binding a zcall result, used across a suspend: the replay layer already
 // handles it
 // (the replay garbage read that expect-fail once feared no longer occurs -- boundary reload and
 // promotion take over);
 // this case verifies that the accumulation is correct after crossing two segments.
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 5;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker() u32 {
-    var a = z_call leaf();
+zfn worker() u32 {
+    var a = zcall leaf();
     a += 1;
-    _ = z_call yield_leaf();
+    _ = zcall yield_leaf();
     return a;
 }
 pub fn main() !void {

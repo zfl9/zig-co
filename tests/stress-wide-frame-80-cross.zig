@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // An extra-wide frame with 80+ live values across 3 suspends (stress-big-frame has only ~15 live values)
 // 80 u32 locals across 3 @yields (the worst path for Air spilling plus frame-slot reload); each
 // segment adds 1 and then verifies.
-z_fn worker() u32 {
+zfn worker() u32 {
     var v0: u32 = 0;
     var v1: u32 = 1;
     const v2: u32 = 2;

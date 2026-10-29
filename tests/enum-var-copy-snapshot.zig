@@ -17,7 +17,7 @@ pub const ZTaskContext = struct {
 // so it takes the generic "local used across a suspend point" reject, not snapshot wording).
 const Color = enum { red, green, blue };
 
-z_fn job() u32 {
+zfn job() u32 {
     var c = Color.green;
     const v: Color = c;
     c = .blue;

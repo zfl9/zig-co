@@ -4,17 +4,17 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // Large-frame stress: 10 types promoted together and all live between two suspends
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     var a1: u32 = 1;
     var a2: u64 = 2;
     var a3: i32 = -3;
@@ -25,7 +25,7 @@ z_fn worker() u32 {
     var a8: u32 = 8;
     var a9: u16 = 9;
     var a10: u8 = 10;
-    _ = z_call leaf(a1);
+    _ = zcall leaf(a1);
     a1 += a9;
     a2 += a10;
     if (a4) a3 -= 1;
@@ -33,7 +33,7 @@ z_fn worker() u32 {
     a6[2] += 1;
     if (a7) |*p| p.* += 1;
     a8 += 1;
-    _ = z_call yield_leaf();
+    _ = zcall yield_leaf();
     a1 += 1;
     a2 += 1;
     a3 += 1;

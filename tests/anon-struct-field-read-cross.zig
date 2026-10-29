@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 // The old design (guessing the type from ZIR at declaration time) could not solve anonymous structs
 // (zirTypeInstLazy returns null for an extended struct_decl) -> graceful reject; the two-pass
 // architecture removed that limit.
-z_fn job() u32 {
+zfn job() u32 {
     var s = struct { x: u32, y: u32 }{ .x = 5, .y = 3 };
     const v = s.x;
     s.x = 9;

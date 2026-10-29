@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // comptime constant local across a suspend: a comptime value occupies no frame slot and has no
 // snapshot problem; expect 5.
-z_fn job() u32 {
+zfn job() u32 {
     const val: u32 = comptime 5;
     _ = @yield();
     const result = val;

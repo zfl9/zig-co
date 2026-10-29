@@ -55,14 +55,14 @@ expect_red() {
 
 # 1. audit-borrows: a bound .get() result.
 prepare borrow
-cp "$ROOT/work/zig-src/src/z_lower.zig" "$T/borrow/z_lower.zig"
-printf '\nconst stolen_handle = body_handle.get();\n' >>"$T/borrow/z_lower.zig"
-expect_red borrow 'bound_get CHECK' python3 "$TOOLS/audit-borrows.py" "$T/borrow/z_lower.zig"
+cp "$ROOT/work/zig-src/src/z_lowering.zig" "$T/borrow/z_lowering.zig"
+printf '\nconst stolen_handle = body_handle.get();\n' >>"$T/borrow/z_lowering.zig"
+expect_red borrow 'bound_get CHECK' python3 "$TOOLS/audit-borrows.py" "$T/borrow/z_lowering.zig"
 
 # 2. air-data lockstep: one override row names a member the write does not use.
 prepare airdata
-cp "$ROOT/work/zig-src/src/z_lower.zig" "$T/airdata/z_lower.zig"
-python3 - "$T/airdata/z_lower.zig" <<'PY'
+cp "$ROOT/work/zig-src/src/z_lowering.zig" "$T/airdata/z_lowering.zig"
+python3 - "$T/airdata/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = '.{ .tag = .alloc, .member = "ty" },'
@@ -70,12 +70,12 @@ assert t.count(old) == 1
 p.write_text(t.replace(old, '.{ .tag = .alloc, .member = "bin_op" },', 1))
 PY
 expect_red airdata 'override says' python3 "$TOOLS/check-air-data-lockstep.py" \
-    "$T/airdata/z_lower.zig" "$ROOT/work/zig-src/src/Air.zig"
+    "$T/airdata/z_lowering.zig" "$ROOT/work/zig-src/src/Air.zig"
 
 # 3. walk lockstep: the walk reads a member liveness does not.
 prepare walk
-cp "$ROOT/work/zig-src/src/z_lower.zig" "$T/walk/z_lower.zig"
-python3 - "$T/walk/z_lower.zig" <<'PY'
+cp "$ROOT/work/zig-src/src/z_lowering.zig" "$T/walk/z_lowering.zig"
+python3 - "$T/walk/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = ".atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),"
@@ -84,12 +84,12 @@ new = ".atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].re
 p.write_text(t.replace(old, new, 1))
 PY
 expect_red walk 'liveness (member|reads)' python3 "$TOOLS/check-walk-lockstep.py" \
-    "$T/walk/z_lower.zig" "$ROOT/work/zig-src/src/Air.zig" "$ROOT/work/zig-src/src/Air/Liveness.zig"
+    "$T/walk/z_lowering.zig" "$ROOT/work/zig-src/src/Air.zig" "$ROOT/work/zig-src/src/Air/Liveness.zig"
 
 # 4. body containers: a container dropped from the fallback refusal list.
 prepare body
-cp "$ROOT/work/zig-src/src/z_lower.zig" "$T/body/z_lower.zig"
-python3 - "$T/body/z_lower.zig" <<'PY'
+cp "$ROOT/work/zig-src/src/z_lowering.zig" "$T/body/z_lowering.zig"
+python3 - "$T/body/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "    .switch_br, .loop_switch_br, .dbg_inline_block,\n};"
@@ -97,12 +97,12 @@ assert t.count(old) == 1
 p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,\n};", 1))
 PY
 expect_red body 'container_tags is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
-    --file "$T/body/z_lower.zig"
+    --file "$T/body/z_lowering.zig"
 
 # 5. tag placement: a tag declared non-register with no arm of its own.
 prepare tagplace
-cp "$ROOT/work/zig-src/src/z_lower.zig" "$T/tagplace/z_lower.zig"
-python3 - "$T/tagplace/z_lower.zig" <<'PY'
+cp "$ROOT/work/zig-src/src/z_lowering.zig" "$T/tagplace/z_lowering.zig"
+python3 - "$T/tagplace/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "const non_register_tags = [_]Air.Inst.Tag{\n"
@@ -110,7 +110,7 @@ assert t.count(old) == 1
 p.write_text(t.replace(old, old + "    .breakpoint,\n", 1))
 PY
 expect_red tagplace 'non_register_tags members with no arm' python3 "$TOOLS/check-tag-placement.py" \
-    --file "$T/tagplace/z_lower.zig"
+    --file "$T/tagplace/z_lowering.zig"
 
 # 6. ZIR data lockstep: a FieldEnum member removed.
 prepare zir
@@ -157,7 +157,7 @@ prepare docref
 mkdir -p "$T/docref/docs" "$T/docref/work/zig-src/src" "$T/docref/work/zig-src/lib/std"
 : >"$T/docref/docs/design.md"
 : >"$T/docref/work/zig-src/lib/std/ztask.zig"
-printf 'pub const zLowerFnBody = 1;\n' >"$T/docref/work/zig-src/src/z_lower.zig"
+printf 'pub const zLowerFnBody = 1;\n' >"$T/docref/work/zig-src/src/z_lowering.zig"
 printf '// see docs/design.md for the rule\npub const x = 1;\n' >"$T/docref/work/zig-src/src/planted.zig"
 expect_red docref 'doc reference in source' python3 "$TOOLS/check-source-doc-refs.py" --root "$T/docref"
 

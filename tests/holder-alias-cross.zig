@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn comp() u32 {
+zfn comp() u32 {
     var x: u32 = 5;
     const holder: *u32 = &x;
     _ = @yield();

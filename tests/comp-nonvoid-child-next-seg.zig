@@ -1,4 +1,4 @@
-// A non-void R z_call child actor (result used in the immediately following segment): comp calls
+// A non-void R zcall child actor (result used in the immediately following segment): comp calls
 // leafR() u32; the zres slot
 // stores the result and loads it after done for the tail segment's v+100. Verifies the zres slot
 // plus the pseudo-instruction->load remap.
@@ -12,16 +12,16 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-z_fn leafR() u32 {
+zfn leafR() u32 {
     g = g + 1;
     _ = @yield();
     g = g + 10;
     return g; // a non-void R leaf is already supported (l2b-r-done)
 }
 
-z_fn comp() u32 {
+zfn comp() u32 {
     // non-void child actor: the result is used in the immediately following segment (the tail)
-    const v = z_call leafR();
+    const v = zcall leafR();
     return v + 100;
 }
 

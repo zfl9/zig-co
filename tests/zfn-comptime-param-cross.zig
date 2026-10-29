@@ -1,4 +1,4 @@
-// comptime value parameters on a z_fn -- @spawn fixes them into the instance at creation time
+// comptime value parameters on a zfn -- @spawn fixes them into the instance at creation time
 // (comptime_args; no frame slot, no slot ordering); @resume re-entry does not need the comptime
 // parameter again (re-entry goes through the instance func, where the parameter is already frozen
 // as a constant).
@@ -9,13 +9,13 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn rep(comptime times: u32, seed: u32) u32 {
+zfn rep(comptime times: u32, seed: u32) u32 {
     _ = @yield();
     if (times > 1) return seed * times;
     return seed;
 }
 
-z_fn mixed(comptime T: type, comptime base: T, v: u32) u32 {
+zfn mixed(comptime T: type, comptime base: T, v: u32) u32 {
     _ = @yield();
     return base + v;
 }

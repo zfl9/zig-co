@@ -10,7 +10,7 @@ const N = struct {
     tag: u32,
     peer: ?*N = null,
 };
-z_fn job() u32 {
+zfn job() u32 {
     var a = N{ .tag = 10 };
     var b = N{ .tag = 20 };
     a.peer = &b;

@@ -3,18 +3,18 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     var acc: u32 = 0;
     var i: u32 = 0;
     outer: while (i < 3) : (i += 1) {
         var j: u32 = 0;
         while (j < 2) : (j += 1) {
             if (i == 1 and j == 0) continue :outer;
-            acc += z_call leaf(i * 10 + j);
+            acc += zcall leaf(i * 10 + j);
         }
     }
     return acc;

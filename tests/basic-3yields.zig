@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // 3 suspend points plus a parameter plus a return value plus loop driving
-z_fn worker(times: u32) u32 {
+zfn worker(times: u32) u32 {
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < times) : (i += 1) {

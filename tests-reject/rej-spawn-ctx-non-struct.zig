@@ -5,7 +5,7 @@
 const std = @import("std");
 pub const ZTaskContext = u32;
 
-z_fn idle() u32 {
+zfn idle() u32 {
     _ = @yield();
     return 0;
 }

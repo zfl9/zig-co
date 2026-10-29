@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // @yield inside a loop (multi-round suspends)
-z_fn counter() u32 {
+zfn counter() u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         _ = @yield();

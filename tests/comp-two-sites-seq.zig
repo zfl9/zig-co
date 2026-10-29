@@ -1,4 +1,4 @@
-// A multi-segment compositor: comp calls z_call leafA / leafB in order, each yielding.
+// A multi-segment compositor: comp calls zcall leafA / leafB in order, each yielding.
 // Observable: after main's first resume A is done and B starts (global g goes 1 -> 2); a second
 // resume finishes everything.
 // Expect: link succeeds, RUN=0.
@@ -10,19 +10,19 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-z_fn leafA() void {
+zfn leafA() void {
     g = 1;
     _ = @yield();
 }
 
-z_fn leafB() void {
+zfn leafB() void {
     g = 2;
     _ = @yield();
 }
 
-z_fn comp() void {
-    z_call leafA();
-    z_call leafB();
+zfn comp() void {
+    zcall leafA();
+    zcall leafB();
 }
 
 pub fn main() !void {

@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // History: before the fix the trunc chain neither promoted nor blocked it -> segment 1 replay read the
 // already-written big=0
 // (a silent wrong value) and could even crash during collection; the snapshot is correct after the fix.
-z_fn job() u32 {
+zfn job() u32 {
     var big: u64 = 0x1_0000_0009;
     const v: u32 = @truncate(big);
     big = 0;

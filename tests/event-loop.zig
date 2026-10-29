@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = Ev;
 };
 
-z_fn loop() u32 {
+zfn loop() u32 {
     var n: u32 = 0;
     while (true) {
         switch (@yield()) {

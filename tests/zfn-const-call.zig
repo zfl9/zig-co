@@ -1,6 +1,6 @@
 // Combined: the replacement for a comptime parameter -- a runtime parameter plus a call-site
 // compile-time constant.
-// A `comptime times` parameter on a z_fn is rejected at declaration time (generic re-entry
+// A `comptime times` parameter on a zfn is rejected at declaration time (generic re-entry
 // restriction), so this uses an ordinary runtime
 // parameter with a constant (such as 3) passed at the call site; the actor uses the value across a
 // suspend -- covering the "constant call" path.
@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn rep(seed: u32) u32 {
+zfn rep(seed: u32) u32 {
     _ = @yield();
     return seed * 3; // 3: a compile-time constant; seed: passed in at the call site (5)
 }

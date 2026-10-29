@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn idle() u32 {
+zfn idle() u32 {
     _ = @yield();
     return 0;
 }

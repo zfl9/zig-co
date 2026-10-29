@@ -1,4 +1,4 @@
-// A `switch` whose operand is a `z_call` void result. Expect: 1.
+// A `switch` whose operand is a `zcall` void result. Expect: 1.
 // The switch has only an else arm, so no value comparison is needed; the call result is still a
 // pseudo-instruction, and emitSwitch currently rejects every call-site operand by name.
 const std = @import("std");
@@ -8,12 +8,12 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn child() void {
+zfn child() void {
     _ = @yield();
 }
 
-z_fn parent() u32 {
-    switch (z_call child()) {
+zfn parent() u32 {
+    switch (zcall child()) {
         else => return 1,
     }
 }

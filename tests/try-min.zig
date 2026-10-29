@@ -12,7 +12,7 @@ fn fallible(v: u32) !u32 {
     if (v == 0) return error.Zero;
     return v * 2;
 }
-z_fn leaf(v: u32) error{Zero}!void {
+zfn leaf(v: u32) error{Zero}!void {
     const a = try fallible(v);
     _ = @yield();
     g = a;

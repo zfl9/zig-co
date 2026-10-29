@@ -1,4 +1,4 @@
-// A zero-sized z_call result with two consumers. Expect: 2. The delivery ladder has no frame slot
+// A zero-sized zcall result with two consumers. Expect: 2. The delivery ladder has no frame slot
 // for a result with no runtime bits, so both plain-call uses must still see a defined value.
 const std = @import("std");
 
@@ -13,13 +13,13 @@ fn take(_: Empty) u32 {
     return 1;
 }
 
-z_fn child() Empty {
+zfn child() Empty {
     _ = @yield();
     return .{};
 }
 
-z_fn parent() u32 {
-    const e = z_call child();
+zfn parent() u32 {
+    const e = zcall child();
     return take(e) + take(e);
 }
 

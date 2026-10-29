@@ -6,12 +6,12 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn good(n: u32) anyerror!u32 {
+zfn good(n: u32) anyerror!u32 {
     _ = @yield();
     return n * 10;
 }
 
-z_fn bad(n: u32) anyerror!u32 {
+zfn bad(n: u32) anyerror!u32 {
     _ = @yield();
     if (n == 0) return error.Boom;
     return n;

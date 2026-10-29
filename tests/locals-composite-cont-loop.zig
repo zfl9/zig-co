@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 // restoration (zRestoreLocalScope dropped
 // slot_idx) -> the boundary reload read from l0 (arr) -> a "[4]u32 vs comptime_int" type drift.
 // Fix: the zBlockHasEscapingBreak exemption plus carrying slot_idx throughout snapshot and restore
-z_fn worker() u32 {
+zfn worker() u32 {
     var arr: [4]u32 = .{ 0, 0, 0, 0 };
     var i: u32 = 0;
     while (i < 3) : (i += 1) {

@@ -14,7 +14,7 @@ var sink: u32 = 0;
 
 const sites = 64;
 
-z_fn wide(seed: u32) u32 {
+zfn wide(seed: u32) u32 {
     var acc: u32 = seed;
     inline for (0..sites) |i| {
         _ = @yield();

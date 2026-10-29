@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const U = union(enum) { a: u32, b: f32 };
-z_fn job(u: U) u32 {
+zfn job(u: U) u32 {
     const v = switch (u) {
         .a => |x| x,
         .b => 0,

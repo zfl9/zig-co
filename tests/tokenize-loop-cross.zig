@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // A std.mem.tokenizeAny loop with one @yield per token (an iterator across segments xN).
 // Expect: 42 (4*10+2).
 
-z_fn job() u32 {
+zfn job() u32 {
     const text = "  a b  c d ";
     var it = std.mem.tokenizeAny(u8, text, " ");
     var n: u32 = 0;

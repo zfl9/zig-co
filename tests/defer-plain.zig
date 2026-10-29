@@ -1,4 +1,4 @@
-// Boundary survey bnd-defer-plain: defer with no suspend inside (pure cleanup) coexisting with z_call.
+// Boundary survey bnd-defer-plain: defer with no suspend inside (pure cleanup) coexisting with zcall.
 // Conclusion (2026-09-05 run): PASS -- the defer inlined-exit path coexists with flatten chunks,
 // done payload == 1 and g == 10001 (the defer ran; hand-computed value confirmed by the run).
 // Target (keep-body): PASS, RUN=0 (done payload == 1 and g == 10001; the defer must run).
@@ -9,15 +9,15 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp() u32 {
+zfn comp() u32 {
     defer {
         g += 10000;
     }
-    z_call leaf(1);
+    zcall leaf(1);
     return g; // 1; g==10001 after the defer
 }
 pub fn main() !void {

@@ -1,4 +1,4 @@
-// error: z_fn must use auto calling convention
+// error: zfn must use auto calling convention
 // An explicit callconv would replace the hidden actor parameter tail, and Sema/pass interpret
 // those three trailing pointers by position.
 const std = @import("std");
@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(v: u32) callconv(.C) u32 {
+zfn leaf(v: u32) callconv(.C) u32 {
     _ = @yield();
     return v;
 }

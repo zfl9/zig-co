@@ -15,7 +15,7 @@ pub const ZTaskContext = struct {
     }
 };
 
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return @task().ctx.first;
 }

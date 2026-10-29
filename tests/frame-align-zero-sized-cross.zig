@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // the frame layout has to honor the declared alignment for its position; a layout that skipped
 // zero-bit fields before reading their alignment would under-size the frame and misplace every
 // field after it (the LLVM struct already pads). Expect: 0x33333336.
-z_fn job() u32 {
+zfn job() u32 {
     var a: u32 = 0x11111111;
     var z: [0]u8 align(64) = .{};
     var b: u32 = 0x22222222;

@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // Evidence chain: the method call c.get() has the AstGen tag field_call
 // (not .call) -- scanZCallPromotions collection, plainCallRetTy inference and replay short-circuiting
 // (zReplayPromotedCall) were all written for .call -> method calls never entered pcalls -> promotion
-// was absent -> the guard rejected -> z_fn body analysis failed -> a half-built NAV entered linking
+// was absent -> the guard rejected -> zfn body analysis failed -> a half-built NAV entered linking
 // -> an empty-name symbol
 // symtab assert crash. The fix is the three-part set:
 //   - scanZCallPromotions collects .field_call (auto/never_tail/always_inline)
@@ -30,7 +30,7 @@ const Counter = struct {
     }
 };
 
-z_fn job() u32 {
+zfn job() u32 {
     var c = Counter{ .n = 5 };
     const v = c.get();
     c.inc();

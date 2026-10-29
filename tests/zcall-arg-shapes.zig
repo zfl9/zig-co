@@ -1,4 +1,4 @@
-// A z_call argument is an ordinary expression: the comment in net-timeout-cancel claimed it had to
+// A zcall argument is an ordinary expression: the comment in net-timeout-cancel claimed it had to
 // be a simple one, which the pass does not bear out. A binary expression, a nested plain call and a
 // pre-bound local all go through, and the result is the sum of what each leaf returned.
 const std = @import("std");
@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
@@ -17,11 +17,11 @@ fn double(v: u32) u32 {
     return v * 2;
 }
 
-z_fn caller(seed: u32) u32 {
-    const a = z_call leaf(seed + 1);
-    const b = z_call leaf(double(seed));
+zfn caller(seed: u32) u32 {
+    const a = zcall leaf(seed + 1);
+    const b = zcall leaf(double(seed));
     const bound: u32 = seed * 3;
-    const c = z_call leaf(bound);
+    const c = zcall leaf(bound);
     return a + b + c;
 }
 

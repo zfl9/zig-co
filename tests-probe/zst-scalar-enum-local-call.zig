@@ -13,7 +13,7 @@ fn take(_: One) u32 {
     return 1;
 }
 
-z_fn actor(flag: bool) u32 {
+zfn actor(flag: bool) u32 {
     var e: One = .only;
     if (flag) e = .only;
     _ = @yield();

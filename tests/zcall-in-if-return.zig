@@ -3,14 +3,14 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Minimal: a const z_call inside an if branch with a direct return in the branch
-z_fn leaf(v: u32) u32 {
+// Minimal: a const zcall inside an if branch with a direct return in the branch
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 10;
 }
-z_fn worker(flag: bool) u32 {
+zfn worker(flag: bool) u32 {
     if (flag) {
-        const a = z_call leaf(1);
+        const a = zcall leaf(1);
         return a;
     }
     return 0;

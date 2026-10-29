@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-z_fn leaf() void {
+zfn leaf() void {
     g = 1;
     _ = @yield();
     g = 2;

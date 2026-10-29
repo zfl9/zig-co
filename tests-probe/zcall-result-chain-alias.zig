@@ -1,4 +1,4 @@
-// Direct-return z_call chain: leaf -> middle -> outer, all "return z_call ...". The value is a
+// Direct-return zcall chain: leaf -> middle -> outer, all "return zcall ...". The value is a
 // runtime-bit type, so direct delivery should thread the same result location through every
 // layer and end at the spawned task's state.done payload. Expect the marker value unchanged.
 const std = @import("std");
@@ -10,17 +10,17 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return marker;
 }
 
-z_fn middle() u32 {
-    return z_call leaf();
+zfn middle() u32 {
+    return zcall leaf();
 }
 
-z_fn outer() u32 {
-    return z_call middle();
+zfn outer() u32 {
+    return zcall middle();
 }
 
 pub fn main() !void {

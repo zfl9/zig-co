@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // because a block
 // with no suspend subtree was registered as a cross-segment dependency and the boundary replay left
 // the label chain (fixed by zBlockHasEscapingBreak)
-z_fn worker() u32 {
+zfn worker() u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         i += 0;

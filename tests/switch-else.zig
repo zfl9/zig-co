@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(k: u32) u32 {
+zfn leaf(k: u32) u32 {
     switch (k) {
         1 => {
             g = 10;

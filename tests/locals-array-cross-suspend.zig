@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // promotes the frame slot)
 // [4]u32 = array_type(4, constant u32) -- len and elem are all constants, so the lazy resolution
 // succeeds -> frame slot
-z_fn worker() u32 {
+zfn worker() u32 {
     var arr: [4]u32 = .{ 0, 0, 0, 0 };
     arr[0] = 1;
     _ = @yield();

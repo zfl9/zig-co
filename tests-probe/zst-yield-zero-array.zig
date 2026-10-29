@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = [0]u8;
 };
 
-z_fn actor() u32 {
+zfn actor() u32 {
     const a = @yield();
     return 23 + @as(u32, @intCast(a.len));
 }

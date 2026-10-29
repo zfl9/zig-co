@@ -130,12 +130,12 @@ fn expr(zg: *ZonGen, node: Ast.Node.Index, dest_node: Zoir.Node.Index) Allocator
         .asm_output => unreachable,
         .asm_input => unreachable,
         .for_range => unreachable,
-        // z-pass: z_call is not in the ZON data subset. Reported instead of `unreachable`: the
+        // z-dialect: zcall is not in the ZON data subset. Reported instead of `unreachable`: the
         // parser does not enforce the subset (`parseZon`'s own TODO says so), so a hand-written
         // .zon can carry one, and a compile error is what the compiler that reads it should print.
-        // `z_fn` needs no arm of its own -- the `fn_proto` family above already refuses every
+        // `zfn` needs no arm of its own -- the `fn_proto` family above already refuses every
         // function type.
-        .@"z_call" => try zg.addErrorNode(node, "keyword 'z_call' is not allowed in ZON", .{}),
+        .@"z_call" => try zg.addErrorNode(node, "keyword 'zcall' is not allowed in ZON", .{}),
         .assign => unreachable,
         .assign_destructure => unreachable,
         .assign_shl => unreachable,

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // An empty struct value returned across a suspend (a zero-sized type).
 // Expect: the equality assertion passes.
 const Emp = struct {};
-z_fn job() Emp {
+zfn job() Emp {
     const e: Emp = .{};
     _ = @yield();
     return e;

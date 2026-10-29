@@ -1,4 +1,4 @@
-// error: @task outside z_fn
+// error: @task outside zfn
 const std = @import("std");
 fn plain() void {
     _ = @task();

@@ -1,4 +1,4 @@
-// ArrayList as a z_fn parameter (passed by value, built in main) across a suspend --
+// ArrayList as a zfn parameter (passed by value, built in main) across a suspend --
 // sum=60.
 
 const std = @import("std");
@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn sum_list(list: std.ArrayList(u32)) u32 {
+zfn sum_list(list: std.ArrayList(u32)) u32 {
     _ = @yield();
     var total: u32 = 0;
     for (list.items) |v| total += v;

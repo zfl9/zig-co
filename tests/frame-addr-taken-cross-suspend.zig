@@ -17,28 +17,28 @@ fn id(p: *u32) *u32 {
     return p;
 }
 
-z_fn bare_ptr() u32 {
+zfn bare_ptr() u32 {
     var v: u32 = 5;
     const p: *u32 = &v;
     _ = @yield();
     return p.* + 1;
 }
 
-z_fn global_holder() u32 {
+zfn global_holder() u32 {
     var v: u32 = 5;
     holder = &v;
     _ = @yield();
     return holder.?.* + 1;
 }
 
-z_fn call_arg() u32 {
+zfn call_arg() u32 {
     var v: u32 = 5;
     const p = id(&v);
     _ = @yield();
     return p.* + 1;
 }
 
-z_fn int_launder() u32 {
+zfn int_launder() u32 {
     var v: u32 = 5;
     const i = @intFromPtr(&v);
     _ = @yield();

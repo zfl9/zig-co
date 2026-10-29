@@ -1,4 +1,4 @@
-// 1b-5a lead case, minimal while(true): a single z_call directly in the loop body plus an
+// 1b-5a lead case, minimal while(true): a single zcall directly in the loop body plus an
 // iteration-cap early exit (k framing already proven).
 // Expect: PASS (k=2: on entry it runs two z_calls straight through (yield x2) then done, g==2).
 const std = @import("std");
@@ -8,15 +8,15 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp() void {
+zfn comp() void {
     var k: u32 = 0;
     while (true) {
         if (k >= 2) break;
-        z_call leaf(1);
+        zcall leaf(1);
         k += 1;
     }
 }

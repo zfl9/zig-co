@@ -1,7 +1,7 @@
 // Expect: Sema passes (*@Task() annotation plus all switch branches) -> TODO (LLVM).
 const std = @import("std");
 
-z_fn leaf() void {
+zfn leaf() void {
     @yield();
 }
 

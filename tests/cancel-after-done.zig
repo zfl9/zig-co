@@ -10,17 +10,17 @@ pub const ZTaskContext = struct {
 // it cancels something that just completed. Assertion: the cancel neither aborts nor moves the state
 // (still `.done`) nor sets the cancel flag, and the actor's defer ran exactly once on its normal road.
 //
-// Shape note: the driver carries one @yield because a z_fn is defined by containing @yield or z_call
+// Shape note: the driver carries one @yield because a zfn is defined by containing @yield or zcall
 // (spec, primitives section). @spawn/@resume are ordinary primitives usable anywhere, but being a
-// spawn target requires being a z_fn, so an actor cannot exist without a suspension primitive of its
+// spawn target requires being a zfn, so an actor cannot exist without a suspension primitive of its
 // own; the two parks it does perform belong to the child it drives.
 var g_defer: u32 = 0;
 var g_tail: u32 = 0;
-z_fn child() error{OutOfMemory}!u32 {
+zfn child() error{OutOfMemory}!u32 {
     _ = @yield();
     return 7;
 }
-z_fn driver(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
+zfn driver(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
     defer g_defer += 1;
     _ = @yield();
     const sub = try @spawn(gpa, child, .{});

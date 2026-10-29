@@ -9,18 +9,18 @@ pub const ZTaskContext = struct {
 // the defers it had entered. Pinned (2026-09-17): both defers run once, terminal state `.canceled`.
 var g_o: u32 = 0;
 var g_m: u32 = 0;
-z_fn leaf() error{No}!u32 {
+zfn leaf() error{No}!u32 {
     _ = @yield();
     return 7;
 }
-z_fn middle() error{No}!u32 {
+zfn middle() error{No}!u32 {
     defer g_m += 1;
-    const r = try z_call leaf();
+    const r = try zcall leaf();
     return r + 1;
 }
-z_fn outer() error{No}!u32 {
+zfn outer() error{No}!u32 {
     defer g_o += 1;
-    const r = try z_call middle();
+    const r = try zcall middle();
     return r + 100;
 }
 pub fn main() !void {

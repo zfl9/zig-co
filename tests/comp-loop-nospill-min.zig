@@ -1,4 +1,4 @@
-// 1b-5a lead case, minimal spill-free loop: a single z_call inside a while, no var across the
+// 1b-5a lead case, minimal spill-free loop: a single zcall inside a while, no var across the
 // suspend (global g counts).
 // Expect: PASS (n=2: done after two yields, g==2).
 const std = @import("std");
@@ -8,14 +8,14 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp(n: u32) void {
+zfn comp(n: u32) void {
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        z_call leaf(1);
+        zcall leaf(1);
     }
 }
 pub fn main() !void {

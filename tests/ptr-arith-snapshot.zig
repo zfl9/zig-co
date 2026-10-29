@@ -16,7 +16,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn job() u32 {
+zfn job() u32 {
     var arr = [_]u32{ 5, 6, 7, 8 };
     const p: [*]u32 = &arr;
     const v = p[2];

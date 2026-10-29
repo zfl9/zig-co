@@ -15,7 +15,7 @@ pub const ZTaskContext = struct {
 // V69 silently produced 9009; V70 the dep guard took the Full form (drilling to the root of the
 // intcast value-transform chain)
 // plus user-write reverse tagging, precisely rejecting the small=9 crossing window.
-z_fn job() u32 {
+zfn job() u32 {
     var small: u8 = 5;
     const v = @as(u32, small);
     small = 9;

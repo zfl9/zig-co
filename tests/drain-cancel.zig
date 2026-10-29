@@ -7,29 +7,29 @@ pub const ZTaskContext = struct {
 // spawned before its suspension. The pseudo-instruction search now reaches drains, so that copy
 // expands and the expansion writes the drained member list back through the site's
 // `zcu.z_drain_ranges` entry. Before that the leftover pseudo rolled the whole function back
-// (`z pass could not lower z_call: body-walk-tag`, debug
+// (`z pass could not lower zcall: body-walk-tag`, debug
 // `decline step=body-walk-tag tag=z_cancel`).
 //
 // The drain runs on the cancel arm and reads the task local across the suspension; it observes the
 // flag it just set, which is the cooperative contract (`@cancel` sets it, the leaf senses it).
 var g_canceled: u32 = 0;
 var g_saw_canceling: u32 = 0;
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }
-z_fn helper(v: u32) u32 {
+zfn helper(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
-z_fn worker(v: u32) u32 {
+zfn worker(v: u32) u32 {
     const h = @spawn(std.heap.page_allocator, helper, .{v}) catch return 0;
     defer {
         @cancel(h, .{});
         g_canceled += 1;
         if (h.canceling) g_saw_canceling += 1;
     }
-    const r = z_call leaf(v);
+    const r = zcall leaf(v);
     return r;
 }
 pub fn main() !void {

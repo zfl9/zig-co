@@ -14,7 +14,7 @@ fn take(_: Empty) u32 {
     return 1;
 }
 
-z_fn actor(flag: bool) u32 {
+zfn actor(flag: bool) u32 {
     const e = if (flag) Empty{} else Empty{};
     _ = @yield();
     return take(e);

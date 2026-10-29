@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 
 const Empty = struct {};
 
-z_fn headEmpty(e: Empty, x: u32) u32 {
+zfn headEmpty(e: Empty, x: u32) u32 {
     _ = @yield();
     _ = e;
     return x + 1;

@@ -1,5 +1,5 @@
-// Deeply nested non-void R: outer comp u32 -> z_call inner comp u32 (inner itself contains a z_call).
-// inner: returns 7 after z_call leafA(); outer: r=z_call inner() used across one z_call into the
+// Deeply nested non-void R: outer comp u32 -> zcall inner comp u32 (inner itself contains a zcall).
+// inner: returns 7 after zcall leafA(); outer: r=zcall inner() used across one zcall into the
 // tail segment.
 // g trace: leafA head 1 -> tail 11; leafB(100) head 111 -> tail 1111; done = 7+1111=1118.
 // Expect: link succeeds, RUN=0 (done payload == 1118).
@@ -10,23 +10,23 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leafA() void {
+zfn leafA() void {
     g = g + 1;
     _ = @yield();
     g = g + 10;
 }
-z_fn leafB(v: u32) void {
+zfn leafB(v: u32) void {
     g = g + v;
     _ = @yield();
     g = g + 1000;
 }
-z_fn inner() u32 {
-    z_call leafA(); // g: 1 -> 11
+zfn inner() u32 {
+    zcall leafA(); // g: 1 -> 11
     return 7;
 }
-z_fn comp() u32 {
-    const r = z_call inner(); // r=7; crosses one z_call into the tail segment (spill)
-    z_call leafB(100); // g: 111 -> 1111
+zfn comp() u32 {
+    const r = zcall inner(); // r=7; crosses one zcall into the tail segment (spill)
+    zcall leafB(100); // g: 111 -> 1111
     return r + g; // 7+1111=1118
 }
 pub fn main() !void {

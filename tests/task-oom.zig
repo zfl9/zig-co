@@ -23,7 +23,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn counter() u32 {
+zfn counter() u32 {
     _ = @yield();
     return 7;
 }

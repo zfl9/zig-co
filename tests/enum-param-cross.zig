@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // enum value parameter plus a switch constant mapping across a suspend.
 // Expect: 42 (fast -> 2*21).
 const Mode = enum { fast, slow };
-z_fn job(m: Mode) u32 {
+zfn job(m: Mode) u32 {
     const k: u32 = switch (m) {
         .fast => 2,
         .slow => 21,

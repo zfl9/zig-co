@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lint the @spawn contract of a zpass test corpus.
+"""Lint the @spawn contract of a z dialect test corpus.
 
 The spawn contract requires the spawn target's user return type to equal the unit's Result exactly
 (Sema compares interned types, so no coercion is admitted), and the default when a file declares
@@ -70,14 +70,14 @@ def split_args(args: str) -> list[str]:
 
 
 def zfn_returns(src: str) -> dict[str, str]:
-    """Map every in-file z_fn name to its return type text and its generic parameter names.
+    """Map every in-file zfn name to its return type text and its generic parameter names.
 
     A return type that mentions a comptime type parameter (`T`) or an `anytype` parameter
     (`@TypeOf(a + b)`) is only concrete at the spawn site, so a textual comparison cannot
     judge it; those names travel with the entry to keep the check honest.
     """
     returns = {}
-    for match in re.finditer(r"\bz_fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", src):
+    for match in re.finditer(r"\bzfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", src):
         close = param_close(src, match.end() - 1)
         if close < 0:
             continue

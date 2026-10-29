@@ -1,5 +1,5 @@
 const std = @import("std");
-// A generic z_fn over a comptime type parameter with an inferred error set (`!T`).
+// A generic zfn over a comptime type parameter with an inferred error set (`!T`).
 // The runtime instance is machine-typed (ActorRet, exactly like an explicit generic);
 // the per-instance error set is owned by an analysis-only shadow instance resolved
 // through upstream's native path (see Sema.analyzeCall). The spawn Result agrees by
@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const Result = error{}!u32;
     pub const ResumeArg = struct {};
 };
-z_fn worker(comptime T: type, x: T) !T {
+zfn worker(comptime T: type, x: T) !T {
     _ = @yield();
     return x;
 }

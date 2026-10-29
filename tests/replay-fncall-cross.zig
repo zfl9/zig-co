@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 fn g(y: u32) u32 {
     return y * 2;
 }
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 1;
     const v = g(x);
     x = 5;

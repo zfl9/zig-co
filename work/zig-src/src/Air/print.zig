@@ -292,11 +292,11 @@ const Writer = struct {
             .call_never_inline,
             => try w.writeCall(s, inst),
 
-            // z-pass: the z_call pseudo-instruction (ty_pl/Call; no operands, only the R type and
+            // z-dialect: the zcall pseudo-instruction (ty_pl/Call; no operands, only the R type and
             // args_len).
             .@"z_call" => try w.writeZCallPseudo(s, inst),
 
-            // z-pass: residue pseudo-instruction printing. A dump only runs after the pass, so
+            // z-dialect: residue pseudo-instruction printing. A dump only runs after the pass, so
             // reaching here means the body kept one anyway -- the case where analysis already failed
             // and the backstop reports it.
             .z_yield,
@@ -572,7 +572,7 @@ const Writer = struct {
         const pl_op = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = w.air.extraData(Air.Bin, pl_op.payload).data;
 
-        // Upstream select is always a vector (childType is the element type); z-pass emits a scalar
+        // Upstream select is always a vector (childType is the element type); z-dialect emits a scalar
         // select for routing (legal for both Liveness and LLVM, which treat it as scalar), so the
         // printer accepts scalars.
         const sel_ty = w.typeOfIndex(inst);
@@ -794,7 +794,7 @@ const Writer = struct {
         try s.writeAll("]");
     }
 
-    // z-pass: z_label and z_br share one payload (Air.ZLabel and its alias), so one printer
+    // z-dialect: z_label and z_br share one payload (Air.ZLabel and its alias), so one printer
     // covers both.
     fn writeZLabelId(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;

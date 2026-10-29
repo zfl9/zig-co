@@ -1,5 +1,5 @@
 const std = @import("std");
-// A generic z_fn over `anytype` with an inferred error set (`!@TypeOf(x)`): the `try`
+// A generic zfn over `anytype` with an inferred error set (`!@TypeOf(x)`): the `try`
 // inside the actor resolves per instantiation, and the matching u32 instance spawns,
 // suspends, resumes and delivers its value end to end.
 pub const ZTaskContext = struct {
@@ -15,7 +15,7 @@ fn mayFail(x: anytype) !@TypeOf(x) {
         return x;
     }
 }
-z_fn worker(x: anytype) !@TypeOf(x) {
+zfn worker(x: anytype) !@TypeOf(x) {
     const v = try mayFail(x);
     _ = @yield();
     return v;

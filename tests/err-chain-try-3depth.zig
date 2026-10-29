@@ -3,27 +3,27 @@ pub const ZTaskContext = struct {
     pub const Result = E!u32;
     pub const ResumeArg = struct {};
 };
-// Error union try chain across three z_call levels plus suspends
+// Error union try chain across three zcall levels plus suspends
 const E = error{ Bad, Oom };
 
-z_fn leaf(v: u32) E!u32 {
+zfn leaf(v: u32) E!u32 {
     _ = @yield();
     if (v == 0) return error.Bad;
     return v * 2;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn mid(v: u32) E!u32 {
-    const x = try z_call leaf(v);
-    _ = z_call yield_leaf();
+zfn mid(v: u32) E!u32 {
+    const x = try zcall leaf(v);
+    _ = zcall yield_leaf();
     return x + 1;
 }
-z_fn top(v: u32) E!u32 {
-    const x = try z_call mid(v);
+zfn top(v: u32) E!u32 {
+    const x = try zcall mid(v);
     return x + 1;
 }
 

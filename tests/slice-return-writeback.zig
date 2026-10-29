@@ -1,4 +1,4 @@
-// A z_fn returns a slice and writes back to main's buffer (the write control for
+// A zfn returns a slice and writes back to main's buffer (the write control for
 // ret-slice-escape) --
 // fill 99 and return; main verifies.
 
@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn fill_slice(buf: []u32) []u32 {
+zfn fill_slice(buf: []u32) []u32 {
     _ = @yield();
     for (buf) |*b| b.* = 99;
     return buf;

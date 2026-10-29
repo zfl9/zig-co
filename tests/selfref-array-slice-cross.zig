@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const N = struct { val: u32, link: ?*N = null };
-z_fn job() u32 {
+zfn job() u32 {
     var arr = [3]N{ N{ .val = 1 }, N{ .val = 2 }, N{ .val = 3 } };
     arr[0].link = &arr[2];
     arr[2].link = &arr[1];

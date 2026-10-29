@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn actor() u32 {
+zfn actor() u32 {
     var p: Pair = .{ .v = 7 };
     _ = @yield();
     p.z = 0;

@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn f(v: E!Empty) u32 {
+zfn f(v: E!Empty) u32 {
     _ = @yield();
     if (v) |_| {} else |_| {}
     return 26;

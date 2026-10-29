@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // @yield in a loop interleaved with defer: the suspend (jumping to lyield) bypasses the defer; each
 // iteration runs its
 // defer normally on completion (after resume), and the loop exits when done
-z_fn worker() u32 {
+zfn worker() u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         defer std.debug.print("d{d} ", .{i});

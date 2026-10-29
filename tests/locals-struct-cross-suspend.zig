@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Composite-type locals (struct) across a suspend (second stage: decl_val lazy declaration type
 // analysis promotes the frame slot)
 const Pair = struct { a: u32, b: u32 };
-z_fn worker() Pair {
+zfn worker() Pair {
     var p: Pair = .{ .a = 1, .b = 2 };
     p.a += 5;
     _ = @yield();

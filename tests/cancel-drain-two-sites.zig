@@ -18,25 +18,25 @@ var g_third: u32 = 0;
 var g_fourth: u32 = 0;
 var g_after: u32 = 0;
 
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 7;
 }
 
-z_fn worker(a: u32) u32 {
+zfn worker(a: u32) u32 {
     defer {
         if (a == 0) g_first += 1;
     }
-    _ = z_call leaf();
+    _ = zcall leaf();
     {
         defer g_second += 10;
-        _ = z_call leaf();
+        _ = zcall leaf();
         {
             defer g_third += 100;
             defer {
                 if (a == 0) g_fourth += 1000;
             }
-            const r = z_call leaf();
+            const r = zcall leaf();
             defer g_after += 1;
             return r + a;
         }

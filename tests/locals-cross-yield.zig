@@ -3,21 +3,21 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn child() u32 {
+zfn child() u32 {
     _ = @yield();
     return 5;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn parent() u32 {
+zfn parent() u32 {
     var x: u32 = 1; // explicit type -> frame locals slot
-    const a = z_call child();
+    const a = zcall child();
     x += a; // used across a suspend point (a frame slot should work)
-    _ = z_call yield_leaf();
+    _ = zcall yield_leaf();
     return x;
 }
 pub fn main() !void {

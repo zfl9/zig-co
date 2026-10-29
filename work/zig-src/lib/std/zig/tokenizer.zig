@@ -56,8 +56,8 @@ pub const Token = struct {
         .{ "var", .keyword_var },
         .{ "volatile", .keyword_volatile },
         .{ "while", .keyword_while },
-        .{ "z_call", .keyword_z_call },
-        .{ "z_fn", .keyword_z_fn },
+        .{ "zcall", .keyword_zcall },
+        .{ "zfn", .keyword_zfn },
     });
 
     pub fn getKeyword(bytes: []const u8) ?Tag {
@@ -184,8 +184,8 @@ pub const Token = struct {
         keyword_var,
         keyword_volatile,
         keyword_while,
-        keyword_z_call,
-        keyword_z_fn,
+        keyword_zcall,
+        keyword_zfn,
 
         pub fn lexeme(tag: Tag) ?[]const u8 {
             return switch (tag) {
@@ -310,8 +310,8 @@ pub const Token = struct {
                 .keyword_var => "var",
                 .keyword_volatile => "volatile",
                 .keyword_while => "while",
-                .keyword_z_call => "z_call",
-                .keyword_z_fn => "z_fn",
+                .keyword_zcall => "zcall",
+                .keyword_zfn => "zfn",
             };
         }
 

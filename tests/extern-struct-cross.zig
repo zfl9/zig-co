@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // plain struct).
 // Expect: 3005 (3*1000+5).
 const E = extern struct { a: u32, b: u16 };
-z_fn job() u32 {
+zfn job() u32 {
     var e: E = .{ .a = 5, .b = 3 };
     const v = e.b;
     e.b = 9;

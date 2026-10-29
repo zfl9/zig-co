@@ -722,7 +722,7 @@ pub const Inst = struct {
         /// Constructs a vector element-wise from `a` or `b` based on `pred`.
         /// Uses the `pl_op` field with `pred` as operand, and payload `Bin`.
         ///
-        /// z-pass port note: the lowering also emits a **scalar** `select` to route between fewer
+        /// z-dialect port note: the lowering also emits a **scalar** `select` to route between fewer
         /// than two candidates -- a use upstream neither documents nor asserts against. It works
         /// because the backends treat `select` as scalar-or-vector and LLVM has a scalar form, but
         /// the permission is silence, not a contract: if upstream ever legalizes `select` as
@@ -919,9 +919,9 @@ pub const Inst = struct {
         /// Operand is unused and set to Ref.none
         work_group_id,
 
-        // -- z coroutine primitive pseudo-instructions (z-pass; Sema emits, the z_lower pass expands
+        // -- z coroutine primitive pseudo-instructions (z-dialect; Sema emits, the z_lower pass expands
         // and rewrites, must never reach codegen) --
-        /// `z_call callee(args)`: in-frame inline call pseudo-instruction. Uses the `ty_pl` field with
+        /// `zcall callee(args)`: in-frame inline call pseudo-instruction. Uses the `ty_pl` field with
         /// the `Call` payload (args_len = user args + 3 hidden) plus one trailing word: the inner
         /// `.call`'s instruction index (an `Index`, not a `Ref`). Sema cuts that call out of the
         /// block flow, so no body owns it and callee + args stay in its own argument table: the
@@ -1314,7 +1314,7 @@ pub const Call = struct {
     args_len: u32,
 };
 
-/// z-pass `@spawn` pseudo-instruction payload (stored in extra, passed via `ty_pl.payload`):
+/// z-dialect `@spawn` pseudo-instruction payload (stored in extra, passed via `ty_pl.payload`):
 /// the values Sema derived for the site, followed by the trailing `init` arguments. At expansion
 /// the pass turns it into allocator adjudication + head init + the child's first call, and
 /// backfills that call's hidden slots. Result type = `!*@Task()`.
@@ -1329,7 +1329,7 @@ pub const Call = struct {
 pub const ZSpawn = struct {
     /// The allocator value the allocation comes from (the spawn site's allocator argument).
     allocator: Inst.Ref,
-    /// The `z_call` pseudo-instruction around the child's first `.call`. Not that `.call` itself:
+    /// The `zcall` pseudo-instruction around the child's first `.call`. Not that `.call` itself:
     /// the pseudo is what the pass turns into a no-op and what carries the hidden argument slots.
     call_pseudo: Inst.Ref,
     /// The allocation: the `[]u8` the allocator try produced (payload of its error union). The head
@@ -1347,15 +1347,15 @@ pub const ZSpawn = struct {
     /// without the `*@This()` receiver (the pass supplies that one).
     init_args_len: u32,
 };
-/// z-pass `z_label` payload (stored in extra, passed via `ty_pl.payload`). `id` is the
+/// z-dialect `z_label` payload (stored in extra, passed via `ty_pl.payload`). `id` is the
 /// pass-assigned label number (from 0, unique within the function).
 pub const ZLabel = struct {
     id: u32,
 };
-/// z-pass `z_br` payload (a `ZLabel` alias: same label id, one struct means one fewer
+/// z-dialect `z_br` payload (a `ZLabel` alias: same label id, one struct means one fewer
 /// port alignment).
 pub const ZBr = ZLabel;
-/// z-pass `z_cond_br` payload (stored in extra, passed via `pl_op.payload`; operand =
+/// z-dialect `z_cond_br` payload (stored in extra, passed via `pl_op.payload`; operand =
 /// cond). Both fields are label numbers assigned by the pass, the same space `ZLabel.id`
 /// draws from.
 pub const ZCondBr = struct {
@@ -1704,7 +1704,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .z_spawn,
         => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
 
-        // z-pass: z_label pure labeling (void; isomorphic with master `label`).
+        // z-dialect: z_label pure labeling (void; isomorphic with master `label`).
         .z_label => return .void,
 
         .not,
@@ -1761,7 +1761,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
-        // z-pass: static jump terminators (noreturn; the static counterpart of
+        // z-dialect: static jump terminators (noreturn; the static counterpart of
         // upstream br/cond_br).
         .z_br,
         .z_cond_br,
@@ -1806,7 +1806,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
 
         .tag_name, .error_name => return .slice_const_u8_sentinel_0,
 
-        // z-pass: z_call's UserRet explicitly stored in ty (ActorRet is the
+        // z-dialect: zcall's UserRet explicitly stored in ty (ActorRet is the
         // callee's ABI return).
         .@"z_call" => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
@@ -1906,12 +1906,12 @@ pub const NullTerminatedString = enum(u32) {
     }
 };
 
-/// z-pass: whether the tag is a pseudo-instruction the lowering has to expand. A body that keeps one
+/// z-dialect: whether the tag is a pseudo-instruction the lowering has to expand. A body that keeps one
 /// never lowers truthfully -- the pass's reporter counts these, its success-path assert rejects them,
 /// and codegen reports the leftover instead of emitting a call to an actor ABI it cannot see. The
 /// planted `z_label`/`z_br`/`z_cond_br` are not residue: those are what the pass leaves *for* codegen.
 /// Listed by cause, not in the enum's declaration order: `z_yield` is the primitive suspension, a
-/// `z_call` suspends only because the callee it inlines reaches one, then the spawn and driver
+/// `zcall` suspends only because the callee it inlines reaches one, then the spawn and driver
 /// constructs, then the `@task()` artifacts.
 ///
 /// These two sets are also what the codegen backstops enumerate as `unreachable`, and that is the
@@ -1927,7 +1927,7 @@ pub fn isZResidueTag(tag: Inst.Tag) bool {
     };
 }
 
-/// z-pass: whether the tag is one the lowering leaves behind on purpose, for codegen to lay down.
+/// z-dialect: whether the tag is one the lowering leaves behind on purpose, for codegen to lay down.
 pub fn isZPlantedTag(tag: Inst.Tag) bool {
     return switch (tag) {
         .z_label, .z_br, .z_cond_br => true,
@@ -1935,7 +1935,7 @@ pub fn isZPlantedTag(tag: Inst.Tag) bool {
     };
 }
 
-/// z-pass: whether the body still carries a z tag -- a residue pseudo-instruction or a planted
+/// z-dialect: whether the body still carries a z tag -- a residue pseudo-instruction or a planted
 /// label/branch. `Air.Liveness` treats every one as `unreachable`, so codegen asks this before
 /// deciding whether to analyze a body.
 pub fn hasZTag(air: Air) bool {
@@ -1968,11 +1968,11 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
-        // z-pass: static jumps always lower (BB termination side effect; same group as
+        // z-dialect: static jumps always lower (BB termination side effect; same group as
         // the other jump terminators).
         .z_br,
         .z_cond_br,
-        // z-pass: z_label always lowers (BB boundary side effect; the label introduces the
+        // z-dialect: z_label always lowers (BB boundary side effect; the label introduces the
         // block a static jump targets).
         .z_label,
         .@"try",
@@ -2019,13 +2019,13 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .intcast_safe,
         .int_from_float_safe,
         .int_from_float_optimized_safe,
-        // z-pass: effectful pseudo-instructions always lower (calls/allocs/state changes; the pass
+        // z-dialect: effectful pseudo-instructions always lower (calls/allocs/state changes; the pass
         // expands before Legalize).
         .@"z_call",
         .z_spawn,
         .z_resume,
         .z_cancel,
-        // z-pass: a suspension is a side effect, so an unused `@yield` must not be skipped
+        // z-dialect: a suspension is a side effect, so an unused `@yield` must not be skipped
         // here; if a leftover pseudo-instruction ever leaks past the pass, reaching codegen trips the
         // loud residue backstop instead of being silently dropped.
         .z_yield,
@@ -2174,7 +2174,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .work_item_id,
         .work_group_size,
         .work_group_id,
-        // z-pass: pure-value pseudo-instructions (skipping lowering when unused is fine).
+        // z-dialect: pure-value pseudo-instructions (skipping lowering when unused is fine).
         .z_task,
         => false,
 

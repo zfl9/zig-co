@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // pointer parameter across a suspend: dereferenced after @yield
-z_fn worker(ptr: *u32) u32 {
+zfn worker(ptr: *u32) u32 {
     ptr.* = 10;
     _ = @yield();
     ptr.* += 5;

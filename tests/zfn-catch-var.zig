@@ -8,22 +8,22 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn maybe(id: u32) anyerror!u32 {
+zfn maybe(id: u32) anyerror!u32 {
     _ = @yield();
     if (id > 10) return error.TooBig;
     return id * 2;
 }
 
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn chef(n: u32) u32 {
-    var b: u32 = z_call maybe(n + 100) catch 7;
+zfn chef(n: u32) u32 {
+    var b: u32 = zcall maybe(n + 100) catch 7;
     b *= 1; // var needs one mutation (Zig semantics)
-    _ = z_call yield_leaf();
+    _ = zcall yield_leaf();
     return b;
 }
 

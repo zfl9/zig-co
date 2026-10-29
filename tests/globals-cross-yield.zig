@@ -3,10 +3,10 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// A global variable inside a z_fn across a suspend (common in event loops: global state and log counters)
+// A global variable inside a zfn across a suspend (common in event loops: global state and log counters)
 var g_count: u32 = 0;
 var g_buf: [4]u32 = .{ 1, 2, 3, 4 };
-z_fn worker() u32 {
+zfn worker() u32 {
     g_count += 1;
     g_buf[0] += 10;
     _ = @yield();

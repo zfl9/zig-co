@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
     timer: ?u64 = null,
 };
 
-z_fn root(out: *u32) u32 {
+zfn root(out: *u32) u32 {
     _ = out;
     _ = @yield();
     return 7;

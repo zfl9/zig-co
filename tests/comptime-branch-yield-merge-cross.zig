@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // if (comptime cond) { @yield(); } else { @yield(); } then a merged cross-segment value is used;
 // verifies dispatch and reload for comptime-condition branches (both branches are suspend points,
 // so the merged result needs a frame slot).
-z_fn worker(comptime cond: bool, x: u32) u32 {
+zfn worker(comptime cond: bool, x: u32) u32 {
     var v: u32 = x;
     if (comptime cond) {
         v += 1;

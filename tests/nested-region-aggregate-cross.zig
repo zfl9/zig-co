@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 
 const Pair = struct { a: u32, b: u32 };
 
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 5;
 }
@@ -21,13 +21,13 @@ z_fn leaf() u32 {
 // rather than a word. `pair.b *= 2` keeps the local a real alloc (a never-mutated `var` is an
 // upstream error, and a `const` would test the SSA spill path instead of the promotion path).
 // Expected: PASS with done == 30.
-z_fn worker() u32 {
+zfn worker() u32 {
     var total: u32 = 0;
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         var pair = Pair{ .a = i, .b = i + 1 };
         pair.b *= 2;
-        const v = z_call leaf();
+        const v = zcall leaf();
         total += pair.a + pair.b + v;
     }
     return total;

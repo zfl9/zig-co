@@ -15,7 +15,7 @@ pub const ZTaskContext = struct {
 };
 const E = error{Oops};
 
-z_fn job() E!u32 {
+zfn job() E!u32 {
     var val: E!u32 = 5;
     const v = try val;
     val = 9;

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // @errorName first slice byte plus @intFromError across a suspend.
 // Expect: 65 ('A').
 const E = error{Alpha};
-z_fn job() u32 {
+zfn job() u32 {
     const e: E = error.Alpha;
     const nm = @errorName(e);
     const i = @intFromError(e);

@@ -9,25 +9,25 @@ pub const ZTaskContext = struct {
 // been retired. So instead of relying on that coverage, this file pushes the same family through
 // unnamed shapes: a single arm with no counterpart pseudo-instruction, post-code after the
 // pseudo-instruction, a nested block, a switch arm, two sites in one arm, a loop inside an arm, and
-// a var declared inside an arm. Each has its own z_fn so a rejection names the shape in the
+// a var declared inside an arm. Each has its own zfn so a rejection names the shape in the
 // compiler diagnostics.
-z_fn leaf1(v: u32) u32 {
+zfn leaf1(v: u32) u32 {
     _ = @yield();
     return v * 10;
 }
 // 1. one arm only (the other arm has no site at all)
-z_fn zarm_single(flag: bool) u32 {
+zfn zarm_single(flag: bool) u32 {
     var r: u32 = 5;
     if (flag) {
-        r = z_call leaf1(1);
+        r = zcall leaf1(1);
     }
     return r;
 }
 // 2. arm post-code: a store plus arithmetic after the pseudo-instruction
-z_fn zarm_postcode(flag: bool) u32 {
+zfn zarm_postcode(flag: bool) u32 {
     var r: u32 = 0;
     if (flag) {
-        const t = z_call leaf1(3);
+        const t = zcall leaf1(3);
         r = t + 1;
     } else {
         r = 9;
@@ -35,11 +35,11 @@ z_fn zarm_postcode(flag: bool) u32 {
     return r;
 }
 // 3. the site sits in a block nested inside the arm
-z_fn zarm_nested_block(flag: bool) u32 {
+zfn zarm_nested_block(flag: bool) u32 {
     var r: u32 = 0;
     if (flag) {
         {
-            const t = z_call leaf1(4);
+            const t = zcall leaf1(4);
             r = t;
         }
     } else {
@@ -49,11 +49,11 @@ z_fn zarm_nested_block(flag: bool) u32 {
 }
 // 4. the site sits in a switch arm
 const K = enum { a, b };
-z_fn zarm_switch(k: K) u32 {
+zfn zarm_switch(k: K) u32 {
     var r: u32 = 0;
     switch (k) {
         .a => {
-            r = z_call leaf1(5);
+            r = zcall leaf1(5);
         },
         .b => {
             r = 2;
@@ -62,22 +62,22 @@ z_fn zarm_switch(k: K) u32 {
     return r;
 }
 // 5. two sites in one arm
-z_fn zarm_two_sites(flag: bool) u32 {
+zfn zarm_two_sites(flag: bool) u32 {
     var r: u32 = 0;
     if (flag) {
-        const a = z_call leaf1(1);
-        const b = z_call leaf1(2);
+        const a = zcall leaf1(1);
+        const b = zcall leaf1(2);
         r = a + b;
     }
     return r;
 }
 // 6. a loop inside the arm, with a site in the loop body
-z_fn zarm_loop_in_arm(flag: bool) u32 {
+zfn zarm_loop_in_arm(flag: bool) u32 {
     var r: u32 = 0;
     if (flag) {
         var i: u32 = 0;
         while (i < 2) : (i += 1) {
-            r += z_call leaf1(1);
+            r += zcall leaf1(1);
         }
     } else {
         r = 7;
@@ -85,10 +85,10 @@ z_fn zarm_loop_in_arm(flag: bool) u32 {
     return r;
 }
 // 7. a var declared inside the arm and carried out through an outer var
-z_fn zarm_var_in_arm(flag: bool) u32 {
+zfn zarm_var_in_arm(flag: bool) u32 {
     var r: u32 = 0;
     if (flag) {
-        var t: u32 = z_call leaf1(2);
+        var t: u32 = zcall leaf1(2);
         t += 1;
         r = t;
     } else {

@@ -35,9 +35,9 @@ Historical records that narrate a rename are the one legitimate exception, and t
 explicitly with --except rather than assumed.
 
 Usage:
-    rename-identifiers.py --file src/z_lower.zig --map zIce=ice,zGateFail=gateFail [--dry-run]
-    rename-identifiers.py --file src/z_lower.zig --map slot=first_reason --scope-lines 125:127
-    rename-identifiers.py --file src/z_lower.zig --map state_ptr_idx=state_ptr_inst,state_ptr=state_ptr_inst --allow-merge
+    rename-identifiers.py --file src/z_lowering.zig --map zIce=ice,zGateFail=gateFail [--dry-run]
+    rename-identifiers.py --file src/z_lowering.zig --map slot=first_reason --scope-lines 125:127
+    rename-identifiers.py --file src/z_lowering.zig --map state_ptr_idx=state_ptr_inst,state_ptr=state_ptr_inst --allow-merge
     rename-identifiers.py --verify-sweep zIce,zGateFail [--except docs/sessions/] [--except ref/]
 
 Prints the replacement count per name, or the sweep's verdict; exits 1 on any violation.

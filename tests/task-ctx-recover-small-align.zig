@@ -24,7 +24,7 @@ pub const ZTaskContext = struct {
 
 var actor_ok: bool = false;
 
-z_fn job() u32 {
+zfn job() u32 {
     const t = @task();
     const Task = @TypeOf(t.*);
     // Two routes to the same pointer. The helper takes a `*const` view; the hand-written cast

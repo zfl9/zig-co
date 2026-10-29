@@ -1,6 +1,6 @@
-// Compulsory rewind for a compositor: a z_call after cancel does not run; each level returns
+// Compulsory rewind for a compositor: a zcall after cancel does not run; each level returns
 // .done in turn.
-// comp: z_call leafA() -> z_call leafB(100); first drive yields (g=1), then @cancel.
+// comp: zcall leafA() -> zcall leafB(100); first drive yields (g=1), then @cancel.
 // cancel drive: leafA wakes at its resume point and returns naturally -> the done join sees canceling=true ->
 // straight ret .done (leafB never runs, g stops at 11); end state .canceled.
 // Expect: link succeeds, RUN=0 (g==11 and state==.canceled).
@@ -11,19 +11,19 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leafA() void {
+zfn leafA() void {
     g = g + 1;
     _ = @yield();
     g = g + 10;
 }
-z_fn leafB(v: u32) void {
+zfn leafB(v: u32) void {
     g = g + v;
     _ = @yield();
     g = g + 1000;
 }
-z_fn comp() u32 {
-    z_call leafA(); // g: 1 -> 11 (done then rewind after the cancel drive)
-    z_call leafB(100); // never runs (rewind truncation)
+zfn comp() u32 {
+    zcall leafA(); // g: 1 -> 11 (done then rewind after the cancel drive)
+    zcall leafB(100); // never runs (rewind truncation)
     return 999; // never runs
 }
 pub fn main() !void {

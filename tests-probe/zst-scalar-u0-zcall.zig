@@ -1,4 +1,4 @@
-// A zero-bit integer child result through z_call. Expect: 1.
+// A zero-bit integer child result through zcall. Expect: 1.
 // The child's result pointer is non-void, so the child's return still reaches a store.
 const std = @import("std");
 
@@ -7,13 +7,13 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn child() u0 {
+zfn child() u0 {
     _ = @yield();
     return 0;
 }
 
-z_fn parent() u32 {
-    const x = z_call child();
+zfn parent() u32 {
+    const x = zcall child();
     _ = x;
     return 1;
 }

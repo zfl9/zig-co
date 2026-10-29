@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // recursively and lazily
 // ?u32: optional_type--*const u32: ptr_type--E!u32: error_union_type
 const Err = error{Bad};
-z_fn worker() u32 {
+zfn worker() u32 {
     var grid: [2][3]u32 = .{ .{ 1, 2, 3 }, .{ 4, 5, 6 } };
     const opt: ?u32 = 7;
     const p: *const u32 = &grid[0][2];

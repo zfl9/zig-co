@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 var g_beats: u32 = 0;
 var g_stop: bool = false;
 
-z_fn heartbeat() void {
+zfn heartbeat() void {
     while (!g_stop) {
         g_beats += 1; // send one heartbeat
         _ = @yield();

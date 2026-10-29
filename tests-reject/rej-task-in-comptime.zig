@@ -1,6 +1,6 @@
 // error: @task cannot be used in comptime blocks
 const std = @import("std");
-z_fn leaf() void {
+zfn leaf() void {
     _ = @yield();
     comptime {
         _ = @task();

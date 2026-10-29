@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn fmt_msg(v: u32, name: []const u8) usize {
+zfn fmt_msg(v: u32, name: []const u8) usize {
     var buf: [64]u8 = undefined;
     _ = @yield();
     const n = std.fmt.bufPrint(&buf, "[{d}] {s} status={d}", .{ v, name, v * 2 }) catch return 0;

@@ -4,7 +4,7 @@
 // reported rather than something the missing argument would have caused further in.
 const std = @import("std");
 
-z_fn idle() u32 {
+zfn idle() u32 {
     _ = @yield();
     return 0;
 }

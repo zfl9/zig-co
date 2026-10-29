@@ -7,14 +7,14 @@ pub const ZTaskContext = struct {
 // handed over, which points into the caller's frame. The frame reaches a body as the byte slice
 // spawn_alloc returned, so the callee may not claim more alignment for that destination than a
 // byte, or the store becomes an aligned move that faults on a frame that landed low.
-z_fn make(seed: u32) @Vector(4, u32) {
+zfn make(seed: u32) @Vector(4, u32) {
     _ = @yield();
     return .{ seed, seed + 1, seed + 2, seed + 3 };
 }
-z_fn job() u32 {
+zfn job() u32 {
     // Forces a second frame slot so the vector result slot is not the first thing laid down.
     const pad: u8 = 7;
-    const v = z_call make(pad + 4);
+    const v = zcall make(pad + 4);
     return v[0] * 1000 + v[3];
 }
 pub fn main() !void {

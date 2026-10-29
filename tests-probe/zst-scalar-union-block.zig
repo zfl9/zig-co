@@ -13,7 +13,7 @@ fn take(_: One) u32 {
     return 1;
 }
 
-z_fn actor(flag: bool) u32 {
+zfn actor(flag: bool) u32 {
     var u: One = .only;
     if (flag) u = .only;
     const b = if (flag) u else u;

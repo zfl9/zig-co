@@ -1,4 +1,4 @@
-// The @task() pointer is stable across a nested z_call chain (multi-level cancel checks) --
+// The @task() pointer is stable across a nested zcall chain (multi-level cancel checks) --
 // normal completion yields 8; cancel during the suspend -> terminal .canceled (a task that has the
 // flag set settles .canceled, not .done), reached without corrupting
 // the nested task-pointer chain.
@@ -10,14 +10,14 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
 
-z_fn mid(v: u32) u32 {
-    // nested z_call: while leaf suspends, mid suspends too
-    const r = z_call leaf(v);
+zfn mid(v: u32) u32 {
+    // nested zcall: while leaf suspends, mid suspends too
+    const r = zcall leaf(v);
     // after resuming: @task() should still point at the root frame (mid's root)
     const t = @task();
     if (t.canceling) return 0;
@@ -38,5 +38,5 @@ pub fn main() !void {
     while (rt2.state == .yielded) @resume(rt2, .{});
     // A canceled task settles .canceled even when the actor returns early.
     if (rt2.state != .canceled) return error.BWantCanceled;
-    std.debug.print("ok: @task in nested z_call\n", .{});
+    std.debug.print("ok: @task in nested zcall\n", .{});
 }

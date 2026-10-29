@@ -17,7 +17,7 @@ pub const ZTaskContext = struct {
 // Pointer -> integer -> pointer round trip (@intFromPtr/@ptrFromInt) with a deref across a suspend.
 // Expect: 42.
 
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 42;
     const addr = @intFromPtr(&x);
     const p: *u32 = @ptrFromInt(addr);

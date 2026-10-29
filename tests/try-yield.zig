@@ -1,4 +1,4 @@
-// Boundary survey bnd-try-yield: try/catch (a plain fallible call) coexisting with z_call.
+// Boundary survey bnd-try-yield: try/catch (a plain fallible call) coexisting with zcall.
 // Expect (flatten status quo): REJECT (try/try_cold land in the deny-list, whole-function TODO).
 // Target (keep-body): PASS, RUN=0 (with v=5 done payload == 100, hand-computed, pending run verification).
 const std = @import("std");
@@ -12,13 +12,13 @@ fn fallible(v: u32) !u32 {
     if (v == 0) return error.Zero;
     return v * 10;
 }
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp(v: u32) u32 {
+zfn comp(v: u32) u32 {
     const a = fallible(v) catch 0;
-    z_call leaf(a);
+    zcall leaf(a);
     return a + g; // v=5: a=50, g=50 -> 100
 }
 pub fn main() !void {

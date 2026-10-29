@@ -11,11 +11,11 @@ pub const ZTaskContext = struct {
 // its own spilled locals inside the caller's frame even though it never suspends itself.
 const off = false;
 
-z_fn pruned(g: std.mem.Allocator) u32 {
+zfn pruned(g: std.mem.Allocator) u32 {
     _ = g;
     var n: u32 = 0;
     {
-        // An ordinary defer, not a cancel drain: drains are cloned at z_call sites only, and this
+        // An ordinary defer, not a cancel drain: drains are cloned at zcall sites only, and this
         // body has none.
         defer n += 1;
         if (off) _ = @yield();
@@ -26,8 +26,8 @@ z_fn pruned(g: std.mem.Allocator) u32 {
 
 // A compositor cannot also @yield (the front end bans the mix), so the call is its only z construct
 // and the callee never suspends: the continuation after the call is straight-line code.
-z_fn caller(g: std.mem.Allocator) u32 {
-    const v = z_call pruned(g);
+zfn caller(g: std.mem.Allocator) u32 {
+    const v = zcall pruned(g);
     return v + 0;
 }
 

@@ -42,7 +42,7 @@ pub const ZTaskContext = struct {
 
 var parent_ok: bool = false;
 
-z_fn owned_job() u32 {
+zfn owned_job() u32 {
     const t = @task();
     // Only `&ctx` in hand: the head carries the payload inline, so the outer task pointer is
     // recoverable exactly. This is how code holding just a ctx pointer -- e.g. a callback --
@@ -56,7 +56,7 @@ z_fn owned_job() u32 {
     return 11;
 }
 
-z_fn detached_job() u32 {
+zfn detached_job() u32 {
     _ = @yield();
     return 3;
 }

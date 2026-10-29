@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn root(out: *u32) u32 {
+zfn root(out: *u32) u32 {
     out.* = 99;
     _ = @yield();
     return 7;

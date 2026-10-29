@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
 };
 
-z_fn leaf(n: u32) u32 {
+zfn leaf(n: u32) u32 {
     var i: u32 = 0;
     while (true) {
         if (i >= n) break;

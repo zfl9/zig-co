@@ -40,17 +40,17 @@ const BuiltinFn = std.zig.BuiltinFn;
 const LlvmObject = @import("codegen/llvm.zig").Object;
 const dev = @import("dev.zig");
 // Used only by the test anchor below (production z_lower_fns map removed).
-const z_lower = @import("z_lower.zig");
+const z_lowering = @import("z_lowering.zig");
 const Zoir = std.zig.Zoir;
 
-test "z_lower unit tests are reachable from the test graph" {
-    // Anchor: Zcu is the bridge pulling z_lower into test-unit (its production importer,
+test "z_lowering unit tests are reachable from the test graph" {
+    // Anchor: Zcu is the bridge pulling z_lowering into test-unit (its production importer,
     // PerThread, is not in the test graph). Naming any declaration of the file forces its
     // namespace scan, which is what registers the inline unit tests. A plain (non-`&`) function
     // reference is enough: `&` would emit the body, and a type reference would need a public type
     // the module does not otherwise have. If this anchor is removed, those tests silently drop
     // from the suite with no failure.
-    _ = z_lower.zLowerFnBody;
+    _ = z_lowering.zLowerFnBody;
 }
 const ZonGen = std.zig.ZonGen;
 
@@ -187,7 +187,7 @@ embed_table: std.ArrayHashMapUnmanaged(
 intern_pool: InternPool = .empty,
 
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
-/// z-pass: z_fn frame types (key=func instance; used by spawn expansion and inlined child
+/// z-dialect: zfn frame types (key=func instance; used by spawn expansion and inlined child
 /// frames), published before a body expands its own sites so a spawn cycle can
 /// read the frame of the body it is inside. A caller skips the site when the entry is missing, and
 /// there are only two ways to miss: the callee's pass is still running further up this thread's
@@ -199,27 +199,27 @@ analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// this skip has to become a wait: a missing frame would then be a race, not a ring.
 /// Guarded by comp.mutex.
 z_frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-pass: z_fn user return types (key=func_index; key=owner_nav stores template level).
+/// z-dialect: zfn user return types (key=func_index; key=owner_nav stores template level).
 /// ActorRet is the ABI return; user returns travel the result pointer/state.done - the
 /// side table records UserRet. Guard: comp.mutex, uncontended today (analysis runs every job as
 /// `PerThread.Id.main`); the lock stays for a future parallel queue.
-z_fn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-pass: z_fn task header types (key=func_index; key=owner_nav stores template level;
+zfn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+/// z-dialect: zfn task header types (key=func_index; key=owner_nav stores template level;
 /// isomorphic with the UserRet side table). Hidden task params already erased to *anyopaque;
 /// the pass consults this table when it needs the true layout (state field 2 / union
-/// payload). Guard: comp.mutex, uncontended today (see `z_fn_user_ret_types`).
-z_fn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-pass: cancel-drain AIR ranges, keyed by analyzing func + `z_call`-site AIR ref. Guard:
+/// payload). Guard: comp.mutex, uncontended today (see `zfn_user_ret_types`).
+zfn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+/// z-dialect: cancel-drain AIR ranges, keyed by analyzing func + `zcall`-site AIR ref. Guard:
 /// comp.mutex (the emitter reads it after the body's analysis; uncontended today, see
-/// `z_fn_user_ret_types`).
+/// `zfn_user_ret_types`).
 z_drain_ranges: std.AutoArrayHashMapUnmanaged(ZDrainKey, ZDrainRange) = .empty,
-/// z-pass: the `std.ztask.ActorRet` type (lazily evaluated once, shared by all z_fns).
+/// z-dialect: the `std.ztask.ActorRet` type (lazily evaluated once, shared by all z_fns).
 z_actor_ret_ty: InternPool.Index = .none,
-/// z-pass: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
+/// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
 /// consults it when it refuses a user store to a head field the pass owns. Publication story and the
 /// lock question: see `z_ctx_validated` below.
 z_task_ty: InternPool.Index = .none,
-/// z-pass: the context type whose `init` and `on_finish` signatures Sema has validated
+/// z-dialect: the context type whose `init` and `on_finish` signatures Sema has validated
 /// (`.void_type` when the root declares no `ZTaskContext`). One context governs a compilation
 /// (`getZTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
 /// asserts it before filling in the actor ABI, turning "Sema already checked" into a checked fact
@@ -228,7 +228,7 @@ z_task_ty: InternPool.Index = .none,
 /// (`Compilation.zig`), so no reader runs anywhere else. A parallel analysis queue would have to
 /// re-derive that, not just add a lock, because the three readers are semantic assertions.
 z_ctx_validated: InternPool.Index = .none,
-/// z-pass: set once a context validation has failed and been reported. `getZTaskInfo` re-runs the
+/// z-dialect: set once a context validation has failed and been reported. `getZTaskInfo` re-runs the
 /// hook checks on every call (they are cheap and the sites that call it are independent: a spawn
 /// site, a `@yield`, a `@task()`), so a context mistake would otherwise be reported once per
 /// analyzing body that asked -- the same declaration, the same message, two or more times. The
@@ -236,12 +236,12 @@ z_ctx_validated: InternPool.Index = .none,
 /// protocol for a body whose dependency already failed (they carry the trace, they do not restate
 /// the error). Same single-threaded story as `z_ctx_validated` above.
 z_ctx_validation_failed: bool = false,
-/// z-pass: z_call edges between z_fns (caller instance -> callee instances), recorded by
-/// Sema. The frame the pass builds embeds the frames of every z_call target, so a cycle
+/// z-dialect: zcall edges between z_fns (caller instance -> callee instances), recorded by
+/// Sema. The frame the pass builds embeds the frames of every zcall target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes
 /// a cycle is where the dedicated diagnostic is reported, backstopped by the pass, which
-/// can only decline silently. Guard: comp.mutex, uncontended today (see `z_fn_user_ret_types`).
-z_call_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmanaged(InternPool.Index)) = .empty,
+/// can only decline silently. Guard: comp.mutex, uncontended today (see `zfn_user_ret_types`).
+zcall_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmanaged(InternPool.Index)) = .empty,
 /// The ErrorMsg memory is owned by the `AnalUnit`, using Module's general purpose allocator.
 failed_analysis: std.AutoArrayHashMapUnmanaged(AnalUnit, *ErrorMsg) = .empty,
 /// This `AnalUnit` failed semantic analysis because it required analysis of another `AnalUnit` which itself failed.
@@ -385,12 +385,12 @@ incremental_debug_state: if (build_options.enable_debug_extensions) IncrementalD
 cur_analysis_timer: ?Compilation.Timer = null,
 
 generation: u32 = 0,
-/// z-pass: cancel-drain key. Instances carry their own func_index, so one key suffices.
+/// z-dialect: cancel-drain key. Instances carry their own func_index, so one key suffices.
 pub const ZDrainKey = struct {
     func: InternPool.Index,
     site: Air.Inst.Ref,
 };
-/// z-pass: cancel-drain body: the members the side analysis registered, held as an `air_extra`
+/// z-dialect: cancel-drain body: the members the side analysis registered, held as an `air_extra`
 /// slice of AIR instruction indices -- the same shape every other AIR body has, so the lowering
 /// can table, label and order a drain exactly like a block body. A body rather than a span of the
 /// AIR table because a defer body containing an inline block registers that block's body in a list
@@ -2860,12 +2860,12 @@ pub fn deinit(zcu: *Zcu) void {
         for (zcu.failed_types.values()) |value| value.destroy(gpa);
         zcu.analysis_in_progress.deinit(gpa);
         zcu.z_frame_ty_of.deinit(gpa);
-        zcu.z_fn_user_ret_types.deinit(gpa);
-        zcu.z_fn_task_types.deinit(gpa);
+        zcu.zfn_user_ret_types.deinit(gpa);
+        zcu.zfn_task_types.deinit(gpa);
         zcu.z_drain_ranges.deinit(gpa);
-        var edge_it = zcu.z_call_edges.iterator();
+        var edge_it = zcu.zcall_edges.iterator();
         while (edge_it.next()) |entry| entry.value_ptr.deinit(gpa);
-        zcu.z_call_edges.deinit(gpa);
+        zcu.zcall_edges.deinit(gpa);
         zcu.failed_analysis.deinit(gpa);
         zcu.transitive_failed_analysis.deinit(gpa);
         zcu.failed_codegen.deinit(gpa);
@@ -4098,7 +4098,7 @@ pub fn funcInfo(zcu: *const Zcu, func_index: InternPool.Index) InternPool.Key.Fu
     return zcu.intern_pool.toFunc(func_index);
 }
 
-/// z-pass: look up a z_fn's user return type (see `z_fn_user_ret_types`). The key order is the
+/// z-dialect: look up a zfn's user return type (see `zfn_user_ret_types`). The key order is the
 /// func (instance/decl) key, then the owner nav, then the generic owner (template)'s owner nav;
 /// body analysis, call sites, and spawn expansion all resolve through this one chain. Locks
 /// `comp.mutex`. A null result is a full miss, and each caller decides whether that is a
@@ -4106,12 +4106,12 @@ pub fn funcInfo(zcu: *const Zcu, func_index: InternPool.Index) InternPool.Key.Fu
 pub fn zUserRetTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (zcu.z_fn_user_ret_types.get(func_index)) |ret| return ret;
+    if (zcu.zfn_user_ret_types.get(func_index)) |ret| return ret;
     const func = zcu.funcInfo(func_index);
-    if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |ret| return ret;
+    if (zcu.zfn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |ret| return ret;
     if (func.generic_owner != .none) {
         const generic_owner_nav = zcu.funcInfo(func.generic_owner).owner_nav;
-        if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |ret| return ret;
+        if (zcu.zfn_user_ret_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |ret| return ret;
     }
     return null;
 }

@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // A void-returning leaf; the child's result type sets the container's result type here.
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     _ = @yield();
     _ = v;
 }
@@ -12,9 +12,9 @@ z_fn leaf(v: u32) void {
 // payload, so the suspension-free road must leave through done rather than demand a delivery
 // constant it cannot have (the acceptance line requires legal programs to compile). Matrix
 // case: if-one-arm-return--void, whose suspension-free section used to trip the gate assertion.
-z_fn worker(flag: bool) void {
+zfn worker(flag: bool) void {
     if (flag) {
-        return z_call leaf(1);
+        return zcall leaf(1);
     }
     return {};
 }

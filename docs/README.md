@@ -18,7 +18,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| `z-spec.md` ★ | **spec**：z 语言定义（`z_fn`/`@yield`/`z_call`/`@spawn`/`@resume`/`@cancel`/`@Task`/`@task`）、`ZTaskContext` 声明钩子、帧与 ABI、错误面、验收口径 |
+| `z-spec.md` ★ | **spec**：z 语言定义（`zfn`/`@yield`/`zcall`/`@spawn`/`@resume`/`@cancel`/`@Task`/`@task`）、`ZTaskContext` 声明钩子、帧与 ABI、错误面、验收口径 |
 | `open-issues.md` ★ | **活台账**：待办事项、现行契约、复现命令、当前水线（历史过程不进本文） |
 | `conventions.md` ★ | 工作规范：一次 bash 只做一种任务、kw-filter 口径、模式频率（日常 Debug / 里程碑 Release*）、合成 AIR 硬规则、ZIR 锁步、Agent 执行纪律 |
 | `failure-handling.md` | 失败处理：七种机制何时用＋按“谁能修”分档＋借用纪律＋fail-fast 原语与构建模式＋**诊断行保留清单**＋返回约定 |
@@ -31,7 +31,7 @@
 
 > ★ = 长期档（跨会话引用）；其余为工具性/流程性档。
 >
-> **冻结**：早期 review 报告已移入 `docs/archive/2026-10-18-review-report.md`；`z_lower.zig` 的
+> **冻结**：早期 review 报告已移入 `docs/archive/2026-10-18-review-report.md`；`z_lowering.zig` 的
 > 逐行精读账本已移入 `docs/archive/2026-10-28-zlower-review-ledger.md`（活判据在
 > `open-issues.md` §2／§2.1）；按需提升机制的说明与实测记录移入
 > `docs/discussions/2026-10-26-alloc-promotion-on-demand.md`。

@@ -1,7 +1,7 @@
 // epoll event-loop test 1: basic scheduling -- 4 connections become ready in different rounds
 // (simulating event arrival skew);
 // pollTasks drives by the readiness table and asserts each connection's completion round and result
-// (read -> process (z_call) -> write).
+// (read -> process (zcall) -> write).
 const std = @import("std");
 const epoll = @import("lib/epoll.zig");
 
@@ -10,22 +10,22 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn proc(id: u32) i32 {
+zfn proc(id: u32) i32 {
     _ = @yield();
     return @as(i32, @intCast(id * 100));
 }
 
-// connection handler: stage 1 read (yield) -> stage 2 process (z_call) -> stage 3 write (yield)
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// connection handler: stage 1 read (yield) -> stage 2 process (zcall) -> stage 3 write (yield)
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn connio(id: u32) i32 {
-    _ = z_call yield_leaf();
-    const v = z_call proc(id);
-    _ = z_call yield_leaf();
+zfn connio(id: u32) i32 {
+    _ = zcall yield_leaf();
+    const v = zcall proc(id);
+    _ = zcall yield_leaf();
     return v + 1;
 }
 

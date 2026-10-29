@@ -1,6 +1,6 @@
-// the loop body now takes a suspend per iteration (a z_fn body wants a
+// the loop body now takes a suspend per iteration (a zfn body wants a
 // z element), so the loop itself stays the subject.
-// Calling a runtime std function (std.mem.indexOfScalar) inside a loop in a z_fn --
+// Calling a runtime std function (std.mem.indexOfScalar) inside a loop in a zfn --
 // a real scenario (processing data in a loop). It once crashed in Liveness; PASS after the fix. total=3.
 // The result is asserted: the pilot original only printed it (see docs/open-issues.md).
 
@@ -9,13 +9,13 @@ pub const ZTaskContext = struct {
     pub const Result = usize;
     pub const ResumeArg = struct {};
 };
-z_fn mid(buf: []const u8, n: usize) usize {
+zfn mid(buf: []const u8, n: usize) usize {
     var total: usize = 0;
     var i: usize = 0;
     while (i < n) : (i += 1) {
         total += std.mem.indexOfScalar(u8, buf, 'x') orelse 0;
-        // A z_fn body wants a z element; one suspend per iteration keeps the loop itself the
-        // subject (loop + runtime call inside a z_fn).
+        // A zfn body wants a z element; one suspend per iteration keeps the loop itself the
+        // subject (loop + runtime call inside a zfn).
         _ = @yield();
     }
     return total;

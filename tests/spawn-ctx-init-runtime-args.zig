@@ -24,7 +24,7 @@ var seen_total: u32 = 0;
 var seen_len: usize = 0;
 var seen_tag: u8 = 0;
 
-z_fn actor() void {
+zfn actor() void {
     const ctx = &@task().ctx;
     seen_total = ctx.total;
     seen_len = ctx.label_len;

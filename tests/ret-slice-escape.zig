@@ -1,5 +1,5 @@
 const std = @import("std");
-// [High-risk shape] A z_fn returns a slice into its own frame buffer -- after the task finishes
+// [High-risk shape] A zfn returns a slice into its own frame buffer -- after the task finishes
 // main reads rt.result, which points at freed or reused frame memory. Measure the current behavior
 // (it may crash, read garbage or
 // happen to work -- either way a semantic decision is needed: reject it, or document the lifetime).
@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const Result = []u32;
     pub const ResumeArg = struct {};
 };
-z_fn job() []u32 {
+zfn job() []u32 {
     var buf: [4]u32 = .{ 1, 2, 3, 4 };
     _ = @yield();
     return &buf;

@@ -6,7 +6,7 @@ assertion-carrying probes that can be compiled for every supported cross target.
 | file | role |
 |---|---|
 | `plain.zig` | ordinary functions, `export fn`, and a `main` that returns non-zero on mismatch |
-| `zprobe.zig` | ordinary function plus `z_fn`, `@spawn`, `@yield`, and `@resume`; runs as an executable |
+| `zprobe.zig` | ordinary function plus `zfn`, `@spawn`, `@yield`, and `@resume`; runs as an executable |
 | `zprobe_bpf.zig` | the same z probe behind an `export fn probe`, so `build-obj` keeps the z code |
 | `macho_got.zig` + `macho_got.c` | Zig-defined global plus a C reader that forces an x86_64 GOT load; links only when MachO GOT relaxation works |
 | `run-wasi.js` | Node `node:wasi` runner that returns the wasm program's exit code |

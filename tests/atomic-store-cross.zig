@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // [Crash variant] @atomicStore across a suspend (p06 crashes on load -- the store control).
 // Expect: 5 (global read after the store).
 var g: u32 = 0;
-z_fn job() u32 {
+zfn job() u32 {
     @atomicStore(u32, &g, 5, .monotonic);
     _ = @yield();
     return g;

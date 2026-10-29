@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // @enumFromInt value transform plus a source variable write, across a suspend (e should stay a snapshot).
 // Expect: 23 (e=2 snapshot; after n becomes 3, the new e'=3).
 const E = enum(u8) { a = 1, b = 2, c = 3 };
-z_fn job() u32 {
+zfn job() u32 {
     var n: u8 = 2;
     const e: E = @enumFromInt(n);
     n = 3;

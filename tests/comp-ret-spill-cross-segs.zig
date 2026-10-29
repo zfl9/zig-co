@@ -9,20 +9,20 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leafA() void {
+zfn leafA() void {
     g = g + 1;
     _ = @yield();
     g = g + 10;
 }
-z_fn leafB(v: u32) void {
+zfn leafB(v: u32) void {
     g = g + v;
     _ = @yield();
     g = g + 1000;
 }
-z_fn comp() u32 {
+zfn comp() u32 {
     const x = g + 5; // seg0 def x=5, used across segments by return
-    z_call leafA(); // g: 1 -> 11
-    z_call leafB(100); // g: 111 -> 1111
+    zcall leafA(); // g: 1 -> 11
+    zcall leafB(100); // g: 111 -> 1111
     return x; // 5 (frame slot load at the chain tail)
 }
 pub fn main() !void {

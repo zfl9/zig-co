@@ -3,17 +3,17 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
 fn plain(x: u32, y: u32) u32 {
     return x + y;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     var n: u32 = 0;
     n += 1;
-    const r1 = plain(n, z_call leaf(5));
+    const r1 = plain(n, zcall leaf(5));
     return r1;
 }
 pub fn main() !void {

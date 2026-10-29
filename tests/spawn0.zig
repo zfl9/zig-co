@@ -3,7 +3,7 @@
 // Path: a zero-argument leaf spawn (handoff section 8, spawn0).
 const std = @import("std");
 
-z_fn leaf() void {
+zfn leaf() void {
     @yield();
 }
 

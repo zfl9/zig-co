@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const Result = i32;
     pub const ResumeArg = struct {};
 };
-z_fn cabs(v: i32) i32 {
+zfn cabs(v: i32) i32 {
     _ = @yield();
     return c.abs(v);
 }

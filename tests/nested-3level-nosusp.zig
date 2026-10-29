@@ -1,4 +1,4 @@
-// the middle level now takes its z element from z_call
+// the middle level now takes its z element from zcall
 // instead of a pseudo-free body, so the shape still has a suspend-free middle level over a
 // leaf that yields twice.
 const std = @import("std");
@@ -6,19 +6,19 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     _ = @yield();
     return v * 2;
 }
-z_fn mid(v: u32) u32 {
+zfn mid(v: u32) u32 {
     // The point of this case: a middle level with no yield of its own. A body must contain a
-    // z element, and a z_call satisfies it, so the middle level stays suspend-free while the
+    // z element, and a zcall satisfies it, so the middle level stays suspend-free while the
     // leaf below it suspends twice.
-    return z_call leaf(v) + 1;
+    return zcall leaf(v) + 1;
 }
-z_fn root(v: u32) u32 {
-    const b = z_call mid(v);
+zfn root(v: u32) u32 {
+    const b = zcall mid(v);
     return b + 1;
 }
 pub fn main() !void {

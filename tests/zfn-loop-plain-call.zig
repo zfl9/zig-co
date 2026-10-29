@@ -1,7 +1,7 @@
-// the loop body now takes a suspend per iteration (a z_fn body wants a
+// the loop body now takes a suspend per iteration (a zfn body wants a
 // z element), so the loop itself stays the subject.
-// A while loop plus an ordinary function call inside a z_fn (it once crashed in Liveness) --
-// the fix: the loop-head pre-scan only recognizes the z_call modifier (Sema.zig), so an ordinary
+// A while loop plus an ordinary function call inside a zfn (it once crashed in Liveness) --
+// the fix: the loop-head pre-scan only recognizes the zcall modifier (Sema.zig), so an ordinary
 // call no longer triggers
 // loop-head refresh injection. sum = plain(0..2) = 1+2+3 = 6.
 
@@ -13,13 +13,13 @@ pub const ZTaskContext = struct {
 fn plain(v: u32) u32 {
     return v + 1;
 }
-z_fn mid(n: u32) u32 {
+zfn mid(n: u32) u32 {
     var sum: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         sum += plain(i);
-        // A z_fn body wants a z element; one suspend per iteration keeps the loop itself the
-        // subject (loop + ordinary call inside a z_fn).
+        // A zfn body wants a z element; one suspend per iteration keeps the loop itself the
+        // subject (loop + ordinary call inside a zfn).
         _ = @yield();
     }
     return sum;

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // [3]union(enum) element value copy across a suspend plus a source element tag switch.
 // Expect: 50 (a=5 snapshot *10).
 const U = union(enum) { a: u32, b: f32 };
-z_fn job() u32 {
+zfn job() u32 {
     var arr: [3]U = .{ .{ .a = 5 }, .{ .b = 2.5 }, .{ .a = 9 } };
     const tag0 = arr[0];
     arr[0] = .{ .b = 1.5 };

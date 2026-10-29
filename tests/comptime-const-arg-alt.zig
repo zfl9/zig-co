@@ -4,10 +4,10 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // V72 graduated: the official replacement for fail-zfn-comptime-param -- a runtime parameter plus a
-// call-site comptime constant argument (the idiomatic form for generic-style async tasks). A z_fn parameter
+// call-site comptime constant argument (the idiomatic form for generic-style async tasks). A zfn parameter
 // cannot be comptime (no compile-time value at frame declaration time); a call-site constant
 // travels as a runtime argument.
-z_fn fill(buf: []u32, size: usize) u32 {
+zfn fill(buf: []u32, size: usize) u32 {
     _ = @yield();
     var i: usize = 0;
     while (i < size) : (i += 1) buf[i] = @intCast(i * 2);

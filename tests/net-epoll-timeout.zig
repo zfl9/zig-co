@@ -1,6 +1,6 @@
 // epoll event-loop test 2: timeout eviction -- fd1's event never arrives (readiness round 999);
 // after pollTasks reaches max_round it calls cancelPending (cooperative @cancel) plus shutdownAll:
-// an evicted connection observes canceled on the z_call completion path -> it finishes early and
+// an evicted connection observes canceled on the zcall completion path -> it finishes early and
 // skips later processing
 // (g_op does not increment); a normal connection's g_op increments normally.
 const std = @import("std");
@@ -13,13 +13,13 @@ pub const ZTaskContext = struct {
 
 var g_op: u32 = 0; // count normal completion paths (a canceled one does not increment)
 
-z_fn io() u32 {
+zfn io() u32 {
     _ = @yield();
     return 1;
 }
 
-z_fn connio(id: u32) u32 {
-    _ = z_call io(); // suspends on io; returns early on this path after cancel
+zfn connio(id: u32) u32 {
+    _ = zcall io(); // suspends on io; returns early on this path after cancel
     g_op += 1;
     return id;
 }

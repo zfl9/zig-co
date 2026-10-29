@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // V72 graduated: the @yield() return value can be bound (it returns void_value -- the empty body break of
 // suspend_block). Semantics: @yield() is a void expression; it can be bound but not consumed.
-z_fn job() u32 {
+zfn job() u32 {
     const x = @yield();
     _ = x;
     return 5;

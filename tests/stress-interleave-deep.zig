@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // Derived spill slots and frame slots must not be polluted when switching between tasks.
 // Expect: a's result = the linear recurrence acc += i*3+1 over 200 rounds, b's result = acc +=
 // i*5+7 over 200 rounds.
-z_fn deep_a(n: u32) u32 {
+zfn deep_a(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 1;
     while (i < n) : (i += 1) {
@@ -17,7 +17,7 @@ z_fn deep_a(n: u32) u32 {
     }
     return acc;
 }
-z_fn deep_b(m: u32) u32 {
+zfn deep_b(m: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 2;
     while (i < m) : (i += 1) {

@@ -6,22 +6,22 @@ pub const ZTaskContext = struct {
 // `@resume` inside a defer body: the drain copy drives a child that the worker spawned before its
 // suspension. The pseudo-instruction search now reaches drains, so that copy expands and the
 // expansion writes the drained member list back through the site's `zcu.z_drain_ranges` entry.
-// Before that the leftover pseudo rolled the whole function back (`z pass could not lower z_call:
+// Before that the leftover pseudo rolled the whole function back (`z pass could not lower zcall:
 // body-walk-tag`, debug `decline step=body-walk-tag tag=z_resume`).
 //
 // The drain runs on the cancel arm and reads the task local across the suspension, so the
 // observation is both that the resume ran and that the child finished.
 var g_resumed: u32 = 0;
 var g_child_done: u32 = 0;
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }
-z_fn helper(v: u32) u32 {
+zfn helper(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
-z_fn worker(v: u32) u32 {
+zfn worker(v: u32) u32 {
     const h = @spawn(std.heap.page_allocator, helper, .{v}) catch return 0;
     defer {
         while (h.state == .yielded) : (g_resumed += 1) @resume(h, .{});
@@ -30,7 +30,7 @@ z_fn worker(v: u32) u32 {
             else => 0,
         };
     }
-    const r = z_call leaf(v);
+    const r = zcall leaf(v);
     return r;
 }
 pub fn main() !void {

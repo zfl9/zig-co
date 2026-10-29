@@ -34,7 +34,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn worker(n: u32) u32 {
+zfn worker(n: u32) u32 {
     _ = @yield();
     return n + 1;
 }

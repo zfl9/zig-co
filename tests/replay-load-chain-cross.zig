@@ -13,7 +13,7 @@ pub const ZTaskContext = struct {
 // x written to 5 afterwards. Semantics expect 2 (v lands in a snapshot slot = 1 -> w = 2); if w is
 // recomputed and v's slot is
 // polluted it gives 10.
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 1;
     const v = x;
     const w = v * 2;

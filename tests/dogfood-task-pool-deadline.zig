@@ -1,7 +1,7 @@
 // Dogfood: the shape of program this feature exists for, written without the corpus in mind. A
 // supervisor owns three workers with different service times, polls them round by round, and at the
 // deadline cancels whichever worker has not finished. Each worker runs its service in two steps
-// through z_call and adds up what each step completed, so a cancelled worker has to leave the shared
+// through zcall and adds up what each step completed, so a cancelled worker has to leave the shared
 // totals in a state the supervisor can still reason about: only a worker that reached its own end
 // counts, and a cancelled one returns early through the cancel path without touching them.
 const std = @import("std");
@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 var g_finished: u32 = 0;
 var g_units: u32 = 0;
 
-z_fn step(units: u32) u32 {
+zfn step(units: u32) u32 {
     var i: u32 = 0;
     while (i < units) : (i += 1) {
         _ = @yield();
@@ -22,13 +22,13 @@ z_fn step(units: u32) u32 {
     return units;
 }
 
-z_fn worker(units: u32) u32 {
+zfn worker(units: u32) u32 {
     var total: u32 = 0;
     var round: u32 = 0;
     while (round < 2) : (round += 1) {
         // The result is consumed in the same round, so this is the shape that does not need to
         // outlive the run that produced it.
-        const done = z_call step(units);
+        const done = zcall step(units);
         total += done;
     }
     g_units += total;

@@ -1,4 +1,4 @@
-// A zero-sized z_call result wrapped into an optional. Expect: 1.
+// A zero-sized zcall result wrapped into an optional. Expect: 1.
 // The consumer is wrap_optional, which is neither br/ret/store nor a writer of a call-result slot.
 const std = @import("std");
 
@@ -13,13 +13,13 @@ fn take(_: ?Empty) u32 {
     return 1;
 }
 
-z_fn child() Empty {
+zfn child() Empty {
     _ = @yield();
     return .{};
 }
 
-z_fn parent() u32 {
-    const e: ?Empty = z_call child();
+zfn parent() u32 {
+    const e: ?Empty = zcall child();
     return take(e);
 }
 

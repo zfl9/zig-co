@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // slice local variable across a suspend: element writes, re-slicing (writing the slice value), a len read.
 // Expect: 20 (2*10 + buf[2]=0).
 
-z_fn job() u32 {
+zfn job() u32 {
     var buf: [8]u32 = [_]u32{0} ** 8;
     var sl: []u32 = buf[1..3];
     sl[0] = 5;

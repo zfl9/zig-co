@@ -10,13 +10,13 @@ pub const ZTaskContext = struct {
 // visible failure. Pinned (2026-09-17): g_d1 must be 1, g_d2 must be 0, terminal state `.canceled`.
 var g_d1: u32 = 0;
 var g_d2: u32 = 0;
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 7;
 }
-z_fn worker(flag: bool) u32 {
+zfn worker(flag: bool) u32 {
     defer g_d1 += 1;
-    const r = if (flag) z_call leaf() else z_call leaf() + 1;
+    const r = if (flag) zcall leaf() else zcall leaf() + 1;
     defer g_d2 += 1;
     return r + 100;
 }

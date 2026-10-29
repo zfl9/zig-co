@@ -1,6 +1,6 @@
 // Half-built-NAV symtab crash recurrence: generic method calls across segments.
 // `std.crypto.random.int(u32)` (a generic method with a comptime type parameter) --
-// a const binding inside a z_fn across a suspend -> the collection and type inference lack the
+// a const binding inside a zfn across a suspend -> the collection and type inference lack the
 // generic field_call shape
 // -> the guard rejects -> body analysis fails -> a half-built NAV -> symtab assert crash.
 // Same family: arena-alloc (allocator().alloc, generic), split-iterator
@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 // std.crypto.random.int, a generic method,
 // across a suspend (a random value -- range assertion). Expect: 0..999.
 
-z_fn job() u32 {
+zfn job() u32 {
     var r: u32 = std.crypto.random.int(u32);
     _ = &r;
     _ = @yield();

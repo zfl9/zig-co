@@ -1,6 +1,6 @@
-// error: ZTaskContext.on_finish must be an ordinary function, not a z_fn
+// error: ZTaskContext.on_finish must be an ordinary function, not a zfn
 // The pass calls the terminal hook directly, with the two declared parameters and nothing else,
-// while a z_fn's machine signature appends the three hidden actor parameters and returns ActorRet.
+// while a zfn's machine signature appends the three hidden actor parameters and returns ActorRet.
 // The report sits on the hook's own declaration: validating the context needs the hook's signature,
 // so the shape used to surface as "dependency loop detected" instead.
 const std = @import("std");
@@ -9,14 +9,14 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 
-    pub z_fn on_finish(self: *@This(), task: *@Task()) void {
+    pub zfn on_finish(self: *@This(), task: *@Task()) void {
         _ = self;
         _ = task;
         _ = @yield();
     }
 };
 
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 1;
 }

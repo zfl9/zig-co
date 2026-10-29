@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn job() u32 {
+zfn job() u32 {
     var v: @Vector(4, u32) = .{ 1, 2, 3, 4 };
     _ = &v;
     const mask = @Vector(4, i32){ 3, 2, 1, 0 };

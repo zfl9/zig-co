@@ -6,7 +6,7 @@ const std = @import("std");
 //
 // History: only elem_val_node/load were covered at first -> field_val slipped through (a silent wrong value 9009).
 // The inst_map start offset misalignment in zReloadZCallResults was fixed and promotion took effect.
-z_fn job() u32 {
+zfn job() u32 {
     var s = Pair{ .x = 5, .y = 3 };
     const v = s.x;
     s.x = 9;

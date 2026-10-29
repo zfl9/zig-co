@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Census and reader's preview of short comment blocks in a Zig source file.
 
-The long comments in `z_lower.zig` were read line by line (blocks of five or more lines). The short
+The long comments in `z_lowering.zig` were read line by line (blocks of five or more lines). The short
 ones never were, and they are the text most likely to have gone stale: a one-line rule sits next to
 code that keeps changing, and no gate can tell whether it still describes it. This tool makes that
 set enumerable so a reading pass has a boundary rather than a feeling.

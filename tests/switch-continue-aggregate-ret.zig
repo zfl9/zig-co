@@ -9,7 +9,7 @@ const State = enum { start, done };
 
 // The same construct with no parameter and no local, and a composite result: the dispatch slot
 // shares the frame with the result location.
-z_fn machine() [2]u32 {
+zfn machine() [2]u32 {
     sw: switch (@as(State, .start)) {
         .start => continue :sw .done,
         .done => {},

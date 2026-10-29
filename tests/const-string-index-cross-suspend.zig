@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // const string element read across a suspend: 'h'=104 from constant-section data; two reads agree at 104104.
-z_fn job() u32 {
+zfn job() u32 {
     const s = "hello";
     const v = s[0];
     _ = @yield();

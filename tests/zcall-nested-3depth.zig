@@ -3,21 +3,21 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Computed z_call args: the pass re-emits the call site from the call-site table, so argument
+// Computed zcall args: the pass re-emits the call site from the call-site table, so argument
 // sources must stay in the flow -- Sema keeps the argument-evaluation prefix and cuts only
 // the inner actor call itself (bisection 2026-09-12: .arg/constant args were the only
 // expressible kind while the whole interval was dropped).
-// Nested z_call depth 3 -- a->b->c, a three-level cross-segment result chain
-z_fn c(v: u32) u32 {
+// Nested zcall depth 3 -- a->b->c, a three-level cross-segment result chain
+zfn c(v: u32) u32 {
     _ = @yield();
     return v * 3;
 }
-z_fn b(v: u32) u32 {
-    const x = z_call c(v + 1);
+zfn b(v: u32) u32 {
+    const x = zcall c(v + 1);
     return x + 1;
 }
-z_fn a(v: u32) u32 {
-    const x = z_call b(v + 1);
+zfn a(v: u32) u32 {
+    const x = zcall b(v + 1);
     return x + 1;
 }
 

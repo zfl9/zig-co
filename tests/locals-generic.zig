@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 fn Box(comptime T: type) type {
     return struct { v: T = undefined };
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     var b: Box(u32) = .{ .v = 5 };
     _ = @yield();
     b.v += 1; // var must be mutated (otherwise Zig reports "never mutated" first and obscures the intent)

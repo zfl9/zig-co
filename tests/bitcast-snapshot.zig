@@ -16,7 +16,7 @@ pub const ZTaskContext = struct {
 // entry -> InternPool assert (rc=134); V69 fixed both (zDiscardSemaErr plus the chain
 // recognizer value transform) to reach a graceful reject. V70 unified the dep guard on the Full
 // form and closed this shape.
-z_fn job() u32 {
+zfn job() u32 {
     var f: f32 = 5.0;
     const bits = @as(u32, @bitCast(f));
     f = 9.0;

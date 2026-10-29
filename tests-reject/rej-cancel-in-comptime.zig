@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const Result = void;
     pub const ResumeArg = struct {};
 };
-z_fn leaf() void {
+zfn leaf() void {
     _ = @yield();
     comptime {
         @cancel(undefined, .{});

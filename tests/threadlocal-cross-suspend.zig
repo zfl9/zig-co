@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 threadlocal var tls_counter: u32 = 0;
-z_fn job() u32 {
+zfn job() u32 {
     tls_counter = 7;
     _ = @yield();
     tls_counter += 1;

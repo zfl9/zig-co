@@ -165,7 +165,7 @@ pub const Inst = struct {
 
     /// These names are used directly as the instruction names in the text format.
     /// See `data_field_map` for a list of which `Data` fields are used by each `Tag`.
-    // z-pass: the upstream u8 tag space is exhausted (251/256) and the z-pass tags need slots
+    // z-dialect: the upstream u8 tag space is exhausted (251/256) and the z-dialect tags need slots
     // beyond 255, so it widens to u16.
     // Port note: if upstream later widens or reclaims tags itself, this can be reverted. The
     // judgement lives here rather than in a document, because the revert is a code edit and the
@@ -1080,11 +1080,11 @@ pub const Inst = struct {
         /// Uses the `extended` union field.
         extended,
 
-        // z coroutine primitives (z-pass architecture; Sema emits only the AIR
+        // z coroutine primitives (z-dialect architecture; Sema emits only the AIR
         // pseudo-instructions, the z_lower pass expands the semantics)
-        /// `z_call callee(args)`: the in-frame inline subtask call instruction.
+        /// `zcall callee(args)`: the in-frame inline subtask call instruction.
         /// Uses the `pl_node` union field with payload `Call`
-        /// (flags.packed_modifier is always auto). The AST node is the z_call wrapper node.
+        /// (flags.packed_modifier is always auto). The AST node is the zcall wrapper node.
         @"z_call",
         /// `@Task()`: the task type instruction (evaluates to the task struct type itself; a task
         /// handle is `*@Task()`). Uses the `un_node` field.
@@ -1111,8 +1111,8 @@ pub const Inst = struct {
         z_cancel,
         /// `@task()`: the current task pointer instruction. Uses the `un_node` field.
         z_task,
-        /// z-pass: cancel-drain for the live plain defers at one point. Emitted right
-        /// after a z_call site inside a z_fn; shares the `{index, len}` body-range layout
+        /// z-dialect: cancel-drain for the live plain defers at one point. Emitted right
+        /// after a zcall site inside a zfn; shares the `{index, len}` body-range layout
         /// with `.@"defer"` (a fresh clone range in extra, errdefers excluded).
         z_defer_drain,
 
@@ -1356,7 +1356,7 @@ pub const Inst = struct {
                 .validate_const,
                 .restore_err_ret_index_unconditional,
                 .restore_err_ret_index_fn_entry,
-                // z-pass: primitive instructions are never noreturn (the void ones fall through).
+                // z-dialect: primitive instructions are never noreturn (the void ones fall through).
                 .@"z_call",
                 .z_task_ty,
                 .z_resume_arg_ty,
@@ -1425,7 +1425,7 @@ pub const Inst = struct {
                 .validate_ptr_array_init,
                 .validate_ref_ty,
                 .validate_const,
-                // z-pass: the resume/cancel instructions are always void, as are the
+                // z-dialect: the resume/cancel instructions are always void, as are the
                 // cancel-drain instructions (a side-stored clone range, skipped by normal flow).
                 .z_resume,
                 .z_cancel,
@@ -1652,7 +1652,7 @@ pub const Inst = struct {
                 .validate_array_init_ref_ty,
                 .array_init_elem_type,
                 .array_init_elem_ptr,
-                // z-pass: the instructions that compute a type/value are not always-void
+                // z-dialect: the instructions that compute a type/value are not always-void
                 // (z_resume/z_cancel are in the true group).
                 .@"z_call",
                 .z_task_ty,
@@ -1958,7 +1958,7 @@ pub const Inst = struct {
                 .validate_ptr_array_init = .pl_node,
                 .array_init_elem_type = .bin,
                 .array_init_elem_ptr = .pl_node,
-                // z-pass primitive instruction data layout (z_call reuses the Call layout)
+                // z-dialect primitive instruction data layout (zcall reuses the Call layout)
                 .@"z_call" = .pl_node,
                 .z_task_ty = .un_node,
                 .z_resume_arg_ty = .un_node,
@@ -2704,9 +2704,9 @@ pub const Inst = struct {
             has_ret_ty_body: bool,
             has_any_noalias: bool,
             ret_ty_is_generic: bool,
-            /// z-pass: the z_fn bit (AstGen sets it from fn_proto's main_token;
+            /// z-dialect: the zfn bit (AstGen sets it from fn_proto's main_token;
             /// Sema uses it to recognize coroutine functions and emit the z primitive instructions).
-            is_z_fn: bool,
+            is_zfn: bool,
             _: u22 = undefined,
         };
     };
@@ -3124,17 +3124,17 @@ pub const Inst = struct {
         pub const Flags = packed struct {
             /// std.builtin.CallModifier in packed form
             pub const PackedModifier = u3;
-            /// One bit short of the natural width: the z-pass `is_z_call` bit shares this layout,
-            /// which `.call`, `.field_call` and the `z_call` instruction all use as their flags.
+            /// One bit short of the natural width: the z-dialect `is_zcall` bit shares this layout,
+            /// which `.call`, `.field_call` and the `zcall` instruction all use as their flags.
             pub const PackedArgsLen = u26;
 
             packed_modifier: PackedModifier,
             ensure_result_used: bool = false,
             pop_error_return_trace: bool,
-            /// z-pass: this call came from `z_call` field syntax. The tag stays `.field_call`
+            /// z-dialect: this call came from `zcall` field syntax. The tag stays `.field_call`
             /// because that payload shape is what carries the receiver, and Sema turns such a
-            /// site into a z_call instead of an ordinary call.
-            is_z_call: bool = false,
+            /// site into a zcall instead of an ordinary call.
+            is_zcall: bool = false,
             args_len: PackedArgsLen,
 
             comptime {
@@ -3174,7 +3174,7 @@ pub const Inst = struct {
     /// Uses the `pl_node` union field.
     ///
     /// NOTE: shares its name with `Air.ZSpawn`, which is a different payload for a different
-    /// stage (the AIR-side pseudo-instruction carries the allocation chain and the inner z_call). This side
+    /// stage (the AIR-side pseudo-instruction carries the allocation chain and the inner zcall). This side
     /// holds what the frontend saw: allocator, callee, args.
     pub const ZSpawn = struct {
         allocator: Ref,
@@ -4500,7 +4500,7 @@ fn findTrackableInner(
         .save_err_ret_index,
         .restore_err_ret_index_unconditional,
         .restore_err_ret_index_fn_entry,
-        // z-pass primitive instructions (all but z_call): pure references, no body, no declaration.
+        // z-dialect primitive instructions (all but zcall): pure references, no body, no declaration.
         .z_task_ty,
         .z_resume_arg_ty,
         .z_ctx_init_args_ty,
@@ -4854,7 +4854,7 @@ fn findTrackableInner(
             try zir.findTrackableBody(gpa, contents, defers, body);
         },
 
-        // z-pass: z_call reuses the Call payload layout, so its argument bodies need defer tracking
+        // z-dialect: zcall reuses the Call payload layout, so its argument bodies need defer tracking
         // just the same.
         inline .call, .field_call, .@"z_call" => |tag| {
             const inst_data = datas[@intFromEnum(inst)].pl_node;

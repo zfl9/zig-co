@@ -3,23 +3,23 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Boundary: z_call inside a while loop (two iterations, each suspending in the z_call)
-z_fn leaf(v: u32) u32 {
+// Boundary: zcall inside a while loop (two iterations, each suspending in the zcall)
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < 2) : (i += 1) {
-        acc += z_call leaf(i + 1);
-        _ = z_call yield_leaf();
+        acc += zcall leaf(i + 1);
+        _ = zcall yield_leaf();
     }
     return acc;
 }

@@ -11,14 +11,14 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp() u32 {
+zfn comp() u32 {
     const t = @task();
     if (t.canceling) return 999;
-    z_call leaf(1);
+    zcall leaf(1);
     if (t.canceling) return 888;
     return g;
 }

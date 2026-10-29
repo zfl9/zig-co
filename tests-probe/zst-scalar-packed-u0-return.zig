@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn actor() PackedZero {
+zfn actor() PackedZero {
     _ = @yield();
     return .{};
 }

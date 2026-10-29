@@ -3,26 +3,26 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Two tasks alternating, each with z_call + @yield + debug.print inside a z_fn loop (printing
+// Two tasks alternating, each with zcall + @yield + debug.print inside a zfn loop (printing
 // changes the stack shape -- the pinned "loop-head reserved slot polluted by the stderr writer"
 // scenario). The call argument is the loop state, so its slot is read on the far side of the
 // continuation label. Expect ra=rb=465.
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker(n: u32) u32 {
+zfn worker(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 0;
     while (i < n) : (i += 1) {
-        const r = z_call leaf(i + 1);
-        _ = z_call yield_leaf();
+        const r = zcall leaf(i + 1);
+        _ = zcall yield_leaf();
         acc += r;
         std.debug.print("w i={d} acc={d}\n", .{ i, acc });
     }

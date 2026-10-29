@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // A scalar switch result across a suspend plus a snapshot kept after the source variable is written.
 // Expect: 23 (r=20 snapshot, n=3).
 
-z_fn job() u32 {
+zfn job() u32 {
     var n: u8 = 2;
     const r: u32 = switch (n) {
         1 => 10,

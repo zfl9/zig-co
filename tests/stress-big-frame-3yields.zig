@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 };
 const Big = struct { a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64 };
 
-z_fn worker(v: Big) Big {
+zfn worker(v: Big) Big {
     var x: Big = v;
     _ = @yield();
     x.a += 1;

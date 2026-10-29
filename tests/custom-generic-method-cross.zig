@@ -18,7 +18,7 @@ fn Wrap(comptime T: type) type {
         }
     };
 }
-z_fn job() u32 {
+zfn job() u32 {
     const w: Wrap(u32) = .{ .v = 5 };
     var x: u32 = w.get();
     _ = &x;

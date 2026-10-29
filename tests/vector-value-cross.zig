@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Vector VALUE across a suspend (not a `var @Vector`, which was already green). Built from a
 // runtime local so Sema cannot fold it, and the source is mutated after the value is formed,
 // so the vector bytes must really be captured.
-z_fn job() u32 {
+zfn job() u32 {
     var a: u32 = 10;
     const v: @Vector(4, u32) = .{ a, a + 1, a + 2, a + 3 };
     a = 99;

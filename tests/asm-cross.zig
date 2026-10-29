@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // asm volatile register constraints operating on a local in the frame, across a suspend.
 // Expect: 42 (21 shifted left by 1).
 
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 21;
     asm volatile ("shl $1, %[v]"
         : [v] "+r" (x),

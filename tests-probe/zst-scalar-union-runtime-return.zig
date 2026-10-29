@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn actor(flag: bool) One {
+zfn actor(flag: bool) One {
     var u: One = .only;
     if (flag) u = .only;
     _ = @yield();

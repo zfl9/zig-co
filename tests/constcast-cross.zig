@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Probe: @constCast removes const, then the pointer deref crosses a suspend.
 // Expect: the normal 6.
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 5;
     const p: *const u32 = &x;
     const q = @constCast(p);

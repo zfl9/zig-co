@@ -75,7 +75,7 @@
   * `two_reads` 汇编**无 `sub rsp`、函数内无 `call`** ✓（唯一内存访问 = 必须跨挂起存活的帧字段 ✓）。
 * **帧档**（`crossing` ✓）仍是**真内存往返** ✗（帧 = 用户分配器给的**外部内存** ✓，无法 SROA ✓）—— 与 §4 的旧结论**一致** ✓（不矛盾：栈档 ≠ 帧槽 ✓）。
 * 模块级 ✓：`indirectbr` / `blockaddress` **0** ✓（`switch` **35** ✓）；三个 actor 区间 `alloca` **0** ✓ / `call` **0** ✓。
-* **真实程序** ✓（`tests/dogfood-task-pool-deadline.zig` ✓）：`indirectbr`/`blockaddress` **0** ✓、`switch` **33** ✓；`worker` 体 `alloca` **0** ✓ / `call` **0** ✓ / 间接调用 **0** ✓（其 `z_call` 目标 `step` 已内联 ✓）；仍有 **2 处 `mmap`** ✓ ⇒ **分配未消除** ✗。
+* **真实程序** ✓（`tests/dogfood-task-pool-deadline.zig` ✓）：`indirectbr`/`blockaddress` **0** ✓、`switch` **33** ✓；`worker` 体 `alloca` **0** ✓ / `call` **0** ✓ / 间接调用 **0** ✓（其 `zcall` 目标 `step` 已内联 ✓）；仍有 **2 处 `mmap`** ✓ ⇒ **分配未消除** ✗。
 * ⇔ **对既有记录的更正** ✓：`sessions/2026-09-19-hardening-round.md` §1-③ 的“栈档不可能被提升 ✗”**已过时** ✓（该论证的前提 = 恢复点必用 `indirectbr` ✗，已由`稠密序号 + switch` 移除 ✓）⇒ 栈档收益 = **帧字节 + 消除内存往返** ✓；而“**帧槽**不被提升 ✗ / 分配未消除 ✗”两条**仍成立** ✓。
 * **未入指标** ✗：矩阵 `actor_insts` / `actor_blocks` 仍是**优化前**口径 ✓ ⇒ 上述收益**不体现在**它们里 ✓（当前仪器集**缺**“优化后指令数 / 栈帧字节”一档 ✓）。
 * 详 ✓：`docs/sessions/2026-09-20-llvm-inlining-measurement.md` ✓（含复现命令 ✓）。
@@ -102,7 +102,7 @@
   * **结论 ✗**：帧版式**重设计不值当** ✗（−4% 且实际更少 ✗）；三档归属 ✓ 指明了真正的货币 ✓
     （`params` 后的过渡对齐 = 49% ✗）。
 
-### 2.6 宽体 `z_fn` 编译时间 ✓（2026-10-17 ✓，本机 WSL2 ✓，Debug ✓）
+### 2.6 宽体 `zfn` 编译时间 ✓（2026-10-17 ✓，本机 WSL2 ✓，Debug ✓）
 
 > 与前五节的仪器**不同类** ✓：这里量的是 **wall-clock 编译时间** ✗（§4 曾把 wall-clock 列为“未测” ✓ —— 自本节起有数 ✓，
 > 但只限这两个形状 ✓）。
@@ -112,7 +112,7 @@
   * 命令 ✓：`work/zig-src/build/stage3/bin/zig build-exe tests-probe/perf-wide-arms-400.zig --cache-dir work/tmp/timing/cache-arms --global-cache-dir work/tmp/timing/gcache -fno-emit-bin`
   * 探针 ✓（`tests-probe/perf-wide-*.zig` ✓，每个带同形 `-plain` 对照 ✓ —— 对照说明代价在 pass 而不在前端 ✓）：
     `-arms-400` = 400 臂共用同一条件（`switch_br` 宽容器 ✓，801 AIR bodies ✓）；
-    `-sequence-400` = 400 段顺序聚合 + 挂起点、`z_call` 在内（801 bodies ✓）。
+    `-sequence-400` = 400 段顺序聚合 + 挂起点、`zcall` 在内（801 bodies ✓）。
 * **读数 ✓**（指纹 `f49c0853` → `a1edaac4` ✓；终态 `2f239bc2` 复测同值 ✓）：
 
 | 形状（`tests-probe/`） | 修复前 ✗ | 修复后 ✓ | 倍数 ✓ | 同形 plain 对照 ✓ |
@@ -125,7 +125,7 @@
   （`checkEmittedBody` 不在其中 ✓）。pair 计数 ✓：`defs=408 × insts=2824 ⇒ pairs=1 152 192` ✓，其中 99.8% 进
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
 * **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）；
-  机制、Δ0 等价性证据与水线见 `docs/archive/2026-10-18-review-report.md` 的“z_fn 的代价还有一条宽度轴”条目处置节 ✓。
+  机制、Δ0 等价性证据与水线见 `docs/archive/2026-10-18-review-report.md` 的“zfn 的代价还有一条宽度轴”条目处置节 ✓。
 * **深层轴（挂起点埋深 vs 挂起点在顶层）✓**：同形同深、只移动挂起点位置；形状由 `work/tools/gen-deep-shape.py`
   生成 ✓（`gen-deep-shape.py LEVELS {buried,top,plain}` ✓，`plain` = 同形普通函数 ✓）。包线内（100 层 ✓）可直接测 ✓；
   包线外（400 层 ✓）需临时把 `max_body_nesting` 抬到 1e6 的构建 ✓（本档为此建了两个临时二进制 ✗，用完即回退 ✓）。
@@ -133,7 +133,7 @@
     ⇒ 挂起点位置差 **1ms** ✓（pass 自身 ≈0.43s ✓）。记录里同轴的旧对照是 120 层埋入挂起点 5.7s vs 顶层挂起点 4.9s（差 0.8s ✗，异构建 ✓）
     ⇒ 方向一致：深度因子已消失 ✓。
   * **包线外（400 层 ✓，临时抬包线 ✓）**：埋入挂起点 **78.15s → 5.82s** ✓、顶层挂起点 **105.98s → 5.69s** ✓、plain 2.66s ✓
-    ⇒ 13.4× / 18.6× ✓，且两档**收拢到同一条线上** ✓（挂起点埋深不再有代价 ✓）。“前” = 修复前的 `z_lower.zig` + 抬包线
+    ⇒ 13.4× / 18.6× ✓，且两档**收拢到同一条线上** ✓（挂起点埋深不再有代价 ✓）。“前” = 修复前的 `z_lowering.zig` + 抬包线
     （构建 `8f97f4fa` ✓），“后” = 当前树 + 抬包线（构建 `29409612` ✓）✓。
   * **口径提醒 ✗**：记录里 2026-10-15 的 39.3s / 11.4s 来自**另一份已不在树内的形状** ✗ ⇒ 与上表**不可直接比较** ✓；
     可比较的是本节这对同机同形状读数 ✓。

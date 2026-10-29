@@ -20,19 +20,19 @@ pub const ZTaskContext = struct {
 
 const off = false;
 
-z_fn worker(n: u32) u32 {
+zfn worker(n: u32) u32 {
     _ = @yield();
     return n;
 }
 
 // Completes during the spawn's first drive: the yield sits in a branch Sema prunes, so this body
 // never parks and the hook has to run from the spawn site's terminal sequence.
-z_fn quick() u32 {
+zfn quick() u32 {
     if (off) _ = @yield();
     return 3;
 }
 
-z_fn canceller() u32 {
+zfn canceller() u32 {
     _ = @yield();
     if (@task().canceling) return 0;
     return 5;

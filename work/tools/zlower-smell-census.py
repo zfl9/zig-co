@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Census of maintainability smells in `z_lower.zig`: size, arity, nesting, duplication.
+"""Census of maintainability smells in `z_lowering.zig`: size, arity, nesting, duplication.
 
 `fn-census.py` answers "how big did each function get"; this tool answers "what will the next
 reader trip over", so each section is a smell with a measurement behind it rather than an opinion.
@@ -31,7 +31,7 @@ Sections and what counts:
             is not
 
 Usage:
-  python3 work/tools/zlower-smell-census.py                 # default: work/zig-src/src/z_lower.zig
+  python3 work/tools/zlower-smell-census.py                 # default: work/zig-src/src/z_lowering.zig
   python3 work/tools/zlower-smell-census.py --top 20 --min-jaccard 0.45
 
 The tool only reads. Numbers are meant to be quoted with the command that produced them, so a
@@ -48,7 +48,7 @@ import pathlib
 import re
 import sys
 
-DEFAULT_PATH = "work/zig-src/src/z_lower.zig"
+DEFAULT_PATH = "work/zig-src/src/z_lowering.zig"
 DEFAULT_LIMIT = 110
 
 

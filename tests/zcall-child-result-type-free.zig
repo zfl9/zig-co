@@ -1,4 +1,4 @@
-// No Result gate applies to a z_call callee: the same z_fn may serve a caller whose
+// No Result gate applies to a zcall callee: the same zfn may serve a caller whose
 // result type differs, and only a @spawn target has its return compared against Result. The
 // call site therefore delivers through a slot of the child's own type, which is what the caller
 // reads back at each consumer instead of the caller's result location.
@@ -10,14 +10,14 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn child(n: u32) u64 {
+zfn child(n: u32) u64 {
     _ = @yield();
     return @as(u64, n) * 1000;
 }
 
-z_fn parent(a: u32, b: u32) u32 {
-    const first: u64 = z_call child(a);
-    const second: u64 = z_call child(b);
+zfn parent(a: u32, b: u32) u32 {
+    const first: u64 = zcall child(a);
+    const second: u64 = zcall child(b);
     return @intCast((first + second) / 1000);
 }
 

@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = error{}!u8;
     pub const ResumeArg = struct {};
 };
-z_fn grade(s: u32) []const u8 {
+zfn grade(s: u32) []const u8 {
     _ = @yield();
     return switch (s) {
         0...59 => "F",
@@ -11,17 +11,17 @@ z_fn grade(s: u32) []const u8 {
         else => "A",
     };
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-// Spelled out because a z_fn's return type must be resolvable at its declaration, so an inferred
+// Spelled out because a zfn's return type must be resolvable at its declaration, so an inferred
 // error set is rejected there; this body cannot fail, so the inferred set is the empty one.
-z_fn worker(s: u32) error{}!u8 {
-    const g = z_call grade(s);
-    _ = z_call yield_leaf();
+zfn worker(s: u32) error{}!u8 {
+    const g = zcall grade(s);
+    _ = zcall yield_leaf();
     return @intCast(g.len);
 }
 pub fn main() !void {

@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn linear(v: u32) u32 {
+zfn linear(v: u32) u32 {
     var acc: u32 = v;
     _ = @yield();
     acc += 1;

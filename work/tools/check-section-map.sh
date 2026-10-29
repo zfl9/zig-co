@@ -3,7 +3,7 @@
 #
 # Usage: ./work/tools/check-section-map.sh [--file PATH]
 #
-# The map at the top of `z_lower.zig` is the only index a reader has, and it is prose, so it drifts
+# The map at the top of `z_lowering.zig` is the only index a reader has, and it is prose, so it drifts
 # silently when a section is renamed, split or deleted. It has drifted once already: the numbering
 # scheme kept numbers stable so "references" would not move, and the result was a map advertising
 # parts 4 through 8, 11, 12 and 14 with nothing behind them. Names replaced the numbers, but a name
@@ -20,7 +20,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-TARGET="$ROOT_DIR/work/zig-src/src/z_lower.zig"
+TARGET="$ROOT_DIR/work/zig-src/src/z_lowering.zig"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in

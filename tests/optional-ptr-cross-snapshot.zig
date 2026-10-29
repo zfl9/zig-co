@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // ?*u32 payload deref across a suspend (q snapshots the pointer, p is set to null).
 // Expect: 6 (5+1).
 
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 5;
     var p: ?*u32 = &x;
     const q = p;

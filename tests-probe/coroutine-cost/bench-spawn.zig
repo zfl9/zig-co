@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 
 var sink: u64 = 0;
 
-z_fn worker(n: u32) u32 {
+zfn worker(n: u32) u32 {
     _ = @yield();
     return n + 1;
 }

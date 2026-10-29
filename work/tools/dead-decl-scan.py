@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Report top-level declarations that nothing in the source tree refers to.
 
-Built for the z_lower.zig retirement work: after a body of code loses its callers, the declarations
+Built for the z_lowering.zig retirement work: after a body of code loses its callers, the declarations
 that only it used become dead as well, and a fixpoint over "names that appear once (their own
 definition)" finds them all. Zig has no name reflection, so the compiler is the final authority: a
 name that is still referenced anywhere under src/ fails the build the moment the scan is wrong.
 
 Usage:
-    python3 work/tools/dead-decl-scan.py work/zig-src/src/z_lower.zig [--base <git-rev>]
+    python3 work/tools/dead-decl-scan.py work/zig-src/src/z_lowering.zig [--base <git-rev>]
 
 With --base, the scan also runs against that revision and prints which declarations this change
 orphaned (the difference), which is what a commit message wants to say.

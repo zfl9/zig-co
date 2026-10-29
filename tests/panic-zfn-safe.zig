@@ -3,9 +3,9 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// The normal path of @panic after a suspend inside a z_fn (crash=false).
+// The normal path of @panic after a suspend inside a zfn (crash=false).
 // Expect: 42. For the true path see panic-zfn-probe (a behavior observation).
-z_fn job(crash: bool) u32 {
+zfn job(crash: bool) u32 {
     _ = @yield();
     if (crash) @panic("zfn-panic-probe");
     return 42;

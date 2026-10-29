@@ -1,9 +1,9 @@
 // error: @spawn cannot be used in comptime blocks
 const std = @import("std");
-z_fn leaf() void {
+zfn leaf() void {
     _ = @yield();
 }
-z_fn comp() void {
+zfn comp() void {
     _ = @yield();
     comptime {
         _ = @spawn(undefined, leaf, .{});

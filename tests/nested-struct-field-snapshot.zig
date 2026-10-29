@@ -19,7 +19,7 @@ pub const ZTaskContext = struct {
 const Inner = struct { x: u32, y: u32 };
 const Outer = struct { inner: Inner, tag: u32 };
 
-z_fn job() u32 {
+zfn job() u32 {
     var s = Outer{ .inner = .{ .x = 5, .y = 3 }, .tag = 1 };
     const v = s.inner.x;
     s.inner.x = 9;

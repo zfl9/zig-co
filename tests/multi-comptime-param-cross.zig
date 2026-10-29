@@ -3,28 +3,28 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Multiple comptime parameters (type + value + value) with a cross-segment z_call (this stresses frame layout)
-z_fn leaf(x: u32) u32 {
-    // Pseudo-instruction required of a z_fn body (this helper is the chain's leaf).
+// Multiple comptime parameters (type + value + value) with a cross-segment zcall (this stresses frame layout)
+zfn leaf(x: u32) u32 {
+    // Pseudo-instruction required of a zfn body (this helper is the chain's leaf).
     _ = @yield();
     return x + 1;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker(comptime T: type, comptime n: u32, x: T) T {
+zfn worker(comptime T: type, comptime n: u32, x: T) T {
     const v: u32 = @as(u32, x) + n;
-    const r = z_call leaf(v);
-    _ = z_call yield_leaf();
+    const r = zcall leaf(v);
+    _ = zcall yield_leaf();
     return @as(T, @intCast(r - 1 + n));
 }
 // A unit admits one root type, so the u32 instance is the one that can be spawned; the u16
 // instance stays reachable as a callee through this call-flavor root.
-z_fn root() u32 {
-    return @as(u32, z_call worker(u16, 2, @as(u16, 3)));
+zfn root() u32 {
+    return @as(u32, zcall worker(u16, 2, @as(u16, 3)));
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 fn lt(_: void, a: u32, b: u32) bool {
     return a < b;
 }
-z_fn job() u32 {
+zfn job() u32 {
     var arr = [_]u32{ 4, 1, 3, 2 };
     std.sort.block(u32, &arr, {}, lt);
     const v = arr[0];

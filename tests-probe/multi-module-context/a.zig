@@ -1,4 +1,4 @@
-// Root module of the two-module context probe: it drives a z_fn declared in another module, and
+// Root module of the two-module context probe: it drives a zfn declared in another module, and
 // that module declares a ZTaskContext of its own. Both bodies emit a terminal sequence, so both
 // resolve a terminal hook; the expected output is this file's hook twice.
 const std = @import("std");

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lockstep check for the operand walk in z_lower.zig against upstream liveness.
+"""Lockstep check for the operand walk in z_lowering.zig against upstream liveness.
 
 The walk may only read the references the writer put where it looks. Which member
 holds a tag's references, and which extra words are references, is upstream's own
@@ -71,7 +71,7 @@ from source_expr_facts import Expressions
 
 ROOT = Path(__file__).resolve().parents[2]
 AIR_ZIG = ROOT / "work" / "zig-src" / "src" / "Air.zig"
-Z_LOWER_ZIG = ROOT / "work" / "zig-src" / "src" / "z_lower.zig"
+Z_LOWER_ZIG = ROOT / "work" / "zig-src" / "src" / "z_lowering.zig"
 LIVENESS_ZIG = ROOT / "work" / "zig-src" / "src" / "Air/Liveness.zig"
 
 # Pinned shape of the parsed sources: a changed upstream or a broken parse has to

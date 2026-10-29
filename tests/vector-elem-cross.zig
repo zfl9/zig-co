@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Probe: a @Vector(4,u32) local element snapshot read across a suspend plus a write back.
 // Expect: the normal 204 (v[1]=2 snapshot, v[1]=9, v[3]=4).
-z_fn job() u32 {
+zfn job() u32 {
     var v: @Vector(4, u32) = .{ 1, 2, 3, 4 };
     const x = v[1];
     v[1] = 9;

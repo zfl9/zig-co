@@ -8,28 +8,28 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const S = struct { a: u64, b: u64, c: u64, d: u64 };
-z_fn scalar(seed: u32) u32 {
+zfn scalar(seed: u32) u32 {
     var x: u64 = seed;
     x += 1;
     const v: u32 = @intCast(x & 0xff);
     _ = @yield();
     return v;
 }
-z_fn aggregate(seed: u32) u32 {
+zfn aggregate(seed: u32) u32 {
     var s: S = .{ .a = seed, .b = 2, .c = 3, .d = 4 };
     s.a += 1;
     const v: u32 = @intCast(s.a & 0xff);
     _ = @yield();
     return v;
 }
-z_fn buffer(seed: u32) u32 {
+zfn buffer(seed: u32) u32 {
     var buf: [1024]u8 = undefined;
     buf[0] = @intCast(seed);
     const v: u32 = buf[0];
     _ = @yield();
     return v;
 }
-z_fn buffer_cross(seed: u32) u32 {
+zfn buffer_cross(seed: u32) u32 {
     var buf: [1024]u8 = undefined;
     buf[0] = @intCast(seed);
     _ = @yield();

@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // branch inside a loop with @yield. Each round takes a different branch by the parity of i, with
 // 2/1 suspends each.
 // Expect result = sum(1..8) = 36.
-z_fn worker() u32 {
+zfn worker() u32 {
     var i: u32 = 1;
     var acc: u32 = 0;
     while (i <= 8) : (i += 1) {

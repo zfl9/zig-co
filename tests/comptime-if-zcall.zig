@@ -3,17 +3,17 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// z_call inside each arm of `if (comptime c)`: the dead arm is pruned before lowering.
+// zcall inside each arm of `if (comptime c)`: the dead arm is pruned before lowering.
 // Expect: true -> 101; false -> 202.
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-z_fn job(comptime c: bool) u32 {
+zfn job(comptime c: bool) u32 {
     if (comptime c) {
-        return z_call leaf(100) + 1;
+        return zcall leaf(100) + 1;
     } else {
-        return z_call leaf(200) + 2;
+        return zcall leaf(200) + 2;
     }
 }
 pub fn main() !void {

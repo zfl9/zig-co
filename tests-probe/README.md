@@ -24,19 +24,19 @@ Shape probes (each header states its expected result or rejection):
 | `void-switch-plain.zig` | upstream control for the zero-width `loop_switch_br` operand |
 
 Direct-return result-pointer control (measured 2026-10-29): `zcall-result-chain-alias.zig` runs
-`leaf -> middle -> outer` with `Result = u32` and every layer `return z_call ...`. It is the
+`leaf -> middle -> outer` with `Result = u32` and every layer `return zcall ...`. It is the
 positive control for the caller-owned result location: the same pointer is threaded through the
 chain and ends at the spawned task's `state.done` payload, with no intermediate result slot.
 
 | file | shape | measured | purpose |
 |---|---|---|---|
-| `zcall-result-chain-alias.zig` | all-direct-return `z_call` chain, runtime-bit result | PASS | result pointer aliases to `state.done`; no copy |
+| `zcall-result-chain-alias.zig` | all-direct-return `zcall` chain, runtime-bit result | PASS | result pointer aliases to `state.done`; no copy |
 
 See `docs/discussions/2026-10-28-zst-comptime-edge-review.md` §10.6 for the AIR, LLVM IR, and
 assembly evidence. This control does not cover zero-bit results or a layer with an intermediate
 consumer/conversion; those break the alias chain.
 
-Known-failure batch: zero-bit z_fn parameters (`./work/run-probe.sh zfn-param`). These are red
+Known-failure batch: zero-bit zfn parameters (`./work/run-probe.sh zfn-param`). These are red
 until the frame-slot mismatch described in `docs/open-issues.md` and
 `docs/discussions/2026-10-28-zfn-param-support-review.md` is fixed; they are expected to become
 the regression pins for that fix. Keep them at the top level: `run-probe.sh` only scans
@@ -45,11 +45,11 @@ the regression pins for that fix. Keep them at the top level: `run-probe.sh` onl
 | file | shape | current | target |
 |---|---|---|---|
 | `zfn-param-empty-spawn.zig` | `f(e: Empty, x: u32)` via `@spawn` | RUNFAIL (done=1) | PASS (11) |
-| `zfn-param-empty-zcall.zig` | same via `z_call` | RUNFAIL (done=1) | PASS (11) |
+| `zfn-param-empty-zcall.zig` | same via `zcall` | RUNFAIL (done=1) | PASS (11) |
 | `zfn-param-empty-middle.zig` | `f(a, e: Empty, b)` via `@spawn` | RUNFAIL (300) | PASS (307) |
 | `zfn-param-empty-pointer.zig` | `f(e: Empty, p: *u32)` via `@spawn` | RUNFAIL (null deref) | PASS (77) |
 | `zfn-param-void.zig` | `f(v: void, x: u32)` via `@spawn` | CRASH (`lowerValue(.void)`) | PASS (11) |
-| `zfn-param-void-zcall.zig` | same via `z_call` | CRASH (`lowerValue(.void)`) | PASS (11) |
+| `zfn-param-void-zcall.zig` | same via `zcall` | CRASH (`lowerValue(.void)`) | PASS (11) |
 | `zfn-param-single-value-enum.zig` | single-variant enum first | CRASH (`intType`) | PASS (11) |
 | `zfn-param-single-value-union.zig` | single-variant union first | CRASH (`lowerType(.u0_type)`) | PASS (11) |
 | `zfn-param-zero-array.zig` | `f(a: [0]u8, x: u32)` | RUNFAIL (1) | PASS (11) |
@@ -88,12 +88,12 @@ Result path:
 | `zst-return-optional-empty.zig` | `Result = ?Empty` | PASS | PASS |
 | `zst-return-empty-error-union.zig` | `Result = error{}!Empty` | PASS | PASS |
 
-`z_call` result delivery:
+`zcall` result delivery:
 
 | file | shape | measured | target |
 |---|---|---|
-| `zst-zcall-empty-discard.zig` | discarded `z_call` result in a `u32` parent | PASS | PASS |
-| `zst-zcall-empty-discard-void.zig` | discarded `z_call` result in a `void` parent | PASS | PASS |
+| `zst-zcall-empty-discard.zig` | discarded `zcall` result in a `u32` parent | PASS | PASS |
+| `zst-zcall-empty-discard-void.zig` | discarded `zcall` result in a `void` parent | PASS | PASS |
 | `zst-zcall-empty-two-uses.zig` | zero-sized result passed to two plain calls | REJECT (`emit-verify-dominance`) | PASS (2) |
 | `zst-zcall-empty-ret.zig` | zero-sized result returned directly | PASS | PASS |
 | `zst-zcall-empty-store.zig` | zero-sized result stored in a local | PASS | PASS |
@@ -120,7 +120,7 @@ Comptime parameter positions:
 | `comptime-param-middle.zig` | runtime, comptime type, runtime | PASS | PASS (3) |
 | `comptime-param-zst-after-runtime.zig` | runtime, comptime zero-sized value, runtime | PASS | PASS (30) |
 | `comptime-param-only.zig` | only comptime parameters; frame `params=0` | PASS | PASS (42) |
-| `comptime-param-zcall-after-runtime.zig` | same order through `z_call` | PASS | PASS (30) |
+| `comptime-param-zcall-after-runtime.zig` | same order through `zcall` | PASS | PASS (30) |
 
 Context and aggregate edges:
 
@@ -163,7 +163,7 @@ Zero-bit scalar and aggregate values:
 | file | shape | measured | target |
 |---|---|---|---|
 | `zst-scalar-u0-return.zig` | `Result = u0`, literal zero | CRASH (`intType(0)`) | PASS |
-| `zst-scalar-u0-zcall.zig` | child returns `u0` through `z_call` | CRASH (`intType(0)`) | PASS |
+| `zst-scalar-u0-zcall.zig` | child returns `u0` through `zcall` | CRASH (`intType(0)`) | PASS |
 | `zst-scalar-union-block.zig` | runtime union if-expression value across `@yield` | CRASH (`lowerType` union tag) | PASS |
 | `zst-scalar-u0-local.zig` | `u0` local address/value across `@yield` | PASS | PASS |
 | `zst-scalar-u0-field.zig` | `struct { z: u0, v: u32 }` local across `@yield` | PASS | PASS |
@@ -172,15 +172,15 @@ Zero-bit scalar and aggregate values:
 | `zst-scalar-packed-u0.zig` | `packed struct { z: u0 }` local across `@yield` | PASS | PASS |
 | `zst-scalar-enum-local-call.zig` | one-variant enum local consumed by a plain call | PASS | PASS |
 
-Consumer shapes for zero-bit `@yield` / `z_call` values:
+Consumer shapes for zero-bit `@yield` / `zcall` values:
 
 | file | shape | measured | target |
 |---|---|---|---|
-| `zst-consumer-single-call.zig` | one ordinary call consumes a zero-sized `z_call` result | REJECT (`emit-verify-dominance`) | PASS (1) |
-| `zst-consumer-br-two.zig` | two block branches consume a zero-sized `z_call` result | REJECT (`emit`) | PASS (2) |
-| `zst-consumer-switch-call.zig` | `switch` on a `z_call` void result with an else arm | PASS | PASS (1) |
-| `zst-consumer-optional-wrap.zig` | zero-sized `z_call` result wrapped into `?Empty` | PASS | PASS (1) |
-| `zst-consumer-volatile-store.zig` | zero-sized `z_call` result stored through a volatile pointer | PASS | PASS (1) |
+| `zst-consumer-single-call.zig` | one ordinary call consumes a zero-sized `zcall` result | REJECT (`emit-verify-dominance`) | PASS (1) |
+| `zst-consumer-br-two.zig` | two block branches consume a zero-sized `zcall` result | REJECT (`emit`) | PASS (2) |
+| `zst-consumer-switch-call.zig` | `switch` on a `zcall` void result with an else arm | PASS | PASS (1) |
+| `zst-consumer-optional-wrap.zig` | zero-sized `zcall` result wrapped into `?Empty` | PASS | PASS (1) |
+| `zst-consumer-volatile-store.zig` | zero-sized `zcall` result stored through a volatile pointer | PASS | PASS (1) |
 | `zst-yield-enum-call.zig` | one-variant enum `ResumeArg` passed to an ordinary call | REJECT (`emit-verify-dominance`) | PASS (1) |
 | `zst-yield-empty-store.zig` | zero-sized `@yield` value stored, then read after another yield | PASS | PASS (1) |
 
@@ -192,7 +192,7 @@ Reading:
 - Local stores that Sema can fold are safe-looking, but that does not cover a runtime union/packed
   value or a result store. Literal PASS rows must not be used as regression evidence for the
   runtime path.
-- The zero-bit `z_call`/`@yield` value still needs an OPV materialization at every normal
+- The zero-bit `zcall`/`@yield` value still needs an OPV materialization at every normal
   consumer; `uses` currently counts only `br`/`ret`/`store`, so one ordinary call is already
   enough to lose the value.
 

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Nested optional payload deref across a suspend (??*u32).
 // Expect: 8 (7+1).
 
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 7;
     var p: ?*u32 = &x;
     const q: ??*u32 = p;

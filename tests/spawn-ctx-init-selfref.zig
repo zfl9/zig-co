@@ -29,7 +29,7 @@ pub const ZTaskContext = struct {
 
 var selfref_ok: bool = false;
 
-z_fn actor() void {
+zfn actor() void {
     const node = &@task().ctx.node;
     selfref_ok = node.prev == node and node.next == node;
     _ = @yield();

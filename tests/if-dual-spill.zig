@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     const x = v + 1;
     if (v > 0) {
         g += x;

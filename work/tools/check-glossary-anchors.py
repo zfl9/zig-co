@@ -34,7 +34,7 @@ import re
 import sys
 
 DEFAULT_SOURCES = (
-    "work/zig-src/src/z_lower.zig",
+    "work/zig-src/src/z_lowering.zig",
     "work/zig-src/src/Zcu.zig",
     "work/zig-src/src/Air.zig",
     "work/zig-src/src/Sema.zig",

@@ -1,4 +1,4 @@
-// Boundary survey bnd-zcall-in-cond: a z_call result used directly as the if condition (a consumer
+// Boundary survey bnd-zcall-in-cond: a zcall result used directly as the if condition (a consumer
 // in condition position).
 // Expect (flatten status quo): REJECT (cond_br plus a consumer across blocks, whole-function TODO;
 // if Sema rejects first,
@@ -12,20 +12,20 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leafB(v: u32) bool {
+zfn leafB(v: u32) bool {
     g += v;
     _ = @yield();
     return (g & 1) == 0;
 }
-z_fn leafA(v: u32) void {
+zfn leafA(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp() u32 {
-    if (z_call leafB(1)) {
-        z_call leafA(10);
+zfn comp() u32 {
+    if (zcall leafB(1)) {
+        zcall leafA(10);
     } else {
-        z_call leafA(100);
+        zcall leafA(100);
     }
     return g; // g=1->false->else->g=101
 }

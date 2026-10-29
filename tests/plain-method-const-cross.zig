@@ -17,7 +17,7 @@ const S = struct {
         return self.v;
     }
 };
-z_fn job() u32 {
+zfn job() u32 {
     const s: S = .{ .v = 5 };
     const x = s.get();
     _ = @yield();

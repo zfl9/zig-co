@@ -1,9 +1,9 @@
-// error: function is a z_fn; call it with 'z_call'
+// error: function is a zfn; call it with 'zcall'
 // Guard-bypass regression: the actor ABI appends three unnamed hidden parameters to the
-// z_fn tail (task, frame, result; z_hidden_param_count = 3), so a caller that spells out
-// all four arguments (1 user + 3 hidden) satisfies the stock arity check. The z_fn ban
+// zfn tail (task, frame, result; z_hidden_param_count = 3), so a caller that spells out
+// all four arguments (1 user + 3 hidden) satisfies the stock arity check. The zfn ban
 // must still reject it -- it is arity-independent (zirCall bans ahead of its arity check,
-// analyzeCall bans on any non-z_call operation).
+// analyzeCall bans on any non-zcall operation).
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     @yield();
     return v * 10;
 }

@@ -1,7 +1,7 @@
 // Real scenario: graceful shutdown (bulk termination of a connection pool) -- 4 connection handlers
 // are all suspended in a long io;
 // after a "shutdown signal" all are canceled in bulk -> resuming each one finishes it early (the
-// z_call completion
+// zcall completion
 // path checks root.canceled and returns without further processing). g_handled is only incremented
 // on the normal path.
 const std = @import("std");
@@ -13,14 +13,14 @@ pub const ZTaskContext = struct {
 
 var g_handled: u32 = 0;
 
-z_fn io() u32 {
+zfn io() u32 {
     _ = @yield();
     _ = @yield();
     return 1;
 }
 
-z_fn handler(id: u32) u32 {
-    const r = z_call io();
+zfn handler(id: u32) u32 {
+    const r = zcall io();
     g_handled += 1; // normal completion path
     return r + id;
 }

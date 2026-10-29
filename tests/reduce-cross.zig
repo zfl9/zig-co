@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // @reduce(.Add) SIMD aggregation across a suspend.
 // Expect: 100.
 
-z_fn job() u32 {
+zfn job() u32 {
     const v: @Vector(4, u32) = .{ 10, 20, 30, 40 };
     const s = @reduce(.Add, v);
     _ = @yield();

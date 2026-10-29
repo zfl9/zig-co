@@ -9,15 +9,15 @@ pub const ZTaskContext = struct {
 // function-level defers would silently skip this one. Pinned (2026-09-17): g_d1 must be 1, terminal
 // state `.canceled`.
 var g_d1: u32 = 0;
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 7;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         defer g_d1 += 1;
-        const r = z_call leaf();
+        const r = zcall leaf();
         if (r == 7) break;
     }
     return 0;

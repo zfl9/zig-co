@@ -1,4 +1,4 @@
-// 1b-5a pure form: one z_call in each arm plus a constant tail ret (no tail call site, no tail pure
+// 1b-5a pure form: one zcall in each arm plus a constant tail ret (no tail call site, no tail pure
 // segment; g asserts arm execution).
 // Expect: PASS (c=true: leaf(1) -> g=1 -> 42; c=false: leaf(10) -> g=10 -> 42).
 // The mixed form (arm call site plus tail call site / tail pure segment) is 1b-5c, see comp-if-dual-sites-min.
@@ -9,15 +9,15 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp(c: bool) u32 {
+zfn comp(c: bool) u32 {
     if (c) {
-        z_call leaf(1);
+        zcall leaf(1);
     } else {
-        z_call leaf(10);
+        zcall leaf(10);
     }
     return 42;
 }

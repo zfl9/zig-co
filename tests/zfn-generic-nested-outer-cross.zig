@@ -3,20 +3,20 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Nesting: a generic outer -> a non-generic inner (z_call)
-z_fn inner(v: u32) u32 {
+// Nesting: a generic outer -> a non-generic inner (zcall)
+zfn inner(v: u32) u32 {
     _ = @yield();
     return v;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn outer(comptime T: type, v: T) T {
-    const tmp = z_call inner(@as(u32, @intCast(v)));
-    _ = z_call yield_leaf();
+zfn outer(comptime T: type, v: T) T {
+    const tmp = zcall inner(@as(u32, @intCast(v)));
+    _ = zcall yield_leaf();
     return @as(T, @intCast(tmp));
 }
 pub fn main() !void {

@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // New scenario (v48: the pre-scan recurses into nested loops): @yield inside a doubly nested loop.
 // Outer 4 rounds x inner 3 rounds = 12 suspends. Expect result = 12.
-z_fn nested() u32 {
+zfn nested() u32 {
     var total: u32 = 0;
     var i: u32 = 0;
     while (i < 4) : (i += 1) {

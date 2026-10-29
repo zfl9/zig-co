@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // A suspend inside a while-let loop body: opt decrements 3->2->1 each round while acc accumulates;
 // expect 3+2+1=6.
-z_fn job() u32 {
+zfn job() u32 {
     var opt: ?u32 = 3;
     var acc: u32 = 0;
     while (opt) |v| {

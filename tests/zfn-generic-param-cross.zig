@@ -1,4 +1,4 @@
-// Generic z_fn @spawn instantiation -- the comptime parameter is frozen at the spawn point and
+// Generic zfn @spawn instantiation -- the comptime parameter is frozen at the spawn point and
 // the instance frame is synthesized synchronously during spawn (the template body is never
 // analyzed). @resume re-entry
 // goes through the instance func (the comptime parameter is already frozen, so it is not supplied again).
@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn gen(comptime T: type, s: []const T) usize {
+zfn gen(comptime T: type, s: []const T) usize {
     _ = @yield();
     return s.len;
 }

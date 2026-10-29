@@ -3,26 +3,26 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// defer interacting with a z_call result: the defer writes a global; after the suspend the main
+// defer interacting with a zcall result: the defer writes a global; after the suspend the main
 // path and the defer each
-// take a copy of the z_call result; expect r=42 and g_result=42.
+// take a copy of the zcall result; expect r=42 and g_result=42.
 var g_result: u32 = 0;
 
-z_fn helper() u32 {
+zfn helper() u32 {
     _ = @yield();
     return 42;
 }
 
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn job() u32 {
-    const r = z_call helper();
+zfn job() u32 {
+    const r = zcall helper();
     defer g_result = r;
-    _ = z_call yield_leaf();
+    _ = zcall yield_leaf();
     if (r != 42) @panic("defer zcall result violated");
     return r;
 }

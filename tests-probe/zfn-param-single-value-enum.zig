@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 
 const One = enum { only };
 
-z_fn headEnum(e: One, x: u32) u32 {
+zfn headEnum(e: One, x: u32) u32 {
     _ = @yield();
     _ = e;
     return x + 1;

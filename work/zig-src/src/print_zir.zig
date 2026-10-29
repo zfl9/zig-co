@@ -423,7 +423,7 @@ const Writer = struct {
 
             .call => try self.writeCall(stream, inst, .direct),
             .field_call => try self.writeCall(stream, inst, .field),
-            // z-pass: z_call reuses the Call payload and prints as a direct call.
+            // z-dialect: zcall reuses the Call payload and prints as a direct call.
             .@"z_call" => try self.writeCall(stream, inst, .direct),
             .z_task_ty, .z_resume_arg_ty, .z_ctx_init_args_ty => try self.writeUnNode(stream, inst),
             .z_resume, .z_cancel => try self.writePlNodeBin(stream, inst),
@@ -505,7 +505,7 @@ const Writer = struct {
 
             .@"defer" => try self.writeDefer(stream, inst),
             .defer_err_code => try self.writeDeferErrCode(stream, inst),
-            // z-pass: cancel-drain instructions share the defer body-range layout.
+            // z-dialect: cancel-drain instructions share the defer body-range layout.
             .z_defer_drain => try self.writeDeferDrain(stream, inst),
 
             .declaration => try self.writeDeclaration(stream, inst),

@@ -10,7 +10,7 @@ const State = enum { start, spin, done };
 // The suspension sits inside a loop-switch case body, so the run that resumes into that case
 // reaches the re-dispatch in a later run than the head: the operand slot has to cross the run
 // boundary, not just the back edge.
-z_fn machine() u32 {
+zfn machine() u32 {
     var acc: u32 = 1;
     sw: switch (@as(State, .start)) {
         .start => continue :sw .spin,
@@ -26,7 +26,7 @@ z_fn machine() u32 {
 
 // The canceled variant: the same case body observes the cancel flag and leaves the loop for good,
 // so the resumed run unwinds instead of re-dispatching.
-z_fn canceling() u32 {
+zfn canceling() u32 {
     sw: switch (@as(State, .start)) {
         .start => continue :sw .spin,
         .spin => {

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // [*]u32 unbounded pointer indexed across a suspend (pointing at an array inside the frame).
 // Expect: 60 (20+40).
 
-z_fn job() u32 {
+zfn job() u32 {
     var arr: [4]u32 = .{ 10, 20, 30, 40 };
     const p: [*]u32 = &arr;
     _ = @yield();

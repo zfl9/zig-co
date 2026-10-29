@@ -15,7 +15,7 @@ function that reads through that name, and reports the capture only when an appe
 appends afterwards, which is the common shape here (a view used to decode arguments and then
 abandoned while the writer builds the body).
 
-Usage: python3 work/tools/check-air-view-liveness.py [path-to-z_lower.zig]
+Usage: python3 work/tools/check-air-view-liveness.py [path-to-z_lowering.zig]
 Exit status is 0 when nothing is reported, 1 otherwise, 2 on a usage error.
 """
 
@@ -28,9 +28,9 @@ APPEND = re.compile(r"\b(?:writer|sema)\s*\.\s*(append|add|intern|write)\w*\s*\(
 
 
 def main(argv: list[str]) -> int:
-    path = argv[1] if len(argv) > 1 else "work/zig-src/src/z_lower.zig"
+    path = argv[1] if len(argv) > 1 else "work/zig-src/src/z_lowering.zig"
     if len(argv) > 2:
-        print(f"usage: {argv[0]} [path-to-z_lower.zig]", file=sys.stderr)
+        print(f"usage: {argv[0]} [path-to-z_lowering.zig]", file=sys.stderr)
         return 2
     try:
         with open(path, encoding="utf-8") as handle:

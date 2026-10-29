@@ -1,4 +1,4 @@
-// A worker that spawns its own type. The front end only rejects a `z_call` cycle, because a
+// A worker that spawns its own type. The front end only rejects a `zcall` cycle, because a
 // call site's child frame is embedded in the caller's frame and a cycle would be infinitely sized; a
 // spawned child lives in its own task allocation and the parent only stores a pointer, so a spawn
 // cycle is a program, not a shape error. Each level counts itself and waits for its child, so the
@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn climb(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
+zfn climb(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
     _ = live_levels.fetchAdd(1, .monotonic);
     if (depth == 0) return 0;
     const child = try @spawn(gpa, climb, .{ gpa, depth - 1 });

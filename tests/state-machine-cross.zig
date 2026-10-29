@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // A bool parameter plus a two-suspend state machine: writes between segments and branch use of the parameter.
 // Expect: 42 ((1+1)*21).
-z_fn job(mode: bool) u32 {
+zfn job(mode: bool) u32 {
     var n: u32 = 1;
     _ = @yield();
     n += 1;

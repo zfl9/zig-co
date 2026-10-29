@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 // A std.mem.splitScalar iterator across a suspend (the iterator state machine = slice plus index
 // across segments).
 // Expect: 16 (1*10 + 1("d") + 1*5).
-z_fn job() u32 {
+zfn job() u32 {
     const text = "a,b,c,d,e";
     var it = std.mem.splitScalar(u8, text, ',');
     const first = it.next().?;

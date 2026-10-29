@@ -4,7 +4,7 @@
 // `gen(u32)` is rejected upstream too, see anchor-generic-positional-args).
 const std = @import("std");
 
-z_fn gen(comptime T: type, v: T) void {
+zfn gen(comptime T: type, v: T) void {
     _ = v;
     @yield();
 }

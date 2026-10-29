@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 // while `continue :sw {}` only branches back to the head. Three entries into that body make the
 // back edge observable: a lowering that lost it would fall out of the switch after the first one
 // and return 1 instead of 3.
-z_fn machine() u32 {
+zfn machine() u32 {
     var n: u32 = 0;
     sw: switch (@as(void, {})) {
         else => {

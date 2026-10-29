@@ -3,19 +3,19 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Two tasks alternate, each running a z_call inside a loop whose call argument is the loop
+// Two tasks alternate, each running a zcall inside a loop whose call argument is the loop
 // counter, so every round's argument is a value the previous segment defined and the resume edge
 // has to carry. Expect a=sum(1..20), b=sum(11..30): different ranges, which is what verifies the
 // frame reads of the loop-head parameter.
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-z_fn worker_a(n1: u32, n2: u32) u32 {
+zfn worker_a(n1: u32, n2: u32) u32 {
     var i: u32 = n1;
     var acc: u32 = 0;
     while (i <= n2) : (i += 1) {
-        const r = z_call leaf(i);
+        const r = zcall leaf(i);
         acc += r;
     }
     return acc;

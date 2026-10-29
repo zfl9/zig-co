@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // @intFromEnum to int across a suspend.
 // Expect: 42 (7*6).
 const E = enum(u8) { a = 5, b = 7 };
-z_fn job() u32 {
+zfn job() u32 {
     const e: E = .b;
     const n = @intFromEnum(e);
     _ = @yield();

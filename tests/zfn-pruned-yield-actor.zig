@@ -11,14 +11,14 @@ pub const ZTaskContext = struct {
 // drive loop, so the child body is observed to have run rather than merely to have been accepted.
 const enabled = false;
 
-z_fn leaf() u32 {
+zfn leaf() u32 {
     if (enabled) {
         _ = @yield();
     }
     return 7;
 }
 
-z_fn mid(gpa: std.mem.Allocator) u32 {
+zfn mid(gpa: std.mem.Allocator) u32 {
     const sub = @spawn(gpa, leaf, .{}) catch return 0;
     // Suspend between the spawn and the drive: the child handle stays live across the suspension.
     _ = @yield();

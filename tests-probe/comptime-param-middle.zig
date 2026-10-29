@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn f(a: u32, comptime T: type, b: u32) u32 {
+zfn f(a: u32, comptime T: type, b: u32) u32 {
     _ = @yield();
     _ = T;
     return a + b;

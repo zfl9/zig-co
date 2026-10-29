@@ -10,7 +10,7 @@ const State = enum { start, done };
 // A value computed from the first resume is carried across a second suspension, and the dispatch
 // stands after that suspension: both the value and the switch operand have to survive it, and the
 // assertion below is what proves they did.
-z_fn machine() void {
+zfn machine() void {
     const v = @yield();
     const a = v *% 3;
     _ = @yield();

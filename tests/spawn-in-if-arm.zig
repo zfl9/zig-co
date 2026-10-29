@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn counter(limit: u32) void {
+zfn counter(limit: u32) void {
     _ = limit;
     _ = @yield();
 }

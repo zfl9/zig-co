@@ -1,11 +1,11 @@
-// error: z_call cannot be used in comptime blocks
+// error: zcall cannot be used in comptime blocks
 const std = @import("std");
-z_fn leaf() void {
+zfn leaf() void {
     @yield();
 }
-z_fn comp() void {
+zfn comp() void {
     comptime {
-        z_call leaf();
+        zcall leaf();
     }
 }
 pub fn main() !void {

@@ -65,7 +65,7 @@ def main() -> int:
     print("// the nesting envelope need a build with `max_body_nesting` raised to compile.")
     if width:
         print(f"// Width variant: {width} extra `x +%= ...` statements in every nested body.")
-    print(f"{'z_fn' if declares_zfn else 'fn'} {name}(x0: u32) u32 {{")
+    print(f"{'zfn' if declares_zfn else 'fn'} {name}(x0: u32) u32 {{")
     print("    var x = x0;")
     print("\n".join(wrap(levels, suspend_inside, width)))
     if suspend_after:

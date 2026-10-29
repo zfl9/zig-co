@@ -3,16 +3,16 @@ pub const ZTaskContext = struct {
     pub const Result = ?u32;
     pub const ResumeArg = struct {};
 };
-// Generic ?T return: the spawn path (R = ?u32, matching this unit) plus a z_call path
+// Generic ?T return: the spawn path (R = ?u32, matching this unit) plus a zcall path
 // from a call-flavor root (non-root callees are gate-free).
 // The []const T sibling lives in zfn-generic-slice-return-cross (its own unit, since a
 // unit admits one root type).
-z_fn optRet(comptime T: type, v: T) ?T {
+zfn optRet(comptime T: type, v: T) ?T {
     _ = @yield();
     return v;
 }
-z_fn root() ?u32 {
-    const o = z_call optRet(u32, @as(u32, 5));
+zfn root() ?u32 {
+    const o = zcall optRet(u32, @as(u32, 5));
     return o;
 }
 pub fn main() !void {

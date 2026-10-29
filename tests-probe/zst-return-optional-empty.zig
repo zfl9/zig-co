@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn actor() ?Empty {
+zfn actor() ?Empty {
     _ = @yield();
     return Empty{};
 }

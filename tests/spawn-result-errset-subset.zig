@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn worker(id: u32) !u32 {
+zfn worker(id: u32) !u32 {
     _ = @yield();
     if (id > 10) return error.A;
     return id * 2;

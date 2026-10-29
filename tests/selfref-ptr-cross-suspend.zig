@@ -12,7 +12,7 @@ const Node = struct {
     val: u32,
     next: ?*Node = null,
 };
-z_fn job() u32 {
+zfn job() u32 {
     var n = Node{ .val = 5 };
     n.next = &n;
     _ = @yield();

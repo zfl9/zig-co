@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // aligned accesses a pointer that lies about its alignment.
 // Expect: 0 (the address of `arr` is a multiple of 32 before and after the suspend).
 
-z_fn job() u32 {
+zfn job() u32 {
     var arr: [8]u8 align(32) = [_]u8{0} ** 8;
     const before = @intFromPtr(&arr[0]) % 32;
     _ = @yield();

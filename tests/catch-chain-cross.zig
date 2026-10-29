@@ -12,7 +12,7 @@ fn f1() E3!u32 {
 fn f2() E3!u32 {
     return 20;
 }
-z_fn job() u32 {
+zfn job() u32 {
     const v: u32 = (f1() catch f2() catch 0) + 22;
     _ = @yield();
     return v;

@@ -5,22 +5,22 @@ pub const ZTaskContext = struct {
 };
 // Large error union (5 errors plus a payload across 2 @yields)
 const E = error{ A, B, C, D, E };
-z_fn mayFail(x: u32) E!u32 {
+zfn mayFail(x: u32) E!u32 {
     if (x == 0) return error.A;
     if (x == 1) return error.B;
     _ = @yield();
     if (x == 2) return error.C;
     return x * 2;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker(x: u32) E!u32 {
-    const v = try z_call mayFail(x);
-    _ = z_call yield_leaf();
+zfn worker(x: u32) E!u32 {
+    const v = try zcall mayFail(x);
+    _ = zcall yield_leaf();
     return v;
 }
 pub fn main() !void {

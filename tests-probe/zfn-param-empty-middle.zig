@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 
 const Empty = struct {};
 
-z_fn middle(a: u32, e: Empty, b: u32) u32 {
+zfn middle(a: u32, e: Empty, b: u32) u32 {
     _ = @yield();
     _ = e;
     return a * 100 + b;

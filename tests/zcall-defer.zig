@@ -10,17 +10,17 @@ pub const ZTaskContext = struct {
 //   a uses var (an explicit type -> frame-slot promotion) across later suspend points; a const
 //   across a suspend is not
 //   supported yet (variable spill-on-demand is a pending item -- the compiler aborts).
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 10;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     defer std.debug.print("d1 ", .{});
-    var a: u32 = z_call leaf(1); // suspend point 1 (leaf's first suspend is consumed by @spawn)
+    var a: u32 = zcall leaf(1); // suspend point 1 (leaf's first suspend is consumed by @spawn)
     _ = &a;
     defer std.debug.print("d2 ", .{});
     // suspend point 2; b does not cross a suspend (used directly in the return)
-    const b = z_call leaf(2);
+    const b = zcall leaf(2);
     defer std.debug.print("d3 ", .{});
     return a + b;
 }

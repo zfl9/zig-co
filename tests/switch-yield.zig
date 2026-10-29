@@ -1,4 +1,4 @@
-// Boundary survey bnd-switch-yield: one z_call per switch arm, used across segments.
+// Boundary survey bnd-switch-yield: one zcall per switch arm, used across segments.
 // Expect (flatten status quo): REJECT (switch_br lands in the deny-list, whole-function TODO).
 // Target (keep-body): PASS, RUN=0 (with k=1 done payload == 1010, hand-computed, pending run verification).
 const std = @import("std");
@@ -8,16 +8,16 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
     g += 1000;
 }
-z_fn comp(k: u32) u32 {
+zfn comp(k: u32) u32 {
     switch (k) {
-        0 => z_call leaf(1),
-        1 => z_call leaf(10),
-        else => z_call leaf(100),
+        0 => zcall leaf(1),
+        1 => zcall leaf(10),
+        else => zcall leaf(100),
     }
     return g; // k=1: g=10->1010
 }

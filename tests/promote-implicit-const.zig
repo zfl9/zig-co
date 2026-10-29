@@ -3,15 +3,15 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// implicit-type const: a z_call result across a suspend (no .as wrapper; the use site references
-// the z_call instruction directly)
-z_fn leaf(v: u32) u32 {
+// implicit-type const: a zcall result across a suspend (no .as wrapper; the use site references
+// the zcall instruction directly)
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 10;
 }
-z_fn worker() u32 {
-    const a = z_call leaf(1);
-    const b = z_call leaf(2);
+zfn worker() u32 {
+    const a = zcall leaf(1);
+    const b = zcall leaf(2);
     return a + b;
 }
 pub fn main() !void {

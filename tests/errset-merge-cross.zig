@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
 // Expect: 42.
 const E1 = error{A};
 const E2 = error{B};
-z_fn job() u32 {
+zfn job() u32 {
     var e: E1!u32 = 5;
     const v = e catch 0;
     e = 7;

@@ -9,12 +9,12 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn minimal() u32 {
+zfn minimal() u32 {
     _ = @yield();
     return 1;
 }
 
-z_fn medium(seed: u32) u32 {
+zfn medium(seed: u32) u32 {
     var acc: u32 = seed;
     var i: u32 = 0;
     while (i < 2) : (i += 1) {
@@ -24,7 +24,7 @@ z_fn medium(seed: u32) u32 {
     return acc;
 }
 
-z_fn big(seed: u32) u32 {
+zfn big(seed: u32) u32 {
     var buf: [1024]u8 = undefined;
     buf[0] = @intCast(seed & 0xff);
     _ = @yield();

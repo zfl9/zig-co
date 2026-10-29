@@ -582,7 +582,7 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
 
                 try self.verifyInst(inst);
             },
-            // z-pass: no body carrying a z tag is analyzed here. `codegen.wantsLiveness` exempts
+            // z-dialect: no body carrying a z tag is analyzed here. `codegen.wantsLiveness` exempts
             // every such body (`!Air.hasZTag`): the planted `z_label`/`z_br`/`z_cond_br` are the
             // pass's flat label CFG, which this module does not model, and a residue
             // pseudo-instruction only reaches codegen when analysis already failed.

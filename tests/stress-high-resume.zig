@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Stress: high-frequency suspends -- 300 @yields inside a loop, with each resume walking the label chain.
 // Expect result = sum(0..299) = 44850.
-z_fn counter(n: u32) u32 {
+zfn counter(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 0;
     while (i < n) : (i += 1) {

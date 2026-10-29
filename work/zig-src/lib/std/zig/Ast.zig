@@ -3882,11 +3882,11 @@ pub const Node = struct {
         ///
         /// The `main_token` field is the `nosuspend` token.
         @"nosuspend",
-        /// `z_call expr` (the z coroutine subtask call form; the operand must be a function call).
+        /// `zcall expr` (the z coroutine subtask call form; the operand must be a function call).
         ///
         /// The `data` field is a `.node` to expr.
         ///
-        /// The `main_token` field is the `z_call` token.
+        /// The `main_token` field is the `zcall` token.
         @"z_call",
         /// `{lhs rhs}`.
         ///

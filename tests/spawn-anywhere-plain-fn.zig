@@ -5,10 +5,10 @@ pub const ZTaskContext = struct {
 };
 // [primitives everywhere] @spawn/@resume/@cancel are ordinary primitives (spec: their availability
 // column reads "anywhere"), so they are legal in a plain helper function, not just in `main` and not
-// only inside a z_fn. This pins that at a non-root call depth, where assuming some z_fn-only
+// only inside a zfn. This pins that at a non-root call depth, where assuming some zfn-only
 // mechanism would be easy: `drive_one` creates and drives a task, `cancel_one` creates one and
-// cancels it while it is parked, and neither is a z_fn itself.
-z_fn leaf(v: u32) u32 {
+// cancels it while it is parked, and neither is a zfn itself.
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 3;
 }

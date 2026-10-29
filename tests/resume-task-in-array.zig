@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Task pointers live in an array and the resumes read them out of it: a driver must not
 // depend on the spawn chain being in scope (the actor identity travels in the task head,
 // because the same `@Task()` type is shared by every actor of a given signature).
-z_fn worker(v: u32) u32 {
+zfn worker(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }

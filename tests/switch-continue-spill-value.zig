@@ -10,7 +10,7 @@ const State = enum { start, done };
 // The dispatch plus a value computed from the first resume and read after a further suspension,
 // with a void result (so no result pointer is involved): the computed value crosses, and the
 // assertion below is what proves it came out intact.
-z_fn machine() void {
+zfn machine() void {
     sw: switch (@as(State, .start)) {
         .start => continue :sw .done,
         .done => {},

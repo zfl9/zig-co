@@ -1,6 +1,6 @@
 // Probe: the natural generic wrapper, explicitly instantiated with a zero-bit type. Both the
-// @spawn path and the z_call path must return the trailing runtime argument.
-// Expected: run clean with done = 10 and z_call done = 20.
+// @spawn path and the zcall path must return the trailing runtime argument.
+// Expected: run clean with done = 10 and zcall done = 20.
 // Current tree: RUNFAIL (both read 0).
 const std = @import("std");
 
@@ -11,14 +11,14 @@ pub const ZTaskContext = struct {
 
 const Empty = struct {};
 
-z_fn pack(comptime T: type, v: T, fallback: u32) u32 {
+zfn pack(comptime T: type, v: T, fallback: u32) u32 {
     _ = v;
     _ = @yield();
     return fallback;
 }
 
-z_fn caller() u32 {
-    return z_call pack(Empty, Empty{}, 20);
+zfn caller() u32 {
+    return zcall pack(Empty, Empty{}, 20);
 }
 
 pub fn main() !void {

@@ -1,4 +1,4 @@
-// [coroutine cost: chain depth] One suspension per level through a z_call chain of depth 4;
+// [coroutine cost: chain depth] One suspension per level through a zcall chain of depth 4;
 // the slope over depths is the per-level cost. Run: ./work/tools/run-coroutine-cost-probes.sh chain-depth
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §5.3.
 const std = @import("std");
@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct { ev: u32 };
 };
 var sink: u64 = 0;
-z_fn leaf(rounds: u64) u64 {
+zfn leaf(rounds: u64) u64 {
     var i: u64 = 0;
     var acc: u64 = 0;
     while (i < rounds) : (i += 1) {
@@ -16,20 +16,20 @@ z_fn leaf(rounds: u64) u64 {
     }
     return acc;
 }
-z_fn level1(rounds: u64) u64 {
-    const r = z_call leaf(rounds);
+zfn level1(rounds: u64) u64 {
+    const r = zcall leaf(rounds);
     return r + 1;
 }
-z_fn level2(rounds: u64) u64 {
-    const r = z_call level1(rounds);
+zfn level2(rounds: u64) u64 {
+    const r = zcall level1(rounds);
     return r + 2;
 }
-z_fn level3(rounds: u64) u64 {
-    const r = z_call level2(rounds);
+zfn level3(rounds: u64) u64 {
+    const r = zcall level2(rounds);
     return r + 3;
 }
-z_fn level4(rounds: u64) u64 {
-    const r = z_call level3(rounds);
+zfn level4(rounds: u64) u64 {
+    const r = zcall level3(rounds);
     return r + 4;
 }
 pub fn main() !void {

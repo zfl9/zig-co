@@ -3,27 +3,27 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// plain boundaries inside a z_fn plus an anytype generic.
-// Inside a z_fn, call a plain helper in the same segment, then @yield and use the anytype generic
+// plain boundaries inside a zfn plus an anytype generic.
+// Inside a zfn, call a plain helper in the same segment, then @yield and use the anytype generic
 // result; verifies that the plain boundary and dedup do not interfere.
 fn plainHelper(x: u32) u32 {
     return x * 2;
 }
-z_fn leafAdd(a: u32, b: u32) u32 {
-    // Pseudo-instruction required of a z_fn body (this helper is the chain's leaf).
+zfn leafAdd(a: u32, b: u32) u32 {
+    // Pseudo-instruction required of a zfn body (this helper is the chain's leaf).
     _ = @yield();
     return a + b;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     const p = plainHelper(3); // 6, same-segment plain call
-    const v = z_call leafAdd(p, 1); // 7, cross-segment non-generic z_call
-    _ = z_call yield_leaf();
+    const v = zcall leafAdd(p, 1); // 7, cross-segment non-generic zcall
+    _ = zcall yield_leaf();
     return v; // use the anytype result across segments
 }
 pub fn main() !void {

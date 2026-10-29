@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Borrow-lifetime audit for work/zig-src/src/z_lower.zig.
+"""Borrow-lifetime audit for work/zig-src/src/z_lowering.zig.
 
 Five rules police this file. A sixth and seventh were retired with the handle refactor, not renamed:
 no primitive returns a bare body slice any more, and a `BodyRef` is `(end, len)` offsets that survive
@@ -51,7 +51,7 @@ Exit nonzero with CHECK! lines when a rule is violated.
 import re
 import sys
 
-SRC = sys.argv[1] if len(sys.argv) > 1 else "work/zig-src/src/z_lower.zig"
+SRC = sys.argv[1] if len(sys.argv) > 1 else "work/zig-src/src/z_lowering.zig"
 KEYWORDS = {
     "if", "for", "while", "switch", "return", "try", "catch", "defer",
     "errdefer", "unreachable", "break", "continue", "and", "or", "orelse",

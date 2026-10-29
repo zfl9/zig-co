@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // slice parameter across a suspend: read the snapshot plus write main's buffer through the
 // parameter after the suspend.
 // Expect: 59 (5*10+9); buf[1] should be written to 9 (observable on the main side).
-z_fn job(sl: []u32) u32 {
+zfn job(sl: []u32) u32 {
     const v = sl[0];
     _ = @yield();
     sl[1] = 9;

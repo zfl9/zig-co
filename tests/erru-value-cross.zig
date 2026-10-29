@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // The whitelist in the spill analysis stops after .vector, so the snapshot's type (error{Bad}!u32)
 // decides the answer here. Values: q == 7 while p becomes error.Bad; reading p back would give 100,
 // so the assertion tells the correct answer apart from a stale re-read.
-z_fn job() u32 {
+zfn job() u32 {
     var p: error{Bad}!u32 = 7;
     const q = p;
     p = error.Bad;

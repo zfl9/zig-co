@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // V72 graduated: @yield inside an inline for body -- multiple suspends after comptime unrolling;
 // each unrolled round yields its own segment boundary and acc accumulates correctly across segments.
-z_fn job() u32 {
+zfn job() u32 {
     var acc: u32 = 0;
     inline for (0..3) |i| {
         acc += i;

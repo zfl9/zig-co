@@ -3,16 +3,16 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Cancel propagation interleaved with defer: cancel during the suspend -> after the z_call resumes
+// Cancel propagation interleaved with defer: cancel during the suspend -> after the zcall resumes
 // it checks canceled ->
 // finishes early (the cancel path is the done tail; the defer runs on the completion path)
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 7;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     defer std.debug.print("d1 ", .{});
-    const r = z_call leaf();
+    const r = zcall leaf();
     defer std.debug.print("d2 ", .{});
     return r + 1;
 }

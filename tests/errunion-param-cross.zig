@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 // An E1!u32 error-union value as a parameter, unwrapped across a suspend.
 // Expect: 6 (5+1).
 const E1 = error{A};
-z_fn job(e: E1!u32) u32 {
+zfn job(e: E1!u32) u32 {
     const v = e catch 0;
     _ = @yield();
     return v + 1;

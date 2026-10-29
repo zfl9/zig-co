@@ -1,6 +1,6 @@
-// A z_call argument references a def from the immediately preceding segment (admitted in the
+// A zcall argument references a def from the immediately preceding segment (admitted in the
 // same window): a value computed inside the mid(0) segment becomes
-// the z_call(1) argument. Verification: (1) the setup-chain argument remaps to this chain's
+// the zcall(1) argument. Verification: (1) the setup-chain argument remaps to this chain's
 // preceding-segment clone (value = this round's mid result);
 // (2) the re-call chain (resume_1) does not re-run mid(0); the argument travels back as a sub-frame
 // param slot load (= the value stored at first drive).
@@ -16,24 +16,24 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-z_fn leafA() void {
+zfn leafA() void {
     g = g + 1;
     _ = @yield();
     g = g + 10;
 }
 
-z_fn leafB(v: u32) void {
+zfn leafB(v: u32) void {
     g = g + v;
     _ = @yield();
     g = g + 1000;
 }
 
-z_fn comp() void {
+zfn comp() void {
     const pre = g + 1;
     g = pre;
-    z_call leafA();
-    const m = g + 100; // mid(0): a def from the immediately preceding segment, used as the z_call(1) argument
-    z_call leafB(m);
+    zcall leafA();
+    const m = g + 100; // mid(0): a def from the immediately preceding segment, used as the zcall(1) argument
+    zcall leafB(m);
     g = g + 1; // tail
 }
 

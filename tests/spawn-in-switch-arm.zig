@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn counter(limit: u32) u32 {
+zfn counter(limit: u32) u32 {
     var i: u32 = 0;
     while (i < limit) : (i += 1) _ = @yield();
     return limit;

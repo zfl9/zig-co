@@ -1,8 +1,8 @@
-// error: z_call callee must be a z_fn
+// error: zcall callee must be a zfn
 const std = @import("std");
 fn plain() void {}
-z_fn comp() void {
-    z_call plain();
+zfn comp() void {
+    zcall plain();
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

@@ -4,10 +4,10 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // slice / optional written across a suspend and read back: optLen half via @spawn,
-// u8 fill half via z_call from a call-flavor root (gate-free as a callee; the u8 sum
+// u8 fill half via zcall from a call-flavor root (gate-free as a callee; the u8 sum
 // widens to the usize Result at the root).
 // Coverage: mismatch-R siblings under one Result, both paths.
-z_fn fill(s: []u8, v: u8) u8 {
+zfn fill(s: []u8, v: u8) u8 {
     _ = @yield();
     for (s) |*b| b.* = v;
     _ = @yield();
@@ -15,14 +15,14 @@ z_fn fill(s: []u8, v: u8) u8 {
     for (s) |b| sum +%= b;
     return sum;
 }
-z_fn optLen(s: ?[]const u8) usize {
+zfn optLen(s: ?[]const u8) usize {
     _ = @yield();
     if (s) |v| return v.len;
     return 0;
 }
 var buf_storage: [4]u8 = .{ 0, 0, 0, 0 };
-z_fn root() usize {
-    const f = z_call fill(buf_storage[0..], @as(u8, 3));
+zfn root() usize {
+    const f = zcall fill(buf_storage[0..], @as(u8, 3));
     return @as(usize, f);
 }
 pub fn main() !void {

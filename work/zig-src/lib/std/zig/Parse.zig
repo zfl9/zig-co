@@ -367,7 +367,7 @@ fn parseContainerMembers(p: *Parse) Allocator.Error!Members {
             .keyword_inline,
             .keyword_noinline,
             .keyword_fn,
-            .keyword_z_fn,
+            .keyword_zfn,
             => {
                 const opt_top_level_decl = try p.expectTopLevelDeclRecoverable();
                 if (opt_top_level_decl) |top_level_decl| {
@@ -491,7 +491,7 @@ fn findNextContainerMember(p: *Parse) void {
             .keyword_const,
             .keyword_var,
             .keyword_fn,
-            .keyword_z_fn,
+            .keyword_zfn,
             => {
                 if (level == 0) {
                     p.tok_i -= 1;
@@ -669,10 +669,10 @@ fn expectTopLevelDeclRecoverable(p: *Parse) error{OutOfMemory}!?Node.Index {
 
 /// FnProto <- KEYWORD_fn IDENTIFIER? LPAREN ParamDeclList RPAREN ByteAlign? AddrSpace? LinkSection? CallConv? EXCLAMATIONMARK? TypeExpr
 fn parseFnProto(p: *Parse) !?Node.Index {
-    // z_fn and fn share the fn_proto node: main_token keeps the original keyword (keyword_fn /
-    // keyword_z_fn), and downstream tells them apart by the tag of main_token (Render restores the
-    // source keyword unchanged; AstGen sets ZIR FuncFancy.is_z_fn from it).
-    const fn_token = p.eatToken(.keyword_fn) orelse p.eatToken(.keyword_z_fn) orelse return null;
+    // zfn and fn share the fn_proto node: main_token keeps the original keyword (keyword_fn /
+    // keyword_zfn), and downstream tells them apart by the tag of main_token (Render restores the
+    // source keyword unchanged; AstGen sets ZIR FuncFancy.is_zfn from it).
+    const fn_token = p.eatToken(.keyword_fn) orelse p.eatToken(.keyword_zfn) orelse return null;
 
     // We want the fn proto node to be before its children in the array.
     const fn_proto_index = try p.reserveNode(.fn_proto);
@@ -2024,10 +2024,10 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
                 .data = .{ .node = try p.expectExpr() },
             });
         },
-        .keyword_z_call => {
+        .keyword_zcall => {
             // The operand takes exactly one suffix expression (parseCurlySuffixExpr: primary plus call/index/
-            // member suffixes, no binary operators), so `z_call f() + 1` parses as
-            // `(z_call f()) + 1`. AstGen validates whether the call is legal.
+            // member suffixes, no binary operators), so `zcall f() + 1` parses as
+            // `(zcall f()) + 1`. AstGen validates whether the call is legal.
             const z_token = p.nextToken();
             const operand = try p.parseCurlySuffixExpr() orelse return p.fail(.expected_expr);
             return try p.addNode(.{
@@ -2492,7 +2492,7 @@ fn parsePrimaryTypeExpr(p: *Parse) !?Node.Index {
 
         .builtin => return try p.parseBuiltinCall(),
         .keyword_fn => return try p.parseFnProto(),
-        .keyword_z_fn => return try p.parseFnProto(),
+        .keyword_zfn => return try p.parseFnProto(),
         .keyword_if => return try p.parseIf(expectTypeExpr),
         .keyword_switch => return try p.expectSwitchExpr(false),
 

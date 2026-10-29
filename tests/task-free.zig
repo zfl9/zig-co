@@ -9,12 +9,12 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn worker() u32 {
+zfn worker() u32 {
     _ = @yield();
     return 7;
 }
 
-z_fn cancellee() u32 {
+zfn cancellee() u32 {
     _ = @yield();
     return 0;
 }

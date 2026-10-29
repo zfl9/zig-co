@@ -13,7 +13,7 @@ pub const ZTaskContext = struct {
 fn blen(n: u32) u32 {
     return n * 2;
 }
-z_fn job() u32 {
+zfn job() u32 {
     var buf: [blen(4)]u32 = [_]u32{0} ** 8;
     buf[3] = 42;
     _ = @yield();

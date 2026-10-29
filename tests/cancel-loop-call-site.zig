@@ -10,15 +10,15 @@ pub const ZTaskContext = struct {
 // inside a loop body, which would leak every scope-owning defer.
 var g_d1: u32 = 0;
 var g_d2: u32 = 0;
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 7;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     defer g_d1 += 1;
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
-        const r = z_call leaf();
+        const r = zcall leaf();
         if (r == 7) break;
     }
     defer g_d2 += 1;

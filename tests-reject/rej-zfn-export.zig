@@ -1,4 +1,4 @@
-// error: z_fn cannot be exported
+// error: zfn cannot be exported
 // The pass owns the actor ABI, so `export` conflicts with it exactly like `inline`: an actor is
 // only entered through the task entry pointer, never through its symbol name. `extern` is not
 // banned here because it cannot carry a body.
@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-export z_fn leaf(v: u32) u32 {
+export zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }

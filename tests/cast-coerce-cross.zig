@@ -3,19 +3,19 @@ pub const ZTaskContext = struct {
     pub const Result = i64;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker() i64 {
-    const small: u32 = z_call leaf(4000000000);
-    _ = z_call yield_leaf();
+zfn worker() i64 {
+    const small: u32 = zcall leaf(4000000000);
+    _ = zcall yield_leaf();
     const big: i64 = @intCast(small);
     const neg: i32 = -@as(i32, @bitCast(@as(u32, 5)));
     return big +% neg;

@@ -12,15 +12,15 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) error{Boom}!void {
+zfn leaf(v: u32) error{Boom}!void {
     errdefer {
         _ = @yield();
     }
     g += v;
     _ = @yield();
 }
-z_fn comp() u32 {
-    z_call leaf(1) catch {};
+zfn comp() u32 {
+    zcall leaf(1) catch {};
     return g;
 }
 pub fn main() !void {

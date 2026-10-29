@@ -1,5 +1,5 @@
 // Boundary survey bnd-errdefer-fired: an errdefer actually fired by the error path, coexisting with
-// z_call (no suspend in the body).
+// zcall (no suspend in the body).
 // Conclusion (2026-09-05): clean REJECT (if-cond lands in the deny-list, whole-function TODO);
 // turned green (2026-09-09): fail=false -> 1 (g==1), fail=true -> error.Boom plus g==5002.
 // Expectation corrected 5001 -> 5002: t2 is a new task, so its leaf(1) re-runs g:1->2 and the
@@ -13,13 +13,13 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp(fail: bool) anyerror!u32 {
+zfn comp(fail: bool) anyerror!u32 {
     errdefer g += 5000;
-    z_call leaf(1);
+    zcall leaf(1);
     if (fail) return error.Boom;
     return g;
 }

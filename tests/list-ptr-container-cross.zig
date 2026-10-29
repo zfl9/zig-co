@@ -3,12 +3,12 @@ pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
-// Container pointer parameter (main's ArrayList; the z_fn appends and reads across
+// Container pointer parameter (main's ArrayList; the zfn appends and reads across
 // a suspend). Sibling of ptr-param-family-cross (u32 half); this half carries its own
 // error-union Result.
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a z_fn too (tests/zfn-inferred-errset-fs-write.zig).
-z_fn list_ptr(gpa: std.mem.Allocator, list: *std.ArrayList(u32)) error{OutOfMemory}!u32 {
+// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+zfn list_ptr(gpa: std.mem.Allocator, list: *std.ArrayList(u32)) error{OutOfMemory}!u32 {
     _ = @yield();
     try list.append(gpa, 42);
     var total: u32 = 0;

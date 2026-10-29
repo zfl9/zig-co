@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const E = error{Oops};
-z_fn worker(x: E!u32) anyerror!u32 {
+zfn worker(x: E!u32) anyerror!u32 {
     const p: *const u32 = &(try x);
     _ = @yield();
     return p.*;

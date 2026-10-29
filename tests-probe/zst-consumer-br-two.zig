@@ -1,4 +1,4 @@
-// A zero-sized z_call result delivered to two block branches. Expect: 2.
+// A zero-sized zcall result delivered to two block branches. Expect: 2.
 // This is a multi-use shape whose uses are brs, not ordinary call arguments.
 const std = @import("std");
 
@@ -13,13 +13,13 @@ fn take(_: Empty) u32 {
     return 1;
 }
 
-z_fn child() Empty {
+zfn child() Empty {
     _ = @yield();
     return .{};
 }
 
-z_fn parent(flag: bool) u32 {
-    const e = z_call child();
+zfn parent(flag: bool) u32 {
+    const e = zcall child();
     const b = if (flag) blk: {
         break :blk e;
     } else blk: {

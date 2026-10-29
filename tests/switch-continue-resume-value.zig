@@ -11,7 +11,7 @@ const State = enum { start, done };
 // the rejoin arm fills, and the read after that suspension is what proves the slot survives it.
 // The value is the *first* resume's argument: the second yield reads its own resume argument,
 // which this body never looks at.
-z_fn machine() u32 {
+zfn machine() u32 {
     sw: switch (@as(State, .start)) {
         .start => continue :sw .done,
         .done => {},

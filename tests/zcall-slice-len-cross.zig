@@ -1,19 +1,19 @@
-// A .len read on a z_call-result slice crossing segments.
-// Coverage: slice-length projection of a cross-segment z_call result
+// A .len read on a zcall-result slice crossing segments.
+// Coverage: slice-length projection of a cross-segment zcall result
 // (zCompScalarDataOk admits slice_len at the segment data gate).
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn sliceRet(comptime T: type, s: []const T) []const T {
+zfn sliceRet(comptime T: type, s: []const T) []const T {
     _ = @yield();
     return s;
 }
 // Single sliceRet call + .len read (minimal optional-axis repro).
 const arr_storage = [_]u32{ 1, 2, 3 };
-z_fn root() u32 {
-    const s = z_call sliceRet(u32, @as([]const u32, &arr_storage));
+zfn root() u32 {
+    const s = zcall sliceRet(u32, @as([]const u32, &arr_storage));
     return @as(u32, @intCast(s.len));
 }
 pub fn main() !void {

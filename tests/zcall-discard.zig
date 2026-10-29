@@ -3,14 +3,14 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// `_ = z_call leaf()` discards the result (consistent with an ordinary call -- ztask's
+// `_ = zcall leaf()` discards the result (consistent with an ordinary call -- ztask's
 // z_ignore_result is not needed)
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 42;
 }
-z_fn worker() u32 {
-    _ = z_call leaf(); // discard
+zfn worker() u32 {
+    _ = zcall leaf(); // discard
     std.debug.print("ignored ", .{});
     return 9;
 }

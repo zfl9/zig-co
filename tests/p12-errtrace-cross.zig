@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
 };
 // Probe: @errorReturnTrace() across a suspend (no error context -> null).
 // Expect: 5 (the trace state is a consistent snapshot across segments).
-z_fn job() u32 {
+zfn job() u32 {
     var t: ?*std.builtin.StackTrace = @errorReturnTrace();
     _ = &t; // address-taking suppresses the never-mutated lint
     const first = t == null;

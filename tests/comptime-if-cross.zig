@@ -3,9 +3,9 @@
 // dispatch); double execution of block replay containing a store (got 84 -> the store check in
 // zBlockReplaySafe);
 // the un_node tag grouping in zInstSrc (error-path robustness).
-// [tests-bug] `if (comptime c)` compile-time branch pruning inside a z_fn -> compiler panic
+// [tests-bug] `if (comptime c)` compile-time branch pruning inside a zfn -> compiler panic
 // (reached unreachable code, the same panic shape as p06/p10/p12).
-// Symptom: `const c = comptime true; if (comptime c) {...}` inside a z_fn aborts at compile time
+// Symptom: `const c = comptime true; if (comptime c) {...}` inside a zfn aborts at compile time
 //       (SIGABRT) -- the comptime condition branch and the frame analysis/guard chain interaction
 //       is unhandled.
 // Expected end state: the normal 42 (only the runtime path enters the frame after pruning).
@@ -18,7 +18,7 @@ pub const ZTaskContext = struct {
 // `if (comptime c)` compile-time branch pruning plus a suspend.
 // Expect: 42 (21*2).
 
-z_fn job() u32 {
+zfn job() u32 {
     const c = comptime true;
     var n: u32 = 21;
     if (comptime c) {

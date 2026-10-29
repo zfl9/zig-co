@@ -1,4 +1,4 @@
-// A pointer try whose operand is derived from a call result: `e` is a local holding the z_call's error
+// A pointer try whose operand is derived from a call result: `e` is a local holding the zcall's error
 // union, so `&(try e)` makes TryPtr.ptr the address of a frame slot the pass wrote, and the
 // payload pointer then crosses a later call site. The sibling try-ptr-cross-yield.zig pins the
 // parameter-operand shape; this one pins the rewritten-slot shape, where the walk has to
@@ -12,20 +12,20 @@ pub const ZTaskContext = struct {
 
 const E = error{Oops};
 
-z_fn maybe(n: u32) E!u32 {
+zfn maybe(n: u32) E!u32 {
     _ = @yield();
     if (n == 0) return error.Oops;
     return n + 1;
 }
 
-z_fn sink() void {
+zfn sink() void {
     _ = @yield();
 }
 
-z_fn worker(n: u32) anyerror!u32 {
-    const e = z_call maybe(n); // call result: an error union in a frame slot
+zfn worker(n: u32) anyerror!u32 {
+    const e = zcall maybe(n); // call result: an error union in a frame slot
     const p: *const u32 = &(try e); // try_ptr: TryPtr.ptr = &e
-    _ = z_call sink(); // the payload pointer crosses a call site
+    _ = zcall sink(); // the payload pointer crosses a call site
     return p.*;
 }
 

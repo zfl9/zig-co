@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Probe: @memcpy fills a local array; an element snapshot read crosses a suspend.
 // Expect: the normal 41.
-z_fn job() u32 {
+zfn job() u32 {
     var dst: [4]u32 = [_]u32{0} ** 4;
     const src = [_]u32{ 1, 2, 3, 4 };
     @memcpy(&dst, &src);

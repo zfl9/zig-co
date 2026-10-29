@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn multi_yield(v: u32) u32 {
+zfn multi_yield(v: u32) u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         _ = @yield();
@@ -22,18 +22,18 @@ z_fn multi_yield(v: u32) u32 {
     return v * 10;
 }
 
-z_fn two_reads(v: u32) u32 {
-    const r = z_call multi_yield(v);
+zfn two_reads(v: u32) u32 {
+    const r = zcall multi_yield(v);
     return r + r;
 }
 
-z_fn direct_return(v: u32) u32 {
-    return z_call multi_yield(v);
+zfn direct_return(v: u32) u32 {
+    return zcall multi_yield(v);
 }
 
-z_fn crossing(v: u32) u32 {
-    const r = z_call multi_yield(v);
-    const t = z_call multi_yield(1);
+zfn crossing(v: u32) u32 {
+    const r = zcall multi_yield(v);
+    const t = zcall multi_yield(1);
     return r + t;
 }
 

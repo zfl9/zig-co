@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn canc(id: u32) anyerror!u32 {
+zfn canc(id: u32) anyerror!u32 {
     _ = @yield();
     if (@task().canceling) return error.Canceled;
     return id * 2;

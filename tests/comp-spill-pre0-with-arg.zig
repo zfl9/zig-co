@@ -1,4 +1,4 @@
-// locals spill slice 1: a seg0 (pre0) def x across 2 z_calls plus an argument-carrying z_call(1).
+// locals spill slice 1: a seg0 (pre0) def x across 2 z_calls plus an argument-carrying zcall(1).
 // Difference from loc1b: leafB carries a v:u32 parameter (argument 100 constant) -- this once made
 // the spawn expansion fail
 // (a z_spawn pseudo-instruction residue TODO; expandSpawnOne returns false in the decode region).
@@ -11,20 +11,20 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leafA() void {
+zfn leafA() void {
     g = g + 1;
     _ = @yield();
     g = g + 10;
 }
-z_fn leafB(v: u32) void {
+zfn leafB(v: u32) void {
     g = g + v;
     _ = @yield();
     g = g + 1000;
 }
-z_fn comp() u32 {
+zfn comp() u32 {
     const x = g + 5; // seg0 def x=5
-    z_call leafA(); // g: 1 -> 11
-    z_call leafB(100); // g: 111 -> 1111
+    zcall leafA(); // g: 1 -> 11
+    zcall leafB(100); // g: 111 -> 1111
     const y = g * 2; // tail-segment def y=2222 (does not cross segments)
     return x + y + g; // x used across segments: 5+2222+1111=3338
 }

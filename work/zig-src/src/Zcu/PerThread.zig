@@ -19,7 +19,7 @@ const introspect = @import("../introspect.zig");
 const log = std.log.scoped(.zcu);
 const Module = @import("../Package.zig").Module;
 const Sema = @import("../Sema.zig");
-const z_lower = @import("../z_lower.zig");
+const z_lowering = @import("../z_lowering.zig");
 const std = @import("std");
 const mem = std.mem;
 const target_util = @import("../target.zig");
@@ -2836,18 +2836,18 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     const fn_ty = Type.fromInterned(func.ty);
     const fn_ty_info = zcu.typeToFunc(fn_ty).?;
 
-    // z-pass: sema.fn_ret_ty for a z_fn must be the user return R (the FuncType return is already ActorRet;
-    // body-time return/try are checked against R). R is registered in z_fn_user_ret_types
+    // z-dialect: sema.fn_ret_ty for a zfn must be the user return R (the FuncType return is already ActorRet;
+    // body-time return/try are checked against R). R is registered in zfn_user_ret_types
     // (key = func_index or owner_nav; a generic instance registers its own concrete R at
     // instantiation, concrete-R templates additionally cover instances via owner_nav).
     const z_body_ret_ty: Type = if (!fn_ty.isZFn(zcu)) Type.fromInterned(fn_ty_info.return_type) else blk: {
         const ip_ret = zcu.zUserRetTypeOf(func_index) orelse
             // Reaching here is an internal bug, not a user error: funcCommon registers every
-            // non-poison z_fn return under the func key (which body analysis looks up), and a
+            // non-poison zfn return under the func key (which body analysis looks up), and a
             // poison (not yet instantiated) declaration never reaches body analysis. Returning
             // fn_ty_info.return_type (ActorRet) instead would silently run body-time return/try
             // checks against the wrong type, so fail loud rather than degrade the type check.
-            std.debug.panic("z-pass: user return type of z_fn not registered (func {})", .{func_index});
+            std.debug.panic("z-dialect: user return type of zfn not registered (func {})", .{func_index});
         break :blk .fromInterned(ip_ret);
     };
 
@@ -3031,11 +3031,11 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
 
     try sema.flushExports();
 
-    // z-pass lowering hook (surveys and registers the pseudo-instructions without rewriting the AIR).
+    // z-dialect lowering hook (surveys and registers the pseudo-instructions without rewriting the AIR).
     // sema is live, the AIR is finalized and Liveness has not started; failures take the standard
     // AnalysisFail channel. The function source travels with the hook so a residual pseudo-instruction
     // can be reported where it lives instead of leaking to the backend.
-    try z_lower.zLowerFnBody(pt, func_index, &sema, .{
+    try z_lowering.zLowerFnBody(pt, func_index, &sema, .{
         .base_node_inst = inner_block.src_base_inst,
         .offset = Zcu.LazySrcLoc.Offset.nodeOffset(.zero),
     });

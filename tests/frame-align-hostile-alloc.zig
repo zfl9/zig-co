@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // hides a request that is too weak, so this case drives the spawn through a fixed buffer whose
 // cursor is pushed off the 64 grid first.
 // Expect: 0.
-z_fn job() u32 {
+zfn job() u32 {
     var a: [8]u8 align(64) = [_]u8{0} ** 8;
     const before = @intFromPtr(&a[0]) % 64;
     _ = @yield();

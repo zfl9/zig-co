@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
 
 const Ev = enum { read, compute, write };
 
-z_fn handler(id: u32) u32 {
+zfn handler(id: u32) u32 {
     // Three stages: read -> compute -> write (one suspend each, 3 suspends total)
     var stage: Ev = .read;
     var acc: u32 = id;

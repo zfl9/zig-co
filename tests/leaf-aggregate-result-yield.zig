@@ -7,13 +7,13 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // The leaf suspends and returns an aggregate. Both pseudo-instructions must lower (the leaf's @yield and
-// the compositor's z_call), and the aggregate itself is not the blocker elsewhere.
-z_fn leaf() [4]u8 {
+// the compositor's zcall), and the aggregate itself is not the blocker elsewhere.
+zfn leaf() [4]u8 {
     _ = @yield();
     return .{ 1, 2, 3, 4 };
 }
-z_fn worker() [4]u8 {
-    return z_call leaf();
+zfn worker() [4]u8 {
+    return zcall leaf();
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

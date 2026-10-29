@@ -12,13 +12,13 @@ pub const ZTaskContext = struct {
 var sink: u32 = 0;
 
 // Minimal leaf: one suspension, no params, no locals that cross it.
-z_fn minimal() u32 {
+zfn minimal() u32 {
     _ = @yield();
     return 1;
 }
 
 // Params + locals that cross the suspension.
-z_fn loop_task(rounds: u32, seed: u32) u32 {
+zfn loop_task(rounds: u32, seed: u32) u32 {
     var acc: u32 = seed;
     var i: u32 = 0;
     while (i < rounds) : (i += 1) {
@@ -29,16 +29,16 @@ z_fn loop_task(rounds: u32, seed: u32) u32 {
 }
 
 // Compositor: the child frame lives inline in this frame's child slot.
-z_fn inner(v: u32) u32 {
+zfn inner(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
-z_fn park() void {
+zfn park() void {
     _ = @yield();
 }
-z_fn outer(v: u32) u32 {
-    const a = z_call inner(v);
-    _ = z_call park();
+zfn outer(v: u32) u32 {
+    const a = zcall inner(v);
+    _ = zcall park();
     return a + 1;
 }
 

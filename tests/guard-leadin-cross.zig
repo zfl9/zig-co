@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
@@ -16,30 +16,30 @@ z_fn leaf(v: u32) u32 {
 // Safety guard between two suspend points; the guard's comparison reads a value that was computed
 // before the first suspend, so the hoisted setup is what keeps the spill registration aware
 // of that cross-segment read.
-z_fn guard_between(n: u32) u32 {
+zfn guard_between(n: u32) u32 {
     const v_in = n + 1;
-    _ = z_call leaf(v_in);
+    _ = zcall leaf(v_in);
     if (v_in != n + 1) @panic("guard");
-    _ = z_call leaf(n);
+    _ = zcall leaf(n);
     return n;
 }
 
 // Straight-line scope block wrapping the first suspend point, with the guard inside it.
-z_fn scope_wrapped(n: u32) u32 {
+zfn scope_wrapped(n: u32) u32 {
     {
         const v_in = n + 1;
-        _ = z_call leaf(v_in);
+        _ = zcall leaf(v_in);
         if (v_in != n + 1) @panic("guard");
     }
-    _ = z_call leaf(n);
+    _ = zcall leaf(n);
     return n;
 }
 
 // Value computed between the suspend points and consumed by the second one.
-z_fn cross_value_arg(n: u32) u32 {
-    _ = z_call leaf(n);
+zfn cross_value_arg(n: u32) u32 {
+    _ = zcall leaf(n);
     const w = n + 10;
-    _ = z_call leaf(w);
+    _ = zcall leaf(w);
     return n;
 }
 

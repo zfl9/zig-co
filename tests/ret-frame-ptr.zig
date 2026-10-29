@@ -1,5 +1,5 @@
 const std = @import("std");
-// [High-risk shape] A z_fn returns a pointer into its own frame's struct (escape). Under the task-frame
+// [High-risk shape] A zfn returns a pointer into its own frame's struct (escape). Under the task-frame
 // lifetime contract (held by rt) it should still be valid -- measure the current behavior and document it.
 // Expect: 42.
 pub const ZTaskContext = struct {
@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const P = struct { x: u32 };
-z_fn job() *P {
+zfn job() *P {
     var v: P = .{ .x = 42 };
     _ = @yield();
     return &v;

@@ -10,7 +10,7 @@ const State = enum { start, middle, done };
 // A state machine whose cases hand control to another case with a fresh operand, with one user
 // parameter: the switch keeps that operand in a frame slot, and every `continue :label` stores the
 // next one there before jumping back to the head.
-z_fn machine(n: u32) u32 {
+zfn machine(n: u32) u32 {
     var acc: u32 = n;
     sw: switch (@as(State, .start)) {
         .start => {

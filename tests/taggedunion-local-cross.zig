@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
@@ -14,9 +14,9 @@ const St = union(enum) {
     num: u32,
     pair: struct { a: u32, b: u32 },
 };
-z_fn worker() u32 {
+zfn worker() u32 {
     var s = St{ .num = 7 };
-    _ = z_call leaf(1);
+    _ = zcall leaf(1);
     s = St{ .pair = .{ .a = 2, .b = 3 } };
     switch (s) {
         .pair => |pp| return pp.a * 10 + pp.b,

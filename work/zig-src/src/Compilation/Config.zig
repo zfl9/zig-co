@@ -358,7 +358,7 @@ pub fn resolve(options: Options) ResolveError!Config {
         // If we have no zig code to compile, no need for LLVM.
         if (!options.have_zcu) break :b false;
 
-        // z-pass backend slimming: silently always use the LLVM backend.
+        // z-dialect backend slimming: silently always use the LLVM backend.
         // Non-LLVM backends are compiled out (`dev.env == .llvm_only`),
         // so any other choice would hit a `dev.check` noreturn. `-fno-llvm`
         // is ignored at the CLI (see main.zig); exotic targets without LLVM
@@ -436,7 +436,7 @@ pub fn resolve(options: Options) ResolveError!Config {
             break :b false;
         }
 
-        // z-pass linker slimming: the linker follows the backend — LLVM
+        // z-dialect linker slimming: the linker follows the backend — LLVM
         // backend always pairs with LLD. Native linkers are compiled out
         // (`dev.env == .llvm_only`), so any other choice would hit a
         // `dev.check` noreturn. `-fno-lld` is ignored at the CLI (see

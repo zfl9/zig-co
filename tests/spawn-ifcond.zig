@@ -2,7 +2,7 @@
 // be re-fetched after extra reallocation when splicing).
 const std = @import("std");
 
-z_fn leaf() void {
+zfn leaf() void {
     @yield();
 }
 

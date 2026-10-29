@@ -7,15 +7,15 @@ pub const ZTaskContext = struct {
 // value container: both roads sync a call site's plan copy, so both must relink only the call site
 // they rewrote. The second call site's setup read the first call site's load here too (the
 // dangling-operand road), so this pins the spill side of the same rule. Expect 6.
-z_fn child(v: u32) u32 {
+zfn child(v: u32) u32 {
     _ = @yield();
     return v;
 }
 
-z_fn worker(c: bool) u32 {
+zfn worker(c: bool) u32 {
     const x: u32 = (if (c) @as(u32, 1) else @as(u32, 2)) * 3;
-    const a = z_call child(x);
-    const b = z_call child(x);
+    const a = zcall child(x);
+    const b = zcall child(x);
     return a + b;
 }
 

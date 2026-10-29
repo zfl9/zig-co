@@ -1,5 +1,5 @@
-// Fixture for check-zon-z-keywords.sh: `z_call` is a Zig keyword, not part of the ZON data
+// Fixture for check-zon-z-keywords.sh: `zcall` is a Zig keyword, not part of the ZON data
 // subset. The ZON parser does not enforce the subset (parseZon's own TODO), so this node reaches
 // ZonGen, which must report it instead of hitting an `unreachable` -- a panic here used to be
 // reachable through `zig fmt --ast-check` on a hand-written file.
-.{ .x = z_call f(), .y = 1 }
+.{ .x = zcall f(), .y = 1 }

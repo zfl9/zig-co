@@ -28,7 +28,7 @@ const Big = struct {
     r: u64,
 };
 
-z_fn bigsum(v: Big) u64 {
+zfn bigsum(v: Big) u64 {
     _ = @yield();
     return v.a + v.b + v.c + v.d + v.e + v.f + v.g + v.h +
         v.i + v.j + v.k + v.l + v.m + v.n + v.o + v.p + v.q + v.r;

@@ -16,7 +16,7 @@ pub const ZTaskContext = struct {
 // through a named body-walk step; the drive inside a case prong is covered by the labeled-switch
 // case above, this file covers the else prong.
 var g_drives: u32 = 0;
-z_fn counter(limit: u32) u32 {
+zfn counter(limit: u32) u32 {
     var i: u32 = 0;
     while (i < limit) : (i += 1) _ = @yield();
     return limit;

@@ -9,15 +9,15 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(s: []u32) void {
+zfn leaf(s: []u32) void {
     s[0] += 1;
     _ = @yield();
     s[1] += 10;
 }
-z_fn comp() u32 {
+zfn comp() u32 {
     var buf = [_]u32{ 1, 2 };
     const s = buf[0..];
-    z_call leaf(s);
+    zcall leaf(s);
     return buf[0] + buf[1];
 }
 pub fn main() !void {

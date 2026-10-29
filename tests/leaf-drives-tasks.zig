@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 };
 
 // Two suspensions, and the resume arg is a value that has to survive each of them.
-z_fn child(base: u32) u32 {
+zfn child(base: u32) u32 {
     var n: u32 = base;
     n += @yield();
     n += @yield();
@@ -15,17 +15,17 @@ z_fn child(base: u32) u32 {
 
 // Cancellation is cooperative: the runtime sets the flag and re-drives, the actor senses it and
 // returns early, and only then does the finale become `.canceled`.
-z_fn sleeper() u32 {
+zfn sleeper() u32 {
     _ = @yield();
     if (@task().canceling) return 0;
     return 1;
 }
 
-// A leaf by the front-end gate (has @yield, no z_call) that also drives a child task. The spec
+// A leaf by the front-end gate (has @yield, no zcall) that also drives a child task. The spec
 // allows @spawn/@resume/@cancel anywhere, and the drive layer does not care which kind of body
 // issued it: the spawn writes the child's actor address into the task head, so the resume that
 // follows reads it from there rather than from any route-specific state.
-z_fn driver(mode: u32) u32 {
+zfn driver(mode: u32) u32 {
     const gpa = std.heap.page_allocator;
     if (mode == 0) {
         const t = @spawn(gpa, child, .{10}) catch return 90;

@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const P = packed struct { a: u3, b: u5, c: u8 };
-z_fn job() u32 {
+zfn job() u32 {
     var p: P = .{ .a = 3, .b = 7, .c = 9 };
     const v = p.b;
     p.b = 4;

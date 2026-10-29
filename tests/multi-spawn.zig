@@ -9,13 +9,13 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
     g += 100;
 }
-z_fn comp(v: u32) u32 {
-    z_call leaf(v);
+zfn comp(v: u32) u32 {
+    zcall leaf(v);
     return g;
 }
 pub fn main() !void {

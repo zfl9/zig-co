@@ -350,7 +350,7 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
             };
         },
 
-        // z-pass: look through the wrapper and annotate the inner call the same way (a call does
+        // z-dialect: look through the wrapper and annotate the inner call the same way (a call does
         // not consume a result location). Delegating rather than restating the `.call` family's body
         // is what keeps the two rulings in step: the wrapper is only as transparent as the call it
         // hides, so when upstream stops returning `false` there, this branch follows for free.
@@ -837,9 +837,9 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         if (expected != args.len) return false;
     }
     switch (info.tag) {
-        // z-pass: the @Task() type instruction (zero arguments, no result-location semantics).
+        // z-dialect: the @Task() type instruction (zero arguments, no result-location semantics).
         .import, .Task => return false,
-        // z-pass primitive instructions. `@task` and `@yield` take no argument at all. `@resume`
+        // z-dialect primitive instructions. `@task` and `@yield` take no argument at all. `@resume`
         // and `@cancel` hand the task an ordinary expression and the argument a type without a
         // pointer, the way `@as` does; `@spawn` does the same for its optional fourth
         // (context-init) argument. The type itself comes from an instruction AstGen emits, so

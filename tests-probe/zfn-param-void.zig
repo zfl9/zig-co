@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn headVoid(v: void, x: u32) u32 {
+zfn headVoid(v: void, x: u32) u32 {
     _ = @yield();
     _ = v;
     return x + 1;

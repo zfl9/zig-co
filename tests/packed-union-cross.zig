@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const PU = packed union { a: u32, b: f32 };
-z_fn job() u32 {
+zfn job() u32 {
     const u: PU = .{ .a = 7 };
     _ = @yield();
     return u.a;

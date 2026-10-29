@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 
 // Frame alignment 64 (its local), frame size small: pc plus one 8-byte local at offset 64, rounded
 // up to the frame alignment.
-z_fn child_align64() u32 {
+zfn child_align64() u32 {
     var a: [8]u8 align(64) = [_]u8{0} ** 8;
     const b0 = @intFromPtr(&a[0]) % 64;
     _ = @yield();
@@ -21,7 +21,7 @@ z_fn child_align64() u32 {
 
 // Frame alignment 8 (its local), frame size large: this frame becomes the slot's storage type, and
 // its own alignment is not enough for the child above.
-z_fn child_align8() u32 {
+zfn child_align8() u32 {
     var big: [192]u8 align(8) = [_]u8{0} ** 192;
     const b0 = @intFromPtr(&big[0]) % 8;
     _ = @yield();
@@ -29,12 +29,12 @@ z_fn child_align8() u32 {
     return @intCast((b0 << 8) | b1);
 }
 
-z_fn job() u32 {
+zfn job() u32 {
     var p: [8]u8 align(16) = [_]u8{0} ** 8;
     const p0 = @intFromPtr(&p[0]) % 16;
-    const r64 = z_call child_align64();
+    const r64 = zcall child_align64();
     const p1 = @intFromPtr(&p[0]) % 16;
-    const r8 = z_call child_align8();
+    const r8 = zcall child_align8();
     const p2 = @intFromPtr(&p[0]) % 16;
     if (p0 != 0 or p1 != 0 or p2 != 0) {
         std.debug.print("FAIL frame-align-child-mixed: parent local p0={d} p1={d} p2={d}\n", .{ p0, p1, p2 });

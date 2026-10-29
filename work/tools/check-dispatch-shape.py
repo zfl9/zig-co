@@ -6,13 +6,13 @@ offset, fed to an indirect branch whose label list enumerated every continuation
 carried no jump table of its own, but it put two constructs into every actor -- an indirect branch, and
 a block address inside each pc store. LLVM's inliner refuses a callee containing either: asked for its
 missed inlining remarks it answers "uninlinable pattern (indirect branch)" and "blockaddress used
-outside of callbr", both as hard never-inline decisions rather than cost. So a z_call tower could never
+outside of callbr", both as hard never-inline decisions rather than cost. So a zcall tower could never
 collapse, while the same actor inlined into the same parent in the same module as soon as both
 constructs were rewritten away, measured with -pass-remarks on real pass IR.
 
 None of that is visible to the other checks. The program still runs, the frames still report the same
 bytes, and every delivery tier still reports its call result, because the shape only shows up in the IR.
-So this gate compiles one z_call chain with the IR kept and fails when an actor body contains an
+So this gate compiles one zcall chain with the IR kept and fails when an actor body contains an
 indirect branch or a block address, or when an actor resumes without a switch at all: an actor whose
 body has a single continuation still needs one, since otherwise nothing reads the pc and the value a
 resume stored would be dead.
@@ -84,8 +84,8 @@ def main() -> int:
         sys.exit(f"found {len(bodies)} actors in {IR_PATH}: the case shape changed, fix the gate")
 
     # Only functions that dispatch are actors: the module also holds the program's plain entry point
-    # under the same name prefix, and it has no pc to read. Every z_fn does have one, because a z_fn
-    # body must contain a z_call or a yield and every site is a dispatch case, so an actor that lost
+    # under the same name prefix, and it has no pc to read. Every zfn does have one, because a zfn
+    # body must contain a zcall or a yield and every site is a dispatch case, so an actor that lost
     # its switch would simply drop out of this set -- which is what the count below watches for.
     actors = {name: body for name, body in bodies.items() if "switch " in body}
     skipped = sorted(name.split(".")[-1] for name in bodies if name not in actors)

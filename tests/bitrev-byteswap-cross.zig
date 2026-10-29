@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // @bitReverse(u8) + @byteSwap(u16) across a suspend.
 // Expect: 8020 (8*1000 + 0x12).
 
-z_fn job() u32 {
+zfn job() u32 {
     const a: u8 = @bitReverse(@as(u8, 0b0001_0000));
     const b: u16 = @byteSwap(@as(u16, 0x1234));
     _ = @yield();

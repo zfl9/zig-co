@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const Big = struct { data: [1024]u8 };
-z_fn worker(b: Big, n: u32) u32 {
+zfn worker(b: Big, n: u32) u32 {
     _ = @yield();
     return @as(u32, b.data[0]) + n;
 }

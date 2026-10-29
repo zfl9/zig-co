@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(n: u32) u32 {
+zfn leaf(n: u32) u32 {
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         _ = @yield();

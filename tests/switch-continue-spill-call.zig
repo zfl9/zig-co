@@ -13,7 +13,7 @@ fn triple(x: u32) u32 {
 
 // The dispatch plus a value a plain call produced, read after a suspension: the value crosses the
 // suspension, and the assertion below is what proves it came out intact.
-z_fn machine() void {
+zfn machine() void {
     sw: switch (@as(State, .start)) {
         .start => continue :sw .done,
         .done => {},

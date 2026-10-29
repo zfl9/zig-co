@@ -18,7 +18,7 @@ pub const ZTaskContext = struct {
 // @as upcast (u8->u64) multiply-add then truncate back across a suspend.
 // Expect: 402 (200*2+2).
 
-z_fn job() u32 {
+zfn job() u32 {
     const a: u8 = 200;
     const b: u64 = @as(u64, a) * 2;
     _ = @yield();

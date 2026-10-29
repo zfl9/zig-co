@@ -1,8 +1,8 @@
-// Real scenario: request retry -- the first z_call request fails (the child returns an error),
+// Real scenario: request retry -- the first zcall request fails (the child returns an error),
 // catch falls back
 // to 0 and it retries a second time (a new child instance succeeds). Simulates a network request
 // retry; the global g_req counter increments
-// across call instances (each z_call is a new child).
+// across call instances (each zcall is a new child).
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -13,18 +13,18 @@ pub const ZTaskContext = struct {
 var g_req: u32 = 0;
 var g_retry: u32 = 0;
 
-z_fn req(id: u32) anyerror!u32 {
+zfn req(id: u32) anyerror!u32 {
     g_req += 1;
     _ = @yield();
     if (g_req == 1) return error.NetFail; // the first call must fail
     return id;
 }
 
-z_fn client(id: u32) u32 {
-    var r: u32 = z_call req(id) catch 0;
+zfn client(id: u32) u32 {
+    var r: u32 = zcall req(id) catch 0;
     if (r == 0) {
         g_retry += 1;
-        r = z_call req(id) catch 0;
+        r = zcall req(id) catch 0;
     }
     return r;
 }

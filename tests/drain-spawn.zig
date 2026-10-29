@@ -4,27 +4,27 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // `@spawn` (and the `@resume` it needs to finish) inside a defer body. The defer is cloned into
-// the cancel drain of the z_call below, so the drain holds its own copy of the spawn, of the
-// inner `z_call` Sema cuts out of the block flow, and of the resume. The pseudo-instruction
+// the cancel drain of the zcall below, so the drain holds its own copy of the spawn, of the
+// inner `zcall` Sema cuts out of the block flow, and of the resume. The pseudo-instruction
 // search now reaches drains, so that copy expands too; the drain is spliced through the site's
 // recorded range (`zcu.z_drain_ranges`), which is what a rewrite has to re-point -- a drain has no
 // container payload. Before that the leftover pseudo rolled the whole function back
-// (`z pass could not lower z_call: body-walk-tag`, debug
+// (`z pass could not lower zcall: body-walk-tag`, debug
 // `decline step=body-walk-tag tag=z_spawn`).
 //
 // The drain runs on the cancel arm, so main cancels the worker and the drain spawns and drives
 // its child there: the child's result is the observation.
 var g_spawned: u32 = 0;
 var g_child_done: u32 = 0;
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }
-z_fn helper(v: u32) u32 {
+zfn helper(v: u32) u32 {
     _ = @yield();
     return v + 100;
 }
-z_fn worker(v: u32) u32 {
+zfn worker(v: u32) u32 {
     defer {
         if (@spawn(std.heap.page_allocator, helper, .{v})) |h| {
             g_spawned += 1;
@@ -35,7 +35,7 @@ z_fn worker(v: u32) u32 {
             };
         } else |_| {}
     }
-    const r = z_call leaf(v);
+    const r = zcall leaf(v);
     return r;
 }
 pub fn main() !void {

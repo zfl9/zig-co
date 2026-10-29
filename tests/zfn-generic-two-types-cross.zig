@@ -4,16 +4,16 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // Two comptime type parameters dedup (A != B get independent instances): f64 half via
-// @spawn, u16 half via z_call from a call-flavor root (gate-free as a callee; widens
+// @spawn, u16 half via zcall from a call-flavor root (gate-free as a callee; widens
 // via @floatFromInt, admitted at the segment data gate).
 // Coverage: multi-comptime-param instances on both paths.
-z_fn f(comptime A: type, comptime B: type, a: A, b: B) B {
+zfn f(comptime A: type, comptime B: type, a: A, b: B) B {
     _ = a;
     _ = @yield();
     return b;
 }
-z_fn root() f64 {
-    const v = z_call f(u8, u16, @as(u8, 10), @as(u16, 20));
+zfn root() f64 {
+    const v = zcall f(u8, u16, @as(u8, 10), @as(u16, 20));
     return @as(f64, @floatFromInt(v));
 }
 pub fn main() !void {

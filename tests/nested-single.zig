@@ -3,12 +3,12 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn child(x: u32) u32 {
+zfn child(x: u32) u32 {
     _ = @yield();
     return x + 1;
 }
-z_fn parent() u32 {
-    const r = z_call child(41);
+zfn parent() u32 {
+    const r = zcall child(41);
     return r;
 }
 pub fn main() !void {

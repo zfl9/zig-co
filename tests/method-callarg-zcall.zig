@@ -1,4 +1,4 @@
-// V62: method-call receiver refreshed across segments -- the bound_arg of `c.bump(z_call leaf(5))`
+// V62: method-call receiver refreshed across segments -- the bound_arg of `c.bump(zcall leaf(5))`
 // is resolved early at zirCall time (before the suspend); replay on resume re-resolves
 // obj_ptr with a refreshed inst_map (Ref -> Index needs toIndex() minus the ref_start_index offset)
 // and replays fieldCallBind.
@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
@@ -19,9 +19,9 @@ const C = struct {
         return self.n;
     }
 };
-z_fn worker() u32 {
+zfn worker() u32 {
     var c = C{};
-    const r1 = c.bump(z_call leaf(5));
+    const r1 = c.bump(zcall leaf(5));
     return r1;
 }
 pub fn main() !void {

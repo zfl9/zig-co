@@ -30,12 +30,12 @@ pub const ZTaskContext = struct {
 var finish_calls: u32 = 0;
 var expect_cancel: bool = false;
 
-z_fn maybe_quick() u32 {
+zfn maybe_quick() u32 {
     if (@task().ctx.start == 0) _ = @yield();
     return @task().ctx.start + 1;
 }
 
-z_fn actor() u32 {
+zfn actor() u32 {
     _ = @yield();
     return @task().ctx.start + 1;
 }

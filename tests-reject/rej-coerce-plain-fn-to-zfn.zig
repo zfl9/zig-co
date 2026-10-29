@@ -1,6 +1,6 @@
-// error: cannot convert 'fn (u32) u32' to z_fn
-// The z_fn bit is not a coercion source or target: a plain function cannot be assigned to a
-// value whose type is an actor's fn type, and the reverse (z_fn to a fn pointer) is pinned by
+// error: cannot convert 'fn (u32) u32' to zfn
+// The zfn bit is not a coercion source or target: a plain function cannot be assigned to a
+// value whose type is an actor's fn type, and the reverse (zfn to a fn pointer) is pinned by
 // rej-zfn-as-fnptr.zig. Both branches live in the same coercion site (Sema.zig:29267-29273).
 const std = @import("std");
 pub const ZTaskContext = struct {
@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn helper(v: u32) u32 {
+zfn helper(v: u32) u32 {
     _ = @yield();
     return v;
 }

@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
 };
 
-z_fn actor() u32 {
+zfn actor() u32 {
     _ = @yield();
     @task().state.done = 7;
     return 0;

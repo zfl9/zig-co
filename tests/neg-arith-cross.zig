@@ -16,7 +16,7 @@ pub const ZTaskContext = struct {
 };
 // i32 negative (-21*2=-42) across a suspend plus a source write.
 // Expect: 42 (-42+84).
-z_fn job() u32 {
+zfn job() u32 {
     var x: i32 = -21;
     const v = x * 2;
     x = 5;

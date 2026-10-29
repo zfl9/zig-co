@@ -13,7 +13,7 @@ fn take(_: One) u32 {
     return 1;
 }
 
-z_fn actor() u32 {
+zfn actor() u32 {
     const e = @yield();
     return take(e);
 }

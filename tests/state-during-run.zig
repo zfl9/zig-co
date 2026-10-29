@@ -16,7 +16,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn probe() u32 {
+zfn probe() u32 {
     var mismatch: u32 = 0;
     switch (@task().state) {
         .spawning => {},

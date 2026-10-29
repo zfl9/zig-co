@@ -13,8 +13,8 @@ pub const Env = enum {
     /// stage3 features
     full,
 
-    /// z-pass fork-only enum value: upstream has only `bootstrap` / `core` / `full`.
-    /// z-pass backend slimming: full commands, but only the LLVM codegen backend.
+    /// z-dialect fork-only enum value: upstream has only `bootstrap` / `core` / `full`.
+    /// z-dialect backend slimming: full commands, but only the LLVM codegen backend.
     /// All self-hosted backends (x86_64/aarch64/wasm/c/...) are excluded at
     /// compile time via the existing `dev.check`/`else noreturn` machinery.
     /// - `zig build-*` (LLVM backend, silently forced; see Compilation/Config.zig)
@@ -268,7 +268,7 @@ pub const Env = enum {
     }
 };
 
-// z-pass backend slimming: the two families `llvm_only` narrows are checked by name at compile
+// z-dialect backend slimming: the two families `llvm_only` narrows are checked by name at compile
 // time. Written as an assertion rather than a test because the failure direction is the point:
 // the `else` arm above answers `full` for anything it does not recognise, so a backend or linker
 // upstream adds later would be *enabled* in a build whose whole purpose is "LLVM only" -- and no
@@ -279,12 +279,12 @@ comptime {
         const feature: Feature = @enumFromInt(field.value);
         if (std.mem.endsWith(u8, field.name, "_backend")) {
             if (Env.supports(.llvm_only, feature) != (feature == .llvm_backend)) {
-                @compileError("z-pass backend slimming: classify this *_backend feature in Env.supports");
+                @compileError("z-dialect backend slimming: classify this *_backend feature in Env.supports");
             }
         } else if (std.mem.endsWith(u8, field.name, "_linker")) {
             const kept = feature == .lld_linker or feature == .macho_linker;
             if (Env.supports(.llvm_only, feature) != kept) {
-                @compileError("z-pass backend slimming: classify this *_linker feature in Env.supports");
+                @compileError("z-dialect backend slimming: classify this *_linker feature in Env.supports");
             }
         }
     }

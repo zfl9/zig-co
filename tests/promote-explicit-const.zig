@@ -3,14 +3,14 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// explicit-type const: a z_call result across a suspend
-z_fn leaf(v: u32) u32 {
+// explicit-type const: a zcall result across a suspend
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 10;
 }
-z_fn worker() u32 {
-    const a: u32 = z_call leaf(1);
-    const b: u32 = z_call leaf(2);
+zfn worker() u32 {
+    const a: u32 = zcall leaf(1);
+    const b: u32 = zcall leaf(2);
     return a + b;
 }
 pub fn main() !void {

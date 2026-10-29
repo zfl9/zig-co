@@ -27,7 +27,7 @@ comptime {
 var init_calls: u32 = 0;
 var finish_calls: u32 = 0;
 
-z_fn actor() u32 {
+zfn actor() u32 {
     _ = @yield();
     return 42;
 }

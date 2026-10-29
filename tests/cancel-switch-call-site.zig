@@ -9,15 +9,15 @@ pub const ZTaskContext = struct {
 // must be 0, terminal state `.canceled`.
 var g_d1: u32 = 0;
 var g_d2: u32 = 0;
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 7;
 }
-z_fn worker(sel: u32) u32 {
+zfn worker(sel: u32) u32 {
     defer g_d1 += 1;
     const r = switch (sel) {
-        0 => z_call leaf(),
-        1 => z_call leaf() + 1,
+        0 => zcall leaf(),
+        1 => zcall leaf() + 1,
         else => 5,
     };
     defer g_d2 += 1;

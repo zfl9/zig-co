@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Rewrite mixed z_fn bodies to the spec's legal split.
+"""Rewrite mixed zfn bodies to the spec's legal split.
 
-The one-primitive rule forbids one body from holding both z_call and @yield, and the decision was
+The one-primitive rule forbids one body from holding both zcall and @yield, and the decision was
 to repair the inherited specimens rather than relax the rule. The canonical split wraps the bare
 suspension into a leaf and calls it:
-`_ = @yield();` becomes `z_call yield_leaf();`, where the leaf holds the single `_ = @yield();`.
+`_ = @yield();` becomes `zcall yield_leaf();`, where the leaf holds the single `_ = @yield();`.
 
-The suspension count does not change: z_call only connects, and the leaf owns the parking, so a
+The suspension count does not change: zcall only connects, and the leaf owns the parking, so a
 case that yields N times still yields N times. Assertions stay untouched.
 
 Only bodies that actually mix are rewritten. A pure leaf helper next to a mixed body (every
@@ -26,15 +26,15 @@ from zfn_bodies import strip_comments, zfn_bodies  # noqa: E402  (sibling module
 
 HELPER = "yield_leaf"
 HELPER_SOURCE = (
-    "// The one-primitive rule forbids mixing z_call and @yield in one body: the bare suspension becomes a call\n"
-    "// into this leaf, which suspends the same number of times (z_call only connects; the leaf\n"
+    "// The one-primitive rule forbids mixing zcall and @yield in one body: the bare suspension becomes a call\n"
+    "// into this leaf, which suspends the same number of times (zcall only connects; the leaf\n"
     "// owns the parking).\n"
-    "z_fn yield_leaf() void {\n"
+    "zfn yield_leaf() void {\n"
     "    _ = @yield();\n"
     "}\n"
 )
 YIELD_STMT = "_ = @yield();"
-YIELD_CALL = "_ = z_call yield_leaf();"
+YIELD_CALL = "_ = zcall yield_leaf();"
 
 
 def plan(path: Path):
@@ -43,11 +43,11 @@ def plan(path: Path):
     mixed = [
         (name, start, end, body)
         for start, end, name, body in zfn_bodies(src)
-        if "@yield" in strip_comments(body) and re.search(r"\bz_call\b", strip_comments(body))
+        if "@yield" in strip_comments(body) and re.search(r"\bzcall\b", strip_comments(body))
     ]
     if not mixed:
         return None, f"{path.name}: no mixed body"
-    assert f"z_fn {HELPER}(" not in src, f"{path.name}: {HELPER} already defined"
+    assert f"zfn {HELPER}(" not in src, f"{path.name}: {HELPER} already defined"
     help_count = sum(body.count(YIELD_STMT) for _, _, _, body in mixed)
     # A mixed body whose suspension is captured (`const a = @yield();`) is not something this
     # rewrite supports; fail loud rather than skip it and leave the mix in place.

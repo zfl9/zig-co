@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a shape matrix of z_fn specimens and classify what the matrix found.
+"""Generate a shape matrix of zfn specimens and classify what the matrix found.
 
 The pass decides how a value crosses a call site by recognising the *source* shape Sema left
 behind, so its blind spots are combinations rather than single constructs. Hand-written specimens
@@ -97,36 +97,36 @@ PROFILES = [
 
 
 def scenario_tail_return(rt, ca, cb):
-    return "    _ = flag;\n    return z_call child(1);"
+    return "    _ = flag;\n    return zcall child(1);"
 
 
 def scenario_if_one_arm_return(rt, ca, cb):
-    return f"    if (flag) {{\n        return z_call child(1);\n    }}\n    return {ca};"
+    return f"    if (flag) {{\n        return zcall child(1);\n    }}\n    return {ca};"
 
 
 def scenario_if_one_arm_store(rt, ca, cb):
-    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = z_call child(1);\n"
+    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = zcall child(1);\n"
             f"    }}\n    return r;")
 
 
 def scenario_if_one_arm_store_other_const(rt, ca, cb):
-    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = z_call child(1);\n"
+    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = zcall child(1);\n"
             f"    }} else {{\n        r = {cb};\n    }}\n    return r;")
 
 
 def scenario_if_both_arms_store(rt, ca, cb):
-    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = z_call child(1);\n"
-            f"    }} else {{\n        r = z_call child(2);\n    }}\n    return r;")
+    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = zcall child(1);\n"
+            f"    }} else {{\n        r = zcall child(2);\n    }}\n    return r;")
 
 
 def scenario_if_both_arms_return(rt, ca, cb):
-    return (f"    if (flag) {{\n        return z_call child(1);\n    }} else {{\n"
-            f"        return z_call child(2);\n    }}")
+    return (f"    if (flag) {{\n        return zcall child(1);\n    }} else {{\n"
+            f"        return zcall child(2);\n    }}")
 
 
 def scenario_switch_arms(rt, ca, cb):
     return (f"    const k: u32 = if (flag) 0 else 1;\n    switch (k) {{\n"
-            f"        0 => return z_call child(1),\n        1 => return {ca},\n"
+            f"        0 => return zcall child(1),\n        1 => return {ca},\n"
             f"        else => return {cb},\n    }}")
 
 
@@ -135,29 +135,29 @@ def scenario_loop_body(rt, ca, cb):
     # value then stays the profile's call result value, so one check per profile covers the
     # matrix (a discarding loop would assert the fallback constant instead).
     return (f"    _ = flag;\n    var r: {rt} = {ca};\n    var i: u32 = 0;\n"
-            f"    while (i < 2) : (i += 1) {{\n        r = z_call child(1);\n    }}\n    return r;")
+            f"    while (i < 2) : (i += 1) {{\n        r = zcall child(1);\n    }}\n    return r;")
 
 
 def scenario_nested_if(rt, ca, cb):
-    return (f"    if (flag) {{\n        if (flag) {{\n            return z_call child(1);\n"
+    return (f"    if (flag) {{\n        if (flag) {{\n            return zcall child(1);\n"
             f"        }}\n        return {ca};\n    }}\n    return {cb};")
 
 
 def scenario_block_break(rt, ca, cb):
-    return (f"    const r: {rt} = blk: {{\n        if (flag) break :blk z_call child(1);\n"
+    return (f"    const r: {rt} = blk: {{\n        if (flag) break :blk zcall child(1);\n"
             f"        break :blk {ca};\n    }};\n    return r;")
 
 
 def scenario_if_expr(rt, ca, cb):
-    return f"    const r: {rt} = if (flag) z_call child(1) else {cb};\n    return r;"
+    return f"    const r: {rt} = if (flag) zcall child(1) else {cb};\n    return r;"
 
 
 def scenario_try_unwrap(rt, ca, cb):
-    return "    _ = flag;\n    return try z_call child(1);"
+    return "    _ = flag;\n    return try zcall child(1);"
 
 
 def scenario_catch_const(rt, ca, cb):
-    return f"    _ = flag;\n    return z_call child(1) catch {ca};"
+    return f"    _ = flag;\n    return zcall child(1) catch {ca};"
 
 
 # ---- scenarios: call-site position templates ----
@@ -201,12 +201,12 @@ pub const ZTaskContext = struct {{
     pub const ResumeArg = struct {{}};
 }};
 
-z_fn child(v: u32) {rt} {{
+zfn child(v: u32) {rt} {{
     _ = @yield();
     {discard}{child}
 }}
 
-z_fn worker(flag: bool) {rt} {{
+zfn worker(flag: bool) {rt} {{
 {body}
 }}
 
@@ -433,7 +433,7 @@ def actor_sizes(log: Path, case: str):
         match = DEFINE_RE.match(line)
         if match:
             symbol = match.group(1)
-            # The pass lowers the z_fn actors; `main` is the driver the specimen wrote, so
+            # The pass lowers the zfn actors; `main` is the driver the specimen wrote, so
             # counting it would blur the actor baseline with the runner's own code.
             inside = symbol.startswith(case + ".") and not symbol.endswith(".main")
             if inside:

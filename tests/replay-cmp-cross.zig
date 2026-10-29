@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 };
 // comparison bin_op: const b = x < 10; x written to 50 afterwards.
 // Semantics expect 2 (b=true snapshot); the recompute path gives 5.
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 1;
     const b = x < 10;
     x = 50;

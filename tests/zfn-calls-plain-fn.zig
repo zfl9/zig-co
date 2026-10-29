@@ -1,5 +1,5 @@
 const std = @import("std");
-// A z_fn internally calling an ordinary function (no suspend): the legal use is for the ordinary
+// A zfn internally calling an ordinary function (no suspend): the legal use is for the ordinary
 // call result to be used only inside the same segment
 // (using it across segments triggers the pitfall check: the value has no frame slot or reload
 // mechanism, so replay cannot restore it)
@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 fn helper(x: u32) u32 {
     return x * 3;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     const a0 = helper(4);
     std.debug.print("{d} ", .{a0}); // used inside segment 0
     _ = @yield();

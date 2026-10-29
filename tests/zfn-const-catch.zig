@@ -1,27 +1,27 @@
 // An explicit-type const binding of a catch-unwrapped result plus a cross-suspend use.
-// In AstGen a const inside a z_fn always takes the alloc+store slow path (the is_z_fn flag),
+// In AstGen a const inside a zfn always takes the alloc+store slow path (the is_zfn flag),
 // which lets it flow into the existing explicit-type body slot placement chain and get a frame slot.
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn maybe(id: u32) anyerror!u32 {
+zfn maybe(id: u32) anyerror!u32 {
     _ = @yield();
     if (id > 10) return error.TooBig;
     return id * 2;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn chef(n: u32) u32 {
+zfn chef(n: u32) u32 {
     // an explicit-type const binding of a catch-unwrapped result, used across a suspend
-    const b: u32 = z_call maybe(n) catch 7;
+    const b: u32 = zcall maybe(n) catch 7;
     const w: u32 = b * 2;
-    _ = z_call yield_leaf();
+    _ = zcall yield_leaf();
     return b + w;
 }
 pub fn main() !void {

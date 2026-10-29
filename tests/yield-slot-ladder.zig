@@ -23,23 +23,23 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
 };
 
-z_fn child(v: u32) u32 {
+zfn child(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
 
-z_fn yield_same_run() u32 {
+zfn yield_same_run() u32 {
     const got = @yield();
     return got + 1;
 }
 
-z_fn yield_crossing() u32 {
+zfn yield_crossing() u32 {
     const first = @yield();
     _ = @yield();
     return first + 1;
 }
 
-z_fn yield_loop_same_run(n: u32) u32 {
+zfn yield_loop_same_run(n: u32) u32 {
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
@@ -49,7 +49,7 @@ z_fn yield_loop_same_run(n: u32) u32 {
     return acc;
 }
 
-z_fn yield_loop_crossing(n: u32) u32 {
+zfn yield_loop_crossing(n: u32) u32 {
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
@@ -60,12 +60,12 @@ z_fn yield_loop_crossing(n: u32) u32 {
     return acc;
 }
 
-z_fn call_result_loop_crossing(n: u32) u32 {
+zfn call_result_loop_crossing(n: u32) u32 {
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const a = z_call child(i + 1);
-        const b = z_call child(i + 1);
+        const a = zcall child(i + 1);
+        const b = zcall child(i + 1);
         acc += a + b;
     }
     return acc;

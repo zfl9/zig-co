@@ -1,5 +1,5 @@
 // [tests-bug] @atomicLoad across a suspend -> compiler panic (reached unreachable code).
-// Symptom: inside a z_fn, `const v = @atomicLoad(u32, &g, .monotonic); @yield(); return v+1;`
+// Symptom: inside a zfn, `const v = @atomicLoad(u32, &g, .monotonic); @yield(); return v+1;`
 //       aborts at compile time with SIGABRT "Panicked while dumping inner panic stack: reached
 //       unreachable code" (the probe matrix reports CRASH). The atomic read's Air tag (atomic_load)
 //       or a cross-segment guard/replay chain has an unhandled branch. Next step: instrument to
@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 var g: u32 = 5;
-z_fn job() u32 {
+zfn job() u32 {
     var v: u32 = @atomicLoad(u32, &g, .monotonic);
     _ = @yield();
     v += 1;

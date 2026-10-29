@@ -15,14 +15,14 @@ const E = error{Deep};
 var arm_runs: u32 = 0;
 var got: u32 = 0;
 
-z_fn maybe(v: u32) E!u32 {
+zfn maybe(v: u32) E!u32 {
     _ = @yield();
     if (v > 10) return error.Deep;
     return v;
 }
 
-z_fn root() void {
-    const v = z_call maybe(@as(u32, 77)) catch blk: {
+zfn root() void {
+    const v = zcall maybe(@as(u32, 77)) catch blk: {
         arm_runs += 1;
         break :blk 0;
     };

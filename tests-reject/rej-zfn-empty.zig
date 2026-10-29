@@ -1,3 +1,3 @@
-// error: z_fn must contain z_call or @yield
-z_fn e() void {}
+// error: zfn must contain zcall or @yield
+zfn e() void {}
 pub fn main() void {}

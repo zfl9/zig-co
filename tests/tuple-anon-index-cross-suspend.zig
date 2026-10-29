@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Anonymous tuple element read across a suspend: t[0] reads 5 and after the suspend t[0] is still
 // the constant tuple value ->
 // snapshot semantics agree; expect 5005.
-z_fn job() u32 {
+zfn job() u32 {
     const t = .{ @as(u32, 5), @as(u32, 9) };
     const v = t[0];
     _ = @yield();

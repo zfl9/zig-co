@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Lockstep check for the AIR payload window table in z_lower.zig.
+"""Lockstep check for the AIR payload window table in z_lowering.zig.
 
-The reference scans in z_lower.zig may only read the bytes the active `Air.Inst.Data` member
+The reference scans in z_lowering.zig may only read the bytes the active `Air.Inst.Data` member
 occupies. Which member a tag activates is upstream's own statement: every tag documents it in
-Air.zig ("Uses the `X` field."). Two tables in z_lower.zig restate the narrow part of
+Air.zig ("Uses the `X` field."). Two tables in z_lowering.zig restate the narrow part of
 that mapping: narrow_window_tags follows the docs, code_cited_window_tags follows
 the writer where docs are absent. This gate re-derives the mapping from
 Air.zig, compares it with the table, and compares both with the member the operand walk consults.
@@ -40,7 +40,7 @@ from source_expr_facts import Expressions
 
 ROOT = Path(__file__).resolve().parents[2]
 AIR_ZIG = ROOT / "work" / "zig-src" / "src" / "Air.zig"
-Z_LOWER_ZIG = ROOT / "work" / "zig-src" / "src" / "z_lower.zig"
+Z_LOWER_ZIG = ROOT / "work" / "zig-src" / "src" / "z_lowering.zig"
 
 # Members narrower than `air_data_payload_bytes`: those are the only tags whose window changes, so
 # they are the only ones the table has to name. The sizes themselves are computed by the compiler
@@ -68,7 +68,7 @@ def split_tables(text):
     doc_span = table_span(text, DOC_TABLE, CITED_TABLE)
     cited_span = table_span(text, CITED_TABLE, WINDOW_TABLES_END)
     if doc_span["end"] > cited_span["start"]:
-        sys.exit("FAIL: window tables out of declaration order in z_lower.zig")
+        sys.exit("FAIL: window tables out of declaration order in z_lowering.zig")
     return doc_span, cited_span
 
 
@@ -84,7 +84,7 @@ def table_span(text, start_marker, end_marker):
     start = text.index(start_marker)
     end = text.index(end_marker, start)
     if end <= start:
-        sys.exit(f"FAIL: {start_marker} does not precede {end_marker} in z_lower.zig")
+        sys.exit(f"FAIL: {start_marker} does not precede {end_marker} in z_lowering.zig")
     return {"start": start, "end": end}
 
 

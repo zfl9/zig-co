@@ -1,5 +1,5 @@
 #!/bin/bash
-# check-guard-coverage.sh -- list z-pass guard messages that no tests-reject/ case pins.
+# check-guard-coverage.sh -- list z-dialect guard messages that no tests-reject/ case pins.
 #
 # Usage: ./work/tools/check-guard-coverage.sh [-v|--verbose] [--allowlist PATH]
 #
@@ -8,14 +8,14 @@
 #
 # Why: check-reject-annotations.sh proves that every annotation matches a real error (fidelity),
 # but nothing proves the converse. A guard can exist with no case exercising it, which is how the
-# defer-depth gate shipped covering only @yield while z_call -- the other suspending primitive --
+# defer-depth gate shipped covering only @yield while zcall -- the other suspending primitive --
 # went untested. This tool diffs the guard inventory against the annotations and prints the
 # uncovered guards, so coverage holes are found by tooling instead of by memory.
 #
 # Guard inventory: string literals passed to the failing helpers of the two guard files (the
 # AstGen syntax gates and the Sema semantic gates), kept when the text names a z surface and
-# contains a space, so bare tag spellings like "z_call" are not mistaken for messages. A z surface
-# is either a primitive (`z_fn`, `z_call`, `@yield`, `@spawn`, `@resume`, `@cancel`, `@task`,
+# contains a space, so bare tag spellings like "zcall" are not mistaken for messages. A z surface
+# is either a primitive (`zfn`, `zcall`, `@yield`, `@spawn`, `@resume`, `@cancel`, `@task`,
 # `@Task`), the context type (`ZTaskContext`), or the declarations the primitives read
 # (`std.ztask`): the hook validators report against the field family, and the `@Task()`/`ActorRet`
 # chain reports against the std module, so a vocabulary that only knew primitives walked straight
@@ -91,7 +91,7 @@ guard_literals() {
 
 # z-surface messages only, one line per distinct message (first site wins).
 guard_inventory() {
-    guard_literals | grep -E $'\t.*(z_fn|z_call|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task|@Task|ZTaskContext|std[.]ztask)' \
+    guard_literals | grep -E $'\t.*(zfn|zcall|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task|@Task|ZTaskContext|std[.]ztask)' \
         | LC_ALL=C sort -u -t$'\t' -k2,2
 }
 

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // **u32 double pointer double deref across a suspend.
 // Expect: 42.
 
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 42;
     var p: *u32 = &x;
     const pp: **u32 = &p;

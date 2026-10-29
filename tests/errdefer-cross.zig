@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // task's error propagates). Expect: error.Trigger (rt.result presentation of the error) and g_ev==100.
 var g_ev: u32 = 0;
 const E4 = error{Trigger};
-z_fn job() E4!u32 {
+zfn job() E4!u32 {
     errdefer g_ev += 100;
     _ = @yield();
     return error.Trigger;

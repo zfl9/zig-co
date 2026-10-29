@@ -1,4 +1,4 @@
-// Boundary survey bnd-errdefer-plain: an errdefer present but never fired, coexisting with z_call.
+// Boundary survey bnd-errdefer-plain: an errdefer present but never fired, coexisting with zcall.
 // Conclusion (2026-09-05 run): PASS (with no error path the errdefer leaves zero residue; g==1
 // proves it did not run spuriously).
 const std = @import("std");
@@ -8,13 +8,13 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp() u32 {
+zfn comp() u32 {
     errdefer g += 5000;
-    z_call leaf(1);
+    zcall leaf(1);
     return g;
 }
 pub fn main() !void {

@@ -3,8 +3,8 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Pinned (2026-09-17): a cancel cuts the tail of every level of a z_call chain. Once the task is
-// cancelling, no statement after a z_call may run -- not in the caller, and not in a callee that
+// Pinned (2026-09-17): a cancel cuts the tail of every level of a zcall chain. Once the task is
+// cancelling, no statement after a zcall may run -- not in the caller, and not in a callee that
 // unwound -- and the result an unwound callee never wrote must not be read. The leaf stays
 // cooperative, so it does return 7; what must not happen is `middle` consuming it. Each level
 // bumps a tail counter and folds its result into a global, so a missing guard shows up as a
@@ -15,20 +15,20 @@ pub const ZTaskContext = struct {
 var g_defers: u32 = 0;
 var g_tail: u32 = 0;
 var g_result: u32 = 0;
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return 7;
 }
-z_fn middle() u32 {
+zfn middle() u32 {
     defer g_defers += 1;
-    const r = z_call leaf();
+    const r = zcall leaf();
     g_tail += 1; // must not run: this level has to unwind
     g_result +%= r; // must not run: reading it would use the undef result
     return r + 1;
 }
-z_fn outer() u32 {
+zfn outer() u32 {
     defer g_defers += 1;
-    const r = z_call middle();
+    const r = zcall middle();
     g_tail += 1; // must not run: the callee unwound without writing a result
     g_result +%= r;
     return r + 100;

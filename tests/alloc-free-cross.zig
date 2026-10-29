@@ -11,8 +11,8 @@ pub const ZTaskContext = struct {
 // allocator.alloc/free (generic method calls) across a suspend with two allocations.
 // Expect: 42 (6+36). Control from the same family as arena-alloc (a SYM-ZERO crash).
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a z_fn too (tests/zfn-inferred-errset-fs-write.zig).
-z_fn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
+// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     const p = try alloc2.alloc(u32, 4);
     defer alloc2.free(p);
     p[0] = 6;

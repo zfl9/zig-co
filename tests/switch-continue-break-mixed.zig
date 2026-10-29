@@ -9,7 +9,7 @@ const State = enum { a, b, done };
 
 // One switch with both exits: a case can re-dispatch with a fresh operand, and a case can leave the
 // loop switch outright. The two exits share the switch, so each has to land where it belongs.
-z_fn machine(n: u32) u32 {
+zfn machine(n: u32) u32 {
     var acc: u32 = n;
     sw: switch (@as(State, .a)) {
         .a => {

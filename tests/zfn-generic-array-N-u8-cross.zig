@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // A comptime N value plus a T type spawned with a matching Result (u8).
 // Sibling of zfn-generic-array-N-cross (u32 half).
-z_fn f(comptime T: type, comptime N: usize, v: [N]T) T {
+zfn f(comptime T: type, comptime N: usize, v: [N]T) T {
     _ = @yield();
     var sum: T = 0;
     for (v) |x| sum += x;

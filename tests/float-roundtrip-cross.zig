@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // f32 -> int -> f32 round trip across a suspend.
 // Expect: 42.
 
-z_fn job() u32 {
+zfn job() u32 {
     const f: f32 = 42.0;
     const i: u32 = @intFromFloat(f);
     const g: f32 = @floatFromInt(i);

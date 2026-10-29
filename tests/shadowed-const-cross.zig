@@ -3,19 +3,19 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-z_fn worker(n: u32) u32 {
+zfn worker(n: u32) u32 {
     const v = n;
     {
         const v_in = v + 1;
-        _ = z_call leaf(v_in);
+        _ = zcall leaf(v_in);
         if (v_in != n + 1) @panic("inner");
     }
     const w = v + 10;
-    _ = z_call leaf(w);
+    _ = zcall leaf(w);
     return w;
 }
 pub fn main() !void {

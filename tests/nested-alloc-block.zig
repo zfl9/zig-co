@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
 };
 
-z_fn leaf(n: u32) u32 {
+zfn leaf(n: u32) u32 {
     var top: u32 = 100;
     const r = blk: {
         var y: u32 = n + 1;

@@ -71,14 +71,14 @@ fi
 # tree exercises only the passing side of it, so nothing else distinguishes a verifier that checks
 # from one that returns true (work/tools/check-zverifier-teeth.sh).
 "$SCRIPT_DIR/tools/check-zverifier-teeth.sh" || status=1
-# The navigation map at the top of z_lower.zig is prose, and it outlived its sections once: it listed
+# The navigation map at the top of z_lowering.zig is prose, and it outlived its sections once: it listed
 # parts 4 through 8, 11, 12 and 14 with nothing behind them. The numbering is gone, so the map and the
 # section banners are checked against each other in order (work/tools/check-section-map.sh).
 "$SCRIPT_DIR/tools/check-section-map.sh" || status=1
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.
-python3 "$SCRIPT_DIR/tools/audit-borrows.py" "$SCRIPT_DIR/zig-src/src/z_lower.zig" || status=1
+python3 "$SCRIPT_DIR/tools/audit-borrows.py" "$SCRIPT_DIR/zig-src/src/z_lowering.zig" || status=1
 
 # The ZIR payload tables must stay in positional lockstep. The compiler
 # build asserts this too, but that costs a full rebuild and says nothing about a candidate patch

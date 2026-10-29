@@ -3,17 +3,17 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// z_call inside an `inline while` body driven by a comptime-var counter.
+// zcall inside an `inline while` body driven by a comptime-var counter.
 // Expect: 1*10+2*10+3*10 = 60.
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 10;
 }
-z_fn job() u32 {
+zfn job() u32 {
     var res: u32 = 0;
     comptime var i: u32 = 1;
     inline while (i <= 3) : (i += 1) {
-        res += z_call leaf(i);
+        res += zcall leaf(i);
     }
     return res;
 }

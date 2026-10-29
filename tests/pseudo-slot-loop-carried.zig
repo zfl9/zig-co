@@ -13,7 +13,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
 };
 
-z_fn yield_bound_before_loop() u32 {
+zfn yield_bound_before_loop() u32 {
     const first = @yield();
     var acc: u32 = 0;
     var i: u32 = 0;
@@ -24,18 +24,18 @@ z_fn yield_bound_before_loop() u32 {
     return acc;
 }
 
-z_fn child(v: u32) u32 {
+zfn child(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
 
-z_fn call_result_bound_before_loop(n: u32) u32 {
-    const a = z_call child(n);
+zfn call_result_bound_before_loop(n: u32) u32 {
+    const a = zcall child(n);
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         acc += a;
-        const b = z_call child(i);
+        const b = zcall child(i);
         acc += b;
     }
     return acc;

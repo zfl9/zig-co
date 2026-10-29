@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // @yield inside a branch plus return after the branch (the official if block interacting with
 // computed goto)
-z_fn worker(flag: bool) u32 {
+zfn worker(flag: bool) u32 {
     var r: u32 = 0;
     if (flag) {
         _ = @yield();

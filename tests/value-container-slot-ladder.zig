@@ -12,12 +12,12 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn suspend_once(_: u32) u32 {
+zfn suspend_once(_: u32) u32 {
     _ = @yield();
     return 0;
 }
 
-z_fn in_run(v: u32) u32 {
+zfn in_run(v: u32) u32 {
     const sum = (blk: {
         if (v > 2) break :blk v * 3;
         break :blk v * 4;
@@ -26,11 +26,11 @@ z_fn in_run(v: u32) u32 {
     return sum;
 }
 
-z_fn crossing(v: u32) u32 {
+zfn crossing(v: u32) u32 {
     return (blk: {
         if (v > 2) break :blk v * 3;
         break :blk v * 4;
-    }) + (z_call suspend_once(0));
+    }) + (zcall suspend_once(0));
 }
 
 pub fn main() !void {

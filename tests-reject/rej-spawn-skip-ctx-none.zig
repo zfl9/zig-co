@@ -17,16 +17,16 @@ pub const ZTaskContext = struct {
     }
 };
 
-z_fn child() u32 {
+zfn child() u32 {
     var big: [4_294_967_270]u8 = undefined;
     big[0] = 0; // The write keeps the local live, so its frame slot is real.
     _ = @yield();
     return big[0];
 }
 
-z_fn driver() u32 {
+zfn driver() u32 {
     _ = @spawn(std.heap.page_allocator, child, .{}) catch return 3;
-    _ = @yield(); // A z_fn needs a suspension point; the skipped spawn is not one.
+    _ = @yield(); // A zfn needs a suspension point; the skipped spawn is not one.
     return 1;
 }
 

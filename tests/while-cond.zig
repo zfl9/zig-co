@@ -1,4 +1,4 @@
-// Boundary survey bnd-while-cond: a z_call result used directly as the while condition (a loop
+// Boundary survey bnd-while-cond: a zcall result used directly as the while condition (a loop
 // condition-bit consumer).
 // Expect (flatten status quo): REJECT (loop + cond_br, a double deny, whole-function TODO).
 // Target (keep-body): PASS, RUN=0 (g: 0->10->20->30 then stop -> done payload == 30, hand-computed,
@@ -10,18 +10,18 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn more() bool {
+zfn more() bool {
     const r = g < 30;
     _ = @yield();
     return r;
 }
-z_fn bump() void {
+zfn bump() void {
     g += 10;
     _ = @yield();
 }
-z_fn comp() u32 {
-    while (z_call more()) {
-        z_call bump();
+zfn comp() u32 {
+    while (zcall more()) {
+        zcall bump();
     }
     return g;
 }

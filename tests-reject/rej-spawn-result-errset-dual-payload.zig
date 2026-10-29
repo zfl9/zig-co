@@ -14,7 +14,7 @@ fn mayFail(x: anytype) !@TypeOf(x) {
         return x;
     }
 }
-z_fn worker(x: anytype) !@TypeOf(x) {
+zfn worker(x: anytype) !@TypeOf(x) {
     const v = try mayFail(x);
     _ = @yield();
     return v;

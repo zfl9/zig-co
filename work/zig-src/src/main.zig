@@ -1476,7 +1476,7 @@ fn buildOutputType(
                     } else if (mem.eql(u8, arg, "-fllvm")) {
                         create_module.opts.use_llvm = true;
                     } else if (mem.eql(u8, arg, "-fno-llvm")) {
-                        // z-pass backend slimming: `-fno-llvm` is silently ignored.
+                        // z-dialect backend slimming: `-fno-llvm` is silently ignored.
                         // The LLVM backend is always used (see Compilation/Config.zig);
                         // non-LLVM backends are compiled out of this binary.
                     } else if (mem.eql(u8, arg, "-flibllvm")) {
@@ -1486,7 +1486,7 @@ fn buildOutputType(
                     } else if (mem.eql(u8, arg, "-flld")) {
                         create_module.opts.use_lld = true;
                     } else if (mem.eql(u8, arg, "-fno-lld")) {
-                        // z-pass linker policy: `-fno-lld` is silently ignored.
+                        // z-dialect linker policy: `-fno-lld` is silently ignored.
                         // LLD is always used where supported (see Compilation/Config.zig);
                         // formats without LLD support keep their native linker regardless.
                     } else if (mem.eql(u8, arg, "-fclang")) {

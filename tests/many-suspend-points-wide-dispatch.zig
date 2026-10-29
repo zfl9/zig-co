@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // the cap declined the program through a named body-walk step, which is why the cap is gone rather
 // than raised. `inline for` is only here to keep the shape one line wide: the
 // unrolled iterations are separate `z_yield` instructions, hence separate suspend points.
-z_fn many_suspend_points(x0: u32) u32 {
+zfn many_suspend_points(x0: u32) u32 {
     @setEvalBranchQuota(4000);
     var x = x0;
     inline for (0..1100) |_| {

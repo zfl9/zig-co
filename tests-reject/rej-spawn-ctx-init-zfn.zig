@@ -1,6 +1,6 @@
-// error: ZTaskContext.init must be an ordinary function, not a z_fn
+// error: ZTaskContext.init must be an ordinary function, not a zfn
 // The spawn site calls the constructor hook directly, with `&task.ctx` and the arguments the spawn
-// passes, while a z_fn's machine signature appends the three hidden actor parameters and returns
+// passes, while a zfn's machine signature appends the three hidden actor parameters and returns
 // ActorRet. Checked before the arity checks, which count those hidden parameters and would report
 // the hook's own declaration as a stray-argument mismatch.
 const std = @import("std");
@@ -10,13 +10,13 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 
-    pub z_fn init(self: *@This()) void {
+    pub zfn init(self: *@This()) void {
         self.value = 0;
         _ = @yield();
     }
 };
 
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return @task().ctx.value;
 }

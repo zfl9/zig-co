@@ -1,4 +1,4 @@
-// An if-capture `|v|` whose payload is the z_call argument, plus an `orelse` on the same optional
+// An if-capture `|v|` whose payload is the zcall argument, plus an `orelse` on the same optional
 // after the suspend point: the capture is not a formal parameter, so its argument slot has to be read
 // back on the far side of the continuation label. Expect 6+100 + 6 = 112.
 const std = @import("std");
@@ -6,14 +6,14 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v + 100;
 }
-z_fn worker(n: ?u32) u32 {
+zfn worker(n: ?u32) u32 {
     var r: u32 = 0;
     if (n) |v| {
-        r = z_call leaf(v);
+        r = zcall leaf(v);
     } else {
         r = 9;
     }

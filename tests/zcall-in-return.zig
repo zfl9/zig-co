@@ -3,13 +3,13 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Boundary: z_call directly inside a return expression (no const binding, no suspend afterwards)
-z_fn leaf(v: u32) u32 {
+// Boundary: zcall directly inside a return expression (no const binding, no suspend afterwards)
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 10;
 }
-z_fn worker() u32 {
-    return z_call leaf(5) + 1;
+zfn worker() u32 {
+    return zcall leaf(5) + 1;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

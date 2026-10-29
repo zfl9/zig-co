@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite z-pass actor dispatch from blockaddress plus indirectbr into a dense switch.
+"""Rewrite z-dialect actor dispatch from blockaddress plus indirectbr into a dense switch.
 
 Measurement scaffolding for the switch dispatch decision, kept as a tool because the decision it
 serves cannot be made from hand written fixtures: a fixture gets folded before the inliner ever sees

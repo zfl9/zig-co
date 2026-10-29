@@ -1,6 +1,6 @@
-// error: function is a z_fn; call it with 'z_call'
+// error: function is a zfn; call it with 'zcall'
 // Control for rej-call-zfn-hidden-args-auto: the same hand-supplied hidden parameters through
-// a plain call. A plain call cannot even spell the unnamed parameters, and the z_fn ban in
+// a plain call. A plain call cannot even spell the unnamed parameters, and the zfn ban in
 // zirCall runs before the arity check, so the argument count never matters here.
 const std = @import("std");
 
@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     @yield();
     return v * 10;
 }

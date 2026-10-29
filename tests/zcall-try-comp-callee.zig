@@ -1,5 +1,5 @@
 const std = @import("std");
-// Pinned (2026-09-18): `try` over a `z_call` whose callee is a COMP -- the idiomatic forwarding shape
+// Pinned (2026-09-18): `try` over a `zcall` whose callee is a COMP -- the idiomatic forwarding shape
 // ("return the child's result, or its error"). `try` lowers as a probe plus a propagation branch and is
 // a different shape from `catch` (tests/zcall-catch-comp-callee.zig), so both are pinned.
 // Hand-computed: leaf yields then returns 41; comp_child returns 42; root forwards 42.
@@ -12,18 +12,18 @@ const E = error{Deep};
 
 var got: u32 = 0;
 
-z_fn leaf() E!u32 {
+zfn leaf() E!u32 {
     _ = @yield();
     return 41;
 }
 
-z_fn comp_child() E!u32 {
-    const v = try z_call leaf();
+zfn comp_child() E!u32 {
+    const v = try zcall leaf();
     return v + 1;
 }
 
-z_fn root() anyerror!u32 {
-    const v = try z_call comp_child();
+zfn root() anyerror!u32 {
+    const v = try zcall comp_child();
     got = v;
     return v;
 }

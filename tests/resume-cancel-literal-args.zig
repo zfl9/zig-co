@@ -1,7 +1,7 @@
 // Expect: link succeeds, RUN=0 (compositor plus literal resume/cancel over the whole chain).
 // Path: an anonymous struct literal passed straight to @resume/@cancel (z_resume_arg_ty as rl);
 // main spawns comp,
-// resume drives comp z_call -> leaf, cancel on the same chain; fd passes through z_call with no
+// resume drives comp zcall -> leaf, cancel on the same chain; fd passes through zcall with no
 // arguments (comp forwards without arguments).
 const std = @import("std");
 
@@ -11,13 +11,13 @@ pub const ZTaskContext = struct {
     };
 };
 
-z_fn leaf() void {
+zfn leaf() void {
     _ = @yield();
     _ = @yield();
 }
 
-z_fn comp() void {
-    z_call leaf();
+zfn comp() void {
+    zcall leaf();
 }
 
 pub fn main() !void {

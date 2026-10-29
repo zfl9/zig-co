@@ -1,17 +1,17 @@
-# z-pass port checklist（上游拉取静默假设防线）
+# z-dialect port checklist（上游拉取静默假设防线）
 
 > 地位：每次 pull/rebase 上游 tag 必走（见 `conventions.md` §6 版本策略）。
-> 背景：`z_lower` 约 60 `@ptrCast`＋35 `else` 的隐式假设全列于此；machine
+> 背景：`z_lowering.zig` 约 60 `@ptrCast`＋35 `else` 的隐式假设全列于此；machine
 > 能钉的已钉 comptime（顶层 Index/Ref 布局 pin），钉不了的靠本表人肉。
 > 定案 2026-09-09（全量普查零 A 级结论的落地）。
 
 1. **新增 Air tag**：`git diff <old> <new> -- src/Air.zig` 看 Tag 枚举增量→逐一对
-   `grep -n "else =>" src/z_lower.zig` 定级：fail-closed（reject/false/null/ok=false）
+   `grep -n "else =>" src/z_lowering.zig` 定级：fail-closed（reject/false/null/ok=false）
    通过；fail-open（空体跳过且下游无门兜底）必须改显式 reject。
 2. **Data/extra 布局**：diff `Air.Inst.Data` 联合＋各 `extraData` 结构→复核 walker
    `visit/extra` 分支、`bodyOf`、`pay+N` 偏移。Index/Ref 改 tag 类型时顶层
    comptime pin 先爆，仍需人肉确认新布局语义。
-3. **emit 侧的 else-drop**：`grep -n "else => {}," src/z_lower.zig` 的每处命中逐一定级 ——
+3. **emit 侧的 else-drop**：`grep -n "else => {}," src/z_lowering.zig` 的每处命中逐一定级 ——
    fail-closed（reject／false／null／ok=false）通过；fail-open（空体跳过且下游无门兜底）
    必须改显式 reject。发射主开关对未列出的标签由 `non_register_tags` ＋
    `check-tag-placement.py` 兜底：集合内每个标签要么有专属臂、要么在拒降名列表里，缺一即 FAIL。
@@ -19,8 +19,8 @@
    调用依赖其"失败可转拒绝"语义；上游若改其错误发射/缓存行为，重估三处
    const-shadow 例外。
 5. **命名与 z 元素**：只在三处带 z（都是为了跨版本 diff 可检索）——上游文件内的 z 新增
-   （关键字/原语/`is_z_fn` 位/`z_hidden_param_count` 等）、跨模块的 z 符号（各自的 pub
-   API，`Type.zActorAbiHiddenStart` 这类），以及 **z_lower 自己的 pub API**：只有
+   （关键字/原语/`is_zfn` 位/`z_hidden_param_count` 等）、跨模块的 z 符号（各自的 pub
+   API，`Type.zActorAbiHiddenStart` 这类），以及 **`z_lowering.zig` 自己的 pub API**：只有
    `zLowerFnBody` 一个，其内部类型与工具（`FnLoweringRecord`/`ice`/`gateFail`/`assertAlways`/
    `checkLowered` 等）**不带** z 前缀。用户可见的 fork 选项值（`dev.Env.llvm_only`，出现在
    `-Ddev=llvm_only` 上）保持自然拼写，fork 身份由文档注释标明而不是改名。
@@ -40,7 +40,7 @@
 > （36 文件时点）✓。本节只回答“**先看哪个文件、每处靠什么钉子**” ✓；上方 1–7 条流程不变 ✓。
 
 **推荐阅读顺序** ✓：`Zir.zig` ✓ → `AstGen.zig`/`BuiltinFn.zig`（语言面 ✓）→ `Sema.zig`（AIR 生成 ✓）→
-`Air.zig`/`Air/*`（AIR 表 ✓）→ `z_lower.zig`（消费面 ✓）→ `Type.zig`/`InternPool.zig`/`codegen/llvm.zig`
+`Air.zig`/`Air/*`（AIR 表 ✓）→ `z_lowering.zig`（消费面 ✓）→ `Type.zig`/`InternPool.zig`/`codegen/llvm.zig`
 （类型与后端 ✓）→ 其余容纳点 ✓。理由 ✓：上游改了左边、右边就会**静默失配** ✗；越靠左越先爆 ✓。
 
 | 上游文件 | 本仓改动面 | 钉子（缺了就会红 ✓） |
@@ -49,9 +49,9 @@
 | `lib/std/zig/AstGen.zig` | 5 处 MOD 容纳 ✓；`@spawn` 第 4 参真结果类型 ✓ | `tests/spawn-ctx-init-{selfref,runtime-args}.zig` ✓、`tests-reject/rej-spawn-arity.zig` ✓、`tests-reject/rej-spawn-ctx-init-arg-type.zig` ✓ |
 | `lib/std/zig/BuiltinFn.zig` | 原语注册表 ✓（`@spawn` 用 `param_count = null` 自校验 3..4 ✓） | `work/tools/check-spawn-meta.py` ✓ |
 | `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZCtxInitArgsTy` ✓；`ZTaskContext.init` 签名校验 ✓；头/帧字段写守卫 ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-spawn-ctx-*.zig` ✓ |
-| `src/InternPool.zig` | `FuncType` 加 `is_z_fn` 位 ✓；z 面查询 ✓ | `tests/task-head-layout.zig` ✓、单测 ✓ |
+| `src/InternPool.zig` | `FuncType` 加 `is_zfn` 位 ✓；z 面查询 ✓ | `tests/task-head-layout.zig` ✓、单测 ✓ |
 | `src/Type.zig` | 纯增（z ABI / 帧类型 ✓） | 单测 ✓、形状矩阵 metrics ✓ |
-| `src/Air.zig` | 新 Tag 只增 ✓（`z_spawn`/`z_call`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
+| `src/Air.zig` | 新 Tag 只增 ✓（`z_spawn`/`zcall`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
 | `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
 | `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；可见性与 `ret_ty` 容纳 ✓ | 形状矩阵 ✓ |
 | `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/check-dispatch-shape.py` ✓ |
@@ -60,10 +60,10 @@
 | `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | `work/tools/check-c-opt-flags.sh` ✓ |
 | `lib/compiler/build_runner.zig` | `zig build` 成功摘要默认 `.all`；帮助文本与默认值一致 ✓ | `work/tools/check-build-summary-default.sh` ✓ |
 | `lib/std/zig/parser_test.zig` | `zig fmt` 对 z 关键字的往返回归 ✓ | `./work/run-unit.sh` ✓ |
-| `src/z_lower.zig`、`lib/std/ztask.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（单文件隔离 ✓） | `./work/run-tests.sh` 全量 ✓ |
+| `src/z_lowering.zig`、`lib/std/ztask.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（单文件隔离 ✓） | `./work/run-tests.sh` 全量 ✓ |
 
 **新增面 ✓**：A6 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
-`print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + `z_lower.zig` ✓
+`print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + `z_lowering.zig` ✓
 （后三者正是上表“风险最高”那一档 ✓ ⇒ 拉上游时**逐 hunk** 看 ✓）。
 
 **新增三项** ✓：`lib/compiler/build_runner.zig`（`zig build` 摘要默认值，门
@@ -71,7 +71,7 @@
 `run-unit.sh` ✓）、`src/Compilation.zig`（`zig cc -O*` 原样转发，门 `check-c-opt-flags.sh` ✓）。
 三项都属“fork 个性化”而非 z 语义，但同样是上游侵入，pull 时必须逐个看 ✓。
 
-**新增依赖边**：`z_lower.zig` 现直接 `@import`
+**新增依赖边**：`z_lowering.zig` 现直接 `@import`
 `Air/print.zig` ✓ 与 `build_options` ✓（审计调用上游打印器作第二意见 ✓）⇒ 上游改以下任一点即
 **编译期红** ✓（不是静默失配 ✗）：`Air.print.writeInst` 的签名 ✓、`std.io.Writer.Allocating` 的 API ✓、
 `build_options.enable_debug_extensions` ✓（审计整体由其门控 ✓）。审计本体另由

@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // first word; a two-field payload makes a partial copy visible (34 correct, 99 if the error half is
 // what comes back).
 const Pair = struct { a: u32, b: u32 };
-z_fn job() u32 {
+zfn job() u32 {
     var p: error{Bad}!Pair = .{ .a = 3, .b = 4 };
     const q = p;
     p = error.Bad;

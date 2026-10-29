@@ -7,15 +7,15 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     const me = @task();
     seen_leaf = @intFromPtr(me);
     std.debug.print("leaf zself={*}\n", .{me});
     return v + 1;
 }
-z_fn parent() u32 {
-    const r = z_call leaf(41);
+zfn parent() u32 {
+    const r = zcall leaf(41);
     const me = @task();
     seen_parent = @intFromPtr(me);
     std.debug.print("parent zself={*} result={d}\n", .{ me, r });

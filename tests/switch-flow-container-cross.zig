@@ -8,13 +8,13 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 3;
 }
 
-z_fn worker(k: u32) u32 {
-    const t = z_call leaf(k);
+zfn worker(k: u32) u32 {
+    const t = zcall leaf(k);
     // The switch operand is an argument, so the container reads nothing defined in an
     // earlier zone (the read-direction escape rule keeps the verbatim copy sound).
     const sel: u32 = switch (k) {

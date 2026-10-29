@@ -102,7 +102,7 @@ pub fn build(b: *std.Build) !void {
     const only_install_lib_files = b.option(bool, "lib-files-only", "Only install library files") orelse false;
 
     const static_llvm = b.option(bool, "static-llvm", "Disable integration with system-installed LLVM, Clang, LLD, and libc++") orelse false;
-    // z-pass permanent stance: LLVM is the only surviving codegen backend, so it is
+    // z-dialect permanent stance: LLVM is the only surviving codegen backend, so it is
     // enabled by default; upstream leaves it optional and derives it from
     // static-llvm. Only the bootstrap path (`-Donly-c`, which keeps the restricted
     // symbol set it has today) turns it off. Pass `-Denable-llvm=false` explicitly
@@ -234,7 +234,7 @@ pub fn build(b: *std.Build) !void {
     exe_options.addOption(bool, "llvm_has_arc", llvm_has_arc);
     exe_options.addOption(bool, "llvm_has_xtensa", llvm_has_xtensa);
     exe_options.addOption(bool, "debug_gpa", debug_gpa);
-    // z-pass permanent stance: LLVM-only in dev AND release. `llvm_only` keeps full
+    // z-dialect permanent stance: LLVM-only in dev AND release. `llvm_only` keeps full
     // commands, only the codegen backend is restricted (see src/dev.zig). Pass
     // `-Ddev=full` explicitly for an upstream-comparison build with all backends.
     const dev_env: DevEnv = b.option(DevEnv, "dev", "Build a compiler with a reduced feature set for development of specific features") orelse if (only_c) .bootstrap else .llvm_only;

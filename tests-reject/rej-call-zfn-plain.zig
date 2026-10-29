@@ -1,5 +1,5 @@
-// error: function is a z_fn; call it with 'z_call'
-z_fn leaf() void {
+// error: function is a zfn; call it with 'zcall'
+zfn leaf() void {
     @yield();
 }
 pub fn main() void {

@@ -1,7 +1,7 @@
-// Boundary survey bnd-errunion-ret: a z_fn returning an error union (try plus an error return path).
-// Conclusion (2026-09-05): Sema passes it in one go (error-union z_fn plus Result checking
+// Boundary survey bnd-errunion-ret: a zfn returning an error union (try plus an error return path).
+// Conclusion (2026-09-05): Sema passes it in one go (error-union zfn plus Result checking
 // reject nothing);
-// the reject point is only in the pass (z_call whole-function TODO). PASS after keep-body (the
+// the reject point is only in the pass (zcall whole-function TODO). PASS after keep-body (the
 // error return goes through the ret rewrite done path).
 const std = @import("std");
 pub const ZTaskContext = struct {
@@ -10,12 +10,12 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp(v: u32) anyerror!u32 {
-    z_call leaf(v);
+zfn comp(v: u32) anyerror!u32 {
+    zcall leaf(v);
     if (v == 0) return error.Zero;
     return g;
 }

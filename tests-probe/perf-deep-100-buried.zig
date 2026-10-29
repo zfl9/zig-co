@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // wall-clock difference is the nesting's extra cost; `plain` is the same shape in a
 // plain function, which says whether the cost is the pass or the frontend. Levels above
 // the nesting envelope need a build with `max_body_nesting` raised to compile.
-z_fn deep_buried(x0: u32) u32 {
+zfn deep_buried(x0: u32) u32 {
     var x = x0;
     if (x == 0) {
         if (x == 1) {

@@ -2,7 +2,7 @@
 // no deinit check before the task free path).
 const std = @import("std");
 
-z_fn leaf() void {
+zfn leaf() void {
     @yield();
 }
 

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Multiple pointers, slices and arraylist iterators alive in the same frame
 // 3 slices/pointers alive together across 2 @yields; verifies that multiple container frame slots
 // reload at once.
-z_fn worker() u32 {
+zfn worker() u32 {
     var a = [_]u32{ 1, 2, 3 };
     var b = [_]u32{ 10, 20, 30 };
     const pa: []u32 = &a;

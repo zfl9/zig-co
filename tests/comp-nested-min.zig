@@ -1,4 +1,4 @@
-// Nested comp: an outer z_call wrapping an inner one, where the inner contains a suspending z_call leaf.
+// Nested comp: an outer zcall wrapping an inner one, where the inner contains a suspending zcall leaf.
 // Expect: PASS (d0 yield -> d1 done=7; g=1 exactly).
 const std = @import("std");
 pub const ZTaskContext = struct {
@@ -7,16 +7,16 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn inner(v: u32) u32 {
-    z_call leaf(v);
+zfn inner(v: u32) u32 {
+    zcall leaf(v);
     return 7;
 }
-z_fn outer(v: u32) u32 {
-    const r = z_call inner(v);
+zfn outer(v: u32) u32 {
+    const r = zcall inner(v);
     return r;
 }
 pub fn main() !void {

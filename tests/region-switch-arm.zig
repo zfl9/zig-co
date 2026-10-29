@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Probe: a case-arm prefix def read after a suspend nested one container deeper (both in-arm
 // and past the container). Expect 10.
-z_fn probe(src: *const [4]u32, tag: u32, flag2: u32) u32 {
+zfn probe(src: *const [4]u32, tag: u32, flag2: u32) u32 {
     var sum: u32 = 0;
     switch (tag) {
         1 => {

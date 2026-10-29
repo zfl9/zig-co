@@ -13,7 +13,7 @@ pub const ZTaskContext = struct {
 
 var g_done: u32 = 0;
 
-z_fn io(len: u32) u32 {
+zfn io(len: u32) u32 {
     var i: u32 = 0;
     while (i < len) : (i += 1) {
         _ = @yield();
@@ -21,10 +21,10 @@ z_fn io(len: u32) u32 {
     return len;
 }
 
-z_fn conn(id: u32) u32 {
+zfn conn(id: u32) u32 {
     // the larger the id the longer the io (0/2/6/10 rounds)
     const len: u32 = if (id == 0) 0 else id * 2; // bound for readability; expressions work too
-    const r = z_call io(len);
+    const r = zcall io(len);
     if (id == 0) g_done += 1; // only the shortest one can finish naturally
     return r;
 }

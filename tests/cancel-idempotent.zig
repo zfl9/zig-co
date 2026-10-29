@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 // Assertion: the first cancel resumes the leaf (park count 1 -> 2), and the second one leaves both
 // the park count and the state exactly where they were; the task then runs to the .canceled finale.
 var g_parks: u32 = 0;
-z_fn cooperator() u32 {
+zfn cooperator() u32 {
     g_parks += 1;
     _ = @yield();
     if (@task().canceling) {

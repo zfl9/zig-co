@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
     pub const on_finish: u32 = 42;
 };
 
-z_fn leaf() u32 {
+zfn leaf() u32 {
     _ = @yield();
     return @task().ctx.value;
 }

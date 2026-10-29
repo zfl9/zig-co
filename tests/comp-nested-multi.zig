@@ -1,4 +1,4 @@
-// Nested comp probe 2: a doubly-suspended outer level (two serial z_call inner plus accumulating results).
+// Nested comp probe 2: a doubly-suspended outer level (two serial zcall inner plus accumulating results).
 // Expect: PASS (d0 yield g=1 -> d1 yield g=11 -> d2 done=17).
 const std = @import("std");
 pub const ZTaskContext = struct {
@@ -7,17 +7,17 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn inner(v: u32) u32 {
-    z_call leaf(v);
+zfn inner(v: u32) u32 {
+    zcall leaf(v);
     return v + 6;
 }
-z_fn outer(v: u32) u32 {
-    const a = z_call inner(v);
-    const b = z_call inner(10);
+zfn outer(v: u32) u32 {
+    const a = zcall inner(v);
+    const b = zcall inner(10);
     return a + b;
 }
 pub fn main() !void {

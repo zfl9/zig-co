@@ -59,7 +59,7 @@ owner: AnalUnit,
 /// in the case of an inline or comptime function call.
 /// This could be `none`, a `func_decl`, or a `func_instance`.
 func_index: InternPool.Index,
-/// z-pass: the most recent `z_call` pseudo-instruction AIR ref in the function under analysis -- the drain
+/// z-dialect: the most recent `zcall` pseudo-instruction AIR ref in the function under analysis -- the drain
 /// association anchor, since AstGen emits a site's drain right after the site itself. Sema-local
 /// state, no mutex needed.
 z_last_zcall: Air.Inst.Ref = .none,
@@ -1308,7 +1308,7 @@ fn analyzeBodyInner(
             .atomic_rmw                   => try sema.zirAtomicRmw(block, inst),
             .mul_add                      => try sema.zirMulAdd(block, inst),
             .builtin_call                 => try sema.zirBuiltinCall(block, inst),
-            // z-pass: the coroutine primitives and the three helpers around them. Sema emits the
+            // z-dialect: the coroutine primitives and the three helpers around them. Sema emits the
             // AIR pseudo-instructions here (the drain node side-stores its range instead);
             // expanding them is the lowering pass's job.
             .@"z_call"                     => try sema.zirZCall(block, inst),
@@ -3624,11 +3624,11 @@ fn zirRef(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Ins
 
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_tok;
     const operand = try sema.resolveInst(inst_data.operand);
-    // z-pass: z_fn has no function-pointer semantics (actors must go through
-    // z_call/pass expansion); explicit addressing banned.
+    // z-dialect: zfn has no function-pointer semantics (actors must go through
+    // zcall/pass expansion); explicit addressing banned.
     const operand_ty = sema.typeOf(operand);
     if (operand_ty.zigTypeTag(sema.pt.zcu) == .@"fn" and operand_ty.isZFn(sema.pt.zcu)) {
-        return sema.fail(block, block.tokenOffset(inst_data.src_tok), "cannot take address of z_fn", .{});
+        return sema.fail(block, block.tokenOffset(inst_data.src_tok), "cannot take address of zfn", .{});
     }
     return sema.analyzeRef(block, block.tokenOffset(inst_data.src_tok), operand);
 }
@@ -6562,13 +6562,13 @@ fn zirDeclRef(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
         .no_embedded_nulls,
     );
     const nav_index = try sema.lookupIdentifier(block, decl_name);
-    // z-pass: `&decl` reaches the nav pointer straight through decl_ref (never via
-    // zirRef); z_fn intercepted here. (decl_ref always matches rl.ref, i.e. the
+    // z-dialect: `&decl` reaches the nav pointer straight through decl_ref (never via
+    // zirRef); zfn intercepted here. (decl_ref always matches rl.ref, i.e. the
     // explicit-addressing context; value-taking goes through decl_val, unaffected.)
     try sema.ensureNavResolved(block, src, nav_index, .type);
     const nav_ty = Type.fromInterned(sema.pt.zcu.intern_pool.getNav(nav_index).typeOf(&sema.pt.zcu.intern_pool));
     if (nav_ty.isZFn(zcu)) {
-        return sema.fail(block, src, "cannot take address of z_fn", .{});
+        return sema.fail(block, src, "cannot take address of zfn", .{});
     }
     return sema.analyzeNavRef(block, src, nav_index);
 }
@@ -6811,9 +6811,9 @@ fn zirCall(
         .field => Zir.Inst.FieldCall,
     };
     const extra = sema.code.extraData(ExtraType, inst_data.payload_index);
-    // z-pass: field syntax can spell a z_call site. The tag stays `.field_call` because only that
-    // payload carries the receiver, so the z_call-ness travels in the flags.
-    if (kind == .field and extra.data.flags.is_z_call) return sema.zirZFieldCall(block, inst);
+    // z-dialect: field syntax can spell a zcall site. The tag stays `.field_call` because only that
+    // payload carries the receiver, so the zcall-ness travels in the flags.
+    if (kind == .field and extra.data.flags.is_zcall) return sema.zirZFieldCall(block, inst);
     const args_len = extra.data.flags.args_len;
 
     const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
@@ -6840,8 +6840,8 @@ fn zirCall(
     };
 
     const callee_ty = sema.typeOf(func);
-    // z-pass: z_fn bans ordinary calls - the check must precede arity, otherwise the
-    // hidden params inflate arity, masking "must z_call" as an arity error (0-param
+    // z-dialect: zfn bans ordinary calls - the check must precede arity, otherwise the
+    // hidden params inflate arity, masking "must zcall" as an arity error (0-param
     // z_fns hit first).
     if (callee_ty.zigTypeTag(zcu) == .@"fn" and callee_ty.isZFn(zcu)) {
         return sema.failZFnOrdinaryCall(block, callee_src);
@@ -6932,8 +6932,8 @@ const ZTaskInfo = struct {
     init_param_tys: []const Type,
 };
 
-/// z-pass: resolve the `std.ztask.ActorRet` type (lazily cached in `Zcu.z_actor_ret_ty`,
-/// guarded by comp.mutex). Called by funcCommon (rewriting z_fn declared return types).
+/// z-dialect: resolve the `std.ztask.ActorRet` type (lazily cached in `Zcu.z_actor_ret_ty`,
+/// guarded by comp.mutex). Called by funcCommon (rewriting zfn declared return types).
 pub fn getZActorRetTy(
     sema: *Sema,
     block: *Block,
@@ -6980,7 +6980,7 @@ pub fn getZActorRetTy(
     return actor_ty;
 }
 
-/// z-pass: evaluate the return type of a generic z_fn instantiation with the call's
+/// z-dialect: evaluate the return type of a generic zfn instantiation with the call's
 /// comptime args already in `inst_map`. Mirrors the `resolved_ret_ty` poison arm in
 /// `analyzeCall` (kept upstream-pristine on purpose for porting; keep the two in sync
 /// by hand, tests backstop divergence). Precondition: generic callee, `inst_map` populated.
@@ -7041,7 +7041,7 @@ fn zEvalGenericRetTy(
     return full_ty;
 }
 
-/// z-pass: register z_fn func_index -> UserRet (for body-time / call-site /
+/// z-dialect: register zfn func_index -> UserRet (for body-time / call-site /
 /// instance lookup). Generic owners: register at declaration tip (no func key yet - tips
 /// have only nav); non-generics: register after funcCommon produces func_index (nav +
 /// func dual keys).
@@ -7062,17 +7062,17 @@ pub fn recordZUserRetTy(
     defer sema.pt.zcu.comp.mutex.unlock();
     // func (decl/instance) and owner_nav dual keys: body time may look up from either
     // path.
-    try sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, func_index, bare_return_type.toIntern());
-    try sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern());
+    try sema.pt.zcu.zfn_user_ret_types.put(sema.gpa, func_index, bare_return_type.toIntern());
+    try sema.pt.zcu.zfn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern());
     // Task side table registered isomorphically (hidden task params erased, the pass's
     // only origin; mutex already held). Only the task type is recorded, so only the task
     // types are derived: hook validation belongs to the sites that create or drive a task.
     const task_ty_idx = task_types.task_ty.toIntern();
-    try sema.pt.zcu.z_fn_task_types.put(sema.gpa, func_index, task_ty_idx);
-    try sema.pt.zcu.z_fn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_ty_idx);
+    try sema.pt.zcu.zfn_task_types.put(sema.gpa, func_index, task_ty_idx);
+    try sema.pt.zcu.zfn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_ty_idx);
 }
 
-/// z-pass: look up a z_fn UserRet from an analyzed inner call. The call's
+/// z-dialect: look up a zfn UserRet from an analyzed inner call. The call's
 /// callee operand is the instance for generic instantiations (plain calls: the decl),
 /// so per-instance UserRet registered at instantiation is visible here; the template ref
 /// alone would miss for poisoned-UserRet shapes (and cross-talk for multi-instance ones).
@@ -7094,7 +7094,7 @@ pub fn zUserRetTyOfInnerCall(
     return sema.zUserRetTyOfCallee(block, src, func_ref);
 }
 
-/// z-pass: `@spawn` Result agreement between the pseudo-instruction's UserRet and the context Result.
+/// z-dialect: `@spawn` Result agreement between the pseudo-instruction's UserRet and the context Result.
 /// An inferred callee set resolves demand-driven here (upstream ensure flow; a self spawn
 /// fails loudly inside). Agreement is coercion, not identity: payloads must match exactly
 /// and error sets agree by subset with `anyerror` on top (an inferred set has no writable
@@ -7149,8 +7149,8 @@ fn zSpawnResultAgree(
     return pseudo_user_ret;
 }
 
-/// z-pass: look up a z_fn UserRet (`Zcu.zUserRetTypeOf`). A full miss is a compile error
-/// (should never happen: z_fn declarations always pass funcCommon registration).
+/// z-dialect: look up a zfn UserRet (`Zcu.zUserRetTypeOf`). A full miss is a compile error
+/// (should never happen: zfn declarations always pass funcCommon registration).
 pub fn zUserRetTyOfCallee(
     sema: *Sema,
     block: *Block,
@@ -7160,17 +7160,17 @@ pub fn zUserRetTyOfCallee(
     const zcu = sema.pt.zcu;
     const ip = &zcu.intern_pool;
     const interned = try sema.resolveValue(callee) orelse {
-        return sema.fail(block, src, "z_fn callee must be resolvable", .{});
+        return sema.fail(block, src, "zfn callee must be resolvable", .{});
     };
     const ip_key = ip.indexToKey(interned.toIntern());
     if (ip_key != .func) {
-        return sema.fail(block, src, "z_fn callee must be a function", .{});
+        return sema.fail(block, src, "zfn callee must be a function", .{});
     }
     if (zcu.zUserRetTypeOf(interned.toIntern())) |ret| return .fromInterned(ret);
-    return sema.fail(block, src, "z_fn callee user return type not resolved yet", .{});
+    return sema.fail(block, src, "zfn callee user return type not resolved yet", .{});
 }
 
-/// z-pass: the `@Task()` type identity, without any hook validation. Resolving a type only
+/// z-dialect: the `@Task()` type identity, without any hook validation. Resolving a type only
 /// ever needs the identity (a signature slot holds an interned index); validation inspects
 /// other declarations and must not ride on it.
 const ZTaskTypes = struct {
@@ -7180,7 +7180,7 @@ const ZTaskTypes = struct {
     resume_ty: Type,
 };
 
-/// z-pass: derive the `@Task()` head type from the root `ZTaskContext` (pure type derivation:
+/// z-dialect: derive the `@Task()` head type from the root `ZTaskContext` (pure type derivation:
 /// no hook validation here). The result is published to `zcu.z_task_ty` before returning, so a
 /// re-entrant call -- resolving a hook signature that itself names `@Task()` -- hits the cache
 /// instead of re-deriving. The slot's only other reader is the reserved-field store guard, and its
@@ -7285,11 +7285,11 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     };
 }
 
-/// z-pass: refuse a `z_fn` where the task context requires a hook. A hook is called directly by
+/// z-dialect: refuse a `zfn` where the task context requires a hook. A hook is called directly by
 /// the spawn site (`init`) or by the pass (`on_finish`), with the declared parameters and nothing
-/// else, while a `z_fn`'s machine signature appends the three hidden actor parameters and returns
-/// ActorRet -- so a `z_fn` hook cannot be called at all. Reported at the hook's own declaration:
-/// the mistake is the `z_fn` keyword there, while the validation that finds it runs wherever a task
+/// else, while a `zfn`'s machine signature appends the three hidden actor parameters and returns
+/// ActorRet -- so a `zfn` hook cannot be called at all. Reported at the hook's own declaration:
+/// the mistake is the `zfn` keyword there, while the validation that finds it runs wherever a task
 /// is created.
 fn failZHookIsZFn(
     sema: *Sema,
@@ -7300,7 +7300,7 @@ fn failZHookIsZFn(
     return sema.failWithOwnedErrorMsg(block, msg: {
         const msg = try sema.errMsg(
             sema.pt.zcu.navSrcLoc(hook_nav),
-            "ZTaskContext." ++ member ++ " must be an ordinary function, not a z_fn",
+            "ZTaskContext." ++ member ++ " must be an ordinary function, not a zfn",
             .{},
         );
         errdefer msg.destroy(sema.gpa);
@@ -7360,8 +7360,8 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
             }
             const init_fn_info = zcu.typeToFunc(init_decl_ty).?;
             // Checked before the arity checks below: they count the hidden actor parameters a
-            // `z_fn` carries, so a `z_fn` hook would be reported as a stray-argument mismatch.
-            if (init_fn_info.is_z_fn) return failZHookIsZFn(sema, block, init_nav, "init");
+            // `zfn` carries, so a `zfn` hook would be reported as a stray-argument mismatch.
+            if (init_fn_info.is_zfn) return failZHookIsZFn(sema, block, init_nav, "init");
             const init_params = init_fn_info.param_types.get(ip);
             if (init_params.len == 0) {
                 return sema.fail(
@@ -7433,7 +7433,7 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
             }
             const hook_info = zcu.typeToFunc(hook_ty).?;
             // Same rule, same order as `init` above.
-            if (hook_info.is_z_fn) return failZHookIsZFn(sema, block, hook_nav, "on_finish");
+            if (hook_info.is_zfn) return failZHookIsZFn(sema, block, hook_nav, "on_finish");
             const hook_params = hook_info.param_types.get(ip);
             if (hook_params.len != 2) {
                 return sema.fail(
@@ -7584,7 +7584,7 @@ fn zCheckReservedTaskStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air
     }
 }
 
-/// z-pass shared: refuse a z primitive in a comptime scope. A suspend or a task has no comptime
+/// z-dialect shared: refuse a z primitive in a comptime scope. A suspend or a task has no comptime
 /// semantics to fold to, so reaching here means the program asked for something that cannot exist --
 /// the diagnostic names which primitive.
 fn zFailIfComptime(sema: *Sema, block: *Block, src: LazySrcLoc, name: []const u8) CompileError!void {
@@ -7593,14 +7593,14 @@ fn zFailIfComptime(sema: *Sema, block: *Block, src: LazySrcLoc, name: []const u8
     }
 }
 
-/// z-pass shared: one diagnostic for an ordinary call to a z_fn. The ban is enforced in
+/// z-dialect shared: one diagnostic for an ordinary call to a zfn. The ban is enforced in
 /// three layers (zirCall, zirBuiltinCall, analyzeCall catch-all); a single helper keeps the
 /// wording from drifting.
 fn failZFnOrdinaryCall(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError {
-    return sema.fail(block, src, "function is a z_fn; call it with 'z_call'", .{});
+    return sema.fail(block, src, "function is a zfn; call it with 'zcall'", .{});
 }
 
-/// z-pass: `@yield()` -> z_yield pseudo-instruction (type ResumeArg; the pass expands into
+/// z-dialect: `@yield()` -> z_yield pseudo-instruction (type ResumeArg; the pass expands into
 /// suspend/resume).
 fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
@@ -7616,7 +7616,7 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     });
 }
 
-/// z-pass: cancel-drain range for one `z_call` site. The clone range is analyzed into a side
+/// z-dialect: cancel-drain range for one `zcall` site. The clone range is analyzed into a side
 /// sub-block, never inline: normal flow must not run it, and no AIR pseudo-instruction is emitted (the flat
 /// emitter splices the recorded indices onto the cancel arm of the site's done road). The range
 /// is referenced by no body, so the lowering must treat its members as live instructions.
@@ -7626,9 +7626,9 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     const zcu = sema.pt.zcu;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_drain;
     const drain_body = sema.code.bodySlice(inst_data.index, inst_data.len);
-    // The anchor names the `z_call` site this instruction follows in the ZIR stream, so it belongs
+    // The anchor names the `zcall` site this instruction follows in the ZIR stream, so it belongs
     // to the point before the body analysis below -- that analysis is exactly where "now" stops
-    // being this instruction's position. AstGen bans `z_call` (and `@yield`) inside defer/errdefer,
+    // being this instruction's position. AstGen bans `zcall` (and `@yield`) inside defer/errdefer,
     // so the body cannot move the anchor; the assertion turns that cross-file rule into a checked
     // fact instead of a reason to read the slot late.
     const site = sema.z_last_zcall;
@@ -7666,7 +7666,7 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     return .void_value;
 }
 
-/// z-pass: `@task()` -> z_task pseudo-instruction (type *@Task(); the pass maps to the actor task
+/// z-dialect: `@task()` -> z_task pseudo-instruction (type *@Task(); the pass maps to the actor task
 /// param).
 fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
@@ -7682,7 +7682,7 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     });
 }
 
-/// z-pass: target type-values of `@resume/@cancel` args (ResumeArg, for AstGen rl
+/// z-dialect: target type-values of `@resume/@cancel` args (ResumeArg, for AstGen rl
 /// analysis of args). Pure type construction, no runtime semantics; comptime admitted
 /// (type-bit computation always legal).
 fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
@@ -7729,7 +7729,7 @@ fn zirZCtxInitArgsTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
     }));
 }
 
-/// z-pass: `@Task()` -> task type-value (the type of *@Task(), for driver-side
+/// z-dialect: `@Task()` -> task type-value (the type of *@Task(), for driver-side
 /// annotations). Pure type construction (instantiating std.ztask.Task, no runtime
 /// semantics), admitted at comptime/type bits (function signature annotations go through
 /// comptime type analysis; banning here would leave driver code typeless).
@@ -7741,7 +7741,7 @@ fn zirZTaskTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     return Air.internedToRef(task_types.task_ty.toIntern());
 }
 
-/// z-pass: `@resume/@cancel(t, arg)` -> z_resume/z_cancel pseudo-instructions (void). t must be
+/// z-dialect: `@resume/@cancel(t, arg)` -> z_resume/z_cancel pseudo-instructions (void). t must be
 /// *@Task() (strictly equal; always holds in legal programs), arg conventionally
 /// coerced toward ResumeArg.
 fn zirZResumeCancel(
@@ -7778,12 +7778,12 @@ fn zirZResumeCancel(
     });
 }
 
-/// z-pass: `z_call callee(args)`. Reuses every semantic of ordinary direct calls (arg
+/// z-dialect: `zcall callee(args)`. Reuses every semantic of ordinary direct calls (arg
 /// resolution, generic deduction, error-set deduction, error traces); only the AIR tag
-/// becomes `.z_call` for pass expansion. callee must be a z_fn (type-bit decision,
+/// becomes `.@"z_call"` for pass expansion. callee must be a zfn (type-bit decision,
 /// function pointers covered the same); banned inside comptime.
-/// z-pass: record the z_call edge caller -> callee and reject a call that closes a cycle.
-/// The frame the pass builds embeds the frame of every z_call target, so a cycle
+/// z-dialect: record the zcall edge caller -> callee and reject a call that closes a cycle.
+/// The frame the pass builds embeds the frame of every zcall target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type. The pass meets that
 /// shape through its expansion re-entry guard, but it can only decline silently and leave
 /// the user with the generic pseudo-instruction backstop at codegen; recording the edges here catches
@@ -7800,7 +7800,7 @@ fn zCallRecordEdge(sema: *Sema, block: *Block, callee_src: LazySrcLoc, callee: I
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        const entry = zcu.z_call_edges.getOrPut(gpa, caller) catch return;
+        const entry = zcu.zcall_edges.getOrPut(gpa, caller) catch return;
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         for (entry.value_ptr.items) |known| {
             if (known == callee) return; // Already discovered; a cycle would have been caught then.
@@ -7808,10 +7808,10 @@ fn zCallRecordEdge(sema: *Sema, block: *Block, callee_src: LazySrcLoc, callee: I
         entry.value_ptr.append(gpa, callee) catch return;
         cyclic = zCallReaches(zcu, gpa, callee, caller);
     }
-    if (cyclic) return sema.fail(block, callee_src, "recursive z_fn is not supported", .{});
+    if (cyclic) return sema.fail(block, callee_src, "recursive zfn is not supported", .{});
 }
 
-/// z-pass: reachability in the recorded z_call graph (depth-first; the graphs are tiny).
+/// z-dialect: reachability in the recorded zcall graph (depth-first; the graphs are tiny).
 /// Caller holds `comp.mutex`, and the walk cannot take it itself: the edges it reads are the ones the
 /// same critical section is appending to (`zCallRecordEdge` records, then asks whether the edge just
 /// recorded closed a cycle), so graph and new edge have to be one state, and `comp.mutex` is not
@@ -7826,7 +7826,7 @@ fn zCallReaches(zcu: *const Zcu, gpa: Allocator, from: InternPool.Index, target:
     stack.append(gpa, from) catch return false;
     while (stack.pop()) |current| {
         if (current == target) return true;
-        const callees = zcu.z_call_edges.get(current) orelse continue;
+        const callees = zcu.zcall_edges.get(current) orelse continue;
         for (callees.items) |next| {
             if (visited.contains(next)) continue;
             visited.put(gpa, next, {}) catch return false;
@@ -7836,8 +7836,8 @@ fn zCallReaches(zcu: *const Zcu, gpa: Allocator, from: InternPool.Index, target:
     return false;
 }
 
-/// z-pass: the shared body of a `z_call` site, for both callee forms. The caller has resolved the
-/// callee to a z_fn and described its arguments; this records the call edge, emits the inner actor
+/// z-dialect: the shared body of a `zcall` site, for both callee forms. The caller has resolved the
+/// callee to a zfn and described its arguments; this records the call edge, emits the inner actor
 /// call, cuts it out of the block flow, and leaves the outer pseudo-instruction as the user-visible value.
 const ZCallSite = struct {
     block: *Block,
@@ -7864,7 +7864,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     const args_len = site.args_len;
     const args_info = site.args_info;
 
-    // z-pass: a z_fn that z_calls itself (directly or through other z_fns) would make the
+    // z-dialect: a zfn that z_calls itself (directly or through other z_fns) would make the
     // frame the pass builds embed its own frame. Diagnose the cycle at this call site.
     if (try sema.resolveValue(func)) |callee_val| {
         switch (zcu.intern_pool.indexToKey(callee_val.toIntern())) {
@@ -7887,9 +7887,9 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     const user_ret_ty = try sema.zUserRetTyOfInnerCall(block, site.callee_src, inner_call, func);
 
     const inner_idx = inner_call.toIndexAllowNone() orelse
-        return sema.fail(block, site.call_src, "z_call inner call must be an instruction", .{});
+        return sema.fail(block, site.call_src, "zcall inner call must be an instruction", .{});
     // Cut the inner actor call out of the block flow; users see only the outer pseudo.
-    // The argument-evaluation prefix [call_start, inner_pos) STAYS in the flow: the z-pass
+    // The argument-evaluation prefix [call_start, inner_pos) STAYS in the flow: the z-dialect
     // re-emits the call site and needs the sources of computed arguments (constants and .arg
     // params carry none). The cut is by list POSITION, not by AIR index: dropped instructions
     // leave abandoned AIR slots behind, so positions and indices drift apart and slicing at
@@ -7906,7 +7906,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     if (inner_pos == block.instructions.items.len) inner_pos = call_start;
     block.instructions.items.len = inner_pos;
 
-    // outer `.z_call` pseudo: UserRet type; payload = Call{args_len} + one trailing
+    // outer `.@"z_call"` pseudo: UserRet type; payload = Call{args_len} + one trailing
     // word holding the inner `.call`'s instruction Index (callee + args all live on
     // inner, the pseudo owns no duplicates). Method syntax contributes one extra
     // argument: the receiver, which analyzeCall prepends from `args_info`'s bound arg
@@ -7930,14 +7930,14 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // User-level discard checks (UserRet type; same semantics as ordinary calls'
     // ensure_result_used).
     if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
-    // z-pass: drain association anchor (the next drain pseudo belongs to this site).
+    // z-dialect: drain association anchor (the next drain pseudo belongs to this site).
     sema.z_last_zcall = pseudo;
     sema.z_last_zcall_func = sema.func_index;
     return pseudo;
 }
 
-/// z-pass: `z_call obj.field(args)` -- the same site as `zirZCall`, reached through field syntax.
-/// AstGen emits these as a `.field_call` with `is_z_call` set, because deciding whether the written
+/// z-dialect: `zcall obj.field(args)` -- the same site as `zirZCall`, reached through field syntax.
+/// AstGen emits these as a `.field_call` with `is_zcall` set, because deciding whether the written
 /// callee is a namespace-qualified function or a method needs the resolved function's first
 /// parameter, and only Sema has that. `fieldCallBind` reports which of the two it is; that decides
 /// the arity check and whether the receiver becomes the first argument.
@@ -7955,7 +7955,7 @@ fn zirZFieldCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!
     const ensure_result_used = extra.data.flags.ensure_result_used;
 
     if (block.isComptime()) {
-        return sema.fail(block, call_src, "z_call cannot be used in comptime blocks", .{});
+        return sema.fail(block, call_src, "zcall cannot be used in comptime blocks", .{});
     }
 
     const object_ptr = try sema.resolveInst(extra.data.obj_ptr);
@@ -7978,7 +7978,7 @@ fn zirZFieldCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!
     const total_args = args_len + @intFromBool(callee == .method);
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, total_args + z_hidden_param_count, callee == .method);
     if (!func_ty.isZFn(zcu)) {
-        return sema.fail(block, callee_src, "z_call callee must be a z_fn", .{});
+        return sema.fail(block, callee_src, "zcall callee must be a zfn", .{});
     }
 
     // Inner actor call: same framing as zirZCall (ensure_result_used=false, the inner result is
@@ -8020,25 +8020,25 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const callee_src = block.src(.{ .node_offset_call_func = inst_data.src_node });
     const call_src = block.nodeOffset(inst_data.src_node);
-    // z_call reuses the Call payload (modifier always auto, AstGen guarantees).
+    // zcall reuses the Call payload (modifier always auto, AstGen guarantees).
     const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
     const args_len = extra.data.flags.args_len;
     const ensure_result_used = extra.data.flags.ensure_result_used;
 
     if (block.isComptime()) {
-        return sema.fail(block, call_src, "z_call cannot be used in comptime blocks", .{});
+        return sema.fail(block, call_src, "zcall cannot be used in comptime blocks", .{});
     }
 
     const func = try sema.resolveInst(extra.data.callee);
     const callee_ty = sema.typeOf(func);
-    // z-pass: hidden params excluded from user arity (arity errors report user-side
+    // z-dialect: hidden params excluded from user arity (arity errors report user-side
     // numbers; downstream re-checks the full N+3).
     if (callee_ty.zigTypeTag(zcu) == .@"fn") {
         const declared_param_count = zcu.typeToFunc(callee_ty).?.param_types.len;
-        // A fn type narrower than the hidden prefix cannot be a z_fn; reject with the
+        // A fn type narrower than the hidden prefix cannot be a zfn; reject with the
         // callee message instead of underflowing the subtraction below.
         if (declared_param_count < z_hidden_param_count) {
-            return sema.fail(block, callee_src, "z_call callee must be a z_fn", .{});
+            return sema.fail(block, callee_src, "zcall callee must be a zfn", .{});
         }
         if (args_len != declared_param_count - z_hidden_param_count) {
             return sema.fail(block, callee_src, "expected {d} argument(s), found {d}", .{ declared_param_count - z_hidden_param_count, args_len });
@@ -8046,9 +8046,9 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     }
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, args_len + z_hidden_param_count, false);
     if (!func_ty.isZFn(zcu)) {
-        return sema.fail(block, callee_src, "z_call callee must be a z_fn", .{});
+        return sema.fail(block, callee_src, "zcall callee must be a zfn", .{});
     }
-    // Inner actor call: ordinary call semantics (operation=.z_call exempts the z_fn
+    // Inner actor call: ordinary call semantics (operation=.@"z_call" exempts the zfn
     // rejection), returning ActorRet. ensure_result_used=false: the inner result is cut
     // off; user-level discard checks are borne by the outer pseudo (the pseudo's UserRet
     // type); ActorRet is an ABI value, never report "ignored" to users.
@@ -8076,10 +8076,10 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .args_info = args_info,
     });
 }
-/// z-pass: `@spawn(alloc, f, args)` -> z_spawn pseudo-instruction (type `!*@Task()`). Design: Sema
-/// co-emits the inner `.z_call` (reusing arg checks / generic instantiation / body
+/// z-dialect: `@spawn(alloc, f, args)` -> z_spawn pseudo-instruction (type `!*@Task()`). Design: Sema
+/// co-emits the inner `.@"z_call"` (reusing arg checks / generic instantiation / body
 /// queueing); the pseudo-instruction only chains `{allocator, inner_call}`; the pass expands wrapped
-/// in alloc + head init + first call. f must be a z_fn with (monomorphic) return ==
+/// in alloc + head init + first call. f must be a zfn with (monomorphic) return ==
 /// Result; args must be a tuple (expanded per element).
 fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
@@ -8099,7 +8099,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         return sema.fail(block, args_src, "@spawn args must be a tuple", .{});
     }
     const args_len = args_ty.structFieldCount(zcu);
-    // z-pass: spread tail-appends 3 hidden undef params (task/frame/result), the pass
+    // z-dialect: spread tail-appends 3 hidden undef params (task/frame/result), the pass
     // backfills.
     const spread = try sema.arena.alloc(Air.Inst.Ref, args_len + z_hidden_param_count);
     for (spread[0..args_len], 0..) |*elem, i| {
@@ -8108,10 +8108,10 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const callee_ty = sema.typeOf(func_ref);
     if (callee_ty.zigTypeTag(zcu) == .@"fn") {
         const declared_param_count = zcu.typeToFunc(callee_ty).?.param_types.len;
-        // A fn type narrower than the hidden prefix cannot be a z_fn; reject with the
+        // A fn type narrower than the hidden prefix cannot be a zfn; reject with the
         // target message instead of underflowing the subtraction below.
         if (declared_param_count < z_hidden_param_count) {
-            return sema.fail(block, func_src, "@spawn target must be a z_fn", .{});
+            return sema.fail(block, func_src, "@spawn target must be a zfn", .{});
         }
         if (args_len != declared_param_count - z_hidden_param_count) {
             return sema.fail(block, args_src, "expected {d} argument(s), found {d}", .{ declared_param_count - z_hidden_param_count, args_len });
@@ -8119,7 +8119,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     }
     const func_ty = try sema.checkCallArgumentCount(block, func_ref, func_src, callee_ty, args_len + z_hidden_param_count, false);
     if (!func_ty.isZFn(zcu)) {
-        return sema.fail(block, func_src, "@spawn target must be a z_fn", .{});
+        return sema.fail(block, func_src, "@spawn target must be a zfn", .{});
     }
     {
         const hidden_tys = zcu.typeToFunc(func_ty).?.param_types.get(&zcu.intern_pool);
@@ -8245,8 +8245,8 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Error-trace save point: before inner arg evaluation (same as ordinary call
     // post-handling semantics; ok-relative: the save must sit past the OOM fork).
     const block_index: Air.Inst.Index = @enumFromInt(ok_sub.instructions.items.len);
-    // Inner first call: ordinary call semantics (actor ABI). operation=.z_call exempts
-    // the z_fn rejection (the emit layer always emits .call). UserRet looked up via
+    // Inner first call: ordinary call semantics (actor ABI). operation=.@"z_call" exempts
+    // the zfn rejection (the emit layer always emits .call). UserRet looked up via
     // zUserRetTyOfCallee (FuncType already ActorRet).
     const inner = try sema.analyzeCall(&ok_sub, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
         .src = src,
@@ -8255,7 +8255,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
     // pseudo-instruction: UserRet type; the pass uses it for Result checks and result
     // slots; the trailing word holds the inner `.call`'s instruction Index (callee + args
-    // all live on inner). Inner actor calls are .call; pseudo-instructions are the z_call
+    // all live on inner). Inner actor calls are .call; pseudo-instructions are the zcall
     // primitive (LLVM todo backstop).
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
     const zcall_payload = sema.addExtraAssumeCapacity(Air.Call{
@@ -8482,11 +8482,11 @@ const CallOperation = enum {
     @"@panic",
     @"safety check",
     @"error return",
-    /// z-pass: z_call reuses all arg resolution / generic deduction, only the AIR tag
+    /// z-dialect: zcall reuses all arg resolution / generic deduction, only the AIR tag
     /// becomes the pseudo-instruction (pass expansion).
     @"z_call",
 };
-/// z-pass: z_fn trailing hidden actor param count (task/frame/result). Defined once by the
+/// z-dialect: zfn trailing hidden actor param count (task/frame/result). Defined once by the
 /// producer (AstGen); reading it here keeps the compiler's copies from drifting apart.
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
@@ -8521,7 +8521,7 @@ const CallArgsInfo = union(enum) {
         call_node_offset: std.zig.Ast.Node.Offset,
         /// The number of arguments to this call, not including `bound_arg`.
         num_args: u32,
-        /// z-pass: trailing hidden actor param count (task/frame/result), always 0 or 3.
+        /// z-dialect: trailing hidden actor param count (task/frame/result), always 0 or 3.
         /// Indices past `num_args` get typed undef filled by analyzeArg; the pass
         /// backfills.
         trailing_undefs: u8 = 0,
@@ -8582,7 +8582,7 @@ const CallArgsInfo = union(enum) {
                     break :arg_val zir_call.bound_arg;
                 }
                 const real_arg_idx = arg_index - @intFromBool(has_bound_arg);
-                // z-pass: z_fn trailing hidden params (task/frame/result) filled with typed
+                // z-dialect: zfn trailing hidden params (task/frame/result) filled with typed
                 // undef (declaration-time types known, no layout needed; the pass backfills
                 // true pointers).
                 if (real_arg_idx >= zir_call.num_args) {
@@ -8692,8 +8692,8 @@ fn analyzeCall(
     } else func_src;
 
     const func_ty_info = zcu.typeToFunc(func_ty).?;
-    // z-pass: z_fn bans ordinary calls (actor ABI inconsistent with ordinary calls;
-    // must `z_call`). Generic z_fn declared types already carry the bit, instantiation
+    // z-dialect: zfn bans ordinary calls (actor ABI inconsistent with ordinary calls;
+    // must `zcall`). Generic zfn declared types already carry the bit, instantiation
     // passes through (see InternPool.getFuncInstance).
     if (operation != .@"z_call" and func_ty.isZFn(zcu)) {
         return sema.failZFnOrdinaryCall(block, func_src);
@@ -8914,8 +8914,8 @@ fn analyzeCall(
     const resolved_ret_ty: Type = ret_ty: {
         if (!func_ty_info.is_generic) break :ret_ty .fromInterned(func_ty_info.return_type);
 
-        // A z_fn template returns ActorRet (machine), never a user error union.
-        const unwrap_user_eu = fn_zir_info.inferred_error_set and !func_ty_info.is_z_fn;
+        // A zfn template returns ActorRet (machine), never a user error union.
+        const unwrap_user_eu = fn_zir_info.inferred_error_set and !func_ty_info.is_zfn;
         const maybe_poison_bare = if (unwrap_user_eu) maybe_poison: {
             break :maybe_poison ip.errorUnionPayload(func_ty_info.return_type);
         } else func_ty_info.return_type;
@@ -9048,10 +9048,10 @@ fn analyzeCall(
                 }
             }
 
-            // A z_fn call returns ActorRet (machine): the instance below carries the
+            // A zfn call returns ActorRet (machine): the instance below carries the
             // machine return exactly like an explicit generic; the user payload
             // instantiates the shadow at registration, never this bare return.
-            const bare_ret_ty = if (fn_zir_info.inferred_error_set and !func_ty_info.is_z_fn) t: {
+            const bare_ret_ty = if (fn_zir_info.inferred_error_set and !func_ty_info.is_zfn) t: {
                 break :t resolved_ret_ty.errorUnionPayload(zcu);
             } else resolved_ret_ty;
 
@@ -9063,16 +9063,16 @@ fn analyzeCall(
                 .is_noinline = func_ty_info.is_noinline,
                 // The runtime instance is always machine-typed (ActorRet, exactly
                 // like an explicit generic); inferred sets live on shadows, never here.
-                .inferred_error_set = fn_zir_info.inferred_error_set and !func_ty_info.is_z_fn,
+                .inferred_error_set = fn_zir_info.inferred_error_set and !func_ty_info.is_zfn,
                 .generic_owner = func_val.?.toIntern(),
                 .comptime_args = comptime_args,
             });
-            // z-pass: register a generic z_fn instance's concrete UserRet at birth. The
+            // z-dialect: register a generic zfn instance's concrete UserRet at birth. The
             // template declaration skips registration while UserRet is poison (correct: UserRet
             // unknowable there), and instantiation is the only moment UserRet becomes
             // concrete; without this write the body/call-site/pass lookups all miss
-            // and fall back to ActorRet. Detection is free (generic z_fn declared
-            // types carry the z_fn bit). Instance key only: distinct instances have
+            // and fall back to ActorRet. Detection is free (generic zfn declared
+            // types carry the zfn bit). Instance key only: distinct instances have
             // distinct UserRet, so the template nav must stay empty.
             if (func_ty.isZFn(zcu)) {
                 // An inferred UserRet wraps a shadow instance's fresh set. The runtime
@@ -9119,15 +9119,15 @@ fn analyzeCall(
                 const task_types = try sema.getZTaskTypes(block, call_src);
                 zcu.comp.mutex.lock();
                 defer zcu.comp.mutex.unlock();
-                try zcu.z_fn_user_ret_types.put(sema.gpa, func_instance, inst_ret_ty.toIntern());
-                try zcu.z_fn_task_types.put(sema.gpa, func_instance, task_types.task_ty.toIntern());
+                try zcu.zfn_user_ret_types.put(sema.gpa, func_instance, inst_ret_ty.toIntern());
+                try zcu.zfn_task_types.put(sema.gpa, func_instance, task_types.task_ty.toIntern());
                 // Resolution addresses the inferred set's owner (the shadow), while
                 // call sites address the runtime instance: register UserRet (and task)
                 // under both keys (same EU).
                 if (fn_zir_info.inferred_error_set) {
                     const shadow_owner = ip.iesFuncIndex(ip.errorUnionSet(inst_ret_ty.toIntern()));
-                    try zcu.z_fn_user_ret_types.put(sema.gpa, shadow_owner, inst_ret_ty.toIntern());
-                    try zcu.z_fn_task_types.put(sema.gpa, shadow_owner, task_types.task_ty.toIntern());
+                    try zcu.zfn_user_ret_types.put(sema.gpa, shadow_owner, inst_ret_ty.toIntern());
+                    try zcu.zfn_task_types.put(sema.gpa, shadow_owner, task_types.task_ty.toIntern());
                 }
             }
             if (zcu.comp.debugIncremental()) {
@@ -9162,9 +9162,9 @@ fn analyzeCall(
             .compile_time,
             => unreachable,
         };
-        // z-pass: inner actor calls inside z_fn always emit ordinary .call (outer UserRet-type
+        // z-dialect: inner actor calls inside zfn always emit ordinary .call (outer UserRet-type
         // pseudos wrapped by zirZCall/zirZSpawn per user return; operation only controls
-        // the z_fn rejection exemption).
+        // the zfn rejection exemption).
         const call_tag: Air.Inst.Tag = call_tag_by_modifier;
 
         try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.Call).@"struct".fields.len + runtime_args.len);
@@ -10772,7 +10772,7 @@ fn funcCommon(
     src_locs: Zir.Inst.Func.SrcLocs,
     noalias_bits: u32,
     is_noinline: bool,
-    is_z_fn: bool,
+    is_zfn: bool,
 ) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -10888,7 +10888,7 @@ fn funcCommon(
 
     const ret_poison = bare_return_type.isGenericPoison();
 
-    // z-pass: z_fn declaration-time return type rewrite - FuncType return = ActorRet
+    // z-dialect: zfn declaration-time return type rewrite - FuncType return = ActorRet
     // (ABI); UserRet enters the side table (decl/nav dual keys, instances fall
     // back to owner). Neither ActorRet nor the task type depends on UserRet, so an inferred UserRet
     // only defers its own registration: concrete functions register at declaration,
@@ -10897,14 +10897,14 @@ fn funcCommon(
     // What a declaration records from the task side is the task type alone, so it asks for the task
     // types rather than the whole task info: the info is derived only where a task is created or
     // driven, and deriving it here would run the context's hook validation inside a hook's own
-    // declaration analysis -- a `z_fn` hook would then resolve itself to check itself.
+    // declaration analysis -- a `zfn` hook would then resolve itself to check itself.
     //
     // The user return type is deliberately *not* registered here. Both continuations below write it
     // (the declared-set branch through the four keys, `recordZUserRetTy` at body time), and a write
     // in this block would only be reached by the second of them -- same keys, same values. A
-    // no-body `z_fn` would be the one path that needs it, and AstGen rejects those declarations
-    // outright ("z_fn declaration requires a body").
-    const machine_ret_ty: ?Type = if (!is_z_fn) null else try sema.getZActorRetTy(block, ret_ty_src);
+    // no-body `zfn` would be the one path that needs it, and AstGen rejects those declarations
+    // outright ("zfn declaration requires a body").
+    const machine_ret_ty: ?Type = if (!is_zfn) null else try sema.getZActorRetTy(block, ret_ty_src);
     const param_types = block.params.items(.ty);
 
     if (inferred_error_set) {
@@ -10922,10 +10922,10 @@ fn funcCommon(
             .is_var_args = var_args,
             .is_generic = is_generic,
             .is_noinline = is_noinline,
-            .is_z_fn = is_z_fn,
-            // z-pass: a concrete z_fn declares the ActorRet machine return; its error
+            .is_zfn = is_zfn,
+            // z-dialect: a concrete zfn declares the ActorRet machine return; its error
             // union still comes back for the user-return side table (see below).
-            .func_return_override = if (is_z_fn)
+            .func_return_override = if (is_zfn)
                 (machine_ret_ty orelse bare_return_type).toIntern()
             else
                 .none,
@@ -10939,15 +10939,15 @@ fn funcCommon(
         const func_index = func_decl.func;
         // Generic templates stay out of the side table: their inferred set has no
         // body behind it and never resolves; instances register their own UserRet at birth.
-        if (is_z_fn and !is_generic and !ret_poison and func_decl.error_union != .none) {
+        if (is_zfn and !is_generic and !ret_poison and func_decl.error_union != .none) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
             const task_types = try sema.getZTaskTypes(block, ret_ty_src);
             zcu.comp.mutex.lock();
             defer zcu.comp.mutex.unlock();
-            try zcu.z_fn_user_ret_types.put(sema.gpa, func_index, func_decl.error_union);
-            try zcu.z_fn_user_ret_types.put(sema.gpa, nav_ty, func_decl.error_union);
-            try zcu.z_fn_task_types.put(sema.gpa, func_index, task_types.task_ty.toIntern());
-            try zcu.z_fn_task_types.put(sema.gpa, nav_ty, task_types.task_ty.toIntern());
+            try zcu.zfn_user_ret_types.put(sema.gpa, func_index, func_decl.error_union);
+            try zcu.zfn_user_ret_types.put(sema.gpa, nav_ty, func_decl.error_union);
+            try zcu.zfn_task_types.put(sema.gpa, func_index, task_types.task_ty.toIntern());
+            try zcu.zfn_task_types.put(sema.gpa, nav_ty, task_types.task_ty.toIntern());
         }
         return finishFunc(
             sema,
@@ -10974,7 +10974,7 @@ fn funcCommon(
         .is_var_args = var_args,
         .is_generic = is_generic,
         .is_noinline = is_noinline,
-        .is_z_fn = is_z_fn,
+        .is_zfn = is_zfn,
     });
 
     if (has_body) {
@@ -10989,7 +10989,7 @@ fn funcCommon(
             .lbrace_column = @as(u16, @truncate(src_locs.columns)),
             .rbrace_column = @as(u16, @truncate(src_locs.columns >> 16)),
         });
-        if (is_z_fn) try sema.recordZUserRetTy(block, func_index, bare_return_type, func_src);
+        if (is_zfn) try sema.recordZUserRetTy(block, func_index, bare_return_type, func_src);
         return finishFunc(
             sema,
             block,
@@ -25997,7 +25997,7 @@ fn zirBuiltinCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     }
 
     const callee_ty = sema.typeOf(func);
-    // z-pass: z_fn bans ordinary calls - the check must precede arity, otherwise the hidden
+    // z-dialect: zfn bans ordinary calls - the check must precede arity, otherwise the hidden
     // actor params surface as an arity diagnostic ("expected 4 argument(s)") that leaks the
     // implementation and hides the real rule. Mirrors the check in zirCall; analyzeCall
     // re-checks per operation as the catch-all.
@@ -27081,7 +27081,7 @@ fn zirFuncFancy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!A
         src_locs,
         noalias_bits,
         is_noinline,
-        extra.data.bits.is_z_fn,
+        extra.data.bits.is_zfn,
     );
 }
 
@@ -30042,15 +30042,15 @@ fn coerceExtra(
     // If the types are the same, we can return the operand.
     if (dest_ty.eql(inst_ty, zcu))
         return inst;
-    // z-pass: z_fn takes part in no cross-type implicit conversions (actor semantics must
-    // stay statically exact, guarding against ABI mixed calls; both sides z_fn flows to
+    // z-dialect: zfn takes part in no cross-type implicit conversions (actor semantics must
+    // stay statically exact, guarding against ABI mixed calls; both sides zfn flows to
     // downstream existing logic, IES/generic-instance flows unaffected).
     if (inst_ty.isZFn(zcu) != dest_ty.isZFn(zcu)) {
         if (!opts.report_err) return error.NotCoercible;
         if (inst_ty.isZFn(zcu)) {
-            return sema.fail(block, inst_src, "cannot convert z_fn to '{f}'", .{dest_ty.fmt(pt)});
+            return sema.fail(block, inst_src, "cannot convert zfn to '{f}'", .{dest_ty.fmt(pt)});
         } else {
-            return sema.fail(block, inst_src, "cannot convert '{f}' to z_fn", .{inst_ty.fmt(pt)});
+            return sema.fail(block, inst_src, "cannot convert '{f}' to zfn", .{inst_ty.fmt(pt)});
         }
     }
 
@@ -30123,8 +30123,8 @@ fn coerceExtra(
             const dest_info = dest_ty.ptrInfo(zcu);
 
             // Function body to function pointer.
-            // (z-pass: z_fn-to-pointer decay already intercepted by coerceExtra's top gate;
-            // always non-z_fn here.)
+            // (z-dialect: zfn-to-pointer decay already intercepted by coerceExtra's top gate;
+            // always non-zfn here.)
             if (inst_ty.zigTypeTag(zcu) == .@"fn") {
                 const fn_val = try sema.resolveConstDefinedValue(block, LazySrcLoc.unneeded, inst, undefined);
                 const fn_nav = switch (zcu.intern_pool.indexToKey(fn_val.toIntern())) {
@@ -36633,14 +36633,14 @@ fn resolveInferredErrorSet(
     // if ies declared by a inline function with generic return type, the return_type should be generic_poison,
     // because inline function does not create a new declaration, and the ies has been filled with analyzeCall,
     // so here we can simply skip this case.
-    // z-pass: an IES z_fn declares ActorRet (machine ABI) as its function return, so the
+    // z-dialect: an IES zfn declares ActorRet (machine ABI) as its function return, so the
     // union link below would read the wrong union field. Recover the callee's union from
     // its registered user return; every other shape keeps the identical comparison.
-    const ies_carrier: InternPool.Index = if (!ies_func_info.is_z_fn)
+    const ies_carrier: InternPool.Index = if (!ies_func_info.is_zfn)
         ies_func_info.return_type
     else
         zcu.zUserRetTypeOf(func_index) orelse
-            return sema.fail(block, src, "z_fn callee user return type not resolved yet", .{});
+            return sema.fail(block, src, "zfn callee user return type not resolved yet", .{});
     if (ies_func_info.return_type == .generic_poison_type) {
         assert(ies_func_info.cc == .@"inline");
     } else if (ip.errorUnionSet(ies_carrier) == ies_index) {

@@ -9,7 +9,7 @@
 #
 # Usage:
 #   ./work/run-unit.sh              # every unit test of the compiler sources
-#   ./work/run-unit.sh z_lower      # only tests whose qualified name matches the filter
+#   ./work/run-unit.sh z_lowering  # only tests whose qualified name matches the filter
 #
 # Reuses the stage3 compiler that ./work/build.sh produced; it does not build one.
 set -euo pipefail

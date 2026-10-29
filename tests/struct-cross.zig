@@ -1,4 +1,4 @@
-// Boundary survey bnd-struct-cross: a const struct surviving across z_call, with fields read across segments.
+// Boundary survey bnd-struct-cross: a const struct surviving across zcall, with fields read across segments.
 // Conclusion (2026-09-05 run): PASS -- const aggregate field access does not create a cross-block
 // value edge (straight through as of now),
 // done payload == 7 (hand-computed value confirmed by the run). This behavior must hold at
@@ -12,13 +12,13 @@ var g: u32 = 0;
 
 const Pt = struct { x: u32, y: u32 };
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp() u32 {
+zfn comp() u32 {
     const p = Pt{ .x = 3, .y = 4 };
-    z_call leaf(p.x);
+    zcall leaf(p.x);
     return p.x + p.y;
 }
 pub fn main() !void {

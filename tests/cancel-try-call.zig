@@ -21,7 +21,7 @@ const E = error{Cal};
 // Leaf: senses the cancel request and returns an ERROR anyway. Cooperatively that is its call, and the
 // caller must never see the error on the cancel path.
 var leaf_err_returned_error: u32 = 0;
-z_fn leaf_err() E!u32 {
+zfn leaf_err() E!u32 {
     _ = @yield();
     if (@task().canceling) {
         leaf_err_returned_error += 1;
@@ -34,8 +34,8 @@ z_fn leaf_err() E!u32 {
 // arm nor the tail runs.
 var leaf_caller_caught: u32 = 0;
 var leaf_caller_tail: u32 = 0;
-z_fn leaf_caller() anyerror!u32 {
-    const v = z_call leaf_err() catch |err| blk: {
+zfn leaf_caller() anyerror!u32 {
+    const v = zcall leaf_err() catch |err| blk: {
         leaf_caller_caught += 1;
         break :blk if (err == error.Cal) @as(u32, 0) else 1;
     };

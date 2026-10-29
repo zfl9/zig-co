@@ -8,21 +8,21 @@ pub const ZTaskContext = struct {
 // dominance as well as the value: the else arm resumes through the entry dispatch without the
 // then arm's load, so a shared plan copy has to be caught by the verifier instead of reaching
 // the backend. Expect 2.
-z_fn child(v: u32) u32 {
+zfn child(v: u32) u32 {
     _ = @yield();
     return v;
 }
 
-z_fn worker(c: bool) u32 {
+zfn worker(c: bool) u32 {
     const v = blk: {
         if (c) break :blk @as(u32, 1);
         break :blk @as(u32, 2);
     };
     var sum: u32 = 0;
     if (!c) {
-        sum = z_call child(v);
+        sum = zcall child(v);
     } else {
-        sum = z_call child(v);
+        sum = zcall child(v);
     }
     return sum + 1;
 }

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // inline for with a @yield carrying a comptime var inside the unrolled body
 // A comptime var v increments inside inline for (0..3) and then @yield; verifies the multi-segment
 // reload and the comptime var frame slot after unrolling.
-z_fn worker() u32 {
+zfn worker() u32 {
     var sum: u32 = 0;
     inline for (0..3) |i| {
         comptime var v: u32 = i;

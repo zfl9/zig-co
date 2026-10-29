@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Ordinary const-call result promotion: an ordinary (non-z_call) function call whose result is
+// Ordinary const-call result promotion: an ordinary (non-zcall) function call whose result is
 // bound to a
 // const and used across a suspend. AstGen does not generate an alloc for a local const (a bare call
 // + validate_const),
@@ -15,7 +15,7 @@ pub const ZTaskContext = struct {
 fn helper(x: u32) u32 {
     return x * 3;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     const a = helper(4); // 12: evaluated before the suspend -> promoted to frame slot pj=0
     _ = @yield();
     const b = helper(a + 1); // 39: evaluated after the suspend with no later event -> not promoted

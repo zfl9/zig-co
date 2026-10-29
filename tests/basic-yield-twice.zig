@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn counter(limit: u32) u32 {
+zfn counter(limit: u32) u32 {
     _ = @yield();
     _ = @yield();
     return limit * 2;

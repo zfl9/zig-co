@@ -9,20 +9,20 @@ pub const ZTaskContext = struct {
 };
 
 // double pointer parameter
-z_fn twostar(pp: **u32) u32 {
+zfn twostar(pp: **u32) u32 {
     _ = @yield();
     pp.*.* += 1;
     return pp.*.*;
 }
 
 // const pointer parameter (read-only across a suspend)
-z_fn const_ptr(p: *const u32) u32 {
+zfn const_ptr(p: *const u32) u32 {
     _ = @yield();
     return p.*;
 }
 
 // optional pointer parameter
-z_fn opt_ptr(p: ?*u32) u32 {
+zfn opt_ptr(p: ?*u32) u32 {
     _ = @yield();
     if (p) |q| {
         q.* += 100;

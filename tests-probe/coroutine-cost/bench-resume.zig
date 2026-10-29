@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 
 var sink: u64 = 0;
 
-z_fn worker(rounds: u64) u64 {
+zfn worker(rounds: u64) u64 {
     var i: u64 = 0;
     var acc: u64 = 0;
     while (i < rounds) : (i += 1) {

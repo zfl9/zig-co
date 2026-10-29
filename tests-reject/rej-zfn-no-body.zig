@@ -1,3 +1,3 @@
-// error: z_fn declaration requires a body
-z_fn leaf() void;
+// error: zfn declaration requires a body
+zfn leaf() void;
 pub fn main() void {}

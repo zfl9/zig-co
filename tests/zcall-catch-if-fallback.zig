@@ -1,4 +1,4 @@
-// A `z_call ... catch` whose fallback is a general expression (`catch |err| if (...) a else b`).
+// A `zcall ... catch` whose fallback is a general expression (`catch |err| if (...) a else b`).
 // The constant fallback (`catch 7`, in zfn-const-catch.zig) always compiled; this shape used to
 // need the call site hoisted out of the catch container, so it was staged as the boundary pseudo-instruction
 // in tests-probe/. The error arm takes arbitrary pure value code now, which is why the pseudo-instruction
@@ -13,19 +13,19 @@ pub const ZTaskContext = struct {
 
 const E = error{ TooBig, TooSmall };
 
-z_fn maybe(v: u32) E!u32 {
+zfn maybe(v: u32) E!u32 {
     _ = @yield();
     if (v > 10) return error.TooBig;
     return v;
 }
 
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
 
-z_fn worker(n: u32) u32 {
-    const v = z_call maybe(n) catch |err| (if (err == error.TooBig) @as(u32, 111) else 0);
-    _ = z_call yield_leaf();
+zfn worker(n: u32) u32 {
+    const v = zcall maybe(n) catch |err| (if (err == error.TooBig) @as(u32, 111) else 0);
+    _ = zcall yield_leaf();
     return v + 1;
 }
 

@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // @yield inside an if branch (computed goto supports it naturally)
-z_fn worker(flag: bool) u32 {
+zfn worker(flag: bool) u32 {
     if (flag) {
         _ = @yield();
         return 11;

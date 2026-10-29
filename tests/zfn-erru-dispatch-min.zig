@@ -9,13 +9,13 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn id(v: u32) anyerror!u32 {
+zfn id(v: u32) anyerror!u32 {
     _ = @yield();
     return v;
 }
 
-z_fn worker(n: u32) anyerror!u32 {
-    const r = z_call id(n);
+zfn worker(n: u32) anyerror!u32 {
+    const r = zcall id(n);
     return r;
 }
 

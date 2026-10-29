@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(n: u32) u32 {
+zfn leaf(n: u32) u32 {
     var i: u32 = 0;
     while (i < n) {
         _ = @yield();

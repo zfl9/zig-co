@@ -29,7 +29,7 @@ read the external proto tree (`$ZTASK_SRC`, default `~/ztask/src`); without it t
 | `bench-spawn.zig` | spawn + first drive + resume to terminal + free, against a raw alloc/free | §5.6 |
 | `bench-round-robin.zig` | round-robin resume over 10..100k live tasks | §3.4, §5.5 |
 | `bench-wide-dispatch.zig` | 64 sequential suspend points (the actor's jump table) | §5.4 |
-| `chain-depth-{1,2,4,8,16}.zig` | one suspension per level through a `z_call` chain | §5.3 |
+| `chain-depth-{1,2,4,8,16}.zig` | one suspension per level through a `zcall` chain | §5.3 |
 | `mem-shapes.zig` | resident bytes per task for minimal / medium / big frames | §4.1 |
 | `task-sizes.zig` | head size/offsets and requested allocation bytes | §3.1, §4.3 |
 | `head-offsets.zig` | field offsets of `@Task()` for the dominant shape | §3.1 |
@@ -41,7 +41,7 @@ read the external proto tree (`$ZTASK_SRC`, default `~/ztask/src`); without it t
 | `promotion-tier-aggregates.zig` | scalar vs field-accessed struct local | §6.5 |
 | `spawn-arg-copy.zig` | a 1 KB `@spawn` argument lands in the frame params slots | §3.3, §5.7 |
 | `cpp/ztask-size.cpp` | `sizeof` of the C++ prototype's task base and one root | §3.5 |
-| `cpp/ztask-nest.cpp` | `sizeof` of 1..5 nested `z_call` frames | §3.4 |
+| `cpp/ztask-nest.cpp` | `sizeof` of 1..5 nested `zcall` frames | §3.4 |
 
 ## Corpus level
 

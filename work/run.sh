@@ -235,7 +235,7 @@ first_error_line() {
     grep -m1 -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null | tr -d '\r'
 }
 # Additional compile-error lines beyond the first. A case may legitimately carry several
-# errors (e.g. `z_call outside z_fn` plus the must-contain error of an unrelated z_fn in the
+# errors (e.g. `zcall outside zfn` plus the must-contain error of an unrelated zfn in the
 # same file); the matrix line surfaces the count instead of leaving the rest visible only in
 # the log, where the per-case annotation is checked against the error text.
 later_error_count() {

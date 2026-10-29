@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 
 const ZeroArray = [0]u8;
 
-z_fn headArray(a: ZeroArray, x: u32) u32 {
+zfn headArray(a: ZeroArray, x: u32) u32 {
     _ = @yield();
     _ = a;
     return x + 1;

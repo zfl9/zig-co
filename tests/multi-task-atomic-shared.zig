@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 
 var g_counter: u32 = 0;
 
-z_fn worker(id: u32) u32 {
+zfn worker(id: u32) u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         _ = @yield();

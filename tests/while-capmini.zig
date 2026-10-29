@@ -10,15 +10,15 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp() u32 {
+zfn comp() u32 {
     var opt: ?u32 = 0;
     var acc: u32 = 0;
     while (opt) |v| {
-        z_call leaf(v);
+        zcall leaf(v);
         acc += v;
         if (v >= 2) {
             opt = null;

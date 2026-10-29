@@ -204,41 +204,44 @@ release：0.15.2+ztask
 
 ## 7. 代码纪律（高内聚·低耦合·最小侵入）
 
-**目标**：`z` 语义对上游 `zig 0.15.2` 最小侵入；变体逻辑收敛 `src/z_lower.zig` 单 `pass`，各层仅留最小必要改动与门禁，
+**目标**：`z` 语义对上游 `zig 0.15.2` 最小侵入；变体逻辑收敛 `src/z_lowering.zig` 单 `pass`，各层仅留最小必要改动与门禁，
 方便 `git diff --stat` 一键重放 `port` 到新版上游。
 
 **禁魔术值／禁补丁式修复**：架构正确优雅，bug 根治；考虑 port 到新版本 zig
-的 friendly 程度（逻辑收敛到 `z_lower` 内部，AstGen/ZIR/Sema/AIR/CodeGen 只做
+的 friendly 程度（逻辑收敛到 `z_lowering.zig` 内部，AstGen/ZIR/Sema/AIR/CodeGen 只做
 最小必要改动）。
 
 **命名**：
-- 新增标识一律 `z_`/`Z` 前缀：`z_fn`/`z_call`/`z_yield`/`z_spawn`/`z_resume`/`z_cancel`/`z_task`/`z_label`/`z_br`/`z_cond_br`/`is_z_fn`/`isZFn`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr`/`ZTask`/`ActorRet`/`ztask`/`z_lower`；
+- `z` 是方言限定词，放在被限定的名词前，不做机械前后缀：`getZTaskInfo`、`taskTypeOfZFn`、
+  `is_zfn`、`ZSpawn`、`z_lowering.zig`；内部 helper 按语义决定，不强行加 `z`。
+- 关键字为 `zfn`/`zcall`；AST/ZIR/AIR tag 保持 `z_*` 下划线形式（如 `.z_call`、`.z_yield`）。
 - 常量跨文件单源：`z_hidden_param_count` 定义在生产者 `AstGen.zig`（`pub`），其余文件从
   `std.zig.AstGen` 读取，同名字面量不得复写；
-- `Type.isZFn`/`FuncType.is_z_fn` 唯一判别位，不另建旁表。
+- `Type.isZFn`/`FuncType.is_zfn` 唯一判别位，不另建旁表。
 
 **注释**：
-- 每处新增首行 `// z-pass：` 或 `/// z-pass：` 段注，写清职责/时序/守卫原因，无注释的新分支视为未完成；
+- 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责/时序/守卫原因，无注释的新分支视为未完成；
 - `Sema` 侧只留发射层——`Task` 合成/`R→ActorRet` 边表/复用 `analyzeCall` 推导的 `zirZ*`，`port` 时整块 `cp` 即可；
-- `AIR` 新 `tag` 即 `z_lower` 输入契约，其余层仅防御透传；`LLVM` 仅少量 `if(is_z_fn)` 守卫 +
+- `AIR` 新 `tag` 即 `z_lowering.zig` 输入契约，其余层仅防御透传；`LLVM` 仅少量 `if(is_zfn)` 守卫 +
   `z_label`/`z_br`/`z_cond_br` lowering（入口派发 = 标准 `switch_br`）。
 
 **分层**：
-- `tokenizer/Parse/Ast` 仅注关键字/节点；`Zir` 加独立 `tag`；`InternPool/Type` 仅 `is_z_fn` 位；
+- `tokenizer/Parse/Ast` 仅注关键字/节点；`Zir` 加独立 `tag`；`InternPool/Type` 仅 `is_zfn` 位；
   `Zcu/PerThread` 仅登记表 + `analyzeFnBodyInner` 尾 `zLowerFnBody` 单钩子；
-- `z_lower` 为唯一 `pass` 闭环（帧 + `spill` + `dispatch` + `spawn/resume/cancel driver`），`Sema` 不展开控制流。
+- `z_lowering.zig` 为唯一 `pass` 闭环（帧 + `spill` + `dispatch` + `spawn/resume/cancel driver`），`Sema` 不展开控制流。
 
 **瘦身铁律（编译期剔除，禁止删上游文件）**：删上游文件制造 git diff 噪音，上游更新 rebase 冲突爆炸。
 一律：`dev.Env` 加环境分支 + `Feature` 开关 + 分发点 `dev.check`
 （编译期失活）+ `Config` 静默强制 + CLI 忽略对应 `-fno-*`。
 
-**Zig 语法坑**：块体 `for` 后禁 `;`；`z_*` tag 用引号形式（`.@"z_call"`）；
+**Zig 语法坑**：块体 `for` 后禁 `;`；`zcall`/`zfn` 是关键字，作为枚举成员或标识符时必须写成
+`@"zcall"`/`@"zfn"`；tag 名 `z_call` 不是关键字，`.z_call` 可以直接写。
 Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 
 **格式化**：一律用仓库根的 `./zig fmt`（符号链接到 stage3）。系统 `zig`（stock 0.15.2）不认识
-`z_call` 这些 fork 关键字，会把 `.@"z_call"` 的引号当成冗余去掉，随后 `Zir.zig`／`ZonGen.zig` 直接
-解析失败（`expected type expression, found 'z_call'`）。`zig fmt` 只在同一编译器内幂等：fork 与
-stock 的输出不同，且 stock 的输出**不能编译**。同理，任何“拿系统 zig 试一下”的捷径在 fork 源码上都不成立。
+`zcall`/`zfn` 这些 fork 关键字，可能把 `@"zcall"`/`@"zfn"` 的引号当成冗余去掉，随后 fork 直接
+解析失败。`zig fmt` 只在同一编译器内幂等：fork 与 stock 的输出不同，且 stock 的输出**不能编译**。
+同理，任何“拿系统 zig 试一下”的捷径在 fork 源码上都不成立。
 
 ### 7.1 `air_extra` 借用纪律
 
@@ -246,7 +249,7 @@ stock 的输出不同，且 stock 的输出**不能编译**。同理，任何“
 **在增长之前取下的切片，增长之后即指向已释放内存**——即 use-after-free。
 Release 下无填充无检查，body 里会静默留下任意残值，**miscompile 且难查**。
 
-**规范性写法**：`z_lower.zig`（以及任何新增的 `air_extra` 写入方）一律
+**规范性写法**：`z_lowering.zig`（以及任何新增的 `air_extra` 写入方）一律
 **先算容量 → 一次性预留 → 再借用 → 全程 `Assume*`**：
 
 ```zig

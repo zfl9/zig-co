@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(k: u32) u32 {
+zfn leaf(k: u32) u32 {
     var i: u32 = 0;
     outer: while (i < 3) {
         switch (k) {

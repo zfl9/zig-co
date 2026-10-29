@@ -1,5 +1,5 @@
 const std = @import("std");
-// V72 graduated: a z_fn returns a struct value (a composite return value across a suspend) -- a
+// V72 graduated: a zfn returns a struct value (a composite return value across a suspend) -- a
 // local Pair crosses the suspend
 // and its field values are assembled correctly for the return; main destructures and asserts.
 pub const ZTaskContext = struct {
@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const Pair = struct { a: u32, b: u32 };
-z_fn job() Pair {
+zfn job() Pair {
     var p = Pair{ .a = 3, .b = 4 };
     const save = p.a;
     _ = @yield();

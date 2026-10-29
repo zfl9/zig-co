@@ -34,7 +34,7 @@ pub fn spawn_alloc(
     return base[0..size];
 }
 
-/// What a z_fn actor returns (Sema navigational reference, see `Sema.getZActorRetTy`).
+/// What a zfn actor returns (Sema navigational reference, see `Sema.getZActorRetTy`).
 pub const ActorRet = enum {
     /// Suspended: pc stored, bubbles up the chain; each caller stores its own pc and
     /// bubbles up.
@@ -57,7 +57,7 @@ pub fn Task(
     return struct {
         // The z pass addresses these head fields by *name*: it resolves each reserved field and
         // proves the resolved declaration index and the field's type against the layout constants
-        // in `work/zig-src/src/z_lower.zig` (`TaskHead.resolve`). Renaming or reordering a field
+        // in `work/zig-src/src/z_lowering.zig` (`TaskHead.resolve`). Renaming or reordering a field
         // here must be mirrored there; a mismatch fails lowering loudly instead of letting the
         // pass address whichever field took over the old index. Zig's automatic layout stays free
         // to place the fields (the pass never reads an offset: it measures the head and stores the
@@ -66,7 +66,7 @@ pub fn Task(
 
         /// Task-lifetime user context (field 0): the whole `ZTaskContext` body, read back
         /// as `@task().ctx`. The only head field user code may write; the five below are
-        /// z-pass reserved (a store to one is a compile error, reads stay legal:
+        /// z-dialect reserved (a store to one is a compile error, reads stay legal:
         /// `@task().canceling` is how an actor observes a cancel request). Not the per-resume
         /// event context -- that is `ResumeArg`, fresh on every drive; this one lives as
         /// long as the task, spawn to free, carried inline so one allocation holds head,
@@ -74,12 +74,12 @@ pub fn Task(
         /// values, so a field without a default is a compile error there; a zero-sized
         /// body needs no store and gets none.
         ctx: Context,
-        /// Drive entry (z-pass reserved): erased address of the root actor. `@spawn` writes
+        /// Drive entry (z-dialect reserved): erased address of the root actor. `@spawn` writes
         /// it, the drive build loads it, so the task carries its own identity and a
         /// driver needs no spawn chain in scope. A hand-written literal missing it is a
         /// compile error of its own (no default declared).
         entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet,
-        /// Allocation alignment (z-pass reserved): `max(@alignOf(@Task()), @alignOf(frame))`.
+        /// Allocation alignment (z-dialect reserved): `max(@alignOf(@Task()), @alignOf(frame))`.
         /// Only `@spawn` writes it (only it knows the frame); `@resume`/`@cancel` hold just
         /// the task pointer, keyed by actor signature rather than frame, so the alignment
         /// cannot be rederived there. The frame offset is
@@ -88,7 +88,7 @@ pub fn Task(
         /// 32 bits: an alignment never comes near the limit, so the field costs no
         /// run-time check.
         alloc_align: u32,
-        /// Allocation size (z-pass reserved): byte length of the one allocation holding head
+        /// Allocation size (z-dialect reserved): byte length of the one allocation holding head
         /// and frame. `Allocator.free` takes the length (unlike C's `free`), and a task
         /// outlives its spawning scope, so the freeing side learns it only here -- the task
         /// pointer is the only handle a driver holds. The allocation alignment rides along
@@ -97,7 +97,7 @@ pub fn Task(
         /// frame_size` and narrows it with `@intCast`, so a frame past 4 GiB traps in safe
         /// builds; no per-task frame comes near that.
         alloc_size: u32,
-        /// Task state (z-pass reserved): `.yielded` and `.done` are driver-visible, the other
+        /// Task state (z-dialect reserved): `.yielded` and `.done` are driver-visible, the other
         /// three transient. `.done` carries the root result, so this union's size follows
         /// `Result`.
         state: union(enum) {

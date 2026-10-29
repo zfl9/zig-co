@@ -1,5 +1,5 @@
 // Real scenario: the accept loop (the core event-loop pattern) -- the scheduler loops resuming every
-// unfinished connection handler each round; a handler simulates read request -> process (z_call
+// unfinished connection handler each round; a handler simulates read request -> process (zcall
 // subtask) -> write response,
 // yielding between stages; a new "connection" is spawned dynamically inside the loop. Verifies
 // interleaved completion and correct results.
@@ -9,21 +9,21 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn compute(n: u32) u32 {
+zfn compute(n: u32) u32 {
     _ = @yield();
     return n * 100;
 }
 
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn conn(id: u32) u32 {
-    _ = z_call yield_leaf(); // read request (yields waiting for io)
-    const r = z_call compute(id); // process
-    _ = z_call yield_leaf(); // write response (yields)
+zfn conn(id: u32) u32 {
+    _ = zcall yield_leaf(); // read request (yields waiting for io)
+    const r = zcall compute(id); // process
+    _ = zcall yield_leaf(); // write response (yields)
     return r + 1;
 }
 

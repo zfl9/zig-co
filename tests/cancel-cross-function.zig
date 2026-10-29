@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const TaskPtr = *@Task();
-z_fn worker(v: u32) u32 {
+zfn worker(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }

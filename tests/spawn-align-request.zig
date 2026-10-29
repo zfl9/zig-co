@@ -48,7 +48,7 @@ pub const ZTaskContext = struct {
     pub const Result = void;
     pub const ResumeArg = struct {};
 };
-z_fn vector_actor(v: @Vector(4, u32)) void {
+zfn vector_actor(v: @Vector(4, u32)) void {
     // A local that lives across the suspension: its slot is what the offset has to align.
     var local: @Vector(4, u32) = v;
     _ = @yield();

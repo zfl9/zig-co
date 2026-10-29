@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 };
 // elem_load + arithmetic: const v = arr[0]*2; arr[0] written afterwards.
 // Semantics expect 2; the recompute path gives 10.
-z_fn job() u32 {
+zfn job() u32 {
     var arr: [2]u32 = .{ 1, 2 };
     const v = arr[0] * 2;
     arr[0] = 5;

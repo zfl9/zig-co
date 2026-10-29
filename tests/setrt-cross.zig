@@ -3,9 +3,9 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Probe: @setRuntimeSafety(false) inside a z_fn plus an ordinary snapshot read across segments.
+// Probe: @setRuntimeSafety(false) inside a zfn plus an ordinary snapshot read across segments.
 // Expect: the normal 55.
-z_fn job() u32 {
+zfn job() u32 {
     @setRuntimeSafety(false);
     const x: u32 = 5;
     const v = x;

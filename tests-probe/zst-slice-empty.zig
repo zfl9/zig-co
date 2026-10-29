@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn f(s: []const Empty) u32 {
+zfn f(s: []const Empty) u32 {
     _ = @yield();
     return @intCast(s.len);
 }

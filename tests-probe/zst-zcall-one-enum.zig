@@ -1,4 +1,4 @@
-// A one-variant enum returned by a z_call child and consumed by a plain call. Expect: 1. The tag
+// A one-variant enum returned by a zcall child and consumed by a plain call. Expect: 1. The tag
 // has no bits; the result still has to reach the consumer after the child's drive.
 const std = @import("std");
 
@@ -13,13 +13,13 @@ fn take(_: One) u32 {
     return 1;
 }
 
-z_fn child() One {
+zfn child() One {
     _ = @yield();
     return .only;
 }
 
-z_fn parent() u32 {
-    const e = z_call child();
+zfn parent() u32 {
+    const e = zcall child();
     return take(e);
 }
 

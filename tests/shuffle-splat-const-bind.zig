@@ -1,5 +1,5 @@
 // @shuffle reverse plus @splat fill across a suspend: zirShuffle's elem_type resolution is
-// normalized during replay, so @shuffle compiles and runs correctly in a z_fn context, and the
+// normalized during replay, so @shuffle compiles and runs correctly in a zfn context, and the
 // const-bound w/s take correct values across segments.
 // Expect: 49 (4*10+9).
 const std = @import("std");
@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 // @shuffle reverse plus @splat fill across a suspend.
 // Expect: 49 (4*10+9).
 
-z_fn job() u32 {
+zfn job() u32 {
     const v: @Vector(4, u32) = .{ 1, 2, 3, 4 };
     const mask = @Vector(4, i32){ 3, 2, 1, 0 };
     const w = @shuffle(u32, v, undefined, mask);

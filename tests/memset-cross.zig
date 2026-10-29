@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // @memset fills a local array, then a read crosses a suspend.
 // Expect: 42 (7*6).
 
-z_fn job() u32 {
+zfn job() u32 {
     var buf: [8]u8 = undefined;
     @memset(&buf, 7);
     const v = buf[0];

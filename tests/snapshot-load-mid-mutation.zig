@@ -21,7 +21,7 @@ pub const ZTaskContext = struct {
 // The guard degrades to a safety net for complex (non-straight-chain) shapes.
 // This case graduated from tests-reject back into tests/.
 
-z_fn worker() u32 {
+zfn worker() u32 {
     var arr: [2]u32 = .{ 5, 6 };
     _ = &arr;
     const v = arr[0]; // snapshot at definition time: 5

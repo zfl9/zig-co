@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = void;
     pub const ResumeArg = struct {};
 };
-z_fn counter() void {
+zfn counter() void {
     _ = @yield();
 }
 pub fn main() !void {

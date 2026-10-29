@@ -1042,7 +1042,7 @@ if(NOT "${ZIG_TARGET_DYNAMIC_LINKER}" STREQUAL "")
   list(APPEND ZIG_BUILD_ARGS "-Ddynamic-linker=${ZIG_TARGET_DYNAMIC_LINKER}")
 endif()
 
-# z-pass backend slimming: build stage3 with only the LLVM codegen backend.
+# z-dialect backend slimming: build stage3 with only the LLVM codegen backend.
 # Non-LLVM backends are excluded at compile time via `dev.env` (see src/dev.zig).
 # zig2 intentionally stays `full` (bootstrap safety: translated zig2.c keeps the
 # restricted symbol set it has today). Set to `full` to restore all backends.

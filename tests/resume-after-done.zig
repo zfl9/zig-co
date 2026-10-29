@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Repeated resume after completion: @spawn consumes the first suspend -> s1=1 (done); after done the
 // signal stays 1 (ldone re-entry semantics; the task is not restarted)
-z_fn worker() u32 {
+zfn worker() u32 {
     _ = @yield();
     return 7;
 }

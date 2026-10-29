@@ -18,7 +18,7 @@ const E = error{Deep};
 // Leaf: senses the cancel and returns an ERROR, so the failure is real and not merely unwritten.
 var leaf_err_seen: u32 = 0;
 var leaf_tail: u32 = 0;
-z_fn leaf() E!u32 {
+zfn leaf() E!u32 {
     _ = @yield();
     if (@task().canceling) {
         leaf_err_seen += 1;
@@ -30,8 +30,8 @@ z_fn leaf() E!u32 {
 
 // Middle comp: probes the leaf with the literal `try` form.
 var inner_tail: u32 = 0;
-z_fn inner_comp() anyerror!u32 {
-    const v = try z_call leaf();
+zfn inner_comp() anyerror!u32 {
+    const v = try zcall leaf();
     inner_tail += 1;
     return v + 1;
 }
@@ -41,8 +41,8 @@ z_fn inner_comp() anyerror!u32 {
 // `catch |_|` is rejected too ("discard of error capture; omit it instead").
 var outer_arm: u32 = 0;
 var outer_tail: u32 = 0;
-z_fn comp_caller() anyerror!u32 {
-    const v = z_call inner_comp() catch blk: {
+zfn comp_caller() anyerror!u32 {
+    const v = zcall inner_comp() catch blk: {
         outer_arm += 1;
         break :blk 0;
     };

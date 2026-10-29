@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 
 const One = union(enum) { only: void };
 
-z_fn headUnion(e: One, x: u32) u32 {
+zfn headUnion(e: One, x: u32) u32 {
     _ = @yield();
     _ = e;
     return x + 1;

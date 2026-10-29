@@ -1,6 +1,6 @@
-// error: cannot convert z_fn to 'fn () void'
+// error: cannot convert zfn to 'fn () void'
 const F = fn () void;
-z_fn leaf() void {
+zfn leaf() void {
     @yield();
 }
 pub fn main() void {

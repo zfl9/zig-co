@@ -9,13 +9,13 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn counter(steps: u32) u32 {
+zfn counter(steps: u32) u32 {
     var i: u32 = 0;
     while (i < steps) : (i += 1) _ = @yield();
     return steps;
 }
 
-z_fn cancellable() u32 {
+zfn cancellable() u32 {
     _ = @yield();
     if (@task().canceling) return 0;
     return 7;

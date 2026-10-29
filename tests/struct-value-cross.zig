@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 const P = struct { a: u32, b: u32, c: u32 };
 // Struct value across a suspend, with the source mutated after the snapshot is taken (the
 // array-of-union case in tests covers the aggregate family, this one the struct shape).
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 5;
     const p = P{ .a = x, .b = x + 1, .c = x + 2 };
     x = 77;

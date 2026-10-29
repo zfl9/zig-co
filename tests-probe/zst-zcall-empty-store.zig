@@ -1,4 +1,4 @@
-// A zero-sized z_call result stored into a local. Expect: 1. The store is the single consumer, so
+// A zero-sized zcall result stored into a local. Expect: 1. The store is the single consumer, so
 // the child writes its zero-sized value through the destination pointer and no frame slot is made.
 const std = @import("std");
 
@@ -13,14 +13,14 @@ fn take(_: Empty) u32 {
     return 1;
 }
 
-z_fn child() Empty {
+zfn child() Empty {
     _ = @yield();
     return .{};
 }
 
-z_fn parent() u32 {
+zfn parent() u32 {
     var e: Empty = .{};
-    e = z_call child();
+    e = zcall child();
     return take(e);
 }
 

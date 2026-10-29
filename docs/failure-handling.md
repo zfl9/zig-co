@@ -19,7 +19,7 @@
 处数是 2026-10-20 的调用点数（重新数时一个函数定义算一处）：
 
 ```
-grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertChildren(\|assertEmitOrder(' work/zig-src/src/z_lower.zig | sort | uniq -c
+grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertChildren(\|assertEmitOrder(' work/zig-src/src/z_lowering.zig | sort | uniq -c
 ```
 
 决策顺序：谓词不匹配 → `false`；改过之后才拒 → `declineMark` 加具名报告；自产出的不变量 →
@@ -46,9 +46,9 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 `gateFail`。`assert*` 三件套**故意不 panic**：回滚已经把体还原，定位报告仍然拿得到，而且一个坏
 体不会把整个编译的其余部分藏起来。其余所有出口都是拒绝。
 
-现成的例子：一个体同时含源级 `z_call` 和 `@yield`（前端只放行其中之一）→ `ice`；`z_spawn`
-少了配对的 `z_call` → `ice`；Task 头偏离发射器编码的版式常量（字段移位、类型变了、state 变体
-重排）→ `ice`，因为这个头类型来自编译器自己的 `lib/std/ztask.zig`；z_fn 降完却没有快照 →
+现成的例子：一个体同时含源级 `zcall` 和 `@yield`（前端只放行其中之一）→ `ice`；`z_spawn`
+少了配对的 `zcall` → `ice`；Task 头偏离发射器编码的版式常量（字段移位、类型变了、state 变体
+重排）→ `ice`，因为这个头类型来自编译器自己的 `lib/std/ztask.zig`；zfn 降完却没有快照 →
 `ice`；零宽度的 switch 操作数 → 具名拒绝（`body-walk-loop-switch-zero-width`）；事后验证失败 →
 `zassert … rollback` 加 `emit_step`。
 
@@ -71,7 +71,7 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
   `air_instructions`（通常也搬 `air_extra`）。
 - 两个切片原语（`bodyOf`、`BodyRef.get`）只准立即用；结果不要绑过一条可能 append 的语句。
 - `work/tools/audit-borrows.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
-  `work/zig-src/src/z_lower.zig`。`slice_return`／`carrier_slice` 两种写法都拒：把借用当裸切片
+  `work/zig-src/src/z_lowering.zig`。`slice_return`／`carrier_slice` 两种写法都拒：把借用当裸切片
   返回，或者包在载体类型里（一个别名，或一个结构体字段）。
 
 ## fail-fast 原语与编译器的构建模式
@@ -108,8 +108,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 - `decline step=<site>` —— 每个拒绝点一个标签，用名字不用编号。普查靠数这些行，而一个新加的
   拒绝如果没有标签，正是静默拒绝藏起来的方式。标签会有歧义的拒绝点带后缀
   （`step=body-walk-<shape>`、`step=emit-verify-<kind>`、`step=call-<kind>`、`step=yield-<kind>`）。
-- `plan func=...` 与 `emit func=...` —— 每个 z_fn 体各一行，在过滤日志里把一个函数的降级过程括起来。
-- `func {} is_z_fn=... pseudos call=... spawn=... yield=... resume=... cancel=... task=...` ——
+- `plan func=...` 与 `emit func=...` —— 每个 zfn 体各一行，在过滤日志里把一个函数的降级过程括起来。
+- `func {} is_zfn=... pseudos call=... spawn=... yield=... resume=... cancel=... task=...` ——
   每函数伪指令普查；残留伪指令逃到后端时，这是第一刀。
 - `survey: func=... bodies=... yields=... in_loopbody=... complete=... reason=...` —— 每函数的调查
   结论（体/挂起点数、是否 loop body、完整性及其原因）。
@@ -142,8 +142,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 - `operand audit: ...` —— 按需的第二意见审计（`ZIG_CO_AUDIT_AIR_OPERANDS`，门
   `work/tools/check-operand-audit.py`）：渲染进度、无分歧完成、提前停止。
 - `zassert: ...` —— 自检失败（悬垂操作数、残留伪指令、发射顺序）。只有不变量真的破了才打。
-- `zassert z_fn rollback func=...` —— 回滚通知：z_fn 的体收了输入但事后验证失败，于是快照被还原
-  （体回到落笔前的形态）。每个 z_fn 体一行：pass 把展开和降级当两相跑，不是两条路由，所以没有
+- `zassert zfn rollback func=...` —— 回滚通知：zfn 的体收了输入但事后验证失败，于是快照被还原
+  （体回到落笔前的形态）。每个 zfn 体一行：pass 把展开和降级当两相跑，不是两条路由，所以没有
   路由之分可以命名。
 - 条件行：`pseudo residue: ...`、`spawn skip: <reason>`、`resume decode-fail`、
   `resume inner-fail`。残留那行在它那条**本来就失败**的分支上也保持 `log.debug`

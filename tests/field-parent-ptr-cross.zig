@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // Expect: 43 (1*40+3).
 const Outer = struct { tag: u32, inner: Inner };
 const Inner = struct { x: u32, y: u32 };
-z_fn job() u32 {
+zfn job() u32 {
     var o: Outer = .{ .tag = 1, .inner = .{ .x = 5, .y = 3 } };
     const p: *Inner = &o.inner;
     const back: *Outer = @fieldParentPtr("inner", p);

@@ -1,5 +1,5 @@
-// error: z_fn cannot be inline
-inline z_fn leaf() void {
+// error: zfn cannot be inline
+inline zfn leaf() void {
     @yield();
 }
 pub fn main() void {}

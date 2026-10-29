@@ -1,4 +1,4 @@
-// Discarded z_call result of a zero-sized type in a non-void parent. Expect: the child runs, its
+// Discarded zcall result of a zero-sized type in a non-void parent. Expect: the child runs, its
 // result is ignored, and the parent returns 42. A non-void parent has a result location, but a
 // discarded child must not treat that location as its delivery destination.
 const std = @import("std");
@@ -10,13 +10,13 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn child() Empty {
+zfn child() Empty {
     _ = @yield();
     return .{};
 }
 
-z_fn parent() u32 {
-    _ = z_call child();
+zfn parent() u32 {
+    _ = zcall child();
     return 42;
 }
 

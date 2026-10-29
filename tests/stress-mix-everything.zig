@@ -4,45 +4,45 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // Stress: a combined scenario -- 3 tasks alternating, each looping 30 rounds internally over
-// { z_call + @yield + acc frame-slot update }, close to a real event loop.
+// { zcall + @yield + acc frame-slot update }, close to a real event loop.
 // Expect: a=sum(1..30)*1, b=*2, c=*3 (verified in main with an ordinary loop using the same formula).
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker_a(n: u32) u32 {
+zfn worker_a(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 0;
     while (i < n) : (i += 1) {
-        const r = z_call leaf(i + 1);
-        _ = z_call yield_leaf();
+        const r = zcall leaf(i + 1);
+        _ = zcall yield_leaf();
         acc += r;
     }
     return acc;
 }
-z_fn worker_b(n: u32) u32 {
+zfn worker_b(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 0;
     while (i < n) : (i += 1) {
-        const r = z_call leaf(i + 1);
-        _ = z_call yield_leaf();
-        _ = z_call yield_leaf();
+        const r = zcall leaf(i + 1);
+        _ = zcall yield_leaf();
+        _ = zcall yield_leaf();
         acc += r * 2;
     }
     return acc;
 }
-z_fn worker_c(n: u32) u32 {
+zfn worker_c(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 0;
     while (i < n) : (i += 1) {
-        _ = z_call yield_leaf();
-        const r = z_call leaf(i + 1);
+        _ = zcall yield_leaf();
+        const r = zcall leaf(i + 1);
         acc += r * 3;
     }
     return acc;

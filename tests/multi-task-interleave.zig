@@ -11,12 +11,12 @@ pub const ZTaskContext = struct {
 //   resume ra: a's second suspend (0) -> 'a'; resume rb: b resumes -> done (1) -> 'c';
 //   resume ra: a resumes -> done (1) -> 'b'.
 // out = 'a'+0 'b'+1 'a'+1 = "acb"
-z_fn task_a() u32 {
+zfn task_a() u32 {
     _ = @yield();
     _ = @yield();
     return 10;
 }
-z_fn task_b() u32 {
+zfn task_b() u32 {
     _ = @yield();
     return 20;
 }

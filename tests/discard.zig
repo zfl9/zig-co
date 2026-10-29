@@ -1,4 +1,4 @@
-// Boundary survey bnd-discard: a non-void z_call result is discarded (_ =); the suspend semantics
+// Boundary survey bnd-discard: a non-void zcall result is discarded (_ =); the suspend semantics
 // must survive.
 // Conclusion (2026-09-05 run): PASS -- a pseudo-instruction with no use still emits drive (the side effect
 // g==21 happens),
@@ -11,13 +11,13 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn child(v: u32) u32 {
+zfn child(v: u32) u32 {
     g += v;
     _ = @yield();
     return v * 2;
 }
-z_fn comp() u32 {
-    _ = z_call child(21);
+zfn comp() u32 {
+    _ = zcall child(21);
     return g;
 }
 pub fn main() !void {

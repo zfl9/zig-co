@@ -1,4 +1,4 @@
-// 1b-5a lead case: an early-return arm (a return before the suspend point) plus a single z_call on
+// 1b-5a lead case: an early-return arm (a return before the suspend point) plus a single zcall on
 // the main path plus a tail-segment ret.
 // Expect: PASS, RUN=0 (c=false -> done(999); c=true -> yield -> done(1)).
 const std = @import("std");
@@ -8,13 +8,13 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp(c: bool) u32 {
+zfn comp(c: bool) u32 {
     if (!c) return 999;
-    z_call leaf(1);
+    zcall leaf(1);
     return g;
 }
 pub fn main() !void {

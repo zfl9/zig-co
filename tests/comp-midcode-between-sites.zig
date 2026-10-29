@@ -1,8 +1,8 @@
 // T7a inter-segment code: comp with two z_calls and ordinary code between them (data inlined:
 // global read/write plus intra-segment def-use).
-// Mid-segment semantics: runs once after z_call(i) is done; repeated yields do not re-run it; a
-// resume restores from the suspended z_call and
-// runs the rest of the chain (including later mid). pre0 (the code before the first z_call) runs
+// Mid-segment semantics: runs once after zcall(i) is done; repeated yields do not re-run it; a
+// resume restores from the suspended zcall and
+// runs the rest of the chain (including later mid). pre0 (the code before the first zcall) runs
 // only on the first drive.
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
@@ -13,26 +13,26 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-z_fn leafA() void {
+zfn leafA() void {
     g = g + 1; // A head segment
     _ = @yield();
     g = g + 10; // A tail segment (mid runs only after done)
 }
 
-z_fn leafB() void {
+zfn leafB() void {
     g = g + 100; // B head segment
     _ = @yield();
     g = g + 1000; // B tail segment
 }
 
-z_fn comp() void {
+zfn comp() void {
     const pre = g + 1; // pre0: runs once on the first drive
     g = pre; // g becomes 1 (42 if main already set 41)
-    z_call leafA();
+    zcall leafA();
     // mid(0): runs after leafA is done (g = 1+10+1 = 12? followed in order)
     const m = g + 1; // an intra-segment def (used in this segment only)
     g = m; // 12 -> g = 13
-    z_call leafB();
+    zcall leafB();
     g = g + 1; // tail: after leafB is done
 }
 

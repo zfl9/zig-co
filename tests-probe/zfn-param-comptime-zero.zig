@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 
 const Empty = struct {};
 
-z_fn mixed(comptime e: Empty, comptime T: type, comptime v: void, x: u32) u32 {
+zfn mixed(comptime e: Empty, comptime T: type, comptime v: void, x: u32) u32 {
     _ = @yield();
     _ = e;
     _ = v;

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // @mulAdd f32 across a suspend.
 // Expect: 42.
 
-z_fn job() u32 {
+zfn job() u32 {
     const r = @mulAdd(f32, 2.0, 21.0, 0.0);
     _ = @yield();
     return @intFromFloat(r);

@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // (erru-value-cross) covers a snapshot holding the payload; this one holds the error and overwrites
 // the source with a payload afterwards, so a stale re-read gives 8 while the correct answer is 99.
 // Together they pin both halves of the aggregate, which is where a union-shaped slot could go wrong.
-z_fn job() u32 {
+zfn job() u32 {
     var p: error{Bad}!u32 = error.Bad;
     const q = p;
     p = 7;

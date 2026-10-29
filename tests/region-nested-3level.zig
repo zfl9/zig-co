@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Probe: three nesting levels. The innermost arm suspends, and values from BOTH outer
 // prefixes are read after the innermost container (outer def via the middle arm, middle def
 // via the same body as the container) plus one in-arm read of the middle def. Expect 8.
-z_fn probe(src: *const [4]u32, a: u32, b: u32, c: u32) u32 {
+zfn probe(src: *const [4]u32, a: u32, b: u32, c: u32) u32 {
     var sum: u32 = 0;
     if (a == 1) {
         const x = src[0]; // outer arm prefix def

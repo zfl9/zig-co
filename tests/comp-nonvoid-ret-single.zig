@@ -1,4 +1,4 @@
-// comp non-void R: comp returns u32 (with a void z_call child actor). The spawn first drive yields ->
+// comp non-void R: comp returns u32 (with a void zcall child actor). The spawn first drive yields ->
 // after resume done carries payload == g+41. Verifies result-pointer pre-synthesis plus a store at
 // each chain tail.
 // Expect: link succeeds, RUN=0.
@@ -11,14 +11,14 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-z_fn leafA() void {
+zfn leafA() void {
     g = g + 1;
     _ = @yield();
     g = g + 10;
 }
 
-z_fn comp() u32 {
-    z_call leafA();
+zfn comp() u32 {
+    zcall leafA();
     return g + 41;
 }
 

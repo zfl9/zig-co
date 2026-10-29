@@ -6,13 +6,13 @@ pub const ZTaskContext = struct {
 fn twice(comptime T: type, v: T) T {
     return v * 2;
 }
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     const a = twice(u32, 21);
-    const b = z_call leaf(a);
+    const b = zcall leaf(a);
     const c = twice(u32, b);
     return c;
 }

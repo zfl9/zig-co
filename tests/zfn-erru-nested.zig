@@ -1,4 +1,4 @@
-// Combined: error unions plus deep nesting (a z_call chain with the error propagating to the parent)
+// Combined: error unions plus deep nesting (a zcall chain with the error propagating to the parent)
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -6,27 +6,27 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(n: u32) anyerror!u32 {
+zfn leaf(n: u32) anyerror!u32 {
     _ = @yield();
     if (n > 20) return error.TooDeep;
     return n + 1;
 }
 
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn mid(n: u32) anyerror!u32 {
-    const r = z_call leaf(n * 2);
-    _ = z_call yield_leaf();
+zfn mid(n: u32) anyerror!u32 {
+    const r = zcall leaf(n * 2);
+    _ = zcall yield_leaf();
     return r;
 }
 
-z_fn top(n: u32) anyerror!u32 {
-    const r = z_call mid(n + 1);
-    _ = z_call yield_leaf();
+zfn top(n: u32) anyerror!u32 {
+    const r = zcall mid(n + 1);
+    _ = zcall yield_leaf();
     return r;
 }
 

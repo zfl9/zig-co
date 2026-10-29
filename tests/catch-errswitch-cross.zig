@@ -7,23 +7,23 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const E = error{ TooBig, TooSmall };
-z_fn maybe(v: u32) E!u32 {
+zfn maybe(v: u32) E!u32 {
     _ = @yield();
     if (v > 10) return error.TooBig;
     return v;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker(n: u32) u32 {
-    const v = z_call maybe(n) catch |err| switch (err) {
+zfn worker(n: u32) u32 {
+    const v = zcall maybe(n) catch |err| switch (err) {
         error.TooBig => 111,
         error.TooSmall => 0,
     };
-    _ = z_call yield_leaf();
+    _ = zcall yield_leaf();
     return v + 1;
 }
 pub fn main() !void {

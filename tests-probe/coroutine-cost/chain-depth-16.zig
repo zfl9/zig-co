@@ -1,4 +1,4 @@
-// [coroutine cost: chain depth] One suspension per level through a z_call chain of depth 16;
+// [coroutine cost: chain depth] One suspension per level through a zcall chain of depth 16;
 // the slope over depths is the per-level cost. Run: ./work/tools/run-coroutine-cost-probes.sh chain-depth
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §5.3.
 const std = @import("std");
@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct { ev: u32 };
 };
 var sink: u64 = 0;
-z_fn leaf(rounds: u64) u64 {
+zfn leaf(rounds: u64) u64 {
     var i: u64 = 0;
     var acc: u64 = 0;
     while (i < rounds) : (i += 1) {
@@ -16,68 +16,68 @@ z_fn leaf(rounds: u64) u64 {
     }
     return acc;
 }
-z_fn level1(rounds: u64) u64 {
-    const r = z_call leaf(rounds);
+zfn level1(rounds: u64) u64 {
+    const r = zcall leaf(rounds);
     return r + 1;
 }
-z_fn level2(rounds: u64) u64 {
-    const r = z_call level1(rounds);
+zfn level2(rounds: u64) u64 {
+    const r = zcall level1(rounds);
     return r + 2;
 }
-z_fn level3(rounds: u64) u64 {
-    const r = z_call level2(rounds);
+zfn level3(rounds: u64) u64 {
+    const r = zcall level2(rounds);
     return r + 3;
 }
-z_fn level4(rounds: u64) u64 {
-    const r = z_call level3(rounds);
+zfn level4(rounds: u64) u64 {
+    const r = zcall level3(rounds);
     return r + 4;
 }
-z_fn level5(rounds: u64) u64 {
-    const r = z_call level4(rounds);
+zfn level5(rounds: u64) u64 {
+    const r = zcall level4(rounds);
     return r + 5;
 }
-z_fn level6(rounds: u64) u64 {
-    const r = z_call level5(rounds);
+zfn level6(rounds: u64) u64 {
+    const r = zcall level5(rounds);
     return r + 6;
 }
-z_fn level7(rounds: u64) u64 {
-    const r = z_call level6(rounds);
+zfn level7(rounds: u64) u64 {
+    const r = zcall level6(rounds);
     return r + 7;
 }
-z_fn level8(rounds: u64) u64 {
-    const r = z_call level7(rounds);
+zfn level8(rounds: u64) u64 {
+    const r = zcall level7(rounds);
     return r + 8;
 }
-z_fn level9(rounds: u64) u64 {
-    const r = z_call level8(rounds);
+zfn level9(rounds: u64) u64 {
+    const r = zcall level8(rounds);
     return r + 9;
 }
-z_fn level10(rounds: u64) u64 {
-    const r = z_call level9(rounds);
+zfn level10(rounds: u64) u64 {
+    const r = zcall level9(rounds);
     return r + 10;
 }
-z_fn level11(rounds: u64) u64 {
-    const r = z_call level10(rounds);
+zfn level11(rounds: u64) u64 {
+    const r = zcall level10(rounds);
     return r + 11;
 }
-z_fn level12(rounds: u64) u64 {
-    const r = z_call level11(rounds);
+zfn level12(rounds: u64) u64 {
+    const r = zcall level11(rounds);
     return r + 12;
 }
-z_fn level13(rounds: u64) u64 {
-    const r = z_call level12(rounds);
+zfn level13(rounds: u64) u64 {
+    const r = zcall level12(rounds);
     return r + 13;
 }
-z_fn level14(rounds: u64) u64 {
-    const r = z_call level13(rounds);
+zfn level14(rounds: u64) u64 {
+    const r = zcall level13(rounds);
     return r + 14;
 }
-z_fn level15(rounds: u64) u64 {
-    const r = z_call level14(rounds);
+zfn level15(rounds: u64) u64 {
+    const r = zcall level14(rounds);
     return r + 15;
 }
-z_fn level16(rounds: u64) u64 {
-    const r = z_call level15(rounds);
+zfn level16(rounds: u64) u64 {
+    const r = zcall level15(rounds);
     return r + 16;
 }
 pub fn main() !void {

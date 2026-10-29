@@ -1,7 +1,7 @@
 // epoll event-loop test 4: fan-out aggregation (various Zig idioms) -- a struct aggregator plus
 // pointer parameters (the handler accumulates straight into a main stack variable, dereferencing
 // across a suspend), an enum
-// event label, switch dispatch, a z_call chain. Assert the accumulated value and the total round count.
+// event label, switch dispatch, a zcall chain. Assert the accumulated value and the total round count.
 const std = @import("std");
 const epoll = @import("lib/epoll.zig");
 
@@ -20,23 +20,23 @@ const Agg = struct {
     }
 };
 
-z_fn seg(id: u32) u32 {
+zfn seg(id: u32) u32 {
     _ = @yield();
     return id * 10;
 }
 
 // pointer parameter: out points at the scheduler's accumulator (dereferenced across a suspend --
 // supported by params frame-slotting)
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn w(id: u32, out: *Agg) u32 {
-    const v = z_call seg(id);
+zfn w(id: u32, out: *Agg) u32 {
+    const v = zcall seg(id);
     out.add(v); // aggregate before the suspend
-    _ = z_call yield_leaf();
+    _ = zcall yield_leaf();
     out.add(v + 1); // aggregate again after the suspend (a pointer read across a suspend)
     return v;
 }
@@ -52,7 +52,7 @@ pub fn main() !void {
         .{ .fd = 0, .round = 1, .event = .readable },
         .{ .fd = 1, .round = 2, .event = .readable },
     };
-    // Inline dispatch, unrolled per task (two suspensions each: z_call + yield).
+    // Inline dispatch, unrolled per task (two suspensions each: zcall + yield).
     var rounds: u32 = 0;
     while (true) {
         rounds += 1;
@@ -70,7 +70,7 @@ pub fn main() !void {
         if (!pending) break;
         if (rounds >= 10) break;
     }
-    // w's suspend sequence: z_call (once) + @yield (once) -> completion round = readiness round + 2
+    // w's suspend sequence: zcall (once) + @yield (once) -> completion round = readiness round + 2
     if (rounds != 4) return error.RoundsWant4;
     // w1: v=10; +10 before the suspend, +11 after -> 21; w2: v=20 -> 21+22=43? (20+21=41)
     // total = 10+11 + 20+21 = 62

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 const Point = struct { x: i32, y: i32 };
 // Multiple parameters and types: u32 + struct + bool used across a suspend (the frame params slot layout;
 // a non-scalar type parameter entering the frame is copied and aligned)
-z_fn worker(n: u32, p: Point, b: bool) u32 {
+zfn worker(n: u32, p: Point, b: bool) u32 {
     _ = @yield();
     const r: u32 = @intCast(p.x + p.y);
     return r + n + @intFromBool(b); // 30 + 2 + 1 = 33

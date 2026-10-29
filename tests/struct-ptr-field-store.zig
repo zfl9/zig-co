@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 };
 const Pair = struct { x: u32, y: u32 };
 
-z_fn job() u32 {
+zfn job() u32 {
     var s = Pair{ .x = 5, .y = 3 };
     const p = &s.x;
     p.* = 9;

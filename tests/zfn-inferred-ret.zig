@@ -1,5 +1,5 @@
 const std = @import("std");
-// A z_fn with an inferred error-set return (`!u32`): the set resolves demand-driven from the
+// A zfn with an inferred error-set return (`!u32`): the set resolves demand-driven from the
 // `return error.TooBig` in the body, and the spawn Result agrees by coercion (`anyerror` on top).
 // Both the success and the error path are asserted below.
 
@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn half(id: u32) !u32 {
+zfn half(id: u32) !u32 {
     _ = @yield();
     if (id > 10) return error.TooBig;
     return id * 2;

@@ -1,4 +1,4 @@
-// Boundary survey bnd-comptime-block: comptime block evaluation coexisting with z_call
+// Boundary survey bnd-comptime-block: comptime block evaluation coexisting with zcall
 // (the pseudo-instruction must stay outside comptime).
 // Conclusion (2026-09-05 run): PASS (no runtime residue from the comptime block; hand-computed
 // value confirmed).
@@ -9,15 +9,15 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp() u32 {
+zfn comp() u32 {
     const k = comptime blk: {
         break :blk 7;
     };
-    z_call leaf(k);
+    zcall leaf(k);
     return g + k; // 7+7=14
 }
 pub fn main() !void {

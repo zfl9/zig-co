@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn read_marker() u32 {
+zfn read_marker() u32 {
     // Suspend first: the value must survive the frame round trip, not only the head init.
     _ = @yield();
     return @task().ctx.marker;

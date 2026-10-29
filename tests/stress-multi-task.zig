@@ -5,29 +5,29 @@ pub const ZTaskContext = struct {
 };
 // Stress: 5 tasks driven interleaved with different suspend counts; the value assertions do not interfere.
 // Expect: a=10 b=20 c=30 d=40 e=50, with interleaved signal sequences.
-z_fn ta() u32 {
+zfn ta() u32 {
     _ = @yield();
     _ = @yield();
     return 10;
 }
-z_fn tb() u32 {
+zfn tb() u32 {
     _ = @yield();
     _ = @yield();
     _ = @yield();
     return 20;
 }
-z_fn tc() u32 {
+zfn tc() u32 {
     _ = @yield();
     return 30;
 }
-z_fn td() u32 {
+zfn td() u32 {
     _ = @yield();
     _ = @yield();
     _ = @yield();
     _ = @yield();
     return 40;
 }
-z_fn te() u32 {
+zfn te() u32 {
     _ = @yield();
     _ = @yield();
     return 50;

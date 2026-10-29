@@ -16,12 +16,12 @@ pub const ZTaskContext = struct {
     }
 };
 
-z_fn child_b() u32 {
+zfn child_b() u32 {
     _ = @yield();
     return 5;
 }
 
-pub z_fn driver_b() u32 {
+pub zfn driver_b() u32 {
     _ = @yield();
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const t = @spawn(gpa.allocator(), child_b, .{}) catch return 0;

@@ -3,20 +3,20 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// z_call inside an `inline for` body: unrolling leaves one call site per round and the
+// zcall inside an `inline for` body: unrolling leaves one call site per round and the
 // accumulator crosses every suspend. Expect: 0*10+1*10+2*10+3*10 = 60.
-z_fn foo(item: u32) u32 {
+zfn foo(item: u32) u32 {
     _ = @yield();
     return item * 10;
 }
-z_fn bar(item: u32) u32 {
-    const v = z_call foo(item);
+zfn bar(item: u32) u32 {
+    const v = zcall foo(item);
     return v;
 }
-z_fn job() u32 {
+zfn job() u32 {
     var res: u32 = 0;
     inline for ([_]u32{ 0, 1, 2, 3 }) |item| {
-        res += z_call bar(item);
+        res += zcall bar(item);
     }
     return res;
 }

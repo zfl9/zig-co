@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 };
 // shift bin_op: const v = x << 2; x written to 5 afterwards.
 // Semantics expect 4; the recompute path gives 20.
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 1;
     const v = x << 2;
     x = 5;

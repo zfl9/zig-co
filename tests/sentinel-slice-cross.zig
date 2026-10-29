@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 const S = struct { name: [:0]const u8 };
-z_fn job() u32 {
+zfn job() u32 {
     const s: S = .{ .name = "hello" };
     const n: u32 = @intCast(s.name.len);
     _ = @yield();

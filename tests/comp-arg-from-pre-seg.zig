@@ -1,7 +1,7 @@
-// z_call(0)'s argument references a pre0 (segs[0]) def -- the segment immediately before
-// the first z_call is pre0,
+// zcall(0)'s argument references a pre0 (segs[0]) def -- the segment immediately before
+// the first zcall is pre0,
 // cloned only on the first-drive chain (label 0). When the resume_0 chain (label 1) re-calls
-// z_call(0), pre0
+// zcall(0), pre0
 // does not run, so the argument travels back as a sub-frame param slot load (= the value stored at
 // first drive).
 // Numeric trace: g=100 -> pre0: p=101 -> leafC(p) head: g=201 yield ->
@@ -16,15 +16,15 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-z_fn leafC(v: u32) void {
+zfn leafC(v: u32) void {
     g = g + v;
     _ = @yield();
     g = g + 100;
 }
 
-z_fn comp() void {
+zfn comp() void {
     const p = g + 1; // pre0 def
-    z_call leafC(p); // the argument points at pre0
+    zcall leafC(p); // the argument points at pre0
     g = g + 1; // tail
 }
 

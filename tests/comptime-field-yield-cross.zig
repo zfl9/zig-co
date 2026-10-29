@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // A4: comptime field access @field/@hasField followed by @yield (P2)
 const S = struct { x: u32, y: u32 };
-z_fn worker() u32 {
+zfn worker() u32 {
     const s = S{ .x = 5, .y = 7 };
     const field = comptime "x";
     const v = @field(s, field);

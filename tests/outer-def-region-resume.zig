@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Probe: a value defined in an OUTER container, used after the INNER container closes (still
 // inside the outer one). The inner container's other arm reaches that point without going
 // through the suspend arm, so the reload has to dominate on that path as well. Expect 10.
-z_fn probe2(src: *const [3]u32, flag: u32, flag2: u32) u32 {
+zfn probe2(src: *const [3]u32, flag: u32, flag2: u32) u32 {
     var sum: u32 = 0;
     if (flag == 1) {
         const x = src[0];

@@ -15,7 +15,7 @@ var g_slot: u32 = 0;
 var g_in: u32 = 0;
 var g_out: u32 = 0;
 
-z_fn producer(items: u32) u32 {
+zfn producer(items: u32) u32 {
     var i: u32 = 0;
     while (i < items) : (i += 1) {
         g_slot = i + 1;
@@ -25,7 +25,7 @@ z_fn producer(items: u32) u32 {
     return g_in;
 }
 
-z_fn consumer(limit: u32) u32 {
+zfn consumer(limit: u32) u32 {
     var i: u32 = 0;
     while (i < limit) : (i += 1) {
         if (g_slot != 0) {

@@ -1,4 +1,4 @@
-// 1b-5a minimal: one z_call in each arm plus a pure segment after the arms plus a tail ret
+// 1b-5a minimal: one zcall in each arm plus a pure segment after the arms plus a tail ret
 // (asserting g; no cross-region values).
 // Expect: PASS, RUN=0 (c=true: leaf(1) -> y=2 -> leaf(100) -> g=101 -> 103; c=false: leaf(10) ->
 // y=20 -> leaf(100) -> g=110 -> 130).
@@ -9,18 +9,18 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
+zfn leaf(v: u32) void {
     g += v;
     _ = @yield();
 }
-z_fn comp(c: bool) u32 {
+zfn comp(c: bool) u32 {
     if (c) {
-        z_call leaf(1);
+        zcall leaf(1);
     } else {
-        z_call leaf(10);
+        zcall leaf(10);
     }
     const y = g * 2;
-    z_call leaf(100);
+    zcall leaf(100);
     return y + g;
 }
 pub fn main() !void {

@@ -17,12 +17,12 @@ pub const ZTaskContext = struct {
 var seen_explicit: u32 = 0;
 var seen_omitted: u32 = 0;
 
-z_fn explicit_tuple() void {
+zfn explicit_tuple() void {
     seen_explicit = @task().ctx.counter;
     _ = @yield();
 }
 
-z_fn omitted_tuple() void {
+zfn omitted_tuple() void {
     seen_omitted = @task().ctx.counter;
     _ = @yield();
 }

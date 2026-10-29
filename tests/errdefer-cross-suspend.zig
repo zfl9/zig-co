@@ -6,8 +6,8 @@ pub const ZTaskContext = struct {
 // errdefer across a suspend -- not triggered on the normal path, triggered on the error path (no leak)
 // Coverage: the errdefer + @yield combination; verifies defer semantics hold across segments
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
-// inferred set works in a z_fn too (tests/zfn-inferred-errset-fs-write.zig).
-z_fn worker(v: u32) error{Bad}!u32 {
+// inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
+zfn worker(v: u32) error{Bad}!u32 {
     var cleaned: bool = false;
     errdefer cleaned = true;
     _ = @yield();

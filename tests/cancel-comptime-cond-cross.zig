@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // cross-segment values after comptime folding.
 // (2026-09-03 correction: an earlier assertion had want 1/2 wrong -- v += 10/20 after ignoring the yield;
 // the behavior was always correct: the true branch is 1+10=11, the false branch 2+20=22.)
-z_fn worker(comptime do_cancel: bool) u32 {
+zfn worker(comptime do_cancel: bool) u32 {
     var v: u32 = 0;
     if (comptime do_cancel) {
         v = 1;

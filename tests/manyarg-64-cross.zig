@@ -3,14 +3,14 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// A 64-parameter z_fn: the frame's parameter slots reach field index 64, one past the widest
+// A 64-parameter zfn: the frame's parameter slots reach field index 64, one past the widest
 // shift a 64-bit coverage mask could take, so the prologue self-check that proves every slot
 // was seeded has to handle the whole index space (0..63 would have been enough for a mask;
 // the pass must not have an arity-shaped cliff). Both prologues that assert their own coverage
 // are pinned: the spawn prologue builds the frame here, and the call-site setup builds a
 // child frame of the same shape.
 // Expect: 2016 (0..63) from the direct spawn, 2016 more through the call site.
-z_fn many(
+zfn many(
     p0: u32,
     p1: u32,
     p2: u32,
@@ -86,8 +86,8 @@ z_fn many(
         p48 + p49 + p50 + p51 + p52 + p53 + p54 + p55 +
         p56 + p57 + p58 + p59 + p60 + p61 + p62 + p63;
 }
-z_fn caller() u32 {
-    return z_call many(
+zfn caller() u32 {
+    return zcall many(
         0,
         1,
         2,

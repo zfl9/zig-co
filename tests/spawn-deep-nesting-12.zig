@@ -6,12 +6,12 @@ pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(x: u32) error{OutOfMemory}!u32 {
+zfn leaf(x: u32) error{OutOfMemory}!u32 {
     _ = @yield();
     return x * 10;
 }
-z_fn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
-    const a = try z_call leaf(1);
+zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
+    const a = try zcall leaf(1);
     if (n > 0) {
         if (n > 1) {
             if (n > 2) {

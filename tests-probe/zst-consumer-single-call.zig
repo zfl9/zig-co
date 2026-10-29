@@ -1,4 +1,4 @@
-// A zero-sized z_call result with one ordinary call consumer. Expect: 1.
+// A zero-sized zcall result with one ordinary call consumer. Expect: 1.
 // The single-consumer direct-delivery path only counts br/ret/store, so this shape has no slot.
 const std = @import("std");
 
@@ -13,13 +13,13 @@ fn take(_: Empty) u32 {
     return 1;
 }
 
-z_fn child() Empty {
+zfn child() Empty {
     _ = @yield();
     return .{};
 }
 
-z_fn parent() u32 {
-    const e = z_call child();
+zfn parent() u32 {
+    const e = zcall child();
     return take(e);
 }
 

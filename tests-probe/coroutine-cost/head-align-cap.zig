@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
 
 const Wide = struct { x: u32 align(65536) };
 
-z_fn worker(seed: u32) u32 {
+zfn worker(seed: u32) u32 {
     var buf: Wide = .{ .x = seed };
     _ = @yield();
     buf.x +%= 1;

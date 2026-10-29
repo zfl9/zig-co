@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
 };
 
-z_fn actor() u32 {
+zfn actor() u32 {
     _ = @yield();
     @task().state.resuming = 5;
     return 0;

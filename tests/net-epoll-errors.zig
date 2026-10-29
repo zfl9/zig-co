@@ -1,4 +1,4 @@
-// epoll event-loop test 3: error fallback -- when a connection's processing fails (z_call returns
+// epoll event-loop test 3: error fallback -- when a connection's processing fails (zcall returns
 // error.TooBig)
 // catch falls back to 0 (an explicit var binding); a successful
 // connection gets its value normally.
@@ -11,22 +11,22 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn fetch(id: u32) anyerror!u32 {
+zfn fetch(id: u32) anyerror!u32 {
     _ = @yield();
     if (id > 5) return error.TooBig;
     return id * 2;
 }
 
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn handler(id: u32) u32 {
-    var r: u32 = z_call fetch(id) catch 0; // error fallback
+zfn handler(id: u32) u32 {
+    var r: u32 = zcall fetch(id) catch 0; // error fallback
     r *= 1; // var needs one mutation (Zig semantics)
-    _ = z_call yield_leaf();
+    _ = zcall yield_leaf();
     return r;
 }
 
@@ -49,7 +49,7 @@ pub fn main() !void {
             .shutdown => {},
         }
     }
-    // Inline dispatch, unrolled per task (two suspensions each: z_call + yield).
+    // Inline dispatch, unrolled per task (two suspensions each: zcall + yield).
     var rounds: u32 = 0;
     while (true) {
         rounds += 1;
@@ -67,7 +67,7 @@ pub fn main() !void {
         if (!pending) break;
         if (rounds >= 10) break;
     }
-    // handler: one z_call suspend plus one @yield -> completion round = readiness round + 2
+    // handler: one zcall suspend plus one @yield -> completion round = readiness round + 2
     if (rounds != 3) return error.RoundsWant3;
     if (t0.state.done != 6) return error.C0Want6;
     if (t1.state.done != 0) return error.C1WantFallback0;

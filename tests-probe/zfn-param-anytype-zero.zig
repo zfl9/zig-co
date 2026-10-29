@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 
 const Empty = struct {};
 
-z_fn headAny(a: anytype, x: u32) u32 {
+zfn headAny(a: anytype, x: u32) u32 {
     _ = @yield();
     _ = a;
     return x + 1;

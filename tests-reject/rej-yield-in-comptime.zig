@@ -1,6 +1,6 @@
 // error: @yield cannot be used in comptime blocks
 const std = @import("std");
-z_fn leaf() void {
+zfn leaf() void {
     comptime {
         _ = @yield();
     }

@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // An explicit error set E!T return -- not anyerror inference
 const E = error{ Foo, Bar };
-z_fn f(comptime T: type, v: T) E!T {
+zfn f(comptime T: type, v: T) E!T {
     _ = @yield();
     if (v == 0) return error.Foo;
     return v;

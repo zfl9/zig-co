@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 };
 // A ?u32 value parameter (an optional value, not a pointer) unwrapped with orelse across a suspend.
 // Expect: 6 (5+1).
-z_fn job(e: ?u32) u32 {
+zfn job(e: ?u32) u32 {
     const v = e orelse 0;
     _ = @yield();
     return v + 1;

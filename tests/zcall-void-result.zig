@@ -3,20 +3,20 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// A void-returning z_call as a statement (no result binding; control against zcall-discard's u32 discard)
-z_fn leaf() void {
+// A void-returning zcall as a statement (no result binding; control against zcall-discard's u32 discard)
+zfn leaf() void {
     _ = @yield();
     std.debug.print("L", .{});
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker() u32 {
-    z_call leaf();
-    _ = z_call yield_leaf();
+zfn worker() u32 {
+    zcall leaf();
+    _ = zcall yield_leaf();
     std.debug.print("W", .{});
     return 3;
 }

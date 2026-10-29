@@ -17,7 +17,7 @@ const Wrap = struct {
         return self.alloc;
     }
 };
-z_fn job(alloc: std.mem.Allocator) error{OutOfMemory}!u32 {
+zfn job(alloc: std.mem.Allocator) error{OutOfMemory}!u32 {
     var w = Wrap{ .alloc = alloc };
     const a = try w.get().alloc(u32, 4);
     a[0] = 5;

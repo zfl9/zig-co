@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn actor() u32 {
+zfn actor() u32 {
     var x: u0 = 0;
     const p: *volatile u0 = @as(*volatile u0, @volatileCast(&x));
     _ = @yield();

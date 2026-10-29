@@ -347,10 +347,10 @@ pub fn print(ty: Type, writer: *std.io.Writer, pt: Zcu.PerThread) std.io.Writer.
             if (fn_info.is_noinline) {
                 try writer.writeAll("noinline ");
             }
-            // z-pass: the actor bit is part of the type's identity (a plain fn never coerces with a
-            // z_fn), so the rendering has to say which one it is.
-            if (fn_info.is_z_fn) {
-                try writer.writeAll("z_fn (");
+            // z-dialect: the actor bit is part of the type's identity (a plain fn never coerces with a
+            // zfn), so the rendering has to say which one it is.
+            if (fn_info.is_zfn) {
+                try writer.writeAll("zfn (");
             } else {
                 try writer.writeAll("fn (");
             }
@@ -2428,24 +2428,24 @@ pub fn fnCallingConvention(ty: Type, zcu: *const Zcu) std.builtin.CallingConvent
     return zcu.intern_pool.indexToKey(ty.toIntern()).func_type.cc;
 }
 
-/// z-pass: whether the function type is a z_fn (actor semantics; calls must go through z_lower lowering).
+/// z-dialect: whether the function type is a zfn (actor semantics; calls must go through z_lower lowering).
 /// Non-function types (a pointer to one included) are false: unwrap a pointer level first.
 pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
-    // z-pass: non-fn types are always false (the InternPool key is a union; skipping the tag check
+    // z-dialect: non-fn types are always false (the InternPool key is a union; skipping the tag check
     // would read the wrong field).
     if (ty.zigTypeTag(zcu) != .@"fn") return false;
-    return zcu.intern_pool.indexToKey(ty.toIntern()).func_type.is_z_fn;
+    return zcu.intern_pool.indexToKey(ty.toIntern()).func_type.is_zfn;
 }
 
-/// z-pass: index where the actor ABI's hidden tail starts, for an argument list of `count`
-/// entries. AstGen appends `z_hidden_param_count` trailing params to a z_fn and the callee reads
+/// z-dialect: index where the actor ABI's hidden tail starts, for an argument list of `count`
+/// entries. AstGen appends `z_hidden_param_count` trailing params to a zfn and the callee reads
 /// the leading user params from the frame (z_lower), so lowering starts at the tail and the
 /// leading user args get no ABI slot; an ordinary function has no tail and starts at 0. `count`
 /// is the declared parameter count where a prototype is lowered and the body's `.arg` count where
 /// AIR arguments are lowered: both measure the same leading run. Single definition of a
 /// subtraction the LLVM backend used to spell out at every site.
-pub fn zActorAbiHiddenStart(is_z_fn: bool, count: u32) u32 {
-    if (!is_z_fn) return 0;
+pub fn zActorAbiHiddenStart(is_zfn: bool, count: u32) u32 {
+    if (!is_zfn) return 0;
     // AstGen appends exactly this many params, so an argument list too short for them is a
     // frontend invariant violation, not a case to handle gracefully.
     std.debug.assert(count >= std.zig.AstGen.z_hidden_param_count);

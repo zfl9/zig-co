@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // @yield inside a switch branch
-z_fn worker(tag: u8) u32 {
+zfn worker(tag: u8) u32 {
     switch (tag) {
         0 => {
             _ = @yield();

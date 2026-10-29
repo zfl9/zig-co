@@ -289,7 +289,7 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
         const inst: Air.Inst.Index = @enumFromInt(l.air_extra.items[body_start + body_index]);
         inst: switch (l.air_instructions.items(.tag)[@intFromEnum(inst)]) {
             .arg => {},
-            // z-pass: nothing here needs legalizing, for one of two reasons. The residue pseudos
+            // z-dialect: nothing here needs legalizing, for one of two reasons. The residue pseudos
             // (`Air.isZResidueTag`) are expanded by the pass before Legalize runs, so one reaching
             // this point means analysis already failed and it passes through unchanged. The label,
             // branch and conditional branch (`Air.isZPlantedTag`) are the flat label CFG the

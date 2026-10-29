@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // 100-task stress -- verifies isolation and result collection for many tasks spawning and resuming
 // concurrently
-z_fn worker(v: u32) u32 {
+zfn worker(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }

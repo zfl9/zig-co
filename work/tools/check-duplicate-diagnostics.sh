@@ -8,7 +8,7 @@
 # printed twice in one log.
 #
 # That is not hypothetical: validating the root task context was re-run by every body that asked
-# for the task types, so a `z_fn` written in the `on_finish` hook printed its one error twice, once
+# for the task types, so a `zfn` written in the `on_finish` hook printed its one error twice, once
 # from the spawn site and once from the callee's `@yield`. The annotation check tolerated it (an
 # unclaimed error line is legitimately possible after a cascade), so nothing failed; the duplicate
 # sat in the waterline as `uncovered=1` until D86. This gate pins the invariant directly.

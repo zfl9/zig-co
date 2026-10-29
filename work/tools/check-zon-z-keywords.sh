@@ -1,13 +1,13 @@
 #!/bin/bash
 # check-zon-z-keywords.sh -- the z keywords are refused by the ZON reader, not crashed on.
 #
-# `z_call` and `z_fn` are Zig keywords, so the tokenizer hands them to the ZON parser like any
+# `zcall` and `zfn` are Zig keywords, so the tokenizer hands them to the ZON parser like any
 # other. `parseZon` does not enforce its own subset ("TODO: set a flag in Parse struct" upstream),
 # which means the nodes reach `ZonGen` and only that file decides what a .zon reader does with
-# them. It used to decide `unreachable` for `z_call`: `zig fmt --ast-check` on a hand-written .zon
+# them. It used to decide `unreachable` for `zcall`: `zig fmt --ast-check` on a hand-written .zon
 # carrying one panicked the compiler (exit 134). A keyword that turns a malformed data file into a
 # crash is the one outcome a compiler must not have, and `fn_proto`'s "types are not available in
-# ZON" arm is the shape to follow -- `z_fn` already lands there, since the parser routes the
+# ZON" arm is the shape to follow -- `zfn` already lands there, since the parser routes the
 # keyword through `fn_proto`.
 #
 # Nothing else notices: the reject suite compiles .zig files, so no case can carry a .zon, and the
@@ -85,9 +85,9 @@ run_fixture() {
 }
 
 run_fixture zon-plain.zon pass
-run_fixture zon-z-call.zon "reject:keyword 'z_call' is not allowed in ZON"
-# `z_fn` rides the shared function-type arm; the wording is upstream's, so the anchor is the part a
-# z_fn-specific arm would have to keep if it replaced the shared one.
+run_fixture zon-z-call.zon "reject:keyword 'zcall' is not allowed in ZON"
+# `zfn` rides the shared function-type arm; the wording is upstream's, so the anchor is the part a
+# zfn-specific arm would have to keep if it replaced the shared one.
 run_fixture zon-z-fn.zon "reject:types are not available in ZON"
 
 if [ "$failures" -ne 0 ]; then

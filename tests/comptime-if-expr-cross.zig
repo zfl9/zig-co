@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // [Crash variant] the `if (comptime true) 42 else 0` expression form (the statement form
 // already crashes -- the expression path control).
 // Expect: 42.
-z_fn job() u32 {
+zfn job() u32 {
     const v = if (comptime true) 42 else 0;
     _ = @yield();
     return v;

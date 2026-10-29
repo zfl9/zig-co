@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // @spawn OOM -- FailingAllocator returns null after a set count -> error.OutOfMemory rejects gracefully
-z_fn worker(v: u32) u32 {
+zfn worker(v: u32) u32 {
     _ = @yield();
     return v;
 }

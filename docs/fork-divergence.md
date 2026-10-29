@@ -38,14 +38,14 @@ git --git-dir=.git-official --work-tree="$PWD" diff 0.15.2 -U8 -- <file>
 `--depth 1` 的克隆会警告 `refs/tags/0.15.2 … is not a commit!` —— 浅 tag 克隆的固定噪音；tag 对象本身
 已取到（`git cat-file -t 0.15.2` ⇒ `tag`），`diff 0.15.2` 可用。
 
-新文件（`src/z_lower.zig`、`lib/std/ztask.zig`）是未跟踪状态，不在 `diff` 里，用 `wc -l` 计。
+新文件（`src/z_lowering.zig`、`lib/std/ztask.zig`）是未跟踪状态，不在 `diff` 里，用 `wc -l` 计。
 
 ## 1. 总账
 
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **40** |
-| 新增文件 | **2**（`src/z_lower.zig` 10,820 行、`lib/std/ztask.zig` 151 行） |
+| 新增文件 | **2**（`src/z_lowering.zig` 10,820 行、`lib/std/ztask.zig` 151 行） |
 | 上游侵入 | **+3,765 / −144** |
 | 新增总量 | 10,820 + 151 + 3,765 = **14,736 行** |
 | `z_lower` 占比 | **73.4%** |
@@ -85,7 +85,7 @@ git --git-dir=.git-official --work-tree="$PWD" diff --numstat 0.15.2 \
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/Sema.zig` | +1,674/−22 | z_fn 的语义分析（最大的一块上游侵入） |
+| `src/Sema.zig` | +1,674/−22 | zfn 的语义分析（最大的一块上游侵入） |
 | `src/Air.zig` | +169/−0 | `z_` tag 族、`hasZTag`、`isZResidueTag` |
 | `src/Zcu.zig` | +130/−0 | `z_drain_ranges`、`z_frame_ty_of`、`ZDrainRange` |
 | `src/InternPool.zig` | +104/−14 | erru 与函数类型的 z 扩展 |

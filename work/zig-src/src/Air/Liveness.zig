@@ -685,7 +685,7 @@ pub fn categorizeOperand(
             if (pl_op.operand == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
             return .none;
         },
-        // z-pass: no body carrying a z tag is analyzed here. `codegen.wantsLiveness` exempts every
+        // z-dialect: no body carrying a z tag is analyzed here. `codegen.wantsLiveness` exempts every
         // such body (`!Air.hasZTag`): the planted `z_label`/`z_br`/`z_cond_br` are the pass's flat
         // label CFG, which this module does not model, and a residue pseudo-instruction only reaches
         // codegen when analysis already failed. Fail loud if the invariant breaks.
@@ -987,7 +987,7 @@ fn analyzeInst(
         => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
 
         .inferred_alloc, .inferred_alloc_comptime => unreachable,
-        // z-pass: no body carrying a z tag is analyzed here. `codegen.wantsLiveness` exempts every
+        // z-dialect: no body carrying a z tag is analyzed here. `codegen.wantsLiveness` exempts every
         // such body (`!Air.hasZTag`): the planted `z_label`/`z_br`/`z_cond_br` are the pass's flat
         // label CFG, which this module does not model, and a residue pseudo-instruction only reaches
         // codegen when analysis already failed. Fail loud if the invariant breaks.

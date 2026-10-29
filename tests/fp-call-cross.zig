@@ -13,7 +13,7 @@ fn dbl(x: u32) u32 {
 fn inc(x: u32) u32 {
     return x + 1;
 }
-z_fn job() u32 {
+zfn job() u32 {
     var fp: F = undefined;
     if (use_dbl) fp = dbl else fp = inc; // The branch is chosen at runtime (a global var prevents folding)
     const f = fp;

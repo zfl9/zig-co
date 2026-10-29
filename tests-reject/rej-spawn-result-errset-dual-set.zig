@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
     pub const Result = error{A}!u32;
     pub const ResumeArg = struct {};
 };
-z_fn worker(comptime N: u32, id: u32) !u32 {
+zfn worker(comptime N: u32, id: u32) !u32 {
     _ = @yield();
     if (N == 0) {
         if (id > 10) return error.A;

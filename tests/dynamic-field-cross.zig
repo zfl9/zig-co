@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Probe: @field(s, "x") dynamic field snapshot read across a suspend.
 // Expect: the normal 6.
 const S = struct { x: u32, y: u32 };
-z_fn job() u32 {
+zfn job() u32 {
     const s: S = .{ .x = 5, .y = 3 };
     const v = @field(s, "x");
     _ = @yield();

@@ -5,23 +5,23 @@ pub const ZTaskContext = struct {
 };
 // Mixed suspends inside a block: if + loop + switch combined (computed goto supports it naturally,
 // no restriction)
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker(x: u32) u32 {
+zfn worker(x: u32) u32 {
     var acc: u32 = 0;
     if (x > 0) {
-        acc += z_call leaf(1); // suspend 1 (z_call inside if)
+        acc += zcall leaf(1); // suspend 1 (zcall inside if)
         var i: u32 = 0;
         while (i < 2) : (i += 1) {
-            _ = z_call yield_leaf(); // suspends 2, 3 (the yield leaf inside the loop)
+            _ = zcall yield_leaf(); // suspends 2, 3 (the yield leaf inside the loop)
             acc += i;
         }
         switch (acc) {

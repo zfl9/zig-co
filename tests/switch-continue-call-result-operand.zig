@@ -11,7 +11,7 @@ var picks: u32 = 0;
 
 // The leaf whose result becomes the new switch operand: it suspends before answering, so the
 // operand is a call result crossing a suspension.
-z_fn pick(x: u32) State {
+zfn pick(x: u32) State {
     picks += 1;
     _ = @yield();
     return @enumFromInt(x);
@@ -19,10 +19,10 @@ z_fn pick(x: u32) State {
 
 // The dispatch operand is that call site's result: the case hands the switch whatever the child
 // returned, which is what ends the loop.
-z_fn machine() State {
+zfn machine() State {
     sw: switch (@as(State, .start)) {
         .start => {
-            continue :sw (z_call pick(1));
+            continue :sw (zcall pick(1));
         },
         .done => {},
     }

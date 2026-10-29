@@ -1,4 +1,4 @@
-// T3c2 nested compositor pure forwarding: outer z_call inner z_call leaf (no ordinary statements).
+// T3c2 nested compositor pure forwarding: outer zcall inner zcall leaf (no ordinary statements).
 // Observable: the leaf yields twice; three main resumes sink and float level by level.
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
@@ -9,19 +9,19 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-z_fn leaf() void {
+zfn leaf() void {
     g = 1;
     _ = @yield();
     g = 3;
     _ = @yield();
 }
 
-z_fn inner() void {
-    z_call leaf();
+zfn inner() void {
+    zcall leaf();
 }
 
-z_fn outer() void {
-    z_call inner();
+zfn outer() void {
+    zcall inner();
 }
 
 pub fn main() !void {

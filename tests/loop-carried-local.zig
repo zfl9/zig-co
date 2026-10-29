@@ -30,7 +30,7 @@ pub const ZTaskContext = struct {
 
 const Mode = enum { a, b };
 
-z_fn spinner(id: u32) u32 {
+zfn spinner(id: u32) u32 {
     var mode: Mode = .a;
     var sum: u32 = 0;
     var round: u32 = 0;
@@ -45,7 +45,7 @@ z_fn spinner(id: u32) u32 {
     return sum + id;
 }
 
-z_fn guarded(id: u32) u32 {
+zfn guarded(id: u32) u32 {
     var x: u32 = 11;
     var sum: u32 = 0;
     var round: u32 = 0;
@@ -59,7 +59,7 @@ z_fn guarded(id: u32) u32 {
     return sum + id;
 }
 
-z_fn nested(id: u32) u32 {
+zfn nested(id: u32) u32 {
     var flag: u32 = 0;
     flag = 3;
     var sum: u32 = 0;
@@ -74,7 +74,7 @@ z_fn nested(id: u32) u32 {
     return sum + id;
 }
 
-z_fn twin(id: u32, seed: u32) u32 {
+zfn twin(id: u32, seed: u32) u32 {
     var held: u32 = seed;
     // A second write keeps the local a real allocation: a variable with a single write is folded into
     // a value, and then no slot exists for a suspension to invalidate. The condition never holds for

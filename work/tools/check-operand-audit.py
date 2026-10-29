@@ -26,7 +26,7 @@ Blind spots, by construction:
     index, which is not an operand list. The fork's `z_label`/`z_br` join them for the same reason
     (they print `id=N` and hold no value operand);
   * the z tags are not exempt, but the audit site decides what it can see: it runs at the end of a
-    body's emission, so the pseudo-instructions that expand (`z_call`, `z_spawn`, `z_resume`,
+    body's emission, so the pseudo-instructions that expand (`zcall`, `z_spawn`, `z_resume`,
     `z_cancel`) are gone by then and what remains is the residue the pass writes. Of that class
     `z_cond_br` holds a value operand and is covered -- measured: 21 renderings over the pins, no
     disagreement -- while `z_yield` renders `@void_value` and the label class prints ids. The

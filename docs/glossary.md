@@ -1,6 +1,6 @@
-# z_lower 术语表（Glossary）
+# z-dialect 术语表（Glossary）
 
-> 服务对象：`work/zig-src/src/z_lower.zig`（z-pass lowering pass）。
+> 服务对象：`work/zig-src/src/z_lowering.zig`（z-dialect lowering pass）。
 > 用途：把散落在代码注释里的架构词汇集中定义——新人读代码遇到词先查此表，
 > 不靠 grep 反推。条目 = 术语 → 一句话定义 → 代码锚点（函数名 / 当前行号）。
 > 更新纪律：改代码时若动了表中概念，顺手更新本表（与 AGENTS.md §6 的自查项同列）。
@@ -9,7 +9,7 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| leaf / comp | z_fn 体的两种**语义**形（leaf 只含 `@yield`，comp 只含 `z_call`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 z_fn lowering 路吃下全部形状 | `FnLoweringRecord.is_lowered` |
+| leaf / comp | zfn 体的两种**语义**形（leaf 只含 `@yield`，comp 只含 `zcall`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 zfn lowering 路吃下全部形状 | `FnLoweringRecord.is_lowered` |
 | drive | 相一（展开）：resume/cancel 合成（actor 驱动帧） | `emitDriveSequence` / `expandDrive` |
 | spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 
@@ -17,16 +17,16 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| pseudo-instruction（伪指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象：待展开的五个（`z_yield`/`z_call`/`z_resume`/`z_cancel`/`z_spawn`）；`z_task`/`z_task_ty` 是值形成员、由后端自降。未被展开的即残留（residue）。不是汇编伪操作 | `wantPseudoTag` / `Air.hasZTag` |
+| pseudo-instruction（伪指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象：待展开的五个（`z_yield`/`zcall`/`z_resume`/`z_cancel`/`z_spawn`）；`z_task`/`z_task_ty` 是值形成员、由后端自降。未被展开的即残留（residue）。不是汇编伪操作 | `wantPseudoTag` / `Air.hasZTag` |
 | survey | 对 Sema 原始体的递归体树扫描（纯读）：输出 body 归属 + 挂起点表 + 段号 | `Survey` |
 | segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal），与 resume id 同源 | `Survey` |
 | body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录；种类统一为 `BodyKind`） | `Survey.BodyInfo` / `BodyKind` |
-| suspend point | z_yield/z_call 挂起点（跨它 def→use 需 spill 或经帧） | `Survey.YieldSite` |
-| call site（调用点） | 识别期 `z_call` 记录（`CallSite`）：callee/args/param_tys/child frame；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
+| suspend point | z_yield/zcall 挂起点（跨它 def→use 需 spill 或经帧） | `Survey.YieldSite` |
+| call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/args/param_tys/child frame；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
 | call result 投递阶梯（三档） | 调用结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`call_result_slot`，跨挂起必须） | `deliveryPtr` / `pseudoReadsStayInRun` |
 | 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`value_container_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`value_container_slot`，跨挂起） | `valueContainerStaysOnStack` / `brNamesContainerLive` |
 | yield 结果槽阶梯（两档） | `@yield` 恢复值走同一阶梯：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **帧槽**（`yield_slot`，跨挂起 ⇒ 重入臂在续点复制进槽）。判据同调用结果/容器（`pseudoReadsStayInRun`）；**复制只有帧档需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldRejoin` / `pseudoReadsStayInRun` |
-| site | 识别期静态记录：`CallSite`（`z_call`）/ `YieldSite` / `SpawnSite` | `CallSite` 族 |
+| site | 识别期静态记录：`CallSite`（`zcall`）/ `YieldSite` / `SpawnSite` | `CallSite` 族 |
 | twin tails | yield/done 双尾（ret.yielded / ret.done 出口对） | `checkLowered` 附近 |
 | ZTaskContext | 源语声明钩子（root 里声明）：**只声明类型**（`Result`/`ResumeArg`）+ 运行时载荷字段，无行为；结构体本体内联进 `Task.ctx` | `Sema.getZTaskInfo` |
 | 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `z_task_field_*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
@@ -38,7 +38,7 @@
 |---|---|---|
 | frame | actor 帧（尾随 Task 头之后的元组）；槽区 = pc + params/body_slots/spills/child（组序 = `FrameLayout` 的 rank） | `FrameLayout` / `z_frame_ty_of` |
 | slot | 帧/栈/任务载荷中的存储单元（字段或编号）；AIR 操作数字段、实参列表元素、输出参数不叫 slot | `FrameLayout.appendSlot` / `*_slot` |
-| prologue | 帧头派生：casted（bitcast 帧指针）/pc_ptr/base/param loads/result | z_fn 体装配头 |
+| prologue | 帧头派生：casted（bitcast 帧指针）/pc_ptr/base/param loads/result | zfn 体装配头 |
 | spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 恢复点结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpill` / `spillAnalyze` |
 | resume_id | 恢复点编号 = survey 序 + 1；存 pc、作跳转目标 | `plan.cont_label` |
 | entry | 首入口：pc=0 经 dispatch 直达的第一个恢复点 | `emitEntryDispatch` |
@@ -83,7 +83,7 @@
 | deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |
 | PseudoLoc / splice | 定位伪指令所在 body 并原位改写（写回整 body） | `locatePseudoBody` / `spliceAtLoc` |
 | RefWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefWalker` |
-| hidden args | z_call 前的隐藏实参区（`z_hidden_param_count`） | `appendChildCall` |
+| hidden args | zcall 前的隐藏实参区（`z_hidden_param_count`） | `appendChildCall` |
 | shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `Survey`；论证与四实现对照见 `docs/discussions/2026-09-14-uniform-lowering-study.md` |
 
 ## 历史代号（已退役，不再解码）

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Probe: one outer arm def read past TWO sibling containers, each holding its own suspend.
 // Each container needs its own store (the def precedes both) and its own continuation load.
 // Expect 10.
-z_fn probe(src: *const [4]u32, a: u32, b: u32, c: u32) u32 {
+zfn probe(src: *const [4]u32, a: u32, b: u32, c: u32) u32 {
     var sum: u32 = 0;
     if (a == 1) {
         const x = src[0];

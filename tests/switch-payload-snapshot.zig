@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 };
 const U = union(enum) { a: u32, b: u32 };
 
-z_fn job() u32 {
+zfn job() u32 {
     var u = U{ .a = 5 };
     var v: u32 = 0;
     switch (u) {

@@ -3,11 +3,11 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// A generic z_fn returning the generic T -- poison at declaration time, re-evaluated in synth_block
+// A generic zfn returning the generic T -- poison at declaration time, re-evaluated in synth_block
 // at instantiation time
-// Coverage: a single @spawn instantiation of z_fn gen(comptime T, v:T) T (it crashed with
+// Coverage: a single @spawn instantiation of zfn gen(comptime T, v:T) T (it crashed with
 // generic_poison before the fix)
-z_fn gen(comptime T: type, v: T) T {
+zfn gen(comptime T: type, v: T) T {
     _ = @yield();
     return v;
 }

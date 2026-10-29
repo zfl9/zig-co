@@ -3,26 +3,26 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Boundary: z_call inside an if branch (one suspending subtask per branch)
-z_fn leaf(v: u32) u32 {
+// Boundary: zcall inside an if branch (one suspending subtask per branch)
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 10;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker(flag: bool) u32 {
+zfn worker(flag: bool) u32 {
     if (flag) {
-        const a = z_call leaf(1);
-        _ = z_call yield_leaf();
+        const a = zcall leaf(1);
+        _ = zcall yield_leaf();
         return a;
     } else {
-        const b = z_call leaf(2);
-        _ = z_call yield_leaf();
-        _ = z_call yield_leaf();
+        const b = zcall leaf(2);
+        _ = zcall yield_leaf();
+        _ = zcall yield_leaf();
         return b;
     }
 }

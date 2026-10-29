@@ -74,7 +74,7 @@
 
 using namespace llvm;
 
-// z-pass: the LLVM verifier stays on (the replacement gate after liveness removal; this flag
+// z-dialect: the LLVM verifier stays on (the replacement gate after liveness removal; this flag
 // gates only two VerifierPass sites file-wide, with no other assertion overhead).
 static const bool assertions_on = true;
 

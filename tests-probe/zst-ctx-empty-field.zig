@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
     payload: Empty = .{},
 };
 
-z_fn actor() u32 {
+zfn actor() u32 {
     _ = @yield();
     _ = @task().ctx.payload;
     return 1;

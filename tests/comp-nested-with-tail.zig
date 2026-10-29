@@ -1,4 +1,4 @@
-// Nested compositor with tail code: outer z_call inner(comp) z_call leaf; inner/outer each have
+// Nested compositor with tail code: outer zcall inner(comp) zcall leaf; inner/outer each have
 // tail code g=5/6.
 // Observable: the leaf yields twice; three main resumes sink and float level by level, with global
 // g tracing segment order.
@@ -11,20 +11,20 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-z_fn leaf() void {
+zfn leaf() void {
     g = 1;
     _ = @yield();
     g = 3;
     _ = @yield();
 }
 
-z_fn inner() void {
-    z_call leaf();
+zfn inner() void {
+    zcall leaf();
     g = 5;
 }
 
-z_fn outer() void {
-    z_call inner();
+zfn outer() void {
+    zcall inner();
     g = 6;
 }
 

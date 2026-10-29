@@ -1,4 +1,4 @@
-// A pointer deref bound to a const inside a z_fn across a suspend (`const v = p.*` with p from
+// A pointer deref bound to a const inside a zfn across a suspend (`const v = p.*` with p from
 // @ptrCast). The chain descent must tell a first-order load (slot read) apart from a second-order
 // load (deref of a value): the const-binding path descends one childType level
 // instead of taking the root slot type as the value's type (the old symptom was "expected '*u8',
@@ -11,10 +11,10 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 0x1234;
     const p: *u8 = @as(*u8, @ptrCast(&x));
-    // A z_fn body needs a z element; the pseudo-instruction also makes this a cross-suspend const binding,
+    // A zfn body needs a z element; the pseudo-instruction also makes this a cross-suspend const binding,
     // which is the shape the case is about.
     _ = @yield();
     const v = p.*;

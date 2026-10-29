@@ -1,18 +1,18 @@
-// A single anytype-f64 z_call whose result feeds @intFromFloat.
-// Coverage: float-to-int conversion of a cross-segment z_call result
+// A single anytype-f64 zcall whose result feeds @intFromFloat.
+// Coverage: float-to-int conversion of a cross-segment zcall result
 // (zCompScalarDataOk admits the int_from_float family at the segment data gate).
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn f(val: anytype) @TypeOf(val) {
+zfn f(val: anytype) @TypeOf(val) {
     _ = @yield();
     return val;
 }
 // Single f64 call + intFromFloat combine (minimal f64-axis repro).
-z_fn root() u32 {
-    const b = z_call f(@as(f64, 2.5));
+zfn root() u32 {
+    const b = zcall f(@as(f64, 2.5));
     return @as(u32, @intFromFloat(b));
 }
 pub fn main() !void {

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // @volatileCast pointer deref across a suspend.
 // Expect: 10 (5+5; the volatile read should re-read the frame slot after the suspend).
 
-z_fn job() u32 {
+zfn job() u32 {
     var x: u32 = 5;
     const p: *volatile u32 = @as(*volatile u32, @volatileCast(&x));
     _ = @yield();

@@ -14,17 +14,17 @@ names the one right tool per need.
 | `check-reject-annotations.sh` | every `// error:` annotation of a `tests-reject/` case matches the first error the case actually gets | `run-reject.sh` |
 | `check-pseudo-residue.sh` | the pass never hands a residual pseudo-instruction to the backend | `run-reject.sh` |
 | `check-guard-coverage.sh` | every decline guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason | `run-reject.sh` |
-| `check-zon-z-keywords.sh` | the ZON reader refuses `z_call`/`z_fn` with a message, never a panic (positive control included) | `run-reject.sh` |
+| `check-zon-z-keywords.sh` | the ZON reader refuses `zcall`/`zfn` with a message, never a panic (positive control included) | `run-reject.sh` |
 | `check-duplicate-diagnostics.sh` | no reject log prints the same error line twice (one mistake, one diagnostic) | `run-reject.sh` |
 | `check-ir-verifier.sh` | the LLVM verifier stays in the pipeline: `assertions_on` reads `true`, sits outside every `#if`, and gates both `VerifierPass()` sites | `run-reject.sh` |
 | `check-build-config.sh` | the build-system stance holds: the mismatched `-Ddev=llvm_only -Denable-llvm=false` pair is rejected by name, `build/stage3.args` pins `llvm_only`, and `CMakeLists.txt` still declares that setting | `run-reject.sh` |
 | `check-build-summary-default.sh` | the fork's `zig build` default holds: a successful plain build prints `Build Summary`, `--summary failures`/`none` stay silent, and `--help` no longer calls `failures` the default | `run-reject.sh` |
 | `check-c-opt-flags.sh` | the C/C++ level mapping holds: every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), and module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0` | `run-reject.sh` |
-| `check-section-map.sh` | the navigation map at the top of `z_lower.zig` lists exactly the section banners, in order, with no duplicate or empty section | `run-reject.sh` |
-| `audit-borrows.py` | value borrows in `z_lower.zig` do not outlive their storage (borrowed slices, views read after an append) | `run-reject.sh` |
+| `check-section-map.sh` | the navigation map at the top of `z_lowering.zig` lists exactly the section banners, in order, with no duplicate or empty section | `run-reject.sh` |
+| `audit-borrows.py` | value borrows in `z_lowering.zig` do not outlive their storage (borrowed slices, views read after an append) | `run-reject.sh` |
 | `check-zir-data-lockstep.py` | `Zir.Inst.Data` and `Data.FieldEnum` stay in lockstep (the ZIR cache safety tag) | `run-reject.sh` |
 | `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it | `run-reject.sh` |
-| `check-walk-lockstep.py` | the operand walk in `z_lower.zig` visits what upstream liveness calls visible, and abstains by name where it does not | `run-reject.sh` |
+| `check-walk-lockstep.py` | the operand walk in `z_lowering.zig` visits what upstream liveness calls visible, and abstains by name where it does not | `run-reject.sh` |
 | `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case | `run-reject.sh` |
 | `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself | `run-reject.sh` |
 | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why | `run-reject.sh` |
@@ -88,10 +88,10 @@ so the number can be re-derived instead of taken on faith.
 | `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth, and the `isLive` dead-method read |
 | `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region |
 | `zlower-smell-census.py` | `[file] [--top N] [--min-jaccard F] [--width N]` | maintainability smells in one pass: size, arity, brace depth, line width, missing `///`, escape-hatch counts, token-gram duplication |
-| `census-mixed-zfn.py` | `<dir>` | what sits inside mixed z_fn bodies |
+| `census-mixed-zfn.py` | `<dir>` | what sits inside mixed zfn bodies |
 | `zcu-table-census.py` | `[--src work/zig-src/src] [--tsv]` | the writer/reader/lock matrix behind the z tables' doc comments, and the precondition none of them stated |
 | `gate-teeth-sweep.sh` | no arguments; needs `./zig` and, for the two log gates, a prior `./work/run-reject.sh` | each gate's red path: one doctored input per gate, asserted on exit code and wording, then reverted |
-| `check-air-view-liveness.py` | `[file]` (default `z_lower.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, cheap enough to become a gate |
+| `check-air-view-liveness.py` | `[file]` (default `z_lowering.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, cheap enough to become a gate |
 | `check-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
 | `rename-identifiers.py` | `--file F --map old=new[,old=new...] [--scope-lines START:END] [--allow-merge]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames with word boundaries and a round-trip proof per file, plus a repository sweep that fails on any survivor; a line scope renames one binding without touching a same-named binding elsewhere; a merge folds several spellings of one concept into an existing name, proved by canonical form and occurrence accounting |
 | `rewrite-dispatch-to-switch.py` | stdin/stdout over pre-optimization IR | the indirect-branch versus switch-dispatch measurement |

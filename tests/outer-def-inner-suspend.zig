@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // Structurally the outer def dominates the inner arm, so LLVM accepts it; but the resume road
 // jumps straight into the inner arm and never re-runs the outer container, so the value must
 // come from the frame. Expect 10.
-z_fn probe(src: *const [3]u32, flag: u32, flag2: u32) u32 {
+zfn probe(src: *const [3]u32, flag: u32, flag2: u32) u32 {
     var sum: u32 = 0;
     if (flag == 1) {
         const x = src[0]; // runtime load: a real SSA def inside the outer arm

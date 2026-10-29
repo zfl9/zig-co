@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Dynamic index snapshot read across a suspend: arr[i] snapshots 7, writes arr[i]=9, and a fresh
 // read after the suspend yields 9;
 // expect 7009 (v=7 snapshot *1000 + fresh 9).
-z_fn job() u32 {
+zfn job() u32 {
     var arr = [_]u32{ 5, 6, 7, 8 };
     const i: u32 = 2;
     const v = arr[i];

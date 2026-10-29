@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
 };
 
-z_fn count() u32 {
+zfn count() u32 {
     const first = @yield();
     @task().ctx.counter += first;
     const second = @yield();

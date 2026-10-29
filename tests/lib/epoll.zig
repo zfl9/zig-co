@@ -1,7 +1,7 @@
 // tests/lib/epoll.zig -- a mock epoll event-loop scheduler (test library).
 //
 // Mirrors a real epoll event loop:
-//   1. One z_fn task (handler) per connection, suspending once per stage (read -> process -> write).
+//   1. One zfn task (handler) per connection, suspending once per stage (read -> process -> write).
 //   2. The ready table (ReadySpec) = the kernel event arrival schedule (which round each fd fires on).
 //   3. pollTasks() = epoll_wait + dispatch: scan the ready table each round,
 //      and @resume every "ready but incomplete" connection (advancing its handler one stage).

@@ -11,22 +11,22 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leafV(v: u32) u32 {
+zfn leafV(v: u32) u32 {
     g += v;
     _ = @yield();
     return g + 100;
 }
-z_fn leafW() void {
+zfn leafW() void {
     g += 1000;
     _ = @yield();
 }
-z_fn compA() u32 {
-    const a = z_call leafV(1);
+zfn compA() u32 {
+    const a = zcall leafV(1);
     return a + 41;
 }
-z_fn compB() u32 {
-    const a = z_call leafV(1);
-    z_call leafW();
+zfn compB() u32 {
+    const a = zcall leafV(1);
+    zcall leafW();
     return a + g;
 }
 pub fn main() !void {

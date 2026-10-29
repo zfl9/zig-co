@@ -1,4 +1,4 @@
-// Real scenario: fan-in aggregation -- 3 parallel workers (each with a z_call subtask) driven interleaved;
+// Real scenario: fan-in aggregation -- 3 parallel workers (each with a zcall subtask) driven interleaved;
 // after all finish, main aggregates the sum (simulating aggregating parallel request results).
 const std = @import("std");
 
@@ -7,21 +7,21 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn fetch(id: u32) u32 {
+zfn fetch(id: u32) u32 {
     _ = @yield();
     return (id + 1) * 10;
 }
 
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker(id: u32) u32 {
-    const a = z_call fetch(id);
-    _ = z_call yield_leaf();
-    const b = z_call fetch(id + 10);
+zfn worker(id: u32) u32 {
+    const a = zcall fetch(id);
+    _ = zcall yield_leaf();
+    const b = zcall fetch(id + 10);
     return a + b;
 }
 

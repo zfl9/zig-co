@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Stress: a large frame -- 30 explicit-type locals interleaved with @yield, all surviving across
 // suspends in frame slots.
 // Expect result = sum(2..31) = 495 (every var is force-mutated by +1).
-z_fn big_frame() u32 {
+zfn big_frame() u32 {
     var l0: u32 = 1;
     var l1: u32 = 2;
     var l2: u32 = 3;

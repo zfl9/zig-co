@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 fn use_ptr(p: *u32) u32 {
     return p.*;
 }
-z_fn worker() u32 {
+zfn worker() u32 {
     var i: u32 = 10;
     _ = @yield();
     return use_ptr(&i) + i; // Segment 1: &i passed as an argument plus a frame-slot read of i

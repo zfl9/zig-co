@@ -6,14 +6,14 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-z_fn transient(seed: u32) u32 {
+zfn transient(seed: u32) u32 {
     var buf: [1024]u8 = undefined;
     buf[0] = @intCast(seed);
     const v = buf[0];
     _ = @yield();
     return v;
 }
-z_fn crossing(seed: u32) u32 {
+zfn crossing(seed: u32) u32 {
     var buf: [1024]u8 = undefined;
     buf[0] = @intCast(seed);
     _ = @yield();

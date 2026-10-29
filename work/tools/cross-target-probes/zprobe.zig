@@ -11,7 +11,7 @@ fn sum_plain(a: u32, b: u32) u32 {
     return a * 3 + b;
 }
 
-z_fn worker(limit: u32) u32 {
+zfn worker(limit: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 0;
     while (i < limit) : (i += 1) {

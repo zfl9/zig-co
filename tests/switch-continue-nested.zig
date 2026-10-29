@@ -9,7 +9,7 @@ const State = enum { a, b, done };
 
 // Two loop switches in one body: the inner one's cases re-dispatch the inner switch and then hand
 // control to the outer one, so each switch needs its own head label and operand slot.
-z_fn machine(n: u32) u32 {
+zfn machine(n: u32) u32 {
     var acc: u32 = n;
     outer: switch (@as(State, .a)) {
         .a => {

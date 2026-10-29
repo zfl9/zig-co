@@ -1523,17 +1523,17 @@ pub const Object = struct {
             .prev_dbg_column = 0,
             .err_ret_trace = err_ret_trace,
             .disable_intrinsics = disable_intrinsics,
-            .is_z_fn = fn_info.is_z_fn,
+            .is_zfn = fn_info.is_zfn,
         };
         defer fg.deinit();
         deinit_wip = false;
 
-        // z-pass plant-label: actor pre-scan counts only total AIR `.arg` (leading user
+        // z-dialect plant-label: actor pre-scan counts only total AIR `.arg` (leading user
         // arg discrimination). Label BBs are all built lazily (getZLabelBlock on demand):
         // a label may be reached after the jump that names it, so the pre-built position
         // convention (first block = entry, following in order = chunk) does not hold;
         // deleted with the old road.
-        if (fn_info.is_z_fn) {
+        if (fn_info.is_zfn) {
             const all_tags = air.instructions.items(.tag);
             var n_args: u32 = 0;
             for (all_tags) |tag| {
@@ -2642,9 +2642,9 @@ pub const Object = struct {
                     debug_param_types.appendAssumeCapacity(try o.lowerDebugType(pt, .fromInterned(.ptr_usize_type)));
                 }
 
-                // z-pass: actors lower only the trailing (task,frame,result), matching the
+                // z-dialect: actors lower only the trailing (task,frame,result), matching the
                 // prototype.
-                const z_start = Type.zActorAbiHiddenStart(fn_info.is_z_fn, fn_info.param_types.len);
+                const z_start = Type.zActorAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
                 for (z_start..fn_info.param_types.len) |i| {
                     const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[i]);
                     if (!param_ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
@@ -4743,14 +4743,14 @@ pub const FuncGen = struct {
     args: []const Builder.Value,
     arg_index: u32,
     arg_inline_index: u32,
-    /// z-pass: actor functions (FuncType.is_z_fn). Prototypes/args hold only the trailing
+    /// z-dialect: actor functions (FuncType.is_zfn). Prototypes/args hold only the trailing
     /// (task,frame,result); leading user args still exist in AIR, lowering gives undef.
-    is_z_fn: bool = false,
-    /// Total AIR `.arg` count (is_z_fn pre-scan; leading user arg discrimination).
+    is_zfn: bool = false,
+    /// Total AIR `.arg` count (is_zfn pre-scan; leading user arg discrimination).
     z_total_args: u32 = 0,
     /// Consumed AIR `.arg` ordinals (including skipped user args).
     z_arg_ordinal: u32 = 0,
-    /// z-pass plant-label: label id -> LLVM BB (lazily built; `z_br`/`z_cond_br` targets).
+    /// z-dialect plant-label: label id -> LLVM BB (lazily built; `z_br`/`z_cond_br` targets).
     /// Keyed by id, not inst: the same R label may be deep-cloned into many copies; id is
     /// the logical label identity, inst only one occurrence. Upstream counterpart: master
     /// `z_label_blocks`).
@@ -4849,7 +4849,7 @@ pub const FuncGen = struct {
         return self.ng.todo(format, args);
     }
 
-    /// Backstop for z-pass residue: a pseudo-instruction the pass never expanded reached codegen. This
+    /// Backstop for z-dialect residue: a pseudo-instruction the pass never expanded reached codegen. This
     /// is not an unimplemented feature (hence not `todo`), and not an unreachable either: the pass
     /// owns error reporting, and this arm exists only to name the pseudo-instruction and stop a
     /// miscompile.
@@ -4934,9 +4934,9 @@ pub const FuncGen = struct {
         for (body, 0..) |inst, i| {
             if (fgIsUnused(self, inst) and !self.air.mustLower(inst, ip)) continue;
 
-            // z-pass backstop: a residue pseudo-instruction here means z_lower never expanded it. Report
+            // z-dialect backstop: a residue pseudo-instruction here means z_lower never expanded it. Report
             // it as a plain error (not `todo`: this is not an unimplemented feature, and not an
-            // unreachable either). z_call must never lower as an ordinary call (actor ABI
+            // unreachable either). zcall must never lower as an ordinary call (actor ABI
             // inconsistent). The usual cause is an earlier error: the pass skips a
             // pseudo-instruction it cannot fit, and the skip reason is logged under
             // --debug-log z_lower. The set is `Air.isZResidueTag`; the arm inside the switch below
@@ -5176,7 +5176,7 @@ pub const FuncGen = struct {
                 // Instructions that are known to always be `noreturn` based on their tag.
                 .br              => return self.airBr(inst),
                 .repeat          => return self.airRepeat(inst),
-                // z-pass: one of the three no-return arms that skip `zTerminatorFollowedByLabel`,
+                // z-dialect: one of the three no-return arms that skip `zTerminatorFollowedByLabel`,
                 // the other two being `br` and `repeat` (the pass rewrites those into `z_br`, so
                 // their arms only reach a plain or a declined body). This tag is not rewritten: a
                 // loop-switch `switch_dispatch` becomes a `z_cond_br` chain plus a `z_br` back to its
@@ -5186,7 +5186,7 @@ pub const FuncGen = struct {
                 .switch_dispatch => return self.airSwitchDispatch(inst),
                 .cond_br         => {
                     try self.airCondBr(inst);
-                    // z-pass: same criterion as ret - when both arms end with a
+                    // z-dialect: same criterion as ret - when both arms end with a
                     // terminator there is no convergence block; following z_labels in the
                     // same body only cut blocks (the cursor already rests at a terminated
                     // arm tail, so airZLabel is safe); with followers, continue guards
@@ -5210,7 +5210,7 @@ pub const FuncGen = struct {
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
-                // z-pass plant-label: a terminator inside a plant body may be followed by a
+                // z-dialect plant-label: a terminator inside a plant body may be followed by a
                 // same-body z_label, which must continue (an upstream-style return would
                 // exit genBody skipping everything, leaving the follower label blocks empty
                 // -> broken module). With no followers, return (the block is already
@@ -5241,7 +5241,7 @@ pub const FuncGen = struct {
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
-                // z-pass plant: a divergent tail (`@panic` / `unreachable` / `@trap`) can
+                // z-dialect plant: a divergent tail (`@panic` / `unreachable` / `@trap`) can
                 // close the user's body while the unified exit tail (z_label + ret) still
                 // follows it in the same body, so followers must continue. Upstream returned
                 // here, which left every follower z_label block unterminated (broken module).
@@ -5268,10 +5268,10 @@ pub const FuncGen = struct {
                     if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
                     break :res res;
                 },
-                // z-pass plant-label: z_label pure labeling (cuts blocks, no value, via
+                // z-dialect plant-label: z_label pure labeling (cuts blocks, no value, via
                 // airZLabel).
                 .z_label          => { try self.airZLabel(inst); continue; },
-                // z-pass: the residues were reported before the switch, so reaching this arm would take
+                // z-dialect: the residues were reported before the switch, so reaching this arm would take
                 // a tag that `Air.isZResidueTag` stopped naming; it exists to keep the switch
                 // exhaustive over `Air.Inst.Tag`.
                 .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task =>
@@ -6152,7 +6152,7 @@ pub const FuncGen = struct {
         _ = try self.wip.br(block.parent_bb);
     }
 
-    /// z-pass plant-label: id -> LLVM BB lazily built (isomorphic with master
+    /// z-dialect plant-label: id -> LLVM BB lazily built (isomorphic with master
     /// `getZLabelBlock`): the flat body is emitted in walk order, so a jump may name its
     /// target before the label that opens it has been reached. The block is created on
     /// first mention and filled when its label is reached.
@@ -6163,11 +6163,11 @@ pub const FuncGen = struct {
         return bb;
     }
 
-    /// z-pass terminator contract, enforced for z_fn bodies alone. Upstream returns the moment a
+    /// z-dialect terminator contract, enforced for zfn bodies alone. Upstream returns the moment a
     /// terminator is emitted; the pass lays its own work down behind `z_label` blocks, so a
-    /// terminator in a z_fn body may be followed by a same-body `z_label` and `genBody` must
+    /// terminator in a zfn body may be followed by a same-body `z_label` and `genBody` must
     /// continue past it. A plain function never receives that layout, so it keeps upstream's silent
-    /// stop and is not inspected at all; inside a z_fn, any other follower is a lowering bug and
+    /// stop and is not inspected at all; inside a zfn, any other follower is a lowering bug and
     /// aborts the build rather than dropping the instructions behind it (a dropped label would
     /// otherwise surface only as an unterminated basic block).
     ///
@@ -6184,7 +6184,7 @@ pub const FuncGen = struct {
         body: []const Air.Inst.Index,
         i: usize,
     ) bool {
-        if (!self.is_z_fn) return false;
+        if (!self.is_zfn) return false;
         if (i + 1 >= body.len) return false;
         const follower = tags[@intFromEnum(body[i + 1])];
         if (follower == .z_label) return true;
@@ -6203,7 +6203,7 @@ pub const FuncGen = struct {
         return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
     }
 
-    /// z-pass: `z_label(id)` lowering. Pure labeling: on a fall-through block, branch
+    /// z-dialect: `z_label(id)` lowering. Pure labeling: on a fall-through block, branch
     /// into the label block; the following instructions land in the new block. On an
     /// already-terminated block, only move the cursor (the label marks the target the
     /// preceding static jump names, so no extra branch is emitted). No idempotence
@@ -6219,7 +6219,7 @@ pub const FuncGen = struct {
         self.wip.cursor = .{ .block = bb };
     }
 
-    /// z-pass: `z_br(id)` lowering = static direct jump (`br label[id]`; every
+    /// z-dialect: `z_br(id)` lowering = static direct jump (`br label[id]`; every
     /// statically known target takes this, the entry dispatch being the only dynamic jump
     /// and a `switch_br`). Edge bookkeeping same as any branch into a label block.
     fn airZBr(self: *FuncGen, inst: Air.Inst.Index) !void {
@@ -6230,7 +6230,7 @@ pub const FuncGen = struct {
         _ = try self.wip.br(bb);
     }
 
-    /// z-pass: `z_cond_br(cond, then_label, else_label)` lowering = static conditional jump
+    /// z-dialect: `z_cond_br(cond, then_label, else_label)` lowering = static conditional jump
     /// (`brCond(cond, label[then], label[else])`; weights none, hints have nowhere to live).
     fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
@@ -8251,7 +8251,7 @@ pub const FuncGen = struct {
         const field_alignment = struct_ty.fieldAlignment(field_index, zcu);
         const field_ty = struct_ty.fieldType(field_index, zcu);
         if (self.err_ret_trace == .none) {
-            // z-pass deliveness: this function owns no trace, so the index being saved has no
+            // z-dialect deliveness: this function owns no trace, so the index being saved has no
             // reader -- `@errorReturnTrace()` is null here, and the field this instruction names
             // belongs to the trace that does not exist. Zero is therefore a dead value: no
             // instruction downstream can observe a difference.
@@ -8350,7 +8350,7 @@ pub const FuncGen = struct {
         const error_offset = try errUnionErrorOffset(payload_ty, pt);
         if (isByRef(err_un_ty, zcu)) {
             // Writing straight into the caller's sret slot works only when the ABI hands us
-            // one. When the AIR return type is by-ref while the LLVM ABI is not (a z_fn body
+            // one. When the AIR return type is by-ref while the LLVM ABI is not (a zfn body
             // whose lowering declined keeps its user error union while the function itself
             // returns ActorRet), there is no slot to write: fall back to a local alloca so
             // the value reaches `ret` as an ordinary operand.
@@ -8394,7 +8394,7 @@ pub const FuncGen = struct {
         const error_offset = try errUnionErrorOffset(payload_ty, pt);
         if (isByRef(err_un_ty, zcu)) {
             // See airWrapErrUnionPayload: the direct-return road needs an sret slot, and a
-            // by-ref AIR return type does not guarantee one (z_fn bodies that lowering
+            // by-ref AIR return type does not guarantee one (zfn bodies that lowering
             // declined carry their user error union under an ActorRet ABI).
             const directReturn = self.isNextRet(body_tail) and self.ret_ptr != .none;
             const result_ptr = if (directReturn)
@@ -9831,15 +9831,15 @@ pub const FuncGen = struct {
         const o = self.ng.object;
         const pt = self.ng.pt;
         const zcu = pt.zcu;
-        // z-pass: actor leading user args have no LLVM params (the prototype already
+        // z-dialect: actor leading user args have no LLVM params (the prototype already
         // narrowed); give undef (z_lower already rewrote their uses into frame loads, no
         // uses here; Liveness would tombstone; mustLower(.arg)=true so it still reaches
         // here, must handle explicitly).
         // A z function always hides three leading params (AstGen appends them and an extern
-        // z_fn is rejected in the frontend), so the boundary cannot underflow; the helper
+        // zfn is rejected in the frontend), so the boundary cannot underflow; the helper
         // asserts that where it is relied on, and 0 for an ordinary function keeps every
         // ordinary argument a real one.
-        const is_user_arg = self.z_arg_ordinal < Type.zActorAbiHiddenStart(self.is_z_fn, self.z_total_args);
+        const is_user_arg = self.z_arg_ordinal < Type.zActorAbiHiddenStart(self.is_zfn, self.z_total_args);
         self.z_arg_ordinal += 1;
         if (is_user_arg) {
             const inst_ty = self.typeOfIndex(inst);
@@ -10049,7 +10049,7 @@ pub const FuncGen = struct {
     /// safely return the operand without making a copy.
     ///
     /// The first instruction of `body_tail` is the one whose copy we want to elide.
-    /// z-pass deliveness: a null liveness means emit everything. That is conservatively correct --
+    /// z-dialect deliveness: a null liveness means emit everything. That is conservatively correct --
     /// nothing is dropped that the backend would have kept -- and LLVM's own DCE is what recovers
     /// the difference, which is why the pass may skip the analysis instead of running it to prune.
     fn fgIsUnused(fg: *const FuncGen, inst: Air.Inst.Index) bool {
@@ -12975,11 +12975,11 @@ const ParamTypeIterator = struct {
 };
 
 fn iterateParamTypes(object: *Object, pt: Zcu.PerThread, fn_info: InternPool.Key.FuncType) ParamTypeIterator {
-    // z-pass: the actor ABI drops leading user params (callee loads from frame);
+    // z-dialect: the actor ABI drops leading user params (callee loads from frame);
     // prototypes/args/calls uniformly lower only the trailing (task,frame,result).
     // zig_index jumping is the narrowing; all consumers (lowerTypeFn/args fill/airCall)
     // naturally agree.
-    const z_skip = Type.zActorAbiHiddenStart(fn_info.is_z_fn, fn_info.param_types.len);
+    const z_skip = Type.zActorAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
     return .{
         .object = object,
         .pt = pt,

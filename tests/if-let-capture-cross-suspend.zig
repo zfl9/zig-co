@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // if-let optional capture across a suspend: acc captures opt's current value 5, opt is set to null, and
 // after the suspend acc*1000 + (opt orelse 0) = 5000.
-z_fn job() u32 {
+zfn job() u32 {
     var opt: ?u32 = 5;
     var acc: u32 = 0;
     if (opt) |val| {

@@ -1,4 +1,4 @@
-// The complete error-union chain -- a z_fn returning an error set, nested try propagation,
+// The complete error-union chain -- a zfn returning an error set, nested try propagation,
 // and the caller's catch across a suspend (success 51 / error NotFound).
 
 const std = @import("std");
@@ -10,21 +10,21 @@ pub const ZTaskContext = struct {
 
 const E = error{ NotFound, Timeout };
 
-z_fn fetch(id: u32) E!u32 {
+zfn fetch(id: u32) E!u32 {
     _ = @yield();
     if (id == 0) return error.NotFound;
     return id * 10;
 }
 
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn handler(id: u32) E!u32 {
-    _ = z_call yield_leaf();
-    const v = try z_call fetch(id); // error propagation
+zfn handler(id: u32) E!u32 {
+    _ = zcall yield_leaf();
+    const v = try zcall fetch(id); // error propagation
     return v + 1;
 }
 

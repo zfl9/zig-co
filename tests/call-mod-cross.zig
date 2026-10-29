@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 fn pl(x: u32) u32 {
     return x * 7;
 }
-z_fn job() u32 {
+zfn job() u32 {
     const r = @call(.always_inline, pl, .{6});
     _ = @yield();
     return r;

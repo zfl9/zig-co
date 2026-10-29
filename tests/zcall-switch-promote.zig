@@ -3,25 +3,25 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Promoting a z_call inside a switch prong: the prong's z_call result crosses an @yield inside the prong
+// Promoting a zcall inside a switch prong: the prong's zcall result crosses an @yield inside the prong
 // (verifies the preventive switch fix for that pitfall -- analyzeProngRuntime saves and restores
 // the derived state)
-z_fn leaf(v: u32) u32 {
+zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
-// The spec's z-element classification forbids mixing z_call and @yield in one body: the bare
-// suspension becomes a call into this leaf, which suspends the same number of times (z_call
+// The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
+// suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
-z_fn yield_leaf() void {
+zfn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker(tag: u8) u32 {
+zfn worker(tag: u8) u32 {
     var r: u32 = 0;
     switch (tag) {
         0 => {
-            r = z_call leaf(10);
-            _ = z_call yield_leaf();
+            r = zcall leaf(10);
+            _ = zcall yield_leaf();
             return r + 1;
         },
         1 => return 99,

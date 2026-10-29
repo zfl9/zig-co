@@ -9,7 +9,7 @@ const State = enum { start, middle, done };
 
 // Same state machine as `switch-continue-param.zig`, with no user parameter: the local carries the
 // running value instead, so the dispatch slot and the local slot are the only frame traffic.
-z_fn machine() u32 {
+zfn machine() u32 {
     var acc: u32 = 21;
     sw: switch (@as(State, .start)) {
         .start => {

@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn even_level(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
+zfn even_level(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
     if (depth == 0) return 1;
     const child = try @spawn(gpa, odd_level, .{ gpa, depth - 1 });
     while (child.state == .yielded) @resume(child, .{});
@@ -21,7 +21,7 @@ z_fn even_level(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
     };
 }
 
-z_fn odd_level(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
+zfn odd_level(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
     if (depth == 0) return 2;
     const child = try @spawn(gpa, even_level, .{ gpa, depth - 1 });
     while (child.state == .yielded) @resume(child, .{});

@@ -1,4 +1,4 @@
-// [coroutine cost: C++ prototype nesting] sizeof of 1..5 nested z_call frames.
+// [coroutine cost: C++ prototype nesting] sizeof of 1..5 nested zcall frames.
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §3.4.
 #include <cstdio>
 #include "z_task.hpp"

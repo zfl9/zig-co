@@ -3,15 +3,15 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// z_call cancel propagation (ztask: `if (z_current()->is_canceled()) z__do_return()`):
+// zcall cancel propagation (ztask: `if (z_current()->is_canceled()) z__do_return()`):
 // after the subtask finishes, the parent checks the *root* frame's canceled; if canceled it finishes early,
-// skipping the code after the z_call
-z_fn leaf() u32 {
+// skipping the code after the zcall
+zfn leaf() u32 {
     _ = @yield();
     return 7;
 }
-z_fn worker() u32 {
-    const r = z_call leaf(); // leaf suspends -> worker suspends
+zfn worker() u32 {
+    const r = zcall leaf(); // leaf suspends -> worker suspends
     // no printing on cancel (finishes early)
     std.debug.print("no-cancel ", .{});
     return r + 1;

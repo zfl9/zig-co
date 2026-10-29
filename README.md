@@ -1,8 +1,8 @@
-# zig-co：给 zig 0.15.2 添加 ztask 语义（z_fn / z_call / @yield / @spawn）
+# zig-co：给 zig 0.15.2 添加 ztask 语义（zfn / zcall / @yield / @spawn）
 
 本仓是 zig 0.15.2 的 fork（vendor 基线 `15a2fd51`），在 **AIR 层自研状态机 lowering**，为语言加上
-**ztask 风格的协作式并发原语**：`z_fn`（可挂起函数，值类型帧，零栈外分配；`@spawn` 时堆分配 `Task`）、
-`@yield`（挂起点，返回事件）、`z_call`（同栈嵌套调用，子帧内联进父帧），
+**ztask 风格的协作式并发原语**：`zfn`（可挂起函数，值类型帧，零栈外分配；`@spawn` 时堆分配 `Task`）、
+`@yield`（挂起点，返回事件）、`zcall`（同栈嵌套调用，子帧内联进父帧），
 以及 `@spawn` / `@resume` / `@cancel` / `@Task` / `@task`。
 
 **不是** async/await，**不是**生成器：帧是 Sema 构建的普通 struct（comptime 可知大小），
@@ -38,7 +38,7 @@
    GCC 10–16 也在前端自建帧布局。
 3. **本仓路线**：AIR 层状态机 + **稠密恢复点序号**（帧 = 普通 struct，切段 + `switch` 分发器；
    不用 `indirectbr`/`blockaddress`，以免 LLVM 把被调方判为 never-inline），
-   一份实现、零 LLVM 版本耦合；执行模型 = **嵌套执行权传递**（`z_call` 子帧内嵌父帧、
+   一份实现、零 LLVM 版本耦合；执行模型 = **嵌套执行权传递**（`zcall` 子帧内嵌父帧、
    `@yield` 沿调用栈同步传播、`@resume` 从根正向重放），无 awaiter 链、无原子协议、无级联唤醒。
 
 设计图纸见 `docs/archive/2026-08-13-design.md` 与 `docs/archive/2026-08-13-execution-model.md`；
@@ -46,7 +46,7 @@
 
 ## 与上游的差异：只做加法
 
-* 语法层：`z_fn` / `z_call` 两个关键字 + `@spawn` / `@yield` / `@resume` / `@cancel` / `@Task` / `@task` 六个原语，
+* 语法层：`zfn` / `zcall` 两个关键字 + `@spawn` / `@yield` / `@resume` / `@cancel` / `@Task` / `@task` 六个原语，
   以及 `ZTaskContext` 声明钩子（用户侧 `Task` 结构的形状契约）。
 * **对上游零删除**：`async` 语法由上游自己在 0.15.0 整体删除；本仓的 `suspend` / `nosuspend` / `anyframe` /
   `@frame` / `@Frame` / `@frameAddress` 一律保持上游在册状态。对齐审计量出 D=0，

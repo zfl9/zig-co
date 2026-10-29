@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-z_fn leaf(out: *u32) void {
+zfn leaf(out: *u32) void {
     const x = g + 5; // seg0 def, surviving across the suspend
     _ = @yield();
     g = g + 10;

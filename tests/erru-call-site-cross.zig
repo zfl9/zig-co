@@ -3,19 +3,19 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// An error-union value crossing a z_call rather than a plain @yield. The
+// An error-union value crossing a zcall rather than a plain @yield. The
 // graduated siblings all exercise the leaf road, so this pins the compositor road for the same type
 // family: the snapshot has to survive the call site's frame slot and the resume edge, and the stale-read
 // answer (+100) is distinct from the correct one.
-z_fn child(x: u32) u32 {
+zfn child(x: u32) u32 {
     _ = @yield();
     return x + 1;
 }
-z_fn job() u32 {
+zfn job() u32 {
     var p: error{Bad}!u32 = 41;
     const q = p;
     p = error.Bad;
-    const r = z_call child(0);
+    const r = zcall child(0);
     const got = q catch 99;
     return got + r;
 }

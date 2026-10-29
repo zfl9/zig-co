@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = ?u32;
     pub const ResumeArg = struct {};
 };
-z_fn callee() u32 {
+zfn callee() u32 {
     _ = @yield();
     return 7;
 }
@@ -12,13 +12,13 @@ z_fn callee() u32 {
 // (emitSegFlow re-emits that chain at the container position), not a top-level segment
 // member. Both roads are driven: the fallthrough (root) and the taken early exit (early).
 // Pre-call-site early return is the leaf-side sibling (bnd-early-ret).
-z_fn root() ?u32 {
-    const v = z_call callee();
+zfn root() ?u32 {
+    const v = zcall callee();
     if (v != 7) return null;
     return v;
 }
-z_fn early() ?u32 {
-    const v = z_call callee();
+zfn early() ?u32 {
+    const v = zcall callee();
     if (v == 7) return null;
     return v;
 }

@@ -2,13 +2,13 @@
 // resume chain -> done).
 const std = @import("std");
 
-z_fn leaf(a: u32) void {
+zfn leaf(a: u32) void {
     _ = a;
     @yield();
 }
 
-z_fn comp() void {
-    z_call leaf(41);
+zfn comp() void {
+    zcall leaf(41);
 }
 
 pub fn main() !void {

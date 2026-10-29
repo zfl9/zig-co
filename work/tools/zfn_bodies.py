@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared z_fn body scanner for the mixed-body tools.
+"""Shared zfn body scanner for the mixed-body tools.
 
 `census-mixed-zfn.py` classifies and `rewrite-mixed-zfn.py` rewrites, so they must slice
 bodies identically; a divergence would silently skew the census that the rewrite acts on.
@@ -96,8 +96,8 @@ def body_open(src: str, after_params: int) -> int:
 
 
 def zfn_bodies(src: str):
-    """Yield (start, end, name, body) for every `z_fn` declaration, braces matched."""
-    for match in re.finditer(r"\bz_fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", src):
+    """Yield (start, end, name, body) for every `zfn` declaration, braces matched."""
+    for match in re.finditer(r"\bzfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", src):
         close = param_close(src, match.end() - 1)
         if close < 0:
             continue

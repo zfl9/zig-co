@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Each branch of a switch expression suspends separately -- verifies that values are correct after
 // control-flow forking across segments
-z_fn pick(n: u32) u32 {
+zfn pick(n: u32) u32 {
     const v: u32 = switch (n) {
         0 => blk: {
             _ = @yield();

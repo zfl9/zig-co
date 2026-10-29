@@ -93,8 +93,8 @@ pub fn wantsLiveness(pt: Zcu.PerThread, nav_index: InternPool.Nav.Index, air: Ai
         // One major missing MIR feature is liveness data. This feature
         // only impacts performance.
         .stage2_aarch64 => false,
-        // z-pass: `Air.Liveness` does not model the pass's AIR -- it treats every z tag as
-        // `unreachable` -- so a body that still carries one skips liveness. A lowered z_fn always
+        // z-dialect: `Air.Liveness` does not model the pass's AIR -- it treats every z tag as
+        // `unreachable` -- so a body that still carries one skips liveness. A lowered zfn always
         // does; a plain function only when analysis already failed and left a z tag behind.
         // Every other function gets upstream liveness.
         .stage2_llvm => !air.hasZTag(),

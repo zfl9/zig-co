@@ -1,7 +1,7 @@
 // Expect: link succeeds + RUN=0 (user arguments enter frame slots).
 const std = @import("std");
 
-z_fn leaf(out: *u32) void {
+zfn leaf(out: *u32) void {
     out.* = 7;
     @yield();
 }
