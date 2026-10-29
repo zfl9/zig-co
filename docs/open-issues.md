@@ -30,7 +30,7 @@
 > **按名证明、失败即响亮拒降**，不靠“记得同步”。现四条：① Task 头 5 个保留字段（`entry`/`alloc_align`/
 > `alloc_size`/`state`/`canceling`）**名 → 声明 index**；② 这些字段的**类型形状**；③ `state` 的 **5 个变体序**
 > （`spawning/yielded/resuming/done/canceled`）—— 以上三条在 `TaskHead.resolve`，每个 actor 解析一次；
-> ④ `ActorRet` 的 **2 个变体序**（`yielded`/`done`）—— 在 `Sema.zGetActorRetTy`。
+> ④ `ActorRet` 的 **2 个变体序**（`yielded`/`done`）—— 在 `Sema.getZActorRetTy`。
 > 帧侧不需要名字表：帧元组是 pass **自己造**的，无外部声明可改序。
 
 > **2026-10-27 用户复核（解除 BLOCKED）**：`docs/sessions/2026-10-27-evening-ztask-port-gap-handoff.md`
@@ -178,7 +178,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 项 | 内容 |
 |---|---|
 | 症状 | `DeclineReason.emit_step` 的 payload 原样进入用户报文，于是 `body-walk-*` 这类内部步骤名也会出现在源码诊断里，例如 `z pass could not lower z_call: body-walk-tag`；验证器失败则显示 `emit-verify-dominance` 一类名字，读起来像“用户的形状不支持”，实际是编译器自检失败。 |
-| 机制 | `emit_step` 一个字段同时承担两个受众：`Emitter.declineStep` / `declineStepTag` 写入 body-walk 步骤，`verifyEmittedBody` / `verifySlotAlign` 写入验证器步骤；`reportDeclineAtSource` 对两者都直接打印 step。`work/tools/check-zverifier-teeth.sh` 又要求注入失败的报文点名具体自检，四个注入里三个经 `emit_step`（`duplicate` / `dominance` / `align`），`drop-label` 走 `gateFail`。 |
+| 机制 | `emit_step` 一个字段同时承担两个受众：`Emitter.declineStep` / `declineStepTag` 写入 body-walk 步骤，`checkEmittedBody` / `checkSlotAlign` 写入验证器步骤；`reportDeclineAtSource` 对两者都直接打印 step。`work/tools/check-zverifier-teeth.sh` 又要求注入失败的报文点名具体自检，四个注入里三个经 `emit_step`（`duplicate` / `dominance` / `align`），`drop-label` 走 `gateFail`。 |
 | 影响 | 用户看到内部步骤而不是可行动的原因；验证器自检失败被措辞成源码形状问题。gate 的精确性因此绑住了所有 body-walk 步骤，而不只是验证器步骤。 |
 | 修法 | 拆成两个 variant：`emit_verify_step`（验证器专用，保留在用户报文里，措辞明确为编译器自检失败）与 `emit_walk_step`（body-walk 专用，只进 debug log；用户报文用通用措辞，若要说得更具体则随 variant 携带 tag，而不是只带 step 名）。`assert-lowered` / `emit` 兜底也归 debug-only 或通用措辞。`check-zverifier-teeth.sh` 不需要改，因为 `emit-verify-*` 仍然可见。 |
 | 验收 | 用户报文不再出现 `body-walk-*`；`emit-verify-*` 仍被四个注入点名；`run-reject.sh`、`check-zverifier-teeth.sh` 全绿；如新增 body-walk 拒绝夹具，其注解钉住人话而非内部步骤。 |
@@ -275,7 +275,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 | `Recall*` → `ResumeCall*` | 用 `DriveCall*` | 该发射路同时服务 resume 与 cancel |
 | `ZSpawn.call` → `z_call` | 用 `call_pseudo` | `z_call` 是关键字，需 `@"z_call"`；且 `z_call_inst` 已被 pass 用作 `Air.Inst.Index`，Ref 字段同拼写会重演 `state_ptr`/`state_ptr_idx` 事故 |
 | `BaseRefs.null_opt` → `opt_null_ref` | 用 `null_opt_anyopaque_ref` | 限定词顺序的问题让位给「说清是哪种指针」；`opt_anyopaque_ty` 组的后缀已统一 |
-| 用户可见诊断前缀 `z pass`、`z-pass` 散文 | 诊断保留，散文改称 `z dialect` | `z pass` 被 `tests-reject/` 夹具钉住；`z-pass` 只作代码注释标签；活文档的总体名称用 `z dialect`（见 §6.6） |
+| 用户可见诊断前缀 `z pass`、`z-pass` 散文 | 诊断保留，散文改称 `z dialect` | `z pass` 被 `tests-reject/` 夹具钉住；代码注释前缀改 `// z-dialect:`；活文档的总体名称用 `z dialect`（见 §6.6） |
 | `z_lower` 内部类型/工具带 `Z` 前缀（如 `ZSite`、`ZSnapshot`、`ZFnRecord`） | 去掉 `Z` | 审查结论：`Z` 只给方言/ABI 与 AIR tag；内部已是 `CallSite`/`AirSnapshot`/`FnLoweringRecord`/`ChildBodies` |
 | `dev.Env.llvm_only` 加 z 标记 | 保留自然拼写 | 它出现在用户可见的 `-Ddev=llvm_only` 上，fork 身份由 doc 注释标明 |
 
@@ -325,12 +325,11 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
   - `zGetTaskInfoInner` → `getZTaskInfoInner`
   - `zGetTaskTypes` → `getZTaskTypes`
   - `zRecordUserRetTy` → `recordZUserRetTy`
-  - `zUserRetTyOfCallee` → `getZUserRetTyOfCallee`
-  - `zUserRetTyOfInnerCall` → `getZUserRetTyOfInnerCall`
-  - `Zcu.zUserRetTypeOf` → `userRetTypeOfZFn`
+- 明确保留原名，不再为了规则而改名：
+  - `zUserRetTyOfCallee`、`zUserRetTyOfInnerCall`、`Zcu.zUserRetTypeOf`：原名已经自然，`getZ...` 反而累赘。
+  - `zGetLabelBlock`：LLVM 私有 helper，上下文已经足够清楚。
 - `z_lower.zig` 的内部 helper 按语义决定；需要保留方言限定词时用 `Noun + OfZFn`：
   - `zFnTaskType` → `taskTypeOfZFn`
-- LLVM 私有 helper `zGetLabelBlock` 用 `zLabelBlock`（名词化，保留 z 标记）。
 - 内部字段/局部名允许使用 `zfn`/`zcall` 作为**复合词的一部分**：
   - `is_z_fn` → `is_zfn`
   - `z_fn_stack` → `zfn_stack`
@@ -341,7 +340,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 - 禁止把裸 `zfn`/`zcall` 当标识符：`zfn`/`zcall` 会成为关键字；只能用作 `zfn_stack` 这类复合名。
 - 关键字 `z_fn` → `zfn`、`z_call` → `zcall`；**AST/ZIR/AIR tag 仍保留 `z_xxx` 下划线形式**
   （`.@"z_call"`、`.z_yield`、`.z_cond_br` 等）。关键字是 token，tag 是内部 IR 名，两者独立。
-- 默认按硬切处理（旧关键字不再接受）；若需要过渡别名，单独评估，不混在本次改名里。
+- 硬切：旧关键字立即失效，不保留兼容别名。当前仍是原型期、尚未 release，不背兼容包袱。
 
 #### 6.6.2 “z pass / z-pass / zlower”的散文名称
 
@@ -362,7 +361,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 - 编译器组件：**`the z lowering pass (`z_lower`)`**。
 - 运行时：**`z task runtime`**（需要时）。
 - 用户诊断里的 `z pass`：保留，已被 `tests-reject/` 钉住，属产品文案。
-- 代码注释前缀 `// z-pass:`：保留，它是 grep 标签，不是散文。
+- 代码注释前缀：`// z-pass:` → `// z-dialect:`，与总体名称统一；历史文档不动。
 - `zlower`：只保留在历史文件名/工具名中，不再用于新散文。
 - 不再使用 `zpass` 作为名称。
 
@@ -392,7 +391,7 @@ const CallArg = struct {
 | `verifyEmittedBody` | bool / decline | `checkEmittedBody` |
 | `verifySlotAlign` | bool / decline | `checkSlotAlign` |
 | `FrameSignature.verify` | panic/ICE | `assertFrameSignature` |
-| `VerifyVisibility` | 辅助类型 | 可改 `CheckVisibility`，或保留 |
+| `VerifyVisibility` | 辅助类型 | `DefinitionVisibility` |
 
 规则：`assert*` 失败 panic；`check*` 返回 bool/原因并允许调用方 decline；`report*` 只报告。
 `z_lower` 内不再用 `verify*` 作为动词。`check-zverifier-teeth.sh` 的脚本名暂时保留，避免把 gate 名和函数名绑死。
@@ -421,7 +420,7 @@ const CallArg = struct {
 
 1. 先更新 `docs/conventions.md` 的 z 标记规则与散文名称。
 2. `CallArg` 配对（`CallSite` + `SpawnSite`）。
-3. `zGet*`/`zFnTaskType`/`Zcu.zUserRetTypeOf` 改名。
+3. `zGet*`/`zFnTaskType` 改名。
 4. 关键字 `z_fn`/`z_call` → `zfn`/`zcall`，同步 parser、render、ZON、测试与文档。
 5. 内部 `is_z_fn`/`z_fn_*`/`z_call_*` 字段改名；AIR/ZIR tag 不动。
 6. `verify*` 家族按 §6.6.4 改名并同步文档/工具。
