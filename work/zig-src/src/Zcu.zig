@@ -4103,7 +4103,7 @@ pub fn funcInfo(zcu: *const Zcu, func_index: InternPool.Index) InternPool.Key.Fu
 /// body analysis, call sites, and spawn expansion all resolve through this one chain. Locks
 /// `comp.mutex`. A null result is a full miss, and each caller decides whether that is a
 /// user-facing compile error, a decline, or an internal invariant breach.
-pub fn zUserRetTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
+pub fn zUserRetTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     if (zcu.zfn_user_ret_types.get(func_index)) |ret| return ret;

@@ -7149,7 +7149,7 @@ fn zSpawnResultAgree(
     return pseudo_user_ret;
 }
 
-/// z-dialect: look up a zfn UserRet (`Zcu.zUserRetTypeOf`). A full miss is a compile error
+/// z-dialect: look up a zfn UserRet (`Zcu.zUserRetTyOf`). A full miss is a compile error
 /// (should never happen: zfn declarations always pass funcCommon registration).
 pub fn zUserRetTyOfCallee(
     sema: *Sema,
@@ -7166,7 +7166,7 @@ pub fn zUserRetTyOfCallee(
     if (ip_key != .func) {
         return sema.fail(block, src, "zfn callee must be a function", .{});
     }
-    if (zcu.zUserRetTypeOf(interned.toIntern())) |ret| return .fromInterned(ret);
+    if (zcu.zUserRetTyOf(interned.toIntern())) |ret| return .fromInterned(ret);
     return sema.fail(block, src, "zfn callee user return type not resolved yet", .{});
 }
 
@@ -36639,7 +36639,7 @@ fn resolveInferredErrorSet(
     const ies_carrier: InternPool.Index = if (!ies_func_info.is_zfn)
         ies_func_info.return_type
     else
-        zcu.zUserRetTypeOf(func_index) orelse
+        zcu.zUserRetTyOf(func_index) orelse
             return sema.fail(block, src, "zfn callee user return type not resolved yet", .{});
     if (ies_func_info.return_type == .generic_poison_type) {
         assert(ies_func_info.cc == .@"inline");

@@ -1722,7 +1722,7 @@ fn surveyReasonNote(reason: Survey.Reason) []const u8 {
         .fits_try => "a try body extends past the AIR extra table",
         .fits_try_ptr => "a try_ptr body extends past the AIR extra table",
         .fits_inline => "an inline block body extends past the AIR extra table",
-        .audit => "the body survey missed a z_yield",
+        .table_incomplete => "the body survey missed a z_yield",
     };
 }
 
@@ -1971,7 +1971,7 @@ fn appendChildCall(
     const new_args_count: usize = user_arg_refs.len + z_hidden_param_count;
     const call_pay = try sema.addExtra(Air.Call{ .args_len = @intCast(new_args_count) });
     try sema.air_extra.ensureUnusedCapacity(gpa, new_args_count);
-    for (user_arg_refs) |user| sema.air_extra.appendAssumeCapacity(@intFromEnum(user));
+    for (user_arg_refs) |arg| sema.air_extra.appendAssumeCapacity(@intFromEnum(arg));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(task_ref_arg));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(child_frame_ref));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(result_ref_arg));
@@ -2072,11 +2072,11 @@ fn decodeCallSite(
     if (user_arg_refs.len != callee_info.param_types.len - z_hidden_param_count) return null;
     var site = CallSite{
         .callee_ref = callee_ref,
-        .args = .empty,
+        .user_args = .empty,
         .child_frame_ty = undefined,
         .child_result_ty = child_result_ty,
     };
-    errdefer site.args.deinit(gpa);
+    errdefer site.user_args.deinit(gpa);
     // A call site's child frame is embedded in this frame, so the child has to be lowered before the
     // slot can be sized. `is_analyzed` makes this return for a callee that is already being
     // analyzed, which means the request is re-entrant: the callee is a body further up this thread's
@@ -2117,9 +2117,9 @@ fn decodeCallSite(
     // errdefer cannot cover it, and nothing before this point reads it. Only the user prefix is
     // kept: the hidden trailing parameters are named by position in the ABI, not by the call site,
     // so pairing each argument with its callee parameter type here makes the record exact.
-    try site.args.ensureTotalCapacity(gpa, @intCast(user_arg_refs.len));
+    try site.user_args.ensureTotalCapacity(gpa, @intCast(user_arg_refs.len));
     for (user_arg_refs, callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - z_hidden_param_count]) |arg_ref, param_ty| {
-        site.args.appendAssumeCapacity(.{ .ref = arg_ref, .ty = Type.fromInterned(param_ty) });
+        site.user_args.appendAssumeCapacity(.{ .ref = arg_ref, .ty = Type.fromInterned(param_ty) });
     }
     return site;
 }
@@ -2138,7 +2138,7 @@ const CallArg = struct {
 /// re-drives through its own dispatch, so re-calling child k is idempotent.
 const CallSite = struct {
     callee_ref: Air.Inst.Ref,
-    args: std.ArrayListUnmanaged(CallArg),
+    user_args: std.ArrayListUnmanaged(CallArg),
     child_frame_ty: Type,
     /// Child user R (the pseudo-instruction's result type; void = void child). A non-void call site's
     /// result is delivered through a slot the frame carries (see call_result_slot).
@@ -3480,7 +3480,7 @@ const Survey = struct {
     complete: bool = true,
     /// First downgrade reason (sticky; resident for forensics).
     reason: Reason = .none,
-    const Reason = enum { none, nest_depth, fits_block, fits_cond, fits_try, fits_try_ptr, fits_inline, audit };
+    const Reason = enum { none, nest_depth, fits_block, fits_cond, fits_try, fits_try_ptr, fits_inline, table_incomplete };
 
     fn deinit(self: *Survey, gpa: std.mem.Allocator) void {
         self.bodies.deinit(gpa);
@@ -3609,7 +3609,7 @@ const Survey = struct {
                     break;
                 }
             }
-            if (!seen) self.mark(.audit);
+            if (!seen) self.mark(.table_incomplete);
         }
         log.debug(
             "survey: func={} bodies={} yields={} in_loopbody={} complete={} reason={s}",
@@ -4574,6 +4574,9 @@ fn writeSwitchBody(
     // after the reservation. Every append after that is AssumeCapacity, so the store stays put.
     const view = airViewOf(sema);
     const unwrapped = view.unwrapSwitch(owner);
+    // One packed word holds ten hints at three bits each, which is the unit `Air.UnwrappedSwitch`
+    // calls a `bag` (`getHintInner` indexes `branch_hints_start` by `idx / 10`): the count keeps that
+    // word so the two reads of the same layout are named alike.
     const hint_bag_count = std.math.divCeil(usize, unwrapped.cases_len + 1, 10) catch unreachable;
     // One walk to size the reservation and find the arm being replaced, a second to write.
     var rebuilt_words: usize = @typeInfo(Air.SwitchBr).@"struct".fields.len +
@@ -4957,7 +4960,9 @@ const SpawnSite = struct {
     state_tag_ty: Type,
     /// The allocator try-unwrap join's success value (`[]u8`) and the payload of the `.call` that
     /// produced it: two of its hidden arguments are backfilled with the allocation shape once the
-    /// frame is measured.
+    /// frame is measured. This is `Air.ZSpawn.allocation` decoded, and the `alloc_*` prefix is the
+    /// task head's own word for the shape (`alloc_align` is a field name `TaskHead.resolve` proves),
+    /// so the family stays spelled the way the ABI spells it.
     alloc_ref: Air.Inst.Ref,
     alloc_call_payload: u32,
     /// The context construction Sema decided on: either a value to store (`.none` function), or the
@@ -6753,7 +6758,7 @@ fn localStaysOnStack(
     {
         var site_it = call_site_of.valueIterator();
         while (site_it.next()) |site| {
-            for (site.args.items) |arg| {
+            for (site.user_args.items) |arg| {
                 const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
                 if (arg_inst == local_inst) {
                     demote.* = .call_arg;
@@ -7641,7 +7646,7 @@ fn relinkSiteArgs(
     replacement: Air.Inst.Ref,
 ) void {
     const site = call_site_of.getPtr(pseudo) orelse return;
-    for (site.args.items) |*arg| {
+    for (site.user_args.items) |*arg| {
         const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
         if (arg_inst == def) arg.ref = replacement;
     }
@@ -7954,7 +7959,7 @@ const Emitter = struct {
             Air.internedToRef((try self.pt.intValue(child_pc_ty, 0)).toIntern()),
         );
         try self.body.appendSlice(self.gpa, &.{ setup_ptr, setup_typed, setup_pc_ptr, setup_pc_store });
-        for (site.args.items, 0..) |arg, arg_pos| {
+        for (site.user_args.items, 0..) |arg, arg_pos| {
             const param_ptr = try self.writer.appendFieldPtr(
                 Air.internedToRef((try naturalPtrType(self.pt, arg.ty)).toIntern()),
                 setup_typed.toRef(),
@@ -7968,7 +7973,7 @@ const Emitter = struct {
         // written here, before the call. A resume re-enters past this setup at the continuation
         // label, so the slots it reads back hold the values written on the first drive.
         assertPrologueSeeded(self.sema, self.body.items[setup_begin..], setup_typed.toRef(), .{
-            .param_count = site.args.items.len,
+            .param_count = site.user_args.items.len,
         }, "child call", "child frame");
         // The dynamic edge enters at the continuation, so the child frame pointer is derived
         // again on this side of the label instead of borrowing the setup's value.
@@ -7998,7 +8003,7 @@ const Emitter = struct {
         defer call_args.deinit(self.gpa);
         var arg_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer arg_body.deinit(self.gpa);
-        for (site.args.items, 0..) |arg, arg_pos| {
+        for (site.user_args.items, 0..) |arg, arg_pos| {
             const param_ptr = try self.writer.appendFieldPtr(
                 Air.internedToRef((try naturalPtrType(self.pt, arg.ty)).toIntern()),
                 resume_typed.toRef(),
@@ -9135,6 +9140,10 @@ fn checkEmittedBody(
 /// Every pointer the pass takes out of the frame must claim exactly the alignment the frame
 /// guarantees, and nothing more.
 ///
+/// The layout side of the same promise is `FrameLayout.requireSlotAlign`: a slot whose declaration
+/// asks for more than its type's alignment records that on the frame tuple's field metadata, which
+/// is what lets the pointers here keep the natural type instead of encoding the demand twice.
+///
 /// The frame arrives as the byte slice `spawn_alloc` returned, and the result pointer a callee writes
 /// through points into its caller's frame for the same reason. The frame base cast is not checked
 /// itself, since nothing dereferences it: every field pointer taken from it is, which is how the
@@ -9603,7 +9612,7 @@ const PlanTables = struct {
     fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
         var site_it = self.call_site_of.valueIterator();
         while (site_it.next()) |site| {
-            site.args.deinit(gpa);
+            site.user_args.deinit(gpa);
         }
         self.call_site_of.deinit(gpa);
         self.value_containers.deinit(gpa);
@@ -10305,7 +10314,7 @@ const BodyPrologue = struct {
         {
             var site_it = self.tables.call_site_of.valueIterator();
             while (site_it.next()) |site| {
-                for (site.args.items) |*arg| {
+                for (site.user_args.items) |*arg| {
                     if (arg.ref.toIndexAllowNone()) |arg_inst| {
                         if (arg_inst == old) arg.ref = new;
                     }
@@ -10686,7 +10695,7 @@ fn emitPlan(
         return false;
     };
     const owner_nav = zcu.funcInfo(func_index).owner_nav;
-    const user_ret = zcu.zUserRetTypeOf(func_index);
+    const user_ret = zcu.zUserRetTyOf(func_index);
     var result_ty = Type.fromInterned(user_ret orelse {
         log.debug("decline step=no-ret-ty", .{});
         return false;
