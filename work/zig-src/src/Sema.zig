@@ -6934,7 +6934,7 @@ const ZTaskInfo = struct {
 
 /// z-pass: resolve the `std.ztask.ActorRet` type (lazily cached in `Zcu.z_actor_ret_ty`,
 /// guarded by comp.mutex). Called by funcCommon (rewriting z_fn declared return types).
-pub fn zGetActorRetTy(
+pub fn getZActorRetTy(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
@@ -7045,7 +7045,7 @@ fn zEvalGenericRetTy(
 /// instance lookup). Generic owners: register at declaration tip (no func key yet - tips
 /// have only nav); non-generics: register after funcCommon produces func_index (nav +
 /// func dual keys).
-pub fn zRecordUserRetTy(
+pub fn recordZUserRetTy(
     sema: *Sema,
     block: *Block,
     func_index: InternPool.Index,
@@ -7057,7 +7057,7 @@ pub fn zRecordUserRetTy(
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
     // Derived before the lock: the task types may have to analyze declarations (the context type),
     // and that analysis takes `comp.mutex` itself where it records a z table.
-    const task_types = try sema.zGetTaskTypes(block, src);
+    const task_types = try sema.getZTaskTypes(block, src);
     sema.pt.zcu.comp.mutex.lock();
     defer sema.pt.zcu.comp.mutex.unlock();
     // func (decl/instance) and owner_nav dual keys: body time may look up from either
@@ -7187,7 +7187,7 @@ const ZTaskTypes = struct {
 /// doc says why the store needs no lock. Callers must not hold `comp.mutex` across this call:
 /// deriving the type analyzes declarations, and an analysis that records a z table takes that mutex
 /// itself.
-fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskTypes {
+fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskTypes {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
@@ -7271,7 +7271,7 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     // of the root declarations, so every writer stores the same interned index; and this function's
     // own body analyzes declarations below (the context type, the `Task` instantiation), which take
     // `comp.mutex` themselves, so a caller already holding it would deadlock. Call sites therefore
-    // derive the task types before locking, a rule `zRecordUserRetTy` states and every site follows.
+    // derive the task types before locking, a rule `recordZUserRetTy` states and every site follows.
     // A reader sees either `.none` (and re-derives) or the type; the reserved-field guard cannot see
     // `.none` for a head-typed pointer, because naming `@Task()` is what creates one, and that
     // analysis published the slot on the reading thread first.
@@ -7314,10 +7314,10 @@ fn failZHookIsZFn(
 /// the plain `AnalysisFail` a body whose dependency failed is supposed to carry, instead of printing
 /// the same declaration mistake again. Without this, one typo in the context printed two identical
 /// errors as soon as a second body asked (a spawn site and the callee's `@yield` both do).
-fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
+fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
     const zcu = sema.pt.zcu;
     if (zcu.z_ctx_validation_failed) return error.AnalysisFail;
-    return zGetTaskInfoInner(sema, block, src) catch |err| {
+    return getZTaskInfoInner(sema, block, src) catch |err| {
         // `AnalysisFail` is the already-reported channel (a fresh error, or a transitive one); other
         // errors (OutOfMemory) are not this state and pass through untouched.
         if (err == error.AnalysisFail) zcu.z_ctx_validation_failed = true;
@@ -7325,7 +7325,7 @@ fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     };
 }
 
-fn zGetTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
+fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
@@ -7336,7 +7336,7 @@ fn zGetTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
 
     // Identity first (this publishes the cache); hook validation below may re-enter through a
     // hook signature naming `@Task()`, and that re-entry must hit the cache, not this function.
-    const task_types = try sema.zGetTaskTypes(block, src);
+    const task_types = try sema.getZTaskTypes(block, src);
     const task_ty = task_types.task_ty;
     const ctx_ty = task_types.ctx_ty;
     const result_ty = task_types.result_ty;
@@ -7606,7 +7606,7 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     try sema.zFailIfComptime(block, src, "@yield");
-    const info = try sema.zGetTaskInfo(block, src);
+    const info = try sema.getZTaskInfo(block, src);
     return block.addInst(.{
         .tag = .z_yield,
         .data = .{ .ty_op = .{
@@ -7672,7 +7672,7 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     try sema.zFailIfComptime(block, src, "@task");
-    const info = try sema.zGetTaskInfo(block, src);
+    const info = try sema.getZTaskInfo(block, src);
     return block.addInst(.{
         .tag = .z_task,
         .data = .{ .ty_op = .{
@@ -7688,7 +7688,7 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    const info = try sema.zGetTaskInfo(block, src);
+    const info = try sema.getZTaskInfo(block, src);
     return Air.internedToRef(info.resume_ty.toIntern());
 }
 
@@ -7706,7 +7706,7 @@ fn zirZCtxInitArgsTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
     const gpa = sema.gpa;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    const info = try sema.zGetTaskInfo(block, src);
+    const info = try sema.getZTaskInfo(block, src);
     if (info.init_fn == .none) return Air.internedToRef(info.ctx_ty.toIntern());
     if (info.init_param_tys.len == 0) {
         return Air.internedToRef(try zcu.intern_pool.getTupleType(gpa, pt.tid, .{
@@ -7737,7 +7737,7 @@ fn zirZTaskTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     // Identity only: a signature slot never inspects the type, so hook validation must not run here.
-    const task_types = try sema.zGetTaskTypes(block, src);
+    const task_types = try sema.getZTaskTypes(block, src);
     return Air.internedToRef(task_types.task_ty.toIntern());
 }
 
@@ -7755,7 +7755,7 @@ fn zirZResumeCancel(
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
     const src = block.nodeOffset(inst_data.src_node);
     try sema.zFailIfComptime(block, src, name);
-    const info = try sema.zGetTaskInfo(block, src);
+    const info = try sema.getZTaskInfo(block, src);
     const t_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const arg_src = block.builtinCallArgSrc(inst_data.src_node, 1);
     const t = try sema.resolveInst(extra.lhs);
@@ -8159,7 +8159,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const sa_call = try sema.analyzeCall(block, sa_helper, sema.typeOf(sa_helper), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &sa_args_buf } }, null, .call);
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).
-    const info = try sema.zGetTaskInfo(block, src);
+    const info = try sema.getZTaskInfo(block, src);
     // The ctx field, two shapes decided by the context type:
     //
     //  - `init` declared: the fourth argument is that function's parameter tuple (AstGen pointed it
@@ -8171,7 +8171,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     //    would produce, including "missing struct field" for a field that declares no default
     //    (upstream's rule: a value is complete or it is an error). A `void` context declaration
     //    (none at the root) is zero sized, which the pass recognizes and skips the store for;
-    //    zGetTaskInfo already vetted the type, so non-void means struct.
+    //    getZTaskInfo already vetted the type, so non-void means struct.
     //
     // Either way the decision is materialized here, before the fork and the join, so what it
     // produces dominates every use.
@@ -9116,7 +9116,7 @@ fn analyzeCall(
                     inst_declared_ret,
                     func_ret_ty_src,
                 );
-                const task_types = try sema.zGetTaskTypes(block, call_src);
+                const task_types = try sema.getZTaskTypes(block, call_src);
                 zcu.comp.mutex.lock();
                 defer zcu.comp.mutex.unlock();
                 try zcu.z_fn_user_ret_types.put(sema.gpa, func_instance, inst_ret_ty.toIntern());
@@ -10900,11 +10900,11 @@ fn funcCommon(
     // declaration analysis -- a `z_fn` hook would then resolve itself to check itself.
     //
     // The user return type is deliberately *not* registered here. Both continuations below write it
-    // (the declared-set branch through the four keys, `zRecordUserRetTy` at body time), and a write
+    // (the declared-set branch through the four keys, `recordZUserRetTy` at body time), and a write
     // in this block would only be reached by the second of them -- same keys, same values. A
     // no-body `z_fn` would be the one path that needs it, and AstGen rejects those declarations
     // outright ("z_fn declaration requires a body").
-    const machine_ret_ty: ?Type = if (!is_z_fn) null else try sema.zGetActorRetTy(block, ret_ty_src);
+    const machine_ret_ty: ?Type = if (!is_z_fn) null else try sema.getZActorRetTy(block, ret_ty_src);
     const param_types = block.params.items(.ty);
 
     if (inferred_error_set) {
@@ -10941,7 +10941,7 @@ fn funcCommon(
         // body behind it and never resolves; instances register their own UserRet at birth.
         if (is_z_fn and !is_generic and !ret_poison and func_decl.error_union != .none) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
-            const task_types = try sema.zGetTaskTypes(block, ret_ty_src);
+            const task_types = try sema.getZTaskTypes(block, ret_ty_src);
             zcu.comp.mutex.lock();
             defer zcu.comp.mutex.unlock();
             try zcu.z_fn_user_ret_types.put(sema.gpa, func_index, func_decl.error_union);
@@ -10989,7 +10989,7 @@ fn funcCommon(
             .lbrace_column = @as(u16, @truncate(src_locs.columns)),
             .rbrace_column = @as(u16, @truncate(src_locs.columns >> 16)),
         });
-        if (is_z_fn) try sema.zRecordUserRetTy(block, func_index, bare_return_type, func_src);
+        if (is_z_fn) try sema.recordZUserRetTy(block, func_index, bare_return_type, func_src);
         return finishFunc(
             sema,
             block,

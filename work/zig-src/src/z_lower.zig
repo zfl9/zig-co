@@ -16,7 +16,7 @@
 //   Pass entry, frame layout and prologue
 //   Child call and union helpers
 //   Call site decoding (CallSite)
-//   Operand walker: find, replace, verify
+//   Operand walker: find, replace, check
 //   Self-verification asserts
 //   Body survey and its index tables
 //   Drive chain decode and expansion
@@ -226,7 +226,7 @@ const z_task_seeded_head_fields = [_]usize{
 /// ActorRet = enum{ yielded:0, done:1 } and State union = { spawning:0, yielded:1, resuming:2,
 /// done:3, canceled:4 }: the constants below are variant indices, so the declaration order is part
 /// of the contract. Neither is trusted by position: `TaskHead.resolve` proves the five state
-/// variants by name against their constants, and `zGetActorRetTy` proves the two actor returns when
+/// variants by name against their constants, and `getZActorRetTy` proves the two actor returns when
 /// it resolves the type from std.ztask, so a reorder fails compilation instead of silently swapping
 /// the two returns.
 const z_actor_yielded: u32 = 0;
@@ -673,7 +673,7 @@ fn appendFieldPayload(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
 
 /// One field of the enum type `enum_ty` as an AIR ref, named by its field index. Callers need it for
 /// both enums involved: the task head's state union tag and the actor return. Neither order is
-/// trusted from here -- `TaskHead.resolve` proves the state variants by name and `zGetActorRetTy`
+/// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZActorRetTy`
 /// proves the two actor returns -- so a reorder fails at the head, not here.
 fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field)).toIntern());
@@ -722,7 +722,7 @@ const TerminalSequence = struct {
 /// placeholder, keeping one shape for both cases). Mirrors `Sema.lookupInNamespace` (public
 /// declarations first, then private ones -- a hook is an ordinary member).
 ///
-/// The signature is not re-read here, and the reason is a producer the pass can name: `zGetTaskInfo`
+/// The signature is not re-read here, and the reason is a producer the pass can name: `getZTaskInfo`
 /// validates `on_finish` (arity, `*@This()`, `*@Task()`, void return, no comptime/generic/variadic
 /// parameters, not a `z_fn`) and publishes the context type in `zcu.z_ctx_validated`. That call
 /// belongs to the sites that create or drive a task -- every `@spawn`, `@yield`, `@task`, `@resume`
@@ -1019,15 +1019,15 @@ fn actorRetTyOf(zcu: *Zcu) ?Type {
 ///
 /// A violation panics (`ice`): an AIR table contradicting itself is the pass breaking its own
 /// invariant, never a shape a program can have.
-fn verifyLoweredAir(sema: *const Sema) void {
-    verifyBody(sema, airViewOf(sema).getMainBody(), 0);
+fn assertLoweredAir(sema: *const Sema) void {
+    assertBodyShape(sema, airViewOf(sema).getMainBody(), 0);
     // A drain is a body this pass lays down too, and the expansion roads rewrite one when a
     // pseudo-instruction inside a `defer` expands, so the self-description check has to reach
     // them: otherwise a rewrite that left a drain pointing outside itself would be walked as if
     // it were consistent.
     var bodies = DrainBodies.init(sema);
     defer bodies.deinit();
-    while (bodies.next()) |body| verifyBody(sema, body.members, 0);
+    while (bodies.next()) |body| assertBodyShape(sema, body.members, 0);
 }
 
 /// Walk one laid-down body and its containers, checking that every member names an instruction the
@@ -1037,7 +1037,7 @@ fn verifyLoweredAir(sema: *const Sema) void {
 /// `unwrapSwitch` here exactly as that helper's own callers do. `depth` is the recursion budget:
 /// past `max_body_nesting` the walk stops, because the walkers report runaway nesting themselves and
 /// a malformed body would otherwise recurse without bound.
-fn verifyBody(
+fn assertBodyShape(
     sema: *const Sema,
     body: []const Air.Inst.Index,
     depth: usize,
@@ -1062,14 +1062,14 @@ fn verifyBody(
             const unwrapped_switch = view.unwrapSwitch(inst);
             var case_iter = unwrapped_switch.iterateCases();
             while (case_iter.next()) |switch_case| {
-                verifyBody(sema, switch_case.body, depth + 1);
+                assertBodyShape(sema, switch_case.body, depth + 1);
             }
-            verifyBody(sema, case_iter.elseBody(), depth + 1);
+            assertBodyShape(sema, case_iter.elseBody(), depth + 1);
             continue;
         }
         const children = childrenOf(sema, inst) orelse
             ice("container {s} %{d} does not decode", .{ @tagName(tag), idx });
-        for (children.bodies[0..children.count]) |child| verifyBody(sema, child, depth + 1);
+        for (children.bodies[0..children.count]) |child| assertBodyShape(sema, child, depth + 1);
     }
 }
 
@@ -1608,7 +1608,7 @@ pub fn zLowerFnBody(
     // shrank `air_extra` and re-pointed the drain ranges at it, so a member index or a drain range
     // left dangling by that is exactly what this catches. The report below reads the restored AIR
     // only to count pseudo tags, which cannot see a dangling index.
-    verifyLoweredAir(sema);
+    assertLoweredAir(sema);
 
     // Residual pseudos have nowhere else to go: the backend arms exist only to stop a miscompile,
     // so the pass reports them here, at the function source. A clean compilation gets a fresh error;
@@ -2038,14 +2038,10 @@ fn decodeCallSite(
     var site = CallSite{
         .callee_ref = callee_ref,
         .args = .empty,
-        .param_tys = .empty,
         .child_frame_ty = undefined,
         .child_result_ty = child_result_ty,
     };
-    errdefer {
-        site.args.deinit(gpa);
-        site.param_tys.deinit(gpa);
-    }
+    errdefer site.args.deinit(gpa);
     // A call site's child frame is embedded in this frame, so the child has to be lowered before the
     // slot can be sized. `is_analyzed` makes this return for a callee that is already being
     // analyzed, which means the request is re-entrant: the callee is a body further up this thread's
@@ -2082,34 +2078,39 @@ fn decodeCallSite(
             break :blk Type.fromInterned(owner_frame_ty);
         return null;
     };
-    // The lists are filled last: every decline above returns null rather than an error, so an
-    // errdefer cannot cover them, and nothing before this point reads either list. Only the user
-    // prefix is kept: the hidden trailing parameters are named by position in the ABI, not by the
-    // call site, so dropping them here makes `args[i]` pair with `param_tys[i]` by construction.
-    try site.args.appendSlice(gpa, user_arg_refs);
-    try site.param_tys.appendSlice(
-        gpa,
-        callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - z_hidden_param_count],
-    );
+    // The list is filled last: every decline above returns null rather than an error, so an
+    // errdefer cannot cover it, and nothing before this point reads it. Only the user prefix is
+    // kept: the hidden trailing parameters are named by position in the ABI, not by the call site,
+    // so pairing each argument with its callee parameter type here makes the record exact.
+    try site.args.ensureTotalCapacity(gpa, @intCast(user_arg_refs.len));
+    for (user_arg_refs, callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - z_hidden_param_count]) |arg_ref, param_ty| {
+        site.args.appendAssumeCapacity(.{ .ref = arg_ref, .ty = Type.fromInterned(param_ty) });
+    }
     return site;
 }
 
+/// One call argument together with the type that gives it meaning at its site. A `CallSite` stores
+/// the callee's parameter type; a `SpawnSite` stores the argument's own type. Keeping the pair in
+/// one record prevents the two parallel lists from drifting apart.
+const CallArg = struct {
+    ref: Air.Inst.Ref,
+    ty: Type,
+};
+
 /// One admitted `z_call` call-site record as the survey sees it: the callee ref, the user arguments
-/// together with their parameter types (both lists carry the user prefix; the hidden trailing
-/// parameters are dropped at decode, so argument i pairs with `param_tys[i]` by construction), the
+/// paired with their parameter types (the hidden trailing parameters are dropped at decode), the
 /// child frame type and the child's user result type. A child frame is persistent and the child
 /// re-drives through its own dispatch, so re-calling child k is idempotent.
 const CallSite = struct {
     callee_ref: Air.Inst.Ref,
-    args: std.ArrayListUnmanaged(Air.Inst.Ref),
-    param_tys: std.ArrayListUnmanaged(InternPool.Index),
+    args: std.ArrayListUnmanaged(CallArg),
     child_frame_ty: Type,
     /// Child user R (the pseudo-instruction's result type; void = void child). A non-void call site's
     /// result is delivered through a slot the frame carries (see call_result_slot).
     child_result_ty: Type,
 };
 
-// ==== Operand walker: find, replace, verify ====
+// ==== Operand walker: find, replace, check ====
 
 /// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
 /// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
@@ -2152,7 +2153,7 @@ fn Walker(comptime SemaPtr: type) type {
         /// costs one entry per block and per instruction.
         const VerifyScope = union(enum) {
             set: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-            visibility: *const VerifyVisibility,
+            visibility: *const DefinitionVisibility,
 
             fn contains(scope: VerifyScope, idx: Air.Inst.Index) bool {
                 return switch (scope) {
@@ -3729,7 +3730,7 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
         // Each round rewrites the AIR, and the next round's search reads it. Checking here,
         // rather than once at the end, means a rewrite that left a body pointing outside
         // itself is reported instead of being walked.
-        verifyLoweredAir(sema);
+        assertLoweredAir(sema);
         // Live read per round (each round rewrites the AIR; a bound slice would dangle
         // past the first expansion - use_after_growth).
         const target = findUnskipped(sema, .drive, &skipped);
@@ -4845,7 +4846,7 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
         // The same tripwire the drive loop runs: each round rewrites the AIR and the next round's
         // search reads it, so a rewrite that left a body pointing outside itself is reported
         // instead of being walked.
-        verifyLoweredAir(sema);
+        assertLoweredAir(sema);
         // Block-nested locating (recursive DFS; first unskipped z_spawn wins).
         const target = findUnskipped(sema, .spawn, &skipped);
         const pseudo = target orelse break;
@@ -4942,15 +4943,13 @@ const SpawnSite = struct {
     spawn_pseudo_loc: PseudoLoc,
     task_init_pos: usize,
     first_call_pos: usize,
-    /// Owned copies of the two argument lists and the user arguments' types.
+    /// Owned copies of the init arguments and the paired user arguments.
     init_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
-    user_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
-    arg_tys: std.ArrayListUnmanaged(Type) = .empty,
+    user_args: std.ArrayListUnmanaged(CallArg) = .empty,
 
     fn deinit(self: *SpawnSite, gpa: std.mem.Allocator) void {
         self.init_args.deinit(gpa);
         self.user_args.deinit(gpa);
-        self.arg_tys.deinit(gpa);
     }
 
     /// Decode one `z_spawn` pseudo-instruction. A `.skip` means the shape does not fit a spawn
@@ -5092,9 +5091,10 @@ const SpawnSite = struct {
         };
         errdefer site.deinit(zcu.gpa);
         try site.init_args.appendSlice(zcu.gpa, init_args);
-        try site.user_args.appendSlice(zcu.gpa, user_args);
-        try site.arg_tys.ensureTotalCapacity(zcu.gpa, @intCast(user_args.len));
-        for (user_args) |user_arg| site.arg_tys.appendAssumeCapacity(view.typeOf(user_arg, ip));
+        try site.user_args.ensureTotalCapacity(zcu.gpa, @intCast(user_args.len));
+        for (user_args) |user_arg| {
+            site.user_args.appendAssumeCapacity(.{ .ref = user_arg, .ty = view.typeOf(user_arg, ip) });
+        }
         return .{ .site = site };
     }
 };
@@ -5505,13 +5505,12 @@ fn emitSpawnFrame(
     const pc_store_inst = try writer.appendStore(pc_ptr_inst.toRef(), child_pc_zero);
     try out.appendSlice(gpa, &.{ pc_ptr_inst, pc_store_inst });
     for (site.user_args.items, 0..) |user_arg, cursor| {
-        const arg_ty = site.arg_tys.items[cursor];
         const arg_field_ptr_inst = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern()),
+            Air.internedToRef((try naturalPtrType(pt, user_arg.ty)).toIntern()),
             frame_typed_ptr_inst.toRef(),
             z_frame_field_param_base + cursor,
         );
-        const arg_store_inst = try writer.appendStore(arg_field_ptr_inst.toRef(), user_arg);
+        const arg_store_inst = try writer.appendStore(arg_field_ptr_inst.toRef(), user_arg.ref);
         try out.appendSlice(gpa, &.{ arg_field_ptr_inst, arg_store_inst });
     }
     return .{ .typed_ptr = frame_typed_ptr_inst, .erased_ptr = frame_erased_ptr_inst };
@@ -5555,7 +5554,7 @@ fn emitSpawnResultOperand(
 /// The tags one spawn expansion appends: the task-head stores, the frame material, the first drive
 /// and the state branch that reads its outcome, all built by `expandSpawnOne` and `emitDriveSequence`
 /// (including the void blocks and the empty-statement placeholder the terminal sequence uses).
-/// `FrameSignature.verify` requires every instruction appended after the capture to be one of these,
+/// `FrameSignature.assertFrameSignature` requires every instruction appended after the capture to be one of these,
 /// which is what proves the published frame still fits: the frame is not rebuilt (a caller already
 /// sized a task from it), and each tag kept out -- `.alloc` (local slot), a value-carrying
 /// `.block`/`.loop`/`.dbg_inline_block` (container slot), `.z_yield` (resume slot), `.loop_switch_br`
@@ -5935,7 +5934,7 @@ const FlatPlan = struct {
     label_count: u32 = 1,
     /// Per-instruction flag: the payload names a reference the operand walk does not report, so that
     /// instruction's operand list is short and a verification built on the walk cannot be trusted.
-    /// Filled by `scanUnreportedRefs`, consulted by the two verify families.
+    /// Filled by `scanUnreportedRefs`, consulted by the assert/check families.
     ///
     /// The marks cover the AIR as it stood when the plan was audited, and nothing after it: the site
     /// syntheses and the whole emission append past the end of this slice, so a consumer's
@@ -6719,8 +6718,8 @@ fn localStaysOnStack(
     {
         var site_it = call_site_of.valueIterator();
         while (site_it.next()) |site| {
-            for (site.args.items) |arg_entry| {
-                const arg_inst = arg_entry.toIndexAllowNone() orelse continue;
+            for (site.args.items) |arg| {
+                const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
                 if (arg_inst == local_inst) {
                     demote.* = .call_arg;
                     return false;
@@ -7168,7 +7167,7 @@ fn reportMissedRef(
 /// word it asks about lies inside the member the tag activates; each naturally aligned word of that
 /// window is decoded with Air's own ref encoding, and asking the walk about that candidate is what
 /// separates a real miss from a coincidence: an interned type or constant fails the decoding, and a
-/// word no member writes is not read at all. The two verify families read the walk's answer as a
+/// word no member writes is not read at all. The two checking families read the walk's answer as a
 /// check, so a marked instruction makes that check unsound and they decline instead of trusting it.
 fn scanUnreportedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
     const live_count: u32 = @intCast(sema.air_instructions.len);
@@ -7607,9 +7606,9 @@ fn relinkSiteArgs(
     replacement: Air.Inst.Ref,
 ) void {
     const site = call_site_of.getPtr(pseudo) orelse return;
-    for (site.args.items) |*arg_entry| {
-        const arg_inst = arg_entry.toIndexAllowNone() orelse continue;
-        if (arg_inst == def) arg_entry.* = replacement;
+    for (site.args.items) |*arg| {
+        const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
+        if (arg_inst == def) arg.ref = replacement;
     }
 }
 
@@ -7920,15 +7919,14 @@ const Emitter = struct {
             Air.internedToRef((try self.pt.intValue(child_pc_ty, 0)).toIntern()),
         );
         try self.body.appendSlice(self.gpa, &.{ setup_ptr, setup_typed, setup_pc_ptr, setup_pc_store });
-        for (site.args.items, 0..) |arg_ref, arg_pos| {
-            const param_ty = Type.fromInterned(site.param_tys.items[arg_pos]);
+        for (site.args.items, 0..) |arg, arg_pos| {
             const param_ptr = try self.writer.appendFieldPtr(
-                Air.internedToRef((try naturalPtrType(self.pt, param_ty)).toIntern()),
+                Air.internedToRef((try naturalPtrType(self.pt, arg.ty)).toIntern()),
                 setup_typed.toRef(),
                 z_frame_field_param_base + arg_pos,
             );
-            const param_store = try self.writer.appendStore(param_ptr.toRef(), arg_ref);
-            logAllocStore(self.sema, arg_ref, "call-param");
+            const param_store = try self.writer.appendStore(param_ptr.toRef(), arg.ref);
+            logAllocStore(self.sema, arg.ref, "call-param");
             try self.body.appendSlice(self.gpa, &.{ param_ptr, param_store });
         }
         // Prologue coverage for the child frame: the program counter and every parameter slot are
@@ -7965,14 +7963,13 @@ const Emitter = struct {
         defer call_args.deinit(self.gpa);
         var arg_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer arg_body.deinit(self.gpa);
-        for (site.args.items, 0..) |_, arg_pos| {
-            const param_ty = Type.fromInterned(site.param_tys.items[arg_pos]);
+        for (site.args.items, 0..) |arg, arg_pos| {
             const param_ptr = try self.writer.appendFieldPtr(
-                Air.internedToRef((try naturalPtrType(self.pt, param_ty)).toIntern()),
+                Air.internedToRef((try naturalPtrType(self.pt, arg.ty)).toIntern()),
                 resume_typed.toRef(),
                 z_frame_field_param_base + arg_pos,
             );
-            const param_load = try self.writer.appendLoad(Air.internedToRef(param_ty.toIntern()), param_ptr.toRef());
+            const param_load = try self.writer.appendLoad(Air.internedToRef(arg.ty.toIntern()), param_ptr.toRef());
             try arg_body.appendSlice(self.gpa, &.{ param_ptr, param_load });
             try call_args.append(self.gpa, param_load.toRef());
         }
@@ -8676,7 +8673,7 @@ fn switchBodyTargets(
 /// names no definition. Blocks no road from the entry reaches answer `true` for every definition
 /// outside themselves -- what the reachability test that measured dominance block by block said
 /// about them too, since a block nothing can reach falls out of the entry's roads either way.
-const VerifyVisibility = struct {
+const DefinitionVisibility = struct {
     sema: *const Sema,
     /// Laid-down position of every body instruction; anything else reads as absent.
     pos_of: *const InstTable,
@@ -8689,7 +8686,7 @@ const VerifyVisibility = struct {
     at_block: u32,
     at_pos: u32,
 
-    fn contains(visibility: VerifyVisibility, inst: Air.Inst.Index) bool {
+    fn contains(visibility: DefinitionVisibility, inst: Air.Inst.Index) bool {
         const pos = visibility.pos_of.get(inst) orelse return false;
         const def_block = visibility.pos_block[pos];
         if (def_block == visibility.at_block) {
@@ -8922,7 +8919,7 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
     try std.testing.expect(!reachable.isSet(2));
     try std.testing.expectEqual(std.math.maxInt(u32), tin[2]);
     try std.testing.expectEqual(std.math.maxInt(u32), tout[2]);
-    // `VerifyVisibility` consults `reachable` before the intervals, so the sentinel never decides a
+    // `DefinitionVisibility` consults `reachable` before the intervals, so the sentinel never decides a
     // question on its own; this pins that it cannot answer `true` by accident either way.
     try std.testing.expect(!(tin[2] <= tin[1] and tout[1] <= tout[2]));
     try std.testing.expect(!(tin[1] <= tin[2] and tout[2] <= tout[1]));
@@ -8937,7 +8934,7 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
 /// construct instead of the stage that noticed it.
 ///
 /// Returns false with the reason recorded in `decline`; a program shape never panics here.
-fn verifyEmittedBody(
+fn checkEmittedBody(
     sema: *Sema,
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,
@@ -8990,8 +8987,8 @@ fn verifyEmittedBody(
     }
     // The slot pointers may not claim more alignment than the frame guarantees: an aligned claim is
     // a lie LLVM acts on, and for a `@Vector` slot it becomes an aligned move that faults as soon as
-    // the buffer lands low. The rule and its stop condition are in `verifySlotAlign`.
-    if (!try verifySlotAlign(sema, body, frame_base, result_ptr_inst, decline)) return false;
+    // the buffer lands low. The rule and its stop condition are in `checkSlotAlign`.
+    if (!try checkSlotAlign(sema, body, frame_base, result_ptr_inst, decline)) return false;
 
     // Roads between blocks, built once. The visibility test below asks about a use's block and a
     // definition's block for every operand it walks, and rescanning a block per question is what
@@ -9018,7 +9015,7 @@ fn verifyEmittedBody(
     for (0..block_count) |block| {
         const lo: usize = starts.items[block];
         const hi: usize = if (block + 1 < block_count) starts.items[block + 1] else body.len;
-        var visibility = VerifyVisibility{
+        var visibility = DefinitionVisibility{
             .sema = sema,
             .pos_of = &pos_of,
             .pos_block = pos_block,
@@ -9119,8 +9116,8 @@ fn verifyEmittedBody(
 /// type, which a byte-aligned placeholder no longer satisfies; a site that builds the placeholder
 /// fails here rather than at the first misaligned access (`tests/vector-value-cross.zig`).
 ///
-/// Returns false with the reason recorded in `decline`, like `verifyEmittedBody`.
-fn verifySlotAlign(
+/// Returns false with the reason recorded in `decline`, like `checkEmittedBody`.
+fn checkSlotAlign(
     sema: *Sema,
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,
@@ -9172,7 +9169,7 @@ fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
 /// is unusable and the registry has to supply the real one. Registered per function, per owner,
 /// or per generic owner; a miss means the registration never happened, and a caller that needs
 /// the layout has to decline rather than guess.
-fn zFnTaskType(zcu: *Zcu, func_index: InternPool.Index) ?Type {
+fn taskTypeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     if (zcu.z_fn_task_types.get(func_index)) |task_inst| return Type.fromInterned(task_inst);
@@ -9192,7 +9189,7 @@ fn zFnTaskType(zcu: *Zcu, func_index: InternPool.Index) ?Type {
 /// is padded so the frame starts aligned, and a typed frame field therefore yields a naturally
 /// aligned address. Promising less than the
 /// address offers is not merely wasteful -- LLVM treats an atomic or vector access through a
-/// byte-aligned pointer as unaligned -- so `verifyEmittedBody` rejects any frame-derived pointer that
+/// byte-aligned pointer as unaligned -- so `checkEmittedBody` rejects any frame-derived pointer that
 /// still asks for byte alignment, which turns a missed site into a decline rather than a misaligned
 /// access.
 fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
@@ -9416,7 +9413,7 @@ const FrameSignature = struct {
     /// that differs, because a hit here means the expansion and the frame disagree about a slot and
     /// no later check can repair it. `try` is for the operand walk's own failure: an allocation that
     /// fails while a check runs is still an allocation that failed.
-    fn verify(
+    fn assertFrameSignature(
         self: *const FrameSignature,
         pt: Zcu.PerThread,
         plan: *const FlatPlan,
@@ -9507,7 +9504,7 @@ fn planWalk(run: *PlanRun) Zcu.SemaError!bool {
     // is what gives its members their suspend segment -- past every suspend point, which is where the
     // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
     // consumer of a call result. Without it a drain reading the z_call result kept the pseudo
-    // operand, which nothing defines, and the verify pass declined the body. The walk runs over
+    // operand, which nothing defines, and the emitted-body check declined the body. The walk runs over
     // every body the survey tabled from the first drain on, which is the drains plus the containers
     // inside them.
     var drain_body_id: u32 = survey.drain_body_base;
@@ -9572,7 +9569,6 @@ const PlanTables = struct {
         var site_it = self.call_site_of.valueIterator();
         while (site_it.next()) |site| {
             site.args.deinit(gpa);
-            site.param_tys.deinit(gpa);
         }
         self.call_site_of.deinit(gpa);
         self.value_containers.deinit(gpa);
@@ -9631,7 +9627,7 @@ const PlanTables = struct {
         // A call site's done road checks the task's cancel flag, so the flat body needs the real Task
         // layout: without the registry entry there is no field to read, and an unguarded call site
         // would run the caller's effectful tail after a cancel request.
-        self.task_ty = zFnTaskType(zcu, func_index);
+        self.task_ty = taskTypeOfZFn(zcu, func_index);
         // The actor bodies below read the task head directly (cancel flag, state union, frame
         // offset). A root actor reaches no spawn site that would have proved the head against the
         // layout constants, so every actor body is proved at the one entrance the flat emitter has:
@@ -10278,9 +10274,9 @@ const BodyPrologue = struct {
         {
             var site_it = self.tables.call_site_of.valueIterator();
             while (site_it.next()) |site| {
-                for (site.args.items) |*arg_entry| {
-                    if (arg_entry.toIndexAllowNone()) |arg_inst| {
-                        if (arg_inst == old) arg_entry.* = new;
+                for (site.args.items) |*arg| {
+                    if (arg.ref.toIndexAllowNone()) |arg_inst| {
+                        if (arg_inst == old) arg.ref = new;
                     }
                 }
             }
@@ -10805,7 +10801,7 @@ fn emitPlan(
             run.reset();
             if (!try buildPlan(&run, &carried_tries)) return false;
             if (!try planWalk(&run)) return false;
-            try signature.verify(pt, &run.plan, &run.spill, &run.order_walk, .{
+            try signature.assertFrameSignature(pt, &run.plan, &run.spill, &run.order_walk, .{
                 .local_stack = &layout.local_stack,
                 .call_result_stack = &layout.call_result_stack,
                 .value_container_stack = &layout.value_container_stack,
@@ -10933,7 +10929,7 @@ fn emitPlan(
     // the check: what it breaks is exactly the body the check is about to read. Inert unless
     // `ZIG_CO_ZVERIFY_MUTATE` names a defect, and compiled out where debug extensions are not built.
     try mutateEmittedBody(sema, &writer, &z_main, frame_access.frame_ptr_inst.toRef(), gpa);
-    if (!try verifyEmittedBody(
+    if (!try checkEmittedBody(
         sema,
         z_main.items,
         frame_access.frame_ptr_inst,

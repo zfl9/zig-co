@@ -3,7 +3,7 @@
 #
 # Usage: ./work/tools/check-zverifier-teeth.sh [--zig PATH]
 #
-# `verifyEmittedBody` exists to turn a structural mistake in the pass's own output into a decline
+# `checkEmittedBody` exists to turn a structural mistake in the pass's own output into a decline
 # instead of a broken module handed to the backend. That is a claim about behaviour nobody sees on a
 # working tree: every case passes, so nothing distinguishes a verifier that checks from one that
 # returns true. This gate asks it to bite by planting one defect per run and reading which check

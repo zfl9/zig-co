@@ -6,7 +6,7 @@ Refactors rename and delete those symbols, and the table then lies silently: a r
 anchor, finds nothing, and loses trust in the whole table. This tool extracts every backticked
 token from the glossary, discards the ones that are not code anchors (retired decision and
 slice labels, R_-prefixed resume notation), and checks the rest against the pass sources. A
-dotted token is checked by its last segment, so `Sema.zGetTaskInfo` looks for zGetTaskInfo.
+dotted token is checked by its last segment, so `Sema.getZTaskInfo` looks for getZTaskInfo.
 
 The check is deliberately one-directional: it reports anchors that no longer exist, never a source
 symbol that the glossary forgot, because coverage of a prose table is not something a script can

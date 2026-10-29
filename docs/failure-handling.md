@@ -87,7 +87,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 
 所以本 pass **禁用 `unreachable`**：编译器一旦带优化构建，它就是未定义行为，守卫可以被优化掉，
 然后拿着垃圾继续执行。AIR 绊线
-（`verifyLoweredAir`）现在也在所有构建模式下跑；只有它那条"仅诊断"的分配失败路径会提前返回。
+（`assertLoweredAir`）现在也在所有构建模式下跑；只有它那条"仅诊断"的分配失败路径会提前返回。
 
 构建模式：`work/build.sh` 把 stage3 钉在 Debug（`-DZIG_STAGE3_OPTIMIZE=Debug`），因为 release
 编译器会把自己的 panic 变成无法归属的 SIGSEGV 并剥掉符号，崩了也不知道崩在哪。**被编译程序**的

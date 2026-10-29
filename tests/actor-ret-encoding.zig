@@ -1,6 +1,6 @@
 // The two actor returns are an ABI contract, not a naming convention: the flattening encodes
 // `yielded` as 0 and `done` as 1 (a resumed call returns to the pc it stored, a finished one hands
-// back the result), and `Sema.zGetActorRetTy` re-checks the declaration order by name at every
+// back the result), and `Sema.getZActorRetTy` re-checks the declaration order by name at every
 // actor. That check is a backstop; this case is the statement of the invariant itself, so a reorder
 // in `lib/std/ztask.zig` fails here first, where the reason is visible, instead of only at the
 // next actor the compiler happens to analyze.

@@ -29,7 +29,7 @@ names the one right tool per need.
 | `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself | `run-reject.sh` |
 | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why | `run-reject.sh` |
 | `check-dispatch-shape.py` | an actor resumes through a switch over dense indexes, not through a computed address | `run-reject.sh` |
-| `check-zverifier-teeth.sh` | each `verifyEmittedBody` refusal names its cause, and four planted mutations are rejected by name while the control compiles and runs | `run-reject.sh` |
+| `check-zverifier-teeth.sh` | each `checkEmittedBody` refusal names its cause, and four planted mutations are rejected by name while the control compiles and runs | `run-reject.sh` |
 | `check-delivery-ladder.py` | the delivery tiers stay reachable (call results, container slots, yield values) | `run-reject.sh` |
 | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `run-reject.sh` |
 | `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs, reports no disagreement, and renders the z tags that carry a value operand | `run-reject.sh` |

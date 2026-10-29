@@ -122,7 +122,7 @@
 
 * **相位分解 ✓**（临时计时器 ✗，构建 `db915eaa` ✗，已删 ✓；仅 arms 形状）：`spillAnalyze` **70.4s / 总计 72.0s** ✓
   （survey 2ms ✓、plan-build 1ms ✓、lower-tries 2ms ✓、order-walk 4ms ✓、promote 1ms ✓）⇒ 热点单一 ✓
-  （`verifyEmittedBody` 不在其中 ✓）。pair 计数 ✓：`defs=408 × insts=2824 ⇒ pairs=1 152 192` ✓，其中 99.8% 进
+  （`checkEmittedBody` 不在其中 ✓）。pair 计数 ✓：`defs=408 × insts=2824 ⇒ pairs=1 152 192` ✓，其中 99.8% 进
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
 * **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）；
   机制、Δ0 等价性证据与水线见 `docs/archive/2026-10-18-review-report.md` 的“z_fn 的代价还有一条宽度轴”条目处置节 ✓。
@@ -217,7 +217,7 @@
 口径同前（每个形状一个全新 cache ✓、`-fno-emit-bin` ✓）；方法、相位边界与完整读数见
 `docs/sessions/2026-10-18-pass-residual-and-envelope.md` ✓。
 
-* **相位分解**：arms-400 的 pass 总 **907ms**，其中 `verifyEmittedBody` **884ms**（97% ✓）；其余八段合计
+* **相位分解**：arms-400 的 pass 总 **907ms**，其中 `checkEmittedBody` **884ms**（97% ✓）；其余八段合计
   ≈11ms ✓（plan 1.7 / prep 1.4 / tries 0.3 / order 2.5 / spill 0.7 / frame 1.0 / wire 1.1 / emit 2.6 ✓）。
   seq-400 同形（1042/1052ms ✓）；挂起点密集 15.1ms（verify 12.8 ✓）、deep-100 66.5ms（64.5 ✓）。
   同形 plain 对照的 hook 总时长 16.3ms ⇒ arms-400 的 pass 自身 ≈0.91s ✓（墙上差 1.44s 余下的 ≈0.5s 是前端 ✓）。
@@ -228,7 +228,7 @@
   pair loop 与 body-count 死网都不存在了 ✓）。冒烟：129/400 源级 rc=0（400 层跑通输出 `ok 7` ✓，与既有
   100 层探针逐字相同 ✓）、520 干净拒绝（`deeper than 1024 levels` ✓）。
 * **按实测关闭**：③ 挂起点子树最大位置（≤2.5ms ✓）、⑥ 的 `.local` 半边（≤1.0ms ✓）、降级扫描（≤1.0ms ✓）。
-* **新开项（已落地）**：`verifyEmittedBody` 的支配检查 O(块数 × 指令数) 是 pass 里唯一的超线性项
+* **新开项（已落地）**：`checkEmittedBody` 的支配检查 O(块数 × 指令数) 是 pass 里唯一的超线性项
   （arms 884ms ✓、seq 1042ms ✓），已改为「边表一次 + 一次支配树（CHK）+ 前序区间 + 可见性谓词」✓，
   见 §2.11 ✓。
 

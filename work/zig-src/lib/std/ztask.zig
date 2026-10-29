@@ -34,7 +34,7 @@ pub fn spawn_alloc(
     return base[0..size];
 }
 
-/// What a z_fn actor returns (Sema navigational reference, see `Sema.zGetActorRetTy`).
+/// What a z_fn actor returns (Sema navigational reference, see `Sema.getZActorRetTy`).
 pub const ActorRet = enum {
     /// Suspended: pc stored, bubbles up the chain; each caller stores its own pc and
     /// bubbles up.
