@@ -1,7 +1,7 @@
 # zfn lowering 的派发形状与优化友好性审查
 
 > **落档（2026-10-29）**：只读审查。读的是 review 时的 `zfn` lowering 实现与生成的
-> LLVM IR/汇编，并在 `work/tmp/review/` 放了两个临时探针；**未改编译器源码**。
+> LLVM IR/汇编，并在 `work/tmp/review/` 放了若干临时探针；**未改编译器源码**。
 > 本文只作参考，不作判据；可执行项转正时按 `docs/README.md` 的层级更新
 > `docs/open-issues.md`，语义契约以 `docs/z-spec.md` 为准。
 >
@@ -15,9 +15,10 @@
 > 看到 `z_lower.zig` 时，指的就是同一个 pass。行号按落档时工作树核对，后续源码移动时
 > 以符号名为准。
 >
-> **编译器可用性**：审查中途编译器被另一个任务占用，未继续跑矩阵或新的 Release* 对照。
-> 本文记录的是**停手前已完成**的代码核对、`zcall-result-three-tier` 等既有用例的 IR/汇编，
-> 以及两个临时探针的 `opt` 结果。§6 明确列出未验证面。
+> **编译器可用性**：审查中途编译器曾被另一个任务占用；恢复后补跑了
+> `check-dispatch-shape.py`、循环多入口、switch 比较链、branch hint 和跨 module 的探针。
+> 仍未跑全量矩阵 / Release* 对照。本文记录的是这些已完成的代码核对、既有用例的 IR/汇编
+> 与 `opt` 结果。§6 明确列出未验证面。
 
 ---
 
@@ -28,9 +29,10 @@
    actor 体内没有 computed goto、没有取 label 地址、没有 `blockaddress`/`indirectbr`。
 2. **`zcall` 是直接调用**，callee 静态已知；`@spawn` 的**首驱也是直接调用**。
    只有 `@resume` / `@cancel` 通过 `task.entry` 做间接函数调用。
-3. **内联通道是开的**：`zcall` 的 actor 是 `internal fastcc` 直接调用，LLVM 能把
-   `zcall` 链内联掉。既有测量里 4 层/16 层链能折叠成一个函数；本次在
+3. **同一 Zig module 内，内联通道是开的**：`zcall` 的 actor 是 `internal fastcc` 直接调用，
+   LLVM 能把 `zcall` 链内联掉。既有测量里 4 层/16 层链能折叠成一个函数；本次在
    `tests/zcall-result-three-tier.zig` 的优化后 IR 里也看到 `multi_yield` 被完全内联。
+   **跨 `-M` module 的 `zcall` 不在此列**：当前构建里它仍是真实 call（见 §2.4/§3.9）。
 4. **新发现的结构性优化问题：循环内 resume 会让循环变成多入口。**
    条件 yield / 每 N 次 yield 的循环，resume 的 switch case 直接跳进循环体，
    loop header 不再支配 latch；`opt -passes='print<loops>'` 对这个 zfn 报不到
@@ -54,6 +56,11 @@
 8. **绝对运行期成本仍然低**：既有基线约 1.1–1.2 ns/resume（ReleaseFast）、
    `zcall` 每层约 +0.19 ns；生命周期成本主要在 allocator。本文没有推翻这些测量，
    新增的是**优化面**的观察，而不是说 resume 变慢了。
+9. **跨 Zig module 的 `zcall` 没有内联**：同文件/同 module 的 `@import` 会内联；用
+   `-Mdep` 分开模块时，优化后 IR 仍保留 `call fastcc i1 @dep.leaf`，`dep.leaf` 与
+   调用者都在最终 module 里且是 `internal fastcc`，也没有 `noinline` 属性。
+   这不是 `zcall` lowering 的语义问题，而是当前构建的 module 边界/内联时机问题；
+   它把“静态 callee 一定折叠”的保证限制在同一 Zig module 内。
 
 ---
 
@@ -103,7 +110,9 @@ switch case 是连续常量，default 是 `unreachable`。actor 体内没有 `bl
 整个模块里仍可能出现 `indirectbr` / `blockaddress`，例如
 `compress.flate.Decompress.streamInner` 的 `loop_switch_br` 跳表是**上游 std 的实现**，
 与 z actor 无关。判断“z 派发是否用了计算 goto”必须按 actor body 过滤；
-`work/tools/check-dispatch-shape.py` 就是按 actor body 做这个检查的。
+`work/tools/check-dispatch-shape.py` 就是按 actor body 做这个检查的。2026-10-29 在当前
+编译器上复跑该 gate：`a` / `b` / `job` / `yield_leaf` 四个 actor 均为
+`switch=1`、`indirectbr=0`、`blockaddress=0`。
 
 另外，用户写的 `switch ... continue :label` 目前由 `emitSwitch` 降成比较链 + 帧槽，
 不会留下上游 `loop_switch_br` 的 `switch_dispatch` / `__jmptab_*`；这一点与
@@ -171,11 +180,23 @@ resume 时入口 switch 跳到 continuation label，child 自己的 `pc` 决定�
 这与既有基线记录一致：`zcall` 链每层约 +0.19 ns，成本主要是每层一次 `pc` load/switch
 和一次 `canceling` 检查，而不是 call 开销。
 
-### 2.4 内联不是强制的
+### 2.4 内联不是强制的，且跨 module 不内联
 
 `zcall` 是直接调用，但 pass 没有给 actor 加 `alwaysinline`。LLVM 的成本模型决定是否内联；
 大 actor / 大链可能保留真实 call。真要保证“静态 callee 一定折叠”，需要评估
 `alwaysinline` 的代码膨胀与编译时间代价；当前设计把选择留给 LLVM 是合理的。
+
+跨 Zig module 还有一层更硬的边界。用一个两模块探针验证（形状见 §5.3）：
+
+* `dep.leaf` 是 `pub zfn`，`root.comp` 用 `zcall dep.leaf`；
+* 用 `-Mroot=root.zig -Mdep=dep.zig` 分开模块时，优化后 IR 仍有
+  `call fastcc i1 @dep.leaf(...)`，`dep.leaf` 函数也还在；
+* 把 `dep` 改成同目录的 `@import("dep.zig")`（同一 Zig module）后，`dep.leaf` 被内联，
+  优化后 IR 里既没有 leaf 函数也没有调用。
+
+两个版本在优化前 `dep.leaf` 都是 `internal fastcc`，也没有 `noinline` 属性；因此差异来自
+**module 边界 / 内联时机**，不是 `zcall` 的调用形状。跨 module 的 `zcall` 仍是直接调用，
+不付间接调用开销，但失去了链折叠的机会。
 
 ---
 
@@ -268,11 +289,13 @@ natural loop，因此依赖 `LoopInfo` 的 loop pass 不会作用在它上面。
 * 未优化 IR / Debug 构建里，大 switch 是 O(N) 比较链；
 * 依赖 LLVM 的 `SimplifyCFG`/`InstCombine` 把比较链恢复成 `switch` 或 range check。
 
-本次停手前的两个临时探针结果：
+本次临时探针结果：
 
 * 31 个连续 case、返回值也连续：优化后折成 `icmp ult` + `add` + `select`；
 * 16 个稀疏 case、返回值任意：优化后 LLVM 重新构造出真正的 `switch i32`，带 sparse
-  case 列表。
+  case 列表；
+* 16 个稀疏 case、每个 arm 调 `noinline effect(v)`：优化后仍然是 `switch i32` + phi，
+  只有一个 `effect` 调用。
 
 所以这不是“必然性能灾难”，但也不是“所有形状都保证恢复”。复杂 range、带副作用的多臂
 switch 值得后续用真实代码量一下。另一个可行方向是：常规 `switch_br` 直接发 master
@@ -291,6 +314,10 @@ LLVM 的恢复率。
 
 结果是 zfn 内的 `@branchHint(.unlikely)` 一类冷热路径标记在 lowering 后丢失，可能影响
 冷热布局和分支预测提示。这是明确的、可修的优化缺口，不是结构性代价。
+
+`branch_hint.zig` 探针的直接证据：同形的普通函数 `if` 分支带
+`!prof`（`!{!"branch_weights", i32 1, i32 2000}`）；zfn 里对应的 `br i1` 没有 `!prof`。
+这不是“优化器后来把 hint 丢了”，而是 lowering 阶段就没有把它写进 `z_cond_br`。
 
 ### 3.6 没有 `noalias` / TBAA
 
@@ -317,6 +344,11 @@ result: ?*anyopaque
 * 更稳的方向是先把“entry 不可变”表达成 LLVM 能读到的属性/元数据，或在 pass 内把
   entry load 提到循环外，但后者需要保证 driver 不会看到 entry 变化。
 
+跨 module、未被内联的 `zcall` 给了一个可见例子：`root2.comp` 把 `r` 存进 caller frame
+槽 `%11`，`call @dep.leaf` 之后在 `ZLabel5` 又从 `%11` reload；如果 LLVM 知道 callee
+不会碰 caller frame，这个 load 可以省掉。同 module 内联时这个往返自然消失，所以这项
+成本只在“真实 call + 帧槽”组合里显形。
+
 ### 3.7 参数 load / zcall 的 dead arg load
 
 * `emitParamLoad` 在 prologue 里对每个 user param 生成 load，而 prologue 在 dispatch 之前，
@@ -336,6 +368,20 @@ result: ?*anyopaque
 * 头部大小随 `Result` / `ResumeArg` 增长（`.done` / `.resuming` 载荷内联），
   大载荷任务会在 size-class 上翻倍；这是设计取舍，不是 lowering 问题。
 * Debug 构建的 resume 约 7 ns，是未优化 + safety 的结果，不代表设计性能。
+
+### 3.9 跨 module 的 `zcall` 不内联
+
+这条单独列出来，因为它改变了“`zcall` 链可折叠”的适用范围：
+
+* **同一 Zig module**（同一 root 下的 `@import` 文件）：`zcall` 的 actor 可以被内联，
+  链可以折叠成单个函数；既有基线和本次 `zcall-result-three-tier` 都是这个形状。
+* **不同 `-M` module**：`zcall` 仍是直接调用，但优化后 IR 保留 callee 函数和 call。
+  本次两模块探针里 `dep.leaf` 和 `root.comp` 都还在，`dep.leaf` 是 `internal fastcc`、
+  无 `noinline`，所以不是 z lowering 给它加了障碍。
+
+对使用者的含义：如果热路径依赖 `zcall` 链折叠，跨 package/module 的边界需要实测；
+不要仅凭“callee 静态已知”就假设它一定被内联。是否需要为 zcall 边提供更强的内联提示，
+是一个需要和代码膨胀一起权衡的决策。
 
 ---
 
@@ -397,7 +443,7 @@ pub fn main() !void {
 }
 ```
 
-复现（review 时的命令形状）：
+复现命令形状：
 
 ```bash
 ./zig build-exe <probe>.zig -OReleaseFast \
@@ -420,12 +466,13 @@ opt-20 -passes='print<loops>' -disable-output \
 
 ### 5.2 用户 switch 比较链探针
 
-两个形状：
+三个形状：
 
 1. 31 个连续 case、每个 case 返回连续常量；
-2. 16 个稀疏 case（`0, 7, 19, 31, ...`）、每个 case 返回任意常量。
+2. 16 个稀疏 case（`0, 7, 19, 31, ...`）、每个 case 返回任意常量；
+3. 16 个稀疏 case、每个 arm 调用 `noinline effect(v)`，带真实副作用。
 
-两者都在 `@yield` 之后做 `switch`。复现同上，另加：
+三者都在 `@yield` 之后做 `switch`。复现同上，另加：
 
 ```bash
 -femit-asm=work/tmp/review/bs.s
@@ -436,20 +483,96 @@ opt-20 -passes='print<loops>' -disable-output \
 * 优化前 IR 是逐 item 的 `icmp eq` + 条件分支；
 * 连续 case 形状在优化后变成 `icmp ult` + `add` + `select`；
 * 稀疏 case 形状在优化后重新出现 `switch i32 %x, label %... [i32 0, ... i32 7, ...]`；
+* 带副作用的稀疏 case 也恢复成 `switch i32` + phi + 单个 `effect` 调用；
 * 结论是“比较链可被 LLVM 恢复，但依赖形状”，不是“所有 switch 都无损”。
+
+### 5.3 跨 module 的 `zcall` 探针
+
+`dep.zig`：
+
+```zig
+pub zfn leaf(v: u32) u32 {
+    _ = @yield();
+    return v * 2;
+}
+```
+
+`root.zig` 的 `comp`：
+
+```zig
+zfn comp(v: u32) u32 {
+    const a = zcall dep.leaf(v);
+    return a + 1;
+}
+```
+
+复现（两模块）：
+
+```bash
+./zig build-exe --dep dep \
+  -Mroot=work/tmp/review/cross/root.zig \
+  -Mdep=work/tmp/review/cross/dep.zig \
+  -OReleaseFast \
+  --cache-dir work/tmp/review/cross-cache \
+  --global-cache-dir work/tmp/review/current-gc \
+  --verbose-llvm-ir=work/tmp/review/cross-pre.ll \
+  -femit-llvm-ir=work/tmp/review/cross-opt.ll \
+  -fno-emit-bin
+```
+
+观察点：
+
+* `cross-opt.ll` 里仍有 `define internal fastcc i1 @dep.leaf(...)` 和
+  `call fastcc i1 @dep.leaf(...)`；
+* 把 `root.zig` 的 `@import("dep")` 改为同目录 `@import("dep.zig")`（同一 module）后，
+  优化后 IR 里 `dep.leaf` 被内联，函数和调用都消失；
+* 两个版本在优化前 `dep.leaf` 都是 `internal fastcc`，都没有 `noinline`；
+* 因此差异来自 module 边界/内联时机，不是 `zcall` 的调用形状。
+
+### 5.4 branch hint 探针
+
+形状：
+
+```zig
+fn plain(x: u32) u32 {
+    if (x == 0) {
+        @branchHint(.unlikely);
+        return 1;
+    }
+    return 2;
+}
+
+zfn hinted(x: u32) u32 {
+    _ = @yield();
+    if (x == 0) {
+        @branchHint(.unlikely);
+        return 1;
+    }
+    return 2;
+}
+```
+
+复现同上，检查 `--verbose-llvm-ir`。观察点：
+
+* `plain` 的条件分支带 `!prof !{!"branch_weights", i32 1, i32 2000}`；
+* `hinted` 中对应的 `br i1` 没有 `!prof`；
+* 说明 hint 在 z lowering 阶段丢失，而不是被后续优化移除。
 
 ---
 
 ## 6. 未验证面与后续建议
 
-本轮因编译器被占用，未完成：
+编译器恢复后已补跑：`check-dispatch-shape.py`（四个 actor 均 `switch=1`、
+`indirectbr=0`、`blockaddress=0`）、循环多入口、switch 比较链、branch hint、跨 module
+的 `zcall` 探针。仍未完成：
 
 * 全量 `./work/run-tests.sh` / Release* 矩阵；
 * 真实语料上的 `print<loops>` 统计：有多少 zfn 循环是“多轮才 yield”，损失多大；
 * branch hint 补全后的代码布局/性能对照；
 * 用户 `switch` 改为 master `switch_br` 后的 IR 大小、Debug 行为、LLVM 恢复率对照；
 * `noalias`/TBAA 的可行性与收益，需先证明 task/frame/result 的别名契约；
-* 跨模块/exported zfn 的 `zcall` 内联情况（当前结论只覆盖单编译单元内的 internal actor）。
+* 跨 module 的 `zcall` 已确认在当前构建里不内联；为什么 LLVM 没有跨 module 内联的
+  机制（module 边界/内联时机）尚未定案；exported zfn 的形状也未测。
 
 建议优先级：
 
@@ -472,6 +595,8 @@ opt-20 -passes='print<loops>' -disable-output \
 * 临时探针是临时文件，未进 `tests-probe/`；复现形状已写在 §5，但正式转正应落到
   `tests-probe/` 并带断言。
 * Review 基线之后源码已被另一任务推进，符号位置可能移动；引用代码时以符号名为准。
-* `switch` 比较链的结论只覆盖本次两个形状；不能外推到所有 case/range/副作用组合。
+* `switch` 比较链的结论只覆盖本次三个形状；不能外推到所有 case/range/副作用组合。
+* 跨 module 的 `zcall` 结论来自一次 `-Mdep` 探针；不同的 build/module 配置是否一致未测，
+  不能外推成所有跨 module 形状。
 * 模块级 `indirectbr`/`blockaddress` 的计数不能直接当作 z actor 的问题；必须按 actor
   body 过滤。
