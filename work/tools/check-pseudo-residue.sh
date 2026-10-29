@@ -1,7 +1,7 @@
 #!/bin/bash
-# check-pseudo-residue.sh -- verify the z pass never hands a residual pseudo-instruction to the backend.
+# check-pseudo-residue.sh -- verify the z lowering pass never hands a residual pseudo-instruction to the backend.
 #
-# `zPseudoResidue` (src/codegen/llvm.zig) prints "... was not lowered by the z pass" when a
+# `zPseudoResidue` (src/codegen/llvm.zig) prints "... was not lowered by the z lowering pass" when a
 # `z_*` pseudo-instruction survives lowering and reaches codegen. That arm exists only to stop a
 # miscompile, so the message appearing in a case log means a body whose AIR was still
 # incomplete reached the backend: the pass must have reported the residue at the function
@@ -32,7 +32,7 @@ if [ ! -d "$LOG_DIR" ]; then
     exit 2
 fi
 # Anchor on the stable part of the wording so a note appended to the message does not hide it.
-pattern='was not lowered by the z pass'
+pattern='was not lowered by the z lowering pass'
 backstop_src="$ROOT_DIR/work/zig-src/src/codegen/llvm.zig"
 if ! grep -qF -- "$pattern" "$backstop_src" 2>/dev/null; then
     echo "pseudo residue check: FAIL -- the backstop message is gone from ${backstop_src#"$ROOT_DIR"/}" >&2

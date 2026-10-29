@@ -10285,7 +10285,7 @@ fn callExpr(
     override_decl_literal_type: Zir.Inst.Ref,
     node: Ast.Node.Index,
     call: Ast.full.Call,
-    /// ZIR tag for the direct-callee case (`.call` normally; z-dialect `.@"z_call"`
+    /// ZIR tag for the direct-callee case (`.call` normally; z-dialect `.z_call`
     /// for zcall expressions, which reuse the `Call` payload layout).
     direct_tag: Zir.Inst.Tag,
 ) InnerError!Zir.Inst.Ref {
@@ -10483,8 +10483,8 @@ fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
     });
 }
 
-/// z-dialect: `zcall callee(args)`. The Ast is a single-node wrapper (.@"z_call"{node = inner call}),
-/// and ZIR reuses the Call payload layout with the tag changed to `.@"z_call"` (Sema only marks;
+/// z-dialect: `zcall callee(args)`. The Ast is a single-node wrapper (.z_call{node = inner call}),
+/// and ZIR reuses the Call payload layout with the tag changed to `.z_call` (Sema only marks;
 /// z lowering expands).
 /// The callee may also be field syntax (`ns.helper(v)`, `self.child(v)`). AstGen cannot tell a
 /// namespace-qualified function from a method -- that depends on the resolved function's first

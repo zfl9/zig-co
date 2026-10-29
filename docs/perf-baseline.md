@@ -1,4 +1,4 @@
-# zpass 性能基线（帧字节 / 分配对齐 / 发射指令数）
+# z lowering pass 性能基线（帧字节 / 分配对齐 / 发射指令数）
 
 > 性质 ✓：**可复现的基线记录** ✓。存在的理由 = `docs/discussions/2026-09-14-zlower-architecture-review.md` §2 的 D6“**无质量度量**” ✗
 > 的解药 ✓ —— 没有基线，任何“优化”都无法被证伪 ✓，也无法被回答“值不值” ✓。
@@ -10,7 +10,7 @@
 
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
-| `work/tools/gen-shape-matrix.py metrics` | **156 形状矩阵**（`tests-gen/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`actor_insts` / `actor_blocks`（该例所有 actor 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
+| `work/tools/gen-shape-matrix.py metrics` | **156 形状矩阵**（`tests-gen/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
 | `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 558，见活台账水线） | 每帧逐组分解：`pc` / `params` / `body_slots` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
@@ -26,7 +26,7 @@
 
 | 问题 | 最新记录 | 说明 |
 |---|---|---|
-| 156 形状矩阵 `frame_bytes` / `actor_insts` / `actor_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
+| 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
 | 全量 `tests/` 帧分解 | **12,207 B / 993 帧**（2026-10-27，`open-issues.md` 水线） | 仪器 `frame-bytes-census.py`；当前语料 558 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 复现 | `python3 work/tools/gen-shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/frame-bytes-census.py` | 口径见 §1 |
@@ -35,13 +35,13 @@
 
 ### 2.1 156 形状矩阵 ✓（`run-gen-0919-120836/metrics.tsv` ✓）
 
-⚠️ **已被 §3 的 `69948cd5` / `9899b7d4` 行取代 ✗**（pc 位宽 ✓）：最后一次矩阵 `frame_bytes` 合计 **8072** ✓，`actor_insts` **14109** ✓，`actor_blocks` **4201** ✓（复现 ✓：`run-gen-0919-224543/metrics.tsv` ✓）。下列数字保留为该提交的**历史快照** ✓。
+⚠️ **已被 §3 的 `69948cd5` / `9899b7d4` 行取代 ✗**（pc 位宽 ✓）：最后一次矩阵 `frame_bytes` 合计 **8072** ✓，`zfn_insts` **14109** ✓，`zfn_blocks` **4201** ✓（复现 ✓：`run-gen-0919-224543/metrics.tsv` ✓）。下列数字保留为该提交的**历史快照** ✓。
 
 | 量 | 合计 | 均/例 | 最大 |
 |---|---|---|---|
 | `frame_bytes` | **8604** | **55.15** | **112** |
-| `actor_insts` | **14449** | **92.62** | **136** |
-| `actor_blocks` | **3237** | **20.75** | **28** |
+| `zfn_insts` | **14449** | **92.62** | **136** |
+| `zfn_blocks` | **3237** | **20.75** | **28** |
 
 * `alloc_align` ✓：取值集合 **{8, 16}** ✓，最大 **16** ✓。
 * 156 / 156 例**都有数值** ✓（无“无 spawn”的洞 ✓）；`frame_bytes` 无一例为 0 ✓。
@@ -77,7 +77,7 @@
 * 模块级 ✓：`indirectbr` / `blockaddress` **0** ✓（`switch` **35** ✓）；三个 actor 区间 `alloca` **0** ✓ / `call` **0** ✓。
 * **真实程序** ✓（`tests/dogfood-task-pool-deadline.zig` ✓）：`indirectbr`/`blockaddress` **0** ✓、`switch` **33** ✓；`worker` 体 `alloca` **0** ✓ / `call` **0** ✓ / 间接调用 **0** ✓（其 `zcall` 目标 `step` 已内联 ✓）；仍有 **2 处 `mmap`** ✓ ⇒ **分配未消除** ✗。
 * ⇔ **对既有记录的更正** ✓：`sessions/2026-09-19-hardening-round.md` §1-③ 的“栈档不可能被提升 ✗”**已过时** ✓（该论证的前提 = 恢复点必用 `indirectbr` ✗，已由`稠密序号 + switch` 移除 ✓）⇒ 栈档收益 = **帧字节 + 消除内存往返** ✓；而“**帧槽**不被提升 ✗ / 分配未消除 ✗”两条**仍成立** ✓。
-* **未入指标** ✗：矩阵 `actor_insts` / `actor_blocks` 仍是**优化前**口径 ✓ ⇒ 上述收益**不体现在**它们里 ✓（当前仪器集**缺**“优化后指令数 / 栈帧字节”一档 ✓）。
+* **未入指标** ✗：矩阵 `zfn_insts` / `zfn_blocks` 仍是**优化前**口径 ✓ ⇒ 上述收益**不体现在**它们里 ✓（当前仪器集**缺**“优化后指令数 / 栈帧字节”一档 ✓）。
 * 详 ✓：`docs/sessions/2026-09-20-llvm-inlining-measurement.md` ✓（含复现命令 ✓）。
 
 ### 2.5 操作数走查调用量 + 帧版式地板 ✓（2026-09-22 ✓，公司机器 ✓）
@@ -251,7 +251,7 @@ verify 本就只有十几毫秒 ✓，落回噪声 ✓。水线 538 · 63 · 64 
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 
-| 里程碑 | `frame_bytes` 合计 | 均 | `actor_insts` 均 | `actor_blocks` 均 | Δ |
+| 里程碑 | `frame_bytes` 合计 | 均 | `zfn_insts` 均 | `zfn_blocks` 均 | Δ |
 |---|---|---|---|---|---|
 | 改名基线（阶梯前 ✓） | 8932 | 57.3 | 93.1 | 20.8 | — |
 | `70e57517` 调用结果三档 ✓ | 8876 | 56.9 | 93.1 | 20.8 | −56 B ✓（指令不增 ✓） |
@@ -271,7 +271,7 @@ verify 本就只有十几毫秒 ✓，落回噪声 ✓。水线 538 · 63 · 64 
 ## 4. 诚实边界 ✗
 
 * **语料测得** ✓（156 + 当时的 490；当前 558 ✓），对任意程序**无证明** ✗ —— 与“零拒绝”判据同性质 ✓（见 `docs/z-spec.md` §5.1 出厂判据 ✓）。
-* **不含二进制尺寸** ✗（未测 ✓）；`actor_insts` 是**静态计数** ✓ 不是执行成本 ✓；wall-clock 自 §2.6 起**只对两个宽体形状**有数 ✓（其余形状仍无 ✗）✓。
+* **不含二进制尺寸** ✗（未测 ✓）；`zfn_insts` 是**静态计数** ✓ 不是执行成本 ✓；wall-clock 自 §2.6 起**只对两个宽体形状**有数 ✓（其余形状仍无 ✗）✓。
 * 直投/栈槽/帧槽三档的收益 = **帧字节** ✓，**不是寄存器** ✗（已由优化后 IR 实测证伪 ✓，见 `sessions/2026-09-19-hardening-round.md` §1-③ ✓）。
 * 均帧跨语料不可比 ✓（§2.1 55.15 ✗ vs §2.2 15.9 ✓）；引用数字时必须写清**仪器 + 语料 + 提交** ✓。
 * **仪器盲区** ✗：156 矩阵的形状生成器**不使用**有值 `@yield` ✓ ⇒ yield 恢复值槽那档在矩阵上**恒 0 影响** ✗ ⇒ 该档只能用语料行（§2.3 ✓）度量 ✓。

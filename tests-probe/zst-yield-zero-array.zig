@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = [0]u8;
 };
 
-zfn actor() u32 {
+zfn worker() u32 {
     const a = @yield();
     return 23 + @as(u32, @intCast(a.len));
 }
@@ -14,7 +14,7 @@ zfn actor() u32 {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa_state.allocator();
-    const t = try @spawn(a, actor, .{});
+    const t = try @spawn(a, worker, .{});
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 23) return error.BadResult,

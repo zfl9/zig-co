@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-zfn actor(flag: bool) PackedZero {
+zfn worker(flag: bool) PackedZero {
     var p: PackedZero = .{};
     if (flag) p.z = 0;
     _ = @yield();
@@ -21,7 +21,7 @@ zfn actor(flag: bool) PackedZero {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa_state.allocator();
-    const t = try @spawn(a, actor, .{true});
+    const t = try @spawn(a, worker, .{true});
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| {

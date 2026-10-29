@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
 };
 
-zfn actor() u32 {
+zfn worker() u32 {
     _ = @yield();
     @task().state.resuming = 5;
     return 0;
@@ -17,5 +17,5 @@ zfn actor() u32 {
 
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
-    _ = try @spawn(gpa_state.allocator(), actor, .{});
+    _ = try @spawn(gpa_state.allocator(), worker, .{});
 }

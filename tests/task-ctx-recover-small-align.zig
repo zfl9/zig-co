@@ -22,7 +22,7 @@ pub const ZTaskContext = struct {
     }
 };
 
-var actor_ok: bool = false;
+var task_ok: bool = false;
 
 zfn job() u32 {
     const t = @task();
@@ -34,7 +34,7 @@ zfn job() u32 {
     const via_helper = Task.fromCtx(ctx_view);
     const manual: *Task = @alignCast(@fieldParentPtr("ctx", &t.ctx));
     // The context payload lives inside the head, so recovery stays exact across a suspension.
-    actor_ok = via_helper == t and manual == t and t.ctx.count == 7;
+    task_ok = via_helper == t and manual == t and t.ctx.count == 7;
     _ = @yield();
     return t.ctx.count;
 }
@@ -58,7 +58,7 @@ pub fn main() !void {
         .done => |rv| if (rv != 7) return error.WrongResult,
         else => return error.NotDone,
     }
-    if (!actor_ok) return error.ActorRecoveryMismatch;
+    if (!task_ok) return error.TaskRecoveryMismatch;
 
     t.free(gpa);
     if (gpa_state.deinit() == .leak) return error.Leaked;

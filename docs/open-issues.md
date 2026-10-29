@@ -132,11 +132,11 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 
 | 项 | 内容 |
 |---|---|
-| 症状 | 合法的零位值进入 z_lower 创建的结果/容器 store 时编译期崩溃。已确认：`zst-return-one-enum`、`zst-zcall-one-enum`（单变体 enum）、`zst-scalar-u0-return`、`zst-scalar-u0-zcall`（`u0` 标量）、`zst-scalar-union-runtime-return`、`zst-scalar-union-block`（runtime 单变体 union）、`zst-scalar-array-u0-runtime-return`（runtime `[1]u0`）、`zst-scalar-packed-u0-runtime-return`（runtime zero-bit packed struct）。字面量控件 `zst-return-one-union`、`zst-scalar-array-u0-return`、`zst-scalar-packed-u0-return` 仍 PASS，说明 PASS 可能只是 OPV/void 折叠，不是后端安全。 |
+| 症状 | 合法的零位值进入 z lowering pass 创建的结果/容器 store 时编译期崩溃。已确认：`zst-return-one-enum`、`zst-zcall-one-enum`（单变体 enum）、`zst-scalar-u0-return`、`zst-scalar-u0-zcall`（`u0` 标量）、`zst-scalar-union-runtime-return`、`zst-scalar-union-block`（runtime 单变体 union）、`zst-scalar-array-u0-runtime-return`（runtime `[1]u0`）、`zst-scalar-packed-u0-runtime-return`（runtime zero-bit packed struct）。字面量控件 `zst-return-one-union`、`zst-scalar-array-u0-return`、`zst-scalar-packed-u0-return` 仍 PASS，说明 PASS 可能只是 OPV/void 折叠，不是后端安全。 |
 | 机制 | `airStore` 在零位 store guard 之前先 `resolveInst(rhs)`，于是 `lowerValue`/`lowerType` 先撞上零位：`u0` 标量走 `lowerBigInt -> intType(0)`；单变体 union 走 `lowerType(union) -> lowerType(enum tag) -> lowerType(.u0_type)`；`[1]u0` 走 `lowerType(array child)`；zero-bit packed struct 走 `lowerType(backing int)`。`emitRetArm` 只跳过 `.void_value`，`emitBrArm` 的 `isValueCarrier` 只排除 `void`/`noreturn`，`emitChildCall` 对非 void 子结果仍建立结果指针；`emitSpawnFrame`/`emitChildCall` 的参数槽和 `emitSpills` 也没有按零位过滤。这些 store 在 `FuncGen.store` 的 `!hasRuntimeBits` 短路之前已经触发值 lower。结果指针还有一条同层缺陷：`emitSpawnResultOperand`/`emitDriveCalleeOperands` 只在结果类型是 `.void_type` 时传 typed null，零位非 void 结果仍取 `state.done` 地址；`emitChildCall` 的 `deliveryPtr` 没有零位分支，可能回退到本层 caller 的 `result_ptr`（而不是传 null）；callee 的 `void_result` 也只判 `.void_type`，仍会创建 `ResultPointer` 并 store。 |
 | 影响 | 合法程序编译崩溃，不是干净拒绝；违反 spec “普通 fn 改 zfn 加 `@yield`/`zcall` 即应编译运行正确”。字面量 PASS 还会掩盖回归，导致错误的验收结论。逐步透传父函数的 result 指针还会把子结果写进错误的层级；零位结果应传 null 而不是复用父 result 位置。 |
 | 复现 | `./work/run-probe.sh zst-scalar- zst-consumer- zst-yield-enum-call zst-yield-empty-store`。当前读数（2026-10-28）：`pass=12 reject=3 crash=6 (total=21)`。崩溃探针：`zst-scalar-u0-return`、`zst-scalar-u0-zcall`、`zst-scalar-union-runtime-return`、`zst-scalar-union-block`、`zst-scalar-array-u0-runtime-return`、`zst-scalar-packed-u0-runtime-return`。 |
-| 修法 | 所有 z_lower 创建的零位 store 都不发射，并把使用点取该类型的 OPV 常量：`emitRetArm`、`emitBrArm`、`emitChildCall` 的直写、`emitSpawnFrame`/`emitChildCall` 的参数槽、`emitSpills`。不要只在 LLVM 后端给 `intType(0)` 或 `lowerType(.u0_type)` 加守卫，因为零位值仍需要 OPV 语义；也不要只修 enum，union/array/packed/u0 都会从不同入口撞上。结果指针按三态处理：有位结果用真实指针；零位且有 OPV 的结果传 typed null，callee 不建 `ResultPointer`、不 store，所有读者取 OPV；零位且无值（`noreturn`/空 enum/空 error set）走 unreachable/拒绝。每个 `zcall` 只使用本层 caller 的投递位置（本层 result location、容器 slot、store 目标、stack/frame slot），父 `result_ptr` 回退只允许服务于本层 `.result` direct delivery，不能作为零位或无目标结果的默认值。零位 composite 的 `ret_ptr`/`ret_load` 与高对齐地址语义要单独处理，不能简单当成 void。 |
+| 修法 | 所有 z lowering pass 创建的零位 store 都不发射，并把使用点取该类型的 OPV 常量：`emitRetArm`、`emitBrArm`、`emitChildCall` 的直写、`emitSpawnFrame`/`emitChildCall` 的参数槽、`emitSpills`。不要只在 LLVM 后端给 `intType(0)` 或 `lowerType(.u0_type)` 加守卫，因为零位值仍需要 OPV 语义；也不要只修 enum，union/array/packed/u0 都会从不同入口撞上。结果指针按三态处理：有位结果用真实指针；零位且有 OPV 的结果传 typed null，callee 不建 `ResultPointer`、不 store，所有读者取 OPV；零位且无值（`noreturn`/空 enum/空 error set）走 unreachable/拒绝。每个 `zcall` 只使用本层 caller 的投递位置（本层 result location、容器 slot、store 目标、stack/frame slot），父 `result_ptr` 回退只允许服务于本层 `.result` direct delivery，不能作为零位或无目标结果的默认值。零位 composite 的 `ret_ptr`/`ret_load` 与高对齐地址语义要单独处理，不能简单当成 void。 |
 | 验收 | 上述 6 个崩溃探针 PASS；`zst-return-one-enum`、`zst-zcall-one-enum` PASS；runtime 控件 `zst-scalar-u0-local`、`zst-scalar-u0-field`、`zst-scalar-u0-volatile-store`、`zst-scalar-array-u0`、`zst-scalar-packed-u0`、`zst-scalar-enum-local-call` 不回归；零位 OPV 结果的子 `call` 第三参是 typed null，callee 不产生 result store/load；普通消费者仍得到正确 OPV；`./work/run-tests.sh`、`./work/run-reject.sh` 全绿；IR 中不出现 `i0`/void store/load 或零位数组/packed 的 lower。 |
 | 回归钉 | 当前 `tests-probe/zst-return-one-enum.zig`、`zst-zcall-one-enum.zig`、`zst-scalar-u0-return.zig`、`zst-scalar-u0-zcall.zig`、`zst-scalar-union-runtime-return.zig`、`zst-scalar-union-block.zig`、`zst-scalar-array-u0-runtime-return.zig`、`zst-scalar-packed-u0-runtime-return.zig` 是 triage 钉子；字面量版本只作控制组。修复后转进 `tests/` 并移入 §2 已关闭表。 |
 | 非目标 | 零位 `@yield`/`zcall` 值在普通消费者处的物化（另有条目）；零位 loop switch 的过严拒绝（另有条目）；零位运行期形参的帧槽错位（另有条目）。 |
@@ -147,7 +147,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 
 | 项 | 内容 |
 |---|---|
-| 症状 | 合法的零位值被普通消费者使用时，z pass 以验证器错误拒绝：`zst-yield-empty-use`（`@yield()` 的 `Empty` 传给普通函数）、`zst-zcall-empty-two-uses`（`Empty` 结果被两个普通调用使用）、`zst-consumer-single-call`（只有一个普通调用也失败）、`zst-yield-enum-call`（单变体 enum `ResumeArg` 传给普通调用）报 `emit-verify-dominance`；`zst-consumer-br-two`（两个 `br` 消费同一零位结果）报 `emit`。`zst-consumer-optional-wrap`、`zst-consumer-volatile-store`、`zst-yield-empty-store` PASS，但分别是 Sema 折叠/空操作，不能证明消费者完整。 |
+| 症状 | 合法的零位值被普通消费者使用时，z lowering pass 以验证器错误拒绝：`zst-yield-empty-use`（`@yield()` 的 `Empty` 传给普通函数）、`zst-zcall-empty-two-uses`（`Empty` 结果被两个普通调用使用）、`zst-consumer-single-call`（只有一个普通调用也失败）、`zst-yield-enum-call`（单变体 enum `ResumeArg` 传给普通调用）报 `emit-verify-dominance`；`zst-consumer-br-two`（两个 `br` 消费同一零位结果）报 `emit`。`zst-consumer-optional-wrap`、`zst-consumer-volatile-store`、`zst-yield-empty-store` PASS，但分别是 Sema 折叠/空操作，不能证明消费者完整。 |
 | 机制 | `PlanTables.collectStorage` 把 `!hasRuntimeBits` 的 `z_yield` 放进 `zero_width_yields`，但 `BodyPrologue.placeYieldReads` 只处理 `yield_slot_requests`，使用点没有被改写成任何值；`PlanTables.collectSites` 对 `!child_result_ty.hasRuntimeBits` 的 `zcall` 结果不建槽，`uses` 又只统计 `br`/`ret`/`store`，普通调用实参和其他消费者不进入交付决策。单次普通调用已经足以留下未定义的 `z_yield`/`zcall`；两个 `br` 则在 `uses` 上触发拒绝。 |
 | 影响 | 合法程序被干净拒绝（不是静默错码），但与“普通 fn 改 zfn 即可工作”的目标冲突；如果绕过验证器，后续会出现未定义值。 |
 | 复现 | `./work/run-probe.sh zst-yield-empty-use zst-zcall-empty-two-uses zst-consumer-single-call zst-consumer-br-two zst-yield-enum-call`；当前读数（2026-10-28）：`pass=0 reject=5`。 |
@@ -162,7 +162,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 
 | 项 | 内容 |
 |---|---|
-| 症状 | `tests-probe/zst-loop-switch-one-enum.zig` 是合法程序：操作数为单变体 enum，`switch` 有一个 `.only` case 并通过 `continue :sw .only` 回边。当前报 `z pass could not lower z_yield: body-walk-loop-switch-zero-width`，在进入 codegen 前被拒。同一类型的普通 `switch`（`zst-switch-one-enum.zig`）PASS。 |
+| 症状 | `tests-probe/zst-loop-switch-one-enum.zig` 是合法程序：操作数为单变体 enum，`switch` 有一个 `.only` case 并通过 `continue :sw .only` 回边。当前报 `z lowering pass could not lower z_yield: body-walk-loop-switch-zero-width`，在进入 codegen 前被拒。同一类型的普通 `switch`（`zst-switch-one-enum.zig`）PASS。 |
 | 机制 | `Emitter.emitSwitch` 对 `loop_switch_br` 的零位操作数有显式分支：有 case item/range 时直接 `declineStep("body-walk-loop-switch-zero-width")`，理由是无法对一个零位值发比较。单变体类型有唯一值，比较应折叠成常量分支，而不是拒绝。 |
 | 影响 | 合法程序被拒绝；不是错码，但违反最小惊讶原则。 |
 | 复现 | `./work/run-probe.sh zst-loop-switch-one-enum`；当前 `REJECT`。 |
@@ -177,7 +177,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 
 | 项 | 内容 |
 |---|---|
-| 症状 | `DeclineReason.emit_step` 的 payload 原样进入用户报文，于是 `body-walk-*` 这类内部步骤名也会出现在源码诊断里，例如 `z pass could not lower zcall: body-walk-tag`；验证器失败则显示 `emit-verify-dominance` 一类名字，读起来像“用户的形状不支持”，实际是编译器自检失败。 |
+| 症状 | `DeclineReason.emit_step` 的 payload 原样进入用户报文，于是 `body-walk-*` 这类内部步骤名也会出现在源码诊断里，例如 `z lowering pass could not lower zcall: body-walk-tag`；验证器失败则显示 `emit-verify-dominance` 一类名字，读起来像“用户的形状不支持”，实际是编译器自检失败。 |
 | 机制 | `emit_step` 一个字段同时承担两个受众：`Emitter.declineStep` / `declineStepTag` 写入 body-walk 步骤，`checkEmittedBody` / `checkSlotAlign` 写入验证器步骤；`reportDeclineAtSource` 对两者都直接打印 step。`work/tools/check-zverifier-teeth.sh` 又要求注入失败的报文点名具体自检，四个注入里三个经 `emit_step`（`duplicate` / `dominance` / `align`），`drop-label` 走 `gateFail`。 |
 | 影响 | 用户看到内部步骤而不是可行动的原因；验证器自检失败被措辞成源码形状问题。gate 的精确性因此绑住了所有 body-walk 步骤，而不只是验证器步骤。 |
 | 修法 | 拆成两个 variant：`emit_verify_step`（验证器专用，保留在用户报文里，措辞明确为编译器自检失败）与 `emit_walk_step`（body-walk 专用，只进 debug log；用户报文用通用措辞，若要说得更具体则随 variant 携带 tag，而不是只带 step 名）。`assert-lowered` / `emit` 兜底也归 debug-only 或通用措辞。`check-zverifier-teeth.sh` 不需要改，因为 `emit-verify-*` 仍然可见。 |
@@ -260,7 +260,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 六个命名重构提交：`6dfecd34`（拒绝/日志动词）、`9aa556b6`（body 表、谓词、drive call）、`fbc6b701`
 （一概念一名：slot/frame/alloc 家族、label、snapshot）、`a35ff36c`（`Air.Inst.Index` 一律 `_inst`、
 偏移与序号留 `_idx`；`ZCondBr.t_id/f_id` → `then_label`/`else_label`）、`e4621b80`
-（`ZSpawn.call/alloc` → `call_pseudo`/`allocation`；`Type.zActorAbiHiddenStart`）、
+（`ZSpawn.call/alloc` → `call_pseudo`/`allocation`；`Type.zAbiHiddenStart`）、
 `a3d8f890`（改名工具 `--allow-merge`）。
 
 审查提过但 2026-10-28 **明确不采纳**的项，附理由（再次提及时先读这一节）。其中
@@ -273,9 +273,9 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 | `hint_bag_count`/`hint_bags` | 保留 `bag` | 上游 `Air.zig` 0.15.2 自己的词，改名会让 port diff 与上游词汇分叉 |
 | 全文件 `_idx` → `_inst` 扫荡 | 按语义二分 | 指令值（`Air.Inst.Index`）用 `_inst`，偏移/序号/InternPool 索引用 `_idx`（上游同构：`block_inst` vs `field_idx`） |
 | `Recall*` → `ResumeCall*` | 用 `DriveCall*` | 该发射路同时服务 resume 与 cancel |
-| `ZSpawn.call` → `zcall` | 用 `call_pseudo` | `zcall` 是关键字，需 `@"z_call"`；且 `zcall_inst` 已被 pass 用作 `Air.Inst.Index`，Ref 字段同拼写会重演 `state_ptr`/`state_ptr_idx` 事故 |
+| `ZSpawn.call` → `zcall` | 用 `call_pseudo` | `zcall` 是关键字，但 tag `z_call` 不是，直接写 `.z_call`；且 `zcall_inst` 已被 pass 用作 `Air.Inst.Index`，Ref 字段同拼写会重演 `state_ptr`/`state_ptr_idx` 事故 |
 | `BaseRefs.null_opt` → `opt_null_ref` | 用 `null_opt_anyopaque_ref` | 限定词顺序的问题让位给「说清是哪种指针」；`opt_anyopaque_ty` 组的后缀已统一 |
-| 用户可见诊断前缀 `z pass`、`z-pass` 散文 | 诊断保留，散文改称 `z dialect` | `z pass` 被 `tests-reject/` 夹具钉住；代码注释前缀改 `// z-dialect:`；活文档的总体名称用 `z dialect`（见 §6.6） |
+| 用户可见诊断前缀 | 统一为 `z lowering pass` | 诊断与 `tests-reject/` 夹具一起改；代码注释前缀用 `// z-dialect:`；活文档的总体名称用 `z dialect`（见 §6.6） |
 | `z_lower` 内部类型/工具带 `Z` 前缀（如 `ZSite`、`ZSnapshot`、`ZFnRecord`） | 去掉 `Z` | 审查结论：`Z` 只给方言/ABI 与 AIR tag；内部已是 `CallSite`/`AirSnapshot`/`FnLoweringRecord`/`ChildBodies` |
 | `dev.Env.llvm_only` 加 z 标记 | 保留自然拼写 | 它出现在用户可见的 `-Ddev=llvm_only` 上，fork 身份由 doc 注释标明 |
 
@@ -327,7 +327,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
   - `zRecordUserRetTy` → `recordZUserRetTy`
 - 明确保留原名，不再为了规则而改名：
   - `zUserRetTyOfCallee`、`zUserRetTyOfInnerCall`、`Zcu.zUserRetTypeOf`：原名已经自然，`getZ...` 反而累赘。
-  - `zGetLabelBlock`：LLVM 私有 helper，上下文已经足够清楚。
+- 按动词前置规则改名：`zGetLabelBlock` → `getZLabelBlock`（LLVM 私有 helper，但保持与 `getZ...` 家族一致）。
 - `z_lowering.zig` 的内部 helper 按语义决定；需要保留方言限定词时用 `Noun + OfZFn`：
   - `zFnTaskType` → `taskTypeOfZFn`
 - 内部字段/局部名允许使用 `zfn`/`zcall` 作为**复合词的一部分**：
@@ -339,11 +339,14 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
   - `z_call_inst` → `zcall_inst`
 - 禁止把裸 `zfn`/`zcall` 当标识符：`zfn`/`zcall` 会成为关键字；只能用作 `zfn_stack` 这类复合名。
 - 关键字 `z_fn` → `zfn`、`z_call` → `zcall`；**AST/ZIR/AIR tag 仍保留 `z_xxx` 下划线形式**
-  （`.@"z_call"`、`.z_yield`、`.z_cond_br` 等）。关键字是 token，tag 是内部 IR 名，两者独立。
+  （`.z_call`、`.z_yield`、`.z_cond_br` 等）。关键字是 token，tag 是内部 IR 名，两者独立。
+- z tag 一律直接写 `.z_*`，不再使用 `@""` 转义；只有关键字本身作为枚举成员/标识符时（如测试里的 `@"zcall"`）才需要引号，那是语言规则，不是 tag 拼写。
 - 硬切：旧关键字立即失效，不保留兼容别名。当前仍是原型期、尚未 release，不背兼容包袱。
 - 源文件 `z_lower.zig` 改为 **`z_lowering.zig`**；模块别名、工具默认路径、日志/文档中的文件路径同步。
+- `z_lowering.zig` 的唯一 public 入口是 **`lowerFnBody`**：它对每个已分析函数体运行（普通函数也要展开 `@spawn`/`@resume`/`@cancel` 伪指令），不只是 zfn；模块 namespace 已经限定 z，函数名不再重复 z 前缀。
+- `Type.zActorAbiHiddenStart` → **`Type.zAbiHiddenStart`**：名字只描述 z ABI 的隐藏尾起点，不再把 actor 写进 ABI 名；`zGetLabelBlock` → **`getZLabelBlock`**，与 `getZ...` 家族一致。
 
-#### 6.6.2 “z pass / z-pass / zlower”的散文名称
+#### 6.6.2 “z lowering pass / z-pass / zlower”的散文名称
 
 候选：
 
@@ -361,10 +364,10 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 - 总体名称：**`z dialect`**（中文“z 方言”）。
 - 编译器组件：**`the z lowering pass (`z_lowering.zig`)`**。
 - 运行时：**`z task runtime`**（需要时）。
-- 用户诊断里的 `z pass`：保留，已被 `tests-reject/` 钉住，属产品文案。
+- 用户诊断统一为 `z lowering pass`；`tests-reject/` 夹具、注释与门槛脚本已同步。
 - 代码注释前缀：`// z-pass:` → `// z-dialect:`，与总体名称统一；历史文档不动。
 - `zlower`：只保留在历史文件名/工具名中，不再用于新散文。
-- 不再使用 `zpass` 作为名称。
+- 不再使用该旧称。
 
 #### 6.6.3 `CallArg` 参数配对（已完成）
 
@@ -379,7 +382,7 @@ const CallArg = struct {
 
 - `CallSite.args: []CallArg`：`ty` 是 callee 的形参类型，用于子帧参数槽。
 - `SpawnSite.user_args: []CallArg`：`ty` 是实参自己的类型，用于 spawn frame 的参数槽。
-- `SpawnSite.arg_tys` 与 `CallSite.param_tys` 删除；`init_args` 仍是单独的 ref 列表，不参与配对。
+- `SpawnSite.user_args` 与 `CallSite.args` 现均为 `[]CallArg`；`init_args` 仍是单独的 ref 列表，不参与配对。
 - 执行后同步 `PlanTables.deinit`、`relinkSiteArgs`、`localUseIsPlainAccess`、`emitChildCall`、
   `BodyPrologue.redirectUses` 等读取点。
 
@@ -414,7 +417,8 @@ const CallArg = struct {
 - 源级名词：`zfn`（与 `zfn` 关键字一致）。
 - 运行期实例：`task`（已有 `@Task`）。
 - 生成体：`state machine` / `resume function`。
-- `ActorRet` 是公开 ABI，暂时保留；是否改为 `TaskStatus`/`ResumeStatus` 另议。
+- `ActorRet` 是公开 ABI，暂时保留；是否改为 `DriveStatus`/`TaskStatus`/`ResumeStatus` 另议。
+- 非 ABI 的局部命名先清理：`tests-probe`/`tests`/`tests-reject` 中的 `zfn actor` → `zfn worker`，`actor_ok` → `task_ok`，`ActorRecoveryMismatch` → `TaskRecoveryMismatch`；性能指标 `actor_insts`/`actor_blocks` → `zfn_insts`/`zfn_blocks`；`zlower-smell-census.py` → `z-lowering-smell-census.py`。
 - GCC 的 `actor function` 指 lowering 后的状态机函数，不是 actor model；当前 `actor` 用法容易被误读。
 
 #### 6.6.7 执行顺序（已完成）
@@ -426,13 +430,17 @@ const CallArg = struct {
 5. 内部 `is_z_fn`/`z_fn_*`/`z_call_*` 字段已改名；AIR/ZIR tag 保持 `z_*`。
 6. `verify*` 家族已按 §6.6.4 拆分并同步文档/工具。
 7. `z_lower.zig` → `z_lowering.zig`，路径与模块别名同步。
-8. 验证见 §6.6.8。
+8. public 入口 `zLowerFnBody` → `lowerFnBody`；`zActorAbiHiddenStart` → `zAbiHiddenStart`；`zGetLabelBlock` → `getZLabelBlock`。
+9. 用户诊断 `z pass` → `z lowering pass`，源码、reject 夹具、注释与门槛脚本同步。
+10. z tag 引号清零；只有关键字作为枚举成员的测试夹具保留必要的 `@"zcall"`。
+11. 工具/指标/测试局部 actor 命名清理；`ActorRet` 等核心 ABI 术语留待 actor 专题。
+12. 验证见 §6.6.8。
 
 #### 6.6.8 验证读数（本批 HEAD）
 
-- `./work/build.sh --full`：OK（2026-10-29 13:40，stage3 `a695f76b…`，源已去掉 tag 引号）。
-- `./work/run-unit.sh z_lowering`：22/22。
-- `./work/run-tests.sh`：563/563 PASS。
-- `./work/run-reject.sh`：70/70 全拒，机内门 exit 0。
+- `./work/build.sh --full`：OK（2026-10-29 15:16，stage3 `c0e0b803…`，源已去掉 z tag 引号）。
+- `./work/run-unit.sh z_lowering`：22/22（2026-10-29 14:57）。
+- `./work/run-tests.sh`：563/563 PASS（2026-10-29 14:58）。
+- `./work/run-reject.sh`：70/70 全拒，机内门 exit 0（2026-10-29 15:04）；`rej-spawn-skip-ctx-none` 已钉住 `z lowering pass could not lower`。
 - `z renderings: z_call=5 z_cond_br=21 z_yield=12`；`check-zverifier-teeth.sh` 4 个注入仍被点名。
 - 日志 scope 同步为 `z_lowering`：`--debug-log z_lowering`，工具与文档已一起切换。

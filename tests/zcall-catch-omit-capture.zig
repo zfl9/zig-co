@@ -3,7 +3,7 @@ const std = @import("std");
 // error value you never use is an error either way -- `catch |err| { _ = err; ... }` is rejected with
 // "error set is discarded" (Sema's zirEnsureResultNonError), and a dummy `catch |_|` is rejected with
 // "discard of error capture; omit it instead". Both diagnostics come from upstream Sema, so this is a
-// language rule and not a zpass restriction.
+// language rule and not a z lowering pass restriction.
 // Hand-computed: maybe(77) returns error.Deep, so the arm runs once and produces 0.
 pub const ZTaskContext = struct {
     pub const Result = void;

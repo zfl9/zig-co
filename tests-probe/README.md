@@ -186,7 +186,7 @@ Consumer shapes for zero-bit `@yield` / `zcall` values:
 
 Reading:
 
-- A zero-bit **z lowering pass-created store** is the dangerous path: result delivery (`emitRetArm`), block
+- A zero-bit **store created by the z lowering pass** is the dangerous path: result delivery (`emitRetArm`), block
   delivery (`emitBrArm`), and child result delivery all reach `airStore` before the zero-bit store
   guard, so `lowerValue`/`lowerType` sees `u0`.
 - Local stores that Sema can fold are safe-looking, but that does not cover a runtime union/packed

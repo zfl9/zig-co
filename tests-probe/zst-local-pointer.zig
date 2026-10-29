@@ -13,7 +13,7 @@ fn take(_: Empty) u32 {
     return 1;
 }
 
-zfn actor() u32 {
+zfn worker() u32 {
     var e: Empty = .{};
     const p = &e;
     _ = @yield();
@@ -24,7 +24,7 @@ zfn actor() u32 {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa_state.allocator();
-    const t = try @spawn(a, actor, .{});
+    const t = try @spawn(a, worker, .{});
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,

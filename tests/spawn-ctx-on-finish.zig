@@ -35,7 +35,7 @@ zfn maybe_quick() u32 {
     return @task().ctx.start + 1;
 }
 
-zfn actor() u32 {
+zfn worker() u32 {
     _ = @yield();
     return @task().ctx.start + 1;
 }
@@ -53,7 +53,7 @@ pub fn main() !void {
     if (finish_calls != 1) return error.SpawnHookMissing;
 
     // Drive to `.yielded`: hook must not run off-route.
-    const t = try @spawn(gpa, actor, .{}, .{41});
+    const t = try @spawn(gpa, worker, .{}, .{41});
     if (t.state != .yielded) return error.NotYielded;
     if (finish_calls != 1) return error.HookRanOnYield;
 
@@ -66,7 +66,7 @@ pub fn main() !void {
     if (finish_calls != 2) return error.HookCountWrong;
 
     // Cancel route: flag, drive to `.canceled`, hook runs on the cancel finale.
-    const c = try @spawn(gpa, actor, .{}, .{7});
+    const c = try @spawn(gpa, worker, .{}, .{7});
     expect_cancel = true;
     @cancel(c, .{});
     while (c.state == .yielded) @resume(c, .{});

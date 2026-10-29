@@ -31,8 +31,8 @@ Sections and what counts:
             is not
 
 Usage:
-  python3 work/tools/zlower-smell-census.py                 # default: work/zig-src/src/z_lowering.zig
-  python3 work/tools/zlower-smell-census.py --top 20 --min-jaccard 0.45
+  python3 work/tools/z-lowering-smell-census.py                 # default: work/zig-src/src/z_lowering.zig
+  python3 work/tools/z-lowering-smell-census.py --top 20 --min-jaccard 0.45
 
 The tool only reads. Numbers are meant to be quoted with the command that produced them, so a
 later run can disagree and the disagreement is visible.

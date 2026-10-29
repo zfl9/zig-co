@@ -2644,7 +2644,7 @@ pub const Object = struct {
 
                 // z-dialect: actors lower only the trailing (task,frame,result), matching the
                 // prototype.
-                const z_start = Type.zActorAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
+                const z_start = Type.zAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
                 for (z_start..fn_info.param_types.len) |i| {
                     const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[i]);
                     if (!param_ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
@@ -4861,7 +4861,7 @@ pub const FuncGen = struct {
         ng.err_msg = try Zcu.ErrorMsg.create(
             ng.object.gpa,
             src_loc,
-            "{s} was not lowered by the z pass (usually a consequence of an earlier error)",
+            "{s} was not lowered by the z lowering pass (usually a consequence of an earlier error)",
             .{@tagName(tag)},
         );
         return error.CodegenFail;
@@ -5274,7 +5274,7 @@ pub const FuncGen = struct {
                 // z-dialect: the residues were reported before the switch, so reaching this arm would take
                 // a tag that `Air.isZResidueTag` stopped naming; it exists to keep the switch
                 // exhaustive over `Air.Inst.Tag`.
-                .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task =>
+                .z_yield, .z_call, .z_spawn, .z_resume, .z_cancel, .z_task =>
                     unreachable,
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
                     const res = try self.airCall(inst, switch (tag) {
@@ -6156,7 +6156,7 @@ pub const FuncGen = struct {
     /// `getZLabelBlock`): the flat body is emitted in walk order, so a jump may name its
     /// target before the label that opens it has been reached. The block is created on
     /// first mention and filled when its label is reached.
-    fn zGetLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
+    fn getZLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
         if (self.z_label_bbs.get(id)) |bb| return bb;
         const bb = try self.wip.block(0, "ZLabel");
         try self.z_label_bbs.put(self.gpa, id, bb);
@@ -6211,7 +6211,7 @@ pub const FuncGen = struct {
     fn airZLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
-        const bb = try self.zGetLabelBlock(extra.id);
+        const bb = try self.getZLabelBlock(extra.id);
         if (!self.zCurrentBlockTerminated()) {
             bb.ptr(&self.wip).incoming += 1;
             _ = try self.wip.br(bb);
@@ -6225,7 +6225,7 @@ pub const FuncGen = struct {
     fn airZBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZBr, ty_pl.payload).data;
-        const bb = try self.zGetLabelBlock(extra.id);
+        const bb = try self.getZLabelBlock(extra.id);
         bb.ptr(&self.wip).incoming += 1;
         _ = try self.wip.br(bb);
     }
@@ -6236,8 +6236,8 @@ pub const FuncGen = struct {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZCondBr, pl_op.payload).data;
         const cond = try self.resolveInst(pl_op.operand);
-        const then_bb = try self.zGetLabelBlock(extra.then_label);
-        const else_bb = try self.zGetLabelBlock(extra.else_label);
+        const then_bb = try self.getZLabelBlock(extra.then_label);
+        const else_bb = try self.getZLabelBlock(extra.else_label);
         then_bb.ptr(&self.wip).incoming += 1;
         else_bb.ptr(&self.wip).incoming += 1;
         _ = try self.wip.brCond(cond, then_bb, else_bb, .none);
@@ -9839,7 +9839,7 @@ pub const FuncGen = struct {
         // zfn is rejected in the frontend), so the boundary cannot underflow; the helper
         // asserts that where it is relied on, and 0 for an ordinary function keeps every
         // ordinary argument a real one.
-        const is_user_arg = self.z_arg_ordinal < Type.zActorAbiHiddenStart(self.is_zfn, self.z_total_args);
+        const is_user_arg = self.z_arg_ordinal < Type.zAbiHiddenStart(self.is_zfn, self.z_total_args);
         self.z_arg_ordinal += 1;
         if (is_user_arg) {
             const inst_ty = self.typeOfIndex(inst);
@@ -12979,7 +12979,7 @@ fn iterateParamTypes(object: *Object, pt: Zcu.PerThread, fn_info: InternPool.Key
     // prototypes/args/calls uniformly lower only the trailing (task,frame,result).
     // zig_index jumping is the narrowing; all consumers (lowerTypeFn/args fill/airCall)
     // naturally agree.
-    const z_skip = Type.zActorAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
+    const z_skip = Type.zAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
     return .{
         .object = object,
         .pt = pt,

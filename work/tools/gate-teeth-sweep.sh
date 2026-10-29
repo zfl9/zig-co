@@ -130,7 +130,7 @@ cp "$ROOT/docs/glossary.md" "$T/gloss/glossary.md"
 python3 - "$T/gloss/glossary.md" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-for candidate in ("emitDriveSequence", "spillAnalyze", "zLowerFnBody"):
+for candidate in ("emitDriveSequence", "spillAnalyze", "lowerFnBody"):
     if "`%s`" % candidate in t:
         p.write_text(t.replace("`%s`" % candidate, "`%sGone`" % candidate, 1))
         print("renamed anchor:", candidate)
@@ -157,7 +157,7 @@ prepare docref
 mkdir -p "$T/docref/docs" "$T/docref/work/zig-src/src" "$T/docref/work/zig-src/lib/std"
 : >"$T/docref/docs/design.md"
 : >"$T/docref/work/zig-src/lib/std/ztask.zig"
-printf 'pub const zLowerFnBody = 1;\n' >"$T/docref/work/zig-src/src/z_lowering.zig"
+printf 'pub const lowerFnBody = 1;\n' >"$T/docref/work/zig-src/src/z_lowering.zig"
 printf '// see docs/design.md for the rule\npub const x = 1;\n' >"$T/docref/work/zig-src/src/planted.zig"
 expect_red docref 'doc reference in source' python3 "$TOOLS/check-source-doc-refs.py" --root "$T/docref"
 

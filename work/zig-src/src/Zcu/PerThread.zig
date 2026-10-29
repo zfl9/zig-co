@@ -3035,7 +3035,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     // sema is live, the AIR is finalized and Liveness has not started; failures take the standard
     // AnalysisFail channel. The function source travels with the hook so a residual pseudo-instruction
     // can be reported where it lives instead of leaking to the backend.
-    try z_lowering.zLowerFnBody(pt, func_index, &sema, .{
+    try z_lowering.lowerFnBody(pt, func_index, &sema, .{
         .base_node_inst = inner_block.src_base_inst,
         .offset = Zcu.LazySrcLoc.Offset.nodeOffset(.zero),
     });

@@ -48,7 +48,7 @@ pub const ZTaskContext = struct {
     pub const Result = void;
     pub const ResumeArg = struct {};
 };
-zfn vector_actor(v: @Vector(4, u32)) void {
+zfn vector_worker(v: @Vector(4, u32)) void {
     // A local that lives across the suspension: its slot is what the offset has to align.
     var local: @Vector(4, u32) = v;
     _ = @yield();
@@ -59,7 +59,7 @@ zfn vector_actor(v: @Vector(4, u32)) void {
 pub fn main() !void {
     const vec_align = @alignOf(@Vector(4, u32));
     const task_align = @alignOf(@Task());
-    const rt = try @spawn(count_alloc, vector_actor, .{@Vector(4, u32){ 1, 2, 3, 4 }});
+    const rt = try @spawn(count_alloc, vector_worker, .{@Vector(4, u32){ 1, 2, 3, 4 }});
     while (rt.state == .yielded) @resume(rt, .{});
     const frame_start = std.mem.alignForward(usize, @sizeOf(@Task()), @as(usize, rt.alloc_align));
     std.debug.print("allocs={d} align={d} task_align={d} vec_align={d} alloc_align={d} " ++

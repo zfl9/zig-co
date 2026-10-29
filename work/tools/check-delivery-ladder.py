@@ -18,13 +18,13 @@ filter matches any of the names: `tests/zcall-result-three-tier.zig` claims all 
 `tests/value-container-slot-ladder.zig` claims both container tiers, and `tests/yield-slot-ladder.zig` claims
 both yield tiers together with the loop shapes that make the tier decision dangerous (a value written
 and read inside one iteration is safe, a read that crosses the iteration's second yield is not). The
-census is summed over the actors of each case, and the per-actor split is not asserted: a refactor may
-move a slot between actors as long as every tier is still reached somewhere in the case.
+census is summed over the lowered zfns of each case, and the per-zfn split is not asserted: a refactor may
+move a slot between zfns as long as every tier is still reached somewhere in the case.
 
 Blind spots, by construction:
   * the gate proves a tier is reachable, not that it is chosen whenever it applies, so a rule that
     kept one slot on the stack tier while sending every other one to the frame would pass;
-  * it is tied to three cases, so a change that makes any case reach its tiers from different actors
+  * it is tied to three cases, so a change that makes any case reach its tiers from different zfns
     is reported even when all the ladders are intact;
   * the census lines themselves are trusted, so a tier whose counting is wrong in both directions
     reads as present.

@@ -102,7 +102,7 @@ run_probe bench-round-robin ReleaseFast yes 1000   2000000 s
 run_probe bench-round-robin ReleaseFast yes 10000  2000000 s
 run_probe bench-round-robin ReleaseFast yes 100000 2000000 s
 
-# Wide dispatch: the actor's jump table against a hand-written 64-case machine.
+# Wide dispatch: the lowered zfn's jump table against a hand-written 64-case machine.
 run_probe bench-wide-dispatch ReleaseFast no 20000 z
 run_probe bench-wide-dispatch ReleaseFast no 20000 native
 

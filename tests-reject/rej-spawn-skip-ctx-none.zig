@@ -1,4 +1,4 @@
-// error: z pass could not lower this @spawn: the task head plus child frame needs 4294967303 bytes (child frame 4294967271), but the task head stores the allocation size in a u32 (maximum 4294967295)
+// error: z lowering pass could not lower this @spawn: the task head plus child frame needs 4294967303 bytes (child frame 4294967271), but the task head stores the allocation size in a u32 (maximum 4294967295)
 // A spawn whose child frame cannot fit the 32-bit allocation size is skipped by design: the child
 // frame alone is 4294967271 bytes, and the task head plus its padding pushes the allocation to
 // 4294967303, eight bytes over `maxInt(u32)`. The skip leaves the `z_spawn` pseudo-instruction in

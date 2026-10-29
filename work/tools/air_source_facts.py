@@ -23,7 +23,7 @@ USES_RE = re.compile(r"Uses the `([a-z_0-9]+)` field")
 def tag_name(token: str) -> str:
     """Return the semantic tag name for an AST identifier token.
 
-    A tag whose name is a Zig keyword is declared quoted (`@"try"`, `@"zcall"`), and that is
+    A tag whose name is a Zig keyword is declared quoted (`@"try"`, `@"unreachable"`), and that is
     the only spelling the index sees. The gates' other reader, the switch labels, carries the
     same quotes, so both sides are reduced to the inner name before anything compares them.
     """

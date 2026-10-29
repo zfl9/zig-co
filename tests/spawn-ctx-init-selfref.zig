@@ -1,7 +1,7 @@
 // A list node that must point at itself: no field default can express `prev = next = self`,
 // because the value does not have an address until it is built. The hook is how a spawn site
 // gets one -- it receives the head field's address, and it runs in the spawn prologue, so the
-// node is already self-linked by the time the actor reads it, and still is after the head has
+// node is already self-linked by the time the worker reads it, and still is after the head has
 // been parked in the frame across the suspension.
 const std = @import("std");
 
@@ -29,7 +29,7 @@ pub const ZTaskContext = struct {
 
 var selfref_ok: bool = false;
 
-zfn actor() void {
+zfn worker() void {
     const node = &@task().ctx.node;
     selfref_ok = node.prev == node and node.next == node;
     _ = @yield();
@@ -38,9 +38,9 @@ zfn actor() void {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
-    const root = try @spawn(gpa, actor, .{}, .{4242});
+    const root = try @spawn(gpa, worker, .{}, .{4242});
     if (!selfref_ok) return error.NodeNotSelfLinked;
-    // Read back after the suspension, from outside the actor entirely.
+    // Read back after the suspension, from outside the worker entirely.
     const node = &root.ctx.node;
     if (node.prev != node or node.next != node) return error.LinksDriftedWhileParked;
     if (root.ctx.seed != 4242) return error.ConstructorArgumentLost;

@@ -27,7 +27,7 @@ comptime {
 var init_calls: u32 = 0;
 var finish_calls: u32 = 0;
 
-zfn actor() u32 {
+zfn worker() u32 {
     _ = @yield();
     return 42;
 }
@@ -35,7 +35,7 @@ zfn actor() u32 {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
-    const t = try @spawn(gpa, actor, .{}, .{});
+    const t = try @spawn(gpa, worker, .{}, .{});
     if (init_calls != 1) return error.InitSkippedOnZeroSize;
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {

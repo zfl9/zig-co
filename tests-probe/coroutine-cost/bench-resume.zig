@@ -27,7 +27,7 @@ const Machine = struct {
     acc: u64 = 0,
     rounds: u64,
 
-    // Mirrors the actor: dispatch on pc, do one loop iteration, park.
+    // Mirrors the lowered zfn: dispatch on pc, do one loop iteration, park.
     noinline fn drive(m: *Machine, ev: u32) bool {
         switch (m.pc) {
             0 => {

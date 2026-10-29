@@ -227,7 +227,7 @@ release：0.15.2+ztask
 
 **分层**：
 - `tokenizer/Parse/Ast` 仅注关键字/节点；`Zir` 加独立 `tag`；`InternPool/Type` 仅 `is_zfn` 位；
-  `Zcu/PerThread` 仅登记表 + `analyzeFnBodyInner` 尾 `zLowerFnBody` 单钩子；
+  `Zcu/PerThread` 仅登记表 + `analyzeFnBodyInner` 尾 `lowerFnBody` 单钩子；
 - `z_lowering.zig` 为唯一 `pass` 闭环（帧 + `spill` + `dispatch` + `spawn/resume/cancel driver`），`Sema` 不展开控制流。
 
 **瘦身铁律（编译期剔除，禁止删上游文件）**：删上游文件制造 git diff 噪音，上游更新 rebase 冲突爆炸。

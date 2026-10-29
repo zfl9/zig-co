@@ -428,17 +428,17 @@ fn assertPrologueSeeded(
 ) void {
     for (slots.fields) |field| {
         if (!prologueSeedsField(sema, insts, base, field)) {
-            ice("z pass {s} prologue did not seed {s} field {d}", .{ prologue_kind, what, field });
+            ice("z lowering pass {s} prologue did not seed {s} field {d}", .{ prologue_kind, what, field });
         }
     }
     if (slots.param_count) |param_count| {
         if (!prologueSeedsField(sema, insts, base, z_frame_field_pc)) {
-            ice("z pass {s} prologue did not seed the {s} program counter", .{ prologue_kind, what });
+            ice("z lowering pass {s} prologue did not seed the {s} program counter", .{ prologue_kind, what });
         }
         for (0..param_count) |cursor| {
             const slot = z_frame_field_param_base + cursor;
             if (!prologueSeedsField(sema, insts, base, slot)) {
-                ice("z pass {s} prologue did not seed {s} parameter slot {d}", .{ prologue_kind, what, slot });
+                ice("z lowering pass {s} prologue did not seed {s} parameter slot {d}", .{ prologue_kind, what, slot });
             }
         }
     }
@@ -848,7 +848,7 @@ fn assertHookIsLastTouch(
         };
         const through_alias = if (hook_field_ptr_inst) |alias| touched == alias.toRef() else false;
         if (touched == task_ref or through_alias) {
-            ice("z pass terminal sequence touches the task after the on_finish hook", .{});
+            ice("z lowering pass terminal sequence touches the task after the on_finish hook", .{});
         }
     }
 }
@@ -1474,7 +1474,7 @@ fn walkAbstainNote(tag: Air.Inst.Tag) ?[]const u8 {
 /// source: a fresh Sema error when the compilation has no recorded error yet, a log line otherwise
 /// (a second error would only double-report an already-failing compile). The backend
 /// pseudo-instruction arms stay as the anti-miscompile backstop only.
-pub fn zLowerFnBody(
+pub fn lowerFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
@@ -1702,18 +1702,18 @@ fn reportDeclineAtSource(
         .survey_reason => |survey_reason| switch (survey_reason) {
             .nest_depth => try sema.errMsg(
                 fn_src,
-                "z pass could not lower {s}: control-flow nesting deeper than {d} levels is not supported",
+                "z lowering pass could not lower {s}: control-flow nesting deeper than {d} levels is not supported",
                 .{ subject, max_body_nesting },
             ),
             else => try sema.errMsg(
                 fn_src,
-                "z pass could not lower {s}: {s}",
+                "z lowering pass could not lower {s}: {s}",
                 .{ subject, surveyReasonNote(survey_reason) },
             ),
         },
         .plan_reason => |plan_reason| try sema.errMsg(
             fn_src,
-            "z pass could not lower {s}: {s}",
+            "z lowering pass could not lower {s}: {s}",
             .{ subject, plan_reason },
         ),
         // The construct is the subject here, not a residual pseudo-instruction: naming
@@ -1722,12 +1722,12 @@ fn reportDeclineAtSource(
         .walk_tag => |walk_tag| blk: {
             if (walkAbstainNote(walk_tag)) |note| break :blk try sema.errMsg(
                 fn_src,
-                "z pass could not lower this function: {s}",
+                "z lowering pass could not lower this function: {s}",
                 .{note},
             );
             break :blk try sema.errMsg(
                 fn_src,
-                "z pass could not lower this function: unsupported instruction {s}",
+                "z lowering pass could not lower this function: unsupported instruction {s}",
                 .{@tagName(walk_tag)},
             );
         },
@@ -1735,31 +1735,31 @@ fn reportDeclineAtSource(
         // must be rejected by name), so it stays in the message; the variant name itself does not.
         .emit_step => |step| try sema.errMsg(
             fn_src,
-            "z pass could not lower {s}: {s}",
+            "z lowering pass could not lower {s}: {s}",
             .{ subject, step },
         ),
         .spawn_skip => |skip| switch (skip.cause) {
             .frame_too_large => |info| try sema.errMsg(
                 fn_src,
-                "z pass could not lower this @spawn: the task head plus child frame needs " ++
+                "z lowering pass could not lower this @spawn: the task head plus child frame needs " ++
                     "{d} bytes (child frame {d}), but the task head stores the allocation size " ++
                     "in a u32 (maximum {d})",
                 .{ info.allocation_size, info.frame_size, info.max_size },
             ),
             .unclassified => try sema.errMsg(
                 fn_src,
-                "z pass could not lower this @spawn: the spawn shape was not recognized",
+                "z lowering pass could not lower this @spawn: the spawn shape was not recognized",
                 .{},
             ),
         },
         .drive_step => |_| try sema.errMsg(
             fn_src,
-            "z pass could not lower this function: a @resume or @cancel could not be expanded",
+            "z lowering pass could not lower this function: a @resume or @cancel could not be expanded",
             .{},
         ),
         .none => try sema.errMsg(
             fn_src,
-            "z pass could not lower {s}: unknown",
+            "z lowering pass could not lower {s}: unknown",
             .{subject},
         ),
     };
@@ -5558,7 +5558,7 @@ fn emitSpawnResultOperand(
 /// which is what proves the published frame still fits: the frame is not rebuilt (a caller already
 /// sized a task from it), and each tag kept out -- `.alloc` (local slot), a value-carrying
 /// `.block`/`.loop`/`.dbg_inline_block` (container slot), `.z_yield` (resume slot), `.loop_switch_br`
-/// (operand slot), `.ret_ptr` (result location), `.@"z_call"` (call-site table) -- would ask for storage
+/// (operand slot), `.ret_ptr` (result location), `.z_call` (call-site table) -- would ask for storage
 /// the frame does not have. Adding a tag here is therefore a promise that it feeds no frame input.
 fn isSpawnExpansionTag(sema: *const Sema, inst: Air.Inst.Index) bool {
     return switch (tagOf(sema, inst)) {

@@ -1392,7 +1392,7 @@ fn genBody(func: *Func, body: []const Air.Inst.Index) InnerError!void {
             // z-dialect: unreachable here. Residues are reported or already expanded; the planted
             // `z_label`/`z_br`/`z_cond_br` are the pass's flat CFG, implemented by LLVM alone
             // (this build compiles every other backend out).
-            .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task,
+            .z_yield, .z_call, .z_spawn, .z_resume, .z_cancel, .z_task,
             .z_label, .z_br, .z_cond_br => unreachable,
             .add,
             .add_wrap,

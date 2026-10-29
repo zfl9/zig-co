@@ -2444,7 +2444,7 @@ pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
 /// is the declared parameter count where a prototype is lowered and the body's `.arg` count where
 /// AIR arguments are lowered: both measure the same leading run. Single definition of a
 /// subtraction the LLVM backend used to spell out at every site.
-pub fn zActorAbiHiddenStart(is_zfn: bool, count: u32) u32 {
+pub fn zAbiHiddenStart(is_zfn: bool, count: u32) u32 {
     if (!is_zfn) return 0;
     // AstGen appends exactly this many params, so an argument list too short for them is a
     // frontend invariant violation, not a case to handle gracefully.
@@ -3393,7 +3393,7 @@ pub fn structFieldOffset(ty: Type, index: usize, zcu: *const Zcu) u64 {
                 // the next field begins. This runs even for zero-bit fields, whose address can
                 // still be observed (and aligned): `lowerType` applies the declared alignment
                 // before checking runtime bits, so skipping it here would disagree on padding.
-                // The z pass found this through a frame slot for an over-aligned zero-sized
+                // The z lowering pass found this through a frame slot for an over-aligned zero-sized
                 // local, but the shape is not what the rule is about: every tuple offset goes
                 // through this loop, so an upstream change to tuple layout has to be compared
                 // against this branch, not tested with a z program.

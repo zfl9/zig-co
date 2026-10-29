@@ -5,7 +5,7 @@ const std = @import("std");
 // own code, and `try` (an error-union probe plus a branch) is caller code.
 // This pins the leaf-callee half: the leaf senses the cancel and returns an ERROR, the caller's probe
 // must never run, and the error is abandoned. `catch` with a counter stands in for `try` -- it is the
-// same probe with an observation point (a bare `const v = try f()` has nowhere to observe), and zpass
+// same probe with an observation point (a bare `const v = try f()` has nowhere to observe), and the z lowering pass
 // requires the arm to USE the error, so the arm inspects it rather than dropping it.
 // The comp-callee half lives in tests/cancel-try-chain.zig (a chain with probes at both levels), and
 // tests/cancel-no-tail-effects.zig pins the same chain without probes.

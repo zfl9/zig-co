@@ -24,7 +24,7 @@ var seen_total: u32 = 0;
 var seen_len: usize = 0;
 var seen_tag: u8 = 0;
 
-zfn actor() void {
+zfn worker() void {
     const ctx = &@task().ctx;
     seen_total = ctx.total;
     seen_len = ctx.label_len;
@@ -39,7 +39,7 @@ fn make_addend() u32 {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
-    const root = try @spawn(gpa, actor, .{}, .{ make_addend(), @sizeOf(u64) });
+    const root = try @spawn(gpa, worker, .{}, .{ make_addend(), @sizeOf(u64) });
     if (seen_total != 21) return error.RuntimeArgumentNotForwarded;
     if (seen_len != @sizeOf(u64)) return error.RuntimeLengthNotForwarded;
     if (seen_tag != 0xA5) return error.UntouchedFieldNotConstructed;

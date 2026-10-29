@@ -28,7 +28,7 @@ names the one right tool per need.
 | `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case | `run-reject.sh` |
 | `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself | `run-reject.sh` |
 | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why | `run-reject.sh` |
-| `check-dispatch-shape.py` | an actor resumes through a switch over dense indexes, not through a computed address | `run-reject.sh` |
+| `check-dispatch-shape.py` | a lowered zfn resumes through a switch over dense indexes, not through a computed address | `run-reject.sh` |
 | `check-zverifier-teeth.sh` | each `checkEmittedBody` refusal names its cause, and four planted mutations are rejected by name while the control compiles and runs | `run-reject.sh` |
 | `check-delivery-ladder.py` | the delivery tiers stay reachable (call results, container slots, yield values) | `run-reject.sh` |
 | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `run-reject.sh` |
@@ -87,7 +87,7 @@ so the number can be re-derived instead of taken on faith.
 | `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement (the `PlantSurvey` case) |
 | `fn-census.py` | `<file> [--top N \| --tsv]` | function sizes (own lines vs nested), growth, and the `isLive` dead-method read |
 | `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region |
-| `zlower-smell-census.py` | `[file] [--top N] [--min-jaccard F] [--width N]` | maintainability smells in one pass: size, arity, brace depth, line width, missing `///`, escape-hatch counts, token-gram duplication |
+| `z-lowering-smell-census.py` | `[file] [--top N] [--min-jaccard F] [--width N]` | maintainability smells in one pass: size, arity, brace depth, line width, missing `///`, escape-hatch counts, token-gram duplication |
 | `census-mixed-zfn.py` | `<dir>` | what sits inside mixed zfn bodies |
 | `zcu-table-census.py` | `[--src work/zig-src/src] [--tsv]` | the writer/reader/lock matrix behind the z tables' doc comments, and the precondition none of them stated |
 | `gate-teeth-sweep.sh` | no arguments; needs `./zig` and, for the two log gates, a prior `./work/run-reject.sh` | each gate's red path: one doctored input per gate, asserted on exit code and wording, then reverted |

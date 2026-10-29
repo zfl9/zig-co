@@ -1311,7 +1311,7 @@ fn analyzeBodyInner(
             // z-dialect: the coroutine primitives and the three helpers around them. Sema emits the
             // AIR pseudo-instructions here (the drain node side-stores its range instead);
             // expanding them is the lowering pass's job.
-            .@"z_call"                     => try sema.zirZCall(block, inst),
+            .z_call                     => try sema.zirZCall(block, inst),
             .z_task_ty                    => try sema.zirZTaskTy(block, inst),
             .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
             .z_ctx_init_args_ty           => try sema.zirZCtxInitArgsTy(block, inst),
@@ -7780,7 +7780,7 @@ fn zirZResumeCancel(
 
 /// z-dialect: `zcall callee(args)`. Reuses every semantic of ordinary direct calls (arg
 /// resolution, generic deduction, error-set deduction, error traces); only the AIR tag
-/// becomes `.@"z_call"` for pass expansion. callee must be a zfn (type-bit decision,
+/// becomes `.z_call` for pass expansion. callee must be a zfn (type-bit decision,
 /// function pointers covered the same); banned inside comptime.
 /// z-dialect: record the zcall edge caller -> callee and reject a call that closes a cycle.
 /// The frame the pass builds embeds the frame of every zcall target, so a cycle
@@ -7906,7 +7906,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     if (inner_pos == block.instructions.items.len) inner_pos = call_start;
     block.instructions.items.len = inner_pos;
 
-    // outer `.@"z_call"` pseudo: UserRet type; payload = Call{args_len} + one trailing
+    // outer `.z_call` pseudo: UserRet type; payload = Call{args_len} + one trailing
     // word holding the inner `.call`'s instruction Index (callee + args all live on
     // inner, the pseudo owns no duplicates). Method syntax contributes one extra
     // argument: the receiver, which analyzeCall prepends from `args_info`'s bound arg
@@ -8048,7 +8048,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     if (!func_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "zcall callee must be a zfn", .{});
     }
-    // Inner actor call: ordinary call semantics (operation=.@"z_call" exempts the zfn
+    // Inner actor call: ordinary call semantics (operation=.z_call exempts the zfn
     // rejection), returning ActorRet. ensure_result_used=false: the inner result is cut
     // off; user-level discard checks are borne by the outer pseudo (the pseudo's UserRet
     // type); ActorRet is an ABI value, never report "ignored" to users.
@@ -8077,7 +8077,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     });
 }
 /// z-dialect: `@spawn(alloc, f, args)` -> z_spawn pseudo-instruction (type `!*@Task()`). Design: Sema
-/// co-emits the inner `.@"z_call"` (reusing arg checks / generic instantiation / body
+/// co-emits the inner `.z_call` (reusing arg checks / generic instantiation / body
 /// queueing); the pseudo-instruction only chains `{allocator, inner_call}`; the pass expands wrapped
 /// in alloc + head init + first call. f must be a zfn with (monomorphic) return ==
 /// Result; args must be a tuple (expanded per element).
@@ -8245,7 +8245,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Error-trace save point: before inner arg evaluation (same as ordinary call
     // post-handling semantics; ok-relative: the save must sit past the OOM fork).
     const block_index: Air.Inst.Index = @enumFromInt(ok_sub.instructions.items.len);
-    // Inner first call: ordinary call semantics (actor ABI). operation=.@"z_call" exempts
+    // Inner first call: ordinary call semantics (actor ABI). operation=.z_call exempts
     // the zfn rejection (the emit layer always emits .call). UserRet looked up via
     // zUserRetTyOfCallee (FuncType already ActorRet).
     const inner = try sema.analyzeCall(&ok_sub, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{

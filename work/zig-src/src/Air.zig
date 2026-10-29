@@ -955,7 +955,7 @@ pub const Inst = struct {
         /// `z_br(id)`: static direct jump terminator (built by z lowering, never emitted
         /// by Sema). Semantics = master `br` minus the block version: `br label[id]`
         /// (targets always label in the same function, BBs lazily built via
-        /// zGetLabelBlock). Every statically known target takes this; the entry dispatch is
+        /// getZLabelBlock). Every statically known target takes this; the entry dispatch is
         /// the only dynamic jump and is a `switch_br` over dense indexes. Uses the `ty_pl`
         /// field with the `ZBr` payload. Result type = noreturn.
         z_br,

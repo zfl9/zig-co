@@ -149,8 +149,8 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 | 改用户代码（examples） | 秒级 |
 
 **原理**：zig2 = zig1.wasm 编译当前源码树的产物（等价官方每日构建），其 .zig-cache
-按文件内容哈希缓存；只要源码保持旧语法（`.@"z_yield"` 这类转义），zig2 就能编译
-新源码，无需重建 zig2。
+按文件内容哈希缓存；只要源码保持与 zig2 兼容的当前语法（z tag 直接写 `.z_yield`），
+zig2 就能编译新源码，无需重建 zig2。
 
 **实测排除**：`-fincremental` flag **更慢**（7m38s vs 5m05s）——zig 的 incremental 是
 函数粒度依赖分析，巨型文件上开销大于收益；文件粒度缓存已是最优。

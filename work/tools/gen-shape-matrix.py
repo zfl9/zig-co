@@ -374,10 +374,10 @@ def cmd_report(args):
 
 
 def cmd_metrics(args):
-    """Run the matrix with IR dumps to the run directory and read the actor evidence.
+    """Run the matrix with IR dumps to the run directory and read the lowered zfn evidence.
 
     Two sizes are comparable across the whole corpus and survive a lowering change: the frame
-    the spawn allocates (the engine's spawn_alloc argument) and the size of the lowered actor
+    the spawn allocates (the engine's spawn_alloc argument) and the size of the lowered zfn
     in IR instructions and basic blocks. These two sizes are the stable baseline across
     lowering changes. The allocation's alignment request is
     recorded next to the frame size: it is the one number that shows whether the pass asked for
@@ -409,11 +409,11 @@ def measure(logdir: Path):
     for log in sorted(logdir.glob("t_*.c.log")):
         name = log.name[len("t_"):-len(".c.log")]
         matches = FRAME_RE.findall(log.read_text(errors="replace"))
-        insts, blocks = actor_sizes(log, name)
+        insts, blocks = zfn_sizes(log, name)
         frame, align = matches[-1] if matches else ("-", "-")
         rows.append((name, frame, align, insts, blocks))
     out = logdir / "metrics.tsv"
-    out.write_text("case\tframe_bytes\talloc_align\tactor_insts\tactor_blocks\n"
+    out.write_text("case\tframe_bytes\talloc_align\tzfn_insts\tzfn_blocks\n"
                    + "".join(f"{n}\t{f}\t{a}\t{i}\t{b}\n" for n, f, a, i, b in rows))
     print(f"metrics: {len(rows)} case(s) -> {out}")
     print(f"{'case':34s} {'frame':>6s} {'align':>6s} {'insts':>6s} {'blocks':>7s}")
@@ -422,10 +422,10 @@ def measure(logdir: Path):
     return 0
 
 
-def actor_sizes(log: Path, case: str):
-    """Count IR instructions and blocks of the actor functions that belong to this case.
+def zfn_sizes(log: Path, case: str):
+    """Count IR instructions and blocks of the lowered zfn functions that belong to this case.
 
-    The actor keeps the source name (`<module>.<fn>`), so the case name is the module prefix:
+    The lowered zfn keeps the source name (`<module>.<fn>`), so the case name is the module prefix:
     matching on it excludes every std/compiler-rt function the dump also carries.
     """
     insts, blocks, inside = 0, 0, False
@@ -433,8 +433,8 @@ def actor_sizes(log: Path, case: str):
         match = DEFINE_RE.match(line)
         if match:
             symbol = match.group(1)
-            # The pass lowers the zfn actors; `main` is the driver the specimen wrote, so
-            # counting it would blur the actor baseline with the runner's own code.
+            # The pass lowers the zfn bodies; `main` is the driver the specimen wrote, so
+            # counting it would blur the zfn baseline with the runner's own code.
             inside = symbol.startswith(case + ".") and not symbol.endswith(".main")
             if inside:
                 blocks += 1  # the entry block
@@ -465,7 +465,7 @@ def main() -> int:
     report = sub.add_parser("report", help="classify the newest run against the manifest")
     report.add_argument("logdir", nargs="?", help="run-gen-* directory (default: newest)")
     report.set_defaults(func=cmd_report)
-    metrics = sub.add_parser("metrics", help="measure frame size and actor size per case")
+    metrics = sub.add_parser("metrics", help="measure frame size and zfn size per case")
     metrics.add_argument("--filter", help="case-name filter for the measurement run")
     metrics.set_defaults(func=cmd_metrics)
     listing = sub.add_parser("list", help="print the case plan without writing")

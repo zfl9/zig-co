@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // search now reaches drains, so that copy expands too; the drain is spliced through the site's
 // recorded range (`zcu.z_drain_ranges`), which is what a rewrite has to re-point -- a drain has no
 // container payload. Before that the leftover pseudo rolled the whole function back
-// (`z pass could not lower zcall: body-walk-tag`, debug
+// (`z lowering pass could not lower zcall: body-walk-tag`, debug
 // `decline step=body-walk-tag tag=z_spawn`).
 //
 // The drain runs on the cancel arm, so main cancels the worker and the drain spawns and drives
