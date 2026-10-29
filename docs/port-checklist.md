@@ -51,7 +51,7 @@
 | `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZCtxInitArgsTy` ✓；`ZTaskContext.init` 签名校验 ✓；头/帧字段写守卫 ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-spawn-ctx-*.zig` ✓ |
 | `src/InternPool.zig` | `FuncType` 加 `is_zfn` 位 ✓；z 面查询 ✓ | `tests/task-head-layout.zig` ✓、单测 ✓ |
 | `src/Type.zig` | 纯增（z ABI / 帧类型 ✓） | 单测 ✓、形状矩阵 metrics ✓ |
-| `src/Air.zig` | 新 Tag 只增 ✓（`z_spawn`/`zcall`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
+| `src/Air.zig` | 新 Tag 只增 ✓（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
 | `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
 | `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；可见性与 `ret_ty` 容纳 ✓ | 形状矩阵 ✓ |
 | `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/check-dispatch-shape.py` ✓ |

@@ -221,7 +221,7 @@ release：0.15.2+ztask
 
 **注释**：
 - 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责/时序/守卫原因，无注释的新分支视为未完成；
-- `Sema` 侧只留发射层——`Task` 合成/`R→ActorRet` 边表/复用 `analyzeCall` 推导的 `zirZ*`，`port` 时整块 `cp` 即可；
+- `Sema` 侧只留发射层——`Task` 合成/`R→DriveStatus` 边表/复用 `analyzeCall` 推导的 `zirZ*`，`port` 时整块 `cp` 即可；
 - `AIR` 新 `tag` 即 `z_lowering.zig` 输入契约，其余层仅防御透传；`LLVM` 仅少量 `if(is_zfn)` 守卫 +
   `z_label`/`z_br`/`z_cond_br` lowering（入口派发 = 标准 `switch_br`）。
 

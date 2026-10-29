@@ -10,18 +10,25 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | leaf / comp | zfn 体的两种**语义**形（leaf 只含 `@yield`，comp 只含 `zcall`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 zfn lowering 路吃下全部形状 | `FnLoweringRecord.is_lowered` |
-| drive | 相一（展开）：resume/cancel 合成（actor 驱动帧） | `emitDriveSequence` / `expandDrive` |
+| drive | 一次进入 lowered zfn 的调用（spawn 首驱、zcall callee、@resume/@cancel）；相一展开 resume/cancel 的驱动帧 | `emitDriveSequence` / `expandDrive` |
 | spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 
 ## 结构概念
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| pseudo-instruction（伪指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象：待展开的五个（`z_yield`/`zcall`/`z_resume`/`z_cancel`/`z_spawn`）；`z_task`/`z_task_ty` 是值形成员、由后端自降。未被展开的即残留（residue）。不是汇编伪操作 | `wantPseudoTag` / `Air.hasZTag` |
+| zfn | 源级函数（关键字）；它的声明是 z 协程的源形态 | `zirZTask` |
+| lowered zfn | 一个 zfn 经 z lowering 后得到的单一机器函数；使用 zfn ABI 并返回 `DriveStatus` | `lowerFnBody` |
+| lowered body | lowered zfn 的函数体；普通函数被原地展开的 body 不叫此名 | `lowerFnBody` |
+| task | 运行期实例（`@Task()`）；其 `state` 是 root 聚合状态，不是 per-call 状态 | `Task` |
+| DriveStatus | 一次 drive 的返回状态（`yielded`/`done`）；zcall 链上每个 callee 各返回自己的值 | `DriveStatus` |
+| zfn ABI | lowered zfn 的隐藏参数尾（task/frame/result）与 `DriveStatus` 返回约定 | `z_hidden_param_count` |
+| root zfn | `@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向 | `zirZSpawn` |
+| pseudo-instruction（伪指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象：待展开的五个（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`）；`z_task`/`z_task_ty` 是值形成员、由后端自降。未被展开的即残留（residue）。不是汇编伪操作 | `wantPseudoTag` / `Air.hasZTag` |
 | survey | 对 Sema 原始体的递归体树扫描（纯读）：输出 body 归属 + 挂起点表 + 段号 | `Survey` |
 | segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal），与 resume id 同源 | `Survey` |
 | body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录；种类统一为 `BodyKind`） | `Survey.BodyInfo` / `BodyKind` |
-| suspend point | z_yield/zcall 挂起点（跨它 def→use 需 spill 或经帧） | `Survey.YieldSite` |
+| suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `Survey.YieldSite` |
 | call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/args/child frame；`args` 为 `[]CallArg`；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
 | call result 投递阶梯（三档） | 调用结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`call_result_slot`，跨挂起必须） | `deliveryPtr` / `pseudoReadsStayInRun` |
 | 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`value_container_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`value_container_slot`，跨挂起） | `valueContainerStaysOnStack` / `brNamesContainerLive` |
@@ -36,7 +43,7 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| frame | actor 帧（尾随 Task 头之后的元组）；槽区 = pc + params/body_slots/spills/child（组序 = `FrameLayout` 的 rank） | `FrameLayout` / `z_frame_ty_of` |
+| frame | lowered zfn 帧（尾随 Task 头之后的元组）；槽区 = pc + params/body_slots/spills/child（组序 = `FrameLayout` 的 rank） | `FrameLayout` / `z_frame_ty_of` |
 | slot | 帧/栈/任务载荷中的存储单元（字段或编号）；AIR 操作数字段、实参列表元素、输出参数不叫 slot | `FrameLayout.appendSlot` / `*_slot` |
 | prologue | 帧头派生：casted（bitcast 帧指针）/pc_ptr/base/param loads/result | zfn 体装配头 |
 | spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 恢复点结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpill` / `spillAnalyze` |
@@ -44,7 +51,7 @@
 | entry | 首入口：pc=0 经 dispatch 直达的第一个恢复点 | `emitEntryDispatch` |
 | resume 1..N | 挂起点恢复点；每个恢复点 = **重入**（rejoin：label + 值还原）+ **调用**（call） | `emitBody` |
 | 重入 | 恢复点的前半段（**代码段视角**）：重入点 label + 把跨挂起态还原为帧内可读态（child 指针/值重派生；yield 的 resume 值从 task payload 装入帧槽）。与 **mat（物化）** 是**同一张 `yield_slot` 表的两个视角**——**mat（物化）** 是**规划视角**（哪些值需要进槽），**重入** 是**发射视角**（那段代码长什么样）；两术语并存，不合并 | `emitChildCall` / `emitYieldRejoin` |
-| dispatch（派发） | entry 的 [pc load, switch] 动态分派：pc 是**稠密序号**（见下条），case 值 = 0..N−1、case 体是一跳到对应恢复点的 `z_br`；**不取 blockaddress、不含 indirectbr**（这两样正是 LLVM 的 never-inline 理由 ✓ 故派发形状直接决定 actor 能不能被内联）；LLVM 自己可能把稠密 switch 降成 rodata 跳表 ✓ 不影响可内联性 ✓ 函数内除 entry 外**全静态** `z_br`/`z_cond_br` | `appendZSwitchBr` 调用点 |
+| dispatch（派发） | entry 的 [pc load, switch] 动态分派：pc 是**稠密序号**（见下条），case 值 = 0..N−1、case 体是一跳到对应恢复点的 `z_br`；**不取 blockaddress、不含 indirectbr**（这两样正是 LLVM 的 never-inline 理由 ✓ 故派发形状直接决定 lowered zfn 能不能被内联）；LLVM 自己可能把稠密 switch 降成 rodata 跳表 ✓ 不影响可内联性 ✓ 函数内除 entry 外**全静态** `z_br`/`z_cond_br` | `appendZSwitchBr` 调用点 |
 | pc | 帧首槽（`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `suspend_ordinal` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目） | `z_frame_field_pc` / `suspend_ordinal` / `resumePcRef` / `appendZSwitchBr` |
 | dispatch_ids | 派发表 = [0, resume 1..N, yield, done] | `emitPlan` 表装配 |
 | setup 段 | 每个调用点首次进入段 | `emitChildCall` |
@@ -64,8 +71,8 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| yield | 挂起出口：actor 返回 `ActorRet.yielded`（驱动侧看到挂起） | `Emitter.yield_label` |
-| done | 完成出口：actor 返回 `ActorRet.done` | `Emitter.done_label` |
+| yield | 一次 drive 的挂起出口：lowered zfn 返回 `DriveStatus.yielded`（驱动侧看到挂起） | `Emitter.yield_label` |
+| done | 一次 drive 的完成出口：lowered zfn 返回 `DriveStatus.done` | `Emitter.done_label` |
 | join | 双臂 → 尾部恢复点汇入点（join shape；pc 永不取） | `plan.after_label` |
 | sink | 双臂完成汇入点（sink shape 单一恢复点；pc 永不取） | `plan.after_label` |
 | 条件臂 / 臂恢复点 | loop/switch 体内的恢复点 | `emitBody` |

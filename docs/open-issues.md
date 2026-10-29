@@ -22,15 +22,15 @@
 ## 0. 现行契约
 
 > **范围纪律（用户明确）**：本轮工作**只优化 `z_lowering.zig` 内部实现**（帧统一 / 发射器统一 /
-> 扁平化 / 判定与发射分离），**不是重构或推翻 `z-spec.md` 的语义**；actor ABI、`ZTaskContext`、
+> 扁平化 / 判定与发射分离），**不是重构或推翻 `z-spec.md` 的语义**；zfn ABI、`ZTaskContext`、
 > `Result`/`ResumeArg`、两原语与禁 mix 规则、以及既有测试期望**一律不动**。判据是
 > “**行为等价的实现更简单**”。
 
 > **std ↔ pass 契约面**：`lib/std/ztask.zig` 是**人能改的源语声明** ⇒ pass 对它的依赖一律
 > **按名证明、失败即响亮拒降**，不靠“记得同步”。现四条：① Task 头 5 个保留字段（`entry`/`alloc_align`/
 > `alloc_size`/`state`/`canceling`）**名 → 声明 index**；② 这些字段的**类型形状**；③ `state` 的 **5 个变体序**
-> （`spawning/yielded/resuming/done/canceled`）—— 以上三条在 `TaskHead.resolve`，每个 actor 解析一次；
-> ④ `ActorRet` 的 **2 个变体序**（`yielded`/`done`）—— 在 `Sema.getZActorRetTy`。
+> （`spawning/yielded/resuming/done/canceled`）—— 以上三条在 `TaskHead.resolve`，每个 zfn 解析一次；
+> ④ `DriveStatus` 的 **2 个变体序**（`yielded`/`done`）—— 在 `Sema.getZDriveStatusTy`。
 > 帧侧不需要名字表：帧元组是 pass **自己造**的，无外部声明可改序。
 
 > **2026-10-27 用户复核（解除 BLOCKED）**：`docs/sessions/2026-10-27-evening-ztask-port-gap-handoff.md`
@@ -83,7 +83,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 
 | 问题 | 判词（一句话） | 回归钉 |
 |---|---|---|
-| zfn 推断错误集 | 运行时实例逐位同显式泛型（ActorRet 机器返回），每实例另立 analysis-only 影子（用户 payload）经上游原生路径解析该集，双键注册同一 EU；`Air.typeOf(.call)` 动态派生 ⇒ 实例必须是机器类型 | `tests/zfn-inferred-errset-{comptime-type,anytype,comptime-errpath}-cross.zig`；原 reject 双实例同 Result 写法按 payload-exact 语义不可满足，已删 |
+| zfn 推断错误集 | 运行时实例逐位同显式泛型（DriveStatus 机器返回），每实例另立 analysis-only 影子（用户 payload）经上游原生路径解析该集，双键注册同一 EU；`Air.typeOf(.call)` 动态派生 ⇒ 实例必须是机器类型 | `tests/zfn-inferred-errset-{comptime-type,anytype,comptime-errpath}-cross.zig`；原 reject 双实例同 Result 写法按 payload-exact 语义不可满足，已删 |
 | 条件恢复点族 | 旧识别器随旧发射器全删，问题自行消解，**无需实施** | `tests/zcall-arm-family.zig` |
 | `@shuffle` / `@splat` 跨挂起 | walker 弃权是安全网；槽指针按自然对齐后整类收口 | `tests/vector-shuffle-splat.zig`、`tests/shuffle-const-bound.zig` |
 | 非标量值跨挂起 | 普通 `optional`/`union`/`struct`/`array`/`vector`/`error_union` 值跨挂起走同一 spill 路 | `tests/erru-*-cross.zig`、`tests/nested-region-aggregate-cross.zig` |
@@ -148,11 +148,11 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 项 | 内容 |
 |---|---|
 | 症状 | 合法的零位值被普通消费者使用时，z lowering pass 以验证器错误拒绝：`zst-yield-empty-use`（`@yield()` 的 `Empty` 传给普通函数）、`zst-zcall-empty-two-uses`（`Empty` 结果被两个普通调用使用）、`zst-consumer-single-call`（只有一个普通调用也失败）、`zst-yield-enum-call`（单变体 enum `ResumeArg` 传给普通调用）报 `emit-verify-dominance`；`zst-consumer-br-two`（两个 `br` 消费同一零位结果）报 `emit`。`zst-consumer-optional-wrap`、`zst-consumer-volatile-store`、`zst-yield-empty-store` PASS，但分别是 Sema 折叠/空操作，不能证明消费者完整。 |
-| 机制 | `PlanTables.collectStorage` 把 `!hasRuntimeBits` 的 `z_yield` 放进 `zero_width_yields`，但 `BodyPrologue.placeYieldReads` 只处理 `yield_slot_requests`，使用点没有被改写成任何值；`PlanTables.collectSites` 对 `!child_result_ty.hasRuntimeBits` 的 `zcall` 结果不建槽，`uses` 又只统计 `br`/`ret`/`store`，普通调用实参和其他消费者不进入交付决策。单次普通调用已经足以留下未定义的 `z_yield`/`zcall`；两个 `br` 则在 `uses` 上触发拒绝。 |
+| 机制 | `PlanTables.collectStorage` 把 `!hasRuntimeBits` 的 `z_yield` 放进 `zero_width_yields`，但 `BodyPrologue.placeYieldReads` 只处理 `yield_slot_requests`，使用点没有被改写成任何值；`PlanTables.collectSites` 对 `!child_result_ty.hasRuntimeBits` 的 `z_call` 结果不建槽，`uses` 又只统计 `br`/`ret`/`store`，普通调用实参和其他消费者不进入交付决策。单次普通调用已经足以留下未定义的 `z_yield`/`z_call`；两个 `br` 则在 `uses` 上触发拒绝。 |
 | 影响 | 合法程序被干净拒绝（不是静默错码），但与“普通 fn 改 zfn 即可工作”的目标冲突；如果绕过验证器，后续会出现未定义值。 |
 | 复现 | `./work/run-probe.sh zst-yield-empty-use zst-zcall-empty-two-uses zst-consumer-single-call zst-consumer-br-two zst-yield-enum-call`；当前读数（2026-10-28）：`pass=0 reject=5`。 |
 | 修法 | 零位值必须有物化路径：对 `!hasRuntimeBits` 且 `typeHasOnePossibleValue != null` 的 yield/call 结果，把所有读者改写成该 OPV 常量；不要只跳过 slot。`uses`/读者统计不能只覆盖 `br`/`ret`/`store`，应通过 `OrderWalk.users` 或等价索引覆盖普通调用实参、容器/可选/错误 union 包装、地址/比较等所有读者。无值类型（`noreturn`/空 enum/空 error set）走 unreachable/拒绝，不能当 OPV。 |
-| 验收 | `zst-yield-empty-use`、`zst-zcall-empty-two-uses`、`zst-consumer-single-call`、`zst-consumer-br-two`、`zst-yield-enum-call` PASS；`zst-yield-one-enum`、`zst-yield-zero-array`、`zst-zcall-empty-discard`、`zst-zcall-empty-ret`、`zst-zcall-empty-store`、`zst-consumer-optional-wrap` 不回归；IR/验证器不再出现未定义的 `z_yield`/`zcall` 使用点。 |
+| 验收 | `zst-yield-empty-use`、`zst-zcall-empty-two-uses`、`zst-consumer-single-call`、`zst-consumer-br-two`、`zst-yield-enum-call` PASS；`zst-yield-one-enum`、`zst-yield-zero-array`、`zst-zcall-empty-discard`、`zst-zcall-empty-ret`、`zst-zcall-empty-store`、`zst-consumer-optional-wrap` 不回归；IR/验证器不再出现未定义的 `z_yield`/`z_call` 使用点。 |
 | 回归钉 | `tests-probe/zst-yield-empty-use.zig`、`zst-zcall-empty-two-uses.zig`、`zst-consumer-single-call.zig`、`zst-consumer-br-two.zig`、`zst-yield-enum-call.zig`；修复后转进 `tests/` 并移入 §2 已关闭表。 |
 | 非目标 | 零位值的结果/容器 store ICE（另有条目）；普通非零位结果的按需落帧优化。 |
 
@@ -213,10 +213,9 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `50508c6d68015151964bbf2bfdf8fb5095a487ad46e007c84ee4e583ff2d6dae`
+指纹 `9ebd4785ffe4270603bd949c2be9f454beedfc8b7278cdd16e4afab85de88fea`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-2026-10-27 D184：`actorFieldRef` ⇒ `enumFieldRef`（14 处：1 声明 ＋ 13 调用）＋ 参数 `actor_ty` ⇒
-`enum_ty` ＋ doc 改为按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
+2026-10-27 D184：`enumFieldRef` 统一取任意 enum 的第 n 个字段（14 处：1 声明 ＋ 13 调用），参数改为 `enum_ty`；doc 按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
 （558 ＋ 4 探针转正 ＋ 1 新钉子）、拒降 **70/70 ＋ 26 闸**、单元 **70/70**、探针 **8 ＋ 1 例文档化崩溃**。
 （前一条水线 `74c2b48c…`，D183 `Task.fromCtx`；再前 `f3373619…`，D182 文档收口。
 两次中间构建的读数分别为 563/563 与抽样 13/13＋12/12，完整记录见
@@ -320,7 +319,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 `z` 不是机械前缀或后缀，而是**方言限定词**：放在被限定的名词前，说明这个名词属于 z 方言。
 
 - 跨文件 helper（Sema/Zcu）用 `verb + Z + Noun` 或 `Noun + OfZFn`：
-  - `zGetActorRetTy` → `getZActorRetTy`
+  - `getZDriveStatusTy`：Sema 按名解析 `DriveStatus`，再证明变体序
   - `zGetTaskInfo` → `getZTaskInfo`
   - `zGetTaskInfoInner` → `getZTaskInfoInner`
   - `zGetTaskTypes` → `getZTaskTypes`
@@ -344,7 +343,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 - 硬切：旧关键字立即失效，不保留兼容别名。当前仍是原型期、尚未 release，不背兼容包袱。
 - 源文件 `z_lower.zig` 改为 **`z_lowering.zig`**；模块别名、工具默认路径、日志/文档中的文件路径同步。
 - `z_lowering.zig` 的唯一 public 入口是 **`lowerFnBody`**：它对每个已分析函数体运行（普通函数也要展开 `@spawn`/`@resume`/`@cancel` 伪指令），不只是 zfn；模块 namespace 已经限定 z，函数名不再重复 z 前缀。
-- `Type.zActorAbiHiddenStart` → **`Type.zAbiHiddenStart`**：名字只描述 z ABI 的隐藏尾起点，不再把 actor 写进 ABI 名；`zGetLabelBlock` → **`getZLabelBlock`**，与 `getZ...` 家族一致。
+- `Type.zAbiHiddenStart`：只描述 z ABI 的隐藏尾起点，不把实现机制写进 ABI 名；`getZLabelBlock` 与 `getZ...` 家族一致。
 
 #### 6.6.2 “z lowering pass / z-pass / zlower”的散文名称
 
@@ -409,17 +408,22 @@ const CallArg = struct {
 
 本项记为“已评估、明确保留”，以后不再当作命名遗漏重开。
 
-#### 6.6.6 `actor` 术语
+#### 6.6.6 zfn / task / drive 术语
 
-本轮不决定，后续单独讨论。记录候选，避免上下文丢失：
+术语定案如下：
 
-- 标准术语：`coroutine` / `stackless coroutine`（LLVM、GCC、Rust、C++ 都用这一族）。
-- 源级名词：`zfn`（与 `zfn` 关键字一致）。
-- 运行期实例：`task`（已有 `@Task`）。
-- 生成体：`state machine` / `resume function`。
-- `ActorRet` 是公开 ABI，暂时保留；是否改为 `DriveStatus`/`TaskStatus`/`ResumeStatus` 另议。
-- 非 ABI 的局部命名先清理：`tests-probe`/`tests`/`tests-reject` 中的 `zfn actor` → `zfn worker`，`actor_ok` → `task_ok`，`ActorRecoveryMismatch` → `TaskRecoveryMismatch`；性能指标 `actor_insts`/`actor_blocks` → `zfn_insts`/`zfn_blocks`；`zlower-smell-census.py` → `z-lowering-smell-census.py`。
-- GCC 的 `actor function` 指 lowering 后的状态机函数，不是 actor model；当前 `actor` 用法容易被误读。
+- `zfn`：源级函数（关键字）。
+- `lowered zfn`：一个 zfn 经 z lowering 后得到的单一机器函数；它带 zfn ABI，返回 `DriveStatus`。
+- `lowered body`：lowered zfn 的函数体。普通函数被原地展开的 body 不叫 lowered zfn。
+- `task`：运行期实例（`@Task()`）。
+- `drive`：一次进入 lowered zfn 的调用；`@spawn` 的首驱、`zcall` 的每个 callee、`@resume`/`@cancel` 都是 drive。
+- `DriveStatus`：一次 drive 的返回状态，只有 `yielded`/`done`。它是 per-call 状态，不是 task 生命周期：嵌套 callee 的 `yielded` 由 caller 的 zcall 恢复点接住并继续上抛，只有 root drive 把它写成 `Task.state.yielded`；嵌套 `done` 把结果交回 caller，只有 root drive 结算 task 的 `.done`/`.canceled`。
+- `zfn ABI`：lowered zfn 的隐藏参数尾（task/frame/result）与 `DriveStatus` 返回约定。
+- `root zfn`：`@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向。
+
+`resume function` 只作为 LLVM 的 ramp/resume 拆分外部概念引用，不作为本项目术语；`@resume`、resume point、`ResumeArg` 保持原名。历史文档仍可保留旧词，活跃树不再使用。
+
+- GCC 把 lowering 后的状态机函数作为协程实现；本项目的对应词是 lowered zfn。
 
 #### 6.6.7 执行顺序（已完成）
 
@@ -430,17 +434,19 @@ const CallArg = struct {
 5. 内部 `is_z_fn`/`z_fn_*`/`z_call_*` 字段已改名；AIR/ZIR tag 保持 `z_*`。
 6. `verify*` 家族已按 §6.6.4 拆分并同步文档/工具。
 7. `z_lower.zig` → `z_lowering.zig`，路径与模块别名同步。
-8. public 入口 `zLowerFnBody` → `lowerFnBody`；`zActorAbiHiddenStart` → `zAbiHiddenStart`；`zGetLabelBlock` → `getZLabelBlock`。
+8. public 入口 `lowerFnBody`；ABI 隐藏尾起点 `zAbiHiddenStart`；`getZLabelBlock` 与 `getZ...` 家族一致。
 9. 用户诊断 `z pass` → `z lowering pass`，源码、reject 夹具、注释与门槛脚本同步。
 10. z tag 引号清零；只有关键字作为枚举成员的测试夹具保留必要的 `@"zcall"`。
-11. 工具/指标/测试局部 actor 命名清理；`ActorRet` 等核心 ABI 术语留待 actor 专题。
+11. 工具/指标/测试局部术语清理完成；公开 ABI 类型改为 `DriveStatus`，ctx 恢复 helper 改为 `from_ctx`，活跃树不再使用旧词。
 12. 验证见 §6.6.8。
 
 #### 6.6.8 验证读数（本批 HEAD）
 
-- `./work/build.sh --full`：OK（2026-10-29 15:16，stage3 `c0e0b803…`，源已去掉 z tag 引号）。
-- `./work/run-unit.sh z_lowering`：22/22（2026-10-29 14:57）。
-- `./work/run-tests.sh`：563/563 PASS（2026-10-29 14:58）。
-- `./work/run-reject.sh`：70/70 全拒，机内门 exit 0（2026-10-29 15:04）；`rej-spawn-skip-ctx-none` 已钉住 `z lowering pass could not lower`。
-- `z renderings: z_call=5 z_cond_br=21 z_yield=12`；`check-zverifier-teeth.sh` 4 个注入仍被点名。
+- `./work/build.sh`：OK（2026-10-29 17:35，stage3 `9ebd4785…`）。
+- `./work/run-unit.sh z_lowering`：22/22（2026-10-29 17:07）。
+- `./work/run-tests.sh`：563/563 PASS（2026-10-29 17:09）。
+- `./work/run-reject.sh`：70/70 全拒，机内门 exit 0（2026-10-29 17:15）；`rej-spawn-skip-ctx-none` 已钉住 `z lowering pass could not lower`。
+- `work/tools/check-guard-coverage.sh`：guards=49 covered=37 gaps=0 allowlisted=12 pins=16；`tests/drive-status-encoding.zig` PASS。
+- `z renderings: z_call=5 z_cond_br=21 z_yield=12`；`check-zverifier-teeth.sh` 4 个注入仍被点名；glossary anchors=101 stale=0。
+- 抽样（2026-10-29 17:35）：`drive-status-encoding` PASS；`z_lowering` 单元 22/22。
 - 日志 scope 同步为 `z_lowering`：`--debug-log z_lowering`，工具与文档已一起切换。

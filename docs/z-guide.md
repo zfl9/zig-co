@@ -67,7 +67,7 @@ pub const ZTaskContext = struct {
     某个字段**没有默认值** ⇒ spawn 处**编译错** ✓（与上游 `T{}` 同一条规则 ✓，钉子 `tests-reject/rej-spawn-ctx-no-default.zig` ✓）；
     此时 **不接第 4 参**（写了 ⇒ 编译错 ✓，`tests-reject/rej-spawn-ctx-init-required.zig` ✓）。
     正例钉子 `tests/spawn-ctx-default.zig` ✓（兼钉“首驱前已就位” ✓ 与“挂起后仍对” ✓）。
-    `ctx` 字段本身**归用户所有**（头字段写禁只禁另外五个）✓：actor 与驱动双向写同一头
+    `ctx` 字段本身**归用户所有**（头字段写禁只禁另外五个）✓：zfn 与驱动双向写同一头
     `tests/spawn-ctx-write.zig` ✓。
   * **有 `init`**（`pub fn init(self: *@This(), ...) void`）⇒ spawn **分配后**用它构造该字段，首参是
     `&task.ctx`；这是**自引用构造**唯一可行的通道（`prev = next = self` 需要先有地址）✓。
@@ -75,7 +75,7 @@ pub const ZTaskContext = struct {
     签名被 Sema **严格**校验（首参必须是 `*@This()`、返回 `void`、非泛型、无 `comptime` 形参）——
     因为 pass 只组装 call，不重读签名 ⇒ 六条 reject 钉子 `tests-reject/rej-spawn-ctx-init-{required,bad-receiver,
     returns-value,comptime-param,arity,arg-type}.zig` ✓。
-    头在 `@spawn` **返回前**已构造完（hook 在首次 actor 调用之前跑）⇒ 调用者先读头也是安全的 ✓；
+    头在 `@spawn` **返回前**已构造完（hook 在首次 lowered zfn 调用之前跑）⇒ 调用者先读头也是安全的 ✓；
     正例 `tests/spawn-ctx-init-{selfref,noargs,runtime-args}.zig` ✓。
     * **hook 里怎么写才不白拷**（上游 RLS 规则，源码依据 `lib/std/zig/AstGen.zig`）：
       写 `self.* = .{ .a = x, .b = y }`（**匿名** `.{}`）时，左值是指针 ⇒ 每个字段的值**直接以该字段为
@@ -176,8 +176,8 @@ pub const ZTaskContext = struct {
   之后不再碰任务 ⇒ 在钩子里释放是安全的 ✓）；创建者用 `defer` 配对自己的份额（C++ `z_Ref` RAII 的用户态答案）；
   `launch` 包装器**开头就丢掉创建者的份额**，于是钩子里的 `unref` 归零、在钩子内释放，句柄此后不再被命名 ✓。
   范本里用 `@fieldParentPtr` 从 `ctx` 回推到任务头 ✓，通用分配器的 clean bill 就是“每个任务恰好释放一次”的证据 ✓。
-* **从 `ctx` 回推任务** ✓：`const t: *@Task() = .fromCtx(&someone.ctx);`（decl literal；
-  也可写 `@Task().fromCtx(p)`）。参数是 `*const Context`、返回可变的 `*@Task()` —— 与 C 的
+* **从 `ctx` 回推任务** ✓：`const t: *@Task() = .from_ctx(&someone.ctx);`（decl literal；
+  也可写 `@Task().from_ctx(p)`）。参数是 `*const Context`、返回可变的 `*@Task()` —— 与 C 的
   `container_of` 同构：**前提是**这个 ctx 确实是某个活任务的 `ctx` 字段（`@spawn` 分配的、`init` 写过的），
   那种值永远可变，`*const` 只是调用方的只读视角；回推一份独立副本、或回推已释放的任务，是 UB ✓。
   手写 `@alignCast(@fieldParentPtr("ctx", p))` 只能从**可变**指针出发（Zig 拒绝隐式丢掉 const）；
@@ -190,7 +190,7 @@ pub const ZTaskContext = struct {
 * 具体**驱动次数**（除测试钉子外 ✓）、生成的 IR/机器码形状、诊断文案与日志格式 ✓；
 * 编译期 codegen 的 liveness/deliveness 策略 ✓（含 z tag 的 body 用 deliveness、其余走上游 liveness ✓）——实现细节，别依赖其剪枝行为 ✓；
 * 跨版本 ABI ✓（本仓是给 0.15.2 的改造 ✓，别与上游二进制混用 ✓）。
-* `@typeName`/`@typeInfo` 看到的 `zfn` 类型是**机器签名** ✓：含 AstGen 追加的三个隐藏形参、返回 `ActorRet` ✓
+* `@typeName`/`@typeInfo` 看到的 `zfn` 类型是**机器签名** ✓：含 AstGen 追加的三个隐藏形参、返回 `DriveStatus` ✓
   （类型名以 `zfn (` 开头，与普通 `fn (` 区分 ✓）；用户写的返回类型在编译器侧表里、不在类型里 ✗。
 
 ## 8. 参考
