@@ -241,7 +241,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ## 6. 交接状态（2026-10-28）
 
-**当前结论**：命名审查 `docs/discussions/2026-10-28-zlower-naming-review.md` 的清单与 AIR tag 拼写均已落地；
+**当前结论**：命名审查主体与 AIR tag 拼写已落地；2026-10-29 的 z 命名对齐（§6.6）待执行。
 §3 仍有四个零位正确性缺陷和 `emit_step` 诊断条目，均与命名工作无关。
 
 ### 6.1 已完成：AIR tag `z_cond_br`
@@ -255,7 +255,7 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 `docs/conventions.md`、`docs/glossary.md` 和本台账。AIR dump 的计数现为
 `z renderings: z_call=5 z_cond_br=21 z_yield=12`；验证见 §6.3。
 
-### 6.2 命名审查的处置（已落地，勿重开）
+### 6.2 命名审查的处置（2026-10-28，§6.6 改判除外）
 
 六个命名重构提交：`6dfecd34`（拒绝/日志动词）、`9aa556b6`（body 表、谓词、drive call）、`fbc6b701`
 （一概念一名：slot/frame/alloc 家族、label、snapshot）、`a35ff36c`（`Air.Inst.Index` 一律 `_inst`、
@@ -263,7 +263,8 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 （`ZSpawn.call/alloc` → `call_pseudo`/`allocation`；`Type.zActorAbiHiddenStart`）、
 `a3d8f890`（改名工具 `--allow-merge`）。
 
-审查提过但**明确不采纳**的项，附理由（再次提及时先读这一节）：
+审查提过但 2026-10-28 **明确不采纳**的项，附理由（再次提及时先读这一节）。其中
+`zGetTaskInfo` 的保留结论已在 2026-10-29 改判，见 §6.6。
 
 | 建议 | 决定 | 理由 |
 |---|---|---|
@@ -271,11 +272,10 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 | `ResultPointer.result_ptr` → `result_ptrs` | 保留 | 该字段就是「结果指针」这一个指针，复数形式反而误导；真撞名的是校验参数，已改 `result_ptr_inst` |
 | `hint_bag_count`/`hint_bags` | 保留 `bag` | 上游 `Air.zig` 0.15.2 自己的词，改名会让 port diff 与上游词汇分叉 |
 | 全文件 `_idx` → `_inst` 扫荡 | 按语义二分 | 指令值（`Air.Inst.Index`）用 `_inst`，偏移/序号/InternPool 索引用 `_idx`（上游同构：`block_inst` vs `field_idx`） |
-| `zGetTaskInfo` → `getZTaskInfo` | 保留 `zGet*` | 本仓 fork 函数家族是「`z` 在最前 + 正常 Zig 名」（`zCallExpand`/`zEvalGenericRetTy`/`zRecordUserRetTy`），改后会成为唯一例外 |
 | `Recall*` → `ResumeCall*` | 用 `DriveCall*` | 该发射路同时服务 resume 与 cancel |
 | `ZSpawn.call` → `z_call` | 用 `call_pseudo` | `z_call` 是关键字，需 `@"z_call"`；且 `z_call_inst` 已被 pass 用作 `Air.Inst.Index`，Ref 字段同拼写会重演 `state_ptr`/`state_ptr_idx` 事故 |
 | `BaseRefs.null_opt` → `opt_null_ref` | 用 `null_opt_anyopaque_ref` | 限定词顺序的问题让位给「说清是哪种指针」；`opt_anyopaque_ty` 组的后缀已统一 |
-| 用户可见诊断前缀 `z pass`、`z-pass` 散文 | 保留现状 | `z pass` 被 `tests-reject/` 夹具钉住，属产品文案；“the z lowering pass (`z_lower`)” 只在术语表定义一次 |
+| 用户可见诊断前缀 `z pass`、`z-pass` 散文 | 诊断保留，散文改称 `z dialect` | `z pass` 被 `tests-reject/` 夹具钉住；`z-pass` 只作代码注释标签；活文档的总体名称用 `z dialect`（见 §6.6） |
 | `z_lower` 内部类型/工具带 `Z` 前缀（如 `ZSite`、`ZSnapshot`、`ZFnRecord`） | 去掉 `Z` | 审查结论：`Z` 只给方言/ABI 与 AIR tag；内部已是 `CallSite`/`AirSnapshot`/`FnLoweringRecord`/`ChildBodies` |
 | `dev.Env.llvm_only` 加 z 标记 | 保留自然拼写 | 它出现在用户可见的 `-Ddev=llvm_only` 上，fork 身份由 doc 注释标明 |
 
@@ -303,9 +303,126 @@ grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/
 
 ### 6.5 回家接续
 
-1. 命名工作已收口；按 §3 的顺序处理零位缺陷，起点是“z_fn 零位值存储路径触发 LLVM zero-bit lower”
-   与“零位 yield / z_call 值在普通消费者处未物化”。
+1. 命名审查主体已收口；§6.6 的 z 命名对齐与参数配对待执行。之后按 §3 的顺序处理零位缺陷，
+   起点是“z_fn 零位值存储路径触发 LLVM zero-bit lower”与“零位 yield / z_call 值在普通消费者处未物化”。
 2. 先跑 `./work/run-probe.sh zst-`（30 PASS / 6 REJECT / 8 CRASH，字面量 PASS 是 OPV 折叠假阳性，
    不能当验收）。
 3. 不要为了通过测试弱化 `check-zverifier-teeth.sh`；`emit_step` 的修法是拆
    `emit_verify_step` / `emit_walk_step`，不是删验证器名。
+
+### 6.6 z 命名对齐（2026-10-29，待执行）
+
+> 本节记录 2026-10-29 的对齐结论。**代码尚未改动**；执行时按 §6.6.7 拆分提交，并在每次改名前
+> 重跑 `work/tools/rename-identifiers.py --verify-sweep`。`docs/discussions/` 是历史参考，不再改写。
+
+#### 6.6.1 z 标记的位置
+
+`z` 不是机械前缀或后缀，而是**方言限定词**：放在被限定的名词前，说明这个名词属于 z 方言。
+
+- 跨文件 helper（Sema/Zcu）用 `verb + Z + Noun` 或 `Noun + OfZFn`：
+  - `zGetActorRetTy` → `getZActorRetTy`
+  - `zGetTaskInfo` → `getZTaskInfo`
+  - `zGetTaskInfoInner` → `getZTaskInfoInner`
+  - `zGetTaskTypes` → `getZTaskTypes`
+  - `zRecordUserRetTy` → `recordZUserRetTy`
+  - `zUserRetTyOfCallee` → `getZUserRetTyOfCallee`
+  - `zUserRetTyOfInnerCall` → `getZUserRetTyOfInnerCall`
+  - `Zcu.zUserRetTypeOf` → `userRetTypeOfZFn`
+- `z_lower.zig` 的内部 helper 按语义决定；需要保留方言限定词时用 `Noun + OfZFn`：
+  - `zFnTaskType` → `taskTypeOfZFn`
+- LLVM 私有 helper `zGetLabelBlock` 用 `zLabelBlock`（名词化，保留 z 标记）。
+- 内部字段/局部名允许使用 `zfn`/`zcall` 作为**复合词的一部分**：
+  - `is_z_fn` → `is_zfn`
+  - `z_fn_stack` → `zfn_stack`
+  - `z_fn_user_ret_types` → `zfn_user_ret_types`
+  - `z_fn_task_types` → `zfn_task_types`
+  - `z_call_edges` → `zcall_edges`
+  - `z_call_inst` → `zcall_inst`
+- 禁止把裸 `zfn`/`zcall` 当标识符：`zfn`/`zcall` 会成为关键字；只能用作 `zfn_stack` 这类复合名。
+- 关键字 `z_fn` → `zfn`、`z_call` → `zcall`；**AST/ZIR/AIR tag 仍保留 `z_xxx` 下划线形式**
+  （`.@"z_call"`、`.z_yield`、`.z_cond_br` 等）。关键字是 token，tag 是内部 IR 名，两者独立。
+- 默认按硬切处理（旧关键字不再接受）；若需要过渡别名，单独评估，不混在本次改名里。
+
+#### 6.6.2 “z pass / z-pass / zlower”的散文名称
+
+候选：
+
+| 候选 | 适用层级 | 评价 |
+|---|---|---|
+| **z dialect** | 总体 | 推荐；短，能同时涵盖语法、ABI 和运行时扩展 |
+| **z extension** | 语法/功能扩展 | 可以，但比 dialect 窄 |
+| **z coroutine dialect** | 需要强调协程语义时 | 精确，但偏长 |
+| **z stackless coroutine extension** | 文档首次定义时 | 更精确，不适合高频重复 |
+| **z lowering pass (`z_lower`)** | 编译器组件 | 只用于描述 pass，不作为整个方言名 |
+| **z task runtime** | 运行时部分 | 只用于描述 task/runtime 层 |
+
+建议规则：
+
+- 总体名称：**`z dialect`**（中文“z 方言”）。
+- 编译器组件：**`the z lowering pass (`z_lower`)`**。
+- 运行时：**`z task runtime`**（需要时）。
+- 用户诊断里的 `z pass`：保留，已被 `tests-reject/` 钉住，属产品文案。
+- 代码注释前缀 `// z-pass:`：保留，它是 grep 标签，不是散文。
+- `zlower`：只保留在历史文件名/工具名中，不再用于新散文。
+- 不再使用 `zpass` 作为名称。
+
+#### 6.6.3 `CallArg` 参数配对
+
+同意把并行数组合成一条记录，`CallSite` 与 `SpawnSite` 一起统一：
+
+```zig
+const CallArg = struct {
+    ref: Air.Inst.Ref,
+    ty: Type,
+};
+```
+
+- `CallSite.args: []CallArg`：`ty` 是 callee 的形参类型，用于子帧参数槽。
+- `SpawnSite.user_args: []CallArg`：`ty` 是实参自己的类型，用于 spawn frame 的参数槽。
+- `SpawnSite.arg_tys` 与 `CallSite.param_tys` 删除；`init_args` 仍是单独的 ref 列表，不参与配对。
+- 执行后同步 `PlanTables.deinit`、`relinkSiteArgs`、`localUseIsPlainAccess`、`emitChildCall`、
+  `BodyPrologue.redirectUses` 等读取点。
+
+#### 6.6.4 `verify*` 家族按失败通道拆分
+
+| 现名 | 失败通道 | 目标名 |
+|---|---|---|
+| `verifyLoweredAir` | panic/ICE | `assertLoweredAir` |
+| `verifyBody` | panic/ICE | `assertBodyShape` |
+| `verifyEmittedBody` | bool / decline | `checkEmittedBody` |
+| `verifySlotAlign` | bool / decline | `checkSlotAlign` |
+| `FrameSignature.verify` | panic/ICE | `assertFrameSignature` |
+| `VerifyVisibility` | 辅助类型 | 可改 `CheckVisibility`，或保留 |
+
+规则：`assert*` 失败 panic；`check*` 返回 bool/原因并允许调用方 decline；`report*` 只报告。
+`z_lower` 内不再用 `verify*` 作为动词。`check-zverifier-teeth.sh` 的脚本名暂时保留，避免把 gate 名和函数名绑死。
+
+#### 6.6.5 谓词命名保留
+
+`emitsNothing`、`readsNothing`、`tagIn` 保留，不机械改成 `is*`：
+
+- `emitsNothing`/`readsNothing` 描述行为结果，不是状态谓词；`isEmissionless` 之类反而不通顺。
+- `tagIn` 是集合成员 helper，`isTagIn` 读起来别扭。
+
+本项记为“已评估、明确保留”，以后不再当作命名遗漏重开。
+
+#### 6.6.6 `actor` 术语
+
+本轮不决定，后续单独讨论。记录候选，避免上下文丢失：
+
+- 标准术语：`coroutine` / `stackless coroutine`（LLVM、GCC、Rust、C++ 都用这一族）。
+- 源级名词：`zfn`（与 `zfn` 关键字一致）。
+- 运行期实例：`task`（已有 `@Task`）。
+- 生成体：`state machine` / `resume function`。
+- `ActorRet` 是公开 ABI，暂时保留；是否改为 `TaskStatus`/`ResumeStatus` 另议。
+- GCC 的 `actor function` 指 lowering 后的状态机函数，不是 actor model；当前 `actor` 用法容易被误读。
+
+#### 6.6.7 执行顺序
+
+1. 先更新 `docs/conventions.md` 的 z 标记规则与散文名称。
+2. `CallArg` 配对（`CallSite` + `SpawnSite`）。
+3. `zGet*`/`zFnTaskType`/`Zcu.zUserRetTypeOf` 改名。
+4. 关键字 `z_fn`/`z_call` → `zfn`/`zcall`，同步 parser、render、ZON、测试与文档。
+5. 内部 `is_z_fn`/`z_fn_*`/`z_call_*` 字段改名；AIR/ZIR tag 不动。
+6. `verify*` 家族按 §6.6.4 改名并同步文档/工具。
+7. 每次改名单跑 `rename-identifiers.py`，最后统一跑 build、unit、正例、reject、静态门与全仓 sweep。
