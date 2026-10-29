@@ -4311,9 +4311,9 @@ fn fnDeclInner(
     defer astgen.zfn_stack.shrinkRetainingCapacity(z_scope_base);
     // z-dialect: the defer depth is local to the function body (an inner fn body starts at 0; the
     // innermost function owns its z nodes).
-    const z_defer_saved = astgen.z_defer_depth;
+    const prev_z_defer_depth = astgen.z_defer_depth;
     astgen.z_defer_depth = 0;
-    defer astgen.z_defer_depth = z_defer_saved;
+    defer astgen.z_defer_depth = prev_z_defer_depth;
     const has_inline_keyword = blk: {
         const maybe_inline_token = fn_proto.extern_export_inline_token orelse break :blk false;
         break :blk tree.tokenTag(maybe_inline_token) == .keyword_inline;

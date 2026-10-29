@@ -7200,7 +7200,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     const str_ztask = try ip.getOrPutString(gpa, pt.tid, "ztask", .no_embedded_nulls);
     const str_task = try ip.getOrPutString(gpa, pt.tid, "Task", .no_embedded_nulls);
 
-    // root ZTaskContext (defaults: no TCB, result/resume params all void).
+    // The root ZTaskContext (defaults: no context declaration, result/resume params all void).
     const root_file = (pt.doImport(file_scope, "root") catch {
         return sema.fail(block, src, "the z dialect requires a compilation root source file", .{});
     }).file;
@@ -7220,7 +7220,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
         return sema.fail(block, src, "ZTaskContext must be a struct, so that its default value can initialize @task().ctx", .{});
     }
 
-    // void ctx has no namespace (and semantically equals no TCB), default directly.
+    // A void ctx has no namespace (`void` is the absent context type), so default directly.
     const result_ty: Type, const resume_ty: Type = if (ctx_ty.toIntern() == .void_type) .{ .void, .void } else blk: {
         const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
         const result_ty: Type = if (try sema.namespaceLookupVal(block, src, ctx_ns, str_result)) |r|
@@ -7479,7 +7479,7 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     // every call, not once, because the hook checks above re-run with it. Same publication story as
     // `z_task_ty`: no lock, since the value is the root declarations' function (every writer stores
     // the same index) and the reader is codegen, which runs after this compilation's last analysis.
-    zcu.z_ctx_validated = ctx_ty.toIntern();
+    zcu.z_validated_ctx_ty = ctx_ty.toIntern();
     // `!*@Task()`: explicit error set (spawn failure only OOM, no deduction needed).
     const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
     const oom_set_ty = Type.fromInterned(try ip.getErrorSetType(gpa, pt.tid, &.{str_oom}));
@@ -8141,25 +8141,25 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // returned through `isNextRet`/`ret_ptr`).
     // The ok arm carries the success []u8 into the inner first call; the pass
     // expansion splices after the unwrap, before the first call.
-    const sa_file_scope = block.getFileScope(zcu);
-    const sa_ip = &zcu.intern_pool;
-    const sa_str_ztask = try sa_ip.getOrPutString(sema.gpa, pt.tid, "ztask", .no_embedded_nulls);
-    const sa_str_helper = try sa_ip.getOrPutString(sema.gpa, pt.tid, "spawn_alloc", .no_embedded_nulls);
-    const sa_std_file = (pt.doImport(sa_file_scope, "std") catch {
+    const file_scope = block.getFileScope(zcu);
+    const ip = &zcu.intern_pool;
+    const str_ztask = try ip.getOrPutString(sema.gpa, pt.tid, "ztask", .no_embedded_nulls);
+    const str_spawn_alloc = try ip.getOrPutString(sema.gpa, pt.tid, "spawn_alloc", .no_embedded_nulls);
+    const std_file = (pt.doImport(file_scope, "std") catch {
         return sema.fail(block, src, "the z dialect requires the standard library (std.ztask)", .{});
     }).file;
-    try pt.ensureFileAnalyzed(sa_std_file);
-    const sa_std_ns = Type.fromInterned(zcu.fileRootType(sa_std_file)).getNamespaceIndex(zcu);
-    const sa_ztask_ref = (try sema.namespaceLookupVal(block, src, sa_std_ns, sa_str_ztask)) orelse
+    try pt.ensureFileAnalyzed(std_file);
+    const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
+    const ztask_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_ztask)) orelse
         return sema.fail(block, src, "std.ztask not found", .{});
-    const sa_ztask_ns = try sema.analyzeAsType(block, src, sa_ztask_ref);
-    const sa_helper = (try sema.namespaceLookupVal(block, src, sa_ztask_ns.getNamespaceIndex(zcu), sa_str_helper)) orelse
+    const ztask_ns = try sema.analyzeAsType(block, src, ztask_ref);
+    const alloc_fn = (try sema.namespaceLookupVal(block, src, ztask_ns.getNamespaceIndex(zcu), str_spawn_alloc)) orelse
         return sema.fail(block, src, "std.ztask.spawn_alloc not found", .{});
     // The alignment placeholder is 1, not 0: a zero would only become a valid alignment once the
     // pass rewrote it, and `Alignment.fromByteUnits` would assert on it if a decline ever left the
     // call in place.
-    var sa_args_buf: [3]Air.Inst.Ref = .{ alloc_ref, .zero_usize, .one_usize };
-    const sa_call = try sema.analyzeCall(block, sa_helper, sema.typeOf(sa_helper), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &sa_args_buf } }, null, .call);
+    var alloc_args: [3]Air.Inst.Ref = .{ alloc_ref, .zero_usize, .one_usize };
+    const alloc_call = try sema.analyzeCall(block, alloc_fn, sema.typeOf(alloc_fn), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &alloc_args } }, null, .call);
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).
     const info = try sema.getZTaskInfo(block, src);
@@ -8217,11 +8217,11 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         ctx_ref = if (info.ctx_ty.toIntern() == .void_type) .void_value else try sema.structInitEmpty(block, info.ctx_ty, src, src);
     }
     const spawn_eu_ref = Air.internedToRef(info.spawn_ret_ty.toIntern());
-    const sa_eu_ty = sema.typeOf(sa_call);
+    const alloc_call_ty = sema.typeOf(alloc_call);
     // Fork condition, emitted before the join block: the cond_br sits inside the join
     // body, so its operand must already dominate that point (AIR nested-body order).
     // Polarity mirrors the err-trace pop: ok likely, OOM unlikely.
-    const is_ok = try block.addUnOp(.is_non_err, sa_call);
+    const is_ok = try block.addUnOp(.is_non_err, alloc_call);
     // Join skeleton (forward-declared; arms br back to it, body filled once the cond
     // exists; same dual-arm block skeleton as the spawn expansion's outer block).
     const join_ref = try block.addInst(.{
@@ -8238,13 +8238,13 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Err arm: OOM becomes the @spawn error-union value (user catch observes it).
     var err_sub = block.makeSubBlock();
     defer err_sub.instructions.deinit(sema.gpa);
-    const sa_err = try err_sub.addTyOp(.unwrap_errunion_err, sa_eu_ty.errorUnionSet(zcu), sa_call);
-    const err_wrapped = try err_sub.addTyOp(.wrap_errunion_err, info.spawn_ret_ty, sa_err);
+    const alloc_err = try err_sub.addTyOp(.unwrap_errunion_err, alloc_call_ty.errorUnionSet(zcu), alloc_call);
+    const err_wrapped = try err_sub.addTyOp(.wrap_errunion_err, info.spawn_ret_ty, alloc_err);
     _ = try err_sub.addBr(join_idx, err_wrapped);
     // Ok arm: success []u8 feeds the inner first call and the pass prologue.
     var ok_sub = block.makeSubBlock();
     defer ok_sub.instructions.deinit(sema.gpa);
-    const sa_mem = try ok_sub.addTyOp(.unwrap_errunion_payload, sa_eu_ty.errorUnionPayload(zcu), sa_call);
+    const alloc_mem = try ok_sub.addTyOp(.unwrap_errunion_payload, alloc_call_ty.errorUnionPayload(zcu), alloc_call);
     // Error-trace save point: before inner arg evaluation (same as ordinary call
     // post-handling semantics; ok-relative: the save must sit past the OOM fork).
     const block_index: Air.Inst.Index = @enumFromInt(ok_sub.instructions.items.len);
@@ -8294,7 +8294,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const payload = sema.addExtraAssumeCapacity(Air.ZSpawn{
         .allocator = alloc_ref,
         .call_pseudo = pseudo,
-        .allocation = sa_mem,
+        .allocation = alloc_mem,
         .ctx_value = ctx_ref,
         .init_fn = info.init_fn,
         .init_args_len = @intCast(init_args.len),

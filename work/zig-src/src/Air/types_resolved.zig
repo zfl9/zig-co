@@ -187,7 +187,7 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 for (init_args) |arg| if (!checkRef(arg, zcu)) return false;
             },
 
-            // z-dialect: z_label is a pure label (void, nothing to check; master checks nothing
+            // z-dialect: `z_label` is a pure label (void, nothing to check; `.label` checks nothing
             // either).
             .z_label => {},
             // z-dialect: z_br has nothing to check (an id immediate); z_cond_br checks the cond operand.

@@ -2028,11 +2028,11 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
             // The operand takes exactly one suffix expression (parseCurlySuffixExpr: primary plus call/index/
             // member suffixes, no binary operators), so `zcall f() + 1` parses as
             // `(zcall f()) + 1`. AstGen validates whether the call is legal.
-            const z_token = p.nextToken();
+            const zcall_token = p.nextToken();
             const operand = try p.parseCurlySuffixExpr() orelse return p.fail(.expected_expr);
             return try p.addNode(.{
                 .tag = .z_call,
-                .main_token = z_token,
+                .main_token = zcall_token,
                 .data = .{ .node = operand },
             });
         },

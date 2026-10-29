@@ -2442,8 +2442,8 @@ pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
 /// the leading user params from the frame (z lowering), so lowering starts at the tail and the
 /// leading user args get no ABI slot; an ordinary function has no tail and starts at 0. `count`
 /// is the declared parameter count where a prototype is lowered and the body's `.arg` count where
-/// AIR arguments are lowered: both measure the same leading run. Single definition of a
-/// subtraction the LLVM backend used to spell out at every site.
+/// AIR arguments are lowered: both measure the same leading run. Every site that lowers a zfn
+/// argument list takes the boundary from here, so the subtraction has one definition.
 pub fn zAbiHiddenStart(is_zfn: bool, count: u32) u32 {
     if (!is_zfn) return 0;
     // AstGen appends exactly this many params, so an argument list too short for them is a

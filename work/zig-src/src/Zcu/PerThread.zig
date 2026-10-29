@@ -2836,10 +2836,11 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     const fn_ty = Type.fromInterned(func.ty);
     const fn_ty_info = zcu.typeToFunc(fn_ty).?;
 
-    // z-dialect: sema.fn_ret_ty for a zfn must be the user return R (the FuncType return is already DriveStatus;
-    // body-time return/try are checked against R). R is registered in zfn_user_ret_types
-    // (key = func_index or owner_nav; a generic instance registers its own concrete R at
-    // instantiation, concrete-R templates additionally cover instances via owner_nav).
+    // z-dialect: `sema.fn_ret_ty` for a zfn must be the user return type, UserRet (`FuncType`'s
+    // return is already DriveStatus; body-time return and try are checked against UserRet). UserRet
+    // is registered in `zfn_user_ret_types` (key = func_index or owner_nav; a generic instance
+    // registers its own concrete UserRet at instantiation, and templates additionally cover the
+    // instances through owner_nav).
     const z_body_ret_ty: Type = if (!fn_ty.isZFn(zcu)) Type.fromInterned(fn_ty_info.return_type) else blk: {
         const ip_ret = zcu.zUserRetTyOf(func_index) orelse
             // Reaching here is an internal bug, not a user error: funcCommon registers every

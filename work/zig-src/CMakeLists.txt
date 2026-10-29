@@ -42,8 +42,8 @@ set(ZIG_VERSION_MINOR 15)
 # z fork version policy:
 #   - patch tracks upstream (upstream version numbers untouched, keeping compatibility:
 #     programs checking patch==2 still pass)
-#   - the fork is marked by +ztask build metadata only (ztask = a zig port of the ~/ztask project idea,
-#     which the z_ prefix naming also comes from): release = 0.15.2+ztask
+#   - the fork is marked by +ztask build metadata only (ztask = the coroutine runtime in
+#     lib/std/ztask.zig, which the z_ prefix naming also comes from): release = 0.15.2+ztask
 #   - past the + is build metadata, excluded from semver precedence (sorts equal to upstream 0.15.2)
 #   - cache isolation: the cache manifest keys on the version string, and the +ztask suffix
 #     keeps it apart from upstream/older builds
@@ -1061,7 +1061,7 @@ file(WRITE "${PROJECT_BINARY_DIR}/stage3.args" "${ZIG_BUILD_ARGS_LINES}\n")
 
 set(ZIG2_WORKING_DIR "${PROJECT_SOURCE_DIR}")
 
-# Upstream pitfall 1: stage3 has no usable file-level dependency graph - its inputs are
+# The obstacle: stage3 has no usable file-level dependency graph - its inputs are
 # every Zig source under lib/ and src/, which only the zig2 build itself can hash. Marking
 # the binary as a custom command OUTPUT therefore made `cmake --build` a no-op after any
 # source edit, which is why the wrapper deleted the binary to force a rebuild. Run the

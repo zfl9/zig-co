@@ -1528,11 +1528,11 @@ pub const Object = struct {
         defer fg.deinit();
         deinit_wip = false;
 
-        // z-dialect plant-label: zfn pre-scan counts only total AIR `.arg` (leading user
-        // arg discrimination). Label BBs are all built lazily (getZLabelBlock on demand):
-        // a label may be reached after the jump that names it, so the pre-built position
-        // convention (first block = entry, following in order = chunk) does not hold;
-        // deleted with the old road.
+        // z-dialect planted label: the zfn pre-scan counts only the total AIR `.arg`, to
+        // discriminate the leading user args. Label blocks are all built lazily
+        // (`getZLabelBlock` on demand), because a label may be reached after the jump that
+        // names it, so nothing may assume a pre-built position order (first block = entry,
+        // following in order = chunk).
         if (fn_info.is_zfn) {
             const all_tags = air.instructions.items(.tag);
             var n_args: u32 = 0;
@@ -2644,8 +2644,8 @@ pub const Object = struct {
 
                 // z-dialect: lowered zfns lower only the trailing (task,frame,result), matching the
                 // prototype.
-                const z_start = Type.zAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
-                for (z_start..fn_info.param_types.len) |i| {
+                const hidden_start = Type.zAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
+                for (hidden_start..fn_info.param_types.len) |i| {
                     const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[i]);
                     if (!param_ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
 
@@ -5209,7 +5209,7 @@ pub const FuncGen = struct {
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
-                // z-dialect plant-label: a terminator inside a plant body may be followed by a
+                // z-dialect planted label: a terminator inside a planted body may be followed by a
                 // same-body z_label, which must continue (an upstream-style return would
                 // exit genBody skipping everything, leaving the follower label blocks empty
                 // -> broken module). With no followers, return (the block is already
@@ -5267,7 +5267,7 @@ pub const FuncGen = struct {
                     if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
                     break :res res;
                 },
-                // z-dialect plant-label: z_label pure labeling (cuts blocks, no value, via
+                // z-dialect planted label: `z_label` is pure labeling (cuts blocks, no value, via
                 // airZLabel).
                 .z_label          => { try self.airZLabel(inst); continue; },
                 // z-dialect: the residues were reported before the switch, so reaching this arm would take
@@ -6151,10 +6151,9 @@ pub const FuncGen = struct {
         _ = try self.wip.br(block.parent_bb);
     }
 
-    /// z-dialect plant-label: id -> LLVM BB lazily built (isomorphic with master
-    /// `getZLabelBlock`): the flat body is emitted in walk order, so a jump may name its
-    /// target before the label that opens it has been reached. The block is created on
-    /// first mention and filled when its label is reached.
+    /// z-dialect planted label: label id -> LLVM basic block, built lazily. The flat body is
+    /// emitted in walk order, so a jump may name its target before the label that opens it has
+    /// been reached. The block is created on first mention and filled when its label is reached.
     fn getZLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
         if (self.z_label_blocks.get(id)) |bb| return bb;
         const bb = try self.wip.block(0, "ZLabel");
@@ -10052,8 +10051,8 @@ pub const FuncGen = struct {
     /// nothing is dropped that the backend would have kept -- and LLVM's own DCE is what recovers
     /// the difference, which is why the pass may skip the analysis instead of running it to prune.
     fn fgIsUnused(fg: *const FuncGen, inst: Air.Inst.Index) bool {
-        const l = fg.liveness orelse return false;
-        return l.isUnused(inst);
+        const liveness = fg.liveness orelse return false;
+        return liveness.isUnused(inst);
     }
 
     fn canElideLoad(fg: *FuncGen, body_tail: []const Air.Inst.Index) bool {
@@ -12978,12 +12977,12 @@ fn iterateParamTypes(object: *Object, pt: Zcu.PerThread, fn_info: InternPool.Key
     // prototypes/args/calls uniformly lower only the trailing (task,frame,result).
     // zig_index jumping is the narrowing; all consumers (lowerTypeFn/args fill/airCall)
     // naturally agree.
-    const z_skip = Type.zAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
+    const hidden_start = Type.zAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
     return .{
         .object = object,
         .pt = pt,
         .fn_info = fn_info,
-        .zig_index = z_skip,
+        .zig_index = hidden_start,
         .llvm_index = 0,
         .types_len = 0,
         .types_buffer = undefined,

@@ -6287,8 +6287,9 @@ pub const TypeTuple = struct {
 
     pub const Flags = packed struct(u32) {
         /// Whether the trailing data carries one declared alignment per field. Frontend tuples never
-        /// set it, which leaves their key and extra bytes exactly as they were; the z-dialect sets it
-        /// when a frame slot has to carry an alignment its field type does not give.
+        /// set it, so their key carries no alignments and their extra data gains only this flags
+        /// word; the z-dialect sets it when a frame slot has to carry an alignment its field type
+        /// does not give.
         any_aligned_fields: bool = false,
         _: u31 = 0,
     };
@@ -9148,15 +9149,17 @@ pub fn getTupleType(
 
     const prev_extra_len = extra.mutate.len;
     const fields_len: u32 = @intCast(ini.types.len);
-    // An all-`none` array means there is nothing to record, and dropping it keeps a tuple that
-    // declares no alignment identical, byte for byte, to one built before field alignments existed.
+    // An all-`none` array means there is nothing to record: no alignment words are appended, and
+    // the key is the one a tuple declared before field alignments existed has.
     const any_aligned_fields = for (ini.field_aligns) |field_align| {
         if (field_align != .none) break true;
     } else false;
     const align_words: u32 = if (any_aligned_fields) (fields_len + 3) / 4 else 0;
 
     try items.ensureUnusedCapacity(1);
-    try extra.ensureUnusedCapacity(2 + (fields_len * 3) + align_words);
+    try extra.ensureUnusedCapacity(
+        @typeInfo(TypeTuple).@"struct".fields.len + (fields_len * 3) + align_words,
+    );
 
     const extra_index = addExtraAssumeCapacity(extra, TypeTuple{
         .fields_len = fields_len,

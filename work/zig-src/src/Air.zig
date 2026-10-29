@@ -722,7 +722,7 @@ pub const Inst = struct {
         /// Constructs a vector element-wise from `a` or `b` based on `pred`.
         /// Uses the `pl_op` field with `pred` as operand, and payload `Bin`.
         ///
-        /// z-dialect port note: the lowering also emits a **scalar** `select` to route between fewer
+        /// z-dialect: the lowering also emits a **scalar** `select` to route between fewer
         /// than two candidates -- a use upstream neither documents nor asserts against. It works
         /// because the backends treat `select` as scalar-or-vector and LLVM has a scalar form, but
         /// the permission is silence, not a contract: if upstream ever legalizes `select` as
@@ -944,23 +944,22 @@ pub const Inst = struct {
         /// void_value). Result type = *@Task() (the pass maps it to the zfn task param).
         z_task,
         /// `z_label(id)`: basic block label (built by z lowering, never emitted by
-        /// Sema). Semantics = master `label`: labels the start of an LLVM basic block
-        /// (following instructions land in the new block). It is the target of the static
-        /// jumps below, and blocks are built lazily by id, so a forward jump needs no
-        /// ordering rule. No address-taking counterpart exists any more: the entry dispatch
-        /// is a `switch_br` over dense indexes, so nothing here takes a `blockaddress`.
-        /// Upstream counterpart: `label`. Uses the `ty_pl` field with the `ZLabel` payload.
-        /// Result type = void.
+        /// Sema). Same semantics as `.label`: it marks the start of an LLVM basic block
+        /// (following instructions land in the new block), so it is the target of the static
+        /// jumps below; blocks are built lazily by id, so a forward jump needs no ordering
+        /// rule. Nothing takes an address here: the entry dispatch is a `switch_br` over dense
+        /// indexes, so no `blockaddress` is needed. Uses the `ty_pl` field with the `ZLabel`
+        /// payload. Result type = void.
         z_label,
         /// `z_br(id)`: static direct jump terminator (built by z lowering, never emitted
-        /// by Sema). Semantics = master `br` minus the block version: `br label[id]`
-        /// (targets always label in the same function, BBs lazily built via
-        /// getZLabelBlock). Every statically known target takes this; the entry dispatch is
-        /// the only dynamic jump and is a `switch_br` over dense indexes. Uses the `ty_pl`
-        /// field with the `ZBr` payload. Result type = noreturn.
+        /// by Sema). Same as `.br` minus the block version: `br label[id]` (the target is
+        /// always a label in the same function, built lazily by `getZLabelBlock`). Every
+        /// statically known target takes this; the entry dispatch is the only dynamic jump and is
+        /// a `switch_br` over dense indexes. Uses the `ty_pl` field with the `ZBr` payload.
+        /// Result type = noreturn.
         z_br,
         /// `z_cond_br(cond, then_label, else_label)`: static conditional jump terminator (built by
-        /// z lowering). Semantics = master `cond_br` minus the body version:
+        /// z lowering). Same as `.cond_br` minus the body version:
         /// `brCond(cond, label[then], label[else])`. Uses the `pl_op` field (operand = cond) with
         /// the `ZCondBr` payload. Result type = noreturn.
         z_cond_br,
@@ -1352,8 +1351,8 @@ pub const ZSpawn = struct {
 pub const ZLabel = struct {
     id: u32,
 };
-/// z-dialect `z_br` payload (a `ZLabel` alias: same label id, one struct means one fewer
-/// port alignment).
+/// z-dialect `z_br` payload: a `ZLabel` alias, so one payload type serves both label-carrying
+/// instructions instead of two identical structs.
 pub const ZBr = ZLabel;
 /// z-dialect `z_cond_br` payload (stored in extra, passed via `pl_op.payload`; operand =
 /// cond). Both fields are label numbers assigned by the pass, the same space `ZLabel.id`
@@ -1704,7 +1703,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .z_cancel,
         => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
 
-        // z-dialect: z_label pure labeling (void; isomorphic with master `label`).
+        // z-dialect: `z_label` is pure labeling (void, the same as `.label`).
         .z_label => return .void,
 
         .not,
@@ -1968,9 +1967,10 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
-        // z-dialect: z_label always lowers (BB boundary side effect; the label introduces the block a
-        // static jump targets); the static jumps always lower (BB termination side effect; same group
-        // as the other jump terminators).
+        // z-dialect: `z_label` always lowers (its side effect is the basic block boundary: the
+        // label introduces the block a static jump targets); the static jumps always lower (their
+        // side effect is terminating the current basic block, the same group as the other jump
+        // terminators).
         .z_label,
         .z_br,
         .z_cond_br,

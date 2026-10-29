@@ -209,15 +209,15 @@ zfn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.I
 /// the pass consults this table when it needs the true layout (state field 2 / union
 /// payload). Guard: comp.mutex, uncontended today (see `zfn_user_ret_types`).
 zfn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-dialect: cancel-drain AIR ranges, keyed by analyzing func + `zcall`-site AIR ref. Guard:
-/// comp.mutex (the emitter reads it after the body's analysis; uncontended today, see
-/// `zfn_user_ret_types`).
+/// z-dialect: cancel-drain AIR ranges, keyed by the analyzing func and the `zcall` site's AIR
+/// ref (the drain's owner). Guard: comp.mutex (the emitter reads it after the body's analysis;
+/// uncontended today, see `zfn_user_ret_types`).
 z_drain_ranges: std.AutoArrayHashMapUnmanaged(ZDrainKey, ZDrainRange) = .empty,
 /// z-dialect: the `std.ztask.DriveStatus` type (lazily evaluated once, shared by all z_fns).
 z_drive_status_ty: InternPool.Index = .none,
 /// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
 /// consults it when it refuses a user store to a head field the pass owns. Publication story and the
-/// lock question: see `z_ctx_validated` below.
+/// lock question: see `z_validated_ctx_ty` below.
 z_task_ty: InternPool.Index = .none,
 /// z-dialect: the context type whose `init` and `on_finish` signatures Sema has validated
 /// (`.void_type` when the root declares no `ZTaskContext`). One context governs a compilation
@@ -227,14 +227,14 @@ z_task_ty: InternPool.Index = .none,
 /// the same thread, so it takes no lock; analysis runs every job as `PerThread.Id.main`
 /// (`Compilation.zig`), so no reader runs anywhere else. A parallel analysis queue would have to
 /// re-derive that, not just add a lock, because the three readers are semantic assertions.
-z_ctx_validated: InternPool.Index = .none,
+z_validated_ctx_ty: InternPool.Index = .none,
 /// z-dialect: set once a context validation has failed and been reported. `getZTaskInfo` re-runs the
 /// hook checks on every call (they are cheap and the sites that call it are independent: a spawn
 /// site, a `@yield`, a `@task()`), so a context mistake would otherwise be reported once per
 /// analyzing body that asked -- the same declaration, the same message, two or more times. The
 /// first failure records it here; later callers fail the plain `AnalysisFail` way, which is the
 /// protocol for a body whose dependency already failed (they carry the trace, they do not restate
-/// the error). Same single-threaded story as `z_ctx_validated` above.
+/// the error). Same single-threaded story as `z_validated_ctx_ty` above.
 z_ctx_validation_failed: bool = false,
 /// z-dialect: zcall edges between z_fns (caller instance -> callee instances), recorded by
 /// Sema. The frame the pass builds embeds the frames of every zcall target, so a cycle

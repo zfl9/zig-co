@@ -724,7 +724,7 @@ const TerminalSequence = struct {
 ///
 /// The signature is not re-read here, and the reason is a producer the pass can name: `getZTaskInfo`
 /// validates `on_finish` (arity, `*@This()`, `*@Task()`, void return, no comptime/generic/variadic
-/// parameters, not a `zfn`) and publishes the context type in `zcu.z_ctx_validated`. That call
+/// parameters, not a `zfn`) and publishes the context type in `zcu.z_validated_ctx_ty`. That call
 /// belongs to the sites that create or drive a task -- every `@spawn`, `@yield`, `@task`, `@resume`
 /// and `@cancel` -- so a lowered body was created by a `@spawn` whose analysis validated the hooks
 /// before the body could even be analyzed. One context governs the compilation, so that one entry is
@@ -735,7 +735,7 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const gpa = pt.zcu.gpa;
-    if (zcu.z_ctx_validated != ctx_ty.toIntern()) {
+    if (zcu.z_validated_ctx_ty != ctx_ty.toIntern()) {
         ice("terminal hook resolved against a context type Sema never validated", .{});
     }
     if (ctx_ty.toIntern() == .void_type) return null;
@@ -1526,7 +1526,7 @@ pub fn lowerFnBody(
     // shape out (the terminal hook and the spawn head's ctx field), because deriving the type from the
     // task type's field table does not work on every path (an inferred-error-set spawn re-enters body
     // analysis while that instantiation is still being resolved).
-    if (is_zfn and zcu.z_ctx_validated == .none) {
+    if (is_zfn and zcu.z_validated_ctx_ty == .none) {
         ice("zfn body lowered before Sema validated its context type", .{});
     }
 
@@ -5458,7 +5458,7 @@ fn emitSpawnCtx(
     // The head's ctx field is filled from this type, either with Sema's default value or by calling
     // `init` -- whose signature Sema validated against this same type. Assert the identity instead
     // of trusting it, so a second context appearing in a compilation cannot be used silently.
-    if (zcu.z_ctx_validated != ctx_ty.toIntern()) {
+    if (zcu.z_validated_ctx_ty != ctx_ty.toIntern()) {
         ice("spawn head built from a context type Sema never validated", .{});
     }
     const ctx_size = try abiSizeOrFail(pt, "spawn-ctx-size", ctx_ty);
@@ -8329,12 +8329,12 @@ const Emitter = struct {
                     switch (tagOf(self.sema, inst)) {
                         .trap, .unreach => {
                             // A terminator with no successor: lay the instruction itself down
-                            // where it stands and stop, the way `ret` and `repeat` do. The
-                            // plan's own CFG already treats both as terminators, so there is no
-                            // fall-through edge to honour and the members that follow are dead.
-                            // Lowering verbatim keeps the distinction the backend draws: a trap
-                            // aborts, and an unreachable path is UB rather than a quiet return
-                            // into the driver.
+                            // where it stands and stop, the way `ret` and `repeat` do. The plan's
+                            // own control flow graph already treats both as terminators, so
+                            // there is no fall-through edge to honour and the members that follow
+                            // are dead. Lowering verbatim keeps the distinction the backend draws:
+                            // a trap aborts, and an unreachable path is UB rather than a quiet
+                            // return into the driver.
                             try self.body.append(self.gpa, inst);
                             return true;
                         },

@@ -292,9 +292,9 @@ const Writer = struct {
             .call_never_inline,
             => try w.writeCall(s, inst),
 
-            // z-dialect: the zcall pseudo-instruction (ty_pl/Call; no operands, only the R type and
-            // args_len).
-            .z_call => try w.writeZCallPseudo(s, inst),
+            // z-dialect: the zcall pseudo-instruction (ty_pl/Call; no operands, only the UserRet
+            // type and args_len).
+            .z_call => try w.writeZCall(s, inst),
 
             // z-dialect: residue pseudo-instruction printing. A dump only runs after the pass, so
             // reaching here means the body kept one anyway -- the case where analysis already failed
@@ -809,7 +809,7 @@ const Writer = struct {
         try s.print(", then={d}, else={d}", .{ extra.then_label, extra.else_label });
     }
 
-    fn writeZCallPseudo(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+    fn writeZCall(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = w.air.extraData(Air.Call, ty_pl.payload).data;
         try w.writeType(s, ty_pl.ty.toType());

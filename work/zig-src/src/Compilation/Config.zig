@@ -436,12 +436,12 @@ pub fn resolve(options: Options) ResolveError!Config {
             break :b false;
         }
 
-        // z-dialect linker slimming: the linker follows the backend — LLVM
-        // backend always pairs with LLD. Native linkers are compiled out
+        // z-dialect linker slimming: the linker follows the backend, and the LLVM backend
+        // always pairs with LLD. Native linkers are compiled out
         // (`dev.env == .llvm_only`), so any other choice would hit a
         // `dev.check` noreturn. `-fno-lld` is ignored at the CLI (see
         // main.zig); exotic targets without LLVM support (`use_llvm ==
-        // false) still fall through to the graceful errors below.
+        // false`) still fall through to the graceful errors below.
         if (use_llvm) break :b true;
 
         if (!build_options.have_llvm) {
