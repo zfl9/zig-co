@@ -9,6 +9,15 @@
 
 1. **机器 ABI 恒 3 个指针参数**：`*anyopaque`（task）、`*anyopaque`（frame）、`?*anyopaque`
    （result）。用户参数一个都不进签名，也不存在“给它留了寄存器/栈位置再填掉”的影子槽。
+
+> **2026-10-29 补记（result 归属）**：上面的“非 void 结果经 result 指针交付”只对**有位**结果
+> 成立。当前源码只在 `result_ty == .void_type` 时传 typed null；零位非 void 结果在
+> `@spawn`/drive 路径仍取 `state.done` 地址，`z_call` 路径还可能回退到父函数的 `result_ptr`，
+> callee 也仍会建立 `ResultPointer` 并 store。正确规则是：每个 `z_call` 使用本层 caller 的
+> 投递位置（本层 result location、容器 slot、store 目标、stack/frame slot），零位且有 OPV 的
+> 结果传 null，callee 不 store，读者取 OPV；零位且无值的类型走 unreachable/拒绝。详见
+> `docs/discussions/2026-10-28-zst-comptime-edge-review.md` §10 与 `docs/open-issues.md` 的
+> “z_fn 零位值存储路径触发 LLVM zero-bit lower”。
 2. **skip 是编译期换路，不是运行时开关**：LLVM 侧没有“先传进去再删掉”的阶段，也没有任何
    标志位或参数计数。
 3. **用户参数的值走内存**：站点把每个实参 `store` 进子帧/新任务的 `frame.params[i]`，callee

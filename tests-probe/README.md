@@ -23,6 +23,19 @@ Shape probes (each header states its expected result or rejection):
 |---|---|
 | `void-switch-plain.zig` | upstream control for the zero-width `loop_switch_br` operand |
 
+Direct-return result-pointer control (measured 2026-10-29): `zcall-result-chain-alias.zig` runs
+`leaf -> middle -> outer` with `Result = u32` and every layer `return z_call ...`. It is the
+positive control for the caller-owned result location: the same pointer is threaded through the
+chain and ends at the spawned task's `state.done` payload, with no intermediate result slot.
+
+| file | shape | measured | purpose |
+|---|---|---|---|
+| `zcall-result-chain-alias.zig` | all-direct-return `z_call` chain, runtime-bit result | PASS | result pointer aliases to `state.done`; no copy |
+
+See `docs/discussions/2026-10-28-zst-comptime-edge-review.md` §10.6 for the AIR, LLVM IR, and
+assembly evidence. This control does not cover zero-bit results or a layer with an intermediate
+consumer/conversion; those break the alias chain.
+
 Known-failure batch: zero-bit z_fn parameters (`./work/run-probe.sh zfn-param`). These are red
 until the frame-slot mismatch described in `docs/open-issues.md` and
 `docs/discussions/2026-10-28-zfn-param-support-review.md` is fixed; they are expected to become

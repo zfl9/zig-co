@@ -454,13 +454,212 @@ emitRetArm / emitBrArm / emitChildCall
    （`u0`、`void`、空 struct/array、单变体 enum/union）→ OPV；有位值 → 原有 slot/ABI。
 4. **loop switch / 零位比较**仍按 §7 的 OPV 折叠处理；参数帧槽错位仍是独立缺陷。
 
-### 9.7 回归钉调整
+## 10. result 指针归属：每层 `z_call` 用自己的投递位置
 
-- 第一轮的字面量 PASS 降级为控制组；runtime 版本才是钉子。
-- 新增钉子：`zst-scalar-union-runtime-return`、`zst-scalar-array-u0-runtime-return`、
-  `zst-scalar-packed-u0-runtime-return`、`zst-scalar-u0-return`、`zst-scalar-u0-zcall`、
-  `zst-scalar-union-block`。
-- 消费者钉子：`zst-consumer-single-call`、`zst-consumer-br-two`、`zst-yield-enum-call`；
-  不再只依赖 `zst-zcall-empty-two-uses`。
-- 控制组保留：`zst-consumer-optional-wrap`、`zst-consumer-volatile-store`、
-  `zst-scalar-enum-local-call`、`zst-scalar-u0-local` 等，防止修法把已折叠路径改坏。
+### 10.1 ABI 与当前检查
+
+机器 ABI 的隐藏三元组是：
+
+```zig
+// Task.entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet
+//                          task        frame       result
+```
+
+`task` 与 `frame` 是普通 `*anyopaque`；`result` 是 `?*anyopaque`，null 表示“本次调用没有
+结果位置”。`TaskHead.resolve` 对 entry 的这三个参数做了硬校验，用户参数不在 entry 签名里。
+
+但当前 `result` 指针只有 `void` 特判，没有“零位结果 ⇒ null”的统一检查：
+
+- `emitSpawnResultOperand` / `emitDriveCalleeOperands` 只在结果类型是 `.void_type` 时传 typed
+  null；零位非 void 结果仍取 `state.done` 的字段地址。
+- `emitChildCall` 的 `deliveryPtr` 没有零位分支：有 call-result slot 就传 slot，否则可能回退到
+  本层调用者自己的 `result_ptr`；只有本层结果是 void 时才自然得到 null。
+- callee 的 `analyzeFnBody` 只用 `result_ty == .void_type` 判断要不要 `ResultPointer`；
+  `emitRetArm` 也只跳过 `.void_value`，零位非 void 值仍会 `appendStore(result_ptr, ...)`。
+- `PlanTables.collectSites` 的 `!hasRuntimeBits` 分支只决定“要不要 call-result slot / 是否拒绝
+  多消费者”，不改变 ABI 的 result 指针。
+
+所以零位非 void 结果目前既可能在 spawn/drive 路径得到 `state.done` 指针，也可能在 `z_call`
+路径得到父函数的 result 指针；callee 仍会尝试写入。这与“零位结果不需要结果位置”不是同一条
+路径。
+
+### 10.2 caller 传的是本层的投递位置，不一定是 local
+
+`z_call` 的 result 实参应当是**本层 caller 拥有的投递位置**，而不是无条件继承父函数的第三参。
+当前 `deliveryPtr` 的投递阶梯是：
+
+| 消费形状 | 投递位置 |
+|---|---|
+| 直接 `return z_call ...` | caller 自己的 result location（`pseudo_target = .result`） |
+| block/if 等容器值 | 该容器的 slot |
+| `store` 到 local | 该 store 的目标地址；store 本身被标记为已由子调用完成 |
+| 其他普通读者 | 同一次 run 内用 stack alloca（`call_result_stack`），跨挂起用 frame body slot（`call_result_slot`） |
+
+因此“result 实参是 caller 的某个 local”只覆盖了其中一部分形状。更准确的规则是：
+
+> result 实参指向本层 caller 为这次调用选择的投递位置；它可以是一个 local、一个 frame slot、
+> 一个容器 slot，或本层自己的 result location。它不能默认指向父函数的 result_ptr。
+
+如果结果在 call 之后的 use 跨过另一个 suspend point，它必须落到 frame 的 body slot（源码层
+常说的“local 被提升到 frame”）；如果所有读写都在同一次 run 内，stack alloca 就够。这里用
+`call_result_stack` / `call_result_slot` 表示，不要求源级一定存在一个用户 local。
+
+### 10.3 每一层与最外层
+
+对一条 `z_call` 链，每一层都有自己的投递决策：
+
+- 最外层 task 的 result location 是 `task.state.done` 的 payload 槽；`@spawn` 的首次 drive 和
+  `@resume` 的 drive 都把该地址作为第三参。
+- 内层 `z_call` 的目标由本层决定：通常是本层的 local/frame slot，直接返回时也可以是本层自己的
+  result location。
+- 直接返回时地址可能层层别名（例如 B 直接把 C 的结果返回，B 的 result location 就是 A 给 B
+  的位置，最终可能就是 `state.done`）；这是合法的 direct delivery，不是“盲目透传父函数的第三
+  参”。
+- 每个 `@spawn` 创建的 task 都有自己的 `state.done`；“最外层”应理解为当前 task/z_call 链的
+  根，而不是整个程序中唯一的地址。
+
+因此“每层都不一样”应改成“每层都有自己的归属和投递决策，地址可以因 direct delivery 相同”。
+真正错误的是把父函数的 result_ptr 当作没有投递目标时的默认值。
+
+对**有位结果**，如果整条链都是 `return z_call ...`，且类型/投递形状允许 direct delivery，那么
+每层传给下一层的都是本层自己的 result location，地址可以一路 alias 到当前 task 的
+`state.done` payload。这条链没有中间 copy，也没有中间 result slot，是最省事的形状；每层仍然
+是在“使用自己的 result location”，只是这个 location 恰好就是上一层给它的同一个地址。
+
+这条 alias 链有三个前提，缺一不可：
+
+- 结果有运行期位；零位结果必须走 null + OPV，不能把 `state.done` 指针继续传；
+- 每层都是纯的直接返回，没有 `try`、错误联合包装、`@as`/整数转换、容器初始化或返回前读取；
+- 每层的 result 类型与子结果类型满足 `directDeliveryOk`，否则该层需要自己的局部/帧槽，链在这里断开。
+
+链中任何一层出现普通消费、转换、多次使用或跨挂起存活需求，该层就必须有自己的投递位置
+（stack/frame slot 或容器 slot），不能继续 alias。
+
+### 10.4 零位结果的规则与修法约束
+
+零位结果必须按值语义分三态处理：
+
+```text
+typeHasOnePossibleValue != null，且 hasRuntimeBits == false
+    -> caller 传 typed null；callee 不建 ResultPointer、不 store；所有读者取 OPV
+
+hasRuntimeBits == false，且 typeHasOnePossibleValue == null
+    -> 无值类型（noreturn/空 enum/空 error set）：unreachable 或干净拒绝
+
+hasRuntimeBits == true
+    -> 真实 result 指针，保持现有投递/落槽规则
+```
+
+只改 caller 不够，必须同时改 callee 和消费者：
+
+1. `emitSpawnResultOperand`、`emitDriveCalleeOperands`、`emitChildCall` 对零位 OPV 结果传 null；
+   不要为了 direct delivery 把 local/容器/store 目标当成第三参继续传下去。
+2. callee 的 `void_result` 要升级为“结果是否需要 result location”；零位结果不生成
+   `ResultPointer`，`emitRetArm` 在零位分支直接返回 `.done`，不要落到
+   `body-walk-ret-result` 的 `result_ptr == null` 拒绝。
+3. 零位值在普通读者处物化为 OPV；`collectSites` 的 `uses` 不能只统计 `br`/`ret`/`store`。
+4. `deliveryPtr` 的父 `result_ptr` 回退只允许服务于本层的 `.result` direct delivery，不能作为
+   零位结果或“无目标”结果的默认值。
+
+还要处理地址层，不能把零位结果一律当作 void：零位 composite 仍可能产生 `ret_ptr`/
+`ret_load`，而 `BodyPrologue.rewriteStorage` 当前在 `ret_ptr_insts` 非空、`result_ptr == null`
+时直接拒绝。零位 composite 的 `ret_ptr` 需要改写成 OPV/unreachable，或保留其可观察地址语义；
+高对齐零位 local 也仍需自己的槽位。
+
+### 10.5 现有探针与待补验收
+
+现有探针已经覆盖了“result 指针非 null 且 callee 仍 store”的主要红色形状：
+
+- `zst-scalar-u0-return`：根 task 的 `Result = u0`，spawn/drive 仍传 `state.done` 指针；
+- `zst-scalar-u0-zcall`：`z_call` 子结果 `u0`，caller 的 result 指针被带入子调用；
+- `zst-zcall-one-enum`：单变体 enum 子结果被普通调用消费；
+- `zst-zcall-empty-ret` / `zst-zcall-empty-store`：空聚合的控制组，PASS 依赖 Sema 折叠，不能
+  证明 result 指针已经按零位处理。
+
+待补的验收形状：
+
+- 父 `Result = void`、子结果为零位，确认 caller 传 null 且 callee 不 store；
+- 父 `Result` 非 void、子结果为零位，确认子调用不会拿到父 result_ptr；
+- runtime union/array/packed 的零位结果，确认不是只修 enum；
+- 非零结果的 direct return 不回归（`zst-zcall-empty-ret` 的有位版本）。
+
+验收口径：零位 OPV 结果在 IR 中没有 result store/load；子 `call` 的第三参是 typed null；
+所有普通读者仍得到正确 OPV；`ret_ptr`/地址可观察路径不因 result null 被误拒。
+
+### 10.6 实测：direct-return 链的 result 指针 alias
+
+新增探针 `tests-probe/zcall-result-chain-alias.zig`：
+
+```zig
+z_fn leaf() u32 { _ = @yield(); return marker; }
+z_fn middle() u32 { return z_call leaf(); }
+z_fn outer() u32 { return z_call middle(); }
+```
+
+`Result = u32`；`@spawn` 的根演员是 `outer`。矩阵读数：
+
+```text
+./work/run-probe.sh zcall-result-chain-alias
+pass=1 reject=0 compiled=0 runfail=0 timeout=0 crash=0 (total=1)
+```
+
+`--debug-log z_lower` 的投递账：
+
+```text
+middle: call result delivery: direct=1 stack=0 frame=0
+outer:  call result delivery: direct=1 stack=0 frame=0
+middle frame: pc=1 params=0 body_slots=0 spills=0 child=1 total=2
+outer  frame: pc=1 params=0 body_slots=0 spills=0 child=2 total=3
+```
+
+也就是说 `middle`/`outer` 都没有 call-result slot，也没有中间的 body slot；帧里只有子帧。
+
+`--verbose-air` 的关键行：
+
+```text
+middle:
+  %12 = bitcast(*u32, %11)              // 自己的 result pointer
+  %27 = bitcast(*anyopaque, %12)
+  %28 = wrap_optional(?*anyopaque, %27)
+  %29 = call(..., [%0, %26, %28])        // 把 %12 直接交给 leaf
+
+outer:
+  ... 同样的 %12 / %28 ...
+  %29 = call(..., [%0, %26, %28])        // 把 %12 直接交给 middle
+
+leaf:
+  %11 = bitcast(*u32, %10)              // optional_payload(自己的 result 参数)
+  %21 = store(%11, <u32, 659877>)
+
+main:
+  %122 = struct_field_ptr(%119, 4)       // task.state
+  %138 = struct_field_ptr(%122, 3)       // state.done payload
+  %139 = bitcast(*anyopaque, %138)
+  %140 = wrap_optional(?*anyopaque, %139)
+  %18 = call(..., [%119, %134, %140])    // spawn 首次驱动 outer
+```
+
+预优化 LLVM IR（`--verbose-llvm-ir`）对应为：`middle` 调 `leaf` 的第三参直接是 `%3`，`outer`
+调 `middle` 的第三参也直接是 `%3`，`leaf` 最终 `store i32 659877, ptr %3`。`main` 传给
+`outer` 的 `%28` 是 state union 的 `.done` payload 地址。Debug IR 的 z_fn 签名前面还会多一个
+error-return-trace 指针；z ABI 的三参仍是 task/frame/result，AIR 的 `%0/%1/%2` 就是这三个。
+
+ReleaseFast 优化后 `middle`/`leaf` 被内联进 `outer`，关键指令变为：
+
+```llvm
+%5 = getelementptr inbounds nuw i8, ptr %1, i64 2
+store i32 659877, ptr %2, align 4
+```
+
+汇编里 `main` 先算出 `r14 = task + 16`（state.done payload），把 `rdx = r14` 传给 `outer`；
+内联后的 `outer` 直接执行：
+
+```asm
+mov dword ptr [rdx], 659877
+```
+
+回到 `main` 后直接 `cmp dword ptr [r14], 659877`。这证明整条 direct-return 链确实没有中间
+copy，最终写入的就是 task 的 `state.done` payload，与 §10.3 的 alias 结论一致。
+
+适用边界仍是 §10.3 的两条：结果必须有运行期位；每层必须是纯 direct return 且类型允许
+direct delivery。零位结果和中间有消费/转换的链不在这个实测形状内。
