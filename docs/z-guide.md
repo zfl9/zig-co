@@ -82,8 +82,9 @@ pub const ZTaskContext = struct {
       result location** 求值 ⇒ AST 层就展开成 `field_ptr + store`，**零中间值、零拷贝** ✓；
       而 `self.* = T{ .a = x }` 被上游**刻意排除在 RLS 之外**（`AstGen.zig` 注释原文
       `Typed inits do not use RLS for language simplicity`）⇒ 先聚合成一个临时值再拷进去，**多一次整块拷贝**。
-      逐字段写 `self.a = x` 同样零拷贝。注意这不是优化器的作为：两种写法生成的 AIR 与优化级别无关，
-      Debug 与 ReleaseSmall 一样。完整源码考据见 `docs/discussions/2026-09-25-result-location-semantics.md`。
+      逐字段写 `self.a = x` 同样零拷贝。两种写法生成的 AIR 形态与优化级别无关；机器码里的临时值
+      在 Release 下可能被优化掉，但字段读写顺序带来的语义差异仍在。完整源码考据见
+      `docs/discussions/2026-10-29-result-location-semantics.md`。
   * **有 `on_finish`**（`pub fn on_finish(self: *@This(), task: *@Task()) void`）⇒ 每次进入**终态**时
     调用一次，且**只在终态**（`.yielded` 上不跑）✓。第二参必需：钩子是普通函数，拿不到
     `*@Task()` 就够不着任务。三条终态路线都跑它：spawn 首驱直达 `.done`、驱到 `.done`、驱到
