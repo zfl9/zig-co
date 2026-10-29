@@ -214,7 +214,9 @@ release：0.15.2+ztask
 **命名**：
 - `z` 是方言限定词，放在被限定的名词前，不做机械前后缀：`getZTaskInfo`、`taskTypeOfZFn`、
   `is_zfn`、`ZSpawn`、`z_lowering.zig`；内部 helper 按语义决定，不强行加 `z`。
-- 关键字为 `zfn`/`zcall`；AST/ZIR/AIR tag 保持 `z_*` 下划线形式（如 `.z_call`、`.z_yield`）。
+- 关键字为 `zfn`/`zcall`；AST/ZIR/AIR tag 保持 `z_*` 下划线形式（如 `.z_yield`、`.z_call`）。
+- `zcall` 是源级构造名；只有 tag 及其数据字段使用 `z_call_*`（如 `z_call_count`、`z_call_inst`），源级调用图仍用 `zcall_edges`。
+- tag 列举与 enum 声明顺序：`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/`z_task`；ZIR 辅助类型随后（`z_task_ty`/`z_resume_arg_ty`/`z_ctx_init_args_ty`/`z_defer_drain`）；pass 生成的 `z_label`/`z_br`/`z_cond_br` 最后。按 payload/打印器分组的 switch 臂保持组内序。
 - 常量跨文件单源：`z_hidden_param_count` 定义在生产者 `AstGen.zig`（`pub`），其余文件从
   `std.zig.AstGen` 读取，同名字面量不得复写；
 - `Type.isZFn`/`FuncType.is_zfn` 唯一判别位，不另建旁表。

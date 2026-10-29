@@ -109,7 +109,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   拒绝如果没有标签，正是静默拒绝藏起来的方式。标签会有歧义的拒绝点带后缀
   （`step=body-walk-<shape>`、`step=emit-verify-<kind>`、`step=call-<kind>`、`step=yield-<kind>`）。
 - `plan func=...` 与 `emit func=...` —— 每个 zfn 体各一行，在过滤日志里把一个函数的降级过程括起来。
-- `func {} is_zfn=... pseudos call=... spawn=... yield=... resume=... cancel=... task=...` ——
+- `func {} is_zfn=... pseudos yield=... call=... spawn=... resume=... cancel=... task=...` ——
   每函数伪指令普查；残留伪指令逃到后端时，这是第一刀。
 - `survey: func=... bodies=... yields=... in_loopbody=... complete=... reason=...` —— 每函数的调查
   结论（体/挂起点数、是否 loop body、完整性及其原因）。

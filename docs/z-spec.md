@@ -442,7 +442,7 @@ Frame(f) = {
 
 > 与 `docs/conventions.md §7` 同源，语义侧重申分工边界。本次 `15a2fd51→8b1d18c6 36 files 1522+` 实证已达最优形态，后续的发射端切片延续此纪律。
 
-**分工**：`Sema` 只发类型正确的 `AIR` 伪指令（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/`z_task` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓），跳转拼写 = `z_label`/`z_br`/`z_cond_br`），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lowering.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
+**分工**：`Sema` 只发类型正确的 `AIR` 伪指令（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/`z_task` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓）），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lowering.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
 
 **最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为伪指令层必须下限——`getZTaskInfo` 合成 `@Task()`、`getZDriveStatusTy`/`recordZUserRetTy`/`zUserRetTyOfCallee` 维护 `UserRet→DriveStatus` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 

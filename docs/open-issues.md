@@ -213,7 +213,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `9ebd4785ffe4270603bd949c2be9f454beedfc8b7278cdd16e4afab85de88fea`
+指纹 `f209f58edb773110590c14254bef6d93b0b0458dbc48b4ff590242be0c204cd7`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 2026-10-27 D184：`enumFieldRef` 统一取任意 enum 的第 n 个字段（14 处：1 声明 ＋ 13 调用），参数改为 `enum_ty`；doc 按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
 （558 ＋ 4 探针转正 ＋ 1 新钉子）、拒降 **70/70 ＋ 26 闸**、单元 **70/70**、探针 **8 ＋ 1 例文档化崩溃**。
@@ -252,7 +252,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 改动覆盖 14 个源码文件、`work/tools/check-operand-audit.py`，以及 `docs/z-spec.md`、
 `docs/conventions.md`、`docs/glossary.md` 和本台账。AIR dump 的计数现为
-`z renderings: z_call=5 z_cond_br=21 z_yield=12`；验证见 §6.3。
+`z renderings: z_yield=12 z_call=5 z_cond_br=21`；验证见 §6.3。
 
 ### 6.2 命名审查的处置（2026-10-28，§6.6 改判除外）
 
@@ -272,7 +272,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 | `hint_bag_count`/`hint_bags` | 保留 `bag` | 上游 `Air.zig` 0.15.2 自己的词，改名会让 port diff 与上游词汇分叉 |
 | 全文件 `_idx` → `_inst` 扫荡 | 按语义二分 | 指令值（`Air.Inst.Index`）用 `_inst`，偏移/序号/InternPool 索引用 `_idx`（上游同构：`block_inst` vs `field_idx`） |
 | `Recall*` → `ResumeCall*` | 用 `DriveCall*` | 该发射路同时服务 resume 与 cancel |
-| `ZSpawn.call` → `zcall` | 用 `call_pseudo` | `zcall` 是关键字，但 tag `z_call` 不是，直接写 `.z_call`；且 `zcall_inst` 已被 pass 用作 `Air.Inst.Index`，Ref 字段同拼写会重演 `state_ptr`/`state_ptr_idx` 事故 |
+| `ZSpawn.call` → `zcall` | 用 `call_pseudo` | `zcall` 是关键字，但 tag `z_call` 不是，直接写 `.z_call`；且 `z_call_inst` 已被 pass 用作 `Air.Inst.Index`，Ref 字段同拼写会重演 `state_ptr`/`state_ptr_idx` 事故 |
 | `BaseRefs.null_opt` → `opt_null_ref` | 用 `null_opt_anyopaque_ref` | 限定词顺序的问题让位给「说清是哪种指针」；`opt_anyopaque_ty` 组的后缀已统一 |
 | 用户可见诊断前缀 | 统一为 `z lowering pass` | 诊断与 `tests-reject/` 夹具一起改；代码注释前缀用 `// z-dialect:`；活文档的总体名称用 `z dialect`（见 §6.6） |
 | `z_lower` 内部类型/工具带 `Z` 前缀（如 `ZSite`、`ZSnapshot`、`ZFnRecord`） | 去掉 `Z` | 审查结论：`Z` 只给方言/ABI 与 AIR tag；内部已是 `CallSite`/`AirSnapshot`/`FnLoweringRecord`/`ChildBodies` |
@@ -287,7 +287,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 - `./work/run-unit.sh z_lowering`：22/22。
 - `./work/run-tests.sh`：563/563 PASS。
 - `./work/run-reject.sh`：70/70 全拒，机内门 exit 0；
-  `z renderings: z_call=5 z_cond_br=21 z_yield=12`。
+  `z renderings: z_yield=12 z_call=5 z_cond_br=21`。
 - 静态门（随 reject 运行）：`anchors=92 stale=0`、`walk lockstep`、`body-container lockstep`、
   `tag placement`、`air-data lockstep`、`delivery ladder`（`total=4/2/7`）、`source doc refs`。
 - 四腿水线仍是 §5 的 `50508c6d…`：tag 改名不改行为，等零位缺陷修完再重测，不拿本轮全量当新水线。
@@ -329,16 +329,10 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 - 按动词前置规则改名：`zGetLabelBlock` → `getZLabelBlock`（LLVM 私有 helper，但保持与 `getZ...` 家族一致）。
 - `z_lowering.zig` 的内部 helper 按语义决定；需要保留方言限定词时用 `Noun + OfZFn`：
   - `zFnTaskType` → `taskTypeOfZFn`
-- 内部字段/局部名允许使用 `zfn`/`zcall` 作为**复合词的一部分**：
-  - `is_z_fn` → `is_zfn`
-  - `z_fn_stack` → `zfn_stack`
-  - `z_fn_user_ret_types` → `zfn_user_ret_types`
-  - `z_fn_task_types` → `zfn_task_types`
-  - `z_call_edges` → `zcall_edges`
-  - `z_call_inst` → `zcall_inst`
+- 内部字段/局部名按语义选择：源级构造用 `zfn`/`zcall` 复合词（如 `zfn_stack`、`zcall_edges`）；表示 AIR/ZIR tag 数据的名称用 tag 拼写（如 `z_call_count`、`z_call_inst`）。
 - 禁止把裸 `zfn`/`zcall` 当标识符：`zfn`/`zcall` 会成为关键字；只能用作 `zfn_stack` 这类复合名。
 - 关键字 `z_fn` → `zfn`、`z_call` → `zcall`；**AST/ZIR/AIR tag 仍保留 `z_xxx` 下划线形式**
-  （`.z_call`、`.z_yield`、`.z_cond_br` 等）。关键字是 token，tag 是内部 IR 名，两者独立。
+  （`.z_yield`、`.z_call`、`.z_cond_br` 等）。关键字是 token，tag 是内部 IR 名，两者独立。
 - z tag 一律直接写 `.z_*`，不再使用 `@""` 转义；只有关键字本身作为枚举成员/标识符时（如测试里的 `@"zcall"`）才需要引号，那是语言规则，不是 tag 拼写。
 - 硬切：旧关键字立即失效，不保留兼容别名。当前仍是原型期、尚未 release，不背兼容包袱。
 - 源文件 `z_lower.zig` 改为 **`z_lowering.zig`**；模块别名、工具默认路径、日志/文档中的文件路径同步。
@@ -442,11 +436,11 @@ const CallArg = struct {
 
 #### 6.6.8 验证读数（本批 HEAD）
 
-- `./work/build.sh`：OK（2026-10-29 17:35，stage3 `9ebd4785…`）。
-- `./work/run-unit.sh z_lowering`：22/22（2026-10-29 17:07）。
-- `./work/run-tests.sh`：563/563 PASS（2026-10-29 17:09）。
-- `./work/run-reject.sh`：70/70 全拒，机内门 exit 0（2026-10-29 17:15）；`rej-spawn-skip-ctx-none` 已钉住 `z lowering pass could not lower`。
+- `./work/build.sh`：OK（2026-10-29 18:08，stage3 `f209f58e…`）。
+- `./work/run-unit.sh z_lowering`：22/22（2026-10-29 18:09）。
+- `./work/run-tests.sh`：563/563 PASS（2026-10-29 18:09）。
+- `./work/run-reject.sh`：70/70 全拒，机内门 exit 0（2026-10-29 18:15）；`rej-spawn-skip-ctx-none` 已钉住 `z lowering pass could not lower`。
 - `work/tools/check-guard-coverage.sh`：guards=49 covered=37 gaps=0 allowlisted=12 pins=16；`tests/drive-status-encoding.zig` PASS。
-- `z renderings: z_call=5 z_cond_br=21 z_yield=12`；`check-zverifier-teeth.sh` 4 个注入仍被点名；glossary anchors=101 stale=0。
-- 抽样（2026-10-29 17:35）：`drive-status-encoding` PASS；`z_lowering` 单元 22/22。
+- `z renderings: z_yield=12 z_call=5 z_cond_br=21`；`check-zverifier-teeth.sh` 4 个注入仍被点名；glossary anchors=101 stale=0。
+- 全量（2026-10-29 18:09）：`drive-status-encoding` PASS；`z_lowering` 单元 22/22。
 - 日志 scope 同步为 `z_lowering`：`--debug-log z_lowering`，工具与文档已一起切换。
