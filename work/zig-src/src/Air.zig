@@ -921,6 +921,9 @@ pub const Inst = struct {
 
         // -- z coroutine primitive pseudo-instructions (z-dialect; Sema emits, the z lowering pass expands
         // and rewrites, must never reach codegen) --
+        /// `@yield()`: suspend pseudo-instruction. Uses the `ty_op` field (operand = void_value).
+        /// Result type = ResumeArg (the @yield expression value).
+        z_yield,
         /// `zcall callee(args)`: in-frame inline call pseudo-instruction. Uses the `ty_pl` field with
         /// the `Call` payload (args_len = user args + 3 hidden) plus one trailing word: the inner
         /// `.call`'s instruction index (an `Index`, not a `Ref`). Sema cuts that call out of the
@@ -928,9 +931,6 @@ pub const Inst = struct {
         /// pseudo-instruction names it structurally and owns no operand. Result type = UserRet (ty
         /// field stored explicitly; the pass builds result slots from ty).
         z_call,
-        /// `@yield()`: suspend pseudo-instruction. Uses the `ty_op` field (operand = void_value).
-        /// Result type = ResumeArg (the @yield expression value).
-        z_yield,
         /// `@spawn(alloc, f, args)`: task creation pseudo-instruction. Uses the `ty_pl` field with the
         /// `ZSpawn` payload. Result type = `!*@Task()`. size backfilled by the pass.
         z_spawn,
@@ -1699,9 +1699,9 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .try_ptr_cold,
         .shuffle_one,
         .shuffle_two,
+        .z_spawn,
         .z_resume,
         .z_cancel,
-        .z_spawn,
         => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
 
         // z-dialect: z_label pure labeling (void; isomorphic with master `label`).
@@ -1968,13 +1968,12 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
-        // z-dialect: static jumps always lower (BB termination side effect; same group as
-        // the other jump terminators).
+        // z-dialect: z_label always lowers (BB boundary side effect; the label introduces the block a
+        // static jump targets); the static jumps always lower (BB termination side effect; same group
+        // as the other jump terminators).
+        .z_label,
         .z_br,
         .z_cond_br,
-        // z-dialect: z_label always lowers (BB boundary side effect; the label introduces the
-        // block a static jump targets).
-        .z_label,
         .@"try",
         .try_cold,
         .try_ptr,
@@ -2020,15 +2019,14 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .int_from_float_safe,
         .int_from_float_optimized_safe,
         // z-dialect: effectful pseudo-instructions always lower (calls/allocs/state changes; the pass
-        // expands before Legalize).
+        // expands before Legalize). A suspension is a side effect too, so an unused `@yield` must not
+        // be skipped here; if a leftover pseudo-instruction ever leaks past the pass, reaching codegen
+        // trips the loud residue backstop instead of being silently dropped.
+        .z_yield,
         .z_call,
         .z_spawn,
         .z_resume,
         .z_cancel,
-        // z-dialect: a suspension is a side effect, so an unused `@yield` must not be skipped
-        // here; if a leftover pseudo-instruction ever leaks past the pass, reaching codegen trips the
-        // loud residue backstop instead of being silently dropped.
-        .z_yield,
         => true,
 
         .add,

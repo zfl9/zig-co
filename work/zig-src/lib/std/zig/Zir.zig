@@ -1082,10 +1082,21 @@ pub const Inst = struct {
 
         // z coroutine primitives (z-dialect architecture; Sema emits only the AIR
         // pseudo-instructions, the z lowering pass expands the semantics)
+        /// `@yield()`: the suspend instruction (returns ResumeArg). Uses the `un_node` field.
+        z_yield,
         /// `zcall callee(args)`: the in-frame inline subtask call instruction.
         /// Uses the `pl_node` union field with payload `Call`
         /// (flags.packed_modifier is always auto). The AST node is the zcall wrapper node.
         z_call,
+        /// `@spawn(alloc, f, args)`: the task creation instruction.
+        /// Uses the `pl_node` union field with payload `ZSpawn`.
+        z_spawn,
+        /// `@resume(task, arg)`: the resume instruction. Uses the `pl_node` with payload `Bin`.
+        z_resume,
+        /// `@cancel(task, arg)`: the cancel instruction. Uses the `pl_node` with payload `Bin`.
+        z_cancel,
+        /// `@task()`: the current task pointer instruction. Uses the `un_node` field.
+        z_task,
         /// `@Task()`: the task type instruction (evaluates to the task struct type itself; a task
         /// handle is `*@Task()`). Uses the `un_node` field.
         z_task_ty,
@@ -1100,17 +1111,6 @@ pub const Inst = struct {
         /// fields taking their declared defaults.
         /// Uses the `un_node` field.
         z_ctx_init_args_ty,
-        /// `@yield()`: the suspend instruction (returns ResumeArg). Uses the `un_node` field.
-        z_yield,
-        /// `@spawn(alloc, f, args)`: the task creation instruction.
-        /// Uses the `pl_node` union field with payload `ZSpawn`.
-        z_spawn,
-        /// `@resume(task, arg)`: the resume instruction. Uses the `pl_node` with payload `Bin`.
-        z_resume,
-        /// `@cancel(task, arg)`: the cancel instruction. Uses the `pl_node` with payload `Bin`.
-        z_cancel,
-        /// `@task()`: the current task pointer instruction. Uses the `un_node` field.
-        z_task,
         /// z-dialect: cancel-drain for the live plain defers at one point. Emitted right
         /// after a zcall site inside a zfn; shares the `{index, len}` body-range layout
         /// with `.@"defer"` (a fresh clone range in extra, errdefers excluded).
@@ -1357,15 +1357,15 @@ pub const Inst = struct {
                 .restore_err_ret_index_unconditional,
                 .restore_err_ret_index_fn_entry,
                 // z-dialect: primitive instructions are never noreturn (the void ones fall through).
-                .z_call,
-                .z_task_ty,
-                .z_resume_arg_ty,
-                .z_ctx_init_args_ty,
                 .z_yield,
+                .z_call,
                 .z_spawn,
                 .z_resume,
                 .z_cancel,
                 .z_task,
+                .z_task_ty,
+                .z_resume_arg_ty,
+                .z_ctx_init_args_ty,
                 .z_defer_drain,
                 => false,
 
@@ -1654,13 +1654,13 @@ pub const Inst = struct {
                 .array_init_elem_ptr,
                 // z-dialect: the instructions that compute a type/value are not always-void
                 // (z_resume/z_cancel are in the true group).
+                .z_yield,
                 .z_call,
+                .z_spawn,
+                .z_task,
                 .z_task_ty,
                 .z_resume_arg_ty,
                 .z_ctx_init_args_ty,
-                .z_yield,
-                .z_spawn,
-                .z_task,
                 => false,
 
                 .extended => switch (data.extended.opcode) {
@@ -1959,15 +1959,15 @@ pub const Inst = struct {
                 .array_init_elem_type = .bin,
                 .array_init_elem_ptr = .pl_node,
                 // z-dialect primitive instruction data layout (zcall reuses the Call layout)
+                .z_yield = .un_node,
                 .z_call = .pl_node,
-                .z_task_ty = .un_node,
-                .z_resume_arg_ty = .un_node,
-                .z_ctx_init_args_ty = .un_node,
                 .z_spawn = .pl_node,
                 .z_resume = .pl_node,
                 .z_cancel = .pl_node,
-                .z_yield = .un_node,
                 .z_task = .un_node,
+                .z_task_ty = .un_node,
+                .z_resume_arg_ty = .un_node,
+                .z_ctx_init_args_ty = .un_node,
                 .z_defer_drain = .z_defer_drain,
 
                 .extended = .extended,
@@ -4501,14 +4501,14 @@ fn findTrackableInner(
         .restore_err_ret_index_unconditional,
         .restore_err_ret_index_fn_entry,
         // z-dialect primitive instructions (all but zcall): pure references, no body, no declaration.
-        .z_task_ty,
-        .z_resume_arg_ty,
-        .z_ctx_init_args_ty,
         .z_yield,
         .z_spawn,
         .z_resume,
         .z_cancel,
         .z_task,
+        .z_task_ty,
+        .z_resume_arg_ty,
+        .z_ctx_init_args_ty,
         => return,
 
         // Struct initializations need tracking, as they may create anonymous struct types.

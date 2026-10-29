@@ -1311,15 +1311,15 @@ fn analyzeBodyInner(
             // z-dialect: the coroutine primitives and the three helpers around them. Sema emits the
             // AIR pseudo-instructions here (the drain node side-stores its range instead);
             // expanding them is the lowering pass's job.
-            .z_call                     => try sema.zirZCall(block, inst),
-            .z_task_ty                    => try sema.zirZTaskTy(block, inst),
-            .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
-            .z_ctx_init_args_ty           => try sema.zirZCtxInitArgsTy(block, inst),
             .z_yield                      => try sema.zirZYield(block, inst),
+            .z_call                       => try sema.zirZCall(block, inst),
             .z_spawn                      => try sema.zirZSpawn(block, inst),
             .z_resume                     => try sema.zirZResumeCancel(block, inst, .z_resume, "@resume"),
             .z_cancel                     => try sema.zirZResumeCancel(block, inst, .z_cancel, "@cancel"),
             .z_task                       => try sema.zirZTask(block, inst),
+            .z_task_ty                    => try sema.zirZTaskTy(block, inst),
+            .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
+            .z_ctx_init_args_ty           => try sema.zirZCtxInitArgsTy(block, inst),
             .z_defer_drain                => try sema.zirZDeferDrain(block, inst),
             .@"resume"                    => try sema.zirResume(block, inst),
             .for_len                      => try sema.zirForLen(block, inst),
@@ -8258,7 +8258,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // all live on inner). Inner zcall sites use .call; pseudo-instructions are the zcall
     // primitive (LLVM todo backstop).
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
-    const zcall_payload = sema.addExtraAssumeCapacity(Air.Call{
+    const z_call_payload = sema.addExtraAssumeCapacity(Air.Call{
         .args_len = @intCast(spread.len),
     });
     const inner_idx = inner.toIndexAllowNone() orelse
@@ -8268,7 +8268,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         .tag = .z_call,
         .data = .{ .ty_pl = .{
             .ty = Air.internedToRef(user_ret_ty.toIntern()),
-            .payload = zcall_payload,
+            .payload = z_call_payload,
         } },
     });
     var shown_ty: Type = undefined;

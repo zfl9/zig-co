@@ -54,9 +54,9 @@ const log = std.log.scoped(.z_lowering);
 /// in a branch Sema pruned) and still be lowered.
 const FnLoweringRecord = struct {
     is_zfn: bool,
-    zcall_count: u32 = 0,
-    z_spawn_count: u32 = 0,
     z_yield_count: u32 = 0,
+    z_call_count: u32 = 0,
+    z_spawn_count: u32 = 0,
     z_resume_count: u32 = 0,
     z_cancel_count: u32 = 0,
     z_task_count: u32 = 0,
@@ -1505,9 +1505,9 @@ pub fn lowerFnBody(
     const tags = sema.air_instructions.items(.tag);
     for (tags) |tag| {
         switch (tag) {
-            .z_call => record.zcall_count += 1,
-            .z_spawn => record.z_spawn_count += 1,
             .z_yield => record.z_yield_count += 1,
+            .z_call => record.z_call_count += 1,
+            .z_spawn => record.z_spawn_count += 1,
             .z_resume => record.z_resume_count += 1,
             .z_cancel => record.z_cancel_count += 1,
             .z_task => record.z_task_count += 1,
@@ -1520,10 +1520,10 @@ pub fn lowerFnBody(
         assertAlways(tag != .z_task or is_zfn, "z_task outside a zfn body");
     }
 
-    log.debug("func {} is_zfn={} pseudos call={} spawn={} yield={} resume={} cancel={} task={}", .{
+    log.debug("func {} is_zfn={} pseudos yield={} call={} spawn={} resume={} cancel={} task={}", .{
         func_index,            is_zfn,
-        record.zcall_count,    record.z_spawn_count,
-        record.z_yield_count,  record.z_resume_count,
+        record.z_yield_count,  record.z_call_count,
+        record.z_spawn_count,  record.z_resume_count,
         record.z_cancel_count, record.z_task_count,
     });
 
@@ -1561,10 +1561,10 @@ pub fn lowerFnBody(
     // such a call next to a yield here means the two layers disagree about a program the compiler
     // built itself, so it crashes instead of picking a lowering for a shape the semantics do not
     // define.
-    if (record.zcall_count < record.z_spawn_count) {
+    if (record.z_call_count < record.z_spawn_count) {
         ice("z_spawn without its companion zcall in the body", .{});
     }
-    if (record.z_yield_count > 0 and record.zcall_count > record.z_spawn_count) {
+    if (record.z_yield_count > 0 and record.z_call_count > record.z_spawn_count) {
         ice("zfn body holds both a source zcall and @yield (the front end admits one or the other)", .{});
     }
 
@@ -1977,15 +1977,15 @@ const SpawnCalls = struct {
         for (tags, 0..) |tag, inst_idx| {
             if (tag != .z_spawn) continue;
             const payload = datas[inst_idx].ty_pl.payload;
-            const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[payload + 1]);
-            const zcall_inst = zcall_ref.toIndexAllowNone() orelse
+            const z_call_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[payload + 1]);
+            const z_call_inst = z_call_ref.toIndexAllowNone() orelse
                 ice("z_spawn %{d} carries no zcall", .{inst_idx});
-            if (tags[@intFromEnum(zcall_inst)] != .z_call) {
+            if (tags[@intFromEnum(z_call_inst)] != .z_call) {
                 ice("z_spawn %{d} names %{} which is not a zcall", .{
-                    inst_idx, @intFromEnum(zcall_inst),
+                    inst_idx, @intFromEnum(z_call_inst),
                 });
             }
-            try calls.items.put(gpa, zcall_inst, {});
+            try calls.items.put(gpa, z_call_inst, {});
         }
         return calls;
     }
@@ -4932,7 +4932,7 @@ const SpawnSite = struct {
     /// The inner `.call` (first drive, rewritten with its hidden slots) and the `zcall`
     /// wrapper (turned into an empty statement, the spawn value coming from the pseudo).
     inner_call_inst: Air.Inst.Index,
-    zcall_inst: Air.Inst.Index,
+    z_call_inst: Air.Inst.Index,
     /// Allocation shape: the task head's size padded up to `alloc_align`, the frame that trails it,
     /// and the alignment both halves need.
     frame_start: u64,
@@ -4963,7 +4963,7 @@ const SpawnSite = struct {
         if (pseudo_ty.zigTypeTag(zcu) != .error_union) return spawnSkipSite("pseudo-not-error-union");
         const task_ty = pseudo_ty.errorUnionPayload(zcu).childType(zcu);
         const pseudo_payload = dataOf(sema, pseudo).ty_pl.payload;
-        const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
+        const z_call_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
         const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 2]);
         const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 3]);
         const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 4]);
@@ -4971,11 +4971,11 @@ const SpawnSite = struct {
         if (init_fn_ref == .none and init_args_len != 0) return spawnSkipSite("init-args-without-init");
         const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[pseudo_payload + 6 ..][0..init_args_len]);
         // The zcall's `ty_pl`: its result type, then the inner `.call`'s trailing Index.
-        const zcall_inst = zcall_ref.toIndexAllowNone() orelse return spawnSkipSite("zcall-ref-not-an-index");
-        if (tagOf(sema, zcall_inst) != .z_call) return spawnSkipSite("not-a-zcall");
-        const zcall_ty_pl = dataOf(sema, zcall_inst).ty_pl;
-        const child_result_ty = zcall_ty_pl.ty.toType();
-        const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[zcall_ty_pl.payload + 1]);
+        const z_call_inst = z_call_ref.toIndexAllowNone() orelse return spawnSkipSite("zcall-ref-not-an-index");
+        if (tagOf(sema, z_call_inst) != .z_call) return spawnSkipSite("not-a-zcall");
+        const z_call_ty_pl = dataOf(sema, z_call_inst).ty_pl;
+        const child_result_ty = z_call_ty_pl.ty.toType();
+        const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[z_call_ty_pl.payload + 1]);
         // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
         if (tagOf(sema, inner_call_inst) != .call) return spawnSkipSite("inner-not-a-call");
         const inner_call_op = dataOf(sema, inner_call_inst).pl_op;
@@ -5038,18 +5038,18 @@ const SpawnSite = struct {
         // block-nested owners consistent).
         const alloc_loc = locatePseudoBody(sema, alloc_inst) orelse return spawnSkipSite("alloc-not-located");
         const inner_loc = locatePseudoBody(sema, inner_call_inst) orelse return spawnSkipSite("inner-not-located");
-        const zcall_loc = locatePseudoBody(sema, zcall_inst) orelse return spawnSkipSite("zcall-not-located");
+        const z_call_loc = locatePseudoBody(sema, z_call_inst) orelse return spawnSkipSite("zcall-not-located");
         const pseudo_loc = locatePseudoBody(sema, pseudo) orelse return spawnSkipSite("pseudo-not-located");
-        if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, zcall_loc) or
-            !sameBody(zcall_loc, pseudo_loc))
+        if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, z_call_loc) or
+            !sameBody(z_call_loc, pseudo_loc))
         {
             return spawnSkipSite("parts-in-different-bodies");
         }
         const alloc_pos = alloc_loc.pos;
         const first_call_pos = inner_loc.pos;
-        const zcall_pos = zcall_loc.pos;
+        const z_call_pos = z_call_loc.pos;
         const pseudo_pos = pseudo_loc.pos;
-        if (!(alloc_pos < first_call_pos and first_call_pos < zcall_pos and zcall_pos < pseudo_pos)) {
+        if (!(alloc_pos < first_call_pos and first_call_pos < z_call_pos and z_call_pos < pseudo_pos)) {
             return spawnSkipSite("parts-out-of-order");
         }
         // Splice point for the task prologue. The prologue reads the alloc and every user arg, so
@@ -5081,7 +5081,7 @@ const SpawnSite = struct {
             .ctx_ref = ctx_ref,
             .init_fn_ref = init_fn_ref,
             .inner_call_inst = inner_call_inst,
-            .zcall_inst = zcall_inst,
+            .z_call_inst = z_call_inst,
             .frame_start = frame_start,
             .frame_size = frame_size,
             .alloc_align = alloc_align,
@@ -5292,8 +5292,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     {
         const live_tags = sema.air_instructions.items(.tag);
         const live_datas = sema.air_instructions.items(.data);
-        live_tags[@intFromEnum(site.zcall_inst)] = .dbg_empty_stmt;
-        live_datas[@intFromEnum(site.zcall_inst)] = .{ .no_op = {} };
+        live_tags[@intFromEnum(site.z_call_inst)] = .dbg_empty_stmt;
+        live_datas[@intFromEnum(site.z_call_inst)] = .{ .no_op = {} };
         live_tags[@intFromEnum(pseudo)] = .wrap_errunion_payload;
         const spawn_eu_ty_ref = Air.internedToRef(site.error_union_ty.toIntern());
         live_datas[@intFromEnum(pseudo)] = .{ .ty_op = .{

@@ -2907,14 +2907,14 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .array_init_elem_ptr,
             // z-dialect primitive instruction: the result is neither void nor noreturn, so the
             // ensure check stays.
-            .z_task_ty,
-            .z_resume_arg_ty,
-            .z_ctx_init_args_ty,
             .z_yield,
             .z_spawn,
             .z_resume,
             .z_cancel,
             .z_task,
+            .z_task_ty,
+            .z_resume_arg_ty,
+            .z_ctx_init_args_ty,
             => break :b false,
 
             .extended => switch (gz.astgen.instructions.items(.data)[@intFromEnum(inst)].extended.opcode) {

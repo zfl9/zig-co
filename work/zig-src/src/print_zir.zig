@@ -423,12 +423,12 @@ const Writer = struct {
 
             .call => try self.writeCall(stream, inst, .direct),
             .field_call => try self.writeCall(stream, inst, .field),
+            .z_yield => try self.writeUnNode(stream, inst),
             // z-dialect: zcall reuses the Call payload and prints as a direct call.
             .z_call => try self.writeCall(stream, inst, .direct),
-            .z_task_ty, .z_resume_arg_ty, .z_ctx_init_args_ty => try self.writeUnNode(stream, inst),
-            .z_resume, .z_cancel => try self.writePlNodeBin(stream, inst),
-            .z_yield, .z_task => try self.writeUnNode(stream, inst),
             .z_spawn => try self.writeZSpawn(stream, inst),
+            .z_resume, .z_cancel => try self.writePlNodeBin(stream, inst),
+            .z_task, .z_task_ty, .z_resume_arg_ty, .z_ctx_init_args_ty => try self.writeUnNode(stream, inst),
 
             .block,
             .block_inline,

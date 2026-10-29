@@ -74,6 +74,21 @@ Z_RENDER = re.compile(r"rendering \d+/\d+ tag=(z_[a-zA-Z_]+)")
 # A floor of zero z renderings is what the skip set read like before the skip was narrowed, and it
 # is indistinguishable from a clean audit in the counters.
 Z_REQUIRED = ("z_cond_br",)
+# Print the observed tags in the order the docs use, so the gate log and the spec read as one
+# sequence. Unknown tags follow in lexical order rather than disappearing from the report.
+Z_TAG_ORDER = (
+    "z_yield",
+    "z_call",
+    "z_spawn",
+    "z_resume",
+    "z_cancel",
+    "z_task",
+    "z_task_ty",
+    "z_label",
+    "z_br",
+    "z_cond_br",
+)
+Z_TAG_RANK = {tag: index for index, tag in enumerate(Z_TAG_ORDER)}
 MISS = re.compile(r"printer renders \S+ reading %\d+ but the walk does not report it")
 PAST_AIR = re.compile(r"printer renders \S+ as %\d+, past the \d+ air instruction")
 AIR_CHANGED = re.compile(r"air changed under the audit")
@@ -198,7 +213,13 @@ def main() -> int:
         for tag, count in pin.z_renders.items():
             z_counts[tag] = z_counts.get(tag, 0) + count
     if z_counts:
-        rendered = " ".join(f"{tag}={count}" for tag, count in sorted(z_counts.items()))
+        rendered = " ".join(
+            f"{tag}={count}"
+            for tag, count in sorted(
+                z_counts.items(),
+                key=lambda item: (Z_TAG_RANK.get(item[0], len(Z_TAG_ORDER)), item[0]),
+            )
+        )
         print(f"z renderings: {rendered}")
     else:
         print("z renderings: none")
