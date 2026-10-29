@@ -1,5 +1,5 @@
 // The ctx field belongs to the user: the guard that reserves the head's other five fields has to
-// leave it writable, from inside the actor and from a driver holding the task pointer. The actor adds
+// leave it writable, from inside the zfn and from a driver holding the task pointer. The zfn adds
 // each resume value to it, and the driver rewrites it in between, so the final result proves that both
 // sides address the same head and that the value survives the frame round trip.
 

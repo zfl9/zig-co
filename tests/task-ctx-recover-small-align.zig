@@ -31,7 +31,7 @@ zfn job() u32 {
     // cannot -- Zig rejects `@fieldParentPtr` that would discard const, so the manual route needs
     // the mutable pointer. Both are checked so the helper cannot drift from the documented spelling.
     const ctx_view: *const @TypeOf(t.ctx) = &t.ctx;
-    const via_helper = Task.fromCtx(ctx_view);
+    const via_helper = Task.from_ctx(ctx_view);
     const manual: *Task = @alignCast(@fieldParentPtr("ctx", &t.ctx));
     // The context payload lives inside the head, so recovery stays exact across a suspension.
     task_ok = via_helper == t and manual == t and t.ctx.count == 7;
@@ -45,11 +45,11 @@ pub fn main() !void {
 
     const t = try @spawn(gpa, job, .{}, .{});
     // The driver side performs the same recovery from a read-only view of `&t.ctx`: if the cast
-    // were only valid inside the actor, this would disagree.
+    // were only valid inside the zfn, this would disagree.
     // The driver side performs the same recovery from a read-only view of `&t.ctx`: only the helper
     // accepts one, since Zig rejects a `@fieldParentPtr` that would discard const.
     const ctx_view: *const @TypeOf(t.ctx) = &t.ctx;
-    const via_helper: *@Task() = .fromCtx(ctx_view);
+    const via_helper: *@Task() = .from_ctx(ctx_view);
     const manual: *@Task() = @alignCast(@fieldParentPtr("ctx", &t.ctx));
     if (via_helper != t or manual != t) return error.FieldParentPtrMismatch;
 

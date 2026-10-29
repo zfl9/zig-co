@@ -1528,7 +1528,7 @@ pub const Object = struct {
         defer fg.deinit();
         deinit_wip = false;
 
-        // z-dialect plant-label: actor pre-scan counts only total AIR `.arg` (leading user
+        // z-dialect plant-label: zfn pre-scan counts only total AIR `.arg` (leading user
         // arg discrimination). Label BBs are all built lazily (getZLabelBlock on demand):
         // a label may be reached after the jump that names it, so the pre-built position
         // convention (first block = entry, following in order = chunk) does not hold;
@@ -2642,7 +2642,7 @@ pub const Object = struct {
                     debug_param_types.appendAssumeCapacity(try o.lowerDebugType(pt, .fromInterned(.ptr_usize_type)));
                 }
 
-                // z-dialect: actors lower only the trailing (task,frame,result), matching the
+                // z-dialect: lowered zfns lower only the trailing (task,frame,result), matching the
                 // prototype.
                 const z_start = Type.zAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
                 for (z_start..fn_info.param_types.len) |i| {
@@ -4743,7 +4743,7 @@ pub const FuncGen = struct {
     args: []const Builder.Value,
     arg_index: u32,
     arg_inline_index: u32,
-    /// z-dialect: actor functions (FuncType.is_zfn). Prototypes/args hold only the trailing
+    /// z-dialect: zfn functions (FuncType.is_zfn). Prototypes/args hold only the trailing
     /// (task,frame,result); leading user args still exist in AIR, lowering gives undef.
     is_zfn: bool = false,
     /// Total AIR `.arg` count (is_zfn pre-scan; leading user arg discrimination).
@@ -4936,7 +4936,7 @@ pub const FuncGen = struct {
 
             // z-dialect backstop: a residue pseudo-instruction here means z lowering never expanded it. Report
             // it as a plain error (not `todo`: this is not an unimplemented feature, and not an
-            // unreachable either). zcall must never lower as an ordinary call (actor ABI
+            // unreachable either). zcall must never lower as an ordinary call (zfn ABI
             // inconsistent). The usual cause is an earlier error: the pass skips a
             // pseudo-instruction it cannot fit, and the skip reason is logged under
             // --debug-log z_lowering. The set is `Air.isZResidueTag`; the arm inside the switch below
@@ -8352,7 +8352,7 @@ pub const FuncGen = struct {
             // Writing straight into the caller's sret slot works only when the ABI hands us
             // one. When the AIR return type is by-ref while the LLVM ABI is not (a zfn body
             // whose lowering declined keeps its user error union while the function itself
-            // returns ActorRet), there is no slot to write: fall back to a local alloca so
+            // returns DriveStatus), there is no slot to write: fall back to a local alloca so
             // the value reaches `ret` as an ordinary operand.
             const directReturn = self.isNextRet(body_tail) and self.ret_ptr != .none;
             const result_ptr = if (directReturn)
@@ -8395,7 +8395,7 @@ pub const FuncGen = struct {
         if (isByRef(err_un_ty, zcu)) {
             // See airWrapErrUnionPayload: the direct-return road needs an sret slot, and a
             // by-ref AIR return type does not guarantee one (zfn bodies that lowering
-            // declined carry their user error union under an ActorRet ABI).
+            // declined carry their user error union under a DriveStatus ABI).
             const directReturn = self.isNextRet(body_tail) and self.ret_ptr != .none;
             const result_ptr = if (directReturn)
                 self.ret_ptr
@@ -9831,7 +9831,7 @@ pub const FuncGen = struct {
         const o = self.ng.object;
         const pt = self.ng.pt;
         const zcu = pt.zcu;
-        // z-dialect: actor leading user args have no LLVM params (the prototype already
+        // z-dialect: lowered zfn leading user args have no LLVM params (the prototype already
         // narrowed); give undef (z lowering already rewrote their uses into frame loads, no
         // uses here; Liveness would tombstone; mustLower(.arg)=true so it still reaches
         // here, must handle explicitly).
@@ -12975,7 +12975,7 @@ const ParamTypeIterator = struct {
 };
 
 fn iterateParamTypes(object: *Object, pt: Zcu.PerThread, fn_info: InternPool.Key.FuncType) ParamTypeIterator {
-    // z-dialect: the actor ABI drops leading user params (callee loads from frame);
+    // z-dialect: the zfn ABI drops leading user params (callee loads from frame);
     // prototypes/args/calls uniformly lower only the trailing (task,frame,result).
     // zig_index jumping is the narrowing; all consumers (lowerTypeFn/args fill/airCall)
     // naturally agree.

@@ -9,7 +9,7 @@ zfn worker(v: u32) u32 {
     return v + 1;
 }
 // A helper drives a task it never spawned: spawn and resume are allowed outside zfn, so the
-// task pointer arrives as a parameter and the driver can only resolve the actor from the task
+// task pointer arrives as a parameter and the driver can only resolve the lowered zfn from the task
 // value itself (the entry the spawn stored in the task head). Nail for the driver no longer
 // needing the spawn chain in scope.
 fn drive(t: TaskPtr) u32 {

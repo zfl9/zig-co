@@ -43,6 +43,6 @@ pub fn main() !void {
     if (seen_total != 21) return error.RuntimeArgumentNotForwarded;
     if (seen_len != @sizeOf(u64)) return error.RuntimeLengthNotForwarded;
     if (seen_tag != 0xA5) return error.UntouchedFieldNotConstructed;
-    if (root.ctx.total != 21) return error.HeadDisagreesWithActor;
+    if (root.ctx.total != 21) return error.HeadDisagreesWithZfn;
     while (root.state == .yielded) @resume(root, .{});
 }

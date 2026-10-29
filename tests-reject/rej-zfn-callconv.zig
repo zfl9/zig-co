@@ -1,5 +1,5 @@
 // error: zfn must use auto calling convention
-// An explicit callconv would replace the hidden actor parameter tail, and Sema/pass interpret
+// An explicit callconv would replace the hidden zfn parameter tail, and Sema/pass interpret
 // those three trailing pointers by position.
 const std = @import("std");
 pub const ZTaskContext = struct {

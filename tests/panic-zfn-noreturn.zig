@@ -2,7 +2,7 @@ const std = @import("std");
 
 // Panic parity: a zfn whose tail is `@panic` must behave exactly like a plain fn with the
 // same tail -- compile, then invoke the panic handler at run time (a plain fn compiles and
-// panics; the conditional form is tests/panic-zfn-safe.zig). The synthesized actor ends in a
+// panics; the conditional form is tests/panic-zfn-safe.zig). The synthesized lowered zfn ends in a
 // divergent tail (noreturn call + .unreach) instead of reaching the DONE tail, so this pins
 // both the shape gate that admits it and the codegen rule that a same-body terminator must
 // not drop its followers (the unified exit tail behind it).

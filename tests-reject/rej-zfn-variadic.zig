@@ -1,5 +1,5 @@
 // error: zfn cannot be variadic
-// Variadic parameters are a C-ABI feature and cannot coexist with the hidden actor parameter
+// Variadic parameters are a C-ABI feature and cannot coexist with the hidden zfn parameter
 // tail that Sema and the pass interpret positionally.
 const std = @import("std");
 pub const ZTaskContext = struct {

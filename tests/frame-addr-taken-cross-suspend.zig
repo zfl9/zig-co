@@ -2,7 +2,7 @@
 // through a bare pointer, through a global holder, as a plain-call argument, or laundered
 // through an integer. Taking the address is itself the promotion condition (`use_shape`,
 // independent of segment), so every read below -- all after a suspension -- sees the value
-// the frame slot holds. A local left on the stack would dangle: the actor re-enters on
+// the frame slot holds. A local left on the stack would dangle: the lowered zfn re-enters on
 // resume and the old stack is gone.
 const std = @import("std");
 

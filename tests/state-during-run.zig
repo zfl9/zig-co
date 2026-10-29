@@ -1,10 +1,10 @@
-// The state a drive runs under, read from inside the actor itself.
+// The state a drive runs under, read from inside the zfn itself.
 //
 // The direct tier of the yield slot ladder reads the resume payload in place, which is sound only
 // while `.resuming` and its payload stay valid for the whole drive. An implementation that consumed
 // the argument at the yield and switched the tag back to the first-drive state would pass every other
-// test in the corpus, so this pin reads the tag from inside the running actor: `@task()` names the
-// actor's own task on every run, and the actor refuses to finish unless the first drive sees
+// test in the corpus, so this pin reads the tag from inside the running zfn: `@task()` names the
+// zfn's own task on every run, and the zfn refuses to finish unless the first drive sees
 // `.spawning` and every resumed drive still sees `.resuming` after its `@yield` returned.
 //
 // Expect: 42. A tag that moved would return 43, 44 or 45 instead, so the driver's value check reports

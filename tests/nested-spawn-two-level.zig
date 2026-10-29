@@ -1,7 +1,7 @@
 // [V77] Nested spawn tree: @spawn a subtask inside a zfn body (root-cause fix).
-// 2026-09-12 ruling: any @spawn'ed f IS a root actor (wherever the spawn sits) and its
+// 2026-09-12 ruling: any @spawn'ed f IS a root zfn (wherever the spawn sits) and its
 // R must equal the unit Result; the same f may also be zcall'ed (no conflict). This
-// file exercises both roles of one function: `leaf` is spawned by `mid` (root actor,
+// file exercises both roles of one function: `leaf` is spawned by `mid` (root zfn,
 // R = !u32) and also called by `mid` through zcall (non-root callee).
 // Blockers (all red here): (1) no pass claims a zfn body containing z_spawn (leaf gate
 // bans spawn, compositor demands zcall, drive gate demands a plain fn); (2) `try` on a

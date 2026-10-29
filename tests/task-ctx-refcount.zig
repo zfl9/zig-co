@@ -50,8 +50,8 @@ zfn owned_job() u32 {
     // helper discards the const because a live task's context is always mutable.
     const Task = @TypeOf(t.*);
     const ctx_view: *const @TypeOf(t.ctx) = &t.ctx;
-    const recovered = Task.fromCtx(ctx_view);
-    parent_ok = recovered == t and Task.fromCtx(&t.ctx) == t;
+    const recovered = Task.from_ctx(ctx_view);
+    parent_ok = recovered == t and Task.from_ctx(&t.ctx) == t;
     _ = @yield();
     return 11;
 }
@@ -62,7 +62,7 @@ zfn detached_job() u32 {
 }
 
 // User-space fire-and-forget: abandon ownership right after spawning. The single drive
-// below is exact -- this actor yields exactly once, so no state is read after the terminal
+// below is exact -- this zfn yields exactly once, so no state is read after the terminal
 // drive (a real executor would own that loop together with the no-touch discipline).
 fn launch(allocator: std.mem.Allocator) !void {
     const t = try @spawn(allocator, detached_job, .{}, .{allocator});

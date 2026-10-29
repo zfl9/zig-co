@@ -941,7 +941,7 @@ pub const Inst = struct {
         /// field, payload is `Bin` (lhs = task, rhs = arg). Result type = void.
         z_cancel,
         /// `@task()`: current task pointer pseudo-instruction. Uses the `ty_op` field (operand =
-        /// void_value). Result type = *@Task() (the pass maps it to the actor task param).
+        /// void_value). Result type = *@Task() (the pass maps it to the zfn task param).
         z_task,
         /// `z_label(id)`: basic block label (built by z lowering, never emitted by
         /// Sema). Semantics = master `label`: labels the start of an LLVM basic block
@@ -1806,7 +1806,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
 
         .tag_name, .error_name => return .slice_const_u8_sentinel_0,
 
-        // z-dialect: zcall's UserRet explicitly stored in ty (ActorRet is the
+        // z-dialect: zcall's UserRet explicitly stored in ty (DriveStatus is the
         // callee's ABI return).
         .z_call => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
@@ -1908,7 +1908,7 @@ pub const NullTerminatedString = enum(u32) {
 
 /// z-dialect: whether the tag is a pseudo-instruction the lowering has to expand. A body that keeps one
 /// never lowers truthfully -- the pass's reporter counts these, its success-path assert rejects them,
-/// and codegen reports the leftover instead of emitting a call to an actor ABI it cannot see. The
+/// and codegen reports the leftover instead of emitting a call to a zfn ABI it cannot see. The
 /// planted `z_label`/`z_br`/`z_cond_br` are not residue: those are what the pass leaves *for* codegen.
 /// Listed by cause, not in the enum's declaration order: `z_yield` is the primitive suspension, a
 /// `zcall` suspends only because the callee it inlines reaches one, then the spawn and driver

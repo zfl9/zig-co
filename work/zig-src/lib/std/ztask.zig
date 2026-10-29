@@ -34,13 +34,22 @@ pub fn spawn_alloc(
     return base[0..size];
 }
 
-/// What a zfn actor returns (Sema navigational reference, see `Sema.getZActorRetTy`).
-pub const ActorRet = enum {
-    /// Suspended: pc stored, bubbles up the chain; each caller stores its own pc and
-    /// bubbles up.
+/// What one drive of a lowered zfn returns.
+///
+/// A zcall chain drives each callee's lowered zfn in turn, so this status is
+/// per call, not the task's lifecycle state. A nested `yielded` is propagated
+/// by the caller's zcall site; only the root drive turns that propagation into
+/// `Task.state.yielded`. A nested `done` hands the child result back to its
+/// caller, which continues; only the root drive settles the task's terminal
+/// state.
+pub const DriveStatus = enum {
+    /// This call suspended at a yield. The caller stores its own pc and returns
+    /// `yielded` as well, so the result bubbles up the zcall chain to the root
+    /// drive.
     yielded,
-    /// Done: result already in the caller slot or `state.done`; the caller reads
-    /// `canceling` to decide continue vs bubble-up.
+    /// This call reached the lowered zfn's return. A zcall caller consumes the
+    /// child result and continues; at the root, the drive settles the task
+    /// state, where `canceling` selects `.done` or `.canceled`.
     done,
 };
 
@@ -67,21 +76,21 @@ pub fn Task(
         /// Task-lifetime user context (field 0): the whole `ZTaskContext` body, read back
         /// as `@task().ctx`. The only head field user code may write; the five below are
         /// z-dialect reserved (a store to one is a compile error, reads stay legal:
-        /// `@task().canceling` is how an actor observes a cancel request). Not the per-resume
+        /// `@task().canceling` is how a zfn observes a cancel request). Not the per-resume
         /// event context -- that is `ResumeArg`, fresh on every drive; this one lives as
         /// long as the task, spawn to free, carried inline so one allocation holds head,
         /// payload, and frame. `@spawn` initializes it from the body's default field
         /// values, so a field without a default is a compile error there; a zero-sized
         /// body needs no store and gets none.
         ctx: Context,
-        /// Drive entry (z-dialect reserved): erased address of the root actor. `@spawn` writes
-        /// it, the drive build loads it, so the task carries its own identity and a
-        /// driver needs no spawn chain in scope. A hand-written literal missing it is a
-        /// compile error of its own (no default declared).
-        entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet,
+        /// Drive entry (z-dialect reserved): erased address of the lowered zfn that implements
+        /// the root zfn. `@spawn` writes it, the drive build loads it, so the task carries its own
+        /// identity and a driver needs no spawn chain in scope. A hand-written literal missing it
+        /// is a compile error of its own (no default declared).
+        entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus,
         /// Allocation alignment (z-dialect reserved): `max(@alignOf(@Task()), @alignOf(frame))`.
         /// Only `@spawn` writes it (only it knows the frame); `@resume`/`@cancel` hold just
-        /// the task pointer, keyed by actor signature rather than frame, so the alignment
+        /// the task pointer, keyed by zfn signature rather than frame, so the alignment
         /// cannot be rederived there. The frame offset is
         /// `alignForward(@sizeOf(@Task()), alloc_align)`; `Task.free` passes this same value
         /// back to the allocator, bit for bit.
@@ -97,9 +106,10 @@ pub fn Task(
         /// frame_size` and narrows it with `@intCast`, so a frame past 4 GiB traps in safe
         /// builds; no per-task frame comes near that.
         alloc_size: u32,
-        /// Task state (z-dialect reserved): `.yielded` and `.done` are driver-visible, the other
-        /// three transient. `.done` carries the root result, so this union's size follows
-        /// `Result`.
+        /// Task state (z-dialect reserved): the aggregate at the task root. A nested zcall
+        /// returns `DriveStatus` to its caller and does not rewrite this field; only the root
+        /// drive settles it. `.yielded` and `.done` are driver-visible, the other three
+        /// transient. `.done` carries the root result, so this union's size follows `Result`.
         state: union(enum) {
             /// First drive (transient, driver-invisible; the spawn head is its only writer,
             /// no payload: a first drive carries no continuation).
@@ -107,7 +117,7 @@ pub fn Task(
             /// Suspended (driver-visible, `@resume`-able).
             yielded,
             /// Resume arg injected (transient; valid for the whole drive, the call site
-            /// rewrites the tag once the actor returns).
+            /// rewrites the tag once the lowered zfn returns).
             resuming: ResumeArg,
             /// Terminal: payload is the root result (callee writes through the result pointer).
             done: Result,
@@ -130,7 +140,7 @@ pub fn Task(
         /// `*const Context` is the caller's read-only view, not an immutable object. Recovering
         /// from any other context -- a standalone copy, or one whose task was already freed -- is
         /// undefined behaviour.
-        pub fn fromCtx(ctx: *const Context) *@This() {
+        pub fn from_ctx(ctx: *const Context) *@This() {
             return @alignCast(@fieldParentPtr("ctx", @constCast(ctx)));
         }
 

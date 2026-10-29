@@ -88,7 +88,7 @@ const ZFnScope = struct {
     has_yield: bool,
     has_call: bool,
 };
-/// z-dialect: the number of hidden actor parameters appended to a zfn (task/frame/result).
+/// z-dialect: the number of hidden zfn parameters appended to a zfn (task/frame/result).
 /// This is the single definition for the whole compiler: AstGen produces these parameters,
 /// so it owns the count, and Sema.zig / z_lowering.zig / codegen/llvm.zig read it from here.
 /// Untyped comptime_int so no site needs a cast.
@@ -4293,7 +4293,7 @@ fn fnDeclInner(
     };
     // z-dialect: fn_proto keeps the original keyword in main_token; zfn marks a coroutine function.
     const is_zfn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_zfn;
-    // z-dialect: the pass takes over the actor ABI, so inline/export/explicit callconv conflict with
+    // z-dialect: the pass takes over the zfn ABI, so inline/export/explicit callconv conflict with
     // it (noinline is harmless and admitted).
     if (is_zfn) {
         if (fn_proto.extern_export_inline_token) |tok| switch (tree.tokenTag(tok)) {
@@ -4435,12 +4435,12 @@ fn fnDeclInner(
         break :is_var_args false;
     };
 
-    // z-dialect: variadic parameters (C ABI ...) are incompatible with the hidden actor parameters, so
+    // z-dialect: variadic parameters (C ABI ...) are incompatible with the hidden zfn parameters, so
     // they are banned.
     if (is_zfn and is_var_args) {
         return astgen.failTok(fn_proto.ast.fn_token, "zfn cannot be variadic", .{});
     }
-    // z-dialect: append unnamed hidden parameters to the zfn tail (actor ABI: task/frame/result).
+    // z-dialect: append unnamed hidden parameters to the zfn tail (zfn ABI: task/frame/result).
     // The types are layout-independent (*anyopaque/?*anyopaque); Sema interprets by position and
     // the pass fills in the real values.
     // Unnamed .empty (no scope registration, same as `_`: enters the ZIR stream but not param_insts).
@@ -9429,7 +9429,7 @@ fn builtinCall(
             return rvalue(gz, ri, result, node);
         },
         .task => {
-            // z-dialect: @task is only allowed inside a zfn (it maps to the actor task parameter).
+            // z-dialect: @task is only allowed inside a zfn (it maps to the zfn task parameter).
             try zCheckInZFn(gz.astgen, node);
             const result = try gz.addUnNode(.z_task, .void_value, node);
             return rvalue(gz, ri, result, node);
@@ -10427,7 +10427,8 @@ fn zNoteCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     top.has_call = true;
 }
 
-/// z-dialect: `@task()` must be inside any zfn (it reads the actor task parameter; a plain fn has no actor).
+/// z-dialect: `@task()` must be inside any zfn (it reads the zfn task parameter; a plain fn has no
+/// such parameter).
 fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     _ = try zFnTopOrFail(astgen, node, "@task");
 }

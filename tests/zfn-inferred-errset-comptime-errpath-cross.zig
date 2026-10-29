@@ -1,5 +1,5 @@
 const std = @import("std");
-// Runtime error path of a generic zfn with an inferred error set: the actor returns
+// Runtime error path of a generic zfn with an inferred error set: the zfn returns
 // error.Failed at runtime and the driver observes exactly that error through the done
 // slot; a second spawn reuses the same instance on the success path.
 pub const ZTaskContext = struct {

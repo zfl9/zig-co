@@ -1,6 +1,6 @@
 //! z-dialect lowering pass.
 //!
-//! Responsibility: Sema emits only pseudo-instructions (`zcall`/`z_spawn`/`z_yield`/`z_resume`/
+//! Responsibility: Sema emits only pseudo-instructions (`z_yield`/`z_call`/`z_spawn`/`z_resume`/
 //! `z_cancel`/`z_task`); frame layout and AIR rewriting are fully self-closed inside this pass,
 //! finally producing AIR that codegen can consume directly.
 //!
@@ -194,7 +194,7 @@ const BodyKey = union(enum) {
 /// derive as 1+idx, no separate constants). The task indices are declaration indices, and
 /// `TaskHead.resolve` below proves that each one still names its field and carries the type the
 /// emitted AIR assumes,
-/// so reordering or renaming the declaration in ztask.zig panics at the first actor body instead of
+/// so reordering or renaming the declaration in ztask.zig panics at the first lowered body instead of
 /// addressing the wrong field.
 /// The frame side needs no table beyond pc, and tests/task-head-layout pins the head budget.
 ///
@@ -223,14 +223,14 @@ const z_task_seeded_head_fields = [_]usize{
     z_task_field_canceling,
 };
 
-/// ActorRet = enum{ yielded:0, done:1 } and State union = { spawning:0, yielded:1, resuming:2,
+/// DriveStatus = enum{ yielded:0, done:1 } and State union = { spawning:0, yielded:1, resuming:2,
 /// done:3, canceled:4 }: the constants below are variant indices, so the declaration order is part
 /// of the contract. Neither is trusted by position: `TaskHead.resolve` proves the five state
-/// variants by name against their constants, and `getZActorRetTy` proves the two actor returns when
+/// variants by name against their constants, and `getZDriveStatusTy` proves the two drive statuses when
 /// it resolves the type from std.ztask, so a reorder fails compilation instead of silently swapping
 /// the two returns.
-const z_actor_yielded: u32 = 0;
-const z_actor_done: u32 = 1;
+const z_drive_status_yielded: u32 = 0;
+const z_drive_status_done: u32 = 1;
 const z_state_spawning: u32 = 0;
 const z_state_yielded: u32 = 1;
 const z_state_resuming: u32 = 2;
@@ -328,7 +328,7 @@ const TaskHead = struct {
         // of a union it contains, and the only other reader of this union - the guard build -
         // runs in safety builds alone, so a body the pass meets in a ReleaseFast or ReleaseSmall
         // module can arrive with the union still open. Resolving here, at the one entrance every
-        // actor body passes, keeps the pass independent of who else looked at the type first.
+        // lowered body passes, keeps the pass independent of who else looked at the type first.
         try state_union_ty.resolveFields(pt);
         // Ask for the tag type before decoding the union: an untagged union has no variant order
         // to check, so it must stop here rather than reach the tag decoder.
@@ -356,7 +356,7 @@ const TaskHead = struct {
         if (entry_ty.zigTypeTag(zcu) != .pointer) {
             ice("Task head field 'entry' is not a pointer", .{});
         }
-        // The entry signature is the actor ABI: the drive calls through it with exactly three
+        // The entry signature is the zfn ABI: the drive calls through it with exactly three
         // erased arguments (task, frame, result), and the spawn writes the field with a bitcast,
         // which accepts any function pointer type. So the parameters are proved here or nowhere.
         const entry_fn_ty = zcu.typeToFunc(entry_ty.childType(zcu)) orelse
@@ -371,14 +371,14 @@ const TaskHead = struct {
         {
             ice("Task head field 'entry' does not take (*anyopaque, *anyopaque, ?*anyopaque)", .{});
         }
-        // The return leg is compared only once Sema has published ActorRet: a body can be decoded
+        // The return leg is compared only once Sema has published DriveStatus: a body can be decoded
         // before any zfn declaration rewrote its return type, and the drive declines that case by
-        // name (`drive-no-actor-ret`). Everywhere else the published type is the one the drive's
+        // name (`drive-status-missing`). Everywhere else the published type is the one the drive's
         // yielded/done comparison is built from, so a different return here would type that
         // comparison against the wrong enum.
-        if (actorRetTyOf(zcu)) |expected_actor_ret_ty| {
-            if (entry_fn_ty.return_type != expected_actor_ret_ty.toIntern()) {
-                ice("Task head field 'entry' does not return the ActorRet Sema resolved", .{});
+        if (driveStatusTyOf(zcu)) |expected_drive_status_ty| {
+            if (entry_fn_ty.return_type != expected_drive_status_ty.toIntern()) {
+                ice("Task head field 'entry' does not return the DriveStatus Sema resolved", .{});
             }
         }
         return .{
@@ -672,9 +672,9 @@ fn appendFieldPayload(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
 }
 
 /// One field of the enum type `enum_ty` as an AIR ref, named by its field index. Callers need it for
-/// both enums involved: the task head's state union tag and the actor return. Neither order is
-/// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZActorRetTy`
-/// proves the two actor returns -- so a reorder fails at the head, not here.
+/// both enums involved: the task head's state union tag and the DriveStatus return. Neither order is
+/// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZDriveStatusTy`
+/// proves the two drive statuses -- so a reorder fails at the head, not here.
 fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field)).toIntern());
 }
@@ -701,7 +701,7 @@ const TerminalSequence = struct {
     /// only terminal instruction that needs owner-body scope: the `outer_cond` lives in its
     /// body, so the block itself has to be reachable from the owner).
     outer_block_inst: Air.Inst.Index,
-    /// The actor-return comparison, already computed by the caller and already placed in the
+    /// The DriveStatus comparison, already computed by the caller and already placed in the
     /// owner body, because the `outer_cond` reads it from inside the block.
     is_yielded_inst: Air.Inst.Index,
     /// Field pointer to the task's `state` union.
@@ -726,10 +726,10 @@ const TerminalSequence = struct {
 /// validates `on_finish` (arity, `*@This()`, `*@Task()`, void return, no comptime/generic/variadic
 /// parameters, not a `zfn`) and publishes the context type in `zcu.z_ctx_validated`. That call
 /// belongs to the sites that create or drive a task -- every `@spawn`, `@yield`, `@task`, `@resume`
-/// and `@cancel` -- so an actor body was created by a `@spawn` whose analysis validated the hooks
+/// and `@cancel` -- so a lowered body was created by a `@spawn` whose analysis validated the hooks
 /// before the body could even be analyzed. One context governs the compilation, so that one entry is
 /// the whole truth. The assertion below reads the entry instead of trusting the comment: a path that
-/// lowers an actor without that analysis fails loudly here rather than emitting a call with a
+/// lowers a zfn without that analysis fails loudly here rather than emitting a call with a
 /// signature nobody checked. `ensureNavValUpToDate` is the same reliance stated for the hook's body.
 fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const zcu = pt.zcu;
@@ -853,7 +853,7 @@ fn assertHookIsLastTouch(
     }
 }
 
-/// Emit the terminal state sequence: `.yielded` when the actor returned yielded, otherwise
+/// Emit the terminal state sequence: `.yielded` when the lowered zfn returned yielded, otherwise
 /// the final state (`.canceled` or `.done` per the `checks_canceling` argument).
 ///
 /// Nesting travels through the `Air.Block`/`Air.CondBr` body lists, not through instruction
@@ -886,7 +886,7 @@ fn emitTerminalSequence(
     var outer_else_len: usize = undefined;
     if (sequence.checks_canceling) {
         // @cancel = set-bit + @resume, all state switching inside
-        // @resume - when the actor returns .done check task.canceling: true = driven by a
+        // @resume - when the lowered zfn returns .done check task.canceling: true = driven by a
         // cancel request (rollback or cooperative finale) -> .canceled; false = natural
         // completion -> .done. The cancel flag is the task's canceling field, isomorphic
         // with the flag expandCancelOne reads.
@@ -908,7 +908,7 @@ fn emitTerminalSequence(
             sequence.state_ptr_inst.toRef(),
             try enumFieldRef(pt, state_tag_ty, z_state_done),
         );
-        // Nested native if: actor done -> (canceling ? canceled : done). Both then/else br
+        // Nested native if: drive done -> (canceling ? canceled : done). Both then/else br
         // to join.
         const done_block_inst = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
             .ty = .void_type,
@@ -965,7 +965,7 @@ fn emitTerminalSequence(
 
 /// Base interned types/refs the flat emitter derives once at entry (drive/spawn derive
 /// their own - the member set differs). Pure intern-pool values: derive once, then unwrap
-/// only the members used here. The mutex for the actor ret type lives in actorRetTyOf
+/// only the members used here. The mutex for the DriveStatus type lives in driveStatusTyOf
 /// (call it first - it doubles as the gate).
 const BaseRefs = struct {
     pc_ty: Type,
@@ -978,14 +978,14 @@ const BaseRefs = struct {
     opt_anyopaque_ty_ref: Air.Inst.Ref,
     null_opt_anyopaque_ref: Air.Inst.Ref,
 
-    fn derive(pt: Zcu.PerThread, actor_ret_ty: Type, pc_ty: Type) Zcu.SemaError!BaseRefs {
+    fn derive(pt: Zcu.PerThread, drive_status_ty: Type, pc_ty: Type) Zcu.SemaError!BaseRefs {
         const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
         const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
         return .{
             .pc_ty = pc_ty,
             .pc_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, pc_ty)).toIntern()),
-            .yielded_ref = try enumFieldRef(pt, actor_ret_ty, z_actor_yielded),
-            .done_ref = try enumFieldRef(pt, actor_ret_ty, z_actor_done),
+            .yielded_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_yielded),
+            .done_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_done),
             .anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
             .opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
             .null_opt_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
@@ -995,13 +995,13 @@ const BaseRefs = struct {
     }
 };
 
-/// Actor ret type Sema resolved for this compilation (lazily cached, mutex-guarded read).
+/// DriveStatus type Sema resolved for this compilation (lazily cached, mutex-guarded read).
 /// Null = no zfn has asked for it yet; every reader gates on that null before deriving base refs.
-fn actorRetTyOf(zcu: *Zcu) ?Type {
+fn driveStatusTyOf(zcu: *Zcu) ?Type {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (zcu.z_actor_ret_ty == .none) return null;
-    return .fromInterned(zcu.z_actor_ret_ty);
+    if (zcu.z_drive_status_ty == .none) return null;
+    return .fromInterned(zcu.z_drive_status_ty);
 }
 
 /// Air sanity check that the freshly lowered AIR still describes itself consistently.
@@ -1073,7 +1073,7 @@ fn assertBodyShape(
     }
 }
 
-/// Slot type for the program counter of an actor with `site_count` resume sites. The pc holds a
+/// Slot type for the program counter of a lowered zfn with `site_count` resume sites. The pc holds a
 /// dense index -- zero for the entry, one past a rank for a resume -- so its largest value is the
 /// site count itself, and a narrow slot both shrinks the frame and lets the layout pack whatever
 /// follows closer.
@@ -1483,7 +1483,7 @@ pub fn lowerFnBody(
     const zcu = pt.zcu;
     const func = zcu.funcInfo(func_index);
     const is_zfn = Type.fromInterned(func.ty).isZFn(zcu);
-    // Every zfn body is laid down against the actor ABI the context type defines: head field order,
+    // Every zfn body is laid down against the zfn ABI the context type defines: head field order,
     // result slot, and the `init`/`on_finish` signatures the pass calls without re-reading them. Sema
     // validates both signatures and publishes that type wherever a task is created or driven, and a
     // zfn body only exists once something drove or spawned it, so assert it was published before a
@@ -1531,7 +1531,7 @@ pub fn lowerFnBody(
     //
     // The driver expansion first rewrites the driver pseudo-instructions into ordinary AIR, wherever
     // they sit: the same expanders serve a plain function and a zfn body, because the spawn stores
-    // the actor address in the task head and the drive reads it back from there, so neither cares
+    // the lowered zfn address in the task head and the drive reads it back from there, so neither cares
     // which kind of body the pseudo-instruction came from. Their order does not matter either (each
     // rewrites only its own pseudos), they are append-only (value and index references stay stable),
     // and each inner loop consumes one pseudo per round, so they converge with no cap. A pseudo that
@@ -1545,7 +1545,7 @@ pub fn lowerFnBody(
     // shape used to fall through every route -- not lowered, it registered no frame type and failed
     // later as whatever touched it first, as a generic spawn decline pointing away from the
     // declaration that is actually misshapen. The emitter carries a body with
-    // no call site (a spawn-only actor is one), so the shape is admitted rather than declined.
+    // no call site (a spawn-only zfn is one), so the shape is admitted rather than declined.
     //
     // A zfn body's `@spawn` sites belong to the zfn lowering, between its layout and its emission:
     // a site sizes the child's task allocation from the child frame and types its prologue from it,
@@ -3715,7 +3715,7 @@ const Survey = struct {
 /// body has one). The drive itself is driver-side work, so this runs for both body kinds: the
 /// driver expansion handles every function's drives, and a zfn body reaches its own sites and
 /// drains the same way a plain body does (cancel sets canceling + skips already-set branches).
-/// The task operand only has to be a `*@Task()` value: the actor address is read back
+/// The task operand only has to be a `*@Task()` value: the lowered zfn address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
 /// Each pseudo-instruction is independent: an ill-fitting step skips that one, and a leftover
@@ -3754,7 +3754,7 @@ const DriveDecode = struct {
     state_union_ty: Type,
     state_tag_ty: Type,
     result_ty: Type, // The task's UserRet payload (what `.done` carries).
-    entry_ty: Type, // Erased actor entry pointer (task `entry` field, spawn-written)
+    entry_ty: Type, // Erased lowered zfn entry pointer (task `entry` field, spawn-written)
     ctx_ty: Type, // ctx type (head field 0); void when the root declares no ZTaskContext.
     pseudo_loc: PseudoLoc, // Driver block nesting: pseudo membership (body/cond arm) +
     // position
@@ -3783,9 +3783,9 @@ fn decodeDriveChain(
     // The operand's own type carries the whole driver input set (Sema types it
     // `*@Task()`): the task type names the frame offset, the state union (tag + result
     // payload) and the reserved entry field that the spawn expansion filled with the
-    // erased actor address. Nothing else needs to be in scope, so a task may arrive from a
+    // erased lowered zfn address. Nothing else needs to be in scope, so a task may arrive from a
     // local, a container element or a parameter (the same `@Task()` type is shared by
-    // every actor of a given signature, hence the entry rather than a type lookup).
+    // every zfn of a given signature, hence the entry rather than a type lookup).
     const task_ptr_ty = view.typeOf(task_ref, ip);
     if (task_ptr_ty.zigTypeTag(zcu) != .pointer) {
         log.debug("decline step=drive-task-not-ptr pseudo=%{} tag={s}", .{
@@ -3848,7 +3848,7 @@ fn emitDriveSequence(
 ) Zcu.SemaError!?std.ArrayListUnmanaged(Air.Inst.Index) {
     // Read-only, and before a single instruction exists: a decline leaves the AIR untouched, so the
     // caller can skip the pseudo-instruction and keep the baseline body.
-    const actor_ret_ty = driveActorRetTy(pt.zcu, decode.task_ref) orelse return null;
+    const drive_status_ty = driveStatusTy(pt.zcu, decode.task_ref) orelse return null;
     const gpa = pt.zcu.gpa;
     var writer = LowerWriter{ .sema = sema };
     var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -3856,10 +3856,10 @@ fn emitDriveSequence(
     try emitDriveResumeStore(&writer, pt, &sequence, decode, state_ptr_inst);
     const operands = try emitDriveCalleeOperands(&writer, pt, &sequence, decode, state_ptr_inst);
     const drive_call_inst = try emitDriveCall(&writer, pt, &sequence, decode, operands);
-    // Dispatch on what the actor returned: a Sema native-if, where both arms branch to the block
+    // Dispatch on what the drive returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
-    const actor_yielded_ref = try enumFieldRef(pt, actor_ret_ty, z_actor_yielded);
-    const is_yielded_inst = try writer.appendCmpEq(drive_call_inst.toRef(), actor_yielded_ref);
+    const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_yielded);
+    const is_yielded_inst = try writer.appendCmpEq(drive_call_inst.toRef(), drive_yielded_ref);
     try sequence.append(gpa, is_yielded_inst);
     const outer_block_inst = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
@@ -3878,16 +3878,16 @@ fn emitDriveSequence(
     return sequence;
 }
 
-/// Actor return type a drive compares against, or null when this body cannot build a drive.
+/// DriveStatus return type a drive compares against, or null when this body cannot build a drive.
 ///
-/// `actorRetTyOf` owns the gate and its mutex; this route adds only the step name. The value is read
+/// `driveStatusTyOf` owns the gate and its mutex; this route adds only the step name. The value is read
 /// once and carried: the slot is per compilation and another function's lowering may set it, so a
-/// second read late in the build could name a different actor.
-fn driveActorRetTy(zcu: *Zcu, task_ref: Air.Inst.Ref) ?Type {
-    return actorRetTyOf(zcu) orelse {
-        // A drive only ever sees a task value after a spawn resolved its actor, and that rewrite
+/// second read late in the build could name a different zfn.
+fn driveStatusTy(zcu: *Zcu, task_ref: Air.Inst.Ref) ?Type {
+    return driveStatusTyOf(zcu) orelse {
+        // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite
         // sets the flow type first, so a miss would mean the front end changed that order.
-        log.debug("decline step=drive-no-actor-ret t={}", .{@intFromEnum(task_ref)});
+        log.debug("decline step=drive-status-missing t={}", .{@intFromEnum(task_ref)});
         return null;
     };
 }
@@ -3998,9 +3998,9 @@ test "the drive guard's safety decision follows the build mode" {
     try std.testing.expect(!Sema.wantSafetyByMode(.ReleaseSmall));
 }
 
-/// Move the task into `.resuming` and hand the resume argument to the actor.
+/// Move the task into `.resuming` and hand the resume argument to the lowered zfn.
 ///
-/// The tag is transient: the actor's return path rewrites it to `.yielded` or `.done` once the
+/// The tag is transient: the lowered zfn's return path rewrites it to `.yielded` or `.done` once the
 /// re-call returns. The argument goes into the state union's `.resuming` payload, and only when it
 /// occupies bytes: a zero-width `ResumeArg` (`void`, `struct {}`) has nothing to move.
 fn emitDriveResumeStore(
@@ -4032,7 +4032,7 @@ fn emitDriveResumeStore(
     try out.appendSlice(gpa, &.{ payload_ptr_inst, arg_store_inst });
 }
 
-/// What the drive call carries after the task handle: the frame the actor reads its parameters from
+/// What the drive call carries after the task handle: the frame the lowered zfn reads its parameters from
 /// and writes its locals into, and the slot it writes its result through (a typed null when the
 /// result type is `void`).
 const DriveCallOperands = struct {
@@ -4047,11 +4047,11 @@ const DriveCallOperands = struct {
 /// back would cost the same load but keep two definitions of the layout, and recomputing it from the
 /// frame type is impossible here: `@Task()` is one type per compilation
 /// (`std.ztask.Task(Context, Result, ResumeArg)` read from the root context), while a frame belongs
-/// to one actor instantiation, so the head cannot name the frame it was allocated with. The or-shape
+/// to one zfn instantiation, so the head cannot name the frame it was allocated with. The or-shape
 /// needs no wrapping arithmetic: `A >= 1`, so `A - 1` cannot underflow.
 ///
 /// The result slot takes the same shape as a spawn's: a `void` result passes a typed null, anything
-/// else the address of the state union's `.done` payload, wrapped in the same optional so the actor
+/// else the address of the state union's `.done` payload, wrapped in the same optional so the lowered zfn
 /// sees one parameter type on both roads.
 fn emitDriveCalleeOperands(
     writer: *LowerWriter,
@@ -4141,9 +4141,9 @@ fn emitDriveCalleeOperands(
     return .{ .frame = frame_erased_ptr_inst.toRef(), .result = result_ref };
 }
 
-/// Emit the drive call through the actor entry the spawn expansion stored in the head.
+/// Emit the drive call through the lowered zfn entry the spawn expansion stored in the head.
 ///
-/// The callee is a runtime value here, so the call carries only the ABI triple: an actor's leading
+/// The callee is a runtime value here, so the call carries only the ABI triple: a lowered zfn's leading
 /// user parameters live in the frame (the spawn and `zcall` first entries store them there), and the
 /// ABI narrowing dropped them from the prototype -- hence the erased entry type, which is not a
 /// `zfn` (no skipping, exactly three arguments).
@@ -4205,7 +4205,7 @@ fn sameBody(lhs: PseudoLoc, rhs: PseudoLoc) bool {
 }
 
 /// Which pseudo-instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
-/// layer), `.spawn` = z_spawn. zcall and z_yield are found by their own walks, not through this
+/// layer), `.spawn` = z_spawn. `z_yield` and `z_call` are found by their own walks, not through this
 /// enum.
 const PseudoKind = enum { drive, spawn };
 fn wantPseudoTag(pseudo_kind: PseudoKind, inst_tag: Air.Inst.Tag) bool {
@@ -4748,7 +4748,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     const outer_else_br_inst = try writer.appendBr(outer_block_inst, .void_value);
     // Endpoint gate: the two finales are mutually exclusive, and a finished result must not be
     // re-judged, so a cancel that arrives
-    // after the actor retired leaves the task exactly as it is -- no flag, no drive. A suspended
+    // after the task retired leaves the task exactly as it is -- no flag, no drive. A suspended
     // task is driver-visible, so that is the one arm that sets the flag and drives; the transient
     // states are unreachable from a driver (the drive is synchronous, see emitDriveSequence) and
     // fall through to the drive guard, which reports them as the misuse they are.
@@ -4929,7 +4929,7 @@ const SpawnSite = struct {
     /// `init` function to call (its receiver is the head's own ctx field).
     ctx_ref: Air.Inst.Ref,
     init_fn_ref: Air.Inst.Ref,
-    /// The inner `.call` (first actor drive, rewritten with its hidden slots) and the `zcall`
+    /// The inner `.call` (first drive, rewritten with its hidden slots) and the `zcall`
     /// wrapper (turned into an empty statement, the spawn value coming from the pseudo).
     inner_call_inst: Air.Inst.Index,
     zcall_inst: Air.Inst.Index,
@@ -4939,7 +4939,7 @@ const SpawnSite = struct {
     frame_size: u64,
     alloc_align: u64,
     /// Where the two chunks the pass builds go: the body that owns the pseudo-instruction, the position
-    /// after everything the prologue reads, and the position of the first actor call.
+    /// after everything the prologue reads, and the position of the first lowered zfn call.
     spawn_pseudo_loc: PseudoLoc,
     task_init_pos: usize,
     first_call_pos: usize,
@@ -5177,7 +5177,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     const ctx_size = try emitSpawnCtx(&writer, pt, &site, head.task, &task_init_insts);
     const frame = try emitSpawnFrame(&writer, pt, &site, head.task, &task_init_insts);
     // Prologue coverage: the head fields, the frame's program counter and every parameter slot are
-    // written here, before the first actor call, and nothing later adds those writes.
+    // written here, before the first lowered zfn call, and nothing later adds those writes.
     {
         var head_fields: [1 + z_task_seeded_head_fields.len]usize = undefined;
         var head_count: usize = 0;
@@ -5229,19 +5229,19 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         extra_items[backfill_payload + arg_ref_count - 1] = @intFromEnum(frame.erased_ptr.toRef());
         extra_items[backfill_payload + arg_ref_count] = @intFromEnum(result_ref);
     }
-    // First-call state branch, inserted after the inner call; the actor result is read in place.
+    // First-call state branch, inserted after the inner call; the drive result is read in place.
     // Sema native-if isomorphic: outer block + dual-arm br. Arms always end with br
     // (structural requirement: block arms must converge with a terminator, br carrying the block
     // result; writing the task value through `ret` is the counterexample).
-    const actor_ret_ty = blk: {
+    const drive_status_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        if (zcu.z_actor_ret_ty == .none) return spawnSkip("actor-ret-type-missing");
-        break :blk Type.fromInterned(zcu.z_actor_ret_ty);
+        if (zcu.z_drive_status_ty == .none) return spawnSkip("drive-status-type-missing");
+        break :blk Type.fromInterned(zcu.z_drive_status_ty);
     };
-    const actor_yielded_ref = try enumFieldRef(pt, actor_ret_ty, z_actor_yielded);
-    const actor_result_ref: Air.Inst.Ref = site.inner_call_inst.toRef();
-    const is_yielded_inst = try writer.appendCmpEq(actor_result_ref, actor_yielded_ref);
+    const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_yielded);
+    const drive_status_ref: Air.Inst.Ref = site.inner_call_inst.toRef();
+    const is_yielded_inst = try writer.appendCmpEq(drive_status_ref, drive_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_inst);
     const outer_block_inst = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = Air.internedToRef(.void_type),
@@ -5256,7 +5256,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         .ctx_ty = site.task_ty.fieldType(z_task_field_ctx, zcu),
         .checks_canceling = false,
     });
-    // splice + pseudo eliminated in place (unused zcall -> dbg no-op; z_spawn -> wrap payload
+    // splice + pseudo eliminated in place (unused z_call -> dbg no-op; z_spawn -> wrap payload
     // which is the task value). The owning body must be re-fetched: emit-time addExtra may
     // reallocate extra, so decode-time borrowed slices dangle; reading one after the append reads
     // freed memory and writes garbage bodies. The recorded positions are plain integers, immune to
@@ -5312,10 +5312,10 @@ const SpawnHead = struct {
 };
 
 /// Lay down one task head: the address the allocator returned, the fields that must hold before the
-/// actor runs, and the allocation shape `Task.free` reads back.
+/// lowered zfn runs, and the allocation shape `Task.free` reads back.
 ///
 /// Every field written here is read later by machinery this file does not own: the cancel flag, the
-/// state tag (`.spawning`), the actor entry the driver calls through, and the two 32-bit shape
+/// state tag (`.spawning`), the lowered zfn entry the driver calls through, and the two 32-bit shape
 /// fields -- the alignment for the drive layer's offset derivation and the size for `Task.free`,
 /// whose allocator takes a length so a task that outlived its spawn scope can still hand its bytes
 /// back. The ctx field is not here: it is built from a value or by a call, so it has a step of its
@@ -5353,9 +5353,9 @@ fn emitSpawnHead(
     const state_ptr_inst = try writer.appendFieldPtr(state_ptr_ty_ref, task_inst.toRef(), z_task_field_state);
     const spawning_state_inst = try writer.appendSetUnionTag(state_ptr_inst.toRef(), spawning_tag);
     try out.appendSlice(gpa, &.{ state_ptr_inst, spawning_state_inst });
-    // Drive entry: erase the actor address into the task head. The drive build (`@resume` and
+    // Drive entry: erase the lowered zfn address into the task head. The drive build (`@resume` and
     // `@cancel`) loads it and calls through it, so a driver needs no spawn chain in scope (a task's
-    // data pointer does not name its actor, and the same `@Task()` type is shared by every actor of
+    // data pointer does not name its zfn, and the same `@Task()` type is shared by every zfn of
     // the same signature). Type and field offset come from the task type itself, so the layout stays
     // defined in one place.
     const entry_ty = site.task_ty.fieldType(z_task_field_entry, zcu);
@@ -5398,7 +5398,7 @@ fn emitSpawnHead(
 /// Build the head's ctx field, the one head field with two shapes: Sema's default value stored into
 /// it, or the context type's `init` called on the field's own address -- the latter being the only
 /// way a value can come to hold that address (a self-referential node points at itself). The call
-/// runs here, after the allocation and before the first actor call, so the field is fully built
+/// runs here, after the allocation and before the first lowered zfn call, so the field is fully built
 /// before `@spawn` hands the task out. A zero-sized ctx has an address but no bytes: the field
 /// pointer and the `init` call are still emitted, while the default-value store is skipped because
 /// there is nothing to write.
@@ -5445,7 +5445,7 @@ fn emitSpawnCtx(
 }
 
 /// The frame address in the two shapes the prologue needs: `*Frame` for the field pointers and
-/// parameter stores, and a `*anyopaque`, which is the shape the actor's hidden frame parameter holds
+/// parameter stores, and a `*anyopaque`, which is the shape the lowered zfn's hidden frame parameter holds
 /// and the one the inner call is backfilled with.
 const SpawnFrame = struct {
     typed_ptr: Air.Inst.Index,
@@ -5772,7 +5772,7 @@ const LowerWriter = struct {
     // z-dialect: entry dispatch. The pc holds a dense index over the continuation table, so the
     // dispatch is a switch whose cases are consecutive constants, each one jumping to its
     // continuation. Nothing here takes a block address or an indirect branch, which is what keeps
-    // an actor inlinable: LLVM counts both as never-inline patterns. Iron rule: every
+    // a lowered zfn inlinable: LLVM counts both as never-inline patterns. Iron rule: every
     // statically-known target takes z_br / z_cond_br; the switch is the only dynamic form.
     fn appendZSwitchBr(
         writer: *LowerWriter,
@@ -5906,7 +5906,7 @@ const TryLowered = struct {
 const FlatPlan = struct {
     body_label: std.ArrayListUnmanaged(u32) = .empty,
     cont_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    /// Suspend sites (z_yield and zcall) in the deterministic scan order `planBuild` uses: body
+    /// Suspend sites (`z_yield` and `z_call`) in the deterministic scan order `planBuild` uses: body
     /// 0's whole member list, then each tabled body's members in id order. That is not emission
     /// order -- a member following a container is laid down after that container's body yet is
     /// scanned before it -- and nothing here needs it to be: the rank is a dense name, and the pc
@@ -6323,7 +6323,7 @@ fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, step: []const u8) void {
 
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
 /// try as a payload value plus an error road that always returns; the backend would lay that
-/// road down itself, with a plain AIR `ret` the actor ABI has to rewrite, so the flat path takes
+/// road down itself, with a plain AIR `ret` the zfn ABI has to rewrite, so the flat path takes
 /// the instruction apart instead. Each consumer is re-pointed at the payload read, which makes
 /// the value an ordinary register value the cross-suspend analysis can carry. The instruction
 /// itself keeps its shape, so the survey still finds the error path it owns, and the emitter
@@ -7212,8 +7212,8 @@ comptime {
 /// by the container-family criteria instead.
 ///
 /// No z tag is exempt by authorship. What the audit can actually see of them is decided by where
-/// it runs (end of `emitBody`): the pseudo-instructions that expand -- `zcall`, `z_spawn`,
-/// `z_resume`, `z_cancel` -- are already gone, so the residue class is what gets rendered. Of
+/// it runs (end of `emitBody`): the pseudo-instructions that expand -- `z_yield`, `z_call`,
+/// `z_spawn`, `z_resume`, `z_cancel` -- are already gone, so the residue class is what gets rendered. Of
 /// those, `z_cond_br` holds a value operand and is covered (`check-operand-audit.py` pins the
 /// renderings so a future skip cannot quietly take it back), `z_yield` prints `@void_value` (its
 /// only operand is the void the suspension yields), and the label class is in the skip set above.
@@ -7678,9 +7678,9 @@ const Emitter = struct {
     child_slot_ty: ?Type,
     task_arg_ref: Air.Inst.Ref,
     child_slot: u32,
-    /// Terminal label for a completed actor body (`ActorRet.done`).
+    /// Terminal label for a completed lowered body (`DriveStatus.done`).
     done_label: u32,
-    /// Terminal label for a suspended actor body (`ActorRet.yielded`). Named after the variant
+    /// Terminal label for a suspended lowered body (`DriveStatus.yielded`). Named after the variant
     /// rather than an exit, because the same word has to fit both terminal labels.
     yield_label: u32,
     /// Label cursor for the continuation that follows a suspend point inside its own body; these
@@ -7864,7 +7864,7 @@ const Emitter = struct {
         );
         const yield_ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
         // The resuming payload is the state union's resuming variant; the head check that every
-        // actor body runs proves the constant still names it.
+        // lowered body runs proves the constant still names it.
         const payload_ptr = try self.writer.appendFieldPtr(yield_ptr_ty_ref, state_ptr_inst.toRef(), z_state_resuming);
         const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
         const slot_ptr = try self.writer.appendFieldPtr(
@@ -7880,7 +7880,7 @@ const Emitter = struct {
     }
 
     /// Cut one call site: first entry zeroes the child's pc slot and writes the parameters, the
-    /// continuation label is the dynamic resume target, and the call either parks the actor
+    /// continuation label is the dynamic resume target, and the call either suspends the task
     /// (yielded) or falls into the done tail. The child writes the shared result location, so
     /// the pseudo needs no load on this side.
     /// The pc value a resume records: the continuation's rank, one past the entry, which is the
@@ -8000,7 +8000,7 @@ const Emitter = struct {
         if (result_any) |any| try self.body.append(self.gpa, any);
         if (result_opt) |opt| try self.body.append(self.gpa, opt);
         try self.body.appendSlice(self.gpa, &.{ call, cmp, pc_ptr_inst, pc_store });
-        // The call either parked the actor or fell through with the child done; both roads end
+        // The call either suspended the task or fell through with the child done; both roads end
         // at the continuation, where the values a later segment reads are read where they are
         // used. The done road passes the cancel guard first.
         const guard_label = self.next_label;
@@ -8234,7 +8234,7 @@ const Emitter = struct {
                 .z_call => {
                     if (!try self.emitCallArm(inst)) return false;
                 },
-                // A yield parks the actor at the static exit tail after recording the
+                // A yield suspends the task at the static exit tail after recording the
                 // continuation; the driver re-enters it through the pc dispatch.
                 .z_yield => {
                     if (!try self.emitYieldArm(inst)) return false;
@@ -8405,7 +8405,7 @@ const Emitter = struct {
         return true;
     }
 
-    /// Park the actor for a `yield`, recording the continuation the driver re-enters through.
+    /// Suspend the task for a `yield`, recording the continuation the driver re-enters through.
     fn emitYieldArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
         const continuation_label = self.plan.cont_label.get(inst) orelse {
             self.declineStep("body-walk-yield-cont");
@@ -9367,7 +9367,7 @@ fn buildPlan(
 /// that same set in order over a frame that is not rebuilt, so an equal list means the carried
 /// numbers are what a rebuild would have produced. The slot's *size* comes from the definition's
 /// type, which the comparison does not read; that is safe because the expansion preserves the type
-/// of every instruction it rewrites (`z_spawn` keeps its `Eu`, `zcall` becomes a tag that carries
+/// of every instruction it rewrites (`z_spawn` keeps its `Eu`, `z_call` becomes a tag that carries
 /// no value) and appends nothing a spill set can contain.
 const FrameSignature = struct {
     inst_count: u32,
@@ -9628,12 +9628,12 @@ const PlanTables = struct {
         // layout: without the registry entry there is no field to read, and an unguarded call site
         // would run the caller's effectful tail after a cancel request.
         self.task_ty = taskTypeOfZFn(zcu, func_index);
-        // The actor bodies below read the task head directly (cancel flag, state union, frame
-        // offset). A root actor reaches no spawn site that would have proved the head against the
-        // layout constants, so every actor body is proved at the one entrance the flat emitter has:
+        // The lowered bodies below read the task head directly (cancel flag, state union, frame
+        // offset). A root zfn reaches no spawn site that would have proved the head against the
+        // layout constants, so every lowered body is proved at the one entrance the flat emitter has:
         // the resolve call is the check, and it panics on a head that drifted.
         if (self.task_ty) |task_ty| {
-            // Field names and types are read here, and a root actor never passes a spawn site, so the
+            // Field names and types are read here, and a root zfn never passes a spawn site, so the
             // declaration is resolved before it is inspected.
             try task_ty.resolveFields(pt);
             _ = try TaskHead.resolve(pt, task_ty);
@@ -10525,7 +10525,7 @@ const BodyPrologue = struct {
     }
 };
 
-/// A zfn body's parameters in the order the actor ABI lays them down: the user's own first, then
+/// A zfn body's parameters in the order the zfn ABI lays them down: the user's own first, then
 /// the three hidden ones (the task pointer, the frame pointer and the result pointer).
 const BodyParams = struct {
     user_args: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -10540,7 +10540,7 @@ const BodyParams = struct {
 
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
 /// three hidden parameters cannot be lowered: the ABI always passes them, so the count is a
-/// structural precondition of the actor calling convention rather than a shape to support.
+/// structural precondition of the zfn calling convention rather than a shape to support.
 fn splitBodyParams(
     sema: *const Sema,
     main: []const Air.Inst.Index,
@@ -10650,8 +10650,8 @@ fn emitPlan(
     if (!try buildPlan(&run, null)) return false;
 
     // ---- Scope gate (no appends before this point) ----
-    const actor_ret_ty = actorRetTyOf(zcu) orelse {
-        log.debug("decline step=no-actor", .{});
+    const drive_status_ty = driveStatusTyOf(zcu) orelse {
+        log.debug("decline step=drive-status-missing", .{});
         return false;
     };
     const owner_nav = zcu.funcInfo(func_index).owner_nav;
@@ -10684,7 +10684,7 @@ fn emitPlan(
     }
     var params = (try splitBodyParams(sema, main, gpa)) orelse return false;
     defer params.deinit(gpa);
-    // `@task()` reads the body's own task pointer, which the actor ABI already passes as a hidden
+    // `@task()` reads the body's own task pointer, which the zfn ABI already passes as a hidden
     // parameter: rewrite the pseudo into the bitcast that names it, the same rewrite the leaf makes,
     // so the walk lays it down as an ordinary value and the cross-suspend analysis sees a value
     // rather than a pseudo.
@@ -10727,7 +10727,7 @@ fn emitPlan(
     try collectBodyTagged(sema, &run.survey, .loop_switch_br, &loop_switch_insts, gpa);
 
     // ---- Mutation point ----
-    const base_refs = try BaseRefs.derive(pt, actor_ret_ty, run.plan.pc_ty);
+    const base_refs = try BaseRefs.derive(pt, drive_status_ty, run.plan.pc_ty);
     // The emitter's own appends start here, not the first mutation of the AIR: the try stand-ins
     // above already grew it, and `@task` was rewritten in place before that. What this half reads it
     // reads by index -- the copied body list and fresh views -- and the writer's appends below are

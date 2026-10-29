@@ -1,5 +1,5 @@
 // Cancellation driven from another function: the task pointer arrives as a parameter, so
-// the driver resolves the actor from the task value alone (the entry the spawn stored) and
+// the driver resolves the lowered zfn from the task value alone (the entry the spawn stored) and
 // never needs the spawn chain in scope.
 const std = @import("std");
 pub const ZTaskContext = struct {

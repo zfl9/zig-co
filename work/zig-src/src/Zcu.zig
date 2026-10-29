@@ -200,7 +200,7 @@ analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// Guarded by comp.mutex.
 z_frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-dialect: zfn user return types (key=func_index; key=owner_nav stores template level).
-/// ActorRet is the ABI return; user returns travel the result pointer/state.done - the
+/// DriveStatus is the ABI return; user returns travel the result pointer/state.done - the
 /// side table records UserRet. Guard: comp.mutex, uncontended today (analysis runs every job as
 /// `PerThread.Id.main`); the lock stays for a future parallel queue.
 zfn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
@@ -213,8 +213,8 @@ zfn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index
 /// comp.mutex (the emitter reads it after the body's analysis; uncontended today, see
 /// `zfn_user_ret_types`).
 z_drain_ranges: std.AutoArrayHashMapUnmanaged(ZDrainKey, ZDrainRange) = .empty,
-/// z-dialect: the `std.ztask.ActorRet` type (lazily evaluated once, shared by all z_fns).
-z_actor_ret_ty: InternPool.Index = .none,
+/// z-dialect: the `std.ztask.DriveStatus` type (lazily evaluated once, shared by all z_fns).
+z_drive_status_ty: InternPool.Index = .none,
 /// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
 /// consults it when it refuses a user store to a head field the pass owns. Publication story and the
 /// lock question: see `z_ctx_validated` below.
@@ -222,7 +222,7 @@ z_task_ty: InternPool.Index = .none,
 /// z-dialect: the context type whose `init` and `on_finish` signatures Sema has validated
 /// (`.void_type` when the root declares no `ZTaskContext`). One context governs a compilation
 /// (`getZTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
-/// asserts it before filling in the actor ABI, turning "Sema already checked" into a checked fact
+/// asserts it before filling in the zfn ABI, turning "Sema already checked" into a checked fact
 /// rather than a comment. Written on the sites that create or drive a task and read by the pass on
 /// the same thread, so it takes no lock; analysis runs every job as `PerThread.Id.main`
 /// (`Compilation.zig`), so no reader runs anywhere else. A parallel analysis queue would have to

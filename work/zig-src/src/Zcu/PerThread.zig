@@ -2836,7 +2836,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     const fn_ty = Type.fromInterned(func.ty);
     const fn_ty_info = zcu.typeToFunc(fn_ty).?;
 
-    // z-dialect: sema.fn_ret_ty for a zfn must be the user return R (the FuncType return is already ActorRet;
+    // z-dialect: sema.fn_ret_ty for a zfn must be the user return R (the FuncType return is already DriveStatus;
     // body-time return/try are checked against R). R is registered in zfn_user_ret_types
     // (key = func_index or owner_nav; a generic instance registers its own concrete R at
     // instantiation, concrete-R templates additionally cover instances via owner_nav).
@@ -2845,7 +2845,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
             // Reaching here is an internal bug, not a user error: funcCommon registers every
             // non-poison zfn return under the func key (which body analysis looks up), and a
             // poison (not yet instantiated) declaration never reaches body analysis. Returning
-            // fn_ty_info.return_type (ActorRet) instead would silently run body-time return/try
+            // fn_ty_info.return_type (DriveStatus) instead would silently run body-time return/try
             // checks against the wrong type, so fail loud rather than degrade the type check.
             std.debug.panic("z-dialect: user return type of zfn not registered (func {})", .{func_index});
         break :blk .fromInterned(ip_ret);

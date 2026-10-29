@@ -1,14 +1,14 @@
-// Task pool inside an actor: the actor parks once, then spawns a leaf per loop iteration,
+// Task pool inside a zfn: the zfn parks once, then spawns a leaf per loop iteration,
 // drives each one with @resume and aggregates the results. Assertion: (1+2+3+4)*10 = 100.
 //
 // Shape note (2026-09-17 correction, spec docs/z-spec.md): @spawn/@resume/@cancel are ordinary
 // primitives that may appear in any function (a plain fn may spawn and drive; the file's own main
 // does), while a zfn is *defined* by containing @yield or zcall -- the table at the primitives
 // section lists them as "anywhere" but @yield as leaf-only and @task as zfn-only. A spawn target
-// must be a zfn, so an actor cannot exist without a suspension primitive of its own: this one
-// carries a single @yield, which is what makes it a leaf actor. The pool-and-drive loop after that
-// park is the interesting half -- an actor that both suspends itself and drives children -- and it
-// is the shape whose routing was missing before the actor road landed.
+// must be a zfn, so a zfn cannot exist without a suspension primitive of its own: this one
+// carries a single @yield, which is what makes it a leaf zfn. The pool-and-drive loop after that
+// park is the interesting half -- a zfn that both suspends itself and drives children -- and it
+// is the shape whose routing was missing before the lowered zfn route landed.
 
 const std = @import("std");
 

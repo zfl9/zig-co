@@ -1,7 +1,7 @@
 // A `@resume` whose AIR instruction lands directly in a catch body. `catch` lowers as an `is_err`
 // cond whose arms hold the handler, so this exercises a cond arm -- the container the drive search
 // does reach -- and it is the positive contrast to the switch-arm pair: the container shape is not
-// the mechanism, the switch arm is. Exactly two resumes must reach the actor (the second catch body
+// the mechanism, the switch arm is. Exactly two resumes must reach the lowered zfn (the second catch body
 // must not run, because `boom(false)` does not fail), so the completion assert fails if either side
 // is wrong.
 const std = @import("std");

@@ -72,7 +72,7 @@ pub fn main() !void {
     // once (@cancel = canceling + resume), so the timeout decision at the end of round 2
     // advances the cancelled tasks one extra step. io(6) needs 7 drives (spawn = first,
     // r1..r5 = five more, cancel = seventh); its last drive falls in round 5, where the
-    // actor returns with canceling set -> state .canceled. t0 is the only natural finisher.
+    // the lowered zfn returns with canceling set -> state .canceled. t0 is the only natural finisher.
     if (round != 5) return error.RoundsWant5;
     if (g_done != 1) return error.DoneWant1;
 }

@@ -1,5 +1,5 @@
 // error: function is a zfn; call it with 'zcall'
-// @call(.auto, zfn, ...) calls a zfn directly. A zfn lowers to an actor signature with
+// @call(.auto, zfn, ...) calls a zfn directly. A zfn lowers to the zfn ABI with
 // three trailing hidden parameters (task, frame, result; appended unnamed at the tail by
 // AstGen, z_hidden_param_count = 3, typed *anyopaque/*anyopaque/?*anyopaque in ZIR and filled
 // by position in Sema/the pass). The call ban is arity-independent and runs ahead of the arity

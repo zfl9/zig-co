@@ -5,8 +5,8 @@
 // Run: ./work/tools/run-coroutine-cost-probes.sh head-layout-proposal
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §10.2.
 const std = @import("std");
-const ActorRet = enum { yielded, done };
-const Entry = *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet;
+const DriveStatus = enum { yielded, done };
+const Entry = *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus;
 
 fn Heads(comptime R: type, comptime RA: type) type {
     return struct {

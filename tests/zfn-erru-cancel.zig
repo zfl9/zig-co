@@ -1,6 +1,6 @@
-// Combined: error union plus @cancel. The actor observes `canceling` and returns
+// Combined: error union plus @cancel. The zfn observes `canceling` and returns
 // error.Canceled, but the terminal state belongs to the cancel: z-spec.md makes .canceled
-// and .done mutually exclusive, so the task ends `.canceled` and the actor's error return is
+// and .done mutually exclusive, so the task ends `.canceled` and the zfn's error return is
 // not delivered. Asserting on `.done` here read an inactive union field (undefined 0xAA in
 // Debug, incidentally satisfying the check in ReleaseFast), hence the state assertion below.
 const std = @import("std");

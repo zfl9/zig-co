@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-// The same pruned declaration, spawned from a body the actor route claims and then really driven.
+// The same pruned declaration, spawned from a body the lowered zfn route claims and then really driven.
 // The spawn expansion has to resolve the child's frame type -- the step that used to fail with
 // "the child registered no frame type" -- and the child's result travels back through the parent's
 // drive loop, so the child body is observed to have run rather than merely to have been accepted.

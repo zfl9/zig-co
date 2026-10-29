@@ -1,5 +1,5 @@
 // hello_z: an end-to-end example of the z family primitives
-//   zfn    = suspending function (actor-ized, zero dynamic allocation)
+//   zfn    = suspending function (lowered form, zero dynamic allocation)
 //   z_yield = suspend point (first stage: only at function-body top level, not inside loops or branches)
 //   zcall = nested call (the child frame sits in the parent frame's children slots; cascading
 //   suspend/resume)

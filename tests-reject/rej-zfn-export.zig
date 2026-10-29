@@ -1,5 +1,5 @@
 // error: zfn cannot be exported
-// The pass owns the actor ABI, so `export` conflicts with it exactly like `inline`: an actor is
+// The pass owns the zfn ABI, so `export` conflicts with it exactly like `inline`: a zfn is
 // only entered through the task entry pointer, never through its symbol name. `extern` is not
 // banned here because it cannot carry a body.
 const std = @import("std");

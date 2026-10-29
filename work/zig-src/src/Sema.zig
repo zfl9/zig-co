@@ -3624,7 +3624,7 @@ fn zirRef(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Ins
 
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_tok;
     const operand = try sema.resolveInst(inst_data.operand);
-    // z-dialect: zfn has no function-pointer semantics (actors must go through
+    // z-dialect: a zfn has no function-pointer semantics (it must go through
     // zcall/pass expansion); explicit addressing banned.
     const operand_ty = sema.typeOf(operand);
     if (operand_ty.zigTypeTag(sema.pt.zcu) == .@"fn" and operand_ty.isZFn(sema.pt.zcu)) {
@@ -6932,9 +6932,9 @@ const ZTaskInfo = struct {
     init_param_tys: []const Type,
 };
 
-/// z-dialect: resolve the `std.ztask.ActorRet` type (lazily cached in `Zcu.z_actor_ret_ty`,
+/// z-dialect: resolve the `std.ztask.DriveStatus` type (lazily cached in `Zcu.z_drive_status_ty`,
 /// guarded by comp.mutex). Called by funcCommon (rewriting zfn declared return types).
-pub fn getZActorRetTy(
+pub fn getZDriveStatusTy(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
@@ -6945,11 +6945,11 @@ pub fn getZActorRetTy(
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        if (zcu.z_actor_ret_ty != .none) return .fromInterned(zcu.z_actor_ret_ty);
+        if (zcu.z_drive_status_ty != .none) return .fromInterned(zcu.z_drive_status_ty);
     }
     const file_scope = block.getFileScope(zcu);
     const str_ztask = try ip.getOrPutString(sema.gpa, pt.tid, "ztask", .no_embedded_nulls);
-    const str_actor_ret = try ip.getOrPutString(sema.gpa, pt.tid, "ActorRet", .no_embedded_nulls);
+    const str_drive_status = try ip.getOrPutString(sema.gpa, pt.tid, "DriveStatus", .no_embedded_nulls);
     const std_file = (pt.doImport(file_scope, "std") catch {
         return sema.fail(block, src, "z feature requires the standard library", .{});
     }).file;
@@ -6958,26 +6958,26 @@ pub fn getZActorRetTy(
     const ztask_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_ztask)) orelse
         return sema.fail(block, src, "std.ztask not found", .{});
     const ztask_ns_ty = try sema.analyzeAsType(block, src, ztask_ref);
-    const actor_ref = (try sema.namespaceLookupVal(block, src, ztask_ns_ty.getNamespaceIndex(zcu), str_actor_ret)) orelse
-        return sema.fail(block, src, "std.ztask.ActorRet not found", .{});
-    const actor_ty = try sema.analyzeAsType(block, src, actor_ref);
-    // The pass addresses the two actor returns by variant index (`z_actor_yielded` = 0,
-    // `z_actor_done` = 1), so the declaration order belongs to the ABI contract. Proving it here,
+    const drive_status_ref = (try sema.namespaceLookupVal(block, src, ztask_ns_ty.getNamespaceIndex(zcu), str_drive_status)) orelse
+        return sema.fail(block, src, "std.ztask.DriveStatus not found", .{});
+    const drive_status_ty = try sema.analyzeAsType(block, src, drive_status_ref);
+    // The pass addresses the two drive statuses by variant index (`z_drive_status_yielded` = 0,
+    // `z_drive_status_done` = 1), so the declaration order belongs to the ABI contract. Proving it here,
     // where the type is resolved by name, keeps a reorder in std.ztask from silently swapping the
     // two returns; the state union gets the same treatment in `TaskHead.resolve`.
-    if (actor_ty.zigTypeTag(zcu) != .@"enum")
-        return sema.fail(block, src, "std.ztask.ActorRet must be an enum declaring (yielded, done)", .{});
-    const actor_enum = ip.loadEnumType(actor_ty.toIntern());
-    if (actor_enum.names.len != 2 or
-        !std.mem.eql(u8, actor_enum.names.get(ip)[0].toSlice(ip), "yielded") or
-        !std.mem.eql(u8, actor_enum.names.get(ip)[1].toSlice(ip), "done"))
+    if (drive_status_ty.zigTypeTag(zcu) != .@"enum")
+        return sema.fail(block, src, "std.ztask.DriveStatus must be an enum declaring (yielded, done)", .{});
+    const drive_status_enum = ip.loadEnumType(drive_status_ty.toIntern());
+    if (drive_status_enum.names.len != 2 or
+        !std.mem.eql(u8, drive_status_enum.names.get(ip)[0].toSlice(ip), "yielded") or
+        !std.mem.eql(u8, drive_status_enum.names.get(ip)[1].toSlice(ip), "done"))
     {
-        return sema.fail(block, src, "std.ztask.ActorRet variants must be (yielded, done) in that order: the pass encodes yielded as 0 and done as 1", .{});
+        return sema.fail(block, src, "std.ztask.DriveStatus variants must be (yielded, done) in that order: the pass encodes yielded as 0 and done as 1", .{});
     }
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (zcu.z_actor_ret_ty == .none) zcu.z_actor_ret_ty = actor_ty.toIntern();
-    return actor_ty;
+    if (zcu.z_drive_status_ty == .none) zcu.z_drive_status_ty = drive_status_ty.toIntern();
+    return drive_status_ty;
 }
 
 /// z-dialect: evaluate the return type of a generic zfn instantiation with the call's
@@ -7287,8 +7287,8 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
 
 /// z-dialect: refuse a `zfn` where the task context requires a hook. A hook is called directly by
 /// the spawn site (`init`) or by the pass (`on_finish`), with the declared parameters and nothing
-/// else, while a `zfn`'s machine signature appends the three hidden actor parameters and returns
-/// ActorRet -- so a `zfn` hook cannot be called at all. Reported at the hook's own declaration:
+/// else, while a `zfn`'s machine signature appends the three hidden zfn parameters and returns
+/// DriveStatus -- so a `zfn` hook cannot be called at all. Reported at the hook's own declaration:
 /// the mistake is the `zfn` keyword there, while the validation that finds it runs wherever a task
 /// is created.
 fn failZHookIsZFn(
@@ -7359,7 +7359,7 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
                 return sema.fail(block, src, "ZTaskContext.init must be a function", .{});
             }
             const init_fn_info = zcu.typeToFunc(init_decl_ty).?;
-            // Checked before the arity checks below: they count the hidden actor parameters a
+            // Checked before the arity checks below: they count the hidden zfn parameters a
             // `zfn` carries, so a `zfn` hook would be reported as a stray-argument mismatch.
             if (init_fn_info.is_zfn) return failZHookIsZFn(sema, block, init_nav, "init");
             const init_params = init_fn_info.param_types.get(ip);
@@ -7474,7 +7474,7 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
         }
     }
     // Both hooks are now checked against the one context type this compilation has, so publish it:
-    // the pass fills in the actor ABI from the same type and asserts this slot before trusting the
+    // the pass fills in the zfn ABI from the same type and asserts this slot before trusting the
     // signatures it does not re-read (`resolveTerminalHook`, the spawn head's ctx field). This runs on
     // every call, not once, because the hook checks above re-run with it. Same publication story as
     // `z_task_ty`: no lock, since the value is the root declarations' function (every writer stores
@@ -7517,7 +7517,7 @@ fn zTaskReservedFieldName(ip: *const InternPool, task_ty: InternPool.Index, fiel
 }
 
 /// Refuse a user store into a head field the pass owns. Reads of every head field stay legal -- sensing
-/// `@task().canceling` and reading `state` are how an actor cooperates with the drive layer -- so the
+/// `@task().canceling` and reading `state` are how a zfn cooperates with the drive layer -- so the
 /// guard sits on the store, not on the field address, and it works from the pointer chain the frontend
 /// built: a whole-head assignment (`task.* = other`) rewrites every reserved field at once and is
 /// refused outright, while a field store is refused once the chain reaches a task head, which also
@@ -7666,8 +7666,8 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     return .void_value;
 }
 
-/// z-dialect: `@task()` -> z_task pseudo-instruction (type *@Task(); the pass maps to the actor task
-/// param).
+/// z-dialect: `@task()` -> z_task pseudo-instruction (type *@Task(); the pass maps to the zfn task
+/// parameter).
 fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
@@ -7837,8 +7837,8 @@ fn zCallReaches(zcu: *const Zcu, gpa: Allocator, from: InternPool.Index, target:
 }
 
 /// z-dialect: the shared body of a `zcall` site, for both callee forms. The caller has resolved the
-/// callee to a zfn and described its arguments; this records the call edge, emits the inner actor
-/// call, cuts it out of the block flow, and leaves the outer pseudo-instruction as the user-visible value.
+/// callee to a zfn and described its arguments; this records the call edge, emits the inner zcall,
+/// cuts it out of the block flow, and leaves the outer pseudo-instruction as the user-visible value.
 const ZCallSite = struct {
     block: *Block,
     inst: Zir.Inst.Index,
@@ -7881,14 +7881,14 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // not have shrunk below our entry point; the cut below drops only our own appended suffix.
     // (If upstream ever reuses or backfills here, this fires instead of silently miscutting.)
     assert(block.instructions.items.len >= call_start);
-    // UserRet (FuncType already rewritten to ActorRet). Resolved from the
+    // UserRet (FuncType already rewritten to DriveStatus). Resolved from the
     // analyzed inner call so generic instances hit their own registration (the
     // template ref would miss for poisoned-UserRet shapes); UserRet feeds the pseudo below.
     const user_ret_ty = try sema.zUserRetTyOfInnerCall(block, site.callee_src, inner_call, func);
 
     const inner_idx = inner_call.toIndexAllowNone() orelse
         return sema.fail(block, site.call_src, "zcall inner call must be an instruction", .{});
-    // Cut the inner actor call out of the block flow; users see only the outer pseudo.
+    // Cut the inner .call out of the block flow; users see only the outer pseudo.
     // The argument-evaluation prefix [call_start, inner_pos) STAYS in the flow: the z-dialect
     // re-emits the call site and needs the sources of computed arguments (constants and .arg
     // params carry none). The cut is by list POSITION, not by AIR index: dropped instructions
@@ -7981,7 +7981,7 @@ fn zirZFieldCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!
         return sema.fail(block, callee_src, "zcall callee must be a zfn", .{});
     }
 
-    // Inner actor call: same framing as zirZCall (ensure_result_used=false, the inner result is
+    // Inner zcall: same framing as zirZCall (ensure_result_used=false, the inner result is
     // cut off and the outer pseudo bears the user-level checks).
     var input_is_error = false;
     const args_info: CallArgsInfo = .{ .zir_call = .{
@@ -8048,10 +8048,10 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     if (!func_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "zcall callee must be a zfn", .{});
     }
-    // Inner actor call: ordinary call semantics (operation=.z_call exempts the zfn
-    // rejection), returning ActorRet. ensure_result_used=false: the inner result is cut
+    // Inner zcall: ordinary call semantics (operation=.z_call exempts the zfn
+    // rejection), returning DriveStatus. ensure_result_used=false: the inner result is cut
     // off; user-level discard checks are borne by the outer pseudo (the pseudo's UserRet
-    // type); ActorRet is an ABI value, never report "ignored" to users.
+    // type); DriveStatus is an ABI value, never report "ignored" to users.
     var input_is_error = false;
     const args_info: CallArgsInfo = .{ .zir_call = .{
         .bound_arg = .none,
@@ -8245,9 +8245,9 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Error-trace save point: before inner arg evaluation (same as ordinary call
     // post-handling semantics; ok-relative: the save must sit past the OOM fork).
     const block_index: Air.Inst.Index = @enumFromInt(ok_sub.instructions.items.len);
-    // Inner first call: ordinary call semantics (actor ABI). operation=.z_call exempts
+    // Inner first call: ordinary call semantics (zfn ABI). operation=.z_call exempts
     // the zfn rejection (the emit layer always emits .call). UserRet looked up via
-    // zUserRetTyOfCallee (FuncType already ActorRet).
+    // zUserRetTyOfCallee (FuncType already DriveStatus).
     const inner = try sema.analyzeCall(&ok_sub, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
         .src = src,
         .args = spread,
@@ -8255,7 +8255,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
     // pseudo-instruction: UserRet type; the pass uses it for Result checks and result
     // slots; the trailing word holds the inner `.call`'s instruction Index (callee + args
-    // all live on inner). Inner actor calls are .call; pseudo-instructions are the zcall
+    // all live on inner). Inner zcall sites use .call; pseudo-instructions are the zcall
     // primitive (LLVM todo backstop).
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
     const zcall_payload = sema.addExtraAssumeCapacity(Air.Call{
@@ -8486,7 +8486,7 @@ const CallOperation = enum {
     /// becomes the pseudo-instruction (pass expansion).
     z_call,
 };
-/// z-dialect: zfn trailing hidden actor param count (task/frame/result). Defined once by the
+/// z-dialect: trailing hidden zfn parameter count (task/frame/result). Defined once by the
 /// producer (AstGen); reading it here keeps the compiler's copies from drifting apart.
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
@@ -8521,7 +8521,7 @@ const CallArgsInfo = union(enum) {
         call_node_offset: std.zig.Ast.Node.Offset,
         /// The number of arguments to this call, not including `bound_arg`.
         num_args: u32,
-        /// z-dialect: trailing hidden actor param count (task/frame/result), always 0 or 3.
+        /// z-dialect: trailing hidden zfn parameter count (task/frame/result), always 0 or 3.
         /// Indices past `num_args` get typed undef filled by analyzeArg; the pass
         /// backfills.
         trailing_undefs: u8 = 0,
@@ -8692,7 +8692,7 @@ fn analyzeCall(
     } else func_src;
 
     const func_ty_info = zcu.typeToFunc(func_ty).?;
-    // z-dialect: zfn bans ordinary calls (actor ABI inconsistent with ordinary calls;
+    // z-dialect: zfn bans ordinary calls (zfn ABI inconsistent with ordinary calls;
     // must `zcall`). Generic zfn declared types already carry the bit, instantiation
     // passes through (see InternPool.getFuncInstance).
     if (operation != .z_call and func_ty.isZFn(zcu)) {
@@ -8914,7 +8914,7 @@ fn analyzeCall(
     const resolved_ret_ty: Type = ret_ty: {
         if (!func_ty_info.is_generic) break :ret_ty .fromInterned(func_ty_info.return_type);
 
-        // A zfn template returns ActorRet (machine), never a user error union.
+        // A zfn template returns DriveStatus (machine), never a user error union.
         const unwrap_user_eu = fn_zir_info.inferred_error_set and !func_ty_info.is_zfn;
         const maybe_poison_bare = if (unwrap_user_eu) maybe_poison: {
             break :maybe_poison ip.errorUnionPayload(func_ty_info.return_type);
@@ -9048,7 +9048,7 @@ fn analyzeCall(
                 }
             }
 
-            // A zfn call returns ActorRet (machine): the instance below carries the
+            // A zfn call returns DriveStatus (machine): the instance below carries the
             // machine return exactly like an explicit generic; the user payload
             // instantiates the shadow at registration, never this bare return.
             const bare_ret_ty = if (fn_zir_info.inferred_error_set and !func_ty_info.is_zfn) t: {
@@ -9061,7 +9061,7 @@ fn analyzeCall(
                 .noalias_bits = noalias_bits,
                 .bare_return_type = bare_ret_ty.toIntern(),
                 .is_noinline = func_ty_info.is_noinline,
-                // The runtime instance is always machine-typed (ActorRet, exactly
+                // The runtime instance is always machine-typed (DriveStatus, exactly
                 // like an explicit generic); inferred sets live on shadows, never here.
                 .inferred_error_set = fn_zir_info.inferred_error_set and !func_ty_info.is_zfn,
                 .generic_owner = func_val.?.toIntern(),
@@ -9071,12 +9071,12 @@ fn analyzeCall(
             // template declaration skips registration while UserRet is poison (correct: UserRet
             // unknowable there), and instantiation is the only moment UserRet becomes
             // concrete; without this write the body/call-site/pass lookups all miss
-            // and fall back to ActorRet. Detection is free (generic zfn declared
+            // and fall back to DriveStatus. Detection is free (generic zfn declared
             // types carry the zfn bit). Instance key only: distinct instances have
             // distinct UserRet, so the template nav must stay empty.
             if (func_ty.isZFn(zcu)) {
                 // An inferred UserRet wraps a shadow instance's fresh set. The runtime
-                // instance above stays ActorRet (call/body/ABI all machine); the
+                // instance above stays DriveStatus (call/body/ABI all machine); the
                 // shadow (same instantiation, user payload under inferred set) is
                 // never called or referenced and exists only to own the set through
                 // upstream's native resolution. Without it the instance EU would leak
@@ -9162,7 +9162,7 @@ fn analyzeCall(
             .compile_time,
             => unreachable,
         };
-        // z-dialect: inner actor calls inside zfn always emit ordinary .call (outer UserRet-type
+        // z-dialect: inner zcall sites inside zfn always emit ordinary .call (outer UserRet-type
         // pseudos wrapped by zirZCall/zirZSpawn per user return; operation only controls
         // the zfn rejection exemption).
         const call_tag: Air.Inst.Tag = call_tag_by_modifier;
@@ -10888,9 +10888,9 @@ fn funcCommon(
 
     const ret_poison = bare_return_type.isGenericPoison();
 
-    // z-dialect: zfn declaration-time return type rewrite - FuncType return = ActorRet
+    // z-dialect: zfn declaration-time return type rewrite - FuncType return = DriveStatus
     // (ABI); UserRet enters the side table (decl/nav dual keys, instances fall
-    // back to owner). Neither ActorRet nor the task type depends on UserRet, so an inferred UserRet
+    // back to owner). Neither DriveStatus nor the task type depends on UserRet, so an inferred UserRet
     // only defers its own registration: concrete functions register at declaration,
     // generic templates at instantiation (each instance owns its inferred set).
     //
@@ -10904,7 +10904,7 @@ fn funcCommon(
     // in this block would only be reached by the second of them -- same keys, same values. A
     // no-body `zfn` would be the one path that needs it, and AstGen rejects those declarations
     // outright ("zfn declaration requires a body").
-    const machine_ret_ty: ?Type = if (!is_zfn) null else try sema.getZActorRetTy(block, ret_ty_src);
+    const machine_ret_ty: ?Type = if (!is_zfn) null else try sema.getZDriveStatusTy(block, ret_ty_src);
     const param_types = block.params.items(.ty);
 
     if (inferred_error_set) {
@@ -10923,7 +10923,7 @@ fn funcCommon(
             .is_generic = is_generic,
             .is_noinline = is_noinline,
             .is_zfn = is_zfn,
-            // z-dialect: a concrete zfn declares the ActorRet machine return; its error
+            // z-dialect: a concrete zfn declares the DriveStatus machine return; its error
             // union still comes back for the user-return side table (see below).
             .func_return_override = if (is_zfn)
                 (machine_ret_ty orelse bare_return_type).toIntern()
@@ -25998,7 +25998,7 @@ fn zirBuiltinCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
 
     const callee_ty = sema.typeOf(func);
     // z-dialect: zfn bans ordinary calls - the check must precede arity, otherwise the hidden
-    // actor params surface as an arity diagnostic ("expected 4 argument(s)") that leaks the
+    // zfn params surface as an arity diagnostic ("expected 4 argument(s)") that leaks the
     // implementation and hides the real rule. Mirrors the check in zirCall; analyzeCall
     // re-checks per operation as the catch-all.
     if (callee_ty.zigTypeTag(zcu) == .@"fn" and callee_ty.isZFn(zcu)) {
@@ -30042,7 +30042,7 @@ fn coerceExtra(
     // If the types are the same, we can return the operand.
     if (dest_ty.eql(inst_ty, zcu))
         return inst;
-    // z-dialect: zfn takes part in no cross-type implicit conversions (actor semantics must
+    // z-dialect: zfn takes part in no cross-type implicit conversions (zfn semantics must
     // stay statically exact, guarding against ABI mixed calls; both sides zfn flows to
     // downstream existing logic, IES/generic-instance flows unaffected).
     if (inst_ty.isZFn(zcu) != dest_ty.isZFn(zcu)) {
@@ -36633,7 +36633,7 @@ fn resolveInferredErrorSet(
     // if ies declared by a inline function with generic return type, the return_type should be generic_poison,
     // because inline function does not create a new declaration, and the ies has been filled with analyzeCall,
     // so here we can simply skip this case.
-    // z-dialect: an IES zfn declares ActorRet (machine ABI) as its function return, so the
+    // z-dialect: an IES zfn declares DriveStatus (machine ABI) as its function return, so the
     // union link below would read the wrong union field. Recover the callee's union from
     // its registered user return; every other shape keeps the identical comparison.
     const ies_carrier: InternPool.Index = if (!ies_func_info.is_zfn)

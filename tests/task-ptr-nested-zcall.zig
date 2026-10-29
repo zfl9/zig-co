@@ -36,7 +36,7 @@ pub fn main() !void {
     const rt2 = try @spawn(gpa, mid, .{7});
     @cancel(rt2, .{});
     while (rt2.state == .yielded) @resume(rt2, .{});
-    // A canceled task settles .canceled even when the actor returns early.
+    // A canceled task settles .canceled even when the zfn returns early.
     if (rt2.state != .canceled) return error.BWantCanceled;
     std.debug.print("ok: @task in nested zcall\n", .{});
 }

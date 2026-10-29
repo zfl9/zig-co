@@ -1,5 +1,5 @@
 // The task pointer is read out of a struct field, so the driver cannot see the spawn
-// expression at all: the actor identity rides in the task value (the entry).
+// expression at all: the zfn identity rides in the task value (the entry).
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = u32;

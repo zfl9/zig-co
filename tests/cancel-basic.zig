@@ -23,7 +23,7 @@ pub fn main() !void {
     @cancel(rt, .{}); // cancel during the suspend (ztask: cancel sets the flag)
     // Resume: sees canceled -> returns early with 0; re-driving done is UB.
     while (rt.state == .yielded) @resume(rt, .{});
-    // Resume: the actor senses canceling and returns early; the runtime finale is the terminal
+    // Resume: the zfn senses canceling and returns early; the runtime finale is the terminal
     // `.canceled` state (mutually exclusive with `.done`), so the returned 0 is discarded by
     // design. The observation is what this case pins (the state translation itself is
     // tests/cancel-final-state.zig).

@@ -17,7 +17,7 @@
 # contains a space, so bare tag spellings like "zcall" are not mistaken for messages. A z surface
 # is either a primitive (`zfn`, `zcall`, `@yield`, `@spawn`, `@resume`, `@cancel`, `@task`,
 # `@Task`), the context type (`ZTaskContext`), or the declarations the primitives read
-# (`std.ztask`): the hook validators report against the field family, and the `@Task()`/`ActorRet`
+# (`std.ztask`): the hook validators report against the field family, and the `@Task()`/`DriveStatus`
 # chain reports against the std module, so a vocabulary that only knew primitives walked straight
 # past both families. assertAlways invariant messages are deliberately out of scope: they are
 # internal backstops, not user-facing guards, and no case can reach them by design.
@@ -91,7 +91,7 @@ guard_literals() {
 
 # z-surface messages only, one line per distinct message (first site wins).
 guard_inventory() {
-    guard_literals | grep -E $'\t.*(zfn|zcall|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task|@Task|ZTaskContext|std[.]ztask)' \
+    guard_literals | grep -E $'\t.*(zfn|zcall|z_yield|z_call|z_spawn|z_resume|z_cancel|@yield|@spawn|@resume|@cancel|@task|@Task|ZTaskContext|std[.]ztask)' \
         | LC_ALL=C sort -u -t$'\t' -k2,2
 }
 

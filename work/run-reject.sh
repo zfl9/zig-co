@@ -105,7 +105,7 @@ python3 "$SCRIPT_DIR/tools/check-source-doc-refs.py" || status=1
 # are an optimization, so dropping one is not a compile error, and only the frame is visible in the
 # byte census -- without this gate the stack tier could disappear with every other check green.
 python3 "$SCRIPT_DIR/tools/check-delivery-ladder.py" || status=1
-# Dispatch shape check: the actor resumes through a switch over dense indexes, and a regression back
+# Dispatch shape check: the lowered zfn resumes through a switch over dense indexes, and a regression back
 # to a computed address would bring an indirect branch and a block address back with it -- which is
 # exactly what LLVM refuses to inline (see work/tools/check-dispatch-shape.py). Nothing else notices:
 # the program still runs and the frames still report the same bytes, so only the IR says it.

@@ -1,7 +1,7 @@
 // error: ZTaskContext.init must be an ordinary function, not a zfn
 // The spawn site calls the constructor hook directly, with `&task.ctx` and the arguments the spawn
-// passes, while a zfn's machine signature appends the three hidden actor parameters and returns
-// ActorRet. Checked before the arity checks, which count those hidden parameters and would report
+// passes, while a zfn's machine signature appends the three hidden zfn parameters and returns
+// DriveStatus. Checked before the arity checks, which count those hidden parameters and would report
 // the hook's own declaration as a stray-argument mismatch.
 const std = @import("std");
 

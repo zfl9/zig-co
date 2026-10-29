@@ -3,7 +3,7 @@
 // and stays yielded
 // (a re-drive would finish it and go terminal -- observable distinction, cancel idempotence); a
 // final resume wraps up:
-// actor done plus canceling=true -> terminal .canceled (user semantics: @resume checks canceling).
+// drive done plus canceling=true -> terminal .canceled (user semantics: @resume checks canceling).
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
 

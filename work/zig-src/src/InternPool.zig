@@ -2214,7 +2214,7 @@ pub const Key = union(enum) {
         is_var_args: bool,
         is_generic: bool,
         is_noinline: bool,
-        /// z-dialect: a coroutine function (the actor ABI is handled by the z lowering pass; it must not
+        /// z-dialect: a coroutine function (the zfn ABI is handled by the z lowering pass; it must not
         /// be interchanged with a plain fn type).
         is_zfn: bool,
 
@@ -2881,7 +2881,7 @@ pub const Key = union(enum) {
                     std.hash.autoHash(&hasher, func.ty);
                 } else {
                     var ty_info = ip.indexToFuncType(func.ty).?;
-                    // z-dialect: an actor return is already canonical; only strip error unions.
+                    // z-dialect: a DriveStatus return is already canonical; only strip error unions.
                     if (ip.indexToKey(ty_info.return_type) == .error_union_type) {
                         ty_info.return_type = ip.errorUnionPayload(ty_info.return_type);
                     }
@@ -9415,7 +9415,7 @@ pub const GetFuncDeclIesKey = struct {
     is_noinline: bool,
     is_zfn: bool,
     /// z-dialect: when not `.none`, the declared function type returns this instead of the
-    /// inferred-error-set union (the union is still created and linked). Lets an actor-ABI
+    /// inferred-error-set union (the union is still created and linked). Lets a zfn-ABI
     /// function keep its machine return while retaining its error set for user returns.
     func_return_override: Index = .none,
     zir_body_inst: TrackedInst.Index,
@@ -9664,7 +9664,7 @@ pub fn getFuncInstance(
         .cc = generic_owner_ty.cc,
         .is_noinline = arg.is_noinline,
         // z-dialect: instantiation carries the zfn bit through (every monomorphization of a generic
-        // zfn keeps actor semantics).
+        // zfn keeps the bit).
         .is_zfn = generic_owner_ty.is_zfn,
     });
 

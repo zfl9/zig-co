@@ -1,6 +1,6 @@
 const std = @import("std");
 // A generic zfn over a comptime type parameter with an inferred error set (`!T`).
-// The runtime instance is machine-typed (ActorRet, exactly like an explicit generic);
+// The runtime instance is machine-typed (DriveStatus, exactly like an explicit generic);
 // the per-instance error set is owned by an analysis-only shadow instance resolved
 // through upstream's native path (see Sema.analyzeCall). The spawn Result agrees by
 // coercion. A second instantiation with a different payload can never share one

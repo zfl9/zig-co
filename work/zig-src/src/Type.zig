@@ -347,7 +347,7 @@ pub fn print(ty: Type, writer: *std.io.Writer, pt: Zcu.PerThread) std.io.Writer.
             if (fn_info.is_noinline) {
                 try writer.writeAll("noinline ");
             }
-            // z-dialect: the actor bit is part of the type's identity (a plain fn never coerces with a
+            // z-dialect: the zfn bit is part of the type's identity (a plain fn never coerces with a
             // zfn), so the rendering has to say which one it is.
             if (fn_info.is_zfn) {
                 try writer.writeAll("zfn (");
@@ -2428,7 +2428,7 @@ pub fn fnCallingConvention(ty: Type, zcu: *const Zcu) std.builtin.CallingConvent
     return zcu.intern_pool.indexToKey(ty.toIntern()).func_type.cc;
 }
 
-/// z-dialect: whether the function type is a zfn (actor semantics; calls must go through z lowering).
+/// z-dialect: whether the function type is a zfn (zfn semantics; calls must go through z lowering).
 /// Non-function types (a pointer to one included) are false: unwrap a pointer level first.
 pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
     // z-dialect: non-fn types are always false (the InternPool key is a union; skipping the tag check
@@ -2437,7 +2437,7 @@ pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
     return zcu.intern_pool.indexToKey(ty.toIntern()).func_type.is_zfn;
 }
 
-/// z-dialect: index where the actor ABI's hidden tail starts, for an argument list of `count`
+/// z-dialect: index where the zfn ABI's hidden tail starts, for an argument list of `count`
 /// entries. AstGen appends `z_hidden_param_count` trailing params to a zfn and the callee reads
 /// the leading user params from the frame (z lowering), so lowering starts at the tail and the
 /// leading user args get no ABI slot; an ordinary function has no tail and starts at 0. `count`

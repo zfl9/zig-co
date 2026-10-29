@@ -2,7 +2,7 @@
 // compile-time constant.
 // A `comptime times` parameter on a zfn is rejected at declaration time (generic re-entry
 // restriction), so this uses an ordinary runtime
-// parameter with a constant (such as 3) passed at the call site; the actor uses the value across a
+// parameter with a constant (such as 3) passed at the call site; the zfn uses the value across a
 // suspend -- covering the "constant call" path.
 const std = @import("std");
 

@@ -1,5 +1,5 @@
 // error: @spawn args must be a tuple
-// The third @spawn operand is the actor argument tuple; a bare value is rejected up front, before
+// The third @spawn operand is the zfn argument tuple; a bare value is rejected up front, before
 // the hidden-tail spread and the backfill that builds the frame.
 const std = @import("std");
 pub const ZTaskContext = struct {
