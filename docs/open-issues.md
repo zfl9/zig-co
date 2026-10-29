@@ -272,12 +272,13 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `fcfeb178985a10410b7bcd0799bfb06fcb862b030010a09b0eded5a12eeef832`
+指纹 `2a5ea71ea6080d580feb629792d6fc8db42aa22effad307c38733c64946b5836`
 （`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-10-29 上游侵入面命名批次）：`./work/build.sh` OK（增量）、`z_lowering` 单元 **23/23**、
-定向正例 **128/128**、拒降 **70/70 ＋ 门 exit 0**（guard coverage 50/0 gaps、anchors 113/0 stale）；
-全量正例矩阵未重跑（本批只改标识符、注释与四条文案）。
-上一条水线（`1a2af6eb…`，tuple 槽对齐批次）：正例 **563/563**、拒降 **70/70 ＋ 门 exit 0**、单元 23/23。
+最近一次验证（2026-10-29 上游侵入面复核批次）：`./work/build.sh` OK、`z_lowering` 单元 **23/23**、
+定向正例 **132/132**、拒降 **70/70 ＋ 门 exit 0**（guard coverage 50/0 gaps、anchors 113/0 stale、
+build summary 默认值检查 OK）；全量正例矩阵未重跑（本批只改标识符与注释）。
+上一条水线（`fcfeb178…`，同主题首轮）：单元 23/23、定向 128/128、拒降 70/70 ＋ 门 exit 0；
+再上一条（`1a2af6eb…`，tuple 槽对齐批次）：正例 **563/563**、拒降 **70/70 ＋ 门 exit 0**、单元 23/23。
 上一水线记录（2026-10-27 D184）：`enumFieldRef` 统一取任意 enum 的第 n 个字段（14 处：1 声明 ＋ 13 调用），参数改为 `enum_ty`；doc 按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
 （558 ＋ 4 探针转正 ＋ 1 新钉子）、拒降 **70/70 ＋ 26 闸**、单元 **70/70**、探针 **8 ＋ 1 例文档化崩溃**。
 （前一条水线 `74c2b48c…`，D183 `Task.fromCtx`；再前 `f3373619…`，D182 文档收口。
@@ -596,3 +597,43 @@ tag 集合与顺序符合 `conventions.md` 219；新结构体字段的后缀纪�
 
 **验证**：build OK、单元 23/23、定向正例 128/128、拒降 70/70 ＋ 门 exit 0、anchors 113/0 stale、
 guard coverage 50/0 gaps（新增一条 allowlist 条目带 source pin）。
+
+#### 6.6.11 上游侵入面复核（第二轮，十九项）
+
+§6.6.10 定下规则后，这一轮只做复核：拿同一份 diff（`git --git-dir=.git-official --work-tree="$PWD" diff 0.15.2`，
+`z_lowering.zig` 除外）重扫一遍，重点是上一轮的两个盲区——**注释里被引用的名字**与**散文里的缩写**。
+结论：函数名、类型名、tag、字段后缀、60 条用户文案无新问题；散文层有 19 项，全部是注释与局部量。
+
+| 类别 | 发现（证据） | 处置 |
+|---|---|---|
+| 明文规则：自造缩写 | `zirZSpawn` 的 14 个 `sa_*`（`sa_ip`/`sa_call`/`sa_mem`…），`sa` 全仓无定义；同文件解析同一批声明的 `getZDriveStatusTy`/`getZTaskTypes` 用的是 plain 名 | 改 `file_scope`/`ip`/`str_ztask`/`str_spawn_alloc`/`std_file`/`std_ns`/`ztask_ref`/`ztask_ns`/`alloc_fn`/`alloc_args`/`alloc_call`/`alloc_call_ty`/`alloc_err`/`alloc_mem` |
+| | `TCB`（`getZTaskTypes` 2 处）与上游 `lib/std/os/linux/tls.zig` 的 TCB=thread control block 撞义 | 写 `ZTaskContext`／"context type" |
+| | `fgIsUnused` 的 `const l = fg.liveness`（真概念单字母） | 改 `liveness` |
+| | `BB`（Air.zig 2 处、llvm.zig 1 处）与 `CFG`（7 个后端 + Liveness×2 + Verify + Legalize + z_lowering 各 1 处）——上游 `src/` 散文里两者都出现过 0 次 | 写全 "basic block" / "control flow graph"，按 100 列重排 |
+| | 退役记号复活：`R` 6 处（`Air/print.zig` "only the R type"、`Zcu/PerThread.zig` 一段 5 处） | 返回类型写 `UserRet`，resume 写词；perthread 那段重写为一句 |
+| | `CMakeLists.txt` "`# Upstream pitfall 1:`"——孤立事故序号 | 改成 "The obstacle: …" |
+| 明文规则：跟上上游同型写法 | `z_defer_saved`（上游 save/restore 一律 `prev_<field>`） | 改 `prev_z_defer_depth` |
+| | `z_token`（上游 token 局部量按关键字命名，如 `comptime_token`） | 改 `zcall_token` |
+| 名字与类型不符 | `Zcu.z_ctx_validated` 是 `InternPool.Index`，却与布尔 `z_ctx_validation_failed` 并排 | 改 `z_validated_ctx_ty`（与 `z_task_ty`/`z_drive_status_ty` 同形） |
+| | `Air/print.zig` `writeZCallPseudo`：兄弟 `writeZSpawn`/`writeZLabelId`/`writeZCondBr` 都按 tag 1:1，tag 是 `z_call` | 改 `writeZCall` |
+| | `llvm.zig` 同一个量两名：`z_start`（2647）与 `z_skip`（12981），都来自 `Type.zAbiHiddenStart` | 两处都叫 `hidden_start` |
+| 指向上游的移动目标 | "master" 引用 6 处：`Air.zig` 的 "Semantics = master `label`/`br`/`cond_br`"、`Air.zig` 与 `types_resolved.zig` 的 "isomorphic with master `label`"、`types_resolved.zig` 的 "master checks nothing"、`llvm.zig` 的 "(isomorphic with master `getZLabelBlock`)"（与自身同名） | 改写成现行语义（"Same semantics as `.label`"）；`llvm.zig` 那句整句删除，同时把 "plant-label" 统一成 "planted label"（5 处） |
+| | `Type.zig` `zAbiHiddenStart` doc 的 "a subtraction the LLVM backend used to spell out at every site" | 改写为现状态："Every site that lowers a zfn argument list takes the boundary from here" |
+| | `CMakeLists.txt` 头注 "ztask = a zig port of the **~/ztask** project idea"（仓外路径） | 改指 `lib/std/ztask.zig` |
+| | 措辞：`Air.zig` "one fewer port alignment"、"z-dialect port note" | 改为说明现结构（一个 payload 类型服务两个 label 指令；直接删掉 "port note" 前缀） |
+| 文案事实错误 | `InternPool` 两处注释称无声明对齐时 tuple 与改前 "byte for byte identical"/"exactly as they were"——但 `TypeTuple` 多了 `flags` word，每个元组的 extra 确实长 4 字节（变的只是 key 逻辑值不变） | 分别改为"key 无对齐项"与"只多一个 flags word" |
+| | `getTupleType` 把上游 `@typeInfo(TypeTuple).@"struct".fields.len` 换成字面量 `2`：`TypeTuple` 再长一个字段时静默欠容量 | 恢复 `@typeInfo` 写法 |
+| 机械瑕疵 | `Compilation/Config.zig` linker 注释反引号不配对、em 破折号是全仓唯一的 fork 新增非 ASCII 行 | 补齐反引号、改用逗号 |
+
+**复核通过（未改，附证据）**：9 个 Air tag / 12 个 Zir tag / 6 个 `BuiltinFn.Tag` 拼法一致；
+`airZLabel`/`airZBr`/`airZCondBr` 与 `z_label`/`z_br`/`z_cond_br` 严格 1:1；58 个新函数里 4 个裸名
+（`currentBlockTerminated`/`fgIsUnused`/`wantsLiveness`/`failIfComptime`）主语确非方言概念；
+字段后缀 `_ty`/`_fn`/`_src`/`_len`/`_inst`/`_ref` 无误；`bb`/`ng`/`gz`/`ip`/`pt`/`zcu`/`pl_op`/`pl_node`/`ty_pl`
+都是上游既有词（逐个在 0.15.2 查过），`bare_return_type`/`field_aligns`/`ensure_result_used` 同；
+60 条用户文案无 "z feature" 残留、无中文、无序号；5 条新测试名为描述式。
+
+**验证**：build OK（`0.15.2+ztask.2a5ea71e…`）、单元 23/23、定向正例 132/132、拒降 70/70 ＋ 门 exit 0、
+`rename-identifiers.py --verify-sweep` 对 20 个旧名在 `src/` 与 `lib/std/` 归零；带 `--except` 后的剩余命中
+只有三类，都不是活锚点：本台账与 `conventions.md` 的改名叙述、`docs/discussions/` 与
+`docs/sessions/`/`docs/archive/` 的 dated 记录、`lib/libc` 头里的 `sa_family_t` 与 `virtio_blk.h` 的
+`z_start`（无关命中）。

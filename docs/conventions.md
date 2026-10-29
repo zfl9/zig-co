@@ -229,6 +229,16 @@ release：0.15.2+ztask
 - 常量跨文件单源：`z_hidden_param_count` 定义在生产者 `AstGen.zig`（`pub`），其余文件从
   `std.zig.AstGen` 读取，同名字面量不得复写；
 - `Type.isZFn`/`FuncType.is_zfn` 唯一判别位，不另建旁表。
+- **缩写分层**：读者必须知道的领域缩写直接写（`ABI`/`AIR`/`ZIR`/`IES`/`LLVM`/`OOM`/`IR`/`PC`）；
+  `CFG`/`BB`/`TCB` 写全（control flow graph / basic block / context type）——省下三五个字母，
+  换一个读者要解码的缩写，不划算；自造的双字母前缀（`sa_*` 指 `spawn_alloc`）与"真概念单字母"
+  （`l` 指 liveness）同样不写；`R` 作为返回类型记号已退役，不复活（spec 的 `S`/`R` 数据流记号
+  是唯一例外，定义处有注明）。
+- **跟随上游的同型局部量**：save/restore 写 `prev_<field>`（`prev_z_defer_depth`，同 `prev_within_fn`）；
+  token 局部量按关键字命名（`zcall_token`，同 `comptime_token`）；同一个量在同一文件只给一个名字
+  （`Type.zAbiHiddenStart` 的返回值两处都叫 `hidden_start`）。
+- **名字要报出类型**：`InternPool.Index` 槽位带 `_ty`（`z_validated_ctx_ty`），布尔带 `is_`/`_failed`
+  形态；把索引槽位写成过去分词（`z_ctx_validated`）会让邻居的布尔字段被误读。
 
 **注释**：
 - 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责/时序/守卫原因，无注释的新分支视为未完成；
@@ -355,3 +365,7 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 
 **改名与搬家同样不写进文件**：旧路径留一行指针（“见 `open-issues.md`”）即可；
 “为什么改名、谁在引用旧名”属 commit message。
+
+**不引用移动中的上游**：不写“`master` 的某函数”“`Upstream counterpart: …`”“`pitfall 1`”，
+也不写“(isomorphic with master `getZLabelBlock`)”这类自查同名句；写它**现在的语义**
+（`Same semantics as .label`）。上游是实现来源，不是读者能解引用的判据。
