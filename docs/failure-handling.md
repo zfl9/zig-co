@@ -19,7 +19,7 @@
 处数是 2026-10-20 的调用点数（重新数时一个函数定义算一处）：
 
 ```
-grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertChildren(\|assertEmitOrder(' work/zig-src/src/z_lowering.zig | sort | uniq -c
+grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertChildren(\|assertEmitOrder(' src/z_lowering.zig | sort | uniq -c
 ```
 
 决策顺序：谓词不匹配 → `false`；改过之后才拒 → `declineMark` 加具名报告；自产出的不变量 →
@@ -71,7 +71,7 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
   `air_instructions`（通常也搬 `air_extra`）。
 - 两个切片原语（`bodyOf`、`BodyRef.get`）只准立即用；结果不要绑过一条可能 append 的语句。
 - `work/tools/audit-borrows.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
-  `work/zig-src/src/z_lowering.zig`。`slice_return`／`carrier_slice` 两种写法都拒：把借用当裸切片
+  `src/z_lowering.zig`。`slice_return`／`carrier_slice` 两种写法都拒：把借用当裸切片
   返回，或者包在载体类型里（一个别名，或一个结构体字段）。
 
 ## fail-fast 原语与编译器的构建模式

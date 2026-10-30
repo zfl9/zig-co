@@ -51,3 +51,17 @@
 3. **历史档不回改**：用词、路径、结论如实保留当时状态；需要澄清时在历史档加 dated 注记。
    **活文档**里的路径与计数必须跟着当前树走。
 4. **退役要标**：某机制/路径被删后，在描述它的**现行档**里加“已退役 ⇒ 现行是 X”，避免读者按旧路找代码。
+5. **顶层路径变更的换算表（2026-10-30）**：编译器源码树从 `work/zig-src/` 提到仓库根，与上游 0.15.2
+   同构。历史档里的旧路径**按冻结规则不回改**，读到时按下表换算（活档已全部改完）：
+
+   | 旧路径 | 现行 |
+   |---|---|
+   | `work/zig-src/X`（`src/`、`lib/`、`build.zig`、`CMakeLists.txt` …） | `X`（仓库根） |
+   | `work/zig-src/build/stage3/bin/zig` | `build/stage3/bin/zig` |
+   | `work/zig-src/.git-official` | `work/.git-upstream`（基线克隆也改了名，`official` → `upstream`）|
+   | `work/zig-src/.zig-cache`、`.zig-global-cache`（编译器构建缓存） | 仓库根 `.zig-cache`、`.zig-global-cache` |
+   | 测试缓存 `/.zig-cache`、`/.zig-global-cache`（旧：项目根） | `work/cache-local`、`work/cache-global`；单测 `work/cache-unit` |
+   | `.github/`、`README.md`（指上游那两份时） | `.github-upstream/`、`README-upstream.md` |
+
+   未变的：`work/build.sh`、`work/run-*.sh`、`work/tools/`、`work/log/`、`work/tmp/`、`tests*/`、`ref/`。
+   顶层布局规则本身（让位、`.gitignore` 例外、基线派生件）在 `conventions.md` §1。

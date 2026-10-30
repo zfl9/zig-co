@@ -15,6 +15,7 @@ names the one right tool per need.
 | `check-pseudo-residue.sh` | the pass never hands a residual pseudo-instruction to the backend | `run-reject.sh` |
 | `check-guard-coverage.sh` | every decline guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason | `run-reject.sh` |
 | `check-zon-z-keywords.sh` | the ZON reader refuses `zcall`/`zfn` with a message, never a panic (positive control included) | `run-reject.sh` |
+| `check-repo-layout.py` | the root is upstream's tree plus the fork's entries: every `*-upstream` copy equals the baseline byte for byte and mode for mode, no `*-upstream` names anything upstream lacks, `.gitignore` still starts with upstream's lines, and nothing is tracked under the retired `work/zig-src/` | `run-reject.sh` |
 | `check-duplicate-diagnostics.sh` | no reject log prints the same error line twice (one mistake, one diagnostic) | `run-reject.sh` |
 | `check-ir-verifier.sh` | the LLVM verifier stays in the pipeline: `assertions_on` reads `true`, sits outside every `#if`, and gates both `VerifierPass()` sites | `run-reject.sh` |
 | `check-build-config.sh` | the build-system stance holds: the mismatched `-Ddev=llvm_only -Denable-llvm=false` pair is rejected by name, `build/stage3.args` pins `llvm_only`, and `CMakeLists.txt` still declares that setting | `run-reject.sh` |

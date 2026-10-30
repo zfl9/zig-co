@@ -6,6 +6,10 @@
 #   --check   verify the existing baseline (or a fresh clone) against the pin, print nothing else
 #   <path>    restrict the reported diff to these paths, as `git diff` takes them
 #
+# Without <path> the default pathspec is upstream's own top-level entries (read from the baseline),
+# and the report prints two totals: everything upstream ships, and the code face without the two
+# `.github`/`README.md` renames and the append-only `.gitignore`. With <path>, one total.
+#
 # The baseline is a bare, depth-1 clone of the release tag, kept at `work/.git-upstream` and
 # ignored by git: it is re-derivable from the URL and the commit below, so version-controlling the
 # objects would only trade a recipe for 36 MB of packed history that no review reads.
@@ -66,21 +70,42 @@ if [ "$check_only" -eq 1 ]; then
     exit 0
 fi
 
+explicit_paths=1
 if [ "${#paths[@]}" -eq 0 ]; then
+    explicit_paths=0
     # Upstream's own top-level entries. The fork's two renames (.github -> .github-upstream,
-    # README.md -> README-upstream.md) surface here as a delete plus an add, which is what the
-    # divergence ledger records them as; callers wanting the code-only total exclude them.
+    # README.md -> README-upstream.md) surface here as a delete plus an add, and the .gitignore
+    # block as an append; the code-face total below excludes those three so that the number can be
+    # compared with the divergence ledger without re-deriving the exclusion each time.
     mapfile -t paths < <(git --git-dir="$BASELINE" ls-tree --name-only "$UPSTREAM_TAG")
 fi
 
 # Paths are resolved against the checkout, so the caller's working directory does not matter.
-numstat="$(git --git-dir="$BASELINE" --work-tree="$SRC_DIR" diff --numstat "$UPSTREAM_TAG" -- "${paths[@]}" 2>/dev/null || true)"
-if [ -z "$numstat" ]; then
+total() {
+    local numstat
+    numstat="$(git --git-dir="$BASELINE" --work-tree="$SRC_DIR" diff --numstat "$UPSTREAM_TAG" -- "$@" 2>/dev/null || true)"
+    if [ -z "$numstat" ]; then
+        return 1
+    fi
+    awk -v files=0 -v add=0 -v del=0 '
+        $1 == "-" { next }   # binary files report "-"; they carry no line totals
+        { files++; add += $1; del += $2 }
+        END { printf "%d file(s), +%d/-%d", files, add, del }
+    ' <<< "$numstat"
+}
+
+if ! all="$(total "${paths[@]}")"; then
     echo "no diff against $UPSTREAM_TAG for the requested paths" >&2
     exit 1
 fi
-awk -v files=0 -v add=0 -v del=0 '
-    $1 == "-" { next }   # binary files report "-"; they carry no line totals
-    { files++; add += $1; del += $2 }
-    END { printf "%d file(s), +%d/-%d against upstream\n", files, add, del }
-' <<< "$numstat"
+echo "$all against upstream"
+
+if [ "$explicit_paths" -eq 0 ]; then
+    # Same diff minus the two rename groups and the append-only root file: the accounting the
+    # divergence ledger quotes as the fork's intrusion into upstream's sources.
+    if ! code="$(total "${paths[@]}" ':(exclude).gitignore' ':(exclude).github' ':(exclude)README.md')"; then
+        echo "no code-face diff against $UPSTREAM_TAG" >&2
+        exit 1
+    fi
+    echo "  code face (excludes .gitignore, README.md, .github): $code"
+fi

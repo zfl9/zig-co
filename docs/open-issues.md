@@ -71,7 +71,7 @@ comp 退休路上的末关卡是**防御性加固**：按构造不可达，失�
 `codegen/llvm.zig` 的 `todo(` 真臂（1 处转发除外）属**上游缺口**，非本 pass 引入；语料 0 命中。
 已定性四族：inline asm 非法约束/重名 5 处（命中即拒非法程序）；饱和浮点 3 处、向量移位标量 rhs 5 处、
 bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮不动（LLVM-only 目标）。
-复查命令：`grep -n "\.todo(" work/zig-src/src/codegen/llvm.zig`（应得真臂 + 1 转发）。
+复查命令：`grep -n "\.todo(" src/codegen/llvm.zig`（应得真臂 + 1 转发）。
 
 ---
 
@@ -272,12 +272,18 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `2a5ea71ea6080d580feb629792d6fc8db42aa22effad307c38733c64946b5836`
-（`cat work/zig-src/build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-10-30 全量批次，上游侵入面复核之后）：全量正例 **563/563**（runfail 0、crash 0、
-timeout 0）、`z_lowering` 单元 **23/23**、定向正例 **132/132**、拒降 **70/70 ＋ 门 exit 0**
-（guard coverage 50/0 gaps、anchors 113/0 stale、build summary 默认值检查 OK）。
-上一条水线（`fcfeb178…`，同主题首轮）：单元 23/23、定向 128/128、拒降 70/70 ＋ 门 exit 0，全量未跑；
+指纹 `fe8b5883a6f7e73089b8828826db1b437b38a11ca9b4ba41089c456b407788a4`
+（`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+最近一次验证（2026-10-30，顶层布局改为与上游同构之后，clean `--full` 重建）：全量正例 **563/563**
+（runfail 0、crash 0、timeout 0）、`z_lowering` 单元 **23/23**、编译器源码全量单元 **71/71**、
+拒降 **70/70 ＋ 27 门 exit 0**（本轮新增布局门 `check-repo-layout.py`；guard coverage 50/0 gaps、
+anchors 113/0 stale、build summary 默认值检查 OK）。同一次运行同时答复了原先挂者的问题：
+Arch 主机（GCC 16 + 显式 target triple）的 `--full` 自举链当前树为绿，`-lc` 用例
+（`tests/zfn-cimport.zig`，经 `run.sh` 的 `*cimport*` 分支传 `-lc`）也 PASS，故 `.sframe` 那条挂账
+可关（见 §5 末的提醒，已改为完成记录）。
+上一条水线 `2a5ea71e…`（命名批次）：全量正例 **563/563**、`z_lowering` 单元 **23/23**、定向正例
+**132/132**、拒降 **70/70 ＋ 26 门 exit 0**，读数时点为 2026-10-30。
+再上一条（`fcfeb178…`，同主题首轮）：单元 23/23、定向 128/128、拒降 70/70 ＋ 门 exit 0，全量未跑；
 再上一条（`1a2af6eb…`，tuple 槽对齐批次）：正例 **563/563**、拒降 **70/70 ＋ 门 exit 0**、单元 23/23。
 上一水线记录（2026-10-27 D184）：`enumFieldRef` 统一取任意 enum 的第 n 个字段（14 处：1 声明 ＋ 13 调用），参数改为 `enum_ty`；doc 按机制陈述（并去掉 9/13 这个会腐烂的计数）。**全量四腿**：正例 **563/563**
 （558 ＋ 4 探针转正 ＋ 1 新钉子）、拒降 **70/70 ＋ 26 闸**、单元 **70/70**、探针 **8 ＋ 1 例文档化崩溃**。
@@ -292,14 +298,16 @@ timeout 0）、`z_lowering` 单元 **23/23**、定向正例 **132/132**、拒降
 > 完整四腿水线待零位缺陷修复后重测。
 > **2026-10-28 ZST/comptime 探针读数**：第一批 `./work/run-probe.sh zst-` 为 **18 PASS / 3 REJECT / 2 CRASH**（23 例，含一个名字匹配的 comptime 探针）；runtime/consumer 第二批为 **12 PASS / 3 REJECT / 6 CRASH**（21 例，字面量 PASS 已发现是 OPV 折叠的假阳性）；两批合并的 `./work/run-probe.sh zst-` 为 **30 PASS / 6 REJECT / 8 CRASH**（44 例）。`./work/run-probe.sh comptime-param-` 为 **5/5 PASS**。`zfn-param` 仍为 **2 PASS / 7 RUNFAIL / 4 CRASH**，参数帧槽错位尚未修复。正例/拒降/单元已在 2026-10-29 重测；探针读数仍是 triage，不是新基线。
 
-> **待验证（Arch 主机，下个工作日）**：上面这个指纹只在家侧（Ubuntu 24.04／GCC 14.2）验过。
-> Arch 主机（GCC 16、glibc 2.44、binutils 2.47）上需跑一次 `./work/build.sh --full`，
-> 两件事：① 自举链在当前树是否仍绿（`-DZIG_TARGET_TRIPLE` 会由 `gcc -dumpversion ≥ 16` 自动选中）；
-> ② 当年那次 `.sframe` 链接失败的触发姿势 `stage3/bin/zig build-exe <test> -lc` 是否仍 exit 0。
-> 取证清单与三种错误措辞的分层判据（`fatal linker error` = stub linker／`error in <f> (.sframe)`
-> = 旧 GNU ld／`unknown ... type` = LLD）写在
-> `docs/discussions/2026-10-27-sframe-crt-link-failure-attribution.md` §6。本条指针放这里，
-> 是因为 `discussions/` 按 `docs/README.md` 的约定不进索引表，而这项验证不能跟着一起被埋。
+> **Arch 主机复核（已完成，2026-10-30）**：本条原为挂账——上面的指纹只在家侧（Ubuntu 24.04／GCC 14.2）
+> 验过。现在 Arch 主机（GCC 16、glibc 2.44、binutils 2.47）上的一次 clean `./work/build.sh --full`
+> 已把它跑完：① 自举链在当前树仍绿（`-DZIG_TARGET_TRIPLE` 由 `gcc -dumpversion ≥ 16` 自动选中，
+> 即 x86_64-linux-gnu.2.39 显式 triple）；② 当年 `.sframe` 链接失败的触发姿势
+> `stage3/bin/zig build-exe <test> -lc` 仍 exit 0（`tests/zfn-cimport.zig` 经 `run.sh` 的 `*cimport*`
+> 分支带 `-lc` 跑，全量矩阵 PASS）。指纹随之为 `fe8b5883…`（见本节首段）。
+> 三种错误措辞的分层判据（`fatal linker error` = stub linker／`error in <f> (.sframe)` = 旧 GNU ld／
+> `unknown ... type` = LLD）与取证清单保留在
+> `docs/discussions/2026-10-27-sframe-crt-link-failure-attribution.md` §6 —— 那次只验证了当前形状，
+> 判据本身以后每次改 target/crt 选择都还用得上。
 
 ---
 
@@ -521,7 +529,7 @@ const CallArg = struct {
 #### 6.6.9 命名审查的逐节盘点（已收口）
 
 审查文档 `docs/discussions/2026-10-28-zlower-naming-review.md` 是参考记录，状态以本节为准。
-盘点口径：旧名要从活跃树（`work/zig-src/src`、`lib/std`）消失还不够，替换名必须真的存在且语义对得上；
+盘点口径：旧名要从活跃树（`src`、`lib/std`）消失还不够，替换名必须真的存在且语义对得上；
 跨文件项另核门禁（`check-walk-lockstep.py`、`check-operand-audit.py`、`check-glossary-anchors.py`、
 `check-source-doc-refs.py`）与 `frame-bytes-census.py` 的日志接口。
 
@@ -579,8 +587,8 @@ const CallArg = struct {
 #### 6.6.10 上游文件侵入面的命名盘点（已收口）
 
 `z_lowering.zig` 是新文件，命名可以自由收敛；**被改的上游文件不行**：那里的名字既不能与上游冲突，
-又要让 fork 的侵入面一眼可查。本节是这一面的盘点。范围 = `git --git-dir=.git-official diff 0.15.2`
-的 40 个改动文件（+3,765/−144）；方法 = 从 `-U0` 的新增行里抽出全部新标识符（58 个函数、13 个新类型、
+又要让 fork 的侵入面一眼可查。本节是这一面的盘点。范围 = `git --git-dir=work/.git-upstream --work-tree=. diff 0.15.2`
+的 40 个代码面改动文件（读数见 `docs/fork-divergence.md` §1；本文不复制会过期的合计）；方法 = 从 `-U0` 的新增行里抽出全部新标识符（58 个函数、13 个新类型、
 `BuiltinFn`/`Air`/`Zir` 的新 tag、用户文案、注释术语），再按**上游邻居的惯例**与 `conventions.md`
 命名节逐类核对。
 
@@ -607,7 +615,7 @@ guard coverage 50/0 gaps（新增一条 allowlist 条目带 source pin）。
 
 #### 6.6.11 上游侵入面复核（第二轮，十九项）
 
-§6.6.10 定下规则后，这一轮只做复核：拿同一份 diff（`git --git-dir=.git-official --work-tree="$PWD" diff 0.15.2`，
+§6.6.10 定下规则后，这一轮只做复核：拿同一份 diff（`git --git-dir=work/.git-upstream --work-tree=. diff 0.15.2`，
 `z_lowering.zig` 除外）重扫一遍，重点是上一轮的两个盲区——**注释里被引用的名字**与**散文里的缩写**。
 结论：函数名、类型名、tag、字段后缀、60 条用户文案无新问题；散文层有 19 项，全部是注释与局部量。
 
@@ -644,3 +652,32 @@ guard coverage 50/0 gaps（新增一条 allowlist 条目带 source pin）。
 只有三类，都不是活锚点：本台账与 `conventions.md` 的改名叙述、`docs/discussions/` 与
 `docs/sessions/`/`docs/archive/` 的 dated 记录、`lib/libc` 头里的 `sa_family_t` 与 `virtio_blk.h` 的
 `z_start`（无关命中）。
+
+### 6.7 顶层布局与上游同构（2026-10-30，已落地）
+
+**动机**：编译器树原先住在 `work/zig-src/`，于是"本仓相对上游改了什么"要靠一条路径映射才看得懂，
+每次取上游差分都要 `--work-tree=` 指到子目录。现在上游 18 个顶层条目**就地**在仓库根，fork 的
+增量只落在 `src/`、`lib/` 内的新文件与 10 个根条目上，差分与目录一眼对应。
+
+**规则**（判据在 `conventions.md` §1）：同名冲突时本仓占原名、上游原件加 `-upstream`
+（`.github/` ↔ `.github-upstream/`、`README.md` ↔ `README-upstream.md`，内容零改动）；`.gitignore`
+不能让位（git 只读根那一个），是上游 18 条中唯一内容追加的一处；上游基线克隆改名到
+`work/.git-upstream`（`official` → `upstream`，与全仓用语统一）。
+
+**发现并修掉的两处**（都与布局无关，是 clean 重建才显形的）：
+
+1. LLVM 发现路径：本机 LLVM 20 只提供共享库，而显式 target triple（gcc ≥ 16 强制）会把
+   `ZIG_USE_LLVM_CONFIG` 关掉、走逐组件 `.a` 的 `find_package(llvm)`，于是 configure 报两百个
+   `LLVM_LLVM*_LIB-NOTFOUND`。`build.sh` 现在探测逐组件归档是否存在，缺则改用 `llvm-config`
+   （`ZIG_SHARED_LLVM` 只对那条路生效——它此前被静默忽略）。旧 `build/` 树是唯一掩盖它东西。
+2. 文件模式：`ci/x86_64-linux-debug-llvm.sh` 与 `test/standalone/cmakedefine/expected_pwd.sh`
+   在 vendored 树里多了执行位（上游 100644），已恢复。"上游零改动"包括 mode。
+
+**新增门**：`work/tools/check-repo-layout.py`（`run-reject.sh` 第 27 门）。判据：每个 `*-upstream`
+副本与基线**逐字节、逐 mode** 相等；没有 `*-upstream` 名字对不上上游条目；`.gitignore` 以上游字节为
+前缀；`work/zig-src/` 下无 tracked 文件；基线缺失时 fail-closed（rc=2）。四个负例（改副本、改改名后的
+workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红到点子上。
+
+**不变式**：搬家前后用同一命令取上游差分，逐文件 `numstat` 完全相同（代码面 40 文件
+`+3,784/−142`，见 `fork-divergence.md` §1）——即"只是搬家、源码未动"是被量出来的，不是被声称的。
+另：`work/` 保留为工作区（入口脚本、门禁、日志、缓存），故 `work/build.sh` 等 300+ 处活引用零改动。

@@ -9,8 +9,8 @@
 
 ## 0. 基线：recipe ＋ pin
 
-fork 的源码树 `work/zig-src` 没有自己的 `.git`；上游历史留在 `work/zig-src/.git-official` —— 一个
-**裸的、depth-1 的 tag 克隆**，被 `.gitignore` 忽略（`/work/zig-src/.git-official/`）。
+源码树就是仓库根；上游历史留在 `work/.git-upstream` —— 一个**裸的、depth-1 的 tag 克隆**，被
+`.gitignore` 忽略（`/work/.git-upstream/`）。
 
 它不进版本控制不是遗漏，而是它的可再生性：下面这条命令就能从公开 URL 重新导出它（实测 36 MB、约
 一分钟），而把一份可重导出的历史塞进仓库只会得到一份没人 review 的 pack。**契约是 recipe ＋ pin**，
@@ -18,58 +18,75 @@ fork 的源码树 `work/zig-src` 没有自己的 `.git`；上游历史留在 `wo
 的 HEAD 是不是 `e4cbd752`）：
 
 ```sh
-cd work/zig-src
-git clone --bare --depth 1 --branch 0.15.2 https://github.com/ziglang/zig.git .git-official
-git --git-dir=.git-official config core.bare false   # 否则 --work-tree 被忽略，什么都不会比较
-git --git-dir=.git-official read-tree HEAD           # 裸克隆没有索引；缺它则整树报"全删"
+git clone --bare --depth 1 --branch 0.15.2 https://github.com/ziglang/zig.git work/.git-upstream
+git --git-dir=work/.git-upstream config core.bare false   # 否则 --work-tree 被忽略，什么都不会比较
+git --git-dir=work/.git-upstream read-tree HEAD           # 裸克隆没有索引；缺它则整树报"全删"
 ```
 
 中间两条缺了会伪装成"整个上游被重写"：索引为空时 `diff 0.15.2` 把每个文件都当删除，本树上是
 `0 added / 949986 deleted`。这是本仓库踩过的坑，所以它们在脚本里是硬编码步骤而不是提示。之后差分仍是：
 
 ```sh
-cd work/zig-src
-git --git-dir=.git-official --work-tree="$PWD" diff 0.15.2 --stat
-git --git-dir=.git-official --work-tree="$PWD" diff 0.15.2 -U8 -- <file>
+UP=$(git --git-dir=work/.git-upstream ls-tree --name-only 0.15.2)
+git --git-dir=work/.git-upstream --work-tree=. diff 0.15.2 --stat -- $UP
+git --git-dir=work/.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 ```
 
-从仓库根一次拿到合计、且先核对 pin：`./work/tools/fetch-upstream-baseline.sh -- src lib build.zig CMakeLists.txt`。
+**pathspec 不是可选的**：工作树就是仓库根，根上还活着上游从来没有的目录（`docs/`、`tests*/`、`work/`、
+`ref/`）；不加 pathspec 的全树 diff 会把它们全部报成新增。清单从基线自己读（`ls-tree`），不在这里
+复述第二份 18 条名单。`./work/tools/fetch-upstream-baseline.sh` 已按这个口径实现：缺省即上游顶层条目，并同时打印
+两个合计——上游全部条目，以及去掉两处改名与 `.gitignore` 之后的代码面（后者就是 §1 的头条数字）。
 
 `--depth 1` 的克隆会警告 `refs/tags/0.15.2 … is not a commit!` —— 浅 tag 克隆的固定噪音；tag 对象本身
 已取到（`git cat-file -t 0.15.2` ⇒ `tag`），`diff 0.15.2` 可用。
 
 新文件（`src/z_lowering.zig`、`lib/std/ztask.zig`）是未跟踪状态，不在 `diff` 里，用 `wc -l` 计。
+两个让位改名（`.github/` → `.github-upstream/`、`README.md` → `README-upstream.md`）在这里表现为
+"一删一增"，内容零改动，所以在下面的代码面合计里被排除（见 §1 三分账）。
 
 ## 1. 总账
+
+上游 18 个顶层条目按性质分三笔，不混在一起报数：
+
+| 账目 | 内容 |
+|---|---|
+| **代码面** | **40 个上游文件，+3,784 / −142** |
+| 内容 MOD（顶层） | `.gitignore`：上游原 22 行逐字不动 ＋ fork 段（git 只读根 `.gitignore`，无法让位） |
+| 纯改名（0 行改动） | `.github/**` → `.github-upstream/**`（7 文件）、`README.md` → `README-upstream.md`（1 文件） |
+
+代码面拆开：
 
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **40** |
-| 新增文件 | **2**（`src/z_lowering.zig` 10,820 行、`lib/std/ztask.zig` 151 行） |
-| 上游侵入 | **+3,765 / −144** |
-| 新增总量 | 10,820 + 151 + 3,765 = **14,736 行** |
-| `z_lowering.zig` 占比 | **73.4%** |
-| 改写强度 | 144 / (3,765 + 144) = **3.7%** |
+| 新增文件 | **2**（`src/z_lowering.zig` 11,011 行、`lib/std/ztask.zig` 161 行） |
+| 上游侵入 | **+3,784 / −142** |
+| 新增总量 | 11,011 + 161 + 3,784 = **14,956 行** |
+| `z_lowering.zig` 占比 | **73.6%** |
+| 改写强度 | 142 / (3,784 + 142) = **3.6%** |
 
-有删除的文件只有 **18** 个，删除总计 144 行；其余 22 个文件是**纯加法**。
+有删除的文件只有 **18** 个，删除总计 142 行；其余 22 个文件是**纯加法**。
 
-读数时点：2026-10-28，pin `e4cbd752`，命令（`./work/tools/fetch-upstream-baseline.sh` 先核对 pin，
-再跑同一条）：
+读数时点：2026-10-30（顶层布局改为与上游同构之后），pin `e4cbd752`，命令（`work/tools/fetch-upstream-baseline.sh`
+先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 ```sh
-git --git-dir=.git-official --work-tree="$PWD" diff --numstat 0.15.2 \
-    -- src lib/std lib/compiler build.zig CMakeLists.txt
+UP=$(git --git-dir=work/.git-upstream ls-tree --name-only 0.15.2)
+git --git-dir=work/.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
+    ':(exclude).gitignore' ':(exclude).github' ':(exclude)README.md'
 ```
 
-数字是测量口径，重测就整段换掉。
+数字是测量口径，重测就整段换掉。文件模式也算在这一面里：搬家时发现 `ci/x86_64-linux-debug-llvm.sh`
+与 `test/standalone/cmakedefine/expected_pwd.sh` 在 vendored 树里多了一个执行位（上游 100644），
+已恢复，因为"上游零改动"包括 mode。
 
 ## 2. 按角色分组
 
-**A. 词法 / 语法 / ZIR（11 个，+686 / −12）** —— z 方言的定义本身
+**A. 词法 / 语法 / ZIR（11 个，+687 / −12）** —— z 方言的定义本身
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `lib/std/zig/AstGen.zig` | +358/−5 | 5 条新 ZIR 指令的生成 |
+| `lib/std/zig/AstGen.zig` | +359/−5 | 5 条新 ZIR 指令的生成 |
 | `lib/std/zig/Zir.zig` | +153/−5 | `Tag u8→u16`、指令载荷 |
 | `lib/std/zig/BuiltinFn.zig` | +53/−0 | `@Task()` |
 | `lib/std/zig/parser_test.zig` | +43/−0 | `zig fmt` 对 z 关键字的往返回归 |
@@ -81,28 +98,28 @@ git --git-dir=.git-official --work-tree="$PWD" diff --numstat 0.15.2 \
 | `lib/std/std.zig` | +2/−0 | `pub const ztask` |
 | `lib/std/zig/Ast/Render.zig` | +1/−0 | 打印 |
 
-**B. 语义 / IR（12 个，+2,338 / −46）**
+**B. 语义 / IR（12 个，+2,358 / −44）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/Sema.zig` | +1,674/−22 | zfn 的语义分析（最大的一块上游侵入） |
-| `src/Air.zig` | +169/−0 | `z_` tag 族、`hasZTag`、`isZResidueTag` |
-| `src/Zcu.zig` | +130/−0 | `z_drain_ranges`、`z_frame_ty_of`、`ZDrainRange` |
-| `src/InternPool.zig` | +104/−14 | erru 与函数类型的 z 扩展 |
+| `src/Sema.zig` | +1,678/−22 | zfn 的语义分析（最大的一块上游侵入） |
+| `src/Air.zig` | +171/−0 | `z_` tag 族、`hasZTag`、`isZResidueTag` |
+| `src/Zcu.zig` | +131/−0 | `z_drain_ranges`、`z_frame_ty_of`、`ZDrainRange` |
+| `src/InternPool.zig` | +114/−12 | erru 与函数类型的 z 扩展 |
 | `src/Air/print.zig` | +76/−2 | `z_` 指令的 AIR 打印 |
 | `src/Type.zig` | +56/−6 | tuple 布局与 `fn (` 打印 |
 | `src/Air/types_resolved.zig` | +48/−0 | `z_` tag 的类型解析 |
-| `src/Zcu/PerThread.zig` | +27/−2 | `wantsLiveness` 迁入 |
+| `src/Zcu/PerThread.zig` | +28/−2 | `wantsLiveness` 迁入 |
 | `src/Compilation/Config.zig` | +24/−0 | 强制 LLVM / LLD |
 | `src/Air/Legalize.zig` | +15/−0 | `z_` tag 的合法化豁免 |
-| `src/Air/Liveness.zig` | +10/−0 | `z_` tag 的 `unreachable` |
+| `src/Air/Liveness.zig` | +12/−0 | `z_` tag 的 `unreachable` |
 | `src/Air/Liveness/Verify.zig` | +5/−0 | 同上 |
 
-**C. 后端（9 个，+403 / −35）**
+**C. 后端（9 个，+401 / −35）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/codegen/llvm.zig` | +358/−30 | `z_` pseudo 的唯一实现 |
+| `src/codegen/llvm.zig` | +356/−30 | `z_` pseudo 的唯一实现 |
 | `src/codegen/aarch64/Select.zig` | +12/−0 | backstop |
 | `src/codegen.zig` | +8/−1 | `hasZTag` 豁免 liveness |
 | `src/arch/riscv64/CodeGen.zig` | +5/−0 | backstop |
@@ -132,8 +149,8 @@ git --git-dir=.git-official --work-tree="$PWD" diff --numstat 0.15.2 \
 
 ## 3. 五处需要人脑逐行审的改写点
 
-删除的 144 行里，绝大多数是机械的（enum 成员表、注册表项、`+#` 计数、版本串拼接）。
-剩下五处是**改写上游行为**：
+删除的 142 行里，绝大多数是机械的（enum 成员表、注册表项、`+#` 计数、版本串拼接）。
+剩下五处是**改写上游行为**（下列括号里的行数是 2026-10-28 那一轮逐 hunk 的读数，只随这五处自身的改动而变；§1 的合计才是每次重测就换的那一份）：
 
 1. `CMakeLists.txt` + `build.zig`（30 行）：上游的 `git describe` 版本推导被替换成指纹注入
 2. `src/Sema.zig`（22 行）：`wantSafetyByMode` 提取、`.zir_call` 的 `num_args`、`analyzeCall` 的

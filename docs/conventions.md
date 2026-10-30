@@ -7,18 +7,43 @@
 **禁止使用 /tmp 及项目目录之外的任何位置存放工作文件**（源码探针、
 测试用例、取证脚本、日志、二进制产物——一律不许）。
 
-所有文件必须落在项目目录内，按性质归位：
+所有文件必须落在项目目录内，按性质归位。**根目录就是上游 0.15.2 源码树**（fork 就地做增量），
+所以本仓自己的东西只有三类落点：上游目录内的新文件、下面这些根条目、以及 `work/`。
 
 | 位置 | 性质 | 版本控制 |
 |---|---|---|
+| `docs/` | 文档（含索引与权威层级：`docs/README.md`） | ✅ git |
 | `tests/` | 转正正例（必须带严格断言：结果不对 `@panic`） | ✅ git |
 | `tests-reject/` | 期望编译期拒绝组（优雅拒绝，不得崩溃） | ✅ git |
 | `tests-bug/` | 在账 bug 铁证（run-tests 不扫描；修复后转正并移除） | ✅ git |
 | `tests-probe/` | 探针暂存区（分拣完成即转正/删除，不留存量） | ✅ git |
+| `tests-gen/` | 生成器形状矩阵（派生数据，生成器在 `work/tools/`） | ❌ gitignore |
+| `ref/` | 研究材料（非文档，不作判据） | ✅ git |
+| `work/tools/` | 门禁与普查工具（清单见 `work/tools/README.md`） | ✅ git |
 | `work/tmp/` | 人工/agent 实验临时区（脚本**不碰**） | ❌ gitignore |
 | `work/tmp/transient/` | 脚本自有临时区（`TMPDIR` 落点；超 2h 自动删） | ❌ gitignore |
 | `work/log/` | 构建日志与矩阵运行目录（脚本自治落盘 + **自治裁剪**；`build.log` 与 `run-<suite>` 符号链接指向最新） | ❌ gitignore（.gitkeep 保留） |
 | `work/log/run-<suite>-<stamp>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
+| `work/cache-local/`、`work/cache-global/` | 测试矩阵（stage3）的 local/global cache（`run.sh` 独占） | ❌ gitignore |
+| `work/cache-unit/` | 编译器单测的构建 cache（`run-unit.sh` 独占，实测 ~3.7G） | ❌ gitignore |
+| `work/.git-upstream/` | 上游基线裸克隆（`work/tools/fetch-upstream-baseline.sh` 可再生） | ❌ gitignore |
+| （树根）`build/`、`.zig-cache/`、`.zig-global-cache/` | 编译器构建产物与缓存（zig2 构建 stage3 用） | ❌ 上游 `.gitignore` + fork 段 |
+
+**顶层与上游逐条对应**——`src/ lib/ test/ doc/ tools/ ci/ cmake/ stage1/ build.zig build.zig.zon
+CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目，就地修改。同名冲突只有一条规则：
+
+1. **让位**：上游条目与本仓同名时，**本仓占原名，上游原件加 `-upstream` 后缀**（`.github/` ← 本仓，
+   `.github-upstream/` ← 上游原样；`README.md` ← 本仓，`README-upstream.md` ← 上游原样）。后缀名是
+   `-upstream`，不是 `_` 也不是 `.`，更不是 `origin`：`origin` 在 git 里指本仓自己，方向正好相反；
+   `_` 已经是 locale 后缀的位置（社区惯例 `README_<locale>.md`）；`.` 在本仓是扩展名分隔符。内容不改，`git diff` 必须是纯 rename（R100）。
+2. **例外**：`.gitignore` 不能让位——git 只读根 `.gitignore`。它是上游 18 条中**唯一发生内容追加**的
+   （上游原 22 行逐字不动，其后接 fork 段）。
+3. **派生件**：上游基线克隆是本地派生副本、不是让位，落 `work/.git-upstream/`（gitignore）。
+
+判据由 `work/tools/check-repo-layout.py` 守（挂在 `run-reject.sh`）：每个 `*-upstream` 副本与基线
+**逐字节、逐 mode** 相等；没有名字对不上上游的孤儿副本；`.gitignore` 以上游字节为前缀；
+`work/zig-src/` 下无 tracked 文件；基线克隆不在场时 fail-closed（rc=2，不静默变绿）。
+“上游条目就地修改”（代码面）不归它管：那是 `fork-divergence.md` 的账。
 
 - 编译用例的 cache-dir 必须用项目内路径：
   `--global-cache-dir work/tmp/gc-xxx --cache-dir work/tmp/cache-xxx`，femit-bin 同理 `work/tmp/...`。
@@ -56,8 +81,13 @@
   `| tail` 只能在**已看过脚本自身摘要**后用于收窄输出，不得当唯一判据。
 - **判成败只认脚本自身的摘要**（`BUILD OK` / `==== <suite> summary ====` 的六词 verdict）；要看历史
   就去 `work/log/`，**禁止**把输出管进 `tail/grep/head` 取“最后几行”当结论。
-- 后台运行唯一姿势：`nohup ./work/build.sh > /dev/null 2>&1 &`，
-  轮询 `work/log/build.pid`（单入口单 pid，模式写在日志首行）。
+- **默认前台阻塞运行**：`./work/build.sh`、`./work/run-*.sh` 就直接跑，等它返回。**不要** `nohup ... &`
+  后轮询，也**不要**在命令里套 `timeout N ./work/...`——外层超时会把脚本自杀在半路，
+  `BUILD OK` / `==== <suite> summary ====` 这些**唯一判据**随之中断，剩下的只有半截日志。
+  超时预算交给调用方：agent 侧用工具的 timeout 参数，人工侧看终端。
+  脚本内部已有各自的时间预算（`ZIG_CO_CC_T`、`ZIG_CO_RUN_T`、全量构建 7–17m），不需要第二层。
+- 后台运行只在**调用方没有超时控制**时才用（人盯终端时的长构建）：`nohup ./work/build.sh > /dev/null 2>&1 &`，
+  轮询 `work/log/build.pid`（单入口单 pid，模式写在日志首行）。这是备选姿势，不是默认姿势。
 - 判定语义（统一六词，绿集随 MODE 变化）：`PASS` 编译+运行成功；`REJECT` 编译期优雅拒绝；
   `COMPILED` reverse 模式下不该编过却编过；`RUNFAIL` 运行失败/运行超时/无 verdict；
   `TIMEOUT` 编译超时；`CRASH` 编译器崩溃（128+signal，含 OOM killer 的 SIGKILL；0 容忍）。
@@ -65,7 +95,7 @@
   收尾有会计不变量：各桶之和 == total 且 `other==0`，
   否则报 `SUITE-ACCOUNTING-ERROR` 并 exit 1。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动（含新增/修改用例文件）用 keyword 过滤子集即可
-  （如 `./work/run-tests.sh <kw>`）；**全量矩阵只留给编译器源码（`work/zig-src/**`）改动收口 / 里程碑**；
+  （如 `./work/run-tests.sh <kw>`）；**全量矩阵只留给编译器源码（`src/`、`lib/std/`）改动收口 / 里程碑**；
   **“想拿一个新的总数报数”不是理由**——报数口径 = **上一轮全量 + 本轮 keyword 子集**。
 - **模式频率**：日常验证**只跑 Debug**；`-OReleaseFast` 与 `-OReleaseSmall`
   **只在里程碑跑**——并入主干、大切片落地、最终评估前。
@@ -76,9 +106,9 @@
 
 ## 1.7 编译源码内单测
 
-* 入口：**`./work/run-unit.sh [filter]`** —— 跑到的是 `work/zig-src/src/**` 里的 `test` 块
+* 入口：**`./work/run-unit.sh [filter]`** —— 跑到的是 `src/**`、`lib/std/**` 里的 `test` 块
   （只跑关心的用例用 `-Dtest-filter=<子串>`）。
-* **何时必跑**：凡改动 `work/zig-src/**` —— 与“全量语料的唯一正当理由”同策；
+* **何时必跑**：凡改动编译器源码（`src/`、`lib/std/`）—— 与“全量语料的唯一正当理由”同策；
   **不进 `run-reject.sh` 关闸**（单测只在源码改动时才有意义，避免拉长关闸）。
 * **单测的定位（与语料互补，不是替代）**：语料只能回答“**运行结果对不对**” —— 它看不见“**layering 决定对不对**”
   （曾发生：用例照旧绿的静默 UB）；单测拿来钉：**纯逻辑 + 边界形状**（空组 / rank 不回退 /
@@ -134,7 +164,7 @@
 - fn id 每次编译漂移（cache 状态不同 InternPool 编号不同）——跨构建
   对照日志必然得出假结论；日志对照必须同一次构建的输出。
 - 编译器二进制陈旧检测：**按内容指纹，不按 mtime**。`work/build.sh` 构建成功时
-  把源码树的 sha256 写入 `work/zig-src/build/stage3/.source-stamp`，
+  把源码树的 sha256 写入 `build/stage3/.source-stamp`，
   `work/run.sh` 在跑矩阵前重算并比对，不一致则拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。
   判定逻辑集中在 `work/tools/source-stamp.sh`（两脚本 source 同一份）。指纹覆盖**编译器的全部
   构建输入**：`src/`（含 CMake 链接进去的 `.cpp`/`.h`）、`lib/std/`、`lib/compiler/`、`build.zig`、
@@ -180,12 +210,14 @@ release：0.15.2+ztask
   与上游排序相等）——避免 pre-release 语义差异，兼容性更好。
 - **metadata 随产物性质不同**：`+` 后参与缓存键，所以它必须跟随
   **该二进制自身的内容**而非仓库历史：zig2 只在 `--full` 时改变 → 用 commit
-  hash；stage3 每次编辑 `work/zig-src` 即改变 → 用源码指纹（`work/tools/source-stamp.sh`
+  hash；stage3 每次编辑编译器源码即改变 → 用源码指纹（`work/tools/source-stamp.sh`
   的 `zig_co_source_fingerprint`，与陈旧检查同源）。
 - **缓存隔离**：cache manifest 以版本串为键，+ztask 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
-- **缓存位置**：全部落在项目内，且**按消费者分离**——构建（zig2）用 `work/zig-src/.zig-cache` +
-  `work/zig-src/.zig-global-cache`，测试（stage3）用项目根 `.zig-cache` + `.zig-global-cache`
-  （失效触发条件不同，共用会被对方整删掉）。清理一律**整删**；
+- **缓存位置**：全部落在项目内，且**按消费者分离**——构建（zig2）用树根 `.zig-cache` +
+  `.zig-global-cache`，测试（stage3）用 `work/cache-local` + `work/cache-global`，单测用
+  `work/cache-unit`。分离的依据：构建缓存的失效点在 **zig2** 变化，测试缓存在 **stage3** 变化，
+  是两个不同事件；而 `run.sh` 的版本戳守卫生在 stage3 变化时**整删**自用缓存，两者同处会把增量
+  构建缓存连带删掉。清理一律**整删**；
   旋钮按目录类别命名：本地 `ZIG_CO_CACHE_BUDGET_M`（4096）、全局 `ZIG_CO_GLOBAL_CACHE_BUDGET_M`
   （8192）；`ZIG_CO_CACHE_KEEP=1` 为逃生口。
 - **版本戳外置**：`run.sh` 的编译器指纹存 `work/log/.test-cache-stamp`，
@@ -195,9 +227,9 @@ release：0.15.2+ztask
 
 | 产物 | 位置 | 说明 |
 |---|---|---|
-| zig2（bootstrap） | `work/zig-src/CMakeLists.txt` ZIG_VERSION_* 块 | `RESOLVED_ZIG_VERSION` 初始 `+ztask`；describe 失败追加 hash；CMake 比较前剥除 `+` 后缀 |
+| zig2（bootstrap） | `CMakeLists.txt` ZIG_VERSION_* 块 | `RESOLVED_ZIG_VERSION` 初始 `+ztask`；describe 失败追加 hash；CMake 比较前剥除 `+` 后缀 |
 | stage3（默认） | `work/build.sh` → `-DZIG_STAGE3_VERSION_METADATA` / `-Dversion-metadata` | 值 = `zig_co_source_fingerprint`；cmake 侧只挂 stage3 target，**不进** `stage3.args` |
-| stage3（脚本未提供 metadata） | `work/zig-src/build.zig` version 逻辑 | 未提供 metadata 时维持上游行为 |
+| stage3（脚本未提供 metadata） | `build.zig` version 逻辑 | 未提供 metadata 时维持上游行为 |
 | 覆盖（特殊） | `-DZIG_VERSION` / `-Dversion-string` | 构建时完全覆盖整个版本串 |
 
 **禁止**：把版本串硬编码进 work/build.sh；也禁止从 `build.zig` 反向解析版本串——那会造出第二个构造点。

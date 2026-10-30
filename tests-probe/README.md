@@ -207,7 +207,7 @@ two-module control is run directly from the repository root:
 
 ```sh
 rm -rf work/tmp/mmc-cache work/tmp/mmc-gcache
-./work/zig-src/build/stage3/bin/zig build-exe --dep b \
+./build/stage3/bin/zig build-exe --dep b \
   -Mroot=tests-probe/multi-module-context/a.zig -Mb=tests-probe/multi-module-context/b.zig \
   -femit-bin=work/tmp/mmc.out --cache-dir work/tmp/mmc-cache --global-cache-dir work/tmp/mmc-gcache
 ./work/tmp/mmc.out   # expects hook=A twice

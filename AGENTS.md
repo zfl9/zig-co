@@ -12,7 +12,12 @@ This repository enforces strict engineering standards aligned with top-tier open
 * **Bilingual Boundary (Chinese Scope):**
   * Chinese is reserved EXCLUSIVELY for:
     1. Direct conversational interactions with the user in the agent chat interface.
-    2. Explicitly designated Chinese documentation files (e.g., `README_ZH.md` or files inside localized doc directories).
+    2. The fork's own narrative documentation: the root `README.md` and every file under `docs/`.
+       These describe the fork to its author, which is why they are written in the author's language;
+       anything a reader of the *compiler* reads stays English.
+  * Upstream-sourced files are English and stay that way, including the copies kept at
+    `README-upstream.md` and `.github-upstream/`. A file under `docs/` that quotes or explains an
+    English artifact may quote it verbatim, but the prose around it follows the rule above.
 
 ---
 

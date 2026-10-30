@@ -1,6 +1,6 @@
 # 编译器构建指南（zig 0.15.2）
 
-> 产物：`work/zig-src/build/stage3/bin/zig`（改过的编译器），用于开发与测试。
+> 产物：`build/stage3/bin/zig`（改过的编译器），用于开发与测试。
 > **单一入口 `work/build.sh` 自动适配双环境**：默认按 bootstrap 树（`build/zig2`、`config.h`、
 > `CMakeCache.txt`）是否齐备自动选全量/增量，`--full` / `--incremental` 可强制；
 > LLVM 前缀自动检测（Ubuntu `/usr/lib/llvm-20` / Arch `/usr/lib/llvm20`）。
@@ -52,12 +52,13 @@ sudo apt install cmake gcc g++
 
 ## 2. 构建步骤（⚠️ 必须混合模式：zig2 Release + stage3 Debug）
 
+源码树就是仓库根，下面命令在根目录执行：
+
 ```bash
-cd work/zig-src
 cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm-20 \
       -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=Debug \
       -DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39 -DZIG_TARGET_MCPU=x86_64 \
-      -DZIG_SHARED_LLVM=on
+      -DZIG_SHARED_LLVM=on -DZIG_USE_LLVM_CONFIG=on
 cmake --build build -j 8
 # 产物：build/stage3/bin/zig
 ```
@@ -77,7 +78,8 @@ panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删调�
 |---|---|---|
 | `-DZIG_STAGE3_OPTIMIZE=Debug` | **stage3 Debug（必须）** | fork 新增 cache 变量，解耦 zig2/stage3 优化；设置后自动不 `-Dstrip` |
 | `-DCMAKE_BUILD_TYPE=Release` | zig2 Release（快） | zig2 只是 stage3 构建的驱动进程，必须快 |
-| `-DZIG_SHARED_LLVM=on` | 动态链接系统 `libLLVM-20.so` | 本地开发推荐：链接快、二进制小、峰值内存低 |
+| `-DZIG_SHARED_LLVM=on` | 动态链接系统 `libLLVM-20.so` | 本地开发推荐：链接快、二进制小、峰值内存低；**只对 llvm-config 发现路径生效** |
+| `-DZIG_USE_LLVM_CONFIG=on` | 用 `llvm-config` 发现 LLVM 库（而非 `find_package(llvm)` 的逐组件 `.a`） | 共享库独占的安装（本机 LLVM 20 只提供 `libLLVM-20.so`）必须加，否则 configure 报一堆 `LLVM_LLVM*_LIB-NOTFOUND`；`build.sh` 已按是否存在逐组件 `.a` 自动探测 |
 | `-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39` | 显式 target（`.sframe` / C23 符号两条） | 必须显式而非 native；.2.39 与 Ubuntu 24.04 系统 glibc 2.39 完全匹配 |
 | `-DZIG_EXTRA_BUILD_ARGS` | 额外 zig build 参数（透传） | **不要**用它传 `-j`（见下）；分号会被 cmake 拆坏 |
 | `cmake --build -j N` | cmake/make 层并行度（gcc 编 C/C++） | 与 zig 层分开控制 |
@@ -144,7 +146,7 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 | 改 Sema.zig（3 万行巨型文件） | **~5 分钟**（重编 + Debug 链接） |
 | 改小文件（tokenizer/Ast 等） | ~2–3 分钟 |
 | 全 up-to-date | 0.7 秒 |
-| 仅提交（`work/zig-src` 源码未变） | 同 up-to-date——版本串是源码指纹，不再随 commit 变 |
+| 仅提交（编译器源码未变） | 同 up-to-date——版本串是源码指纹，不再随 commit 变 |
 | cmake 全流程（对比） | 7–17 分钟 |
 | 改用户代码（examples） | 秒级 |
 
@@ -246,14 +248,17 @@ work/log/build.pid           # 后台 PID 句柄
 - `work/build.sh` 单入口（bootstrap 树齐备则增量，否则全量；`--full` / `--incremental` 可强制）
 - 编译器陈旧检测：按**内容指纹**（非 mtime）——`build.sh` 构建成功时把编译器全部构建输入的摘要
   （`src/`、`lib/std/`、`lib/compiler/`、`build.zig`、`build.zig.zon`、`CMakeLists.txt`，全部文件类型）
-  写入 `work/zig-src/build/stage3/.source-stamp`，`run.sh` 跑矩阵前比对，
+  写入 `build/stage3/.source-stamp`，`run.sh` 跑矩阵前比对，
   不一致即拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。共用实现见 `work/tools/source-stamp.sh`。
 - 测试循环：`zig ast-check`（0.03s）→ `-fno-emit-bin` 编译验证（~3s）→ `build-exe` 运行
 - 缓存：全部落项目内，无系统路径，且**按消费者分离**，避免一方整删误伤另一方——
-  构建（zig2）用 `work/zig-src/.zig-cache` + `work/zig-src/.zig-global-cache`
+  构建（zig2）用 `.zig-cache` + `.zig-global-cache`
   （前者即默认 fallback `build_root/.zig-cache`，无需覆盖；后者由 `build.sh` 经
   `ZIG_GLOBAL_CACHE_DIR` 定向。`--full` 全清，增量超预算整删）；
-  测试（stage3）用项目根 `.zig-cache` + `.zig-global-cache`（`run.sh` 版本戳守卫 + 超预算整删）。
+  测试（stage3）用 `work/cache-local` + `work/cache-global`（`run.sh` 版本戳守卫 + 超预算整删），
+  编译器单测用 `work/cache-unit`。
+  **测试/单测缓存不得放在树根 `.zig-cache`**：那是 zig2 构建 stage3 的缓存，而 `run.sh` 的
+  版本戳守卫在 stage3 变化时整删自己的缓存，放同处会把增量构建缓存连带删掉。
   分离的依据：构建缓存的失效点在 **zig2** 变化，测试缓存在 **stage3** 变化，是两个不同事件；
   预算统一为两个同名变量——本地 `ZIG_CO_CACHE_BUDGET_M`（默认 4096）、全局
   `ZIG_CO_GLOBAL_CACHE_BUDGET_M`（默认 8192），各自管自己那一类目录。
@@ -263,4 +268,4 @@ work/log/build.pid           # 后台 PID 句柄
 
 - **非必要不使用 /tmp**：临时产物一律落项目内——构建日志与矩阵运行目录统一 `work/log/`（运行目录 `run-<suite>-<stamp>/` 内含 transcript 与证据），实验临时 `work/tmp/`（脚本自用子目录为 `work/tmp/transient/`，超 2h 自动清理；根目录留给人工）；work 根下禁止散件。
 - `/tmp/zig-co/` 仅作最后兑底（工具强制 /tmp 绝对路径时），一键清空 `rm -rf /tmp/zig-co/*`；禁止在 /tmp 根下新建散件
-- 测试缓存：`.zig-cache/` 与 `.zig-global-cache/`（项目根，`run.sh` 版本戳守卫 + 超预算整删）；构建缓存同在项目内但与之分离（`work/zig-src/.zig-cache` + `.zig-global-cache`）；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）
+- 测试缓存：`work/cache-local/` 与 `work/cache-global/`（`run.sh` 版本戳守卫 + 超预算整删）；构建缓存同在项目内但与之分离（`.zig-cache` + `.zig-global-cache`）；编译器单测缓存 `work/cache-unit/`；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）

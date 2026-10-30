@@ -109,7 +109,7 @@
 
 * **口径 ✓**：`build-exe … -fno-emit-bin` ✗（只跑前端 + 本 pass ✓，不出二进制 ✓）+ **每测一个全新 `--cache-dir`** ✓
   （缓存不跨测复用 ✓ —— 命中缓存会把读数变成 0 秒 ✗）；stage3 二进制自报指纹随构建变 ✓ ⇒ 数字必须与指纹同记 ✓。
-  * 命令 ✓：`work/zig-src/build/stage3/bin/zig build-exe tests-probe/perf-wide-arms-400.zig --cache-dir work/tmp/timing/cache-arms --global-cache-dir work/tmp/timing/gcache -fno-emit-bin`
+  * 命令 ✓：`build/stage3/bin/zig build-exe tests-probe/perf-wide-arms-400.zig --cache-dir work/tmp/timing/cache-arms --global-cache-dir work/tmp/timing/gcache -fno-emit-bin`
   * 探针 ✓（`tests-probe/perf-wide-*.zig` ✓，每个带同形 `-plain` 对照 ✓ —— 对照说明代价在 pass 而不在前端 ✓）：
     `-arms-400` = 400 臂共用同一条件（`switch_br` 宽容器 ✓，801 AIR bodies ✓）；
     `-sequence-400` = 400 段顺序聚合 + 挂起点、`zcall` 在内（801 bodies ✓）。

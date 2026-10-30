@@ -36,7 +36,7 @@
 ## 1. 语义总纲 v1（2026-09-04 定稿，规范）
 
 > 状态：用户核对通过（细节修正见 §7 记录）；这是后续代码实施的**总体指导方针**
-> 分支：z-dialect（work/zig-src = 本仓 fork 树）；master 冻结为旧架构参考
+> 分支：z-dialect（源码树即本仓根：`src/`、`lib/`）；master 冻结为旧架构参考
 > 蓝图过程稿：`docs/sessions/2026-09-04-zpass-blueprint.md`（§5.1-5.19 逐条定案记录）
 
 ### 1. 语言层（用户可见语法）
@@ -446,7 +446,7 @@ Frame(f) = {
 
 **最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为伪指令层必须下限——`getZTaskInfo` 合成 `@Task()`、`getZDriveStatusTy`/`recordZUserRetTy`/`zUserRetTyOfCallee` 维护 `UserRet→DriveStatus` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 
-**命名/注释**：`z` 标记放在被限定的名词前（如 `getZTaskInfo`、`taskTypeOfZFn`），关键字为 `zfn`/`zcall`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" work/zig-src` 即 `port` 补丁；`36` 文件清单即清单，`z_lowering.zig` 只增不扩 `Sema`。
+**命名/注释**：`z` 标记放在被限定的名词前（如 `getZTaskInfo`、`taskTypeOfZFn`），关键字为 `zfn`/`zcall`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；`36` 文件清单即清单，`z_lowering.zig` 只增不扩 `Sema`。
 
 ---
 

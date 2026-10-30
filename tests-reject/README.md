@@ -26,7 +26,7 @@ in its allowlist. `ls` is the listing.
 The retired `rej-async-*` group pinned **upstream** behavior, not a z-extension guard, and four of
 its six `// error:` annotations did not match the actual first error. The fork inherits upstream
 state rather than deleting it (`docs/sessions/2026-09-11-port-diff-audit.md`: D=0, and no deleted
-line in `work/zig-src` mentions async/await/anyframe/frame/suspend), so do not reintroduce cases
+line in the compiler tree mentions async/await/anyframe/frame/suspend), so do not reintroduce cases
 here: upstream parity is not this suite's subject.
 
 ## Submission discipline

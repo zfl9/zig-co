@@ -32,6 +32,11 @@
    配套在册核对：`tokenizer.zig` 关键字表、`BuiltinFn.zig` 的 `@frame`/`@Frame`/
    `@frameAddress`、`primitives.zig` 的 `anyframe`。
 7. **收尾**：照既有纪律全矩阵双绿后合入（Debug＋ReleaseFast reject 集 diff 全同）。
+8. **顶层布局**：本树是上游条目逐条对应，但两个名字被本仓占用——上游原件在 `.github-upstream/` 与
+   `README-upstream.md`。pull 时上游对 `.github/**` 或 `README.md` 的改动要落在这两份副本上（它们必须与
+   基线逐字节、逐 mode 相等），其余上游条目都是**就地**改。三道机器判据：
+   `work/tools/fetch-upstream-baseline.sh --check`（pin）、`work/tools/fetch-upstream-baseline.sh`（代码面合计）、
+   `work/tools/check-repo-layout.py`（让位副本与退役前缀；已挂在 `run-reject.sh`）。
 
 ## 本仓触碰的上游文件：pull 时的核对顺序
 
