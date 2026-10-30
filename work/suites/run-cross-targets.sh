@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run-cross-targets.sh -- cross-compile capability matrix for the fork's LLVM-only builds.
 #
-# Builds and runs the small probes in work/suites/cross-target-probes/ against every target the
+# Builds and runs the small probes in tests-probe/cross-target/ against every target the
 # fork claims to support. Linux (10 architectures x gnu/musl) executables are run under
 # qemu-static; WASI modules are run with Node's node:wasi; macOS and Windows are build-only
 # because this host has neither runtime.
@@ -51,7 +51,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../tools/lib/dir.sh
 source "$SCRIPT_DIR/../tools/lib/dir.sh"
 DEFAULT_ZIG="$(zig_co_zig)"
-PROBE_DIR="$SCRIPT_DIR/cross-target-probes"
+PROBE_DIR="$PROJ_ROOT/tests-probe/cross-target"
 # Its own cache pair rather than the shared stage3 global: these compiles target six foreign
 # triples, so their compiler_rt is content nobody else asks for, and this suite clears on its own
 # compiler-hash stamp -- a wholesale clear it must not aim at a directory another suite is compiling

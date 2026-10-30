@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Shared zfn body scanner for the mixed-body tools.
+"""Locate a zfn's body in Zig source: where it opens, where it closes, and what it says.
 
-`census-mixed-zfn.py` classifies and `rewrite-mixed-zfn.py` rewrites, so they must slice
-bodies identically; a divergence would silently skew the census that the rewrite acts on.
+`census/census-spawn-meta.py` is the caller: it reads every `@spawn` in the corpus and needs the
+body of the enclosing zfn, with comments stripped so prose about a construct does not read as a use
+of it. `zfn_bodies` yields (name, body) pairs; `body_open`/`matching_brace` are the span primitives.
 
 The subtle part is finding the body brace. Naively taking the first `{` after the parameter
 list lands on the error-set brace of a fallible return type (`error{OutOfMemory}!u32`), so the

@@ -22,6 +22,8 @@ import re
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from zfn_bodies import body_open, matching_brace, param_close, strip_comments  # noqa: E402

@@ -64,11 +64,14 @@
    | `work/cache-local/`、`work/cache-global/`、`work/cache-unit/`（一度平铺在 `work/` 下） | 同上；树重组后统一在 `work/cache/` |
    | `.github/`、`README.md`（指上游那两份时） | `.github-upstream/`、`README-upstream.md` |
 
-   工具树与套件的搬迁沿用同一张表：`work/tools/suites/X` → `work/suites/X`；
+   工具树与套件的搬迁沿用同一张表：`work/tools/suites/run-cross-targets.sh`、
+   `run-coroutine-cost-probes.sh` → `work/suites/` 下同名文件；`work/tools/suites/shape-matrix.py` →
+   `work/tools/shape-matrix.py`（它是形状套件的驱动器，由 `work/run-shape.sh` 调用）；
    `work/tools/gen-deep-shapes.py` / `gen-suspend-point-shapes.py` →
    `work/tools/gen-perf-deep-probes.py` / `gen-perf-suspend-point-probes.py`（它们生成 `tests-probe/perf-*`，
    不是 `tests-shape/`）；`work/log/run-gen-*` 与 `work/tools/gen-shape-matrix.py` → `work/log/run-shape-*`
-   与 `work/suites/shape-matrix.py`。
+   与 `work/tools/shape-matrix.py`；`work/suites/cross-target-probes/` → `tests-probe/cross-target/`
+   （与 `tests-probe/coroutine-cost/` 同理：语料跟着探针树走，驱动器在 `work/suites/`）。
 
    未变的：`work/build.sh`、`work/run-*.sh`、`work/gates.sh`、`work/tools/`、`work/log/`、`work/tmp/`、`tests*/`。
    改名：`ref/` → `research/`（历史档里的 `ref/…` 按此换算）。

@@ -10,7 +10,7 @@ needs to know before running something:
 | `lib/` | shared code, sourced or imported by the other tools (never run directly) |
 | `source-ast/` | the Zig source-index bridge: four Zig sources, its client, its fixtures, its runner |
 | `census/` | read-only instruments: they measure and report, they never judge the tree |
-| *(root)* | tools run by hand, one file each: what they write is what tells them apart (see below) |
+| *(root)* | one file each: the shape suite's driver, and the tools a person runs by hand |
 
 Nothing here is a second way to do something a driver already does: `docs/conventions.md` §2.5
 names the one right tool per need. A tool locates the repository through `lib/repo.py` (which walks
@@ -68,7 +68,11 @@ fixtures and the `build-summary` fixture, located relative to the gate that read
 | `dir.sh` | every entry point and every gate that touches a directory: the repository root, the cache tree with its budgets, `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`, run directories, scratch and stable working directories, `TMPDIR`, the run lock (sourced; one implementation of the layout contracts in `docs/conventions.md` §1, §4.1, §4.2) |
 | `repo.py` | the Python tools: the repository root (walking up to `.git`), the `work/` path constants, and `anchor()` so no tool depends on the caller's working directory |
 | `pins.py` | `gates/check-{carrier-reach,delivery-ladder,dispatch-shape,operand-audit}.py`: run the corpus pins in a private log root, prove the run happened, and sum the census they print |
-| `zfn_bodies.py` | `census/census-spawn-meta.py` and `gates/check-dispatch-shape.py`: zfn body boundaries and comment-stripped scanning |
+| `zfn_bodies.py` | `census/census-spawn-meta.py`: a zfn's body span in Zig source (the brace past error-set and anonymous-type braces) and a comment-stripped view of it |
+
+Shell files here are kebab-case because they are sourced by path; the Python modules are
+snake_case because they are imported by name, and a hyphen is not a legal identifier. That is why
+`source-stamp.sh` and `zfn_bodies.py` are spelled differently on purpose.
 
 ## source-ast/
 
@@ -96,10 +100,12 @@ exits non-zero only when its own input is unusable.
 | `census-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
 | `census-zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/tools/census/census-zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
 
-## Hand-run tools
+## Root tools
 
-One file each, run by hand rather than by a driver. What they write is what tells them apart, and it
-is also what a reader needs to know before running one: nothing at this level only reads.
+One file each. `shape-matrix.py` is the shape suite's driver (`work/run-shape.sh` calls its `gen` and
+`report` modes around the engine; `metrics` and `list` are run by hand), the rest are run by hand
+only. What they write is what tells them apart, and it is also what a reader needs to know before
+running one: nothing at this level only reads.
 
 | tool | writes | how to run | result |
 |---|---|---|---|
@@ -107,6 +113,7 @@ is also what a reader needs to know before running one: nothing at this level on
 | `rename-identifiers.py` | source files | `--file F --map old=new[,old=new...] [--scope-lines START:END] [--allow-merge]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames with word boundaries and a round-trip proof per file (required by AGENTS.md) |
 | `gen-perf-deep-probes.py` | `tests-probe/` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes (`tests-probe/perf-deep-100-*`) |
 | `gen-perf-suspend-point-probes.py` | `tests-probe/` | `SUSPEND_POINTS` | the suspend-point-dense cost shape (`tests-probe/perf-suspend-point-dense-100.zig`) |
+| `shape-matrix.py` | `tests-shape/` | `gen` / `run` / `report` / `metrics` / `list` | the shape matrix: 12 call-site shapes × 13 result types of legal programs, all of which must pass (`docs/conventions.md` §2) |
 
 The two generators produced corpora that are now checked in. They are kept because each generated
 file names the generator that produced it: the shape is re-derived from the tool instead of taken on

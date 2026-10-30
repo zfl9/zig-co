@@ -1,6 +1,8 @@
 # Cross-target probe fixtures
 
-Inputs for `work/suites/run-cross-targets.sh`. These are not the test corpus; they are small,
+Inputs for `work/suites/run-cross-targets.sh`, kept under `tests-probe/` for the same reason
+`coroutine-cost/` is: the probe matrix only runs `tests-probe/*.zig`, so a subdirectory is where a
+corpus that needs its own driver lives rather than a corpus that needs triage. These are not the test corpus; they are small,
 assertion-carrying probes that can be compiled for every supported cross target.
 
 | file | role |

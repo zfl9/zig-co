@@ -17,8 +17,10 @@ from __future__ import annotations
 import pathlib
 import sys
 
-# A tool run directly (not through a work script, which exports this) would otherwise leave a
-# __pycache__ beside the gate files -- the one thing the layout contract says may not appear there.
+# The tools that import this tree set this flag before their first import, because a hand run has
+# no work script to export PYTHONDONTWRITEBYTECODE and the work-tree gate refuses bytecode in the
+# source tree. This line cannot cover its own module -- the .pyc is written before the body runs --
+# it covers everything imported after it.
 sys.dont_write_bytecode = True
 
 
