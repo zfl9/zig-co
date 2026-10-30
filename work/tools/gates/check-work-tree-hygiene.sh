@@ -27,6 +27,12 @@
 # Loose files are the shape this tree rotted into once (970 entries, 2.3G, none of them owned by
 # anything), so they are refused rather than tolerated.
 #
+# work/tools -- source, not a tree: the one shape it may not hold is an artifact. A `__pycache__`
+# directory or a `.pyc` means some entry point ran Python without lib/dir.sh, whose export is the only
+# thing that keeps the interpreter from caching next to the sources. The files are gitignored, so
+# nothing else would notice them, let them outlive their source (one here named a script retired
+# weeks earlier), or catch the next leak -- which is what a gate is for.
+#
 # work/cache -- one directory per consumer group, inside its budget:
 #   global build tests unit gates cross probes source-ast
 # The budget comes from lib/dir.sh, the same table the trimmers read, so a gate can never disagree
@@ -216,6 +222,12 @@ for group in "${!groups[@]}"; do
     [ -e "$CACHE/$group" ] || over[$group]="0/$(zig_co_cache_budget "$group")"
 done
 
+# Bytecode in the tool tree: it is source, and the rule that keeps Python from writing there is an
+# export, so its absence is the thing a person would never check by hand.
+while IFS= read -r stray; do
+    fail "work/tools/$stray: bytecode in the source tree (an entry point ran Python without lib/dir.sh)"
+done < <(find "$WORK/tools" \( -name __pycache__ -o -name '*.pyc' \) -printf '%P\n' 2>/dev/null | sort)
+
 if [ "$bad" -ne 0 ]; then
     exit 1
 fi
@@ -226,3 +238,4 @@ done
 echo "work tree OK: log $(ls -A "$LOG" | wc -l) entries (${#suites[@]} suite(s) within $KEEP run(s));" \
     "tmp $(ls -A "$TMP" | wc -l) entries, ${tmp_size}M/${SCRATCH_TOTAL_MB}M;"
 echo "  cache:$cache_report"
+echo "  tools: no bytecode ($(find "$WORK/tools" -name '*.py' -o -name '*.sh' | wc -l) sources checked)"

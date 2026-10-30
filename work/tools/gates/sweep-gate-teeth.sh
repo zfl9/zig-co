@@ -257,5 +257,13 @@ echo "PASS x" >"$T/hyg-link/log/run-tests-0101-000000/matrix.log"
 ln -sfn run-tests-0101-000000 "$T/hyg-link/log/run-reject"
 expect_red hyg-link 'not a run of this suite' bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-link"
 
+# 19. bytecode in the tool tree: what appears when an entry point runs Python without lib/dir.sh,
+# whose export is the only thing that stops the interpreter caching next to the sources. The fixture
+# is one library's cache, the shape a real leak takes.
+prepare hyg-pyc
+mkdir -p "$T/hyg-pyc/log" "$T/hyg-pyc/tmp" "$T/hyg-pyc/cache" "$T/hyg-pyc/tools/lib/__pycache__"
+echo "x" >"$T/hyg-pyc/tools/lib/__pycache__/repo.cpython-312.pyc"
+expect_red hyg-pyc 'bytecode in the source tree' bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-pyc"
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

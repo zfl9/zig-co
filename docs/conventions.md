@@ -202,6 +202,9 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 
 - 入口第一件事 `source "$SCRIPT_DIR/tools/lib/dir.sh"`（门在 `gates/` 下一层）；它设定 `PROJ_ROOT`
   （向上找 `.git`）、`CACHE_ROOT`/`LOG_ROOT`/`TMP_ROOT`，盯住 `PYTHONDONTWRITEBYTECODE`，并规定 cache 预算。
+  那条 export 是**唯一**阻止解释器把 `.pyc` 写在源码旁边的机制：漏了它的入口会把 `work/tools/**/__pycache__`
+  写进源码树，而这种文件被 gitignore、不随源文件消失（清掉时曾发现一个早被删除的脚本的 `.pyc`），
+  所以 `work-tree` 门替人盯着它。
 - 路径一律从 `PROJ_ROOT` 拼，或用 `repo.anchor()`；绝对不写 `../..`。
 - 目录只用四个工厂：`zig_co_cache <key>`（建目录并裁组）、`zig_co_run_dir`/`zig_co_run_prune`（运行目录与其
   保留）、`zig_co_scratch_dir`/`zig_co_workdir`（一次性/稳定工作目录）、`zig_co_tmpdir`（`TMPDIR` 与 2h 老化）。
