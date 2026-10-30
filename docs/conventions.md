@@ -227,7 +227,9 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 - **新入口/新扇区要登记**：工具清单进 `work/tools/README.md`；新 suite 名与 gate 名由
   `check-work-tree-hygiene.sh` 从脚本自身推导（`zig_co_run_dir <suite>`、`gate <name>` 行），不另维护清单。
 - **Python 工具**：`sys.path` 指向 `work/tools/lib`，用 `repo.py` 的 `REPO_ROOT`/`anchor()`；默认路径不依赖调用者的
-  cwd。写到草稿树就放到 `zig_co_scratch_dir` 给你的目录里，不要往 `work/tmp` 顶层写。
+  cwd。写到草稿树就放到 `zig_co_scratch_dir` 给你的目录里，不要往 `work/tmp` 顶层写。入口一律
+  `sys.exit(main(sys.argv[1:]))`、`main` 标注 `-> int`（退出码只从这一条路出去，否则往里加 `return 1` 会被静默丢掉）；
+  解析器深处"这个文件不是我以为的样子"的中止仍用 `sys.exit(msg)`，那是 fail-fast，不是返回值。
 - **测试用例的二进制在自己的运行目录里跑**：引擎 `cd "$RUN_DIR"` 后才启动它，用例写相对路径就落在本次运行的证据
   目录里（`tests/zfn-fs-write.zig` 就是依赖这件事），不会滴到仓库或 `work/tmp` 顶层。
 
