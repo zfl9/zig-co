@@ -42,8 +42,8 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 
 from zig_source_ast_client import SourceAstError, load_files  # noqa: E402
 
-from air_source_facts import air_tag_docs  # noqa: E402
-from source_expr_facts import Expressions  # noqa: E402
+from air_facts import air_tag_docs  # noqa: E402
+from expression_facts import Expressions  # noqa: E402
 
 ROOT = REPO_ROOT
 AIR_ZIG = ROOT / "src" / "Air.zig"

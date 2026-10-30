@@ -84,7 +84,7 @@ the stock compiler builds an index of spans and facts, and the client hands it b
 | `zig_source_ast_cli.zig` | entry point: `index` dumps the span index, `facts` dumps the fact records, `--refresh` rewrites the baseline |
 | `zig_source_ast_index.zig`, `zig_source_ast_facts.zig`, `zig_source_ast.zig` | the index, the facts derived from it, and the shared plumbing |
 | `zig_source_ast_client.py` | what the gates import: `load_files`, `find_container`, `fields_for_container` |
-| `air_source_facts.py`, `source_expr_facts.py` | the fact layer the two lockstep gates read (Air payload windows, expression shapes) |
+| `air_facts.py`, `expression_facts.py` | the fact layer the two lockstep gates read (Air payload windows, expression shapes) |
 | `run.sh` | builds and runs the bridge, and its tests; refuses any Zig but the stock version its baseline names |
 | `testdata/` | the baseline input, the expected JSON, and a second input |
 
