@@ -31,7 +31,7 @@ import pathlib
 import subprocess
 import sys
 
-BASELINE = pathlib.Path("work/.git-upstream")
+BASELINE = pathlib.Path(".git-upstream")
 TAG = "0.15.2"
 SUFFIX = "-upstream"
 # The one upstream entry that cannot be displaced: git reads a single .gitignore, at the root, so
@@ -174,7 +174,14 @@ def main(argv):
         # Differs with no copy: an in-place upstream modification. The divergence ledger owns that
         # accounting; this gate only refuses to let the copy scheme go half-done.
 
-    for name in sorted(p.name for p in root.iterdir() if SUFFIX in p.name):
+    for path in sorted(root.iterdir()):
+        name = path.name
+        if SUFFIX not in name:
+            continue
+        # The baseline clone's own name contains the suffix; it is a repository, not a displaced
+        # upstream entry, and the loop below would otherwise demand an upstream `.git`.
+        if name == BASELINE.name:
+            continue
         base = name.replace(SUFFIX, "", 1)
         if base not in entries:
             problems.append(f"{name} names no upstream entry ({base} is not one)")

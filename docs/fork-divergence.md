@@ -9,8 +9,8 @@
 
 ## 0. 基线：recipe ＋ pin
 
-源码树就是仓库根；上游历史留在 `work/.git-upstream` —— 一个**裸的、depth-1 的 tag 克隆**，被
-`.gitignore` 忽略（`/work/.git-upstream/`）。
+源码树就是仓库根；上游历史留在根 `.git-upstream` —— 一个**裸的、depth-1 的 tag 克隆**，被
+`.gitignore` 忽略（`/.git-upstream/`）。它与 `.git` 同级：两个仓库，一个是被量的、一个是量尺。
 
 它不进版本控制不是遗漏，而是它的可再生性：下面这条命令就能从公开 URL 重新导出它（实测 36 MB、约
 一分钟），而把一份可重导出的历史塞进仓库只会得到一份没人 review 的 pack。**契约是 recipe ＋ pin**，
@@ -18,18 +18,18 @@
 的 HEAD 是不是 `e4cbd752`）：
 
 ```sh
-git clone --bare --depth 1 --branch 0.15.2 https://github.com/ziglang/zig.git work/.git-upstream
-git --git-dir=work/.git-upstream config core.bare false   # 否则 --work-tree 被忽略，什么都不会比较
-git --git-dir=work/.git-upstream read-tree HEAD           # 裸克隆没有索引；缺它则整树报"全删"
+git clone --bare --depth 1 --branch 0.15.2 https://github.com/ziglang/zig.git .git-upstream
+git --git-dir=.git-upstream config core.bare false   # 否则 --work-tree 被忽略，什么都不会比较
+git --git-dir=.git-upstream read-tree HEAD           # 裸克隆没有索引；缺它则整树报"全删"
 ```
 
 中间两条缺了会伪装成"整个上游被重写"：索引为空时 `diff 0.15.2` 把每个文件都当删除，本树上是
 `0 added / 949986 deleted`。这是本仓库踩过的坑，所以它们在脚本里是硬编码步骤而不是提示。之后差分仍是：
 
 ```sh
-UP=$(git --git-dir=work/.git-upstream ls-tree --name-only 0.15.2)
-git --git-dir=work/.git-upstream --work-tree=. diff 0.15.2 --stat -- $UP
-git --git-dir=work/.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
+UP=$(git --git-dir=.git-upstream ls-tree --name-only 0.15.2)
+git --git-dir=.git-upstream --work-tree=. diff 0.15.2 --stat -- $UP
+git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 ```
 
 **pathspec 不是可选的**：工作树就是仓库根，根上还活着上游从来没有的目录（`docs/`、`tests*/`、`work/`、
@@ -71,8 +71,8 @@ git --git-dir=work/.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 ```sh
-UP=$(git --git-dir=work/.git-upstream ls-tree --name-only 0.15.2)
-git --git-dir=work/.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
+UP=$(git --git-dir=.git-upstream ls-tree --name-only 0.15.2)
+git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
     ':(exclude).gitignore' ':(exclude).github' ':(exclude)README.md'
 ```
 

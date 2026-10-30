@@ -26,7 +26,7 @@
 | `work/log/run-<suite>-<stamp>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
 | `work/cache/local/`、`work/cache/global/` | 测试矩阵（stage3）的 local/global cache（`run.sh` 独占） | ❌ gitignore |
 | `work/cache/unit/` | 编译器单测的构建 cache（`run-unit.sh` 独占） | ❌ gitignore |
-| `work/.git-upstream/` | 上游基线裸克隆（`work/tools/fetch-upstream-baseline.sh` 可再生） | ❌ gitignore |
+| `.git-upstream/` | 上游基线裸克隆（`work/tools/fetch-upstream-baseline.sh` 可再生）；放在根上与 `.git` 对仗——两者都是拿来对照的仓库 | ❌ gitignore |
 | （树根）`build/`、`.zig-cache/`、`.zig-global-cache/` | 编译器构建产物与缓存（zig2 构建 stage3 用） | ❌ 上游 `.gitignore` + fork 段 |
 
 **顶层与上游逐条对应**——`src/ lib/ test/ doc/ tools/ ci/ cmake/ stage1/ build.zig build.zig.zon
@@ -38,7 +38,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
    `_` 已经是 locale 后缀的位置（社区惯例 `README_<locale>.md`）；`.` 在本仓是扩展名分隔符。内容不改，`git diff` 必须是纯 rename（R100）。
 2. **例外**：`.gitignore` 不能让位——git 只读根 `.gitignore`。它是上游 18 条中**唯一发生内容追加**的
    （上游原 22 行逐字不动，其后接 fork 段）。
-3. **派生件**：上游基线克隆是本地派生副本、不是让位，落 `work/.git-upstream/`（gitignore）。
+3. **派生件**：上游基线克隆是本地派生副本、不是让位，落根 `.git-upstream/`（gitignore，与 `.git` 同级）。
 
 判据由 `work/tools/check-repo-layout.py` 守（挂在 `work/gates.sh`）：每个 `*-upstream` 副本与基线
 **逐字节、逐 mode** 相等；没有名字对不上上游的孤儿副本；`.gitignore` 以上游字节为前缀；

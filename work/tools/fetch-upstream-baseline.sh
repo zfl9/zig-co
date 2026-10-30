@@ -10,9 +10,9 @@
 # and the report prints two totals: everything upstream ships, and the code face without the two
 # `.github`/`README.md` renames and the append-only `.gitignore`. With <path>, one total.
 #
-# The baseline is a bare, depth-1 clone of the release tag, kept at `work/.git-upstream` and
-# ignored by git: it is re-derivable from the URL and the commit below, so version-controlling the
-# objects would only trade a recipe for 36 MB of packed history that no review reads.
+# The baseline is a bare, depth-1 clone of the release tag, kept at `.git-upstream` beside `.git`
+# and ignored by git: it is re-derivable from the URL and the commit below, so version-controlling
+# the objects would only trade a recipe for 36 MB of packed history that no review reads.
 #
 # Two prerequisites look like corruption when they are missing, and both are silent:
 #
@@ -28,7 +28,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # it would report every one of them as an addition, so an unspecified pathspec means upstream's
 # own top-level entries, read from the baseline instead of restated here.
 SRC_DIR="$ROOT_DIR"
-BASELINE="$ROOT_DIR/work/.git-upstream"
+BASELINE="$ROOT_DIR/.git-upstream"
 UPSTREAM_URL="https://github.com/ziglang/zig.git"
 UPSTREAM_TAG="0.15.2"
 # Commit the tag resolves to. A tag is a moving name in principle and this number is the contract the

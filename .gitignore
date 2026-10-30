@@ -33,8 +33,9 @@ zig-cache/
 /work/*.o
 
 # Upstream baseline clone (work/tools/fetch-upstream-baseline.sh re-derives it from the URL
-# and the pinned commit, so its objects are never versioned).
-/work/.git-upstream/
+# and the pinned commit, so its objects are never versioned). It sits beside .git at the root:
+# both are repositories the fork's history is measured against, not part of the workspace.
+/.git-upstream/
 
 # Compiler global cache. The in-tree local cache (.zig-cache/) is already ignored upstream;
 # the fork pins the global one to the tree too, to stay clear of ~/.cache/zig.

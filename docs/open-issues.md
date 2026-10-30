@@ -589,7 +589,7 @@ const CallArg = struct {
 #### 6.6.10 上游文件侵入面的命名盘点（已收口）
 
 `z_lowering.zig` 是新文件，命名可以自由收敛；**被改的上游文件不行**：那里的名字既不能与上游冲突，
-又要让 fork 的侵入面一眼可查。本节是这一面的盘点。范围 = `git --git-dir=work/.git-upstream --work-tree=. diff 0.15.2`
+又要让 fork 的侵入面一眼可查。本节是这一面的盘点。范围 = `git --git-dir=.git-upstream --work-tree=. diff 0.15.2`
 的 40 个代码面改动文件（读数见 `docs/fork-divergence.md` §1；本文不复制会过期的合计）；方法 = 从 `-U0` 的新增行里抽出全部新标识符（58 个函数、13 个新类型、
 `BuiltinFn`/`Air`/`Zir` 的新 tag、用户文案、注释术语），再按**上游邻居的惯例**与 `conventions.md`
 命名节逐类核对。
@@ -617,7 +617,7 @@ guard coverage 50/0 gaps（新增一条 allowlist 条目带 source pin）。
 
 #### 6.6.11 上游侵入面复核（第二轮，十九项）
 
-§6.6.10 定下规则后，这一轮只做复核：拿同一份 diff（`git --git-dir=work/.git-upstream --work-tree=. diff 0.15.2`，
+§6.6.10 定下规则后，这一轮只做复核：拿同一份 diff（`git --git-dir=.git-upstream --work-tree=. diff 0.15.2`，
 `z_lowering.zig` 除外）重扫一遍，重点是上一轮的两个盲区——**注释里被引用的名字**与**散文里的缩写**。
 结论：函数名、类型名、tag、字段后缀、60 条用户文案无新问题；散文层有 19 项，全部是注释与局部量。
 
@@ -664,7 +664,7 @@ guard coverage 50/0 gaps（新增一条 allowlist 条目带 source pin）。
 **规则**（判据在 `conventions.md` §1）：同名冲突时本仓占原名、上游原件加 `-upstream`
 （`.github/` ↔ `.github-upstream/`、`README.md` ↔ `README-upstream.md`，内容零改动）；`.gitignore`
 不能让位（git 只读根那一个），是上游 18 条中唯一内容追加的一处；上游基线克隆改名到
-`work/.git-upstream`（`official` → `upstream`，与全仓用语统一）。
+`.git-upstream`（`official` → `upstream`，与全仓用语统一；随后从 `work/` 搬到根，与 `.git` 对仗）。
 
 **发现并修掉的两处**（都与布局无关，是 clean 重建才显形的）：
 

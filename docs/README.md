@@ -58,7 +58,7 @@
    |---|---|
    | `work/zig-src/X`（`src/`、`lib/`、`build.zig`、`CMakeLists.txt` …） | `X`（仓库根） |
    | `work/zig-src/build/stage3/bin/zig` | `build/stage3/bin/zig` |
-   | `work/zig-src/.git-official` | `work/.git-upstream`（基线克隆也改了名，`official` → `upstream`）|
+   | `work/zig-src/.git-official` | 根 `.git-upstream`（基线克隆改了名 `official` → `upstream`，也搬到根上与 `.git` 同级）|
    | `work/zig-src/.zig-cache`、`.zig-global-cache`（编译器构建缓存） | 仓库根 `.zig-cache`、`.zig-global-cache` |
    | 测试缓存 `/.zig-cache`、`/.zig-global-cache`（旧：项目根） | `work/cache/local`、`work/cache/global`；单测 `work/cache/unit` |
    | `.github/`、`README.md`（指上游那两份时） | `.github-upstream/`、`README-upstream.md` |
