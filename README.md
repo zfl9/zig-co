@@ -43,7 +43,7 @@
    `@yield` 沿调用栈同步传播、`@resume` 从根正向重放），无 awaiter 链、无原子协议、无级联唤醒。
 
 设计图纸见 `docs/archive/2026-08-13-design.md` 与 `docs/archive/2026-08-13-execution-model.md`；
-备选路线（LLVM 协程）的 01–06 号 IR 原型与验证结论见 `ref/llvm/proto/README.md`。
+备选路线（LLVM 协程）的 01–06 号 IR 原型与验证结论见 `research/llvm/proto/README.md`。
 
 ## 与上游的差异：只做加法
 
@@ -72,7 +72,7 @@
 | `tests-gen/` | 生成器形状矩阵（派生数据，不入 git） |
 | `tests-bug/`、`tests-probe/` | 分诊池：当前无在账 bug；探针按需保留，具体清单见各自 README |
 | `docs/` | 文档；**全部索引与权威层级见 `docs/README.md`** |
-| `ref/` | 研究材料：stage1 自研 async（`zig-0.10.1/`）、GCC coroutines、LLVM 原型、Rust 协程布局、zig 考古 |
+| `research/` | 研究材料（非文档、不作判据）：stage1 自研 async（`zig-0.10.1/`）、GCC coroutines、LLVM 原型、Rust 协程布局、zig 考古 |
 | `zig` | 符号链接 → `build/stage3/bin/zig`（日常主力编译器） |
 
 注意：在仓库根直接跑 `zig build` 是**上游语义**（构建编译器本身，7–17 分钟）；本仓的开发循环是

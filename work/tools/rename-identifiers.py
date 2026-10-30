@@ -38,7 +38,7 @@ Usage:
     rename-identifiers.py --file src/z_lowering.zig --map zIce=ice,zGateFail=gateFail [--dry-run]
     rename-identifiers.py --file src/z_lowering.zig --map slot=first_reason --scope-lines 125:127
     rename-identifiers.py --file src/z_lowering.zig --map state_ptr_idx=state_ptr_inst,state_ptr=state_ptr_inst --allow-merge
-    rename-identifiers.py --verify-sweep zIce,zGateFail [--except docs/sessions/] [--except ref/]
+    rename-identifiers.py --verify-sweep zIce,zGateFail [--except docs/sessions/] [--except research/]
 
 Prints the replacement count per name, or the sweep's verdict; exits 1 on any violation.
 """

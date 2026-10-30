@@ -37,11 +37,11 @@
 > `docs/discussions/2026-10-26-alloc-promotion-on-demand.md`。
 > 历史 `sessions/`、`discussions/`、`archive/` 不在此表；需要时用 `ls` / `grep` / `git log` 检索。
 
-## 参考材料（`ref/`，非文档）
+## 参考材料（`research/`，非文档、不作判据）
 
-* `ref/llvm/`：LLVM 协程文档 + 01–06 号 IR 原型（备选路线验证记录）
-* `ref/rust/`：Rust 协程布局参考（coroutine_drop/layout）
-* `ref/zig-0.10.1/`、`ref/zig-history/`、`ref/gcc/`：历史源码考古材料
+* `research/llvm/`：LLVM 协程文档 + 01–06 号 IR 原型（备选路线验证记录）
+* `research/rust/`：Rust 协程布局参考（coroutine_drop/layout）
+* `research/zig-0.10.1/`、`research/zig-history/`、`research/gcc/`：历史源码考古材料
 
 ## 维护约定
 
@@ -63,5 +63,6 @@
    | 测试缓存 `/.zig-cache`、`/.zig-global-cache`（旧：项目根） | `work/cache/local`、`work/cache/global`；单测 `work/cache/unit` |
    | `.github/`、`README.md`（指上游那两份时） | `.github-upstream/`、`README-upstream.md` |
 
-   未变的：`work/build.sh`、`work/run-*.sh`、`work/tools/`、`work/log/`、`work/tmp/`、`tests*/`、`ref/`。
+   未变的：`work/build.sh`、`work/run-*.sh`、`work/gates.sh`、`work/tools/`、`work/log/`、`work/tmp/`、`tests*/`。
+   改名：`ref/` → `research/`（历史档里的 `ref/…` 按此换算）。
    顶层布局规则本身（让位、`.gitignore` 例外、基线派生件）在 `conventions.md` §1。

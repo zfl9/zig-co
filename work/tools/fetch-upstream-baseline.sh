@@ -24,7 +24,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # The work tree is the repository root: the fork vendors upstream's tree in place, so the same
-# tree also carries directories upstream never had (docs/, tests*/, work/, ref/). Diffing all of
+# tree also carries directories upstream never had (docs/, tests*/, work/, research/). Diffing all of
 # it would report every one of them as an addition, so an unspecified pathspec means upstream's
 # own top-level entries, read from the baseline instead of restated here.
 SRC_DIR="$ROOT_DIR"

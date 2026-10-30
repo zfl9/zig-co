@@ -33,7 +33,7 @@ git --git-dir=work/.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 ```
 
 **pathspec 不是可选的**：工作树就是仓库根，根上还活着上游从来没有的目录（`docs/`、`tests*/`、`work/`、
-`ref/`）；不加 pathspec 的全树 diff 会把它们全部报成新增。清单从基线自己读（`ls-tree`），不在这里
+`research/`）；不加 pathspec 的全树 diff 会把它们全部报成新增。清单从基线自己读（`ls-tree`），不在这里
 复述第二份 18 条名单。`./work/tools/fetch-upstream-baseline.sh` 已按这个口径实现：缺省即上游顶层条目，并同时打印
 两个合计——上游全部条目，以及去掉两处改名与 `.gitignore` 之后的代码面（后者就是 §1 的头条数字）。
 
