@@ -75,7 +75,13 @@ fi
 # reads: while kill -0 $(cat work/log/run-<short>.pid); do sleep 15; done
 LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
 RUN_ROOT="${ZIG_CO_RUN_ROOT:-$LOG_DIR}"   # where this run's directory lands (gates redirect it)
-PID_FILE="$LOG_DIR/run-${SHORT}.pid"
+mkdir -p "$RUN_ROOT"
+# The lock lives in the run root, not the log dir: a gate runs this engine under a private
+# ZIG_CO_RUN_ROOT, and four gates running at once would otherwise collide on one filename and
+# refuse each other for no reason. The serialization that matters is "one matrix per set of run
+# directories", which is exactly what a per-root lock expresses. With the default root the path is
+# still work/log/run-<suite>.pid, which is what background polling reads.
+PID_FILE="$RUN_ROOT/run-${SHORT}.pid"
 # shellcheck source=tools/lib/log-run.sh
 source "$SCRIPT_DIR/tools/lib/log-run.sh"
 
@@ -149,20 +155,13 @@ mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
 # Drop a cache directory wholesale once it exceeds its budget. Never prune individual
 # entries: o/ names derive from manifest content hashes with no static mapping to z/ entries,
 # so removing one can leave dangling references. ZIG_CO_CACHE_KEEP=1 skips the check.
-trim_cache() {
-    local dir="$1" budget_m="$2" used
-    [ "${ZIG_CO_CACHE_KEEP:-}" = "1" ] && return 0
-    used=$(du -sm "$dir" 2>/dev/null | cut -f1)
-    if [ "${used:-0}" -gt "$budget_m" ]; then
-        echo "=== cache clear: $dir ${used}M > ${budget_m}M, rebuild wholesale ==="
-        rm -rf "$dir"; mkdir -p "$dir"
-    fi
-}
+# shellcheck source=tools/lib/cache.sh
+source "$SCRIPT_DIR/tools/lib/cache.sh"
 # Both caches need a budget: the local one holds the per-case artifacts, the global one the
 # shared ones. The global budget is the more generous of the two: rebuilding it costs the
 # shared std artifacts every case reads, not just the per-case output.
-trim_cache "$TEST_CACHE" "${ZIG_CO_CACHE_BUDGET_M:-4096}"
-trim_cache "$TEST_GCACHE" "${ZIG_CO_GLOBAL_CACHE_BUDGET_M:-8192}"
+zig_co_trim_cache "$TEST_CACHE" "${ZIG_CO_CACHE_BUDGET_M:-4096}"
+zig_co_trim_cache "$TEST_GCACHE" "${ZIG_CO_GLOBAL_CACHE_BUDGET_M:-8192}"
 printf '%s' "$Z_STAMP" > "$STAMP_FILE"
 # ZIG_CO_ZFLAGS: passthrough extra zig compile flags (e.g. --verbose-llvm-ir).
 # Note: --verbose-air/--debug-log need enable_debug_extensions, silently no output
@@ -344,7 +343,8 @@ pool_launch() {
     # "<script>: line N: PID Aborted <cmd>" status report, which would otherwise land
     # in the OUT file and masquerade as an extra verdict line.
     (run_one "$(basename "${CASES[$idx]}" .zig)" "${CASES[$idx]}" > "$out") 2>/dev/null &
-    idx=$((idx+1)); running=$((running+1))
+    PIDS+=("$!")
+    idx=$((idx+1))
 }
 
 # Slot-pool scheduler + in-order verdict collection. Fills all slots, then replaces
@@ -352,19 +352,35 @@ pool_launch() {
 # Per-case OUT files persist until read; the no-verdict guard counts the case as
 # RUNFAIL (never lets cases vanish silently).
 pool_run() {
-    local total i kind name line cname
-    local -a vlines
+    local total i kind name line cname done_pid pid
+    local -a vlines remaining
     total=${#CASES[@]}
     [ "$total" -eq 0 ] && return 0
-    idx=0; running=0
+    idx=0
     OUTFILES=()
-    while [ "$idx" -lt "$total" ] && [ "$running" -lt "$JOBS" ]; do
+    PIDS=()
+    while [ "$idx" -lt "$total" ] && [ "${#PIDS[@]}" -lt "$JOBS" ]; do
         pool_launch
     done
-    while [ "$running" -gt 0 ]; do
-        wait -n
-        running=$((running-1))
-        while [ "$idx" -lt "$total" ] && [ "$running" -lt "$JOBS" ]; do
+    # Reap by identity, not by a hand-kept counter: `wait -n` on a busy machine can return
+    # without a job to report, and a count that decrements anyway reaches zero while jobs are
+    # still writing -- the collector then reads an empty file and a passing case is called a
+    # scheduler anomaly. `-p` names the job that finished, so the set only shrinks by a job
+    # that really finished. (Reproduced before the fix: eight concurrent matrices lost
+    # verdicts within two rounds; after it, none in thirty.)
+    while [ "${#PIDS[@]}" -gt 0 ]; do
+        done_pid=""
+        wait -n -p done_pid || true
+        if [ -z "$done_pid" ]; then
+            sleep 0.01
+            continue
+        fi
+        remaining=()
+        for pid in "${PIDS[@]}"; do
+            [ "$pid" = "$done_pid" ] || remaining+=("$pid")
+        done
+        PIDS=("${remaining[@]}")
+        while [ "$idx" -lt "$total" ] && [ "${#PIDS[@]}" -lt "$JOBS" ]; do
             pool_launch
         done
     done
