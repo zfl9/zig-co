@@ -242,6 +242,9 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 - **一次运行 = 一个目录** `work/log/run-<suite>-<stamp>/`：transcript 与逐例证据同处一个目录，
   剪枝因此能把它俩当一个整体删掉——transcript 永远不会指向一个已被删除的证据文件。
   每套件另有一个软链 `work/log/run-<suite>` 指向最新一次（`work/log/run-reject` 就是门读的那份）。
+  **软链只落在本次运行所在的根里**：门用 `ZIG_CO_RUN_ROOT` 把运行挪进私有根，私有根就得到
+  `run-<suite>` 指针，共享的 `work/log/run-<suite>` 不动——否则共享名字会指进它本该躲开的树
+  （`work/tmp` 的一次性 scratch、另一个门的运行根），而那份目录的裁剪节奏与日志树无关。
 - **保留规则只有一条**：每套件留最新 `ZIG_CO_LOG_KEEP` 个目录（默认 1；交叉编译矩阵用 2，
   它跑一次很贵、上一次的证据值得对照），**在该套件自己开跑时**剪。按**计数**不按年龄：
   目录 mtime 每次写入都刷新，年龄规则会让连续运行永远“新鲜”。当前运行按**路径**排除，
@@ -255,12 +258,13 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
   四道门用私有 `ZIG_CO_RUN_ROOT` 并发跑矩阵时为同一个文件名互相拒绝。
 - **`work/log/` 顶层只允许这几类**：`run-<suite>-<stamp>/` 目录、`run-<suite>` 软链、
   状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`*.pid`、`.gitkeep`、`build.log`（＋它自己
-  留一份 `build-<stamp>.log`）、门的私有运行根 `gate-<name>/`，以及 `scratch/`。
-- **手工实验进 `work/log/scratch/`**（同样 gitignored），不散落顶层。顶层条目数因此有界，
-  “顶层干净”才敢写成判据：`work/gates.sh` 的 `work-tree` 门
-  （`work/tools/gates/check-work-tree-hygiene.sh`，一道门管 `work/log`、`work/tmp`、`work/cache` 三棵树）
-  断言上面这份允许清单、每套件的保留数、`run-<suite>` 软链不悬空，以及 suite/gate 名字的**闭集**
-  （名字从脚本自身推导：一次改名留下的旧运行目录会被点名，而不是当历史证据留着）。
+  留一份 `build-<stamp>.log`）、门的私有运行根 `gate-<name>/`。
+- **手工实验进 `work/tmp/scratch/`**（§4.2），不散落任何顶层：`work/log` 顶层没有留给散件的格子，
+  它的每一条都是某次运行的产物。顶层条目数因此有界，“顶层干净”才敢写成判据：`work/gates.sh` 的
+  `work-tree` 门（`work/tools/gates/check-work-tree-hygiene.sh`，一道门管 `work/log`、`work/tmp`、
+  `work/cache` 三棵树）断言上面这份允许清单、每套件的保留数、`run-<suite>` 软链指向本套件自己
+  仍存在的运行目录，以及 suite/gate 名字的**闭集**（名字从脚本自身推导：一次改名留下的旧运行目录
+  会被点名，而不是当历史证据留着）。
 - **一次性的大 dump**（`--verbose-llvm-ir` 之类）只能落在会被剪的运行目录里，不许落顶层：
   顶层没人剪，一次 2G 的取证会一直躺到下一次同套件运行。
 - **要长期留证的读数写进 docs / 交接档**，不靠 `work/log`——它是缓存，不是档案。
@@ -310,7 +314,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `ZIG_CO_RUN_ROOT` | `work/log` | 本次运行目录落在哪（门用私有根，以免与共享日志/锁相互干扰） |
+| `ZIG_CO_RUN_ROOT` | `work/log` | 本次运行目录落在哪（门用私有根，以免与共享日志/锁相互干扰；指针随之落在该根，见 §4.1） |
 | `ZIG_CO_LOG_KEEP` | `1` | 每套件留多少个运行目录（交叉矩阵固定 2） |
 | `ZIG_CO_SCRATCH_KEEP` | `1` | 每个工具的 `work/tmp/<tool>-<stamp>/` 保留数 |
 | `ZIG_CO_SCRATCH_TOTAL_MB` | `2048` | `work/tmp` 总量上限 |

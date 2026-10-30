@@ -179,9 +179,13 @@ zig_co_run_dir() {
     mkdir -p "$run_root"
     RUN_DIR="$run_root/run-${suite}-${RUN_STAMP}"
     mkdir -p "$RUN_DIR"
-    # The target is relative to the log root, not a bare basename: a run under a private
-    # ZIG_CO_RUN_ROOT lives below the log dir, and a basename would leave the link dangling.
-    ln -sfn "$(realpath --relative-to="$log_root" "$RUN_DIR")" "$log_root/run-${suite}"
+    # The pointer is created in the root the run was created in, and a private root gets its own:
+    # ZIG_CO_RUN_ROOT exists to keep a nested run out of the shared tree, and repointing the shared
+    # name at it put that name straight back inside the tree the run was kept out of -- after one
+    # pool run, work/log/run-gates resolved to a scratch directory under work/tmp, which the tree's
+    # own contract calls disposable, and work/log/run-tests resolved to a gate's pin run instead of
+    # the matrix it names. One pointer per root also means a nested run stays findable from there.
+    ln -sfn "run-${suite}-${RUN_STAMP}" "$run_root/run-${suite}"
 }
 
 # zig_co_run_prune <suite> [log_root] [keep]

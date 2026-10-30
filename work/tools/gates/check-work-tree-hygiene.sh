@@ -12,7 +12,7 @@
 #   run-<suite>-<stamp>/   one run's products    run-<suite>   symlink to the newest of that suite
 #   build-<stamp>.log      build.sh's log        build.log     symlink to the newest of those
 #   gate-<name>/           a gate's private run root, pruned inside by the engine
-#   scratch/               hand-run traces       .gitkeep, *-stamp, *.pid  (live state)
+#                          .gitkeep, *-stamp, *.pid  (live state)
 # Retention is checked against the numbers the prunes use: ZIG_CO_LOG_KEEP (default 1) per suite, 2
 # for run-cross (expensive to repeat), 1 build log. A suite that ran with a raised keep is a contract
 # violation, not a preference: the log tree is a cache, not an archive. Suite and gate names are
@@ -86,9 +86,6 @@ for path in "$LOG"/*; do
             builds=$((builds + 1))
             continue
             ;;
-        scratch)
-            continue
-            ;;
         gate-*)
             [ -d "$path" ] || { fail "work/log/$name: a gate root that is not a directory"; continue; }
             continue
@@ -99,10 +96,15 @@ for path in "$LOG"/*; do
             run-*) ;;
             *) fail "work/log/$name: a symlink that is not a run-<suite> pointer"; continue ;;
         esac
-        # A pointer may legitimately leave work/log: ZIG_CO_RUN_ROOT exists to put a run on a bigger
-        # disk, and the engine still repoints the shared name at it. What must not happen is a pointer
-        # whose directory is gone -- then the newest run of that suite cannot be found at all.
+        # A pointer is created in the same root as the run it names (lib/dir.sh), so it must name a
+        # directory of its own suite that still exists. A pointer whose target is gone cannot be
+        # followed at all, and one that names another suite reads as a green number for the wrong
+        # thing -- both were real when the engine repointed the shared name at private roots.
         [ -d "$path" ] || { fail "work/log/$name: dangling; its run directory is gone"; continue; }
+        case "$(readlink -f "$path")" in
+            */"$name"-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+            *) fail "work/log/$name: points at $(readlink "$path"), which is not a run of this suite" ;;
+        esac
         continue
     fi
     if [ -d "$path" ]; then

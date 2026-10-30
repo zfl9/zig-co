@@ -248,5 +248,14 @@ PY
 expect_red dup 'duplicate diagnostics check: FAIL' bash "$TOOLS/check-duplicate-diagnostics.sh" "$T/dup"
 fi
 
+# 18. a run pointer that names another suite's newest run. The pointer is created next to the run it
+# names, so this shape only appears when something retargets a shared name by hand or by a second
+# writer -- and it reads as a green number for the wrong evidence.
+prepare hyg-link
+mkdir -p "$T/hyg-link/log/run-tests-0101-000000" "$T/hyg-link/tmp" "$T/hyg-link/cache"
+echo "PASS x" >"$T/hyg-link/log/run-tests-0101-000000/matrix.log"
+ln -sfn run-tests-0101-000000 "$T/hyg-link/log/run-reject"
+expect_red hyg-link 'not a run of this suite' bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-link"
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

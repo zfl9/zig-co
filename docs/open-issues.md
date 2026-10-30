@@ -279,7 +279,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 （runfail 0、crash 0、timeout 0）、编译器源码全量单元 **71/71**、拒降 **70/70**
 （`./work/run-reject.sh`）、形状矩阵 **156/156**（`./work/run-shape.sh`，`SHAPE OK`）、
 结构门 **30/30 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0，热跑 **21 秒**）、
-门的负例扫描 **17/17**（`./work/tools/gates/sweep-gate-teeth.sh`）。
+门的负例扫描 **18/18**（`./work/tools/gates/sweep-gate-teeth.sh`）。
 同一次 `--full` 顺带验证了两件事：构建缓存真的按 export 落在 `work/cache/build`（构建链不在树根写
 `.zig-cache`/`.zig-global-cache`；手跑 `zig fmt` 留下的空 `.zig-cache/tmp` 是合法访客），以及整套矩阵
 跑完后 `work/tmp` 顶层为空（用例的相对写入落在各自的运行目录里）。门禁的热跑数字随缓存温度变化：冷缓存约 38 秒，其中 `build-config` 与
@@ -321,7 +321,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 **当前结论**：今日的工作区收口（顶层布局、`work/tools` 分组、`work/log`/`work/tmp`/`work/cache` 三棵树的契约、
 脚本把目录与 cache 环境集中到 `lib/dir.sh` 一处）已经落地，状态与判据在 §6.11：门禁 30/30（热跑 21 秒）、
-负例扫描 17/17、四套矩阵全绿（正例 563/563、拒降 70/70、形状 156/156、单元 71/71）。
+负例扫描 18/18、四套矩阵全绿（正例 563/563、拒降 70/70、形状 156/156、单元 71/71）。
 矩阵与结构门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），两种 0 分别报数。
 
 **下一步**（全部与工作区无关）：取 §3 的第一条「zfn 零位运行期形参的帧槽错位」（正确性，13 个用例
@@ -763,7 +763,7 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 **现状**：`work/log`、`work/tmp`、`work/cache` 三棵树各有一份契约，实现在 `work/tools/lib/dir.sh`
 一处（旧的 `cache.sh` 与 `log-run.sh` 已并入），判据是 `work-tree` 门；树、预算与旋钮写进
 `conventions.md` §1.1（缓存树）、§4.1（日志树）、§4.2（临时树）、§4.3（`ZIG_CO_*` 全表）、§2.6（脚本公约）。
-门禁 30/30（热跑 21 秒），四套矩阵全绿，`sweep-gate-teeth.sh` 17/17。
+门禁 30/30（热跑 21 秒），四套矩阵全绿，`sweep-gate-teeth.sh` 18/18。
 
 **缓存树**：`work/cache/{global, build/{local,global}, tests/local, unit/local, gates/<gate>/{local,global},
 cross/{local,global}, probes/local, source-ast/{local,global}}`。分组依据是**什么使它失效**而不是谁读它：
@@ -785,6 +785,14 @@ manifest 以版本串为键）；local 按消费者分离，因为清理事件�
    `zig_co_trim_all` 把整棵树裁一遍并 export `ZIG_CO_CACHE_TRIMMED`，子进程（含嵌套跑的引擎与门）看到标记
    就不再裁。"只在开工前整删"于是是**整个运行**的性质，不是单个进程的性质。
 
+**指针只落在它那次运行所在的根里。** `run-<suite>` 软链由 `zig_co_run_dir` 在运行目录旁边创建，
+私有根（`ZIG_CO_RUN_ROOT`，门与 `pins.py` 用它把嵌套运行挪出共享日志）得到自己的指针，
+`work/log/run-<suite>` 不再被嵌套运行改指。此前共享指针跟着私有根走：一次池运行之后
+`work/log/run-gates` 解析到 `work/tmp` 里某道门的 scratch（日志指针指进一次性树），
+`work/log/run-tests` 解析到 `gate-operand-audit/` 里的 pin 运行（名字是矩阵、内容是四道门的探针）。
+现在越界由 `work-tree` 门的指针检查点名（目标必须是本套件自己的 `run-<suite>-<stamp>`），
+负例见 `sweep-gate-teeth.sh` 的 `hyg-link`。
+
 **仍然存在的成本（不是缺陷）**：冷缓存下 `build-config` 与 `cache-isolation`（后者嵌套跑一次
 `gates.sh --only build-config`）会同时编同一个 build runner，同键并发编译被 zig 的 manifest 锁串行化，
 于是各约 30s；热跑是 0.3s 与 3.6s。要再快就得让两者不编同一个键（例如把嵌套探针换成另一道"会编译但不编
@@ -798,10 +806,10 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 - **用例二进制的 cwd 是它自己的运行目录**（`run.sh` 在启动前 `cd "$RUN_DIR"`）：用例写相对路径时落在本次运行
   的证据目录里；两个 fs 用例因此用裸文件名（`fs-write-zfn.txt`、`r2-fs-test.txt`），
   否则文件滴到 `work/tmp` 顶层，而那里没有 owner 会删它。
-- `sweep-gate-teeth.sh` 覆盖 `work-tree` 的四种形状（log 顶层散件、孤儿 suite 名、`work/tmp` 顶层散件、
-  cache 组超预算），超预算的夹具把它自己的预算旋钮压到 1M 而不是造一个大文件；连同 docref 与 hyg 基线，
-  负例共 17 例。
+- `sweep-gate-teeth.sh` 覆盖 `work-tree` 的五个形状（log 顶层散件、孤儿 suite 名、`work/tmp` 顶层散件、
+  cache 组超预算、指针指向别的套件），超预算的夹具把它自己的预算旋钮压到 1M 而不是造一个大文件；
+  连同 docref 与 hyg 基线，负例共 18 例。
 
 **判据**：`./work/gates.sh`（30 道，含 `work-tree` 与 `cache-isolation`）＋
-`./work/tools/gates/sweep-gate-teeth.sh`（17 例负例）。`work/log`、`work/tmp`、`work/cache` 的整洁不再需要
+`./work/tools/gates/sweep-gate-teeth.sh`（18 例负例）。`work/log`、`work/tmp`、`work/cache` 的整洁不再需要
 人肉维护——越界由门点名，清理由各自的 owner 在开工时做。
