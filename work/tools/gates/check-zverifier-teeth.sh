@@ -46,8 +46,13 @@ while [ "$#" -gt 0 ]; do
 done
 
 SCRATCH="$(zig_co_scratch_dir gate-zverifier-teeth)"
-# Its own caches, or five compiles land in the compiler build's tree and in ~/.cache/zig.
-zig_co_use_cache gates/zverifier/local
+# Its own caches, both halves. The global one matters as much as the local one: a module's ZIR is
+# cached under a key that hashes its sources and the flags, and every zfn body in those sources was
+# rewritten by the injection -- the environment variable that selects it is not part of the key. A
+# shared global would therefore hold the injected analysis of std.ztask under the same key stage3
+# uses, and every compile in the tree that imports std would spend its time re-analysing a module
+# whose cached copy no longer matches its own digest.
+zig_co_use_cache gates/zverifier/local gates/zverifier/global
 CASE="$PROJ_ROOT/tests/control-yield-in-loop.zig"
 
 fail() {
