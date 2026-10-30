@@ -194,8 +194,13 @@ gate() {
     fi
 }
 skip() {
+    # Only a selected gate counts as skipped: with `--only` the expected total is the selection, and
+    # a gate that `--only` never asked for is neither ran nor skipped -- counting it as skipped would
+    # trip the accounting invariant on a first run in a tree with no reject transcript yet.
     local name
-    for name in "$@"; do skips+=("$name"); done
+    for name in "$@"; do
+        selected "$name" && skips+=("$name")
+    done
 }
 
 if [ -n "$run_link" ]; then
