@@ -25,6 +25,7 @@
 ./work/run-tests.sh          # 跑正例语料（全量）
 ./work/run-tests.sh basic    # 按关键字跑单例
 ./work/run-reject.sh         # 跑期望拒绝矩阵（只跑这一套语料，不带门）
+./work/run-shape.sh          # 跑形状矩阵：156 个合法程序全须通过（约 90 秒）
 ./work/gates.sh              # 跑结构门（源码形状/文档锚点/锁步/构建配置…）
 ./work/run-unit.sh           # 跑编译器源码内的单测
 ```
@@ -66,10 +67,10 @@
 | `build/` | 构建产物（stage3 编译器在 `build/stage3/bin/zig`；派生目录，不入 git） |
 | `test/`、`doc/`、`tools/`、`ci/`、`cmake/`、`stage1/` | 上游自带（`test/` 是上游测试套件，与下面的 `tests*/` 无关；`tools/` 是上游构建工具） |
 | `.github-upstream/`、`README-upstream.md` | 上游原件，已让位给本仓的 `.github/` 与 `README.md`；此处内容不改，GitHub 不加载 |
-| `work/` | 本仓工作区：构建、矩阵运行器（`build.sh` / `run-tests.sh` / `run-reject.sh` / `run-probe.sh` / `run-bug.sh` / `run-gen.sh` / `run-unit.sh`）、结构门 `gates.sh`、门禁工具 `work/tools/`、日志与缓存 |
+| `work/` | 本仓工作区：构建、矩阵运行器（`build.sh` / `run-tests.sh` / `run-reject.sh` / `run-probe.sh` / `run-bug.sh` / `run-shape.sh` / `run-unit.sh`）、结构门 `gates.sh`、门禁工具 `work/tools/`、日志与缓存 |
 | `tests/` | 正例语料（语义化命名，必须带严格断言） |
 | `tests-reject/` | 期望编译期拒绝组（矩阵由 `run-reject.sh` 跑，注解与守卫覆盖由 `gates.sh` 校验） |
-| `tests-gen/` | 生成器形状矩阵（派生数据，不入 git） |
+| `tests-shape/` | 形状矩阵：12 种调用点形状 × 13 种结果类型的合法程序，断言“合法程序不得被拒”（派生数据，不入 git） |
 | `tests-bug/`、`tests-probe/` | 分诊池：当前无在账 bug；探针按需保留，具体清单见各自 README |
 | `docs/` | 文档；**全部索引与权威层级见 `docs/README.md`** |
 | `research/` | 研究材料（非文档、不作判据）：stage1 自研 async（`zig-0.10.1/`）、GCC coroutines、LLVM 原型、Rust 协程布局、zig 考古 |

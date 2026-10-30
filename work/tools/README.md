@@ -38,7 +38,7 @@ names the one right tool per need.
 | `check-spec-refs.py` | a test comment states the constraint it relies on instead of a spec section number; the allowlist baseline is empty and only shrinks | `gates.sh` |
 | `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silence on upstream files that cite upstream's own docs, since it matches the basenames this repo's `docs/` holds | `gates.sh` |
 | `run-zig-source-ast.sh` | builds and runs the source index bridge; `test` feeds it its baseline fixture | `gates.sh` |
-| `gen-shape-matrix.py` | generates the shape matrix, runs it, and classifies what the run found | `run-gen.sh` |
+| `shape-matrix.py` | generates the shape matrix (12 call-site shapes x 13 result types), runs it through the engine, and asserts every legal program passes; a cell that stops passing is a regression | `run-shape.sh` |
 
 Run one directly as `python3 work/tools/<name>.py ...`, or `./work/tools/<name>.sh`; the drivers
 pass the corpus or the log directory as arguments.

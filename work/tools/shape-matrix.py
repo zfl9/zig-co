@@ -15,18 +15,22 @@ therefore a finding, not a broken test -- and the report separates those finding
 cells whose NYI status the ledger already books, so a new gap is never hidden behind a known
 one.
 
-The corpus lands in tests-gen/ (gitignored and reproducible from this file), so generated
+The corpus lands in tests-shape/ (gitignored and reproducible from this file), so generated
 cases never accumulate as un-triaged stock in tests-probe/. Running reuses the one matrix
 engine through the two ENV vars it documents for exactly this purpose:
-`ZIG_CO_SUITE_DIR=tests-gen ZIG_CO_SUITE_MODE=forward ./work/run.sh` -- a second runner is a
+`ZIG_CO_SUITE_DIR=tests-shape ZIG_CO_SUITE_MODE=forward ./work/run.sh` -- a second runner is a
 second place to keep in sync, which the suite forbids; an engine invocation is not.
 
+`report` is where the suite has teeth: every case is a legal program, so every case must PASS,
+and a section of the grid that stops passing is a regression in the promise this fork exists to
+keep. Entry point: ./work/run-shape.sh (gen, run, report in one command).
+
 Usage:
-    python3 work/tools/gen-shape-matrix.py gen [--out tests-gen]
-    python3 work/tools/gen-shape-matrix.py run [keyword...]
-    python3 work/tools/gen-shape-matrix.py report [logdir]
-    python3 work/tools/gen-shape-matrix.py metrics [--filter keyword]
-    python3 work/tools/gen-shape-matrix.py list
+    python3 work/tools/shape-matrix.py gen [--out tests-shape]
+    python3 work/tools/shape-matrix.py run [keyword...]
+    python3 work/tools/shape-matrix.py report [logdir]
+    python3 work/tools/shape-matrix.py metrics [--filter keyword]
+    python3 work/tools/shape-matrix.py list
 """
 from __future__ import annotations
 
@@ -38,7 +42,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SUITE_DIR = "tests-gen"
+SUITE_DIR = "tests-shape"
 SUITE_MODE = "forward"
 SCALAR = "scalar"
 
@@ -163,35 +167,27 @@ def scenario_catch_const(rt, ca, cb):
 # ---- scenarios: call-site position templates ----
 # `applies` gates a scenario to the profiles where the construct type-checks (an error path
 # only exists for an error union, and so on), so a red cell always names a lowering question
-# rather than a generator mistake. `booked` names the ledger entry or design slice that
-# already owns a red cell: without it a known gap would look like a new finding, and with it
-# a genuinely new gap would hide behind the known one.
+# rather than a generator mistake.
 SCENARIOS = [
-    dict(name="tail-return", body=scenario_tail_return, booked="landed: direct tail call site"),
-    dict(name="if-one-arm-return", body=scenario_if_one_arm_return,
-         booked="landed: arm returns the call result"),
-    dict(name="if-one-arm-store", body=scenario_if_one_arm_store,
-         booked="slice C1 (single-arm call site)"),
-    dict(name="if-one-arm-store-other-const", body=scenario_if_one_arm_store_other_const,
-         booked="slice C1 (single-arm call site)"),
-    dict(name="if-both-arms-store", body=scenario_if_both_arms_store,
-         booked="landed: both arms deliver into one local"),
-    dict(name="if-both-arms-return", body=scenario_if_both_arms_return,
-         booked="open: both arms return a call result"),
-    dict(name="switch-arms", body=scenario_switch_arms, booked="slice C3 (N-arm container)"),
-    dict(name="loop-body", body=scenario_loop_body, booked="slice C4 (call site in a loop body)"),
-    dict(name="nested-if", body=scenario_nested_if, booked="slice C5 (nested container)"),
-    dict(name="block-break", body=scenario_block_break,
-         booked="ledger: labeled-block-break-zcall"),
-    dict(name="if-expr", body=scenario_if_expr, booked="open: if-expression container"),
+    dict(name="tail-return", body=scenario_tail_return),
+    dict(name="if-one-arm-return", body=scenario_if_one_arm_return),
+    dict(name="if-one-arm-store", body=scenario_if_one_arm_store),
+    dict(name="if-one-arm-store-other-const", body=scenario_if_one_arm_store_other_const),
+    dict(name="if-both-arms-store", body=scenario_if_both_arms_store),
+    dict(name="if-both-arms-return", body=scenario_if_both_arms_return),
+    dict(name="switch-arms", body=scenario_switch_arms),
+    dict(name="loop-body", body=scenario_loop_body),
+    dict(name="nested-if", body=scenario_nested_if),
+    dict(name="block-break", body=scenario_block_break),
+    dict(name="if-expr", body=scenario_if_expr),
     dict(name="try-unwrap", body=scenario_try_unwrap,
-         applies=lambda p: p["family"] == "error", booked="landed: try container"),
+         applies=lambda p: p["family"] == "error"),
     dict(name="catch-const", body=scenario_catch_const, payload_const=True,
-         applies=lambda p: p["family"] == "error", booked="landed: catch-join (const fallback)"),
+         applies=lambda p: p["family"] == "error"),
 ]
 
 CASE_TEMPLATE = """// shape-matrix: scenario={scenario} profile={profile} family={family} note={note}
-// Generated by work/tools/gen-shape-matrix.py; regenerate, never hand-edit.
+// Generated by work/tools/shape-matrix.py; regenerate, never hand-edit.
 // A legal program: the specification expects this to compile and run to the asserted value.
 {decl}
 const std = @import("std");
@@ -223,7 +219,7 @@ pub fn main() !void {{
 def note_for(profile):
     if profile["family"] == SCALAR:
         return "scalar"
-    return f"non-scalar-result ({profile['family']}): ledger item 24 family"
+    return f"non-scalar-result ({profile['family']})"
 
 
 def cases():
@@ -256,20 +252,20 @@ def write_corpus(out: Path):
     rows = []
     for name, text, scenario, profile in cases():
         (out / f"{name}.zig").write_text(text)
-        rows.append(f"{name}\t{scenario['name']}\t{profile['name']}\tpass\t{scenario['booked']}")
+        rows.append(f"{name}\t{scenario['name']}\t{profile['name']}")
     (out / "manifest.tsv").write_text("\n".join(rows) + "\n")
     (out / "README.md").write_text(
-        "# tests-gen: generated shape matrix (not a curated suite)\n\n"
-        f"{len(rows)} cases, generated by `work/tools/gen-shape-matrix.py gen`.\n"
+        "# tests-shape: generated shape matrix (not a curated suite)\n\n"
+        f"{len(rows)} legal programs, generated by `work/tools/shape-matrix.py gen`.\n"
         "Regenerate rather than edit: the corpus is derived data, so it stays out of git and\n"
-        "never accumulates as un-triaged stock in tests-probe/. Run it through the engine:\n\n"
-        "    python3 work/tools/gen-shape-matrix.py run\n"
-        "    python3 work/tools/gen-shape-matrix.py report\n")
+        "never accumulates as un-triaged stock in tests-probe/. Every case must pass -- that is\n"
+        "the specification's acceptance line, and what the suite asserts. Run it with\n"
+        "`./work/run-shape.sh`, which generates, runs and reports in one command.\n")
     return rows
 
 
 def newest_logdir():
-    logs = sorted((ROOT / "work/log").glob("run-gen-*"), key=lambda p: p.stat().st_mtime)
+    logs = sorted((ROOT / "work/log").glob("run-shape-*"), key=lambda p: p.stat().st_mtime)
     return logs[-1] if logs else None
 
 
@@ -287,8 +283,8 @@ def parse_verdicts(logdir: Path):
 def read_manifest(out: Path):
     manifest = {}
     for line in (out / "manifest.tsv").read_text().splitlines():
-        name, scenario, profile, expectation, booked = line.split("\t")
-        manifest[name] = (scenario, profile, expectation, booked)
+        name, scenario, profile = line.split("\t")
+        manifest[name] = (scenario, profile)
     return manifest
 
 
@@ -311,7 +307,7 @@ def cmd_gen(args):
 
 def cmd_list(args):
     for name, _, scenario, profile in cases():
-        print(f"{name}\t{scenario['name']}\t{profile['name']}\t{scenario['booked']}")
+        print(f"{name}\t{scenario['name']}\t{profile['name']}")
     return 0
 
 
@@ -328,27 +324,21 @@ def cmd_run(args):
 def cmd_report(args):
     logdir = Path(args.logdir) if args.logdir else newest_logdir()
     if logdir is None or not logdir.exists():
-        print("no run-gen-* directory found; run the matrix first", file=sys.stderr)
+        print("no run-shape-* directory found; run ./work/run-shape.sh first", file=sys.stderr)
         return 2
     reproduce_cases(ROOT / SUITE_DIR)
     manifest = read_manifest(ROOT / SUITE_DIR)
     verdicts = parse_verdicts(logdir)
     buckets = {}
-    findings = []
-    missing = []
-    for name, (scenario, profile, expectation, booked) in sorted(manifest.items()):
+    red = []
+    for name, (scenario, profile) in sorted(manifest.items()):
         verdict, detail = verdicts.get(name, ("MISSING", ""))
         buckets[verdict] = buckets.get(verdict, 0) + 1
-        if verdict == "MISSING":
-            missing.append(name)
-        elif verdict != "PASS":
-            findings.append((name, scenario, profile, verdict, detail, booked))
-    print(f"shape matrix report: {logdir.name}")
+        if verdict != "PASS":
+            red.append((name, scenario, profile, verdict, detail))
     total = len(manifest)
-    print(f"cases={total} " + " ".join(f"{k}={v}" for k, v in sorted(buckets.items())))
-    if missing:
-        print(f"  {len(missing)} case(s) had no verdict line")
-    print("\nmatrix (rows = scenario, columns = profile; P pass, R reject, ! runfail, C crash)")
+    print(f"shape matrix: {logdir.name}\n")
+    print("matrix (rows = scenario, columns = profile; P pass, R reject, ! runfail, C crash)")
     grid_profiles = [p["name"] for p in PROFILES]
     grid_scenarios = [s["name"] for s in SCENARIOS]
     print("  {:<28s}".format("scenario") + "".join(f"{p[:6]:>8s}" for p in grid_profiles))
@@ -359,18 +349,23 @@ def cmd_report(args):
             cells.append({"PASS": "P", "REJECT": "R", "RUNFAIL": "!", "CRASH": "C",
                           "COMPILED": "?", "TIMEOUT": "T"}.get(verdict, "."))
         print(f"  {scenario:<28s}" + "".join(f"{c:>8s}" for c in cells))
-    if not findings:
-        print("\nno findings: every generated legal program compiled and reached its value")
+    print("\n==== shape summary ====")
+    print(" ".join(f"{key.lower()}={count}" for key, count in sorted(buckets.items()))
+          + f" (total={total})")
+    if not red:
+        print(f"SHAPE OK: all {total} legal programs compiled and reached their value")
         return 0
-    print(f"\n{len(findings)} finding(s), grouped by scenario:")
+    # Every case is a legal program, so there is no such thing as an expected red cell: the
+    # specification's acceptance line is that none of them is ever rejected.
+    print(f"SHAPE FAIL: {len(red)} of {total} legal programs did not pass, grouped by scenario:")
     by_scenario = {}
-    for finding in findings:
-        by_scenario.setdefault(finding[1], []).append(finding)
+    for row in red:
+        by_scenario.setdefault(row[1], []).append(row)
     for scenario, rows in sorted(by_scenario.items()):
-        print(f"  {scenario} ({len(rows)})  booked: {rows[0][5]}")
-        for name, _, profile, verdict, detail, _ in rows:
-            print(f"    {verdict:8s} {profile:12s} {detail[:100]}")
-    return 0
+        print(f"  {scenario} ({len(rows)})")
+        for name, _, profile, verdict, detail in rows:
+            print(f"    {verdict:8s} {profile:12s} {name}\n      {detail[:160]}")
+    return 1
 
 
 def cmd_metrics(args):
@@ -457,13 +452,13 @@ def main() -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     gen = sub.add_parser("gen", help="write the corpus")
-    gen.add_argument("--out", default=SUITE_DIR, help="target directory (default: tests-gen)")
+    gen.add_argument("--out", default=SUITE_DIR, help="target directory (default: tests-shape)")
     gen.set_defaults(func=cmd_gen)
     run = sub.add_parser("run", help="run the corpus through the matrix engine")
     run.add_argument("keyword", nargs="*", help="case-name filter (engine keyword semantics)")
     run.set_defaults(func=cmd_run)
     report = sub.add_parser("report", help="classify the newest run against the manifest")
-    report.add_argument("logdir", nargs="?", help="run-gen-* directory (default: newest)")
+    report.add_argument("logdir", nargs="?", help="run-shape-* directory (default: newest)")
     report.set_defaults(func=cmd_report)
     metrics = sub.add_parser("metrics", help="measure frame size and zfn size per case")
     metrics.add_argument("--filter", help="case-name filter for the measurement run")

@@ -17,7 +17,7 @@
 | `tests-reject/` | 期望编译期拒绝组（优雅拒绝，不得崩溃） | ✅ git |
 | `tests-bug/` | 在账 bug 铁证（run-tests 不扫描；修复后转正并移除） | ✅ git |
 | `tests-probe/` | 探针暂存区（分拣完成即转正/删除，不留存量） | ✅ git |
-| `tests-gen/` | 生成器形状矩阵（派生数据，生成器在 `work/tools/`） | ❌ gitignore |
+| `tests-shape/` | 形状矩阵（派生数据，生成器在 `work/tools/`） | ❌ gitignore |
 | `research/` | 研究材料：第三方源码摘录与文档快照（非文档、不作判据） | ✅ git |
 | `work/tools/` | 门禁与普查工具（清单见 `work/tools/README.md`） | ✅ git |
 | `work/tmp/` | 人工/agent 实验临时区（脚本**不碰**） | ❌ gitignore |
@@ -70,7 +70,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 
 - **编辑后三连**：`git diff` 自审（确认代码逻辑 OK）→ `./zig ast-check <单文件>`（排低级问题）
   → 再 build。批量标识符重命名走 `work/tools/rename-identifiers.py`，见 §2.5。
-- 四个 suite 脚本（`run-tests` / `run-reject` / `run-probe` / `run-bug`）均为
+- 五个 suite 脚本（`run-tests` / `run-reject` / `run-probe` / `run-bug` / `run-shape`）均为
   `work/run.sh` 引擎的薄壳（各自只声明 `ZIG_CO_SUITE_DIR`＋`ZIG_CO_SUITE_MODE`）；
   统一 CLI（`[-jN] [keyword...]`）、统一 verdict 词表与 summary 格式。
   **不要手传 `-j16`**：`-j16` 就是默认值，显式传参只是噪声；`-jN` 只在确需改变并发度时使用。

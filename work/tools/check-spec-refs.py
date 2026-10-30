@@ -32,7 +32,7 @@ import pathlib
 import re
 import sys
 
-SCAN_DIRS = ("tests", "tests-reject", "tests-gen", "tests-probe", "tests-bug", "tests-fail")
+SCAN_DIRS = ("tests", "tests-reject", "tests-shape", "tests-probe", "tests-bug", "tests-fail")
 SPEC_REF = re.compile(r"[Ss]pec\s*§?\s*([0-9]+(?:\.[0-9]+)*)")
 
 
