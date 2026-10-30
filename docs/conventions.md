@@ -105,10 +105,14 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 
 - **编辑后三连**：`git diff` 自审（确认代码逻辑 OK）→ `./zig ast-check <单文件>`（排低级问题）
   → 再 build。批量标识符重命名走 `work/tools/rename-identifiers.py`，见 §2.5。
-- 五个 suite 脚本（`run-tests` / `run-reject` / `run-probe` / `run-bug` / `run-shape`）均为
-  `work/run.sh` 引擎的薄壳（各自只声明 `ZIG_CO_SUITE_DIR`＋`ZIG_CO_SUITE_MODE`）；
-  统一 CLI（`[-jN] [keyword...]`）、统一 verdict 词表与 summary 格式。
-  **不要手传 `-j16`**：`-j16` 就是默认值，显式传参只是噪声；`-jN` 只在确需改变并发度时使用。
+- **`work/run-<suite>.sh` 是该套件的入口，证据落在 `work/log/run-<suite>-<stamp>/`**——这是文件名的
+  承诺，与用哪个引擎无关。`run.sh` 是引擎本身，不属于这一族（直接调用会报错退出）。
+  引擎这一层有三种：`run-tests` / `run-reject` / `run-probe` / `run-bug` 是薄壳（只声明
+  `ZIG_CO_SUITE_DIR`＋`ZIG_CO_SUITE_MODE` 后 exec 引擎）；`run-shape` 在引擎前后各加一步
+  （`gen` 派生语料、`report` 读回结论）；`run-unit` 根本不走该引擎——编译器自身单测由
+  `zig build test-unit` 驱动，用法是 `[filter]`，**没有 `-jN` 与 keyword**，它共享的是运行目录、
+  锁、缓存与裁剪这套契约，不是引擎。前五个统一 CLI（`[-jN] [keyword...]`）、统一 verdict 词表与
+  summary 格式。**不要手传 `-j16`**：`-j16` 就是默认值，显式传参只是噪声；`-jN` 只在确需改变并发度时使用。
 - **门与矩阵是两条命令、两种口径**：`gates.sh` 并行跑（默认 `nproc/4` 且不超过 4；各门自己的编译也并行），
   每门一行 `pass/red <名字> <耗时>`、红门附全文，日志落
   `work/log/run-gates-<stamp>/gate-<name>.log`。默认并发是实测值而非猜测：12 核上 `-j3`、20 核上 `-j4`
@@ -182,7 +186,8 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
   **scratch 不随 git 走**：只留在 `work/tmp/` 的形状，换机器或换会话就没了（Pass D 的探针与 D22 的
   探针都这样丢过）⇒ 任何还想留着复现或转正的形状，落笔当时就进 `tests-probe/`（哪怕先 staged、无断言）。
 - 工具清单与状态（门 / 库 / 一次性）见 `work/tools/README.md`（新增工具时一并登记）。
-- 四个 run 脚本默认并行**恒为 16**（`ZIG_CO_RUN_JOBS` 可覆写），统一由 `work/run.sh` 引擎承载。
+- 五个走引擎的入口默认并行**恒为 16**（`ZIG_CO_RUN_JOBS` 可覆写），统一由 `work/run.sh` 承载
+  （`run-unit.sh` 不在此列，它的并行度属于 `zig build test-unit`）。
   依赖单向：引擎不反向依赖任何薄壳。**读矩阵产物做判断的东西不进薄壳**——注解对账、重复诊断、伪指令残留三门随
  `gates.sh` 跑（它读 `work/log/run-reject` 这份 transcript），所以 `run-*.sh` 只回答“这套语料过没过”。
 - **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——

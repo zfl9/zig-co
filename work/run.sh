@@ -1,8 +1,11 @@
 #!/bin/bash
 # run.sh -- unified test-matrix engine (never called directly).
-# Wrappers run-tests.sh / run-reject.sh / run-probe.sh / run-bug.sh share one CLI
-# ([-jN] [keyword...]) and exec this engine; the suite identity travels via exactly
-# two ENV vars (not CLI) so wrapper CLIs stay unambiguous:
+# The suite entry points run-tests.sh / run-reject.sh / run-probe.sh / run-bug.sh share one
+# CLI ([-jN] [keyword...]) and exec this engine; run-shape.sh runs it between generating its
+# corpus and reading the verdict back. run-unit.sh is the one entry point that does not come
+# here: the compiler's own unit tests run through `zig build test-unit`, and share the run
+# directory, lock, cache and prune contract rather than the engine. The suite identity travels
+# via exactly two ENV vars (not CLI) so wrapper CLIs stay unambiguous:
 #   ZIG_CO_SUITE_DIR   case directory, e.g. tests / tests-reject / tests-probe / tests-bug
 #   ZIG_CO_SUITE_MODE  forward (cases should compile and run clean)
 #                      reverse (cases should be rejected at compile time)
@@ -31,7 +34,8 @@ for _v in ZIG_CO_SUITE_DIR ZIG_CO_SUITE_MODE; do
 done
 if [ "${#_missing[@]}" -gt 0 ]; then
     echo "ERROR: run.sh is an engine, not a runnable (missing suite ENV: ${_missing[*]})." >&2
-    echo "  Run one of: ./work/run-tests.sh | ./work/run-reject.sh | ./work/run-probe.sh | ./work/run-bug.sh  ([-jN] [keyword...])" >&2
+    echo "  Run one of: ./work/run-{tests,reject,probe,bug,shape}.sh  ([-jN] [keyword...])" >&2
+    echo "  (./work/run-unit.sh drives zig build test-unit instead and takes a test filter)" >&2
     exit 2
 fi
 case "$ZIG_CO_SUITE_MODE" in
