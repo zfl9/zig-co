@@ -277,7 +277,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
   不许自己再 `mkdir` 一套：旁路入口没人剪，散文件会一路堆到没人认得它们是什么。
 - **锁不强行统一，但都走 `zig_co_lock`**：pid 文件落在它保护的**那组运行目录旁边**——
   `run.sh` 的锁在 `$RUN_ROOT/run-<suite>.pid`（默认即 `work/log/run-<suite>.pid`，跨矩阵在
-  `work/log/run-cross.pid`；后台轮询读 `kill -0 $(cat …)`）。曾把锁固定在 `work/log` 下，
+  `work/log/run-cross-targets.pid`；后台轮询读 `kill -0 $(cat …)`）。曾把锁固定在 `work/log` 下，
   四道门用私有 `ZIG_CO_RUN_ROOT` 并发跑矩阵时为同一个文件名互相拒绝。
 - **`work/log/` 顶层只允许这几类**：`run-<suite>-<stamp>/` 目录、`run-<suite>` 软链、
   状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`*.pid`、`.gitkeep`、`build.log`（＋它自己

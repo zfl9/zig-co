@@ -11,5 +11,5 @@ whose README explains why they are subdirectories: the probe matrix only runs `t
 
 | entry | how to run | produces |
 |---|---|---|
-| `run-cross-targets.sh` | `[--quick] [--suite S] [--filter K]`; needs `qemu-*-static`, Node, `flock`, GNU `find`/`timeout`, `file` | the cross-compile capability matrix over `tests-probe/cross-target/`: Linux 10 architectures × gnu/musl × 4 modes under qemu, wasm32-wasi under Node, wasm32-freestanding, Windows 3 architectures, macOS aarch64/x86_64 (including the x86_64 GOT-load link pin), BPF `build-obj`; 132 cases (`--quick` 43), logs under `work/log/run-cross-*` |
+| `run-cross-targets.sh` | `[--quick] [--suite S] [--filter K]`; needs `qemu-*-static`, Node, `flock`, GNU `find`/`timeout`, `file` | the cross-compile capability matrix over `tests-probe/cross-target/`: Linux 10 architectures × gnu/musl × 4 modes under qemu, wasm32-wasi under Node, wasm32-freestanding, Windows 3 architectures, macOS aarch64/x86_64 (including the x86_64 GOT-load link pin), BPF `build-obj`; 132 cases (`--quick` 43), logs under `work/log/run-cross-targets-*` |
 | `run-coroutine-cost-probes.sh` | `[--slow] [keyword...]`; builds under `work/tmp/coroutine-cost/` | the per-task memory and per-resume numbers for `tests-probe/coroutine-cost/`, with their method and caveats |

@@ -14,7 +14,7 @@
 #   gate-<name>/           a gate's private run root, pruned inside by the engine
 #                          .gitkeep, *-stamp, *.pid  (live state)
 # Retention is checked against the numbers the prunes use: ZIG_CO_LOG_KEEP (default 1) per suite, 2
-# for run-cross (expensive to repeat), 1 build log. A suite that ran with a raised keep is a contract
+# for run-cross-targets (expensive to repeat), 1 build log. A suite that ran with a raised keep is a contract
 # violation, not a preference: the log tree is a cache, not an archive. Suite and gate names are
 # closed sets, derived from the scripts that write them: a rename that leaves its old directories
 # behind is caught here, and so is a gate that was deleted without its private root.
@@ -132,7 +132,7 @@ done
 
 for suite in "${!suites[@]}"; do
     limit="$KEEP"
-    [ "$suite" = "run-cross" ] && limit=2
+    [ "$suite" = "run-cross-targets" ] && limit=2
     if [ "${suites[$suite]}" -gt "$limit" ]; then
         fail "work/log/$suite: ${suites[$suite]} run directories kept, the contract says $limit" \
             "(prune by running that suite again)"

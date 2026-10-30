@@ -36,7 +36,7 @@
 #   ZIG_CO_ALLOW_STALE=1    same as --allow-stale
 #   ZIG_CO_CROSS_COMPILE_TIMEOUT  compile timeout, seconds (default: 120)
 #   ZIG_CO_CROSS_RUN_TIMEOUT      run timeout, seconds (default: 15)
-#   ZIG_CO_LOG_KEEP         number of run-cross-* directories to keep (default: 2)
+#   ZIG_CO_LOG_KEEP         number of run-cross-targets-* directories to keep (default: 2)
 #   ZIG_CO_CROSS_ARTIFACT_KEEP  number of per-run scratch directories kept (default: 2)
 #
 # Exit codes: 0 all green; 1 any FAIL/CRASH/TIMEOUT (or SKIP with --strict);
@@ -305,18 +305,18 @@ fi
 
 # ===== logging, run lock, caches =====
 mkdir -p "$LOG_ROOT"
-PID_FILE="$LOG_ROOT/run-cross.pid"
+PID_FILE="$LOG_ROOT/run-cross-targets.pid"
 zig_co_lock "$PID_FILE" cross-target matrix
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
 # The per-run directory, the newest-run symlink and the keep-newest rule come from the shared
 # implementation; this suite asks for two kept runs rather than one, because a cross-target matrix
 # is expensive to repeat and its evidence is worth comparing against the previous one.
-zig_co_run_dir cross "$LOG_ROOT"
+zig_co_run_dir cross-targets "$LOG_ROOT"
 CASE_DIR="$RUN_DIR/cases"
 VERDICT_DIR="$RUN_DIR/verdicts"
 mkdir -p "$CASE_DIR" "$VERDICT_DIR"
-zig_co_run_prune cross "$LOG_ROOT" 2
+zig_co_run_prune cross-targets "$LOG_ROOT" 2
 
 avail_m=$(df -m "$PROJ_ROOT" 2>/dev/null | awk 'NR==2 {print $4}')
 if [ "${avail_m:-0}" -lt "${ZIG_CO_CROSS_MIN_FREE_MB:-2048}" ]; then
