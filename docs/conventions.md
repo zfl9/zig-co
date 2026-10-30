@@ -20,15 +20,15 @@
 | `tests-shape/` | 形状矩阵（派生数据，生成器在 `work/tools/`） | ❌ gitignore |
 | `research/` | 研究材料：第三方源码摘录与文档快照（非文档、不作判据） | ✅ git |
 | `work/tools/` | 工具树：`gates/`（`gates.sh` 调的门，一门一文件）、`lib/`（被 source/import 的共享件）、`source-ast/`（上游 AST 索引桥）、`suites/`（不进产线的按需套件）、`census/`（只读仪器）、`codemod/`（写侧生成器），加上两个仓级工具；清单见 `work/tools/README.md` | ✅ git |
-| `work/tmp/` | 人工/agent 实验临时区（脚本**不碰**） | ❌ gitignore |
-| `work/tmp/transient/` | 脚本自有临时区（`TMPDIR` 落点；超 2h 自动删） | ❌ gitignore |
+| `work/tmp/` | 临时区：脚本与人工共用，形状由 §4.2 规定（顶层只允许 `transient/`、`scratch/`、`<tool>-<stamp>/`、`<tool>`、`<tool>/`） | ❌ gitignore |
+| `work/tmp/transient/` | `TMPDIR` 落点（`zig_co_tmpdir`；超 2h 自动删） | ❌ gitignore |
+| `work/tmp/scratch/` | 人工/agent 实验区与一次性清单（脚本**不读取也不清理**；>512M 报红） | ❌ gitignore |
 | `work/log/` | 构建日志与矩阵运行目录（脚本自治落盘 + **自治裁剪**；`build.log` 与 `run-<suite>` 符号链接指向最新） | ❌ gitignore（.gitkeep 保留） |
 | `work/log/run-<suite>-<stamp>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
-| `work/cache/local/`、`work/cache/global/` | 测试矩阵（stage3）的 local/global cache（`run.sh` 独占） | ❌ gitignore |
-| `work/cache/unit/` | 编译器单测的构建 cache（`run-unit.sh` 独占） | ❌ gitignore |
-| `work/cache/gates/` | 会 spawn 编译器的门的 cache：`global/` 共享（compiler_rt 与头文件按内容键），其余每个门一份 local（有的门必须冷缓存才看得见编译）。`gates.sh` 开跑前按 `ZIG_CO_GATE_CACHE_BUDGET_M`（默认 2048M）整删超预算 | ❌ gitignore |
+| `work/cache/` | 编译器 cache 树：按**什么使它失效**分组，见 §1.1 | ❌ gitignore |
 | `.git-upstream/` | 上游基线裸克隆（`work/tools/fetch-upstream-baseline.sh` 可再生）；放在根上与 `.git` 对仗——两者都是拿来对照的仓库 | ❌ gitignore |
-| （树根）`build/`、`.zig-cache/`、`.zig-global-cache/` | 编译器构建产物与缓存（zig2 构建 stage3 用） | ❌ 上游 `.gitignore` + fork 段 |
+| （树根）`build/` | 编译器构建产物与自举链的中间件（产物 `build/stage3/bin/zig`） | ❌ 上游 `.gitignore` + fork 段 |
+| （树根）`.zig-cache/`、`.zig-global-cache/` | 手跑命令的合法访客（`zig fmt`、`ast-check` 会建一个空的 `.zig-cache/tmp`）；**构建与测试的 cache 不许落在这里**——它们一律在 `work/cache/`（§1.1），根上出现内容说明两个 cache 变量没传到编译器，`build.sh` 结尾会警告 | ❌ 上游 `.gitignore` + fork 段 |
 
 **顶层与上游逐条对应**——`src/ lib/ test/ doc/ tools/ ci/ cmake/ stage1/ build.zig build.zig.zon
 CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目，就地修改。同名冲突只有一条规则：
@@ -46,17 +46,49 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 `work/zig-src/` 下无 tracked 文件；基线克隆不在场时 fail-closed（rc=2，不静默变绿）。
 “上游条目就地修改”（代码面）不归它管：那是 `fork-divergence.md` 的账。
 
-- 编译用例的 cache-dir 必须用项目内路径：
-  `--global-cache-dir work/tmp/gc-xxx --cache-dir work/tmp/cache-xxx`，femit-bin 同理 `work/tmp/...`。
+- 编译用例的 cache 一律用项目内路径：缓存变量由 `lib/dir.sh` 的 `zig_co_use_cache` 导出（见 §1.1 与 §2.6），
+  `femit-bin` 同理落 `work/tmp` 或运行目录。
 - `work/build.sh` / `run-*.sh` 的 TMPDIR 统一为 **`work/tmp/transient/`**，2h TTL 只作用于
-  该子目录——**`work/tmp/` 根留给人工/agent**，脚本不读取也不清理。
+  该子目录。`work/tmp/` 顶层其余形状见 §4.2。
 - **矩阵产物与 transcript 同目录**：一次运行一个目录
   `work/log/run-<suite>-<stamp>/`（含 `matrix.log` 与证据），同生共死、一起裁剪。
 - **每 suite 串行**：同一 suite 同时只允许一个矩阵在跑。`run.sh` 启动时若
-  `work/log/run-<suite>.pid` 指向**存活**进程则直接报错退出（rc=2），否则接管并覆盖。
-  目录名里不带 pid，时间戳已足够。不同的 suite 仍可并行。
+  `$RUN_ROOT/run-<suite>.pid` 指向**存活**进程则直接报错退出（rc=2），否则接管并覆盖。
+  锁在**运行根**上而不是 `work/log`：门用私有 `ZIG_CO_RUN_ROOT` 跑矩阵，锁在 `work/log` 会让它们
+  为同一个文件名相互拒绝。目录名里不带 pid，时间戳已足够。不同的 suite 仍可并行。
 - **work/log 自治裁剪**：每个脚本只清理**自己写的**日志，各自只留最新
   `ZIG_CO_LOG_KEEP` 份（默认 1）。**按计数裁剪而非按龄**；当前正在写的那份显式排除。
+
+### 1.1 缓存树（`work/cache/`）
+
+**一个目录 = 一个失效事件**，而不是一条代码路径。分组依据是什么会使之失效，而不是谁去读它：
+
+| 组 | 目录 | 预算 | 谁写 | 何时整删 |
+|---|---|---|---|---|
+| `global` | `work/cache/global/` | 768M | 所有 stage3 消费者 | 编译器内容变化（`run.sh` 的版本戳）、超预算 |
+| `build` | `work/cache/build/{local,global}/` | 768M | `build.sh`（zig1 → zig2 → stage3） | `build.sh --full`、超预算 |
+| `tests` | `work/cache/tests/local/` | 128M | `run-*.sh` 引擎 | 编译器变化、超预算 |
+| `unit` | `work/cache/unit/local/` | 768M | `run-unit.sh` | 源码变化、超预算 |
+| `gates` | `work/cache/gates/<gate>/{local,global}/` | 384M | 会 spawn 编译器的门 | `gates.sh` 开跑前、超预算 |
+| `cross` | `work/cache/cross/{local,global}/` | 128M | 交叉矩阵 | 超预算 |
+| `probes` | `work/cache/probes/local/` | 128M | 协程成本探针 | 超预算 |
+| `source-ast` | `work/cache/source-ast/{local,global}/` | 256M | AST 索引桥（stock 0.15.2） | 超预算 |
+
+- **一个编译代一个 global**：stage3 的消费者共享 `global`（它们编译的确实是同一批产物：compiler_rt、C 头文件），
+  自举链与 AST 桥各有一份，因为三者报**同一个版本串**，而 cache manifest 以版本串为键——共享会让一代的条目
+  被另一代当成命中。
+- **local 按消费者各一份**：它们的清理事件不同，且每次都是整删（见下）。
+- **预算取该组一次冷构建实测 ×2 并向上取整**（`dir.sh` 的实现注释给出推导），是跑飞护栏而不是工作上限：
+  低于工作集就会几乎每次运行都清、比不清更差。表里的数字是现行值；2026-10-30 一次全量运行后的实测占用为
+  `build` 319M、`unit` 168M、`gates` 112M、`source-ast` 64M、`global` 53M、`tests` 4M。`tests` 偏小有原因：
+  显式 `femit-bin` 让单次编译不走对象缓存（上游行为），该组只装依赖的 ZIR。
+  **`ZIG_CO_CACHE_KEEP=1` 是一次运行的逃生口**，不是调参手段。
+- **清理一律整删，且只在开工前**：manifest 里没有“对象名 → 引用它的 manifest”的稳定映射，删单条会留下悬垂引用；
+  在编译途中抽走目录不是冷启动而是崩溃。
+- **一次运行只裁一次，由所有者做**：`gates.sh` 用 `zig_co_trim_all` 把整棵树裁一遍并打上
+  `ZIG_CO_CACHE_TRIMMED`，它的所有子进程（包括嵌套跑的引擎与门）看到该标记就不再裁。没有这条，
+  一个门会在兄弟门已经开工后才清空共享组——它把对方正在写的目录删了，而对方只是“变慢”。
+- **缓存不是档案**：要留证的读数写进 `docs/`，不靠 cache。
 
 ## 2. 构建与测试：一律走自治脚本（禁止手动重定向）
 
@@ -66,7 +98,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 ./work/run-tests.sh [kw...]       # tests/ 全量矩阵（恒走 LLVM；并发默认 -j16）
 ./work/run-reject.sh [kw...]      # tests-reject/ 期望拒绝组（reverse 模式）
 ./work/gates.sh                   # 结构门全跑（默认并行 -j3；读 work/log/run-reject 的 transcript）
-./work/gates.sh --list            # 列出 29 道门的名字（声明顺序）
+./work/gates.sh --list            # 列出全部门名（声明顺序；数量以 grep -cE '^[[:space:]]*gate ' work/gates.sh 为准）
 ./work/gates.sh --only layout,zir-lockstep   # 只跑这几道（迭代单个门时用）
 ./work/run-tests.sh anytype       # 关键字过滤（basename 子串匹配）
 ```
@@ -77,9 +109,10 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   `work/run.sh` 引擎的薄壳（各自只声明 `ZIG_CO_SUITE_DIR`＋`ZIG_CO_SUITE_MODE`）；
   统一 CLI（`[-jN] [keyword...]`）、统一 verdict 词表与 summary 格式。
   **不要手传 `-j16`**：`-j16` 就是默认值，显式传参只是噪声；`-jN` 只在确需改变并发度时使用。
-- **门与矩阵是两条命令、两种口径**：`gates.sh` 并行跑（默认 `nproc/4` 且不超过 4，实测 12 核上 `-j3`
-  最快且唯一稳定；各门自己的编译也并行），每门一行 `pass/red <名字> <耗时>`、红门附全文，日志落
-  `work/log/run-gates-<stamp>/gate-<name>.log`。**没有"快速档"**：`--only` 是迭代单门用的显式点名，
+- **门与矩阵是两条命令、两种口径**：`gates.sh` 并行跑（默认 `nproc/4` 且不超过 4；各门自己的编译也并行），
+  每门一行 `pass/red <名字> <耗时>`、红门附全文，日志落
+  `work/log/run-gates-<stamp>/gate-<name>.log`。默认并发是实测值而非猜测：12 核上 `-j3`、20 核上 `-j4`
+  既快又不丢判决，再宽只会让各门互相拖慢。**没有"快速档"**：`--only` 是迭代单门用的显式点名，
   不是默认少跑——一道从不在关闸时跑的门等于不存在。
 - 脚本均自治落盘 `work/log/`，退出时自动展示摘要——**不要**再 `| grep`、`> file` 手动
   重定向（会丢错误摘要行）。
@@ -137,7 +170,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 | 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（默认 -j16） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]`（默认 -j16） |
-| 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / 跑用例的门） | `./work/gates.sh [logdir]`（27 道；缺 reject transcript 时退 2 并标 SKIP） |
+| 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
 | 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.sh [-v]`（已接入 `gates.sh`） |
 | 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/tools/gates/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`） |
 | tests-probe/ 探针矩阵（六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
@@ -149,13 +182,39 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
   **scratch 不随 git 走**：只留在 `work/tmp/` 的形状，换机器或换会话就没了（Pass D 的探针与 D22 的
   探针都这样丢过）⇒ 任何还想留着复现或转正的形状，落笔当时就进 `tests-probe/`（哪怕先 staged、无断言）。
 - 工具清单与状态（门 / 库 / 一次性）见 `work/tools/README.md`（新增工具时一并登记）。
-- 四个 run 脚本默认并行**恒为 16**（`ZIG_CO_JOBS` 可覆写），统一由 `work/run.sh` 引擎承载。
+- 四个 run 脚本默认并行**恒为 16**（`ZIG_CO_RUN_JOBS` 可覆写），统一由 `work/run.sh` 引擎承载。
   依赖单向：引擎不反向依赖任何薄壳。**读矩阵产物做判断的东西不进薄壳**——注解对账、重复诊断、伪指令残留三门随
  `gates.sh` 跑（它读 `work/log/run-reject` 这份 transcript），所以 `run-*.sh` 只回答“这套语料过没过”。
 - **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——
   `./zig ast-check <file>`、`./zig build-exe -fllvm --verbose-air <file>`、
   `--debug-log <scope>`（如 `z_lowering`）、`--verbose-llvm-ir` 等，产物落
   `work/tmp|work/log`。
+
+## 2.6 脚本公约（新增或修改 `work/` 下的入口时）
+
+目录与锁全部来自 **`work/tools/lib/dir.sh`**（shell）与 **`work/tools/lib/repo.py`**（Python）。**一个目录概念
+只有一份实现**，入口不得自己 `mkdir` 一套，也不得教 `..` 层数：数层数的工具在树搬完家后会默默指向别处。
+
+- 入口第一件事 `source "$SCRIPT_DIR/tools/lib/dir.sh"`（门在 `gates/` 下一层）；它设定 `PROJ_ROOT`
+  （向上找 `.git`）、`CACHE_ROOT`/`LOG_ROOT`/`TMP_ROOT`，盯住 `PYTHONDONTWRITEBYTECODE`，并规定 cache 预算。
+- 路径一律从 `PROJ_ROOT` 拼，或用 `repo.anchor()`；绝对不写 `../..`。
+- 目录只用四个工厂：`zig_co_cache <key>`（建目录并裁组）、`zig_co_run_dir`/`zig_co_run_prune`（运行目录与其
+  保留）、`zig_co_scratch_dir`/`zig_co_workdir`（一次性/稳定工作目录）、`zig_co_tmpdir`（`TMPDIR` 与 2h 老化）。
+  需要串行就 `zig_co_lock`，并在自己的 `EXIT` trap 里删 pid 文件——一个 script 一个 trap，顺序才能一眼读完。
+- **临时编译必须同时给 local 与 global**：`zig_co_use_cache <local key> [global key]` → 导出
+  `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`。只给 local 会把 global 落回 `~/.cache/zig`（曾因此涨到 11G）；
+  默认 global 就是 stage3 那一份，只有另一个编译器代（自举链、stock 0.15.2 的 AST 桥）才显式另给。
+  两个变量会被每个子命令读取（`build`/`build-exe`/`run`/`test`/`cc`，以及 `zig build` 转给 build runner 的 argv），
+  所以 export 一个就够——它连脚本没点名的编译器也盖住；命令行 flag 仍然优先，需要同时用多个 cache 的单次调用
+  才前置方式覆盖。
+- **时长一律以秒计**（`ZIG_CO_RUN_COMPILE_TIMEOUT`、`ZIG_CO_CROSS_RUN_TIMEOUT`）：`timeout 60` 不用 `1m`，
+  默认值写在使用处，与 §4.3 的表对齐。
+- **新入口/新扇区要登记**：工具清单进 `work/tools/README.md`；新 suite 名与 gate 名由
+  `check-work-tree-hygiene.sh` 从脚本自身推导（`zig_co_run_dir <suite>`、`gate <name>` 行），不另维护清单。
+- **Python 工具**：`sys.path` 指向 `work/tools/lib`，用 `repo.py` 的 `REPO_ROOT`/`anchor()`；默认路径不依赖调用者的
+  cwd。写到草稿树就放到 `zig_co_scratch_dir` 给你的目录里，不要往 `work/tmp` 顶层写。
+- **测试用例的二进制在自己的运行目录里跑**：引擎 `cd "$RUN_DIR"` 后才启动它，用例写相对路径就落在本次运行的证据
+  目录里（`tests/zfn-fs-write.zig` 就是依赖这件事），不会滴到仓库或 `work/tmp` 顶层。
 
 ## 3. 测试用例纪律
 
@@ -187,17 +246,21 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
   它跑一次很贵、上一次的证据值得对照），**在该套件自己开跑时**剪。按**计数**不按年龄：
   目录 mtime 每次写入都刷新，年龄规则会让连续运行永远“新鲜”。当前运行按**路径**排除，
   所以时钟跳变也剪不到它；只匹配目录，所以软链永远不会成为目标。
-- **实现只有一份**：`work/tools/lib/log-run.sh` 的 `zig_co_run_dir` / `zig_co_run_prune`，
-  `run.sh`、`run-unit.sh`、`run-cross-targets.sh` 都 source 它。**新增入口必须接它**，
+- **实现只有一份**：`work/tools/lib/dir.sh` 的 `zig_co_run_dir` / `zig_co_run_prune`，
+  `run.sh`、`run-unit.sh`、`run-cross-targets.sh`、`gates.sh` 都 source 它。**新增入口必须接它**，
   不许自己再 `mkdir` 一套：旁路入口没人剪，散文件会一路堆到没人认得它们是什么。
-  锁不强行统一（`run.sh` 用 pid 文件以支持后台轮询，交叉矩阵用 `flock`），各留各的形状。
+- **锁不强行统一，但都走 `zig_co_lock`**：pid 文件落在它保护的**那组运行目录旁边**——
+  `run.sh` 的锁在 `$RUN_ROOT/run-<suite>.pid`（默认即 `work/log/run-<suite>.pid`，跨矩阵在
+  `work/log/run-cross.pid`；后台轮询读 `kill -0 $(cat …)`）。曾把锁固定在 `work/log` 下，
+  四道门用私有 `ZIG_CO_RUN_ROOT` 并发跑矩阵时为同一个文件名互相拒绝。
 - **`work/log/` 顶层只允许这几类**：`run-<suite>-<stamp>/` 目录、`run-<suite>` 软链、
-  状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`.gitkeep`、`build.log`（＋它自己
-  留一份 `build-<stamp>.log`）、`run-cross.lock`、门的私有运行根 `gate-<name>/`，以及 `scratch/`。
+  状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`*.pid`、`.gitkeep`、`build.log`（＋它自己
+  留一份 `build-<stamp>.log`）、门的私有运行根 `gate-<name>/`，以及 `scratch/`。
 - **手工实验进 `work/log/scratch/`**（同样 gitignored），不散落顶层。顶层条目数因此有界，
-  “顶层干净”才敢写成判据：`work/gates.sh` 的 `log-hygiene` 门
-  （`work/tools/gates/check-log-hygiene.sh`）断言上面这份允许清单、每套件的保留数、以及
-  `run-<suite>` 软链不悬空。
+  “顶层干净”才敢写成判据：`work/gates.sh` 的 `work-tree` 门
+  （`work/tools/gates/check-work-tree-hygiene.sh`，一道门管 `work/log`、`work/tmp`、`work/cache` 三棵树）
+  断言上面这份允许清单、每套件的保留数、`run-<suite>` 软链不悬空，以及 suite/gate 名字的**闭集**
+  （名字从脚本自身推导：一次改名留下的旧运行目录会被点名，而不是当历史证据留着）。
 - **一次性的大 dump**（`--verbose-llvm-ir` 之类）只能落在会被剪的运行目录里，不许落顶层：
   顶层没人剪，一次 2G 的取证会一直躺到下一次同套件运行。
 - **要长期留证的读数写进 docs / 交接档**，不靠 `work/log`——它是缓存，不是档案。
@@ -219,6 +282,91 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 - 取证插桩统一 env 开关，仅 env 开启时打印，收口前 grep 确认 0 残留；
   插桩清理本身要过全量矩阵。TEMP 调试打印破案后必删；报案时贴“症状→抓手”而非原始 log 堆砌。
 - 编译期 crash 先补探针（`tests-probe/`）复现再修根因，不许凭猜测下刀。
+
+### 4.2 `work/tmp` 契约
+
+`work/tmp` 是**可丢的**：任何东西消失都不应影响复现性（要留的形状当时就进 `tests-probe/` 或 `docs/`）。
+它曾长到 970 项 / 2.3G，全部无主——顶层没有任何人能删的东西。现在只有五种形状，全部由 `lib/dir.sh` 产生：
+
+| 顶层条目 | 谁建 | 保留 |
+|---|---|---|
+| `transient/` | `zig_co_tmpdir`（`TMPDIR` 落点） | 内容超 2h 自动删 |
+| `scratch/` | 人 / agent | 脚本**不读取也不清理**；>512M 报红 |
+| `<tool>-<stamp>/` | `zig_co_scratch_dir` | 每个工具只留最新 `ZIG_CO_SCRATCH_KEEP` 个（默认 1） |
+| `<tool>`（软链） | 同上 | 指向该工具最新一次；悬空即报红 |
+| `<tool>/`（固定名） | `zig_co_workdir` | 入口清空重建；只给“路径必须跨运行不变”的场景（`zig build` 以 build root 为键编 build runner，换路径就重编 15s） |
+
+- 整个树另受 `ZIG_CO_SCRATCH_TOTAL_MB`（默认 2048）管；`scratch/` 单独受 `ZIG_CO_SCRATCH_HAND_MB`（默认 512）。
+- **工具不往顶层写**：`zig_co_workdir` 与 `zig_co_scratch_dir` 已经是唯一两个工厂，自己 `mkdir work/tmp/xxx` 就是下一个无主目录。
+- 案例的二进制的相对写入落在**本次运行的日志目录**（引擎 `cd` 进 `$RUN_DIR` 后启动），不进 `work/tmp`。
+- 判据：`check-work-tree-hygiene.sh`（`work-tree` 门）按上面这张表判，固定名从 `zig_co_workdir` 调用点推导。
+
+### 4.3 `ZIG_CO_*` 环境变量全表
+
+当前 **33 个**（以 `grep -rhoE 'ZIG_CO_[A-Z0-9_]+' work --include='*.sh' --include='*.py' | sort -u` 为准）。
+未列的 `ZIG_*` 是 zig 自带的（`ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 由 `dir.sh` 导出，见 §2.6）。
+
+**目录与保留**
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `ZIG_CO_RUN_ROOT` | `work/log` | 本次运行目录落在哪（门用私有根，以免与共享日志/锁相互干扰） |
+| `ZIG_CO_LOG_KEEP` | `1` | 每套件留多少个运行目录（交叉矩阵固定 2） |
+| `ZIG_CO_SCRATCH_KEEP` | `1` | 每个工具的 `work/tmp/<tool>-<stamp>/` 保留数 |
+| `ZIG_CO_SCRATCH_TOTAL_MB` | `2048` | `work/tmp` 总量上限 |
+| `ZIG_CO_SCRATCH_HAND_MB` | `512` | `work/tmp/scratch/` 上限 |
+
+**缓存**（树与规则见 §1.1）
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `ZIG_CO_CACHE_KEEP` | 未设 | `=1` 本次运行不裁剪任何 cache（逃生口） |
+| `ZIG_CO_CACHE_TRIMMED` | 未设 | **内部**：池的所有者已裁完整棵树，子进程不再裁 |
+| `ZIG_CO_GLOBAL_CACHE_MB` | `768` | `work/cache/global` |
+| `ZIG_CO_BUILD_CACHE_MB` | `768` | `work/cache/build` |
+| `ZIG_CO_TESTS_CACHE_MB` | `128` | `work/cache/tests` |
+| `ZIG_CO_UNIT_CACHE_MB` | `768` | `work/cache/unit` |
+| `ZIG_CO_GATES_CACHE_MB` | `384` | `work/cache/gates` |
+| `ZIG_CO_CROSS_CACHE_MB` | `128` | `work/cache/cross` |
+| `ZIG_CO_PROBES_CACHE_MB` | `128` | `work/cache/probes` |
+| `ZIG_CO_SOURCE_AST_CACHE_MB` | `256` | `work/cache/source-ast` |
+
+**矩阵引擎**
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `ZIG_CO_SUITE_DIR` / `ZIG_CO_SUITE_MODE` | 由薄壳设 | 薄壳→引擎的契约：语料目录（`tests`/`tests-reject`/…）与 `forward`/`reverse` |
+| `ZIG_CO_RUN_JOBS` | `16` | 并发槽位（`-jN` 同样改它；默认值就是 16，不必手传） |
+| `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60` | 单例编译墙钟上限（秒） |
+| `ZIG_CO_RUN_TIMEOUT` | `10` | 单例运行上限（秒；协程成本探针用 300） |
+| `ZIG_CO_ZFLAGS` | 空 | 透传给每次 `build-exe` 的额外 flag（如 `--debug-log z_lowering`） |
+| `ZIG_CO_ZIG` | `build/stage3/bin/zig` | 受测编译器（交叉矩阵的交叉编译器也从这里换） |
+| `ZIG_CO_ALLOW_STALE` | 未设 | `=1` 放行“编译器与源码指纹不一致”（默认拒跑） |
+
+**构建**
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `ZIG_CO_BUILD_JOBS` | `6` | C/C++ 自举段的 `-j`（stage3 的并行由 zig 自己定） |
+| `ZIG_CO_NO_AST` | 未设 | `=1` 跳过构建前的 `ast-check` 预检 |
+| `ZIG_CO_EXTRA_BUILD_ARGS` | 空 | 额外 stage3 构建参数（CMake cache entry，必须显式传） |
+
+**门与探针**
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `ZIG_CO_GATES_TIMING` | 未设 | 非空则汇总行改印逐门耗时排序（而不是只印最慢四道） |
+| `ZIG_CO_ZVERIFY_MUTATE` | 未设 | `zverifier` 门的注入：`duplicate`/`drop-label`/`dominance`/`align`（嵌进编译器，debug extensions 关闭时编掉） |
+| `ZIG_CO_AUDIT_AIR_OPERANDS` | 未设 | 打开操作数审计（`operand-audit` 门用；同上编掉） |
+
+**交叉矩阵**
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `ZIG_CO_CROSS_ARTIFACT_KEEP` | `2` | 交叉矩阵 scratch 目录保留数（它跑一次很贵，上一次的证据值得对照） |
+| `ZIG_CO_CROSS_COMPILE_TIMEOUT` | `120` | 单目标编译上限（秒） |
+| `ZIG_CO_CROSS_RUN_TIMEOUT` | `15` | 单目标 qemu/Node 运行上限（秒） |
+| `ZIG_CO_CROSS_MIN_FREE_MB` | `2048` | 开工前的磁盘余量闸（不足则拒绝，不半路失败） |
 
 ## 5. 提交纪律
 
@@ -254,13 +402,11 @@ release：0.15.2+ztask
   hash；stage3 每次编辑编译器源码即改变 → 用源码指纹（`work/tools/lib/source-stamp.sh`
   的 `zig_co_source_fingerprint`，与陈旧检查同源）。
 - **缓存隔离**：cache manifest 以版本串为键，+ztask 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
-- **缓存位置**：全部落在项目内，且**按消费者分离**——构建（zig2）用树根 `.zig-cache` +
-  `.zig-global-cache`，测试（stage3）用 `work/cache/local` + `work/cache/global`，单测用
-  `work/cache/unit`。分离的依据：构建缓存的失效点在 **zig2** 变化，测试缓存在 **stage3** 变化，
-  是两个不同事件；而 `run.sh` 的版本戳守卫生在 stage3 变化时**整删**自用缓存，两者同处会把增量
-  构建缓存连带删掉。清理一律**整删**；
-  旋钮按目录类别命名：本地 `ZIG_CO_CACHE_BUDGET_M`（4096）、全局 `ZIG_CO_GLOBAL_CACHE_BUDGET_M`
-  （8192）；`ZIG_CO_CACHE_KEEP=1` 为逃生口。
+- **缓存位置**：全部落在项目内，且**按什么使之失效**分组（树、预算与裁剪规则见 §1.1）：
+  构建（zig1 → zig2 → stage3）用 `work/cache/build`，stage3 的消费者共享 `work/cache/global`，
+  矩阵、单测、门、交叉、探针、AST 桥各用自己的一份 local。分离的依据：构建缓存的失效点在 **zig2**
+  变化，测试缓存在 **stage3** 变化，是两个不同事件；而 `run.sh` 的版本戳守卫生在 stage3 变化时**整删**
+  自用缓存，两者同处会把增量构建缓存连带删掉。清理一律**整删**，旋钮是 §4.3 的那八行预算。
 - **版本戳外置**：`run.sh` 的编译器指纹存 `work/log/.test-cache-stamp`，
   不放在缓存目录内——整删缓存会连戳一起删，下次运行便凭空触发一次无谓的双缓存全清。
 

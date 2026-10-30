@@ -10,7 +10,7 @@
 # engine, then report. `report` is where the teeth are -- a cell that stops passing, or a case with
 # no verdict line at all, is a regression, and the run exits 1.
 #
-# Defaults ZIG_CO_ZFLAGS to the flat CFG tracer, because a failing cell is usually read for its
+# Defaults ZIG_CO_ZFLAGS to the lowering debug log, because a failing cell is usually read for its
 # decline step or its AIR shape rather than for a bare verdict. Export ZIG_CO_ZFLAGS to override
 # (an override replaces the default; the effective flags are recorded in the run's matrix.log).
 #

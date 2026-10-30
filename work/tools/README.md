@@ -19,7 +19,7 @@ up to `.git`) rather than by counting `..` levels, so moving a file does not sil
 
 ## gates/
 
-`work/gates.sh` runs these (three at a time by default, each with output in its own log) and reports
+`work/gates.sh` runs these (a small pool: a quarter of the cores, 2 to 4, each with output in its own log) and reports
 one `pass/red/skip` summary with a per-gate line. `--list` prints the names, `--only name[,name...]`
 runs a subset; there is no cheap default that drops the expensive gates. A gate takes a path argument
 or none and prints its own verdict, so running one directly is the tight iteration loop.
@@ -32,7 +32,8 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `guard` | `check-guard-coverage.sh` | every decline guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason |
 | `zon` | `check-zon-z-keywords.sh` | the ZON reader refuses `zcall`/`zfn` with a message, never a panic (positive control included) |
 | `layout` | `check-repo-layout.py` | the root is upstream's tree plus the fork's entries: every `*-upstream` copy equals the baseline byte for byte and mode for mode, no `*-upstream` names anything upstream lacks, `.gitignore` still starts with upstream's lines, and nothing is tracked under the retired `work/zig-src/` |
-| `log-hygiene` | `check-log-hygiene.sh` | `work/log` holds only what its contract allows: run directories within their keep count, no loose files, no dangling `run-<suite>` pointer (hand-run traces live in `work/log/scratch/`) |
+| `work-tree` | `check-work-tree-hygiene.sh` | the three workspace trees hold only what their contracts allow: `work/log` (run directories within their keep count, allowed shapes, closed sets of suite and gate names, no dangling `run-<suite>` pointer), `work/tmp` (one directory per run plus `transient/` and `scratch/`, total and hand-run caps), `work/cache` (the budget-table groups, each within its budget) |
+| `cache-isolation` | `check-cache-isolation.sh` | a compile never reaches the host cache: the exported global is honoured, a real compile lands in the exported local, and a gate started without cache variables writes nothing into `HOME`/`XDG_CACHE_HOME` |
 | `ir-verifier` | `check-ir-verifier.sh` | the LLVM verifier stays in the pipeline: `assertions_on` reads `true`, sits outside every `#if`, and gates both `VerifierPass()` sites |
 | `build-config` | `check-build-config.sh` | the build-system stance holds: the mismatched `-Ddev=llvm_only -Denable-llvm=false` pair is rejected by name, `build/stage3.args` pins `llvm_only`, and `CMakeLists.txt` still declares that setting |
 | `build-summary` | `check-build-summary-default.sh` | the fork's `zig build` default holds: a successful plain build prints `Build Summary`, `--summary failures`/`none` stay silent, and `--help` no longer calls `failures` the default |
@@ -108,7 +109,7 @@ exits non-zero only when its own input is unusable.
 | `census-frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, demotion reasons, the on-demand ratios (`body slot placement: candidates=… placed=…`, `spill placement: candidates=… placed=…`) and the slot-reuse ceiling (`bytes - largest_bytes`; exits when `placed == frame_fields` or the slot bytes disagree with the frame table) |
 | `census-corpus-footprint.py` | `[RUN_DIR] [--root .]` | the task head and the allocator size class added to a frame census, plus the head-8 layout projection |
 | `census-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
-| `census-zir-union-layout.zig` | `./zig run --cache-dir work/tmp/tools-cache work/tools/census/census-zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
+| `census-zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/tools/census/census-zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
 
 ## codemod/
 

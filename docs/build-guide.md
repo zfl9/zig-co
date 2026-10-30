@@ -251,21 +251,21 @@ work/log/build.pid           # 后台 PID 句柄
   写入 `build/stage3/.source-stamp`，`run.sh` 跑矩阵前比对，
   不一致即拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。共用实现见 `work/tools/lib/source-stamp.sh`。
 - 测试循环：`zig ast-check`（0.03s）→ `-fno-emit-bin` 编译验证（~3s）→ `build-exe` 运行
-- 缓存：全部落项目内，无系统路径，且**按消费者分离**，避免一方整删误伤另一方——
-  构建（zig2）用 `.zig-cache` + `.zig-global-cache`
-  （前者即默认 fallback `build_root/.zig-cache`，无需覆盖；后者由 `build.sh` 经
-  `ZIG_GLOBAL_CACHE_DIR` 定向。`--full` 全清，增量超预算整删）；
-  测试（stage3）用 `work/cache/local` + `work/cache/global`（`run.sh` 版本戳守卫 + 超预算整删），
-  编译器单测用 `work/cache/unit`。
-  **测试/单测缓存不得放在树根 `.zig-cache`**：那是 zig2 构建 stage3 的缓存，而 `run.sh` 的
-  版本戳守卫在 stage3 变化时整删自己的缓存，放同处会把增量构建缓存连带删掉。
-  分离的依据：构建缓存的失效点在 **zig2** 变化，测试缓存在 **stage3** 变化，是两个不同事件；
-  预算统一为两个同名变量——本地 `ZIG_CO_CACHE_BUDGET_M`（默认 4096）、全局
-  `ZIG_CO_GLOBAL_CACHE_BUDGET_M`（默认 8192），各自管自己那一类目录。
-  禁 `~/.cache/zig`（V64 同名版本串撞键教训）
+- 缓存：全部落项目内，无系统路径，且**按什么使它失效分组**——构建（zig1 → zig2 → stage3）用
+  `work/cache/build/{local,global}`，stage3 的消费者共享 `work/cache/global`，矩阵、单测、门、交叉矩阵、
+  探针、AST 桥各用自己的一份 local。两个位置变量由 `work/tools/lib/dir.sh` 的 `zig_co_use_cache` 导出
+  （`ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`，每个子命令都读，`zig build` 会转给 build runner）。
+  树的完整表、每组预算与裁剪规则见 `conventions.md` §1.1，旋钮全表见 §4.3。
+  **构建缓存与测试缓存不同组**：构建缓存的失效点在 **zig2** 变化，矩阵缓存在 **stage3** 变化，
+  而 `run.sh` 的版本戳守卫在 stage3 变化时整删自己的组，同组会把增量构建缓存连带删掉。
+  **一个编译代一个 global**：三者报同一个版本串，manifest 以版本串为键，共享 global 会让一代的条目被另
+  一代当成命中（`zverifier` 的注入式编译因此必须私有 local 与 global 两道 cache）。
+  禁 `~/.cache/zig`（与系统标准 zig 撞键，且那是 11G 的来源）：`cache-isolation` 门把 HOME/XDG 指到
+  草稿目录后断言一次真实编译仍落在 `work/cache`。
 
-## 临时文件规约（见 `docs/conventions.md` §1）
+## 临时文件规约（见 `docs/conventions.md` §1、§4.2）
 
-- **非必要不使用 /tmp**：临时产物一律落项目内——构建日志与矩阵运行目录统一 `work/log/`（运行目录 `run-<suite>-<stamp>/` 内含 transcript 与证据），实验临时 `work/tmp/`（脚本自用子目录为 `work/tmp/transient/`，超 2h 自动清理；根目录留给人工）；work 根下禁止散件。
-- `/tmp/zig-co/` 仅作最后兑底（工具强制 /tmp 绝对路径时），一键清空 `rm -rf /tmp/zig-co/*`；禁止在 /tmp 根下新建散件
-- 测试缓存：`work/cache/local/` 与 `work/cache/global/`（`run.sh` 版本戳守卫 + 超预算整删）；构建缓存同在项目内但与之分离（`.zig-cache` + `.zig-global-cache`）；编译器单测缓存 `work/cache/unit/`；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）
+- **禁止 /tmp**：临时产物一律落项目内——构建日志与矩阵运行目录在 `work/log/run-<suite>-<stamp>/`
+  （transcript 与证据同目录），`TMPDIR` 由 `zig_co_tmpdir` 指到 `work/tmp/transient/`（超 2h 自动删），
+  人工/agent 实验进 `work/tmp/scratch/`，工具自己的目录由 `zig_co_scratch_dir`/`zig_co_workdir` 生成。
+  `work/tmp` 顶层只允许这五种形状，越界由 `work-tree` 门点名。
