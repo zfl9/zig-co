@@ -255,8 +255,8 @@ work/log/build.pid           # 后台 PID 句柄
   构建（zig2）用 `.zig-cache` + `.zig-global-cache`
   （前者即默认 fallback `build_root/.zig-cache`，无需覆盖；后者由 `build.sh` 经
   `ZIG_GLOBAL_CACHE_DIR` 定向。`--full` 全清，增量超预算整删）；
-  测试（stage3）用 `work/cache-local` + `work/cache-global`（`run.sh` 版本戳守卫 + 超预算整删），
-  编译器单测用 `work/cache-unit`。
+  测试（stage3）用 `work/cache/local` + `work/cache/global`（`run.sh` 版本戳守卫 + 超预算整删），
+  编译器单测用 `work/cache/unit`。
   **测试/单测缓存不得放在树根 `.zig-cache`**：那是 zig2 构建 stage3 的缓存，而 `run.sh` 的
   版本戳守卫在 stage3 变化时整删自己的缓存，放同处会把增量构建缓存连带删掉。
   分离的依据：构建缓存的失效点在 **zig2** 变化，测试缓存在 **stage3** 变化，是两个不同事件；
@@ -268,4 +268,4 @@ work/log/build.pid           # 后台 PID 句柄
 
 - **非必要不使用 /tmp**：临时产物一律落项目内——构建日志与矩阵运行目录统一 `work/log/`（运行目录 `run-<suite>-<stamp>/` 内含 transcript 与证据），实验临时 `work/tmp/`（脚本自用子目录为 `work/tmp/transient/`，超 2h 自动清理；根目录留给人工）；work 根下禁止散件。
 - `/tmp/zig-co/` 仅作最后兑底（工具强制 /tmp 绝对路径时），一键清空 `rm -rf /tmp/zig-co/*`；禁止在 /tmp 根下新建散件
-- 测试缓存：`work/cache-local/` 与 `work/cache-global/`（`run.sh` 版本戳守卫 + 超预算整删）；构建缓存同在项目内但与之分离（`.zig-cache` + `.zig-global-cache`）；编译器单测缓存 `work/cache-unit/`；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）
+- 测试缓存：`work/cache/local/` 与 `work/cache/global/`（`run.sh` 版本戳守卫 + 超预算整删）；构建缓存同在项目内但与之分离（`.zig-cache` + `.zig-global-cache`）；编译器单测缓存 `work/cache/unit/`；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）

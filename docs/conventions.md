@@ -24,8 +24,8 @@
 | `work/tmp/transient/` | 脚本自有临时区（`TMPDIR` 落点；超 2h 自动删） | ❌ gitignore |
 | `work/log/` | 构建日志与矩阵运行目录（脚本自治落盘 + **自治裁剪**；`build.log` 与 `run-<suite>` 符号链接指向最新） | ❌ gitignore（.gitkeep 保留） |
 | `work/log/run-<suite>-<stamp>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
-| `work/cache-local/`、`work/cache-global/` | 测试矩阵（stage3）的 local/global cache（`run.sh` 独占） | ❌ gitignore |
-| `work/cache-unit/` | 编译器单测的构建 cache（`run-unit.sh` 独占，实测 ~3.7G） | ❌ gitignore |
+| `work/cache/local/`、`work/cache/global/` | 测试矩阵（stage3）的 local/global cache（`run.sh` 独占） | ❌ gitignore |
+| `work/cache/unit/` | 编译器单测的构建 cache（`run-unit.sh` 独占） | ❌ gitignore |
 | `work/.git-upstream/` | 上游基线裸克隆（`work/tools/fetch-upstream-baseline.sh` 可再生） | ❌ gitignore |
 | （树根）`build/`、`.zig-cache/`、`.zig-global-cache/` | 编译器构建产物与缓存（zig2 构建 stage3 用） | ❌ 上游 `.gitignore` + fork 段 |
 
@@ -214,8 +214,8 @@ release：0.15.2+ztask
   的 `zig_co_source_fingerprint`，与陈旧检查同源）。
 - **缓存隔离**：cache manifest 以版本串为键，+ztask 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
 - **缓存位置**：全部落在项目内，且**按消费者分离**——构建（zig2）用树根 `.zig-cache` +
-  `.zig-global-cache`，测试（stage3）用 `work/cache-local` + `work/cache-global`，单测用
-  `work/cache-unit`。分离的依据：构建缓存的失效点在 **zig2** 变化，测试缓存在 **stage3** 变化，
+  `.zig-global-cache`，测试（stage3）用 `work/cache/local` + `work/cache/global`，单测用
+  `work/cache/unit`。分离的依据：构建缓存的失效点在 **zig2** 变化，测试缓存在 **stage3** 变化，
   是两个不同事件；而 `run.sh` 的版本戳守卫生在 stage3 变化时**整删**自用缓存，两者同处会把增量
   构建缓存连带删掉。清理一律**整删**；
   旋钮按目录类别命名：本地 `ZIG_CO_CACHE_BUDGET_M`（4096）、全局 `ZIG_CO_GLOBAL_CACHE_BUDGET_M`

@@ -29,7 +29,7 @@ fi
 # The cache stays separate from the build and case caches (different invalidation events, and
 # every clear is wholesale), so it gets its own budget: 5G, because the measured steady state is
 # ~3.7G and anything at or under 4G would wipe the whole-compiler test build on nearly every run.
-CACHE_DIR="$PROJ_ROOT/work/cache-unit"
+CACHE_DIR="$PROJ_ROOT/work/cache/unit"
 LOG="$PROJ_ROOT/work/log/run-unit-$(date +%m%d-%H%M%S).log"
 mkdir -p "$CACHE_DIR"
 

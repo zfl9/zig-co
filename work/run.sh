@@ -130,11 +130,11 @@ Z="${ZIG_CO_Z:-$Z_BASE}"
 # Version-stamp guard: caches auto-clear after compiler rebuilds. The stamp is the binary's
 # sha256, so a rebuild with identical content still hits, and any content change clears even
 # when the mtime did not (git operations, clock skew).
-# The caches live under work/cache-* rather than at the tree root: .zig-cache/ is the
+# The caches live under work/cache/ rather than at the tree root: .zig-cache/ is the
 # compiler's own build cache, and this guard deletes both directories whenever the binary
 # changes, which would throw away the incremental build cache that build.sh depends on.
-TEST_CACHE="$PROJ_ROOT/work/cache-local"
-TEST_GCACHE="$PROJ_ROOT/work/cache-global"
+TEST_CACHE="$PROJ_ROOT/work/cache/local"
+TEST_GCACHE="$PROJ_ROOT/work/cache/global"
 # The stamp lives outside both caches. Trimming the global cache drops the whole directory,
 # so a stamp stored inside it would vanish and look like a compiler change on the next run,
 # throwing away the local cache for nothing. work/log is already ignored and never pruned.

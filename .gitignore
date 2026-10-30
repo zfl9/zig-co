@@ -27,9 +27,7 @@ zig-cache/
 /work/tmp/
 /work/log/*
 !/work/log/.gitkeep
-/work/cache-local/
-/work/cache-global/
-/work/cache-unit/
+/work/cache/
 /work/diag/
 /work/*.log
 /work/*.o
