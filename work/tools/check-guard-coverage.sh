@@ -42,8 +42,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # This helper lives under work/tools/, so the repository root is two levels up.
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 GUARD_SOURCES=(
-    "$ROOT_DIR/work/zig-src/lib/std/zig/AstGen.zig"
-    "$ROOT_DIR/work/zig-src/src/Sema.zig"
+    "$ROOT_DIR/lib/std/zig/AstGen.zig"
+    "$ROOT_DIR/src/Sema.zig"
 )
 CASE_DIR="$ROOT_DIR/tests-reject"
 POSITIVE_DIR="$ROOT_DIR/tests"

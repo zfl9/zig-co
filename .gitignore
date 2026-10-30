@@ -1,32 +1,55 @@
-# Build artifacts and scratch files
-/work/zig-src/build/
-/work/zig-src/.zig-cache/
-/work/zig-src/.zig-global-cache/
-/work/zig-src/.git-official/
-/work/*.log
-/work/*.o
-/work/diag/
+# This file is for zig-specific build artifacts.
+# If you have OS-specific or editor-specific files to ignore,
+# such as *.swp or .DS_Store, put those in your global
+# ~/.gitignore and put this in your ~/.gitconfig:
+#
+# [core]
+#     excludesfile = ~/.gitignore
+#
+# Cheers!
+# -andrewrk
+
+.zig-cache/
+zig-out/
+/release/
+/debug/
+/build/
+/build-*/
+/docgen_tmp/
+
+# Although this was renamed to .zig-cache, let's leave it here for a few
+# releases to make it less annoying to work with multiple branches.
+zig-cache/
+
+# ---- zig-co (fork) ----
+# `work/` is the fork's own workspace: entry scripts, gates, logs, scratch, caches. The zig
+# tree itself is the repository root, so nothing here is compiler source.
 /work/tmp/
-
-# Test-matrix caches (written by the run-*.sh wrappers; auto-cleared by the version-stamp
-# guard); see docs/conventions.md section 1
-/.zig-cache/
-/.zig-global-cache/
-
-# Generated shape matrix (work/tools/gen-shape-matrix.py). Derived data: the generator is
-# committed and regenerates this byte for byte, so the corpus itself never enters git and
-# never accumulates as un-triaged stock in tests-probe/.
-/tests-gen/
-
-# zig symlink (points at work/zig-src/build/stage3/bin/zig)
-/zig
-
-# Background-task logs and pids (build.sh and the run-*.sh wrappers land them here)
 /work/log/*
 !/work/log/.gitkeep
+/work/cache-local/
+/work/cache-global/
+/work/cache-unit/
+/work/diag/
+/work/*.log
+/work/*.o
 
-# Throwaway source snapshots that the zig2 incremental build drops at the zig-src root (do not commit)
-/work/zig-src/tmp*.tmp
+# Upstream baseline clone (work/tools/fetch-upstream-baseline.sh re-derives it from the URL
+# and the pinned commit, so its objects are never versioned).
+/work/.git-upstream/
+
+# Compiler global cache. The in-tree local cache (.zig-cache/) is already ignored upstream;
+# the fork pins the global one to the tree too, to stay clear of ~/.cache/zig.
+/.zig-global-cache/
+
+# Generated shape matrix (work/tools/gen-shape-matrix.py regenerates it on every run-gen.sh).
+/tests-gen/
+
+# zig symlink -> build/stage3/bin/zig
+/zig
+
+# Throwaway source snapshots the zig2 incremental build drops at the tree root.
+/tmp*.tmp
 
 # Python bytecode from the work/tools scripts (defensive: the tools should be run, not vendored)
 __pycache__/

@@ -17,7 +17,7 @@ deciding which half it belongs to and updating the numbers here, which is the mo
 three reasons above rather than infer them.
 
 Usage:
-    python3 work/tools/check-terminator-arms.py [--file work/zig-src/src/codegen/llvm.zig]
+    python3 work/tools/check-terminator-arms.py [--file src/codegen/llvm.zig]
 """
 import argparse
 import re
@@ -38,7 +38,7 @@ CONSULTING_COUNT = 11
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--file", default="work/zig-src/src/codegen/llvm.zig")
+    parser.add_argument("--file", default="src/codegen/llvm.zig")
     args = parser.parse_args()
 
     text = Path(args.file).read_text()

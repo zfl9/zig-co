@@ -54,17 +54,28 @@
 
 ## 仓库布局
 
+顶层与上游 0.15.2 逐条对应：`src/ lib/ test/ doc/ tools/ ci/ cmake/ stage1/ build.zig CMakeLists.txt …`
+就是上游那份树，本仓**就地**在其上做增量。与上游同名的条目，本仓占原名、上游原件加 `-upstream`
+后缀（内容不动）；`.gitignore` 是唯一例外（git 只读根 `.gitignore`，故以上游为基追加 fork 段）。
+规则与判据见 `docs/conventions.md` §1，逐文件差异见 `docs/fork-divergence.md`。
+
 | 落点 | 是什么 |
 |---|---|
-| `work/zig-src/` | fork 的 zig 0.15.2 源码树（stage3 产物在 `build/stage3/`） |
-| `work/` | 构建与运行入口（`build.sh` / `run-tests.sh` / `run-reject.sh` / `run-gen.sh` / `run-unit.sh` …） |
+| `src/`、`lib/`、`build.zig`、`CMakeLists.txt` | **上游 0.15.2 源码树**，就地修改；z 方言本体在 `src/z_lowering.zig` 与 `lib/std/ztask.zig` |
+| `build/` | 构建产物（stage3 编译器在 `build/stage3/bin/zig`；派生目录，不入 git） |
+| `test/`、`doc/`、`tools/`、`ci/`、`cmake/`、`stage1/` | 上游自带（`test/` 是上游测试套件，与下面的 `tests*/` 无关；`tools/` 是上游构建工具） |
+| `.github-upstream/`、`README-upstream.md` | 上游原件，已让位给本仓的 `.github/` 与 `README.md`；此处内容不改，GitHub 不加载 |
+| `work/` | 本仓工作区：构建与运行入口（`build.sh` / `run-tests.sh` / `run-reject.sh` / `run-gen.sh` / `run-unit.sh`）、门禁工具 `work/tools/`、日志与缓存 |
 | `tests/` | 正例语料（语义化命名，必须带严格断言） |
 | `tests-reject/` | 期望编译期拒绝组（注解与守卫覆盖由 `run-reject.sh` 校验） |
 | `tests-gen/` | 生成器形状矩阵（派生数据，不入 git） |
 | `tests-bug/`、`tests-probe/` | 分诊池：当前无在账 bug；探针按需保留，具体清单见各自 README |
 | `docs/` | 文档；**全部索引与权威层级见 `docs/README.md`** |
 | `ref/` | 研究材料：stage1 自研 async（`zig-0.10.1/`）、GCC coroutines、LLVM 原型、Rust 协程布局、zig 考古 |
-| `zig` | 符号链接 → `work/zig-src/build/stage3/bin/zig`（日常主力编译器） |
+| `zig` | 符号链接 → `build/stage3/bin/zig`（日常主力编译器） |
+
+注意：在仓库根直接跑 `zig build` 是**上游语义**（构建编译器本身，7–17 分钟）；本仓的开发循环是
+`./work/build.sh`。
 
 ## 从这里去哪
 

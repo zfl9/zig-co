@@ -62,14 +62,14 @@ set(ZIG_VERSION "" CACHE STRING "Override Zig version string. Default is to deri
 if("${ZIG_VERSION}" STREQUAL "")
     set(RESOLVED_ZIG_VERSION "${ZIG_VERSION_MAJOR}.${ZIG_VERSION_MINOR}.${ZIG_VERSION_PATCH}+ztask")
     find_program(GIT_EXE NAMES git NAMES_PER_DIR)
-    # Note: work/zig-src here is not a standalone git repo (no .git) but a subdirectory of the
-    # main zig-co repo, so git -C finds the parent .git upward. Skip the EXISTS .git check and
-    # judge by the git exit code instead (git errors out without a repo -> take the fallback).
+    # Note: the fork vendors upstream's tree in place, so this source dir IS the repository root:
+    # the lookups below stay path-relative (`-C ${PROJECT_SOURCE_DIR}`, `--absolute-git-dir`) and
+    # judge by the exit code, so a copy without .git or an exported tarball falls back.
     if(GIT_EXE)
-        # Watch the real git directory, not "${PROJECT_SOURCE_DIR}/.git": this tree has no `.git` of
-        # its own, so that literal names a file which does not exist and CMake would silently never
-        # re-configure when a commit lands. `--absolute-git-dir` reports where the same upward search
-        # landed. Registered once, ahead of both version branches, because a new commit changes both.
+        # Watch the directory git resolved, not a literal "${PROJECT_SOURCE_DIR}/.git": where .git
+        # is a file (worktree, submodule) or absent, that literal is unwatchable, and CMake would
+        # then silently never re-configure when a commit lands. Registered once, ahead of both
+        # version branches, because a commit changes both.
         execute_process(
             COMMAND ${GIT_EXE} -C "${PROJECT_SOURCE_DIR}" rev-parse --absolute-git-dir
             RESULT_VARIABLE GIT_DIR_STATUS

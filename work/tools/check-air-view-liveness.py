@@ -28,7 +28,7 @@ APPEND = re.compile(r"\b(?:writer|sema)\s*\.\s*(append|add|intern|write)\w*\s*\(
 
 
 def main(argv: list[str]) -> int:
-    path = argv[1] if len(argv) > 1 else "work/zig-src/src/z_lowering.zig"
+    path = argv[1] if len(argv) > 1 else "src/z_lowering.zig"
     if len(argv) > 2:
         print(f"usage: {argv[0]} [path-to-z_lowering.zig]", file=sys.stderr)
         return 2

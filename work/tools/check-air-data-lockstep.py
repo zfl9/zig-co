@@ -39,8 +39,8 @@ from air_source_facts import air_tag_docs
 from source_expr_facts import Expressions
 
 ROOT = Path(__file__).resolve().parents[2]
-AIR_ZIG = ROOT / "work" / "zig-src" / "src" / "Air.zig"
-Z_LOWER_ZIG = ROOT / "work" / "zig-src" / "src" / "z_lowering.zig"
+AIR_ZIG = ROOT / "src" / "Air.zig"
+Z_LOWER_ZIG = ROOT / "src" / "z_lowering.zig"
 
 # Members narrower than `air_data_payload_bytes`: those are the only tags whose window changes, so
 # they are the only ones the table has to name. The sizes themselves are computed by the compiler

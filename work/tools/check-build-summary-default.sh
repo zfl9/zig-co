@@ -36,11 +36,14 @@ while [ "$#" -gt 0 ]; do
 done
 
 # Its own caches: the point is the runner's own output, and a shared cache would make this gate
-# depend on whatever else ran before it.
+# depend on whatever else ran before it. The fixture is copied rather than built in place so the
+# tracked testdata directory is never written to.
+FIXTURE="$SCRIPT_DIR/testdata/build-summary/build.zig"
 SCRATCH="$ROOT_DIR/work/tmp/gate-build-summary"
 rm -rf "$SCRATCH"
 mkdir -p "$SCRATCH/cache" "$SCRATCH/global"
-cd "$ROOT_DIR"
+cp "$FIXTURE" "$SCRATCH/build.zig"
+cd "$SCRATCH"
 
 fail() {
     echo "FAIL: $1" >&2

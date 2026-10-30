@@ -6,7 +6,7 @@
 #   --check   verify the existing baseline (or a fresh clone) against the pin, print nothing else
 #   <path>    restrict the reported diff to these paths, as `git diff` takes them
 #
-# The baseline is a bare, depth-1 clone of the release tag, kept at `work/zig-src/.git-official` and
+# The baseline is a bare, depth-1 clone of the release tag, kept at `work/.git-upstream` and
 # ignored by git: it is re-derivable from the URL and the commit below, so version-controlling the
 # objects would only trade a recipe for 36 MB of packed history that no review reads.
 #
@@ -19,8 +19,12 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-SRC_DIR="$ROOT_DIR/work/zig-src"
-BASELINE="$SRC_DIR/.git-official"
+# The work tree is the repository root: the fork vendors upstream's tree in place, so the same
+# tree also carries directories upstream never had (docs/, tests*/, work/, ref/). Diffing all of
+# it would report every one of them as an addition, so an unspecified pathspec means upstream's
+# own top-level entries, read from the baseline instead of restated here.
+SRC_DIR="$ROOT_DIR"
+BASELINE="$ROOT_DIR/work/.git-upstream"
 UPSTREAM_URL="https://github.com/ziglang/zig.git"
 UPSTREAM_TAG="0.15.2"
 # Commit the tag resolves to. A tag is a moving name in principle and this number is the contract the
@@ -62,8 +66,15 @@ if [ "$check_only" -eq 1 ]; then
     exit 0
 fi
 
+if [ "${#paths[@]}" -eq 0 ]; then
+    # Upstream's own top-level entries. The fork's two renames (.github -> .github-upstream,
+    # README.md -> README-upstream.md) surface here as a delete plus an add, which is what the
+    # divergence ledger records them as; callers wanting the code-only total exclude them.
+    mapfile -t paths < <(git --git-dir="$BASELINE" ls-tree --name-only "$UPSTREAM_TAG")
+fi
+
 # Paths are resolved against the checkout, so the caller's working directory does not matter.
-numstat="$(git --git-dir="$BASELINE" --work-tree="$SRC_DIR" diff --numstat "$UPSTREAM_TAG" -- "${paths[@]:-src}" "$@" 2>/dev/null || true)"
+numstat="$(git --git-dir="$BASELINE" --work-tree="$SRC_DIR" diff --numstat "$UPSTREAM_TAG" -- "${paths[@]}" 2>/dev/null || true)"
 if [ -z "$numstat" ]; then
     echo "no diff against $UPSTREAM_TAG for the requested paths" >&2
     exit 1

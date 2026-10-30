@@ -60,7 +60,7 @@ fail() {
 while read -r mutation want; do
     out="$(
         ZIG_CO_ZVERIFY_MUTATE="$mutation" "$ZIG" build-exe "$CASE" \
-            --zig-lib-dir "$ROOT_DIR/work/zig-src/lib" \
+            --zig-lib-dir "$ROOT_DIR/lib" \
             -femit-bin="$SCRATCH/$mutation" 2>&1
     )" && fail "injection '$mutation' compiled: the verifier did not reject the body it was given"
     case "$out" in
@@ -80,7 +80,7 @@ TABLE
 
 # The control: no injection, same case, same compiler. Without this a verifier that refuses
 # everything under every condition would satisfy the loop above.
-"$ZIG" build-exe "$CASE" --zig-lib-dir "$ROOT_DIR/work/zig-src/lib" \
+"$ZIG" build-exe "$CASE" --zig-lib-dir "$ROOT_DIR/lib" \
     -femit-bin="$SCRATCH/clean" >/dev/null 2>&1 ||
     fail "the same case does not compile without an injection"
 "$SCRATCH/clean" >/dev/null 2>&1 || fail "the case compiled without an injection but did not run"

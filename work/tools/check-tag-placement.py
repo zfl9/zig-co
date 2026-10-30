@@ -19,7 +19,7 @@ is written here, because a tag that has an arm and belongs to neither table is a
 recorded. Registering it costs a line and forces the question to be answered once.
 
 Usage:
-    python3 work/tools/check-tag-placement.py [--file work/zig-src/src/z_lowering.zig]
+    python3 work/tools/check-tag-placement.py [--file src/z_lowering.zig]
 """
 
 import argparse
@@ -97,7 +97,7 @@ def arm_tags(lines: list[str], span: tuple[int, int]) -> set[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--file", type=pathlib.Path, default=pathlib.Path("work/zig-src/src/z_lowering.zig"))
+    parser.add_argument("--file", type=pathlib.Path, default=pathlib.Path("src/z_lowering.zig"))
     args = parser.parse_args()
 
     lines = args.file.read_text().splitlines()

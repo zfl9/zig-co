@@ -20,7 +20,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-TARGET="$ROOT_DIR/work/zig-src/src/z_lowering.zig"
+TARGET="$ROOT_DIR/src/z_lowering.zig"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in

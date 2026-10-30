@@ -1,5 +1,5 @@
 #!/bin/bash
-# build.sh -- build the modified compiler (work/zig-src/build/stage3/bin/zig).
+# build.sh -- build the modified compiler (build/stage3/bin/zig).
 #
 # One entry point, two build depths for the same product:
 #
@@ -40,7 +40,7 @@
 # (SIGSEGV, no output) and strips symbols, making crashes unreportable. zig2 stays
 # Release because it only drives the build.
 #
-# No build arguments are passed: they are defined once in work/zig-src/CMakeLists.txt,
+# No build arguments are passed: they are defined once in CMakeLists.txt,
 # which this script drives both ways (see the incremental branch).
 # -fincremental is deliberately absent: measured slower (7m38s vs 5m05s), since
 # per-function analysis dominates on the large files.
@@ -76,7 +76,10 @@ case "${1:-}" in
 esac
 
 PROJ_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ZIG_SRC="$PROJ_ROOT/work/zig-src"
+# The zig source tree is the repository root: the fork vendors upstream's tree in place, so
+# src/, lib/ and CMakeLists.txt sit beside work/. Kept as its own name because everything
+# below reads "inside the compiler's tree" rather than "inside the repository".
+ZIG_SRC="$PROJ_ROOT"
 PREFIX="build/stage3"
 
 # Source fingerprint helpers, shared with run.sh so the two agree on what the compiler is
@@ -275,7 +278,7 @@ fi
 # build itself. Skipped when stage3 is absent (first build) or when ZIG_CO_NO_AST=1.
 AST_ZIG="$ZIG_SRC/build/stage3/bin/zig"
 if [ -x "$AST_ZIG" ] && [ "${ZIG_CO_NO_AST:-}" != "1" ]; then
-    mapfile -t DIRTY_ZIG < <(git -C "$PROJ_ROOT" status --porcelain=v1 --untracked-files=all 2>/dev/null | awk '{print $2}' | grep -E '^work/zig-src/(src|lib/std/zig)/.*\.zig$' || true)
+    mapfile -t DIRTY_ZIG < <(git -C "$PROJ_ROOT" status --porcelain=v1 --untracked-files=all 2>/dev/null | awk '{print $2}' | grep -E '^(src|lib/std/zig)/.*\.zig$' || true)
     if [ "${#DIRTY_ZIG[@]}" -gt 0 ]; then
         echo "=== ast pre-check: ${#DIRTY_ZIG[@]} dirty files ==="
         for f in "${DIRTY_ZIG[@]}"; do
@@ -321,7 +324,7 @@ else
     trim_cache "$ZIG_GLOBAL_CACHE_DIR" "${ZIG_CO_GLOBAL_CACHE_BUDGET_M:-8192}"
 
     # Arguments come from the file the configure step wrote, so this path cannot drift
-    # from the cmake path (see the note beside the export in work/zig-src/CMakeLists.txt).
+    # from the cmake path (see the note beside the export in CMakeLists.txt).
     # The version metadata is restated rather than read back: that file holds what a configure
     # froze, and this path builds stage3 without reconfiguring, so its copy would still
     # describe the tree as it was then. No -j is passed: zig owns the concurrency of its own

@@ -21,7 +21,7 @@ set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-SOURCE="$ROOT_DIR/work/zig-src/src/zig_llvm.cpp"
+SOURCE="$ROOT_DIR/src/zig_llvm.cpp"
 if [ "${1:-}" = "--file" ]; then
     SOURCE="${2:-}"
     if [ -z "$SOURCE" ]; then

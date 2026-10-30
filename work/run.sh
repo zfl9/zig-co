@@ -101,10 +101,10 @@ ln -sfn "$(realpath --relative-to="$LOG_DIR" "$RUN_DIR")" "$LOG_DIR/run-${SHORT}
 exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
-Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
+Z_BASE="$PROJ_ROOT/build/stage3/bin/zig"
 # shellcheck source=tools/source-stamp.sh
 source "$SCRIPT_DIR/tools/source-stamp.sh"
-SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT/work/zig-src")"
+SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT")"
 
 # Staleness check: the compiler must have been built from the sources as they are now, or
 # $SHORT results are untrusted. Compares the fingerprint recorded by build.sh against a
@@ -113,7 +113,7 @@ SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT/work/zig-src")"
 # ZIG_CO_ALLOW_STALE=1 admits an unbuilt tree explicitly.
 if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BASE" ]; then
     recorded=$(cat "$SOURCE_STAMP" 2>/dev/null || echo none)
-    current=$(zig_co_source_fingerprint "$PROJ_ROOT/work/zig-src")
+    current=$(zig_co_source_fingerprint "$PROJ_ROOT")
     if [ "$recorded" != "$current" ]; then
         echo "ERROR: compiler $Z_BASE does not match the current sources, $SHORT results untrusted." >&2
         echo "  rebuild first: ./work/build.sh ; or ZIG_CO_ALLOW_STALE=1 to admit explicitly." >&2
@@ -130,8 +130,11 @@ Z="${ZIG_CO_Z:-$Z_BASE}"
 # Version-stamp guard: caches auto-clear after compiler rebuilds. The stamp is the binary's
 # sha256, so a rebuild with identical content still hits, and any content change clears even
 # when the mtime did not (git operations, clock skew).
-TEST_CACHE="$PROJ_ROOT/.zig-cache"
-TEST_GCACHE="$PROJ_ROOT/.zig-global-cache"
+# The caches live under work/cache-* rather than at the tree root: .zig-cache/ is the
+# compiler's own build cache, and this guard deletes both directories whenever the binary
+# changes, which would throw away the incremental build cache that build.sh depends on.
+TEST_CACHE="$PROJ_ROOT/work/cache-local"
+TEST_GCACHE="$PROJ_ROOT/work/cache-global"
 # The stamp lives outside both caches. Trimming the global cache drops the whole directory,
 # so a stamp stored inside it would vanish and look like a compiler change on the next run,
 # throwing away the local cache for nothing. work/log is already ignored and never pruned.

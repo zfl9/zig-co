@@ -70,9 +70,9 @@ from air_source_facts import air_struct_fields, air_tag_docs
 from source_expr_facts import Expressions
 
 ROOT = Path(__file__).resolve().parents[2]
-AIR_ZIG = ROOT / "work" / "zig-src" / "src" / "Air.zig"
-Z_LOWER_ZIG = ROOT / "work" / "zig-src" / "src" / "z_lowering.zig"
-LIVENESS_ZIG = ROOT / "work" / "zig-src" / "src" / "Air/Liveness.zig"
+AIR_ZIG = ROOT / "src" / "Air.zig"
+Z_LOWER_ZIG = ROOT / "src" / "z_lowering.zig"
+LIVENESS_ZIG = ROOT / "src" / "Air/Liveness.zig"
 
 # Pinned shape of the parsed sources: a changed upstream or a broken parse has to
 # fail loudly instead of reporting a clean sweep over an empty set.

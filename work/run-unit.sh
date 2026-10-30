@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the unit tests that live inside the modified compiler sources (work/zig-src/src/**).
+# Run the unit tests that live inside the modified compiler sources (src/**, lib/std/**).
 #
 # Why this exists next to the corpus: tests/ drives whole programs through the built compiler, so it
 # only reaches the lowering decisions that some source shape happens to produce, and a wrong decision
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 PROJ_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ZIG_SRC="$PROJ_ROOT/work/zig-src"
+ZIG_SRC="$PROJ_ROOT"
 ZIG="$ZIG_SRC/build/stage3/bin/zig"
 FILTER="${1:-}"
 
@@ -29,7 +29,7 @@ fi
 # The cache stays separate from the build and case caches (different invalidation events, and
 # every clear is wholesale), so it gets its own budget: 5G, because the measured steady state is
 # ~3.7G and anything at or under 4G would wipe the whole-compiler test build on nearly every run.
-CACHE_DIR="$PROJ_ROOT/work/log/zig-cache-unit"
+CACHE_DIR="$PROJ_ROOT/work/cache-unit"
 LOG="$PROJ_ROOT/work/log/run-unit-$(date +%m%d-%H%M%S).log"
 mkdir -p "$CACHE_DIR"
 

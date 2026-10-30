@@ -10,7 +10,7 @@ else, days apart), which is the signature of a rule that only lives in a reviewe
 The rule this gate enforces: a comment in the compiler sources states the rule itself -- which
 constraint, which clause, what goes wrong -- and never names a file under this repository's `docs/`.
 
-Scope: every `*.zig` under `work/zig-src/src`, plus `work/zig-src/lib/std/ztask.zig` (ours). Files
+Scope: every `*.zig` under `src`, plus `lib/std/ztask.zig` (ours). Files
 upstream shares are in scope too: the gate matches the basenames under `docs/`, which only this repo
 uses, so an upstream comment naming upstream's own documentation (`docs/LangRef.html`,
 `docs/protocol-v2`, ...) stays silent while a z comment pointing at a design doc does not.
@@ -34,12 +34,12 @@ import pathlib
 import re
 import sys
 
-SRC_DIR = pathlib.Path("work/zig-src/src")
-EXTRA_FILES = (pathlib.Path("work/zig-src/lib/std/ztask.zig"),)
+SRC_DIR = pathlib.Path("src")
+EXTRA_FILES = (pathlib.Path("lib/std/ztask.zig"),)
 # An anchor: the biggest z-dialect file, and the one the rule was written for. If the glob or the root
 # is wrong, the scan comes back empty and every check passes, which is the failure mode this floor
 # exists to stop.
-ANCHOR = pathlib.Path("work/zig-src/src/z_lowering.zig")
+ANCHOR = pathlib.Path("src/z_lowering.zig")
 
 DOC_DIR = pathlib.Path("docs")
 MD_NAME = re.compile(r"\b([A-Za-z0-9_.-]+\.md)\b")

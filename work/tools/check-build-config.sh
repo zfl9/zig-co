@@ -23,7 +23,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-BUILD_DIR="$ROOT_DIR/work/zig-src"
+BUILD_DIR="$ROOT_DIR"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in

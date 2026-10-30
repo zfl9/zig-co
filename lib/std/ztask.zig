@@ -66,7 +66,7 @@ pub fn Task(
     return struct {
         // The z lowering pass addresses these head fields by *name*: it resolves each reserved field and
         // proves the resolved declaration index and the field's type against the layout constants
-        // in `work/zig-src/src/z_lowering.zig` (`TaskHead.resolve`). Renaming or reordering a field
+        // in `src/z_lowering.zig` (`TaskHead.resolve`). Renaming or reordering a field
         // here must be mirrored there; a mismatch fails lowering loudly instead of letting the
         // pass address whichever field took over the old index. Zig's automatic layout stays free
         // to place the fields (the pass never reads an offset: it measures the head and stores the

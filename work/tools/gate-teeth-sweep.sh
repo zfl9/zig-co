@@ -55,13 +55,13 @@ expect_red() {
 
 # 1. audit-borrows: a bound .get() result.
 prepare borrow
-cp "$ROOT/work/zig-src/src/z_lowering.zig" "$T/borrow/z_lowering.zig"
+cp "$ROOT/src/z_lowering.zig" "$T/borrow/z_lowering.zig"
 printf '\nconst stolen_handle = body_handle.get();\n' >>"$T/borrow/z_lowering.zig"
 expect_red borrow 'bound_get CHECK' python3 "$TOOLS/audit-borrows.py" "$T/borrow/z_lowering.zig"
 
 # 2. air-data lockstep: one override row names a member the write does not use.
 prepare airdata
-cp "$ROOT/work/zig-src/src/z_lowering.zig" "$T/airdata/z_lowering.zig"
+cp "$ROOT/src/z_lowering.zig" "$T/airdata/z_lowering.zig"
 python3 - "$T/airdata/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
@@ -70,11 +70,11 @@ assert t.count(old) == 1
 p.write_text(t.replace(old, '.{ .tag = .alloc, .member = "bin_op" },', 1))
 PY
 expect_red airdata 'override says' python3 "$TOOLS/check-air-data-lockstep.py" \
-    "$T/airdata/z_lowering.zig" "$ROOT/work/zig-src/src/Air.zig"
+    "$T/airdata/z_lowering.zig" "$ROOT/src/Air.zig"
 
 # 3. walk lockstep: the walk reads a member liveness does not.
 prepare walk
-cp "$ROOT/work/zig-src/src/z_lowering.zig" "$T/walk/z_lowering.zig"
+cp "$ROOT/src/z_lowering.zig" "$T/walk/z_lowering.zig"
 python3 - "$T/walk/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
@@ -84,11 +84,11 @@ new = ".atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].re
 p.write_text(t.replace(old, new, 1))
 PY
 expect_red walk 'liveness (member|reads)' python3 "$TOOLS/check-walk-lockstep.py" \
-    "$T/walk/z_lowering.zig" "$ROOT/work/zig-src/src/Air.zig" "$ROOT/work/zig-src/src/Air/Liveness.zig"
+    "$T/walk/z_lowering.zig" "$ROOT/src/Air.zig" "$ROOT/src/Air/Liveness.zig"
 
 # 4. body containers: a container dropped from the fallback refusal list.
 prepare body
-cp "$ROOT/work/zig-src/src/z_lowering.zig" "$T/body/z_lowering.zig"
+cp "$ROOT/src/z_lowering.zig" "$T/body/z_lowering.zig"
 python3 - "$T/body/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
@@ -101,7 +101,7 @@ expect_red body 'container_tags is missing' python3 "$TOOLS/check-body-container
 
 # 5. tag placement: a tag declared non-register with no arm of its own.
 prepare tagplace
-cp "$ROOT/work/zig-src/src/z_lowering.zig" "$T/tagplace/z_lowering.zig"
+cp "$ROOT/src/z_lowering.zig" "$T/tagplace/z_lowering.zig"
 python3 - "$T/tagplace/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
@@ -114,7 +114,7 @@ expect_red tagplace 'non_register_tags members with no arm' python3 "$TOOLS/chec
 
 # 6. ZIR data lockstep: a FieldEnum member removed.
 prepare zir
-cp "$ROOT/work/zig-src/lib/std/zig/Zir.zig" "$T/zir/Zir.zig"
+cp "$ROOT/lib/std/zig/Zir.zig" "$T/zir/Zir.zig"
 python3 - "$T/zir/Zir.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
@@ -142,7 +142,7 @@ expect_red gloss 'stale anchor' python3 "$TOOLS/check-glossary-anchors.py" --glo
 
 # 8. IR verifier: the assertion flag switched off in a copy.
 prepare irv
-cp "$ROOT/work/zig-src/src/zig_llvm.cpp" "$T/irv/zig_llvm.cpp"
+cp "$ROOT/src/zig_llvm.cpp" "$T/irv/zig_llvm.cpp"
 python3 - "$T/irv/zig_llvm.cpp" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
@@ -154,11 +154,11 @@ expect_red irv 'FAIL' bash "$TOOLS/check-ir-verifier.sh" --file "$T/irv/zig_llvm
 
 # 9. source doc refs: a source comment naming a doc file, in a scratch root.
 prepare docref
-mkdir -p "$T/docref/docs" "$T/docref/work/zig-src/src" "$T/docref/work/zig-src/lib/std"
+mkdir -p "$T/docref/docs" "$T/docref/src" "$T/docref/lib/std"
 : >"$T/docref/docs/design.md"
-: >"$T/docref/work/zig-src/lib/std/ztask.zig"
-printf 'pub const lowerFnBody = 1;\n' >"$T/docref/work/zig-src/src/z_lowering.zig"
-printf '// see docs/design.md for the rule\npub const x = 1;\n' >"$T/docref/work/zig-src/src/planted.zig"
+: >"$T/docref/lib/std/ztask.zig"
+printf 'pub const lowerFnBody = 1;\n' >"$T/docref/src/z_lowering.zig"
+printf '// see docs/design.md for the rule\npub const x = 1;\n' >"$T/docref/src/planted.zig"
 expect_red docref 'doc reference in source' python3 "$TOOLS/check-source-doc-refs.py" --root "$T/docref"
 
 # 10. spec refs: a spec number planted in the real corpus, then reverted.

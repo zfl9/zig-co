@@ -7,7 +7,7 @@ definition)" finds them all. Zig has no name reflection, so the compiler is the 
 name that is still referenced anywhere under src/ fails the build the moment the scan is wrong.
 
 Usage:
-    python3 work/tools/dead-decl-scan.py work/zig-src/src/z_lowering.zig [--base <git-rev>]
+    python3 work/tools/dead-decl-scan.py src/z_lowering.zig [--base <git-rev>]
 
 With --base, the scan also runs against that revision and prints which declarations this change
 orphaned (the difference), which is what a commit message wants to say.
@@ -31,7 +31,7 @@ import os
 import re
 import subprocess
 
-SRC_ROOT = 'work/zig-src/src'
+SRC_ROOT = 'src'
 
 
 def strip_comments(text):

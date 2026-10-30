@@ -18,7 +18,7 @@ work to a helper that does; that is what separates a container from `repeat`, wh
 body but appends a branch.
 
 Usage:
-    python3 work/tools/check-body-container-lockstep.py [--file work/zig-src/src/z_lowering.zig]
+    python3 work/tools/check-body-container-lockstep.py [--file src/z_lowering.zig]
 """
 import argparse
 import re
@@ -123,7 +123,7 @@ def tag_list(lines: list[str], name: str) -> set[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--file", default="work/zig-src/src/z_lowering.zig", type=Path)
+    parser.add_argument("--file", default="src/z_lowering.zig", type=Path)
     args = parser.parse_args()
 
     lines = args.file.read_text().splitlines()

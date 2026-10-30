@@ -89,7 +89,7 @@ so the number can be re-derived instead of taken on faith.
 | `short-comment-census.py` | `[file] [--list MIN MAX] [--from L --to L] [--stale-numbers]` | the comment blocks of five lines or fewer, per region |
 | `z-lowering-smell-census.py` | `[file] [--top N] [--min-jaccard F] [--width N]` | maintainability smells in one pass: size, arity, brace depth, line width, missing `///`, escape-hatch counts, token-gram duplication |
 | `census-mixed-zfn.py` | `<dir>` | what sits inside mixed zfn bodies |
-| `zcu-table-census.py` | `[--src work/zig-src/src] [--tsv]` | the writer/reader/lock matrix behind the z tables' doc comments, and the precondition none of them stated |
+| `zcu-table-census.py` | `[--src src] [--tsv]` | the writer/reader/lock matrix behind the z tables' doc comments, and the precondition none of them stated |
 | `gate-teeth-sweep.sh` | no arguments; needs `./zig` and, for the two log gates, a prior `./work/run-reject.sh` | each gate's red path: one doctored input per gate, asserted on exit code and wording, then reverted |
 | `check-air-view-liveness.py` | `[file]` (default `z_lowering.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, cheap enough to become a gate |
 | `check-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |

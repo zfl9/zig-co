@@ -23,7 +23,7 @@ single-threaded is meant to be read unlocked. It reports the access points; the 
 the declaration is what says which of them is allowed to be bare.
 
 Usage:
-    python3 work/tools/zcu-table-census.py [--src work/zig-src/src] [--tsv]
+    python3 work/tools/zcu-table-census.py [--src src] [--tsv]
 """
 import argparse
 import collections
@@ -93,7 +93,7 @@ def holds_lock(lines: list[str], index: int) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--src", default="work/zig-src/src", type=Path)
+    parser.add_argument("--src", default="src", type=Path)
     parser.add_argument("--tsv", action="store_true", help="one row per access point, tab separated")
     args = parser.parse_args()
 

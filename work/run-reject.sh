@@ -21,6 +21,7 @@
 #     grep -cE '\|\| status=1$' work/run-reject.sh
 # Each gate's own line comment above it says what it catches and what would notice otherwise.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
 export ZIG_CO_SUITE_DIR="tests-reject"
 export ZIG_CO_SUITE_MODE="reverse"
 "$SCRIPT_DIR/run.sh" "$@"
@@ -78,12 +79,12 @@ fi
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.
-python3 "$SCRIPT_DIR/tools/audit-borrows.py" "$SCRIPT_DIR/zig-src/src/z_lowering.zig" || status=1
+python3 "$SCRIPT_DIR/tools/audit-borrows.py" "$PROJ_ROOT/src/z_lowering.zig" || status=1
 
 # The ZIR payload tables must stay in positional lockstep. The compiler
 # build asserts this too, but that costs a full rebuild and says nothing about a candidate patch
 # that has not been built yet -- which is exactly the port-diff review case.
-python3 "$SCRIPT_DIR/tools/check-zir-data-lockstep.py" "$SCRIPT_DIR/zig-src/lib/std/zig/Zir.zig" || status=1
+python3 "$SCRIPT_DIR/tools/check-zir-data-lockstep.py" "$PROJ_ROOT/lib/std/zig/Zir.zig" || status=1
 # Docs check: the glossary promises every entry points at a symbol a reader can grep for, and
 # refactors rename those silently. Static and cheap, so it rides along with the other gates.
 python3 "$SCRIPT_DIR/tools/check-glossary-anchors.py" || status=1

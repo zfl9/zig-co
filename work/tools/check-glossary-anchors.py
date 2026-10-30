@@ -34,11 +34,11 @@ import re
 import sys
 
 DEFAULT_SOURCES = (
-    "work/zig-src/src/z_lowering.zig",
-    "work/zig-src/src/Zcu.zig",
-    "work/zig-src/src/Air.zig",
-    "work/zig-src/src/Sema.zig",
-    "work/zig-src/lib/std/ztask.zig",
+    "src/z_lowering.zig",
+    "src/Zcu.zig",
+    "src/Air.zig",
+    "src/Sema.zig",
+    "lib/std/ztask.zig",
 )
 
 # Tokens that are labels or notation rather than symbols: retired decision or slice ids,
