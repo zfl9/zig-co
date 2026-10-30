@@ -19,7 +19,7 @@
 | `tests-probe/` | 探针暂存区（分拣完成即转正/删除，不留存量） | ✅ git |
 | `tests-shape/` | 形状矩阵（派生数据，生成器在 `work/tools/`） | ❌ gitignore |
 | `research/` | 研究材料：第三方源码摘录与文档快照（非文档、不作判据） | ✅ git |
-| `work/tools/` | 工具树：`gates/`（`gates.sh` 调的门，一门一文件）、`lib/`（被 source/import 的共享件）、`source-ast/`（上游 AST 索引桥）、`suites/`（不进产线的按需套件）、`census/`（只读仪器）、`codemod/`（写侧生成器），加上两个仓级工具；清单见 `work/tools/README.md` | ✅ git |
+| `work/tools/` | 工具树：`gates/`（`gates.sh` 调的门，一门一文件）、`lib/`（被 source/import 的共享件，永不执行）、`source-ast/`（上游 AST 索引桥）、`suites/`（不进产线的按需套件）、`census/`（只读仪器），根上是手跑工具（基线抓取、改名器、两个语料生成器）；清单见 `work/tools/README.md` | ✅ git |
 | `work/tmp/` | 临时区：脚本与人工共用，形状由 §4.2 规定（顶层只允许 `transient/`、`scratch/`、`<tool>-<stamp>/`、`<tool>`、`<tool>/`） | ❌ gitignore |
 | `work/tmp/transient/` | `TMPDIR` 落点（`zig_co_tmpdir`；超 2h 自动删） | ❌ gitignore |
 | `work/tmp/scratch/` | 人工/agent 实验区与一次性清单（脚本**不读取也不清理**；>512M 报红） | ❌ gitignore |

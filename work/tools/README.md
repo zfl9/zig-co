@@ -10,8 +10,7 @@ they call, grouped by what the reader needs to know before running something:
 | `source-ast/` | the Zig source-index bridge: four Zig sources, its client, its fixtures, its runner |
 | `suites/` | on-demand suites that are not part of the water line |
 | `census/` | read-only instruments: they measure and report, they never judge the tree |
-| `codemod/` | write-side tools: they emit corpora or rewrite sources |
-| *(root)* | the two repository tools the process docs cite by name |
+| *(root)* | tools run by hand, one file each: what they write is what tells them apart (see below) |
 
 Nothing here is a second way to do something a driver already does: `docs/conventions.md` §2.5
 names the one right tool per need. A tool locates the repository through `lib/repo.py` (which walks
@@ -110,24 +109,21 @@ exits non-zero only when its own input is unusable.
 | `census-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
 | `census-zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/tools/census/census-zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
 
-## codemod/
+## Hand-run tools
 
-Write-side tools that produced corpora now checked in. Each names what it generated so the shape
-can be re-derived instead of taken on faith.
+One file each, run by hand rather than by a driver. What they write is what tells them apart, and it
+is also what a reader needs to know before running one: nothing at this level only reads.
 
-| tool | how to run | produced |
-|---|---|---|
-| `gen-deep-shapes.py` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes (`tests-probe/perf-deep-100-*`) |
-| `gen-suspend-point-shapes.py` | `SUSPEND_POINTS` | the suspend-point-dense cost shape (`tests-probe/perf-suspend-point-dense-100.zig`) |
+| tool | writes | how to run | result |
+|---|---|---|---|
+| `fetch-upstream-baseline.sh` | `.git-upstream`, outside the tree | `[--check] [-- <path>...]` | the baseline every divergence number is measured against: clones the pinned `0.15.2` tag when missing, repairs the two silent prerequisites (`core.bare`, missing index), and prints the diff totals |
+| `rename-identifiers.py` | source files | `--file F --map old=new[,old=new...] [--scope-lines START:END] [--allow-merge]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames with word boundaries and a round-trip proof per file (required by AGENTS.md) |
+| `gen-deep-shapes.py` | `tests-probe/` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes (`tests-probe/perf-deep-100-*`) |
+| `gen-suspend-point-shapes.py` | `tests-probe/` | `SUSPEND_POINTS` | the suspend-point-dense cost shape (`tests-probe/perf-suspend-point-dense-100.zig`) |
 
-## Repository tools
-
-Cited by the process docs by name, so they stay at this level.
-
-| tool | purpose |
-|---|---|
-| `fetch-upstream-baseline.sh` | the baseline every divergence number is measured against: clones the pinned `0.15.2` tag to `.git-upstream` when missing, repairs the two silent prerequisites (`core.bare`, missing index), and prints the diff totals |
-| `rename-identifiers.py` | `--file F --map old=new[,old=new...] [--scope-lines START:END] [--allow-merge]`, then `--verify-sweep old[,old...] [--except PREFIX]`; identifier renames with word boundaries and a round-trip proof per file (required by AGENTS.md) |
+The two generators produced corpora that are now checked in. They are kept because each generated
+file names the generator that produced it: the shape is re-derived from the tool instead of taken on
+faith, which is what makes a checked-in corpus reviewable at all.
 
 ## Retired
 

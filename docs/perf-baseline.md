@@ -127,7 +127,7 @@
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
 * **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）；
   机制、Δ0 等价性证据与水线见 `docs/archive/2026-10-18-review-report.md` 的“zfn 的代价还有一条宽度轴”条目处置节 ✓。
-* **深层轴（挂起点埋深 vs 挂起点在顶层）✓**：同形同深、只移动挂起点位置；形状由 `work/tools/codemod/gen-deep-shapes.py`
+* **深层轴（挂起点埋深 vs 挂起点在顶层）✓**：同形同深、只移动挂起点位置；形状由 `work/tools/gen-deep-shapes.py`
   生成 ✓（`gen-deep-shapes.py LEVELS {buried,top,plain}` ✓，`plain` = 同形普通函数 ✓）。包线内（100 层 ✓）可直接测 ✓；
   包线外（400 层 ✓）需临时把 `max_body_nesting` 抬到 1e6 的构建 ✓（本档为此建了两个临时二进制 ✗，用完即回退 ✓）。
   * **包线内（100 层 ✓，shipped 二进制 `2f239bc2` ✓）**：埋入挂起点 **2.967s** ✓ / 顶层挂起点 **2.966s** ✓ / plain **2.534s** ✓
@@ -173,7 +173,7 @@
 ### 2.8 溢出配对代价：② 稠密化落地 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
 
 口径同 §2.6 / §2.7（每个形状一个全新 cache ✓、`-fno-emit-bin` ✓）；形状均取自 `tests-probe/perf-*` ✓
-（挂起点密集档由 `work/tools/codemod/gen-suspend-point-shapes.py 100` 生成 ✓）。
+（挂起点密集档由 `work/tools/gen-suspend-point-shapes.py 100` 生成 ✓）。
 
 | 形状 | ② 之前 | ② 之后 | 倍数 |
 |---|---|---|---|
