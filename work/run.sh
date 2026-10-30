@@ -251,7 +251,11 @@ run_one() {
         *cimport*) extra_args=(-lc) ;;
     esac
     if timeout "$CC_T" $Z build-exe "$f" "${ZFLAGS[@]}" "${extra_args[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
-        if timeout "$RUN_T" "$RUN_DIR/t_$name" >"$rl" 2>&1; then
+        # The binary runs inside this run's own directory: a case that writes a relative path (the
+        # two fs cases do) then lands in the evidence directory it belongs to, instead of wherever
+        # the caller happened to stand -- which put those files at the top of work/tmp, a tree with
+        # no owner to remove them.
+        if (cd "$RUN_DIR" && timeout "$RUN_T" "./t_$name") >"$rl" 2>&1; then
             echo "PASS $name"
         else
             rc=$?
