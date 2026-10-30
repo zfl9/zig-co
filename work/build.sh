@@ -321,13 +321,21 @@ fi
 # The tree root belongs to upstream, and its .zig-cache is a legitimately allowed visitor there (a
 # hand-run `./zig build` lands in it, which is why the upstream ignore lines must stay). What is not
 # allowed is the build quietly filling it: that would mean the exports above stopped reaching the
-# compiler and the caches had moved back out of work/cache.
+# compiler and the caches had moved back out of work/cache. An empty `tmp/` shell is what a hand-run
+# `zig fmt` or `ast-check` leaves behind; the build chain writes under o/, h/ and z/.
 for stray in .zig-cache .zig-global-cache; do
-    if [ -e "$ZIG_SRC/$stray" ]; then
+    [ -d "$ZIG_SRC/$stray" ] || continue
+    if [ -n "$(find "$ZIG_SRC/$stray" -mindepth 1 -maxdepth 1 ! -name tmp -print -quit)" ]; then
         echo "WARNING: $stray reappeared at the tree root: the cache exports are not reaching the" >&2
         echo "  build chain. Remove it and check ZIG_LOCAL_CACHE_DIR/ZIG_GLOBAL_CACHE_DIR." >&2
     fi
 done
+
+# The root `./zig` is the fork's front door: the docs, the gates and every hand command name it, and
+# upstream's ignore rules own that path (a plain build drops its product there), so a fresh clone has
+# no record of it. A successful build is the moment it becomes valid, so it is repointed here instead
+# of left to a hand step that nothing would repeat.
+ln -sfn "$PREFIX/bin/zig" "$ZIG_SRC/zig"
 
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="
 ls -la "$PREFIX/bin/zig"
