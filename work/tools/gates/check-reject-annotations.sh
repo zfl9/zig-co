@@ -36,7 +36,7 @@
 # Why: the reject cases are the guards' specification, and their rot class (wording drift,
 # argument counts changing, subjects another check now preempts) is invisible to the matrix,
 # which only reports the first error line.
-set -o pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
 source "$SCRIPT_DIR/../lib/dir.sh"

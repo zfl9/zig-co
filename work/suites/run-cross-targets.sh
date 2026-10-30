@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # run-cross-targets.sh -- cross-compile capability matrix for the fork's LLVM-only builds.
 #
 # Builds and runs the small probes in tests-probe/cross-targets/ against every target the

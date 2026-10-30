@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Gate: the emitted-body verifier has teeth, and its refusals name what failed.
 #
 # Usage: ./work/tools/gates/check-zverifier-teeth.sh [--zig PATH]

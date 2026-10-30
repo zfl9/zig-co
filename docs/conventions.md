@@ -208,6 +208,11 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
   写进源码树，而这种文件被 gitignore、不随源文件消失（清掉时曾发现一个早被删除的脚本的 `.pyc`），
   所以 `work-tree` 门替人盯着它。
 - 路径一律从 `PROJ_ROOT` 拼，或用 `repo.anchor()`；绝对不写 `../..`。
+- 解释器写死 `#!/bin/bash`（树在 Linux/WSL 上开发，`/bin/bash` 就是脚本假定的 5.x）。`set` 行按脚本实际
+  行为选，不是模板：读 `grep`/`diff` 退出码的用 `set -uo pipefail`，不读的用 `set -euo pipefail`；但把**可能
+  很大的输出**管进 `grep -q` 或 `| head` 的脚本不能开 `pipefail`——上游吃 SIGPIPE 得到 141，会把"匹配到了"
+  读成"失败"（`run.sh` 的崩溃判定、`build.sh` 的 `| head` 就是这两类）。缺 `-u` 的脚本会把拼错的变量名
+  当空串跑到底。
 - 目录只用四个工厂：`zig_co_cache <key>`（建目录并裁组）、`zig_co_run_dir`/`zig_co_run_prune`（运行目录与其
   保留）、`zig_co_scratch_dir`/`zig_co_workdir`（一次性/稳定工作目录）、`zig_co_tmpdir`（`TMPDIR` 与 2h 老化）。
   需要串行就 `zig_co_lock`，并在自己的 `EXIT` trap 里删 pid 文件——一个 script 一个 trap，顺序才能一眼读完。

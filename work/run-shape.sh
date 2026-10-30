@@ -17,6 +17,7 @@
 # Logs land in work/log/run-shape-<stamp>/ (matrix.log is the verdict table, t_<case>.c.log the
 # tracer output of one case). Keyword arguments filter the engine only; the verdict needs the whole
 # matrix, so a filtered run says so instead of reporting the cases it skipped.
+set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=tools/lib/dir.sh
 source "$SCRIPT_DIR/tools/lib/dir.sh"

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Fetch the upstream baseline this fork is diffed against, and measure the whole diff.
 #
 # Usage: ./work/tools/fetch-upstream-baseline.sh [--check] [-- <path>...]

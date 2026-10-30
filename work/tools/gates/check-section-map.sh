@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Gate: the navigation map and the section banners are one list, in one order.
 #
 # Usage: ./work/tools/gates/check-section-map.sh [--file PATH]

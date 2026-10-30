@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Gate: the fork's build-system stance, checked where a regression is still cheap to see.
 #
 # Usage: ./work/tools/gates/check-build-config.sh [--build-dir PATH]

@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # check-source-ast-bridge.sh -- the source-index bridge's own tests, as a gate.
 #
 # The baseline fixture pins the JSON shape the two lockstep gates read, and nothing else notices a

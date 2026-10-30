@@ -1,11 +1,13 @@
-#!/usr/bin/env bash
-# gate-teeth-sweep.sh -- show that the source-reading gates go red when their input is doctored.
+#!/bin/bash
+# sweep-gate-teeth.sh -- show that the source-reading gates go red when their input is doctored.
 #
 # A gate nobody has watched fail is a gate only in name. Most gates in this directory are wired into
 # `gates.sh` and are exercised on every run, but "the tree is green" never distinguishes a check
 # that reads from one that returns success, and the self-audit recorded a batch whose red path had no
-# evidence. This tool re-establishes that evidence on demand: for each gate it doctors one input,
-# requires a non-zero exit *and* the specific wording, and reverts.
+# evidence. This tool re-establishes that evidence on demand, for every gate whose input a caller can
+# override: it doctors one input, requires a non-zero exit *and* the specific wording, and reverts.
+# Gates that need a build, or read the real tree instead of a path they are handed, are outside its
+# reach; the four that run corpus pins fail on their own when the census the pins print reads zero.
 #
 # Not a gate itself, and deliberately not wired into `gates.sh`: every case depends on an exact
 # line of the source it guards, so the mutations need updating whenever that line moves. That cost
@@ -23,7 +25,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
 source "$SCRIPT_DIR/../lib/dir.sh"
 TOOLS="$SCRIPT_DIR"
-T="$(zig_co_scratch_dir gate-teeth-sweep)"
+T="$(zig_co_scratch_dir sweep-gate-teeth)"
 # The cases run gates that compile, and a gate inherits these; the sweep is also the one caller that
 # exercises gates outside the runner, so it carries the same floor (docs/conventions.md section 1).
 zig_co_use_cache gates/runner/local

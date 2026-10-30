@@ -37,7 +37,7 @@
 # Output: one GAP line per uncovered guard plus a single closing summary line, so a caller can
 # tail the log and still see the summary above it; -v also lists the covered guards. Exit status 1
 # when any gap is not allowlisted.
-set -o pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
 source "$SCRIPT_DIR/../lib/dir.sh"

@@ -27,6 +27,11 @@
 # A final invariant checks pass+reject+compiled+runfail+timeout+crash+other == total,
 # so no verdict can ever be silently dropped from the summary.
 
+# -u only, and no pipefail anywhere in this file: the crash hint pipes whole AIR dumps into
+# `grep -q`, where the early exit gives the producer SIGPIPE and pipefail would read 141 as "no
+# crash" -- the failure mode that hides a crash instead of reporting one.
+set -u
+
 # ---- Fool-proofing: direct engine calls (missing suite ENV) exit gracefully ----
 _missing=()
 for _v in ZIG_CO_SUITE_DIR ZIG_CO_SUITE_MODE; do

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Run the unit tests that live inside the modified compiler sources (src/**, lib/std/**).
 #
 # Why this exists next to the corpus: tests/ drives whole programs through the built compiler, so it

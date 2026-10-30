@@ -47,7 +47,8 @@ LABEL = re.compile(r"^[A-Z][A-Za-z]?[0-9][A-Za-z]?$")
 NOTATION = re.compile(r"^R_[A-Za-z]+$")
 TOKEN = re.compile(r"`([A-Za-z_][A-Za-z0-9_.]*)`")
 
-# The glossary records retired names below this heading; those are history, not anchors.
+# The glossary records retired names below this heading; those are history, not anchors. The
+# literal is the heading text it has to find in a Chinese document, so it is data, not prose.
 RECORD_HEADING = "## 历史代号"
 
 

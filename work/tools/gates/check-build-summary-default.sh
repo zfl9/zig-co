@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Gate: `zig build` prints its full summary by default, and stays quiet when asked to.
 #
 # Usage: ./work/tools/gates/check-build-summary-default.sh [--zig PATH]

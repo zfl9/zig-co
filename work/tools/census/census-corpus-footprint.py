@@ -14,7 +14,7 @@ It also projects the proposed head-8 layout (u16 alloc_align and `canceling` bef
 Ctx fields are ignored; only 11 tests declare any, so the mean is accurate to about +-2 B.
 
 Usage:
-    corpus-footprint.py [RUN_DIR] [--root DIR]
+    census-corpus-footprint.py [RUN_DIR] [--root DIR]
 
 RUN_DIR is a `work/log/run-tests-*` directory from a run made with
 `ZIG_CO_ZFLAGS="--debug-log z_lowering"`; it defaults to the newest such directory under `--root`.
@@ -28,6 +28,13 @@ import glob
 import os
 import re
 import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 FRAME = re.compile(
     r"frame bytes: pc=\d+ params=\d+ (?:body_slots|locals)=\d+ spills=\d+ child=\d+ total=(\d+) align=(\d+)"
@@ -43,7 +50,9 @@ def parse_args(argv):
         nargs="?",
         help="run-tests-* directory of a --debug-log z_lowering run (default: newest under --root)",
     )
-    parser.add_argument("--root", default=".", help="repository root to read tests/ from")
+    parser.add_argument(
+        "--root", default=str(REPO_ROOT), help="repository root to read tests/ from (default: the one this tool lives in)"
+    )
     return parser.parse_args(argv)
 
 
@@ -51,7 +60,7 @@ def head_for(root, name):
     """Head size for one test, derived from its root ZTaskContext.Result."""
     path = os.path.join(root, "tests", name + ".zig")
     try:
-        src = open(path, encoding="utf-8").read()
+        src = Path(path).read_text(encoding="utf-8")
     except OSError:
         return 32, False
     match = re.search(r"pub const Result\s*=\s*([^;]+);", src)
@@ -88,7 +97,7 @@ def glibc(x):
     return max(32, (x + 8 + 15) // 16 * 16)
 
 
-def main(argv):
+def main(argv) -> int:
     args = parse_args(argv)
     root = args.root
     run = args.run
@@ -106,7 +115,7 @@ def main(argv):
         head, found = head_for(root, name)
         if not found:
             missing += 1
-        text = open(log, encoding="utf-8", errors="ignore").read()
+        text = Path(log).read_text(encoding="utf-8", errors="ignore")
         for match in FRAME.finditer(text):
             frames.append((int(match.group(1)), head))
             heads[head] += 1
@@ -122,7 +131,8 @@ def main(argv):
         smp = sum(pow2(frame + max(16, head - shrink)) for frame, head in frames)
         cl = sum(glibc(frame + max(16, head - shrink)) for frame, head in frames)
         print("%-8s req %.2f  pow2 %.2f  glibc %.2f" % (label, req / n, smp / n, cl / n))
+    return 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

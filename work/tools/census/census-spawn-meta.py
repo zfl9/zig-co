@@ -26,7 +26,7 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from zfn_bodies import body_open, matching_brace, param_close, strip_comments  # noqa: E402
+from zfn_bodies import body_open, param_close, strip_comments  # noqa: E402
 
 DEFAULT_RESULT = "void"
 
@@ -154,13 +154,18 @@ def scan(path: Path) -> tuple[list[str], int]:
 
 
 def main(argv: list[str]) -> int:
-    assert len(argv) >= 2, "usage: census-spawn-meta.py DIR [DIR...]"
+    # Usage errors are reported rather than asserted: `python -O` strips asserts, and a census that
+    # silently checks no file (and exits 0) reads exactly like a clean corpus.
+    if not argv:
+        sys.exit("usage: census-spawn-meta.py DIR [DIR...]")
     files = []
-    for arg in argv[1:]:
+    for arg in argv:
         directory = Path(arg)
-        assert directory.is_dir(), f"not a directory: {directory}"
+        if not directory.is_dir():
+            sys.exit(f"not a directory: {directory}")
         files.extend(sorted(directory.glob("*.zig")))
-    assert files, "no .zig files found"
+    if not files:
+        sys.exit("no .zig files found in " + " ".join(argv))
     problems = []
     skipped = 0
     for path in files:
@@ -174,4 +179,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(main(sys.argv[1:]))

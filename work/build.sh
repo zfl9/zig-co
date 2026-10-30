@@ -45,7 +45,7 @@
 # -fincremental is deliberately absent: measured slower (7m38s vs 5m05s), since
 # per-function analysis dominates on the large files.
 
-set -e
+set -eu
 
 usage() {
     cat <<'EOF'

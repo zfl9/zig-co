@@ -21,7 +21,7 @@
 #   ./work/tools/gates/check-duplicate-diagnostics.sh [-v] [log-dir]
 #   log-dir defaults to work/log/run-reject (the symlink the matrix keeps pointing at its
 #   newest run).
-set -o pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
 source "$SCRIPT_DIR/../lib/dir.sh"

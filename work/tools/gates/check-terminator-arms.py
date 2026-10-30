@@ -28,7 +28,7 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from repo import REPO_ROOT, anchor  # noqa: E402 (sibling helper, located by its own marker)
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 FN_START = re.compile(r"\s*fn genBody\(")
 NEXT_FN = re.compile(r"^\s{4}(?:pub )?fn \w+\(")

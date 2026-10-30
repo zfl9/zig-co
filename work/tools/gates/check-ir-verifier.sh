@@ -17,7 +17,7 @@
 # Usage: ./work/gates.sh invokes this; manual use:
 #   ./work/tools/gates/check-ir-verifier.sh
 #   ./work/tools/gates/check-ir-verifier.sh --file PATH   (the gate's own negative control)
-set -o pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
 source "$SCRIPT_DIR/../lib/dir.sh"

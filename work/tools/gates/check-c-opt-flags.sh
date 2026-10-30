@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Gate: the C/C++ optimization level a request actually reaches Clang with.
 #
 # Usage: ./work/tools/gates/check-c-opt-flags.sh [--zig PATH]

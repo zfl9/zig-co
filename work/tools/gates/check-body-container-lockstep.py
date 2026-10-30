@@ -37,8 +37,13 @@ SWITCH_TAGS = {"switch_br", "loop_switch_br"}
 EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
 
 
-def fn_span(lines: list[str], name: str) -> tuple[int, int]:
-    """Line range of one function body, from its `fn` line to the line before the next one."""
+def fn_span(lines: list[str], name: str) -> tuple[int, int] | None:
+    """Line range of one function body, from its `fn` line to the line before the next one.
+
+    Returns None when no `fn` line declares `name`: one caller follows a delegated call, and a
+    method that is not in this file is simply not one of the delegates. Every caller that needs the
+    function checks for None itself rather than catching an exit.
+    """
     start = None
     for index, line in enumerate(lines):
         match = FN_START.match(line)
@@ -46,7 +51,7 @@ def fn_span(lines: list[str], name: str) -> tuple[int, int]:
             start = index
             break
     if start is None:
-        raise SystemExit("function %s not found" % name)
+        return None
     depth = 0
     opened = False
     for index in range(start, len(lines)):
@@ -84,6 +89,14 @@ def arms(lines: list[str], span: tuple[int, int], selector: str) -> list[tuple[s
     return found
 
 
+def required_span(lines: list[str], name: str) -> tuple[int, int]:
+    """The span of a function this check is about; a missing or unterminated one fails the gate."""
+    span = fn_span(lines, name)
+    if span is None:
+        raise SystemExit("function %s not found" % name)
+    return span
+
+
 def expands(lines: list[str], body: str) -> bool:
     """Whether an arm lays a body down, directly or through the helper it delegates to.
 
@@ -101,9 +114,8 @@ def expands(lines: list[str], body: str) -> bool:
     if any(marker in body for marker in EXPANDS):
         return True
     for match in re.finditer(r"self\.(\w+)\(", body):
-        try:
-            helper = fn_span(lines, match.group(1))
-        except SystemExit:
+        helper = fn_span(lines, match.group(1))
+        if helper is None:
             continue
         if any(marker in "\n".join(lines[helper[0] : helper[1]]) for marker in EXPANDS):
             return True
@@ -135,13 +147,13 @@ def main() -> int:
     lines = args.file.read_text().splitlines()
     listed = tag_list(lines, "container_tags")
     checks: set[str] = set()
-    for tags, body in arms(lines, fn_span(lines, "childrenOf"), "tags[inst_idx]"):
+    for tags, body in arms(lines, required_span(lines, "childrenOf"), "tags[inst_idx]"):
         checks |= tags
     # The callers expand a switch's arms one by one, because a switch holds one body per case and
     # `childrenOf`'s two slots cannot. Both walks have to do it, or one of them skips the arms.
     special = set()
     for name in ("checkLowered", "checkEmitOrder"):
-        span = fn_span(lines, name)
+        span = required_span(lines, name)
         text = "\n".join(lines[span[0] : span[1]])
         missing = sorted(tag for tag in SWITCH_TAGS if "== .%s" % tag not in text)
         if missing:
@@ -151,7 +163,7 @@ def main() -> int:
     checks |= special
 
     emits: set[str] = set()
-    for tags, body in arms(lines, fn_span(lines, "emitBody"), "inst_tag"):
+    for tags, body in arms(lines, required_span(lines, "emitBody"), "inst_tag"):
         if expands(lines, body):
             emits |= tags
 

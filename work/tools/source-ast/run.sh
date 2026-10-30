@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Run the Zig source-AST bridge: read spans of the upstream AST for the fork's source-shape gates.
 #
 # The tool reports spans of the upstream AST, and its checked-in baseline fixture names the compiler

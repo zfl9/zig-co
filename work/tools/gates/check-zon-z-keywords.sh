@@ -19,7 +19,7 @@
 # Each negative fixture must exit non-zero, print its own message, and print no panic.
 #
 # Usage: ./work/gates.sh invokes this; manual use: ./work/tools/gates/check-zon-z-keywords.sh [-v]
-set -o pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
 source "$SCRIPT_DIR/../lib/dir.sh"

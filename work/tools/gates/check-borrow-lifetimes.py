@@ -107,7 +107,7 @@ def strip(line):
 
 
 def main() -> int:
-    raw = open(SRC).read().split("\n")
+    raw = Path(SRC).read_text(encoding="utf-8").split("\n")
     code = [strip(line) for line in raw]
 
     # Brace-matched scopes for every `fn` opener (top-level, pub, nested).
