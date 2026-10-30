@@ -70,6 +70,12 @@ fixtures and the `build-summary` fixture, located relative to the gate that read
 | `pins.py` | `gates/check-{carrier-reach,delivery-ladder,dispatch-shape,operand-audit}.py`: run the corpus pins in a private log root, prove the run happened, and sum the census they print |
 | `zfn_bodies.py` | `census/census-spawn-meta.py`: a zfn's body span in Zig source (the brace past error-set and anonymous-type braces) and a comment-stripped view of it |
 
+This is the leaf of the tree: every tool may import from here, and nothing here imports a tool,
+which is why a module belongs here as soon as it is imported rather than run -- even with a single
+caller today (`zfn_bodies.py`). Moving a helper next to its only caller would invert that: the next
+caller, plausibly a gate asking the same source-level question, would have to import out of another
+tool's directory.
+
 Shell files here are kebab-case because they are sourced by path; the Python modules are
 snake_case because they are imported by name, and a hyphen is not a legal identifier. That is why
 `source-stamp.sh` and `zfn_bodies.py` are spelled differently on purpose.
