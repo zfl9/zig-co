@@ -10,7 +10,7 @@
 
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
-| `work/tools/suites/shape-matrix.py metrics` | **156 形状矩阵**（`tests-shape/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
+| `work/suites/shape-matrix.py metrics` | **156 形状矩阵**（`tests-shape/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/suites/shape-matrix.py metrics` ✓（读最新 `work/log/run-shape-*` ✓，输出表格 ✓，落该目录的 `metrics.tsv` ✓） |
 | `work/tools/census/census-frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 558，见活台账水线） | 每帧逐组分解：`pc` / `params` / `body_slots` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/census/census-frame-bytes.py` ✓ |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
@@ -29,7 +29,7 @@
 | 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
 | 全量 `tests/` 帧分解 | **12,207 B / 993 帧**（2026-10-27，`open-issues.md` 水线） | 仪器 `census-frame-bytes.py`；当前语料 558 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
-| 复现 | `python3 work/tools/suites/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/census/census-frame-bytes.py` | 口径见 §1 |
+| 复现 | `python3 work/suites/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/census/census-frame-bytes.py` | 口径见 §1 |
 
 > §2.1–§2.11 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
 
@@ -127,8 +127,8 @@
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
 * **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）；
   机制、Δ0 等价性证据与水线见 `docs/archive/2026-10-18-review-report.md` 的“zfn 的代价还有一条宽度轴”条目处置节 ✓。
-* **深层轴（挂起点埋深 vs 挂起点在顶层）✓**：同形同深、只移动挂起点位置；形状由 `work/tools/gen-deep-shapes.py`
-  生成 ✓（`gen-deep-shapes.py LEVELS {buried,top,plain}` ✓，`plain` = 同形普通函数 ✓）。包线内（100 层 ✓）可直接测 ✓；
+* **深层轴（挂起点埋深 vs 挂起点在顶层）✓**：同形同深、只移动挂起点位置；形状由 `work/tools/gen-perf-deep-probes.py`
+  生成 ✓（`gen-perf-deep-probes.py LEVELS {buried,top,plain}` ✓，`plain` = 同形普通函数 ✓）。包线内（100 层 ✓）可直接测 ✓；
   包线外（400 层 ✓）需临时把 `max_body_nesting` 抬到 1e6 的构建 ✓（本档为此建了两个临时二进制 ✗，用完即回退 ✓）。
   * **包线内（100 层 ✓，shipped 二进制 `2f239bc2` ✓）**：埋入挂起点 **2.967s** ✓ / 顶层挂起点 **2.966s** ✓ / plain **2.534s** ✓
     ⇒ 挂起点位置差 **1ms** ✓（pass 自身 ≈0.43s ✓）。记录里同轴的旧对照是 120 层埋入挂起点 5.7s vs 顶层挂起点 4.9s（差 0.8s ✗，异构建 ✓）
@@ -173,7 +173,7 @@
 ### 2.8 溢出配对代价：② 稠密化落地 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
 
 口径同 §2.6 / §2.7（每个形状一个全新 cache ✓、`-fno-emit-bin` ✓）；形状均取自 `tests-probe/perf-*` ✓
-（挂起点密集档由 `work/tools/gen-suspend-point-shapes.py 100` 生成 ✓）。
+（挂起点密集档由 `work/tools/gen-perf-suspend-point-probes.py 100` 生成 ✓）。
 
 | 形状 | ② 之前 | ② 之后 | 倍数 |
 |---|---|---|---|

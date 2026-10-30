@@ -715,10 +715,10 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 从来没人删（166 个），手工实验想放哪放哪。
 
 **现状**：
-- `work/tools/` 按"读者运行前需要知道什么"分五个目录：`gates/`（一门一文件，与 `gates.sh` 一一对应）、
-  `lib/`（被 source/import 的共享件，永不执行）、`source-ast/`（AST 桥自成一包）、`suites/`（不进产线）、
-  `census/`（只读仪器）；根上是四个手跑工具，按"写到哪里"区分（`.git-upstream`、源码、`tests-probe/`）。
-  条目 66 → 9。
+- `work/tools/` 按"读者运行前需要知道什么"分四个目录：`gates/`（一门一文件，与 `gates.sh` 一一对应）、
+  `lib/`（被 source/import 的共享件，永不执行）、`source-ast/`（AST 桥自成一包）、`census/`（只读仪器）；
+  根上是四个手跑工具，按"写到哪里"区分（`.git-upstream`、源码、`tests-probe/`）。产线之外的套件是**入口**
+  而不是工具，因此放在 `work/suites/`（与 `work/run-*.sh` 同为入口层）。条目 66 → 9。
 - 命名统一到已有的动词前缀族：`audit-borrows.py` → `check-borrow-lifetimes.py`、
   `gate-teeth-sweep.sh` → `sweep-gate-teeth.sh`、census 一族动词前置（`census-frame-bytes.py` 等）。
 - 删 11 个零引用且任务已完成的一次性工具（注释译本轮、混合体拆分、分派测量、5 个无人引用的维护普查），

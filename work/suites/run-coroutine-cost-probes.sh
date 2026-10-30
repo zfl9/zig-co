@@ -7,7 +7,7 @@
 # probe takes its workload from arguments. The numbers and their reading live in
 # docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md.
 #
-# Usage: ./work/tools/suites/run-coroutine-cost-probes.sh [--slow] [keyword...]
+# Usage: ./work/suites/run-coroutine-cost-probes.sh [--slow] [keyword...]
 #   --slow   also run the DebugAllocator/Debug rows (they cost seconds)
 #   keyword  run only probes whose file name contains one of the keywords
 #
@@ -17,8 +17,8 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=../lib/dir.sh
-source "$SCRIPT_DIR/../lib/dir.sh"
+# shellcheck source=../tools/lib/dir.sh
+source "$SCRIPT_DIR/../tools/lib/dir.sh"
 ZIG="$(zig_co_zig)"
 SRC="$PROJ_ROOT/tests-probe/coroutine-cost"
 # Scratch only: the binaries are thrown away with the run. The caches are the shared ones -- every

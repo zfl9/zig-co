@@ -64,6 +64,12 @@
    | `work/cache-local/`、`work/cache-global/`、`work/cache-unit/`（一度平铺在 `work/` 下） | 同上；树重组后统一在 `work/cache/` |
    | `.github/`、`README.md`（指上游那两份时） | `.github-upstream/`、`README-upstream.md` |
 
+   工具树与套件的搬迁沿用同一张表：`work/tools/suites/X` → `work/suites/X`；
+   `work/tools/gen-deep-shapes.py` / `gen-suspend-point-shapes.py` →
+   `work/tools/gen-perf-deep-probes.py` / `gen-perf-suspend-point-probes.py`（它们生成 `tests-probe/perf-*`，
+   不是 `tests-shape/`）；`work/log/run-gen-*` 与 `work/tools/gen-shape-matrix.py` → `work/log/run-shape-*`
+   与 `work/suites/shape-matrix.py`。
+
    未变的：`work/build.sh`、`work/run-*.sh`、`work/gates.sh`、`work/tools/`、`work/log/`、`work/tmp/`、`tests*/`。
    改名：`ref/` → `research/`（历史档里的 `ref/…` 按此换算）。
    顶层布局规则本身（让位、`.gitignore` 例外、基线派生件）在 `conventions.md` §1。

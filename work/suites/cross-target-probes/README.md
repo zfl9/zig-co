@@ -1,6 +1,6 @@
 # Cross-target probe fixtures
 
-Inputs for `work/tools/suites/run-cross-targets.sh`. These are not the test corpus; they are small,
+Inputs for `work/suites/run-cross-targets.sh`. These are not the test corpus; they are small,
 assertion-carrying probes that can be compiled for every supported cross target.
 
 | file | role |

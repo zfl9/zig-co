@@ -2,7 +2,7 @@
 // minimal change is `alloc_align: u16` alone: the compiler's automatic layout packs the
 // 1-byte `canceling` and `state` into the space the wider alignment used to reserve, so
 // moving `canceling` before `state` changes no size. A plain struct, not @Task().
-// Run: ./work/tools/suites/run-coroutine-cost-probes.sh head-layout-proposal
+// Run: ./work/suites/run-coroutine-cost-probes.sh head-layout-proposal
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §10.2.
 const std = @import("std");
 const DriveStatus = enum { yielded, done };

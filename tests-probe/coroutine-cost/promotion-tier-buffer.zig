@@ -1,5 +1,5 @@
 // [coroutine cost: promotion] A 1 KB buffer used before the suspension vs across it: the
-// use_shape rule keeps both in the frame. Run: ./work/tools/suites/run-coroutine-cost-probes.sh promotion-tier
+// use_shape rule keeps both in the frame. Run: ./work/suites/run-coroutine-cost-probes.sh promotion-tier
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.5.
 const std = @import("std");
 pub const ZTaskContext = struct {

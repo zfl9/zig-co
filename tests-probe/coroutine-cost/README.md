@@ -13,9 +13,9 @@ the allocator rows need `-lc` for the libc baseline, and each probe takes its wo
 arguments. `run-probe.sh` therefore does not pick them up; use the runner below.
 
 ```sh
-./work/tools/suites/run-coroutine-cost-probes.sh              # fast rows (a few seconds)
-./work/tools/suites/run-coroutine-cost-probes.sh --slow       # + DebugAllocator/Debug rows
-./work/tools/suites/run-coroutine-cost-probes.sh bench-resume chain-depth   # keyword filter
+./work/suites/run-coroutine-cost-probes.sh              # fast rows (a few seconds)
+./work/suites/run-coroutine-cost-probes.sh --slow       # + DebugAllocator/Debug rows
+./work/suites/run-coroutine-cost-probes.sh bench-resume chain-depth   # keyword filter
 ```
 
 The runner builds into `work/tmp/coroutine-cost/` and leaves the repository alone. The C++ rows

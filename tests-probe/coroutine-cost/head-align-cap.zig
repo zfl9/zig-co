@@ -1,7 +1,7 @@
 // [coroutine cost: alignment cap] A 64 KiB-aligned local forces the task allocation to
 // 64 KiB alignment; this probe prints the head, the alignment the head records, and the
 // requested bytes, which is the threshold the u16 alloc_align proposal would reject.
-// Run: ./work/tools/suites/run-coroutine-cost-probes.sh head-align-cap
+// Run: ./work/suites/run-coroutine-cost-probes.sh head-align-cap
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §10.3.
 const std = @import("std");
 

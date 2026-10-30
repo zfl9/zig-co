@@ -1,6 +1,6 @@
 // [coroutine cost: promotion] Scalar vs struct local used before the suspension: the scalar
 // stays on the stack, the field-accessed aggregate goes to the frame.
-// Run: ./work/tools/suites/run-coroutine-cost-probes.sh promotion-tier
+// Run: ./work/suites/run-coroutine-cost-probes.sh promotion-tier
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.5.
 const std = @import("std");
 pub const ZTaskContext = struct {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# check-cross-targets.sh -- cross-compile capability matrix for the fork's LLVM-only builds.
+# run-cross-targets.sh -- cross-compile capability matrix for the fork's LLVM-only builds.
 #
-# Builds and runs the small probes in work/tools/suites/cross-target-probes/ against every target the
+# Builds and runs the small probes in work/suites/cross-target-probes/ against every target the
 # fork claims to support. Linux (10 architectures x gnu/musl) executables are run under
 # qemu-static; WASI modules are run with Node's node:wasi; macOS and Windows are build-only
 # because this host has neither runtime.
@@ -14,7 +14,7 @@
 # BPF always uses ReleaseFast/ReleaseSmall, independent of --modes.
 #
 # Usage:
-#   ./work/tools/suites/run-cross-targets.sh [options]
+#   ./work/suites/run-cross-targets.sh [options]
 #
 # Options:
 #   --zig PATH              compiler under test (default: repo ./zig, or $ZIG_CO_ZIG)
@@ -48,8 +48,8 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=../lib/dir.sh
-source "$SCRIPT_DIR/../lib/dir.sh"
+# shellcheck source=../tools/lib/dir.sh
+source "$SCRIPT_DIR/../tools/lib/dir.sh"
 DEFAULT_ZIG="$(zig_co_zig)"
 PROBE_DIR="$SCRIPT_DIR/cross-target-probes"
 # Its own cache pair rather than the shared stage3 global: these compiles target six foreign
@@ -293,8 +293,8 @@ default_zig_real="$DEFAULT_ZIG"
 command -v realpath >/dev/null 2>&1 && default_zig_real="$(realpath -m "$DEFAULT_ZIG")"
 
 if [ "$ZIG" = "$default_zig_real" ] && [ "$ALLOW_STALE" != 1 ] && [ "${ZIG_CO_ALLOW_STALE:-0}" != 1 ]; then
-    # shellcheck source=source-stamp.sh
-    source "$SCRIPT_DIR/source-stamp.sh"
+    # shellcheck source=../tools/lib/source-stamp.sh
+    source "$SCRIPT_DIR/../tools/lib/source-stamp.sh"
     stamp_path="$(zig_co_source_stamp_path "$PROJ_ROOT")"
     recorded="$(cat "$stamp_path" 2>/dev/null || echo none)"
     current="$(zig_co_source_fingerprint "$PROJ_ROOT")"

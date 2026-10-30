@@ -1,14 +1,14 @@
 # work/tools
 
-Tools for the compiler work. The entry points live one level up (`work/*.sh`); this tree is what
-they call, grouped by what the reader needs to know before running something:
+Tools for the compiler work. The entries live one level up (`work/*.sh`, and `work/suites/` for the
+matrices the standard loop does not run); this tree is what they call, grouped by what the reader
+needs to know before running something:
 
 | directory | what it is |
 |---|---|
 | `gates/` | one file per gate `work/gates.sh` runs, plus the harness that proves each gate's red path |
 | `lib/` | shared code, sourced or imported by the other tools (never run directly) |
 | `source-ast/` | the Zig source-index bridge: four Zig sources, its client, its fixtures, its runner |
-| `suites/` | on-demand suites that are not part of the water line |
 | `census/` | read-only instruments: they measure and report, they never judge the tree |
 | *(root)* | tools run by hand, one file each: what they write is what tells them apart (see below) |
 
@@ -84,19 +84,6 @@ the stock compiler builds an index of spans and facts, and the client hands it b
 | `run.sh` | builds and runs the bridge, and its tests; refuses any Zig but the stock version its baseline names |
 | `testdata/` | the baseline input, the expected JSON, and a second input |
 
-## suites/
-
-On-demand suites. None is part of the water line: each needs something the ordinary loop does not
-(qemu and Node for cross targets, a quiet machine for cost probes, ~90 seconds and the whole
-generated corpus for the shape matrix).
-
-| tool | how to run | produces |
-|---|---|---|
-| `run-cross-targets.sh` | `[--quick] [--suite S] [--filter K]`; needs `qemu-*-static`, Node, `flock`, GNU `find`/`timeout`, `file` | the cross-compile capability matrix: Linux 10 architectures × gnu/musl × 4 modes under qemu, wasm32-wasi under Node, wasm32-freestanding, Windows 3 architectures, macOS aarch64/x86_64 (including the x86_64 GOT-load link pin), BPF `build-obj`; 132 cases (`--quick` 43), logs under `work/log/run-cross-*` |
-| `cross-target-probes/` | not run directly | the assertion-carrying `plain.zig` / `zprobe.zig` / `zprobe_bpf.zig` fixtures and the Node WASI runner that only the matrix above uses |
-| `run-coroutine-cost-probes.sh` | `[--slow] [keyword...]`; builds under `work/tmp/coroutine-cost/` | the per-task memory and per-resume numbers for `tests-probe/coroutine-cost/`, with their method and caveats |
-| `shape-matrix.py` | `gen` / `run` / `report` / `metrics` / `list`, behind `./work/run-shape.sh` | the shape matrix: 12 call-site shapes × 13 result types of legal programs, all of which must pass (`docs/conventions.md` §2) |
-
 ## census/
 
 Read-only instruments. Each answers one question about the tree or about a finished run, and
@@ -118,8 +105,8 @@ is also what a reader needs to know before running one: nothing at this level on
 |---|---|---|---|
 | `fetch-upstream-baseline.sh` | `.git-upstream`, outside the tree | `[--check] [-- <path>...]` | the baseline every divergence number is measured against: clones the pinned `0.15.2` tag when missing, repairs the two silent prerequisites (`core.bare`, missing index), and prints the diff totals |
 | `rename-identifiers.py` | source files | `--file F --map old=new[,old=new...] [--scope-lines START:END] [--allow-merge]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames with word boundaries and a round-trip proof per file (required by AGENTS.md) |
-| `gen-deep-shapes.py` | `tests-probe/` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes (`tests-probe/perf-deep-100-*`) |
-| `gen-suspend-point-shapes.py` | `tests-probe/` | `SUSPEND_POINTS` | the suspend-point-dense cost shape (`tests-probe/perf-suspend-point-dense-100.zig`) |
+| `gen-perf-deep-probes.py` | `tests-probe/` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes (`tests-probe/perf-deep-100-*`) |
+| `gen-perf-suspend-point-probes.py` | `tests-probe/` | `SUSPEND_POINTS` | the suspend-point-dense cost shape (`tests-probe/perf-suspend-point-dense-100.zig`) |
 
 The two generators produced corpora that are now checked in. They are kept because each generated
 file names the generator that produced it: the shape is re-derived from the tool instead of taken on
