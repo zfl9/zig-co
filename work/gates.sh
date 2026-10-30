@@ -145,11 +145,12 @@ mkdir -p "$LOG_ROOT"
 zig_co_run_dir gates "$LOG_ROOT"
 zig_co_run_prune gates "$LOG_ROOT"
 
-# Gates that spawn the compiler keep their caches under work/cache/gates/ (one local per gate, plus
-# the shared stage3 global they all use). Trimmed here, once, before any gate starts: dropping a
-# cache while a gate is compiling out of it would fail that gate for a reason that has nothing to do
-# with the tree. This is also why zig_co_cache trims per process and not per call.
-zig_co_trim_cache "$CACHE_ROOT/gates" "$(zig_co_cache_budget gates)"
+# Gates that spawn the compiler keep their caches under work/cache/ (one local per gate, the shared
+# stage3 global, and the pool's own inheritance floor). Every group is trimmed here, once, before any
+# gate starts, and the mark travels into every process the pool starts: dropping a cache while a gate
+# is compiling out of it would fail that gate for a reason that has nothing to do with the tree, and a
+# gate that trimmed lazily would do exactly that to a sibling that started earlier.
+zig_co_trim_all
 # Every gate inherits these two, so a gate that compiles without declaring a cache of its own (or a
 # tool it starts behind its back) still cannot reach ~/.cache/zig. A gate that needs its own local
 # directory overrides both with zig_co_use_cache; the inheritance is the floor, not the policy.

@@ -99,10 +99,13 @@ zig_co_cache_groups() {
 
 # Trim one cache directory to a budget. The low-level rule; prefer zig_co_cache, which knows the
 # budget of every group. Silent when the directory is absent or fits; says what it did when it
-# fires, because an unexplained 700 MB rebuild is worse than the rebuild.
+# fires, because an unexplained 700 MB rebuild is worse than the rebuild. A pool owner that already
+# trimmed the tree exports ZIG_CO_CACHE_TRIMMED, and every process below it leaves the tree alone:
+# a sibling that cleared a group would pull the directory out from under a compile that is using it.
 zig_co_trim_cache() {
     local dir="$1" budget_m="$2" used
     [ "${ZIG_CO_CACHE_KEEP:-}" = "1" ] && return 0
+    [ "${ZIG_CO_CACHE_TRIMMED:-}" = "1" ] && return 0
     [ -d "$dir" ] || return 0
     used=$(du -sm "$dir" 2>/dev/null | cut -f1)
     if [ "${used:-0}" -gt "$budget_m" ]; then
@@ -110,6 +113,21 @@ zig_co_trim_cache() {
         rm -rf "$dir"
         mkdir -p "$dir"
     fi
+}
+
+# zig_co_trim_all
+#
+# Trim every group to its budget, once, and mark the tree as trimmed for every process this one
+# starts. The caller is an entry point that runs a pool of processes sharing the cache tree
+# (gates.sh): trimmed lazily, each member would clear the group at its own moment, which is after
+# its siblings have started compiling out of it.
+zig_co_trim_all() {
+    local group
+    for group in $(zig_co_cache_groups); do
+        zig_co_trim_cache "$CACHE_ROOT/$group" "$(zig_co_cache_budget "$group")" || return 1
+    done
+    ZIG_CO_CACHE_TRIMMED=1
+    export ZIG_CO_CACHE_TRIMMED
 }
 
 # zig_co_cache <key>
