@@ -305,10 +305,25 @@ if [ "$BUILD_MODE" = "full" ]; then
     # a CMake cache entry - simply omitting it would leave a stale value from an earlier
     # configure in stage3.args. The version metadata is passed explicitly for the same reason;
     # cmake forwards it to the stage3 target only, never to zig2.
-    echo "=== [$(date '+%F %T')] cmake configure (Release zig2 + Debug stage3, shared LLVM) ==="
+    #
+    # LLVM discovery has two paths and they disagree about what an install ships: the default
+    # find_package(llvm) resolves one archive per component (libLLVMCore.a, libLLVMX86CodeGen.a,
+    # ...) and fails with NOTFOUND where the package ships only the shared dylib, while
+    # llvm-config (cmake/Findllvm.cmake) reports whichever form exists. ZIG_SHARED_LLVM steers
+    # only the latter, so a shared-only install gets llvm-config explicitly; a static-only one
+    # keeps find_package, because llvm-config --link-shared would have nothing to name. Probed
+    # rather than written down, for the same reason as LLVM_PREFIX above.
+    LLVM_DISCOVERY_ARGS=""
+    LLVM_DISCOVERY_DESC="find_package (per-component archives)"
+    if [ ! -f "$LLVM_PREFIX/lib/libLLVMCore.a" ]; then
+        LLVM_DISCOVERY_ARGS="-DZIG_USE_LLVM_CONFIG=on"
+        LLVM_DISCOVERY_DESC="llvm-config (shared dylib)"
+    fi
+    echo "=== [$(date '+%F %T')] cmake configure (Release zig2 + Debug stage3, shared LLVM, ${LLVM_DISCOVERY_DESC}) ==="
     cmake -B build -DCMAKE_PREFIX_PATH="$LLVM_PREFIX" -DCMAKE_BUILD_TYPE=Release \
         -DZIG_STAGE3_OPTIMIZE=Debug ${CMAKE_TARGET_ARGS} \
-        -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="${ZIG_CO_EXTRA_BUILD_ARGS:-}" \
+        -DZIG_SHARED_LLVM=on ${LLVM_DISCOVERY_ARGS} \
+        -DZIG_EXTRA_BUILD_ARGS="${ZIG_CO_EXTRA_BUILD_ARGS:-}" \
         -DZIG_STAGE3_VERSION_METADATA="$SOURCE_FP"
 
     # The stage3 target runs unconditionally, so nothing forces a rebuild by deleting the
