@@ -776,7 +776,7 @@ stage3 的消费者共享一个 global（编译的确实是同一批产物），
 manifest 以版本串为键）；local 按消费者分离，因为清理事件不同且每次都是整删。预算 = 该组一次冷构建实测 ×2，
 当前值见 `conventions.md` §1.1。
 
-**两条并发约束（都是实测踩出来的，括号里是违反时的读数）**：
+**三条并发约束（都是实测踩出来的，括号里是违反时的读数）**：
 
 1. **注入式编译器的 ZIR 不能与 stage3 共用 global cache。** `ZIG_CO_ZVERIFY_MUTATE` 改的是每个 zfn body 的
    发射结果，而模块 ZIR 的 cache key 只哈希源文件与 flag，不含该环境变量。共用 global 时，注入式编译把打了
@@ -789,6 +789,12 @@ manifest 以版本串为键）；local 按消费者分离，因为清理事件�
    `build-config` 与 `cache-isolation` 各 38s，因为要重编 build runner）。`gates.sh` 因此用
    `zig_co_trim_all` 把整棵树裁一遍并 export `ZIG_CO_CACHE_TRIMMED`，子进程（含嵌套跑的引擎与门）看到标记
    就不再裁。"只在开工前整删"于是是**整个运行**的性质，不是单个进程的性质。
+3. **嵌套跑的引擎不得做 cache 维护。** `run.sh` 在编译器指纹换代时整组清空 `work/cache/global`
+   （戳是二进制的 sha256，`build.sh --full` 每次都会让它变），而门的 pin 会在 gates 池里再起一次引擎
+   （`lib/pins.py` 跑 `run-tests.sh`）：清空正好落在兄弟门链接 `compiler_rt` 的瞬间，`c-opt` 与
+   `cache-isolation` 以"cannot open …/libcompiler_rt.a"假红，且**只在 `--full` 之后的那一次**复现。
+   判据是 `ZIG_CO_CACHE_KEEP=1`：嵌套运行既不清空也不更新戳，留给下一个真正拥有 cache 的顶层运行
+   （`pins.py` 与 `cache-isolation` 的内层 gates 都带这个变量）。
 
 **指针只落在它那次运行所在的根里。** `run-<suite>` 软链由 `zig_co_run_dir` 在运行目录旁边创建，
 私有根（`ZIG_CO_RUN_ROOT`，门与 `pins.py` 用它把嵌套运行挪出共享日志）得到自己的指针，

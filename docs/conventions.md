@@ -354,7 +354,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `ZIG_CO_CACHE_KEEP` | 未设 | `=1` 本次运行不裁剪任何 cache（逃生口） |
+| `ZIG_CO_CACHE_KEEP` | 未设 | `=1` 本次运行不裁剪任何 cache，也不做编译器换代时的整组清空（逃生口；嵌套跑的引擎必须设它） |
 | `ZIG_CO_CACHE_TRIMMED` | 未设 | **内部**：池的所有者已裁完整棵树，子进程不再裁 |
 | `ZIG_CO_GLOBAL_CACHE_MB` | `768` | `work/cache/global` |
 | `ZIG_CO_BUILD_CACHE_MB` | `768` | `work/cache/build` |

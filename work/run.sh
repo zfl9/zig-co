@@ -145,12 +145,20 @@ mkdir -p "$(dirname "$STAMP_FILE")"
 Z_STAMP="${Z}-$(sha256sum "$Z" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
 old_stamp=$(cat "$STAMP_FILE" 2>/dev/null || echo none)
 if [ "$old_stamp" != "$Z_STAMP" ]; then
-    echo "=== cache isolation: compiler changed, clearing test caches ==="
-    rm -rf "$TEST_CACHE" "$TEST_GCACHE"
+    # Clearing is cache maintenance, and only a run that owns the cache may do it. A nested run (a
+    # gate's pins, an isolated probe) shares this cache with the processes that started it: clearing
+    # here deletes entries a sibling is compiling out of -- after `build.sh --full` the next gate run
+    # lost compiler_rt mid-link and two gates went red for a cache that was never corrupt. The stamp
+    # stays stale too, so the next top-level run still performs the clear it is owed.
+    if [ "${ZIG_CO_CACHE_KEEP:-}" = "1" ]; then
+        echo "=== cache isolation: compiler changed, but this run does not own the cache (ZIG_CO_CACHE_KEEP=1); deferring the clear ==="
+    else
+        echo "=== cache isolation: compiler changed, clearing test caches ==="
+        rm -rf "$TEST_CACHE" "$TEST_GCACHE"
+        printf '%s' "$Z_STAMP" > "$STAMP_FILE"
+    fi
 fi
 mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
-
-printf '%s' "$Z_STAMP" > "$STAMP_FILE"
 # ZIG_CO_ZFLAGS: passthrough extra zig compile flags (e.g. --verbose-llvm-ir).
 # Note: --verbose-air/--debug-log need enable_debug_extensions, silently no output
 # on stage3 (dev=llvm_only slimmed) - AIR forensics go through

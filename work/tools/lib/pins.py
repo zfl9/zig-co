@@ -70,6 +70,10 @@ def run_pins(
     env.update(
         ZIG_CO_RUN_ROOT=str(root),
         ZIG_CO_ZFLAGS=f"{inherited} {extra_flags}".strip(),
+        # The pins run inside a gate, which runs inside the gates pool: this run shares the caches
+        # with the siblings that started it, so it must not clear or trim them (run.sh's compiler
+        # stamp would otherwise wipe the global cache mid-pool right after every full rebuild).
+        ZIG_CO_CACHE_KEEP="1",
     )
     run = subprocess.run(
         [str(REPO_ROOT / "work/run-tests.sh"), f"-j{JOBS}", *cases],
