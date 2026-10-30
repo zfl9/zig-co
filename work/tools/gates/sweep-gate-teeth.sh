@@ -166,15 +166,6 @@ expect_red docref 'doc reference in source' python3 "$TOOLS/check-source-doc-ref
 # 10. spec refs: a spec number planted in the real corpus, then reverted.
 spec_case="$PROJ_ROOT/tests/zz-teeth-spec-ref.zig"
 printf '// spec 5.2\npub fn main() void {}\n' >"$spec_case"
-# 12. work tree hygiene: a loose file where only run directories belong (the gate reads all three
-# trees, so the planted violation goes into a scratch work/ and not the real one).
-prepare hyg
-mkdir -p "$T/hyg/log" "$T/hyg/tmp" "$T/hyg/cache" "$T/hyg/log/run-tests-0101-000000"
-echo "PASS x" >"$T/hyg/log/run-tests-0101-000000/matrix.log"
-: >"$T/hyg/log/stray.txt"
-expect_red hyg 'loose file' bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg"
-expect_red specref 'new spec reference' python3 "$TOOLS/check-spec-refs.py"
-rm -f "$spec_case"
 
 # 11. zon keywords: a negative fixture replaced by the positive one, then reverted.
 fx="$SCRIPT_DIR/testdata/zon-z-call.zon"
@@ -184,7 +175,43 @@ cp "$SCRIPT_DIR/testdata/zon-plain.zon" "$fx"
 expect_red zon 'FAIL' bash "$TOOLS/check-zon-z-keywords.sh"
 cp "$T/zon-z-call.zon.orig" "$fx"
 
-# 12. reject annotations: a real case log with its error line removed.
+# 12-15. work tree hygiene: one planted violation per shape the contract names, in scratch work/
+# trees rather than the real one. All three trees are covered because each rots in its own way and a
+# check that only reads one of them would pass while the others grow.
+#
+# 12. a loose file at the top of the log tree, where only run directories belong.
+prepare hyg
+mkdir -p "$T/hyg/log" "$T/hyg/tmp" "$T/hyg/cache" "$T/hyg/log/run-tests-0101-000000"
+echo "PASS x" >"$T/hyg/log/run-tests-0101-000000/matrix.log"
+: >"$T/hyg/log/stray.txt"
+expect_red hyg 'loose file' bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg"
+expect_red specref 'new spec reference' python3 "$TOOLS/check-spec-refs.py"
+rm -f "$spec_case"
+
+# 13. a well-formed run directory for a suite no entry point runs any more: what a rename leaves
+# behind when the old directories are not removed.
+prepare hyg-suite
+mkdir -p "$T/hyg-suite/log/run-retired-0101-000000" "$T/hyg-suite/tmp" "$T/hyg-suite/cache"
+echo "PASS x" >"$T/hyg-suite/log/run-retired-0101-000000/matrix.log"
+expect_red hyg-suite 'no entry point runs a suite named' \
+    bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-suite"
+
+# 14. a file at the top of the temp tree, where no tool owns it and nothing would ever prune it.
+prepare hyg-tmp
+mkdir -p "$T/hyg-tmp/log" "$T/hyg-tmp/tmp" "$T/hyg-tmp/cache"
+: >"$T/hyg-tmp/tmp/leftover.txt"
+expect_red hyg-tmp 'work/tmp/leftover.txt: a loose file' \
+    bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-tmp"
+
+# 15. a cache group past the budget its own trimmer reads. The budget is the table's knob, so the
+# fixture stays two megabytes instead of naming a group with a small budget.
+prepare hyg-cache
+mkdir -p "$T/hyg-cache/log" "$T/hyg-cache/tmp" "$T/hyg-cache/cache/tests"
+head -c 2097152 /dev/zero >"$T/hyg-cache/cache/tests/blob"
+expect_red hyg-cache 'over its .* budget' env ZIG_CO_TESTS_CACHE_MB=1 \
+    bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-cache"
+
+# 16. reject annotations: a real case log with its error line removed.
 prepare annot
 log=$(ls "$PROJ_ROOT/work/log/run-reject/t_"*.log 2>/dev/null | head -1 || true)
 if [ -z "$log" ]; then
@@ -203,7 +230,7 @@ PY
 expect_red annot 'FAIL' bash "$TOOLS/check-reject-annotations.sh" "$T/annot"
 fi
 
-# 13. duplicate diagnostics: a real case log with its error line printed twice.
+# 17. duplicate diagnostics: a real case log with its error line printed twice.
 prepare dup
 log=$(ls "$PROJ_ROOT/work/log/run-reject/t_"*.log 2>/dev/null | head -1 || true)
 if [ -z "$log" ]; then
