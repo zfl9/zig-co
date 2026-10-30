@@ -14,7 +14,8 @@
 # Reuses the stage3 compiler that ./work/build.sh produced; it does not build one.
 set -euo pipefail
 
-PROJ_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tools/lib/dir.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tools/lib/dir.sh"
 ZIG_SRC="$PROJ_ROOT"
 ZIG="$ZIG_SRC/build/stage3/bin/zig"
 FILTER="${1:-}"
@@ -24,36 +25,27 @@ if [ ! -x "$ZIG" ]; then
     exit 2
 fi
 
-# The test build pulls the whole compiler module, so keep its (large) cache out of the source tree.
-# work/log is gitignored, which is also why the numbers a run prints have to be recorded in docs.
-# A run owns one log directory like every other entry point (tools/lib/log-run.sh), so the
-# newest-run symlink and the keep-newest rule cover this script too: a loose file written straight
-# into work/log has no owner that would ever remove it.
-# The cache stays separate from the build and case caches (different invalidation events, and
-# every clear is wholesale), so it gets its own budget: 5G, because the measured steady state is
-# ~3.7G and anything at or under 4G would wipe the whole-compiler test build on nearly every run.
-CACHE_DIR="$PROJ_ROOT/work/cache/unit"
-mkdir -p "$CACHE_DIR"
-
-LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
-PID_FILE="$LOG_DIR/run-unit.pid"
-# shellcheck source=tools/lib/log-run.sh
-source "$PROJ_ROOT/work/tools/lib/log-run.sh"
-if [ -s "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null; then
-    echo "ERROR: a unit run is already going (pid $(cat "$PID_FILE")); wait for it." >&2
-    exit 2
-fi
-zig_co_run_dir unit "$LOG_DIR"
+# A run owns one log directory like every other entry point (tools/lib/dir.sh), so the newest-run
+# symlink and the keep-newest rule cover this script too: a loose file written straight into work/log
+# has no owner that would ever remove it.
+#
+# Both caches are exported, not passed as flags: `zig build` resolves them once and hands the result
+# to the build runner, so a flag would cover the runner's own step and miss whatever the test build
+# starts. The global half is the shared stage3 one -- it holds compiler_rt and the C headers, the
+# same artifacts the corpus compiles -- while the local half is this consumer's own, because it is
+# 400MB of the compiler module's incremental state and every clear is wholesale.
+zig_co_use_cache unit/local
+mkdir -p "$LOG_ROOT"
+PID_FILE="$LOG_ROOT/run-unit.pid"
+zig_co_lock "$PID_FILE" unit run
+zig_co_run_dir unit "$LOG_ROOT"
 LOG_FILE="$RUN_DIR/unit.log"
-echo $$ > "$PID_FILE"
 trap 'rm -f "$PID_FILE"' EXIT
-zig_co_run_prune unit "$LOG_DIR"
+zig_co_run_prune unit "$LOG_ROOT"
 
-# shellcheck source=tools/lib/cache.sh
-source "$PROJ_ROOT/work/tools/lib/cache.sh"
-zig_co_trim_cache "$CACHE_DIR" "${ZIG_CO_UNIT_CACHE_BUDGET_M:-5120}"
-
-args=(build test-unit --summary all --cache-dir "$CACHE_DIR")
+# test-unit takes no cross-compilation flags here: the target is the host, so the paths are the ones
+# the build system already knows.
+args=(build test-unit --summary all)
 if [ -n "$FILTER" ]; then
     args+=("-Dtest-filter=$FILTER")
 fi

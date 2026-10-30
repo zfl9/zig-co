@@ -17,14 +17,19 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-ZIG="${ZIG_CO_Z:-$ROOT/zig}"
-SRC="$ROOT/tests-probe/coroutine-cost"
-OUT="$ROOT/work/tmp/coroutine-cost"
-CACHE="$OUT/cache"
-GCACHE="$OUT/gcache"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
+ZIG="$(zig_co_zig)"
+SRC="$PROJ_ROOT/tests-probe/coroutine-cost"
+# Scratch only: the binaries are thrown away with the run. The caches are the shared ones -- every
+# probe is a native-target compile of the same runtime the corpus uses, so there is nothing to isolate
+# -- and putting them here would have made work/tmp hold a cache that nothing trims.
+OUT="$(zig_co_scratch_dir coroutine-cost)"
+zig_co_use_cache probes/local
+CACHE="$ZIG_LOCAL_CACHE_DIR"
+GCACHE="$ZIG_GLOBAL_CACHE_DIR"
 BIN="$OUT/bin"
-RUN_T="${ZIG_CO_RUN_T:-300}"
+RUN_T="${ZIG_CO_RUN_TIMEOUT:-300}"
 
 if [ ! -x "$ZIG" ]; then
     echo "ERROR: compiler not found at $ZIG (build it with ./work/build.sh)" >&2
@@ -44,7 +49,7 @@ for arg in "$@"; do
     esac
 done
 
-mkdir -p "$BIN" "$CACHE" "$GCACHE"
+mkdir -p "$BIN"
 
 ran=0
 failed=0
@@ -68,8 +73,7 @@ run_probe() {
     [ "$need_libc" = "yes" ] && extra=(-lc)
 
     echo "== $name ($opt)${*:+ $*}"
-    if ! "$ZIG" build-exe "$SRC/$name.zig" -O"$opt" "${extra[@]}" \
-        --cache-dir "$CACHE" --global-cache-dir "$GCACHE" -femit-bin="$bin"; then
+    if ! "$ZIG" build-exe "$SRC/$name.zig" -O"$opt" "${extra[@]}" -femit-bin="$bin"; then
         echo "BUILD FAILED: $name" >&2
         failed=$((failed + 1))
         return

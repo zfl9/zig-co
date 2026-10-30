@@ -19,9 +19,10 @@
 #   ./work/tools/gates/check-ir-verifier.sh --file PATH   (the gate's own negative control)
 set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
 
-SOURCE="$ROOT_DIR/src/zig_llvm.cpp"
+SOURCE="$PROJ_ROOT/src/zig_llvm.cpp"
 if [ "${1:-}" = "--file" ]; then
     SOURCE="${2:-}"
     if [ -z "$SOURCE" ]; then
@@ -33,7 +34,7 @@ elif [ -n "${1:-}" ]; then
     exit 2
 fi
 if [ ! -s "$SOURCE" ]; then
-    echo "ir verifier: FAIL -- no source at ${SOURCE#"$ROOT_DIR"/}" >&2
+    echo "ir verifier: FAIL -- no source at ${SOURCE#"$PROJ_ROOT"/}" >&2
     exit 2
 fi
 
@@ -85,11 +86,11 @@ fail() { echo "ir verifier: FAIL -- $1" >&2; exit 1; }
 # Floor: the scan found nothing at all, which means the file this gate keys on moved or was
 # renamed. Silence must not read as success.
 [ "$defs" -eq 0 ] && [ "$sites" -eq 0 ] && \
-    fail "no 'assertions_on' and no 'VerifierPass()' in ${SOURCE#"$ROOT_DIR"/}: the gate keys on both names"
+    fail "no 'assertions_on' and no 'VerifierPass()' in ${SOURCE#"$PROJ_ROOT"/}: the gate keys on both names"
 [ "$flipped" -ne 0 ] && \
     fail "the flag is set to false somewhere: both verifier sites then compile into nothing, silently"
 [ "$defs" -ne 1 ] && \
-    fail "expected one 'static const bool assertions_on = true;' definition, found ${defs}: the flag was renamed or duplicated (${SOURCE#"$ROOT_DIR"/})"
+    fail "expected one 'static const bool assertions_on = true;' definition, found ${defs}: the flag was renamed or duplicated (${SOURCE#"$PROJ_ROOT"/})"
 [ -n "$bad_depth" ] && \
     fail "inside a preprocessor conditional: ${bad_depth}(a release build drops whatever it wraps)"
 [ "$sites" -lt 2 ] && \
@@ -99,7 +100,7 @@ fail() { echo "ir verifier: FAIL -- $1" >&2; exit 1; }
 [ -n "$sites_ungated" ] && \
     fail "site(s) ${sites_ungated}are not gated by 'if (assertions_on)' on the preceding line"
 if [ "$depth_left" -ne 0 ]; then
-    fail "${depth_left} unterminated preprocessor conditional(s) in ${SOURCE#"$ROOT_DIR"/}: the depth scan cannot be trusted"
+    fail "${depth_left} unterminated preprocessor conditional(s) in ${SOURCE#"$PROJ_ROOT"/}: the depth scan cannot be trusted"
 fi
 
 echo "ir verifier: OK  flag=unconditional verifier_sites=${sites}"

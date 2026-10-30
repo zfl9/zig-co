@@ -39,14 +39,15 @@
 # when any gap is not allowlisted.
 set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
 # This helper lives under work/tools/gates/, three levels below the repository root.
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 GUARD_SOURCES=(
-    "$ROOT_DIR/lib/std/zig/AstGen.zig"
-    "$ROOT_DIR/src/Sema.zig"
+    "$PROJ_ROOT/lib/std/zig/AstGen.zig"
+    "$PROJ_ROOT/src/Sema.zig"
 )
-CASE_DIR="$ROOT_DIR/tests-reject"
-POSITIVE_DIR="$ROOT_DIR/tests"
+CASE_DIR="$PROJ_ROOT/tests-reject"
+POSITIVE_DIR="$PROJ_ROOT/tests"
 ALLOWLIST="$SCRIPT_DIR/guard-coverage-allowlist.txt"
 
 VERBOSE=no
@@ -152,10 +153,10 @@ verify_allowlist_pins() {
             pin_count=$((pin_count + 1))
             literal=$(sed -E 's/^.*has\("([^"]+)"\).*$/\1/' <<< "$path")
             path=$(sed -E 's/^pin: source:([^ ]+) has.*$/\1/' <<< "$path")
-            if [ ! -f "$ROOT_DIR/$path" ]; then
+            if [ ! -f "$PROJ_ROOT/$path" ]; then
                 echo "allowlist pin: FAIL -- ${path} does not exist (entry: ${message})" >&2
                 pin_failures=$((pin_failures + 1))
-            elif ! grep -qF -- "$literal" "$ROOT_DIR/$path"; then
+            elif ! grep -qF -- "$literal" "$PROJ_ROOT/$path"; then
                 echo "allowlist pin: FAIL -- ${path} no longer contains '${literal}' (entry: ${message})" >&2
                 pin_failures=$((pin_failures + 1))
             fi
@@ -185,7 +186,7 @@ covered=0
 gaps=0
 silenced=0
 if [ "$VERBOSE" = yes ]; then
-    echo "=== guard coverage (cases: $CASE_DIR, allowlist: ${ALLOWLIST#"$ROOT_DIR"/}) ==="
+    echo "=== guard coverage (cases: $CASE_DIR, allowlist: ${ALLOWLIST#"$PROJ_ROOT"/}) ==="
 fi
 while IFS=$'\t' read -r site msg; do
     guards=$((guards + 1))
@@ -215,19 +216,19 @@ while IFS=$'\t' read -r site msg; do
     if [ "$hit" = yes ]; then
         covered=$((covered + 1))
         if [ "$VERBOSE" = yes ]; then
-            printf 'COVERED   %s  (%s)\n' "$msg" "${site#"$ROOT_DIR"/}"
+            printf 'COVERED   %s  (%s)\n' "$msg" "${site#"$PROJ_ROOT"/}"
         fi
         continue
     fi
     if allowlisted "$msg"; then
         silenced=$((silenced + 1))
         if [ "$VERBOSE" = yes ]; then
-            printf 'ALLOWED   %s  (%s)\n' "$msg" "${site#"$ROOT_DIR"/}"
+            printf 'ALLOWED   %s  (%s)\n' "$msg" "${site#"$PROJ_ROOT"/}"
         fi
         continue
     fi
     gaps=$((gaps + 1))
-    printf 'GAP       %s  (%s)\n' "$msg" "${site#"$ROOT_DIR"/}"
+    printf 'GAP       %s  (%s)\n' "$msg" "${site#"$PROJ_ROOT"/}"
 done < <(guard_inventory)
 
 # An empty inventory would report a clean sweep of nothing, which is what a renamed failing helper

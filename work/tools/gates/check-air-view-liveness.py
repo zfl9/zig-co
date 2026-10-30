@@ -21,6 +21,11 @@ Exit status is 0 when nothing is reported, 1 otherwise, 2 on a usage error.
 
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 CAPTURE = re.compile(r"^\s*(?:const|var)\s+(\w+)\s*=\s*airViewOf\([^()]*\)\s*;\s*$")
 FUNC_START = re.compile(r"^(?:pub\s+)?fn\s+(\w+)\s*\(")
@@ -28,7 +33,7 @@ APPEND = re.compile(r"\b(?:writer|sema)\s*\.\s*(append|add|intern|write)\w*\s*\(
 
 
 def main(argv: list[str]) -> int:
-    path = argv[1] if len(argv) > 1 else "src/z_lowering.zig"
+    path = argv[1] if len(argv) > 1 else str(REPO_ROOT / "src/z_lowering.zig")
     if len(argv) > 2:
         print(f"usage: {argv[0]} [path-to-z_lowering.zig]", file=sys.stderr)
         return 2

@@ -33,39 +33,22 @@ Usage:
     python3 work/tools/gates/check-dispatch-shape.py
 """
 
-import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
+from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+
 CASES = ("zcall-chain-result",)
 RUN_ROOT = "work/log/gate-dispatch-shape"
-IR_PATH = "work/tmp/gate-dispatch-shape.ll"
+# The IR belongs to the evidence of a run, so it lives in this gate's private root under work/log, at a
+# fixed name: the engine takes the path as a compiler flag before the run directory exists, and a
+# stamped name there would leave one 13MB file per run behind with nothing that prunes it.
+IR_PATH = LOG_ROOT / "gate-dispatch-shape" / "ir.ll"
 ZFN = re.compile(r"^define [^\n]*@(%s\.[A-Za-z_0-9]+)\(" % re.escape(CASES[0]), re.M)
-
-
-def run_pins() -> Path:
-    Path(RUN_ROOT).mkdir(parents=True, exist_ok=True)
-    flags = os.environ.get("ZIG_CO_ZFLAGS", "")
-    env = dict(
-        os.environ,
-        ZIG_CO_ZFLAGS=f"{flags} --verbose-llvm-ir={IR_PATH}".strip(),
-        ZIG_CO_RUN_ROOT=RUN_ROOT,
-    )
-    run = subprocess.run(
-    # A small slot count on purpose: these gates run a handful of pins, and the gate runner
-    # already runs several gates at once. Asking for the engine default (16) here would put every
-    # pin of every concurrent gate in flight and oversubscribe the box -- under that load a compile
-    # can be killed and its verdict is lost, which reads as a pin failure that is not one.
-        ["./work/run-tests.sh", "-j3", *CASES], env=env, capture_output=True, text=True, errors="replace"
-    )
-    if run.returncode != 0:
-        sys.exit(f"the pin did not pass (rc={run.returncode}):\n{run.stdout[-2000:]}")
-    dirs = sorted(Path(RUN_ROOT).glob("run-tests-*"))
-    if not dirs:
-        sys.exit(f"no run directory under {RUN_ROOT} (did the matrix run skip the pin?)")
-    return dirs[-1]
 
 
 def zfn_bodies(ir: str) -> dict[str, str]:
@@ -79,8 +62,12 @@ def zfn_bodies(ir: str) -> dict[str, str]:
 
 
 def main() -> int:
-    run_pins()
-    path = Path(IR_PATH)
+    # The IR is written by a flag the engine passes through, so the run has to succeed before the
+    # file exists at all.
+    IR_PATH.parent.mkdir(parents=True, exist_ok=True)
+    pins = run_pins(CASES, RUN_ROOT, extra_flags=f"--verbose-llvm-ir={IR_PATH}")
+    pins.require_pass()
+    path = IR_PATH
     if not path.is_file():
         sys.exit(f"the IR was not written to {IR_PATH}: is --verbose-llvm-ir still honored?")
     bodies = zfn_bodies(path.read_text(errors="replace"))

@@ -41,7 +41,7 @@ esac
 unset _v _missing
 
 ARGS=()
-JOBS="${ZIG_CO_JOBS:-16}"
+JOBS="${ZIG_CO_RUN_JOBS:-16}"
 for a in "$@"; do
     case "$a" in
         -j[0-9]*) JOBS="${a#-j}" ;;
@@ -59,8 +59,10 @@ match_name() {
     done
     return 1
 }
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
+# Directory contract, cache budgets and the environment that points the compiler at them: one
+# implementation in tools/lib/dir.sh (docs/conventions.md section 1).
+# shellcheck source=tools/lib/dir.sh
+source "$(cd "$(dirname "$0")" && pwd)/tools/lib/dir.sh"
 
 DIR="$ZIG_CO_SUITE_DIR"
 SHORT="${DIR#tests-}"   # tests -> tests, tests-reject -> reject, tests-probe -> probe
@@ -70,11 +72,11 @@ fi
 
 # -- Self-contained logging (work/log/ rules): callers never redirect manually --
 # The layout itself -- one directory per run, the newest-first symlink, the keep-newest-N prune --
-# lives in tools/lib/log-run.sh so every entry point (this engine, run-unit.sh, the cross-target
-# matrix) keeps the same one. This file only adds the lock and the pid file that background polling
+# lives in tools/lib/dir.sh so every entry point (this engine, run-unit.sh, the cross-target matrix,
+# the gate runner) keeps the same one. This file only adds the lock and the pid file that background polling
 # reads: while kill -0 $(cat work/log/run-<short>.pid); do sleep 15; done
-LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
-RUN_ROOT="${ZIG_CO_RUN_ROOT:-$LOG_DIR}"   # where this run's directory lands (gates redirect it)
+mkdir -p "$LOG_ROOT"
+RUN_ROOT="${ZIG_CO_RUN_ROOT:-$LOG_ROOT}"   # where this run's directory lands (gates redirect it)
 mkdir -p "$RUN_ROOT"
 # The lock lives in the run root, not the log dir: a gate runs this engine under a private
 # ZIG_CO_RUN_ROOT, and four gates running at once would otherwise collide on one filename and
@@ -82,24 +84,13 @@ mkdir -p "$RUN_ROOT"
 # directories", which is exactly what a per-root lock expresses. With the default root the path is
 # still work/log/run-<suite>.pid, which is what background polling reads.
 PID_FILE="$RUN_ROOT/run-${SHORT}.pid"
-# shellcheck source=tools/lib/log-run.sh
-source "$SCRIPT_DIR/tools/lib/log-run.sh"
 
-# One matrix per suite at a time. Two would race in several ways: the newest-N prune would
-# delete a directory the other run is still writing (its per-case files, then its verdict
-# collection, disappear), and both would rewrite the same symlink. Refuse
-# rather than proceed, so the failure is loud and costs nothing. A pid file left behind by a
-# hard kill still names a dead process, so it is simply replaced.
-if [ -s "$PID_FILE" ]; then
-    holder=$(cat "$PID_FILE" 2>/dev/null)
-    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
-        echo "ERROR: a $SHORT matrix is already running (pid $holder)." >&2
-        echo "  wait for it to finish, or remove $PID_FILE if that is a leftover." >&2
-        exit 2
-    fi
-fi
+# One matrix per suite at a time. Two would race in several ways: the newest-N prune would delete a
+# directory the other run is still writing (its per-case files, then its verdict collection,
+# disappear), and both would rewrite the same symlink.
+zig_co_lock "$PID_FILE" "$SHORT matrix"
 
-zig_co_run_dir "$SHORT" "$LOG_DIR"
+zig_co_run_dir "$SHORT" "$LOG_ROOT"
 LOG_FILE="$RUN_DIR/matrix.log"
 echo $$ > "$PID_FILE"
 exec > >(tee "$LOG_FILE") 2>&1
@@ -107,7 +98,7 @@ trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
 Z_BASE="$PROJ_ROOT/build/stage3/bin/zig"
 # shellcheck source=tools/lib/source-stamp.sh
-source "$SCRIPT_DIR/tools/lib/source-stamp.sh"
+source "$PROJ_ROOT/work/tools/lib/source-stamp.sh"
 SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT")"
 
 # Staleness check: the compiler must have been built from the sources as they are now, or
@@ -115,7 +106,7 @@ SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT")"
 # fresh one. Timestamps cannot answer this question, because git pull and branch checkouts
 # rewrite file times without changing content.
 # ZIG_CO_ALLOW_STALE=1 admits an unbuilt tree explicitly.
-if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BASE" ]; then
+if [ -z "${ZIG_CO_ZIG:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BASE" ]; then
     recorded=$(cat "$SOURCE_STAMP" 2>/dev/null || echo none)
     current=$(zig_co_source_fingerprint "$PROJ_ROOT")
     if [ "$recorded" != "$current" ]; then
@@ -124,25 +115,23 @@ if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BA
         exit 2
     fi
 fi
-Z="${ZIG_CO_Z:-$Z_BASE}"
+Z="${ZIG_CO_ZIG:-$Z_BASE}"
 
 # ===== Test cache isolation =====
-# Local+global caches always use project-private dirs, never default ~/.cache/zig:
-# this fork and stock zig both report "0.15.2", cache manifests key on the version
-# string -> entries collide; entries reused across binaries surface as false compile
-# errors, easily misjudged as code bugs.
-# Version-stamp guard: caches auto-clear after compiler rebuilds. The stamp is the binary's
-# sha256, so a rebuild with identical content still hits, and any content change clears even
-# when the mtime did not (git operations, clock skew).
-# The caches live under work/cache/ rather than at the tree root: .zig-cache/ is the
-# compiler's own build cache, and this guard deletes both directories whenever the binary
-# changes, which would throw away the incremental build cache that build.sh depends on.
-TEST_CACHE="$PROJ_ROOT/work/cache/local"
-TEST_GCACHE="$PROJ_ROOT/work/cache/global"
-# The stamp lives outside both caches. Trimming the global cache drops the whole directory,
-# so a stamp stored inside it would vanish and look like a compiler change on the next run,
-# throwing away the local cache for nothing. work/log is already ignored and never pruned.
-STAMP_FILE="$PROJ_ROOT/work/log/.test-cache-stamp"
+# The caches are project-private (lib/dir.sh), never the default ~/.cache/zig: this fork and stock
+# zig both report "0.15.2", cache manifests key on the version string, and entries reused across
+# binaries surface as false compile errors, easily misjudged as code bugs.
+# Version-stamp guard: the caches auto-clear after a compiler rebuild. The stamp is the binary's
+# sha256, so a rebuild with identical content still hits, and any content change clears even when
+# the mtime did not (git operations, clock skew). It clears the shared stage3 global too, because
+# entries built by the old binary are exactly what the stamp says is stale.
+zig_co_use_cache tests/local
+TEST_CACHE="$ZIG_LOCAL_CACHE_DIR"
+TEST_GCACHE="$ZIG_GLOBAL_CACHE_DIR"
+# The stamp lives outside both caches. Trimming the global cache drops the whole directory, so a
+# stamp stored inside it would vanish and look like a compiler change on the next run, throwing away
+# the local cache for nothing. work/log is already ignored and never pruned.
+STAMP_FILE="$LOG_ROOT/.test-cache-stamp"
 mkdir -p "$(dirname "$STAMP_FILE")"
 Z_STAMP="${Z}-$(sha256sum "$Z" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
 old_stamp=$(cat "$STAMP_FILE" 2>/dev/null || echo none)
@@ -152,16 +141,6 @@ if [ "$old_stamp" != "$Z_STAMP" ]; then
 fi
 mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
 
-# Drop a cache directory wholesale once it exceeds its budget. Never prune individual
-# entries: o/ names derive from manifest content hashes with no static mapping to z/ entries,
-# so removing one can leave dangling references. ZIG_CO_CACHE_KEEP=1 skips the check.
-# shellcheck source=tools/lib/cache.sh
-source "$SCRIPT_DIR/tools/lib/cache.sh"
-# Both caches need a budget: the local one holds the per-case artifacts, the global one the
-# shared ones. The global budget is the more generous of the two: rebuilding it costs the
-# shared std artifacts every case reads, not just the per-case output.
-zig_co_trim_cache "$TEST_CACHE" "${ZIG_CO_CACHE_BUDGET_M:-4096}"
-zig_co_trim_cache "$TEST_GCACHE" "${ZIG_CO_GLOBAL_CACHE_BUDGET_M:-8192}"
 printf '%s' "$Z_STAMP" > "$STAMP_FILE"
 # ZIG_CO_ZFLAGS: passthrough extra zig compile flags (e.g. --verbose-llvm-ir).
 # Note: --verbose-air/--debug-log need enable_debug_extensions, silently no output
@@ -169,18 +148,14 @@ printf '%s' "$Z_STAMP" > "$STAMP_FILE"
 # ZIG_CO_ZFLAGS="--debug-log z_lowering" (log.debug always available).
 # shellcheck disable=SC2206
 ZFLAGS=(${ZIG_CO_ZFLAGS:-})
-CACHE_ARGS=(--cache-dir "$TEST_CACHE" --global-cache-dir "$TEST_GCACHE")
 
-# Link temp files likewise converge into the project (same rationale), with a 2h TTL that
-# applies only to the scripts' own subdirectory, so anything else under work/tmp is left alone.
-export TMPDIR="$PROJ_ROOT/work/tmp/transient"
-mkdir -p "$TMPDIR"
-find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
+# Link temp files likewise converge into the project (same rationale, one implementation).
+zig_co_tmpdir
 
 # Per-run cleanup keeps the newest ZIG_CO_LOG_KEEP run directories (default: just this one), so a
 # long series of matrices does not accumulate without bound. The lock above rules out a second
 # same-suite run, so nothing else can be writing the directories this removes.
-zig_co_run_prune "$SHORT" "$LOG_DIR"
+zig_co_run_prune "$SHORT" "$LOG_ROOT"
 # Disk pre-check: refuse to run with RUN_ROOT free < 4G. On a full disk the compile
 # products and link temps have nowhere to land and verdict lines get lost, so failures
 # come out wide and silent.
@@ -192,8 +167,8 @@ fi
 # Compile/run budgets, both wall-clock caps per case. They are no longer verdict-correctness
 # knobs: pass/reject/runfail measured identical at 60s and 900s, with timeout=0 either way.
 # Exceeding CC_T now means a genuine hang.
-CC_T="${ZIG_CO_CC_T:-60}"
-RUN_T="${ZIG_CO_RUN_T:-10}"
+CC_T="${ZIG_CO_RUN_COMPILE_TIMEOUT:-60}"
+RUN_T="${ZIG_CO_RUN_TIMEOUT:-10}"
 
 collect_cases() {
     local f name
@@ -255,7 +230,7 @@ run_one() {
     local name="$1" f="$2" cl rl cc rc
     cl="$RUN_DIR/t_${name}.c.log"
     if [ "$ZIG_CO_SUITE_MODE" = reverse ]; then
-        if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" "${ZFLAGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
+        if timeout "$CC_T" $Z build-exe "$f" "${ZFLAGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
             echo "COMPILED $name: should have been rejected but compiled"
         else
             cc=$?
@@ -275,7 +250,7 @@ run_one() {
     case "$name" in
         *cimport*) extra_args=(-lc) ;;
     esac
-    if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" "${ZFLAGS[@]}" "${extra_args[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
+    if timeout "$CC_T" $Z build-exe "$f" "${ZFLAGS[@]}" "${extra_args[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
         if timeout "$RUN_T" "$RUN_DIR/t_$name" >"$rl" 2>&1; then
             echo "PASS $name"
         else

@@ -34,11 +34,13 @@ Usage:
     python3 work/tools/gates/check-carrier-reach.py
 """
 
-import os
 import re
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from pins import Pins, count_census, run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
 CASES = ("pseudo-slot-loop-carried", "while-let-loop-suspend", "control-loop-continue-label")
@@ -49,70 +51,39 @@ CARRIED_CENSUS = re.compile(r"carried: kind=(\w+) ")
 DEMOTE_CENSUS = re.compile(r"local demote: reason=(\w+)")
 
 
-def run_pins() -> tuple[Path, int, str]:
-    """Run every pin with the census enabled in a private log root.
-
-    Return that run's directory, the engine's status and the tail of its output. A failed pin is
-    still parsed on purpose: the census names the rule that stopped firing, which is the diagnosis
-    the failure alone cannot give.
-    """
-    flags = os.environ.get("ZIG_CO_ZFLAGS", "")
-    env = dict(
-        os.environ,
-        ZIG_CO_ZFLAGS=f"{flags} --debug-log z_lowering".strip(),
-        ZIG_CO_RUN_ROOT=RUN_ROOT,
-    )
-    run = subprocess.run(
-    # A small slot count on purpose: these gates run a handful of pins, and the gate runner
-    # already runs several gates at once. Asking for the engine default (16) here would put every
-    # pin of every concurrent gate in flight and oversubscribe the box -- under that load a compile
-    # can be killed and its verdict is lost, which reads as a pin failure that is not one.
-        ["./work/run-tests.sh", "-j3", *CASES], env=env, capture_output=True, text=True, errors="replace"
-    )
-    dirs = sorted(Path(RUN_ROOT).glob("run-tests-*"))
-    if not dirs:
-        sys.exit(f"no run directory under {RUN_ROOT} (did the matrix run skip the pins?)")
-    return dirs[-1], run.returncode, run.stdout[-2000:]
-
-
-def census_totals(run_dir: Path) -> tuple[dict[str, int], dict[str, int], bool]:
+def census_totals(pins: Pins) -> tuple[dict[str, int], dict[str, int], bool]:
     """Sum the census over the pins, and report whether the demotion line was printed at all."""
     carried = dict.fromkeys(CARRIED_KINDS, 0)
     demoted: dict[str, int] = {}
     saw_demote = False
     for case in CASES:
-        log = run_dir / f"t_{case}.c.log"
-        if not log.is_file():
-            sys.exit(f"missing compile log {log}")
+        text = pins.text(case)
         per_case: dict[str, int] = dict.fromkeys(CARRIED_KINDS, 0)
-        for line in log.read_text(errors="replace").splitlines():
-            match = CARRIED_CENSUS.search(line)
-            if match is not None:
-                kind = match.group(1)
-                carried[kind] = carried.get(kind, 0) + 1
-                per_case[kind] = per_case.get(kind, 0) + 1
-                continue
-            match = DEMOTE_CENSUS.search(line)
-            if match is not None:
-                saw_demote = True
-                reason = match.group(1)
-                demoted[reason] = demoted.get(reason, 0) + 1
+        counts, _ = count_census(text, CARRIED_CENSUS)
+        for kind, hits in counts.items():
+            carried[kind] = carried.get(kind, 0) + hits
+            if kind in per_case:
+                per_case[kind] = hits
+        reasons, seen_here = count_census(text, DEMOTE_CENSUS)
+        saw_demote = saw_demote or seen_here
+        for reason, hits in reasons.items():
+            demoted[reason] = demoted.get(reason, 0) + hits
         summary = " ".join(f"{kind}={per_case[kind]}" for kind in CARRIED_KINDS)
         print(f"{case}: {summary}")
     return carried, demoted, saw_demote
 
 
 def main() -> int:
-    run_dir, run_rc, run_tail = run_pins()
-    carried, demoted, saw_demote = census_totals(run_dir)
+    pins = run_pins(CASES, RUN_ROOT)
+    carried, demoted, saw_demote = census_totals(pins)
     print("carried: " + " ".join(f"{kind}={carried[kind]}" for kind in CARRIED_KINDS))
     print("demote: " + " ".join(f"{reason}={count}" for reason, count in sorted(demoted.items())))
     # A pin that fails is a failure on its own, and so is a census line that stopped being printed.
     # Both are reported together with the kind counts, because a dead rule makes its own pin fail:
     # the failure alone would send a reader to the wrong place.
     problems: list[str] = []
-    if run_rc != 0:
-        problems.append(f"the pins did not all pass (rc={run_rc}):\n{run_tail}")
+    if pins.rc != 0:
+        problems.append(f"the pins did not all pass (rc={pins.rc}):\n{pins.output[-2000:]}")
     if not saw_demote:
         problems.append("no demotion census in the pins: is the lowering still printing it?")
     gaps = [kind for kind in CARRIED_KINDS if carried[kind] == 0]

@@ -22,8 +22,9 @@
 # failing shape has never been seen is a check nobody can trust.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-BUILD_DIR="$ROOT_DIR"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
+BUILD_DIR="$PROJ_ROOT"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -56,7 +57,7 @@ fail() {
 # two disagree about what the tree says. Nothing in this check is about formatting, but the same
 # token rules decide whether build.zig parses at all, and a stock compiler would be testing stock
 # semantics against a fork's build script.
-ZIG_BIN="${ZIG_BIN:-$ROOT_DIR/zig}"
+ZIG_BIN="${ZIG_BIN:-$PROJ_ROOT/zig}"
 if [ ! -x "$ZIG_BIN" ]; then
     echo "build config: cannot run -- no fork compiler at $ZIG_BIN (build it with ./work/build.sh)" >&2
     exit 2

@@ -47,6 +47,7 @@ import argparse
 import os
 import re
 import subprocess
+import stat
 import sys
 import tempfile
 
@@ -312,10 +313,15 @@ def main():
         return
 
     directory = os.path.dirname(os.path.abspath(args.file))
+    # mkstemp creates 0600, and os.replace keeps that: without carrying the original mode over, a
+    # rename silently strips a script's execute bit and the next run fails with "Permission denied"
+    # in a file the rename was not supposed to touch in any other way.
+    mode = stat.S_IMODE(os.stat(args.file).st_mode)
     handle, tmp_path = tempfile.mkstemp(dir=directory, prefix=".rename-", suffix=".tmp")
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as out:
             out.write(rewritten)
+        os.chmod(tmp_path, mode)
         os.replace(tmp_path, args.file)
     except BaseException:
         if os.path.exists(tmp_path):

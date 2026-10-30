@@ -17,8 +17,9 @@
 # way to watch it fail -- a gate whose failing shape has never been seen is not yet a gate.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-ZIG="$ROOT_DIR/zig"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
+ZIG="$PROJ_ROOT/zig"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -35,18 +36,16 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-# Its own caches: the point is the runner's own output, and a cache shared with the compiler build
-# would make this gate depend on whatever ran before it. They persist across runs -- a cold build of
-# even an empty fixture recompiles the build runner and std, ~19s, where warm it is 20ms -- and zig
-# keys them by content, so a stale entry cannot answer for a changed file. The fixture itself is
-# copied into work/tmp so the tracked testdata directory is never written to.
+# Its own cache: the point is the runner's own output, and a cache shared with the compiler build
+# would make this gate depend on whatever ran before it. The local one is enough -- `zig build --help`
+# compiles the runner out of it -- and it is trimmed by the group budget like every other gate's.
 FIXTURE="$SCRIPT_DIR/testdata/build-summary/build.zig"
-SCRATCH="$ROOT_DIR/work/tmp/gate-build-summary"
-rm -rf "$SCRATCH"
-mkdir -p "$SCRATCH"
-source "$SCRIPT_DIR/../lib/cache.sh"
-zig_co_gate_cache "$ROOT_DIR/work/cache/gates" build-summary
-CACHE_ARGS=(--cache-dir "$GATE_CACHE_LOCAL" --global-cache-dir "$GATE_CACHE_GLOBAL")
+# A *stable* working directory, not a per-run scratch one: `zig build` keys the runner it compiles on
+# the build root, so a fresh path per run recompiles std and the runner (measured ~15s) every time,
+# while the same path rebuilt from scratch hits (~20ms). The contents are still thrown away at entry;
+# only the name has to stay put.
+SCRATCH="$(zig_co_workdir gate-build-summary)"
+zig_co_use_cache gates/build-summary/local
 cp "$FIXTURE" "$SCRATCH/build.zig"
 cd "$SCRATCH"
 
@@ -56,7 +55,7 @@ fail() {
 }
 
 run_build() {
-    "$ZIG" build "${CACHE_ARGS[@]}" "$@" 2>&1
+    "$ZIG" build "$@" 2>&1
 }
 
 default_out="$(run_build)" || fail "the default 'zig build' failed"
@@ -73,7 +72,7 @@ silent_out="$(run_build --summary none)"
 
 # The caches go to --help as well: without them it compiles the build runner into the user cache
 # (~/.cache/zig), which is both 19 seconds and a write outside the repository.
-help_out="$("$ZIG" build --help "${CACHE_ARGS[@]}" 2>&1)"
+help_out="$("$ZIG" build --help 2>&1)"
 case "$help_out" in
     *"(Default) Only print failed steps"*)
         fail "'zig build --help' still calls 'failures' the default" ;;

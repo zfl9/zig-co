@@ -38,9 +38,10 @@
 # which only reports the first error line.
 set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
 # This helper lives under work/tools/gates/, three levels below the repository root.
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-CASE_DIR="$ROOT_DIR/tests-reject"
+CASE_DIR="$PROJ_ROOT/tests-reject"
 
 VERBOSE=no
 case "${1:-}" in
@@ -48,10 +49,10 @@ case "${1:-}" in
 esac
 LOG_DIR="${1:-}"
 if [ -z "$LOG_DIR" ]; then
-    if [ -d "$ROOT_DIR/work/log/run-reject" ]; then
-        LOG_DIR="$ROOT_DIR/work/log/run-reject"
+    if [ -d "$PROJ_ROOT/work/log/run-reject" ]; then
+        LOG_DIR="$PROJ_ROOT/work/log/run-reject"
     else
-        LOG_DIR="$(ls -dt "$ROOT_DIR"/work/log/run-reject-* 2>/dev/null | head -1)"
+        LOG_DIR="$(ls -dt "$PROJ_ROOT"/work/log/run-reject-* 2>/dev/null | head -1)"
     fi
 fi
 if [ -z "$LOG_DIR" ] || [ ! -d "$LOG_DIR" ]; then

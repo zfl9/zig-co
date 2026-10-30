@@ -19,8 +19,9 @@
 # shapes were shown to be caught rather than assumed to be.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-TARGET="$ROOT_DIR/src/z_lowering.zig"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
+TARGET="$PROJ_ROOT/src/z_lowering.zig"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in

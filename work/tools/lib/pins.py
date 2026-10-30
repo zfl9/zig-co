@@ -1,0 +1,132 @@
+"""Run the corpus pins a gate depends on, and read what they printed.
+
+Four gates assert that a lowering rule is *reached*: a spill set keeps a loop-carried value, a call
+result lands on a delivery tier, a resume dispatches through a switch. Whether a rule fired is only
+visible in the pass log of a real run, so each gate runs a handful of pins through the engine the
+corpus uses, with the census enabled, and fails when the line that rule prints never appears.
+
+The rules differ per gate. Everything around them does not: a private run root, the engine
+invocation with a small slot count, finding the run directory it just created, locating a pin's
+compile log, summing a census line. That scaffolding was copied into each gate, which meant a change
+to the engine's CLI or its log layout had to be found four times -- and a gate whose scaffolding
+drifted would fail for a reason that has nothing to do with the compiler.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+from repo import REPO_ROOT, anchor
+
+# A small slot count on purpose: these gates run a handful of pins, and the gate runner already runs
+# several gates at once. Asking for the engine default would put every pin of every concurrent gate
+# in flight and oversubscribe the box; under that load a compile can be killed and its verdict lost,
+# which reads as a pin failure that is not one.
+JOBS = 3
+
+
+@dataclasses.dataclass(frozen=True)
+class Pins:
+    """One engine run over a set of pins."""
+
+    run_dir: pathlib.Path
+    rc: int
+    output: str
+
+    def require_pass(self) -> None:
+        """Exit when the pins did not all pass, quoting the engine's tail."""
+        if self.rc != 0:
+            sys.exit(f"the pins did not all pass (rc={self.rc}):\n{self.output[-2000:]}")
+
+    def text(self, case: str) -> str:
+        """The compile log of one pin, which is where the census lines land."""
+        log = self.run_dir / f"t_{case}.c.log"
+        if not log.is_file():
+            sys.exit(f"missing compile log {log}")
+        return log.read_text(errors="replace")
+
+
+def run_pins(
+    cases: tuple[str, ...],
+    run_root: str,
+    extra_flags: str = "--debug-log z_lowering",
+    extra_env: dict[str, str] | None = None,
+) -> Pins:
+    """Run every pin with the census enabled in a private log root, and return that run.
+
+    A failed pin is still returned, not raised: the census names the rule that stopped firing, which
+    is the diagnosis the failure alone cannot give. Callers that only care about pass/fail call
+    require_pass themselves.
+    """
+    root = anchor(run_root)
+    root.mkdir(parents=True, exist_ok=True)
+    inherited = os.environ.get("ZIG_CO_ZFLAGS", "")
+    env = dict(extra_env or {})
+    env.update(
+        ZIG_CO_RUN_ROOT=str(root),
+        ZIG_CO_ZFLAGS=f"{inherited} {extra_flags}".strip(),
+    )
+    run = subprocess.run(
+        [str(REPO_ROOT / "work/run-tests.sh"), f"-j{JOBS}", *cases],
+        cwd=REPO_ROOT,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+    # The summary line is what proves *this* run happened and ran the pins asked for. Without it a
+    # run that failed before the engine reached the corpus (a stale compiler, a lock, a misspelled
+    # case) would leave the previous run's directory as the newest one, and the gate would read old
+    # evidence and pass: the failure mode is a green gate over a compiler nobody measured.
+    expected = f"(total={len(cases)})"
+    if "==== tests summary ====" not in run.stdout or expected not in run.stdout:
+        sys.exit(
+            "the engine did not run the pins "
+            f"(wanted a summary ending in {expected}, rc={run.returncode}):\n{run.stdout[-2000:]}"
+        )
+    runs = sorted(path for path in root.glob("run-tests-*") if path.is_dir())
+    if not runs:
+        sys.exit(f"no run directory under {root} (did the matrix skip the pins?)")
+    return Pins(run_dir=runs[-1], rc=run.returncode, output=run.stdout)
+
+
+def sum_census(text: str, pattern: re.Pattern[str], groups: int) -> tuple[list[int], bool]:
+    """Sum one census line over a compile log, by integer field.
+
+    Returns the per-field totals and whether the line was printed at all. The second value is what
+    keeps a silently removed census from reading as a zero that the caller then blames on the
+    compiler: a gate that depends on the line must fail on `seen is False`, not on the totals.
+    """
+    totals = [0] * groups
+    seen = False
+    for line in text.splitlines():
+        match = pattern.search(line)
+        if match is None:
+            continue
+        seen = True
+        for index in range(groups):
+            totals[index] += int(match.group(index + 1))
+    return totals, seen
+
+
+def count_census(text: str, pattern: re.Pattern[str]) -> tuple[dict[str, int], bool]:
+    """Count a census line that names its subject in the first group, e.g. `kind=spill`.
+
+    The name is data, not a fixed field list: a rule may report more kinds than the gate asserts on,
+    and a refactor may move a hit between cases as long as every kind is still reached somewhere.
+    """
+    counts: dict[str, int] = {}
+    seen = False
+    for line in text.splitlines():
+        match = pattern.search(line)
+        if match is None:
+            continue
+        seen = True
+        name = match.group(1)
+        counts[name] = counts.get(name, 0) + 1
+    return counts, seen

@@ -34,12 +34,16 @@ import pathlib
 import re
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+
 SRC_DIR = pathlib.Path("src")
-EXTRA_FILES = (pathlib.Path("lib/std/ztask.zig"),)
+EXTRA_FILES = (REPO_ROOT / "lib/std/ztask.zig",)
 # An anchor: the biggest z-dialect file, and the one the rule was written for. If the glob or the root
 # is wrong, the scan comes back empty and every check passes, which is the failure mode this floor
 # exists to stop.
-ANCHOR = pathlib.Path("src/z_lowering.zig")
+ANCHOR = REPO_ROOT / "src/z_lowering.zig"
 
 DOC_DIR = pathlib.Path("docs")
 MD_NAME = re.compile(r"\b([A-Za-z0-9_.-]+\.md)\b")

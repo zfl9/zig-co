@@ -26,8 +26,9 @@
 # never been seen is not yet a gate.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-ZIG="$ROOT_DIR/zig"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
+ZIG="$PROJ_ROOT/zig"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -44,14 +45,10 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-SCRATCH="$ROOT_DIR/work/tmp/gate-zverifier-teeth"
-rm -rf "$SCRATCH"
-mkdir -p "$SCRATCH"
+SCRATCH="$(zig_co_scratch_dir gate-zverifier-teeth)"
 # Its own caches, or five compiles land in the compiler build's tree and in ~/.cache/zig.
-source "$SCRIPT_DIR/../lib/cache.sh"
-zig_co_gate_cache "$ROOT_DIR/work/cache/gates" zverifier
-CACHE_ARGS=(--cache-dir "$GATE_CACHE_LOCAL" --global-cache-dir "$GATE_CACHE_GLOBAL")
-CASE="$ROOT_DIR/tests/control-yield-in-loop.zig"
+zig_co_use_cache gates/zverifier/local
+CASE="$PROJ_ROOT/tests/control-yield-in-loop.zig"
 
 fail() {
     echo "FAIL: $1" >&2
@@ -78,14 +75,16 @@ dominance emit-verify-dominance
 align emit-verify-slot-align
 TABLE
 for mutation in "${mutations[@]}"; do
+    # Each injection gets its own local cache: five compilers sharing one directory is a question this
+    # gate is not asking, and a refusal that arrives as a cache race would be indistinguishable from
+    # the refusal being tested. The directories are stable rather than per-run, so the compiler_rt and
+    # std objects a second run needs are already there; only the case itself recompiles.
+    inject_cache="$(zig_co_cache "gates/zverifier/inject-$mutation/local")"
     (
-        # Each injection gets its own local cache: five compilers sharing one directory is a
-        # question this gate is not asking, and a refusal that arrives as a cache race would be
-        # indistinguishable from the refusal being tested.
         rc=0
-        out=$( ZIG_CO_ZVERIFY_MUTATE="$mutation" "$ZIG" build-exe "$CASE" \
-                   --zig-lib-dir "$ROOT_DIR/lib" \
-                   --cache-dir "$SCRATCH/cache-$mutation" --global-cache-dir "$GATE_CACHE_GLOBAL" \
+        out=$( ZIG_CO_ZVERIFY_MUTATE="$mutation" ZIG_LOCAL_CACHE_DIR="$inject_cache" \
+                   "$ZIG" build-exe "$CASE" \
+                   --zig-lib-dir "$PROJ_ROOT/lib" \
                    -femit-bin="$SCRATCH/$mutation" 2>&1 ) || rc=$?
         printf '%s\n' "$out" >"$SCRATCH/out-$mutation"
         printf '%s\n' "$rc" >"$SCRATCH/rc-$mutation"
@@ -95,7 +94,7 @@ done
 # under every condition would satisfy the loop below.
 (
     rc=0
-    "$ZIG" build-exe "$CASE" --zig-lib-dir "$ROOT_DIR/lib" "${CACHE_ARGS[@]}" \
+    "$ZIG" build-exe "$CASE" --zig-lib-dir "$PROJ_ROOT/lib" \
         -femit-bin="$SCRATCH/clean" >"$SCRATCH/out-clean" 2>&1 || rc=$?
     printf '%s\n' "$rc" >"$SCRATCH/rc-clean"
 ) &

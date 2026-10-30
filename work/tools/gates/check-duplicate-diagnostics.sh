@@ -23,14 +23,15 @@
 #   newest run).
 set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
 
 VERBOSE=no
 if [ "${1:-}" = "-v" ] || [ "${1:-}" = "--verbose" ]; then
     VERBOSE=yes
     shift
 fi
-LOG_DIR="${1:-$ROOT_DIR/work/log/run-reject}"
+LOG_DIR="${1:-$PROJ_ROOT/work/log/run-reject}"
 if [ ! -d "$LOG_DIR" ]; then
     echo "no log directory at $LOG_DIR; run ./work/run-reject.sh first" >&2
     exit 2
@@ -41,7 +42,7 @@ fi
 shopt -s nullglob
 logs=("$LOG_DIR"/t_*.log)
 if [ "${#logs[@]}" -eq 0 ]; then
-    echo "duplicate diagnostics check: FAIL -- no t_*.log under ${LOG_DIR#"$ROOT_DIR"/}" >&2
+    echo "duplicate diagnostics check: FAIL -- no t_*.log under ${LOG_DIR#"$PROJ_ROOT"/}" >&2
     exit 1
 fi
 

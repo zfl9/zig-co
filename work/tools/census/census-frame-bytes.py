@@ -16,6 +16,10 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+
 LINE_RE = re.compile(
     r"frame bytes: pc=(\d+) params=(\d+) (?:body_slots|locals)=(\d+) spills=(\d+) child=(\d+) total=(\d+) "
     r"align=(\d+)"
@@ -43,7 +47,7 @@ BODY_SLOT_RE = re.compile(
 
 
 def newest_log_dir() -> Path:
-    dirs = sorted(Path("work/log").glob("run-tests-*"))
+    dirs = sorted(LOG_ROOT.glob("run-tests-*"))
     if not dirs:
         sys.exit("no run-tests log dir under work/log")
     return dirs[-1]

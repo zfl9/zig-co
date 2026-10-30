@@ -24,6 +24,10 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT, anchor  # noqa: E402 (sibling helper, located by its own marker)
+
 FN_START = re.compile(r"\s*fn genBody\(")
 NEXT_FN = re.compile(r"^\s{4}(?:pub )?fn \w+\(")
 DIRECT_ARM = re.compile(r"^ {16}\.(\w+)\s+=>\s+return self\.air\w+\(inst\),$")
@@ -38,7 +42,7 @@ CONSULTING_COUNT = 11
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--file", default="src/codegen/llvm.zig")
+    parser.add_argument("--file", default=str(REPO_ROOT / "src/codegen/llvm.zig"))
     args = parser.parse_args()
 
     text = Path(args.file).read_text()

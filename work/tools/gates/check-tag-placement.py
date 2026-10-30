@@ -27,6 +27,10 @@ import pathlib
 import re
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+
 FN_START = re.compile(r"^\s*fn (\w+)\(")
 TAG = re.compile(r"\.@?\"?([A-Za-z_]\w*)\"?")
 
@@ -97,7 +101,7 @@ def arm_tags(lines: list[str], span: tuple[int, int]) -> set[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--file", type=pathlib.Path, default=pathlib.Path("src/z_lowering.zig"))
+    parser.add_argument("--file", type=pathlib.Path, default=REPO_ROOT / "src/z_lowering.zig")
     args = parser.parse_args()
 
     lines = args.file.read_text().splitlines()

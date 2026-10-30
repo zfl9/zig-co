@@ -50,8 +50,13 @@ Exit nonzero with CHECK! lines when a rule is violated.
 """
 import re
 import sys
+from pathlib import Path
 
-SRC = sys.argv[1] if len(sys.argv) > 1 else "src/z_lowering.zig"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+
+SRC = sys.argv[1] if len(sys.argv) > 1 else str(REPO_ROOT / "src/z_lowering.zig")
 KEYWORDS = {
     "if", "for", "while", "switch", "return", "try", "catch", "defer",
     "errdefer", "unreachable", "break", "continue", "and", "or", "orelse",

@@ -4,7 +4,8 @@
 # Usage: ./work/gates.sh [-jN] [--only NAME[,NAME...]] [logdir]
 #        ./work/gates.sh --list
 #
-#   -jN          run N gates at a time (default: half the cores, at most 6; -j1 streams in order)
+#   -jN          run N gates at a time (default: a quarter of the cores, 2 to 4; -j1 streams in
+#                order, one gate's output at a time)
 #   --only NAME  run just these gates; together with --list this is the iteration loop, and it is
 #                the only way to run part of the set -- there is no "quick" default that silently
 #                drops the expensive gates, because a gate that never runs on the way out is not a
@@ -39,12 +40,13 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
-# The gates are Python as often as not, and a run would otherwise leave a __pycache__ in every tool
-# directory. The bytecode saves milliseconds; the tree reads better without it.
-export PYTHONDONTWRITEBYTECODE=1
+# Directories, cache budgets and the compiler environment come from one implementation; it also
+# exports PYTHONDONTWRITEBYTECODE, because the gates are Python as often as not and a run would
+# otherwise leave a __pycache__ in every tool directory.
+# shellcheck source=tools/lib/dir.sh
+source "$SCRIPT_DIR/tools/lib/dir.sh"
 G="$SCRIPT_DIR/tools/gates"    # one directory per gate: the file name is the gate
-run_link="$SCRIPT_DIR/log/run-reject"
+run_link="$LOG_ROOT/run-reject"
 
 # The declared gates, in declaration order, read from this file: one source of truth for what runs,
 # what --list prints and what --only may name. A gate reached only through a branch that no longer
@@ -139,18 +141,19 @@ selected() {
 # directory (work/log/run-gates-<stamp>/, pruned like every other suite's), and the summary prints one
 # line per gate plus the full log of anything red: the logs stay readable in order, and a red gate
 # still arrives with its own explanation.
-LOG_DIR="$SCRIPT_DIR/log"; mkdir -p "$LOG_DIR"
-# shellcheck source=tools/lib/log-run.sh
-source "$SCRIPT_DIR/tools/lib/log-run.sh"
-zig_co_run_dir gates "$LOG_DIR"
-zig_co_run_prune gates "$LOG_DIR"
+mkdir -p "$LOG_ROOT"
+zig_co_run_dir gates "$LOG_ROOT"
+zig_co_run_prune gates "$LOG_ROOT"
 
-# Gates that spawn the compiler keep their caches under work/cache/gates/ (the global one is shared,
-# the local ones are per gate). Trimmed here, once, before any gate starts: dropping a cache while a
-# gate is compiling out of it would fail that gate for a reason that has nothing to do with the tree.
-# shellcheck source=tools/lib/cache.sh
-source "$SCRIPT_DIR/tools/lib/cache.sh"
-zig_co_trim_cache "$PROJ_ROOT/work/cache/gates" "${ZIG_CO_GATE_CACHE_BUDGET_M:-2048}"
+# Gates that spawn the compiler keep their caches under work/cache/gates/ (one local per gate, plus
+# the shared stage3 global they all use). Trimmed here, once, before any gate starts: dropping a
+# cache while a gate is compiling out of it would fail that gate for a reason that has nothing to do
+# with the tree. This is also why zig_co_cache trims per process and not per call.
+zig_co_trim_cache "$CACHE_ROOT/gates" "$(zig_co_cache_budget gates)"
+# Every gate inherits these two, so a gate that compiles without declaring a cache of its own (or a
+# tool it starts behind its back) still cannot reach ~/.cache/zig. A gate that needs its own local
+# directory overrides both with zig_co_use_cache; the inheritance is the floor, not the policy.
+zig_co_use_cache gates/runner/local
 
 ran=0
 filt=0
@@ -225,12 +228,18 @@ gate zon "$G/check-zon-z-keywords.sh"
 # divergence it cannot show. Source-level and static, so a keyword-filtered run still gets the
 # global answer (work/tools/gates/check-repo-layout.py).
 gate layout python3 "$G/check-repo-layout.py"
-# work/log is a cache, and one without a stated shape grows in two directions nothing else notices:
-# loose files nobody owns (so nothing deletes them) and run directories kept per suite until that
-# suite next runs. Both are silent for weeks and then cost gigabytes, so the shape is asserted
-# rather than remembered (work/tools/gates/check-log-hygiene.sh, contract in
-# docs/conventions.md section 4.1).
-gate log-hygiene "$G/check-log-hygiene.sh"
+# The three workspace trees -- work/log, work/tmp, work/cache -- hold only what the layout contract
+# allows, inside the budgets it sets. All three are disposable and each rots in its own way: loose
+# files nobody owns, run directories kept per suite, caches that grow past their budget. One gate
+# because one run has to answer "is the workspace in shape", and because a tool that writes its
+# cache into the temp tree is the same defect as a cache over budget
+# (work/tools/gates/check-work-tree-hygiene.sh, contracts in docs/conventions.md sections 1 and 4).
+gate work-tree "$G/check-work-tree-hygiene.sh"
+# No compile may reach the host cache, and the two undocumented environment variables that put the
+# caches inside the project must still be honoured. Both failures are invisible in a green run: the
+# builds work, they just stop being reproducible by directory, and ~/.cache/zig grows back
+# (work/tools/gates/check-cache-isolation.sh).
+gate cache-isolation "$G/check-cache-isolation.sh"
 # Static check on the LLVM verifier, which is the only reader of the finished IR now that the
 # liveness gate is retired. A release build compiles `assertions_on` out and no test can tell, so
 # the flag and its two `VerifierPass` sites are checked as source shape
@@ -387,7 +396,7 @@ else
     echo "pass=${passed} red=${red} skip=${skip} (total=${declared_count})"
 fi
 if [ "${#times[@]}" -gt 0 ]; then
-    if [ -n "${ZIG_CO_GATE_TIME:-}" ]; then
+    if [ -n "${ZIG_CO_GATES_TIMING:-}" ]; then
         printf '%s\n' "${times[@]}" | sort -rn
     else
         echo "slowest: $(printf '%s\n' "${times[@]}" | sort -rn | head -4 | paste -sd' ' -)"

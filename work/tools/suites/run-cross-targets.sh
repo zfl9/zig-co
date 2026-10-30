@@ -17,14 +17,14 @@
 #   ./work/tools/suites/run-cross-targets.sh [options]
 #
 # Options:
-#   --zig PATH              compiler under test (default: repo ./zig, or $ZIG_CO_Z)
+#   --zig PATH              compiler under test (default: repo ./zig, or $ZIG_CO_ZIG)
 #   --modes LIST            comma-separated Debug,ReleaseSafe,ReleaseFast,ReleaseSmall
 #   --quick                 ReleaseSafe only (a fast gate after a small change; BPF still uses
 #                           its supported ReleaseFast/ReleaseSmall)
 #   --suite LIST            comma-separated linux,wasm,windows,macos,bpf (default: all)
 #   --filter SUBSTR         run only case ids containing SUBSTR
 #   -j N, -jN               parallel build/run slots (default: 4)
-#   --keep-binaries         keep successful binaries under work/tmp/cross-target-matrix
+#   --keep-binaries         keep successful binaries in this run's work/tmp/cross-targets-<stamp>/
 #   --allow-stale           do not require stage3 to match the current source fingerprint
 #   --allow-missing-runner  turn a missing qemu/node into SKIP instead of FAIL
 #   --strict                treat SKIP as failure (for a fully populated machine)
@@ -32,12 +32,12 @@
 #   -h, --help              show this help
 #
 # Environment:
-#   ZIG_CO_Z                default compiler path (same meaning as --zig)
+#   ZIG_CO_ZIG              default compiler path (same meaning as --zig)
 #   ZIG_CO_ALLOW_STALE=1    same as --allow-stale
-#   ZIG_CO_CROSS_CC_T       compile timeout seconds (default: 120)
-#   ZIG_CO_CROSS_RUN_T      run timeout seconds (default: 15)
+#   ZIG_CO_CROSS_COMPILE_TIMEOUT  compile timeout, seconds (default: 120)
+#   ZIG_CO_CROSS_RUN_TIMEOUT      run timeout, seconds (default: 15)
 #   ZIG_CO_LOG_KEEP         number of run-cross-* directories to keep (default: 2)
-#   ZIG_CO_CROSS_ARTIFACT_KEEP  number of per-run artifact dirs to keep (default: 3)
+#   ZIG_CO_CROSS_ARTIFACT_KEEP  number of per-run scratch directories kept (default: 2)
 #
 # Exit codes: 0 all green; 1 any FAIL/CRASH/TIMEOUT (or SKIP with --strict);
 #             2 usage/environment/stale compiler/insufficient disk.
@@ -48,17 +48,19 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJ_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-DEFAULT_ZIG="$PROJ_ROOT/zig"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
+DEFAULT_ZIG="$(zig_co_zig)"
 PROBE_DIR="$SCRIPT_DIR/cross-target-probes"
-LOG_ROOT="$PROJ_ROOT/work/log"
-TMP_ROOT="$PROJ_ROOT/work/tmp"
-CACHE_BASE="$TMP_ROOT/cross-target-matrix"
-CACHE_DIR="$CACHE_BASE/cache"
-GCACHE_DIR="$CACHE_BASE/gcache"
+# Its own cache pair rather than the shared stage3 global: these compiles target six foreign
+# triples, so their compiler_rt is content nobody else asks for, and this suite clears on its own
+# compiler-hash stamp -- a wholesale clear it must not aim at a directory another suite is compiling
+# out of.
+CACHE_DIR="$(zig_co_cache cross/local)"
+GCACHE_DIR="$(zig_co_cache cross/global)"
 CACHE_STAMP_FILE="$LOG_ROOT/.cross-target-cache-stamp"
 
-ZIG="${ZIG_CO_Z:-$DEFAULT_ZIG}"
+ZIG="${ZIG_CO_ZIG:-$DEFAULT_ZIG}"
 MODES=(Debug ReleaseSafe ReleaseFast ReleaseSmall)
 JOBS=4
 FILTER=""
@@ -68,8 +70,8 @@ ALLOW_STALE=0
 ALLOW_MISSING_RUNNER=0
 STRICT=0
 LIST=0
-COMPILE_TIMEOUT="${ZIG_CO_CROSS_CC_T:-120}"
-RUN_TIMEOUT="${ZIG_CO_CROSS_RUN_T:-15}"
+COMPILE_TIMEOUT="${ZIG_CO_CROSS_COMPILE_TIMEOUT:-120}"
+RUN_TIMEOUT="${ZIG_CO_CROSS_RUN_TIMEOUT:-15}"
 
 usage() {
     awk 'NR > 1 { if ($0 == "set -u") exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
@@ -302,21 +304,14 @@ if [ "$ZIG" = "$default_zig_real" ] && [ "$ALLOW_STALE" != 1 ] && [ "${ZIG_CO_AL
 fi
 
 # ===== logging, run lock, caches =====
-mkdir -p "$LOG_ROOT" "$TMP_ROOT/transient"
-LOCK_FILE="$LOG_ROOT/run-cross.lock"
-exec 9>>"$LOCK_FILE"
-if ! flock -n 9; then
-    holder="$(cat "$LOCK_FILE" 2>/dev/null || true)"
-    die "a cross-target matrix is already running${holder:+ (pid $holder)}; wait for it to finish"
-fi
-printf '%s\n' "$$" > "$LOCK_FILE"
-trap 'sleep 0.2' EXIT
+mkdir -p "$LOG_ROOT"
+PID_FILE="$LOG_ROOT/run-cross.pid"
+zig_co_lock "$PID_FILE" cross-target matrix
+trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
 # The per-run directory, the newest-run symlink and the keep-newest rule come from the shared
 # implementation; this suite asks for two kept runs rather than one, because a cross-target matrix
 # is expensive to repeat and its evidence is worth comparing against the previous one.
-# shellcheck source=lib/log-run.sh
-source "$SCRIPT_DIR/../lib/log-run.sh"
 zig_co_run_dir cross "$LOG_ROOT"
 CASE_DIR="$RUN_DIR/cases"
 VERDICT_DIR="$RUN_DIR/verdicts"
@@ -328,22 +323,22 @@ if [ "${avail_m:-0}" -lt "${ZIG_CO_CROSS_MIN_FREE_MB:-2048}" ]; then
     die "$PROJ_ROOT has only ${avail_m:-unknown}M free (need >= ${ZIG_CO_CROSS_MIN_FREE_MB:-2048}M)"
 fi
 
-export TMPDIR="$TMP_ROOT/transient"
-find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
+zig_co_tmpdir
 
 CACHE_KEY="$ZIG|$compiler_hash"
 old_cache_key="$(cat "$CACHE_STAMP_FILE" 2>/dev/null || echo none)"
 if [ "$old_cache_key" != "$CACHE_KEY" ]; then
     rm -rf "$CACHE_DIR" "$GCACHE_DIR"
+    mkdir -p "$CACHE_DIR" "$GCACHE_DIR"
 fi
-mkdir -p "$CACHE_DIR" "$GCACHE_DIR"
 printf '%s' "$CACHE_KEY" > "$CACHE_STAMP_FILE"
 
-ARTIFACT_DIR="$CACHE_BASE/artifacts-$RUN_STAMP"
+# Artifacts are this run's output, so they live in this run's scratch directory and share its
+# retention: the default keeps the previous run's set too, because a cross-target matrix is expensive
+# to repeat and its binaries are worth comparing against when the next one disagrees.
+SCRATCH="$(zig_co_scratch_dir cross-targets "${ZIG_CO_CROSS_ARTIFACT_KEEP:-2}")"
+ARTIFACT_DIR="$SCRATCH/binaries"
 mkdir -p "$ARTIFACT_DIR"
-find "$CACHE_BASE" -maxdepth 1 -name 'artifacts-*' -type d ! -path "$ARTIFACT_DIR" \
-    -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n +"${ZIG_CO_CROSS_ARTIFACT_KEEP:-3}" \
-    | awk '{print $2}' | xargs -r rm -rf
 
 exec > >(tee "$RUN_DIR/matrix.log") 2>&1
 

@@ -1,12 +1,21 @@
-#!/bin/sh
+#!/usr/bin/env bash
+# Run the Zig source-AST bridge: read spans of the upstream AST for the fork's source-shape gates.
+#
+# The tool reports spans of the upstream AST, and its checked-in baseline fixture names the compiler
+# that produced it (0.15.2). The fork binary reports `0.15.2+ztask.<hash>` and the baseline test
+# refuses it, which is the same guard by another route. Run this with `zig` on PATH meaning stock
+# 0.15.2; everything else in the repository uses the fork binary.
 set -eu
 
-script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-# Deliberately the stock compiler, not ./zig: the tool reports spans of the upstream AST, and its
-# checked-in baseline fixture names the compiler that produced it (0.15.2). The fork binary reports
-# `0.15.2+ztask.<hash>` and the baseline test refuses it, which is the same guard by another route.
-# Run this script with `zig` on PATH meaning stock 0.15.2; everything else in the repository uses
-# the fork binary.
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=../lib/dir.sh
+source "$script_dir/../lib/dir.sh"
+
+# The bridge compiles with the stock compiler, so it gets its own cache generation: not the shared
+# stage3 one (different compiler, same nominal version string) and not the build chain's. Without
+# this the bridge writes ~/.cache/zig -- it runs on every gate pass, so that leak is not occasional.
+zig_co_use_cache source-ast/local source-ast/global
+
 expected_version="0.15.2"
 actual_version="$(zig version)"
 

@@ -75,7 +75,10 @@ case "${1:-}" in
         ;;
 esac
 
-PROJ_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Every directory and every budget comes from lib/dir.sh, shared with run.sh, run-unit.sh and the
+# gates, so the build cache can never drift into a second definition (docs/conventions.md section 1).
+# shellcheck source=tools/lib/dir.sh
+source "$(cd "$(dirname "$0")" && pwd)/tools/lib/dir.sh"
 # The zig source tree is the repository root: the fork vendors upstream's tree in place, so
 # src/, lib/ and CMakeLists.txt sit beside work/. Kept as its own name because everything
 # below reads "inside the compiler's tree" rather than "inside the repository".
@@ -110,39 +113,15 @@ fi
 # over its own memory budget, and its default is already every CPU core.
 JOBS="${ZIG_CO_BUILD_JOBS:-6}"
 
-# Cache directories live under the vendored source tree, so nothing outside the project is
-# touched. Deliberately separate from the test caches at the project root: the build caches go
-# stale when the bootstrap compiler changes, the test caches when the compiler it produces
-# does, and those are different events. Sharing a directory would let either side clear the
-# other's entries, and run.sh clears wholesale on a compiler change. The hazard the isolation
-# guards against is a stock zig reporting the same version string, which is a different
-# compiler entirely.
-ZIG_GLOBAL_CACHE_DIR="$ZIG_SRC/.zig-global-cache"
-export ZIG_GLOBAL_CACHE_DIR
-
-# Drop a cache directory wholesale once it exceeds its budget. Never prune individual
-# entries: o/ directory names derive from manifest content hashes with no static mapping to
-# z/ entries, so removing one can leave dangling references (measured twice: FileNotFound at
-# install). A wholesale clear is the only consistent unit. ZIG_CO_CACHE_KEEP=1 skips the
-# check in an emergency.
-trim_cache() {
-    local dir="$1" budget_m="$2" used
-    [ -d "$dir" ] || return 0
-    [ "${ZIG_CO_CACHE_KEEP:-}" = "1" ] && return 0
-    used=$(du -sm "$dir" 2>/dev/null | cut -f1)
-    if [ "${used:-0}" -gt "$budget_m" ]; then
-        echo "=== cache clear: $dir ${used}M > ${budget_m}M, rebuild wholesale ==="
-        rm -rf "$dir"
-    fi
-}
-
-# Link temp files converge into the project dir: zig and LLD default TMPDIR to /tmp
-# (tmpfs), and stage3's large links once filled it. The scripts own one subdirectory and age
-# its contents out, leaving the rest of work/tmp to whoever is working there - a TTL over the
-# whole tree would silently delete their files.
-export TMPDIR="$PROJ_ROOT/work/tmp/transient"
-mkdir -p "$TMPDIR"
-find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
+# Both caches of the build chain, exported rather than passed as flags: the chain is cmake starting
+# zig1, zig2 and stage3, and an export is what reaches a compiler nobody spelled out. Its own
+# generation, not stage3's: the two report the same version string and cache manifests key on it, so
+# a shared global would be served to the wrong compiler. run.sh clears the stage3 side wholesale on a
+# compiler change; nothing outside build.sh clears this one, and a full build clears it on purpose.
+zig_co_use_cache build/local build/global
+# Link temp files converge into the project (see zig_co_tmpdir): zig and LLD default TMPDIR to /tmp,
+# a tmpfs, and stage3's large links once filled it.
+zig_co_tmpdir
 
 # -- Mode resolution (before logging, so the reason is captured) --
 if [ "$BUILD_MODE" = "auto" ]; then
@@ -174,25 +153,15 @@ if [ "$BUILD_MODE" = "incremental" ]; then
 fi
 
 # -- Self-contained logging --
-LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
+mkdir -p "$LOG_ROOT"
+LOG_DIR="$LOG_ROOT"
 LOG_FILE="$LOG_DIR/build-$(date +%m%d-%H%M%S).log"
 PID_FILE="$LOG_DIR/build.pid"
 LATEST="$LOG_DIR/build.log"
 
-# One build at a time. Concurrent builds collide on far more than the log: they share the
-# zig2 cache and the --prefix, so the consequences range from a clobbered log to a half-written
-# output tree. Refuse rather than proceed, so the failure is immediate and costs nothing. A
-# pid file left behind by a hard kill still names a dead process, so it is simply replaced.
-if [ -s "$PID_FILE" ]; then
-    holder=$(cat "$PID_FILE" 2>/dev/null)
-    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
-        echo "ERROR: a build is already running (pid $holder)." >&2
-        echo "  watch it via work/log/build.log, or remove $PID_FILE if that is a leftover." >&2
-        exit 2
-    fi
-fi
-
-echo $$ > "$PID_FILE"
+# One build at a time. Concurrent builds collide on far more than the log: they share the zig2 cache
+# and the --prefix, so the consequences range from a clobbered log to a half-written output tree.
+zig_co_lock "$PID_FILE" build
 ln -sf "$(basename "$LOG_FILE")" "$LATEST"
 exec > >(tee "$LOG_FILE") 2>&1
 on_exit() {
@@ -296,7 +265,8 @@ if [ "$BUILD_MODE" = "full" ]; then
     # caches are inside the source tree: .zig-cache beside the sources, .zig-global-cache
     # beside it.
     echo "=== [$(date '+%F %T')] clearing caches (ZIR layout safety) ==="
-    rm -rf "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_SRC/.zig-cache"
+    rm -rf "$CACHE_ROOT/build"
+    mkdir -p "$CACHE_ROOT/build"
 
     # Mixed mode: CMAKE_BUILD_TYPE=Release keeps zig2 fast, while
     # ZIG_STAGE3_OPTIMIZE=Debug keeps the compiler we actually run debuggable.
@@ -332,11 +302,9 @@ if [ "$BUILD_MODE" = "full" ]; then
     cmake --build build -j"$JOBS"
 else
     echo "=== [$(date '+%F %T')] incremental: ${TARGET_DESC} ==="
-    # Budgets: past the threshold, rebuild wholesale rather than grow without bound. Both
-    # caches grow here, so both are checked. Rebuilding the global one is the costlier event
-    # (it holds the shared std artifacts every compilation reads), hence the larger default.
-    trim_cache "$ZIG_SRC/.zig-cache" "${ZIG_CO_CACHE_BUDGET_M:-4096}"
-    trim_cache "$ZIG_GLOBAL_CACHE_DIR" "${ZIG_CO_GLOBAL_CACHE_BUDGET_M:-8192}"
+    # Past the budget, rebuild wholesale rather than grow without bound. One check for the whole
+    # group, because the two halves are cleared together anyway on a full build.
+    zig_co_trim_cache "$CACHE_ROOT/build" "$(zig_co_cache_budget build)"
 
     # Arguments come from the file the configure step wrote, so this path cannot drift
     # from the cmake path (see the note beside the export in CMakeLists.txt).
@@ -349,6 +317,17 @@ else
     echo "=== [$(date '+%F %T')] zig2 build ${PREFIX} (args: build/stage3.args) ==="
     time build/zig2 build --prefix "$PREFIX" "${STAGE3_ARGS[@]}"
 fi
+
+# The tree root belongs to upstream, and its .zig-cache is a legitimately allowed visitor there (a
+# hand-run `./zig build` lands in it, which is why the upstream ignore lines must stay). What is not
+# allowed is the build quietly filling it: that would mean the exports above stopped reaching the
+# compiler and the caches had moved back out of work/cache.
+for stray in .zig-cache .zig-global-cache; do
+    if [ -e "$ZIG_SRC/$stray" ]; then
+        echo "WARNING: $stray reappeared at the tree root: the cache exports are not reaching the" >&2
+        echo "  build chain. Remove it and check ZIG_LOCAL_CACHE_DIR/ZIG_GLOBAL_CACHE_DIR." >&2
+    fi
+done
 
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="
 ls -la "$PREFIX/bin/zig"

@@ -45,11 +45,13 @@ Usage:
     python3 work/tools/gates/check-operand-audit.py
 """
 
-import os
 import re
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
 CASES = (
@@ -156,42 +158,12 @@ class Pin:
         return found
 
 
-def run_pins() -> tuple[Path, int, str]:
-    """Run every pin with the audit enabled in a private log root.
-
-    Return that run's directory, the engine's status and the tail of its output. A failed pin is
-    still parsed on purpose: the audit names the reference it disagrees about, which is the
-    diagnosis the failure alone cannot give.
-    """
-    flags = os.environ.get("ZIG_CO_ZFLAGS", "")
-    env = dict(
-        os.environ,
-        ZIG_CO_AUDIT_AIR_OPERANDS="1",
-        ZIG_CO_ZFLAGS=f"{flags} --debug-log z_lowering".strip(),
-        ZIG_CO_RUN_ROOT=RUN_ROOT,
-    )
-    run = subprocess.run(
-    # A small slot count on purpose: these gates run a handful of pins, and the gate runner
-    # already runs several gates at once. Asking for the engine default (16) here would put every
-    # pin of every concurrent gate in flight and oversubscribe the box -- under that load a compile
-    # can be killed and its verdict is lost, which reads as a pin failure that is not one.
-        ["./work/run-tests.sh", "-j3", *CASES], env=env, capture_output=True, text=True, errors="replace"
-    )
-    dirs = sorted(Path(RUN_ROOT).glob("run-tests-*"))
-    if not dirs:
-        sys.exit(f"no run directory under {RUN_ROOT} (did the matrix run skip the pins?)")
-    return dirs[-1], run.returncode, run.stdout[-2000:]
-
-
-def audit_totals(run_dir: Path) -> list[Pin]:
+def audit_totals(pins_run) -> list[Pin]:
     """Read the audit lines of every pin, stopping when a compile log is missing."""
     pins: list[Pin] = []
     for case in CASES:
-        log = run_dir / f"t_{case}.c.log"
-        if not log.is_file():
-            sys.exit(f"missing compile log {log}")
         pin = Pin(case)
-        for line in log.read_text(errors="replace").splitlines():
+        for line in pins_run.text(case).splitlines():
             pin.note(line)
         pins.append(pin)
         print(f"{case}: audits={pin.audits} insts={pin.insts}")
@@ -209,8 +181,11 @@ def z_floor_problems(z_counts: dict[str, int]) -> list[str]:
 
 
 def main() -> int:
-    run_dir, run_rc, run_tail = run_pins()
-    pins = audit_totals(run_dir)
+    # The audit lines come from a compile-time check enabled by an environment variable, so a run
+    # is requested with it set; its own status is reported rather than raised, because a pin whose
+    # audit is missing entirely reads as zero audits and needs the same message either way.
+    pins_run = run_pins(CASES, RUN_ROOT, extra_env={"ZIG_CO_AUDIT_AIR_OPERANDS": "1"})
+    pins = audit_totals(pins_run)
     print(f"coverage: {sum(pin.insts for pin in pins)} instruction(s) over {len(pins)} pin(s)")
     z_counts: dict[str, int] = {}
     for pin in pins:
@@ -231,8 +206,8 @@ def main() -> int:
     # reported together with the coverage, because a disabled audit makes the counters read zero:
     # the failure alone would send a reader to the wrong place.
     problems: list[str] = []
-    if run_rc != 0:
-        problems.append(f"the pins did not all pass (rc={run_rc}):\n{run_tail}")
+    if pins_run.rc != 0:
+        problems.append(f"the pins did not all pass (rc={pins_run.rc}):\n{pins_run.output[-2000:]}")
     problems.extend(source for pin in pins if pin.misses or pin.past_air or pin.changed for source in pin.problems())
     silent = [pin.case for pin in pins if pin.audits == 0]
     if silent:

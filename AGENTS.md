@@ -2,6 +2,14 @@
 
 This repository enforces strict engineering standards aligned with top-tier open-source projects. All AI agents, automated tools, and contributors must strictly adhere to the following directives when operating within this codebase.
 
+**Read `docs/conventions.md` before touching anything.** It is the binding statement of what this
+repository is and why: the directory layout contract, the build and test discipline, the log, cache
+and temp-tree contracts, and the script conventions. This file states what a contributor must do;
+`docs/conventions.md` states the shape those rules serve, down to which directory a tool may write
+and which environment variable names it may use. Editing `work/`, `tests-*/`, or a gate without
+having read it is the standard way a change lands that looks correct and violates three contracts.
+When the two files appear to disagree, `docs/conventions.md` wins and this file has a bug.
+
 ---
 
 ## 1. Language & Communication Protocols

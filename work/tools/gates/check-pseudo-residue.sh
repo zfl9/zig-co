@@ -25,17 +25,18 @@
 #   newest run).
 set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-LOG_DIR="${1:-$ROOT_DIR/work/log/run-reject}"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
+LOG_DIR="${1:-$PROJ_ROOT/work/log/run-reject}"
 if [ ! -d "$LOG_DIR" ]; then
     echo "no log directory at $LOG_DIR; run ./work/run-reject.sh first" >&2
     exit 2
 fi
 # Anchor on the stable part of the wording so a note appended to the message does not hide it.
 pattern='was not lowered by the z lowering pass'
-backstop_src="$ROOT_DIR/src/codegen/llvm.zig"
+backstop_src="$PROJ_ROOT/src/codegen/llvm.zig"
 if ! grep -qF -- "$pattern" "$backstop_src" 2>/dev/null; then
-    echo "pseudo residue check: FAIL -- the backstop message is gone from ${backstop_src#"$ROOT_DIR"/}" >&2
+    echo "pseudo residue check: FAIL -- the backstop message is gone from ${backstop_src#"$PROJ_ROOT"/}" >&2
     echo "  the gate greps logs for it and would pass silently; update the pattern here and in llvm.zig" >&2
     exit 1
 fi

@@ -33,11 +33,13 @@ Usage:
     python3 work/tools/gates/check-delivery-ladder.py
 """
 
-import os
 import re
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from pins import run_pins, sum_census  # noqa: E402 (sibling helper, located by its own marker)
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
 CASES = ("zcall-result-three-tier", "value-container-slot-ladder", "yield-slot-ladder")
@@ -53,56 +55,24 @@ CONTAINER_CENSUS = re.compile(r"value container placement: stack=(\d+) frame=(\d
 YIELD_CENSUS = re.compile(r"yield value placement: direct=(\d+) frame=(\d+)")
 
 
-def run_pins() -> Path:
-    """Run every pin with the census enabled in a private log root, and return that run's directory."""
-    flags = os.environ.get("ZIG_CO_ZFLAGS", "")
-    env = dict(
-        os.environ,
-        ZIG_CO_ZFLAGS=f"{flags} --debug-log z_lowering".strip(),
-        ZIG_CO_RUN_ROOT=RUN_ROOT,
-    )
-    run = subprocess.run(
-    # A small slot count on purpose: these gates run a handful of pins, and the gate runner
-    # already runs several gates at once. Asking for the engine default (16) here would put every
-    # pin of every concurrent gate in flight and oversubscribe the box -- under that load a compile
-    # can be killed and its verdict is lost, which reads as a pin failure that is not one.
-        ["./work/run-tests.sh", "-j3", *CASES], env=env, capture_output=True, text=True, errors="replace"
-    )
-    if run.returncode != 0:
-        sys.exit(f"the pins did not all pass (rc={run.returncode}):\n{run.stdout[-2000:]}")
-    dirs = sorted(Path(RUN_ROOT).glob("run-tests-*"))
-    if not dirs:
-        sys.exit(f"no run directory under {RUN_ROOT} (did the matrix run skip the pins?)")
-    return dirs[-1]
-
-
-def census_totals(log: Path, pattern: re.Pattern, tiers: int) -> list[int]:
-    """Sum one case's census lines, failing when the line the gate depends on was not printed."""
-    if not log.is_file():
-        sys.exit(f"missing compile log {log}")
-    totals = [0] * tiers
-    seen = False
-    for line in log.read_text(errors="replace").splitlines():
-        match = pattern.search(line)
-        if match is None:
-            continue
-        seen = True
-        for index, group in enumerate(match.groups()[:tiers]):
-            totals[index] += int(group)
+def census_totals(pins, case: str, pattern: re.Pattern, tiers: int) -> list[int]:
+    """Sum one case's census line, failing when the line the gate depends on was not printed."""
+    totals, seen = sum_census(pins.text(case), pattern, tiers)
     if not seen:
-        sys.exit(f"no census in {log}: is the lowering still printing it?")
+        sys.exit(f"no census in the pins for {case}: is the lowering still printing it?")
     return totals
 
 
 def main() -> int:
-    run_dir = run_pins()
+    pins = run_pins(CASES, RUN_ROOT)
+    pins.require_pass()
     gaps: list[str] = []
     for case, pattern, names in (
         (CASES[0], CALL_RESULT_CENSUS, CALL_RESULT_TIERS),
         (CASES[1], CONTAINER_CENSUS, CONTAINER_TIERS),
         (CASES[2], YIELD_CENSUS, YIELD_TIERS),
     ):
-        totals = census_totals(run_dir / f"t_{case}.c.log", pattern, len(names))
+        totals = census_totals(pins, case, pattern, len(names))
         summary = " ".join(f"{name}={count}" for name, count in zip(names, totals))
         print(f"{case}: {summary} total={sum(totals)}")
         gaps += [f"{case}:{name}" for name, count in zip(names, totals) if count == 0]

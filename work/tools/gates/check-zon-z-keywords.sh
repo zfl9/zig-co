@@ -21,9 +21,10 @@
 # Usage: ./work/gates.sh invokes this; manual use: ./work/tools/gates/check-zon-z-keywords.sh [-v]
 set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+# shellcheck source=../lib/dir.sh
+source "$SCRIPT_DIR/../lib/dir.sh"
 TESTDATA="$SCRIPT_DIR/testdata"
-ZIG="$ROOT_DIR/zig"
+ZIG="$PROJ_ROOT/zig"
 
 VERBOSE=no
 case "${1:-}" in
@@ -33,14 +34,14 @@ case "${1:-}" in
 esac
 
 if [ ! -x "$ZIG" ]; then
-    echo "zon z keywords: FAIL -- no compiler at ${ZIG#"$ROOT_DIR"/}; run ./work/build.sh first" >&2
+    echo "zon z keywords: FAIL -- no compiler at ${ZIG#"$PROJ_ROOT"/}; run ./work/build.sh first" >&2
     exit 1
 fi
 
 # Fixtures are the whole input of this gate, so their absence is a failure rather than an empty run.
 for fixture in zon-plain.zon zon-z-call.zon zon-z-fn.zon; do
     if [ ! -s "$TESTDATA/$fixture" ]; then
-        echo "zon z keywords: FAIL -- missing or empty fixture ${TESTDATA#"$ROOT_DIR"/}/$fixture" >&2
+        echo "zon z keywords: FAIL -- missing or empty fixture ${TESTDATA#"$PROJ_ROOT"/}/$fixture" >&2
         exit 1
     fi
 done

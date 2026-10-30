@@ -42,7 +42,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from repo import LOG_ROOT, REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 ROOT = REPO_ROOT
 SUITE_DIR = "tests-shape"
@@ -268,7 +268,7 @@ def write_corpus(out: Path):
 
 
 def newest_logdir():
-    logs = sorted((ROOT / "work/log").glob("run-shape-*"), key=lambda p: p.stat().st_mtime)
+    logs = sorted((LOG_ROOT).glob("run-shape-*"), key=lambda p: p.stat().st_mtime)
     return logs[-1] if logs else None
 
 

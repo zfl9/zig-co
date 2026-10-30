@@ -22,13 +22,14 @@
 #    wholesale rewrite (`0 added / 949986 deleted` on this tree). `read-tree HEAD` fixes it.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# shellcheck source=lib/dir.sh
+source "$SCRIPT_DIR/lib/dir.sh"
 # The work tree is the repository root: the fork vendors upstream's tree in place, so the same
 # tree also carries directories upstream never had (docs/, tests*/, work/, research/). Diffing all of
 # it would report every one of them as an addition, so an unspecified pathspec means upstream's
 # own top-level entries, read from the baseline instead of restated here.
-SRC_DIR="$ROOT_DIR"
-BASELINE="$ROOT_DIR/.git-upstream"
+SRC_DIR="$PROJ_ROOT"
+BASELINE="$PROJ_ROOT/.git-upstream"
 UPSTREAM_URL="https://github.com/ziglang/zig.git"
 UPSTREAM_TAG="0.15.2"
 # Commit the tag resolves to. A tag is a moving name in principle and this number is the contract the
@@ -48,7 +49,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ ! -d "$BASELINE" ]; then
-    echo "cloning $UPSTREAM_URL at $UPSTREAM_TAG into ${BASELINE#"$ROOT_DIR"/}" >&2
+    echo "cloning $UPSTREAM_URL at $UPSTREAM_TAG into ${BASELINE#"$PROJ_ROOT"/}" >&2
     # `--depth 1` keeps the checkout to one tag's worth of objects (36 MB here); the tag object
     # itself is fetched, so `git diff 0.15.2` resolves. The clone prints a warning that the tag is
     # not a commit, which is what a shallow tag clone says and not a failure.
@@ -58,7 +59,7 @@ fi
 head_commit="$(git --git-dir="$BASELINE" rev-parse HEAD)"
 if [ "$head_commit" != "$UPSTREAM_COMMIT" ]; then
     echo "baseline mismatch: HEAD is $head_commit, pinned $UPSTREAM_COMMIT" >&2
-    echo "remove ${BASELINE#"$ROOT_DIR"/} and re-run to re-clone" >&2
+    echo "remove ${BASELINE#"$PROJ_ROOT"/} and re-run to re-clone" >&2
     exit 1
 fi
 

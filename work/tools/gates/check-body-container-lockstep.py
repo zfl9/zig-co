@@ -25,6 +25,10 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+
 FN_START = re.compile(r"^\s*(?:pub )?fn (\w+)\(")
 ARM = re.compile(r"^\s*(\.[A-Za-z_@\"].*?)=>\s*")
 SWITCH_TAGS = {"switch_br", "loop_switch_br"}
@@ -123,7 +127,7 @@ def tag_list(lines: list[str], name: str) -> set[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--file", default="src/z_lowering.zig", type=Path)
+    parser.add_argument("--file", default=str(REPO_ROOT / "src/z_lowering.zig"), type=Path)
     args = parser.parse_args()
 
     lines = args.file.read_text().splitlines()
