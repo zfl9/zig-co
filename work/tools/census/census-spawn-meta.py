@@ -16,7 +16,7 @@ candidate finder, not a decision -- confirm a hit by compiling the case.
 Scan the forward corpora only. `tests-reject/` pins the guard on purpose (see
 `rej-spawn-result-type-mismatch.zig`), so its hits are the expected verdict, not a defect.
 
-Usage: check-spawn-meta.py DIR [DIR...]
+Usage: census-spawn-meta.py DIR [DIR...]
 """
 import re
 import sys
@@ -152,7 +152,7 @@ def scan(path: Path) -> tuple[list[str], int]:
 
 
 def main(argv: list[str]) -> int:
-    assert len(argv) >= 2, "usage: check-spawn-meta.py DIR [DIR...]"
+    assert len(argv) >= 2, "usage: census-spawn-meta.py DIR [DIR...]"
     files = []
     for arg in argv[1:]:
         directory = Path(arg)

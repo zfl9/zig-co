@@ -18,6 +18,8 @@
 # tracer output of one case). Keyword arguments filter the engine only; the verdict needs the whole
 # matrix, so a filtered run says so instead of reporting the cases it skipped.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=tools/lib/dir.sh
+source "$SCRIPT_DIR/tools/lib/dir.sh"
 TOOL="$SCRIPT_DIR/tools/suites/shape-matrix.py"
 export ZIG_CO_SUITE_DIR="tests-shape"
 export ZIG_CO_SUITE_MODE="forward"

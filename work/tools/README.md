@@ -67,10 +67,9 @@ fixtures and the `build-summary` fixture, located relative to the gate that read
 |---|---|
 | `source-stamp.sh` | `work/build.sh` and the run engine: the source fingerprint that refuses a stale compiler (sourced) |
 | `dir.sh` | every entry point and every gate that touches a directory: the repository root, the cache tree with its budgets, `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`, run directories, scratch and stable working directories, `TMPDIR`, the run lock (sourced; one implementation of the layout contracts in `docs/conventions.md` §1, §4.1, §4.2) |
-| `gate-verdict.sh` | the gates: `OK`/`FAIL` wording, stderr, and the exit status that follows from them (sourced) |
 | `repo.py` | the Python tools: the repository root (walking up to `.git`), the `work/` path constants, and `anchor()` so no tool depends on the caller's working directory |
 | `pins.py` | `gates/check-{carrier-reach,delivery-ladder,dispatch-shape,operand-audit}.py`: run the corpus pins in a private log root, prove the run happened, and sum the census they print |
-| `zfn_bodies.py` | `census/census-spawn-meta.py`: zfn body boundaries and comment-stripped scanning |
+| `zfn_bodies.py` | `census/census-spawn-meta.py` and `gates/check-dispatch-shape.py`: zfn body boundaries and comment-stripped scanning |
 
 ## source-ast/
 
