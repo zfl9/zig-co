@@ -49,17 +49,9 @@ echo $$ > "$PID_FILE"
 trap 'rm -f "$PID_FILE"' EXIT
 zig_co_run_prune unit "$LOG_DIR"
 
-trim_cache() {
-    local dir="$1" budget_m="$2" used
-    [ -d "$dir" ] || return 0
-    [ "${ZIG_CO_CACHE_KEEP:-}" = "1" ] && return 0
-    used=$(du -sm "$dir" 2>/dev/null | cut -f1)
-    if [ "${used:-0}" -gt "$budget_m" ]; then
-        echo "=== cache clear: $dir ${used}M > ${budget_m}M, rebuild wholesale ==="
-        rm -rf "$dir"; mkdir -p "$dir"
-    fi
-}
-trim_cache "$CACHE_DIR" "${ZIG_CO_UNIT_CACHE_BUDGET_M:-5120}"
+# shellcheck source=tools/lib/cache.sh
+source "$PROJ_ROOT/work/tools/lib/cache.sh"
+zig_co_trim_cache "$CACHE_DIR" "${ZIG_CO_UNIT_CACHE_BUDGET_M:-5120}"
 
 args=(build test-unit --summary all --cache-dir "$CACHE_DIR")
 if [ -n "$FILTER" ]; then

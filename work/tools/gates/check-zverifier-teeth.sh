@@ -47,6 +47,10 @@ done
 SCRATCH="$ROOT_DIR/work/tmp/gate-zverifier-teeth"
 rm -rf "$SCRATCH"
 mkdir -p "$SCRATCH"
+# Its own caches, or five compiles land in the compiler build's tree and in ~/.cache/zig.
+source "$SCRIPT_DIR/../lib/cache.sh"
+zig_co_gate_cache "$ROOT_DIR/work/cache/gates" zverifier
+CACHE_ARGS=(--cache-dir "$GATE_CACHE_LOCAL" --global-cache-dir "$GATE_CACHE_GLOBAL")
 CASE="$ROOT_DIR/tests/control-yield-in-loop.zig"
 
 fail() {
@@ -57,32 +61,63 @@ fail() {
 # Field 1 is the mutation name the emitter understands, field 2 is the wording its refusal must
 # carry. `drop-label` is the odd one: a branch whose target has no block is not a shape the pass can
 # decline, so it aborts through `gateFail` and the assertion is the invariant's own name.
+#
+# The four injections and the clean control compile the same case under five different compilers, so
+# they are independent and run side by side: five sequential compiles cost ~15s, none of which is
+# waiting on anything. The status is written to a file rather than inspected in the subshell, because
+# a failure inside one would exit only that subshell.
+mutations=()
+wants=()
 while read -r mutation want; do
-    out="$(
-        ZIG_CO_ZVERIFY_MUTATE="$mutation" "$ZIG" build-exe "$CASE" \
-            --zig-lib-dir "$ROOT_DIR/lib" \
-            -femit-bin="$SCRATCH/$mutation" 2>&1
-    )" && fail "injection '$mutation' compiled: the verifier did not reject the body it was given"
-    case "$out" in
-        *"$want"*) ;;
-        *)
-            echo "--- output of the '$mutation' run ---" >&2
-            printf '%s\n' "$out" | head -20 >&2
-            fail "injection '$mutation' was rejected without naming '$want'"
-            ;;
-    esac
+    mutations+=("$mutation")
+    wants+=("$want")
 done <<'TABLE'
 duplicate emit-verify-duplicate
 drop-label branch target without a label block
 dominance emit-verify-dominance
 align emit-verify-slot-align
 TABLE
+for mutation in "${mutations[@]}"; do
+    (
+        # Each injection gets its own local cache: five compilers sharing one directory is a
+        # question this gate is not asking, and a refusal that arrives as a cache race would be
+        # indistinguishable from the refusal being tested.
+        rc=0
+        out=$( ZIG_CO_ZVERIFY_MUTATE="$mutation" "$ZIG" build-exe "$CASE" \
+                   --zig-lib-dir "$ROOT_DIR/lib" \
+                   --cache-dir "$SCRATCH/cache-$mutation" --global-cache-dir "$GATE_CACHE_GLOBAL" \
+                   -femit-bin="$SCRATCH/$mutation" 2>&1 ) || rc=$?
+        printf '%s\n' "$out" >"$SCRATCH/out-$mutation"
+        printf '%s\n' "$rc" >"$SCRATCH/rc-$mutation"
+    ) &
+done
+# The control: no injection, same case, same compiler. Without it a verifier that refuses everything
+# under every condition would satisfy the loop below.
+(
+    rc=0
+    "$ZIG" build-exe "$CASE" --zig-lib-dir "$ROOT_DIR/lib" "${CACHE_ARGS[@]}" \
+        -femit-bin="$SCRATCH/clean" >"$SCRATCH/out-clean" 2>&1 || rc=$?
+    printf '%s\n' "$rc" >"$SCRATCH/rc-clean"
+) &
+wait
 
-# The control: no injection, same case, same compiler. Without this a verifier that refuses
-# everything under every condition would satisfy the loop above.
-"$ZIG" build-exe "$CASE" --zig-lib-dir "$ROOT_DIR/lib" \
-    -femit-bin="$SCRATCH/clean" >/dev/null 2>&1 ||
-    fail "the same case does not compile without an injection"
+for index in "${!mutations[@]}"; do
+    mutation="${mutations[$index]}"
+    want="${wants[$index]}"
+    [ "$(cat "$SCRATCH/rc-$mutation")" -ne 0 ] ||
+        fail "injection '$mutation' compiled: the verifier did not reject the body it was given"
+    case "$(cat "$SCRATCH/out-$mutation")" in
+        *"$want"*) ;;
+        *)
+            echo "--- output of the '$mutation' run ---" >&2
+            head -20 "$SCRATCH/out-$mutation" >&2
+            fail "injection '$mutation' was rejected without naming '$want'"
+            ;;
+    esac
+done
+[ "$(cat "$SCRATCH/rc-clean")" -eq 0 ] ||
+    { echo "--- output of the clean control ---" >&2; head -20 "$SCRATCH/out-clean" >&2
+      fail "the same case does not compile without an injection"; }
 "$SCRATCH/clean" >/dev/null 2>&1 || fail "the case compiled without an injection but did not run"
 
 echo "zverifier teeth OK: 4 injections named, control compiles and runs"

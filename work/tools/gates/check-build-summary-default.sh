@@ -35,13 +35,18 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-# Its own caches: the point is the runner's own output, and a shared cache would make this gate
-# depend on whatever else ran before it. The fixture is copied rather than built in place so the
-# tracked testdata directory is never written to.
+# Its own caches: the point is the runner's own output, and a cache shared with the compiler build
+# would make this gate depend on whatever ran before it. They persist across runs -- a cold build of
+# even an empty fixture recompiles the build runner and std, ~19s, where warm it is 20ms -- and zig
+# keys them by content, so a stale entry cannot answer for a changed file. The fixture itself is
+# copied into work/tmp so the tracked testdata directory is never written to.
 FIXTURE="$SCRIPT_DIR/testdata/build-summary/build.zig"
 SCRATCH="$ROOT_DIR/work/tmp/gate-build-summary"
 rm -rf "$SCRATCH"
-mkdir -p "$SCRATCH/cache" "$SCRATCH/global"
+mkdir -p "$SCRATCH"
+source "$SCRIPT_DIR/../lib/cache.sh"
+zig_co_gate_cache "$ROOT_DIR/work/cache/gates" build-summary
+CACHE_ARGS=(--cache-dir "$GATE_CACHE_LOCAL" --global-cache-dir "$GATE_CACHE_GLOBAL")
 cp "$FIXTURE" "$SCRATCH/build.zig"
 cd "$SCRATCH"
 
@@ -51,7 +56,7 @@ fail() {
 }
 
 run_build() {
-    "$ZIG" build --cache-dir "$SCRATCH/cache" --global-cache-dir "$SCRATCH/global" "$@" 2>&1
+    "$ZIG" build "${CACHE_ARGS[@]}" "$@" 2>&1
 }
 
 default_out="$(run_build)" || fail "the default 'zig build' failed"
@@ -66,7 +71,9 @@ quiet_out="$(run_build --summary failures)"
 silent_out="$(run_build --summary none)"
 [ -z "$silent_out" ] || fail "'--summary none' printed: $silent_out"
 
-help_out="$("$ZIG" build --help 2>&1)"
+# The caches go to --help as well: without them it compiles the build runner into the user cache
+# (~/.cache/zig), which is both 19 seconds and a write outside the repository.
+help_out="$("$ZIG" build --help "${CACHE_ARGS[@]}" 2>&1)"
 case "$help_out" in
     *"(Default) Only print failed steps"*)
         fail "'zig build --help' still calls 'failures' the default" ;;

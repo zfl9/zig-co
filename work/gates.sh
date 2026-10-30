@@ -1,7 +1,16 @@
 #!/bin/bash
 # gates.sh -- the static and structural gates that judge the tree itself.
 #
-# Usage: ./work/gates.sh [logdir]        (logdir defaults to work/log/run-reject)
+# Usage: ./work/gates.sh [-jN] [--only NAME[,NAME...]] [logdir]
+#        ./work/gates.sh --list
+#
+#   -jN          run N gates at a time (default: half the cores, at most 6; -j1 streams in order)
+#   --only NAME  run just these gates; together with --list this is the iteration loop, and it is
+#                the only way to run part of the set -- there is no "quick" default that silently
+#                drops the expensive gates, because a gate that never runs on the way out is not a
+#                gate
+#   --list       print the gate names in declaration order and exit
+#   logdir       the reject transcript to read (default: work/log/run-reject)
 #
 # Why this is not one of the run-*.sh wrappers: those run a corpus and report verdicts per case,
 # while these judge the tree -- source shape, doc anchors, build configuration, and one class that
@@ -37,31 +46,148 @@ export PYTHONDONTWRITEBYTECODE=1
 G="$SCRIPT_DIR/tools/gates"    # one directory per gate: the file name is the gate
 run_link="$SCRIPT_DIR/log/run-reject"
 
-case "${1:-}" in
-    -h | --help)
-        sed -n '2,27p' "$0"
-        exit 0
-        ;;
-    "") ;;
-    *)
-        run_link="$1"
-        if [ ! -d "$run_link" ]; then
-            echo "ERROR: no transcript directory at $run_link" >&2
-            echo "  run ./work/run-reject.sh first, or pass the run directory to check." >&2
+# The declared gates, in declaration order, read from this file: one source of truth for what runs,
+# what --list prints and what --only may name. A gate reached only through a branch that no longer
+# runs is caught by the accounting check at the end, not by this list.
+declared_names="$(grep -oE '^[[:space:]]*gate [A-Za-z0-9_-]+' "${BASH_SOURCE[0]}" | awk '{print $2}')"
+declared_count="$(printf '%s\n' "$declared_names" | wc -l)"
+
+# A small pool on purpose. The expensive gates are themselves parallel (c-opt compiles six ways at
+# once, zverifier five), so a wide pool buys seconds and costs contention: measured on 12 cores,
+# -j3 is both the fastest and the only setting that stayed green across repeated runs, -j4 and -j6
+# traded places with each other and lost verdicts to oversubscription. A quarter of the cores,
+# capped at 4, keeps the overlap without filling the machine.
+JOBS=$(( $(nproc 2>/dev/null || echo 4) / 4 ))
+[ "$JOBS" -lt 2 ] && JOBS=2
+[ "$JOBS" -gt 4 ] && JOBS=4
+ONLY=()
+VERBOSE=""
+LIST=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h | --help)
+            awk 'NR > 1 { if ($0 == "set -uo pipefail") exit; sub(/^# ?/, ""); print }' "$0"
+            exit 0
+            ;;
+        --list)
+            printf '%s\n' "$declared_names"
+            exit 0
+            ;;
+        --only)
+            shift
+            [ "$#" -gt 0 ] || { echo "ERROR: --only needs a gate name" >&2; exit 2; }
+            IFS=, read -ra more <<< "$1"
+            ONLY+=("${more[@]}")
+            ;;
+        --only=*)
+            IFS=, read -ra more <<< "${1#--only=}"
+            ONLY+=("${more[@]}")
+            ;;
+        -j)
+            shift
+            JOBS="${1:-}"
+            ;;
+        -j*)
+            JOBS="${1#-j}"
+            ;;
+        -v | --verbose)
+            VERBOSE=1
+            ;;
+        -*)
+            echo "ERROR: unknown option $1 (see --help)" >&2
             exit 2
-        fi
+            ;;
+        *)
+            run_link="$1"
+            if [ ! -d "$run_link" ]; then
+                echo "ERROR: no transcript directory at $run_link" >&2
+                echo "  run ./work/run-reject.sh first, or pass the run directory to check." >&2
+                exit 2
+            fi
+            ;;
+    esac
+    shift
+done
+case "${JOBS:-}" in
+    '' | *[!0-9]*)
+        echo "ERROR: -j takes a number, got '${JOBS:-}'" >&2
+        exit 2
         ;;
 esac
+[ "$JOBS" -lt 1 ] && JOBS=1
 [ -d "$run_link" ] || run_link=""
 
+# --only names must exist: a typo would otherwise quietly run nothing and report green.
+for name in ${ONLY[@]+"${ONLY[@]}"}; do
+    if ! printf '%s\n' "$declared_names" | grep -qx -- "$name"; then
+        echo "ERROR: no gate named '$name' (see ./work/gates.sh --list)" >&2
+        exit 2
+    fi
+done
+selected() {
+    [ "${#ONLY[@]}" -eq 0 ] && return 0
+    local name="$1" pick
+    for pick in "${ONLY[@]}"; do
+        [ "$pick" = "$name" ] && return 0
+    done
+    return 1
+}
+
+# The gates are independent processes writing to their own scratch directories and their own private
+# run roots, so they run side by side; the expensive ones take tens of seconds and the cheap ones
+# milliseconds, which is what makes a pool worth having. Output goes to one log per gate in a run
+# directory (work/log/run-gates-<stamp>/, pruned like every other suite's), and the summary prints one
+# line per gate plus the full log of anything red: the logs stay readable in order, and a red gate
+# still arrives with its own explanation.
+LOG_DIR="$SCRIPT_DIR/log"; mkdir -p "$LOG_DIR"
+# shellcheck source=tools/lib/log-run.sh
+source "$SCRIPT_DIR/tools/lib/log-run.sh"
+zig_co_run_dir gates "$LOG_DIR"
+zig_co_run_prune gates "$LOG_DIR"
+
+# Gates that spawn the compiler keep their caches under work/cache/gates/ (the global one is shared,
+# the local ones are per gate). Trimmed here, once, before any gate starts: dropping a cache while a
+# gate is compiling out of it would fail that gate for a reason that has nothing to do with the tree.
+# shellcheck source=tools/lib/cache.sh
+source "$SCRIPT_DIR/tools/lib/cache.sh"
+zig_co_trim_cache "$PROJ_ROOT/work/cache/gates" "${ZIG_CO_GATE_CACHE_BUDGET_M:-2048}"
+
 ran=0
-reds=()
-skips=()
+filt=0
+declare -a skips=()
+declare -A launched=()
+declare -A red_flag=()
 gate() {
-    local name="$1"
+    local name="$1" log t0 t1 rc
     shift
+    if ! selected "$name"; then
+        filt=$((filt + 1))
+        return 0
+    fi
     ran=$((ran + 1))
-    "$@" || reds+=("$name")
+    launched[$name]=1
+    log="$RUN_DIR/gate-$name.log"
+    # Per-gate wall time, so the cost of the set is a measurement rather than a hunch. EPOCHREALTIME
+    # is bash 5; the dot is dropped for integer arithmetic, so the unit is microseconds.
+    if [ "$JOBS" -le 1 ]; then
+        t0=${EPOCHREALTIME/./}
+        rc=0
+        "$@" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
+        [ "$rc" -ne 0 ] && red_flag[$name]=1
+        t1=${EPOCHREALTIME/./}
+        printf '%s %s\n' "$rc" "$(( (t1 - t0) / 1000 ))" >"$RUN_DIR/gate-$name.meta"
+    else
+        while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do
+            wait -n
+        done
+        (
+            s=${EPOCHREALTIME/./}
+            "$@" >"$log" 2>&1
+            rc=$?
+            e=${EPOCHREALTIME/./}
+            printf '%s %s\n' "$rc" "$(( (e - s) / 1000 ))" >"$RUN_DIR/gate-$name.meta"
+        ) &
+    fi
 }
 skip() {
     local name
@@ -217,22 +343,57 @@ gate terminator-arms python3 "$G/check-terminator-arms.py"
 # work/tools/source-ast/run.sh test under the bridge's own Zig version guard).
 gate source-ast "$G/check-source-ast-bridge.sh"
 
-red=${#reds[@]}
-skip=${#skips[@]}
-pass=$((ran - red))
-total=$((ran + skip))
-# Accounting invariant: every `gate` line in this file was either run or skipped. A mismatch means
-# a gate is unreachable (left inside a branch that no longer runs) and would have counted as green
-# by never appearing.
-declared=$(grep -cE '^[[:space:]]*gate ' "${BASH_SOURCE[0]}")
-if [ "$total" -ne "$declared" ]; then
-    echo "GATES-ACCOUNTING-ERROR: ${total} gate(s) accounted for, ${declared} declared in $0"
+wait
+
+reds=()
+passed=0
+times=()
+skip=0
+for name in $declared_names; do
+    if [ -n "${launched[$name]:-}" ]; then
+        read -r rc ms <"$RUN_DIR/gate-$name.meta"
+        times+=("${ms}ms $name")
+        if [ "$rc" -eq 0 ]; then
+            passed=$((passed + 1))
+            [ -n "$VERBOSE" ] && printf '  pass %-16s %6sms\n' "$name" "$ms"
+        else
+            reds+=("$name")
+            printf '  red  %-16s %6sms\n' "$name" "$ms"
+            sed 's/^/    /' "$RUN_DIR/gate-$name.log"
+        fi
+    fi
+done
+for name in ${skips[@]+"${skips[@]}"}; do
+    skip=$((skip + 1))
+done
+# Accounting invariant: every declared `gate` line either ran, was skipped, or was excluded by
+# --only. A mismatch means a gate is unreachable (left inside a branch that no longer runs) and
+# would have counted as green by never appearing. `--only` narrows the expected number rather than
+# relaxing the check, so a name that matches nothing is caught too.
+expected="$declared_count"
+[ "${#ONLY[@]}" -gt 0 ] && expected="${#ONLY[@]}"
+if [ "$((ran + skip))" -ne "$expected" ]; then
+    echo "GATES-ACCOUNTING-ERROR: $((ran + skip)) gate(s) accounted for," \
+         "$expected expected of $declared_count declared in $0"
     exit 1
 fi
 
+red=${#reds[@]}
 [ "$red" -gt 0 ] && echo "red: ${reds[*]}"
 echo "==== gates summary ===="
-echo "pass=${pass} red=${red} skip=${skip} (total=${total})"
+if [ "$filt" -gt 0 ]; then
+    echo "pass=${passed} red=${red} skip=${skip} filtered=${filt} (total=${declared_count})"
+else
+    echo "pass=${passed} red=${red} skip=${skip} (total=${declared_count})"
+fi
+if [ "${#times[@]}" -gt 0 ]; then
+    if [ -n "${ZIG_CO_GATE_TIME:-}" ]; then
+        printf '%s\n' "${times[@]}" | sort -rn
+    else
+        echo "slowest: $(printf '%s\n' "${times[@]}" | sort -rn | head -4 | paste -sd' ' -)"
+    fi
+fi
+echo "logs: $RUN_DIR"
 if [ "$red" -gt 0 ]; then
     exit 1
 fi

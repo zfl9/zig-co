@@ -19,8 +19,10 @@ up to `.git`) rather than by counting `..` levels, so moving a file does not sil
 
 ## gates/
 
-`work/gates.sh` runs these in this order (cheap first) and reports one `pass/red/skip` summary. Run
-one directly when iterating; they take a path argument or none, and print their own verdict.
+`work/gates.sh` runs these (three at a time by default, each with output in its own log) and reports
+one `pass/red/skip` summary with a per-gate line. `--list` prints the names, `--only name[,name...]`
+runs a subset; there is no cheap default that drops the expensive gates. A gate takes a path argument
+or none and prints its own verdict, so running one directly is the tight iteration loop.
 
 | gate | tool | what it catches |
 |---|---|---|

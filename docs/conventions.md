@@ -26,6 +26,7 @@
 | `work/log/run-<suite>-<stamp>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
 | `work/cache/local/`、`work/cache/global/` | 测试矩阵（stage3）的 local/global cache（`run.sh` 独占） | ❌ gitignore |
 | `work/cache/unit/` | 编译器单测的构建 cache（`run-unit.sh` 独占） | ❌ gitignore |
+| `work/cache/gates/` | 会 spawn 编译器的门的 cache：`global/` 共享（compiler_rt 与头文件按内容键），其余每个门一份 local（有的门必须冷缓存才看得见编译）。`gates.sh` 开跑前按 `ZIG_CO_GATE_CACHE_BUDGET_M`（默认 2048M）整删超预算 | ❌ gitignore |
 | `.git-upstream/` | 上游基线裸克隆（`work/tools/fetch-upstream-baseline.sh` 可再生）；放在根上与 `.git` 对仗——两者都是拿来对照的仓库 | ❌ gitignore |
 | （树根）`build/`、`.zig-cache/`、`.zig-global-cache/` | 编译器构建产物与缓存（zig2 构建 stage3 用） | ❌ 上游 `.gitignore` + fork 段 |
 
@@ -64,7 +65,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 ./work/build.sh --full            # 强制 cmake 全量（bootstrap 链变更时）
 ./work/run-tests.sh [kw...]       # tests/ 全量矩阵（恒走 LLVM；并发默认 -j16）
 ./work/run-reject.sh [kw...]      # tests-reject/ 期望拒绝组（reverse 模式）
-./work/gates.sh [logdir]          # 结构门全跑（默认读 work/log/run-reject 的 transcript）
+./work/gates.sh                   # 结构门全跑（默认并行 -j3；读 work/log/run-reject 的 transcript）
+./work/gates.sh --list            # 列出 29 道门的名字（声明顺序）
+./work/gates.sh --only layout,zir-lockstep   # 只跑这几道（迭代单个门时用）
 ./work/run-tests.sh anytype       # 关键字过滤（basename 子串匹配）
 ```
 
@@ -74,6 +77,10 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   `work/run.sh` 引擎的薄壳（各自只声明 `ZIG_CO_SUITE_DIR`＋`ZIG_CO_SUITE_MODE`）；
   统一 CLI（`[-jN] [keyword...]`）、统一 verdict 词表与 summary 格式。
   **不要手传 `-j16`**：`-j16` 就是默认值，显式传参只是噪声；`-jN` 只在确需改变并发度时使用。
+- **门与矩阵是两条命令、两种口径**：`gates.sh` 并行跑（默认 `nproc/4` 且不超过 4，实测 12 核上 `-j3`
+  最快且唯一稳定；各门自己的编译也并行），每门一行 `pass/red <名字> <耗时>`、红门附全文，日志落
+  `work/log/run-gates-<stamp>/gate-<name>.log`。**没有"快速档"**：`--only` 是迭代单门用的显式点名，
+  不是默认少跑——一道从不在关闸时跑的门等于不存在。
 - 脚本均自治落盘 `work/log/`，退出时自动展示摘要——**不要**再 `| grep`、`> file` 手动
   重定向（会丢错误摘要行）。
 - **一次 bash 调用只做一种任务**：`build` / `run-*` / `ast-check` / `git` / 文件操作**不得串联或并联**

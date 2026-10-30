@@ -171,7 +171,11 @@ def run_pins() -> tuple[Path, int, str]:
         ZIG_CO_RUN_ROOT=RUN_ROOT,
     )
     run = subprocess.run(
-        ["./work/run-tests.sh", *CASES], env=env, capture_output=True, text=True, errors="replace"
+    # A small slot count on purpose: these gates run a handful of pins, and the gate runner
+    # already runs several gates at once. Asking for the engine default (16) here would put every
+    # pin of every concurrent gate in flight and oversubscribe the box -- under that load a compile
+    # can be killed and its verdict is lost, which reads as a pin failure that is not one.
+        ["./work/run-tests.sh", "-j3", *CASES], env=env, capture_output=True, text=True, errors="replace"
     )
     dirs = sorted(Path(RUN_ROOT).glob("run-tests-*"))
     if not dirs:

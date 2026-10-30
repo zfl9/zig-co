@@ -42,9 +42,14 @@ done
 
 SCRATCH="$ROOT_DIR/work/tmp/gate-c-opt-flags"
 rm -rf "$SCRATCH"
-mkdir -p "$SCRATCH/cache" "$SCRATCH/global"
+mkdir -p "$SCRATCH/cache"
+# The local cache is wiped between steps on purpose (a cached object prints no Clang line, and the
+# -O4/-O3 spelling check counts cache entries); the global one is shared and persistent, because
+# rebuilding compiler_rt for each of the six real builds costs seconds and proves nothing.
+source "$SCRIPT_DIR/../lib/cache.sh"
+zig_co_gate_cache "$ROOT_DIR/work/cache/gates" c-opt
 export ZIG_LOCAL_CACHE_DIR="$SCRATCH/cache"
-export ZIG_GLOBAL_CACHE_DIR="$SCRATCH/global"
+export ZIG_GLOBAL_CACHE_DIR="$GATE_CACHE_GLOBAL"
 
 # The bodies matter twice over: a function that folded away entirely at one level would hide a wrong
 # level, and the same functions are then *run*, so a level that reaches Clang with a broken argument
@@ -113,34 +118,63 @@ entries_one=$(find "$SCRATCH/cache" -name '*.o' | wc -l)
 [ "$entries_one" -eq 2 ] || fail "repeating one spelling added a cache entry ($entries_one), so the count above proves nothing"
 
 # One fresh local cache per mode: a cached C object prints no Clang line at all, and the check would
-# then pass by comparing an empty string.
+# then pass by comparing an empty string. Fresh and separate, so the four modes can compile at the
+# same time -- they are four independent questions about one driver.
+modes=()
+mode_wants=()
 while read -r mode want; do
-    rm -rf "$SCRATCH/cache" "$SCRATCH/mode-$mode"
-    mkdir -p "$SCRATCH/cache"
-    line="$("$ZIG" build-exe "$SCRATCH/root.zig" "$SCRATCH/probe.c" "-O$mode" --verbose-cc \
-        -femit-bin="$SCRATCH/mode-$mode" 2>&1 | grep 'probe\.c' || true)"
-    [ -n "$line" ] || fail "'build-exe -O$mode' printed no Clang line for the C source"
-    got="$(printf '%s\n' "$line" | grep -o -- '-O[0-9A-Za-z]*' | tail -1)"
-    [ "$got" = "$want" ] || fail "'build-exe -O$mode' compiles C at '$got', expected '$want'"
+    modes+=("$mode")
+    mode_wants+=("$want")
 done <<'MODES'
 ReleaseFast -O3
 ReleaseSafe -O2
 ReleaseSmall -Os
 Debug -O0
 MODES
-
+for mode in "${modes[@]}"; do
+    (
+        rc=0
+        "$ZIG" build-exe "$SCRATCH/root.zig" "$SCRATCH/probe.c" "-O$mode" --verbose-cc \
+            --cache-dir "$SCRATCH/cache-$mode" --global-cache-dir "$GATE_CACHE_GLOBAL" \
+            -femit-bin="$SCRATCH/mode-$mode" >"$SCRATCH/mode-$mode.log" 2>&1 || rc=$?
+        printf '%s\n' "$rc" >"$SCRATCH/mode-$mode.rc"
+    ) &
+done
 # The levels are only half the story: the forwarded arguments have to leave a working compile behind,
 # which is the part no flag table can see. Both roads are exercised -- the passthrough driver and the
-# module mode that `zig build` also reaches.
-rm -rf "$SCRATCH/cache"
-mkdir -p "$SCRATCH/cache"
-"$ZIG" cc -O2 "$SCRATCH/probe.c" -o "$SCRATCH/cc_probe" || fail "'zig cc -O2' failed to build the probe"
-"$SCRATCH/cc_probe" || fail "the program 'zig cc -O2' built returned a wrong answer"
+# module mode that `zig build` also reaches -- and each gets its own cache and its own run.
+(
+    rc=0
+    # `zig cc` takes its cache from the environment rather than a flag, so each road gets its own
+    # pair instead of inheriting the (wiped) shared one.
+    ZIG_LOCAL_CACHE_DIR="$SCRATCH/cache-cc" ZIG_GLOBAL_CACHE_DIR="$GATE_CACHE_GLOBAL" \
+        "$ZIG" cc -O2 "$SCRATCH/probe.c" -o "$SCRATCH/cc_probe" || rc=$?
+    [ "$rc" -eq 0 ] && { "$SCRATCH/cc_probe" || rc=$?; }
+    printf '%s\n' "$rc" >"$SCRATCH/road-cc.rc"
+) &
+(
+    rc=0
+    "$ZIG" build-exe "$SCRATCH/root.zig" "$SCRATCH/lib.c" -OReleaseFast \
+        --cache-dir "$SCRATCH/cache-linked" --global-cache-dir "$GATE_CACHE_GLOBAL" \
+        -femit-bin="$SCRATCH/linked" || rc=$?
+    [ "$rc" -eq 0 ] && { "$SCRATCH/linked" || rc=$?; }
+    printf '%s\n' "$rc" >"$SCRATCH/road-linked.rc"
+) &
+wait
 
-rm -rf "$SCRATCH/cache"
-mkdir -p "$SCRATCH/cache"
-"$ZIG" build-exe "$SCRATCH/root.zig" "$SCRATCH/lib.c" -OReleaseFast \
-    -femit-bin="$SCRATCH/linked" || fail "'build-exe -OReleaseFast' failed to build the linked probe"
-"$SCRATCH/linked" || fail "the program 'build-exe -OReleaseFast' built returned a wrong answer"
+for index in "${!modes[@]}"; do
+    mode="${modes[$index]}"
+    want="${mode_wants[$index]}"
+    [ "$(cat "$SCRATCH/mode-$mode.rc")" -eq 0 ] ||
+        { echo "--- output of the -O$mode build ---" >&2; head -20 "$SCRATCH/mode-$mode.log" >&2
+          fail "'build-exe -O$mode' failed"; }
+    line="$(grep 'probe\.c' "$SCRATCH/mode-$mode.log" || true)"
+    [ -n "$line" ] || fail "'build-exe -O$mode' printed no Clang line for the C source"
+    got="$(printf '%s\n' "$line" | grep -o -- '-O[0-9A-Za-z]*' | tail -1)"
+    [ "$got" = "$want" ] || fail "'build-exe -O$mode' compiles C at '$got', expected '$want'"
+done
+[ "$(cat "$SCRATCH/road-cc.rc")" -eq 0 ] || fail "'zig cc -O2' failed to build or run the probe"
+[ "$(cat "$SCRATCH/road-linked.rc")" -eq 0 ] || fail "'build-exe -OReleaseFast' failed to build or run the linked probe"
+
 
 echo "c opt flags: OK (cc levels forwarded, ReleaseFast -O3, ReleaseSafe -O2, ReleaseSmall -Os, Debug -O0, both roads run)"

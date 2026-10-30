@@ -278,7 +278,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 最近一次验证（2026-10-30，工具树重组之后，增量重建）：全量正例 **563/563**
 （runfail 0、crash 0、timeout 0）、编译器源码全量单元 **71/71**、拒降 **70/70**
 （`./work/run-reject.sh`）、形状矩阵 **156/156**（`./work/run-shape.sh`，`SHAPE OK`）、
-结构门 **29/29 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0；含本轮新增的 `log-hygiene`）、
+结构门 **29/29 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0，**24 秒**；含新增的 `log-hygiene`）、
 门的负例扫描 **14/14**（`./work/tools/gates/sweep-gate-teeth.sh`）。同一次运行同时答复了原先挂者的问题：
 Arch 主机（GCC 16 + 显式 target triple）的 `--full` 自举链当前树为绿，`-lc` 用例
 （`tests/zfn-cimport.zig`，经 `run.sh` 的 `*cimport*` 分支传 `-lc`）也 PASS，故 `.sframe` 那条挂账
@@ -726,3 +726,30 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 
 **验收**：`gates.sh` 29/29（负例扫描 14/14）、`run-tests.sh` 563/563、`run-reject.sh` 70/70、
 `run-shape.sh` 156/156（`SHAPE OK`）、`run-unit.sh` 71/71、`work/log` 26 项 ≈ 30M。
+
+### 6.10 门禁提速与调度器丢判决（2026-10-30，已落地）
+
+**动机**：`gates.sh` 一次要 108 秒，其中 7 道门占 104.6 秒。逐门量过之后，成本分三类：22 道解析/
+文档/transcript 门合计 3.4 秒；7 道门要真跑编译器。而这 7 道里有 38 秒是浪费——
+`check-build-summary-default.sh` 把私有缓存只传给了 `zig build`，没传给 `zig build --help`，于是
+`--help` 用默认缓存（`~/.cache/zig`，本机已 11G）冷编译了一遍 build runner。`check-zverifier-teeth.sh`
+更彻底：五次 `build-exe` 一个缓存参数都没传，直接写进共享的 `.zig-cache` 和用户缓存。
+
+**现状**：
+- 缓存：会 spawn 编译器的门用 `work/cache/gates/{global,<gate>}`（global 共享、按内容键；需要冷
+  local 缓存才能看见编译的门保持每次清），`gates.sh` 起跑前按 2G 预算整删；`--help` 也传缓存。
+  build-summary 38.3s → 0.09s，c-opt 25.3s → 9.5s。
+- 门内并行：c-opt 的四个 mode 编译与两条端到端路线、zverifier 的四次注入编译各自并行（每个用独立
+  local 缓存——五次编译共享一个缓存时曾出现编译器 abort，那不是本门要测的东西）。zverifier 21.4s → 5.4s。
+- 门间并行：`gates.sh` 默认 `-j` = `nproc/4` 且 ≤4（12 核上实测 `-j3` 最快且唯一稳定；`-j4`/`-j6`
+  会互相拖慢并出现下面的丢失），每门一行判决 + 红门全文，日志落 `work/log/run-gates-<stamp>/`。
+- CLI：`--list` 列名、`--only` 点名跑（`-j1` 保留今日的流式输出）；不设"快速档"。
+
+**顺带修掉一个真 bug（引擎层）**：`run.sh` 的槽位调度用"手算计数器"配合 `wait -n`——机器繁忙时
+`wait -n` 可能没有回收任何作业，而计数照样自减，于是计数器先到 0，收集阶段就去读还在写的
+`_zjob_c*.out`，读到一个空文件，把一个通过的用例判成 `RUNFAIL ... (scheduler anomaly?)`。复现方式：
+8 个矩阵并发跑 6 个用例，两轮内必现；加了诊断后确认"收集时仍有子进程在跑"。改为按 pid 记账
+（`wait -n -p VAR` 只移除真正回收的那个），40 轮 × 8 并发零复现。
+
+**验收**：`gates.sh` 23.9s（108s → 24s，×4.5），连跑 8 轮全绿；`run-tests.sh` 563/563（引擎改动后）；
+`--list` 29 行、`--only` 越界报错 rc=2。

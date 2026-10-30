@@ -10,7 +10,7 @@
 #   run-<suite>-<stamp>/  one run's products        run-<suite>  symlink to the newest of that suite
 #   build-<stamp>.log     build.sh's own log        build.log    symlink to the newest of those
 #   gate-<name>/          a gate's private run root, pruned inside by the engine
-#   scratch/              hand-run traces           .gitkeep, *-stamp, run-cross.lock   live state
+#   scratch/              hand-run traces           .gitkeep, *-stamp, *.pid, run-cross.lock  (state)
 #
 # Retention is checked against the same numbers the prunes use: ZIG_CO_LOG_KEEP (default 1) per
 # suite, 2 for the cross-target matrix (expensive to repeat), 1 build log. A suite that ran with a
@@ -42,7 +42,7 @@ for path in "$LOG"/*; do
     name="${path##*/}"
     case "$name" in
         .gitkeep | run-cross.lock) continue ;;
-        *-stamp) continue ;;
+        *-stamp | *.pid) continue ;;   # live state: cache stamps and a suite's run lock
         build.log) continue ;;
         build-*.log) builds=$((builds + 1)); continue ;;
         scratch | gate-*) continue ;;
@@ -52,12 +52,10 @@ for path in "$LOG"/*; do
             run-*) ;;
             *) fail "$name: a symlink that is not a run-<suite> pointer"; continue ;;
         esac
+        # A pointer may legitimately leave work/log: ZIG_CO_RUN_ROOT exists to put a run on a bigger
+        # disk, and the engine still repoints the shared name at it. What must not happen is a pointer
+        # whose directory is gone -- then the newest run of that suite cannot be found at all.
         [ -d "$path" ] || { fail "$name: dangling; its run directory is gone"; continue; }
-        real="$(realpath "$path")"
-        case "$real" in
-            "$LOG"/*) ;;
-            *) fail "$name: points outside work/log ($real)" ;;
-        esac
         continue
     fi
     if [ -d "$path" ]; then
