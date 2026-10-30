@@ -65,7 +65,8 @@
    | `.github/`、`README.md`（指上游那两份时） | `.github-upstream/`、`README-upstream.md` |
 
    工具树与套件的搬迁沿用同一张表：`work/tools/suites/run-cross-targets.sh`、
-   `run-coroutine-cost-probes.sh` → `work/suites/` 下同名文件；`work/tools/suites/shape-matrix.py` →
+   `run-coroutine-cost-probes.sh` → `work/suites/` 下同名文件（后者又去掉了 `-probes`，现名
+   `run-coroutine-cost.sh`）；`work/tools/suites/shape-matrix.py` →
    `work/tools/shape-matrix.py`（它是形状套件的驱动器，由 `work/run-shape.sh` 调用）；
    `work/tools/gen-deep-shapes.py` / `gen-suspend-point-shapes.py` →
    `work/tools/gen-perf-deep-probes.py` / `gen-perf-suspend-point-probes.py`（它们生成 `tests-probe/perf-*`，

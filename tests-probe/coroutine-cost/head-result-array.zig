@@ -1,5 +1,5 @@
 // [coroutine cost: head size] Head size for Result=[64]u8.
-// Run: ./work/suites/run-coroutine-cost-probes.sh head-result-array
+// Run: ./work/suites/run-coroutine-cost.sh head-result-array
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §3.1.
 const std = @import("std");
 pub const ZTaskContext = struct {

@@ -1,5 +1,5 @@
 // [coroutine cost: spawn args] A 1 KB @spawn argument lands in the frame params slots without
-// an intermediate copy in optimized IR. Run: ./work/suites/run-coroutine-cost-probes.sh spawn-arg-copy
+// an intermediate copy in optimized IR. Run: ./work/suites/run-coroutine-cost.sh spawn-arg-copy
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §3.3, §5.7.
 const std = @import("std");
 pub const ZTaskContext = struct {

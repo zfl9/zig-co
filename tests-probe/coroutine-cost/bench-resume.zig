@@ -1,6 +1,6 @@
 // [coroutine cost: per-resume] Single-task resume cost against a hand-written state machine.
 // Modes: `z` (the runtime), `native` (a noinline switch drive), `pair` (both in one process,
-// best of five each). Run: ./work/suites/run-coroutine-cost-probes.sh bench-resume
+// best of five each). Run: ./work/suites/run-coroutine-cost.sh bench-resume
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §5.1.
 const std = @import("std");
 

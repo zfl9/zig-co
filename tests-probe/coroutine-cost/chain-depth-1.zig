@@ -1,5 +1,5 @@
 // [coroutine cost: chain depth] One suspension per level through a zcall chain of depth 1;
-// the slope over depths is the per-level cost. Run: ./work/suites/run-coroutine-cost-probes.sh chain-depth
+// the slope over depths is the per-level cost. Run: ./work/suites/run-coroutine-cost.sh chain-depth
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §5.3.
 const std = @import("std");
 pub const ZTaskContext = struct {

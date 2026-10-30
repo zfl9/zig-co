@@ -1,5 +1,5 @@
 #!/bin/bash
-# run-coroutine-cost-probes.sh -- single entry for tests-probe/coroutine-cost.
+# run-coroutine-cost.sh -- single entry for tests-probe/coroutine-cost.
 #
 # The suite measures the z task's memory footprint and its per-resume cost. It lives outside
 # the run-probe matrix for three reasons: the readings depend on the optimization level (the
@@ -7,7 +7,7 @@
 # probe takes its workload from arguments. The numbers and their reading live in
 # docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md.
 #
-# Usage: ./work/suites/run-coroutine-cost-probes.sh [--slow] [keyword...]
+# Usage: ./work/suites/run-coroutine-cost.sh [--slow] [keyword...]
 #   --slow   also run the DebugAllocator/Debug rows (they cost seconds)
 #   keyword  run only probes whose file name contains one of the keywords
 #

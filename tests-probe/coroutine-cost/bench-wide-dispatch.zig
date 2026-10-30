@@ -1,5 +1,5 @@
 // [coroutine cost: dispatch] 64 sequential suspend points (a jump table in the lowered zfn) against a
-// hand-written 64-case state machine. Run: ./work/suites/run-coroutine-cost-probes.sh bench-wide-dispatch
+// hand-written 64-case state machine. Run: ./work/suites/run-coroutine-cost.sh bench-wide-dispatch
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §5.4.
 // the lowered zfn) against a hand-written 64-case state machine with the same control flow.
 // Not part of the repository's sources.
