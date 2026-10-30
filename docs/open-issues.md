@@ -1,7 +1,7 @@
 # z-dialect 遗留问题台账（功能面 / 测试语义）
 
 > 用途：phase-2 开工前的**功能面清零清单**。数据来源：全量 `run-tests.sh` /
-> `run-reject.sh` / `run-probe.sh` / `run-bug.sh`。
+> `run-reject.sh` / `run-probe.sh` / `run-bug.sh`，以及结构门 `gates.sh`。
 >
 > **核心目标（用户复述，一切判断的总纲）**：**普通 `fn` 直接改成 `zfn`、加 `@yield` 或 `zcall`
 > 就应该能编译、能跑对**——最小惊讶原则。凡本台账里出现"只准入 X"的记述，一律读作 **NYI（暂未实现）**，
@@ -56,8 +56,8 @@
 
 ### 守卫覆盖工具
 
-`work/tools/check-guard-coverage.sh`（守卫文案 vs `tests-reject/` 注解差集）接在
-`run-reject.sh` 尾部；白名单见 `work/tools/guard-coverage-allowlist.txt`
+`work/tools/check-guard-coverage.sh`（守卫文案 vs `tests-reject/` 注解差集）由
+`work/gates.sh` 调用；白名单见 `work/tools/guard-coverage-allowlist.txt`
 （源码形状到不了的兜底）。
 
 ### 函数末 drain 防御
@@ -94,7 +94,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 宽分派形状悬崖 | `checkLowered` 的 `max_bodies = 1024` 被"每个挂起点一臂"的合法宽度命中；它不是工作量上界而是**形状悬崖**，走查本就线性 ⇒ **删上界**。凡再遇到"内部上界把合法宽度/深度读成形状"的写法，按本条办：删上界，或换成语义判据，并补回归钉 | `tests/many-suspend-points-wide-dispatch.zig`（`inline for` 展开 1100 个挂起点，跑对 `done=8`） |
 | tuple 槽的声明对齐只在严格更高时记录 | 版式对声明值取 floor（`max(类型自然对齐, 声明值)`），因此"声明值 == 自然对齐"的写入只增元数据、不改布局。两个记录点（over-aligned local、child 槽装最严子帧）共用 `FrameLayout.requireSlotAlign`，判据只能写在它里面并带上槽类型的 natural，否则后加的调用点会重演"每个带 zcall 的帧都挂 `any_aligned_fields`" | `z_lowering` 单测「a slot records a declared alignment only when it exceeds its type's own」、`tests/frame-align-child-mixed.zig` |
 | tuple 的 declared align 是下界 | 它与 struct field 的 `align` **不是同一种语义**：后者可降低自然对齐，tuple 的 declared 只升不降。`Key.TupleType.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 的注释按 floor 陈述；照 struct 语义去实现或描述，写出的代码与 `Type.zig` 三处实现相反 | 文档项，无运行时钉子；布局语义钉在 `Type.abiAlignmentInner`/`fieldAlignmentInner`/`structFieldOffset` |
-| 上游文件里 fork 标识符的 `z` 标记位置 | 标记挂在**名词**上、动词在前（`getZTaskInfo`/`noteZYield`/`recordZCallEdge`），纯名词短语可以 `z<名词>` 开头（`zCallExpr`）；判据是**主语是不是方言概念**，不是代码属不属于 fork（通用 helper 不带，如 `currentBlockTerminated`/`fgIsUnused`）；`zir<Tag>`/`air<Tag>`/`write<Tag>` 这套拼法只给 tag handler | 规则在 `conventions.md` 命名节；`check-glossary-anchors.py` 与 `check-guard-coverage.sh` 随 `run-reject.sh` 跑 |
+| 上游文件里 fork 标识符的 `z` 标记位置 | 标记挂在**名词**上、动词在前（`getZTaskInfo`/`noteZYield`/`recordZCallEdge`），纯名词短语可以 `z<名词>` 开头（`zCallExpr`）；判据是**主语是不是方言概念**，不是代码属不属于 fork（通用 helper 不带，如 `currentBlockTerminated`/`fgIsUnused`）；`zir<Tag>`/`air<Tag>`/`write<Tag>` 这套拼法只给 tag handler | 规则在 `conventions.md` 命名节；`check-glossary-anchors.py` 与 `check-guard-coverage.sh` 随 `gates.sh` 跑 |
 
 ### 2.1 现行否决与重开判据
 
@@ -253,7 +253,8 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 
 ```bash
 ./work/run-tests.sh            # 正向全量（研发期用关键词过滤）
-./work/run-reject.sh           # 拒绝全量 + 门（guard 覆盖、借用审计、锁步门）
+./work/run-reject.sh           # 拒绝全量（只跑这一套语料）
+./work/gates.sh                # 结构门全跑（guard 覆盖、借用审计、锁步门…；需先有 reject transcript）
 ./work/run-probe.sh            # 探针矩阵（triage，绿即毕业）
 ./work/run-probe.sh zfn-param  # 零位形参已知失败批（§3 的“zfn 零位运行期形参的帧槽错位”），修复前不应全绿
 ./work/run-probe.sh zst-        # 零位返回值/局部量/yield/zcall 结果批
@@ -276,8 +277,8 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 最近一次验证（2026-10-30，顶层布局改为与上游同构之后，clean `--full` 重建）：全量正例 **563/563**
 （runfail 0、crash 0、timeout 0）、`z_lowering` 单元 **23/23**、编译器源码全量单元 **71/71**、
-拒降 **70/70 ＋ 27 门 exit 0**（本轮新增布局门 `check-repo-layout.py`；guard coverage 50/0 gaps、
-anchors 113/0 stale、build summary 默认值检查 OK）。同一次运行同时答复了原先挂者的问题：
+拒降 **70/70**（`./work/run-reject.sh`）、结构门 **27/27 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0；本轮新增
+布局门 `check-repo-layout.py`，guard coverage 50/0 gaps、anchors 113/0 stale、build summary 默认值检查 OK）。同一次运行同时答复了原先挂者的问题：
 Arch 主机（GCC 16 + 显式 target triple）的 `--full` 自举链当前树为绿，`-lc` 用例
 （`tests/zfn-cimport.zig`，经 `run.sh` 的 `*cimport*` 分支传 `-lc`）也 PASS，故 `.sframe` 那条挂账
 可关（见 §5 末的提醒，已改为完成记录）。
@@ -315,7 +316,8 @@ Arch 主机（GCC 16 + 显式 target triple）的 `--full` 自举链当前树为
 
 **当前结论**：命名主题已完全收口，三份记录各管一面——§6.6.9（`z_lowering` 逐节盘点）、
 §6.6.10（上游侵入面的标记规则与首轮处置）、§6.6.11（同面复核的十九项与复核通过清单）。
-水线 `2a5ea71e…` 现在是全绿：全量正例 563/563、拒降 70/70 ＋ 门 exit 0、单元 23/23、定向 132/132。
+水线 `fe8b5883…` 现在是全绿：全量正例 563/563、拒降 70/70、结构门 27/27、单元 23/23（全量 71/71）。
+矩阵与门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），门的退出码不再混进矩阵的退出码。
 
 **下一步**（全部与命名无关）：取 §3 的第一条「zfn 零位运行期形参的帧槽错位」（正确性，13 个用例
 里 pass=2 / runfail=7 / crash=4）。同一族的另外三条（零位 store 触发 LLVM zero-bit lower、
@@ -673,7 +675,7 @@ guard coverage 50/0 gaps（新增一条 allowlist 条目带 source pin）。
 2. 文件模式：`ci/x86_64-linux-debug-llvm.sh` 与 `test/standalone/cmakedefine/expected_pwd.sh`
    在 vendored 树里多了执行位（上游 100644），已恢复。"上游零改动"包括 mode。
 
-**新增门**：`work/tools/check-repo-layout.py`（`run-reject.sh` 第 27 门）。判据：每个 `*-upstream`
+**新增门**：`work/tools/check-repo-layout.py`（`gates.sh` 的一道）。判据：每个 `*-upstream`
 副本与基线**逐字节、逐 mode** 相等；没有 `*-upstream` 名字对不上上游条目；`.gitignore` 以上游字节为
 前缀；`work/zig-src/` 下无 tracked 文件；基线缺失时 fail-closed（rc=2）。四个负例（改副本、改改名后的
 workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红到点子上。
@@ -681,3 +683,21 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 **不变式**：搬家前后用同一命令取上游差分，逐文件 `numstat` 完全相同（代码面 40 文件
 `+3,784/−142`，见 `fork-divergence.md` §1）——即"只是搬家、源码未动"是被量出来的，不是被声称的。
 另：`work/` 保留为工作区（入口脚本、门禁、日志、缓存），故 `work/build.sh` 等 300+ 处活引用零改动。
+
+### 6.8 矩阵与结构门分家（2026-10-30，已落地）
+
+**动机**：`run-reject.sh` 原先既是 suite 薄壳，又挂着 26 道门，于是「一套语料的裁决」与「树的裁决」
+挤进同一个退出码：门红了和用例红了看起来一样，而门的整体读数根本不存在（26 个工具各印一行，没有汇总）。
+
+**现状**：
+- `run-reject.sh` 回到与另外三个 wrapper 同形（6 行：声明 suite + exec 引擎），退出码只回答那 70 个
+  用例过没过。
+- `work/gates.sh` 收全部 27 道，顺序沿用原样（便宜的先跑）；自己出 `pass/red/skip` 汇总行与会计不变量
+  （`GATES-ACCOUNTING-ERROR`），退出码 0/1/2（2 = 有门跑不了，今天指缺 reject transcript，
+  此时其余 24 道照跑并标 SKIP——不静默变绿，也不白等一次全跑）。
+- 三道读 transcript 的门（注解对账、重复诊断、伪指令残留）跟着门走，仍读 `work/log/run-reject`；
+  薄壳如果以后要追加后置检查仍可，但**读矩阵产物做判断的东西进 gates**。
+
+**验收**：`run-reject.sh` 70/70（无门输出）→ `gates.sh` 27/27 pass / 0 red / 0 skip、exit 0；
+缺 transcript 时 `pass=24 skip=3`、exit 2；会计不变量的负例（塞一道永不执行的 `gate` 行）报
+`GATES-ACCOUNTING-ERROR` 并 exit 1。

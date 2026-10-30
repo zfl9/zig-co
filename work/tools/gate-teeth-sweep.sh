@@ -2,12 +2,12 @@
 # gate-teeth-sweep.sh -- show that the source-reading gates go red when their input is doctored.
 #
 # A gate nobody has watched fail is a gate only in name. Most gates in this directory are wired into
-# `run-reject.sh` and are exercised on every run, but "the tree is green" never distinguishes a check
+# `gates.sh` and are exercised on every run, but "the tree is green" never distinguishes a check
 # that reads from one that returns success, and the self-audit recorded a batch whose red path had no
 # evidence. This tool re-establishes that evidence on demand: for each gate it doctors one input,
 # requires a non-zero exit *and* the specific wording, and reverts.
 #
-# Not a gate itself, and deliberately not wired into `run-reject.sh`: every case depends on an exact
+# Not a gate itself, and deliberately not wired into `gates.sh`: every case depends on an exact
 # line of the source it guards, so the mutations need updating whenever that line moves. That cost
 # belongs to an audit, not to the matrix. Run it after touching a gate, or when a gate is added.
 #

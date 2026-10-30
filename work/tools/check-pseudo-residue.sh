@@ -19,7 +19,7 @@
 # fragment still exists: the gate re-reads the message site first and fails when the wording moved,
 # because a reworded diagnostic would otherwise leave this check green forever.
 #
-# Usage: ./work/run-reject.sh invokes this against its transcript. Manual use:
+# Usage: ./work/gates.sh invokes this against the reject transcript. Manual use:
 #   ./work/tools/check-pseudo-residue.sh [log-dir]
 #   log-dir defaults to work/log/run-reject (the symlink the matrix keeps pointing at its
 #   newest run).

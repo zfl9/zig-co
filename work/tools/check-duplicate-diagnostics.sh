@@ -17,7 +17,7 @@
 # (two paths can point at the same declaration), and the same message at two *different* locations
 # is two mistakes, not one repeated.
 #
-# Usage: ./work/run-reject.sh invokes this against its transcript. Manual use:
+# Usage: ./work/gates.sh invokes this against the reject transcript. Manual use:
 #   ./work/tools/check-duplicate-diagnostics.sh [-v] [log-dir]
 #   log-dir defaults to work/log/run-reject (the symlink the matrix keeps pointing at its
 #   newest run).

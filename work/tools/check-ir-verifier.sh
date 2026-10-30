@@ -14,7 +14,7 @@
 # a program that made the verifier fire would be a bug, not a fixture. What can be asserted is that
 # the two calls are still there and still unconditional, which is exactly what this checks.
 #
-# Usage: ./work/run-reject.sh invokes this; manual use:
+# Usage: ./work/gates.sh invokes this; manual use:
 #   ./work/tools/check-ir-verifier.sh
 #   ./work/tools/check-ir-verifier.sh --file PATH   (the gate's own negative control)
 set -o pipefail

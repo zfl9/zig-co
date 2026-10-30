@@ -18,7 +18,7 @@
 # with exit 0, so a reader that refuses everything cannot make the two negative checks vacuous.
 # Each negative fixture must exit non-zero, print its own message, and print no panic.
 #
-# Usage: ./work/run-reject.sh invokes this; manual use: ./work/tools/check-zon-z-keywords.sh [-v]
+# Usage: ./work/gates.sh invokes this; manual use: ./work/tools/check-zon-z-keywords.sh [-v]
 set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"

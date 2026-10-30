@@ -40,7 +40,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
    （上游原 22 行逐字不动，其后接 fork 段）。
 3. **派生件**：上游基线克隆是本地派生副本、不是让位，落 `work/.git-upstream/`（gitignore）。
 
-判据由 `work/tools/check-repo-layout.py` 守（挂在 `run-reject.sh`）：每个 `*-upstream` 副本与基线
+判据由 `work/tools/check-repo-layout.py` 守（挂在 `work/gates.sh`）：每个 `*-upstream` 副本与基线
 **逐字节、逐 mode** 相等；没有名字对不上上游的孤儿副本；`.gitignore` 以上游字节为前缀；
 `work/zig-src/` 下无 tracked 文件；基线克隆不在场时 fail-closed（rc=2，不静默变绿）。
 “上游条目就地修改”（代码面）不归它管：那是 `fork-divergence.md` 的账。
@@ -64,6 +64,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 ./work/build.sh --full            # 强制 cmake 全量（bootstrap 链变更时）
 ./work/run-tests.sh [kw...]       # tests/ 全量矩阵（恒走 LLVM；并发默认 -j16）
 ./work/run-reject.sh [kw...]      # tests-reject/ 期望拒绝组（reverse 模式）
+./work/gates.sh [logdir]          # 结构门全跑（默认读 work/log/run-reject 的 transcript）
 ./work/run-tests.sh anytype       # 关键字过滤（basename 子串匹配）
 ```
 
@@ -94,6 +95,11 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   forward（tests/probe/bug）绿=PASS；reverse（tests-reject）绿=REJECT。
   收尾有会计不变量：各桶之和 == total 且 `other==0`，
   否则报 `SUITE-ACCOUNTING-ERROR` 并 exit 1。
+- **结构门是另一条命令，另有自己的判决词**（`./work/gates.sh`）：`pass` 跑了并接受这棵树；
+  `red` 跑了并拒绝（各门自己印原因，汇总行后列出名字）；`skip` 跑不了（今天只有读 reject
+transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 red / 2 无 red 但有 skip**（无法认证）。
+  汇总行：`pass=N red=N skip=N (total=N)`；会计不变量是“每个 `gate` 行要么跑了要么被 skip”，
+  不成立即 `GATES-ACCOUNTING-ERROR`。**矩阵的 0 与门的 0 是两件事**，报水线必须分别写。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动（含新增/修改用例文件）用 keyword 过滤子集即可
   （如 `./work/run-tests.sh <kw>`）；**全量矩阵只留给编译器源码（`src/`、`lib/std/`）改动收口 / 里程碑**；
   **“想拿一个新的总数报数”不是理由**——报数口径 = **上一轮全量 + 本轮 keyword 子集**。
@@ -109,7 +115,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 * 入口：**`./work/run-unit.sh [filter]`** —— 跑到的是 `src/**`、`lib/std/**` 里的 `test` 块
   （只跑关心的用例用 `-Dtest-filter=<子串>`）。
 * **何时必跑**：凡改动编译器源码（`src/`、`lib/std/`）—— 与“全量语料的唯一正当理由”同策；
-  **不进 `run-reject.sh` 关闸**（单测只在源码改动时才有意义，避免拉长关闸）。
+  **不进 `gates.sh` 关闸**（单测只在源码改动时才有意义，避免拉长关闸）。
 * **单测的定位（与语料互补，不是替代）**：语料只能回答“**运行结果对不对**” —— 它看不见“**layering 决定对不对**”
   （曾发生：用例照旧绿的静默 UB）；单测拿来钉：**纯逻辑 + 边界形状**（空组 / rank 不回退 /
   “哪些指令算写者”）。反之，AIR 遍历 / 发射 / 运行期语义仍归语料管。
@@ -124,8 +130,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（默认 -j16） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]`（默认 -j16） |
-| 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/check-guard-coverage.sh [-v]`（已接入 `run-reject.sh`，随矩阵自动跑） |
-| 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/tools/check-reject-annotations.sh [-v] [logdir]`（run-reject.sh **自动附带调用**，无需手动） |
+| 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / 跑用例的门） | `./work/gates.sh [logdir]`（27 道；缺 reject transcript 时退 2 并标 SKIP） |
+| 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/check-guard-coverage.sh [-v]`（已接入 `gates.sh`） |
+| 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/tools/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`） |
 | tests-probe/ 探针矩阵（六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写），全部改完后跑 `--verify-sweep old[,old...] [--except PREFIX]` 断言旧名已从全仓消失（**禁止** `sed -i`／随手脚本替换） |
@@ -136,7 +143,8 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   探针都这样丢过）⇒ 任何还想留着复现或转正的形状，落笔当时就进 `tests-probe/`（哪怕先 staged、无断言）。
 - 工具清单与状态（门 / 库 / 一次性）见 `work/tools/README.md`（新增工具时一并登记）。
 - 四个 run 脚本默认并行**恒为 16**（`ZIG_CO_JOBS` 可覆写），统一由 `work/run.sh` 引擎承载。
-  依赖单向：薄壳可在引擎跑完后追加自己的后置检查（如 `run-reject.sh` 附带注解对账）；引擎不反向依赖任何薄壳。
+  依赖单向：引擎不反向依赖任何薄壳。**读矩阵产物做判断的东西不进薄壳**——注解对账、重复诊断、伪指令残留三门随
+ `gates.sh` 跑（它读 `work/log/run-reject` 这份 transcript），所以 `run-*.sh` 只回答“这套语料过没过”。
 - **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——
   `./zig ast-check <file>`、`./zig build-exe -fllvm --verbose-air <file>`、
   `--debug-log <scope>`（如 `z_lowering`）、`--verbose-llvm-ir` 等，产物落
@@ -154,7 +162,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   （`rej-<area>-<subject>-<variant>.zig`）——不打开文件也要能判断“rej 的是什么”。
   **术语**：`area` 用被禁面的原语名——`call` = 普通调用语法/修饰符面，
   `zcall`/`zfn`/`spawn` = 对应 z 原语面；`variant` 写清触发形状。改名时
-  同步更新两处 README 与账本引用，并跑一遍 `run-reject.sh`（注解对账 mismatch=0）。
+  同步更新两处 README 与账本引用，并跑一遍 `run-reject.sh` ＋ `gates.sh`（注解对账 mismatch=0）。
   按日期命名的历史文档是记录，不追改；活账本必须同步。
 - **`tests-bug/` 不改名**：该目录的语义是“当前实现有 bug，待修”；**先 bugfix，修好实现后才能定性**，
   再分拣到 `tests/`（按覆盖点命名）或 `tests-reject/`（按上面的主题优先规则命名）。
@@ -362,7 +370,7 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 1. 新 ZIR tag **优先映射到已存在的** `FieldEnum` 成员；
 2. 确需新载荷时，`Data` 与 `FieldEnum` 必须**同序号同位置**添加，
    **一律追加到末尾，禁止插入中部**；
-3. 改完跑 `work/tools/check-zir-data-lockstep.py`（已接入 `work/run-reject.sh`），
+3. 改完跑 `work/tools/check-zir-data-lockstep.py`（已接入 `work/gates.sh`），
    并让编译器源码编译一次 —— `Zir.zig` 里的 `comptime` 断言会在**编译期**拦下失步；
 4. 布局前提由 `src/Zcu.zig` 的 `assertSafetyTagLayout` 在运行期自检。
 

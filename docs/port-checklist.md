@@ -36,7 +36,7 @@
    `README-upstream.md`。pull 时上游对 `.github/**` 或 `README.md` 的改动要落在这两份副本上（它们必须与
    基线逐字节、逐 mode 相等），其余上游条目都是**就地**改。三道机器判据：
    `work/tools/fetch-upstream-baseline.sh --check`（pin）、`work/tools/fetch-upstream-baseline.sh`（代码面合计）、
-   `work/tools/check-repo-layout.py`（让位副本与退役前缀；已挂在 `run-reject.sh`）。
+   `work/tools/check-repo-layout.py`（让位副本与退役前缀；已挂在 `work/gates.sh`）。
 
 ## 本仓触碰的上游文件：pull 时的核对顺序
 

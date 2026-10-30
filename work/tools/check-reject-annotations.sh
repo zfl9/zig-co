@@ -2,7 +2,7 @@
 # check-reject-annotations.sh -- verify that every `// error:` annotation of a tests-reject/
 # case is actually produced by the compiler for that case.
 #
-# Usage: ./work/run-reject.sh invokes this automatically; manual use is
+# Usage: ./work/gates.sh invokes this automatically; manual use is
 #   ./work/tools/check-reject-annotations.sh [-v|--verbose] [log-dir]
 #   log-dir defaults to work/log/run-reject (the symlink the matrix keeps pointing at its
 #   newest run), falling back to the newest work/log/run-reject-* directory. Iteration is

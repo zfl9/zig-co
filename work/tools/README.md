@@ -11,37 +11,42 @@ names the one right tool per need.
 
 | tool | purpose | run by |
 |---|---|---|
-| `check-reject-annotations.sh` | every `// error:` annotation of a `tests-reject/` case matches the first error the case actually gets | `run-reject.sh` |
-| `check-pseudo-residue.sh` | the pass never hands a residual pseudo-instruction to the backend | `run-reject.sh` |
-| `check-guard-coverage.sh` | every decline guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason | `run-reject.sh` |
-| `check-zon-z-keywords.sh` | the ZON reader refuses `zcall`/`zfn` with a message, never a panic (positive control included) | `run-reject.sh` |
-| `check-repo-layout.py` | the root is upstream's tree plus the fork's entries: every `*-upstream` copy equals the baseline byte for byte and mode for mode, no `*-upstream` names anything upstream lacks, `.gitignore` still starts with upstream's lines, and nothing is tracked under the retired `work/zig-src/` | `run-reject.sh` |
-| `check-duplicate-diagnostics.sh` | no reject log prints the same error line twice (one mistake, one diagnostic) | `run-reject.sh` |
-| `check-ir-verifier.sh` | the LLVM verifier stays in the pipeline: `assertions_on` reads `true`, sits outside every `#if`, and gates both `VerifierPass()` sites | `run-reject.sh` |
-| `check-build-config.sh` | the build-system stance holds: the mismatched `-Ddev=llvm_only -Denable-llvm=false` pair is rejected by name, `build/stage3.args` pins `llvm_only`, and `CMakeLists.txt` still declares that setting | `run-reject.sh` |
-| `check-build-summary-default.sh` | the fork's `zig build` default holds: a successful plain build prints `Build Summary`, `--summary failures`/`none` stay silent, and `--help` no longer calls `failures` the default | `run-reject.sh` |
-| `check-c-opt-flags.sh` | the C/C++ level mapping holds: every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), and module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0` | `run-reject.sh` |
-| `check-section-map.sh` | the navigation map at the top of `z_lowering.zig` lists exactly the section banners, in order, with no duplicate or empty section | `run-reject.sh` |
-| `audit-borrows.py` | value borrows in `z_lowering.zig` do not outlive their storage (borrowed slices, views read after an append) | `run-reject.sh` |
-| `check-zir-data-lockstep.py` | `Zir.Inst.Data` and `Data.FieldEnum` stay in lockstep (the ZIR cache safety tag) | `run-reject.sh` |
-| `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it | `run-reject.sh` |
-| `check-walk-lockstep.py` | the operand walk in `z_lowering.zig` visits what upstream liveness calls visible, and abstains by name where it does not | `run-reject.sh` |
-| `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case | `run-reject.sh` |
-| `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself | `run-reject.sh` |
-| `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why | `run-reject.sh` |
-| `check-dispatch-shape.py` | a lowered zfn resumes through a switch over dense indexes, not through a computed address | `run-reject.sh` |
-| `check-zverifier-teeth.sh` | each `checkEmittedBody` refusal names its cause, and four planted mutations are rejected by name while the control compiles and runs | `run-reject.sh` |
-| `check-delivery-ladder.py` | the delivery tiers stay reachable (call results, container slots, yield values) | `run-reject.sh` |
-| `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `run-reject.sh` |
-| `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs, reports no disagreement, and renders the z tags that carry a value operand | `run-reject.sh` |
-| `check-glossary-anchors.py` | every code anchor in `docs/glossary.md` still names a symbol that exists | `run-reject.sh` |
-| `check-spec-refs.py` | a test comment states the constraint it relies on instead of a spec section number; the allowlist baseline is empty and only shrinks | `run-reject.sh` |
-| `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silence on upstream files that cite upstream's own docs, since it matches the basenames this repo's `docs/` holds | `run-reject.sh` |
-| `run-zig-source-ast.sh` | builds and runs the source index bridge; `test` feeds it its baseline fixture | `run-reject.sh` |
+| `check-reject-annotations.sh` | every `// error:` annotation of a `tests-reject/` case matches the first error the case actually gets | `gates.sh` |
+| `check-pseudo-residue.sh` | the pass never hands a residual pseudo-instruction to the backend | `gates.sh` |
+| `check-guard-coverage.sh` | every decline guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason | `gates.sh` |
+| `check-zon-z-keywords.sh` | the ZON reader refuses `zcall`/`zfn` with a message, never a panic (positive control included) | `gates.sh` |
+| `check-repo-layout.py` | the root is upstream's tree plus the fork's entries: every `*-upstream` copy equals the baseline byte for byte and mode for mode, no `*-upstream` names anything upstream lacks, `.gitignore` still starts with upstream's lines, and nothing is tracked under the retired `work/zig-src/` | `gates.sh` |
+| `check-duplicate-diagnostics.sh` | no reject log prints the same error line twice (one mistake, one diagnostic) | `gates.sh` |
+| `check-ir-verifier.sh` | the LLVM verifier stays in the pipeline: `assertions_on` reads `true`, sits outside every `#if`, and gates both `VerifierPass()` sites | `gates.sh` |
+| `check-build-config.sh` | the build-system stance holds: the mismatched `-Ddev=llvm_only -Denable-llvm=false` pair is rejected by name, `build/stage3.args` pins `llvm_only`, and `CMakeLists.txt` still declares that setting | `gates.sh` |
+| `check-build-summary-default.sh` | the fork's `zig build` default holds: a successful plain build prints `Build Summary`, `--summary failures`/`none` stay silent, and `--help` no longer calls `failures` the default | `gates.sh` |
+| `check-c-opt-flags.sh` | the C/C++ level mapping holds: every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), and module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0` | `gates.sh` |
+| `check-section-map.sh` | the navigation map at the top of `z_lowering.zig` lists exactly the section banners, in order, with no duplicate or empty section | `gates.sh` |
+| `audit-borrows.py` | value borrows in `z_lowering.zig` do not outlive their storage (borrowed slices, views read after an append) | `gates.sh` |
+| `check-zir-data-lockstep.py` | `Zir.Inst.Data` and `Data.FieldEnum` stay in lockstep (the ZIR cache safety tag) | `gates.sh` |
+| `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it | `gates.sh` |
+| `check-walk-lockstep.py` | the operand walk in `z_lowering.zig` visits what upstream liveness calls visible, and abstains by name where it does not | `gates.sh` |
+| `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case | `gates.sh` |
+| `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself | `gates.sh` |
+| `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why | `gates.sh` |
+| `check-dispatch-shape.py` | a lowered zfn resumes through a switch over dense indexes, not through a computed address | `gates.sh` |
+| `check-zverifier-teeth.sh` | each `checkEmittedBody` refusal names its cause, and four planted mutations are rejected by name while the control compiles and runs | `gates.sh` |
+| `check-delivery-ladder.py` | the delivery tiers stay reachable (call results, container slots, yield values) | `gates.sh` |
+| `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `gates.sh` |
+| `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs, reports no disagreement, and renders the z tags that carry a value operand | `gates.sh` |
+| `check-glossary-anchors.py` | every code anchor in `docs/glossary.md` still names a symbol that exists | `gates.sh` |
+| `check-spec-refs.py` | a test comment states the constraint it relies on instead of a spec section number; the allowlist baseline is empty and only shrinks | `gates.sh` |
+| `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silence on upstream files that cite upstream's own docs, since it matches the basenames this repo's `docs/` holds | `gates.sh` |
+| `run-zig-source-ast.sh` | builds and runs the source index bridge; `test` feeds it its baseline fixture | `gates.sh` |
 | `gen-shape-matrix.py` | generates the shape matrix, runs it, and classifies what the run found | `run-gen.sh` |
 
 Run one directly as `python3 work/tools/<name>.py ...`, or `./work/tools/<name>.sh`; the drivers
 pass the corpus or the log directory as arguments.
+
+`gates.sh` runs all of them. Three read the reject matrix's transcript
+(`check-reject-annotations.sh`, `check-duplicate-diagnostics.sh`, `check-pseudo-residue.sh`), so they
+need a `./work/run-reject.sh` first: without one they report SKIP and `gates.sh` exits 2 rather than
+certifying a tree it could not check.
 
 ## Standalone verification
 
