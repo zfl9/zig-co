@@ -312,16 +312,16 @@ fi
 printf '%s\n' "$$" > "$LOCK_FILE"
 trap 'sleep 0.2' EXIT
 
-RUN_STAMP="$(date +%m%d-%H%M%S)-$$"
-RUN_DIR="$LOG_ROOT/run-cross-$RUN_STAMP"
+# The per-run directory, the newest-run symlink and the keep-newest rule come from the shared
+# implementation; this suite asks for two kept runs rather than one, because a cross-target matrix
+# is expensive to repeat and its evidence is worth comparing against the previous one.
+# shellcheck source=lib/log-run.sh
+source "$SCRIPT_DIR/lib/log-run.sh"
+zig_co_run_dir cross "$LOG_ROOT"
 CASE_DIR="$RUN_DIR/cases"
 VERDICT_DIR="$RUN_DIR/verdicts"
 mkdir -p "$CASE_DIR" "$VERDICT_DIR"
-ln -sfn "$(realpath --relative-to="$LOG_ROOT" "$RUN_DIR")" "$LOG_ROOT/run-cross"
-
-find "$LOG_ROOT" -maxdepth 1 -name 'run-cross-*' -type d ! -path "$RUN_DIR" \
-    -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n +"${ZIG_CO_LOG_KEEP:-2}" \
-    | awk '{print $2}' | xargs -r rm -rf
+zig_co_run_prune cross "$LOG_ROOT" 2
 
 avail_m=$(df -m "$PROJ_ROOT" 2>/dev/null | awk 'NR==2 {print $4}')
 if [ "${avail_m:-0}" -lt "${ZIG_CO_CROSS_MIN_FREE_MB:-2048}" ]; then

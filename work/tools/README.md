@@ -75,6 +75,7 @@ the libc baseline, and each probe takes its workload from arguments.
 | library | used by |
 |---|---|
 | `source-stamp.sh` | `work/build.sh` and the run drivers (sourced, not executed) |
+| `lib/log-run.sh` | every entry point that writes a run directory: `run.sh`, `run-unit.sh`, `check-cross-targets.sh` (sourced; the one implementation of the `work/log` layout contract, docs/conventions.md §4.1) |
 | `zig_source_ast_client.py`, `zig_source_ast*.zig` | `air_source_facts.py`, `check-air-data-lockstep.py`, `check-walk-lockstep.py`; the CLI is what `run-zig-source-ast.sh` builds |
 | `air_source_facts.py`, `source_expr_facts.py` | the two lockstep checks above |
 | `zfn_bodies.py` | `census-mixed-zfn.py`, `check-spawn-meta.py`, `rewrite-mixed-zfn.py` |

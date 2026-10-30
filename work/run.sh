@@ -69,16 +69,19 @@ if [ ! -d "$PROJ_ROOT/$DIR" ]; then
 fi
 
 # -- Self-contained logging (work/log/ rules): callers never redirect manually --
-# One directory per run holds the transcript and the per-case evidence together, so the
-# transcript can never outlive the evidence it names.
-# pid file for background polling: while kill -0 $(cat work/log/run-<short>.pid); do sleep 15; done
+# The layout itself -- one directory per run, the newest-first symlink, the keep-newest-N prune --
+# lives in tools/lib/log-run.sh so every entry point (this engine, run-unit.sh, the cross-target
+# matrix) keeps the same one. This file only adds the lock and the pid file that background polling
+# reads: while kill -0 $(cat work/log/run-<short>.pid); do sleep 15; done
 LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
-RUN_ROOT="${ZIG_CO_RUN_ROOT:-$LOG_DIR}"; mkdir -p "$RUN_ROOT"
+RUN_ROOT="${ZIG_CO_RUN_ROOT:-$LOG_DIR}"   # where this run's directory lands (gates redirect it)
 PID_FILE="$LOG_DIR/run-${SHORT}.pid"
+# shellcheck source=tools/lib/log-run.sh
+source "$SCRIPT_DIR/tools/lib/log-run.sh"
 
-# One matrix per suite at a time. Two would race in several ways: the newest-N prune below
-# would delete a directory the other run is still writing (its per-case files, then its
-# verdict collection, disappear), and both would rewrite the same symlink. Refuse
+# One matrix per suite at a time. Two would race in several ways: the newest-N prune would
+# delete a directory the other run is still writing (its per-case files, then its verdict
+# collection, disappear), and both would rewrite the same symlink. Refuse
 # rather than proceed, so the failure is loud and costs nothing. A pid file left behind by a
 # hard kill still names a dead process, so it is simply replaced.
 if [ -s "$PID_FILE" ]; then
@@ -90,14 +93,9 @@ if [ -s "$PID_FILE" ]; then
     fi
 fi
 
-RUN_STAMP="$(date +%m%d-%H%M%S)"
-RUN_DIR="$RUN_ROOT/run-${SHORT}-${RUN_STAMP}"; mkdir -p "$RUN_DIR"
+zig_co_run_dir "$SHORT" "$LOG_DIR"
 LOG_FILE="$RUN_DIR/matrix.log"
 echo $$ > "$PID_FILE"
-# -n replaces an existing symlink instead of descending into it. The target is a path relative to
-# LOG_DIR, not a bare basename: a run under a private ZIG_CO_RUN_ROOT (every gate uses one) lives in a
-# subdirectory of the log dir, and a basename would leave this link dangling.
-ln -sfn "$(realpath --relative-to="$LOG_DIR" "$RUN_DIR")" "$LOG_DIR/run-${SHORT}"
 exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
@@ -180,18 +178,10 @@ export TMPDIR="$PROJ_ROOT/work/tmp/transient"
 mkdir -p "$TMPDIR"
 find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
 
-# Per-run cleanup keeps the newest ZIG_CO_LOG_KEEP run directories (default: just this one),
-# so a long series of matrices does not accumulate without bound. Pruning by count, not by
-# age: a directory's mtime refreshes on every write, so an age rule would let a continuous
-# series of runs stay forever fresh.
-# Transcript and evidence share one directory, so they are pruned as a unit and the transcript
-# can never name a directory that has already been removed. The current run is excluded by
-# path rather than relied on to look newest, so a clock adjustment cannot make it a pruning
-# candidate. Only directories are matched, so the symlink is never a target.
-# Serialization above rules out a second same-suite run, so nothing else here can be live.
-find "$RUN_ROOT" -maxdepth 1 -name "run-${SHORT}-*" -type d ! -path "$RUN_DIR" \
-     -printf '%T@ %p\n' 2>/dev/null | \
-    sort -rn | tail -n +"${ZIG_CO_LOG_KEEP:-1}" | awk '{print $2}' | xargs -r rm -rf
+# Per-run cleanup keeps the newest ZIG_CO_LOG_KEEP run directories (default: just this one), so a
+# long series of matrices does not accumulate without bound. The lock above rules out a second
+# same-suite run, so nothing else can be writing the directories this removes.
+zig_co_run_prune "$SHORT" "$LOG_DIR"
 # Disk pre-check: refuse to run with RUN_ROOT free < 4G. On a full disk the compile
 # products and link temps have nowhere to land and verdict lines get lost, so failures
 # come out wide and silent.

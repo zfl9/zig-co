@@ -169,6 +169,30 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 
 ## 4. 日志与取证纪律
 
+### 4.1 `work/log` 布局契约
+
+工作区日志不是随手堆出来的文件堆，是一个有主、有上限的树。当前运行自己建、自己剪：
+
+- **一次运行 = 一个目录** `work/log/run-<suite>-<stamp>/`：transcript 与逐例证据同处一个目录，
+  剪枝因此能把它俩当一个整体删掉——transcript 永远不会指向一个已被删除的证据文件。
+  每套件另有一个软链 `work/log/run-<suite>` 指向最新一次（`work/log/run-reject` 就是门读的那份）。
+- **保留规则只有一条**：每套件留最新 `ZIG_CO_LOG_KEEP` 个目录（默认 1；交叉编译矩阵用 2，
+  它跑一次很贵、上一次的证据值得对照），**在该套件自己开跑时**剪。按**计数**不按年龄：
+  目录 mtime 每次写入都刷新，年龄规则会让连续运行永远“新鲜”。当前运行按**路径**排除，
+  所以时钟跳变也剪不到它；只匹配目录，所以软链永远不会成为目标。
+- **实现只有一份**：`work/tools/lib/log-run.sh` 的 `zig_co_run_dir` / `zig_co_run_prune`，
+  `run.sh`、`run-unit.sh`、`run-cross-targets.sh` 都 source 它。**新增入口必须接它**，
+  不许自己再 `mkdir` 一套：旁路入口没人剪，散文件会一路堆到没人认得它们是什么。
+  锁不强行统一（`run.sh` 用 pid 文件以支持后台轮询，交叉矩阵用 `flock`），各留各的形状。
+- **`work/log/` 顶层只允许这几类**：`run-<suite>-<stamp>/` 目录、`run-<suite>` 软链、
+  状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`.gitkeep`、`build.log`、
+  `run-cross.lock`，以及 `scratch/`。
+- **手工实验进 `work/log/scratch/`**（同样 gitignored），不散落顶层。顶层条目数因此有界，
+  “顶层干净”才敢写成判据（`gates/check-log-hygiene.sh`）。
+- **一次性的大 dump**（`--verbose-llvm-ir` 之类）只能落在会被剪的运行目录里，不许落顶层：
+  顶层没人剪，一次 2G 的取证会一直躺到下一次同套件运行。
+- **要长期留证的读数写进 docs / 交接档**，不靠 `work/log`——它是缓存，不是档案。
+
 - fn id 每次编译漂移（cache 状态不同 InternPool 编号不同）——跨构建
   对照日志必然得出假结论；日志对照必须同一次构建的输出。
 - 编译器二进制陈旧检测：**按内容指纹，不按 mtime**。`work/build.sh` 构建成功时

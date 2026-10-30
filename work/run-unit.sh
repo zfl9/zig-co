@@ -26,12 +26,28 @@ fi
 
 # The test build pulls the whole compiler module, so keep its (large) cache out of the source tree.
 # work/log is gitignored, which is also why the numbers a run prints have to be recorded in docs.
+# A run owns one log directory like every other entry point (tools/lib/log-run.sh), so the
+# newest-run symlink and the keep-newest rule cover this script too: a loose file written straight
+# into work/log has no owner that would ever remove it.
 # The cache stays separate from the build and case caches (different invalidation events, and
 # every clear is wholesale), so it gets its own budget: 5G, because the measured steady state is
 # ~3.7G and anything at or under 4G would wipe the whole-compiler test build on nearly every run.
 CACHE_DIR="$PROJ_ROOT/work/cache/unit"
-LOG="$PROJ_ROOT/work/log/run-unit-$(date +%m%d-%H%M%S).log"
 mkdir -p "$CACHE_DIR"
+
+LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
+PID_FILE="$LOG_DIR/run-unit.pid"
+# shellcheck source=tools/lib/log-run.sh
+source "$PROJ_ROOT/work/tools/lib/log-run.sh"
+if [ -s "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null; then
+    echo "ERROR: a unit run is already going (pid $(cat "$PID_FILE")); wait for it." >&2
+    exit 2
+fi
+zig_co_run_dir unit "$LOG_DIR"
+LOG_FILE="$RUN_DIR/unit.log"
+echo $$ > "$PID_FILE"
+trap 'rm -f "$PID_FILE"' EXIT
+zig_co_run_prune unit "$LOG_DIR"
 
 trim_cache() {
     local dir="$1" budget_m="$2" used
@@ -51,11 +67,11 @@ if [ -n "$FILTER" ]; then
 fi
 
 rc=0
-( cd "$ZIG_SRC" && "$ZIG" "${args[@]}" ) >"$LOG" 2>&1 || rc=$?
+( cd "$ZIG_SRC" && "$ZIG" "${args[@]}" ) >"$LOG_FILE" 2>&1 || rc=$?
 
-grep -m1 "tests passed\|tests failed\|Build Summary" "$LOG" || true
+grep -m1 "tests passed\|tests failed\|Build Summary" "$LOG_FILE" || true
 if [ "$rc" -ne 0 ]; then
-    echo "==== UNIT FAILED (rc=$rc) - log: $LOG ===="
+    echo "==== UNIT FAILED (rc=$rc) - log: $LOG_FILE ===="
     exit "$rc"
 fi
-echo "==== UNIT OK - log: $LOG ===="
+echo "==== UNIT OK - log: $LOG_FILE ===="
