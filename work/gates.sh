@@ -31,6 +31,9 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
+# The gates are Python as often as not, and a run would otherwise leave a __pycache__ in every tool
+# directory. The bytecode saves milliseconds; the tree reads better without it.
+export PYTHONDONTWRITEBYTECODE=1
 G="$SCRIPT_DIR/tools/gates"    # one directory per gate: the file name is the gate
 run_link="$SCRIPT_DIR/log/run-reject"
 
@@ -96,6 +99,12 @@ gate zon "$G/check-zon-z-keywords.sh"
 # divergence it cannot show. Source-level and static, so a keyword-filtered run still gets the
 # global answer (work/tools/gates/check-repo-layout.py).
 gate layout python3 "$G/check-repo-layout.py"
+# work/log is a cache, and one without a stated shape grows in two directions nothing else notices:
+# loose files nobody owns (so nothing deletes them) and run directories kept per suite until that
+# suite next runs. Both are silent for weeks and then cost gigabytes, so the shape is asserted
+# rather than remembered (work/tools/gates/check-log-hygiene.sh, contract in
+# docs/conventions.md section 4.1).
+gate log-hygiene "$G/check-log-hygiene.sh"
 # Static check on the LLVM verifier, which is the only reader of the finished IR now that the
 # liveness gate is retired. A release build compiles `assertions_on` out and no test can tell, so
 # the flag and its two `VerifierPass` sites are checked as source shape

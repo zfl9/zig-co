@@ -19,7 +19,7 @@
 | `tests-probe/` | 探针暂存区（分拣完成即转正/删除，不留存量） | ✅ git |
 | `tests-shape/` | 形状矩阵（派生数据，生成器在 `work/tools/`） | ❌ gitignore |
 | `research/` | 研究材料：第三方源码摘录与文档快照（非文档、不作判据） | ✅ git |
-| `work/tools/` | 门禁与普查工具（清单见 `work/tools/README.md`） | ✅ git |
+| `work/tools/` | 工具树：`gates/`（`gates.sh` 调的门，一门一文件）、`lib/`（被 source/import 的共享件）、`source-ast/`（上游 AST 索引桥）、`suites/`（不进产线的按需套件）、`census/`（只读仪器）、`codemod/`（写侧生成器），加上两个仓级工具；清单见 `work/tools/README.md` | ✅ git |
 | `work/tmp/` | 人工/agent 实验临时区（脚本**不碰**） | ❌ gitignore |
 | `work/tmp/transient/` | 脚本自有临时区（`TMPDIR` 落点；超 2h 自动删） | ❌ gitignore |
 | `work/log/` | 构建日志与矩阵运行目录（脚本自治落盘 + **自治裁剪**；`build.log` 与 `run-<suite>` 符号链接指向最新） | ❌ gitignore（.gitkeep 保留） |
@@ -185,10 +185,12 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
   不许自己再 `mkdir` 一套：旁路入口没人剪，散文件会一路堆到没人认得它们是什么。
   锁不强行统一（`run.sh` 用 pid 文件以支持后台轮询，交叉矩阵用 `flock`），各留各的形状。
 - **`work/log/` 顶层只允许这几类**：`run-<suite>-<stamp>/` 目录、`run-<suite>` 软链、
-  状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`.gitkeep`、`build.log`、
-  `run-cross.lock`，以及 `scratch/`。
+  状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`.gitkeep`、`build.log`（＋它自己
+  留一份 `build-<stamp>.log`）、`run-cross.lock`、门的私有运行根 `gate-<name>/`，以及 `scratch/`。
 - **手工实验进 `work/log/scratch/`**（同样 gitignored），不散落顶层。顶层条目数因此有界，
-  “顶层干净”才敢写成判据（`gates/check-log-hygiene.sh`）。
+  “顶层干净”才敢写成判据：`work/gates.sh` 的 `log-hygiene` 门
+  （`work/tools/gates/check-log-hygiene.sh`）断言上面这份允许清单、每套件的保留数、以及
+  `run-<suite>` 软链不悬空。
 - **一次性的大 dump**（`--verbose-llvm-ir` 之类）只能落在会被剪的运行目录里，不许落顶层：
   顶层没人剪，一次 2G 的取证会一直躺到下一次同套件运行。
 - **要长期留证的读数写进 docs / 交接档**，不靠 `work/log`——它是缓存，不是档案。

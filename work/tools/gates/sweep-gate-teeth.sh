@@ -162,6 +162,12 @@ expect_red docref 'doc reference in source' python3 "$TOOLS/check-source-doc-ref
 # 10. spec refs: a spec number planted in the real corpus, then reverted.
 spec_case="$ROOT/tests/zz-teeth-spec-ref.zig"
 printf '// spec 5.2\npub fn main() void {}\n' >"$spec_case"
+# 12. log hygiene: a loose file where only run directories belong.
+prepare hyg
+mkdir -p "$T/hyg/run-tests-0101-000000"
+echo "PASS x" >"$T/hyg/run-tests-0101-000000/matrix.log"
+: >"$T/hyg/stray.txt"
+expect_red hyg 'loose file' bash "$TOOLS/check-log-hygiene.sh" "$T/hyg"
 expect_red specref 'new spec reference' python3 "$TOOLS/check-spec-refs.py"
 rm -f "$spec_case"
 

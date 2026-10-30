@@ -273,12 +273,13 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `fe8b5883a6f7e73089b8828826db1b437b38a11ca9b4ba41089c456b407788a4`
+指纹 `6198f2deb5d40e0e3f8f9bec0391118a7430599020ab31ba86091d3563c7ec61`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-10-30，顶层布局改为与上游同构之后，clean `--full` 重建）：全量正例 **563/563**
-（runfail 0、crash 0、timeout 0）、`z_lowering` 单元 **23/23**、编译器源码全量单元 **71/71**、
-拒降 **70/70**（`./work/run-reject.sh`）、结构门 **27/27 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0；本轮新增
-布局门 `check-repo-layout.py`，guard coverage 50/0 gaps、anchors 113/0 stale、build summary 默认值检查 OK）。同一次运行同时答复了原先挂者的问题：
+最近一次验证（2026-10-30，工具树重组之后，增量重建）：全量正例 **563/563**
+（runfail 0、crash 0、timeout 0）、编译器源码全量单元 **71/71**、拒降 **70/70**
+（`./work/run-reject.sh`）、形状矩阵 **156/156**（`./work/run-shape.sh`，`SHAPE OK`）、
+结构门 **29/29 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0；含本轮新增的 `log-hygiene`）、
+门的负例扫描 **14/14**（`./work/tools/gates/sweep-gate-teeth.sh`）。同一次运行同时答复了原先挂者的问题：
 Arch 主机（GCC 16 + 显式 target triple）的 `--full` 自举链当前树为绿，`-lc` 用例
 （`tests/zfn-cimport.zig`，经 `run.sh` 的 `*cimport*` 分支传 `-lc`）也 PASS，故 `.sframe` 那条挂账
 可关（见 §5 末的提醒，已改为完成记录）。
@@ -701,3 +702,27 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 **验收**：`run-reject.sh` 70/70（无门输出）→ `gates.sh` 27/27 pass / 0 red / 0 skip、exit 0；
 缺 transcript 时 `pass=24 skip=3`、exit 2；会计不变量的负例（塞一道永不执行的 `gate` 行）报
 `GATES-ACCOUNTING-ERROR` 并 exit 1。
+
+### 6.9 工具树与日志树收口（2026-10-30，已落地）
+
+**动机**：`work/tools/` 平铺 66 个条目——27 道门、它们 import 的库、一个 4 文件的 Zig 桥、3 套按需套件、
+10 个只读仪器、7 个一次性写手、2 个仓级工具。README 早就分了类，文件系统没分，于是"这个脚本是判树的
+还是只测量的"要靠先读表才知道。`work/log` 同时涨到 246 项 / 2.3G：`run-unit.sh` 每次运行写一个散文件且
+从来没人删（166 个），手工实验想放哪放哪。
+
+**现状**：
+- `work/tools/` 按"读者运行前需要知道什么"分五个目录：`gates/`（一门一文件，与 `gates.sh` 一一对应）、
+  `lib/`（被 source/import 的共享件）、`source-ast/`（AST 桥自成一包）、`suites/`（不进产线）、
+  `census/`（只读仪器）、`codemod/`（写侧生成器）+ 两个仓级工具。条目 66 → 9。
+- 命名统一到已有的动词前缀族：`audit-borrows.py` → `check-borrow-lifetimes.py`、
+  `gate-teeth-sweep.sh` → `sweep-gate-teeth.sh`、census 一族动词前置（`census-frame-bytes.py` 等）。
+- 删 11 个零引用且任务已完成的一次性工具（注释译本轮、混合体拆分、分派测量、5 个无人引用的维护普查），
+  `check-air-view-liveness.py` 反而升为第 28 道门（它守的 `-OReleaseFast` 崩溃类本来就便宜到该常跑）。
+- 深度耦合修根：8 个用 `parents[N]` / `../..` 数层数的工具改走 `lib/repo.py`（向上找 `.git`）；
+  `sweep-gate-teeth.sh` 里覆盖计算值的硬编码 `ROOT=/root/zig-co` 与本文件内重复的 `set -uo pipefail` 删除。
+- 日志树：布局契约写进 `conventions.md` §4.1，实现收成 `lib/log-run.sh` 一处（引擎、单测、交叉矩阵共用），
+  `run-unit.sh` 从"散文件"改为同形运行目录并接受同一剪枝；一次性清理 186M / 229 项。
+  新增第 29 道门 `log-hygiene`：断言允许清单、每套件保留数、软链不悬空；负例扫描 +1 例。
+
+**验收**：`gates.sh` 29/29（负例扫描 14/14）、`run-tests.sh` 563/563、`run-reject.sh` 70/70、
+`run-shape.sh` 156/156（`SHAPE OK`）、`run-unit.sh` 71/71、`work/log` 26 项 ≈ 30M。
