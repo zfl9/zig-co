@@ -35,9 +35,9 @@ APPEND = re.compile(r"\b(?:writer|sema)\s*\.\s*(append|add|intern|write)\w*\s*\(
 
 
 def main(argv: list[str]) -> int:
-    path = argv[1] if len(argv) > 1 else str(REPO_ROOT / "src/z_lowering.zig")
-    if len(argv) > 2:
-        print(f"usage: {argv[0]} [path-to-z_lowering.zig]", file=sys.stderr)
+    path = argv[0] if argv else str(REPO_ROOT / "src/z_lowering.zig")
+    if len(argv) > 1:
+        print("usage: check-air-view-liveness.py [path-to-z_lowering.zig]", file=sys.stderr)
         return 2
     try:
         with open(path, encoding="utf-8") as handle:
@@ -86,4 +86,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(main(sys.argv[1:]))

@@ -87,7 +87,7 @@ def load_allowlist(path):
     return allowed, duplicates
 
 
-def main(argv):
+def main(argv: list[str]) -> int:
     args = parse_args(argv)
     root = pathlib.Path(args.root).resolve()
     # The default lives next to the tool, so a driver can call this from any directory; an explicit

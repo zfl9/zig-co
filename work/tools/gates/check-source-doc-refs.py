@@ -82,7 +82,7 @@ def scan(root, names, files):
     return found
 
 
-def main(argv):
+def main(argv: list[str]) -> int:
     args = parse_args(argv)
     root = pathlib.Path(args.root).resolve()
     names = doc_names(root)

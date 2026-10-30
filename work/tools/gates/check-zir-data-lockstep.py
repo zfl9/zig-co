@@ -15,6 +15,7 @@ Usage: check-zir-data-lockstep.py <path to lib/std/zig/Zir.zig>
 
 import re
 import sys
+from pathlib import Path
 
 
 def braced_block(text, header_pattern):
@@ -34,12 +35,12 @@ def braced_block(text, header_pattern):
     sys.exit("unbalanced braces after: " + header_pattern)
 
 
-def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: check-zir-data-lockstep.py <path to Zir.zig>")
-    path = sys.argv[1]
-    with open(path, "r", encoding="utf-8") as handle:
-        text = handle.read()
+def main(argv: list[str]) -> int:
+    if len(argv) != 1:
+        print("usage: check-zir-data-lockstep.py <path to Zir.zig>", file=sys.stderr)
+        return 2
+    path = argv[0]
+    text = Path(path).read_text(encoding="utf-8")
 
     # Field lines are `name: ...`, member lines are bare `name,`; the indentation distinguishes
     # them from statements inside the methods that some union fields carry.
@@ -49,8 +50,9 @@ def main():
     field_members = re.findall(r"(?m)^\s{12}([A-Za-z_@\"][A-Za-z0-9_@\"]*)\s*,", field_enum)
 
     if not union_fields or not field_members:
-        sys.exit("refusing: failed to parse one of the tables ({} fields, {} members)".format(
-            len(union_fields), len(field_members)))
+        print("refusing: failed to parse one of the tables ({} fields, {} members)".format(
+            len(union_fields), len(field_members)), file=sys.stderr)
+        return 2
 
     failures = []
     for index, (union_name, enum_name) in enumerate(zip(union_fields, field_members)):
@@ -77,4 +79,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

@@ -159,11 +159,11 @@ def parse_walk_members(record, source):
     return members
 
 
-def main():
+def main(argv: list[str]) -> int:
     # The two source paths may be overridden for fault injection: a doctored copy has to
     # make this gate name the drift, which is the only evidence the check is live. The
     # walk lockstep gate takes its injections the same way.
-    parser_paths = sys.argv[1:]
+    parser_paths = argv
     lower_path = Path(parser_paths[0]) if len(parser_paths) > 0 else Z_LOWER_ZIG
     air_path = Path(parser_paths[1]) if len(parser_paths) > 1 else AIR_ZIG
 
@@ -174,7 +174,8 @@ def main():
         air_record = records[str(air_path)]
         docs = air_tag_docs(air_record)
     except SourceAstError as error:
-        sys.exit(f"FAIL: {error}")
+        print(f"FAIL: {error}", file=sys.stderr)
+        return 1
     expressions = Expressions(source_record, lower_text)
     doc_span, cited_span = split_tables(lower_text)
     overrides = parse_overrides(expressions, doc_span)
@@ -182,9 +183,13 @@ def main():
     arms = parse_walk_members(source_record, lower_text)
 
     if len(docs) < MIN_TAGS:
-        sys.exit(f"FAIL: parsed {len(docs)} tags from Air.zig, expected at least {MIN_TAGS}")
+        print(f"FAIL: parsed {len(docs)} tags from Air.zig, expected at least {MIN_TAGS}",
+              file=sys.stderr)
+        return 1
     if len(arms) < MIN_MAPPED_TAGS:
-        sys.exit(f"FAIL: resolved {len(arms)} tag to member mappings, expected at least {MIN_MAPPED_TAGS}")
+        print(f"FAIL: resolved {len(arms)} tag to member mappings, expected at least "
+              f"{MIN_MAPPED_TAGS}", file=sys.stderr)
+        return 1
 
     expected = {tag: member for tag, member in docs.items() if member in NARROW_MEMBERS}
     problems = []
@@ -227,12 +232,13 @@ def main():
         print("FAIL: AIR payload window table out of lockstep:")
         for problem in problems:
             print(f"  {problem}")
-        sys.exit(1)
+        return 1
     print(
         f"air data lockstep OK: tags={len(docs)} narrow={len(expected)} overrides={len(overrides)} "
         f"cited={len(cited)} arms={len(arms)}"
     )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))

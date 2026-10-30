@@ -60,7 +60,7 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
-def main(argv):
+def main(argv: list[str]) -> int:
     args = parse_args(argv)
     sources = list(DEFAULT_SOURCES) + args.source
     text = pathlib.Path(args.glossary).read_text(encoding="utf-8")

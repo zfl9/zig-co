@@ -9,15 +9,16 @@
 # Gates that need a build, or read the real tree instead of a path they are handed, are outside its
 # reach; the four that run corpus pins fail on their own when the census the pins print reads zero.
 #
-# Not a gate itself, and deliberately not wired into `gates.sh`: every case depends on an exact
-# line of the source it guards, so the mutations need updating whenever that line moves. That cost
-# belongs to an audit, not to the matrix. Run it after touching a gate, or when a gate is added.
+# It is the `teeth` gate in `gates.sh` (about two seconds warm), because a proof nobody re-runs is
+# the thing this tool exists to prevent: every case depends on an exact line of the source it guards,
+# so a refactor that moves one leaves a case doctoring nothing, and only a run finds that out.
 #
 # Four routes, because the gates differ in what they let the caller override:
 #   * a path argument (`check-borrow-lifetimes.py`, the two lockstep gates, `--file`/`--glossary`/`--root`);
-#   * a scratch root for the two doc gates;
-#   * a log directory for the two diagnostics gates (needs a prior `./work/run-reject.sh`);
-#   * in-place planting with a revert for the zon fixtures, which the gate locates itself.
+#   * a scratch corpus root for the two doc gates;
+#   * a log directory for the two diagnostics gates (needs a prior `./work/run-reject.sh`, else they skip);
+#   * a fixture directory for the zon gate, which takes it as an argument so a doctored copy never
+#     touches this tree's fixture (two of these cases run gates that compile).
 #
 # Requires `./zig` (the zon case compiles fixtures). Usage: ./work/tools/gates/sweep-gate-teeth.sh
 set -uo pipefail
@@ -165,17 +166,18 @@ printf 'pub const lowerFnBody = 1;\n' >"$T/docref/src/z_lowering.zig"
 printf '// see docs/design.md for the rule\npub const x = 1;\n' >"$T/docref/src/planted.zig"
 expect_red docref 'doc reference in source' python3 "$TOOLS/check-source-doc-refs.py" --root "$T/docref"
 
-# 10. spec refs: a spec number planted in the real corpus, then reverted.
-spec_case="$PROJ_ROOT/tests/zz-teeth-spec-ref.zig"
-printf '// spec 5.2\npub fn main() void {}\n' >"$spec_case"
+# 10. spec refs: a spec number planted in a scratch corpus (the gate scans --root).
+prepare specref
+mkdir -p "$T/specref/tests"
+printf '// spec 5.2\npub fn main() void {}\n' >"$T/specref/tests/zz-planted.zig"
+expect_red specref 'new spec reference' python3 "$TOOLS/check-spec-refs.py" --root "$T/specref"
 
-# 11. zon keywords: a negative fixture replaced by the positive one, then reverted.
-fx="$SCRIPT_DIR/testdata/zon-z-call.zon"
-cp "$fx" "$T/zon-z-call.zon.orig"
-trap 'rm -f "$spec_case"; [ -f "$T/zon-z-call.zon.orig" ] && cp "$T/zon-z-call.zon.orig" "$fx"' EXIT
-cp "$SCRIPT_DIR/testdata/zon-plain.zon" "$fx"
-expect_red zon 'FAIL' bash "$TOOLS/check-zon-z-keywords.sh"
-cp "$T/zon-z-call.zon.orig" "$fx"
+# 11. zon keywords: the negative fixture replaced by the positive one, in a copy of the fixture
+# directory (the gate takes that directory as an argument, so this tree's copy is never edited).
+prepare zon
+cp "$SCRIPT_DIR/testdata/zon-"*.zon "$T/zon/"
+cp "$T/zon/zon-plain.zon" "$T/zon/zon-z-call.zon"
+expect_red zon 'FAIL' bash "$TOOLS/check-zon-z-keywords.sh" "$T/zon"
 
 # 12-15. work tree hygiene: one planted violation per shape the contract names, in scratch work/
 # trees rather than the real one. All three trees are covered because each rots in its own way and a
@@ -187,8 +189,6 @@ mkdir -p "$T/hyg/log" "$T/hyg/tmp" "$T/hyg/cache" "$T/hyg/log/run-tests-0101-000
 echo "PASS x" >"$T/hyg/log/run-tests-0101-000000/matrix.log"
 : >"$T/hyg/log/stray.txt"
 expect_red hyg 'loose file' bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg"
-expect_red specref 'new spec reference' python3 "$TOOLS/check-spec-refs.py"
-rm -f "$spec_case"
 
 # 13. a well-formed run directory for a suite no entry point runs any more: what a rename leaves
 # behind when the old directories are not removed.

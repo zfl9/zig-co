@@ -603,8 +603,8 @@ def live_tag_info(source, span, helpers):
     return member, empty, False, list(dict.fromkeys(named))
 
 
-def main():
-    parser_paths = sys.argv[1:]
+def main(argv: list[str]) -> int:
+    parser_paths = argv
     lower_path = Path(parser_paths[0]) if len(parser_paths) > 0 else Z_LOWER_ZIG
     air_path = Path(parser_paths[1]) if len(parser_paths) > 1 else AIR_ZIG
     live_path = Path(parser_paths[2]) if len(parser_paths) > 2 else LIVENESS_ZIG
@@ -667,7 +667,9 @@ def main():
         for tag in tags:
             live.setdefault(tag, info)
     if len(live) < MIN_LIVE_TAGS:
-        sys.exit(f"FAIL: liveness covers {len(live)} tags, expected at least {MIN_LIVE_TAGS}")
+        print(f"FAIL: liveness covers {len(live)} tags, expected at least {MIN_LIVE_TAGS}",
+              file=sys.stderr)
+        return 1
 
     fork_owned = {tag for tag in visit if tag.startswith("z_")}
 
@@ -875,7 +877,9 @@ def main():
     # at the first program whose body it hides.
     shapes = body_shapes(air_file)
     if not shapes:
-        sys.exit("FAIL: no Air record declares a body length, so nothing would be compared")
+        print("FAIL: no Air record declares a body length, so nothing would be compared",
+              file=sys.stderr)
+        return 1
     upstream_body = set()
     for tags, span, is_else in live_prongs:
         if is_else:
@@ -890,8 +894,9 @@ def main():
         if recurses:
             upstream_body.update(tags)
     if len(upstream_body) < MIN_BODY_TAGS:
-        sys.exit(f"FAIL: derived {len(upstream_body)} body-owning tags, expected at least "
-                 f"{MIN_BODY_TAGS}")
+        print(f"FAIL: derived {len(upstream_body)} body-owning tags, expected at least "
+              f"{MIN_BODY_TAGS}", file=sys.stderr)
+        return 1
     survey_body = survey_body_tags(lower_file)
     emitter_body = declared_tag_list(lower_file, "const container_tags = ")
     for name, tags in (("survey", survey_body), ("emitter", emitter_body)):
@@ -906,12 +911,13 @@ def main():
         print("FAIL: operand walk out of lockstep with liveness:")
         for problem in problems:
             print(f"  {problem}")
-        sys.exit(1)
+        return 1
     print(
         f"walk lockstep OK: tags={len(universe)} visit={len(visit)} live={len(live)} "
         f"extra_rows={len(row_tags)} abstain={len(abstain)}"
     )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))

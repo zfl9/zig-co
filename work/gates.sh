@@ -352,6 +352,10 @@ gate terminator-arms python3 "$G/check-terminator-arms.py"
 # the two lockstep gates above read (work/tools/gates/check-source-ast-bridge.sh, which runs
 # work/tools/source-ast/run.sh test under the bridge's own Zig version guard).
 gate source-ast "$G/check-source-ast-bridge.sh"
+# Teeth sweep: the one check that verifies the other gates' red paths, by doctoring one input per
+# gate and requiring the specific wording. In the matrix because a proof that only a ritual re-runs
+# is the failure it was written to catch; it reads and writes copies, so it is safe in the pool.
+gate teeth "$G/sweep-gate-teeth.sh"
 
 wait
 

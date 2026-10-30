@@ -14,11 +14,15 @@
 # ZIR/AIR gates never read one. Without this gate the fix is one `unreachable` away from being
 # undone with every other check still green.
 #
-# Shape: fixtures under work/tools/testdata/. The plain one is the positive control -- it must pass
-# with exit 0, so a reader that refuses everything cannot make the two negative checks vacuous.
+# Shape: fixtures under work/tools/gates/testdata/. The plain one is the positive control -- it must
+# pass with exit 0, so a reader that refuses everything cannot make the two negative checks vacuous.
 # Each negative fixture must exit non-zero, print its own message, and print no panic.
 #
-# Usage: ./work/gates.sh invokes this; manual use: ./work/tools/gates/check-zon-z-keywords.sh [-v]
+# The fixture directory is an argument, because the teeth sweep doctors a fixture and must not edit
+# this tree's own copy while a sibling gate may be reading it.
+#
+# Usage: ./work/gates.sh invokes this; manual use:
+#   ./work/tools/gates/check-zon-z-keywords.sh [-v] [testdata-dir]
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
@@ -28,10 +32,13 @@ ZIG="$PROJ_ROOT/zig"
 
 VERBOSE=no
 case "${1:-}" in
-    -v|--verbose) VERBOSE=yes ;;
-    "") ;;
-    *) echo "usage: $0 [-v]" >&2; exit 2 ;;
+    -v|--verbose) VERBOSE=yes; shift ;;
 esac
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ ! -d "$1" ]; }; then
+    echo "usage: $0 [-v] [testdata-dir]" >&2
+    exit 2
+fi
+[ "$#" -eq 1 ] && TESTDATA="$1"
 
 if [ ! -x "$ZIG" ]; then
     echo "zon z keywords: FAIL -- no compiler at ${ZIG#"$PROJ_ROOT"/}; run ./work/build.sh first" >&2

@@ -38,6 +38,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `build-summary` | `check-build-summary-default.sh` | the fork's `zig build` default holds: a successful plain build prints `Build Summary`, `--summary failures`/`none` stay silent, and `--help` no longer calls `failures` the default |
 | `c-opt` | `check-c-opt-flags.sh` | every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), and module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0` |
 | `zverifier` | `check-zverifier-teeth.sh` | each `checkEmittedBody` refusal names its cause, and four planted mutations are rejected by name while the control compiles and runs |
+| `teeth` | `sweep-gate-teeth.sh` | the gates above still go red: one doctored input per overridable gate, each required to exit non-zero with the specific wording (the gates that need a build, or read the real tree, are out of its reach) |
 | `section-map` | `check-section-map.sh` | the navigation map at the top of `z_lowering.zig` lists exactly the section banners, in order, with no duplicate or empty section |
 | `borrows` | `check-borrow-lifetimes.py` | value borrows in `z_lowering.zig` do not outlive their storage (borrowed slices, views read after an append) |
 | `view-liveness` | `check-air-view-liveness.py` | no view is read after an append -- the shape that crashed only under `-OReleaseFast`, because a freed buffer still held the right bytes in Debug |
@@ -56,9 +57,10 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `terminator-arms` | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why |
 | `source-ast` | `check-source-ast-bridge.sh` | the source-index bridge passes its own tests, whose baseline fixture pins the JSON shape the two lockstep gates read |
 
-Also here: `sweep-gate-teeth.sh` (not a gate; it plants one defect per gate, asserts the red with the
-gate's own wording, and reverts), the two allowlists the gates read, and `testdata/` (the zon
-fixtures and the `build-summary` fixture, located relative to the gate that reads them).
+Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures and the
+`build-summary` fixture, located relative to the gate that reads them). `sweep-gate-teeth.sh` is the
+`teeth` gate: it plants one defect per overridable gate, asserts the red with the gate's own wording,
+and reverts; it doctors copies, never this tree, so it runs in the same pool.
 
 ## lib/
 

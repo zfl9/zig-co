@@ -5,8 +5,9 @@ A bad batch rename is indistinguishable from a working one until much later, so 
 deliberately strict and refuses to write unless every invariant below holds:
 
   * each old name must be declared in the target file (`fn`/`const`/`var`, optionally `pub` and
-    one of `inline`/`noinline`/`extern`/`export`) unless --allow-undeclared is given (cross-file
-    call sites are not declarations);
+    one of `inline`/`noinline`/`extern`/`export`) unless --allow-undeclared is given: a cross-file
+    call site is not a declaration, and neither is a shell or Python binding, which this reader
+    does not parse. --allow-undeclared drops that one check and keeps every other proof;
   * each old name must occur at least once, and no new name may occur anywhere in the file
     (no collision with an existing symbol or a half-finished rename);
   * no new name may be a Zig keyword, and both sides must look like identifiers;
@@ -187,7 +188,7 @@ def verify_sweep(names, excepts, printed_limit=40):
     sys.exit(1)
 
 
-def main():
+def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--file")
     parser.add_argument("--map", action="append", dest="entries",
@@ -203,13 +204,13 @@ def main():
                         help="check that the old names are gone from the repository")
     parser.add_argument("--except", action="append", dest="excepts", default=[], metavar="PREFIX",
                         help="path prefix the sweep may skip (repeatable)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.sweep:
         if args.file or args.entries:
             fail("--verify-sweep is a standalone check; run it after the per-file renames")
         verify_sweep(parse_names(args.sweep), args.excepts)
-        return
+        return 0
     if not args.file or not args.entries:
         fail("a rename needs --file and --map (or use --verify-sweep)")
     if args.excepts:
@@ -310,7 +311,7 @@ def main():
         args.file, len(pairs), sum(counts.values()), scope_label))
     if args.dry_run:
         print("dry run: not written")
-        return
+        return 0
 
     directory = os.path.dirname(os.path.abspath(args.file))
     # mkstemp creates 0600, and os.replace keeps that: without carrying the original mode over, a
@@ -327,7 +328,8 @@ def main():
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
         raise
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))
