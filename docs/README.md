@@ -70,7 +70,7 @@
    `work/tools/gen-deep-shapes.py` / `gen-suspend-point-shapes.py` →
    `work/tools/gen-perf-deep-probes.py` / `gen-perf-suspend-point-probes.py`（它们生成 `tests-probe/perf-*`，
    不是 `tests-shape/`）；`work/log/run-gen-*` 与 `work/tools/gen-shape-matrix.py` → `work/log/run-shape-*`
-   与 `work/tools/shape-matrix.py`；`work/suites/cross-target-probes/` → `tests-probe/cross-target/`
+   与 `work/tools/shape-matrix.py`；`work/suites/cross-target-probes/` → `tests-probe/cross-targets/`
    （与 `tests-probe/coroutine-cost/` 同理：语料跟着探针树走，驱动器在 `work/suites/`）。
 
    未变的：`work/build.sh`、`work/run-*.sh`、`work/gates.sh`、`work/tools/`、`work/log/`、`work/tmp/`、`tests*/`。

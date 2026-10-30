@@ -202,7 +202,7 @@ need `-lc` for the libc baseline, and each probe takes its workload from argumen
 `./work/suites/run-coroutine-cost-probes.sh [--slow] [keyword...]`; the numbers and their reading
 live in `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md`.
 
-`cross-target/` holds the fixtures the cross-compile matrix builds for other targets: a plain
+`cross-targets/` holds the fixtures the cross-compile matrix builds for other targets: a plain
 control, a z probe, its BPF form, the Mach-O GOT-load pair, and the Node WASI runner. Not
 run-probe runnable either: they are compiled for foreign triples, which is what
 `./work/suites/run-cross-targets.sh` does. On the host, `run-probe.sh` would only build them for
