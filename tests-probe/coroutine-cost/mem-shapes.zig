@@ -1,5 +1,5 @@
 // [coroutine cost: per-task memory] Resident bytes per task for three frame shapes under one
-// allocator (minimal / medium / big). Run: ./work/tools/run-coroutine-cost-probes.sh mem-shapes
+// allocator (minimal / medium / big). Run: ./work/tools/suites/run-coroutine-cost-probes.sh mem-shapes
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §4.1.
 const std = @import("std");
 const builtin = @import("builtin");

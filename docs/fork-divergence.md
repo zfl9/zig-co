@@ -171,7 +171,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | 文件 | `lib/compiler/build_runner.zig`（+10/−6） |
 | 内容 | `Run.summary` 的非 watch 默认 `.failures` → `.all`；`printUsage` 五行把 `all` 标为默认、`new` 标为 `--watch` 默认、`failures` 去掉 `(Default)`；成功路径注释改成事实 |
 | 为什么放在这一层 | runner 已拥有完整解析，默认值放在解析终点最小；`build.zig`、`std.Build`、参数注入与自定义 runner 四条路都被逐个排除（见 `docs/discussions/2026-10-26-zig-build-summary-default.md` §5） |
-| 钉子 | 新门 `work/tools/check-build-summary-default.sh`（`work/gates.sh` 的一道，读三种调用的行为而非源码；变异验证读安装副本那一行即 FAIL） |
+| 钉子 | 新门 `work/tools/gates/check-build-summary-default.sh`（`work/gates.sh` 的一道，读三种调用的行为而非源码；变异验证读安装副本那一行即 FAIL） |
 | 上游同步要点 | 上游若日后自己改默认值或帮助文本，`check-build-summary-default.sh` 会先红；合并时按 `docs/port-checklist.md` 处置，不要静默保留两份默认 |
 
 ### `src/Compilation.zig` ＋ `src/main.zig`：C/C++ 优化级别映射
@@ -182,7 +182,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | 内容 | `addCCArgs` 的 `.ReleaseFast` 从 `-O2` 改为 `-O3`（`.ReleaseSafe` 的交叉引用注释改写为自足表述）；`ClangArgIterator` 的 `.optimize` 分支把所有级别都转发进 `cc_argv`，`-O4` 归一化为 `-O3` |
 | 为什么值得改 | 粗粒度 `OptimizeMode` 只有四级，`zig cc -O1/-O2/-O3` 全被折成同一级，连 C 对象缓存键都相同；改后级别既到达 Clang 也进入缓存键 |
 | 已知副作用 | `addCCArgs` 的另一个调用方 `src/libs/wasi_libc.zig` 在 wasi 目标下也会拿到 `-O3`；本仓语料不含 wasi 目标 |
-| 钉子 | 新门 `work/tools/check-c-opt-flags.sh`（`work/gates.sh` 的一道）：参数表 ＋ 模块模式映射 ＋ 两条路端到端跑起来 |
+| 钉子 | 新门 `work/tools/gates/check-c-opt-flags.sh`（`work/gates.sh` 的一道）：参数表 ＋ 模块模式映射 ＋ 两条路端到端跑起来 |
 | 上游同步要点 | 上游的 `-O2` 是**有意选择**（注释给了 UB 论证）。合并上游时若它仍写 `-O2`，这是我们的差异而不是上游回归；`check-c-opt-flags.sh` 会先红，按 `docs/port-checklist.md` 处置 |
 
 ## 5. 记录在哪

@@ -40,7 +40,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
    （上游原 22 行逐字不动，其后接 fork 段）。
 3. **派生件**：上游基线克隆是本地派生副本、不是让位，落根 `.git-upstream/`（gitignore，与 `.git` 同级）。
 
-判据由 `work/tools/check-repo-layout.py` 守（挂在 `work/gates.sh`）：每个 `*-upstream` 副本与基线
+判据由 `work/tools/gates/check-repo-layout.py` 守（挂在 `work/gates.sh`）：每个 `*-upstream` 副本与基线
 **逐字节、逐 mode** 相等；没有名字对不上上游的孤儿副本；`.gitignore` 以上游字节为前缀；
 `work/zig-src/` 下无 tracked 文件；基线克隆不在场时 fail-closed（rc=2，不静默变绿）。
 “上游条目就地修改”（代码面）不归它管：那是 `fork-divergence.md` 的账。
@@ -131,8 +131,8 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（默认 -j16） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]`（默认 -j16） |
 | 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / 跑用例的门） | `./work/gates.sh [logdir]`（27 道；缺 reject transcript 时退 2 并标 SKIP） |
-| 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/check-guard-coverage.sh [-v]`（已接入 `gates.sh`） |
-| 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/tools/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`） |
+| 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.sh [-v]`（已接入 `gates.sh`） |
+| 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/tools/gates/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`） |
 | tests-probe/ 探针矩阵（六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写），全部改完后跑 `--verify-sweep old[,old...] [--except PREFIX]` 断言旧名已从全仓消失（**禁止** `sed -i`／随手脚本替换） |
@@ -198,7 +198,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 - 编译器二进制陈旧检测：**按内容指纹，不按 mtime**。`work/build.sh` 构建成功时
   把源码树的 sha256 写入 `build/stage3/.source-stamp`，
   `work/run.sh` 在跑矩阵前重算并比对，不一致则拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。
-  判定逻辑集中在 `work/tools/source-stamp.sh`（两脚本 source 同一份）。指纹覆盖**编译器的全部
+  判定逻辑集中在 `work/tools/lib/source-stamp.sh`（两脚本 source 同一份）。指纹覆盖**编译器的全部
   构建输入**：`src/`（含 CMake 链接进去的 `.cpp`/`.h`）、`lib/std/`、`lib/compiler/`、`build.zig`、
   `build.zig.zon`、`CMakeLists.txt`，且**不按文件类型过滤**——只扫 `*.zig` 时 C++ 源、`aro` 模块与
   构建配置都在摘要之外，陈旧二进制会被判为可信。
@@ -242,7 +242,7 @@ release：0.15.2+ztask
   与上游排序相等）——避免 pre-release 语义差异，兼容性更好。
 - **metadata 随产物性质不同**：`+` 后参与缓存键，所以它必须跟随
   **该二进制自身的内容**而非仓库历史：zig2 只在 `--full` 时改变 → 用 commit
-  hash；stage3 每次编辑编译器源码即改变 → 用源码指纹（`work/tools/source-stamp.sh`
+  hash；stage3 每次编辑编译器源码即改变 → 用源码指纹（`work/tools/lib/source-stamp.sh`
   的 `zig_co_source_fingerprint`，与陈旧检查同源）。
 - **缓存隔离**：cache manifest 以版本串为键，+ztask 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
 - **缓存位置**：全部落在项目内，且**按消费者分离**——构建（zig2）用树根 `.zig-cache` +
@@ -354,7 +354,7 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 
 **持有规则**：body 一律经 `BodyRef`（offset 句柄，每次 `get()` 从 live 表重算 base）
 或 `BodyCursor`（循环形，每次 `next()` 都重算 base）持有；禁止把 body 切片绑定在可能增长的语句两边。
-完整借用规则与门（`work/tools/audit-borrows.py`）见 `docs/failure-handling.md`“借用纪律”节，
+完整借用规则与门（`work/tools/gates/check-borrow-lifetimes.py`）见 `docs/failure-handling.md`“借用纪律”节，
 以该节为准，本节只保留写法范式。
 
 ## 8. 命名纪律（禁不透明代号）
@@ -387,14 +387,14 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 该标签**不落盘**，ZIR 缓存回读时由 `src/Zcu.zig` 的
 `loadZirCacheBody` 用 `Inst.Tag.data_tags[tag]` **重建**。Zig 的隐式标签是**按联合字段位置**取值，
 所以 `Data` 的字段表与 `Data.FieldEnum` 成员表必须**同序同数**：这是上游的隐含约定，从未被写下来也没有检查。
-标签的偏移与宽度可用 `work/tools/zir-union-layout-probe.zig` 现场复测（写一个已知字段后转储整个
+标签的偏移与宽度可用 `work/tools/census/census-zir-union-layout.zig` 现场复测（写一个已知字段后转储整个
 联合的字节，不必推断）。
 
 **配方（改 `Zir.Inst.Data` 时）**：
 1. 新 ZIR tag **优先映射到已存在的** `FieldEnum` 成员；
 2. 确需新载荷时，`Data` 与 `FieldEnum` 必须**同序号同位置**添加，
    **一律追加到末尾，禁止插入中部**；
-3. 改完跑 `work/tools/check-zir-data-lockstep.py`（已接入 `work/gates.sh`），
+3. 改完跑 `work/tools/gates/check-zir-data-lockstep.py`（已接入 `work/gates.sh`），
    并让编译器源码编译一次 —— `Zir.zig` 里的 `comptime` 断言会在**编译期**拦下失步；
 4. 布局前提由 `src/Zcu.zig` 的 `assertSafetyTagLayout` 在运行期自检。
 

@@ -36,7 +36,7 @@
    `README-upstream.md`。pull 时上游对 `.github/**` 或 `README.md` 的改动要落在这两份副本上（它们必须与
    基线逐字节、逐 mode 相等），其余上游条目都是**就地**改。三道机器判据：
    `work/tools/fetch-upstream-baseline.sh --check`（pin）、`work/tools/fetch-upstream-baseline.sh`（代码面合计）、
-   `work/tools/check-repo-layout.py`（让位副本与退役前缀；已挂在 `work/gates.sh`）。
+   `work/tools/gates/check-repo-layout.py`（让位副本与退役前缀；已挂在 `work/gates.sh`）。
 
 ## 本仓触碰的上游文件：pull 时的核对顺序
 
@@ -50,20 +50,20 @@
 
 | 上游文件 | 本仓改动面 | 钉子（缺了就会红 ✓） |
 |---|---|---|
-| `lib/std/zig/Zir.zig` | Tag 枚举**只增** ✓（空间已升 `u16` ✓）；payload 结构体加字段 ✓；**`Data`/`FieldEnum` 锁步** ✓ | `work/tools/check-zir-data-lockstep.py` ✓ |
+| `lib/std/zig/Zir.zig` | Tag 枚举**只增** ✓（空间已升 `u16` ✓）；payload 结构体加字段 ✓；**`Data`/`FieldEnum` 锁步** ✓ | `work/tools/gates/check-zir-data-lockstep.py` ✓ |
 | `lib/std/zig/AstGen.zig` | 5 处 MOD 容纳 ✓；`@spawn` 第 4 参真结果类型 ✓ | `tests/spawn-ctx-init-{selfref,runtime-args}.zig` ✓、`tests-reject/rej-spawn-arity.zig` ✓、`tests-reject/rej-spawn-ctx-init-arg-type.zig` ✓ |
-| `lib/std/zig/BuiltinFn.zig` | 原语注册表 ✓（`@spawn` 用 `param_count = null` 自校验 3..4 ✓） | `work/tools/check-spawn-meta.py` ✓ |
+| `lib/std/zig/BuiltinFn.zig` | 原语注册表 ✓（`@spawn` 用 `param_count = null` 自校验 3..4 ✓） | `work/tools/census/census-spawn-meta.py` ✓ |
 | `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZCtxInitArgsTy` ✓；`ZTaskContext.init` 签名校验 ✓；头/帧字段写守卫 ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-spawn-ctx-*.zig` ✓ |
 | `src/InternPool.zig` | `FuncType` 加 `is_zfn` 位 ✓；z 面查询 ✓ | `tests/task-head-layout.zig` ✓、单测 ✓ |
 | `src/Type.zig` | 纯增（z ABI / 帧类型 ✓） | 单测 ✓、形状矩阵 metrics ✓ |
 | `src/Air.zig` | 新 Tag 只增 ✓（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
 | `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
 | `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；可见性与 `ret_ty` 容纳 ✓ | 形状矩阵 ✓ |
-| `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/check-dispatch-shape.py` ✓ |
+| `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/gates/check-dispatch-shape.py` ✓ |
 | `src/arch/*/CodeGen.zig`、`src/codegen/c.zig`、`aarch64/Select.zig`、`src/Air/Legalize.zig` | 占位 / 哨兵容纳 ✓ | 构建即验 ✓ |
 | `src/dev.zig`、`src/Compilation/Config.zig`、`src/main.zig` | Env/Feature 门控 ✓（上游新增 `Feature` 必须逐条显式归类 ✓：`.llvm_only` 的 `else` 委托 `.full` 是 Env 委托惯用法，非漏网 ✓）、`use_llvm`/`use_lld` 强制位 ✓、CLI 静默忽略 ✓ | 构建 ✓ |
-| `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | `work/tools/check-c-opt-flags.sh` ✓ |
-| `lib/compiler/build_runner.zig` | `zig build` 成功摘要默认 `.all`；帮助文本与默认值一致 ✓ | `work/tools/check-build-summary-default.sh` ✓ |
+| `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | `work/tools/gates/check-c-opt-flags.sh` ✓ |
+| `lib/compiler/build_runner.zig` | `zig build` 成功摘要默认 `.all`；帮助文本与默认值一致 ✓ | `work/tools/gates/check-build-summary-default.sh` ✓ |
 | `lib/std/zig/parser_test.zig` | `zig fmt` 对 z 关键字的往返回归 ✓ | `./work/run-unit.sh` ✓ |
 | `src/z_lowering.zig`、`lib/std/ztask.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（单文件隔离 ✓） | `./work/run-tests.sh` 全量 ✓ |
 

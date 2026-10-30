@@ -6173,7 +6173,7 @@ pub const FuncGen = struct {
     /// then `return`: `cond_br`, `switch_br`, `loop_switch_br`, `loop`, `z_br`, `z_cond_br`, `ret`,
     /// `ret_safe`, `ret_load`, `trap` and `unreach`. Three no-return arms deliberately skip it --
     /// `br`, `repeat` and `switch_dispatch` -- each with its reason written beside the arm. The
-    /// count is stated here because `work/tools/check-terminator-arms.py` counts it back against
+    /// count is stated here because `work/tools/gates/check-terminator-arms.py` counts it back against
     /// the source: an arm added without the call would leave the pass's followers unemitted, and
     /// the result is a truncated body rather than a rejection.
     fn zTerminatorFollowedByLabel(

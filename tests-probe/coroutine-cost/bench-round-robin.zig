@@ -1,5 +1,5 @@
 // [coroutine cost: working set] Round-robin resume over 10..100k live tasks.
-// Run: ./work/tools/run-coroutine-cost-probes.sh bench-round-robin
+// Run: ./work/tools/suites/run-coroutine-cost-probes.sh bench-round-robin
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §3.4, §5.5.
 const std = @import("std");
 const builtin = @import("builtin");

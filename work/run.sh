@@ -100,8 +100,8 @@ exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
 Z_BASE="$PROJ_ROOT/build/stage3/bin/zig"
-# shellcheck source=tools/source-stamp.sh
-source "$SCRIPT_DIR/tools/source-stamp.sh"
+# shellcheck source=tools/lib/source-stamp.sh
+source "$SCRIPT_DIR/tools/lib/source-stamp.sh"
 SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT")"
 
 # Staleness check: the compiler must have been built from the sources as they are now, or

@@ -10,8 +10,8 @@
 
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
-| `work/tools/shape-matrix.py metrics` | **156 形状矩阵**（`tests-shape/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
-| `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 558，见活台账水线） | 每帧逐组分解：`pc` / `params` / `body_slots` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
+| `work/tools/suites/shape-matrix.py metrics` | **156 形状矩阵**（`tests-shape/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
+| `work/tools/census/census-frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 558，见活台账水线） | 每帧逐组分解：`pc` / `params` / `body_slots` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/census/census-frame-bytes.py` ✓ |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
 * **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
@@ -27,9 +27,9 @@
 | 问题 | 最新记录 | 说明 |
 |---|---|---|
 | 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
-| 全量 `tests/` 帧分解 | **12,207 B / 993 帧**（2026-10-27，`open-issues.md` 水线） | 仪器 `frame-bytes-census.py`；当前语料 558 |
+| 全量 `tests/` 帧分解 | **12,207 B / 993 帧**（2026-10-27，`open-issues.md` 水线） | 仪器 `census-frame-bytes.py`；当前语料 558 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
-| 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/frame-bytes-census.py` | 口径见 §1 |
+| 复现 | `python3 work/tools/suites/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/census/census-frame-bytes.py` | 口径见 §1 |
 
 > §2.1–§2.11 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
 
@@ -90,10 +90,10 @@
     ⇒ 比值 3.57** ✓；p50 **0.85** ✓、p90 4.07 ✓、p99 11.09 ✓、max **69.87** ✗（1 例 29,904/428 ✗；另两例 45.98 ✓ 28.41 ✓）。
   * **结论 ✗**：比值在中间带 ⇒ 由**绝对量级**定 ✓ —— ≈ 400 调用/用例 ✓ ≈ **数十毫秒/整轮** ✗ ⇒ **量过且不值** ✗；
     **p50 < 1** ✓ 说明该形状绝大多数函数**不咬** ✓；尾部（70× ✗）留作将来信号 ✓。**use-index 记账关闭** ✓。
-* **仪器 B（恒常 ✓）**：`frame-bytes-census.py` 新增**帧版式地板** ✓ —— 帧表只报一个 `padding` 数 ✗，该档按
+* **仪器 B（恒常 ✓）**：`census-frame-bytes.py` 新增**帧版式地板** ✓ —— 帧表只报一个 `padding` 数 ✗，该档按
   **每帧自身 `abiAlignment`** 算“内容取整”的**地板** ✓（= 自由重排也去不掉的部分 ✓）。
   * 命令 ✓：`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒
-    `python3 work/tools/frame-bytes-census.py` ✓
+    `python3 work/tools/census/census-frame-bytes.py` ✓
     （日志行新增 `align={d}` ✓ ⇒ census 正则**锁步** ✓：老日志不再解析 ✗）。
   * **读数 ✓（`run-tests-0922-122909` ✓）**：地板 **2460 B（2.7/帧）** ✓、**可回收 518 B（0.6/帧 = 实测 padding 的 17.4%）** ✓
     ⇒ 均帧 15.2 → 14.6 ≈ **−4%** ✗（对照“padding 全清 = −22%” ✗ —— 后者是**全清** ✗ 而非可回收 ✓）。
@@ -126,8 +126,8 @@
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
 * **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）；
   机制、Δ0 等价性证据与水线见 `docs/archive/2026-10-18-review-report.md` 的“zfn 的代价还有一条宽度轴”条目处置节 ✓。
-* **深层轴（挂起点埋深 vs 挂起点在顶层）✓**：同形同深、只移动挂起点位置；形状由 `work/tools/gen-deep-shape.py`
-  生成 ✓（`gen-deep-shape.py LEVELS {buried,top,plain}` ✓，`plain` = 同形普通函数 ✓）。包线内（100 层 ✓）可直接测 ✓；
+* **深层轴（挂起点埋深 vs 挂起点在顶层）✓**：同形同深、只移动挂起点位置；形状由 `work/tools/codemod/gen-deep-shapes.py`
+  生成 ✓（`gen-deep-shapes.py LEVELS {buried,top,plain}` ✓，`plain` = 同形普通函数 ✓）。包线内（100 层 ✓）可直接测 ✓；
   包线外（400 层 ✓）需临时把 `max_body_nesting` 抬到 1e6 的构建 ✓（本档为此建了两个临时二进制 ✗，用完即回退 ✓）。
   * **包线内（100 层 ✓，shipped 二进制 `2f239bc2` ✓）**：埋入挂起点 **2.967s** ✓ / 顶层挂起点 **2.966s** ✓ / plain **2.534s** ✓
     ⇒ 挂起点位置差 **1ms** ✓（pass 自身 ≈0.43s ✓）。记录里同轴的旧对照是 120 层埋入挂起点 5.7s vs 顶层挂起点 4.9s（差 0.8s ✗，异构建 ✓）
@@ -172,7 +172,7 @@
 ### 2.8 溢出配对代价：② 稠密化落地 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
 
 口径同 §2.6 / §2.7（每个形状一个全新 cache ✓、`-fno-emit-bin` ✓）；形状均取自 `tests-probe/perf-*` ✓
-（挂起点密集档由 `work/tools/gen-suspend-point-shape.py 100` 生成 ✓）。
+（挂起点密集档由 `work/tools/codemod/gen-suspend-point-shapes.py 100` 生成 ✓）。
 
 | 形状 | ② 之前 | ② 之后 | 倍数 |
 |---|---|---|---|
@@ -266,7 +266,7 @@ verify 本就只有十几毫秒 ✓，落回噪声 ✓。水线 538 · 63 · 64 
 | `69948cd5` **① pc 位宽自适应** ✓（`pcSlotType` ✓：恢复点 ≤255 ⇒ `u8` ✓，≤65535 ⇒ `u16` ✓，否则 `u32` ✓；父子帧宽度一致由 `fieldType(pc)` 反查 ✓） | **8072**（**−532 B / −6.2%** ✓） | **51.7** | 14109 **Δ0** ✓ | 4201 **Δ0** ✓ | 语料 **493/493**（Debug + ReleaseFast ✓）+ reject **42/42 + 七关** ✓ + 单测 **58/58** ✓；census `pc` 组 **4.0 → 1.0 B/帧** ✓（占均帧 **24.3% → 8.7%** ✓，padding 相应上升 ✓ —— −532 B 是**扣掉 padding 增长后**的净额 ✓）；**独占且唯一**到手的收益 = 帧字节 ✗（帧槽提升进寄存器 / 分配消除均未发生 ✗，证据见 `sessions/2026-09-19-switch-dispatch-plan.md` §10 ✓） |
 | `69948cd5` **tuple 逐字段声明对齐** ✓（Route B ✓：`TupleTypeInit.field_aligns` ✓，让帧槽能声明**超过其类型自然对齐**的对齐 ✓） | **8072（Δ0 ✓）** | **51.7** | 14109 Δ0 ✓ | 4201 Δ0 ✓ | 矩阵 **版式中性** ✓（生成器不用 `align(N)` 局部 ⇒ Δ0 ✓）；新增 `tests/frame-align-32-cross.zig` ✓（`align(32)` 局部跨挂起 ⇒ 地址前后皆为 32 的倍数 ✓，修前 `before=1 after=1` ✗）；两条 `@alignCast` 用例由“**偶合**成立”（旧 pc=u32 让局部组从 4 对齐起 ✓）变“**保证**成立” ✓；`step=child-type-align` decline **退役** ✓（child 槽改挂**最严子帧对齐** ✓，子帧按自身类型 bitcast 重解释 ✓）；上游改动**默认关** ✓（`any_aligned_fields=false` ⇒ 既有 tuple 的 extra / key / hash **逐字节不变** ✓） |
 | `9899b7d4` **tuple 声明对齐取“下界”** ✓ + **child 槽对齐钉子 ×2** ✓ | **8072（Δ0 ✓）** | **51.7** | 14109 Δ0 ✓ | 4201 Δ0 ✓ | ① 版式内改 `max(声明值, 自然对齐)` ✓（原为**替换** ✗）⇒ “声明 ≥ 自然”自证 ✓；`maxUnionTy` 删掉同尺寸比对齐的**残留** ✗（只比 `abiSize` ✓）；LLVM tuple 分支的 `packed` 保底变**死码** ✗ ⇒ 删 ✓。**新钉子**：`tests/frame-align-child-mixed.zig` ✓（存储类型选大帧 ✓、对齐只能靠声明通道 ✓）、`tests/frame-align-hostile-alloc.zig` ✓（敌意分配器 ⇒ 请求过弱就现形 ✓）；两条均经**反向**验证敏感 ✓（实测 `%64 = 16` ✗ / `before=8` ✗）。**语料 census**（`run-tests-0920-002605` ✓，495 例 ✓）：491 例有帧 / **884 帧** ✓ / 组和 11.9 / 均帧 **15.3** ✓；逐组 ✓ `pc` 1.0（8.4% ✓）/ `params` 3.0（24.9% ✓）/ `body_slots` 4.0（33.3% ✓）/ `spills` 1.2（9.7% ✓）/ `child` 2.8（23.7% ✓）；padding 3.4 ✓（↑ 起于新增的超额对齐局部 ✓）。**水线** ✓ Debug **495/495** ✓ + ReleaseFast **495/495** ✓ + 单测 **58/58** ✓ + reject 42/42 + 七关 ✓。|
-| `7e07d079` + `12d7ad90` + `f20f813b` **环回携带判据 ✓ + raw-word 兜底退役** ✗ | **8072（Δ0 ✓）** | **51.7** | **14105**（**−4** ✓） | 4201 Δ0 ✓ | 判据 = **线性段 ∨ 环回携带** ✓（读与某挂起点同环体且该挂起点在读之后 ⇒ 回边下一轮跑在挂起点后 ⇒ 必落帧/槽 ✓；**同体更早写** = 屏障 ✓，**子体内的写不算** ✗ —— 可能被跳过 ✓）；四类挂起点统一 ✓（alloc ✓ / 值溢出 ✓ / 溢出改写 ✓ / 伪指令槽 ✓ / 容器槽 ✓）；**兜底退役** ✗：针是**裸下标** ⇒ 真引用（bit31 ✓）永不匹配 ⇒ 其全部命中皆为巧合 ✓（`net-poll-multi` 的 `stage` 全靠 `dbg_stmt` 行号 ✓），**删后全量仍绿** ✓ = 巧合从未承重 ✓；火线实测 ✓：溢出改写 **356 次 / 19 例** ✓（`control-loop-continue-label` 69 ✓、`net-poll-multi` 39 ✓）、容器槽 **6 例** ✓（真实用例 ✓）、伪指令槽 **0** ✗；新钉子 ✓ `tests/loop-carried-local.zig` ✓（209 ✓）/ `tests/loop-carried-value-read.zig` ✓（154 ✓，双臂 + 运行期值 ✓ —— 单臂块被 Sema 折叠 ⇒ 无槽 ✗；实际承重者是 alloc 判据 ✓，容器判据是第二票 ✓ ⇒ 名字因此修正 ✓）/ `tests/pseudo-slot-loop-carried.zig` ✓（伪指令槽判据的**见证** ✓：驱动**递增 resume** ⇒ 陈旧读落入和里 ✓，禁用判据后 yield 例**变红** ✗ ⇒ 想要 3 得 6 ✓）；**水线** ✓ Debug **501/501** ✓ + ReleaseFast **501/501** ✓ + 单测 58/58 ✓ + reject 49/49 + 七关 ✓（阶梯钉子未位移 ✓）；census（`run-tests-0920-205219` ✓）496 例 / **889 帧** ✓、组和 **11.8** ✓（`body_slots` 4.0 → **3.8** ✓、`spills` 1.3 ✓）；`work/tools/census-demote-behind.py` **退役** ✓；**census 口径扩成** ✓：`frame-bytes-census.py` 新增 `carrier decisions` + `allocation demotion reasons` 两节 ✓（**行数 / 例数分开** ✓ —— 一个形状里火很多次 ≠ 覆盖很多形状 ✓）⇒ 全语料实测 ✓ spill **356 行 / 19 例** ✓、container **6 / 6** ✓、pseudo **2 / 1** ✓；理由 ✓ `different_segment` 163/94 ✓、`loop_carried` **97/59** ✓、`use_shape` 73/60 ✓、`no_segment` 26/24 ✓、`call_arg` 2/2 ✓；**屏障不变量入代码** ✓：`std.debug.assert(body_of(member) == body_id)` ✓ —— 本体枚举若伸进子体，屏障就会信任一个可能被跳过的写 ✗ ⇒ 现在是**响亮失败** ✓；全量 501 ✓ 通过 ⇒ 该性质在语料内成立 ✓；**新形状** ✓（`794861d9` ✓ + 后续 ✓）：`tests/loop-carried-local.zig` 四形状 ✓ + 25 ✓ + 7/1112 ✓；**第四形状 = alloc 判据的正向见证** ✓（同形双任务交替 ⇒ 原生帧同址 ⇒ B 的种子确定性覆写 A 的局部槽 ✓；禁用该子句后 A 读到 B 的种子 ⇒ `error: Want7` ✗ ✓）；第三形状对“砍祖先走链”注入**不敏感** ✗（原生槽残留仍为 3 ✓）⇒ 如实记为“钉值不钉判据” ✗（教训：**值不敏感 ≠ 判据不必要** ✓，要看见陈旧读必须让槽被确定性覆写 ✓）；刷新鲜读数（`run-tests-0920-223756` ✓）：497 例 / **895 帧** ✓、组和 **11.9** ✓。|
+| `7e07d079` + `12d7ad90` + `f20f813b` **环回携带判据 ✓ + raw-word 兜底退役** ✗ | **8072（Δ0 ✓）** | **51.7** | **14105**（**−4** ✓） | 4201 Δ0 ✓ | 判据 = **线性段 ∨ 环回携带** ✓（读与某挂起点同环体且该挂起点在读之后 ⇒ 回边下一轮跑在挂起点后 ⇒ 必落帧/槽 ✓；**同体更早写** = 屏障 ✓，**子体内的写不算** ✗ —— 可能被跳过 ✓）；四类挂起点统一 ✓（alloc ✓ / 值溢出 ✓ / 溢出改写 ✓ / 伪指令槽 ✓ / 容器槽 ✓）；**兜底退役** ✗：针是**裸下标** ⇒ 真引用（bit31 ✓）永不匹配 ⇒ 其全部命中皆为巧合 ✓（`net-poll-multi` 的 `stage` 全靠 `dbg_stmt` 行号 ✓），**删后全量仍绿** ✓ = 巧合从未承重 ✓；火线实测 ✓：溢出改写 **356 次 / 19 例** ✓（`control-loop-continue-label` 69 ✓、`net-poll-multi` 39 ✓）、容器槽 **6 例** ✓（真实用例 ✓）、伪指令槽 **0** ✗；新钉子 ✓ `tests/loop-carried-local.zig` ✓（209 ✓）/ `tests/loop-carried-value-read.zig` ✓（154 ✓，双臂 + 运行期值 ✓ —— 单臂块被 Sema 折叠 ⇒ 无槽 ✗；实际承重者是 alloc 判据 ✓，容器判据是第二票 ✓ ⇒ 名字因此修正 ✓）/ `tests/pseudo-slot-loop-carried.zig` ✓（伪指令槽判据的**见证** ✓：驱动**递增 resume** ⇒ 陈旧读落入和里 ✓，禁用判据后 yield 例**变红** ✗ ⇒ 想要 3 得 6 ✓）；**水线** ✓ Debug **501/501** ✓ + ReleaseFast **501/501** ✓ + 单测 58/58 ✓ + reject 49/49 + 七关 ✓（阶梯钉子未位移 ✓）；census（`run-tests-0920-205219` ✓）496 例 / **889 帧** ✓、组和 **11.8** ✓（`body_slots` 4.0 → **3.8** ✓、`spills` 1.3 ✓）；`work/tools/census-demote-behind.py` **退役** ✓；**census 口径扩成** ✓：`census-frame-bytes.py` 新增 `carrier decisions` + `allocation demotion reasons` 两节 ✓（**行数 / 例数分开** ✓ —— 一个形状里火很多次 ≠ 覆盖很多形状 ✓）⇒ 全语料实测 ✓ spill **356 行 / 19 例** ✓、container **6 / 6** ✓、pseudo **2 / 1** ✓；理由 ✓ `different_segment` 163/94 ✓、`loop_carried` **97/59** ✓、`use_shape` 73/60 ✓、`no_segment` 26/24 ✓、`call_arg` 2/2 ✓；**屏障不变量入代码** ✓：`std.debug.assert(body_of(member) == body_id)` ✓ —— 本体枚举若伸进子体，屏障就会信任一个可能被跳过的写 ✗ ⇒ 现在是**响亮失败** ✓；全量 501 ✓ 通过 ⇒ 该性质在语料内成立 ✓；**新形状** ✓（`794861d9` ✓ + 后续 ✓）：`tests/loop-carried-local.zig` 四形状 ✓ + 25 ✓ + 7/1112 ✓；**第四形状 = alloc 判据的正向见证** ✓（同形双任务交替 ⇒ 原生帧同址 ⇒ B 的种子确定性覆写 A 的局部槽 ✓；禁用该子句后 A 读到 B 的种子 ⇒ `error: Want7` ✗ ✓）；第三形状对“砍祖先走链”注入**不敏感** ✗（原生槽残留仍为 3 ✓）⇒ 如实记为“钉值不钉判据” ✗（教训：**值不敏感 ≠ 判据不必要** ✓，要看见陈旧读必须让槽被确定性覆写 ✓）；刷新鲜读数（`run-tests-0920-223756` ✓）：497 例 / **895 帧** ✓、组和 **11.9** ✓。|
 
 ## 4. 诚实边界 ✗
 

@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Estimate the per-task memory footprint of the z coroutine corpus.
+
+The frame census (`work/tools/census/census-frame-bytes.py`) measures the trailing frame only. A live
+task also pays the `@Task()` head and the allocator's size-class rounding, and for the dominant
+`Result=u32` shape the head is two thirds of the requested bytes. This tool adds both:
+
+  * the head size is derived from each test's `ZTaskContext.Result` (void / 4-byte / 8-byte /
+    16-byte payload, mapped to the measured 24/32/40/48-byte heads of this compiler build);
+  * the allocation class uses the power-of-two rule of `smp_allocator`/`DebugAllocator` and the
+    glibc chunk rule, so the two allocator families can be compared.
+
+It also projects the proposed head-8 layout (u16 alloc_align and `canceling` before `state`).
+Ctx fields are ignored; only 11 tests declare any, so the mean is accurate to about +-2 B.
+
+Usage:
+    corpus-footprint.py [RUN_DIR] [--root DIR]
+
+RUN_DIR is a `work/log/run-tests-*` directory from a run made with
+`ZIG_CO_ZFLAGS="--debug-log z_lowering"`; it defaults to the newest such directory under `--root`.
+The reading and its caveats live in
+`docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §2.3, §4.2.
+"""
+
+import argparse
+import collections
+import glob
+import os
+import re
+import sys
+
+FRAME = re.compile(
+    r"frame bytes: pc=\d+ params=\d+ (?:body_slots|locals)=\d+ spills=\d+ child=\d+ total=(\d+) align=(\d+)"
+)
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "run",
+        nargs="?",
+        help="run-tests-* directory of a --debug-log z_lowering run (default: newest under --root)",
+    )
+    parser.add_argument("--root", default=".", help="repository root to read tests/ from")
+    return parser.parse_args(argv)
+
+
+def head_for(root, name):
+    """Head size for one test, derived from its root ZTaskContext.Result."""
+    path = os.path.join(root, "tests", name + ".zig")
+    try:
+        src = open(path, encoding="utf-8").read()
+    except OSError:
+        return 32, False
+    match = re.search(r"pub const Result\s*=\s*([^;]+);", src)
+    if not match:
+        return 32, True
+    ty = " ".join(match.group(1).split())
+    if ty in ("void", "bool", "u8", "u16"):
+        return 24, True
+    if ty.startswith("error{") or ty.startswith("anyerror"):
+        payload = ty.split("!")[-1].strip()
+        if payload in ("void", "bool", "u8", "u16"):
+            return 24, True
+        if payload in ("u64", "usize", "i64", "f64"):
+            return 48, True
+        return 32, True
+    if ty in ("u64", "i64", "usize", "isize", "f64") or ty.startswith("*"):
+        return 40, True
+    if ty.startswith("[]") or ty.startswith("[*]"):
+        return 48, True
+    if ty.startswith("?"):
+        inner = ty[1:].strip()
+        return (40 if inner in ("u64", "usize", "i64", "f64") else 32), True
+    return 32, True
+
+
+def pow2(x):
+    p = 1
+    while p < x:
+        p *= 2
+    return p
+
+
+def glibc(x):
+    return max(32, (x + 8 + 15) // 16 * 16)
+
+
+def main(argv):
+    args = parse_args(argv)
+    root = args.root
+    run = args.run
+    if run is None:
+        candidates = glob.glob(os.path.join(root, "work", "log", "run-tests-*"))
+        if not candidates:
+            sys.exit("no work/log/run-tests-* directory; make a census run first")
+        run = max(candidates, key=os.path.getmtime)
+
+    frames = []
+    heads = collections.Counter()
+    missing = 0
+    for log in glob.glob(os.path.join(run, "t_*.c.log")):
+        name = os.path.basename(log)[2:-6]
+        head, found = head_for(root, name)
+        if not found:
+            missing += 1
+        text = open(log, encoding="utf-8", errors="ignore").read()
+        for match in FRAME.finditer(text):
+            frames.append((int(match.group(1)), head))
+            heads[head] += 1
+
+    if not frames:
+        sys.exit("no frame lines in " + run)
+
+    n = len(frames)
+    print("run %s" % run)
+    print("frames %d  heads %s  missing tests %d" % (n, dict(sorted(heads.items())), missing))
+    for label, shrink in (("current", 0), ("head-8", 8)):
+        req = sum(frame + max(16, head - shrink) for frame, head in frames)
+        smp = sum(pow2(frame + max(16, head - shrink)) for frame, head in frames)
+        cl = sum(glibc(frame + max(16, head - shrink)) for frame, head in frames)
+        print("%-8s req %.2f  pow2 %.2f  glibc %.2f" % (label, req / n, smp / n, cl / n))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

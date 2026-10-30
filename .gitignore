@@ -41,7 +41,7 @@ zig-cache/
 # the fork pins the global one to the tree too, to stay clear of ~/.cache/zig.
 /.zig-global-cache/
 
-# Generated shape matrix (work/tools/shape-matrix.py regenerates it on every run-shape.sh).
+# Generated shape matrix (work/tools/suites/shape-matrix.py regenerates it on every run-shape.sh).
 /tests-shape/
 
 # zig symlink -> build/stage3/bin/zig

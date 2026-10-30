@@ -22,7 +22,7 @@
 | `open-issues.md` ★ | **活台账**：待办事项、现行契约、复现命令、当前水线（历史过程不进本文） |
 | `conventions.md` ★ | 工作规范：一次 bash 只做一种任务、kw-filter 口径、模式频率（日常 Debug / 里程碑 Release*）、合成 AIR 硬规则、ZIR 锁步、Agent 执行纪律 |
 | `failure-handling.md` | 失败处理：七种机制何时用＋按“谁能修”分档＋借用纪律＋fail-fast 原语与构建模式＋**诊断行保留清单**＋返回约定 |
-| `glossary.md` | 术语表（域/结构/帧值流/R 系词汇）；锚点由 `work/tools/check-glossary-anchors.py` 守护（挂在 `work/gates.sh`） |
+| `glossary.md` | 术语表（域/结构/帧值流/R 系词汇）；锚点由 `work/tools/gates/check-glossary-anchors.py` 守护（挂在 `work/gates.sh`） |
 | `z-guide.md` ★ | **用户向指南**：怎么用、什么会被拒（全部有钉子）、运行期行为、不承诺项 |
 | `perf-baseline.md` | **性能基线**（帧字节 / 分配对齐 / 发射指令数）：两个仪器的口径与复现命令、当前读数索引、历史快照、诚实边界；**凡动帧版式/投递必追一行** |
 | `port-checklist.md` | **上游拉取/rebase 必走**：本仓触碰的上游文件与每处钉子（顶层布局 pin + 人肉项） |

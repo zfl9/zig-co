@@ -2,7 +2,7 @@
 // The root @Task() type is one per compilation, so the staircase instantiates the same
 // `std.ztask.Task` template the compiler uses, with one context type per row; the first row
 // cross-checks the template against @Task() for the empty root context.
-// Run: ./work/tools/run-coroutine-cost-probes.sh head-ctx-growth
+// Run: ./work/tools/suites/run-coroutine-cost-probes.sh head-ctx-growth
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §4.3.
 const std = @import("std");
 

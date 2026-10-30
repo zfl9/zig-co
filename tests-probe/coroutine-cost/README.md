@@ -13,9 +13,9 @@ the allocator rows need `-lc` for the libc baseline, and each probe takes its wo
 arguments. `run-probe.sh` therefore does not pick them up; use the runner below.
 
 ```sh
-./work/tools/run-coroutine-cost-probes.sh              # fast rows (a few seconds)
-./work/tools/run-coroutine-cost-probes.sh --slow       # + DebugAllocator/Debug rows
-./work/tools/run-coroutine-cost-probes.sh bench-resume chain-depth   # keyword filter
+./work/tools/suites/run-coroutine-cost-probes.sh              # fast rows (a few seconds)
+./work/tools/suites/run-coroutine-cost-probes.sh --slow       # + DebugAllocator/Debug rows
+./work/tools/suites/run-coroutine-cost-probes.sh bench-resume chain-depth   # keyword filter
 ```
 
 The runner builds into `work/tmp/coroutine-cost/` and leaves the repository alone. The C++ rows
@@ -49,9 +49,9 @@ The per-task footprint in §4.2 also needs the frame census of a full run:
 
 ```sh
 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh -j16
-python3 work/tools/frame-bytes-census.py "$(ls -td work/log/run-tests-* | head -1)"
-python3 work/tools/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
+python3 work/tools/census/census-frame-bytes.py "$(ls -td work/log/run-tests-* | head -1)"
+python3 work/tools/census/census-corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
 ```
 
-`corpus-footprint.py` adds the head and the allocator size class to each census frame; its
+`census-corpus-footprint.py` adds the head and the allocator size class to each census frame; its
 mapping and its +-2 B error budget are stated in the discussion's §2.3.

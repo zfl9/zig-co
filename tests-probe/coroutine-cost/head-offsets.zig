@@ -1,5 +1,5 @@
 // [coroutine cost: head layout] Field offsets of @Task() for the dominant Result=u32,
-// ResumeArg=struct{} configuration. Run: ./work/tools/run-coroutine-cost-probes.sh head-offsets
+// ResumeArg=struct{} configuration. Run: ./work/tools/suites/run-coroutine-cost-probes.sh head-offsets
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §3.1.
 const std = @import("std");
 pub const ZTaskContext = struct {

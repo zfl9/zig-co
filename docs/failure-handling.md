@@ -70,7 +70,7 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
   `.items(.data)` 切片。两张表是独立的：`addExtra` 只搬 `air_extra`，`writer.` 的追加搬
   `air_instructions`（通常也搬 `air_extra`）。
 - 两个切片原语（`bodyOf`、`BodyRef.get`）只准立即用；结果不要绑过一条可能 append 的语句。
-- `work/tools/audit-borrows.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
+- `work/tools/gates/check-borrow-lifetimes.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
   `src/z_lowering.zig`。`slice_return`／`carrier_slice` 两种写法都拒：把借用当裸切片
   返回，或者包在载体类型里（一个别名，或一个结构体字段）。
 
@@ -114,24 +114,24 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 - `survey: func=... bodies=... yields=... in_loopbody=... complete=... reason=...` —— 每函数的调查
   结论（体/挂起点数、是否 loop body、完整性及其原因）。
 - `frame bytes: pc= params= body_slots= spills= child= total= ...` —— 帧字节普查
-  （`work/tools/frame-bytes-census.py` 按这个确切形状解析，连组名一起）。
+  （`work/tools/census/census-frame-bytes.py` 按这个确切形状解析，连组名一起）。
 - `frame padding: pc= params= body_slots= spills= child= tail=...` —— 每个分组的 padding。
 - `body slot placement: candidates=... placed=... frame_fields=... bytes=... largest_bytes=...` ——
   每个落成的帧上，申请过 body 槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
   对上了实际拿到槽的数量，外加该帧自己的 body-slot 字段数、字节与最大槽的字节。`frame_fields`
   必须等于 `placed`：在计数档位之外塞进去的槽，否则会读成"全覆盖"。`bytes - largest_bytes` 给出
   槽位复用最多还能省多少的上界。
-  `work/tools/frame-bytes-census.py` 聚合这行，两处对不上就退出。
+  `work/tools/census/census-frame-bytes.py` 聚合这行，两处对不上就退出。
 - `spill placement: candidates=... placed=...` —— 每个落成的帧上，发射顺序提供了多少个寄存器值
-  定义、其中多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/frame-bytes-census.py` 聚合
+  定义、其中多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/census/census-frame-bytes.py` 聚合
   比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
   会把同一个体数两次。
 - `call result delivery: direct=... stack=... frame=...` /
   `value container placement: stack=... frame=...` /
   `yield value placement: direct=... frame=...` —— 投递阶梯普查
-  （`work/tools/check-delivery-ladder.py` 解析这些形状）。
-- `carried: kind=... user=... anchor=...` —— 跨挂起点载体普查（`work/tools/check-carrier-reach.py`；
-  `frame-bytes-census.py` 也读它）。
+  （`work/tools/gates/check-delivery-ladder.py` 解析这些形状）。
+- `carried: kind=... user=... anchor=...` —— 跨挂起点载体普查（`work/tools/gates/check-carrier-reach.py`；
+  `census-frame-bytes.py` 也读它）。
 - `local demote: reason=...` / `local demote also: ...` / `local no segment: ...` /
   `local stack residency: ...` / `note=store-of-alloc ...` —— 降级、段、提升三种分析要 grep 的分类行
   （记录在 `docs/sessions/2026-09-18-c1-alloc-census.md` 与帧字节/ROI 文档里；帧字节那行是唯一
@@ -140,7 +140,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 - `verify-store air=... air_len=... ptr=... value=...` —— emit-verify 里的 store 落位记录：交给操作数
   检查的那个形状（小的 AIR index 是源指令，计划期一体长之外的是合成材料）。
 - `operand audit: ...` —— 按需的第二意见审计（`ZIG_CO_AUDIT_AIR_OPERANDS`，门
-  `work/tools/check-operand-audit.py`）：渲染进度、无分歧完成、提前停止。
+  `work/tools/gates/check-operand-audit.py`）：渲染进度、无分歧完成、提前停止。
 - `zassert: ...` —— 自检失败（悬垂操作数、残留伪指令、发射顺序）。只有不变量真的破了才打。
 - `zassert zfn rollback func=...` —— 回滚通知：zfn 的体收了输入但事后验证失败，于是快照被还原
   （体回到落笔前的形态）。每个 zfn 体一行：pass 把展开和降级当两相跑，不是两条路由，所以没有

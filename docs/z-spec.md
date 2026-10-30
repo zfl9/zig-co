@@ -225,7 +225,7 @@ Frame(f) = {
 - **result 指针由发起者提供**（spawn/resume/zcall 的 caller），callee 最终 return 时
   lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store）
 - 入口 dispatch：**恒稠密 `switch(frame.pc)`**（无首入分支、零特殊技巧；`blockaddress` 与
-  `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/tools/check-dispatch-shape.py`）；
+  `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/tools/gates/check-dispatch-shape.py`）；
   pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/调用结果就绪后 = 该恢复点的稠密序号
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
   门卫合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
@@ -711,4 +711,4 @@ keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓�
 - `airArg`（user arg 给 undef）
 - `airErrReturnTrace`（**已核安全，不需 0 路**，2026-09-30）：断言不因 deliveness 而响——Sema 只在函数确有 trace 时发射 `.err_return_trace`（`cc == .auto` 由调用方 param，`cc != .auto` 由 `setupErrorReturnTrace` 插入的 `set_err_return_trace` 序曲；后者是 `mustLower`，deliveness 也照发），故断言处 `err_ret_trace` 恒非 `.none`。实测 `.c` 函数含 `@errorReturnTrace()` 的 AIR 里 `set_err_return_trace` 先于 `err_return_trace`。
 
-**残留伪指令不泄漏到后端**：分析已失败的编译里，`lowerFnBody` 对残留伪指令返回裸 `error.AnalysisFail`（不挂第二条诊断），调用方 `ensureFuncBodyUpToDate` 记为 transitive failure，`analyzeFnBodyInner` 返回错误后 `analyzeFuncBody` 不再排 codegen。清编译仍在函数源处报 `z lowering pass could not lower`。回归门：`work/tools/check-pseudo-residue.sh`（reject transcript 里出现后端 backstop 文案即失败）。
+**残留伪指令不泄漏到后端**：分析已失败的编译里，`lowerFnBody` 对残留伪指令返回裸 `error.AnalysisFail`（不挂第二条诊断），调用方 `ensureFuncBodyUpToDate` 记为 transitive failure，`analyzeFnBodyInner` 返回错误后 `analyzeFuncBody` 不再排 codegen。清编译仍在函数源处报 `z lowering pass could not lower`。回归门：`work/tools/gates/check-pseudo-residue.sh`（reject transcript 里出现后端 backstop 文案即失败）。

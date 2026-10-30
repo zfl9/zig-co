@@ -56,8 +56,8 @@
 
 ### 守卫覆盖工具
 
-`work/tools/check-guard-coverage.sh`（守卫文案 vs `tests-reject/` 注解差集）由
-`work/gates.sh` 调用；白名单见 `work/tools/guard-coverage-allowlist.txt`
+`work/tools/gates/check-guard-coverage.sh`（守卫文案 vs `tests-reject/` 注解差集）由
+`work/gates.sh` 调用；白名单见 `work/tools/gates/guard-coverage-allowlist.txt`
 （源码形状到不了的兜底）。
 
 ### 函数末 drain 防御
@@ -181,7 +181,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 项 | 内容 |
 |---|---|
 | 症状 | `DeclineReason.emit_step` 的 payload 原样进入用户报文，于是 `body-walk-*` 这类内部步骤名也会出现在源码诊断里，例如 `z lowering pass could not lower zcall: body-walk-tag`；验证器失败则显示 `emit-verify-dominance` 一类名字，读起来像“用户的形状不支持”，实际是编译器自检失败。 |
-| 机制 | `emit_step` 一个字段同时承担两个受众：`Emitter.declineStep` / `declineStepTag` 写入 body-walk 步骤，`checkEmittedBody` / `checkSlotAlign` 写入验证器步骤；`reportDeclineAtSource` 对两者都直接打印 step。`work/tools/check-zverifier-teeth.sh` 又要求注入失败的报文点名具体自检，四个注入里三个经 `emit_step`（`duplicate` / `dominance` / `align`），`drop-label` 走 `gateFail`。 |
+| 机制 | `emit_step` 一个字段同时承担两个受众：`Emitter.declineStep` / `declineStepTag` 写入 body-walk 步骤，`checkEmittedBody` / `checkSlotAlign` 写入验证器步骤；`reportDeclineAtSource` 对两者都直接打印 step。`work/tools/gates/check-zverifier-teeth.sh` 又要求注入失败的报文点名具体自检，四个注入里三个经 `emit_step`（`duplicate` / `dominance` / `align`），`drop-label` 走 `gateFail`。 |
 | 影响 | 用户看到内部步骤而不是可行动的原因；验证器自检失败被措辞成源码形状问题。gate 的精确性因此绑住了所有 body-walk 步骤，而不只是验证器步骤。 |
 | 修法 | 拆成两个 variant：`emit_verify_step`（验证器专用，保留在用户报文里，措辞明确为编译器自检失败）与 `emit_walk_step`（body-walk 专用，只进 debug log；用户报文用通用措辞，若要说得更具体则随 variant 携带 tag，而不是只带 step 名）。`assert-lowered` / `emit` 兜底也归 debug-only 或通用措辞。`check-zverifier-teeth.sh` 不需要改，因为 `emit-verify-*` 仍然可见。 |
 | 验收 | 用户报文不再出现 `body-walk-*`；`emit-verify-*` 仍被四个注入点名；`run-reject.sh`、`check-zverifier-teeth.sh` 全绿；如新增 body-walk 拒绝夹具，其注解钉住人话而非内部步骤。 |
@@ -202,7 +202,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 循环内挂起让 loop 多入口 | resume 的 switch case 直接跳进循环体，loop header 不再支配 latch ⇒ `print<loops>` 报不到 natural loop，`LoopInfo` 依赖的 LICM/unroll/vectorize/loop-idiom 都不作用于该循环。**只影响"多轮才挂起一次"的循环**：每轮都挂起的循环在单次 drive 内本来没有回边 | 先量：真实语料里有多少 zfn 循环是"多轮才挂起"；收益成立才设计 loop-aware lowering | 先出 `print<loops>` 统计读数，再谈实现 |
 | hidden params 无 `noalias`/TBAA | task/frame/result 是 `*anyopaque`/`?*anyopaque`（align 1）且无 `noalias` ⇒ LLVM 不能证明 `zcall` 子调用不碰 caller frame 的其他槽，跨调用的帧槽 load 不能转发；`task.entry` 的 load 也不能在 resume 循环里 hoist | 先证别名契约再加：`@spawn` 的 result 指向 `task.state.done` **内部**，task 与 result 重叠 ⇒ 不能对两者都加 `noalias`；更稳的一步是把"entry 不可变"表达成 LLVM 可读的属性 | 跨 module、未内联的 `zcall` 上，caller store → callee → caller reload 的往返消失（探针形状见同文档 §5.3） |
 
-**复现**：`work/tools/check-dispatch-shape.py`（派发形状）＋上表两处引用的探针形状。
+**复现**：`work/tools/gates/check-dispatch-shape.py`（派发形状）＋上表两处引用的探针形状。
 
 **非目标**：帧版式 padding 重排（`docs/perf-baseline.md` 已论证收益 ≤4%）；头部大小随 `Result`/`ResumeArg` 增长（设计取舍）。
 
@@ -333,7 +333,7 @@ zfn 内 `@branchHint` 等优化面缺口、跨 `-M` module 的 `zcall` 不内联
 词间下划线的 z tag；现在统一为 `z_cond_br`。`ZCondBr` 类型名与 `appendZCondBr` / `writeZCondBr`
 函数名保持不动：它们遵循类型/函数的命名方式，不是 AIR tag 字面量。
 
-改动覆盖 14 个源码文件、`work/tools/check-operand-audit.py`，以及 `docs/z-spec.md`、
+改动覆盖 14 个源码文件、`work/tools/gates/check-operand-audit.py`，以及 `docs/z-spec.md`、
 `docs/conventions.md`、`docs/glossary.md` 和本台账。AIR dump 的计数现为
 `z renderings: z_yield=12 z_call=5 z_cond_br=21`；验证见 §6.6.8。
 
@@ -524,7 +524,7 @@ const CallArg = struct {
 - `./work/run-unit.sh z_lowering`：22/22（2026-10-29 18:09）。
 - `./work/run-tests.sh`：563/563 PASS（2026-10-29 18:09）。
 - `./work/run-reject.sh`：70/70 全拒，机内门 exit 0（2026-10-29 18:15）；`rej-spawn-skip-ctx-none` 已钉住 `z lowering pass could not lower`。
-- `work/tools/check-guard-coverage.sh`：guards=49 covered=37 gaps=0 allowlisted=12 pins=16；`tests/drive-status-encoding.zig` PASS。
+- `work/tools/gates/check-guard-coverage.sh`：guards=49 covered=37 gaps=0 allowlisted=12 pins=16；`tests/drive-status-encoding.zig` PASS。
 - `z renderings: z_yield=12 z_call=5 z_cond_br=21`；`check-zverifier-teeth.sh` 4 个注入仍被点名；glossary anchors=101 stale=0。
 - 日志 scope 同步为 `z_lowering`：`--debug-log z_lowering`，工具与文档已一起切换。
 
@@ -533,7 +533,7 @@ const CallArg = struct {
 审查文档 `docs/discussions/2026-10-28-zlower-naming-review.md` 是参考记录，状态以本节为准。
 盘点口径：旧名要从活跃树（`src`、`lib/std`）消失还不够，替换名必须真的存在且语义对得上；
 跨文件项另核门禁（`check-walk-lockstep.py`、`check-operand-audit.py`、`check-glossary-anchors.py`、
-`check-source-doc-refs.py`）与 `frame-bytes-census.py` 的日志接口。
+`check-source-doc-refs.py`）与 `census-frame-bytes.py` 的日志接口。
 
 | 章节 | 原指控 | 现状与取证 |
 |---|---|---|
@@ -675,7 +675,7 @@ guard coverage 50/0 gaps（新增一条 allowlist 条目带 source pin）。
 2. 文件模式：`ci/x86_64-linux-debug-llvm.sh` 与 `test/standalone/cmakedefine/expected_pwd.sh`
    在 vendored 树里多了执行位（上游 100644），已恢复。"上游零改动"包括 mode。
 
-**新增门**：`work/tools/check-repo-layout.py`（`gates.sh` 的一道）。判据：每个 `*-upstream`
+**新增门**：`work/tools/gates/check-repo-layout.py`（`gates.sh` 的一道）。判据：每个 `*-upstream`
 副本与基线**逐字节、逐 mode** 相等；没有 `*-upstream` 名字对不上上游条目；`.gitignore` 以上游字节为
 前缀；`work/zig-src/` 下无 tracked 文件；基线缺失时 fail-closed（rc=2）。四个负例（改副本、改改名后的
 workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红到点子上。

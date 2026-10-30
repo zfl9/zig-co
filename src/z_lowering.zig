@@ -9,7 +9,7 @@
 //! unconditionally expand every pseudo-instruction.
 // Navigation map (file order; every section banner repeats the name below). Sections are named,
 // not numbered, so adding or removing one cannot leave a gap. A gate
-// (`work/tools/check-section-map.sh`) fails when this map and the banners disagree in content or
+// (`work/tools/gates/check-section-map.sh`) fails when this map and the banners disagree in content or
 // in order, so the map cannot drift from the file either. Banners are comment-only: code never
 // moves for them, and a section may be split or merged by editing banners alone.
 //   AIR reader, setters and rejection gates
@@ -556,7 +556,7 @@ fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
 ///     directly: no statement intervenes, so no growth can land in between.
 /// Handles cover sema-backed bodies only. Owned side buffers are stable by ownership (their
 /// only hazard is same-buffer append-while-iterate, audited separately by
-/// `work/tools/audit-borrows.py`);
+/// `work/tools/gates/check-borrow-lifetimes.py`);
 /// mixed-provenance iterations in append-free functions stay raw slices by necessity.
 const BodyRef = struct {
     sema: *const Sema, // borrow source: base re-derived live on every read (Walker precedent)
@@ -2928,7 +2928,7 @@ test "the operand walk reports a reference nested below a struct field" {
 test "the reference scan window follows the tag's own payload member" {
     // `repeat` writes four bytes (`loop_inst`), so a scan reading the whole payload reads four bytes
     // this instruction never wrote, and a leftover there can decode as a live reference. The window
-    // has to come from the tag; the lockstep gate in `work/tools/check-air-data-lockstep.py`
+    // has to come from the tag; the lockstep gate in `work/tools/gates/check-air-data-lockstep.py`
     // re-derives the narrow list from `Air.zig` and fails when it drifts.
     try std.testing.expectEqual(@as(usize, 4), payloadWindow(.repeat, air_data_payload_bytes));
     try std.testing.expectEqual(@as(usize, 0), payloadWindow(.ret_addr, air_data_payload_bytes));
@@ -7068,7 +7068,7 @@ comptime {
 /// payload instead reaches bytes the instruction never wrote - the reused instruction array still
 /// holds another instruction's payload there, and a leftover can decode as a live reference, which
 /// is indistinguishable from a member the operand walk does not enumerate. The member is the tag's
-/// own statement in `Air.zig` ("Uses the `X` field."), and `work/tools/check-air-data-lockstep.py`
+/// own statement in `Air.zig` ("Uses the `X` field."), and `work/tools/gates/check-air-data-lockstep.py`
 /// re-derives this list from that file, compares it with the member the operand walk consults, and
 /// fails when either drifts. A tag missing here keeps the full window, so an upstream tag this table
 /// has not been taught cannot narrow a scan. Undocumented tags adjudicated by reading the
@@ -7345,7 +7345,7 @@ fn auditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!
 }
 
 /// Fault injection for the emitted-body verifier's own tests. A verifier nobody has watched reject
-/// anything has teeth only on paper, so `work/tools/check-zverifier-teeth.sh` plants one defect per
+/// anything has teeth only on paper, so `work/tools/gates/check-zverifier-teeth.sh` plants one defect per
 /// run and records which check named it.
 ///
 /// Three of the four mutations only touch the emitted body -- the list the walk produced -- because
@@ -8319,7 +8319,7 @@ const Emitter = struct {
                     // A tag the pass has already declared it will not keep must not take this road.
                     // Reaching the fallback would mean the pass believes someone else will handle
                     // it, and nobody was told -- the instruction travels to the backend as if it
-                    // were a leaf. That line is held by `work/tools/check-tag-placement.py`: every
+                    // were a leaf. That line is held by `work/tools/gates/check-tag-placement.py`: every
                     // tag in `non_register_tags` needs an arm of its own or a name in this arm's
                     // refusal list, and the check names the ones it finds missing.
                     if (isContainerTag(tagOf(self.sema, inst))) {

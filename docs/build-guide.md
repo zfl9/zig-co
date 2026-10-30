@@ -249,7 +249,7 @@ work/log/build.pid           # 后台 PID 句柄
 - 编译器陈旧检测：按**内容指纹**（非 mtime）——`build.sh` 构建成功时把编译器全部构建输入的摘要
   （`src/`、`lib/std/`、`lib/compiler/`、`build.zig`、`build.zig.zon`、`CMakeLists.txt`，全部文件类型）
   写入 `build/stage3/.source-stamp`，`run.sh` 跑矩阵前比对，
-  不一致即拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。共用实现见 `work/tools/source-stamp.sh`。
+  不一致即拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。共用实现见 `work/tools/lib/source-stamp.sh`。
 - 测试循环：`zig ast-check`（0.03s）→ `-fno-emit-bin` 编译验证（~3s）→ `build-exe` 运行
 - 缓存：全部落项目内，无系统路径，且**按消费者分离**，避免一方整删误伤另一方——
   构建（zig2）用 `.zig-cache` + `.zig-global-cache`
