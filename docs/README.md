@@ -69,7 +69,7 @@
    `run-coroutine-cost.sh`）；`work/tools/suites/shape-matrix.py` →
    `work/tools/shape-matrix.py`（它是形状套件的驱动器，由 `work/run-shape.sh` 调用）；
    `work/tools/gen-deep-shapes.py` / `gen-suspend-point-shapes.py` →
-   `work/tools/gen-perf-deep-probes.py` / `gen-perf-suspend-point-probes.py`（它们生成 `tests-probe/perf-*`，
+   `work/tools/gen-perf-probe.py`（两条命名合并成一个入口，shape 成了参数；它生成 `tests-probe/perf-*`，
    不是 `tests-shape/`）；`work/log/run-gen-*` 与 `work/tools/gen-shape-matrix.py` → `work/log/run-shape-*`
    与 `work/tools/shape-matrix.py`；`work/suites/cross-target-probes/` → `tests-probe/cross-targets/`
    （与 `tests-probe/coroutine-cost/` 同理：语料跟着探针树走，驱动器在 `work/suites/`）。

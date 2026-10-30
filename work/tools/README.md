@@ -111,13 +111,12 @@ running one: nothing at this level only reads.
 |---|---|---|---|
 | `fetch-upstream-baseline.sh` | `.git-upstream`, outside the tree | `[--check] [-- <path>...]` | the baseline every divergence number is measured against: clones the pinned `0.15.2` tag when missing, repairs the two silent prerequisites (`core.bare`, missing index), and prints the diff totals |
 | `rename-identifiers.py` | source files | `--file F --map old=new[,old=new...] [--scope-lines START:END] [--allow-merge]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames with word boundaries and a round-trip proof per file (required by AGENTS.md) |
-| `gen-perf-deep-probes.py` | `tests-probe/` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes (`tests-probe/perf-deep-100-*`) |
-| `gen-perf-suspend-point-probes.py` | `tests-probe/` | `SUSPEND_POINTS` | the suspend-point-dense cost shape (`tests-probe/perf-suspend-point-dense-100.zig`) |
+| `gen-perf-probe.py` | `tests-probe/` | `deep LEVELS {buried,top,plain} [--width W]` / `suspend-point SUSPEND_POINTS` | the perf cost shapes, one probe per invocation: depth and wide-and-deep (`tests-probe/perf-deep-100-*`), suspend-point-dense (`tests-probe/perf-suspend-point-dense-100.zig`) |
 | `shape-matrix.py` | `tests-shape/` | `gen` / `run` / `report` / `metrics` / `list` | the shape matrix: 12 call-site shapes × 13 result types of legal programs, all of which must pass (`docs/conventions.md` §2) |
 
-The two generators produced corpora that are now checked in. They are kept because each generated
-file names the generator that produced it: the shape is re-derived from the tool instead of taken on
-faith, which is what makes a checked-in corpus reviewable at all.
+The generator produced corpora that are now checked in. It is kept because each generated file
+names the tool and the arguments that produced it: the shape is re-derived from the command instead
+of taken on faith, which is what makes a checked-in corpus reviewable at all.
 
 ## Retired
 
