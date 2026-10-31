@@ -6980,6 +6980,31 @@ pub fn getZDriveStatusTy(
     return drive_status_ty;
 }
 
+/// z-dialect: a zfn's user result is the value a caller reads back across a suspension, so it has
+/// to exist at runtime. A comptime-only result (`type`, `comptime_int`) would put the whole body in
+/// comptime -- the same rule that rejects the z primitives inside a comptime block -- so it is
+/// refused where the result type is registered, once per declaration or instance.
+fn failIfComptimeOnlyResult(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    ty: Type,
+) CompileError!void {
+    const pt = sema.pt;
+    if (!try ty.comptimeOnlySema(pt)) return;
+    return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(src, "zfn result type must not be comptime-only, found '{f}'", .{ty.fmt(pt)});
+        errdefer msg.destroy(sema.gpa);
+        try sema.errNote(
+            src,
+            msg,
+            "a zfn is a runtime coroutine: a comptime-only result would force the whole body into comptime",
+            .{},
+        );
+        break :msg msg;
+    });
+}
+
 /// z-dialect: evaluate the return type of a generic zfn instantiation with the call's
 /// comptime args already in `inst_map`. Mirrors the `resolved_ret_ty` poison arm in
 /// `analyzeCall` (kept upstream-pristine on purpose for porting; keep the two in sync
@@ -7038,6 +7063,7 @@ fn evalZFnUserRetTy(
             opaque_str, full_ty.fmt(pt),
         });
     }
+    try failIfComptimeOnlyResult(sema, block, func_ret_ty_src, full_ty);
     return full_ty;
 }
 
@@ -7053,6 +7079,7 @@ pub fn recordZUserRetTy(
     src: LazySrcLoc,
 ) CompileError!void {
     if (bare_return_type.isGenericPoison()) return;
+    try failIfComptimeOnlyResult(sema, block, src, bare_return_type);
     const ip = &sema.pt.zcu.intern_pool;
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
     // Derived before the lock: the task types may have to analyze declarations (the context type),
@@ -7233,6 +7260,18 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
             .void;
         break :blk .{ result_ty, resume_ty };
     };
+
+    // Both types cross a frame boundary: the head stores the result at completion, and a suspension
+    // hands the resume argument back to the body. A comptime-only one has no storage to hold either,
+    // so the context declaration is refused here, where it could not name a value at all. Zero-bit
+    // runtime types (`void`, `u0`, a single-variant enum) stay accepted: they have a representation,
+    // just an empty one.
+    if (try result_ty.comptimeOnlySema(pt)) {
+        return sema.fail(block, src, "ZTaskContext.Result must not be comptime-only, found '{f}'", .{result_ty.fmt(pt)});
+    }
+    if (try resume_ty.comptimeOnlySema(pt)) {
+        return sema.fail(block, src, "ZTaskContext.ResumeArg must not be comptime-only, found '{f}'", .{resume_ty.fmt(pt)});
+    }
 
     // Fast path: identity only, no analysis and no validation. The lookups above are idempotent
     // on resolved declarations; only the instantiation below runs once per compilation.
@@ -7946,6 +7985,32 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     return pseudo;
 }
 
+/// z-dialect: the user-side arity of a `zcall` target. A zfn's machine signature appends
+/// `z_hidden_param_count` trailing parameters (task, frame, result) that the pass backfills, so the
+/// arguments a user writes must fill the declared parameters minus that tail. Both call paths report
+/// through here, so the same mistake reads the same whether the callee was written directly or
+/// through a field; `subject` names the construct, and `user_args` is what the user's side sees. A
+/// method call's receiver counts there, because the declared tail it is compared against holds the
+/// receiver's parameter too.
+fn checkZCallArity(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    comptime subject: []const u8,
+    callee_ty: Type,
+    user_args: usize,
+) CompileError!void {
+    const zcu = sema.pt.zcu;
+    const declared = zcu.typeToFunc(callee_ty).?.param_types.len;
+    // `callee_ty.isZFn` gated every caller, and a zfn type always carries the hidden tail.
+    std.debug.assert(declared >= z_hidden_param_count);
+    const want = declared - z_hidden_param_count;
+    if (user_args == want) return;
+    return sema.fail(block, src, "{s}: expected {d} argument{s}, found {d}", .{
+        subject, want, if (want == 1) "" else "s", user_args,
+    });
+}
+
 /// z-dialect: `zcall obj.field(args)` -- the same site as `zirZCall`, reached through field syntax.
 /// Not a tag handler, despite the `zir` prefix: there is no `z_field_call` tag, and the `zir*`
 /// naming otherwise means "handles the tag it is named after".
@@ -7986,10 +8051,19 @@ fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
     };
 
     const callee_ty = sema.typeOf(func);
+    // The zfn test comes first: the hidden tail exists only to backfill a zfn call, so a callee that
+    // is not one is the whole answer, and its arity must not be measured against parameters the user
+    // never wrote.
+    if (!callee_ty.isZFn(zcu)) {
+        return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
+    }
     // Mirrors zirCall's field path, which counts a consumed receiver as an argument and tells
     // checkCallArgumentCount so (a namespace-qualified function with no receiver stays accepted).
     const total_args = args_len + @intFromBool(callee == .method);
+    try checkZCallArity(sema, block, callee_src, "zcall", callee_ty, total_args);
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, total_args + z_hidden_param_count, callee == .method);
+    // Backstop: checkCallArgumentCount resolves a generic callee, and only a zfn may carry the tail
+    // this path just counted on.
     if (!func_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
     }
@@ -8044,23 +8118,12 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 
     const func = try sema.resolveInst(extra.data.callee);
     const callee_ty = sema.typeOf(func);
-    // z-dialect: hidden params excluded from user arity (arity errors report user-side
-    // numbers; downstream re-checks the full N+3).
-    if (callee_ty.zigTypeTag(zcu) == .@"fn") {
-        const declared_param_count = zcu.typeToFunc(callee_ty).?.param_types.len;
-        // A fn type narrower than the hidden prefix cannot be a zfn; reject with the
-        // callee message instead of underflowing the subtraction below.
-        if (declared_param_count < z_hidden_param_count) {
-            return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
-        }
-        if (args_len != declared_param_count - z_hidden_param_count) {
-            return sema.fail(block, callee_src, "zcall: expected {d} argument{s}, found {d}", .{
-                declared_param_count - z_hidden_param_count,
-                if (declared_param_count - z_hidden_param_count == 1) "" else "s",
-                args_len,
-            });
-        }
+    // Same order as the field path: a callee that is not a zfn is the whole answer, and its arity
+    // must not be measured against the hidden tail.
+    if (!callee_ty.isZFn(zcu)) {
+        return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
     }
+    try checkZCallArity(sema, block, callee_src, "zcall", callee_ty, args_len);
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, args_len + z_hidden_param_count, false);
     if (!func_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
@@ -8123,21 +8186,12 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         elem.* = try sema.tupleFieldValByIndex(block, args_ref, @intCast(i), args_ty);
     }
     const callee_ty = sema.typeOf(func_ref);
-    if (callee_ty.zigTypeTag(zcu) == .@"fn") {
-        const declared_param_count = zcu.typeToFunc(callee_ty).?.param_types.len;
-        // A fn type narrower than the hidden prefix cannot be a zfn; reject with the
-        // target message instead of underflowing the subtraction below.
-        if (declared_param_count < z_hidden_param_count) {
-            return sema.fail(block, func_src, "@spawn target must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
-        }
-        if (args_len != declared_param_count - z_hidden_param_count) {
-            return sema.fail(block, args_src, "@spawn args: expected {d} argument{s}, found {d}", .{
-                declared_param_count - z_hidden_param_count,
-                if (declared_param_count - z_hidden_param_count == 1) "" else "s",
-                args_len,
-            });
-        }
+    // Same order as the two zcall paths: the target being a zfn is the whole answer for anything
+    // else, whose arity must not be measured against the hidden tail.
+    if (!callee_ty.isZFn(zcu)) {
+        return sema.fail(block, func_src, "@spawn target must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
     }
+    try checkZCallArity(sema, block, args_src, "@spawn args", callee_ty, args_len);
     const func_ty = try sema.checkCallArgumentCount(block, func_ref, func_src, callee_ty, args_len + z_hidden_param_count, false);
     if (!func_ty.isZFn(zcu)) {
         return sema.fail(block, func_src, "@spawn target must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});

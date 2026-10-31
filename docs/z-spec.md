@@ -92,6 +92,13 @@ pub const ZTaskContext = struct {
 };
 ```
 
+`Result` 与 `ResumeArg` 都跨帧边界：前者存在任务头的完成态里，后者由 driver 写进 payload 再被挂起体
+读回，所以两者都必须有**运行期表示**（`comptime-only` 的 `type`／`comptime_int` 之类被拒；`void`、
+`u0`、单变体 enum 这类**零位但可表示**的类型照常接受）。同一条规则约束 zfn 自身的 user 返回值：zfn
+是运行时无栈协程，comptime-only 的结果会让整个体现在编译期，这也正是 comptime block 里禁用 z 原语的
+理由。三条拒绝共用一族措辞（`… must not be comptime-only, found '<ty>'`），zfn 结果那条另带一句说明
+为什么。`Result`／`ResumeArg` 缺省都是 `void`，不受影响。
+
 ### 2. 类型层（编译器合成）
 
 ```zig

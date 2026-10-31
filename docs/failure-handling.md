@@ -9,14 +9,14 @@
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
 | `return false` | 171 | 常规的形状不匹配：这个输入不收。不改任何东西（可回滚），调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `declineMark(reason)` | 7 | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。 | append 之后的拒绝路径 |
+| `declineMark(reason)` | 13 † | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `mark*Step*` 助手写（见下节），这里剩下的是漏斗级结论（`survey_reason`／`spawn_skip`／`operand_walk`／`self_check`）。 | append 之后的拒绝路径 |
 | `assertAlways(ok, why)` | 18 | 本 pass 自己要守的内部法规，常开断言（调查里的伪指令位置、体句柄）。失败 = 编译器 bug，与输入形状无关。 | 就地，紧挨着那条法规 |
 | `assert*` | 8 | 对本 pass 自己的产出做事后自检（快照 ＋ 回滚套件：3 个函数，`assertLowered` ×1 / `assertChildren` ×3 / `assertEmitOrder` ×4 个调用点）。失败 = 编译器 bug，与输入形状无关。 | 改写之后、Liveness 之前 |
 | `gateFail(why)` | 18 | 改写之后的 fail-fast，用于**门已经保证不可能**的情况。也用在必须有值的表达式位置（`orelse`、`catch`、`else =>`）。每个失败点都点名被违反的法规。绝不用于拒绝输入。经 `ice` panic。 | 门之后的装配 |
 | `ice(fmt, args)` | 14 | 内部不变量被破坏：编译器对自己程序的陈述互相矛盾，用户写什么都造成不了它。带着被违反的事实 panic。 | 任意位置 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
-处数是 2026-10-20 的调用点数（重新数时一个函数定义算一处）：
+处数是 2026-10-20 的调用点数（重新数时一个函数定义算一处）；† 一行是 2026-10-31 的重数，含 6 个 mark 助手：
 
 ```
 grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertChildren(\|assertEmitOrder(' src/z_lowering.zig | sort | uniq -c
@@ -60,6 +60,32 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 形状族（`survey_reason`／`operand_walk`／`spawn_skip`／`drive_step`／`body_walk`）点名用户写的构造；
 自检族（`self_check`）说编译器自己的产出没过检查，步骤名只进 debug log，自检 token 进 note
 （`check-zverifier-teeth.sh` 仍按 token 点名）。拒绝的档位不变，变的只是措辞归谁。
+
+### 拒绝步骤：日志与 mark 出自同一个助手
+
+拒绝在两个地方留痕：`log.debug("decline step=…")` 给 debug transcript，`DeclineReason` 的 mark 给声明处
+的报文。两处分开写，日志就会点名一个报文永远拿不到的步骤，而用户看到的是
+`internal compiler error … the body walk declined without naming a step` —— 一个把内部步骤名丢了、
+却让用户读成"编译器 bug"的报文。步骤名不是装饰，它是"哪一步拒的"的唯一记录。
+
+所以规则是结构性的：**本文件里的每一行 `decline step=` 都由 mark 助手写出，每个助手都 mark**。
+助手是封闭集合，每个成员对应一个族：
+
+| 助手 | mark 的形状 | 用途 |
+|---|---|---|
+| `markWalkStep` | `body_walk{step}` | body/plan/prologue 的普通步骤 |
+| `markWalkStepDetail` | 同上（日志带本步骤的字段） | 需要 pseudo/body/instruction 细节的步骤 |
+| `markWalkStepTag` | `body_walk{step, tag}` | 步骤能点名指令时，报文用 tag |
+| `markDriveStep` | `drive_step` | `@resume`/`@cancel` 家族（步骤只进日志） |
+| `markDriveSkip` | `drive_step = "drive-skip"` | 驱动循环末尾的跳过汇总 |
+| `markVerify` | `self_check{verify}` | 自产体的四项验证 |
+
+`work/tools/gates/check-decline-marks.py`（门 `decline-marks`）按这个形状检查，所以新增拒绝点必须选一个
+助手，或把新助手连同它的族一起登记。`lowerBody` 的兜底 mark `.self_check = .unnamed` 因此是**缺口信号**：
+出现它说明有站点既没 mark 也没走助手，报文里的"未命名步骤"就是它。
+
+拒绝点的细节行（`verify-operand …`、`rewrite-abstain …`、`walk-abstain …`、`spill-rewrite …`）不带
+`decline step=` 前缀：它们是同一个 mark 的旁注，不是另一个步骤。
 
 ## 借用纪律：AIR 表 append 会搬家
 
@@ -114,6 +140,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 - `decline step=<site>` —— 每个拒绝点一个标签，用名字不用编号。普查靠数这些行，而一个新加的
   拒绝如果没有标签，正是静默拒绝藏起来的方式。标签会有歧义的拒绝点带后缀
   （`step=body-walk-<shape>`、`step=emit-verify-<kind>`、`step=call-<kind>`、`step=yield-<kind>`）。
+  这一行只由 mark 助手写（上一节的封闭集合，门 `decline-marks` 守着），所以"日志里有步骤"与"报文拿得到
+  原因"是同一件事；`step=` 的名字本身只进日志，用户报文按族措辞。
 - `plan func=...` 与 `emit func=...` —— 每个 zfn 体各一行，在过滤日志里把一个函数的降级过程括起来。
 - `func {} is_zfn=... pseudos yield=... call=... spawn=... resume=... cancel=... task=...` ——
   每函数伪指令普查；残留伪指令逃到后端时，这是第一刀。
@@ -163,6 +191,25 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   加 `log.err` 行。
 
 已退役：`cfg split: TODO ...` —— 随 `todo` 缺口 helper 一起删除；只有出现活调用方才重新引入。
+
+## 没有夹具的守卫：不可达与内部态
+
+`tests-reject/` 是拒绝的 specification，但有三类守卫不在语料里，入口理由要写下来，否则下一轮盘点会
+把它们当成漏钉：
+
+- **库契约**（`std.ztask` 缺失、`std.ztask.Task`／`DriveStatus`／`spawn_alloc` 找不到、DriveStatus 变体
+  不是 `(yielded, done)`、root source file 缺失、`@Task()` 建不出来）。这些说的是"发行版里的 std 被换掉
+  了"，本 fork 的完整发行版里写不出来；要钉得让 reject 矩阵能换掉 `std` 模块，而那属于 run 脚本的
+  能力，不是守卫的问题。
+- **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
+  `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活夹具。
+- **pass 内部不变量**（`ice`／`gateFail` 的 60 余条报文、`zfn callee must be …` 这类防御态、`fits_*`
+  的表容量检查）。用户写什么都造不出来；它们由 `assertAlways`／`ice` 的常开断言与
+  `check-zverifier-teeth.sh`（四个注入）守着，不靠语料。
+
+语料覆盖的另一半在注解：`tests-reject/` 的 `// error:` 与 `// note:` 都由
+`check-reject-annotations.sh` 逐条对账（note 是诊断的第二句话，同样算契约），所以 note 被删掉或改写
+也会亮红。
 
 不保留：排查时临时加的探针。探针回答了它的问题之后，结论进 `docs/`、探针删掉；值得留的东西就并进
 上面那张表，同时把契约（形状与消费者）写下来。

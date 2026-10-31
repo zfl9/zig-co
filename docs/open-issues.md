@@ -101,6 +101,10 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 零位 loop switch 的 case 选择 | 零位操作数没有可比的值，单值类型也不需要比较：case item 与 range 端点都必须 coerce 成操作数类型，因此全都等于操作数，**第一个带 item 或 range 的 case 就是命中的那个**。`Emitter.emitSwitch` 把它折叠成一条 `z_br`（链一条不发），`switch_dispatch` 无槽只回跳；同源的普通 `switch` 由 Sema 按类型解析掉，运行期只剩 loop switch。无值类型（`noreturn`／空 enum）带 item 的形状到不了这里（Sema 拒绝无法 coerce 的 item），拒绝时 debug 步骤是 `body-walk-switch-zero-width`，报文只说这是本 pass 尚不支持的控制流形状 | `tests/zst-loop-switch-*.zig`（3 例：item、case 内挂起后重派、range） |
 | 诊断措辞按“谁能修”分族 | `DeclineReason` 的 payload 决定报文措辞：形状族（`survey_reason`／`operand_walk`／`spawn_skip`／`drive_step`／`body_walk`）点名用户写的构造——`body_walk` 的 step 只进 debug log，报文用 tag（`unsupported instruction <tag>`）或一句泛化措辞；自检族（`self_check`：`verify`／`lowered`／`plan`／`unnamed`）说 `internal compiler error`，自检 token 与 plan 短语进 note，`check-zverifier-teeth.sh` 仍按 token 点名。让一个字符串通道同时背两个受众（步骤名进用户报文）正是把编译器 bug 说成“形状不支持”的入口；`declineStepTag` 的 tag 随 decline 走，不再只留日志 | `check-zverifier-teeth.sh`（4 注入）、`tests-reject/rej-spawn-skip-ctx-none.zig`、`tests/drain-*.zig` |
 | 位置守卫与 `@spawn` 报文的措辞 | 同一类“这里不允许”有三种说法（`outside zfn`／`inside defer or errdefer`／`cannot be used in comptime blocks`）；`@spawn args must be a tuple`、`expected 1 argument(s), found 2` 不给“找到什么”、也不带主语；`recursive zfn is not supported` 不解释原因。统一成 “is not allowed in/outside …”；`@spawn` 的 args/target 补 found 类型；参数数目报文带主语并正确单复数（`@spawn args: expected 1 argument, found 2`、`zcall: …`）；递归拒绝补 note（子帧按值内联进父帧，环需要无限帧类型）。`zFnScopeTopOrFail` 改为逐字传整句，守卫清点门因此看得见这三个守卫（原先拼接出来的消息它读不到） | `tests-reject/`（注解同步）、`rej-spawn-args-count.zig`（新钉子）、`check-guard-coverage.sh`、`check-reject-annotations.sh` |
+| 隐藏三参不进用户侧 arity | `zcall`／`@spawn` 先判"callee／target 必须是 zfn"，再按**用户侧**计数：zfn 的机器签名尾部三个隐藏参数（task/frame/result）由 pass 回填，报文的 want 与 found 都只算用户写的那些（方法调用的 receiver 两边都算）。原先 field 路径在 `isZFn` 之前就调 `checkCallArgumentCount(… + 3)`，直接路径的 `declared − 3` 又不看 callee 是否 zfn：`zcall ns.leaf(1)` 报 `expected 3 argument(s), found 4`，五参普通函数经 `zcall`／`@spawn` 报 `expected 2 arguments, found 0`。三条路径现在共用 `checkZCallArity`，消息在两条 call 路径上逐字一致 | `tests-reject/rej-zcall-{field-arity,field-plain-callee,plain-many-params}.zig`、`rej-spawn-plain-arity.zig`、`rej-spawn-args-count.zig` |
+| comptime-only 的结果与恢复值 | zfn 的 user 返回值、`ZTaskContext.Result`、`ResumeArg` 都跨帧边界，必须有运行期表示：`… must not be comptime-only, found '<ty>'`（zfn 那条带 note：会让整个体进编译期，这正是 comptime block 禁用 z 原语的理由）。在三处注册点即拒（`recordZUserRetTy`／`evalZFnUserRetTy`／`getZTaskTypes`），零位的运行期类型（`void`／`u0`／单变体 enum）照常接受。此前没有这道门，`zfn f() type` 经 zcall 会走到 pass 的零位路径，用户读到 `internal compiler error … declined without naming a step` | `tests-reject/rej-zfn-result-{comptime-only,comptime-int,generic-comptime-only}.zig`、`rej-ztask-{resume-arg,result}-comptime-only.zig`、`docs/z-spec.md` §1.3 |
+| 拒绝步骤的日志与 mark 同源 | `decline step=` 只由 6 个 mark 助手写出（`markWalkStep`／`…Detail`／`…Tag`／`markDriveStep`／`markDriveSkip`／`markVerify`），每个助手都 mark；新拒绝点必须选族，`lowerBody` 的 `.self_check = .unnamed` 因此重新成为"缺口"信号。原先约 30 处只 `log.debug` 不 mark，用户面孔就是那句 ICE；`redirectUses`／`checkEmittedBody` 的细节行改名 `rewrite-abstain`／`verify-operand`／`verify-place`，不再冒充步骤 | `work/tools/gates/check-decline-marks.py`（门 `decline-marks`，teeth 有注入）、`check-zverifier-teeth.sh` |
+| note 与 error 一样要对账 | `check-reject-annotations.sh` 的语法扩成 `// error:` ＋ `// note:`：每条注解必须被**同类**的一条日志行认领（distinct 匹配），所以 note 被删掉或改写都会亮红。递归拒绝与 comptime-only 拒绝的 note 各有用例钉住 | `tests-reject/rej-zfn-recursive*.zig`、`rej-zfn-result-*.zig`、`check-reject-annotations.sh`（`sweep-gate-teeth.sh` 的 `annot` 注入） |
 
 ### 2.1 现行否决与重开判据
 
@@ -203,25 +207,28 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `7ccdd60f4566bf0531892460f692bd004ceaeb2c3e2f55d8842e8b6bbd94ff4e`
+指纹 `9c7a7af504aa598f69c89859f6285a2c8fcfc8ccadf3863412116f806947a39b`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次全量验证（2026-10-31，诊断按 owner 分族与 reject 报文统一之后，即本指纹）：全量正例
-**627/627**（runfail 0、crash 0、timeout 0）、编译器源码全量单元 **71/71**、拒降 **71/71**
-（`./work/run-reject.sh`；新增 `rej-spawn-args-count`）、形状矩阵 **156/156**（`SHAPE OK`）、
-结构门 **31/31 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0）。
-报文侧抽查：三个 `ZIG_CO_ZVERIFY_MUTATE` 注入现在报
-`internal compiler error while lowering this zfn` + note 点名 `emit-verify-*`（门仍绿）；
-`tests-reject/` 的注解与守卫文案同步（`zcall: expected 1 argument, found 2`、
-`@spawn args: expected 1 argument, found 2`、`@spawn args must be a tuple, found 'u32'`）。
-门禁的热跑约 21 秒；碰上门的缓存清空时 `cache-isolation` 与 `build-config` 各约 37 秒，这是缓存温度，
+本指纹相对上一指纹（`caef714c…`）只改了一处注释，矩阵未重跑，下面的读数沿用上一指纹。
+最近一次全量验证（2026-10-31，诊断覆盖收口之后）：全量正例 **627/627**
+（runfail 0、crash 0、timeout 0）、编译器源码全量单元 **71/71**、拒降 **81/81**
+（`./work/run-reject.sh`；新增 10 例，见 §2 四行）、形状矩阵 **156/156**（`SHAPE OK`）、
+结构门 **32/32 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0；新增 `decline-marks`）。
+注解门读数：`errors=82/82 notes=5/5`（注解语法扩到 `// note:` 之后）。
+诊断侧抽查：三条 arity 路径现在逐字一致（`zcall: expected 0 arguments, found 1`），
+`zfn f() type`／`comptime_int`／generic 实例／`ResumeArg=type`／`Result=type` 都在 Sema 注册点被拒并带族措辞，
+`z_lowering` 的 6 个 mark 助手是唯一写 `decline step=` 的地方（`decline-marks` 门 + teeth 注入）。
+门禁的热跑约 22 秒；碰上门的缓存清空时 `cache-isolation` 与 `build-config` 各约 38 秒，这是缓存温度，
 不是门的问题（见本节末段）。
+上一条读数（`7ccdd60f…`，诊断按 owner 分族与 reject 报文统一之后）：正例 627/627、单元 71/71、
+拒降 71/71、形状 156/156、结构门 31/31。
 上一条读数（`f79bb6e7…`，零位 loop switch 折叠之后）：正例 626/626、单元 71/71、拒降 70/70、
 形状 156/156、结构门 31/31；零位族探针已全部转正。
 上一条读数（`4f27cc4a…`，零位值的存储与使用点收敛之后）：正例 623/623、单元 71/71、拒降 70/70、
 形状 156/156、结构门 31/31；`zst-` 探针只剩 1 REJECT（零位 loop switch）。
 上一条读数（同日前一指纹 `2dd830ce…`）：正例 576/576、单元 71/71、拒降 70/70、形状 156/156、
 结构门 31/31；`zst-` 探针 30 PASS / 6 REJECT / 8 CRASH。
-第 31 道是 `teeth`：门自己的负例扫描（23 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
+第 32 道是 `teeth`：门自己的负例扫描（24 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
 正是它要防的东西；它跑在同一个池里，被最慢的门挡住，总时间没有变化。
 门禁的热跑数字随缓存温度变化：冷缓存约 38 秒，其中 `build-config` 与
 `cache-isolation` 各约 30 秒（两者要编同一个 build runner，见 §6.11）。
@@ -266,13 +273,16 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 **当前结论**：2026-10-30 的工作区收口（顶层布局、`work/tools` 分组、`work/log`/`work/tmp`/`work/cache` 三棵树的契约、
 脚本把目录与 cache 环境集中到 `lib/dir.sh` 一处）已落地，状态与判据在 §6.11。
 2026-10-31 依次关闭了“零位值的存储与结果位置”“零位 yield/zcall 值的使用点”“零位 loop switch 的
-case 选择”“诊断报文把两个受众焊在一起”“位置守卫与 `@spawn` 报文的措辞”（§2），当前：门禁 31/31
-（热跑 21 秒，含负例扫描 `teeth`）、四套矩阵全绿（正例 627/627、拒降 71/71、形状 156/156、单元 71/71）。
-矩阵与结构门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），两种 0 分别报数。
+case 选择”“诊断报文把两个受众焊在一起”“位置守卫与 `@spawn` 报文的措辞”“隐藏三参不进用户侧 arity”
+“comptime-only 的结果与恢复值”“拒绝步骤的日志与 mark 同源”“note 与 error 一样要对账”（§2），当前：
+门禁 32/32（热跑 22 秒，含负例扫描 `teeth`）、四套矩阵全绿（正例 627/627、拒降 81/81、形状 156/156、
+单元 71/71）。矩阵与结构门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），两种 0 分别报数。
 
 **下一步**：优化面四项（`@branchHint` 丢失、`switch` 降成比较链、条件挂起的 loop 多入口、
 hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内联（待裁定）、aligned tuple
-边界收敛（fail-loud 优先）。
+边界收敛（fail-loud 优先）。诊断面剩下的两条尾巴写在 `docs/failure-handling.md` 的“没有夹具的守卫”：
+`survey_reason` 的 `fits_*`（AIR extra 表容量）没有可达夹具，`std.ztask` 的库契约守卫在完整发行版里
+不可达。
 
 ### 6.1 已完成：AIR tag `z_cond_br`
 
@@ -706,7 +716,7 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 **现状**：`work/log`、`work/tmp`、`work/cache` 三棵树各有一份契约，实现在 `work/tools/lib/dir.sh`
 一处（旧的 `cache.sh` 与 `log-run.sh` 已并入），判据是 `work-tree` 门；树、预算与旋钮写进
 `conventions.md` §1.1（缓存树）、§4.1（日志树）、§4.2（临时树）、§4.3（`ZIG_CO_*` 全表）、§2.6（脚本公约）。
-门禁 31/31（热跑 21 秒，其中 `teeth` 就是 23 例负例扫描），四套矩阵全绿。
+门禁 32/32（热跑 22 秒，其中 `teeth` 就是 24 例负例扫描），四套矩阵全绿。
 
 **缓存树**：`work/cache/{global, build/{local,global}, tests/local, unit/local, gates/<gate>/{local,global},
 cross/{local,global}, probes/local, source-ast/{local,global}}`。分组依据是**什么使它失效**而不是谁读它：
@@ -758,8 +768,8 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 - `sweep-gate-teeth.sh` 覆盖 `work-tree` 的十个形状（log 顶层散件、log 顶层未注册目录、孤儿 suite 名、
   `work/tmp` 顶层散件、`work/tmp` 顶层未注册目录、cache 顶层散件、cache 未注册组、cache 组超预算、
   指针指向别的套件、`work/tools` 里出现字节码），超预算的夹具把它自己的预算旋钮压到 1M 而不是造一个大文件；
-  连同 docref 与 hyg 基线，负例共 23 例。
+  连同 docref 与 hyg 基线，负例共 24 例。
 
-**判据**：一条命令 `./work/gates.sh`（31 道，含 `work-tree`、`cache-isolation`，以及第 31 道 `teeth`：
-它把 23 例负例跑成门的一部分，因为只靠仪式重跑的证据正是它要防的东西）。`work/log`、`work/tmp`、
+**判据**：一条命令 `./work/gates.sh`（32 道，含 `work-tree`、`cache-isolation`，以及第 32 道 `teeth`：
+它把 24 例负例跑成门的一部分，因为只靠仪式重跑的证据正是它要防的东西）。`work/log`、`work/tmp`、
 `work/cache` 的整洁不再需要人肉维护——越界由门点名，清理由各自的 owner 在开工时做。

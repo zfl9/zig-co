@@ -1,4 +1,5 @@
 // error: recursive zfn is not supported
+// note: a zcall child frame is inlined into its caller's frame, so a cycle would need an infinite frame type
 // A recursive zfn (a zcall to itself): the synthesized frame embeds a union of every
 // zcall target's frame, so a self-call makes the frame an infinitely sized recursive type.
 // Sema records the zcall edges between z_fns and reports the cycle at the call that closes
