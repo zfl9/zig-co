@@ -191,7 +191,7 @@ pub const ZTaskContext = struct {
 
 ```zig
 Frame(f) = {
-    pc,        // 程序计数器：**稠密序号**（0 = 入口；k+1 = 第 k 个挂起点，序 = `suspend_sites` 顺序 ✓）
+    pc,        // 程序计数器：**稠密序号**（0 = 入口；k+1 = 第 k 个挂起点，序 = `suspend_points` 顺序 ✓）
                // **位宽自适应**：按挂起点数取 u8/u16/u32（见 §3.1）；首入 = 0；
                // @yield/调用结果就绪时写常量（一条 store），
                // 全程无分支：入口恒 `switch(pc)`（无 blockaddress、无 indirectbr ✓）

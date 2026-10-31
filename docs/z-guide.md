@@ -74,7 +74,7 @@ pub const ZTaskContext = struct {
     第 4 参是 `init` 的**位置实参元组**（`.{}` ≡ 省略 ✓），在 spawn 处求值后转发 ✓。
     签名被 Sema **严格**校验（首参必须是 `*@This()`、返回 `void`、非泛型、无 `comptime` 形参）——
     因为 pass 只组装 call，不重读签名 ⇒ 六条 reject 钉子 `tests-reject/rej-spawn-ctx-init-{required,bad-receiver,
-    returns-value,comptime-param,arity,arg-type}.zig` ✓。
+    returns-value,comptime-param,arg-count,arg-type}.zig` ✓。
     头在 `@spawn` **返回前**已构造完（hook 在首次 lowered zfn 调用之前跑）⇒ 调用者先读头也是安全的 ✓；
     正例 `tests/spawn-ctx-init-{selfref,noargs,runtime-args}.zig` ✓。
     * **hook 里怎么写才不白拷**（上游 RLS 规则，源码依据 `lib/std/zig/AstGen.zig`）：
@@ -96,7 +96,7 @@ pub const ZTaskContext = struct {
 
 * `@spawn` 的目标**必须**是 `zfn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
   （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,result-type-mismatch}.zig` ✓）；
-  参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-arity.zig` ✓）。
+  参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-arg-count.zig` ✓）。
 
 ## 4. 原语速查
 

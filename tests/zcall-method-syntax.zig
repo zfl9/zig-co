@@ -3,7 +3,7 @@ const std = @import("std");
 // form (`ns.helper(v)`) and real methods (`c.bump(5)`). AstGen cannot tell them apart -- that needs
 // the resolved function's first parameter -- so such a site is emitted as a `.field_call` carrying
 // `is_zcall`, and Sema turns it into a zcall site once `fieldCallBind` reports which form it is.
-// The receiver is then an ordinary bound argument, so it must be accounted for both in the arity
+// The receiver is then an ordinary bound argument, so it must be accounted for both in the argument count
 // check and in the pseudo-instruction's argument count. Field syntax was previously rejected
 // outright, so this case replaces tests-reject/rej-zcall-method-syntax.zig.
 // Hand-computed: ns.helper(40) = 41; Counter{}.bump(1) = 1 (pointer receiver, so c.n becomes 1);

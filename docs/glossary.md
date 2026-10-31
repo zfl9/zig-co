@@ -11,7 +11,9 @@
 |---|---|---|
 | leaf / comp | zfn 体的两种**语义**形（leaf 只含 `@yield`，comp 只含 `zcall`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 zfn lowering 路吃下全部形状 | `FnLoweringRecord.is_lowered` |
 | drive | 一次进入 lowered zfn 的调用（spawn 首驱、zcall callee、@resume/@cancel）；相一展开 resume/cancel 的驱动帧 | `emitDriveSequence` / `expandDrive` |
+| driver | 执行一次 drive 的一侧；含 spawn 首驱，所以 `driver_pseudos` 覆盖 `z_spawn`/`z_resume`/`z_cancel` | `driver_pseudos` / `lowerFnBody` |
 | spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
+| decode | 把 pseudo-instruction 的 packed payload（`air_extra`）按 tag 解包成 typed record；当前 body 只读，但可能触发 callee 分析。不是字节码解码器 | `decodeCallSite` / `decodeDriveChain` / `SpawnSite.decode` |
 
 ## 结构概念
 
@@ -32,11 +34,11 @@
 | body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录；种类统一为 `BodyKind`） | `Survey.BodyInfo` / `BodyKind` |
 | suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `Survey.YieldSite` |
 | drain（取消排出） | `@cancel` 时执行的那段 defer 体：Sema 把它当一段 `air_extra` 成员表登记进 `z_drain_ranges`，key = (func, 拥有它的 zcall 站)，pass 把它当普通 body 打标签、排序、splice；不是“排空队列” | `ZDrainKey` / `z_drain_ranges` / `zirZDeferDrain` |
-| call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/child frame；`user_args` 为 `[]CallArg`（实参与其参数类型配对）；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
+| call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/child frame；`user_args` 为 `[]CallArg`（实参与其 `param_ty` 配对）；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
 | call result 投递阶梯（三档） | 调用结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`call_result_slot`，跨挂起必须） | `deliveryPtr` / `pseudoReadsStayInRun` |
 | 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`value_container_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`value_container_slot`，跨挂起） | `valueContainerStaysOnStack` / `brNamesContainerLive` |
 | yield 结果槽阶梯（两档） | `@yield` 恢复值走同一阶梯：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **帧槽**（`yield_slot`，跨挂起 ⇒ 重入臂在续点复制进槽）。判据同调用结果/容器（`pseudoReadsStayInRun`）；**复制只有帧档需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldRejoin` / `pseudoReadsStayInRun` |
-| site | 识别期静态记录：`CallSite`（`zcall`）/ `YieldSite` / `SpawnSite` | `CallSite` 族 |
+| site | 识别期静态记录：`CallSite`（`zcall`）/ `YieldSite` / `SpawnSite`；运行期挂起位置叫 suspend point | `CallSite` 族 |
 | twin tails | yield/done 双尾（ret.yielded / ret.done 出口对） | `checkLowered` 附近 |
 | ZTaskContext | 源语声明钩子（root 里声明）：**只声明类型**（`Result`/`ResumeArg`）+ 运行时载荷字段，无行为；结构体本体内联进 `Task.ctx` | `Sema.getZTaskInfo` |
 | 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `z_task_field_*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
@@ -50,7 +52,7 @@
 | slot | 帧/栈/任务载荷中的存储单元（字段或编号）；AIR 操作数字段、实参列表元素、输出参数不叫 slot | `FrameLayout.appendSlot` / `*_slot` |
 | prologue | 帧头派生：frame_ptr（bitcast 后的帧指针）/pc_ptr/base/param loads/result | zfn 体装配头 |
 | spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 恢复点结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpill` / `spillAnalyze` |
-| suspend_ordinal | 挂起点在挂起点表里的零基序号；pc 存的是它 +1（入口 label 占 case 0），故恢复只需稠密序号、不需地址 | `PlanRun.suspend_ordinal` / `PlanRun.suspend_sites` |
+| suspend_ordinal | 挂起点在挂起点表里的零基序号；pc 存的是它 +1（入口 label 占 case 0），故恢复只需稠密序号、不需地址 | `FlatPlan.suspend_ordinal` / `FlatPlan.suspend_points` |
 | entry | 首入口：pc=0 经 dispatch 直达的第一个恢复点 | `emitEntryDispatch` |
 | resume 1..N | 挂起点恢复点；每个恢复点 = **重入**（rejoin：label + 值还原）+ **调用**（call） | `emitBody` |
 | 重入 | 恢复点的前半段（**代码段视角**）：重入点 label + 把跨挂起态还原为帧内可读态（child 指针/值重派生；yield 的 resume 值从 task payload 装入帧槽）。与 **mat（物化）** 是**同一张 `yield_slot` 表的两个视角**——**mat（物化）** 是**规划视角**（哪些值需要进槽），**重入** 是**发射视角**（那段代码长什么样）；两术语并存，不合并 | `emitChildCall` / `emitYieldRejoin` |
@@ -64,10 +66,10 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| plain-arm | 双臂形状、无主干挂起点（suspend_sites 空）：每臂独立尾 | 装配 gate 注释 |
+| plain-arm | 双臂形状、无主干挂起点（`suspend_points` 空）：每臂独立尾 | 装配 gate 注释 |
 | sink shape | 双臂汇入单一收尾恢复点（post 只执行一次 → done 出口）；现由扁平平铺 + 汇入标号表达，无独立标号 | `plan.after_label` |
 | join shape | 双臂 + 尾部恢复点（双臂汇入尾 trunk；汇入点处 spill stores 一次） | `plan.after_label` |
-| straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `Survey` / `planBuild` |
+| straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `Survey` / `buildFlatPlan` |
 | flat | 主干挂起点平铺（外层右嵌套重排） | flat 装配注释 |
 
 ## 出口与汇入点
@@ -86,8 +88,9 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | gate（门） | 形状校验（`if (!cond) return false`）；154+ 道，防火墙非债 | 全文件 |
-| 软拒漏斗 | 形状软拒（首因 sticky；终端检查一次；残留伪指令即报 Sema 错误） | `declineMark` / `DeclineReason` |
+| 软拒漏斗 | 形状软拒（首因 sticky；终端检查一次；残留伪指令即报 Sema 错误） | `declineFirstCause` / `DeclineReason` |
 | assert* / check* | `assert*` = 必真否则 ICE（`assertAlways`、`assertFrameParamsSeeded`、`assertHookIsLastTouch`）；`check*` = 判定，失败由调用方拒降（`checkLowered`、`checkEmitOrder`） | `assertAlways` 的 doc |
+| arity | 参数个数/元数；只作为代码规则名保留（`checkZCallArity`），注释、测试文件名与用户报文用 `argument count` | `checkZCallArity` |
 | 快照回滚 | 非成功即 restore + drop frame 键（孤儿不外泄） | `AirSnapshot` / `dropFrameKeys` |
 | live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |
 | deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |

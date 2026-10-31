@@ -160,7 +160,7 @@
   （`seg_of` 1 + `useIsLoopCarried` 2 + 重复的 use 2 + 每个挂起点（1 个）2）。
 * **每对成本可拆**：arms-400 的 1148ms 里 `suspendPointRunsAfterUse` 595ms、`useIsLoopCarried` 自身 ≈350ms、
   其余 ≈200ms（每对 `seg_of` 查找 + 循环/调用开销，含 ≈50–90ms 计时开销）。
-* **挂起点密集形状**：24 142ms 里 23 404ms 落在 `subjectRedefinedBefore`（`loop_ms` 24 027 − `suspend_point_ms` 621）
+* **挂起点密集形状**：24 142ms 里 23 404ms 落在 `isSubjectRedefinedBefore`（`loop_ms` 24 027 − `suspend_point_ms` 621）
   ⇒ 主导项是屏障扫描（整 body 成员扫描），不是挂起点循环（早退）。
 * **同类扫描还有两处**：发射期 `placeReads`（每个溢出 def 一趟）、`emitPlan` 的 `7918–7923`。
 * **外推（按实测常数；其后均落地并复测 ✓）**：② 稠密化 ≈**1.0s**（实测 5.03→4.11s ✓）；④ 反向边索引 ≈**1.15s**
@@ -199,7 +199,7 @@
 | `perf-suspend-point-dense-100` | 5.68s | **2.89s** | **2.79s** | 26.84s（9.6×） |
 | `perf-deep-100-buried` | 2.864s | 2.82s | 2.82s | 2.967s |
 
-* **⑥（`6a21d857`，仅 `.value` 半边）**：`subjectRedefinedBefore` 对 value 主体从“扫全 body 找那一条定义”改为
+* **⑥（`6a21d857`，仅 `.value` 半边）**：`isSubjectRedefinedBefore` 对 value 主体从“扫全 body 找那一条定义”改为
   `body_of(def) == body_id and pos_of(def) < use_pos`（两个稠密数组读）。成员枚举“不含子孙 body”这条性质改由
   `InstTable.setOnce`（一条指令只能被一个 body 登记）在**登记处**把关 —— 覆盖面比原来的扫描断言更广。
   等价性用临时 `ZIG_CO_AUDIT_LOOP_BARRIER` 差分（旧扫描 vs 新答案）证明：538 语料 + 64 单测 + 四个热点形状

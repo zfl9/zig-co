@@ -1,7 +1,7 @@
 // error: function is a zfn; call it with 'zcall'
 // Control for rej-call-zfn-hidden-args-auto: the same hand-supplied hidden parameters through
 // a plain call. A plain call cannot even spell the unnamed parameters, and the zfn ban in
-// zirCall runs before the arity check, so the argument count never matters here.
+// zirCall runs before the argument-count check, so the argument count never matters here.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

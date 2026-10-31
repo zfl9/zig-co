@@ -1,5 +1,5 @@
 // error: zcall callee must be a zfn, found 'fn (u32, u32, u32, u32, u32) void'
-// The callee test runs before any arity arithmetic. A plain function reached through field syntax
+// The callee test runs before any argument-count arithmetic. A plain function reached through field syntax
 // has no hidden tail, so measuring its arguments against one would report a count that belongs to
 // the zfn ABI ("expected 5 argument(s), found 3" for a call with no arguments at all); naming the
 // callee shape is the whole answer instead.

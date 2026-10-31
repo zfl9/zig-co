@@ -1,5 +1,5 @@
 // error: zcall: expected 1 argument, found 0
-// (hidden params are not counted in the user arity)
+// (hidden params are not counted in the user argument count)
 const std = @import("std");
 zfn leaf(a: u32) void {
     _ = a;

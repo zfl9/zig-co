@@ -311,7 +311,7 @@ cp "$PROJ_ROOT/src/z_lowering.zig" "$T/declmark/z_lowering.zig"
 python3 - "$T/declmark/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "    declineMark(decline, .{ .body_walk = .{ .step = step } });\n"
+old = "    declineFirstCause(decline, .{ .body_walk = .{ .step = step } });\n"
 assert t.count(old) >= 1
 p.write_text(t.replace(old, "", 1))
 PY

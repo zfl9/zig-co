@@ -1,7 +1,7 @@
 // error: zcall is not allowed in a defer or errdefer
 // Companion to rej-defer-suspend.zig: there are exactly two suspending primitives (@yield and
 // zcall), so both must be rejected inside a defer body. The gate is the AstGen depth counter
-// (zNoteCall runs before the callee/arity checks, so this is the first error); Sema alone cannot
+// (zNoteCall runs before the callee/argument-count checks, so this is the first error); Sema alone cannot
 // see the shape, because a defer body is analyzed first at depth 0 and re-analyzed only at the
 // exit point.
 const std = @import("std");

@@ -1,5 +1,5 @@
 // error: ZTaskContext.on_finish must take *@This() and *@Task() as its two parameters
-// The pass assembles the terminal call without re-reading this signature, so the arity is
+// The pass assembles the terminal call without re-reading this signature, so the argument count is
 // fixed: receiver plus task, nothing else to feed.
 const std = @import("std");
 pub const ZTaskContext = struct {

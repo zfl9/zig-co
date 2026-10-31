@@ -18,6 +18,10 @@
 > 成员已随 survey 自审分族迁出 `Reason`，现名为 `Survey.Audit.air_table_*`（外加
 > `yield_table`），并且 `fits` 只剩内部谓词一处用法——"失败原因用成功谓词的名字"这个批评因此
 > 消解于改名之外的结构调整。其余条目不受影响。
+> **落地更新（2026-10-31）**：§2/§3/§4/§5/§6 的“改为/候选”列已经落地；活代码与活文档使用新名，
+> 本文表格里的“现名/原指控”保留为审查快照，不再指向活代码。边界词按 §6.6 分层：`checkZCallArity`
+> 保留，注释、skip key、测试文件名与用户报文改用 `argument count`；含 `arity` 的五个 reject 用例
+> 都改成了 `*-arg-count.zig`（不止 §8 列出的两例）。`Survey.Reason.fits_*` 仍按上面的失效说明处理。
 
 ---
 
@@ -198,7 +202,7 @@ chain，而是 `emitDriveSequence` 消费的字段袋；`DriveChain` 会另造�
 | `appendChildCall` 的 `task_ref_arg` / `result_ref_arg`（2177 / 2179） | 后缀顺序与 `emitResultPointer` 的 `result_arg_ref`、`emitFrameAccess` 的 `frame_arg_ref` 相反 | `task_arg_ref` / `result_arg_ref` |
 | `seg_of` 及 `def_seg` / `use_seg` / `user_seg` / `run_seg` / `common_seg` 等（6460 起） | `seg` 不在 §8.6 的 allowlist；但它不是自造词，是很常见的 `segment` 缩写。用户观感可以接受 | 不强制改全名；保留 `seg` 的话，把 `seg = segment` 写进 §8.6 allowlist。全名 `segment_of` 也可，二选一，不要两套混用 |
 | `z_main`（31 处，11248 等） | `Z` 前缀应只给方言/ABI；`z_main` 是 pass 自己的输出 body，不是 z 方言对象 | `lowered_body` / `emitted_body`；原 `main` 保留为 source body |
-| `driveStatusTy`（4133） vs `driveStatusTyOf`（1172） | `Of` 版本是原始 getter，非 `Of` 版本反而带 decline 参数；读者会以为 `Of` 才是带 key 的查询 | `publishedDriveStatusTy` / `driveStatusTyOrDecline` |
+| `driveStatusTy`（4133） vs `driveStatusTyOf`（1172） | `Of` 版本是原始 getter，非 `Of` 版本反而带 decline 参数；读者会以为 `Of` 才是带 key 的查询 | `driveStatusTy`（带 decline）→ `driveStatusTyOrDecline`；`driveStatusTyOf`（原始 getter）→ `publishedDriveStatusTy` |
 | `FrameLayout.appendChild`（1360） | 同族 `appendPc` / `appendParam` / `appendBodySlot` / `appendSpill`，只有它没写 `Slot`；它实际追加的是 child slot | `appendChildSlot` |
 | `driver_pseudos`（1787） | 上一轮误以为 `z_spawn` 不属于 drive；实际 glossary 明确 `drive` 含 spawn 首驱，spawn/resume/cancel 都在 drive 侧。`driver_pseudos` 作为“drive 侧伪指令”是成立的；只是 `driver` 未在 glossary 定义 | 保留；在 glossary 定义 `driver` = 执行一次 drive 的一侧（含 spawn 首驱）。若想和 `drive` 名词完全同词，可选 `drive_pseudos`，但非必须 |
 
@@ -333,7 +337,7 @@ skip key、测试文件名、注释和用户文本。
   `SelfCheck.emitted_body` / `VisitContext.check` / `CheckScope` 的完整 verify 收敛；
 - ~~`Survey.Reason.fits_*` → 失败名；~~（已失效，见档头：成员已迁入 `Survey.Audit`）
 - `user-arg-arity` / `alloc-call-arity` → `user-arg-count` / `alloc-call-arg-count`；
-- `driveStatusTy` / `driveStatusTyOf` → `publishedDriveStatusTy` / `driveStatusTyOrDecline`；
+- `driveStatusTy` / `driveStatusTyOf` → `driveStatusTyOrDecline` / `publishedDriveStatusTy`（带 decline 的 wrapper / 原始 getter）；
 - `z_main` 的 census 字段 → `lowered_body`；
 - 测试文件名 `rej-spawn-ctx-init-arity.zig` / `rej-spawn-ctx-on-finish-arity.zig` →
   `...-arg-count.zig`（`git mv` + 更新引用，不用标识符改名工具）；
@@ -396,9 +400,9 @@ skip key、测试文件名、注释和用户文本。
 
 如果后续会话只看到本文，按以下顺序恢复：
 
-1. **当前状态**：只读命名审查已完成；本文是 docs-only，本轮更新只改此档，未动代码。
+1. **当前状态**：审查结论已落地；活代码与活文档使用“改为”列的新名，本文旧名只作审查快照。
    审查基线 HEAD `df0c03f8`，`src/z_lowering.zig` sha256 见档头；行号只对该快照有效，
-   动手前先重算 sha 并重跑档头命令。
+   后续改动仍按函数名 grep 定位，不按行号直接改。
 2. **本轮结论**：命名问题集中在四组——`suspend_*` 三套词、`user_args` 三种载荷、
    `planBuild` / `buildPlan` 词序反转、`mark*` / `decode*` 族后缀不成体系；另有
    `isSpawnExpansionTag`、~~`Survey.Reason.fits_*`~~（已失效，见档头）、`unreported_ref` / `missed_ref`、
@@ -414,7 +418,7 @@ skip key、测试文件名、注释和用户文本。
      用户文本改成 `argument count` / `parameter count`。
    - `zcall` / `z_call` 已在 `conventions.md` 定义，保留区分；`driver_pseudos` 保留
      （spawn 是首驱）；`seg` 可保留并补 allowlist。
-4. **下一步（若用户批准）**：同一轮做代码标识符 + gate/日志 key（两个 `arity` skip key 也包括），
+4. **落地顺序**：同一轮做代码标识符 + gate/日志 key（两个 `arity` skip key 也包括），
    然后紧跟文档/规则；任何会动 `decline step=`、`emit-verify-*`、census 日志的改名，必须
    先更新 gate/工具。
 5. **判据层级**：本文是 `discussions/` 参考记录，不是判据；语义以 `docs/z-spec.md` 为准，
@@ -448,7 +452,7 @@ skip key、测试文件名、注释和用户文本。
 | `appendChildCall` 参数后缀 | `task_arg_ref` / `result_arg_ref`；已同意 |
 | `seg` | 保留；补进 §8.6 allowlist，不强制全名 |
 | `z_main` | 改 `lowered_body`；已同意 |
-| `driveStatusTy` / `driveStatusTyOf` | 改 `publishedDriveStatusTy` / `driveStatusTyOrDecline`；已同意 |
+| `driveStatusTy` / `driveStatusTyOf` | 带 decline 的 `driveStatusTy` → `driveStatusTyOrDecline`；原始 getter `driveStatusTyOf` → `publishedDriveStatusTy`；已同意 |
 | `FrameLayout.appendChild` | 改 `appendChildSlot`；已同意 |
 | `driver_pseudos` | spawn 是首驱，属于 drive；保留，补 glossary 定义 `driver` |
 | `zcall` / `z_call` | 已在 `conventions.md` 定义；保留区分，不机械改 |
@@ -456,5 +460,5 @@ skip key、测试文件名、注释和用户文本。
 | 测试文件名 | `rej-spawn-ctx-init-arity.zig` / `rej-spawn-ctx-on-finish-arity.zig` → `...-arg-count.zig` |
 | 谓词 §8.5 | 允许 `staysOnStack` 这类命题谓词；只改 `subjectRedefinedBefore` 为 `isSubjectRedefinedBefore` |
 | glossary | 增加 `decode` / `driver` / `suspend point`；`zcall` 加交叉引用 |
-| 本轮改动范围 | 只改此 discussion 档，未改代码、测试、构建配置 |
+| 本轮改动范围 | 审查轮只改此档；落地轮另改代码、测试与活文档，未改构建配置 |
 | 落地批次 | 用户已定：代码标识符 + gate/日志 key 同一轮，文档/规则紧随其后 |

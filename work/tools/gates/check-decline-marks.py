@@ -32,12 +32,12 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 # The functions allowed to write a `decline step=` line, keyed by the family each one marks. A new
 # entry is a new channel decision, so it lands here with its reason rather than by accident.
 MARKERS = {
-    "markWalkStep": "body_walk, no extra fields",
-    "markWalkStepDetail": "body_walk, log carries fields of this step",
-    "markWalkStepTag": "body_walk, with the instruction tag the message names",
-    "markDriveStep": "drive_step, the @resume/@cancel family",
-    "markDriveSkip": "drive_step, the end-of-loop skip summary",
-    "markVerify": "self_check, an emitted-body verification failure",
+    "declineAtWalkStep": "body_walk, no extra fields",
+    "declineAtWalkStepWithFields": "body_walk, log carries fields of this step",
+    "declineAtWalkStepWithTag": "body_walk, with the instruction tag the message names",
+    "declineAtDriveStep": "drive_step, the @resume/@cancel family",
+    "declineAtDriveSkip": "drive_step, the end-of-loop skip summary",
+    "declineSelfCheck": "self_check, an emitted-body verification failure",
 }
 
 FN_START = re.compile(r"^\s*fn (\w+)\(")
@@ -102,7 +102,7 @@ def main():
             body = "\n".join(lines[start:end])
             if STEP_LOG not in body:
                 problems.append(f"{path.name}:{start + 1}: `{name}` does not write a decline step log")
-            if "declineMark(" not in body:
+            if "declineFirstCause(" not in body:
                 problems.append(f"{path.name}:{start + 1}: `{name}` logs a decline step but never marks one")
 
     # The verify detail lines that sit beside a mark (verify-operand/verify-store/verify-place) are

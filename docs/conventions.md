@@ -583,8 +583,9 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 | 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数） | 两者混用 |
 | 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（必要时 `child_result_ty`） | 单字母 `R` |
 
-跨结构复用同一个概念必须同名（`user_args` 在 `CallSite`、`SpawnSite`、`BodyParams` 里都叫这名——
-它是同一序列的两端：调用侧的实参与 callee 侧的形参）；换名只有一种正当理由：角色真的不同。
+跨结构复用同一个概念必须同名。`user_args` 只给调用侧的 `[]CallArg`（`CallSite` / `SpawnSite`）；
+callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayout.init`），因为它是形参槽的来源，
+不是实参记录。`CallArg` 的 `param_ty` 是 callee 声明的参数类型，不是实参自身的类型。换名只有一种正当理由：角色真的不同。
 
 **同一个量一个名字**：一个值在同一文件被两处读取时不得两个拼法（`state_ptr` 与 `state_ptr_idx`
 并存，迟早只改一处）；`Type.zAbiHiddenStart` 的返回值两处都叫 `hidden_start`。save/restore 写
@@ -638,7 +639,7 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 | `assert*` | 必真不变式（结构上用户形状不可能使其为假） | panic（`ice`/`assertAlways`） |
 | `check*` | 判定 | 返回 bool/原因，调用方 decline |
 | `report*` | 只出诊断/日志 | 不改状态 |
-| `decline*` | 记录拒降理由 | `declineStep`/`declineMark` |
+| `decline*` | 记录拒降理由 | `declineAtWalkStep`/`declineFirstCause` |
 
 - **同一失败语义只有一个通道**：形状不支持走返回值 + decline，编译器自检不成立走 panic。
   `Zcu.SemaError!bool` 里 `error` 是分析失败（OOM/AnalysisFail）、`false` 是拒降，语义不同，可以并存。
@@ -648,7 +649,7 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 
 ### 8.5 谓词
 
-`is*` / `has*` / `needs*`，名字直接回答一个真假问题（`isSpawnExpansionTag`、`hasChild`、
+`is*` / `has*` / `needs*`，名字直接回答一个真假问题（`isSpawnExpansionInst`、`hasChild`、
 `paramNeedsSlot`）。不写名词短语（`containerTag`），不把 `Is` 放中间（`fieldIsNamedContainer`）。
 
 ### 8.6 缩写
@@ -659,6 +660,8 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
   换读者一次解码。
 - **不造**：自造双字母前缀（`sa_*` 指 `spawn_alloc`）、把“真概念”压成单字母（`l` 指 liveness；
   `R` 作返回类型记号已退役，spec 的 `S`/`R` 数据流记号是唯一例外，定义处已注明）。
+- **领域缩写**：`seg` = segment（帧槽组/段号语境，保留）；`arity` 只作为代码规则名保留
+  （`checkZCallArity`），注释、测试文件名与用户报文写 `argument count` / `parameter count`。
 - 判据是**读者是否需要解码**，不是字数：`result_ty` 不必改成 `task_result_ty`，`control_flow`
   也不必缩成 `cf`。
 

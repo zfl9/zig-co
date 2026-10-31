@@ -6840,8 +6840,8 @@ fn zirCall(
     };
 
     const callee_ty = sema.typeOf(func);
-    // z-dialect: zfn bans ordinary calls - the check must precede arity, otherwise the
-    // hidden params inflate arity, masking "must zcall" as an arity error (0-param
+    // z-dialect: zfn bans ordinary calls - the check must precede the argument-count check, otherwise the
+    // hidden params inflate the argument count, masking "must zcall" as an argument-count error (0-param
     // z_fns hit first).
     if (callee_ty.zigTypeTag(zcu) == .@"fn" and callee_ty.isZFn(zcu)) {
         return sema.failZFnOrdinaryCall(block, callee_src);
@@ -7428,7 +7428,7 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
                 return sema.fail(block, src, "ZTaskContext.init must be a function", .{});
             }
             const init_fn_info = zcu.typeToFunc(init_decl_ty).?;
-            // Checked before the arity checks below: they count the hidden zfn parameters a
+            // Checked before the argument-count checks below: they count the hidden zfn parameters a
             // `zfn` carries, so a `zfn` hook would be reported as a stray-argument mismatch.
             if (init_fn_info.is_zfn) return failZHookIsZFn(sema, block, init_nav, "init");
             const init_params = init_fn_info.param_types.get(ip);
@@ -7764,7 +7764,7 @@ fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
 /// `@spawn`'s optional fourth argument needs a result location, and only Sema can name it. The
 /// context declaration lives in the compilation root, and the expected type follows from whether
 /// it declares `init`: with one, the argument is that function's parameters (a positional tuple,
-/// so a literal shapes itself into the right arity and a wrong value fails as a coercion error at
+/// so a literal shapes itself into the right argument count and a wrong value fails as a coercion error at
 /// the argument itself); without one, the spawn site does not accept the argument at all, and the
 /// head field falls back to the context type's own default field values. AstGen points the argument
 /// expression at this node either way, exactly as the ResumeArg node does, because neither
@@ -8015,7 +8015,7 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     return pseudo;
 }
 
-/// z-dialect: the user-side arity of a `zcall` target. A zfn's machine signature appends
+/// z-dialect: the user-side argument count of a `zcall` target. A zfn's machine signature appends
 /// `z_hidden_param_count` trailing parameters (task, frame, result) that the pass backfills, so the
 /// arguments a user writes must fill the declared parameters minus that tail. Both call paths report
 /// through here, so the same mistake reads the same whether the callee was written directly or
@@ -8048,7 +8048,7 @@ fn checkZCallArity(
 /// AstGen emits these as a `.field_call` with `is_zcall` set, because deciding whether the written
 /// callee is a namespace-qualified function or a method needs the resolved function's first
 /// parameter, and only Sema has that. `fieldCallBind` reports which of the two it is; that decides
-/// the arity check and whether the receiver becomes the first argument.
+/// the argument-count check and whether the receiver becomes the first argument.
 fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const tracy = trace(@src());
     defer tracy.end();
@@ -8082,7 +8082,7 @@ fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
 
     const callee_ty = sema.typeOf(func);
     // The zfn test comes first: the hidden tail exists only to backfill a zfn call, so a callee that
-    // is not one is the whole answer, and its arity must not be measured against parameters the user
+    // is not one is the whole answer, and its argument count must not be measured against parameters the user
     // never wrote.
     if (!callee_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
@@ -8148,7 +8148,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 
     const func = try sema.resolveInst(extra.data.callee);
     const callee_ty = sema.typeOf(func);
-    // Same order as the field path: a callee that is not a zfn is the whole answer, and its arity
+    // Same order as the field path: a callee that is not a zfn is the whole answer, and its argument count
     // must not be measured against the hidden tail.
     if (!callee_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
@@ -8217,7 +8217,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     }
     const callee_ty = sema.typeOf(func_ref);
     // Same order as the two zcall paths: the target being a zfn is the whole answer for anything
-    // else, whose arity must not be measured against the hidden tail.
+    // else, whose argument count must not be measured against the hidden tail.
     if (!callee_ty.isZFn(zcu)) {
         return sema.fail(block, func_src, "@spawn target must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
     }
@@ -8297,7 +8297,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         try pt.ensureFuncBodyUpToDate(init_func);
         if (extra.ctx_init_args != .none) {
             // The node typed this argument as `init`'s parameter tuple, so its shape is already
-            // fixed: a literal of the wrong arity, or a value of another type, failed there at the
+            // fixed: a literal of the wrong argument count, or a value of another type, failed there at the
             // expression itself. All that is left is to unpack it in declaration order.
             const init_args_ref = try sema.resolveInst(extra.ctx_init_args);
             const init_args_ty = sema.typeOf(init_args_ref);
@@ -26102,8 +26102,8 @@ fn zirBuiltinCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     }
 
     const callee_ty = sema.typeOf(func);
-    // z-dialect: zfn bans ordinary calls - the check must precede arity, otherwise the hidden
-    // zfn params surface as an arity diagnostic ("expected 4 argument(s)") that leaks the
+    // z-dialect: zfn bans ordinary calls - the check must precede the argument-count check, otherwise the hidden
+    // zfn params surface as an argument-count diagnostic ("expected 4 argument(s)") that leaks the
     // implementation and hides the real rule. Mirrors the check in zirCall; analyzeCall
     // re-checks per operation as the catch-all.
     if (callee_ty.zigTypeTag(zcu) == .@"fn" and callee_ty.isZFn(zcu)) {

@@ -9,20 +9,20 @@
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
 | `return false` | 171 | 常规的形状不匹配：这个输入不收。不改任何东西（可回滚），调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `declineMark(reason)` | 14 † | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `mark*Step*` 助手写（见下节），这里剩下的是漏斗级结论（`survey_reason`／`survey_audit`／`spawn_skip`／`operand_walk`／`self_check`）。 | append 之后的拒绝路径 |
+| `declineFirstCause(reason)` | 13 † | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `declineAt*` 助手写（见下节），这里剩下的是漏斗级结论（`survey_reason`／`survey_audit`／`spawn_skip`／`operand_walk`／`self_check`）。 | append 之后的拒绝路径 |
 | `assertAlways(ok, why)` | 18 | 本 pass 自己要守的内部法规，常开断言（调查里的伪指令位置、体句柄）。失败 = 编译器 bug，与输入形状无关。 | 就地，紧挨着那条法规 |
 | `assert*` | 8 | 对本 pass 自己的产出做事后自检（快照 ＋ 回滚套件：3 个函数，`assertLowered` ×1 / `assertChildren` ×3 / `assertEmitOrder` ×4 个调用点）。失败 = 编译器 bug，与输入形状无关。 | 改写之后、Liveness 之前 |
 | `gateFail(why)` | 18 | 改写之后的 fail-fast，用于**门已经保证不可能**的情况。也用在必须有值的表达式位置（`orelse`、`catch`、`else =>`）。每个失败点都点名被违反的法规。绝不用于拒绝输入。经 `ice` panic。 | 门之后的装配 |
 | `ice(fmt, args)` | 14 | 内部不变量被破坏：编译器对自己程序的陈述互相矛盾，用户写什么都造成不了它。带着被违反的事实 panic。 | 任意位置 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
-处数是 2026-10-20 的调用点数（重新数时一个函数定义算一处）；† 一行是 2026-10-31 的重数，含 6 个 mark 助手：
+处数是 2026-10-20 的调用点数（重新数时一个函数定义算一处）；† 一行是 2026-10-31 的重数，含 7 个 decline 助手（6 个写 `decline step=` 的步骤助手 + `declineOperandWalk`）：
 
 ```
 grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertChildren(\|assertEmitOrder(' src/z_lowering.zig | sort | uniq -c
 ```
 
-决策顺序：谓词不匹配 → `false`；改过之后才拒 → `declineMark` 加具名报告；自产出的不变量 →
+决策顺序：谓词不匹配 → `false`；改过之后才拒 → `declineFirstCause` 加具名报告；自产出的不变量 →
 `assert*`（必须有值时用 `gateFail`）；内部不变量或门已保证不可能 → `ice`/`gateFail`。
 某个检查该落哪一档，由下面那张分桶表决定。门上的那些 `return false` 是有探针覆盖的 spec 条款，
 永远不为了省行数删掉。
@@ -38,7 +38,7 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
-| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return false`（append 前，无改动），或 `declineMark(reason)` 加声明处的具名报告。定位诊断，绝不静默。 |
+| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return false`（append 前，无改动），或 `declineFirstCause(reason)` 加声明处的具名报告。定位诊断，绝不静默。 |
 | 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | 快照＋回滚套件（`assertLowered`/`assertChildren`/`assertEmitOrder`：还原本体重、记 `zassert … rollback`、在声明处拒绝 `self_check`），必须有值时用 `gateFail`。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `ice()`：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
@@ -63,31 +63,31 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 档位不变，变的只是措辞归谁。`survey_reason` 因此只剩 `nest_depth` 一个成员：它是唯一由程序形状造成的
 survey 降级，其余六个（五个 `fits_*` 的表容量 ＋ 平铺 `z_yield` 普查）程序写什么都造不出来。
 
-### 拒绝步骤：日志与 mark 出自同一个助手
+### 拒绝步骤：日志与 decline 记录出自同一个助手
 
-拒绝在两个地方留痕：`log.debug("decline step=…")` 给 debug transcript，`DeclineReason` 的 mark 给声明处
+拒绝在两个地方留痕：`log.debug("decline step=…")` 给 debug transcript，`DeclineReason` 的记录给声明处
 的报文。两处分开写，日志就会点名一个报文永远拿不到的步骤，而用户看到的是
 `internal compiler error … the body walk declined without naming a step` —— 一个把内部步骤名丢了、
 却让用户读成"编译器 bug"的报文。步骤名不是装饰，它是"哪一步拒的"的唯一记录。
 
-所以规则是结构性的：**本文件里的每一行 `decline step=` 都由 mark 助手写出，每个助手都 mark**。
+所以规则是结构性的：**本文件里的每一行 `decline step=` 都由 decline 助手写出，每个助手都记录**。
 助手是封闭集合，每个成员对应一个族：
 
-| 助手 | mark 的形状 | 用途 |
+| 助手 | decline 的形状 | 用途 |
 |---|---|---|
-| `markWalkStep` | `body_walk{step}` | body/plan/prologue 的普通步骤 |
-| `markWalkStepDetail` | 同上（日志带本步骤的字段） | 需要 pseudo/body/instruction 细节的步骤 |
-| `markWalkStepTag` | `body_walk{step, tag}` | 步骤能点名指令时，报文用 tag |
-| `markDriveStep` | `drive_step` | `@resume`/`@cancel` 家族（步骤只进日志） |
-| `markDriveSkip` | `drive_step = "drive-skip"` | 驱动循环末尾的跳过汇总 |
-| `markVerify` | `self_check{verify}` | 自产体的四项验证 |
+| `declineAtWalkStep` | `body_walk{step}` | body/plan/prologue 的普通步骤 |
+| `declineAtWalkStepWithFields` | 同上（日志带本步骤的字段） | 需要 pseudo/body/instruction 细节的步骤 |
+| `declineAtWalkStepWithTag` | `body_walk{step, tag}` | 步骤能点名指令时，报文用 tag |
+| `declineAtDriveStep` | `drive_step` | `@resume`/`@cancel` 家族（步骤只进日志） |
+| `declineAtDriveSkip` | `drive_step = "drive-skip"` | 驱动循环末尾的跳过汇总 |
+| `declineSelfCheck` | `self_check{emitted_body}` | 自产体的四项验证 |
 
 `work/tools/gates/check-decline-marks.py`（门 `decline-marks`）按这个形状检查，所以新增拒绝点必须选一个
-助手，或把新助手连同它的族一起登记。`lowerBody` 的兜底 mark `.self_check = .unnamed` 因此是**缺口信号**：
-出现它说明有站点既没 mark 也没走助手，报文里的"未命名步骤"就是它。
+助手，或把新助手连同它的族一起登记。`lowerZFnBody` 的兜底记录 `.self_check = .unnamed` 因此是**缺口信号**：
+出现它说明有站点既没记录也没走助手，报文里的"未命名步骤"就是它。
 
 拒绝点的细节行（`verify-operand …`、`rewrite-abstain …`、`walk-abstain …`、`spill-rewrite …`）不带
-`decline step=` 前缀：它们是同一个 mark 的旁注，不是另一个步骤。
+`decline step=` 前缀：它们是同一个记录的旁注，不是另一个步骤。
 
 ## 借用纪律：AIR 表 append 会搬家
 
@@ -142,13 +142,13 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 - `decline step=<site>` —— 每个拒绝点一个标签，用名字不用编号。普查靠数这些行，而一个新加的
   拒绝如果没有标签，正是静默拒绝藏起来的方式。标签会有歧义的拒绝点带后缀
   （`step=body-walk-<shape>`、`step=emit-verify-<kind>`、`step=call-<kind>`、`step=yield-<kind>`）。
-  这一行只由 mark 助手写（上一节的封闭集合，门 `decline-marks` 守着），所以"日志里有步骤"与"报文拿得到
+  这一行只由 decline 助手写（上一节的封闭集合，门 `decline-marks` 守着），所以"日志里有步骤"与"报文拿得到
   原因"是同一件事；`step=` 的名字本身只进日志，用户报文按族措辞。
 - `plan func=...` 与 `emit func=...` —— 每个 zfn 体各一行，在过滤日志里把一个函数的降级过程括起来。
 - `func {} is_zfn=... pseudos yield=... call=... spawn=... resume=... cancel=... task=...` ——
   每函数伪指令普查；残留伪指令逃到后端时，这是第一刀。
-- `survey: func=... bodies=... yields=... in_loopbody=... complete=... reason=...` —— 每函数的调查
-  结论（体/挂起点数、是否 loop body、完整性及其原因）。
+- `survey: func=... bodies=... yield_sites=... in_loopbody=... complete=... reason=... audit=...` —— 每函数的调查
+  结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。
 - `frame bytes: pc= params= body_slots= spills= child= total= ...` —— 帧字节普查
   （`work/tools/census/census-frame-bytes.py` 按这个确切形状解析，连组名一起）。
 - `frame padding: pc= params= body_slots= spills= child= tail=...` —— 每个分组的 padding。

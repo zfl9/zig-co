@@ -4,7 +4,7 @@
 // "use zcall / @spawn" rejection path is unreachable (a dead path). This pins the syntax rejection;
 // the driver below follows the current z-dialect API (two-argument @resume, t.state.done) and carries
 // the unit's ZTaskContext, so if this syntax error ever stops firing the next diagnostic is the intended
-// semantic one instead of an arity/field mismatch.
+// semantic one instead of an argument-count/field mismatch.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

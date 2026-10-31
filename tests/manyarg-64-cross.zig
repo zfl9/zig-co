@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // A 64-parameter zfn: the frame's parameter slots reach field index 64, one past the widest
 // shift a 64-bit coverage mask could take, so the prologue self-check that proves every slot
 // was seeded has to handle the whole index space (0..63 would have been enough for a mask;
-// the pass must not have an arity-shaped cliff). Both prologues that assert their own coverage
+// the pass must not have an argument-count cliff). Both prologues that assert their own coverage
 // are pinned: the spawn prologue builds the frame here, and the call-site setup builds a
 // child frame of the same shape.
 // Expect: 2016 (0..63) from the direct spawn, 2016 more through the call site.
