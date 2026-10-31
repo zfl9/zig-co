@@ -311,7 +311,7 @@ cp "$PROJ_ROOT/src/z_lowering.zig" "$T/decline_helpers/z_lowering.zig"
 python3 - "$T/decline_helpers/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "    declineFirstCause(decline, .{ .body_walk = .{ .step = step } });\n"
+old = "    decline.record(.{ .shape = .{ .unsupported_control_flow = step } });\n"
 assert t.count(old) >= 1
 p.write_text(t.replace(old, "", 1))
 PY

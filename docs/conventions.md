@@ -654,7 +654,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
-| `decline*` | 记录拒降理由 | `declineAtWalkStep`/`declineFirstCause` |
+| `decline*` | 记录拒降理由 | `declineAtWalkStep`/`Decline.record` |
 
 - **同一失败语义只有一个通道**：形状不支持走返回值 + decline；编译器自检走 `check*` + 回滚；
   内部不变量或门后不可能走 `abortCompilation`。

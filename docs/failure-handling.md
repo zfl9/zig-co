@@ -9,7 +9,7 @@
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
 | `return false` | 181 † | 普通谓词回答“不”，或 append 前的形状拒绝；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `declineFirstCause(reason)` | 13 | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `declineAt*` 助手写（见下节）。 | append 之后的拒绝路径 |
+| `Decline.record(failure)` | 13 | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个 `Failure`（`shape` 或 `internal`）。声明处的报告读 `cause`；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `declineAt*` 助手写（见下节）。 | append 之后的拒绝路径 |
 | `alwaysAssert(ok, why)` | 28 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。 | 就地，紧挨着那条法规 |
 | `abortCompilation(fmt, args)` | 82 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。原先两个内部 panic 门面的站点都归到这里。 | 任意位置 |
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
@@ -26,8 +26,8 @@ grep -o 'return false;\|alwaysAssert(\|abortCompilation(\|debugAssert(' src/z_lo
 
 （grep 会把函数定义也算一处；表格里的 `alwaysAssert` 28 与 `abortCompilation` 82 是去掉定义后的调用点。）
 
-决策顺序：谓词不匹配 → `false`；改过之后才拒 → `declineFirstCause` 加具名报告；自产出的不变量 →
-`check*`（回滚并记 `self_check`）；内部不变量或门已保证不可能 → `alwaysAssert` 或
+决策顺序：谓词不匹配 → `false`；改过之后才拒 → `Decline.record` 加具名报告；自产出的不变量 →
+`check*`（回滚并记 `internal.check`）；内部不变量或门已保证不可能 → `alwaysAssert` 或
 `abortCompilation`。某个检查该落哪一档，由下面那张分桶表决定。门上的那些 `return false` 是有探针
 覆盖的 spec 条款，永远不为了省行数删掉。
 
@@ -40,10 +40,14 @@ grep -o 'return false;\|alwaysAssert(\|abortCompilation(\|debugAssert(' src/z_lo
 裁定（用户，2026-10-20）：按**谁能修**分档，不按检查坐在哪里分；每写一个新检查就把档位定下来，
 不要每次重新推。
 
+`Failure` 顶层只有两个类：`shape` 是用户能改的形状，`internal` 是编译器自己的产出没过检查。
+`Shape` 里的 `drive`／`unsupported_control_flow` 等阶段字段、`internal.check` 的子枚举都只是措辞和
+日志的 payload，不是第三种类别。`Decline.cause` 是 `?Failure`；first cause sticky，未记录时为 `null`。
+
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
-| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return false`（append 前，无改动），或 `declineFirstCause(reason)` 加声明处的具名报告。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：快照回滚、记 `zassert … rollback`、在声明处拒绝 `self_check`；不 panic。 |
+| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return false`（append 前，无改动），或 `Decline.record(.{ .shape = … })` 加声明处的具名报告。定位诊断，绝不静默。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：快照回滚、记 `zassert … rollback`、在声明处拒绝 `internal.check`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
 `abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转到它，
@@ -57,23 +61,24 @@ grep -o 'return false;\|alwaysAssert(\|abortCompilation(\|debugAssert(' src/z_lo
 类型变了、state 变体重排）→ `abortCompilation`，因为这个头类型来自编译器自己的
 `lib/std/ztask.zig`；zfn 降完却没有快照 → `abortCompilation`；零宽度的 switch 操作数 → 单值类型
 折叠成一条分支，无值类型才拒绝（报文只说这是本 pass 尚不支持的控制流形状，步骤名
-`body-walk-switch-zero-width` 只进 debug log）；事后验证失败 → `zassert … rollback` 加 `self_check`
+`body-walk-switch-zero-width` 只进 debug log）；事后验证失败 → `zassert … rollback` 加 `internal.check`
 （报文说 `internal compiler error`，自检 token 进 note）。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫早期是路由条件，路由并成两相之后它是
 `abortCompilation`。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
 "unreachable"（下文直接禁用）。
 
-**同一档位在报文里也要分族**：`DeclineReason` 的 payload 按谁能修分成两族，措辞不共用——
-形状族（`survey_reason`／`operand_walk`／`spawn_skip`／`drive_step`／`body_walk`）点名用户写的构造；
-自检族（`self_check` 查发射出来的体，`survey_audit` 查 survey 自己的两张表）说编译器自己的产出没过
-检查，步骤名只进 debug log，自检 token 进 note（`check-zverifier-teeth.sh` 仍按 token 点名）。拒绝的
-档位不变，变的只是措辞归谁。`survey_reason` 因此只剩 `nest_depth` 一个成员：它是唯一由程序形状造成的
-survey 降级，其余六个（五个 `fits_*` 的表容量 ＋ 平铺 `z_yield` 普查）程序写什么都造不出来。
+**同一档位在报文里也要分族**：`Failure` 顶层只有 `shape`／`internal` 两类，措辞不共用——
+`shape` 的 payload（`nesting_limit`／`unsupported_instruction`／`unsupported_control_flow`／`drive`／
+`spawn`）点名用户写的构造；`internal.check`（`emitted_body`／`lowered`／`plan`／`unnamed`／
+`survey`）说编译器自己的产出没过检查，步骤名只进 debug log，自检 token 进 note
+（`check-zverifier-teeth.sh` 仍按 token 点名）。`Survey.Audit` 的六个表检查是 `internal.check.survey`，
+不是形状：五个 `fits_*` 的表容量与平铺 `z_yield` 普查程序写什么都造不出来。`survey` 形状只剩
+`nesting_limit` 一个成员，它是唯一由程序形状造成的 survey 降级。
 
 ### 拒绝步骤：日志与 decline 记录出自同一个助手
 
-拒绝在两个地方留痕：`log.debug("decline step=…")` 给 debug transcript，`DeclineReason` 的记录给声明处
+拒绝在两个地方留痕：`log.debug("decline step=…")` 给 debug transcript，`Decline.cause` 给声明处
 的报文。两处分开写，日志就会点名一个报文永远拿不到的步骤，而用户看到的是
 `internal compiler error … the body walk declined without naming a step` —— 一个把内部步骤名丢了、
 却让用户读成"编译器 bug"的报文。步骤名不是装饰，它是"哪一步拒的"的唯一记录。
@@ -83,15 +88,15 @@ survey 降级，其余六个（五个 `fits_*` 的表容量 ＋ 平铺 `z_yield`
 
 | 助手 | decline 的形状 | 用途 |
 |---|---|---|
-| `declineAtWalkStep` | `body_walk{step}` | body/plan/prologue 的普通步骤 |
+| `declineAtWalkStep` | `shape.unsupported_control_flow{step}` | body/plan/prologue 的普通步骤 |
 | `declineAtWalkStepWithFields` | 同上（日志带本步骤的字段） | 需要 z instruction / body / instruction 细节的步骤 |
-| `declineAtWalkStepWithTag` | `body_walk{step, tag}` | 步骤能点名指令时，报文用 tag |
-| `declineAtDriveStep` | `drive_step` | `@resume`/`@cancel` 家族（步骤只进日志） |
-| `declineAtDriveSkip` | `drive_step = "drive-skip"` | 驱动循环末尾的跳过汇总 |
-| `declineSelfCheck` | `self_check{emitted_body}` | 自产体的四项验证 |
+| `declineAtWalkStepWithTag` | `shape.unsupported_instruction{tag}` | 步骤能点名指令时，报文用 tag；step 只进日志 |
+| `declineAtDriveStep` | `shape.drive{step}` | `@resume`/`@cancel` 家族（步骤只进日志） |
+| `declineAtDriveSkip` | `shape.drive{step = "drive-skip"}` | 驱动循环末尾的跳过汇总 |
+| `declineSelfCheck` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
 
 `work/tools/gates/check-decline-helpers.py`（门 `decline-helpers`）按这个形状检查，所以新增拒绝点必须选一个
-助手，或把新助手连同它的族一起登记。`lowerZFnBody` 的兜底记录 `.self_check = .unnamed` 因此是**缺口信号**：
+助手，或把新助手连同它的族一起登记。`lowerZFnBody` 的兜底记录 `.internal.check = .unnamed` 因此是**缺口信号**：
 出现它说明有站点既没记录也没走助手，报文里的"未命名步骤"就是它。
 
 拒绝点的细节行（`verify-operand …`、`rewrite-abstain …`、`walk-abstain …`、`spill-rewrite …`）不带
@@ -216,7 +221,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - **pass 内部不变量**（`abortCompilation` 的 80 余条报文、`zfn callee must be …` 这类防御态、`Survey.Audit`
   的六个表检查）。用户写什么都造不出来；它们由 `alwaysAssert`／`abortCompilation` 的常开断言与
   `check-zverifier-teeth.sh`（四个注入）守着，不靠语料。`Survey.Audit` 这六个**有自己的 token**
-  （`survey-air-table-{block,cond,try,try-ptr,inline}`、`survey-yield-table`），报文与 `self_check` 同一套
+  （`survey-air-table-{block,cond,try,try-ptr,inline}`、`survey-yield-table`），报文与 `internal.check` 同一套
   措辞（`internal compiler error` ＋ "compiler bug, not a problem with the program" ＋ 点名 token 的 note），
   所以万一它真的触发，读到的人看到的是 bug 声明而不是"这个 zfn 形状不支持"。
 
@@ -235,11 +240,11 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
 ## 返回约定
 
 - `bool`：true = 收了/降了；false = 拒绝或普通谓词的“不”。append 前返回 false 可以不改 AIR；
-  append 后返回 false 时必须已经有 `declineFirstCause` 记录原因。不变量破坏用
+  append 后返回 false 时必须已经有 `Decline.record` 记录原因。不变量破坏用
   `abortCompilation`，不要用 false。
 - `?T`：可选查找；null 通常表示“没有”。当前少数 decoder（`decodeCallSite`、
   `splitBodyParams`、`buildPlanTables`、`countReads`、`emitDriveSequence`）会在记录 decline 后
-  返回 null；调用方不能只看 null 就当作 absence。失败分类批次会用显式 `StepResult(T)` 消掉这些
+  返回 null；调用方不能只看 null 就当作 absence。后续返回约定批次会用显式 `StepResult(T)` 消掉这些
   例外。
 - `Zcu.SemaError!T` / `!?T`：可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的
   `AnalysisFail`，绝不是形状不匹配（形状走 false/decline）。

@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Keep the pass's two refusal channels in step: a `decline step=` log and the `DeclineReason` it stands for.
+"""Keep the pass's two refusal channels in step: a `decline step=` log and the `Decline` it records.
 
-`DeclineReason` is what a diagnostic can say about a refusal, and `log.debug("decline step=...")`
-is the breadcrumb a reader of the debug transcript follows. They used to be written separately: a
-site logged the step and returned without recording the cause, so the log named a step the diagnostic never
-learned. The user's face of that drift was `internal compiler error ... the body walk declined
+`Decline` is what a diagnostic can say about a refusal, and `log.debug("decline step=...")` is the
+breadcrumb a reader of the debug transcript follows. They used to be written separately: a site
+logged the step and returned without recording the cause, so the log named a step the diagnostic
+never learned. The user's face of that drift was `internal compiler error ... the body walk declined
 without naming a step`, which is a compiler bug report the program cannot act on -- and the sites
 that produced it were ordinary refusals, not corner cases.
 
 The rule this gate enforces is structural: every `decline step=` line in `src/z_lowering.zig` is
 written by a decline helper, and every decline helper records the cause. A new refusal site therefore has to
 pick a helper (or add one to the allowlist here), which is the moment to decide which family the
-refusal belongs to -- shape (`body_walk`, `drive_step`) or self-check (`self_check`). Nothing else
-catches a helper that logs and forgets to record: both halves compile, and the missing half only
-shows up when a program is refused.
+refusal belongs to -- shape (`unsupported_control_flow`, `drive`, `unsupported_instruction`) or
+internal check (`internal.check`). Nothing else catches a helper that logs and forgets to record:
+both halves compile, and the missing half only shows up when a program is refused.
 
 Usage:
     python3 work/tools/gates/check-decline-helpers.py [--file src/z_lowering.zig]
@@ -32,12 +32,12 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 # The functions allowed to write a `decline step=` line, keyed by the family each one records. A new
 # entry is a new channel decision, so it lands here with its reason rather than by accident.
 DECLINE_HELPERS = {
-    "declineAtWalkStep": "body_walk, no extra fields",
-    "declineAtWalkStepWithFields": "body_walk, log carries fields of this step",
-    "declineAtWalkStepWithTag": "body_walk, with the instruction tag the message names",
-    "declineAtDriveStep": "drive_step, the @resume/@cancel family",
-    "declineAtDriveSkip": "drive_step, the end-of-loop skip summary",
-    "declineSelfCheck": "self_check, an emitted-body verification failure",
+    "declineAtWalkStep": "shape.unsupported_control_flow, no extra fields",
+    "declineAtWalkStepWithFields": "shape.unsupported_control_flow, log carries fields of this step",
+    "declineAtWalkStepWithTag": "shape.unsupported_instruction, with the tag the message names",
+    "declineAtDriveStep": "shape.drive, the @resume/@cancel family",
+    "declineAtDriveSkip": "shape.drive, the end-of-loop skip summary",
+    "declineSelfCheck": "internal.check.emitted_body, an emitted-body verification failure",
 }
 
 FN_START = re.compile(r"^\s*fn (\w+)\(")
@@ -102,7 +102,7 @@ def main():
             body = "\n".join(lines[start:end])
             if STEP_LOG not in body:
                 problems.append(f"{path.name}:{start + 1}: `{name}` does not write a decline step log")
-            if "declineFirstCause(" not in body:
+            if "decline.record(" not in body:
                 problems.append(f"{path.name}:{start + 1}: `{name}` logs a decline step but never records a cause")
 
     # The verify detail lines that sit beside a recorded cause (verify-operand/verify-store/verify-place) are

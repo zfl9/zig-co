@@ -354,7 +354,7 @@ gate tag-placement python3 "$G/check-tag-placement.py"
 # counted rather than reviewed (work/tools/gates/check-terminator-arms.py).
 gate terminator-arms python3 "$G/check-terminator-arms.py"
 # Decline marks: the pass reports a refusal twice -- a `decline step=` breadcrumb for the debug
-# transcript and a `DeclineReason` mark the diagnostic reads. When a site writes one without the
+# transcript and a `Decline` cause the diagnostic reads. When a site writes one without the
 # other, the log names a step the diagnostic never learns, and the user's face of it is the
 # "declined without naming a step" compiler bug. The gate requires every step log to come from a
 # decline helper and every helper to record, so a new refusal site has to pick a family

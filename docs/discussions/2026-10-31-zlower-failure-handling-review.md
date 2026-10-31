@@ -16,7 +16,9 @@
 >
 > **落地更新（2026-11-01）**：assert/panic 第一批已落地。`ice` 与 `gateFail` 合并为
 > `abortCompilation`，`assertAlways` 改名为 `alwaysAssert`，`debugAssert` 是 `std.debug.assert`
-> 的别名；`gateFail` 不再存在。下文 §1.3/§3 的旧原语链保留为审查快照，活代码与活文档以
+> 的别名；`gateFail` 不再存在。同日第二批已把 `DeclineReason` 收敛为 `Failure`
+> （`shape`/`internal`）＋ `Decline.cause`，并把自检统一到 `internal.check`；`StepResult` /
+> `SpawnResult` 仍留给后续批次。下文 §1.2/§3 的旧分类保留为审查快照，活代码与活文档以
 > `docs/failure-handling.md` 和 `docs/conventions.md` 为准。
 
 ---
