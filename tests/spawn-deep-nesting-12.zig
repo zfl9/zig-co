@@ -1,4 +1,4 @@
-// A spawn site twelve containers deep. The pseudo-instruction search and the locate walk that names the
+// A spawn site twelve containers deep. The z instruction search and the locate walk that names the
 // spawn site's owner have to agree on the nesting envelope: a tighter locate cap declines a spawn site
 // the emitter would have carried, which reads as a shape mismatch instead of a depth limit.
 const std = @import("std");

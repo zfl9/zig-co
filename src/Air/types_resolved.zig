@@ -170,14 +170,14 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 if (!checkRef(bin.rhs, zcu)) return false;
             },
 
-            // z-dialect: reference checks for the `z_spawn` pseudo-instruction (the allocator, the
-            // `zcall` pseudo-instruction and the allocation), plus the context value / init function
+            // z-dialect: reference checks for the `z_spawn` z instruction (the allocator, the
+            // `zcall` z instruction and the allocation), plus the context value / init function
             // (each `.none` when the other form is used) and the trailing init arguments.
             .z_spawn => {
                 const extra = air.extraData(Air.ZSpawn, data.ty_pl.payload);
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
                 if (!checkRef(extra.data.allocator, zcu)) return false;
-                if (!checkRef(extra.data.call_pseudo, zcu)) return false;
+                if (!checkRef(extra.data.z_call_ref, zcu)) return false;
                 if (!checkRef(extra.data.allocation, zcu)) return false;
                 if (extra.data.ctx_value != .none and !checkRef(extra.data.ctx_value, zcu)) return false;
                 if (extra.data.init_fn != .none and !checkRef(extra.data.init_fn, zcu)) return false;
@@ -383,7 +383,7 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 for (args) |arg| if (!checkRef(arg, zcu)) return false;
             },
 
-            // z-dialect: the `zcall` pseudo-instruction payload is Call{args_len} (ty_pl) plus the
+            // z-dialect: the `zcall` z instruction payload is Call{args_len} (ty_pl) plus the
             // inner call's instruction index. Sema cuts that inner call out of the block flow, so no
             // body walk reaches it; the pass re-reads callee+args from it, so validate the orphan's
             // shape and operands here (the same checks the `.call` arm above applies).

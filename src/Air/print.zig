@@ -292,11 +292,11 @@ const Writer = struct {
             .call_never_inline,
             => try w.writeCall(s, inst),
 
-            // z-dialect: the zcall pseudo-instruction (ty_pl/Call; no operands, only the UserRet
+            // z-dialect: the zcall z instruction (ty_pl/Call; no operands, only the UserRet
             // type and args_len).
             .z_call => try w.writeZCall(s, inst),
 
-            // z-dialect: residue pseudo-instruction printing. A dump only runs after the pass, so
+            // z-dialect: residue z instruction printing. A dump only runs after the pass, so
             // reaching here means the body kept one anyway -- the case where analysis already failed
             // and the backstop reports it.
             .z_yield,
@@ -779,7 +779,7 @@ const Writer = struct {
         ));
         try w.writeOperand(s, inst, 0, extra.data.allocator);
         try s.writeAll(", ");
-        try w.writeOperand(s, inst, 1, extra.data.call_pseudo);
+        try w.writeOperand(s, inst, 1, extra.data.z_call_ref);
         try s.writeAll(", ");
         try w.writeOperand(s, inst, 2, extra.data.allocation);
         try s.writeAll(", ctx_value=");

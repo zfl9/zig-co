@@ -1,12 +1,12 @@
 //! z-dialect lowering pass.
 //!
-//! Responsibility: Sema emits only pseudo-instructions (`z_yield`/`z_call`/`z_spawn`/`z_resume`/
+//! Responsibility: Sema emits only z instructions (`z_yield`/`z_call`/`z_spawn`/`z_resume`/
 //! `z_cancel`/`z_task`); frame layout and AIR rewriting are fully self-closed inside this pass,
 //! finally producing AIR that codegen can consume directly.
 //!
 //! Hook point: end of `PerThread.analyzeFnBodyInner` (Sema alive, AIR finalized, Liveness not started).
 //! Ordering contract: the pass runs before Liveness/Legalize/all backends and must
-//! unconditionally expand every pseudo-instruction.
+//! unconditionally expand every z instruction.
 // Navigation map (file order; every section banner repeats the name below). Sections are named,
 // not numbered, so adding or removing one cannot leave a gap. A gate
 // (`work/tools/gates/check-section-map.sh`) fails when this map and the banners disagree in content or
@@ -20,7 +20,7 @@
 //   Self-verification asserts
 //   Body survey and its index tables
 //   Drive chain decode and expansion
-//   Pseudo-instruction location and write-back
+//   Z instruction location and write-back
 //   Resume, cancel and spawn expansion
 //   LowerWriter and emission helpers
 //   Plan layer: tag sets, plans and analyses
@@ -49,7 +49,7 @@ const Zcu = @import("Zcu.zig");
 
 const log = std.log.scoped(.z_lowering);
 
-/// One lowering record per analyzed function: the pseudo-instruction census the pass reads, and
+/// One lowering record per analyzed function: the z instruction census the pass reads, and
 /// whether the body was laid down. A body may carry none of the counted tags (every z construct sat
 /// in a branch Sema pruned) and still be lowered.
 const FnLoweringRecord = struct {
@@ -60,12 +60,12 @@ const FnLoweringRecord = struct {
     z_resume_count: u32 = 0,
     z_cancel_count: u32 = 0,
     z_task_count: u32 = 0,
-    /// The zfn body was laid down and proved clean: frame registered, no live pseudo-instruction
+    /// The zfn body was laid down and proved clean: frame registered, no live z instruction
     /// left. The exit check reports a body that is not; plain functions never set it.
     is_lowered: bool = false,
 };
 
-/// Why one `@spawn` pseudo-instruction stayed in the AIR, split between the debug step and the
+/// Why one `@spawn` z instruction stayed in the AIR, split between the debug step and the
 /// user-facing cause. `step` is the stable `--debug-log z_lowering` key; `cause` is the only part the
 /// diagnostic may translate. An unrecognized shape stays `.unclassified`, so the message names the
 /// construct without leaking an internal step.
@@ -211,10 +211,10 @@ fn declineAtDriveStep(
     declineFirstCause(decline, .{ .drive_step = step });
 }
 
-/// Record that the drive loop had to skip pseudo-instructions. A skip that names its own step records
+/// Record that the drive loop had to skip z instructions. A skip that names its own step records
 /// first and that cause sticks, so this one covers only a skip raised outside such a step.
 fn declineAtDriveSkip(decline: *DeclineReason, skipped: usize) void {
-    log.debug("decline step=drive-skip skipped={} pseudo(s) keep the baseline", .{skipped});
+    log.debug("decline step=drive-skip skipped={} z_inst(s) keep the baseline", .{skipped});
     declineFirstCause(decline, .{ .drive_step = "drive-skip" });
 }
 
@@ -270,10 +270,10 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 const max_body_nesting = 1024;
 
 /// What kind of body a survey entry is: the function body, a child body owned by a container, or a
-/// cancel drain. One enum serves the survey, the pseudo locator and the emitter because the same
+/// cancel drain. One enum serves the survey, the z instruction locator and the emitter because the same
 /// fact answers all three: who owns the body, which payload shape reads it back, and where an
 /// inserted instruction belongs. A single-body container names its concrete kind
-/// (`block_body`/`loop_body`/`inline_body`) rather than a catch-all, so a pseudo location can
+/// (`block_body`/`loop_body`/`inline_body`) rather than a catch-all, so a z instruction location can
 /// answer its owner body without re-reading the owner tag.
 const BodyKind = enum {
     /// The function body; no container owns it.
@@ -1202,7 +1202,7 @@ fn publishedDriveStatusTy(zcu: *Zcu) ?Type {
 fn assertLoweredAir(sema: *const Sema) void {
     assertBodyShape(sema, airViewOf(sema).getMainBody(), 0);
     // A drain is a body this pass lays down too, and the expansion roads rewrite one when a
-    // pseudo-instruction inside a `defer` expands, so the self-description check has to reach
+    // z instruction inside a `defer` expands, so the self-description check has to reach
     // them: otherwise a rewrite that left a drain pointing outside itself would be walked as if
     // it were consistent.
     var bodies = DrainBodies.init(sema);
@@ -1687,10 +1687,10 @@ fn walkAbstainNote(tag: Air.Inst.Tag) ?[]const u8 {
     };
 }
 
-/// Lower one function body. A residual pseudo-instruction at exit is reported here, at the function
+/// Lower one function body. A residual z instruction at exit is reported here, at the function
 /// source: a fresh Sema error when the compilation has no recorded error yet, a log line otherwise
 /// (a second error would only double-report an already-failing compile). The backend
-/// pseudo-instruction arms stay as the anti-miscompile backstop only.
+/// z instruction arms stay as the anti-miscompile backstop only.
 pub fn lowerFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -1731,13 +1731,13 @@ pub fn lowerFnBody(
             else => {},
         }
         // z_yield/z_task may only appear inside zfn bodies (gated by AstGen;
-        // zfn cannot be inline so inlining cannot carry them along; pseudos are
+        // zfn cannot be inline so inlining cannot carry them along; z instructions are
         // banned in comptime blocks). Violation = Sema-side bug.
         assertAlways(tag != .z_yield or is_zfn, "z_yield outside a zfn body");
         assertAlways(tag != .z_task or is_zfn, "z_task outside a zfn body");
     }
 
-    log.debug("func {} is_zfn={} pseudos yield={} call={} spawn={} resume={} cancel={} task={}", .{
+    log.debug("func {} is_zfn={} z_insts yield={} call={} spawn={} resume={} cancel={} task={}", .{
         func_index,            is_zfn,
         record.z_yield_count,  record.z_call_count,
         record.z_spawn_count,  record.z_resume_count,
@@ -1746,12 +1746,12 @@ pub fn lowerFnBody(
 
     // Two steps, in this order, for every analyzed body.
     //
-    // The driver expansion first rewrites the driver pseudo-instructions into ordinary AIR, wherever
+    // The driver expansion first rewrites the driver z instructions into ordinary AIR, wherever
     // they sit: the same expanders serve a plain function and a zfn body, because the spawn stores
     // the lowered zfn address in the task head and the drive reads it back from there, so neither cares
-    // which kind of body the pseudo-instruction came from. Their order does not matter either (each
-    // rewrites only its own pseudos), they are append-only (value and index references stay stable),
-    // and each inner loop consumes one pseudo per round, so they converge with no cap. A pseudo that
+    // which kind of body the z instruction came from. Their order does not matter either (each
+    // rewrites only its own z instructions), they are append-only (value and index references stay stable),
+    // and each inner loop consumes one z instruction per round, so they converge with no cap. A z instruction that
     // cannot be expanded stays in the AIR and the exit check below reports it.
     //
     // The zfn lowering then registers the frame type and lays the body down with its prologue,
@@ -1772,7 +1772,7 @@ pub fn lowerFnBody(
     // expands its sites during driver expansion, where the drive order is still the whole story.
     //
     // The front end bans a body that mixes a source-level zcall with @yield. A @spawn contributes
-    // one zcall of its own, added by the front end (the child's entry call, `Air.ZSpawn.call_pseudo`), so
+    // one zcall of its own, added by the front end (the child's entry call, `Air.ZSpawn.z_call_ref`), so
     // the calls above one per spawn are the ones the source spelled -- the only ones that ban is
     // about. Seeing
     // such a call next to a yield here means the two layers disagree about a program the compiler
@@ -1793,8 +1793,8 @@ pub fn lowerFnBody(
         if (snapshot) |*held| held.release(sema);
     }
 
-    const driver_pseudos = record.z_spawn_count + record.z_resume_count + record.z_cancel_count;
-    if (driver_pseudos > 0) {
+    const driver_z_insts = record.z_spawn_count + record.z_resume_count + record.z_cancel_count;
+    if (driver_z_insts > 0) {
         try expandDrive(pt, sema, &decline);
         // A zfn body's spawn sites wait for its own layout: a site sizes the child's task
         // allocation from the child frame and types the prologue's frame pointer from it, so a
@@ -1824,21 +1824,21 @@ pub fn lowerFnBody(
     // Runs even where the block above rolled the body back: the restore truncated `air_instructions`,
     // shrank `air_extra` and re-pointed the drain ranges at it, so a member index or a drain range
     // left dangling by that is exactly what this catches. The report below reads the restored AIR
-    // only to count pseudo tags, which cannot see a dangling index.
+    // only to count z instruction tags, which cannot see a dangling index.
     assertLoweredAir(sema);
 
-    // Residual pseudos have nowhere else to go: the backend arms exist only to stop a miscompile,
+    // Residual z instructions have nowhere else to go: the backend arms exist only to stop a miscompile,
     // so the pass reports them here, at the function source. A clean compilation gets a fresh error;
     // a compilation that is already failing gets a bare `error.AnalysisFail` with no second
     // diagnostic, which the caller records as a transitive failure and keeps out of codegen (a
     // second error would only double-report).
-    // A lowering road that succeeded may orphan the pseudos it replaced (dead code the backend
+    // A lowering road that succeeded may orphan the z instructions it replaced (dead code the backend
     // never visits; checkLowered already proved the reachable bodies clean), so only a body that was
-    // not lowered can hand a live pseudo over. Plain functions never orphan (in-place expansion
+    // not lowered can hand a live z instruction over. Plain functions never orphan (in-place expansion
     // only), and a decline restores the pristine body, where table presence equals reachability.
     const lowered = record.is_lowered;
-    const residue = countResidualPseudos(sema.air_instructions.items(.tag));
-    // A body that was not lowered reaches this check two ways: it kept a pseudo-instruction, or the
+    const residue = countResidualZInsts(sema.air_instructions.items(.tag));
+    // A body that was not lowered reaches this check two ways: it kept a z instruction, or the
     // road that ran declined and rolled the body back to one that never carried any (every z
     // construct sat in a branch Sema pruned). The first report names the leftover; the second has
     // nothing to point at, so it names the decline -- without it the declaration would fail here
@@ -1872,7 +1872,7 @@ pub fn lowerFnBody(
             // report; `--debug-log z_lowering` still shows it to whoever is chasing a compiler problem,
             // and a line meant to be always-on would need a gate of its own instead.
             log.debug(
-                "pseudo residue: func={} pseudos={d} decline={s} detail={s} (already failing)",
+                "z_inst residue: func={} z_insts={d} decline={s} detail={s} (already failing)",
                 .{ @intFromEnum(func_index), residue, decline_tag, decline_detail },
             );
             // Fail without a diagnostic: the caller records this body as a transitive failure
@@ -1897,7 +1897,7 @@ pub fn lowerFnBody(
 /// one: a shape decline names the construct the user wrote, while a self-check says the compiler
 /// failed and keeps its check name in a note, where the teeth gate still finds it.
 ///
-/// `residual_tag` names the pseudo-instruction a body that was not lowered still carries. Only the
+/// `residual_tag` names the z instruction a body that was not lowered still carries. Only the
 /// side exit uses it (`.none`), where that leftover is the whole story; a decline with a cause says
 /// that cause instead. A refusal with wording of its own spells it out -- a nesting cap reads its
 /// limit, a spawn skip its structured cause.
@@ -1939,7 +1939,7 @@ fn reportDeclineAtSource(
                 .{surveyReasonNote(survey_reason)},
             ),
         },
-        // The construct is the subject here, not a residual pseudo-instruction: naming
+        // The construct is the subject here, not a residual z instruction: naming
         // the untouched one would point the user away from the instruction the walk
         // could not rewrite. The tag itself is in the log line above.
         .operand_walk => |walk_tag| blk: {
@@ -2014,7 +2014,7 @@ fn reportDeclineAtSource(
             try sema.errNote(fn_src, msg, "the body survey failed `{s}`", .{audit.token()});
             break :blk msg;
         },
-        // An ordinary function hands over a pseudo-instruction nothing expanded: the pass's own
+        // An ordinary function hands over a z instruction nothing expanded: the pass's own
         // bookkeeping is the only thing missing, so the tag names what survived. Same family as the
         // checks above, but it cannot share their opening line: the side exit runs for plain
         // functions too, where "while lowering this zfn" would be false, so the wording names the
@@ -2033,17 +2033,17 @@ fn reportDeclineAtSource(
     return sema.failWithOwnedErrorMsg(null, err_msg);
 }
 
-/// Count the residue pseudo-instructions the exit check reports -- the tags `Air.isZResidueTag` names,
+/// Count the residue z instructions the exit check reports -- the tags `Air.isZResidueTag` names,
 /// which are also the ones the success-path assert rejects and the backend's backstop reports.
 ///
 /// `z_task` counts too. It is value-shaped, but nothing lowers it on the way out: the emitter
 /// rewrites it, and the backend reports a leftover instead of guessing, so a body that keeps one is a
 /// residue like any other. Excluding it would hide exactly the leftover the assert is about to
-/// reject; naming it first would blame a prologue artifact instead of the pseudo-instruction that
+/// reject; naming it first would blame a prologue artifact instead of the z instruction that
 /// failed, which is why the census counts all six while `firstResidueTag` prefers an expandable tag.
 /// The planted `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass
 /// leaves *for* codegen.
-fn countResidualPseudos(tags: []const Air.Inst.Tag) usize {
+fn countResidualZInsts(tags: []const Air.Inst.Tag) usize {
     var count: usize = 0;
     for (tags) |tag| {
         if (Air.isZResidueTag(tag)) count += 1;
@@ -2051,11 +2051,11 @@ fn countResidualPseudos(tags: []const Air.Inst.Tag) usize {
     return count;
 }
 
-/// First residual pseudo-instruction for the error report, over the same predicate as `countResidualPseudos`
+/// First residual z instruction for the error report, over the same predicate as `countResidualZInsts`
 /// (so a non-zero count always names a tag; the `orelse` at the call site is a tripwire against a
 /// future second scan drifting away). `z_task` is named only when nothing else is left: it is a
 /// prologue artifact the emitter rewrites, and `@task()` usually stands earlier in the body than the
-/// pseudo-instruction that failed, so naming it first would blame the wrong construct.
+/// z instruction that failed, so naming it first would blame the wrong construct.
 fn firstResidueTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
     var task_only: ?Air.Inst.Tag = null;
     for (tags) |tag| {
@@ -2071,13 +2071,13 @@ fn firstResidueTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
 }
 
 // The reporter has to see what the success-path assert rejects: a leftover `z_task` used to be
-// invisible to this scan (the set stopped at the five source-spelled pseudos), so the decline that
+// invisible to this scan (the set stopped at the five source-spelled z instructions), so the decline that
 // the assert caused could not name it. The planted labels are the mirror case -- they are what the
 // pass leaves for codegen, so counting them would make every lowered body look like a residue. When
-// a prologue artifact and an expandable pseudo both survive, the expandable one is the subject.
-test "the residue reporter counts and names every pseudo, and leaves the planted labels alone" {
+// a prologue artifact and an expandable z instruction both survive, the expandable one is the subject.
+test "the residue reporter counts and names every z instruction, and leaves the planted labels alone" {
     const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .z_call };
-    try std.testing.expectEqual(@as(usize, 2), countResidualPseudos(&tags));
+    try std.testing.expectEqual(@as(usize, 2), countResidualZInsts(&tags));
     try std.testing.expectEqual(Air.Inst.Tag.z_call, firstResidueTag(&tags).?);
     const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task };
     try std.testing.expectEqual(Air.Inst.Tag.z_task, firstResidueTag(&prologue_only).?);
@@ -2086,7 +2086,7 @@ test "the residue reporter counts and names every pseudo, and leaves the planted
 
 // The residue question has one answer, asked from three places (this file's reporter, its success-path
 // assert, and the backend's backstop). The fork's tags have to land in exactly one of the two
-// classes, so a new pseudo-instruction cannot be quietly counted as already lowered. Both counts are
+// classes, so a new z instruction cannot be quietly counted as already lowered. Both counts are
 // pinned too: moving a tag from one class to the other is a decision, not a detail.
 test "the residue predicate splits the fork's tags into exactly the expanded and the planted" {
     var residues: usize = 0;
@@ -2225,7 +2225,7 @@ fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
 
 // ==== Call site decoding (CallSite) ====
 
-/// The `zcall` pseudo-instructions that a `@spawn` owns. The front end adds one per spawn to
+/// The `zcall` z instructions that a `@spawn` owns. The front end adds one per spawn to
 /// carry the child's argument table, and the spawn expansion replaces it with the child's entry
 /// call. It is not a suspend point: it has no continuation of its own, delivers no result through the
 /// call result slot, and surrounds no suspension -- so every walk that enumerates suspend points skips it, or
@@ -2234,7 +2234,7 @@ fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
 const SpawnCalls = struct {
     items: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
-    /// Collect the table from the AIR as it stands. The front end's `ZSpawn.call_pseudo` field always names
+    /// Collect the table from the AIR as it stands. The front end's `ZSpawn.z_call_ref` field always names
     /// a `zcall`, so a record that names anything else is an internal break, not a shape to refuse.
     fn collect(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError!SpawnCalls {
         var calls = SpawnCalls{};
@@ -2266,14 +2266,14 @@ const SpawnCalls = struct {
     }
 };
 
-/// Decode one call site's pseudo-instruction into a survey site (the callee/argument-count/frame rules the
+/// Decode one call site's z instruction into a survey site (the callee/argument-count/frame rules the
 /// top-level scan enforces; null = out of scope). Shared by the top-level scan and the
 /// catch-join admission so both admit exactly the same call sites. The callee-body query
 /// is the upstream read the scan already performs; miss paths append no AIR.
 fn decodeCallSite(
     pt: Zcu.PerThread,
     sema_mut: *Sema,
-    pseudo: Air.Inst.Index,
+    z_inst: Air.Inst.Index,
     decline: *DeclineReason,
 ) Zcu.SemaError!?CallSite {
     const sema: *const Sema = sema_mut;
@@ -2282,10 +2282,10 @@ fn decodeCallSite(
     const ip = &zcu.intern_pool;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    if (tags[@intFromEnum(pseudo)] != .z_call) return null;
-    const child_result_ty: Type = datas[@intFromEnum(pseudo)].ty_pl.ty.toType();
-    const pseudo_payload = datas[@intFromEnum(pseudo)].ty_pl.payload;
-    const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
+    if (tags[@intFromEnum(z_inst)] != .z_call) return null;
+    const child_result_ty: Type = datas[@intFromEnum(z_inst)].ty_pl.ty.toType();
+    const z_inst_payload = datas[@intFromEnum(z_inst)].ty_pl.payload;
+    const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[z_inst_payload + 1]);
     if (tags[@intFromEnum(inner_call_inst)] != .call) return null;
     const call_op = datas[@intFromEnum(inner_call_inst)].pl_op;
     const call_payload = call_op.payload;
@@ -2324,7 +2324,7 @@ fn decodeCallSite(
     };
     // z-dialect: a callee with an inferred error set reports its union unresolved; the body
     // was just ensured above, so the resolved memo must exist (miss = decline, not guess). The
-    // resolved union is not written back: `CallSite.child_result_ty` is the pseudo-instruction's own type,
+    // resolved union is not written back: `CallSite.child_result_ty` is the z instruction's own type,
     // the type identity every AIR use of the call site was built against, and the delivery tiers
     // keep the pre-resolution form (an inferred-error-set callee delivers through its slot).
     if (try resolveIesUnion(pt, child_result_ty) == null) {
@@ -2582,7 +2582,7 @@ fn Walker(comptime SemaPtr: type) type {
                     }
                     return .{ .ok = all_ok, .found = found };
                 },
-                // z_spawn = ZSpawn{allocator, call_pseudo, allocation, ctx_value, init_fn, init_args_len} plus
+                // z_spawn = ZSpawn{allocator, z_call_ref, allocation, ctx_value, init_fn, init_args_len} plus
                 // the init arguments trailing the struct: the five Ref fields are the references this
                 // record declares, so the arm reads exactly those offsets, as literals -- a variable
                 // offset would be a trailing convention, and this struct is fixed. `init_fn` is a
@@ -2639,16 +2639,16 @@ fn Walker(comptime SemaPtr: type) type {
             }
         }
 
-        /// Visit the argument table of the call a `zcall` pseudo-instruction owns. The inner call is cut
+        /// Visit the argument table of the call a `zcall` z instruction owns. The inner call is cut
         /// out of the block flow, so it is not a body member and has no segment of its own: no body scan
-        /// reaches its arguments, and the pseudo-instruction stands in for it without duplicating a ref
+        /// reaches its arguments, and the z instruction stands in for it without duplicating a ref
         /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
-        /// own payload: the pseudo's payload holds an index, not the operands, so a scan that has to
+        /// own payload: the z instruction's payload holds an index, not the operands, so a scan that has to
         /// see the call site's arguments asks for them here (`walkInstruction`).
-        fn visitCallArgs(walker: *Self, pseudo: Air.Inst.Index, ctx: VisitContext) VisitResult {
+        fn visitCallArgs(walker: *Self, z_inst: Air.Inst.Index, ctx: VisitContext) VisitResult {
             const tags = walker.sema.air_instructions.items(.tag);
-            if (tags[@intFromEnum(pseudo)] != .z_call) return .{ .ok = true, .found = false };
-            const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(pseudo)].ty_pl.payload;
+            if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
+            const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(z_inst)].ty_pl.payload;
             const inner_call_inst: Air.Inst.Index = @enumFromInt(walker.sema.air_extra.items[payload + 1]);
             const inner_tag = tags[@intFromEnum(inner_call_inst)];
             switch (inner_tag) {
@@ -2740,7 +2740,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // Atomic stores share the bin shape (Sema's storePtr2 calls addBinOp for every
                 // store tag: lhs = pointer, rhs = value). Missing them made the walker abstain
                 // (ok = false), and the leaf's crossing scan treats that as a decline, so a zfn
-                // holding one atomic store kept its pseudo and only the codegen backstop fired
+                // holding one atomic store kept its z instruction and only the codegen backstop fired
                 // (as in the yield-family case `atomic-store-cross`).
                 .atomic_store_unordered,
                 .atomic_store_monotonic,
@@ -2945,14 +2945,14 @@ fn Walker(comptime SemaPtr: type) type {
                 .dbg_inline_block,
                 .loop,
                 => return .{ .ok = true, .found = false },
-                // ty_pl + z pseudo-instruction:
+                // ty_pl + z z instruction:
                 // zcall = Call{args_len} payload + one trailing word, which is the inner `.call`'s
                 // instruction index (an `Index`, not a `Ref`): Sema cuts that call out of the block
                 // flow, so no body owns it and callee + args stay in its own argument table, walked by
-                // `visitCallArgs` right after this arm returns. The pseudo-instruction owns no
+                // `visitCallArgs` right after this arm returns. The z instruction owns no
                 // operand of its own here.
                 .z_call => return .{ .ok = true, .found = false },
-                // z_spawn = ZSpawn{allocator, call_pseudo, allocation, ctx_value, init_fn, init_args_len} plus
+                // z_spawn = ZSpawn{allocator, z_call_ref, allocation, ctx_value, init_fn, init_args_len} plus
                 // the init arguments trailing that struct: the decode lives in `extra()`, where the
                 // walk lockstep gate pins its five Ref offsets against the declaration, and this arm
                 // only hands the payload over. A field reorder or an argument-count change now fails that gate
@@ -3247,7 +3247,7 @@ fn copyFuncDrains(
 }
 
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
-/// but success, so a failed attempt leaves its pseudo-instructions in place, where the pass names
+/// but success, so a failed attempt leaves its z instructions in place, where the pass names
 /// them and fails the compilation -- a leftover names its tag, a rolled-back body names the
 /// decline; orphaned mutations never leak - the institutional backstop of the
 /// mutate-then-read-only principle).
@@ -3311,7 +3311,7 @@ const AirSnapshot = struct {
 
 /// Success-path check: (1) reference integrity (every operand ref of reachable bodies lands on
 /// constants/args/body definitions - orphan references caught on the spot); (2) zero
-/// pseudo-instruction residue in reachable bodies. Dominance/SSA fine checks belong to the LLVM
+/// z instruction residue in reachable bodies. Dominance/SSA fine checks belong to the LLVM
 /// verifier. A `false` answer tells the caller to roll the body back and reject it: this is a
 /// judgement about the body, not an assertion about the pass, which is why the name says `check`.
 fn checkLowered(sema: *Sema) Zcu.SemaError!bool {
@@ -3464,7 +3464,7 @@ fn checkEmitOrder(
     missed_refs: []const bool,
     depth: u32,
 ) Zcu.SemaError!bool {
-    // Same nesting limit as the pseudo DFS and the emitter's walker: a tighter cap here declines
+    // Same nesting limit as the z instruction DFS and the emitter's walker: a tighter cap here declines
     // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
     // shape check this is meant to be.
     if (depth > max_body_nesting) return false;
@@ -3475,7 +3475,7 @@ fn checkEmitOrder(
         if (inst_idx >= tags.len) return false;
         const tag = tags[inst_idx];
         if (Air.isZResidueTag(tag)) {
-            log.debug("zassert: residual pseudo {s} %{}", .{ @tagName(tag), inst_idx });
+            log.debug("zassert: residual z_inst {s} %{}", .{ @tagName(tag), inst_idx });
             return false;
         }
         if (isStructuralRefTag(tag)) {
@@ -4042,7 +4042,7 @@ test "the survey blames shapes and audits its own tables, with a distinct token 
 
 // ==== Drive chain decode and expansion ====
 
-/// Expand the body's z_resume/z_cancel pseudos one by one, wherever the search reaches them: the
+/// Expand the body's z_resume/z_cancel z instructions one by one, wherever the search reaches them: the
 /// main body, block/loop bodies, both cond arms, every switch case and its else body, and the
 /// cancel drains -- the one body kind no container references (a defer's clone, so only a zfn
 /// body has one). The drive itself is driver-side work, so this runs for both body kinds: the
@@ -4051,8 +4051,8 @@ test "the survey blames shapes and audits its own tables, with a distinct token 
 /// The task operand only has to be a `*@Task()` value: the lowered zfn address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
-/// Each pseudo-instruction is independent: an ill-fitting step skips that one, and a leftover
-/// pseudo-instruction is then named when the body fails -- the residual tag on a plain body, the
+/// Each z instruction is independent: an ill-fitting step skips that one, and a leftover
+/// z instruction is then named when the body fails -- the residual tag on a plain body, the
 /// decline's reason on a zfn body. The backend's residue arm is a backstop neither road reaches.
 fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     const zcu = pt.zcu;
@@ -4067,11 +4067,11 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
         // Live read per round (each round rewrites the AIR; a bound slice would dangle
         // past the first expansion - use_after_growth).
         const target = findUnskipped(sema, .drive, &skipped);
-        const pseudo = target orelse break;
-        const is_cancel = tagOf(sema, pseudo) == .z_cancel;
-        const ok = if (is_cancel) try expandCancelOne(pt, sema, pseudo, decline) else try expandResumeOne(pt, sema, pseudo, decline);
+        const z_inst = target orelse break;
+        const is_cancel = tagOf(sema, z_inst) == .z_cancel;
+        const ok = if (is_cancel) try expandCancelOne(pt, sema, z_inst, decline) else try expandResumeOne(pt, sema, z_inst, decline);
         if (!ok) {
-            try skipped.put(gpa, pseudo, {});
+            try skipped.put(gpa, z_inst, {});
         }
     }
     if (skipped.count() != 0) declineAtDriveSkip(decline, skipped.count());
@@ -4086,17 +4086,17 @@ const DriveInputs = struct {
     result_ty: Type, // The task's UserRet payload (what `.done` carries).
     entry_ty: Type, // Erased lowered zfn entry pointer (task `entry` field, spawn-written)
     ctx_ty: Type, // ctx type (head field 0); void when the root declares no ZTaskContext.
-    pseudo_loc: PseudoLoc, // Driver block nesting: pseudo membership (body/cond arm) +
+    inst_loc: InstLoc, // Driver block nesting: z instruction membership (body/cond arm) +
     // position
 };
 
-/// Decode the drive chain (shared by resume/cancel; pseudo void + Bin{t,arg}). true on
-/// success (out valid); false on shape mismatch (caller skips, leftover pseudos preserve
+/// Decode the drive chain (shared by resume/cancel; z instruction void + Bin{t,arg}). true on
+/// success (out valid); false on shape mismatch (caller skips, leftover z instructions preserve
 /// the baseline). Convention: decode time read-only (appends may reallocate).
 fn decodeDriveInputs(
     pt: Zcu.PerThread,
     sema: *Sema,
-    pseudo: Air.Inst.Index,
+    z_inst: Air.Inst.Index,
     out: *DriveInputs,
     decline: *DeclineReason,
 ) Zcu.SemaError!bool {
@@ -4107,10 +4107,10 @@ fn decodeDriveInputs(
     // slice spans statements here - use_after_growth).
 
     // -- decode time (read-only, no appends) --
-    // pseudo: void; Bin{t, arg} (Sema already coerced arg to ResumeArg).
-    const pseudo_payload = dataOf(sema, pseudo).ty_pl.payload;
-    const task_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload]);
-    const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
+    // z instruction: void; Bin{t, arg} (Sema already coerced arg to ResumeArg).
+    const z_inst_payload = dataOf(sema, z_inst).ty_pl.payload;
+    const task_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload]);
+    const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 1]);
     // The operand's own type carries the whole driver input set (Sema types it
     // `*@Task()`): the task type names the frame offset, the state union (tag + result
     // payload) and the reserved entry field that the spawn expansion filled with the
@@ -4119,8 +4119,8 @@ fn decodeDriveInputs(
     // every zfn of a given signature, hence the entry rather than a type lookup).
     const task_ptr_ty = view.typeOf(task_ref, ip);
     if (task_ptr_ty.zigTypeTag(zcu) != .pointer) {
-        declineAtDriveStep(decline, "drive-task-not-ptr", " pseudo=%{} tag={s}", .{
-            @intFromEnum(pseudo), @tagName(task_ptr_ty.zigTypeTag(zcu)),
+        declineAtDriveStep(decline, "drive-task-not-ptr", " z_inst=%{} tag={s}", .{
+            @intFromEnum(z_inst), @tagName(task_ptr_ty.zigTypeTag(zcu)),
         });
         return false;
     }
@@ -4138,11 +4138,11 @@ fn decodeDriveInputs(
     const state_tag_ty = head.state_tag_ty;
     const result_ty = head.result_ty;
     const entry_ty = head.entry_ty;
-    // Locate pseudo membership (main top level + block/loop nesting; decode-time
+    // Locate z instruction membership (main top level + block/loop nesting; decode-time
     // read-only, positions authoritative).
-    const pseudo_loc = locatePseudoBody(sema, pseudo) orelse {
-        declineAtDriveStep(decline, "drive-pseudo-loc", " pseudo=%{} t={}", .{
-            @intFromEnum(pseudo), @intFromEnum(task_ref),
+    const inst_loc = locateInstBody(sema, z_inst) orelse {
+        declineAtDriveStep(decline, "drive-inst-loc", " z_inst=%{} t={}", .{
+            @intFromEnum(z_inst), @intFromEnum(task_ref),
         });
         return false;
     };
@@ -4154,21 +4154,21 @@ fn decodeDriveInputs(
         .result_ty = result_ty,
         .entry_ty = entry_ty,
         .ctx_ty = task_ty.fieldType(z_task_field_ctx, zcu),
-        .pseudo_loc = pseudo_loc,
+        .inst_loc = inst_loc,
     };
     return true;
 }
 
 /// Build the drive (shared by resume/cancel): state set to .resuming + arg into slot +
 /// frame/result derivation + drive call + yielded/done native if. Return exp (the
-/// caller handles splice + pseudo). All inputs value-copied through DriveInputs (the
+/// caller handles splice + z instruction). All inputs value-copied through DriveInputs (the
 /// entry type rides along; the entry itself is loaded at emission time).
 /// Shape failures (theoretically unreachable, decode already verified) return null.
 ///
 /// The sequence is built in steps, and each step owns the instructions it creates: it appends them
 /// to the list it is handed, so "this instruction belongs to the drive" is a property of the step
 /// rather than of a line someone remembered to add. The list matters to both callers and they would
-/// break differently without a member: `spliceAtLoc` places it after the pseudo-instruction, while
+/// break differently without a member: `spliceAtLoc` places it after the z instruction, while
 /// the cancel road hands the list over as an arm body, where a missing instruction simply does not
 /// execute. `emitTerminalSequence` is the one step whose instructions stay out of the list -- they
 /// live in the arms of the block it is handed -- and it documents that rule itself.
@@ -4179,7 +4179,7 @@ fn emitDriveSequence(
     decline: *DeclineReason,
 ) Zcu.SemaError!?std.ArrayListUnmanaged(Air.Inst.Index) {
     // Read-only, and before a single instruction exists: a decline leaves the AIR untouched, so the
-    // caller can skip the pseudo-instruction and keep the baseline body.
+    // caller can skip the z instruction and keep the baseline body.
     const drive_status_ty = driveStatusTyOrDecline(pt.zcu, drive_inputs.task_ref, decline) orelse return null;
     const gpa = pt.zcu.gpa;
     var writer = LowerWriter{ .sema = sema };
@@ -4513,14 +4513,14 @@ fn emitDriveCall(
     return drive_call_inst;
 }
 
-// ==== Pseudo-instruction location and write-back ====
+// ==== Z instruction location and write-back ====
 
 /// Locate result: which body a member sits in and where. `owner` is the container instruction
 /// that holds the body, null for the main body and for a drain (which no container owns);
 /// `body_kind` says which of that container's bodies it is, `case_idx` which case of a switch
 /// arm, and `drain_owner` the zcall site that owns the drain when it is one -- two drains are
 /// distinct bodies even though no container owns either.
-const PseudoLoc = struct {
+const InstLoc = struct {
     owner: ?Air.Inst.Index,
     body_kind: BodyKind,
     pos: usize,
@@ -4531,42 +4531,42 @@ const PseudoLoc = struct {
 
 /// Whether two located members sit in the same body (a drain is identified by its site, a switch
 /// arm by the case it belongs to).
-fn sameBody(lhs: PseudoLoc, rhs: PseudoLoc) bool {
+fn sameBody(lhs: InstLoc, rhs: InstLoc) bool {
     return lhs.owner == rhs.owner and lhs.body_kind == rhs.body_kind and
         lhs.drain_owner == rhs.drain_owner and lhs.case_idx == rhs.case_idx;
 }
 
-/// Which pseudo-instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
+/// Which z instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
 /// layer), `.spawn` = z_spawn. `z_yield` and `z_call` are found by their own walks, not through this
 /// enum.
-const PseudoKind = enum { drive, spawn };
-fn wantPseudoTag(pseudo_kind: PseudoKind, inst_tag: Air.Inst.Tag) bool {
-    return switch (pseudo_kind) {
+const ExpansionKind = enum { drive, spawn };
+fn wantsExpansionTag(expansion_kind: ExpansionKind, inst_tag: Air.Inst.Tag) bool {
+    return switch (expansion_kind) {
         .drive => inst_tag == .z_resume or inst_tag == .z_cancel,
         .spawn => inst_tag == .z_spawn,
     };
 }
 
-/// Recursively DFS for the first unskipped pseudo (main + block/loop bodies + inlined bodies
-/// (`.dbg_inline_block`, where pseudos carried in by an `inline fn` live) + cond both arms + every
+/// Recursively DFS for the first unskipped z instruction (main + block/loop bodies + inlined bodies
+/// (`.dbg_inline_block`, where z instructions carried in by an `inline fn` live) + cond both arms + every
 /// switch arm, each case and the else body); depth capped at the walker's own nesting limit,
 /// conservatively stopping past the cap. Read-only, no appends, borrowing safe.
 fn findUnskipped(
     sema: *Sema,
-    pseudo_kind: PseudoKind,
+    expansion_kind: ExpansionKind,
     skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 ) ?Air.Inst.Index {
     const main_body = bodyRefOf(sema, airViewOf(sema).getMainBody());
-    if (findUnskippedRec(sema, main_body.get(), pseudo_kind, skipped, 0)) |found| return found;
-    // The cancel drains are bodies too, and no container references them: a pseudo-instruction
+    if (findUnskippedRec(sema, main_body.get(), expansion_kind, skipped, 0)) |found| return found;
+    // The cancel drains are bodies too, and no container references them: a z instruction
     // inside a `defer` (the drain is that defer's clone) would otherwise never be found, and the
-    // emitter would refuse the leftover pseudo of a shape the expansions could have carried.
+    // emitter would refuse the leftover z instruction of a shape the expansions could have carried.
     var bodies = DrainBodies.init(sema);
     defer bodies.deinit();
     while (bodies.next()) |body| {
-        // A pseudo nested in a container inside the drain is reached by the same recursion the
+        // A z instruction nested in a container inside the drain is reached by the same recursion the
         // main-body search uses.
-        if (findUnskippedRec(sema, body.members, pseudo_kind, skipped, 0)) |found| return found;
+        if (findUnskippedRec(sema, body.members, expansion_kind, skipped, 0)) |found| return found;
     }
     return null;
 }
@@ -4574,12 +4574,12 @@ fn findUnskipped(
 fn findUnskippedRec(
     sema: *Sema,
     body: []const Air.Inst.Index,
-    pseudo_kind: PseudoKind,
+    expansion_kind: ExpansionKind,
     skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     depth: usize,
 ) ?Air.Inst.Index {
     // The survey's walk admits nesting up to max_body_nesting, so the search has to reach at
-    // least as deep: a pseudo the search never visits leaves the emitter a body it would have
+    // least as deep: a z instruction the search never visits leaves the emitter a body it would have
     // carried, which reads as "no lowering path claimed this shape". Past the walker's own limit
     // a residue still declines, so the cap stays as a guard rather than disappearing.
     if (depth > max_body_nesting) return null;
@@ -4588,33 +4588,33 @@ fn findUnskippedRec(
     const view = airViewOf(sema);
     for (body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
-        if (wantPseudoTag(pseudo_kind, inst_tag) and !skipped.contains(inst)) return inst;
+        if (wantsExpansionTag(expansion_kind, inst_tag) and !skipped.contains(inst)) return inst;
         if (inst_tag == .cond_br) {
             const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(inst)].pl_op.payload);
             const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-            if (findUnskippedRec(sema, then_body.get(), pseudo_kind, skipped, depth + 1)) |found| return found;
+            if (findUnskippedRec(sema, then_body.get(), expansion_kind, skipped, depth + 1)) |found| return found;
             const else_body = borrowBody(
                 sema,
                 cond_extra.end + cond_extra.data.then_body_len,
                 cond_extra.data.else_body_len,
             );
-            if (findUnskippedRec(sema, else_body.get(), pseudo_kind, skipped, depth + 1)) |found| return found;
+            if (findUnskippedRec(sema, else_body.get(), expansion_kind, skipped, depth + 1)) |found| return found;
         } else if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
             // A switch arm is a body like a cond arm: the emitter lowers every case and the else
-            // body, so the expansions have to reach them too, or their pseudos survive as residue
+            // body, so the expansions have to reach them too, or their z instructions survive as residue
             // and the emitter is handed a body it would have carried.
             var case_iter = view.unwrapSwitch(inst).iterateCases();
             while (case_iter.next()) |switch_case| {
-                if (findUnskippedRec(sema, switch_case.body, pseudo_kind, skipped, depth + 1)) |found| {
+                if (findUnskippedRec(sema, switch_case.body, expansion_kind, skipped, depth + 1)) |found| {
                     return found;
                 }
             }
-            if (findUnskippedRec(sema, case_iter.elseBody(), pseudo_kind, skipped, depth + 1)) |found| {
+            if (findUnskippedRec(sema, case_iter.elseBody(), expansion_kind, skipped, depth + 1)) |found| {
                 return found;
             }
         } else if (singleBodyWindow(sema, inst)) |window| {
             const child_body = borrowBody(sema, window.start, window.len);
-            if (findUnskippedRec(sema, child_body.get(), pseudo_kind, skipped, depth + 1)) |found| {
+            if (findUnskippedRec(sema, child_body.get(), expansion_kind, skipped, depth + 1)) |found| {
                 return found;
             }
         }
@@ -4622,12 +4622,12 @@ fn findUnskippedRec(
     return null;
 }
 
-fn locatePseudoBody(sema: *Sema, target: Air.Inst.Index) ?PseudoLoc {
+fn locateInstBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
     var main_scan = bodyRefOf(sema, airViewOf(sema).getMainBody()).cursor();
     while (main_scan.next()) |inst| {
         if (inst == target) return .{ .owner = null, .body_kind = .main, .pos = main_scan.pos - 1 };
     }
-    if (locatePseudoRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0)) |found| {
+    if (locateInstRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0)) |found| {
         return found;
     }
     // Same reach as `findUnskipped`: a drain member is located through the site that carries it,
@@ -4643,18 +4643,18 @@ fn locatePseudoBody(sema: *Sema, target: Air.Inst.Index) ?PseudoLoc {
                 .drain_owner = body.key.owner,
             };
         }
-        if (locatePseudoRec(sema, body.members, target, 0)) |found| return found;
+        if (locateInstRec(sema, body.members, target, 0)) |found| return found;
     }
     return null;
 }
 
-fn locatePseudoRec(
+fn locateInstRec(
     sema: *Sema,
     body: []const Air.Inst.Index,
     target: Air.Inst.Index,
     depth: usize,
-) ?PseudoLoc {
-    // Reach has to match the search that handed over the target (findUnskippedRec): a pseudo
+) ?InstLoc {
+    // Reach has to match the search that handed over the target (findUnskippedRec): a z instruction
     // admitted there but not locatable here declines a suspend point the emitter would have carried,
     // which looks like a missing shape rather than a depth cap.
     if (depth > max_body_nesting) return null;
@@ -4670,7 +4670,7 @@ fn locatePseudoRec(
             while (then_scan.next()) |member| {
                 if (member == target) return .{ .owner = inst, .body_kind = .then_body, .pos = then_scan.pos - 1 };
             }
-            if (locatePseudoRec(sema, then_body.get(), target, depth + 1)) |found| return found;
+            if (locateInstRec(sema, then_body.get(), target, depth + 1)) |found| return found;
             const else_body = borrowBody(
                 sema,
                 cond_extra.end + cond_extra.data.then_body_len,
@@ -4680,7 +4680,7 @@ fn locatePseudoRec(
             while (else_scan.next()) |member| {
                 if (member == target) return .{ .owner = inst, .body_kind = .else_body, .pos = else_scan.pos - 1 };
             }
-            if (locatePseudoRec(sema, else_body.get(), target, depth + 1)) |found| return found;
+            if (locateInstRec(sema, else_body.get(), target, depth + 1)) |found| return found;
             continue;
         }
         if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
@@ -4696,13 +4696,13 @@ fn locatePseudoRec(
                         .case_idx = switch_case.idx,
                     };
                 }
-                if (locatePseudoRec(sema, switch_case.body, target, depth + 1)) |found| return found;
+                if (locateInstRec(sema, switch_case.body, target, depth + 1)) |found| return found;
             }
             const else_body = case_iter.elseBody();
             for (else_body, 0..) |member, pos| {
                 if (member == target) return .{ .owner = inst, .body_kind = .switch_else, .pos = pos };
             }
-            if (locatePseudoRec(sema, else_body, target, depth + 1)) |found| return found;
+            if (locateInstRec(sema, else_body, target, depth + 1)) |found| return found;
             continue;
         }
         const window = singleBodyWindow(sema, inst) orelse continue;
@@ -4715,7 +4715,7 @@ fn locatePseudoRec(
                 .pos = child_scan.pos - 1,
             };
         }
-        if (locatePseudoRec(sema, child_body.get(), target, depth + 1)) |found| return found;
+        if (locateInstRec(sema, child_body.get(), target, depth + 1)) |found| return found;
     }
     return null;
 }
@@ -4740,7 +4740,7 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
 
 /// Body window of the single body a container instruction owns. This is the one place that
 /// knows the set of single-body containers, their body kind and their extra layouts:
-/// `dbg_inline_block` is the slot pseudos travel in when an `inline fn` is inlined into a caller,
+/// `dbg_inline_block` is the slot z instructions travel in when an `inline fn` is inlined into a caller,
 /// and its extra is `DbgInlineBlock{func, body_len}` rather than `Block{body_len}` - one word
 /// more. A switch is a multi-body container whose arms are read one case at a time
 /// (`switchArmOf`), so it stays out of this helper.
@@ -4808,21 +4808,21 @@ fn drainRangeOf(sema: *const Sema, owner: Air.Inst.Ref) Zcu.ZDrainRange {
 /// Re-fetch the owner body (called after the appends; the offset handle stays valid across
 /// them). The main body has no container: convert its live slice
 /// at the borrow point (no append happens inside this call, so the conversion is exact).
-fn bodyContaining(sema: *const Sema, pseudo_loc: PseudoLoc) BodyRef {
-    switch (pseudo_loc.body_kind) {
+fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
+    switch (inst_loc.body_kind) {
         .main => return bodyRefOf(sema, airViewOf(sema).getMainBody()),
-        .block_body, .loop_body, .inline_body => return ownedBody(sema, pseudo_loc.owner.?),
-        .then_body => return condArmOf(sema, pseudo_loc.owner.?, .then_body),
-        .else_body => return condArmOf(sema, pseudo_loc.owner.?, .else_body),
-        .case_body => return switchArmOf(sema, pseudo_loc.owner.?, pseudo_loc.case_idx) orelse
+        .block_body, .loop_body, .inline_body => return ownedBody(sema, inst_loc.owner.?),
+        .then_body => return condArmOf(sema, inst_loc.owner.?, .then_body),
+        .else_body => return condArmOf(sema, inst_loc.owner.?, .else_body),
+        .case_body => return switchArmOf(sema, inst_loc.owner.?, inst_loc.case_idx) orelse
             gateFail("switch case body missing for a located arm"),
-        .switch_else => return switchArmOf(sema, pseudo_loc.owner.?, null) orelse
+        .switch_else => return switchArmOf(sema, inst_loc.owner.?, null) orelse
             gateFail("switch else body missing for a located arm"),
         .drain_body => {
-            const range = drainRangeOf(sema, pseudo_loc.drain_owner);
+            const range = drainRangeOf(sema, inst_loc.drain_owner);
             return borrowBody(sema, range.off, range.len);
         },
-        .try_body => gateFail("try body is not a located pseudo body"),
+        .try_body => gateFail("try body is not a located z instruction body"),
     }
 }
 
@@ -4925,7 +4925,7 @@ fn writeSwitchBody(
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
 /// rebuild the whole payload, body order then->else unchanged; a switch arm re-serializes the
 /// whole switch payload; a drain re-points its site).
-fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var writer = LowerWriter{ .sema = sema };
     switch (location.body_kind) {
@@ -4949,7 +4949,7 @@ fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.I
         // `singleBodyWindow` does not reach a try body, so the locator never names one; if a
         // later walker widens the search it must also teach this write-back the try payload shape
         // rather than silently rewriting it as a block.
-        .try_body => gateFail("try body is not a located pseudo body"),
+        .try_body => gateFail("try body is not a located z instruction body"),
     }
     const owner = location.owner.?;
     const extra_idx = dataOf(sema, owner).pl_op.payload;
@@ -4991,7 +4991,7 @@ fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.I
 
 /// Splice the owner body (insert items after pos; main body, block/loop/inlined bodies, cond
 /// arms, switch cases and the switch else body, drains -- the bodies `bodyContaining` answers).
-fn spliceAtLoc(sema: *Sema, location: PseudoLoc, items: []const Air.Inst.Index) Zcu.SemaError!void {
+fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var rebuilt_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer rebuilt_body.deinit(gpa);
@@ -5005,7 +5005,7 @@ fn spliceAtLoc(sema: *Sema, location: PseudoLoc, items: []const Air.Inst.Index) 
             inserted = true;
         }
     }
-    // The locator handed over this pseudo-instruction moments ago and nothing rewrites a body in
+    // The locator handed over this z instruction moments ago and nothing rewrites a body in
     // between, so a position that no member matches means that contract broke. Writing the body
     // back without the expansion would drop a drive (the task stays suspended) or a spawn (the
     // child never starts) in silence, which is the one outcome the pass must never produce.
@@ -5013,48 +5013,48 @@ fn spliceAtLoc(sema: *Sema, location: PseudoLoc, items: []const Air.Inst.Index) 
     try writeBodyAt(sema, location, rebuilt_body.items);
 }
 
-/// Clean up pseudo-instruction residue (unused void -> dbg no-op).
-fn replacePseudoWithNoOp(sema: *Sema, pseudo: Air.Inst.Index) void {
+/// Clean up z instruction residue (unused void -> dbg no-op).
+fn replaceZInstWithNoOp(sema: *Sema, z_inst: Air.Inst.Index) void {
     const live_tags = sema.air_instructions.items(.tag);
     const live_datas = sema.air_instructions.items(.data);
-    live_tags[@intFromEnum(pseudo)] = .dbg_empty_stmt;
-    live_datas[@intFromEnum(pseudo)] = .{ .no_op = {} };
+    live_tags[@intFromEnum(z_inst)] = .dbg_empty_stmt;
+    live_datas[@intFromEnum(z_inst)] = .{ .no_op = {} };
 }
 
 // ==== Resume, cancel and spawn expansion ====
 
 /// Expand a single z_resume. true on success; false on shape mismatch (caller skips,
-/// leftover pseudos preserve the baseline).
-fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index, decline: *DeclineReason) Zcu.SemaError!bool {
+/// leftover z instructions preserve the baseline).
+fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, decline: *DeclineReason) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     var drive_inputs: DriveInputs = undefined;
-    if (!try decodeDriveInputs(pt, sema, pseudo, &drive_inputs, decline)) {
-        declineAtDriveStep(decline, "resume-decode", " pseudo=%{}", .{@intFromEnum(pseudo)});
+    if (!try decodeDriveInputs(pt, sema, z_inst, &drive_inputs, decline)) {
+        declineAtDriveStep(decline, "resume-decode", " z_inst=%{}", .{@intFromEnum(z_inst)});
         return false;
     }
     var sequence = (try emitDriveSequence(pt, sema, &drive_inputs, decline)) orelse {
-        declineAtDriveStep(decline, "resume-inner", " pseudo=%{} t=%{}", .{
-            @intFromEnum(pseudo), @intFromEnum(drive_inputs.task_ref),
+        declineAtDriveStep(decline, "resume-inner", " z_inst=%{} t=%{}", .{
+            @intFromEnum(z_inst), @intFromEnum(drive_inputs.task_ref),
         });
         return false;
     };
     defer sequence.deinit(gpa);
-    try spliceAtLoc(sema, drive_inputs.pseudo_loc, sequence.items);
-    replacePseudoWithNoOp(sema, pseudo);
+    try spliceAtLoc(sema, drive_inputs.inst_loc, sequence.items);
+    replaceZInstWithNoOp(sema, z_inst);
     return true;
 }
 
 /// Expand a single z_cancel (canceling set-bit + thin resume wrapper; already-set skips
 /// driving). true on success; false on shape mismatch (caller skips,
-/// leftover pseudos preserve the baseline). Outer native if (is_cancel? skip : set-bit +
+/// leftover z instructions preserve the baseline). Outer native if (is_cancel? skip : set-bit +
 /// drive); drive all inside the else arm, the main splice takes only [cancel_ptr, is_c,
 /// outer] (single home, yield-value discipline). `.canceled` finale translation is left to the
 /// terminal sequence (a body returns only yielded/done to its caller).
-fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index, decline: *DeclineReason) Zcu.SemaError!bool {
+fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, decline: *DeclineReason) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     var drive_inputs: DriveInputs = undefined;
-    if (!try decodeDriveInputs(pt, sema, pseudo, &drive_inputs, decline)) {
-        declineAtDriveStep(decline, "cancel-decode", " pseudo=%{}", .{@intFromEnum(pseudo)});
+    if (!try decodeDriveInputs(pt, sema, z_inst, &drive_inputs, decline)) {
+        declineAtDriveStep(decline, "cancel-decode", " z_inst=%{}", .{@intFromEnum(z_inst)});
         return false;
     }
     // cancel flag bit (Task.canceling: bool).
@@ -5068,7 +5068,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index, decli
     const is_canceling_inst = try writer.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_inst.toRef());
     const store_true_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_true);
     var sequence = (try emitDriveSequence(pt, sema, &drive_inputs, decline)) orelse {
-        declineAtDriveStep(decline, "cancel-inner", " pseudo=%{}", .{@intFromEnum(pseudo)});
+        declineAtDriveStep(decline, "cancel-inner", " z_inst=%{}", .{@intFromEnum(z_inst)});
         return false;
     };
     defer sequence.deinit(gpa);
@@ -5139,8 +5139,8 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index, decli
     var cancel_prefix: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer cancel_prefix.deinit(gpa);
     try cancel_prefix.appendSlice(gpa, &.{ cancel_ptr_inst, is_canceling_inst, outer_block_inst });
-    try spliceAtLoc(sema, drive_inputs.pseudo_loc, cancel_prefix.items);
-    replacePseudoWithNoOp(sema, pseudo);
+    try spliceAtLoc(sema, drive_inputs.inst_loc, cancel_prefix.items);
+    replaceZInstWithNoOp(sema, z_inst);
     return true;
 }
 
@@ -5165,8 +5165,8 @@ const SpawnOutcome = union(enum) {
 };
 
 /// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
-/// branch). Each pseudo-instruction is independent: an ill-fitting step skips that one, and a
-/// leftover pseudo-instruction is then named when the body fails (residual tag or decline reason),
+/// branch). Each z instruction is independent: an ill-fitting step skips that one, and a
+/// leftover z instruction is then named when the body fails (residual tag or decline reason),
 /// never handed to the backend's residue arm. The first skipped site's reason is the one recorded:
 /// `declineFirstCause` keeps the first cause, so a later skip must not overwrite it.
 /// A plain body runs this before its plan exists; a zfn body runs it from the emitter, after
@@ -5184,19 +5184,19 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
         assertLoweredAir(sema);
         // Block-nested locating (recursive DFS; first unskipped z_spawn wins).
         const target = findUnskipped(sema, .spawn, &skipped);
-        const pseudo = target orelse break;
-        switch (try expandSpawnOne(pt, sema, pseudo)) {
+        const z_inst = target orelse break;
+        switch (try expandSpawnOne(pt, sema, z_inst)) {
             .done => {},
             .skip => |skip| {
                 if (first_skip == null) first_skip = skip;
-                try skipped.put(gpa, pseudo, {});
+                try skipped.put(gpa, z_inst, {});
             },
         }
     }
     if (first_skip) |skip| declineFirstCause(decline, .{ .spawn_skip = skip });
 }
 
-/// Name the step that refused a spawn pseudo-instruction. A skipped pseudo-instruction is recorded by
+/// Name the step that refused a spawn z instruction. A skipped z instruction is recorded by
 /// the caller and left in the AIR, where it surfaces as a residual tag, and a residual surfaces as a
 /// backend message next to whatever error the program already had: the reason text is the only
 /// record of which step refused, so every refusal names itself where it happens.
@@ -5233,10 +5233,10 @@ inline fn spawnSkipType(reason: []const u8) ChildFrameLookup {
     return .{ .skip = .{ .step = reason } };
 }
 
-/// One spawn site, decoded from the pseudo-instruction and the three instructions Sema emitted
+/// One spawn site, decoded from the z instruction and the three instructions Sema emitted
 /// around it: the allocator try-unwrap join, the inner `.call`, and the `zcall` that wraps it.
 /// Sema stores the site's shape as a
-/// `ZSpawn{allocator, call_pseudo, allocation, ctx_value, init_fn, init_args_len}` payload followed by the
+/// `ZSpawn{allocator, z_call_ref, allocation, ctx_value, init_fn, init_args_len}` payload followed by the
 /// `init` arguments, and the call's hidden slots are backfilled later.
 ///
 /// Decoding only reads. Every field here is either a value the emit half needs (a type, a
@@ -5245,7 +5245,7 @@ inline fn spawnSkipType(reason: []const u8) ChildFrameLookup {
 /// an append may reallocate the array a borrowed slice points into. A site that does not fit the
 /// expansion decodes to `.skip` before any copy is made, so the refusal path allocates nothing.
 const SpawnSite = struct {
-    /// The pseudo-instruction's own type, `Eu = !*@Task()`: the rewritten value and the `*Task`
+    /// The z instruction's own type, `Eu = !*@Task()`: the rewritten value and the `*Task`
     /// payload pointer are interned from it.
     error_union_ty: Type,
     task_ty: Type,
@@ -5267,7 +5267,7 @@ const SpawnSite = struct {
     ctx_ref: Air.Inst.Ref,
     init_fn_ref: Air.Inst.Ref,
     /// The inner `.call` (first drive, rewritten with its hidden slots) and the `zcall`
-    /// wrapper (turned into an empty statement, the spawn value coming from the pseudo).
+    /// wrapper (turned into an empty statement, the spawn value coming from the z instruction).
     inner_call_inst: Air.Inst.Index,
     z_call_inst: Air.Inst.Index,
     /// Allocation shape: the task head's size padded up to `alloc_align`, the frame that trails it,
@@ -5275,9 +5275,9 @@ const SpawnSite = struct {
     frame_start: u64,
     frame_size: u64,
     alloc_align: u64,
-    /// Where the two chunks the pass builds go: the body that owns the pseudo-instruction, the position
+    /// Where the two chunks the pass builds go: the body that owns the z instruction, the position
     /// after everything the prologue reads, and the position of the first lowered zfn call.
-    spawn_pseudo_loc: PseudoLoc,
+    spawn_inst_loc: InstLoc,
     task_init_pos: usize,
     first_call_pos: usize,
     /// Owned copies of the init arguments and of the user arguments, each paired with the callee's
@@ -5290,24 +5290,24 @@ const SpawnSite = struct {
         self.user_args.deinit(gpa);
     }
 
-    /// Decode one `z_spawn` pseudo-instruction. A `.skip` means the shape does not fit a spawn
+    /// Decode one `z_spawn` z instruction. A `.skip` means the shape does not fit a spawn
     /// expansion; the refusing step names itself in the log and the caller skips the
-    /// pseudo-instruction, leaving it for the residual report.
-    fn decode(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!SpawnAdmission {
+    /// z instruction, leaving it for the residual report.
+    fn decode(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!SpawnAdmission {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
         const view = airViewOf(sema);
-        const pseudo_ty = dataOf(sema, pseudo).ty_pl.ty.toType();
-        if (pseudo_ty.zigTypeTag(zcu) != .error_union) return spawnSkipSite("pseudo-not-error-union");
-        const task_ty = pseudo_ty.errorUnionPayload(zcu).childType(zcu);
-        const pseudo_payload = dataOf(sema, pseudo).ty_pl.payload;
-        const z_call_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
-        const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 2]);
-        const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 3]);
-        const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 4]);
-        const init_args_len: usize = @intCast(sema.air_extra.items[pseudo_payload + 5]);
+        const z_inst_ty = dataOf(sema, z_inst).ty_pl.ty.toType();
+        if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnSkipSite("z-inst-not-error-union");
+        const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
+        const z_inst_payload = dataOf(sema, z_inst).ty_pl.payload;
+        const z_call_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 1]);
+        const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 2]);
+        const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 3]);
+        const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 4]);
+        const init_args_len: usize = @intCast(sema.air_extra.items[z_inst_payload + 5]);
         if (init_fn_ref == .none and init_args_len != 0) return spawnSkipSite("init-args-without-init");
-        const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[pseudo_payload + 6 ..][0..init_args_len]);
+        const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[z_inst_payload + 6 ..][0..init_args_len]);
         // The zcall's `ty_pl`: its result type, then the inner `.call`'s trailing Index.
         const z_call_inst = z_call_ref.toIndexAllowNone() orelse return spawnSkipSite("zcall-ref-not-an-index");
         if (tagOf(sema, z_call_inst) != .z_call) return spawnSkipSite("not-a-zcall");
@@ -5383,22 +5383,22 @@ const SpawnSite = struct {
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
         if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnSkipSite("alloc-type-still-error-union");
-        // Locate (all must hit in the same body with alloc < inner < zcall < pseudo;
+        // Locate (all must hit in the same body with alloc < inner < zcall < z instruction;
         // block-nested owners consistent).
-        const alloc_loc = locatePseudoBody(sema, alloc_inst) orelse return spawnSkipSite("alloc-not-located");
-        const inner_loc = locatePseudoBody(sema, inner_call_inst) orelse return spawnSkipSite("inner-not-located");
-        const z_call_loc = locatePseudoBody(sema, z_call_inst) orelse return spawnSkipSite("zcall-not-located");
-        const pseudo_loc = locatePseudoBody(sema, pseudo) orelse return spawnSkipSite("pseudo-not-located");
+        const alloc_loc = locateInstBody(sema, alloc_inst) orelse return spawnSkipSite("alloc-not-located");
+        const inner_loc = locateInstBody(sema, inner_call_inst) orelse return spawnSkipSite("inner-not-located");
+        const z_call_loc = locateInstBody(sema, z_call_inst) orelse return spawnSkipSite("zcall-not-located");
+        const inst_loc = locateInstBody(sema, z_inst) orelse return spawnSkipSite("z-inst-not-located");
         if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, z_call_loc) or
-            !sameBody(z_call_loc, pseudo_loc))
+            !sameBody(z_call_loc, inst_loc))
         {
             return spawnSkipSite("parts-in-different-bodies");
         }
         const alloc_pos = alloc_loc.pos;
         const first_call_pos = inner_loc.pos;
         const z_call_pos = z_call_loc.pos;
-        const pseudo_pos = pseudo_loc.pos;
-        if (!(alloc_pos < first_call_pos and first_call_pos < z_call_pos and z_call_pos < pseudo_pos)) {
+        const z_inst_pos = inst_loc.pos;
+        if (!(alloc_pos < first_call_pos and first_call_pos < z_call_pos and z_call_pos < z_inst_pos)) {
             return spawnSkipSite("parts-out-of-order");
         }
         // Splice point for the task prologue. The prologue reads the alloc and every user arg, so
@@ -5412,14 +5412,14 @@ const SpawnSite = struct {
         var task_init_pos = alloc_pos;
         for (user_arg_refs) |user_arg| {
             const user_arg_inst = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
-            const user_arg_loc = locatePseudoBody(sema, user_arg_inst) orelse return spawnSkipSite("user-arg-not-located");
-            if (!sameBody(user_arg_loc, pseudo_loc)) continue;
+            const user_arg_loc = locateInstBody(sema, user_arg_inst) orelse return spawnSkipSite("user-arg-not-located");
+            if (!sameBody(user_arg_loc, inst_loc)) continue;
             if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
         }
         if (task_init_pos >= first_call_pos) return spawnSkipSite("init-call-after-callee"); // the prologue must stay ahead of the call
         // -- copies: the only allocations below, so every refusal above left nothing behind --
         var site = SpawnSite{
-            .error_union_ty = pseudo_ty,
+            .error_union_ty = z_inst_ty,
             .task_ty = task_ty,
             .frame_ty = frame_ty,
             .child_result_ty = child_result_ty,
@@ -5434,7 +5434,7 @@ const SpawnSite = struct {
             .frame_start = frame_start,
             .frame_size = frame_size,
             .alloc_align = alloc_align,
-            .spawn_pseudo_loc = pseudo_loc,
+            .spawn_inst_loc = inst_loc,
             .task_init_pos = task_init_pos,
             .first_call_pos = first_call_pos,
         };
@@ -5502,17 +5502,17 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
 
 /// Expand a single z_spawn: build the task head, the frame's parameters and the first drive
 /// from what `SpawnSite.decode` read, then splice both chunks into the body that owns the
-/// pseudo-instruction. `.done` on success; `.skip` carries the refusing step and cause (the
-/// caller skips, and leftover pseudos preserve the baseline). The split is by data boundary:
+/// z instruction. `.done` on success; `.skip` carries the refusing step and cause (the
+/// caller skips, and leftover z instructions preserve the baseline). The split is by data boundary:
 /// decode reads and copies, the emit half appends (so its reads re-fetch by index, and its
 /// writes go by index).
-fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!SpawnOutcome {
+fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!SpawnOutcome {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     // Decode is read-only; everything the emit half still needs was either copied by
     // `SpawnSite.decode` (the three argument lists) or is re-read by index, because every append
     // below may reallocate `air_extra`.
-    var site = switch (try SpawnSite.decode(pt, sema, pseudo)) {
+    var site = switch (try SpawnSite.decode(pt, sema, z_inst)) {
         .site => |site| site,
         .skip => |skip| return .{ .skip = skip },
     };
@@ -5606,7 +5606,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         .ctx_ty = site.task_ty.fieldType(z_task_field_ctx, zcu),
         .checks_canceling = false,
     });
-    // splice + pseudo eliminated in place (unused z_call -> dbg no-op; z_spawn -> wrap payload
+    // splice + z instruction eliminated in place (unused z_call -> dbg no-op; z_spawn -> wrap payload
     // which is the task value). The owning body must be re-fetched: emit-time addExtra may
     // reallocate extra, so decode-time borrowed slices dangle; reading one after the append reads
     // freed memory and writes garbage bodies. The recorded positions are plain integers, immune to
@@ -5623,7 +5623,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     // more, so it would go quiet. Both are checked here so neither road can.
     var inserted_init = false;
     var inserted_branch = false;
-    var owner_scan = bodyContaining(sema, site.spawn_pseudo_loc).cursor();
+    var owner_scan = bodyContaining(sema, site.spawn_inst_loc).cursor();
     while (owner_scan.next()) |inst| {
         const k = owner_scan.pos - 1;
         try new_body.append(gpa, inst);
@@ -5638,15 +5638,15 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     }
     if (!inserted_init) gateFail("spawn prologue position not in its body");
     if (!inserted_branch) gateFail("spawn first-call branch position not in its body");
-    try writeBodyAt(sema, site.spawn_pseudo_loc, new_body.items);
+    try writeBodyAt(sema, site.spawn_inst_loc, new_body.items);
     {
         const live_tags = sema.air_instructions.items(.tag);
         const live_datas = sema.air_instructions.items(.data);
         live_tags[@intFromEnum(site.z_call_inst)] = .dbg_empty_stmt;
         live_datas[@intFromEnum(site.z_call_inst)] = .{ .no_op = {} };
-        live_tags[@intFromEnum(pseudo)] = .wrap_errunion_payload;
+        live_tags[@intFromEnum(z_inst)] = .wrap_errunion_payload;
         const spawn_eu_ty_ref = Air.internedToRef(site.error_union_ty.toIntern());
-        live_datas[@intFromEnum(pseudo)] = .{ .ty_op = .{
+        live_datas[@intFromEnum(z_inst)] = .{ .ty_op = .{
             .ty = spawn_eu_ty_ref,
             .operand = head.task.toRef(),
         } };
@@ -6266,7 +6266,7 @@ const LowerWriter = struct {
 // The one lowering road for a zfn body: build a plan from the survey, then lay the bodies down.
 // Building a plan appends nothing to the AIR, so a decline rolls the body back untouched -- and
 // then fails the compilation, naming the decline: there is no second road to hand the shape to.
-// The backend's `zPseudoResidue` arm is a backstop that a declined body never reaches.
+// The backend's `failZResidue` arm is a backstop that a declined body never reaches.
 
 /// The two halves the flat path puts in a try's place: a flag that says whether the operand
 /// holds an error, and the payload read the value consumers follow. The try instruction itself
@@ -6365,7 +6365,7 @@ const non_register_tags = [_]Air.Inst.Tag{
     .dbg_var_val,
     .dbg_var_ptr,
     .dbg_arg_inline,
-    // Pseudos: expanded by the pass or refused by name; `z_yield` is the one that survives into the
+    // z instructions: expanded by the pass or refused by name; `z_yield` is the one that survives into the
     // body, which is why it is laid down rather than expanded.
     .z_yield,
     .z_call,
@@ -6660,7 +6660,7 @@ const OrderWalk = struct {
 /// Count the reads of `def` that the emitter will lay down: every instruction the walk covers
 /// that names it as an operand. The call result delivery rules ask this rather than counting delivery
 /// shapes, because a consumer that is not a delivery shape (a comparison, an arithmetic step)
-/// reads the pseudo where it stands. Null = the shared walker refused an instruction, which means
+/// reads the z instruction where it stands. Null = the shared walker refused an instruction, which means
 /// the caller must decline rather than mis-count.
 fn countReads(sema: *Sema, def: Air.Inst.Index, decline: *DeclineReason) Zcu.SemaError!?u32 {
     var walker = RefReader{ .sema = sema };
@@ -7092,7 +7092,7 @@ fn localStaysOnStack(
     };
     // A call site copies its operands from `air_extra` into the child frame, so the word search below
     // cannot see them. Handing a local's address to a child is the shape that outlives the segment
-    // by definition, so the copies are checked here instead of relying on the owning pseudo's tag.
+    // by definition, so the copies are checked here instead of relying on the owning z instruction's tag.
     {
         var site_it = call_site_of.valueIterator();
         while (site_it.next()) |site| {
@@ -7179,38 +7179,38 @@ fn localStaysOnStack(
     return true;
 }
 
-/// Whether every read of a pseudo-instruction's result stays in the run that produces it. The
-/// pseudo-instruction is recorded in the segment that ends with it (`seg_of` counts the suspend points
+/// Whether every read of a z instruction's result stays in the run that produces it. The
+/// z instruction is recorded in the segment that ends with it (`seg_of` counts the suspend points
 /// strictly before an instruction), so the reads that share its run sit in the segment right after
 /// it; a read one suspend point further out has crossed a suspension, and only the frame can hold the
 /// value. Same shape as the local-promotion test above, except that the definition is the
-/// pseudo-instruction itself. Both kinds of pseudo-instruction that carry a result use it: a
-/// call site's child writes the result in the run that resumes past the pseudo-instruction, and a
+/// z instruction itself. Both kinds of z instruction that carry a result use it: a
+/// call site's child writes the result in the run that resumes past the z instruction, and a
 /// yield's rejoin arm copies the task payload into its slot in that same run, so in both cases the
 /// reads are the caller's own uses and no later write reaches the slot. A read the loop carries back
 /// is caught by the suspend point test below: the segment comparison alone cannot see it, because the loop
 /// head is written down once and its second iteration runs after the suspend point the first iteration
 /// stopped at.
-fn pseudoReadsStayInRun(
+fn zInstReadsStayInRun(
     sema: *Sema,
     order_walk: *const OrderWalk,
     walker: *RefReader,
     missed_refs: []const bool,
-    pseudo: Air.Inst.Index,
+    z_inst: Air.Inst.Index,
 ) Zcu.SemaError!bool {
-    const run_seg = (order_walk.seg_of.get(pseudo) orelse return false) + 1;
+    const run_seg = (order_walk.seg_of.get(z_inst) orelse return false) + 1;
     const inst_count: u32 = @intCast(sema.air_instructions.len);
     for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
-        if (user == pseudo) continue;
-        const refs = try walkInstruction(walker, user, .{ .find = pseudo });
+        if (user == z_inst) continue;
+        const refs = try walkInstruction(walker, user, .{ .find = z_inst });
         if (!refs.ok) return false;
         if (!refs.found) {
             // See localStaysOnStack: only a flagged instruction can hold a reference the walk does
             // not report, and the users-index gate removed the common path.
             if (user_idx < missed_refs.len and missed_refs[user_idx]) {
-                if (dataHoldsRef(sema, user, pseudo)) |word| {
-                    reportMissedRef(sema, user, pseudo, word);
+                if (dataHoldsRef(sema, user, z_inst)) |word| {
+                    reportMissedRef(sema, user, z_inst, word);
                     return false;
                 }
             }
@@ -7219,11 +7219,11 @@ fn pseudoReadsStayInRun(
         const user_seg = order_walk.seg_of.get(user) orelse return false;
         if (user_seg != run_seg) return false;
         // A read the loop carries back runs after a suspend point even though it is written down in this
-        // same run, and the pseudo's own earlier execution in that body means the slot write has
+        // same run, and the z instruction's own earlier execution in that body means the slot write has
         // already happened in the run that reaches this read.
-        if (useIsLoopCarried(sema, order_walk, user, .{ .value = pseudo })) {
-            log.debug("carried: kind=pseudo user={d} anchor={d}", .{
-                @intFromEnum(user), @intFromEnum(pseudo),
+        if (useIsLoopCarried(sema, order_walk, user, .{ .value = z_inst })) {
+            log.debug("carried: kind=z_inst user={d} anchor={d}", .{
+                @intFromEnum(user), @intFromEnum(z_inst),
             });
             return false;
         }
@@ -7290,7 +7290,7 @@ test "a br names a container through its target or its operand, and nothing else
 /// the reads all have to share one run. Consumers are the uses the walk reports, but a delivery is
 /// not always one of them, so it is found two other ways: a `br` that names the container, and a
 /// call site that hands the child this container's pointer, which records the container as the
-/// pseudo-instruction's target and writes the slot in the run that resumes the body past it. The
+/// z instruction's target and writes the slot in the run that resumes the body past it. The
 /// segment is not anchored on the container itself: that instruction is the header standing before
 /// the body that breaks out of it, so its own segment is the earliest of the group, and demanding
 /// reads there would refuse slots that stay inside a single later run. A read the loop carries back is
@@ -7302,7 +7302,7 @@ fn valueContainerStaysOnStack(
     order_walk: *const OrderWalk,
     walker: *RefReader,
     missed_refs: []const bool,
-    pseudo_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget),
+    call_result_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget),
     container_inst: Air.Inst.Index,
 ) Zcu.SemaError!bool {
     var common_seg: ?u32 = null;
@@ -7337,14 +7337,14 @@ fn valueContainerStaysOnStack(
             common_seg = user_seg;
         }
     }
-    var pseudo_it = pseudo_target.iterator();
-    while (pseudo_it.next()) |entry| {
+    var call_result_target_it = call_result_target.iterator();
+    while (call_result_target_it.next()) |entry| {
         const targets_container = switch (entry.value_ptr.*) {
             .container => |container| container == container_inst,
             else => false,
         };
         if (!targets_container) continue;
-        // The child writes the slot during the run that resumes this body past the pseudo.
+        // The child writes the slot during the run that resumes this body past the z instruction.
         const delivery_seg = (order_walk.seg_of.get(entry.key_ptr.*) orelse return false) + 1;
         if (common_seg) |seg| {
             if (seg != delivery_seg) return false;
@@ -7590,7 +7590,7 @@ comptime {
 /// by the container-family criteria instead.
 ///
 /// No z tag is exempt by authorship. What the audit can actually see of them is decided by where
-/// it runs (end of `emitBody`): the pseudo-instructions that expand -- `z_yield`, `z_call`,
+/// it runs (end of `emitBody`): the z instructions that expand -- `z_yield`, `z_call`,
 /// `z_spawn`, `z_resume`, `z_cancel` -- are already gone, so the residue class is what gets rendered. Of
 /// those, `z_cond_br` holds a value operand and is covered (`check-operand-audit.py` pins the
 /// renderings so a future skip cannot quietly take it back), `z_yield` prints `@void_value` (its
@@ -7907,7 +7907,7 @@ fn checkPlan(run: *const PlanRun) ?[]const u8 {
 /// delivery shape: a `ret` reads the function result location, a `br` into a value container reads
 /// that block's own frame slot, and a store names its destination directly. Every other consumer
 /// shape (and every multi-consumer call site) takes the caller-side slot instead.
-const PseudoTarget = union(enum) {
+const CallResultTarget = union(enum) {
     result,
     container: Air.Inst.Index,
     /// The single consumer is a store of the result, so the store steps aside for the child's
@@ -7941,7 +7941,7 @@ fn storeDeliveryOk(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.In
 fn directDeliveryOk(
     pt: Zcu.PerThread,
     sema: *const Sema,
-    target: PseudoTarget,
+    target: CallResultTarget,
     child_result_ty: Type,
     result_ty: Type,
 ) bool {
@@ -7954,8 +7954,8 @@ fn directDeliveryOk(
 }
 
 /// Find or replace `def` in `user`, call arguments included. The flat path reads a call site's
-/// operands from the call its pseudo-instruction owns, so a value that reaches one has to be
-/// visible here; `visit` alone stops at the pseudo-instruction because it answers for that
+/// operands from the call its z instruction owns, so a value that reaches one has to be
+/// visible here; `visit` alone stops at the z instruction because it answers for that
 /// instruction's own payload (see `visitCallArgs`), so this walk asks twice.
 /// The find-only call sites hand this the read-only walker instance: the walk answers about one
 /// operand field per instruction and never rewrites one.
@@ -7973,17 +7973,17 @@ fn walkInstruction(
 /// A call site copies its operands into the child frame from the plan, and the emitter reads that
 /// copy, so a rewritten operand has to reach it as well. The copy exists because the live argument
 /// slice points into `air_extra`, which the emitter itself appends to: a slice held across those
-/// appends would dangle. Only the site whose own pseudo the walk just rewrote may take
+/// appends would dangle. Only the site whose own z instruction the walk just rewrote may take
 /// `replacement`: every site places its operand reads where that site stands, so another site's
 /// read can sit past a terminator or in another arm, and storing it would leave this setup reading
 /// an operand that does not dominate it.
 fn relinkSiteArgs(
     call_site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
-    pseudo: Air.Inst.Index,
+    z_inst: Air.Inst.Index,
     def: Air.Inst.Index,
     replacement: Air.Inst.Ref,
 ) void {
-    const site = call_site_of.getPtr(pseudo) orelse return;
+    const site = call_site_of.getPtr(z_inst) orelse return;
     for (site.user_args.items) |*arg| {
         const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
         if (arg_inst == def) arg.ref = replacement;
@@ -8033,7 +8033,7 @@ fn collectBodyTagged(
 // ==== Emitter ====
 
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
-/// bodies inline, `cond_br` arms as branches, suspend points cut at each pseudo, and `br`/`ret`
+/// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
 /// slot, rematerialization, a loop back-edge or an error-union container declines; the caller
 /// rolls the body back untouched and fails the compilation with the decline named. `emitBody`
@@ -8067,7 +8067,7 @@ const Emitter = struct {
     /// The body under construction: instructions in the order this emission lays them down. The
     /// walk appends, and nothing reads it until the finished body is handed back.
     body: std.ArrayListUnmanaged(Air.Inst.Index),
-    /// Call-site pseudos whose cancel-drain members this emission spliced. The plan's success path
+    /// Call-site z instructions whose cancel-drain members this emission spliced. The plan's success path
     /// compares them against the drains Sema recorded (see the wiring contract there); a drain that
     /// was recorded but never spliced would silently skip the defers live at its site.
     /// A set rather than a list: the only question asked of it is membership, one lookup per
@@ -8142,19 +8142,19 @@ const Emitter = struct {
     /// result location by default. A result with no runtime bits has no location at all -- the child
     /// writes nothing and every reader names the type's one value -- so the child is handed a typed
     /// null there, exactly as a `void` result is.
-    fn deliveryPtr(self: *Emitter, pseudo: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
-        const site = self.tables.call_site_of.get(pseudo) orelse
+    fn deliveryPtr(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
+        const site = self.tables.call_site_of.get(z_inst) orelse
             gateFail("call delivery pointer without a call-site record");
         if (!site.child_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
-        if (self.layout.call_result_stack.get(pseudo)) |alloc_inst| return alloc_inst.toRef();
-        if (self.tables.call_result_slot.get(pseudo)) |slot| {
+        if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| return alloc_inst.toRef();
+        if (self.tables.call_result_slot.get(z_inst)) |slot| {
             const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_result_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
             try self.body.append(self.gpa, slot_ptr);
             return slot_ptr.toRef();
         }
         if (self.result_ptr == null) return null;
-        const target = self.tables.pseudo_target.get(pseudo) orelse return self.result_ptr.?.ref;
+        const target = self.tables.call_result_target.get(z_inst) orelse return self.result_ptr.?.ref;
         return switch (target) {
             .result => self.result_ptr.?.ref,
             .container => |container_inst| blk: {
@@ -8197,7 +8197,7 @@ const Emitter = struct {
     /// body reads `canceling` (or the argument the driver stored) and returns, and the defers a body
     /// skips on that road are the agreed cost of not checking. The guard below is therefore
     /// emitted on every `zcall` call site, not on every suspension point.
-    fn emitCancelGuard(self: *Emitter, pseudo: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
+    fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
         const task_ty = self.tables.task_ty orelse gateFail("cancel guard without a task type");
         const bool_ty_ref = Air.internedToRef(.bool_type);
         const bool_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
@@ -8206,7 +8206,7 @@ const Emitter = struct {
         const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ty_ref, task_cast.toRef(), z_task_field_canceling);
         const cancel_load = try self.writer.appendLoad(bool_ty_ref, cancel_ptr.toRef());
         try self.body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
-        const drain_body = self.drainBodyFor(pseudo.toRef());
+        const drain_body = self.drainBodyFor(z_inst.toRef());
         const cancel_label = if (drain_body) |body_id|
             self.plan.body_label.items[body_id]
         else
@@ -8216,7 +8216,7 @@ const Emitter = struct {
             // The drain is a body like any other: its label, its members and the branch back to
             // the retirement road all come from the ordinary walk.
             if (!try self.emitBody(body_id, self.done_label)) return false;
-            try self.drains_used.put(self.gpa, pseudo, {});
+            try self.drains_used.put(self.gpa, z_inst, {});
         }
         return true;
     }
@@ -8264,19 +8264,19 @@ const Emitter = struct {
     /// Cut one call site: first entry zeroes the child's pc slot and writes the parameters, the
     /// continuation label is the dynamic resume target, and the call either suspends the task
     /// (yielded) or falls into the done tail. The child writes the shared result location, so
-    /// the pseudo needs no load on this side.
+    /// the z instruction needs no load on this side.
     /// The pc value a resume records: the continuation's ordinal, one past the entry, which is the
     /// index the entry dispatch switches on.
     fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref {
         return Air.internedToRef((try self.pt.intValue(self.base_refs.pc_ty, suspend_ordinal + 1)).toIntern());
     }
 
-    fn emitChildCall(self: *Emitter, pseudo: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
-        const site = self.tables.call_site_of.get(pseudo) orelse {
+    fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
+        const site = self.tables.call_site_of.get(z_inst) orelse {
             declineAtWalkStep(self.decline, "call-site");
             return false;
         };
-        const continuation_label = self.plan.cont_label.get(pseudo) orelse {
+        const continuation_label = self.plan.cont_label.get(z_inst) orelse {
             declineAtWalkStep(self.decline, "call-cont");
             return false;
         };
@@ -8330,7 +8330,7 @@ const Emitter = struct {
         const resume_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
         const resume_typed = try self.writer.appendBitcast(child_mut_site_ref, resume_ptr.toRef());
         const child_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, resume_typed.toRef());
-        const delivery_ptr = try self.deliveryPtr(pseudo);
+        const delivery_ptr = try self.deliveryPtr(z_inst);
         // A result with no runtime bits reaches the child as a null pointer (see `deliveryPtr`), so
         // it stores nothing; the rest of the delivery material only exists when there is a location
         // to fill.
@@ -8387,7 +8387,7 @@ const Emitter = struct {
             result_arg,
         );
         const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
-        const suspend_ordinal = self.plan.suspend_ordinal.get(pseudo) orelse {
+        const suspend_ordinal = self.plan.suspend_ordinal.get(z_inst) orelse {
             declineAtWalkStep(self.decline, "call-rank");
             return false;
         };
@@ -8413,7 +8413,7 @@ const Emitter = struct {
         // Unconditional on purpose: every call site's done road goes through the guard, which is
         // what makes "a body cannot reach its end with the cancel flag set" hold (see the note on
         // emitCancelGuard).
-        if (!try self.emitCancelGuard(pseudo, after_label)) return false;
+        if (!try self.emitCancelGuard(z_inst, after_label)) return false;
         return true;
     }
 
@@ -8686,7 +8686,7 @@ const Emitter = struct {
                     // for a tag the named arms above have never heard of. A container this slice
                     // does not lay down (loop/try and friends) would leave its child body
                     // unattached, so it is refused by name instead of being carried on; the
-                    // alloc-likes and pseudos need their own framing. What remains is a value
+                    // alloc-likes and z instructions need their own framing. What remains is a value
                     // instruction whose source position the operand rewriter already points at
                     // its storage, so carrying it verbatim is the answer, and the backend's own
                     // switch takes the question from there.
@@ -9657,7 +9657,7 @@ const PlanRun = struct {
     survey: Survey,
     plan: FlatPlan,
     /// Collected once and never rebuilt: a spawn expansion changes what a site expands into, not
-    /// which pseudo-instructions the spawn owns, so the table survives `reset`.
+    /// which z instructions the spawn owns, so the table survives `reset`.
     spawn_calls: SpawnCalls,
     order_walk: OrderWalk,
     spill: SpillPlan,
@@ -9927,7 +9927,7 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!bool {
     // A drain body is not reachable from the entry body, so it needs an explicit walk. That walk
     // is what gives its members their suspend segment -- past every suspend point, which is where the
     // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
-    // consumer of a call result. Without it a drain reading the zcall result kept the pseudo
+    // consumer of a call result. Without it a drain reading the zcall result kept the z instruction
     // operand, which nothing defines, and the emitted-body check declined the body. The walk runs over
     // every body the survey tabled from the first drain on, which is the drains plus the containers
     // inside them.
@@ -9963,9 +9963,9 @@ const PlanTables = struct {
     /// Real Task layout of this zfn, for the cancel guard. A body with no call site never reads
     /// it, so a miss only forbids a call-site body.
     task_ty: ?Type = null,
-    /// Pseudos whose result goes through a stack slot the entry zone allocates: their reads stay in
+    /// z instructions whose result goes through a stack slot the entry zone allocates: their reads stay in
     /// the run that produces the result, so the slot need not survive a suspension.
-    pseudo_target: std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget) = .empty,
+    call_result_target: std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget) = .empty,
     /// Stores a call result already filled, so the walk drops them.
     dropped_store: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     /// Frame slot a call result lands in when no single delivery shape can carry it; the
@@ -10000,7 +10000,7 @@ const PlanTables = struct {
         self.call_site_of.deinit(gpa);
         self.value_containers.deinit(gpa);
         self.value_container_slot.deinit(gpa);
-        self.pseudo_target.deinit(gpa);
+        self.call_result_target.deinit(gpa);
         self.dropped_store.deinit(gpa);
         self.call_result_slot.deinit(gpa);
         self.call_result_slot_requests.deinit(gpa);
@@ -10032,7 +10032,7 @@ const PlanTables = struct {
         const zcu = pt.zcu;
         const gpa = sema.gpa;
         // Decode every call site up front: the emitter needs the callee and the argument types, and
-        // the decode itself can decline. The child result type is the pseudo-instruction's own, not
+        // the decode itself can decline. The child result type is the z instruction's own, not
         // the function's -- a `zcall` may deliver a type the caller's result does not carry
         // (`tests/zcall-child-result-type-free.zig`) -- so the delivery material decides where the
         // value lands rather than assuming one location for every call site.
@@ -10079,18 +10079,18 @@ const PlanTables = struct {
         // Stores a call result already filled, so the walk drops them instead of overwriting the
         // delivered value with the register one.
         {
-            var pseudo_it = self.call_site_of.keyIterator();
-            while (pseudo_it.next()) |pseudo| {
-                const pseudo_site = self.call_site_of.get(pseudo.*).?;
+            var call_site_it = self.call_site_of.keyIterator();
+            while (call_site_it.next()) |z_inst| {
+                const z_inst_site = self.call_site_of.get(z_inst.*).?;
                 // A result with no runtime bits needs neither a location nor a slot: the child never
                 // writes one (its own `ret` names a value, not storage) and every reader names the
-                // type's one value, whatever shape it has. The pseudo still drives the child, so it
+                // type's one value, whatever shape it has. The z instruction still drives the child, so it
                 // stays a suspend point; only its value stops being storage.
-                if (!pseudo_site.child_result_ty.hasRuntimeBits(zcu)) {
-                    try self.zero_width_calls.put(gpa, pseudo.*, {});
+                if (!z_inst_site.child_result_ty.hasRuntimeBits(zcu)) {
+                    try self.zero_width_calls.put(gpa, z_inst.*, {});
                     continue;
                 }
-                var target: ?PseudoTarget = null;
+                var target: ?CallResultTarget = null;
                 var uses: u32 = 0;
                 for (survey.bodies.items, 0..) |_, body_id| {
                     const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse continue;
@@ -10106,33 +10106,33 @@ const PlanTables = struct {
                             else => continue,
                         };
                         const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
-                        if (operand_inst != pseudo.*) continue;
+                        if (operand_inst != z_inst.*) continue;
                         uses += 1;
                         target = switch (tag) {
                             .br => .{ .container = dataOf(sema, inst).br.block_inst },
                             .ret, .ret_safe => .result,
                             .store, .store_safe => .{ .store = inst },
-                            else => gateFail("pseudo use past the br/ret/store filter above"),
+                            else => gateFail("z instruction use past the br/ret/store filter above"),
                         };
                     }
                 }
                 // The direct write below serves exactly one consumer, so it stands only when the
                 // delivery shape above is the *only* read: another consumer would keep reading the
-                // pseudo itself, which nothing lays down.
-                const all_reads = try countReads(sema, pseudo.*, decline) orelse {
-                    declineAtWalkStep(decline, "pseudo-reads");
+                // z instruction itself, which nothing lays down.
+                const all_reads = try countReads(sema, z_inst.*, decline) orelse {
+                    declineAtWalkStep(decline, "z-inst-reads");
                     return false;
                 };
                 if (uses == 1 and all_reads == 1) {
                     const resolved = target.?;
                     // A shape the direct write cannot serve drops to the slot below.
-                    if (directDeliveryOk(pt, sema, resolved, pseudo_site.child_result_ty, result_ty)) {
+                    if (directDeliveryOk(pt, sema, resolved, z_inst_site.child_result_ty, result_ty)) {
                         if (resolved == .store) try self.dropped_store.put(gpa, resolved.store, {});
-                        try self.pseudo_target.put(gpa, pseudo.*, resolved);
+                        try self.call_result_target.put(gpa, z_inst.*, resolved);
                         continue;
                     }
                 }
-                try self.call_result_slot_requests.append(gpa, pseudo.*);
+                try self.call_result_slot_requests.append(gpa, z_inst.*);
             }
             for (survey.bodies.items, 0..) |_, body_id| {
                 const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse continue;
@@ -10304,7 +10304,7 @@ const SlotLayout = struct {
                     &run.order_walk,
                     &walker,
                     run.plan.missed_refs,
-                    &tables.pseudo_target,
+                    &tables.call_result_target,
                     inst,
                 )) {
                     const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, container_ty));
@@ -10368,25 +10368,25 @@ const SlotLayout = struct {
         // next call.
         {
             var walker = RefReader{ .sema = sema };
-            for (tables.call_result_slot_requests.items) |pseudo| {
-                if (!try pseudoReadsStayInRun(
+            for (tables.call_result_slot_requests.items) |z_inst| {
+                if (!try zInstReadsStayInRun(
                     sema,
                     &run.order_walk,
                     &walker,
                     run.plan.missed_refs,
-                    pseudo,
+                    z_inst,
                 )) continue;
-                const pseudo_site = tables.call_site_of.get(pseudo).?;
-                const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, pseudo_site.child_result_ty));
+                const z_inst_site = tables.call_site_of.get(z_inst).?;
+                const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, z_inst_site.child_result_ty));
                 try lowered_body.append(gpa, alloc_inst);
-                try layout.call_result_stack.put(gpa, pseudo, alloc_inst);
+                try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
             }
         }
-        for (tables.call_result_slot_requests.items) |pseudo| {
-            if (layout.call_result_stack.contains(pseudo)) continue;
-            const pseudo_site = tables.call_site_of.get(pseudo).?;
-            const slot = try frame.appendBodySlot(gpa, pseudo_site.child_result_ty.toIntern());
-            try tables.call_result_slot.put(gpa, pseudo, slot);
+        for (tables.call_result_slot_requests.items) |z_inst| {
+            if (layout.call_result_stack.contains(z_inst)) continue;
+            const z_inst_site = tables.call_site_of.get(z_inst).?;
+            const slot = try frame.appendBodySlot(gpa, z_inst_site.child_result_ty.toIntern());
+            try tables.call_result_slot.put(gpa, z_inst, slot);
         }
         // A yield's resume value takes the same ladder the call results and the container slots
         // take. The driver writes the argument into the task's payload before dispatching, so a read
@@ -10397,7 +10397,7 @@ const SlotLayout = struct {
             var walker = RefReader{ .sema = sema };
             for (tables.yield_slot_requests.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-                if (try pseudoReadsStayInRun(
+                if (try zInstReadsStayInRun(
                     sema,
                     &run.order_walk,
                     &walker,
@@ -10518,16 +10518,16 @@ fn reportTierCensus(
     {
         var stack_bytes: u64 = 0;
         var frame_bytes: u64 = 0;
-        for (tables.call_result_slot_requests.items) |pseudo| {
-            const slot_bytes = try tables.call_site_of.get(pseudo).?.child_result_ty.abiSizeSema(pt);
-            if (layout.call_result_stack.contains(pseudo)) {
+        for (tables.call_result_slot_requests.items) |z_inst| {
+            const slot_bytes = try tables.call_site_of.get(z_inst).?.child_result_ty.abiSizeSema(pt);
+            if (layout.call_result_stack.contains(z_inst)) {
                 stack_bytes += slot_bytes;
             } else {
                 frame_bytes += slot_bytes;
             }
         }
         log.debug("call result delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-            tables.pseudo_target.count(), layout.call_result_stack.count(), tables.call_result_slot.count(), stack_bytes, frame_bytes,
+            tables.call_result_target.count(), layout.call_result_stack.count(), tables.call_result_slot.count(), stack_bytes, frame_bytes,
         });
     }
     // Value-container census (diagnostic): which tier each container slot took, and what each
@@ -10574,10 +10574,10 @@ fn reportTierCensus(
     // working, not a defect.
     {
         const local_candidates = tables.local_insts.items.len;
-        // A call result is a candidate whether it went out directly (`pseudo_target`) or asked
+        // A call result is a candidate whether it went out directly (`call_result_target`) or asked
         // for a slot (`call_result_slot_requests`, later split into the stack and frame tiers). Counting
         // only one of the two maps loses whichever half the body happens to use.
-        const candidates = tables.pseudo_target.count() + tables.call_result_slot_requests.items.len +
+        const candidates = tables.call_result_target.count() + tables.call_result_slot_requests.items.len +
             tables.value_containers.items.len +
             local_candidates +
             tables.yield_slot_requests.items.len +
@@ -10955,19 +10955,19 @@ const BodyPrologue = struct {
     /// A call result lands in the caller-side slot the frame reserved for it, or in the alloca
     /// that serves the single consumer in this run.
     fn placeCallResultReads(self: *BodyPrologue) Zcu.SemaError!bool {
-        for (self.tables.call_result_slot_requests.items) |pseudo| {
-            const pseudo_site = self.tables.call_site_of.get(pseudo).?;
-            const call_result_ty = pseudo_site.child_result_ty;
-            const slot_ptr = if (self.layout.call_result_stack.get(pseudo)) |alloc_inst| alloc_inst else blk: {
+        for (self.tables.call_result_slot_requests.items) |z_inst| {
+            const z_inst_site = self.tables.call_site_of.get(z_inst).?;
+            const call_result_ty = z_inst_site.child_result_ty;
+            const slot_ptr = if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| alloc_inst else blk: {
                 const field_ptr = try self.writer.appendFieldPtr(
                     Air.internedToRef((try naturalPtrType(self.pt, call_result_ty)).toIntern()),
                     self.frame_ptr_inst.toRef(),
-                    self.tables.call_result_slot.get(pseudo).?,
+                    self.tables.call_result_slot.get(z_inst).?,
                 );
                 try self.lowered_body.append(self.gpa, field_ptr);
                 break :blk field_ptr;
             };
-            if (!try self.placeReads(pseudo, call_result_ty, slot_ptr)) {
+            if (!try self.placeReads(z_inst, call_result_ty, slot_ptr)) {
                 declineAtWalkStep(self.decline, "call-result-reads");
                 return false;
             }
@@ -11157,10 +11157,10 @@ fn assertParamSlotSequence(
     }
 }
 
-/// Rewrite every `@task()` pseudo in the body into the bitcast that names the hidden task parameter.
-/// The pseudo has no instruction of its own; the walk lays this one down as an ordinary value, so
+/// Rewrite every `@task()` z instruction in the body into the bitcast that names the hidden task parameter.
+/// The z instruction has no instruction of its own; the walk lays this one down as an ordinary value, so
 /// the cross-suspend analysis sees a value rather than a construct it would have to special-case.
-fn lowerTaskPseudo(
+fn lowerZTaskInst(
     sema: *Sema,
     survey: *const Survey,
     task_arg: Air.Inst.Index,
@@ -11223,9 +11223,9 @@ fn emitPlan(
     log.debug("plan func={} air_len={}", .{ func_index, entry_air_len });
 
     // ---- Plan layer (read-only) ----
-    // A spawn site is still a pseudo-instruction here (a zfn body expands its sites after this
+    // A spawn site is still a z instruction here (a zfn body expands its sites after this
     // layout), and the `zcall` it owns is an argument table, not a suspend point: the table tells every
-    // walk below which pseudo-instructions to skip, so the layout matches the body the emitter
+    // walk below which z instructions to skip, so the layout matches the body the emitter
     // lays down once the sites are expanded.
     var run: PlanRun = undefined;
     try PlanRun.init(&run, pt, sema, func_index, decline);
@@ -11274,10 +11274,10 @@ fn emitPlan(
     // first growth below, so a drift fails before anything is appended or published.
     try assertParamSlotSequence(pt, sema, func_index, params.user_param_insts.items);
     // `@task()` reads the body's own task pointer, which the zfn ABI already passes as a hidden
-    // parameter: rewrite the pseudo into the bitcast that names it, the same rewrite the leaf makes,
+    // parameter: rewrite the z instruction into the bitcast that names it, the same rewrite the leaf makes,
     // so the walk lays it down as an ordinary value and the cross-suspend analysis sees a value
-    // rather than a pseudo.
-    try lowerTaskPseudo(sema, &run.survey, params.task, gpa);
+    // rather than a z instruction.
+    try lowerZTaskInst(sema, &run.survey, params.task, gpa);
     // The tables are built before the frame (it sizes what they ask for) and keep filling while the
     // frame fills the slot maps; the prologue then rewrites the call arguments in place.
     var tables = (try buildPlanTables(&run, result_ty)) orelse return false;

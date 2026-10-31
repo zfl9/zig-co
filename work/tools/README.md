@@ -27,7 +27,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 |---|---|---|
 | `annot` | `check-reject-annotations.sh` | every `// error:` and `// note:` annotation of a `tests-reject/` case matches a distinct line of its own kind that the case actually gets |
 | `dup` | `check-duplicate-diagnostics.sh` | no reject log prints the same error line twice (one mistake, one diagnostic) |
-| `pseudo` | `check-pseudo-residue.sh` | the pass never hands a residual pseudo-instruction to the backend |
+| `z-residue` | `check-z-residue.sh` | the pass never hands a residual z instruction to the backend |
 | `guard` | `check-guard-coverage.sh` | every decline guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason |
 | `zon` | `check-zon-z-keywords.sh` | the ZON reader refuses `zcall`/`zfn` with a message, never a panic (positive control included) |
 | `layout` | `check-repo-layout.py` | the root is upstream's tree plus the fork's entries: every `*-upstream` copy equals the baseline byte for byte and mode for mode, no `*-upstream` names anything upstream lacks, `.gitignore` still starts with upstream's lines, and nothing is tracked under the retired `work/zig-src/` |
@@ -48,7 +48,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `source-doc-refs` | `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silent on upstream files that cite upstream's own docs |
 | `delivery-ladder` | `check-delivery-ladder.py` | the delivery tiers stay reachable (call results, container slots, yield values) |
 | `dispatch-shape` | `check-dispatch-shape.py` | a lowered zfn resumes through a switch over dense indexes, not through a computed address |
-| `carrier-reach` | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) |
+| `carrier-reach` | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, z instruction slots, allocs) |
 | `operand-audit` | `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs, reports no disagreement, and renders the z tags that carry a value operand |
 | `air-data` | `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it |
 | `walk` | `check-walk-lockstep.py` | the operand walk in `z_lowering.zig` visits what upstream liveness calls visible, and abstains by name where it does not |

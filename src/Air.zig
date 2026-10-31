@@ -919,28 +919,28 @@ pub const Inst = struct {
         /// Operand is unused and set to Ref.none
         work_group_id,
 
-        // -- z coroutine primitive pseudo-instructions (z-dialect; Sema emits, the z lowering pass expands
+        // -- z coroutine primitive z instructions (z-dialect; Sema emits, the z lowering pass expands
         // and rewrites, must never reach codegen) --
-        /// `@yield()`: suspend pseudo-instruction. Uses the `ty_op` field (operand = void_value).
+        /// `@yield()`: suspend z instruction. Uses the `ty_op` field (operand = void_value).
         /// Result type = ResumeArg (the @yield expression value).
         z_yield,
-        /// `zcall callee(args)`: in-frame inline call pseudo-instruction. Uses the `ty_pl` field with
+        /// `zcall callee(args)`: in-frame inline call z instruction. Uses the `ty_pl` field with
         /// the `Call` payload (args_len = user args + 3 hidden) plus one trailing word: the inner
         /// `.call`'s instruction index (an `Index`, not a `Ref`). Sema cuts that call out of the
         /// block flow, so no body owns it and callee + args stay in its own argument table: the
-        /// pseudo-instruction names it structurally and owns no operand. Result type = UserRet (ty
+        /// z instruction names it structurally and owns no operand. Result type = UserRet (ty
         /// field stored explicitly; the pass builds result slots from ty).
         z_call,
-        /// `@spawn(alloc, f, args)`: task creation pseudo-instruction. Uses the `ty_pl` field with the
+        /// `@spawn(alloc, f, args)`: task creation z instruction. Uses the `ty_pl` field with the
         /// `ZSpawn` payload. Result type = `!*@Task()`. size backfilled by the pass.
         z_spawn,
-        /// `@resume(task, arg)`: resume pseudo-instruction. Uses the `ty_pl` field, payload is `Bin`
+        /// `@resume(task, arg)`: resume z instruction. Uses the `ty_pl` field, payload is `Bin`
         /// (lhs = task, rhs = arg). Result type = void.
         z_resume,
-        /// `@cancel(task, arg)`: cancel pseudo-instruction (canceling=true + resume). Uses the `ty_pl`
+        /// `@cancel(task, arg)`: cancel z instruction (canceling=true + resume). Uses the `ty_pl`
         /// field, payload is `Bin` (lhs = task, rhs = arg). Result type = void.
         z_cancel,
-        /// `@task()`: current task pointer pseudo-instruction. Uses the `ty_op` field (operand =
+        /// `@task()`: current task pointer z instruction. Uses the `ty_op` field (operand =
         /// void_value). Result type = *@Task() (the pass maps it to the zfn task param).
         z_task,
         /// `z_label(id)`: basic block label (built by z lowering, never emitted by
@@ -1313,7 +1313,7 @@ pub const Call = struct {
     args_len: u32,
 };
 
-/// z-dialect `@spawn` pseudo-instruction payload (stored in extra, passed via `ty_pl.payload`):
+/// z-dialect `@spawn` z instruction payload (stored in extra, passed via `ty_pl.payload`):
 /// the values Sema derived for the site, followed by the trailing `init` arguments. At expansion
 /// the pass turns it into allocator adjudication + head init + the child's first call, and
 /// backfills that call's hidden slots. Result type = `!*@Task()`.
@@ -1328,9 +1328,9 @@ pub const Call = struct {
 pub const ZSpawn = struct {
     /// The allocator value the allocation comes from (the spawn site's allocator argument).
     allocator: Inst.Ref,
-    /// The `zcall` pseudo-instruction around the child's first `.call`. Not that `.call` itself:
-    /// the pseudo is what the pass turns into a no-op and what carries the hidden argument slots.
-    call_pseudo: Inst.Ref,
+    /// The `zcall` z instruction around the child's first `.call`. Not that `.call` itself:
+    /// the zcall is what the pass turns into a no-op and what carries the hidden argument slots.
+    z_call_ref: Inst.Ref,
     /// The allocation: the `[]u8` the allocator try produced (payload of its error union). The head
     /// is carved out of its first bytes and the frame fills the rest.
     allocation: Inst.Ref,
@@ -1905,7 +1905,7 @@ pub const NullTerminatedString = enum(u32) {
     }
 };
 
-/// z-dialect: whether the tag is a pseudo-instruction the lowering has to expand. A body that keeps one
+/// z-dialect: whether the tag is a z instruction the lowering has to expand. A body that keeps one
 /// never lowers truthfully -- the pass's reporter counts these, its success-path assert rejects them,
 /// and codegen reports the leftover instead of emitting a call to a zfn ABI it cannot see. The
 /// planted `z_label`/`z_br`/`z_cond_br` are not residue: those are what the pass leaves *for* codegen.
@@ -1934,7 +1934,7 @@ pub fn isZPlantedTag(tag: Inst.Tag) bool {
     };
 }
 
-/// z-dialect: whether the body still carries a z tag -- a residue pseudo-instruction or a planted
+/// z-dialect: whether the body still carries a z tag -- a residue z instruction or a planted
 /// label/branch. `Air.Liveness` treats every one as `unreachable`, so codegen asks this before
 /// deciding whether to analyze a body.
 pub fn hasZTag(air: Air) bool {
@@ -2018,9 +2018,9 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .intcast_safe,
         .int_from_float_safe,
         .int_from_float_optimized_safe,
-        // z-dialect: effectful pseudo-instructions always lower (calls/allocs/state changes; the pass
+        // z-dialect: effectful z instructions always lower (calls/allocs/state changes; the pass
         // expands before Legalize). A suspension is a side effect too, so an unused `@yield` must not
-        // be skipped here; if a leftover pseudo-instruction ever leaks past the pass, reaching codegen
+        // be skipped here; if a leftover z instruction ever leaks past the pass, reaching codegen
         // trips the loud residue backstop instead of being silently dropped.
         .z_yield,
         .z_call,
@@ -2172,7 +2172,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .work_item_id,
         .work_group_size,
         .work_group_id,
-        // z-dialect: pure-value pseudo-instructions (skipping lowering when unused is fine).
+        // z-dialect: pure-value z instructions (skipping lowering when unused is fine).
         .z_task,
         => false,
 

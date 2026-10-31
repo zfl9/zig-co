@@ -1,4 +1,4 @@
-// zres unified (the pseudo-instruction goes through locals spill): a non-void zcall(0) result used
+// zres unified (the z instruction goes through locals spill): a non-void zcall(0) result used
 // across 2 segments.
 // inner returns u32=7; after the mid-segment zcall leafB the tail uses r+1000+g.
 // Numeric: inner R=7; leafB tail g=1111; 7+1000+1111=2118.
@@ -22,7 +22,7 @@ zfn leafB(v: u32) void {
     g = g + 1000;
 }
 zfn comp() u32 {
-    const r = zcall inner(); // seg0 pseudo-instruction, r=7; crosses one zcall into the tail segment
+    const r = zcall inner(); // seg0 z instruction, r=7; crosses one zcall into the tail segment
     zcall leafB(100); // g: 111 -> 1111
     return r + 1000 + g; // 7+1000+1111=2118
 }

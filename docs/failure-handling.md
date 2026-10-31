@@ -1,7 +1,7 @@
 # 失败处理：拒绝通道、诊断与返回约定
 
 > 下面的规则对本 pass 的新代码有约束力。计数口径见 §1 表格后的 grep 命令。
-> 伴生档：`archive/2026-09-10-marker-lifecycle.md`（plant 流水线时代的伪指令状态机与排障；那里
+> 伴生档：`archive/2026-09-10-marker-lifecycle.md`（plant 流水线时代的 z 指令状态机与排障；那里
 > 保留当时的命名，读的时候注意）。
 
 ## 拒绝通道：什么情况用哪个机制
@@ -10,7 +10,7 @@
 |---|---|---|---|
 | `return false` | 171 | 常规的形状不匹配：这个输入不收。不改任何东西（可回滚），调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
 | `declineFirstCause(reason)` | 13 † | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `declineAt*` 助手写（见下节），这里剩下的是漏斗级结论（`survey_reason`／`survey_audit`／`spawn_skip`／`operand_walk`／`self_check`）。 | append 之后的拒绝路径 |
-| `assertAlways(ok, why)` | 18 | 本 pass 自己要守的内部法规，常开断言（调查里的伪指令位置、体句柄）。失败 = 编译器 bug，与输入形状无关。 | 就地，紧挨着那条法规 |
+| `assertAlways(ok, why)` | 18 | 本 pass 自己要守的内部法规，常开断言（调查里的 z 指令位置、体句柄）。失败 = 编译器 bug，与输入形状无关。 | 就地，紧挨着那条法规 |
 | `assert*` | 8 | 对本 pass 自己的产出做事后自检（快照 ＋ 回滚套件：3 个函数，`assertLowered` ×1 / `assertChildren` ×3 / `assertEmitOrder` ×4 个调用点）。失败 = 编译器 bug，与输入形状无关。 | 改写之后、Liveness 之前 |
 | `gateFail(why)` | 18 | 改写之后的 fail-fast，用于**门已经保证不可能**的情况。也用在必须有值的表达式位置（`orelse`、`catch`、`else =>`）。每个失败点都点名被违反的法规。绝不用于拒绝输入。经 `ice` panic。 | 门之后的装配 |
 | `ice(fmt, args)` | 14 | 内部不变量被破坏：编译器对自己程序的陈述互相矛盾，用户写什么都造成不了它。带着被违反的事实 panic。 | 任意位置 |
@@ -76,7 +76,7 @@ survey 降级，其余六个（五个 `fits_*` 的表容量 ＋ 平铺 `z_yield`
 | 助手 | decline 的形状 | 用途 |
 |---|---|---|
 | `declineAtWalkStep` | `body_walk{step}` | body/plan/prologue 的普通步骤 |
-| `declineAtWalkStepWithFields` | 同上（日志带本步骤的字段） | 需要 pseudo/body/instruction 细节的步骤 |
+| `declineAtWalkStepWithFields` | 同上（日志带本步骤的字段） | 需要 z instruction / body / instruction 细节的步骤 |
 | `declineAtWalkStepWithTag` | `body_walk{step, tag}` | 步骤能点名指令时，报文用 tag |
 | `declineAtDriveStep` | `drive_step` | `@resume`/`@cancel` 家族（步骤只进日志） |
 | `declineAtDriveSkip` | `drive_step = "drive-skip"` | 驱动循环末尾的跳过汇总 |
@@ -145,8 +145,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   这一行只由 decline 助手写（上一节的封闭集合，门 `decline-helpers` 守着），所以"日志里有步骤"与"报文拿得到
   原因"是同一件事；`step=` 的名字本身只进日志，用户报文按族措辞。
 - `plan func=...` 与 `emit func=...` —— 每个 zfn 体各一行，在过滤日志里把一个函数的降级过程括起来。
-- `func {} is_zfn=... pseudos yield=... call=... spawn=... resume=... cancel=... task=...` ——
-  每函数伪指令普查；残留伪指令逃到后端时，这是第一刀。
+- `func {} is_zfn=... z_insts yield=... call=... spawn=... resume=... cancel=... task=...` ——
+  每函数 z 指令普查；残留 z 指令逃到后端时，这是第一刀。
 - `survey: func=... bodies=... yield_sites=... in_loopbody=... complete=... reason=... audit=...` —— 每函数的调查
   结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。
 - `frame bytes: pc= params= body_slots= spills= child= total= ...` —— 帧字节普查
@@ -177,11 +177,11 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   检查的那个形状（小的 AIR index 是源指令，计划期一体长之外的是合成材料）。
 - `operand audit: ...` —— 按需的第二意见审计（`ZIG_CO_AUDIT_AIR_OPERANDS`，门
   `work/tools/gates/check-operand-audit.py`）：渲染进度、无分歧完成、提前停止。
-- `zassert: ...` —— 自检失败（悬垂操作数、残留伪指令、发射顺序）。只有不变量真的破了才打。
+- `zassert: ...` —— 自检失败（悬垂操作数、残留 z 指令、发射顺序）。只有不变量真的破了才打。
 - `zassert zfn rollback func=...` —— 回滚通知：zfn 的体收了输入但事后验证失败，于是快照被还原
   （体回到落笔前的形态）。每个 zfn 体一行：pass 把展开和降级当两相跑，不是两条路由，所以没有
   路由之分可以命名。
-- 条件行：`pseudo residue: ...`、`spawn skip: <reason>`、`resume decode-fail`、
+- 条件行：`z_inst residue: ...`、`spawn skip: <reason>`、`resume decode-fail`、
   `resume inner-fail`。残留那行在它那条**本来就失败**的分支上也保持 `log.debug`
   （`... (already failing)`）：那条分支之所以跑，是因为用户的错误已经记下，常开通道会在旁边添一条
   编译器形状的行。

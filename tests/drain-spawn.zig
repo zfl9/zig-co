@@ -5,10 +5,10 @@ pub const ZTaskContext = struct {
 };
 // `@spawn` (and the `@resume` it needs to finish) inside a defer body. The defer is cloned into
 // the cancel drain of the zcall below, so the drain holds its own copy of the spawn, of the
-// inner `zcall` Sema cuts out of the block flow, and of the resume. The pseudo-instruction
+// inner `zcall` Sema cuts out of the block flow, and of the resume. The z instruction
 // search now reaches drains, so that copy expands too; the drain is spliced through the site's
 // recorded range (`zcu.z_drain_ranges`), which is what a rewrite has to re-point -- a drain has no
-// container payload. A drain the search misses keeps its pseudo-instruction, which the pass reports
+// container payload. A drain the search misses keeps its z instruction, which the pass reports
 // at the declaration; `--debug-log z_lowering` names the step (`decline step=body-walk-tag tag=z_spawn`).
 //
 // The drain runs on the cancel arm, so main cancels the worker and the drain spawns and drives

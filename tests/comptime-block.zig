@@ -1,5 +1,5 @@
 // Boundary survey bnd-comptime-block: comptime block evaluation coexisting with zcall
-// (the pseudo-instruction must stay outside comptime).
+// (the z instruction must stay outside comptime).
 // Conclusion (2026-09-05 run): PASS (no runtime residue from the comptime block; hand-computed
 // value confirmed).
 const std = @import("std");

@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 };
 
 // A `@yield` that Sema prunes. AstGen judges the declaration on its source form, so this is a legal
-// zfn whose AIR carries no pseudo-instruction at all; the pass used to fall through every route
+// zfn whose AIR carries no z instruction at all; the pass used to fall through every route
 // here (no frame type, no error) and the failure surfaced later from whatever spawned the function,
 // as a generic spawn decline at the declaration. The body now takes the suspension-free leaf road:
 // nothing suspends, so the first drive runs it to its end.

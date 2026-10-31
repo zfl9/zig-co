@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Deeply nested 5-level zcall with @yield at each level (verifies deep call-stack propagation and
 // the PerThread frame chain)
 zfn leaf(x: u32) u32 {
-    // Pseudo-instruction required of a zfn body (this helper is the chain's leaf).
+    // Z instruction required of a zfn body (this helper is the chain's leaf).
     _ = @yield();
     return x + 1;
 }

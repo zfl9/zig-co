@@ -1,6 +1,6 @@
 // Boundary survey bnd-discard: a non-void zcall result is discarded (_ =); the suspend semantics
 // must survive.
-// Conclusion (2026-09-05 run): PASS -- a pseudo-instruction with no use still emits drive (the side effect
+// Conclusion (2026-09-05 run): PASS -- a z instruction with no use still emits drive (the side effect
 // g==21 happens),
 // done payload == 21 (hand-computed value confirmed by the run). At keep-body split time a use-free
 // point must still be split (for the suspend alone).

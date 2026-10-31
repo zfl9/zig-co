@@ -1,5 +1,5 @@
 // the middle level now takes its z element from zcall
-// instead of a pseudo-free body, so the shape still has a suspend-free middle level over a
+// instead of a z-instruction-free body, so the shape still has a suspend-free middle level over a
 // leaf that yields twice.
 const std = @import("std");
 pub const ZTaskContext = struct {

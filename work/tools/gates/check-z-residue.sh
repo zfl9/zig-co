@@ -1,8 +1,8 @@
 #!/bin/bash
-# check-pseudo-residue.sh -- verify the z lowering pass never hands a residual pseudo-instruction to the backend.
+# check-z-residue.sh -- verify the z lowering pass never hands a residual z instruction to the backend.
 #
-# `zPseudoResidue` (src/codegen/llvm.zig) prints "... was not lowered by the z lowering pass" when a
-# `z_*` pseudo-instruction survives lowering and reaches codegen. That arm exists only to stop a
+# `failZResidue` (src/codegen/llvm.zig) prints "... was not lowered by the z lowering pass" when a
+# `z_*` z instruction survives lowering and reaches codegen. That arm exists only to stop a
 # miscompile, so the message appearing in a case log means a body whose AIR was still
 # incomplete reached the backend: the pass must have reported the residue at the function
 # source instead (a fresh error on a clean compilation, a transitive failure when an earlier
@@ -20,7 +20,7 @@
 # because a reworded diagnostic would otherwise leave this check green forever.
 #
 # Usage: ./work/gates.sh invokes this against the reject transcript. Manual use:
-#   ./work/tools/gates/check-pseudo-residue.sh [log-dir]
+#   ./work/tools/gates/check-z-residue.sh [log-dir]
 #   log-dir defaults to work/log/run-reject (the symlink the matrix keeps pointing at its
 #   newest run).
 set -uo pipefail
@@ -36,14 +36,14 @@ fi
 pattern='was not lowered by the z lowering pass'
 backstop_src="$PROJ_ROOT/src/codegen/llvm.zig"
 if ! grep -qF -- "$pattern" "$backstop_src" 2>/dev/null; then
-    echo "pseudo residue check: FAIL -- the backstop message is gone from ${backstop_src#"$PROJ_ROOT"/}" >&2
+    echo "z residue check: FAIL -- the backstop message is gone from ${backstop_src#"$PROJ_ROOT"/}" >&2
     echo "  the gate greps logs for it and would pass silently; update the pattern here and in llvm.zig" >&2
     exit 1
 fi
 hits="$(grep -rl -- "$pattern" "$LOG_DIR"/*.log 2>/dev/null)"
 if [ -n "$hits" ]; then
-    echo "backend pseudo-instruction backstop fired (a residue-bearing body reached codegen):"
+    echo "backend z instruction backstop fired (a residue-bearing body reached codegen):"
     printf '%s\n' "$hits"
     exit 1
 fi
-echo "pseudo residue check: OK (no backend backstop fired)"
+echo "z residue check: OK (no backend backstop fired)"

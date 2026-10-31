@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // in fact s is passed to leaf as an argument and leaf(s)=s+1, so s doubles and adds one each time.
 // The behavior was always correct.)
 zfn leaf(x: u32) u32 {
-    // Pseudo-instruction required of a zfn body (this helper is the chain's leaf).
+    // Z instruction required of a zfn body (this helper is the chain's leaf).
     _ = @yield();
     return x + 1;
 }

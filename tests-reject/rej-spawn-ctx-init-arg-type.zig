@@ -1,5 +1,5 @@
 // error: expected type 'u32', found '*const [4:0]u8'
-// The fourth argument is unpacked into `init`'s declared parameters, and the pseudo-instruction that types
+// The fourth argument is unpacked into `init`'s declared parameters, and the z instruction that types
 // it is built from the hook's signature, so a value of the wrong type is refused by the
 // argument's own coercion -- here at the element, naming the parameter type it wanted.
 const std = @import("std");

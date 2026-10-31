@@ -1,5 +1,5 @@
-// Expect: link succeeds + RUN=0. An `inline fn` helper carries its spawn/resume/cancel pseudo-instructions
-// into the caller's AIR, inside a `dbg_inline_block` body: the pseudo-instruction search, the locate walk
+// Expect: link succeeds + RUN=0. An `inline fn` helper carries its spawn/resume/cancel z instructions
+// into the caller's AIR, inside a `dbg_inline_block` body: the z instruction search, the locate walk
 // and the constant tripwire all have to read that body slot, otherwise the caller declines with
 // a residue that names an internal tag instead of compiling the helper like a handwritten one.
 const std = @import("std");

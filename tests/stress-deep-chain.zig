@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // accumulated level by level.
 // Expect result = 0+1+...+11 = 66.
 zfn f0() u32 {
-    // Chain base: a zfn body needs a z element, so the leaf takes a pseudo-instruction of its own.
+    // Chain base: a zfn body needs a z element, so the leaf takes a z instruction of its own.
     _ = @yield();
     return 0;
 }

@@ -21,7 +21,7 @@
 # not failures: several cases legitimately produce cascades after the first failure (a
 # diagnostic that follows from the first error). Those must not be pinned as if they were
 # guard messages. A cascade that is itself a bug indicator is guarded separately instead:
-# the backend pseudo-instruction backstop has its own gate (check-pseudo-residue.sh).
+# the backend z instruction backstop has its own gate (check-z-residue.sh).
 #
 # Verdicts per case:
 #   OK        every annotation matched a distinct line of its kind (listed only with -v)

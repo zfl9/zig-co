@@ -1,7 +1,7 @@
 // A `zcall ... catch` whose fallback is a general expression (`catch |err| if (...) a else b`).
 // The constant fallback (`catch 7`, in zfn-const-catch.zig) always compiled; this shape used to
-// need the call site hoisted out of the catch container, so it was staged as the boundary pseudo-instruction
-// in tests-probe/. The error arm takes arbitrary pure value code now, which is why the pseudo-instruction
+// need the call site hoisted out of the catch container, so it was staged as the boundary z instruction
+// in tests-probe/. The error arm takes arbitrary pure value code now, which is why the z instruction
 // graduated: the call stays where the source puts it and the fallback computes in the arm.
 // Expect: link succeeds, RUN=0; worker(77): maybe(77) = error.TooBig -> v = 111 -> 112.
 const std = @import("std");

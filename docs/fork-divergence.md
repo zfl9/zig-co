@@ -119,7 +119,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/codegen/llvm.zig` | +356/−30 | `z_` pseudo 的唯一实现 |
+| `src/codegen/llvm.zig` | +356/−30 | `z_` z instruction 的唯一实现 |
 | `src/codegen/aarch64/Select.zig` | +12/−0 | backstop |
 | `src/codegen.zig` | +8/−1 | `hasZTag` 豁免 liveness |
 | `src/arch/riscv64/CodeGen.zig` | +5/−0 | backstop |

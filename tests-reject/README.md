@@ -15,7 +15,7 @@ Each file declares its expected rejections as one or more column-0 `// error: <r
 case may document several meaningful diagnostics). Free-form follow-up comments may follow
 (root-cause derivation, feasibility assessment, alternatives). Each file carries its own
 expectation; it never depends on directory-name semantics. Cascades that only appear after error
-recovery (e.g. the z lowering pseudo-instruction backstop) are deliberately **not** annotated.
+recovery (e.g. the z lowering z-instruction backstop) are deliberately **not** annotated.
 
 There is no central disposition table: the per-file headers name the symptom and the reason, and
 `work/tools/gates/check-guard-coverage.sh` checks that every decline guard is pinned by a case or listed

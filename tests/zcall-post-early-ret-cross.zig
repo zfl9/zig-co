@@ -7,7 +7,7 @@ zfn callee() u32 {
     _ = @yield();
     return 7;
 }
-// Post-call-site early return: the call site's pseudo-instruction feeds the container predicate, so its use
+// Post-call-site early return: the call site's z instruction feeds the container predicate, so its use
 // point sits in the early-return predicate chain -- a spliced part of the call-site segment
 // (emitSegFlow re-emits that chain at the container position), not a top-level segment
 // member. Both roads are driven: the fallthrough (root) and the taken early exit (early).

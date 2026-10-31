@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Multiple comptime parameters (type + value + value) with a cross-segment zcall (this stresses frame layout)
 zfn leaf(x: u32) u32 {
-    // Pseudo-instruction required of a zfn body (this helper is the chain's leaf).
+    // Z instruction required of a zfn body (this helper is the chain's leaf).
     _ = @yield();
     return x + 1;
 }

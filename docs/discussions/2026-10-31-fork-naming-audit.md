@@ -243,3 +243,10 @@ fn checkZCallArity(
 - **可以引入 `z_inst` 作为“具体的 z AIR 指令”名词**；这比在所有地方继续用裸 `pseudo` 更贴近 fork 的方言命名。
 - **不做全局 `pseudo` → `z_inst` 替换**：保留后端/上游汇编 pseudo；`PseudoLoc`/`PseudoTarget` 按角色改成 `InstLoc`/`CallResultTarget`；residue 继续用 `residue`，不要用 `z_inst` 覆盖 planted tag。
 - 这是一次**词汇迁移**，不是当前 gate/test/local 清理的顺带项：它触及 `ZSpawn.call_pseudo`、日志 key（`pseudos=`/`pseudo=`/`pseudo residue`/carrier `kind=pseudo`）、gate 名和测试文件名，应单独成批并跑完整矩阵。
+
+### 8.5 落地更新（2026-10-31）
+
+- 第 1 批已提交 `8bb3c2a3`：decline gate、三个 spawn reject 测试名、`append*Slot` 全族、body-slot 术语、`checkZCallArity` 短名、`decodeDriveInputs`。
+- 第 2 批按 §8.3 落地：`PseudoLoc` → `InstLoc`、`locatePseudoBody` → `locateInstBody`、`PseudoTarget` → `CallResultTarget`、`PseudoKind` → `ExpansionKind`、`call_pseudo` → `z_call_ref`、`zPseudoResidue` → `failZResidue`，以及 `pseudo` → `z_inst` 的具体指令/日志/工具链。`Air.isZResidueTag`、`z_label`/`z_br` 的 planted 区分和后端/上游汇编 pseudo 未动。
+- 工具与测试名同步：`check-z-residue.sh` / 门 `z-residue`、`tests/z-inst-slot-loop-carried.zig`、carrier `kind=z_inst`。
+- 第 2 批验证：build OK、单元 **72/72**、正例 **627/627**、拒降 **81/81**、形状 **156/156**、结构门 **32/32**。源指纹 `1c951480…`。

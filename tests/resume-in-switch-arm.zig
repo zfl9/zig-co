@@ -12,7 +12,7 @@ zfn counter(limit: u32) u32 {
 }
 
 // The resumes sit in the arms of a runtime switch, so the drive expansion has to find a
-// pseudo-instruction inside a case body and write that body back. The arms differ in shape on
+// z instruction inside a case body and write that body back. The arms differ in shape on
 // purpose -- one item, an item list, a range, the else body -- because the write-back
 // re-serializes the whole switch payload: an arm whose items or ranges were dropped would stop
 // matching, and one whose body was lost would never resume its task.

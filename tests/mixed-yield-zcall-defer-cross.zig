@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 var defer_sink: u32 = 0;
 var errdefer_sink: u32 = 0;
 zfn leaf(x: u32) u32 {
-    // Pseudo-instruction required of a zfn body (this helper is the chain's leaf).
+    // Z instruction required of a zfn body (this helper is the chain's leaf).
     _ = @yield();
     return x + 1;
 }

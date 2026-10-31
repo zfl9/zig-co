@@ -7,8 +7,8 @@ pub const ZTaskContext = struct {
 // zcall-switch-enum-payload, zcall-in-if-return) are all green in tests/ now, and the "straight-line
 // var promotion exclusion" wall they hit belonged to the pre-flat plant machinery that has since
 // been retired. So instead of relying on that coverage, this file pushes the same family through
-// unnamed shapes: a single arm with no counterpart pseudo-instruction, post-code after the
-// pseudo-instruction, a nested block, a switch arm, two sites in one arm, a loop inside an arm, and
+// unnamed shapes: a single arm with no counterpart z instruction, post-code after the
+// z instruction, a nested block, a switch arm, two sites in one arm, a loop inside an arm, and
 // a var declared inside an arm. Each has its own zfn so a rejection names the shape in the
 // compiler diagnostics.
 zfn leaf1(v: u32) u32 {
@@ -23,7 +23,7 @@ zfn zarm_single(flag: bool) u32 {
     }
     return r;
 }
-// 2. arm post-code: a store plus arithmetic after the pseudo-instruction
+// 2. arm post-code: a store plus arithmetic after the z instruction
 zfn zarm_postcode(flag: bool) u32 {
     var r: u32 = 0;
     if (flag) {

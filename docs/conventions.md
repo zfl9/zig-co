@@ -196,7 +196,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 - 工具清单与状态（门 / 库 / 一次性）见 `work/tools/README.md`（新增工具时一并登记）。
 - 五个走引擎的入口默认并行**恒为 16**（`ZIG_CO_RUN_JOBS` 可覆写），统一由 `work/run.sh` 承载
   （`run-unit.sh` 不在此列，它的并行度属于 `zig build test-unit`）。
-  依赖单向：引擎不反向依赖任何薄壳。**读矩阵产物做判断的东西不进薄壳**——注解对账、重复诊断、伪指令残留三门随
+  依赖单向：引擎不反向依赖任何薄壳。**读矩阵产物做判断的东西不进薄壳**——注解对账、重复诊断、z 指令残留三门随
  `gates.sh` 跑（它读 `work/log/run-reject` 这份 transcript），所以 `run-*.sh` 只回答“这套语料过没过”。
 - **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——
   `./zig ast-check <file>`、`./zig build-exe -fllvm --verbose-air <file>`、
@@ -578,6 +578,8 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 | 识别期/解码期的记录 | `site`（`CallSite`、`SpawnSite`、`YieldSite`） | `station`（已退役）；用 `site` 指运行期 |
 | 运行期挂起位置 | `suspend point`（挂起点）/ `suspend_ordinal`（序号）/ `resume`（恢复） | 用其他词重开一套 |
 | 值容器（block/loop/inline 的统一词） | `container`（`value_container*`） | 用 `block` 兼指非真 block |
+| z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
+| 未展开的 z 指令 | `residue`（`Air.isZResidueTag`） | 用 `z instruction` 概括 planted `z_label`/`z_br` |
 | `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`localStaysOnStack`） | 用 `local` 指帧槽组 |
 | 帧内存储槽 | `slot`（`body_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数） | 两者混用 |
@@ -601,7 +603,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 - **类型**：`_ty` 是 `Type`，`_ty_ref` 是承载类型的 Ref，`_ref` 是值 Ref，`_inst` 是 `Air.Inst.Index`，
   `_pos` 是列表位置，`_count` 是计数、`_len` 是长度。索引槽不要写成过去分词（`z_ctx_validated`
   读起来像布尔；布尔才用 `is_`/`_failed` 形态）。
-- **动作**：`find*` 只查、`locate*` 返回带位置的记录、`emit*` 追加 AIR、`expand*` 把伪指令展开成
+- **动作**：`find*` 只查、`locate*` 返回带位置的记录、`emit*` 追加 AIR、`expand*` 把 z 指令展开成
   普通 AIR、`rewrite*`/`redirect*` 原位改操作数。动词与动作不符，读者就会在错的地方找代码。
 - **角色**：名字里的名词要与实际角色一致。判据是把它读回代码：只靠名字能不能选对字段、类型、分支。
 
@@ -689,7 +691,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
    实现各答一遍并逐项比对）”，不写 `oracle`；写“基线快照”不写 `golden`；写“跑套件的脚本”不写
    `harness`）。“中文＋英文行话”的生造混合词（如 `差分 oracle`）尤其要避免：它和代号一样，
    读者查不到、含义只在下笔人脑子里。**例外**：术语表收录的项目自有术语保留英文原形
-   （pass / spill / pseudo-instruction 等）。自检时连云一起 grep
+   （pass / spill / z instruction 等）。自检时连云一起 grep
    （`grep -niE '\b(oracle|golden|harness)\b' <新写文件>`）。
 9. **禁事故序号**：不写 `坑 14` / `pit 14` / `bug #7` 这类事故编号。编号只对维护计数器的人有意义，
    后来的人解码不了；而计数器的那张清单本身就是 git 保管的历史。按事故的样子引用它
@@ -719,6 +721,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 命名审查的失败模式不只有“词不统一”，还有“为了统一把有用的词改掉”。以下边界必须保留：
 
 - **领域词不等于行话**：`decode`、`site`、`spawn`、`drive`、`segment` 的 `seg`、编译器规则名里的 `arity`，先查 glossary/上游用法；能定义就定义，不为了“更直白”全量替换。
+- **z 指令不叫 pseudo**：fork 的具体 AIR 指令叫 `z instruction`（局部量 `z_inst`）；`pseudo` 只保留给上游/汇编的 pseudo 操作和日期化历史记录。`residue` 是未展开状态，不是所有 `z_label`/`z_br` 的同义词。
 - **上下文已限定角色时不加限定词**：`TaskHead.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 各自的所有者已经说明角色，不要合并成一套新词。
 - **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，所以 `appendPcSlot` / `appendParamSlot` / `appendBodySlot` / `appendChildSlot` / `appendSpillSlot` 整族带 `Slot`；这是消除“append 的是 slot 还是 frame/body”的角色歧义，不是为对称而对称。除此之外仍按“限定词只为消除歧义”，不要因为这一族就机械扩散。
 - **谓词前缀不是仪式**：`staysOnStack`、`readsStayInRun`、`sameBody`、`currentBlockTerminated` 可以直接回答命题；不要机械改成 `is*`。只有名词短语或 `Is` 夹在中间的名字需要改。

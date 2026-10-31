@@ -21,7 +21,7 @@ Four checks:
       liveness reader must read the same member. The walk's memberOperands
       reflects over every Ref field of the member, so same member means same
       coverage; a different member means the wrong bytes (the try_ptr shape).
-      Fork-owned z_* pseudo-instructions must stay unreachable in liveness (the invariant
+      Fork-owned z_* z instructions must stay unreachable in liveness (the invariant
       their arms rely on), and composite-operand arms (call tables, aggregates,
       assembly, shuffles) resolve through the extra table below.
   extra_agreement: every extra() arm decoding references must match the extra
@@ -674,7 +674,7 @@ def main(argv: list[str]) -> int:
     fork_owned = {tag for tag in visit if tag.startswith("z_")}
 
     # member_agreement: every member our visit reads must be the member liveness
-    # reads; fork-owned pseudo-instructions must stay unreachable upstream. Member identity is
+    # reads; fork-owned z instructions must stay unreachable upstream. Member identity is
     # sufficient (no per-field table): memberOperands reflects over every Ref
     # field of the member, so it covers a superset of whatever liveness reads
     # from the same member; the only known over-read is type slots (ty_*), which
@@ -683,7 +683,7 @@ def main(argv: list[str]) -> int:
         live_member, _, live_unreach, _ = live.get(tag, (None, False, False, []))
         if tag in fork_owned:
             if not live_unreach:
-                problems.append(f"{tag}: fork-owned pseudo-instruction must stay unreachable in liveness")
+                problems.append(f"{tag}: fork-owned z instruction must stay unreachable in liveness")
             continue
         if live_unreach:
             if tag not in VACUOUS_SKIP:

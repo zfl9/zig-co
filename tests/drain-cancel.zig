@@ -4,9 +4,9 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // `@cancel` inside a defer body: the drain copy requests the cancel for a child the worker
-// spawned before its suspension. The pseudo-instruction search now reaches drains, so that copy
+// spawned before its suspension. The z instruction search now reaches drains, so that copy
 // expands and the expansion writes the drained member list back through the site's
-// `zcu.z_drain_ranges` entry. A drain the search misses keeps its pseudo-instruction, which the
+// `zcu.z_drain_ranges` entry. A drain the search misses keeps its z instruction, which the
 // pass reports at the declaration; `--debug-log z_lowering` names the step it stopped at
 // (`decline step=body-walk-tag tag=z_cancel`).
 //

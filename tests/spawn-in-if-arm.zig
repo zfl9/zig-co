@@ -1,5 +1,5 @@
 // Control for `tests/spawn-in-switch-arm.zig`: the same two spawns, one per cond arm of an `if`.
-// The pseudo search reaches cond arms, so this lowers and runs -- which is what makes the switch-arm
+// The z instruction search reaches cond arms, so this lowers and runs -- which is what makes the switch-arm
 // case a statement about switch arms rather than about arms in general.
 const std = @import("std");
 

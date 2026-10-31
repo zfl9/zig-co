@@ -207,10 +207,10 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `569eae9cfe2b1b844d2d660b761a60db95b61eb59154b3186bc9cda1e9ad77de`
+指纹 `1c9514807d1d45a19616024db9551c3561ded1907bb8fb47141b1f83d4e4dcbc`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹相对上一指纹（`7abcaba1…`）为命名清理后的 `Sema` 注释改词（无行为变化），矩阵已重跑。
-最近一次全量验证（2026-10-31，第二轮命名 review 落地之后；指纹 `569eae9c…`）：全量正例 **627/627**
+本指纹相对上一指纹（`569eae9c…`）为 `pseudo` → `z_inst` 词汇迁移（无行为变化），矩阵已重跑。
+最近一次全量验证（2026-10-31，z instruction 词汇迁移之后；指纹 `1c951480…`）：全量正例 **627/627**
 （runfail 0、crash 0、timeout 0）、编译器源码全量单元 **72/72**、拒降 **81/81**
 （`./work/run-reject.sh`）、形状矩阵 **156/156**（`SHAPE OK`）、结构门 **32/32 pass / 0 red /
 0 skip**（`./work/gates.sh` exit 0）、注解门 `errors=82/82 notes=7/7`。
@@ -312,7 +312,7 @@ hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内�
 六个命名重构提交：`6dfecd34`（拒绝/日志动词）、`9aa556b6`（body 表、谓词、drive call）、`fbc6b701`
 （一概念一名：slot/frame/alloc 家族、label、snapshot）、`a35ff36c`（`Air.Inst.Index` 一律 `_inst`、
 偏移与序号留 `_idx`；`ZCondBr.t_id/f_id` → `then_label`/`else_label`）、`e4621b80`
-（`ZSpawn.call/alloc` → `call_pseudo`/`allocation`；`Type.zAbiHiddenStart`）、
+（`ZSpawn.call/alloc` → `z_call_ref`/`allocation`；`Type.zAbiHiddenStart`）、
 `a3d8f890`（改名工具 `--allow-merge`）。
 
 审查提过但 2026-10-28 **明确不采纳**的项，附理由（再次提及时先读这一节）。其中
@@ -325,7 +325,7 @@ hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内�
 | `hint_bag_count`/`hint_bags` | 保留 `bag` | 上游 `Air.zig` 0.15.2 自己的词，改名会让 port diff 与上游词汇分叉 |
 | 全文件 `_idx` → `_inst` 扫荡 | 按语义二分 | 指令值（`Air.Inst.Index`）用 `_inst`，偏移/序号/InternPool 索引用 `_idx`（上游同构：`block_inst` vs `field_idx`） |
 | `Recall*` → `ResumeCall*` | 用 `DriveCall*` | 该发射路同时服务 resume 与 cancel |
-| `ZSpawn.call` → `zcall` | 用 `call_pseudo` | `zcall` 是关键字，但 tag `z_call` 不是，直接写 `.z_call`；且 `z_call_inst` 已被 pass 用作 `Air.Inst.Index`，Ref 字段同拼写会重演 `state_ptr`/`state_ptr_idx` 事故 |
+| `ZSpawn.call` → `zcall` | 用 `z_call_ref` | `zcall` 是关键字，但 tag `z_call` 不是，直接写 `.z_call`；且 `z_call_inst` 已被 pass 用作 `Air.Inst.Index`，Ref 字段同拼写会重演 `state_ptr`/`state_ptr_idx` 事故 |
 | `BaseRefs.null_opt` → `opt_null_ref` | 用 `null_opt_anyopaque_ref` | 限定词顺序的问题让位给「说清是哪种指针」；`opt_anyopaque_ty` 组的后缀已统一 |
 | 用户可见诊断前缀 | 统一为 `z lowering pass` | 诊断与 `tests-reject/` 夹具一起改；代码注释前缀用 `// z-dialect:`；活文档的总体名称用 `z dialect`（见 §6.6） |
 | `z_lower` 内部类型/工具带 `Z` 前缀（如 `ZSite`、`ZSnapshot`、`ZFnRecord`） | 去掉 `Z` | 审查结论：`Z` 只给方言/ABI 与 AIR tag；内部已是 `CallSite`/`AirSnapshot`/`FnLoweringRecord`/`ChildBodies` |
@@ -350,7 +350,7 @@ hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内�
 - 日志键是硬接口：旧日志目录仍可读，但旧键名不再被新工具解析；重新生成 census 时必须重跑测试。
 - `rename-identifiers.py --scope-lines` 使用 1-based 行号，行号只在当次文件状态下有效；后续文件增长时不要复用旧范围。
 - `check-walk-lockstep.py` 的 `ZSpawn` 行钉的是五个 Ref 字段与 `init_args_len` 的**位置和数量**，
-  字段改名（`call_pseudo`/`allocation`）不影响它；改动顺序或数量才会红。
+  字段改名（`z_call_ref`/`allocation`）不影响它；改动顺序或数量才会红。
 
 ### 6.5 回家接续
 
@@ -388,7 +388,7 @@ hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内�
 - z tag 一律直接写 `.z_*`，不再使用 `@""` 转义；只有关键字本身作为枚举成员/标识符时（如测试里的 `@"zcall"`）才需要引号，那是语言规则，不是 tag 拼写。
 - 硬切：旧关键字立即失效，不保留兼容别名。当前仍是原型期、尚未 release，不背兼容包袱。
 - 源文件 `z_lower.zig` 改为 **`z_lowering.zig`**；模块别名、工具默认路径、日志/文档中的文件路径同步。
-- `z_lowering.zig` 的唯一 public 入口是 **`lowerFnBody`**：它对每个已分析函数体运行（普通函数也要展开 `@spawn`/`@resume`/`@cancel` 伪指令），不只是 zfn；模块 namespace 已经限定 z，函数名不再重复 z 前缀。
+- `z_lowering.zig` 的唯一 public 入口是 **`lowerFnBody`**：它对每个已分析函数体运行（普通函数也要展开 `@spawn`/`@resume`/`@cancel` z 指令），不只是 zfn；模块 namespace 已经限定 z，函数名不再重复 z 前缀。
 - `Type.zAbiHiddenStart`：只描述 z ABI 的隐藏尾起点，不把实现机制写进 ABI 名；`getZLabelBlock` 与 `getZ...` 家族一致。
 
 #### 6.6.2 “z lowering pass / z-pass / zlower”的散文名称
@@ -512,9 +512,9 @@ const CallArg = struct {
 | §3.1 `site`/`station` | `site` 兼指六种角色，`station` 是自造隐喻 | `station` 全仓 0 处，族名 `CallSite`/`YieldSite`/`SpawnSite`；`plan.sites`→`suspend_points`、`site_rank`→`suspend_ordinal`、`drain_sites`→`drain_owners`、`site_users`→`user_arg_refs`、`prologue_site`→`prologue_kind`、`spawn_sites`→`spawn_site_count`。`site_of` 没按原建议改 `station_of`（`station` 已退役），实际是 `call_site_of`。glossary 的 `site` 定义重写为"识别期静态记录"，过期的 `arm_sites`/`loop_site`/`switch_site` 一并删除 |
 | §3.2 `result`/`ret`/`r` | 五种拼法 | 三组采纳（`child_result_ty`、`result_ptr_inst`、`ActorRet`→`DriveStatus`），两组否决，见下 |
 | §3.3 `child`/`recall`/实参 | `recall` 是"回忆"；实参六名一物 | `recall`→`drive_call`（`DriveCallOperands`/`emitDriveCall`）；平行数组合成 `CallArg{ ref, param_ty }`，`ptypes` 因此不再需要存在；`users`→`user_arg_refs` |
-| §3.4 `block`/`container` | `value_blocks` 装 loop/inline block | `value_containers`/`valueContainerPtr`/`valueContainerStaysOnStack`/`PseudoTarget.container`；`block_stack` 只剩上游 SPIR-V 的真 block stack |
+| §3.4 `block`/`container` | `value_blocks` 装 loop/inline block | `value_containers`/`valueContainerPtr`/`valueContainerStaysOnStack`/`CallResultTarget.container`；`block_stack` 只剩上游 SPIR-V 的真 block stack |
 | §3.5 `slot` 四义 | `Survey.Slot`、输出参数、`hook_slot` | `Slot`→`BodyKind`；`declineFirstCause(first_reason)`；`hook_slot`→`hook_insts`；`slot` 只剩帧/存储槽义 |
-| §3.6 三套 body-kind | `Survey.Slot`/`Arm`/`CondArm` 同域三拼 | 合成 `BodyKind`（`main`/`block_body`/…/`switch_else`/`drain_body`），`Arm`/`CondArm` 计数 0，`PseudoLoc.body_kind` |
+| §3.6 三套 body-kind | `Survey.Slot`/`Arm`/`CondArm` 同域三拼 | 合成 `BodyKind`（`main`/`block_body`/…/`switch_else`/`drain_body`），`Arm`/`CondArm` 计数 0，`InstLoc.body_kind` |
 | §3.7 动词族 | `verify*` 混合 panic/bool，`audit*` 五种通道 | `fn verify*` 计数 0：`assert*`（panic）/`check*`（decline）/`decline*`（记录拒降）/`report*`（诊断）/`audit*`（只剩三个可选诊断） |
 | §3.8 `local`/`promotion` | 帧组叫 local；`spill promotion` 方向矛盾 | 帧组 `appendBodySlot`/`bodySlotBase`/`has_body_slots`；`LocalDemote`/`localStaysOnStack`；日志改 `local demote:`/`spill placement:`/`body slot placement:`，`frame-bytes-census.py` 三个正则同步（并兼容旧组名 `locals`） |
 | §3.9 `users` 双义 | 调用实参 vs def-use | 调用侧实参用 `user_args`/`user_arg_refs`，callee 侧 `.arg` 序列用 `user_param_insts`；`UsersIndex`/`UsersCursor` 保留（真 def-use） |
@@ -522,9 +522,9 @@ const CallArg = struct {
 | §4 名不副实 | 整表 | 逐项核对：旧名 0 且替换名存在（`frame_ptr_inst`/`params_start`/`buildPlan`/`surveyBodyRefFor`/`bodyContaining`/`ownedBody`/`SlotLayout`/`FrameSignature`/`CrossSuspendSubject`/`walkInstruction`/`logAllocStore`/`isNamedContainerField`/`fits_try_ptr`/`state_tag_ty`/`error_union_ty`/`payload_offset`/`residual_tag`/`prologue_kind`/`typed_ptr`/`widerChildFrameTy` 等）。其中 `fits_try_ptr` 之后随 survey 自审分族改为 `Survey.Audit.air_table_try_ptr`，此处只记该批次核对通过的替换名 |
 | §5.1–5.4、§5.6、§5.7 | `_idx`/`_id`/`_ty_ref`/`_req`/`alloc_*`/谓词 | `state_ptr_inst`、`pc_load_inst`、`*_label` 族、`_ty_ref` 族（`BaseRefs` 已无裸 `_ref` 的类型 ref）、`yield_slot_requests`、`local_insts`/`local_slot`/`local_stack`、`isContainerTag` 一族与 `skipsOperandAudit` |
 | §5.5 缩写与隐喻 | `ptypes`/`r_ty`/`aux_data`/`TerminalSeq`/`hint_bag`/`zcall` | 前四项已消（`TerminalSeq` 原名即完整拼写）；`zcall` 已随关键字重定名转正；`hint_bag*` 见下 |
-| §6 跨文件 z 命名 | `zGet*`、`...TypeOf`、`Z` 前缀四义、`Air.zig` 三项 | `getZTaskInfo`/`getZTaskTypes`/`getZDriveStatusTy`；`taskTypeOfZFn`；`z_cond_br`＋`then_label`/`else_label`＋`ZSpawn.allocation`/`call_pseudo`；`Z` 只留给方言/ABI 与 AIR tag（内部 `CallSite`/`AirSnapshot`/`FnLoweringRecord`/`ChildBodies`） |
+| §6 跨文件 z 命名 | `zGet*`、`...TypeOf`、`Z` 前缀四义、`Air.zig` 三项 | `getZTaskInfo`/`getZTaskTypes`/`getZDriveStatusTy`；`taskTypeOfZFn`；`z_cond_br`＋`then_label`/`else_label`＋`ZSpawn.allocation`/`z_call_ref`；`Z` 只留给方言/ABI 与 AIR tag（内部 `CallSite`/`AirSnapshot`/`FnLoweringRecord`/`ChildBodies`） |
 | §7 命名宪章 | 规则表 | 成立；点名的两处违反（`CallSite.args`、`Ty`/`Type`）已在下方修掉 |
-| §8 落地项（机械组／概念层组） | 机械项、概念项、三处冲突修正 | 全部落地，含三处冲突修正（`spawn_pseudo_loc`/`switch_pc_ty`/`user_arg_refs`）；`setFresh` 在 `docs/perf-baseline.md` 的引用同步 |
+| §8 落地项（机械组／概念层组） | 机械项、概念项、三处冲突修正 | 全部落地，含三处冲突修正（`spawn_inst_loc`/`switch_pc_ty`/`user_arg_refs`）；`setFresh` 在 `docs/perf-baseline.md` 的引用同步 |
 | §9、§10 | — | 无动作项 |
 
 **设计/API 组的裁定**（原文档 §8 最后一组五项，全部有结论）：
@@ -575,7 +575,7 @@ tag 集合与顺序符合 `conventions.md` 219；新结构体字段的后缀纪�
 | `zirZFieldCall` 不是 tag handler（没有 `.z_field_call`，是 `.field_call` + `is_zcall`） | 改 `zirZCallFromField`，档注首段写明"不是 tag handler"；规则节补一条"非 handler 不得套用 `zir<Tag>` 拼法" |
 | `z_label_bbs`：`bbs` 不在许可缩写表里，且注释自称上游 master 叫 `z_label_blocks` | 改 `z_label_blocks`；删掉"Upstream counterpart: master …)"整句（指移动目标、多余右括号），`BB` 也展开为 "LLVM basic block" |
 | 注释里的 `R` 有三义：返回类型（`*R`）、resume 块（`store pc=R`）、与 label 无关的残留（llvm 的 "R label"） | 返回类型一律写 `UserRet`，resume 块写 words（"a top-level resume block"），llvm 那处删除；spec 侧 3 处"返回类型 R"改 `UserRet`，并在 §5.3 的 `S`/`R` 定义处注明"此 `R` 是 resume 块，与已退役的返回类型记号无关" |
-| `ZDrainKey.site` / `PseudoLoc.drain_site` 与 glossary 的 `site`（识别期记录族）矛盾，而 `z_lowering` 早把这批 ref 叫 `drain_owners` | 改 `ZDrainKey.owner` / `PseudoLoc.drain_owner`；`drainRangeOf`/`writeDrainBody` 的形参与一处循环变量同步为 `owner`（日志串里的 "zcall site" 保留，它描述的正是那个站） |
+| `ZDrainKey.site` / `InstLoc.drain_site` 与 glossary 的 `site`（识别期记录族）矛盾，而 `z_lowering` 早把这批 ref 叫 `drain_owners` | 改 `ZDrainKey.owner` / `InstLoc.drain_owner`；`drainRangeOf`/`writeDrainBody` 的形参与一处循环变量同步为 `owner`（日志串里的 "zcall site" 保留，它描述的正是那个站） |
 | 三张同形表两种构词（`zfn_task_types`/`zfn_user_ret_types` vs `z_frame_ty_of`），且表名带查询函数的 `_of` 后缀 | 统一 `zfn_frame_types`（`zfn_` + 复数名词） |
 | 标记覆盖三处不对齐：`writeDeferDrain` 缺标记、`zCurrentBlockTerminated` 主语通用却带标记、`fgIsUnused` 承载 deliveness 却裸名 | 改 `writeZDeferDrain` / `currentBlockTerminated`；第三处保持裸名（主语是 liveness 而非 z 构造，判据已写进规则节） |
 | 两条用户文案说 "z feature"，其余 60 余条都点名构造 | 改 "the z dialect requires the standard library (std.ztask)" 与 "…a compilation root source file"；前者因此进入 guard 清单，按既有形态补 allowlist 条目（pin: `lib/std/std.zig` 含 `pub const ztask`），不写无证据的豁免 |
@@ -601,7 +601,7 @@ guard coverage 50/0 gaps（新增一条 allowlist 条目带 source pin）。
 | 明文规则：跟上上游同型写法 | `z_defer_saved`（上游 save/restore 一律 `prev_<field>`） | 改 `prev_z_defer_depth` |
 | | `z_token`（上游 token 局部量按关键字命名，如 `comptime_token`） | 改 `zcall_token` |
 | 名字与类型不符 | `Zcu.z_ctx_validated` 是 `InternPool.Index`，却与布尔 `z_ctx_validation_failed` 并排 | 改 `z_validated_ctx_ty`（与 `z_task_ty`/`z_drive_status_ty` 同形） |
-| | `Air/print.zig` `writeZCallPseudo`：兄弟 `writeZSpawn`/`writeZLabelId`/`writeZCondBr` 都按 tag 1:1，tag 是 `z_call` | 改 `writeZCall` |
+| | `Air/print.zig` 的 z_call 打印函数：兄弟 `writeZSpawn`/`writeZLabelId`/`writeZCondBr` 都按 tag 1:1，tag 是 `z_call` | 已改 `writeZCall` |
 | | `llvm.zig` 同一个量两名：`z_start`（2647）与 `z_skip`（12981），都来自 `Type.zAbiHiddenStart` | 两处都叫 `hidden_start` |
 | 指向上游的移动目标 | "master" 引用 6 处：`Air.zig` 的 "Semantics = master `label`/`br`/`cond_br`"、`Air.zig` 与 `types_resolved.zig` 的 "isomorphic with master `label`"、`types_resolved.zig` 的 "master checks nothing"、`llvm.zig` 的 "(isomorphic with master `getZLabelBlock`)"（与自身同名） | 改写成现行语义（"Same semantics as `.label`"）；`llvm.zig` 那句整句删除，同时把 "plant-label" 统一成 "planted label"（5 处） |
 | | `Type.zig` `zAbiHiddenStart` doc 的 "a subtraction the LLVM backend used to spell out at every site" | 改写为现状态："Every site that lowers a zfn argument list takes the boundary from here" |
@@ -664,7 +664,7 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 - `work/gates.sh` 收全部 27 道，顺序沿用原样（便宜的先跑）；自己出 `pass/red/skip` 汇总行与会计不变量
   （`GATES-ACCOUNTING-ERROR`），退出码 0/1/2（2 = 有门跑不了，今天指缺 reject transcript，
   此时其余 24 道照跑并标 SKIP——不静默变绿，也不白等一次全跑）。
-- 三道读 transcript 的门（注解对账、重复诊断、伪指令残留）跟着门走，仍读 `work/log/run-reject`；
+- 三道读 transcript 的门（注解对账、重复诊断、z 指令残留）跟着门走，仍读 `work/log/run-reject`；
   薄壳如果以后要追加后置检查仍可，但**读矩阵产物做判断的东西进 gates**。
 
 **验收**：`run-reject.sh` 70/70（无门输出）→ `gates.sh` 27/27 pass / 0 red / 0 skip、exit 0；

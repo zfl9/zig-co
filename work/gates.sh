@@ -210,15 +210,15 @@ if [ -n "$run_link" ]; then
     # result being propagated (work/tools/gates/check-duplicate-diagnostics.sh).
     gate dup "$G/check-duplicate-diagnostics.sh" "$run_link"
     # The annotation check tolerates error lines no annotation covers, because error recovery can
-    # cascade after the first failure. That tolerance used to hide the backend pseudo-instruction
-    # backstop firing when a body whose AIR still held a pseudo-instruction reached codegen. The pass
+    # cascade after the first failure. That tolerance used to hide the backend z instruction
+    # backstop firing when a body whose AIR still held a z instruction reached codegen. The pass
     # now fails such a body instead, so a backstop hit is always a bug
-    # (work/tools/gates/check-pseudo-residue.sh).
-    gate pseudo "$G/check-pseudo-residue.sh" "$run_link"
+    # (work/tools/gates/check-z-residue.sh).
+    gate z-residue "$G/check-z-residue.sh" "$run_link"
 else
-    echo "SKIP annot dup pseudo: no reject transcript at $SCRIPT_DIR/log/run-reject" >&2
+    echo "SKIP annot dup z-residue: no reject transcript at $SCRIPT_DIR/log/run-reject" >&2
     echo "  run ./work/run-reject.sh first; these three read its per-case logs." >&2
-    skip annot dup pseudo
+    skip annot dup z-residue
 fi
 
 # Static check: it reads the guard inventory and the case files, not the transcript, so a
@@ -310,7 +310,7 @@ gate delivery-ladder python3 "$G/check-delivery-ladder.py"
 # exactly what LLVM refuses to inline (see work/tools/gates/check-dispatch-shape.py). Nothing else notices:
 # the program still runs and the frames still report the same bytes, so only the IR says it.
 gate dispatch-shape python3 "$G/check-dispatch-shape.py"
-# Loop-carried reachability check: the spill set, the pseudo-instruction slot and the alloc demotion
+# Loop-carried reachability check: the spill set, the z instruction slot and the alloc demotion
 # each keep a value alive through a loop's back edge, and each is silent when it stops firing -- the
 # frame grows and every case still passes, which is how the hole they close went unnoticed. The
 # existing ladder gate cannot cover this: it reads the cases' own stdout, and these rules only report
@@ -343,7 +343,7 @@ gate body-containers python3 "$G/check-body-container-lockstep.py"
 # will not keep in a register must be answered by an arm; and every arm must have a reason -- the tag
 # is a container, is not a register value, or the decision is per instruction and is recorded in the
 # check's exception list. Without the first, the fallback carries the instruction verbatim to the
-# backend; a fork pseudo-instruction arriving unexpanded is the shape that catches. Without the
+# backend; a fork z instruction arriving unexpanded is the shape that catches. Without the
 # second, an arm is a decision nobody wrote down (work/tools/gates/check-tag-placement.py).
 gate tag-placement python3 "$G/check-tag-placement.py"
 # Terminator arms: `genBody` returns the moment a terminator is emitted, while the pass plants

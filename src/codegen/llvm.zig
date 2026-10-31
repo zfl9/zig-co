@@ -4848,11 +4848,11 @@ pub const FuncGen = struct {
         return self.ng.todo(format, args);
     }
 
-    /// Backstop for z-dialect residue: a pseudo-instruction the pass never expanded reached codegen. This
+    /// Backstop for z-dialect residue: a z instruction the pass never expanded reached codegen. This
     /// is not an unimplemented feature (hence not `todo`), and not an unreachable either: the pass
-    /// owns error reporting, and this arm exists only to name the pseudo-instruction and stop a
+    /// owns error reporting, and this arm exists only to name the z instruction and stop a
     /// miscompile.
-    fn zPseudoResidue(self: *FuncGen, tag: Air.Inst.Tag) Error {
+    fn failZResidue(self: *FuncGen, tag: Air.Inst.Tag) Error {
         @branchHint(.cold);
         const ng = self.ng;
         assert(ng.err_msg == null);
@@ -4933,15 +4933,15 @@ pub const FuncGen = struct {
         for (body, 0..) |inst, i| {
             if (fgIsUnused(self, inst) and !self.air.mustLower(inst, ip)) continue;
 
-            // z-dialect backstop: a residue pseudo-instruction here means z lowering never expanded it. Report
+            // z-dialect backstop: a residue z instruction here means z lowering never expanded it. Report
             // it as a plain error (not `todo`: this is not an unimplemented feature, and not an
             // unreachable either). zcall must never lower as an ordinary call (zfn ABI
             // inconsistent). The usual cause is an earlier error: the pass skips a
-            // pseudo-instruction it cannot fit, and the skip reason is logged under
+            // z instruction it cannot fit, and the skip reason is logged under
             // --debug-log z_lowering. The set is `Air.isZResidueTag`; the arm inside the switch below
             // lists the same tags only because a tag switch has to stay exhaustive.
             const inst_tag = air_tags[@intFromEnum(inst)];
-            if (Air.isZResidueTag(inst_tag)) return self.zPseudoResidue(inst_tag);
+            if (Air.isZResidueTag(inst_tag)) return self.failZResidue(inst_tag);
 
             const val: Builder.Value = switch (inst_tag) {
                 // zig fmt: off
@@ -9847,8 +9847,8 @@ pub const FuncGen = struct {
             // leaves every by-ref consumer with a type it does not expect - a call argument
             // that must match the callee's pointer parameter, or a gepStruct + load for an
             // optional/union payload - and that trips a Builder assert before the body's
-            // pseudo-instruction can be reported. Undef is enough because z lowering either rewrote
-            // the uses into frame loads or left the body to be rejected at its pseudo-instruction.
+            // z instruction can be reported. Undef is enough because z lowering either rewrote
+            // the uses into frame loads or left the body to be rejected at its z instruction.
             const llvm_arg_ty = if (isByRef(inst_ty, zcu))
                 try o.lowerType(pt, try pt.singleMutPtrType(inst_ty))
             else

@@ -1,4 +1,4 @@
-// A zfn body must contain a z element, so the pseudo-instruction is conditional now --
+// A zfn body must contain a z element, so the z instruction is conditional now --
 // the case still covers a spawn that completes without any drive and delivers the value.
 const std = @import("std");
 pub const ZTaskContext = struct {

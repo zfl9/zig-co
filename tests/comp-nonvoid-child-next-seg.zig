@@ -1,7 +1,7 @@
 // A non-void R zcall child zfn (result used in the immediately following segment): comp calls
 // leafR() u32; the zres slot
 // stores the result and loads it after done for the tail segment's v+100. Verifies the zres slot
-// plus the pseudo-instruction->load remap.
+// plus the z instruction->load remap.
 // Expect: link succeeds, RUN=0; done payload == 111.
 const std = @import("std");
 

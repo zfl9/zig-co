@@ -10,7 +10,7 @@ fn plainHelper(x: u32) u32 {
     return x * 2;
 }
 zfn leafAdd(a: u32, b: u32) u32 {
-    // Pseudo-instruction required of a zfn body (this helper is the chain's leaf).
+    // Z instruction required of a zfn body (this helper is the chain's leaf).
     _ = @yield();
     return a + b;
 }
