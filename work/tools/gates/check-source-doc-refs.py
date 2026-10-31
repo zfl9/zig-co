@@ -26,13 +26,19 @@ Blind spots, by construction:
     subject of the command.
 
 Usage:
-    check-source-doc-refs.py [--root .] [--list]
+    check-source-doc-refs.py [--root DIR] [--list]
 """
 
 import argparse
 import pathlib
 import re
 import sys
+
+sys.dont_write_bytecode = True
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 SRC_DIR = pathlib.Path("src")
 EXTRA_FILES = (pathlib.Path("lib/std/ztask.zig"),)
@@ -50,7 +56,7 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--root", default=".", help="repository root to scan from")
+    parser.add_argument("--root", default=None, help="repository root to scan from (default: this repository)")
     parser.add_argument("--list", action="store_true", help="print every file scanned")
     return parser.parse_args(argv)
 
@@ -84,7 +90,7 @@ def scan(root, names, files):
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    root = pathlib.Path(args.root).resolve()
+    root = pathlib.Path(args.root).resolve() if args.root else REPO_ROOT
     names = doc_names(root)
     files = scan_files(root)
     if args.list:

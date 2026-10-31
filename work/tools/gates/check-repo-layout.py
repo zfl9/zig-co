@@ -110,26 +110,30 @@ def baseline_files(root, entry):
 
 def check_named_copy(root, entry, problems):
     """Require upstream's copy of `entry` to equal it, content and mode, file for file."""
+    # `copy` is the repository-relative name a reader sees in a message; every access goes through
+    # `base`, so the check reads the same files no matter which directory invoked the gate.
     copy = pathlib.Path(copy_name(entry, is_dir_in_baseline(root, entry)))
-    if not copy.exists():
+    base = root / copy
+    if not base.exists():
         problems.append(f"{entry} differs from upstream and {copy} does not exist to hold upstream's copy")
         return
     for path, relative, mode in baseline_files(root, entry):
-        target = copy / relative if relative else copy
+        shown = copy / relative if relative else copy
+        target = base / relative if relative else base
         if not target.is_file():
-            problems.append(f"{copy}: missing {relative or 'the file itself'}")
+            problems.append(f"{shown}: missing {relative or 'the file itself'}")
             continue
         expected = baseline_blob(root, path)
         if expected is None:
             problems.append(f"{path}: not in the baseline, cannot compare")
         elif target.read_bytes() != expected:
-            problems.append(f"{target}: content differs from upstream's {path}")
+            problems.append(f"{shown}: content differs from upstream's {path}")
         wants_exec = mode.endswith("755")
         has_exec = bool(target.stat().st_mode & 0o111)
         if has_exec and not wants_exec:
-            problems.append(f"{target}: executable bit set, upstream does not set it")
+            problems.append(f"{shown}: executable bit set, upstream does not set it")
         if wants_exec and not has_exec:
-            problems.append(f"{target}: executable bit missing, upstream sets it")
+            problems.append(f"{shown}: executable bit missing, upstream sets it")
 
 
 def check_append_only(root, entry, problems):

@@ -10,7 +10,9 @@ The rule this gate enforces: a test comment states the rule it relies on instead
 section number. Sites written before the rule are grandfathered in `spec-refs-allowlist.txt`, one
 `<path>:<section>` entry with the reading it relies on, and the list only shrinks: an entry whose
 reference is gone fails the gate until the line is deleted, which is what makes this a ratchet
-rather than a snapshot of a count.
+rather than a snapshot of a count. A root with no `*.zig` under the scanned test trees is a failure
+rather than a clean scan: a canary passes an explicit `--root`, and a wrong one used to report the
+empty corpus as the target state.
 
 Blind spots, by construction:
   * only `*.zig` under the test trees is scanned -- prose in `tests-*/README.md` and the design docs
@@ -23,7 +25,7 @@ Blind spots, by construction:
   * a reference inside a string literal or a doc comment counts the same as one in a line comment.
 
 Usage:
-    check-spec-refs.py [--root .] [--allow work/tools/gates/spec-refs-allowlist.txt] [--list]
+    check-spec-refs.py [--root DIR] [--allow work/tools/gates/spec-refs-allowlist.txt] [--list]
 """
 
 import argparse
@@ -31,6 +33,12 @@ import collections
 import pathlib
 import re
 import sys
+
+sys.dont_write_bytecode = True
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 SCAN_DIRS = ("tests", "tests-reject", "tests-shape", "tests-probe", "tests-bug", "tests-fail")
 SPEC_REF = re.compile(r"[Ss]pec\s*§?\s*([0-9]+(?:\.[0-9]+)*)")
@@ -40,7 +48,7 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--root", default=".", help="repository root to scan from")
+    parser.add_argument("--root", default=None, help="repository root to scan from (default: this repository)")
     parser.add_argument(
         "--allow",
         default=None,
@@ -51,18 +59,20 @@ def parse_args(argv):
 
 
 def scan(root):
-    """Return {(path, section): [line numbers]} over the test corpus."""
+    """Return ({(path, section): [line numbers]}, files scanned) over the test corpus."""
     found = collections.defaultdict(list)
+    scanned = 0
     for directory in SCAN_DIRS:
         base = root / directory
         if not base.is_dir():
             continue
         for path in sorted(base.glob("**/*.zig")):
+            scanned += 1
             text = path.read_text()
             for lineno, line in enumerate(text.splitlines(), 1):
                 for match in SPEC_REF.finditer(line):
                     found[(path.relative_to(root).as_posix(), match.group(1))].append(lineno)
-    return found
+    return found, scanned
 
 
 def load_allowlist(path):
@@ -89,7 +99,7 @@ def load_allowlist(path):
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    root = pathlib.Path(args.root).resolve()
+    root = pathlib.Path(args.root).resolve() if args.root else REPO_ROOT
     # The default lives next to the tool, so a driver can call this from any directory; an explicit
     # --allow is taken relative to the caller, which is how a canary run points it at a scratch list.
     if args.allow is None:
@@ -99,7 +109,14 @@ def main(argv: list[str]) -> int:
     if not allow_path.is_file():
         print(f"FAIL allowlist: {allow_path} does not exist", file=sys.stderr)
         return 1
-    found = scan(root)
+    found, scanned = scan(root)
+    if scanned == 0:
+        print(
+            f"FAIL scan: no *.zig under {root} ({', '.join(SCAN_DIRS)});"
+            " a scan that looked at nothing is not a passing check",
+            file=sys.stderr,
+        )
+        return 1
     allowed, problems = load_allowlist(allow_path)
 
     if args.list:

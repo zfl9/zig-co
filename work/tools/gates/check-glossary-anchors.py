@@ -25,7 +25,10 @@ Blind spots, by construction:
     which is why the tool prints rather than fails.
 
 Usage:
-    check-glossary-anchors.py [--glossary docs/glossary.md] [--source <file>]... [--allow <name>]...
+    check-glossary-anchors.py [--glossary <file>] [--source <file>]... [--allow <name>]...
+
+Defaults are anchored at the repository root (lib/repo.py), not at the caller's working directory:
+work/gates.sh runs from wherever it was invoked, and the same files must be checked either way.
 """
 
 import argparse
@@ -33,12 +36,18 @@ import pathlib
 import re
 import sys
 
+sys.dont_write_bytecode = True
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+
 DEFAULT_SOURCES = (
-    "src/z_lowering.zig",
-    "src/Zcu.zig",
-    "src/Air.zig",
-    "src/Sema.zig",
-    "lib/std/ztask.zig",
+    REPO_ROOT / "src/z_lowering.zig",
+    REPO_ROOT / "src/Zcu.zig",
+    REPO_ROOT / "src/Air.zig",
+    REPO_ROOT / "src/Sema.zig",
+    REPO_ROOT / "lib/std/ztask.zig",
 )
 
 # Tokens that are labels or notation rather than symbols: retired decision or slice ids,
@@ -54,7 +63,7 @@ RECORD_HEADING = "## 历史代号"
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--glossary", default="docs/glossary.md")
+    parser.add_argument("--glossary", default=REPO_ROOT / "docs/glossary.md")
     parser.add_argument("--source", action="append", default=[], help="add a file to search (repeatable)")
     parser.add_argument("--allow", action="append", default=[], help="anchor to treat as intentional (repeatable)")
     return parser.parse_args(argv)
