@@ -98,6 +98,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 单值运行期形参的帧槽 | 帧参数槽 = **声明运行期参数中不止一个可能值**的那些，与 `Zcu/PerThread.analyzeFnBodyInner` 发 `.arg` 的判据同源（`paramNeedsSlot`）；站点用槽游标而非声明实参位置写/读帧，调用实参数组仍保持完整（codegen 靠 `param_types.len - 3` 定位隐藏三元组）；`singleValueRef` 给无槽参数提供 OPV 常量。callee 侧 `assertParamSlotSequence` 钉“`.arg` 序列 == 声明参数过滤后的序列”，站点侧 `assertFrameParamsSeeded` 钉“槽号在帧内且写入指针的类型就是帧声明的类型” | `tests/zfn-param-*`（13 例：首/中/末位置、`void`/`struct {}`/`[0]u8`/单变体 enum、union、指针、泛型、`anytype`、comptime 控制，spawn 与 zcall 双路） |
 | 零位值的存储与结果位置 | 存储看 `hasRuntimeBits`：零位值不建容器/调用结果/spill 槽（读者取 OPV 常量），不发射 store（`isValueCarrier` 按它判，`emitRetArm`/`emitSpills` 按操作数类型判，`appendStore` 对零位 pointee 直接 ICE 钉住漏判）；零位 local 仍留槽，因为地址本身可观察。结果位置三态：有位用 `*UserRet`；零位且单值传 typed null，callee 不建 `ResultPointer`、`ret_ptr` 改指零位 `alloc`；无值类型拒绝。零位 store 只可能由本 pass 造出（Sema 对单值 pointee 的 store 直接丢弃），所以上面的 ICE 就是漏判的哨兵 | `tests/zst-*.zig`（42 例：`u0`／单变体 enum|union／`[N]u0`／packed／零位数组的 Result、容器、local、slice、ctx 字段，literal 与 runtime 两档，spawn 与 zcall 双路） |
 | 零位 yield/zcall 值的使用点 | 值语义看 `typeHasOnePossibleValue`：零位挂起值的每个读者（普通调用实参、容器交付、可选包装、volatile store、br）改写为该类型的 OPV 常量（`placeZeroWidthReads` → `placeReads(..., null)`），不再按 `uses` 猜交付形状；无值类型（`noreturn`／空 enum）落回拒绝 | `tests/zst-yield-empty-use.zig`、`zst-zcall-empty-two-uses.zig`、`zst-consumer-{single-call,br-two}.zig`、`zst-yield-enum-call.zig` |
+| 零位 loop switch 的 case 选择 | 零位操作数没有可比的值，单值类型也不需要比较：case item 与 range 端点都必须 coerce 成操作数类型，因此全都等于操作数，**第一个带 item 或 range 的 case 就是命中的那个**。`Emitter.emitSwitch` 把它折叠成一条 `z_br`（链一条不发），`switch_dispatch` 无槽只回跳；同源的普通 `switch` 由 Sema 按类型解析掉，运行期只剩 loop switch。无值类型（`noreturn`／空 enum）带 item 的形状到不了这里（Sema 拒绝无法 coerce 的 item），按名拒绝（`body-walk-switch-zero-width`） | `tests/zst-loop-switch-*.zig`（3 例：item、case 内挂起后重派、range） |
 
 ### 2.1 现行否决与重开判据
 
@@ -116,21 +117,6 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 ---
 
 ## 3. 待办事项
-
-### 零位 loop switch 带 case item 被拒绝（open，过严拒绝）
-
-**状态**：open（2026-10-28 实测；本轮未改编译器源码）。
-
-| 项 | 内容 |
-|---|---|
-| 症状 | `tests-probe/zst-loop-switch-one-enum.zig` 是合法程序：操作数为单变体 enum，`switch` 有一个 `.only` case 并通过 `continue :sw .only` 回边。当前报 `z lowering pass could not lower z_yield: body-walk-loop-switch-zero-width`，在进入 codegen 前被拒。同一类型的普通 `switch`（`zst-switch-one-enum.zig`）PASS。 |
-| 机制 | `Emitter.emitSwitch` 对 `loop_switch_br` 的零位操作数有显式分支：有 case item/range 时直接 `declineStep("body-walk-loop-switch-zero-width")`，理由是无法对一个零位值发比较。单变体类型有唯一值，比较应折叠成常量分支，而不是拒绝。 |
-| 影响 | 合法程序被拒绝；不是错码，但违反最小惊讶原则。 |
-| 复现 | `./work/run-probe.sh zst-loop-switch-one-enum`；当前 `REJECT`。 |
-| 修法 | 对单值零位操作数，按 OPV 折叠 case 选择/直接分支；只有无值类型才按 unreachable 处理。保留普通 `switch` 的零位路径不回归。 |
-| 验收 | `zst-loop-switch-one-enum` PASS；`zst-switch-one-enum`、`tests/switch-continue-void-operand.zig` 不回归。 |
-| 回归钉 | `tests-probe/zst-loop-switch-one-enum.zig`；修复后转进 `tests/` 并移入 §2 已关闭表。 |
-| 非目标 | 普通 switch 的零位比较（当前实测 PASS）；零位返回/yield/zcall 的物化（另有条目）。 |
 
 ### `emit_step` 把验证器名与 body-walk 名一起送进用户报文（open，诊断质量）
 
@@ -214,7 +200,6 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 ./work/run-reject.sh           # 拒绝全量（只跑这一套语料）
 ./work/gates.sh                # 结构门全跑（guard 覆盖、借用审计、锁步门…；需先有 reject transcript）
 ./work/run-probe.sh            # 探针矩阵（triage，绿即毕业）
-./work/run-probe.sh zst-loop-switch  # 零位 loop switch 批（零位族唯一的待办形状）
 ./work/run-bug.sh              # 缺陷池（现为空）
 ```
 
@@ -229,18 +214,20 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `4f27cc4af814a6057829ea66c69d4ab437b4cc154e31c443fd3f25e6dff5b4f1`
+指纹 `f79bb6e748437398212aceb9f35b369dd86a4037d4b291d402c1f3bb73228de7`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次全量验证（2026-10-31，零位值的存储与使用点收敛之后，即本指纹）：全量正例 **623/623**
-（runfail 0、crash 0、timeout 0；`tests/zst-*` 42 例与 `tests/comptime-param-*` 5 例从
-`tests-probe/` 转正）、编译器源码全量单元 **71/71**、拒降 **70/70**（`./work/run-reject.sh`）、
-形状矩阵 **156/156**（`./work/run-shape.sh`，`SHAPE OK`）、结构门 **31/31 pass / 0 red / 0 skip**
-（`./work/gates.sh` exit 0）。`./work/run-probe.sh zst-` 只剩 **1 REJECT**
-（`zst-loop-switch-one-enum`，§3 的下一项）：零位族的其余 43 例已在正例矩阵里。
+最近一次全量验证（2026-10-31，零位 loop switch 折叠之后，即本指纹）：全量正例 **626/626**
+（runfail 0、crash 0、timeout 0；含 `zst-loop-switch-*` 三例新钉子）、编译器源码全量单元 **71/71**、
+拒降 **70/70**（`./work/run-reject.sh`）、形状矩阵 **156/156**（`./work/run-shape.sh`，`SHAPE OK`）、
+结构门 **31/31 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0）。零位族探针已全部转正，
+`./work/run-probe.sh zst-` 不再有用例。
 IR 侧抽查（`-femit-llvm-ir`）：`i0` 出现 0 次；零位结果的子 `call` 第三参是 typed null
-（`ptr align 1 null`），callee 的 result 参数在函数体里没有任何 store/load。
-门禁的热跑约 21 秒；本批最后一次碰上门的缓存清空，`cache-isolation` 与 `build-config` 各约 39 秒，
-这是缓存温度，不是门的问题（见本节末段）。
+（`ptr align 1 null`），callee 的 result 参数在函数体里没有任何 store/load；零位 loop switch 的头部
+只有一条 `br`（没有比较），case 内挂起后的重派直接回到同一个头。
+门禁的热跑约 21 秒；碰上门的缓存清空时 `cache-isolation` 与 `build-config` 各约 39 秒，这是缓存温度，
+不是门的问题（见本节末段）。
+上一条读数（`4f27cc4a…`，零位值的存储与使用点收敛之后）：正例 623/623、单元 71/71、拒降 70/70、
+形状 156/156、结构门 31/31；`zst-` 探针只剩 1 REJECT（零位 loop switch）。
 上一条读数（同日前一指纹 `2dd830ce…`）：正例 576/576、单元 71/71、拒降 70/70、形状 156/156、
 结构门 31/31；`zst-` 探针 30 PASS / 6 REJECT / 8 CRASH。
 第 31 道是 `teeth`：门自己的负例扫描（19 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
@@ -287,15 +274,14 @@ IR 侧抽查（`-femit-llvm-ir`）：`i0` 出现 0 次；零位结果的子 `cal
 
 **当前结论**：2026-10-30 的工作区收口（顶层布局、`work/tools` 分组、`work/log`/`work/tmp`/`work/cache` 三棵树的契约、
 脚本把目录与 cache 环境集中到 `lib/dir.sh` 一处）已落地，状态与判据在 §6.11。
-2026-10-31 关闭了“零位值的存储与结果位置”“零位 yield/zcall 值的使用点”（§2），当前：门禁 31/31
-（热跑 21 秒，含负例扫描 `teeth`）、四套矩阵全绿（正例 623/623、拒降 70/70、形状 156/156、单元 71/71）。
+2026-10-31 依次关闭了“零位值的存储与结果位置”“零位 yield/zcall 值的使用点”“零位 loop switch 的
+case 选择”（§2），当前：门禁 31/31（热跑 21 秒，含负例扫描 `teeth`）、四套矩阵全绿（正例 626/626、
+拒降 70/70、形状 156/156、单元 71/71），零位族探针已全部转正。
 矩阵与结构门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），两种 0 分别报数。
 
-**下一步**：零位族只剩「零位 loop switch 过严」（§3）：单值零位操作数的 `loop_switch_br` 应折叠到
-唯一匹配的 case，只有无值类型才按 unreachable 处理；`tests-probe/zst-loop-switch-one-enum.zig` 是钉子，
-`tests-probe/void-switch-plain.zig` 是上游控制。之后是诊断质量项（`emit_step` 报文拆分），再往后三个
-优化/边界项：zfn 内 `@branchHint` 等优化面缺口、跨 `-M` module 的 `zcall` 不内联（待裁定）、aligned tuple
-边界收敛（fail-loud 优先）。
+**下一步**：诊断质量项（`emit_step` 报文拆分：`body-walk-*` 只进 debug log，用户报文用
+`emit-verify-*` 点名自检）；之后三个优化/边界项：zfn 内 `@branchHint` 等优化面缺口、跨 `-M` module
+的 `zcall` 不内联（待裁定）、aligned tuple 边界收敛（fail-loud 优先）。
 
 ### 6.1 已完成：AIR tag `z_cond_br`
 

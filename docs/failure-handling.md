@@ -49,8 +49,8 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 现成的例子：一个体同时含源级 `zcall` 和 `@yield`（前端只放行其中之一）→ `ice`；`z_spawn`
 少了配对的 `zcall` → `ice`；Task 头偏离发射器编码的版式常量（字段移位、类型变了、state 变体
 重排）→ `ice`，因为这个头类型来自编译器自己的 `lib/std/ztask.zig`；zfn 降完却没有快照 →
-`ice`；零宽度的 switch 操作数 → 具名拒绝（`body-walk-loop-switch-zero-width`）；事后验证失败 →
-`zassert … rollback` 加 `emit_step`。
+`ice`；零宽度的 switch 操作数 → 单值类型折叠成一条分支，无值类型才具名拒绝
+（`body-walk-switch-zero-width`）；事后验证失败 → `zassert … rollback` 加 `emit_step`。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫早期是路由条件，路由并成两相之后它是
 `ice`。二，`ice` 的报文要点名两个互相矛盾的事实，绝不只写 "unreachable"（下文直接禁用）。

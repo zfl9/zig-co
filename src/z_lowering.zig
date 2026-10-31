@@ -8196,7 +8196,10 @@ const Emitter = struct {
     /// switch stands; `loop_switch_br` first stores it into the frame slot the plan gave the switch
     /// and compares a fresh load of that slot at the head its `switch_dispatch` instructions jump
     /// back to, because a loop switch re-enters its own dispatch and cannot read the operand once.
-    /// Returns false when a case body, the else body or the loop-switch slot is missing.
+    /// An operand with no runtime bits has nothing to compare, so a type with one possible value
+    /// folds the whole case list into one branch (see the fold before the head).
+    /// Returns false when a case body or the else body is missing, or when a zero-width operand has
+    /// no value for its items to have been coerced to.
     fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!bool {
         // Collect the case plan first: emitting appends to `air_extra`, which would
         // move the switch's borrowed item slices.
@@ -8244,6 +8247,30 @@ const Emitter = struct {
                 return false;
             }
         }
+        // A zero-width operand leaves the chain nothing to compare, and a type with one possible
+        // value needs no comparison anyway: every item and range endpoint is a value of that type,
+        // so all of them equal the operand, and the first case that carries one is the case the
+        // switch takes. Folding that case list into a single branch is the dispatch itself, not a
+        // shortcut past it; the loop switch is where this shape survives, since Sema resolves a
+        // plain switch on a one-valued operand itself. A valueless type (`noreturn`, an empty enum)
+        // can carry no item at all -- Sema rejects an item it cannot coerce to the operand's type --
+        // so that shape is refused by name rather than folded onto a value that does not exist.
+        const operand_ty = airViewOf(self.sema).typeOf(switch_operand, &self.pt.zcu.intern_pool);
+        const has_items = case_items.items.len != 0 or case_ranges.items.len != 0;
+        var folded_case_body: ?u32 = null;
+        if (!operand_ty.hasRuntimeBits(self.pt.zcu)) {
+            if ((try singleValueRef(self.sema, operand_ty)) != null) {
+                // First match wins, and every case that carries an item or a range matches.
+                for (case_body_ids.items, case_item_counts.items, case_range_counts.items) |case_body, item_count, range_count| {
+                    if (item_count == 0 and range_count == 0) continue;
+                    folded_case_body = case_body;
+                    break;
+                }
+            } else if (has_items) {
+                self.declineStep("body-walk-switch-zero-width");
+                return false;
+            }
+        }
         // A loop switch re-enters its own dispatch, so its operand cannot be read once
         // where the switch stands: the head stores the initial operand into the frame
         // slot the plan gave this switch, opens the label its `switch_dispatch`
@@ -8267,54 +8294,53 @@ const Emitter = struct {
                 try self.body.append(self.gpa, loaded);
                 switch_operand = loaded.toRef();
             } else {
-                // A zero-width operand took no slot, so there is no store and no load.
-                // An item or a range would still need a comparison of that operand,
-                // which no zero-width type can be switched on that way: refuse that
-                // shape by name instead of emitting a comparison the backend cannot
-                // carry.
-                if (case_items.items.len != 0 or case_ranges.items.len != 0) {
-                    self.declineStep("body-walk-loop-switch-zero-width");
-                    return false;
-                }
+                // A zero-width operand took no slot, so the head holds no store and no load; the
+                // fold above decides the case its branch goes to.
                 try self.emitLabel(head_label);
             }
         }
-        var item_cursor: usize = 0;
-        var range_cursor: usize = 0;
-        for (case_body_ids.items, case_item_counts.items, case_range_counts.items) |case_body, count, range_count| {
-            const case_label = self.plan.body_label.items[case_body];
-            for (case_items.items[item_cursor..][0..count]) |item| {
-                const cmp = try self.writer.appendCmpEq(switch_operand, item);
-                const miss_label = self.next_label;
-                self.next_label += 1;
-                try self.body.appendSlice(self.gpa, &.{
-                    cmp,
-                    try self.writer.appendZCondBr(cmp.toRef(), case_label, miss_label),
-                });
-                try self.emitLabel(miss_label);
+        if (folded_case_body) |case_body| {
+            // Straight to the case the operand's one value selects: a chain here would compare a
+            // value with no bits, and every comparison it made would have come out true.
+            try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[case_body]));
+        } else {
+            var item_cursor: usize = 0;
+            var range_cursor: usize = 0;
+            for (case_body_ids.items, case_item_counts.items, case_range_counts.items) |case_body, count, range_count| {
+                const case_label = self.plan.body_label.items[case_body];
+                for (case_items.items[item_cursor..][0..count]) |item| {
+                    const cmp = try self.writer.appendCmpEq(switch_operand, item);
+                    const miss_label = self.next_label;
+                    self.next_label += 1;
+                    try self.body.appendSlice(self.gpa, &.{
+                        cmp,
+                        try self.writer.appendZCondBr(cmp.toRef(), case_label, miss_label),
+                    });
+                    try self.emitLabel(miss_label);
+                }
+                item_cursor += count;
+                // A range case is an inclusive interval, so it takes two comparisons the
+                // case label sees as one condition: the same chain shape as an item, with
+                // the conjunction standing in for the equality. Emitting one condition
+                // per range and leaving the case order alone keeps first-match-wins.
+                for (case_ranges.items[range_cursor..][0..range_count]) |range| {
+                    const cmp_lo = try self.writer.appendCmpGte(switch_operand, range[0]);
+                    const cmp_hi = try self.writer.appendCmpLte(switch_operand, range[1]);
+                    const both = try self.writer.appendBoolAnd(cmp_lo.toRef(), cmp_hi.toRef());
+                    const miss_label = self.next_label;
+                    self.next_label += 1;
+                    try self.body.appendSlice(self.gpa, &.{
+                        cmp_lo,
+                        cmp_hi,
+                        both,
+                        try self.writer.appendZCondBr(both.toRef(), case_label, miss_label),
+                    });
+                    try self.emitLabel(miss_label);
+                }
+                range_cursor += range_count;
             }
-            item_cursor += count;
-            // A range case is an inclusive interval, so it takes two comparisons the
-            // case label sees as one condition: the same chain shape as an item, with
-            // the conjunction standing in for the equality. Emitting one condition
-            // per range and leaving the case order alone keeps first-match-wins.
-            for (case_ranges.items[range_cursor..][0..range_count]) |range| {
-                const cmp_lo = try self.writer.appendCmpGte(switch_operand, range[0]);
-                const cmp_hi = try self.writer.appendCmpLte(switch_operand, range[1]);
-                const both = try self.writer.appendBoolAnd(cmp_lo.toRef(), cmp_hi.toRef());
-                const miss_label = self.next_label;
-                self.next_label += 1;
-                try self.body.appendSlice(self.gpa, &.{
-                    cmp_lo,
-                    cmp_hi,
-                    both,
-                    try self.writer.appendZCondBr(both.toRef(), case_label, miss_label),
-                });
-                try self.emitLabel(miss_label);
-            }
-            range_cursor += range_count;
+            try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
         }
-        try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
         for (case_body_ids.items) |case_body| {
             if (!try self.emitBody(case_body, join)) return false;
         }

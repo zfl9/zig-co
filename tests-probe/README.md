@@ -22,7 +22,6 @@ Shape probes (each header states its expected result or rejection):
 | file | purpose |
 |---|---|
 | `void-switch-plain.zig` | upstream control for the zero-width `loop_switch_br` operand |
-| `zst-loop-switch-one-enum.zig` | zero-width `loop_switch_br` with a case item and a `continue` back edge; rejected by `body-walk-loop-switch-zero-width` |
 
 Direct-return result-pointer control (measured 2026-10-29): `zcall-result-chain-alias.zig` runs
 `leaf -> middle -> outer` with `Result = u32` and every layer `return zcall ...`. It is the
@@ -49,8 +48,9 @@ The `zst-*` and `comptime-param-*` batches that used to be staged here are pinne
 consumers (call arguments, branches, optional wrap, volatile store), zero-width locals and
 aggregates, and zero-width/comptime parameters. Every reader of a value with no runtime bits
 names that type's one value; no slot, store or load is made for it, and a zero-bit result hands
-the child a null result pointer. The one shape still staged here is `zst-loop-switch-one-enum.zig`
-(a zero-width `loop_switch_br` with a case item).
+the child a null result pointer. The zero-width loop switch is pinned there too
+(`tests/zst-loop-switch-*.zig`): the operand takes no slot and the case list folds to the first
+case that carries an item or range, so the head branches without comparing anything.
 
 `coroutine-cost/` holds the task memory and resume cost instruments. It is not run-probe
 runnable: the readings need `ReleaseFast`/`ReleaseSafe` (the engine compiles Debug), several rows

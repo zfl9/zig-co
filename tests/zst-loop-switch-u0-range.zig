@@ -1,9 +1,7 @@
-// A loop switch whose operand is a one-variant enum. Expect: 3. The operand has no bits, but the
-// switch still has an item and re-enters through continue; the lowering must not lose the back edge
-// or compare a zero-width value.
+// A labeled switch whose operand is `u0` and whose one case is a range. Expect: 3. Both range
+// endpoints are values of a type that has only one, so the case folds to a branch instead of a
+// comparison, and the `continue :sw` back edge carries the three entries.
 const std = @import("std");
-
-const One = enum { only };
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -12,10 +10,10 @@ pub const ZTaskContext = struct {
 
 zfn worker() u32 {
     var n: u32 = 0;
-    sw: switch (@as(One, .only)) {
-        .only => {
+    sw: switch (@as(u0, 0)) {
+        0...0 => {
             n += 1;
-            if (n < 3) continue :sw .only;
+            if (n < 3) continue :sw 0;
             break :sw;
         },
     }
