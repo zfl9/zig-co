@@ -1,5 +1,6 @@
 // A runtime packed struct with a u0 field as the spawn Result. Expect: .done, zero-sized.
-// The literal-return control passed; this keeps the value in a runtime local across a suspension.
+// The literal-return test (`zst-scalar-packed-u0-return`) covers the fold; this keeps the value in a
+// runtime local across a suspension.
 const std = @import("std");
 
 const PackedZero = packed struct {

@@ -4139,7 +4139,7 @@ fn emitDriveResumeStore(
 
 /// What the drive call carries after the task handle: the frame the lowered zfn reads its parameters from
 /// and writes its locals into, and the slot it writes its result through (a typed null when the
-/// result type is `void`).
+/// result has no runtime bits).
 const DriveCallOperands = struct {
     frame: Air.Inst.Ref,
     result: Air.Inst.Ref,
@@ -4155,9 +4155,9 @@ const DriveCallOperands = struct {
 /// to one zfn instantiation, so the head cannot name the frame it was allocated with. The or-shape
 /// needs no wrapping arithmetic: `A >= 1`, so `A - 1` cannot underflow.
 ///
-/// The result slot takes the same shape as a spawn's: a `void` result passes a typed null, anything
-/// else the address of the state union's `.done` payload, wrapped in the same optional so the lowered zfn
-/// sees one parameter type on both roads.
+/// The result slot takes the same shape as a spawn's: a result with no runtime bits passes a typed
+/// null, anything else the address of the state union's `.done` payload, wrapped in the same optional
+/// so the lowered zfn sees one parameter type on both roads.
 fn emitDriveCalleeOperands(
     writer: *LowerWriter,
     pt: Zcu.PerThread,
@@ -4225,7 +4225,7 @@ fn emitDriveCalleeOperands(
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const frame_erased_ptr_inst = try writer.appendBitcast(anyopaque_ptr_ty_ref, frame_bytes_inst.toRef());
     try out.append(gpa, frame_erased_ptr_inst);
-    const result_ref: Air.Inst.Ref = if (decode.result_ty.toIntern() == .void_type)
+    const result_ref: Air.Inst.Ref = if (!decode.result_ty.hasRuntimeBits(zcu))
         Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern())
     else blk: {
         const result_ptr_inst = try writer.appendFieldPtr(
@@ -5655,9 +5655,10 @@ fn emitSpawnFrame(
     };
 }
 
-/// Build the result operand the inner call is handed: the `state.done` payload for a non-void result
-/// (`*UserRet` bitcast to `*anyopaque`, then wrapped optional, matching the hidden parameter's type), or a
-/// typed null for a void result, which the callee ignores.
+/// Build the result operand the inner call is handed: the `state.done` payload for a result that
+/// occupies bytes (`*UserRet` bitcast to `*anyopaque`, then wrapped optional, matching the hidden
+/// parameter's type), or a typed null for a result with no runtime bits (`void` and every zero-width
+/// type), which the callee never writes.
 ///
 /// The null is typed rather than an untyped `.null_value`: an untyped null must not enter call
 /// arguments directly (the LLVM lowerer's `.null` path explodes on it), while the normal road has
@@ -5674,7 +5675,7 @@ fn emitSpawnResultOperand(
     const anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern());
-    if (site.child_result_ty.toIntern() == .void_type) {
+    if (!site.child_result_ty.hasRuntimeBits(pt.zcu)) {
         return Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
     }
     const result_ptr_inst = try writer.appendFieldPtr(
@@ -5736,7 +5737,18 @@ const LowerWriter = struct {
         } } });
     }
 
+    /// Write a value through a pointer the pass built. A store always writes bytes: the frontend
+    /// never emits one whose pointee has a single possible value (`Sema.storePtr2` drops those), so
+    /// a zero-width pointee here means the pass skipped one of its own guards. Its LLVM lowering is
+    /// `intType(0)` for the integer-shaped zero-width types, and even where a store would be legal
+    /// (an empty struct) the matching read is not, so this fails where the offending site is on the
+    /// stack instead of inside the backend.
     fn appendStore(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+        const zcu = writer.sema.pt.zcu;
+        const pointee = airViewOf(writer.sema).typeOf(lhs, &zcu.intern_pool).childType(zcu);
+        if (!pointee.hasRuntimeBits(zcu)) {
+            ice("z lowering pass built a store through a zero-width pointee", .{});
+        }
         return writer.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
@@ -7870,11 +7882,11 @@ const Emitter = struct {
         try self.body.append(self.gpa, try self.writer.appendZLabel(id));
     }
 
-    /// True when an instruction names storage, i.e. its type has runtime value bits. A
-    /// `noreturn` container is the shape of a loop that never leaves; it delivers nothing.
+    /// True when an instruction's type carries a value the frame has to hold: `noreturn` delivers
+    /// nothing, and a type with no runtime bits has one possible value that every reader names
+    /// without any storage at all.
     fn isValueCarrier(self: *Emitter, inst: Air.Inst.Index) bool {
-        const ty = dataOf(self.sema, inst).ty_pl.ty.toType().toIntern();
-        return ty != .void_type and ty != .noreturn_type;
+        return dataOf(self.sema, inst).ty_pl.ty.toType().hasRuntimeBits(self.pt.zcu);
     }
 
     /// A slot access: where its pointer instruction stands and whether the caller must lay it down.
@@ -7900,11 +7912,15 @@ const Emitter = struct {
 
     /// Pointer a call site hands the child for its result: the caller-side frame slot when no
     /// single delivery shape can carry it, the shape's own location otherwise, and the function
-    /// result location by default.
+    /// result location by default. A result with no runtime bits has no location at all -- the child
+    /// writes nothing and every reader names the type's one value -- so the child is handed a typed
+    /// null there, exactly as a `void` result is.
     fn deliveryPtr(self: *Emitter, pseudo: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
+        const site = self.tables.call_site_of.get(pseudo) orelse
+            gateFail("call delivery pointer without a call-site record");
+        if (!site.child_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
         if (self.layout.call_result_stack.get(pseudo)) |alloc_inst| return alloc_inst.toRef();
         if (self.tables.call_result_slot.get(pseudo)) |slot| {
-            const site = self.tables.call_site_of.get(pseudo) orelse gateFail("call result frame slot without a call-site record");
             const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_result_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
             try self.body.append(self.gpa, slot_ptr);
@@ -8088,8 +8104,9 @@ const Emitter = struct {
         const resume_typed = try self.writer.appendBitcast(child_mut_site_ref, resume_ptr.toRef());
         const child_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, resume_typed.toRef());
         const delivery_ptr = try self.deliveryPtr(pseudo);
-        // A void result reaches the child as a null pointer, so it stores nothing; the rest of
-        // the delivery material only exists when there is a location to fill.
+        // A result with no runtime bits reaches the child as a null pointer (see `deliveryPtr`), so
+        // it stores nothing; the rest of the delivery material only exists when there is a location
+        // to fill.
         const result_any: ?Air.Inst.Index = if (delivery_ptr) |ptr|
             try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, ptr)
         else
@@ -8646,14 +8663,17 @@ const Emitter = struct {
     /// Deliver a result and leave the body.
     ///
     /// Most results are already where the driver reads them, so the arm's job is to decide which of
-    /// the three ways that happened and store only when it did not.
+    /// the three ways that happened and store only when it did not. A result with no runtime bits is
+    /// the fourth shape and needs no store at all: `result_ptr` is null, the caller hands a null, and
+    /// every reader names the type's one value.
     fn emitRetArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!bool {
         const operand = dataOf(self.sema, inst).un_op;
         if (tagOf(self.sema, inst) == .ret_load) {
             // The composite went through `ret_ptr`, which the prologue redirected at the caller's
             // result location, so the value is already in place.
-        } else if (operand == .void_value) {
-            // Void result: the driver reads no value.
+        } else if (!airViewOf(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) {
+            // A `void` or zero-width result: the driver reads no bytes, and a store through the
+            // absent result location would be the zero-width write the backend cannot lower.
         } else if (operand.toIndexAllowNone()) |operand_inst| {
             if (self.tables.call_site_of.contains(operand_inst) or tagOf(self.sema, operand_inst) == .z_yield) {
                 // A call wrote the result location directly. A yield is a suspend point too, but one that
@@ -9716,8 +9736,11 @@ const PlanTables = struct {
     local_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     local_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Yield sites whose resume value has no runtime bits, so the rejoin arm can be skipped.
+    /// Suspend sites whose value has no runtime bits: a yield whose resume type has none needs no
+    /// rejoin, and a call whose result has none needs no delivery location. So both take the value
+    /// road instead -- every reader names the type's one value (see `placeZeroWidthReads`).
     zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     yield_slot_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
     /// needs one: the next resume overwrites the payload the driver wrote, so the copy is what
@@ -9744,6 +9767,7 @@ const PlanTables = struct {
         self.local_slot.deinit(gpa);
         self.ret_ptr_insts.deinit(gpa);
         self.zero_width_yields.deinit(gpa);
+        self.zero_width_calls.deinit(gpa);
         self.yield_slot_requests.deinit(gpa);
         self.yield_slot.deinit(gpa);
         self.loop_switch_slot.deinit(gpa);
@@ -9809,13 +9833,22 @@ const PlanTables = struct {
         // consumer is a delivery shape, the child writes that location itself and no material is
         // needed. Otherwise the result lands in a caller-side frame slot and every consumer reads
         // the slot back where it stands, which covers any number of consumers and any consumer
-        // shape. A result with no runtime bits has nothing to park, so it needs the single consumer
-        // the delivery material knows.
+        // shape. A result with no runtime bits never reaches that walk: it takes the value road
+        // below, where every consumer names the type's one value.
         // Stores a call result already filled, so the walk drops them instead of overwriting the
         // delivered value with the register one.
         {
             var pseudo_it = self.call_site_of.keyIterator();
             while (pseudo_it.next()) |pseudo| {
+                const pseudo_site = self.call_site_of.get(pseudo.*).?;
+                // A result with no runtime bits needs neither a location nor a slot: the child never
+                // writes one (its own `ret` names a value, not storage) and every reader names the
+                // type's one value, whatever shape it has. The pseudo still drives the child, so it
+                // stays a suspend site; only its value stops being storage.
+                if (!pseudo_site.child_result_ty.hasRuntimeBits(zcu)) {
+                    try self.zero_width_calls.put(gpa, pseudo.*, {});
+                    continue;
+                }
                 var target: ?PseudoTarget = null;
                 var uses: u32 = 0;
                 for (survey.bodies.items, 0..) |_, body_id| {
@@ -9842,11 +9875,6 @@ const PlanTables = struct {
                         };
                     }
                 }
-                const pseudo_site = self.call_site_of.get(pseudo.*).?;
-                // A child whose result type is `void` returns no value at all: it needs no delivery
-                // location and no slot, and the walk lays down its `br` or `ret` without material
-                // whatever the consumer count is.
-                if (pseudo_site.child_result_ty.toIntern() == .void_type) continue;
                 // The direct write below serves exactly one consumer, so it stands only when the
                 // delivery shape above is the *only* read: another consumer would keep reading the
                 // pseudo itself, which nothing lays down.
@@ -9862,13 +9890,6 @@ const PlanTables = struct {
                         try self.pseudo_target.put(gpa, pseudo.*, resolved);
                         continue;
                     }
-                }
-                if (!pseudo_site.child_result_ty.hasRuntimeBits(zcu)) {
-                    // A result with no bits and no consumer needs no delivery location at all; the
-                    // remaining consumer shapes are the ones the walk handles without material.
-                    if (uses == 0) continue;
-                    log.debug("decline step=pseudo-use count={d}", .{uses});
-                    return false;
                 }
                 try self.call_result_slot_requests.append(gpa, pseudo.*);
             }
@@ -10026,6 +10047,11 @@ const SlotLayout = struct {
             var walker = RefReader{ .sema = sema };
             for (tables.value_containers.items) |inst| {
                 const container_ty = dataOf(sema, inst).ty_pl.ty.toType();
+                // A container whose value has no runtime bits stores and delivers nothing: its
+                // readers name the type's one value (see `placeContainerReads`), so it owns no slot
+                // here -- and `valueContainerPtr` then reports a missed reader by name instead of
+                // handing it zero-width storage.
+                if (!container_ty.hasRuntimeBits(zcu)) continue;
                 if (try valueContainerStaysOnStack(
                     sema,
                     &run.order_walk,
@@ -10075,6 +10101,9 @@ const SlotLayout = struct {
             if (layout.local_stack.contains(inst)) continue;
             const alloc_ty = dataOf(sema, inst).ty;
             const local_ty = alloc_ty.childType(zcu);
+            // A zero-width local keeps its slot even though no value is ever written through it: the
+            // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
+            // suspend), and a field of a zero-width type has an offset without occupying bytes.
             const slot = try frame.appendBodySlot(gpa, local_ty.toIntern());
             // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
             // would honor it. The frame is that storage now, so the declaration travels with the
@@ -10137,7 +10166,11 @@ const SlotLayout = struct {
         }
         try reportTierCensus(pt, sema, tables, &layout);
         for (run.spill.defs.items) |def| {
-            const slot = try frame.appendSpill(gpa, run.spill.ty_of.get(def).?.toIntern());
+            const def_ty = run.spill.ty_of.get(def).?;
+            // A spilled value with no runtime bits has nothing to park: every reader takes the
+            // type's one value, so the definition keeps no slot (see `emitSpills`).
+            if (!def_ty.hasRuntimeBits(zcu)) continue;
+            const slot = try frame.appendSpill(gpa, def_ty.toIntern());
             try run.spill.slot_of.put(gpa, def, slot);
         }
         // Reported here rather than in `spillAnalyze` because a plan rebuild re-runs that analysis
@@ -10410,14 +10443,22 @@ const BodyPrologue = struct {
             try self.z_main.append(self.gpa, slot_ptr);
             if (!try self.redirectUses(inst_count, local_inst, slot_ptr.toRef(), "alloc-rewrite")) return false;
         }
-        // A return pointer only exists for a composite result, so a void body never carries one; the
-        // absent result location is therefore never needed here.
-        if (self.tables.ret_ptr_insts.items.len != 0 and self.result_ptr == null) {
-            log.debug("decline step=ret-ptr-void", .{});
-            return false;
-        }
-        for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
-            if (!try self.redirectUses(inst_count, ret_ptr_inst, self.result_ptr.?.ref, "ret-ptr-rewrite")) return false;
+        // A return pointer names the caller's result location. A body whose result has no runtime
+        // bits has no such location (`result_ptr` is null), but its `ret_ptr` still needs a defined
+        // address: the composite-write path derives field pointers from it, and those instructions
+        // stay in the body (the stores through them are the ones Sema already dropped). An `alloc`
+        // of the pointer type is the upstream answer for "the address of a zero-bit value": it
+        // lowers to a well-defined non-null integer, and nothing is ever written through it.
+        if (self.result_ptr) |result_ptr| {
+            for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
+                if (!try self.redirectUses(inst_count, ret_ptr_inst, result_ptr.ref, "ret-ptr-rewrite")) return false;
+            }
+        } else {
+            for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
+                const scratch = try self.writer.appendAlloc(dataOf(self.sema, ret_ptr_inst).ty);
+                try self.z_main.append(self.gpa, scratch);
+                if (!try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef(), "ret-ptr-scratch")) return false;
+            }
         }
         return true;
     }
@@ -10478,11 +10519,23 @@ const BodyPrologue = struct {
         const entry = try self.loads_by_user.getOrPut(self.gpa, user);
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         try entry.value_ptr.append(self.gpa, load);
-        const outcome = try walkInstruction(walker, user, .{
-            .replace = .{ .old = def, .new = load.toRef() },
-        });
+        return self.redirectRead(walker, user, def, load.toRef());
+    }
+
+    /// Point one reader at `replacement` and answer whether the walk understood the instruction. The
+    /// replacement is a slot load for a value that crosses a suspend, or the type's one value for a
+    /// value that has no bits. The call-site argument tables are a copy of the body's operands, so
+    /// they are relinked here rather than at each placement shape.
+    fn redirectRead(
+        self: *BodyPrologue,
+        walker: *RefWalker,
+        user: Air.Inst.Index,
+        def: Air.Inst.Index,
+        replacement: Air.Inst.Ref,
+    ) Zcu.SemaError!bool {
+        const outcome = try walkInstruction(walker, user, .{ .replace = .{ .old = def, .new = replacement } });
         if (!outcome.ok) return false;
-        relinkSiteArgs(&self.tables.call_site_of, user, def, load.toRef());
+        relinkSiteArgs(&self.tables.call_site_of, user, def, replacement);
         return true;
     }
 
@@ -10500,8 +10553,19 @@ const BodyPrologue = struct {
         // The users index was built before this material existed, so the walk below visits the
         // instructions that existed then; the material itself carries no cross-suspend operand.
         for (self.spill.defs.items) |def| {
-            const slot = self.spill.slot_of.get(def).?;
             const def_ty = self.spill.ty_of.get(def).?;
+            // A value with no runtime bits has no state to park: every reader names the type's one
+            // value on either side of the suspend, and `SlotLayout` reserved no slot for it. The
+            // store/load pair a slot would cost is exactly the zero-width traffic no backend can
+            // lower.
+            if (!def_ty.hasRuntimeBits(self.pt.zcu)) {
+                if (!try self.placeReads(def, def_ty, null)) {
+                    log.debug("decline step=spill-single-value", .{});
+                    return false;
+                }
+                continue;
+            }
+            const slot = self.spill.slot_of.get(def).?;
             const slot_ptr = try self.writer.appendFieldPtr(
                 Air.internedToRef((try naturalPtrType(self.pt, def_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
@@ -10562,13 +10626,28 @@ const BodyPrologue = struct {
         }
     }
 
-    /// Point every reader of `def` that stands in a later segment at a fresh load of `slot_ptr`.
-    /// The load takes the read's own place, so it shares the arm with its consumer and no join can
-    /// route around it; only an instruction the walk lays down can dangle, and a `br` into a
-    /// container is that container's delivery, not a read of its result. The abstained tag goes into
-    /// `decline` so the user-visible wording can name the construct instead of the stage; the caller
-    /// names its own delivery shape in the log.
-    fn placeReads(self: *BodyPrologue, def: Air.Inst.Index, def_ty: Type, slot_ptr: Air.Inst.Index) Zcu.SemaError!bool {
+    /// Point every reader of `def` at a fresh load of `slot_ptr`, or, when the value has no runtime
+    /// bits, at the type's one possible value (`slot_ptr == null`). A load takes the read's own
+    /// place, so it shares the arm with its consumer and no join can route around it; only an
+    /// instruction the walk lays down can dangle, and a `br` into a container is that container's
+    /// delivery, not a read of its result. The abstained tag goes into `decline` so the user-visible
+    /// wording can name the construct instead of the stage; the caller names its own delivery shape
+    /// in the log.
+    fn placeReads(
+        self: *BodyPrologue,
+        def: Air.Inst.Index,
+        def_ty: Type,
+        slot_ptr: ?Air.Inst.Index,
+    ) Zcu.SemaError!bool {
+        const single: ?Air.Inst.Ref = if (slot_ptr == null)
+            (try singleValueRef(self.sema, def_ty)) orelse {
+                // A type with no runtime bits and no single value (`noreturn`, an empty enum) cannot
+                // be named by its readers either; that shape is refused instead of parked.
+                log.debug("decline step=single-value", .{});
+                return false;
+            }
+        else
+            null;
         var walker = RefWalker{ .sema = self.sema };
         var user_cursor = self.order_walk.users.usersCursor(def);
         while (user_cursor.next()) |user| {
@@ -10576,7 +10655,17 @@ const BodyPrologue = struct {
             const user_tag = tagOf(self.sema, user);
             if (readsNothing(user_tag)) continue;
             if (user_tag == .br and dataOf(self.sema, user).br.block_inst == def) continue;
-            if (!try self.loadRedirect(&walker, user, def, def_ty, slot_ptr)) {
+            const placed = if (single) |value|
+                try self.redirectRead(&walker, user, def, value)
+            else
+                try self.loadRedirect(
+                    &walker,
+                    user,
+                    def,
+                    def_ty,
+                    slot_ptr orelse gateFail("read placement without a slot or a single value"),
+                );
+            if (!placed) {
                 markWalkUnsupported(self.decline, self.sema, user);
                 return false;
             }
@@ -10586,10 +10675,19 @@ const BodyPrologue = struct {
 
     /// A value-carrying container delivers its result into its own frame slot, or into the alloca
     /// that stands in for one when the read stays in the same run. The slot pointer is issued in
-    /// the prologue, so the read stays valid across a suspend as well.
+    /// the prologue, so the read stays valid across a suspend as well. A container whose value has
+    /// no runtime bits has no slot (`SlotLayout` skipped it) and no store (`isValueCarrier` refuses
+    /// it): its readers name the type's one value instead.
     fn placeContainerReads(self: *BodyPrologue) Zcu.SemaError!bool {
         for (self.tables.value_containers.items) |block_inst| {
             const container_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
+            if (!container_ty.hasRuntimeBits(self.pt.zcu)) {
+                if (!try self.placeReads(block_inst, container_ty, null)) {
+                    log.debug("decline step=block-reads", .{});
+                    return false;
+                }
+                continue;
+            }
             const slot_ptr = if (self.layout.value_container_stack.get(block_inst)) |alloc_inst| alloc_inst else blk: {
                 const field_ptr = try self.writer.appendFieldPtr(
                     Air.internedToRef((try naturalPtrType(self.pt, container_ty)).toIntern()),
@@ -10659,6 +10757,32 @@ const BodyPrologue = struct {
             if (!try self.placeReads(inst, yield_ty, slot_ptr)) {
                 log.debug("decline step=yield-reads", .{});
                 return false;
+            }
+        }
+        return true;
+    }
+
+    /// A suspension whose value has no runtime bits: a `z_yield` with a zero-width resume type, or a
+    /// `z_call` with a zero-width result. There is nothing to park and nothing to read back, so every
+    /// reader names the type's one possible value on both sides of the suspend. The instruction
+    /// itself stays (a yield still parks, a call still drives its child); only its value stops being
+    /// storage.
+    ///
+    /// A type with no runtime bits and no single value (`noreturn`, an empty enum) cannot be named
+    /// this way; `placeReads` refuses it rather than parking a value nobody can read.
+    fn placeZeroWidthReads(self: *BodyPrologue) Zcu.SemaError!bool {
+        const sets = [_]*const std.AutoHashMapUnmanaged(Air.Inst.Index, void){
+            &self.tables.zero_width_calls,
+            &self.tables.zero_width_yields,
+        };
+        for (sets) |set| {
+            var site_it = set.keyIterator();
+            while (site_it.next()) |inst| {
+                const ty = airViewOf(self.sema).typeOfIndex(inst.*, &self.pt.zcu.intern_pool);
+                if (!try self.placeReads(inst.*, ty, null)) {
+                    log.debug("decline step=zero-width-reads", .{});
+                    return false;
+                }
             }
         }
         return true;
@@ -10879,9 +11003,10 @@ fn emitPlan(
         log.debug("decline step=ies-unresolved", .{});
         return false;
     }
-    // A void result has no location to hand a child: such a body passes no result pointer at
-    // all, so the delivery material below is built on demand rather than declining.
-    const void_result = result_ty.toIntern() == .void_type;
+    // A result with no runtime bits has no location to hand a child: this body builds no result
+    // material, and it passes a typed null on (`emitChildCall`) while its own `ret` stores nothing
+    // (`emitRetArm`). `void` is the common case, but every zero-width type takes the same road.
+    const result_has_bits = result_ty.hasRuntimeBits(zcu);
     // The prologue re-emits the parameter loads and the return pointer, and the walker
     // rewrites every argument use; the body walk skips `.arg` and the value-carrying debug
     // records, so what remains is a plan over blocks and branches.
@@ -11040,9 +11165,9 @@ fn emitPlan(
     );
     const frame_ptr_inst = frame_access.frame_ptr_inst;
     try z_main.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
-    // The result pointer is the shared delivery location; a void body has none, so it emits no
-    // material and its call sites hand the child nothing.
-    const result_ptr: ?ResultPointer = if (void_result) null else try emitResultPointer(
+    // The result pointer is the shared delivery location; a body whose result has no runtime bits
+    // has none, so it emits no material and its call sites hand the child a null.
+    const result_ptr: ?ResultPointer = if (!result_has_bits) null else try emitResultPointer(
         pt,
         &writer,
         base_refs.anyopaque_ptr_ty_ref,
@@ -11082,6 +11207,7 @@ fn emitPlan(
     if (!try prologue.placeContainerReads()) return false;
     if (!try prologue.placeCallResultReads()) return false;
     if (!try prologue.placeYieldReads(params.task)) return false;
+    if (!try prologue.placeZeroWidthReads()) return false;
     // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
     // continuation, in site order, and case k jumps to the k'th entry of that table. checkPlan
     // proved every site carries a continuation label, so the unwrap below cannot trap.

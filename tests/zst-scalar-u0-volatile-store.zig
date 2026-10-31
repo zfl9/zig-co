@@ -1,5 +1,6 @@
-// A zero-bit integer child result through zcall. Expect: 1.
-// The child's result pointer is non-void, so the child's return still reaches a store.
+// A u0 store through a volatile pointer. Expect: 1.
+// Volatile keeps the store observable, which pins that the assignment is dropped by Sema (the pointee
+// has one possible value) rather than by the backend tolerating a zero-width write.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -7,21 +8,18 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-zfn child() u0 {
+zfn worker() u32 {
+    var x: u0 = 0;
+    const p: *volatile u0 = @as(*volatile u0, @volatileCast(&x));
     _ = @yield();
-    return 0;
-}
-
-zfn parent() u32 {
-    const x = zcall child();
-    _ = x;
+    p.* = 0;
     return 1;
 }
 
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa_state.allocator();
-    const t = try @spawn(a, parent, .{});
+    const t = try @spawn(a, worker, .{});
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,

@@ -1,6 +1,6 @@
 // A runtime [1]u0 result through @spawn. Expect: .done, zero-sized.
-// The literal-return control passed; keeping the array in a runtime local prevents Sema from folding
-// the whole return operand away and tests the actual value lowering.
+// The literal-return test (`zst-scalar-array-u0-return`) covers the fold; keeping the array in a
+// runtime local forces the value path instead.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

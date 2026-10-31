@@ -1,6 +1,6 @@
 // A zero-sized value produced by a runtime if-expression and consumed after a suspension. Expect:
-// 1. The block's value container has no bytes, so the normal container slot/store path must either
-// omit it or handle a zero-width store without corrupting the frame.
+// 1. The block's value container has no bytes, so it takes no slot and its delivery emits no store;
+// the consumer names the one value.
 const std = @import("std");
 
 const Empty = struct {};

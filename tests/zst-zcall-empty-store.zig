@@ -1,21 +1,27 @@
-// A `switch` whose operand is a `zcall` void result. Expect: 1.
-// The switch has only an else arm, so no value comparison is needed; the call result is still a
-// pseudo-instruction, and emitSwitch currently rejects every call-site operand by name.
+// A zero-sized zcall result assigned to a local. Expect: 1. Sema drops the store (the pointee has
+// one possible value), so the child needs no destination and the read takes the one value.
 const std = @import("std");
+
+const Empty = struct {};
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 
-zfn child() void {
+fn take(_: Empty) u32 {
+    return 1;
+}
+
+zfn child() Empty {
     _ = @yield();
+    return .{};
 }
 
 zfn parent() u32 {
-    switch (zcall child()) {
-        else => return 1,
-    }
+    var e: Empty = .{};
+    e = zcall child();
+    return take(e);
 }
 
 pub fn main() !void {

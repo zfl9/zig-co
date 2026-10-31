@@ -1,5 +1,6 @@
 // A zero-bit integer result through @spawn. Expect: .done with a zero-sized u0 payload.
-// This separates the plain scalar path from the enum-tag path already known to crash.
+// A zero-bit result takes no location at all: the callee writes nothing and the driver reads
+// the one value its type has.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

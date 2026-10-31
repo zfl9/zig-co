@@ -1,6 +1,6 @@
 // A single-variant union returned from a runtime local. Expect: .done with the only tag.
-// The earlier union probe returned a literal; this one keeps the value in a runtime variable across
-// a suspension, so Sema cannot replace the return operand with a void constant.
+// The literal-return test (`zst-return-one-union`) covers the fold; this one keeps the value in a
+// runtime variable across a suspension, so the return operand is a real value, not a constant.
 const std = @import("std");
 
 const One = union(enum) { only: void };

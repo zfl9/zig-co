@@ -1,21 +1,21 @@
-// A zero-sized zcall result returned directly by the parent. Expect: .done with a zero-sized
-// payload. This is the control for the direct-to-result delivery shape (the single-consumer ret).
+// A `switch` whose operand is a `zcall` void result. Expect: 1.
+// The switch has only an else arm, so no value comparison is needed; the void result becomes the
+// void value while the call itself still drives the child.
 const std = @import("std");
 
-const Empty = struct {};
-
 pub const ZTaskContext = struct {
-    pub const Result = Empty;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 
-zfn child() Empty {
+zfn child() void {
     _ = @yield();
-    return .{};
 }
 
-zfn parent() Empty {
-    return zcall child();
+zfn parent() u32 {
+    switch (zcall child()) {
+        else => return 1,
+    }
 }
 
 pub fn main() !void {
@@ -24,7 +24,7 @@ pub fn main() !void {
     const t = try @spawn(a, parent, .{});
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
-        .done => |v| if (@sizeOf(@TypeOf(v)) != 0) return error.BadResult,
+        .done => |v| if (v != 1) return error.BadResult,
         else => return error.NotDone,
     }
 }

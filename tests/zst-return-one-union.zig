@@ -1,6 +1,6 @@
 // ZST return through @spawn: Result is a one-variant tagged union. Expect: .done with the only
-// tag and a zero-sized payload. A non-void result normally takes the state.done address even when
-// that address has no bytes behind it.
+// tag and a zero-sized payload. A zero-bit result has no caller location to take: the driver passes
+// a null result pointer and the payload address is never formed.
 const std = @import("std");
 
 const One = union(enum) { only: void };

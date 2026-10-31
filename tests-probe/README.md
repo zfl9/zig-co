@@ -22,6 +22,7 @@ Shape probes (each header states its expected result or rejection):
 | file | purpose |
 |---|---|
 | `void-switch-plain.zig` | upstream control for the zero-width `loop_switch_br` operand |
+| `zst-loop-switch-one-enum.zig` | zero-width `loop_switch_br` with a case item and a `continue` back edge; rejected by `body-walk-loop-switch-zero-width` |
 
 Direct-return result-pointer control (measured 2026-10-29): `zcall-result-chain-alias.zig` runs
 `leaf -> middle -> outer` with `Result = u32` and every layer `return zcall ...`. It is the
@@ -33,150 +34,23 @@ chain and ends at the spawned task's `state.done` payload, with no intermediate 
 | `zcall-result-chain-alias.zig` | all-direct-return `zcall` chain, runtime-bit result | PASS | result pointer aliases to `state.done`; no copy |
 
 See `docs/discussions/2026-10-28-zst-comptime-edge-review.md` §10.6 for the AIR, LLVM IR, and
-assembly evidence. This control does not cover zero-bit results or a layer with an intermediate
-consumer/conversion; those break the alias chain.
+assembly evidence. The chain only applies to results with runtime bits: a zero-bit result takes no
+result pointer at all, and a layer with an intermediate consumer or conversion breaks the alias.
 
 The zero-bit zfn parameter shapes are pinned in `tests/zfn-param-*`: a single-valued parameter takes
 no frame slot, and the parameters behind it keep theirs. A probe that passes is a test that has not
 been filed yet, so none of those shapes remains here.
 
-## ZST / comptime edge batch (first measured 2026-10-28)
+## Zero-bit family
 
-These staging probes came from the read-only ZST/comptime review. `zst-` and `comptime-param-`
-were run after the build finished. `zst-` includes `comptime-param-zst-after-runtime` because that
-filename also matches the keyword.
-
-```text
-first batch (23 cases below):       pass=18 reject=3 crash=2
-./work/run-probe.sh comptime-param- pass=5  reject=0 crash=0 (total=5)
-```
-
-The red shapes fall into three classes. A later runtime-value batch (below) showed that some
-PASS rows here are literal/OPV masks rather than backend-safe paths:
-
-- `zst-return-one-enum` / `zst-zcall-one-enum`: CRASH in `intType` via `airStore -> lowerValue -> enum_tag`;
-- `zst-yield-empty-use` / `zst-zcall-empty-two-uses`: REJECT at `emit-verify-dominance` because
-  the zero-bit value is used without a definition;
-- `zst-loop-switch-one-enum`: REJECT by name (`body-walk-loop-switch-zero-width`) for a legal
-  switch with a case item.
-
-Result path:
-
-| file | shape | measured | target |
-|---|---|---|
-| `zst-return-empty-array.zig` | `Result = [0]u8` through `@spawn` | PASS | PASS |
-| `zst-return-one-enum.zig` | `Result = enum { only }` | CRASH (`intType`) | PASS |
-| `zst-return-one-union.zig` | `Result = union(enum) { only: void }` | PASS (literal only; runtime variant CRASH) | PASS |
-| `zst-return-optional-empty.zig` | `Result = ?Empty` | PASS | PASS |
-| `zst-return-empty-error-union.zig` | `Result = error{}!Empty` | PASS | PASS |
-
-`zcall` result delivery:
-
-| file | shape | measured | target |
-|---|---|---|
-| `zst-zcall-empty-discard.zig` | discarded `zcall` result in a `u32` parent | PASS | PASS |
-| `zst-zcall-empty-discard-void.zig` | discarded `zcall` result in a `void` parent | PASS | PASS |
-| `zst-zcall-empty-two-uses.zig` | zero-sized result passed to two plain calls | REJECT (`emit-verify-dominance`) | PASS (2) |
-| `zst-zcall-empty-ret.zig` | zero-sized result returned directly | PASS | PASS |
-| `zst-zcall-empty-store.zig` | zero-sized result stored in a local | PASS | PASS |
-| `zst-zcall-one-enum.zig` | one-variant enum result consumed by a plain call | CRASH (`intType`) | PASS (1) |
-
-Yield values, locals, and aggregates:
-
-| file | shape | measured | target |
-|---|---|---|
-| `zst-yield-empty-use.zig` | zero-sized `ResumeArg` used after `@yield` | REJECT (`emit-verify-dominance`) | PASS (1) |
-| `zst-yield-one-enum.zig` | one-variant enum `ResumeArg` switched after `@yield` | PASS | PASS (23) |
-| `zst-yield-zero-array.zig` | `[0]u8` `ResumeArg`, length read after `@yield` | PASS | PASS (23) |
-| `zst-local-address.zig` | address of a zero-sized local across `@yield` | PASS | PASS (17) |
-| `zst-local-pointer.zig` | pointer to a zero-sized local written across `@yield` | PASS | PASS (1) |
-| `zst-block-value.zig` | zero-sized if-expression value across `@yield` | PASS | PASS (1) |
-| `zst-loop-switch-one-enum.zig` | loop switch on a one-variant enum with `continue` | REJECT (`body-walk-loop-switch-zero-width`) | PASS (3) |
-| `zst-switch-one-enum.zig` | plain switch on a one-variant enum with a case item | PASS | PASS (30) |
-
-Comptime parameter positions:
-
-| file | shape | measured | target |
-|---|---|---|
-| `comptime-param-after-runtime.zig` | runtime, comptime type, runtime value | PASS | PASS (30) |
-| `comptime-param-middle.zig` | runtime, comptime type, runtime | PASS | PASS (3) |
-| `comptime-param-zst-after-runtime.zig` | runtime, comptime zero-sized value, runtime | PASS | PASS (30) |
-| `comptime-param-only.zig` | only comptime parameters; frame `params=0` | PASS | PASS (42) |
-| `comptime-param-zcall-after-runtime.zig` | same order through `zcall` | PASS | PASS (30) |
-
-Context and aggregate edges:
-
-| file | shape | measured | target |
-|---|---|---|
-| `zst-ctx-empty-field.zig` | zero-sized `ZTaskContext` field read after `@yield` | PASS | PASS (1) |
-| `zst-error-union-param.zig` | runtime parameter of type `error{}!Empty` | PASS | PASS (26) |
-| `zst-slice-empty.zig` | `[]const Empty` parameter | PASS | PASS (3) |
-
-## ZST runtime-value / consumer batch (measured 2026-10-28)
-
-This batch separates literal/OPV results from values held in runtime locals, and adds consumer
-shapes the first batch did not cover. It found that several first-batch PASS rows were masked by
-Sema folding the value to a void/OPV constant.
-
-```text
-./work/run-probe.sh zst-scalar- zst-consumer- zst-yield-enum-call zst-yield-empty-store
-pass=12 reject=3 crash=6 (total=21)
-
-./work/run-probe.sh zst-   # both batches: pass=30 reject=6 crash=8 (total=44)
-```
-
-Masked controls (same type, runtime local instead of a literal):
-
-| file | shape | measured | target |
-|---|---|---|---|
-| `zst-scalar-union-runtime-return.zig` | one-variant union from a runtime local | CRASH (`lowerType` union tag) | PASS |
-| `zst-scalar-array-u0-runtime-return.zig` | `[1]u0` from a runtime local | CRASH (`lowerType` array child) | PASS |
-| `zst-scalar-packed-u0-runtime-return.zig` | `packed struct { z: u0 }` from a runtime local | CRASH (`lowerType` packed backing int) | PASS |
-
-These literally passed, so they are controls, not evidence that the runtime path works:
-
-| file | shape | measured | target |
-|---|---|---|---|
-| `zst-scalar-array-u0-return.zig` | `[1]u0` literal return | PASS | PASS |
-| `zst-scalar-packed-u0-return.zig` | `packed struct { z: u0 }` literal return | PASS | PASS |
-
-Zero-bit scalar and aggregate values:
-
-| file | shape | measured | target |
-|---|---|---|---|
-| `zst-scalar-u0-return.zig` | `Result = u0`, literal zero | CRASH (`intType(0)`) | PASS |
-| `zst-scalar-u0-zcall.zig` | child returns `u0` through `zcall` | CRASH (`intType(0)`) | PASS |
-| `zst-scalar-union-block.zig` | runtime union if-expression value across `@yield` | CRASH (`lowerType` union tag) | PASS |
-| `zst-scalar-u0-local.zig` | `u0` local address/value across `@yield` | PASS | PASS |
-| `zst-scalar-u0-field.zig` | `struct { z: u0, v: u32 }` local across `@yield` | PASS | PASS |
-| `zst-scalar-u0-volatile-store.zig` | `u0` store through a volatile pointer | PASS | PASS |
-| `zst-scalar-array-u0.zig` | `[1]u0` local across `@yield` | PASS | PASS |
-| `zst-scalar-packed-u0.zig` | `packed struct { z: u0 }` local across `@yield` | PASS | PASS |
-| `zst-scalar-enum-local-call.zig` | one-variant enum local consumed by a plain call | PASS | PASS |
-
-Consumer shapes for zero-bit `@yield` / `zcall` values:
-
-| file | shape | measured | target |
-|---|---|---|---|
-| `zst-consumer-single-call.zig` | one ordinary call consumes a zero-sized `zcall` result | REJECT (`emit-verify-dominance`) | PASS (1) |
-| `zst-consumer-br-two.zig` | two block branches consume a zero-sized `zcall` result | REJECT (`emit`) | PASS (2) |
-| `zst-consumer-switch-call.zig` | `switch` on a `zcall` void result with an else arm | PASS | PASS (1) |
-| `zst-consumer-optional-wrap.zig` | zero-sized `zcall` result wrapped into `?Empty` | PASS | PASS (1) |
-| `zst-consumer-volatile-store.zig` | zero-sized `zcall` result stored through a volatile pointer | PASS | PASS (1) |
-| `zst-yield-enum-call.zig` | one-variant enum `ResumeArg` passed to an ordinary call | REJECT (`emit-verify-dominance`) | PASS (1) |
-| `zst-yield-empty-store.zig` | zero-sized `@yield` value stored, then read after another yield | PASS | PASS (1) |
-
-Reading:
-
-- A zero-bit **store created by the z lowering pass** is the dangerous path: result delivery (`emitRetArm`), block
-  delivery (`emitBrArm`), and child result delivery all reach `airStore` before the zero-bit store
-  guard, so `lowerValue`/`lowerType` sees `u0`.
-- Local stores that Sema can fold are safe-looking, but that does not cover a runtime union/packed
-  value or a result store. Literal PASS rows must not be used as regression evidence for the
-  runtime path.
-- The zero-bit `zcall`/`@yield` value still needs an OPV materialization at every normal
-  consumer; `uses` currently counts only `br`/`ret`/`store`, so one ordinary call is already
-  enough to lose the value.
+The `zst-*` and `comptime-param-*` batches that used to be staged here are pinned in
+`tests/zst-*` and `tests/comptime-param-*`: result delivery (`u0`, one-variant enum/union,
+`[N]u0`, packed, error-union and optional payloads), value containers, `zcall`/`@yield`
+consumers (call arguments, branches, optional wrap, volatile store), zero-width locals and
+aggregates, and zero-width/comptime parameters. Every reader of a value with no runtime bits
+names that type's one value; no slot, store or load is made for it, and a zero-bit result hands
+the child a null result pointer. The one shape still staged here is `zst-loop-switch-one-enum.zig`
+(a zero-width `loop_switch_br` with a case item).
 
 `coroutine-cost/` holds the task memory and resume cost instruments. It is not run-probe
 runnable: the readings need `ReleaseFast`/`ReleaseSafe` (the engine compiles Debug), several rows

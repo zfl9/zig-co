@@ -1,27 +1,22 @@
-// A zero-sized zcall result stored into a local. Expect: 1. The store is the single consumer, so
-// the child writes its zero-sized value through the destination pointer and no frame slot is made.
+// A zero-bit integer child result through zcall. Expect: 1.
+// The child's result has no runtime bits, so it receives a null result pointer and returns no
+// store; the discarded value never needs a slot either.
 const std = @import("std");
-
-const Empty = struct {};
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 
-fn take(_: Empty) u32 {
-    return 1;
-}
-
-zfn child() Empty {
+zfn child() u0 {
     _ = @yield();
-    return .{};
+    return 0;
 }
 
 zfn parent() u32 {
-    var e: Empty = .{};
-    e = zcall child();
-    return take(e);
+    const x = zcall child();
+    _ = x;
+    return 1;
 }
 
 pub fn main() !void {
