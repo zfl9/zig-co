@@ -1,8 +1,11 @@
-// Staged control: the same void-operand labeled switch in a plain function, with no z-dialect
-// involvement at all. It crashes the backend on its own (`airSwitchBr` reaches its void-operand
-// guard), and the pristine system Zig of the same version crashes on it too, so the shape itself is
-// broken upstream rather than by the flattening. Kept next to the zfn probe so the difference
-// between "the pass invented this crash" and "the shape was already fatal" stays checkable.
+// Staged control: a zero-bit operand labeled switch in a plain function, with no z-dialect
+// involvement. The AIR keeps the operand at runtime -- a labeled switch cannot be resolved at
+// comptime -- and `airSwitchBr` plans its jump table on two premises the shape violates: that the
+// operand has runtime bits (`void` fails its tag test, a zero-bit enum or int reaches
+// `Builder.intType(0)`), and that the case list is non-empty (`switchCaseItemRange` unwraps a null
+// range). The z pass folds such an operand into the first item-carrying case instead
+// (`tests/zst-loop-switch-*`), so this file keeps the difference between "the pass invented the
+// crash" and "the shape was already fatal" checkable.
 fn machine() u32 {
     var n: u32 = 0;
     sw: switch (@as(void, {})) {

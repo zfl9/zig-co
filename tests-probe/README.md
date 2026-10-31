@@ -21,7 +21,7 @@ Shape probes (each header states its expected result or rejection):
 
 | file | purpose |
 |---|---|
-| `void-switch-plain.zig` | upstream control for the zero-width `loop_switch_br` operand |
+| `void-switch-plain.zig` | plain-function control: the backend's jump-table planning assumes a runtime-bits operand and a non-empty case list, so a zero-bit or `else`-only `loop_switch_br` panics; `tests/zst-loop-switch-*` pins the same shapes inside the pass |
 
 Direct-return result-pointer control (measured 2026-10-29): `zcall-result-chain-alias.zig` runs
 `leaf -> middle -> outer` with `Result = u32` and every layer `return zcall ...`. It is the
@@ -50,7 +50,8 @@ aggregates, and zero-width/comptime parameters. Every reader of a value with no 
 names that type's one value; no slot, store or load is made for it, and a zero-bit result hands
 the child a null result pointer. The zero-width loop switch is pinned there too
 (`tests/zst-loop-switch-*.zig`): the operand takes no slot and the case list folds to the first
-case that carries an item or range, so the head branches without comparing anything.
+case that carries an item or range, so the head branches without comparing anything; a case list
+with no items at all leaves the comparison chain empty and the head branches straight to `else`.
 
 `coroutine-cost/` holds the task memory and resume cost instruments. It is not run-probe
 runnable: the readings need `ReleaseFast`/`ReleaseSafe` (the engine compiles Debug), several rows

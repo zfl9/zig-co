@@ -37,6 +37,15 @@
    基线逐字节、逐 mode 相等），其余上游条目都是**就地**改。三道机器判据：
    `work/tools/fetch-upstream-baseline.sh --check`（pin）、`work/tools/fetch-upstream-baseline.sh`（代码面合计）、
    `work/tools/gates/check-repo-layout.py`（让位副本与退役前缀；已挂在 `work/gates.sh`）。
+9. **零位 switch 操作数**：带 `continue` 的 switch 把操作数强制留在运行期，而 0.15.2 的 Sema 只拦
+   comptime-only 类型（`operand of switch loop has comptime-only type`），零位运行期类型（`void`、
+   `u0`、单变体 enum）照样以 `loop_switch_br` 到后端；`airSwitchBr` 的 jump table 规划却假定操作数有
+   运行位、且 case 列表非空（tag 白名单的 `else => unreachable`、`lowerValue` 走到
+   `Builder.intType(0)`、`switchCaseItemRange` 的 `min.?`）。上游自 0.16.0 起在 Sema 按
+   `onePossibleValue` 把这种操作数折叠成 `loop`/`block`（`continue` 发射 `repeat`），
+   `switchCaseItemRange` 同时改返回 `?[2]Value`。拉到该形状之后：`tests-probe/void-switch-plain.zig`
+   转正为 `tests/`，并复核 `z_lowering.zig` 的零位 loop switch 折叠是否已冗余（先看 `singleValueRef`
+   的调用点：它同时覆盖 zfn 体内非 comptime 的零位 ref）。
 
 ## 本仓触碰的上游文件：pull 时的核对顺序
 
