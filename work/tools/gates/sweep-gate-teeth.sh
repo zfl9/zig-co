@@ -179,7 +179,7 @@ cp "$SCRIPT_DIR/testdata/zon-"*.zon "$T/zon/"
 cp "$T/zon/zon-plain.zon" "$T/zon/zon-z-call.zon"
 expect_red zon 'FAIL' bash "$TOOLS/check-zon-z-keywords.sh" "$T/zon"
 
-# 12-15. work tree hygiene: one planted violation per shape the contract names, in scratch work/
+# 12-19. work tree hygiene: one planted violation per shape the contract names, in scratch work/
 # trees rather than the real one. All three trees are covered because each rots in its own way and a
 # check that only reads one of them would pass while the others grow.
 #
@@ -205,7 +205,20 @@ mkdir -p "$T/hyg-tmp/log" "$T/hyg-tmp/tmp" "$T/hyg-tmp/cache"
 expect_red hyg-tmp 'work/tmp/leftover.txt: a loose file' \
     bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-tmp"
 
-# 15. a cache group past the budget its own trimmer reads. The budget is the table's knob, so the
+# 15. a directory at the top of the temp tree that no tool owns: the shape a hand-run compile
+# leaves when it invents a cache path, and one nothing would ever prune.
+prepare hyg-tmp-dir
+mkdir -p "$T/hyg-tmp-dir/log" "$T/hyg-tmp-dir/tmp/cache" "$T/hyg-tmp-dir/cache"
+expect_red hyg-tmp-dir 'work/tmp/cache: a directory that is not <tool>-<stamp>' \
+    bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-tmp-dir"
+
+# 16. the same shape in the log tree, where only run directories and their pointers belong.
+prepare hyg-log-dir
+mkdir -p "$T/hyg-log-dir/log/notes" "$T/hyg-log-dir/tmp" "$T/hyg-log-dir/cache"
+expect_red hyg-log-dir 'work/log/notes: a directory that is not run-<suite>-<stamp>' \
+    bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-log-dir"
+
+# 17. a cache group past the budget its own trimmer reads. The budget is the table's knob, so the
 # fixture stays two megabytes instead of naming a group with a small budget.
 prepare hyg-cache
 mkdir -p "$T/hyg-cache/log" "$T/hyg-cache/tmp" "$T/hyg-cache/cache/tests"
@@ -213,7 +226,20 @@ head -c 2097152 /dev/zero >"$T/hyg-cache/cache/tests/blob"
 expect_red hyg-cache 'over its .* budget' env ZIG_CO_TESTS_CACHE_MB=1 \
     bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-cache"
 
-# 16. reject annotations: a real case log with its error line removed.
+# 18. a loose file at the top of the cache tree, where only the budget-table groups belong.
+prepare hyg-cache-file
+mkdir -p "$T/hyg-cache-file/log" "$T/hyg-cache-file/tmp" "$T/hyg-cache-file/cache"
+: >"$T/hyg-cache-file/cache/stray.txt"
+expect_red hyg-cache-file 'work/cache/stray.txt: a loose file at the top level' \
+    bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-cache-file"
+
+# 19. a directory under work/cache that the budget table does not name: a group nobody trims.
+prepare hyg-cache-group
+mkdir -p "$T/hyg-cache-group/log" "$T/hyg-cache-group/tmp" "$T/hyg-cache-group/cache/unknown"
+expect_red hyg-cache-group 'work/cache/unknown: not a cache group' \
+    bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-cache-group"
+
+# 20. reject annotations: a real case log with its error line removed.
 prepare annot
 log=$(ls "$PROJ_ROOT/work/log/run-reject/t_"*.log 2>/dev/null | head -1 || true)
 if [ -z "$log" ]; then
@@ -232,7 +258,7 @@ PY
 expect_red annot 'FAIL' bash "$TOOLS/check-reject-annotations.sh" "$T/annot"
 fi
 
-# 17. duplicate diagnostics: a real case log with its error line printed twice.
+# 21. duplicate diagnostics: a real case log with its error line printed twice.
 prepare dup
 log=$(ls "$PROJ_ROOT/work/log/run-reject/t_"*.log 2>/dev/null | head -1 || true)
 if [ -z "$log" ]; then
@@ -250,7 +276,7 @@ PY
 expect_red dup 'duplicate diagnostics check: FAIL' bash "$TOOLS/check-duplicate-diagnostics.sh" "$T/dup"
 fi
 
-# 18. a run pointer that names another suite's newest run. The pointer is created next to the run it
+# 22. a run pointer that names another suite's newest run. The pointer is created next to the run it
 # names, so this shape only appears when something retargets a shared name by hand or by a second
 # writer -- and it reads as a green number for the wrong evidence.
 prepare hyg-link
@@ -259,7 +285,7 @@ echo "PASS x" >"$T/hyg-link/log/run-tests-0101-000000/matrix.log"
 ln -sfn run-tests-0101-000000 "$T/hyg-link/log/run-reject"
 expect_red hyg-link 'not a run of this suite' bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-link"
 
-# 19. bytecode in the tool tree: what appears when an entry point runs Python without lib/dir.sh,
+# 23. bytecode in the tool tree: what appears when an entry point runs Python without lib/dir.sh,
 # whose export is the only thing that stops the interpreter caching next to the sources. The fixture
 # is one library's cache, the shape a real leak takes.
 prepare hyg-pyc

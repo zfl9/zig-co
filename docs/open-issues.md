@@ -221,7 +221,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 形状 156/156、结构门 31/31；`zst-` 探针只剩 1 REJECT（零位 loop switch）。
 上一条读数（同日前一指纹 `2dd830ce…`）：正例 576/576、单元 71/71、拒降 70/70、形状 156/156、
 结构门 31/31；`zst-` 探针 30 PASS / 6 REJECT / 8 CRASH。
-第 31 道是 `teeth`：门自己的负例扫描（19 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
+第 31 道是 `teeth`：门自己的负例扫描（23 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
 正是它要防的东西；它跑在同一个池里，被最慢的门挡住，总时间没有变化。
 门禁的热跑数字随缓存温度变化：冷缓存约 38 秒，其中 `build-config` 与
 `cache-isolation` 各约 30 秒（两者要编同一个 build runner，见 §6.11）。
@@ -706,7 +706,7 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 **现状**：`work/log`、`work/tmp`、`work/cache` 三棵树各有一份契约，实现在 `work/tools/lib/dir.sh`
 一处（旧的 `cache.sh` 与 `log-run.sh` 已并入），判据是 `work-tree` 门；树、预算与旋钮写进
 `conventions.md` §1.1（缓存树）、§4.1（日志树）、§4.2（临时树）、§4.3（`ZIG_CO_*` 全表）、§2.6（脚本公约）。
-门禁 31/31（热跑 21 秒，其中 `teeth` 就是 19 例负例扫描），四套矩阵全绿。
+门禁 31/31（热跑 21 秒，其中 `teeth` 就是 23 例负例扫描），四套矩阵全绿。
 
 **缓存树**：`work/cache/{global, build/{local,global}, tests/local, unit/local, gates/<gate>/{local,global},
 cross/{local,global}, probes/local, source-ast/{local,global}}`。分组依据是**什么使它失效**而不是谁读它：
@@ -755,10 +755,11 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 - **用例二进制的 cwd 是它自己的运行目录**（`run.sh` 在启动前 `cd "$RUN_DIR"`）：用例写相对路径时落在本次运行
   的证据目录里；两个 fs 用例因此用裸文件名（`fs-write-zfn.txt`、`r2-fs-test.txt`），
   否则文件滴到 `work/tmp` 顶层，而那里没有 owner 会删它。
-- `sweep-gate-teeth.sh` 覆盖 `work-tree` 的六个形状（log 顶层散件、孤儿 suite 名、`work/tmp` 顶层散件、
-  cache 组超预算、指针指向别的套件、`work/tools` 里出现字节码），超预算的夹具把它自己的预算旋钮压到
-  1M 而不是造一个大文件；连同 docref 与 hyg 基线，负例共 19 例。
+- `sweep-gate-teeth.sh` 覆盖 `work-tree` 的十个形状（log 顶层散件、log 顶层未注册目录、孤儿 suite 名、
+  `work/tmp` 顶层散件、`work/tmp` 顶层未注册目录、cache 顶层散件、cache 未注册组、cache 组超预算、
+  指针指向别的套件、`work/tools` 里出现字节码），超预算的夹具把它自己的预算旋钮压到 1M 而不是造一个大文件；
+  连同 docref 与 hyg 基线，负例共 23 例。
 
 **判据**：一条命令 `./work/gates.sh`（31 道，含 `work-tree`、`cache-isolation`，以及第 31 道 `teeth`：
-它把 19 例负例跑成门的一部分，因为只靠仪式重跑的证据正是它要防的东西）。`work/log`、`work/tmp`、
+它把 23 例负例跑成门的一部分，因为只靠仪式重跑的证据正是它要防的东西）。`work/log`、`work/tmp`、
 `work/cache` 的整洁不再需要人肉维护——越界由门点名，清理由各自的 owner 在开工时做。
