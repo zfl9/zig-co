@@ -93,7 +93,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | `switch ... continue :label` | 真支持：`loop_switch_br` 降成可降级容器，操作数进帧槽，头部分派 `load 槽 → switch_br`，`switch_dispatch` 存槽回跳；槽随帧存续 | `tests/switch-continue-*.zig` 全族 |
 | 宽分派形状悬崖 | `checkLowered` 的 `max_bodies = 1024` 被"每个挂起点一臂"的合法宽度命中；它不是工作量上界而是**形状悬崖**，走查本就线性 ⇒ **删上界**。凡再遇到"内部上界把合法宽度/深度读成形状"的写法，按本条办：删上界，或换成语义判据，并补回归钉 | `tests/many-suspend-points-wide-dispatch.zig`（`inline for` 展开 1100 个挂起点，跑对 `done=8`） |
 | tuple 槽的声明对齐只在严格更高时记录 | 版式对声明值取 floor（`max(类型自然对齐, 声明值)`），因此"声明值 == 自然对齐"的写入只增元数据、不改布局。两个记录点（over-aligned local、child 槽装最严子帧）共用 `FrameLayout.requireSlotAlign`，判据只能写在它里面并带上槽类型的 natural，否则后加的调用点会重演"每个带 zcall 的帧都挂 `any_aligned_fields`" | `z_lowering` 单测「a slot records a declared alignment only when it exceeds its type's own」、`tests/frame-align-child-mixed.zig` |
-| tuple 的 declared align 是下界 | 它与 struct field 的 `align` **不是同一种语义**：后者可降低自然对齐，tuple 的 declared 只升不降。`Key.TupleType.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 的注释按 floor 陈述；照 struct 语义去实现或描述，写出的代码与 `Type.zig` 三处实现相反 | 文档项，无运行时钉子；布局语义钉在 `Type.abiAlignmentInner`/`fieldAlignmentInner`/`structFieldOffset` |
+| tuple 的 declared align 是下界 | 它与 struct field 的 `align` **不是同一种语义**：后者可降低自然对齐，tuple 的 declared 只升不降。`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 的注释按 floor 陈述；照 struct 语义去实现或描述，写出的代码与 `Type.zig` 三处实现相反 | 文档项，无运行时钉子；布局语义钉在 `Type.abiAlignmentInner`/`fieldAlignmentInner`/`structFieldOffset` |
 | 上游文件里 fork 标识符的 `z` 标记位置 | 标记挂在**名词**上、动词在前（`getZTaskInfo`/`noteZYield`/`recordZCallEdge`），纯名词短语可以 `z<名词>` 开头（`zCallExpr`）；判据是**主语是不是方言概念**，不是代码属不属于 fork（通用 helper 不带，如 `currentBlockTerminated`/`fgIsUnused`）；`zir<Tag>`/`air<Tag>`/`write<Tag>` 这套拼法只给 tag handler | 规则在 `conventions.md` 命名节；`check-glossary-anchors.py` 与 `check-guard-coverage.sh` 随 `gates.sh` 跑 |
 | 单值运行期形参的帧槽 | 帧参数槽 = **声明运行期参数中不止一个可能值**的那些，与 `Zcu/PerThread.analyzeFnBodyInner` 发 `.arg` 的判据同源（`paramNeedsSlot`）；站点用槽游标而非声明实参位置写/读帧，调用实参数组仍保持完整（codegen 靠 `param_types.len - 3` 定位隐藏三元组）；`singleValueRef` 给无槽参数提供 OPV 常量。callee 侧 `assertParamSlotSequence` 钉“`.arg` 序列 == 声明参数过滤后的序列”，站点侧 `assertFrameParamsSeeded` 钉“槽号在帧内且写入指针的类型就是帧声明的类型” | `tests/zfn-param-*`（13 例：首/中/末位置、`void`/`struct {}`/`[0]u8`/单变体 enum、union、指针、泛型、`anytype`、comptime 控制，spawn 与 zcall 双路） |
 | 零位值的存储与结果位置 | 存储看 `hasRuntimeBits`：零位值不建容器/调用结果/spill 槽（读者取 OPV 常量），不发射 store（`isValueCarrier` 按它判，`emitRetArm`/`emitSpills` 按操作数类型判，`appendStore` 对零位 pointee 直接 ICE 钉住漏判）；零位 local 仍留槽，因为地址本身可观察。结果位置三态：有位用 `*UserRet`；零位且单值传 typed null，callee 不建 `ResultPointer`、`ret_ptr` 改指零位 `alloc`；无值类型拒绝。零位 store 只可能由本 pass 造出（Sema 对单值 pointee 的 store 直接丢弃），所以上面的 ICE 就是漏判的哨兵 | `tests/zst-*.zig`（42 例：`u0`／单变体 enum|union／`[N]u0`／packed／零位数组的 Result、容器、local、slice、ctx 字段，literal 与 runtime 两档，spawn 与 zcall 双路） |
@@ -421,13 +421,13 @@ hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内�
 ```zig
 const CallArg = struct {
     ref: Air.Inst.Ref,
-    ty: Type,
+    param_ty: Type,
 };
 ```
 
-- `CallSite.args: []CallArg`：`ty` 是 callee 的形参类型，用于子帧参数槽。
-- `SpawnSite.user_args: []CallArg`：`ty` 是实参自己的类型，用于 spawn frame 的参数槽。
-- `SpawnSite.user_args` 与 `CallSite.args` 现均为 `[]CallArg`；`init_args` 仍是单独的 ref 列表，不参与配对。
+- `CallSite.user_args: []CallArg`：`param_ty` 是 callee 的形参类型，用于子帧参数槽。
+- `SpawnSite.user_args: []CallArg`：`param_ty` 同样是 callee 声明参数的类型，用于 spawn frame 的参数槽。
+- `SpawnSite.user_args` 与 `CallSite.user_args` 现均为 `[]CallArg`；`init_args` 仍是单独的 ref 列表，不参与配对。
 - 执行后同步 `PlanTables.deinit`、`relinkSiteArgs`、`localUseIsPlainAccess`、`emitChildCall`、
   `BodyPrologue.redirectUses` 等读取点。
 
@@ -515,9 +515,9 @@ const CallArg = struct {
 | §3.4 `block`/`container` | `value_blocks` 装 loop/inline block | `value_containers`/`valueContainerPtr`/`valueContainerStaysOnStack`/`PseudoTarget.container`；`block_stack` 只剩上游 SPIR-V 的真 block stack |
 | §3.5 `slot` 四义 | `Survey.Slot`、输出参数、`hook_slot` | `Slot`→`BodyKind`；`declineFirstCause(first_reason)`；`hook_slot`→`hook_insts`；`slot` 只剩帧/存储槽义 |
 | §3.6 三套 body-kind | `Survey.Slot`/`Arm`/`CondArm` 同域三拼 | 合成 `BodyKind`（`main`/`block_body`/…/`switch_else`/`drain_body`），`Arm`/`CondArm` 计数 0，`PseudoLoc.body_kind` |
-| §3.7 动词族 | `verify*` 混合 panic/bool，`audit*` 五种通道 | `fn verify*` 计数 0：`assert*`（panic）/`check*`（decline）/`decline*`（标记）/`report*`（诊断）/`audit*`（只剩三个可选诊断） |
+| §3.7 动词族 | `verify*` 混合 panic/bool，`audit*` 五种通道 | `fn verify*` 计数 0：`assert*`（panic）/`check*`（decline）/`decline*`（记录拒降）/`report*`（诊断）/`audit*`（只剩三个可选诊断） |
 | §3.8 `local`/`promotion` | 帧组叫 local；`spill promotion` 方向矛盾 | 帧组 `appendBodySlot`/`bodySlotBase`/`has_body_slots`；`LocalDemote`/`localStaysOnStack`；日志改 `local demote:`/`spill placement:`/`body slot placement:`，`frame-bytes-census.py` 三个正则同步（并兼容旧组名 `locals`） |
-| §3.9 `users` 双义 | 调用实参 vs def-use | 实参一律 `user_args`/`user_arg_refs`；`UsersIndex`/`UsersCursor` 保留（真 def-use） |
+| §3.9 `users` 双义 | 调用实参 vs def-use | 调用侧实参用 `user_args`/`user_arg_refs`，callee 侧 `.arg` 序列用 `user_param_insts`；`UsersIndex`/`UsersCursor` 保留（真 def-use） |
 | §3.10 `actor` | z_fn 体叫 actor | `actor` 在 `src` 与 `lib/std/ztask.zig` 计数 0；公开 ABI 枚举改 `DriveStatus`（强于原建议的"先别动"） |
 | §4 名不副实 | 整表 | 逐项核对：旧名 0 且替换名存在（`frame_ptr_inst`/`params_start`/`buildPlan`/`surveyBodyRefFor`/`bodyContaining`/`ownedBody`/`SlotLayout`/`FrameSignature`/`CrossSuspendSubject`/`walkInstruction`/`logAllocStore`/`isNamedContainerField`/`fits_try_ptr`/`state_tag_ty`/`error_union_ty`/`payload_offset`/`residual_tag`/`prologue_kind`/`typed_ptr`/`widerChildFrameTy` 等）。其中 `fits_try_ptr` 之后随 survey 自审分族改为 `Survey.Audit.air_table_try_ptr`，此处只记该批次核对通过的替换名 |
 | §5.1–5.4、§5.6、§5.7 | `_idx`/`_id`/`_ty_ref`/`_req`/`alloc_*`/谓词 | `state_ptr_inst`、`pc_load_inst`、`*_label` 族、`_ty_ref` 族（`BaseRefs` 已无裸 `_ref` 的类型 ref）、`yield_slot_requests`、`local_insts`/`local_slot`/`local_stack`、`isContainerTag` 一族与 `skipsOperandAudit` |
@@ -544,7 +544,7 @@ const CallArg = struct {
 
 | 项 | 处置 |
 |---|---|
-| `CallSite.args` 与 `SpawnSite.user_args` 同类型同义异名（宪章"跨结构复用必须同名"） | 改 `user_args`：字段声明与全部读取点，`decodeCallSite` 的局部变量、`appendChildCall` 的形参、字段现在同名 |
+| `CallSite.args` 与 `SpawnSite.user_args` 同类型同义异名（宪章"跨结构复用必须同名"） | 改 `user_args`：字段声明与全部读取点，`decodeCallSite` 的局部变量、`appendChildCall` 的形参、字段现在同名；callee 侧的 `.arg` 序列另名 `user_param_insts`，不混用 |
 | `zUserRetTypeOf` 与 `zUserRetTyOfCallee`/`getZDriveStatusTy` 同族两种拼法 | 改 `zUserRetTyOf`（Zcu 声明、Sema 调用点、`PerThread`、`z_lowering` 同步） |
 | `Survey.Reason.audit`：动词当原因标签 | 改 `table_incomplete`，与 `Survey.complete` 成对，措辞仍是"the body survey missed a z_yield"。**已被取代**：`table_incomplete` 现名 `Survey.Audit.yield_table`，与五个 `fits_*` 一起迁出 `Reason` 到自检族（见 §2「诊断措辞按谁能修分族」），本条只记当时的处置 |
 | `for (user_arg_refs) \|user\|`：`user` 在本文件只指 def-use 消费者 | 改 `\|arg\|` |
@@ -571,7 +571,7 @@ tag 集合与顺序符合 `conventions.md` 219；新结构体字段的后缀纪�
 
 | 发现 | 处置 |
 |---|---|
-| z 标记两种位置：22 个 `z<Verb>` 与 20 个 `verb+Z+Noun`，同一文件里并存（Sema 的 `zCallExpand` 与 `getZTaskInfo`） | `conventions.md` 命名节改写：标记挂在**名词**上、动词在前，判据是"主语是不是方言概念"而不是"代码属不属于 fork"；15 个函数按新规则重拼，2 个纯名词短语保留 |
+| z 标记两种位置：22 个 `z<Verb>` 与 20 个 `verb+Z+Noun`，同一文件里并存（Sema 的 `expandZCall` 与 `getZTaskInfo`） | `conventions.md` 命名节改写：标记挂在**名词**上、动词在前，判据是"主语是不是方言概念"而不是"代码属不属于 fork"；15 个函数按新规则重拼，2 个纯名词短语保留 |
 | `zirZFieldCall` 不是 tag handler（没有 `.z_field_call`，是 `.field_call` + `is_zcall`） | 改 `zirZCallFromField`，档注首段写明"不是 tag handler"；规则节补一条"非 handler 不得套用 `zir<Tag>` 拼法" |
 | `z_label_bbs`：`bbs` 不在许可缩写表里，且注释自称上游 master 叫 `z_label_blocks` | 改 `z_label_blocks`；删掉"Upstream counterpart: master …)"整句（指移动目标、多余右括号），`BB` 也展开为 "LLVM basic block" |
 | 注释里的 `R` 有三义：返回类型（`*R`）、resume 块（`store pc=R`）、与 label 无关的残留（llvm 的 "R label"） | 返回类型一律写 `UserRet`，resume 块写 words（"a top-level resume block"），llvm 那处删除；spec 侧 3 处"返回类型 R"改 `UserRet`，并在 §5.3 的 `S`/`R` 定义处注明"此 `R` 是 resume 块，与已退役的返回类型记号无关" |

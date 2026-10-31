@@ -184,7 +184,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 | 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
 | 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.sh [-v]`（已接入 `gates.sh`） |
 | 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`） |
-| 拒绝步骤的日志与 mark 同源（`decline step=` 只能由 mark 助手写，助手必须 mark） | `./work/tools/gates/check-decline-marks.py`（已接入 `gates.sh`） |
+| 拒绝步骤的日志与 decline 记录同源（`decline step=` 只能由 decline 助手写，助手必须记录） | `./work/tools/gates/check-decline-marks.py`（已接入 `gates.sh`；门名本身仍待收尾） |
 | tests-probe/ 探针矩阵（六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写），全部改完后跑 `--verify-sweep old[,old...] [--except PREFIX]` 断言旧名已从全仓消失（**禁止** `sed -i`／随手脚本替换） |
@@ -575,13 +575,15 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 
 | 概念 | 用 | 不要用 |
 |---|---|---|
-| 识别期/解码期的记录 | `site`（`CallSite`、`SpawnSite`） | `station`（已退役）；用 `site` 指运行期 |
+| 识别期/解码期的记录 | `site`（`CallSite`、`SpawnSite`、`YieldSite`） | `station`（已退役）；用 `site` 指运行期 |
 | 运行期挂起位置 | `suspend point`（挂起点）/ `suspend_ordinal`（序号）/ `resume`（恢复） | 用其他词重开一套 |
 | 值容器（block/loop/inline 的统一词） | `container`（`value_container*`） | 用 `block` 兼指非真 block |
 | `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`localStaysOnStack`） | 用 `local` 指帧槽组 |
 | 帧内存储槽 | `slot`（`body_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数） | 两者混用 |
 | 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（必要时 `child_result_ty`） | 单字母 `R` |
+| 调用侧实参 / callee 侧形参 | `user_args`（`[]CallArg`）/ `user_param_insts`（`.arg` 序列） | 用 `user_args` 指 callee 的 `.arg` 序列 |
+| lowered zfn 的输出体 | `lowered_body` / `emitted_body` | `z_main`（pass 自己的输出不挂方言前缀） |
 
 跨结构复用同一个概念必须同名。`user_args` 只给调用侧的 `[]CallArg`（`CallSite` / `SpawnSite`）；
 callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayout.init`），因为它是形参槽的来源，
@@ -652,6 +654,10 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 `is*` / `has*` / `needs*`，名字直接回答一个真假问题（`isSpawnExpansionInst`、`hasChild`、
 `paramNeedsSlot`）。不写名词短语（`containerTag`），不把 `Is` 放中间（`fieldIsNamedContainer`）。
 
+允许主语加谓词的命题名（`staysOnStack`、`readsStayInRun`、`sameBody`），也允许明确的比较/查询名
+（`fits`、`contains`、`mentions`）；不要为了统一给每个返回 bool 的函数加 `is`：`isSameBody`
+和 `isFits` 反而比原名难读。判据仍是“读名字知道真假问题是什么”，不是前缀仪式。
+
 ### 8.6 缩写
 
 - **直接用**：上游已用的 `ty`/`ref`/`idx`/`inst`/`ptr`/`len`/`off`，以及领域词
@@ -688,6 +694,46 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 9. **禁事故序号**：不写 `坑 14` / `pit 14` / `bug #7` 这类事故编号。编号只对维护计数器的人有意义，
    后来的人解码不了；而计数器的那张清单本身就是 git 保管的历史。按事故的样子引用它
    （症状＋机理），读者不必查表——就像 `R_X86_64_PC64` 那次“.sframe 链接失败”一样。
+
+### 8.8 命名复审的复发模式
+
+下面这些不是一次性的“选词偏好”，而是两轮命名审查反复出现的误读来源。新名字提交前逐条对照；
+命中就改，改不出具体误读就不改。
+
+| 复发模式 | 典型错误 | 判据与改法 |
+|---|---|---|
+| 失败原因借用成功谓词 | `if (!fits(...)) reason = .fits_block`；失败枚举成员叫 `fits_*` | 失败名写失败：`block_overflow` / `nest_too_deep`。成功谓词只做 guard；若失败属于自检，把它迁到自检族（`Survey.Audit`），不要留在形状原因里。 |
+| 同一概念多套拼法 | `suspend_sites` / `resume_rank` / `yields` 同指挂起点；`user_args` 同时指三类载荷 | 先列概念表，再决定一个词。只有角色真的不同时才分层（调用侧 `user_args` 对 callee 侧 `user_param_insts`），并在声明处写明。 |
+| 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词：`assert*`（panic）、`check*`（返回判定）、`report*`（只诊断）、`decline*`（记录拒降）；`verify*` 不再开新名字。 |
+| 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
+| 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；drain 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
+| 工具/测试名描述旧实现或旧 setup | 门叫 `decline-marks`，内部已全是 decline 助手；`rej-spawn-plain-arg-count` 实际测的是“target 不是 zfn” | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
+| 边界词滞后于代码 | `mark` 助手已消失，门名/文档/注释仍写 mark；`CallSite.args` 已改名，台账仍引用 | 代码、日志 key、门/工具、测试名、活文档同一批改；`docs/sessions/**`、`docs/archive/**` 等 dated 快照不追溯。 |
+| 为整齐而过度统一 | 把 `checkZCallArity` 全改成 `checkZCallArgumentCount`；给 `appendPc` / `appendParam` / `appendSpill` 全补 `Slot`；把 `aligns` 三种角色强并成 `field_aligns` | 改名的唯一理由是消除真实歧义。对称、字数统一、英文更“正式”都不是理由；见 §8.9。 |
+| 同一个词借给不同层 | 运行期挂起位置叫 `site`；`ZTaskInfo` 与 `ZTaskTypes` 被当成同义词；`Air.ZSpawn` 与 `Zir.Inst.ZSpawn` 被误读成同一 payload | 同层一个词一个概念；跨层同名只有在所有者/阶段已限定且两边注释互相指认时才允许。`call site` / `spawn site` / `suspend point` 分开。 |
+
+**改名的证明责任**：每个改名都要能回答“读者现在会误读成什么？改名后误读为什么消失？”如果答不出，保留原名，最多补 glossary/注释。
+
+### 8.9 不要矫枉过正
+
+命名审查的失败模式不只有“词不统一”，还有“为了统一把有用的词改掉”。以下边界必须保留：
+
+- **领域词不等于行话**：`decode`、`site`、`spawn`、`drive`、`segment` 的 `seg`、编译器规则名里的 `arity`，先查 glossary/上游用法；能定义就定义，不为了“更直白”全量替换。
+- **上下文已限定角色时不加限定词**：`TaskHead.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 各自的所有者已经说明角色，不要合并成一套新词。
+- **对称不是理由**：`appendChildSlot` 的 `Slot` 是为了消除 `child` 单独出现时的角色歧义；`appendPc` / `appendParam` / `appendSpill` 在 `FrameLayout` 里已经清楚，不必补 `Slot`。
+- **谓词前缀不是仪式**：`staysOnStack`、`readsStayInRun`、`sameBody`、`currentBlockTerminated` 可以直接回答命题；不要机械改成 `is*`。只有名词短语或 `Is` 夹在中间的名字需要改。
+- **公开/上游名字不内改**：公开 z 语法、`std.ztask` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。
+- **不要按词替换测试名**：`arity` → `argument count` 是边界词清理，不是允许把 `rej-spawn-plain-arity` 机械改成 `...arg-count` 而不看断言。测试名必须描述断言；断言与名字冲突时先停手。
+- **不要改 frozen 记录**：`docs/sessions/**`、`docs/archive/**`、历史 `docs/discussions/**` 的旧名是 dated 证据，保留；只改活代码、活工具、活规范和当前台账。
+
+### 8.10 命名审查的最小流程
+
+1. **列概念**：先写“概念 → 现有拼法 → 声明/字段/局部量/日志 key/文件名”的表，不先打开编辑器替换。
+2. **分角色**：对每个候选问它是 key、输入、输出、局部量、日志还是用户文本；不同角色允许分层，但必须写清。
+3. **定映射**：每个 old→new 写明消除的误读；保留项也写明理由（§8.9）。
+4. **同一批改边界**：源码标识符、日志 key、门/工具、测试名、活文档一起改；需要动 `decline step=`、`emit-verify-*`、census 正则时先改 gate/工具。
+5. **用工具证明**：批量标识符改名走 `work/tools/rename-identifiers.py`；完成跑 `--verify-sweep`，再按 `AGENTS.md` 跑格式化、单测、四套矩阵与 `gates.sh`。
+6. **读 diff 反查**：逐 hunk 确认没有把上游词、公开 ABI、历史快照或“其实不歧义”的名字一起改掉；把不确定项留在审查档，不混进同一批。
 
 > 本节是判据。逐条的实测反例与讨论记录在 `docs/discussions/2026-10-28-zlower-naming-review.md`
 > （历史记录、不作判据；与本节冲突时以本节为准）。

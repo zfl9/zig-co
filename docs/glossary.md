@@ -32,7 +32,7 @@
 | plant / planted | pass **插入**的 `z_label`/`z_br`/`z_cond_br`（与 residue 相对：它们是留给后端的产物）；验证闸里的 planted mutation 指故意注入的错误，同一隐喻、不同对象 | `Air.isZPlantedTag` / `check-zverifier-teeth.sh` |
 | segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal） | `Survey` |
 | body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录；种类统一为 `BodyKind`） | `Survey.BodyInfo` / `BodyKind` |
-| suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `Survey.YieldSite` |
+| suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `FlatPlan.suspend_points` / `OrderWalk.suspend_points` |
 | drain（取消排出） | `@cancel` 时执行的那段 defer 体：Sema 把它当一段 `air_extra` 成员表登记进 `z_drain_ranges`，key = (func, 拥有它的 zcall 站)，pass 把它当普通 body 打标签、排序、splice；不是“排空队列” | `ZDrainKey` / `z_drain_ranges` / `zirZDeferDrain` |
 | call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/child frame；`user_args` 为 `[]CallArg`（实参与其 `param_ty` 配对）；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
 | call result 投递阶梯（三档） | 调用结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`call_result_slot`，跨挂起必须） | `deliveryPtr` / `pseudoReadsStayInRun` |
@@ -60,7 +60,7 @@
 | pc | 帧首槽（`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `suspend_ordinal` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目） | `z_frame_field_pc` / `suspend_ordinal` / `resumePcRef` / `appendZSwitchBr` |
 | dispatch 表 | 派发 switch 的目标 label 表 = [0, resume 1..N, yield, done] | `emitPlan` 表装配 |
 | setup 段 | 每个调用点首次进入段 | `emitChildCall` |
-| mat（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → **resume 点 load**（从帧槽读回；与 `重入` 的“装入帧槽”反向）的映射 | `Emitter.yield_slot` |
+| mat（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → **resume 点 load**（从帧槽读回；与 `重入` 的“装入帧槽”反向）的映射 | `PlanTables.yield_slot` |
 
 ## 形状词汇
 
