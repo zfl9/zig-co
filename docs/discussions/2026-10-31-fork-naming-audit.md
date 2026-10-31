@@ -191,3 +191,11 @@ fn checkZCallArity(
   - `FrameLayout.appendChildSlot`：我的意见是**保留**。`FrameLayout` 只说明“方法属于帧布局”，不说明“append 的是 slot 还是 child frame/body”；`appendBodySlot` 已经表明 body/child 这类组名词需要 `Slot`，`appendPc`/`appendParam`/`appendSpill` 的宾语本身就是存储角色。若坚持家族一致，应该同时决定 `appendBodySlot` 去留，不要只回退 child。若你更看重“所有方法都不带 Slot”，可选 `appendBody`/`appendChild`，但我认为歧义会回来，不推荐。
   - `zPseudoResidue`：候选 `failZPseudoResidue`。它是返回 `CodegenFail` 的函数，名字现在只有名词；但同文件的裸命题名已明确保留，所以不把它当硬错误，单独决定。
   - `decodeDriveChain`：候选 `decodeDriveInputs`。`DriveInputs` 是它填充的记录，而 “drive chain” 未在 glossary 定义；如果不想再改已同意的 `decode*` 家族，就先在 glossary 定义 chain，否则建议改为 `decodeDriveInputs`。
+
+### 7.1 对齐补充（2026-10-31）
+
+- `Body` / `body_slot`：`body` 指 lowered zfn 的函数体，不是 `BodyId` 指向的嵌套 body；`body_slot` 是该函数体自己拥有的帧槽组（跨挂起仍需稳定身份的值），与 `params`（入参）、`spills`（跨段停车）、`child`（callee 帧）相对。名字在孤立看时有轻微歧义，但它是 spec/glossary 已定义的组名，且不是“body 里面的槽”。建议补一条 glossary/`FrameLayout` 说明，不在本轮改名。
+- `FrameLayout` 的 `append*Slot` 家族：保留 `appendChildSlot` 的结论不变；是否把 `appendPc` / `appendParam` / `appendSpill` 一并补成 `*Slot` 仍待用户决定。若统一，应五个一起改，并同步 `conventions.md` §8.9 的例子；不能只回退 `appendChild`。
+- `zPseudoResidue`：选 `failZPseudoResidue`，不用 `failIf*`。`Sema.failIfComptime*` 是“条件成立才失败”，而该函数被调用时已经由 `Air.isZResidueTag` 确认，属于无条件失败。
+- `decodeDriveChain` → `decodeDriveInputs`，与它填充的 `DriveInputs` 对齐。
+- `checkZCallArity` 的短名建议：`user_args` → `arg_count`，`declared` → `param_count`，`want` → `expected`；函数很短，不需要 `expected_user_arg_count` / `declared_param_count` 这种长名。
