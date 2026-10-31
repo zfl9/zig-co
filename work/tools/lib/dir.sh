@@ -109,7 +109,9 @@ zig_co_trim_cache() {
     [ -d "$dir" ] || return 0
     used=$(du -sm "$dir" 2>/dev/null | cut -f1)
     if [ "${used:-0}" -gt "$budget_m" ]; then
-        echo "=== cache clear: $dir ${used}M > ${budget_m}M, rebuild wholesale ==="
+        # A notice, not a value: `zig_co_use_cache` assigns this function's stdout to the cache
+        # variable, so a message on stdout would become part of the cache path.
+        echo "=== cache clear: $dir ${used}M > ${budget_m}M, rebuild wholesale ===" >&2
         rm -rf "$dir"
         mkdir -p "$dir"
     fi
