@@ -482,16 +482,8 @@ release：0.15.2+ztask
 - 常量跨文件单源：`z_hidden_param_count` 定义在生产者 `AstGen.zig`（`pub`），其余文件从
   `std.zig.AstGen` 读取，同名字面量不得复写；
 - `Type.isZFn`/`FuncType.is_zfn` 唯一判别位，不另建旁表。
-- **缩写分层**：读者必须知道的领域缩写直接写（`ABI`/`AIR`/`ZIR`/`IES`/`LLVM`/`OOM`/`IR`/`PC`）；
-  `CFG`/`BB`/`TCB` 写全（control flow graph / basic block / context type）——省下三五个字母，
-  换一个读者要解码的缩写，不划算；自造的双字母前缀（`sa_*` 指 `spawn_alloc`）与"真概念单字母"
-  （`l` 指 liveness）同样不写；`R` 作为返回类型记号已退役，不复活（spec 的 `S`/`R` 数据流记号
-  是唯一例外，定义处有注明）。
-- **跟随上游的同型局部量**：save/restore 写 `prev_<field>`（`prev_z_defer_depth`，同 `prev_within_fn`）；
-  token 局部量按关键字命名（`zcall_token`，同 `comptime_token`）；同一个量在同一文件只给一个名字
-  （`Type.zAbiHiddenStart` 的返回值两处都叫 `hidden_start`）。
-- **名字要报出类型**：`InternPool.Index` 槽位带 `_ty`（`z_validated_ctx_ty`），布尔带 `is_`/`_failed`
-  形态；把索引槽位写成过去分词（`z_ctx_validated`）会让邻居的布尔字段被误读。
+- 通用命名规则（一个概念一个词、后缀表示法、动词与失败通道、缩写、谓词）见 §8；
+  本组只列方言专名（z 标记、tag 拼法与顺序、常量单源）。
 
 **注释**：
 - 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责/时序/守卫原因，无注释的新分支视为未完成；
@@ -546,7 +538,111 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 完整借用规则与门（`work/tools/gates/check-borrow-lifetimes.py`）见 `docs/failure-handling.md`“借用纪律”节，
 以该节为准，本节只保留写法范式。
 
-## 8. 命名纪律（禁不透明代号）
+## 8. 命名规范（术语 · 表示法 · 失败通道）
+
+**判据**：名字是读者唯一的接口说明——只读名字就要能选对类型、选对分支、知道失败走哪条路。
+按名字得出错误结论是缺陷，不是风格偏好；反过来，为“整齐”给不歧义的名字加限定词，或为“简短”
+把读者需要解码的词压掉，是同一个错误的两个方向。
+
+三条纲领：
+
+1. **名要副实**：名字说它是什么，它就得是什么（类型、角色、失败通道）。
+2. **一个概念一个词**：同一个词不指两个概念，同一个概念不换三个拼法。
+3. **限定词只为消除歧义**：结构名已经限定角色时不重复（`TaskHead.result_ty`，不是 `task_result_ty`）；
+   同一作用域里真有两个角色时才加（`child_result_ty`、`resolved`）。
+
+### 8.1 一个概念一个词
+
+| 概念 | 用 | 不要用 |
+|---|---|---|
+| 识别期/解码期的记录 | `site`（`CallSite`、`SpawnSite`） | `station`（已退役）；用 `site` 指运行期 |
+| 运行期挂起位置 | `suspend point`（挂起点）/ `suspend_ordinal`（序号）/ `resume`（恢复） | 用其他词重开一套 |
+| 值容器（block/loop/inline 的统一词） | `container`（`value_container*`） | 用 `block` 兼指非真 block |
+| `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`localStaysOnStack`） | 用 `local` 指帧槽组 |
+| 帧内存储槽 | `slot`（`body_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
+| 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数） | 两者混用 |
+| 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（必要时 `child_result_ty`） | 单字母 `R` |
+
+跨结构复用同一个概念必须同名（`user_args` 在 `CallSite`、`SpawnSite`、`BodyParams` 里都叫这名——
+它是同一序列的两端：调用侧的实参与 callee 侧的形参）；换名只有一种正当理由：角色真的不同。
+
+**同一个量一个名字**：一个值在同一文件被两处读取时不得两个拼法（`state_ptr` 与 `state_ptr_idx`
+并存，迟早只改一处）；`Type.zAbiHiddenStart` 的返回值两处都叫 `hidden_start`。save/restore 写
+`prev_<field>`（`prev_z_defer_depth`，同 `prev_within_fn`）；token 局部量按关键字命名
+（`zcall_token`，同 `comptime_token`）。
+
+### 8.2 名要副实
+
+按三类事实核对：
+
+- **类型**：`_ty` 是 `Type`，`_ty_ref` 是承载类型的 Ref，`_ref` 是值 Ref，`_inst` 是 `Air.Inst.Index`，
+  `_pos` 是列表位置，`_count` 是计数、`_len` 是长度。索引槽不要写成过去分词（`z_ctx_validated`
+  读起来像布尔；布尔才用 `is_`/`_failed` 形态）。
+- **动作**：`find*` 只查、`locate*` 返回带位置的记录、`emit*` 追加 AIR、`expand*` 把伪指令展开成
+  普通 AIR、`rewrite*`/`redirect*` 原位改操作数。动词与动作不符，读者就会在错的地方找代码。
+- **角色**：名字里的名词要与实际角色一致。判据是把它读回代码：只靠名字能不能选对字段、类型、分支。
+
+新代码不得出现的四种形状：
+
+| 错误形状 | 正确形状 |
+|---|---|
+| 名字写 `_pos`/`_idx`/`_count`，实际是另一种量 | 按实际量选后缀：位置 / 序号 / 计数 |
+| 名字写 `_ty`，值是 `Air.Inst.Ref` | `_ty_ref` |
+| 用隐喻或形容代替对象（`casted` 一类） | 直接写对象与动作（`frame_ptr_inst`） |
+| 谓词写成名词，或把 `Is` 夹在中间 | `is*`/`has*`/`needs*`，`Is` 在词首 |
+
+### 8.3 后缀速查
+
+| 后缀 | 含义 | 例 |
+|---|---|---|
+| `_ty` | `Type` | `frame_ty`、`declared_ty` |
+| `_ty_ref` | 承载类型的 `Air.Inst.Ref` | `ptr_ty_ref` |
+| `_ref` | 值 `Air.Inst.Ref` | `task_ref`、`null_opt_anyopaque_ref` |
+| `_inst` | `Air.Inst.Index`（指令值） | `pc_ptr_inst`、`store_target_inst` |
+| `_idx` | 偏移/序号/InternPool 索引/循环下标 | `case_idx`、`inst_idx`、`param_idx` |
+| `_label` | 标签号 | `then_label`、`continuation_label` |
+| `_slot` | 帧/存储槽 | `local_slot`、`child_slot`、`yield_slot` |
+| `_pos` | 指令列表中的位置 | `first_call_pos`、`slot_pos` |
+| `_body` | body 种类/编号 | `then_body`、`body_id` |
+| `_count` / `_len` | 计数 / 长度 | `param_slot_count`、`args_len` |
+
+`_inst` 与 `_idx` 按语义二分：指令值用 `_inst`，偏移、序号与池索引用 `_idx`（上游同构：
+`block_inst` 对 `field_idx`）。标签号用 `_label`，不用 `_id`；`_id` 只给真正的主体标识
+（`body_id`、`tid`）。后缀用来**区分相近概念**，不是仪式：声明处已写死类型、上下文没有
+同类词竞争时不必强加（`const store_target: Air.Inst.Ref` 就叫 `store_target`）。
+
+### 8.4 动词与失败通道
+
+| 动词 | 语义 | 失败通道 |
+|---|---|---|
+| `assert*` | 必真不变式（结构上用户形状不可能使其为假） | panic（`ice`/`assertAlways`） |
+| `check*` | 判定 | 返回 bool/原因，调用方 decline |
+| `report*` | 只出诊断/日志 | 不改状态 |
+| `decline*` | 记录拒降理由 | `declineStep`/`declineMark` |
+
+- **同一失败语义只有一个通道**：形状不支持走返回值 + decline，编译器自检不成立走 panic。
+  `Zcu.SemaError!bool` 里 `error` 是分析失败（OOM/AnalysisFail）、`false` 是拒降，语义不同，可以并存。
+- `assert*` 不得用于用户可触发的拒绝：合法程序不该以编译器 panic 收场。
+- `verify*` 不再开新名字：后置验证若 panic 就是 `assert*`，若返回判定就是 `check*`；旧名随文件
+  演进收敛，不为改名而改名。
+
+### 8.5 谓词
+
+`is*` / `has*` / `needs*`，名字直接回答一个真假问题（`isSpawnExpansionTag`、`hasChild`、
+`paramNeedsSlot`）。不写名词短语（`containerTag`），不把 `Is` 放中间（`fieldIsNamedContainer`）。
+
+### 8.6 缩写
+
+- **直接用**：上游已用的 `ty`/`ref`/`idx`/`inst`/`ptr`/`len`/`off`，以及领域词
+  `ABI`/`AIR`/`ZIR`/`IES`/`LLVM`/`OOM`/`IR`/`PC`。
+- **写全**：`CFG`/`BB`/`TCB`（control flow graph / basic block / context type）：省三五个字母，
+  换读者一次解码。
+- **不造**：自造双字母前缀（`sa_*` 指 `spawn_alloc`）、把“真概念”压成单字母（`l` 指 liveness；
+  `R` 作返回类型记号已退役，spec 的 `S`/`R` 数据流记号是唯一例外，定义处已注明）。
+- 判据是**读者是否需要解码**，不是字数：`result_ty` 不必改成 `task_result_ty`，`control_flow`
+  也不必缩成 `cf`。
+
+### 8.7 禁不透明代号、行话与自检
 
 1. **禁新造代号**：不得引入 `item N` / `G1` / `D3` / `T5` / `slice ③` / `L2d` / `S1` / `R7`
    这类“字母＋序号”标签，也不得给同一个字母开新家。
@@ -569,6 +665,9 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 9. **禁事故序号**：不写 `坑 14` / `pit 14` / `bug #7` 这类事故编号。编号只对维护计数器的人有意义，
    后来的人解码不了；而计数器的那张清单本身就是 git 保管的历史。按事故的样子引用它
    （症状＋机理），读者不必查表——就像 `R_X86_64_PC64` 那次“.sframe 链接失败”一样。
+
+> 本节是判据。逐条的实测反例与讨论记录在 `docs/discussions/2026-10-28-zlower-naming-review.md`
+> （历史记录、不作判据；与本节冲突时以本节为准）。
 
 ## 9. 编译器源码不变式（ZIR 载荷表必须锁步）
 
