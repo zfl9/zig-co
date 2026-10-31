@@ -82,7 +82,7 @@ survey 降级，其余六个（五个 `fits_*` 的表容量 ＋ 平铺 `z_yield`
 | `declineAtDriveSkip` | `drive_step = "drive-skip"` | 驱动循环末尾的跳过汇总 |
 | `declineSelfCheck` | `self_check{emitted_body}` | 自产体的四项验证 |
 
-`work/tools/gates/check-decline-marks.py`（门 `decline-marks`）按这个形状检查，所以新增拒绝点必须选一个
+`work/tools/gates/check-decline-helpers.py`（门 `decline-helpers`）按这个形状检查，所以新增拒绝点必须选一个
 助手，或把新助手连同它的族一起登记。`lowerZFnBody` 的兜底记录 `.self_check = .unnamed` 因此是**缺口信号**：
 出现它说明有站点既没记录也没走助手，报文里的"未命名步骤"就是它。
 
@@ -142,7 +142,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
 - `decline step=<site>` —— 每个拒绝点一个标签，用名字不用编号。普查靠数这些行，而一个新加的
   拒绝如果没有标签，正是静默拒绝藏起来的方式。标签会有歧义的拒绝点带后缀
   （`step=body-walk-<shape>`、`step=emit-verify-<kind>`、`step=call-<kind>`、`step=yield-<kind>`）。
-  这一行只由 decline 助手写（上一节的封闭集合，门 `decline-marks` 守着），所以"日志里有步骤"与"报文拿得到
+  这一行只由 decline 助手写（上一节的封闭集合，门 `decline-helpers` 守着），所以"日志里有步骤"与"报文拿得到
   原因"是同一件事；`step=` 的名字本身只进日志，用户报文按族措辞。
 - `plan func=...` 与 `emit func=...` —— 每个 zfn 体各一行，在过滤日志里把一个函数的降级过程括起来。
 - `func {} is_zfn=... pseudos yield=... call=... spawn=... resume=... cancel=... task=...` ——

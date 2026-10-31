@@ -303,19 +303,19 @@ mkdir -p "$T/hyg-pyc/log" "$T/hyg-pyc/tmp" "$T/hyg-pyc/cache" "$T/hyg-pyc/tools/
 echo "x" >"$T/hyg-pyc/tools/lib/__pycache__/repo.cpython-312.pyc"
 expect_red hyg-pyc 'bytecode in the source tree' bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-pyc"
 
-# 24. decline marks: a marking helper with its mark line removed. The log still names the step, so
+# 24. decline helpers: a decline helper with its cause-recording line removed. The log still names the step, so
 # the transcript looks right and the diagnostic is the half that goes missing -- the shape the gate
 # exists for.
-prepare declmark
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/declmark/z_lowering.zig"
-python3 - "$T/declmark/z_lowering.zig" <<'PY'
+prepare decline_helpers
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/decline_helpers/z_lowering.zig"
+python3 - "$T/decline_helpers/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "    declineFirstCause(decline, .{ .body_walk = .{ .step = step } });\n"
 assert t.count(old) >= 1
 p.write_text(t.replace(old, "", 1))
 PY
-expect_red declmark 'never marks one' python3 "$TOOLS/check-decline-marks.py" --file "$T/declmark/z_lowering.zig"
+expect_red decline_helpers 'never records a cause' python3 "$TOOLS/check-decline-helpers.py" --file "$T/decline_helpers/z_lowering.zig"
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

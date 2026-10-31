@@ -184,7 +184,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 | 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
 | 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.sh [-v]`（已接入 `gates.sh`） |
 | 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`） |
-| 拒绝步骤的日志与 decline 记录同源（`decline step=` 只能由 decline 助手写，助手必须记录） | `./work/tools/gates/check-decline-marks.py`（已接入 `gates.sh`；门名本身仍待收尾） |
+| 拒绝步骤的日志与 decline 记录同源（`decline step=` 只能由 decline 助手写，助手必须记录） | `./work/tools/gates/check-decline-helpers.py`（门 `decline-helpers`，已接入 `gates.sh`） |
 | tests-probe/ 探针矩阵（六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写），全部改完后跑 `--verify-sweep old[,old...] [--except PREFIX]` 断言旧名已从全仓消失（**禁止** `sed -i`／随手脚本替换） |
@@ -707,9 +707,9 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 | 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词：`assert*`（panic）、`check*`（返回判定）、`report*`（只诊断）、`decline*`（记录拒降）；`verify*` 不再开新名字。 |
 | 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；drain 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
-| 工具/测试名描述旧实现或旧 setup | 门叫 `decline-marks`，内部已全是 decline 助手；`rej-spawn-plain-arg-count` 实际测的是“target 不是 zfn” | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
+| 工具/测试名描述旧实现或旧 setup | 门曾叫 `decline-marks`，内部已全是 decline 助手；`rej-spawn-plain-arg-count` 实际测的是“target 不是 zfn” | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
 | 边界词滞后于代码 | `mark` 助手已消失，门名/文档/注释仍写 mark；`CallSite.args` 已改名，台账仍引用 | 代码、日志 key、门/工具、测试名、活文档同一批改；`docs/sessions/**`、`docs/archive/**` 等 dated 快照不追溯。 |
-| 为整齐而过度统一 | 把 `checkZCallArity` 全改成 `checkZCallArgumentCount`；给 `appendPc` / `appendParam` / `appendSpill` 全补 `Slot`；把 `aligns` 三种角色强并成 `field_aligns` | 改名的唯一理由是消除真实歧义。对称、字数统一、英文更“正式”都不是理由；见 §8.9。 |
+| 为整齐而过度统一 | 把 `checkZCallArity` 全改成 `checkZCallArgumentCount`；把 `Key.TypeTuple.aligns` / `TupleTypeInit.field_aligns` / `FrameLayout.aligns` 强并成 `field_aligns`；给不歧义的 `TaskHead.result_ty` 加 `task_` 前缀 | 改名的唯一理由是消除真实歧义。对称、字数统一、英文更“正式”都不是理由；见 §8.9。`FrameLayout` 的 `append*Slot` 是已声明的家族规则，不在此列。 |
 | 同一个词借给不同层 | 运行期挂起位置叫 `site`；`ZTaskInfo` 与 `ZTaskTypes` 被当成同义词；`Air.ZSpawn` 与 `Zir.Inst.ZSpawn` 被误读成同一 payload | 同层一个词一个概念；跨层同名只有在所有者/阶段已限定且两边注释互相指认时才允许。`call site` / `spawn site` / `suspend point` 分开。 |
 
 **改名的证明责任**：每个改名都要能回答“读者现在会误读成什么？改名后误读为什么消失？”如果答不出，保留原名，最多补 glossary/注释。
@@ -720,7 +720,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 
 - **领域词不等于行话**：`decode`、`site`、`spawn`、`drive`、`segment` 的 `seg`、编译器规则名里的 `arity`，先查 glossary/上游用法；能定义就定义，不为了“更直白”全量替换。
 - **上下文已限定角色时不加限定词**：`TaskHead.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 各自的所有者已经说明角色，不要合并成一套新词。
-- **对称不是理由**：`appendChildSlot` 的 `Slot` 是为了消除 `child` 单独出现时的角色歧义；`appendPc` / `appendParam` / `appendSpill` 在 `FrameLayout` 里已经清楚，不必补 `Slot`。
+- **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，所以 `appendPcSlot` / `appendParamSlot` / `appendBodySlot` / `appendChildSlot` / `appendSpillSlot` 整族带 `Slot`；这是消除“append 的是 slot 还是 frame/body”的角色歧义，不是为对称而对称。除此之外仍按“限定词只为消除歧义”，不要因为这一族就机械扩散。
 - **谓词前缀不是仪式**：`staysOnStack`、`readsStayInRun`、`sameBody`、`currentBlockTerminated` 可以直接回答命题；不要机械改成 `is*`。只有名词短语或 `Is` 夹在中间的名字需要改。
 - **公开/上游名字不内改**：公开 z 语法、`std.ztask` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。
 - **不要按词替换测试名**：`arity` → `argument count` 是边界词清理，不是允许把 `rej-spawn-plain-arity` 机械改成 `...arg-count` 而不看断言。测试名必须描述断言；断言与名字冲突时先停手。

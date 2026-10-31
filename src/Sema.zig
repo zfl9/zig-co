@@ -8019,7 +8019,7 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
 /// `z_hidden_param_count` trailing parameters (task, frame, result) that the pass backfills, so the
 /// arguments a user writes must fill the declared parameters minus that tail. Both call paths report
 /// through here, so the same mistake reads the same whether the callee was written directly or
-/// through a field; `subject` names the construct, and `user_args` is what the user's side sees. A
+/// through a field; `subject` names the construct, and `arg_count` is the count the user's side sees. A
 /// method call's receiver counts there, because the declared tail it is compared against holds the
 /// receiver's parameter too.
 fn checkZCallArity(
@@ -8028,16 +8028,16 @@ fn checkZCallArity(
     src: LazySrcLoc,
     comptime subject: []const u8,
     callee_ty: Type,
-    user_args: usize,
+    arg_count: usize,
 ) CompileError!void {
     const zcu = sema.pt.zcu;
-    const declared = zcu.typeToFunc(callee_ty).?.param_types.len;
+    const declared_count = zcu.typeToFunc(callee_ty).?.param_types.len;
     // Every caller gated `callee_ty.isZFn`, so the tail is there; the boundary itself comes from
     // `Type.zAbiHiddenStart` so this count cannot drift from the ABI the backend lowers against.
-    const want: usize = Type.zAbiHiddenStart(true, @intCast(declared));
-    if (user_args == want) return;
+    const expected_count: usize = Type.zAbiHiddenStart(true, @intCast(declared_count));
+    if (arg_count == expected_count) return;
     return sema.fail(block, src, "{s}: expected {d} argument{s}, found {d}", .{
-        subject, want, if (want == 1) "" else "s", user_args,
+        subject, expected_count, if (expected_count == 1) "" else "s", arg_count,
     });
 }
 

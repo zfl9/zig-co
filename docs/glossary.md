@@ -13,7 +13,7 @@
 | drive | 一次进入 lowered zfn 的调用（spawn 首驱、zcall callee、@resume/@cancel）；相一展开 resume/cancel 的驱动帧 | `emitDriveSequence` / `expandDrive` |
 | driver | 执行一次 drive 的一侧；含 spawn 首驱，所以 `driver_pseudos` 覆盖 `z_spawn`/`z_resume`/`z_cancel` | `driver_pseudos` / `lowerFnBody` |
 | spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
-| decode | 把 pseudo-instruction 的 packed payload（`air_extra`）按 tag 解包成 typed record；当前 body 只读，但可能触发 callee 分析。不是字节码解码器 | `decodeCallSite` / `decodeDriveChain` / `SpawnSite.decode` |
+| decode | 把 pseudo-instruction 的 packed payload（`air_extra`）按 tag 解包成 typed record；当前 body 只读，但可能触发 callee 分析。不是字节码解码器 | `decodeCallSite` / `decodeDriveInputs` / `SpawnSite.decode` |
 
 ## 结构概念
 
@@ -50,8 +50,9 @@
 |---|---|---|
 | frame | lowered zfn 帧（尾随 Task 头之后的元组）；槽区 = pc + params/body_slots/spills/child（组序 = `FrameLayout` 的 rank） | `FrameLayout` / `zfn_frame_types` |
 | slot | 帧/栈/任务载荷中的存储单元（字段或编号）；AIR 操作数字段、实参列表元素、输出参数不叫 slot | `FrameLayout.appendSlot` / `*_slot` |
+| body slot | lowered zfn body 自己拥有的帧槽组：跨挂起仍需稳定身份的值（loop switch 操作数、容器/调用结果、帧驻留 local、yield resume 值）；不是 `BodyId` 里的槽，也不是参数/溢出/child 帧 | `appendBodySlot` / `body_slots` |
 | prologue | 帧头派生：frame_ptr（bitcast 后的帧指针）/pc_ptr/base/param loads/result | zfn 体装配头 |
-| spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 恢复点结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpill` / `spillAnalyze` |
+| spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 恢复点结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpillSlot` / `spillAnalyze` |
 | suspend_ordinal | 挂起点在挂起点表里的零基序号；pc 存的是它 +1（入口 label 占 case 0），故恢复只需稠密序号、不需地址 | `FlatPlan.suspend_ordinal` / `FlatPlan.suspend_points` |
 | entry | 首入口：pc=0 经 dispatch 直达的第一个恢复点 | `emitEntryDispatch` |
 | resume 1..N | 挂起点恢复点；每个恢复点 = **重入**（rejoin：label + 值还原）+ **调用**（call） | `emitBody` |

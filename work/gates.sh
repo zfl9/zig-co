@@ -357,9 +357,9 @@ gate terminator-arms python3 "$G/check-terminator-arms.py"
 # transcript and a `DeclineReason` mark the diagnostic reads. When a site writes one without the
 # other, the log names a step the diagnostic never learns, and the user's face of it is the
 # "declined without naming a step" compiler bug. The gate requires every step log to come from a
-# marking helper and every helper to mark, so a new refusal site has to pick a family
-# (work/tools/gates/check-decline-marks.py).
-gate decline-marks python3 "$G/check-decline-marks.py"
+# decline helper and every helper to record, so a new refusal site has to pick a family
+# (work/tools/gates/check-decline-helpers.py).
+gate decline-helpers python3 "$G/check-decline-helpers.py"
 # Source-index gate: the bridge is tested against its baseline fixture, which pins the JSON shape
 # the two lockstep gates above read (work/tools/gates/check-source-ast-bridge.sh, which runs
 # work/tools/source-ast/run.sh test under the bridge's own Zig version guard).

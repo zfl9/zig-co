@@ -96,7 +96,7 @@ pub const ZTaskContext = struct {
 
 * `@spawn` 的目标**必须**是 `zfn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
   （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,result-type-mismatch}.zig` ✓）；
-  参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-arg-count.zig` ✓）。
+  参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-operand-count.zig` ✓）。
 
 ## 4. 原语速查
 

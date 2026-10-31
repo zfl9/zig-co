@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Keep the pass's two refusal channels in step: a `decline step=` log and the mark it stands for.
+"""Keep the pass's two refusal channels in step: a `decline step=` log and the `DeclineReason` it stands for.
 
 `DeclineReason` is what a diagnostic can say about a refusal, and `log.debug("decline step=...")`
 is the breadcrumb a reader of the debug transcript follows. They used to be written separately: a
-site logged the step and returned without marking, so the log named a step the diagnostic never
+site logged the step and returned without recording the cause, so the log named a step the diagnostic never
 learned. The user's face of that drift was `internal compiler error ... the body walk declined
 without naming a step`, which is a compiler bug report the program cannot act on -- and the sites
 that produced it were ordinary refusals, not corner cases.
 
 The rule this gate enforces is structural: every `decline step=` line in `src/z_lowering.zig` is
-written by a marking helper, and every marking helper marks. A new refusal site therefore has to
+written by a decline helper, and every decline helper records the cause. A new refusal site therefore has to
 pick a helper (or add one to the allowlist here), which is the moment to decide which family the
 refusal belongs to -- shape (`body_walk`, `drive_step`) or self-check (`self_check`). Nothing else
-catches a helper that logs and forgets to mark: both halves compile, and the missing half only
+catches a helper that logs and forgets to record: both halves compile, and the missing half only
 shows up when a program is refused.
 
 Usage:
-    python3 work/tools/gates/check-decline-marks.py [--file src/z_lowering.zig]
+    python3 work/tools/gates/check-decline-helpers.py [--file src/z_lowering.zig]
 """
 import argparse
 import re
@@ -29,9 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
-# The functions allowed to write a `decline step=` line, keyed by the family each one marks. A new
+# The functions allowed to write a `decline step=` line, keyed by the family each one records. A new
 # entry is a new channel decision, so it lands here with its reason rather than by accident.
-MARKERS = {
+DECLINE_HELPERS = {
     "declineAtWalkStep": "body_walk, no extra fields",
     "declineAtWalkStepWithFields": "body_walk, log carries fields of this step",
     "declineAtWalkStepWithTag": "body_walk, with the instruction tag the message names",
@@ -84,18 +84,18 @@ def main():
         name, start = enclosing_fn(lines, i)
         if name is None:
             problems.append(f"{path.name}:{i + 1}: decline step log outside any function")
-        elif name not in MARKERS:
+        elif name not in DECLINE_HELPERS:
             problems.append(
-                f"{path.name}:{i + 1}: `{name}` writes a decline step log but is not a marking helper; "
-                f"route the site through one of {sorted(MARKERS)} or add the helper here with its family"
+                f"{path.name}:{i + 1}: `{name}` writes a decline step log but is not a decline helper; "
+                f"route the site through one of {sorted(DECLINE_HELPERS)} or add the helper here with its family"
             )
 
-    # A helper that logs without marking is the drift this gate exists for: the log says why, the
+    # A helper that logs without recording is the drift this gate exists for: the log says why, the
     # diagnostic cannot.
-    for name in MARKERS:
+    for name in DECLINE_HELPERS:
         starts = [i for i, line in enumerate(lines) if FN_START.match(line) and FN_START.match(line).group(1) == name]
         if not starts:
-            problems.append(f"{path.name}: marking helper `{name}` is gone; update this gate")
+            problems.append(f"{path.name}: decline helper `{name}` is gone; update this gate")
             continue
         for start in starts:
             end = fn_body_end(lines, start)
@@ -103,9 +103,9 @@ def main():
             if STEP_LOG not in body:
                 problems.append(f"{path.name}:{start + 1}: `{name}` does not write a decline step log")
             if "declineFirstCause(" not in body:
-                problems.append(f"{path.name}:{start + 1}: `{name}` logs a decline step but never marks one")
+                problems.append(f"{path.name}:{start + 1}: `{name}` logs a decline step but never records a cause")
 
-    # The verify detail lines that sit beside a mark (verify-operand/verify-store/verify-place) are
+    # The verify detail lines that sit beside a recorded cause (verify-operand/verify-store/verify-place) are
     # not steps: they describe a check, and a step that names a check is the drift this family split
     # removed. A `decline step=verify-...` line would be caught by the loop above only if it moved
     # into a helper; naming the shape here keeps the detail lines detail lines wherever they live.
@@ -119,9 +119,9 @@ def main():
     if problems:
         for p in problems:
             print(p)
-        print(f"decline marks: FAIL  {len(problems)} problem(s), {logs} decline step log(s)")
+        print(f"decline helpers: FAIL  {len(problems)} problem(s), {logs} decline step log(s)")
         return 1
-    print(f"decline marks: OK  {logs} decline step log(s) in {len(MARKERS)} helpers")
+    print(f"decline helpers: OK  {logs} decline step log(s) in {len(DECLINE_HELPERS)} helpers")
     return 0
 
 
