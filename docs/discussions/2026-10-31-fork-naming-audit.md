@@ -178,3 +178,16 @@ fn checkZCallArity(
 ## 6. 结论
 
 本轮没有发现新的不透明代号、自造缩写或成体系的大词；核心问题集中在“改名后的旧接口名”和“局部量的旧角色词”。`docs/conventions.md` §8.8–§8.10 已把这两轮 review 的复发模式和矫枉过正的边界写成检查表；源码与工具的实际改名留给下一批按上面的顺序执行。
+
+## 7. 对齐记录（2026-10-31）
+
+- **已同意，下一批执行**：
+  - `check-decline-marks.py` → `check-decline-helpers.py`，门 `decline-marks` → `decline-helpers`；同步 `MARKERS`、docstring、teeth 注入标签、`work/gates.sh`、`work/tools/README.md`、`docs/failure-handling.md`、`docs/open-issues.md` 与 `z_lowering.zig` 注释。
+  - `rej-spawn-plain-arg-count.zig` → `rej-spawn-plain-many-params.zig`。
+  - `rej-spawn-arg-count.zig` → `rej-spawn-operand-count.zig`；`rej-spawn-args-count.zig` → `rej-spawn-args-tuple-count.zig`（消歧，不按单复数承担区分）。
+  - 局部量收尾：`checkZCallArity.user_args` → `user_arg_count`；`checkPlan` / `resumePcRef` 的 `site` / `rank` / `owner` 改为 `suspend_point` / `suspend_ordinal`；`valueContainer*` 的 `block_inst` 改为 `container_inst`；`scanMissedRefs` 的 `marked` 改为 `missed_ref_flags` 一类描述；清理 `PlanTables` 的 “Suspend sites”、`FrameSignature` 的 “call-site/yield point list” 与 `z_lowering.zig` 里残留的 `mark` 注释。
+  - `docs/conventions.md` 的工具表、`docs/glossary.md` 与 `docs/open-issues.md` 的当前描述随代码批同步；历史对照的 old side 保留。
+- **待你定**：
+  - `FrameLayout.appendChildSlot`：我的意见是**保留**。`FrameLayout` 只说明“方法属于帧布局”，不说明“append 的是 slot 还是 child frame/body”；`appendBodySlot` 已经表明 body/child 这类组名词需要 `Slot`，`appendPc`/`appendParam`/`appendSpill` 的宾语本身就是存储角色。若坚持家族一致，应该同时决定 `appendBodySlot` 去留，不要只回退 child。若你更看重“所有方法都不带 Slot”，可选 `appendBody`/`appendChild`，但我认为歧义会回来，不推荐。
+  - `zPseudoResidue`：候选 `failZPseudoResidue`。它是返回 `CodegenFail` 的函数，名字现在只有名词；但同文件的裸命题名已明确保留，所以不把它当硬错误，单独决定。
+  - `decodeDriveChain`：候选 `decodeDriveInputs`。`DriveInputs` 是它填充的记录，而 “drive chain” 未在 glossary 定义；如果不想再改已同意的 `decode*` 家族，就先在 glossary 定义 chain，否则建议改为 `decodeDriveInputs`。
