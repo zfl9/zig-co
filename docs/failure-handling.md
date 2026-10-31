@@ -9,7 +9,7 @@
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
 | `return false` | 171 | 常规的形状不匹配：这个输入不收。不改任何东西（可回滚），调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `declineMark(reason)` | 13 † | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `mark*Step*` 助手写（见下节），这里剩下的是漏斗级结论（`survey_reason`／`spawn_skip`／`operand_walk`／`self_check`）。 | append 之后的拒绝路径 |
+| `declineMark(reason)` | 14 † | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `mark*Step*` 助手写（见下节），这里剩下的是漏斗级结论（`survey_reason`／`survey_audit`／`spawn_skip`／`operand_walk`／`self_check`）。 | append 之后的拒绝路径 |
 | `assertAlways(ok, why)` | 18 | 本 pass 自己要守的内部法规，常开断言（调查里的伪指令位置、体句柄）。失败 = 编译器 bug，与输入形状无关。 | 就地，紧挨着那条法规 |
 | `assert*` | 8 | 对本 pass 自己的产出做事后自检（快照 ＋ 回滚套件：3 个函数，`assertLowered` ×1 / `assertChildren` ×3 / `assertEmitOrder` ×4 个调用点）。失败 = 编译器 bug，与输入形状无关。 | 改写之后、Liveness 之前 |
 | `gateFail(why)` | 18 | 改写之后的 fail-fast，用于**门已经保证不可能**的情况。也用在必须有值的表达式位置（`orelse`、`catch`、`else =>`）。每个失败点都点名被违反的法规。绝不用于拒绝输入。经 `ice` panic。 | 门之后的装配 |
@@ -58,8 +58,10 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 
 **同一档位在报文里也要分族**：`DeclineReason` 的 payload 按谁能修分成两族，措辞不共用——
 形状族（`survey_reason`／`operand_walk`／`spawn_skip`／`drive_step`／`body_walk`）点名用户写的构造；
-自检族（`self_check`）说编译器自己的产出没过检查，步骤名只进 debug log，自检 token 进 note
-（`check-zverifier-teeth.sh` 仍按 token 点名）。拒绝的档位不变，变的只是措辞归谁。
+自检族（`self_check` 查发射出来的体，`survey_audit` 查 survey 自己的两张表）说编译器自己的产出没过
+检查，步骤名只进 debug log，自检 token 进 note（`check-zverifier-teeth.sh` 仍按 token 点名）。拒绝的
+档位不变，变的只是措辞归谁。`survey_reason` 因此只剩 `nest_depth` 一个成员：它是唯一由程序形状造成的
+survey 降级，其余六个（五个 `fits_*` 的表容量 ＋ 平铺 `z_yield` 普查）程序写什么都造不出来。
 
 ### 拒绝步骤：日志与 mark 出自同一个助手
 
@@ -203,9 +205,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   能力，不是守卫的问题。
 - **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
   `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活夹具。
-- **pass 内部不变量**（`ice`／`gateFail` 的 60 余条报文、`zfn callee must be …` 这类防御态、`fits_*`
-  的表容量检查）。用户写什么都造不出来；它们由 `assertAlways`／`ice` 的常开断言与
-  `check-zverifier-teeth.sh`（四个注入）守着，不靠语料。
+- **pass 内部不变量**（`ice`／`gateFail` 的 60 余条报文、`zfn callee must be …` 这类防御态、`Survey.Audit`
+  的六个表检查）。用户写什么都造不出来；它们由 `assertAlways`／`ice` 的常开断言与
+  `check-zverifier-teeth.sh`（四个注入）守着，不靠语料。`Survey.Audit` 这六个**有自己的 token**
+  （`survey-air-table-{block,cond,try,try-ptr,inline}`、`survey-yield-table`），报文与 `self_check` 同一套
+  措辞（`internal compiler error` ＋ "compiler bug, not a problem with the program" ＋ 点名 token 的 note），
+  所以万一它真的触发，读到的人看到的是 bug 声明而不是"这个 zfn 形状不支持"。
 
 语料覆盖的另一半在注解：`tests-reject/` 的 `// error:` 与 `// note:` 都由
 `check-reject-annotations.sh` 逐条对账（note 是诊断的第二句话，同样算契约），所以 note 被删掉或改写

@@ -99,7 +99,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 零位值的存储与结果位置 | 存储看 `hasRuntimeBits`：零位值不建容器/调用结果/spill 槽（读者取 OPV 常量），不发射 store（`isValueCarrier` 按它判，`emitRetArm`/`emitSpills` 按操作数类型判，`appendStore` 对零位 pointee 直接 ICE 钉住漏判）；零位 local 仍留槽，因为地址本身可观察。结果位置三态：有位用 `*UserRet`；零位且单值传 typed null，callee 不建 `ResultPointer`、`ret_ptr` 改指零位 `alloc`；无值类型拒绝。零位 store 只可能由本 pass 造出（Sema 对单值 pointee 的 store 直接丢弃），所以上面的 ICE 就是漏判的哨兵 | `tests/zst-*.zig`（42 例：`u0`／单变体 enum|union／`[N]u0`／packed／零位数组的 Result、容器、local、slice、ctx 字段，literal 与 runtime 两档，spawn 与 zcall 双路） |
 | 零位 yield/zcall 值的使用点 | 值语义看 `typeHasOnePossibleValue`：零位挂起值的每个读者（普通调用实参、容器交付、可选包装、volatile store、br）改写为该类型的 OPV 常量（`placeZeroWidthReads` → `placeReads(..., null)`），不再按 `uses` 猜交付形状；无值类型（`noreturn`／空 enum）落回拒绝 | `tests/zst-yield-empty-use.zig`、`zst-zcall-empty-two-uses.zig`、`zst-consumer-{single-call,br-two}.zig`、`zst-yield-enum-call.zig` |
 | 零位 loop switch 的 case 选择 | 零位操作数没有可比的值，单值类型也不需要比较：case item 与 range 端点都必须 coerce 成操作数类型，因此全都等于操作数，**第一个带 item 或 range 的 case 就是命中的那个**。`Emitter.emitSwitch` 把它折叠成一条 `z_br`（链一条不发），`switch_dispatch` 无槽只回跳；同源的普通 `switch` 由 Sema 按类型解析掉，运行期只剩 loop switch。无值类型（`noreturn`／空 enum）带 item 的形状到不了这里（Sema 拒绝无法 coerce 的 item），拒绝时 debug 步骤是 `body-walk-switch-zero-width`，报文只说这是本 pass 尚不支持的控制流形状 | `tests/zst-loop-switch-*.zig`（3 例：item、case 内挂起后重派、range） |
-| 诊断措辞按“谁能修”分族 | `DeclineReason` 的 payload 决定报文措辞：形状族（`survey_reason`／`operand_walk`／`spawn_skip`／`drive_step`／`body_walk`）点名用户写的构造——`body_walk` 的 step 只进 debug log，报文用 tag（`unsupported instruction <tag>`）或一句泛化措辞；自检族（`self_check`：`verify`／`lowered`／`plan`／`unnamed`）说 `internal compiler error`，自检 token 与 plan 短语进 note，`check-zverifier-teeth.sh` 仍按 token 点名。让一个字符串通道同时背两个受众（步骤名进用户报文）正是把编译器 bug 说成“形状不支持”的入口；`declineStepTag` 的 tag 随 decline 走，不再只留日志 | `check-zverifier-teeth.sh`（4 注入）、`tests-reject/rej-spawn-skip-ctx-none.zig`、`tests/drain-*.zig` |
+| 诊断措辞按“谁能修”分族 | `DeclineReason` 的 payload 决定报文措辞：形状族（`survey_reason`／`operand_walk`／`spawn_skip`／`drive_step`／`body_walk`）点名用户写的构造——`body_walk` 的 step 只进 debug log，报文用 tag（`unsupported instruction <tag>`）或一句泛化措辞；自检族（`self_check`：`verify`／`lowered`／`plan`／`unnamed`，以及 `survey_audit`：`Survey.Audit` 的六个表检查）说 `internal compiler error`，自检 token 与 plan 短语进 note，`check-zverifier-teeth.sh` 仍按 token 点名。`survey_reason` 只留 `nest_depth`（唯一由程序形状造成的 survey 降级）；五个 `fits_*` 表容量与平铺 `z_yield` 普查改挂 `survey_audit`，token 是 `survey-air-table-{block,cond,try,try-ptr,inline}`／`survey-yield-table`——它们此前混在形状族里，一旦触发会读成"这个 zfn 形状不支持"，而用户写什么都造不出来。平铺普查只在 walk **走完了** 时才跑：`nest_depth` 降级会让层号之下的体一个也没走，未入表的 `z_yield` 是设计使然而不是表错，否则最深的合法形状会被报成编译器 bug（`rej-zfn-nesting-cap.zig` 当场抓到了这一版）。让一个字符串通道同时背两个受众（步骤名进用户报文）正是把编译器 bug 说成“形状不支持”的入口；`declineStepTag` 的 tag 随 decline 走，不再只留日志 | `check-zverifier-teeth.sh`（4 注入）、`tests-reject/rej-spawn-skip-ctx-none.zig`、`rej-zfn-nesting-cap.zig`、`tests/drain-*.zig` |
 | 位置守卫与 `@spawn` 报文的措辞 | 同一类“这里不允许”有三种说法（`outside zfn`／`inside defer or errdefer`／`cannot be used in comptime blocks`）；`@spawn args must be a tuple`、`expected 1 argument(s), found 2` 不给“找到什么”、也不带主语；`recursive zfn is not supported` 不解释原因。统一成 “is not allowed in/outside …”；`@spawn` 的 args/target 补 found 类型；参数数目报文带主语并正确单复数（`@spawn args: expected 1 argument, found 2`、`zcall: …`）；递归拒绝补 note（子帧按值内联进父帧，环需要无限帧类型）。`zFnScopeTopOrFail` 改为逐字传整句，守卫清点门因此看得见这三个守卫（原先拼接出来的消息它读不到） | `tests-reject/`（注解同步）、`rej-spawn-args-count.zig`（新钉子）、`check-guard-coverage.sh`、`check-reject-annotations.sh` |
 | 隐藏三参不进用户侧 arity | `zcall`／`@spawn` 先判"callee／target 必须是 zfn"，再按**用户侧**计数：zfn 的机器签名尾部三个隐藏参数（task/frame/result）由 pass 回填，报文的 want 与 found 都只算用户写的那些（方法调用的 receiver 两边都算）。原先 field 路径在 `isZFn` 之前就调 `checkCallArgumentCount(… + 3)`，直接路径的 `declared − 3` 又不看 callee 是否 zfn：`zcall ns.leaf(1)` 报 `expected 3 argument(s), found 4`，五参普通函数经 `zcall`／`@spawn` 报 `expected 2 arguments, found 0`。三条路径现在共用 `checkZCallArity`，消息在两条 call 路径上逐字一致 | `tests-reject/rej-zcall-{field-arity,field-plain-callee,plain-many-params}.zig`、`rej-spawn-plain-arity.zig`、`rej-spawn-args-count.zig` |
 | comptime-only 的结果与恢复值 | zfn 的 user 返回值、`ZTaskContext.Result`、`ResumeArg` 都跨帧边界，必须有运行期表示：`… must not be comptime-only, found '<ty>'`（zfn 那条带 note：会让整个体进编译期，这正是 comptime block 禁用 z 原语的理由）。在三处注册点即拒（`recordZUserRetTy`／`evalZFnUserRetTy`／`getZTaskTypes`），零位的运行期类型（`void`／`u0`／单变体 enum）照常接受。此前没有这道门，`zfn f() type` 经 zcall 会走到 pass 的零位路径，用户读到 `internal compiler error … declined without naming a step` | `tests-reject/rej-zfn-result-{comptime-only,comptime-int,generic-comptime-only}.zig`、`rej-ztask-{resume-arg,result}-comptime-only.zig`、`docs/z-spec.md` §1.3 |
@@ -207,14 +207,17 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `9c7a7af504aa598f69c89859f6285a2c8fcfc8ccadf3863412116f806947a39b`
+指纹 `852a19fe19df5780cda31eb81ffd5b3d5ff4dbfbe53730f460ccccc7e20aed83`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹相对上一指纹（`caef714c…`）只改了一处注释，矩阵未重跑，下面的读数沿用上一指纹。
-最近一次全量验证（2026-10-31，诊断覆盖收口之后）：全量正例 **627/627**
-（runfail 0、crash 0、timeout 0）、编译器源码全量单元 **71/71**、拒降 **81/81**
-（`./work/run-reject.sh`；新增 10 例，见 §2 四行）、形状矩阵 **156/156**（`SHAPE OK`）、
-结构门 **32/32 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0；新增 `decline-marks`）。
-注解门读数：`errors=82/82 notes=5/5`（注解语法扩到 `// note:` 之后）。
+本指纹相对上一指纹（`b681cdd0…`）只有 `zig fmt` 的行内对齐变化，矩阵未重跑，读数沿用上一指纹。
+最近一次全量验证（2026-10-31，survey 自审分族之后）：全量正例 **627/627**
+（runfail 0、crash 0、timeout 0）、编译器源码全量单元 **72/72**（新增"两类降级与 token"一条）、拒降 **81/81**
+（`./work/run-reject.sh`）、形状矩阵 **156/156**（`SHAPE OK`）、结构门 **32/32 pass / 0 red /
+0 skip**（`./work/gates.sh` exit 0）、注解门 `errors=82/82 notes=5/5`。
+`rej-zfn-nesting-cap.zig` 在这一轮抓到过一次真回归：平铺普查在 `nest_depth` 降级之后仍跑，
+把没走到的 `z_yield` 报成 `survey-yield-table`（ICE），而不是 "nesting deeper than 1024"。
+上一条读数（`9c7a7af5…`，诊断覆盖收口之后）：正例 627/627、单元 71/71、拒降 81/81、形状 156/156、
+结构门 32/32（新增 `decline-marks`；注解语法扩到 `// note:`，读数已在上一行并入）。
 诊断侧抽查：三条 arity 路径现在逐字一致（`zcall: expected 0 arguments, found 1`），
 `zfn f() type`／`comptime_int`／generic 实例／`ResumeArg=type`／`Result=type` 都在 Sema 注册点被拒并带族措辞，
 `z_lowering` 的 6 个 mark 助手是唯一写 `decline step=` 的地方（`decline-marks` 门 + teeth 注入）。
@@ -274,15 +277,18 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 脚本把目录与 cache 环境集中到 `lib/dir.sh` 一处）已落地，状态与判据在 §6.11。
 2026-10-31 依次关闭了“零位值的存储与结果位置”“零位 yield/zcall 值的使用点”“零位 loop switch 的
 case 选择”“诊断报文把两个受众焊在一起”“位置守卫与 `@spawn` 报文的措辞”“隐藏三参不进用户侧 arity”
-“comptime-only 的结果与恢复值”“拒绝步骤的日志与 mark 同源”“note 与 error 一样要对账”（§2），当前：
+“comptime-only 的结果与恢复值”“拒绝步骤的日志与 mark 同源”“note 与 error 一样要对账”“survey 的表检查
+不再冒充形状拒绝”（§2），当前：
 门禁 32/32（热跑 22 秒，含负例扫描 `teeth`）、四套矩阵全绿（正例 627/627、拒降 81/81、形状 156/156、
-单元 71/71）。矩阵与结构门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），两种 0 分别报数。
+单元 72/72）。矩阵与结构门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），两种 0 分别报数。
 
 **下一步**：优化面四项（`@branchHint` 丢失、`switch` 降成比较链、条件挂起的 loop 多入口、
 hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内联（待裁定）、aligned tuple
-边界收敛（fail-loud 优先）。诊断面剩下的两条尾巴写在 `docs/failure-handling.md` 的“没有夹具的守卫”：
-`survey_reason` 的 `fits_*`（AIR extra 表容量）没有可达夹具，`std.ztask` 的库契约守卫在完整发行版里
-不可达。
+边界收敛（fail-loud 优先）。诊断面的覆盖已收口：`tests-reject/` 逐条对账（error ＋ note），
+不可达的两类写在 `docs/failure-handling.md` 的“没有夹具的守卫”——`std.ztask` 的 7 条库契约守卫（发行版
+里造不出来）、`recordZUserRetTy` 里照抄上游形状的死支（`{s}return type '{f}' not allowed`，四种形状
+实测都被更早的检查先拦）；`Survey.Audit` 的六个表检查现在与 `self_check` 同族（ICE ＋ token），
+不再冒充形状拒绝。
 
 ### 6.1 已完成：AIR tag `z_cond_br`
 

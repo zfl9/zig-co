@@ -119,6 +119,12 @@ const DeclineReason = union(enum) {
     body_walk: WalkStep,
     // Checks of the pass's own artifact: the wording says the compiler failed, not the program.
     self_check: SelfCheck,
+    /// A survey check of the pass's own tables. Separate from `self_check` because its verdicts
+    /// come from the walk's bookkeeping rather than the emitted body, and separate from
+    /// `survey_reason` because no program shape can cause one: Sema wrote the AIR extra table the
+    /// survey reads back, so a body range that does not fit, or a `z_yield` the flat census finds
+    /// untabled, means this pass misread its own input.
+    survey_audit: Survey.Audit,
 
     /// The instruction a body-walk step stopped at, when it had one to name.
     const WalkStep = struct {
@@ -1845,6 +1851,7 @@ pub fn lowerFnBody(
             const decline_tag: []const u8 = @tagName(decline);
             const decline_detail: []const u8 = switch (decline) {
                 .survey_reason => |survey_reason| @tagName(survey_reason),
+                .survey_audit => |audit| audit.token(),
                 .operand_walk => |walk_tag| @tagName(walk_tag),
                 .spawn_skip => |skip| skip.step,
                 .drive_step => |step| step,
@@ -1896,13 +1903,19 @@ fn surveyReasonNote(reason: Survey.Reason) []const u8 {
     return switch (reason) {
         .none => "the body survey did not complete",
         .nest_depth => "control-flow nesting exceeds the supported limit",
-        .fits_block => "a block body extends past the AIR extra table",
-        .fits_cond => "a cond_br arm extends past the AIR extra table",
-        .fits_try => "a try body extends past the AIR extra table",
-        .fits_try_ptr => "a try_ptr body extends past the AIR extra table",
-        .fits_inline => "an inline block body extends past the AIR extra table",
-        .table_incomplete => "the body survey missed a z_yield",
     };
+}
+
+/// The two lines every self-check opens with: the compiler-failed wording and the note that says
+/// the program is not at fault. The caller adds the note naming which check refused.
+fn beginSelfCheck(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.ErrorMsg {
+    const msg = try sema.errMsg(
+        fn_src,
+        "z lowering pass: internal compiler error while lowering this zfn",
+        .{},
+    );
+    try sema.errNote(fn_src, msg, "this is a compiler bug, not a problem with the program", .{});
+    return msg;
 }
 
 fn reportDeclineAtSource(
@@ -1972,12 +1985,7 @@ fn reportDeclineAtSource(
         // Nothing in the program can avoid a self-check failure, so the wording says so and the
         // check name rides in a note.
         .self_check => |check| blk: {
-            const msg = try sema.errMsg(
-                fn_src,
-                "z lowering pass: internal compiler error while lowering this zfn",
-                .{},
-            );
-            try sema.errNote(fn_src, msg, "this is a compiler bug, not a problem with the program", .{});
+            const msg = try beginSelfCheck(sema, fn_src);
             switch (check) {
                 .verify => |kind| try sema.errNote(fn_src, msg, "the emitted body failed `{s}`", .{kind.token()}),
                 .lowered => try sema.errNote(
@@ -1995,6 +2003,13 @@ fn reportDeclineAtSource(
                 ),
                 .unnamed => try sema.errNote(fn_src, msg, "the body walk declined without naming a step", .{}),
             }
+            break :blk msg;
+        },
+        // The survey's own tables: same family as the emitted-body checks, so a fire reads as the
+        // compiler bug it is instead of as a control-flow shape the program is not allowed to use.
+        .survey_audit => |audit| blk: {
+            const msg = try beginSelfCheck(sema, fn_src);
+            try sema.errNote(fn_src, msg, "the body survey failed `{s}`", .{audit.token()});
             break :blk msg;
         },
         // An ordinary function hands over a pseudo-instruction nothing expanded: the pass's own
@@ -3692,9 +3707,39 @@ const Survey = struct {
     /// bodies (the part of the tree the entry body cannot reach).
     drain_body_base: u32 = 0,
     complete: bool = true,
-    /// First downgrade reason (sticky; resident for forensics).
+    /// First downgrade a shape caused (sticky; resident for forensics). Only a reason no table can
+    /// contradict lives here: it is worded as a construct the program wrote.
     reason: Reason = .none,
-    const Reason = enum { none, nest_depth, fits_block, fits_cond, fits_try, fits_try_ptr, fits_inline, table_incomplete };
+    /// First failed check of the walk's own tables (sticky). Kept apart from `reason` because the two
+    /// choose the diagnostic family: the AIR extra table and the flat `z_yield` census are things
+    /// Sema wrote, so a mismatch is a compiler bug and is worded as one.
+    audit: Audit = .none,
+    const Reason = enum { none, nest_depth };
+    /// One member per table the survey reads back, plus the flat census. Named after the table and
+    /// the tag whose body failed to fit, because the token is what the note names.
+    const Audit = enum {
+        none,
+        air_table_block,
+        air_table_cond,
+        air_table_try,
+        air_table_try_ptr,
+        air_table_inline,
+        yield_table,
+
+        /// The stable name the note carries; spelled out because `@tagName` gives underscores where
+        /// the log contract uses hyphens.
+        fn token(self: Audit) []const u8 {
+            return switch (self) {
+                .none => "-",
+                .air_table_block => "survey-air-table-block",
+                .air_table_cond => "survey-air-table-cond",
+                .air_table_try => "survey-air-table-try",
+                .air_table_try_ptr => "survey-air-table-try-ptr",
+                .air_table_inline => "survey-air-table-inline",
+                .yield_table => "survey-yield-table",
+            };
+        }
+    };
 
     fn deinit(self: *Survey, gpa: std.mem.Allocator) void {
         self.bodies.deinit(gpa);
@@ -3705,9 +3750,15 @@ const Survey = struct {
         self.drain_bodies.deinit(gpa);
     }
 
-    /// Downgrade (first-cause sticky + loud).
-    fn mark(self: *Survey, reason: Reason) void {
+    /// Downgrade on a shape (first cause sticky + loud).
+    fn markShape(self: *Survey, reason: Reason) void {
         if (self.reason == .none) self.reason = reason;
+        self.complete = false;
+    }
+
+    /// Downgrade on a check of the walk's own tables (first cause sticky + loud).
+    fn markAudit(self: *Survey, audit: Audit) void {
+        if (self.audit == .none) self.audit = audit;
         self.complete = false;
     }
 
@@ -3811,25 +3862,30 @@ const Survey = struct {
                 self.bodies.items[parent].enclosing_loop;
         }
         // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
-        // spot).
-        const tags = sema.air_instructions.items(.tag);
-        for (tags, 0..) |tag, i| {
-            if (tag != .z_yield) continue;
-            const yield_inst: Air.Inst.Index = @enumFromInt(i);
-            var seen = false;
-            for (self.yields.items) |yield_pos| {
-                if (yield_pos.inst == yield_inst) {
-                    seen = true;
-                    break;
+        // spot). Only a walk that finished can answer the census: a shape downgrade stops it
+        // below the nesting cap, so the yields in the part it never reached are unvisited by
+        // design, and counting them would report a table bug where the walk declined for a
+        // reason the program caused.
+        if (self.complete) {
+            const tags = sema.air_instructions.items(.tag);
+            for (tags, 0..) |tag, i| {
+                if (tag != .z_yield) continue;
+                const yield_inst: Air.Inst.Index = @enumFromInt(i);
+                var seen = false;
+                for (self.yields.items) |yield_pos| {
+                    if (yield_pos.inst == yield_inst) {
+                        seen = true;
+                        break;
+                    }
                 }
+                if (!seen) self.markAudit(.yield_table);
             }
-            if (!seen) self.mark(.table_incomplete);
         }
         log.debug(
-            "survey: func={} bodies={} yields={} in_loopbody={} complete={} reason={s}",
+            "survey: func={} bodies={} yields={} in_loopbody={} complete={} reason={s} audit={s}",
             .{
                 func_index,    self.bodies.items.len, self.yields.items.len, self.suspendInLoopBody(),
-                self.complete, @tagName(self.reason),
+                self.complete, @tagName(self.reason), self.audit.token(),
             },
         );
     }
@@ -3867,7 +3923,7 @@ const Survey = struct {
     ) Zcu.SemaError!void {
         // The pass's nesting envelope; this is the site that enforces it.
         if (nest_depth > max_body_nesting) {
-            self.mark(.nest_depth);
+            self.markShape(.nest_depth);
             return;
         }
         const gpa = sema.gpa;
@@ -3888,7 +3944,7 @@ const Survey = struct {
                     const payload = datas[@intFromEnum(inst)].ty_pl.payload;
                     const block_extra = view.extraData(Air.Block, payload);
                     if (!fits(extra.len, block_extra.end, block_extra.data.body_len)) {
-                        self.mark(.fits_block);
+                        self.markAudit(.air_table_block);
                         continue;
                     }
                     const child_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
@@ -3902,7 +3958,7 @@ const Survey = struct {
                     const then_len = cond_extra.data.then_body_len;
                     const else_len = cond_extra.data.else_body_len;
                     if (!fits(extra.len, cond_extra.end, then_len) or !fits(extra.len, @as(usize, cond_extra.end) + then_len, else_len)) {
-                        self.mark(.fits_cond);
+                        self.markAudit(.air_table_cond);
                         continue;
                     }
                     // trailing confirmed via emission as an Index table (not Ref); read
@@ -3916,7 +3972,7 @@ const Survey = struct {
                     const payload = datas[@intFromEnum(inst)].pl_op.payload;
                     const try_extra = view.extraData(Air.Try, payload);
                     if (!fits(extra.len, try_extra.end, try_extra.data.body_len)) {
-                        self.mark(.fits_try);
+                        self.markAudit(.air_table_try);
                         continue;
                     }
                     const child_body = borrowBody(sema, try_extra.end, try_extra.data.body_len);
@@ -3926,7 +3982,7 @@ const Survey = struct {
                     const payload = datas[@intFromEnum(inst)].ty_pl.payload;
                     const try_ptr_extra = view.extraData(Air.TryPtr, payload);
                     if (!fits(extra.len, try_ptr_extra.end, try_ptr_extra.data.body_len)) {
-                        self.mark(.fits_try_ptr);
+                        self.markAudit(.air_table_try_ptr);
                         continue;
                     }
                     const child_body = borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
@@ -3944,7 +4000,7 @@ const Survey = struct {
                     const payload = datas[@intFromEnum(inst)].ty_pl.payload;
                     const inline_extra = view.extraData(Air.DbgInlineBlock, payload);
                     if (!fits(extra.len, inline_extra.end, inline_extra.data.body_len)) {
-                        self.mark(.fits_inline);
+                        self.markAudit(.air_table_inline);
                         continue;
                     }
                     const child_body = borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
@@ -3955,6 +4011,29 @@ const Survey = struct {
         }
     }
 };
+
+// The tables the survey reads back are Sema's, so a mismatch is a compiler bug: splitting the
+// downgrades into `Reason` (a shape the program can cause, worded as that shape) and `Audit` (a
+// check of the walk's own bookkeeping, worded as an internal error) is what picks the wording
+// family. Both sides are pinned, because moving a member across is a decision about who gets
+// blamed for a body that failed to lower -- not a detail of the walk.
+test "the survey blames shapes and audits its own tables, with a distinct token per table" {
+    try std.testing.expectEqual(@as(usize, 2), std.enums.values(Survey.Reason).len);
+    const audits = comptime std.enums.values(Survey.Audit);
+    var tokens: [audits.len][]const u8 = undefined;
+    var count: usize = 0;
+    for (audits) |audit| {
+        if (audit == .none) continue;
+        const token = audit.token();
+        try std.testing.expect(std.mem.startsWith(u8, token, "survey-"));
+        try std.testing.expect(std.mem.indexOfScalar(u8, token, '_') == null);
+        for (tokens[0..count]) |seen| try std.testing.expect(!std.mem.eql(u8, seen, token));
+        tokens[count] = token;
+        count += 1;
+    }
+    // The five AIR extra table ranges the walk reads back, plus the flat `z_yield` census.
+    try std.testing.expectEqual(@as(usize, 6), count);
+}
 
 // ==== Drive chain decode and expansion ====
 
@@ -9684,7 +9763,13 @@ fn buildPlan(
     const decline = run.decline;
     try survey.run(sema, run.func_index, airViewOf(sema).getMainBody());
     if (!survey.complete) {
-        declineMark(decline, .{ .survey_reason = survey.reason });
+        // An audit outranks a shape: a body range that did not fit also makes bodies look
+        // unvisited, so the shape reason would blame a construct the program did not write.
+        if (survey.audit != .none) {
+            declineMark(decline, .{ .survey_audit = survey.audit });
+        } else {
+            declineMark(decline, .{ .survey_reason = survey.reason });
+        }
         return false;
     }
     plan.* = try planBuild(sema, survey, spawn_calls);
