@@ -211,7 +211,9 @@ const z_task_field_alloc_size: usize = 3;
 const z_task_field_state: usize = 4;
 const z_task_field_canceling: usize = 5;
 const z_frame_field_pc: usize = 0;
-/// First frame field after the program counter: parameter slots follow it in order.
+/// First frame field after the program counter: the parameter slots follow it in declaration order,
+/// one per runtime parameter that has more than one possible value (see `paramNeedsSlot`). A site
+/// counts slots with its own cursor, never with the declared argument position.
 const z_frame_field_param_base: usize = 1;
 /// Head fields a prologue must seed. The ctx field is deliberately absent: an empty payload has an
 /// address but no bytes, so the coverage assertion takes it separately.
@@ -395,92 +397,158 @@ const TaskHead = struct {
 // AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so logic
 // functions below stay on the semantic backbone. Port touches this section.
 
-/// Slots one prologue must seed on one base, checked against the writes the expansion emitted.
-const PrologueSlots = struct {
-    /// Field indices to require on this base.
-    fields: []const usize = &.{},
-    /// Frame base only: require the program counter and one slot per parameter.
-    param_count: ?usize = null,
-};
-
-/// Prove a prologue wrote every slot a reader can reach. The AIR verifier proves operand definedness
-/// and dominance, but it sees instructions, not memory: a store's target is opaque to it, so the
-/// coverage of the head fields and of the frame slots rested on an argument in prose (`alloc_align`,
-/// `pc`, `spills`). The slots below are a property of the layout the expansion itself published, never
-/// of the shape of the user code, so a miss means the emitter disagrees with its own layout -- panic
-/// rather than decline, because a decline would hide the broken prologue behind the fallback lowering.
+/// Prove the spawn prologue wrote every `@Task()` head field a reader can reach. The AIR verifier
+/// proves operand definedness and dominance, but it sees instructions, not memory: a store's target
+/// is opaque to it, so the head's coverage rested on an argument in prose (`entry`, `alloc_align`,
+/// `alloc_size`, `state`, `canceling`). The fields are a property of the head layout the expansion
+/// itself published, never of the shape of the user code, so a miss means the emitter disagrees with
+/// its own layout -- panic rather than decline, because a decline would hide the broken prologue
+/// behind the fallback lowering.
 ///
 /// A union tag write counts like a store: the head's state field is seeded as a tag (`set_union_tag`),
 /// not as a value.
-///
-/// Each required slot is looked up on its own instead of marking a bit per field index: a frame's
-/// parameter slots are the user's arity, so the index space has no upper bound a mask could be
-/// sized against (past 63 slots the shift itself would be undefined once the compiler is built
-/// without safety). The required set is tiny (the head's fields, or the pc plus the parameters), so
-/// the repeated scans cost nothing next to the AIR they read.
-fn assertPrologueSeeded(
+fn assertSpawnHeadSeeded(
     sema: *const Sema,
-    insts: []const Air.Inst.Index,
-    base: Air.Inst.Ref,
-    slots: PrologueSlots,
-    prologue_kind: []const u8,
-    what: []const u8,
+    prologue_insts: []const Air.Inst.Index,
+    head_ptr: Air.Inst.Ref,
+    fields: []const usize,
 ) void {
-    for (slots.fields) |field| {
-        if (!prologueSeedsField(sema, insts, base, field)) {
-            ice("z lowering pass {s} prologue did not seed {s} field {d}", .{ prologue_kind, what, field });
-        }
-    }
-    if (slots.param_count) |param_count| {
-        if (!prologueSeedsField(sema, insts, base, z_frame_field_pc)) {
-            ice("z lowering pass {s} prologue did not seed the {s} program counter", .{ prologue_kind, what });
-        }
-        for (0..param_count) |cursor| {
-            const slot = z_frame_field_param_base + cursor;
-            if (!prologueSeedsField(sema, insts, base, slot)) {
-                ice("z lowering pass {s} prologue did not seed {s} parameter slot {d}", .{ prologue_kind, what, slot });
-            }
+    for (fields) |field| {
+        if (findPrologueStoreTarget(sema, prologue_insts, head_ptr, field) == null) {
+            ice("spawn prologue did not seed @Task() head field {d}", .{field});
         }
     }
 }
 
-/// Whether the prologue wrote field `field` of `base`: a `store`/`store_safe`, or the
-/// `set_union_tag` that seeds the state field.
-fn prologueSeedsField(
+/// Prove a frame's prologue wrote the program counter and one parameter slot per stored parameter,
+/// and that every such slot was written through a field pointer whose pointee is the type the frame
+/// declares there. The slot count comes from the site's own cursor and the types from the published
+/// frame, so this is the join that turns "the site wrote something" into "the site wrote the layout".
+///
+/// A frame's parameter slots are bounded by the user's arity, so the index space has no upper bound a
+/// bit mask could be sized against (past 63 slots the shift itself would be undefined once the
+/// compiler is built without safety). Each required slot is therefore looked up on its own: the set is
+/// tiny (the pc plus the parameters), so the repeated scans cost nothing next to the AIR they read.
+fn assertFrameParamsSeeded(
     sema: *const Sema,
-    insts: []const Air.Inst.Index,
+    prologue_insts: []const Air.Inst.Index,
+    frame_ptr: Air.Inst.Ref,
+    frame_ty: Type,
+    param_slot_count: usize,
+    prologue_kind: []const u8,
+) void {
+    if (findPrologueStoreTarget(sema, prologue_insts, frame_ptr, z_frame_field_pc) == null) {
+        ice("{s} prologue did not seed the frame program counter", .{prologue_kind});
+    }
+    const zcu = sema.pt.zcu;
+    const field_count = frame_ty.structFieldCount(zcu);
+    for (0..param_slot_count) |slot_pos| {
+        const slot = z_frame_field_param_base + slot_pos;
+        if (slot >= field_count) {
+            ice("{s} prologue wrote frame parameter slot {d} past the frame's {d} fields", .{
+                prologue_kind, slot, field_count,
+            });
+        }
+        const store_target = findPrologueStoreTarget(sema, prologue_insts, frame_ptr, slot) orelse {
+            ice("{s} prologue did not seed frame parameter slot {d}", .{ prologue_kind, slot });
+        };
+        const store_target_inst = store_target.toIndex() orelse {
+            ice("{s} prologue seeded frame parameter slot {d} through a non-instruction pointer", .{
+                prologue_kind, slot,
+            });
+        };
+        const written_ty = childTypeOfFieldPointer(sema, store_target_inst) orelse {
+            ice("{s} prologue seeded frame parameter slot {d} through a non-field pointer", .{
+                prologue_kind, slot,
+            });
+        };
+        const declared_ty = frame_ty.fieldType(slot, zcu);
+        if (written_ty.toIntern() != declared_ty.toIntern()) {
+            ice("{s} prologue seeded frame parameter slot {d} as type {d} but the frame declares {d}", .{
+                prologue_kind, slot, @intFromEnum(written_ty.toIntern()), @intFromEnum(declared_ty.toIntern()),
+            });
+        }
+    }
+}
+
+/// The pointer that seeds field `field` of `base`: the target of a `store`/`store_safe`, or the
+/// pointer `set_union_tag` tags. Null when the prologue has no such write.
+fn findPrologueStoreTarget(
+    sema: *const Sema,
+    prologue_insts: []const Air.Inst.Index,
     base: Air.Inst.Ref,
     field: usize,
-) bool {
+) ?Air.Inst.Ref {
     const air = airViewOf(sema);
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    for (insts) |inst| {
-        const target: Air.Inst.Ref = switch (tags[@intFromEnum(inst)]) {
+    for (prologue_insts) |inst| {
+        const store_target: Air.Inst.Ref = switch (tags[@intFromEnum(inst)]) {
             .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
             else => continue,
         };
-        const target_inst = target.toIndex() orelse continue;
-        const target_tag = tags[@intFromEnum(target_inst)];
+        const store_target_inst = store_target.toIndex() orelse continue;
+        const store_target_tag = tags[@intFromEnum(store_target_inst)];
         // Same decoding the frontend uses when it builds a field pointer: the first four indices are
         // tags of their own (base in the operand, index implied), the rest carry both in an
         // `Air.StructField`. Decoding both shapes keeps this check from misreading a prologue that
         // seeds a low-numbered field.
-        const base_ref: Air.Inst.Ref, const field_index: u32 = switch (target_tag) {
+        const base_ref: Air.Inst.Ref, const field_index: u32 = switch (store_target_tag) {
             .struct_field_ptr => blk: {
-                const sf = air.extraData(Air.StructField, datas[@intFromEnum(target_inst)].ty_pl.payload).data;
+                const sf = air.extraData(Air.StructField, datas[@intFromEnum(store_target_inst)].ty_pl.payload).data;
                 break :blk .{ sf.struct_operand, sf.field_index };
             },
-            .struct_field_ptr_index_0 => .{ datas[@intFromEnum(target_inst)].ty_op.operand, 0 },
-            .struct_field_ptr_index_1 => .{ datas[@intFromEnum(target_inst)].ty_op.operand, 1 },
-            .struct_field_ptr_index_2 => .{ datas[@intFromEnum(target_inst)].ty_op.operand, 2 },
-            .struct_field_ptr_index_3 => .{ datas[@intFromEnum(target_inst)].ty_op.operand, 3 },
+            .struct_field_ptr_index_0 => .{ datas[@intFromEnum(store_target_inst)].ty_op.operand, 0 },
+            .struct_field_ptr_index_1 => .{ datas[@intFromEnum(store_target_inst)].ty_op.operand, 1 },
+            .struct_field_ptr_index_2 => .{ datas[@intFromEnum(store_target_inst)].ty_op.operand, 2 },
+            .struct_field_ptr_index_3 => .{ datas[@intFromEnum(store_target_inst)].ty_op.operand, 3 },
             else => continue,
         };
         if (base_ref.toIndex() != base.toIndex()) continue;
-        if (@as(usize, field_index) == field) return true;
+        if (@as(usize, field_index) == field) return store_target;
     }
-    return false;
+    return null;
+}
+
+/// The type a field pointer claims for the field it addresses. Comparing it with the frame's own
+/// field table is what pins a written slot to the slot the layout declares; a pointer that is not a
+/// field pointer cannot be checked that way and reports null.
+fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?Type {
+    const field_ptr_data = dataOf(sema, field_ptr_inst);
+    const ptr_ty_ref: Air.Inst.Ref = switch (tagOf(sema, field_ptr_inst)) {
+        .struct_field_ptr => field_ptr_data.ty_pl.ty,
+        .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2,
+        .struct_field_ptr_index_3,
+        => field_ptr_data.ty_op.ty,
+        else => return null,
+    };
+    return ptr_ty_ref.toType().childType(sema.pt.zcu);
+}
+
+/// The one value a type has, or null when it has more than one possible value. This is
+/// `Sema.typeHasOnePossibleValue` wrapped for the pass: the model gives `void`, zero-width
+/// aggregates, one-variant enums/unions and an empty enum a single value, and `noreturn` the value
+/// `unreachable`.
+fn singleValueRef(sema: *Sema, ty: Type) Zcu.SemaError!?Air.Inst.Ref {
+    const one_possible_value = sema.typeHasOnePossibleValue(ty) catch |err| switch (err) {
+        // Neither is raisable here: the pass asks about resolved types outside a comptime frame.
+        error.ComptimeReturn, error.ComptimeBreak => ice("asked for a single value inside a comptime frame", .{}),
+        else => |e| return e,
+    };
+    return if (one_possible_value) |value| Air.internedToRef(value.toIntern()) else null;
+}
+
+/// Whether a declared parameter needs a frame slot. This has to be the question
+/// `Zcu.PerThread.analyzeFnBodyInner` answers when it decides whether to emit an `.arg`, because the
+/// callee's frame parameter section is exactly the `.arg` sequence: a site that answers differently
+/// writes its arguments into the wrong fields, and a `void` or `u0` store into a frame is not even
+/// representable. Single-valued parameters (`void`, `struct {}`, `[0]T`, a one-variant enum/union,
+/// and any generic instantiation of those) are bound to their one value in the callee's body, so
+/// they have no slot.
+fn paramNeedsSlot(sema: *Sema, ty: Type) Zcu.SemaError!bool {
+    return (try singleValueRef(sema, ty)) == null;
 }
 
 /// Read-only AIR view over the live Sema tables. Views rebuild on every call: appends may
@@ -798,7 +866,7 @@ fn appendTerminalHook(
 
 /// Base operand of a field-pointer instruction: `struct_field_ptr` carries it in an
 /// `Air.StructField` payload, `struct_field_ptr_index_N` in `ty_op` (the same two shapes
-/// `assertPrologueSeeded` decodes).
+/// `findPrologueStoreTarget` decodes).
 fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) Air.Inst.Ref {
     const datas = sema.air_instructions.items(.data);
     return switch (tag) {
@@ -820,7 +888,7 @@ fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) Air.
 /// definedness and dominance, but it sees instructions, not their position relative to the
 /// hook in the arm, so this property rested on the shape the emitter assembles -- panic
 /// rather than decline, because a decline would hide a stray post-hook access behind the
-/// fallback lowering (same reasoning as `assertPrologueSeeded`).
+/// fallback lowering (same reasoning as `assertFrameParamsSeeded`).
 ///
 /// Only direct operands are chased (`task` itself and the hook's field pointer into it); a
 /// pointer laundered through another instruction would need the same scrutiny at review.
@@ -1094,11 +1162,12 @@ fn pcSlotType(site_count: usize) Type {
 /// the group positions, so the position arithmetic lives here once instead of at every
 /// construction site.
 ///
-/// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because the call site
-/// addresses them by position (`1 + arg_pos`), so those two are pinned; every group after them is
-/// reached through a recorded field index, so their order is free. What is left reads as identity,
-/// inputs, the body slots the pass keeps in the frame, the parking slots it adds for values that
-/// cross a suspension, and the nested frame a callee writes into.
+/// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because every site
+/// addresses the parameter section by slot position (`z_frame_field_param_base + slot_pos`), so
+/// those two are pinned; every group after them is reached through a recorded field index, so their
+/// order is free. What is left reads as identity, inputs, the body slots the pass keeps in the frame,
+/// the parking slots it adds for values that cross a suspension, and the nested frame a callee
+/// writes into.
 const FrameLayout = struct {
     types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
     values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
@@ -2124,9 +2193,10 @@ fn decodeCallSite(
     return site;
 }
 
-/// One call argument together with the type that gives it meaning at its site. A `CallSite` stores
-/// the callee's parameter type; a `SpawnSite` stores the argument's own type. Keeping the pair in
-/// one record prevents the two parallel lists from drifting apart.
+/// One call argument together with the type that gives it meaning at its site: the callee's declared
+/// parameter type, in both call-site records (`zcall` and `@spawn`). Keeping the pair in one record
+/// prevents the two parallel lists from drifting apart, and using the declared type rather than the
+/// argument's own type makes the frame-slot decision ask the question the callee's body answered.
 const CallArg = struct {
     ref: Air.Inst.Ref,
     ty: Type,
@@ -4983,7 +5053,8 @@ const SpawnSite = struct {
     spawn_pseudo_loc: PseudoLoc,
     task_init_pos: usize,
     first_call_pos: usize,
-    /// Owned copies of the init arguments and the paired user arguments.
+    /// Owned copies of the init arguments and of the user arguments, each paired with the callee's
+    /// declared parameter type (see `CallArg`).
     init_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
     user_args: std.ArrayListUnmanaged(CallArg) = .empty,
 
@@ -5026,6 +5097,17 @@ const SpawnSite = struct {
         const user_args = inner_call_args[0 .. arg_count - z_hidden_param_count];
         const callee_value = (sema.resolveValue(inner_call_op.operand) catch
             return spawnSkipSite("callee-unresolved")) orelse return spawnSkipSite("callee-not-a-value");
+        // The declared runtime parameter list the arguments fill. The callee is a function instance,
+        // whose type holds runtime parameters only, so this length is exactly how many arguments a
+        // call to it carries -- the same pairing `decodeCallSite` makes for `zcall`, and the same list
+        // the callee's own body turns into `.arg` instructions.
+        const callee_key = ip.indexToKey(callee_value.toIntern());
+        if (callee_key != .func) return spawnSkipSite("callee-not-a-function");
+        const callee_func_ty = Type.fromInterned(callee_key.func.ty);
+        const declared_param_count = (zcu.typeToFunc(callee_func_ty) orelse
+            return spawnSkipSite("callee-not-a-fn")).param_types.len;
+        if (declared_param_count < z_hidden_param_count) return spawnSkipSite("callee-param-count");
+        if (declared_param_count - z_hidden_param_count != user_args.len) return spawnSkipSite("user-arg-arity");
         // A `.skip` here is a refusal the resolver already named in its log.
         const frame_ty = switch (try resolveChildFrameType(pt, callee_value.toIntern())) {
             .frame_ty => |frame_ty| frame_ty,
@@ -5132,8 +5214,12 @@ const SpawnSite = struct {
         errdefer site.deinit(zcu.gpa);
         try site.init_args.appendSlice(zcu.gpa, init_args);
         try site.user_args.ensureTotalCapacity(zcu.gpa, @intCast(user_args.len));
-        for (user_args) |user_arg| {
-            site.user_args.appendAssumeCapacity(.{ .ref = user_arg, .ty = view.typeOf(user_arg, ip) });
+        // The declared parameter slice is fetched here, after the last intern-pool growth above: it
+        // points into the pool's extra array, so it must not be held across the calls in between.
+        const declared_params = (zcu.typeToFunc(callee_func_ty) orelse
+            ice("spawn callee lost its function type between decode steps", .{})).param_types.get(ip);
+        for (user_args, declared_params[0..user_args.len]) |user_arg, param_ty| {
+            site.user_args.appendAssumeCapacity(.{ .ref = user_arg, .ty = Type.fromInterned(param_ty) });
         }
         return .{ .site = site };
     }
@@ -5216,8 +5302,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
     const head = try emitSpawnHead(&writer, pt, &site, &task_init_insts);
     const ctx_size = try emitSpawnCtx(&writer, pt, &site, head.task, &task_init_insts);
     const frame = try emitSpawnFrame(&writer, pt, &site, head.task, &task_init_insts);
-    // Prologue coverage: the head fields, the frame's program counter and every parameter slot are
-    // written here, before the first lowered zfn call, and nothing later adds those writes.
+    // Prologue coverage: the head fields, the frame's program counter and every parameter slot the
+    // prologue filled are written here, before the first lowered zfn call, and nothing later adds
+    // those writes.
     {
         var head_fields: [1 + z_task_seeded_head_fields.len]usize = undefined;
         var head_count: usize = 0;
@@ -5236,12 +5323,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
             head_fields[head_count] = field;
             head_count += 1;
         }
-        assertPrologueSeeded(sema, task_init_insts.items, head.task.toRef(), .{
-            .fields = head_fields[0..head_count],
-        }, "spawn", "@Task() head");
-        assertPrologueSeeded(sema, task_init_insts.items, frame.typed_ptr.toRef(), .{
-            .param_count = site.user_args.items.len,
-        }, "spawn", "frame");
+        assertSpawnHeadSeeded(sema, task_init_insts.items, head.task.toRef(), head_fields[0..head_count]);
+        assertFrameParamsSeeded(sema, task_init_insts.items, frame.typed_ptr.toRef(), site.frame_ty, frame.param_slot_count, "spawn");
     }
     // The result operand goes after the coverage check, which reads the prologue as the head, the
     // ctx field and the frame leave it.
@@ -5490,6 +5573,9 @@ fn emitSpawnCtx(
 const SpawnFrame = struct {
     typed_ptr: Air.Inst.Index,
     erased_ptr: Air.Inst.Index,
+    /// How many parameter slots the prologue wrote, so the coverage check is asked about exactly the
+    /// slots this expansion filled instead of re-deriving them from the argument list.
+    param_slot_count: usize,
 };
 
 /// Place the frame in the tail of the task allocation: its bytes, the program counter that makes the
@@ -5544,16 +5630,29 @@ fn emitSpawnFrame(
     );
     const pc_store_inst = try writer.appendStore(pc_ptr_inst.toRef(), child_pc_zero);
     try out.appendSlice(gpa, &.{ pc_ptr_inst, pc_store_inst });
-    for (site.user_args.items, 0..) |user_arg, cursor| {
+    // One store per declared runtime parameter that has a slot, in declaration order (see
+    // `paramNeedsSlot`): `slot_pos` counts slots while the loop walks declared arguments, because a
+    // single-valued parameter in the middle must not shift the parameters behind it. Skipping its
+    // store is not an optimization -- the callee bound that parameter to its one value and never
+    // reads a slot for it, and the store itself would be zero-width (unrepresentable for
+    // `void`/`u0`).
+    var slot_pos: usize = 0;
+    for (site.user_args.items) |user_arg| {
+        if (!try paramNeedsSlot(sema, user_arg.ty)) continue;
         const arg_field_ptr_inst = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, user_arg.ty)).toIntern()),
             frame_typed_ptr_inst.toRef(),
-            z_frame_field_param_base + cursor,
+            z_frame_field_param_base + slot_pos,
         );
         const arg_store_inst = try writer.appendStore(arg_field_ptr_inst.toRef(), user_arg.ref);
         try out.appendSlice(gpa, &.{ arg_field_ptr_inst, arg_store_inst });
+        slot_pos += 1;
     }
-    return .{ .typed_ptr = frame_typed_ptr_inst, .erased_ptr = frame_erased_ptr_inst };
+    return .{
+        .typed_ptr = frame_typed_ptr_inst,
+        .erased_ptr = frame_erased_ptr_inst,
+        .param_slot_count = slot_pos,
+    };
 }
 
 /// Build the result operand the inner call is handed: the `state.done` payload for a non-void result
@@ -7959,22 +8058,29 @@ const Emitter = struct {
             Air.internedToRef((try self.pt.intValue(child_pc_ty, 0)).toIntern()),
         );
         try self.body.appendSlice(self.gpa, &.{ setup_ptr, setup_typed, setup_pc_ptr, setup_pc_store });
-        for (site.user_args.items, 0..) |arg, arg_pos| {
-            const param_ptr = try self.writer.appendFieldPtr(
-                Air.internedToRef((try naturalPtrType(self.pt, arg.ty)).toIntern()),
-                setup_typed.toRef(),
-                z_frame_field_param_base + arg_pos,
-            );
-            const param_store = try self.writer.appendStore(param_ptr.toRef(), arg.ref);
-            logAllocStore(self.sema, arg.ref, "call-param");
-            try self.body.appendSlice(self.gpa, &.{ param_ptr, param_store });
+        {
+            // One store per declared runtime parameter that has a slot, in declaration order (the same
+            // rule the callee's `.arg` sequence follows, see `paramNeedsSlot`). `slot_pos` counts slots
+            // while the loop walks declared arguments: a single-valued parameter in the middle must not
+            // shift the parameters behind it, and it has no slot to write at all.
+            var slot_pos: usize = 0;
+            for (site.user_args.items) |arg| {
+                if (!try paramNeedsSlot(self.sema, arg.ty)) continue;
+                const param_ptr = try self.writer.appendFieldPtr(
+                    Air.internedToRef((try naturalPtrType(self.pt, arg.ty)).toIntern()),
+                    setup_typed.toRef(),
+                    z_frame_field_param_base + slot_pos,
+                );
+                const param_store = try self.writer.appendStore(param_ptr.toRef(), arg.ref);
+                logAllocStore(self.sema, arg.ref, "call-param");
+                try self.body.appendSlice(self.gpa, &.{ param_ptr, param_store });
+                slot_pos += 1;
+            }
+            // Prologue coverage for the child frame: the program counter and every parameter slot are
+            // written here, before the call. A resume re-enters past this setup at the continuation
+            // label, so the slots it reads back hold the values written on the first drive.
+            assertFrameParamsSeeded(self.sema, self.body.items[setup_begin..], setup_typed.toRef(), site.child_frame_ty, slot_pos, "child call");
         }
-        // Prologue coverage for the child frame: the program counter and every parameter slot are
-        // written here, before the call. A resume re-enters past this setup at the continuation
-        // label, so the slots it reads back hold the values written on the first drive.
-        assertPrologueSeeded(self.sema, self.body.items[setup_begin..], setup_typed.toRef(), .{
-            .param_count = site.user_args.items.len,
-        }, "child call", "child frame");
         // The dynamic edge enters at the continuation, so the child frame pointer is derived
         // again on this side of the label instead of borrowing the setup's value.
         try self.emitLabel(continuation_label);
@@ -7996,22 +8102,35 @@ const Emitter = struct {
         // The dynamic edge enters at the continuation, so the call's operands have to be read on
         // this side of the label: a value defined before the call site does not dominate a block
         // the dispatch jumps into, which is what the flat verifier rejects and what LLVM refuses
-        // to compile outright. The setup above wrote every argument into the child frame's
-        // parameter slots, so read them back from there -- on a resume that is the first drive's
-        // value, which is what the child would have been given anyway.
+        // to compile outright. The setup above wrote every argument that owns a slot into the child
+        // frame's parameter section, so read those back from there -- on a resume that is the first
+        // drive's value, which is what the child would have been given anyway. An argument without
+        // a slot has no storage to read and is passed as the one value its type has.
         var call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
         defer call_args.deinit(self.gpa);
         var arg_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer arg_body.deinit(self.gpa);
-        for (site.user_args.items, 0..) |arg, arg_pos| {
-            const param_ptr = try self.writer.appendFieldPtr(
-                Air.internedToRef((try naturalPtrType(self.pt, arg.ty)).toIntern()),
-                resume_typed.toRef(),
-                z_frame_field_param_base + arg_pos,
-            );
-            const param_load = try self.writer.appendLoad(Air.internedToRef(arg.ty.toIntern()), param_ptr.toRef());
-            try arg_body.appendSlice(self.gpa, &.{ param_ptr, param_load });
-            try call_args.append(self.gpa, param_load.toRef());
+        var slot_pos: usize = 0;
+        for (site.user_args.items) |arg| {
+            if (try paramNeedsSlot(self.sema, arg.ty)) {
+                const param_ptr = try self.writer.appendFieldPtr(
+                    Air.internedToRef((try naturalPtrType(self.pt, arg.ty)).toIntern()),
+                    resume_typed.toRef(),
+                    z_frame_field_param_base + slot_pos,
+                );
+                const param_load = try self.writer.appendLoad(Air.internedToRef(arg.ty.toIntern()), param_ptr.toRef());
+                try arg_body.appendSlice(self.gpa, &.{ param_ptr, param_load });
+                try call_args.append(self.gpa, param_load.toRef());
+                slot_pos += 1;
+            } else {
+                // The call's argument array keeps one position per declared parameter, because codegen
+                // locates the hidden triple by `param_types.len - 3`; shortening it would misplace
+                // them. A single-valued parameter needs no load: its one value is what the callee's
+                // body uses in place of an `.arg`.
+                const single = (try singleValueRef(self.sema, arg.ty)) orelse
+                    gateFail("parameter without a slot but with more than one value");
+                try call_args.append(self.gpa, single);
+            }
         }
         const call = try appendChildCall(
             self.pt,
@@ -10614,6 +10733,58 @@ fn splitBodyParams(
     return params;
 }
 
+/// Prove this body's `.arg` sequence is its declared user parameter list with the single-valued
+/// parameters removed, in declaration order and with their types. `SlotLayout` builds the frame's
+/// parameter section from the `.arg` sequence, every site addresses it by slot position, and the
+/// sites decide which arguments get a slot with `paramNeedsSlot` -- so the sequence and the
+/// declaration have to agree. When they do not, the sites and the callee are counting different
+/// parameters, and the mismatch surfaces as a wrong slot, a store past the frame, or a garbage
+/// parameter -- silently, because each individual write is well-typed. An internal invariant, hence
+/// panic instead of decline: no user shape makes it false.
+///
+/// A zfn's function type spells the user parameters out and then the hidden triple the ABI appends
+/// (task, frame, result); only the prefix is the frame's parameter list, and the `.arg` instructions
+/// for the triple are the last three of the body's own sequence.
+fn assertParamSlotSequence(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    func_index: InternPool.Index,
+    arg_insts: []const Air.Inst.Index,
+) Zcu.SemaError!void {
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const fn_ty = Type.fromInterned(zcu.funcInfo(func_index).ty);
+    const fn_info = zcu.typeToFunc(fn_ty) orelse
+        ice("zfn body {d} has no function type", .{@intFromEnum(func_index)});
+    if (fn_info.param_types.len < z_hidden_param_count) {
+        ice("zfn body {d} declares fewer parameters than the hidden ABI triple", .{
+            @intFromEnum(func_index),
+        });
+    }
+    const declared_user_params = fn_info.param_types.get(ip)[0 .. fn_info.param_types.len - z_hidden_param_count];
+    var slot_pos: usize = 0;
+    for (declared_user_params) |param_ty| {
+        if (!try paramNeedsSlot(sema, Type.fromInterned(param_ty))) continue;
+        if (slot_pos >= arg_insts.len) {
+            ice("zfn body {d} has no slot for declared parameter {d}", .{
+                @intFromEnum(func_index), slot_pos,
+            });
+        }
+        const arg_ty = dataOf(sema, arg_insts[slot_pos]).arg.ty.toType();
+        if (arg_ty.toIntern() != param_ty) {
+            ice("zfn body {d} parameter slot {d} holds type {d}, declared {d}", .{
+                @intFromEnum(func_index), slot_pos, @intFromEnum(arg_ty.toIntern()), @intFromEnum(param_ty),
+            });
+        }
+        slot_pos += 1;
+    }
+    if (slot_pos != arg_insts.len) {
+        ice("zfn body {d} has {d} parameter slots, declared {d}", .{
+            @intFromEnum(func_index), arg_insts.len, slot_pos,
+        });
+    }
+}
+
 /// Rewrite every `@task()` pseudo in the body into the bitcast that names the hidden task parameter.
 /// The pseudo has no instruction of its own; the walk lays this one down as an ordinary value, so
 /// the cross-suspend analysis sees a value rather than a construct it would have to special-case.
@@ -10724,6 +10895,11 @@ fn emitPlan(
     }
     var params = (try splitBodyParams(sema, main, gpa)) orelse return false;
     defer params.deinit(gpa);
+    // The frame's parameter section is built from this `.arg` sequence and every site addresses it by
+    // slot position, so the sequence has to be the declared runtime parameter list with the
+    // single-valued parameters removed -- the rule `paramNeedsSlot` states. Read-only, and before the
+    // first growth below, so a drift fails before anything is appended or published.
+    try assertParamSlotSequence(pt, sema, func_index, params.user_args.items);
     // `@task()` reads the body's own task pointer, which the zfn ABI already passes as a hidden
     // parameter: rewrite the pseudo into the bitcast that names it, the same rewrite the leaf makes,
     // so the walk lays it down as an ordinary value and the cross-suspend analysis sees a value

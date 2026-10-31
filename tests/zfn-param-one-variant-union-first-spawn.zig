@@ -1,5 +1,6 @@
-// Probe: a single-variant union has a u0 tag (one possible value); it must not enter the frame.
-// Expected: run clean with done = 11. Current tree: CRASH (lowerType(.u0_type) unreachable).
+// A one-variant union has a `u0` tag, so it is a single value; letting it into the frame would also
+// put `u0` into the layout, which the LLVM lowerer cannot represent.
+// Coverage: the union never takes a slot, and the u32 behind it keeps slot 0 across the resume.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

@@ -1,7 +1,8 @@
-// Probe: the natural generic wrapper, explicitly instantiated with a zero-bit type. Both the
-// @spawn path and the zcall path must return the trailing runtime argument.
-// Expected: run clean with done = 10 and zcall done = 20.
-// Current tree: RUNFAIL (both read 0).
+// The natural generic wrapper: `pack(comptime T, v: T, fallback: u32)` instantiated with a
+// single-valued `T`. The template is legal for any `T`, so the slot rule has to come from the
+// instantiated type rather than from the spelling of the parameter list.
+// Coverage: both the `@spawn` path and the `zcall` path return the runtime argument that sits behind
+// the single-valued one.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

@@ -1,5 +1,6 @@
-// Probe: an `anytype` parameter deduced as a zero-bit type must not shift the following value.
-// Expected: run clean with done = 11. Current tree: RUNFAIL (done = 1).
+// An `anytype` parameter deduced as a single-valued type: the instance's parameter type is the
+// argument type, so the slot rule must follow the deduction instead of the declared spelling.
+// Coverage: the deduced empty struct takes no slot and the u32 behind it keeps slot 0.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

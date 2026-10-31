@@ -1,5 +1,8 @@
-// Probe: the zcall child-frame path has the same zero-bit parameter shift as @spawn.
-// Expected: run clean with done = 11. Current tree: RUNFAIL (done = 1) -- see docs/open-issues.md.
+// The single-valued first parameter through `zcall`: the child frame is set up before the call and
+// its arguments are read back after the continuation label, so both the setup stores and the reload
+// loop have to skip the parameter that has no slot.
+// Coverage: child-call setup and resume reload share one slot cursor independent of the declared
+// argument position.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

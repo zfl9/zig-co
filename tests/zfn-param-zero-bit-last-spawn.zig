@@ -1,6 +1,7 @@
-// Control: a zero-bit parameter in the last position is accidentally correct today because the
-// mis-addressed slot holds no bytes. It must stay correct after the frame-slot fix.
-// Expected: PASS now and after the fix (done = 11).
+// A single-valued parameter in the last position: there is no parameter behind it to shift, so this
+// shape was correct by accident under the old slot arithmetic. It is pinned so the fix cannot start
+// reserving a slot for the trailing empty struct.
+// Coverage: the frame carries the program counter and one u32 slot, no slot for the last parameter.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

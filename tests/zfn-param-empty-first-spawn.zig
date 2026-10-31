@@ -1,5 +1,7 @@
-// Probe: a zero-bit runtime parameter before a u32 must not shift the u32's frame slot.
-// Expected: run clean with done = 11. Current tree: RUNFAIL (done = 1) -- see docs/open-issues.md.
+// A declared runtime parameter whose type has exactly one possible value (`struct {}`) takes no
+// frame slot: the callee's body binds it to its value and never reads a slot for it.
+// Coverage: the `@spawn` frame prologue writes one slot per parameter that has more than one value,
+// so the u32 behind the empty struct lands in slot 0 and the resumed body reads it back from there.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

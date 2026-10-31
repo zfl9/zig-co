@@ -36,27 +36,9 @@ See `docs/discussions/2026-10-28-zst-comptime-edge-review.md` §10.6 for the AIR
 assembly evidence. This control does not cover zero-bit results or a layer with an intermediate
 consumer/conversion; those break the alias chain.
 
-Known-failure batch: zero-bit zfn parameters (`./work/run-probe.sh zfn-param`). These are red
-until the frame-slot mismatch described in `docs/open-issues.md` and
-`docs/discussions/2026-10-28-zfn-param-support-review.md` is fixed; they are expected to become
-the regression pins for that fix. Keep them at the top level: `run-probe.sh` only scans
-`tests-probe/*.zig`, so a subdirectory would not be executed by the matrix.
-
-| file | shape | current | target |
-|---|---|---|---|
-| `zfn-param-empty-spawn.zig` | `f(e: Empty, x: u32)` via `@spawn` | RUNFAIL (done=1) | PASS (11) |
-| `zfn-param-empty-zcall.zig` | same via `zcall` | RUNFAIL (done=1) | PASS (11) |
-| `zfn-param-empty-middle.zig` | `f(a, e: Empty, b)` via `@spawn` | RUNFAIL (300) | PASS (307) |
-| `zfn-param-empty-pointer.zig` | `f(e: Empty, p: *u32)` via `@spawn` | RUNFAIL (null deref) | PASS (77) |
-| `zfn-param-void.zig` | `f(v: void, x: u32)` via `@spawn` | CRASH (`lowerValue(.void)`) | PASS (11) |
-| `zfn-param-void-zcall.zig` | same via `zcall` | CRASH (`lowerValue(.void)`) | PASS (11) |
-| `zfn-param-single-value-enum.zig` | single-variant enum first | CRASH (`intType`) | PASS (11) |
-| `zfn-param-single-value-union.zig` | single-variant union first | CRASH (`lowerType(.u0_type)`) | PASS (11) |
-| `zfn-param-zero-array.zig` | `f(a: [0]u8, x: u32)` | RUNFAIL (1) | PASS (11) |
-| `zfn-param-generic-zero-type.zig` | `pack(comptime T, v: T, fallback)`, `T = Empty` | RUNFAIL (0) | PASS (10/20) |
-| `zfn-param-anytype-zero.zig` | `anytype` deduced as `Empty` | RUNFAIL (1) | PASS (11) |
-| `zfn-param-zero-bit-last.zig` | `f(x, e: Empty)` control | PASS (accidental) | PASS |
-| `zfn-param-comptime-zero.zig` | comptime zero-bit value/type control | PASS | PASS |
+The zero-bit zfn parameter shapes are pinned in `tests/zfn-param-*`: a single-valued parameter takes
+no frame slot, and the parameters behind it keep theirs. A probe that passes is a test that has not
+been filed yet, so none of those shapes remains here.
 
 ## ZST / comptime edge batch (first measured 2026-10-28)
 

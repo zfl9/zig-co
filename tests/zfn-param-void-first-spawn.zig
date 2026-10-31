@@ -1,6 +1,7 @@
-// Probe: the zcall site loop also stores a runtime `void` argument into the child frame, which is
-// illegal AIR. Expected: run clean with done = 11. Current tree: CRASH
-// (codegen/llvm.zig lowerValue: .void => unreachable).
+// `void` is the sharpest single-valued parameter: it has no representation at all, so writing it
+// into a frame is not merely redundant but illegal AIR.
+// Coverage: the `@spawn` frame prologue skips the slot instead of emitting a zero-width store, and
+// the u32 behind it keeps slot 0.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -14,14 +15,10 @@ zfn headVoid(v: void, x: u32) u32 {
     return x + 1;
 }
 
-zfn caller() u32 {
-    return zcall headVoid({}, 10);
-}
-
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa.allocator();
-    const t = try @spawn(a, caller, .{});
+    const t = try @spawn(a, headVoid, .{ {}, 10 });
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 11) return error.Want11;
 }

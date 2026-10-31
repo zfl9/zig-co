@@ -1,5 +1,7 @@
-// Control: comptime parameters of zero-bit value/type are frozen at instantiation and must never
-// acquire a frame slot or a store/load. Expected: PASS now and after the fix (done = 42).
+// Comptime parameters are the other axis: they are resolved at instantiation and never reach the
+// frame at all, regardless of their type's values. This is the control that keeps the single-value
+// slot rule from leaking into comptime positions.
+// Coverage: zero-bit comptime type/value arguments coexist with one runtime u32, which keeps slot 0.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

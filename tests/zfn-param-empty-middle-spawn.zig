@@ -1,5 +1,7 @@
-// Probe: a zero-bit parameter in the middle keeps the earlier parameter correct and shifts the
-// later one. Expected: run clean with done = 307. Current tree: RUNFAIL (done = 300).
+// A single-valued parameter *between* two runtime parameters. The slot cursor is independent of the
+// declared argument position, so the first parameter keeps slot 0 and the second takes slot 1.
+// Coverage: the parameter behind the empty struct must neither reuse the first slot nor read one
+// past the frame.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

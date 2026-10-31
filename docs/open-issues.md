@@ -95,6 +95,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | tuple 槽的声明对齐只在严格更高时记录 | 版式对声明值取 floor（`max(类型自然对齐, 声明值)`），因此"声明值 == 自然对齐"的写入只增元数据、不改布局。两个记录点（over-aligned local、child 槽装最严子帧）共用 `FrameLayout.requireSlotAlign`，判据只能写在它里面并带上槽类型的 natural，否则后加的调用点会重演"每个带 zcall 的帧都挂 `any_aligned_fields`" | `z_lowering` 单测「a slot records a declared alignment only when it exceeds its type's own」、`tests/frame-align-child-mixed.zig` |
 | tuple 的 declared align 是下界 | 它与 struct field 的 `align` **不是同一种语义**：后者可降低自然对齐，tuple 的 declared 只升不降。`Key.TupleType.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 的注释按 floor 陈述；照 struct 语义去实现或描述，写出的代码与 `Type.zig` 三处实现相反 | 文档项，无运行时钉子；布局语义钉在 `Type.abiAlignmentInner`/`fieldAlignmentInner`/`structFieldOffset` |
 | 上游文件里 fork 标识符的 `z` 标记位置 | 标记挂在**名词**上、动词在前（`getZTaskInfo`/`noteZYield`/`recordZCallEdge`），纯名词短语可以 `z<名词>` 开头（`zCallExpr`）；判据是**主语是不是方言概念**，不是代码属不属于 fork（通用 helper 不带，如 `currentBlockTerminated`/`fgIsUnused`）；`zir<Tag>`/`air<Tag>`/`write<Tag>` 这套拼法只给 tag handler | 规则在 `conventions.md` 命名节；`check-glossary-anchors.py` 与 `check-guard-coverage.sh` 随 `gates.sh` 跑 |
+| 单值运行期形参的帧槽 | 帧参数槽 = **声明运行期参数中不止一个可能值**的那些，与 `Zcu/PerThread.analyzeFnBodyInner` 发 `.arg` 的判据同源（`paramNeedsSlot`）；站点用槽游标而非声明实参位置写/读帧，调用实参数组仍保持完整（codegen 靠 `param_types.len - 3` 定位隐藏三元组）；`singleValueRef` 给无槽参数提供 OPV 常量。callee 侧 `assertParamSlotSequence` 钉“`.arg` 序列 == 声明参数过滤后的序列”，站点侧 `assertFrameParamsSeeded` 钉“槽号在帧内且写入指针的类型就是帧声明的类型” | `tests/zfn-param-*`（13 例：首/中/末位置、`void`/`struct {}`/`[0]u8`/单变体 enum、union、指针、泛型、`anytype`、comptime 控制，spawn 与 zcall 双路） |
 
 ### 2.1 现行否决与重开判据
 
@@ -113,21 +114,6 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 ---
 
 ## 3. 待办事项
-
-### zfn 零位运行期形参的帧槽错位（open，正确性）
-
-**状态**：open（2026-10-28 记录；本轮未改编译器源码）。
-
-| 项 | 内容 |
-|---|---|
-| 症状 | 合法的 `zfn` 带**运行期单值形参**（`void`、`struct {}`、`[0]T`、单变体 `enum`/`union(enum)`，以及 `anytype`/泛型 `T` 实例化成这些）时：`void` 与单变体 `enum`/`union` 编译期 ICE；`struct {}`/`[0]u8`/泛型 `T` 静默算错；零位参数后面跟 `*u32` 时运行时空指针崩溃。站点还会向帧外写（越界 store）。不是干净拒绝，也不在 spec 的窄拒绝清单里。 |
-| 机制 | `Zcu/PerThread.zig` 的 `analyzeFnBodyInner` 只给**运行期且不止一个可能值**的参数发 `.arg`；帧布局（`SlotLayout.init`/`splitBodyParams`）和 callee 加载（`BodyPrologue.rewriteStorage`）按 `.arg` 序列建槽/取槽。站点（`emitSpawnFrame`/`emitChildCall`）却按**完整声明实参列表**的 `1 + arg_pos` 写/读帧，中间出现单值参数后槽号整体错位。`assertPrologueSeeded` 只按 `args.len` 检查“字段 1..n 有 store”，不比较帧字段类型/上界，因此没有兜住；并且它要求每个实参都有 store，反而促成了非法的 `void`/零位 store。 |
-| 影响 | 合法程序静默错码/内存不安全/编译器崩溃；违反 spec “普通 fn 改 zfn 加 `@yield`/`zcall` 即应编译运行正确”与 `failure-handling.md` 的“零静默错”。正确性优先于性能工作。 |
-| 复现 | `./work/run-probe.sh zfn-param`。当前读数（2026-10-28）：`pass=2 reject=0 compiled=0 runfail=7 timeout=0 crash=4 (total=13)`。最小样例：`tests-probe/zfn-param-empty-spawn.zig`（空 struct 首参，done=1，期望 11）、`tests-probe/zfn-param-void.zig`（ICE）、`tests-probe/zfn-param-empty-pointer.zig`（null 解引用）、`tests-probe/zfn-param-generic-zero-type.zig`（泛型 `T = Empty`，0，期望 10/20）。 |
-| 修法 | 见 `docs/discussions/2026-10-28-zfn-param-support-review.md` §5：调用实参数组保持完整（codegen 的 `ParamTypeIterator` 用它定位隐藏三元组）；帧槽只给 `typeHasOnePossibleValue` 为 null 的参数；站点用两个游标（`arg_pos`/`slot_pos`），spawn 与 zcall 都跳过单值参数的 store/load；站点和 callee 共用同一谓词；`assertPrologueSeeded` 改传槽数并增加字段上界/类型检查；callee 的 `.arg` 序列本来就是槽序列，布局不改。 |
-| 验收 | 13 个 `zfn-param-*` 探针全 PASS；新增正向用例（spawn/zcall、首/中/末、指针、泛型/anytype、comptime 控制）进 `tests/`；`./work/run-tests.sh`、`./work/run-reject.sh` 全绿；`--verbose-llvm-ir` 不再出现整帧之后的 GEP 或 void store/load；纯 comptime 参数帧仍 `params=0`。 |
-| 回归钉 | 当前 `tests-probe/zfn-param-*` 是 triage 钉子；修复落地后按 `tests-probe/README.md` 转进 `tests/`，并把本条目移入 §2 的已关闭表，按现有格式写症状 + 机制 + 钉子，不新造编号。 |
-| 非目标 | 普通参数“每个参数一个帧槽、未做首段寄存器/按需落帧”的优化；全局单一 `Result`/`ResumeArg`；`@typeInfo` 暴露隐藏 ABI 参数；hook 禁止 comptime 形参。均不在本条目内。 |
 
 ### zfn 零位值存储路径触发 LLVM zero-bit lower（open，正确性）
 
@@ -256,7 +242,6 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 ./work/run-reject.sh           # 拒绝全量（只跑这一套语料）
 ./work/gates.sh                # 结构门全跑（guard 覆盖、借用审计、锁步门…；需先有 reject transcript）
 ./work/run-probe.sh            # 探针矩阵（triage，绿即毕业）
-./work/run-probe.sh zfn-param  # 零位形参已知失败批（§3 的“zfn 零位运行期形参的帧槽错位”），修复前不应全绿
 ./work/run-probe.sh zst-        # 零位返回值/局部量/yield/zcall 结果批
 ./work/run-probe.sh comptime-param-  # comptime 形参位置批
 ./work/run-bug.sh              # 缺陷池（现为空）
@@ -273,12 +258,21 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `6198f2deb5d40e0e3f8f9bec0391118a7430599020ab31ba86091d3563c7ec61`
+指纹 `2dd830ce7e38c53477d62a74fc6690fc83cacc6cef4118ddd5c00edbfc45fdcc`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-10-31，脚本与工具树收口之后）：全量正例 **563/563**
-（runfail 0、crash 0、timeout 0）、编译器源码全量单元 **71/71**、拒降 **70/70**
-（`./work/run-reject.sh`）、形状矩阵 **156/156**（`./work/run-shape.sh`，`SHAPE OK`）、
-结构门 **31/31 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0，热跑 **21 秒**）。
+最近一次全量验证（2026-10-31，单值运行期形参的帧槽修复之后，指纹 `d183e7b1…`）：全量正例 **576/576**
+（runfail 0、crash 0、timeout 0；新增 13 个 `zfn-param-*` 钉子，原探针批已转正并移出
+`tests-probe/`）、编译器源码全量单元 **71/71**、拒降 **70/70**（`./work/run-reject.sh`）、
+形状矩阵 **156/156**（`./work/run-shape.sh`，`SHAPE OK`）、结构门 **31/31 pass / 0 red / 0 skip**
+（`./work/gates.sh` exit 0，热跑 **21 秒**）；`./work/run-probe.sh zst-` 读数不变
+（30 PASS / 6 REJECT / 8 CRASH，44 例），即本修复没有移动零位结果族的边界。
+此后只动了两处不改发射结果的东西：一条内部 ICE 报文的重复前缀，以及把序言覆盖检查拆成
+`assertSpawnHeadSeeded`/`assertFrameParamsSeeded` 并收紧命名。当前指纹上的定向复核：
+`./work/run-tests.sh zfn` **57/57**、`spawn` **36/36**、`zcall` **57/57**、
+`./work/run-probe.sh zst-` **30 PASS / 6 REJECT / 8 CRASH**（与全量读数同形），文档门
+（`glossary`/`section-map`/`source-doc-refs`/`spec-refs`）**4/4 pass**。
+上一条读数（同日前一指纹 `6198f2deb5d4…`，脚本与工具树收口之后）：全量正例 **563/563**、单元 **71/71**、
+拒降 **70/70**、形状 **156/156**、结构门 **31/31**（21 秒）。
 第 31 道是 `teeth`：门自己的负例扫描（19 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
 正是它要防的东西；它跑在同一个池里，被最慢的门挡住，总时间没有变化。
 门禁的热跑数字随缓存温度变化：冷缓存约 38 秒，其中 `build-config` 与
@@ -301,11 +295,9 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 `docs/archive/2026-10-28-zlower-review-ledger.md` 的 D182–D184。
 更早的水线在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。）
 
-> **2026-10-28 探针池变更**：新增 13 个 `zfn-param-*` 已知失败探针（§3 的“zfn 零位运行期形参的帧槽错位”），
-> `./work/run-probe.sh zfn-param` 当前为 2 PASS / 7 RUNFAIL / 4 CRASH。上面的“探针 8 ＋ 1 例
-> 文档化崩溃”是本次变更前的读数；正例/拒降/单元已在 2026-10-29 重测，探针仍是 triage 读数，
-> 完整四腿水线待零位缺陷修复后重测。
-> **2026-10-28 ZST/comptime 探针读数**：第一批 `./work/run-probe.sh zst-` 为 **18 PASS / 3 REJECT / 2 CRASH**（23 例，含一个名字匹配的 comptime 探针）；runtime/consumer 第二批为 **12 PASS / 3 REJECT / 6 CRASH**（21 例，字面量 PASS 已发现是 OPV 折叠的假阳性）；两批合并的 `./work/run-probe.sh zst-` 为 **30 PASS / 6 REJECT / 8 CRASH**（44 例）。`./work/run-probe.sh comptime-param-` 为 **5/5 PASS**。`zfn-param` 仍为 **2 PASS / 7 RUNFAIL / 4 CRASH**，参数帧槽错位尚未修复。正例/拒降/单元已在 2026-10-29 重测；探针读数仍是 triage，不是新基线。
+> **2026-10-28 探针池变更**：新增 13 个 `zfn-param-*` 已知失败探针（“零位形参帧槽错位”）。
+> 2026-10-31 该批已修复并转正为 `tests/zfn-param-*`，探针目录不再保留；当时的读数只作历史记录。
+> **2026-10-28 ZST/comptime 探针读数**：第一批 `./work/run-probe.sh zst-` 为 **18 PASS / 3 REJECT / 2 CRASH**（23 例，含一个名字匹配的 comptime 探针）；runtime/consumer 第二批为 **12 PASS / 3 REJECT / 6 CRASH**（21 例，字面量 PASS 已发现是 OPV 折叠的假阳性）；两批合并的 `./work/run-probe.sh zst-` 为 **30 PASS / 6 REJECT / 8 CRASH**（44 例）。`./work/run-probe.sh comptime-param-` 为 **5/5 PASS**。这批仍是 triage，不是新基线；形参批已于 2026-10-31 转正，不再属于本读数。
 
 > **Arch 主机复核（已完成，2026-10-30）**：本条原为挂账——上面的指纹只在家侧（Ubuntu 24.04／GCC 14.2）
 > 验过。现在 Arch 主机（GCC 16、glibc 2.44、binutils 2.47）上的一次 clean `./work/build.sh --full`
@@ -321,19 +313,21 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ---
 
-## 6. 交接状态（2026-10-30）
+## 6. 交接状态（2026-10-31）
 
-**当前结论**：今日的工作区收口（顶层布局、`work/tools` 分组、`work/log`/`work/tmp`/`work/cache` 三棵树的契约、
-脚本把目录与 cache 环境集中到 `lib/dir.sh` 一处）已经落地，状态与判据在 §6.11：门禁 31/31（热跑 21 秒，含负例扫描
-`teeth`）、四套矩阵全绿（正例 563/563、拒降 70/70、形状 156/156、单元 71/71）。
+**当前结论**：2026-10-30 的工作区收口（顶层布局、`work/tools` 分组、`work/log`/`work/tmp`/`work/cache` 三棵树的契约、
+脚本把目录与 cache 环境集中到 `lib/dir.sh` 一处）已落地，状态与判据在 §6.11。
+2026-10-31 关闭了“单值运行期形参的帧槽错位”（§2），当前：门禁 31/31（热跑 21 秒，含负例扫描
+`teeth`）、四套矩阵全绿（正例 576/576、拒降 70/70、形状 156/156、单元 71/71）。
 矩阵与结构门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），两种 0 分别报数。
 
-**下一步**（全部与工作区无关）：取 §3 的第一条「zfn 零位运行期形参的帧槽错位」（正确性，13 个用例
-里 pass=2 / runfail=7 / crash=4）。同一族的另外三条（零位 store 触发 LLVM zero-bit lower、
-零位值在普通消费者处未物化、零位 loop switch 过严）共享用例形状，先修第一条可以把判据定下来，
-再依次推进；`emit_step` 报文拆分是诊断质量问题，可独立做。三个优化/边界项排在后面：
-zfn 内 `@branchHint` 等优化面缺口、跨 `-M` module 的 `zcall` 不内联（待裁定）、aligned tuple
-边界收敛（fail-loud 优先）。
+**下一步**：单值运行期形参的帧槽错位已关闭（§2，2026-10-31），它为另外三条零位缺陷定下了共享谓词
+（`paramNeedsSlot` / `singleValueRef`）与两层自检（callee 侧序列不变量、站点侧槽号/类型检查）。
+按 §3 的顺序继续：先做「零位值存储路径触发 LLVM zero-bit lower」，同时把「零位值在普通消费者
+处未物化」「零位 loop switch 过严」按同一个三层判据（存储看 `hasRuntimeBits`、值看
+`typeHasOnePossibleValue`、地址看取址/对齐）一并收敛；`emit_step` 报文拆分是诊断质量问题，
+可独立做。三个优化/边界项排在后面：zfn 内 `@branchHint` 等优化面缺口、跨 `-M` module 的
+`zcall` 不内联（待裁定）、aligned tuple 边界收敛（fail-loud 优先）。
 
 ### 6.1 已完成：AIR tag `z_cond_br`
 
