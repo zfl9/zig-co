@@ -19,8 +19,8 @@
 //   Operand walker: find, replace, check
 //   Self-verification asserts
 //   Body survey and its index tables
-//   Drive chain decode and expansion
-//   Z instruction location and write-back
+//   Drive input decode and expansion
+//   Instruction location and write-back
 //   Resume, cancel and spawn expansion
 //   LowerWriter and emission helpers
 //   Plan layer: tag sets, plans and analyses
@@ -1254,7 +1254,7 @@ fn assertBodyShape(
 }
 
 /// Slot type for the program counter of a lowered zfn with `suspend_point_count` suspend points. The pc holds a
-/// dense index -- zero for the entry, one past a rank for a resume -- so its largest value is the
+/// dense index -- zero for the entry, one past a suspend ordinal for a resume -- so its largest value is the
 /// suspend point count itself, and a narrow slot both shrinks the frame and lets the layout pack whatever
 /// follows closer.
 fn pcSlotType(suspend_point_count: usize) Type {
@@ -4040,7 +4040,7 @@ test "the survey blames shapes and audits its own tables, with a distinct token 
     try std.testing.expectEqual(@as(usize, 6), count);
 }
 
-// ==== Drive chain decode and expansion ====
+// ==== Drive input decode and expansion ====
 
 /// Expand the body's z_resume/z_cancel z instructions one by one, wherever the search reaches them: the
 /// main body, block/loop bodies, both cond arms, every switch case and its else body, and the
@@ -4086,11 +4086,10 @@ const DriveInputs = struct {
     result_ty: Type, // The task's UserRet payload (what `.done` carries).
     entry_ty: Type, // Erased lowered zfn entry pointer (task `entry` field, spawn-written)
     ctx_ty: Type, // ctx type (head field 0); void when the root declares no ZTaskContext.
-    inst_loc: InstLoc, // Driver block nesting: z instruction membership (body/cond arm) +
-    // position
+    inst_loc: InstLoc, // Body nesting (body/cond arm) and position of the drive z instruction.
 };
 
-/// Decode the drive chain (shared by resume/cancel; z instruction void + Bin{t,arg}). true on
+/// Decode the drive inputs (shared by resume/cancel; z instruction void + Bin{t,arg}). true on
 /// success (out valid); false on shape mismatch (caller skips, leftover z instructions preserve
 /// the baseline). Convention: decode time read-only (appends may reallocate).
 fn decodeDriveInputs(
@@ -4513,13 +4512,13 @@ fn emitDriveCall(
     return drive_call_inst;
 }
 
-// ==== Z instruction location and write-back ====
+// ==== Instruction location and write-back ====
 
-/// Locate result: which body a member sits in and where. `owner` is the container instruction
-/// that holds the body, null for the main body and for a drain (which no container owns);
-/// `body_kind` says which of that container's bodies it is, `case_idx` which case of a switch
-/// arm, and `drain_owner` the zcall site that owns the drain when it is one -- two drains are
-/// distinct bodies even though no container owns either.
+/// Locate result for any AIR instruction: which body a member sits in and where. `owner` is the
+/// container instruction that holds the body, null for the main body and for a drain (which no
+/// container owns); `body_kind` says which of that container's bodies it is, `case_idx` which case
+/// of a switch arm, and `drain_owner` the zcall site that owns the drain when it is one -- two
+/// drains are distinct bodies even though no container owns either.
 const InstLoc = struct {
     owner: ?Air.Inst.Index,
     body_kind: BodyKind,
@@ -4622,6 +4621,7 @@ fn findUnskippedRec(
     return null;
 }
 
+/// Locate any AIR instruction (not only a z instruction) by body and position.
 fn locateInstBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
     var main_scan = bodyRefOf(sema, airViewOf(sema).getMainBody()).cursor();
     while (main_scan.next()) |inst| {
@@ -4822,7 +4822,7 @@ fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
             const range = drainRangeOf(sema, inst_loc.drain_owner);
             return borrowBody(sema, range.off, range.len);
         },
-        .try_body => gateFail("try body is not a located z instruction body"),
+        .try_body => gateFail("try body is not a located instruction body"),
     }
 }
 
@@ -4949,7 +4949,7 @@ fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Ind
         // `singleBodyWindow` does not reach a try body, so the locator never names one; if a
         // later walker widens the search it must also teach this write-back the try payload shape
         // rather than silently rewriting it as a block.
-        .try_body => gateFail("try body is not a located z instruction body"),
+        .try_body => gateFail("try body is not a located instruction body"),
     }
     const owner = location.owner.?;
     const extra_idx = dataOf(sema, owner).pl_op.payload;
@@ -5005,7 +5005,7 @@ fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index) Zc
             inserted = true;
         }
     }
-    // The locator handed over this z instruction moments ago and nothing rewrites a body in
+    // The locator handed over this instruction moments ago and nothing rewrites a body in
     // between, so a position that no member matches means that contract broke. Writing the body
     // back without the expansion would drop a drive (the task stays suspended) or a spawn (the
     // child never starts) in silence, which is the one outcome the pass must never produce.
@@ -6160,7 +6160,7 @@ const LowerWriter = struct {
     ) Zcu.SemaError!Air.Inst.Index {
         const sema = writer.sema;
         // The out-of-range road is unreachable: the pass is the only writer of the pc, it stores
-        // zero for the entry and a rank one past a site for a resume, so every load is a listed
+        // zero for the entry and a suspend ordinal one past a suspend point for a resume, so every load is a listed
         // case. Claiming that is what lets the optimizer bound the pc instead of treating it as
         // an address that came from anywhere.
         const out_of_range = try writer.appendInstIndex(.{ .tag = .unreach, .data = .{ .no_op = {} } });
@@ -6287,18 +6287,18 @@ const FlatPlan = struct {
     /// Suspend points (`z_yield` and `z_call`) in the deterministic scan order `buildFlatPlan` uses: body
     /// 0's whole member list, then each tabled body's members in id order. That is not emission
     /// order -- a member following a container is laid down after that container's body yet is
-    /// scanned before it -- and nothing here needs it to be: the rank is a dense name, and the pc
+    /// scanned before it -- and nothing here needs it to be: the ordinal is a dense name, and the pc
     /// store and the dispatch case are both derived from this one list, so the pair agrees
     /// whichever order the list is in. Emission order lives in `OrderWalk`.
     suspend_points: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Zero-based position of a suspend point inside `suspend_points`. The pc records one more than this,
     /// because the entry dispatch lists the entry label first and every continuation after it in
-    /// suspend-point order: a resume stores `rank + 1`, the case index whose target is the continuation.
+    /// suspend-point order: a resume stores `suspend_ordinal + 1`, the case index whose target is the continuation.
     /// A dense index rather than an address, so resuming needs neither a label address nor an
     /// indirect branch.
     suspend_ordinal: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    /// Frame slot type of the program counter, wide enough for the largest rank. A dense index
-    /// only needs the width its values ask for, so the pc of a function with few enough sites
+    /// Frame slot type of the program counter, wide enough for the largest ordinal. A dense index
+    /// only needs the width its values ask for, so the pc of a function with few enough suspend points
     /// fits in a byte where a byte offset would have taken four.
     pc_ty: Type = Type.fromInterned(.u32_type),
     /// Join label of every container instruction. A `br` targeting the container lands here
@@ -8388,7 +8388,7 @@ const Emitter = struct {
         );
         const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
         const suspend_ordinal = self.plan.suspend_ordinal.get(z_inst) orelse {
-            declineAtWalkStep(self.decline, "call-rank");
+            declineAtWalkStep(self.decline, "call-suspend-ordinal");
             return false;
         };
         const pc_value = try self.resumePcRef(suspend_ordinal);
@@ -8759,7 +8759,7 @@ const Emitter = struct {
         if (cond.toIndexAllowNone()) |cond_inst| {
             // A cross-suspend value would need a load this walk cannot place.
             if (self.tables.call_site_of.contains(cond_inst)) {
-                declineAtWalkStep(self.decline, "body-walk-cond-site");
+                declineAtWalkStep(self.decline, "body-walk-cond-call-site");
                 return false;
             }
         }
@@ -8834,7 +8834,7 @@ const Emitter = struct {
             return false;
         }
         const suspend_ordinal = self.plan.suspend_ordinal.get(inst) orelse {
-            declineAtWalkStep(self.decline, "body-walk-yield-rank");
+            declineAtWalkStep(self.decline, "body-walk-yield-suspend-ordinal");
             return false;
         };
         const pc_value = try self.resumePcRef(suspend_ordinal);

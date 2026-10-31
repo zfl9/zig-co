@@ -587,6 +587,10 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 | 调用侧实参 / callee 侧形参 | `user_args`（`[]CallArg`）/ `user_param_insts`（`.arg` 序列） | 用 `user_args` 指 callee 的 `.arg` 序列 |
 | lowered zfn 的输出体 | `lowered_body` / `emitted_body` | `z_main`（pass 自己的输出不挂方言前缀） |
 
+`Air.hasZTag` 回答“还有任何 z tag”（residue + planted）；residue 用 `Air.isZResidueTag`，planted 用
+`Air.isZPlantedTag`，待展开族用 `wantsExpansionTag`。不要把 `hasZTag` 当 residue 判定，也不要让
+一个谓词同时承担这三种问题。
+
 跨结构复用同一个概念必须同名。`user_args` 只给调用侧的 `[]CallArg`（`CallSite` / `SpawnSite`）；
 callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayout.init`），因为它是形参槽的来源，
 不是实参记录。`CallArg` 的 `param_ty` 是 callee 声明的参数类型，不是实参自身的类型。换名只有一种正当理由：角色真的不同。
@@ -603,8 +607,10 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 - **类型**：`_ty` 是 `Type`，`_ty_ref` 是承载类型的 Ref，`_ref` 是值 Ref，`_inst` 是 `Air.Inst.Index`，
   `_pos` 是列表位置，`_count` 是计数、`_len` 是长度。索引槽不要写成过去分词（`z_ctx_validated`
   读起来像布尔；布尔才用 `is_`/`_failed` 形态）。
-- **动作**：`find*` 只查、`locate*` 返回带位置的记录、`emit*` 追加 AIR、`expand*` 把 z 指令展开成
-  普通 AIR、`rewrite*`/`redirect*` 原位改操作数。动词与动作不符，读者就会在错的地方找代码。
+- **动作**：`find*` 只查、`locate*` 返回 `InstLoc`（body + 位置）、`emit*` 追加 AIR、`expand*` 把 z 指令
+  展开成普通 AIR、`rewrite*`/`redirect*` 原位改操作数。定位族服务任意 AIR 指令（spawn 的 alloc、
+  inner `.call`、用户实参也走 `locateInstBody`），所以 `InstLoc`/`locateInstBody`/`spliceAtLoc` 不挂
+  `z`/`pseudo`；只有确实只接收 z 指令的参数/局部量才叫 `z_inst`。动词与动作不符，读者就会在错的地方找代码。
 - **角色**：名字里的名词要与实际角色一致。判据是把它读回代码：只靠名字能不能选对字段、类型、分支。
 
 新代码不得出现的四种形状：
@@ -628,13 +634,15 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 | `_label` | 标签号 | `then_label`、`continuation_label` |
 | `_slot` | 帧/存储槽 | `local_slot`、`child_slot`、`yield_slot` |
 | `_pos` | 指令列表中的位置 | `first_call_pos`、`slot_pos` |
+| `_loc` | 指令位置记录（`InstLoc`：body + pos） | `inst_loc`、`spawn_inst_loc` |
 | `_body` | body 种类/编号 | `then_body`、`body_id` |
 | `_count` / `_len` | 计数 / 长度 | `param_slot_count`、`args_len` |
 
 `_inst` 与 `_idx` 按语义二分：指令值用 `_inst`，偏移、序号与池索引用 `_idx`（上游同构：
 `block_inst` 对 `field_idx`）。标签号用 `_label`，不用 `_id`；`_id` 只给真正的主体标识
 （`body_id`、`tid`）。后缀用来**区分相近概念**，不是仪式：声明处已写死类型、上下文没有
-同类词竞争时不必强加（`const store_target: Air.Inst.Ref` 就叫 `store_target`）。
+同类词竞争时不必强加（`const store_target: Air.Inst.Ref` 就叫 `store_target`）。`_loc` 是
+位置记录，不是单个位置；只有位置本身才用 `_pos`。
 
 ### 8.4 动词与失败通道
 
@@ -642,19 +650,26 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 |---|---|---|
 | `assert*` | 必真不变式（结构上用户形状不可能使其为假） | panic（`ice`/`assertAlways`） |
 | `check*` | 判定 | 返回 bool/原因，调用方 decline |
+| `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
+| `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
 | `decline*` | 记录拒降理由 | `declineAtWalkStep`/`declineFirstCause` |
 
 - **同一失败语义只有一个通道**：形状不支持走返回值 + decline，编译器自检不成立走 panic。
   `Zcu.SemaError!bool` 里 `error` 是分析失败（OOM/AnalysisFail）、`false` 是拒降，语义不同，可以并存。
 - `assert*` 不得用于用户可触发的拒绝：合法程序不该以编译器 panic 收场。
+- `fail*` 只用于本人已经确定要失败的站点，失败原因由函数写出；`failIf*` 才表示“函数自己检查条件”。
+  调用点已经判定 residue 时用 `failZResidue`，不要写成 `failIfZResidue`。
+- `gateFail` 是 pass 内部门后不可能分支的 panic，保留既有名字；新代码按通道选 `assert*` 或
+  `fail*`，不要另造 `failFast*`。
 - `verify*` 不再开新名字：后置验证若 panic 就是 `assert*`，若返回判定就是 `check*`；旧名随文件
   演进收敛，不为改名而改名。
 
 ### 8.5 谓词
 
-`is*` / `has*` / `needs*`，名字直接回答一个真假问题（`isSpawnExpansionInst`、`hasChild`、
-`paramNeedsSlot`）。不写名词短语（`containerTag`），不把 `Is` 放中间（`fieldIsNamedContainer`）。
+`is*` / `has*` / `needs*` / `wants*`，名字直接回答一个真假问题（`isSpawnExpansionInst`、`hasChild`、
+`paramNeedsSlot`、`wantsExpansionTag`）。不写名词短语（`containerTag`），不把 `Is` 放中间
+（`fieldIsNamedContainer`）。
 
 允许主语加谓词的命题名（`staysOnStack`、`readsStayInRun`、`sameBody`），也允许明确的比较/查询名
 （`fits`、`contains`、`mentions`）；不要为了统一给每个返回 bool 的函数加 `is`：`isSameBody`
@@ -669,7 +684,9 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 - **不造**：自造双字母前缀（`sa_*` 指 `spawn_alloc`）、把“真概念”压成单字母（`l` 指 liveness；
   `R` 作返回类型记号已退役，spec 的 `S`/`R` 数据流记号是唯一例外，定义处已注明）。
 - **领域缩写**：`seg` = segment（帧槽组/段号语境，保留）；`arity` 只作为代码规则名保留
-  （`checkZCallArity`），注释、测试文件名与用户报文写 `argument count` / `parameter count`。
+  （`checkZCallArity`），注释与用户报文写 `argument count` / `parameter count`；测试文件名沿
+  既有的连字符 token（`arg-count` / `arg-type` / `arg-missing`），不写 `arity`，也不为了统一
+  把 `arg-*` 展开成 `argument-*`。
 - 判据是**读者是否需要解码**，不是字数：`result_ty` 不必改成 `task_result_ty`，`control_flow`
   也不必缩成 `cf`。
 
@@ -699,15 +716,17 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 
 ### 8.8 命名复审的复发模式
 
-下面这些不是一次性的“选词偏好”，而是两轮命名审查反复出现的误读来源。新名字提交前逐条对照；
+下面这些不是一次性的“选词偏好”，而是历次命名审查反复出现的误读来源。新名字提交前逐条对照；
 命中就改，改不出具体误读就不改。
 
 | 复发模式 | 典型错误 | 判据与改法 |
 |---|---|---|
 | 失败原因借用成功谓词 | `if (!fits(...)) reason = .fits_block`；失败枚举成员叫 `fits_*` | 失败名写失败：`block_overflow` / `nest_too_deep`。成功谓词只做 guard；若失败属于自检，把它迁到自检族（`Survey.Audit`），不要留在形状原因里。 |
 | 同一概念多套拼法 | `suspend_sites` / `resume_rank` / `yields` 同指挂起点；`user_args` 同时指三类载荷 | 先列概念表，再决定一个词。只有角色真的不同时才分层（调用侧 `user_args` 对 callee 侧 `user_param_insts`），并在声明处写明。 |
-| 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词：`assert*`（panic）、`check*`（返回判定）、`report*`（只诊断）、`decline*`（记录拒降）；`verify*` 不再开新名字。 |
+| 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词：`assert*`（panic）、`check*`（返回判定）、`fail*`（已知失败点的 fail-fast）、`report*`（只诊断）、`decline*`（记录拒降）；`verify*` 不再开新名字。 |
 | 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
+| 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`residue` 只描述未展开状态，不描述定位或投递。 |
+| 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断 residue，连 planted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZResidueTag`（未展开）、`Air.isZPlantedTag`（留给后端）；搜索待展开族用 `wantsExpansionTag`。 |
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；drain 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
 | 工具/测试名描述旧实现或旧 setup | 门曾叫 `decline-marks`，内部已全是 decline 助手；`rej-spawn-plain-arg-count` 实际测的是“target 不是 zfn” | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
 | 边界词滞后于代码 | `mark` 助手已消失，门名/文档/注释仍写 mark；`CallSite.args` 已改名，台账仍引用 | 代码、日志 key、门/工具、测试名、活文档同一批改；`docs/sessions/**`、`docs/archive/**` 等 dated 快照不追溯。 |
@@ -722,11 +741,12 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 
 - **领域词不等于行话**：`decode`、`site`、`spawn`、`drive`、`segment` 的 `seg`、编译器规则名里的 `arity`，先查 glossary/上游用法；能定义就定义，不为了“更直白”全量替换。
 - **z 指令不叫 pseudo**：fork 的具体 AIR 指令叫 `z instruction`（局部量 `z_inst`）；`pseudo` 只保留给上游/汇编的 pseudo 操作和日期化历史记录。`residue` 是未展开状态，不是所有 `z_label`/`z_br` 的同义词。
+- **定位/投递按角色命名**：`InstLoc`/`locateInstBody`/`spliceAtLoc` 定位任意 AIR 指令，`CallResultTarget` 描述结果投递目标；不要因为调用点常是 z 指令就把这些通用名改回 `PseudoLoc`/`ZInstLoc`/`PseudoTarget`。
 - **上下文已限定角色时不加限定词**：`TaskHead.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 各自的所有者已经说明角色，不要合并成一套新词。
 - **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，所以 `appendPcSlot` / `appendParamSlot` / `appendBodySlot` / `appendChildSlot` / `appendSpillSlot` 整族带 `Slot`；这是消除“append 的是 slot 还是 frame/body”的角色歧义，不是为对称而对称。除此之外仍按“限定词只为消除歧义”，不要因为这一族就机械扩散。
 - **谓词前缀不是仪式**：`staysOnStack`、`readsStayInRun`、`sameBody`、`currentBlockTerminated` 可以直接回答命题；不要机械改成 `is*`。只有名词短语或 `Is` 夹在中间的名字需要改。
 - **公开/上游名字不内改**：公开 z 语法、`std.ztask` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。
-- **不要按词替换测试名**：`arity` → `argument count` 是边界词清理，不是允许把 `rej-spawn-plain-arity` 机械改成 `...arg-count` 而不看断言。测试名必须描述断言；断言与名字冲突时先停手。
+- **不要按词替换测试名**：`arity` 从测试名/注释退场（文件名用既有的 `arg-count` token，用户报文用 `argument count`），不是允许把 `rej-spawn-plain-arity` 机械改成 `...arg-count` 而不看断言。测试名必须描述断言；断言与名字冲突时先停手。
 - **不要改 frozen 记录**：`docs/sessions/**`、`docs/archive/**`、历史 `docs/discussions/**` 的旧名是 dated 证据，保留；只改活代码、活工具、活规范和当前台账。
 
 ### 8.10 命名审查的最小流程
