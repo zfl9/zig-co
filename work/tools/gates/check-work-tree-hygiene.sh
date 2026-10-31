@@ -34,7 +34,11 @@
 # weeks earlier), or catch the next leak -- which is what a gate is for.
 #
 # work/cache -- one directory per consumer group, inside its budget:
-#   global build tests unit gates cross probes source-ast
+#   local global build tests unit gates cross probes source-ast
+# `local` and `global` are the default pair, the one part of the tree that is not a role: hand-run
+# commands keep their local entries in `local` and share `global`. Scripts name a role instead, which
+# is why this gate also refuses a script that reaches for the pair -- two consumers on one cache turn
+# a stale entry into a false verdict.
 # The budget comes from lib/dir.sh, the same table the trimmers read, so a gate can never disagree
 # with the rule it is checking. A group over budget is reported but not repaired: the run that owns it
 # trims it before its next compile, and a gate that deleted a cache another process was reading would
@@ -192,6 +196,11 @@ for path in "$TMP"/*; do
             *-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9])
                 tools[${name%-*-*}]=1
                 ;;
+            cache | zig-cache | .zig-cache | *-cache)
+                fail "work/tmp/$name: compiler caches live in work/cache/{local,global} (hand runs) or" \
+                    "work/cache/<role>/{local,global} (scripts, via lib/dir.sh); a cache under work/tmp" \
+                    "outlives the temp tree it was put in"
+                ;;
             *)
                 fail "work/tmp/$name: a directory that is not <tool>-<stamp>; a tool that needs a stable" \
                     "path must ask lib/dir.sh for one, not invent a name"
@@ -227,6 +236,24 @@ done
 while IFS= read -r stray; do
     fail "work/tools/$stray: bytecode in the source tree (an entry point ran Python without lib/dir.sh)"
 done < <(find "$WORK/tools" \( -name __pycache__ -o -name '*.pyc' \) -printf '%P\n' 2>/dev/null | sort)
+
+# Cache ownership: the default pair is for hand runs, so a script that reaches for it is how two
+# unrelated consumers end up on one cache. The clear events are per role (the compiler generation for
+# one, a full rebuild for another), and a shared directory makes a stale entry look like a verdict.
+# Scanned in the scripts only: the three files that *name* the rule rather than follow it (the tree's
+# definition, this check, and the sweep's fixture that dresses up a rogue script) are exempt.
+mapfile -t scripts < <(
+    find "$WORK" -maxdepth 1 -name '*.sh' -print
+    find "$WORK/tools" "$WORK/suites" \( -name '*.sh' -o -name '*.py' \) -print 2>/dev/null
+)
+while IFS= read -r hit; do
+    [ -n "$hit" ] || continue
+    fail "${hit#"$WORK"/}: a script must name its cache role (work/cache/<role>/local); the default" \
+        "pair work/cache/{local,global} is for hand-run commands"
+done < <(
+    grep -nE "cache/local|zig_co_(use_)?cache[[:space:]]+[\"']?local[\"']?([^A-Za-z0-9_/]|$)" "${scripts[@]}" 2>/dev/null |
+        grep -vE '^[^:]*/tools/lib/dir\.sh:|^[^:]*/gates/check-work-tree-hygiene\.sh:|^[^:]*/gates/sweep-gate-teeth\.sh:'
+)
 
 if [ "$bad" -ne 0 ]; then
     exit 1

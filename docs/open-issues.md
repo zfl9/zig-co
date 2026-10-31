@@ -228,7 +228,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 形状 156/156、结构门 31/31；`zst-` 探针只剩 1 REJECT（零位 loop switch）。
 上一条读数（同日前一指纹 `2dd830ce…`）：正例 576/576、单元 71/71、拒降 70/70、形状 156/156、
 结构门 31/31；`zst-` 探针 30 PASS / 6 REJECT / 8 CRASH。
-第 32 道是 `teeth`：门自己的负例扫描（24 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
+第 32 道是 `teeth`：门自己的负例扫描（25 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
 正是它要防的东西；它跑在同一个池里，被最慢的门挡住，总时间没有变化。
 门禁的热跑数字随缓存温度变化：冷缓存约 38 秒，其中 `build-config` 与
 `cache-isolation` 各约 30 秒（两者要编同一个 build runner，见 §6.11）。
@@ -716,10 +716,11 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 **现状**：`work/log`、`work/tmp`、`work/cache` 三棵树各有一份契约，实现在 `work/tools/lib/dir.sh`
 一处（旧的 `cache.sh` 与 `log-run.sh` 已并入），判据是 `work-tree` 门；树、预算与旋钮写进
 `conventions.md` §1.1（缓存树）、§4.1（日志树）、§4.2（临时树）、§4.3（`ZIG_CO_*` 全表）、§2.6（脚本公约）。
-门禁 32/32（热跑 22 秒，其中 `teeth` 就是 24 例负例扫描），四套矩阵全绿。
+门禁 32/32（热跑 22 秒，其中 `teeth` 就是 25 例负例扫描），四套矩阵全绿。
 
-**缓存树**：`work/cache/{global, build/{local,global}, tests/local, unit/local, gates/<gate>/{local,global},
-cross/{local,global}, probes/local, source-ast/{local,global}}`。分组依据是**什么使它失效**而不是谁读它：
+**缓存树**：`work/cache/{local, global, build/{local,global}, tests/local, unit/local, gates/<gate>/{local,global},
+cross/{local,global}, probes/local, source-ast/{local,global}}`；`{local,global}` 是手跑默认对（唯一不表示
+角色的两个目录，脚本引用它会被 `work-tree` 门的静态检查判红）。分组依据是**什么使它失效**而不是谁读它：
 stage3 的消费者共享一个 global（编译的确实是同一批产物），自举链与 AST 桥各有一份（三者报同一个版本串，
 manifest 以版本串为键）；local 按消费者分离，因为清理事件不同且每次都是整删。预算 = 该组一次冷构建实测 ×2，
 当前值见 `conventions.md` §1.1。
@@ -765,10 +766,11 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 - **用例二进制的 cwd 是它自己的运行目录**（`run.sh` 在启动前 `cd "$RUN_DIR"`）：用例写相对路径时落在本次运行
   的证据目录里；两个 fs 用例因此用裸文件名（`fs-write-zfn.txt`、`r2-fs-test.txt`），
   否则文件滴到 `work/tmp` 顶层，而那里没有 owner 会删它。
-- `sweep-gate-teeth.sh` 覆盖 `work-tree` 的十个形状（log 顶层散件、log 顶层未注册目录、孤儿 suite 名、
-  `work/tmp` 顶层散件、`work/tmp` 顶层未注册目录、cache 顶层散件、cache 未注册组、cache 组超预算、
-  指针指向别的套件、`work/tools` 里出现字节码），超预算的夹具把它自己的预算旋钮压到 1M 而不是造一个大文件；
-  连同 docref 与 hyg 基线，负例共 24 例。
+- `sweep-gate-teeth.sh` 覆盖 `work-tree` 的十一个形状（log 顶层散件、log 顶层未注册目录、孤儿 suite 名、
+  `work/tmp` 顶层散件、`work/tmp` 里名字像 cache 的目录、`work/tmp` 顶层未注册目录、cache 顶层散件、
+  cache 未注册组、cache 组超预算、指针指向别的套件、`work/tools` 里出现字节码，外加"脚本引用默认缓存对"
+  的静态检查），超预算的夹具把它自己的预算旋钮压到 1M 而不是造一个大文件；
+  连同 docref 与 hyg 基线，负例共 25 例。
 
 **判据**：一条命令 `./work/gates.sh`（32 道，含 `work-tree`、`cache-isolation`，以及第 32 道 `teeth`：
 它把 24 例负例跑成门的一部分，因为只靠仪式重跑的证据正是它要防的东西）。`work/log`、`work/tmp`、

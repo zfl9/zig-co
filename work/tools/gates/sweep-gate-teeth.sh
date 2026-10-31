@@ -205,12 +205,22 @@ mkdir -p "$T/hyg-tmp/log" "$T/hyg-tmp/tmp" "$T/hyg-tmp/cache"
 expect_red hyg-tmp 'work/tmp/leftover.txt: a loose file' \
     bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-tmp"
 
-# 15. a directory at the top of the temp tree that no tool owns: the shape a hand-run compile
-# leaves when it invents a cache path, and one nothing would ever prune.
+# 15. a directory at the top of the temp tree that no tool owns, named like a cache: the shape a
+# hand-run compile leaves when it invents a path, and one nothing would ever prune. The name earns a
+# signpost to the default pair instead of the generic rule.
 prepare hyg-tmp-dir
 mkdir -p "$T/hyg-tmp-dir/log" "$T/hyg-tmp-dir/tmp/cache" "$T/hyg-tmp-dir/cache"
-expect_red hyg-tmp-dir 'work/tmp/cache: a directory that is not <tool>-<stamp>' \
+expect_red hyg-tmp-dir 'work/tmp/cache: compiler caches live in work/cache' \
     bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-tmp-dir"
+
+# 15b. a script that reaches for the default cache pair instead of naming its role. It compiles fine
+# and the only symptom is two consumers sharing one directory, whose clear events then no longer
+# apply -- a stale entry reads as a verdict.
+prepare hyg-cache-role
+mkdir -p "$T/hyg-cache-role/log" "$T/hyg-cache-role/tmp" "$T/hyg-cache-role/cache" "$T/hyg-cache-role/tools"
+printf '#!/bin/bash\nzig_co_use_cache local\n' >"$T/hyg-cache-role/tools/rogue.sh"
+expect_red hyg-cache-role 'a script must name its cache role' \
+    bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-cache-role"
 
 # 16. the same shape in the log tree, where only run directories and their pointers belong.
 prepare hyg-log-dir

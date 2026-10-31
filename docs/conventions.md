@@ -26,7 +26,7 @@
 | `work/tmp/scratch/` | 人工/agent 实验区与一次性清单（脚本**不读取也不清理**；>512M 报红） | ❌ gitignore |
 | `work/log/` | 构建日志与矩阵运行目录（脚本自治落盘 + **自治裁剪**；`build.log` 与 `run-<suite>` 符号链接指向最新） | ❌ gitignore（.gitkeep 保留） |
 | `work/log/run-<suite>-<stamp>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
-| `work/cache/` | 编译器 cache 树：按**什么使它失效**分组，见 §1.1 | ❌ gitignore |
+| `work/cache/` | 编译器 cache 树：按**什么使它失效**分组；`{local,global}` 是手跑默认对，见 §1.1 | ❌ gitignore |
 | `.git-upstream/` | 上游基线裸克隆（`work/tools/fetch-upstream-baseline.sh` 可再生）；放在根上与 `.git` 对仗——两者都是拿来对照的仓库 | ❌ gitignore |
 | （树根）`build/` | 编译器构建产物与自举链的中间件（产物 `build/stage3/bin/zig`） | ❌ 上游 `.gitignore` + fork 段 |
 | （树根）`.zig-cache/`、`.zig-global-cache/` | 手跑命令的合法访客（`zig fmt`、`ast-check` 会建一个空的 `.zig-cache/tmp`）；**构建与测试的 cache 不许落在这里**——它们一律在 `work/cache/`（§1.1），根上出现内容说明两个 cache 变量没传到编译器，`build.sh` 结尾会警告 | ❌ 上游 `.gitignore` + fork 段 |
@@ -66,7 +66,8 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 
 | 组 | 目录 | 预算 | 谁写 | 何时整删 |
 |---|---|---|---|---|
-| `global` | `work/cache/global/` | 768M | 所有 stage3 消费者 | 编译器内容变化（`run.sh` 的版本戳）、超预算 |
+| `local` | `work/cache/local/` | 1024M | **手跑命令**（`./zig ast-check`、一次性 `build-exe` 等） | 超预算 |
+| `global` | `work/cache/global/` | 1024M | 所有 stage3 消费者 | 编译器内容变化（`run.sh` 的版本戳）、超预算 |
 | `build` | `work/cache/build/{local,global}/` | 768M | `build.sh`（zig1 → zig2 → stage3） | `build.sh --full`、超预算 |
 | `tests` | `work/cache/tests/local/` | 128M | `run-*.sh` 引擎 | 编译器变化、超预算 |
 | `unit` | `work/cache/unit/local/` | 768M | `run-unit.sh` | 源码变化、超预算 |
@@ -75,11 +76,16 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | `probes` | `work/cache/probes/local/` | 128M | 协程成本探针 | 超预算 |
 | `source-ast` | `work/cache/source-ast/{local,global}/` | 256M | AST 索引桥（stock 0.15.2） | 超预算 |
 
+- **默认对只给手跑**：`work/cache/{local,global}` 是整棵树里唯一不表示角色的两个目录——手跑命令的 local
+  条目落 `local`，global 条目复用共享的 `global`。脚本必须点名自己的角色组（`zig_co_use_cache tests/local`
+  这类），这在卫生门里是**静态检查**：脚本引用默认对即红。理由不是洁癖——两个消费者共用一个 cache 会让
+  "脏缓存"重新变成假绿/假红的来源，而下面的清理事件都是按角色绑定的。
 - **一个编译代一个 global**：stage3 的消费者共享 `global`（它们编译的确实是同一批产物：compiler_rt、C 头文件），
   自举链与 AST 桥各有一份，因为三者报**同一个版本串**，而 cache manifest 以版本串为键——共享会让一代的条目
   被另一代当成命中。
 - **local 按消费者各一份**：它们的清理事件不同，且每次都是整删（见下）。
-- **预算取该组一次冷构建实测 ×2 并向上取整**（`dir.sh` 的实现注释给出推导），是跑飞护栏而不是工作上限：
+- **预算取该组一次冷构建实测 ×2 并向上取整**（`dir.sh` 的实现注释给出推导）；默认对例外：它没有 owner、
+  工作集又小，所以两个目录共用 1024M 这一个宽上限——排查途中被清掉比多留一点更糟。预算是跑飞护栏而不是工作上限：
   低于工作集就会几乎每次运行都清、比不清更差。表里的数字是现行值；2026-10-30 一次全量运行后的实测占用为
   `build` 319M、`unit` 168M、`gates` 112M、`source-ast` 64M、`global` 53M、`tests` 4M。`tests` 偏小有原因：
   显式 `femit-bin` 让单次编译不走对象缓存（上游行为），该组只装依赖的 ZIR。
@@ -195,7 +201,8 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 - **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——
   `./zig ast-check <file>`、`./zig build-exe -fllvm --verbose-air <file>`、
   `--debug-log <scope>`（如 `z_lowering`）、`--verbose-llvm-ir` 等，产物落
-  `work/tmp|work/log`。
+  `work/tmp|work/log`，cache 落 `work/cache/local`（global 用共享的 `work/cache/global`）；
+  **不要**在 `work/tmp` 里自造 cache 目录。
 
 ## 2.6 脚本公约（新增或修改 `work/` 下的入口时）
 
@@ -357,7 +364,8 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 |---|---|---|
 | `ZIG_CO_CACHE_KEEP` | 未设 | `=1` 本次运行不裁剪任何 cache，也不做编译器换代时的整组清空（逃生口；嵌套跑的引擎必须设它） |
 | `ZIG_CO_CACHE_TRIMMED` | 未设 | **内部**：池的所有者已裁完整棵树，子进程不再裁 |
-| `ZIG_CO_GLOBAL_CACHE_MB` | `768` | `work/cache/global` |
+| `ZIG_CO_LOCAL_CACHE_MB` | `1024` | `work/cache/local` |
+| `ZIG_CO_GLOBAL_CACHE_MB` | `1024` | `work/cache/global` |
 | `ZIG_CO_BUILD_CACHE_MB` | `768` | `work/cache/build` |
 | `ZIG_CO_TESTS_CACHE_MB` | `128` | `work/cache/tests` |
 | `ZIG_CO_UNIT_CACHE_MB` | `768` | `work/cache/unit` |

@@ -18,6 +18,7 @@
 #
 # The cache tree, and the rule that produced it:
 #
+#     work/cache/local/             the default pair, for hand-run commands
 #     work/cache/global/            shared by everything stage3 compiles
 #     work/cache/build/local/       the build chain's own (zig1 -> zig2 -> stage3)
 #     work/cache/build/global/
@@ -29,6 +30,12 @@
 #     work/cache/source-ast/local/  the AST bridge, which runs stock 0.15.2
 #     work/cache/source-ast/global/
 #
+# The default pair is the one part of the tree that is not a role: `work/cache/local` is where a
+# hand-run `./zig` keeps its local entries and `work/cache/global` the shared global ones. Scripts
+# must name their role instead (the hygiene gate reads this file for the allowed names and fails a
+# script that reaches for the pair), because a cache two consumers share turns a stale entry into a
+# false verdict, and the clear events below are per role.
+#
 # A cache is keyed by content, not by who asked, so "which directory" is decided by what invalidates
 # it -- the compiler generation, then the caller's clear events. One global per generation: the
 # build chain's compilers and stage3 report the same version string, and manifests key on it, so
@@ -37,13 +44,17 @@
 # were being kept. All of a generation's globals are cleared together on a full rebuild; the locals
 # are per caller because their clear events differ and each clear is wholesale.
 #
-# Budgets are a runaway guard, not a working limit: budget = twice the measured size of one cold
-# build of that consumer, rounded up, so a directory that has been trimmed is rebuilt once and then
-# fits twice over. The number must stay above the working set -- a budget below one cold build wipes
-# the cache on nearly every run and is worse than no budget at all. Trimming drops a directory
-# wholesale and only before work starts: zig's manifest bookkeeping has no stable mapping from an
-# object name to the manifest that references it, so removing individual entries leaves dangling
-# references, and pulling a directory out from under a running compiler is a crash, not a cold start.
+# Budgets are a runaway guard, not a working limit: for a role group, budget = twice the measured
+# size of one cold build of that consumer, rounded up, so a directory that has been trimmed is
+# rebuilt once and then fits twice over. The default pair (`local`, `global`) instead takes one
+# generous ceiling shared by both: its working set is small and nothing owns it, so wiping it
+# mid-investigation is the failure worth avoiding, and a ceiling far above the working set costs
+# only a later runaway notice. Either way the number must stay above the working set -- a budget
+# below one cold build wipes the cache on nearly every run and is worse than no budget at all.
+# Trimming drops a directory wholesale and only before work starts: zig's manifest bookkeeping has
+# no stable mapping from an object name to the manifest that references it, so removing individual
+# entries leaves dangling references, and pulling a directory out from under a running compiler is a
+# crash, not a cold start.
 #
 # Sizes are megabytes of apparent size as `du -sm` reports them; ZIG_CO_CACHE_KEEP=1 disables
 # trimming for one run (keeping a cache you are about to compare against).
@@ -76,7 +87,8 @@ export PYTHONDONTWRITEBYTECODE=1
 # The budget that governs one cache group, i.e. the first path component under work/cache.
 zig_co_cache_budget() {
     case "$1" in
-        global) echo "${ZIG_CO_GLOBAL_CACHE_MB:-768}" ;;
+        local) echo "${ZIG_CO_LOCAL_CACHE_MB:-1024}" ;;
+        global) echo "${ZIG_CO_GLOBAL_CACHE_MB:-1024}" ;;
         build) echo "${ZIG_CO_BUILD_CACHE_MB:-768}" ;;
         tests) echo "${ZIG_CO_TESTS_CACHE_MB:-128}" ;;
         unit) echo "${ZIG_CO_UNIT_CACHE_MB:-768}" ;;
@@ -94,7 +106,7 @@ zig_co_cache_budget() {
 # The groups, in the order the documentation lists them. Read by the hygiene gate, so the set of
 # allowed cache directories has one definition.
 zig_co_cache_groups() {
-    printf '%s\n' global build tests unit gates cross probes source-ast
+    printf '%s\n' local global build tests unit gates cross probes source-ast
 }
 
 # Trim one cache directory to a budget. The low-level rule; prefer zig_co_cache, which knows the
