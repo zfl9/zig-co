@@ -13,6 +13,11 @@
 > 指两次审查，不把它们当作代码或阶段代号。
 > **对齐更新（2026-10-31）**：本文已并入与用户的认知对齐结论；与初次审查口述不同处，
 > 以本版为准。对齐只改此档，未动代码。
+> **失效项（2026-10-31，诊断分族之后）**：本文关于 `Survey.Reason.fits_*` 的条目（§4 表、
+> §6 的"会动日志/诊断 key 的改名"、§7 待办清单、§8 结论、§9 已同意表）**不再可执行**：那五个
+> 成员已随 survey 自审分族迁出 `Reason`，现名为 `Survey.Audit.air_table_*`（外加
+> `yield_table`），并且 `fits` 只剩内部谓词一处用法——"失败原因用成功谓词的名字"这个批评因此
+> 消解于改名之外的结构调整。其余条目不受影响。
 
 ---
 
@@ -180,7 +185,7 @@ chain，而是 `emitDriveSequence` 消费的字段袋；`DriveChain` 会另造�
 | `lowerBody`（9554） vs `lowerFnBody`（1685） | `lowerFnBody` 是公共 API，输入普通 fn 和 zfn：先展开两类 body 里的 spawn/resume/cancel 伪指令，第二道才只对 zfn 做 frame 生成与 lowering。内部 `lowerBody` 只处理 zfn，名字分不出这层 | 保留 `lowerFnBody`；`lowerBody` → `lowerZFnBody` |
 | `isSpawnExpansionTag`（5845） | 名字说 tag，实际参数是 `inst: Air.Inst.Index`，还读 `dataOf` 判断 `.block` 类型；`_tag` 在本项目是硬后缀契约 | `isSpawnExpansionInst` |
 | `markVerify`（223）/ `VerifyKind`（144） | 记录的是 `self_check`；与 `conventions.md` §8.4 “`verify*` 不再开新名字”冲突；`markVerify` 是活的新 helper | 按 §2 的 `decline*` 族：`declineSelfCheck`；`VerifyKind` → `SelfCheck.Kind`；`SelfCheck.verify` → `.emitted_body`；日志 token `emit-verify-*` 不要动，teeth gate 按它钉 |
-| `Survey.Reason.fits_*`（3696） | 失败原因用了“成功谓词”的名字：`if (!fits(...)) self.mark(.fits_block)` 读起来像“block 适配成功”；`fits` 是 guard，`Reason` 应装失败 | `block_overflow` / `cond_overflow` / `try_overflow` / `try_ptr_overflow` / `inline_overflow`；`nest_depth` 可改 `nest_too_deep` |
+| `Survey.Reason.fits_*`（3696）**（已失效，见档头）** | 失败原因用了“成功谓词”的名字：`if (!fits(...)) self.mark(.fits_block)` 读起来像“block 适配成功”；`fits` 是 guard，`Reason` 应装失败 | ~~`block_overflow` / `cond_overflow` / `try_overflow` / `try_ptr_overflow` / `inline_overflow`；`nest_depth` 可改 `nest_too_deep`~~ → 成员已迁入 `Survey.Audit.air_table_*`／`yield_table`，`Reason` 只剩 `nest_depth` |
 
 ---
 
@@ -301,7 +306,7 @@ skip key、测试文件名、注释和用户文本。
    `failure-handling.md`、`decline step=` 日志和 `check-decline-marks.py` 里已经是稳定词。
 2. **`arity` 采用分层策略**：代码标识符保留 `checkZCallArity`；注释、测试文件名、skip key、
    用户诊断改用 `argument count`；不做全面消除。
-3. **会动日志/诊断 key 的改名同批做**：`Survey.Reason.fits_*`、`suspend_points` 错误串、
+3. **会动日志/诊断 key 的改名同批做**：~~`Survey.Reason.fits_*`~~（已失效，见档头）、`suspend_points` 错误串、
    `z_main` 的 census 字段、两个 `arity` skip key 与代码标识符同批改，gate/工具同步更新。
 
 已经对齐的其余项：`suspend_points` / `yield_sites`、`missed_refs`、
@@ -326,7 +331,7 @@ skip key、测试文件名、注释和用户文本。
   `pc_load_inst`、`appendChildCall` 的 `_arg_ref` 顺序、`appendChildSlot`、`lowered_body`；
 - `mark*` → `decline*` 族（§2 表），以及 `declineSelfCheck` / `SelfCheck.Kind` /
   `SelfCheck.emitted_body` / `VisitContext.check` / `CheckScope` 的完整 verify 收敛；
-- `Survey.Reason.fits_*` → 失败名；
+- ~~`Survey.Reason.fits_*` → 失败名；~~（已失效，见档头：成员已迁入 `Survey.Audit`）
 - `user-arg-arity` / `alloc-call-arity` → `user-arg-count` / `alloc-call-arg-count`；
 - `driveStatusTy` / `driveStatusTyOf` → `publishedDriveStatusTy` / `driveStatusTyOrDecline`；
 - `z_main` 的 census 字段 → `lowered_body`；
@@ -396,7 +401,7 @@ skip key、测试文件名、注释和用户文本。
    动手前先重算 sha 并重跑档头命令。
 2. **本轮结论**：命名问题集中在四组——`suspend_*` 三套词、`user_args` 三种载荷、
    `planBuild` / `buildPlan` 词序反转、`mark*` / `decode*` 族后缀不成体系；另有
-   `isSpawnExpansionTag`、`Survey.Reason.fits_*`、`unreported_ref` / `missed_ref`、
+   `isSpawnExpansionTag`、~~`Survey.Reason.fits_*`~~（已失效，见档头）、`unreported_ref` / `missed_ref`、
    `arity` 边界行话等名不副实或未定义项。
 3. **直接回答**：
    - `mark*` 全族都是 decline/诊断记录；已决定改 `decline*`（`declineAtWalkStep` /
@@ -437,7 +442,7 @@ skip key、测试文件名、注释和用户文本。
 | `lowerBody` / `lowerFnBody` | `lowerFnBody` 是公共 API，保留；内部 `lowerBody` → `lowerZFnBody` |
 | `isSpawnExpansionTag` | 改 `isSpawnExpansionInst`；已同意 |
 | `markVerify` / `VerifyKind` | 完成 verify 收敛；按 `decline*` 族为 `declineSelfCheck` / `SelfCheck.Kind` |
-| `Survey.Reason.fits_*` | 改失败名 `block_overflow` 等；已同意 |
+| ~~`Survey.Reason.fits_*`~~（已失效，见档头） | ~~改失败名 `block_overflow` 等~~；成员已迁入 `Survey.Audit`，无需再改 |
 | `EntryDispatch.pc_inst` | 改 `pc_load_inst`；已同意 |
 | `caseExtraItems` | 改 `caseHeaderWords`；已同意 |
 | `appendChildCall` 参数后缀 | `task_arg_ref` / `result_arg_ref`；已同意 |

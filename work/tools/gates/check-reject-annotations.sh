@@ -62,9 +62,12 @@ if [ -z "$LOG_DIR" ] || [ ! -d "$LOG_DIR" ]; then
 fi
 
 # Diagnostic lines of one kind, message part only (the file:line:col prefix is dropped so the
-# annotation is compared against the text the compiler printed).
+# annotation is compared against the text the compiler printed). The prefix is required, not just
+# stripped: without it any column-0 line that happens to contain the kind word counts as a
+# diagnostic, and an echoed source line carrying a fixture's own `// error:` annotation would
+# satisfy an annotation no diagnostic ever printed.
 kind_lines_of() {
-    grep -E "^[^[:space:]%#].*${2}:" "$1" 2>/dev/null | sed 's/^[^ ]*:[0-9]*:[0-9]*: //' | tr -d '\r'
+    grep -E "^[^ ]+:[0-9]+:[0-9]+: ${2}:" "$1" 2>/dev/null | sed 's/^[^ ]*:[0-9]*:[0-9]*: //' | tr -d '\r'
 }
 # Column-0 `// <kind>:` annotation lines in file order, as "<lineno><TAB><text>".
 kind_annotations_of() {

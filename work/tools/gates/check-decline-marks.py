@@ -105,11 +105,16 @@ def main():
             if "declineMark(" not in body:
                 problems.append(f"{path.name}:{start + 1}: `{name}` logs a decline step but never marks one")
 
-    # The `emit-verify-*` detail lines that sit beside a mark are not steps; if one appears as a
-    # step log again, the family split is being re-litigated.
+    # The verify detail lines that sit beside a mark (verify-operand/verify-store/verify-place) are
+    # not steps: they describe a check, and a step that names a check is the drift this family split
+    # removed. A `decline step=verify-...` line would be caught by the loop above only if it moved
+    # into a helper; naming the shape here keeps the detail lines detail lines wherever they live.
     for i, line in enumerate(lines):
-        if 'log.debug("verify-' in line and 'decline' in line:
-            problems.append(f"{path.name}:{i + 1}: a verify detail line is being logged as a decline step")
+        if 'decline step=verify-' in line:
+            problems.append(
+                f"{path.name}:{i + 1}: a verify detail line is being logged as a decline step; "
+                "the check name belongs in a `verify-*` line, not in a step"
+            )
 
     if problems:
         for p in problems:

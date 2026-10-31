@@ -7005,6 +7005,34 @@ fn failIfComptimeOnlyResult(
     });
 }
 
+/// z-dialect: refuse a `ZTaskContext` type with no runtime representation, and point the note at the
+/// declaration that has to change. The message names the field (`ZTaskContext.Result`), because the
+/// refusal can fire from a zfn's declaration, a `@spawn` or a `@task()` -- none of which is where the
+/// offending type was written -- so the note supplies the answer to "declared where".
+fn failIfComptimeOnlyTaskType(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    ctx_ns: InternPool.NamespaceIndex,
+    comptime field_name: []const u8,
+    ty: Type,
+) CompileError!void {
+    const pt = sema.pt;
+    if (!try ty.comptimeOnlySema(pt)) return;
+    const zcu = pt.zcu;
+    const decl_name = try zcu.intern_pool.getOrPutString(sema.gpa, pt.tid, field_name, .no_embedded_nulls);
+    const decl_src: ?LazySrcLoc = if (try sema.namespaceLookup(block, src, ctx_ns, decl_name)) |nav|
+        zcu.navSrcLoc(nav)
+    else
+        null;
+    return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(src, "ZTaskContext." ++ field_name ++ " must not be comptime-only, found '{f}'", .{ty.fmt(pt)});
+        errdefer msg.destroy(sema.gpa);
+        if (decl_src) |decl| try sema.errNote(decl, msg, "{s} declared here", .{field_name});
+        break :msg msg;
+    });
+}
+
 /// z-dialect: evaluate the return type of a generic zfn instantiation with the call's
 /// comptime args already in `inst_map`. Mirrors the `resolved_ret_ty` poison arm in
 /// `analyzeCall` (kept upstream-pristine on purpose for porting; keep the two in sync
@@ -7248,29 +7276,31 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     }
 
     // A void ctx has no namespace (`void` is the absent context type), so default directly.
-    const result_ty: Type, const resume_ty: Type = if (ctx_ty.toIntern() == .void_type) .{ .void, .void } else blk: {
-        const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
-        const result_ty: Type = if (try sema.namespaceLookupVal(block, src, ctx_ns, str_result)) |r|
+    const ctx_ns: ?InternPool.NamespaceIndex = if (ctx_ty.toIntern() == .void_type)
+        null
+    else
+        ctx_ty.getNamespaceIndex(zcu);
+    const result_ty: Type, const resume_ty: Type = if (ctx_ns) |ctx_ns_index| blk: {
+        const result_ty: Type = if (try sema.namespaceLookupVal(block, src, ctx_ns_index, str_result)) |r|
             try sema.analyzeAsType(block, src, r)
         else
             .void;
-        const resume_ty: Type = if (try sema.namespaceLookupVal(block, src, ctx_ns, str_resume)) |r|
+        const resume_ty: Type = if (try sema.namespaceLookupVal(block, src, ctx_ns_index, str_resume)) |r|
             try sema.analyzeAsType(block, src, r)
         else
             .void;
         break :blk .{ result_ty, resume_ty };
-    };
+    } else .{ .void, .void };
 
     // Both types cross a frame boundary: the head stores the result at completion, and a suspension
     // hands the resume argument back to the body. A comptime-only one has no storage to hold either,
     // so the context declaration is refused here, where it could not name a value at all. Zero-bit
     // runtime types (`void`, `u0`, a single-variant enum) stay accepted: they have a representation,
-    // just an empty one.
-    if (try result_ty.comptimeOnlySema(pt)) {
-        return sema.fail(block, src, "ZTaskContext.Result must not be comptime-only, found '{f}'", .{result_ty.fmt(pt)});
-    }
-    if (try resume_ty.comptimeOnlySema(pt)) {
-        return sema.fail(block, src, "ZTaskContext.ResumeArg must not be comptime-only, found '{f}'", .{resume_ty.fmt(pt)});
+    // just an empty one. A context declared through a void ctx cannot reach this: both default to
+    // `void`, which has a representation.
+    if (ctx_ns) |ctx_ns_index| {
+        try failIfComptimeOnlyTaskType(sema, block, src, ctx_ns_index, "Result", result_ty);
+        try failIfComptimeOnlyTaskType(sema, block, src, ctx_ns_index, "ResumeArg", resume_ty);
     }
 
     // Fast path: identity only, no analysis and no validation. The lookups above are idempotent
@@ -8002,9 +8032,9 @@ fn checkZCallArity(
 ) CompileError!void {
     const zcu = sema.pt.zcu;
     const declared = zcu.typeToFunc(callee_ty).?.param_types.len;
-    // `callee_ty.isZFn` gated every caller, and a zfn type always carries the hidden tail.
-    std.debug.assert(declared >= z_hidden_param_count);
-    const want = declared - z_hidden_param_count;
+    // Every caller gated `callee_ty.isZFn`, so the tail is there; the boundary itself comes from
+    // `Type.zAbiHiddenStart` so this count cannot drift from the ABI the backend lowers against.
+    const want: usize = Type.zAbiHiddenStart(true, @intCast(declared));
     if (user_args == want) return;
     return sema.fail(block, src, "{s}: expected {d} argument{s}, found {d}", .{
         subject, want, if (want == 1) "" else "s", user_args,

@@ -2013,7 +2013,10 @@ fn reportDeclineAtSource(
             break :blk msg;
         },
         // An ordinary function hands over a pseudo-instruction nothing expanded: the pass's own
-        // bookkeeping is the only thing missing, so the tag names what survived.
+        // bookkeeping is the only thing missing, so the tag names what survived. Same family as the
+        // checks above, but it cannot share their opening line: the side exit runs for plain
+        // functions too, where "while lowering this zfn" would be false, so the wording names the
+        // leftover instead of the stage.
         .none => blk: {
             const tag_name: []const u8 = if (residual_tag) |tag| @tagName(tag) else "a z instruction";
             const msg = try sema.errMsg(
