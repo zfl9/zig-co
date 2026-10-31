@@ -7,9 +7,9 @@ pub const ZTaskContext = struct {
 // zcall below, and the drain copy of the `z_task` pseudo-instruction is a member of a body no
 // container references. The in-place rewrite that replaces every `z_task` with the hidden task
 // parameter now enumerates the survey's bodies -- a drain is one of them -- so the drain copy is
-// rewritten too and the emitter lays the read down; before that, the leftover
-// pseudo-instruction rolled the whole function back (`z lowering pass could not lower zcall: body-walk-tag`,
-// debug `decline step=body-walk-tag tag=z_task`).
+// rewritten too and the emitter lays the read down. A drain the enumeration misses keeps its
+// `z_task` pseudo-instruction, which the pass reports at the declaration; `--debug-log z_lowering`
+// names the step (`decline step=body-walk-tag tag=z_task`).
 var g_saw_canceling: u32 = 0;
 zfn leaf(v: u32) u32 {
     _ = @yield();

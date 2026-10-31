@@ -1,4 +1,4 @@
-// error: zcall cannot be used in comptime blocks
+// error: zcall is not allowed in a comptime block
 const std = @import("std");
 zfn leaf() void {
     @yield();

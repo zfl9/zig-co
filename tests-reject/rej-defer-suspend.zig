@@ -1,7 +1,7 @@
-// error: @yield inside defer or errdefer
+// error: @yield is not allowed in a defer or errdefer
 // Boundary survey bnd-defer-suspend: @yield inside a defer body (a narrow-reject candidate).
-// Conclusion (2026-09-05): rejected by the AstGen gate (@yield inside defer or errdefer, precise
-// location 12:13).
+// Conclusion (2026-09-05): rejected by the AstGen gate (@yield is not allowed in a defer or
+// errdefer, precise location 12:13).
 // Root-cause note: the Sema depth counter cannot handle this shape (a defer body is always analyzed
 // first at depth 0, and re-analysis happens only at the exit point;
 // with no static error exit an errdefer is never re-analyzed) -- a complete gate is only possible

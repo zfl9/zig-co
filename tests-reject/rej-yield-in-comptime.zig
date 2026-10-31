@@ -1,4 +1,4 @@
-// error: @yield cannot be used in comptime blocks
+// error: @yield is not allowed in a comptime block
 const std = @import("std");
 zfn leaf() void {
     comptime {

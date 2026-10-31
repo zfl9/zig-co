@@ -1,4 +1,4 @@
-// error: expected 1 argument(s), found 2
+// error: zcall: expected 1 argument, found 2
 const std = @import("std");
 zfn leaf(a: u32) void {
     _ = a;

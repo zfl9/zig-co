@@ -1,4 +1,4 @@
-// error: @task outside zfn
+// error: @task is not allowed outside a zfn
 const std = @import("std");
 fn plain() void {
     _ = @task();

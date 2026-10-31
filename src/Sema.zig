@@ -7589,7 +7589,7 @@ fn checkZTaskHeadStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air.Ins
 /// the diagnostic names which primitive.
 fn failIfComptime(sema: *Sema, block: *Block, src: LazySrcLoc, name: []const u8) CompileError!void {
     if (block.isComptime()) {
-        return sema.fail(block, src, "{s} cannot be used in comptime blocks", .{name});
+        return sema.fail(block, src, "{s} is not allowed in a comptime block", .{name});
     }
 }
 
@@ -7808,7 +7808,17 @@ fn recordZCallEdge(sema: *Sema, block: *Block, callee_src: LazySrcLoc, callee: I
         entry.value_ptr.append(gpa, callee) catch return;
         cyclic = hasZCallPath(zcu, gpa, callee, caller);
     }
-    if (cyclic) return sema.fail(block, callee_src, "recursive zfn is not supported", .{});
+    if (cyclic) return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(callee_src, "recursive zfn is not supported", .{});
+        errdefer msg.destroy(gpa);
+        try sema.errNote(
+            callee_src,
+            msg,
+            "a zcall child frame is inlined into its caller's frame, so a cycle would need an infinite frame type",
+            .{},
+        );
+        break :msg msg;
+    });
 }
 
 /// z-dialect: reachability in the recorded zcall graph (depth-first; the graphs are tiny).
@@ -7958,7 +7968,7 @@ fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
     const ensure_result_used = extra.data.flags.ensure_result_used;
 
     if (block.isComptime()) {
-        return sema.fail(block, call_src, "zcall cannot be used in comptime blocks", .{});
+        return sema.fail(block, call_src, "zcall is not allowed in a comptime block", .{});
     }
 
     const object_ptr = try sema.resolveInst(extra.data.obj_ptr);
@@ -7981,7 +7991,7 @@ fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
     const total_args = args_len + @intFromBool(callee == .method);
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, total_args + z_hidden_param_count, callee == .method);
     if (!func_ty.isZFn(zcu)) {
-        return sema.fail(block, callee_src, "zcall callee must be a zfn", .{});
+        return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
     }
 
     // Inner zcall: same framing as zirZCall (ensure_result_used=false, the inner result is
@@ -8029,7 +8039,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const ensure_result_used = extra.data.flags.ensure_result_used;
 
     if (block.isComptime()) {
-        return sema.fail(block, call_src, "zcall cannot be used in comptime blocks", .{});
+        return sema.fail(block, call_src, "zcall is not allowed in a comptime block", .{});
     }
 
     const func = try sema.resolveInst(extra.data.callee);
@@ -8041,15 +8051,19 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         // A fn type narrower than the hidden prefix cannot be a zfn; reject with the
         // callee message instead of underflowing the subtraction below.
         if (declared_param_count < z_hidden_param_count) {
-            return sema.fail(block, callee_src, "zcall callee must be a zfn", .{});
+            return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
         }
         if (args_len != declared_param_count - z_hidden_param_count) {
-            return sema.fail(block, callee_src, "expected {d} argument(s), found {d}", .{ declared_param_count - z_hidden_param_count, args_len });
+            return sema.fail(block, callee_src, "zcall: expected {d} argument{s}, found {d}", .{
+                declared_param_count - z_hidden_param_count,
+                if (declared_param_count - z_hidden_param_count == 1) "" else "s",
+                args_len,
+            });
         }
     }
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, args_len + z_hidden_param_count, false);
     if (!func_ty.isZFn(zcu)) {
-        return sema.fail(block, callee_src, "zcall callee must be a zfn", .{});
+        return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
     }
     // Inner zcall: ordinary call semantics (operation=.z_call exempts the zfn
     // rejection), returning DriveStatus. ensure_result_used=false: the inner result is cut
@@ -8099,7 +8113,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const args_ref = try sema.resolveInst(extra.args);
     const args_ty = sema.typeOf(args_ref);
     if (!args_ty.isTuple(zcu)) {
-        return sema.fail(block, args_src, "@spawn args must be a tuple", .{});
+        return sema.fail(block, args_src, "@spawn args must be a tuple, found '{f}'", .{args_ty.fmt(pt)});
     }
     const args_len = args_ty.structFieldCount(zcu);
     // z-dialect: spread tail-appends 3 hidden undef params (task/frame/result), the pass
@@ -8114,15 +8128,19 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         // A fn type narrower than the hidden prefix cannot be a zfn; reject with the
         // target message instead of underflowing the subtraction below.
         if (declared_param_count < z_hidden_param_count) {
-            return sema.fail(block, func_src, "@spawn target must be a zfn", .{});
+            return sema.fail(block, func_src, "@spawn target must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
         }
         if (args_len != declared_param_count - z_hidden_param_count) {
-            return sema.fail(block, args_src, "expected {d} argument(s), found {d}", .{ declared_param_count - z_hidden_param_count, args_len });
+            return sema.fail(block, args_src, "@spawn args: expected {d} argument{s}, found {d}", .{
+                declared_param_count - z_hidden_param_count,
+                if (declared_param_count - z_hidden_param_count == 1) "" else "s",
+                args_len,
+            });
         }
     }
     const func_ty = try sema.checkCallArgumentCount(block, func_ref, func_src, callee_ty, args_len + z_hidden_param_count, false);
     if (!func_ty.isZFn(zcu)) {
-        return sema.fail(block, func_src, "@spawn target must be a zfn", .{});
+        return sema.fail(block, func_src, "@spawn target must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
     }
     {
         const hidden_tys = zcu.typeToFunc(func_ty).?.param_types.get(&zcu.intern_pool);

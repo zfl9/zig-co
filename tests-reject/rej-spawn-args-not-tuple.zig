@@ -1,4 +1,4 @@
-// error: @spawn args must be a tuple
+// error: @spawn args must be a tuple, found 'u32'
 // The third @spawn operand is the zfn argument tuple; a bare value is rejected up front, before
 // the hidden-tail spread and the backfill that builds the frame.
 const std = @import("std");

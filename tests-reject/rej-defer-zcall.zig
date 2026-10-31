@@ -1,4 +1,4 @@
-// error: zcall inside defer or errdefer
+// error: zcall is not allowed in a defer or errdefer
 // Companion to rej-defer-suspend.zig: there are exactly two suspending primitives (@yield and
 // zcall), so both must be rejected inside a defer body. The gate is the AstGen depth counter
 // (zNoteCall runs before the callee/arity checks, so this is the first error); Sema alone cannot

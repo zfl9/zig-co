@@ -1,4 +1,4 @@
-// error: @cancel cannot be used in comptime blocks
+// error: @cancel is not allowed in a comptime block
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = void;

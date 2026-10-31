@@ -39,7 +39,7 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return false`（append 前，无改动），或 `declineMark(reason)` 加声明处的具名报告。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | 快照＋回滚套件（`assertLowered`/`assertChildren`/`assertEmitOrder`：还原本体重、记 `zassert … rollback`、在声明处拒绝 `emit_step`），必须有值时用 `gateFail`。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | 快照＋回滚套件（`assertLowered`/`assertChildren`/`assertEmitOrder`：还原本体重、记 `zassert … rollback`、在声明处拒绝 `self_check`），必须有值时用 `gateFail`。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `ice()`：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
 `gateFail` 经 `ice` panic（"gate-guaranteed invariant violated: …"），所以响的那一族是 `ice` 和
@@ -49,11 +49,17 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 现成的例子：一个体同时含源级 `zcall` 和 `@yield`（前端只放行其中之一）→ `ice`；`z_spawn`
 少了配对的 `zcall` → `ice`；Task 头偏离发射器编码的版式常量（字段移位、类型变了、state 变体
 重排）→ `ice`，因为这个头类型来自编译器自己的 `lib/std/ztask.zig`；zfn 降完却没有快照 →
-`ice`；零宽度的 switch 操作数 → 单值类型折叠成一条分支，无值类型才具名拒绝
-（`body-walk-switch-zero-width`）；事后验证失败 → `zassert … rollback` 加 `emit_step`。
+`ice`；零宽度的 switch 操作数 → 单值类型折叠成一条分支，无值类型才拒绝（报文只说这是本 pass
+尚不支持的控制流形状，步骤名 `body-walk-switch-zero-width` 只进 debug log）；事后验证失败 →
+`zassert … rollback` 加 `self_check`（报文说 `internal compiler error`，自检 token 进 note）。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫早期是路由条件，路由并成两相之后它是
 `ice`。二，`ice` 的报文要点名两个互相矛盾的事实，绝不只写 "unreachable"（下文直接禁用）。
+
+**同一档位在报文里也要分族**：`DeclineReason` 的 payload 按谁能修分成两族，措辞不共用——
+形状族（`survey_reason`／`operand_walk`／`spawn_skip`／`drive_step`／`body_walk`）点名用户写的构造；
+自检族（`self_check`）说编译器自己的产出没过检查，步骤名只进 debug log，自检 token 进 note
+（`check-zverifier-teeth.sh` 仍按 token 点名）。拒绝的档位不变，变的只是措辞归谁。
 
 ## 借用纪律：AIR 表 append 会搬家
 

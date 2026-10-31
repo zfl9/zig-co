@@ -98,7 +98,9 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 单值运行期形参的帧槽 | 帧参数槽 = **声明运行期参数中不止一个可能值**的那些，与 `Zcu/PerThread.analyzeFnBodyInner` 发 `.arg` 的判据同源（`paramNeedsSlot`）；站点用槽游标而非声明实参位置写/读帧，调用实参数组仍保持完整（codegen 靠 `param_types.len - 3` 定位隐藏三元组）；`singleValueRef` 给无槽参数提供 OPV 常量。callee 侧 `assertParamSlotSequence` 钉“`.arg` 序列 == 声明参数过滤后的序列”，站点侧 `assertFrameParamsSeeded` 钉“槽号在帧内且写入指针的类型就是帧声明的类型” | `tests/zfn-param-*`（13 例：首/中/末位置、`void`/`struct {}`/`[0]u8`/单变体 enum、union、指针、泛型、`anytype`、comptime 控制，spawn 与 zcall 双路） |
 | 零位值的存储与结果位置 | 存储看 `hasRuntimeBits`：零位值不建容器/调用结果/spill 槽（读者取 OPV 常量），不发射 store（`isValueCarrier` 按它判，`emitRetArm`/`emitSpills` 按操作数类型判，`appendStore` 对零位 pointee 直接 ICE 钉住漏判）；零位 local 仍留槽，因为地址本身可观察。结果位置三态：有位用 `*UserRet`；零位且单值传 typed null，callee 不建 `ResultPointer`、`ret_ptr` 改指零位 `alloc`；无值类型拒绝。零位 store 只可能由本 pass 造出（Sema 对单值 pointee 的 store 直接丢弃），所以上面的 ICE 就是漏判的哨兵 | `tests/zst-*.zig`（42 例：`u0`／单变体 enum|union／`[N]u0`／packed／零位数组的 Result、容器、local、slice、ctx 字段，literal 与 runtime 两档，spawn 与 zcall 双路） |
 | 零位 yield/zcall 值的使用点 | 值语义看 `typeHasOnePossibleValue`：零位挂起值的每个读者（普通调用实参、容器交付、可选包装、volatile store、br）改写为该类型的 OPV 常量（`placeZeroWidthReads` → `placeReads(..., null)`），不再按 `uses` 猜交付形状；无值类型（`noreturn`／空 enum）落回拒绝 | `tests/zst-yield-empty-use.zig`、`zst-zcall-empty-two-uses.zig`、`zst-consumer-{single-call,br-two}.zig`、`zst-yield-enum-call.zig` |
-| 零位 loop switch 的 case 选择 | 零位操作数没有可比的值，单值类型也不需要比较：case item 与 range 端点都必须 coerce 成操作数类型，因此全都等于操作数，**第一个带 item 或 range 的 case 就是命中的那个**。`Emitter.emitSwitch` 把它折叠成一条 `z_br`（链一条不发），`switch_dispatch` 无槽只回跳；同源的普通 `switch` 由 Sema 按类型解析掉，运行期只剩 loop switch。无值类型（`noreturn`／空 enum）带 item 的形状到不了这里（Sema 拒绝无法 coerce 的 item），按名拒绝（`body-walk-switch-zero-width`） | `tests/zst-loop-switch-*.zig`（3 例：item、case 内挂起后重派、range） |
+| 零位 loop switch 的 case 选择 | 零位操作数没有可比的值，单值类型也不需要比较：case item 与 range 端点都必须 coerce 成操作数类型，因此全都等于操作数，**第一个带 item 或 range 的 case 就是命中的那个**。`Emitter.emitSwitch` 把它折叠成一条 `z_br`（链一条不发），`switch_dispatch` 无槽只回跳；同源的普通 `switch` 由 Sema 按类型解析掉，运行期只剩 loop switch。无值类型（`noreturn`／空 enum）带 item 的形状到不了这里（Sema 拒绝无法 coerce 的 item），拒绝时 debug 步骤是 `body-walk-switch-zero-width`，报文只说这是本 pass 尚不支持的控制流形状 | `tests/zst-loop-switch-*.zig`（3 例：item、case 内挂起后重派、range） |
+| 诊断措辞按“谁能修”分族 | `DeclineReason` 的 payload 决定报文措辞：形状族（`survey_reason`／`operand_walk`／`spawn_skip`／`drive_step`／`body_walk`）点名用户写的构造——`body_walk` 的 step 只进 debug log，报文用 tag（`unsupported instruction <tag>`）或一句泛化措辞；自检族（`self_check`：`verify`／`lowered`／`plan`／`unnamed`）说 `internal compiler error`，自检 token 与 plan 短语进 note，`check-zverifier-teeth.sh` 仍按 token 点名。让一个字符串通道同时背两个受众（步骤名进用户报文）正是把编译器 bug 说成“形状不支持”的入口；`declineStepTag` 的 tag 随 decline 走，不再只留日志 | `check-zverifier-teeth.sh`（4 注入）、`tests-reject/rej-spawn-skip-ctx-none.zig`、`tests/drain-*.zig` |
+| 位置守卫与 `@spawn` 报文的措辞 | 同一类“这里不允许”有三种说法（`outside zfn`／`inside defer or errdefer`／`cannot be used in comptime blocks`）；`@spawn args must be a tuple`、`expected 1 argument(s), found 2` 不给“找到什么”、也不带主语；`recursive zfn is not supported` 不解释原因。统一成 “is not allowed in/outside …”；`@spawn` 的 args/target 补 found 类型；参数数目报文带主语并正确单复数（`@spawn args: expected 1 argument, found 2`、`zcall: …`）；递归拒绝补 note（子帧按值内联进父帧，环需要无限帧类型）。`zFnScopeTopOrFail` 改为逐字传整句，守卫清点门因此看得见这三个守卫（原先拼接出来的消息它读不到） | `tests-reject/`（注解同步）、`rej-spawn-args-count.zig`（新钉子）、`check-guard-coverage.sh`、`check-reject-annotations.sh` |
 
 ### 2.1 现行否决与重开判据
 
@@ -117,19 +119,6 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 ---
 
 ## 3. 待办事项
-
-### `emit_step` 把验证器名与 body-walk 名一起送进用户报文（open，诊断质量）
-
-**状态**：open（2026-10-28 记录；`caf4ce55` 的已知保留，本轮未改）。
-
-| 项 | 内容 |
-|---|---|
-| 症状 | `DeclineReason.emit_step` 的 payload 原样进入用户报文，于是 `body-walk-*` 这类内部步骤名也会出现在源码诊断里，例如 `z lowering pass could not lower zcall: body-walk-tag`；验证器失败则显示 `emit-verify-dominance` 一类名字，读起来像“用户的形状不支持”，实际是编译器自检失败。 |
-| 机制 | `emit_step` 一个字段同时承担两个受众：`Emitter.declineStep` / `declineStepTag` 写入 body-walk 步骤，`checkEmittedBody` / `checkSlotAlign` 写入验证器步骤；`reportDeclineAtSource` 对两者都直接打印 step。`work/tools/gates/check-zverifier-teeth.sh` 又要求注入失败的报文点名具体自检，四个注入里三个经 `emit_step`（`duplicate` / `dominance` / `align`），`drop-label` 走 `gateFail`。 |
-| 影响 | 用户看到内部步骤而不是可行动的原因；验证器自检失败被措辞成源码形状问题。gate 的精确性因此绑住了所有 body-walk 步骤，而不只是验证器步骤。 |
-| 修法 | 拆成两个 variant：`emit_verify_step`（验证器专用，保留在用户报文里，措辞明确为编译器自检失败）与 `emit_walk_step`（body-walk 专用，只进 debug log；用户报文用通用措辞，若要说得更具体则随 variant 携带 tag，而不是只带 step 名）。`assert-lowered` / `emit` 兜底也归 debug-only 或通用措辞。`check-zverifier-teeth.sh` 不需要改，因为 `emit-verify-*` 仍然可见。 |
-| 验收 | 用户报文不再出现 `body-walk-*`；`emit-verify-*` 仍被四个注入点名；`run-reject.sh`、`check-zverifier-teeth.sh` 全绿；如新增 body-walk 拒绝夹具，其注解钉住人话而非内部步骤。 |
-| 非目标 | 不把 gate 改成读 debug log（那会让用户报文退化成 `emit` 而 CI 仍绿）；不删除验证器名；不在本条内改 `DeclineReason` 之外的诊断结构。 |
 
 ### zfn 内的优化面缺口（open，优化质量）
 
@@ -214,18 +203,20 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `f79bb6e748437398212aceb9f35b369dd86a4037d4b291d402c1f3bb73228de7`
+指纹 `7ccdd60f4566bf0531892460f692bd004ceaeb2c3e2f55d8842e8b6bbd94ff4e`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次全量验证（2026-10-31，零位 loop switch 折叠之后，即本指纹）：全量正例 **626/626**
-（runfail 0、crash 0、timeout 0；含 `zst-loop-switch-*` 三例新钉子）、编译器源码全量单元 **71/71**、
-拒降 **70/70**（`./work/run-reject.sh`）、形状矩阵 **156/156**（`./work/run-shape.sh`，`SHAPE OK`）、
-结构门 **31/31 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0）。零位族探针已全部转正，
-`./work/run-probe.sh zst-` 不再有用例。
-IR 侧抽查（`-femit-llvm-ir`）：`i0` 出现 0 次；零位结果的子 `call` 第三参是 typed null
-（`ptr align 1 null`），callee 的 result 参数在函数体里没有任何 store/load；零位 loop switch 的头部
-只有一条 `br`（没有比较），case 内挂起后的重派直接回到同一个头。
-门禁的热跑约 21 秒；碰上门的缓存清空时 `cache-isolation` 与 `build-config` 各约 39 秒，这是缓存温度，
+最近一次全量验证（2026-10-31，诊断按 owner 分族与 reject 报文统一之后，即本指纹）：全量正例
+**627/627**（runfail 0、crash 0、timeout 0）、编译器源码全量单元 **71/71**、拒降 **71/71**
+（`./work/run-reject.sh`；新增 `rej-spawn-args-count`）、形状矩阵 **156/156**（`SHAPE OK`）、
+结构门 **31/31 pass / 0 red / 0 skip**（`./work/gates.sh` exit 0）。
+报文侧抽查：三个 `ZIG_CO_ZVERIFY_MUTATE` 注入现在报
+`internal compiler error while lowering this zfn` + note 点名 `emit-verify-*`（门仍绿）；
+`tests-reject/` 的注解与守卫文案同步（`zcall: expected 1 argument, found 2`、
+`@spawn args: expected 1 argument, found 2`、`@spawn args must be a tuple, found 'u32'`）。
+门禁的热跑约 21 秒；碰上门的缓存清空时 `cache-isolation` 与 `build-config` 各约 37 秒，这是缓存温度，
 不是门的问题（见本节末段）。
+上一条读数（`f79bb6e7…`，零位 loop switch 折叠之后）：正例 626/626、单元 71/71、拒降 70/70、
+形状 156/156、结构门 31/31；零位族探针已全部转正。
 上一条读数（`4f27cc4a…`，零位值的存储与使用点收敛之后）：正例 623/623、单元 71/71、拒降 70/70、
 形状 156/156、结构门 31/31；`zst-` 探针只剩 1 REJECT（零位 loop switch）。
 上一条读数（同日前一指纹 `2dd830ce…`）：正例 576/576、单元 71/71、拒降 70/70、形状 156/156、
@@ -275,13 +266,13 @@ IR 侧抽查（`-femit-llvm-ir`）：`i0` 出现 0 次；零位结果的子 `cal
 **当前结论**：2026-10-30 的工作区收口（顶层布局、`work/tools` 分组、`work/log`/`work/tmp`/`work/cache` 三棵树的契约、
 脚本把目录与 cache 环境集中到 `lib/dir.sh` 一处）已落地，状态与判据在 §6.11。
 2026-10-31 依次关闭了“零位值的存储与结果位置”“零位 yield/zcall 值的使用点”“零位 loop switch 的
-case 选择”（§2），当前：门禁 31/31（热跑 21 秒，含负例扫描 `teeth`）、四套矩阵全绿（正例 626/626、
-拒降 70/70、形状 156/156、单元 71/71），零位族探针已全部转正。
+case 选择”“诊断报文把两个受众焊在一起”“位置守卫与 `@spawn` 报文的措辞”（§2），当前：门禁 31/31
+（热跑 21 秒，含负例扫描 `teeth`）、四套矩阵全绿（正例 627/627、拒降 71/71、形状 156/156、单元 71/71）。
 矩阵与结构门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），两种 0 分别报数。
 
-**下一步**：诊断质量项（`emit_step` 报文拆分：`body-walk-*` 只进 debug log，用户报文用
-`emit-verify-*` 点名自检）；之后三个优化/边界项：zfn 内 `@branchHint` 等优化面缺口、跨 `-M` module
-的 `zcall` 不内联（待裁定）、aligned tuple 边界收敛（fail-loud 优先）。
+**下一步**：优化面四项（`@branchHint` 丢失、`switch` 降成比较链、条件挂起的 loop 多入口、
+hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内联（待裁定）、aligned tuple
+边界收敛（fail-loud 优先）。
 
 ### 6.1 已完成：AIR tag `z_cond_br`
 
@@ -335,7 +326,6 @@ case 选择”（§2），当前：门禁 31/31（热跑 21 秒，含负例扫�
 ### 6.4 注意
 
 - 日志键是硬接口：旧日志目录仍可读，但旧键名不再被新工具解析；重新生成 census 时必须重跑测试。
-- `emit_step` 的验证器名/body-walk 名共用问题见 §3，尚未实施拆分。
 - `rename-identifiers.py --scope-lines` 使用 1-based 行号，行号只在当次文件状态下有效；后续文件增长时不要复用旧范围。
 - `check-walk-lockstep.py` 的 `ZSpawn` 行钉的是五个 Ref 字段与 `init_args_len` 的**位置和数量**，
   字段改名（`call_pseudo`/`allocation`）不影响它；改动顺序或数量才会红。
@@ -346,8 +336,8 @@ case 选择”（§2），当前：门禁 31/31（热跑 21 秒，含负例扫�
    起点是“zfn 零位值存储路径触发 LLVM zero-bit lower”与“零位 yield / zcall 值在普通消费者处未物化”。
 2. 先跑 `./work/run-probe.sh zst-`（30 PASS / 6 REJECT / 8 CRASH，字面量 PASS 是 OPV 折叠假阳性，
    不能当验收）。
-3. 不要为了通过测试弱化 `check-zverifier-teeth.sh`；`emit_step` 的修法是拆
-   `emit_verify_step` / `emit_walk_step`，不是删验证器名。
+3. 不要为了通过测试弱化 `check-zverifier-teeth.sh`：自检失败仍要点名具体检查（`self_check` 的 note），
+   不是删验证器名。
 
 ### 6.6 z 命名对齐（2026-10-29，已落地）
 

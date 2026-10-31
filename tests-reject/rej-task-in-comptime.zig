@@ -1,4 +1,4 @@
-// error: @task cannot be used in comptime blocks
+// error: @task is not allowed in a comptime block
 const std = @import("std");
 zfn leaf() void {
     _ = @yield();

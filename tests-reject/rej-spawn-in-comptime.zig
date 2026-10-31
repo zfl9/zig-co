@@ -1,4 +1,4 @@
-// error: @spawn cannot be used in comptime blocks
+// error: @spawn is not allowed in a comptime block
 const std = @import("std");
 zfn leaf() void {
     _ = @yield();

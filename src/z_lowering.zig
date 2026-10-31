@@ -88,42 +88,96 @@ const SpawnSkip = struct {
 /// Why the pass gave up on a body: the first cause sticks, and two audiences read it for different
 /// facts.
 ///
-/// The diagnostic, built by `reportDeclineAtSource`, names **the construct the user wrote** --
-/// `this @spawn`, `this function`, `unsupported instruction <tag>` -- because that is the thing they
-/// can act on. The debug log wants **the step inside the pass** that gave up (`drive-skip`,
-/// `emit-verify-dominance`). Payloads named `*_step` are normally debug-only; `emit_step` is the
-/// exception because the self-verification gate pins each planted mutation to a step name, so that
-/// one name stays in the message. `spawn_skip` carries the structured cause whose numbers the user
-/// can act on.
+/// The diagnostic, built by `reportDeclineAtSource`, splits the causes by **who can fix them**. A
+/// shape decline names the construct the user wrote -- `this @spawn`, `this function`, an
+/// instruction tag -- because that is what they can act on. An internal decline says a check of the
+/// pass's own artifact failed, because nothing in the program can be changed to avoid it; pointing
+/// at a shape there would send the reader looking for a missing feature instead of a compiler bug.
+/// The debug log wants the step inside the pass either way (`body-walk-tag`, `emit-verify-dominance`,
+/// `drive-skip`), so payloads named `step` are the ones that stay there. `verify` keeps its name
+/// reachable in the diagnostic as a note because the self-verification gate pins each planted
+/// mutation to one, so the gate names the check without the wording blaming the program.
 ///
 /// Classes, not sites: a funnel that declines names its class, so a site that never trips one
 /// leaves the reason at `.none`.
-/// Survey keeps its own detail and the plan audit keeps its string (both static lifetimes); the
-/// operand walk keeps the tag it could not rewrite, because that tag is the input fact the wording
-/// names; the body walk keeps the name of the step it stopped at, and everything else the emitter
-/// cannot carry defaults to the stage name at the lowerBody funnel.
 const DeclineReason = union(enum) {
     none,
+    // Shapes the program can change: the wording names the construct.
     survey_reason: Survey.Reason,
-    plan_reason: []const u8,
     /// An instruction the operand walk abstains on: the rewrite walks record the tag they were
     /// handed, and `walkAbstainNote` turns it into wording. Marked before the emitter gives up, so
-    /// it outranks the stage default (`emit_step`) and the message names a construct.
-    walk_tag: Air.Inst.Tag,
-    /// The body walk stopped at a named step. The name is the most specific fact about the refusal
-    /// and the self-verification gate pins it, so the diagnostic prints it; the variant name itself
-    /// does not leak.
-    emit_step: []const u8,
+    /// it outranks the stage default and the message names a construct.
+    operand_walk: Air.Inst.Tag,
     /// A `@spawn` the expansion skipped. `step` reaches the debug log; `cause` carries the
     /// user-facing fact and is never rendered as a raw tag.
     spawn_skip: SpawnSkip,
-    /// A `zcall` chain the decode could not shape. The step is debug-only, like `emit_step`.
+    /// A `zcall` chain the decode could not shape. The step is debug-only.
     drive_step: []const u8,
+    /// The body walk stopped at a step it cannot lay down. The step is the debug key; `tag` names
+    /// the instruction in the message when the step has one, so the wording points at a construct
+    /// rather than at a step name.
+    body_walk: WalkStep,
+    // Checks of the pass's own artifact: the wording says the compiler failed, not the program.
+    self_check: SelfCheck,
+
+    /// The instruction a body-walk step stopped at, when it had one to name.
+    const WalkStep = struct {
+        step: []const u8,
+        tag: ?Air.Inst.Tag = null,
+    };
+
+    /// One check of the pass's own output. Each names what failed, so the note can say which fact
+    /// the pass contradicted itself on instead of repeating the stage name.
+    const SelfCheck = union(enum) {
+        /// One of the emitted-body checks. `token` is the name the teeth gate pins, and the one the
+        /// debug log records.
+        verify: VerifyKind,
+        /// The lowered body is not self-contained (`checkLowered`).
+        lowered,
+        /// The plan audit could not account for the body, with the audit's own verdict.
+        plan: []const u8,
+        /// The body walk returned false without marking a step: a decline site that forgot to.
+        unnamed,
+    };
+
+    /// The emitted-body checks, one member per refusal in `checkEmittedBody`/`checkSlotAlign`.
+    const VerifyKind = enum {
+        duplicate,
+        missed_ref,
+        dominance,
+        slot_align,
+
+        /// The stable name the teeth gate pins and the debug log records. Spelled out because
+        /// `@tagName` gives underscores where the log contract uses hyphens.
+        fn token(self: VerifyKind) []const u8 {
+            return switch (self) {
+                .duplicate => "emit-verify-duplicate",
+                .missed_ref => "emit-verify-missed-ref",
+                .dominance => "emit-verify-dominance",
+                .slot_align => "emit-verify-slot-align",
+            };
+        }
+    };
 };
 
-/// First cause sticks (mark() precedent); later declines only add debug breadcrumbs.
+/// First cause sticks (mark() precedent); the debug breadcrumb is written by the site itself, since
+/// a later site knows facts the first one did not.
 fn declineMark(first_reason: *DeclineReason, reason: DeclineReason) void {
     if (first_reason.* == .none) first_reason.* = reason;
+}
+
+/// Record an emitted-body check that refused the body: the log line and the decline come from one
+/// place, so the token the teeth gate pins cannot drift between them. `fmt`/`args` are the fields
+/// the check wants on the record (its tag, position or block), which is why the caller supplies
+/// them instead of a shared suffix.
+fn markVerify(
+    decline: *DeclineReason,
+    kind: DeclineReason.VerifyKind,
+    comptime fmt: []const u8,
+    args: anytype,
+) void {
+    log.debug("decline step={s}" ++ fmt, .{kind.token()} ++ args);
+    declineMark(decline, .{ .self_check = .{ .verify = kind } });
 }
 
 /// Record that the operand walk could not answer for an instruction. Every decline site that gives
@@ -133,7 +187,7 @@ fn declineMark(first_reason: *DeclineReason, reason: DeclineReason) void {
 /// that keeps looking, a tier decision that falls back to a frame slot, and the self-checks that
 /// report their own verdict.
 fn markWalkUnsupported(decline: *DeclineReason, sema: *const Sema, user: Air.Inst.Index) void {
-    declineMark(decline, .{ .walk_tag = tagOf(sema, user) });
+    declineMark(decline, .{ .operand_walk = tagOf(sema, user) });
 }
 
 /// z-dialect hidden parameter count (task/frame/result), read from the producer's definition in
@@ -1700,7 +1754,7 @@ pub fn lowerFnBody(
             // The funnel marks the stage default itself; a decline that got past it needs the mark
             // here, and the body goes back to its pristine form either way.
             if (ok) {
-                declineMark(&decline, .{ .emit_step = "assert-lowered" });
+                declineMark(&decline, .{ .self_check = .lowered });
                 log.debug("zassert zfn rollback func={}", .{@intFromEnum(func_index)});
             }
             if (snapshot) |*held| held.restore(sema) else ice("zfn lowering without a snapshot", .{});
@@ -1740,11 +1794,16 @@ pub fn lowerFnBody(
             const decline_tag: []const u8 = @tagName(decline);
             const decline_detail: []const u8 = switch (decline) {
                 .survey_reason => |survey_reason| @tagName(survey_reason),
-                .plan_reason => |plan_reason| plan_reason,
-                .walk_tag => |walk_tag| @tagName(walk_tag),
-                .emit_step => |step| step,
+                .operand_walk => |walk_tag| @tagName(walk_tag),
                 .spawn_skip => |skip| skip.step,
                 .drive_step => |step| step,
+                .body_walk => |walk| walk.step,
+                .self_check => |check| switch (check) {
+                    .verify => |kind| kind.token(),
+                    .lowered => "assert-lowered",
+                    .plan => |reason| reason,
+                    .unnamed => "emit",
+                },
                 .none => "-",
             };
             // A condition line, not a failure signal: this branch is taken because a *user* error is
@@ -1774,14 +1833,14 @@ pub fn lowerFnBody(
 
 /// Word a decline as a diagnostic at the function's source: the location, the severity and the
 /// message are decided here, so every decline the pass reports reads the same way -- the subject,
-/// a colon, and what stopped. The variant chooses the subject and the wording. `drive_step` is
-/// debug-only; `emit_step` is the exception because the self-verification gate pins its name.
+/// a colon, and what stopped. The variant chooses the wording, and the two families never share
+/// one: a shape decline names the construct the user wrote, while a self-check says the compiler
+/// failed and keeps its check name in a note, where the teeth gate still finds it.
 ///
-/// `residual_tag` is the residual pseudo-instruction the body still carries, or `null` when the decline
-/// rolled the body back to one that names nothing; then the declaration is the subject, because
-/// naming an instruction the walk never touched would point away from the shape that could not be
-/// lowered. A refusal that has wording of its own spells it out -- a nesting cap reads its limit, a
-/// plan audit its reason, a spawn skip its structured cause.
+/// `residual_tag` names the pseudo-instruction a body that was not lowered still carries. Only the
+/// side exit uses it (`.none`), where that leftover is the whole story; a decline with a cause says
+/// that cause instead. A refusal with wording of its own spells it out -- a nesting cap reads its
+/// limit, a spawn skip its structured cause.
 fn surveyReasonNote(reason: Survey.Reason) []const u8 {
     return switch (reason) {
         .none => "the body survey did not complete",
@@ -1801,29 +1860,23 @@ fn reportDeclineAtSource(
     decline: DeclineReason,
     residual_tag: ?Air.Inst.Tag,
 ) Zcu.SemaError {
-    const subject: []const u8 = if (residual_tag) |tag| @tagName(tag) else "this zfn";
     const err_msg = switch (decline) {
         .survey_reason => |survey_reason| switch (survey_reason) {
             .nest_depth => try sema.errMsg(
                 fn_src,
-                "z lowering pass could not lower {s}: control-flow nesting deeper than {d} levels is not supported",
-                .{ subject, max_body_nesting },
+                "z lowering pass could not lower this zfn: control-flow nesting deeper than {d} levels is not supported",
+                .{max_body_nesting},
             ),
             else => try sema.errMsg(
                 fn_src,
-                "z lowering pass could not lower {s}: {s}",
-                .{ subject, surveyReasonNote(survey_reason) },
+                "z lowering pass could not lower this zfn: {s}",
+                .{surveyReasonNote(survey_reason)},
             ),
         },
-        .plan_reason => |plan_reason| try sema.errMsg(
-            fn_src,
-            "z lowering pass could not lower {s}: {s}",
-            .{ subject, plan_reason },
-        ),
         // The construct is the subject here, not a residual pseudo-instruction: naming
         // the untouched one would point the user away from the instruction the walk
         // could not rewrite. The tag itself is in the log line above.
-        .walk_tag => |walk_tag| blk: {
+        .operand_walk => |walk_tag| blk: {
             if (walkAbstainNote(walk_tag)) |note| break :blk try sema.errMsg(
                 fn_src,
                 "z lowering pass could not lower this function: {s}",
@@ -1835,13 +1888,6 @@ fn reportDeclineAtSource(
                 .{@tagName(walk_tag)},
             );
         },
-        // The body walk's step is the name the self-verification gate pins (each planted mutation
-        // must be rejected by name), so it stays in the message; the variant name itself does not.
-        .emit_step => |step| try sema.errMsg(
-            fn_src,
-            "z lowering pass could not lower {s}: {s}",
-            .{ subject, step },
-        ),
         .spawn_skip => |skip| switch (skip.cause) {
             .frame_too_large => |info| try sema.errMsg(
                 fn_src,
@@ -1861,11 +1907,57 @@ fn reportDeclineAtSource(
             "z lowering pass could not lower this function: a @resume or @cancel could not be expanded",
             .{},
         ),
-        .none => try sema.errMsg(
+        // A body-walk step names a place in the pass, not a fact about the program, so the step
+        // stays in the log; the instruction is the part a reader can act on.
+        .body_walk => |walk| if (walk.tag) |tag| try sema.errMsg(
             fn_src,
-            "z lowering pass could not lower {s}: unknown",
-            .{subject},
+            "z lowering pass could not lower this function: unsupported instruction {s}",
+            .{@tagName(tag)},
+        ) else try sema.errMsg(
+            fn_src,
+            "z lowering pass could not lower this function: a control-flow shape this pass does not support yet",
+            .{},
         ),
+        // Nothing in the program can avoid a self-check failure, so the wording says so and the
+        // check name rides in a note.
+        .self_check => |check| blk: {
+            const msg = try sema.errMsg(
+                fn_src,
+                "z lowering pass: internal compiler error while lowering this zfn",
+                .{},
+            );
+            try sema.errNote(fn_src, msg, "this is a compiler bug, not a problem with the program", .{});
+            switch (check) {
+                .verify => |kind| try sema.errNote(fn_src, msg, "the emitted body failed `{s}`", .{kind.token()}),
+                .lowered => try sema.errNote(
+                    fn_src,
+                    msg,
+                    "the lowered body is not self-contained: an index dangles, a body cannot be read back, " ++
+                        "or a use precedes its definition",
+                    .{},
+                ),
+                .plan => |reason| try sema.errNote(
+                    fn_src,
+                    msg,
+                    "the plan audit could not account for this body: {s}",
+                    .{reason},
+                ),
+                .unnamed => try sema.errNote(fn_src, msg, "the body walk declined without naming a step", .{}),
+            }
+            break :blk msg;
+        },
+        // An ordinary function hands over a pseudo-instruction nothing expanded: the pass's own
+        // bookkeeping is the only thing missing, so the tag names what survived.
+        .none => blk: {
+            const tag_name: []const u8 = if (residual_tag) |tag| @tagName(tag) else "a z instruction";
+            const msg = try sema.errMsg(
+                fn_src,
+                "z lowering pass: internal compiler error: {s} was not expanded",
+                .{tag_name},
+            );
+            try sema.errNote(fn_src, msg, "this is a compiler bug, not a problem with the program", .{});
+            break :blk msg;
+        },
     };
     return sema.failWithOwnedErrorMsg(null, err_msg);
 }
@@ -2850,7 +2942,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // suspend, so the shape stays rejected; a matching body without a shuffle runs fine.
                 // Uncovered: no arm claims this tag, so the walk cannot say which of its words are
                 // references. The rewrite walks read that as "cannot rewrite" and decline the
-                // function, recording the tag (`walk_tag`) whose wording `walkAbstainNote`
+                // function, recording the tag (`operand_walk`) whose wording `walkAbstainNote`
                 // owns; the walk lockstep gate keeps this set equal to the acknowledged abstain set.
                 // Skipping the function is the baseline-safe direction; coverage grows with probes.
                 else => return .{ .ok = false, .found = false },
@@ -8353,13 +8445,15 @@ const Emitter = struct {
     /// the mark the funnel's stage name (`emit`) would be all that is left of a specific refusal.
     fn declineStep(self: *Emitter, comptime step: []const u8) void {
         log.debug("decline step=" ++ step, .{});
-        declineMark(self.decline, .{ .emit_step = step });
+        declineMark(self.decline, .{ .body_walk = .{ .step = step } });
     }
 
-    /// Same, for a step whose line also names the instruction's tag.
+    /// Same, for a step whose line also names the instruction's tag. The tag travels into the
+    /// decline so the diagnostic can name the instruction; a step that has one must not leave it in
+    /// the log alone.
     fn declineStepTag(self: *Emitter, comptime step: []const u8, tag: Air.Inst.Tag) void {
         log.debug("decline step=" ++ step ++ " tag={s}", .{@tagName(tag)});
-        declineMark(self.decline, .{ .emit_step = step });
+        declineMark(self.decline, .{ .body_walk = .{ .step = step, .tag = tag } });
     }
 
     /// Lay down a container's child body, then the label its remaining members resume at.
@@ -9135,7 +9229,7 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
 /// no slot pointer the body dereferences claims more alignment than its storage actually has.
 /// The backend reports a broken module without naming the body; declining here keeps the failure
 /// inside the pass, where the decline itself is the report. An instruction the operand walk
-/// cannot answer for is recorded in `decline` as `walk_tag`, so the wording names the
+/// cannot answer for is recorded in `decline` as `operand_walk`, so the wording names the
 /// construct instead of the stage that noticed it.
 ///
 /// Returns false with the reason recorded in `decline`; a program shape never panics here.
@@ -9184,8 +9278,7 @@ fn checkEmittedBody(
     try pos_of.reset(gpa, @intCast(sema.air_instructions.len));
     for (body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
-            log.debug("decline step=emit-verify-duplicate tag={s}", .{@tagName(tagOf(sema, inst))});
-            declineMark(decline, .{ .emit_step = "emit-verify-duplicate" });
+            markVerify(decline, .duplicate, " tag={s}", .{@tagName(tagOf(sema, inst))});
             return false;
         }
         pos_of.set(inst, @intCast(pos));
@@ -9237,10 +9330,9 @@ fn checkEmittedBody(
             // A marked instruction names an operand the walk does not report, so the check below
             // would read a short operand list and pass on a shape it cannot see.
             if (inst_idx < unreported_ref.len and unreported_ref[inst_idx]) {
-                log.debug("decline step=emit-verify-missed-ref tag={s} user={d} pos={d}", .{
+                markVerify(decline, .missed_ref, " tag={s} user={d} pos={d}", .{
                     @tagName(tagOf(sema, inst)), inst_idx, pos,
                 });
-                declineMark(decline, .{ .emit_step = "emit-verify-missed-ref" });
                 return false;
             }
             visibility.at_pos = @intCast(pos);
@@ -9287,10 +9379,9 @@ fn checkEmittedBody(
                     break;
                 }
                 if (invisible) {
-                    log.debug("decline step=emit-verify-dominance tag={s} block={d}", .{
+                    markVerify(decline, .dominance, " tag={s} block={d}", .{
                         @tagName(tagOf(sema, inst)), block,
                     });
-                    declineMark(decline, .{ .emit_step = "emit-verify-dominance" });
                 } else {
                     // No operand explains it, so the tag itself is what the walk cannot decode.
                     markWalkUnsupported(decline, sema, inst);
@@ -9349,8 +9440,7 @@ fn checkSlotAlign(
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
         const want = try naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
-            log.debug("decline step=emit-verify-slot-align tag={s}", .{@tagName(tagOf(sema, inst))});
-            declineMark(decline, .{ .emit_step = "emit-verify-slot-align" });
+            markVerify(decline, .slot_align, " tag={s}", .{@tagName(tagOf(sema, inst))});
             return false;
         }
     }
@@ -9424,7 +9514,7 @@ fn lowerBody(
     defer snapshot.release(sema);
     if (try emitPlan(pt, func_index, sema, decline)) return true;
     // Everything the emitter cannot carry defaults here; specific causes above stick first.
-    declineMark(decline, .{ .emit_step = "emit" });
+    declineMark(decline, .{ .self_check = .unnamed });
     snapshot.restore(sema);
     dropFrameKeys(pt, func_index);
     return false;
@@ -9557,7 +9647,7 @@ fn buildPlan(
     plan.unreported_ref = try scanUnreportedRefs(sema, run.allocator());
     if (checkPlan(run)) |audit_reason| {
         log.debug("plan audit fail: {s}", .{audit_reason});
-        declineMark(decline, .{ .plan_reason = audit_reason });
+        declineMark(decline, .{ .self_check = .{ .plan = audit_reason } });
         return false;
     }
     return true;

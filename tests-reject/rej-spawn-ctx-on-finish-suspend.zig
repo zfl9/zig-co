@@ -1,4 +1,4 @@
-// error: @yield outside zfn
+// error: @yield is not allowed outside a zfn
 // A hook is an ordinary function, so suspension inside one is refused by the existing
 // gate (no new check needed); the terminal call runs to completion and never re-enters
 // the driver.

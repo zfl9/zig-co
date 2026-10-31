@@ -10400,37 +10400,38 @@ fn zFnScopeTop(astgen: *AstGen) ?*ZFnScope {
     return &astgen.zfn_stack.items[astgen.zfn_stack.items.len - 1];
 }
 
-/// Locate the innermost zfn for a construct that is only legal inside one, naming the construct in
-/// the diagnostic. Reporting is all that is left to do when it is not there, so the `try` at every
-/// caller reads as "stop here if this already failed".
+/// Locate the innermost zfn for a construct that is only legal inside one. Each caller passes the
+/// whole message so the coverage gate can inventory the guard: a message assembled from a fragment
+/// stays invisible to it. Reporting is all that is left to do when the zfn is not there, so the
+/// `try` at every caller reads as "stop here if this already failed".
 fn zFnScopeTopOrFail(
     astgen: *AstGen,
     node: Ast.Node.Index,
-    comptime what: []const u8,
+    comptime msg: []const u8,
 ) InnerError!*ZFnScope {
-    const top = astgen.zFnScopeTop() orelse return astgen.failNode(node, what ++ " outside zfn", .{});
-    if (!top.is_zfn) return astgen.failNode(node, what ++ " outside zfn", .{});
+    const top = astgen.zFnScopeTop() orelse return astgen.failNode(node, msg, .{});
+    if (!top.is_zfn) return astgen.failNode(node, msg, .{});
     return top;
 }
 
 /// z-dialect: registers `@yield`. It must be inside a zfn (leaf), otherwise it is rejected gracefully.
 fn noteZYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
-    const top = try zFnScopeTopOrFail(astgen, node, "@yield");
-    if (astgen.z_defer_depth > 0) return astgen.failNode(node, "@yield inside defer or errdefer", .{});
+    const top = try zFnScopeTopOrFail(astgen, node, "@yield is not allowed outside a zfn");
+    if (astgen.z_defer_depth > 0) return astgen.failNode(node, "@yield is not allowed in a defer or errdefer", .{});
     top.has_yield = true;
 }
 
 /// z-dialect: registers `zcall`. It must be inside a zfn (compositor), otherwise it is rejected gracefully.
 fn noteZCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
-    const top = try zFnScopeTopOrFail(astgen, node, "zcall");
-    if (astgen.z_defer_depth > 0) return astgen.failNode(node, "zcall inside defer or errdefer", .{});
+    const top = try zFnScopeTopOrFail(astgen, node, "zcall is not allowed outside a zfn");
+    if (astgen.z_defer_depth > 0) return astgen.failNode(node, "zcall is not allowed in a defer or errdefer", .{});
     top.has_call = true;
 }
 
 /// z-dialect: `@task()` must be inside any zfn (it reads the zfn task parameter; a plain fn has no
 /// such parameter).
 fn checkInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
-    _ = try zFnScopeTopOrFail(astgen, node, "@task");
+    _ = try zFnScopeTopOrFail(astgen, node, "@task is not allowed outside a zfn");
 }
 
 /// z-dialect: splice a cancel-drain sub-body into extra and emit its instruction. Must not be called
