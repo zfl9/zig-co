@@ -416,6 +416,17 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 - 每轮收口：`docs/sessions/` 交接档（写明 HEAD、矩阵数、在账清单、下一步精确坐标）+
   tests-bug/README 同步 + **全量矩阵全绿** → commit → push（`git push origin master`）。
   机制级确认的结论必须记档，避免重推重踩。
+- **提交信息的引号与转义**：多段 message 用 heredoc 送到 `git commit -F -`，不要在双引号里
+  `-m` 拼——message 里的反引号、`"`、`$` 会被 shell 解释，于是每个都变成一层转义，改一句话就要重数
+  反斜杠（曾因此把 `` `emit-verify-*` `` 写成过一层 `\"`）。单引号 `-m '...'` 只适合没有撇号的
+  单行；有撇号或换行就一律 heredoc：
+  ```bash
+  git commit -F - <<'MSG'
+  fix(scope): subject
+
+  Body keeps `backticks`, "quotes", $vars and apostrophes literally.
+  MSG
+  ```
 - **`git commit --only` 与重命名**：`--only` 只提交被点名路径的差异。`git mv A B` 在索引里是
   "新增 B ＋ 删除 A"，只点名 B 会形成"新增 B、A 仍在"的半吊子提交——
   重命名提交必须**同时点名新旧两个路径**。
