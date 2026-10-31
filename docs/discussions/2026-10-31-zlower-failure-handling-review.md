@@ -17,9 +17,10 @@
 > **落地更新（2026-11-01）**：assert/panic 第一批已落地。`ice` 与 `gateFail` 合并为
 > `abortCompilation`，`assertAlways` 改名为 `alwaysAssert`，`debugAssert` 是 `std.debug.assert`
 > 的别名；`gateFail` 不再存在。同日第二批已把 `DeclineReason` 收敛为 `Failure`
-> （`shape`/`internal`）＋ `Decline.cause`，并把自检统一到 `internal.check`；`StepResult` /
-> `SpawnResult` 仍留给后续批次。下文 §1.2/§3 的旧分类保留为审查快照，活代码与活文档以
-> `docs/failure-handling.md` 和 `docs/conventions.md` 为准。
+> （`shape`/`internal`）＋ `Decline.cause`，并把自检统一到 `internal.check`。同日第三批已引入
+> `StepResult(T)` 与 `SpawnResult(T)`：五个 decoder 不再用 null 兼表 decline，三套 spawn 联合
+> 收敛为同一泛型结果，`spawnSkip`/`spawnSkipCause` 只负责构造 skip。下文 §1.2/§3 的旧分类保留为
+> 审查快照，活代码与活文档以 `docs/failure-handling.md` 和 `docs/conventions.md` 为准。
 
 ---
 

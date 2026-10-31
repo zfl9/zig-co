@@ -208,6 +208,28 @@ const Decline = struct {
     }
 };
 
+/// A step that either produced a value or recorded a decline. A decoder that can answer
+/// `.declined` must have called a decline helper before returning, so the caller never has to
+/// guess whether a missing value means "no object" or "refused after explaining why". A true
+/// absence stays `?T`; it never records a decline.
+fn StepResult(comptime T: type) type {
+    return union(enum) {
+        ok: T,
+        declined: void,
+    };
+}
+
+/// A spawn step that either produced a value or refused with the first skip reason. The payload is
+/// the site, the child frame type, or `void` for one expansion; the skip is carried in the value
+/// rather than recorded in `Decline` by the decoder, because the spawn loop owns the first-refusal
+/// rule and the terminal report needs the structured cause.
+fn SpawnResult(comptime T: type) type {
+    return union(enum) {
+        ok: T,
+        skip: SpawnSkip,
+    };
+}
+
 /// Record a body-walk step the pass refused at, without extra fields. Every `decline step=` line
 /// in this file is written by one of the decline helpers (`declineAtWalkStep`, its `WithFields`/
 /// `WithTag` variants, `declineAtDriveStep`, `declineAtDriveSkip`, `declineSelfCheck`): the log keeps
@@ -2274,42 +2296,73 @@ const SpawnCalls = struct {
 };
 
 /// Decode one call site's z instruction into a survey site (the callee/argument-count/frame rules the
-/// top-level scan enforces; null = out of scope). Shared by the top-level scan and the
-/// catch-join admission so both admit exactly the same call sites. The callee-body query
-/// is the upstream read the scan already performs; miss paths append no AIR.
+/// top-level scan enforces). `.declined` means the decoder could not shape a site that the caller
+/// reached, and the decline is recorded before it returns. Shared by the top-level scan and the
+/// catch-join admission so both admit exactly the same call sites. The callee-body query is the
+/// upstream read the scan already performs; miss paths append no AIR.
 fn decodeCallSite(
     pt: Zcu.PerThread,
     sema_mut: *Sema,
     z_inst: Air.Inst.Index,
     decline: *Decline,
-) Zcu.SemaError!?CallSite {
+) Zcu.SemaError!StepResult(CallSite) {
     const sema: *const Sema = sema_mut;
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    if (tags[@intFromEnum(z_inst)] != .z_call) return null;
+    if (tags[@intFromEnum(z_inst)] != .z_call) {
+        declineAtWalkStep(decline, "decode");
+        return .declined;
+    }
     const child_result_ty: Type = datas[@intFromEnum(z_inst)].ty_pl.ty.toType();
     const z_inst_payload = datas[@intFromEnum(z_inst)].ty_pl.payload;
     const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[z_inst_payload + 1]);
-    if (tags[@intFromEnum(inner_call_inst)] != .call) return null;
+    if (tags[@intFromEnum(inner_call_inst)] != .call) {
+        declineAtWalkStep(decline, "decode");
+        return .declined;
+    }
     const call_op = datas[@intFromEnum(inner_call_inst)].pl_op;
     const call_payload = call_op.payload;
     const extra_idx: usize = @intCast(sema.air_extra.items[call_payload]);
-    if (extra_idx < z_hidden_param_count) return null;
+    if (extra_idx < z_hidden_param_count) {
+        declineAtWalkStep(decline, "decode");
+        return .declined;
+    }
     const call_arg_refs: []const Air.Inst.Ref =
         @ptrCast(sema.air_extra.items[call_payload + 1 ..][0..extra_idx]);
     const user_arg_refs: []const Air.Inst.Ref = call_arg_refs[0 .. extra_idx - z_hidden_param_count];
     const callee_ref = call_op.operand;
-    const callee_value = (sema_mut.resolveValue(callee_ref) catch return null) orelse return null;
+    const callee_value = (sema_mut.resolveValue(callee_ref) catch {
+        declineAtWalkStep(decline, "decode");
+        return .declined;
+    }) orelse {
+        declineAtWalkStep(decline, "decode");
+        return .declined;
+    };
     const interned_index = callee_value.toIntern();
-    if (ip.indexToKey(interned_index) != .func) return null;
+    if (ip.indexToKey(interned_index) != .func) {
+        declineAtWalkStep(decline, "decode");
+        return .declined;
+    }
     const callee_ty = Type.fromInterned(ip.indexToKey(interned_index).func.ty);
-    const callee_info = zcu.typeToFunc(callee_ty) orelse return null;
-    if (callee_info.comptime_bits != 0) return null;
-    if (callee_info.param_types.len < z_hidden_param_count) return null;
-    if (user_arg_refs.len != callee_info.param_types.len - z_hidden_param_count) return null;
+    const callee_info = zcu.typeToFunc(callee_ty) orelse {
+        declineAtWalkStep(decline, "decode");
+        return .declined;
+    };
+    if (callee_info.comptime_bits != 0) {
+        declineAtWalkStep(decline, "decode");
+        return .declined;
+    }
+    if (callee_info.param_types.len < z_hidden_param_count) {
+        declineAtWalkStep(decline, "decode");
+        return .declined;
+    }
+    if (user_arg_refs.len != callee_info.param_types.len - z_hidden_param_count) {
+        declineAtWalkStep(decline, "decode");
+        return .declined;
+    }
     var site = CallSite{
         .callee_ref = callee_ref,
         .user_args = .empty,
@@ -2327,7 +2380,8 @@ fn decodeCallSite(
     // The wait runs with the mutex free (its own contract), so it is taken again for the lookup.
     pt.ensureFuncBodyUpToDate(interned_index) catch {
         declineAtWalkStep(decline, "call-ensure");
-        return null;
+        declineAtWalkStep(decline, "decode");
+        return .declined;
     };
     // z-dialect: a callee with an inferred error set reports its union unresolved; the body
     // was just ensured above, so the resolved memo must exist (miss = decline, not guess). The
@@ -2336,7 +2390,8 @@ fn decodeCallSite(
     // keep the pre-resolution form (an inferred-error-set callee delivers through its slot).
     if (try resolveIesUnion(pt, child_result_ty) == null) {
         declineAtWalkStep(decline, "ies-unresolved");
-        return null;
+        declineAtWalkStep(decline, "decode");
+        return .declined;
     }
     site.child_frame_ty = blk: {
         zcu.comp.mutex.lock();
@@ -2351,9 +2406,10 @@ fn decodeCallSite(
         // exact, so this fallback must never be the thing an admitted program relies on.
         if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
-        return null;
+        declineAtWalkStep(decline, "decode");
+        return .declined;
     };
-    // The list is filled last: every decline above returns null rather than an error, so an
+    // The list is filled last: every decline above returns `.declined` rather than an error, so an
     // errdefer cannot cover it, and nothing before this point reads it. Only the user prefix is
     // kept: the hidden trailing parameters are named by position in the ABI, not by the call site,
     // so pairing each argument with its callee parameter type here makes the record exact.
@@ -2361,7 +2417,7 @@ fn decodeCallSite(
     for (user_arg_refs, callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - z_hidden_param_count]) |arg_ref, param_ty| {
         site.user_args.appendAssumeCapacity(.{ .ref = arg_ref, .param_ty = Type.fromInterned(param_ty) });
     }
-    return site;
+    return .{ .ok = site };
 }
 
 /// One call argument together with the type that gives it meaning at its site: the callee's declared
@@ -4196,7 +4252,8 @@ fn decodeDriveInputs(
 /// frame/result derivation + drive call + yielded/done native if. Return exp (the
 /// caller handles splice + z instruction). All inputs value-copied through DriveInputs (the
 /// entry type rides along; the entry itself is loaded at emission time).
-/// Shape failures (theoretically unreachable, decode already verified) return null.
+/// Shape failures (theoretically unreachable, decode already verified) return `.declined`; the
+/// refusal is already recorded by `driveStatusTyOrDecline`.
 ///
 /// The sequence is built in steps, and each step owns the instructions it creates: it appends them
 /// to the list it is handed, so "this instruction belongs to the drive" is a property of the step
@@ -4210,10 +4267,10 @@ fn emitDriveSequence(
     sema: *Sema,
     drive_inputs: *const DriveInputs,
     decline: *Decline,
-) Zcu.SemaError!?std.ArrayListUnmanaged(Air.Inst.Index) {
+) Zcu.SemaError!StepResult(std.ArrayListUnmanaged(Air.Inst.Index)) {
     // Read-only, and before a single instruction exists: a decline leaves the AIR untouched, so the
     // caller can skip the z instruction and keep the baseline body.
-    const drive_status_ty = driveStatusTyOrDecline(pt.zcu, drive_inputs.task_ref, decline) orelse return null;
+    const drive_status_ty = driveStatusTyOrDecline(pt.zcu, drive_inputs.task_ref, decline) orelse return .declined;
     const gpa = pt.zcu.gpa;
     var writer = LowerWriter{ .sema = sema };
     var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -4240,7 +4297,7 @@ fn emitDriveSequence(
         .checks_canceling = true,
     });
     // Hand the drive's products to the caller (exp ownership transfers, never deinit).
-    return sequence;
+    return .{ .ok = sequence };
 }
 
 /// DriveStatus return type a drive compares against, or null when this body cannot build a drive.
@@ -5068,11 +5125,14 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, decli
         declineAtDriveStep(decline, "resume-decode", " z_inst=%{}", .{@intFromEnum(z_inst)});
         return false;
     }
-    var sequence = (try emitDriveSequence(pt, sema, &drive_inputs, decline)) orelse {
-        declineAtDriveStep(decline, "resume-inner", " z_inst=%{} t=%{}", .{
-            @intFromEnum(z_inst), @intFromEnum(drive_inputs.task_ref),
-        });
-        return false;
+    var sequence = switch (try emitDriveSequence(pt, sema, &drive_inputs, decline)) {
+        .ok => |sequence| sequence,
+        .declined => {
+            declineAtDriveStep(decline, "resume-inner", " z_inst=%{} t=%{}", .{
+                @intFromEnum(z_inst), @intFromEnum(drive_inputs.task_ref),
+            });
+            return false;
+        },
     };
     defer sequence.deinit(gpa);
     try spliceAtLoc(sema, drive_inputs.inst_loc, sequence.items);
@@ -5103,9 +5163,12 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, decli
     );
     const is_canceling_inst = try writer.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_inst.toRef());
     const store_true_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_true);
-    var sequence = (try emitDriveSequence(pt, sema, &drive_inputs, decline)) orelse {
-        declineAtDriveStep(decline, "cancel-inner", " z_inst=%{}", .{@intFromEnum(z_inst)});
-        return false;
+    var sequence = switch (try emitDriveSequence(pt, sema, &drive_inputs, decline)) {
+        .ok => |sequence| sequence,
+        .declined => {
+            declineAtDriveStep(decline, "cancel-inner", " z_inst=%{}", .{@intFromEnum(z_inst)});
+            return false;
+        },
     };
     defer sequence.deinit(gpa);
     const outer_block_inst = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -5180,26 +5243,6 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, decli
     return true;
 }
 
-/// Decode a spawn site or the reason it was refused. A `null` would lose the step and the cause
-/// between the decoder and the diagnostic, so the refusal travels with both.
-const SpawnAdmission = union(enum) {
-    site: SpawnSite,
-    skip: SpawnSkip,
-};
-
-/// Resolve a child frame type or the reason the lookup was refused.
-const ChildFrameLookup = union(enum) {
-    frame_ty: Type,
-    skip: SpawnSkip,
-};
-
-/// One spawn expansion: either the AIR was rewritten, or the site was skipped with the reason
-/// the caller keeps for the first refusal.
-const SpawnOutcome = union(enum) {
-    done,
-    skip: SpawnSkip,
-};
-
 /// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
 /// branch). Each z instruction is independent: an ill-fitting step skips that one, and a
 /// leftover z instruction is then named when the body fails (residual tag or decline reason),
@@ -5222,7 +5265,7 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *Decline) Zcu.SemaError!
         const target = findUnskipped(sema, .spawn, &skipped);
         const z_inst = target orelse break;
         switch (try expandSpawnOne(pt, sema, z_inst)) {
-            .done => {},
+            .ok => {},
             .skip => |skip| {
                 if (first_skip == null) first_skip = skip;
                 try skipped.put(gpa, z_inst, {});
@@ -5245,28 +5288,18 @@ inline fn spawnSkipLog(reason: []const u8) void {
     log.debug("spawn skip: {s}", .{reason});
 }
 
-/// Refuse from the emit half.
-inline fn spawnSkip(reason: []const u8) SpawnOutcome {
+/// Refuse a spawn step, naming the step and returning the result type the step owns. The
+/// caller keeps the first skip, so a later refusal cannot overwrite the diagnostic.
+inline fn spawnSkip(comptime T: type, reason: []const u8) SpawnResult(T) {
     spawnSkipLog(reason);
     return .{ .skip = .{ .step = reason } };
 }
 
-/// Refuse from the decoder that answers with the site it decoded.
-inline fn spawnSkipSite(reason: []const u8) SpawnAdmission {
-    spawnSkipLog(reason);
-    return .{ .skip = .{ .step = reason } };
-}
-
-/// Refuse from the decoder with a structured cause reached through `spawnSkipSite`.
-inline fn spawnSkipSiteCause(reason: []const u8, cause: SpawnSkip.Cause) SpawnAdmission {
+/// Same, for a refusal that also carries a structured cause the user-facing diagnostic can
+/// translate.
+inline fn spawnSkipCause(comptime T: type, reason: []const u8, cause: SpawnSkip.Cause) SpawnResult(T) {
     spawnSkipLog(reason);
     return .{ .skip = .{ .step = reason, .cause = cause } };
-}
-
-/// Refuse from the child-frame lookup, which answers with a type.
-inline fn spawnSkipType(reason: []const u8) ChildFrameLookup {
-    spawnSkipLog(reason);
-    return .{ .skip = .{ .step = reason } };
 }
 
 /// One spawn site, decoded from the z instruction and the three instructions Sema emitted
@@ -5326,15 +5359,15 @@ const SpawnSite = struct {
         self.user_args.deinit(gpa);
     }
 
-    /// Decode one `z_spawn` z instruction. A `.skip` means the shape does not fit a spawn
-    /// expansion; the refusing step names itself in the log and the caller skips the
-    /// z instruction, leaving it for the residual report.
-    fn decode(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!SpawnAdmission {
+    /// Decode one `z_spawn` z instruction into a `SpawnResult(SpawnSite)`. A `.skip` means the
+    /// shape does not fit a spawn expansion; the refusing step names itself in the log and the
+    /// caller skips the z instruction, leaving it for the residual report.
+    fn decode(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!SpawnResult(SpawnSite) {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
         const view = airViewOf(sema);
         const z_inst_ty = dataOf(sema, z_inst).ty_pl.ty.toType();
-        if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnSkipSite("z-inst-not-error-union");
+        if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnSkip(SpawnSite, "z-inst-not-error-union");
         const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
         const z_inst_payload = dataOf(sema, z_inst).ty_pl.payload;
         const z_call_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 1]);
@@ -5342,38 +5375,38 @@ const SpawnSite = struct {
         const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 3]);
         const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 4]);
         const init_args_len: usize = @intCast(sema.air_extra.items[z_inst_payload + 5]);
-        if (init_fn_ref == .none and init_args_len != 0) return spawnSkipSite("init-args-without-init");
+        if (init_fn_ref == .none and init_args_len != 0) return spawnSkip(SpawnSite, "init-args-without-init");
         const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[z_inst_payload + 6 ..][0..init_args_len]);
         // The zcall's `ty_pl`: its result type, then the inner `.call`'s trailing Index.
-        const z_call_inst = z_call_ref.toIndexAllowNone() orelse return spawnSkipSite("zcall-ref-not-an-index");
-        if (tagOf(sema, z_call_inst) != .z_call) return spawnSkipSite("not-a-zcall");
+        const z_call_inst = z_call_ref.toIndexAllowNone() orelse return spawnSkip(SpawnSite, "zcall-ref-not-an-index");
+        if (tagOf(sema, z_call_inst) != .z_call) return spawnSkip(SpawnSite, "not-a-zcall");
         const z_call_ty_pl = dataOf(sema, z_call_inst).ty_pl;
         const child_result_ty = z_call_ty_pl.ty.toType();
         const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[z_call_ty_pl.payload + 1]);
         // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
-        if (tagOf(sema, inner_call_inst) != .call) return spawnSkipSite("inner-not-a-call");
+        if (tagOf(sema, inner_call_inst) != .call) return spawnSkip(SpawnSite, "inner-not-a-call");
         const inner_call_op = dataOf(sema, inner_call_inst).pl_op;
         const inner_call_payload = inner_call_op.payload;
         const arg_count: usize = @intCast(sema.air_extra.items[inner_call_payload]);
-        if (arg_count < z_hidden_param_count) return spawnSkipSite("hidden-args-missing");
+        if (arg_count < z_hidden_param_count) return spawnSkip(SpawnSite, "hidden-args-missing");
         const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_payload + 1 ..][0..arg_count]);
         const user_arg_refs = inner_call_args[0 .. arg_count - z_hidden_param_count];
         const callee_value = (sema.resolveValue(inner_call_op.operand) catch
-            return spawnSkipSite("callee-unresolved")) orelse return spawnSkipSite("callee-not-a-value");
+            return spawnSkip(SpawnSite, "callee-unresolved")) orelse return spawnSkip(SpawnSite, "callee-not-a-value");
         // The declared runtime parameter list the arguments fill. The callee is a function instance,
         // whose type holds runtime parameters only, so this length is exactly how many arguments a
         // call to it carries -- the same pairing `decodeCallSite` makes for `zcall`, and the same list
         // the callee's own body turns into `.arg` instructions.
         const callee_key = ip.indexToKey(callee_value.toIntern());
-        if (callee_key != .func) return spawnSkipSite("callee-not-a-function");
+        if (callee_key != .func) return spawnSkip(SpawnSite, "callee-not-a-function");
         const callee_func_ty = Type.fromInterned(callee_key.func.ty);
         const declared_param_count = (zcu.typeToFunc(callee_func_ty) orelse
-            return spawnSkipSite("callee-not-a-fn")).param_types.len;
-        if (declared_param_count < z_hidden_param_count) return spawnSkipSite("callee-param-count");
-        if (declared_param_count - z_hidden_param_count != user_arg_refs.len) return spawnSkipSite("user-arg-count");
+            return spawnSkip(SpawnSite, "callee-not-a-fn")).param_types.len;
+        if (declared_param_count < z_hidden_param_count) return spawnSkip(SpawnSite, "callee-param-count");
+        if (declared_param_count - z_hidden_param_count != user_arg_refs.len) return spawnSkip(SpawnSite, "user-arg-count");
         // A `.skip` here is a refusal the resolver already named in its log.
         const frame_ty = switch (try resolveChildFrameType(pt, callee_value.toIntern())) {
-            .frame_ty => |frame_ty| frame_ty,
+            .ok => |frame_ty| frame_ty,
             .skip => |skip| return .{ .skip = skip },
         };
         // Measure Task + state union (resolveFields failure propagates; a broken task head =
@@ -5386,8 +5419,8 @@ const SpawnSite = struct {
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
         // `entry` pointer (8) while a vector parameter or a promoted vector local in the frame asks
         // for 16 or more.
-        const task_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnSkipSite("task-align-unresolved");
-        const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnSkipSite("frame-align-unresolved");
+        const task_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnSkip(SpawnSite, "task-align-unresolved");
+        const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnSkip(SpawnSite, "frame-align-unresolved");
         const alloc_align: u64 = @max(task_align, frame_align);
         // Frame start offset: the head is sized for a `*Task` alone, so the frame is padded up
         // to a multiple of the allocation alignment. The drive layer derives this same value
@@ -5399,7 +5432,7 @@ const SpawnSite = struct {
         // representation there: refuse loudly instead of truncating.
         const allocation_size = frame_start + frame_size;
         if (allocation_size > std.math.maxInt(u32)) {
-            return spawnSkipSiteCause("frame-too-large", .{ .frame_too_large = .{
+            return spawnSkipCause(SpawnSite, "frame-too-large", .{ .frame_too_large = .{
                 .allocation_size = allocation_size,
                 .frame_size = frame_size,
                 .max_size = @as(u64, std.math.maxInt(u32)),
@@ -5409,33 +5442,33 @@ const SpawnSite = struct {
         // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
         // with exactly 3 args; success value is []u8). The OOM error road lives in Sema's err
         // arm; the pass consumes only the success value.
-        const alloc_inst = alloc_ref.toIndexAllowNone() orelse return spawnSkipSite("alloc-ref-not-an-index");
-        if (tagOf(sema, alloc_inst) != .unwrap_errunion_payload) return spawnSkipSite("alloc-not-unwrapped");
+        const alloc_inst = alloc_ref.toIndexAllowNone() orelse return spawnSkip(SpawnSite, "alloc-ref-not-an-index");
+        if (tagOf(sema, alloc_inst) != .unwrap_errunion_payload) return spawnSkip(SpawnSite, "alloc-not-unwrapped");
         const alloc_call_ref = dataOf(sema, alloc_inst).ty_op.operand;
-        const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnSkipSite("alloc-call-ref-not-an-index");
-        if (tagOf(sema, alloc_call_inst) != .call) return spawnSkipSite("alloc-call-not-a-call");
+        const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnSkip(SpawnSite, "alloc-call-ref-not-an-index");
+        if (tagOf(sema, alloc_call_inst) != .call) return spawnSkip(SpawnSite, "alloc-call-not-a-call");
         const alloc_call_payload = dataOf(sema, alloc_call_inst).pl_op.payload;
-        if (sema.air_extra.items[alloc_call_payload] != 3) return spawnSkipSite("alloc-call-arg-count");
+        if (sema.air_extra.items[alloc_call_payload] != 3) return spawnSkip(SpawnSite, "alloc-call-arg-count");
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
-        if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnSkipSite("alloc-type-still-error-union");
+        if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnSkip(SpawnSite, "alloc-type-still-error-union");
         // Locate (all must hit in the same body with alloc < inner < zcall < z instruction;
         // block-nested owners consistent).
-        const alloc_loc = locateInstBody(sema, alloc_inst) orelse return spawnSkipSite("alloc-not-located");
-        const inner_loc = locateInstBody(sema, inner_call_inst) orelse return spawnSkipSite("inner-not-located");
-        const z_call_loc = locateInstBody(sema, z_call_inst) orelse return spawnSkipSite("zcall-not-located");
-        const inst_loc = locateInstBody(sema, z_inst) orelse return spawnSkipSite("z-inst-not-located");
+        const alloc_loc = locateInstBody(sema, alloc_inst) orelse return spawnSkip(SpawnSite, "alloc-not-located");
+        const inner_loc = locateInstBody(sema, inner_call_inst) orelse return spawnSkip(SpawnSite, "inner-not-located");
+        const z_call_loc = locateInstBody(sema, z_call_inst) orelse return spawnSkip(SpawnSite, "zcall-not-located");
+        const inst_loc = locateInstBody(sema, z_inst) orelse return spawnSkip(SpawnSite, "z-inst-not-located");
         if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, z_call_loc) or
             !sameBody(z_call_loc, inst_loc))
         {
-            return spawnSkipSite("parts-in-different-bodies");
+            return spawnSkip(SpawnSite, "parts-in-different-bodies");
         }
         const alloc_pos = alloc_loc.pos;
         const first_call_pos = inner_loc.pos;
         const z_call_pos = z_call_loc.pos;
         const z_inst_pos = inst_loc.pos;
         if (!(alloc_pos < first_call_pos and first_call_pos < z_call_pos and z_call_pos < z_inst_pos)) {
-            return spawnSkipSite("parts-out-of-order");
+            return spawnSkip(SpawnSite, "parts-out-of-order");
         }
         // Splice point for the task prologue. The prologue reads the alloc and every user arg, so
         // it must follow the last of them. Sema emits an argument where its expression sits, and a
@@ -5448,11 +5481,11 @@ const SpawnSite = struct {
         var task_init_pos = alloc_pos;
         for (user_arg_refs) |user_arg| {
             const user_arg_inst = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
-            const user_arg_loc = locateInstBody(sema, user_arg_inst) orelse return spawnSkipSite("user-arg-not-located");
+            const user_arg_loc = locateInstBody(sema, user_arg_inst) orelse return spawnSkip(SpawnSite, "user-arg-not-located");
             if (!sameBody(user_arg_loc, inst_loc)) continue;
             if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
         }
-        if (task_init_pos >= first_call_pos) return spawnSkipSite("init-call-after-callee"); // the prologue must stay ahead of the call
+        if (task_init_pos >= first_call_pos) return spawnSkip(SpawnSite, "init-call-after-callee"); // the prologue must stay ahead of the call
         // -- copies: the only allocations below, so every refusal above left nothing behind --
         var site = SpawnSite{
             .error_union_ty = z_inst_ty,
@@ -5484,7 +5517,7 @@ const SpawnSite = struct {
         for (user_arg_refs, declared_params[0..user_arg_refs.len]) |user_arg, param_ty| {
             site.user_args.appendAssumeCapacity(.{ .ref = user_arg, .param_ty = Type.fromInterned(param_ty) });
         }
-        return .{ .site = site };
+        return .{ .ok = site };
     }
 };
 
@@ -5506,50 +5539,50 @@ const SpawnSite = struct {
 /// The wait is why the mutex protocol lives in one place: `ensureFuncBodyUpToDate` re-enters the
 /// compilation and returns with the mutex released, so the two read windows are bracketed by explicit
 /// unlock/lock while the `defer` covers the function's own reads on every road out.
-fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaError!ChildFrameLookup {
+fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaError!SpawnResult(Type) {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (zcu.zfn_frame_types.get(callee)) |owner_frame_ty| return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
+    if (zcu.zfn_frame_types.get(callee)) |owner_frame_ty| return .{ .ok = Type.fromInterned(owner_frame_ty) };
     // Sema refuses a spawn target that is not a function value, and the call-site decoder guards the
     // same unpack; keeping the guard local means a future non-function callee declines instead of
     // reading the wrong union field.
     const callee_key = ip.indexToKey(callee);
-    if (callee_key != .func) return spawnSkipType("callee-not-a-function");
+    if (callee_key != .func) return spawnSkip(Type, "callee-not-a-function");
     const owner_nav = callee_key.func.owner_nav;
     if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
-        return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
+        return .{ .ok = Type.fromInterned(owner_frame_ty) };
     zcu.comp.mutex.unlock();
     pt.ensureFuncBodyUpToDate(callee) catch {
         // The wait returns with the mutex free on every road, so the function's own release still has
         // to find it held.
         zcu.comp.mutex.lock();
-        return spawnSkipType("callee-body-unavailable");
+        return spawnSkip(Type, "callee-body-unavailable");
     };
     // The wait returns with the mutex free (its own contract), so the tables are read again under the
     // lock.
     zcu.comp.mutex.lock();
-    if (zcu.zfn_frame_types.get(callee)) |owner_frame_ty| return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
+    if (zcu.zfn_frame_types.get(callee)) |owner_frame_ty| return .{ .ok = Type.fromInterned(owner_frame_ty) };
     if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
-        return .{ .frame_ty = Type.fromInterned(owner_frame_ty) };
-    return spawnSkipType("child-frame-not-registered");
+        return .{ .ok = Type.fromInterned(owner_frame_ty) };
+    return spawnSkip(Type, "child-frame-not-registered");
 }
 
 /// Expand a single z_spawn: build the task head, the frame's parameters and the first drive
 /// from what `SpawnSite.decode` read, then splice both chunks into the body that owns the
-/// z instruction. `.done` on success; `.skip` carries the refusing step and cause (the
-/// caller skips, and leftover z instructions preserve the baseline). The split is by data boundary:
+/// z instruction. `.ok` on success; `.skip` carries the refusing step and cause (the caller
+/// skips, and leftover z instructions preserve the baseline). The split is by data boundary:
 /// decode reads and copies, the emit half appends (so its reads re-fetch by index, and its
 /// writes go by index).
-fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!SpawnOutcome {
+fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!SpawnResult(void) {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     // Decode is read-only; everything the emit half still needs was either copied by
     // `SpawnSite.decode` (the three argument lists) or is re-read by index, because every append
     // below may reallocate `air_extra`.
     var site = switch (try SpawnSite.decode(pt, sema, z_inst)) {
-        .site => |site| site,
+        .ok => |site| site,
         .skip => |skip| return .{ .skip = skip },
     };
     defer site.deinit(gpa);
@@ -5622,7 +5655,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     const drive_status_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        if (zcu.z_drive_status_ty == .none) return spawnSkip("drive-status-type-missing");
+        if (zcu.z_drive_status_ty == .none) return spawnSkip(void, "drive-status-type-missing");
         break :blk Type.fromInterned(zcu.z_drive_status_ty);
     };
     const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_yielded);
@@ -5687,7 +5720,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
             .operand = head.task.toRef(),
         } };
     }
-    return .done;
+    return .{ .ok = {} };
 }
 
 /// The task head the spawn expansion builds: the `*Task` every head field hangs off, and its state
@@ -6696,9 +6729,9 @@ const OrderWalk = struct {
 /// Count the reads of `def` that the emitter will lay down: every instruction the walk covers
 /// that names it as an operand. The call result delivery rules ask this rather than counting delivery
 /// shapes, because a consumer that is not a delivery shape (a comparison, an arithmetic step)
-/// reads the z instruction where it stands. Null = the shared walker refused an instruction, which means
-/// the caller must decline rather than mis-count.
-fn countReads(sema: *Sema, def: Air.Inst.Index, decline: *Decline) Zcu.SemaError!?u32 {
+/// reads the z instruction where it stands. `.declined` means the walker refused an instruction;
+/// the refusal is recorded here, so the caller cannot mistake it for a zero count.
+fn countReads(sema: *Sema, def: Air.Inst.Index, decline: *Decline) Zcu.SemaError!StepResult(u32) {
     var walker = RefReader{ .sema = sema };
     var count: u32 = 0;
     const live_count: u32 = @intCast(sema.air_instructions.len);
@@ -6710,18 +6743,20 @@ fn countReads(sema: *Sema, def: Air.Inst.Index, decline: *Decline) Zcu.SemaError
         const found = try walkInstruction(&walker, user, .{ .find = def });
         if (!found.ok) {
             declineOperandWalk(decline, sema, user);
-            return null;
+            declineAtWalkStep(decline, "z-inst-reads");
+            return .declined;
         }
         if (!found.found) {
             if (dataHoldsRef(sema, user, def)) |word| {
                 reportMissedRef(sema, user, def, word);
-                return null;
+                declineAtWalkStep(decline, "z-inst-reads");
+                return .declined;
             }
             continue;
         }
         count += 1;
     }
-    return count;
+    return .{ .ok = count };
 }
 
 /// Name the step when a store the pass inserts hands an `alloc` address to a slot. A local's address
@@ -10085,9 +10120,9 @@ const PlanTables = struct {
             while (member_cursor.next()) |inst| {
                 if (tagOf(sema, inst) != .z_call) continue;
                 if (spawn_calls.contains(inst)) continue;
-                const site = try decodeCallSite(pt, sema, inst, decline) orelse {
-                    declineAtWalkStep(decline, "decode");
-                    return false;
+                const site = switch (try decodeCallSite(pt, sema, inst, decline)) {
+                    .ok => |site| site,
+                    .declined => return false,
                 };
                 try self.call_site_of.put(gpa, inst, site);
             }
@@ -10159,9 +10194,9 @@ const PlanTables = struct {
                 // The direct write below serves exactly one consumer, so it stands only when the
                 // delivery shape above is the *only* read: another consumer would keep reading the
                 // z instruction itself, which nothing lays down.
-                const all_reads = try countReads(sema, z_inst.*, decline) orelse {
-                    declineAtWalkStep(decline, "z-inst-reads");
-                    return false;
+                const all_reads = switch (try countReads(sema, z_inst.*, decline)) {
+                    .ok => |reads| reads,
+                    .declined => return false,
                 };
                 if (uses == 1 and all_reads == 1) {
                     const resolved = target.?;
@@ -10239,8 +10274,9 @@ const PlanTables = struct {
 
 /// Build the pre-layout tables, or report the decline that stopped them. The two collection passes
 /// are separate because they answer different questions; sharing the table keeps the call site from
-/// having to carry every collection that they fill.
-fn buildPlanTables(run: *PlanRun, result_ty: Type) Zcu.SemaError!?PlanTables {
+/// having to carry every collection that they fill. `.declined` is returned only after the failing
+/// collector has recorded its cause and the partial tables have been released.
+fn buildPlanTables(run: *PlanRun, result_ty: Type) Zcu.SemaError!StepResult(PlanTables) {
     const pt = run.pt;
     const sema = run.sema;
     const survey = &run.survey;
@@ -10250,13 +10286,13 @@ fn buildPlanTables(run: *PlanRun, result_ty: Type) Zcu.SemaError!?PlanTables {
     var tables = PlanTables{};
     if (!try tables.collectSites(pt, sema, run.func_index, survey, spawn_calls, result_ty, decline)) {
         tables.deinit(gpa);
-        return null;
+        return .declined;
     }
     if (!try tables.collectStorage(pt, sema, survey, decline)) {
         tables.deinit(gpa);
-        return null;
+        return .declined;
     }
-    return tables;
+    return .{ .ok = tables };
 }
 
 /// The shared child-frame slot: one child is done before its parent proceeds, so call sites never
@@ -11111,19 +11147,20 @@ const BodyParams = struct {
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
 /// three hidden parameters cannot be lowered: the ABI always passes them, so the count is a
 /// structural precondition of the zfn calling convention rather than a shape to support.
+/// `.declined` means the count was recorded as the refusal; the caller does not add a reason.
 fn splitBodyParams(
     sema: *const Sema,
     main: []const Air.Inst.Index,
     gpa: std.mem.Allocator,
     decline: *Decline,
-) Zcu.SemaError!?BodyParams {
+) Zcu.SemaError!StepResult(BodyParams) {
     var arg_count: u32 = 0;
     for (main) |inst| {
         if (tagOf(sema, inst) == .arg) arg_count += 1;
     }
     if (arg_count < z_hidden_param_count) {
         declineAtWalkStepWithFields(decline, "arg-count", " count={d}", .{arg_count});
-        return null;
+        return .declined;
     }
     const user_count = arg_count - z_hidden_param_count;
     var params: BodyParams = .{ .task = undefined, .frame = undefined, .result = undefined };
@@ -11142,7 +11179,7 @@ fn splitBodyParams(
             params.result = inst;
         }
     }
-    return params;
+    return .{ .ok = params };
 }
 
 /// Prove this body's `.arg` sequence is its declared user parameter list with the single-valued
@@ -11306,7 +11343,10 @@ fn emitPlan(
         declineAtWalkStep(decline, "empty-main");
         return false;
     }
-    var params = (try splitBodyParams(sema, main, gpa, decline)) orelse return false;
+    var params = switch (try splitBodyParams(sema, main, gpa, decline)) {
+        .ok => |params| params,
+        .declined => return false,
+    };
     defer params.deinit(gpa);
     // The frame's parameter section is built from this `.arg` sequence and every site addresses it by
     // slot position, so the sequence has to be the declared runtime parameter list with the
@@ -11320,7 +11360,10 @@ fn emitPlan(
     try lowerZTaskInst(sema, &run.survey, params.task, gpa);
     // The tables are built before the frame (it sizes what they ask for) and keep filling while the
     // frame fills the slot maps; the prologue then rewrites the call arguments in place.
-    var tables = (try buildPlanTables(&run, result_ty)) orelse return false;
+    var tables = switch (try buildPlanTables(&run, result_ty)) {
+        .ok => |tables| tables,
+        .declined => return false,
+    };
     defer tables.deinit(gpa);
 
     // ---- Cross-suspend analysis ----

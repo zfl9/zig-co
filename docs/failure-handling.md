@@ -242,12 +242,19 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
 - `bool`：true = 收了/降了；false = 拒绝或普通谓词的“不”。append 前返回 false 可以不改 AIR；
   append 后返回 false 时必须已经有 `Decline.record` 记录原因。不变量破坏用
   `abortCompilation`，不要用 false。
-- `?T`：可选查找；null 通常表示“没有”。当前少数 decoder（`decodeCallSite`、
-  `splitBodyParams`、`buildPlanTables`、`countReads`、`emitDriveSequence`）会在记录 decline 后
-  返回 null；调用方不能只看 null 就当作 absence。后续返回约定批次会用显式 `StepResult(T)` 消掉这些
-  例外。
+- `?T`：真正的可选查找；null = “没有这个对象”，**永远不记录 decline**。当前的例子是
+  `resolveTerminalHook`（没有 hook）与 `deliveryPtr`（没有投递目标）；真正的 absence 不要为了
+  统一改写成 `StepResult`。
+- `StepResult(T)`：要么 `ok: T`，要么 `declined`；`declined` 表示该步骤已经通过
+  `Decline.record`/decline 助手记录了原因，调用方直接 `return false`，不要补一个泛化 step。
+  当前用于 `decodeCallSite`、`splitBodyParams`、`buildPlanTables`、`countReads`、
+  `emitDriveSequence`。
+- `SpawnResult(T)`：spawn 专用结果；`ok: T` 或 `skip: SpawnSkip`。`SpawnSite.decode`
+  返回 `SpawnResult(SpawnSite)`，`resolveChildFrameType` 返回 `SpawnResult(Type)`，
+  `expandSpawnOne` 返回 `SpawnResult(void)`；skip 由 `expandSpawn` 保留 first cause，
+  不在这里写 `Decline`。
 - `Zcu.SemaError!T` / `!?T`：可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的
-  `AnalysisFail`，绝不是形状不匹配（形状走 false/decline）。
+  `AnalysisFail`，绝不是形状不匹配（形状走 false/decline）。这里的 `?T` 仍按上一条解释。
 - `!bool`：可失败谓词。
 - `void` / `!void`：过程（不可失败/可失败）。
 - `abortCompilation`：`noreturn`，不是返回值，也不是可恢复的 error；只用于编译器自己的不变量。

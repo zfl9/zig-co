@@ -659,6 +659,9 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 - **同一失败语义只有一个通道**：形状不支持走返回值 + decline；编译器自检走 `check*` + 回滚；
   内部不变量或门后不可能走 `abortCompilation`。
   `Zcu.SemaError!bool` 里 `error` 是分析失败（OOM/AnalysisFail）、`false` 是拒降，语义不同，可以并存。
+- 结果联合按拒绝形态选：`StepResult(T)` 的 `declined` 只表示“已经记录 decline、没有值”；
+  `SpawnResult(T)` 的 `skip` 携带 `SpawnSkip`，由 spawn 循环保留 first cause。真正的 absence 用
+  `?T`，不要在 decoder 里让 null 兼表拒绝。
 - `abortCompilation` 是唯一的 always-on、`noreturn` 内部失败出口；值位置（`orelse`、`catch`、
   `else =>`、`return`）直接用它。`alwaysAssert` 只负责布尔不变量，失败时转给它。
 - `debugAssert` 只用于编译期或明确测量过的热路径，且该不变量在 release 下必须有另一条 always-on

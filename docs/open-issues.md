@@ -103,6 +103,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 位置守卫与 `@spawn` 报文的措辞 | 同一类“这里不允许”有三种说法（`outside zfn`／`inside defer or errdefer`／`cannot be used in comptime blocks`）；`@spawn args must be a tuple`、`expected 1 argument(s), found 2` 不给“找到什么”、也不带主语；`recursive zfn is not supported` 不解释原因。统一成 “is not allowed in/outside …”；`@spawn` 的 args/target 补 found 类型；参数数目报文带主语并正确单复数（`@spawn args: expected 1 argument, found 2`、`zcall: …`）；递归拒绝补 note（子帧按值内联进父帧，环需要无限帧类型）。`zFnScopeTopOrFail` 改为逐字传整句，守卫清点门因此看得见这三个守卫（原先拼接出来的消息它读不到） | `tests-reject/`（注解同步）、`rej-spawn-args-tuple-count.zig`（新钉子）、`check-guard-coverage.sh`、`check-reject-annotations.sh` |
 | 隐藏三参不进用户侧 argument count | `zcall`／`@spawn` 先判"callee／target 必须是 zfn"，再按**用户侧**计数：zfn 的机器签名尾部三个隐藏参数（task/frame/result）由 pass 回填，报文的 want 与 found 都只算用户写的那些（方法调用的 receiver 两边都算）。原先 field 路径在 `isZFn` 之前就调 `checkCallArgumentCount(… + 3)`，直接路径的 `declared − 3` 又不看 callee 是否 zfn：`zcall ns.leaf(1)` 报 `expected 3 argument(s), found 4`，五参普通函数经 `zcall`／`@spawn` 报 `expected 2 arguments, found 0`。三条路径现在共用 `checkZCallArity`，消息在两条 call 路径上逐字一致，边界取 `Type.zAbiHiddenStart`（该减法只有这一个定义，三个 LLVM 代码生成点用的是同一个） | `tests-reject/rej-zcall-{field-arg-count,field-plain-callee,plain-many-params}.zig`、`rej-spawn-plain-many-params.zig`、`rej-spawn-args-tuple-count.zig` |
 | comptime-only 的结果与恢复值 | zfn 的 user 返回值、`ZTaskContext.Result`、`ResumeArg` 都跨帧边界，必须有运行期表示：`… must not be comptime-only, found '<ty>'`（zfn 那条带 note：会让整个体进编译期，这正是 comptime block 禁用 z 原语的理由；`Result`／`ResumeArg` 那条带 `declared here` note 指向 context 里的声明——拒绝点在 zfn、`@spawn` 或 `@task()`，都不是写错类型的地方）。在三处注册点即拒（`recordZUserRetTy`／`evalZFnUserRetTy`／`getZTaskTypes`），零位的运行期类型（`void`／`u0`／单变体 enum）照常接受。此前没有这道门，`zfn f() type` 经 zcall 会走到 pass 的零位路径，用户读到 `internal compiler error … declined without naming a step` | `tests-reject/rej-zfn-result-{comptime-only,comptime-int,generic-comptime-only}.zig`、`rej-ztask-{resume-arg,result}-comptime-only.zig`、`docs/z-spec.md` §1.3 |
+| decoder 的 null 兼表拒绝 | `?T` 只该表示 absence；decoder 记录 decline 后返回 null，调用方再补一个泛化 step，会让“没有对象”和“已经拒绝”混在一起 | `StepResult(T)`（`ok`／`declined`）用于 `decodeCallSite`、`splitBodyParams`、`buildPlanTables`、`countReads`、`emitDriveSequence`；`SpawnResult(T)`（`ok`／`skip`）用于 `SpawnSite.decode`、`resolveChildFrameType`、`expandSpawnOne`。`declined` 前必须已记录 cause，`skip` 携带 `SpawnSkip` | `docs/failure-handling.md` 返回约定 |
 | 拒绝步骤的日志与 decline 同源 | `decline step=` 只由 6 个 decline 步骤助手写出（`declineAtWalkStep`／`…WithFields`／`…WithTag`／`declineAtDriveStep`／`declineAtDriveSkip`／`declineSelfCheck`），每个助手都记录；新拒绝点必须选族，`lowerZFnBody` 的 `.internal.check = .unnamed` 因此重新成为"缺口"信号。原先约 30 处只 `log.debug` 不记录，用户面孔就是那句 ICE；`redirectUses`／`checkEmittedBody` 的细节行改名 `rewrite-abstain`／`verify-operand`／`verify-place`，不再冒充步骤 | `work/tools/gates/check-decline-helpers.py`（门 `decline-helpers`，teeth 有注入）、`check-zverifier-teeth.sh` |
 | note 与 error 一样要对账 | `check-reject-annotations.sh` 的语法扩成 `// error:` ＋ `// note:`：每条注解必须被**同类**的一条日志行认领（distinct 匹配），所以 note 被删掉或改写都会亮红。递归拒绝与 comptime-only 拒绝的 note 各有用例钉住 | `tests-reject/rej-zfn-recursive*.zig`、`rej-zfn-result-*.zig`、`check-reject-annotations.sh`（`sweep-gate-teeth.sh` 的 `annot` 注入） |
 
@@ -207,15 +208,17 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `ab719cff0cd3fae17e908ddccd6f659fc960049a254a3ab4a028b71a0ed393b8`
+指纹 `4ce4fce6ab31ef675790c11dc7d13ca36f3d457e418ebbee24dae3c2aa16b748`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹相对上一指纹（`e4fa653c…`）为失败处理第二批：失败记录收敛为 `Failure`
-（`shape`/`internal`）加 `Decline.cause`，自检统一挂 `internal.check`，新增失败分类单测；
-用户文案与编译结果未变。
-最近一次全量验证（2026-11-01，失败处理第二批之后；指纹 `ab719cff…`）：全量正例 **627/627**
+本指纹相对上一指纹（`ab719cff…`）为失败处理第三批：`StepResult(T)` 取代五个 decoder 兼表
+decline 的 null，`SpawnResult(T)` 收敛三套 spawn 同构联合；spawn skip 仍由循环保留 first
+cause，诊断文案与编译结果未变。
+最近一次全量验证（2026-11-01，失败处理第三批之后；指纹 `4ce4fce6…`）：全量正例 **627/627**
 （runfail 0、crash 0、timeout 0）、编译器源码全量单元 **73/73**、拒降 **81/81**
 （`./work/run-reject.sh`）、形状矩阵 **156/156**（`SHAPE OK`）、结构门 **32/32 pass / 0 red /
 0 skip**（`./work/gates.sh` exit 0）、注解门 `errors=82/82 notes=7/7`。
+上一条读数（`ab719cff…`，失败处理第二批之后）：正例 627/627、单元 73/73、拒降 81/81、
+形状 156/156、结构门 32/32、注解 `errors=82/82 notes=7/7`。
 上一条读数（`e4fa653c…`，失败处理第一批之后）：正例 627/627、单元 72/72、拒降 81/81、
 形状 156/156、结构门 32/32、注解 `errors=82/82 notes=7/7`。
 上一条读数（`fd729e92…`，命名审查收尾之后）：正例 627/627、单元 72/72、拒降 81/81、
@@ -339,7 +342,7 @@ hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内�
 | `z_lower` 内部类型/工具带 `Z` 前缀（如 `ZSite`、`ZSnapshot`、`ZFnRecord`） | 去掉 `Z` | 审查结论：`Z` 只给方言/ABI 与 AIR tag；内部已是 `CallSite`/`AirSnapshot`/`FnLoweringRecord`/`ChildBodies` |
 | `dev.Env.llvm_only` 加 z 标记 | 保留自然拼写 | 它出现在用户可见的 `-Ddev=llvm_only` 上，fork 身份由 doc 注释标明 |
 
-`spawnSkipSite` 的步骤串（`"zcall-ref-not-an-index"`、`"not-a-zcall"`、`"zcall-not-located"`）
+`SpawnSite.decode` 的步骤串（`"zcall-ref-not-an-index"`、`"not-a-zcall"`、`"zcall-not-located"`）
 是日志值而不是标识符，暂留；若哪天统一，按同族写成 `z-call-*` 并把 `check-*` 工具与用例头一起改。
 
 ### 6.3 验证读数（z_cond_br 批次，历史）
@@ -492,7 +495,7 @@ const CallArg = struct {
 9. 用户诊断 `z pass` → `z lowering pass`，源码、reject 夹具、注释与门槛脚本同步。
 10. z tag 引号清零；只有关键字作为枚举成员的测试夹具保留必要的 `@"zcall"`。
 11. 工具/指标/测试局部术语清理完成；公开 ABI 类型改为 `DriveStatus`，ctx 恢复 helper 改为 `from_ctx`，活跃树不再使用旧词。
-12. AIR/ZIR tag 声明与列举按逻辑序重排；tag 数据字段统一为 `z_call_*`，源级 `zcall_edges` 与 `spawnSkipSite` 日志键保留。
+12. AIR/ZIR tag 声明与列举按逻辑序重排；tag 数据字段统一为 `z_call_*`，源级 `zcall_edges` 与 `SpawnSite.decode` 的日志键保留。
 13. 验证见 §6.6.8。
 
 #### 6.6.8 验证读数（顺序/命名批次）
@@ -559,7 +562,7 @@ const CallArg = struct {
 | `hint_bag_count`/`hint_bags` 是否换 `hint_word*` | **不改**：`bag` 是上游 `Air.UnwrappedSwitch.getHintInner` 对同一个打包字的称呼（`branch_hints_start` 按 `idx / 10` 索引），换词会让读同一版式的两处代码用两个词；在计数点写明出处，免得下一轮审查再改一次 |
 | `SpawnSite.alloc_ref` 是否改 `allocation_ref`；`checkSlotAlign` 与 `requireSlotAlign` 同名不同事 | **都不改**：`alloc_align`/`alloc_size` 是 `Task` 头字段名（`TaskHead.resolve` 按名证），`SpawnSite` 的 `alloc_*` 族沿用 ABI 的词；`checkSlotAlign` 校验的正是"帧派生指针恰好声称帧保证的对齐"，与 `requireSlotAlign` 是同一承诺的判定侧与记录侧。两处各补一句交叉引用 |
 
-**仍保留的同族字符串**：`spawnSkipSite` 的步骤串（`"zcall-ref-not-an-index"`、`"not-a-zcall"`、`"inner-not-a-call"`）。
+**仍保留的同族字符串**：`SpawnSite.decode` 的步骤串（`"zcall-ref-not-an-index"`、`"not-a-zcall"`、`"inner-not-a-call"`）。
 它们是 `--debug-log` 的值而非标识符，`check-*` 工具与用例头按原样钉住；真要统一时按同族写成
 `z-call-*`，并把工具与注解一起改。
 
