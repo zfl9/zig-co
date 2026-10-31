@@ -199,3 +199,47 @@ fn checkZCallArity(
 - `zPseudoResidue`：选 `failZPseudoResidue`，不用 `failIf*`。`Sema.failIfComptime*` 是“条件成立才失败”，而该函数被调用时已经由 `Air.isZResidueTag` 确认，属于无条件失败。
 - `decodeDriveChain` → `decodeDriveInputs`，与它填充的 `DriveInputs` 对齐。
 - `checkZCallArity` 的短名建议：`user_args` → `arg_count`，`declared` → `param_count`，`want` → `expected`；函数很短，不需要 `expected_user_arg_count` / `declared_param_count` 这种长名。
+
+## 8. `pseudo` → `z_inst` 盘点（2026-10-31）
+
+### 8.1 现状
+
+`pseudo` 在仓库里不是一套词，而是三层不同用法：
+
+- **上游/后端伪指令**：`src/arch/x86_64/**`、`src/arch/riscv64/**`、`src/arch/sparc64/**` 的 `pseudo_*` 是汇编/MIR 伪操作；`src/clang*`、`src/libs/mingw.zig` 的 `Pseudo` 是 C++/Windows 概念。这些不是 fork 的 z 指令，不能动。
+- **fork 的 z AIR 指令**：`src/z_lowering.zig` 约 309 行出现 `pseudo`（`pseudo`、`pseudos`、`pseudo_payload`、`PseudoKind`、`PseudoLoc`、`PseudoTarget`、`driver_pseudos` 等）；`src/Sema.zig` 约 58 行（主要是 `z_call`/`z_spawn` 的局部量与 `pseudo_user_ret*`）；`src/Air.zig` 17 处注释加 `ZSpawn.call_pseudo`；`llvm.zig` 的 `zPseudoResidue`；`Air/*`、`Zcu/PerThread.zig`、工具、测试、活文档还有若干。
+- **需要按实际角色改名的误名**：`PseudoLoc`/`locatePseudoBody` 实际也定位普通 `alloc`、inner `.call`、用户实参（spawn decode 的四处调用），不是只定位 z 伪指令；`PseudoTarget`/`pseudo_target` 是调用结果投递目标，也不是“伪指令目标”。
+
+### 8.2 为什么不能全局替换
+
+`z` 只说明方言，不说明“必须展开”。`z_label`/`z_br` 也是 z tag，但它们是 pass 留给 codegen 的 planted 指令，不是 residue。把所有 `pseudo` 换成 `z_inst` 会：
+
+- 把 `PseudoLoc` 错改成 `ZInstLoc`，而它实际定位普通指令；
+- 把 `PseudoTarget` 错改成 `ZInstTarget`，而它实际是 call result 的投递目标；
+- 把 `isZResidueTag` 错并成 `isZTag`，后者会把 planted `z_label` 也当成 residue；
+- 波及后端汇编伪指令和上游 C++ 概念。
+
+### 8.3 建议映射
+
+| 现状 | 含义 | 建议 |
+|---|---|---|
+| `pseudo` / `pseudo_payload` / `pseudos` | 具体 z AIR 指令 | `z_inst` / `z_inst_payload` / `z_insts` |
+| `driver_pseudos` | driver 覆盖的 z_spawn/resume/cancel 数 | `driver_z_insts` |
+| `PseudoKind` / `wantPseudoTag` | drive/spawn 两个展开族 | `ExpansionKind` / `wantsExpansionTag` |
+| `PseudoLoc` / `locatePseudoBody` / `locatePseudoRec` | 任意 AIR 指令的 body 位置 | `InstLoc` / `locateInstBody` / `locateInstRec` |
+| `PseudoTarget` / `pseudo_target` | 调用结果投递目标 | `CallResultTarget` / `call_result_target` |
+| `call_pseudo` | `ZSpawn` 里的 z_call Ref | `z_call_ref`（不要用 `z_call_inst`，它是 Index） |
+| `pseudo_user_ret*` | z_call 的 UserRet | `z_call_user_ret*` |
+| `zPseudoResidue` | 未展开 z 指令的后端兜底 | `failZResidue`（`failIf*` 不合适，调用点已判定 residue） |
+| `countResidualPseudos` | 数 residue tag | `countResidualZInsts` |
+| `replacePseudoWithNoOp` | 把已展开的 z 指令改成 no-op | `replaceZInstWithNoOp` |
+| `lowerTaskPseudo` | 改写 z_task | `lowerZTaskInst` |
+| `pseudoReadsStayInRun` | z_call/@yield 结果的读取判据 | `zInstReadsStayInRun`（或保留到单独判定） |
+| `tests/pseudo-slot-loop-carried.zig` | z 指令结果槽的 loop-carried 钉子 | `tests/z-inst-slot-loop-carried.zig` |
+| `check-pseudo-residue.sh` / 门 `pseudo` | 残留 z 指令门 | `check-z-residue.sh` / 门 `z-residue` |
+
+### 8.4 结论
+
+- **可以引入 `z_inst` 作为“具体的 z AIR 指令”名词**；这比在所有地方继续用裸 `pseudo` 更贴近 fork 的方言命名。
+- **不做全局 `pseudo` → `z_inst` 替换**：保留后端/上游汇编 pseudo；`PseudoLoc`/`PseudoTarget` 按角色改成 `InstLoc`/`CallResultTarget`；residue 继续用 `residue`，不要用 `z_inst` 覆盖 planted tag。
+- 这是一次**词汇迁移**，不是当前 gate/test/local 清理的顺带项：它触及 `ZSpawn.call_pseudo`、日志 key（`pseudos=`/`pseudo=`/`pseudo residue`/carrier `kind=pseudo`）、gate 名和测试文件名，应单独成批并跑完整矩阵。
