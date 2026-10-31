@@ -8,24 +8,28 @@
 
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
-| `return false` | 171 | 常规的形状不匹配：这个输入不收。不改任何东西（可回滚），调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `declineFirstCause(reason)` | 13 † | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `declineAt*` 助手写（见下节），这里剩下的是漏斗级结论（`survey_reason`／`survey_audit`／`spawn_skip`／`operand_walk`／`self_check`）。 | append 之后的拒绝路径 |
-| `assertAlways(ok, why)` | 18 | 本 pass 自己要守的内部法规，常开断言（调查里的 z 指令位置、体句柄）。失败 = 编译器 bug，与输入形状无关。 | 就地，紧挨着那条法规 |
-| `assert*` | 8 | 对本 pass 自己的产出做事后自检（快照 ＋ 回滚套件：3 个函数，`assertLowered` ×1 / `assertChildren` ×3 / `assertEmitOrder` ×4 个调用点）。失败 = 编译器 bug，与输入形状无关。 | 改写之后、Liveness 之前 |
-| `gateFail(why)` | 18 | 改写之后的 fail-fast，用于**门已经保证不可能**的情况。也用在必须有值的表达式位置（`orelse`、`catch`、`else =>`）。每个失败点都点名被违反的法规。绝不用于拒绝输入。经 `ice` panic。 | 门之后的装配 |
-| `ice(fmt, args)` | 14 | 内部不变量被破坏：编译器对自己程序的陈述互相矛盾，用户写什么都造成不了它。带着被违反的事实 panic。 | 任意位置 |
+| `return false` | 181 † | 普通谓词回答“不”，或 append 前的形状拒绝；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
+| `declineFirstCause(reason)` | 13 | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个原因。声明处的报告读它；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `declineAt*` 助手写（见下节）。 | append 之后的拒绝路径 |
+| `alwaysAssert(ok, why)` | 28 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。 | 就地，紧挨着那条法规 |
+| `abortCompilation(fmt, args)` | 82 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。原先两个内部 panic 门面的站点都归到这里。 | 任意位置 |
+| `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
-处数是 2026-10-20 的调用点数（重新数时一个函数定义算一处）；† 一行是 2026-10-31 的重数，含 7 个 decline 助手（6 个写 `decline step=` 的步骤助手 + `declineOperandWalk`）：
+† `return false` 的处数包含大量普通谓词（`valueContainerStaysOnStack`、`brNamesContainer` 等），
+不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
+`assert*` 是高层具名断言（`assertBodyShape`、`assertFrameSignature` 等），失败也走
+`abortCompilation`；它们不是基础原语，不单列计数。
 
 ```
-grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertChildren(\|assertEmitOrder(' src/z_lowering.zig | sort | uniq -c
+grep -o 'return false;\|alwaysAssert(\|abortCompilation(\|debugAssert(' src/z_lowering.zig | sort | uniq -c
 ```
+
+（grep 会把函数定义也算一处；表格里的 `alwaysAssert` 28 与 `abortCompilation` 82 是去掉定义后的调用点。）
 
 决策顺序：谓词不匹配 → `false`；改过之后才拒 → `declineFirstCause` 加具名报告；自产出的不变量 →
-`assert*`（必须有值时用 `gateFail`）；内部不变量或门已保证不可能 → `ice`/`gateFail`。
-某个检查该落哪一档，由下面那张分桶表决定。门上的那些 `return false` 是有探针覆盖的 spec 条款，
-永远不为了省行数删掉。
+`check*`（回滚并记 `self_check`）；内部不变量或门已保证不可能 → `alwaysAssert` 或
+`abortCompilation`。某个检查该落哪一档，由下面那张分桶表决定。门上的那些 `return false` 是有探针
+覆盖的 spec 条款，永远不为了省行数删掉。
 
 已退役，没有活调用方＋下文一条诊断记录就别重新引入：`return .rejected`（`PlantSurveyOutcome`
 调查联合通道，随 `plantSurveyShape` 一起删除）和 `todo(cond, why)`（“收进来但还没实现”的缺口
@@ -39,22 +43,26 @@ grep -o 'return false;\|assertAlways(\|gateFail(\|ice(\|assertLowered(\|assertCh
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return false`（append 前，无改动），或 `declineFirstCause(reason)` 加声明处的具名报告。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | 快照＋回滚套件（`assertLowered`/`assertChildren`/`assertEmitOrder`：还原本体重、记 `zassert … rollback`、在声明处拒绝 `self_check`），必须有值时用 `gateFail`。 |
-| 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `ice()`：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：快照回滚、记 `zassert … rollback`、在声明处拒绝 `self_check`；不 panic。 |
+| 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
-`gateFail` 经 `ice` panic（"gate-guaranteed invariant violated: …"），所以响的那一族是 `ice` 和
-`gateFail`。`assert*` 三件套**故意不 panic**：回滚已经把体还原，定位报告仍然拿得到，而且一个坏
-体不会把整个编译的其余部分藏起来。其余所有出口都是拒绝。
+`abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转到它，
+`debugAssert` 只是 `std.debug.assert` 的别名，不承担安全网。原先的 gate 门面已删除：
+它的值位置用法由 `abortCompilation` 直接承担，"gate 已经保证不可能"这一层语义只写在具体报文里。
+`check*` 自检族**故意不 panic**：回滚已经把体还原，定位报告仍然拿得到，而且一个坏体不会把整个
+编译的其余部分藏起来。其余所有出口都是拒绝。
 
-现成的例子：一个体同时含源级 `zcall` 和 `@yield`（前端只放行其中之一）→ `ice`；`z_spawn`
-少了配对的 `zcall` → `ice`；Task 头偏离发射器编码的版式常量（字段移位、类型变了、state 变体
-重排）→ `ice`，因为这个头类型来自编译器自己的 `lib/std/ztask.zig`；zfn 降完却没有快照 →
-`ice`；零宽度的 switch 操作数 → 单值类型折叠成一条分支，无值类型才拒绝（报文只说这是本 pass
-尚不支持的控制流形状，步骤名 `body-walk-switch-zero-width` 只进 debug log）；事后验证失败 →
-`zassert … rollback` 加 `self_check`（报文说 `internal compiler error`，自检 token 进 note）。
+现成的例子：一个体同时含源级 `zcall` 和 `@yield`（前端只放行其中之一）→ `abortCompilation`；
+`z_spawn` 少了配对的 `zcall` → `abortCompilation`；Task 头偏离发射器编码的版式常量（字段移位、
+类型变了、state 变体重排）→ `abortCompilation`，因为这个头类型来自编译器自己的
+`lib/std/ztask.zig`；zfn 降完却没有快照 → `abortCompilation`；零宽度的 switch 操作数 → 单值类型
+折叠成一条分支，无值类型才拒绝（报文只说这是本 pass 尚不支持的控制流形状，步骤名
+`body-walk-switch-zero-width` 只进 debug log）；事后验证失败 → `zassert … rollback` 加 `self_check`
+（报文说 `internal compiler error`，自检 token 进 note）。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫早期是路由条件，路由并成两相之后它是
-`ice`。二，`ice` 的报文要点名两个互相矛盾的事实，绝不只写 "unreachable"（下文直接禁用）。
+`abortCompilation`。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
+"unreachable"（下文直接禁用）。
 
 **同一档位在报文里也要分族**：`DeclineReason` 的 payload 按谁能修分成两族，措辞不共用——
 形状族（`survey_reason`／`operand_walk`／`spawn_skip`／`drive_step`／`body_walk`）点名用户写的构造；
@@ -97,7 +105,7 @@ survey 降级，其余六个（五个 `fits_*` 的表容量 ＋ 平铺 `z_yield`
 
 - 体一律经 `BodyRef`（偏移句柄，`get()` 每次重读都从活表重新推基址）或 `BodyCursor`（循环形态，
   `next()` 每步重推）持有。**绝不**把体切片绑住再跨过可能 append 的代码。句柄活过回滚时
-  `ice("stale body handle")` 绊线在所有构建模式下都会响。
+  `abortCompilation("stale body handle")` 绊线在所有构建模式下都会响。
 - 从走查里把体交出去的 helper 返回 `BodyRef`，不返回 `[]const Air.Inst.Index`：调用方把那个切片
   绑过自己的 append，正是句柄要防的那个 bug（`surveyBodyRef` 的形状）。
 - 所在函数可能 append 时，指令表按 `tagOf`/`dataOf` 每次现读，不要绑 `.items(.tag)`／
@@ -110,14 +118,14 @@ survey 降级，其余六个（五个 `fits_*` 的表容量 ＋ 平铺 `z_yield`
 
 ## fail-fast 原语与编译器的构建模式
 
-pass 的安全网不能取决于编译器自己是怎么构建的，所以这几个原语在设计上就与构建模式无关：
+pass 的安全网不能取决于编译器自己是怎么构建的，所以 always-on 原语在设计上就与构建模式无关：
 
-- `ice(fmt, args)` —— 无条件的内部编译器错误 panic（`std.debug.panic`），用于"足以证明降级表被
-  读错了"的状态。
-- `gateFail(why)` —— `noreturn` 包装，用于门已保证不可能的情况；可以用在有值的位置。命中它意味着
-  门有 bug，或者输入不是调查过的那个形状。
-- `assertAlways(ok, why)` —— 语句位置的不变量断言；`std.debug.assert` 在关掉运行时安全后会被编译
-  掉，然后顺着内存里碰巧的内容往下跑 —— 那是静默的错编，不是报告。
+- `abortCompilation(fmt, args)` —— 唯一的 always-on、`noreturn` 内部失败出口（`std.debug.panic`）。
+  所有 `alwaysAssert` 失败和原 gate 门面站点都归到这里；不再分两个门面。
+- `alwaysAssert(ok, why)` —— 语句位置的 always-on 不变量断言；失败时调用 `abortCompilation`。
+- `debugAssert(ok)` —— `std.debug.assert` 的透明别名，是这条规则的**显式例外**：只用于编译期，
+  或明确测量过、且 release 下另有 always-on 守卫兜底的热路径。ReleaseFast 下没有检查，因此它
+  不能承担编译器安全网。
 
 所以本 pass **禁用 `unreachable`**：编译器一旦带优化构建，它就是未定义行为，守卫可以被优化掉，
 然后拿着垃圾继续执行。AIR 绊线
@@ -205,8 +213,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以这几
   能力，不是守卫的问题。
 - **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
   `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活夹具。
-- **pass 内部不变量**（`ice`／`gateFail` 的 60 余条报文、`zfn callee must be …` 这类防御态、`Survey.Audit`
-  的六个表检查）。用户写什么都造不出来；它们由 `assertAlways`／`ice` 的常开断言与
+- **pass 内部不变量**（`abortCompilation` 的 80 余条报文、`zfn callee must be …` 这类防御态、`Survey.Audit`
+  的六个表检查）。用户写什么都造不出来；它们由 `alwaysAssert`／`abortCompilation` 的常开断言与
   `check-zverifier-teeth.sh`（四个注入）守着，不靠语料。`Survey.Audit` 这六个**有自己的 token**
   （`survey-air-table-{block,cond,try,try-ptr,inline}`、`survey-yield-table`），报文与 `self_check` 同一套
   措辞（`internal compiler error` ＋ "compiler bug, not a problem with the program" ＋ 点名 token 的 note），
@@ -226,11 +234,16 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
 
 ## 返回约定
 
-- `bool`：true = 收了/降了；false = 干净拒绝（只在 append 之前可以无改动；过了改写点就用
-  `gateFail`，不要用 false）。
-- `?T`：可选查找；null = 没有，永远不表示出错（识别器、槽位）。
-- `Zcu.SemaError!T` / `!?T`：可失败（＋可选）；错误是 OOM/append/intern 失败，绝不是形状不匹配
-  （形状走 false/null）。
+- `bool`：true = 收了/降了；false = 拒绝或普通谓词的“不”。append 前返回 false 可以不改 AIR；
+  append 后返回 false 时必须已经有 `declineFirstCause` 记录原因。不变量破坏用
+  `abortCompilation`，不要用 false。
+- `?T`：可选查找；null 通常表示“没有”。当前少数 decoder（`decodeCallSite`、
+  `splitBodyParams`、`buildPlanTables`、`countReads`、`emitDriveSequence`）会在记录 decline 后
+  返回 null；调用方不能只看 null 就当作 absence。失败分类批次会用显式 `StepResult(T)` 消掉这些
+  例外。
+- `Zcu.SemaError!T` / `!?T`：可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的
+  `AnalysisFail`，绝不是形状不匹配（形状走 false/decline）。
 - `!bool`：可失败谓词。
 - `void` / `!void`：过程（不可失败/可失败）。
+- `abortCompilation`：`noreturn`，不是返回值，也不是可恢复的 error；只用于编译器自己的不变量。
 - `*Of` 识别器：把挂起点结构快照下来，或返回 null；调查期间不改写 AIR（改写只发生在装配阶段）。

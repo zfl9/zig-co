@@ -39,8 +39,8 @@ const AirPrint = @import("Air/print.zig");
 // this pins that assumption at compile time so a future tag-type change fails loudly
 // here instead of silently corrupting extra traffic.
 comptime {
-    std.debug.assert(@sizeOf(Air.Inst.Index) == 4);
-    std.debug.assert(@sizeOf(Air.Inst.Ref) == 4);
+    debugAssert(@sizeOf(Air.Inst.Index) == 4);
+    debugAssert(@sizeOf(Air.Inst.Ref) == 4);
 }
 const InternPool = @import("InternPool.zig");
 const Sema = @import("Sema.zig");
@@ -401,9 +401,9 @@ const TaskHead = struct {
         expected: usize,
     ) usize {
         const idx = structFieldIndexByName(struct_type, ip, name) orelse
-            ice("Task head has no field '{s}'", .{name});
+            abortCompilation("Task head has no field '{s}'", .{name});
         if (idx != expected) {
-            ice("Task head field '{s}' sits at index {d}, the layout constant is {d}", .{
+            abortCompilation("Task head field '{s}' sits at index {d}, the layout constant is {d}", .{
                 name, idx, expected,
             });
         }
@@ -413,7 +413,7 @@ const TaskHead = struct {
     fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!TaskHead {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
-        const struct_type = zcu.typeToStruct(task_ty) orelse ice("Task head is not a struct", .{});
+        const struct_type = zcu.typeToStruct(task_ty) orelse abortCompilation("Task head is not a struct", .{});
         // The ctx index is asserted but not carried: `TaskHead` has no ctx field, so this proves the
         // constant matches the declaration, and every reader then uses the constant itself (the ctx
         // type on both routes, `@task().ctx`, the head's ctx store). Nothing else checks that
@@ -425,17 +425,17 @@ const TaskHead = struct {
         const state = fieldIndex(struct_type, ip, "state", z_task_field_state);
         const canceling = fieldIndex(struct_type, ip, "canceling", z_task_field_canceling);
         if (task_ty.fieldType(alloc_align, zcu).toIntern() != .u32_type) {
-            ice("Task head field 'alloc_align' is not u32", .{});
+            abortCompilation("Task head field 'alloc_align' is not u32", .{});
         }
         if (task_ty.fieldType(alloc_size, zcu).toIntern() != .u32_type) {
-            ice("Task head field 'alloc_size' is not u32", .{});
+            abortCompilation("Task head field 'alloc_size' is not u32", .{});
         }
         if (task_ty.fieldType(canceling, zcu).toIntern() != .bool_type) {
-            ice("Task head field 'canceling' is not bool", .{});
+            abortCompilation("Task head field 'canceling' is not bool", .{});
         }
         const state_union_ty = task_ty.fieldType(state, zcu);
         if (state_union_ty.zigTypeTag(zcu) != .@"union") {
-            ice("Task head field 'state' is not a tagged union", .{});
+            abortCompilation("Task head field 'state' is not a tagged union", .{});
         }
         // The tag type is read below, and only a resolved union has one: `unionTagType` asserts that
         // the field types are resolved. Resolving the task struct does not resolve the field types
@@ -446,9 +446,9 @@ const TaskHead = struct {
         try state_union_ty.resolveFields(pt);
         // Ask for the tag type before decoding the union: an untagged union has no variant order
         // to check, so it must stop here rather than reach the tag decoder.
-        const state_tag_ty = state_union_ty.unionTagType(zcu) orelse ice("Task state union is untagged", .{});
+        const state_tag_ty = state_union_ty.unionTagType(zcu) orelse abortCompilation("Task state union is untagged", .{});
         const union_type = zcu.typeToUnion(state_union_ty) orelse
-            ice("Task state union does not decode", .{});
+            abortCompilation("Task state union does not decode", .{});
         const tag_type = union_type.loadTagType(ip);
         const state_variants = [_]struct { name: []const u8, index: u32 }{
             .{ .name = "spawning", .index = z_state_spawning },
@@ -459,22 +459,22 @@ const TaskHead = struct {
         };
         for (state_variants) |variant| {
             const found = variantIndexByName(tag_type, ip, variant.name) orelse
-                ice("Task state union has no '{s}' variant", .{variant.name});
+                abortCompilation("Task state union has no '{s}' variant", .{variant.name});
             if (found != variant.index) {
-                ice("Task state variant '{s}' sits at tag {d}, the layout constant is {d}", .{
+                abortCompilation("Task state variant '{s}' sits at tag {d}, the layout constant is {d}", .{
                     variant.name, found, variant.index,
                 });
             }
         }
         const entry_ty = task_ty.fieldType(entry, zcu);
         if (entry_ty.zigTypeTag(zcu) != .pointer) {
-            ice("Task head field 'entry' is not a pointer", .{});
+            abortCompilation("Task head field 'entry' is not a pointer", .{});
         }
         // The entry signature is the zfn ABI: the drive calls through it with exactly three
         // erased arguments (task, frame, result), and the spawn writes the field with a bitcast,
         // which accepts any function pointer type. So the parameters are proved here or nowhere.
         const entry_fn_ty = zcu.typeToFunc(entry_ty.childType(zcu)) orelse
-            ice("Task head field 'entry' does not point at a function", .{});
+            abortCompilation("Task head field 'entry' does not point at a function", .{});
         const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
         const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
         const entry_params = entry_fn_ty.param_types.get(ip);
@@ -483,7 +483,7 @@ const TaskHead = struct {
             entry_params[1] != anyopaque_ptr_ty.toIntern() or
             entry_params[2] != opt_anyopaque_ty.toIntern())
         {
-            ice("Task head field 'entry' does not take (*anyopaque, *anyopaque, ?*anyopaque)", .{});
+            abortCompilation("Task head field 'entry' does not take (*anyopaque, *anyopaque, ?*anyopaque)", .{});
         }
         // The return leg is compared only once Sema has published DriveStatus: a body can be decoded
         // before any zfn declaration rewrote its return type, and the drive declines that case by
@@ -492,7 +492,7 @@ const TaskHead = struct {
         // comparison against the wrong enum.
         if (publishedDriveStatusTy(zcu)) |expected_drive_status_ty| {
             if (entry_fn_ty.return_type != expected_drive_status_ty.toIntern()) {
-                ice("Task head field 'entry' does not return the DriveStatus Sema resolved", .{});
+                abortCompilation("Task head field 'entry' does not return the DriveStatus Sema resolved", .{});
             }
         }
         return .{
@@ -527,7 +527,7 @@ fn assertSpawnHeadSeeded(
 ) void {
     for (fields) |field| {
         if (findPrologueStoreTarget(sema, prologue_insts, head_ptr, field) == null) {
-            ice("spawn prologue did not seed @Task() head field {d}", .{field});
+            abortCompilation("spawn prologue did not seed @Task() head field {d}", .{field});
         }
     }
 }
@@ -550,33 +550,33 @@ fn assertFrameParamsSeeded(
     prologue_kind: []const u8,
 ) void {
     if (findPrologueStoreTarget(sema, prologue_insts, frame_ptr, z_frame_field_pc) == null) {
-        ice("{s} prologue did not seed the frame program counter", .{prologue_kind});
+        abortCompilation("{s} prologue did not seed the frame program counter", .{prologue_kind});
     }
     const zcu = sema.pt.zcu;
     const field_count = frame_ty.structFieldCount(zcu);
     for (0..param_slot_count) |slot_pos| {
         const slot = z_frame_field_param_base + slot_pos;
         if (slot >= field_count) {
-            ice("{s} prologue wrote frame parameter slot {d} past the frame's {d} fields", .{
+            abortCompilation("{s} prologue wrote frame parameter slot {d} past the frame's {d} fields", .{
                 prologue_kind, slot, field_count,
             });
         }
         const store_target = findPrologueStoreTarget(sema, prologue_insts, frame_ptr, slot) orelse {
-            ice("{s} prologue did not seed frame parameter slot {d}", .{ prologue_kind, slot });
+            abortCompilation("{s} prologue did not seed frame parameter slot {d}", .{ prologue_kind, slot });
         };
         const store_target_inst = store_target.toIndex() orelse {
-            ice("{s} prologue seeded frame parameter slot {d} through a non-instruction pointer", .{
+            abortCompilation("{s} prologue seeded frame parameter slot {d} through a non-instruction pointer", .{
                 prologue_kind, slot,
             });
         };
         const written_ty = childTypeOfFieldPointer(sema, store_target_inst) orelse {
-            ice("{s} prologue seeded frame parameter slot {d} through a non-field pointer", .{
+            abortCompilation("{s} prologue seeded frame parameter slot {d} through a non-field pointer", .{
                 prologue_kind, slot,
             });
         };
         const declared_ty = frame_ty.fieldType(slot, zcu);
         if (written_ty.toIntern() != declared_ty.toIntern()) {
-            ice("{s} prologue seeded frame parameter slot {d} as type {d} but the frame declares {d}", .{
+            abortCompilation("{s} prologue seeded frame parameter slot {d} as type {d} but the frame declares {d}", .{
                 prologue_kind, slot, @intFromEnum(written_ty.toIntern()), @intFromEnum(declared_ty.toIntern()),
             });
         }
@@ -646,7 +646,7 @@ fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?T
 fn singleValueRef(sema: *Sema, ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const one_possible_value = sema.typeHasOnePossibleValue(ty) catch |err| switch (err) {
         // Neither is raisable here: the pass asks about resolved types outside a comptime frame.
-        error.ComptimeReturn, error.ComptimeBreak => ice("asked for a single value inside a comptime frame", .{}),
+        error.ComptimeReturn, error.ComptimeBreak => abortCompilation("asked for a single value inside a comptime frame", .{}),
         else => |e| return e,
     };
     return if (one_possible_value) |value| Air.internedToRef(value.toIntern()) else null;
@@ -698,7 +698,7 @@ fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
     switch (tagOf(sema, inst)) {
         .block, .loop, .dbg_inline_block => data_ptr.ty_pl.payload = payload,
         .cond_br, .@"try", .switch_br, .loop_switch_br => data_ptr.pl_op.payload = payload,
-        else => gateFail("payload-carrying container tag only"),
+        else => abortCompilation("payload-carrying container tag only", .{}),
     }
 }
 
@@ -748,7 +748,7 @@ const BodyRef = struct {
         const items = self.sema.air_extra.items;
         const end: usize = @as(usize, self.off) + self.len;
         if (end > items.len or items.len < self.extra_len)
-            ice("stale body handle (off={d} len={d} taken={d} live={d})", .{
+            abortCompilation("stale body handle (off={d} len={d} taken={d} live={d})", .{
                 self.off, self.len, self.extra_len, items.len,
             });
         return @ptrCast(items[self.off..][0..self.len]);
@@ -764,7 +764,7 @@ const BodyRef = struct {
     fn range(self: BodyRef, lo: usize, hi: usize) BodyCursor {
         const live_len = self.get().len;
         if (hi > live_len or lo > hi)
-            ice("body cursor range [{d},{d}) over len {d}", .{ lo, hi, live_len });
+            abortCompilation("body cursor range [{d},{d}) over len {d}", .{ lo, hi, live_len });
         return .{ .body = self, .pos = @intCast(lo), .end = @intCast(hi) };
     }
 };
@@ -787,38 +787,30 @@ const BodyCursor = struct {
     }
 };
 
-/// Compiler-internal-error crash: loud in every build mode (unlike debug.assert, which is
-/// stripped without runtime safety). Reserved for states proving the lowering tables were
-/// misread or rolled back under a live handle - continuing would risk a silent miscompile,
-/// which is strictly worse than refusing to compile.
-fn ice(comptime fmt: []const u8, args: anytype) noreturn {
+/// Abort the current compilation with a loud internal compiler error. This is the only
+/// always-on, `noreturn` exit for states that must never occur: continuing would risk a silent
+/// miscompile, and `unreachable` is undefined behavior in a Release-built compiler. It is also
+/// the value-position fallback (`orelse`/`else =>`/`return`) that `alwaysAssert` cannot express.
+fn abortCompilation(comptime fmt: []const u8, args: anytype) noreturn {
     std.debug.panic("z_lowering ICE: " ++ fmt, args);
 }
 
-/// Post-rewrite fail-fast for a gate-guaranteed invariant: the surveys proved this cannot
-/// happen, so a hit means a gate bug or input that differs from what was surveyed. Loud and
-/// optimize-level independent by construction -- `unreachable` is undefined behavior in a
-/// Release-built compiler (the guard can be optimized away and execution continues with
-/// garbage), while the pass's safety net must never depend on how the compiler itself was
-/// built.
-fn gateFail(comptime why: []const u8) noreturn {
-    ice("gate-guaranteed invariant violated: " ++ why, .{});
+/// Always-on boolean assertion for an invariant the pass itself must uphold. `std.debug.assert`
+/// is compiled out without runtime safety and then falls through on whatever memory holds; this
+/// one panics loudly in every build mode. A failure means the pass is wrong, not the program.
+///
+/// Naming: `alwaysAssert`/`debugAssert` are the assertion primitives; higher-level helpers may
+/// keep the `assert*` prefix (`assertBodyShape`, `assertFrameSignature`). `assert*` says "this
+/// must hold or the compiler is broken"; `check*` says "decide, and the caller declines on a no".
+fn alwaysAssert(ok: bool, comptime why: []const u8) void {
+    if (!ok) abortCompilation(why, .{});
 }
 
-/// Always-on check for an invariant the pass itself must uphold. std.debug.assert is compiled
-/// out without runtime safety and then falls through on whatever memory holds; this one panics
-/// loudly in every build mode. Prefer gateFail where the bad path is unreachable by
-/// construction (value positions, `orelse`, `else =>`) and the value must still be produced.
-/// Fail the compilation when `ok` is false: an always-on check for invariants the pass itself must
-/// uphold, so a failure means the pass is wrong rather than the program.
-///
-/// Naming: `assert*` says "this must hold or the compiler is broken" and reports through `gateFail`
-/// or `ice`; `check*` says "decide, and the caller declines on a no". What a caller does with a
-/// failure is the whole difference, so it is in the name -- `assertAlways` never returns,
-/// `checkLowered` answers a question.
-fn assertAlways(ok: bool, comptime why: []const u8) void {
-    if (!ok) gateFail(why);
-}
+/// Debug-only alias of `std.debug.assert`. Use it only where the check sits on a measured hot
+/// path and a release build still has an always-on guard for the same invariant; compile-time
+/// blocks may also use it because no runtime code is produced. It deliberately does not route
+/// through `abortCompilation`: routing it there would make it always-on.
+const debugAssert = std.debug.assert;
 
 /// Borrow a body as an offset handle (see BodyRef). end/len are values, immune to realloc.
 fn borrowBody(sema: *const Sema, end: usize, len: u32) BodyRef {
@@ -834,10 +826,11 @@ fn bodyRefOf(sema: *const Sema, body: []const Air.Inst.Index) BodyRef {
     if (body.len == 0) return .{ .sema = sema, .off = 0, .len = 0, .extra_len = items.len };
     const base = @intFromPtr(items.ptr);
     const start = @intFromPtr(body.ptr);
-    const byte_off = start -| base; // saturating: underflow must reach the ice below, not trap here
+    // Saturating: underflow must reach the abortCompilation below, not trap here.
+    const byte_off = start -| base;
     if (start < base or byte_off % @sizeOf(u32) != 0 or
         byte_off / @sizeOf(u32) + body.len > items.len)
-        ice("body slice outside live extra (len={d} live={d})", .{ body.len, items.len });
+        abortCompilation("body slice outside live extra (len={d} live={d})", .{ body.len, items.len });
     return .{
         .sema = sema,
         .off = @intCast(byte_off / @sizeOf(u32)),
@@ -916,7 +909,7 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
     const ip = &zcu.intern_pool;
     const gpa = pt.zcu.gpa;
     if (zcu.z_validated_ctx_ty != ctx_ty.toIntern()) {
-        ice("terminal hook resolved against a context type Sema never validated", .{});
+        abortCompilation("terminal hook resolved against a context type Sema never validated", .{});
     }
     if (ctx_ty.toIntern() == .void_type) return null;
     if (ctx_ty.zigTypeTag(zcu) != .@"struct") return null;
@@ -991,7 +984,7 @@ fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) Air.
         .struct_field_ptr_index_2,
         .struct_field_ptr_index_3,
         => datas[@intFromEnum(inst)].ty_op.operand,
-        else => gateFail("field-pointer tag expected"),
+        else => abortCompilation("field-pointer tag expected", .{}),
     };
 }
 
@@ -1028,7 +1021,7 @@ fn assertHookIsLastTouch(
         };
         const through_alias = if (hook_field_ptr_inst) |alias| touched == alias.toRef() else false;
         if (touched == task_ref or through_alias) {
-            ice("z lowering pass terminal sequence touches the task after the on_finish hook", .{});
+            abortCompilation("z lowering pass terminal sequence touches the task after the on_finish hook", .{});
         }
     }
 }
@@ -1197,8 +1190,8 @@ fn publishedDriveStatusTy(zcu: *Zcu) ?Type {
 /// Member uniqueness is deliberately not checked here: the rewrite re-lists one value under
 /// several roads (segment replay), so a repeated member is a normal shape once the pass has run.
 ///
-/// A violation panics (`ice`): an AIR table contradicting itself is the pass breaking its own
-/// invariant, never a shape a program can have.
+/// A violation panics (`abortCompilation`): an AIR table contradicting itself is the pass breaking
+/// its own invariant, never a shape a program can have.
 fn assertLoweredAir(sema: *const Sema) void {
     assertBodyShape(sema, airViewOf(sema).getMainBody(), 0);
     // A drain is a body this pass lays down too, and the expansion roads rewrite one when a
@@ -1229,9 +1222,10 @@ fn assertBodyShape(
     const inst_count = tags.len;
     for (body) |inst| {
         const idx = @intFromEnum(inst);
-        // A body member names an instruction that exists (ice, not assert: the panic message
-        // is the diagnosis, and the pass would otherwise read it out of bounds deeper in).
-        if (idx >= inst_count) ice("body member %{d} out of range (air len {d})", .{ idx, inst_count });
+        // A body member names an instruction that exists (abortCompilation, not a recoverable
+        // check: the panic message is the diagnosis, and the pass would otherwise read it out of
+        // bounds deeper in).
+        if (idx >= inst_count) abortCompilation("body member %{d} out of range (air len {d})", .{ idx, inst_count });
         const tag = tags[idx];
         // The fixed-layout containers decode through the same helper the success-path asserts use,
         // so this tripwire and those asserts cannot drift apart. A switch stores variable-width
@@ -1248,7 +1242,7 @@ fn assertBodyShape(
             continue;
         }
         const children = childrenOf(sema, inst) orelse
-            ice("container {s} %{d} does not decode", .{ @tagName(tag), idx });
+            abortCompilation("container {s} %{d} does not decode", .{ @tagName(tag), idx });
         for (children.bodies[0..children.count]) |child| assertBodyShape(sema, child, depth + 1);
     }
 }
@@ -1310,7 +1304,7 @@ const FrameLayout = struct {
     }
 
     fn advance(self: *FrameLayout, rank: u8) void {
-        assertAlways(self.group_rank <= rank, "frame layout group order moved backwards");
+        alwaysAssert(self.group_rank <= rank, "frame layout group order moved backwards");
         self.group_rank = rank;
     }
 
@@ -1343,7 +1337,7 @@ const FrameLayout = struct {
     }
 
     fn appendPcSlot(self: *FrameLayout, gpa: std.mem.Allocator, pc_ty: Type) !void {
-        assertAlways(self.types.items.len == 0, "frame layout pc must open the slot list");
+        alwaysAssert(self.types.items.len == 0, "frame layout pc must open the slot list");
         self.advance(0);
         _ = try self.appendSlot(gpa, pc_ty.toIntern());
         self.params_start = @intCast(self.types.items.len);
@@ -1368,7 +1362,7 @@ const FrameLayout = struct {
 
     fn appendChildSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
         self.advance(4);
-        assertAlways(!self.has_child, "frame layout appends one child slot");
+        alwaysAssert(!self.has_child, "frame layout appends one child slot");
         self.child_start = @intCast(self.types.items.len);
         self.has_child = true;
         return self.appendSlot(gpa, ty);
@@ -1391,7 +1385,7 @@ const FrameLayout = struct {
     }
 
     fn childSlot(self: *const FrameLayout) u32 {
-        assertAlways(self.has_child, "frame layout child slot requires a child group");
+        alwaysAssert(self.has_child, "frame layout child slot requires a child group");
         return self.child_start;
     }
 
@@ -1404,33 +1398,33 @@ const FrameLayout = struct {
     fn assertLayout(self: *const FrameLayout) void {
         const len: u32 = @intCast(self.types.items.len);
         const after_params = self.params_start + self.param_count;
-        assertAlways(after_params <= len, "frame layout boundaries run past the slots");
+        alwaysAssert(after_params <= len, "frame layout boundaries run past the slots");
         // The pc slot is field zero and the param slots follow it, so the body slots start where
         // the params end; an empty group keeps its start unset and reports a zero width instead.
         if (self.has_body_slots) {
-            assertAlways(self.body_slot_start == after_params, "frame layout body slots do not follow the params");
-            assertAlways(self.body_slot_start < len, "frame layout body-slot group is empty");
+            alwaysAssert(self.body_slot_start == after_params, "frame layout body slots do not follow the params");
+            alwaysAssert(self.body_slot_start < len, "frame layout body-slot group is empty");
         } else {
-            assertAlways(self.body_slot_start == 0, "frame layout absent body-slot group keeps a start");
+            alwaysAssert(self.body_slot_start == 0, "frame layout absent body-slot group keeps a start");
             // An absent group occupies zero width, so whatever group exists next starts exactly
             // where the params end. Without these, a `param_count` short of the slots actually
             // appended would open a gap here while every check above stayed satisfied -- the silent
             // mis-offset the doc on this function promises to catch.
             if (self.has_spills) {
-                assertAlways(self.spill_start == after_params, "frame layout spill group leaves a gap");
+                alwaysAssert(self.spill_start == after_params, "frame layout spill group leaves a gap");
             } else if (self.has_child) {
-                assertAlways(self.child_start == after_params, "frame layout child group leaves a gap");
+                alwaysAssert(self.child_start == after_params, "frame layout child group leaves a gap");
             } else {
-                assertAlways(len == after_params, "frame layout slot list runs past the params");
+                alwaysAssert(len == after_params, "frame layout slot list runs past the params");
             }
         }
         // Spills follow the body slots, and a present group is never empty.
         if (self.has_spills) {
-            assertAlways(self.spill_start >= after_params, "frame layout spills overlap the params");
-            assertAlways(self.spill_start < len, "frame layout spills group is empty");
-            assertAlways(self.spill_start > self.body_slot_start, "frame layout spills do not follow the body slots");
+            alwaysAssert(self.spill_start >= after_params, "frame layout spills overlap the params");
+            alwaysAssert(self.spill_start < len, "frame layout spills group is empty");
+            alwaysAssert(self.spill_start > self.body_slot_start, "frame layout spills do not follow the body slots");
         } else {
-            assertAlways(self.spill_start == 0, "frame layout absent spill group keeps a start");
+            alwaysAssert(self.spill_start == 0, "frame layout absent spill group keeps a start");
         }
         // The child zone is the last group, so it starts no earlier than the slot after the
         // highest group that is present.
@@ -1441,10 +1435,10 @@ const FrameLayout = struct {
                 self.body_slot_start + 1
             else
                 after_params;
-            assertAlways(self.child_start >= previous_end, "frame layout child overlaps the group before it");
-            assertAlways(self.child_start < len, "frame layout child group is empty");
+            alwaysAssert(self.child_start >= previous_end, "frame layout child overlaps the group before it");
+            alwaysAssert(self.child_start < len, "frame layout child group is empty");
         } else {
-            assertAlways(self.child_start == 0, "frame layout absent child group keeps a start");
+            alwaysAssert(self.child_start == 0, "frame layout absent child group keeps a start");
         }
     }
 
@@ -1709,7 +1703,7 @@ pub fn lowerFnBody(
     // task type's field table does not work on every path (an inferred-error-set spawn re-enters body
     // analysis while that instantiation is still being resolved).
     if (is_zfn and zcu.z_validated_ctx_ty == .none) {
-        ice("zfn body lowered before Sema validated its context type", .{});
+        abortCompilation("zfn body lowered before Sema validated its context type", .{});
     }
 
     var record: FnLoweringRecord = .{ .is_zfn = is_zfn };
@@ -1717,8 +1711,9 @@ pub fn lowerFnBody(
     var decline: DeclineReason = .none;
     // `sema.air_instructions` holds this body alone: `Sema.analyzeBody` hands the tables over to its
     // caller and empties them on return, so scanning the whole table is scanning the body. That is
-    // what makes the per-body counters below -- and the two `ice` calls that read them -- correct;
-    // the premise lives in a different file, which is why it is stated here rather than assumed.
+    // what makes the per-body counters below -- and the two `abortCompilation` calls that read
+    // them -- correct; the premise lives in a different file, which is why it is stated here rather
+    // than assumed.
     const tags = sema.air_instructions.items(.tag);
     for (tags) |tag| {
         switch (tag) {
@@ -1733,8 +1728,8 @@ pub fn lowerFnBody(
         // z_yield/z_task may only appear inside zfn bodies (gated by AstGen;
         // zfn cannot be inline so inlining cannot carry them along; z instructions are
         // banned in comptime blocks). Violation = Sema-side bug.
-        assertAlways(tag != .z_yield or is_zfn, "z_yield outside a zfn body");
-        assertAlways(tag != .z_task or is_zfn, "z_task outside a zfn body");
+        alwaysAssert(tag != .z_yield or is_zfn, "z_yield outside a zfn body");
+        alwaysAssert(tag != .z_task or is_zfn, "z_task outside a zfn body");
     }
 
     log.debug("func {} is_zfn={} z_insts yield={} call={} spawn={} resume={} cancel={} task={}", .{
@@ -1779,10 +1774,10 @@ pub fn lowerFnBody(
     // built itself, so it crashes instead of picking a lowering for a shape the semantics do not
     // define.
     if (record.z_call_count < record.z_spawn_count) {
-        ice("z_spawn without its companion zcall in the body", .{});
+        abortCompilation("z_spawn without its companion zcall in the body", .{});
     }
     if (record.z_yield_count > 0 and record.z_call_count > record.z_spawn_count) {
-        ice("zfn body holds both a source zcall and @yield (the front end admits one or the other)", .{});
+        abortCompilation("zfn body holds both a source zcall and @yield (the front end admits one or the other)", .{});
     }
 
     // A zfn body rolls back as a whole -- the expansions included -- so the snapshot is taken before
@@ -1816,7 +1811,7 @@ pub fn lowerFnBody(
                 declineFirstCause(&decline, .{ .self_check = .lowered });
                 log.debug("zassert zfn rollback func={}", .{@intFromEnum(func_index)});
             }
-            if (snapshot) |*held| held.restore(sema) else ice("zfn lowering without a snapshot", .{});
+            if (snapshot) |*held| held.restore(sema) else abortCompilation("zfn lowering without a snapshot", .{});
             dropFrameKeys(pt, func_index);
         }
     }
@@ -1883,7 +1878,7 @@ pub fn lowerFnBody(
             // is the subject instead.
             const residual_tag: ?Air.Inst.Tag = if (not_lowered_residue)
                 firstResidueTag(sema.air_instructions.items(.tag)) orelse
-                    gateFail("residue without a residual tag")
+                    abortCompilation("residue without a residual tag", .{})
             else
                 null;
             return reportDeclineAtSource(sema, fn_src, decline, residual_tag);
@@ -2130,7 +2125,7 @@ fn surveyBodyRefFor(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bod
     if (info.body_kind == .drain_body) {
         const ordinal = switch (info.key) {
             .drain_ordinal => |ordinal| ordinal,
-            else => gateFail("drain body without a drain ordinal"),
+            else => abortCompilation("drain body without a drain ordinal", .{}),
         };
         const range = survey.drain_ranges.items[ordinal];
         return bodyRefOf(sema, @ptrCast(sema.air_extra.items[range.off..][0..range.len]));
@@ -2166,7 +2161,7 @@ fn surveyBodyRefFor(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bod
                 const try_extra = view.extraData(Air.Try, datas[@intFromEnum(owner)].pl_op.payload);
                 return borrowBody(sema, try_extra.end, try_extra.data.body_len);
             }
-            return gateFail("try_body owned by a non-try instruction");
+            return abortCompilation("try_body owned by a non-try instruction", .{});
         },
         .inline_body => {
             const inline_extra = view.extraData(Air.DbgInlineBlock, datas[@intFromEnum(owner)].ty_pl.payload);
@@ -2175,13 +2170,13 @@ fn surveyBodyRefFor(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bod
         .case_body => {
             const case_idx = switch (info.key) {
                 .case_idx => |case_idx| case_idx,
-                else => gateFail("switch case body without a case index"),
+                else => abortCompilation("switch case body without a case index", .{}),
             };
             return switchArmOf(sema, owner, case_idx);
         },
         .switch_else => return switchArmOf(sema, owner, null),
         .main => return null,
-        .drain_body => gateFail("drain body reached the owner-payload switch"),
+        .drain_body => abortCompilation("drain body reached the owner-payload switch", .{}),
     }
 }
 
@@ -2246,9 +2241,9 @@ const SpawnCalls = struct {
             const payload = datas[inst_idx].ty_pl.payload;
             const z_call_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[payload + 1]);
             const z_call_inst = z_call_ref.toIndexAllowNone() orelse
-                ice("z_spawn %{d} carries no zcall", .{inst_idx});
+                abortCompilation("z_spawn %{d} carries no zcall", .{inst_idx});
             if (tags[@intFromEnum(z_call_inst)] != .z_call) {
-                ice("z_spawn %{d} names %{} which is not a zcall", .{
+                abortCompilation("z_spawn %{d} names %{} which is not a zcall", .{
                     inst_idx, @intFromEnum(z_call_inst),
                 });
             }
@@ -3295,7 +3290,7 @@ const AirSnapshot = struct {
         defer zcu.comp.mutex.unlock();
         for (self.drains) |drain| {
             const entry = zcu.z_drain_ranges.getPtr(drain.key) orelse
-                gateFail("drain range vanished under a rollback");
+                abortCompilation("drain range vanished under a rollback", .{});
             entry.* = drain.range;
         }
     }
@@ -3454,7 +3449,7 @@ fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
 /// computed values to not crash; true dominance violations go to the verifier).
 /// Structural references (`isStructuralRefTag`) check only full-set members (non-values, no null
 /// risk). A `false` answer tells the caller to decline the body, which is why the name says
-/// `check` rather than `assert` (see `assertAlways`).
+/// `check` rather than `assert` (see `alwaysAssert`).
 fn checkEmitOrder(
     sema: *Sema,
     body: []const Air.Inst.Index,
@@ -3566,7 +3561,7 @@ const InstTable = struct {
         const index = @intFromEnum(inst);
         // Recording an index the table was not sized for means the fill ran before the AIR stopped
         // growing; the pair loop would read that as absence, so fail loudly instead of mislabeling.
-        std.debug.assert(index < self.values.items.len);
+        alwaysAssert(index < self.values.items.len, "instruction table index out of range");
         self.values.items[index] = value;
     }
 
@@ -3576,8 +3571,8 @@ const InstTable = struct {
     /// would make those two spellings disagree, so it fails here instead of settling by last write.
     fn setOnce(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
         const index = @intFromEnum(inst);
-        std.debug.assert(index < self.values.items.len);
-        std.debug.assert(self.values.items[index] == unset);
+        alwaysAssert(index < self.values.items.len, "instruction table index out of range");
+        alwaysAssert(self.values.items[index] == unset, "instruction table entry claimed twice");
         self.values.items[index] = value;
     }
 
@@ -3610,7 +3605,7 @@ const UsersIndex = struct {
     /// the lists start empty; a query past the range answers "no users", the same rule and the same
     /// reason as `InstTable`: the emitter appends instructions after the build.
     fn reset(self: *UsersIndex, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
-        std.debug.assert(self.lists.items.len == 0);
+        alwaysAssert(self.lists.items.len == 0, "users index reset before its previous build finished");
         try self.lists.resize(gpa, count);
         for (self.lists.items) |*list| list.* = .empty;
     }
@@ -3850,8 +3845,8 @@ const Survey = struct {
         // drain's body -- a wrong unwind target rather than a visible failure -- and the two fills are
         // separate loops, which is exactly why this is worth checking.
         const drain_count = self.drain_ranges.items.len;
-        assertAlways(drain_count == self.drain_owners.items.len, "survey drain ranges and sites disagree");
-        assertAlways(drain_count == self.drain_bodies.items.len, "survey drain ranges and bodies disagree");
+        alwaysAssert(drain_count == self.drain_owners.items.len, "survey drain ranges and sites disagree");
+        alwaysAssert(drain_count == self.drain_bodies.items.len, "survey drain ranges and bodies disagree");
         // Loop ancestry, filled once every body is tabled. A body's loop ancestors are its parent
         // body's, plus that parent itself when it is a loop; body ids are assigned parent-first (a
         // body is tabled before its members are walked), so one pass in id order suffices.
@@ -3860,7 +3855,7 @@ const Survey = struct {
             // Parent-first numbering is `addBody`'s own promise, and this loop reads the parent's
             // entry as already filled; a ReleaseFast build that let the order slip would compute an
             // `enclosing_loop` from a stale entry instead of reporting the mistake.
-            assertAlways(parent < body_id, "survey body ids are not parent-first");
+            alwaysAssert(parent < body_id, "survey body ids are not parent-first");
             info.enclosing_loop = if (self.bodies.items[parent].body_kind == .loop_body)
                 parent
             else
@@ -4734,7 +4729,7 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
     return switch (body_kind) {
         .then_body => borrowBody(sema, cond_extra.end, @intCast(then_len)),
         .else_body => borrowBody(sema, cond_extra.end + then_len, @intCast(else_len)),
-        else => gateFail("cond_br arm body kind expected"),
+        else => abortCompilation("cond_br arm body kind expected", .{}),
     };
 }
 
@@ -4766,7 +4761,7 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
 }
 
 fn ownedBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
-    const window = singleBodyWindow(sema, inst) orelse gateFail("single-body container expected");
+    const window = singleBodyWindow(sema, inst) orelse abortCompilation("single-body container expected", .{});
     return borrowBody(sema, window.start, window.len);
 }
 
@@ -4801,7 +4796,7 @@ fn drainRangeOf(sema: *const Sema, owner: Air.Inst.Ref) Zcu.ZDrainRange {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     const entry = zcu.z_drain_ranges.getPtr(.{ .func = sema.func_index, .owner = owner }) orelse
-        gateFail("drain range missing for a located drain member");
+        abortCompilation("drain range missing for a located drain member", .{});
     return entry.*;
 }
 
@@ -4815,14 +4810,14 @@ fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
         .then_body => return condArmOf(sema, inst_loc.owner.?, .then_body),
         .else_body => return condArmOf(sema, inst_loc.owner.?, .else_body),
         .case_body => return switchArmOf(sema, inst_loc.owner.?, inst_loc.case_idx) orelse
-            gateFail("switch case body missing for a located arm"),
+            abortCompilation("switch case body missing for a located arm", .{}),
         .switch_else => return switchArmOf(sema, inst_loc.owner.?, null) orelse
-            gateFail("switch else body missing for a located arm"),
+            abortCompilation("switch else body missing for a located arm", .{}),
         .drain_body => {
             const range = drainRangeOf(sema, inst_loc.drain_owner);
             return borrowBody(sema, range.off, range.len);
         },
-        .try_body => gateFail("try body is not a located instruction body"),
+        .try_body => abortCompilation("try body is not a located instruction body", .{}),
     }
 }
 
@@ -4842,7 +4837,7 @@ fn writeDrainBody(sema: *Sema, owner: Air.Inst.Ref, replacement: []const Air.Ins
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     const entry = zcu.z_drain_ranges.getPtr(.{ .func = sema.func_index, .owner = owner }) orelse
-        gateFail("drain body rewritten after its range disappeared");
+        abortCompilation("drain body rewritten after its range disappeared", .{});
     entry.* = .{ .off = off, .len = @intCast(replacement.len) };
 }
 
@@ -4864,7 +4859,7 @@ fn writeSwitchBody(
     const gpa = sema.gpa;
     switch (body_kind) {
         .case_body, .switch_else => {},
-        else => gateFail("switch body kind expected"),
+        else => abortCompilation("switch body kind expected", .{}),
     }
     // The view copies the extra table's pointer and length, so it is only good until something can
     // move that store: the sizing walk below is read-only, and the writing walk re-derives the view
@@ -4873,8 +4868,10 @@ fn writeSwitchBody(
     const unwrapped = view.unwrapSwitch(owner);
     // One packed word holds ten hints at three bits each, which is the unit `Air.UnwrappedSwitch`
     // calls a `bag` (`getHintInner` indexes `branch_hints_start` by `idx / 10`): the count keeps that
-    // word so the two reads of the same layout are named alike.
-    const hint_bag_count = std.math.divCeil(usize, unwrapped.cases_len + 1, 10) catch unreachable;
+    // word so the two reads of the same layout are named alike. The denominator is a constant, so
+    // ceil((cases_len + 1) / 10) is exactly (cases_len + 10) / 10; keep it as arithmetic rather
+    // than a `divCeil` with an error path this pass forbids.
+    const hint_bag_count = (unwrapped.cases_len + 10) / 10;
     // One walk to size the reservation and find the arm being replaced, a second to write.
     var rebuilt_words: usize = @typeInfo(Air.SwitchBr).@"struct".fields.len +
         hint_bag_count + unwrapped.else_body_len;
@@ -4886,7 +4883,7 @@ fn writeSwitchBody(
         if (body_kind == .case_body and switch_case.idx == case_idx) replaced_old_len = switch_case.body.len;
     }
     if (body_kind == .switch_else) replaced_old_len = unwrapped.else_body_len;
-    const old_len = replaced_old_len orelse gateFail("switch arm to rewrite was not found");
+    const old_len = replaced_old_len orelse abortCompilation("switch arm to rewrite was not found", .{});
     try sema.air_extra.ensureUnusedCapacity(gpa, rebuilt_words - old_len + replacement.len);
     // Every append below is AssumeCapacity against that reservation, so none of them can move the
     // store again; the view is still re-derived, because the reservation itself may have.
@@ -4949,7 +4946,7 @@ fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Ind
         // `singleBodyWindow` does not reach a try body, so the locator never names one; if a
         // later walker widens the search it must also teach this write-back the try payload shape
         // rather than silently rewriting it as a block.
-        .try_body => gateFail("try body is not a located instruction body"),
+        .try_body => abortCompilation("try body is not a located instruction body", .{}),
     }
     const owner = location.owner.?;
     const extra_idx = dataOf(sema, owner).pl_op.payload;
@@ -5009,7 +5006,7 @@ fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index) Zc
     // between, so a position that no member matches means that contract broke. Writing the body
     // back without the expansion would drop a drive (the task stays suspended) or a spawn (the
     // child never starts) in silence, which is the one outcome the pass must never produce.
-    if (!inserted) gateFail("splice position not in its body");
+    if (!inserted) abortCompilation("splice position not in its body", .{});
     try writeBodyAt(sema, location, rebuilt_body.items);
 }
 
@@ -5444,7 +5441,7 @@ const SpawnSite = struct {
         // The declared parameter slice is fetched here, after the last intern-pool growth above: it
         // points into the pool's extra array, so it must not be held across the calls in between.
         const declared_params = (zcu.typeToFunc(callee_func_ty) orelse
-            ice("spawn callee lost its function type between decode steps", .{})).param_types.get(ip);
+            abortCompilation("spawn callee lost its function type between decode steps", .{})).param_types.get(ip);
         for (user_arg_refs, declared_params[0..user_arg_refs.len]) |user_arg, param_ty| {
             site.user_args.appendAssumeCapacity(.{ .ref = user_arg, .param_ty = Type.fromInterned(param_ty) });
         }
@@ -5636,8 +5633,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
             inserted_branch = true;
         }
     }
-    if (!inserted_init) gateFail("spawn prologue position not in its body");
-    if (!inserted_branch) gateFail("spawn first-call branch position not in its body");
+    if (!inserted_init) abortCompilation("spawn prologue position not in its body", .{});
+    if (!inserted_branch) abortCompilation("spawn first-call branch position not in its body", .{});
     try writeBodyAt(sema, site.spawn_inst_loc, new_body.items);
     {
         const live_tags = sema.air_instructions.items(.tag);
@@ -5769,7 +5766,7 @@ fn emitSpawnCtx(
     // `init` -- whose signature Sema validated against this same type. Assert the identity instead
     // of trusting it, so a second context appearing in a compilation cannot be used silently.
     if (zcu.z_validated_ctx_ty != ctx_ty.toIntern()) {
-        ice("spawn head built from a context type Sema never validated", .{});
+        abortCompilation("spawn head built from a context type Sema never validated", .{});
     }
     const ctx_size = try abiSizeOrFail(pt, "spawn-ctx-size", ctx_ty);
     const ctx_ptr_inst = try writer.appendFieldPtr(
@@ -5974,7 +5971,7 @@ const LowerWriter = struct {
         const zcu = writer.sema.pt.zcu;
         const pointee = airViewOf(writer.sema).typeOf(lhs, &zcu.intern_pool).childType(zcu);
         if (!pointee.hasRuntimeBits(zcu)) {
-            ice("z lowering pass built a store through a zero-width pointee", .{});
+            abortCompilation("z lowering pass built a store through a zero-width pointee", .{});
         }
         return writer.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = lhs,
@@ -6197,7 +6194,7 @@ const LowerWriter = struct {
         // a wrong value: it silently hands the reader whatever the other writer parked there. The
         // existing nets check capacity and trailing bounds, neither of which sees a gap, so the
         // stretch is measured here instead.
-        assertAlways(sema.air_extra.items.len == first_word + payload_words, "switch payload got a gap");
+        alwaysAssert(sema.air_extra.items.len == first_word + payload_words, "switch payload got a gap");
         return writer.appendInstIndex(.{ .tag = .switch_br, .data = .{ .pl_op = .{
             .operand = operand,
             .payload = payload,
@@ -8130,7 +8127,7 @@ const Emitter = struct {
     /// both is an invariant break.
     fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
         if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr = alloc_inst, .needs_append = false };
-        const slot = self.tables.value_container_slot.get(container_inst) orelse gateFail("container slot in neither the stack nor the frame list");
+        const slot = self.tables.value_container_slot.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
         const container_ty = dataOf(self.sema, container_inst).ty_pl.ty.toType();
         const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, container_ty)).toIntern());
         const field_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
@@ -8144,7 +8141,7 @@ const Emitter = struct {
     /// null there, exactly as a `void` result is.
     fn deliveryPtr(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
         const site = self.tables.call_site_of.get(z_inst) orelse
-            gateFail("call delivery pointer without a call-site record");
+            abortCompilation("call delivery pointer without a call-site record", .{});
         if (!site.child_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
         if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| return alloc_inst.toRef();
         if (self.tables.call_result_slot.get(z_inst)) |slot| {
@@ -8198,7 +8195,7 @@ const Emitter = struct {
     /// skips on that road are the agreed cost of not checking. The guard below is therefore
     /// emitted on every `zcall` call site, not on every suspension point.
     fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
-        const task_ty = self.tables.task_ty orelse gateFail("cancel guard without a task type");
+        const task_ty = self.tables.task_ty orelse abortCompilation("cancel guard without a task type", .{});
         const bool_ty_ref = Air.internedToRef(.bool_type);
         const bool_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
         const task_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
@@ -8372,7 +8369,7 @@ const Emitter = struct {
                 // them. A single-valued parameter needs no load: its one value is what the callee's
                 // body uses in place of an `.arg`.
                 const single = (try singleValueRef(self.sema, arg.param_ty)) orelse
-                    gateFail("parameter without a slot but with more than one value");
+                    abortCompilation("parameter without a slot but with more than one value", .{});
                 try call_args.append(self.gpa, single);
             }
         }
@@ -9044,7 +9041,7 @@ fn branchTargetBlock(
     gpa: std.mem.Allocator,
     out: *std.ArrayListUnmanaged(u32),
 ) !void {
-    const target = label_block.get(id) orelse gateFail("branch target without a label block");
+    const target = label_block.get(id) orelse abortCompilation("branch target without a label block", .{});
     try out.append(gpa, target);
 }
 
@@ -9384,7 +9381,7 @@ fn checkEmittedBody(
             // counter is wrong -- the pass, not the program -- and a decline would report it as an
             // unsupported shape.
             const entry = try label_block.getOrPut(gpa, id);
-            if (entry.found_existing) gateFail("duplicate z_label id");
+            if (entry.found_existing) abortCompilation("duplicate z_label id", .{});
             entry.value_ptr.* = block;
         }
     }
@@ -9846,13 +9843,13 @@ const FrameSignature = struct {
         tiers: StackTiers,
     ) Zcu.SemaError!void {
         if (plan.pc_ty.toIntern() != self.pc_ty.toIntern()) {
-            ice("spawn expansion changed the program-counter type the frame sized", .{});
+            abortCompilation("spawn expansion changed the program-counter type the frame sized", .{});
         }
         if (!std.mem.eql(Air.Inst.Index, self.suspend_points, plan.suspend_points.items)) {
-            ice("spawn expansion changed the suspend-point list the frame sized", .{});
+            abortCompilation("spawn expansion changed the suspend-point list the frame sized", .{});
         }
         if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
-            ice("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
+            abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
         }
         // Every use the expansion added must stay in the segment that owns the storage it reads: a
         // value the frame left on the stack lives for one drive, so a read from a later segment
@@ -9873,7 +9870,7 @@ const FrameSignature = struct {
             // was appended. A value-carrying container or an `alloc` here would take a slot the
             // published frame does not have.
             if (!isSpawnExpansionInst(sema, inst)) {
-                ice("spawn expansion built {s}, which the published frame was not sized for", .{
+                abortCompilation("spawn expansion built {s}, which the published frame was not sized for", .{
                     @tagName(tagOf(sema, inst)),
                 });
             }
@@ -9882,7 +9879,7 @@ const FrameSignature = struct {
             // Every tag above is one this walk reads, so an abstention means the walk regressed -- and
             // an instruction it skips is a stack-tier read the scan below never sees.
             if (!outcome.ok) {
-                ice("spawn expansion built a {s} instruction the operand walk does not read", .{
+                abortCompilation("spawn expansion built a {s} instruction the operand walk does not read", .{
                     @tagName(tagOf(sema, inst)),
                 });
             }
@@ -9895,7 +9892,7 @@ const FrameSignature = struct {
                 if (!on_stack) continue;
                 const operand_seg = order_walk.seg_of.get(operand) orelse continue;
                 if (operand_seg != inst_seg) {
-                    ice("spawn expansion reads stack-tier value %{} from a later segment", .{
+                    abortCompilation("spawn expansion reads stack-tier value %{} from a later segment", .{
                         @intFromEnum(operand),
                     });
                 }
@@ -10112,7 +10109,7 @@ const PlanTables = struct {
                             .br => .{ .container = dataOf(sema, inst).br.block_inst },
                             .ret, .ret_safe => .result,
                             .store, .store_safe => .{ .store = inst },
-                            else => gateFail("z instruction use past the br/ret/store filter above"),
+                            else => abortCompilation("z instruction use past the br/ret/store filter above", .{}),
                         };
                     }
                 }
@@ -10910,7 +10907,7 @@ const BodyPrologue = struct {
                     user,
                     def,
                     def_ty,
-                    slot_ptr orelse gateFail("read placement without a slot or a single value"),
+                    slot_ptr orelse abortCompilation("read placement without a slot or a single value", .{}),
                 );
             if (!placed) {
                 declineOperandWalk(self.decline, self.sema, user);
@@ -11127,9 +11124,9 @@ fn assertParamSlotSequence(
     const ip = &zcu.intern_pool;
     const fn_ty = Type.fromInterned(zcu.funcInfo(func_index).ty);
     const fn_info = zcu.typeToFunc(fn_ty) orelse
-        ice("zfn body {d} has no function type", .{@intFromEnum(func_index)});
+        abortCompilation("zfn body {d} has no function type", .{@intFromEnum(func_index)});
     if (fn_info.param_types.len < z_hidden_param_count) {
-        ice("zfn body {d} declares fewer parameters than the hidden ABI triple", .{
+        abortCompilation("zfn body {d} declares fewer parameters than the hidden ABI triple", .{
             @intFromEnum(func_index),
         });
     }
@@ -11138,20 +11135,20 @@ fn assertParamSlotSequence(
     for (declared_user_params) |param_ty| {
         if (!try paramNeedsSlot(sema, Type.fromInterned(param_ty))) continue;
         if (slot_pos >= arg_insts.len) {
-            ice("zfn body {d} has no slot for declared parameter {d}", .{
+            abortCompilation("zfn body {d} has no slot for declared parameter {d}", .{
                 @intFromEnum(func_index), slot_pos,
             });
         }
         const arg_ty = dataOf(sema, arg_insts[slot_pos]).arg.ty.toType();
         if (arg_ty.toIntern() != param_ty) {
-            ice("zfn body {d} parameter slot {d} holds type {d}, declared {d}", .{
+            abortCompilation("zfn body {d} parameter slot {d} holds type {d}, declared {d}", .{
                 @intFromEnum(func_index), slot_pos, @intFromEnum(arg_ty.toIntern()), @intFromEnum(param_ty),
             });
         }
         slot_pos += 1;
     }
     if (slot_pos != arg_insts.len) {
-        ice("zfn body {d} has {d} parameter slots, declared {d}", .{
+        abortCompilation("zfn body {d} has {d} parameter slots, declared {d}", .{
             @intFromEnum(func_index), arg_insts.len, slot_pos,
         });
     }
@@ -11298,7 +11295,7 @@ fn emitPlan(
     // every table built over Sema-era indices, and the damage would surface as a dangling slice
     // rather than as a wrong answer. The try stand-ins are the first growth on purpose.
     if (sema.air_instructions.len != entry_air_len) {
-        ice("plan layer appended instructions before the first growth: entry={d} now={d}", .{
+        abortCompilation("plan layer appended instructions before the first growth: entry={d} now={d}", .{
             entry_air_len, sema.air_instructions.len,
         });
     }
@@ -11551,7 +11548,7 @@ fn emitPlan(
                 .owner = owner.toRef(),
             }) orelse continue;
             if (hit.len == 0) continue;
-            if (!emitter.drains_used.contains(owner)) ice(
+            if (!emitter.drains_used.contains(owner)) abortCompilation(
                 "cancel drain for zcall site %{} was never spliced",
                 .{@intFromEnum(owner)},
             );

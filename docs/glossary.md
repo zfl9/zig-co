@@ -90,7 +90,7 @@
 |---|---|---|
 | gate（门） | 形状校验（`if (!cond) return false`）；154+ 道，防火墙非债 | 全文件 |
 | 软拒漏斗 | 形状软拒（首因 sticky；终端检查一次；残留 z 指令即报 Sema 错误） | `declineFirstCause` / `DeclineReason` |
-| assert* / check* | `assert*` = 必真否则 ICE（`assertAlways`、`assertFrameParamsSeeded`、`assertHookIsLastTouch`）；`check*` = 判定，失败由调用方拒降（`checkLowered`、`checkEmitOrder`） | `assertAlways` 的 doc |
+| assert* / check* | `assert*` = 高层具名必真断言，失败经 `abortCompilation`（`assertBodyShape`、`assertFrameSignature`）；原语是 `alwaysAssert`（always-on）与 `debugAssert`（`std.debug.assert` 别名）；`check*` = 判定，失败由调用方拒降（`checkLowered`、`checkEmitOrder`） | `alwaysAssert` 的 doc |
 | arity | 参数个数/元数；只作为代码规则名保留（`checkZCallArity`），注释、测试文件名与用户报文用 `argument count` | `checkZCallArity` |
 | 快照回滚 | 非成功即 restore + drop frame 键（孤儿不外泄） | `AirSnapshot` / `dropFrameKeys` |
 | live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |

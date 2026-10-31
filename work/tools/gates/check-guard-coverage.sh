@@ -19,7 +19,7 @@
 # `@Task`), the context type (`ZTaskContext`), or the declarations the primitives read
 # (`std.ztask`): the hook validators report against the field family, and the `@Task()`/`DriveStatus`
 # chain reports against the std module, so a vocabulary that only knew primitives walked straight
-# past both families. assertAlways invariant messages are deliberately out of scope: they are
+# past both families. alwaysAssert invariant messages are deliberately out of scope: they are
 # internal backstops, not user-facing guards, and no case can reach them by design.
 #
 # Coverage: a guard is covered when some `// error:` annotation contains its text -- the same

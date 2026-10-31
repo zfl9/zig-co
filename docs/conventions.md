@@ -648,20 +648,24 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 
 | 动词 | 语义 | 失败通道 |
 |---|---|---|
-| `assert*` | 必真不变式（结构上用户形状不可能使其为假） | panic（`ice`/`assertAlways`） |
+| `alwaysAssert` / `debugAssert` | 断言原语：前者 always-on，后者是 `std.debug.assert` 的别名 | `alwaysAssert` 失败走 `abortCompilation`；`debugAssert` 随构建模式消失 |
+| `assert*` | 高层具名断言（结构上用户形状不可能使其为假） | panic，经 `abortCompilation` |
 | `check*` | 判定 | 返回 bool/原因，调用方 decline |
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
 | `decline*` | 记录拒降理由 | `declineAtWalkStep`/`declineFirstCause` |
 
-- **同一失败语义只有一个通道**：形状不支持走返回值 + decline，编译器自检不成立走 panic。
+- **同一失败语义只有一个通道**：形状不支持走返回值 + decline；编译器自检走 `check*` + 回滚；
+  内部不变量或门后不可能走 `abortCompilation`。
   `Zcu.SemaError!bool` 里 `error` 是分析失败（OOM/AnalysisFail）、`false` 是拒降，语义不同，可以并存。
+- `abortCompilation` 是唯一的 always-on、`noreturn` 内部失败出口；值位置（`orelse`、`catch`、
+  `else =>`、`return`）直接用它。`alwaysAssert` 只负责布尔不变量，失败时转给它。
+- `debugAssert` 只用于编译期或明确测量过的热路径，且该不变量在 release 下必须有另一条 always-on
+  守卫；它不得承担编译器安全网。`comptime` 块使用它是合法的，因为不生成运行期检查。
 - `assert*` 不得用于用户可触发的拒绝：合法程序不该以编译器 panic 收场。
 - `fail*` 只用于本人已经确定要失败的站点，失败原因由函数写出；`failIf*` 才表示“函数自己检查条件”。
   调用点已经判定 residue 时用 `failZResidue`，不要写成 `failIfZResidue`。
-- `gateFail` 是 pass 内部门后不可能分支的 panic，保留既有名字；新代码按通道选 `assert*` 或
-  `fail*`，不要另造 `failFast*`。
 - `verify*` 不再开新名字：后置验证若 panic 就是 `assert*`，若返回判定就是 `check*`；旧名随文件
   演进收敛，不为改名而改名。
 
@@ -790,7 +794,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 - **何时改的、改了几处、在哪个提交、谁先做过什么**。`git log` / `git blame` / `git log -S` 就是干这个的；
   文件里再抄一份，就是一本手工维护的第二本账，下次编辑就开始过期。
 - **相对时间**：“昨晚”“上次”“目前这版”——比日期更糟，一周后完全无法还原。
-- **变更叙述**：“2026-09-22 重测，`.rejected` 通道退役，最后 5 个 `unreachable` 改成 `gateFail`”
+- **变更叙述**：“2026-09-22 重测，`.rejected` 通道退役，最后 5 个 `unreachable` 改成 `abortCompilation`”
   ⇒ 它们是 git log 的条目与 `docs/open-issues.md` 的判词，不该穿过两份账。
 
 **三种日期例外（只有这三种）**：

@@ -207,14 +207,17 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `fd729e92ff75875008bdc73a88780836951832d728b8e630c91d235726217a47`
+指纹 `e4fa653c463cab373a0aa54be1e41183215db7157abbd3f0eef3118fa2f9ce66`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹相对上一指纹（`1c951480…`）为命名审查收尾：`InstLoc`/`DriveInputs`/定位节注释、
-三个 debug step 名与一个测试文件名同步（无编译结果变化），矩阵已重跑。
-最近一次全量验证（2026-10-31，命名审查收尾之后；指纹 `fd729e92…`）：全量正例 **627/627**
+本指纹相对上一指纹（`fd729e92…`）为失败处理第一批：内部 panic 门面收敛为
+`abortCompilation`，断言原语统一为 `alwaysAssert`/`debugAssert`；4 处运行期 debug 断言升为
+`alwaysAssert`，`catch unreachable` 清除。只有内部 panic 文案变化，编译结果未变；矩阵已重跑。
+最近一次全量验证（2026-11-01，失败处理第一批之后；指纹 `e4fa653c…`）：全量正例 **627/627**
 （runfail 0、crash 0、timeout 0）、编译器源码全量单元 **72/72**、拒降 **81/81**
 （`./work/run-reject.sh`）、形状矩阵 **156/156**（`SHAPE OK`）、结构门 **32/32 pass / 0 red /
 0 skip**（`./work/gates.sh` exit 0）、注解门 `errors=82/82 notes=7/7`。
+上一条读数（`fd729e92…`，命名审查收尾之后）：正例 627/627、单元 72/72、拒降 81/81、
+形状 156/156、结构门 32/32、注解 `errors=82/82 notes=7/7`。
 上一条读数（`1c951480…`，`pseudo` → `z_inst` 词汇迁移之后）：正例 627/627、单元 72/72、
 拒降 81/81、形状 156/156、结构门 32/32、注解 `errors=82/82 notes=7/7`。
 上一条读数（`7abcaba1…`，第二轮命名 review 落地、`Sema` 注释尚未改词）：正例 627/627、单元 72/72、

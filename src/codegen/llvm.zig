@@ -6186,9 +6186,9 @@ pub const FuncGen = struct {
         if (i + 1 >= body.len) return false;
         const follower = tags[@intFromEnum(body[i + 1])];
         if (follower == .z_label) return true;
-        // `ice` belongs to `z lowering`, which owns the decline log scope; this file has no such
-        // machinery, so the contract break reports itself. The message carries the pass's name
-        // because the layout it describes is the pass's decision, not the backend's.
+        // `abortCompilation` belongs to `z lowering`, which owns the decline log scope; this file
+        // has no such machinery, so the contract break reports itself. The message carries the
+        // pass's name because the layout it describes is the pass's decision, not the backend's.
         std.debug.panic(
             "z lowering contract violation: terminator followed by .{s} (expected .z_label)",
             .{@tagName(follower)},

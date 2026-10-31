@@ -10450,9 +10450,9 @@ fn checkInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
 /// `unstack` (and before any caller append), or the slice it reads is already reused memory.
 ///
 /// Counterparts: Sema (`zirZDeferDrain`) degrades an empty range or an instruction with no associated
-/// site to a skip and records no table entry, and the flat emitter aborts (`ice`) when a recorded
-/// range was never spliced onto its site's cancel arm. The three layers therefore agree on the
-/// contract "no live plain defer -> no instruction -> no entry -> nothing to splice".
+/// site to a skip and records no table entry, and the flat emitter aborts (`abortCompilation`)
+/// when a recorded range was never spliced onto its site's cancel arm. The three layers therefore
+/// agree on the contract "no live plain defer -> no instruction -> no entry -> nothing to splice".
 fn emitZDeferDrain(gz: *GenZir, scope: *Scope) InnerError!void {
     const astgen = gz.astgen;
     const fn_gz = astgen.fn_block orelse return;

@@ -62,7 +62,7 @@ fail() {
 
 # Field 1 is the mutation name the emitter understands, field 2 is the wording its refusal must
 # carry. `drop-label` is the odd one: a branch whose target has no block is not a shape the pass can
-# decline, so it aborts through `gateFail` and the assertion is the invariant's own name.
+# decline, so it aborts through `abortCompilation` and the assertion is the invariant's own name.
 #
 # The four injections and the clean control compile the same case under five different compilers, so
 # they are independent and run side by side: five sequential compiles cost ~15s, none of which is
