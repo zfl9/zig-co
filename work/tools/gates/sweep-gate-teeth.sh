@@ -7,7 +7,7 @@
 # evidence. This tool re-establishes that evidence on demand, for every gate whose input a caller can
 # override: it doctors one input, requires a non-zero exit *and* the specific wording, and reverts.
 # Gates that need a build, or read the real tree instead of a path they are handed, are outside its
-# reach; the four that run corpus pins fail on their own when the census the pins print reads zero.
+# reach; the three that run corpus pins fail on their own when the census the pins print reads zero.
 #
 # It is the `teeth` gate in `gates.sh` (about two seconds warm), because a proof nobody re-runs is
 # the thing this tool exists to prevent: every case depends on an exact line of the source it guards,
@@ -316,6 +316,20 @@ assert t.count(old) == 1
 p.write_text(t.replace(old, 'log.debug("walk origin={s}", .{origin});\n', 1))
 PY
 expect_red failure_origins 'does not write a failure origin log' python3 "$TOOLS/check-failure-origins.py" --file "$T/failure_origins/z_lowering.zig"
+
+# 25. log schema: an event the vocabulary does not know. The line still has `key=value` fields, so
+# only the event allowlist separates it from a valid record; a reader following `grep '^event:'`
+# would find nothing. The copy also proves the gate reads the file it is handed.
+prepare log_schema
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/log_schema/z_lowering.zig"
+python3 - "$T/log_schema/z_lowering.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = 'log.debug("drive-skip: skipped={d}", .{skipped.count()});'
+assert t.count(old) == 1
+p.write_text(t.replace(old, 'log.debug("drive skip: skipped={d}", .{skipped.count()});', 1))
+PY
+expect_red log_schema 'unknown log event' python3 "$TOOLS/check-log-schema.py" --file "$T/log_schema/z_lowering.zig"
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

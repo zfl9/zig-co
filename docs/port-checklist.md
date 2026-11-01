@@ -85,10 +85,8 @@
 `run-unit.sh` ✓）、`src/Compilation.zig`（`zig cc -O*` 原样转发，门 `check-c-opt-flags.sh` ✓）。
 三项都属“fork 个性化”而非 z 语义，但同样是上游侵入，pull 时必须逐个看 ✓。
 
-**新增依赖边**：`z_lowering.zig` 现直接 `@import`
-`Air/print.zig` ✓ 与 `build_options` ✓（审计调用上游打印器作第二意见 ✓）⇒ 上游改以下任一点即
-**编译期红** ✓（不是静默失配 ✗）：`Air.print.writeInst` 的签名 ✓、`std.io.Writer.Allocating` 的 API ✓、
-`build_options.enable_debug_extensions` ✓（审计整体由其门控 ✓）。审计本体另由
-`ZIG_CO_AUDIT_AIR_OPERANDS` 开关 ✓、默认零开销 ✓ ⇒ 不影响生产路径 ✓。
-**同时提醒 ✓**：该打印器**不保证对 pass 改写中的 AIR 可渲染** ✗（容器体会 SIGSEGV ✓）⇒ 任何
-“在 pass 内渲染 AIR”的后续代码必须先查个案（git 历史与 2026-09-21 前后 sessions，走查差分审计）✓。
+**新增依赖边**：`z_lowering.zig` 不再直接 `@import` 上游打印器或 `build_options`。操作数差分审计曾引入的
+`Air/print.zig`、`std.io.Writer.Allocating` 与 `build_options.enable_debug_extensions` 已随
+`ZIG_CO_AUDIT_AIR_OPERANDS` 一起移除；上游改这些点不再经由本 pass 产生编译期红。
+“在 pass 内渲染 AIR”的后续代码仍须先查个案：该打印器**不保证对 pass 改写中的 AIR 可渲染** ✗
+（容器体会 SIGSEGV ✓）。

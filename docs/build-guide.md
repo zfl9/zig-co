@@ -261,7 +261,7 @@ work/log/build.pid           # 后台 PID 句柄
   **构建缓存与测试缓存不同组**：构建缓存的失效点在 **zig2** 变化，矩阵缓存在 **stage3** 变化，
   而 `run.sh` 的版本戳守卫在 stage3 变化时整删自己的组，同组会把增量构建缓存连带删掉。
   **一个编译代一个 global**：三者报同一个版本串，manifest 以版本串为键，共享 global 会让一代的条目被另
-  一代当成命中（`zverifier` 的注入式编译因此必须私有 local 与 global 两道 cache）。
+  一代当成命中。
   禁 `~/.cache/zig`（与系统标准 zig 撞键，且那是 11G 的来源）：`cache-isolation` 门把 HOME/XDG 指到
   草稿目录后断言一次真实编译仍落在 `work/cache`。
 

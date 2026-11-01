@@ -185,6 +185,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 | 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.sh [-v]`（已接入 `gates.sh`） |
 | 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`） |
 | 失败原点的日志与返回值同源（`failure origin=` 由失败助手写，助手必须返回 `Failure`；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留） | `./work/tools/gates/check-failure-origins.py`（门 `failure-origins`，已接入 `gates.sh`） |
+| 日志事件/字段 schema（事件名 kebab-case、字段 snake_case、`failure origin=`/`spawn refusal: origin=` 精确拼写、无 `getenv`/`ZIG_CO_*` 调试开关） | `./work/tools/gates/check-log-schema.py`（门 `log-schema`，已接入 `gates.sh`） |
 | tests-probe/ 探针矩阵（六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写），全部改完后跑 `--verify-sweep old[,old...] [--except PREFIX]` 断言旧名已从全仓消失（**禁止** `sed -i`／随手脚本替换） |
@@ -345,7 +346,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 
 ### 4.3 `ZIG_CO_*` 环境变量全表
 
-当前 **33 个**（以 `grep -rhoE 'ZIG_CO_[A-Z0-9_]+' work --include='*.sh' --include='*.py' | sort -u` 为准）。
+当前 **32 个**（以 `grep -rhoE 'ZIG_CO_[A-Z0-9_]+' work --include='*.sh' --include='*.py' | sort -u` 为准）。
 未列的 `ZIG_*` 是 zig 自带的（`ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 由 `dir.sh` 导出，见 §2.6）。
 
 **目录与保留**
@@ -399,8 +400,6 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `ZIG_CO_GATES_TIMING` | 未设 | 非空则汇总行改印逐门耗时排序（而不是只印最慢四道） |
-| `ZIG_CO_ZVERIFY_MUTATE` | 未设 | `zverifier` 门的注入：`duplicate`/`drop-label`/`dominance`/`align`（嵌进编译器，debug extensions 关闭时编掉） |
-| `ZIG_CO_AUDIT_AIR_OPERANDS` | 未设 | 打开操作数审计（`operand-audit` 门用；同上编掉） |
 
 **交叉矩阵**
 

@@ -55,7 +55,7 @@ declared_names="$(grep -oE '^[[:space:]]*gate [A-Za-z0-9_-]+' "${BASH_SOURCE[0]}
 declared_count="$(printf '%s\n' "$declared_names" | wc -l)"
 
 # A small pool on purpose. The expensive gates are themselves parallel (c-opt compiles six ways at
-# once, zverifier five), so a wide pool buys seconds and costs contention: measured on 12 cores,
+# once), so a wide pool buys seconds and costs contention: measured on 12 cores,
 # -j3 is both the fastest and the only setting that stayed green across repeated runs, -j4 and -j6
 # traded places with each other and lost verdicts to oversubscription. A quarter of the cores,
 # capped at 4, keeps the overlap without filling the machine.
@@ -263,10 +263,8 @@ gate build-summary "$G/check-build-summary-default.sh"
 # wrong level still links and still passes, so the loss is the level itself and the cached object key
 # that cannot tell O1 from O3 (work/tools/gates/check-c-opt-flags.sh).
 gate c-opt "$G/check-c-opt-flags.sh"
-# That the emitted-body verifier actually rejects things, and names which check did it. A working
-# tree exercises only the passing side of it, so nothing else distinguishes a verifier that checks
-# from one that returns true (work/tools/gates/check-zverifier-teeth.sh).
-gate zverifier "$G/check-zverifier-teeth.sh"
+# The emitted-body verifier's four checks are source-level now: the dynamic fault injection that
+# used to name them went away with the debug environment switches, so this gate is retired.
 # The navigation map at the top of z_lowering.zig is prose, and it outlived its sections once: it listed
 # parts 4 through 8, 11, 12 and 14 with nothing behind them. The numbering is gone, so the map and the
 # section banners are checked against each other in order (work/tools/gates/check-section-map.sh).
@@ -316,12 +314,6 @@ gate dispatch-shape python3 "$G/check-dispatch-shape.py"
 # existing ladder gate cannot cover this: it reads the cases' own stdout, and these rules only report
 # in the pass log (work/tools/gates/check-carrier-reach.py).
 gate carrier-reach python3 "$G/check-carrier-reach.py"
-# Operand audit: the walk's operand answer decides promotion, liveness and spill, and the audit
-# compares it against the upstream printer's own per-tag enumeration. It is opt-in, so a switch that
-# stopped being honoured reads as a clean audit with every counter zero -- which is why this gate
-# fails on a pin that produced no audit completion as well as on any reported disagreement
-# (work/tools/gates/check-operand-audit.py).
-gate operand-audit python3 "$G/check-operand-audit.py"
 # AIR payload window: the reference scans may only read the bytes the tag's own `Air.Inst.Data`
 # member occupies, because the bytes outside it belong to another instruction and a leftover there
 # decoded as a live reference once. The window table is generated from Air.zig's tag docs, so this
@@ -353,6 +345,10 @@ gate tag-placement python3 "$G/check-tag-placement.py"
 # (each says why beside the arm); a new no-return arm compiles fine in either half, so the split is
 # counted rather than reviewed (work/tools/gates/check-terminator-arms.py).
 gate terminator-arms python3 "$G/check-terminator-arms.py"
+# The debug transcript keeps one vocabulary: every `log.*` line starts with a known kebab-case
+# event, every field key is snake_case and declared, and the two exact failure prefixes stay exact.
+# It also fails if a `getenv`/`ZIG_CO_*` switch grows back (work/tools/gates/check-log-schema.py).
+gate log-schema python3 "$G/check-log-schema.py"
 # Failure origins: a nested step returns its classified `Failure` and writes the matching
 # `failure origin=` breadcrumb; the body boundary and expansion loops are the only places that keep
 # the first cause. When the two halves drift, the log names an origin the diagnostic never learns.

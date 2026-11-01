@@ -61,7 +61,7 @@
 ### 2.3 yield 恢复值槽阶梯 ✓（2026-09-19 ✓，终态 = **direct / frame 两档** ✓）
 
 * **156 矩阵：0 变化** ✗（`frame_bytes` 仍 **8604** ✓）—— 形状生成器**不用有值 `@yield`** ✓ ⇒ 矩阵测不到这档 ✓（= 仪器盲区 ✓，已记 §4 ✓）。
-* **语料（492 例 / 879 帧 ✓）**：诊断行 `flat cfg yield slot:`（今 `yield value placement:`）合计 ✓ —— 有值 `@yield` 共 **40** 个 ✓ ⇒ **36 走 direct 档**（**152 B 不进帧** ✓，且**连复制都省了** ✗：旧的栈档还要一条 `alloc` + head 的 load/store ✓）、**4 走帧槽**（16 B、需要 head 复制 ✓）✓。
+* **语料（492 例 / 879 帧 ✓）**：诊断行 `flat cfg yield slot:`（今 `yield-value-placement:`）合计 ✓ —— 有值 `@yield` 共 **40** 个 ✓ ⇒ **36 走 direct 档**（**152 B 不进帧** ✓，且**连复制都省了** ✗：旧的栈档还要一条 `alloc` + head 的 load/store ✓）、**4 走帧槽**（16 B、需要 head 复制 ✓）✓。
 * **档位演进** ✓：旧行为 = **全部无条件 `frame.appendBodySlot`** ✗ ⇒ 先落地**栈/帧两档**（`70e57517` 后、`54a3b39b` ✓）⇒ 本轮把**栈档换成 direct 档** ✓（判据相同 ⇒ 栈档被**取代** ✗、不是叠加 ✓）。
 * **正确性前提** ✓（随本轮 spec 定稿 ✓）：`.resuming` 及其 payload **存留整个 drive** ✓ ⇒ “同一次运行内直读”才成立 ✓；`tests/yield-slot-ladder.zig` 的两个循环形状（同迭代安全 ✓ / 跨本次第二 yield 不安全 ✗）就是这条的钉子 ✓，第六关读其 census（`direct=5 frame=2` ✓）。
 

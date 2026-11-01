@@ -29,7 +29,7 @@
 | root zfn | `@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向 | `zirZSpawn` |
 | z instruction（z 指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象：待展开的五个（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`）；`z_task` 是 AIR 值形成员、由后端自降；`z_task_ty` 是 ZIR 类型指令，不产生 AIR。未被展开的即残留（residue）。不是汇编器伪操作 | `wantsExpansionTag` / `Air.hasZTag` |
 | survey | 对 Sema 原始体的递归体树扫描（纯读）：输出 body 归属 + 挂起点表 + 段号 | `Survey` |
-| plant / planted | pass **插入**的 `z_label`/`z_br`/`z_cond_br`（与 residue 相对：它们是留给后端的产物）；验证闸里的 planted mutation 指故意注入的错误，同一隐喻、不同对象 | `Air.isZPlantedTag` / `check-zverifier-teeth.sh` |
+| plant / planted | pass **插入**的 `z_label`/`z_br`/`z_cond_br`（与 residue 相对：它们是留给后端的产物）；验证闸里的 planted mutation 指故意注入的错误，同一隐喻、不同对象（动态注入门已随调试开关移除，词义保留） | `Air.isZPlantedTag` |
 | segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal） | `Survey` |
 | body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录；种类统一为 `BodyKind`） | `Survey.BodyInfo` / `BodyKind` |
 | suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `FlatPlan.suspend_points` / `OrderWalk.suspend_points` |

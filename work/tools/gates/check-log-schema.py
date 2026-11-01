@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Keep the z_lowering debug transcript on one vocabulary.
+
+The pass writes one class of lines that tools parse (failure origins, census events, the
+operand walk's always-on error) and one class that only a reader follows. Both are useless if the
+event header or the field spelling changes per author, so this gate pins the lexical contract:
+
+  * every `log.debug`/`log.err` line starts with a known kebab-case event and a colon;
+  * the two failure families keep their exact spelling (`failure origin=`, `spawn refusal: origin=`);
+  * every field key is lower snake_case and comes from the declared vocabulary;
+  * the debug environment switches stay gone: no `getenv` and no `ZIG_CO_*` in the pass.
+
+The gate reads the format-string literals, including the `fmt` argument of the failure helpers
+(`controlFlowFailureFmt`, `driveFailure`, `checkFailure`). A key that appears only in a helper's
+own body is checked there (`instructionFailure` writes `tag=`).
+
+Usage:
+    python3 work/tools/gates/check-log-schema.py [--file src/z_lowering.zig]
+"""
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+
+# Events a reader or a tool may grep for. Two spellings are deliberately absent from the
+# kebab-case rule because the failure gate, the teeth sweep and the live docs pin them exactly.
+EVENTS = {
+    "abi-size-fail",
+    "body-slot-placement",
+    "call-result-delivery",
+    "carried",
+    "drive-skip",
+    "emit",
+    "frame-bytes",
+    "frame-padding",
+    "local-demote",
+    "local-demote-also",
+    "local-no-segment",
+    "local-stack-residency",
+    "operand-walk-miss",
+    "plan",
+    "plan-audit-fail",
+    "residue",
+    "rewrite-abstain",
+    "spill-placement",
+    "spill-rewrite",
+    "store-of-alloc",
+    "survey",
+    "value-container-placement",
+    "verify-operand",
+    "verify-place",
+    "verify-store",
+    "walk-abstain",
+    "yield-value-placement",
+    "z-census",
+    "zassert",
+}
+# The two exact spellings the failure gate and the live docs name. They are events too, but
+# their prefix is part of a different contract and is checked before the generic event rule.
+EXACT_PREFIXES = {
+    "failure origin=": "failure-origin",
+    "spawn refusal: origin=": "spawn-refusal",
+}
+# Every key that may appear in a log format string or a failure helper's `fmt`. Grouped by the
+# question the reader asks, not by the line that prints it.
+FIELD_KEYS = {
+    # identity and instruction position
+    "func",
+    "body_id",
+    "inst",
+    "user",
+    "user_tag",
+    "candidate_inst",
+    "candidate_tag",
+    "target_inst",
+    "payload_offset",
+    "anchor",
+    "tag",
+    "type_tag",
+    "ptr_tag",
+    "value_tag",
+    "task_ref",
+    "z_inst",
+    # failure / self-check
+    "origin",
+    "detail",
+    "reason",
+    "failure_class",
+    "failure_detail",
+    "already_failing",
+    "err",
+    # census and phase
+    "is_zfn",
+    "z_insts",
+    "z_yield",
+    "z_call",
+    "z_spawn",
+    "z_resume",
+    "z_cancel",
+    "z_task",
+    "bodies",
+    "yield_sites",
+    "in_loop_body",
+    "complete",
+    "audit",
+    "skipped",
+    "air_len",
+    "suspend_points",
+    # frame and slot census
+    "pc",
+    "params",
+    "body_slots",
+    "spills",
+    "child",
+    "total",
+    "align",
+    "tail",
+    "arg_count",
+    "candidates",
+    "placed",
+    "frame_fields",
+    "bytes",
+    "largest_bytes",
+    "direct",
+    "stack",
+    "frame",
+    "stack_bytes",
+    "frame_bytes",
+    "direct_bytes",
+    "allocs",
+    "stack_resident",
+    # demotion and placement detail
+    "context",
+    "side",
+    "is_member",
+    "also_reason",
+    "kind",
+    # verification positions
+    "user_pos",
+    "def_pos",
+    "use_pos",
+    "def_block",
+    "use_block",
+    "pos",
+    "block",
+}
+# The failure helpers whose `fmt` argument reaches a `failure origin=` line. The key check has to
+# read their call sites because the log literal lives in the helper, not at the call.
+FMT_HELPERS = ("controlFlowFailureFmt", "driveFailure", "checkFailure")
+LOG_START = re.compile(r"\blog\.(?:debug|err|info|warn)\(")
+STRING_LIT = re.compile(r'"((?:[^"\\]|\\.)*)"')
+KEY_RE = re.compile(r"(?:^|\s)([a-z][a-z0-9_]*)=")
+KEBAB_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+SNAKE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def call_text(lines, start):
+    """The text from `start` through the first `);`, bounded so a malformed file is reportable."""
+    parts = []
+    for i in range(start, min(start + 12, len(lines))):
+        parts.append(lines[i])
+        if ");" in lines[i]:
+            break
+    return "\n".join(parts)
+
+
+def check_keys(literals, event, line_no, problems):
+    for part in literals:
+        for key in KEY_RE.findall(part):
+            if key not in FIELD_KEYS:
+                problems.append(f"{line_no}: unknown field key `{key}` in `{event}`")
+            elif not SNAKE_RE.match(key):
+                problems.append(f"{line_no}: field key `{key}` is not lower snake_case")
+
+
+def check_events(lines, problems):
+    events = 0
+    for i, line in enumerate(lines):
+        if not LOG_START.search(line):
+            continue
+        text = call_text(lines, i)
+        literals = STRING_LIT.findall(text)
+        literal = literals[0] if literals else None
+        if literal is None:
+            problems.append(f"{i + 1}: log call without a literal format string")
+            continue
+        exact = next((kind for prefix, kind in EXACT_PREFIXES.items() if literal.startswith(prefix)), None)
+        if exact is not None:
+            events += 1
+            check_keys(literals, exact, i + 1, problems)
+            continue
+        if ":" not in literal:
+            problems.append(f"{i + 1}: log line `{literal[:60]}` has no `event:` header")
+            continue
+        event = literal.split(":", 1)[0]
+        if event not in EVENTS:
+            problems.append(f"{i + 1}: unknown log event `{event}` (add it to EVENTS and the live table)")
+            continue
+        if not KEBAB_RE.match(event):
+            problems.append(f"{i + 1}: event `{event}` is not lower kebab-case")
+            continue
+        events += 1
+        check_keys(literals, event, i + 1, problems)
+    return events
+
+
+def check_helper_formats(lines, problems):
+    checked = 0
+    for i, line in enumerate(lines):
+        helper = next((name for name in FMT_HELPERS if name + "(" in line), None)
+        if helper is None:
+            continue
+        text = call_text(lines, i)
+        literals = STRING_LIT.findall(text)
+        # `controlFlowFailureFmt` and `driveFailure` take the origin as their first literal and the
+        # field format as the second; `checkFailure` takes only the field format after its enum.
+        fmt_literals = literals[1:] if helper != "checkFailure" else literals
+        for literal in fmt_literals:
+            for key in KEY_RE.findall(literal):
+                checked += 1
+                if key not in FIELD_KEYS:
+                    problems.append(f"{i + 1}: unknown helper field key `{key}` in `{helper}`")
+                elif not SNAKE_RE.match(key):
+                    problems.append(f"{i + 1}: helper field key `{key}` is not lower snake_case")
+    return checked
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--file", default=str(REPO_ROOT / "src" / "z_lowering.zig"))
+    args = parser.parse_args()
+
+    path = Path(args.file)
+    text = path.read_text()
+    lines = text.splitlines()
+    problems: list[str] = []
+
+    # The user's rule: the pass keeps one scoped log, not a collection of ad-hoc switches.
+    for needle in ("getenv", "ZIG_CO_"):
+        if needle in text:
+            problems.append(f"`{needle}` is back in {path.name}; the debug switches were removed on purpose")
+
+    events = check_events(lines, problems)
+    fields = check_helper_formats(lines, problems)
+
+    if problems:
+        for problem in problems:
+            print(problem)
+        print(f"log schema: FAIL  {len(problems)} problem(s), {events} event line(s), {fields} helper field(s)")
+        return 1
+    print(f"log schema: OK  {events} event line(s), {fields} helper field(s), {len(EVENTS)} event names")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

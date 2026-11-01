@@ -50,11 +50,11 @@ CALL_RESULT_TIERS = ("direct", "stack", "frame")
 CONTAINER_TIERS = ("stack", "frame")
 YIELD_TIERS = ("direct", "frame")
 CALL_RESULT_CENSUS = re.compile(
-    r"call result delivery: direct=(\d+) stack=(\d+) frame=(\d+)"
+    r"call-result-delivery: direct=(\d+) stack=(\d+) frame=(\d+)"
     r" stack_bytes=(\d+) frame_bytes=(\d+)"
 )
-CONTAINER_CENSUS = re.compile(r"value container placement: stack=(\d+) frame=(\d+)")
-YIELD_CENSUS = re.compile(r"yield value placement: direct=(\d+) frame=(\d+)")
+CONTAINER_CENSUS = re.compile(r"value-container-placement: stack=(\d+) frame=(\d+)")
+YIELD_CENSUS = re.compile(r"yield-value-placement: direct=(\d+) frame=(\d+)")
 
 
 def census_totals(pins, case: str, pattern: re.Pattern, tiers: int) -> list[int]:

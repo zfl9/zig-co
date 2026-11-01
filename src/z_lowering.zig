@@ -30,9 +30,7 @@
 //   Lowering entry and plan walk
 //   Emit plan
 const std = @import("std");
-const build_options = @import("build_options");
 const Air = @import("Air.zig");
-const AirPrint = @import("Air/print.zig");
 
 // Memory layout pin: the @ptrCast sites in this file reinterpret between u32 (AIR extra
 // storage) and Index/Ref. Both enums are u32-tagged (4 bytes, align 4) by construction;
@@ -306,6 +304,17 @@ const BodyKind = enum {
     inline_body,
     /// A cancel drain recorded in `z_drain_ranges`; no container owns it.
     drain_body,
+
+    /// The container's name in a `body-walk-<name>-body` origin. Only the three container kinds
+    /// reach `emitChild`; any other kind is a registration mistake, not a log value.
+    fn containerToken(self: BodyKind) []const u8 {
+        return switch (self) {
+            .block_body => "block",
+            .loop_body => "loop",
+            .inline_body => "inline",
+            else => abortCompilation("body kind {s} has no container token", .{@tagName(self)}),
+        };
+    }
 };
 
 /// The second identifier a body's kind may need: a switch case body is keyed by its case index, a
@@ -870,15 +879,36 @@ fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field)).toIntern());
 }
 
+/// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure
+/// error, not a shape failure, so it has its own event and never enters the `failure origin=`
+/// family; the enum keeps the five call sites from inventing a sixth spelling.
+const AbiSizeSubject = enum {
+    drive_arg,
+    drive_task,
+    spawn_task,
+    spawn_frame,
+    spawn_ctx,
+
+    fn token(self: AbiSizeSubject) []const u8 {
+        return switch (self) {
+            .drive_arg => "drive-arg-size",
+            .drive_task => "drive-task-size",
+            .spawn_task => "spawn-task-size",
+            .spawn_frame => "spawn-frame-size",
+            .spawn_ctx => "spawn-ctx-size",
+        };
+    }
+};
+
 /// Size of `ty` for this instantiation, or the failure that prevented measuring it.
 ///
 /// A size failure is not a shape mismatch, so it must not be degraded to a refusal: `OutOfMemory`
 /// has to surface as itself, and an `AnalysisFail` means the error is already reported, so
-/// swallowing it would let the body's analysis finish on top of a failed dependency. Callers name
-/// the origin they were measuring; nothing else differs between them.
-fn abiSizeOrFail(pt: Zcu.PerThread, origin: []const u8, ty: Type) Zcu.SemaError!u64 {
+/// swallowing it would let the body's analysis finish on top of a failed dependency. The subject
+/// names what was being measured; nothing else differs between callers.
+fn abiSizeOrFail(pt: Zcu.PerThread, subject: AbiSizeSubject, ty: Type) Zcu.SemaError!u64 {
     return ty.abiSizeSema(pt) catch |err| {
-        log.debug("fail origin={s} err={s}", .{ origin, @errorName(err) });
+        log.debug("abi-size-fail: origin={s} err={s}", .{ subject.token(), @errorName(err) });
         return err;
     };
 }
@@ -1751,11 +1781,12 @@ pub fn lowerFnBody(
         alwaysAssert(tag != .z_task or is_zfn, "z_task outside a zfn body");
     }
 
-    log.debug("func {} is_zfn={} z_insts yield={} call={} spawn={} resume={} cancel={} task={}", .{
-        func_index,            is_zfn,
-        record.z_yield_count,  record.z_call_count,
-        record.z_spawn_count,  record.z_resume_count,
-        record.z_cancel_count, record.z_task_count,
+    const z_inst_count = record.z_yield_count + record.z_call_count + record.z_spawn_count +
+        record.z_resume_count + record.z_cancel_count + record.z_task_count;
+    log.debug("z-census: func={d} is_zfn={} z_insts={d} z_yield={d} z_call={d} z_spawn={d} z_resume={d} z_cancel={d} z_task={d}", .{
+        @intFromEnum(func_index), is_zfn,                z_inst_count,
+        record.z_yield_count,     record.z_call_count,   record.z_spawn_count,
+        record.z_resume_count,    record.z_cancel_count, record.z_task_count,
     });
 
     // Two steps, in this order, for every analyzed body.
@@ -1870,8 +1901,8 @@ pub fn lowerFnBody(
             // report; `--debug-log z_lowering` still shows it to whoever is chasing a compiler problem,
             // and a line meant to be always-on would need a gate of its own instead.
             log.debug(
-                "z_inst residue: func={} z_insts={d} failure={s} detail={s} (already failing)",
-                .{ @intFromEnum(func_index), residue, failure_tag, failure_detail },
+                "residue: func={d} z_insts={d} failure_class={s} failure_detail={s} already_failing={}",
+                .{ @intFromEnum(func_index), residue, failure_tag, failure_detail, true },
             );
             // Fail without a diagnostic: the caller records this body as a transitive failure
             // (no `failed_analysis` entry) and never queues it for codegen.
@@ -2457,7 +2488,7 @@ fn Walker(comptime SemaPtr: type) type {
                 .find => |target| return .{ .ok = true, .found = operand_inst == target },
                 .check => |scope| {
                     if (scope.contains(operand_inst)) return .{ .ok = true, .found = false };
-                    log.debug("zassert: dangling operand ref %{}", .{@intFromEnum(operand_inst)});
+                    log.debug("zassert: detail=dangling-operand inst=%{d}", .{@intFromEnum(operand_inst)});
                     return .{ .ok = false, .found = false };
                 },
                 .collect => |list| {
@@ -2471,7 +2502,7 @@ fn Walker(comptime SemaPtr: type) type {
                 .replace => |replacement| {
                     if (operand_inst != replacement.old) return .{ .ok = true, .found = false };
                     const dest_ptr = ptr orelse {
-                        log.debug("zassert: replace on read-only walker", .{});
+                        log.debug("zassert: detail=replace-on-read-only-walker", .{});
                         return .{ .ok = false, .found = false };
                     };
                     dest_ptr.* = replacement.new;
@@ -3483,7 +3514,7 @@ fn checkEmitOrder(
         if (inst_idx >= tags.len) return false;
         const tag = tags[inst_idx];
         if (Air.isZResidueTag(tag)) {
-            log.debug("zassert: residual z_inst {s} %{}", .{ @tagName(tag), inst_idx });
+            log.debug("zassert: detail=residual-z-inst tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
             return false;
         }
         if (isStructuralRefTag(tag)) {
@@ -3494,12 +3525,12 @@ fn checkEmitOrder(
         // A flagged instruction names an operand the walk does not report, so this order check runs
         // on a short operand list and can pass a shape it cannot see.
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            log.debug("zassert: operand walk missed a reference at {s} %{}", .{ @tagName(tag), inst_idx });
+            log.debug("zassert: detail=operand-walk-missed-ref tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
             return false;
         }
         const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
-            log.debug("zassert: dangling/out-of-order use at {s} %{}", .{ @tagName(tag), inst_idx });
+            log.debug("zassert: detail=dangling-or-out-of-order-use tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
             return false;
         }
         try seen.put(sema.gpa, inst, {});
@@ -3895,10 +3926,10 @@ const Survey = struct {
             }
         }
         log.debug(
-            "survey: func={} bodies={} yield_sites={} in_loopbody={} complete={} reason={s} audit={s}",
+            "survey: func={d} bodies={d} yield_sites={d} in_loop_body={} complete={} reason={s} audit={s}",
             .{
-                func_index,    self.bodies.items.len, self.yield_sites.items.len, self.suspendInLoopBody(),
-                self.complete, @tagName(self.reason), self.audit.token(),
+                @intFromEnum(func_index), self.bodies.items.len, self.yield_sites.items.len, self.suspendInLoopBody(),
+                self.complete,            @tagName(self.reason), self.audit.token(),
             },
         );
     }
@@ -4111,7 +4142,7 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
         }
     }
     if (skipped.count() != 0) {
-        log.debug("drive skipped={d} z_inst(s) keep the baseline", .{skipped.count()});
+        log.debug("drive-skip: skipped={d}", .{skipped.count()});
     }
     if (first_failure) |failure| return .{ .failure = failure };
     return .{ .ok = {} };
@@ -4156,7 +4187,7 @@ fn decodeDriveInputs(
     // every zfn of a given signature, hence the entry rather than a type lookup).
     const task_ptr_ty = view.typeOf(task_ref, ip);
     if (task_ptr_ty.zigTypeTag(zcu) != .pointer) {
-        return .{ .failure = driveFailure("drive-task-not-ptr", "z_inst=%{} tag={s}", .{
+        return .{ .failure = driveFailure("drive-task-not-ptr", "z_inst=%{d} type_tag={s}", .{
             @intFromEnum(z_inst), @tagName(task_ptr_ty.zigTypeTag(zcu)),
         }) };
     }
@@ -4177,7 +4208,7 @@ fn decodeDriveInputs(
     // Locate z instruction membership (main top level + block/loop nesting; decode-time
     // read-only, positions authoritative).
     const inst_loc = locateInstBody(sema, z_inst) orelse {
-        return .{ .failure = driveFailure("drive-inst-loc", "z_inst=%{} t={}", .{
+        return .{ .failure = driveFailure("drive-inst-loc", "z_inst=%{d} task_ref={d}", .{
             @intFromEnum(z_inst), @intFromEnum(task_ref),
         }) };
     };
@@ -4257,7 +4288,7 @@ fn driveStatusTy(zcu: *Zcu, task_ref: Air.Inst.Ref) FailureOr(Type) {
     const ty = publishedDriveStatusTy(zcu) orelse {
         // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite
         // sets the flow type first, so a miss would mean the front end changed that order.
-        return .{ .failure = driveFailure("drive-status-missing", "t={}", .{@intFromEnum(task_ref)}) };
+        return .{ .failure = driveFailure("drive-status-missing", "task_ref={d}", .{@intFromEnum(task_ref)}) };
     };
     return .{ .ok = ty };
 }
@@ -4386,7 +4417,7 @@ fn emitDriveResumeStore(
     // Measure before creating anything: a size failure is not a shape mismatch, it propagates and
     // aborts the pass, and the AIR should not be left holding half a store when the measurement
     // itself cannot complete.
-    const need_arg_payload = (try abiSizeOrFail(pt, "drive-arg-size", arg_ty)) != 0;
+    const need_arg_payload = (try abiSizeOrFail(pt, .drive_arg, arg_ty)) != 0;
     const resume_state_inst = try writer.appendSetUnionTag(
         state_ptr_inst.toRef(),
         try enumFieldRef(pt, drive_inputs.state_tag_ty, z_state_resuming),
@@ -4462,7 +4493,7 @@ fn emitDriveCalleeOperands(
     // across appends). The handle is a task *pointer*; the size the derivation needs is the
     // struct's.
     const task_ty = airViewOf(sema).typeOf(drive_inputs.task_ref, ip).childType(zcu);
-    const task_size = try abiSizeOrFail(pt, "drive-task-size", task_ty);
+    const task_size = try abiSizeOrFail(pt, .drive_task, task_ty);
     const align_minus_one_inst = try writer.appendSub(
         alloc_align_value_inst.toRef(),
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
@@ -5328,7 +5359,7 @@ const SpawnSite = struct {
         if (callee_key != .func) return spawnRefusal(SpawnSite, "callee-not-a-function", null);
         const callee_func_ty = Type.fromInterned(callee_key.func.ty);
         const declared_param_count = (zcu.typeToFunc(callee_func_ty) orelse
-            return spawnRefusal(SpawnSite, "callee-not-a-fn", null)).param_types.len;
+            return spawnRefusal(SpawnSite, "callee-func-type-unavailable", null)).param_types.len;
         if (declared_param_count < z_hidden_param_count) return spawnRefusal(SpawnSite, "callee-param-count", null);
         if (declared_param_count - z_hidden_param_count != user_arg_refs.len) return spawnRefusal(SpawnSite, "user-arg-count", null);
         // A `.failure` here is a refusal the resolver already named in its log.
@@ -5339,8 +5370,8 @@ const SpawnSite = struct {
         // Measure Task + state union (resolveFields failure propagates; a broken task head =
         // a systemic error reported loudly).
         try task_ty.resolveFields(pt);
-        const task_size = try abiSizeOrFail(pt, "spawn-task-size", task_ty);
-        const frame_size = try abiSizeOrFail(pt, "spawn-frame-size", frame_ty);
+        const task_size = try abiSizeOrFail(pt, .spawn_task, task_ty);
+        const frame_size = try abiSizeOrFail(pt, .spawn_frame, frame_ty);
         // One allocation holds the task head and the frame that trails it, and the head is reached
         // through a `*Task` that claims the task's natural alignment, so the allocation is requested
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
@@ -5767,7 +5798,7 @@ fn emitSpawnCtx(
     if (zcu.z_validated_ctx_ty != ctx_ty.toIntern()) {
         abortCompilation("spawn head built from a context type Sema never validated", .{});
     }
-    const ctx_size = try abiSizeOrFail(pt, "spawn-ctx-size", ctx_ty);
+    const ctx_size = try abiSizeOrFail(pt, .spawn_ctx, ctx_ty);
     const ctx_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
         task.toRef(),
@@ -6683,14 +6714,32 @@ fn countReads(sema: *Sema, def: Air.Inst.Index) Zcu.SemaError!FailureOr(u32) {
     return .{ .ok = count };
 }
 
+/// Which rewrite handed an `alloc` address to a store. The set is closed so a new context is
+/// declared here instead of appearing as a free string in one log line.
+const StoreContext = enum {
+    call_param,
+    block_value,
+    ret_deliver,
+    spill_def,
+
+    fn token(self: StoreContext) []const u8 {
+        return switch (self) {
+            .call_param => "call-param",
+            .block_value => "block-value",
+            .ret_deliver => "ret-deliver",
+            .spill_def => "spill-def",
+        };
+    }
+};
+
 /// Name the context when a store the pass inserts hands an `alloc` address to a slot. A local's
 /// address is frame storage in its own right, so the redirect never touches the `alloc` itself;
 /// storing that address again would keep an operand the body never lays down.
-fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: []const u8) void {
+fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: StoreContext) void {
     const idx = rhs.toIndex() orelse return;
     if (tagOf(sema, idx) != .alloc) return;
-    log.debug("note=store-of-alloc context={s} idx={d} air_len={d}", .{
-        context, @intFromEnum(idx), sema.air_instructions.len,
+    log.debug("store-of-alloc: context={s} inst={d} air_len={d}", .{
+        context.token(), @intFromEnum(idx), sema.air_instructions.len,
     });
 }
 
@@ -6935,14 +6984,14 @@ fn buildUsersIndex(
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
         if (!order_walk.seg_of.contains(user)) continue;
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return .{ .failure = checkFailure(.missed_ref, "tag={s} user={d}", .{
+            return .{ .failure = checkFailure(.missed_ref, "user_tag={s} user={d}", .{
                 @tagName(tagOf(sema, user)), inst_idx,
             }) };
         }
         collected.clearRetainingCapacity();
         const outcome = try walkInstruction(&walker, user, .{ .collect = &collected });
         if (!outcome.ok) {
-            log.debug("walk-abstain user={d}", .{inst_idx});
+            log.debug("walk-abstain: user={d}", .{inst_idx});
             return .{ .failure = instructionFailure("operand-walk", tagOf(sema, user)) };
         }
         // A user reads a definition once whatever its operand list says: the placement passes below
@@ -7076,7 +7125,7 @@ fn localStaysOnStack(
         demote.* = .no_segment;
         // Name the side that failed: the criterion cannot tell a dead local apart from a walk that
         // never reached this instruction, and only the tag says which shape is behind the demotion.
-        log.debug("local no segment: side=alloc tag={s}", .{@tagName(tagOf(sema, local_inst))});
+        log.debug("local-no-segment: side=alloc tag={s}", .{@tagName(tagOf(sema, local_inst))});
         return false;
     };
     // A call site copies its operands from `air_extra` into the child frame, so the word search below
@@ -7132,8 +7181,8 @@ fn localStaysOnStack(
             // the set below, and emitting its line twice would inflate that count in the census.
             if (first == null) {
                 first = .no_segment;
-                log.debug("local no segment: side=user tag={s} member={d}", .{
-                    @tagName(tagOf(sema, user)), @intFromBool(order_walk.isBodyMember(user)),
+                log.debug("local-no-segment: side=user tag={s} is_member={}", .{
+                    @tagName(tagOf(sema, user)), order_walk.isBodyMember(user),
                 });
             }
             fired.insert(.no_segment);
@@ -7159,7 +7208,7 @@ fn localStaysOnStack(
         var fired_it = fired.iterator();
         while (fired_it.next()) |hidden| {
             if (hidden == reason) continue;
-            log.debug("local demote also: alloc={d} reason={s} also={s}", .{
+            log.debug("local-demote-also: inst={d} reason={s} also_reason={s}", .{
                 @intFromEnum(local_inst), @tagName(reason), @tagName(hidden),
             });
         }
@@ -7524,7 +7573,7 @@ fn reportMissedRef(
     target: Air.Inst.Index,
     payload_offset: u8,
 ) void {
-    log.err("operand walk missed a reference: user={d} tag={s} target={d} offset={d}", .{
+    log.err("operand-walk-miss: user={d} user_tag={s} target_inst={d} payload_offset={d}", .{
         @intFromEnum(user), @tagName(tagOf(sema, user)), @intFromEnum(target), payload_offset,
     });
 }
@@ -7559,204 +7608,6 @@ fn scanMissedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
         }
     }
     return missed_ref_flags;
-}
-
-/// Tags whose rendering names a branch, loop or label target instead of a value: upstream's `br`
-/// prints the block target as a bare `%N` and `repeat` its loop, and the fork's `z_label`/`z_br`
-/// print `id=N`. Rendering those tags is therefore not an operand list. Evidence for the upstream
-/// pair: a full-suite audit pass reported only these two, and every hit was a block or loop target.
-/// The z label class joins them because its rendering carries no reference at all (`Air/print.zig`
-/// `writeZLabelId`); skipping it costs nothing, since there is nothing to disagree about.
-const operand_audit_skip_tags = [_]Air.Inst.Tag{ .br, .repeat, .z_label, .z_br };
-
-comptime {
-    assertTagSetsDisjoint(&operand_audit_skip_tags, &container_tags);
-}
-
-/// The audit covers the value-operand tags only. Container tags render their bodies, which the
-/// pass rewrites: after a rewrite the printer walks extra-array spans the pass is mid-way through
-/// editing, and dereferencing one segfaulted the compiler under a live audit. Bodies are covered
-/// by the container-family criteria instead.
-///
-/// No z tag is exempt by authorship. What the audit can actually see of them is decided by where
-/// it runs (end of `emitBody`): the z instructions that expand -- `z_yield`, `z_call`,
-/// `z_spawn`, `z_resume`, `z_cancel` -- are already gone, so the residue class is what gets rendered. Of
-/// those, `z_cond_br` holds a value operand and is covered (`check-operand-audit.py` pins the
-/// renderings so a future skip cannot quietly take it back), `z_yield` prints `@void_value` (its
-/// only operand is the void the suspension yields), and the label class is in the skip set above.
-fn skipsOperandAudit(tag: Air.Inst.Tag) bool {
-    return tagIn(&operand_audit_skip_tags, tag) or
-        isContainerTag(tag);
-}
-
-/// Differential audit against a second opinion. Upstream's printer enumerates an instruction's
-/// operands from its own per-tag table, so a reference it renders as `%N` while the operand walk
-/// answers that it does not hold that reference is a walk miss on record. Log only: it never
-/// changes a decision, and it is compiled out where the printer is not built.
-///
-/// It renders every instruction and walks once per rendered reference, so a compile pays for it
-/// only when asked: set `ZIG_CO_AUDIT_AIR_OPERANDS` in the environment.
-fn auditPrintedOperands(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!void {
-    if (comptime build_options.enable_debug_extensions) {
-        if (!auditRequested()) return;
-        try auditPrintedOperandsGated(sema, gpa);
-    }
-}
-
-fn auditRequested() bool {
-    return std.posix.getenv("ZIG_CO_AUDIT_AIR_OPERANDS") != null;
-}
-
-fn auditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!void {
-    const live_count: u32 = @intCast(sema.air_instructions.len);
-    var walker = RefReader{ .sema = sema };
-    var misses: usize = 0;
-    var out_of_range: usize = 0;
-    for (0..live_count) |inst_idx| {
-        const user: Air.Inst.Index = @enumFromInt(inst_idx);
-        // Rendering a type or a value can resolve it, and resolution can append to the same AIR
-        // the printer is reading, so the view is re-taken every round and a length change stops
-        // the audit: a stale view dereferences freed memory instead.
-        if (sema.air_instructions.len != live_count) {
-            log.err("operand audit: air changed under the audit ({d} -> {d}), stopping", .{
-                live_count, sema.air_instructions.len,
-            });
-            return;
-        }
-        const air = airViewOf(sema);
-        const tags = sema.air_instructions.items(.tag);
-        const inst_tag = tags[inst_idx];
-        if (skipsOperandAudit(inst_tag)) continue;
-        log.debug("operand audit: rendering {d}/{d} tag={s}", .{ inst_idx, live_count, @tagName(inst_tag) });
-        var aw: std.io.Writer.Allocating = .init(gpa);
-        defer aw.deinit();
-        AirPrint.writeInst(air, &aw.writer, user, sema.pt, null);
-        const text = aw.written();
-        // The rendering is the audit's evidence: `%N` names a value the printer reads, while operands that
-        // are not instruction references render as types, literals, `%tN` or `%bN`.
-        var pos: usize = 0;
-        while (pos < text.len) : (pos += 1) {
-            if (text[pos] != '%') continue;
-            var end = pos + 1;
-            while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
-            if (end == pos + 1) continue;
-            const rendered = std.fmt.parseInt(u32, text[pos + 1 .. end], 10) catch continue;
-            // The leading `%N` is the instruction's own result, not an operand.
-            if (rendered == inst_idx) continue;
-            // A reference no instruction holds: the printer decoded a value that is not in the
-            // air, which is what a wrong extra offset looks like from here. Reported rather
-            // than skipped, so the count is on record.
-            if (rendered >= live_count) {
-                out_of_range += 1;
-                log.err("operand audit: printer renders {s} as %{d}, past the {d} air instruction(s)", .{
-                    @tagName(inst_tag), rendered, live_count,
-                });
-                continue;
-            }
-            const operand: Air.Inst.Index = @enumFromInt(rendered);
-            const found = try walkInstruction(&walker, user, .{ .find = operand });
-            if (!found.ok or found.found) continue;
-            misses += 1;
-            log.err("operand audit: printer renders {s} reading %{d} but the walk does not report it", .{
-                @tagName(inst_tag), rendered,
-            });
-        }
-    }
-    if (misses == 0 and out_of_range == 0) {
-        log.debug("operand audit: no disagreement over {d} instruction(s)", .{live_count});
-    } else {
-        log.err("operand audit: {d} rendered reference(s) not reported by the walk, {d} past the air", .{
-            misses, out_of_range,
-        });
-    }
-}
-
-/// Fault injection for the emitted-body verifier's own tests. A verifier nobody has watched reject
-/// anything has teeth only on paper, so `work/tools/gates/check-zverifier-teeth.sh` plants one defect per
-/// run and records which check named it.
-///
-/// Three of the four mutations only touch the emitted body -- the list the walk produced -- because
-/// that list is exactly what the verifier is handed. The exception is `align`, which has to build a
-/// pointer, so it appends an instruction to the air first; that is safe here because the append
-/// happens before the verifier sizes anything and the verifier reads the air only through the body
-/// it was given. A defect that needs a field changed inside an existing instruction cannot be
-/// planted at all: `dup-label-id` is one, since label ids live in `air_extra`, and its guard is
-/// shown to fire by a source mutation instead.
-///
-/// Compiled out where debug extensions are not built and inert without `ZIG_CO_ZVERIFY_MUTATE`, the
-/// way `auditPrintedOperands` is.
-fn mutateEmittedBody(
-    sema: *Sema,
-    writer: *LowerWriter,
-    body: *std.ArrayListUnmanaged(Air.Inst.Index),
-    frame_base: Air.Inst.Ref,
-    gpa: std.mem.Allocator,
-) Zcu.SemaError!void {
-    if (comptime build_options.enable_debug_extensions) {
-        const what = std.posix.getenv("ZIG_CO_ZVERIFY_MUTATE") orelse return;
-        try mutateEmittedBodyGated(sema, writer, body, frame_base, what, gpa);
-    }
-}
-
-fn mutateEmittedBodyGated(
-    sema: *Sema,
-    writer: *LowerWriter,
-    body: *std.ArrayListUnmanaged(Air.Inst.Index),
-    frame_base: Air.Inst.Ref,
-    what: []const u8,
-    gpa: std.mem.Allocator,
-) Zcu.SemaError!void {
-    if (std.mem.eql(u8, what, "duplicate")) {
-        // One instruction laid down twice: the backend would hold two definitions of one value and
-        // its uses would follow whichever copy came first.
-        for (body.items) |inst| {
-            if (tagOf(sema, inst) == .z_label) continue;
-            return body.append(gpa, inst);
-        }
-        return;
-    }
-    if (std.mem.eql(u8, what, "drop-label")) {
-        // A label a branch names, taken away: the target resolves to no block. The entry label is
-        // skipped because no branch names it.
-        for (body.items, 0..) |inst, pos| {
-            if (pos == 0 or tagOf(sema, inst) != .z_label) continue;
-            _ = body.orderedRemove(pos);
-            return;
-        }
-        return;
-    }
-    if (std.mem.eql(u8, what, "dominance")) {
-        // Swap an adjacent definition with the instruction that reads it, so the read stands before
-        // the definition on the same road. Reachability is untouched, which is what makes the
-        // visibility test answer "no" instead of "unreachable, therefore fine".
-        var walker = RefWalker{ .sema = sema };
-        var pos: usize = 1;
-        while (pos < body.items.len) : (pos += 1) {
-            const def = body.items[pos - 1];
-            if (tagOf(sema, def) == .z_label) continue;
-            const hit = try walker.visit(body.items[pos], .{ .find = def });
-            if (!hit.ok or !hit.found) continue;
-            body.items[pos - 1] = body.items[pos];
-            body.items[pos] = def;
-            return;
-        }
-        return;
-    }
-    if (std.mem.eql(u8, what, "align")) {
-        // A frame-derived pointer claiming one byte of alignment: the address is aligned, the
-        // promise is not, and LLVM is entitled to act on the promise.
-        const byte_typed = try sema.pt.ptrType(.{
-            .child = .u32_type,
-            .flags = .{ .alignment = .@"1" },
-        });
-        const fake = try writer.appendFieldPtr(
-            Air.internedToRef(byte_typed.toIntern()),
-            frame_base,
-            0,
-        );
-        return body.append(gpa, fake);
-    }
-    log.err("unknown ZIG_CO_ZVERIFY_MUTATE value: {s}", .{what});
 }
 
 // ==== Plan build and audit ====
@@ -8297,7 +8148,7 @@ const Emitter = struct {
                     z_frame_field_param_base + slot_pos,
                 );
                 const param_store = try self.writer.appendStore(param_ptr.toRef(), arg.ref);
-                logAllocStore(self.sema, arg.ref, "call-param");
+                logAllocStore(self.sema, arg.ref, .call_param);
                 try self.body.appendSlice(self.gpa, &.{ param_ptr, param_store });
                 slot_pos += 1;
             }
@@ -8560,13 +8411,14 @@ const Emitter = struct {
     /// Sema only builds the loop shape with that tail (a body that never returns is merged into the
     /// outer loop) and the plan audit rejects any other, so nothing else falls out of a loop body.
     ///
-    /// `origin` is the name the container answers to in the debug log.
+    /// `body_kind` also names the container in the debug log; only the three container kinds are
+    /// accepted, and the origin is derived rather than passed beside it.
     fn emitChild(
         self: *Emitter,
         inst: Air.Inst.Index,
-        body_kind: BodyKind,
-        comptime origin: []const u8,
+        comptime body_kind: BodyKind,
     ) Zcu.SemaError!FailureOr(void) {
+        const origin = comptime body_kind.containerToken();
         const child_id = self.survey.childBodyId(inst, body_kind, .none) orelse
             return .{ .failure = controlFlowFailure("body-walk-" ++ origin ++ "-body") };
         const join = self.plan.after_label.get(inst) orelse
@@ -8610,11 +8462,11 @@ const Emitter = struct {
                 },
                 .ret_ptr => {},
                 .block => {
-                    if ((try self.emitChild(inst, .block_body, "block")).failureOrNull()) |failure|
+                    if ((try self.emitChild(inst, .block_body)).failureOrNull()) |failure|
                         return .{ .failure = failure };
                 },
                 .dbg_inline_block => {
-                    if ((try self.emitChild(inst, .inline_body, "inline")).failureOrNull()) |failure|
+                    if ((try self.emitChild(inst, .inline_body)).failureOrNull()) |failure|
                         return .{ .failure = failure };
                 },
                 .cond_br => {
@@ -8639,7 +8491,7 @@ const Emitter = struct {
                 // `br` breaks out to is the container's own after label, where the members that
                 // follow the loop resume.
                 .loop => {
-                    if ((try self.emitChild(inst, .loop_body, "loop")).failureOrNull()) |failure|
+                    if ((try self.emitChild(inst, .loop_body)).failureOrNull()) |failure|
                         return .{ .failure = failure };
                 },
                 .repeat => {
@@ -8846,7 +8698,7 @@ const Emitter = struct {
             if (!from_suspend) {
                 const slot = try self.valueContainerPtr(target_block);
                 const store = try self.writer.appendStore(slot.ptr.toRef(), br_data.operand);
-                logAllocStore(self.sema, br_data.operand, "block-value");
+                logAllocStore(self.sema, br_data.operand, .block_value);
                 if (slot.needs_append) {
                     try self.body.appendSlice(self.gpa, &.{ slot.ptr, store });
                 } else {
@@ -8886,14 +8738,14 @@ const Emitter = struct {
                 const result_ptr = self.result_ptr orelse
                     return .{ .failure = controlFlowFailure("body-walk-ret-result") };
                 const store = try self.writer.appendStore(result_ptr.ref, operand);
-                logAllocStore(self.sema, operand, "ret-deliver");
+                logAllocStore(self.sema, operand, .ret_deliver);
                 try self.body.append(self.gpa, store);
             }
         } else {
             const result_ptr = self.result_ptr orelse
                 return .{ .failure = controlFlowFailure("body-walk-ret-result") };
             const store = try self.writer.appendStore(result_ptr.ref, operand);
-            logAllocStore(self.sema, operand, "ret-deliver");
+            logAllocStore(self.sema, operand, .ret_deliver);
             try self.body.append(self.gpa, store);
         }
         try self.body.append(self.gpa, try self.writer.appendZBr(self.done_label));
@@ -9350,7 +9202,7 @@ fn checkEmittedBody(
     try pos_of.reset(gpa, @intCast(sema.air_instructions.len));
     for (body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
-            return .{ .failure = checkFailure(.duplicate, "tag={s}", .{@tagName(tagOf(sema, inst))}) };
+            return .{ .failure = checkFailure(.duplicate, "user_tag={s}", .{@tagName(tagOf(sema, inst))}) };
         }
         pos_of.set(inst, @intCast(pos));
     }
@@ -9402,7 +9254,7 @@ fn checkEmittedBody(
             // A flagged instruction names an operand the walk does not report, so the check below
             // would read a short operand list and pass on a shape it cannot see.
             if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-                return .{ .failure = checkFailure(.missed_ref, "tag={s} user={d} pos={d}", .{
+                return .{ .failure = checkFailure(.missed_ref, "user_tag={s} user={d} pos={d}", .{
                     @tagName(tagOf(sema, inst)), inst_idx, pos,
                 }) };
             }
@@ -9422,7 +9274,7 @@ fn checkEmittedBody(
                     const hit = try walker.visit(inst, .{ .find = candidate });
                     if (!hit.found) continue;
                     invisible = true;
-                    log.debug("verify-operand ref={d} tag={s} user={s} user_pos={d}", .{
+                    log.debug("verify-operand: candidate_inst={d} candidate_tag={s} user_tag={s} user_pos={d}", .{
                         candidate_usize, @tagName(tagOf(sema, candidate)), @tagName(tagOf(sema, inst)), pos,
                     });
                     // A store names two operands and the walker may read only one of them, so the
@@ -9432,7 +9284,7 @@ fn checkEmittedBody(
                     switch (tagOf(sema, inst)) {
                         .store, .store_safe => {
                             const bin = dataOf(sema, inst).bin_op;
-                            log.debug("verify-store air={d} air_len={d} ptr={s} value={s}", .{
+                            log.debug("verify-store: inst={d} air_len={d} ptr_tag={s} value_tag={s}", .{
                                 @intFromEnum(inst),
                                 sema.air_instructions.len,
                                 if (bin.lhs.toIndex()) |idx| @tagName(tagOf(sema, idx)) else "const",
@@ -9444,13 +9296,13 @@ fn checkEmittedBody(
                     const def = pos_of.get(candidate);
                     const def_pos: u32 = def orelse @intCast(body.len);
                     const def_block: u32 = if (def) |at| pos_block[at] else std.math.maxInt(u32);
-                    log.debug("verify-place def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
+                    log.debug("verify-place: def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
                         def_pos, pos, def_block, block,
                     });
                     break;
                 }
                 if (invisible) {
-                    return .{ .failure = checkFailure(.dominance, "tag={s} block={d}", .{
+                    return .{ .failure = checkFailure(.dominance, "user_tag={s} block={d}", .{
                         @tagName(tagOf(sema, inst)), block,
                     }) };
                 } else {
@@ -9510,7 +9362,7 @@ fn checkSlotAlign(
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
         const want = try naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
-            return .{ .failure = checkFailure(.slot_align, "tag={s}", .{@tagName(tagOf(sema, inst))}) };
+            return .{ .failure = checkFailure(.slot_align, "user_tag={s}", .{@tagName(tagOf(sema, inst))}) };
         }
     }
     return .{ .ok = {} };
@@ -9587,7 +9439,7 @@ fn lowerZFnBody(
         return .{ .failure = failure };
     }
     if (try checkLowered(sema)) return .{ .ok = {} };
-    log.debug("zassert zfn rollback func={}", .{@intFromEnum(func_index)});
+    log.debug("zassert: detail=rollback func={d}", .{@intFromEnum(func_index)});
     snapshot.restore(sema);
     dropFrameKeys(pt, func_index);
     return .{ .failure = .{ .internal = .{ .check = .lowered } } };
@@ -9724,7 +9576,7 @@ fn buildPlan(
     }
     plan.missed_refs = try scanMissedRefs(sema, run.allocator());
     if (checkPlan(run)) |audit_reason| {
-        log.debug("plan audit fail: {s}", .{audit_reason});
+        log.debug("plan-audit-fail: reason={s}", .{audit_reason});
         return .{ .failure = .{ .internal = .{ .check = .{ .plan = audit_reason } } } };
     }
     return .{ .ok = {} };
@@ -9984,7 +9836,7 @@ const PlanTables = struct {
         // value lands rather than assuming one location for every call site.
         for (survey.bodies.items, 0..) |_, body_id| {
             const members = surveyBodyRef(sema, survey, @intCast(body_id)) orelse {
-                return .{ .failure = controlFlowFailureFmt("body-members", "body={d}", .{body_id}) };
+                return .{ .failure = controlFlowFailureFmt("body-members", "body_id={d}", .{body_id}) };
             };
             var member_cursor = members.cursor();
             while (member_cursor.next()) |inst| {
@@ -10276,13 +10128,13 @@ const SlotLayout = struct {
                     &tables.call_site_of,
                     &demote,
                 )) {
-                    log.debug("local demote: reason={s}", .{@tagName(demote)});
+                    log.debug("local-demote: reason={s}", .{@tagName(demote)});
                     continue;
                 }
                 try layout.local_stack.put(gpa, inst, {});
                 stack_resident += 1;
             }
-            log.debug("local stack residency: allocs={d} stack_resident={d}", .{
+            log.debug("local-stack-residency: allocs={d} stack_resident={d}", .{
                 tables.local_insts.items.len, stack_resident,
             });
         }
@@ -10366,7 +10218,7 @@ const SlotLayout = struct {
         // with an equal set: logging there would count one body twice, and the ratio is exactly the
         // number a slot-reuse change would be argued from.
         if (run.spill.candidates > 0) {
-            log.debug("spill placement: candidates={d} placed={d}", .{
+            log.debug("spill-placement: candidates={d} placed={d}", .{
                 run.spill.candidates, run.spill.defs.items.len,
             });
         }
@@ -10433,12 +10285,12 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
     // remove: a layout free to reorder fields packs them without internal gaps, so only the final
     // rounding to this alignment is unavoidable.
     const frame_align_bytes = frame_ty.abiAlignment(pt.zcu).toByteUnits() orelse 0;
-    log.debug("frame bytes: pc={d} params={d} body_slots={d} spills={d} child={d} total={d} " ++
+    log.debug("frame-bytes: pc={d} params={d} body_slots={d} spills={d} child={d} total={d} " ++
         "align={d}", .{
         sizes[0],          sizes[1], sizes[2], sizes[3], sizes[4], try frame_ty.abiSizeSema(pt),
         frame_align_bytes,
     });
-    log.debug("frame padding: pc={d} params={d} body_slots={d} spills={d} child={d} tail={d}", .{
+    log.debug("frame-padding: pc={d} params={d} body_slots={d} spills={d} child={d} tail={d}", .{
         padding[0], padding[1], padding[2], padding[3], padding[4], tail,
     });
 }
@@ -10468,7 +10320,7 @@ fn reportTierCensus(
                 frame_bytes += slot_bytes;
             }
         }
-        log.debug("call result delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+        log.debug("call-result-delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             tables.call_result_target.count(), layout.call_result_stack.count(), tables.call_result_slot.count(), stack_bytes, frame_bytes,
         });
     }
@@ -10486,7 +10338,7 @@ fn reportTierCensus(
                 frame_bytes += slot_bytes;
             }
         }
-        log.debug("value container placement: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+        log.debug("value-container-placement: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             layout.value_container_stack.count(), tables.value_container_slot.count(), stack_bytes, frame_bytes,
         });
     }
@@ -10504,7 +10356,7 @@ fn reportTierCensus(
                 frame_bytes += slot_bytes;
             }
         }
-        log.debug("yield value placement: direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+        log.debug("yield-value-placement: direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
             layout.yield_direct.count(), tables.yield_slot.count(), direct_bytes, frame_bytes,
         });
     }
@@ -10553,7 +10405,7 @@ fn reportTierCensus(
             largest_slot_bytes = @max(largest_slot_bytes, field_size);
         }
         if (candidates > 0) {
-            log.debug("body slot placement: candidates={d} placed={d} frame_fields={d} bytes={d} largest_bytes={d}", .{
+            log.debug("body-slot-placement: candidates={d} placed={d} frame_fields={d} bytes={d} largest_bytes={d}", .{
                 candidates, slots, body_slot_end - body_slot_start, body_slot_bytes, largest_slot_bytes,
             });
         }
@@ -10568,6 +10420,45 @@ const LoadsByUser = std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmana
 /// Slots a definition's store lands in, keyed by the definition: the emitter looks one up to
 /// rewrite a read of a spilled value through the store that already filled the slot.
 const StoreByDef = std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index);
+
+/// Which read-placement shape could not name a value with no runtime bits. The token is the
+/// failure origin the body boundary reports; the enum keeps the five shapes from drifting into
+/// free-form strings.
+const ReadPlacement = enum {
+    spill_single_value,
+    block_reads,
+    call_result_reads,
+    yield_reads,
+    zero_width_reads,
+
+    fn token(self: ReadPlacement) []const u8 {
+        return switch (self) {
+            .spill_single_value => "spill-single-value",
+            .block_reads => "block-reads",
+            .call_result_reads => "call-result-reads",
+            .yield_reads => "yield-reads",
+            .zero_width_reads => "zero-width-reads",
+        };
+    }
+};
+
+/// Which redirect the prologue is performing. The value names the rewrite in the debug log and
+/// keeps the four call sites from spelling their own label.
+const RewriteContext = enum {
+    rewrite,
+    alloc_rewrite,
+    ret_ptr_rewrite,
+    ret_ptr_scratch,
+
+    fn token(self: RewriteContext) []const u8 {
+        return switch (self) {
+            .rewrite => "rewrite",
+            .alloc_rewrite => "alloc-rewrite",
+            .ret_ptr_rewrite => "ret-ptr-rewrite",
+            .ret_ptr_scratch => "ret-ptr-scratch",
+        };
+    }
+};
 
 /// The material every body position may depend on, laid down before the walk emits anything, plus
 /// the rewrites that point the body's uses at it: the frame access, the parameter and return-pointer
@@ -10614,7 +10505,7 @@ const BodyPrologue = struct {
             if (param_idx > self.params.user_param_insts.items.len) break;
             const param = try emitParamLoad(self.pt, self.writer, self.frame_ptr_inst, arg_inst, param_idx);
             try self.lowered_body.appendSlice(self.gpa, &.{ param.field_ptr, param.load });
-            if ((try self.redirectUses(inst_count, arg_inst, param.load.toRef(), "rewrite")).failureOrNull()) |failure|
+            if ((try self.redirectUses(inst_count, arg_inst, param.load.toRef(), .rewrite)).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         for (self.tables.local_insts.items) |local_inst| {
@@ -10630,7 +10521,7 @@ const BodyPrologue = struct {
                 self.tables.local_slot.get(local_inst).?,
             );
             try self.lowered_body.append(self.gpa, slot_ptr);
-            if ((try self.redirectUses(inst_count, local_inst, slot_ptr.toRef(), "alloc-rewrite")).failureOrNull()) |failure|
+            if ((try self.redirectUses(inst_count, local_inst, slot_ptr.toRef(), .alloc_rewrite)).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         // A return pointer names the caller's result location. A body whose result has no runtime
@@ -10641,14 +10532,14 @@ const BodyPrologue = struct {
         // lowers to a well-defined non-null integer, and nothing is ever written through it.
         if (self.result_ptr) |result_ptr| {
             for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
-                if ((try self.redirectUses(inst_count, ret_ptr_inst, result_ptr.ref, "ret-ptr-rewrite")).failureOrNull()) |failure|
+                if ((try self.redirectUses(inst_count, ret_ptr_inst, result_ptr.ref, .ret_ptr_rewrite)).failureOrNull()) |failure|
                     return .{ .failure = failure };
             }
         } else {
             for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
                 const scratch = try self.writer.appendAlloc(dataOf(self.sema, ret_ptr_inst).ty);
                 try self.lowered_body.append(self.gpa, scratch);
-                if ((try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef(), "ret-ptr-scratch")).failureOrNull()) |failure|
+                if ((try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef(), .ret_ptr_scratch)).failureOrNull()) |failure|
                     return .{ .failure = failure };
             }
         }
@@ -10659,7 +10550,7 @@ const BodyPrologue = struct {
     /// call argument tables (a copy the emitter reads later, so it needs the same redirect). A
     /// reference still in place afterwards is one the walk did not see, and the body cannot be laid
     /// down with it left behind. `context` names the rewrite in the debug log.
-    fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: Air.Inst.Ref, context: []const u8) Zcu.SemaError!FailureOr(void) {
+    fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: Air.Inst.Ref, context: RewriteContext) Zcu.SemaError!FailureOr(void) {
         // The call-site tables are not a view of the AIR, so rewriting them first cannot make the walk
         // below enumerate more (or fewer) references; one order for all three redirects keeps this
         // method the only place either happens.
@@ -10681,12 +10572,12 @@ const BodyPrologue = struct {
                 .replace = .{ .old = old, .new = new },
             });
             if (!outcome.ok) {
-                log.debug("rewrite-abstain context={s} user={d}", .{ context, @intFromEnum(user) });
+                log.debug("rewrite-abstain: context={s} user={d}", .{ context.token(), @intFromEnum(user) });
                 return .{ .failure = instructionFailure("operand-walk", tagOf(self.sema, user)) };
             }
             if (dataHoldsRef(self.sema, user, old)) |word| {
                 reportMissedRef(self.sema, user, old, word);
-                return .{ .failure = checkFailure(.missed_ref, "tag={s} user={d}", .{
+                return .{ .failure = checkFailure(.missed_ref, "user_tag={s} user={d}", .{
                     @tagName(tagOf(self.sema, user)), @intFromEnum(user),
                 }) };
             }
@@ -10752,7 +10643,7 @@ const BodyPrologue = struct {
             // store/load pair a slot would cost is exactly the zero-width traffic no backend can
             // lower.
             if (!def_ty.hasRuntimeBits(self.pt.zcu)) {
-                if ((try self.placeReads(def, def_ty, null, "spill-single-value")).failureOrNull()) |failure|
+                if ((try self.placeReads(def, def_ty, null, .spill_single_value)).failureOrNull()) |failure|
                     return .{ .failure = failure };
                 continue;
             }
@@ -10764,7 +10655,7 @@ const BodyPrologue = struct {
             );
             try self.lowered_body.append(self.gpa, slot_ptr);
             const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
-            logAllocStore(self.sema, def.toRef(), "spill-def");
+            logAllocStore(self.sema, def.toRef(), .spill_def);
             try self.store_by_def.put(self.gpa, def, store);
             const def_seg = self.order_walk.seg_of.get(def).?;
             var spill_walker = RefWalker{ .sema = self.sema };
@@ -10782,7 +10673,7 @@ const BodyPrologue = struct {
                     });
                 }
                 if ((try self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr)).failureOrNull()) |failure| {
-                    log.debug("spill-rewrite user={d}", .{@intFromEnum(user)});
+                    log.debug("spill-rewrite: user={d}", .{@intFromEnum(user)});
                     return .{ .failure = failure };
                 }
             }
@@ -10822,19 +10713,19 @@ const BodyPrologue = struct {
     /// instruction the walk lays down can dangle, and a `br` into a container is that container's
     /// delivery, not a read of its result. The abstained tag goes into the returned failure so the
     /// user-visible wording can name the construct instead of the stage; the caller names its own
-    /// delivery shape in the log. `origin` is the missing-value origin for a zero-width shape.
+    /// delivery shape in the log. `placement` is the missing-value origin for a zero-width shape.
     fn placeReads(
         self: *BodyPrologue,
         def: Air.Inst.Index,
         def_ty: Type,
         slot_ptr: ?Air.Inst.Index,
-        comptime origin: []const u8,
+        placement: ReadPlacement,
     ) Zcu.SemaError!FailureOr(void) {
         const single: ?Air.Inst.Ref = if (slot_ptr == null)
             (try singleValueRef(self.sema, def_ty)) orelse {
                 // A type with no runtime bits and no single value (`noreturn`, an empty enum) cannot
                 // be named by its readers either; that shape is refused instead of parked.
-                return .{ .failure = controlFlowFailure(origin) };
+                return .{ .failure = controlFlowFailure(placement.token()) };
             }
         else
             null;
@@ -10869,7 +10760,7 @@ const BodyPrologue = struct {
         for (self.tables.value_containers.items) |block_inst| {
             const container_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
             if (!container_ty.hasRuntimeBits(self.pt.zcu)) {
-                if ((try self.placeReads(block_inst, container_ty, null, "block-reads")).failureOrNull()) |failure|
+                if ((try self.placeReads(block_inst, container_ty, null, .block_reads)).failureOrNull()) |failure|
                     return .{ .failure = failure };
                 continue;
             }
@@ -10882,7 +10773,7 @@ const BodyPrologue = struct {
                 try self.lowered_body.append(self.gpa, field_ptr);
                 break :blk field_ptr;
             };
-            if ((try self.placeReads(block_inst, container_ty, slot_ptr, "block-reads")).failureOrNull()) |failure|
+            if ((try self.placeReads(block_inst, container_ty, slot_ptr, .block_reads)).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         return .{ .ok = {} };
@@ -10903,7 +10794,7 @@ const BodyPrologue = struct {
                 try self.lowered_body.append(self.gpa, field_ptr);
                 break :blk field_ptr;
             };
-            if ((try self.placeReads(z_inst, call_result_ty, slot_ptr, "call-result-reads")).failureOrNull()) |failure|
+            if ((try self.placeReads(z_inst, call_result_ty, slot_ptr, .call_result_reads)).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         return .{ .ok = {} };
@@ -10935,7 +10826,7 @@ const BodyPrologue = struct {
                 try self.lowered_body.append(self.gpa, field_ptr);
                 break :frame_slot field_ptr;
             };
-            if ((try self.placeReads(inst, yield_ty, slot_ptr, "yield-reads")).failureOrNull()) |failure|
+            if ((try self.placeReads(inst, yield_ty, slot_ptr, .yield_reads)).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         return .{ .ok = {} };
@@ -10958,7 +10849,7 @@ const BodyPrologue = struct {
             var site_it = set.keyIterator();
             while (site_it.next()) |inst| {
                 const ty = airViewOf(self.sema).typeOfIndex(inst.*, &self.pt.zcu.intern_pool);
-                if ((try self.placeReads(inst.*, ty, null, "zero-width-reads")).failureOrNull()) |failure|
+                if ((try self.placeReads(inst.*, ty, null, .zero_width_reads)).failureOrNull()) |failure|
                     return .{ .failure = failure };
             }
         }
@@ -11012,7 +10903,7 @@ fn splitBodyParams(
         if (tagOf(sema, inst) == .arg) arg_count += 1;
     }
     if (arg_count < z_hidden_param_count) {
-        return .{ .failure = controlFlowFailureFmt("arg-count", "count={d}", .{arg_count}) };
+        return .{ .failure = controlFlowFailureFmt("arg-count", "arg_count={d}", .{arg_count}) };
     }
     const user_count = arg_count - z_hidden_param_count;
     var params: BodyParams = .{ .task = undefined, .frame = undefined, .result = undefined };
@@ -11148,7 +11039,7 @@ fn emitPlan(
     // The body length before this pass appends anything: an AIR index at or past it names
     // material this pass built, which is what tells a missed redirect from a late one.
     const entry_air_len = sema.air_instructions.len;
-    log.debug("plan func={} air_len={}", .{ func_index, entry_air_len });
+    log.debug("plan: func={d} air_len={d}", .{ @intFromEnum(func_index), entry_air_len });
 
     // ---- Plan layer (read-only) ----
     // A spawn site is still a z instruction here (a zfn body expands its sites after this
@@ -11162,7 +11053,7 @@ fn emitPlan(
 
     // ---- Scope gate (no appends before this point) ----
     const drive_status_ty = publishedDriveStatusTy(zcu) orelse
-        return .{ .failure = controlFlowFailure("drive-status-missing") };
+        return .{ .failure = controlFlowFailure("plan-drive-status-missing") };
     const owner_nav = zcu.funcInfo(func_index).owner_nav;
     const user_ret = zcu.zUserRetTyOf(func_index);
     var result_ty = Type.fromInterned(user_ret orelse
@@ -11172,7 +11063,7 @@ fn emitPlan(
     if (try resolveIesUnion(pt, result_ty)) |resolved| {
         result_ty = resolved;
     } else {
-        return .{ .failure = controlFlowFailure("ies-unresolved") };
+        return .{ .failure = controlFlowFailure("plan-ies-unresolved") };
     }
     // A result with no runtime bits has no location to hand a child: this body builds no result
     // material, and it passes a typed null on (`emitChildCall`) while its own `ret` stores nothing
@@ -11434,11 +11325,6 @@ fn emitPlan(
     });
     // The body is complete here: check it before the pass commits, so a structural mistake
     // fails and names itself instead of reaching the backend as a broken module.
-    try auditPrintedOperands(sema, gpa);
-    // A verifier is worth what it has been watched rejecting, so this sits between the audit and
-    // the check: what it breaks is exactly the body the check is about to read. Inert unless
-    // `ZIG_CO_ZVERIFY_MUTATE` names a defect, and compiled out where debug extensions are not built.
-    try mutateEmittedBody(sema, &writer, &lowered_body, frame_access.frame_ptr_inst.toRef(), gpa);
     if ((try checkEmittedBody(
         sema,
         lowered_body.items,
@@ -11448,7 +11334,7 @@ fn emitPlan(
         gpa,
     )).failureOrNull()) |failure| return .{ .failure = failure };
     try writer.setMainBody(lowered_body.items);
-    log.debug("emit func={} bodies={} suspend_points={}", .{
+    log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
         @intFromEnum(func_index), run.plan.body_label.items.len, run.plan.suspend_points.items.len,
     });
     // Cancel-drain wiring contract: every call site whose record includes a drain must have spliced it

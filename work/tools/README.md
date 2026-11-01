@@ -37,7 +37,6 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `build-config` | `check-build-config.sh` | the build-system stance holds: the mismatched `-Ddev=llvm_only -Denable-llvm=false` pair is rejected by name, `build/stage3.args` pins `llvm_only`, and `CMakeLists.txt` still declares that setting |
 | `build-summary` | `check-build-summary-default.sh` | the fork's `zig build` default holds: a successful plain build prints `Build Summary`, `--summary failures`/`none` stay silent, and `--help` no longer calls `failures` the default |
 | `c-opt` | `check-c-opt-flags.sh` | every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), and module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0` |
-| `zverifier` | `check-zverifier-teeth.sh` | each `checkEmittedBody` refusal names its cause, and four planted mutations are rejected by name while the control compiles and runs |
 | `teeth` | `sweep-gate-teeth.sh` | the gates above still go red: one doctored input per overridable gate, each required to exit non-zero with the specific wording (the gates that need a build, or read the real tree, are out of its reach) |
 | `section-map` | `check-section-map.sh` | the navigation map at the top of `z_lowering.zig` lists exactly the section banners, in order, with no duplicate or empty section |
 | `borrows` | `check-borrow-lifetimes.py` | value borrows in `z_lowering.zig` do not outlive their storage (borrowed slices, views read after an append) |
@@ -49,13 +48,13 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `delivery-ladder` | `check-delivery-ladder.py` | the delivery tiers stay reachable (call results, container slots, yield values) |
 | `dispatch-shape` | `check-dispatch-shape.py` | a lowered zfn resumes through a switch over dense indexes, not through a computed address |
 | `carrier-reach` | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, z instruction slots, allocs) |
-| `operand-audit` | `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs, reports no disagreement, and renders the z tags that carry a value operand |
 | `air-data` | `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it |
 | `walk` | `check-walk-lockstep.py` | the operand walk in `z_lowering.zig` visits what upstream liveness calls visible, and abstains by name where it does not |
 | `body-containers` | `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case |
 | `tag-placement` | `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself |
 | `terminator-arms` | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why |
 | `failure-origins` | `check-failure-origins.py` | every `failure origin=` log in `z_lowering.zig` is written by a failure helper that returns a classified `Failure`, and the local `first_failure` is recorded only at the body boundary or an expansion loop |
+| `log-schema` | `check-log-schema.py` | every `log.*` line in `z_lowering.zig` starts with a known kebab-case event, every field key is snake_case and declared, the exact failure prefixes stay exact, and no `getenv`/`ZIG_CO_*` switch grows back |
 | `source-ast` | `check-source-ast-bridge.sh` | the source-index bridge passes its own tests, whose baseline fixture pins the JSON shape the two lockstep gates read |
 
 Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures and the
@@ -70,7 +69,7 @@ and reverts; it doctors copies, never this tree, so it runs in the same pool.
 | `source-stamp.sh` | `work/build.sh` and the run engine: the source fingerprint that refuses a stale compiler (sourced) |
 | `dir.sh` | every entry point and every gate that touches a directory: the repository root, the cache tree with its budgets, `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`, run directories, scratch and stable working directories, `TMPDIR`, the run lock (sourced; one implementation of the layout contracts in `docs/conventions.md` §1, §4.1, §4.2) |
 | `repo.py` | the Python tools: the repository root (walking up to `.git`), the `work/` path constants, and `anchor()` so no tool depends on the caller's working directory |
-| `pins.py` | `gates/check-{carrier-reach,delivery-ladder,dispatch-shape,operand-audit}.py`: run the corpus pins in a private log root, prove the run happened, and sum the census they print |
+| `pins.py` | `gates/check-{carrier-reach,delivery-ladder,dispatch-shape}.py`: run the corpus pins in a private log root, prove the run happened, and sum the census they print |
 | `zfn_bodies.py` | `census/census-spawn-meta.py`: a zfn's body span in Zig source (the brace past error-set and anonymous-type braces) and a comment-stripped view of it |
 
 This is the leaf of the tree: every tool may import from here, and nothing here imports a tool,
@@ -105,7 +104,7 @@ disagree.
 
 | tool | how to run | produces |
 |---|---|---|
-| `census-frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, demotion reasons, the on-demand ratios (`body slot placement: candidates=… placed=…`, `spill placement: candidates=… placed=…`) and the slot-reuse ceiling (`bytes - largest_bytes`; exits when `placed == frame_fields` or the slot bytes disagree with the frame table) |
+| `census-frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, demotion reasons, the on-demand ratios (`body-slot-placement: candidates=… placed=…`, `spill-placement: candidates=… placed=…`) and the slot-reuse ceiling (`bytes - largest_bytes`; exits when `placed == frame_fields` or the slot bytes disagree with the frame table) |
 | `census-corpus-footprint.py` | `[RUN_DIR] [--root DIR]` (defaults to this repository) | the task head and the allocator size class added to a frame census, plus the head-8 layout projection |
 | `census-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
 | `census-zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/tools/census/census-zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
