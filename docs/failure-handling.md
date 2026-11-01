@@ -50,7 +50,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | 返回 `FailureOr(T).failure`（append 前无改动），或让 body 边界/expansion 循环的 `first_failure` 收到该失败；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`checkLowered` 额外写 `zassert: detail=rollback`，其他 check 不各写一行。自检失败是 `internal.check`，`checkEmittedBody` 的走查 abstain 是 `shape.instruction`；不 panic。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`checkEmittedBody` 的走查 abstain 是 `shape.instruction`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
 `abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转到它，
@@ -66,12 +66,17 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 折叠成一条分支，无值类型才拒绝（报文只说这是本 pass 尚不支持的控制流形状，origin
 `body-walk-switch-zero-width` 只进 debug log）；`check*` 失败 → zfn 体回滚，并按返回的 `Failure` 分类
 措辞（自检为 `internal.check`，报文说 `internal compiler error`、自检 token 进 note；
-`checkEmittedBody` 的走查 abstain 为 `shape.instruction`，报文点名指令；`checkLowered` 的回滚写成
-`zassert: detail=rollback`）。
+`checkEmittedBody` 的走查 abstain 为 `shape.instruction`，报文点名指令；`checkLowered` 的回滚写成 `rollback:`）。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫是 `abortCompilation`，不是 shape
 failure，因为前端已经只放行其中之一，走到这里说明两层不一致。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
 "unreachable"（下文直接禁用）。
+
+ICE 报文不属于 log schema：`abortCompilation` 的 84 个调用点是崩溃现场给人在终端读的散文，
+由 helper 统一加 `z_lowering ICE: ` 前缀；它们不要求事件头或 `key=value` 字段，也不由
+`log-schema` 检查。约束只有三条：所有 ICE 都经这个 helper（禁止第二处 `std.debug.panic`）；
+报文陈述两个互相矛盾的事实；不加句号。变量数据可以内联，也可以放在末尾括号里（如
+`stale body handle (off=... len=... taken=... live=...)`），不强制改成字段。
 
 **同一档位在报文里也要分族**：`Failure` 顶层只有 `shape`／`internal` 两类，措辞不共用——
 `shape` 的 payload（`nesting_limit`／`instruction`／`control_flow`／`drive`／
@@ -90,11 +95,11 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 
 ### 失败原点：日志与返回值出自同一个助手
 
-失败在两个地方留痕：`log.debug("failure origin=…")` 给 debug transcript，`FailureOr.failure` 给调用方。
+失败在两个地方留痕：`log.debug("failure: origin=…")` 给 debug transcript，`FailureOr.failure` 给调用方。
 两处分开写，日志就会点名一个报文永远拿不到的原点，而用户看到的是没有原因的 `internal compiler error`。
 原点不是装饰，它是“哪一步拒的”的唯一记录。
 
-所以规则是结构性的：**本文件里的每一行 `failure origin=` 都由失败助手写出，每个助手都返回一个已分类的
+所以规则是结构性的：**本文件里的每一行 `failure:` 都由失败助手写出，每个助手都返回一个已分类的
 `Failure`（spawn 家族返回 `FailureOr(T).failure`）**。助手是封闭集合：
 
 | 助手 | 返回的失败 | 用途 |
@@ -104,7 +109,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `driveFailure` | `shape.drive{origin}` | `@resume`/`@cancel` 家族（origin 只进日志） |
 | `checkFailure` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
-| `spawnRefusal` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn refusal: origin=`；`cause` 为 null 时无结构化原因 |
+| `spawnRefusal` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: origin=`；`cause` 为 null 时无结构化原因 |
 
 `controlFlowFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `origin=decode`，可观测性
 按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `shape.control_flow`。
@@ -117,7 +122,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 或把新助手连同它的族一起登记。
 
 拒绝点的细节行（`verify-operand …`、`rewrite-abstain …`、`walk-abstain …`、`spill-rewrite …`）不带
-`failure origin=` 前缀：它们是同一个记录的旁注，不是另一个 failure。
+`failure: origin=` 记录：它们是同一个失败记录的旁注，不是另一个 failure。
 
 ## 借用纪律：AIR 表 append 会搬家
 
@@ -171,7 +176,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 ### 词法
 
 - 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`local-demote:`、
-  `verify-operand:`）。两个例外保留原拼写：`failure origin=` 与 `spawn refusal: origin=`。
+  `verify-operand:`、`failure:`、`spawn-refusal:`）。没有例外。
 - 字段是小写 snake_case 的 `key=value`，单个空格分隔；行尾不再跟说明句或括号状态。
 - 数字用 `{d}`，布尔用 `{}`（`true`/`false`）；直接打印 `Air.Inst.Index` 用 `%{d}`，先
   `@intFromEnum` 成整数则用 `{d}`。`InternPool.Index` 必须先 `@intFromEnum` 再用 `{d}`，不能直接 `{}`
@@ -182,23 +187,23 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ### 失败与自检
 
-- `failure origin=<origin>` —— 每个由失败助手写出的 origin 行点名一个失败点，用名字不用编号；origin
+- `failure: origin=<origin> ...` —— 每个由失败助手写出的记录点名一个失败点，用名字不用编号；origin
   通常点名步骤，同阶段的多个 decoder 守卫允许共用 `decode`（阶段级粒度）。普查靠数这些行，而一个新加的
   失败如果没有 origin，正是静默拒绝藏起来的方式。origin 会有歧义时带后缀
   （`origin=body-walk-<shape>`、`origin=emit-verify-<kind>`、`origin=call-<kind>`、`origin=yield-<kind>`）。
   这一行只由 failure 助手写（上一节的封闭集合，门 `failure-origins` 守着），所以"日志里有 origin"与
   "报文拿得到原因"是同一件事；origin 本身只进日志，用户报文按族措辞。不是所有 `Failure` 都走助手：
-  `lowerZFnBody` 的 `internal.check.lowered`（回滚行 `zassert: detail=rollback func=...`）、`buildPlan` 的
+  `lowerZFnBody` 的 `internal.check.lowered`（回滚行 `rollback: func=...`）、`buildPlan` 的
   `internal.check.survey`／`shape.nesting_limit`／`internal.check.plan`（`survey:`／`plan-audit-fail:` 旁注）
-  是局部直接构造；门检查“每行 `failure origin=` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
-- `spawn refusal: origin=<origin>` —— `@spawn` 展开拒绝的专用行；`origin` 只进日志，结构化原因跟着
+  是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
+- `spawn-refusal: origin=<origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志，结构化原因跟着
   `shape.spawn.cause` 走。
 - `abi-size-fail: origin=... err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
-  `Failure`，所以不属于 `failure origin=` 家族；origin 由 `AbiSizeSubject` 枚举给出。
-- `zassert: detail=<token> ...` —— 自检失败（悬垂操作数、残留 z 指令、发射顺序）。只有不变量真的破了才打；
-  `detail` 是封闭 token（`dangling-operand`、`replace-on-read-only-walker`、`residual-z-inst`、
-  `operand-walk-missed-ref`、`dangling-or-out-of-order-use`、`rollback`）。
-- `zassert: detail=rollback func=...` —— `checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
+  `Failure`，所以不属于 `failure:` 家族；origin 由 `AbiSizeSubject` 枚举给出。
+- `self-check: violation=<violation> ...` —— 自检失败（悬垂操作数、残留 z 指令、发射顺序）。只有不变量真的破了才打；
+  `violation` 是封闭 token（`dangling-operand`、`replace-on-read-only-walker`、`residual-z-inst`、
+  `operand-walk-missed-ref`、`dangling-or-out-of-order-use`）。
+- `rollback: func=...` —— `checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
   于是快照被还原（体回到落笔前的形态）。只在 `checkLowered` 的失败路径写一行；`checkEmittedBody`／
   `checkSlotAlign`／`checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
   不各写这一行。
@@ -246,7 +251,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `carried: kind=... user=... anchor=...` —— 跨挂起点载体普查（`work/tools/gates/check-carrier-reach.py`；
   `census-frame-bytes.py` 也读它）。
 - `local-demote: reason=...` / `local-demote-also: inst=... reason=... also_reason=...` /
-  `local-no-segment: side=... tag=... is_member=...` / `local-stack-residency: allocs=... stack_resident=...` /
+  `local-no-segment: role=definition|use tag=... is_member=...` / `local-stack-residency: allocs=... stack_resident=...` /
   `store-of-alloc: context=... inst=... air_len=...` —— 降级、段、提升三种分析要 grep 的分类行
   （记录在 `docs/sessions/2026-09-18-c1-alloc-census.md` 与帧字节/ROI 文档里；帧字节那行是唯一
   有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的分类，所以这些名字是分析
@@ -260,7 +265,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   交给操作数检查的那个形状（小的 AIR index 是源指令，计划期一体长之外的是合成材料）。
 - `verify-place: def_pos=... use_pos=... def_block=... use_block=...` —— 支配检查失败时的位置对照。
 - `walk-abstain: user=...` / `rewrite-abstain: context=... user=...` / `spill-rewrite: user=...` ——
-  走查、改写、落槽各步骤的旁注；它们不带 `failure origin=` 前缀，不是另一个 failure。
+  走查、改写、落槽各步骤的旁注；它们不带 `failure:` 事件头，不是另一个 failure。
 
 ## 没有夹具的守卫：不可达与内部态
 

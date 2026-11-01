@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // search now reaches drains, so that copy expands too; the drain is spliced through the site's
 // recorded range (`zcu.z_drain_ranges`), which is what a rewrite has to re-point -- a drain has no
 // container payload. A drain the search misses keeps its z instruction, which the pass reports
-// at the declaration; `--debug-log z_lowering` names the failure origin (`failure origin=body-walk-tag tag=z_spawn`).
+// at the declaration; `--debug-log z_lowering` names the failure origin (`failure: origin=body-walk-tag tag=z_spawn`).
 //
 // The drain runs on the cancel arm, so main cancels the worker and the drain spawns and drives
 // its child there: the child's result is the observation.

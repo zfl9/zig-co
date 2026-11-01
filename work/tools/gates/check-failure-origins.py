@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Keep a failure's origin log and its returned cause in one helper.
 
-`Failure` is what a diagnostic can say about a refusal, and `log.debug("failure origin=...")` is
+`Failure` is what a diagnostic can say about a refusal, and `log.debug("failure: origin=...")` is
 the breadcrumb a reader of the debug transcript follows. If a site writes one without the other,
 the log names an origin the diagnostic never learns, and the user's face of that drift is an
 emitted-body check with no named origin.
 
 The rule this gate enforces is structural:
 
-  * every `failure origin=` line is written by a known failure helper;
+  * every `failure:` line is written by a known failure helper;
   * every such helper returns a classified `Failure` (shape or internal);
   * spawn refusal logs come from the spawn refusal helper, and that helper returns a spawn
     failure;
@@ -52,8 +52,8 @@ SPAWN_REFUSAL_HELPERS = {
 }
 
 FN_START = re.compile(r"^\s*(?:pub\s+)?(?:inline\s+)?fn (\w+)\(")
-FAILURE_LOG = 'log.debug("failure origin='
-SPAWN_LOG = 'log.debug("spawn refusal: origin='
+FAILURE_LOG = 'log.debug("failure:'
+SPAWN_LOG = 'log.debug("spawn-refusal: origin='
 # The body boundary and the two expansion loops keep a local first cause while they skip failed
 # sites; only those call sites own the accumulator.
 FIRST_CAUSE_FNS = {"lowerFnBody", "expandDrive", "expandSpawn"}
@@ -112,10 +112,10 @@ def main():
             failure_logs += 1
             name, _ = enclosing_fn(lines, i)
             if name is None:
-                problems.append(f"{path.name}:{i + 1}: failure origin log outside any function")
+                problems.append(f"{path.name}:{i + 1}: failure record outside any function")
             elif name not in FAILURE_HELPERS:
                 problems.append(
-                    f"{path.name}:{i + 1}: `{name}` writes a failure origin log but is not a failure helper; "
+                    f"{path.name}:{i + 1}: `{name}` writes a failure record but is not a failure helper; "
                     f"route the site through one of {sorted(FAILURE_HELPERS)} or add the helper here with its family"
                 )
 
@@ -123,10 +123,10 @@ def main():
             spawn_logs += 1
             name, _ = enclosing_fn(lines, i)
             if name is None:
-                problems.append(f"{path.name}:{i + 1}: spawn refusal log outside any function")
+                problems.append(f"{path.name}:{i + 1}: spawn refusal record outside any function")
             elif name not in SPAWN_REFUSAL_HELPERS:
                 problems.append(
-                    f"{path.name}:{i + 1}: `{name}` writes a spawn refusal log but is not a registered helper"
+                    f"{path.name}:{i + 1}: `{name}` writes a spawn refusal record but is not a registered helper"
                 )
 
         if FIRST_CAUSE in line and not line.lstrip().startswith("//"):
@@ -147,9 +147,9 @@ def main():
             continue
         body = bodies[name]
         if FAILURE_LOG not in body:
-            problems.append(f"{path.name}: `{name}` does not write a failure origin log")
+            problems.append(f"{path.name}: `{name}` does not write a failure record")
         if "return .{ .shape" not in body and "return .{ .internal" not in body:
-            problems.append(f"{path.name}: `{name}` logs a failure origin but does not return a classified Failure")
+            problems.append(f"{path.name}: `{name}` logs a failure record but does not return a classified Failure")
 
     for name in SPAWN_REFUSAL_HELPERS:
         if name not in bodies:
@@ -157,7 +157,7 @@ def main():
             continue
         body = bodies[name]
         if SPAWN_LOG not in body:
-            problems.append(f"{path.name}: `{name}` does not write the spawn refusal log")
+            problems.append(f"{path.name}: `{name}` does not write the spawn refusal record")
         if ".failure = .{ .shape = .{ .spawn" not in body:
             problems.append(f"{path.name}: `{name}` does not return a spawn Failure")
 
@@ -184,12 +184,12 @@ def main():
             print(problem)
         print(
             f"failure origins: FAIL  {len(problems)} problem(s), "
-            f"{failure_logs} failure origin log(s), {spawn_logs} spawn refusal log(s)"
+            f"{failure_logs} failure record(s), {spawn_logs} spawn refusal record(s)"
         )
         return 1
     print(
-        f"failure origins: OK  {failure_logs} failure origin log(s) in {len(FAILURE_HELPERS)} helpers, "
-        f"{spawn_logs} spawn refusal log(s), {first_causes} first-cause record(s)"
+        f"failure origins: OK  {failure_logs} failure record(s) in {len(FAILURE_HELPERS)} helpers, "
+        f"{spawn_logs} spawn refusal record(s), {first_causes} first-cause record(s)"
     )
     return 0
 

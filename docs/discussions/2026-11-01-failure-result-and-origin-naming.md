@@ -6,6 +6,10 @@
 >
 > **状态（2026-11-01）**：命名方案已逐项确认，准备进入实施；源码仍未修改。
 >
+> **后续更正（2026-11-01）**：日志拼写已从 `failure origin=` / `spawn refusal: origin=` 统一为
+> `failure: origin=...` / `spawn-refusal: origin=...`；本文的日志示例是历史方案，现行契约见
+> `docs/failure-handling.md`。
+>
 > 范围：`src/z_lowering.zig` 的失败结果类型、`Failure` shape 分类、失败累加器、拒绝原点
 > 日志，以及由它们派生的 gate、测试注释和活跃文档。`docs/archive/**`、`docs/sessions/**`、
 > 历史 `docs/discussions/**` 与 `research/**` 是冻结记录，不在改名范围。

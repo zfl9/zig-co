@@ -350,8 +350,8 @@ gate terminator-arms python3 "$G/check-terminator-arms.py"
 # It also fails if a `getenv`/`ZIG_CO_*` switch grows back (work/tools/gates/check-log-schema.py).
 gate log-schema python3 "$G/check-log-schema.py"
 # Failure origins: a nested step returns its classified `Failure` and writes the matching
-# `failure origin=` breadcrumb; the body boundary and expansion loops are the only places that keep
-# the first cause. When the two halves drift, the log names an origin the diagnostic never learns.
+# `failure:` breadcrumb; the body boundary and expansion loops are the only places that keep the
+# first cause. When the two halves drift, the log names an origin the diagnostic never learns.
 # The gate keeps every origin log inside the failure helpers and every first-cause record at the
 # body boundary or expansion loop (work/tools/gates/check-failure-origins.py).
 gate failure-origins python3 "$G/check-failure-origins.py"

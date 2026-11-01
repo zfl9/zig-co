@@ -303,19 +303,19 @@ mkdir -p "$T/hyg-pyc/log" "$T/hyg-pyc/tmp" "$T/hyg-pyc/cache" "$T/hyg-pyc/tools/
 echo "x" >"$T/hyg-pyc/tools/lib/__pycache__/repo.cpython-312.pyc"
 expect_red hyg-pyc 'bytecode in the source tree' bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-pyc"
 
-# 24. failure origins: a failure helper with its origin log removed. The returned cause still names
-# the family, but the debug transcript no longer has the stable key a reader follows, which is the
-# drift this gate exists for.
+# 24. failure origins: a failure helper with its origin record removed. The returned cause still
+# names the family, but the debug transcript no longer has the stable key a reader follows, which is
+# the drift this gate exists for.
 prepare failure_origins
 cp "$PROJ_ROOT/src/z_lowering.zig" "$T/failure_origins/z_lowering.zig"
 python3 - "$T/failure_origins/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = 'log.debug("failure origin={s}", .{origin});\n'
+old = 'log.debug("failure: origin={s}", .{origin});\n'
 assert t.count(old) == 1
-p.write_text(t.replace(old, 'log.debug("walk origin={s}", .{origin});\n', 1))
+p.write_text(t.replace(old, 'log.debug("walk-origin: origin={s}", .{origin});\n', 1))
 PY
-expect_red failure_origins 'does not write a failure origin log' python3 "$TOOLS/check-failure-origins.py" --file "$T/failure_origins/z_lowering.zig"
+expect_red failure_origins 'does not write a failure record' python3 "$TOOLS/check-failure-origins.py" --file "$T/failure_origins/z_lowering.zig"
 
 # 25. log schema: an event the vocabulary does not know. The line still has `key=value` fields, so
 # only the event allowlist separates it from a valid record; a reader following `grep '^event:'`

@@ -184,8 +184,8 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 | 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
 | 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.sh [-v]`（已接入 `gates.sh`） |
 | 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`） |
-| 失败原点的日志与返回值同源（`failure origin=` 由失败助手写，助手必须返回 `Failure`；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留） | `./work/tools/gates/check-failure-origins.py`（门 `failure-origins`，已接入 `gates.sh`） |
-| 日志事件/字段 schema（事件名 kebab-case、字段 snake_case、`failure origin=`/`spawn refusal: origin=` 精确拼写、无 `getenv`/`ZIG_CO_*` 调试开关） | `./work/tools/gates/check-log-schema.py`（门 `log-schema`，已接入 `gates.sh`） |
+| 失败原点的日志与返回值同源（`failure: origin=` 由失败助手写，助手必须返回 `Failure`；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留） | `./work/tools/gates/check-failure-origins.py`（门 `failure-origins`，已接入 `gates.sh`） |
+| 日志事件/字段 schema（事件名 kebab-case、字段 snake_case、失败记录用 `failure:`/`spawn-refusal:`、无 `getenv`/`ZIG_CO_*` 调试开关） | `./work/tools/gates/check-log-schema.py`（门 `log-schema`，已接入 `gates.sh`） |
 | tests-probe/ 探针矩阵（六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写），全部改完后跑 `--verify-sweep old[,old...] [--except PREFIX]` 断言旧名已从全仓消失（**禁止** `sed -i`／随手脚本替换） |
@@ -759,7 +759,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 1. **列概念**：先写“概念 → 现有拼法 → 声明/字段/局部量/日志 key/文件名”的表，不先打开编辑器替换。
 2. **分角色**：对每个候选问它是 key、输入、输出、局部量、日志还是用户文本；不同角色允许分层，但必须写清。
 3. **定映射**：每个 old→new 写明消除的误读；保留项也写明理由（§8.9）。
-4. **同一批改边界**：源码标识符、日志 key、门/工具、测试名、活文档一起改；需要动 `failure origin=`、`emit-verify-*`、census 正则时先改 gate/工具。
+4. **同一批改边界**：源码标识符、日志 key、门/工具、测试名、活文档一起改；需要动 `failure:`/`spawn-refusal:`、`emit-verify-*`、census 正则时先改 gate/工具。
 5. **用工具证明**：批量标识符改名走 `work/tools/rename-identifiers.py`；完成跑 `--verify-sweep`，再按 `AGENTS.md` 跑格式化、单测、四套矩阵与 `gates.sh`。
 6. **读 diff 反查**：逐 hunk 确认没有把上游词、公开 ABI、历史快照或“其实不歧义”的名字一起改掉；把不确定项留在审查档，不混进同一批。
 

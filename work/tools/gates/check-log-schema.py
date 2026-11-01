@@ -6,7 +6,6 @@ operand walk's always-on error) and one class that only a reader follows. Both a
 event header or the field spelling changes per author, so this gate pins the lexical contract:
 
   * every `log.debug`/`log.err` line starts with a known kebab-case event and a colon;
-  * the two failure families keep their exact spelling (`failure origin=`, `spawn refusal: origin=`);
   * every field key is lower snake_case and comes from the declared vocabulary;
   * the debug environment switches stay gone: no `getenv` and no `ZIG_CO_*` in the pass.
 
@@ -29,8 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
-# Events a reader or a tool may grep for. Two spellings are deliberately absent from the
-# kebab-case rule because the failure gate, the teeth sweep and the live docs pin them exactly.
+# Events a reader or a tool may grep for. Failure records are ordinary events here: the
+# `failure:` line carries the origin as a field, and `spawn-refusal:` is its own family.
 EVENTS = {
     "abi-size-fail",
     "body-slot-placement",
@@ -38,6 +37,7 @@ EVENTS = {
     "carried",
     "drive-skip",
     "emit",
+    "failure",
     "frame-bytes",
     "frame-padding",
     "local-demote",
@@ -49,8 +49,11 @@ EVENTS = {
     "plan-audit-fail",
     "residue",
     "rewrite-abstain",
+    "rollback",
+    "self-check",
     "spill-placement",
     "spill-rewrite",
+    "spawn-refusal",
     "store-of-alloc",
     "survey",
     "value-container-placement",
@@ -60,13 +63,6 @@ EVENTS = {
     "walk-abstain",
     "yield-value-placement",
     "z-census",
-    "zassert",
-}
-# The two exact spellings the failure gate and the live docs name. They are events too, but
-# their prefix is part of a different contract and is checked before the generic event rule.
-EXACT_PREFIXES = {
-    "failure origin=": "failure-origin",
-    "spawn refusal: origin=": "spawn-refusal",
 }
 # Every key that may appear in a log format string or a failure helper's `fmt`. Grouped by the
 # question the reader asks, not by the line that prints it.
@@ -90,7 +86,7 @@ FIELD_KEYS = {
     "z_inst",
     # failure / self-check
     "origin",
-    "detail",
+    "violation",
     "reason",
     "failure_class",
     "failure_detail",
@@ -138,7 +134,7 @@ FIELD_KEYS = {
     "stack_resident",
     # demotion and placement detail
     "context",
-    "side",
+    "role",
     "is_member",
     "also_reason",
     "kind",
@@ -151,7 +147,7 @@ FIELD_KEYS = {
     "pos",
     "block",
 }
-# The failure helpers whose `fmt` argument reaches a `failure origin=` line. The key check has to
+# The failure helpers whose `fmt` argument reaches a `failure:` line. The key check has to
 # read their call sites because the log literal lives in the helper, not at the call.
 FMT_HELPERS = ("controlFlowFailureFmt", "driveFailure", "checkFailure")
 LOG_START = re.compile(r"\blog\.(?:debug|err|info|warn)\(")
@@ -190,11 +186,6 @@ def check_events(lines, problems):
         literal = literals[0] if literals else None
         if literal is None:
             problems.append(f"{i + 1}: log call without a literal format string")
-            continue
-        exact = next((kind for prefix, kind in EXACT_PREFIXES.items() if literal.startswith(prefix)), None)
-        if exact is not None:
-            events += 1
-            check_keys(literals, exact, i + 1, problems)
             continue
         if ":" not in literal:
             problems.append(f"{i + 1}: log line `{literal[:60]}` has no `event:` header")

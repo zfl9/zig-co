@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // parameter now enumerates the survey's bodies -- a drain is one of them -- so the drain copy is
 // rewritten too and the emitter lays the read down. A drain the enumeration misses keeps its
 // `z_task` z instruction, which the pass reports at the declaration; `--debug-log z_lowering`
-// names the failure origin (`failure origin=body-walk-tag tag=z_task`).
+// names the failure origin (`failure: origin=body-walk-tag tag=z_task`).
 var g_saw_canceling: u32 = 0;
 zfn leaf(v: u32) u32 {
     _ = @yield();

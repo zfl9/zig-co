@@ -153,11 +153,13 @@ const Failure = union(enum) {
                 }
             };
 
-            /// The stable name this check contributes to the debug transcript.
-            fn token(self: Check) []const u8 {
+            /// The detail this check contributes to the debug transcript. It is a token for the
+            /// closed checks and the audit's own free-text reason for `.plan`, so it is not named
+            /// `token`.
+            fn detail(self: Check) []const u8 {
                 return switch (self) {
                     .emitted_body => |kind| kind.token(),
-                    .lowered => "assert-lowered",
+                    .lowered => "check-lowered",
                     .plan => |reason| reason,
                     .survey => |audit| audit.token(),
                 };
@@ -184,7 +186,7 @@ const Failure = union(enum) {
                 .spawn => |refusal| refusal.origin,
             },
             .internal => |internal| switch (internal) {
-                .check => |check| check.token(),
+                .check => |check| check.detail(),
                 .residue => |tag| @tagName(tag),
             },
         };
@@ -211,13 +213,13 @@ fn FailureOr(comptime T: type) type {
     };
 }
 
-/// Record a shape failure without extra fields. Every `failure origin=` line in this file is
+/// Record a shape failure without extra fields. Every `failure:` line in this file is
 /// written by one of the failure helpers (`controlFlowFailure`, `controlFlowFailureFmt`,
 /// `instructionFailure`, `driveFailure`, `checkFailure`): the log keeps the origin for the debug
 /// transcript, the failure carries it as debug detail while `Failure` chooses the wording, and one
 /// writer per channel keeps the two from drifting apart (`check-failure-origins.py` checks that shape).
 fn controlFlowFailure(origin: []const u8) Failure {
-    log.debug("failure origin={s}", .{origin});
+    log.debug("failure: origin={s}", .{origin});
     return .{ .shape = .{ .control_flow = origin } };
 }
 
@@ -229,14 +231,14 @@ fn controlFlowFailureFmt(
     comptime fmt: []const u8,
     args: anytype,
 ) Failure {
-    log.debug("failure origin=" ++ origin ++ " " ++ fmt, args);
+    log.debug("failure: origin=" ++ origin ++ " " ++ fmt, args);
     return .{ .shape = .{ .control_flow = origin } };
 }
 
 /// Record an instruction failure: the tag travels into the failure so the diagnostic can name the
 /// instruction instead of the origin.
 fn instructionFailure(comptime origin: []const u8, tag: Air.Inst.Tag) Failure {
-    log.debug("failure origin=" ++ origin ++ " tag={s}", .{@tagName(tag)});
+    log.debug("failure: origin=" ++ origin ++ " tag={s}", .{@tagName(tag)});
     return .{ .shape = .{ .instruction = tag } };
 }
 
@@ -248,7 +250,7 @@ fn driveFailure(
     comptime fmt: []const u8,
     args: anytype,
 ) Failure {
-    log.debug("failure origin=" ++ origin ++ " " ++ fmt, args);
+    log.debug("failure: origin=" ++ origin ++ " " ++ fmt, args);
     return .{ .shape = .{ .drive = origin } };
 }
 
@@ -260,7 +262,7 @@ fn checkFailure(
     comptime fmt: []const u8,
     args: anytype,
 ) Failure {
-    log.debug("failure origin={s} " ++ fmt, .{kind.token()} ++ args);
+    log.debug("failure: origin={s} " ++ fmt, .{kind.token()} ++ args);
     return .{ .internal = .{ .check = .{ .emitted_body = kind } } };
 }
 
@@ -880,7 +882,7 @@ fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
 }
 
 /// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure
-/// error, not a shape failure, so it has its own event and never enters the `failure origin=`
+/// error, not a shape failure, so it has its own event and never enters the `failure:`
 /// family; the enum keeps the five call sites from inventing a sixth spelling.
 const AbiSizeSubject = enum {
     drive_arg,
@@ -2488,7 +2490,7 @@ fn Walker(comptime SemaPtr: type) type {
                 .find => |target| return .{ .ok = true, .found = operand_inst == target },
                 .check => |scope| {
                     if (scope.contains(operand_inst)) return .{ .ok = true, .found = false };
-                    log.debug("zassert: detail=dangling-operand inst=%{d}", .{@intFromEnum(operand_inst)});
+                    log.debug("self-check: violation=dangling-operand inst=%{d}", .{@intFromEnum(operand_inst)});
                     return .{ .ok = false, .found = false };
                 },
                 .collect => |list| {
@@ -2502,7 +2504,7 @@ fn Walker(comptime SemaPtr: type) type {
                 .replace => |replacement| {
                     if (operand_inst != replacement.old) return .{ .ok = true, .found = false };
                     const dest_ptr = ptr orelse {
-                        log.debug("zassert: detail=replace-on-read-only-walker", .{});
+                        log.debug("self-check: violation=replace-on-read-only-walker", .{});
                         return .{ .ok = false, .found = false };
                     };
                     dest_ptr.* = replacement.new;
@@ -3514,7 +3516,7 @@ fn checkEmitOrder(
         if (inst_idx >= tags.len) return false;
         const tag = tags[inst_idx];
         if (Air.isZResidueTag(tag)) {
-            log.debug("zassert: detail=residual-z-inst tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            log.debug("self-check: violation=residual-z-inst tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
             return false;
         }
         if (isStructuralRefTag(tag)) {
@@ -3525,12 +3527,12 @@ fn checkEmitOrder(
         // A flagged instruction names an operand the walk does not report, so this order check runs
         // on a short operand list and can pass a shape it cannot see.
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            log.debug("zassert: detail=operand-walk-missed-ref tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            log.debug("self-check: violation=operand-walk-missed-ref tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
             return false;
         }
         const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
-            log.debug("zassert: detail=dangling-or-out-of-order-use tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            log.debug("self-check: violation=dangling-or-out-of-order-use tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
             return false;
         }
         try seen.put(sema.gpa, inst, {});
@@ -5256,7 +5258,7 @@ inline fn spawnRefusal(
     origin: []const u8,
     cause: ?SpawnRefusal.Cause,
 ) FailureOr(T) {
-    log.debug("spawn refusal: origin={s}", .{origin});
+    log.debug("spawn-refusal: origin={s}", .{origin});
     return .{ .failure = .{ .shape = .{ .spawn = .{ .origin = origin, .cause = cause } } } };
 }
 
@@ -7123,9 +7125,10 @@ fn localStaysOnStack(
 ) Zcu.SemaError!bool {
     const local_seg = order_walk.seg_of.get(local_inst) orelse {
         demote.* = .no_segment;
-        // Name the side that failed: the criterion cannot tell a dead local apart from a walk that
-        // never reached this instruction, and only the tag says which shape is behind the demotion.
-        log.debug("local-no-segment: side=alloc tag={s}", .{@tagName(tagOf(sema, local_inst))});
+        // Name the role that has no segment: the criterion cannot tell a dead local apart from a
+        // walk that never reached this instruction, and only the tag says which shape is behind the
+        // demotion.
+        log.debug("local-no-segment: role=definition tag={s}", .{@tagName(tagOf(sema, local_inst))});
         return false;
     };
     // A call site copies its operands from `air_extra` into the child frame, so the word search below
@@ -7181,7 +7184,7 @@ fn localStaysOnStack(
             // the set below, and emitting its line twice would inflate that count in the census.
             if (first == null) {
                 first = .no_segment;
-                log.debug("local-no-segment: side=user tag={s} is_member={}", .{
+                log.debug("local-no-segment: role=use tag={s} is_member={}", .{
                     @tagName(tagOf(sema, user)), order_walk.isBodyMember(user),
                 });
             }
@@ -9439,7 +9442,7 @@ fn lowerZFnBody(
         return .{ .failure = failure };
     }
     if (try checkLowered(sema)) return .{ .ok = {} };
-    log.debug("zassert: detail=rollback func={d}", .{@intFromEnum(func_index)});
+    log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
     snapshot.restore(sema);
     dropFrameKeys(pt, func_index);
     return .{ .failure = .{ .internal = .{ .check = .lowered } } };
