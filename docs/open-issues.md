@@ -274,7 +274,7 @@ kebab-case + subject/`key=value`，门 `log-schema` 守着词法、字段表和�
 形状 156/156、结构门 31/31；`zst-` 探针只剩 1 REJECT（零位 loop switch）。
 上一条读数（同日前一指纹 `2dd830ce…`）：正例 576/576、单元 71/71、拒降 70/70、形状 156/156、
 结构门 31/31；`zst-` 探针 30 PASS / 6 REJECT / 8 CRASH。
-第 32 道是 `teeth`：门自己的负例扫描（25 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
+第 32 道是 `teeth`：门自己的负例扫描（26 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
 正是它要防的东西；它跑在同一个池里，被最慢的门挡住，总时间没有变化。
 门禁的热跑数字随缓存温度变化：冷缓存约 38 秒，其中 `build-config` 与
 `cache-isolation` 各约 30 秒（两者要编同一个 build runner，见 §6.11）。
@@ -340,7 +340,8 @@ hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内�
 词间下划线的 z tag；现在统一为 `z_cond_br`。`ZCondBr` 类型名与 `appendZCondBr` / `writeZCondBr`
 函数名保持不动：它们遵循类型/函数的命名方式，不是 AIR tag 字面量。
 
-改动覆盖 14 个源码文件、`work/tools/gates/check-operand-audit.py`，以及 `docs/z-spec.md`、
+改动覆盖 14 个源码文件、`work/tools/gates/check-operand-audit.py`（该门后来随调试开关退役，
+见 §6.12），以及 `docs/z-spec.md`、
 `docs/conventions.md`、`docs/glossary.md` 和本台账。AIR dump 的计数现为
 `z renderings: z_yield=12 z_call=5 z_cond_br=21`；验证见 §6.6.8。
 
@@ -539,7 +540,7 @@ const CallArg = struct {
 
 审查文档 `docs/discussions/2026-10-28-zlower-naming-review.md` 是参考记录，状态以本节为准。
 盘点口径：旧名要从活跃树（`src`、`lib/std`）消失还不够，替换名必须真的存在且语义对得上；
-跨文件项另核门禁（`check-walk-lockstep.py`、`check-operand-audit.py`、`check-glossary-anchors.py`、
+跨文件项另核门禁（`check-walk-lockstep.py`、`check-operand-audit.py`（已退役）、`check-glossary-anchors.py`、
 `check-source-doc-refs.py`）与 `census-frame-bytes.py` 的日志接口。
 
 | 章节 | 原指控 | 现状与取证 |
@@ -736,6 +737,9 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 
 ### 6.10 门禁提速与调度器丢判决（2026-10-30，已落地）
 
+> 本节保留当时的提速记录；`check-zverifier-teeth.sh` 与 `zverifier` 注入后来已随调试开关退役，
+> 见 §6.12。
+
 **动机**：`gates.sh` 一次要 108 秒，其中 7 道门占 104.6 秒。逐门量过之后，成本分三类：22 道解析/
 文档/transcript 门合计 3.4 秒；7 道门要真跑编译器。而这 7 道里有 38 秒是浪费——
 `check-build-summary-default.sh` 把私有缓存只传给了 `zig build`，没传给 `zig build --help`，于是
@@ -766,8 +770,9 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 **现状**：`work/log`、`work/tmp`、`work/cache` 三棵树各有一份契约，实现在 `work/tools/lib/dir.sh`
 一处（旧的 `cache.sh` 与 `log-run.sh` 已并入），判据是 `work-tree` 门；树、预算与旋钮写进
 `conventions.md` §1.1（缓存树）、§4.1（日志树）、§4.2（临时树）、§4.3（`ZIG_CO_*` 全表）、§2.6（脚本公约）。
-门禁 32/32（热跑 22 秒，其中 `teeth` 就是 25 例负例扫描），四套矩阵全绿。（2026-11-01：移除
-`operand-audit` 与 `zverifier`、加入 `log-schema` 后为 31/31，负例 26 例；见 §6.12。）
+门禁 32/32（热跑 22 秒，其中 `teeth` 就是 26 例负例扫描），四套矩阵全绿。（2026-11-01：移除
+`operand-audit` 与 `zverifier`、加入 `log-schema` 后为 31/31；再加入 `cache-lock` 后为 32/32，
+负例 26 例；见 §6.12、§6.13。）
 
 **缓存树**：`work/cache/{local, global, build/{local,global}, tests/local, unit/local, gates/<gate>/{local,global},
 cross/{local,global}, probes/local, source-ast/{local,global}}`；`{local,global}` 是手跑默认对（唯一不表示
@@ -776,7 +781,7 @@ stage3 的消费者共享一个 global（编译的确实是同一批产物），
 manifest 以版本串为键）；local 按消费者分离，因为清理事件不同且每次都是整删。预算 = 该组一次冷构建实测 ×2，
 当前值见 `conventions.md` §1.1。
 
-**三条并发约束（都是实测踩出来的，括号里是违反时的读数）**：
+**三条并发约束（都是实测踩出来的，括号里是违反时的读数；第 1 条已随 `zverifier` 退役，现行缓存组锁见 §6.13）**：
 
 1. **注入式编译器的 ZIR 不能与 stage3 共用 global cache。** `ZIG_CO_ZVERIFY_MUTATE` 改的是每个 zfn body 的
    发射结果，而模块 ZIR 的 cache key 只哈希源文件与 flag，不含该环境变量。共用 global 时，注入式编译把打了
