@@ -1901,8 +1901,8 @@ pub fn lowerFnBody(
             // report; `--debug-log z_lowering` still shows it to whoever is chasing a compiler problem,
             // and a line meant to be always-on would need a gate of its own instead.
             log.debug(
-                "residue: func={d} z_insts={d} failure_class={s} failure_detail={s} already_failing={}",
-                .{ @intFromEnum(func_index), residue, failure_tag, failure_detail, true },
+                "residue: func={d} z_insts={d} failure_class={s} already_failing={} failure_detail={s}",
+                .{ @intFromEnum(func_index), residue, failure_tag, true, failure_detail },
             );
             // Fail without a diagnostic: the caller records this body as a transitive failure
             // (no `failed_analysis` entry) and never queues it for codegen.

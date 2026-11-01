@@ -173,10 +173,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`local-demote:`、
   `verify-operand:`）。两个例外保留原拼写：`failure origin=` 与 `spawn refusal: origin=`。
 - 字段是小写 snake_case 的 `key=value`，单个空格分隔；行尾不再跟说明句或括号状态。
-- 数字用 `{d}`，指令索引用 `%{d}`，布尔用 `{}`（`true`/`false`）；`InternPool.Index` 必须先
-  `@intFromEnum` 再用 `{d}`，不能直接 `{}`（枚举的默认格式是成员名）。
+- 数字用 `{d}`，布尔用 `{}`（`true`/`false`）；直接打印 `Air.Inst.Index` 用 `%{d}`，先
+  `@intFromEnum` 成整数则用 `{d}`。`InternPool.Index` 必须先 `@intFromEnum` 再用 `{d}`，不能直接 `{}`
+  （枚举的默认格式是成员名）。
 - 值用 tag 名（`@tagName`，snake_case）或 origin/context token（kebab-case）；自由文本只允许作为
-  最后一个字段的值（`reason=`、`failure_detail=`），且字段名要说明它是文本。
+  最后一个字段的值（`plan-audit-fail` 的 `reason=`、`residue` 的 `failure_detail=`），且字段名要说明
+  它是文本。`reason=` 也用于 `@tagName` 的 token（`survey`、`local-demote`），不要一律当文本解析。
 
 ### 失败与自检
 
@@ -200,7 +202,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   于是快照被还原（体回到落笔前的形态）。只在 `checkLowered` 的失败路径写一行；`checkEmittedBody`／
   `checkSlotAlign`／`checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
   不各写这一行。
-- `residue: func=... z_insts=... failure_class=... failure_detail=... already_failing=...` —— 残留
+- `residue: func=... z_insts=... failure_class=... already_failing=... failure_detail=...` —— 残留
   z 指令的条件行。它在**本来就失败**的分支上也保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，
   常开通道会在旁边添一条编译器形状的行。
 - `plan-audit-fail: reason=...` —— `checkPlan` 自己没能把体对上账；原因只进日志，用户报文是
