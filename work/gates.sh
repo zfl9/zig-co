@@ -353,13 +353,12 @@ gate tag-placement python3 "$G/check-tag-placement.py"
 # (each says why beside the arm); a new no-return arm compiles fine in either half, so the split is
 # counted rather than reviewed (work/tools/gates/check-terminator-arms.py).
 gate terminator-arms python3 "$G/check-terminator-arms.py"
-# Decline marks: the pass reports a refusal twice -- a `decline step=` breadcrumb for the debug
-# transcript and a `Decline` cause the diagnostic reads. When a site writes one without the
-# other, the log names a step the diagnostic never learns, and the user's face of it is the
-# "declined without naming a step" compiler bug. The gate requires every step log to come from a
-# decline helper and every helper to record, so a new refusal site has to pick a family
-# (work/tools/gates/check-decline-helpers.py).
-gate decline-helpers python3 "$G/check-decline-helpers.py"
+# Failure origins: a nested step returns its classified `Failure` and writes the matching
+# `failure origin=` breadcrumb; the body boundary is the only place that records the first cause.
+# When the two halves drift, the log names an origin the diagnostic never learns. The gate keeps
+# every origin log inside the failure helpers and every `first_failure.record` at the body boundary
+# (work/tools/gates/check-failure-origins.py).
+gate failure-origins python3 "$G/check-failure-origins.py"
 # Source-index gate: the bridge is tested against its baseline fixture, which pins the JSON shape
 # the two lockstep gates above read (work/tools/gates/check-source-ast-bridge.sh, which runs
 # work/tools/source-ast/run.sh test under the bridge's own Zig version guard).

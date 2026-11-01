@@ -8,14 +8,15 @@
 
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
-| `return false` | 181 † | 普通谓词回答“不”，或 append 前的形状拒绝；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `Decline.record(failure)` | 13 | 回退路径已经改过 AIR（跑了展开，或体重写过）时，记下第一个 `Failure`（`shape` 或 `internal`）。声明处的报告读 `cause`；改过之后只给一个裸 `false`，原因就丢了。多数站点经 `declineAt*` 助手写（见下节）。 | append 之后的拒绝路径 |
+| `FailureOr(T)` / `Failure` | — | 嵌套 decoder/expansion 返回“值或已分类的失败”；失败自带 `shape` 或 `internal` 原因，调用方直接传播，不再写共享累加器。 | 任意步骤 |
+| `return false` | 72 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
+| `FirstFailure.record(failure)` | 3 | 只在 `lowerFnBody` 的 body 边界记下第一个 `Failure`；嵌套步骤已经返回原因，边界读 `cause` 做终端报告。 | body 边界 |
 | `alwaysAssert(ok, why)` | 28 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。 | 就地，紧挨着那条法规 |
-| `abortCompilation(fmt, args)` | 82 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。原先两个内部 panic 门面的站点都归到这里。 | 任意位置 |
+| `abortCompilation(fmt, args)` | 84 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。原先两个内部 panic 门面的站点都归到这里。 | 任意位置 |
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
-† `return false` 的处数包含大量普通谓词（`valueContainerStaysOnStack`、`brNamesContainer` 等），
+`return false` 的处数包含大量普通谓词（`valueContainerStaysOnStack`、`brNamesContainer` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
 `assert*` 是高层具名断言（`assertBodyShape`、`assertFrameSignature` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
@@ -24,12 +25,12 @@
 grep -o 'return false;\|alwaysAssert(\|abortCompilation(\|debugAssert(' src/z_lowering.zig | sort | uniq -c
 ```
 
-（grep 会把函数定义也算一处；表格里的 `alwaysAssert` 28 与 `abortCompilation` 82 是去掉定义后的调用点。）
+（grep 会把函数定义也算一处；表格里的 `alwaysAssert` 28 与 `abortCompilation` 84 是去掉定义后的调用点。）
 
-决策顺序：谓词不匹配 → `false`；改过之后才拒 → `Decline.record` 加具名报告；自产出的不变量 →
-`check*`（回滚并记 `internal.check`）；内部不变量或门已保证不可能 → `alwaysAssert` 或
-`abortCompilation`。某个检查该落哪一档，由下面那张分桶表决定。门上的那些 `return false` 是有探针
-覆盖的 spec 条款，永远不为了省行数删掉。
+决策顺序：普通谓词不匹配 → `false`；嵌套步骤无法继续 → 返回 `FailureOr(T).failure`，原因随返回值走；
+body 边界 → `FirstFailure.record` 记 first cause；自产出的不变量 → `check*`（回滚并返回
+`internal.check`）；内部不变量或门已保证不可能 → `alwaysAssert` 或 `abortCompilation`。某个检查该落哪一档，
+由下面那张分桶表决定。门上的那些 `return false` 是有探针覆盖的 spec 条款，永远不为了省行数删掉。
 
 已退役，没有活调用方＋下文一条诊断记录就别重新引入：`return .rejected`（`PlantSurveyOutcome`
 调查联合通道，随 `plantSurveyShape` 一起删除）和 `todo(cond, why)`（“收进来但还没实现”的缺口
@@ -41,12 +42,12 @@ grep -o 'return false;\|alwaysAssert(\|abortCompilation(\|debugAssert(' src/z_lo
 不要每次重新推。
 
 `Failure` 顶层只有两个类：`shape` 是用户能改的形状，`internal` 是编译器自己的产出没过检查。
-`Shape` 里的 `drive`／`unsupported_control_flow` 等阶段字段、`internal.check` 的子枚举都只是措辞和
-日志的 payload，不是第三种类别。`Decline.cause` 是 `?Failure`；first cause sticky，未记录时为 `null`。
+`Shape` 里的 `drive`／`control_flow` 等阶段字段、`internal.check` 的子枚举都只是措辞和日志的 payload，
+不是第三种类别。`FirstFailure.cause` 是 `?Failure`；first cause sticky，未记录时为 `null`。
 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
-| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return false`（append 前，无改动），或 `Decline.record(.{ .shape = … })` 加声明处的具名报告。定位诊断，绝不静默。 |
+| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | 返回 `FailureOr(T).failure`（append 前无改动），或让 body 边界的 `FirstFailure.record` 收到该失败；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
 | 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：快照回滚、记 `zassert … rollback`、在声明处拒绝 `internal.check`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
@@ -69,38 +70,39 @@ grep -o 'return false;\|alwaysAssert(\|abortCompilation(\|debugAssert(' src/z_lo
 "unreachable"（下文直接禁用）。
 
 **同一档位在报文里也要分族**：`Failure` 顶层只有 `shape`／`internal` 两类，措辞不共用——
-`shape` 的 payload（`nesting_limit`／`unsupported_instruction`／`unsupported_control_flow`／`drive`／
-`spawn`）点名用户写的构造；`internal.check`（`emitted_body`／`lowered`／`plan`／`unnamed`／
-`survey`）说编译器自己的产出没过检查，步骤名只进 debug log，自检 token 进 note
+`shape` 的 payload（`nesting_limit`／`instruction`／`control_flow`／`drive`／
+`spawn`）点名用户写的构造；`internal.check`（`emitted_body`／`lowered`／`plan`／
+`survey`）说编译器自己的产出没过检查，origin 只进 debug log，自检 token 进 note
 （`check-zverifier-teeth.sh` 仍按 token 点名）。`Survey.Audit` 的六个表检查是 `internal.check.survey`，
 不是形状：五个 `fits_*` 的表容量与平铺 `z_yield` 普查程序写什么都造不出来。`survey` 形状只剩
 `nesting_limit` 一个成员，它是唯一由程序形状造成的 survey 降级。
 
-### 拒绝步骤：日志与 decline 记录出自同一个助手
+### 失败原点：日志与返回值出自同一个助手
 
-拒绝在两个地方留痕：`log.debug("decline step=…")` 给 debug transcript，`Decline.cause` 给声明处
-的报文。两处分开写，日志就会点名一个报文永远拿不到的步骤，而用户看到的是
-`internal compiler error … the body walk declined without naming a step` —— 一个把内部步骤名丢了、
-却让用户读成"编译器 bug"的报文。步骤名不是装饰，它是"哪一步拒的"的唯一记录。
+失败在两个地方留痕：`log.debug("failure origin=…")` 给 debug transcript，`FailureOr.failure` 给调用方。
+两处分开写，日志就会点名一个报文永远拿不到的原点，而用户看到的是没有原因的 `internal compiler error`。
+原点不是装饰，它是“哪一步拒的”的唯一记录。
 
-所以规则是结构性的：**本文件里的每一行 `decline step=` 都由 decline 助手写出，每个助手都记录**。
-助手是封闭集合，每个成员对应一个族：
+所以规则是结构性的：**本文件里的每一行 `failure origin=` 都由失败助手写出，每个助手都返回一个已分类的
+`Failure`**。助手是封闭集合：
 
-| 助手 | decline 的形状 | 用途 |
+| 助手 | 返回的失败 | 用途 |
 |---|---|---|
-| `declineAtWalkStep` | `shape.unsupported_control_flow{step}` | body/plan/prologue 的普通步骤 |
-| `declineAtWalkStepWithFields` | 同上（日志带本步骤的字段） | 需要 z instruction / body / instruction 细节的步骤 |
-| `declineAtWalkStepWithTag` | `shape.unsupported_instruction{tag}` | 步骤能点名指令时，报文用 tag；step 只进日志 |
-| `declineAtDriveStep` | `shape.drive{step}` | `@resume`/`@cancel` 家族（步骤只进日志） |
-| `declineAtDriveSkip` | `shape.drive{step = "drive-skip"}` | 驱动循环末尾的跳过汇总 |
-| `declineSelfCheck` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
+| `walkFailure` | `shape.control_flow{origin}` | body/plan/prologue 的普通步骤 |
+| `walkFailureWithFields` | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
+| `walkFailureWithTag` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
+| `driveFailure` | `shape.drive{origin}` | `@resume`/`@cancel` 家族（origin 只进日志） |
+| `selfCheckFailure` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
+| `operandFailure` | `shape.instruction{tag}` | 操作数走查无法回答；不写 origin 日志，tag 就是事实 |
+| `spawnRefusal` / `spawnRefusalCause` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；`logSpawnRefusal` 写 `spawn refusal: origin=` |
 
-`work/tools/gates/check-decline-helpers.py`（门 `decline-helpers`）按这个形状检查，所以新增拒绝点必须选一个
-助手，或把新助手连同它的族一起登记。`lowerZFnBody` 的兜底记录 `.internal.check = .unnamed` 因此是**缺口信号**：
-出现它说明有站点既没记录也没走助手，报文里的"未命名步骤"就是它。
+`FirstFailure.record` 只在 `lowerFnBody` 的 body 边界调用；decoder、expansion、emitter、prologue 全部
+把 `Failure` 放在返回值里，不再接收 `*FirstFailure` 输出参数。`work/tools/gates/check-failure-origins.py`
+（门 `failure-origins`）同时检查 origin 日志的归属和 boundary 的封闭性，所以新增拒绝点必须选一个助手，
+或把新助手连同它的族一起登记。
 
 拒绝点的细节行（`verify-operand …`、`rewrite-abstain …`、`walk-abstain …`、`spill-rewrite …`）不带
-`decline step=` 前缀：它们是同一个记录的旁注，不是另一个步骤。
+`failure origin=` 前缀：它们是同一个记录的旁注，不是另一个 failure。
 
 ## 借用纪律：AIR 表 append 会搬家
 
@@ -152,11 +154,13 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 长期保留（`log.debug`，靠环境变量开）：
 
-- `decline step=<site>` —— 每个拒绝点一个标签，用名字不用编号。普查靠数这些行，而一个新加的
-  拒绝如果没有标签，正是静默拒绝藏起来的方式。标签会有歧义的拒绝点带后缀
-  （`step=body-walk-<shape>`、`step=emit-verify-<kind>`、`step=call-<kind>`、`step=yield-<kind>`）。
-  这一行只由 decline 助手写（上一节的封闭集合，门 `decline-helpers` 守着），所以"日志里有步骤"与"报文拿得到
-  原因"是同一件事；`step=` 的名字本身只进日志，用户报文按族措辞。
+- `failure origin=<origin>` —— 每个失败点一个 origin，用名字不用编号。普查靠数这些行，而一个新加的
+  失败如果没有 origin，正是静默拒绝藏起来的方式。origin 会有歧义时带后缀
+  （`origin=body-walk-<shape>`、`origin=emit-verify-<kind>`、`origin=call-<kind>`、`origin=yield-<kind>`）。
+  这一行只由 failure 助手写（上一节的封闭集合，门 `failure-origins` 守着），所以"日志里有 origin"与
+  "报文拿得到原因"是同一件事；origin 本身只进日志，用户报文按族措辞。
+- `spawn refusal: origin=<origin>` —— `@spawn` 展开拒绝的专用行；`origin` 只进日志，结构化原因跟着
+  `shape.spawn.cause` 走。
 - `plan func=...` 与 `emit func=...` —— 每个 zfn 体各一行，在过滤日志里把一个函数的降级过程括起来。
 - `func {} is_zfn=... z_insts yield=... call=... spawn=... resume=... cancel=... task=...` ——
   每函数 z 指令普查；残留 z 指令逃到后端时，这是第一刀。
@@ -194,8 +198,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `zassert zfn rollback func=...` —— 回滚通知：zfn 的体收了输入但事后验证失败，于是快照被还原
   （体回到落笔前的形态）。每个 zfn 体一行：pass 把展开和降级当两相跑，不是两条路由，所以没有
   路由之分可以命名。
-- 条件行：`z_inst residue: ...`、`spawn skip: <reason>`、`resume decode-fail`、
-  `resume inner-fail`。残留那行在它那条**本来就失败**的分支上也保持 `log.debug`
+- 条件行：`z_inst residue: ...`。残留那行在它那条**本来就失败**的分支上也保持 `log.debug`
   （`... (already failing)`）：那条分支之所以跑，是因为用户的错误已经记下，常开通道会在旁边添一条
   编译器形状的行。
 
@@ -239,22 +242,17 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
 
 ## 返回约定
 
-- `bool`：true = 收了/降了；false = 拒绝或普通谓词的“不”。append 前返回 false 可以不改 AIR；
-  append 后返回 false 时必须已经有 `Decline.record` 记录原因。不变量破坏用
-  `abortCompilation`，不要用 false。
-- `?T`：真正的可选查找；null = “没有这个对象”，**永远不记录 decline**。当前的例子是
+- `bool`：true = 收了/降了；false = 普通谓词的“不”或 append 前的无原因判定。嵌套步骤的失败不再
+  用布尔侧信道报告，调用方从 `FailureOr(T).failure` 拿原因；不变量破坏用 `abortCompilation`，
+  不要用 false。
+- `?T`：真正的可选查找；null = “没有这个对象”，**永远不携带失败**。当前的例子是
   `resolveTerminalHook`（没有 hook）与 `deliveryPtr`（没有投递目标）；真正的 absence 不要为了
-  统一改写成 `StepResult`。
-- `StepResult(T)`：要么 `ok: T`，要么 `declined`；`declined` 表示该步骤已经通过
-  `Decline.record`/decline 助手记录了原因，调用方直接 `return false`，不要补一个泛化 step。
-  当前用于 `decodeCallSite`、`splitBodyParams`、`buildPlanTables`、`countReads`、
-  `emitDriveSequence`。
-- `SpawnResult(T)`：spawn 专用结果；`ok: T` 或 `skip: SpawnSkip`。`SpawnSite.decode`
-  返回 `SpawnResult(SpawnSite)`，`resolveChildFrameType` 返回 `SpawnResult(Type)`，
-  `expandSpawnOne` 返回 `SpawnResult(void)`；skip 由 `expandSpawn` 保留 first cause，
-  不在这里写 `Decline`。
+  统一改写成 `FailureOr`。
+- `FailureOr(T)`：要么 `ok: T`，要么 `failure: Failure`。decoder、expansion、plan 步骤、emitter 与
+  prologue 都返回它；调用方传播 `.failure`，body 边界的 `FirstFailure.record` 记 first cause。
+  `Failure` 已经区分 `shape`／`internal`，不再需要专用的 step/spawn 结果联合，也不保留兼容别名。
 - `Zcu.SemaError!T` / `!?T`：可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的
-  `AnalysisFail`，绝不是形状不匹配（形状走 false/decline）。这里的 `?T` 仍按上一条解释。
+  `AnalysisFail`，绝不是形状不匹配（形状走 `FailureOr.failure`）。这里的 `?T` 仍按上一条解释。
 - `!bool`：可失败谓词。
 - `void` / `!void`：过程（不可失败/可失败）。
 - `abortCompilation`：`noreturn`，不是返回值，也不是可恢复的 error；只用于编译器自己的不变量。

@@ -303,19 +303,19 @@ mkdir -p "$T/hyg-pyc/log" "$T/hyg-pyc/tmp" "$T/hyg-pyc/cache" "$T/hyg-pyc/tools/
 echo "x" >"$T/hyg-pyc/tools/lib/__pycache__/repo.cpython-312.pyc"
 expect_red hyg-pyc 'bytecode in the source tree' bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-pyc"
 
-# 24. decline helpers: a decline helper with its cause-recording line removed. The log still names the step, so
-# the transcript looks right and the diagnostic is the half that goes missing -- the shape the gate
-# exists for.
-prepare decline_helpers
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/decline_helpers/z_lowering.zig"
-python3 - "$T/decline_helpers/z_lowering.zig" <<'PY'
+# 24. failure origins: a failure helper with its origin log removed. The returned cause still names
+# the family, but the debug transcript no longer has the stable key a reader follows, which is the
+# drift this gate exists for.
+prepare failure_origins
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/failure_origins/z_lowering.zig"
+python3 - "$T/failure_origins/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "    decline.record(.{ .shape = .{ .unsupported_control_flow = step } });\n"
-assert t.count(old) >= 1
-p.write_text(t.replace(old, "", 1))
+old = 'log.debug("failure origin={s}", .{origin});\n'
+assert t.count(old) == 1
+p.write_text(t.replace(old, 'log.debug("walk origin={s}", .{origin});\n', 1))
 PY
-expect_red decline_helpers 'never records a cause' python3 "$TOOLS/check-decline-helpers.py" --file "$T/decline_helpers/z_lowering.zig"
+expect_red failure_origins 'does not write a failure origin log' python3 "$TOOLS/check-failure-origins.py" --file "$T/failure_origins/z_lowering.zig"
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

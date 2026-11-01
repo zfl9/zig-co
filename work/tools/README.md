@@ -28,7 +28,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `annot` | `check-reject-annotations.sh` | every `// error:` and `// note:` annotation of a `tests-reject/` case matches a distinct line of its own kind that the case actually gets |
 | `dup` | `check-duplicate-diagnostics.sh` | no reject log prints the same error line twice (one mistake, one diagnostic) |
 | `z-residue` | `check-z-residue.sh` | the pass never hands a residual z instruction to the backend |
-| `guard` | `check-guard-coverage.sh` | every decline guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason |
+| `guard` | `check-guard-coverage.sh` | every guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason |
 | `zon` | `check-zon-z-keywords.sh` | the ZON reader refuses `zcall`/`zfn` with a message, never a panic (positive control included) |
 | `layout` | `check-repo-layout.py` | the root is upstream's tree plus the fork's entries: every `*-upstream` copy equals the baseline byte for byte and mode for mode, no `*-upstream` names anything upstream lacks, `.gitignore` still starts with upstream's lines, and nothing is tracked under the retired `work/zig-src/` |
 | `work-tree` | `check-work-tree-hygiene.sh` | the three workspace trees hold only what their contracts allow: `work/log` (run directories within their keep count, allowed shapes, closed sets of suite and gate names, every `run-<suite>` pointer naming a live run of its own suite), `work/tmp` (one directory per run plus `transient/` and `scratch/`, total and hand-run caps), `work/cache` (the budget-table groups, each within its budget, and no script may reach for the hand-run default pair `{local,global}` instead of naming its role), and `work/tools` (source, so the one thing it may not hold is bytecode: a `__pycache__`/`.pyc` means an entry point ran Python without `lib/dir.sh`) |
@@ -55,7 +55,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `body-containers` | `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case |
 | `tag-placement` | `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself |
 | `terminator-arms` | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why |
-| `decline-helpers` | `check-decline-helpers.py` | every `decline step=` log in `z_lowering.zig` is written by a decline helper, and every helper records the cause -- the log and the `Decline` cannot drift apart |
+| `failure-origins` | `check-failure-origins.py` | every `failure origin=` log in `z_lowering.zig` is written by a failure helper that returns a classified `Failure`, and `first_failure.record` appears only at the body boundary |
 | `source-ast` | `check-source-ast-bridge.sh` | the source-index bridge passes its own tests, whose baseline fixture pins the JSON shape the two lockstep gates read |
 
 Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures and the

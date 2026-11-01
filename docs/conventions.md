@@ -184,7 +184,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 | 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
 | 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.sh [-v]`（已接入 `gates.sh`） |
 | 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`） |
-| 拒绝步骤的日志与 decline 记录同源（`decline step=` 只能由 decline 助手写，助手必须记录） | `./work/tools/gates/check-decline-helpers.py`（门 `decline-helpers`，已接入 `gates.sh`） |
+| 失败原点的日志与返回值同源（`failure origin=` 由失败助手写，助手必须返回 `Failure`；`first_failure.record` 只在 body 边界） | `./work/tools/gates/check-failure-origins.py`（门 `failure-origins`，已接入 `gates.sh`） |
 | tests-probe/ 探针矩阵（六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写），全部改完后跑 `--verify-sweep old[,old...] [--except PREFIX]` 断言旧名已从全仓消失（**禁止** `sed -i`／随手脚本替换） |
@@ -650,18 +650,17 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 |---|---|---|
 | `alwaysAssert` / `debugAssert` | 断言原语：前者 always-on，后者是 `std.debug.assert` 的别名 | `alwaysAssert` 失败走 `abortCompilation`；`debugAssert` 随构建模式消失 |
 | `assert*` | 高层具名断言（结构上用户形状不可能使其为假） | panic，经 `abortCompilation` |
-| `check*` | 判定 | 返回 bool/原因，调用方 decline |
+| `check*` | 判定 | 返回 bool/原因，调用方转成 `Failure` 或回滚 |
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
-| `decline*` | 记录拒降理由 | `declineAtWalkStep`/`Decline.record` |
+| `walk*Failure` / `driveFailure` / `selfCheckFailure` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`FirstFailure.record` 只在 body 边界 |
 
-- **同一失败语义只有一个通道**：形状不支持走返回值 + decline；编译器自检走 `check*` + 回滚；
-  内部不变量或门后不可能走 `abortCompilation`。
-  `Zcu.SemaError!bool` 里 `error` 是分析失败（OOM/AnalysisFail）、`false` 是拒降，语义不同，可以并存。
-- 结果联合按拒绝形态选：`StepResult(T)` 的 `declined` 只表示“已经记录 decline、没有值”；
-  `SpawnResult(T)` 的 `skip` 携带 `SpawnSkip`，由 spawn 循环保留 first cause。真正的 absence 用
-  `?T`，不要在 decoder 里让 null 兼表拒绝。
+- **同一失败语义只有一个通道**：形状不支持走 `FailureOr.failure`；编译器自检走 `check*` + 回滚，
+  失败同样返回 `Failure`；内部不变量或门后不可能走 `abortCompilation`。
+  `Zcu.SemaError!bool` 里 `error` 是分析失败（OOM/AnalysisFail）、`false` 是普通判定，语义不同，可以并存。
+- 结果联合只有 `FailureOr(T)`：`.failure` 携带完整 `Failure`；真正的 absence 用 `?T`，不要在 decoder
+  里让 null 兼表拒绝，也不为 spawn 另开一套结果联合。
 - `abortCompilation` 是唯一的 always-on、`noreturn` 内部失败出口；值位置（`orelse`、`catch`、
   `else =>`、`return`）直接用它。`alwaysAssert` 只负责布尔不变量，失败时转给它。
 - `debugAssert` 只用于编译期或明确测量过的热路径，且该不变量在 release 下必须有另一条 always-on
@@ -730,12 +729,12 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 |---|---|---|
 | 失败原因借用成功谓词 | `if (!fits(...)) reason = .fits_block`；失败枚举成员叫 `fits_*` | 失败名写失败：`block_overflow` / `nest_too_deep`。成功谓词只做 guard；若失败属于自检，把它迁到自检族（`Survey.Audit`），不要留在形状原因里。 |
 | 同一概念多套拼法 | `suspend_sites` / `resume_rank` / `yields` 同指挂起点；`user_args` 同时指三类载荷 | 先列概念表，再决定一个词。只有角色真的不同时才分层（调用侧 `user_args` 对 callee 侧 `user_param_insts`），并在声明处写明。 |
-| 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词：`assert*`（panic）、`check*`（返回判定）、`fail*`（已知失败点的 fail-fast）、`report*`（只诊断）、`decline*`（记录拒降）；`verify*` 不再开新名字。 |
+| 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词：`assert*`（panic）、`check*`（返回判定）、`fail*`（已知失败点的 fail-fast）、`report*`（只诊断）、`walk*Failure`/`driveFailure`/`selfCheckFailure`（返回已分类 `Failure`）；`verify*` 不再开新名字。 |
 | 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
 | 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`residue` 只描述未展开状态，不描述定位或投递。 |
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断 residue，连 planted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZResidueTag`（未展开）、`Air.isZPlantedTag`（留给后端）；搜索待展开族用 `wantsExpansionTag`。 |
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；drain 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
-| 工具/测试名描述旧实现或旧 setup | 门曾叫 `decline-marks`，内部已全是 decline 助手；`rej-spawn-plain-arg-count` 实际测的是“target 不是 zfn” | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
+| 工具/测试名描述旧实现或旧 setup | 门曾叫 `decline-marks`，内部已全是失败助手；`rej-spawn-plain-arg-count` 实际测的是“target 不是 zfn” | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
 | 边界词滞后于代码 | `mark` 助手已消失，门名/文档/注释仍写 mark；`CallSite.args` 已改名，台账仍引用 | 代码、日志 key、门/工具、测试名、活文档同一批改；`docs/sessions/**`、`docs/archive/**` 等 dated 快照不追溯。 |
 | 为整齐而过度统一 | 把 `checkZCallArity` 全改成 `checkZCallArgumentCount`；把 `Key.TypeTuple.aligns` / `TupleTypeInit.field_aligns` / `FrameLayout.aligns` 强并成 `field_aligns`；给不歧义的 `TaskHead.result_ty` 加 `task_` 前缀 | 改名的唯一理由是消除真实歧义。对称、字数统一、英文更“正式”都不是理由；见 §8.9。`FrameLayout` 的 `append*Slot` 是已声明的家族规则，不在此列。 |
 | 同一个词借给不同层 | 运行期挂起位置叫 `site`；`ZTaskInfo` 与 `ZTaskTypes` 被当成同义词；`Air.ZSpawn` 与 `Zir.Inst.ZSpawn` 被误读成同一 payload | 同层一个词一个概念；跨层同名只有在所有者/阶段已限定且两边注释互相指认时才允许。`call site` / `spawn site` / `suspend point` 分开。 |
@@ -761,7 +760,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 1. **列概念**：先写“概念 → 现有拼法 → 声明/字段/局部量/日志 key/文件名”的表，不先打开编辑器替换。
 2. **分角色**：对每个候选问它是 key、输入、输出、局部量、日志还是用户文本；不同角色允许分层，但必须写清。
 3. **定映射**：每个 old→new 写明消除的误读；保留项也写明理由（§8.9）。
-4. **同一批改边界**：源码标识符、日志 key、门/工具、测试名、活文档一起改；需要动 `decline step=`、`emit-verify-*`、census 正则时先改 gate/工具。
+4. **同一批改边界**：源码标识符、日志 key、门/工具、测试名、活文档一起改；需要动 `failure origin=`、`emit-verify-*`、census 正则时先改 gate/工具。
 5. **用工具证明**：批量标识符改名走 `work/tools/rename-identifiers.py`；完成跑 `--verify-sweep`，再按 `AGENTS.md` 跑格式化、单测、四套矩阵与 `gates.sh`。
 6. **读 diff 反查**：逐 hunk 确认没有把上游词、公开 ABI、历史快照或“其实不歧义”的名字一起改掉；把不确定项留在审查档，不混进同一批。
 

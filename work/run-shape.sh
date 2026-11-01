@@ -11,7 +11,7 @@
 # no verdict line at all, is a regression, and the run exits 1.
 #
 # Defaults ZIG_CO_ZFLAGS to the lowering debug log, because a failing cell is usually read for its
-# decline step or its AIR shape rather than for a bare verdict. Export ZIG_CO_ZFLAGS to override
+# failure origin or its AIR shape rather than for a bare verdict. Export ZIG_CO_ZFLAGS to override
 # (an override replaces the default; the effective flags are recorded in the run's matrix.log).
 #
 # Logs land in work/log/run-shape-<stamp>/ (matrix.log is the verdict table, t_<case>.c.log the
