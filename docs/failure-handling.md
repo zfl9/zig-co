@@ -102,7 +102,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `driveFailure` | `shape.drive{origin}` | `@resume`/`@cancel` 家族（origin 只进日志） |
 | `checkFailure` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
-| `spawnRefusal` / `spawnRefusalCause` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；`logSpawnRefusal` 写 `spawn refusal: origin=` |
+| `spawnRefusal` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn refusal: origin=`；`cause` 为 null 时无结构化原因 |
 
 操作数走查的调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
 

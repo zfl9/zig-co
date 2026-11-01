@@ -10,7 +10,7 @@ The rule this gate enforces is structural:
 
   * every `failure origin=` line is written by a known failure helper;
   * every such helper returns a classified `Failure` (shape or internal);
-  * spawn refusal logs come from the spawn refusal helper, and the constructors return a spawn
+  * spawn refusal logs come from the spawn refusal helper, and that helper returns a spawn
     failure;
   * the first cause is a local `?Failure`; only the body boundary and the drive/spawn loops record
     it with `if (first_failure == null)`, because nested steps return their cause instead of writing
@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
-# Helpers that write the stable origin log and return a `Failure`. A new entry is a failure-channel
+# Helpers that write the origin log and return a `Failure`. A new entry is a failure-channel
 # decision, so it lands here with its family rather than by accident.
 FAILURE_HELPERS = {
     "controlFlowFailure": "shape.control_flow, no extra fields",
@@ -44,13 +44,11 @@ FAILURE_HELPERS = {
     "checkFailure": "internal.check.emitted_body, an emitted-body verification failure",
 }
 
-# The spawn refusal is its own log spelling because its payload carries the structured cause the
-# user-facing diagnostic translates. `spawnRefusal` and `spawnRefusalCause` return the failure;
-# `logSpawnRefusal` is the one helper that only writes the transcript line.
+# The spawn refusal is its own log spelling because its payload carries the optional structured
+# cause the user-facing diagnostic translates. `spawnRefusal` writes that line and returns the
+# failure; there is no separate log-only helper.
 SPAWN_REFUSAL_HELPERS = {
-    "logSpawnRefusal": "void log",
-    "spawnRefusal": "spawn failure, no structured cause",
-    "spawnRefusalCause": "spawn failure, with a structured cause",
+    "spawnRefusal": "spawn failure, optional structured cause",
 }
 
 FN_START = re.compile(r"^\s*(?:pub\s+)?(?:inline\s+)?fn (\w+)\(")
@@ -158,10 +156,9 @@ def main():
             problems.append(f"{path.name}: spawn refusal helper `{name}` is gone; update this gate")
             continue
         body = bodies[name]
-        if name == "logSpawnRefusal":
-            if SPAWN_LOG not in body:
-                problems.append(f"{path.name}: `{name}` does not write the spawn refusal log")
-        elif ".failure = .{ .shape = .{ .spawn" not in body:
+        if SPAWN_LOG not in body:
+            problems.append(f"{path.name}: `{name}` does not write the spawn refusal log")
+        if ".failure = .{ .shape = .{ .spawn" not in body:
             problems.append(f"{path.name}: `{name}` does not return a spawn Failure")
 
     for i, line in enumerate(lines):

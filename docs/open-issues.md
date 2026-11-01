@@ -104,7 +104,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 隐藏三参不进用户侧 argument count | `zcall`／`@spawn` 先判"callee／target 必须是 zfn"，再按**用户侧**计数：zfn 的机器签名尾部三个隐藏参数（task/frame/result）由 pass 回填，报文的 want 与 found 都只算用户写的那些（方法调用的 receiver 两边都算）。原先 field 路径在 `isZFn` 之前就调 `checkCallArgumentCount(… + 3)`，直接路径的 `declared − 3` 又不看 callee 是否 zfn：`zcall ns.leaf(1)` 报 `expected 3 argument(s), found 4`，五参普通函数经 `zcall`／`@spawn` 报 `expected 2 arguments, found 0`。三条路径现在共用 `checkZCallArity`，消息在两条 call 路径上逐字一致，边界取 `Type.zAbiHiddenStart`（该减法只有这一个定义，三个 LLVM 代码生成点用的是同一个） | `tests-reject/rej-zcall-{field-arg-count,field-plain-callee,plain-many-params}.zig`、`rej-spawn-plain-many-params.zig`、`rej-spawn-args-tuple-count.zig` |
 | comptime-only 的结果与恢复值 | zfn 的 user 返回值、`ZTaskContext.Result`、`ResumeArg` 都跨帧边界，必须有运行期表示：`… must not be comptime-only, found '<ty>'`（zfn 那条带 note：会让整个体进编译期，这正是 comptime block 禁用 z 原语的理由；`Result`／`ResumeArg` 那条带 `declared here` note 指向 context 里的声明——拒绝点在 zfn、`@spawn` 或 `@task()`，都不是写错类型的地方）。在三处注册点即拒（`recordZUserRetTy`／`evalZFnUserRetTy`／`getZTaskTypes`），零位的运行期类型（`void`／`u0`／单变体 enum）照常接受。此前没有这道门，`zfn f() type` 经 zcall 会走到 pass 的零位路径，用户读到没有失败原点的 `internal compiler error` | `tests-reject/rej-zfn-result-{comptime-only,comptime-int,generic-comptime-only}.zig`、`rej-ztask-{resume-arg,result}-comptime-only.zig`、`docs/z-spec.md` §1.3 |
 | decoder 的 null 兼表拒绝 | `?T` 只该表示 absence；decoder 用失败返回 null 后，调用方再补一个泛化 origin，会让“没有对象”和“已经拒绝”混在一起。现在 decoder／expansion／plan 全部返回 `FailureOr(T)`，失败带 `Failure`；真正 absence 仍用 `?T` | `decodeCallSite`、`splitBodyParams`、`buildPlanTables`、`countReads`、`emitDriveSequence`、`SpawnSite.decode`、`resolveChildFrameType`、`expandSpawnOne`、`expandDrive`、`expandSpawn`；`first_failure` 只在 body 边界和 expansion 循环本地保留 | `docs/failure-handling.md` 返回约定 |
-| 失败原点的日志与返回值同源 | `failure origin=` 只由失败助手写出（`controlFlowFailure`／`controlFlowFailureFmt`／`instructionFailure`／`driveFailure`／`checkFailure`；`spawnRefusal` 系列写 `spawn refusal: origin=`），每个助手返回已分类 `Failure`；`first_failure` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的循环本地保留。原先约 30 处只 `log.debug` 不返回原因，用户面孔就是没有原点的 ICE；`redirectUses`／`checkEmittedBody` 的细节行改名 `rewrite-abstain`／`verify-operand`／`verify-place`，不再冒充 origin | `work/tools/gates/check-failure-origins.py`（门 `failure-origins`，teeth 有注入）、`check-zverifier-teeth.sh` |
+| 失败原点的日志与返回值同源 | `failure origin=` 只由失败助手写出（`controlFlowFailure`／`controlFlowFailureFmt`／`instructionFailure`／`driveFailure`／`checkFailure`；`spawnRefusal` 写 `spawn refusal: origin=`），每个助手返回已分类 `Failure`；`first_failure` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的循环本地保留。原先约 30 处只 `log.debug` 不返回原因，用户面孔就是没有原点的 ICE；`redirectUses`／`checkEmittedBody` 的细节行改名 `rewrite-abstain`／`verify-operand`／`verify-place`，不再冒充 origin | `work/tools/gates/check-failure-origins.py`（门 `failure-origins`，teeth 有注入）、`check-zverifier-teeth.sh` |
 | note 与 error 一样要对账 | `check-reject-annotations.sh` 的语法扩成 `// error:` ＋ `// note:`：每条注解必须被**同类**的一条日志行认领（distinct 匹配），所以 note 被删掉或改写都会亮红。递归拒绝与 comptime-only 拒绝的 note 各有用例钉住 | `tests-reject/rej-zfn-recursive*.zig`、`rej-zfn-result-*.zig`、`check-reject-annotations.sh`（`sweep-gate-teeth.sh` 的 `annot` 注入） |
 
 ### 2.1 现行否决与重开判据
@@ -208,16 +208,19 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `f9c7f51276dfe88e4008fa2ddadd0c9819c50e0f2a86d99d2d5975e50fae60fa`
+指纹 `c9848958e53879902329c4e024ab2e24865befe9fdd43fb8097ee3eb65a869e8`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本次删除操作数走查的固定 origin wrapper：调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`，
+spawn 拒绝现在只有 `spawnRefusal(T, origin, ?Cause)` 一个构造器：`cause` 为 null 表示无结构化原因，
+helper 自己写 `spawn refusal: origin=`。操作数走查直接使用 `instructionFailure("operand-walk", tagOf(...))`，
 日志与 `shape.instruction` 构造仍同源；首因仍是局部 `?Failure`，失败助手仍是
 `controlFlowFailure` / `controlFlowFailureFmt` / `instructionFailure` / `driveFailure` /
 `checkFailure`。日志 key 仍是 `failure origin=`，spawn 拒绝仍是独立的 `spawn refusal: origin=`。
-最近一次全量验证（2026-11-01，操作数走查 wrapper 删除之后；指纹 `f9c7f5…`）：全量正例 **627/627**
+最近一次全量验证（2026-11-01，spawn 拒绝 helper 收敛之后；指纹 `c98489…`）：全量正例 **627/627**
 （runfail 0、crash 0、timeout 0）、编译器源码全量单元 **73/73**、拒降 **81/81**
 （`./work/run-reject.sh`）、形状矩阵 **156/156**（`SHAPE OK`）、结构门 **32/32 pass / 0 red /
 0 skip**（`./work/gates.sh` exit 0）、注解门 `errors=82/82 notes=7/7`。
+上一条读数（`f9c7f5…`，操作数走查 wrapper 删除之后）：正例 627/627、单元 73/73、拒降 81/81、
+形状 156/156、结构门 32/32、注解 `errors=82/82 notes=7/7`。
 上一条读数（`4deb4c…`，失败助手按 Failure 分类命名之后）：正例 627/627、单元 73/73、拒降 81/81、
 形状 156/156、结构门 32/32、注解 `errors=82/82 notes=7/7`。
 上一条读数（`471ba80a…`，结果模型收敛收尾后）：正例 627/627、单元 73/73、拒降 81/81、

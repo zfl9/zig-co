@@ -66,15 +66,14 @@ const FnLoweringRecord = struct {
 };
 
 /// Why one `@spawn` z instruction was refused, split between the debug origin and the user-facing
-/// cause. `origin` is the stable `--debug-log z_lowering` key; `cause` is the only part the
-/// diagnostic may translate. An unrecognized shape stays `.unclassified`, so the message names the
-/// construct without leaking an internal origin.
+/// cause. `origin` is the `--debug-log z_lowering` origin; `cause` is the optional structured
+/// fact the diagnostic may translate. A null cause means the refusal has no structured detail, so
+/// the message names the construct without leaking an internal origin.
 const SpawnRefusal = struct {
     origin: []const u8,
-    cause: Cause = .unclassified,
+    cause: ?Cause = null,
 
     const Cause = union(enum) {
-        unclassified,
         frame_too_large: FrameTooLarge,
     };
 
@@ -1964,7 +1963,7 @@ fn reportShapeFailure(
             "z lowering pass could not lower this function: a @resume or @cancel could not be expanded",
             .{},
         ),
-        .spawn => |refusal| switch (refusal.cause) {
+        .spawn => |refusal| if (refusal.cause) |cause| switch (cause) {
             .frame_too_large => |info| sema.errMsg(
                 fn_src,
                 "z lowering pass could not lower this @spawn: the task head plus child frame needs " ++
@@ -1972,12 +1971,11 @@ fn reportShapeFailure(
                     "in a u32 (maximum {d})",
                 .{ info.allocation_size, info.frame_size, info.max_size },
             ),
-            .unclassified => sema.errMsg(
-                fn_src,
-                "z lowering pass could not lower this @spawn: the spawn shape was not recognized",
-                .{},
-            ),
-        },
+        } else sema.errMsg(
+            fn_src,
+            "z lowering pass could not lower this @spawn: the spawn shape was not recognized",
+            .{},
+        ),
     };
 }
 
@@ -5216,30 +5214,18 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
     return .{ .ok = {} };
 }
 
-/// Name the origin that refused a spawn z instruction. A refused z instruction is returned by
-/// the site and left in the AIR, where it surfaces as a residual tag, and a residual surfaces as a
-/// backend message next to whatever error the program already had: the origin text is the only
-/// record of which step refused, so every refusal names itself where it happens.
-///
-/// The names are symptoms, not source: `frame-too-large` rather than the condition it stands for. A
-/// copy of the condition would be a second statement of what the code already says, and the two drift
-/// apart the first time either changes -- the same reasoning `controlFlowFailure` follows. The origin stays
-/// the log key; the structured cause is the part the user-facing diagnostic may translate.
-inline fn logSpawnRefusal(origin: []const u8) void {
+/// Refuse a spawn z instruction, naming the origin in the debug log and returning the result type
+/// the step owns. The origin is the only record of which step refused; it stays the log key, while
+/// `cause` is the optional structured fact the user-facing diagnostic may translate. A null cause
+/// means the refusal has no structured detail, so the message names the construct without leaking
+/// an internal origin. The caller keeps the first failure, so a later refusal cannot overwrite the
+/// diagnostic.
+inline fn spawnRefusal(
+    comptime T: type,
+    origin: []const u8,
+    cause: ?SpawnRefusal.Cause,
+) FailureOr(T) {
     log.debug("spawn refusal: origin={s}", .{origin});
-}
-
-/// Refuse a spawn step, naming the origin and returning the result type the step owns. The
-/// caller keeps the first failure, so a later refusal cannot overwrite the diagnostic.
-inline fn spawnRefusal(comptime T: type, origin: []const u8) FailureOr(T) {
-    logSpawnRefusal(origin);
-    return .{ .failure = .{ .shape = .{ .spawn = .{ .origin = origin } } } };
-}
-
-/// Same, for a refusal that also carries a structured cause the user-facing diagnostic can
-/// translate.
-inline fn spawnRefusalCause(comptime T: type, origin: []const u8, cause: SpawnRefusal.Cause) FailureOr(T) {
-    logSpawnRefusal(origin);
     return .{ .failure = .{ .shape = .{ .spawn = .{ .origin = origin, .cause = cause } } } };
 }
 
@@ -5308,7 +5294,7 @@ const SpawnSite = struct {
         const ip = &zcu.intern_pool;
         const view = airViewOf(sema);
         const z_inst_ty = dataOf(sema, z_inst).ty_pl.ty.toType();
-        if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal(SpawnSite, "z-inst-not-error-union");
+        if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal(SpawnSite, "z-inst-not-error-union", null);
         const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
         const z_inst_payload = dataOf(sema, z_inst).ty_pl.payload;
         const z_call_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 1]);
@@ -5316,35 +5302,35 @@ const SpawnSite = struct {
         const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 3]);
         const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 4]);
         const init_args_len: usize = @intCast(sema.air_extra.items[z_inst_payload + 5]);
-        if (init_fn_ref == .none and init_args_len != 0) return spawnRefusal(SpawnSite, "init-args-without-init");
+        if (init_fn_ref == .none and init_args_len != 0) return spawnRefusal(SpawnSite, "init-args-without-init", null);
         const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[z_inst_payload + 6 ..][0..init_args_len]);
         // The zcall's `ty_pl`: its result type, then the inner `.call`'s trailing Index.
-        const z_call_inst = z_call_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "zcall-ref-not-an-index");
-        if (tagOf(sema, z_call_inst) != .z_call) return spawnRefusal(SpawnSite, "not-a-zcall");
+        const z_call_inst = z_call_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "zcall-ref-not-an-index", null);
+        if (tagOf(sema, z_call_inst) != .z_call) return spawnRefusal(SpawnSite, "not-a-zcall", null);
         const z_call_ty_pl = dataOf(sema, z_call_inst).ty_pl;
         const child_result_ty = z_call_ty_pl.ty.toType();
         const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[z_call_ty_pl.payload + 1]);
         // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
-        if (tagOf(sema, inner_call_inst) != .call) return spawnRefusal(SpawnSite, "inner-not-a-call");
+        if (tagOf(sema, inner_call_inst) != .call) return spawnRefusal(SpawnSite, "inner-not-a-call", null);
         const inner_call_op = dataOf(sema, inner_call_inst).pl_op;
         const inner_call_payload = inner_call_op.payload;
         const arg_count: usize = @intCast(sema.air_extra.items[inner_call_payload]);
-        if (arg_count < z_hidden_param_count) return spawnRefusal(SpawnSite, "hidden-args-missing");
+        if (arg_count < z_hidden_param_count) return spawnRefusal(SpawnSite, "hidden-args-missing", null);
         const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_payload + 1 ..][0..arg_count]);
         const user_arg_refs = inner_call_args[0 .. arg_count - z_hidden_param_count];
         const callee_value = (sema.resolveValue(inner_call_op.operand) catch
-            return spawnRefusal(SpawnSite, "callee-unresolved")) orelse return spawnRefusal(SpawnSite, "callee-not-a-value");
+            return spawnRefusal(SpawnSite, "callee-unresolved", null)) orelse return spawnRefusal(SpawnSite, "callee-not-a-value", null);
         // The declared runtime parameter list the arguments fill. The callee is a function instance,
         // whose type holds runtime parameters only, so this length is exactly how many arguments a
         // call to it carries -- the same pairing `decodeCallSite` makes for `zcall`, and the same list
         // the callee's own body turns into `.arg` instructions.
         const callee_key = ip.indexToKey(callee_value.toIntern());
-        if (callee_key != .func) return spawnRefusal(SpawnSite, "callee-not-a-function");
+        if (callee_key != .func) return spawnRefusal(SpawnSite, "callee-not-a-function", null);
         const callee_func_ty = Type.fromInterned(callee_key.func.ty);
         const declared_param_count = (zcu.typeToFunc(callee_func_ty) orelse
-            return spawnRefusal(SpawnSite, "callee-not-a-fn")).param_types.len;
-        if (declared_param_count < z_hidden_param_count) return spawnRefusal(SpawnSite, "callee-param-count");
-        if (declared_param_count - z_hidden_param_count != user_arg_refs.len) return spawnRefusal(SpawnSite, "user-arg-count");
+            return spawnRefusal(SpawnSite, "callee-not-a-fn", null)).param_types.len;
+        if (declared_param_count < z_hidden_param_count) return spawnRefusal(SpawnSite, "callee-param-count", null);
+        if (declared_param_count - z_hidden_param_count != user_arg_refs.len) return spawnRefusal(SpawnSite, "user-arg-count", null);
         // A `.failure` here is a refusal the resolver already named in its log.
         const frame_ty = switch (try resolveChildFrameType(pt, callee_value.toIntern())) {
             .ok => |frame_ty| frame_ty,
@@ -5360,8 +5346,8 @@ const SpawnSite = struct {
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
         // `entry` pointer (8) while a vector parameter or a promoted vector local in the frame asks
         // for 16 or more.
-        const task_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(SpawnSite, "task-align-unresolved");
-        const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(SpawnSite, "frame-align-unresolved");
+        const task_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(SpawnSite, "task-align-unresolved", null);
+        const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(SpawnSite, "frame-align-unresolved", null);
         const alloc_align: u64 = @max(task_align, frame_align);
         // Frame start offset: the head is sized for a `*Task` alone, so the frame is padded up
         // to a multiple of the allocation alignment. The drive layer derives this same value
@@ -5373,7 +5359,7 @@ const SpawnSite = struct {
         // representation there: refuse loudly instead of truncating.
         const allocation_size = frame_start + frame_size;
         if (allocation_size > std.math.maxInt(u32)) {
-            return spawnRefusalCause(SpawnSite, "frame-too-large", .{ .frame_too_large = .{
+            return spawnRefusal(SpawnSite, "frame-too-large", .{ .frame_too_large = .{
                 .allocation_size = allocation_size,
                 .frame_size = frame_size,
                 .max_size = @as(u64, std.math.maxInt(u32)),
@@ -5383,33 +5369,33 @@ const SpawnSite = struct {
         // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
         // with exactly 3 args; success value is []u8). The OOM error road lives in Sema's err
         // arm; the pass consumes only the success value.
-        const alloc_inst = alloc_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "alloc-ref-not-an-index");
-        if (tagOf(sema, alloc_inst) != .unwrap_errunion_payload) return spawnRefusal(SpawnSite, "alloc-not-unwrapped");
+        const alloc_inst = alloc_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "alloc-ref-not-an-index", null);
+        if (tagOf(sema, alloc_inst) != .unwrap_errunion_payload) return spawnRefusal(SpawnSite, "alloc-not-unwrapped", null);
         const alloc_call_ref = dataOf(sema, alloc_inst).ty_op.operand;
-        const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "alloc-call-ref-not-an-index");
-        if (tagOf(sema, alloc_call_inst) != .call) return spawnRefusal(SpawnSite, "alloc-call-not-a-call");
+        const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "alloc-call-ref-not-an-index", null);
+        if (tagOf(sema, alloc_call_inst) != .call) return spawnRefusal(SpawnSite, "alloc-call-not-a-call", null);
         const alloc_call_payload = dataOf(sema, alloc_call_inst).pl_op.payload;
-        if (sema.air_extra.items[alloc_call_payload] != 3) return spawnRefusal(SpawnSite, "alloc-call-arg-count");
+        if (sema.air_extra.items[alloc_call_payload] != 3) return spawnRefusal(SpawnSite, "alloc-call-arg-count", null);
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
-        if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(SpawnSite, "alloc-type-still-error-union");
+        if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(SpawnSite, "alloc-type-still-error-union", null);
         // Locate (all must hit in the same body with alloc < inner < zcall < z instruction;
         // block-nested owners consistent).
-        const alloc_loc = locateInstBody(sema, alloc_inst) orelse return spawnRefusal(SpawnSite, "alloc-not-located");
-        const inner_loc = locateInstBody(sema, inner_call_inst) orelse return spawnRefusal(SpawnSite, "inner-not-located");
-        const z_call_loc = locateInstBody(sema, z_call_inst) orelse return spawnRefusal(SpawnSite, "zcall-not-located");
-        const inst_loc = locateInstBody(sema, z_inst) orelse return spawnRefusal(SpawnSite, "z-inst-not-located");
+        const alloc_loc = locateInstBody(sema, alloc_inst) orelse return spawnRefusal(SpawnSite, "alloc-not-located", null);
+        const inner_loc = locateInstBody(sema, inner_call_inst) orelse return spawnRefusal(SpawnSite, "inner-not-located", null);
+        const z_call_loc = locateInstBody(sema, z_call_inst) orelse return spawnRefusal(SpawnSite, "zcall-not-located", null);
+        const inst_loc = locateInstBody(sema, z_inst) orelse return spawnRefusal(SpawnSite, "z-inst-not-located", null);
         if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, z_call_loc) or
             !sameBody(z_call_loc, inst_loc))
         {
-            return spawnRefusal(SpawnSite, "parts-in-different-bodies");
+            return spawnRefusal(SpawnSite, "parts-in-different-bodies", null);
         }
         const alloc_pos = alloc_loc.pos;
         const first_call_pos = inner_loc.pos;
         const z_call_pos = z_call_loc.pos;
         const z_inst_pos = inst_loc.pos;
         if (!(alloc_pos < first_call_pos and first_call_pos < z_call_pos and z_call_pos < z_inst_pos)) {
-            return spawnRefusal(SpawnSite, "parts-out-of-order");
+            return spawnRefusal(SpawnSite, "parts-out-of-order", null);
         }
         // Splice point for the task prologue. The prologue reads the alloc and every user arg, so
         // it must follow the last of them. Sema emits an argument where its expression sits, and a
@@ -5422,11 +5408,11 @@ const SpawnSite = struct {
         var task_init_pos = alloc_pos;
         for (user_arg_refs) |user_arg| {
             const user_arg_inst = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
-            const user_arg_loc = locateInstBody(sema, user_arg_inst) orelse return spawnRefusal(SpawnSite, "user-arg-not-located");
+            const user_arg_loc = locateInstBody(sema, user_arg_inst) orelse return spawnRefusal(SpawnSite, "user-arg-not-located", null);
             if (!sameBody(user_arg_loc, inst_loc)) continue;
             if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
         }
-        if (task_init_pos >= first_call_pos) return spawnRefusal(SpawnSite, "init-call-after-callee"); // the prologue must stay ahead of the call
+        if (task_init_pos >= first_call_pos) return spawnRefusal(SpawnSite, "init-call-after-callee", null); // the prologue must stay ahead of the call
         // -- copies: the only allocations below, so every refusal above left nothing behind --
         var site = SpawnSite{
             .error_union_ty = z_inst_ty,
@@ -5490,7 +5476,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     // same unpack; keeping the guard local means a future non-function callee is refused instead of
     // reading the wrong union field.
     const callee_key = ip.indexToKey(callee);
-    if (callee_key != .func) return spawnRefusal(Type, "callee-not-a-function");
+    if (callee_key != .func) return spawnRefusal(Type, "callee-not-a-function", null);
     const owner_nav = callee_key.func.owner_nav;
     if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
         return .{ .ok = Type.fromInterned(owner_frame_ty) };
@@ -5499,7 +5485,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
         // The wait returns with the mutex free on every road, so the function's own release still has
         // to find it held.
         zcu.comp.mutex.lock();
-        return spawnRefusal(Type, "callee-body-unavailable");
+        return spawnRefusal(Type, "callee-body-unavailable", null);
     };
     // The wait returns with the mutex free (its own contract), so the tables are read again under the
     // lock.
@@ -5507,7 +5493,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     if (zcu.zfn_frame_types.get(callee)) |owner_frame_ty| return .{ .ok = Type.fromInterned(owner_frame_ty) };
     if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
         return .{ .ok = Type.fromInterned(owner_frame_ty) };
-    return spawnRefusal(Type, "child-frame-not-registered");
+    return spawnRefusal(Type, "child-frame-not-registered", null);
 }
 
 /// Expand a single z_spawn: build the task head, the frame's parameters and the first drive
@@ -5596,7 +5582,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     const drive_status_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        if (zcu.z_drive_status_ty == .none) return spawnRefusal(void, "drive-status-type-missing");
+        if (zcu.z_drive_status_ty == .none) return spawnRefusal(void, "drive-status-type-missing", null);
         break :blk Type.fromInterned(zcu.z_drive_status_ty);
     };
     const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_yielded);
