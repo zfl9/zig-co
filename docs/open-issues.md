@@ -298,7 +298,7 @@ kebab-case + subject/`key=value`，门 `log-schema` 守着词法、字段表和�
 
 > **2026-10-28 探针池变更**：新增 13 个 `zfn-param-*` 已知失败探针（“零位形参帧槽错位”）。
 > 2026-10-31 该批已修复并转正为 `tests/zfn-param-*`，探针目录不再保留；当时的读数只作历史记录。
-> **2026-10-28 ZST/comptime 探针读数**：第一批 `./work/run-probe.sh zst-` 为 **18 PASS / 3 REJECT / 2 CRASH**（23 例，含一个名字匹配的 comptime 探针）；runtime/consumer 第二批为 **12 PASS / 3 REJECT / 6 CRASH**（21 例，字面量 PASS 已发现是 OPV 折叠的假阳性）；两批合并的 `./work/run-probe.sh zst-` 为 **30 PASS / 6 REJECT / 8 CRASH**（44 例）。`./work/run-probe.sh comptime-param-` 为 **5/5 PASS**。这批仍是 triage，不是新基线；形参批已于 2026-10-31 转正，不再属于本读数。
+> **2026-10-28 ZST/comptime 探针读数**：第一批 `./work/run-probe.sh zst-` 为 **18 PASS / 3 REJECT / 2 CRASH**（23 例，含一个名字匹配的 comptime 探针）；runtime/consumer 第二批为 **12 PASS / 3 REJECT / 6 CRASH**（21 例，字面量 PASS 已发现是 OPV 折叠的假阳性）；两批合并的 `./work/run-probe.sh zst-` 为 **30 PASS / 6 REJECT / 8 CRASH**（44 例）。`./work/run-probe.sh comptime-param-` 为 **5/5 PASS**。这批仍是 triage，不是新基线；形参批与 ZST 批已分别于 2026-10-31 转正，旧读数只作历史。
 
 > **Arch 主机复核（已完成，2026-10-30）**：本条原为挂账——上面的指纹只在家侧（Ubuntu 24.04／GCC 14.2）
 > 验过。现在 Arch 主机（GCC 16、glibc 2.44、binutils 2.47）上的一次 clean `./work/build.sh --full`
@@ -390,12 +390,13 @@ hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内�
 - `check-walk-lockstep.py` 的 `ZSpawn` 行钉的是五个 Ref 字段与 `init_args_len` 的**位置和数量**，
   字段改名（`z_call_ref`/`allocation`）不影响它；改动顺序或数量才会红。
 
-### 6.5 回家接续
+### 6.5 接续状态
 
-1. 命名审查主体已收口；§6.6 的 z 命名对齐、参数配对与 tag 顺序已落地。之后按 §3 的顺序处理零位缺陷，
-   起点是“zfn 零位值存储路径触发 LLVM zero-bit lower”与“零位 yield / zcall 值在普通消费者处未物化”。
-2. 先跑 `./work/run-probe.sh zst-`（30 PASS / 6 REJECT / 8 CRASH，字面量 PASS 是 OPV 折叠假阳性，
-   不能当验收）。
+1. 命名审查、零位三案（§2「零位值的存储与结果位置」「零位 yield/zcall 值的使用点」「零位 loop switch
+   的 case 选择」）、日志 schema 与缓存组锁均已收口；零位用例已转正为 `tests/zst-*.zig`，不再跑
+   `./work/run-probe.sh zst-`，旧探针读数只作历史（见 §5 的 2026-10-28 注）。
+2. 当前待办按 §3 顺序：优化面四项 → 跨 `-M` module 的 `zcall` 内联裁定 → aligned tuple 边界收敛；
+   诊断面的覆盖已收口（§6「下一步」）。
 3. 不要为了通过测试弱化验证器：自检失败仍要点名具体检查（`internal.check` 的 note），
    不是删验证器名。（2026-11-01：`check-zverifier-teeth.sh` 与它的注入开关已退役；这条要求现在落在
    源码检查与 note 的 token 上。）
