@@ -267,17 +267,6 @@ fn checkFailure(
     return .{ .internal = .{ .check = .{ .emitted_body = kind } } };
 }
 
-/// Record that the operand walk could not answer for an instruction. Every failure site that gives
-/// up because a walk answered `!ok` records here: the tag is an input fact, and the user-visible
-/// wording names it (`walkAbstainNote`) instead of the stage the funnel would otherwise report, so
-/// it has to be recorded where the walk gave up. The origin is `operand-walk`; the tag is the
-/// instruction fact the diagnostic names. Sites that tolerate an abstain do not record: a scan that
-/// keeps looking, a tier decision that falls back to a frame slot, and the self-checks that report
-/// their own verdict.
-fn operandFailure(sema: *const Sema, user: Air.Inst.Index) Failure {
-    return instructionFailure("operand-walk", tagOf(sema, user));
-}
-
 /// z-dialect hidden parameter count (task/frame/result), read from the producer's definition in
 /// AstGen so the compiler's copies cannot drift.
 /// Untyped (comptime_int): fits both u32 and usize contexts, avoiding @as/@intCast
@@ -6694,7 +6683,7 @@ fn countReads(sema: *Sema, def: Air.Inst.Index) Zcu.SemaError!FailureOr(u32) {
         if (readsNothing(tagOf(sema, user))) continue;
         const found = try walkInstruction(&walker, user, .{ .find = def });
         if (!found.ok) {
-            return .{ .failure = operandFailure(sema, user) };
+            return .{ .failure = instructionFailure("operand-walk", tagOf(sema, user)) };
         }
         if (!found.found) {
             if (dataHoldsRef(sema, user, def)) |word| {
@@ -6792,7 +6781,7 @@ fn lowerTries(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
                 .replace = .{ .old = inst, .new = payload.toRef() },
             });
             if (!outcome.ok) {
-                return .{ .failure = operandFailure(sema, user) };
+                return .{ .failure = instructionFailure("operand-walk", tagOf(sema, user)) };
             }
             if (!outcome.found) {
                 if (dataHoldsRef(sema, user, inst)) |word| {
@@ -6968,7 +6957,7 @@ fn buildUsersIndex(
         const outcome = try walkInstruction(&walker, user, .{ .collect = &collected });
         if (!outcome.ok) {
             log.debug("walk-abstain user={d}", .{inst_idx});
-            return .{ .failure = operandFailure(sema, user) };
+            return .{ .failure = instructionFailure("operand-walk", tagOf(sema, user)) };
         }
         // A user reads a definition once whatever its operand list says: the placement passes below
         // lay down one load per user, not per mention, so a repeated operand must not become a
@@ -9480,7 +9469,7 @@ fn checkEmittedBody(
                     }) };
                 } else {
                     // No operand explains it, so the tag itself is what the walk cannot decode.
-                    return .{ .failure = operandFailure(sema, inst) };
+                    return .{ .failure = instructionFailure("operand-walk", tagOf(sema, inst)) };
                 }
             }
         }
@@ -10707,7 +10696,7 @@ const BodyPrologue = struct {
             });
             if (!outcome.ok) {
                 log.debug("rewrite-abstain context={s} user={d}", .{ context, @intFromEnum(user) });
-                return .{ .failure = operandFailure(self.sema, user) };
+                return .{ .failure = instructionFailure("operand-walk", tagOf(self.sema, user)) };
             }
             if (dataHoldsRef(self.sema, user, old)) |word| {
                 reportMissedRef(self.sema, user, old, word);
@@ -10752,7 +10741,7 @@ const BodyPrologue = struct {
         replacement: Air.Inst.Ref,
     ) Zcu.SemaError!FailureOr(void) {
         const outcome = try walkInstruction(walker, user, .{ .replace = .{ .old = def, .new = replacement } });
-        if (!outcome.ok) return .{ .failure = operandFailure(self.sema, user) };
+        if (!outcome.ok) return .{ .failure = instructionFailure("operand-walk", tagOf(self.sema, user)) };
         relinkSiteArgs(&self.tables.call_site_of, user, def, replacement);
         return .{ .ok = {} };
     }

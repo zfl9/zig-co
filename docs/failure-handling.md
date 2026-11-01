@@ -102,8 +102,9 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `driveFailure` | `shape.drive{origin}` | `@resume`/`@cancel` 家族（origin 只进日志） |
 | `checkFailure` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
-| `operandFailure` | `shape.instruction{tag}` | 操作数走查无法回答；委托 `instructionFailure("operand-walk", tag)`，写 origin 日志 |
 | `spawnRefusal` / `spawnRefusalCause` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；`logSpawnRefusal` 写 `spawn refusal: origin=` |
+
+操作数走查的调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
 
 `if (first_failure == null) first_failure = failure;` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的 expansion 循环调用；decoder、expansion、emitter、prologue 全部
 把 `Failure` 放在返回值里，不再写共享累加器。`work/tools/gates/check-failure-origins.py`

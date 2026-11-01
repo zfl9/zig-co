@@ -24,13 +24,7 @@
 | `spawnRefusalCause(T, origin, cause)` | `FailureOr(T)` | 同上，带结构化 `cause` |
 | `logSpawnRefusal(origin)` | `void` | 只写 `spawn refusal: origin=` 日志 |
 
-`operandFailure` 保留为 `instructionFailure` 的特化：
-
-```zig
-fn operandFailure(sema: *const Sema, user: Air.Inst.Index) Failure {
-    return instructionFailure("operand-walk", tagOf(sema, user));
-}
-```
+操作数走查的调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`；固定 origin 的 wrapper 不值得单独保留。
 
 ## 名字与语义
 
@@ -137,11 +131,12 @@ payload；`selfCheckFailure` 则多了一个类型里不存在的 `self`。
 - `walkFailureWithTag`：和 `walkFailure` 并列时隐藏了“返回不同的 shape”这个事实。
 - `controlFlowFailureWithLogFields`：语义准确但过长；只有两个调用点，`Fmt` 足够且更简洁。
 - `controlFlowFailureEx`：`Ex` 没有稳定含义，属于需要查文档的晦涩缩写。
+- `operandFailure` / `operandWalkFailure`：固定 origin `operand-walk` 的 wrapper 价值不足；调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`。
 - `spawnFailure`：会与 `FailureOr(T)` 的返回契约和 `Failure.Shape.spawn` 重复命名，见上。
 
 ## 落地影响
 
-- `src/z_lowering.zig`：改名 helper、更新调用点；`operandFailure` 委托 `instructionFailure`；
+- `src/z_lowering.zig`：改名 helper、更新调用点；操作数走查直接调用 `instructionFailure("operand-walk", tagOf(...))`；
   `first_failure` 统一为 `if (first_failure == null)`。不改变 `Failure` 分类、用户文案、公开 z
   语法或 `std.ztask` ABI。
 - `work/tools/gates/check-failure-origins.py`：`FAILURE_HELPERS` 改为

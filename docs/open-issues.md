@@ -208,15 +208,18 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `4deb4c3354ceb5daaf22b802b51cd18ad010d55d9dbdaaca5d0ad52428df09a5`
+指纹 `f9c7f51276dfe88e4008fa2ddadd0c9819c50e0f2a86d99d2d5975e50fae60fa`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本次失败助手按 `Failure` 分类统一为 `controlFlowFailure` / `controlFlowFailureFmt` /
-`instructionFailure` / `driveFailure` / `checkFailure`；首因改为局部 `?Failure`，不再保留
-专用累加器类型。日志 key 仍是 `failure origin=`，spawn 拒绝仍是独立的 `spawn refusal: origin=`。
-最近一次全量验证（2026-11-01，失败助手命名与首因收敛之后；指纹 `4deb4c…`）：全量正例 **627/627**
+本次删除操作数走查的固定 origin wrapper：调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`，
+日志与 `shape.instruction` 构造仍同源；首因仍是局部 `?Failure`，失败助手仍是
+`controlFlowFailure` / `controlFlowFailureFmt` / `instructionFailure` / `driveFailure` /
+`checkFailure`。日志 key 仍是 `failure origin=`，spawn 拒绝仍是独立的 `spawn refusal: origin=`。
+最近一次全量验证（2026-11-01，操作数走查 wrapper 删除之后；指纹 `f9c7f5…`）：全量正例 **627/627**
 （runfail 0、crash 0、timeout 0）、编译器源码全量单元 **73/73**、拒降 **81/81**
 （`./work/run-reject.sh`）、形状矩阵 **156/156**（`SHAPE OK`）、结构门 **32/32 pass / 0 red /
 0 skip**（`./work/gates.sh` exit 0）、注解门 `errors=82/82 notes=7/7`。
+上一条读数（`4deb4c…`，失败助手按 Failure 分类命名之后）：正例 627/627、单元 73/73、拒降 81/81、
+形状 156/156、结构门 32/32、注解 `errors=82/82 notes=7/7`。
 上一条读数（`471ba80a…`，结果模型收敛收尾后）：正例 627/627、单元 73/73、拒降 81/81、
 形状 156/156、结构门 32/32、注解 `errors=82/82 notes=7/7`。
 上一条读数（`ee870034…`，同一结果模型的注释收尾后）：正例 627/627、单元 73/73、拒降 81/81、
