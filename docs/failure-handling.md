@@ -50,7 +50,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | 返回 `FailureOr(T).failure`（append 前无改动），或让 body 边界/expansion 循环的 `first_failure` 收到该失败；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：快照回滚、记 `zassert … rollback`、在声明处拒绝 `internal.check`；不 panic。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`checkLowered` 额外写 `zassert zfn rollback`，其他 check 不各写一行。自检失败是 `internal.check`，`checkEmittedBody` 的走查 abstain 是 `shape.instruction`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
 `abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转到它，
@@ -64,8 +64,10 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 类型变了、state 变体重排）→ `abortCompilation`，因为这个头类型来自编译器自己的
 `lib/std/ztask.zig`；zfn 降完却没有快照 → `abortCompilation`；零宽度的 switch 操作数 → 单值类型
 折叠成一条分支，无值类型才拒绝（报文只说这是本 pass 尚不支持的控制流形状，origin
-`body-walk-switch-zero-width` 只进 debug log）；事后验证失败 → `zassert … rollback` 加 `internal.check`
-（报文说 `internal compiler error`，自检 token 进 note）。
+`body-walk-switch-zero-width` 只进 debug log）；`check*` 失败 → zfn 体回滚，并按返回的 `Failure` 分类
+措辞（自检为 `internal.check`，报文说 `internal compiler error`、自检 token 进 note；
+`checkEmittedBody` 的走查 abstain 为 `shape.instruction`，报文点名指令；`checkLowered` 的回滚写成
+`zassert zfn rollback`）。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫是 `abortCompilation`，不是 shape
 failure，因为前端已经只放行其中之一，走到这里说明两层不一致。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
@@ -97,12 +99,15 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 
 | 助手 | 返回的失败 | 用途 |
 |---|---|---|
-| `controlFlowFailure` | `shape.control_flow{origin}` | body/plan/prologue 的普通步骤 |
+| `controlFlowFailure` | `shape.control_flow{origin}` | decoder、body/order walk、plan、prologue 的普通拒绝；`decode` 等阶段级 origin 可被多个守卫共用 |
 | `controlFlowFailureFmt` | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `driveFailure` | `shape.drive{origin}` | `@resume`/`@cancel` 家族（origin 只进日志） |
 | `checkFailure` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
 | `spawnRefusal` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn refusal: origin=`；`cause` 为 null 时无结构化原因 |
+
+`controlFlowFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `origin=decode`，可观测性
+按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `shape.control_flow`。
 
 操作数走查的调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
 
@@ -164,11 +169,15 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 长期保留（`log.debug`，靠环境变量开）：
 
-- `failure origin=<origin>` —— 每个失败点一个 origin，用名字不用编号。普查靠数这些行，而一个新加的
+- `failure origin=<origin>` —— 每个由失败助手写出的 origin 行点名一个失败点，用名字不用编号；origin
+  通常点名步骤，同阶段的多个 decoder 守卫允许共用 `decode`（阶段级粒度）。普查靠数这些行，而一个新加的
   失败如果没有 origin，正是静默拒绝藏起来的方式。origin 会有歧义时带后缀
   （`origin=body-walk-<shape>`、`origin=emit-verify-<kind>`、`origin=call-<kind>`、`origin=yield-<kind>`）。
   这一行只由 failure 助手写（上一节的封闭集合，门 `failure-origins` 守着），所以"日志里有 origin"与
-  "报文拿得到原因"是同一件事；origin 本身只进日志，用户报文按族措辞。
+  "报文拿得到原因"是同一件事；origin 本身只进日志，用户报文按族措辞。不是所有 `Failure` 都走助手：
+  `lowerZFnBody` 的 `internal.check.lowered`（回滚行 `zassert zfn rollback`）、`buildPlan` 的
+  `internal.check.survey`／`shape.nesting_limit`／`internal.check.plan`（`survey:`／`plan audit fail:` 旁注）
+  是局部直接构造；门检查“每行 `failure origin=` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
 - `spawn refusal: origin=<origin>` —— `@spawn` 展开拒绝的专用行；`origin` 只进日志，结构化原因跟着
   `shape.spawn.cause` 走。
 - `plan func=...` 与 `emit func=...` —— 每个 zfn 体各一行，在过滤日志里把一个函数的降级过程括起来。
@@ -205,9 +214,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `operand audit: ...` —— 按需的第二意见审计（`ZIG_CO_AUDIT_AIR_OPERANDS`，门
   `work/tools/gates/check-operand-audit.py`）：渲染进度、无分歧完成、提前停止。
 - `zassert: ...` —— 自检失败（悬垂操作数、残留 z 指令、发射顺序）。只有不变量真的破了才打。
-- `zassert zfn rollback func=...` —— 回滚通知：zfn 的体收了输入但事后验证失败，于是快照被还原
-  （体回到落笔前的形态）。每个 zfn 体一行：pass 把展开和降级当两相跑，不是两条路由，所以没有
-  路由之分可以命名。
+- `zassert zfn rollback func=...` —— `checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
+  于是快照被还原（体回到落笔前的形态）。只在 `checkLowered` 的失败路径写一行；`checkEmittedBody`／
+  `checkSlotAlign`／`checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
+  不各写这一行。
 - 条件行：`z_inst residue: ...`。残留那行在它那条**本来就失败**的分支上也保持 `log.debug`
   （`... (already failing)`）：那条分支之所以跑，是因为用户的错误已经记下，常开通道会在旁边添一条
   编译器形状的行。
