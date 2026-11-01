@@ -22,6 +22,7 @@
 # work/tmp -- tools write one directory per run, and nothing else:
 #   transient/             TMPDIR, aged out after two hours by zig_co_tmpdir
 #   scratch/               hand-run leftovers, capped separately because nothing prunes it
+#   locks/                 flock files for the per-group cache lock, never trimmed
 #   <tool>-<stamp>/        a tool's own run directory, pruned to ZIG_CO_SCRATCH_KEEP by its owner
 #   <tool>                 symlink to that tool's newest run
 # Loose files are the shape this tree rotted into once (970 entries, 2.3G, none of them owned by
@@ -182,7 +183,7 @@ while IFS= read -r name; do stable[$name]=1; done < <(
 for path in "$TMP"/*; do
     name="${path##*/}"
     case "$name" in
-        transient | scratch) [ -d "$path" ] || fail "work/tmp/$name: expected a directory"; continue ;;
+        transient | scratch | locks) [ -d "$path" ] || fail "work/tmp/$name: expected a directory"; continue ;;
     esac
     if [ -L "$path" ]; then
         [ -d "$path" ] || { fail "work/tmp/$name: dangling pointer to that tool's newest run"; continue; }

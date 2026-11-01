@@ -29,6 +29,7 @@
 #     work/cache/probes/local/      the coroutine cost probes
 #     work/cache/source-ast/local/  the AST bridge, which runs stock 0.15.2
 #     work/cache/source-ast/global/
+#     work/tmp/locks/<group>.lock   one flock per cache group; outside the trimmed tree on purpose
 #
 # The default pair is the one part of the tree that is not a role: `work/cache/local` is where a
 # hand-run `./zig` keeps its local entries and `work/cache/global` the shared global ones. Scripts
@@ -109,6 +110,72 @@ zig_co_cache_groups() {
     printf '%s\n' local global build tests unit gates cross probes source-ast
 }
 
+# zig_co_cache_lock [group...]
+#
+# Take an exclusive advisory lock for every named cache group; with no arguments, for every group in
+# the tree. The lock file lives under work/tmp/locks, not work/cache, so trimming a group can never
+# delete a lock file another process is holding. A top-level entry point calls this before it clears,
+# trims or compiles; a nested script inherits ZIG_CO_CACHE_LOCKED_GROUPS and must not take a lock of
+# its own. flock releases the lock when the process exits, so a killed run cannot leave a stale lock.
+#
+# The default is to wait for the owner and say which group is busy; ZIG_CO_CACHE_LOCK_WAIT=0 makes a
+# collision fail immediately, which is what the lock gate uses.
+zig_co_cache_lock() {
+    local group lock fd held
+    local -a groups=()
+    if [ "$#" -eq 0 ]; then
+        mapfile -t groups < <(zig_co_cache_groups)
+    else
+        groups=("$@")
+    fi
+    held="${ZIG_CO_CACHE_LOCKED_GROUPS:-}"
+    if [ -n "$held" ]; then
+        for group in "${groups[@]}"; do
+            case " $held " in
+                *" $group "*) ;;
+                *)
+                    echo "ERROR: nested cache user needs '$group', but the owner holds: $held" >&2
+                    return 2
+                    ;;
+            esac
+        done
+        return 0
+    fi
+    command -v flock >/dev/null 2>&1 || {
+        echo "ERROR: flock (util-linux) is required for the cache lock" >&2
+        return 2
+    }
+    mkdir -p "$TMP_ROOT/locks"
+    local known
+    known="$(zig_co_cache_groups | tr '\n' ' ')"
+    # A fixed order is what keeps two multi-group callers from acquiring in opposite directions.
+    while IFS= read -r group; do
+        case " $known " in
+            *" $group "*) ;;
+            *)
+                echo "ERROR: unknown cache group '$group'" >&2
+                return 2
+                ;;
+        esac
+        lock="$TMP_ROOT/locks/$group.lock"
+        exec {fd}>"$lock"
+        if ! flock -n "$fd"; then
+            if [ "${ZIG_CO_CACHE_LOCK_WAIT:-1}" = "0" ]; then
+                echo "ERROR: cache group '$group' is busy (lock $lock); another cache-using script is running." >&2
+                return 2
+            fi
+            echo "=== cache group '$group' is busy; waiting for the current run to finish ===" >&2
+            if ! flock "$fd"; then
+                echo "ERROR: could not acquire cache group '$group' (lock $lock)" >&2
+                return 2
+            fi
+        fi
+        held="${held:+$held }$group"
+    done < <(printf '%s\n' "${groups[@]}" | LC_ALL=C sort -u)
+    ZIG_CO_CACHE_LOCKED_GROUPS="$held"
+    export ZIG_CO_CACHE_LOCKED_GROUPS
+}
+
 # Trim one cache directory to a budget. The low-level rule; prefer zig_co_cache, which knows the
 # budget of every group. Silent when the directory is absent or fits; says what it did when it
 # fires, because an unexplained 700 MB rebuild is worse than the rebuild. A pool owner that already
@@ -137,6 +204,7 @@ zig_co_trim_cache() {
 # its siblings have started compiling out of it.
 zig_co_trim_all() {
     local group
+    zig_co_cache_lock || return 1
     for group in $(zig_co_cache_groups); do
         zig_co_trim_cache "$CACHE_ROOT/$group" "$(zig_co_cache_budget "$group")" || return 1
     done
@@ -169,9 +237,11 @@ zig_co_cache() {
 # stage3 one; pass it explicitly only for another compiler generation (the build chain, the AST
 # bridge's stock 0.15.2).
 zig_co_use_cache() {
+    local global_key="${2:-global}"
+    zig_co_cache_lock "${1%%/*}" "${global_key%%/*}" || return 1
     export ZIG_LOCAL_CACHE_DIR ZIG_GLOBAL_CACHE_DIR
     ZIG_LOCAL_CACHE_DIR="$(zig_co_cache "$1")" || return 1
-    ZIG_GLOBAL_CACHE_DIR="$(zig_co_cache "${2:-global}")" || return 1
+    ZIG_GLOBAL_CACHE_DIR="$(zig_co_cache "$global_key")" || return 1
 }
 
 # The compiler this tree built, unless ZIG_CO_ZIG names another one (a cross build, a stock binary).

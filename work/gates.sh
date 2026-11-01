@@ -246,6 +246,11 @@ gate work-tree "$G/check-work-tree-hygiene.sh"
 # builds work, they just stop being reproducible by directory, and ~/.cache/zig grows back
 # (work/tools/gates/check-cache-isolation.sh).
 gate cache-isolation "$G/check-cache-isolation.sh"
+# The per-group cache lock: a second owner must be refused by name while another process holds the
+# group, and a nested owner may only reuse groups its parent already holds. Without the first, two
+# runs can `rm -rf` the same global cache; without the second, the gates pool would deadlock on its
+# own lock (work/tools/gates/check-cache-lock.sh).
+gate cache-lock "$G/check-cache-lock.sh"
 # Static check on the LLVM verifier, which is the only reader of the finished IR now that the
 # liveness gate is retired. A release build compiles `assertions_on` out and no test can tell, so
 # the flag and its two `VerifierPass` sites are checked as source shape
@@ -346,8 +351,9 @@ gate tag-placement python3 "$G/check-tag-placement.py"
 # counted rather than reviewed (work/tools/gates/check-terminator-arms.py).
 gate terminator-arms python3 "$G/check-terminator-arms.py"
 # The debug transcript keeps one vocabulary: every `log.*` line starts with a known kebab-case
-# event, every field key is snake_case and declared, and the two exact failure prefixes stay exact.
-# It also fails if a `getenv`/`ZIG_CO_*` switch grows back (work/tools/gates/check-log-schema.py).
+# event, failure/self-check events put one kebab subject after the colon, and every field key is
+# snake_case and declared. It also fails if a `getenv`/`ZIG_CO_*` switch grows back
+# (work/tools/gates/check-log-schema.py).
 gate log-schema python3 "$G/check-log-schema.py"
 # Failure origins: a nested step returns its classified `Failure` and writes the matching
 # `failure:` breadcrumb; the body boundary and expansion loops are the only places that keep the

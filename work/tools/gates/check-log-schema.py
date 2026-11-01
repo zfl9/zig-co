@@ -6,6 +6,7 @@ operand walk's always-on error) and one class that only a reader follows. Both a
 event header or the field spelling changes per author, so this gate pins the lexical contract:
 
   * every `log.debug`/`log.err` line starts with a known kebab-case event and a colon;
+  * the failure and self-check events put one kebab subject (or `{s}` placeholder) after the colon;
   * every field key is lower snake_case and comes from the declared vocabulary;
   * the debug environment switches stay gone: no `getenv` and no `ZIG_CO_*` in the pass.
 
@@ -64,6 +65,10 @@ EVENTS = {
     "yield-value-placement",
     "z-census",
 }
+# These events put their subject before the fields: `failure: decode`, `self-check: residual-z-inst`.
+# A helper may pass the subject through `{s}`; the gate accepts that placeholder and the runtime
+# value is covered by the enum that produced it.
+SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
 # Every key that may appear in a log format string or a failure helper's `fmt`. Grouped by the
 # question the reader asks, not by the line that prints it.
 FIELD_KEYS = {
@@ -85,8 +90,6 @@ FIELD_KEYS = {
     "task_ref",
     "z_inst",
     # failure / self-check
-    "origin",
-    "violation",
     "reason",
     "failure_class",
     "failure_detail",
@@ -154,6 +157,7 @@ LOG_START = re.compile(r"\blog\.(?:debug|err|info|warn)\(")
 STRING_LIT = re.compile(r'"((?:[^"\\]|\\.)*)"')
 KEY_RE = re.compile(r"(?:^|\s)([a-z][a-z0-9_]*)=")
 KEBAB_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+SUBJECT_RE = re.compile(r"^(?:[a-z][a-z0-9-]*|\{s\})$")
 SNAKE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
@@ -197,6 +201,12 @@ def check_events(lines, problems):
         if not KEBAB_RE.match(event):
             problems.append(f"{i + 1}: event `{event}` is not lower kebab-case")
             continue
+        if event in SUBJECT_EVENTS:
+            payload = literal.split(":", 1)[1].strip()
+            subject = payload.split(None, 1)[0] if payload else ""
+            if not SUBJECT_RE.match(subject):
+                problems.append(f"{i + 1}: `{event}` needs a kebab subject or `{{s}}` after the colon")
+                continue
         events += 1
         check_keys(literals, event, i + 1, problems)
     return events

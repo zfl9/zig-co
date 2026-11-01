@@ -104,7 +104,7 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 隐藏三参不进用户侧 argument count | `zcall`／`@spawn` 先判"callee／target 必须是 zfn"，再按**用户侧**计数：zfn 的机器签名尾部三个隐藏参数（task/frame/result）由 pass 回填，报文的 want 与 found 都只算用户写的那些（方法调用的 receiver 两边都算）。原先 field 路径在 `isZFn` 之前就调 `checkCallArgumentCount(… + 3)`，直接路径的 `declared − 3` 又不看 callee 是否 zfn：`zcall ns.leaf(1)` 报 `expected 3 argument(s), found 4`，五参普通函数经 `zcall`／`@spawn` 报 `expected 2 arguments, found 0`。三条路径现在共用 `checkZCallArity`，消息在两条 call 路径上逐字一致，边界取 `Type.zAbiHiddenStart`（该减法只有这一个定义，三个 LLVM 代码生成点用的是同一个） | `tests-reject/rej-zcall-{field-arg-count,field-plain-callee,plain-many-params}.zig`、`rej-spawn-plain-many-params.zig`、`rej-spawn-args-tuple-count.zig` |
 | comptime-only 的结果与恢复值 | zfn 的 user 返回值、`ZTaskContext.Result`、`ResumeArg` 都跨帧边界，必须有运行期表示：`… must not be comptime-only, found '<ty>'`（zfn 那条带 note：会让整个体进编译期，这正是 comptime block 禁用 z 原语的理由；`Result`／`ResumeArg` 那条带 `declared here` note 指向 context 里的声明——拒绝点在 zfn、`@spawn` 或 `@task()`，都不是写错类型的地方）。在三处注册点即拒（`recordZUserRetTy`／`evalZFnUserRetTy`／`getZTaskTypes`），零位的运行期类型（`void`／`u0`／单变体 enum）照常接受。此前没有这道门，`zfn f() type` 经 zcall 会走到 pass 的零位路径，用户读到没有失败原点的 `internal compiler error` | `tests-reject/rej-zfn-result-{comptime-only,comptime-int,generic-comptime-only}.zig`、`rej-ztask-{resume-arg,result}-comptime-only.zig`、`docs/z-spec.md` §1.3 |
 | decoder 的 null 兼表拒绝 | `?T` 只该表示 absence；decoder 用失败返回 null 后，调用方再补一个泛化 origin，会让“没有对象”和“已经拒绝”混在一起。现在 decoder／expansion／plan 全部返回 `FailureOr(T)`，失败带 `Failure`；真正 absence 仍用 `?T` | `decodeCallSite`、`splitBodyParams`、`buildPlanTables`、`countReads`、`emitDriveSequence`、`SpawnSite.decode`、`resolveChildFrameType`、`expandSpawnOne`、`expandDrive`、`expandSpawn`；`first_failure` 只在 body 边界和 expansion 循环本地保留 | `docs/failure-handling.md` 返回约定 |
-| 失败原点的日志与返回值同源 | `failure: origin=` 只由失败助手写出（`controlFlowFailure`／`controlFlowFailureFmt`／`instructionFailure`／`driveFailure`／`checkFailure`；`spawnRefusal` 写 `spawn-refusal: origin=`），每个助手返回已分类 `Failure`；`first_failure` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的循环本地保留。原先约 30 处只 `log.debug` 不返回原因，用户面孔就是没有原点的 ICE；`redirectUses`／`checkEmittedBody` 的细节行改名 `rewrite-abstain`／`verify-operand`／`verify-place`，不再冒充 origin | `work/tools/gates/check-failure-origins.py`（门 `failure-origins`，teeth 有注入） |
+| 失败原点的日志与返回值同源 | `failure: <origin>` 只由失败助手写出（`controlFlowFailure`／`controlFlowFailureFmt`／`instructionFailure`／`driveFailure`／`checkFailure`；`spawnRefusal` 写 `spawn-refusal: <origin>`），每个助手返回已分类 `Failure`；`first_failure` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的循环本地保留。原先约 30 处只 `log.debug` 不返回原因，用户面孔就是没有原点的 ICE；`redirectUses`／`checkEmittedBody` 的细节行改名 `rewrite-abstain`／`verify-operand`／`verify-place`，不再冒充 origin | `work/tools/gates/check-failure-origins.py`（门 `failure-origins`，teeth 有注入） |
 | note 与 error 一样要对账 | `check-reject-annotations.sh` 的语法扩成 `// error:` ＋ `// note:`：每条注解必须被**同类**的一条日志行认领（distinct 匹配），所以 note 被删掉或改写都会亮红。递归拒绝与 comptime-only 拒绝的 note 各有用例钉住 | `tests-reject/rej-zfn-recursive*.zig`、`rej-zfn-result-*.zig`、`check-reject-annotations.sh`（`sweep-gate-teeth.sh` 的 `annot` 注入） |
 
 ### 2.1 现行否决与重开判据
@@ -208,20 +208,22 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `c632ee2302febd0013be6217db84476b620287a534c711fb4305c153d45f96d3`
+指纹 `3d42e2d4d086ca837d0f08a6a92bad87d8419975c7da86a75de8d52b505a3acc`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 spawn 拒绝现在只有 `spawnRefusal(T, origin, ?Cause)` 一个构造器：`cause` 为 null 表示无结构化原因，
-helper 自己写 `spawn-refusal: origin=`。操作数走查直接使用 `instructionFailure("operand-walk", tagOf(...))`，
+helper 自己写 `spawn-refusal: <origin>`。操作数走查直接使用 `instructionFailure("operand-walk", tagOf(...))`，
 日志与 `shape.instruction` 构造仍同源；首因仍是局部 `?Failure`，失败助手仍是
 `controlFlowFailure` / `controlFlowFailureFmt` / `instructionFailure` / `driveFailure` /
-`checkFailure`。日志 key 是 `failure: origin=` / `spawn-refusal:`；全部事件统一为
-kebab-case + `key=value`，门 `log-schema` 守着词法、字段表和“不得再长回 `getenv`/`ZIG_CO_*`”。
-最近一次验证（2026-11-01，失败/自检日志语法二次统一；指纹 `c632ee…`）：构建 **BUILD OK**、
+`checkFailure`。日志 key 是 `failure: <origin>` / `spawn-refusal: <origin>`；全部事件统一为
+kebab-case + subject/`key=value`，门 `log-schema` 守着词法、字段表和“不得再长回 `getenv`/`ZIG_CO_*`”。
+最近一次验证（2026-11-01，失败/自检 subject 语法与缓存组锁；指纹 `3d42e2…`）：构建 **BUILD OK**、
 `z_lowering` 单测 **25/25**、正例抽样 **65/65**（keyword `zcall`，runfail/crash/timeout 全 0）、
-拒降 **81/81**（`./work/run-reject.sh`）、结构门 **31/31 pass / 0 red / 0 skip**
-（`./work/gates.sh` exit 0，含 `log-schema` 与 `failure-origins` 的 teeth 负例）。按用户裁定未跑
-全量矩阵：本次只改日志事件名、字段名、方法名和文档，未改发射逻辑；`carrier-reach` 与
-`delivery-ladder` 两道读新事件名的门已在结构门内通过。
+拒降 **81/81**（`./work/run-reject.sh`）、结构门 **32/32 pass / 0 red / 0 skip**
+（`./work/gates.sh` exit 0，含 `log-schema`、`failure-origins`、`cache-lock` 的覆盖）。
+并发复验：`run-unit` 与 `run-tests` 同时启动时，后者打印 `cache group 'global' is busy` 并等待，
+两者均通过，未再出现 `rm: Directory not empty`。按用户裁定未跑全量矩阵：本次只改日志事件/
+字段名、方法名、缓存锁与文档，未改发射逻辑；`carrier-reach` 与 `delivery-ladder` 两道读新事件名
+的门已在结构门内通过。
 上一条读数（`d8af6d…`，日志 schema 与调试开关收口）：构建 **BUILD OK**、单元 **25/25**、正例抽样
 **156/156**（`zcall spawn drain yield`，另复跑 6 例格式化后 smoke）、拒降 **81/81**、结构门
 **31/31 pass / 0 red / 0 skip**。
@@ -822,16 +824,16 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
   的静态检查），超预算的夹具把它自己的预算旋钮压到 1M 而不是造一个大文件；
   连同 docref 与 hyg 基线，负例共 26 例（新增 `log-schema` 的未知事件注入）。
 
-**判据**：一条命令 `./work/gates.sh`（31 道，含 `work-tree`、`cache-isolation`，以及第 31 道 `teeth`：
+**判据**：一条命令 `./work/gates.sh`（32 道，含 `work-tree`、`cache-isolation`、`cache-lock`，以及 `teeth`：
 它把 26 例负例跑成门的一部分，因为只靠仪式重跑的证据正是它要防的东西）。`work/log`、`work/tmp`、
 `work/cache` 的整洁不再需要人肉维护——越界由门点名，清理由各自的 owner 在开工时做。
 
 ### 6.12 日志 schema 与调试开关收口（2026-11-01，已落地）
 
 **现状**：`z_lowering.zig` 的调试输出只有一个 scoped log（`std.log.scoped(.z_lowering)`），不再有
-`getenv` 调试开关。事件头统一为行首小写 kebab-case + `:`，字段统一为小写 snake_case + `key=value`；
-失败记录也使用普通事件语法：`failure: origin=...` 与 `spawn-refusal: origin=...`，不再保留精确
-前缀例外。自检失败改用 `self-check: violation=...`，回滚改用 `rollback: func=...`；`zassert` 与
+`getenv` 调试开关。事件头统一为行首小写 kebab-case + `:`，失败/自检事件先给一个 subject，随后字段统一为小写 snake_case + `key=value`；
+失败记录也使用普通事件语法：`failure: <origin>` 与 `spawn-refusal: <origin>`，不再保留精确
+前缀例外。自检失败改用 `self-check: <violation>`，回滚改用 `rollback: func=...`；`zassert` 与
 `assert-lowered` 这两个带 assert 语义的日志词已从源码、门和活文档退场。词法与每个事件的用途写在
 `docs/failure-handling.md` 的“诊断：哪些日志行必须保留”节，判据是门 `log-schema`
 （`work/tools/gates/check-log-schema.py`）：它检查事件名、字段名，并断言
@@ -844,9 +846,9 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 - `ZIG_CO_ZVERIFY_MUTATE` 与 `mutateEmittedBody`（发射体验证器故障注入）整体删除；门 `zverifier`
   一并删除。`checkEmittedBody` 的四个拒绝路径不再有动态注入证据，只剩源码检查与语料覆盖。
 - 失败记录原先保留的 `failure origin=` / `spawn refusal: origin=` 精确前缀已并入普通事件语法：
-  `failure: origin=...` 与 `spawn-refusal: origin=...`；`check-failure-origins.py` 的匹配常量、
+  `failure: <origin>` 与 `spawn-refusal: <origin>`；`check-failure-origins.py` 的匹配常量、
   teeth 注入、测试注释和活文档同批更新。
-- 自检日志从 `zassert: detail=...` 改为 `self-check: violation=...`；`checkLowered` 的回滚行从
+- 自检日志从 `zassert: detail=...` 改为 `self-check: <violation>`；`checkLowered` 的回滚行从
   `zassert: detail=rollback` 改为 `rollback: func=...`；`Failure.Internal.Check` 的 `.lowered` token
   从 `assert-lowered` 改为 `check-lowered`。这些日志不 panic，因此不再使用 assert 字样。
 - census/审计事件名改为 kebab-case：`frame-bytes:`、`frame-padding:`、`body-slot-placement:`、
@@ -863,7 +865,37 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 保留只会把 `std.posix.getenv` 的宿主限制、未知值静默失效和每次 body 重读带进生产路径。盘点与取舍
 记录见 `docs/discussions/2026-11-01-zlower-logging-review.md`。
 
-**验证（2026-11-01，指纹 `c632ee23…`）**：`./work/build.sh` **BUILD OK**；`./work/run-unit.sh z_lowering`
+**验证（2026-11-01，指纹 `3d42e2d4…`）**：`./work/build.sh` **BUILD OK**；`./work/run-unit.sh z_lowering`
 **25/25**；正例抽样 **65/65**（keyword `zcall`，runfail/crash/timeout 全 0）；`./work/run-reject.sh`
-**81/81**；`./work/gates.sh` **31/31 pass / 0 red / 0 skip**；`teeth` 负例 **26/26**。按用户裁定
-未跑全量矩阵：本次只改日志事件名、字段名、方法名和文档，未改发射逻辑。
+**81/81**；`./work/gates.sh` **32/32 pass / 0 red / 0 skip**；`teeth` 负例 **26/26**。按用户裁定
+未跑全量矩阵：本次只改日志事件/字段/方法名、缓存锁与文档，未改发射逻辑。
+
+### 6.13 缓存组锁（2026-11-01，已落地）
+
+**事故**：`run-unit.sh` 与 `run-tests.sh` 并行启动时，两者都认为自己是顶层 cache owner；编译器指纹
+变化后都执行整组 `rm -rf work/cache/global`，`rm` 竞态留下半清空的 cache，`run-unit` 的
+`unit.log` 为空并卡到工具超时。单跑 `run-unit` 只需约 43 秒，证明不是测试回归。
+
+**实现**：`work/tools/lib/dir.sh` 新增 `zig_co_cache_lock [group...]`，在
+`work/tmp/locks/<group>.lock` 上取 `flock`；无参数锁全部组，多组按字典序获取。锁文件放在
+`work/tmp` 而不是 `work/cache`，整组 `rm -rf` 不会删掉别的进程正持有的锁；`flock` 在进程退出
+（包括被 kill）时自动释放。冲突默认打印组名并等待，`ZIG_CO_CACHE_LOCK_WAIT=0` 改为立即失败。
+
+接线不是每个入口手写，而是放在 cache 工厂里：
+
+- `zig_co_use_cache <local> [global]` 在导出路径前自动锁 local/global 两组；
+  `run.sh`（`tests` + `global`）、`run-unit.sh`（`unit` + `global`）、`build.sh`（`build`）、
+  `run-coroutine-cost.sh`（`probes` + `global`）、`source-ast/run.sh`（`source-ast`）因此自动覆盖；
+- `zig_co_trim_all` 锁全部组；`gates.sh` 因此持有全组锁，门池子进程通过
+  `ZIG_CO_CACHE_LOCKED_GROUPS` 继承，池的并发不变；
+- `run-cross-targets.sh` 直接调用 `zig_co_cache`，显式加 `zig_co_cache_lock cross`；
+- 嵌套进程请求父进程没持有的组时直接报错，避免半套锁。
+
+**门**：新增 `work/tools/gates/check-cache-lock.sh`（门 `cache-lock`），用私有 `TMP_ROOT` 验证
+互斥、`ZIG_CO_CACHE_LOCK_WAIT=0`、释放后重取和嵌套继承；它不触碰真实 cache，也不和门池的锁
+冲突。`check-work-tree-hygiene.sh` 把 `work/tmp/locks/` 登记为固定目录。
+
+**验证（2026-11-01，指纹 `3d42e2d4…`）**：并发启动 `./work/run-unit.sh z_lowering` 与
+`./work/run-tests.sh zcall`，后者打印 `cache group 'global' is busy` 并等待，两者分别 **25/25**、
+**65/65**，未出现 `rm: Directory not empty`；`./work/run-reject.sh` **81/81**；
+`./work/gates.sh` **32/32 pass / 0 red / 0 skip**（含 `cache-lock` 与 `teeth` 26 例）。

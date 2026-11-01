@@ -8,7 +8,7 @@
 > `origin` 的语义；本文只处理失败助手（`failure origin=` 的写入者）的名字与日志约定。
 >
 > **后续更正（2026-11-01）**：本文记录的 `failure origin=` / `spawn refusal: origin=` 日志拼写已被
-> 日志 schema 收口取代，现行形式是 `failure: origin=...` / `spawn-refusal: origin=...`。helper 的
+> 日志 schema 收口取代，现行形式是 `failure: <origin>` / `spawn-refusal: <origin>`。helper 的
 > 名字、返回分类和 first-cause 约定不变；本文的日志行示例只作历史记录，现行契约见
 > `docs/failure-handling.md`。
 

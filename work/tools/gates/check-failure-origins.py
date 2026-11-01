@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keep a failure's origin log and its returned cause in one helper.
 
-`Failure` is what a diagnostic can say about a refusal, and `log.debug("failure: origin=...")` is
+`Failure` is what a diagnostic can say about a refusal, and `log.debug("failure: ...")` is
 the breadcrumb a reader of the debug transcript follows. If a site writes one without the other,
 the log names an origin the diagnostic never learns, and the user's face of that drift is an
 emitted-body check with no named origin.
@@ -53,7 +53,7 @@ SPAWN_REFUSAL_HELPERS = {
 
 FN_START = re.compile(r"^\s*(?:pub\s+)?(?:inline\s+)?fn (\w+)\(")
 FAILURE_LOG = 'log.debug("failure:'
-SPAWN_LOG = 'log.debug("spawn-refusal: origin='
+SPAWN_LOG = 'log.debug("spawn-refusal:'
 # The body boundary and the two expansion loops keep a local first cause while they skip failed
 # sites; only those call sites own the accumulator.
 FIRST_CAUSE_FNS = {"lowerFnBody", "expandDrive", "expandSpawn"}

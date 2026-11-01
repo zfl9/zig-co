@@ -56,6 +56,7 @@ PROBE_DIR="$PROJ_ROOT/tests-probe/cross-targets"
 # triples, so their compiler_rt is content nobody else asks for, and this suite clears on its own
 # compiler-hash stamp -- a wholesale clear it must not aim at a directory another suite is compiling
 # out of.
+zig_co_cache_lock cross
 CACHE_DIR="$(zig_co_cache cross/local)"
 GCACHE_DIR="$(zig_co_cache cross/global)"
 CACHE_STAMP_FILE="$LOG_ROOT/.cross-target-cache-stamp"

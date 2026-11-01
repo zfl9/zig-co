@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // suspension. The z instruction search now reaches drains, so that copy expands and the
 // expansion writes the drained member list back through the site's `zcu.z_drain_ranges` entry.
 // A drain the search misses keeps its z instruction, which the pass reports at the declaration;
-// `--debug-log z_lowering` names the failure origin it stopped at (`failure: origin=body-walk-tag tag=z_resume`).
+// `--debug-log z_lowering` names the failure origin it stopped at (`failure: body-walk-tag tag=z_resume`).
 //
 // The drain runs on the cancel arm and reads the task local across the suspension, so the
 // observation is both that the resume ran and that the child finished.

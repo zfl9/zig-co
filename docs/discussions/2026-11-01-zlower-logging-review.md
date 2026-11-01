@@ -17,8 +17,8 @@
 > 一并删除；外部 census/审计事件名改为 kebab-case，并新增门 `log-schema`（词法、字段表、无 `getenv`；
 > 失败记录的归属仍由 `failure-origins` 管）。本文 §3.8 的“保留开关”建议已被该裁定取代。
 >
-> 同日的后续裁定把最后两条例外也并入了普通事件语法：失败记录改为 `failure: origin=...` /
-> `spawn-refusal: origin=...`，自检日志改为 `self-check: violation=...`，回滚改为
+> 同日的后续裁定把最后两条例外也并入了普通事件语法：失败记录改为 `failure: <origin>` /
+> `spawn-refusal: <origin>`，自检日志改为 `self-check: <violation>`，回滚改为
 > `rollback: func=...`；`Check.token()` 中返回自由文本的那一个改名为 `Check.detail()`，
 > `local-no-segment` 的 `side=alloc|user` 改为 `role=definition|use`。本文 §4.2、§6 中“保留两个
 > 精确前缀”的建议是历史方案，现行契约以 `docs/failure-handling.md` 与 `docs/open-issues.md` 为准。

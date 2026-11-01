@@ -219,7 +219,7 @@ fn FailureOr(comptime T: type) type {
 /// transcript, the failure carries it as debug detail while `Failure` chooses the wording, and one
 /// writer per channel keeps the two from drifting apart (`check-failure-origins.py` checks that shape).
 fn controlFlowFailure(origin: []const u8) Failure {
-    log.debug("failure: origin={s}", .{origin});
+    log.debug("failure: {s}", .{origin});
     return .{ .shape = .{ .control_flow = origin } };
 }
 
@@ -231,14 +231,14 @@ fn controlFlowFailureFmt(
     comptime fmt: []const u8,
     args: anytype,
 ) Failure {
-    log.debug("failure: origin=" ++ origin ++ " " ++ fmt, args);
+    log.debug("failure: {s} " ++ fmt, .{origin} ++ args);
     return .{ .shape = .{ .control_flow = origin } };
 }
 
 /// Record an instruction failure: the tag travels into the failure so the diagnostic can name the
 /// instruction instead of the origin.
 fn instructionFailure(comptime origin: []const u8, tag: Air.Inst.Tag) Failure {
-    log.debug("failure: origin=" ++ origin ++ " tag={s}", .{@tagName(tag)});
+    log.debug("failure: {s} tag={s}", .{ origin, @tagName(tag) });
     return .{ .shape = .{ .instruction = tag } };
 }
 
@@ -250,7 +250,7 @@ fn driveFailure(
     comptime fmt: []const u8,
     args: anytype,
 ) Failure {
-    log.debug("failure: origin=" ++ origin ++ " " ++ fmt, args);
+    log.debug("failure: {s} " ++ fmt, .{origin} ++ args);
     return .{ .shape = .{ .drive = origin } };
 }
 
@@ -262,7 +262,7 @@ fn checkFailure(
     comptime fmt: []const u8,
     args: anytype,
 ) Failure {
-    log.debug("failure: origin={s} " ++ fmt, .{kind.token()} ++ args);
+    log.debug("failure: {s} " ++ fmt, .{kind.token()} ++ args);
     return .{ .internal = .{ .check = .{ .emitted_body = kind } } };
 }
 
@@ -910,7 +910,7 @@ const AbiSizeSubject = enum {
 /// names what was being measured; nothing else differs between callers.
 fn abiSizeOrFail(pt: Zcu.PerThread, subject: AbiSizeSubject, ty: Type) Zcu.SemaError!u64 {
     return ty.abiSizeSema(pt) catch |err| {
-        log.debug("abi-size-fail: origin={s} err={s}", .{ subject.token(), @errorName(err) });
+        log.debug("abi-size-fail: {s} err={s}", .{ subject.token(), @errorName(err) });
         return err;
     };
 }
@@ -2490,7 +2490,7 @@ fn Walker(comptime SemaPtr: type) type {
                 .find => |target| return .{ .ok = true, .found = operand_inst == target },
                 .check => |scope| {
                     if (scope.contains(operand_inst)) return .{ .ok = true, .found = false };
-                    log.debug("self-check: violation=dangling-operand inst=%{d}", .{@intFromEnum(operand_inst)});
+                    log.debug("self-check: dangling-operand inst=%{d}", .{@intFromEnum(operand_inst)});
                     return .{ .ok = false, .found = false };
                 },
                 .collect => |list| {
@@ -2504,7 +2504,7 @@ fn Walker(comptime SemaPtr: type) type {
                 .replace => |replacement| {
                     if (operand_inst != replacement.old) return .{ .ok = true, .found = false };
                     const dest_ptr = ptr orelse {
-                        log.debug("self-check: violation=replace-on-read-only-walker", .{});
+                        log.debug("self-check: replace-on-read-only-walker", .{});
                         return .{ .ok = false, .found = false };
                     };
                     dest_ptr.* = replacement.new;
@@ -3516,7 +3516,7 @@ fn checkEmitOrder(
         if (inst_idx >= tags.len) return false;
         const tag = tags[inst_idx];
         if (Air.isZResidueTag(tag)) {
-            log.debug("self-check: violation=residual-z-inst tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            log.debug("self-check: residual-z-inst tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
             return false;
         }
         if (isStructuralRefTag(tag)) {
@@ -3527,12 +3527,12 @@ fn checkEmitOrder(
         // A flagged instruction names an operand the walk does not report, so this order check runs
         // on a short operand list and can pass a shape it cannot see.
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            log.debug("self-check: violation=operand-walk-missed-ref tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            log.debug("self-check: operand-walk-missed-ref tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
             return false;
         }
         const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
-            log.debug("self-check: violation=dangling-or-out-of-order-use tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            log.debug("self-check: dangling-or-out-of-order-use tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
             return false;
         }
         try seen.put(sema.gpa, inst, {});
@@ -5258,7 +5258,7 @@ inline fn spawnRefusal(
     origin: []const u8,
     cause: ?SpawnRefusal.Cause,
 ) FailureOr(T) {
-    log.debug("spawn-refusal: origin={s}", .{origin});
+    log.debug("spawn-refusal: {s}", .{origin});
     return .{ .failure = .{ .shape = .{ .spawn = .{ .origin = origin, .cause = cause } } } };
 }
 

@@ -311,9 +311,9 @@ cp "$PROJ_ROOT/src/z_lowering.zig" "$T/failure_origins/z_lowering.zig"
 python3 - "$T/failure_origins/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = 'log.debug("failure: origin={s}", .{origin});\n'
+old = 'log.debug("failure: {s}", .{origin});\n'
 assert t.count(old) == 1
-p.write_text(t.replace(old, 'log.debug("walk-origin: origin={s}", .{origin});\n', 1))
+p.write_text(t.replace(old, 'log.debug("walk-origin: {s}", .{origin});\n', 1))
 PY
 expect_red failure_origins 'does not write a failure record' python3 "$TOOLS/check-failure-origins.py" --file "$T/failure_origins/z_lowering.zig"
 

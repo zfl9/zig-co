@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // expands and the expansion writes the drained member list back through the site's
 // `zcu.z_drain_ranges` entry. A drain the search misses keeps its z instruction, which the
 // pass reports at the declaration; `--debug-log z_lowering` names the failure origin it stopped at
-// (`failure: origin=body-walk-tag tag=z_cancel`).
+// (`failure: body-walk-tag tag=z_cancel`).
 //
 // The drain runs on the cancel arm and reads the task local across the suspension; it observes the
 // flag it just set, which is the cooperative contract (`@cancel` sets it, the leaf senses it).

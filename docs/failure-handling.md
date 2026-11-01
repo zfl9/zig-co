@@ -95,7 +95,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 
 ### 失败原点：日志与返回值出自同一个助手
 
-失败在两个地方留痕：`log.debug("failure: origin=…")` 给 debug transcript，`FailureOr.failure` 给调用方。
+失败在两个地方留痕：`log.debug("failure: decode")` 给 debug transcript，`FailureOr.failure` 给调用方。
 两处分开写，日志就会点名一个报文永远拿不到的原点，而用户看到的是没有原因的 `internal compiler error`。
 原点不是装饰，它是“哪一步拒的”的唯一记录。
 
@@ -109,9 +109,9 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `driveFailure` | `shape.drive{origin}` | `@resume`/`@cancel` 家族（origin 只进日志） |
 | `checkFailure` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
-| `spawnRefusal` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: origin=`；`cause` 为 null 时无结构化原因 |
+| `spawnRefusal` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；`cause` 为 null 时无结构化原因 |
 
-`controlFlowFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `origin=decode`，可观测性
+`controlFlowFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `decode`，可观测性
 按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `shape.control_flow`。
 
 操作数走查的调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
@@ -122,7 +122,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 或把新助手连同它的族一起登记。
 
 拒绝点的细节行（`verify-operand …`、`rewrite-abstain …`、`walk-abstain …`、`spill-rewrite …`）不带
-`failure: origin=` 记录：它们是同一个失败记录的旁注，不是另一个 failure。
+`failure:` 事件头：它们是同一个失败记录的旁注，不是另一个 failure。
 
 ## 借用纪律：AIR 表 append 会搬家
 
@@ -177,6 +177,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 - 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`local-demote:`、
   `verify-operand:`、`failure:`、`spawn-refusal:`）。没有例外。
+- 失败与自检事件在冒号后先给一个 **subject**：`failure: decode`、`spawn-refusal: frame-too-large`、
+  `abi-size-fail: drive-arg-size err=...`、`self-check: residual-z-inst tag=...`。subject 是单个
+  kebab token；其余事件直接进 `key=value`。
 - 字段是小写 snake_case 的 `key=value`，单个空格分隔；行尾不再跟说明句或括号状态。
 - 数字用 `{d}`，布尔用 `{}`（`true`/`false`）；直接打印 `Air.Inst.Index` 用 `%{d}`，先
   `@intFromEnum` 成整数则用 `{d}`。`InternPool.Index` 必须先 `@intFromEnum` 再用 `{d}`，不能直接 `{}`
@@ -187,20 +190,20 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ### 失败与自检
 
-- `failure: origin=<origin> ...` —— 每个由失败助手写出的记录点名一个失败点，用名字不用编号；origin
+- `failure: <origin> ...` —— 每个由失败助手写出的记录点名一个失败点，用名字不用编号；origin
   通常点名步骤，同阶段的多个 decoder 守卫允许共用 `decode`（阶段级粒度）。普查靠数这些行，而一个新加的
   失败如果没有 origin，正是静默拒绝藏起来的方式。origin 会有歧义时带后缀
-  （`origin=body-walk-<shape>`、`origin=emit-verify-<kind>`、`origin=call-<kind>`、`origin=yield-<kind>`）。
+  （`body-walk-<shape>`、`emit-verify-<kind>`、`call-<kind>`、`yield-<kind>`）。
   这一行只由 failure 助手写（上一节的封闭集合，门 `failure-origins` 守着），所以"日志里有 origin"与
   "报文拿得到原因"是同一件事；origin 本身只进日志，用户报文按族措辞。不是所有 `Failure` 都走助手：
   `lowerZFnBody` 的 `internal.check.lowered`（回滚行 `rollback: func=...`）、`buildPlan` 的
   `internal.check.survey`／`shape.nesting_limit`／`internal.check.plan`（`survey:`／`plan-audit-fail:` 旁注）
   是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
-- `spawn-refusal: origin=<origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志，结构化原因跟着
+- `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志，结构化原因跟着
   `shape.spawn.cause` 走。
-- `abi-size-fail: origin=... err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
-  `Failure`，所以不属于 `failure:` 家族；origin 由 `AbiSizeSubject` 枚举给出。
-- `self-check: violation=<violation> ...` —— 自检失败（悬垂操作数、残留 z 指令、发射顺序）。只有不变量真的破了才打；
+- `abi-size-fail: <subject> err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
+  `Failure`，所以不属于 `failure:` 家族；subject 由 `AbiSizeSubject` 枚举给出。
+- `self-check: <violation> ...` —— 自检失败（悬垂操作数、残留 z 指令、发射顺序）。只有不变量真的破了才打；
   `violation` 是封闭 token（`dangling-operand`、`replace-on-read-only-walker`、`residual-z-inst`、
   `operand-walk-missed-ref`、`dangling-or-out-of-order-use`）。
 - `rollback: func=...` —— `checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
