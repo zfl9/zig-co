@@ -7854,7 +7854,7 @@ fn zirZResumeCancel(
 /// z-dialect: record the zcall edge caller -> callee and reject a call that closes a cycle.
 /// The frame the pass builds embeds the frame of every zcall target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type. The pass meets that
-/// shape through its expansion re-entry guard, but it can only decline silently and leave
+/// shape through its expansion re-entry guard, but it can only refuse silently and leave
 /// the user with the generic z instruction backstop at codegen; recording the edges here catches
 /// the closing edge while Sema still knows the call site (a direct self-call is the trivial
 /// cycle). Best effort: an unrecorded edge (indirect callee, allocation failure) still ends
@@ -8258,7 +8258,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const alloc_fn = (try sema.namespaceLookupVal(block, src, ztask_ns.getNamespaceIndex(zcu), str_spawn_alloc)) orelse
         return sema.fail(block, src, "std.ztask.spawn_alloc not found", .{});
     // The alignment placeholder is 1, not 0: a zero would only become a valid alignment once the
-    // pass rewrote it, and `Alignment.fromByteUnits` would assert on it if a decline ever left the
+    // pass rewrote it, and `Alignment.fromByteUnits` would assert on it if a refusal ever left the
     // call in place.
     var alloc_args: [3]Air.Inst.Ref = .{ alloc_ref, .zero_usize, .one_usize };
     const alloc_call = try sema.analyzeCall(block, alloc_fn, sema.typeOf(alloc_fn), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &alloc_args } }, null, .call);

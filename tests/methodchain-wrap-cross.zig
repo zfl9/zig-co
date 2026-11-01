@@ -4,7 +4,7 @@
 // puts a by-value struct def in the same body as the suspend. The narrow gate and the spill plan
 // must visit only real body members: Sema's append-only instruction table keeps superseded slots
 // alive with stale Data, and a flat scan that trusted such a slot fabricated a reference from it
-// (the original shape declined here with "user pos missing").
+// (the original shape was refused here with "user pos missing").
 // Expect: link succeeds, RUN=0 (done payload == 42).
 const std = @import("std");
 pub const ZTaskContext = struct {

@@ -3,8 +3,8 @@
 #
 # Usage: ./work/tools/gates/check-zverifier-teeth.sh [--zig PATH]
 #
-# `checkEmittedBody` exists to turn a structural mistake in the pass's own output into a decline
-# instead of a broken module handed to the backend. That is a claim about behaviour nobody sees on a
+# `checkEmittedBody` exists to turn a structural mistake in the pass's own output into a classified
+# failure instead of a broken module handed to the backend. That is a claim about behaviour nobody sees on a
 # working tree: every case passes, so nothing distinguishes a verifier that checks from one that
 # returns true. This gate asks it to bite by planting one defect per run and reading which check
 # named it.
@@ -62,7 +62,7 @@ fail() {
 
 # Field 1 is the mutation name the emitter understands, field 2 is the wording its refusal must
 # carry. `drop-label` is the odd one: a branch whose target has no block is not a shape the pass can
-# decline, so it aborts through `abortCompilation` and the assertion is the invariant's own name.
+# refuse, so it aborts through `abortCompilation` and the assertion is the invariant's own name.
 #
 # The four injections and the clean control compile the same case under five different compilers, so
 # they are independent and run side by side: five sequential compiles cost ~15s, none of which is

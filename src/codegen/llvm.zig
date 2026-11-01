@@ -5177,10 +5177,10 @@ pub const FuncGen = struct {
                 .repeat          => return self.airRepeat(inst),
                 // z-dialect: one of the three no-return arms that skip `zTerminatorFollowedByLabel`,
                 // the other two being `br` and `repeat` (the pass rewrites those into `z_br`, so
-                // their arms only reach a plain or a declined body). This tag is not rewritten: a
+                // their arms only reach a plain or a failed body). This tag is not rewritten: a
                 // loop-switch `switch_dispatch` becomes a `z_cond_br` chain plus a `z_br` back to its
                 // head, so a body that still carries one is either a plain function (where the
-                // upstream silent stop is correct) or a declined one, whose compile has already
+                // upstream silent stop is correct) or a failed one, whose compile has already
                 // failed.
                 .switch_dispatch => return self.airSwitchDispatch(inst),
                 .cond_br         => {
@@ -6186,7 +6186,7 @@ pub const FuncGen = struct {
         if (i + 1 >= body.len) return false;
         const follower = tags[@intFromEnum(body[i + 1])];
         if (follower == .z_label) return true;
-        // `abortCompilation` belongs to `z lowering`, which owns the decline log scope; this file
+        // `abortCompilation` belongs to `z lowering`, which owns the failure log scope; this file
         // has no such machinery, so the contract break reports itself. The message carries the
         // pass's name because the layout it describes is the pass's decision, not the backend's.
         std.debug.panic(
@@ -8349,7 +8349,7 @@ pub const FuncGen = struct {
         if (isByRef(err_un_ty, zcu)) {
             // Writing straight into the caller's sret slot works only when the ABI hands us
             // one. When the AIR return type is by-ref while the LLVM ABI is not (a zfn body
-            // whose lowering declined keeps its user error union while the function itself
+            // whose lowering failed keeps its user error union while the function itself
             // returns DriveStatus), there is no slot to write: fall back to a local alloca so
             // the value reaches `ret` as an ordinary operand.
             const directReturn = self.isNextRet(body_tail) and self.ret_ptr != .none;
@@ -8392,8 +8392,8 @@ pub const FuncGen = struct {
         const error_offset = try errUnionErrorOffset(payload_ty, pt);
         if (isByRef(err_un_ty, zcu)) {
             // See airWrapErrUnionPayload: the direct-return road needs an sret slot, and a
-            // by-ref AIR return type does not guarantee one (zfn bodies that lowering
-            // declined carry their user error union under a DriveStatus ABI).
+            // by-ref AIR return type does not guarantee one (zfn bodies whose lowering
+            // failed carry their user error union under a DriveStatus ABI).
             const directReturn = self.isNextRet(body_tail) and self.ret_ptr != .none;
             const result_ptr = if (directReturn)
                 self.ret_ptr

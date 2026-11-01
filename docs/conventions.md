@@ -650,7 +650,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 |---|---|---|
 | `alwaysAssert` / `debugAssert` | 断言原语：前者 always-on，后者是 `std.debug.assert` 的别名 | `alwaysAssert` 失败走 `abortCompilation`；`debugAssert` 随构建模式消失 |
 | `assert*` | 高层具名断言（结构上用户形状不可能使其为假） | panic，经 `abortCompilation` |
-| `check*` | 判定 | 返回 bool/原因，调用方转成 `Failure` 或回滚 |
+| `check*` | 判定 | 返回 bool/原因；检查自身拥有已分类失败时返回 `FailureOr`，由调用方传播或回滚 |
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
@@ -734,7 +734,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 | 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`residue` 只描述未展开状态，不描述定位或投递。 |
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断 residue，连 planted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZResidueTag`（未展开）、`Air.isZPlantedTag`（留给后端）；搜索待展开族用 `wantsExpansionTag`。 |
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；drain 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
-| 工具/测试名描述旧实现或旧 setup | 门曾叫 `decline-marks`，内部已全是失败助手；`rej-spawn-plain-arg-count` 实际测的是“target 不是 zfn” | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
+| 工具/测试名描述旧实现或旧 setup | 门名、测试名写成触发 setup 或已退役 helper 的名字（如把失败门叫成旧理由门）；`rej-spawn-plain-arg-count` 实际测的是“target 不是 zfn” | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
 | 边界词滞后于代码 | `mark` 助手已消失，门名/文档/注释仍写 mark；`CallSite.args` 已改名，台账仍引用 | 代码、日志 key、门/工具、测试名、活文档同一批改；`docs/sessions/**`、`docs/archive/**` 等 dated 快照不追溯。 |
 | 为整齐而过度统一 | 把 `checkZCallArity` 全改成 `checkZCallArgumentCount`；把 `Key.TypeTuple.aligns` / `TupleTypeInit.field_aligns` / `FrameLayout.aligns` 强并成 `field_aligns`；给不歧义的 `TaskHead.result_ty` 加 `task_` 前缀 | 改名的唯一理由是消除真实歧义。对称、字数统一、英文更“正式”都不是理由；见 §8.9。`FrameLayout` 的 `append*Slot` 是已声明的家族规则，不在此列。 |
 | 同一个词借给不同层 | 运行期挂起位置叫 `site`；`ZTaskInfo` 与 `ZTaskTypes` 被当成同义词；`Air.ZSpawn` 与 `Zir.Inst.ZSpawn` 被误读成同一 payload | 同层一个词一个概念；跨层同名只有在所有者/阶段已限定且两边注释互相指认时才允许。`call site` / `spawn site` / `suspend point` 分开。 |

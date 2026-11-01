@@ -98,8 +98,8 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 单值运行期形参的帧槽 | 帧参数槽 = **声明运行期参数中不止一个可能值**的那些，与 `Zcu/PerThread.analyzeFnBodyInner` 发 `.arg` 的判据同源（`paramNeedsSlot`）；站点用槽游标而非声明实参位置写/读帧，调用实参数组仍保持完整（codegen 靠 `param_types.len - 3` 定位隐藏三元组）；`singleValueRef` 给无槽参数提供 OPV 常量。callee 侧 `assertParamSlotSequence` 钉“`.arg` 序列 == 声明参数过滤后的序列”，站点侧 `assertFrameParamsSeeded` 钉“槽号在帧内且写入指针的类型就是帧声明的类型” | `tests/zfn-param-*`（13 例：首/中/末位置、`void`/`struct {}`/`[0]u8`/单变体 enum、union、指针、泛型、`anytype`、comptime 控制，spawn 与 zcall 双路） |
 | 零位值的存储与结果位置 | 存储看 `hasRuntimeBits`：零位值不建容器/调用结果/spill 槽（读者取 OPV 常量），不发射 store（`isValueCarrier` 按它判，`emitRetArm`/`emitSpills` 按操作数类型判，`appendStore` 对零位 pointee 直接 ICE 钉住漏判）；零位 local 仍留槽，因为地址本身可观察。结果位置三态：有位用 `*UserRet`；零位且单值传 typed null，callee 不建 `ResultPointer`、`ret_ptr` 改指零位 `alloc`；无值类型拒绝。零位 store 只可能由本 pass 造出（Sema 对单值 pointee 的 store 直接丢弃），所以上面的 ICE 就是漏判的哨兵 | `tests/zst-*.zig`（42 例：`u0`／单变体 enum|union／`[N]u0`／packed／零位数组的 Result、容器、local、slice、ctx 字段，literal 与 runtime 两档，spawn 与 zcall 双路） |
 | 零位 yield/zcall 值的使用点 | 值语义看 `typeHasOnePossibleValue`：零位挂起值的每个读者（普通调用实参、容器交付、可选包装、volatile store、br）改写为该类型的 OPV 常量（`placeZeroWidthReads` → `placeReads(..., null)`），不再按 `uses` 猜交付形状；无值类型（`noreturn`／空 enum）落回拒绝 | `tests/zst-yield-empty-use.zig`、`zst-zcall-empty-two-uses.zig`、`zst-consumer-{single-call,br-two}.zig`、`zst-yield-enum-call.zig` |
-| 零位 loop switch 的 case 选择 | 零位操作数没有可比的值，单值类型也不需要比较：case item 与 range 端点都必须 coerce 成操作数类型，因此全都等于操作数，**第一个带 item 或 range 的 case 就是命中的那个**。`Emitter.emitSwitch` 把它折叠成一条 `z_br`（链一条不发），`switch_dispatch` 无槽只回跳；同源的普通 `switch` 由 Sema 按类型解析掉，运行期只剩 loop switch。无值类型（`noreturn`／空 enum）带 item 的形状到不了这里（Sema 拒绝无法 coerce 的 item），拒绝时 debug 步骤是 `body-walk-switch-zero-width`，报文只说这是本 pass 尚不支持的控制流形状 | `tests/zst-loop-switch-*.zig`（3 例：item、case 内挂起后重派、range） |
-| 诊断措辞按“谁能修”分族 | `Failure` 的顶层分类决定报文措辞：`shape`（`nesting_limit`／`instruction`／`control_flow`／`drive`／`spawn`）点名用户写的构造——origin 只进 debug log，报文用 tag（`unsupported instruction <tag>`）或一句泛化措辞；`internal.check`（`emitted_body`／`lowered`／`plan`／`survey`）说 `internal compiler error`，自检 token 与 plan 短语进 note，`check-zverifier-teeth.sh` 仍按 token 点名。`survey` 形状只剩 `nesting_limit`（唯一由程序形状造成的 survey 降级）；五个 `fits_*` 表容量与平铺 `z_yield` 普查改挂 `internal.check.survey`，token 是 `survey-air-table-{block,cond,try,try-ptr,inline}`／`survey-yield-table`——它们此前混在形状族里，一旦触发会读成"这个 zfn 形状不支持"，而用户写什么都造不出来。平铺普查只在 walk **走完了** 时才跑：`nest_depth` 降级会让层号之下的体一个也没走，未入表的 `z_yield` 是设计使然而不是表错，否则最深的合法形状会被报成编译器 bug（`rej-zfn-nesting-cap.zig` 当场抓到了这一版）。让一个字符串通道同时背两个受众（origin 进用户报文）正是把编译器 bug 说成“形状不支持”的入口；`walkFailureWithTag` 的 tag 随 `Failure` 走，不再只留日志 | `check-zverifier-teeth.sh`（4 注入）、`tests-reject/rej-spawn-skip-ctx-none.zig`、`rej-zfn-nesting-cap.zig`、`tests/drain-*.zig` |
+| 零位 loop switch 的 case 选择 | 零位操作数没有可比的值，单值类型也不需要比较：case item 与 range 端点都必须 coerce 成操作数类型，因此全都等于操作数，**第一个带 item 或 range 的 case 就是命中的那个**。`Emitter.emitSwitch` 把它折叠成一条 `z_br`（链一条不发），`switch_dispatch` 无槽只回跳；同源的普通 `switch` 由 Sema 按类型解析掉，运行期只剩 loop switch。无值类型（`noreturn`／空 enum）带 item 的形状到不了这里（Sema 拒绝无法 coerce 的 item），拒绝时 debug origin 是 `body-walk-switch-zero-width`，报文只说这是本 pass 尚不支持的控制流形状 | `tests/zst-loop-switch-*.zig`（3 例：item、case 内挂起后重派、range） |
+| 诊断措辞按“谁能修”分族 | `Failure` 的顶层分类决定报文措辞：`shape`（`nesting_limit`／`instruction`／`control_flow`／`drive`／`spawn`）点名用户写的构造——origin 只进 debug log，报文用 tag（`unsupported instruction <tag>`）或一句泛化措辞；`internal.check`（`emitted_body`／`lowered`／`plan`／`survey`）说 `internal compiler error`，自检 token 与 plan 短语进 note，`check-zverifier-teeth.sh` 仍按 token 点名。`survey` 形状只剩 `nesting_limit`（唯一由程序形状造成的 survey 降级）；五个 `fits_*` 表容量与平铺 `z_yield` 普查改挂 `internal.check.survey`，token 是 `survey-air-table-{block,cond,try,try-ptr,inline}`／`survey-yield-table`——它们此前混在形状族里，一旦触发会读成"这个 zfn 形状不支持"，而用户写什么都造不出来。平铺普查只在 walk **走完了** 时才跑：`nest_depth` 降级会让层号之下的体一个也没走，未入表的 `z_yield` 是设计使然而不是表错，否则最深的合法形状会被报成编译器 bug（`rej-zfn-nesting-cap.zig` 当场抓到了这一版）。让一个字符串通道同时背两个受众（origin 进用户报文）正是把编译器 bug 说成“形状不支持”的入口；`walkFailureWithTag` 的 tag 随 `Failure` 走，不再只留日志 | `check-zverifier-teeth.sh`（4 注入）、`tests-reject/rej-spawn-frame-too-large-ctx-none.zig`、`rej-zfn-nesting-cap.zig`、`tests/drain-*.zig` |
 | 位置守卫与 `@spawn` 报文的措辞 | 同一类“这里不允许”有三种说法（`outside zfn`／`inside defer or errdefer`／`cannot be used in comptime blocks`）；`@spawn args must be a tuple`、`expected 1 argument(s), found 2` 不给“找到什么”、也不带主语；`recursive zfn is not supported` 不解释原因。统一成 “is not allowed in/outside …”；`@spawn` 的 args/target 补 found 类型；参数数目报文带主语并正确单复数（`@spawn args: expected 1 argument, found 2`、`zcall: …`）；递归拒绝补 note（子帧按值内联进父帧，环需要无限帧类型）。`zFnScopeTopOrFail` 改为逐字传整句，守卫清点门因此看得见这三个守卫（原先拼接出来的消息它读不到） | `tests-reject/`（注解同步）、`rej-spawn-args-tuple-count.zig`（新钉子）、`check-guard-coverage.sh`、`check-reject-annotations.sh` |
 | 隐藏三参不进用户侧 argument count | `zcall`／`@spawn` 先判"callee／target 必须是 zfn"，再按**用户侧**计数：zfn 的机器签名尾部三个隐藏参数（task/frame/result）由 pass 回填，报文的 want 与 found 都只算用户写的那些（方法调用的 receiver 两边都算）。原先 field 路径在 `isZFn` 之前就调 `checkCallArgumentCount(… + 3)`，直接路径的 `declared − 3` 又不看 callee 是否 zfn：`zcall ns.leaf(1)` 报 `expected 3 argument(s), found 4`，五参普通函数经 `zcall`／`@spawn` 报 `expected 2 arguments, found 0`。三条路径现在共用 `checkZCallArity`，消息在两条 call 路径上逐字一致，边界取 `Type.zAbiHiddenStart`（该减法只有这一个定义，三个 LLVM 代码生成点用的是同一个） | `tests-reject/rej-zcall-{field-arg-count,field-plain-callee,plain-many-params}.zig`、`rej-spawn-plain-many-params.zig`、`rej-spawn-args-tuple-count.zig` |
 | comptime-only 的结果与恢复值 | zfn 的 user 返回值、`ZTaskContext.Result`、`ResumeArg` 都跨帧边界，必须有运行期表示：`… must not be comptime-only, found '<ty>'`（zfn 那条带 note：会让整个体进编译期，这正是 comptime block 禁用 z 原语的理由；`Result`／`ResumeArg` 那条带 `declared here` note 指向 context 里的声明——拒绝点在 zfn、`@spawn` 或 `@task()`，都不是写错类型的地方）。在三处注册点即拒（`recordZUserRetTy`／`evalZFnUserRetTy`／`getZTaskTypes`），零位的运行期类型（`void`／`u0`／单变体 enum）照常接受。此前没有这道门，`zfn f() type` 经 zcall 会走到 pass 的零位路径，用户读到没有失败原点的 `internal compiler error` | `tests-reject/rej-zfn-result-{comptime-only,comptime-int,generic-comptime-only}.zig`、`rej-ztask-{resume-arg,result}-comptime-only.zig`、`docs/z-spec.md` §1.3 |
@@ -208,15 +208,17 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `ee87003482649e713b0c70f6cb3a6da079d607d1e5ef83fa117523326a5f1057`
+指纹 `471ba80a0d1a8f77f69c5fbd1ad4bebcd4643a1960840ffb11cf33b240ea38f3`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本次结果模型收敛为 `FailureOr(T)`：嵌套 decoder／expansion／plan／emitter 都返回值或已分类
 `Failure`，spawn 拒绝统一为 `SpawnRefusal`，`FirstFailure.record` 只在 body 边界；旧的拒绝词族与
 两套旧结果联合已从活跃代码移除，日志 key 统一为 `failure origin=`。
-最近一次全量验证（2026-11-01，结果模型收敛之后；指纹 `ee870034…`）：全量正例 **627/627**
+最近一次全量验证（2026-11-01，结果模型收敛之后；指纹 `471ba80a…`）：全量正例 **627/627**
 （runfail 0、crash 0、timeout 0）、编译器源码全量单元 **73/73**、拒降 **81/81**
 （`./work/run-reject.sh`）、形状矩阵 **156/156**（`SHAPE OK`）、结构门 **32/32 pass / 0 red /
 0 skip**（`./work/gates.sh` exit 0）、注解门 `errors=82/82 notes=7/7`。
+上一条读数（`ee870034…`，同一结果模型的注释收尾后）：正例 627/627、单元 73/73、拒降 81/81、
+形状 156/156、结构门 32/32、注解 `errors=82/82 notes=7/7`。
 上一条读数（`de712a0f…`，结果模型收敛的同一批注释收尾前）：正例 627/627、单元 73/73、拒降 81/81、
 形状 156/156、结构门 32/32、注解 `errors=82/82 notes=7/7`。
 上一条读数（`4ce4fce6…`，结果联合收敛之后）：正例 627/627、单元 73/73、拒降 81/81、
@@ -457,7 +459,7 @@ const CallArg = struct {
 | `FrameSignature.verify` | panic/ICE | `assertFrameSignature` |
 | `VerifyVisibility` | 辅助类型 | `DefinitionVisibility` |
 
-规则：`assert*` 失败 panic；`check*` 返回判定，调用方把它转成 `FailureOr.failure` 或回滚；`report*` 只报告。
+规则：`assert*` 失败 panic；`check*` 返回判定或已分类的 `FailureOr`，调用方传播或回滚；`report*` 只报告。
 `z_lowering.zig` 内不再用 `verify*` 作为动词。`check-zverifier-teeth.sh` 的脚本名暂时保留，避免把 gate 名和函数名绑死。
 
 #### 6.6.5 谓词命名保留
@@ -507,7 +509,7 @@ const CallArg = struct {
 - `./work/build.sh`：OK（2026-10-29 18:08，stage3 `f209f58e…`）。
 - `./work/run-unit.sh z_lowering`：22/22（2026-10-29 18:09）。
 - `./work/run-tests.sh`：563/563 PASS（2026-10-29 18:09）。
-- `./work/run-reject.sh`：70/70 全拒，机内门 exit 0（2026-10-29 18:15）；`rej-spawn-skip-ctx-none` 已钉住 `z lowering pass could not lower`。
+- `./work/run-reject.sh`：70/70 全拒，机内门 exit 0（2026-10-29 18:15）；`rej-spawn-frame-too-large-ctx-none` 已钉住 `z lowering pass could not lower`。
 - `work/tools/gates/check-guard-coverage.sh`：guards=49 covered=37 gaps=0 allowlisted=12 pins=16；`tests/drive-status-encoding.zig` PASS。
 - `z renderings: z_yield=12 z_call=5 z_cond_br=21`；`check-zverifier-teeth.sh` 4 个注入仍被点名；glossary anchors=101 stale=0。
 - 日志 scope 同步为 `z_lowering`：`--debug-log z_lowering`，工具与文档已一起切换。

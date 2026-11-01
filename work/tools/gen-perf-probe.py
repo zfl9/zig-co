@@ -46,7 +46,7 @@ def emit_deep(argv: list[str]) -> None:
     owner-link climb. Below the nesting envelope this is a timing shape like any other; a shape past
     it (about 512 source levels at the current envelope) needs `max_body_nesting` raised to compile
     at all, so measuring one means building with the cap temporarily raised -- otherwise the pass
-    declines it in seconds by design.
+    refuses it in seconds by design.
 
     `--width W` adds W `x +%= <k>;` statements to every nested body (default 0, the single-axis
     shape). The envelope bounds depth, so a shape that grows both axes at once is what tells a depth

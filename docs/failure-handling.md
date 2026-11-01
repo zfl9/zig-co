@@ -8,11 +8,11 @@
 
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
-| `FailureOr(T)` / `Failure` | — | 嵌套 decoder/expansion 返回“值或已分类的失败”；失败自带 `shape` 或 `internal` 原因，调用方直接传播，不再写共享累加器。 | 任意步骤 |
+| `FailureOr(T)` / `Failure` | — | 嵌套 decoder/expansion 返回“值或已分类的失败”；失败自带 `shape` 或 `internal` 原因，调用方直接传播；嵌套步骤不写共享累加器，只有 body 边界记 first cause。 | 任意步骤 |
 | `return false` | 72 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
 | `FirstFailure.record(failure)` | 3 | 只在 `lowerFnBody` 的 body 边界记下第一个 `Failure`；嵌套步骤已经返回原因，边界读 `cause` 做终端报告。 | body 边界 |
 | `alwaysAssert(ok, why)` | 28 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。 | 就地，紧挨着那条法规 |
-| `abortCompilation(fmt, args)` | 84 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。原先两个内部 panic 门面的站点都归到这里。 | 任意位置 |
+| `abortCompilation(fmt, args)` | 84 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
@@ -44,6 +44,8 @@ body 边界 → `FirstFailure.record` 记 first cause；自产出的不变量 �
 `Failure` 顶层只有两个类：`shape` 是用户能改的形状，`internal` 是编译器自己的产出没过检查。
 `Shape` 里的 `drive`／`control_flow` 等阶段字段、`internal.check` 的子枚举都只是措辞和日志的 payload，
 不是第三种类别。`FirstFailure.cause` 是 `?Failure`；first cause sticky，未记录时为 `null`。
+`internal` 还有一个 `.residue`：普通函数留下的 z instruction；它不是 check，也不进
+`FirstFailure`，只在没有 first cause 时作为终端报告的 fallback。
 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
@@ -52,8 +54,8 @@ body 边界 → `FirstFailure.record` 记 first cause；自产出的不变量 �
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
 `abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转到它，
-`debugAssert` 只是 `std.debug.assert` 的别名，不承担安全网。原先的 gate 门面已删除：
-它的值位置用法由 `abortCompilation` 直接承担，"gate 已经保证不可能"这一层语义只写在具体报文里。
+`debugAssert` 只是 `std.debug.assert` 的别名，不承担安全网。没有独立的 gate 门面：
+“gate 已经保证不可能”这一层语义只写在具体报文里，值位置由 `abortCompilation` 直接承担。
 `check*` 自检族**故意不 panic**：回滚已经把体还原，定位报告仍然拿得到，而且一个坏体不会把整个
 编译的其余部分藏起来。其余所有出口都是拒绝。
 
@@ -61,12 +63,12 @@ body 边界 → `FirstFailure.record` 记 first cause；自产出的不变量 �
 `z_spawn` 少了配对的 `zcall` → `abortCompilation`；Task 头偏离发射器编码的版式常量（字段移位、
 类型变了、state 变体重排）→ `abortCompilation`，因为这个头类型来自编译器自己的
 `lib/std/ztask.zig`；zfn 降完却没有快照 → `abortCompilation`；零宽度的 switch 操作数 → 单值类型
-折叠成一条分支，无值类型才拒绝（报文只说这是本 pass 尚不支持的控制流形状，步骤名
+折叠成一条分支，无值类型才拒绝（报文只说这是本 pass 尚不支持的控制流形状，origin
 `body-walk-switch-zero-width` 只进 debug log）；事后验证失败 → `zassert … rollback` 加 `internal.check`
 （报文说 `internal compiler error`，自检 token 进 note）。
 
-两条推论。一，检查不为了报文好看就换档：混用形状那条守卫早期是路由条件，路由并成两相之后它是
-`abortCompilation`。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
+两条推论。一，检查不为了报文好看就换档：混用形状那条守卫是 `abortCompilation`，不是 shape
+failure，因为前端已经只放行其中之一，走到这里说明两层不一致。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
 "unreachable"（下文直接禁用）。
 
 **同一档位在报文里也要分族**：`Failure` 顶层只有 `shape`／`internal` 两类，措辞不共用——
@@ -76,6 +78,13 @@ body 边界 → `FirstFailure.record` 记 first cause；自产出的不变量 �
 （`check-zverifier-teeth.sh` 仍按 token 点名）。`Survey.Audit` 的六个表检查是 `internal.check.survey`，
 不是形状：五个 `fits_*` 的表容量与平铺 `z_yield` 普查程序写什么都造不出来。`survey` 形状只剩
 `nesting_limit` 一个成员，它是唯一由程序形状造成的 survey 降级。
+
+### 回滚边界
+
+zfn 的体在 driver expansion 之前取 snapshot：drive／spawn／lower／verify 任一失败都 restore AIR、
+drop frame keys，再由 body 边界报告 first cause。普通函数不取 snapshot：展开是原位改写，失败就留下
+z instruction；终端报告优先用已记录的 cause，没有 cause 时才用 residual tag。这个不对称是有意的：
+普通函数的残留就是证据，zfn 的 frame／plan 是一体的，半套不能留。
 
 ### 失败原点：日志与返回值出自同一个助手
 
@@ -128,7 +137,7 @@ body 边界 → `FirstFailure.record` 记 first cause；自产出的不变量 �
 pass 的安全网不能取决于编译器自己是怎么构建的，所以 always-on 原语在设计上就与构建模式无关：
 
 - `abortCompilation(fmt, args)` —— 唯一的 always-on、`noreturn` 内部失败出口（`std.debug.panic`）。
-  所有 `alwaysAssert` 失败和原 gate 门面站点都归到这里；不再分两个门面。
+  所有 `alwaysAssert` 失败都归到这里；没有第二个 panic 门面。
 - `alwaysAssert(ok, why)` —— 语句位置的 always-on 不变量断言；失败时调用 `abortCompilation`。
 - `debugAssert(ok)` —— `std.debug.assert` 的透明别名，是这条规则的**显式例外**：只用于编译期，
   或明确测量过、且 release 下另有 always-on 守卫兜底的热路径。ReleaseFast 下没有检查，因此它
@@ -250,7 +259,8 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
   统一改写成 `FailureOr`。
 - `FailureOr(T)`：要么 `ok: T`，要么 `failure: Failure`。decoder、expansion、plan 步骤、emitter 与
   prologue 都返回它；调用方传播 `.failure`，body 边界的 `FirstFailure.record` 记 first cause。
-  `Failure` 已经区分 `shape`／`internal`，不再需要专用的 step/spawn 结果联合，也不保留兼容别名。
+  `Failure` 已经区分 `shape`／`internal`；结果联合只有 `FailureOr(T)`，不设专用的 step/spawn
+  联合，也不保留兼容别名。
 - `Zcu.SemaError!T` / `!?T`：可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的
   `AnalysisFail`，绝不是形状不匹配（形状走 `FailureOr.failure`）。这里的 `?T` 仍按上一条解释。
 - `!bool`：可失败谓词。

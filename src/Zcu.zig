@@ -240,7 +240,7 @@ z_ctx_validation_failed: bool = false,
 /// Sema. The frame the pass builds embeds the frames of every zcall target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes
 /// a cycle is where the dedicated diagnostic is reported, backstopped by the pass, which
-/// can only decline silently. Guard: comp.mutex, uncontended today (see `zfn_user_ret_types`).
+/// can only refuse silently. Guard: comp.mutex, uncontended today (see `zfn_user_ret_types`).
 zcall_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmanaged(InternPool.Index)) = .empty,
 /// The ErrorMsg memory is owned by the `AnalUnit`, using Module's general purpose allocator.
 failed_analysis: std.AutoArrayHashMapUnmanaged(AnalUnit, *ErrorMsg) = .empty,
@@ -4103,7 +4103,7 @@ pub fn funcInfo(zcu: *const Zcu, func_index: InternPool.Index) InternPool.Key.Fu
 /// func (instance/decl) key, then the owner nav, then the generic owner (template)'s owner nav;
 /// body analysis, call sites, and spawn expansion all resolve through this one chain. Locks
 /// `comp.mutex`. A null result is a full miss, and each caller decides whether that is a
-/// user-facing compile error, a decline, or an internal invariant breach.
+/// user-facing compile error, a refusal, or an internal invariant breach.
 pub fn zUserRetTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();

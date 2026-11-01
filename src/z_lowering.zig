@@ -103,12 +103,13 @@ const Failure = union(enum) {
     const Shape = union(enum) {
         /// The survey stopped at the control-flow nesting cap.
         nesting_limit,
-        /// An instruction the operand walk abstains on, or a body-walk step that has a tag to name.
+        /// An instruction the operand walk abstains on, or a body-walk origin that has a tag to name.
         /// `walkAbstainNote` turns it into wording; the tag is never rendered as an enum name.
         instruction: Air.Inst.Tag,
-        /// A body-walk step with no instruction to name. The origin is debug-only.
+        /// A failure origin with no instruction to name. The origin is debug-only and the wording is
+        /// the generic shape message.
         control_flow: []const u8,
-        /// A `zcall` chain the decode could not shape. The origin is debug-only.
+        /// A `@resume`/`@cancel` drive the decode could not shape. The origin is debug-only.
         drive: []const u8,
         /// A `@spawn` the expansion refused. `origin` reaches the debug log; `cause` carries the
         /// user-facing fact and is never rendered as a raw tag.
@@ -225,7 +226,7 @@ fn FailureOr(comptime T: type) type {
     };
 }
 
-/// Record a body-walk failure without extra fields. Every `failure origin=` line in this file is
+/// Record a shape failure without extra fields. Every `failure origin=` line in this file is
 /// written by one of the failure helpers (`walkFailure`, its `WithFields`/`WithTag` variants,
 /// `driveFailure`, `selfCheckFailure`): the log keeps the origin for the debug transcript, the
 /// failure carries it as debug detail while `Failure` chooses the wording, and one writer per
@@ -296,16 +297,16 @@ fn operandFailure(sema: *const Sema, user: Air.Inst.Index) Failure {
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
 /// Container nesting the pass admits below a function's main body. Shared by every walker that
-/// reads or rewrites a body: a tighter cap reads the emitter's own shapes as missing and declines
-/// them, while deeper bodies decline through the survey's `.nest_depth` downgrade. One nested runtime
+/// reads or rewrites a body: a tighter cap reads the emitter's own shapes as missing and refuses
+/// them, while deeper bodies refuse through the survey's `.nest_depth` downgrade. One nested runtime
 /// construct costs two levels (its `then` and `else` bodies), so the cap admits half as many source
-/// levels: 1024 admits about 512 nested `if`s, and a shape at 520 source levels declines cleanly.
+/// levels: 1024 admits about 512 nested `if`s, and a shape at 520 source levels is refused cleanly.
 ///
 /// It bounds work, not the stack: the frontend's own recursion is the practical ceiling for source
 /// nesting (400 levels analyze, a few thousand exhaust AstGen), and nothing that deep reaches this
 /// pass. Neither axis costs the pass more than linear work -- the emitted body's dominance check
 /// was the exception and now answers from a dominator tree -- so the cap is a fail-fast policy, not
-/// a cliff: a construct beyond it declines in seconds with a named reason instead of paying the
+/// a cliff: a construct beyond it is refused in seconds with a named reason instead of paying the
 /// frontend's cost on a shape nobody writes by hand. Width is not bounded here: the 400-arm probe
 /// in the test suite has more bodies than this cap and lowers fine.
 const max_body_nesting = 1024;
@@ -426,7 +427,7 @@ fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool
 /// A mismatch panics. The head type is declared by this compiler's own `lib/std/ztask.zig`, so no
 /// user program can move a field, change its type or reorder a variant: a disagreement here means
 /// two compiler files stopped agreeing, so the bug is the disagreement, not the program, and
-/// declining would report "not supported yet" against code that is not the one at fault.
+/// refusing would report "not supported yet" against code that is not the one at fault.
 const TaskHead = struct {
     state_union_ty: Type,
     state_tag_ty: Type,
@@ -527,7 +528,7 @@ const TaskHead = struct {
             abortCompilation("Task head field 'entry' does not take (*anyopaque, *anyopaque, ?*anyopaque)", .{});
         }
         // The return leg is compared only once Sema has published DriveStatus: a body can be decoded
-        // before any zfn declaration rewrote its return type, and the drive declines that case by
+        // before any zfn declaration rewrote its return type, and the drive refuses that case by
         // name (`drive-status-missing`). Everywhere else the published type is the one the drive's
         // yielded/done comparison is built from, so a different return here would type that
         // comparison against the wrong enum.
@@ -555,7 +556,7 @@ const TaskHead = struct {
 /// is opaque to it, so the head's coverage rested on an argument in prose (`entry`, `alloc_align`,
 /// `alloc_size`, `state`, `canceling`). The fields are a property of the head layout the expansion
 /// itself published, never of the shape of the user code, so a miss means the emitter disagrees with
-/// its own layout -- panic rather than decline, because a decline would hide the broken prologue
+/// its own layout -- panic rather than refuse, because a refusal would hide the broken prologue
 /// behind the fallback lowering.
 ///
 /// A union tag write counts like a store: the head's state field is seeded as a tag (`set_union_tag`),
@@ -842,7 +843,7 @@ fn abortCompilation(comptime fmt: []const u8, args: anytype) noreturn {
 ///
 /// Naming: `alwaysAssert`/`debugAssert` are the assertion primitives; higher-level helpers may
 /// keep the `assert*` prefix (`assertBodyShape`, `assertFrameSignature`). `assert*` says "this
-/// must hold or the compiler is broken"; `check*` says "decide, and the caller declines on a no".
+/// must hold or the compiler is broken"; `check*` says "decide, and the caller answers with a failure on a no".
 fn alwaysAssert(ok: bool, comptime why: []const u8) void {
     if (!ok) abortCompilation(why, .{});
 }
@@ -895,7 +896,7 @@ fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
 
 /// Size of `ty` for this instantiation, or the failure that prevented measuring it.
 ///
-/// A size failure is not a shape mismatch, so it must not be degraded to a decline: `OutOfMemory`
+/// A size failure is not a shape mismatch, so it must not be degraded to a refusal: `OutOfMemory`
 /// has to surface as itself, and an `AnalysisFail` means the error is already reported, so
 /// swallowing it would let the body's analysis finish on top of a failed dependency. Callers name
 /// the origin they were measuring; nothing else differs between them.
@@ -1033,7 +1034,7 @@ fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) Air.
 /// past the hook, that arm touches no memory of the task. The AIR verifier proves operand
 /// definedness and dominance, but it sees instructions, not their position relative to the
 /// hook in the arm, so this property rested on the shape the emitter assembles -- panic
-/// rather than decline, because a decline would hide a stray post-hook access behind the
+/// rather than refuse, because a refusal would hide a stray post-hook access behind the
 /// fallback lowering (same reasoning as `assertFrameParamsSeeded`).
 ///
 /// Only direct operands are chased (`task` itself and the hook's field pointer into it); a
@@ -1256,7 +1257,7 @@ fn assertBodyShape(
     body: []const Air.Inst.Index,
     depth: usize,
 ) void {
-    // The nesting limit is the survey's (`max_body_nesting` declines past it); this is the
+    // The nesting limit is the survey's (`max_body_nesting` refuses past it); this is the
     // runaway-recursion backstop for a body that never went through the survey.
     if (depth > max_body_nesting) return;
     const tags = sema.air_instructions.items(.tag);
@@ -1709,7 +1710,7 @@ fn emitEntryDispatch(
     return .{ .pc_load_inst = pc_load_inst, .dispatch_inst = dispatch_inst };
 }
 
-/// Wording for a tag the operand walk abstains on, for the decline the rewrite walks report. The
+/// Wording for a tag the operand walk abstains on, for the refusal the rewrite walks report. The
 /// labels below are the decision record: the walk lockstep gate requires them to equal its
 /// acknowledged abstain set, so covering one of these tags later, or abstaining on a new one,
 /// stops the gate until the wording is revisited. `null` says no construct of ours corresponds to
@@ -1797,9 +1798,9 @@ pub fn lowerFnBody(
     // AIR holds, including one whose z constructs all sat in branches Sema pruned: the front end
     // judges the source form and this step judges the AIR, so neither sees the other's fact. That
     // shape used to fall through every route -- not lowered, it registered no frame type and failed
-    // later as whatever touched it first, as a generic spawn decline pointing away from the
+    // later as whatever touched it first, as a generic spawn refusal pointing away from the
     // declaration that is actually misshapen. The emitter carries a body with
-    // no call site (a spawn-only zfn is one), so the shape is admitted rather than declined.
+    // no call site (a spawn-only zfn is one), so the shape is admitted rather than refused.
     //
     // A zfn body's `@spawn` sites belong to the zfn lowering, between its layout and its emission:
     // a site sizes the child's task allocation from the child frame and types its prologue from it,
@@ -1921,8 +1922,9 @@ fn beginSelfCheck(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.ErrorM
 }
 
 /// Report a failure at the function's source. `failure` is the first cause the lowering recorded;
-/// `residual_tag` is the evidence a plain function left behind when no cause was recorded. Exactly
-/// one of them must supply the report: a failure without either is a contract break, not a user
+/// `residual_tag` is the evidence a plain function left behind when no cause was recorded. At least
+/// one must supply the report; a recorded cause wins, because the residual is the fallback evidence
+/// and cannot explain why the body failed. A report with neither is a contract break, not a user
 /// error.
 ///
 /// The shape and internal families never share wording: a shape names the construct the user wrote,
@@ -2080,7 +2082,7 @@ fn firstResidueTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
 }
 
 // The reporter has to see what the success-path assert rejects: a leftover `z_task` used to be
-// invisible to this scan (the set stopped at the five source-spelled z instructions), so the decline that
+// invisible to this scan (the set stopped at the five source-spelled z instructions), so the refusal that
 // the assert caused could not name it. The planted labels are the mirror case -- they are what the
 // pass leaves for codegen, so counting them would make every lowered body look like a residue. When
 // a prologue artifact and an expandable z instruction both survive, the expandable one is the subject.
@@ -2351,7 +2353,7 @@ fn decodeCallSite(
         return .{ .failure = walkFailure("call-ensure") };
     };
     // z-dialect: a callee with an inferred error set reports its union unresolved; the body
-    // was just ensured above, so the resolved memo must exist (miss = decline, not guess). The
+    // was just ensured above, so the resolved memo must exist (miss = refusal, not guess). The
     // resolved union is not written back: `CallSite.child_result_ty` is the z instruction's own type,
     // the type identity every AIR use of the call site was built against, and the delivery tiers
     // keep the pre-resolution form (an inferred-error-set callee delivers through its slot).
@@ -2481,7 +2483,7 @@ fn Walker(comptime SemaPtr: type) type {
                 },
                 .collect => |list| {
                     // An allocation failure answers like a shape the walk cannot enumerate: the caller
-                    // declines, which is the safe direction for an index whose missing edge would drop
+                    // refuses, which is the safe direction for an index whose missing edge would drop
                     // an operand (the alternative, a fixed operand buffer, would bound the walk's reach).
                     list.append(walker.sema.gpa, operand_inst) catch
                         return .{ .ok = false, .found = false };
@@ -2766,7 +2768,7 @@ fn Walker(comptime SemaPtr: type) type {
                 .array_elem_val,
                 // Atomic stores share the bin shape (Sema's storePtr2 calls addBinOp for every
                 // store tag: lhs = pointer, rhs = value). Missing them made the walker abstain
-                // (ok = false), and the leaf's crossing scan treats that as a decline, so a zfn
+                // (ok = false), and the leaf's crossing scan treats that as a refusal, so a zfn
                 // holding one atomic store kept its z instruction and only the codegen backstop fired
                 // (as in the yield-family case `atomic-store-cross`).
                 .atomic_store_unordered,
@@ -2933,7 +2935,7 @@ fn Walker(comptime SemaPtr: type) type {
                 },
                 // asm: the Ref operands live in the extra record (output pointers first, then input
                 // values), so the generic "no Ref extra" arm would abstain and the callers read that
-                // as a decline (the same class of gap as the atomic store above). Walk the Ref table
+                // as a refusal (the same class of gap as the atomic store above). Walk the Ref table
                 // by hand: the clobber value is an interned constant and the source strings follow
                 // the Refs, so only the leading outputs_len + inputs_len entries are references.
                 .assembly => {
@@ -3020,7 +3022,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // shuffle_one / shuffle_two: the mask is a plain u32 table (ShuffleOneMask /
                 // ShuffleTwoMask), never Refs, and the runtime operands follow it right after; the mask
                 // length is the result vector's element count. Skipping these two tags made every body
-                // that shuffles a runtime vector decline at alloc-rewrite, because `visit` answers for
+                // that shuffles a runtime vector is refused at alloc-rewrite, because `visit` answers for
                 // every instruction it is handed, not only for the ones holding the searched ref.
                 .shuffle_one => {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
@@ -3040,7 +3042,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // The fault happens at the shuffle itself on its first execution, not after a
                 // suspend, so the shape stays rejected; a matching body without a shuffle runs fine.
                 // Uncovered: no arm claims this tag, so the walk cannot say which of its words are
-                // references. The rewrite walks read that as "cannot rewrite" and decline the
+                // references. The rewrite walks read that as "cannot rewrite" and refuse the
                 // function, recording the tag as a shape failure whose wording `walkAbstainNote`
                 // owns; the walk lockstep gate keeps this set equal to the acknowledged abstain set.
                 // Skipping the function is the baseline-safe direction; coverage grows with probes.
@@ -3276,7 +3278,7 @@ fn copyFuncDrains(
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
 /// but success, so a failed attempt leaves its z instructions in place, where the pass names
 /// them and fails the compilation -- a leftover names its tag, a rolled-back body names the
-/// decline; orphaned mutations never leak - the institutional backstop of the
+/// refusal; orphaned mutations never leak - the institutional backstop of the
 /// mutate-then-read-only principle).
 /// Rollback boundary contract (silent-corruption backstop): every body handle in the pass is
 /// a function-local BodyRef, so none outlives the lowering attempt that created it; restore
@@ -3358,7 +3360,7 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!bool {
     // for-range would snapshot the initial length). Nothing bounds how many bodies it collects:
     // bodies nest, so each one is appended once and the walk stays linear in the AIR it scans.
     // A width bound here would be a shape check in disguise -- an emitted entry dispatch carries
-    // one arm per suspend point, so a body with thousands of suspend points, all legal, would be declined.
+    // one arm per suspend point, so a body with thousands of suspend points, all legal, would be refused.
     while (body_idx < bodies.items.len) : (body_idx += 1) {
         for (bodies.items[body_idx]) |inst| {
             if (@intFromEnum(inst) >= tags.len) {
@@ -3480,7 +3482,7 @@ fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
 /// seen monotonically never cleared (terminators/labels don't clear: emitting needs only
 /// computed values to not crash; true dominance violations go to the verifier).
 /// Structural references (`isStructuralRefTag`) check only full-set members (non-values, no null
-/// risk). A `false` answer tells the caller to decline the body, which is why the name says
+/// risk). A `false` answer tells the caller to refuse the body, which is why the name says
 /// `check` rather than `assert` (see `alwaysAssert`).
 fn checkEmitOrder(
     sema: *Sema,
@@ -3491,7 +3493,7 @@ fn checkEmitOrder(
     missed_refs: []const bool,
     depth: u32,
 ) Zcu.SemaError!bool {
-    // Same nesting limit as the z instruction DFS and the emitter's walker: a tighter cap here declines
+    // Same nesting limit as the z instruction DFS and the emitter's walker: a tighter cap here refuses
     // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
     // shape check this is meant to be.
     if (depth > max_body_nesting) return false;
@@ -3549,7 +3551,7 @@ fn checkEmitOrder(
 /// The template key is shared rather than owned -- every instance of one generic template publishes
 /// under the same owner nav -- so this can remove an entry another live instance wrote. It is safe
 /// for a reason outside this table: a callee whose lowering failed reports that from
-/// `ensureFuncBodyUpToDate`, and both readers ask that first and decline on the error, so a failed
+/// `ensureFuncBodyUpToDate`, and both readers ask that first and refuse on the error, so a failed
 /// body is never reached through either key, and no admitted program reads a template key hoping
 /// for a specific instance.
 fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
@@ -3896,7 +3898,7 @@ const Survey = struct {
         // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
         // spot). Only a walk that finished can answer the census: a shape downgrade stops it
         // below the nesting cap, so the yields in the part it never reached are unvisited by
-        // design, and counting them would report a table bug where the walk declined for a
+        // design, and counting them would report a table bug where the walk refused for a
         // reason the program caused.
         if (self.complete) {
             const tags = sema.air_instructions.items(.tag);
@@ -4638,7 +4640,7 @@ fn findUnskippedRec(
     // The survey's walk admits nesting up to max_body_nesting, so the search has to reach at
     // least as deep: a z instruction the search never visits leaves the emitter a body it would have
     // carried, which reads as "no lowering path claimed this shape". Past the walker's own limit
-    // a residue still declines, so the cap stays as a guard rather than disappearing.
+    // a residue still fails, so the cap stays as a guard rather than disappearing.
     if (depth > max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -4713,7 +4715,7 @@ fn locateInstRec(
     depth: usize,
 ) ?InstLoc {
     // Reach has to match the search that handed over the target (findUnskippedRec): a z instruction
-    // admitted there but not locatable here declines a suspend point the emitter would have carried,
+    // admitted there but not locatable here refuses a suspend point the emitter would have carried,
     // which looks like a missing shape rather than a depth cap.
     if (depth > max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
@@ -5504,7 +5506,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     defer zcu.comp.mutex.unlock();
     if (zcu.zfn_frame_types.get(callee)) |owner_frame_ty| return .{ .ok = Type.fromInterned(owner_frame_ty) };
     // Sema refuses a spawn target that is not a function value, and the call-site decoder guards the
-    // same unpack; keeping the guard local means a future non-function callee declines instead of
+    // same unpack; keeping the guard local means a future non-function callee is refused instead of
     // reading the wrong union field.
     const callee_key = ip.indexToKey(callee);
     if (callee_key != .func) return spawnRefusal(Type, "callee-not-a-function");
@@ -6942,12 +6944,12 @@ fn suspendPointRunsAfterUse(order_walk: *const OrderWalk, use_inst: Air.Inst.Ind
 /// operand walk into a per-instruction one; membership in the index is what the callers' `find` walk
 /// answered, which is why they need no walk of their own.
 ///
-/// Two checks keep that substitution honest. The walk's own abstention (`ok = false`) declines: an
+/// Two checks keep that substitution honest. The walk's own abstention (`ok = false`) fails: an
 /// instruction whose operands the walk cannot enumerate has no edges here, and a missing edge is a
 /// value that does not get its slot. The other is `missed_refs`, the per-instruction flags
 /// `scanMissedRefs` recorded at plan audit: a flagged instruction names a reference its payload holds
 /// and the walk does not report, so its edges are short for the same reason. That flag already
-/// declines the function there, which is what makes this check unreachable; keeping it is what keeps
+/// refuses the function there, which is what makes this check unreachable; keeping it is what keeps
 /// it that way.
 fn buildUsersIndex(
     sema: *Sema,
@@ -7146,7 +7148,7 @@ fn localStaysOnStack(
         }
         if (!refs.found) {
             // Only a flagged instruction can hold a reference the walk does not report (see
-            // dataHoldsRef). The gate that builds the users index declined on every flagged in-body
+            // dataHoldsRef). The gate that builds the users index refuses on every flagged in-body
             // instruction, so the probe runs off the common path; the local still keeps its frame
             // slot and the miss is reported instead of being believed.
             if (user_idx < missed_refs.len and missed_refs[user_idx]) {
@@ -7517,12 +7519,12 @@ comptime {
 /// does. A hit names the instruction whose reference the visitor does not enumerate, which is the one
 /// question a scan for a bare index cannot answer. Every caller treats a hit as an internal
 /// invariant break: it reports it and takes the conservative action for its own rule (keep the local
-/// in the frame, decline the body), so a hit never admits a tier. The step is the alignment of a
+/// in the frame, refuse the body), so a hit never admits a tier. The step is the alignment of a
 /// `Ref`, because a match stitched from the tail of one field and the head of the next is what a
 /// ReleaseFast-shaped body produced once.
 ///
 /// Reachability: a hit means the payload holds a reference the operand walk does not report, which
-/// is exactly what `scanMissedRefs` records, and building the users index declines on every
+/// is exactly what `scanMissedRefs` records, and building the users index refuses on every
 /// flagged instruction inside a walked body. Callers therefore check the instruction's flag first:
 /// what reaches the probe is flagged material outside the walked bodies (never emitted) at most,
 /// and the probe stays target-specific there instead of trusting the coarser flag.
@@ -7566,7 +7568,7 @@ fn reportMissedRef(
 /// window is decoded with Air's own ref encoding, and asking the walk about that candidate is what
 /// separates a real miss from a coincidence: an interned type or constant fails the decoding, and a
 /// word no member writes is not read at all. The two checking families read the walk's answer as a
-/// check, so a flagged instruction makes that check unsound and they decline instead of trusting it.
+/// check, so a flagged instruction makes that check unsound and they refuse instead of trusting it.
 fn scanMissedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
     const live_count: u32 = @intCast(sema.air_instructions.len);
     const missed_ref_flags = try gpa.alloc(bool, live_count);
@@ -7899,7 +7901,7 @@ fn checkPlan(run: *const PlanRun) ?[]const u8 {
         // head. Sema only leaves a loop body in place when it ends with `repeat` -- a body whose
         // tail is noreturn is merged into the enclosing block, so no `loop` instruction exists --
         // and the expansions substitute members without dropping the tail. Checking the tail here
-        // makes that shape a mechanism: anything else declines instead of turning a fall-through
+        // makes that shape a mechanism: anything else is refused instead of turning a fall-through
         // into a back edge.
         if (body_info.body_kind == .loop_body) {
             if (members.len == 0) return "loop body without a tail";
@@ -8022,7 +8024,7 @@ fn surveyBodyRef(sema: *const Sema, survey: *const Survey, body_id: u32) ?BodyRe
 /// The body list comes from the survey, not from a recursion over container payloads: a cancel
 /// drain is a body like any other -- the plan labels it and the emitter lays it down -- but no
 /// container references it, so a main-body-rooted recursion is blind to its members, and a
-/// `@task()` or a labeled switch inside a `defer` was declined for exactly that reason. The
+/// `@task()` or a labeled switch inside a `defer` was refused for exactly that reason. The
 /// indexes are sorted so the numbering is the one the old whole-array scan produced, unchanged
 /// wherever the two agree on the set.
 fn collectBodyTagged(
@@ -8055,8 +8057,8 @@ fn collectBodyTagged(
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
-/// slot, rematerialization, a loop back-edge or an error-union container declines; the caller
-/// rolls the body back untouched and fails the compilation with the decline named. `emitBody`
+/// slot, rematerialization, a loop back-edge or an error-union container is refused; the caller
+/// rolls the body back untouched and fails the compilation with the refusal named. `emitBody`
 /// reports whether the body terminated on every path.
 const Emitter = struct {
     pt: Zcu.PerThread,
@@ -8908,7 +8910,7 @@ const Emitter = struct {
         } else if (operand.toIndexAllowNone()) |operand_inst| {
             if (self.tables.call_site_of.contains(operand_inst) or tagOf(self.sema, operand_inst) == .z_yield) {
                 // A call wrote the result location directly. A yield is a suspend point too, but one that
-                // writes nothing: a yield whose resume value has runtime bits already declined in
+                // writes nothing: a yield whose resume value has runtime bits already failed in
                 // the body walk, so a yield reads here only when there are no bits to store.
             } else {
                 // A definition from an earlier segment, and a container's own result, both reach
@@ -8943,7 +8945,7 @@ const Emitter = struct {
         if (self.tables.loop_switch_ptr.get(br.block_inst)) |slot_ptr| {
             if (br.operand.toIndexAllowNone()) |operand_inst| {
                 // Same rule as the switch head: a call result still standing here has no
-                // register to store, so the read placement would have declined first.
+                // register to store, so the read placement would have failed first.
                 if (self.tables.call_site_of.contains(operand_inst)) {
                     return .{ .failure = walkFailure("body-walk-dispatch-operand") };
                 }
@@ -9365,7 +9367,7 @@ fn checkEmittedBody(
             // Two labels sharing one id would have the second silently replace the first, and every
             // branch naming that id would reach the wrong block, with the dominance answers that
             // block produces following it. Ids come from a single counter, so a repeat says the
-            // counter is wrong -- the pass, not the program -- and a decline would report it as an
+            // counter is wrong -- the pass, not the program -- and a refusal would report it as an
             // unsupported shape.
             const entry = try label_block.getOrPut(gpa, id);
             if (entry.found_existing) abortCompilation("duplicate z_label id", .{});
@@ -9549,7 +9551,7 @@ fn checkSlotAlign(
 
 /// Swap an inferred-error-set union for its resolved concrete union. Reads only the post-body memo
 /// (callers run after the owning body is analyzed). `null` means the set is still open -- the caller
-/// declines loudly rather than sizing a guess; an allocation failure propagates instead, the way
+/// fails loudly rather than sizing a guess; an allocation failure propagates instead, the way
 /// `naturalPtrType` leaves it, so a report of "unresolved" keeps naming the fact it actually saw.
 fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
     const zcu = pt.zcu;
@@ -9567,7 +9569,7 @@ fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
 /// The true Task type of a zfn: the hidden task parameter erases to `*anyopaque`, so its layout
 /// is unusable and the registry has to supply the real one. Registered per function, per owner,
 /// or per generic owner; a miss means the registration never happened, and a caller that needs
-/// the layout has to decline rather than guess.
+/// the layout has to refuse rather than guess.
 fn taskTypeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
@@ -9589,7 +9591,7 @@ fn taskTypeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
 /// aligned address. Promising less than the
 /// address offers is not merely wasteful -- LLVM treats an atomic or vector access through a
 /// byte-aligned pointer as unaligned -- so `checkEmittedBody` rejects any frame-derived pointer that
-/// still asks for byte alignment, which turns a missed site into a decline rather than a misaligned
+/// still asks for byte alignment, which turns a missed site into a failure rather than a misaligned
 /// access.
 fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
     return pt.ptrType(.{
@@ -9909,7 +9911,7 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     // is what gives its members their suspend segment -- past every suspend point, which is where the
     // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
     // consumer of a call result. Without it a drain reading the zcall result kept the z instruction
-    // operand, which nothing defines, and the emitted-body check declined the body. The walk runs over
+    // operand, which nothing defines, and the emitted-body check refused the body. The walk runs over
     // every body the survey tabled from the first drain on, which is the drains plus the containers
     // inside them.
     var drain_body_id: u32 = survey.drain_body_base;
@@ -9927,7 +9929,7 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
 
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
 /// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
-/// under the caller's snapshot, so any decline leaves the AIR as it was.
+/// under the caller's snapshot, so any refusal leaves the AIR as it was.
 /// Everything the layout and the emitter read back after the body has been planned: the call-site map,
 /// the values that need a delivery slot, and the function-level storage the prologue rewires. It is
 /// built before the frame because the frame sizes what these tables ask for, and it outlives the
@@ -9993,7 +9995,7 @@ const PlanTables = struct {
         self.loop_switch_ptr.deinit(gpa);
     }
 
-    /// What the body holds: every call site (decoded once, because the decode can decline), the
+    /// What the body holds: every call site (decoded once, because the decode can fail), the
     /// container values that deliver their result through a slot, and the task layout their cancel
     /// guards read. The call-result policy lives here too: a single consumer of a delivery shape
     /// gets the value written straight into its destination, anything else asks for a slot.
@@ -10009,7 +10011,7 @@ const PlanTables = struct {
         const zcu = pt.zcu;
         const gpa = sema.gpa;
         // Decode every call site up front: the emitter needs the callee and the argument types, and
-        // the decode itself can decline. The child result type is the z instruction's own, not
+        // the decode itself can fail. The child result type is the z instruction's own, not
         // the function's -- a `zcall` may deliver a type the caller's result does not carry
         // (`tests/zcall-child-result-type-free.zig`) -- so the delivery material decides where the
         // value lands rather than assuming one location for every call site.
@@ -10630,7 +10632,7 @@ const BodyPrologue = struct {
     /// Point the body's uses at the material that replaces a function-level value: a frame load for a
     /// parameter, a slot pointer for a local that left the stack, or the caller's result location for
     /// the return pointer. Runs before any label or dispatch lands, because the operand walker
-    /// declines unknown tags (`z_label` among them) and the replacement refs have to dominate every
+    /// refuses unknown tags (`z_label` among them) and the replacement refs have to dominate every
     /// reader.
     fn rewriteStorage(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
         // The body as it stood before any of this material existed. A slot pointer the pass built, or
@@ -10771,7 +10773,7 @@ const BodyPrologue = struct {
     /// reader that stands in a later segment at a fresh load of that slot.
     ///
     /// Answers `false` when the operand walk abstains on a reader: the shape it cannot enumerate is a
-    /// decline the caller has to report, not a failure to allocate. Every prologue step that walks
+    /// failure the caller has to report, not a failure to allocate. Every prologue step that walks
     /// answers this way; `emitDispatchSlots`, which walks nothing, is the one that does not.
     fn emitSpills(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
         // The users index was built before this material existed, so the walk below visits the
@@ -10831,7 +10833,7 @@ const BodyPrologue = struct {
     ///
     /// Answers nothing but OOM, which is the whole difference from the steps around it: this one reads
     /// the plan's tables and appends a field pointer, so no walk stands between it and the AIR and
-    /// nothing here can decline.
+    /// nothing here can fail.
     fn emitDispatchSlots(self: *BodyPrologue, insts: []const Air.Inst.Index) Zcu.SemaError!void {
         for (insts) |inst| {
             const slot = self.tables.loop_switch_slot.get(inst) orelse continue;
@@ -11072,7 +11074,7 @@ fn splitBodyParams(
 /// declaration have to agree. When they do not, the sites and the callee are counting different
 /// parameters, and the mismatch surfaces as a wrong slot, a store past the frame, or a garbage
 /// parameter -- silently, because each individual write is well-typed. An internal invariant, hence
-/// panic instead of decline: no user shape makes it false.
+/// panic instead of refusing: no user shape makes it false.
 ///
 /// A zfn's function type spells the user parameters out and then the hidden triple the ABI appends
 /// (task, frame, result); only the prefix is the frame's parameter list, and the `.arg` instructions
@@ -11145,7 +11147,7 @@ fn lowerZTaskInst(
 ///   . plan layer     — the survey, plan and audit describe the body as Sema left it, so they run
 ///                      before anything is appended; the body list is copied out for the same reason,
 ///                      since a later append moves the storage a live slice points into.
-///   . scope gate     — refusals here cost nothing: nothing has been appended yet, so a decline
+///   . scope gate     — refusals here cost nothing: nothing has been appended yet, so a refusal
 ///                      leaves the instruction stream exactly as the caller's snapshot will restore it.
 ///   . first growth   — the try stand-ins appear here and never earlier: the walk below orders them
 ///                      like any other definition, so they must exist before it starts.
@@ -11199,7 +11201,7 @@ fn emitPlan(
     var result_ty = Type.fromInterned(user_ret orelse
         return .{ .failure = walkFailure("no-ret-ty") });
     // z-dialect: an inferred error set resolves at body end (this body is fully analyzed by
-    // pass time); size the concrete union, and decline loudly while it is still open.
+    // pass time); size the concrete union, and fail loudly while it is still open.
     if (try resolveIesUnion(pt, result_ty)) |resolved| {
         result_ty = resolved;
     } else {
@@ -11305,7 +11307,7 @@ fn emitPlan(
     // spawn cycle lowerable: a site sizes the child's task allocation from the child frame and types
     // its prologue from it, so a worker spawning its own type reads the frame of the body it is
     // inside, and a mutual pair reads the partner's layout, which that partner published before it
-    // expanded anything. A body that declines after this point drops the entry again
+    // expanded anything. A body that fails after this point drops the entry again
     // (`dropFrameKeys`).
     //
     // Two keys, one layout. The func key is the one every reader wants: it names one instance, and a
@@ -11313,7 +11315,7 @@ fn emitPlan(
     // slot, and every instance of one generic template writes it, so it holds the last instance that
     // published. Readers fall back to it only when the func key missed, which means the callee did
     // not publish -- and that is either a ring (`decodeCallSite`) or a failed callee, and both
-    // decline before the fallback can say something. It is depth, not a second answer.
+    // failure before the fallback can say something. It is depth, not a second answer.
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -11427,7 +11429,7 @@ fn emitPlan(
     try lowered_body.appendSlice(gpa, &.{ entry.pc_load_inst, entry.dispatch_inst });
     try lowered_body.append(gpa, try writer.appendZLabel(0));
     // Recursive emission: the prologue has laid down the shared material, and the walk lays
-    // down the bodies from the plan. Every step runs under the caller's snapshot, so a decline
+    // down the bodies from the plan. Every step runs under the caller's snapshot, so a failure
     // anywhere leaves the AIR as it was.
     var emitter = Emitter{
         .pt = pt,
@@ -11464,7 +11466,7 @@ fn emitPlan(
         try writer.appendRet(base_refs.yielded_ref),
     });
     // The body is complete here: check it before the pass commits, so a structural mistake
-    // declines and names itself instead of reaching the backend as a broken module.
+    // fails and names itself instead of reaching the backend as a broken module.
     try auditPrintedOperands(sema, gpa);
     // A verifier is worth what it has been watched rejecting, so this sits between the audit and
     // the check: what it breaks is exactly the body the check is about to read. Inert unless
@@ -11484,8 +11486,8 @@ fn emitPlan(
     });
     // Cancel-drain wiring contract: every call site whose record includes a drain must have spliced it
     // onto its cancel arm. A recorded range no guard consumed would leave the scopes the task had
-    // entered unrun while the task still reports `.canceled`, so this aborts rather than declining
-    // -- a decline would read as an unsupported shape instead of the bug it is.
+    // entered unrun while the task still reports `.canceled`, so this aborts rather than refusing
+    // -- a refusal would read as an unsupported shape instead of the bug it is.
     //
     // The lock is here and nowhere else in this function because this is the only part that reads a
     // Zcu table. `run.plan`, `emitter` and the writer above are this analysis's own state -- one

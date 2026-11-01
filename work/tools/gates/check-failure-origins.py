@@ -2,10 +2,9 @@
 """Keep a failure's origin log and its returned cause in one helper.
 
 `Failure` is what a diagnostic can say about a refusal, and `log.debug("failure origin=...")` is
-the breadcrumb a reader of the debug transcript follows. They used to be written separately: a
-site logged an origin and returned without carrying the cause, so the log named an origin the
-diagnostic never learned. The user's face of that drift was an emitted-body check with no named
-origin, which reads as a compiler bug the program cannot act on.
+the breadcrumb a reader of the debug transcript follows. If a site writes one without the other,
+the log names an origin the diagnostic never learns, and the user's face of that drift is an
+emitted-body check with no named origin.
 
 The rule this gate enforces is structural:
 
@@ -161,7 +160,7 @@ def main():
     for i, line in enumerate(lines):
         if "decline.record(" in line or "decline step=" in line:
             problems.append(
-                f"{path.name}:{i + 1}: retired decline channel; return `Failure` or record through `FirstFailure` at the boundary"
+                f"{path.name}:{i + 1}: retired failure channel; return `Failure` or record through `FirstFailure` at the boundary"
             )
 
     if problems:

@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // The walker understands the atomic store's bin shape, so the
-// crossing scan no longer declines the body.
+// crossing scan no longer refuses the body.
 // [Crash variant] @atomicStore across a suspend (p06 crashes on load -- the store control).
 // Expect: 5 (global read after the store).
 var g: u32 = 0;

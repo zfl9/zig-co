@@ -1,11 +1,11 @@
 // error: z lowering pass could not lower this @spawn: the task head plus child frame needs 4294967303 bytes (child frame 4294967271), but the task head stores the allocation size in a u32 (maximum 4294967295)
-// A spawn whose child frame cannot fit the 32-bit allocation size is skipped by design: the child
+// A spawn whose child frame cannot fit the 32-bit allocation size is refused by design: the child
 // frame alone is 4294967271 bytes, and the task head plus its padding pushes the allocation to
-// 4294967303, eight bytes over `maxInt(u32)`. The skip leaves the `z_spawn` z instruction in
+// 4294967303, eight bytes over `maxInt(u32)`. The refusal leaves the `z_spawn` z instruction in
 // the body; the walk must still read that z instruction safely even though the context declares
 // `init` (so the z instruction's `ctx_value` slot is `.none` by contract). Before the fix the
 // walker fed that `.none` to the asserting `Ref.toIndex`, so the compiler aborted instead of
-// reporting the skip in its own words.
+// reporting the refusal in its own words.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -26,7 +26,7 @@ zfn child() u32 {
 
 zfn driver() u32 {
     _ = @spawn(std.heap.page_allocator, child, .{}) catch return 3;
-    _ = @yield(); // A zfn needs a suspension point; the skipped spawn is not one.
+    _ = @yield(); // A zfn needs a suspension point; the refused spawn is not one.
     return 1;
 }
 

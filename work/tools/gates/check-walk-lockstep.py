@@ -53,10 +53,10 @@ Four checks:
   skip_zero_ref: a skip arm must walk nothing and upstream must read nothing
       for the tag (no operands, no Ref extra). A skip arm is one that calls no
       walker method and returns the constant result that says so; the else arm
-      is one that returns the constant that says it declined. Tags the walk
+      is one that returns the constant that says it abstained. Tags the walk
       abstains on (its else) must be exactly the acknowledged set: deliberate
-      declines plus upstream-empty stragglers. Anything else is a new tag or a
-      drift. The decline wording (`walkAbstainNote`) must name exactly that
+      abstentions plus upstream-empty stragglers. Anything else is a new tag or a
+      drift. The abstain wording (`walkAbstainNote`) must name exactly that
       set, so covering a tag or abstaining on a new one is one decision, not
       two.
 """
@@ -111,7 +111,7 @@ HELPER_PREFIXES = ("analyzeInst", "unwrapShuffle", "unwrapSwitch")
 OPERAND_CALLS = ("analyzeOperands", "analyzeFuncEnd")
 NONE_TRIPLE = ".{.none,.none,.none}"
 
-# Tags the walk deliberately abstains on (its else arm declines the function, the
+# Tags the walk deliberately abstains on (its else arm refuses the function, the
 # safe direction). The ones left read nothing upstream and are uncovered but harmless. A tag
 # outside this set in the abstain partition is a new tag or a drift: fail.
 ACK_ABSTAIN = {
@@ -360,7 +360,7 @@ def survey_body_tags(lower_file):
 
 
 def abstain_wording_tags(lower_file):
-    """Return the tags the decline wording declares, from the wording switch's labels.
+    """Return the tags the abstain wording declares, from the wording switch's labels.
 
     The labels are the decision record for the walk's abstain set: a tag that leaves that set
     has to leave this switch too, and one that joins it has to be worded first, so wording and
@@ -470,7 +470,7 @@ def declares_result(expressions, span, ok_value, found_value=None):
     """Return whether the span builds a result literal with these two designator values.
 
     A covering arm returns the walker's result directly; a skip arm returns the constant
-    that says it walked nothing, and the abstain arm the one that says the walk declined.
+    that says it walked nothing, and the abstain arm the one that says the walk abstained.
     The designators and their values come from the literal itself, so a comment describing
     such an arm cannot pass for one. `found_value` defaults to the opposite of `ok_value`,
     which is what the skip arms build; the abstain arm passes `found_value="false"`.
@@ -808,10 +808,10 @@ def main(argv: list[str]) -> int:
             problems.append(f"{tag}: acknowledged abstain is now covered (retire the row)")
     wording = abstain_wording_tags(lower_file)
     for tag in sorted(wording - set(ACK_ABSTAIN)):
-        problems.append(f"{tag}: decline wording without an acknowledged abstain "
+        problems.append(f"{tag}: abstain wording without an acknowledged abstain "
                         "(retire the wording)")
     for tag in sorted(set(ACK_ABSTAIN) - wording):
-        problems.append(f"{tag}: acknowledged abstain without decline wording")
+        problems.append(f"{tag}: acknowledged abstain without abstain wording")
 
     # trailing_agreement: the four trailing conventions, pinned as the chains both sides
     # read. The extra table above registers each one with its writer citation; this is the
