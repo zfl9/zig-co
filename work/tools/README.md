@@ -55,7 +55,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `body-containers` | `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case |
 | `tag-placement` | `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself |
 | `terminator-arms` | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why |
-| `failure-origins` | `check-failure-origins.py` | every `failure origin=` log in `z_lowering.zig` is written by a failure helper that returns a classified `Failure`, and `first_failure.record` appears only at the body boundary |
+| `failure-origins` | `check-failure-origins.py` | every `failure origin=` log in `z_lowering.zig` is written by a failure helper that returns a classified `Failure`, and the local `first_failure` is recorded only at the body boundary or an expansion loop |
 | `source-ast` | `check-source-ast-bridge.sh` | the source-index bridge passes its own tests, whose baseline fixture pins the JSON shape the two lockstep gates read |
 
 Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures and the

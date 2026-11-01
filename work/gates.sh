@@ -354,10 +354,10 @@ gate tag-placement python3 "$G/check-tag-placement.py"
 # counted rather than reviewed (work/tools/gates/check-terminator-arms.py).
 gate terminator-arms python3 "$G/check-terminator-arms.py"
 # Failure origins: a nested step returns its classified `Failure` and writes the matching
-# `failure origin=` breadcrumb; the body boundary is the only place that records the first cause.
-# When the two halves drift, the log names an origin the diagnostic never learns. The gate keeps
-# every origin log inside the failure helpers and every `first_failure.record` at the body boundary
-# (work/tools/gates/check-failure-origins.py).
+# `failure origin=` breadcrumb; the body boundary and expansion loops are the only places that keep
+# the first cause. When the two halves drift, the log names an origin the diagnostic never learns.
+# The gate keeps every origin log inside the failure helpers and every first-cause record at the
+# body boundary or expansion loop (work/tools/gates/check-failure-origins.py).
 gate failure-origins python3 "$G/check-failure-origins.py"
 # Source-index gate: the bridge is tested against its baseline fixture, which pins the JSON shape
 # the two lockstep gates above read (work/tools/gates/check-source-ast-bridge.sh, which runs

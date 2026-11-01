@@ -8,9 +8,9 @@
 
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
-| `FailureOr(T)` / `Failure` | — | 嵌套 decoder/expansion 返回“值或已分类的失败”；失败自带 `shape` 或 `internal` 原因，调用方直接传播；嵌套步骤不写共享累加器，只有 body 边界记 first cause。 | 任意步骤 |
+| `FailureOr(T)` / `Failure` | — | 嵌套 decoder/expansion 返回“值或已分类的失败”；失败自带 `shape` 或 `internal` 原因，调用方直接传播；嵌套步骤不写共享累加器，只有 body 边界与 expansion 循环本地保留 first cause。 | 任意步骤 |
 | `return false` | 72 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `FirstFailure.record(failure)` | 3 | 只在 `lowerFnBody` 的 body 边界记下第一个 `Failure`；嵌套步骤已经返回原因，边界读 `cause` 做终端报告。 | body 边界 |
+| `if (first_failure == null) first_failure = failure;` | 5 | body 边界与 drive/spawn 循环本地记下第一个 `Failure`；嵌套步骤已经返回原因，终端报告直接读 `first_failure`。 | body 边界与 expansion 循环 |
 | `alwaysAssert(ok, why)` | 28 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。 | 就地，紧挨着那条法规 |
 | `abortCompilation(fmt, args)` | 84 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
@@ -28,7 +28,7 @@ grep -o 'return false;\|alwaysAssert(\|abortCompilation(\|debugAssert(' src/z_lo
 （grep 会把函数定义也算一处；表格里的 `alwaysAssert` 28 与 `abortCompilation` 84 是去掉定义后的调用点。）
 
 决策顺序：普通谓词不匹配 → `false`；嵌套步骤无法继续 → 返回 `FailureOr(T).failure`，原因随返回值走；
-body 边界 → `FirstFailure.record` 记 first cause；自产出的不变量 → `check*`（回滚并返回
+body 边界与 expansion 循环 → `if (first_failure == null) first_failure = failure;` 记 first cause；自产出的不变量 → `check*`（回滚并返回
 `internal.check`）；内部不变量或门已保证不可能 → `alwaysAssert` 或 `abortCompilation`。某个检查该落哪一档，
 由下面那张分桶表决定。门上的那些 `return false` 是有探针覆盖的 spec 条款，永远不为了省行数删掉。
 
@@ -43,13 +43,13 @@ body 边界 → `FirstFailure.record` 记 first cause；自产出的不变量 �
 
 `Failure` 顶层只有两个类：`shape` 是用户能改的形状，`internal` 是编译器自己的产出没过检查。
 `Shape` 里的 `drive`／`control_flow` 等阶段字段、`internal.check` 的子枚举都只是措辞和日志的 payload，
-不是第三种类别。`FirstFailure.cause` 是 `?Failure`；first cause sticky，未记录时为 `null`。
+不是第三种类别。`first_failure` 是 `?Failure`；first cause sticky，未记录时为 `null`。
 `internal` 还有一个 `.residue`：普通函数留下的 z instruction；它不是 check，也不进
-`FirstFailure`，只在没有 first cause 时作为终端报告的 fallback。
+`first_failure`，只在没有 first cause 时作为终端报告的 fallback。
 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
-| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | 返回 `FailureOr(T).failure`（append 前无改动），或让 body 边界的 `FirstFailure.record` 收到该失败；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
+| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | 返回 `FailureOr(T).failure`（append 前无改动），或让 body 边界/expansion 循环的 `first_failure` 收到该失败；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
 | 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：快照回滚、记 `zassert … rollback`、在声明处拒绝 `internal.check`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
@@ -83,7 +83,7 @@ failure，因为前端已经只放行其中之一，走到这里说明两层不�
 
 zfn 的体在 driver expansion 之前取 snapshot：drive／spawn／lower／verify 任一失败都 restore AIR、
 drop frame keys，再由 body 边界报告 first cause。普通函数不取 snapshot：展开是原位改写，失败就留下
-z instruction；终端报告优先用已记录的 cause，没有 cause 时才用 residual tag。这个不对称是有意的：
+z instruction；终端报告优先用已记录的 `first_failure`，没有 `first_failure` 时才用 residual tag。这个不对称是有意的：
 普通函数的残留就是证据，zfn 的 frame／plan 是一体的，半套不能留。
 
 ### 失败原点：日志与返回值出自同一个助手
@@ -93,21 +93,21 @@ z instruction；终端报告优先用已记录的 cause，没有 cause 时才用
 原点不是装饰，它是“哪一步拒的”的唯一记录。
 
 所以规则是结构性的：**本文件里的每一行 `failure origin=` 都由失败助手写出，每个助手都返回一个已分类的
-`Failure`**。助手是封闭集合：
+`Failure`（spawn 家族返回 `FailureOr(T).failure`）**。助手是封闭集合：
 
 | 助手 | 返回的失败 | 用途 |
 |---|---|---|
-| `walkFailure` | `shape.control_flow{origin}` | body/plan/prologue 的普通步骤 |
-| `walkFailureWithFields` | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
-| `walkFailureWithTag` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
+| `controlFlowFailure` | `shape.control_flow{origin}` | body/plan/prologue 的普通步骤 |
+| `controlFlowFailureFmt` | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
+| `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `driveFailure` | `shape.drive{origin}` | `@resume`/`@cancel` 家族（origin 只进日志） |
-| `selfCheckFailure` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
-| `operandFailure` | `shape.instruction{tag}` | 操作数走查无法回答；不写 origin 日志，tag 就是事实 |
+| `checkFailure` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
+| `operandFailure` | `shape.instruction{tag}` | 操作数走查无法回答；委托 `instructionFailure("operand-walk", tag)`，写 origin 日志 |
 | `spawnRefusal` / `spawnRefusalCause` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；`logSpawnRefusal` 写 `spawn refusal: origin=` |
 
-`FirstFailure.record` 只在 `lowerFnBody` 的 body 边界调用；decoder、expansion、emitter、prologue 全部
-把 `Failure` 放在返回值里，不再接收 `*FirstFailure` 输出参数。`work/tools/gates/check-failure-origins.py`
-（门 `failure-origins`）同时检查 origin 日志的归属和 boundary 的封闭性，所以新增拒绝点必须选一个助手，
+`if (first_failure == null) first_failure = failure;` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的 expansion 循环调用；decoder、expansion、emitter、prologue 全部
+把 `Failure` 放在返回值里，不再写共享累加器。`work/tools/gates/check-failure-origins.py`
+（门 `failure-origins`）同时检查 origin 日志的归属和 first-cause 位置的封闭性，所以新增拒绝点必须选一个助手，
 或把新助手连同它的族一起登记。
 
 拒绝点的细节行（`verify-operand …`、`rewrite-abstain …`、`walk-abstain …`、`spill-rewrite …`）不带
@@ -258,7 +258,7 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
   `resolveTerminalHook`（没有 hook）与 `deliveryPtr`（没有投递目标）；真正的 absence 不要为了
   统一改写成 `FailureOr`。
 - `FailureOr(T)`：要么 `ok: T`，要么 `failure: Failure`。decoder、expansion、plan 步骤、emitter 与
-  prologue 都返回它；调用方传播 `.failure`，body 边界的 `FirstFailure.record` 记 first cause。
+  prologue 都返回它；调用方传播 `.failure`，body 边界和 expansion 循环本地保留 `first_failure`。
   `Failure` 已经区分 `shape`／`internal`；结果联合只有 `FailureOr(T)`，不设专用的 step/spawn
   联合，也不保留兼容别名。
 - `Zcu.SemaError!T` / `!?T`：可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的

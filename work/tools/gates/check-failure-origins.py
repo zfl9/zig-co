@@ -12,8 +12,9 @@ The rule this gate enforces is structural:
   * every such helper returns a classified `Failure` (shape or internal);
   * spawn refusal logs come from the spawn refusal helper, and the constructors return a spawn
     failure;
-  * `FirstFailure.record` appears only in the body boundary (`lowerFnBody`), because nested steps
-    return their cause instead of writing through a shared accumulator.
+  * the first cause is a local `?Failure`; only the body boundary and the drive/spawn loops record
+    it with `if (first_failure == null)`, because nested steps return their cause instead of writing
+    through a shared accumulator.
 
 Nothing else catches a helper that logs and forgets to return the cause: both halves compile, and
 the missing half only shows up when a program is refused.
@@ -36,11 +37,11 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 # Helpers that write the stable origin log and return a `Failure`. A new entry is a failure-channel
 # decision, so it lands here with its family rather than by accident.
 FAILURE_HELPERS = {
-    "walkFailure": "shape.control_flow, no extra fields",
-    "walkFailureWithFields": "shape.control_flow, log carries fields of this origin",
-    "walkFailureWithTag": "shape.instruction, with the tag the message names",
+    "controlFlowFailure": "shape.control_flow, no extra fields",
+    "controlFlowFailureFmt": "shape.control_flow, log carries fields of this origin",
+    "instructionFailure": "shape.instruction, with the tag the message names",
     "driveFailure": "shape.drive, the @resume/@cancel family",
-    "selfCheckFailure": "internal.check.emitted_body, an emitted-body verification failure",
+    "checkFailure": "internal.check.emitted_body, an emitted-body verification failure",
 }
 
 # The spawn refusal is its own log spelling because its payload carries the structured cause the
@@ -55,8 +56,11 @@ SPAWN_REFUSAL_HELPERS = {
 FN_START = re.compile(r"^\s*(?:pub\s+)?(?:inline\s+)?fn (\w+)\(")
 FAILURE_LOG = 'log.debug("failure origin='
 SPAWN_LOG = 'log.debug("spawn refusal: origin='
-BOUNDARY_FN = "lowerFnBody"
-BOUNDARY_RECORD = "first_failure.record("
+# The body boundary and the two expansion loops keep a local first cause while they skip failed
+# sites; only those call sites own the accumulator.
+FIRST_CAUSE_FNS = {"lowerFnBody", "expandDrive", "expandSpawn"}
+FIRST_CAUSE = "if (first_failure == null) first_failure = failure;"
+EXPECTED_FIRST_CAUSES = 5
 
 
 def enclosing_fn(lines, index):
@@ -102,7 +106,8 @@ def main():
     problems = []
     failure_logs = 0
     spawn_logs = 0
-    boundary_records = 0
+    first_causes = 0
+    first_cause_fns = set()
 
     for i, line in enumerate(lines):
         if FAILURE_LOG in line:
@@ -126,14 +131,16 @@ def main():
                     f"{path.name}:{i + 1}: `{name}` writes a spawn refusal log but is not a registered helper"
                 )
 
-        if BOUNDARY_RECORD in line and not line.lstrip().startswith("//"):
-            boundary_records += 1
+        if FIRST_CAUSE in line and not line.lstrip().startswith("//"):
+            first_causes += 1
             name, _ = enclosing_fn(lines, i)
-            if name != BOUNDARY_FN:
+            if name not in FIRST_CAUSE_FNS:
                 problems.append(
-                    f"{path.name}:{i + 1}: `first_failure.record` outside `{BOUNDARY_FN}`; "
-                    "return the Failure from the nested step and record it at the body boundary"
+                    f"{path.name}:{i + 1}: first cause recorded outside {sorted(FIRST_CAUSE_FNS)}; "
+                    "return the Failure from the nested step and record it at the body boundary or expansion loop"
                 )
+            else:
+                first_cause_fns.add(name)
 
     bodies = declared_bodies(lines, set(FAILURE_HELPERS) | set(SPAWN_REFUSAL_HELPERS))
     for name, family in FAILURE_HELPERS.items():
@@ -160,8 +167,20 @@ def main():
     for i, line in enumerate(lines):
         if "decline.record(" in line or "decline step=" in line:
             problems.append(
-                f"{path.name}:{i + 1}: retired failure channel; return `Failure` or record through `FirstFailure` at the boundary"
+                f"{path.name}:{i + 1}: retired failure channel; return `Failure` or use the local first-cause form"
             )
+
+    if first_causes != EXPECTED_FIRST_CAUSES:
+        problems.append(
+            f"{path.name}: expected {EXPECTED_FIRST_CAUSES} first-cause records, found {first_causes}; "
+            "update this gate with the new body boundary or expansion loop"
+        )
+    missing_first_cause_fns = FIRST_CAUSE_FNS - first_cause_fns
+    if missing_first_cause_fns:
+        problems.append(
+            f"{path.name}: first cause missing from {sorted(missing_first_cause_fns)}; "
+            "each body boundary and expansion loop must keep its local first cause"
+        )
 
     if problems:
         for problem in problems:
@@ -173,7 +192,7 @@ def main():
         return 1
     print(
         f"failure origins: OK  {failure_logs} failure origin log(s) in {len(FAILURE_HELPERS)} helpers, "
-        f"{spawn_logs} spawn refusal log(s), {boundary_records} boundary record(s)"
+        f"{spawn_logs} spawn refusal log(s), {first_causes} first-cause record(s)"
     )
     return 0
 
