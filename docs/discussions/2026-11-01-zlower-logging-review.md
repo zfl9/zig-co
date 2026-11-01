@@ -20,8 +20,11 @@
 > 同日的后续裁定把最后两条例外也并入了普通事件语法：失败记录改为 `failure: <origin>` /
 > `spawn-refusal: <origin>`，自检日志改为 `self-check: <violation>`，回滚改为
 > `rollback: func=...`；`Check.token()` 中返回自由文本的那一个改名为 `Check.detail()`，
-> `local-no-segment` 的 `side=alloc|user` 改为 `role=definition|use`。本文 §4.2、§6 中“保留两个
-> 精确前缀”的建议是历史方案，现行契约以 `docs/failure-handling.md` 与 `docs/open-issues.md` 为准。
+> `local-no-segment` 的 `side=alloc|user` 改为 `role=def|use`。日志字段 `user`、`user_tag`、
+> `user_pos` 也分别改为 `use_inst`、`use_tag`、`use_pos`；`user_seg` 局部量并入 `use_seg`。代码里
+> 表示 AIR 使用指令的 `user`（`UsersIndex`、`user` 参数）保留，它与“人类用户”和 `use` 边区分。
+> 本文 §4.2、§6 中“保留两个精确前缀”的建议是历史方案，现行契约以 `docs/failure-handling.md` 与
+> `docs/open-issues.md` 为准。
 
 ---
 

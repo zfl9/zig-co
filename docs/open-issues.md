@@ -208,7 +208,7 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `3d42e2d4d086ca837d0f08a6a92bad87d8419975c7da86a75de8d52b505a3acc`
+指纹 `d33b367b7a2707ab9660581ef17d8a4258a664c3e4fe72725c780ec2b2a4f210`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 spawn 拒绝现在只有 `spawnRefusal(T, origin, ?Cause)` 一个构造器：`cause` 为 null 表示无结构化原因，
 helper 自己写 `spawn-refusal: <origin>`。操作数走查直接使用 `instructionFailure("operand-walk", tagOf(...))`，
@@ -216,7 +216,7 @@ helper 自己写 `spawn-refusal: <origin>`。操作数走查直接使用 `instru
 `controlFlowFailure` / `controlFlowFailureFmt` / `instructionFailure` / `driveFailure` /
 `checkFailure`。日志 key 是 `failure: <origin>` / `spawn-refusal: <origin>`；全部事件统一为
 kebab-case + subject/`key=value`，门 `log-schema` 守着词法、字段表和“不得再长回 `getenv`/`ZIG_CO_*`”。
-最近一次验证（2026-11-01，失败/自检 subject 语法与缓存组锁；指纹 `3d42e2…`）：构建 **BUILD OK**、
+最近一次验证（2026-11-01，失败/自检 subject 语法、def/use 字段与缓存组锁；指纹 `d33b367b…`）：构建 **BUILD OK**、
 `z_lowering` 单测 **25/25**、正例抽样 **65/65**（keyword `zcall`，runfail/crash/timeout 全 0）、
 拒降 **81/81**（`./work/run-reject.sh`）、结构门 **32/32 pass / 0 red / 0 skip**
 （`./work/gates.sh` exit 0，含 `log-schema`、`failure-origins`、`cache-lock` 的覆盖）。
@@ -833,8 +833,9 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 **现状**：`z_lowering.zig` 的调试输出只有一个 scoped log（`std.log.scoped(.z_lowering)`），不再有
 `getenv` 调试开关。事件头统一为行首小写 kebab-case + `:`，失败/自检事件先给一个 subject，随后字段统一为小写 snake_case + `key=value`；
 失败记录也使用普通事件语法：`failure: <origin>` 与 `spawn-refusal: <origin>`，不再保留精确
-前缀例外。自检失败改用 `self-check: <violation>`，回滚改用 `rollback: func=...`；`zassert` 与
-`assert-lowered` 这两个带 assert 语义的日志词已从源码、门和活文档退场。词法与每个事件的用途写在
+前缀例外。自检失败改用 `self-check: <violation>`，回滚改用 `rollback: func=...`；数据流字段用
+`def`/`use` 命名（`def_pos`、`use_inst`、`use_tag`、`use_pos`），代码里的 AIR `user` 保留。`zassert`
+与 `assert-lowered` 这两个带 assert 语义的日志词已从源码、门和活文档退场。词法与每个事件的用途写在
 `docs/failure-handling.md` 的“诊断：哪些日志行必须保留”节，判据是门 `log-schema`
 （`work/tools/gates/check-log-schema.py`）：它检查事件名、字段名，并断言
 `getenv`/`ZIG_CO_*` 不再出现在本文件。
@@ -851,6 +852,10 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 - 自检日志从 `zassert: detail=...` 改为 `self-check: <violation>`；`checkLowered` 的回滚行从
   `zassert: detail=rollback` 改为 `rollback: func=...`；`Failure.Internal.Check` 的 `.lowered` token
   从 `assert-lowered` 改为 `check-lowered`。这些日志不 panic，因此不再使用 assert 字样。
+- 数据流日志字段统一为 `def`/`use` 名称：`user`、`user_tag`、`user_pos` 改为 `use_inst`、`use_tag`、
+  `use_pos`；`local-no-segment` 的 `role=definition` 改为 `role=def`；局部量 `user_seg` 并入
+  `use_seg`。代码里的 AIR 使用指令仍叫 `user`（`UsersIndex`、`user` 参数），注释里的英文
+  `definition` 保留全词，只有标识符/日志值使用标准缩写 `def`。
 - census/审计事件名改为 kebab-case：`frame-bytes:`、`frame-padding:`、`body-slot-placement:`、
   `spill-placement:`、`call-result-delivery:`、`value-container-placement:`、`yield-value-placement:`、
   `local-demote:`、`local-demote-also:`、`local-no-segment:`、`local-stack-residency:`、
@@ -865,7 +870,7 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 保留只会把 `std.posix.getenv` 的宿主限制、未知值静默失效和每次 body 重读带进生产路径。盘点与取舍
 记录见 `docs/discussions/2026-11-01-zlower-logging-review.md`。
 
-**验证（2026-11-01，指纹 `3d42e2d4…`）**：`./work/build.sh` **BUILD OK**；`./work/run-unit.sh z_lowering`
+**验证（2026-11-01，指纹 `d33b367b…`）**：`./work/build.sh` **BUILD OK**；`./work/run-unit.sh z_lowering`
 **25/25**；正例抽样 **65/65**（keyword `zcall`，runfail/crash/timeout 全 0）；`./work/run-reject.sh`
 **81/81**；`./work/gates.sh` **32/32 pass / 0 red / 0 skip**；`teeth` 负例 **26/26**。按用户裁定
 未跑全量矩阵：本次只改日志事件/字段/方法名、缓存锁与文档，未改发射逻辑。
@@ -895,7 +900,7 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 互斥、`ZIG_CO_CACHE_LOCK_WAIT=0`、释放后重取和嵌套继承；它不触碰真实 cache，也不和门池的锁
 冲突。`check-work-tree-hygiene.sh` 把 `work/tmp/locks/` 登记为固定目录。
 
-**验证（2026-11-01，指纹 `3d42e2d4…`）**：并发启动 `./work/run-unit.sh z_lowering` 与
+**验证（2026-11-01，指纹 `d33b367b…`）**：并发启动 `./work/run-unit.sh z_lowering` 与
 `./work/run-tests.sh zcall`，后者打印 `cache group 'global' is busy` 并等待，两者分别 **25/25**、
 **65/65**，未出现 `rm: Directory not empty`；`./work/run-reject.sh` **81/81**；
 `./work/gates.sh` **32/32 pass / 0 red / 0 skip**（含 `cache-lock` 与 `teeth` 26 例）。

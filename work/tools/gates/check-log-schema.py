@@ -76,8 +76,8 @@ FIELD_KEYS = {
     "func",
     "body_id",
     "inst",
-    "user",
-    "user_tag",
+    "use_inst",
+    "use_tag",
     "candidate_inst",
     "candidate_tag",
     "target_inst",
@@ -142,7 +142,6 @@ FIELD_KEYS = {
     "also_reason",
     "kind",
     # verification positions
-    "user_pos",
     "def_pos",
     "use_pos",
     "def_block",

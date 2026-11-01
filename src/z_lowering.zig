@@ -6986,14 +6986,14 @@ fn buildUsersIndex(
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
         if (!order_walk.seg_of.contains(user)) continue;
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return .{ .failure = checkFailure(.missed_ref, "user_tag={s} user={d}", .{
+            return .{ .failure = checkFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
                 @tagName(tagOf(sema, user)), inst_idx,
             }) };
         }
         collected.clearRetainingCapacity();
         const outcome = try walkInstruction(&walker, user, .{ .collect = &collected });
         if (!outcome.ok) {
-            log.debug("walk-abstain: user={d}", .{inst_idx});
+            log.debug("walk-abstain: use_inst={d}", .{inst_idx});
             return .{ .failure = instructionFailure("operand-walk", tagOf(sema, user)) };
         }
         // A user reads a definition once whatever its operand list says: the placement passes below
@@ -7128,7 +7128,7 @@ fn localStaysOnStack(
         // Name the role that has no segment: the criterion cannot tell a dead local apart from a
         // walk that never reached this instruction, and only the tag says which shape is behind the
         // demotion.
-        log.debug("local-no-segment: role=definition tag={s}", .{@tagName(tagOf(sema, local_inst))});
+        log.debug("local-no-segment: role=def tag={s}", .{@tagName(tagOf(sema, local_inst))});
         return false;
     };
     // A call site copies its operands from `air_extra` into the child frame, so the word search below
@@ -7179,7 +7179,7 @@ fn localStaysOnStack(
             }
             continue;
         }
-        const user_seg = order_walk.seg_of.get(user) orelse {
+        const use_seg = order_walk.seg_of.get(user) orelse {
             // Log only for the rule that decides the reason: a hidden `no_segment` is collected in
             // the set below, and emitting its line twice would inflate that count in the census.
             if (first == null) {
@@ -7191,7 +7191,7 @@ fn localStaysOnStack(
             fired.insert(.no_segment);
             continue;
         };
-        if (user_seg != local_seg) {
+        if (use_seg != local_seg) {
             if (first == null) first = .different_segment;
             fired.insert(.different_segment);
         }
@@ -7257,13 +7257,13 @@ fn zInstReadsStayInRun(
             }
             continue;
         }
-        const user_seg = order_walk.seg_of.get(user) orelse return false;
-        if (user_seg != run_seg) return false;
+        const use_seg = order_walk.seg_of.get(user) orelse return false;
+        if (use_seg != run_seg) return false;
         // A read the loop carries back runs after a suspend point even though it is written down in this
         // same run, and the z instruction's own earlier execution in that body means the slot write has
         // already happened in the run that reaches this read.
         if (useIsLoopCarried(sema, order_walk, user, .{ .value = z_inst })) {
-            log.debug("carried: kind=z_inst user={d} anchor={d}", .{
+            log.debug("carried: kind=z_inst use_inst={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(z_inst),
             });
             return false;
@@ -7366,16 +7366,16 @@ fn valueContainerStaysOnStack(
             if (!brNamesContainerLive(sema, user, container_inst)) continue;
         }
         if (suspendPointRunsAfterUse(order_walk, user)) {
-            log.debug("carried: kind=container user={d} anchor={d}", .{
+            log.debug("carried: kind=container use_inst={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(container_inst),
             });
             return false;
         }
-        const user_seg = order_walk.seg_of.get(user) orelse return false;
+        const use_seg = order_walk.seg_of.get(user) orelse return false;
         if (common_seg) |seg| {
-            if (seg != user_seg) return false;
+            if (seg != use_seg) return false;
         } else {
-            common_seg = user_seg;
+            common_seg = use_seg;
         }
     }
     var call_result_target_it = call_result_target.iterator();
@@ -7576,7 +7576,7 @@ fn reportMissedRef(
     target: Air.Inst.Index,
     payload_offset: u8,
 ) void {
-    log.err("operand-walk-miss: user={d} user_tag={s} target_inst={d} payload_offset={d}", .{
+    log.err("operand-walk-miss: use_inst={d} use_tag={s} target_inst={d} payload_offset={d}", .{
         @intFromEnum(user), @tagName(tagOf(sema, user)), @intFromEnum(target), payload_offset,
     });
 }
@@ -9205,7 +9205,7 @@ fn checkEmittedBody(
     try pos_of.reset(gpa, @intCast(sema.air_instructions.len));
     for (body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
-            return .{ .failure = checkFailure(.duplicate, "user_tag={s}", .{@tagName(tagOf(sema, inst))}) };
+            return .{ .failure = checkFailure(.duplicate, "use_tag={s}", .{@tagName(tagOf(sema, inst))}) };
         }
         pos_of.set(inst, @intCast(pos));
     }
@@ -9257,7 +9257,7 @@ fn checkEmittedBody(
             // A flagged instruction names an operand the walk does not report, so the check below
             // would read a short operand list and pass on a shape it cannot see.
             if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-                return .{ .failure = checkFailure(.missed_ref, "user_tag={s} user={d} pos={d}", .{
+                return .{ .failure = checkFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d}", .{
                     @tagName(tagOf(sema, inst)), inst_idx, pos,
                 }) };
             }
@@ -9277,7 +9277,7 @@ fn checkEmittedBody(
                     const hit = try walker.visit(inst, .{ .find = candidate });
                     if (!hit.found) continue;
                     invisible = true;
-                    log.debug("verify-operand: candidate_inst={d} candidate_tag={s} user_tag={s} user_pos={d}", .{
+                    log.debug("verify-operand: candidate_inst={d} candidate_tag={s} use_tag={s} use_pos={d}", .{
                         candidate_usize, @tagName(tagOf(sema, candidate)), @tagName(tagOf(sema, inst)), pos,
                     });
                     // A store names two operands and the walker may read only one of them, so the
@@ -9305,7 +9305,7 @@ fn checkEmittedBody(
                     break;
                 }
                 if (invisible) {
-                    return .{ .failure = checkFailure(.dominance, "user_tag={s} block={d}", .{
+                    return .{ .failure = checkFailure(.dominance, "use_tag={s} block={d}", .{
                         @tagName(tagOf(sema, inst)), block,
                     }) };
                 } else {
@@ -9365,7 +9365,7 @@ fn checkSlotAlign(
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
         const want = try naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
-            return .{ .failure = checkFailure(.slot_align, "user_tag={s}", .{@tagName(tagOf(sema, inst))}) };
+            return .{ .failure = checkFailure(.slot_align, "use_tag={s}", .{@tagName(tagOf(sema, inst))}) };
         }
     }
     return .{ .ok = {} };
@@ -10575,12 +10575,12 @@ const BodyPrologue = struct {
                 .replace = .{ .old = old, .new = new },
             });
             if (!outcome.ok) {
-                log.debug("rewrite-abstain: context={s} user={d}", .{ context.token(), @intFromEnum(user) });
+                log.debug("rewrite-abstain: context={s} use_inst={d}", .{ context.token(), @intFromEnum(user) });
                 return .{ .failure = instructionFailure("operand-walk", tagOf(self.sema, user)) };
             }
             if (dataHoldsRef(self.sema, user, old)) |word| {
                 reportMissedRef(self.sema, user, old, word);
-                return .{ .failure = checkFailure(.missed_ref, "user_tag={s} user={d}", .{
+                return .{ .failure = checkFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
                     @tagName(tagOf(self.sema, user)), @intFromEnum(user),
                 }) };
             }
@@ -10671,12 +10671,12 @@ const BodyPrologue = struct {
                 // original value live across the suspension the frame slot exists to survive.
                 if (use_seg <= def_seg) {
                     if (!useIsLoopCarried(self.sema, self.order_walk, user, .{ .value = def })) continue;
-                    log.debug("carried: kind=spill user={d} anchor={d}", .{
+                    log.debug("carried: kind=spill use_inst={d} anchor={d}", .{
                         @intFromEnum(user), @intFromEnum(def),
                     });
                 }
                 if ((try self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr)).failureOrNull()) |failure| {
-                    log.debug("spill-rewrite: user={d}", .{@intFromEnum(user)});
+                    log.debug("spill-rewrite: use_inst={d}", .{@intFromEnum(user)});
                     return .{ .failure = failure };
                 }
             }
@@ -10736,9 +10736,9 @@ const BodyPrologue = struct {
         var user_cursor = self.order_walk.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
-            const user_tag = tagOf(self.sema, user);
-            if (readsNothing(user_tag)) continue;
-            if (user_tag == .br and dataOf(self.sema, user).br.block_inst == def) continue;
+            const use_tag = tagOf(self.sema, user);
+            if (readsNothing(use_tag)) continue;
+            if (use_tag == .br and dataOf(self.sema, user).br.block_inst == def) continue;
             const placed = if (single) |value|
                 try self.redirectRead(&walker, user, def, value)
             else

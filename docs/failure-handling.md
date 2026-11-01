@@ -187,6 +187,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - 值用 tag 名（`@tagName`，snake_case）或 origin/context token（kebab-case）；自由文本只允许作为
   最后一个字段的值（`plan-audit-fail` 的 `reason=`、`residue` 的 `failure_detail=`），且字段名要说明
   它是文本。`reason=` 也用于 `@tagName` 的 token（`survey`、`local-demote`），不要一律当文本解析。
+- 数据流字段用 `def`/`use` 命名：`def_pos`、`def_block`、`use_inst`、`use_tag`、`use_pos`。代码和注释里
+  的 `user` 仍表示 AIR 使用指令（`UsersIndex`、`user` 参数），不进入日志字段；日志不写 `user=`。
 
 ### 失败与自检
 
@@ -218,7 +220,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 常开的失败信号（`log.err`，绝不靠环境变量）：
 
-- `operand-walk-miss: user=... user_tag=... target_inst=... payload_offset=...` —— 操作数走查漏掉一个
+- `operand-walk-miss: use_inst=... use_tag=... target_inst=... payload_offset=...` —— 操作数走查漏掉一个
   引用。命中即内部不变量破坏，调用方同时采取保守动作。**不要**在没有门盯着的情况下加 `log.err` 行。
 
 已退役：`operand audit: ...` 随 `ZIG_CO_AUDIT_AIR_OPERANDS` 一起删除；`zverifier` 门随
@@ -251,10 +253,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `value-container-placement: stack=... frame=...` /
   `yield-value-placement: direct=... frame=...` —— 投递阶梯普查
   （`work/tools/gates/check-delivery-ladder.py` 解析这些形状）。
-- `carried: kind=... user=... anchor=...` —— 跨挂起点载体普查（`work/tools/gates/check-carrier-reach.py`；
+- `carried: kind=... use_inst=... anchor=...` —— 跨挂起点载体普查（`work/tools/gates/check-carrier-reach.py`；
   `census-frame-bytes.py` 也读它）。
 - `local-demote: reason=...` / `local-demote-also: inst=... reason=... also_reason=...` /
-  `local-no-segment: role=definition|use tag=... is_member=...` / `local-stack-residency: allocs=... stack_resident=...` /
+  `local-no-segment: role=def|use tag=... is_member=...` / `local-stack-residency: allocs=... stack_resident=...` /
   `store-of-alloc: context=... inst=... air_len=...` —— 降级、段、提升三种分析要 grep 的分类行
   （记录在 `docs/sessions/2026-09-18-c1-alloc-census.md` 与帧字节/ROI 文档里；帧字节那行是唯一
   有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的分类，所以这些名字是分析
@@ -262,12 +264,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ### 细节追踪
 
-- `verify-operand: candidate_inst=... candidate_tag=... user_tag=... user_pos=...` —— 发射体检查里
+- `verify-operand: candidate_inst=... candidate_tag=... use_tag=... use_pos=...` —— 发射体检查里
   一个操作数在定义前不可见时，点名候选与使用者。
 - `verify-store: inst=... air_len=... ptr_tag=... value_tag=...` —— emit-verify 里的 store 落位记录：
   交给操作数检查的那个形状（小的 AIR index 是源指令，计划期一体长之外的是合成材料）。
 - `verify-place: def_pos=... use_pos=... def_block=... use_block=...` —— 支配检查失败时的位置对照。
-- `walk-abstain: user=...` / `rewrite-abstain: context=... user=...` / `spill-rewrite: user=...` ——
+- `walk-abstain: use_inst=...` / `rewrite-abstain: context=... use_inst=...` / `spill-rewrite: use_inst=...` ——
   走查、改写、落槽各步骤的旁注；它们不带 `failure:` 事件头，不是另一个 failure。
 
 ## 没有夹具的守卫：不可达与内部态
