@@ -162,6 +162,11 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 - **矩阵规模按改动面匹配**：纯注释/单用例改动（含新增/修改用例文件）用 keyword 过滤子集即可
   （如 `./work/run-tests.sh <kw>`）；**全量矩阵只留给编译器源码（`src/`、`lib/std/`）改动收口 / 里程碑**；
   **“想拿一个新的总数报数”不是理由**——报数口径 = **上一轮全量 + 本轮 keyword 子集**。
+- **迭代途中抽样，收口时一次全量**：同一个主题的多步改动（即使动的是 `src/`）不必每步跑全量——
+  中途形状是没人会引用的中间态，而全量是水线的测量，不是进度条；跑法按“受影响的关键词族”抽样
+  （如改失败分类走 `run-tests.sh zcall spawn`、改 resume 路径走 `run-tests.sh resume`），
+  并在**主题收口 / 交接 / 阶段判据**处跑**一次**全量，用那一次的读数报水。中途自己也要判断
+  “这次改动到底能不能被抽样看见”：改的是抽样覆盖不到的语料面时，抽样的绿不算证据。
 - **模式频率**：日常验证**只跑 Debug**；`-OReleaseFast` 与 `-OReleaseSmall`
   **只在里程碑跑**——并入主干、大切片落地、最终评估前。
   * **唯一例外**：改动若触及**已知“只有 Release* 才现形”的危险类**（悬垂指针 / 生命周期 /
@@ -670,7 +675,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
-| `decodeFailure` / `decodeFailureFmt` / `instructionFailure` / `driveFailure` / `checkFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留。前两个写 `.decode.air`（读不动拿到的体），`spawnRefusal` 只有带尺寸的那一档进 `shape` |
+| `decodeFailure` / `decodeFailureFmt` / `decodeCalleeFailure` / `instructionFailure` / `driveFailure` / `checkFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`spawnRefusal` 只有带尺寸的那一档进 `shape`（第三个参数 `?FrameTooLarge` 就是分类开关，不是可选载荷） |
 
 - **同一失败语义只有一个通道**：形状不支持走 `FailureOr.failure`；编译器自检走 `check*` + 回滚，
   失败同样返回 `Failure`；内部不变量或门后不可能走 `abortCompilation`。
@@ -745,7 +750,8 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 |---|---|---|
 | 失败原因借用成功谓词 | `if (!fits(...)) reason = .fits_block`；失败枚举成员叫 `fits_*` | 失败名写失败：`block_overflow` / `nest_too_deep`。成功谓词只做 guard；若失败属于自检，把它迁到自检族（`Survey.Audit`），不要留在形状原因里。 |
 | 同一概念多套拼法 | `suspend_sites` / `resume_rank` / `yields` 同指挂起点；`user_args` 同时指三类载荷 | 先列概念表，再决定一个词。只有角色真的不同时才分层（调用侧 `user_args` 对 callee 侧 `user_param_insts`），并在声明处写明。 |
-| 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词：`assert*`（panic）、`check*`（返回判定）、`fail*`（已知失败点的 fail-fast）、`report*`（只诊断）、`decodeFailure`/`decodeFailureFmt`/`instructionFailure`/`driveFailure`/`checkFailure`（返回已分类 `Failure`）；`verify*` 不再开新名字。 |
+| 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词：`assert*`（panic）、`check*`（返回判定）、`fail*`（已知失败点的 fail-fast）、`report*`（只诊断）、`decodeFailure`/`decodeFailureFmt`/`decodeCalleeFailure`/`instructionFailure`/`driveFailure`/`checkFailure`（返回已分类 `Failure`）；`verify*` 不再开新名字。 |
+| 同一件事两种命名方式 | 失败助手大多按**类**命名（`decodeFailure` 写 `internal.decode`），而 `spawnRefusal` 按**它写的日志事件**命名 | 命名跟着读者能看见的那一面：助手的返回决定用户读到哪族措辞，所以按类命名；`spawnRefusal` 拥有自己的事件（`spawn-refusal: <origin>`，一个 writer 一条日志），按事件命名才能与那行日志对得上，而“refusal”对 shape 与 internal 两档都成立。不要把它“统一”成 `spawnFailure`；若哪天多出第二种结构化原因，“带尺寸进 shape”就不再是单条规则，那时才应改成按类拆。 |
 | 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
 | 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`residue` 只描述未展开状态，不描述定位或投递。 |
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断 residue，连 planted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZResidueTag`（未展开）、`Air.isZPlantedTag`（留给后端）；搜索待展开族用 `wantsExpansionTag`。 |
