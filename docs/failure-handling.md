@@ -52,7 +52,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 | 类 | 成员 | 装什么 |
 |---|---|---|
 | `shape` | `nesting_limit`／`instruction{tag}`／`spawn{FrameTooLarge}` | 用户改源码就能避开的构造：嵌套上限、走查没有 lowering 的指令、`@spawn` 分配体积装不进 head 的 u32 字段 |
-| `internal` | `check{emitted_body\|lowered_body\|plan_audit\|survey_audit}` | 对**自己产出**的验证及其结论 |
+| `internal` | `check{emitted_body\|lowered_air\|plan_audit\|survey_audit}` | 对**自己产出**的验证及其结论 |
 | `internal` | `decode{air\|callee\|spawn\|drive}` | 对**拿到的体或它点名的 callee** 的读取不成立：前端布局、容器体、自己派生的 plan、spill 候选，以及 `zcall` 指向的 callee 的体与推断错误集 |
 | `internal` | `residue{tag}` | 未展开的 z instruction（普通函数），只作终端报告的 fallback |
 
@@ -93,21 +93,21 @@ ICE 报文不属于 log schema：`abortCompilation` 的 84 个调用点是崩溃
 
 **同一档位在报文里也要分族**：`Failure` 顶层只有 `shape`／`internal` 两类，措辞不共用——
 `shape` 的成员（`nesting_limit`／`instruction`／`spawn`）点名用户写的构造；`internal.check`
-（`emitted_body`／`lowered_body`／`plan_audit`／`survey_audit`）说编译器自己的产出没过检查；`internal.decode`
+（`emitted_body`／`lowered_air`／`plan_audit`／`survey_audit`）说编译器自己的产出没过检查；`internal.decode`
 （`air`／`callee`／`spawn`／`drive`）说某一步读不动它拿到的体。每个成员的 note 与自己的名字同词
-（`the emitted body`／`the lowered body`／`the plan audit`／`the survey audit`），除 `plan_audit` 外都
+（`the emitted body`／`the lowered AIR`／`the plan audit`／`the survey audit`），除 `plan_audit` 外都
 带一个只有本族能拼出的 token：
 
 - `check.emitted_body`／`check.survey_audit`：`the <artifact> failed \`<token>\``；
-- `check.lowered_body`：`the lowered body failed \`<token>\``——token 点名**坏的是哪条不动量**
+- `check.lowered_air`：`the lowered AIR failed \`<token>\``——token 点名**坏的是哪条不动量**
   （`lowered-residual-z-inst`、`lowered-dangling-or-out-of-order-use`…），不再把三种可能并列给读者猜；
 - `check.plan_audit`：`the plan audit could not account for this body: <reason>`——审计的结论本身就是
   一句可行动的话，十八句 verdict 各自成句，换成 token 只会多出一张对照表（见 `conventions.md` §8.9）；
 - `decode.*`：`could not read <subject> (\`<token>\`)`，subject 由成员给出（`this body`／`the callee of
   this zcall`／`the spawn parts Sema emitted`／`the @resume or @cancel drive`）。
 
-token 按 `EmittedBodyViolation.token()`／`LoweredBodyViolation.token()`／`Survey.Audit.token()`／原样
-origin 拼写。`LoweredBodyViolation` 的八个 token 与 `self-check:` 行**同一个字符串**（`lowered-` 前缀 +
+token 按 `EmittedBodyViolation.token()`／`LoweredAirViolation.token()`／`Survey.Audit.token()`／原样
+origin 拼写。`LoweredAirViolation` 的八个 token 与 `self-check:` 行**同一个字符串**（`lowered-` 前缀 +
 不动量本名），所以 `grep lowered-residual-z-inst` 同时命中日志行、ICE note 与 `residue:` 的
 `failure_detail=`。`Survey.Audit` 的六个表检查是
 `internal.check.survey_audit`，不是形状：五个 `fits_*` 的表容量与平铺 `z_yield` 普查程序写什么都造不出来。
@@ -140,7 +140,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 | `decodeCalleeFailure` | `internal.decode.callee{origin}` | 读不动 `zcall` 点名的 callee：`callee-analysis`（ensure 它的体）、`callee-ies-unresolved`（它的推断错误集还开着） |
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `driveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
-| `checkFailure` | `internal.check.emitted_body{violation}` | 自产体的四项验证（每个提交体一次） |
+| `checkFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的四项裁决：`duplicate`／`dominance`／`slot_align` 来自提交门（`checkEmittedBody` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
 | `spawnRefusal` | `shape.spawn{FrameTooLarge}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；带尺寸的那一个才进 shape |
 
 `decodeFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `decode`，可观测性
@@ -230,7 +230,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`body-walk-<shape>`、`emit-verify-<kind>`、`call-<kind>`、`yield-<kind>`）。
   这一行只由 failure 助手写（上一节的封闭集合，门 `failure-origins` 守着），所以"日志里有 origin"与
   "报文拿得到原因"是同一件事；origin 本身只进日志，用户报文按族措辞。不是所有 `Failure` 都走助手：
-  `lowerZFnBody` 的 `internal.check.lowered_body`（回滚行 `rollback: func=...`）、`buildPlan` 的
+  `lowerZFnBody` 的 `internal.check.lowered_air`（回滚行 `rollback: func=...`）、`buildPlan` 的
   `internal.check.survey_audit`／`shape.nesting_limit`／`internal.check.plan_audit`（`survey:`／`plan-audit-fail:` 旁注）
   是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
 - `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志，唯一带尺寸的那档把三个
@@ -239,7 +239,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `Failure`，所以不属于 `failure:` 家族；subject 由 `AbiSizeSubject` 枚举给出。
 - `self-check: <violation> ...` —— 自检失败：悬垂操作数、替换只读走查器，以及 lowered 体的八条不动量。
   只有不变量真的破了才打。`violation` 是封闭 token：两条独立检查（`dangling-operand`、
-  `replace-on-read-only-walker`），加上 `LoweredBodyViolation` 的八个 `lowered-*`——这八个由
+  `replace-on-read-only-walker`），加上 `LoweredAirViolation` 的八个 `lowered-*`——这八个由
   `loweredBodyViolation` 一个助手写出并原样作为 `Failure` 返回，所以日志行与 ICE note 里的 token 是同一个字符串。
   字段规则：每条都点名它在体里的位置；读得到指令的给 `inst=`，读不到指令的给引起失败的那个量
   （`payload_offset=`／`body_len=`／`air_len=`，或 `depth=`／`cap=`）；能读 tag 的五条（`lowered-nested-body-unreadable`、

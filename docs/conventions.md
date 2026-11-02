@@ -606,7 +606,8 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 | 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数） | 两者混用 |
 | 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（必要时 `child_result_ty`） | 单字母 `R` |
 | 调用侧实参 / callee 侧形参 | `user_args`（`[]CallArg`）/ `user_param_insts`（`.arg` 序列） | 用 `user_args` 指 callee 的 `.arg` 序列 |
-| lowered zfn 的输出体 | `lowered_body` / `emitted_body` | `z_main`（pass 自己的输出不挂方言前缀） |
+| 发射器正在拼的平坦输出体（未提交前的那条指令序列） | `emitted_body` | `z_main`（pass 自己的输出不挂方言前缀）；也不用 `lowered_body` 称呼它 |
+| 提交（`setMainBody`）后的整份 AIR（main block ＋派生的体表） | `lowered_air` | `lowered_body`（把两者当同义写法，会让一个拼法指两个对象） |
 
 `Air.hasZTag` 回答“还有任何 z tag”（residue + planted）；residue 用 `Air.isZResidueTag`，planted 用
 `Air.isZPlantedTag`，待展开族用 `wantsExpansionTag`。不要把 `hasZTag` 当 residue 判定，也不要让

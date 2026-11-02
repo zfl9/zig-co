@@ -21,7 +21,7 @@
 |---|---|---|
 | zfn | 源级函数（关键字）；它的声明是 z 协程的源形态 | `zirZTask` |
 | lowered zfn | 一个 zfn 经 z lowering 后得到的单一机器函数；使用 zfn ABI 并返回 `DriveStatus` | `lowerFnBody` |
-| lowered body | lowered zfn 的函数体；普通函数被原地展开的 body 不叫此名 | `lowerFnBody` |
+| lowered body | lowered zfn 的函数体；普通函数被原地展开的 body 不叫此名。代码里分两段称呼：发射器正在拼的平坦序列叫 `emitted_body`，它提交后作为 AIR 表被 pass 自审时叫 `lowered_air` | `lowerFnBody` / `lowered_air` |
 | task | 运行期实例（`@Task()`）；其 `state` 是 root 聚合状态，不是 per-call 状态 | `Task` |
 | DriveStatus | 一次 drive 的返回状态（`yielded`/`done`）；zcall 链上每个 callee 各返回自己的值 | `DriveStatus` |
 | UserRet | zfn 声明的用户返回类型（进 `Task.state.done` 载荷）；与 `DriveStatus` 是两个轴：`UserRet` 是用户写的，`DriveStatus` 是 drive 的机器返回 | `zfn_user_ret_types` / `zUserRetTyOf` |

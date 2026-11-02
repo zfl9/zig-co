@@ -99,14 +99,14 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 零位值的存储与结果位置 | 存储看 `hasRuntimeBits`：零位值不建容器/调用结果/spill 槽（读者取 OPV 常量），不发射 store（`isValueCarrier` 按它判，`emitRetArm`/`emitSpills` 按操作数类型判，`appendStore` 对零位 pointee 直接 ICE 钉住漏判）；零位 local 仍留槽，因为地址本身可观察。结果位置三态：有位用 `*UserRet`；零位且单值传 typed null，callee 不建 `ResultPointer`、`ret_ptr` 改指零位 `alloc`；无值类型拒绝。零位 store 只可能由本 pass 造出（Sema 对单值 pointee 的 store 直接丢弃），所以上面的 ICE 就是漏判的哨兵 | `tests/zst-*.zig`（42 例：`u0`／单变体 enum|union／`[N]u0`／packed／零位数组的 Result、容器、local、slice、ctx 字段，literal 与 runtime 两档，spawn 与 zcall 双路） |
 | 零位 yield/zcall 值的使用点 | 值语义看 `typeHasOnePossibleValue`：零位挂起值的每个读者（普通调用实参、容器交付、可选包装、volatile store、br）改写为该类型的 OPV 常量（`placeZeroWidthReads` → `placeReads(..., null)`），不再按 `uses` 猜交付形状；无值类型（`noreturn`／空 enum）落回拒绝 | `tests/zst-yield-empty-use.zig`、`zst-zcall-empty-two-uses.zig`、`zst-consumer-{single-call,br-two}.zig`、`zst-yield-enum-call.zig` |
 | 零位 loop switch 的 case 选择 | 零位操作数没有可比的值，单值类型也不需要比较：case item 与 range 端点都必须 coerce 成操作数类型，因此全都等于操作数，**第一个带 item 或 range 的 case 就是命中的那个**。`Emitter.emitSwitch` 把它折叠成一条 `z_br`（链一条不发），`switch_dispatch` 无槽只回跳；同源的普通 `switch` 由 Sema 按类型解析掉，运行期只剩 loop switch。无值类型（`noreturn`／空 enum）带 item 的形状到不了这里（Sema 拒绝无法 coerce 的 item），拒绝时 debug origin 是 `body-walk-switch-zero-width`，报文只说这是本 pass 尚不支持的控制流形状 | `tests/zst-loop-switch-*.zig`（3 例：item、case 内挂起后重派、range） |
-| 诊断措辞按“谁能修”分族 | `Failure` 的顶层分类决定报文措辞：`shape`（`nesting_limit`／`instruction`／`spawn{FrameTooLarge}`）点名用户写的构造——origin 只进 debug log，报文用 tag（`unsupported instruction <tag>`）或一句点名构造的措辞；`internal.check`（`emitted_body`／`lowered_body`／`plan_audit`／`survey_audit`）与 `internal.decode`（`air`／`callee`／`spawn`／`drive`）说 `internal compiler error`，token 与 plan 短语进 note（token 按 `EmittedBodyViolation.token()`／`LoweredBodyViolation.token()`／`Survey.Audit.token()` 拼写）。`survey` 形状只剩 `nesting_limit`（唯一由程序形状造成的 survey 降级）；五个 `fits_*` 表容量与平铺 `z_yield` 普查改挂 `internal.check.survey_audit`，token 是 `survey-air-table-{block,cond,try,try-ptr,inline}`／`survey-yield-table`——它们此前混在形状族里，一旦触发会读成"这个 zfn 形状不支持"，而用户写什么都造不出来。平铺普查只在 walk **走完了** 时才跑：`nest_depth` 降级会让层号之下的体一个也没走，未入表的 `z_yield` 是设计使然而不是表错，否则最深的合法形状会被报成编译器 bug（`rej-zfn-nesting-cap.zig` 当场抓到了这一版）。让一个字符串通道同时背两个受众（origin 进用户报文）正是把编译器 bug 说成“形状不支持”的入口；`instructionFailure` 的 tag 随 `Failure` 走，不再只留日志 | `tests-reject/rej-spawn-frame-too-large-ctx-none.zig`、`rej-zfn-nesting-cap.zig`、`tests/drain-*.zig` |
+| 诊断措辞按“谁能修”分族 | `Failure` 的顶层分类决定报文措辞：`shape`（`nesting_limit`／`instruction`／`spawn{FrameTooLarge}`）点名用户写的构造——origin 只进 debug log，报文用 tag（`unsupported instruction <tag>`）或一句点名构造的措辞；`internal.check`（`emitted_body`／`lowered_air`／`plan_audit`／`survey_audit`）与 `internal.decode`（`air`／`callee`／`spawn`／`drive`）说 `internal compiler error`，token 与 plan 短语进 note（token 按 `EmittedBodyViolation.token()`／`LoweredAirViolation.token()`／`Survey.Audit.token()` 拼写）。`survey` 形状只剩 `nesting_limit`（唯一由程序形状造成的 survey 降级）；五个 `fits_*` 表容量与平铺 `z_yield` 普查改挂 `internal.check.survey_audit`，token 是 `survey-air-table-{block,cond,try,try-ptr,inline}`／`survey-yield-table`——它们此前混在形状族里，一旦触发会读成"这个 zfn 形状不支持"，而用户写什么都造不出来。平铺普查只在 walk **走完了** 时才跑：`nest_depth` 降级会让层号之下的体一个也没走，未入表的 `z_yield` 是设计使然而不是表错，否则最深的合法形状会被报成编译器 bug（`rej-zfn-nesting-cap.zig` 当场抓到了这一版）。让一个字符串通道同时背两个受众（origin 进用户报文）正是把编译器 bug 说成“形状不支持”的入口；`instructionFailure` 的 tag 随 `Failure` 走，不再只留日志 | `tests-reject/rej-spawn-frame-too-large-ctx-none.zig`、`rej-zfn-nesting-cap.zig`、`tests/drain-*.zig` |
 | 位置守卫与 `@spawn` 报文的措辞 | 同一类“这里不允许”有三种说法（`outside zfn`／`inside defer or errdefer`／`cannot be used in comptime blocks`）；`@spawn args must be a tuple`、`expected 1 argument(s), found 2` 不给“找到什么”、也不带主语；`recursive zfn is not supported` 不解释原因。统一成 “is not allowed in/outside …”；`@spawn` 的 args/target 补 found 类型；参数数目报文带主语并正确单复数（`@spawn args: expected 1 argument, found 2`、`zcall: …`）；递归拒绝补 note（子帧按值内联进父帧，环需要无限帧类型）。`zFnScopeTopOrFail` 改为逐字传整句，守卫清点门因此看得见这三个守卫（原先拼接出来的消息它读不到） | `tests-reject/`（注解同步）、`rej-spawn-args-tuple-count.zig`（新钉子）、`check-guard-coverage.sh`、`check-reject-annotations.sh` |
 | 隐藏三参不进用户侧 argument count | `zcall`／`@spawn` 先判"callee／target 必须是 zfn"，再按**用户侧**计数：zfn 的机器签名尾部三个隐藏参数（task/frame/result）由 pass 回填，报文的 want 与 found 都只算用户写的那些（方法调用的 receiver 两边都算）。原先 field 路径在 `isZFn` 之前就调 `checkCallArgumentCount(… + 3)`，直接路径的 `declared − 3` 又不看 callee 是否 zfn：`zcall ns.leaf(1)` 报 `expected 3 argument(s), found 4`，五参普通函数经 `zcall`／`@spawn` 报 `expected 2 arguments, found 0`。三条路径现在共用 `checkZCallArity`，消息在两条 call 路径上逐字一致，边界取 `Type.zAbiHiddenStart`（该减法只有这一个定义，三个 LLVM 代码生成点用的是同一个） | `tests-reject/rej-zcall-{field-arg-count,field-plain-callee,plain-many-params}.zig`、`rej-spawn-plain-many-params.zig`、`rej-spawn-args-tuple-count.zig` |
 | comptime-only 的结果与恢复值 | zfn 的 user 返回值、`ZTaskContext.Result`、`ResumeArg` 都跨帧边界，必须有运行期表示：`… must not be comptime-only, found '<ty>'`（zfn 那条带 note：会让整个体进编译期，这正是 comptime block 禁用 z 原语的理由；`Result`／`ResumeArg` 那条带 `declared here` note 指向 context 里的声明——拒绝点在 zfn、`@spawn` 或 `@task()`，都不是写错类型的地方）。在三处注册点即拒（`recordZUserRetTy`／`evalZFnUserRetTy`／`getZTaskTypes`），零位的运行期类型（`void`／`u0`／单变体 enum）照常接受。此前没有这道门，`zfn f() type` 经 zcall 会走到 pass 的零位路径，用户读到没有失败原点的 `internal compiler error` | `tests-reject/rej-zfn-result-{comptime-only,comptime-int,generic-comptime-only}.zig`、`rej-ztask-{resume-arg,result}-comptime-only.zig`、`docs/z-spec.md` §1.3 |
 | decoder 的 null 兼表拒绝 | `?T` 只该表示 absence；decoder 用失败返回 null 后，调用方再补一个泛化 origin，会让“没有对象”和“已经拒绝”混在一起。现在 decoder／expansion／plan 全部返回 `FailureOr(T)`，失败带 `Failure`；真正 absence 仍用 `?T` | `decodeCallSite`、`splitBodyParams`、`buildPlanTables`、`countReads`、`emitDriveSequence`、`SpawnSite.decode`、`resolveChildFrameType`、`expandSpawnOne`、`expandDrive`、`expandSpawn`；`first_failure` 只在 body 边界和 expansion 循环本地保留 | `docs/failure-handling.md` 返回约定 |
 | 失败原点的日志与返回值同源 | `failure: <origin>` 只由失败助手写出（`decodeFailure`／`decodeFailureFmt`／`instructionFailure`／`driveFailure`／`checkFailure`；`spawnRefusal` 写 `spawn-refusal: <origin>`），每个助手返回已分类 `Failure`；`first_failure` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的循环本地保留。原先约 30 处只 `log.debug` 不返回原因，用户面孔就是没有原点的 ICE；`redirectUses`／`checkEmittedBody` 的细节行改名 `rewrite-abstain`／`verify-operand`／`verify-place`，不再冒充 origin | `work/tools/gates/check-failure-origins.py`（门 `failure-origins`，teeth 有注入） |
 | note 与 error 一样要对账 | `check-reject-annotations.sh` 的语法扩成 `// error:` ＋ `// note:`：每条注解必须被**同类**的一条日志行认领（distinct 匹配），所以 note 被删掉或改写都会亮红。递归拒绝与 comptime-only 拒绝的 note 各有用例钉住 | `tests-reject/rej-zfn-recursive*.zig`、`rej-zfn-result-*.zig`、`check-reject-annotations.sh`（`sweep-gate-teeth.sh` 的 `annot` 注入） |
-| `Failure.Internal.Check` 的成员名与 token | 两个毛病合成一条：四个成员里三个没做到“名字与自己的 note 同形”（`plan` 对 “the plan audit”），`Kind` 是空名；而 `.lowered` 把八条不动量压成一个 `bool`、token 只写 `check-lowered`（把阶段名再说一遍），于是唯一那条 ICE note 只能并列三种可能——check 已经知道是哪一条，报文却让排查人自己猜。现在四个成员按自己检查的产出命名（`emitted_body`／`lowered_body`／`plan_audit`／`survey_audit`，note 同词），`lowered_body` 的八条不动量各有一个 token，且 token 就是该不动量在 `self-check:` 行里的**同一个字符串**（`lowered-` 族前缀 + 本名），所以日志行、ICE note 与 `failure_detail=` 一个 grep 命中。裁定（用户，2026-11-02）：改名与拆 token 同批、note 跟成员名同词、前缀用 `lowered-`（`verify*` 不再开新名字，§8.4）、token 与日志词同拼法、原本沉默的五条不变量补日志行；`plan_audit` 保留 18 句自由文本 verdict（§8.9）。落地记录见 §6.15 | 单测「every lowered-body invariant has its own family token」（八个 token 的族前缀、唯一性、`debugDetail` 就是 note 拿到的那个）；门 `log-schema` 守着 subject/字段词表 |
+| `Failure.Internal.Check` 的成员名与 token | 两个毛病合成一条：四个成员里三个没做到“名字与自己的 note 同形”（`plan` 对 “the plan audit”），`Kind` 是空名；而 `.lowered` 把八条不动量压成一个 `bool`、token 只写 `check-lowered`（把阶段名再说一遍），于是唯一那条 ICE note 只能并列三种可能——check 已经知道是哪一条，报文却让排查人自己猜。现在四个成员按自己检查的产出命名（`emitted_body`／`lowered_air`／`plan_audit`／`survey_audit`，note 同词；第二个不叫 `lowered_body`：发射器拼的那条平坦体与提交后的 AIR 是两个对象，前者就叫 `emitted_body`），`lowered_air` 的八条不动量各有一个 token，且 token 就是该不动量在 `self-check:` 行里的**同一个字符串**（`lowered-` 族前缀 + 本名），所以日志行、ICE note 与 `failure_detail=` 一个 grep 命中。裁定（用户，2026-11-02）：改名与拆 token 同批、note 跟成员名同词、前缀用 `lowered-`（`verify*` 不再开新名字，§8.4）、token 与日志词同拼法、原本沉默的五条不变量补日志行；`plan_audit` 保留 18 句自由文本 verdict（§8.9）。落地记录见 §6.15 | 单测「every lowered AIR invariant has its own family token」（八个 token 的族前缀、唯一性、`debugDetail` 就是 note 拿到的那个）；门 `log-schema` 守着 subject/字段词表 |
 
 ### 2.1 现行否决与重开判据
 
@@ -211,9 +211,9 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `6674f11faec59f729ae32a108fc313ae1762c7a8856476f6fe2b1b56c4ff1f5c`
+指纹 `a80aa4c2b15ca8d44127edbbe1aba90ef580839ee2aedc86196f9be12d61823a`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-11-02，`Failure.Internal.Check` 成员与 token 收口）：**BUILD OK**；
+最近一次验证（2026-11-02，`Failure.Internal.Check` 成员与 token 收口，含复审追问后的三处更正）：**BUILD OK**；
 `./work/run-tests.sh` **629/629**、`./work/run-reject.sh` **81/81**、`./work/gates.sh`
 **32/32 pass / 0 red / 0 skip**、`run-unit z_lowering` **26/26**（新增 token 族单测）、`teeth` **30/30**、
 `check-guard-coverage.sh` `guards=56 covered=41 gaps=0 pins=20`、`log-schema` **42 行 / 32 事件**
@@ -904,7 +904,7 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
   `zassert: detail=rollback` 改为 `rollback: func=...`；`Failure.Internal.Check` 的 `.lowered` token
   从 `assert-lowered` 改为 `check-lowered`。这些日志不 panic，因此不再使用 assert 字样。
   （2026-11-02 取代：`check-lowered` 现为 `lowered-<invariant>` 的八条具名 token，成员名也从 `.lowered`
-  收窄到 `.lowered_body`，见 §6.15。）
+  收窄到 `.lowered_air`，见 §6.15。）
 - 数据流日志字段统一为 `def`/`use` 名称：`user`、`user_tag`、`user_pos` 改为 `use_inst`、`use_tag`、
   `use_pos`；`local-no-segment` 的 `role=definition` 改为 `role=def`；局部量 `user_seg` 并入
   `use_seg`。代码里的 AIR 使用指令仍叫 `user`（`UsersIndex`、`user` 参数），注释里的英文
@@ -1078,23 +1078,31 @@ arm 标签，读到 `tagOf(self.sema, …)` 里的 `sema`）。
 
 **现状**：
 
-- 四个成员按自己检查的产出命名：`emitted_body`／`lowered_body`／`plan_audit`／`survey_audit`，note 与
-  成员名同词（`the emitted body`／`the lowered body`／`the plan audit`／`the survey audit`）。
+- 四个成员按自己检查的产出命名：`emitted_body`／`lowered_air`／`plan_audit`／`survey_audit`，note 与
+  成员名同词（`the emitted body`／`the lowered AIR`／`the plan audit`／`the survey audit`）。第二个不叫
+  `lowered_body`：发射器拼的平坦体与提交后的 AIR 是两个对象，前者在代码里叫 `emitted_body`
+  （`Emitter` 的字段与 `emitPlan` 的局部量），一个拼法不许指两个对象。
 - 两个 token 枚举各自封闭：`EmittedBodyViolation`（`emit-verify-*`，原 `Kind`）与
-  `LoweredBodyViolation`（`lowered-*`，八条不动量）。后者的 `token()` 就是该不动量在 `self-check:` 行里的
+  `LoweredAirViolation`（`lowered-*`，八条不动量）。后者的 `token()` 就是该不动量在 `self-check:` 行里的
   **同一个字符串**，所以日志行、ICE note、`residue:` 的 `failure_detail=` 三处一个 grep 命中。
 - 八个 token：`lowered-main-body-unreadable`、`lowered-dangling-inst`、`lowered-nested-body-unreadable`、
   `lowered-structural-ref-absent`、`lowered-nesting-beyond-cap`、`lowered-residual-z-inst`、
   `lowered-operand-walk-missed-ref`、`lowered-dangling-or-out-of-order-use`。
-- `checkLowered`／`checkEmitOrder` 由 `bool` 改 `?LoweredBodyViolation`；十一处拒绝（八种不动量，其中三种
-  各有两处站）统一经 `loweredBodyViolation` 写日志并返回值——日志与返回值同源，与 `checkFailure` 同一形态，
+- `checkLowered`／`checkEmitOrder` 由 `bool` 改 `?LoweredAirViolation`；十一处拒绝（八种不动量，其中三种
+  各有两处站）统一经 `loweredAirViolation` 写日志并返回值——日志与返回值同源，与 `checkFailure` 同一形态，
   因此事件行数从 44 降到 42 而不是涨到 48。
 - `plan_audit` 保持自由文本：十八句 verdict 已是可行动的话，换 token 只买到 grep 形状（`conventions.md` §8.9）。
 
 **命名上顺带定下的两处**：`nesting_deeper` 取 `nesting_beyond_cap`（“deeper” 没说比什么深，字段
 `depth=`／`cap=` 给出两个量）；`EmitViolation` 取与 `emitted_body` 对称的 `EmittedBodyViolation`。
 
-**验证（指纹 `6674f11f…`）**：**BUILD OK**；`run-tests.sh` **629/629**、`run-reject.sh` **81/81**、
-`gates.sh` **32/32 pass / 0 red / 0 skip**、`run-unit z_lowering` **26/26**（新增「every lowered-body
+**复审追问后的三处更正**：`emitted_body` 不是“逐体一次”——`checkEmittedBody` 只对发射器交出的那条平坦体
+跑一次（`missed_ref` 还会从用户索引与前导重写发出）；`lowered_body` 这一个拼法原先同时指 union 成员与发射器
+正在拼的平坦体，现在成员收窄成 `lowered_air`（它读的就是 `air_*` 表），平坦体统一叫 `emitted_body`
+（`Emitter` 字段、`emitPlan` 局部量、`checkEmittedBody` 的实参），`conventions.md` §8.1 的“输出体”一行拆成
+两条概念；两句“牙齿门钉住这些 token”也是旧话（注入式验证器退役后没有任何门钉它们），改成按日志/报文陈述。
+
+**验证（指纹 `a80aa4c2…`）**：**BUILD OK**；`run-tests.sh` **629/629**、`run-reject.sh` **81/81**、
+`gates.sh` **32/32 pass / 0 red / 0 skip**、`run-unit z_lowering` **26/26**（新增「every lowered AIR
 invariant has its own family token」：八个 token 的族前缀、唯一性，以及 `debugDetail` 就是 note 拿到的那个）、
 `teeth` **30/30**、`guard coverage` 56/41/0 pins 20、`log-schema` 42 行 / 32 事件、`failure-origins` 6+1 助手。

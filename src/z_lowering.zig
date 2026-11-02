@@ -72,7 +72,7 @@ const FnLoweringRecord = struct {
 /// so a member that cannot be worded cannot be added. A shape names the construct the user wrote
 /// (`this @spawn`, `this function`, `this zfn` for the zfn-only nesting cap, an instruction tag); an
 /// internal failure opens with the compiler-failed wording and keeps its step name in a note,
-/// because the teeth gate pins each planted mutation to one token. A plain function's residual z
+/// because that token is the only stable name the refusal has. A plain function's residual z
 /// instruction is reported from `residual_tag`, not part of the terminal first cause, so it cannot
 /// be mistaken for a cause the pass chose.
 const Failure = union(enum) {
@@ -119,25 +119,31 @@ const Failure = union(enum) {
         /// the verdict as a closed token, so the ICE note prints which invariant broke instead of
         /// listing the possibilities.
         const Check = union(enum) {
-            /// One of the per-body checks, run on each body right before it is committed
-            /// (`checkEmittedBody`/`checkSlotAlign`).
+            /// A check of the body while the emitter builds it: the operand walk's users index and the
+            /// prologue's use rewrite can refuse there, and so can the commit gate
+            /// (`checkEmittedBody`/`checkSlotAlign`), which runs once on the flat body the emitter
+            /// produced, immediately before that body becomes the AIR main block.
             emitted_body: EmittedBodyViolation,
-            /// One invariant of the whole lowered AIR (`checkLowered`/`checkEmitOrder`).
-            lowered_body: LoweredBodyViolation,
+            /// One invariant of the whole lowered AIR (`checkLowered`/`checkEmitOrder`): the tables
+            /// the pass left behind, after the emitted body was installed as the main block.
+            lowered_air: LoweredAirViolation,
             /// The plan audit could not account for the body. Its verdict is already an actionable
             /// sentence, so it travels as text rather than as a token.
             plan_audit: []const u8,
             /// A survey check of the pass's own tables.
             survey_audit: Survey.Audit,
 
-            /// The emitted-body checks, one member per refusal in `checkEmittedBody`/`checkSlotAlign`.
+            /// The emission-stage checks, one member per refusal of the body being built. `duplicate`,
+            /// `dominance` and `slot_align` are the commit gate's; `missed_ref` is the operand walk's
+            /// verdict on this instruction and can also be raised while the users index is built and
+            /// while the prologue rewrites a use.
             const EmittedBodyViolation = enum {
                 duplicate,
                 missed_ref,
                 dominance,
                 slot_align,
 
-                /// The stable name the teeth gate pins and the debug log records. Spelled out because
+                /// The stable name the debug log records and the ICE note prints. Spelled out because
                 /// `@tagName` gives underscores where the log contract uses hyphens.
                 fn token(self: EmittedBodyViolation) []const u8 {
                     return switch (self) {
@@ -155,7 +161,7 @@ const Failure = union(enum) {
             /// instruction, structural references must land inside the body set, the nesting must
             /// stay inside the walk cap, no z instruction may survive, the operand walk must have
             /// seen every reference, and no use may precede its definition.
-            const LoweredBodyViolation = enum {
+            const LoweredAirViolation = enum {
                 /// The main body header in `air_extra` is out of range or its length overruns.
                 main_body_unreadable,
                 /// A body lists an instruction index past the live AIR.
@@ -177,7 +183,7 @@ const Failure = union(enum) {
                 /// marks the family (`emit-verify-*`, `survey-*`) while the rest is the invariant's
                 /// own name, so a reader greps one string in the `self-check:` line, the ICE note
                 /// and `failure_detail=` and finds all three.
-                fn token(self: LoweredBodyViolation) []const u8 {
+                fn token(self: LoweredAirViolation) []const u8 {
                     return switch (self) {
                         .main_body_unreadable => "lowered-main-body-unreadable",
                         .dangling_inst => "lowered-dangling-inst",
@@ -197,7 +203,7 @@ const Failure = union(enum) {
             fn detail(self: Check) []const u8 {
                 return switch (self) {
                     .emitted_body => |violation| violation.token(),
-                    .lowered_body => |violation| violation.token(),
+                    .lowered_air => |violation| violation.token(),
                     .plan_audit => |reason| reason,
                     .survey_audit => |audit| audit.token(),
                 };
@@ -335,9 +341,9 @@ fn driveFailure(
     return .{ .internal = .{ .decode = .{ .drive = origin } } };
 }
 
-/// Record an emitted-body self-check failure: the log line and the failure come from one place, so
-/// the token the teeth gate pins cannot drift between them. `fmt`/`args` are the fields the check
-/// wants on the record (its tag, position or block); the helper owns the separator.
+/// Record an emission-stage body-check failure: the log line and the failure come from one place,
+/// so the token the log records cannot drift from the token the note prints. `fmt`/`args` are the
+/// fields the check wants on the record (its tag, position or block); the helper owns the separator.
 fn checkFailure(
     violation: Failure.Internal.Check.EmittedBodyViolation,
     comptime fmt: []const u8,
@@ -347,14 +353,14 @@ fn checkFailure(
     return .{ .internal = .{ .check = .{ .emitted_body = violation } } };
 }
 
-/// Record a lowered-body invariant failure and hand the verdict back, so the `self-check:` line a
+/// Record a lowered-AIR invariant failure and hand the verdict back, so the `self-check:` line a
 /// reader greps and the token the ICE note prints come from one place: the helper owns the log,
 /// the returned value carries the same token.
-fn loweredBodyViolation(
-    violation: Failure.Internal.Check.LoweredBodyViolation,
+fn loweredAirViolation(
+    violation: Failure.Internal.Check.LoweredAirViolation,
     comptime fmt: []const u8,
     args: anytype,
-) Failure.Internal.Check.LoweredBodyViolation {
+) Failure.Internal.Check.LoweredAirViolation {
     log.debug("self-check: {s} " ++ fmt, .{violation.token()} ++ args);
     return violation;
 }
@@ -2106,10 +2112,10 @@ fn reportInternalFailure(
                 "the emitted body failed `{s}`",
                 .{violation.token()},
             ),
-            .lowered_body => |violation| try sema.errNote(
+            .lowered_air => |violation| try sema.errNote(
                 fn_src,
                 msg,
-                "the lowered body failed `{s}`",
+                "the lowered AIR failed `{s}`",
                 .{violation.token()},
             ),
             .plan_audit => |reason| try sema.errNote(
@@ -3462,17 +3468,17 @@ const AirSnapshot = struct {
 /// verifier. A non-null answer names the invariant that broke, and the caller rolls the body back
 /// and rejects it: this is a judgement about the body, not an assertion about the pass, which is
 /// why the name says `check`.
-fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredBodyViolation {
+fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
     const extra_items = sema.air_extra.items;
     const main_idx = extra_items[@intFromEnum(Air.ExtraIndex.main_block)];
     if (main_idx + 1 >= extra_items.len) {
-        return loweredBodyViolation(.main_body_unreadable, "payload_offset={d} air_len={d}", .{ main_idx, extra_items.len });
+        return loweredAirViolation(.main_body_unreadable, "payload_offset={d} air_len={d}", .{ main_idx, extra_items.len });
     }
     const main_len: u32 = extra_items[main_idx];
     if (main_idx + 1 + main_len > extra_items.len) {
-        return loweredBodyViolation(.main_body_unreadable, "payload_offset={d} body_len={d} air_len={d}", .{
+        return loweredAirViolation(.main_body_unreadable, "payload_offset={d} body_len={d} air_len={d}", .{
             main_idx, main_len, extra_items.len,
         });
     }
@@ -3489,7 +3495,7 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredBodyVi
     while (body_idx < bodies.items.len) : (body_idx += 1) {
         for (bodies.items[body_idx]) |inst| {
             if (@intFromEnum(inst) >= tags.len) {
-                return loweredBodyViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ @intFromEnum(inst), tags.len });
+                return loweredAirViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ @intFromEnum(inst), tags.len });
             }
             // Expand switch arms (the switch's extra data holds each arm as a separate body;
             // `childrenOf`'s fixed slots cannot hold multiple arms).
@@ -3504,7 +3510,7 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredBodyVi
                 try bodies.append(gpa, case_iter.elseBody());
                 continue;
             }
-            const children = childrenOf(sema, inst) orelse return loweredBodyViolation(
+            const children = childrenOf(sema, inst) orelse return loweredAirViolation(
                 .nested_body_unreadable,
                 "tag={s} inst=%{d}",
                 .{ @tagName(inst_tag), @intFromEnum(inst) },
@@ -3620,28 +3626,28 @@ fn checkEmitOrder(
     walker: *RefReader,
     missed_refs: []const bool,
     depth: u32,
-) Zcu.SemaError!?Failure.Internal.Check.LoweredBodyViolation {
+) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
     // Same nesting limit as the z instruction DFS and the emitter's walker: a tighter cap here refuses
     // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
     // shape check this is meant to be.
     if (depth > max_body_nesting) {
-        return loweredBodyViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, max_body_nesting });
+        return loweredAirViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, max_body_nesting });
     }
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     for (body) |inst| {
         const inst_idx = @intFromEnum(inst);
         if (inst_idx >= tags.len) {
-            return loweredBodyViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ inst_idx, tags.len });
+            return loweredAirViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ inst_idx, tags.len });
         }
         const tag = tags[inst_idx];
         if (Air.isZResidueTag(tag)) {
-            return loweredBodyViolation(.residual_z_inst, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            return loweredAirViolation(.residual_z_inst, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
         }
         if (isStructuralRefTag(tag)) {
             const target = structuralRefTarget(datas[inst_idx], tag);
             if (!full.contains(target)) {
-                return loweredBodyViolation(.structural_ref_absent, "tag={s} inst=%{d} target_inst={d}", .{
+                return loweredAirViolation(.structural_ref_absent, "tag={s} inst=%{d} target_inst={d}", .{
                     @tagName(tag), inst_idx, @intFromEnum(target),
                 });
             }
@@ -3649,11 +3655,11 @@ fn checkEmitOrder(
         // A flagged instruction names an operand the walk does not report, so this order check runs
         // on a short operand list and can pass a shape it cannot see.
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return loweredBodyViolation(.operand_walk_missed_ref, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            return loweredAirViolation(.operand_walk_missed_ref, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
         }
         const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
-            return loweredBodyViolation(
+            return loweredAirViolation(
                 .dangling_or_out_of_order_use,
                 "tag={s} inst=%{d}",
                 .{ @tagName(tag), inst_idx },
@@ -3676,7 +3682,7 @@ fn checkEmitOrder(
             }
             continue;
         }
-        const children = childrenOf(sema, inst) orelse return loweredBodyViolation(
+        const children = childrenOf(sema, inst) orelse return loweredAirViolation(
             .nested_body_unreadable,
             "tag={s} inst=%{d}",
             .{ @tagName(tag), inst_idx },
@@ -4210,7 +4216,7 @@ test "the failure model keeps shapes and internal failures on their own side" {
         .{ .internal = .{ .check = .{ .emitted_body = .missed_ref } } },
         .{ .internal = .{ .check = .{ .emitted_body = .dominance } } },
         .{ .internal = .{ .check = .{ .emitted_body = .slot_align } } },
-        .{ .internal = .{ .check = .{ .lowered_body = .residual_z_inst } } },
+        .{ .internal = .{ .check = .{ .lowered_air = .residual_z_inst } } },
         .{ .internal = .{ .check = .{ .plan_audit = "plan audit" } } },
         .{ .internal = .{ .check = .{ .survey_audit = .yield_table } } },
         .{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } },
@@ -4232,8 +4238,8 @@ test "the failure model keeps shapes and internal failures on their own side" {
 // invariant: a member whose token repeats another, loses the family prefix, or never reaches the
 // note would leave a reader grepping a word no line contains. Pinned here rather than in a fixture
 // because a program cannot make the pass reach any of them.
-test "every lowered-body invariant has its own family token" {
-    const violations = comptime std.enums.values(Failure.Internal.Check.LoweredBodyViolation);
+test "every lowered AIR invariant has its own family token" {
+    const violations = comptime std.enums.values(Failure.Internal.Check.LoweredAirViolation);
     var tokens: [violations.len][]const u8 = undefined;
     var count: usize = 0;
     for (violations) |violation| {
@@ -4242,7 +4248,7 @@ test "every lowered-body invariant has its own family token" {
         try std.testing.expect(std.mem.indexOfScalar(u8, token, '_') == null);
         try std.testing.expectEqualStrings(
             token,
-            (Failure{ .internal = .{ .check = .{ .lowered_body = violation } } }).debugDetail(),
+            (Failure{ .internal = .{ .check = .{ .lowered_air = violation } } }).debugDetail(),
         );
         for (tokens[0..count]) |seen| try std.testing.expect(!std.mem.eql(u8, seen, token));
         tokens[count] = token;
@@ -8136,7 +8142,7 @@ const Emitter = struct {
     /// A slot access: where its pointer instruction stands and whether the caller must lay it down.
     /// The distinction is not cosmetic: a frame `field_ptr` is built per use, so it has to be
     /// appended where it is used, while a stack alloca is issued and appended once by the planner,
-    /// and appending it again from a body that already holds it (the entry body is `lowered_body`) would
+    /// and appending it again from a body that already holds it (the entry body is `emitted_body`) would
     /// put one instruction in the
     /// list twice, which the emitter verifier rejects.
     const SlotAccess = struct { ptr: Air.Inst.Index, needs_append: bool };
@@ -9630,7 +9636,7 @@ fn lowerZFnBody(
         log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
         snapshot.restore(sema);
         dropFrameKeys(pt, func_index);
-        return .{ .failure = .{ .internal = .{ .check = .{ .lowered_body = violation } } } };
+        return .{ .failure = .{ .internal = .{ .check = .{ .lowered_air = violation } } } };
     }
     return .{ .ok = {} };
 }
@@ -10247,7 +10253,7 @@ const SlotLayout = struct {
         loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index),
         child: ChildSlot,
         writer: *LowerWriter,
-        lowered_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+        emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     ) Zcu.SemaError!SlotLayout {
         const zcu = pt.zcu;
         const gpa = sema.gpa;
@@ -10292,7 +10298,7 @@ const SlotLayout = struct {
                     inst,
                 )) {
                     const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, container_ty));
-                    try lowered_body.append(gpa, alloc_inst);
+                    try emitted_body.append(gpa, alloc_inst);
                     try layout.value_container_stack.put(gpa, inst, alloc_inst);
                     continue;
                 }
@@ -10362,7 +10368,7 @@ const SlotLayout = struct {
                 )) continue;
                 const z_inst_site = tables.call_site_of.get(z_inst).?;
                 const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, z_inst_site.child_result_ty));
-                try lowered_body.append(gpa, alloc_inst);
+                try emitted_body.append(gpa, alloc_inst);
                 try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
             }
         }
@@ -10665,7 +10671,7 @@ const BodyPrologue = struct {
     sema: *Sema,
     gpa: std.mem.Allocator,
     writer: *LowerWriter,
-    lowered_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+    emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     tables: *PlanTables,
     layout: *const SlotLayout,
     spill: *SpillPlan,
@@ -10694,7 +10700,7 @@ const BodyPrologue = struct {
             param_idx += 1;
             if (param_idx > self.params.user_param_insts.items.len) break;
             const param = try emitParamLoad(self.pt, self.writer, self.frame_ptr_inst, arg_inst, param_idx);
-            try self.lowered_body.appendSlice(self.gpa, &.{ param.field_ptr, param.load });
+            try self.emitted_body.appendSlice(self.gpa, &.{ param.field_ptr, param.load });
             if ((try self.redirectUses(inst_count, arg_inst, param.load.toRef(), .rewrite)).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
@@ -10710,7 +10716,7 @@ const BodyPrologue = struct {
                 self.frame_ptr_inst.toRef(),
                 self.tables.local_slot.get(local_inst).?,
             );
-            try self.lowered_body.append(self.gpa, slot_ptr);
+            try self.emitted_body.append(self.gpa, slot_ptr);
             if ((try self.redirectUses(inst_count, local_inst, slot_ptr.toRef(), .alloc_rewrite)).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
@@ -10728,7 +10734,7 @@ const BodyPrologue = struct {
         } else {
             for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
                 const scratch = try self.writer.appendAlloc(dataOf(self.sema, ret_ptr_inst).ty);
-                try self.lowered_body.append(self.gpa, scratch);
+                try self.emitted_body.append(self.gpa, scratch);
                 if ((try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef(), .ret_ptr_scratch)).failureOrNull()) |failure|
                     return .{ .failure = failure };
             }
@@ -10843,7 +10849,7 @@ const BodyPrologue = struct {
                 self.frame_ptr_inst.toRef(),
                 slot,
             );
-            try self.lowered_body.append(self.gpa, slot_ptr);
+            try self.emitted_body.append(self.gpa, slot_ptr);
             const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
             logAllocStore(self.sema, def.toRef(), .spill_def);
             try self.store_by_def.put(self.gpa, def, store);
@@ -10892,7 +10898,7 @@ const BodyPrologue = struct {
                 self.frame_ptr_inst.toRef(),
                 slot,
             );
-            try self.lowered_body.append(self.gpa, field_ptr);
+            try self.emitted_body.append(self.gpa, field_ptr);
             try self.tables.loop_switch_ptr.put(self.gpa, inst, field_ptr);
         }
     }
@@ -10960,7 +10966,7 @@ const BodyPrologue = struct {
                     self.frame_ptr_inst.toRef(),
                     self.tables.value_container_slot.get(block_inst).?,
                 );
-                try self.lowered_body.append(self.gpa, field_ptr);
+                try self.emitted_body.append(self.gpa, field_ptr);
                 break :blk field_ptr;
             };
             if ((try self.placeReads(block_inst, container_ty, slot_ptr, .block_reads)).failureOrNull()) |failure|
@@ -10981,7 +10987,7 @@ const BodyPrologue = struct {
                     self.frame_ptr_inst.toRef(),
                     self.tables.call_result_slot.get(z_inst).?,
                 );
-                try self.lowered_body.append(self.gpa, field_ptr);
+                try self.emitted_body.append(self.gpa, field_ptr);
                 break :blk field_ptr;
             };
             if ((try self.placeReads(z_inst, call_result_ty, slot_ptr, .call_result_reads)).failureOrNull()) |failure|
@@ -11005,7 +11011,7 @@ const BodyPrologue = struct {
                     direct_state_ptr.?.toRef(),
                     z_state_resuming,
                 );
-                try self.lowered_body.append(self.gpa, payload_ptr);
+                try self.emitted_body.append(self.gpa, payload_ptr);
                 break :payload_slot payload_ptr;
             } else frame_slot: {
                 const field_ptr = try self.writer.appendFieldPtr(
@@ -11013,7 +11019,7 @@ const BodyPrologue = struct {
                     self.frame_ptr_inst.toRef(),
                     self.tables.yield_slot.get(inst).?,
                 );
-                try self.lowered_body.append(self.gpa, field_ptr);
+                try self.emitted_body.append(self.gpa, field_ptr);
                 break :frame_slot field_ptr;
             };
             if ((try self.placeReads(inst, yield_ty, slot_ptr, .yield_reads)).failureOrNull()) |failure|
@@ -11061,7 +11067,7 @@ const BodyPrologue = struct {
             task_ptr.toRef(),
             z_task_field_state,
         );
-        try self.lowered_body.appendSlice(self.gpa, &.{ task_ptr, state_ptr_inst });
+        try self.emitted_body.appendSlice(self.gpa, &.{ task_ptr, state_ptr_inst });
         return state_ptr_inst;
     }
 };
@@ -11329,8 +11335,8 @@ fn emitPlan(
     // only visible through the latter. An instruction the pass built -- a slot pointer, a stack slot for
     // a call result -- is laid down by appearing in one of the body lists below.
     var writer = LowerWriter{ .sema = sema };
-    var lowered_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer lowered_body.deinit(gpa);
+    var emitted_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer emitted_body.deinit(gpa);
     const child = childSlotSummary(pt, &tables.call_site_of);
     var layout = try SlotLayout.init(
         pt,
@@ -11341,7 +11347,7 @@ fn emitPlan(
         loop_switch_insts,
         child,
         &writer,
-        &lowered_body,
+        &emitted_body,
     );
     defer layout.deinit(gpa);
     const frame = &layout.frame;
@@ -11409,7 +11415,7 @@ fn emitPlan(
     // The argument instructions are the parameters' definitions; the frame access below reads
     // them, so they are emitted first and the body walk skips them.
     for (main) |inst| {
-        if (tagOf(sema, inst) == .arg) try lowered_body.append(gpa, inst);
+        if (tagOf(sema, inst) == .arg) try emitted_body.append(gpa, inst);
     }
     const frame_access = try emitFrameAccess(
         &writer,
@@ -11418,7 +11424,7 @@ fn emitPlan(
         base_refs.pc_ptr_ty_ref,
     );
     const frame_ptr_inst = frame_access.frame_ptr_inst;
-    try lowered_body.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
+    try emitted_body.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
     // The result pointer is the shared delivery location; a body whose result has no runtime bits
     // has none, so it emits no material and its call sites hand the child a null.
     const result_ptr: ?ResultPointer = if (!result_has_bits) null else try emitResultPointer(
@@ -11428,7 +11434,7 @@ fn emitPlan(
         params.result.toRef(),
         result_ty,
     );
-    if (result_ptr) |ptr| try lowered_body.appendSlice(gpa, &ptr.insts);
+    if (result_ptr) |ptr| try emitted_body.appendSlice(gpa, &ptr.insts);
     var loads_by_user: LoadsByUser = .empty;
     defer {
         var load_it = loads_by_user.valueIterator();
@@ -11442,7 +11448,7 @@ fn emitPlan(
         .sema = sema,
         .gpa = gpa,
         .writer = &writer,
-        .lowered_body = &lowered_body,
+        .emitted_body = &emitted_body,
         .tables = &tables,
         .layout = &layout,
         .spill = &run.spill,
@@ -11474,8 +11480,8 @@ fn emitPlan(
         base_refs.pc_ty,
         dispatch_labels.items,
     );
-    try lowered_body.appendSlice(gpa, &.{ entry.pc_load_inst, entry.dispatch_inst });
-    try lowered_body.append(gpa, try writer.appendZLabel(0));
+    try emitted_body.appendSlice(gpa, &.{ entry.pc_load_inst, entry.dispatch_inst });
+    try emitted_body.append(gpa, try writer.appendZLabel(0));
     // Recursive emission: the prologue has laid down the shared material, and the walk lays
     // down the bodies from the plan. Every step runs under the caller's snapshot, so a failure
     // anywhere leaves the AIR as it was.
@@ -11497,17 +11503,17 @@ fn emitPlan(
         .next_label = run.plan.label_count + 2,
         .tables = &tables,
         .layout = &layout,
-        .body = lowered_body,
+        .body = emitted_body,
         .store_by_def = &store_by_def,
         .loads_by_user = &loads_by_user,
     };
     defer emitter.drains_used.deinit(gpa);
     defer emitter.loop_switch_head.deinit(gpa);
     const emitted = try emitter.emitBody(0, null);
-    lowered_body = emitter.body;
+    emitted_body = emitter.body;
     if (emitted.failureOrNull()) |failure| return .{ .failure = failure };
     // Twin tails: done carries the delivered result, exit hands control to the driver.
-    try lowered_body.appendSlice(gpa, &.{
+    try emitted_body.appendSlice(gpa, &.{
         try writer.appendZLabel(run.plan.label_count),
         try writer.appendRet(base_refs.done_ref),
         try writer.appendZLabel(run.plan.label_count + 1),
@@ -11517,13 +11523,13 @@ fn emitPlan(
     // fails and names itself instead of reaching the backend as a broken module.
     if ((try checkEmittedBody(
         sema,
-        lowered_body.items,
+        emitted_body.items,
         frame_access.frame_ptr_inst,
         if (result_ptr) |rp| rp.insts[1] else null,
         run.plan.missed_refs,
         gpa,
     )).failureOrNull()) |failure| return .{ .failure = failure };
-    try writer.setMainBody(lowered_body.items);
+    try writer.setMainBody(emitted_body.items);
     log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
         @intFromEnum(func_index), run.plan.body_label.items.len, run.plan.suspend_points.items.len,
     });
