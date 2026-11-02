@@ -316,6 +316,12 @@ gate delivery-ladder python3 "$G/check-delivery-ladder.py"
 # exactly what LLVM refuses to inline (see work/tools/gates/check-dispatch-shape.py). Nothing else notices:
 # the program still runs and the frames still report the same bytes, so only the IR says it.
 gate dispatch-shape python3 "$G/check-dispatch-shape.py"
+# Branch hint check: `@branchHint` rides on the AIR prongs, and collapsing a `cond_br` into
+# `z_cond_br` links (or re-emitting a `switch_br` without its hint bags) silently drops it -- the
+# same arms still run, so only the pre-optimization IR shows the missing `!prof` branch weights.
+# The case holds a plain twin for each shape, which is the positive control that the frontend still
+# attaches the hint (work/tools/gates/check-branch-hint.py).
+gate branch-hints python3 "$G/check-branch-hint.py"
 # Loop-carried reachability check: the spill set, the z instruction slot and the alloc demotion
 # each keep a value alive through a loop's back edge, and each is silent when it stops firing -- the
 # frame grows and every case still passes, which is how the hole they close went unnoticed. The

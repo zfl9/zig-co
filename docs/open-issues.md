@@ -107,6 +107,8 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 失败原点的日志与返回值同源 | `failure: <origin>` 只由失败助手写出（`decodeFailure`／`decodeFailureFmt`／`instructionFailure`／`driveFailure`／`checkFailure`；`spawnRefusal` 写 `spawn-refusal: <origin>`），每个助手返回已分类 `Failure`；`first_failure` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的循环本地保留。原先约 30 处只 `log.debug` 不返回原因，用户面孔就是没有原点的 ICE；`redirectUses`／`checkEmittedBody` 的细节行改名 `rewrite-abstain`／`verify-operand`／`verify-place`，不再冒充 origin | `work/tools/gates/check-failure-origins.py`（门 `failure-origins`，teeth 有注入） |
 | note 与 error 一样要对账 | `check-reject-annotations.sh` 的语法扩成 `// error:` ＋ `// note:`：每条注解必须被**同类**的一条日志行认领（distinct 匹配），所以 note 被删掉或改写都会亮红。递归拒绝与 comptime-only 拒绝的 note 各有用例钉住 | `tests-reject/rej-zfn-recursive*.zig`、`rej-zfn-result-*.zig`、`check-reject-annotations.sh`（`sweep-gate-teeth.sh` 的 `annot` 注入） |
 | `Failure.Internal.Check` 的成员名与 token | 两个毛病合成一条：四个成员里三个没做到“名字与自己的 note 同形”（`plan` 对 “the plan audit”），`Kind` 是空名；而 `.lowered` 把八条不动量压成一个 `bool`、token 只写 `check-lowered`（把阶段名再说一遍），于是唯一那条 ICE note 只能并列三种可能——check 已经知道是哪一条，报文却让排查人自己猜。现在四个成员按自己检查的产出命名（`emitted_body`／`lowered_air`／`plan_audit`／`survey_audit`，note 同词；第二个不叫 `lowered_body`：发射器拼的那条平坦体与提交后的 AIR 是两个对象，前者就叫 `emitted_body`），`lowered_air` 的八条不动量各有一个 token，且 token 就是该不动量在 `self-check:` 行里的**同一个字符串**（`lowered-` 族前缀 + 本名），所以日志行、ICE note 与 `failure_detail=` 一个 grep 命中。裁定（用户，2026-11-02）：改名与拆 token 同批、note 跟成员名同词、前缀用 `lowered-`（`verify*` 不再开新名字，§8.4）、token 与日志词同拼法、原本沉默的五条不变量补日志行；`plan_audit` 保留 18 句自由文本 verdict（§8.9）。落地记录见 §6.15 | 单测「every lowered AIR invariant has its own family token」（八个 token 的族前缀、唯一性、`debugDetail` 就是 note 拿到的那个）；门 `log-schema` 守着 subject/字段词表 |
+| zfn 内的 `@branchHint` | hint 挂在 `Air.CondBr`/`Air.SwitchBr` 的 prong 上，改写时必须跟着走：`ZCondBr.BranchHints` 存 then/else 两个 prong（不含 coverage 点：扁平化不重建 arm 的探针点），`emitCondBrArm` 从原 `cond_br` 取；常规 `switch_br` 现在原样保留成 master switch，每个 prong（含 else）的 hint 装进 `Air.SwitchBr` 的 hint bags，只有 `loop_switch_br` 的比较链把 case hint 放在测它的边上。入口 dispatch 与 pass 自造的 guard 保持默认。普通函数与 zfn 的同一分支因此带同一组 `!prof` 权重；残留只剩 `cond_br` 冷 prong 的 `llvm.assume(cold)`（label 与其它跳转共享入口块，不能把 assume 放进共享块）和 `loop_switch_br` 比较链没有独立 else 边（链尾是 `z_br`）；常规 switch 的冷 prong 由 `airSwitchBr` 自己的 case 块发 assume，已随 master switch 恢复 | `tests/zfn-branch-hint.zig`（plain 孪生 = 正控；if、item/多 item/range switch）、门 `branch-hints`（`check-branch-hint.py`，读 pre-opt IR；zfn 的 cond/switch 权重与 plain 孪生逐项相等，删掉 zfn 侧 hint 时实测亮红） |
+| 用户 `switch` 保留 master `switch_br` | `emitSwitch` 曾把 `switch_br`/`loop_switch_br` 统一降成 item 级 `cmp` + `z_cond_br` 链；常规 switch 的 case 值、range 和 hint 因此要靠 LLVM 从 O(N) 比较链里再认出来，不保证所有形状都能恢复。现在常规 `switch_br` 直接发一个 `switch_br`（与入口 dispatch 共用 `appendZSwitchBr` 这一个 payload 写点），case 体是 `z_br` 到该 case 的 body label，items/ranges/hints 原样进 payload；只有 `loop_switch_br` 保留比较链＋帧槽（它会被 `continue` 重新进入，操作数不能只读一次）。零 case 的 switch 直接 `z_br` 到 else；零位操作数仍按单值折叠。未优化 IR 的形状与普通函数一致 | `tests/zfn-branch-hint.zig`（switch 的 item/多 item/range 与 IR 权重）、`./work/run-tests.sh switch`（46 例）、`./work/run-tests.sh loop-switch`（9 例）；门 `branch-hints` 的 switch 权重 parity |
 
 ### 2.1 现行否决与重开判据
 
@@ -128,16 +130,14 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 
 ### zfn 内的优化面缺口（open，优化质量）
 
-**状态**：open（2026-10-29 派发形状审查记录；四项都不影响正确性）。
+**状态**：open（2026-10-29 派发形状审查记录；两项都不影响正确性）。
 
 审查结论：派发形状本身是对的（入口 = `load pc` + dense `switch`，无 `blockaddress`/`indirectbr`；
-`zcall` 与 `@spawn` 首驱都是直接调用，同 module 内可被 LLVM 内联）。下面四项是同一份审查里
+`zcall` 与 `@spawn` 首驱都是直接调用，同 module 内可被 LLVM 内联）。下面两项是同一份审查里
 落在优化面的缺口，按修法风险从低到高排：
 
 | 缺口 | 症状与机理 | 修法 | 验收 |
 |---|---|---|---|
-| `@branchHint` 丢失 | `Air.CondBr` 带 `branch_hints`，`Air.ZCondBr` 只有 then/else label；`emitCondBrArm` 与 `emitSwitch` 都没把原 hint 带过去，入口 dispatch 也是零 hint ⇒ zfn 内 `@branchHint(.unlikely)` 不产生 `!prof` | `Air.ZCondBr` 加 hint 字段，`appendZCondBr` 接收并透传，两个发射点从原 AIR 取；入口 dispatch 保持 none | 同形普通函数与 zfn 的 `br` 带同样的 `!prof`（探针形状见 `docs/discussions/2026-10-29-zfn-lowering-dispatch-and-optimization-review.md` §5.4） |
-| 用户 `switch` 降成比较链 | `emitSwitch` 对 `switch_br`/`loop_switch_br` 统一发 item 级 `cmp` + `z_cond_br`（range 用两条比较 + `bool_and`）⇒ 未优化 IR 是 O(N) 链，靠 LLVM 把比较链恢复成 `switch` 或 range check；审查覆盖的三个形状都恢复了，但不是所有形状有保证 | 常规 `switch_br` 直接发 master `switch_br`，case 体用 `z_br` 到标签（与入口 dispatch 的 `appendZSwitchBr` 同构）；只有 `loop_switch_br` 需要比较链 + 帧槽 | IR/汇编对照（Debug 与优化构建各一份）＋ `tests/switch-*` 全族不回归 |
 | 循环内挂起让 loop 多入口 | resume 的 switch case 直接跳进循环体，loop header 不再支配 latch ⇒ `print<loops>` 报不到 natural loop，`LoopInfo` 依赖的 LICM/unroll/vectorize/loop-idiom 都不作用于该循环。**只影响"多轮才挂起一次"的循环**：每轮都挂起的循环在单次 drive 内本来没有回边 | 先量：真实语料里有多少 zfn 循环是"多轮才挂起"；收益成立才设计 loop-aware lowering | 先出 `print<loops>` 统计读数，再谈实现 |
 | hidden params 无 `noalias`/TBAA | task/frame/result 是 `*anyopaque`/`?*anyopaque`（align 1）且无 `noalias` ⇒ LLVM 不能证明 `zcall` 子调用不碰 caller frame 的其他槽，跨调用的帧槽 load 不能转发；`task.entry` 的 load 也不能在 resume 循环里 hoist | 先证别名契约再加：`@spawn` 的 result 指向 `task.state.done` **内部**，task 与 result 重叠 ⇒ 不能对两者都加 `noalias`；更稳的一步是把"entry 不可变"表达成 LLVM 可读的属性 | 跨 module、未内联的 `zcall` 上，caller store → callee → caller reload 的往返消失（探针形状见同文档 §5.3） |
 
@@ -211,9 +211,19 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `a80aa4c2b15ca8d44127edbbe1aba90ef580839ee2aedc86196f9be12d61823a`
+指纹 `d3daccf181bd3b569c57dd8802dee76524befa3393a32147af3af98575b976e4`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-11-02，`Failure.Internal.Check` 成员与 token 收口，含复审追问后的三处更正）：**BUILD OK**；
+最近一次验证（2026-11-02，常规 `switch_br` 保留 master switch；`loop_switch_br` 仍为比较链＋帧槽）：**BUILD OK**；
+`./work/run-tests.sh` **630/630**（`tests/zfn-branch-hint.zig` 扩到 item/多 item/range/else）、`./work/run-reject.sh` **81/81**、
+`./work/gates.sh` **33/33 pass / 0 red / 0 skip**、`./work/run-unit.sh` **74/74**、`teeth` **30/30**、
+`check-guard-coverage.sh` `guards=56 covered=41 gaps=0 pins=20`、`log-schema` **42 行 / 32 事件**、
+`failure-origins` 6 helpers ＋ `spawnRefusal`、`walk-lockstep` `abstain=4`。
+上一条读数（2026-11-02，zfn 内 `@branchHint` 透传；`z_cond_br` 带 prong hints，新增门 `branch-hints`；指纹 `cb54a3e0…`）：**BUILD OK**；
+`./work/run-tests.sh` **630/630**（新增 `tests/zfn-branch-hint.zig`）、`./work/run-reject.sh` **81/81**、
+`./work/gates.sh` **33/33 pass / 0 red / 0 skip**、`./work/run-unit.sh` **74/74**、`teeth` **30/30**、
+`check-guard-coverage.sh` `guards=56 covered=41 gaps=0 pins=20`、`log-schema` **42 行 / 32 事件**、
+`failure-origins` 6 helpers ＋ `spawnRefusal`、`walk-lockstep` `abstain=4`。
+上一条读数（2026-11-02，`Failure.Internal.Check` 成员与 token 收口，含复审追问后的三处更正；指纹 `a80aa4c2…`）：**BUILD OK**；
 `./work/run-tests.sh` **629/629**、`./work/run-reject.sh` **81/81**、`./work/gates.sh`
 **32/32 pass / 0 red / 0 skip**、`run-unit z_lowering` **26/26**（新增 token 族单测）、`teeth` **30/30**、
 `check-guard-coverage.sh` `guards=56 covered=41 gaps=0 pins=20`、`log-schema` **42 行 / 32 事件**
@@ -353,8 +363,7 @@ case 选择”“诊断报文把两个受众焊在一起”“位置守卫与 `@
 门禁 32/32（热跑 14–15 秒，含 30 例负例扫描 `teeth`）、四套矩阵全绿（正例 627/627、拒降 81/81、形状 156/156、
 单元 73/73）。矩阵与结构门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），两种 0 分别报数。
 
-**下一步**：优化面四项（`@branchHint` 丢失、`switch` 降成比较链、条件挂起的 loop 多入口、
-hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内联（待裁定）、aligned tuple
+**下一步**：优化面两项（条件挂起的 loop 多入口、hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内联（待裁定）、aligned tuple
 边界收敛（fail-loud 优先）。诊断面的覆盖已收口：`tests-reject/` 逐条对账（error ＋ note），
 不可达的两类写在 `docs/failure-handling.md` 的“没有夹具的守卫”——`std.ztask` 的 7 条库契约守卫（发行版
 里造不出来）、`recordZUserRetTy` 里照抄上游形状的死支（`{s}return type '{f}' not allowed`，四种形状
@@ -423,7 +432,7 @@ hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内�
 1. 命名审查、零位三案（§2「零位值的存储与结果位置」「零位 yield/zcall 值的使用点」「零位 loop switch
    的 case 选择」）、日志 schema 与缓存组锁均已收口；零位用例已转正为 `tests/zst-*.zig`，不再跑
    `./work/run-probe.sh zst-`，旧探针读数只作历史（见 §5 的 2026-10-28 注）。
-2. 当前待办按 §3 顺序：优化面四项 → 跨 `-M` module 的 `zcall` 内联裁定 → aligned tuple 边界收敛；
+2. 当前待办按 §3 顺序：优化面两项 → 跨 `-M` module 的 `zcall` 内联裁定 → aligned tuple 边界收敛；
    诊断面的覆盖已收口（§6「下一步」）。
 3. 不要为了通过测试弱化验证器：自检失败仍要点名具体检查（`internal.check` 的 note），
    不是删验证器名。（2026-11-01：`check-zverifier-teeth.sh` 与它的注入开关已退役；这条要求现在落在

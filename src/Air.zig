@@ -960,8 +960,9 @@ pub const Inst = struct {
         z_br,
         /// `z_cond_br(cond, then_label, else_label)`: static conditional jump terminator (built by
         /// z lowering). Same as `.cond_br` minus the body version:
-        /// `brCond(cond, label[then], label[else])`. Uses the `pl_op` field (operand = cond) with
-        /// the `ZCondBr` payload. Result type = noreturn.
+        /// `brCond(cond, label[then], label[else])`, carrying the prong hints of the source branch
+        /// so a flattened body keeps the profile metadata a plain function gets. Uses the `pl_op`
+        /// field (operand = cond) with the `ZCondBr` payload. Result type = noreturn.
         z_cond_br,
 
         pub fn fromCmpOp(op: std.math.CompareOperator, optimized: bool) Tag {
@@ -1355,11 +1356,22 @@ pub const ZLabel = struct {
 /// instructions instead of two identical structs.
 pub const ZBr = ZLabel;
 /// z-dialect `z_cond_br` payload (stored in extra, passed via `pl_op.payload`; operand =
-/// cond). Both fields are label numbers assigned by the pass, the same space `ZLabel.id`
-/// draws from.
+/// cond). `then_label`/`else_label` are label numbers assigned by the pass, the same space
+/// `ZLabel.id` draws from. `branch_hints` keeps the prong hints of the `.cond_br` the jump
+/// replaces; on a `loop_switch_br`'s compare chain it carries the hint of the case the comparison
+/// tests (a chain has no single switch edge). The pass's own guards leave it at the default.
 pub const ZCondBr = struct {
     then_label: u32,
     else_label: u32,
+    branch_hints: BranchHints,
+
+    /// The two prong hints without `Air.CondBr`'s coverage points: a flattened arm has no probe
+    /// point for a coverage value to name.
+    pub const BranchHints = packed struct(u32) {
+        then_prong: std.builtin.BranchHint = .none,
+        else_prong: std.builtin.BranchHint = .none,
+        _: u26 = 0,
+    };
 };
 /// This data is stored inside extra, with two sets of trailing `Inst.Ref`:
 /// * 0. the then body, according to `then_body_len`.
@@ -1864,7 +1876,7 @@ pub fn extraData(air: Air, comptime T: type, index: usize) struct { data: T, end
         @field(result, field.name) = switch (field.type) {
             u32 => air.extra.items[i],
             InternPool.Index, Inst.Ref => @enumFromInt(air.extra.items[i]),
-            i32, CondBr.BranchHints, Asm.Flags => @bitCast(air.extra.items[i]),
+            i32, CondBr.BranchHints, ZCondBr.BranchHints, Asm.Flags => @bitCast(air.extra.items[i]),
             else => @compileError("bad field type: " ++ @typeName(field.type)),
         };
         i += 1;

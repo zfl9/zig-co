@@ -1812,8 +1812,30 @@ fn emitEntryDispatch(
     pc_ty: Type,
     target_labels: []const u32,
 ) Zcu.SemaError!EntryDispatch {
+    const sema = writer.sema;
     const pc_load_inst = try writer.appendLoad(Air.internedToRef(pc_ty.toIntern()), pc_ptr_ref);
-    const dispatch_inst = try writer.appendZSwitchBr(pc_load_inst.toRef(), pc_ty, target_labels);
+    // The out-of-range road is unreachable: the pass is the only writer of the pc, it stores zero
+    // for the entry and a suspend ordinal one past a suspend point for a resume, so every load is
+    // a listed case. Claiming that is what lets the optimizer bound the pc instead of treating it
+    // as an address that came from anywhere.
+    const out_of_range = try writer.appendInstIndex(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+    // The case values and jumps are built before the switch payload: the payload is written in one
+    // reserved stretch, so nothing may append between its reserve and its last word.
+    const case_values = try sema.gpa.alloc(Air.Inst.Ref, target_labels.len);
+    defer sema.gpa.free(case_values);
+    const cases = try sema.gpa.alloc(SwitchCasePlan, target_labels.len);
+    defer sema.gpa.free(cases);
+    for (target_labels, 0..) |target_label, index| {
+        const case_int = try sema.pt.intValue(pc_ty, index);
+        case_values[index] = Air.internedToRef(case_int.toIntern());
+        cases[index] = .{
+            .items = case_values[index..][0..1],
+            .ranges = &.{},
+            .body = try writer.appendZBr(target_label),
+            .hint = .none,
+        };
+    }
+    const dispatch_inst = try writer.appendZSwitchBr(pc_load_inst.toRef(), cases, out_of_range, .none);
     return .{ .pc_load_inst = pc_load_inst, .dispatch_inst = dispatch_inst };
 }
 
@@ -6148,6 +6170,17 @@ fn isSpawnExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
 
 // ==== LowerWriter and emission helpers ====
 
+/// One case of a `switch_br` the pass lays down: the values that select it, the single-instruction
+/// body that hands control to the case's label (the caller builds the jump first), and the source
+/// prong's hint. The body is one instruction because every case here is a dispatch, not a body:
+/// the case's real instructions live under the label the jump names.
+const SwitchCasePlan = struct {
+    items: []const Air.Inst.Ref,
+    ranges: []const [2]Air.Inst.Ref,
+    body: Air.Inst.Index,
+    hint: std.builtin.BranchHint,
+};
+
 /// AIR append writer (hook points have no Block context; operate on sema arrays
 /// directly).
 const LowerWriter = struct {
@@ -6356,52 +6389,57 @@ const LowerWriter = struct {
         return items;
     }
 
-    // z-dialect: entry dispatch. The pc holds a dense index over the continuation table, so the
-    // dispatch is a switch whose cases are consecutive constants, each one jumping to its
-    // continuation. Nothing here takes a block address or an indirect branch, which is what keeps
-    // a lowered zfn inlinable: LLVM counts both as never-inline patterns. Iron rule: every
-    // statically-known target takes z_br / z_cond_br; the switch is the only dynamic form.
+    /// Pack one prong hint into the ten-per-word bags `Air.SwitchBr.getHint` reads: three bits per
+    /// prong, first prong in the low bits.
+    fn setSwitchHint(words: []u32, index: usize, hint: std.builtin.BranchHint) void {
+        const shift: u5 = @intCast(3 * (index % 10));
+        words[index / 10] |= @as(u32, @intCast(@intFromEnum(hint))) << shift;
+    }
+
+    // z-dialect: append a switch whose case bodies are one jump each. A user `switch_br` reaches
+    // codegen with the source's items, ranges and hints, the same dispatch a plain function has;
+    // the entry dispatch hands in dense pc constants, a `z_br` per continuation and no hints. The
+    // caller builds every body before this call: emitting one appends to `air_extra`, and a growing
+    // append inside the stretch below would land in the middle of this switch's cases (reserve
+    // once, then write with `Assume` calls only). Nothing here takes a block address or an indirect
+    // branch, which is what keeps a lowered zfn inlinable: LLVM counts both as never-inline
+    // patterns. Iron rule: every statically-known target takes z_br / z_cond_br; the switch is the
+    // only dynamic form.
     fn appendZSwitchBr(
         writer: *LowerWriter,
         operand: Air.Inst.Ref,
-        switch_pc_ty: Type,
-        target_labels: []const u32,
+        cases: []const SwitchCasePlan,
+        else_body: Air.Inst.Index,
+        else_hint: std.builtin.BranchHint,
     ) Zcu.SemaError!Air.Inst.Index {
         const sema = writer.sema;
-        // The out-of-range road is unreachable: the pass is the only writer of the pc, it stores
-        // zero for the entry and a suspend ordinal one past a suspend point for a resume, so every load is a listed
-        // case. Claiming that is what lets the optimizer bound the pc instead of treating it as
-        // an address that came from anywhere.
-        const out_of_range = try writer.appendInstIndex(.{ .tag = .unreach, .data = .{ .no_op = {} } });
-        // Every case jump is created first: emitting one appends its own payload to `air_extra`,
-        // and a growing append inside the stretch below would land in the middle of this switch's
-        // cases (reserve once, then write with `Assume` calls only).
-        const case_jumps = try sema.gpa.alloc(Air.Inst.Index, target_labels.len);
-        defer sema.gpa.free(case_jumps);
-        for (target_labels, 0..) |target_label, index| case_jumps[index] = try writer.appendZBr(target_label);
-
-        const case_header_words = caseHeaderWords(.{ .items_len = 1, .ranges_len = 0, .body_len = 1 });
-        const hint_bags = (target_labels.len + 1 + 9) / 10;
-        const case_words = case_header_words.len + 2; // the case header, its value and its jumping body
-        const payload_words = @typeInfo(Air.SwitchBr).@"struct".fields.len +
-            hint_bags + target_labels.len * case_words + 1; // the trailing out-of-range body
+        const case_header_len = caseHeaderWords(.{ .items_len = 0, .ranges_len = 0, .body_len = 0 }).len;
+        const hint_bags = (cases.len + 1 + 9) / 10;
+        var payload_words = @typeInfo(Air.SwitchBr).@"struct".fields.len + hint_bags + 1;
+        for (cases) |case| {
+            payload_words += case_header_len + case.items.len + case.ranges.len * 2 + 1;
+        }
         const first_word = sema.air_extra.items.len;
         try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
         const payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
-            .cases_len = @intCast(target_labels.len),
+            .cases_len = @intCast(cases.len),
             .else_body_len = 1,
         });
-        // The pass emits no branch hints, so the bags are zero filled.
         sema.air_extra.appendNTimesAssumeCapacity(0, hint_bags);
-        for (target_labels, 0..) |_, index| {
-            const case_index: u32 = @intCast(index);
-            const case_int = try sema.pt.intValue(switch_pc_ty, case_index);
-            const case_value = Air.internedToRef(case_int.toIntern());
-            sema.air_extra.appendSliceAssumeCapacity(&case_header_words);
-            sema.air_extra.appendAssumeCapacity(@intFromEnum(case_value));
-            sema.air_extra.appendAssumeCapacity(@intFromEnum(case_jumps[index]));
+        const hint_words = sema.air_extra.items[sema.air_extra.items.len - hint_bags ..];
+        for (cases, 0..) |case, index| setSwitchHint(hint_words, index, case.hint);
+        setSwitchHint(hint_words, cases.len, else_hint);
+        for (cases) |case| {
+            sema.air_extra.appendSliceAssumeCapacity(&caseHeaderWords(.{
+                .items_len = @intCast(case.items.len),
+                .ranges_len = @intCast(case.ranges.len),
+                .body_len = 1,
+            }));
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(case.items));
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(case.ranges));
+            sema.air_extra.appendAssumeCapacity(@intFromEnum(case.body));
         }
-        sema.air_extra.appendAssumeCapacity(@intFromEnum(out_of_range));
+        sema.air_extra.appendAssumeCapacity(@intFromEnum(else_body));
         // A payload is read back as consecutive words, so a gap in the middle of one is worse than
         // a wrong value: it silently hands the reader whatever the other writer parked there. The
         // existing nets check capacity and trailing bounds, neither of which sees a gap, so the
@@ -6424,14 +6462,20 @@ const LowerWriter = struct {
     }
 
     // z-dialect: append z_cond_br (static conditional direct jump; operand = cond;
-    // targets carried by the ZCondBr payload).
+    // targets and prong hints carried by the ZCondBr payload). The synthesized guards pass the
+    // default hints: they have no source branch whose weights they would preserve.
     fn appendZCondBr(
         writer: *LowerWriter,
         cond: Air.Inst.Ref,
         then_label: u32,
         else_label: u32,
+        hints: Air.ZCondBr.BranchHints,
     ) Zcu.SemaError!Air.Inst.Index {
-        const payload = try writer.sema.addExtra(Air.ZCondBr{ .then_label = then_label, .else_label = else_label });
+        const payload = try writer.sema.addExtra(Air.ZCondBr{
+            .then_label = then_label,
+            .else_label = else_label,
+            .branch_hints = hints,
+        });
         return writer.appendInstIndex(.{ .tag = .z_cond_br, .data = .{ .pl_op = .{
             .operand = cond,
             .payload = payload,
@@ -8234,7 +8278,7 @@ const Emitter = struct {
             self.plan.body_label.items[body_id]
         else
             self.done_label;
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), cancel_label, cont_label));
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), cancel_label, cont_label, .{}));
         if (drain_body) |body_id| {
             // The drain is a body like any other: its label, its members and the branch back to
             // the retirement road all come from the ordinary walk.
@@ -8425,7 +8469,7 @@ const Emitter = struct {
         // used. The done road passes the cancel guard first.
         const guard_label = self.next_label;
         self.next_label += 1;
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.yield_label, guard_label));
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.yield_label, guard_label, .{}));
         try self.emitLabel(guard_label);
         // Unconditional on purpose: every call site's done road goes through the guard, which is
         // what makes "a body cannot reach its end with the cancel flag set" hold (see the note on
@@ -8435,16 +8479,25 @@ const Emitter = struct {
         return .{ .ok = {} };
     }
 
-    /// Lay down a switch as a compare chain and then its arms: each case's items and ranges are
-    /// compared in source order (first match wins), a miss falls through to the next comparison,
-    /// and the chain ends by branching to the else arm. `switch_br` compares the operand where the
-    /// switch stands; `loop_switch_br` first stores it into the frame slot the plan gave the switch
-    /// and compares a fresh load of that slot at the head its `switch_dispatch` instructions jump
-    /// back to, because a loop switch re-enters its own dispatch and cannot read the operand once.
+    /// Lay down a source switch, in the shape its re-entry needs.
+    ///
+    /// A regular `switch_br` is emitted as one `switch_br` over the source's items, ranges and
+    /// prong hints, with a `z_br` to each case label as that case's body; codegen then sees the
+    /// same dispatch (and the same weights) a plain function's switch gives it, instead of an
+    /// O(N) compare chain whose recovery into a switch or range check is LLVM's decision.
+    ///
+    /// A `loop_switch_br` cannot use that shape: a `continue :label <operand>` re-enters its own
+    /// dispatch, so the operand cannot be read once where the switch stands. The head stores the
+    /// initial operand into the frame slot the plan gave the switch and opens the label every
+    /// `switch_dispatch` jumps back to; the dispatch is a compare chain over a fresh load of that
+    /// slot, each case's items and ranges compared in source order (first match wins), with the
+    /// case's `@branchHint` on the comparisons that test it. The chain has no single switch edge
+    /// to weight, which is why the loop shape cannot carry an else hint of its own.
+    ///
     /// An operand with no runtime bits has nothing to compare, so a type with one possible value
-    /// folds the whole case list into one branch (see the fold before the head).
-    /// A failure names a case body or the else body that is missing, or a zero-width operand with
-    /// no value for its items to have been coerced to.
+    /// folds the whole case list into one branch (see the fold before the head). A failure names a
+    /// case body or the else body that is missing, or a zero-width operand with no value for its
+    /// items to have been coerced to.
     fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!FailureOr(void) {
         // Collect the case plan first: emitting appends to `air_extra`, which would
         // move the switch's borrowed item slices.
@@ -8458,7 +8511,10 @@ const Emitter = struct {
         defer case_range_counts.deinit(self.gpa);
         var case_ranges: std.ArrayListUnmanaged([2]Air.Inst.Ref) = .empty;
         defer case_ranges.deinit(self.gpa);
+        var case_hints: std.ArrayListUnmanaged(std.builtin.BranchHint) = .empty;
+        defer case_hints.deinit(self.gpa);
         var else_body_id: u32 = undefined;
+        var else_hint: std.builtin.BranchHint = undefined;
         {
             // Named for the window's sake: the case slices are borrowed from this view,
             // and the collection below appends nothing (the emitting walk follows the
@@ -8474,9 +8530,11 @@ const Emitter = struct {
                 try case_items.appendSlice(self.gpa, switch_case.items);
                 try case_range_counts.append(self.gpa, @intCast(switch_case.ranges.len));
                 try case_ranges.appendSlice(self.gpa, switch_case.ranges);
+                try case_hints.append(self.gpa, unwrapped.getHint(switch_case.idx));
             }
             else_body_id = self.survey.childBodyId(inst, .switch_else, .none) orelse
                 return .{ .failure = decodeFailure("body-walk-switch-else") };
+            else_hint = unwrapped.getElseHint();
         }
         var switch_operand = dataOf(self.sema, inst).pl_op.operand;
         if (switch_operand.toIndexAllowNone()) |operand_inst| {
@@ -8487,7 +8545,7 @@ const Emitter = struct {
                 return .{ .failure = decodeFailure("body-walk-switch-operand") };
             }
         }
-        // A zero-width operand leaves the chain nothing to compare, and a type with one possible
+        // A zero-width operand leaves the dispatch nothing to compare, and a type with one possible
         // value needs no comparison anyway: every item and range endpoint is a value of that type,
         // so all of them equal the operand, and the first case that carries one is the case the
         // switch takes. Folding that case list into a single branch is the dispatch itself, not a
@@ -8539,13 +8597,42 @@ const Emitter = struct {
             }
         }
         if (folded_case_body) |case_body| {
-            // Straight to the case the operand's one value selects: a chain here would compare a
+            // Straight to the case the operand's one value selects: a dispatch here would compare a
             // value with no bits, and every comparison it made would have come out true.
             try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[case_body]));
+        } else if (tagOf(self.sema, inst) == .switch_br) {
+            // A regular switch keeps its dispatch shape: one `switch_br` over the source's items,
+            // ranges and prong hints, each case body a jump to the label the walk lays down below.
+            // The chain the loop switch needs would leave codegen to recover the switch from O(N)
+            // comparisons; that recovery is not guaranteed for every shape.
+            if (case_body_ids.items.len == 0) {
+                // Nothing tests the operand, so the switch is the else road itself.
+                try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
+            } else {
+                const plan_cases = try self.gpa.alloc(SwitchCasePlan, case_body_ids.items.len);
+                defer self.gpa.free(plan_cases);
+                var item_cursor: usize = 0;
+                var range_cursor: usize = 0;
+                for (plan_cases, case_body_ids.items, case_item_counts.items, case_range_counts.items, case_hints.items) |*plan_case, case_body, count, range_count, case_hint| {
+                    plan_case.* = .{
+                        .items = case_items.items[item_cursor..][0..count],
+                        .ranges = case_ranges.items[range_cursor..][0..range_count],
+                        // The jump is built here, before the switch payload: that payload is
+                        // written in one reserved stretch.
+                        .body = try self.writer.appendZBr(self.plan.body_label.items[case_body]),
+                        .hint = case_hint,
+                    };
+                    item_cursor += count;
+                    range_cursor += range_count;
+                }
+                const else_jump = try self.writer.appendZBr(self.plan.body_label.items[else_body_id]);
+                try self.body.append(self.gpa, try self.writer.appendZSwitchBr(switch_operand, plan_cases, else_jump, else_hint));
+            }
         } else {
+            // Only a loop switch is left: it re-enters its own dispatch, so it needs the chain.
             var item_cursor: usize = 0;
             var range_cursor: usize = 0;
-            for (case_body_ids.items, case_item_counts.items, case_range_counts.items) |case_body, count, range_count| {
+            for (case_body_ids.items, case_item_counts.items, case_range_counts.items, case_hints.items) |case_body, count, range_count, case_hint| {
                 const case_label = self.plan.body_label.items[case_body];
                 for (case_items.items[item_cursor..][0..count]) |item| {
                     const cmp = try self.writer.appendCmpEq(switch_operand, item);
@@ -8553,7 +8640,7 @@ const Emitter = struct {
                     self.next_label += 1;
                     try self.body.appendSlice(self.gpa, &.{
                         cmp,
-                        try self.writer.appendZCondBr(cmp.toRef(), case_label, miss_label),
+                        try self.writer.appendZCondBr(cmp.toRef(), case_label, miss_label, .{ .then_prong = case_hint }),
                     });
                     try self.emitLabel(miss_label);
                 }
@@ -8572,7 +8659,7 @@ const Emitter = struct {
                         cmp_lo,
                         cmp_hi,
                         both,
-                        try self.writer.appendZCondBr(both.toRef(), case_label, miss_label),
+                        try self.writer.appendZCondBr(both.toRef(), case_label, miss_label, .{ .then_prong = case_hint }),
                     });
                     try self.emitLabel(miss_label);
                 }
@@ -8770,20 +8857,29 @@ const Emitter = struct {
     ///
     /// The instruction is a terminator, and its arms continue after it, which is this body's own
     /// continuation -- the same one the member loop would have reached, so both arms are emitted
-    /// with the caller's `join` rather than a join of their own.
+    /// with the caller's `join` rather than a join of their own. The source branch's prong hints
+    /// move onto the jump: they are what the flattened form has instead of the arms' bodies.
     fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!FailureOr(void) {
         const then_id = self.survey.childBodyId(inst, .then_body, .none) orelse
             return .{ .failure = decodeFailure("body-walk-then-body") };
         const else_id = self.survey.childBodyId(inst, .else_body, .none) orelse
             return .{ .failure = decodeFailure("body-walk-else-body") };
-        const cond = dataOf(self.sema, inst).pl_op.operand;
+        const source = dataOf(self.sema, inst).pl_op;
+        const cond = source.operand;
         if (cond.toIndexAllowNone()) |cond_inst| {
             // A cross-suspend value would need a load this walk cannot place.
             if (self.tables.call_site_of.contains(cond_inst)) {
                 return .{ .failure = decodeFailure("body-walk-cond-call-site") };
             }
         }
-        const branch = try self.writer.appendZCondBr(cond, self.plan.body_label.items[then_id], self.plan.body_label.items[else_id]);
+        // The prong hints travel as values: a view may not be held across the append below.
+        const source_hints = airViewOf(self.sema).extraData(Air.CondBr, source.payload).data.branch_hints;
+        const branch = try self.writer.appendZCondBr(
+            cond,
+            self.plan.body_label.items[then_id],
+            self.plan.body_label.items[else_id],
+            .{ .then_prong = source_hints.true, .else_prong = source_hints.false },
+        );
         try self.body.append(self.gpa, branch);
         if ((try self.emitBody(then_id, join)).failureOrNull()) |failure|
             return .{ .failure = failure };
@@ -8816,6 +8912,7 @@ const Emitter = struct {
             lowered.flag.toRef(),
             cont,
             self.plan.body_label.items[try_body_id],
+            .{},
         );
         try self.body.append(self.gpa, branch);
         if ((try self.emitBody(try_body_id, try_join)).failureOrNull()) |failure|
@@ -9013,10 +9110,10 @@ fn blockTargets(
                 try branchTargetBlock(label_block, extra.then_label, gpa, out);
                 return branchTargetBlock(label_block, extra.else_label, gpa, out);
             },
-            // The entry dispatch is the only switch a laid-down body carries. Its case bodies live
-            // in `air_extra` (one `z_br` each), so the block scan cannot see the branches inside
-            // them: without this edge the resume roads leave the graph, and a definition a resume
-            // can bypass passes as a dominator.
+            // A switch a laid-down body carries: the entry dispatch, or a user switch the emitter
+            // kept as one. Its case bodies live in `air_extra` (one jump each), so the block scan
+            // cannot see the branches inside them: without this edge the case roads leave the
+            // graph, and a definition a case can bypass passes as a dominator.
             .switch_br, .loop_switch_br => {
                 const unwrapped = view.unwrapSwitch(inst);
                 var case_it = unwrapped.iterateCases();

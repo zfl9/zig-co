@@ -4706,6 +4706,46 @@ pub const NavGen = struct {
     }
 };
 
+/// One LLVM conditional edge carries one hint, while `Air` records a hint per prong. Collapse a
+/// pair with `Air.CondBr`'s rule, so the hint a flattened `z_cond_br` emits is the hint the same
+/// branch emits through a plain `cond_br`.
+const CondBrHint = enum {
+    none,
+    unpredictable,
+    then_likely,
+    else_likely,
+    then_cold,
+    else_cold,
+};
+
+fn condBrHint(then_prong: std.builtin.BranchHint, else_prong: std.builtin.BranchHint) CondBrHint {
+    return switch (then_prong) {
+        .none => switch (else_prong) {
+            .none => .none,
+            .likely => .else_likely,
+            .unlikely => .then_likely,
+            .cold => .else_cold,
+            .unpredictable => .unpredictable,
+        },
+        .likely => switch (else_prong) {
+            .none => .then_likely,
+            .likely => .unpredictable,
+            .unlikely => .then_likely,
+            .cold => .else_cold,
+            .unpredictable => .unpredictable,
+        },
+        .unlikely => switch (else_prong) {
+            .none => .else_likely,
+            .likely => .else_likely,
+            .unlikely => .unpredictable,
+            .cold => .else_cold,
+            .unpredictable => .unpredictable,
+        },
+        .cold => .then_cold,
+        .unpredictable => .unpredictable,
+    };
+}
+
 pub const FuncGen = struct {
     gpa: Allocator,
     ng: *NavGen,
@@ -6229,7 +6269,10 @@ pub const FuncGen = struct {
     }
 
     /// z-dialect: `z_cond_br(cond, then_label, else_label)` lowering = static conditional jump
-    /// (`brCond(cond, label[then], label[else])`; weights none, hints have nowhere to live).
+    /// (`brCond(cond, label[then], label[else])`) carrying the prong hints of the branch the pass
+    /// flattened. A cold prong gets no weight, exactly like a plain function's; its
+    /// `llvm.assume(cold)` is not emitted because that call belongs at the prong's entry block,
+    /// which a label shares with every other jump that reaches it.
     fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZCondBr, pl_op.payload).data;
@@ -6238,7 +6281,13 @@ pub const FuncGen = struct {
         const else_bb = try self.getZLabelBlock(extra.else_label);
         then_bb.ptr(&self.wip).incoming += 1;
         else_bb.ptr(&self.wip).incoming += 1;
-        _ = try self.wip.brCond(cond, then_bb, else_bb, .none);
+        const hint = condBrHint(extra.branch_hints.then_prong, extra.branch_hints.else_prong);
+        _ = try self.wip.brCond(cond, then_bb, else_bb, switch (hint) {
+            .none, .then_cold, .else_cold => .none,
+            .unpredictable => .unpredictable,
+            .then_likely => .then_likely,
+            .else_likely => .else_likely,
+        });
     }
 
     fn airRepeat(self: *FuncGen, inst: Air.Inst.Index) !void {
@@ -6451,39 +6500,7 @@ pub const FuncGen = struct {
         const then_body: []const Air.Inst.Index = @ptrCast(self.air.extra.items[extra.end..][0..extra.data.then_body_len]);
         const else_body: []const Air.Inst.Index = @ptrCast(self.air.extra.items[extra.end + then_body.len ..][0..extra.data.else_body_len]);
 
-        const Hint = enum {
-            none,
-            unpredictable,
-            then_likely,
-            else_likely,
-            then_cold,
-            else_cold,
-        };
-        const hint: Hint = switch (extra.data.branch_hints.true) {
-            .none => switch (extra.data.branch_hints.false) {
-                .none => .none,
-                .likely => .else_likely,
-                .unlikely => .then_likely,
-                .cold => .else_cold,
-                .unpredictable => .unpredictable,
-            },
-            .likely => switch (extra.data.branch_hints.false) {
-                .none => .then_likely,
-                .likely => .unpredictable,
-                .unlikely => .then_likely,
-                .cold => .else_cold,
-                .unpredictable => .unpredictable,
-            },
-            .unlikely => switch (extra.data.branch_hints.false) {
-                .none => .else_likely,
-                .likely => .else_likely,
-                .unlikely => .unpredictable,
-                .cold => .else_cold,
-                .unpredictable => .unpredictable,
-            },
-            .cold => .then_cold,
-            .unpredictable => .unpredictable,
-        };
+        const hint = condBrHint(extra.data.branch_hints.true, extra.data.branch_hints.false);
 
         const then_block = try self.wip.block(1, "Then");
         const else_block = try self.wip.block(1, "Else");
