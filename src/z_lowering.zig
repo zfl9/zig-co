@@ -88,10 +88,11 @@ const SpawnRefusal = struct {
 /// they are observation points, not additional result classes.
 ///
 /// `reportFailureAtSource` owns the wording. A shape names the construct the user wrote (`this
-/// @spawn`, `this function`, an instruction tag); an internal check opens with the compiler-failed
-/// wording and keeps its check token in a note, because the teeth gate pins each planted mutation to
-/// one. A plain function's residual z instruction is reported from `residual_tag`, not part of the
-/// terminal first cause, so it cannot be mistaken for a cause the pass chose.
+/// @spawn`, `this function`, `this zfn` for the zfn-only nesting cap, an instruction tag); an
+/// internal check opens with the compiler-failed wording and keeps its check token in a note, because
+/// the teeth gate pins each planted mutation to one. A plain function's residual z instruction is
+/// reported from `residual_tag`, not part of the terminal first cause, so it cannot be mistaken for a
+/// cause the pass chose.
 const Failure = union(enum) {
     shape: Shape,
     internal: Internal,
@@ -2490,7 +2491,11 @@ fn Walker(comptime SemaPtr: type) type {
                 .find => |target| return .{ .ok = true, .found = operand_inst == target },
                 .check => |scope| {
                     if (scope.contains(operand_inst)) return .{ .ok = true, .found = false };
-                    log.debug("self-check: dangling-operand inst=%{d}", .{@intFromEnum(operand_inst)});
+                    // Index only: the tag is what a reader would want next, and reading the AIR array
+                    // at an index this check believes is outside the scope is exactly the read the
+                    // check cannot take. The three self-check lines that do name a tag read an index
+                    // they have already walked to.
+                    log.debug("self-check: dangling-operand inst=%{d}", .{operand_inst});
                     return .{ .ok = false, .found = false };
                 },
                 .collect => |list| {
@@ -2504,7 +2509,7 @@ fn Walker(comptime SemaPtr: type) type {
                 .replace => |replacement| {
                     if (operand_inst != replacement.old) return .{ .ok = true, .found = false };
                     const dest_ptr = ptr orelse {
-                        log.debug("self-check: replace-on-read-only-walker", .{});
+                        log.debug("self-check: replace-on-read-only-walker inst=%{d}", .{operand_inst});
                         return .{ .ok = false, .found = false };
                     };
                     dest_ptr.* = replacement.new;
@@ -7126,9 +7131,12 @@ fn localStaysOnStack(
     const local_seg = order_walk.seg_of.get(local_inst) orelse {
         demote.* = .no_segment;
         // Name the role that has no segment: the criterion cannot tell a dead local apart from a
-        // walk that never reached this instruction, and only the tag says which shape is behind the
-        // demotion.
-        log.debug("local-no-segment: role=def tag={s}", .{@tagName(tagOf(sema, local_inst))});
+        // walk that skipped it, so the tag names the shape. `is_member` splits that further -- a
+        // local that is in no walked body at all is a different story from one the walk passed over
+        // -- and it is on the use line too, so the two roles answer the same question.
+        log.debug("local-no-segment: role=def tag={s} is_member={}", .{
+            @tagName(tagOf(sema, local_inst)), order_walk.isBodyMember(local_inst),
+        });
         return false;
     };
     // A call site copies its operands from `air_extra` into the child frame, so the word search below

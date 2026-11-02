@@ -207,14 +207,18 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `Failure`，所以不属于 `failure:` 家族；subject 由 `AbiSizeSubject` 枚举给出。
 - `self-check: <violation> ...` —— 自检失败（悬垂操作数、残留 z 指令、发射顺序）。只有不变量真的破了才打；
   `violation` 是封闭 token（`dangling-operand`、`replace-on-read-only-walker`、`residual-z-inst`、
-  `operand-walk-missed-ref`、`dangling-or-out-of-order-use`）。
+  `operand-walk-missed-ref`、`dangling-or-out-of-order-use`）。字段规则：每条都点名 `inst=`；能读 tag 的
+  三条（`residual-z-inst`、`operand-walk-missed-ref`、`dangling-or-out-of-order-use`）再给 `tag=`，
+  而 `dangling-operand` 只给索引——索引正是被怀疑悬垂的东西，读它就是这条检查不能做的动作。
 - `rollback: func=...` —— `checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
   于是快照被还原（体回到落笔前的形态）。只在 `checkLowered` 的失败路径写一行；`checkEmittedBody`／
   `checkSlotAlign`／`checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
   不各写这一行。
 - `residue: func=... z_insts=... failure_class=... already_failing=... failure_detail=...` —— 残留
-  z 指令的条件行。它在**本来就失败**的分支上也保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，
-  常开通道会在旁边添一条编译器形状的行。
+  z 指令的条件行。它在**本来就失败**的分支上保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，
+  常开通道会在旁边添一条编译器形状的行。干净那条分支不写这一行，它走 `reportFailureAtSource` 的 ICE 诊断
+  （用户必须看到），所以这个事件只有一个站点，`already_failing` 目前恒为 `true`：字段留着是为了让“两条分支
+  都写”成为一次接线而不是一次改名；真要两条都写，才用它区分。
 - `plan-audit-fail: reason=...` —— `checkPlan` 自己没能把体对上账；原因只进日志，用户报文是
   `internal.check.plan` 的泛化措辞。
 
@@ -267,7 +271,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `verify-operand: candidate_inst=... candidate_tag=... use_tag=... use_pos=...` —— 发射体检查里
   一个操作数在定义前不可见时，点名候选与使用者。
 - `verify-store: inst=... air_len=... ptr_tag=... value_tag=...` —— emit-verify 里的 store 落位记录：
-  交给操作数检查的那个形状（小的 AIR index 是源指令，计划期一体长之外的是合成材料）。
+  交给操作数检查的那个形状（小的 AIR index 是源指令，计划期一体长之外的是合成材料）。操作数是常量时
+  两个 tag 槽写 `const`：常量没有 tag，这个值是“不是指令”的声明，不要当 tag 名解析。
 - `verify-place: def_pos=... use_pos=... def_block=... use_block=...` —— 支配检查失败时的位置对照。
 - `walk-abstain: use_inst=...` / `rewrite-abstain: context=... use_inst=...` / `spill-rewrite: use_inst=...` ——
   走查、改写、落槽各步骤的旁注；它们不带 `failure:` 事件头，不是另一个 failure。
