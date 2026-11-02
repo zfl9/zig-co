@@ -358,7 +358,7 @@ hidden params 的 `noalias`/TBAA）；之后跨 `-M` module 的 `zcall` 不内�
 边界收敛（fail-loud 优先）。诊断面的覆盖已收口：`tests-reject/` 逐条对账（error ＋ note），
 不可达的两类写在 `docs/failure-handling.md` 的“没有夹具的守卫”——`std.ztask` 的 7 条库契约守卫（发行版
 里造不出来）、`recordZUserRetTy` 里照抄上游形状的死支（`{s}return type '{f}' not allowed`，四种形状
-实测都被更早的检查先拦）；`Survey.Audit` 的六个表检查现在挂在 `internal.check.survey`（ICE ＋ token），
+实测都被更早的检查先拦）；`Survey.Audit` 的六个表检查现在挂在 `internal.check.survey_audit`（ICE ＋ token），
 不再冒充形状拒绝。
 
 ### 6.1 已完成：AIR tag `z_cond_br`

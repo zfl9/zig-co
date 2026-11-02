@@ -255,7 +255,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   添一条编译器形状的行。干净那条分支不写这一行（它走 `reportFailureAtSource` 的 ICE 诊断，用户必须看到），
   所以这个事件只有一个站点，也就没有“是否已在失败”这个字段——一个恒为真的布尔只会让读者以为另有一个假的分支。
 - `plan-audit-fail: reason=...` —— `checkPlan` 自己没能把体对上账；原因只进日志，用户报文是
-  `internal.check.plan` 的泛化措辞。
+  `internal.check.plan_audit` 的泛化措辞。
 
 常开的失败信号（`log.err`，绝不靠环境变量）：
 
