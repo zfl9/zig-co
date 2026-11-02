@@ -115,21 +115,23 @@ const Failure = union(enum) {
         /// into the diagnostic.
         residue: Air.Inst.Tag,
 
-        /// One check of the pass's own output. The members select the note wording; they are not
-        /// additional result classes.
+        /// One check of the pass's own output. Each member names the artifact it checked and carries
+        /// the verdict as a closed token, so the ICE note prints which invariant broke instead of
+        /// listing the possibilities.
         const Check = union(enum) {
-            /// One of the emitted-body checks. `token` is the name the teeth gate pins, and the one
-            /// the debug log records.
-            emitted_body: Kind,
-            /// The lowered body is not self-contained (`checkLowered`).
-            lowered,
-            /// The plan audit could not account for the body, with the audit's own verdict.
-            plan: []const u8,
+            /// One of the per-body checks, run on each body right before it is committed
+            /// (`checkEmittedBody`/`checkSlotAlign`).
+            emitted_body: EmittedBodyViolation,
+            /// One invariant of the whole lowered AIR (`checkLowered`/`checkEmitOrder`).
+            lowered_body: LoweredBodyViolation,
+            /// The plan audit could not account for the body. Its verdict is already an actionable
+            /// sentence, so it travels as text rather than as a token.
+            plan_audit: []const u8,
             /// A survey check of the pass's own tables.
-            survey: Survey.Audit,
+            survey_audit: Survey.Audit,
 
             /// The emitted-body checks, one member per refusal in `checkEmittedBody`/`checkSlotAlign`.
-            const Kind = enum {
+            const EmittedBodyViolation = enum {
                 duplicate,
                 missed_ref,
                 dominance,
@@ -137,7 +139,7 @@ const Failure = union(enum) {
 
                 /// The stable name the teeth gate pins and the debug log records. Spelled out because
                 /// `@tagName` gives underscores where the log contract uses hyphens.
-                fn token(self: Kind) []const u8 {
+                fn token(self: EmittedBodyViolation) []const u8 {
                     return switch (self) {
                         .duplicate => "emit-verify-duplicate",
                         .missed_ref => "emit-verify-missed-ref",
@@ -147,15 +149,57 @@ const Failure = union(enum) {
                 }
             };
 
+            /// The invariants of the whole lowered AIR, one member per refusal in
+            /// `checkLowered`/`checkEmitOrder`: the body the front end laid out and the tables the
+            /// pass derived from it must be readable, every body member must hold a live
+            /// instruction, structural references must land inside the body set, the nesting must
+            /// stay inside the walk cap, no z instruction may survive, the operand walk must have
+            /// seen every reference, and no use may precede its definition.
+            const LoweredBodyViolation = enum {
+                /// The main body header in `air_extra` is out of range or its length overruns.
+                main_body_unreadable,
+                /// A body lists an instruction index past the live AIR.
+                dangling_inst,
+                /// A container's child body cannot be read back.
+                nested_body_unreadable,
+                /// A `br`/`repeat`/`switch_dispatch` target is not a member of the body set.
+                structural_ref_absent,
+                /// The walk went deeper than the cap its own emitter stops at.
+                nesting_beyond_cap,
+                /// A reachable body still holds a z instruction.
+                residual_z_inst,
+                /// The operand walk did not report a reference the instruction carries.
+                operand_walk_missed_ref,
+                /// A use is listed before the definition it reads.
+                dangling_or_out_of_order_use,
+
+                /// The word this violation is recorded and reported under. The `lowered-` prefix
+                /// marks the family (`emit-verify-*`, `survey-*`) while the rest is the invariant's
+                /// own name, so a reader greps one string in the `self-check:` line, the ICE note
+                /// and `failure_detail=` and finds all three.
+                fn token(self: LoweredBodyViolation) []const u8 {
+                    return switch (self) {
+                        .main_body_unreadable => "lowered-main-body-unreadable",
+                        .dangling_inst => "lowered-dangling-inst",
+                        .nested_body_unreadable => "lowered-nested-body-unreadable",
+                        .structural_ref_absent => "lowered-structural-ref-absent",
+                        .nesting_beyond_cap => "lowered-nesting-beyond-cap",
+                        .residual_z_inst => "lowered-residual-z-inst",
+                        .operand_walk_missed_ref => "lowered-operand-walk-missed-ref",
+                        .dangling_or_out_of_order_use => "lowered-dangling-or-out-of-order-use",
+                    };
+                }
+            };
+
             /// The detail this check contributes to the debug transcript. It is a token for the
-            /// closed checks and the audit's own free-text reason for `.plan`, so it is not named
-            /// `token`.
+            /// closed checks and the audit's own free-text reason for `.plan_audit`, so it is not
+            /// named `token`.
             fn detail(self: Check) []const u8 {
                 return switch (self) {
-                    .emitted_body => |kind| kind.token(),
-                    .lowered => "check-lowered",
-                    .plan => |reason| reason,
-                    .survey => |audit| audit.token(),
+                    .emitted_body => |violation| violation.token(),
+                    .lowered_body => |violation| violation.token(),
+                    .plan_audit => |reason| reason,
+                    .survey_audit => |audit| audit.token(),
                 };
             }
         };
@@ -295,12 +339,24 @@ fn driveFailure(
 /// the token the teeth gate pins cannot drift between them. `fmt`/`args` are the fields the check
 /// wants on the record (its tag, position or block); the helper owns the separator.
 fn checkFailure(
-    kind: Failure.Internal.Check.Kind,
+    violation: Failure.Internal.Check.EmittedBodyViolation,
     comptime fmt: []const u8,
     args: anytype,
 ) Failure {
-    log.debug("failure: {s} " ++ fmt, .{kind.token()} ++ args);
-    return .{ .internal = .{ .check = .{ .emitted_body = kind } } };
+    log.debug("failure: {s} " ++ fmt, .{violation.token()} ++ args);
+    return .{ .internal = .{ .check = .{ .emitted_body = violation } } };
+}
+
+/// Record a lowered-body invariant failure and hand the verdict back, so the `self-check:` line a
+/// reader greps and the token the ICE note prints come from one place: the helper owns the log,
+/// the returned value carries the same token.
+fn loweredBodyViolation(
+    violation: Failure.Internal.Check.LoweredBodyViolation,
+    comptime fmt: []const u8,
+    args: anytype,
+) Failure.Internal.Check.LoweredBodyViolation {
+    log.debug("self-check: {s} " ++ fmt, .{violation.token()} ++ args);
+    return violation;
 }
 
 /// z-dialect hidden parameter count (task/frame/result), read from the producer's definition in
@@ -2044,21 +2100,30 @@ fn reportInternalFailure(
     const msg = try beginInternalError(sema, fn_src);
     switch (internal) {
         .check => |check| switch (check) {
-            .emitted_body => |kind| try sema.errNote(fn_src, msg, "the emitted body failed `{s}`", .{kind.token()}),
-            .lowered => try sema.errNote(
+            .emitted_body => |violation| try sema.errNote(
                 fn_src,
                 msg,
-                "the lowered body is not self-contained: an index dangles, a body cannot be read back, " ++
-                    "or a use precedes its definition",
-                .{},
+                "the emitted body failed `{s}`",
+                .{violation.token()},
             ),
-            .plan => |reason| try sema.errNote(
+            .lowered_body => |violation| try sema.errNote(
+                fn_src,
+                msg,
+                "the lowered body failed `{s}`",
+                .{violation.token()},
+            ),
+            .plan_audit => |reason| try sema.errNote(
                 fn_src,
                 msg,
                 "the plan audit could not account for this body: {s}",
                 .{reason},
             ),
-            .survey => |audit| try sema.errNote(fn_src, msg, "the body survey failed `{s}`", .{audit.token()}),
+            .survey_audit => |audit| try sema.errNote(
+                fn_src,
+                msg,
+                "the survey audit failed `{s}`",
+                .{audit.token()},
+            ),
         },
         // A failed read names what it could not read; the token alone is a place in the pass.
         .decode => |decode| try reportDecodeNote(sema, fn_src, msg, decode),
@@ -3394,16 +3459,23 @@ const AirSnapshot = struct {
 /// Success-path check: (1) reference integrity (every operand ref of reachable bodies lands on
 /// constants/args/body definitions - orphan references caught on the spot); (2) zero
 /// z instruction residue in reachable bodies. Dominance/SSA fine checks belong to the LLVM
-/// verifier. A `false` answer tells the caller to roll the body back and reject it: this is a
-/// judgement about the body, not an assertion about the pass, which is why the name says `check`.
-fn checkLowered(sema: *Sema) Zcu.SemaError!bool {
+/// verifier. A non-null answer names the invariant that broke, and the caller rolls the body back
+/// and rejects it: this is a judgement about the body, not an assertion about the pass, which is
+/// why the name says `check`.
+fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredBodyViolation {
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
     const extra_items = sema.air_extra.items;
     const main_idx = extra_items[@intFromEnum(Air.ExtraIndex.main_block)];
-    if (main_idx + 1 >= extra_items.len) return false;
+    if (main_idx + 1 >= extra_items.len) {
+        return loweredBodyViolation(.main_body_unreadable, "payload_offset={d} air_len={d}", .{ main_idx, extra_items.len });
+    }
     const main_len: u32 = extra_items[main_idx];
-    if (main_idx + 1 + main_len > extra_items.len) return false;
+    if (main_idx + 1 + main_len > extra_items.len) {
+        return loweredBodyViolation(.main_body_unreadable, "payload_offset={d} body_len={d} air_len={d}", .{
+            main_idx, main_len, extra_items.len,
+        });
+    }
     const main_body: []const Air.Inst.Index = @ptrCast(extra_items[main_idx + 1 ..][0..main_len]);
     var bodies: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty;
     defer bodies.deinit(gpa);
@@ -3417,7 +3489,7 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!bool {
     while (body_idx < bodies.items.len) : (body_idx += 1) {
         for (bodies.items[body_idx]) |inst| {
             if (@intFromEnum(inst) >= tags.len) {
-                return false;
+                return loweredBodyViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ @intFromEnum(inst), tags.len });
             }
             // Expand switch arms (the switch's extra data holds each arm as a separate body;
             // `childrenOf`'s fixed slots cannot hold multiple arms).
@@ -3432,7 +3504,11 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!bool {
                 try bodies.append(gpa, case_iter.elseBody());
                 continue;
             }
-            const children = childrenOf(sema, inst) orelse return false;
+            const children = childrenOf(sema, inst) orelse return loweredBodyViolation(
+                .nested_body_unreadable,
+                "tag={s} inst=%{d}",
+                .{ @tagName(inst_tag), @intFromEnum(inst) },
+            );
             if (children.count >= 1) try bodies.append(gpa, children.bodies[0]);
             if (children.count >= 2) try bodies.append(gpa, children.bodies[1]);
         }
@@ -3451,8 +3527,7 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!bool {
     var walker = RefReader{ .sema = sema };
     const missed_refs = try scanMissedRefs(sema, gpa);
     defer gpa.free(missed_refs);
-    if (!(try checkEmitOrder(sema, main_body, &defined, &seen, &walker, missed_refs, 0))) return false;
-    return true;
+    return checkEmitOrder(sema, main_body, &defined, &seen, &walker, missed_refs, 0);
 }
 
 /// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape). Only the
@@ -3535,7 +3610,7 @@ fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
 /// seen monotonically never cleared (terminators/labels don't clear: emitting needs only
 /// computed values to not crash; true dominance violations go to the verifier).
 /// Structural references (`isStructuralRefTag`) check only full-set members (non-values, no null
-/// risk). A `false` answer tells the caller to refuse the body, which is why the name says
+/// risk). A non-null answer tells the caller to refuse the body, which is why the name says
 /// `check` rather than `assert` (see `alwaysAssert`).
 fn checkEmitOrder(
     sema: *Sema,
@@ -3545,36 +3620,44 @@ fn checkEmitOrder(
     walker: *RefReader,
     missed_refs: []const bool,
     depth: u32,
-) Zcu.SemaError!bool {
+) Zcu.SemaError!?Failure.Internal.Check.LoweredBodyViolation {
     // Same nesting limit as the z instruction DFS and the emitter's walker: a tighter cap here refuses
     // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
     // shape check this is meant to be.
-    if (depth > max_body_nesting) return false;
+    if (depth > max_body_nesting) {
+        return loweredBodyViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, max_body_nesting });
+    }
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     for (body) |inst| {
         const inst_idx = @intFromEnum(inst);
-        if (inst_idx >= tags.len) return false;
+        if (inst_idx >= tags.len) {
+            return loweredBodyViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ inst_idx, tags.len });
+        }
         const tag = tags[inst_idx];
         if (Air.isZResidueTag(tag)) {
-            log.debug("self-check: residual-z-inst tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
-            return false;
+            return loweredBodyViolation(.residual_z_inst, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
         }
         if (isStructuralRefTag(tag)) {
-            if (!full.contains(structuralRefTarget(datas[inst_idx], tag))) {
-                return false;
+            const target = structuralRefTarget(datas[inst_idx], tag);
+            if (!full.contains(target)) {
+                return loweredBodyViolation(.structural_ref_absent, "tag={s} inst=%{d} target_inst={d}", .{
+                    @tagName(tag), inst_idx, @intFromEnum(target),
+                });
             }
         }
         // A flagged instruction names an operand the walk does not report, so this order check runs
         // on a short operand list and can pass a shape it cannot see.
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            log.debug("self-check: operand-walk-missed-ref tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
-            return false;
+            return loweredBodyViolation(.operand_walk_missed_ref, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
         }
         const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
-            log.debug("self-check: dangling-or-out-of-order-use tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
-            return false;
+            return loweredBodyViolation(
+                .dangling_or_out_of_order_use,
+                "tag={s} inst=%{d}",
+                .{ @tagName(tag), inst_idx },
+            );
         }
         try seen.put(sema.gpa, inst, {});
         // Expand switch arms (the switch's extra data holds each arm as a separate body;
@@ -3584,17 +3667,27 @@ fn checkEmitOrder(
             const unwrapped_switch = switch_view.unwrapSwitch(inst);
             var case_iter = unwrapped_switch.iterateCases();
             while (case_iter.next()) |switch_case| {
-                if (!(try checkEmitOrder(sema, switch_case.body, full, seen, walker, missed_refs, depth + 1))) return false;
+                if (try checkEmitOrder(sema, switch_case.body, full, seen, walker, missed_refs, depth + 1)) |violation| {
+                    return violation;
+                }
             }
-            if (!(try checkEmitOrder(sema, case_iter.elseBody(), full, seen, walker, missed_refs, depth + 1))) return false;
+            if (try checkEmitOrder(sema, case_iter.elseBody(), full, seen, walker, missed_refs, depth + 1)) |violation| {
+                return violation;
+            }
             continue;
         }
-        const children = childrenOf(sema, inst) orelse return false;
+        const children = childrenOf(sema, inst) orelse return loweredBodyViolation(
+            .nested_body_unreadable,
+            "tag={s} inst=%{d}",
+            .{ @tagName(tag), inst_idx },
+        );
         for (0..children.count) |k| {
-            if (!(try checkEmitOrder(sema, children.bodies[k], full, seen, walker, missed_refs, depth + 1))) return false;
+            if (try checkEmitOrder(sema, children.bodies[k], full, seen, walker, missed_refs, depth + 1)) |violation| {
+                return violation;
+            }
         }
     }
-    return true;
+    return null;
 }
 
 // ==== Body survey and its index tables ====
@@ -4117,9 +4210,9 @@ test "the failure model keeps shapes and internal failures on their own side" {
         .{ .internal = .{ .check = .{ .emitted_body = .missed_ref } } },
         .{ .internal = .{ .check = .{ .emitted_body = .dominance } } },
         .{ .internal = .{ .check = .{ .emitted_body = .slot_align } } },
-        .{ .internal = .{ .check = .lowered } },
-        .{ .internal = .{ .check = .{ .plan = "plan audit" } } },
-        .{ .internal = .{ .check = .{ .survey = .yield_table } } },
+        .{ .internal = .{ .check = .{ .lowered_body = .residual_z_inst } } },
+        .{ .internal = .{ .check = .{ .plan_audit = "plan audit" } } },
+        .{ .internal = .{ .check = .{ .survey_audit = .yield_table } } },
         .{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } },
         .{ .internal = .{ .decode = .{ .callee = "callee-analysis" } } },
         .{ .internal = .{ .decode = .{ .spawn = "not-a-zcall" } } },
@@ -4133,6 +4226,30 @@ test "the failure model keeps shapes and internal failures on their own side" {
         "body-walk-br-join",
         (Failure{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } }).debugDetail(),
     );
+}
+
+// The ICE note prints the token the `self-check:` line recorded, so the two must be one string per
+// invariant: a member whose token repeats another, loses the family prefix, or never reaches the
+// note would leave a reader grepping a word no line contains. Pinned here rather than in a fixture
+// because a program cannot make the pass reach any of them.
+test "every lowered-body invariant has its own family token" {
+    const violations = comptime std.enums.values(Failure.Internal.Check.LoweredBodyViolation);
+    var tokens: [violations.len][]const u8 = undefined;
+    var count: usize = 0;
+    for (violations) |violation| {
+        const token = violation.token();
+        try std.testing.expect(std.mem.startsWith(u8, token, "lowered-"));
+        try std.testing.expect(std.mem.indexOfScalar(u8, token, '_') == null);
+        try std.testing.expectEqualStrings(
+            token,
+            (Failure{ .internal = .{ .check = .{ .lowered_body = violation } } }).debugDetail(),
+        );
+        for (tokens[0..count]) |seen| try std.testing.expect(!std.mem.eql(u8, seen, token));
+        tokens[count] = token;
+        count += 1;
+    }
+    // The eight refusals of `checkLowered`/`checkEmitOrder`.
+    try std.testing.expectEqual(@as(usize, 8), count);
 }
 
 // The tables the survey reads back are Sema's, so a mismatch is a compiler bug: splitting the
@@ -9509,11 +9626,13 @@ fn lowerZFnBody(
         dropFrameKeys(pt, func_index);
         return .{ .failure = failure };
     }
-    if (try checkLowered(sema)) return .{ .ok = {} };
-    log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
-    snapshot.restore(sema);
-    dropFrameKeys(pt, func_index);
-    return .{ .failure = .{ .internal = .{ .check = .lowered } } };
+    if (try checkLowered(sema)) |violation| {
+        log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
+        snapshot.restore(sema);
+        dropFrameKeys(pt, func_index);
+        return .{ .failure = .{ .internal = .{ .check = .{ .lowered_body = violation } } } };
+    }
+    return .{ .ok = {} };
 }
 
 /// One body's plan layer: the survey of its bodies, the flat plan built over that survey, the
@@ -9631,7 +9750,7 @@ fn buildPlan(
         // An audit outranks a shape: a body range that did not fit also makes bodies look
         // unvisited, so the shape reason would blame a construct the program did not write.
         if (survey.audit != .none) {
-            return .{ .failure = .{ .internal = .{ .check = .{ .survey = survey.audit } } } };
+            return .{ .failure = .{ .internal = .{ .check = .{ .survey_audit = survey.audit } } } };
         } else {
             const shape: Failure.Shape = switch (survey.reason) {
                 .nest_depth => .nesting_limit,
@@ -9648,7 +9767,7 @@ fn buildPlan(
     plan.missed_refs = try scanMissedRefs(sema, run.allocator());
     if (checkPlan(run)) |audit_reason| {
         log.debug("plan-audit-fail: reason={s}", .{audit_reason});
-        return .{ .failure = .{ .internal = .{ .check = .{ .plan = audit_reason } } } };
+        return .{ .failure = .{ .internal = .{ .check = .{ .plan_audit = audit_reason } } } };
     }
     return .{ .ok = {} };
 }

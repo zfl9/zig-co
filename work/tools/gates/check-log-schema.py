@@ -65,7 +65,7 @@ EVENTS = {
     "yield-value-placement",
     "z-census",
 }
-# These events put their subject before the fields: `failure: decode`, `self-check: residual-z-inst`.
+# These events put their subject before the fields: `failure: decode`, `self-check: lowered-residual-z-inst`.
 # A helper may pass the subject through `{s}`; the gate accepts that placeholder and the runtime
 # value is covered by the enum that produced it.
 SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
@@ -89,6 +89,10 @@ FIELD_KEYS = {
     "value_tag",
     "task_ref",
     "z_inst",
+    # body extent read back from the AIR tables
+    "body_len",
+    "depth",
+    "cap",
     # failure / self-check
     "reason",
     "failure_class",

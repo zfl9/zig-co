@@ -1,7 +1,12 @@
 # `Failure.Internal.Check` 的成员命名：四个 check 怎么叫才算说清
 
 > **记录日期 2026-11-02**。性质：设计讨论（`docs/discussions/`，只作参考、不作判据）。
-> **状态：待拍板（未落地）。** 本文只做判定与清单，改名的执行与验收见 §5。
+> **状态：已裁定并落地（2026-11-02）**，落地形状与验收读数以 `docs/open-issues.md` §2 为准；本文
+> §1–§5 的分析与清单保留当时的提法。裁定：§6 三条按“同批拆 token／note 同词／前缀 `lowered-`”执行，
+> 并追加两条——token 与既有 `self-check:` 日志词**同拼法**（族前缀 + 本名，同一个字符串），
+> 以及原本无日志行的五条不变量同批补行。两处落地时与本文提案不同：枚举名取与 `emitted_body` 对称的
+> `EmittedBodyViolation`（而非 `EmitViolation`），`nesting_deeper` 取 `nesting_beyond_cap`（"deeper"
+> 没写比什么深）。
 > 基线：仓 HEAD `4db9da26`（已 push，工作树干净）。文内行号只在该 HEAD 上有效，重做时按符号名定位。
 > 触发点：用户读 `internal.check{emitted_body|lowered|plan|survey}` 时指出“光看名字其实完全不知道是
 > 什么 check 失败了”，并追问这是否说明命名不够好。结论是不好，但缺陷不在“名字不好听”，而在
