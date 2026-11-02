@@ -150,7 +150,10 @@ zig_co_run_prune gates "$LOG_ROOT"
 # gate starts, and the mark travels into every process the pool starts: dropping a cache while a gate
 # is compiling out of it would fail that gate for a reason that has nothing to do with the tree, and a
 # gate that trimmed lazily would do exactly that to a sibling that started earlier.
-zig_co_trim_all
+# A failure here is an environment problem (another run owns the tree, or flock is missing) rather
+# than a red gate, and the pool must not start: carrying on would run every gate unserialized, which
+# is exactly the state the lock exists to prevent. rc 2 is the runner's own "could not start" code.
+zig_co_trim_all || exit 2
 # Every gate inherits these two, so a gate that compiles without declaring a cache of its own (or a
 # tool it starts behind its back) still cannot reach ~/.cache/zig. A gate that needs its own local
 # directory overrides both with zig_co_use_cache; the inheritance is the floor, not the policy.

@@ -135,6 +135,8 @@ zig_co_cache_lock() {
                 *" $group "*) ;;
                 *)
                     echo "ERROR: nested cache user needs '$group', but the owner holds: $held" >&2
+                    echo "hint: a wrapper that launches another run owner takes the whole tree first" >&2
+                    echo "      (zig_co_trim_all), which is what makes a group it never names legal." >&2
                     return 2
                     ;;
             esac

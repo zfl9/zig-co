@@ -31,6 +31,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/../lib/dir.sh"
 ZIG="$(zig_co_zig)"
 SCRATCH="$(zig_co_scratch_dir gate-cache-isolation)"
+# Step 3 launches the runner, which is a run owner and takes the whole cache tree; under the pool this
+# gate inherits that state, and run by hand it has to establish it, or the inner run is refused the
+# groups this gate did not lock.
+zig_co_trim_all || exit 2
 zig_co_use_cache gates/cache-isolation/local
 HOME_PROBE="$SCRATCH/home"
 XDG_PROBE="$SCRATCH/xdg-cache"

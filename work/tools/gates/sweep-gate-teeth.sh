@@ -29,6 +29,11 @@ TOOLS="$SCRIPT_DIR"
 T="$(zig_co_scratch_dir sweep-gate-teeth)"
 # The cases run gates that compile, and a gate inherits these; the sweep is also the one caller that
 # exercises gates outside the runner, so it carries the same floor (docs/conventions.md section 1).
+# It launches gates rather than being one of them -- and two of them reach the AST bridge, whose own
+# compiler generation has its own cache group -- so it takes the whole tree the way the runner does.
+# Without that, a standalone sweep is refused `source-ast` by its own lock and the two lockstep cases
+# go red for a reason that has nothing to do with the source they doctor.
+zig_co_trim_all || exit 2
 zig_co_use_cache gates/runner/local
 pass=0
 fail=0
@@ -221,6 +226,16 @@ mkdir -p "$T/hyg-cache-role/log" "$T/hyg-cache-role/tmp" "$T/hyg-cache-role/cach
 printf '#!/bin/bash\nzig_co_use_cache local\n' >"$T/hyg-cache-role/tools/rogue.sh"
 expect_red hyg-cache-role 'a script must name its cache role' \
     bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-cache-role"
+
+# 15c. a script whose mode says the opposite of its first line: runnable-looking but not runnable.
+# Nothing reads the executable bit until someone types the path, and the tools that rewrite files are
+# exactly the ones that drop it, so the check has to exist rather than be assumed.
+prepare hyg-mode
+mkdir -p "$T/hyg-mode/log" "$T/hyg-mode/tmp" "$T/hyg-mode/cache" "$T/hyg-mode/tools"
+printf '#!/bin/bash\nzig_co_cache tests/local\n' >"$T/hyg-mode/tools/gate.sh"
+chmod 644 "$T/hyg-mode/tools/gate.sh"
+expect_red hyg-mode 'has a shebang but is not executable' \
+    bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-mode"
 
 # 16. the same shape in the log tree, where only run directories and their pointers belong.
 prepare hyg-log-dir
