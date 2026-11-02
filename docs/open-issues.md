@@ -216,6 +216,8 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 ./work/run-tests.sh            # 正向全量（研发期用关键词过滤）
 ./work/run-reject.sh           # 拒绝全量（只跑这一套语料）
 ./work/gates.sh                # 结构门全跑（guard 覆盖、借用审计、锁步门…；需先有 reject transcript）
+./work/gates.sh --only a,b     # 迭代期只跑点名的门（与全量同一命令行、同一缓存角色与证据位置；
+                               #   全量留在收口，且抽样要能看见改动面）
 ./work/run-probe.sh            # 探针矩阵（triage，绿即毕业）
 ./work/run-bug.sh              # 缺陷池（现为空）
 ```
@@ -304,8 +306,10 @@ kebab-case + subject/`key=value`，门 `log-schema` 守着词法、字段表和�
 结构门 32/32（新增失败原点门；注解语法扩到 `// note:`，读数已在上一行并入）。
 诊断侧抽查：三条 argument-count 路径现在逐字一致（`zcall: expected 0 arguments, found 1`），
 `zfn f() type`／`comptime_int`／generic 实例／`ResumeArg=type`／`Result=type` 都在 Sema 注册点被拒并带族措辞，
-`z_lowering` 的 6 个失败助手是唯一写失败原点日志的地方（失败原点门 + teeth 注入）。
-门禁的热跑约 22 秒；碰上门的缓存清空时 `cache-isolation` 与 `build-config` 各约 38 秒，这是缓存温度，
+`z_lowering` 的 6 个 failure 助手（`decodeFailure`／`decodeFailureFmt`／`decodeCalleeFailure`／
+`instructionFailure`／`driveFailure`／`checkFailure`）加 `spawnRefusal`（写自己的 `spawn-refusal:` 事件）
+是唯一写失败原点日志的地方（失败原点门 + teeth 注入）。
+门禁的热跑约 14–15 秒；碰上门的缓存清空时 `cache-isolation` 与 `build-config` 各约 36 秒，这是缓存温度，
 不是门的问题（见本节末段）。
 上一条读数（`7ccdd60f…`，诊断按 owner 分族与 reject 报文统一之后）：正例 627/627、单元 71/71、
 拒降 71/71、形状 156/156、结构门 31/31。
@@ -315,10 +319,10 @@ kebab-case + subject/`key=value`，门 `log-schema` 守着词法、字段表和�
 形状 156/156、结构门 31/31；`zst-` 探针只剩 1 REJECT（零位 loop switch）。
 上一条读数（同日前一指纹 `2dd830ce…`）：正例 576/576、单元 71/71、拒降 70/70、形状 156/156、
 结构门 31/31；`zst-` 探针 30 PASS / 6 REJECT / 8 CRASH。
-第 32 道是 `teeth`：门自己的负例扫描（26 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
+第 32 道是 `teeth`：门自己的负例扫描（30 例）现在是矩阵的一部分，因为一个只靠仪式重跑的证据
 正是它要防的东西；它跑在同一个池里，被最慢的门挡住，总时间没有变化。
-门禁的热跑数字随缓存温度变化：冷缓存约 38 秒，其中 `build-config` 与
-`cache-isolation` 各约 30 秒（两者要编同一个 build runner，见 §6.11）。
+门禁的热跑数字随缓存温度变化：冷缓存时 `build-config` 与 `cache-isolation` 各约 36 秒（两者要编同一个
+build runner 且并发跑，见 §6.11），热跑时这两道各不到 1 秒与约 4 秒。
 上一条读数（2026-10-30，工作区契约收口，clean `--full` 自举）：正例 563/563、单元 71/71、
 拒降 70/70、形状 156/156、结构门 30/30（21 秒）、手跑负例扫描 19/19。同一次 `--full` 顺带验证了
 两件事：构建缓存真的按 export 落在 `work/cache/build`（构建链不在树根写 `.zig-cache`/`.zig-global-cache`；
