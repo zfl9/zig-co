@@ -320,8 +320,8 @@ gate dispatch-shape python3 "$G/check-dispatch-shape.py"
 # each keep a value alive through a loop's back edge, and each is silent when it stops firing -- the
 # frame grows and every case still passes, which is how the hole they close went unnoticed. The
 # existing ladder gate cannot cover this: it reads the cases' own stdout, and these rules only report
-# in the pass log (work/tools/gates/check-carrier-reach.py).
-gate carrier-reach python3 "$G/check-carrier-reach.py"
+# in the pass log (work/tools/gates/check-live-across-suspend-reach.py).
+gate live-across-suspend-reach python3 "$G/check-live-across-suspend-reach.py"
 # AIR payload window: the reference scans may only read the bytes the tag's own `Air.Inst.Data`
 # member occupies, because the bytes outside it belong to another instruction and a leftover there
 # decoded as a live reference once. The window table is generated from Air.zig's tag docs, so this

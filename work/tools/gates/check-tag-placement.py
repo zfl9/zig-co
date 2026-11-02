@@ -87,13 +87,18 @@ def arm_tags(lines: list[str], span: tuple[int, int]) -> set[str]:
     """Tags named by an arm label: a line (or the start of a group of lines) beginning with `.`.
 
     Arm labels start at the beginning of the statement, so a stripped line that begins with a dot is
-    a label; identifiers inside bodies and comments never are. Comments are cut first, and for a
-    one-line arm only the text before `=>` is read, because the body may hold a dotted path of its
-    own (`std.debug.assert(...)`) that is not a tag at all.
+    a label; identifiers inside bodies and comments never are. A line that begins with `.{` is not a
+    label but the argument of a call `zig fmt` wrapped onto its own line: a struct literal holds a
+    dotted field access rather than a tag, and reading it once turned `tagOf(self.sema, inst)` into a
+    tag named `sema`. Comments are cut first, and for a one-line arm only the text before `=>` is
+    read, because the body may hold a dotted path of its own (`std.debug.assert(...)`) that is not a
+    tag at all.
     """
     found: set[str] = set()
     for line in lines[span[0] : span[1]]:
         stripped = line.split("//")[0].strip()
+        if stripped.startswith(".{"):
+            continue
         if not stripped.startswith("."):
             continue
         label = stripped.split("=>")[0] if "=>" in stripped else stripped

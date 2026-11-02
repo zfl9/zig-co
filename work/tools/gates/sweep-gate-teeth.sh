@@ -340,9 +340,11 @@ cp "$PROJ_ROOT/src/z_lowering.zig" "$T/failure_origins/z_lowering.zig"
 python3 - "$T/failure_origins/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = 'log.debug("failure: {s}", .{origin});\n'
+# The whole helper body, not just its log line: several helpers write `failure: {s}`, so an anchor
+# without the return would stop matching as soon as one more helper is added.
+old = 'log.debug("failure: {s}", .{origin});\n    return .{ .internal = .{ .decode = .{ .air = origin } } };\n'
 assert t.count(old) == 1
-p.write_text(t.replace(old, 'log.debug("walk-origin: {s}", .{origin});\n', 1))
+p.write_text(t.replace(old, 'log.debug("walk-origin: {s}", .{origin});\n    return .{ .internal = .{ .decode = .{ .air = origin } } };\n', 1))
 PY
 expect_red failure_origins 'does not write a failure record' python3 "$TOOLS/check-failure-origins.py" --file "$T/failure_origins/z_lowering.zig"
 

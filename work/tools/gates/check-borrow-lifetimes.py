@@ -18,7 +18,7 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
   slice_return. A function that borrows a body must not return it as `[]const Air.Inst.Index`
       (or an optional of it): return a `BodyRef` handle so callers cannot bind a
       slice across a growth point. The reviewed handle read (BodyRef.get) is allowlisted.
-  carrier_slice. Nor may it return the slice hidden in a carrier type (a `const T = []const
+  wrapper_slice. Nor may it return the slice hidden in a wrapper type (a `const T = []const
       Air.Inst.Index` alias, or a struct/union with such a field): the caller
       binding `t.field` across its own appends is the same hazard.
 
@@ -93,7 +93,7 @@ AIR_SRC = re.compile(
 RET_SLICE_OK = {"get"}
 RET_SLICE = re.compile(r"\??\[\]const Air\.Inst\.Index")
 RET_PARAMS_BODY_SLICE = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
-# carrier_slice support: a carrier type holds the body slice behind a name, so a helper can
+# wrapper_slice support: a wrapper type holds the body slice behind a name, so a helper can
 # return it without the return type ever spelling the slice out.
 BODY_SLICE_TXT = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
 BORROW_SRC = re.compile(
@@ -376,7 +376,7 @@ def main() -> int:
             )
 
     # slice_return: body borrows must not be handed back as slices.
-    # carrier_slice: neither hidden behind a carrier type (alias or struct holding the slice),
+    # wrapper_slice: neither hidden behind a wrapper type (alias or struct holding the slice),
     # which would slip past the spelled-out return type.
     def signature(k):
         s, e = scopes[k][1], scopes[k][2]
@@ -388,10 +388,10 @@ def main() -> int:
         text = "".join(out)
         return text[: text.index("{")] if "{" in text else text
 
-    def collect_carriers():
-        # A carrier must hold the slice in a FIELD (or be a plain alias): a struct
+    def collect_wrappers():
+        # A wrapper must hold the slice in a FIELD (or be a plain alias): a struct
         # whose only slice spelling sits in a method signature is a handle, not a
-        # carrier (BodyRef.get is exactly that).
+        # wrapper (BodyRef.get is exactly that).
         field_decl = re.compile(r"^\s*[A-Za-z_]\w*\s*:\s*.*" + BODY_SLICE_TXT.pattern)
         names = set()
         for i, line in enumerate(code):
@@ -416,7 +416,7 @@ def main() -> int:
                 names.add(m.group(1))
         return names
 
-    carriers = collect_carriers()
+    wrappers = collect_wrappers()
 
     def return_type(sig):
         """Text after the parameter list's closing paren.
@@ -452,11 +452,11 @@ def main() -> int:
         body_text = "".join(code[s:e])
         if not BORROW_SRC.search(body_text):
             continue
-        for carrier in sorted(carriers):
-            if re.search(r"\b%s\b" % re.escape(carrier), ret):
+        for wrapper in sorted(wrappers):
+            if re.search(r"\b%s\b" % re.escape(wrapper), ret):
                 failures.append(
-                    f"carrier_slice CHECK! line@{s + 1} {name}: body borrow returned inside "
-                    f"'{carrier}' (return a BodyRef handle)"
+                    f"wrapper_slice CHECK! line@{s + 1} {name}: body borrow returned inside "
+                    f"'{wrapper}' (return a BodyRef handle)"
                 )
                 break
 

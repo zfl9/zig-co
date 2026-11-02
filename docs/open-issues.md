@@ -231,10 +231,14 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `1fba3e042c82ade752a7e8d08568e46ceac58e9455dc114e9087eef8ff2ef1e7`
+指纹 `9c34a18c4c76ef76de409dc6e7b3dc95664fc9bbb873060a78c27ae51dc2a9ee`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-11-02，失败模型收敛）：**BUILD OK**；`./work/run-tests.sh`
-**629/629**（新增 `zcall-result-{cond,switch-operand}`，并证明那两条回退不可达）、
+最近一次验证（2026-11-02，词汇收口与内部漂移归族）：**BUILD OK**；`./work/run-tests.sh`
+**629/629**、`./work/run-reject.sh` **81/81**、`./work/gates.sh` **32/32**、`run-unit z_lowering` **25/25**、
+`teeth` **30/30**、`check-guard-coverage.sh` `guards=56 covered=41 gaps=0 pins=20`、
+`walk-lockstep` `abstain=4`（与措辞表相等）、`live-across-suspend-reach` 5.2s 通过（新事件名）。
+上一条读数（2026-11-02，失败模型收敛；指纹 `1fba3e04…`）：`run-tests.sh` **629/629**（新增
+`zcall-result-{cond,switch-operand}`，并证明那两条回退不可达）、
 `./work/run-reject.sh` **81/81**、`./work/gates.sh` **32/32**（冷缓存：编译器指纹换代后
 `build-config` 与 `cache-isolation` 各 36s 重编 runner，其余门仍是秒级）、`run-unit z_lowering` **25/25**、
 standalone `sweep-gate-teeth.sh` **30/30**、`check-guard-coverage.sh` **guards=56 covered=41 gaps=0**。
@@ -1039,3 +1043,37 @@ allowlisted **15**、pins **20**；两条新 allowlist 条目带机器可检的 
 wasm 的交叉用例期望成功而非拒绝，所以拒绝无处可钉）。`teeth` 增加 `guard_pins` 例（把一条 pin 改到不存在的
 用例上，断言门报 `allowlist pin: FAIL`），sweep 由 **29 → 30** 例；顺手证明 `--allowlist` 这个开关
 不是死路——它此前从未被跑过。
+
+**词汇收口与剩下的内部漂移（2026-11-02，已落地）**：复审上节时还有四处要收，都在措辞与分族的边缘。
+
+- **最后一条“把内部漂移报成形状”的路径**：`body-walk-container`／`body-walk-tag` 两处原来走
+  `instructionFailure`，于是用户看到 `unsupported instruction <tag>`。按本节自己的判据（shape = 程序能改的），
+  它们都是“计划/走查与自己刚读的体对不上”：`z_task` 残留说明 prologue 的原地重写漏了、container 落到叶子位
+  说明 plan 与走查分叉，没有任何源码能触发。现在两处改为 `.decode.air`，`tag=` 仍进日志
+  （`failure: body-walk-tag tag=z_spawn`，`tests/drain-*.zig` 的注释本来就这么写）。剩下唯一的
+  `shape.instruction` 来源是操作数走查的 abstain，`walkAbstainNote` 因此改成非可选：一个没有措辞的 tag
+  在 `ACK_ABSTAIN` 相等的前提下不可达（`check-walk-lockstep.py` 守着），遇到就是走查覆盖漂移，用
+  `abortCompilation` 响亮失败，而不是给用户编一句话。顺手补的教训：这条通用报文是**唯一**同时逃出夹具与
+  守卫清点的用户可见报文——它的字面没有 z 词元，z-surface 过滤直接丢掉，`grep unsupported instruction
+  tests-reject/` 为 0，所以 `gaps=0` 只对“过滤后剩下的”成立；分族正确之后它就不存在了。
+- **`.decode` 多一个 callee 主语**：46 个 origin 里恰有两个不是“读 this body”——`call-ensure` 是去 ensure
+  **callee** 的体，`ies-unresolved` 是它的推断错误集还开着。新增 `decode.callee` 成员（note 的主语
+  `the callee of this zcall`）与 `decodeCalleeFailure` 助手，两条 origin 同时改成 `callee-analysis` /
+  `callee-ies-unresolved`：origin 在 transcript 里是裸的 `failure: <origin>`，必须自己说清是谁。
+- **`spawnRefusal` 保留、参数改名**：它拥有自己的事件（`spawn-refusal:`，一个 writer 一条日志）并决定
+  shape/internal 的分档，所以按事件命名而不是按类命名——这条例外写进了 `conventions.md` §8 的表格，
+  免得下一次命名清扫把它“修”成 `spawnFailure`。第三个参数 `frame` 改名 `too_large` 并写明它是分类开关：
+  `shape.spawn` 要求三个字节数，null 只能是 `.decode.spawn`；“坏状态不可表示”保在类型上，不在这个助手上。
+- **计数与 note 形状**：`failure-handling.md` 两处 decode origin 计数自相矛盾（45／41+6），实际是 41 种
+  字面拼写（含 `body-walk-` 一个前缀）按 3 种容器 × 2 个后缀展开成 **46** 个运行期 token；那段“三个 internal
+  家族的 note 形状相同”也只对 2/4 条 check 成立（`lowered` 与 `plan` 各是一句话），改成按成员列出三种形状。
+
+同一批还清了 `carrier` 的另外两处占用：借用检查的 `carrier_slice`／`collect_carriers` 改为
+`wrapper_slice`／`collect_wrappers`（报文 “body borrow returned inside wrapper type '…' (return a BodyRef
+handle)”），AIR 注释 “Byte-arithmetic carriers” 改为 “A pointer used for byte arithmetic”。现在活树里
+`carrier` 只剩 `live-across-suspend` 的历史说明，`loop_carried` 仍是唯一的标准术语用法。
+
+验证（指纹 `9c34a18c…`）：**BUILD OK**、正例 **629/629**、拒降 **81/81**、门 **32/32**、单测 **25/25**、
+`teeth` **30/30**（顺带修了两个夹具：`failure_origins` 的注入锚点原来只认 `log.debug("failure: {s}"…)` 一行，
+多一个同形助手就不再唯一，改为锚整段；`tag-placement` 的 arm 解析把 `zig fmt` 折到行首的 `.{…}` 当成
+arm 标签，读到 `tagOf(self.sema, …)` 里的 `sema`）。

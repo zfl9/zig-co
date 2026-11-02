@@ -1,10 +1,15 @@
 # 载体词表：`carried` / `carrier` / `loop-carried` 的术语裁定
 
 > **记录日期 2026-11-02**。性质：设计讨论（`docs/discussions/` 记录，只作参考，不作判据）。
-> **状态：待落地。** 本轮只新增此档，未改源码、工具、门或构建配置——记录时**另一个进程正在修改
-> 工作区**（`docs/conventions.md`、`docs/failure-handling.md`、`docs/open-issues.md`、`src/z_lowering.zig`
-> 与两道门工具均有未提交改动，另有两个新增 `tests/*.zig`），行号会漂移，所以下文只给符号与 grep 锚点，
-> 动手前按锚点定位，不要按行号改。
+> **状态：已落地（2026-11-02）。** 事件、两个 python 读者、门名与四份活档按 §5 的清单一次改完，
+> 事后验证见 `docs/open-issues.md` §6.14 的收口节。本文下方保留判定与清单原文，作为“为什么选这个词”的
+> 依据；具体行号只在当天的快照有效，重做时按 grep 锚点定位。
+>
+> **后续更正（2026-11-02，同批）**：文章开头把落地排在下一次会话，实际在同日同一批里完成；
+> 另有两处超出§5 清单的决定：① `carrier` 的另两处占用（借用检查的 `carrier_slice`、AIR 注释的
+> “byte-arithmetic carriers”）也一并改为 `wrapper_slice`／“a pointer used for byte arithmetic”；
+> ② §7 第一条（守卫清点是否纳入 `src/z_lowering.zig`）已由另一进程的两个提交（`35d28747` 分类收敛、
+> `a2c612da` 纳入清点）解决，不再等裁定。
 >
 > 基线：仓 HEAD `c0729097`（已 push），工作树在该 HEAD 之上被另一进程继续修改。
 > 触发点：`c0729097` 把 census 事件从 `carried:` 改成了 `carrier:`，用户随即指出这两个概念毫不相干、
@@ -88,8 +93,9 @@ build；`run-unit z_lowering`；`log-schema`（事件表）；门本体 `live-ac
 
 ## 7. 不在本文范围
 
-- `shape.{control_flow,drive,spawn}` 里“前端已校验、pass 只做解码复核”的那些拒绝是否改归 `internal`
-  —— 它是 `check-guard-coverage.sh` 纳入 `src/z_lowering.zig` 的前提，记在 `docs/open-issues.md` §6.14 末节。
+- ~~`shape.{control_flow,drive,spawn}` 里“前端已校验、pass 只做解码复核”的那些拒绝是否改归 `internal`~~
+  —— 已落地（`35d28747`），现在只剩三个 shape 成员，其余进 `internal.decode{air,callee,spawn,drive}`；
+  守卫清点也在同轮纳入 `src/z_lowering.zig`（`a2c612da`），理由与读数见 `docs/open-issues.md` §6.14。
 - 三种存放方式（`z_inst` / `container` / `spill`）作为一张阶梯是否需要在 `docs/failure-handling.md` 里
   单独成节：目前分散在 `call-result-delivery`、`value-container-placement`、`local-stack-residency` 三条
   普查行里，词换完之后再评估。

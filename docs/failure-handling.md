@@ -53,7 +53,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 |---|---|---|
 | `shape` | `nesting_limit`／`instruction{tag}`／`spawn{FrameTooLarge}` | 用户改源码就能避开的构造：嵌套上限、走查没有 lowering 的指令、`@spawn` 分配体积装不进 head 的 u32 字段 |
 | `internal` | `check{emitted_body\|lowered\|plan\|survey}` | 对**自己产出**的验证及其结论 |
-| `internal` | `decode{air\|spawn\|drive}` | 对**拿到的体**的读取不成立：前端布局、容器体、自己派生的 plan、spill 候选 |
+| `internal` | `decode{air\|callee\|spawn\|drive}` | 对**拿到的体或它点名的 callee** 的读取不成立：前端布局、容器体、自己派生的 plan、spill 候选，以及 `zcall` 指向的 callee 的体与推断错误集 |
 | `internal` | `residue{tag}` | 未展开的 z instruction（普通函数），只作终端报告的 fallback |
 
 这条边界是可被编译器检查的：`reportShapeFailure`／`reportInternalFailure` 对各自的 union 穷尽 switch，
@@ -94,12 +94,20 @@ ICE 报文不属于 log schema：`abortCompilation` 的 84 个调用点是崩溃
 **同一档位在报文里也要分族**：`Failure` 顶层只有 `shape`／`internal` 两类，措辞不共用——
 `shape` 的成员（`nesting_limit`／`instruction`／`spawn`）点名用户写的构造；`internal.check`
 （`emitted_body`／`lowered`／`plan`／`survey`）说编译器自己的产出没过检查；`internal.decode`
-（`air`／`spawn`／`drive`）说某一步读不动它拿到的体。三个 internal 家族的 note 形状相同：
-`the <subject> failed \`<token>\``／`could not read <subject> (\`<token>\`)`，token 按
-`kind.token()`／`Survey.Audit.token()`／原样 origin 拼写。`Survey.Audit` 的六个表检查是
+（`air`／`callee`／`spawn`／`drive`）说某一步读不动它拿到的体。note 按成员分三种形状，每种都带一个
+只有本族能拼出的 token：
+
+- `check.emitted_body`／`check.survey`：`the <artifact> failed \`<token>\``；
+- `check.lowered`：`the lowered body is not self-contained: …`，`check.plan`：`the plan audit could not
+  account for this body: <reason>`——这两条的结论本身就是一句话，没有可钉的 token，牙齿扫描也不钉它们；
+- `decode.*`：`could not read <subject> (\`<token>\`)`，subject 由成员给出（`this body`／`the callee of
+  this zcall`／`the spawn parts Sema emitted`／`the @resume or @cancel drive`）。
+
+token 按 `kind.token()`／`Survey.Audit.token()`／原样 origin 拼写。`Survey.Audit` 的六个表检查是
 `internal.check.survey`，不是形状：五个 `fits_*` 的表容量与平铺 `z_yield` 普查程序写什么都造不出来。
 `survey` 形状只剩 `nesting_limit` 一个成员，它是唯一由程序形状造成的 survey 降级；
-`body-walk-*`／`call-*`／`arg-count` 等 45 个 origin 同样进 `.decode.air`——它们是“计划、普查表或
+`body-walk-*`／`call-*`／`arg-count` 等 46 个 origin 同样进 `.decode`（`air` 40 个，`callee` 2 个，
+外加 `body-walk-` 一个前缀按 3 种容器 × 2 个后缀拼出的 6 个）——它们读的是“计划、普查表或
 walk 与自己刚读的体对不上”，没有任何程序能触发，报文说“不支持这个控制流形状”只会把编译器 bug
 说成用户的写法问题。
 
@@ -123,6 +131,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 |---|---|---|
 | `decodeFailure` | `internal.decode.air{origin}` | 前端布局、容器体、plan／普查表、spill 候选的读取不成立；`decode` 等阶段级 origin 可被多个守卫共用 |
 | `decodeFailureFmt` | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
+| `decodeCalleeFailure` | `internal.decode.callee{origin}` | 读不动 `zcall` 点名的 callee：`callee-analysis`（ensure 它的体）、`callee-ies-unresolved`（它的推断错误集还开着） |
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `driveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
 | `checkFailure` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
@@ -157,7 +166,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
   `air_instructions`（通常也搬 `air_extra`）。
 - 两个切片原语（`bodyOf`、`BodyRef.get`）只准立即用；结果不要绑过一条可能 append 的语句。
 - `work/tools/gates/check-borrow-lifetimes.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
-  `src/z_lowering.zig`。`slice_return`／`carrier_slice` 两种写法都拒：把借用当裸切片
+  `src/z_lowering.zig`。`slice_return`／`wrapper_slice` 两种写法都拒：把借用当裸切片
   返回，或者包在载体类型里（一个别名，或一个结构体字段）。
 
 ## fail-fast 原语与编译器的构建模式
@@ -218,8 +227,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `lowerZFnBody` 的 `internal.check.lowered`（回滚行 `rollback: func=...`）、`buildPlan` 的
   `internal.check.survey`／`shape.nesting_limit`／`internal.check.plan`（`survey:`／`plan-audit-fail:` 旁注）
   是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
-- `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志，结构化原因跟着
-  `shape.spawn.cause` 走。
+- `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志，唯一带尺寸的那档把三个
+  字节数带进 `shape.spawn{FrameTooLarge}`，其余 31 个 origin 是 `.decode.spawn`（前端造好的部件读不回来）。
 - `abi-size-fail: <subject> err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
   `Failure`，所以不属于 `failure:` 家族；subject 由 `AbiSizeSubject` 枚举给出。
 - `self-check: <violation> ...` —— 自检失败（悬垂操作数、残留 z 指令、发射顺序）。只有不变量真的破了才打；
@@ -273,10 +282,13 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `value-container-placement: stack=... frame=...` /
   `yield-value-placement: direct=... frame=...` —— 投递阶梯普查
   （`work/tools/gates/check-delivery-ladder.py` 解析这些形状）。
-- `carrier: kind=... use_inst=... anchor=...` —— 跨挂起点载体普查（`work/tools/gates/check-carrier-reach.py`；
-  `census-frame-bytes.py` 也读它）。载体（carrier）指的是“值要跨过挂起点”这个事实；而
-  `local-demote: reason=loop_carried` 里的 loop-carried 说的是**回边携带**，是另一个概念——两个词根
-  不共用拼写，`grep carrier` 与 `grep loop_carried` 各查各的。
+- `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活普查（`work/tools/gates/check-live-across-suspend-reach.py`；
+  `census-frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
+  suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是它**活在哪**
+  （`z_inst` 槽／`container`／`spill`）。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
+  就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。而 `local-demote: reason=loop_carried`
+  里的 loop-carried 说的是**回边携带**，是另一个概念——两者不共用词根，`grep live-across-suspend`
+  与 `grep loop_carried` 各查各的。
 - `local-demote: reason=...` / `local-demote-also: inst=... reason=... also_reason=...` /
   `local-no-segment: role=def|use tag=... is_member=...` / `local-stack-residency: allocs=... stack_resident=...` /
   `store-of-alloc: context=... inst=... air_len=...` —— 降级、段、提升三种分析要 grep 的分类行
@@ -307,7 +319,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
   `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活夹具。
 - **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 31 个无尺寸 origin、`driveFailure` 的 3 个、
-  `decodeFailure` 的 41 个 token（`body-walk-*` 还按容器再拼出 6 个）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
+  `decodeCalleeFailure` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeFailure` /
+  `decodeFailureFmt` 的 41 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
+  个，所以运行期是 46 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
   隐藏实参、`spawn_alloc` 的三参调用、drive 的 status 类型）或 pass 自己派生的 plan／普查表。
   Sema 先 `checkZCallArity`／`checkCallArgumentCount`／`isZFn` 检查才发射，所以前端能拒的形状在
   前面就拒了（`rej-spawn-not-zfn`、`rej-spawn-args-not-tuple`、`rej-resume-task-operand` 等 20 余条）；

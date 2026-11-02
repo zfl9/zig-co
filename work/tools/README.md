@@ -48,7 +48,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `source-doc-refs` | `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silent on upstream files that cite upstream's own docs |
 | `delivery-ladder` | `check-delivery-ladder.py` | the delivery tiers stay reachable (call results, container slots, yield values) |
 | `dispatch-shape` | `check-dispatch-shape.py` | a lowered zfn resumes through a switch over dense indexes, not through a computed address |
-| `carrier-reach` | `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, z instruction slots, allocs) |
+| `live-across-suspend-reach` | `check-live-across-suspend-reach.py` | the loop-carried criteria stay reachable (spill sets, z instruction slots, allocs) |
 | `air-data` | `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it |
 | `walk` | `check-walk-lockstep.py` | the operand walk in `z_lowering.zig` visits what upstream liveness calls visible, and abstains by name where it does not |
 | `body-containers` | `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case |
@@ -70,7 +70,7 @@ and reverts; it doctors copies, never this tree, so it runs in the same pool.
 | `source-stamp.sh` | `work/build.sh` and the run engine: the source fingerprint that refuses a stale compiler (sourced) |
 | `dir.sh` | every entry point and every gate that touches a directory: the repository root, the cache tree with its budgets and per-group `flock`s, `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`, run directories, scratch and stable working directories, `TMPDIR`, the run lock (sourced; one implementation of the layout contracts in `docs/conventions.md` §1, §4.1, §4.2) |
 | `repo.py` | the Python tools: the repository root (walking up to `.git`), the `work/` path constants, and `anchor()` so no tool depends on the caller's working directory |
-| `pins.py` | `gates/check-{carrier-reach,delivery-ladder,dispatch-shape}.py`: run the corpus pins in a private log root, prove the run happened, and sum the census they print |
+| `pins.py` | `gates/check-{live-across-suspend-reach,delivery-ladder,dispatch-shape}.py`: run the corpus pins in a private log root, prove the run happened, and sum the census they print |
 | `zfn_bodies.py` | `census/census-spawn-meta.py`: a zfn's body span in Zig source (the brace past error-set and anonymous-type braces) and a comment-stripped view of it |
 
 This is the leaf of the tree: every tool may import from here, and nothing here imports a tool,

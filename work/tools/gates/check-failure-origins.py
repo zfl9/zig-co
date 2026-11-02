@@ -40,6 +40,7 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 FAILURE_HELPERS = {
     "decodeFailure": "internal.decode.air, a read of the body did not hold",
     "decodeFailureFmt": "internal.decode.air, log carries fields of this origin",
+    "decodeCalleeFailure": "internal.decode.callee, the callee a zcall names could not be read",
     "instructionFailure": "shape.instruction, with the tag the message names",
     "driveFailure": "internal.decode.drive, the @resume/@cancel family",
     "checkFailure": "internal.check.emitted_body, an emitted-body verification failure",

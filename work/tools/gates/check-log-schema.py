@@ -35,7 +35,7 @@ EVENTS = {
     "abi-size-fail",
     "body-slot-placement",
     "call-result-delivery",
-    "carrier",
+    "live-across-suspend",
     "drive-skip",
     "emit",
     "failure",
