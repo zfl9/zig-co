@@ -40,6 +40,11 @@
 # line -- a shebang means a file is run (mode 755), no shebang means it is imported (mode 644) -- and
 # it is checked here rather than trusted.
 #
+# The tree above work/ is checked for the two names the compiler can create there. A `.zig-cache/tmp`
+# shell is a hand-run `zig fmt`/`ast-check` visitor and stays allowed; anything beside it, and any
+# `.zig-global-cache`, means a compile ran without the exported cache variables -- the leak that put
+# 11G in the host's cache, one directory up from where every entry point says caches live.
+#
 # work/cache -- one directory per consumer group, inside its budget:
 #   local global build tests unit gates cross probes source-ast
 # `local` and `global` are the default pair, the one part of the tree that is not a role: hand-run
@@ -277,6 +282,23 @@ done < <(
         grep -vE '^[^:]*/tools/lib/dir\.sh:|^[^:]*/gates/check-work-tree-hygiene\.sh:|^[^:]*/gates/sweep-gate-teeth\.sh:'
 )
 
+# The two names the compiler can create above work/, judged by the predicate build.sh warns with: a
+# gate that decides differently from the build warning would be worse than either one alone.
+ROOT_DIR="$(dirname "$(realpath -m "$WORK")")"
+while IFS= read -r stray; do
+    [ -n "$stray" ] || continue
+    case "$stray" in
+        .zig-global-cache)
+            fail "$stray at the tree root: nothing may create it, so a compile read no" \
+                "ZIG_GLOBAL_CACHE_DIR; remove it and check the exports (docs/conventions.md section 1.1)"
+            ;;
+        *)
+            fail "$stray at the tree root holds compiled entries: every compile in this tree writes to" \
+                "work/cache, and only an empty tmp/ shell from a hand-run zig fmt/ast-check is allowed"
+            ;;
+    esac
+done < <(zig_co_root_cache_strays "$ROOT_DIR")
+
 if [ "$bad" -ne 0 ]; then
     exit 1
 fi
@@ -287,5 +309,6 @@ done
 echo "work tree OK: log $(ls -A "$LOG" | wc -l) entries (${#suites[@]} suite(s) within $KEEP run(s));" \
     "tmp $(ls -A "$TMP" | wc -l) entries, ${tmp_size}M/${SCRATCH_TOTAL_MB}M;"
 echo "  cache:$cache_report"
+echo "  root: no cache the compiler created on its own (a tmp/-only .zig-cache is the one visitor)"
 echo "  tools: no bytecode, modes match the shebang ($(find "$WORK" -path "$LOG" -prune -o \
     -path "$TMP" -prune -o -path "$CACHE" -prune -o \( -name '*.py' -o -name '*.sh' \) -print | wc -l) sources checked)"

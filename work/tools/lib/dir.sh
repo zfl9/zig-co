@@ -246,6 +246,36 @@ zig_co_use_cache() {
     ZIG_GLOBAL_CACHE_DIR="$(zig_co_cache "$global_key")" || return 1
 }
 
+# zig_co_root_cache_strays [root]
+#
+# Print the cache directories a compiler left at the tree root, one name per line; nothing printed
+# means clean. The root belongs to upstream, and only two names there can look like a cache:
+#
+#   .zig-cache         a hand-run `./zig fmt` or `ast-check` creates it, so its presence is allowed as
+#                      long as nothing but `tmp/` is under it. Entries under `o/`, `h/` or `z/` mean a
+#                      real compile wrote there, and every compile this tree starts is supposed to be
+#                      pointed at work/cache by the exported variables.
+#   .zig-global-cache no legitimate visitor at all: unlike the local cache, the compiler has no
+#                      default beside the sources, so the name appears only when
+#                      ZIG_GLOBAL_CACHE_DIR did not reach the process -- the same leak that filled
+#                      the host's ~/.cache/zig.
+#
+# build.sh warns, the work-tree gate decides; both call this, because two implementations of "did
+# the exports reach the compiler" is how one of them ends up answering a different question.
+zig_co_root_cache_strays() {
+    local root="${1:-$PROJ_ROOT}" leftover
+    if [ -d "$root/.zig-global-cache" ]; then
+        printf '%s\n' ".zig-global-cache"
+    fi
+    if [ -d "$root/.zig-cache" ]; then
+        leftover="$(find "$root/.zig-cache" -mindepth 1 -maxdepth 1 ! -name tmp -print -quit 2>/dev/null)"
+        if [ -n "$leftover" ]; then
+            printf '%s\n' ".zig-cache"
+        fi
+    fi
+    return 0
+}
+
 # The compiler this tree built, unless ZIG_CO_ZIG names another one (a cross build, a stock binary).
 zig_co_zig() {
     printf '%s' "${ZIG_CO_ZIG:-$PROJ_ROOT/zig}"

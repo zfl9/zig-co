@@ -47,7 +47,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 `work/zig-src/` 下无 tracked 文件；基线克隆不在场时 fail-closed（rc=2，不静默变绿）。
 “上游条目就地修改”（代码面）不归它管：那是 `fork-divergence.md` 的账。
 
-- 编译用例的 cache 一律用项目内路径：缓存变量由 `lib/dir.sh` 的 `zig_co_use_cache` 导出（见 §1.1 与 §2.3），
+- 编译用例的 cache 一律用项目内路径：缓存变量由 `lib/dir.sh` 的 `zig_co_use_cache` 导出（见 §1.1 与 §2.6），
   `femit-bin` 同理落 `work/tmp` 或运行目录。
 - `work/build.sh` / `run-*.sh` 的 TMPDIR 统一为 **`work/tmp/transient/`**，2h TTL 只作用于
   该子目录。`work/tmp/` 顶层其余形状见 §4.2。
@@ -119,7 +119,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 ```
 
 - **编辑后三连**：`git diff` 自审（确认代码逻辑 OK）→ `./zig ast-check <单文件>`（排低级问题）
-  → 再 build。批量标识符重命名走 `work/tools/rename-identifiers.py`，见 §2.2。
+  → 再 build。批量标识符重命名走 `work/tools/rename-identifiers.py`，见 §2.5。
 - **`work/run-<suite>.sh` 是该套件的入口，证据落在 `work/log/run-<suite>-<stamp>/`**——这是文件名的
   承诺，与用哪个引擎无关。`run.sh` 是引擎本身，不属于这一族（直接调用会报错退出）。
   引擎这一层有三种：`run-tests` / `run-reject` / `run-probe` / `run-bug` 是薄壳（只声明
@@ -169,7 +169,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
     这类问题 Debug 恒看不见，攒到里程碑只会把定位成本推高。
   * **报数口径**：报水线时必须**写明跑了哪个模式**；未跑的模式**不隐含通过**。
 
-## 2.1 编译源码内单测
+## 1.7 编译源码内单测
 
 * 入口：**`./work/run-unit.sh [filter]`** —— 跑到的是 `src/**`、`lib/std/**` 里的 `test` 块
   （只跑关心的用例用 `-Dtest-filter=<子串>`）。
@@ -179,7 +179,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
   （曾发生：用例照旧绿的静默 UB）；单测拿来钉：**纯逻辑 + 边界形状**（空组 / rank 不回退 /
   “哪些指令算写者”）。反之，AIR 遍历 / 发射 / 运行期语义仍归语料管。
 
-## 2.2 脚本复用纪律（禁止重复造轮子）
+## 2.5 脚本复用纪律（禁止重复造轮子）
 
 **禁止自造新 run 脚本/矩阵脚本**；禁止手动拼 `./zig build-exe ...` 跑探针。
 现有设施已覆盖 99% 场景，重复造轮子 = 维护负担 + 判定口径漂移：
@@ -214,7 +214,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
   `work/tmp|work/log`，cache 落 `work/cache/local`（global 用共享的 `work/cache/global`）；
   **不要**在 `work/tmp` 里自造 cache 目录。
 
-## 2.3 脚本公约（新增或修改 `work/` 下的入口时）
+## 2.6 脚本公约（新增或修改 `work/` 下的入口时）
 
 目录与锁全部来自 **`work/tools/lib/dir.sh`**（shell）与 **`work/tools/lib/repo.py`**（Python）。**一个目录概念
 只有一份实现**，入口不得自己 `mkdir` 一套，也不得教 `..` 层数：数层数的工具在树搬完家后会默默指向别处。
@@ -362,7 +362,7 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
 ### 4.3 `ZIG_CO_*` 环境变量全表
 
 当前 **32 个**（以 `grep -rhoE 'ZIG_CO_[A-Z0-9_]+' work --include='*.sh' --include='*.py' | sort -u` 为准）。
-未列的 `ZIG_*` 是 zig 自带的（`ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 由 `dir.sh` 导出，见 §2.3）。
+未列的 `ZIG_*` 是 zig 自带的（`ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 由 `dir.sh` 导出，见 §2.6）。
 
 **目录与保留**
 

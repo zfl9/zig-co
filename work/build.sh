@@ -318,18 +318,17 @@ else
     time build/zig2 build --prefix "$PREFIX" "${STAGE3_ARGS[@]}"
 fi
 
-# The tree root belongs to upstream, and its .zig-cache is a legitimately allowed visitor there (a
-# hand-run `./zig build` lands in it, which is why the upstream ignore lines must stay). What is not
-# allowed is the build quietly filling it: that would mean the exports above stopped reaching the
-# compiler and the caches had moved back out of work/cache. An empty `tmp/` shell is what a hand-run
-# `zig fmt` or `ast-check` leaves behind; the build chain writes under o/, h/ and z/.
-for stray in .zig-cache .zig-global-cache; do
-    [ -d "$ZIG_SRC/$stray" ] || continue
-    if [ -n "$(find "$ZIG_SRC/$stray" -mindepth 1 -maxdepth 1 ! -name tmp -print -quit)" ]; then
-        echo "WARNING: $stray reappeared at the tree root: the cache exports are not reaching the" >&2
-        echo "  build chain. Remove it and check ZIG_LOCAL_CACHE_DIR/ZIG_GLOBAL_CACHE_DIR." >&2
-    fi
-done
+# The tree root belongs to upstream, and the two cache names the compiler can create there are the
+# only fork-visible reason it would hold one: .zig-cache is an allowed visitor (a hand-run `./zig fmt`
+# or `ast-check` leaves an empty tmp/ shell, and the upstream ignore lines must stay because of it),
+# while .zig-global-cache has no legitimate visitor at all. A build that fills either means the exports
+# above stopped reaching the compiler and the caches moved back out of work/cache. The predicate lives
+# in lib/dir.sh so this warning and the work-tree gate cannot come to different answers.
+while IFS= read -r stray; do
+    [ -n "$stray" ] || continue
+    echo "WARNING: $stray reappeared at the tree root: the cache exports are not reaching the" >&2
+    echo "  build chain. Remove it and check ZIG_LOCAL_CACHE_DIR/ZIG_GLOBAL_CACHE_DIR." >&2
+done < <(zig_co_root_cache_strays "$ZIG_SRC")
 
 # The root `./zig` is the fork's front door: the docs, the gates and every hand command name it, and
 # upstream's ignore rules own that path (a plain build drops its product there), so a fresh clone has
