@@ -35,7 +35,7 @@ EVENTS = {
     "abi-size-fail",
     "body-slot-placement",
     "call-result-delivery",
-    "carried",
+    "carrier",
     "drive-skip",
     "emit",
     "failure",
@@ -93,7 +93,6 @@ FIELD_KEYS = {
     "reason",
     "failure_class",
     "failure_detail",
-    "already_failing",
     "err",
     # census and phase
     "is_zfn",

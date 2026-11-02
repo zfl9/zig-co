@@ -1904,8 +1904,8 @@ pub fn lowerFnBody(
             // report; `--debug-log z_lowering` still shows it to whoever is chasing a compiler problem,
             // and a line meant to be always-on would need a gate of its own instead.
             log.debug(
-                "residue: func={d} z_insts={d} failure_class={s} already_failing={} failure_detail={s}",
-                .{ @intFromEnum(func_index), residue, failure_tag, true, failure_detail },
+                "residue: func={d} z_insts={d} failure_class={s} failure_detail={s}",
+                .{ @intFromEnum(func_index), residue, failure_tag, failure_detail },
             );
             // Fail without a diagnostic: the caller records this body as a transitive failure
             // (no `failed_analysis` entry) and never queues it for codegen.
@@ -1923,12 +1923,14 @@ pub fn lowerFnBody(
     }
 }
 
-/// The two lines every self-check opens with: the compiler-failed wording and the note that says
-/// the program is not at fault. The caller adds the note naming which check refused.
-fn beginSelfCheck(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.ErrorMsg {
+/// The two lines every internal failure opens with: the compiler-failed wording and the note that says
+/// the program is not at fault. Neither line names the case -- the caller adds one note naming the
+/// check or the leftover, because a failure that names itself in the opening line and a failure that
+/// names itself in a note are read (and grepped) differently.
+fn beginInternalError(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.ErrorMsg {
     const msg = try sema.errMsg(
         fn_src,
-        "z lowering pass: internal compiler error while lowering this zfn",
+        "z lowering pass: internal compiler error",
         .{},
     );
     try sema.errNote(fn_src, msg, "this is a compiler bug, not a problem with the program", .{});
@@ -2013,48 +2015,43 @@ fn reportShapeFailure(
     };
 }
 
-/// Word an internal failure. The check name rides in a note; the body is the pass's own artifact,
+/// Word an internal failure. The case names itself in a note; the body is the pass's own artifact,
 /// so the opening line says the compiler failed rather than pointing at a program shape.
 fn reportInternalFailure(
     sema: *Sema,
     fn_src: Zcu.LazySrcLoc,
     internal: Failure.Internal,
 ) Zcu.SemaError!*Zcu.ErrorMsg {
-    return switch (internal) {
-        .check => |check| blk: {
-            const msg = try beginSelfCheck(sema, fn_src);
-            switch (check) {
-                .emitted_body => |kind| try sema.errNote(fn_src, msg, "the emitted body failed `{s}`", .{kind.token()}),
-                .lowered => try sema.errNote(
-                    fn_src,
-                    msg,
-                    "the lowered body is not self-contained: an index dangles, a body cannot be read back, " ++
-                        "or a use precedes its definition",
-                    .{},
-                ),
-                .plan => |reason| try sema.errNote(
-                    fn_src,
-                    msg,
-                    "the plan audit could not account for this body: {s}",
-                    .{reason},
-                ),
-                .survey => |audit| try sema.errNote(fn_src, msg, "the body survey failed `{s}`", .{audit.token()}),
-            }
-            break :blk msg;
-        },
-        // A plain function hands over a z instruction nothing expanded: the pass's own bookkeeping
-        // is the only thing missing, so the tag names what survived. This cannot share the zfn
-        // opening line, because the side exit runs for plain functions too.
-        .residue => |residual_tag| blk: {
-            const msg = try sema.errMsg(
+    const msg = try beginInternalError(sema, fn_src);
+    switch (internal) {
+        .check => |check| switch (check) {
+            .emitted_body => |kind| try sema.errNote(fn_src, msg, "the emitted body failed `{s}`", .{kind.token()}),
+            .lowered => try sema.errNote(
                 fn_src,
-                "z lowering pass: internal compiler error: {s} was not expanded",
-                .{@tagName(residual_tag)},
-            );
-            try sema.errNote(fn_src, msg, "this is a compiler bug, not a problem with the program", .{});
-            break :blk msg;
+                msg,
+                "the lowered body is not self-contained: an index dangles, a body cannot be read back, " ++
+                    "or a use precedes its definition",
+                .{},
+            ),
+            .plan => |reason| try sema.errNote(
+                fn_src,
+                msg,
+                "the plan audit could not account for this body: {s}",
+                .{reason},
+            ),
+            .survey => |audit| try sema.errNote(fn_src, msg, "the body survey failed `{s}`", .{audit.token()}),
         },
-    };
+        // A z instruction nothing expanded: the pass's own bookkeeping is the only thing missing, so
+        // the tag names what survived. A note, not the opening line, because the same opening must
+        // read correctly for a plain function and for a zfn -- the side exit runs for both.
+        .residue => |residual_tag| try sema.errNote(
+            fn_src,
+            msg,
+            "`{s}` was not expanded",
+            .{@tagName(residual_tag)},
+        ),
+    }
+    return msg;
 }
 
 /// Count the residue z instructions the exit check reports -- the tags `Air.isZResidueTag` names,
@@ -7271,7 +7268,7 @@ fn zInstReadsStayInRun(
         // same run, and the z instruction's own earlier execution in that body means the slot write has
         // already happened in the run that reaches this read.
         if (useIsLoopCarried(sema, order_walk, user, .{ .value = z_inst })) {
-            log.debug("carried: kind=z_inst use_inst={d} anchor={d}", .{
+            log.debug("carrier: kind=z_inst use_inst={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(z_inst),
             });
             return false;
@@ -7374,7 +7371,7 @@ fn valueContainerStaysOnStack(
             if (!brNamesContainerLive(sema, user, container_inst)) continue;
         }
         if (suspendPointRunsAfterUse(order_walk, user)) {
-            log.debug("carried: kind=container use_inst={d} anchor={d}", .{
+            log.debug("carrier: kind=container use_inst={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(container_inst),
             });
             return false;
@@ -10679,7 +10676,7 @@ const BodyPrologue = struct {
                 // original value live across the suspension the frame slot exists to survive.
                 if (use_seg <= def_seg) {
                     if (!useIsLoopCarried(self.sema, self.order_walk, user, .{ .value = def })) continue;
-                    log.debug("carried: kind=spill use_inst={d} anchor={d}", .{
+                    log.debug("carrier: kind=spill use_inst={d} anchor={d}", .{
                         @intFromEnum(user), @intFromEnum(def),
                     });
                 }

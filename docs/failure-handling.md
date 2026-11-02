@@ -214,11 +214,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   于是快照被还原（体回到落笔前的形态）。只在 `checkLowered` 的失败路径写一行；`checkEmittedBody`／
   `checkSlotAlign`／`checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
   不各写这一行。
-- `residue: func=... z_insts=... failure_class=... already_failing=... failure_detail=...` —— 残留
-  z 指令的条件行。它在**本来就失败**的分支上保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，
-  常开通道会在旁边添一条编译器形状的行。干净那条分支不写这一行，它走 `reportFailureAtSource` 的 ICE 诊断
-  （用户必须看到），所以这个事件只有一个站点，`already_failing` 目前恒为 `true`：字段留着是为了让“两条分支
-  都写”成为一次接线而不是一次改名；真要两条都写，才用它区分。
+- `residue: func=... z_insts=... failure_class=... failure_detail=...` —— 残留 z 指令的条件行。它在
+  **本来就失败**的分支上保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，常开通道会在旁边
+  添一条编译器形状的行。干净那条分支不写这一行（它走 `reportFailureAtSource` 的 ICE 诊断，用户必须看到），
+  所以这个事件只有一个站点，也就没有“是否已在失败”这个字段——一个恒为真的布尔只会让读者以为另有一个假的分支。
 - `plan-audit-fail: reason=...` —— `checkPlan` 自己没能把体对上账；原因只进日志，用户报文是
   `internal.check.plan` 的泛化措辞。
 
@@ -257,8 +256,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `value-container-placement: stack=... frame=...` /
   `yield-value-placement: direct=... frame=...` —— 投递阶梯普查
   （`work/tools/gates/check-delivery-ladder.py` 解析这些形状）。
-- `carried: kind=... use_inst=... anchor=...` —— 跨挂起点载体普查（`work/tools/gates/check-carrier-reach.py`；
-  `census-frame-bytes.py` 也读它）。
+- `carrier: kind=... use_inst=... anchor=...` —— 跨挂起点载体普查（`work/tools/gates/check-carrier-reach.py`；
+  `census-frame-bytes.py` 也读它）。载体（carrier）指的是“值要跨过挂起点”这个事实；而
+  `local-demote: reason=loop_carried` 里的 loop-carried 说的是**回边携带**，是另一个概念——两个词根
+  不共用拼写，`grep carrier` 与 `grep loop_carried` 各查各的。
 - `local-demote: reason=...` / `local-demote-also: inst=... reason=... also_reason=...` /
   `local-no-segment: role=def|use tag=... is_member=...` / `local-stack-residency: allocs=... stack_resident=...` /
   `store-of-alloc: context=... inst=... air_len=...` —— 降级、段、提升三种分析要 grep 的分类行

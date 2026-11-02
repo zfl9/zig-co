@@ -47,38 +47,38 @@ from pins import Pins, count_census, run_pins  # noqa: E402 (sibling helper, loc
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
 CASES = ("z-inst-slot-loop-carried", "while-let-loop-suspend", "control-loop-continue-label")
 RUN_ROOT = "work/log/gate-carrier-reach"
-CARRIED_KINDS = ("z_inst", "container", "spill")
+CARRIER_KINDS = ("z_inst", "container", "spill")
 LOOP_CARRIED_REASON = "loop_carried"
-CARRIED_CENSUS = re.compile(r"carried: kind=(\w+) ")
+CARRIER_CENSUS = re.compile(r"carrier: kind=(\w+) ")
 DEMOTE_CENSUS = re.compile(r"local-demote: reason=(\w+)")
 
 
 def census_totals(pins: Pins) -> tuple[dict[str, int], dict[str, int], bool]:
     """Sum the census over the pins, and report whether the demotion line was printed at all."""
-    carried = dict.fromkeys(CARRIED_KINDS, 0)
+    carrier = dict.fromkeys(CARRIER_KINDS, 0)
     demoted: dict[str, int] = {}
     saw_demote = False
     for case in CASES:
         text = pins.text(case)
-        per_case: dict[str, int] = dict.fromkeys(CARRIED_KINDS, 0)
-        counts, _ = count_census(text, CARRIED_CENSUS)
+        per_case: dict[str, int] = dict.fromkeys(CARRIER_KINDS, 0)
+        counts, _ = count_census(text, CARRIER_CENSUS)
         for kind, hits in counts.items():
-            carried[kind] = carried.get(kind, 0) + hits
+            carrier[kind] = carrier.get(kind, 0) + hits
             if kind in per_case:
                 per_case[kind] = hits
         reasons, seen_here = count_census(text, DEMOTE_CENSUS)
         saw_demote = saw_demote or seen_here
         for reason, hits in reasons.items():
             demoted[reason] = demoted.get(reason, 0) + hits
-        summary = " ".join(f"{kind}={per_case[kind]}" for kind in CARRIED_KINDS)
+        summary = " ".join(f"{kind}={per_case[kind]}" for kind in CARRIER_KINDS)
         print(f"{case}: {summary}")
-    return carried, demoted, saw_demote
+    return carrier, demoted, saw_demote
 
 
 def main() -> int:
     pins = run_pins(CASES, RUN_ROOT)
-    carried, demoted, saw_demote = census_totals(pins)
-    print("carried: " + " ".join(f"{kind}={carried[kind]}" for kind in CARRIED_KINDS))
+    carrier, demoted, saw_demote = census_totals(pins)
+    print("carrier: " + " ".join(f"{kind}={carrier[kind]}" for kind in CARRIER_KINDS))
     print("demote: " + " ".join(f"{reason}={count}" for reason, count in sorted(demoted.items())))
     # A pin that fails is a failure on its own, and so is a census line that stopped being printed.
     # Both are reported together with the kind counts, because a dead rule makes its own pin fail:
@@ -88,7 +88,7 @@ def main() -> int:
         problems.append(f"the pins did not all pass (rc={pins.rc}):\n{pins.output[-2000:]}")
     if not saw_demote:
         problems.append("no demotion census in the pins: is the lowering still printing it?")
-    gaps = [kind for kind in CARRIED_KINDS if carried[kind] == 0]
+    gaps = [kind for kind in CARRIER_KINDS if carrier[kind] == 0]
     if demoted.get(LOOP_CARRIED_REASON, 0) == 0:
         gaps.append(f"demote:{LOOP_CARRIED_REASON}")
     if gaps:
