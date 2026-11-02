@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Load source-index records from the system-Zig AST tool."""
 
 from __future__ import annotations

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Query the expression facts of one source file.
 
 The index emits, for every file, the member reads (`receiver.name`), the bracket reads

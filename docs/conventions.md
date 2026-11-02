@@ -250,6 +250,11 @@ transcript 的三门会，缺 transcript 时）。退出码 **0 全绿 / 1 有 r
   解析器深处"这个文件不是我以为的样子"的中止仍用 `sys.exit(msg)`，那是 fail-fast，不是返回值。
 - **测试用例的二进制在自己的运行目录里跑**：引擎 `cd "$RUN_DIR"` 后才启动它，用例写相对路径就落在本次运行的证据
   目录里（`tests/zfn-fs-write.zig` 就是依赖这件事），不会滴到仓库或 `work/tmp` 顶层。
+- **模式位说明文件的用法，不是口味**：有 shebang 的文件是**拿来跑**的（755，入口、门、手工工具），没有 shebang
+  的模块是**拿来 import** 的（644，`lib/` 与 `source-ast/` 的事实层）。两边漏掉都安静到出错才显形：少了 x 是
+  `Permission denied`，多了 x 是让人去跑一个 import 不进来的文件。`work-tree` 门按首两字节与模式位断言它——
+  这条规则被写进门而不是写进注释，是因为**改模式位的从来是人以外的工具**（`rename-identifiers.py` 的 `mkstemp`
+  + `os.replace` 曾在一次批量改名后把四个门剥成不可执行）。
 
 ## 3. 测试用例纪律
 

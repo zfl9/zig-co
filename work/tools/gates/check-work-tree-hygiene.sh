@@ -34,6 +34,12 @@
 # nothing else would notice them, let them outlive their source (one here named a script retired
 # weeks earlier), or catch the next leak -- which is what a gate is for.
 #
+# The executable bit says how a file is used, and it is the only statement about a file that nothing
+# reads until it is wrong: `chmod`-style drift arrives from tools that rewrite files, not from people,
+# and its symptom is `Permission denied` on a path the suffix said was runnable. So the rule is one
+# line -- a shebang means a file is run (mode 755), no shebang means it is imported (mode 644) -- and
+# it is checked here rather than trusted.
+#
 # work/cache -- one directory per consumer group, inside its budget:
 #   local global build tests unit gates cross probes source-ast
 # `local` and `global` are the default pair, the one part of the tree that is not a role: hand-run
@@ -238,6 +244,21 @@ while IFS= read -r stray; do
     fail "work/tools/$stray: bytecode in the source tree (an entry point ran Python without lib/dir.sh)"
 done < <(find "$WORK/tools" \( -name __pycache__ -o -name '*.pyc' \) -printf '%P\n' 2>/dev/null | sort)
 
+# How each file is used, read off the first two bytes and the mode. Both halves of a mismatch are
+# silent until someone types the path: a shebang without the bit fails when run, and the bit without
+# a shebang invites a run that cannot work.
+while IFS= read -r path; do
+    rel="${path#"$WORK"/}"
+    if [ "$(head -c 2 "$path")" = '#!' ]; then
+        if [ ! -x "$path" ]; then
+            fail "$rel: has a shebang but is not executable; a file that is run is mode 755"
+        fi
+    elif [ -x "$path" ]; then
+        fail "$rel: is executable but has no shebang; an imported module is mode 644"
+    fi
+done < <(find "$WORK" -path "$LOG" -prune -o -path "$TMP" -prune -o -path "$CACHE" -prune -o \
+            \( -name '*.sh' -o -name '*.py' \) -print 2>/dev/null | sort)
+
 # Cache ownership: the default pair is for hand runs, so a script that reaches for it is how two
 # unrelated consumers end up on one cache. The clear events are per role (the compiler generation for
 # one, a full rebuild for another), and a shared directory makes a stale entry look like a verdict.
@@ -266,4 +287,5 @@ done
 echo "work tree OK: log $(ls -A "$LOG" | wc -l) entries (${#suites[@]} suite(s) within $KEEP run(s));" \
     "tmp $(ls -A "$TMP" | wc -l) entries, ${tmp_size}M/${SCRATCH_TOTAL_MB}M;"
 echo "  cache:$cache_report"
-echo "  tools: no bytecode ($(find "$WORK/tools" -name '*.py' -o -name '*.sh' | wc -l) sources checked)"
+echo "  tools: no bytecode, modes match the shebang ($(find "$WORK" -path "$LOG" -prune -o \
+    -path "$TMP" -prune -o -path "$CACHE" -prune -o \( -name '*.py' -o -name '*.sh' \) -print | wc -l) sources checked)"

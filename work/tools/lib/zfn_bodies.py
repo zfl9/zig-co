@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Locate a zfn's body in Zig source: where it opens, where it closes, and what it says.
 
 `census/census-spawn-meta.py` is the caller: it reads every `@spawn` in the corpus and needs the

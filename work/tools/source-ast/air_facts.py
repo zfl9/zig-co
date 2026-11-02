@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Read upstream's own statements about Air tags and extra structs from AST facts.
 
 `Air.zig` states, per tag, which `Air.Inst.Data` member the tag activates ("Uses the `X`
