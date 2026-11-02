@@ -770,7 +770,7 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 
 **现状**：`work/log`、`work/tmp`、`work/cache` 三棵树各有一份契约，实现在 `work/tools/lib/dir.sh`
 一处（旧的 `cache.sh` 与 `log-run.sh` 已并入），判据是 `work-tree` 门；树、预算与旋钮写进
-`conventions.md` §1.1（缓存树）、§4.1（日志树）、§4.2（临时树）、§4.3（`ZIG_CO_*` 全表）、§2.6（脚本公约）。
+`conventions.md` §1.1（缓存树）、§4.1（日志树）、§4.2（临时树）、§4.3（`ZIG_CO_*` 全表）、§2.3（脚本公约）。
 门禁 32/32（热跑 22 秒，其中 `teeth` 就是 26 例负例扫描），四套矩阵全绿。（2026-11-01：移除
 `operand-audit` 与 `zverifier`、加入 `log-schema` 后为 31/31；再加入 `cache-lock` 后为 32/32，
 负例 26 例；见 §6.12、§6.13。）

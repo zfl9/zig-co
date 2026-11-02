@@ -12,7 +12,7 @@ needs to know before running something:
 | `census/` | read-only instruments: they measure and report, they never judge the tree |
 | *(root)* | one file each: the shape suite's driver, and the tools a person runs by hand |
 
-Nothing here is a second way to do something a driver already does: `docs/conventions.md` §2.5
+Nothing here is a second way to do something a driver already does: `docs/conventions.md` §2.2
 names the one right tool per need. A tool locates the repository through `lib/repo.py` (which walks
 up to `.git`) rather than by counting `..` levels, so moving a file does not silently repoint it.
 
