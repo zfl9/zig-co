@@ -109,7 +109,17 @@ ICE 报文不属于 log schema：`abortCompilation` 的 84 个调用点是崩溃
 token 按 `EmittedBodyViolation.token()`／`LoweredAirViolation.token()`／`Survey.Audit.token()`／原样
 origin 拼写。`LoweredAirViolation` 的八个 token 与 `self-check:` 行**同一个字符串**（`lowered-` 前缀 +
 不动量本名），所以 `grep lowered-residual-z-inst` 同时命中日志行、ICE note 与 `residue:` 的
-`failure_detail=`。`Survey.Audit` 的六个表检查是
+`failure_detail=`。
+
+三条族前缀的词数不同（`emit-verify-` 两词，`lowered-`／`survey-` 一词）不是笔误，也不为“每条前缀
+词数一致”而改名：前缀点名的是**哪份产出或哪个审计**（发射期的体检查／提交后的整份 AIR／输入普查表），
+token 余下的部分才是那条不动量。`emit-verify-` 的第二个词说明这是一条**裁决**而不是 `emit:` 那行
+相位记录；它不是 `verify*` 动词族的复活（§8.4 禁的是新函数名，这里是族名）。按产出轴统一
+（`emitted-*`）会让 `emitted-dominance` 读成“被发射的支配性”——`dominance` 是性质不是东西；把前缀
+改成成员名连字符化（`lowered-air-*`）则让 note 的主语与 token 前缀在同一行重复，最长 token 涨到 44 字符。
+读者按这条规则就能解码，不需要 18 个 token 字面量的整形。
+
+`Survey.Audit` 的六个表检查是
 `internal.check.survey_audit`，不是形状：五个 `fits_*` 的表容量与平铺 `z_yield` 普查程序写什么都造不出来。
 `survey` 形状只剩 `nesting_limit` 一个成员，它是唯一由程序形状造成的 survey 降级；
 `body-walk-*`／`call-*`／`arg-count` 等 46 个 origin 同样进 `.decode`（`air` 40 个，`callee` 2 个，

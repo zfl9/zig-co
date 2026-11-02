@@ -1106,3 +1106,12 @@ arm 标签，读到 `tagOf(self.sema, …)` 里的 `sema`）。
 `gates.sh` **32/32 pass / 0 red / 0 skip**、`run-unit z_lowering` **26/26**（新增「every lowered AIR
 invariant has its own family token」：八个 token 的族前缀、唯一性，以及 `debugDetail` 就是 note 拿到的那个）、
 `teeth` **30/30**、`guard coverage` 56/41/0 pins 20、`log-schema` 42 行 / 32 事件、`failure-origins` 6+1 助手。
+
+**token 族的取舍（用户裁定，2026-11-02：保持现状）**：三条前缀定为 `emit-verify-*`／`lowered-*`／
+`survey-*`，不改成"每条前缀词数一致"。评估过的两条替代都有实病：按产出轴统一成 `emitted-*` 会让
+`emitted-dominance` 读成"被发射的支配性"（`dominance` 是性质不是东西，四个 token 里只有三个能用这个
+构词）；把前缀改成成员名的连字符化（`emitted-body-*`／`lowered-air-*`／`survey-audit-*`）会让 note 的
+主语与 token 前缀在同一行重复（note 说 `the survey audit failed`，token 又以 `survey-audit-` 开头），
+正是审查档判 `check-lowered` 时说的“把阶段名再说一遍”，最长 token 也从 39 字符涨到 44。收益（前缀可由规则推出）
+已由 `docs/failure-handling.md` 的 token 段那句话给出，不需要 18 个字面量加一次重建验证。这条记在这里
+是为了下次命名清扫先读它，不要再来一遍。
