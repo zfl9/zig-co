@@ -42,10 +42,23 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 不要每次重新推。
 
 `Failure` 顶层只有两个类：`shape` 是用户能改的形状，`internal` 是编译器自己的产出没过检查。
-`Shape` 里的 `drive`／`control_flow` 等阶段字段、`internal.check` 的子枚举都只是措辞和日志的 payload，
-不是第三种类别。`first_failure` 是 `?Failure`；first cause sticky，未记录时为 `null`。
+`internal` 的 `check`／`decode` 两个成员、`Shape` 的成员都是措辞和日志的 payload，不是第三种类别。
+`first_failure` 是 `?Failure`；first cause sticky，未记录时为 `null`。
 `internal` 还有一个 `.residue`：普通函数留下的 z instruction；它不是 check，也不进
 `first_failure`，只在没有 first cause 时作为终端报告的 fallback。
+
+两个类各自的成员都只能装“本类能措辞”的东西：
+
+| 类 | 成员 | 装什么 |
+|---|---|---|
+| `shape` | `nesting_limit`／`instruction{tag}`／`spawn{FrameTooLarge}` | 用户改源码就能避开的构造：嵌套上限、走查没有 lowering 的指令、`@spawn` 分配体积装不进 head 的 u32 字段 |
+| `internal` | `check{emitted_body\|lowered\|plan\|survey}` | 对**自己产出**的验证及其结论 |
+| `internal` | `decode{air\|spawn\|drive}` | 对**拿到的体**的读取不成立：前端布局、容器体、自己派生的 plan、spill 候选 |
+| `internal` | `residue{tag}` | 未展开的 z instruction（普通函数），只作终端报告的 fallback |
+
+这条边界是可被编译器检查的：`reportShapeFailure`／`reportInternalFailure` 对各自的 union 穷尽 switch，
+所以一个“无法措辞”的成员加不进去；`spawnRefusal` 的类型也只留两条出路（带尺寸的 `shape.spawn`
+或 `.decode.spawn`），旧形状里“形状失败但没有任何结构化原因”不再可表示。
 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
@@ -79,12 +92,16 @@ ICE 报文不属于 log schema：`abortCompilation` 的 84 个调用点是崩溃
 `stale body handle (off=... len=... taken=... live=...)`），不强制改成字段。
 
 **同一档位在报文里也要分族**：`Failure` 顶层只有 `shape`／`internal` 两类，措辞不共用——
-`shape` 的 payload（`nesting_limit`／`instruction`／`control_flow`／`drive`／
-`spawn`）点名用户写的构造；`internal.check`（`emitted_body`／`lowered`／`plan`／
-`survey`）说编译器自己的产出没过检查，origin 只进 debug log，自检 token 进 note
-（note 里的 token 仍按 `kind.token()`／`Survey.Audit.token()` 拼写）。`Survey.Audit` 的六个表检查是 `internal.check.survey`，
-不是形状：五个 `fits_*` 的表容量与平铺 `z_yield` 普查程序写什么都造不出来。`survey` 形状只剩
-`nesting_limit` 一个成员，它是唯一由程序形状造成的 survey 降级。
+`shape` 的成员（`nesting_limit`／`instruction`／`spawn`）点名用户写的构造；`internal.check`
+（`emitted_body`／`lowered`／`plan`／`survey`）说编译器自己的产出没过检查；`internal.decode`
+（`air`／`spawn`／`drive`）说某一步读不动它拿到的体。三个 internal 家族的 note 形状相同：
+`the <subject> failed \`<token>\``／`could not read <subject> (\`<token>\`)`，token 按
+`kind.token()`／`Survey.Audit.token()`／原样 origin 拼写。`Survey.Audit` 的六个表检查是
+`internal.check.survey`，不是形状：五个 `fits_*` 的表容量与平铺 `z_yield` 普查程序写什么都造不出来。
+`survey` 形状只剩 `nesting_limit` 一个成员，它是唯一由程序形状造成的 survey 降级；
+`body-walk-*`／`call-*`／`arg-count` 等 45 个 origin 同样进 `.decode.air`——它们是“计划、普查表或
+walk 与自己刚读的体对不上”，没有任何程序能触发，报文说“不支持这个控制流形状”只会把编译器 bug
+说成用户的写法问题。
 
 ### 回滚边界
 
@@ -104,15 +121,15 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 
 | 助手 | 返回的失败 | 用途 |
 |---|---|---|
-| `controlFlowFailure` | `shape.control_flow{origin}` | decoder、body/order walk、plan、prologue 的普通拒绝；`decode` 等阶段级 origin 可被多个守卫共用 |
-| `controlFlowFailureFmt` | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
+| `decodeFailure` | `internal.decode.air{origin}` | 前端布局、容器体、plan／普查表、spill 候选的读取不成立；`decode` 等阶段级 origin 可被多个守卫共用 |
+| `decodeFailureFmt` | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
-| `driveFailure` | `shape.drive{origin}` | `@resume`/`@cancel` 家族（origin 只进日志） |
+| `driveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
 | `checkFailure` | `internal.check.emitted_body{kind}` | 自产体的四项验证 |
-| `spawnRefusal` | `shape.spawn{origin, cause}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；`cause` 为 null 时无结构化原因 |
+| `spawnRefusal` | `shape.spawn{FrameTooLarge}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；带尺寸的那一个才进 shape |
 
-`controlFlowFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `decode`，可观测性
-按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `shape.control_flow`。
+`decodeFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `decode`，可观测性
+按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `.decode.air`。
 
 操作数走查的调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
 
@@ -289,6 +306,20 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   能力，不是守卫的问题。
 - **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
   `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活夹具。
+- **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 31 个无尺寸 origin、`driveFailure` 的 3 个、
+  `decodeFailure` 的 41 个 token（`body-walk-*` 还按容器再拼出 6 个）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
+  隐藏实参、`spawn_alloc` 的三参调用、drive 的 status 类型）或 pass 自己派生的 plan／普查表。
+  Sema 先 `checkZCallArity`／`checkCallArgumentCount`／`isZFn` 检查才发射，所以前端能拒的形状在
+  前面就拒了（`rej-spawn-not-zfn`、`rej-spawn-args-not-tuple`、`rej-resume-task-operand` 等 20 余条）；
+  剩下三个曾经像形状的构造（`switch` 操作数是 zcall 结果、`if` 条件是 zcall 结果、零宽操作数带 case item），
+  前两个由 `tests/zcall-result-{cond,switch-operand}.zig` 证明走查拿到的是寄存器值而不是 call site，
+  第三个要 `hasRuntimeBits == false` 且 `singleValueRef == null` 还要有 case item，而这样的类型没有可写的
+  item（Sema 拒掉任何 coerce 不进操作数类型的 item）——**三选一都不可达**，所以整族进 `.decode`。
+- **指令在目标上合法、在本 pass 里没有 lowering**：`@wasmMemorySize` 与 work-group 三个内建。
+  Sema 只在拥有它们的目标上放行，而 zfn 体由本 pass 发射，所以这些指令在 wasm/GPU 目标上仍然被拒；
+  报文说的是“zfn 体不能用它”而不是“它只在某目标可用”（那句话在唯一能触发的目标上是假话）。
+  主机 reject 语料造不出来，且矩阵只覆盖 linux/wasm/windows/macos/bpf，没有 GPU 目标，所以 GPU 两条
+  只能走 allowlist 的 `pin: source:`。
 - **pass 内部不变量**（`abortCompilation` 的 80 余条报文、`zfn callee must be …` 这类防御态、`Survey.Audit`
   的六个表检查）。用户写什么都造不出来；它们由 `alwaysAssert`／`abortCompilation` 的常开断言守着，
   不靠语料。`Survey.Audit` 这六个**有自己的 token**

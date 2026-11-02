@@ -35,20 +35,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 # Helpers that write the origin log and return a `Failure`. A new entry is a failure-channel
-# decision, so it lands here with its family rather than by accident.
+# decision, so it lands here with its family rather than by accident. The family text is the one
+# `docs/failure-handling.md` documents: a helper's return is what decides who is told to act.
 FAILURE_HELPERS = {
-    "controlFlowFailure": "shape.control_flow, no extra fields",
-    "controlFlowFailureFmt": "shape.control_flow, log carries fields of this origin",
+    "decodeFailure": "internal.decode.air, a read of the body did not hold",
+    "decodeFailureFmt": "internal.decode.air, log carries fields of this origin",
     "instructionFailure": "shape.instruction, with the tag the message names",
-    "driveFailure": "shape.drive, the @resume/@cancel family",
+    "driveFailure": "internal.decode.drive, the @resume/@cancel family",
     "checkFailure": "internal.check.emitted_body, an emitted-body verification failure",
 }
 
-# The spawn refusal is its own log spelling because its payload carries the optional structured
-# cause the user-facing diagnostic translates. `spawnRefusal` writes that line and returns the
-# failure; there is no separate log-only helper.
+# The spawn refusal is its own log spelling because one refusal carries the structured size the
+# user-facing diagnostic translates and every other one is a failed read of Sema's parts.
+# `spawnRefusal` writes that line and returns the failure; there is no separate log-only helper.
 SPAWN_REFUSAL_HELPERS = {
-    "spawnRefusal": "spawn failure, optional structured cause",
+    "spawnRefusal": "spawn refusal: shape.spawn with the frame size, or internal.decode.spawn",
 }
 
 FN_START = re.compile(r"^\s*(?:pub\s+)?(?:inline\s+)?fn (\w+)\(")
@@ -158,7 +159,7 @@ def main():
         body = bodies[name]
         if SPAWN_LOG not in body:
             problems.append(f"{path.name}: `{name}` does not write the spawn refusal record")
-        if ".failure = .{ .shape = .{ .spawn" not in body:
+        if ".failure = .{ .shape = .{ .spawn" not in body and ".failure = .{ .internal = .{ .decode = .{ .spawn" not in body:
             problems.append(f"{path.name}: `{name}` does not return a spawn Failure")
 
     for i, line in enumerate(lines):

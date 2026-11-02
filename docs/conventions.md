@@ -670,7 +670,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
-| `controlFlowFailure` / `controlFlowFailureFmt` / `instructionFailure` / `driveFailure` / `checkFailure` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留 |
+| `decodeFailure` / `decodeFailureFmt` / `instructionFailure` / `driveFailure` / `checkFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留。前两个写 `.decode.air`（读不动拿到的体），`spawnRefusal` 只有带尺寸的那一档进 `shape` |
 
 - **同一失败语义只有一个通道**：形状不支持走 `FailureOr.failure`；编译器自检走 `check*` + 回滚，
   失败同样返回 `Failure`；内部不变量或门后不可能走 `abortCompilation`。
@@ -709,8 +709,8 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
   （`checkZCallArity`），注释与用户报文写 `argument count` / `parameter count`；测试文件名沿
   既有的连字符 token（`arg-count` / `arg-type` / `arg-missing`），不写 `arity`，也不为了统一
   把 `arg-*` 展开成 `argument-*`。
-- 判据是**读者是否需要解码**，不是字数：`result_ty` 不必改成 `task_result_ty`，`control_flow`
-  也不必缩成 `cf`。
+- 判据是**读者是否需要解码**，不是字数：`result_ty` 不必改成 `task_result_ty`，`nested`
+  也不必缩成 `nst`。
 
 ### 8.7 禁不透明代号、行话与自检
 
@@ -745,7 +745,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
 |---|---|---|
 | 失败原因借用成功谓词 | `if (!fits(...)) reason = .fits_block`；失败枚举成员叫 `fits_*` | 失败名写失败：`block_overflow` / `nest_too_deep`。成功谓词只做 guard；若失败属于自检，把它迁到自检族（`Survey.Audit`），不要留在形状原因里。 |
 | 同一概念多套拼法 | `suspend_sites` / `resume_rank` / `yields` 同指挂起点；`user_args` 同时指三类载荷 | 先列概念表，再决定一个词。只有角色真的不同时才分层（调用侧 `user_args` 对 callee 侧 `user_param_insts`），并在声明处写明。 |
-| 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词：`assert*`（panic）、`check*`（返回判定）、`fail*`（已知失败点的 fail-fast）、`report*`（只诊断）、`controlFlowFailure`/`controlFlowFailureFmt`/`instructionFailure`/`driveFailure`/`checkFailure`（返回已分类 `Failure`）；`verify*` 不再开新名字。 |
+| 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词：`assert*`（panic）、`check*`（返回判定）、`fail*`（已知失败点的 fail-fast）、`report*`（只诊断）、`decodeFailure`/`decodeFailureFmt`/`instructionFailure`/`driveFailure`/`checkFailure`（返回已分类 `Failure`）；`verify*` 不再开新名字。 |
 | 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
 | 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`residue` 只描述未展开状态，不描述定位或投递。 |
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断 residue，连 planted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZResidueTag`（未展开）、`Air.isZPlantedTag`（留给后端）；搜索待展开族用 `wantsExpansionTag`。 |
