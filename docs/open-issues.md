@@ -99,12 +99,12 @@ bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮�
 | 零位值的存储与结果位置 | 存储看 `hasRuntimeBits`：零位值不建容器/调用结果/spill 槽（读者取 OPV 常量），不发射 store（`isValueCarrier` 按它判，`emitRetArm`/`emitSpills` 按操作数类型判，`appendStore` 对零位 pointee 直接 ICE 钉住漏判）；零位 local 仍留槽，因为地址本身可观察。结果位置三态：有位用 `*UserRet`；零位且单值传 typed null，callee 不建 `ResultPointer`、`ret_ptr` 改指零位 `alloc`；无值类型拒绝。零位 store 只可能由本 pass 造出（Sema 对单值 pointee 的 store 直接丢弃），所以上面的 ICE 就是漏判的哨兵 | `tests/zst-*.zig`（42 例：`u0`／单变体 enum|union／`[N]u0`／packed／零位数组的 Result、容器、local、slice、ctx 字段，literal 与 runtime 两档，spawn 与 zcall 双路） |
 | 零位 yield/zcall 值的使用点 | 值语义看 `typeHasOnePossibleValue`：零位挂起值的每个读者（普通调用实参、容器交付、可选包装、volatile store、br）改写为该类型的 OPV 常量（`placeZeroWidthReads` → `placeReads(..., null)`），不再按 `uses` 猜交付形状；无值类型（`noreturn`／空 enum）落回拒绝 | `tests/zst-yield-empty-use.zig`、`zst-zcall-empty-two-uses.zig`、`zst-consumer-{single-call,br-two}.zig`、`zst-yield-enum-call.zig` |
 | 零位 loop switch 的 case 选择 | 零位操作数没有可比的值，单值类型也不需要比较：case item 与 range 端点都必须 coerce 成操作数类型，因此全都等于操作数，**第一个带 item 或 range 的 case 就是命中的那个**。`Emitter.emitSwitch` 把它折叠成一条 `z_br`（链一条不发），`switch_dispatch` 无槽只回跳；同源的普通 `switch` 由 Sema 按类型解析掉，运行期只剩 loop switch。无值类型（`noreturn`／空 enum）带 item 的形状到不了这里（Sema 拒绝无法 coerce 的 item），拒绝时 debug origin 是 `body-walk-switch-zero-width`，报文只说这是本 pass 尚不支持的控制流形状 | `tests/zst-loop-switch-*.zig`（3 例：item、case 内挂起后重派、range） |
-| 诊断措辞按“谁能修”分族 | `Failure` 的顶层分类决定报文措辞：`shape`（`nesting_limit`／`instruction`／`control_flow`／`drive`／`spawn`）点名用户写的构造——origin 只进 debug log，报文用 tag（`unsupported instruction <tag>`）或一句泛化措辞；`internal.check`（`emitted_body`／`lowered`／`plan`／`survey`）说 `internal compiler error`，自检 token 与 plan 短语进 note（token 按 `kind.token()`／`Survey.Audit.token()` 拼写）。`survey` 形状只剩 `nesting_limit`（唯一由程序形状造成的 survey 降级）；五个 `fits_*` 表容量与平铺 `z_yield` 普查改挂 `internal.check.survey`，token 是 `survey-air-table-{block,cond,try,try-ptr,inline}`／`survey-yield-table`——它们此前混在形状族里，一旦触发会读成"这个 zfn 形状不支持"，而用户写什么都造不出来。平铺普查只在 walk **走完了** 时才跑：`nest_depth` 降级会让层号之下的体一个也没走，未入表的 `z_yield` 是设计使然而不是表错，否则最深的合法形状会被报成编译器 bug（`rej-zfn-nesting-cap.zig` 当场抓到了这一版）。让一个字符串通道同时背两个受众（origin 进用户报文）正是把编译器 bug 说成“形状不支持”的入口；`instructionFailure` 的 tag 随 `Failure` 走，不再只留日志 | `tests-reject/rej-spawn-frame-too-large-ctx-none.zig`、`rej-zfn-nesting-cap.zig`、`tests/drain-*.zig` |
+| 诊断措辞按“谁能修”分族 | `Failure` 的顶层分类决定报文措辞：`shape`（`nesting_limit`／`instruction`／`spawn{FrameTooLarge}`）点名用户写的构造——origin 只进 debug log，报文用 tag（`unsupported instruction <tag>`）或一句点名构造的措辞；`internal.check`（`emitted_body`／`lowered`／`plan`／`survey`）与 `internal.decode`（`air`／`spawn`／`drive`）说 `internal compiler error`，token 与 plan 短语进 note（token 按 `kind.token()`／`Survey.Audit.token()` 拼写）。`survey` 形状只剩 `nesting_limit`（唯一由程序形状造成的 survey 降级）；五个 `fits_*` 表容量与平铺 `z_yield` 普查改挂 `internal.check.survey`，token 是 `survey-air-table-{block,cond,try,try-ptr,inline}`／`survey-yield-table`——它们此前混在形状族里，一旦触发会读成"这个 zfn 形状不支持"，而用户写什么都造不出来。平铺普查只在 walk **走完了** 时才跑：`nest_depth` 降级会让层号之下的体一个也没走，未入表的 `z_yield` 是设计使然而不是表错，否则最深的合法形状会被报成编译器 bug（`rej-zfn-nesting-cap.zig` 当场抓到了这一版）。让一个字符串通道同时背两个受众（origin 进用户报文）正是把编译器 bug 说成“形状不支持”的入口；`instructionFailure` 的 tag 随 `Failure` 走，不再只留日志 | `tests-reject/rej-spawn-frame-too-large-ctx-none.zig`、`rej-zfn-nesting-cap.zig`、`tests/drain-*.zig` |
 | 位置守卫与 `@spawn` 报文的措辞 | 同一类“这里不允许”有三种说法（`outside zfn`／`inside defer or errdefer`／`cannot be used in comptime blocks`）；`@spawn args must be a tuple`、`expected 1 argument(s), found 2` 不给“找到什么”、也不带主语；`recursive zfn is not supported` 不解释原因。统一成 “is not allowed in/outside …”；`@spawn` 的 args/target 补 found 类型；参数数目报文带主语并正确单复数（`@spawn args: expected 1 argument, found 2`、`zcall: …`）；递归拒绝补 note（子帧按值内联进父帧，环需要无限帧类型）。`zFnScopeTopOrFail` 改为逐字传整句，守卫清点门因此看得见这三个守卫（原先拼接出来的消息它读不到） | `tests-reject/`（注解同步）、`rej-spawn-args-tuple-count.zig`（新钉子）、`check-guard-coverage.sh`、`check-reject-annotations.sh` |
 | 隐藏三参不进用户侧 argument count | `zcall`／`@spawn` 先判"callee／target 必须是 zfn"，再按**用户侧**计数：zfn 的机器签名尾部三个隐藏参数（task/frame/result）由 pass 回填，报文的 want 与 found 都只算用户写的那些（方法调用的 receiver 两边都算）。原先 field 路径在 `isZFn` 之前就调 `checkCallArgumentCount(… + 3)`，直接路径的 `declared − 3` 又不看 callee 是否 zfn：`zcall ns.leaf(1)` 报 `expected 3 argument(s), found 4`，五参普通函数经 `zcall`／`@spawn` 报 `expected 2 arguments, found 0`。三条路径现在共用 `checkZCallArity`，消息在两条 call 路径上逐字一致，边界取 `Type.zAbiHiddenStart`（该减法只有这一个定义，三个 LLVM 代码生成点用的是同一个） | `tests-reject/rej-zcall-{field-arg-count,field-plain-callee,plain-many-params}.zig`、`rej-spawn-plain-many-params.zig`、`rej-spawn-args-tuple-count.zig` |
 | comptime-only 的结果与恢复值 | zfn 的 user 返回值、`ZTaskContext.Result`、`ResumeArg` 都跨帧边界，必须有运行期表示：`… must not be comptime-only, found '<ty>'`（zfn 那条带 note：会让整个体进编译期，这正是 comptime block 禁用 z 原语的理由；`Result`／`ResumeArg` 那条带 `declared here` note 指向 context 里的声明——拒绝点在 zfn、`@spawn` 或 `@task()`，都不是写错类型的地方）。在三处注册点即拒（`recordZUserRetTy`／`evalZFnUserRetTy`／`getZTaskTypes`），零位的运行期类型（`void`／`u0`／单变体 enum）照常接受。此前没有这道门，`zfn f() type` 经 zcall 会走到 pass 的零位路径，用户读到没有失败原点的 `internal compiler error` | `tests-reject/rej-zfn-result-{comptime-only,comptime-int,generic-comptime-only}.zig`、`rej-ztask-{resume-arg,result}-comptime-only.zig`、`docs/z-spec.md` §1.3 |
 | decoder 的 null 兼表拒绝 | `?T` 只该表示 absence；decoder 用失败返回 null 后，调用方再补一个泛化 origin，会让“没有对象”和“已经拒绝”混在一起。现在 decoder／expansion／plan 全部返回 `FailureOr(T)`，失败带 `Failure`；真正 absence 仍用 `?T` | `decodeCallSite`、`splitBodyParams`、`buildPlanTables`、`countReads`、`emitDriveSequence`、`SpawnSite.decode`、`resolveChildFrameType`、`expandSpawnOne`、`expandDrive`、`expandSpawn`；`first_failure` 只在 body 边界和 expansion 循环本地保留 | `docs/failure-handling.md` 返回约定 |
-| 失败原点的日志与返回值同源 | `failure: <origin>` 只由失败助手写出（`controlFlowFailure`／`controlFlowFailureFmt`／`instructionFailure`／`driveFailure`／`checkFailure`；`spawnRefusal` 写 `spawn-refusal: <origin>`），每个助手返回已分类 `Failure`；`first_failure` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的循环本地保留。原先约 30 处只 `log.debug` 不返回原因，用户面孔就是没有原点的 ICE；`redirectUses`／`checkEmittedBody` 的细节行改名 `rewrite-abstain`／`verify-operand`／`verify-place`，不再冒充 origin | `work/tools/gates/check-failure-origins.py`（门 `failure-origins`，teeth 有注入） |
+| 失败原点的日志与返回值同源 | `failure: <origin>` 只由失败助手写出（`decodeFailure`／`decodeFailureFmt`／`instructionFailure`／`driveFailure`／`checkFailure`；`spawnRefusal` 写 `spawn-refusal: <origin>`），每个助手返回已分类 `Failure`；`first_failure` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的循环本地保留。原先约 30 处只 `log.debug` 不返回原因，用户面孔就是没有原点的 ICE；`redirectUses`／`checkEmittedBody` 的细节行改名 `rewrite-abstain`／`verify-operand`／`verify-place`，不再冒充 origin | `work/tools/gates/check-failure-origins.py`（门 `failure-origins`，teeth 有注入） |
 | note 与 error 一样要对账 | `check-reject-annotations.sh` 的语法扩成 `// error:` ＋ `// note:`：每条注解必须被**同类**的一条日志行认领（distinct 匹配），所以 note 被删掉或改写都会亮红。递归拒绝与 comptime-only 拒绝的 note 各有用例钉住 | `tests-reject/rej-zfn-recursive*.zig`、`rej-zfn-result-*.zig`、`check-reject-annotations.sh`（`sweep-gate-teeth.sh` 的 `annot` 注入） |
 
 ### 2.1 现行否决与重开判据
@@ -208,22 +208,26 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `7db1899787bff0ca2977bfbc2f0f94848ebe734eb5b04e84ddfbfd2503d93211`
+指纹 `1fba3e042c82ade752a7e8d08568e46ceac58e9455dc114e9087eef8ff2ef1e7`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-11-02，拉取上游 74 个提交后的全量，以及随后的日志词汇收口）：pull 后增量重建
-**BUILD OK**（5m21s）；`./work/run-tests.sh` **627/627**（416s）、`./work/run-reject.sh` **81/81**、
-`./work/gates.sh` **32/32**（14.3s / 15.7s 两轮）、`teeth` **29/29**；同一轮顺手确认了工作区：
-`work-tree` 三棵树全绿（含树根无缓存、模式位与 shebang 一致）、`~/.cache/zig` 与树根
-`.zig-cache`/`.zig-global-cache` 均不存在、`work/cache` 619M 全在预算内。
-日志词汇收口（上一提交 `b1c21ae9` 与本轮）：internal 家族统一开场句、载体事件改名为 `carrier:`、
-`residue` 去掉恒真字段；本轮只改措辞与日志，按报数口径不重跑矩阵——已做 BUILD OK、
+最近一次验证（2026-11-02，失败模型收敛）：**BUILD OK**；`./work/run-tests.sh`
+**629/629**（新增 `zcall-result-{cond,switch-operand}`，并证明那两条回退不可达）、
+`./work/run-reject.sh` **81/81**、`./work/gates.sh` **32/32**（冷缓存：编译器指纹换代后
+`build-config` 与 `cache-isolation` 各 36s 重编 runner，其余门仍是秒级）、`run-unit z_lowering` **25/25**、
+standalone `sweep-gate-teeth.sh` **30/30**、`check-guard-coverage.sh` **guards=56 covered=41 gaps=0**。
+上一条读数（2026-11-02，pull 74 提交后的全量 + 日志词汇收口；指纹 `7db18997…`）：627/627（416s）、
+81/81、32/32（暖 14.3s / 15.7s）、`teeth` 29/29；工作区三棵树全绿（含树根无缓存、模式位与 shebang 一致）、
+`~/.cache/zig` 与树根 `.zig-cache`/`.zig-global-cache` 均不存在、`work/cache` 619M 全在预算内。
+日志词汇收口（`b1c21ae9` 与 `cd0cf954`）：internal 家族统一开场句、载体事件改名为 `carrier:`、
+`residue` 去掉恒真字段；那两轮只改措辞与日志，按报数口径未重跑矩阵——当时只做 BUILD OK、
 `run-unit z_lowering` **25/25**、`log-schema` 与 `carrier-reach`（5.2s，证明改名端到端接线）。
-上一水线指纹：`d33b367b7a2707ab9660581ef17d8a4258a664c3e4fe72725c780ec2b2a4f210`
+更早的水线指纹：`d33b367b7a2707ab9660581ef17d8a4258a664c3e4fe72725c780ec2b2a4f210`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-spawn 拒绝现在只有 `spawnRefusal(T, origin, ?Cause)` 一个构造器：`cause` 为 null 表示无结构化原因，
-helper 自己写 `spawn-refusal: <origin>`。操作数走查直接使用 `instructionFailure("operand-walk", tagOf(...))`，
+spawn 拒绝只有 `spawnRefusal(T, origin, ?FrameTooLarge)` 一个构造器：带尺寸的那一档进 `shape.spawn`，
+其余进 `internal.decode.spawn`（前端造好的部件读不回来）；helper 自己写 `spawn-refusal: <origin>`。
+操作数走查直接使用 `instructionFailure("operand-walk", tagOf(...))`，
 日志与 `shape.instruction` 构造仍同源；首因仍是局部 `?Failure`，失败助手仍是
-`controlFlowFailure` / `controlFlowFailureFmt` / `instructionFailure` / `driveFailure` /
+`decodeFailure` / `decodeFailureFmt` / `instructionFailure` / `driveFailure` /
 `checkFailure`。日志 key 是 `failure: <origin>` / `spawn-refusal: <origin>`；全部事件统一为
 kebab-case + subject/`key=value`，门 `log-schema` 守着词法、字段表和“不得再长回 `getenv`/`ZIG_CO_*`”。
 最近一次验证见本节首段。上一条（2026-11-01，失败/自检 subject 语法、def/use 字段与缓存组锁；指纹 `d33b367b…`）：构建 **BUILD OK**、
@@ -557,15 +561,15 @@ const CallArg = struct {
 | 章节 | 原指控 | 现状与取证 |
 |---|---|---|
 | §2 历史代号 | `EXP-A`/`Plan-B`/`v6`/`spawn0`/`ar value`/`frame_off`/`cur_body`/`parts 4 through 8`/`Phase one`/`Phase two` | 活跃树 0 处。文件头改为具名导航图并配 `check-section-map.sh` 双向校验（比原建议的"只留当前导航图"多一道闸） |
-| §2.1 诊断标签 | `@tagName` 变量名泄到用户文案；变体按 `shape` 命名 | `Failure.Shape` 的五个 payload（`nesting_limit`/`instruction`/`control_flow`/`drive`/`spawn`）；`SpawnRefusal{ origin, cause }`，`cause.frame_too_large` 带三个可行动的字节数。`Failure.debugTag`/`Failure.debugDetail` 只出现在 debug 日志 |
-| §2.2 `walkAbstainNote` | 对所有 abstain tag 返回 `null`，名字许诺不存在的措辞 | 选了"补措辞"：4 个 abstain tag（wasm 1、GPU 3）各有人话；`check-walk-lockstep.py` 报 `abstain=4`，与实现覆盖的 tag 数一致 |
+| §2.1 诊断标签 | `@tagName` 变量名泄到用户文案；变体按 `shape` 命名 | `Failure.Shape` 的三个成员（`nesting_limit`/`instruction`/`spawn{FrameTooLarge}`）；不是形状的读取失败进 `internal.decode{air,spawn,drive}`。`Shape.spawn` 带三个可行动的字节数；`debugTag`/`debugDetail` 只出现在 debug 日志 |
+| §2.2 `walkAbstainNote` | 对所有 abstain tag 返回 `null`，名字许诺不存在的措辞 | 选了"补措辞"：4 个 abstain tag（wasm 1、GPU 3）各有人话，说的是"zfn 体不能用这条指令"（它们只在拥有它的目标上被 Sema 放行，而 zfn 体由本 pass 发射）；`check-walk-lockstep.py` 报 `abstain=4`，与实现覆盖的 tag 数一致 |
 | §3.1 `site`/`station` | `site` 兼指六种角色，`station` 是自造隐喻 | `station` 全仓 0 处，族名 `CallSite`/`YieldSite`/`SpawnSite`；`plan.sites`→`suspend_points`、`site_rank`→`suspend_ordinal`、`drain_sites`→`drain_owners`、`site_users`→`user_arg_refs`、`prologue_site`→`prologue_kind`、`spawn_sites`→`spawn_site_count`。`site_of` 没按原建议改 `station_of`（`station` 已退役），实际是 `call_site_of`。glossary 的 `site` 定义重写为"识别期静态记录"，过期的 `arm_sites`/`loop_site`/`switch_site` 一并删除 |
 | §3.2 `result`/`ret`/`r` | 五种拼法 | 三组采纳（`child_result_ty`、`result_ptr_inst`、`ActorRet`→`DriveStatus`），两组否决，见下 |
 | §3.3 `child`/`recall`/实参 | `recall` 是"回忆"；实参六名一物 | `recall`→`drive_call`（`DriveCallOperands`/`emitDriveCall`）；平行数组合成 `CallArg{ ref, param_ty }`，`ptypes` 因此不再需要存在；`users`→`user_arg_refs` |
 | §3.4 `block`/`container` | `value_blocks` 装 loop/inline block | `value_containers`/`valueContainerPtr`/`valueContainerStaysOnStack`/`CallResultTarget.container`；`block_stack` 只剩上游 SPIR-V 的真 block stack |
 | §3.5 `slot` 四义 | `Survey.Slot`、输出参数、`hook_slot` | `Slot`→`BodyKind`；`first_failure` 局部量（无独立类型）；`hook_slot`→`hook_insts`；`slot` 只剩帧/存储槽义 |
 | §3.6 三套 body-kind | `Survey.Slot`/`Arm`/`CondArm` 同域三拼 | 合成 `BodyKind`（`main`/`block_body`/…/`switch_else`/`drain_body`），`Arm`/`CondArm` 计数 0，`InstLoc.body_kind` |
-| §3.7 动词族 | `verify*` 混合 panic/bool，`audit*` 五种通道 | `fn verify*` 计数 0：`assert*`（panic）/`check*`（返回判定）/`controlFlowFailure`·`controlFlowFailureFmt`·`instructionFailure`·`driveFailure`·`checkFailure`（返回已分类 `Failure`）/`report*`（诊断）/`audit*`（只剩三个可选诊断） |
+| §3.7 动词族 | `verify*` 混合 panic/bool，`audit*` 五种通道 | `fn verify*` 计数 0：`assert*`（panic）/`check*`（返回判定）/`decodeFailure`·`decodeFailureFmt`·`instructionFailure`·`driveFailure`·`checkFailure`·`spawnRefusal`（返回已分类 `Failure`）/`report*`（诊断）/`audit*`（只剩三个可选诊断） |
 | §3.8 `local`/`promotion` | 帧组叫 local；`spill promotion` 方向矛盾 | 帧组 `appendBodySlot`/`bodySlotBase`/`has_body_slots`；`LocalDemote`/`localStaysOnStack`；日志改 `local-demote:`/`spill-placement:`/`body-slot-placement:`，`census-frame-bytes.py` 三个正则同步 |
 | §3.9 `users` 双义 | 调用实参 vs def-use | 调用侧实参用 `user_args`/`user_arg_refs`，callee 侧 `.arg` 序列用 `user_param_insts`；`UsersIndex`/`UsersCursor` 保留（真 def-use） |
 | §3.10 `actor` | z_fn 体叫 actor | `actor` 在 `src` 与 `lib/std/ztask.zig` 计数 0；公开 ABI 枚举改 `DriveStatus`（强于原建议的"先别动"） |
@@ -984,15 +988,28 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 "loop-carried criterion unreachable"）；`work-tree` 全绿；standalone `sweep-gate-teeth.sh` **29/29**；
 `gates.sh` **32/32**。因只改措辞与日志，按报数口径未重跑矩阵。
 
-**未决两条（等裁定，不是缺工）**：
+**分类收敛（2026-11-02，已落地）**：上节列的“②前端已校验、pass 只做解码复核”的 20 余条 origin，
+判据上属于 `internal`，报文却写成"the spawn shape was not recognized"/"a control-flow shape this
+pass does not support yet"——把编译器 bug 说成用户的写法问题。现在 `Failure` 只有三个 shape 成员
+（`nesting_limit`、`instruction{tag}`、`spawn{FrameTooLarge}`），其余读不回来的步进入
+`internal.decode{air,spawn,drive}`；`SpawnRefusal` 类型整个消失，所以“形状失败且没有任何结构化原因”
+这种状态不再可表示。三处曾经像“还没支持的控制流形状”的构造用探针判了可达性：
+`switch (zcall …)` 与 `if (zcall …)` 都编译运行通过（走查拿到的已是寄存器值，回退为
+`tests/zcall-result-{switch-operand,cond}.zig`），零宽操作数带 case item 的第三种要
+`hasRuntimeBits == false` 且 `singleValueRef == null` 还要有 item，而这种类型没有可写的 item——
+三条都不可达，于是整族进 `.decode`，`shape.control_flow`／`shape.drive` 两个成员删除。
+abstain 的 4 条 note 同时改了措辞（它们只在**拥有该指令的目标**上可达，旧句子在那个目标上是假话），
+改成“a zfn body cannot use …”。验证：BUILD OK、`run-unit z_lowering` 25/25、正例 **629/629**
+（含 2 条新用例）、拒降 **81/81**、门 **32/32**、指纹变为 `1fba3e04…`。
 
-- **`check-guard-coverage.sh` 的 `GUARD_SOURCES` 不含 `src/z_lowering.zig`**：15 条用户可见报文里只有 2 条
-  有 `tests-reject/` 夹具（nesting cap、spawn frame too large）。纳进来会立刻报 GAP，因为 pass 的报文按
-  可达性分三类：① 用户能写出来的（`nesting_limit`、`spawn` 的 frame-too-large、target-gated 的 4 个 abstain
-  note）；② 前端已校验、pass 只做解码复核的（`control_flow`/`drive`/`spawn` 的 20 余个 `spawnRefusal` origin，
-  Sema 先拒掉 arg-count/init 形状，所以这些是“解码假设”而不是形状拒绝）；③ 纯 ICE。若要把 ② 纳入清点，
-  先得决定它们**算什么族**——按 `failure-handling.md` 自己的判据（shape = 程序能改的），②其实属于
-  `internal`，报成“the spawn shape was not recognized”会让用户以为自己写错了。这是一次 `Failure` 分类
-  调整，不是补夹具。
-- **abstain 的 4 个 note 只能靠目标触达**（wasm/GPU），主机 reject 语料造不出来；要钉得给 cross-target
-  矩阵加一条探针，且 `guard-coverage` 的 pin 形式得扩成能认 `tests-probe/`。
+**守卫清点纳入 pass（同轮，已落地）**：`GUARD_SOURCES` 加 `src/z_lowering.zig`，`guard_literals` 的
+awk 补认 `.errMsg(`／`.errNote(`（pass 的调用把参数按行摊开，所以格式串要从助手行往后找第一个带引号的行），
+并单独扫 `walkAbstainNote` 的表（那四条 note 就是指令拒绝的整句报文，且 `check-walk-lockstep.py` 把
+这张表当作 abstain 决策记录）。`internal` 家族不入清点靠一个性质而不是一个名单：内部 note 只说
+“哪一步读不动”（`could not read this body`、`the emitted body failed \`{s}\``），从不说构造，
+所以 z-surface 过滤自然筛掉它们；哪天内部 note 开始点名构造，那就是它改了受众，门报 GAP 是正确答案。
+结果：guards **56**（新增 4：nesting、spawn frame、2 条 abstain note）、covered **41**、gaps **0**、
+allowlisted **15**、pins **20**；两条新 allowlist 条目带机器可检的 pin（Sema 只在 wasm/GPU 目标放行该内建；
+wasm 的交叉用例期望成功而非拒绝，所以拒绝无处可钉）。`teeth` 增加 `guard_pins` 例（把一条 pin 改到不存在的
+用例上，断言门报 `allowlist pin: FAIL`），sweep 由 **29 → 30** 例；顺手证明 `--allowlist` 这个开关
+不是死路——它此前从未被跑过。
