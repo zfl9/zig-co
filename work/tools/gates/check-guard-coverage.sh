@@ -12,15 +12,19 @@
 # went untested. This tool diffs the guard inventory against the annotations and prints the
 # uncovered guards, so coverage holes are found by tooling instead of by memory.
 #
-# Guard inventory: string literals passed to the failing helpers of the two guard files (the
-# AstGen syntax gates and the Sema semantic gates), kept when the text names a z surface and
-# contains a space, so bare tag spellings like "zcall" are not mistaken for messages. A z surface
-# is either a primitive (`zfn`, `zcall`, `@yield`, `@spawn`, `@resume`, `@cancel`, `@task`,
-# `@Task`), the context type (`ZTaskContext`), or the declarations the primitives read
-# (`std.ztask`): the hook validators report against the field family, and the `@Task()`/`DriveStatus`
-# chain reports against the std module, so a vocabulary that only knew primitives walked straight
-# past both families. alwaysAssert invariant messages are deliberately out of scope: they are
-# internal backstops, not user-facing guards, and no case can reach them by design.
+# Guard inventory: string literals passed to the failing helpers of the guard files (the AstGen
+# syntax gates, the Sema semantic gates, and the lowering pass's own diagnostics), kept when the text
+# names a z surface and contains a space, so bare tag spellings like "zcall" are not mistaken for
+# messages. A z surface is either a primitive (`zfn`, `zcall`, `@yield`, `@spawn`, `@resume`,
+# `@cancel`, `@task`, `@Task`), the context type (`ZTaskContext`), or the declarations the primitives
+# read (`std.ztask`): the hook validators report against the field family, and the `@Task()`/
+# `DriveStatus` chain reports against the std module, so a vocabulary that only knew primitives
+# walked straight past both families. alwaysAssert invariant messages are deliberately out of scope:
+# they are internal backstops, not user-facing guards, and no case can reach them by design. The
+# lowering pass's `internal` family stays out for the same reason and by a property of its wording:
+# an internal note names the check or the read (`could not read this body`, `the emitted body failed
+# \`{s}\``), never a construct, so the z-surface filter drops it. An internal note that starts naming
+# a construct is a guard that changed audience, and the gate reporting it is the right answer.
 #
 # Coverage: a guard is covered when some `// error:` annotation contains its text -- the same
 # substring relation check-reject-annotations.sh uses, so an annotation may carry extra context.
@@ -45,6 +49,7 @@ source "$SCRIPT_DIR/../lib/dir.sh"
 GUARD_SOURCES=(
     "$PROJ_ROOT/lib/std/zig/AstGen.zig"
     "$PROJ_ROOT/src/Sema.zig"
+    "$PROJ_ROOT/src/z_lowering.zig"
 )
 CASE_DIR="$PROJ_ROOT/tests-reject"
 POSITIVE_DIR="$PROJ_ROOT/tests"
@@ -76,15 +81,43 @@ done
 
 # Every quoted literal on a failing-helper call line, as "<file>:<line><TAB><message>". The
 # helpers are the AstGen gates (failNode/failTok/failOff and their Notes variants) plus Sema's
-# fail(); their message is the single quoted argument in practice.
+# fail(); their message is the single quoted argument in practice. The lowering pass reports through
+# `errMsg`/`errNote` instead, and its calls lay the arguments out one per line, so there the literal
+# is taken from the helper's line and the first following line that carries one. Both scans skip the
+# rest of the call, which holds no message.
 guard_literals() {
     awk '
-        /failNode\(|failTok\(|failOff\(|failNodeNotes\(|failTokNotes\(|\.fail\(/ {
-            rest = $0
+        function emit(text, where) {
+            rest = text
             while (match(rest, /"[^"]+"/)) {
                 msg = substr(rest, RSTART + 1, RLENGTH - 2)
                 rest = substr(rest, RSTART + RLENGTH)
-                if (index(msg, " ") > 0) print FILENAME ":" FNR "\t" msg
+                if (index(msg, " ") > 0) print where "\t" msg
+            }
+        }
+        {
+            if (pending != 0) {
+                if ($0 ~ /"/) { emit(pending_text " " $0, pending_where); pending = 0 }
+                next
+            }
+            if (/\.errMsg\(|\.errNote\(/) {
+                if (FILENAME !~ /z_lowering[.]zig$/) next
+                if ($0 ~ /"/) emit($0, FILENAME ":" FNR)
+                else { pending = FNR; pending_text = $0; pending_where = FILENAME ":" FNR }
+                next
+            }
+            # The abstain notes are the whole message body for the instruction refusal, and the walk
+            # lockstep gate makes this table the decision record for which tags abstain. They are
+            # therefore guards even though no failing helper names them at a call site.
+            if (FILENAME ~ /z_lowering[.]zig$/ && /^fn walkAbstainNote\(/) { in_notes = 1 }
+            if (in_notes) {
+                emit($0, FILENAME ":" FNR)
+                if ($0 ~ /^}/) in_notes = 0
+                next
+            }
+            if (/failNode\(|failTok\(|failOff\(|failNodeNotes\(|failTokNotes\(|\.fail\(/) {
+                if ($0 ~ /"/) emit($0, FILENAME ":" FNR)
+                else { pending = FNR; pending_text = $0; pending_where = FILENAME ":" FNR }
             }
         }
     ' "${GUARD_SOURCES[@]}"

@@ -360,5 +360,19 @@ p.write_text(t.replace(old, 'log.debug("drive skip: skipped={d}", .{skipped.coun
 PY
 expect_red log_schema 'unknown log event' python3 "$TOOLS/check-log-schema.py" --file "$T/log_schema/z_lowering.zig"
 
+# 26. guard coverage pins: an allowlist entry whose pin names a case that is not there. The entry
+# still silences its guard, so only the pin check separates a live justification from a memory of
+# one; a reader who trusts the allowlist would read a coverage hole as covered.
+prepare guard_pins
+cp "$TOOLS/guard-coverage-allowlist.txt" "$T/guard_pins/allowlist.txt"
+python3 - "$T/guard_pins/allowlist.txt" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+old = "pin: tests-reject/rej-spawn-not-zfn.zig"
+assert old in p.read_text(), "the allowlist lost its zfn-callee pin"
+p.write_text(p.read_text().replace(old, "pin: tests-reject/rej-spawn-absent.zig"))
+PY
+expect_red guard_pins 'allowlist pin: FAIL' bash "$TOOLS/check-guard-coverage.sh" --allowlist "$T/guard_pins/allowlist.txt"
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))
