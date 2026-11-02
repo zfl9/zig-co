@@ -208,7 +208,17 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `d33b367b7a2707ab9660581ef17d8a4258a664c3e4fe72725c780ec2b2a4f210`
+指纹 `7db1899787bff0ca2977bfbc2f0f94848ebe734eb5b04e84ddfbfd2503d93211`
+（`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+最近一次验证（2026-11-02，拉取上游 74 个提交后的全量，以及随后的日志词汇收口）：pull 后增量重建
+**BUILD OK**（5m21s）；`./work/run-tests.sh` **627/627**（416s）、`./work/run-reject.sh` **81/81**、
+`./work/gates.sh` **32/32**（14.3s / 15.7s 两轮）、`teeth` **29/29**；同一轮顺手确认了工作区：
+`work-tree` 三棵树全绿（含树根无缓存、模式位与 shebang 一致）、`~/.cache/zig` 与树根
+`.zig-cache`/`.zig-global-cache` 均不存在、`work/cache` 619M 全在预算内。
+日志词汇收口（上一提交 `b1c21ae9` 与本轮）：internal 家族统一开场句、载体事件改名为 `carrier:`、
+`residue` 去掉恒真字段；本轮只改措辞与日志，按报数口径不重跑矩阵——已做 BUILD OK、
+`run-unit z_lowering` **25/25**、`log-schema` 与 `carrier-reach`（5.2s，证明改名端到端接线）。
+上一水线指纹：`d33b367b7a2707ab9660581ef17d8a4258a664c3e4fe72725c780ec2b2a4f210`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 spawn 拒绝现在只有 `spawnRefusal(T, origin, ?Cause)` 一个构造器：`cause` 为 null 表示无结构化原因，
 helper 自己写 `spawn-refusal: <origin>`。操作数走查直接使用 `instructionFailure("operand-walk", tagOf(...))`，
@@ -216,7 +226,7 @@ helper 自己写 `spawn-refusal: <origin>`。操作数走查直接使用 `instru
 `controlFlowFailure` / `controlFlowFailureFmt` / `instructionFailure` / `driveFailure` /
 `checkFailure`。日志 key 是 `failure: <origin>` / `spawn-refusal: <origin>`；全部事件统一为
 kebab-case + subject/`key=value`，门 `log-schema` 守着词法、字段表和“不得再长回 `getenv`/`ZIG_CO_*`”。
-最近一次验证（2026-11-01，失败/自检 subject 语法、def/use 字段与缓存组锁；指纹 `d33b367b…`）：构建 **BUILD OK**、
+最近一次验证见本节首段。上一条（2026-11-01，失败/自检 subject 语法、def/use 字段与缓存组锁；指纹 `d33b367b…`）：构建 **BUILD OK**、
 `z_lowering` 单测 **25/25**、正例抽样 **65/65**（keyword `zcall`，runfail/crash/timeout 全 0）、
 拒降 **81/81**（`./work/run-reject.sh`）、结构门 **32/32 pass / 0 red / 0 skip**
 （`./work/gates.sh` exit 0，含 `log-schema`、`failure-origins`、`cache-lock` 的覆盖）。
@@ -322,7 +332,7 @@ kebab-case + subject/`key=value`，门 `log-schema` 守着词法、字段表和�
 case 选择”“诊断报文把两个受众焊在一起”“位置守卫与 `@spawn` 报文的措辞”“隐藏三参不进用户侧 argument count”
 “comptime-only 的结果与恢复值”“失败原点的日志与返回值同源”“note 与 error 一样要对账”“survey 的表检查
 不再冒充形状拒绝”（§2），当前：
-门禁 32/32（热跑 22 秒，含负例扫描 `teeth`）、四套矩阵全绿（正例 627/627、拒降 81/81、形状 156/156、
+门禁 32/32（热跑 14–15 秒，含 29 例负例扫描 `teeth`）、四套矩阵全绿（正例 627/627、拒降 81/81、形状 156/156、
 单元 73/73）。矩阵与结构门是两条命令（`./work/run-reject.sh`、`./work/gates.sh`），两种 0 分别报数。
 
 **下一步**：优化面四项（`@branchHint` 丢失、`switch` 降成比较链、条件挂起的 loop 多入口、
@@ -771,9 +781,9 @@ workflow、改 `.gitignore` 上游段、放一个孤儿 `*-upstream`）各自红
 **现状**：`work/log`、`work/tmp`、`work/cache` 三棵树各有一份契约，实现在 `work/tools/lib/dir.sh`
 一处（旧的 `cache.sh` 与 `log-run.sh` 已并入），判据是 `work-tree` 门；树、预算与旋钮写进
 `conventions.md` §1.1（缓存树）、§4.1（日志树）、§4.2（临时树）、§4.3（`ZIG_CO_*` 全表）、§2.3（脚本公约）。
-门禁 32/32（热跑 22 秒，其中 `teeth` 就是 26 例负例扫描），四套矩阵全绿。（2026-11-01：移除
+门禁 32/32（热跑 14–15 秒，其中 `teeth` 就是 29 例负例扫描），四套矩阵全绿。（2026-11-01：移除
 `operand-audit` 与 `zverifier`、加入 `log-schema` 后为 31/31；再加入 `cache-lock` 后为 32/32，
-负例 26 例；见 §6.12、§6.13。）
+当时负例 26 例；此后新增模式位、树根缓存与散缓纠正三例，现为 29 例；见 §6.12、§6.13、§6.14。）
 
 **缓存树**：`work/cache/{local, global, build/{local,global}, tests/local, unit/local, gates/<gate>/{local,global},
 cross/{local,global}, probes/local, source-ast/{local,global}}`；`{local,global}` 是手跑默认对（唯一不表示
@@ -782,7 +792,7 @@ stage3 的消费者共享一个 global（编译的确实是同一批产物），
 manifest 以版本串为键）；local 按消费者分离，因为清理事件不同且每次都是整删。预算 = 该组一次冷构建实测 ×2，
 当前值见 `conventions.md` §1.1。
 
-**三条并发约束（都是实测踩出来的，括号里是违反时的读数；第 1 条已随 `zverifier` 退役，现行缓存组锁见 §6.13）**：
+**四条并发约束（都是实测踩出来的，括号里是违反时的读数；第 1 条已随 `zverifier` 退役，现行缓存组锁见 §6.13）**：
 
 1. **注入式编译器的 ZIR 不能与 stage3 共用 global cache。** `ZIG_CO_ZVERIFY_MUTATE` 改的是每个 zfn body 的
    发射结果，而模块 ZIR 的 cache key 只哈希源文件与 flag，不含该环境变量。共用 global 时，注入式编译把打了
@@ -802,6 +812,13 @@ manifest 以版本串为键）；local 按消费者分离，因为清理事件�
    `cache-isolation` 以"cannot open …/libcompiler_rt.a"假红，且**只在 `--full` 之后的那一次**复现。
    判据是 `ZIG_CO_CACHE_KEEP=1`：嵌套运行既不清空也不更新戳，留给下一个真正拥有 cache 的顶层运行
    （`pins.py` 与 `cache-isolation` 的内层 gates 都带这个变量）。
+4. **启动别人的 run owner 的包装自己必须是 owner。** 锁的继承规则是“嵌套进程只能用父进程已持有的组”，
+   所以 `gates.sh`、`sweep-gate-teeth.sh`、`check-cache-isolation.sh` 这三个“会去启动别人”的入口都先
+   `zig_co_trim_all` 拿下整棵树。只锁自己那一组再拉子 runner，子进程要 `source-ast`（AST 桥有自己的编译代）
+   或 `build` 时就被拒绝：`sweep` 改前的两道 lockstep 例报的是“nested cache user needs 'source-ast',
+   but the owner holds: gates global”，`cache-isolation` 改前则是内层 `gates.sh` 的 `zig_co_trim_all` 失败
+   而外层不看返回值（锁失败 = 无锁运行，正是锁要防的状态）。两个工具都只在池里跑得到，所以从没人见过它们
+   单独失败；现在 `gates.sh` 对 trim 失败 `exit 2`，standalone 的 `sweep` 27/27、`cache-isolation` 均绿。
 
 **指针只落在它那次运行所在的根里。** `run-<suite>` 软链由 `zig_co_run_dir` 在运行目录旁边创建，
 私有根（`ZIG_CO_RUN_ROOT`，门与 `pins.py` 用它把嵌套运行挪出共享日志）得到自己的指针，
@@ -816,22 +833,32 @@ manifest 以版本串为键）；local 按消费者分离，因为清理事件�
 于是各约 30s；热跑是 0.3s 与 3.6s。要再快就得让两者不编同一个键（例如把嵌套探针换成另一道"会编译但不编
 runner"的门），收益只落在一次冷启动上，故记为已知成本。
 
-**另外三处形状（同一个契约的边角，括号里是违反时的症状）**：
+**另外五处形状（同一个契约的边角，括号里是违反时的症状）**：
 
+- **树根不是缓存的家**（契约在 `conventions.md` §1.1）：`<root>/.zig-global-cache` 一概不许存在
+  （local 缓存有“源码旁边的默认值”，global 没有，所以这个名字出现只能是 `ZIG_GLOBAL_CACHE_DIR` 没传到）；
+  `<root>/.zig-cache` 只允许手跑 `zig fmt`/`ast-check` 留下的空壳（空目录或只有 `tmp/`）。
+  判据只有一份：`lib/dir.sh` 的 `zig_co_root_cache_strays`，`build.sh` 拿它出 WARNING、`work-tree` 拿它出判决。
+  不只看 `--full` 末尾的原因：手跑 `./zig build` 或某个入口的 export 回归以前要到一次全量构建才显形
+  （两个陈旧树根缓存 495M + 72M 就是那样留到被手删的）。
+- **模式位说明用法**（契约在 `conventions.md` §2.3）：有 shebang 的是入口（755），没有的是被 import 的模块（644）。
+  `work-tree` 按首两字节与模式位断言；曾有一个门是 31 个里唯一 644 的（能跑只因为 runner 写死了 `python3`），
+  而丢位的是 `rename-identifiers.py` 的 `mkstemp` + `os.replace`。
 - `check-source-doc-refs.py` 的锚（`ANCHOR`、`EXTRA_FILES`）相对**扫描根**：写成 `REPO_ROOT` 绝对路径时，
   `--root` 指到草稿树的调用会因为锚落在真仓里而必红（`sweep-gate-teeth.sh` 的 docref 例）。
   锚的作用（扫描集非空且含真文件）因此对任何根都成立。
 - **用例二进制的 cwd 是它自己的运行目录**（`run.sh` 在启动前 `cd "$RUN_DIR"`）：用例写相对路径时落在本次运行
   的证据目录里；两个 fs 用例因此用裸文件名（`fs-write-zfn.txt`、`r2-fs-test.txt`），
   否则文件滴到 `work/tmp` 顶层，而那里没有 owner 会删它。
-- `sweep-gate-teeth.sh` 覆盖 `work-tree` 的十一个形状（log 顶层散件、log 顶层未注册目录、孤儿 suite 名、
+- `sweep-gate-teeth.sh` 覆盖 `work-tree` 的十四个形状（log 顶层散件、log 顶层未注册目录、孤儿 suite 名、
   `work/tmp` 顶层散件、`work/tmp` 里名字像 cache 的目录、`work/tmp` 顶层未注册目录、cache 顶层散件、
-  cache 未注册组、cache 组超预算、指针指向别的套件、`work/tools` 里出现字节码，外加"脚本引用默认缓存对"
-  的静态检查），超预算的夹具把它自己的预算旋钮压到 1M 而不是造一个大文件；
-  连同 docref 与 hyg 基线，负例共 26 例（新增 `log-schema` 的未知事件注入）。
+  cache 未注册组、cache 组超预算、指针指向别的套件、`work/tools` 里出现字节码、shebang 与模式位不一致、
+  树根 `.zig-global-cache`、树根 `.zig-cache` 带已编译条目，外加“脚本引用默认缓存对”的静态检查），
+  超预算的夹具把它自己的预算旋钮压到 1M 而不是造一个大文件；连同 docref、annot、log-schema 等，
+  负例共 29 例。
 
 **判据**：一条命令 `./work/gates.sh`（32 道，含 `work-tree`、`cache-isolation`、`cache-lock`，以及 `teeth`：
-它把 26 例负例跑成门的一部分，因为只靠仪式重跑的证据正是它要防的东西）。`work/log`、`work/tmp`、
+它把 29 例负例跑成门的一部分，因为只靠仪式重跑的证据正是它要防的东西）。`work/log`、`work/tmp`、
 `work/cache` 的整洁不再需要人肉维护——越界由门点名，清理由各自的 owner 在开工时做。
 
 ### 6.12 日志 schema 与调试开关收口（2026-11-01，已落地）
@@ -910,3 +937,62 @@ runner"的门），收益只落在一次冷启动上，故记为已知成本。
 `./work/run-tests.sh zcall`，后者打印 `cache group 'global' is busy` 并等待，两者分别 **25/25**、
 **65/65**，未出现 `rm: Directory not empty`；`./work/run-reject.sh` **81/81**；
 `./work/gates.sh` **32/32 pass / 0 red / 0 skip**（含 `cache-lock` 与 `teeth` 26 例）。
+
+### 6.14 日志词汇复审与工作区三处补齐（2026-11-02，已落地）
+
+**背景**：拉取上游 74 个提交后做了一次全量验收（正例 627/627、拒降 81/81、结构门 32/32），随后按要求
+复审 `src/z_lowering.zig` 的调试面：有无残留调试代码、措辞是否成体系、日志是否有缺有滥。
+
+**结论一：没有残留调试代码。** 无 `getenv`/`ZIG_CO_*` 开关（`log-schema` 门也断言其为 0）、无
+`std.debug.print`（唯一 `std.debug.panic` 在 `abortCompilation`，是设计好的 ICE 通道）、无
+`TODO`/临时标记；`debugAssert`/`alwaysAssert` 都有活调用者（2 / 29）。
+
+**结论二：事件集合是封闭且成体系的。** 43 个站点 / 28 个事件，与 `docs/failure-handling.md` 的表逐个对得上，
+33 个 origin 全 kebab-case，字段全在 `check-log-schema.py` 的词表内，8 个 `Failure` 变体各有一条相邻解释行。
+
+**落地四条（措辞与日志，不改发射路径）**：
+
+1. **internal 家族统一开场**：原来两族各写一句——自检族 `z lowering pass: internal compiler error while
+   lowering this zfn`，residue 族 `... internal compiler error: {s} was not expanded`。现在只有一个开场
+   `z lowering pass: internal compiler error` ＋固定的 bug 声明 note，**每个案例把细节放进紧随其后的
+   note**（`the emitted body failed \`…\``、`\`z_call\` was not expanded` 等）。理由：开场句里带主体就会
+   在"plain function 的残留"上撒谎（side exit 对普通函数也跑），而把案例名放进 note 后，“token 进 note”
+   这条规则对 internal 全族一致，`beginSelfCheck` 也随之改名 `beginInternalError`。
+2. **载体事件改名 `carried:` → `carrier:`**：同一个词根原来同时指两件事——跨挂起点的载体（事件）与回边携带的
+   降级原因（`reason=loop_carried`）。载体在工具里本来就叫 carrier（`check-carrier-reach.py`、census 的
+   “carrier decisions” 表），于是事件跟上，`CARRIED_{RE,KINDS,CENSUS}` 一并改名，两个 python 读者的正则同步；
+   `loop_carried`／`useIsLoopCarried`／`tests/*loop-carried*` 保持原样（标准术语）。现在 `grep carrier` 与
+   `grep loop_carried` 各查各的。
+3. **删掉 `residue:` 的 `already_failing` 字段**：它恒为 `true`——干净那条分支不写这行、走 ICE 诊断。
+   恒真布尔只会让读者以为还有一个假分支；真要两条分支都写，差别在“哪条分支”，是新增一行的决定，不是
+   预先留一个永远相等的字段。
+4. **自检与降级行按同族补齐**：`dangling-operand` 去掉了 `@intFromEnum` + `%{d}` 的双重转换（并按它的语义
+   写明为何不打 `tag=`——读一个被怀疑悬垂的索引正是该检查不能做的动作）；`replace-on-read-only-walker`
+   补上 `inst=`；`local-no-segment: role=def` 补上 `is_member=`（与 use 行、与文档的形状一致；`is_member=false`
+   区分“不在任何走查过的体里”与“走查跳过了它”）。
+
+**同轮补齐的 workspace 三处**（判据都在门上，契约在 `conventions.md` §1.1／§2.3）：
+
+- **树根缓存**：`zig_co_root_cache_strays` 一份判据，`build.sh` 出警告、`work-tree` 出判决；
+  `.zig-global-cache` 概不允许，`.zig-cache` 只允许手跑 `fmt`/`ast-check` 的空壳。
+- **模式位**：shebang ⟺ 755，`work-tree` 断言；清理掉 31 个门里唯一那个 644 与四个带无用 shebang 的模块。
+- **包装器自己必须是 owner**：`sweep-gate-teeth.sh` 与 `check-cache-isolation.sh` 先 `zig_co_trim_all`，
+  `gates.sh` 对 trim 失败 `exit 2`；它们是“只在池里能跑”的工具，standalone 时曾被锁拒绝。
+
+**验证（2026-11-02，指纹 `7db18997…`）**：BUILD OK；`run-unit z_lowering` **25/25**；`log-schema`
+**43 行 / 32 事件**；`carrier-reach` **5.2s 通过**（证明事件改名端到端接线，否则它会报
+"loop-carried criterion unreachable"）；`work-tree` 全绿；standalone `sweep-gate-teeth.sh` **29/29**；
+`gates.sh` **32/32**。因只改措辞与日志，按报数口径未重跑矩阵。
+
+**未决两条（等裁定，不是缺工）**：
+
+- **`check-guard-coverage.sh` 的 `GUARD_SOURCES` 不含 `src/z_lowering.zig`**：15 条用户可见报文里只有 2 条
+  有 `tests-reject/` 夹具（nesting cap、spawn frame too large）。纳进来会立刻报 GAP，因为 pass 的报文按
+  可达性分三类：① 用户能写出来的（`nesting_limit`、`spawn` 的 frame-too-large、target-gated 的 4 个 abstain
+  note）；② 前端已校验、pass 只做解码复核的（`control_flow`/`drive`/`spawn` 的 20 余个 `spawnRefusal` origin，
+  Sema 先拒掉 arg-count/init 形状，所以这些是“解码假设”而不是形状拒绝）；③ 纯 ICE。若要把 ② 纳入清点，
+  先得决定它们**算什么族**——按 `failure-handling.md` 自己的判据（shape = 程序能改的），②其实属于
+  `internal`，报成“the spawn shape was not recognized”会让用户以为自己写错了。这是一次 `Failure` 分类
+  调整，不是补夹具。
+- **abstain 的 4 个 note 只能靠目标触达**（wasm/GPU），主机 reject 语料造不出来；要钉得给 cross-target
+  矩阵加一条探针，且 `guard-coverage` 的 pin 形式得扩成能认 `tests-probe/`。
