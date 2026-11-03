@@ -202,17 +202,17 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 
 ### 4.3 复审补充：resume 块、unlowered、arm 与 expansion（2026-11-03）
 
-**状态**：方向已复审；下表标“已确认”的条目是结论，标“待施工/待拍板”的尚未改代码。这里只记录
+**状态**：方向已复审；下表标“已确认”的条目是结论，标“待…”的尚未改代码。这里只记录
 结论与符号面，不是完成记录。
 
 | 项 | 结论 | 状态 |
 |---|---|---|
 | `rejoin` | 活表面 0 处；`docs/sessions/2026-09-04-zpass-l2a-handoff.md` 冻结 3 处；`lib/libc`、`lib/libtsan` 的 `REJOIN`/`BeforeJoin` 是无关上游命中。退役，不再作为活术语。 | 已确认 |
 | `resume entry` | 改 **`resume block`**，对齐 `z-spec.md` 的“resume 块”；`R` 只作 spec 证明记号，不进入代码/文档术语；需要指块头时说 **`resume block head`**。 | 已裁定，待改活文档/注释 |
-| `resume copy arm` | 去掉 `arm`：这段是续点后的直线复制，不是分支臂。动作名候选 **`resume copy`** 与 **`resume value save`**；`emitYieldResumeCopy` 的建议见下。 | 待拍板 |
+| `resume copy arm` | 去掉 `arm`；动作名定为 **`resume value save`**，函数 **`emitYieldResumeSave`**（旧 `emitYieldResumeCopy`）。`save` 描述目的，`yield` 前缀保留以区别于 driver 侧 `emitDriveResumeStore`。 | 已裁定，待施工 |
 | `leftover` | 改 **`unlowered`**；`unlowered_z_inst` 作为 check 名。`residual` 活表面已为 0，只剩冻结记录。 | 已裁定方向，待施工 |
 | `ResumeArg` / `resume_arg` | 不改。`ResumeArg` 是用户写在 `ZTaskContext` 的语言面类型名；`z_resume_arg_ty` 是它的 ZIR 对应 tag。 | 已确认 |
-| `Arm` 后缀 | `arm` 只留给真正的 CFG 分支臂；`emitYieldArm`/`emitBrArm`/`emitRetArm` 等是 tag handler，不是分支臂。 | 已确认过载，待施工 |
+| `Arm` 后缀 | `arm` 只留给真正的 CFG 分支臂；tag handler 的 `Arm` 后缀去掉，改为 `emit*`。 | 已裁定，待施工 |
 | `expand` | 不是 `lower` 的同义词：lowering 是整个 pass，expansion 是其中把 z 指令展开成序列的子阶段。`needsExpansionTag` 只覆盖 drive/spawn 子阶段，不改成 `needsLoweringTag`。 | 已确认，只修文档 |
 
 #### 4.3.1 `rejoin`
@@ -225,7 +225,7 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 
 上游 `lib/libc`、`lib/libtsan` 的命中是网络常量或 `BeforeJoin`，与 z lowering 无关。
 
-#### 4.3.2 resume 块与 resume copy
+#### 4.3.2 resume 块与 resume value save
 
 `resume entry` 容易和两个既有 `entry` 混淆：pc=0 的首次入口，以及 `Task.entry`（lowered zfn 函数
 指针）。每次 resume 仍从函数顶部进入并跑 prologue，再由 entry dispatch 跳到续点 label；该 label
@@ -238,14 +238,10 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 - `zcall`：重新派生 child 指针、从 child frame 重载参数、取 result pointer，然后 call；
 - `yield`：frame 档把 `task.state.resuming` 的值复制进 frame slot；direct 档不复制，读者在 use 点读 payload。
 
-后者的复制是一段直线代码，不是分支臂，所以 `resume copy arm` 的 `arm` 应去掉。动作名有两个候选：
-
-- **`resume copy`**：描述实际动作（load + store），与当前 `emitYieldResumeCopy` 一致；
-- **`resume value save`**：描述目的（把 resume 值保存下来跨下一次 resume）。
-
-建议保留 `emitYieldResumeCopy`，因为 `save` 会与 `spill`/`materialize` 以及已有的
-`emitDriveResumeStore`（driver 侧写 payload）重叠；若按目的命名，应写 **`emitYieldResumeSave`**，
-不要写无 `yield` 前缀的 `emitResumeValueSave`，后者会和 driver 侧 store 混淆。待拍板。
+后者的复制是一段直线代码，不是分支臂，所以 `resume copy arm` 的 `arm` 应去掉。动作名定为
+**`resume value save`**，函数 **`emitYieldResumeSave`**：`save` 描述目的（把 resume 值保存下来
+跨下一次 resume），`yield` 前缀保留以区别于 driver 侧 `emitDriveResumeStore`；旧
+`emitYieldResumeCopy` 退役，不再用 `resume copy` 作为动作名。
 
 #### 4.3.3 `leftover` → `unlowered`
 
@@ -286,10 +282,11 @@ expand 而是 `lowerZTaskInst` 重写。
 
 `emitYieldArm` 是 `emitBody` 的 tag switch 的一个 arm，严格说不是错；但 `arm` 同时是 CFG 分支臂，
 `emitBrArm`/`emitRetArm` 又没有分支臂，读者会把 tag handler 误读成控制流臂。按“一词一概念”，
-`arm` 只保留给 `cond_br`/`switch`/`try` 的真分支臂；tag handler 改为 `emit*` 或 `emit*Inst`。
-候选：`emitYieldArm`→`emitYield`、`emitBrArm`→`emitBr`、`emitRetArm`→`emitRet`、
-`emitRepeatArm`→`emitRepeat`、`emitCallArm`→`emitZCall`、`emitSwitchDispatchArm`→`emitSwitchDispatch`。
-`emitCondBrArm`/`emitTryArm` 可保留 `Arm`（确实发射分支臂），或改成复数 `Arms`。待施工。
+`arm` 只保留给 `cond_br`/`switch`/`try` 的真分支臂；tag handler 去掉 `Arm` 后缀，改为 `emit*`。
+已裁定：`emitYieldArm`→`emitYield`、`emitBrArm`→`emitBr`、`emitRetArm`→`emitRet`、
+`emitRepeatArm`→`emitRepeat`、`emitCallArm`→`emitZCall`；同族的
+`emitSwitchDispatchArm`→`emitSwitchDispatch`。`emitCondBrArm`/`emitTryArm` 保留 `Arm`，因为它们
+确实发射分支臂。待施工。
 
 #### 4.3.6 `expand` 盘点
 
@@ -311,17 +308,18 @@ drive/spawn 走 expansion 子阶段，yield/call 走 emitter，z_task 由 `lower
 `expand` 的批量改名。
 
 **批次与顺序**（按内容命名，不设字母代号）：drain → road（纯注释）；
-`leftover→unlowered`、`Arm` 后缀、resume 术语（`resume block` / `resume copy` 或 `resume value save`）
-各自独立；`expand` 只修 glossary；abstain 与 survey/census 等调研/拍板后做。新项与 drain/road
+`leftover→unlowered`、`Arm` 后缀、resume 术语（`resume block` / `resume value save`，函数
+`emitYieldResumeSave`）各自独立；`expand` 只修 glossary；abstain 与 survey/census 等调研/拍板后做。新项与 drain/road
 不混提交；施工顺序按用户指定。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
 `--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。
 
 **完成判据**：活树 `git grep` 旧词为空（frozen 两处、以及本文件 §4 的对照/裁定行除外）；新名字在英文里读得通、与实际行为一致；
 日志 token／事件名／schema／门／测试／活文档全部同步；glossary 与 failure-handling 已更新；
-全量矩阵绿。旧词判据按概念限定：`rejoin`、`resume entry`、`resume copy arm` 与 z-instruction 语义的
-`leftover`/`residual` 在活表面为空；`expand` 不是旧词；`Arm` 若清理，只要求 tag handler 的后缀消失，
-CFG 分支臂的 `arm` 保留。`src/Package/Fetch.zig` 等通用“剩余文件/剩余位”不在此列。
+全量矩阵绿。旧词判据按概念限定：`rejoin`、`resume entry`、`resume copy arm`、旧
+`emitYieldResumeCopy` 与 z-instruction 语义的 `leftover`/`residual` 在活表面为空；`expand` 不是旧词；
+`Arm` 清理后，tag handler 的旧 `*Arm` 名消失，`emitCondBrArm`/`emitTryArm` 保留。
+`src/Package/Fetch.zig` 等通用“剩余文件/剩余位”不在此列。
 
 ## 5. 复现命令
 
