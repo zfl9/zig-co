@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // `@task().canceling` inside a defer body. The defer is cloned into the cancel cleanup of the
 // zcall below, and the cleanup copy of the `z_task` z instruction is a member of a body no
 // container references. The in-place rewrite that replaces every `z_task` with the hidden task
-// parameter now enumerates the survey's bodies -- a cleanup is one of them -- so the cleanup copy is
+// parameter now enumerates the body tree's bodies -- a cleanup is one of them -- so the cleanup copy is
 // rewritten too and the emitter lays the read down. A cleanup the enumeration misses keeps its
 // `z_task` z instruction, which the pass reports at the declaration; `--debug-log z_lowering`
 // names the failure origin (`failure: body-walk-tag tag=z_task`).

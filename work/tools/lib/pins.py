@@ -3,11 +3,11 @@
 Four gates assert that a lowering rule is *reached*: a spill set keeps a loop-carried value, a call
 result lands on a delivery tier, a resume dispatches through a switch. Whether a rule fired is only
 visible in the pass log of a real run, so each gate runs a handful of pins through the engine the
-corpus uses, with the census enabled, and fails when the line that rule prints never appears.
+corpus uses, with the count lines enabled, and fails when the line that rule prints never appears.
 
 The rules differ per gate. Everything around them does not: a private run root, the engine
 invocation with a small slot count, finding the run directory it just created, locating a pin's
-compile log, summing a census line. That scaffolding was copied into each gate, which meant a change
+compile log, summing a count line. That scaffolding was copied into each gate, which meant a change
 to the engine's CLI or its log layout had to be found four times -- and a gate whose scaffolding
 drifted would fail for a reason that has nothing to do with the compiler.
 """
@@ -44,7 +44,7 @@ class Pins:
             sys.exit(f"the pins did not all pass (rc={self.rc}):\n{self.output[-2000:]}")
 
     def text(self, case: str) -> str:
-        """The compile log of one pin, which is where the census lines land."""
+        """The compile log of one pin, which is where the count lines land."""
         log = self.run_dir / f"t_{case}.c.log"
         if not log.is_file():
             sys.exit(f"missing compile log {log}")
@@ -57,9 +57,9 @@ def run_pins(
     extra_flags: str = "--debug-log z_lowering",
     extra_env: dict[str, str] | None = None,
 ) -> Pins:
-    """Run every pin with the census enabled in a private log root, and return that run.
+    """Run every pin with the count lines enabled in a private log root, and return that run.
 
-    A failed pin is still returned, not raised: the census names the rule that stopped firing, which
+    A failed pin is still returned, not raised: the counts name the rule that stopped firing, which
     is the diagnosis the failure alone cannot give. Callers that only care about pass/fail call
     require_pass themselves.
     """
@@ -99,11 +99,11 @@ def run_pins(
     return Pins(run_dir=runs[-1], rc=run.returncode, output=run.stdout)
 
 
-def sum_census(text: str, pattern: re.Pattern[str], groups: int) -> tuple[list[int], bool]:
-    """Sum one census line over a compile log, by integer field.
+def sum_event_fields(text: str, pattern: re.Pattern[str], groups: int) -> tuple[list[int], bool]:
+    """Sum the integer fields of one log event over a compile log.
 
     Returns the per-field totals and whether the line was printed at all. The second value is what
-    keeps a silently removed census from reading as a zero that the caller then blames on the
+    keeps a silently removed count line from reading as a zero that the caller then blames on the
     compiler: a gate that depends on the line must fail on `seen is False`, not on the totals.
     """
     totals = [0] * groups
@@ -118,8 +118,8 @@ def sum_census(text: str, pattern: re.Pattern[str], groups: int) -> tuple[list[i
     return totals, seen
 
 
-def count_census(text: str, pattern: re.Pattern[str]) -> tuple[dict[str, int], bool]:
-    """Count a census line that names its subject in the first group, e.g. `kind=spill`.
+def count_event_subjects(text: str, pattern: re.Pattern[str]) -> tuple[dict[str, int], bool]:
+    """Count an event line that names its subject in the first group, e.g. `kind=spill`.
 
     The name is data, not a fixed field list: a rule may report more kinds than the gate asserts on,
     and a refactor may move a hit between cases as long as every kind is still reached somewhere.

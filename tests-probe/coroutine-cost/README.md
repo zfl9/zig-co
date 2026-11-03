@@ -45,13 +45,13 @@ read the external proto tree (`$ZTASK_SRC`, default `~/ztask/src`); without it t
 
 ## Corpus level
 
-The per-task footprint in §4.2 also needs the frame census of a full run:
+The per-task footprint in §4.2 also needs the frame counts of a full run:
 
 ```sh
 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh -j16
-python3 work/tools/census/census-frame-bytes.py "$(ls -td work/log/run-tests-* | head -1)"
-python3 work/tools/census/census-corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
+python3 work/tools/instruments/frame-bytes.py "$(ls -td work/log/run-tests-* | head -1)"
+python3 work/tools/instruments/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
 ```
 
-`census-corpus-footprint.py` adds the head and the allocator size class to each census frame; its
+`corpus-footprint.py` adds the head and the allocator size class to each frame's counts; its
 mapping and its +-2 B error budget are stated in the discussion's §2.3.

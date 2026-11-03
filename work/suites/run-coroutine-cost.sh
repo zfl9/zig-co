@@ -12,7 +12,7 @@
 #   keyword  run only probes whose file name contains one of the keywords
 #
 # Output goes under work/tmp/coroutine-cost/; the repository is not written to. The corpus
-# level table additionally needs a census run, printed at the end of a full pass.
+# level table additionally needs a logged run, printed at the end of a full pass.
 
 set -u
 
@@ -173,10 +173,10 @@ fi
 if [ "${#FILTER[@]}" -eq 0 ]; then
     cat <<'EOF'
 
-Corpus-level per-task footprint (needs a full census run):
+Corpus-level per-task footprint (needs a full run with the lowering logged):
   ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh -j16
-  python3 work/tools/census/census-frame-bytes.py "$(ls -td work/log/run-tests-* | head -1)"
-  python3 work/tools/census/census-corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
+  python3 work/tools/instruments/frame-bytes.py "$(ls -td work/log/run-tests-* | head -1)"
+  python3 work/tools/instruments/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
 EOF
 fi
 

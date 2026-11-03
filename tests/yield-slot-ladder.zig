@@ -15,7 +15,7 @@
 // same distinction one ladder over, for a call result: the first child's value is read after the
 // second child has run, so a stack slot would hand the reader a word from a later drive.
 //
-// The delivery-ladder gate reads the census this file prints and fails when a tier reports no slot.
+// The delivery-ladder gate reads the counts this file prints and fails when a tier reports no slot.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

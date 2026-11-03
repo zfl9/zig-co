@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // Three cancel cleanup sites in one body, the first two holding a nested body (the `if` inside the
-// defer). A cleanup's members live in `air_extra`, so the survey tables the cleanup as a body and walks
+// defer). A cleanup's members live in `air_extra`, so the body tree tables the cleanup as a body and walks
 // it -- and that walk tables the nested then/else bodies right after it. Cancelling at the third
 // site must run exactly the defers live there, in one pass: the outer one, the second site's block
 // one and the third site's two. The defer declared after the call is not registered at the site, so

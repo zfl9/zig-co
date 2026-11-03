@@ -309,7 +309,7 @@ gate source-doc-refs python3 "$G/check-source-doc-refs.py"
 # Delivery ladder check: it runs the one case whose program reaches all three call-result delivery
 # tiers (work/tools/gates/check-delivery-ladder.py) and fails when a tier reports no call result. The tiers
 # are an optimization, so dropping one is not a compile error, and only the frame is visible in the
-# byte census -- without this gate the stack tier could disappear with every other check green.
+# byte counts -- without this gate the stack tier could disappear with every other check green.
 gate delivery-ladder python3 "$G/check-delivery-ladder.py"
 # Dispatch shape check: the lowered zfn resumes through a switch over dense indexes, and a regression back
 # to a computed address would bring an indirect branch and a block address back with it -- which is
@@ -335,7 +335,7 @@ gate live-across-suspend-reach python3 "$G/check-live-across-suspend-reach.py"
 # (work/tools/gates/check-air-data-lockstep.py).
 gate air-data python3 "$G/check-air-data-lockstep.py"
 # Operand walk lockstep: our visit()/extra() must read the same members and extra words
-# upstream liveness reads, skips must be empty on both sides, and abstains exactly listed.
+# upstream liveness reads, skips must be empty on both sides, and unmodeled tags exactly listed.
 # Faults on any side fail loudly (work/tools/gates/check-walk-lockstep.py).
 gate walk python3 "$G/check-walk-lockstep.py"
 # Body container lockstep: `assertChildren` (what the order check walks into) and `emitBody` (what

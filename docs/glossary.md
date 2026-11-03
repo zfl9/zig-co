@@ -28,12 +28,12 @@
 | zfn ABI | lowered zfn 的隐藏参数尾（task/frame/result）与 `DriveStatus` 返回约定 | `z_hidden_param_count` |
 | root zfn | `@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向 | `zirZSpawn` |
 | z instruction（z 指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象。pass 降低五个 frontend z instructions（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`）：drive/spawn 走 expansion 子阶段，yield/call 走 emitter；`z_task` 由 `lowerZTaskInst` 重写成 bitcast（不新增指令）；`z_task_ty` 是 ZIR 类型指令，不产生 AIR。body 里仍留下的即 unlowered z instruction（frontend z tags 由 `Air.isZFrontendTag` 判定）。不是汇编器伪操作 | `needsExpansionTag` / `Air.isZFrontendTag` / `Air.hasZTag` / `lowerZTaskInst` |
-| survey | 对 Sema 原始体的递归体树扫描（纯读）：输出 body 归属 + 挂起点表 + 段号 | `Survey` |
+| body tree（体树） | 对 Sema 原始体的递归扫描结果（纯读）：body 归属、挂起点表与依据它数出的段号 | `BodyTree` |
 | insert / inserted | pass **插入**的 `z_label`/`z_br`/`z_cond_br`（与 frontend z tag 相对：它们是留给后端的产物） | `Air.isZInsertedTag` |
-| segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal） | `Survey` |
-| body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录；种类统一为 `BodyKind`） | `Survey.BodyInfo` / `BodyKind` |
+| segment（段） | 直线切分单元；段号 = 挂起点序号（suspend ordinal，由 body tree 数出） | `BodyTree` |
+| body | AIR block/loop/cond 臂等指令体（成员表由 body tree 记录；种类统一为 `BodyKind`） | `BodyTree.BodyInfo` / `BodyKind` |
 | suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `FlatPlan.suspend_points` / `OrderWalk.suspend_points` |
-| cancel cleanup（取消清理） | `@cancel` 时执行的那段 defer 体的清理（产物 **defer cleanup body**）：Sema 把它当一段 `air_extra` 成员表登记进 `z_cleanup_ranges`，key = (func, 拥有它的 zcall 站)，pass 把它当普通 body 打标签、排序、splice；借 LLVM coroutine lowering 的 cleanup block，不是“排空队列” | `ZCleanupKey` / `z_cleanup_ranges` / `zirZDeferCleanup` |
+| cancel cleanup（取消清理） | `@cancel` 时执行的那段 defer 体的清理（产物 **defer cleanup body**）：Sema 把它当一段 `air_extra` 成员表登记进 `z_cleanup_ranges`，key = (func, 拥有它的 zcall 站)，pass 把它当普通 body 打标签、排序、splice；借 LLVM coroutine lowering 的 cleanup block，不是“排空队列”。分层：ZIR tag 按 payload 命名（`z_defer_cleanup` = live plain defers 的克隆，AstGen 在每个有 live plain defer 的 zcall 站发出、errdefer 排除），执行由续点的 `task.canceling` 门控；`z_cleanup_ranges` / `CleanupBody` 是产物类别 | `ZCleanupKey` / `z_cleanup_ranges` / `zirZDeferCleanup` |
 | call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/child frame；`user_args` 为 `[]CallArg`（实参与其 `param_ty` 配对）；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
 | call result 投递阶梯（三档） | 调用结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`call_result_slot`，跨挂起必须） | `deliveryPtr` / `zInstReadsStayInRun` |
 | 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`value_container_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`value_container_slot`，跨挂起） | `valueContainerStaysOnStack` / `brNamesContainerLive` |
@@ -70,7 +70,7 @@
 | plain-arm | 双臂形状、无主干挂起点（`suspend_points` 空）：每臂独立尾 | 装配 gate 注释 |
 | sink shape | 双臂汇入单一收尾恢复点（post 只执行一次 → done 出口）；现由扁平平铺 + 汇入标号表达，无独立标号 | `plan.after_label` |
 | join shape | 双臂 + 尾部恢复点（双臂汇入尾 tail；汇入点处 spill stores 一次） | `plan.after_label` |
-| straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `Survey` / `buildFlatPlan` |
+| straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `BodyTree` / `buildFlatPlan` |
 | flat | 主干挂起点平铺（外层右嵌套重排） | flat 装配注释 |
 
 ## 出口与汇入点
@@ -100,7 +100,7 @@
 | InstLoc / splice | 定位 AIR 指令所在 body 并原位改写（写回整 body；也定位普通 alloc/call） | `locateInstBody` / `spliceAtLoc` |
 | RefWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefWalker` |
 | hidden args | zcall 前的隐藏实参区（`z_hidden_param_count`） | `appendChildCall` |
-| shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `Survey`；论证与四实现对照见 `docs/discussions/2026-09-14-uniform-lowering-study.md` |
+| shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `BodyTree`；论证与四实现对照见 `docs/discussions/2026-09-14-uniform-lowering-study.md` |
 
 ## 历史代号（已退役，不再解码）
 

@@ -16,7 +16,7 @@ candidate finder, not a decision -- confirm a hit by compiling the case.
 Scan the forward corpora only. `tests-reject/` pins the guard on purpose (see
 `rej-spawn-result-type-mismatch.zig`), so its hits are the expected verdict, not a defect.
 
-Usage: census-spawn-meta.py DIR [DIR...]
+Usage: work/tools/instruments/spawn-meta.py DIR [DIR...]
 """
 import re
 import sys
@@ -154,10 +154,10 @@ def scan(path: Path) -> tuple[list[str], int]:
 
 
 def main(argv: list[str]) -> int:
-    # Usage errors are reported rather than asserted: `python -O` strips asserts, and a census that
-    # silently checks no file (and exits 0) reads exactly like a clean corpus.
+    # Usage errors are reported rather than asserted: `python -O` strips asserts, and a check that
+    # silently covers no file (and exits 0) reads exactly like a clean corpus.
     if not argv:
-        sys.exit("usage: census-spawn-meta.py DIR [DIR...]")
+        sys.exit("usage: work/tools/instruments/spawn-meta.py DIR [DIR...]")
     files = []
     for arg in argv:
         directory = Path(arg)

@@ -1,6 +1,6 @@
 """Locate a zfn's body in Zig source: where it opens, where it closes, and what it says.
 
-`census/census-spawn-meta.py` is the caller: it reads every `@spawn` in the corpus and needs the
+`instruments/spawn-meta.py` is the caller: it reads every `@spawn` in the corpus and needs the
 body of the enclosing zfn, with comments stripped so prose about a construct does not read as a use
 of it. `zfn_bodies` yields (name, body) pairs; `body_open`/`matching_brace` are the span primitives.
 

@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // A labeled switch inside a defer body. The defer is cloned into the cancel cleanup of the zcall
 // below, and the cleanup copy of the `loop_switch_br` is a member of a body no container
-// references. The frame-slot collection enumerates the survey's bodies -- a cleanup is one of them
+// references. The frame-slot collection enumerates the body tree's bodies -- a cleanup is one of them
 // -- so the cleanup's switch gets the operand slot its head store and its `switch_dispatch` share,
 // and the cancel path runs the whole `continue :switch` cycle. A cleanup the enumeration misses leaves
 // its switch without the operand slot its head store and `switch_dispatch` share, and the pass

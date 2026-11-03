@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Estimate the per-task memory footprint of the z coroutine corpus.
 
-The frame census (`work/tools/census/census-frame-bytes.py`) measures the trailing frame only. A live
+The frame counts (`work/tools/instruments/frame-bytes.py`) measure the trailing frame only. A live
 task also pays the `@Task()` head and the allocator's size-class rounding, and for the dominant
 `Result=u32` shape the head is two thirds of the requested bytes. This tool adds both:
 
@@ -14,7 +14,7 @@ It also projects the proposed head-8 layout (u16 alloc_align and `canceling` bef
 Ctx fields are ignored; only 11 tests declare any, so the mean is accurate to about +-2 B.
 
 Usage:
-    census-corpus-footprint.py [RUN_DIR] [--root DIR]
+    work/tools/instruments/corpus-footprint.py [RUN_DIR] [--root DIR]
 
 RUN_DIR is a `work/log/run-tests-*` directory from a run made with
 `ZIG_CO_ZFLAGS="--debug-log z_lowering"`; it defaults to the newest such directory under `--root`.
@@ -104,7 +104,7 @@ def main(argv) -> int:
     if run is None:
         candidates = glob.glob(os.path.join(root, "work", "log", "run-tests-*"))
         if not candidates:
-            sys.exit("no work/log/run-tests-* directory; make a census run first")
+            sys.exit("no work/log/run-tests-* directory; make a run that logged the lowering first")
         run = max(candidates, key=os.path.getmtime)
 
     frames = []

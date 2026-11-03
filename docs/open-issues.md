@@ -87,158 +87,7 @@ resume 后参数位置的形状钉与性能读数。
 
 **非目标**：把 tuple 的 declared align 变成 struct 字段 `align` 那样的可降语义（它是 floor，判词见 `closed-issues.md` 的「tuple 的 declared align 是下界」行）。
 
-## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
-
-**状态**：open。剩余三项：§4.1 的 abstain、§4.2 的 survey/census、§4.3 的 cleanup 指令名。
-控制流路径注释（统一 **path**）与 `expand` 的 glossary 措辞已完工，判词见 `closed-issues.md` 的
-术语收口行。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
-一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
-`docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
-`conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
-除这两处外不允许旧名残留。每批动手前先读懂该词的代码与逻辑现状，改完读一遍新名字
-（英文是否准确、优雅，是否和实际行为一致），不要机械替换，也不要做一半。
-
-**剩余批次（均待拍板）**
-
-| 项 | 内容 |
-|---|---|
-| abstain | §4.1 |
-| survey / census | §4.2 |
-| cleanup 指令名 | §4.3：保留 `z_defer_cleanup` vs 统一 `z_cancel_cleanup`/`z_cleanup` |
-
-### 4.1 待调研：abstain
-
-**现状**：`walkAbstainNote`（`z_lowering.zig`，`fn walkAbstainNote`）为 4 个 tag 写拒绝措辞：
-`wasm_memory_size`、`work_group_id`、`work_group_size`、`work_item_id`；
-`check-walk-lockstep.py` 的 `ACK_ABSTAIN` 说它们“upstream reads nothing; uncovered-safe”，
-walk 的 else arm “refuses the function”；日志 `walk-abstain:`、`LocalDemote.walk_abstained`、
-`docs/failure-handling.md` 的“走查 abstain”都用这个词。
-
-**它是什么**：operand walk 对这 4 个 builtin 没有 arm；它们被**显式承认**，pass 拒绝一个使用
-它们的 zfn body（pass 没有对应 lowering）。任何不在承认集合里的 tag 走到 else 是覆盖漂移
-（内部失败），不是“abstain”。同一个词还出现在 rewrite 侧：`rewrite-abstain`（`z_lowering.zig`
-的 rewrite 日志）和 `docs/failure-handling.md` 的 `rewrite-abstain`/`walk-abstain` 两条细节行；
-统一时必须一起处理，否则又是一概念两词。
-
-**候选**：
-
-- **unsupported**：对 4 个 tag 最准确（用户写的就是一个“zfn body 不能用”的构造），编译器标准
-  说法；与 `shape.instruction` 的拒绝语义一致。风险：else 还接未知 tag，那部分是“未处理/覆盖
-  漂移”，不能也叫 unsupported。
-- **declined**：与仓里 `decline*` 族一致（自检拒绝）；但 `decline*` 是编译器拒绝继续自检，
-  不是“程序用了不支持的 builtin”，混用会把两个概念并成一个。
-- **unhandled**：walk 没有 handler，标准；但听起来像遗漏，而这 4 个是刻意的、带门的集合。
-- **unmodeled**：walk 不建模操作数，精确；但它同时拒绝整条指令，低估了语义。
-
-**建议方向**（待拍板）：把两类拆开命名：
-
-- 承认集合 = **unsupported tags**：`walkUnsupportedNote`、`ACK_UNSUPPORTED`、
-  `walk-unsupported:`、`walk_unsupported`；doc 说“the walk does not support this tag in a zfn
-  body; the set is acknowledged and gated”。
-- 未写措辞的 tag = **coverage miss**（内部 abort），不再用 abstain。
-
-**同步面**：`work/tools/gates/check-walk-lockstep.py`（`ACK_ABSTAIN`＋文案）、
-`work/tools/gates/check-guard-coverage.sh`（`fn walkAbstainNote(` 的匹配）、
-`work/tools/gates/check-log-schema.py`（`walk-abstain`/`rewrite-abstain` 两个 key）、
-`work/tools/README.md` 的 `walk` 行、`docs/failure-handling.md` 的 4 处措辞（含 `rewrite-abstain`）、
-`z_lowering.zig` 的 `Failure.Shape.instruction` doc、`walkAbstainNote`、`LocalDemote.walk_abstained`、
-`walk-abstain`/`rewrite-abstain` 日志与注释。
-
-动手前读 `skip_zero_ref` 门、`walkAbstainNote` 的 4 条措辞与 `failure-handling.md` 的对应行；
-改后跑 `gates.sh --only walk,guard,log-schema` 并全量。
-
-### 4.2 待调研：survey / census
-
-**现状与区别**（两者不是同义词，用户的“很接近”是语域接近，不是所指相同）：
-
-- **`Survey`**（`z_lowering.zig` 的 `const Survey`，约 176 处）：对 Sema 原始体的递归只读扫描，产出 body
-  归属、挂起点、段号、cleanup 表；是**结构索引**。
-- **`census`**（约 22 处）：`z-census:` 的 z 指令计数、frame-byte census、delivery tier census；
-  是**数值 tally**。这个词还命名了只读仪器树：`work/tools/census/`（`census-frame-bytes.py` 等）
-  以及 `docs/perf-baseline.md`/`work/tools/README.md` 的引用；若在 pass 里改成 `counts`，
-  要么把仪器树一起改名（同一概念一个词），要么明确“仪器树沿用 profiler 语的 census”并把理由写进
-  glossary；不能留下两个词指同一件事。
-
-**是不是标准术语**：都不是 compiler/PL 的 term of art，都是普通英语的“清点”隐喻；“census”
-在 profiler（heap census）里有使用，但不属于编译器 IR 的标准词汇。
-
-**候选**：
-
-- `Survey` → **`BodyIndex`**（结果）／`indexBodies`（动作），或 **`BodyScan`**。"Index"最准确：
-  产出的是按 body/指令索引的表。改名面大（类型＋注释＋section banner＋glossary），除非确认
-  读感明显更好，否则可以先保留。
-- `census` → **`counts`**（`z-counts:`、`deliveryCounts`、"frame-byte counts"、"tier counts"）。
-  面小、隐喻更少，优先做。
-
-**建议**：先不与其他批混；`census→counts` 可单独一小批；`Survey` 需在读完 `Survey` 的字段与
-section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`docs/port-checklist.md` 的
-“survey 七处”与 `docs/perf-baseline.md` 的 `census` 引用同步；`work/tools/census/` 的去留
-按上一条的“一个概念一个词”规则一并裁定。
-
-### 4.3 `cancel cleanup` 的指令名（待拍板）
-
-**状态**：open（2026-11-03 语义审查；只涉及命名，不改行为）。待拍板的问题：ZIR tag 及同族标识符
-是否由 `z_defer_cleanup` 统一改成 `z_cancel_cleanup`，或省略 cancel 改成 `z_cleanup`。
-**未拍板前不动任何标识符**；本项只登记语义事实、候选与建议。
-
-**现状（按角色分层，不是多套拼法）**
-
-| 层 | 名字 | 回答的问题 |
-|---|---|---|
-| 行为/概念 | cancel cleanup | 何时/为何跑（`docs/glossary.md`、`tests/cancel-cleanup-*.zig`） |
-| ZIR 指令 | `z_defer_cleanup` / `emitZDeferCleanup` / `zirZDeferCleanup` / `writeZDeferCleanup` | 携带什么：live plain defers 的克隆体 |
-| Zcu 表 | `z_cleanup_ranges` / `ZCleanupKey` / `ZCleanupRange` | cleanup body 的 `air_extra` range |
-| pass | `CleanupBody` / `CleanupBodies` / `FuncCleanup` / `BodyKind.cleanup_body` / `cleanup_*` | body 的产物类别 |
-
-`docs/glossary.md` 已把概念定为 **cancel cleanup**、把产物定为 **defer cleanup body**；ZIR tag 与
-`.@"defer"` 共享 `{index, len}` body-range 布局。
-
-**语义事实**
-
-- `emitZDeferCleanup` 在**每个有 live plain defer 的 `zcall` 站**发出（errdefer 排除，用
-  `genDefers(..., .normal_only)`）；它克隆的是该点作用域栈上的普通 defer。
-- 执行位置是 `emitCancelGuard` 的 `zcall` 续点，不是 `yield` 点，也不是 `@cancel` 站：
-  `z_cancel` 在取消者 frame，cleanup 在被取消任务的 zcall 站。
-- 判据是 sticky 的 `task.canceling`，不是“这次 drive 由 `@cancel` 发起”。标志置位后，后续由
-  `@resume` 发起的 drive 只要走到下一个 zcall 续点也会执行 cleanup；drive 收尾把 `.done` 翻译成
-  `.canceled`。因此“正常 resume 永远不触发”只对从未被 cancel 请求过的 task 成立。
-- AstGen 不知道未来是否 cancel，有 live plain defer 就发；只有执行是条件性的。AstGen/Sema/print
-  需要的是 payload 是什么，触发条件是 guard 的事。
-
-**候选与判词**
-
-| 候选 | 判词 |
-|---|---|
-| 保留 `z_defer_cleanup`（建议） | tag 按 payload 命名：`defer` 说明克隆来源，`cleanup` 说明用途；与 `.@"defer"` 的布局关系一眼可见。触发面由 `emitCancelGuard` 和 doc 承担。不需要改任何标识符 |
-| `z_cancel_cleanup` | 按触发面命名。风险：读成 `z_cancel`/`@cancel` 的附属物（实际在 zcall 站，跨 frame）；不说明 body 是 defer；英文可读成“取消 cleanup”。要成体系需把 Zcu/pass/日志一并改成 `CancelCleanup*`，并处理 `order-walk-cleanup` 这类不含 cancel 的 token |
-| `z_cleanup` | 更差：在全局 ZIR tag 枚举里是裸上位词，丢掉“live plain defers 克隆”这个事实；与 error/temporary/arena cleanup 等通用词冲突；未来出现第二种 cleanup 就要再改名；测试仍需 `cancel-cleanup-*`，并不能真正统一 |
-
-**建议**：保留 `z_defer_cleanup`，不改 Zcu/pass 的裸 `cleanup`（它们的上下文已由模块/doc 限定）；
-只补两处 doc，把分层钉死：
-
-- `lib/std/zig/Zir.zig` 的 `z_defer_cleanup` doc：写明它在每个有 live plain defer 的 zcall 站发出，
-  执行由续点的 `task.canceling` 门控，不由发起 drive 的原语决定。
-- `docs/glossary.md` 的 cancel cleanup 行：写明 ZIR tag 按 payload 命名（defer clone），cancel 是
-  消费者/触发面；`z_cleanup_ranges`/`CleanupBody` 是产物类别。
-
-排序：`z_defer_cleanup`（现状）> `z_cancel_cleanup` > `z_cleanup`。
-
-**若拍板统一**：先定案是 `cancel_cleanup` 还是 `cleanup`，再列概念表；用
-`work/tools/rename-identifiers.py` 改 ZIR 族（`AstGen.zig`、`Zir.zig`、`Sema.zig`、`print_zir.zig`）、
-Zcu 族、pass 族、`docs/conventions.md` §8.11 的 canonical tag 顺序、glossary、日志/schema/门与
-`--verify-sweep`；`tests/cancel-cleanup-*` 是行为名，不随标识符机械改。改完按 §4 的批次纪律跑
-build、定向测试、全量矩阵＋`run-unit`＋`gates.sh` 并更新 §6 水线。
-
-**批次与顺序**：abstain、survey/census 与 §4.3 等拍板后做；施工顺序按用户指定。每批：先读代码与逻辑现状；
-用 `work/tools/rename-identifiers.py`；
-`--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
-更新 §6 水线；commit＋push。
-
-**完成判据**：活树 `git grep` 旧词为空（frozen 两处除外）；新名字在英文里读得通、与实际行为一致；
-日志 token／事件名／schema／门／测试／活文档全部同步；glossary 与 failure-handling 已更新；
-全量矩阵绿。
-
-## 5. 复现命令
+## 4. 复现命令
 
 ```bash
 ./work/run-tests.sh            # 正向全量（研发期用关键词过滤）
@@ -257,9 +106,9 @@ d=$(ls -td work/log/run-tests-* | head -1)
 grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/t_*.log
 ```
 
-## 6. 当前水线（唯一基准）
+## 5. 当前水线（唯一基准）
 
-指纹 `ba0d34e831132e758ec62856bd30c44070f13d8edde6d905a0b861a92d0216e0`
+指纹 `df2808d6a25b72f9cd03672d9dbf9f260bfc9edcc9d2461220db28607a3a84ec`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的全量验证（2026-11-03，Debug）：**BUILD OK**；`./work/run-unit.sh` **75/75**；
 `./work/run-tests.sh` **630/630 PASS**；`./work/run-reject.sh` **81/81 REJECT**；

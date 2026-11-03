@@ -22,7 +22,7 @@
 | `tests-probe/` | 探针暂存区（分拣完成即转正/删除，不留存量） | ✅ git |
 | `tests-shape/` | 形状矩阵（派生数据，生成器是 `work/tools/shape-matrix.py`，由 `run-shape.sh` 驱动） | ❌ gitignore |
 | `research/` | 研究材料：第三方源码摘录与文档快照（非文档、不作判据） | ✅ git |
-| `work/tools/` | 工具树：`gates/`（`gates.sh` 调的门，一门一文件）、`lib/`（被 source/import 的共享件，永不执行）、`source-ast/`（上游 AST 索引桥）、`census/`（只读仪器），根上是手跑工具（基线抓取、改名器、两个语料生成器）；清单见 `work/tools/README.md` | ✅ git |
+| `work/tools/` | 工具树：`gates/`（`gates.sh` 调的门，一门一文件）、`lib/`（被 source/import 的共享件，永不执行）、`source-ast/`（上游 AST 索引桥）、`instruments/`（只读仪器），根上是手跑工具（基线抓取、改名器、两个语料生成器）；清单见 `work/tools/README.md` | ✅ git |
 | `work/suites/` | 产线之外套件的**入口**（交叉矩阵、协程成本探针），语料在 `tests-probe/<name>/`；与 `work/run-*.sh` 同属入口层，清单见 `work/suites/README.md` | ✅ git |
 | `work/tmp/` | 临时区：脚本与人工共用，顶层形状（`transient/`、`scratch/`、`locks/` 等）与保留规则见 §4.2 | ❌ gitignore |
 | `work/log/` | 构建日志与运行目录（脚本自治落盘与裁剪；目录形状、软链与保留规则见 §4.1） | ❌ gitignore（.gitkeep 保留） |
@@ -684,7 +684,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 
 | 复发模式 | 典型错误 | 判据与改法 |
 |---|---|---|
-| 失败原因借用成功谓词 | `if (!fits(...)) reason = .fits_block`；失败枚举成员叫 `fits_*` | 失败名写失败：`block_overflow` / `nest_too_deep`。成功谓词只做 guard；若失败属于自检，把它迁到自检族（`Survey.Audit`），不要留在形状原因里。 |
+| 失败原因借用成功谓词 | `if (!fits(...)) reason = .fits_block`；失败枚举成员叫 `fits_*` | 失败名写失败：`block_overflow` / `nest_too_deep`。成功谓词只做 guard；若失败属于自检，把它迁到自检族（`BodyTree.Audit`），不要留在形状原因里。 |
 | 同一概念多套拼法 | `suspend_sites` / `resume_rank` / `yields` 同指挂起点；`user_args` 同时指三类载荷 | 先列概念表，再决定一个词。只有角色真的不同时才分层（调用侧 `user_args` 对 callee 侧 `user_param_insts`），并在声明处写明。 |
 | 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词（§8.4）；`verify*` 不再开新名字。 |
 | 同一件事两种命名方式 | 失败助手大多按**类**命名（`decodeFailure` 写 `internal.decode`），而 `spawnRefusal` 按**它写的日志事件**命名 | 命名跟着读者能看见的那一面：助手的返回决定用户读到哪族措辞，所以按类命名；`spawnRefusal` 拥有自己的事件（`spawn-refusal: <origin>`，一个 writer 一条日志），按事件命名才能与那行日志对得上，而“refusal”对 shape 与 internal 两档都成立。不要把它“统一”成 `spawnFailure`；若哪天多出第二种结构化原因，“带尺寸进 shape”就不再是单条规则，那时才应改成按类拆。 |
@@ -714,7 +714,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 1. **列概念**：先写“概念 → 现有拼法 → 声明/字段/局部量/日志 key/文件名”的表，不先打开编辑器替换。
 2. **分角色**：对每个候选问它是 key、输入、输出、局部量、日志还是用户文本；不同角色允许分层，但必须写清。
 3. **定映射**：每个 old→new 写明消除的误读；保留项也写明理由（§8.9）。
-4. **同一批改边界**：源码标识符、日志 key、门/工具、测试名、活文档一起改；需要动 `failure:`/`spawn-refusal:`、`emit-verify-*`、census 正则时先改 gate/工具。
+4. **同一批改边界**：源码标识符、日志 key、门/工具、测试名、活文档一起改；需要动 `failure:`/`spawn-refusal:`、`emit-verify-*`、counts 正则时先改 gate/工具。
 5. **用工具证明**：批量标识符改名走 `work/tools/rename-identifiers.py`；完成跑 `--verify-sweep`，再按 `AGENTS.md` 跑格式化、单测、四套矩阵与 `gates.sh`。
 6. **读 diff 反查**：逐 hunk 确认没有把上游词、公开 ABI、历史快照或“其实不歧义”的名字一起改掉；把不确定项留在审查档，不混进同一批。
 
@@ -748,7 +748,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 该标签**不落盘**，ZIR 缓存回读时由 `src/Zcu.zig` 的
 `loadZirCacheBody` 用 `Inst.Tag.data_tags[tag]` **重建**。Zig 的隐式标签是**按联合字段位置**取值，
 所以 `Data` 的字段表与 `Data.FieldEnum` 成员表必须**同序同数**。上游没有写下这条约定，也没有检查；
-本仓把它做成门与运行期自检。字段偏移与宽度可用 `work/tools/census/census-zir-union-layout.zig` 实测。
+本仓把它做成门与运行期自检。字段偏移与宽度可用 `work/tools/instruments/zir-union-layout.zig` 实测。
 
 **配方（改 `Zir.Inst.Data` 时）**：
 1. 新 ZIR tag **优先映射到已存在的** `FieldEnum` 成员；

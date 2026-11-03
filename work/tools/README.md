@@ -9,7 +9,7 @@ needs to know before running something:
 | `gates/` | one file per gate `work/gates.sh` runs, plus the harness that proves each gate's red path |
 | `lib/` | shared code, sourced or imported by the other tools (never run directly) |
 | `source-ast/` | the Zig source-index bridge: four Zig sources, its client, its fixtures, its runner |
-| `census/` | read-only instruments: they measure and report, they never judge the tree |
+| `instruments/` | read-only instruments: they measure and report, they never judge the tree |
 | *(root)* | one file each: the shape suite's driver, and the tools a person runs by hand |
 
 Nothing here is a second way to do something a driver already does: `docs/conventions.md` §2.2
@@ -51,7 +51,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `branch-hints` | `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights and cold markers: the pre-optimization IR of an `if`, a `switch` (items, a multi-item case, a range, an else hint) and an eleven-case switch (second hint bag) carries the same `!prof` `branch_weights` as the plain twin, and a master switch keeps the `"cold"` operand bundle whose absence on a flattened `cond_br` is the documented boundary |
 | `live-across-suspend-reach` | `check-live-across-suspend-reach.py` | the loop-carried criteria stay reachable (spill sets, z instruction slots, allocs) |
 | `air-data` | `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it |
-| `walk` | `check-walk-lockstep.py` | the operand walk in `z_lowering.zig` visits what upstream liveness calls visible, and abstains by name where it does not |
+| `walk` | `check-walk-lockstep.py` | the operand walk in `z_lowering.zig` visits what upstream liveness calls visible, and leaves operands unmodeled only for the acknowledged unsupported tags |
 | `body-containers` | `check-body-container-lockstep.py` | the body containers the order check walks into are exactly the ones the emitter expands, plus the switch tags both its callers special-case |
 | `tag-placement` | `check-tag-placement.py` | every tag the emitter gives an arm to is accounted for: a container, a tag it will not keep in a register, or a per-instruction decision recorded in the check itself |
 | `terminator-arms` | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why |
@@ -71,8 +71,8 @@ and reverts; it doctors copies, never this tree, so it runs in the same pool.
 | `source-stamp.sh` | `work/build.sh` and the run engine: the source fingerprint that refuses a stale compiler (sourced) |
 | `dir.sh` | every entry point and every gate that touches a directory: the repository root, the cache tree with its budgets and per-group `flock`s, `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`, run directories, scratch and stable working directories, `TMPDIR`, the run lock (sourced; one implementation of the layout contracts in `docs/conventions.md` §1, §4.1, §4.2) |
 | `repo.py` | the Python tools: the repository root (walking up to `.git`), the `work/` path constants, and `anchor()` so no tool depends on the caller's working directory |
-| `pins.py` | `gates/check-{live-across-suspend-reach,delivery-ladder,dispatch-shape,branch-hint}.py`: run the corpus pins in a private log root, prove the run happened, and sum the census they print |
-| `zfn_bodies.py` | `census/census-spawn-meta.py`: a zfn's body span in Zig source (the brace past error-set and anonymous-type braces) and a comment-stripped view of it |
+| `pins.py` | `gates/check-{live-across-suspend-reach,delivery-ladder,dispatch-shape,branch-hint}.py`: run the corpus pins in a private log root, prove the run happened, and sum the counts they print |
+| `zfn_bodies.py` | `instruments/spawn-meta.py`: a zfn's body span in Zig source (the brace past error-set and anonymous-type braces) and a comment-stripped view of it |
 
 This is the leaf of the tree: every tool may import from here, and nothing here imports a tool,
 which is why a module belongs here as soon as it is imported rather than run -- even with a single
@@ -98,18 +98,18 @@ the stock compiler builds an index of spans and facts, and the client hands it b
 | `run.sh` | builds and runs the bridge, and its tests; refuses any Zig but the stock version its baseline names |
 | `testdata/` | the baseline input, the expected JSON, and a second input |
 
-## census/
+## instruments/
 
 Read-only instruments: each answers one question about the tree or about a finished run, and says
 so in its exit code when it cannot answer, or when the two numbers it was asked to reconcile
-disagree.
+disagree. None of them writes; anything that writes belongs one level up (see Root tools).
 
 | tool | how to run | produces |
 |---|---|---|
-| `census-frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, demotion reasons, the on-demand ratios (`body-slot-placement: candidates=… placed=…`, `spill-placement: candidates=… placed=…`) and the slot-reuse ceiling (`bytes - largest_bytes`; exits when `placed == frame_fields` or the slot bytes disagree with the frame table) |
-| `census-corpus-footprint.py` | `[RUN_DIR] [--root DIR]` (defaults to this repository) | the task head and the allocator size class added to a frame census, plus the head-8 layout projection |
-| `census-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
-| `census-zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/tools/census/census-zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
+| `frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, demotion reasons, the on-demand ratios (`body-slot-placement: candidates=… placed=…`, `spill-placement: candidates=… placed=…`) and the slot-reuse ceiling (`bytes - largest_bytes`; exits when `placed == frame_fields` or the slot bytes disagree with the frame table) |
+| `corpus-footprint.py` | `[RUN_DIR] [--root DIR]` (defaults to this repository) | the task head and the allocator size class added to the frame counts, plus the head-8 layout projection |
+| `spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
+| `zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/tools/instruments/zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
 
 ## Root tools
 
@@ -132,9 +132,7 @@ of taken on faith, which is what makes a checked-in corpus reviewable at all.
 ## Retired
 
 Removed once the work they did was finished and the tree carried the result: the comment-translation
-round (`apply-comment-map.py`, `comment-align.py`, `wrap-comments.py`), the mixed-zfn split
-(`rewrite-mixed-zfn.py`, `census-mixed-zfn.py`), the dispatch measurement
-(`rewrite-dispatch-to-switch.py`, superseded by the `dispatch-shape` gate), and the maintenance
-censuses nothing cited (`short-comment-census.py`, `z-lowering-smell-census.py`,
-`zcu-table-census.py`, `fn-census.py`, `dead-decl-scan.py`). `census-demote-behind.py` went the same
-way once its reading became a fixed row in the performance baseline.
+round, the mixed-zfn split, the dispatch measurement (superseded by the `dispatch-shape` gate), and
+the maintenance sweeps nothing cited. The demote-behind probe went the same way once its reading
+became a fixed row in the performance baseline. The deleted files' names stay in git; this list
+records which questions are no longer answered by a tool, not how each one was spelled.

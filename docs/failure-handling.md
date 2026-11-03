@@ -50,7 +50,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 | 类 | 成员 | 装什么 |
 |---|---|---|
 | `shape` | `nesting_limit`／`instruction{tag}`／`spawn{FrameTooLarge}` | 用户改源码就能避开的构造：嵌套上限、走查没有 lowering 的指令、`@spawn` 分配体积装不进 head 的 u32 字段 |
-| `internal` | `check{emitted_body\|lowered_air\|plan_audit\|survey_audit}` | 对**自己产出**的验证及其结论 |
+| `internal` | `check{emitted_body\|lowered_air\|plan_audit\|body_tree_audit}` | 对**自己产出**的验证及其结论 |
 | `internal` | `decode{air\|callee\|spawn\|drive}` | 对**拿到的体或它点名的 callee** 的读取不成立：前端布局、容器体、自己派生的 plan、spill 候选，以及 `zcall` 指向的 callee 的体与推断错误集 |
 | `internal` | `unlowered_z_inst{tag}` | 普通函数留下的 z instruction，只作终端报告的 fallback |
 
@@ -61,7 +61,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | 返回 `FailureOr(T).failure`（append 前无改动），或让 body 边界/expansion 循环的 `first_failure` 收到该失败；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`checkEmittedBody` 的走查 abstain 是 `shape.instruction`；不 panic。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`checkEmittedBody` 的走查未建模（unmodeled）是 `shape.instruction`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
 `abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转到它，
@@ -77,7 +77,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 折叠成一条分支，无值类型才拒绝（报文只说这是本 pass 尚不支持的控制流形状，origin
 `body-walk-switch-zero-width` 只进 debug log）；`check*` 失败 → zfn 体回滚，并按返回的 `Failure` 分类
 措辞（自检为 `internal.check`，报文说 `internal compiler error`、自检 token 进 note；
-`checkEmittedBody` 的走查 abstain 为 `shape.instruction`，报文点名指令；`checkLowered` 的回滚写成 `rollback:`）。
+`checkEmittedBody` 的走查未建模（unmodeled）为 `shape.instruction`，报文点名指令；`checkLowered` 的回滚写成 `rollback:`）。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫是 `abortCompilation`，不是 shape
 failure，因为前端已经只放行其中之一，走到这里说明两层不一致。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
@@ -91,12 +91,12 @@ ICE 报文不属于 log schema：`abortCompilation` 的 84 个调用点是崩溃
 
 **同一档位在报文里也要分族**：`Failure` 顶层只有 `shape`／`internal` 两类，措辞不共用——
 `shape` 的成员（`nesting_limit`／`instruction`／`spawn`）点名用户写的构造；`internal.check`
-（`emitted_body`／`lowered_air`／`plan_audit`／`survey_audit`）说编译器自己的产出没过检查；`internal.decode`
+（`emitted_body`／`lowered_air`／`plan_audit`／`body_tree_audit`）说编译器自己的产出没过检查；`internal.decode`
 （`air`／`callee`／`spawn`／`drive`）说某一步读不动它拿到的体。每个成员的 note 与自己的名字同词
-（`the emitted body`／`the lowered AIR`／`the plan audit`／`the survey audit`），除 `plan_audit` 外都
+（`the emitted body`／`the lowered AIR`／`the plan audit`／`the body tree audit`），除 `plan_audit` 外都
 带一个只有本族能拼出的 token：
 
-- `check.emitted_body`／`check.survey_audit`：`the <artifact> failed \`<token>\``；
+- `check.emitted_body`／`check.body_tree_audit`：`the <artifact> failed \`<token>\``；
 - `check.lowered_air`：`the lowered AIR failed \`<token>\``——token 点名**坏的是哪条不动量**
   （`unlowered-z-inst`、`lowered-dangling-or-out-of-order-use`…），不再把三种可能并列给读者猜；
 - `check.plan_audit`：`the plan audit could not account for this body: <reason>`——审计的结论本身就是
@@ -104,25 +104,25 @@ ICE 报文不属于 log schema：`abortCompilation` 的 84 个调用点是崩溃
 - `decode.*`：`could not read <subject> (\`<token>\`)`，subject 由成员给出（`this body`／`the callee of
   this zcall`／`the spawn parts Sema emitted`／`the @resume or @cancel drive`）。
 
-token 按 `EmittedBodyViolation.token()`／`LoweredAirViolation.token()`／`Survey.Audit.token()`／原样
+token 按 `EmittedBodyViolation.token()`／`LoweredAirViolation.token()`／`BodyTree.Audit.token()`／原样
 origin 拼写。`LoweredAirViolation` 的八个 token 与 `self-check:` 行**同一个字符串**（`lowered-` 前缀 +
 不动量本名），所以 `grep unlowered-z-inst` 同时命中日志行、ICE note 与 `unlowered:` 的
 `failure_detail=`。唯一不带该前缀的是 `unlowered-z-inst`：不动量名自己已经说了指令的状态，再叠
 `lowered-` 会读成 `lowered-unlowered-…`；`lowered-` 只用来分组，不该压过不动量名。
 
-三条族前缀的词数不同（`emit-verify-` 两词，`lowered-`／`survey-` 一词）不是笔误，也不为“每条前缀
-词数一致”而改名：前缀点名的是**哪份产出或哪个审计**（发射期的体检查／提交后的整份 AIR／输入普查表），
+三条族前缀的词数不同（`emit-verify-` 与 `body-tree-` 两词，`lowered-` 一词）不是笔误，也不为“每条前缀
+词数一致”而改名：前缀点名的是**哪份产出或哪个审计**（发射期的体检查／提交后的整份 AIR／输入体树），
 token 余下的部分才是那条不动量。`emit-verify-` 的第二个词说明这是一条**裁决**而不是 `emit:` 那行
 相位记录；它不是 `verify*` 动词族的复活（§8.4 禁的是新函数名，这里是族名）。按产出轴统一
 （`emitted-*`）会让 `emitted-dominance` 读成“被发射的支配性”——`dominance` 是性质不是东西；把前缀
 改成成员名连字符化（`lowered-air-*`）则让 note 的主语与 token 前缀在同一行重复，最长 token 涨到 44 字符。
 读者按这条规则就能解码，不需要 18 个 token 字面量的整形。
 
-`Survey.Audit` 的六个表检查是
-`internal.check.survey_audit`，不是形状：五个 `fits_*` 的表容量与平铺 `z_yield` 普查程序写什么都造不出来。
-`survey` 形状只剩 `nesting_limit` 一个成员，它是唯一由程序形状造成的 survey 降级；
+`BodyTree.Audit` 的六个表检查是
+`internal.check.body_tree_audit`，不是形状：五个 `fits_*` 的表容量与平铺 `z_yield` 计数程序写什么都造不出来。
+由体树走查造成的 shape 只剩 `nesting_limit` 一个成员，它是唯一由程序形状造成的降级；
 `body-walk-*`／`call-*`／`arg-count` 等 46 个 origin 同样进 `.decode`（`air` 40 个，`callee` 2 个，
-外加 `body-walk-` 一个前缀按 3 种容器 × 2 个后缀拼出的 6 个）——它们读的是“计划、普查表或
+外加 `body-walk-` 一个前缀按 3 种容器 × 2 个后缀拼出的 6 个）——它们读的是“计划、体树或
 walk 与自己刚读的体对不上”，没有任何程序能触发，报文说“不支持这个控制流形状”只会把编译器 bug
 说成用户的写法问题。
 
@@ -162,7 +162,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 （门 `failure-origins`）同时检查 origin 日志的归属和 first-cause 位置的封闭性，所以新增拒绝点必须选一个助手，
 或把新助手连同它的族一起登记。
 
-拒绝点的细节行（`verify-operand …`、`rewrite-abstain …`、`walk-abstain …`、`spill-rewrite …`）不带
+拒绝点的细节行（`verify-operand …`、`rewrite-unmodeled …`、`walk-unmodeled …`、`spill-rewrite …`）不带
 `failure:` 事件头：它们是同一个失败记录的旁注，不是另一个 failure。
 
 ## 借用纪律：AIR 表 append 会搬家
@@ -175,7 +175,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
   `next()` 每步重推）持有。**绝不**把体切片绑住再跨过可能 append 的代码。句柄活过回滚时
   `abortCompilation("stale body handle")` 绊线在所有构建模式下都会响。
 - 从走查里把体交出去的 helper 返回 `BodyRef`，不返回 `[]const Air.Inst.Index`：调用方把那个切片
-  绑过自己的 append，正是句柄要防的那个 bug（`surveyBodyRef` 的形状）。
+  绑过自己的 append，正是句柄要防的那个 bug（`bodyRefFor` 的形状）。
 - 所在函数可能 append 时，指令表按 `tagOf`/`dataOf` 每次现读，不要绑 `.items(.tag)`／
   `.items(.data)` 切片。两张表是独立的：`addExtra` 只搬 `air_extra`，`writer.` 的追加搬
   `air_instructions`（通常也搬 `air_extra`）。
@@ -227,20 +227,20 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （枚举的默认格式是成员名）。
 - 值用 tag 名（`@tagName`，snake_case）或 origin/context token（kebab-case）；自由文本只允许作为
   最后一个字段的值（`plan-audit-fail` 的 `reason=`、`unlowered` 的 `failure_detail=`），且字段名要说明
-  它是文本。`reason=` 也用于 `@tagName` 的 token（`survey`、`local-demote`），不要一律当文本解析。
+  它是文本。`reason=` 也用于 `@tagName` 的 token（`body-tree`、`local-demote`），不要一律当文本解析。
 - 数据流字段用 `def`/`use` 命名：`def_pos`、`def_block`、`use_inst`、`use_tag`、`use_pos`。代码和注释里
   的 `user` 仍表示 AIR 使用指令（`UsersIndex`、`user` 参数），不进入日志字段；日志不写 `user=`。
 
 ### 失败与自检
 
 - `failure: <origin> ...` —— 每个由失败助手写出的记录点名一个失败点，用名字不用编号；origin
-  通常点名步骤，同阶段的多个 decoder 守卫允许共用 `decode`（阶段级粒度）。普查靠数这些行，而一个新加的
+  通常点名步骤，同阶段的多个 decoder 守卫允许共用 `decode`（阶段级粒度）。计数就是数这些行，而一个新加的
   失败如果没有 origin，正是静默拒绝藏起来的方式。origin 会有歧义时带后缀
   （`body-walk-<shape>`、`emit-verify-<kind>`、`call-<kind>`、`yield-<kind>`）。
   这一行只由 failure 助手写（上一节的封闭集合，门 `failure-origins` 守着），所以"日志里有 origin"与
   "报文拿得到原因"是同一件事；origin 本身只进日志，用户报文按族措辞。不是所有 `Failure` 都走助手：
   `lowerZFnBody` 的 `internal.check.lowered_air`（回滚行 `rollback: func=...`）、`buildPlan` 的
-  `internal.check.survey_audit`／`shape.nesting_limit`／`internal.check.plan_audit`（`survey:`／`plan-audit-fail:` 旁注）
+  `internal.check.body_tree_audit`／`shape.nesting_limit`／`internal.check.plan_audit`（`body-tree:`／`plan-audit-fail:` 旁注）
   是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
 - `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志，唯一带尺寸的那档把三个
   字节数带进 `shape.spawn{FrameTooLarge}`，其余 31 个 origin 是 `.decode.spawn`（前端造好的部件读不回来）。
@@ -277,33 +277,33 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 `check-air-data-lockstep.py` 承担；`checkEmittedBody` 的四个拒绝路径只剩源码与语料覆盖，不再有
 动态注入证据。`cfg split: TODO ...` 随 `todo` 缺口 helper 一起删除；只有出现活调用方才重新引入。
 
-### 阶段与普查
+### 阶段与计数
 
 - `plan: func=... air_len=...` 与 `emit: func=... bodies=... suspend_points=...` —— 每个 zfn 体各一行，
   在过滤日志里把一个函数的降级过程括起来。
-- `z-census: func=... is_zfn=... z_insts=... z_yield=... z_call=... z_spawn=... z_resume=... z_cancel=... z_task=...`
-  —— 每函数 z 指令普查；残留 z 指令逃到后端时，这是第一刀。
-- `survey: func=... bodies=... yield_sites=... in_loop_body=... complete=... reason=... audit=...` —— 每函数
-  的调查结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。
+- `z-inst-counts: func=... is_zfn=... z_insts=... z_yield=... z_call=... z_spawn=... z_resume=... z_cancel=... z_task=...`
+  —— 每函数 z 指令计数；残留 z 指令逃到后端时，这是第一刀。
+- `body-tree: func=... bodies=... yield_sites=... in_loop_body=... complete=... reason=... audit=...` —— 每函数
+  的体树结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。
 - `drive-skip: skipped=...` —— drive 展开循环里保留下来的 z 指令数；不写成 failure。
-- `frame-bytes: pc= params= body_slots= spills= child= total= align=...` —— 帧字节普查
-  （`work/tools/census/census-frame-bytes.py` 按这个确切形状解析，连组名一起）。
+- `frame-bytes: pc= params= body_slots= spills= child= total= align=...` —— 帧字节计数
+  （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。
 - `frame-padding: pc= params= body_slots= spills= child= tail=...` —— 每个分组的 padding。
 - `body-slot-placement: candidates=... placed=... frame_fields=... bytes=... largest_bytes=...` ——
   每个落成的帧上，申请过 body 槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
   对上了实际拿到槽的数量，外加该帧自己的 body-slot 字段数、字节与最大槽的字节。`frame_fields`
   必须等于 `placed`：在计数档位之外塞进去的槽，否则会读成"全覆盖"。`bytes - largest_bytes` 给出
-  槽位复用最多还能省多少的上界。`work/tools/census/census-frame-bytes.py` 聚合这行，两处对不上就退出。
+  槽位复用最多还能省多少的上界。`work/tools/instruments/frame-bytes.py` 聚合这行，两处对不上就退出。
 - `spill-placement: candidates=... placed=...` —— 每个落成的帧上，发射顺序提供了多少个寄存器值
-  定义、其中多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/census/census-frame-bytes.py` 聚合
+  定义、其中多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/instruments/frame-bytes.py` 聚合
   比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
   会把同一个体数两次。
 - `call-result-delivery: direct=... stack=... frame=...` /
   `value-container-placement: stack=... frame=...` /
-  `yield-value-placement: direct=... frame=...` —— 投递阶梯普查
+  `yield-value-placement: direct=... frame=...` —— 投递阶梯计数
   （`work/tools/gates/check-delivery-ladder.py` 解析这些形状）。
-- `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活普查（`work/tools/gates/check-live-across-suspend-reach.py`；
-  `census-frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
+- `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/tools/gates/check-live-across-suspend-reach.py`；
+  `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是它**活在哪**
   （`z_inst` 槽／`container`／`spill`）。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
   就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。而 `local-demote: reason=loop_carried`
@@ -324,7 +324,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   交给操作数检查的那个形状（小的 AIR index 是源指令，计划期一体长之外的是合成材料）。操作数是常量时
   两个 tag 槽写 `const`：常量没有 tag，这个值是“不是指令”的声明，不要当 tag 名解析。
 - `verify-place: def_pos=... use_pos=... def_block=... use_block=...` —— 支配检查失败时的位置对照。
-- `walk-abstain: use_inst=...` / `rewrite-abstain: context=... use_inst=...` / `spill-rewrite: use_inst=...` ——
+- `walk-unmodeled: use_inst=...` / `rewrite-unmodeled: context=... use_inst=...` / `spill-rewrite: use_inst=...` ——
   走查、改写、落槽各步骤的旁注；它们不带 `failure:` 事件头，不是另一个 failure。
 
 ## 没有夹具的守卫：不可达与内部态
@@ -342,7 +342,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `decodeCalleeFailure` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeFailure` /
   `decodeFailureFmt` 的 41 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
   个，所以运行期是 46 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
-  隐藏实参、`spawn_alloc` 的三参调用、drive 的 status 类型）或 pass 自己派生的 plan／普查表。
+  隐藏实参、`spawn_alloc` 的三参调用、drive 的 status 类型）或 pass 自己派生的 plan／体树表。
   Sema 先 `checkZCallArity`／`checkCallArgumentCount`／`isZFn` 检查才发射，所以前端能拒的形状在
   前面就拒了（`rej-spawn-not-zfn`、`rej-spawn-args-not-tuple`、`rej-resume-task-operand` 等 20 余条）；
   剩下三个曾经像形状的构造（`switch` 操作数是 zcall 结果、`if` 条件是 zcall 结果、零宽操作数带 case item），
@@ -354,10 +354,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   报文说的是“zfn 体不能用它”而不是“它只在某目标可用”（那句话在唯一能触发的目标上是假话）。
   主机 reject 语料造不出来，且矩阵只覆盖 linux/wasm/windows/macos/bpf，没有 GPU 目标，所以 GPU 两条
   只能走 allowlist 的 `pin: source:`。
-- **pass 内部不变量**（`abortCompilation` 的 80 余条报文、`zfn callee must be …` 这类防御态、`Survey.Audit`
+- **pass 内部不变量**（`abortCompilation` 的 80 余条报文、`zfn callee must be …` 这类防御态、`BodyTree.Audit`
   的六个表检查）。用户写什么都造不出来；它们由 `alwaysAssert`／`abortCompilation` 的常开断言守着，
-  不靠语料。`Survey.Audit` 这六个**有自己的 token**
-  （`survey-air-table-{block,cond,try,try-ptr,inline}`、`survey-yield-table`），报文与 `internal.check` 同一套
+  不靠语料。`BodyTree.Audit` 这六个**有自己的 token**
+  （`body-tree-air-table-{block,cond,try,try-ptr,inline}`、`body-tree-yield-table`），报文与 `internal.check` 同一套
   措辞（`internal compiler error` ＋ "compiler bug, not a problem with the program" ＋ 点名 token 的 note），
   所以万一它真的触发，读到的人看到的是 bug 声明而不是"这个 zfn 形状不支持"。
 

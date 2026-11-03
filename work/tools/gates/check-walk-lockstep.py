@@ -46,19 +46,19 @@ Four checks:
   body_tag_agreement: the tags that own a child body have to be the same set on
       three sides: the extra records Air.zig declares a body length for (upstream
       derived, read through the liveness arms and the helpers they call), the tags
-      the survey registers a body for, and the emitter's container tag list. A
-      container the survey walks but the emitter does not know gets no join label,
-      and one the emitter knows but the survey does not walk is a label for a body
+      the body tree registers a body for, and the emitter's container tag list. A
+      container the body tree walks but the emitter does not know gets no join label,
+      and one the emitter knows but the body tree does not walk is a label for a body
       that does not exist.
   skip_zero_ref: a skip arm must walk nothing and upstream must read nothing
       for the tag (no operands, no Ref extra). A skip arm is one that calls no
       walker method and returns the constant result that says so; the else arm
-      is one that returns the constant that says it abstained. Tags the walk
-      abstains on (its else) must be exactly the acknowledged set: deliberate
-      abstentions plus upstream-empty stragglers. Anything else is a new tag or a
-      drift. The abstain wording (`walkAbstainNote`) must name exactly that
-      set, so covering a tag or abstaining on a new one is one decision, not
-      two.
+      is one that returns the constant that says the operands are unmodeled.
+      Tags the walk does not model (its else) must be exactly the acknowledged
+      unsupported set: deliberate refusals plus upstream-empty stragglers.
+      Anything else is a new tag or a drift. The unsupported wording
+      (`walkUnsupportedNote`) must name exactly that set, so covering a tag or
+      leaving a new one unmodeled is one decision, not two.
 """
 
 import sys
@@ -111,10 +111,11 @@ HELPER_PREFIXES = ("analyzeInst", "unwrapShuffle", "unwrapSwitch")
 OPERAND_CALLS = ("analyzeOperands", "analyzeFuncEnd")
 NONE_TRIPLE = ".{.none,.none,.none}"
 
-# Tags the walk deliberately abstains on (its else arm refuses the function, the
-# safe direction). The ones left read nothing upstream and are uncovered but harmless. A tag
-# outside this set in the abstain partition is a new tag or a drift: fail.
-ACK_ABSTAIN = {
+# Tags the walk does not model and the pass acknowledges as unsupported in a zfn body (its else
+# arm refuses the function, the safe direction). They read nothing upstream, so leaving them
+# unmodeled is harmless. A tag outside this set in the unmodeled partition is a new tag or a
+# drift: fail.
+ACK_UNSUPPORTED = {
     "wasm_memory_size": "upstream reads nothing; uncovered-safe",
     "work_group_id": "upstream reads nothing; uncovered-safe",
     "work_group_size": "upstream reads nothing; uncovered-safe",
@@ -350,8 +351,8 @@ def body_shapes(air_file):
     return shapes
 
 
-def survey_body_tags(lower_file):
-    """Return the tags Survey.walkBody registers a child body for."""
+def body_tree_tags(lower_file):
+    """Return the tags BodyTree.walkBody registers a child body for."""
     tags = set()
     for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkBody"):
         if not is_else:
@@ -359,15 +360,15 @@ def survey_body_tags(lower_file):
     return tags
 
 
-def abstain_wording_tags(lower_file):
-    """Return the tags the abstain wording declares, from the wording switch's labels.
+def unsupported_wording_tags(lower_file):
+    """Return the tags the unsupported wording declares, from the wording switch's labels.
 
-    The labels are the decision record for the walk's abstain set: a tag that leaves that set
+    The labels are the decision record for the walk's unmodeled set: a tag that leaves that set
     has to leave this switch too, and one that joins it has to be worded first, so wording and
     coverage cannot drift apart silently.
     """
     tags = set()
-    for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkAbstainNote"):
+    for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkUnsupportedNote"):
         if not is_else:
             tags.update(prong_tags)
     return tags
@@ -470,10 +471,11 @@ def declares_result(expressions, span, ok_value, found_value=None):
     """Return whether the span builds a result literal with these two designator values.
 
     A covering arm returns the walker's result directly; a skip arm returns the constant
-    that says it walked nothing, and the abstain arm the one that says the walk abstained.
-    The designators and their values come from the literal itself, so a comment describing
-    such an arm cannot pass for one. `found_value` defaults to the opposite of `ok_value`,
-    which is what the skip arms build; the abstain arm passes `found_value="false"`.
+    that says it walked nothing, and the unmodeled arm the one that says the operands are
+    unmodeled. The designators and their values come from the literal itself, so a comment
+    describing such an arm cannot pass for one. `found_value` defaults to the opposite of
+    `ok_value`, which is what the skip arms build; the unmodeled arm passes
+    `found_value="false"`.
     """
     other = found_value if found_value is not None else (
         "false" if ok_value == "true" else "true"
@@ -712,7 +714,7 @@ def main(argv: list[str]) -> int:
     for tags, span, is_else in extra_prongs:
         if is_else:
             if not declares_result(lower_file.expr, span, "false", found_value="false"):
-                problems.append("extra else arm must conservatively abstain")
+                problems.append("extra else arm must conservatively report the operands unmodeled")
             continue
         offsets, unpinned = extra_offsets(lower_file, span)
         if lower_file.expr.calls_named(span, "bin_pair"):
@@ -772,8 +774,8 @@ def main(argv: list[str]) -> int:
     if len(row_tags) < MIN_EXTRA_ROWS:
         sys.exit(f"FAIL: extra table covers {len(row_tags)} tags, expected at least {MIN_EXTRA_ROWS}")
 
-    # skip_zero_ref: skip arms walk nothing and upstream reads nothing; abstains
-    # are exactly the acknowledged set.
+    # skip_zero_ref: skip arms walk nothing and upstream reads nothing; unmodeled
+    # tags are exactly the acknowledged set.
     for tag, cov in sorted(visit.items()):
         if not cov["skip"]:
             continue
@@ -799,19 +801,19 @@ def main(argv: list[str]) -> int:
                 problems.append(f"{tag}: extra skips but liveness extra {struct} holds Refs")
         if not struct_hit and tag not in EXTRA_SKIP_CITED:
             problems.append(f"{tag}: extra skips with no struct evidence and no cited reason")
-    abstain = sorted(universe - set(visit))
-    for tag in abstain:
-        if tag not in ACK_ABSTAIN:
-            problems.append(f"{tag}: walk abstains without an acknowledged reason")
-    for tag in ACK_ABSTAIN:
+    unmodeled = sorted(universe - set(visit))
+    for tag in unmodeled:
+        if tag not in ACK_UNSUPPORTED:
+            problems.append(f"{tag}: walk leaves operands unmodeled without an acknowledged reason")
+    for tag in ACK_UNSUPPORTED:
         if tag in visit:
-            problems.append(f"{tag}: acknowledged abstain is now covered (retire the row)")
-    wording = abstain_wording_tags(lower_file)
-    for tag in sorted(wording - set(ACK_ABSTAIN)):
-        problems.append(f"{tag}: abstain wording without an acknowledged abstain "
+            problems.append(f"{tag}: acknowledged unsupported tag is now covered (retire the row)")
+    wording = unsupported_wording_tags(lower_file)
+    for tag in sorted(wording - set(ACK_UNSUPPORTED)):
+        problems.append(f"{tag}: unsupported wording without an acknowledged unsupported tag "
                         "(retire the wording)")
-    for tag in sorted(set(ACK_ABSTAIN) - wording):
-        problems.append(f"{tag}: acknowledged abstain without abstain wording")
+    for tag in sorted(set(ACK_UNSUPPORTED) - wording):
+        problems.append(f"{tag}: acknowledged unsupported tag without unsupported wording")
 
     # trailing_agreement: the four trailing conventions, pinned as the chains both sides
     # read. The extra table above registers each one with its writer citation; this is the
@@ -897,9 +899,9 @@ def main(argv: list[str]) -> int:
         print(f"FAIL: derived {len(upstream_body)} body-owning tags, expected at least "
               f"{MIN_BODY_TAGS}", file=sys.stderr)
         return 1
-    survey_body = survey_body_tags(lower_file)
+    body_tree = body_tree_tags(lower_file)
     emitter_body = declared_tag_list(lower_file, "const container_tags = ")
-    for name, tags in (("survey", survey_body), ("emitter", emitter_body)):
+    for name, tags in (("body tree", body_tree), ("emitter", emitter_body)):
         missing = sorted(upstream_body - tags)
         extra = sorted(tags - upstream_body)
         if missing:
@@ -914,7 +916,7 @@ def main(argv: list[str]) -> int:
         return 1
     print(
         f"walk lockstep OK: tags={len(universe)} visit={len(visit)} live={len(live)} "
-        f"extra_rows={len(row_tags)} abstain={len(abstain)}"
+        f"extra_rows={len(row_tags)} unmodeled={len(unmodeled)}"
     )
     return 0
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keep the z_lowering debug transcript on one vocabulary.
 
-The pass writes one class of lines that tools parse (failure origins, census events, the
+The pass writes one class of lines that tools parse (failure origins, count events, the
 operand walk's always-on error) and one class that only a reader follows. Both are useless if the
 event header or the field spelling changes per author, so this gate pins the lexical contract:
 
@@ -49,21 +49,21 @@ EVENTS = {
     "plan",
     "plan-audit-fail",
     "unlowered",
-    "rewrite-abstain",
+    "rewrite-unmodeled",
     "rollback",
     "self-check",
     "spill-placement",
     "spill-rewrite",
     "spawn-refusal",
     "store-of-alloc",
-    "survey",
+    "body-tree",
     "value-container-placement",
     "verify-operand",
     "verify-place",
     "verify-store",
-    "walk-abstain",
+    "walk-unmodeled",
     "yield-value-placement",
-    "z-census",
+    "z-inst-counts",
 }
 # These events put their subject before the fields: `failure: decode`, `self-check: unlowered-z-inst`.
 # A helper may pass the subject through `{s}`; the gate accepts that placeholder and the runtime
@@ -98,7 +98,7 @@ FIELD_KEYS = {
     "failure_class",
     "failure_detail",
     "err",
-    # census and phase
+    # counts and phase
     "is_zfn",
     "z_insts",
     "z_yield",
@@ -115,7 +115,7 @@ FIELD_KEYS = {
     "skipped",
     "air_len",
     "suspend_points",
-    # frame and slot census
+    # frame and slot counts
     "pc",
     "params",
     "body_slots",

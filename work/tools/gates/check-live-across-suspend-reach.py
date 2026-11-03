@@ -15,14 +15,14 @@ full waterline before it was found. Only a run shows whether a rule was reached,
 the pins with the pass log on and fails when any kind or the loop-carried demotion reason reports
 nothing.
 
-The pins are three cases chosen for the kinds they reach, and the census is summed across them: a
+The pins are three cases chosen for the kinds they reach, and the counts are summed across them: a
 refactor may move a hit from one case to another as long as every kind is still reached somewhere.
 `tests/z-inst-slot-loop-carried.zig` reaches the z instruction slot (the one kind with a single
 pin, since the z instruction slot only exists for a value a loop carries),
 `tests/while-let-loop-suspend.zig` reaches the container slot, and
 `tests/control-loop-continue-label.zig` reaches the spill set.
 
-`live-across-suspend` is the census event; `loop_carried` is a demotion reason, a different concept
+`live-across-suspend` is the count event; `loop_carried` is a demotion reason, a different concept
 (a use the back edge carries into the next iteration). The two share no spelling, so `grep
 live-across-suspend` and `grep loop_carried` answer different questions.
 
@@ -30,7 +30,7 @@ Blind spots, by construction:
   * reachability is not correctness: a rule that fires on every value would pass, and so would one
     that fires with the wrong answer, so this gate complements the pins that check behaviour, it
     does not replace them;
-  * the census lines are trusted, so a rule whose counting is wrong in both directions reads as
+  * the count lines are trusted, so a rule whose counting is wrong in both directions reads as
     present;
   * the sum hides which case a kind was reached from, so a rule that fires only for one case's
     shape still passes as long as that case is a pin.
@@ -47,53 +47,53 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from pins import Pins, count_census, run_pins  # noqa: E402 (sibling helper, located by its own marker)
+from pins import Pins, count_event_subjects, run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
 CASES = ("z-inst-slot-loop-carried", "while-let-loop-suspend", "control-loop-continue-label")
 RUN_ROOT = "work/log/gate-live-across-suspend-reach"
-CENSUS_KINDS = ("z_inst", "container", "spill")
+COUNT_KINDS = ("z_inst", "container", "spill")
 LOOP_CARRIED_REASON = "loop_carried"
-CENSUS_LINE = re.compile(r"live-across-suspend: kind=(\w+) ")
-DEMOTE_CENSUS = re.compile(r"local-demote: reason=(\w+)")
+SUSPEND_LINE = re.compile(r"live-across-suspend: kind=(\w+) ")
+DEMOTE_LINE = re.compile(r"local-demote: reason=(\w+)")
 
 
-def census_totals(pins: Pins) -> tuple[dict[str, int], dict[str, int], bool]:
-    """Sum the census over the pins, and report whether the demotion line was printed at all."""
-    census = dict.fromkeys(CENSUS_KINDS, 0)
+def count_totals(pins: Pins) -> tuple[dict[str, int], dict[str, int], bool]:
+    """Sum the counts over the pins, and report whether the demotion line was printed at all."""
+    totals = dict.fromkeys(COUNT_KINDS, 0)
     demoted: dict[str, int] = {}
     saw_demote = False
     for case in CASES:
         text = pins.text(case)
-        per_case: dict[str, int] = dict.fromkeys(CENSUS_KINDS, 0)
-        counts, _ = count_census(text, CENSUS_LINE)
+        per_case: dict[str, int] = dict.fromkeys(COUNT_KINDS, 0)
+        counts, _ = count_event_subjects(text, SUSPEND_LINE)
         for kind, hits in counts.items():
-            census[kind] = census.get(kind, 0) + hits
+            totals[kind] = totals.get(kind, 0) + hits
             if kind in per_case:
                 per_case[kind] = hits
-        reasons, seen_here = count_census(text, DEMOTE_CENSUS)
+        reasons, seen_here = count_event_subjects(text, DEMOTE_LINE)
         saw_demote = saw_demote or seen_here
         for reason, hits in reasons.items():
             demoted[reason] = demoted.get(reason, 0) + hits
-        summary = " ".join(f"{kind}={per_case[kind]}" for kind in CENSUS_KINDS)
+        summary = " ".join(f"{kind}={per_case[kind]}" for kind in COUNT_KINDS)
         print(f"{case}: {summary}")
-    return census, demoted, saw_demote
+    return totals, demoted, saw_demote
 
 
 def main() -> int:
     pins = run_pins(CASES, RUN_ROOT)
-    census, demoted, saw_demote = census_totals(pins)
-    print("live-across-suspend: " + " ".join(f"{kind}={census[kind]}" for kind in CENSUS_KINDS))
+    totals, demoted, saw_demote = count_totals(pins)
+    print("live-across-suspend: " + " ".join(f"{kind}={totals[kind]}" for kind in COUNT_KINDS))
     print("demote: " + " ".join(f"{reason}={count}" for reason, count in sorted(demoted.items())))
-    # A pin that fails is a failure on its own, and so is a census line that stopped being printed.
+    # A pin that fails is a failure on its own, and so is a count line that stopped being printed.
     # Both are reported together with the kind counts, because a dead rule makes its own pin fail:
     # the failure alone would send a reader to the wrong place.
     problems: list[str] = []
     if pins.rc != 0:
         problems.append(f"the pins did not all pass (rc={pins.rc}):\n{pins.output[-2000:]}")
     if not saw_demote:
-        problems.append("no demotion census in the pins: is the lowering still printing it?")
-    gaps = [kind for kind in CENSUS_KINDS if census[kind] == 0]
+        problems.append("no demotion counts in the pins: is the lowering still printing it?")
+    gaps = [kind for kind in COUNT_KINDS if totals[kind] == 0]
     if demoted.get(LOOP_CARRIED_REASON, 0) == 0:
         gaps.append(f"demote:{LOOP_CARRIED_REASON}")
     if gaps:

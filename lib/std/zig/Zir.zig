@@ -1111,9 +1111,13 @@ pub const Inst = struct {
         /// fields taking their declared defaults.
         /// Uses the `un_node` field.
         z_ctx_init_args_ty,
-        /// z-dialect: cancel cleanup for the live plain defers at one point. Emitted right
-        /// after a zcall site inside a zfn; shares the `{index, len}` body-range layout
-        /// with `.@"defer"` (a fresh clone range in extra, errdefers excluded).
+        /// z-dialect: cancel cleanup for the live plain defers at one point. AstGen emits it at
+        /// every `zcall` site inside a zfn that has live plain defers (errdefers excluded): it
+        /// cannot know whether a later `@cancel` will reach the site, so only execution is
+        /// conditional. The pass splices the clone at the site's continuation, where it runs while
+        /// the task's sticky `canceling` flag is set -- set by `@cancel`, and still observed by a
+        /// later drive that reaches the site. The tag names its payload, a fresh clone range in
+        /// extra; it shares the `{index, len}` body-range layout with `.@"defer"`.
         z_defer_cleanup,
 
         /// Returns whether the instruction is one of the control flow "noreturn" types.

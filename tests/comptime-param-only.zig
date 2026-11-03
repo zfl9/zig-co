@@ -1,5 +1,5 @@
 // A zfn with only comptime parameters. Expect: 42 and a frame with params = 0 (the debug log
-// reports the frame census). This is the pure-comptime control for the position cases above.
+// reports the frame counts). This is the pure-comptime control for the position cases above.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

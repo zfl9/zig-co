@@ -112,7 +112,8 @@ def emit_suspend_point(argv: list[str]) -> None:
     """Emit one loop holding N suspend points, each preceded by a value definition the accumulator
     store consumes.
 
-    This is the census's suspend-point-dense shape. The spill pair loop asks, once per pair, whether
+    This is the suspend-point-dense shape the counts measure. The spill pair loop asks, once per pair,
+    whether
     any suspend point shares a loop body with a read and runs at or after it; with one suspend point
     that scan is a single test, and with a hundred it is the shape where the scan -- and, behind it,
     the redefinition barrier's member walk -- dominates the pass. Below the nesting envelope and

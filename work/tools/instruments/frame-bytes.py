@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Census the frame-byte decomposition the lowering prints, so frame work argues from data.
+"""Aggregate the frame-byte decomposition the lowering prints, so frame work argues from data.
 
 Frame minimization needs to know which group of the frame spends the bytes: the parameters are
 written by the caller into the callee frame (and read back by the callee), so they are not
@@ -10,7 +10,7 @@ compile logs into group totals, per-group shares and the worst frames.
 
 Usage:
     ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh
-    python3 work/tools/census/census-frame-bytes.py [log-dir]
+    python3 work/tools/instruments/frame-bytes.py [log-dir]
 """
 import re
 import sys
@@ -107,7 +107,7 @@ def main() -> int:
                 defs, slots, fields, slot_bytes, largest_slot_bytes = map(int, match.groups())
                 if slots != fields:
                     sys.exit(
-                        f"body-slot census: {slots} slot(s) but {fields} frame field(s) in {path.name}; "
+                        f"body-slot counts: {slots} slot(s) but {fields} frame field(s) in {path.name}; "
                         "a slot was appended outside the counted tiers"
                     )
                 body_slot_candidates += defs
@@ -184,7 +184,7 @@ def main() -> int:
 
     if body_slot_lines:
         if placed_body_slots > body_slot_candidates:
-            sys.exit(f"body-slot census: {placed_body_slots} slot(s) over {body_slot_candidates} candidate(s)")
+            sys.exit(f"body-slot counts: {placed_body_slots} slot(s) over {body_slot_candidates} candidate(s)")
         off_frame = body_slot_candidates - placed_body_slots
         share = 100 * placed_body_slots / body_slot_candidates
         print("\nbody-slot placement (call results, containers, allocs, resume values, switch operands):")
@@ -197,7 +197,7 @@ def main() -> int:
         )
         if body_slot_bytes != totals[GROUPS.index("body_slots")]:
             sys.exit(
-                f"body-slot census: {body_slot_bytes} slot byte(s) but the frame table reports "
+                f"body-slot counts: {body_slot_bytes} slot byte(s) but the frame table reports "
                 f"{totals[GROUPS.index('body_slots')]} for the body-slot group"
             )
         at_most = sum(count for slots, count in body_slot_share.items() if slots <= 1)
@@ -208,7 +208,7 @@ def main() -> int:
 
     if spill_lines:
         if spill_slots > spill_candidates:
-            sys.exit(f"spill census: {spill_slots} slot(s) over {spill_candidates} candidate(s)")
+            sys.exit(f"spill counts: {spill_slots} slot(s) over {spill_candidates} candidate(s)")
         kept = spill_candidates - spill_slots
         share = 100 * kept / spill_candidates
         print("\nspill placement (bodies that offered a slot candidate):")

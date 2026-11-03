@@ -7,7 +7,7 @@
 # evidence. This tool re-establishes that evidence on demand, for every gate whose input a caller can
 # override: it doctors one input, requires a non-zero exit *and* the specific wording, and reverts.
 # Gates that need a build, or read the real tree instead of a path they are handed, are outside its
-# reach; the three that run corpus pins fail on their own when the census the pins print reads zero.
+# reach; the three that run corpus pins fail on their own when the counts the pins print read zero.
 #
 # It is the `teeth` gate in `gates.sh` (about two seconds warm), because a proof nobody re-runs is
 # the thing this tool exists to prevent: every case depends on an exact line of the source it guards,

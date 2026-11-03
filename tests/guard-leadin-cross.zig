@@ -1,7 +1,7 @@
-// Container-admission boundary nails: a safety guard whose operand setup the survey hoists
+// Container-admission boundary nails: a safety guard whose operand setup the body tree hoists
 // into the surrounding flow, a straight-line scope block wrapping a suspend point, and a value
 // computed between two suspend points that a later suspend point consumes. All three used to sit outside
-// the survey's container admission.
+// the body tree's container admission.
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = u32;

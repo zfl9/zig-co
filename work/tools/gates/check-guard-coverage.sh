@@ -106,10 +106,11 @@ guard_literals() {
                 else { pending = FNR; pending_text = $0; pending_where = FILENAME ":" FNR }
                 next
             }
-            # The abstain notes are the whole message body for the instruction refusal, and the walk
-            # lockstep gate makes this table the decision record for which tags abstain. They are
-            # therefore guards even though no failing helper names them at a call site.
-            if (FILENAME ~ /z_lowering[.]zig$/ && /^fn walkAbstainNote\(/) { in_notes = 1 }
+            # The unsupported notes are the whole message body for the instruction refusal, and the
+            # walk lockstep gate makes this table the decision record for which tags the pass
+            # acknowledges as unsupported. They are therefore guards even though no failing helper
+            # names them at a call site.
+            if (FILENAME ~ /z_lowering[.]zig$/ && /^fn walkUnsupportedNote\(/) { in_notes = 1 }
             if (in_notes) {
                 emit($0, FILENAME ":" FNR)
                 if ($0 ~ /^}/) in_notes = 0
