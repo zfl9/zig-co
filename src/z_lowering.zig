@@ -1835,7 +1835,7 @@ fn emitEntryDispatch(
             .hint = .none,
         };
     }
-    const dispatch_inst = try writer.appendZSwitchBr(pc_load_inst.toRef(), cases, out_of_range, .none);
+    const dispatch_inst = try writer.appendSwitchBr(pc_load_inst.toRef(), cases, out_of_range, .none);
     return .{ .pc_load_inst = pc_load_inst, .dispatch_inst = dispatch_inst };
 }
 
@@ -6411,8 +6411,9 @@ const LowerWriter = struct {
         words[index / Air.SwitchBr.hints_per_bag] |= @as(u32, @intCast(@intFromEnum(hint))) << shift;
     }
 
-    // z-dialect: append a switch whose case bodies are one jump each. A user `switch_br` reaches
-    // codegen with the source's items, ranges and hints, the same dispatch a plain function has;
+    // z-dialect only: append an upstream `switch_br` whose case bodies are one jump each. A user
+    // `switch_br` reaches codegen with the source's items, ranges and hints, the same dispatch a
+    // plain function has;
     // the entry dispatch hands in dense pc constants, a `z_br` per continuation and no hints. The
     // caller builds every body before this call: emitting one appends to `air_extra`, and a growing
     // append inside the stretch below would land in the middle of this switch's cases (reserve
@@ -6420,7 +6421,7 @@ const LowerWriter = struct {
     // branch, which is what keeps a lowered zfn inlinable: LLVM counts both as never-inline
     // patterns. Iron rule: every statically-known target takes z_br / z_cond_br; the switch is the
     // only dynamic form.
-    fn appendZSwitchBr(
+    fn appendSwitchBr(
         writer: *LowerWriter,
         operand: Air.Inst.Ref,
         cases: []const SwitchCasePlan,
@@ -8641,7 +8642,7 @@ const Emitter = struct {
                     range_cursor += range_count;
                 }
                 const else_jump = try self.writer.appendZBr(self.plan.body_label.items[else_body_id]);
-                try self.body.append(self.gpa, try self.writer.appendZSwitchBr(switch_operand, plan_cases, else_jump, else_hint));
+                try self.body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, else_jump, else_hint));
             }
         } else {
             // Only a loop switch is left: it re-enters its own dispatch, so it needs the chain.

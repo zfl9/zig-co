@@ -87,10 +87,11 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `7d45f61120dda222608176a80b19fb48e04814ce9cc2ed4fb80b5cfac1db1ebf`
+指纹 `129e054f625e9a2ffa9ae66cd807414e3e1e5763ee3de88723e0068119ddf41a`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-11-03，Debug；zfn 内 `@branchHint` 的全形状：`if`、多 item／range `switch`、
-11-case switch 的第二只 hint bag，以及 `cold` 的块标记）：
+最近一次验证（2026-11-03，Debug；`appendSwitchBr` 改名后的全量复核，覆盖 zfn 内
+`@branchHint` 的全形状：`if`、多 item／range `switch`、11-case switch 的第二只 hint bag，
+以及 `cold` 的块标记）：
 **BUILD OK**；`./work/run-tests.sh` **630/630**、`./work/run-reject.sh` **81/81**、
 `./work/gates.sh` **33/33 pass / 0 red / 0 skip**、`./work/run-unit.sh` **75/75**、`teeth` **30/30**、
 `check-guard-coverage.sh` `guards=56 covered=41 gaps=0 pins=20`、`log-schema` **42 行 / 32 事件**、
