@@ -422,9 +422,10 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 
 ## 5. 提交纪律
 
-- 每轮收口：`docs/sessions/` 交接档（写明 HEAD、矩阵数、在账清单、下一步精确坐标）+
-  tests-bug/README 同步 + **全量矩阵全绿** → commit → push（`git push origin master`）。
-  机制级确认的结论必须记档，避免重推重踩。
+- 每轮收口：`tests-bug/README` 同步 + **全量矩阵全绿** → commit → push（`git push origin master`）。
+  收口状态（HEAD、矩阵数、在账清单、下一步坐标）写进提交信息；**不写纯交接档**——git 提交已经
+  保存过程，交接档是第二本会过期的账。机制级确认的结论必须写进拥有它的活文档（spec／台账／源码
+  注释）；只有跨轮仍要引用的取证、设计、测量才落 `docs/sessions/`。
 - **提交信息的引号与转义**：多段 message 用 heredoc 送到 `git commit -F -`，不要在双引号里
   `-m` 拼——message 里的反引号、`"`、`$` 会被 shell 解释，于是每个都变成一层转义，改一句话就要重数
   反斜杠。单引号 `-m '...'` 只适合没有撇号的单行；有撇号或换行就一律 heredoc：
@@ -665,7 +666,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 4. **文件名、提交信息、分支名、对话同样适用**。
 5. **不追溯改写 dated 快照**（`docs/sessions/**`、`docs/archive/**` 旧条目保持原样，
    只加 dated 更新行）；**活文档**新写内容一律实名。
-6. **不设解码表**：历史代号不维护对照表；含义查 git log 与 `docs/sessions/`，活文档一律实名。
+6. **不设解码表**：历史代号不维护对照表；含义查 git log 与 `docs/sessions/` 留档的技术记录，活文档一律实名。
 7. **回写前自检**：提交前 grep 自己新写的文本（`grep -nE '\b(item [0-9]+|[A-Z][0-9][a-z]?)\b|坑 ?[0-9]+|pit ?[0-9]+'`），
    命中即改实名；本条对 agent 与人都适用。
 8. **不借英文行话，不生造混合词**：能说清就别用英文行话（写“对照自检（新旧两套实现各答一遍
