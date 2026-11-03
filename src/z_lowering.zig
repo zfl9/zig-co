@@ -7474,11 +7474,11 @@ fn localStaysOnStack(
 /// value. Same shape as the local-promotion test above, except that the definition is the
 /// z instruction itself. Both kinds of z instruction that carry a result use it: a
 /// call site's child writes the result in the run that resumes past the z instruction, and a
-/// yield's resume copy arm copies the task payload into its slot in that same run, so in both cases the
-/// reads are the caller's own uses and no later write reaches the slot. A read the loop carries back
-/// is caught by the suspend point test below: the segment comparison alone cannot see it, because the loop
-/// head is written down once and its second iteration runs after the suspend point the first iteration
-/// stopped at.
+/// yield's resume value save stores the task payload's value into its slot in that same run, so in
+/// both cases the reads are the caller's own uses and no later write reaches the slot. A read the
+/// loop carries back is caught by the suspend point test below: the segment comparison alone cannot
+/// see it, because the loop head is written down once and its second iteration runs after the suspend
+/// point the first iteration stopped at.
 fn zInstReadsStayInRun(
     sema: *Sema,
     order_walk: *const OrderWalk,
@@ -8309,13 +8309,13 @@ const Emitter = struct {
         return .{ .ok = {} };
     }
 
-    /// Copy a yield's resume value out of the task payload into the frame slot the plan reserved. The
+    /// Save a yield's resume value out of the task payload into the frame slot the plan reserved. The
     /// driver sets the state to `.resuming` and stores the argument into the payload before it
     /// dispatches, so the payload is current on every resume. Only a slot whose readers cross a further
-    /// suspension needs the copy: the next resume overwrites the payload, and reading it there would
-    /// silently hand the reader the next argument instead. A value read before that point is not copied
+    /// suspension needs the save: the next resume overwrites the payload, and reading it there would
+    /// silently hand the reader the next argument instead. A value read before that point is not saved
     /// at all, because the payload is where it already stands.
-    fn emitYieldResumeCopy(
+    fn emitYieldResumeSave(
         self: *Emitter,
         inst: Air.Inst.Index,
         slot: u32,
@@ -8977,9 +8977,9 @@ const Emitter = struct {
         try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
         try self.emitLabel(continuation_label);
         // Only a frame slot is filled here: a direct-tier value is read where the driver left it, so
-        // there is nothing to copy.
+        // there is nothing to save.
         if (self.tables.yield_slot.get(inst)) |slot| {
-            if ((try self.emitYieldResumeCopy(inst, slot)).failureOrNull()) |failure|
+            if ((try self.emitYieldResumeSave(inst, slot)).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         return .{ .ok = {} };
@@ -10090,14 +10090,14 @@ const PlanTables = struct {
     local_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Suspend points whose value has no runtime bits: a yield whose resume type has none needs no
-    /// resume copy, and a call whose result has none needs no delivery location. So both take the value
-    /// road instead -- every reader names the type's one value (see `placeZeroWidthReads`).
+    /// resume value save, and a call whose result has none needs no delivery location. So both take
+    /// the value road instead -- every reader names the type's one value (see `placeZeroWidthReads`).
     zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     yield_slot_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
-    /// needs one: the next resume overwrites the payload the driver wrote, so the copy is what
-    /// outlives it.
+    /// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
+    /// is what outlives it.
     yield_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Frame slot holding a loop switch's operand: the head dispatch loads it and every
     /// `switch_dispatch` stores the next operand there before handing control back.
@@ -10358,7 +10358,7 @@ const SlotLayout = struct {
     value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     /// Yield resume values read straight out of the task payload. The driver writes the argument
     /// before dispatching, and every read of such a value happens in the run that resumes past the
-    /// yield, so the payload is the slot: no frame space, no alloca, and no copy.
+    /// yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
     yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
     fn init(
@@ -10499,7 +10499,7 @@ const SlotLayout = struct {
         // take. The driver writes the argument into the task's payload before dispatching, so a read
         // that happens before the next suspension reads it in place and needs no slot at all: there
         // the payload is the slot. A read that crosses a further suspension reads a slot in the frame
-        // that the resume copy arm fills, because a copy is the only thing that outlives the payload.
+        // that the resume value save fills, because only a save outlives the payload.
         {
             var walker = RefReader{ .sema = sema };
             for (tables.yield_slot_requests.items) |inst| {
@@ -11116,7 +11116,7 @@ const BodyPrologue = struct {
     /// A resume value is delivered out of band: the driver writes the argument into the task
     /// payload, so a read that happens before the next suspension reads it in place there, with no
     /// slot and no consumer to write for. Only a read that crosses a further suspension needs the
-    /// frame slot the resume copy arm fills, and its field pointer is laid down once per yield.
+    /// frame slot the resume value save fills, and its field pointer is laid down once per yield.
     fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const direct_state_ptr = try self.payloadStatePointer(task_arg);
         for (self.tables.yield_slot_requests.items) |inst| {
@@ -11170,7 +11170,7 @@ const BodyPrologue = struct {
     }
 
     /// Issue the task's resume-payload pointer, once, when some yield reads its value straight from
-    /// the payload instead of going through a frame slot (the resume copy arm fills that slot).
+    /// the payload instead of going through a frame slot (the resume value save fills that slot).
     fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Index {
         if (self.layout.yield_direct.count() == 0) return null;
         const task_ty = self.tables.task_ty.?;

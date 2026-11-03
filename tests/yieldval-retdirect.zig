@@ -1,5 +1,5 @@
-// return pointing directly at a cross-suspend value: the ret operand is an R-region spill
-// edge (res_store must sync the new resume copy arm's keys).
+// A return pointing directly at a cross-suspend value: no local holds it, so the ret operand reads
+// the yield's resume value from the task payload in place.
 // Expect: PASS, RUN=0 (resume(41) -> done(41)).
 const std = @import("std");
 pub const ZTaskContext = struct {
