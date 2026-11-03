@@ -387,7 +387,7 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 const max_body_nesting = 1024;
 
 /// What kind of body a survey entry is: the function body, a child body owned by a container, or a
-/// cancel drain. One enum serves the survey, the z instruction locator and the emitter because the same
+/// cancel cleanup. One enum serves the survey, the z instruction locator and the emitter because the same
 /// fact answers all three: who owns the body, which payload shape reads it back, and where an
 /// inserted instruction belongs. A single-body container names its concrete kind
 /// (`block_body`/`loop_body`/`inline_body`) rather than a catch-all, so a z instruction location can
@@ -403,8 +403,8 @@ const BodyKind = enum {
     case_body,
     switch_else,
     inline_body,
-    /// A cancel drain recorded in `z_drain_ranges`; no container owns it.
-    drain_body,
+    /// A cancel cleanup recorded in `z_cleanup_ranges`; no container owns it.
+    cleanup_body,
 
     /// The container's name in a `body-walk-<name>-body` origin. Only the three container kinds
     /// reach `emitChild`; any other kind is a registration mistake, not a log value.
@@ -419,13 +419,13 @@ const BodyKind = enum {
 };
 
 /// The second identifier a body's kind may need: a switch case body is keyed by its case index, a
-/// cancel drain by its position in `drain_ranges`. Every other kind carries `.none`, so a reader
+/// cancel cleanup by its position in `cleanup_ranges`. Every other kind carries `.none`, so a reader
 /// that asks for the wrong key fails loud instead of indexing the other table with a number that
 /// happens to be in range.
 const BodyKey = union(enum) {
     none,
     case_idx: u32,
-    drain_ordinal: u32,
+    cleanup_ordinal: u32,
 };
 
 /// z-dialect layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
@@ -1343,11 +1343,11 @@ fn publishedDriveStatusTy(zcu: *Zcu) ?Type {
 /// its own invariant, never a shape a program can have.
 fn assertLoweredAir(sema: *const Sema) void {
     assertBodyShape(sema, airViewOf(sema).getMainBody(), 0);
-    // A drain is a body this pass lays down too, and the expansion roads rewrite one when a
+    // A cleanup is a body this pass lays down too, and the expansion roads rewrite one when a
     // z instruction inside a `defer` expands, so the self-description check has to reach
-    // them: otherwise a rewrite that left a drain pointing outside itself would be walked as if
+    // them: otherwise a rewrite that left a cleanup pointing outside itself would be walked as if
     // it were consistent.
-    var bodies = DrainBodies.init(sema);
+    var bodies = CleanupBodies.init(sema);
     defer bodies.deinit();
     while (bodies.next()) |body| assertBodyShape(sema, body.members, 0);
 }
@@ -1997,7 +1997,7 @@ pub fn lowerFnBody(
     }
 
     // Runs even where the block above rolled the body back: the restore truncated `air_instructions`,
-    // shrank `air_extra` and re-pointed the drain ranges at it, so a member index or a drain range
+    // shrank `air_extra` and re-pointed the cleanup ranges at it, so a member index or a cleanup range
     // left dangling by that is exactly what this catches. The report below reads the restored AIR
     // only to count z instruction tags, which cannot see a dangling index.
     assertLoweredAir(sema);
@@ -2275,14 +2275,14 @@ fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?BodyRe
 /// dangle it.
 fn surveyBodyRefFor(sema: *const Sema, survey: *const Survey, body_id: u32) ?BodyRef {
     const info = survey.bodies.items[body_id];
-    // A drain has no owner container: its members are the ones Sema recorded for the site, in the
+    // A cleanup has no owner container: its members are the ones Sema recorded for the site, in the
     // `air_extra` shape every other body uses.
-    if (info.body_kind == .drain_body) {
+    if (info.body_kind == .cleanup_body) {
         const ordinal = switch (info.key) {
-            .drain_ordinal => |ordinal| ordinal,
-            else => abortCompilation("drain body without a drain ordinal", .{}),
+            .cleanup_ordinal => |ordinal| ordinal,
+            else => abortCompilation("cleanup body without a cleanup ordinal", .{}),
         };
-        const range = survey.drain_ranges.items[ordinal];
+        const range = survey.cleanup_ranges.items[ordinal];
         return bodyRefOf(sema, @ptrCast(sema.air_extra.items[range.off..][0..range.len]));
     }
     const owner = info.owner orelse return null;
@@ -2331,7 +2331,7 @@ fn surveyBodyRefFor(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bod
         },
         .switch_else => return switchArmOf(sema, owner, null),
         .main => return null,
-        .drain_body => abortCompilation("drain body reached the owner-payload switch", .{}),
+        .cleanup_body => abortCompilation("cleanup body reached the owner-payload switch", .{}),
     }
 }
 
@@ -3365,21 +3365,21 @@ test "the narrow window table names each tag once and stays inside the payload" 
 
 // ==== Self-verification asserts ====
 
-/// One cancel drain: the `zcall` site whose cancel arm runs it, and the `air_extra` range that
+/// One cancel cleanup: the `zcall` site whose cancel arm runs it, and the `air_extra` range that
 /// holds its members. Sema records one per site while it analyzes the body, behind `comp.mutex`,
-/// and the expansion roads re-point a range when they splice a drain (the members themselves are
+/// and the expansion roads re-point a range when they splice a cleanup (the members themselves are
 /// this function's own `air_extra`, which only its analysis writes).
-const FuncDrain = struct { key: Zcu.ZDrainKey, range: Zcu.ZDrainRange };
+const FuncCleanup = struct { key: Zcu.ZCleanupKey, range: Zcu.ZCleanupRange };
 
-/// One registered cancel-drain body: `key` names the owning site, `range` locates the members in
+/// One registered cancel-cleanup body: `key` names the owning site, `range` locates the members in
 /// `air_extra`, and `members` is that slice -- the shape every other AIR body has.
-const DrainBody = struct {
-    key: Zcu.ZDrainKey,
-    range: Zcu.ZDrainRange,
+const CleanupBody = struct {
+    key: Zcu.ZCleanupKey,
+    range: Zcu.ZCleanupRange,
     members: []const Air.Inst.Index,
 };
 
-/// The cancel-drain bodies one function registered, in map order, borrowed under `comp.mutex` for the
+/// The cancel-cleanup bodies one function registered, in map order, borrowed under `comp.mutex` for the
 /// whole walk.
 ///
 /// The lock is load-bearing rather than decorative: a callee's analysis runs further down this
@@ -3387,20 +3387,20 @@ const DrainBody = struct {
 /// every slice it hands out have to stay inside the locked window. Callers must therefore neither
 /// take the mutex nor analyse anything while iterating. Empty ranges are skipped here: the table can
 /// hold one and no caller wants it.
-const DrainBodies = struct {
+const CleanupBodies = struct {
     sema: *const Sema,
-    it: std.AutoArrayHashMapUnmanaged(Zcu.ZDrainKey, Zcu.ZDrainRange).Iterator,
+    it: std.AutoArrayHashMapUnmanaged(Zcu.ZCleanupKey, Zcu.ZCleanupRange).Iterator,
 
-    fn init(sema: *const Sema) DrainBodies {
+    fn init(sema: *const Sema) CleanupBodies {
         sema.pt.zcu.comp.mutex.lock();
-        return .{ .sema = sema, .it = sema.pt.zcu.z_drain_ranges.iterator() };
+        return .{ .sema = sema, .it = sema.pt.zcu.z_cleanup_ranges.iterator() };
     }
 
-    fn deinit(self: *DrainBodies) void {
+    fn deinit(self: *CleanupBodies) void {
         self.sema.pt.zcu.comp.mutex.unlock();
     }
 
-    fn next(self: *DrainBodies) ?DrainBody {
+    fn next(self: *CleanupBodies) ?CleanupBody {
         while (self.it.next()) |entry| {
             if (entry.key_ptr.func != self.sema.func_index) continue;
             const range = entry.value_ptr.*;
@@ -3415,15 +3415,15 @@ const DrainBodies = struct {
     }
 };
 
-/// Copy the drains of one function in map order -- the order the survey tables drain bodies in, so
-/// both tables number the i-th entry the same way. The copy is what survives the unlock; `DrainBodies`
-/// says why the walk itself has to stay inside it.
-fn copyFuncDrains(
+/// Copy the cleanups of one function in map order -- the order in which the survey tables the
+/// cleanup bodies, so both tables number the i-th entry the same way. The copy is what survives the
+/// unlock; `CleanupBodies` says why the walk itself has to stay inside it.
+fn copyFuncCleanups(
     sema: *const Sema,
-    out: *std.ArrayListUnmanaged(FuncDrain),
+    out: *std.ArrayListUnmanaged(FuncCleanup),
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!void {
-    var bodies = DrainBodies.init(sema);
+    var bodies = CleanupBodies.init(sema);
     defer bodies.deinit();
     while (bodies.next()) |body| try out.append(gpa, .{ .key = body.key, .range = body.range });
 }
@@ -3444,12 +3444,12 @@ const AirSnapshot = struct {
     tags: []Air.Inst.Tag = &.{},
     datas: []Air.Inst.Data = &.{},
     extra: []u32 = &.{},
-    /// The function's drain ranges as they stood at capture. The expansion roads rewrite one by
-    /// appending the drain's new members and re-pointing the site's entry, so a rollback has to
+    /// The function's cleanup ranges as they stood at capture. The expansion roads rewrite one by
+    /// appending the cleanup's new members and re-pointing the site's entry, so a rollback has to
     /// re-point it back: the restored `air_extra` is shorter than any range this attempt wrote.
-    drains: []FuncDrain = &.{},
+    cleanups: []FuncCleanup = &.{},
 
-    /// The snapshot belongs to the body `sema` is analysing: the drain ranges it holds are filtered by
+    /// The snapshot belongs to the body `sema` is analysing: the cleanup ranges it holds are filtered by
     /// `sema.func_index`, and `restore` writes back through the same handle.
     fn capture(sema: *Sema) Zcu.SemaError!AirSnapshot {
         const gpa = sema.gpa;
@@ -3459,10 +3459,10 @@ const AirSnapshot = struct {
         errdefer gpa.free(datas);
         const extra = try gpa.dupe(u32, sema.air_extra.items);
         errdefer gpa.free(extra);
-        var drains: std.ArrayListUnmanaged(FuncDrain) = .empty;
-        errdefer drains.deinit(gpa);
-        try copyFuncDrains(sema, &drains, gpa);
-        return .{ .tags = tags, .datas = datas, .extra = extra, .drains = try drains.toOwnedSlice(gpa) };
+        var cleanups: std.ArrayListUnmanaged(FuncCleanup) = .empty;
+        errdefer cleanups.deinit(gpa);
+        try copyFuncCleanups(sema, &cleanups, gpa);
+        return .{ .tags = tags, .datas = datas, .extra = extra, .cleanups = try cleanups.toOwnedSlice(gpa) };
     }
     fn restore(self: *const AirSnapshot, sema: *Sema) void {
         @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
@@ -3475,10 +3475,10 @@ const AirSnapshot = struct {
         const zcu = sema.pt.zcu;
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        for (self.drains) |drain| {
-            const entry = zcu.z_drain_ranges.getPtr(drain.key) orelse
-                abortCompilation("drain range vanished under a rollback", .{});
-            entry.* = drain.range;
+        for (self.cleanups) |cleanup| {
+            const entry = zcu.z_cleanup_ranges.getPtr(cleanup.key) orelse
+                abortCompilation("cleanup range vanished under a rollback", .{});
+            entry.* = cleanup.range;
         }
     }
     fn release(self: *AirSnapshot, sema: *Sema) void {
@@ -3486,7 +3486,7 @@ const AirSnapshot = struct {
         gpa.free(self.tags);
         gpa.free(self.datas);
         gpa.free(self.extra);
-        gpa.free(self.drains);
+        gpa.free(self.cleanups);
         self.* = .{};
     }
 };
@@ -3910,17 +3910,17 @@ const Survey = struct {
     /// stood when the survey started.
     body_of: InstTable = .{},
     yield_sites: std.ArrayListUnmanaged(YieldSite) = .empty,
-    /// One entry per recorded cancel drain, with the site it unwinds. A drain is a body like any
+    /// One entry per recorded cancel cleanup, with the site it unwinds. A cleanup is a body like any
     /// other -- its members live in `air_extra`, so the plan gives it labels and the order walk
-    /// orders it -- and the three drain tables are indexed by the same drain ordinal.
-    drain_ranges: std.ArrayListUnmanaged(Zcu.ZDrainRange) = .empty,
-    drain_owners: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
-    /// The body each drain was tabled as. Recorded at table time rather than derived: a drain's
-    /// nested bodies are tabled between it and the next drain, so the ids are not contiguous.
-    drain_bodies: std.ArrayListUnmanaged(u32) = .empty,
-    /// The first drain body's id; from here on the body table holds the drains and their nested
+    /// orders it -- and the three cleanup tables are indexed by the same cleanup ordinal.
+    cleanup_ranges: std.ArrayListUnmanaged(Zcu.ZCleanupRange) = .empty,
+    cleanup_owners: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
+    /// The body each cleanup was tabled as. Recorded at table time rather than derived: a cleanup's
+    /// nested bodies are tabled between it and the next cleanup, so the ids are not contiguous.
+    cleanup_bodies: std.ArrayListUnmanaged(u32) = .empty,
+    /// The first cleanup body's id; from here on the body table holds the cleanups and their nested
     /// bodies (the part of the tree the entry body cannot reach).
-    drain_body_base: u32 = 0,
+    cleanup_body_base: u32 = 0,
     complete: bool = true,
     /// First downgrade a shape caused (sticky; resident for forensics). Only a reason no table can
     /// contradict lives here: it is worded as a construct the program wrote.
@@ -3960,9 +3960,9 @@ const Survey = struct {
         self.bodies.deinit(gpa);
         self.body_of.deinit(gpa);
         self.yield_sites.deinit(gpa);
-        self.drain_ranges.deinit(gpa);
-        self.drain_owners.deinit(gpa);
-        self.drain_bodies.deinit(gpa);
+        self.cleanup_ranges.deinit(gpa);
+        self.cleanup_owners.deinit(gpa);
+        self.cleanup_bodies.deinit(gpa);
     }
 
     /// Downgrade on a shape (first cause sticky + loud).
@@ -4034,34 +4034,34 @@ const Survey = struct {
             .len = @intCast(main_body.len),
         });
         try self.walkBody(sema, 0, main_body, 0, 0);
-        // Table one body per recorded cancel drain. The members are already an `air_extra` slice,
-        // so walking them registers the drain's own containers and gives the plan the body label
-        // and join labels it needs; the drain is then laid down through `emitBody` like any other
-        // body, which is what keeps a cross-suspend read inside the drain ahead of the instruction
-        // that reads it. The ranges come from `copyFuncDrains`, the one reader of that map, so the
-        // drain order this walk numbers by is the order every other drain consumer sees.
+        // Table one body per recorded cancel cleanup. The members are already an `air_extra` slice,
+        // so walking them registers the cleanup's own containers and gives the plan the body label
+        // and join labels it needs; the cleanup is then laid down through `emitBody` like any other
+        // body, which is what keeps a cross-suspend read inside the cleanup ahead of the instruction
+        // that reads it. The ranges come from `copyFuncCleanups`, the one reader of that map, so the
+        // cleanup order this walk numbers by is the order every other cleanup consumer sees.
         {
-            var drains: std.ArrayListUnmanaged(FuncDrain) = .empty;
-            defer drains.deinit(gpa);
-            try copyFuncDrains(sema, &drains, gpa);
-            for (drains.items) |drain| {
-                try self.drain_ranges.append(gpa, drain.range);
-                try self.drain_owners.append(gpa, drain.key.owner);
+            var cleanups: std.ArrayListUnmanaged(FuncCleanup) = .empty;
+            defer cleanups.deinit(gpa);
+            try copyFuncCleanups(sema, &cleanups, gpa);
+            for (cleanups.items) |cleanup| {
+                try self.cleanup_ranges.append(gpa, cleanup.range);
+                try self.cleanup_owners.append(gpa, cleanup.key.owner);
             }
         }
-        self.drain_body_base = @intCast(self.bodies.items.len);
-        for (self.drain_ranges.items, 0..) |range, i| {
-            try self.drain_bodies.append(gpa, @intCast(self.bodies.items.len));
-            try self.addBody(sema, null, .drain_body, .{ .drain_ordinal = @intCast(i) }, 0, @ptrCast(sema.air_extra.items[range.off..][0..range.len]), 0);
+        self.cleanup_body_base = @intCast(self.bodies.items.len);
+        for (self.cleanup_ranges.items, 0..) |range, i| {
+            try self.cleanup_bodies.append(gpa, @intCast(self.bodies.items.len));
+            try self.addBody(sema, null, .cleanup_body, .{ .cleanup_ordinal = @intCast(i) }, 0, @ptrCast(sema.air_extra.items[range.off..][0..range.len]), 0);
         }
-        // The three drain tables are read by one drain ordinal: `drainBodyFor` looks a body up by
-        // the site it found in `drain_owners`, and the owner-payload switch indexes `drain_ranges` by
+        // The three cleanup tables are read by one cleanup ordinal: `cleanupBodyFor` looks a body up by
+        // the site it found in `cleanup_owners`, and the owner-payload switch indexes `cleanup_ranges` by
         // the ordinal it stored. A table filled with a different count would pair a site with another
-        // drain's body -- a wrong unwind target rather than a visible failure -- and the two fills are
+        // cleanup's body -- a wrong unwind target rather than a visible failure -- and the two fills are
         // separate loops, which is exactly why this is worth checking.
-        const drain_count = self.drain_ranges.items.len;
-        alwaysAssert(drain_count == self.drain_owners.items.len, "survey drain ranges and sites disagree");
-        alwaysAssert(drain_count == self.drain_bodies.items.len, "survey drain ranges and bodies disagree");
+        const cleanup_count = self.cleanup_ranges.items.len;
+        alwaysAssert(cleanup_count == self.cleanup_owners.items.len, "survey cleanup ranges and sites disagree");
+        alwaysAssert(cleanup_count == self.cleanup_bodies.items.len, "survey cleanup ranges and bodies disagree");
         // Loop ancestry, filled once every body is tabled. A body's loop ancestors are its parent
         // body's, plus that parent itself when it is a loop; body ids are assigned parent-first (a
         // body is tabled before its members are walked), so one pass in id order suffices.
@@ -4267,13 +4267,21 @@ test "the failure model keeps shapes and internal failures on their own side" {
 // invariant: a member whose token repeats another, loses the family prefix, or never reaches the
 // note would leave a reader grepping a word no line contains. Pinned here rather than in a fixture
 // because a program cannot make the pass reach any of them.
+//
+// One token is deliberately outside the `lowered-` family: `unlowered-z-inst` names an instruction
+// state, and prefixing it would spell `lowered-unlowered-...`. The exception is pinned rather than
+// assumed, so a later rename has to decide it again.
 test "every lowered AIR invariant has its own family token" {
     const violations = comptime std.enums.values(Failure.Internal.Check.LoweredAirViolation);
     var tokens: [violations.len][]const u8 = undefined;
     var count: usize = 0;
     for (violations) |violation| {
         const token = violation.token();
-        try std.testing.expect(std.mem.startsWith(u8, token, "lowered-"));
+        if (violation == .unlowered_z_inst) {
+            try std.testing.expectEqualStrings("unlowered-z-inst", token);
+        } else {
+            try std.testing.expect(std.mem.startsWith(u8, token, "lowered-"));
+        }
         try std.testing.expect(std.mem.indexOfScalar(u8, token, '_') == null);
         try std.testing.expectEqualStrings(
             token,
@@ -4326,10 +4334,10 @@ test "the survey blames shapes and audits its own tables, with a distinct token 
 
 /// Expand the body's z_resume/z_cancel z instructions one by one, wherever the search reaches them: the
 /// main body, block/loop bodies, both cond arms, every switch case and its else body, and the
-/// cancel drains -- the one body kind no container references (a defer's clone, so only a zfn
+/// cancel cleanups -- the one body kind no container references (a defer's clone, so only a zfn
 /// body has one). The drive itself is driver-side work, so this runs for both body kinds: the
 /// driver expansion handles every function's drives, and a zfn body reaches its own sites and
-/// drains the same way a plain body does (cancel sets canceling + skips already-set branches).
+/// cleanups the same way a plain body does (cancel sets canceling + skips already-set branches).
 /// The task operand only has to be a `*@Task()` value: the lowered zfn address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
@@ -4803,24 +4811,24 @@ fn emitDriveCall(
 // ==== Instruction location and write-back ====
 
 /// Locate result for any AIR instruction: which body a member sits in and where. `owner` is the
-/// container instruction that holds the body, null for the main body and for a drain (which no
+/// container instruction that holds the body, null for the main body and for a cleanup (which no
 /// container owns); `body_kind` says which of that container's bodies it is, `case_idx` which case
-/// of a switch arm, and `drain_owner` the zcall site that owns the drain when it is one -- two
-/// drains are distinct bodies even though no container owns either.
+/// of a switch arm, and `cleanup_owner` the zcall site that owns the cleanup when it is one -- two
+/// cleanups are distinct bodies even though no container owns either.
 const InstLoc = struct {
     owner: ?Air.Inst.Index,
     body_kind: BodyKind,
     pos: usize,
-    drain_owner: Air.Inst.Ref = .none,
+    cleanup_owner: Air.Inst.Ref = .none,
     /// Names the case when `body_kind` is `.case_body`; unused by every other kind.
     case_idx: u32 = 0,
 };
 
-/// Whether two located members sit in the same body (a drain is identified by its site, a switch
+/// Whether two located members sit in the same body (a cleanup is identified by its site, a switch
 /// arm by the case it belongs to).
 fn sameBody(lhs: InstLoc, rhs: InstLoc) bool {
     return lhs.owner == rhs.owner and lhs.body_kind == rhs.body_kind and
-        lhs.drain_owner == rhs.drain_owner and lhs.case_idx == rhs.case_idx;
+        lhs.cleanup_owner == rhs.cleanup_owner and lhs.case_idx == rhs.case_idx;
 }
 
 /// Which z instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
@@ -4845,13 +4853,13 @@ fn findUnskipped(
 ) ?Air.Inst.Index {
     const main_body = bodyRefOf(sema, airViewOf(sema).getMainBody());
     if (findUnskippedRec(sema, main_body.get(), expansion_kind, skipped, 0)) |found| return found;
-    // The cancel drains are bodies too, and no container references them: a z instruction
-    // inside a `defer` (the drain is that defer's clone) would otherwise never be found, and the
+    // The cancel cleanups are bodies too, and no container references them: a z instruction
+    // inside a `defer` (the cleanup is that defer's clone) would otherwise never be found, and the
     // emitter would refuse the unlowered z instruction of a shape the expansions could have carried.
-    var bodies = DrainBodies.init(sema);
+    var bodies = CleanupBodies.init(sema);
     defer bodies.deinit();
     while (bodies.next()) |body| {
-        // A z instruction nested in a container inside the drain is reached by the same recursion the
+        // A z instruction nested in a container inside the cleanup is reached by the same recursion the
         // main-body search uses.
         if (findUnskippedRec(sema, body.members, expansion_kind, skipped, 0)) |found| return found;
     }
@@ -4918,17 +4926,17 @@ fn locateInstBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
     if (locateInstRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0)) |found| {
         return found;
     }
-    // Same reach as `findUnskipped`: a drain member is located through the site that carries it,
-    // and a direct member is the drain's own (its position is the index in the recorded range).
-    var bodies = DrainBodies.init(sema);
+    // Same reach as `findUnskipped`: a cleanup member is located through the site that carries it,
+    // and a direct member is the cleanup's own (its position is the index in the recorded range).
+    var bodies = CleanupBodies.init(sema);
     defer bodies.deinit();
     while (bodies.next()) |body| {
         for (body.members, 0..) |member, pos| {
             if (member == target) return .{
                 .owner = null,
-                .body_kind = .drain_body,
+                .body_kind = .cleanup_body,
                 .pos = pos,
-                .drain_owner = body.key.owner,
+                .cleanup_owner = body.key.owner,
             };
         }
         if (locateInstRec(sema, body.members, target, 0)) |found| return found;
@@ -5081,15 +5089,15 @@ fn writeOwnBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Ins
     setPayload(sema, owner, new_block_extra);
 }
 
-/// The range a drain's members live in, read under `comp.mutex` (the expansion roads re-point it
-/// when they splice the drain; the other writers are analyses of other functions, which today run on
+/// The range a cleanup's members live in, read under `comp.mutex` (the expansion roads re-point it
+/// when they splice the cleanup; the other writers are analyses of other functions, which today run on
 /// this same thread, so the lock is uncontended -- it stays for a future parallel queue).
-fn drainRangeOf(sema: *const Sema, owner: Air.Inst.Ref) Zcu.ZDrainRange {
+fn cleanupRangeOf(sema: *const Sema, owner: Air.Inst.Ref) Zcu.ZCleanupRange {
     const zcu = sema.pt.zcu;
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    const entry = zcu.z_drain_ranges.getPtr(.{ .func = sema.func_index, .owner = owner }) orelse
-        abortCompilation("drain range missing for a located drain member", .{});
+    const entry = zcu.z_cleanup_ranges.getPtr(.{ .func = sema.func_index, .owner = owner }) orelse
+        abortCompilation("cleanup range missing for a located cleanup member", .{});
     return entry.*;
 }
 
@@ -5106,21 +5114,21 @@ fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
             abortCompilation("switch case body missing for a located arm", .{}),
         .switch_else => return switchArmOf(sema, inst_loc.owner.?, null) orelse
             abortCompilation("switch else body missing for a located arm", .{}),
-        .drain_body => {
-            const range = drainRangeOf(sema, inst_loc.drain_owner);
+        .cleanup_body => {
+            const range = cleanupRangeOf(sema, inst_loc.cleanup_owner);
             return borrowBody(sema, range.off, range.len);
         },
         .try_body => abortCompilation("try body is not a located instruction body", .{}),
     }
 }
 
-/// Re-point a drain at a replacement member list. A drain has no container payload to rewrite:
-/// its members are addressed by the owner's entry in `zcu.z_drain_ranges`, so the new slice goes
+/// Re-point a cleanup at a replacement member list. A cleanup has no container payload to rewrite:
+/// its members are addressed by the owner's entry in `zcu.z_cleanup_ranges`, so the new slice goes
 /// into `air_extra` and the entry moves to it (append-only: the old members stay behind,
 /// orphaned, exactly as a rewritten container body leaves its old payload behind). The lock
 /// covers the entry write; the entry is the one the locator just read, and nothing removes
 /// entries.
-fn writeDrainBody(sema: *Sema, owner: Air.Inst.Ref, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Ref, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     // The offset is a value, so it can be taken before the append that may move the store.
     const off: u32 = @intCast(sema.air_extra.items.len);
@@ -5129,8 +5137,8 @@ fn writeDrainBody(sema: *Sema, owner: Air.Inst.Ref, replacement: []const Air.Ins
     const zcu = sema.pt.zcu;
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    const entry = zcu.z_drain_ranges.getPtr(.{ .func = sema.func_index, .owner = owner }) orelse
-        abortCompilation("drain body rewritten after its range disappeared", .{});
+    const entry = zcu.z_cleanup_ranges.getPtr(.{ .func = sema.func_index, .owner = owner }) orelse
+        abortCompilation("cleanup body rewritten after its range disappeared", .{});
     entry.* = .{ .off = off, .len = @intCast(replacement.len) };
 }
 
@@ -5212,13 +5220,13 @@ fn writeSwitchBody(
 
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
 /// rebuild the whole payload, body order then->else unchanged; a switch arm re-serializes the
-/// whole switch payload; a drain re-points its site).
+/// whole switch payload; a cleanup re-points its site).
 fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var writer = LowerWriter{ .sema = sema };
     switch (location.body_kind) {
-        .drain_body => {
-            try writeDrainBody(sema, location.drain_owner, replacement);
+        .cleanup_body => {
+            try writeCleanupBody(sema, location.cleanup_owner, replacement);
             return;
         },
         .case_body, .switch_else => {
@@ -5278,7 +5286,7 @@ fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Ind
 }
 
 /// Splice the owner body (insert items after pos; main body, block/loop/inlined bodies, cond
-/// arms, switch cases and the switch else body, drains -- the bodies `bodyContaining` answers).
+/// arms, switch cases and the switch else body, cleanups -- the bodies `bodyContaining` answers).
 fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var rebuilt_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -7083,7 +7091,7 @@ const CrossSuspendSubject = union(enum) {
 };
 
 /// The body that contains `body_id`'s container instruction, which is where the container's join
-/// continues. The entry body has no container, and neither has a drain body, which is entered from
+/// continues. The entry body has no container, and neither has a cleanup body, which is entered from
 /// the cancel machinery rather than from the body above it.
 fn parentBody(survey: *const Survey, body_id: u32) ?u32 {
     const owner = survey.bodies.items[body_id].owner orelse return null;
@@ -7953,7 +7961,7 @@ fn checkPlan(run: *const PlanRun) ?[]const u8 {
         // Owner and fall-through come first so they are checked even for a body whose members
         // cannot be read back below; each reported reason then names the actual gap.
         switch (body_info.body_kind) {
-            .main, .block_body, .loop_body, .drain_body => {},
+            .main, .block_body, .loop_body, .cleanup_body => {},
             else => {
                 const owner = body_info.owner orelse return "child body without an owner container";
                 if (!plan.after_label.contains(owner)) return "body fall-through without a join label";
@@ -8090,7 +8098,7 @@ fn surveyBodyRef(sema: *const Sema, survey: *const Survey, body_id: u32) ?BodyRe
 
 /// Collect every member carrying `want` over every body the survey tabled, ascending by index.
 /// The body list comes from the survey, not from a recursion over container payloads: a cancel
-/// drain is a body like any other -- the plan labels it and the emitter lays it down -- but no
+/// cleanup is a body like any other -- the plan labels it and the emitter lays it down -- but no
 /// container references it, so a main-body-rooted recursion is blind to its members, and a
 /// `@task()` or a labeled switch inside a `defer` was refused for exactly that reason. The
 /// indexes are sorted so the numbering is the one the old whole-array scan produced, unchanged
@@ -8154,15 +8162,15 @@ const Emitter = struct {
     /// The body under construction: instructions in the order this emission lays them down. The
     /// walk appends, and nothing reads it until the finished body is handed back.
     body: std.ArrayListUnmanaged(Air.Inst.Index),
-    /// Call-site z instructions whose cancel-drain members this emission spliced. The plan's success path
-    /// compares them against the drains Sema recorded (see the wiring contract there); a drain that
+    /// Call-site z instructions whose cancel-cleanup members this emission spliced. The plan's success path
+    /// compares them against the cleanups Sema recorded (see the wiring contract there); a cleanup that
     /// was recorded but never spliced would silently skip the defers live at its site.
     /// A set rather than a list: the only question asked of it is membership, one lookup per
-    /// recorded site, where a list would make the check quadratic in the number of drain sites.
-    /// The gain is asymptotic and drain sites are rare today, so this buys the right container
+    /// recorded site, where a list would make the check quadratic in the number of cleanup sites.
+    /// The gain is asymptotic and cleanup sites are rare today, so this buys the right container
     /// rather than a measured speedup -- the list was also fine at present sizes, just for a reason
     /// that stops holding as soon as one body carries many cancel sites.
-    drains_used: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    cleanups_used: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     /// Head label of each loop switch, opened where the switch stands and jumped back to by its
     /// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
     loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
@@ -8255,12 +8263,12 @@ const Emitter = struct {
         };
     }
 
-    /// The body the survey tabled for one call site's cancel drain, or null when the site had no
-    /// live plain defers (the common case: nothing to unwind). The survey keyed the drain bodies
+    /// The body the survey tabled for one call site's cancel cleanup, or null when the site had no
+    /// live plain defers (the common case: nothing to unwind). The survey keyed the cleanup bodies
     /// by site exactly as Sema recorded them, so this needs no lock.
-    fn drainBodyFor(self: *Emitter, site: Air.Inst.Ref) ?u32 {
-        for (self.survey.drain_owners.items, 0..) |ref, i| {
-            if (ref == site) return self.survey.drain_bodies.items[i];
+    fn cleanupBodyFor(self: *Emitter, site: Air.Inst.Ref) ?u32 {
+        for (self.survey.cleanup_owners.items, 0..) |ref, i| {
+            if (ref == site) return self.survey.cleanup_bodies.items[i];
         }
         return null;
     }
@@ -8273,7 +8281,7 @@ const Emitter = struct {
     /// ahead of the `.done` return, so a cancel unwinds the scopes the task had entered instead
     /// of skipping them (an unentered defer is not in the recorded set, so it does not run).
     ///
-    /// Cutting rather than continuing is also what keeps a function-end drain unnecessary, and the
+    /// Cutting rather than continuing is also what keeps a function-end cleanup unnecessary, and the
     /// reason is the drive tail rather than this guard alone: the tail records a body that returned
     /// `.done` while `canceling` is set as `.canceled`, so a body reaching its end with the flag
     /// still set retires canceled rather than silently running to a normal completion. Two shapes
@@ -8293,18 +8301,18 @@ const Emitter = struct {
         const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ty_ref, task_cast.toRef(), z_task_field_canceling);
         const cancel_load = try self.writer.appendLoad(bool_ty_ref, cancel_ptr.toRef());
         try self.body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
-        const drain_body = self.drainBodyFor(z_inst.toRef());
-        const cancel_label = if (drain_body) |body_id|
+        const cleanup_body = self.cleanupBodyFor(z_inst.toRef());
+        const cancel_label = if (cleanup_body) |body_id|
             self.plan.body_label.items[body_id]
         else
             self.done_label;
         try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), cancel_label, cont_label, .{}));
-        if (drain_body) |body_id| {
-            // The drain is a body like any other: its label, its members and the branch back to
+        if (cleanup_body) |body_id| {
+            // The cleanup is a body like any other: its label, its members and the branch back to
             // the retirement road all come from the ordinary walk.
             if ((try self.emitBody(body_id, self.done_label)).failureOrNull()) |failure|
                 return .{ .failure = failure };
-            try self.drains_used.put(self.gpa, z_inst, {});
+            try self.cleanups_used.put(self.gpa, z_inst, {});
         }
         return .{ .ok = {} };
     }
@@ -10039,17 +10047,17 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     if (!try order_walk.walk(0)) {
         return .{ .failure = decodeFailure("order-walk") };
     }
-    // A drain body is not reachable from the entry body, so it needs an explicit walk. That walk
+    // A cleanup body is not reachable from the entry body, so it needs an explicit walk. That walk
     // is what gives its members their suspend segment -- past every suspend point, which is where the
-    // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
-    // consumer of a call result. Without it a drain reading the zcall result kept the z instruction
+    // cancel arm runs -- and what lets the whole-AIR rewrites treat the cleanup as an ordinary
+    // consumer of a call result. Without it a cleanup reading the zcall result kept the z instruction
     // operand, which nothing defines, and the emitted-body check refused the body. The walk runs over
-    // every body the survey tabled from the first drain on, which is the drains plus the containers
+    // every body the survey tabled from the first cleanup on, which is the cleanups plus the containers
     // inside them.
-    var drain_body_id: u32 = survey.drain_body_base;
-    while (drain_body_id < survey.bodies.items.len) : (drain_body_id += 1) {
-        if (!try order_walk.walk(drain_body_id)) {
-            return .{ .failure = decodeFailure("order-walk-drain") };
+    var cleanup_body_id: u32 = survey.cleanup_body_base;
+    while (cleanup_body_id < survey.bodies.items.len) : (cleanup_body_id += 1) {
+        if (!try order_walk.walk(cleanup_body_id)) {
+            return .{ .failure = decodeFailure("order-walk-cleanup") };
         }
     }
     if ((try spillAnalyze(pt, sema, order_walk, plan.missed_refs, spill)).failureOrNull()) |failure|
@@ -11336,7 +11344,7 @@ fn lowerZTaskInst(
 ///                      argument definitions and the frame access come first for that reason.
 ///   . emission       — the walk lays down every plan body, then the two terminal tails: a body that
 ///                      runs off its end falls through into the tail that follows it.
-///   . verification   — the finished body is checked before it is committed, and the drain contract
+///   . verification   — the finished body is checked before it is committed, and the cleanup contract
 ///                      reads what emission recorded.
 fn emitPlan(
     pt: Zcu.PerThread,
@@ -11438,7 +11446,7 @@ fn emitPlan(
     if ((try buildOrderWalk(&run)).failureOrNull()) |failure| return .{ .failure = failure };
     // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: its operand lives
     // in an AIR slot that the dispatch writes back, so the lowering gives that operand a frame slot
-    // of its own. The containers come from every body the survey tabled -- a drain holds one too --
+    // of its own. The containers come from every body the survey tabled -- a cleanup holds one too --
     // collected before any append below.
     var loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer loop_switch_insts.deinit(gpa);
@@ -11624,7 +11632,7 @@ fn emitPlan(
         .store_by_def = &store_by_def,
         .loads_by_user = &loads_by_user,
     };
-    defer emitter.drains_used.deinit(gpa);
+    defer emitter.cleanups_used.deinit(gpa);
     defer emitter.loop_switch_head.deinit(gpa);
     const emitted = try emitter.emitBody(0, null);
     emitted_body = emitter.body;
@@ -11650,7 +11658,7 @@ fn emitPlan(
     log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
         @intFromEnum(func_index), run.plan.body_label.items.len, run.plan.suspend_points.items.len,
     });
-    // Cancel-drain wiring contract: every call site whose record includes a drain must have spliced it
+    // Cancel-cleanup wiring contract: every call site whose record includes a cleanup must have spliced it
     // onto its cancel arm. A recorded range no guard consumed would leave the scopes the task had
     // entered unrun while the task still reports `.canceled`, so this aborts rather than refusing
     // -- a refusal would read as an unsupported shape instead of the bug it is.
@@ -11664,13 +11672,13 @@ fn emitPlan(
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         for (run.plan.suspend_points.items) |owner| {
-            const hit = zcu.z_drain_ranges.get(.{
+            const hit = zcu.z_cleanup_ranges.get(.{
                 .func = func_index,
                 .owner = owner.toRef(),
             }) orelse continue;
             if (hit.len == 0) continue;
-            if (!emitter.drains_used.contains(owner)) abortCompilation(
-                "cancel drain for zcall site %{} was never spliced",
+            if (!emitter.cleanups_used.contains(owner)) abortCompilation(
+                "cancel cleanup for zcall site %{} was never spliced",
                 .{@intFromEnum(owner)},
             );
         }

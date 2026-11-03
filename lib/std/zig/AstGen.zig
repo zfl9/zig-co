@@ -2983,9 +2983,9 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
 
             .@"defer" => unreachable,
             .defer_err_code => unreachable,
-            // z-dialect: drain instructions are emitted as statements (like addDefer), never as an
+            // z-dialect: cancel cleanup instructions are emitted as statements (like addDefer), never as an
             // expression result, so they never reach this check.
-            .z_defer_drain => unreachable,
+            .z_defer_cleanup => unreachable,
         }
     } else switch (maybe_unused_result) {
         .none => unreachable,
@@ -10434,10 +10434,10 @@ fn checkInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     _ = try zFnScopeTopOrFail(astgen, node, "@task is not allowed outside a zfn");
 }
 
-/// z-dialect: splice a cancel-drain sub-body into extra and emit its instruction. Must not be called
+/// z-dialect: splice a cancel cleanup sub-body into extra and emit its instruction. Must not be called
 /// for a body that turned out empty -- sites with no live plain defers cost nothing at all (no
 /// instruction, no Sema table entry).
-/// z-dialect: cancel-drain for one `zcall` site. The live set is exactly the current scope stack,
+/// z-dialect: cancel cleanup for one `zcall` site. The live set is exactly the current scope stack,
 /// so the same genDefers call the normal exits use is reused verbatim into a side sub-body
 /// (errdefers excluded by .normal_only: a cancel is not an error return).
 ///
@@ -10449,39 +10449,39 @@ fn checkInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
 /// the caller's own `gz` only after the sub-block is wound back. The splice must stay before the
 /// `unstack` (and before any caller append), or the slice it reads is already reused memory.
 ///
-/// Counterparts: Sema (`zirZDeferDrain`) degrades an empty range or an instruction with no associated
+/// Counterparts: Sema (`zirZDeferCleanup`) degrades an empty range or an instruction with no associated
 /// site to a skip and records no table entry, and the flat emitter aborts (`abortCompilation`)
 /// when a recorded range was never spliced onto its site's cancel arm. The three layers therefore
 /// agree on the contract "no live plain defer -> no instruction -> no entry -> nothing to splice".
-fn emitZDeferDrain(gz: *GenZir, scope: *Scope) InnerError!void {
+fn emitZDeferCleanup(gz: *GenZir, scope: *Scope) InnerError!void {
     const astgen = gz.astgen;
     const fn_gz = astgen.fn_block orelse return;
     var index: u32 = 0;
     var body_len: u32 = 0;
     {
-        var drain_gz = gz.makeSubBlock(scope);
-        defer drain_gz.unstack();
-        try genDefers(&drain_gz, &fn_gz.base, scope, .normal_only);
+        var cleanup_gz = gz.makeSubBlock(scope);
+        defer cleanup_gz.unstack();
+        try genDefers(&cleanup_gz, &fn_gz.base, scope, .normal_only);
         // Checked before the closing break goes in: a site with no live plain defers must stay
         // free of both an instruction and a Sema table entry, and the break alone is not a defer.
-        if (drain_gz.instructionsSlice().len == 0) return;
-        // A body the analyzer walks ends only on a terminator, so the drain needs the same
+        if (cleanup_gz.instructionsSlice().len == 0) return;
+        // A body the analyzer walks ends only on a terminator, so the cleanup body needs the same
         // trailing break_inline a defer body gets; without it the walk runs off the end of the
         // range instead of returning.
-        _ = try drain_gz.addBreak(.break_inline, @enumFromInt(0), .void_value);
-        const body = drain_gz.instructionsSlice();
+        _ = try cleanup_gz.addBreak(.break_inline, @enumFromInt(0), .void_value);
+        const body = cleanup_gz.instructionsSlice();
         body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, &.{});
         index = @intCast(astgen.extra.items.len);
         try astgen.extra.ensureUnusedCapacity(astgen.gpa, body_len);
         astgen.appendBodyWithFixupsExtraRefsArrayList(&astgen.extra, body, &.{});
         // The instruction records a range into `astgen.extra` that Sema indexes back with `bodySlice`.
         // Pin the two payments together so a `countBodyLen` / `appendBody` drift shows up here
-        // instead of as a wrong-length drain (under-read) or a stolen following entry (over-read).
+        // instead of as a wrong-length cleanup range (under-read) or a stolen following entry (over-read).
         assert(astgen.extra.items.len - @as(usize, index) == @as(usize, body_len));
     }
     _ = try gz.add(.{
-        .tag = .z_defer_drain,
-        .data = .{ .z_defer_drain = .{ .index = index, .len = body_len } },
+        .tag = .z_defer_cleanup,
+        .data = .{ .z_defer_cleanup = .{ .index = index, .len = body_len } },
     });
 }
 
@@ -10509,9 +10509,9 @@ fn zCallExpr(
     // fnDeclInner tail).
     try noteZCall(gz.astgen, node);
     const result = try callExpr(gz, scope, ri, .none, inner, full, .z_call);
-    // z-dialect: cancel-drain for the live plain defers at this site (Sema side-stores the clone
+    // z-dialect: cancel cleanup for the live plain defers at this site (Sema side-stores the clone
     // range; the flat emitter splices it onto the cancel arm of this site's done road).
-    try emitZDeferDrain(gz, scope);
+    try emitZDeferCleanup(gz, scope);
     return result;
 }
 

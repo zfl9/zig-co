@@ -1111,10 +1111,10 @@ pub const Inst = struct {
         /// fields taking their declared defaults.
         /// Uses the `un_node` field.
         z_ctx_init_args_ty,
-        /// z-dialect: cancel-drain for the live plain defers at one point. Emitted right
+        /// z-dialect: cancel cleanup for the live plain defers at one point. Emitted right
         /// after a zcall site inside a zfn; shares the `{index, len}` body-range layout
         /// with `.@"defer"` (a fresh clone range in extra, errdefers excluded).
-        z_defer_drain,
+        z_defer_cleanup,
 
         /// Returns whether the instruction is one of the control flow "noreturn" types.
         /// Function calls do not count.
@@ -1366,7 +1366,7 @@ pub const Inst = struct {
                 .z_task_ty,
                 .z_resume_arg_ty,
                 .z_ctx_init_args_ty,
-                .z_defer_drain,
+                .z_defer_cleanup,
                 => false,
 
                 .@"break",
@@ -1426,10 +1426,10 @@ pub const Inst = struct {
                 .validate_ref_ty,
                 .validate_const,
                 // z-dialect: the resume/cancel instructions are always void, as are the
-                // cancel-drain instructions (a side-stored clone range, skipped by normal flow).
+                // cancel cleanup instructions (a side-stored clone range, skipped by normal flow).
                 .z_resume,
                 .z_cancel,
-                .z_defer_drain,
+                .z_defer_cleanup,
                 => true,
 
                 .param,
@@ -1968,7 +1968,7 @@ pub const Inst = struct {
                 .z_task_ty = .un_node,
                 .z_resume_arg_ty = .un_node,
                 .z_ctx_init_args_ty = .un_node,
-                .z_defer_drain = .z_defer_drain,
+                .z_defer_cleanup = .z_defer_cleanup,
 
                 .extended = .extended,
             });
@@ -2538,7 +2538,7 @@ pub const Inst = struct {
             payload_index: u32,
         },
 
-        z_defer_drain: struct {
+        z_defer_cleanup: struct {
             index: u32,
             len: u32,
         },
@@ -2581,7 +2581,7 @@ pub const Inst = struct {
             save_err_ret_index,
             elem_val_imm,
             declaration,
-            z_defer_drain,
+            z_defer_cleanup,
         };
     };
 
@@ -4880,8 +4880,8 @@ fn findTrackableInner(
                 try zir.findTrackableBody(gpa, contents, defers, body);
             }
         },
-        .z_defer_drain => {
-            const inst_data = datas[@intFromEnum(inst)].z_defer_drain;
+        .z_defer_cleanup => {
+            const inst_data = datas[@intFromEnum(inst)].z_defer_cleanup;
             const gop = try defers.getOrPut(gpa, inst_data.index);
             if (!gop.found_existing) {
                 const body = zir.bodySlice(inst_data.index, inst_data.len);

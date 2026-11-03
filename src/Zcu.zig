@@ -209,10 +209,10 @@ zfn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.I
 /// the pass consults this table when it needs the true layout (state field 2 / union
 /// payload). Guard: comp.mutex, uncontended today (see `zfn_user_ret_types`).
 zfn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-dialect: cancel-drain AIR ranges, keyed by the analyzing func and the `zcall` site's AIR
-/// ref (the drain's owner). Guard: comp.mutex (the emitter reads it after the body's analysis;
+/// z-dialect: cancel cleanup AIR ranges, keyed by the analyzing func and the `zcall` site's AIR
+/// ref (the cleanup's owner). Guard: comp.mutex (the emitter reads it after the body's analysis;
 /// uncontended today, see `zfn_user_ret_types`).
-z_drain_ranges: std.AutoArrayHashMapUnmanaged(ZDrainKey, ZDrainRange) = .empty,
+z_cleanup_ranges: std.AutoArrayHashMapUnmanaged(ZCleanupKey, ZCleanupRange) = .empty,
 /// z-dialect: the `std.ztask.DriveStatus` type (lazily evaluated once, shared by all z_fns).
 z_drive_status_ty: InternPool.Index = .none,
 /// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
@@ -385,21 +385,21 @@ incremental_debug_state: if (build_options.enable_debug_extensions) IncrementalD
 cur_analysis_timer: ?Compilation.Timer = null,
 
 generation: u32 = 0,
-/// z-dialect: cancel-drain key: the function instance plus the zcall site that owns the drain.
+/// z-dialect: cancel cleanup key: the function instance plus the zcall site that owns the cleanup.
 /// Instances carry their own func_index, so one key suffices.
-pub const ZDrainKey = struct {
+pub const ZCleanupKey = struct {
     func: InternPool.Index,
     owner: Air.Inst.Ref,
 };
-/// z-dialect: cancel-drain body: the members the side analysis registered, held as an `air_extra`
+/// z-dialect: cancel cleanup body: the members the side analysis registered, held as an `air_extra`
 /// slice of AIR instruction indices -- the same shape every other AIR body has, so the lowering
-/// can table, label and order a drain exactly like a block body. A body rather than a span of the
+/// can table, label and order a cleanup exactly like a block body. A body rather than a span of the
 /// AIR table because a defer body containing an inline block registers that block's body in a list
 /// of its own, which leaves gaps that the container instruction already accounts for; taking the
 /// table span instead would re-emit those nested instructions at the top level and corrupt the
 /// body. Held by value: an analysis further down the same thread's stack growing the map cannot
 /// invalidate a slice of `air_extra` belonging to another function.
-pub const ZDrainRange = struct {
+pub const ZCleanupRange = struct {
     off: u32,
     len: u32,
 };
@@ -2863,7 +2863,7 @@ pub fn deinit(zcu: *Zcu) void {
         zcu.zfn_frame_types.deinit(gpa);
         zcu.zfn_user_ret_types.deinit(gpa);
         zcu.zfn_task_types.deinit(gpa);
-        zcu.z_drain_ranges.deinit(gpa);
+        zcu.z_cleanup_ranges.deinit(gpa);
         var edge_it = zcu.zcall_edges.iterator();
         while (edge_it.next()) |entry| entry.value_ptr.deinit(gpa);
         zcu.zcall_edges.deinit(gpa);

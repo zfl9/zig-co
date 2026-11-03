@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // A defer whose scope is the loop body, not the function body. It becomes live when execution
 // enters that body and must run exactly once if the cancel is detected at the call site inside the
-// same body. The live set at a call site is the scope chain, so a drain that only replayed
+// same body. The live set at a call site is the scope chain, so a cleanup that only replayed
 // function-level defers would silently skip this one. Pinned (2026-09-17): g_d1 must be 1, terminal
 // state `.canceled`.
 var g_d1: u32 = 0;

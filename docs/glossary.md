@@ -33,7 +33,7 @@
 | segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal） | `Survey` |
 | body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录；种类统一为 `BodyKind`） | `Survey.BodyInfo` / `BodyKind` |
 | suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `FlatPlan.suspend_points` / `OrderWalk.suspend_points` |
-| drain（取消排出） | `@cancel` 时执行的那段 defer 体：Sema 把它当一段 `air_extra` 成员表登记进 `z_drain_ranges`，key = (func, 拥有它的 zcall 站)，pass 把它当普通 body 打标签、排序、splice；不是“排空队列” | `ZDrainKey` / `z_drain_ranges` / `zirZDeferDrain` |
+| cancel cleanup（取消清理） | `@cancel` 时执行的那段 defer 体的清理（产物 **defer cleanup body**）：Sema 把它当一段 `air_extra` 成员表登记进 `z_cleanup_ranges`，key = (func, 拥有它的 zcall 站)，pass 把它当普通 body 打标签、排序、splice；借 LLVM coroutine lowering 的 cleanup block，不是“排空队列” | `ZCleanupKey` / `z_cleanup_ranges` / `zirZDeferCleanup` |
 | call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/child frame；`user_args` 为 `[]CallArg`（实参与其 `param_ty` 配对）；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
 | call result 投递阶梯（三档） | 调用结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`call_result_slot`，跨挂起必须） | `deliveryPtr` / `zInstReadsStayInRun` |
 | 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`value_container_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`value_container_slot`，跨挂起） | `valueContainerStaysOnStack` / `brNamesContainerLive` |

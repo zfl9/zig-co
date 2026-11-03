@@ -4,14 +4,14 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // `@spawn` (and the `@resume` it needs to finish) inside a defer body. The defer is cloned into
-// the cancel drain of the zcall below, so the drain holds its own copy of the spawn, of the
+// the cancel cleanup of the zcall below, so the cleanup holds its own copy of the spawn, of the
 // inner `zcall` Sema cuts out of the block flow, and of the resume. The z instruction
-// search now reaches drains, so that copy expands too; the drain is spliced through the site's
-// recorded range (`zcu.z_drain_ranges`), which is what a rewrite has to re-point -- a drain has no
-// container payload. A drain the search misses keeps its z instruction, which the pass reports
+// search reaches cleanup bodies, so that copy expands too; the cleanup is spliced through the site's
+// recorded range (`zcu.z_cleanup_ranges`), which is what a rewrite has to re-point -- a cleanup has no
+// container payload. A cleanup the search misses keeps its z instruction, which the pass reports
 // at the declaration; `--debug-log z_lowering` names the failure origin (`failure: body-walk-tag tag=z_spawn`).
 //
-// The drain runs on the cancel arm, so main cancels the worker and the drain spawns and drives
+// The cleanup runs on the cancel arm, so main cancels the worker and the cleanup spawns and drives
 // its child there: the child's result is the observation.
 var g_spawned: u32 = 0;
 var g_child_done: u32 = 0;
@@ -44,6 +44,6 @@ pub fn main() !void {
     @cancel(rt, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .canceled) return error.WantCanceled;
-    if (g_spawned != 1) return error.DrainSpawnSkipped;
+    if (g_spawned != 1) return error.CancelCleanupSpawnSkipped;
     if (g_child_done != 105) return error.ChildNotDriven;
 }

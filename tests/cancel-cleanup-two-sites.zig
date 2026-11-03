@@ -3,14 +3,14 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Three cancel-drain sites in one body, the first two holding a nested body (the `if` inside the
-// defer). A drain's members live in `air_extra`, so the survey tables the drain as a body and walks
+// Three cancel cleanup sites in one body, the first two holding a nested body (the `if` inside the
+// defer). A cleanup's members live in `air_extra`, so the survey tables the cleanup as a body and walks
 // it -- and that walk tables the nested then/else bodies right after it. Cancelling at the third
 // site must run exactly the defers live there, in one pass: the outer one, the second site's block
 // one and the third site's two. The defer declared after the call is not registered at the site, so
-// the cut must not run it. Pinned (2026-10-21): the site-to-drain lookup used to assume the i-th
-// drain body sat at `drain_body_base + i`, which the nested bodies of an earlier drain break -- the
-// third site then ran the first drain's then-body, and emitting its instructions a second time
+// the cut must not run it. Pinned (2026-10-21): the site-to-cleanup lookup used to assume the i-th
+// cleanup body sat at `cleanup_body_base + i`, which the nested bodies of an earlier cleanup break -- the
+// third site then ran the first cleanup's then-body, and emitting its instructions a second time
 // failed the emitter's duplicate check.
 var g_first: u32 = 0;
 var g_second: u32 = 0;

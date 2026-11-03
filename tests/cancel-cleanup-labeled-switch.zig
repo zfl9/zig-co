@@ -3,11 +3,11 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// A labeled switch inside a defer body. The defer is cloned into the cancel drain of the zcall
-// below, and the drain copy of the `loop_switch_br` is a member of a body no container
-// references. The frame-slot collection enumerates the survey's bodies -- a drain is one of them
-// -- so the drain's switch gets the operand slot its head store and its `switch_dispatch` share,
-// and the cancel road runs the whole `continue :switch` cycle. A drain the enumeration misses leaves
+// A labeled switch inside a defer body. The defer is cloned into the cancel cleanup of the zcall
+// below, and the cleanup copy of the `loop_switch_br` is a member of a body no container
+// references. The frame-slot collection enumerates the survey's bodies -- a cleanup is one of them
+// -- so the cleanup's switch gets the operand slot its head store and its `switch_dispatch` share,
+// and the cancel road runs the whole `continue :switch` cycle. A cleanup the enumeration misses leaves
 // its switch without the operand slot its head store and `switch_dispatch` share, and the pass
 // is refused at the declaration instead of laying down the cycle.
 const Phase = enum { a, b };
@@ -33,7 +33,7 @@ pub fn main() !void {
     @cancel(rt, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .canceled) return error.WantCanceled;
-    // The drain runs on the cancel arm, so the switch has to walk both arms there: `.a` hands its
+    // The cleanup runs on the cancel arm, so the switch has to walk both arms there: `.a` hands its
     // operand back through the slot, and the body reached that way raises the counter once.
-    if (g_tail != 1) return error.DrainSwitchSkipped;
+    if (g_tail != 1) return error.CancelCleanupSwitchSkipped;
 }

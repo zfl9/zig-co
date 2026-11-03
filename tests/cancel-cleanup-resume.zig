@@ -3,13 +3,13 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// `@resume` inside a defer body: the drain copy drives a child that the worker spawned before its
-// suspension. The z instruction search now reaches drains, so that copy expands and the
-// expansion writes the drained member list back through the site's `zcu.z_drain_ranges` entry.
-// A drain the search misses keeps its z instruction, which the pass reports at the declaration;
+// `@resume` inside a defer body: the cleanup copy drives a child that the worker spawned before its
+// suspension. The z instruction search reaches cleanup bodies, so that copy expands and the
+// expansion writes the cleaned member list back through the site's `zcu.z_cleanup_ranges` entry.
+// A cleanup the search misses keeps its z instruction, which the pass reports at the declaration;
 // `--debug-log z_lowering` names the failure origin it stopped at (`failure: body-walk-tag tag=z_resume`).
 //
-// The drain runs on the cancel arm and reads the task local across the suspension, so the
+// The cleanup runs on the cancel arm and reads the task local across the suspension, so the
 // observation is both that the resume ran and that the child finished.
 var g_resumed: u32 = 0;
 var g_child_done: u32 = 0;
@@ -40,6 +40,6 @@ pub fn main() !void {
     @cancel(rt, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .canceled) return error.WantCanceled;
-    if (g_resumed != 1) return error.DrainResumeSkipped;
+    if (g_resumed != 1) return error.CancelCleanupResumeSkipped;
     if (g_child_done != 10) return error.ChildNotDriven;
 }

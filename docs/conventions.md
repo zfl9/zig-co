@@ -691,7 +691,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
 | 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`unlowered` 只描述未展开状态，不描述定位或投递。 |
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断是否有未降 z 指令，连 inserted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出的）、`Air.isZInsertedTag`（留给后端）；搜索待展开族用 `needsExpansionTag`。 |
-| 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；drain 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
+| 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；cleanup 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
 | 工具/测试名描述旧实现或旧 setup | 门名、测试名写成触发 setup 或旧 helper 的名字（如把失败门叫成旧理由门） | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
 | 边界词滞后于代码 | 旧 helper 名、旧字段名仍在门名、文档、注释里流通 | 代码、日志 key、门/工具、测试名、活文档同一批改；`docs/sessions/**` 等 dated 快照不追溯。 |
 | 同一个词借给不同层 | 运行期挂起位置叫 `site`；`ZTaskInfo` 与 `ZTaskTypes` 被当成同义词；`Air.ZSpawn` 与 `Zir.Inst.ZSpawn` 被误读成同一 payload | 同层一个词一个概念；跨层同名只有在所有者/阶段已限定且两边注释互相指认时才允许。`call site` / `spawn site` / `suspend point` 分开。 |
@@ -725,7 +725,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zTaskReservedFieldName`、`ZSpawn`、
   `z_label_blocks`。
 - **带标记的判据是主语是不是方言概念**，不是“这段代码属不属于 fork”：主题是 z 构造的带标记
-  （`writeZSpawn`、`emitZDeferDrain`、`airZCondBr`、`zAbiHiddenStart`），语义与 z 无关的通用 helper
+  （`writeZSpawn`、`emitZDeferCleanup`、`airZCondBr`、`zAbiHiddenStart`），语义与 z 无关的通用 helper
   不带（`wantSafetyByMode`、`fgIsUnused`、`currentBlockTerminated`）。上游文件里的 fork 构造天然带
   `z`（`zCallExpr`、`ZFnScope`），所以 `grep -E '\bz[A-Z]'` 仍是侵入面清单。
 - **tag handler 按上游 1:1 拼法**：`zir<Tag>`／`air<Tag>`／`write<Tag>`，`Z` 只出现在 tag 名词的位置
@@ -734,7 +734,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - **源级与 tag 分层**：关键字是 `zfn`／`zcall`；AST/ZIR/AIR tag 用 `z_*` 下划线形式（`.z_yield`、`.z_call`）。
   只有 tag 及其数据字段用 `z_call_*`（`z_call_count`、`z_call_inst`），源级调用图仍用 `zcall_edges`。
 - **tag 声明顺序**：`z_yield`／`z_call`／`z_spawn`／`z_resume`／`z_cancel`／`z_task`；ZIR 辅助类型随后
-  （`z_task_ty`／`z_resume_arg_ty`／`z_ctx_init_args_ty`／`z_defer_drain`）；pass 生成的
+  （`z_task_ty`／`z_resume_arg_ty`／`z_ctx_init_args_ty`／`z_defer_cleanup`）；pass 生成的
   `z_label`／`z_br`／`z_cond_br` 最后。按 payload/打印器分组的 switch 臂保持组内序。
 - **常量跨文件单源**：`z_hidden_param_count` 定义在生产者 `AstGen.zig`（`pub`），其余文件从
   `std.zig.AstGen` 读取，同名字面量不得复写；`Type.isZFn`／`FuncType.is_zfn` 是唯一判别位，不另建旁表。

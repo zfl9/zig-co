@@ -15,7 +15,7 @@ zfn pruned(g: std.mem.Allocator) u32 {
     _ = g;
     var n: u32 = 0;
     {
-        // An ordinary defer, not a cancel drain: drains are cloned at zcall sites only, and this
+        // An ordinary defer, not a cancel cleanup: cleanups are cloned at zcall sites only, and this
         // body has none.
         defer n += 1;
         if (off) _ = @yield();

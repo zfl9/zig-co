@@ -3,14 +3,14 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// `@cancel` inside a defer body: the drain copy requests the cancel for a child the worker
-// spawned before its suspension. The z instruction search now reaches drains, so that copy
-// expands and the expansion writes the drained member list back through the site's
-// `zcu.z_drain_ranges` entry. A drain the search misses keeps its z instruction, which the
+// `@cancel` inside a defer body: the cleanup copy requests the cancel for a child the worker
+// spawned before its suspension. The z instruction search reaches cleanup bodies, so that copy
+// expands and the expansion writes the cleaned member list back through the site's
+// `zcu.z_cleanup_ranges` entry. A cleanup the search misses keeps its z instruction, which the
 // pass reports at the declaration; `--debug-log z_lowering` names the failure origin it stopped at
 // (`failure: body-walk-tag tag=z_cancel`).
 //
-// The drain runs on the cancel arm and reads the task local across the suspension; it observes the
+// The cleanup runs on the cancel arm and reads the task local across the suspension; it observes the
 // flag it just set, which is the cooperative contract (`@cancel` sets it, the leaf senses it).
 var g_canceled: u32 = 0;
 var g_saw_canceling: u32 = 0;
@@ -39,6 +39,6 @@ pub fn main() !void {
     @cancel(rt, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .canceled) return error.WantCanceled;
-    if (g_canceled != 1) return error.DrainCancelSkipped;
+    if (g_canceled != 1) return error.CancelCleanupSkipped;
     if (g_saw_canceling != 1) return error.CancelFlagNotSet;
 }

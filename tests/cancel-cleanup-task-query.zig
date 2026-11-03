@@ -3,11 +3,11 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// `@task().canceling` inside a defer body. The defer is cloned into the cancel drain of the
-// zcall below, and the drain copy of the `z_task` z instruction is a member of a body no
+// `@task().canceling` inside a defer body. The defer is cloned into the cancel cleanup of the
+// zcall below, and the cleanup copy of the `z_task` z instruction is a member of a body no
 // container references. The in-place rewrite that replaces every `z_task` with the hidden task
-// parameter now enumerates the survey's bodies -- a drain is one of them -- so the drain copy is
-// rewritten too and the emitter lays the read down. A drain the enumeration misses keeps its
+// parameter now enumerates the survey's bodies -- a cleanup is one of them -- so the cleanup copy is
+// rewritten too and the emitter lays the read down. A cleanup the enumeration misses keeps its
 // `z_task` z instruction, which the pass reports at the declaration; `--debug-log z_lowering`
 // names the failure origin (`failure: body-walk-tag tag=z_task`).
 var g_saw_canceling: u32 = 0;
@@ -29,7 +29,7 @@ pub fn main() !void {
     @cancel(rt, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .canceled) return error.WantCanceled;
-    // The drain runs on the cancel arm, where the flag is set: the read there has to name the
-    // task the drain belongs to, so the counter rises exactly once.
-    if (g_saw_canceling != 1) return error.DrainTaskQuerySkipped;
+    // The cleanup runs on the cancel arm, where the flag is set: the read there has to name the
+    // task the cleanup belongs to, so the counter rises exactly once.
+    if (g_saw_canceling != 1) return error.CancelCleanupTaskQuerySkipped;
 }

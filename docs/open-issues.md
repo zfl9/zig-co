@@ -89,8 +89,7 @@ resume 后参数位置的形状钉与性能读数。
 
 ## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
 
-**状态**：open（2026-11-03 裁定）。剩余批次：drain、road；
-`Arm` 后缀、resume 术语与 `leftover→unlowered` 已完成。§4.1 的 abstain 与 §4.2 的 survey/census 待拍板。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
+**状态**：open（2026-11-03 裁定）。剩余批次：road（纯注释）；§4.1 的 abstain 与 §4.2 的 survey/census 待拍板。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
 `docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
 `conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
@@ -101,30 +100,20 @@ resume 后参数位置的形状钉与性能读数。
 
 | 现名 | 所指 | 终名 | 依据／备注 |
 |---|---|---|---|
-| drain | `@cancel` 时执行的 defer 体：Sema 按 `(func, owning zcall site)` 登记，pass 把它当 body 排序、splice 到该站点的 cancel arm | 概念 **cancel cleanup**，产物 **defer cleanup body** | 最近的 standard analogue 是 LLVM coroutine lowering 的 cleanup block（`coro.destroy` 的落点）；`z-spec.md` 用的是“取消回卷／子帧析构”，代码不应另造 drain；glossary 现在必须声明“不是排空队列”，正是借错域的迹象 |
 | road | 控制流路径（done/cancel/error/out-of-range） | 注释统一 **path** | 同文件已经在用 path 表达同一概念（success path／return path／lowering path）；`z_lowering.zig` 59 处、`Sema.zig` 3 处，纯注释 |
 
-**drain 的符号面**（改名时逐项点名，最后再读一遍语义）：
+**drain → cancel cleanup**（已完工）：`@cancel` 时执行的 defer 体，概念 **cancel cleanup**，产物
+**defer cleanup body**。最近的 standard analogue 是 LLVM coroutine lowering 的 cleanup block
+（`coro.destroy` 的落点）；`z-spec.md` 用“取消回卷／子帧析构”，代码不再另造 drain。
 
-- ZIR：`z_defer_drain` → **`z_defer_cleanup`**（`lib/std/zig/Zir.zig` 的 tag 列表／Data／
-  FieldEnum／formatter，`lib/std/zig/AstGen.zig` 的发射与 `unreachable`）；
-  `zirZDeferDrain` → **`zirZDeferCleanup`**（`Sema.zig` 分发＋实现），
-  `writeZDeferDrain` → **`writeZDeferCleanup`**（`print_zir.zig`）。
-  `z_defer_drain` 是 enum 成员不是 `fn`/`const`，rename 工具对这些文件要 `--allow-undeclared`；
-  ZIR dump 文本会变，缓存会失效，没有用户可见语言面。
-- Zcu 表：`z_drain_ranges` → **`z_cleanup_ranges`**；`ZDrainKey`/`ZDrainRange` →
-  **`ZCleanupKey`/`ZCleanupRange`**。
-- pass：`DrainBody`/`DrainBodies` → **`CleanupBody`/`CleanupBodies`**；`FuncDrain` → **`FuncCleanup`**；
-  `copyFuncDrains` → **`copyFuncCleanups`**；`BodyKind.drain_body` → **`cleanup_body`**；
-  `drain_ordinal`/`drain_ranges`/`drain_owners`/`drain_bodies`/`drain_body_base` 等 → `cleanup_*`；
-  `writeDrainBody`/`emitZDeferDrain`/`drainRangeOf` 等同族。
-- 测试文件名（`git mv`，suite 按文件名发现，矩阵计数不变）：`tests/drain-cancel.zig`、
-  `drain-labeled-switch.zig`、`drain-resume.zig`、`drain-spawn.zig`、`drain-task-query.zig`、
-  `cancel-drain-two-sites.zig`；正文提到 drain 的 `cancel-scoped-defer.zig`、`zcall-pruned-callee.zig`
-  只改正文，不改文件名。
-- 活文档：`docs/glossary.md` 的 drain 行、`docs/conventions.md` 的命名示例（`z_defer_drain`）、
-  `docs/fork-divergence.md` 的文字与逐文件读数（改名后行数会动，按测量刷新处理）。
-  `docs/z-spec.md` 没有 “drain”，**不要**把该词引进 spec；spec 继续用“取消回卷／子帧析构”。
+符号面：ZIR `z_defer_cleanup` / `zirZDeferCleanup` / `writeZDeferCleanup`；Zcu `z_cleanup_ranges` /
+`ZCleanupKey` / `ZCleanupRange`；pass `CleanupBody` / `CleanupBodies` / `FuncCleanup` /
+`copyFuncCleanups` / `BodyKind.cleanup_body` / `cleanup_ordinal` / `cleanup_ranges` /
+`cleanup_owners` / `cleanup_bodies` / `cleanup_body_base` / `writeCleanupBody` /
+`cleanupRangeOf` / `cleanupBodyFor` / `cleanups_used`；decode origin `order-walk-cleanup`。
+测试文件名 `tests/cancel-cleanup-*.zig`（suite 按文件名发现，矩阵计数不变）；正文提到该词的
+`cancel-scoped-defer.zig`、`zcall-pruned-callee.zig` 只改正文。`docs/z-spec.md` 不引入该词，
+继续用“取消回卷／子帧析构”。
 
 **暂不动，等 §4.2 调研**：`survey`、`census`。**其余保留，不为了“标准化”而动**：`audit`、`plan`、
 `drive`/`driver`、`slot`、`spill`、`frame`、`prologue`、`segment`、`body`、`prong`、
@@ -178,7 +167,7 @@ walk 的 else arm “refuses the function”；日志 `walk-abstain:`、`LocalDe
 **现状与区别**（两者不是同义词，用户的“很接近”是语域接近，不是所指相同）：
 
 - **`Survey`**（`z_lowering.zig` 的 `const Survey`，约 176 处）：对 Sema 原始体的递归只读扫描，产出 body
-  归属、挂起点、段号、drain 表；是**结构索引**。
+  归属、挂起点、段号、cleanup 表；是**结构索引**。
 - **`census`**（约 22 处）：`z-census:` 的 z 指令计数、frame-byte census、delivery tier census；
   是**数值 tally**。这个词还命名了只读仪器树：`work/tools/census/`（`census-frame-bytes.py` 等）
   以及 `docs/perf-baseline.md`/`work/tools/README.md` 的引用；若在 pass 里改成 `counts`，
@@ -294,7 +283,7 @@ resume block head 之后的代码分两种：
 drive/spawn 走 expansion 子阶段，yield/call 走 emitter，z_task 由 `lowerZTaskInst` 重写”。除此之外不做
 `expand` 的批量改名。
 
-**批次与顺序**（按内容命名，不设字母代号）：drain → road（纯注释）；`expand` 只修 glossary；abstain 与 survey/census 等调研/拍板后做。新项与 drain/road
+**批次与顺序**（按内容命名，不设字母代号）：road（纯注释）；`expand` 只修 glossary；abstain 与 survey/census 等调研/拍板后做。新项与 road
 不混提交；施工顺序按用户指定。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
 `--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。

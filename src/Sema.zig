@@ -59,9 +59,9 @@ owner: AnalUnit,
 /// in the case of an inline or comptime function call.
 /// This could be `none`, a `func_decl`, or a `func_instance`.
 func_index: InternPool.Index,
-/// z-dialect: the most recent `zcall` z instruction AIR ref in the function under analysis -- the drain
-/// association anchor, since AstGen emits a site's drain right after the site itself. Sema-local
-/// state, no mutex needed.
+/// z-dialect: the most recent `zcall` z instruction AIR ref in the function under analysis -- the
+/// cleanup association anchor, since AstGen emits a site's cleanup right after the site itself.
+/// Sema-local state, no mutex needed.
 z_last_zcall: Air.Inst.Ref = .none,
 z_last_zcall_func: InternPool.Index = .none,
 /// Whether the type of func_index has a calling convention of `.naked`.
@@ -1309,7 +1309,7 @@ fn analyzeBodyInner(
             .mul_add                      => try sema.zirMulAdd(block, inst),
             .builtin_call                 => try sema.zirBuiltinCall(block, inst),
             // z-dialect: the coroutine primitives and the three helpers around them. Sema emits the
-            // AIR z instructions here (the drain node side-stores its range instead);
+            // AIR z instructions here (the cleanup node side-stores its range instead);
             // expanding them is the lowering pass's job.
             .z_yield                      => try sema.zirZYield(block, inst),
             .z_call                       => try sema.zirZCall(block, inst),
@@ -1320,7 +1320,7 @@ fn analyzeBodyInner(
             .z_task_ty                    => try sema.zirZTaskTy(block, inst),
             .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
             .z_ctx_init_args_ty           => try sema.zirZCtxInitArgsTy(block, inst),
-            .z_defer_drain                => try sema.zirZDeferDrain(block, inst),
+            .z_defer_cleanup              => try sema.zirZDeferCleanup(block, inst),
             .@"resume"                    => try sema.zirResume(block, inst),
             .for_len                      => try sema.zirForLen(block, inst),
             .validate_array_init_ref_ty   => try sema.zirValidateArrayInitRefTy(block, inst),
@@ -7685,16 +7685,16 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     });
 }
 
-/// z-dialect: cancel-drain range for one `zcall` site. The clone range is analyzed into a side
+/// z-dialect: cancel cleanup range for one `zcall` site. The clone range is analyzed into a side
 /// sub-block, never inline: normal flow must not run it, and no AIR z instruction is emitted (the flat
 /// emitter splices the recorded indices onto the cancel arm of the site's done road). The range
 /// is referenced by no body, so the lowering must treat its members as live instructions.
-/// A z instruction with no associated site degrades to a skip, which is the behavior without any drain
+/// A z instruction with no associated site degrades to a skip, which is the behavior without any cleanup
 /// at all. Returns void, like the `.@"defer"` case, which likewise emits nothing itself.
-fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const zcu = sema.pt.zcu;
-    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_drain;
-    const drain_body = sema.code.bodySlice(inst_data.index, inst_data.len);
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_cleanup;
+    const cleanup_body = sema.code.bodySlice(inst_data.index, inst_data.len);
     // The anchor names the `zcall` site this instruction follows in the ZIR stream, so it belongs
     // to the point before the body analysis below -- that analysis is exactly where "now" stops
     // being this instruction's position. AstGen bans `zcall` (and `@yield`) inside defer/errdefer,
@@ -7704,21 +7704,21 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     const owner_func = sema.z_last_zcall_func;
     var sub = block.makeSubBlock();
     defer sub.instructions.deinit(sema.gpa);
-    // A drain body is closed by a trailing `.break_inline` exactly like a defer body, so the walk
+    // A cleanup body is closed by a trailing `.break_inline` exactly like a defer body, so the walk
     // reports the inline break instead of returning normally. That is the contract the `.@"defer"`
     // case already relies on, so catch it here and keep the analyzed members.
-    sema.analyzeBodyInner(&sub, drain_body) catch |err| switch (err) {
+    sema.analyzeBodyInner(&sub, cleanup_body) catch |err| switch (err) {
         error.ComptimeBreak => {},
         else => |e| return e,
     };
     std.debug.assert(sema.z_last_zcall == owner and sema.z_last_zcall_func == owner_func);
-    // Empty drains never reach here (AstGen skips emission); degrade to a skip.
+    // An empty cleanup never reaches here (AstGen skips emission); degrade to a skip.
     if (sub.instructions.items.len == 0) return .void_value;
     if (owner == .none or owner_func != sema.func_index) return .void_value;
     // Record the members the way every other AIR body is recorded: as an `air_extra` slice of
-    // instruction indices. That makes the drain a body the lowering can table and label like any
+    // instruction indices. That makes the cleanup a body the lowering can table and label like any
     // other, so its members reach the emitter through the same walk -- and the cross-suspend
-    // read of a call result lands inside the drain, ahead of the instruction that reads it,
+    // read of a call result lands inside the cleanup body, ahead of the instruction that reads it,
     // instead of after it. The list is not contiguous with the AIR table and does not need to
     // be: a defer body holding an inline block registers that block's body in a list of its own,
     // and the container instruction already accounts for it.
@@ -7728,7 +7728,7 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    try zcu.z_drain_ranges.put(sema.gpa, .{
+    try zcu.z_cleanup_ranges.put(sema.gpa, .{
         .func = sema.func_index,
         .owner = owner,
     }, .{ .off = off, .len = @intCast(members.len) });
@@ -8009,7 +8009,7 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // User-level discard checks (UserRet type; same semantics as ordinary calls'
     // ensure_result_used).
     if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
-    // z-dialect: drain association anchor (the next drain z instruction belongs to this site).
+    // z-dialect: cleanup association anchor (the next cleanup z instruction belongs to this site).
     sema.z_last_zcall = z_inst;
     sema.z_last_zcall_func = sema.func_index;
     return z_inst;
