@@ -89,37 +89,26 @@ resume 后参数位置的形状钉与性能读数。
 
 ## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
 
-**状态**：open（2026-11-03 裁定）。剩余批次：road（纯注释）；§4.1 的 abstain 与 §4.2 的 survey/census 待拍板。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
+**状态**：open。剩余四项：road（纯注释）、`expand` 的 glossary 措辞、§4.1 的 abstain、
+§4.2 的 survey/census。已完工批次与保留项的判词见 `closed-issues.md` 的术语收口行。目标：把 pass
+的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
 `docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
 `conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
 除这两处外不允许旧名残留。每批动手前先读懂该词的代码与逻辑现状，改完读一遍新名字
 （英文是否准确、优雅，是否和实际行为一致），不要机械替换，也不要做一半。
 
-**裁定**
+**剩余批次**
 
-| 现名 | 所指 | 终名 | 依据／备注 |
-|---|---|---|---|
-| road | 控制流路径（done/cancel/error/out-of-range） | 注释统一 **path** | 同文件已经在用 path 表达同一概念（success path／return path／lowering path）；`z_lowering.zig` 59 处、`Sema.zig` 3 处，纯注释 |
+| 项 | 内容 | 状态 |
+|---|---|---|
+| road | 控制流路径（done/cancel/error/out-of-range）→ 注释统一 **path** | 待施工 |
+| expand | 只修 glossary 的“待展开的五个”措辞，不做批量改名 | 待施工 |
+| abstain | §4.1 | 待拍板 |
+| survey / census | §4.2 | 待拍板 |
 
-**drain → cancel cleanup**（已完工）：`@cancel` 时执行的 defer 体，概念 **cancel cleanup**，产物
-**defer cleanup body**。最近的 standard analogue 是 LLVM coroutine lowering 的 cleanup block
-（`coro.destroy` 的落点）；`z-spec.md` 用“取消回卷／子帧析构”，代码不再另造 drain。
-
-符号面：ZIR `z_defer_cleanup` / `zirZDeferCleanup` / `writeZDeferCleanup`；Zcu `z_cleanup_ranges` /
-`ZCleanupKey` / `ZCleanupRange`；pass `CleanupBody` / `CleanupBodies` / `FuncCleanup` /
-`copyFuncCleanups` / `BodyKind.cleanup_body` / `cleanup_ordinal` / `cleanup_ranges` /
-`cleanup_owners` / `cleanup_bodies` / `cleanup_body_base` / `writeCleanupBody` /
-`cleanupRangeOf` / `cleanupBodyFor` / `cleanups_used`；decode origin `order-walk-cleanup`。
-测试文件名 `tests/cancel-cleanup-*.zig`（suite 按文件名发现，矩阵计数不变）；正文提到该词的
-`cancel-scoped-defer.zig`、`zcall-pruned-callee.zig` 只改正文。`docs/z-spec.md` 不引入该词，
-继续用“取消回卷／子帧析构”。
-
-**暂不动，等 §4.2 调研**：`survey`、`census`。**其余保留，不为了“标准化”而动**：`audit`、`plan`、
-`drive`/`driver`、`slot`、`spill`、`frame`、`prologue`、`segment`、`body`、`prong`、
-`dispatch`、`decode`、`site`/`point`。理由：要么本身是标准词（spill/frame/prologue/prong/
-dispatch），要么是已由 glossary 钉住且无歧义的工程词（drive 是异步运行时标准用法）。
-`arm` 只保留给真正的 CFG 分支臂；tag handler 的 `Arm` 后缀见 §4.3。
+`road` 的面：`z_lowering.zig` 47 处、`Sema.zig` 3 处，另有 `Compilation.zig`、`codegen/llvm.zig`、
+`lib/std/ztask.zig` 的零散命中；纯注释，不混提交。
 
 ### 4.1 待调研：abstain
 
@@ -190,81 +179,7 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 “survey 七处”与 `docs/perf-baseline.md` 的 `census` 引用同步；`work/tools/census/` 的去留
 按上一条的“一个概念一个词”规则一并裁定。
 
-### 4.3 复审补充：resume 块、unlowered、arm 与 expansion（2026-11-03）
-
-**状态**：方向已复审。状态列写的是这条结论在活树里的落地情况：已确认 = 不改；已完工 = 已落地；
-待施工 = 尚未改代码。
-
-| 项 | 结论 | 状态 |
-|---|---|---|
-| `rejoin` | 活表面 0 处；`docs/sessions/2026-09-04-zpass-l2a-handoff.md` 冻结 3 处；`lib/libc`、`lib/libtsan` 的 `REJOIN`/`BeforeJoin` 是无关上游命中。退役，不再作为活术语。 | 已确认 |
-| `resume entry` | 改 **`resume block`**，对齐 `z-spec.md` 的“resume 块”；`R` 只作 spec 证明记号，不进入代码/文档术语；需要指块头时说 **`resume block head`**。 | 已完工 |
-| `resume copy arm` | 去掉 `arm`；动作名定为 **`resume value save`**，函数 **`emitYieldResumeSave`**。`save` 描述目的，`yield` 前缀保留以区别于 driver 侧 `emitDriveResumeStore`。 | 已完工 |
-| `leftover` | 改 **`unlowered`**；`unlowered_z_inst` 作为 check 名。`residual` 活表面已为 0，只剩冻结记录。 | 已完工 |
-| `ResumeArg` / `resume_arg` | 不改。`ResumeArg` 是用户写在 `ZTaskContext` 的语言面类型名；`z_resume_arg_ty` 是它的 ZIR 对应 tag。 | 已确认 |
-| `Arm` 后缀 | `arm` 只留给真正的 CFG 分支臂；tag handler 的 `Arm` 后缀去掉，改为 `emit*`。 | 已完工 |
-| `expand` | 不是 `lower` 的同义词：lowering 是整个 pass，expansion 是其中把 z 指令展开成序列的子阶段。`needsExpansionTag` 只覆盖 drive/spawn 子阶段，不改成 `needsLoweringTag`。 | 已确认，只修文档 |
-
-#### 4.3.1 `rejoin`
-
-旧名同时指两个范围：文档里的“恢复点前半段”，和函数 `emitYieldRejoin` 实际只做的 yield resume
-值复制。后者只发 `payload load → frame slot store`，没有 label、没有 branch，不是 CFG join。活表面
-改名后已无 `rejoin`；`docs/sessions` 的旧记录保留。检索时排除冻结两处：
-
-`git grep -in rejoin -- . ':!docs/sessions' ':!docs/discussions'`
-
-上游 `lib/libc`、`lib/libtsan` 的命中是网络常量或 `BeforeJoin`，与 z lowering 无关。
-
-#### 4.3.2 resume 块与 resume value save
-
-恢复侧只用 `resume block`：两个既有 `entry` 各指别的东西——pc=0 的首次入口，以及 `Task.entry`
-（lowered zfn 函数指针）。每次 resume 仍从函数顶部进入并跑 prologue，再由 entry dispatch 跳到
-续点 label；该 label 不是函数入口，而是 **resume block** 的头（**resume block head**）。
-`z-spec` §2/§4 已经用“resume 块”和“resume 块头的物化”；`R` 只是 spec 证明记号，不进入代码/文档
-术语。
-
-resume block head 之后的代码分两种：
-
-- `zcall`：重新派生 child 指针、从 child frame 重载参数、取 result pointer，然后 call；
-- `yield`：frame 档把 `task.state.resuming` 的值写入 frame slot；direct 档不写入，读者在 use 点读 payload。
-
-后者的写入是一段直线代码，不是分支臂，所以动作名是 **`resume value save`**，函数
-**`emitYieldResumeSave`**：`save` 描述目的（把 resume 值保存下来跨下一次 resume），`yield` 前缀
-保留以区别于 driver 侧 `emitDriveResumeStore`。`resume block` 与 `materialize`（物化）是同一张
-`yield_slot` 表的两个视角：物化是规划视角（哪些值需要进槽），resume block 是发射视角（那段代码
-长什么样），两术语并存、不合并。
-
-#### 4.3.3 `leftover` → `unlowered`
-
-`unlowered` 描述契约（lowering 没有消除它），与 `z_lowering` 对齐，且覆盖六个 frontend tags；
-`unexpanded` 不行，因为 `z_task` 不是 expand 而是 `lowerZTaskInst` 重写。
-
-符号面：`Failure.unlowered_z_inst`（普通函数留下的 z 指令标签，即终端报告的证据）
-`LoweredAirViolation.unlowered_z_inst` 与 token `unlowered-z-inst`；`countUnloweredZInsts` /
-`firstUnloweredTag` / `unlowered_count` / `unlowered_tag`；`failZUnlowered`；日志事件 `unlowered:`；
-门 `z-unlowered` / `check-z-unlowered.sh`。`not_lowered_*` 是条件变量，不用 `not_lowered_unlowered`。
-
-只覆盖 z-instruction 语义；`src/Package/Fetch.zig`、`src/translate_c.zig`、`src/main.zig`、
-`src/Sema/bitcast.zig`、`work/tools/lib/dir.sh` 里的通用“剩余文件/剩余位”不在此列。
-
-#### 4.3.4 `ResumeArg` 与 `resume_arg`
-
-不改。`ZTaskContext.ResumeArg` 是用户声明的类型，同时是 `@yield` 的返回类型和 `@resume` 的参数类型；
-`z_resume_arg_ty` / `zirZResumeArgTy` 是 ZIR 侧对应物。改它要同步 spec、guide、所有 tests 与用户代码，
-属于语言面/API 变更，不是术语收口。
-
-三个层次保持区分：`ResumeArg` 是类型，resume value 是值，resume payload（`task.state.resuming`）
-是存储。`resume argument`（driver 视角）和 `resume value`（yield 视角）只用于文档措辞，不改类型名。
-
-#### 4.3.5 `Arm` 后缀
-
-`arm` 只保留给真正的 CFG 分支臂：`emitCondBrArm`（`cond_br` 的 then/else prong）与 `emitTryArm`
-（`try` 的 error arm）保留后缀。`emitBody` 的 tag handler 不带 `Arm`，按 tag 命名：`emitYield`、
-`emitBr`、`emitRet`、`emitRepeat`、`emitZCall`、`emitSwitchDispatch`。`emitZCall` 的 `Z` 区分它与
-`emitChildCall`：前者是 `.z_call` 的 handler（另管 continuation label 的编号与落点），后者只发射
-子调用本身。
-
-#### 4.3.6 `expand` 盘点
+### 4.3 `expand` 的 glossary 措辞（待施工）
 
 `expand` 不是 `lower` 的同义词，至少四类：
 
@@ -283,17 +198,15 @@ resume block head 之后的代码分两种：
 drive/spawn 走 expansion 子阶段，yield/call 走 emitter，z_task 由 `lowerZTaskInst` 重写”。除此之外不做
 `expand` 的批量改名。
 
-**批次与顺序**（按内容命名，不设字母代号）：road（纯注释）；`expand` 只修 glossary；abstain 与 survey/census 等调研/拍板后做。新项与 road
-不混提交；施工顺序按用户指定。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
+**批次与顺序**：road → expand glossary；abstain 与 survey/census 等拍板后做。新项与 road 不混提交；
+施工顺序按用户指定。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
 `--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。
 
-**完成判据**：活树 `git grep` 旧词为空（frozen 两处、以及本文件 §4 的对照/裁定行除外）；新名字在英文里读得通、与实际行为一致；
+**完成判据**：活树 `git grep` 旧词为空（frozen 两处除外）；新名字在英文里读得通、与实际行为一致；
 日志 token／事件名／schema／门／测试／活文档全部同步；glossary 与 failure-handling 已更新；
-全量矩阵绿。旧词判据按概念限定：`rejoin`、resume 恢复侧的旧 `entry`/`copy` 拼法、
-z-instruction 语义的 `leftover`/`residual` 在活表面为空；`expand` 不是旧词；
-`Arm` 清理后，tag handler 的旧 `*Arm` 名消失，`emitCondBrArm`/`emitTryArm` 保留。
-`src/Package/Fetch.zig` 等通用“剩余文件/剩余位”不在此列。
+全量矩阵绿。road 批另需 `git grep -nE '\broad\b'` 在活表面为空（`lib/libc`、`src/libs/musl.zig`
+等上游命中不在此列）。
 
 ## 5. 复现命令
 
@@ -316,15 +229,17 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 6. 当前水线（唯一基准）
 
-指纹 `2977c95e90b879a9bc52a92bcf6dbcdba5bce6627d8c1fe011624c8e3b4f967c`
+指纹 `d1eab069cdb77cd2870e8e572a2e6dd3ae6c3e3aeaecc532f31633cba0108b0b`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-11-03，Debug；frontend z tag 与 leftover z instruction 的集合、实例、
-日志 token、事件、schema、门与测试名在活代码与活文档中同步）：
-**BUILD OK**；`./work/run-tests.sh` **630/630**、`./work/run-reject.sh` **81/81**、
-`./work/gates.sh` **33/33 pass / 0 red / 0 skip**、`./work/run-unit.sh` **75/75**、`teeth` **30/30**、
-`check-guard-coverage.sh` `guards=56 covered=41 gaps=0 allowlisted=15 pins=20`、
-`log-schema` **42 行 / 20 helper 字段 / 32 事件**、`failure-origins` 6 helpers ＋ `spawnRefusal`
-＋ 5 first-cause、`walk-lockstep` `tags=221 visit=217 live=221 extra_rows=34 abstain=4`。
+本指纹上的定向验证（2026-11-03，Debug）：**BUILD OK**；`./work/run-unit.sh` **75/75**；
+`./work/run-tests.sh cleanup cancel defer` **45/45**；
+`./work/gates.sh --only zir-lockstep,log-schema,failure-origins,glossary,walk,air-data,annot,dup,z-unlowered,work-tree,source-doc-refs,teeth`
+**12/12 pass / 0 red / 0 skip**（filtered=21，其余门未跑）。
+
+**全量矩阵未在本指纹上重跑**：本轮术语收口批次只做定向验证，更早的全量读数属于更早的指纹，不能
+当成本指纹的水线。下次收口必须在本指纹（或其继任）上跑全量 `./work/run-tests.sh`、
+`./work/run-reject.sh`、`./work/run-unit.sh`、`./work/gates.sh` 后再报水线，并替换本节读数；
+未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。
