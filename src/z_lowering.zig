@@ -8770,13 +8770,13 @@ const Emitter = struct {
                         return .{ .failure = failure };
                 },
                 .z_call => {
-                    if ((try self.emitCallArm(inst)).failureOrNull()) |failure|
+                    if ((try self.emitZCall(inst)).failureOrNull()) |failure|
                         return .{ .failure = failure };
                 },
                 // A yield suspends the task at the static exit tail after recording the
                 // continuation; the driver re-enters it through the pc dispatch.
                 .z_yield => {
-                    if ((try self.emitYieldArm(inst)).failureOrNull()) |failure|
+                    if ((try self.emitYield(inst)).failureOrNull()) |failure|
                         return .{ .failure = failure };
                 },
                 // A loop body is entered by falling into it and re-entered from the `repeat` at
@@ -8788,19 +8788,19 @@ const Emitter = struct {
                         return .{ .failure = failure };
                 },
                 .repeat => {
-                    return try self.emitRepeatArm(inst);
+                    return try self.emitRepeat(inst);
                 },
                 .br => {
-                    return try self.emitBrArm(inst);
+                    return try self.emitBr(inst);
                 },
                 .ret, .ret_safe, .ret_load => {
-                    return try self.emitRetArm(inst);
+                    return try self.emitRet(inst);
                 },
                 .switch_br, .loop_switch_br => {
                     return try self.emitSwitch(inst, join);
                 },
                 .switch_dispatch => {
-                    return try self.emitSwitchDispatchArm(inst);
+                    return try self.emitSwitchDispatch(inst);
                 },
                 // A store whose value a call site already delivered into that destination: the
                 // child wrote it, so the store itself carries no code.
@@ -8946,7 +8946,7 @@ const Emitter = struct {
     ///
     /// The continuation's number is taken here, before the child call emits, because the call site draws
     /// numbers of its own from the same counter while it works.
-    fn emitCallArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    fn emitZCall(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const after_label = self.next_label;
         self.next_label += 1;
         if ((try self.emitChildCall(inst, after_label)).failureOrNull()) |failure|
@@ -8956,7 +8956,7 @@ const Emitter = struct {
     }
 
     /// Suspend the task for a `yield`, recording the continuation the driver re-enters through.
-    fn emitYieldArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    fn emitYield(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const continuation_label = self.plan.cont_label.get(inst) orelse
             return .{ .failure = decodeFailure("body-walk-yield-cont") };
         // A valued yield is claimed by one of the two tiers; a zero-width one is claimed by neither
@@ -8986,7 +8986,7 @@ const Emitter = struct {
     }
 
     /// Close a loop body by branching back to the body it repeats.
-    fn emitRepeatArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const loop_inst = dataOf(self.sema, inst).repeat.loop_inst;
         const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse
             return .{ .failure = decodeFailure("body-walk-repeat") };
@@ -8995,7 +8995,7 @@ const Emitter = struct {
     }
 
     /// Branch to a block, copying the carried value into the block's slot first when it has one.
-    fn emitBrArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    fn emitBr(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const br_data = dataOf(self.sema, inst).br;
         const target_block = br_data.block_inst;
         if (self.carriesValue(target_block)) {
@@ -9025,11 +9025,11 @@ const Emitter = struct {
 
     /// Deliver a result and leave the body.
     ///
-    /// Most results are already where the driver reads them, so the arm's job is to decide which of
-    /// the three ways that happened and store only when it did not. A result with no runtime bits is
+    /// Most results are already where the driver reads them, so the handler only decides which of
+    /// the three ways that happened and stores only when it did not. A result with no runtime bits is
     /// the fourth shape and needs no store at all: `result_ptr` is null, the caller hands a null, and
     /// every reader names the type's one value.
-    fn emitRetArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    fn emitRet(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const operand = dataOf(self.sema, inst).un_op;
         if (tagOf(self.sema, inst) == .ret_load) {
             // The composite went through `ret_ptr`, which the prologue redirected at the caller's
@@ -9068,7 +9068,7 @@ const Emitter = struct {
     ///
     /// `block_inst` names the switch (an index, so the operand is the only word to carry) and the
     /// instruction is a terminator, so what follows this case is dead.
-    fn emitSwitchDispatchArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const br = dataOf(self.sema, inst).br;
         const head_label = self.loop_switch_head.get(br.block_inst) orelse
             return .{ .failure = decodeFailure("body-walk-dispatch-head") };
@@ -11380,7 +11380,7 @@ fn emitPlan(
     }
     // A result with no runtime bits has no location to hand a child: this body builds no result
     // material, and it passes a typed null on (`emitChildCall`) while its own `ret` stores nothing
-    // (`emitRetArm`). `void` is the common case, but every zero-width type takes the same road.
+    // (`emitRet`). `void` is the common case, but every zero-width type takes the same road.
     const result_has_bits = result_ty.hasRuntimeBits(zcu);
     // The prologue re-emits the parameter loads and the return pointer, and the walker
     // rewrites every argument use; the body walk skips `.arg` and the value-carrying debug

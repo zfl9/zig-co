@@ -107,7 +107,7 @@ def expands(lines: list[str], body: str) -> bool:
 
     One hop, not the whole call graph. The question is whether *this arm* expands a body, and an arm
     that delegates expands it exactly when the method it names does. Following the chain further
-    would answer a different question -- `emitCallArm` hands its work to `emitChildCall`, which lays
+    would answer a different question -- `emitZCall` hands its work to `emitChildCall`, which lays
     down a child's entry through machinery every site shares, so the chain reaches `emitChild` from
     a tag that carries no body at all. At that depth the check would call every tag a container.
     """

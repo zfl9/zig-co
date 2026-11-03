@@ -89,7 +89,8 @@ resume 后参数位置的形状钉与性能读数。
 
 ## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
 
-**状态**：open（2026-11-03 裁定）。原定剩余：drain、road；§4.3 的复审项另列。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
+**状态**：open（2026-11-03 裁定）。剩余批次：drain、road、`leftover→unlowered`、resume 术语；
+`Arm` 后缀已完成。§4.1 的 abstain 与 §4.2 的 survey/census 待拍板。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
 `docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
 `conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
@@ -212,7 +213,7 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 | `resume copy arm` | 去掉 `arm`；动作名定为 **`resume value save`**，函数 **`emitYieldResumeSave`**（旧 `emitYieldResumeCopy`）。`save` 描述目的，`yield` 前缀保留以区别于 driver 侧 `emitDriveResumeStore`。 | 已裁定，待施工 |
 | `leftover` | 改 **`unlowered`**；`unlowered_z_inst` 作为 check 名。`residual` 活表面已为 0，只剩冻结记录。 | 已裁定方向，待施工 |
 | `ResumeArg` / `resume_arg` | 不改。`ResumeArg` 是用户写在 `ZTaskContext` 的语言面类型名；`z_resume_arg_ty` 是它的 ZIR 对应 tag。 | 已确认 |
-| `Arm` 后缀 | `arm` 只留给真正的 CFG 分支臂；tag handler 的 `Arm` 后缀去掉，改为 `emit*`。 | 已裁定，待施工 |
+| `Arm` 后缀 | `arm` 只留给真正的 CFG 分支臂；tag handler 的 `Arm` 后缀去掉，改为 `emit*`。 | 已完工 |
 | `expand` | 不是 `lower` 的同义词：lowering 是整个 pass，expansion 是其中把 z 指令展开成序列的子阶段。`needsExpansionTag` 只覆盖 drive/spawn 子阶段，不改成 `needsLoweringTag`。 | 已确认，只修文档 |
 
 #### 4.3.1 `rejoin`
@@ -280,13 +281,11 @@ expand 而是 `lowerZTaskInst` 重写。
 
 #### 4.3.5 `Arm` 后缀
 
-`emitYieldArm` 是 `emitBody` 的 tag switch 的一个 arm，严格说不是错；但 `arm` 同时是 CFG 分支臂，
-`emitBrArm`/`emitRetArm` 又没有分支臂，读者会把 tag handler 误读成控制流臂。按“一词一概念”，
-`arm` 只保留给 `cond_br`/`switch`/`try` 的真分支臂；tag handler 去掉 `Arm` 后缀，改为 `emit*`。
-已裁定：`emitYieldArm`→`emitYield`、`emitBrArm`→`emitBr`、`emitRetArm`→`emitRet`、
-`emitRepeatArm`→`emitRepeat`、`emitCallArm`→`emitZCall`；同族的
-`emitSwitchDispatchArm`→`emitSwitchDispatch`。`emitCondBrArm`/`emitTryArm` 保留 `Arm`，因为它们
-确实发射分支臂。待施工。
+`arm` 只保留给真正的 CFG 分支臂：`emitCondBrArm`（`cond_br` 的 then/else prong）与 `emitTryArm`
+（`try` 的 error arm）保留后缀。`emitBody` 的 tag handler 不带 `Arm`，按 tag 命名：`emitYield`、
+`emitBr`、`emitRet`、`emitRepeat`、`emitZCall`、`emitSwitchDispatch`。`emitZCall` 的 `Z` 区分它与
+`emitChildCall`：前者是 `.z_call` 的 handler（另管 continuation label 的编号与落点），后者只发射
+子调用本身。
 
 #### 4.3.6 `expand` 盘点
 
