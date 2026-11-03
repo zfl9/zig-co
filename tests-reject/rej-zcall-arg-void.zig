@@ -3,7 +3,7 @@
 // prints for this case (`zcall was not lowered by the z lowering pass`) is a
 // downstream symptom, not a second defect: the failing zfn never reaches the lowering hook, and the
 // spawn that references it then is refused at `ensureFuncBodyUpToDate` because the child's body analysis
-// failed, so the caller -- whose own body analysis did finish -- hands the leftover z instruction to the
+// failed, so the caller -- whose own body analysis did finish -- hands the unlowered z instruction to the
 // backend. See docs/sessions/2026-09-18-sema-error-double-report.md.
 const std = @import("std");
 zfn leaf(a: u32) void {

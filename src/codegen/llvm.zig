@@ -4888,11 +4888,11 @@ pub const FuncGen = struct {
         return self.ng.todo(format, args);
     }
 
-    /// Backstop for a z-dialect leftover: a z instruction the pass never expanded reached
+    /// Backstop for an unlowered z instruction: the pass never expanded it, yet it reached
     /// codegen. This is not an unimplemented feature (hence not `todo`), and not an unreachable
     /// either: the pass owns error reporting, and this arm exists only to name the z instruction and
     /// stop a miscompile.
-    fn failZLeftover(self: *FuncGen, tag: Air.Inst.Tag) Error {
+    fn failZUnlowered(self: *FuncGen, tag: Air.Inst.Tag) Error {
         @branchHint(.cold);
         const ng = self.ng;
         assert(ng.err_msg == null);
@@ -4973,7 +4973,7 @@ pub const FuncGen = struct {
         for (body, 0..) |inst, i| {
             if (fgIsUnused(self, inst) and !self.air.mustLower(inst, ip)) continue;
 
-            // z-dialect backstop: a leftover z instruction here means z lowering never expanded it. Report
+            // z-dialect backstop: an unlowered z instruction here means z lowering never expanded it. Report
             // it as a plain error (not `todo`: this is not an unimplemented feature, and not an
             // unreachable either). zcall must never lower as an ordinary call (zfn ABI
             // inconsistent). The usual cause is an earlier error: the pass skips a
@@ -4981,7 +4981,7 @@ pub const FuncGen = struct {
             // --debug-log z_lowering. The set is `Air.isZFrontendTag`; the arm inside the switch below
             // lists the same tags only because a tag switch has to stay exhaustive.
             const inst_tag = air_tags[@intFromEnum(inst)];
-            if (Air.isZFrontendTag(inst_tag)) return self.failZLeftover(inst_tag);
+            if (Air.isZFrontendTag(inst_tag)) return self.failZUnlowered(inst_tag);
 
             const val: Builder.Value = switch (inst_tag) {
                 // zig fmt: off
@@ -5310,7 +5310,7 @@ pub const FuncGen = struct {
                 // z-dialect inserted label: `z_label` is pure labeling (cuts blocks, no value, via
                 // airZLabel).
                 .z_label          => { try self.airZLabel(inst); continue; },
-                // z-dialect: leftover z instructions were reported before the switch, so reaching
+                // z-dialect: unlowered z instructions were reported before the switch, so reaching
                 // this arm would take a tag that `Air.isZFrontendTag` stopped naming; it exists to
                 // keep the switch exhaustive over `Air.Inst.Tag`.
                 .z_yield, .z_call, .z_spawn, .z_resume, .z_cancel, .z_task =>

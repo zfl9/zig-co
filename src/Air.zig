@@ -1928,9 +1928,9 @@ pub const NullTerminatedString = enum(u32) {
 };
 
 /// z-dialect: whether the tag is a z instruction the front end emits. A lowered zfn body must not
-/// keep one; a plain function that keeps one reports it as a leftover z instruction. The pass's
-/// reporter counts these, its success-path assert rejects them, and codegen reports the
-/// leftover instead of emitting a call to a zfn ABI it cannot see. The inserted
+/// keep one; a plain function that keeps one reports it as an unlowered z instruction. The pass's
+/// reporter counts these, its success-path assert rejects them, and codegen reports the unlowered
+/// instruction instead of emitting a call to a zfn ABI it cannot see. The inserted
 /// `z_label`/`z_br`/`z_cond_br` are not frontend tags: those are what the pass leaves *for* codegen.
 /// Listed by cause, not in the enum's declaration order: `z_yield` is the primitive suspension, a
 /// `zcall` suspends only because the callee it inlines reaches one, then the spawn and driver
@@ -2044,8 +2044,8 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .int_from_float_optimized_safe,
         // z-dialect: effectful z instructions always lower (calls/allocs/state changes; the pass
         // expands before Legalize). A suspension is a side effect too, so an unused `@yield` must not
-        // be skipped here; if a leftover z instruction ever leaks past the pass, reaching codegen
-        // trips the loud leftover backstop instead of being silently dropped.
+        // be skipped here; if an unlowered z instruction ever leaks past the pass, reaching codegen
+        // trips the loud unlowered backstop instead of being silently dropped.
         .z_yield,
         .z_call,
         .z_spawn,

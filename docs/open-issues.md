@@ -89,8 +89,8 @@ resume 后参数位置的形状钉与性能读数。
 
 ## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
 
-**状态**：open（2026-11-03 裁定）。剩余批次：drain、road、`leftover→unlowered`；
-`Arm` 后缀与 resume 术语已完成。§4.1 的 abstain 与 §4.2 的 survey/census 待拍板。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
+**状态**：open（2026-11-03 裁定）。剩余批次：drain、road；
+`Arm` 后缀、resume 术语与 `leftover→unlowered` 已完成。§4.1 的 abstain 与 §4.2 的 survey/census 待拍板。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
 `docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
 `conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
@@ -211,7 +211,7 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 | `rejoin` | 活表面 0 处；`docs/sessions/2026-09-04-zpass-l2a-handoff.md` 冻结 3 处；`lib/libc`、`lib/libtsan` 的 `REJOIN`/`BeforeJoin` 是无关上游命中。退役，不再作为活术语。 | 已确认 |
 | `resume entry` | 改 **`resume block`**，对齐 `z-spec.md` 的“resume 块”；`R` 只作 spec 证明记号，不进入代码/文档术语；需要指块头时说 **`resume block head`**。 | 已完工 |
 | `resume copy arm` | 去掉 `arm`；动作名定为 **`resume value save`**，函数 **`emitYieldResumeSave`**。`save` 描述目的，`yield` 前缀保留以区别于 driver 侧 `emitDriveResumeStore`。 | 已完工 |
-| `leftover` | 改 **`unlowered`**；`unlowered_z_inst` 作为 check 名。`residual` 活表面已为 0，只剩冻结记录。 | 已裁定方向，待施工 |
+| `leftover` | 改 **`unlowered`**；`unlowered_z_inst` 作为 check 名。`residual` 活表面已为 0，只剩冻结记录。 | 已完工 |
 | `ResumeArg` / `resume_arg` | 不改。`ResumeArg` 是用户写在 `ZTaskContext` 的语言面类型名；`z_resume_arg_ty` 是它的 ZIR 对应 tag。 | 已确认 |
 | `Arm` 后缀 | `arm` 只留给真正的 CFG 分支臂；tag handler 的 `Arm` 后缀去掉，改为 `emit*`。 | 已完工 |
 | `expand` | 不是 `lower` 的同义词：lowering 是整个 pass，expansion 是其中把 z 指令展开成序列的子阶段。`needsExpansionTag` 只覆盖 drive/spawn 子阶段，不改成 `needsLoweringTag`。 | 已确认，只修文档 |
@@ -247,29 +247,16 @@ resume block head 之后的代码分两种：
 
 #### 4.3.3 `leftover` → `unlowered`
 
-`leftover` 描述现象（剩下来），不描述契约（lowering 没有消除它）；`residual` 已被清理出活表面。
-`unlowered` 与 `z_lowering` 对齐，且覆盖六个 frontend tags；`unexpanded` 不行，因为 `z_task` 不是
-expand 而是 `lowerZTaskInst` 重写。
+`unlowered` 描述契约（lowering 没有消除它），与 `z_lowering` 对齐，且覆盖六个 frontend tags；
+`unexpanded` 不行，因为 `z_task` 不是 expand 而是 `lowerZTaskInst` 重写。
 
-建议符号面：
+符号面：`Failure.unlowered_z_inst`（普通函数留下的 z 指令标签，即终端报告的证据）
+`LoweredAirViolation.unlowered_z_inst` 与 token `unlowered-z-inst`；`countUnloweredZInsts` /
+`firstUnloweredTag` / `unlowered_count` / `unlowered_tag`；`failZUnlowered`；日志事件 `unlowered:`；
+门 `z-unlowered` / `check-z-unlowered.sh`。`not_lowered_*` 是条件变量，不用 `not_lowered_unlowered`。
 
-| 现名 | 新名 |
-|---|---|
-| `countLeftoverZInsts` | `countUnloweredZInsts` |
-| `firstLeftoverTag` | `firstUnloweredTag` |
-| `leftover_count` / `leftover_tag` | `unlowered_count` / `unlowered_tag` |
-| `not_lowered_leftover` | `not_lowered_with_z_inst` |
-| `not_lowered_empty` | `not_lowered_without_z_inst` |
-| `Failure.leftover` | `Failure.unlowered_z_inst` |
-| `Internal.Check...leftover_z_inst` | `unlowered_z_inst` |
-| `failZLeftover` | `failZUnlowered` |
-| `lowered-leftover-z-inst` | `unlowered-z-inst` |
-| `leftover:` | `unlowered:` |
-| 门 `z-leftover` / `check-z-leftover.sh` | `z-unlowered` / `check-z-unlowered.sh` |
-
-`not_lowered_*` 是条件变量，不用 `not_lowered_unlowered`。只改 z-instruction 语义的 `leftover`；
-`src/Package/Fetch.zig`、`src/translate_c.zig`、`src/main.zig`、`src/Sema/bitcast.zig`、
-`work/tools/lib/dir.sh` 里的通用“剩余文件/剩余位”不在此列。
+只覆盖 z-instruction 语义；`src/Package/Fetch.zig`、`src/translate_c.zig`、`src/main.zig`、
+`src/Sema/bitcast.zig`、`work/tools/lib/dir.sh` 里的通用“剩余文件/剩余位”不在此列。
 
 #### 4.3.4 `ResumeArg` 与 `resume_arg`
 
@@ -307,8 +294,7 @@ expand 而是 `lowerZTaskInst` 重写。
 drive/spawn 走 expansion 子阶段，yield/call 走 emitter，z_task 由 `lowerZTaskInst` 重写”。除此之外不做
 `expand` 的批量改名。
 
-**批次与顺序**（按内容命名，不设字母代号）：drain → road（纯注释）；`leftover→unlowered` 与它们
-各自独立；`expand` 只修 glossary；abstain 与 survey/census 等调研/拍板后做。新项与 drain/road
+**批次与顺序**（按内容命名，不设字母代号）：drain → road（纯注释）；`expand` 只修 glossary；abstain 与 survey/census 等调研/拍板后做。新项与 drain/road
 不混提交；施工顺序按用户指定。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
 `--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。

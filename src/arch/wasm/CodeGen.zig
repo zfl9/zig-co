@@ -1787,7 +1787,7 @@ fn genInst(cg: *CodeGen, inst: Air.Inst.Index) InnerError!void {
     const air_tags = cg.air.instructions.items(.tag);
     return switch (air_tags[@intFromEnum(inst)]) {
         .inferred_alloc, .inferred_alloc_comptime => unreachable,
-        // z-dialect: unreachable here. Leftovers are reported or already expanded; the inserted
+        // z-dialect: unreachable here. Unlowered z instructions are reported or already expanded; the inserted
         // `z_label`/`z_br`/`z_cond_br` are the pass's flat control flow graph, implemented
         // by LLVM alone (this build compiles every other backend out).
         .z_yield, .z_call, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_br, .z_cond_br => unreachable,

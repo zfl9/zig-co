@@ -296,7 +296,7 @@ const Writer = struct {
             // type and args_len).
             .z_call => try w.writeZCall(s, inst),
 
-            // z-dialect: leftover z instruction printing. A dump only runs after the pass, so
+            // z-dialect: unlowered z instruction printing. A dump only runs after the pass, so
             // reaching here means the body kept one anyway -- the case where analysis already failed
             // and the backstop reports it.
             .z_yield,

@@ -251,7 +251,7 @@ pub fn analyze(isel: *Select, air_body: []const Air.Inst.Index) !void {
         .work_item_id,
         .work_group_size,
         .work_group_id,
-        // z-dialect: unreachable here. Leftovers are reported or already expanded; the inserted
+        // z-dialect: unreachable here. Unlowered z instructions are reported or already expanded; the inserted
         // `z_label`/`z_br`/`z_cond_br` are the pass's flat control flow graph, implemented
         // by LLVM alone (this build compiles every other backend out).
         .z_yield,

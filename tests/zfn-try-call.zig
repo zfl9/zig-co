@@ -2,7 +2,7 @@
 // construct).
 // The unwrapped try payload crosses multiple segments (two @yields) -- a supported path (measured passing).
 // Note: combining two try-unwrapped results across segments is a known boundary (a Liveness crash
-// from a leftover z instruction; see progress).
+// from an unlowered z instruction; see progress).
 const std = @import("std");
 
 pub const ZTaskContext = struct {

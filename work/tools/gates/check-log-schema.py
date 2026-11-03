@@ -48,7 +48,7 @@ EVENTS = {
     "operand-walk-miss",
     "plan",
     "plan-audit-fail",
-    "leftover",
+    "unlowered",
     "rewrite-abstain",
     "rollback",
     "self-check",
@@ -65,7 +65,7 @@ EVENTS = {
     "yield-value-placement",
     "z-census",
 }
-# These events put their subject before the fields: `failure: decode`, `self-check: lowered-leftover-z-inst`.
+# These events put their subject before the fields: `failure: decode`, `self-check: unlowered-z-inst`.
 # A helper may pass the subject through `{s}`; the gate accepts that placeholder and the runtime
 # value is covered by the enum that produced it.
 SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}

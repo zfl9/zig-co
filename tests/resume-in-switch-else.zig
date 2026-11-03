@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
 // task never reaching `.done`.
 //
 // Pinned (2026-10-21): the else prong drives exactly once and the child finishes. Before the
-// switch write-back existed the leftover z instruction rolled the function back
+// switch write-back existed the unlowered z instruction rolled the function back
 // through a named body-walk step; the drive inside a case prong is covered by the labeled-switch
 // case above, this file covers the else prong.
 var g_drives: u32 = 0;

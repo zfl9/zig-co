@@ -717,4 +717,4 @@ keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓�
 - `airArg`（user arg 给 undef）
 - `airErrReturnTrace`（**已核安全，不需 0 路**，2026-09-30）：断言不因 deliveness 而响——Sema 只在函数确有 trace 时发射 `.err_return_trace`（`cc == .auto` 由调用方 param，`cc != .auto` 由 `setupErrorReturnTrace` 插入的 `set_err_return_trace` 序曲；后者是 `mustLower`，deliveness 也照发），故断言处 `err_ret_trace` 恒非 `.none`。实测 `.c` 函数含 `@errorReturnTrace()` 的 AIR 里 `set_err_return_trace` 先于 `err_return_trace`。
 
-**残留 z 指令不泄漏到后端**：分析已失败的编译里，`lowerFnBody` 对残留 z 指令返回裸 `error.AnalysisFail`（不挂第二条诊断），调用方 `ensureFuncBodyUpToDate` 记为 transitive failure，`analyzeFnBodyInner` 返回错误后 `analyzeFuncBody` 不再排 codegen。清编译仍在函数源处报 `z lowering pass could not lower`。回归门：`work/tools/gates/check-z-leftover.sh`（reject transcript 里出现后端 backstop 文案即失败）。
+**残留 z 指令不泄漏到后端**：分析已失败的编译里，`lowerFnBody` 对残留 z 指令返回裸 `error.AnalysisFail`（不挂第二条诊断），调用方 `ensureFuncBodyUpToDate` 记为 transitive failure，`analyzeFnBodyInner` 返回错误后 `analyzeFuncBody` 不再排 codegen。清编译仍在函数源处报 `z lowering pass could not lower`。回归门：`work/tools/gates/check-z-unlowered.sh`（reject transcript 里出现后端 backstop 文案即失败）。
