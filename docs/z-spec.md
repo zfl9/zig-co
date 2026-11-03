@@ -196,11 +196,11 @@ Frame(f) = {
                // @yield/调用结果就绪时写常量（一条 store），
                // 全程无分支：入口恒 `switch(pc)`（无 blockaddress、无 indirectbr ✓）
     params,    // user params 槽（首入一次性 store）
-    body_slots, // body 需要稳定槽位身份的值（**按需**：栈层成立就不进这里，见 §3.1）：
-               // 环回携带的循环 switch 操作数、值容器/block 结果、未得栈籍的 alloc 局部、
-               // 调用结果、`@yield` 的 resume 值
+    locals,    // 帧内局部存储（**按需**：栈层成立就不进这里，见 §3.1）：用户 `var` 与编译器生成的
+               // 局部同等对待 —— 环回携带的循环 switch 操作数、值容器/block 结果、未得栈籍的
+               // alloc 局部、调用结果、`@yield` 的 resume 值
     spills,    // 溢出槽（**按需**：同段留寄存器的值不进这里）：值溢出、环回跨越；
-               // 调用结果**不在**本组（走 `body_slots`）；组秩在 `body_slots` 之后
+               // 调用结果**不在**本组（走 `locals`）；组秩在 `locals` 之后
     child,     // zcall 子帧逻辑 union 单槽（帧内联，无动态分配；当年旧案：单字段 =
                // max child frame（按 `abiSize` 取最大，**等大保留先者** ⇒ 选择与候选顺序无关），
                // 槽的声明对齐取所有候选 `abiAlignment` 的最大；调用点内 bitcast 到各自 callee
@@ -217,7 +217,7 @@ Frame(f) = {
 ⑥ 走查对该指令的枚举没有漏参考（`missed_ref`，属**内部不变量破** ⇒ 一律进帧并报 `log.err`）。
 **语义边界**：局部进帧是**跨挂起存活的必然**，不是“分析尚未完成”；栈局部只在“其地址不跨挂起”时可证。
 
-**帧版式不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后按 `params → body_slots → spills → child` **组秩递增**
+**帧版式不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后按 `params → locals → spills → child` **组秩递增**
 （`assertLayout` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
 `pc` 位宽自适应（按挂起点数取 u8/u16/u32）；帧起始偏移 = `alignForward(@sizeOf(@Task()), alloc_align)`、对齐 = `frame_align(f)`。
 
@@ -319,7 +319,7 @@ Frame(f) = {
    （注：旧文"zcall 之后 label"指"参数就绪之后"，非整个表达式之后——否则子永不推进，
    与 §5.4.2 矛盾。label 在 call 前与 z_task `zcall` 宏逐字同构，见下注。）
 4. **用户责任条款（result_ptr 与取消路径）**：result_ptr = caller 的槽（栈 local
-   或 frame.body_slots spill 槽，pass 活分析决定）；callee 若因 canceling 提前
+   或 frame.locals spill 槽，pass 活分析决定）；callee 若因 canceling 提前
    `return .done`，result_ptr 处**不 store**——此时 zcall 表达式值为 undef，
    caller 不得读取（正确写法：查 canceling 后直接上浮，或任其逐级回卷）。
    子帧无合成析构：回卷即逐级 `return .done`，每级的 `defer` 自然执行——
@@ -422,14 +422,14 @@ Frame(f) = {
 - **2026-09-04 R4（result 指针模型，Frame 消除 result 字段）**：
   - lowered zfn 恒 3 ABI 参数 `(task, frame, result: ?*T)`；result 指针由**发起者**提供
   - spawn/resume：传 &task.state.done payload 槽（@Task() 固定类型，零 frame 布局依赖）
-  - zcall：传 caller 的槽（栈 local 或 frame.body_slots spill 槽）
+  - zcall：传 caller 的槽（栈 local 或 frame.locals spill 槽）
   - callee 最终 return → `result.* = value; return .done`；无 result 传 null 跳过 store
   - **无悬空证明**：callee 只在最终 return（终止信号，单次执行）写 result；挂起期间
     从不写。写与读发生在同一次 resume 的同一同步调用链内（caller 在 label 处重新
     发起调用时传当前栈帧地址），跨挂起期间指针失效但无人使用
-  - **何时 spill**：res 在 zcall 返回后还要跨另一挂起点存活 → frame.body_slots 槽
+  - **何时 spill**：res 在 zcall 返回后还要跨另一挂起点存活 → frame.locals 槽
     （pass 活分析决定）；否则栈 local 即可
-  - Frame(f) = { pc, params, body_slots, children }（无 result 字段，内存最小化）
+  - Frame(f) = { pc, params, locals, children }（无 result 字段，内存最小化）
 - **2026-09-04 R5（dispatch-v3：base+offset 计算 goto，对照 ztask z_task.hpp）**：
   - pc 语义：相对 &base 的 label 偏移 u32（R1 的绝对地址作废）；首入 = 0
     （= &base 本身，合法首入口非哨兵，无分支检查）；@yield 后 = 恢复点偏移
@@ -507,7 +507,7 @@ Frame(f) = {
 
 ### 5. 复用 vs 重写
 
-- 复用（占现有代码大头）：frame 版式（`pc`/`params`/`body_slots`/`spills`/`child`）、param load、result 槽、drive 合成、
+- 复用（占现有代码大头）：frame 版式（`pc`/`params`/`locals`/`spills`/`child`）、param load、result 槽、drive 合成、
   Task.entry、门卫、dispatch 原语、RefWalker（use 扫描器继续用）。
 - 重写：chunk 分配＋跨 chunk 改写＋deny-list 整段删除（`if/loop/switch/try` 重获自由，错误传播语法连带恢复）。
 
@@ -612,7 +612,7 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 
 ### 3. 动作：出生即帧内
 
-- 该局部**本身**搬进 frame（占 `body_slots` 的槽，与 params/spills 同构；2026-11-03 更正：旧文写“尾部追加 promote 槽”，独立 promote 分区已并入 `body_slots`，见 §3.1）；
+- 该局部**本身**搬进 frame（占 `locals` 组的槽，与 params/spills 同构；2026-11-03 更正：旧文写“尾部追加 promote 槽”，非独立的 promote 分区，进帧局部与其它局部存储同处 `locals` 组，见 §3.1）；
   其 `alloc` 本体改写为帧槽指针，所有 uses（var_ptr/load/store/取址）路由到帧槽。
 - **出生即帧内**，不是"先栈后搬"（中途搬地址会变）。实现含义：两趟——先定提升集，再统一改写
   （与 decode/合成两阶段纪律一致）。
@@ -632,7 +632,7 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 - 代价明示：① 隐式（用户看不出谁进了帧）；② 帧常驻变大；③ AIR 手术大（动 alloc 本体，
   不是旁边加 store/load——这是相对 (a) 的主要成本）。
 - 与 spill 的分工：提升是前置**变量级**分类；剩余跨 suspend 值走 store-at-S/load-at-R
-  （**值级**拷贝）。槽分配统一（frame tuple：params → body_slots → spills → child，见 §3.1）。
+  （**值级**拷贝）。槽分配统一（frame tuple：params → locals → spills → child，见 §3.1）。
 - 槽对齐：帧槽的**类型**先给出其自然对齐（含带对齐的类型，如向量）；当**绑定**声明的对齐高于其类型的
   自然对齐（`var x: T align(N)`，该声明只存在于 AIR 的**指针类型**里）、或 child 槽需容纳的**最严子帧对齐**
   高于“最大子帧”自身的对齐时，该槽携带**逐字段声明对齐**（`TupleTypeInit.field_aligns`，默认关：不带对齐的
@@ -644,15 +644,15 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 ### 6. 实施清单（粗，前提：keep-body 落地后）
 
 1. 提升集判定（address-taken 扫描 × 跨 suspend 可达，两趟之第一趟）。
-2. frame 追加 body 槽（`body_slots`；如需版式常量届时加）。
+2. frame 追加 local 槽（`locals`；如需版式常量届时加）。
 3. alloc 本体改写（全 uses 路由帧槽；注意 `1+idx` 派生规律保持）。
 4. 与 spill/drive 对接＋组合矩阵（循环×分支×取址位置×派生形状）验证。
 
 ### 7. 与 spec 的关系
 
-- spec §1 §3 Frame `{pc,params,body_slots,children}` → 说明进帧 alloc 占 `body_slots`（旧称 promotes 分区）；§1 §6 加"地址稳定性"不变量
+- spec §1 §3 Frame `{pc,params,locals,children}` → 说明进帧 alloc 占 `locals` 组（旧称 promotes 分区）；§1 §6 加"地址稳定性"不变量
   （提升变量地址跨 suspend 稳定；栈地址跨 suspend = 非法/UB，由提升集全覆盖保证不出现合法程序）。
-- spec 补丁已合入本文 §1（`body_slots` 行＋§1 §6.7），实施时照此执行。
+- spec 补丁已合入本文 §1（`locals` 行＋§1 §6.7），实施时照此执行。
 
 ### 8. 状态
 

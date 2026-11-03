@@ -106,7 +106,7 @@ disagree. None of them writes; anything that writes belongs one level up (see Ro
 
 | tool | how to run | produces |
 |---|---|---|
-| `frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, promotion reasons, the on-demand ratios (`body-slot-placement: candidates=… placed=…`, `spill-placement: candidates=… placed=…`) and the slot-reuse ceiling (`bytes - largest_bytes`; exits when `placed == frame_fields` or the slot bytes disagree with the frame table) |
+| `frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, promotion reasons, the on-demand ratios (`local-placement: candidates=… placed=…`, `spill-placement: candidates=… placed=…`) and the slot-reuse ceiling (`bytes - largest_bytes`; exits when `placed == frame_fields` or the slot bytes disagree with the frame table) |
 | `corpus-footprint.py` | `[RUN_DIR] [--root DIR]` (defaults to this repository) | the task head and the allocator size class added to the frame counts, plus the head-8 layout projection |
 | `spawn-result.py` | `DIR [DIR...]` | the spawn target's return type against the unit's `ZTaskContext.Result` across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
 | `zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/tools/instruments/zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |

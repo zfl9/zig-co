@@ -286,12 +286,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `body-tree: func=... bodies=... yield_sites=... in_loop_body=... complete=... reason=... audit=...` —— 每函数
   的体树结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。
 - `drive-skip: skipped=...` —— drive 展开循环里保留下来的 z 指令数；不写成 failure。
-- `frame-bytes: pc= params= body_slots= spills= child= total= align=...` —— 帧字节计数
+- `frame-bytes: pc= params= locals= spills= child= total= align=...` —— 帧字节计数
   （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。
-- `frame-padding: pc= params= body_slots= spills= child= tail=...` —— 每个分组的 padding。
-- `body-slot-placement: candidates=... placed=... frame_fields=... bytes=... largest_bytes=...` ——
-  每个落成的帧上，申请过 body 槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
-  对上了实际拿到槽的数量，外加该帧自己的 body-slot 字段数、字节与最大槽的字节。`frame_fields`
+- `frame-padding: pc= params= locals= spills= child= tail=...` —— 每个分组的 padding。
+- `local-placement: candidates=... placed=... frame_fields=... bytes=... largest_bytes=...` ——
+  每个落成的帧上，申请过帧内局部槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
+  对上了实际拿到槽的数量，外加该帧自己的局部字段数、字节与最大槽的字节。`frame_fields`
   必须等于 `placed`：在计数档位之外塞进去的槽，否则会读成"全覆盖"。`bytes - largest_bytes` 给出
   槽位复用最多还能省多少的上界。`work/tools/instruments/frame-bytes.py` 聚合这行，两处对不上就退出。
 - `spill-placement: candidates=... placed=...` —— 每个落成的帧上，发射顺序提供了多少个寄存器值

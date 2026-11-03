@@ -33,7 +33,7 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 # `failure:` line carries the origin as a field, and `spawn-refusal:` is its own family.
 EVENTS = {
     "abi-size-fail",
-    "body-slot-placement",
+    "local-placement",
     "call-result-delivery",
     "live-across-suspend",
     "drive-skip",
@@ -118,7 +118,7 @@ FIELD_KEYS = {
     # frame and slot counts
     "pc",
     "params",
-    "body_slots",
+    "locals",
     "spills",
     "child",
     "total",

@@ -431,7 +431,7 @@ const BodyKey = union(enum) {
 
 /// z-dialect layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
 /// site with the context type's own default value), entry, alloc_align, alloc_size, state, canceling },
-/// frame tuple = { pc, params, body_slots, spills, child } (param/body-slot/spill slots always
+/// frame tuple = { pc, params, locals, spills, child } (param/local/spill slots always
 /// derive as 1+idx, no separate constants). The task indices are declaration indices, and
 /// `TaskHead.resolve` below proves that each one still names its field and carries the type the
 /// emitted AIR assumes,
@@ -1408,9 +1408,9 @@ fn pcSlotType(suspend_point_count: usize) Type {
 }
 
 /// Frame layout builder. A frame is a tuple whose field order is the contract every body kind
-/// shares: the program counter first, the user parameters next, then the body slots (storage the
-/// lowered zfn body itself owns, not a slot inside a `BodyId`), then the spills (val-spills, loop
-/// crossings) and finally the child union.
+/// shares: the program counter first, the user parameters next, then the locals (frame-resident
+/// local storage: promoted `alloc`s and the temporaries that need a home across a suspension), then
+/// the spills (val-spills, loop crossings) and finally the child union.
 /// Callers hand in the slot sets, so a layout stays a pure function of those sets instead of
 /// tracking the shape of the body that asked for it.
 ///
@@ -1422,7 +1422,7 @@ fn pcSlotType(suspend_point_count: usize) Type {
 /// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because every site
 /// addresses the parameter section by slot position (`z_frame_field_param_base + slot_pos`), so
 /// those two are pinned; every group after them is reached through a recorded field index, so their
-/// order is free. What is left reads as identity, inputs, the body slots the pass keeps in the frame,
+/// order is free. What is left reads as identity, inputs, the locals the pass keeps in the frame,
 /// the parking slots it adds for values that cross a suspension, and the nested frame a callee
 /// writes into.
 const FrameLayout = struct {
@@ -1433,17 +1433,17 @@ const FrameLayout = struct {
     /// floor. Nothing records a declaration the slot type already satisfies: see `requireSlotAlign`.
     aligns: std.ArrayListUnmanaged(InternPool.Alignment) = .empty,
     // Group starts; only meaningful for groups the caller appended (see the has_ flags).
-    // params_start/param_count stay total: the body slots always start right after them, so an
-    // empty body-slot group still has a well-defined base (empty groups occupy zero width).
+    // params_start/param_count stay total: the locals always start right after them, so an
+    // empty locals group still has a well-defined base (empty groups occupy zero width).
     params_start: u32 = 0,
     param_count: u32 = 0,
-    body_slot_start: u32 = 0,
+    local_start: u32 = 0,
     spill_start: u32 = 0,
     child_start: u32 = 0,
-    has_body_slots: bool = false,
+    has_locals: bool = false,
     has_spills: bool = false,
     has_child: bool = false,
-    // Highest group rank appended so far (pc = 0, params = 1, body_slots = 2, spills = 3,
+    // Highest group rank appended so far (pc = 0, params = 1, locals = 2, spills = 3,
     // child = 4); later appends must not move backwards.
     group_rank: u8 = 0,
 
@@ -1499,13 +1499,16 @@ const FrameLayout = struct {
         self.param_count += 1;
     }
 
-    /// Append a slot to the body-slot group: storage the body itself names (a value that cannot stay
-    /// on the stack, a call result slot, a yield result slot).
-    fn appendBodySlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+    /// Append a slot to the locals group: frame-resident local storage, meaning every cell whose
+    /// identity has to outlive a suspension -- a promoted `alloc`, a call result, a container
+    /// result, a loop-switch operand, a yield resume value. The name covers compiler temporaries
+    /// as well as source `var`s, the same way `params` covers only the parameters that need a slot
+    /// and `spills` only the values that were spilled.
+    fn appendLocalSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
         self.advance(2);
-        if (!self.has_body_slots) {
-            self.body_slot_start = @intCast(self.types.items.len);
-            self.has_body_slots = true;
+        if (!self.has_locals) {
+            self.local_start = @intCast(self.types.items.len);
+            self.has_locals = true;
         }
         return self.appendSlot(gpa, ty);
     }
@@ -1527,10 +1530,10 @@ const FrameLayout = struct {
         return self.appendSlot(gpa, ty);
     }
 
-    /// Base of the body-slot group. Total: with no body slot appended the base is the position
-    /// right after the params (an empty body-slot group occupies zero width there).
-    fn bodySlotBase(self: *const FrameLayout) u32 {
-        if (self.has_body_slots) return self.body_slot_start;
+    /// Base of the locals group. Total: with no local appended the base is the position
+    /// right after the params (an empty locals group occupies zero width there).
+    fn localBase(self: *const FrameLayout) u32 {
+        if (self.has_locals) return self.local_start;
         return self.params_start + self.param_count;
     }
 
@@ -1549,13 +1552,13 @@ const FrameLayout = struct {
         const len: u32 = @intCast(self.types.items.len);
         const after_params = self.params_start + self.param_count;
         alwaysAssert(after_params <= len, "frame layout boundaries run past the slots");
-        // The pc slot is field zero and the param slots follow it, so the body slots start where
+        // The pc slot is field zero and the param slots follow it, so the locals start where
         // the params end; an empty group keeps its start unset and reports a zero width instead.
-        if (self.has_body_slots) {
-            alwaysAssert(self.body_slot_start == after_params, "frame layout body slots do not follow the params");
-            alwaysAssert(self.body_slot_start < len, "frame layout body-slot group is empty");
+        if (self.has_locals) {
+            alwaysAssert(self.local_start == after_params, "frame layout locals do not follow the params");
+            alwaysAssert(self.local_start < len, "frame layout locals group is empty");
         } else {
-            alwaysAssert(self.body_slot_start == 0, "frame layout absent body-slot group keeps a start");
+            alwaysAssert(self.local_start == 0, "frame layout absent locals group keeps a start");
             // An absent group occupies zero width, so whatever group exists next starts exactly
             // where the params end. Without these, a `param_count` short of the slots actually
             // appended would open a gap here while every check above stayed satisfied -- the silent
@@ -1568,11 +1571,11 @@ const FrameLayout = struct {
                 alwaysAssert(len == after_params, "frame layout slot list runs past the params");
             }
         }
-        // Spills follow the body slots, and a present group is never empty.
+        // Spills follow the locals, and a present group is never empty.
         if (self.has_spills) {
             alwaysAssert(self.spill_start >= after_params, "frame layout spills overlap the params");
             alwaysAssert(self.spill_start < len, "frame layout spills group is empty");
-            alwaysAssert(self.spill_start > self.body_slot_start, "frame layout spills do not follow the body slots");
+            alwaysAssert(self.spill_start > self.local_start, "frame layout spills do not follow the locals");
         } else {
             alwaysAssert(self.spill_start == 0, "frame layout absent spill group keeps a start");
         }
@@ -1581,8 +1584,8 @@ const FrameLayout = struct {
         if (self.has_child) {
             const previous_end = if (self.has_spills)
                 self.spill_start + 1
-            else if (self.has_body_slots)
-                self.body_slot_start + 1
+            else if (self.has_locals)
+                self.local_start + 1
             else
                 after_params;
             alwaysAssert(self.child_start >= previous_end, "frame layout child overlaps the group before it");
@@ -1612,15 +1615,15 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
     try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
     try layout.appendParamSlot(gpa, .u32_type);
     try layout.appendParamSlot(gpa, .u32_type);
-    const body_slot_index = try layout.appendBodySlot(gpa, .u32_type);
+    const local_index = try layout.appendLocalSlot(gpa, .u32_type);
     _ = try layout.appendSpillSlot(gpa, .u32_type);
     const child_index = try layout.appendChildSlot(gpa, .u32_type);
 
-    // The pc is field zero and the params follow it, so the body slots always start right after them.
+    // The pc is field zero and the params follow it, so the locals always start right after them.
     try std.testing.expectEqual(@as(usize, 0), z_frame_field_pc);
     try std.testing.expectEqual(@as(u32, 1), layout.params_start);
     try std.testing.expectEqual(@as(u32, 2), layout.param_count);
-    try std.testing.expectEqual(@as(u32, 3), layout.bodySlotBase());
+    try std.testing.expectEqual(@as(u32, 3), layout.localBase());
 
     // Every slot is a runtime field, so the value list mirrors the type list and stays `.none`.
     try std.testing.expectEqual(@as(usize, 6), layout.types.items.len);
@@ -1628,7 +1631,7 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
     for (layout.values.items) |value| try std.testing.expectEqual(InternPool.Index.none, value);
 
     // The index a slot reports is the field index it took, which is what AIR addresses it by.
-    try std.testing.expectEqual(@as(u32, 3), body_slot_index);
+    try std.testing.expectEqual(@as(u32, 3), local_index);
     try std.testing.expectEqual(@as(u32, 5), child_index);
     try std.testing.expectEqual(child_index, layout.childSlot());
     try std.testing.expectEqual(@as(u8, 4), layout.group_rank);
@@ -1636,7 +1639,7 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
 
 test "frame layout assert accepts the empty-group shapes and the full rank order" {
     const gpa = std.testing.allocator;
-    // Parameter group only: no body-slot group, no spill group, no child zone.
+    // Parameter group only: no locals group, no spill group, no child zone.
     {
         var layout: FrameLayout = .{};
         defer layout.deinit(gpa);
@@ -1644,12 +1647,12 @@ test "frame layout assert accepts the empty-group shapes and the full rank order
         try layout.appendParamSlot(gpa, .u32_type);
         layout.assertLayout();
     }
-    // A body-slot group and a child zone, with the spill group skipped.
+    // A locals group and a child zone, with the spill group skipped.
     {
         var layout: FrameLayout = .{};
         defer layout.deinit(gpa);
         try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
-        _ = try layout.appendBodySlot(gpa, .u32_type);
+        _ = try layout.appendLocalSlot(gpa, .u32_type);
         _ = try layout.appendChildSlot(gpa, .u32_type);
         layout.assertLayout();
     }
@@ -1659,7 +1662,7 @@ test "frame layout assert accepts the empty-group shapes and the full rank order
         defer layout.deinit(gpa);
         try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
         try layout.appendParamSlot(gpa, .u32_type);
-        _ = try layout.appendBodySlot(gpa, .u32_type);
+        _ = try layout.appendLocalSlot(gpa, .u32_type);
         _ = try layout.appendSpillSlot(gpa, .u32_type);
         _ = try layout.appendChildSlot(gpa, .u32_type);
         layout.assertLayout();
@@ -1674,7 +1677,7 @@ test "pc slot type narrows to the widest rank the dispatch has to address" {
     try std.testing.expectEqual(Type.fromInterned(.u32_type), pcSlotType(65536));
 }
 
-test "frame layout keeps the body-slot base total when no body slot was appended" {
+test "frame layout keeps the locals base total when no local was appended" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
     defer layout.deinit(gpa);
@@ -1682,13 +1685,13 @@ test "frame layout keeps the body-slot base total when no body slot was appended
     try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
     try layout.appendParamSlot(gpa, .u32_type);
 
-    // An empty group occupies zero width, so the base must not read an unset body_slot_start.
-    try std.testing.expectEqual(@as(u32, 2), layout.bodySlotBase());
+    // An empty group occupies zero width, so the base must not read an unset local_start.
+    try std.testing.expectEqual(@as(u32, 2), layout.localBase());
     // The child group may follow the params directly; the rank only has to not move backwards.
     const child_index = try layout.appendChildSlot(gpa, .u32_type);
     try std.testing.expectEqual(@as(u32, 2), layout.childSlot());
     try std.testing.expectEqual(@as(u32, 2), child_index);
-    try std.testing.expectEqual(@as(u32, 2), layout.bodySlotBase());
+    try std.testing.expectEqual(@as(u32, 2), layout.localBase());
 }
 
 test "a slot records a declared alignment only when it exceeds its type's own" {
@@ -1697,7 +1700,7 @@ test "a slot records a declared alignment only when it exceeds its type's own" {
     defer layout.deinit(gpa);
 
     try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
-    const slot = try layout.appendBodySlot(gpa, .u32_type);
+    const slot = try layout.appendLocalSlot(gpa, .u32_type);
     const natural: InternPool.Alignment = .@"4";
 
     // A declaration the type already satisfies would floor to the same offset, so it records
@@ -1722,10 +1725,10 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
     defer layout.deinit(gpa);
 
     try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
-    _ = try layout.appendBodySlot(gpa, .u32_type);
-    // A second body slot stays in the same group and keeps the group start where it was.
-    _ = try layout.appendBodySlot(gpa, .u32_type);
-    try std.testing.expectEqual(@as(u32, 1), layout.bodySlotBase());
+    _ = try layout.appendLocalSlot(gpa, .u32_type);
+    // A second local stays in the same group and keeps the group start where it was.
+    _ = try layout.appendLocalSlot(gpa, .u32_type);
+    try std.testing.expectEqual(@as(u32, 1), layout.localBase());
     // The pc occupies field zero, so the spill group starts at slot three, not two.
     _ = try layout.appendSpillSlot(gpa, .u32_type);
     try std.testing.expectEqual(@as(u32, 3), layout.spill_start);
@@ -9909,7 +9912,7 @@ fn buildPlan(
 
 /// What the frame was built from, captured before a spawn expansion appends anything, so the
 /// rebuild can prove the published frame still fits the body. Three facts are re-derived and compared
-/// (the pc type, the suspend-point list, the spill set); the rest of the frame's inputs -- body slots, call
+/// (the pc type, the suspend-point list, the spill set); the rest of the frame's inputs -- locals, call
 /// results, value containers, resume values, loop-switch operands -- are collected once and never
 /// re-collected, so what keeps them valid is that the expansion appends nothing able to feed one (see
 /// `isSpawnExpansionInst`). A difference means the body would disagree with the allocation a caller
@@ -10357,7 +10360,7 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
     return child;
 }
 
-/// The frame the emitter addresses, in the group order it depends on (pc, params, body_slots,
+/// The frame the emitter addresses, in the group order it depends on (pc, params, locals,
 /// spills, child), plus the values that never need a frame slot at all: a container result or a call
 /// result whose reads all stay in the run that produces it becomes an entry-zone alloca, because
 /// the frame's reason to exist -- surviving a suspension -- does not apply to it. Deciding that and
@@ -10403,7 +10406,7 @@ const SlotLayout = struct {
         for (loop_switch_insts.items) |inst| {
             const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
             if (operand_ty.abiSize(zcu) == 0) continue;
-            const slot = try frame.appendBodySlot(gpa, operand_ty.toIntern());
+            const slot = try frame.appendLocalSlot(gpa, operand_ty.toIntern());
             try tables.loop_switch_slot.put(gpa, inst, slot);
         }
         // A value container takes the same ladder as a call result: writes and reads that share
@@ -10431,7 +10434,7 @@ const SlotLayout = struct {
                     try layout.value_container_stack.put(gpa, inst, alloc_inst);
                     continue;
                 }
-                const slot = try frame.appendBodySlot(gpa, container_ty.toIntern());
+                const slot = try frame.appendLocalSlot(gpa, container_ty.toIntern());
                 try tables.value_container_slot.put(gpa, inst, slot);
             }
         }
@@ -10470,7 +10473,7 @@ const SlotLayout = struct {
             // A zero-width local keeps its slot even though no value is ever written through it: the
             // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
             // suspend), and a field of a zero-width type has an offset without occupying bytes.
-            const slot = try frame.appendBodySlot(gpa, local_ty.toIntern());
+            const slot = try frame.appendLocalSlot(gpa, local_ty.toIntern());
             // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
             // would honor it. The frame is that storage now, so the declaration travels with the
             // slot.
@@ -10504,7 +10507,7 @@ const SlotLayout = struct {
         for (tables.call_result_slot_requests.items) |z_inst| {
             if (layout.call_result_stack.contains(z_inst)) continue;
             const z_inst_site = tables.call_site_of.get(z_inst).?;
-            const slot = try frame.appendBodySlot(gpa, z_inst_site.child_result_ty.toIntern());
+            const slot = try frame.appendLocalSlot(gpa, z_inst_site.child_result_ty.toIntern());
             try tables.call_result_slot.put(gpa, z_inst, slot);
         }
         // A yield's resume value takes the same ladder the call results and the container slots
@@ -10526,7 +10529,7 @@ const SlotLayout = struct {
                     try layout.yield_direct.put(gpa, inst, {});
                     continue;
                 }
-                const slot = try frame.appendBodySlot(gpa, yield_ty.toIntern());
+                const slot = try frame.appendLocalSlot(gpa, yield_ty.toIntern());
                 try tables.yield_slot.put(gpa, inst, slot);
             }
         }
@@ -10572,7 +10575,7 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
     const group_bounds = [_]struct { start: u32, present: bool }{
         .{ .start = 0, .present = true }, // pc
         .{ .start = frame.params_start, .present = true }, // params
-        .{ .start = frame.bodySlotBase(), .present = frame.has_body_slots }, // body slots
+        .{ .start = frame.localBase(), .present = frame.has_locals }, // locals
         .{ .start = frame.spill_start, .present = frame.has_spills }, // spills
         .{ .start = frame.child_start, .present = frame.has_child }, // child
     };
@@ -10610,12 +10613,12 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
     // remove: a layout free to reorder fields packs them without internal gaps, so only the final
     // rounding to this alignment is unavoidable.
     const frame_align_bytes = frame_ty.abiAlignment(pt.zcu).toByteUnits() orelse 0;
-    log.debug("frame-bytes: pc={d} params={d} body_slots={d} spills={d} child={d} total={d} " ++
+    log.debug("frame-bytes: pc={d} params={d} locals={d} spills={d} child={d} total={d} " ++
         "align={d}", .{
         sizes[0],          sizes[1], sizes[2], sizes[3], sizes[4], try frame_ty.abiSizeSema(pt),
         frame_align_bytes,
     });
-    log.debug("frame-padding: pc={d} params={d} body_slots={d} spills={d} child={d} tail={d}", .{
+    log.debug("frame-padding: pc={d} params={d} locals={d} spills={d} child={d} tail={d}", .{
         padding[0], padding[1], padding[2], padding[3], padding[4], tail,
     });
 }
@@ -10685,9 +10688,9 @@ fn reportTierCounts(
             layout.yield_direct.count(), tables.yield_slot.count(), direct_bytes, frame_bytes,
         });
     }
-    // Body-slot counts (diagnostic): values that asked for a body slot against the ones that took
+    // Local counts (diagnostic): values that asked for a frame-local slot against the ones that took
     // one, over every tier that can ask (call results, value containers, allocs, resume values,
-    // loop-switch operands). The frame table reports the body-slot group's bytes, not how many slots
+    // loop-switch operands). The frame table reports the locals group's bytes, not how many slots
     // it holds, so this is the denominator a slot-reuse change would be argued from. A tier that keeps
     // its values on the stack contributes candidates but no slots: that difference is the placement
     // working, not a defect.
@@ -10706,7 +10709,7 @@ fn reportTierCounts(
             (local_candidates - layout.local_stack.count()) +
             tables.yield_slot.count() +
             tables.loop_switch_slot.count();
-        // The frame's own body-slot fields, in the same breath as the decision counts: `bytes` is
+        // The frame's own locals fields, in the same breath as the decision counts: `bytes` is
         // what the frame spends on them and `largest_slot_bytes` the largest field, so a reader can
         // bound what sharing slots could ever recover (`bytes - largest_slot_bytes`, since at least
         // one slot survives). The field count has to equal the slot count -- a slot appended
@@ -10715,23 +10718,23 @@ fn reportTierCounts(
         // instead of asserted here: this is a diagnostic, and a diagnostic that aborts the compiler
         // is worse than one that reports the drift.
         const frame = &layout.frame;
-        const body_slot_start = frame.bodySlotBase();
-        const body_slot_end: u32 = if (frame.has_spills)
+        const local_start = frame.localBase();
+        const local_end: u32 = if (frame.has_spills)
             frame.spill_start
         else if (frame.has_child)
             frame.child_start
         else
             @intCast(frame.types.items.len);
-        var body_slot_bytes: u64 = 0;
+        var local_bytes: u64 = 0;
         var largest_slot_bytes: u64 = 0;
-        for (frame.types.items[body_slot_start..body_slot_end]) |field_ty| {
+        for (frame.types.items[local_start..local_end]) |field_ty| {
             const field_size = try Type.fromInterned(field_ty).abiSizeSema(pt);
-            body_slot_bytes += field_size;
+            local_bytes += field_size;
             largest_slot_bytes = @max(largest_slot_bytes, field_size);
         }
         if (candidates > 0) {
-            log.debug("body-slot-placement: candidates={d} placed={d} frame_fields={d} bytes={d} largest_bytes={d}", .{
-                candidates, slots, body_slot_end - body_slot_start, body_slot_bytes, largest_slot_bytes,
+            log.debug("local-placement: candidates={d} placed={d} frame_fields={d} bytes={d} largest_bytes={d}", .{
+                candidates, slots, local_end - local_start, local_bytes, largest_slot_bytes,
             });
         }
     }
