@@ -244,7 +244,7 @@ work/log/build.pid           # 后台 PID 句柄
 
 ## 构建/测试循环优化
 
-**现行见 `docs/conventions.md` §2 + `docs/discussions/2026-08-31-backend-slim-v86.md`**（历史 `docs/archive/2026-08-16-workflow-optimization.md` / `docs/archive/2026-08-16-compiler-perf.md` 已归档）。
+**现行见 `docs/conventions.md` §2 + `docs/discussions/2026-08-31-backend-slim-v86.md`**。
 
 要点速览（V86 单 LLVM 模式）：
 - `work/build.sh` 单入口（bootstrap 树齐备则增量，否则全量；`--full` / `--incremental` 可强制）

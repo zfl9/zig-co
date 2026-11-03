@@ -4,9 +4,6 @@
 （tag 指向 `e4cbd752c8c05f131051f8c873cff7823177d7d3`）。pull 的顺序与逐文件钉子在
 `docs/port-checklist.md`；本档只记差异本身。
 
-> 六轮逐文件精读与处置批次已归档：`docs/archive/2026-10-28-upstream-diff-review-rounds.md`（精读与结论）、
-> `docs/archive/2026-10-28-upstream-diff-review-dispositions.md`（发现的处置）。
-
 ## 0. 基线：recipe ＋ pin
 
 源码树就是仓库根；上游历史留在根 `.git-upstream` —— 一个**裸的、depth-1 的 tag 克隆**，被
@@ -187,6 +184,4 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 ## 5. 记录在哪
 
-- 六轮精读的逐文件证据、结论与订正：`docs/archive/2026-10-28-upstream-diff-review-rounds.md`
-- 六轮发现的处置批次：`docs/archive/2026-10-28-upstream-diff-review-dispositions.md`
 - pull 的流程与逐文件钉子：`docs/port-checklist.md`

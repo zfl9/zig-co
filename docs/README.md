@@ -1,7 +1,7 @@
 # docs 文档索引
 
 > **收纳规则**：**当前活跃**的主线档放 `docs/` 根；**历史**记录按类型归档 —— `sessions/`（跨轮仍要引用的取证、设计、测量记录）、
-> `discussions/`（讨论、设计与实施记录，只作参考、**不作判据**）、`archive/`（已被推翻或一次性完成）。
+> `discussions/`（讨论、设计与实施记录，只作参考、**不作判据**）。**被推翻或一次性完成的记录直接删除，不设归档层。**
 > 文档一律 `YYYY-MM-DD-主题.md` 命名。历史档只作记录、不作判据；检索用 `ls` / `grep` / `git log`，
 > 本文不维护子目录清单与计数。
 > 历史档里的旧路径不回改；**活文档里的指针必须可达**。
@@ -32,11 +32,10 @@
 
 > ★ = 长期档（跨会话引用）；其余为工具性/流程性档。
 >
-> **冻结**：早期 review 报告已移入 `docs/archive/2026-10-18-review-report.md`；`z_lowering.zig` 的
-> 逐行精读账本已移入 `docs/archive/2026-10-28-zlower-review-ledger.md`（判词与重开判据在
-> `closed-issues.md`）；按需提升机制的说明与实测记录移入
+> **已删除**：早期 review 报告与 `z_lowering.zig` 逐行精读账本已退役；判词与重开判据在
+> `closed-issues.md`，原始记录在 git 历史。按需提升机制的说明与实测记录在
 > `docs/discussions/2026-10-26-alloc-promotion-on-demand.md`。
-> 历史 `sessions/`、`discussions/`、`archive/` 不在此表；需要时用 `ls` / `grep` / `git log` 检索。
+> 历史 `sessions/`、`discussions/` 不在此表；需要时用 `ls` / `grep` / `git log` 检索。
 
 ## 参考材料（`research/`，非文档、不作判据）
 
@@ -47,10 +46,11 @@
 ## 维护约定
 
 1. **新档落位**：跨轮仍要引用的技术记录（取证、设计、测量）→ `sessions/YYYY-MM-DD-主题.md`；讨论/设计 → `discussions/`；
-   被推翻或完成的 → `archive/`（用 `git mv`）；只有**当前活跃**的主线档才进 `docs/` 根。
+   被推翻或完成的 → 直接删除（git 历史保留）；只有**当前活跃**的主线档才进 `docs/` 根。
+   **不设归档层。**
    **纯交接/状态快照不落档**：收口状态写在提交信息与本轮台账，过程读数归 git；不另建一份会过期的交接账。
    例外：仍会被再提一次的**闭合判词**（含“不做”与重开判据）进 `closed-issues.md` —— 它是活台账，
-   不是 dated 快照；过程与读数才进 `archive/`、`sessions/`、`discussions/` 或 git。
+   不是 dated 快照；过程与读数才进 `sessions/`、`discussions/` 或 git。
 2. **状态只在两本账之间搬**：关闭 = 同一提交里从 `open-issues.md` 移到 `closed-issues.md`；
    重开 = 按对应行的重开判据举证后移回。其余档只做索引与结论。
 3. **历史档不回改**：用词、路径、结论如实保留当时状态；需要澄清时在历史档加 dated 注记。

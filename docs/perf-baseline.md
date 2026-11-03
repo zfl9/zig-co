@@ -125,8 +125,7 @@
   （survey 2ms ✓、plan-build 1ms ✓、lower-tries 2ms ✓、order-walk 4ms ✓、promote 1ms ✓）⇒ 热点单一 ✓
   （`checkEmittedBody` 不在其中 ✓）。pair 计数 ✓：`defs=408 × insts=2824 ⇒ pairs=1 152 192` ✓，其中 99.8% 进
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
-* **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）；
-  机制、Δ0 等价性证据与水线见 `docs/archive/2026-10-18-review-report.md` 的“zfn 的代价还有一条宽度轴”条目处置节 ✓。
+* **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）。
 * **深层轴（挂起点埋深 vs 挂起点在顶层）✓**：同形同深、只移动挂起点位置；形状由 `work/tools/gen-perf-probe.py deep`
   生成 ✓（`gen-perf-probe.py deep LEVELS {buried,top,plain}` ✓，`plain` = 同形普通函数 ✓）。包线内（100 层 ✓）可直接测 ✓；
   包线外（400 层 ✓）需临时把 `max_body_nesting` 抬到 1e6 的构建 ✓（本档为此建了两个临时二进制 ✗，用完即回退 ✓）。

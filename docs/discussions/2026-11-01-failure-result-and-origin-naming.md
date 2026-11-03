@@ -11,7 +11,7 @@
 > `docs/failure-handling.md`。
 >
 > 范围：`src/z_lowering.zig` 的失败结果类型、`Failure` shape 分类、失败累加器、拒绝原点
-> 日志，以及由它们派生的 gate、测试注释和活跃文档。`docs/archive/**`、`docs/sessions/**`、
+> 日志，以及由它们派生的 gate、测试注释和活跃文档。`docs/sessions/**`、
 > 历史 `docs/discussions/**` 与 `research/**` 是冻结记录，不在改名范围。
 
 ---
@@ -389,7 +389,7 @@ body 边界出现”。
 - `tests-reject/README.md` 的 “decline guard” 改成 “failure guard”。
 - `docs/failure-handling.md`、`docs/conventions.md`、`docs/glossary.md`、
   `docs/open-issues.md` 的活描述更新。
-- `docs/discussions/**`、`docs/archive/**`、`docs/sessions/**` 不改写。
+- `docs/discussions/**`、`docs/sessions/**` 不改写。
 - 用户文案不必逐字保留；最终以正确的 `// error:`/`// note:` 为准，测试同步新文案，
   不为了兼容旧词保留双通道。
 

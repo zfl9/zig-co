@@ -77,7 +77,7 @@
 | `docs/perf-baseline.md` 的 census 记录行 | 历史行里的 `carrier decisions` 表名一并换（重命名要扫活档全文，旧名残留会被当成活锚点） |
 | `docs/open-issues.md` §5 与 §6.14 第 2 条 | 叙述改成最终词 |
 
-`docs/sessions/`、`docs/archive/` 与本文之前的历史档按冻结规则不回改。
+`docs/sessions/` 与本文之前的历史档按冻结规则不回改。
 
 **工具的实际行为（上一次 `carried → carrier` 的实测）**：`rename-identifiers.py` 会拒绝“new name 已在
 文件中出现”的批次（上稿被 `"carrier decisions"` 这个表头挡住），并且它按标识符边界改写**字符串字面量

@@ -134,7 +134,7 @@ fn checkZCallArity(
   这些已修正。`§7` 与 `§6.6.3` 的历史对照行仍保留 `CallSite.args` 作为 old side，用来解释改名，不当作活锚点。
 - `docs/conventions.md` 的工具表原有 §3.1 的 “mark” 旧句，已改为 decline 记录；门名/路径的旧词见 §3.1。
 
-`docs/archive/**`、`docs/sessions/**` 与 `docs/discussions/**` 中的旧名是 dated 记录，不追溯改写。
+`docs/sessions/**` 与 `docs/discussions/**` 中的旧名是 dated 记录，不追溯改写。
 
 ### 3.6 两个低置信度候选（先记录，不自动改）
 

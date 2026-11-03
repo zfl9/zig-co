@@ -45,7 +45,7 @@
    一份实现、零 LLVM 版本耦合；执行模型 = **嵌套执行权传递**（`zcall` 子帧内嵌父帧、
    `@yield` 沿调用栈同步传播、`@resume` 从根正向重放），无 awaiter 链、无原子协议、无级联唤醒。
 
-设计图纸见 `docs/archive/2026-08-13-design.md` 与 `docs/archive/2026-08-13-execution-model.md`；
+设计依据见 `docs/z-spec.md`；fork 相对上游的差异与钉子在 `docs/fork-divergence.md` 与 `docs/port-checklist.md`；
 备选路线（LLVM 协程）的 01–06 号 IR 原型与验证结论见 `research/llvm/proto/README.md`。
 
 ## 与上游的差异：只做加法

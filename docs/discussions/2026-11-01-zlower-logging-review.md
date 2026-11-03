@@ -48,7 +48,7 @@
 其余行（`zassert:`、`verify-*`、`walk-abstain`、`rewrite-abstain`、`spill-rewrite`、
 `note=store-of-alloc`、`drive skipped`、`plan audit fail`、`z_inst residue`、`func ...`）
 只进 debug transcript 和活文档，可以按统一 schema 重排，但重排是**接口变更**：工具、门和活文档
-必须同批改，`docs/sessions/**`、`docs/archive/**`、历史 `docs/discussions/**` 不追改。
+必须同批改，`docs/sessions/**`、历史 `docs/discussions/**` 不追改。
 
 两个 `getenv` 都是文档化的门开关（`ZIG_CO_AUDIT_AIR_OPERANDS`、`ZIG_CO_ZVERIFY_MUTATE`），
 不是散落的临时探针；它们的问题在别处：POSIX-only、每次 body 重读、未知值只记日志不失败。

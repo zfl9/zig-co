@@ -605,7 +605,7 @@ a station result slot, a yield result slot”。实际调用点：
   字段和枚举变体不是 `const` 声明，所以需要 `--allow-undeclared`；边界与回写校验仍然生效。
 - `setFresh` 在 live 文档 `docs/perf-baseline.md:203` 出现一次，改名时同步更新；
   `pc_end` 在 `work/zig-src/lib/std/debug/Dwarf.zig` 是无关局部，sweep 需 `--except`。
-- 历史档（`docs/archive/`、`docs/sessions/`、相关 `docs/discussions/`）和本文按
+- 历史档（`docs/sessions/`、相关 `docs/discussions/`）和本文按
   `--except` 处理；不要把历史叙述当成活引用。
 - `AllocDemote.visitor`（日志 `reason=visitor`，census 工具接口）、`tag_ty`（与上游多文件同名）、
   `state_ptr` / `child_ty` / `result_ty`（多义）不放进第一批。

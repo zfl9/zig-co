@@ -57,7 +57,7 @@ When the two files appear to disagree, `docs/conventions.md` wins and this file 
   * NEVER use bare letter-number tags (`G6`, `item 18`, `L2b`, `B1`, `V75`, `R3`), incident ordinals (`坑 14`, `pit 14`, `bug #7`), or phase/stage labels in code, comments, docs, filenames, commit messages, branch names, or conversation.
   * An ordinal means something only to whoever kept the counter. A reader who arrives later cannot decode it, and the counter's list is itself history that git already holds. Cite the incident by what it was -- the symptom and its mechanism -- and a reader needs no lookup table.
   * Name the thing instead: symptom + mechanism + case filename (e.g., `cancel rollback skipping user defer`). Cross-references use section names in parentheses after the real name, never a bare number.
-  * Dated snapshots (`docs/sessions/**`, `docs/archive/**`) are frozen history and exempt.
+  * Dated snapshots (`docs/sessions/**`) are frozen history and exempt.
 * **Exceptions for Single-Letter/Short Names:**
   * Ultra-short or single-letter names are ONLY allowed in trivial, localized scopes:
     * Loop counters and array indices (`i`, `j`, `k`).
