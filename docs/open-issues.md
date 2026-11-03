@@ -87,7 +87,94 @@ resume 后参数位置的形状钉与性能读数。
 
 **非目标**：把 tuple 的 declared align 变成 struct 字段 `align` 那样的可降语义（它是 floor，判词见 `closed-issues.md` 的「tuple 的 declared align 是下界」行）。
 
-## 4. 复现命令
+## 4. 术语收口：cleanup 命名与 `demote`（open；三项已拍板待施工，`demote` 待议）
+
+**状态**：open。2026-11-03 用户拍板三项（§4.1），并裁定裸 `cleanup` 保留（§4.2）；
+`demote` 的替代名未定（§4.3），下一会话先议。本批不动行为，只动名字与 doc。
+
+### 4.1 已拍板待施工的三项
+
+| 项 | 拍板 | 现状 → 目标与位置 |
+|---|---|---|
+| `zirZResumeCancel` | 改名 **`zirZResumeOrCancel`**：一名两 tag，名字直接说清 | `src/Sema.zig:7816` 定义；`:1317`/`:1318` 两行 dispatch；`tests-reject/rej-cancel-task-operand.zig:2` 的注释也点名了它 |
+| `CleanupBodies` | 改名 **`CleanupBodyIter`**：它是持锁迭代器，不是集合 | `src/z_lowering.zig:3393` 定义、`:3397`/`:3402`/`:3406` 三个方法签名、`:3423` 的 doc，以及 `:1351`/`:3429`/`:4862`/`:4934` 四处 `CleanupBodies.init`（共 9 处） |
+| `z_cancel` 的 ZIR doc | **只补一句 doc，不改名**：写明 `@cancel` = 置 `Task.canceling` 并驱动任务（`canceling=true + resume`），已到终态的任务不动 | `lib/std/zig/Zir.zig` 的 `z_cancel` tag doc；与 `src/Air.zig` 的同名 tag doc 同义，不复制实现细节 |
+
+**施工纪律**（三项同一批）：
+
+- 标识符改名一律走 `work/tools/rename-identifiers.py --file … --map old=new`；完成后
+  `--verify-sweep`（旧名从活树消失；`docs/sessions/`、`docs/discussions/` 显式 `--except`）。
+- 工具之外再 `grep -rn '<旧名>'` 复核注释、doc、门、测试头：`zirZResumeCancel` 已经有一处
+  在 `tests-reject` 的注释里，这类引用工具看不见。
+- `./zig ast-check <file>` → `./work/build.sh` → 定向 `./work/run-tests.sh cancel` ＋
+  `./work/run-reject.sh cancel` → 收口全量矩阵＋`./work/run-unit.sh`＋`./work/gates.sh`；
+  更新 §6 水线。
+- 验收：三项旧名在活树只剩 frozen 记录；本批不碰日志 key、不改行为，门禁应保持全绿。
+
+### 4.2 已裁定：裸 `cleanup` 保留
+
+`FuncCleanup` / `CleanupBody` / `cleanup_ranges` / `BodyKind.cleanup_body` /
+`BodyKey.cleanup_ordinal` 的 `cleanup` **不加 `cancel_` 前缀**。理由：模块与 doc 已把
+“cancel cleanup”限定清楚；`BodyKind` 成员要短，且与 `block_body`/`then_body`/`try_body`
+同族；`z_cleanup_ranges` 的键形状（`func` + 拥有它的 zcall 站）已经说明归属。
+将来真出现第二种 cleanup（例如 error cleanup）再按“一个概念一个词”重新分层；现在加前缀
+只制造长名，不消除歧义。
+
+### 4.3 `demote` / `demotion`（待议）
+
+**现状**：fork 的 `LocalDemote`（`z_lowering.zig:7346`，七个成员）、
+`localStaysOnStack(..., demote: *LocalDemote)`（out 参数）、事件 `local-demote:` /
+`local-demote-also:`、`frame-bytes.py` 的 `DEMOTE_RE` 与表头 `allocation demotion reasons`、
+`check-live-across-suspend-reach.py` 的 `DEMOTE_LINE`/`saw_demote`、`failure-handling.md` 四处、
+`perf-baseline.md` 的历史行、两个 loop-carried 测试注释，以及 `closed-issues.md` 的判词。
+上游/无关、不动：`translate_c.zig` 的 `opaque_demotes`、x86 `cldemote`、wasm
+`f32_demote_f64`、SPIR-V `OpDemoteToHelperInvocation`。
+
+**为什么它不是这个方向的词**：
+
+- “demote/demotion” 在编译器里的标准语义是**表示收窄**：C 的整型提升/降级、LLVM/MLIR
+  的类型或地址空间 demote、SPIR-V 的 `OpDemoteToHelperInvocation`；寄存器分配里偶尔说
+  “demote a value to memory”，但标准词是 **spill**。
+- 协程的标准框架是 **frame allocation**：地址或生命周期跨挂起点的 alloca 被分配进协程帧
+  （LLVM coroutine pass、C++ 的 “stored in the coroutine frame”、Rust generator 的
+  “saved local”）。值级对应词才是 **spill**。
+- 本仓同一个方向已经叫 **promotion**：`z-spec.md` §2 “动作：出生即帧内”、§3.1
+  “帧内提升判据”、pass 的 “On-demand promotion” 注释、perf 阶段名 `promote`。
+  `demote` 是同一件事的第二个词，违反“一个概念一个词”（`conventions.md` §8.1）。
+  **该退役的是 `demote`，不是 `promote`**。
+
+**候选**（拍板前先读）：
+
+| 候选 | 新名 | 优点 | 缺点 |
+|---|---|---|---|
+| A（最小改动） | `LocalPromotionReason` / `local-promotion:` / `local-promotion-also:`；表头 “allocation promotion reasons” | 与 spec、pass 注释、perf 阶段名一致；不造新词；只改诊断面 | “promotion” 在编译器语里常含“变快/变精确”，这里是进更慢的帧；doc 必须点明是“帧内提升” |
+| B（最标准） | `LocalFrameReason` / `local-frame:`；表头 “allocation frame reasons” | 贴协程标准（frame-allocated），不误导速度方向 | 事件名偏短；要彻底一致，还得把 pass 的 “On-demand promotion” 与 spec 的“提升”一起收口（spec 是权威 #1，需单独拍板） |
+| C（最字面，不推荐） | `StackHomeRefusal` / `local-stack-refusal:` | 与 `localStaysOnStack`、`local-stack-residency:` 完全对称 | `refusal` 已被 `spawnRefusal` 占用为“用户可避的形状拒绝”，语义会串 |
+
+**建议**：A 或 B，不选 C。A 的收益是零 spec 改动、立刻消除两词；B 的收益是行业内
+最准的词，代价是同一批要决定 spec 的“提升”是否改成“帧内分配/帧内放置”。
+
+**若拍板后施工的同步面**：`z_lowering.zig`（类型、out 参数、两个事件、注释）、
+`frame-bytes.py`（`DEMOTE_RE`、`demoted`、`file_demoted`、表头）、
+`check-live-across-suspend-reach.py`（`DEMOTE_LINE`、`demoted`、`saw_demote`、输出行与 gap 名）、
+`check-log-schema.py`（EVENTS 两项＋注释）、`work/tools/README.md`（“demotion reasons”）、
+`docs/failure-handling.md`（219/230/309/312）、`docs/perf-baseline.md`（历史行措辞）、
+`tests/loop-carried-local.zig`、`tests/loop-carried-value-read.zig`、`docs/closed-issues.md` 判词。
+两个注意点：
+
+- **sweep 名单不能只写 `demote`**：`demotion` 不是它的子串，`DEMOTE_RE` / `DEMOTE_LINE` 是
+  大写标识符，`demote` 的 bounded 匹配都看不到它们。完整名单至少
+  `LocalDemote,demote,demotion,DEMOTE_RE,DEMOTE_LINE`，再加文本 `grep` 扫
+  `local-demote` / `allocation demotion reasons` / `saw_demote`。
+- `demote-behind` 是已删工具的原名（`work/tools/README.md` 的 Retired 段与
+  `docs/perf-baseline.md` 的历史行），`demote` 的 sweep 会命中它。两条引用应当**去掉这个
+  名字**（README 已声明已删文件的名字由 git 保管），而不是 `--except` 整个文件——那会把
+  同文件里的活词一起放过。
+
+`local-demote:` 事件不带 `inst` 字段（只记每函数的原因计数），改名不改变工具口径；
+`local-demote-also:` 带 `inst`，随新词改为 `local-promotion-also:` 或 `local-frame-also:`。
+
+## 5. 复现命令
 
 ```bash
 ./work/run-tests.sh            # 正向全量（研发期用关键词过滤）
@@ -106,7 +193,7 @@ d=$(ls -td work/log/run-tests-* | head -1)
 grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/t_*.log
 ```
 
-## 5. 当前水线（唯一基准）
+## 6. 当前水线（唯一基准）
 
 指纹 `df2808d6a25b72f9cd03672d9dbf9f260bfc9edcc9d2461220db28607a3a84ec`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
