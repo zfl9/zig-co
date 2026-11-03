@@ -30,6 +30,7 @@
 | tuple 的 declared align 是下界 | 它只为内部帧类型存在；对声明值取 floor（`max(类型自然对齐, 声明值)`），**只升不降** —— 与 struct 字段 `align` 可降低自然对齐不是同一种语义。`Key.TypeTuple.aligns`／`TupleTypeInit.field_aligns`／`FrameLayout.aligns` 的注释按 floor 陈述；照 struct 语义实现或描述，写出的代码与 `Type.zig` 的三处实现相反 | 无运行时钉子；布局语义钉在 `Type.abiAlignmentInner`／`fieldAlignmentInner`／`structFieldOffset` |
 | 用户错报文的主语与说法 | 同一类“这里不允许”统一成 `is not allowed in/outside …`；报文带主语与单复数（`@spawn args: expected 1 argument, found 2`），args／target 还带 found 类型；递归拒绝补 note：子帧按值内联进父帧，环需要无限帧类型。守卫入口逐字传整句（`zFnScopeTopOrFail`），守卫清点才看得见它们 | `tests-reject/` 的 `// error:`／`// note:` 注解（`check-reject-annotations.sh` 逐条对账）、`check-guard-coverage.sh` |
 | 五条语义判为设计，不是缺口 | 全局单一 `Result`、全局单一 `ResumeArg` ＋ root-only `ZTaskContext`、禁 mix、终态规则（不可重驱／挂起不可 free／关机策略）、`init`／`on_finish`／`free` 的形状：都按现行契约实现，不为“更顺手”放宽。`Result` 换成 64B 结构时 head 32 → 96 是已测代价 | `z-spec.md` §1.3、§5；逐条证据及与 C++ ztask 的差异见 `docs/sessions/2026-10-27-evening-ztask-port-gap-handoff.md` §2 |
+| zfn 内的 `@branchHint` | `likely`／`unlikely`／`unpredictable` 以 `!prof` 权重保留：`cond_br` → `z_cond_br` 的两个 prong、常规 `switch_br` → master `switch_br` 的每个 case／else、`loop_switch_br` → 测该 case 的比较边。`cold` 只在 master `switch_br` 上完整：上游按 case 建块，`llvm.assume` 的 `"cold"` bundle 落在那个块里；`z_cond_br` 的边（`cond_br` arm、loop switch 比较边、`catch` 的冷路）不发这个 bundle，loop switch 的 else hint 也不保留；两处边界与重开判据见 §2 | `tests/zfn-branch-hint.zig`（plain 孪生＝正控：`if`、多 item／range switch、11 case 的第二只 hint bag、cold；`hinted_cold_if` 的零个 bundle 是刻意钉住的已知边界）；门 `branch-hints`（pre-opt IR 的权重逐项相等 ＋ `[ "cold"() ]` 计数） |
 
 ## 2. 已评估、不做
 
@@ -42,3 +43,5 @@
 | 无关半边抽成纯函数 ＋ 手写坏体单测 | 这半边没有已知缺陷；抽取只买到可测性，而端到端语料、验证器与门禁已经在压它；抽取还要维护第二套计划形状（手写坏体必须与真实计划同形） | 在控制流图／支配／可见性里发现一个语料抓不到的缺陷，且成因是这半边不能独立调用 |
 | 语义对照自检（用独立解释器跑 plan 对照发射体） | 1–2k 行 ＝ 计划语义的第二实现；它能抓的四类（丢标签／形状不符／支配／对齐）已由验证器与门禁的红路径实证覆盖，且没有它独有的错误类被命名 | 先点出一个编译期与执行测试都抓不到、只有独立解释器能抓的错误类 |
 | LLVM 后端 `todo(` 的四族真臂 | 上游缺口，不是本 pass 引入；语料 0 命中。四族：inline asm 非法约束／重名 5 处（命中即拒非法程序）；饱和浮点 3 处、向量移位标量 rhs 5 处、bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本仓只做 LLVM 目标，不为上游补后端 | 语料首次命中这些臂，或要支持对应的后端特性。复查：`grep -n "\.todo(" src/codegen/llvm.zig`（15 个真臂 ＋ 1 处转发） |
+| 给 `z_cond_br` 的每条边发 `llvm.assume(cold)` | `cold` 是块级操作数 bundle（`llvm.assume(i1 true) [ "cold"() ]`），只有“仅被该边进入”的块才能承载；扁平化后 `z_cond_br` 的目标是共享的 `z_label`，backend 没有前驱证明。要正确落点就得加 per-edge thunk 块＋新 planted tag，或 pass 侧前驱证明＋载荷位；收益是冷块布局，不是正确性。`catch` 的 `try_cold` 与 loop switch 的比较边同属这一族 | 实测到冷 prong 的布局／性能损失（给出读数），或上游／语言让 cold prong 成为常见形状；“反正只是个提示”不算重开理由 |
+| loop switch 的 else hint | `loop_switch_br` 降成比较链，else 由链尾的无条件 `z_br` 到达。把最后一条比较直接拐向 else 会与“最后 case 的 hint”抢同一条 LLVM 边（一条边只有一个权重对，`condBrHint` 只能留一个），cold 也仍然落不了地；收益只剩 else 的 `likely`／`unlikely` 权重，而 else hint 罕见，代价是链尾特判 | 某个真实 loop switch 的 else 权重被实测证明影响布局／性能（给出读数） |

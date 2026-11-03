@@ -541,8 +541,8 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             .switch_br, .loop_switch_br => {
                 const pl_op = l.air_instructions.items(.data)[@intFromEnum(inst)].pl_op;
                 const extra = l.extraData(Air.SwitchBr, pl_op.payload);
-                const hint_bag_count = std.math.divCeil(usize, extra.data.cases_len + 1, 10) catch unreachable;
-                var extra_index = extra.end + hint_bag_count;
+                const hint_bag_count = Air.SwitchBr.hintBagCount(extra.data.cases_len);
+                var extra_index = extra.end + @as(usize, hint_bag_count);
                 for (0..extra.data.cases_len) |_| {
                     const case_extra = l.extraData(Air.SwitchBr.Case, extra_index);
                     const case_body_start = case_extra.end + case_extra.data.items_len + case_extra.data.ranges_len * 2;

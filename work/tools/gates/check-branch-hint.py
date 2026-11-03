@@ -9,17 +9,28 @@ it: with the hint dropped, the plain twin's branch carries `!prof` branch_weight
 one carries none for that edge.
 
 The case (`tests/zfn-branch-hint.zig`) holds one plain and one lowered shape for each source form
-the pass rewrites: an `if` (`Air.CondBr`) and a user `switch` (`Air.SwitchBr`, whose item cases and
-range case reach the backend as they do for a plain function). Both sides are asserted. The plain
-side is the positive control: it proves the frontend still attaches the hint, so a parse that
-silently finds nothing cannot read as success. The lowered side is the subject.
+the pass rewrites: an `if` (`Air.CondBr`), a user `switch` (`Air.SwitchBr` with items, a multi-item
+case and a range case), and an eleven-case `switch` whose last case and else prong land in the
+second packed hint bag. Both sides are asserted. The plain side is the positive control: it proves
+the frontend still attaches the hint, so a parse that silently finds nothing cannot read as success.
+The lowered side is the subject.
+
+A `cold` prong is not a weight: it is an `llvm.assume` carrying the `"cold"` operand bundle, so the
+gate counts that call too. The plain `if` has one (the then prong's block); the lowered `if` has
+none -- a flattened `cond_br` has no block of its own for the assume, and the label it branches to
+is a shared block identity, so dropping the marker is the documented boundary. Pinning the absence
+makes a later implementation of per-edge cold fail here instead of changing behavior unnoticed. A
+master switch keeps its cold prong: the backend builds one block per case, so the assume is
+truthful there, and the wide switch asserts that both sides carry it.
 
 Blind spots, by construction:
   * it reads one case, so a lowering path only another program reaches is not covered;
-  * it pins the weights `branch_weights` carries, not the cold prong's `llvm.assume(cold)` call
-    (a flattened `cond_br` prong has no entry block of its own to put that call in; a switch case
-    reaches the backend's own case block, but the gate does not read the assume);
-  * a `loop_switch_br` is still lowered to a compare chain, and that shape is not in this case.
+  * a `loop_switch_br` is still lowered to a compare chain; its case hints are exercised by the
+    matrix run, not by this gate's IR (only the chain's case edges can carry them);
+  * it asserts the presence or absence of the cold bundle, not how the optimizer later places the
+    block;
+  * a wide switch's second hint bag is covered for items and the else prong, not for ranges (a
+    range case's hint travels on the backend's own range-test branch).
 
 Usage:
     python3 work/tools/gates/check-branch-hint.py
@@ -49,6 +60,9 @@ WEIGHTS = re.compile(r'^!(\d+) = !\{!"branch_weights"([^}]*)\}$', re.M)
 COND_PROF = re.compile(r"^\s*br i1 .*? !prof !(\d+)", re.M)
 # A multi-line `switch` carries its metadata on the closing bracket line.
 SWITCH_PROF = re.compile(r"^\s*\], !prof !(\d+)", re.M)
+# The backend prints a cold prong as an assume with an operand bundle (the bundle text is written
+# verbatim by the builder). `.cold` emits no branch weights, so this call is its only trace.
+COLD_BUNDLE = '[ "cold"() ]'
 
 
 def function_bodies(ir: str) -> dict[str, str]:
@@ -86,6 +100,13 @@ def edges(
     return conds, switches
 
 
+def cold_bundles(name: str, body: str) -> int:
+    """Count the cold markers in one function's body."""
+    count = body.count(COLD_BUNDLE)
+    print(f"{name}: cold={count}")
+    return count
+
+
 def main() -> int:
     # The IR is written by a flag the engine passes through, so the run has to succeed before the
     # file exists at all.
@@ -96,7 +117,16 @@ def main() -> int:
         sys.exit(f"the IR was not written to {IR_PATH}: is --verbose-llvm-ir still honored?")
     ir = IR_PATH.read_text(errors="replace")
     bodies = function_bodies(ir)
-    expected = ("plain_if", "hinted_if", "plain_switch", "hinted_switch")
+    expected = (
+        "plain_if",
+        "hinted_if",
+        "plain_cold_if",
+        "hinted_cold_if",
+        "plain_switch",
+        "hinted_switch",
+        "plain_wide_switch",
+        "hinted_wide_switch",
+    )
     missing = [name for name in expected if name not in bodies]
     if missing:
         sys.exit(f"missing functions {missing} in {IR_PATH}: the case shape changed (found {sorted(bodies)})")
@@ -106,6 +136,12 @@ def main() -> int:
     hinted_if_edges = edges("hinted_if", bodies["hinted_if"], metadata)
     plain_switch_edges = edges("plain_switch", bodies["plain_switch"], metadata)
     hinted_switch_edges = edges("hinted_switch", bodies["hinted_switch"], metadata)
+    plain_wide_edges = edges("plain_wide_switch", bodies["plain_wide_switch"], metadata)
+    hinted_wide_edges = edges("hinted_wide_switch", bodies["hinted_wide_switch"], metadata)
+    plain_cold_if_cold = cold_bundles("plain_cold_if", bodies["plain_cold_if"])
+    hinted_cold_if_cold = cold_bundles("hinted_cold_if", bodies["hinted_cold_if"])
+    plain_wide_cold = cold_bundles("plain_wide_switch", bodies["plain_wide_switch"])
+    hinted_wide_cold = cold_bundles("hinted_wide_switch", bodies["hinted_wide_switch"])
 
     faults: list[str] = []
     # Positive controls: the frontend still attaches the hints to the plain twins. Without these,
@@ -128,6 +164,38 @@ def main() -> int:
         faults.append(f"hinted_if: edges {hinted_if_edges}, want the plain twin's {plain_if_edges}")
     if hinted_switch_edges != plain_switch_edges:
         faults.append(f"hinted_switch: edges {hinted_switch_edges}, want the plain twin's {plain_switch_edges}")
+
+    # The wide switch has eleven cases and an else prong, so the eleventh case and the else prong
+    # live in the second hint bag: case 10 asks for `likely` (2000), the else prong for `cold`
+    # (1000, the same weight as `none`, which is why the bundle count below carries the marker).
+    wide_weights = [1000, 1] + [1000] * 9 + [2000]
+    if plain_wide_edges[0] != []:
+        faults.append(f"plain_wide_switch: cond edges {plain_wide_edges[0]}, want none")
+    if plain_wide_edges[1] != [wide_weights]:
+        faults.append(
+            f"plain_wide_switch: switch weights {plain_wide_edges[1]}, want one {wide_weights}: "
+            "the second hint bag was written or read wrong"
+        )
+    if hinted_wide_edges != plain_wide_edges:
+        faults.append(f"hinted_wide_switch: edges {hinted_wide_edges}, want the plain twin's {plain_wide_edges}")
+
+    # Cold is a block marker, not a weight. The plain `if` is the positive control; the lowered
+    # one has none, which is the documented boundary of a flattened `cond_br` (see the module
+    # docstring). The master switch keeps its else prong's marker on the backend's own case block.
+    if plain_cold_if_cold != 1:
+        faults.append(f"plain_cold_if: {plain_cold_if_cold} cold bundles, want 1: the frontend dropped the hint")
+    if hinted_cold_if_cold != 0:
+        faults.append(
+            f"hinted_cold_if: {hinted_cold_if_cold} cold bundles, want 0: a flattened cond_br has no "
+            "block of its own for the assume; if per-edge cold is implemented, update this gate"
+        )
+    if plain_wide_cold != 1:
+        faults.append(f"plain_wide_switch: {plain_wide_cold} cold bundles, want 1: the frontend dropped the hint")
+    if hinted_wide_cold != 1:
+        faults.append(
+            f"hinted_wide_switch: {hinted_wide_cold} cold bundles, want 1: the master switch lost the "
+            "else prong's cold assume"
+        )
     if faults:
         sys.exit("branch hints lost in lowering: " + "; ".join(faults))
     return 0

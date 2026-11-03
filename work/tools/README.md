@@ -48,7 +48,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `source-doc-refs` | `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silent on upstream files that cite upstream's own docs |
 | `delivery-ladder` | `check-delivery-ladder.py` | the delivery tiers stay reachable (call results, container slots, yield values) |
 | `dispatch-shape` | `check-dispatch-shape.py` | a lowered zfn resumes through a switch over dense indexes, not through a computed address |
-| `branch-hints` | `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights: the pre-optimization IR of an `if` and a `switch` (items, a multi-item case, a range, an else hint) carries the same `!prof` `branch_weights` as the plain twin |
+| `branch-hints` | `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights and cold markers: the pre-optimization IR of an `if`, a `switch` (items, a multi-item case, a range, an else hint) and an eleven-case switch (second hint bag) carries the same `!prof` `branch_weights` as the plain twin, and a master switch keeps the `"cold"` operand bundle whose absence on a flattened `cond_br` is the documented boundary |
 | `live-across-suspend-reach` | `check-live-across-suspend-reach.py` | the loop-carried criteria stay reachable (spill sets, z instruction slots, allocs) |
 | `air-data` | `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it |
 | `walk` | `check-walk-lockstep.py` | the operand walk in `z_lowering.zig` visits what upstream liveness calls visible, and abstains by name where it does not |

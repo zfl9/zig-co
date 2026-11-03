@@ -2391,7 +2391,7 @@ const SpawnCalls = struct {
         for (tags, 0..) |tag, inst_idx| {
             if (tag != .z_spawn) continue;
             const payload = datas[inst_idx].ty_pl.payload;
-            const z_call_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[payload + 1]);
+            const z_call_ref = airViewOf(sema).extraData(Air.ZSpawn, payload).data.z_call_ref;
             const z_call_inst = z_call_ref.toIndexAllowNone() orelse
                 abortCompilation("z_spawn %{d} carries no zcall", .{inst_idx});
             if (tags[@intFromEnum(z_call_inst)] != .z_call) {
@@ -2434,7 +2434,8 @@ fn decodeCallSite(
     }
     const child_result_ty: Type = datas[@intFromEnum(z_inst)].ty_pl.ty.toType();
     const z_inst_payload = datas[@intFromEnum(z_inst)].ty_pl.payload;
-    const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[z_inst_payload + 1]);
+    const z_call_extra = airViewOf(sema).extraData(Air.Call, z_inst_payload);
+    const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[z_call_extra.end]);
     if (tags[@intFromEnum(inner_call_inst)] != .call) {
         return .{ .failure = decodeFailure("decode") };
     }
@@ -2756,17 +2757,19 @@ fn Walker(comptime SemaPtr: type) type {
                     }
                     return .{ .ok = all_ok, .found = found };
                 },
-                // z_spawn = ZSpawn{allocator, z_call_ref, allocation, ctx_value, init_fn, init_args_len} plus
-                // the init arguments trailing the struct: the five Ref fields are the references this
-                // record declares, so the arm reads exactly those offsets, as literals -- a variable
-                // offset would be a trailing convention, and this struct is fixed. `init_fn` is a
-                // function value, which `visitOperand` reads as nothing to read, and the fourth field is
-                // `.none` whenever the context declares `init` (the pass builds the field by calling
-                // `init_fn`, not from a value), so `.none` must stay a legal input here. The trailing
-                // init arguments are references as well, and the layout walk runs before the spawn
-                // expansion: a local or a call result handed to a child that way has to be visible
-                // to the promotion and spill analyses, or a value read across a suspension would be
-                // demoted to stack storage that does not survive it.
+                // z_spawn = ZSpawn{allocator, z_call_ref, allocation, ctx_value, init_fn, init_args_len}
+                // plus the init arguments trailing the struct. The offsets are literals because this
+                // arm hands `visitOperand` writable pointers, which a decoded struct copy cannot
+                // provide; `walk-lockstep` pins them against the Ref fields Air.zig declares, and
+                // pins the count word and trailing table against the writer's citation, so the
+                // mirror is checked rather than trusted. `init_fn` is a function value, which
+                // `visitOperand` reads as nothing to read, and `ctx_value` is `.none` whenever the
+                // context declares `init` (the pass builds the field by calling `init_fn`, not from
+                // a value), so `.none` must stay a legal input here. The trailing init arguments are
+                // references as well, and the layout walk runs before the spawn expansion: a local or
+                // a call result handed to a child that way has to be visible to the promotion and
+                // spill analyses, or a value read across a suspension would be demoted to stack
+                // storage that does not survive it.
                 .z_spawn => {
                     const extra_ref_ptrs = [5]*u32{
                         &items[payload],     &items[payload + 1],
@@ -2823,7 +2826,8 @@ fn Walker(comptime SemaPtr: type) type {
             const tags = walker.sema.air_instructions.items(.tag);
             if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
             const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(z_inst)].ty_pl.payload;
-            const inner_call_inst: Air.Inst.Index = @enumFromInt(walker.sema.air_extra.items[payload + 1]);
+            const inner_call_off = airViewOf(walker.sema).extraData(Air.Call, payload).end;
+            const inner_call_inst: Air.Inst.Index = @enumFromInt(walker.sema.air_extra.items[inner_call_off]);
             const inner_tag = tags[@intFromEnum(inner_call_inst)];
             switch (inner_tag) {
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {},
@@ -3058,8 +3062,8 @@ fn Walker(comptime SemaPtr: type) type {
                 .dbg_var_val,
                 .dbg_arg_inline,
                 .wasm_memory_grow,
-                // z_cond_br payload is a pure id pair (ZCondBr); only the operand is
-                // a true reference.
+                // z_cond_br's ZCondBr payload holds two label numbers and the prong hints of
+                // the branch it replaces, so the operand is still its only reference.
                 .z_cond_br,
                 => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
                 // ty_pl + TryPtr extra (try_ptr): the member holds no Refs (type + payload
@@ -4280,6 +4284,18 @@ test "every lowered AIR invariant has its own family token" {
     try std.testing.expectEqual(@as(usize, 8), count);
 }
 
+// The hint bags are one layout rule shared by this writer, `Air.UnwrappedSwitch` and the front
+// end's writer: a wrong count moves every word that follows it, so the point where a second bag
+// starts has to be a stated number. The corpus's widest switch does not reach it;
+// `tests/zfn-branch-hint.zig` carries the end-to-end pin on the packed bits themselves.
+test "switch hint bags hold ten prongs and cover the else prong" {
+    try std.testing.expectEqual(@as(u32, 1), Air.SwitchBr.hintBagCount(0));
+    try std.testing.expectEqual(@as(u32, 1), Air.SwitchBr.hintBagCount(9));
+    try std.testing.expectEqual(@as(u32, 2), Air.SwitchBr.hintBagCount(10));
+    try std.testing.expectEqual(@as(u32, 2), Air.SwitchBr.hintBagCount(19));
+    try std.testing.expectEqual(@as(u32, 3), Air.SwitchBr.hintBagCount(20));
+}
+
 // The tables the survey reads back are Sema's, so a mismatch is a compiler bug: splitting the
 // downgrades into `Reason` (a shape the program can cause, worded as that shape) and `Audit` (a
 // check of the walk's own bookkeeping, worded as an internal error) is what picks the wording
@@ -4374,9 +4390,9 @@ fn decodeDriveInputs(
 
     // -- decode time (read-only, no appends) --
     // z instruction: void; Bin{t, arg} (Sema already coerced arg to ResumeArg).
-    const z_inst_payload = dataOf(sema, z_inst).ty_pl.payload;
-    const task_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload]);
-    const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 1]);
+    const drive_inputs = airViewOf(sema).extraData(Air.Bin, dataOf(sema, z_inst).ty_pl.payload).data;
+    const task_ref = drive_inputs.lhs;
+    const arg_ref = drive_inputs.rhs;
     // The operand's own type carries the whole driver input set (Sema types it
     // `*@Task()`): the task type names the frame offset, the state union (tag + result
     // payload) and the reserved entry field that the spawn expansion filled with the
@@ -5139,12 +5155,10 @@ fn writeSwitchBody(
     // after the reservation. Every append after that is AssumeCapacity, so the store stays put.
     const view = airViewOf(sema);
     const unwrapped = view.unwrapSwitch(owner);
-    // One packed word holds ten hints at three bits each, which is the unit `Air.UnwrappedSwitch`
-    // calls a `bag` (`getHintInner` indexes `branch_hints_start` by `idx / 10`): the count keeps that
-    // word so the two reads of the same layout are named alike. The denominator is a constant, so
-    // ceil((cases_len + 1) / 10) is exactly (cases_len + 10) / 10; keep it as arithmetic rather
-    // than a `divCeil` with an error path this pass forbids.
-    const hint_bag_count = (unwrapped.cases_len + 10) / 10;
+    // The bag count is `Air.SwitchBr`'s layout rule (ten prongs of three bits per word, the else
+    // prong last), shared with `Air.UnwrappedSwitch`, `Air.Legalize` and the front end's writer: a
+    // second copy here would drift the moment the packing changed.
+    const hint_bag_count: usize = Air.SwitchBr.hintBagCount(unwrapped.cases_len);
     // One walk to size the reservation and find the arm being replaced, a second to write.
     var rebuilt_words: usize = @typeInfo(Air.SwitchBr).@"struct".fields.len +
         hint_bag_count + unwrapped.else_body_len;
@@ -5531,20 +5545,21 @@ const SpawnSite = struct {
         const z_inst_ty = dataOf(sema, z_inst).ty_pl.ty.toType();
         if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal(SpawnSite, "z-inst-not-error-union", null);
         const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
-        const z_inst_payload = dataOf(sema, z_inst).ty_pl.payload;
-        const z_call_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 1]);
-        const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 2]);
-        const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 3]);
-        const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[z_inst_payload + 4]);
-        const init_args_len: usize = @intCast(sema.air_extra.items[z_inst_payload + 5]);
+        const spawn_extra = airViewOf(sema).extraData(Air.ZSpawn, dataOf(sema, z_inst).ty_pl.payload);
+        const z_call_ref = spawn_extra.data.z_call_ref;
+        const alloc_ref = spawn_extra.data.allocation;
+        const ctx_ref = spawn_extra.data.ctx_value;
+        const init_fn_ref = spawn_extra.data.init_fn;
+        const init_args_len: usize = @intCast(spawn_extra.data.init_args_len);
         if (init_fn_ref == .none and init_args_len != 0) return spawnRefusal(SpawnSite, "init-args-without-init", null);
-        const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[z_inst_payload + 6 ..][0..init_args_len]);
+        const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[spawn_extra.end..][0..init_args_len]);
         // The zcall's `ty_pl`: its result type, then the inner `.call`'s trailing Index.
         const z_call_inst = z_call_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "zcall-ref-not-an-index", null);
         if (tagOf(sema, z_call_inst) != .z_call) return spawnRefusal(SpawnSite, "not-a-zcall", null);
         const z_call_ty_pl = dataOf(sema, z_call_inst).ty_pl;
         const child_result_ty = z_call_ty_pl.ty.toType();
-        const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[z_call_ty_pl.payload + 1]);
+        const inner_call_off = airViewOf(sema).extraData(Air.Call, z_call_ty_pl.payload).end;
+        const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[inner_call_off]);
         // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
         if (tagOf(sema, inner_call_inst) != .call) return spawnRefusal(SpawnSite, "inner-not-a-call", null);
         const inner_call_op = dataOf(sema, inner_call_inst).pl_op;
@@ -6392,8 +6407,8 @@ const LowerWriter = struct {
     /// Pack one prong hint into the ten-per-word bags `Air.SwitchBr.getHint` reads: three bits per
     /// prong, first prong in the low bits.
     fn setSwitchHint(words: []u32, index: usize, hint: std.builtin.BranchHint) void {
-        const shift: u5 = @intCast(3 * (index % 10));
-        words[index / 10] |= @as(u32, @intCast(@intFromEnum(hint))) << shift;
+        const shift: u5 = @intCast(Air.SwitchBr.hint_bits * (index % Air.SwitchBr.hints_per_bag));
+        words[index / Air.SwitchBr.hints_per_bag] |= @as(u32, @intCast(@intFromEnum(hint))) << shift;
     }
 
     // z-dialect: append a switch whose case bodies are one jump each. A user `switch_br` reaches
@@ -6414,7 +6429,7 @@ const LowerWriter = struct {
     ) Zcu.SemaError!Air.Inst.Index {
         const sema = writer.sema;
         const case_header_len = caseHeaderWords(.{ .items_len = 0, .ranges_len = 0, .body_len = 0 }).len;
-        const hint_bags = (cases.len + 1 + 9) / 10;
+        const hint_bags: usize = Air.SwitchBr.hintBagCount(@intCast(cases.len));
         var payload_words = @typeInfo(Air.SwitchBr).@"struct".fields.len + hint_bags + 1;
         for (cases) |case| {
             payload_words += case_header_len + case.items.len + case.ranges.len * 2 + 1;

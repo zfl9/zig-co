@@ -12481,7 +12481,7 @@ const SwitchProngAnalysis = struct {
                 {
                     // All branch hints are `.none`, so just add zero elems.
                     comptime assert(@intFromEnum(std.builtin.BranchHint.none) == 0);
-                    const need_elems = std.math.divCeil(usize, prong_count + 1, 10) catch unreachable;
+                    const need_elems = Air.SwitchBr.hintBagCount(@intCast(prong_count));
                     try cases_extra.appendNTimes(0, need_elems);
                 }
 
@@ -14599,7 +14599,7 @@ fn analyzeSwitchRuntimeBlock(
 
     try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.SwitchBr).@"struct".fields.len +
         cases_extra.items.len + else_body.len +
-        (std.math.divCeil(usize, branch_hints.items.len, 10) catch unreachable)); // branch hints
+        @as(usize, Air.SwitchBr.hintBagCount(@intCast(cases_len)))); // branch hints
 
     const payload_index = sema.addExtraAssumeCapacity(Air.SwitchBr{
         .cases_len = @intCast(cases_len),
@@ -14610,14 +14610,14 @@ fn analyzeSwitchRuntimeBlock(
         // Add branch hints.
         var cur_bag: u32 = 0;
         for (branch_hints.items, 0..) |hint, idx| {
-            const idx_in_bag = idx % 10;
-            cur_bag |= @as(u32, @intFromEnum(hint)) << @intCast(idx_in_bag * 3);
-            if (idx_in_bag == 9) {
+            const idx_in_bag = idx % Air.SwitchBr.hints_per_bag;
+            cur_bag |= @as(u32, @intFromEnum(hint)) << @intCast(idx_in_bag * Air.SwitchBr.hint_bits);
+            if (idx_in_bag == Air.SwitchBr.hints_per_bag - 1) {
                 sema.air_extra.appendAssumeCapacity(cur_bag);
                 cur_bag = 0;
             }
         }
-        if (branch_hints.items.len % 10 != 0) {
+        if (branch_hints.items.len % Air.SwitchBr.hints_per_bag != 0) {
             sema.air_extra.appendAssumeCapacity(cur_bag);
         }
     }

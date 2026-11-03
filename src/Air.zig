@@ -1408,6 +1408,16 @@ pub const SwitchBr = struct {
         ranges_len: u32,
         body_len: u32,
     };
+
+    /// A prong hint occupies three bits and a bag word holds ten, so the `cases_len + 1`
+    /// prongs (the else prong last) take this many words.
+    pub const hint_bits = 3;
+    pub const hints_per_bag = 10;
+
+    pub fn hintBagCount(cases_len: u32) u32 {
+        const prongs: usize = @as(usize, cases_len) + 1;
+        return @intCast((prongs + hints_per_bag - 1) / hints_per_bag);
+    }
 };
 
 /// This data is stored inside extra. Trailing:
@@ -2215,8 +2225,8 @@ pub const UnwrappedSwitch = struct {
         return us.getHintInner(us.cases_len);
     }
     fn getHintInner(us: UnwrappedSwitch, idx: u32) std.builtin.BranchHint {
-        const bag = us.air.extra.items[us.branch_hints_start..][idx / 10];
-        const bits: u3 = @truncate(bag >> @intCast(3 * (idx % 10)));
+        const bag = us.air.extra.items[us.branch_hints_start..][idx / SwitchBr.hints_per_bag];
+        const bits: u3 = @truncate(bag >> @intCast(SwitchBr.hint_bits * (idx % SwitchBr.hints_per_bag)));
         return @enumFromInt(bits);
     }
 
@@ -2283,14 +2293,14 @@ pub fn unwrapSwitch(air: *const Air, switch_inst: Inst.Index) UnwrappedSwitch {
     }
     const pl_op = inst.data.pl_op;
     const extra = air.extraData(SwitchBr, pl_op.payload);
-    const hint_bag_count = std.math.divCeil(usize, extra.data.cases_len + 1, 10) catch unreachable;
+    const hint_bag_count = SwitchBr.hintBagCount(extra.data.cases_len);
     return .{
         .air = air,
         .operand = pl_op.operand,
         .cases_len = extra.data.cases_len,
         .else_body_len = extra.data.else_body_len,
         .branch_hints_start = @intCast(extra.end),
-        .cases_start = @intCast(extra.end + hint_bag_count),
+        .cases_start = @intCast(extra.end + @as(usize, hint_bag_count)),
     };
 }
 
