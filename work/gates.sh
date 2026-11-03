@@ -216,12 +216,12 @@ if [ -n "$run_link" ]; then
     # cascade after the first failure. That tolerance used to hide the backend z instruction
     # backstop firing when a body whose AIR still held a z instruction reached codegen. The pass
     # now fails such a body instead, so a backstop hit is always a bug
-    # (work/tools/gates/check-z-residue.sh).
-    gate z-residue "$G/check-z-residue.sh" "$run_link"
+    # (work/tools/gates/check-z-leftover.sh).
+    gate z-leftover "$G/check-z-leftover.sh" "$run_link"
 else
-    echo "SKIP annot dup z-residue: no reject transcript at $SCRIPT_DIR/log/run-reject" >&2
+    echo "SKIP annot dup z-leftover: no reject transcript at $SCRIPT_DIR/log/run-reject" >&2
     echo "  run ./work/run-reject.sh first; these three read its per-case logs." >&2
-    skip annot dup z-residue
+    skip annot dup z-leftover
 fi
 
 # Static check: it reads the guard inventory and the case files, not the transcript, so a

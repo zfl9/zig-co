@@ -146,7 +146,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   否则报 `SUITE-ACCOUNTING-ERROR` 并 exit 1。
 - **结构门是另一条命令，另有自己的判决词**（`./work/gates.sh`）：`pass` 跑了并接受这棵树；
   `red` 跑了并拒绝（各门自己印原因，汇总行后列出名字）；`skip` 跑不了（只有读 reject transcript 的
-  `annot`／`dup`／`z-residue` 会，缺 transcript 时）。退出码 **0 全绿 / 1 有 red / 2 无 red 但有 skip**（无法认证）。
+  `annot`／`dup`／`z-leftover` 会，缺 transcript 时）。退出码 **0 全绿 / 1 有 red / 2 无 red 但有 skip**（无法认证）。
   汇总行：`pass=N red=N skip=N (total=N)`；会计不变量是“每个 `gate` 行要么跑了要么被 skip”，
   不成立即 `GATES-ACCOUNTING-ERROR`。**矩阵的 0 与门的 0 是两件事**，报水线必须分别写。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动（含新增/修改用例文件）用 keyword 过滤子集即可
@@ -541,7 +541,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 运行期挂起位置 | `suspend point`（挂起点）/ `suspend_ordinal`（序号）/ `resume`（恢复） | 用其他词重开一套 |
 | 值容器（block/loop/inline 的统一词） | `container`（`value_container*`） | 用 `block` 兼指非真 block |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
-| 未展开的 z 指令 | `residue`（`Air.isZResidueTag`） | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
+| 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `leftover z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
 | `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`localStaysOnStack`） | 用 `local` 指帧槽组 |
 | 帧内存储槽 | `slot`（`body_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数） | 两者混用 |
@@ -550,7 +550,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 发射器正在拼的平坦输出体（未提交前的那条指令序列） | `emitted_body` | `z_main`（pass 自己的输出不挂方言前缀）；也不用 `lowered_body` 称呼它 |
 | 提交（`setMainBody`）后的整份 AIR（main block ＋派生的体表） | `lowered_air` | `lowered_body`（把两者当同义写法，会让一个拼法指两个对象） |
 
-`Air.hasZTag` 回答“还有任何 z tag”，residue 用 `Air.isZResidueTag`，inserted 用 `Air.isZInsertedTag`，
+`Air.hasZTag` 回答“还有任何 z tag”，frontend z tag 用 `Air.isZFrontendTag`，inserted 用 `Air.isZInsertedTag`，
 待展开族用 `needsExpansionTag`；不要让一个谓词同时承担这三种问题。跨结构复用同一个概念必须同名：
 `user_args` 是调用侧的 `[]CallArg`，callee 侧的 `.arg` 序列叫 `user_param_insts`（形参槽的来源，
 不是实参记录）；`CallArg.param_ty` 是 callee 声明的类型。换名只有一种正当理由：角色真的不同。
@@ -626,7 +626,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
   守卫；它不得承担编译器安全网。`comptime` 块使用它是合法的，因为不生成运行期检查。
 - `assert*` 不得用于用户可触发的拒绝：合法程序不该以编译器 panic 收场。
 - `fail*` 只用于本人已经确定要失败的站点，失败原因由函数写出；`failIf*` 才表示“函数自己检查条件”。
-  调用点已经判定 residue 时用 `failZResidue`，不要写成 `failIfZResidue`。
+  调用点已经判定 leftover 时用 `failZLeftover`，不要写成 `failIfZLeftover`。
 - `verify*` 不再开新名字：后置验证若 panic 就是 `assert*`，若返回判定就是 `check*`；旧名随文件
   演进收敛，不为改名而改名。
 
@@ -689,8 +689,8 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词（§8.4）；`verify*` 不再开新名字。 |
 | 同一件事两种命名方式 | 失败助手大多按**类**命名（`decodeFailure` 写 `internal.decode`），而 `spawnRefusal` 按**它写的日志事件**命名 | 命名跟着读者能看见的那一面：助手的返回决定用户读到哪族措辞，所以按类命名；`spawnRefusal` 拥有自己的事件（`spawn-refusal: <origin>`，一个 writer 一条日志），按事件命名才能与那行日志对得上，而“refusal”对 shape 与 internal 两档都成立。不要把它“统一”成 `spawnFailure`；若哪天多出第二种结构化原因，“带尺寸进 shape”就不再是单条规则，那时才应改成按类拆。 |
 | 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
-| 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`residue` 只描述未展开状态，不描述定位或投递。 |
-| 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断 residue，连 inserted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZResidueTag`（未展开）、`Air.isZInsertedTag`（留给后端）；搜索待展开族用 `needsExpansionTag`。 |
+| 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`leftover` 只描述未展开状态，不描述定位或投递。 |
+| 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断 leftover，连 inserted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出的）、`Air.isZInsertedTag`（留给后端）；搜索待展开族用 `needsExpansionTag`。 |
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；drain 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
 | 工具/测试名描述旧实现或旧 setup | 门名、测试名写成触发 setup 或旧 helper 的名字（如把失败门叫成旧理由门） | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
 | 边界词滞后于代码 | 旧 helper 名、旧字段名仍在门名、文档、注释里流通 | 代码、日志 key、门/工具、测试名、活文档同一批改；`docs/sessions/**` 等 dated 快照不追溯。 |

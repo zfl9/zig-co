@@ -1,5 +1,5 @@
 // Boundary survey bnd-errdefer-plain: an errdefer present but never fired, coexisting with zcall.
-// Conclusion (2026-09-05 run): PASS (with no error path the errdefer leaves zero residue; g==1
+// Conclusion (2026-09-05 run): PASS (with no error path the errdefer leaves nothing behind; g==1
 // proves it did not run spuriously).
 const std = @import("std");
 pub const ZTaskContext = struct {

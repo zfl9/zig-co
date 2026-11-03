@@ -42,7 +42,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 `Failure` 顶层只有两个类：`shape` 是用户能改的形状，`internal` 是编译器自己的产出没过检查。
 `internal` 的 `check`／`decode` 两个成员、`Shape` 的成员都是措辞和日志的 payload，不是第三种类别。
 `first_failure` 是 `?Failure`；first cause sticky，未记录时为 `null`。
-`internal` 还有一个 `.residue`：普通函数留下的 z instruction；它不是 check，也不进
+`internal` 还有一个 `.leftover`：普通函数留下的 z instruction；它不是 check，也不进
 `first_failure`，只在没有 first cause 时作为终端报告的 fallback。
 
 两个类各自的成员都只能装“本类能措辞”的东西：
@@ -52,7 +52,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 | `shape` | `nesting_limit`／`instruction{tag}`／`spawn{FrameTooLarge}` | 用户改源码就能避开的构造：嵌套上限、走查没有 lowering 的指令、`@spawn` 分配体积装不进 head 的 u32 字段 |
 | `internal` | `check{emitted_body\|lowered_air\|plan_audit\|survey_audit}` | 对**自己产出**的验证及其结论 |
 | `internal` | `decode{air\|callee\|spawn\|drive}` | 对**拿到的体或它点名的 callee** 的读取不成立：前端布局、容器体、自己派生的 plan、spill 候选，以及 `zcall` 指向的 callee 的体与推断错误集 |
-| `internal` | `residue{tag}` | 未展开的 z instruction（普通函数），只作终端报告的 fallback |
+| `internal` | `leftover{tag}` | 普通函数留下的 z instruction，只作终端报告的 fallback |
 
 这条边界是可被编译器检查的：`reportShapeFailure`／`reportInternalFailure` 对各自的 union 穷尽 switch，
 所以一个“无法措辞”的成员加不进去；`spawnRefusal` 的类型也只留两条出路（带尺寸的 `shape.spawn`
@@ -98,7 +98,7 @@ ICE 报文不属于 log schema：`abortCompilation` 的 84 个调用点是崩溃
 
 - `check.emitted_body`／`check.survey_audit`：`the <artifact> failed \`<token>\``；
 - `check.lowered_air`：`the lowered AIR failed \`<token>\``——token 点名**坏的是哪条不动量**
-  （`lowered-residual-z-inst`、`lowered-dangling-or-out-of-order-use`…），不再把三种可能并列给读者猜；
+  （`lowered-leftover-z-inst`、`lowered-dangling-or-out-of-order-use`…），不再把三种可能并列给读者猜；
 - `check.plan_audit`：`the plan audit could not account for this body: <reason>`——审计的结论本身就是
   一句可行动的话，十八句 verdict 各自成句，换成 token 只会多出一张对照表（见 `conventions.md` §8.9）；
 - `decode.*`：`could not read <subject> (\`<token>\`)`，subject 由成员给出（`this body`／`the callee of
@@ -106,7 +106,7 @@ ICE 报文不属于 log schema：`abortCompilation` 的 84 个调用点是崩溃
 
 token 按 `EmittedBodyViolation.token()`／`LoweredAirViolation.token()`／`Survey.Audit.token()`／原样
 origin 拼写。`LoweredAirViolation` 的八个 token 与 `self-check:` 行**同一个字符串**（`lowered-` 前缀 +
-不动量本名），所以 `grep lowered-residual-z-inst` 同时命中日志行、ICE note 与 `residue:` 的
+不动量本名），所以 `grep lowered-leftover-z-inst` 同时命中日志行、ICE note 与 `leftover:` 的
 `failure_detail=`。
 
 三条族前缀的词数不同（`emit-verify-` 两词，`lowered-`／`survey-` 一词）不是笔误，也不为“每条前缀
@@ -129,8 +129,8 @@ walk 与自己刚读的体对不上”，没有任何程序能触发，报文说
 
 zfn 的体在 driver expansion 之前取 snapshot：drive／spawn／lower／verify 任一失败都 restore AIR、
 drop frame keys，再由 body 边界报告 first cause。普通函数不取 snapshot：展开是原位改写，失败就留下
-z instruction；终端报告优先用已记录的 `first_failure`，没有 `first_failure` 时才用 residual tag。这个不对称是有意的：
-普通函数的残留就是证据，zfn 的 frame／plan 是一体的，半套不能留。
+z instruction；终端报告优先用已记录的 `first_failure`，没有 `first_failure` 时才用 leftover tag。这个不对称是有意的：
+普通函数留下的 leftover 就是证据，zfn 的 frame／plan 是一体的，半套不能留。
 
 ### 失败原点：日志与返回值出自同一个助手
 
@@ -218,14 +218,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`local-demote:`、
   `verify-operand:`、`failure:`、`spawn-refusal:`）。没有例外。
 - 失败与自检事件在冒号后先给一个 **subject**：`failure: decode`、`spawn-refusal: frame-too-large`、
-  `abi-size-fail: drive-arg-size err=...`、`self-check: lowered-residual-z-inst tag=...`。subject 是单个
+  `abi-size-fail: drive-arg-size err=...`、`self-check: lowered-leftover-z-inst tag=...`。subject 是单个
   kebab token；其余事件直接进 `key=value`。
 - 字段是小写 snake_case 的 `key=value`，单个空格分隔；行尾不再跟说明句或括号状态。
 - 数字用 `{d}`，布尔用 `{}`（`true`/`false`）；直接打印 `Air.Inst.Index` 用 `%{d}`，先
   `@intFromEnum` 成整数则用 `{d}`。`InternPool.Index` 必须先 `@intFromEnum` 再用 `{d}`，不能直接 `{}`
   （枚举的默认格式是成员名）。
 - 值用 tag 名（`@tagName`，snake_case）或 origin/context token（kebab-case）；自由文本只允许作为
-  最后一个字段的值（`plan-audit-fail` 的 `reason=`、`residue` 的 `failure_detail=`），且字段名要说明
+  最后一个字段的值（`plan-audit-fail` 的 `reason=`、`leftover` 的 `failure_detail=`），且字段名要说明
   它是文本。`reason=` 也用于 `@tagName` 的 token（`survey`、`local-demote`），不要一律当文本解析。
 - 数据流字段用 `def`/`use` 命名：`def_pos`、`def_block`、`use_inst`、`use_tag`、`use_pos`。代码和注释里
   的 `user` 仍表示 AIR 使用指令（`UsersIndex`、`user` 参数），不进入日志字段；日志不写 `user=`。
@@ -251,14 +251,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `loweredBodyViolation` 一个助手写出并原样作为 `Failure` 返回，所以日志行与 ICE note 里的 token 是同一个字符串。
   字段规则：每条都点名它在体里的位置；读得到指令的给 `inst=`，读不到指令的给引起失败的那个量
   （`payload_offset=`／`body_len=`／`air_len=`，或 `depth=`／`cap=`）；能读 tag 的五条（`lowered-nested-body-unreadable`、
-  `lowered-structural-ref-absent`、`lowered-residual-z-inst`、`lowered-operand-walk-missed-ref`、
+  `lowered-structural-ref-absent`、`lowered-leftover-z-inst`、`lowered-operand-walk-missed-ref`、
   `lowered-dangling-or-out-of-order-use`）再给 `tag=`，`dangling-operand` 则只给索引——索引正是被怀疑悬垂的
   东西，读它就是这条检查不能做的动作。
 - `rollback: func=...` —— `checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
   于是快照被还原（体回到落笔前的形态）。只在 `checkLowered` 的失败路径写一行；`checkEmittedBody`／
   `checkSlotAlign`／`checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
   不各写这一行。
-- `residue: func=... z_insts=... failure_class=... failure_detail=...` —— 残留 z 指令的条件行。它在
+- `leftover: func=... z_insts=... failure_class=... failure_detail=...` —— leftover z 指令的条件行。它在
   **本来就失败**的分支上保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，常开通道会在旁边
   添一条编译器形状的行。干净那条分支不写这一行（它走 `reportFailureAtSource` 的 ICE 诊断，用户必须看到），
   所以这个事件只有一个站点，也就没有“是否已在失败”这个字段——一个恒为真的布尔只会让读者以为另有一个假的分支。

@@ -68,7 +68,7 @@
 
 ## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
 
-**状态**：open（2026-11-03 裁定）。剩余：residue、drain、road。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
+**状态**：open（2026-11-03 裁定）。剩余：drain、road。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
 `docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
 `conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
@@ -80,40 +80,7 @@
 | 现名 | 所指 | 终名 | 依据／备注 |
 |---|---|---|---|
 | drain | `@cancel` 时执行的 defer 体：Sema 按 `(func, owning zcall site)` 登记，pass 把它当 body 排序、splice 到该站点的 cancel arm | 概念 **cancel cleanup**，产物 **defer cleanup body** | 最近的 standard analogue 是 LLVM coroutine lowering 的 cleanup block（`coro.destroy` 的落点）；`z-spec.md` 用的是“取消回卷／子帧析构”，代码不应另造 drain；glossary 现在必须声明“不是排空队列”，正是借错域的迹象 |
-| residue / residual / leftover | lowering 后残留的 frontend z 指令 | 集合 = **frontend z tags**（`isZFrontendTag`）；实例 = **leftover z instruction** | 见下节；**不做一半**：日志 token、事件名、Check 成员、schema、门、测试、活文档一起改 |
 | road | 控制流路径（done/cancel/error/out-of-range） | 注释统一 **path** | 同文件已经在用 path 表达同一概念（success path／return path／lowering path）；`z_lowering.zig` 59 处、`Sema.zig` 3 处，纯注释 |
-
-**residue 族的终态**（这一条按“全面清理”执行，不做一半）：
-
-**回答“是否全面清理 residue/residual”**：是。活表面（代码标识符、注释、日志 token、事件名、
-Check 成员、schema、门、测试、活文档）不再保留 `residue`/`residual`；只有 `conventions.md` §8
-定义为 frozen 的 dated 记录例外——那是规则要求的保留，不算半成品。
-
-- 静态集合（6 个 tag：`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/`z_task`）：原名
-  `isZResidueTag`，改为 **`Air.isZFrontendTag`**；doc 改成“frontend 发出的 z tag；lowered zfn body
-  不得保留”。旧 doc 说“lowering has to expand”，但 `z_task` 由 emitter 重写、不是 expand，
-  “frontend”才准确；`z_task` 仍在集合里，因为它同样是 frontend 发出的。
-- 实例（body 里残留的那条）：**leftover z instruction**。
-  `countResidualZInsts` → `countLeftoverZInsts`；`firstResidueTag` → `firstLeftoverTag`；
-  `Failure.residue` → `Failure.leftover`；`residual_tag` → `leftover_tag`；
-  `Failure.Internal.Check.residual_z_inst` → `leftover_z_inst`；
-  token `lowered-residual-z-inst` → **`lowered-leftover-z-inst`**；
-  日志事件 `residue:` → **`leftover:`**（字段名 `z_insts`/`failure_class`/`failure_detail` 保留）。
-- 同步面：`Air.zig`、`Air/Legalize.zig`、`Air/Liveness.zig`、`Air/Liveness/Verify.zig`、
-  `Air/print.zig`、`codegen/llvm.zig`（`failZResidue` → `failZLeftover`）、`arch/*` 的 unreachable
-  注释、`Zcu/PerThread.zig`、`z_lowering.zig` 的全部注释与测试名、
-  `tests/*.zig` 注释里的 residue/residual（含 dated conclusion 行）、
-  `docs/failure-handling.md`（token、`residue:` 行、走查措辞）、`docs/glossary.md`、
-  `docs/conventions.md` §8 的命名表与 §4.1 的 gate 举例、`docs/fork-divergence.md` 的符号名
-  （行数另行测量），以及 **gate 名/脚本**：`work/gates.sh` 的 `z-residue` → **`z-leftover`**、
-  `work/tools/gates/check-z-residue.sh` → **`check-z-leftover.sh`**（名字＋内部文案）、
-  `work/tools/README.md` 门表、`check-reject-annotations.sh` 注释、
-  `check-log-schema.py` 的 `FIELD_KEYS`（`"residue"` → `"leftover"`）与 token 注释、
-  `docs/z-spec.md` 的 gate 路径引用（§5 的出厂判据）。
-- 验收：`git grep -i 'residu'` 在活树上为空（冻结两处除外）；`--verify-sweep` 通过；
-  failure schema 门、log-schema、teeth 全绿。
-- 范围边界：上游无关的 “leftover” 用法（`Package/Fetch.zig`、`Sema/bitcast.zig`、`main.zig`、
-  `translate_c.zig`）是别的概念，不要顺手扫。
 
 **drain 的符号面**（改名时逐项点名，最后再读一遍语义）：
 
@@ -211,7 +178,7 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 “survey 七处”与 `docs/perf-baseline.md` 的 `census` 引用同步；`work/tools/census/` 的去留
 按上一条的“一个概念一个词”规则一并裁定。
 
-**批次与顺序**（按内容命名，不设字母代号）：residue（全面）→ drain → road（纯注释）；
+**批次与顺序**（按内容命名，不设字母代号）：drain → road（纯注释）；
 abstain 与 survey/census 等调研/拍板后做。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
 `--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。
@@ -241,10 +208,10 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 6. 当前水线（唯一基准）
 
-指纹 `cd7e69400c7d99df331950032f7234badc6f22ec6e5b14c35286902a0fa275dc`
+指纹 `2977c95e90b879a9bc52a92bcf6dbcdba5bce6627d8c1fe011624c8e3b4f967c`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-11-03，Debug；insert/inserted 的 AIR 谓词、后端注释与测试形状说明
-在活代码与活文档中同步）：
+最近一次验证（2026-11-03，Debug；frontend z tag 与 leftover z instruction 的集合、实例、
+日志 token、事件、schema、门与测试名在活代码与活文档中同步）：
 **BUILD OK**；`./work/run-tests.sh` **630/630**、`./work/run-reject.sh` **81/81**、
 `./work/gates.sh` **33/33 pass / 0 red / 0 skip**、`./work/run-unit.sh` **75/75**、`teeth` **30/30**、
 `check-guard-coverage.sh` `guards=56 covered=41 gaps=0 allowlisted=15 pins=20`、

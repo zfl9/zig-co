@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Stress: two tasks alternating very deep (the reproduction shape for the residual pitfall) --
+// Stress: two tasks alternating very deep (the reproduction shape for the leftover-z-instruction pitfall) --
 // each task suspends 200 times inside a loop and they are resumed alternately 400 times.
 // Derived spill slots and frame slots must not be polluted when switching between tasks.
 // Expect: a's result = the linear recurrence acc += i*3+1 over 200 rounds, b's result = acc +=

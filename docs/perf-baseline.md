@@ -215,7 +215,7 @@
 ### 2.10 pass 余量普查与包线取值 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
 
 口径同前（每个形状一个全新 cache ✓、`-fno-emit-bin` ✓）；方法、相位边界与完整读数见
-`docs/sessions/2026-10-18-pass-residual-and-envelope.md` ✓。
+`docs/sessions/` 的 2026-10-18 pass 余量记录 ✓。
 
 * **相位分解**：arms-400 的 pass 总 **907ms**，其中 `checkEmittedBody` **884ms**（97% ✓）；其余八段合计
   ≈11ms ✓（plan 1.7 / prep 1.4 / tries 0.3 / order 2.5 / spill 0.7 / frame 1.0 / wire 1.1 / emit 2.6 ✓）。
@@ -235,7 +235,7 @@
 ### 2.11 验证器支配检查重写 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
 
 口径同 §2.10 ✓（fresh cache ✓、`-fno-emit-bin` ✓、两次取样 ✓，单次噪声 ±0.15s ✓）；改法、等价性论证、
-对照自检（含反转参照侧的阳性对照）与水线见 `docs/sessions/2026-10-18-pass-residual-and-envelope.md` ✓。
+对照自检（含反转参照侧的阳性对照）与水线见 `docs/sessions/` 的 2026-10-18 pass 余量记录 ✓。
 
 | 形状 | 重写前 | 重写后 |
 |---|---|---|

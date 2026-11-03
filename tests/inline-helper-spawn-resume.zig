@@ -1,7 +1,7 @@
 // Expect: link succeeds + RUN=0. An `inline fn` helper carries its spawn/resume/cancel z instructions
 // into the caller's AIR, inside a `dbg_inline_block` body: the z instruction search, the locate walk
 // and the constant tripwire all have to read that body slot, otherwise the caller fails with
-// a residue that names an internal tag instead of compiling the helper like a handwritten one.
+// a leftover that names an internal tag instead of compiling the helper like a handwritten one.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

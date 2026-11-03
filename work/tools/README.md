@@ -27,7 +27,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 |---|---|---|
 | `annot` | `check-reject-annotations.sh` | every `// error:` and `// note:` annotation of a `tests-reject/` case matches a distinct line of its own kind that the case actually gets |
 | `dup` | `check-duplicate-diagnostics.sh` | no reject log prints the same error line twice (one mistake, one diagnostic) |
-| `z-residue` | `check-z-residue.sh` | the pass never hands a residual z instruction to the backend |
+| `z-leftover` | `check-z-leftover.sh` | the pass never hands a leftover z instruction to the backend |
 | `guard` | `check-guard-coverage.sh` | every guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason (and a pin this gate re-checks); the inventory covers the AstGen and Sema z gates plus the lowering pass's own user-facing messages, while its `internal` notes stay out because they name a check rather than a construct |
 | `zon` | `check-zon-z-keywords.sh` | the ZON reader refuses `zcall`/`zfn` with a message, never a panic (positive control included) |
 | `layout` | `check-repo-layout.py` | the root is upstream's tree plus the fork's entries: every `*-upstream` copy equals the baseline byte for byte and mode for mode, no `*-upstream` names anything upstream lacks, `.gitignore` still starts with upstream's lines, and nothing is tracked under the retired `work/zig-src/` |

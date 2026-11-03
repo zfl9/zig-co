@@ -1,8 +1,8 @@
 // Combined: try unwrapping an error-union zcall result plus a cross-suspend use (an idiomatic Zig
 // construct).
 // The unwrapped try payload crosses multiple segments (two @yields) -- a supported path (measured passing).
-// Note: combining two try-unwrapped results across segments is a known boundary (a residual
-// Liveness crash; see progress).
+// Note: combining two try-unwrapped results across segments is a known boundary (a Liveness crash
+// from a leftover z instruction; see progress).
 const std = @import("std");
 
 pub const ZTaskContext = struct {

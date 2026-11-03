@@ -72,8 +72,8 @@ const FnLoweringRecord = struct {
 /// so a member that cannot be worded cannot be added. A shape names the construct the user wrote
 /// (`this @spawn`, `this function`, `this zfn` for the zfn-only nesting cap, an instruction tag); an
 /// internal failure opens with the compiler-failed wording and keeps its step name in a note,
-/// because that token is the only stable name the refusal has. A plain function's residual z
-/// instruction is reported from `residual_tag`, not part of the terminal first cause, so it cannot
+/// because that token is the only stable name the refusal has. A plain function's leftover z
+/// instruction is reported from `leftover_tag`, not part of the terminal first cause, so it cannot
 /// be mistaken for a cause the pass chose.
 const Failure = union(enum) {
     shape: Shape,
@@ -113,7 +113,7 @@ const Failure = union(enum) {
         /// A plain function kept a z instruction after its expansion pass. Not a check and not a
         /// decode: the leftover itself is the evidence, and `reportFailureAtSource` turns the tag
         /// into the diagnostic.
-        residue: Air.Inst.Tag,
+        leftover: Air.Inst.Tag,
 
         /// One check of the pass's own output. Each member names the artifact it checked and carries
         /// the verdict as a closed token, so the ICE note prints which invariant broke instead of
@@ -173,7 +173,7 @@ const Failure = union(enum) {
                 /// The walk went deeper than the cap its own emitter stops at.
                 nesting_beyond_cap,
                 /// A reachable body still holds a z instruction.
-                residual_z_inst,
+                leftover_z_inst,
                 /// The operand walk did not report a reference the instruction carries.
                 operand_walk_missed_ref,
                 /// A use is listed before the definition it reads.
@@ -190,7 +190,7 @@ const Failure = union(enum) {
                         .nested_body_unreadable => "lowered-nested-body-unreadable",
                         .structural_ref_absent => "lowered-structural-ref-absent",
                         .nesting_beyond_cap => "lowered-nesting-beyond-cap",
-                        .residual_z_inst => "lowered-residual-z-inst",
+                        .leftover_z_inst => "lowered-leftover-z-inst",
                         .operand_walk_missed_ref => "lowered-operand-walk-missed-ref",
                         .dangling_or_out_of_order_use => "lowered-dangling-or-out-of-order-use",
                     };
@@ -267,7 +267,7 @@ const Failure = union(enum) {
             .internal => |internal| switch (internal) {
                 .check => |check| check.detail(),
                 .decode => |decode| decode.detail(),
-                .residue => |tag| @tagName(tag),
+                .leftover => |tag| @tagName(tag),
             },
         };
     }
@@ -1857,7 +1857,7 @@ fn walkAbstainNote(tag: Air.Inst.Tag) []const u8 {
     };
 }
 
-/// Lower one function body. A residual z instruction at exit is reported here, at the function
+/// Lower one function body. A leftover z instruction at exit is reported here, at the function
 /// source: a fresh Sema error when the compilation has no recorded error yet, a log line otherwise
 /// (a second error would only double-report an already-failing compile). The backend
 /// z instruction arms stay as the anti-miscompile backstop only.
@@ -1960,7 +1960,8 @@ pub fn lowerFnBody(
 
     // A zfn body rolls back as a whole -- the expansions included -- so the snapshot is taken before
     // driver expansion. Plain functions take none: their expansions rewrite in place, and a failure is
-    // reported as residue, which already fails the compilation the body would have been emitted in.
+    // reported as a leftover z instruction, which already fails the compilation the body would
+    // have been emitted in.
     var snapshot: ?AirSnapshot = if (is_zfn) try AirSnapshot.capture(sema) else null;
     defer {
         if (snapshot) |*held| held.release(sema);
@@ -2001,8 +2002,9 @@ pub fn lowerFnBody(
     // only to count z instruction tags, which cannot see a dangling index.
     assertLoweredAir(sema);
 
-    // Residual z instructions have nowhere else to go: the backend arms exist only to stop a miscompile,
-    // so the pass reports them here, at the function source. A clean compilation gets a fresh error;
+    // Leftover z instructions have nowhere else to go: the backend arms exist only to stop a
+    // miscompile, so the pass reports them here, at the function source. A clean compilation gets a
+    // fresh error;
     // a compilation that is already failing gets a bare `error.AnalysisFail` with no second
     // diagnostic, which the caller records as a transitive failure and keeps out of codegen (a
     // second error would only double-report).
@@ -2011,15 +2013,15 @@ pub fn lowerFnBody(
     // not lowered can hand a live z instruction over. Plain functions never orphan (in-place expansion
     // only), and a failure restores the pristine body, where table presence equals reachability.
     const lowered = record.is_lowered;
-    const residue = countResidualZInsts(sema.air_instructions.items(.tag));
+    const leftover_count = countLeftoverZInsts(sema.air_instructions.items(.tag));
     // A body that was not lowered reaches this check two ways: it kept a z instruction, or the
     // road that ran failed and rolled the body back to one that never carried any (every z
     // construct sat in a branch Sema pruned). The first report names the leftover; the second has
     // nothing to point at, so it names the failure -- without it the declaration would fail here
     // silently and surface later from whatever touched the function first.
-    const not_lowered_residue = residue != 0 and (!is_zfn or !lowered);
-    const not_lowered_empty = residue == 0 and is_zfn and !lowered and first_failure != null;
-    if (not_lowered_residue or not_lowered_empty) {
+    const not_lowered_leftover = leftover_count != 0 and (!is_zfn or !lowered);
+    const not_lowered_empty = leftover_count == 0 and is_zfn and !lowered and first_failure != null;
+    if (not_lowered_leftover or not_lowered_empty) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
             const failure_tag: []const u8 = if (first_failure) |failure| failure.debugTag() else "-";
             const failure_detail: []const u8 = if (first_failure) |failure| failure.debugDetail() else "-";
@@ -2029,8 +2031,8 @@ pub fn lowerFnBody(
             // report; `--debug-log z_lowering` still shows it to whoever is chasing a compiler problem,
             // and a line meant to be always-on would need a gate of its own instead.
             log.debug(
-                "residue: func={d} z_insts={d} failure_class={s} failure_detail={s}",
-                .{ @intFromEnum(func_index), residue, failure_tag, failure_detail },
+                "leftover: func={d} z_insts={d} failure_class={s} failure_detail={s}",
+                .{ @intFromEnum(func_index), leftover_count, failure_tag, failure_detail },
             );
             // Fail without a diagnostic: the caller records this body as a transitive failure
             // (no `failed_analysis` entry) and never queues it for codegen.
@@ -2038,12 +2040,12 @@ pub fn lowerFnBody(
         } else {
             // A leftover names itself; a body the failure rolled back has none, so the declaration
             // is the subject instead.
-            const residual_tag: ?Air.Inst.Tag = if (not_lowered_residue)
-                firstResidueTag(sema.air_instructions.items(.tag)) orelse
-                    abortCompilation("residue without a residual tag", .{})
+            const leftover_tag: ?Air.Inst.Tag = if (not_lowered_leftover)
+                firstLeftoverTag(sema.air_instructions.items(.tag)) orelse
+                    abortCompilation("leftover without a tag", .{})
             else
                 null;
-            return reportFailureAtSource(sema, fn_src, first_failure, residual_tag);
+            return reportFailureAtSource(sema, fn_src, first_failure, leftover_tag);
         }
     }
 }
@@ -2063,8 +2065,8 @@ fn beginInternalError(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.Er
 }
 
 /// Report a failure at the function's source. `first_failure` is the first cause the lowering
-/// recorded; `residual_tag` is the evidence a plain function left behind when no first cause was
-/// recorded. At least one must supply the report; a recorded first cause wins, because the residual
+/// recorded; `leftover_tag` is the evidence a plain function left behind when no first cause was
+/// recorded. At least one must supply the report; a recorded first cause wins, because the leftover
 /// is the fallback evidence and cannot explain why the body failed. A report with neither is a
 /// contract break, not a user error.
 ///
@@ -2075,11 +2077,11 @@ fn reportFailureAtSource(
     sema: *Sema,
     fn_src: Zcu.LazySrcLoc,
     first_failure: ?Failure,
-    residual_tag: ?Air.Inst.Tag,
+    leftover_tag: ?Air.Inst.Tag,
 ) Zcu.SemaError {
     const failure: Failure = if (first_failure) |known| known else .{
-        .internal = .{ .residue = residual_tag orelse
-            abortCompilation("failure report without a first cause or residual", .{}) },
+        .internal = .{ .leftover = leftover_tag orelse
+            abortCompilation("failure report without a first cause or leftover", .{}) },
     };
     const err_msg = switch (failure) {
         .shape => |shape| try reportShapeFailure(sema, fn_src, shape),
@@ -2158,11 +2160,11 @@ fn reportInternalFailure(
         // A z instruction nothing expanded: the pass's own bookkeeping is the only thing missing, so
         // the tag names what survived. A note, not the opening line, because the same opening must
         // read correctly for a plain function and for a zfn -- the side exit runs for both.
-        .residue => |residual_tag| try sema.errNote(
+        .leftover => |leftover_tag| try sema.errNote(
             fn_src,
             msg,
             "`{s}` was not expanded",
-            .{@tagName(residual_tag)},
+            .{@tagName(leftover_tag)},
         ),
     }
     return msg;
@@ -2180,33 +2182,33 @@ fn reportDecodeNote(
     try sema.errNote(fn_src, msg, "could not read {s} (`{s}`)", .{ subject, decode.detail() });
 }
 
-/// Count the residue z instructions the exit check reports -- the tags `Air.isZResidueTag` names,
+/// Count the leftover z instructions the exit check reports -- the tags `Air.isZFrontendTag` names,
 /// which are also the ones the success-path assert rejects and the backend's backstop reports.
 ///
 /// `z_task` counts too. It is value-shaped, but nothing lowers it on the way out: the emitter
 /// rewrites it, and the backend reports a leftover instead of guessing, so a body that keeps one is a
-/// residue like any other. Excluding it would hide exactly the leftover the assert is about to
+/// leftover like any other. Excluding it would hide exactly the leftover the assert is about to
 /// reject; naming it first would blame a prologue artifact instead of the z instruction that
-/// failed, which is why the census counts all six while `firstResidueTag` prefers an expandable tag.
+/// failed, which is why the census counts all six while `firstLeftoverTag` prefers an expandable tag.
 /// The inserted `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass
 /// leaves *for* codegen.
-fn countResidualZInsts(tags: []const Air.Inst.Tag) usize {
+fn countLeftoverZInsts(tags: []const Air.Inst.Tag) usize {
     var count: usize = 0;
     for (tags) |tag| {
-        if (Air.isZResidueTag(tag)) count += 1;
+        if (Air.isZFrontendTag(tag)) count += 1;
     }
     return count;
 }
 
-/// First residual z instruction for the error report, over the same predicate as `countResidualZInsts`
+/// First leftover z instruction for the error report, over the same predicate as `countLeftoverZInsts`
 /// (so a non-zero count always names a tag; the `orelse` at the call site is a tripwire against a
 /// future second scan drifting away). `z_task` is named only when nothing else is left: it is a
 /// prologue artifact the emitter rewrites, and `@task()` usually stands earlier in the body than the
 /// z instruction that failed, so naming it first would blame the wrong construct.
-fn firstResidueTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
+fn firstLeftoverTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
     var task_only: ?Air.Inst.Tag = null;
     for (tags) |tag| {
-        if (!Air.isZResidueTag(tag)) continue;
+        if (!Air.isZFrontendTag(tag)) continue;
         switch (tag) {
             .z_task => {
                 if (task_only == null) task_only = tag;
@@ -2220,31 +2222,32 @@ fn firstResidueTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
 // The reporter has to see what the success-path assert rejects: a leftover `z_task` used to be
 // invisible to this scan (the set stopped at the five source-spelled z instructions), so the refusal that
 // the assert caused could not name it. The inserted labels are the mirror case -- they are what the
-// pass leaves for codegen, so counting them would make every lowered body look like a residue. When
-// a prologue artifact and an expandable z instruction both survive, the expandable one is the subject.
-test "the residue reporter counts and names every z instruction, and leaves the inserted labels alone" {
+// pass leaves for codegen, so counting them would make every lowered body look like it kept a
+// leftover. When a prologue artifact and an expandable z instruction both survive, the expandable
+// one is the subject.
+test "the leftover reporter counts and names every z instruction, and leaves the inserted labels alone" {
     const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .z_call };
-    try std.testing.expectEqual(@as(usize, 2), countResidualZInsts(&tags));
-    try std.testing.expectEqual(Air.Inst.Tag.z_call, firstResidueTag(&tags).?);
+    try std.testing.expectEqual(@as(usize, 2), countLeftoverZInsts(&tags));
+    try std.testing.expectEqual(Air.Inst.Tag.z_call, firstLeftoverTag(&tags).?);
     const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task };
-    try std.testing.expectEqual(Air.Inst.Tag.z_task, firstResidueTag(&prologue_only).?);
-    try std.testing.expectEqual(null, firstResidueTag(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }));
+    try std.testing.expectEqual(Air.Inst.Tag.z_task, firstLeftoverTag(&prologue_only).?);
+    try std.testing.expectEqual(null, firstLeftoverTag(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }));
 }
 
-// The residue question has one answer, asked from three places (this file's reporter, its success-path
+// The leftover question has one answer, asked from three places (this file's reporter, its success-path
 // assert, and the backend's backstop). The fork's tags have to land in exactly one of the two
 // classes, so a new z instruction cannot be quietly counted as already lowered. Both counts are
 // pinned too: moving a tag from one class to the other is a decision, not a detail.
-test "the residue predicate splits the fork's tags into exactly the expanded and the inserted" {
-    var residues: usize = 0;
+test "the frontend-tag predicate splits the fork's tags into exactly the frontend and the inserted" {
+    var frontend_tags: usize = 0;
     var inserted_count: usize = 0;
     for (std.enums.values(Air.Inst.Tag)) |tag| {
         if (!std.mem.startsWith(u8, @tagName(tag), "z_")) continue;
-        const is_residue = Air.isZResidueTag(tag);
-        try std.testing.expect(is_residue != Air.isZInsertedTag(tag));
-        if (is_residue) residues += 1 else inserted_count += 1;
+        const is_frontend_tag = Air.isZFrontendTag(tag);
+        try std.testing.expect(is_frontend_tag != Air.isZInsertedTag(tag));
+        if (is_frontend_tag) frontend_tags += 1 else inserted_count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 6), residues);
+    try std.testing.expectEqual(@as(usize, 6), frontend_tags);
     try std.testing.expectEqual(@as(usize, 3), inserted_count);
 }
 
@@ -2303,7 +2306,7 @@ fn surveyBodyRefFor(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bod
         .try_body => {
             // try (pl_op + Try) and try_ptr (ty_pl + TryPtr) share the slot: dispatch on
             // the owner tag (closed set - both register in walkBody above). Anything else
-            // is our own registration bug, fail loud (firstResidueTag precedent).
+            // is our own registration bug, fail loud (firstLeftoverTag precedent).
             const owner_tag = tagOf(sema, owner);
             if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold) {
                 const try_ptr_extra = view.extraData(Air.TryPtr, datas[@intFromEnum(owner)].ty_pl.payload);
@@ -3490,7 +3493,7 @@ const AirSnapshot = struct {
 
 /// Success-path check: (1) reference integrity (every operand ref of reachable bodies lands on
 /// constants/args/body definitions - orphan references caught on the spot); (2) zero
-/// z instruction residue in reachable bodies. Dominance/SSA fine checks belong to the LLVM
+/// leftover z instruction in reachable bodies. Dominance/SSA fine checks belong to the LLVM
 /// verifier. A non-null answer names the invariant that broke, and the caller rolls the body back
 /// and rejects it: this is a judgement about the body, not an assertion about the pass, which is
 /// why the name says `check`.
@@ -3667,8 +3670,8 @@ fn checkEmitOrder(
             return loweredAirViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ inst_idx, tags.len });
         }
         const tag = tags[inst_idx];
-        if (Air.isZResidueTag(tag)) {
-            return loweredAirViolation(.residual_z_inst, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+        if (Air.isZFrontendTag(tag)) {
+            return loweredAirViolation(.leftover_z_inst, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
         }
         if (isStructuralRefTag(tag)) {
             const target = structuralRefTarget(datas[inst_idx], tag);
@@ -4228,7 +4231,7 @@ const Survey = struct {
 // labels, not another result class. Pin the class of every member so moving one across the split is
 // a test change, not a silent reclassification. `Shape` is exhaustive over the constructs a source
 // change can remove, and `Internal` over what the compiler owes for its own work: a check it reached
-// (`check`), a read that did not hold (`decode`), and the leftover evidence (`residue`).
+// (`check`), a read that did not hold (`decode`), and the leftover evidence (`leftover`).
 test "the failure model keeps shapes and internal failures on their own side" {
     const shapes = [_]Failure{
         .{ .shape = .nesting_limit },
@@ -4242,14 +4245,14 @@ test "the failure model keeps shapes and internal failures on their own side" {
         .{ .internal = .{ .check = .{ .emitted_body = .missed_ref } } },
         .{ .internal = .{ .check = .{ .emitted_body = .dominance } } },
         .{ .internal = .{ .check = .{ .emitted_body = .slot_align } } },
-        .{ .internal = .{ .check = .{ .lowered_air = .residual_z_inst } } },
+        .{ .internal = .{ .check = .{ .lowered_air = .leftover_z_inst } } },
         .{ .internal = .{ .check = .{ .plan_audit = "plan audit" } } },
         .{ .internal = .{ .check = .{ .survey_audit = .yield_table } } },
         .{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } },
         .{ .internal = .{ .decode = .{ .callee = "callee-analysis" } } },
         .{ .internal = .{ .decode = .{ .spawn = "not-a-zcall" } } },
         .{ .internal = .{ .decode = .{ .drive = "drive-inst-loc" } } },
-        .{ .internal = .{ .residue = .arg } },
+        .{ .internal = .{ .leftover = .arg } },
     };
     for (internal) |failure| try std.testing.expectEqualStrings("internal", failure.debugTag());
     // A failed read keeps its origin as the debug detail, so the transcript names the step that
@@ -4331,8 +4334,9 @@ test "the survey blames shapes and audits its own tables, with a distinct token 
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
 /// Each z instruction is independent: an ill-fitting step skips that one, and a leftover
-/// z instruction is then named when the body fails -- the residual tag on a plain body, the
-/// returned failure on a zfn body. The backend's residue arm is a backstop neither road reaches.
+/// z instruction is then named when the body fails -- the leftover tag on a plain body, the
+/// returned failure on a zfn body. The backend's `failZLeftover` arm is a backstop neither road
+/// reaches.
 fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -4864,7 +4868,7 @@ fn findUnskippedRec(
     // The survey's walk admits nesting up to max_body_nesting, so the search has to reach at
     // least as deep: a z instruction the search never visits leaves the emitter a body it would have
     // carried, which reads as "no lowering path claimed this shape". Past the walker's own limit
-    // a residue still fails, so the cap stays as a guard rather than disappearing.
+    // a leftover still fails, so the cap stays as a guard rather than disappearing.
     if (depth > max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -4884,7 +4888,7 @@ fn findUnskippedRec(
             if (findUnskippedRec(sema, else_body.get(), expansion_kind, skipped, depth + 1)) |found| return found;
         } else if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
             // A switch arm is a body like a cond arm: the emitter lowers every case and the else
-            // body, so the expansions have to reach them too, or their z instructions survive as residue
+            // body, so the expansions have to reach them too, or their z instructions survive as leftovers
             // and the emitter is handed a body it would have carried.
             var case_iter = view.unwrapSwitch(inst).iterateCases();
             while (case_iter.next()) |switch_case| {
@@ -5297,7 +5301,7 @@ fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index) Zc
     try writeBodyAt(sema, location, rebuilt_body.items);
 }
 
-/// Clean up z instruction residue (unused void -> dbg no-op).
+/// Clean up a leftover z instruction (unused void -> dbg no-op).
 fn replaceZInstWithNoOp(sema: *Sema, z_inst: Air.Inst.Index) void {
     const live_tags = sema.air_instructions.items(.tag);
     const live_datas = sema.air_instructions.items(.data);
@@ -5426,8 +5430,8 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
 
 /// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
 /// branch). Each z instruction is independent: an ill-fitting step skips that one, and a
-/// leftover z instruction is then named when the body fails (residual tag or failure reason),
-/// never handed to the backend's residue arm. The first refusal is the one returned: a later
+/// leftover z instruction is then named when the body fails (leftover tag or failure reason),
+/// never handed to the backend's leftover arm. The first refusal is the one returned: a later
 /// refusal must not overwrite it.
 /// A plain body runs this before its plan exists; a zfn body runs it from the emitter, after
 /// publishing the frame its sites size themselves from.
@@ -5537,7 +5541,7 @@ const SpawnSite = struct {
 
     /// Decode one `z_spawn` z instruction into a `FailureOr(SpawnSite)`. A `.failure` means the
     /// shape does not fit a spawn expansion; the refusing origin names itself in the log and the
-    /// caller skips the z instruction, leaving it for the residual report.
+    /// caller skips the z instruction, leaving it for the leftover report.
     fn decode(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(SpawnSite) {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
@@ -6535,7 +6539,7 @@ const LowerWriter = struct {
 // The one lowering road for a zfn body: build a plan from the survey, then lay the bodies down.
 // Building a plan appends nothing to the AIR, so a failure rolls the body back untouched -- and
 // then fails the compilation, naming the failure: there is no second road to hand the shape to.
-// The backend's `failZResidue` arm is a backstop that a failed body never reaches.
+// The backend's `failZLeftover` arm is a backstop that a failed body never reaches.
 
 /// The two halves the flat path puts in a try's place: a flag that says whether the operand
 /// holds an error, and the payload read the value consumers follow. The try instruction itself

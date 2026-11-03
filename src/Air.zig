@@ -1927,22 +1927,23 @@ pub const NullTerminatedString = enum(u32) {
     }
 };
 
-/// z-dialect: whether the tag is a z instruction the lowering has to expand. A body that keeps one
-/// never lowers truthfully -- the pass's reporter counts these, its success-path assert rejects them,
-/// and codegen reports the leftover instead of emitting a call to a zfn ABI it cannot see. The
-/// inserted `z_label`/`z_br`/`z_cond_br` are not residue: those are what the pass leaves *for* codegen.
+/// z-dialect: whether the tag is a z instruction the front end emits. A lowered zfn body must not
+/// keep one; a plain function that keeps one reports it as a leftover z instruction. The pass's
+/// reporter counts these, its success-path assert rejects them, and codegen reports the
+/// leftover instead of emitting a call to a zfn ABI it cannot see. The inserted
+/// `z_label`/`z_br`/`z_cond_br` are not frontend tags: those are what the pass leaves *for* codegen.
 /// Listed by cause, not in the enum's declaration order: `z_yield` is the primitive suspension, a
 /// `zcall` suspends only because the callee it inlines reaches one, then the spawn and driver
 /// constructs, then the `@task()` artifacts.
 ///
 /// These two sets are also what the codegen backstops enumerate as `unreachable`, and that is the
 /// reason the lists exist at all: the x86_64, wasm, riscv64, sparc64, C and aarch64-select backends,
-/// both `Air.Liveness` switches and its verifier each spell out the residue and inserted sets
-/// (nine tags), while the LLVM backend names the residues alone because it gives the three
+/// both `Air.Liveness` switches and its verifier each spell out the frontend and inserted sets
+/// (nine tags), while the LLVM backend names the frontend tags alone because it gives the three
 /// inserted tags real arms.
 /// A z tag added here has to be added to those nine lists too; one left behind panics the first time
 /// a body reaches it, which is what makes the duplication tolerable rather than dangerous.
-pub fn isZResidueTag(tag: Inst.Tag) bool {
+pub fn isZFrontendTag(tag: Inst.Tag) bool {
     return switch (tag) {
         .z_yield, .z_call, .z_spawn, .z_resume, .z_cancel, .z_task => true,
         else => false,
@@ -1957,12 +1958,12 @@ pub fn isZInsertedTag(tag: Inst.Tag) bool {
     };
 }
 
-/// z-dialect: whether the body still carries a z tag -- a residue z instruction or an inserted
+/// z-dialect: whether the body still carries a z tag -- a frontend z instruction or an inserted
 /// label/branch. `Air.Liveness` treats every one as `unreachable`, so codegen asks this before
 /// deciding whether to analyze a body.
 pub fn hasZTag(air: Air) bool {
     for (air.instructions.items(.tag)) |tag| {
-        if (isZResidueTag(tag) or isZInsertedTag(tag)) return true;
+        if (isZFrontendTag(tag) or isZInsertedTag(tag)) return true;
     }
     return false;
 }
@@ -2044,7 +2045,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         // z-dialect: effectful z instructions always lower (calls/allocs/state changes; the pass
         // expands before Legalize). A suspension is a side effect too, so an unused `@yield` must not
         // be skipped here; if a leftover z instruction ever leaks past the pass, reaching codegen
-        // trips the loud residue backstop instead of being silently dropped.
+        // trips the loud leftover backstop instead of being silently dropped.
         .z_yield,
         .z_call,
         .z_spawn,
