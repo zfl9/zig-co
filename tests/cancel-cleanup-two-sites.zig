@@ -47,7 +47,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{0});
-    // One resume parks the leaf's yield, the next lets the leaf return and the done road continue.
+    // One resume parks the leaf's yield, the next lets the leaf return and the done path continue.
     // Two resumes therefore leave the body parked inside the third site's leaf.
     for (0..2) |_| {
         if (rt.state != .yielded) return error.WantParked;

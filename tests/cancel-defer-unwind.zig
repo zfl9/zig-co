@@ -3,11 +3,11 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Cancel unwind runs the entered defers (the zcall done road cuts the
+// Cancel unwind runs the entered defers (the zcall done path cuts the
 // tail but the defer chain still executes). d1 is registered before the zcall, so
 // the cancel-driven resume must run it exactly once; d2 sits behind the cut and is
 // never registered, so it must not run. Terminal state is .canceled.
-// Pinned (2026-09-17): the site's done road checks the task's cancel flag before its own tail
+// Pinned (2026-09-17): the site's done path checks the task's cancel flag before its own tail
 // runs, and a cancel splices the plain defers live at that site onto the cancel arm ahead of
 // the retirement label, so the cut still unwinds the scopes the task had entered.
 var g_d1: u32 = 0;

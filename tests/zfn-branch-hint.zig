@@ -1,6 +1,6 @@
 // Branch hints must survive lowering. `@branchHint` sits on the AIR `cond_br`/`switch_br` prongs;
 // the pass lowers a `cond_br` to `z_cond_br` and re-emits a `switch_br` as a switch whose case
-// bodies jump to labels. A hint dropped on either road is invisible at run time: the program still
+// bodies jump to labels. A hint dropped on either path is invisible at run time: the program still
 // returns the right value and only the LLVM branch metadata is missing. This case runs every hinted
 // shape, so the matrix still proves they are correct programs, and it is the pin the branch-hints
 // gate compiles to read the pre-optimization IR: each lowered branch must carry the same `!prof`

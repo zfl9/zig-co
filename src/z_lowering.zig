@@ -1337,13 +1337,13 @@ fn publishedDriveStatusTy(zcu: *Zcu) ?Type {
 /// the compiler's own optimize mode.
 ///
 /// Member uniqueness is deliberately not checked here: the rewrite re-lists one value under
-/// several roads (segment replay), so a repeated member is a normal shape once the pass has run.
+/// several paths (segment replay), so a repeated member is a normal shape once the pass has run.
 ///
 /// A violation panics (`abortCompilation`): an AIR table contradicting itself is the pass breaking
 /// its own invariant, never a shape a program can have.
 fn assertLoweredAir(sema: *const Sema) void {
     assertBodyShape(sema, airViewOf(sema).getMainBody(), 0);
-    // A cleanup is a body this pass lays down too, and the expansion roads rewrite one when a
+    // A cleanup is a body this pass lays down too, and the expansion paths rewrite one when a
     // z instruction inside a `defer` expands, so the self-description check has to reach
     // them: otherwise a rewrite that left a cleanup pointing outside itself would be walked as if
     // it were consistent.
@@ -1814,7 +1814,7 @@ fn emitEntryDispatch(
 ) Zcu.SemaError!EntryDispatch {
     const sema = writer.sema;
     const pc_load_inst = try writer.appendLoad(Air.internedToRef(pc_ty.toIntern()), pc_ptr_ref);
-    // The out-of-range road is unreachable: the pass is the only writer of the pc, it stores zero
+    // The out-of-range path is unreachable: the pass is the only writer of the pc, it stores zero
     // for the entry and a suspend ordinal one past a suspend point for a resume, so every load is
     // a listed case. Claiming that is what lets the optimizer bound the pc instead of treating it
     // as an address that came from anywhere.
@@ -2008,14 +2008,14 @@ pub fn lowerFnBody(
     // a compilation that is already failing gets a bare `error.AnalysisFail` with no second
     // diagnostic, which the caller records as a transitive failure and keeps out of codegen (a
     // second error would only double-report).
-    // A lowering road that succeeded may orphan the z instructions it replaced (dead code the backend
+    // A lowering path that succeeded may orphan the z instructions it replaced (dead code the backend
     // never visits; checkLowered already proved the reachable bodies clean), so only a body that was
     // not lowered can hand a live z instruction over. Plain functions never orphan (in-place expansion
     // only), and a failure restores the pristine body, where table presence equals reachability.
     const lowered = record.is_lowered;
     const unlowered_count = countUnloweredZInsts(sema.air_instructions.items(.tag));
     // A body that was not lowered reaches this check two ways: it kept a z instruction, or the
-    // road that ran failed and rolled the body back to one that never carried any (every z
+    // path that ran failed and rolled the body back to one that never carried any (every z
     // construct sat in a branch Sema pruned). The first report names the unlowered instruction;
     // the second has nothing to point at, so it names the failure -- without it the declaration
     // would fail here silently and surface later from whatever touched the function first.
@@ -3367,7 +3367,7 @@ test "the narrow window table names each tag once and stays inside the payload" 
 
 /// One cancel cleanup: the `zcall` site whose cancel arm runs it, and the `air_extra` range that
 /// holds its members. Sema records one per site while it analyzes the body, behind `comp.mutex`,
-/// and the expansion roads re-point a range when they splice a cleanup (the members themselves are
+/// and the expansion paths re-point a range when they splice a cleanup (the members themselves are
 /// this function's own `air_extra`, which only its analysis writes).
 const FuncCleanup = struct { key: Zcu.ZCleanupKey, range: Zcu.ZCleanupRange };
 
@@ -3444,7 +3444,7 @@ const AirSnapshot = struct {
     tags: []Air.Inst.Tag = &.{},
     datas: []Air.Inst.Data = &.{},
     extra: []u32 = &.{},
-    /// The function's cleanup ranges as they stood at capture. The expansion roads rewrite one by
+    /// The function's cleanup ranges as they stood at capture. The expansion paths rewrite one by
     /// appending the cleanup's new members and re-pointing the site's entry, so a rollback has to
     /// re-point it back: the restored `air_extra` is shorter than any range this attempt wrote.
     cleanups: []FuncCleanup = &.{},
@@ -4343,7 +4343,7 @@ test "the survey blames shapes and audits its own tables, with a distinct token 
 /// function and the operand may arrive from a local, a container or a parameter.
 /// Each z instruction is independent: an ill-fitting step skips that one, and an unlowered
 /// z instruction is then named when the body fails -- the unlowered tag on a plain body, the
-/// returned failure on a zfn body. The backend's `failZUnlowered` arm is a backstop neither road
+/// returned failure on a zfn body. The backend's `failZUnlowered` arm is a backstop neither path
 /// reaches.
 fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
     const zcu = pt.zcu;
@@ -4423,7 +4423,7 @@ fn decodeDriveInputs(
     // below are known to name the fields they claim.
     try task_ty.resolveFields(pt);
     // The type's layout still has to be resolved here even though the frame offset comes from
-    // the head: the cancel road takes a byte-aligned pointer to the state union, which asks for
+    // the head: the cancel path takes a byte-aligned pointer to the state union, which asks for
     // that union's alignment, and resolving the layout is what supplies it.
     try task_ty.resolveLayout(pt);
     const head = try TaskHead.resolve(pt, task_ty);
@@ -4461,7 +4461,7 @@ fn decodeDriveInputs(
 /// to the list it is handed, so "this instruction belongs to the drive" is a property of the step
 /// rather than of a line someone remembered to add. The list matters to both callers and they would
 /// break differently without a member: `spliceAtLoc` places it after the z instruction, while
-/// the cancel road hands the list over as an arm body, where a missing instruction simply does not
+/// the cancel path hands the list over as an arm body, where a missing instruction simply does not
 /// execute. `emitTerminalSequence` is the one step whose instructions stay out of the list -- they
 /// live in the arms of the block it is handed -- and it documents that rule itself.
 fn emitDriveSequence(
@@ -4519,7 +4519,7 @@ fn driveStatusTy(zcu: *Zcu, task_ref: Air.Inst.Ref) FailureOr(Type) {
     return .{ .ok = ty };
 }
 
-/// Drive guard: a drive proceeds only from `.yielded` (resume and cancel agree; the cancel road's
+/// Drive guard: a drive proceeds only from `.yielded` (resume and cancel agree; the cancel path's
 /// already-set skip branches live in `expandCancelOne`). Every other state -- `.spawning`,
 /// `.resuming`, `.done`, `.canceled` -- traps the way a source-level `unreachable` does.
 ///
@@ -4679,7 +4679,7 @@ const DriveCallOperands = struct {
 ///
 /// The result slot takes the same shape as a spawn's: a result with no runtime bits passes a typed
 /// null, anything else the address of the state union's `.done` payload, wrapped in the same optional
-/// so the lowered zfn sees one parameter type on both roads.
+/// so the lowered zfn sees one parameter type on both paths.
 fn emitDriveCalleeOperands(
     writer: *LowerWriter,
     pt: Zcu.PerThread,
@@ -5089,7 +5089,7 @@ fn writeOwnBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Ins
     setPayload(sema, owner, new_block_extra);
 }
 
-/// The range a cleanup's members live in, read under `comp.mutex` (the expansion roads re-point it
+/// The range a cleanup's members live in, read under `comp.mutex` (the expansion paths re-point it
 /// when they splice the cleanup; the other writers are analyses of other functions, which today run on
 /// this same thread, so the lock is uncontended -- it stays for a future parallel queue).
 fn cleanupRangeOf(sema: *const Sema, owner: Air.Inst.Ref) Zcu.ZCleanupRange {
@@ -5629,7 +5629,7 @@ const SpawnSite = struct {
         }
         const head = try TaskHead.resolve(pt, task_ty);
         // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
-        // with exactly 3 args; success value is []u8). The OOM error road lives in Sema's err
+        // with exactly 3 args; success value is []u8). The OOM error path lives in Sema's err
         // arm; the pass consumes only the success value.
         const alloc_inst = alloc_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "alloc-ref-not-an-index", null);
         if (tagOf(sema, alloc_inst) != .unwrap_errunion_payload) return spawnRefusal(SpawnSite, "alloc-not-unwrapped", null);
@@ -5727,7 +5727,7 @@ const SpawnSite = struct {
 ///
 /// The wait is why the mutex protocol lives in one place: `ensureFuncBodyUpToDate` re-enters the
 /// compilation and returns with the mutex released, so the two read windows are bracketed by explicit
-/// unlock/lock while the `defer` covers the function's own reads on every road out.
+/// unlock/lock while the `defer` covers the function's own reads on every exit path.
 fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaError!FailureOr(Type) {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -5744,7 +5744,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
         return .{ .ok = Type.fromInterned(owner_frame_ty) };
     zcu.comp.mutex.unlock();
     pt.ensureFuncBodyUpToDate(callee) catch {
-        // The wait returns with the mutex free on every road, so the function's own release still has
+        // The wait returns with the mutex free on every return path, so the function's own release still has
         // to find it held.
         zcu.comp.mutex.lock();
         return spawnRefusal(Type, "callee-body-unavailable", null);
@@ -5783,7 +5783,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     defer state_branch_insts.deinit(gpa);
     // The task head, the ctx field, the frame with its parameters, and the result slot. The alloc
     // is the Sema allocator try-unwrap join's ok-arm unwrap `[]u8`, so nothing here unpacks it; the
-    // OOM road stays in Sema's err arm.
+    // OOM error path stays in Sema's err arm.
     const head = try emitSpawnHead(&writer, pt, &site, &task_init_insts);
     const ctx_size = try emitSpawnCtx(&writer, pt, &site, head.task, &task_init_insts);
     const frame = try emitSpawnFrame(&writer, pt, &site, head.task, &task_init_insts);
@@ -5878,7 +5878,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     // differently: a missing prologue leaves the task head uninitialized and the body reads
     // instructions that belong to no container (the verifier catches that one), while a missing
     // first-call branch loses the outcome of the child's first drive and nothing refers to it any
-    // more, so it would go quiet. Both are checked here so neither road can.
+    // more, so it would go quiet. Both are checked here so neither path can.
     var inserted_init = false;
     var inserted_branch = false;
     var owner_scan = bodyContaining(sema, site.spawn_inst_loc).cursor();
@@ -6146,7 +6146,7 @@ fn emitSpawnFrame(
 /// type), which the callee never writes.
 ///
 /// The null is typed rather than an untyped `.null_value`: an untyped null must not enter call
-/// arguments directly (the LLVM lowerer's `.null` path explodes on it), while the normal road has
+/// arguments directly (the LLVM lowerer's `.null` path explodes on it), while the normal path has
 /// Sema coerce to a typed null at the call site.
 fn emitSpawnResultOperand(
     writer: *LowerWriter,
@@ -6544,9 +6544,9 @@ const LowerWriter = struct {
 
 // ==== Plan layer: tag sets, plans and analyses ====
 
-// The one lowering road for a zfn body: build a plan from the survey, then lay the bodies down.
+// The one lowering path for a zfn body: build a plan from the survey, then lay the bodies down.
 // Building a plan appends nothing to the AIR, so a failure rolls the body back untouched -- and
-// then fails the compilation, naming the failure: there is no second road to hand the shape to.
+// then fails the compilation, naming the failure: there is no second path to hand the shape to.
 // The backend's `failZUnlowered` arm is a backstop that a failed body never reaches.
 
 /// The two halves the flat path puts in a try's place: a flag that says whether the operand
@@ -6786,7 +6786,7 @@ fn readsNothing(tag: Air.Inst.Tag) bool {
 /// flow, not shape: a definition whose use sits in a later suspend segment would be read
 /// through a resume edge that no pre-suspend definition dominates, so it parks itself in its
 /// slot where it is defined and reloads at every use. A scalar and an aggregate take the same
-/// road.
+/// path.
 const SpillPlan = struct {
     defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Register-value definitions the emission order offered (the denominator of the promotion
@@ -6998,12 +6998,12 @@ fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: StoreContext) void {
 }
 
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
-/// try as a payload value plus an error road that always returns; the backend would lay that
-/// road down itself, with a plain AIR `ret` the zfn ABI has to rewrite, so the flat path takes
+/// try as a payload value plus an error path that always returns; the backend would lay that
+/// path down itself, with a plain AIR `ret` the zfn ABI has to rewrite, so the flat path takes
 /// the instruction apart instead. Each consumer is re-pointed at the payload read, which makes
 /// the value an ordinary register value the cross-suspend analysis can carry. The instruction
 /// itself keeps its shape, so the survey still finds the error path it owns, and the emitter
-/// lays the road down with the rest of the body.
+/// lays the path down with the rest of the body.
 fn lowerTries(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     const pt = run.pt;
     const sema = run.sema;
@@ -7325,7 +7325,7 @@ fn spillAnalyze(
             // value's own type (the emitter derives it from `ty_of`), so store and load need no
             // shape special-casing, and the two halves are just fields. Non-scalar values have to
             // cross suspends, so the family does not need to stay out; the graduated
-            // siblings (optional / union / struct / array / vector) took the same road.
+            // siblings (optional / union / struct / array / vector) took the same path.
             .error_union,
             => {},
             else => return .{ .failure = decodeFailure("spill-type") },
@@ -7413,7 +7413,7 @@ fn localStaysOnStack(
         if (user == local_inst) continue;
         // An abstention below (`refs.ok == false`) is one more reason to keep the local in the
         // frame, and the scan continues so the census still sees every rule that fires; an error
-        // is not a shape fact and propagates like every other road in this pass.
+        // is not a shape fact and propagates like every other path in this pass.
         const refs = try walkInstruction(walker, user, .{ .find = local_inst });
         if (!refs.ok) {
             if (first == null) first = .walk_abstained;
@@ -8034,7 +8034,7 @@ fn storeDeliveryOk(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.In
 /// The child writes through the ABI's `*anyopaque` result pointer, so the destination has to
 /// carry exactly the child's result type. AIR types every operand, which already proves the
 /// match for the `ret` and `br` shapes, and the store check proves its own case; naming the
-/// destination here keeps any mismatch on the slot road rather than writing a wrong type into
+/// destination here keeps any mismatch on the slot path rather than writing a wrong type into
 /// a location the caller owns.
 fn directDeliveryOk(
     pt: Zcu.PerThread,
@@ -8185,7 +8185,7 @@ const Emitter = struct {
     /// definition itself.
     store_by_def: *const StoreByDef,
     /// Loads that bring a parked value back, keyed by the instruction that uses it. A use sits
-    /// on roads that no suspend point continuation dominates, so it reads the slot where it stands.
+    /// on paths that no suspend point continuation dominates, so it reads the slot where it stands.
     loads_by_user: *const LoadsByUser,
 
     fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
@@ -8273,7 +8273,7 @@ const Emitter = struct {
         return null;
     }
 
-    /// The done road of a call site checks the task's cancel flag before any of the caller's own
+    /// The done path of a call site checks the task's cancel flag before any of the caller's own
     /// code runs. A pending cancel cuts the rest of this body: without the cut a
     /// cancel-driven resume would run the effectful tail (counter bumps, global stores) that the
     /// request is meant to stop. The cut still owes
@@ -8286,11 +8286,11 @@ const Emitter = struct {
     /// `.done` while `canceling` is set as `.canceled`, so a body reaching its end with the flag
     /// still set retires canceled rather than silently running to a normal completion. Two shapes
     /// reach that end. A body whose only suspension point is `zcall` cannot: mixing it with
-    /// `@yield` is a compile error, so its suspended road comes back through a guard. A body that
+    /// `@yield` is a compile error, so its suspension path comes back through a guard. A body that
     /// yields can: a yield parks at the static exit and is re-entered at its own continuation,
     /// which deliberately has no guard because a yield is where cancellation is cooperative -- the
     /// body reads `canceling` (or the argument the driver stored) and returns, and the defers a body
-    /// skips on that road are the agreed cost of not checking. The guard below is therefore
+    /// skips on that path are the agreed cost of not checking. The guard below is therefore
     /// emitted on every `zcall` call site, not on every suspension point.
     fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) Zcu.SemaError!FailureOr(void) {
         const task_ty = self.tables.task_ty orelse abortCompilation("cancel guard without a task type", .{});
@@ -8309,7 +8309,7 @@ const Emitter = struct {
         try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), cancel_label, cont_label, .{}));
         if (cleanup_body) |body_id| {
             // The cleanup is a body like any other: its label, its members and the branch back to
-            // the retirement road all come from the ordinary walk.
+            // the retirement path all come from the ordinary walk.
             if ((try self.emitBody(body_id, self.done_label)).failureOrNull()) |failure|
                 return .{ .failure = failure };
             try self.cleanups_used.put(self.gpa, z_inst, {});
@@ -8492,14 +8492,14 @@ const Emitter = struct {
         if (result_any) |any| try self.body.append(self.gpa, any);
         if (result_opt) |opt| try self.body.append(self.gpa, opt);
         try self.body.appendSlice(self.gpa, &.{ call, cmp, pc_ptr_inst, pc_store });
-        // The call either suspended the task or fell through with the child done; both roads end
+        // The call either suspended the task or fell through with the child done; both paths end
         // at the continuation, where the values a later segment reads are read where they are
-        // used. The done road passes the cancel guard first.
+        // used. The done path passes the cancel guard first.
         const guard_label = self.next_label;
         self.next_label += 1;
         try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.yield_label, guard_label, .{}));
         try self.emitLabel(guard_label);
-        // Unconditional on purpose: every call site's done road goes through the guard, which is
+        // Unconditional on purpose: every call site's done path goes through the guard, which is
         // what makes "a body cannot reach its end with the cancel flag set" hold (see the note on
         // emitCancelGuard).
         if ((try self.emitCancelGuard(z_inst, after_label)).failureOrNull()) |failure|
@@ -8634,7 +8634,7 @@ const Emitter = struct {
             // The chain the loop switch needs would leave codegen to recover the switch from O(N)
             // comparisons; that recovery is not guaranteed for every shape.
             if (case_body_ids.items.len == 0) {
-                // Nothing tests the operand, so the switch is the else road itself.
+                // Nothing tests the operand, so the switch is the else path itself.
                 try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
             } else {
                 const plan_cases = try self.gpa.alloc(SwitchCasePlan, case_body_ids.items.len);
@@ -8825,7 +8825,7 @@ const Emitter = struct {
                     // its storage, so carrying it verbatim is the answer, and the backend's own
                     // switch takes the question from there.
                     //
-                    // A tag the pass has already declared it will not keep must not take this road.
+                    // A tag the pass has already declared it will not keep must not take this path.
                     // Reaching the fallback would mean the pass believes someone else will handle
                     // it, and nobody was told -- the instruction travels to the backend as if it
                     // were a leaf. That line is held by `work/tools/gates/check-tag-placement.py`: every
@@ -8866,7 +8866,7 @@ const Emitter = struct {
                         else => {
                             try self.body.append(self.gpa, inst);
                             // A cross-suspend definition parks itself right here, while its value
-                            // is in hand and no road has left the definition behind yet.
+                            // is in hand and no path has left the definition behind yet.
                             if (self.store_by_def.get(inst)) |store| try self.body.append(self.gpa, store);
                         },
                     }
@@ -8918,9 +8918,9 @@ const Emitter = struct {
 
     /// Lay down the two halves a `try` was lowered into, then walk the error arm.
     ///
-    /// The payload read comes before the branch so it dominates the road that carries the value on,
-    /// and a set flag means the operand holds no error, so the fall-through road is the one that
-    /// stays. The error road is a body that returns, so its delivery is the walk's usual `ret`
+    /// The payload read comes before the branch so it dominates the path that carries the value on,
+    /// and a set flag means the operand holds no error, so the fall-through path is the one that
+    /// stays. The error path is a body that returns, so its delivery is the walk's usual `ret`
     /// rewrite.
     fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const lowered = self.plan.try_lowered.get(inst) orelse
@@ -8981,7 +8981,7 @@ const Emitter = struct {
         // store carries it as an operand ref.
         try self.body.appendSlice(self.gpa, &.{pc_store});
         // The park path leaves the body; the values a later segment reads are read where they are
-        // used, on either road.
+        // used, on either path.
         try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
         try self.emitLabel(continuation_label);
         // Only a frame slot is filled here: a direct-tier value is read where the driver left it, so
@@ -9140,7 +9140,7 @@ fn blockTargets(
             },
             // A switch a laid-down body carries: the entry dispatch, or a user switch the emitter
             // kept as one. Its case bodies live in `air_extra` (one jump each), so the block scan
-            // cannot see the branches inside them: without this edge the case roads leave the
+            // cannot see the branches inside them: without this edge the case paths leave the
             // graph, and a definition a case can bypass passes as a dominator.
             .switch_br, .loop_switch_br => {
                 const unwrapped = view.unwrapSwitch(inst);
@@ -9213,9 +9213,9 @@ fn switchBodyTargets(
 /// Answers "is the definition this operand names visible at this use" for one laid-down body. A
 /// definition is visible when its block dominates the use's block, or when it sits earlier in the
 /// use's own block; labels are values only across blocks, so an earlier label in the same block
-/// names no definition. Blocks no road from the entry reaches answer `true` for every definition
+/// names no definition. Blocks no path from the entry reaches answer `true` for every definition
 /// outside themselves -- what the reachability test that measured dominance block by block said
-/// about them too, since a block nothing can reach falls out of the entry's roads either way.
+/// about them too, since a block nothing can reach falls out of the entry's paths either way.
 const DefinitionVisibility = struct {
     sema: *const Sema,
     /// Laid-down position of every body instruction; anything else reads as absent.
@@ -9243,7 +9243,7 @@ const DefinitionVisibility = struct {
     }
 };
 
-/// Preorder intervals of the dominator tree over `block_count` blocks whose roads are
+/// Preorder intervals of the dominator tree over `block_count` blocks whose paths are
 /// `edges[edge_start[block]..edge_start[block + 1]]`, plus the blocks the entry reaches. A
 /// visibility question needs "does D dominate B", which the intervals answer as
 /// `tin[D] <= tin[B] and tout[B] <= tout[D]`; computing the tree once replaces the per-block
@@ -9334,7 +9334,7 @@ fn dominatorIntervals(
             const block = post[at];
             var new_idom = unset;
             for (preds[pred_start[block]..pred_start[block + 1]]) |pred| {
-                // A road back into the block names no path the other predecessors do not already
+                // A back edge into the block names no path the other predecessors do not already
                 // name, and the dominator it would read is the one being computed here.
                 if (pred == block) continue;
                 if (idom[pred] == unset) continue;
@@ -9469,7 +9469,7 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
 }
 
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
-/// every instruction an operand names is already defined on every road that reaches the use, and
+/// every instruction an operand names is already defined on every path that reaches the use, and
 /// no slot pointer the body dereferences claims more alignment than its storage actually has.
 /// The backend reports a broken module without naming the body; failing here keeps the failure
 /// inside the pass, where the returned failure is the report. An instruction the operand walk
@@ -9742,8 +9742,8 @@ fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type
 /// Lower one zfn body with the flat emitter under a snapshot: it owns the whole body or none of
 /// it, so a failure restores the AIR to the state the pass found it in. The frame keys are dropped
 /// too, because publication happens mid-plan -- before a spawn expansion and a plan rebuild that can
-/// still fail -- so a failed road may have registered one. The entry's rule is "failure means
-/// nothing registered", and this line is what makes it true wherever the road ends.
+/// still fail -- so a failed path may have registered one. The entry's rule is "failure means
+/// nothing registered", and this line is what makes it true wherever the path ends.
 fn lowerZFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -10099,7 +10099,7 @@ const PlanTables = struct {
     ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Suspend points whose value has no runtime bits: a yield whose resume type has none needs no
     /// resume value save, and a call whose result has none needs no delivery location. So both take
-    /// the value road instead -- every reader names the type's one value (see `placeZeroWidthReads`).
+    /// the value path instead -- every reader names the type's one value (see `placeZeroWidthReads`).
     zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     yield_slot_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -10170,7 +10170,7 @@ const PlanTables = struct {
                 try self.call_site_of.put(gpa, inst, site);
             }
         }
-        // A call site's done road checks the task's cancel flag, so the flat body needs the real Task
+        // A call site's done path checks the task's cancel flag, so the flat body needs the real Task
         // layout: without the registry entry there is no field to read, and an unguarded call site
         // would run the caller's effectful tail after a cancel request.
         self.task_ty = taskTypeOfZFn(zcu, func_index);
@@ -10191,7 +10191,7 @@ const PlanTables = struct {
         // consumer is a delivery shape, the child writes that location itself and no material is
         // needed. Otherwise the result lands in a caller-side frame slot and every consumer reads
         // the slot back where it stands, which covers any number of consumers and any consumer
-        // shape. A result with no runtime bits never reaches that walk: it takes the value road
+        // shape. A result with no runtime bits never reaches that walk: it takes the value path
         // below, where every consumer names the type's one value.
         // Stores a call result already filled, so the walk drops them instead of overwriting the
         // delivered value with the register one.
@@ -10784,7 +10784,7 @@ const RewriteContext = enum {
 /// The material every body position may depend on, laid down before the walk emits anything, plus
 /// the rewrites that point the body's uses at it: the frame access, the parameter and return-pointer
 /// redirects, the slots for spilled values and for delivered results, and the reads that consume them.
-/// A spilled definition and a delivered result take the same road (a slot pointer laid down ahead of
+/// A spilled definition and a delivered result take the same path (a slot pointer laid down ahead of
 /// the body, a store where the value is defined, a load at every reader); the shapes differ only in
 /// where that slot lives -- a frame field, an alloca-promoted call result slot, or the resume payload the
 /// driver fills -- which is why they share this walker and these tables instead of repeating the
@@ -10946,7 +10946,7 @@ const BodyPrologue = struct {
 
     /// Lay down a spilled definition: its slot pointer, the store that fills it, and a load at
     /// every reader the segment order puts after the definition. The definition dominates its
-    /// readers, so the store runs on every road that reaches one; the slot pointer keeps every
+    /// readers, so the store runs on every path that reaches one; the slot pointer keeps every
     /// such load valid after the suspension.
     /// Lay down the slot pointer and the definition's store for every spilled value, then point each
     /// reader that stands in a later segment at a fresh load of that slot.
@@ -11388,7 +11388,7 @@ fn emitPlan(
     }
     // A result with no runtime bits has no location to hand a child: this body builds no result
     // material, and it passes a typed null on (`emitChildCall`) while its own `ret` stores nothing
-    // (`emitRet`). `void` is the common case, but every zero-width type takes the same road.
+    // (`emitRet`). `void` is the common case, but every zero-width type takes the same path.
     const result_has_bits = result_ty.hasRuntimeBits(zcu);
     // The prologue re-emits the parameter loads and the return pointer, and the walker
     // rewrites every argument use; the body walk skips `.arg` and the value-carrying debug
@@ -11431,7 +11431,7 @@ fn emitPlan(
     // A value the walk keeps in a register must not be read across a suspend point: the resume edge
     // enters at a continuation label that no pre-suspend definition dominates. Deriving the
     // plan from the emission order makes the criterion data flow rather than shape, so a
-    // scalar and an aggregate take the same road. Runs before the frame, because the slots it
+    // scalar and an aggregate take the same path. Runs before the frame, because the slots it
     // asks for are part of the layout.
     // The read-only half ends here, and that is pinned rather than stated: an instruction appended
     // above this line would invalidate the body list copied at the top, the capture-time `view` and

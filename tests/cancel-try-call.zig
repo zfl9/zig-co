@@ -1,6 +1,6 @@
 const std = @import("std");
 // Cancel x error-union result: the callee's return value is a plain value in the result slot, and
-// `DriveStatus` carries only yielded/done -- an error never rides that channel. The call site's done-road
+// `DriveStatus` carries only yielded/done -- an error never rides that channel. The call site's done-path
 // guard therefore treats success and error alike: with a cancel pending it cuts before the caller's
 // own code, and `try` (an error-union probe plus a branch) is caller code.
 // This pins the leaf-callee half: the leaf senses the cancel and returns an ERROR, the caller's probe

@@ -10510,7 +10510,7 @@ fn zCallExpr(
     try noteZCall(gz.astgen, node);
     const result = try callExpr(gz, scope, ri, .none, inner, full, .z_call);
     // z-dialect: cancel cleanup for the live plain defers at this site (Sema side-stores the clone
-    // range; the flat emitter splices it onto the cancel arm of this site's done road).
+    // range; the flat emitter splices it onto the cancel arm of this site's done path).
     try emitZDeferCleanup(gz, scope);
     return result;
 }

@@ -27,7 +27,7 @@
 | UserRet | zfn 声明的用户返回类型（进 `Task.state.done` 载荷）；与 `DriveStatus` 是两个轴：`UserRet` 是用户写的，`DriveStatus` 是 drive 的机器返回 | `zfn_user_ret_types` / `zUserRetTyOf` |
 | zfn ABI | lowered zfn 的隐藏参数尾（task/frame/result）与 `DriveStatus` 返回约定 | `z_hidden_param_count` |
 | root zfn | `@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向 | `zirZSpawn` |
-| z instruction（z 指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象：待展开的五个（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`）；`z_task` 是 AIR 值形成员、由后端自降；`z_task_ty` 是 ZIR 类型指令，不产生 AIR。body 里仍留下的即 unlowered z instruction（frontend z tags 由 `Air.isZFrontendTag` 判定）。不是汇编器伪操作 | `needsExpansionTag` / `Air.isZFrontendTag` / `Air.hasZTag` |
+| z instruction（z 指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象。pass 降低五个 frontend z instructions（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`）：drive/spawn 走 expansion 子阶段，yield/call 走 emitter；`z_task` 由 `lowerZTaskInst` 重写成 bitcast（不新增指令）；`z_task_ty` 是 ZIR 类型指令，不产生 AIR。body 里仍留下的即 unlowered z instruction（frontend z tags 由 `Air.isZFrontendTag` 判定）。不是汇编器伪操作 | `needsExpansionTag` / `Air.isZFrontendTag` / `Air.hasZTag` / `lowerZTaskInst` |
 | survey | 对 Sema 原始体的递归体树扫描（纯读）：输出 body 归属 + 挂起点表 + 段号 | `Survey` |
 | insert / inserted | pass **插入**的 `z_label`/`z_br`/`z_cond_br`（与 frontend z tag 相对：它们是留给后端的产物） | `Air.isZInsertedTag` |
 | segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal） | `Survey` |

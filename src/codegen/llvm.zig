@@ -2335,7 +2335,7 @@ pub const Object = struct {
                                 //
                                 // Only a tuple whose zero-bit field has no comptime value reaches
                                 // this point. An ordinary `[0]T` field carries `.{}` as its value
-                                // and takes the `field_val != .none` road above, which has no layout
+                                // and takes the `field_val != .none` path above, which has no layout
                                 // effect; the tuples that land here are built by the compiler, which is
                                 // why no plain Zig source can be written to exercise it.
                                 offset = field_align.forward(offset);
@@ -8240,7 +8240,7 @@ pub const FuncGen = struct {
         // The two Sema emitters differ in how they guard that claim: `getErrorReturnTrace` checks
         // `has_error_trace` before emitting, while `popErrorReturnTrace` does not -- it runs only
         // where an error value flows, which is exactly where a trace exists. Saving the trace index
-        // is the one operation that can run without a trace, and it takes the zero road below
+        // is the one operation that can run without a trace, and it takes the zero path below
         // rather than reading this field.
         assert(self.err_ret_trace != .none);
         return self.err_ret_trace;
@@ -8408,7 +8408,7 @@ pub const FuncGen = struct {
         const payload_offset = try errUnionPayloadOffset(payload_ty, pt);
         const error_offset = try errUnionErrorOffset(payload_ty, pt);
         if (isByRef(err_un_ty, zcu)) {
-            // See airWrapErrUnionPayload: the direct-return road needs an sret slot, and a
+            // See airWrapErrUnionPayload: the direct-return path needs an sret slot, and a
             // by-ref AIR return type does not guarantee one (zfn bodies whose lowering
             // failed carry their user error union under a DriveStatus ABI).
             const directReturn = self.isNextRet(body_tail) and self.ret_ptr != .none;

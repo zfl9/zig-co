@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // Probe: a value defined in an OUTER container, used after a suspend in an INNER container.
-// Structurally the outer def dominates the inner arm, so LLVM accepts it; but the resume road
+// Structurally the outer def dominates the inner arm, so LLVM accepts it; but the resume path
 // jumps straight into the inner arm and never re-runs the outer container, so the value must
 // come from the frame. Expect 10.
 zfn probe(src: *const [3]u32, flag: u32, flag2: u32) u32 {

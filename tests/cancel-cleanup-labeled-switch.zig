@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // below, and the cleanup copy of the `loop_switch_br` is a member of a body no container
 // references. The frame-slot collection enumerates the survey's bodies -- a cleanup is one of them
 // -- so the cleanup's switch gets the operand slot its head store and its `switch_dispatch` share,
-// and the cancel road runs the whole `continue :switch` cycle. A cleanup the enumeration misses leaves
+// and the cancel path runs the whole `continue :switch` cycle. A cleanup the enumeration misses leaves
 // its switch without the operand slot its head store and `switch_dispatch` share, and the pass
 // is refused at the declaration instead of laying down the cycle.
 const Phase = enum { a, b };

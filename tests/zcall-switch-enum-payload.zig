@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // Switch over a tagged union with payload capture, zcall inside the prong and a value read
-// across the suspend. The prong that returns an error takes a different road out of the
+// across the suspend. The prong that returns an error takes a different path out of the
 // dispatch, so the arm's tail is that prong's own terminal. Expect 3*(4+8) = 36.
 const Ev = union(enum) { inc: u32, nop };
 zfn leaf(v: u32) u32 {

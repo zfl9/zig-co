@@ -7687,7 +7687,7 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
 
 /// z-dialect: cancel cleanup range for one `zcall` site. The clone range is analyzed into a side
 /// sub-block, never inline: normal flow must not run it, and no AIR z instruction is emitted (the flat
-/// emitter splices the recorded indices onto the cancel arm of the site's done road). The range
+/// emitter splices the recorded indices onto the cancel arm of the site's done path). The range
 /// is referenced by no body, so the lowering must treat its members as live instructions.
 /// A z instruction with no associated site degrades to a skip, which is the behavior without any cleanup
 /// at all. Returns void, like the `.@"defer"` case, which likewise emits nothing itself.
@@ -8233,11 +8233,11 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         }
     }
     // spawn_alloc(alloc, 0, 1) call kept as an error-union value (size and
-    // alignment placeholders, the pass backfills both). The OOM error road joins the
+    // alignment placeholders, the pass backfills both). The OOM error path joins the
     // @spawn expression value through an ordinary join block (is_non_err dual-arm
     // br, Sema native-if isomorphic) instead of a hand-built try + analyzeRet, so a
     // failing allocator surfaces as error.OutOfMemory on @spawn's own error union
-    // and user catch/try/orelse all observe it. The error road always belongs to
+    // and user catch/try/orelse all observe it. The error path always belongs to
     // Sema (both arms built here with full trace/IES/coerce; the pass must never
     // hand-make cross-type error returns; see the counterexample where the task value is
     // returned through `isNextRet`/`ret_ptr`).

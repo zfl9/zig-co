@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Probe: for-desugar loop, the capture (a loop-body prefix def) read on BOTH roads of a
+// Probe: for-desugar loop, the capture (a loop-body prefix def) read on BOTH paths of a
 // suspend nested one container deeper: in-arm after the resume label, and past the container
 // that holds the suspend. Expect 8.
 zfn probe() u32 {

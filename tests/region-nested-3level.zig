@@ -14,7 +14,7 @@ zfn probe(src: *const [4]u32, a: u32, b: u32, c: u32) u32 {
             const y = x + src[1]; // middle arm prefix def (reads the outer def)
             if (c == 1) {
                 _ = @yield();
-                sum += y; // in-arm read: needs the middle def on the resume road
+                sum += y; // in-arm read: needs the middle def on the resume path
             }
             sum += y; // middle-arm read past the innermost container
             sum += x; // middle-arm read of the outer def past that container

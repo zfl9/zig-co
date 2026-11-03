@@ -4,7 +4,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // An error-union value crossing a zcall rather than a plain @yield. The
-// graduated siblings all exercise the leaf road, so this pins the compositor road for the same type
+// graduated siblings all exercise the leaf path, so this pins the compositor path for the same type
 // family: the snapshot has to survive the call site's frame slot and the resume edge, and the stale-read
 // answer (+100) is distinct from the correct one.
 zfn child(x: u32) u32 {

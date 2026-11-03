@@ -89,8 +89,8 @@ resume 后参数位置的形状钉与性能读数。
 
 ## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
 
-**状态**：open。剩余五项：road（纯注释）、`expand` 的 glossary 措辞、§4.1 的 abstain、
-§4.2 的 survey/census、§4.4 的 cleanup 指令名。已完工批次与保留项的判词见 `closed-issues.md` 的
+**状态**：open。剩余三项：§4.1 的 abstain、§4.2 的 survey/census、§4.3 的 cleanup 指令名。
+控制流路径注释（统一 **path**）与 `expand` 的 glossary 措辞已完工，判词见 `closed-issues.md` 的
 术语收口行。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
 `docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
@@ -98,18 +98,13 @@ resume 后参数位置的形状钉与性能读数。
 除这两处外不允许旧名残留。每批动手前先读懂该词的代码与逻辑现状，改完读一遍新名字
 （英文是否准确、优雅，是否和实际行为一致），不要机械替换，也不要做一半。
 
-**剩余批次**
+**剩余批次（均待拍板）**
 
-| 项 | 内容 | 状态 |
-|---|---|---|
-| road | 控制流路径（done/cancel/error/out-of-range）→ 注释统一 **path** | 待施工 |
-| expand | 只修 glossary 的“待展开的五个”措辞，不做批量改名 | 待施工 |
-| abstain | §4.1 | 待拍板 |
-| survey / census | §4.2 | 待拍板 |
-| cleanup 指令名 | §4.4：保留 `z_defer_cleanup` vs 统一 `z_cancel_cleanup`/`z_cleanup` | 待拍板 |
-
-`road` 的面：`z_lowering.zig` 47 处、`Sema.zig` 3 处，另有 `Compilation.zig`、`codegen/llvm.zig`、
-`lib/std/ztask.zig` 的零散命中；纯注释，不混提交。
+| 项 | 内容 |
+|---|---|
+| abstain | §4.1 |
+| survey / census | §4.2 |
+| cleanup 指令名 | §4.3：保留 `z_defer_cleanup` vs 统一 `z_cancel_cleanup`/`z_cleanup` |
 
 ### 4.1 待调研：abstain
 
@@ -180,26 +175,7 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 “survey 七处”与 `docs/perf-baseline.md` 的 `census` 引用同步；`work/tools/census/` 的去留
 按上一条的“一个概念一个词”规则一并裁定。
 
-### 4.3 `expand` 的 glossary 措辞（待施工）
-
-`expand` 不是 `lower` 的同义词，至少四类：
-
-- **lowering**：整个 z lowering pass；`lowerFnBody`/`lowerZFnBody`/`lowered` 等；
-- **expansion**：lowering 的子阶段，把一个 z 指令展开成普通 AIR / driver 序列；
-  `expandDrive`、`expandResumeOne`、`expandCancelOne`、`expandSpawn`、`expandSpawnOne`、
-  `ExpansionKind`、`needsExpansionTag`、`isSpawnExpansionInst`；
-- **Sema 的 `expandZCall`**：前端把 `zcall` 语法展开成 inner call + z_call 包装；
-- **Legalize/upstream 的 `expand_*`**：与 z 无关，不动。
-
-`needsExpansionTag` 只覆盖 drive/spawn 子阶段：`.drive` → `z_resume`/`z_cancel`，`.spawn` →
-`z_spawn`；`z_yield`/`z_call` 由 emitter 处理，`z_task` 由 `lowerZTaskInst` 重写。把它改成
-`needsLoweringTag` 会变成错误的全集谓词，所以不改。
-
-需要修的是 glossary 的“待展开的五个”：应写成“pass 降低五个 frontend z instructions；其中
-drive/spawn 走 expansion 子阶段，yield/call 走 emitter，z_task 由 `lowerZTaskInst` 重写”。除此之外不做
-`expand` 的批量改名。
-
-### 4.4 `cancel cleanup` 的指令名（待拍板）
+### 4.3 `cancel cleanup` 的指令名（待拍板）
 
 **状态**：open（2026-11-03 语义审查；只涉及命名，不改行为）。待拍板的问题：ZIR tag 及同族标识符
 是否由 `z_defer_cleanup` 统一改成 `z_cancel_cleanup`，或省略 cancel 改成 `z_cleanup`。
@@ -253,15 +229,14 @@ Zcu 族、pass 族、`docs/conventions.md` §8.11 的 canonical tag 顺序、glo
 `--verify-sweep`；`tests/cancel-cleanup-*` 是行为名，不随标识符机械改。改完按 §4 的批次纪律跑
 build、定向测试、全量矩阵＋`run-unit`＋`gates.sh` 并更新 §6 水线。
 
-**批次与顺序**：road → expand glossary；abstain、survey/census 与 §4.4 等拍板后做。新项与 road 不混提交；
-施工顺序按用户指定。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
+**批次与顺序**：abstain、survey/census 与 §4.3 等拍板后做；施工顺序按用户指定。每批：先读代码与逻辑现状；
+用 `work/tools/rename-identifiers.py`；
 `--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。
 
 **完成判据**：活树 `git grep` 旧词为空（frozen 两处除外）；新名字在英文里读得通、与实际行为一致；
 日志 token／事件名／schema／门／测试／活文档全部同步；glossary 与 failure-handling 已更新；
-全量矩阵绿。road 批另需 `git grep -nE '\broad\b'` 在活表面为空（`lib/libc`、`src/libs/musl.zig`
-等上游命中不在此列）。
+全量矩阵绿。
 
 ## 5. 复现命令
 
@@ -284,16 +259,12 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 6. 当前水线（唯一基准）
 
-指纹 `d1eab069cdb77cd2870e8e572a2e6dd3ae6c3e3aeaecc532f31633cba0108b0b`
+指纹 `ba0d34e831132e758ec62856bd30c44070f13d8edde6d905a0b861a92d0216e0`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的定向验证（2026-11-03，Debug）：**BUILD OK**；`./work/run-unit.sh` **75/75**；
-`./work/run-tests.sh cleanup cancel defer` **45/45**；
-`./work/gates.sh --only zir-lockstep,log-schema,failure-origins,glossary,walk,air-data,annot,dup,z-unlowered,work-tree,source-doc-refs,teeth`
-**12/12 pass / 0 red / 0 skip**（filtered=21，其余门未跑）。
+本指纹上的全量验证（2026-11-03，Debug）：**BUILD OK**；`./work/run-unit.sh` **75/75**；
+`./work/run-tests.sh` **630/630 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
+`./work/gates.sh` **33/33 pass / 0 red / 0 skip**。
 
-**全量矩阵未在本指纹上重跑**：本轮术语收口批次只做定向验证，更早的全量读数属于更早的指纹，不能
-当成本指纹的水线。下次收口必须在本指纹（或其继任）上跑全量 `./work/run-tests.sh`、
-`./work/run-reject.sh`、`./work/run-unit.sh`、`./work/gates.sh` 后再报水线，并替换本节读数；
 未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。

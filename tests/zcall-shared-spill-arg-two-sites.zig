@@ -3,10 +3,10 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// The shared-argument shape with a plain register definition (the spill road) instead of a
-// value container: both roads sync a call site's plan copy, so both must relink only the call site
+// The shared-argument shape with a plain register definition (the spill path) instead of a
+// value container: both paths sync a call site's plan copy, so both must relink only the call site
 // they rewrote. The second call site's setup read the first call site's load here too (the
-// dangling-operand road), so this pins the spill side of the same rule. Expect 6.
+// dangling-operand path), so this pins the spill side of the same rule. Expect 6.
 zfn child(v: u32) u32 {
     _ = @yield();
     return v;

@@ -12,7 +12,7 @@ const mem = @import("mem.zig");
 
 /// Spawn allocation helper: Sema emits the call with the size and the alignment as
 /// placeholders and the pass backfills both. Returns an error union; Sema emits the
-/// native try owning the error road and the pass consumes only success values. The pass
+/// native try owning the error path and the pass consumes only success values. The pass
 /// never hand-makes cross-type error returns (error lowering belongs to Sema).
 ///
 /// The alignment argument carries max(@alignOf(@Task()), @alignOf(frame)): one allocation

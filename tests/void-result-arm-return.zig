@@ -9,7 +9,7 @@ zfn leaf(v: u32) void {
     _ = v;
 }
 // The call site sits in the then-arm while the else-arm only returns. A void result has no
-// payload, so the suspension-free road must leave through done rather than demand a delivery
+// payload, so the suspension-free path must leave through done rather than demand a delivery
 // constant it cannot have (the acceptance line requires legal programs to compile). Matrix
 // case: if-one-arm-return--void, whose suspension-free section used to trip the gate assertion.
 zfn worker(flag: bool) void {
@@ -21,7 +21,7 @@ zfn worker(flag: bool) void {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    // Drive both roads: the arm with the call site suspends once, the suspension-free arm finishes at once.
+    // Drive both paths: the arm with the call site suspends once, the suspension-free arm finishes at once.
     const with_suspend = try @spawn(alloc, worker, .{true});
     while (with_suspend.state == .yielded) @resume(with_suspend, .{});
     if (with_suspend.state != .done) return error.WantDone;
