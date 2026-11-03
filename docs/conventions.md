@@ -551,7 +551,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 提交（`setMainBody`）后的整份 AIR（main block ＋派生的体表） | `lowered_air` | `lowered_body`（把两者当同义写法，会让一个拼法指两个对象） |
 
 `Air.hasZTag` 回答“还有任何 z tag”，residue 用 `Air.isZResidueTag`，planted 用 `Air.isZPlantedTag`，
-待展开族用 `wantsExpansionTag`；不要让一个谓词同时承担这三种问题。跨结构复用同一个概念必须同名：
+待展开族用 `needsExpansionTag`；不要让一个谓词同时承担这三种问题。跨结构复用同一个概念必须同名：
 `user_args` 是调用侧的 `[]CallArg`，callee 侧的 `.arg` 序列叫 `user_param_insts`（形参槽的来源，
 不是实参记录）；`CallArg.param_ty` 是 callee 声明的类型。换名只有一种正当理由：角色真的不同。
 
@@ -633,7 +633,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 ### 8.5 谓词
 
 `is*` / `has*` / `needs*` / `wants*`，名字直接回答一个真假问题（`isSpawnExpansionInst`、`hasChild`、
-`paramNeedsSlot`、`wantsExpansionTag`）。不写名词短语（`containerTag`），不把 `Is` 放中间
+`paramNeedsSlot`、`needsExpansionTag`）。不写名词短语（`containerTag`），不把 `Is` 放中间
 （`fieldIsNamedContainer`）。
 
 允许主语加谓词的命题名（`staysOnStack`、`readsStayInRun`、`sameBody`），也允许明确的比较/查询名
@@ -690,7 +690,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 同一件事两种命名方式 | 失败助手大多按**类**命名（`decodeFailure` 写 `internal.decode`），而 `spawnRefusal` 按**它写的日志事件**命名 | 命名跟着读者能看见的那一面：助手的返回决定用户读到哪族措辞，所以按类命名；`spawnRefusal` 拥有自己的事件（`spawn-refusal: <origin>`，一个 writer 一条日志），按事件命名才能与那行日志对得上，而“refusal”对 shape 与 internal 两档都成立。不要把它“统一”成 `spawnFailure`；若哪天多出第二种结构化原因，“带尺寸进 shape”就不再是单条规则，那时才应改成按类拆。 |
 | 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
 | 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`residue` 只描述未展开状态，不描述定位或投递。 |
-| 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断 residue，连 planted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZResidueTag`（未展开）、`Air.isZPlantedTag`（留给后端）；搜索待展开族用 `wantsExpansionTag`。 |
+| 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断 residue，连 planted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZResidueTag`（未展开）、`Air.isZPlantedTag`（留给后端）；搜索待展开族用 `needsExpansionTag`。 |
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；drain 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
 | 工具/测试名描述旧实现或旧 setup | 门名、测试名写成触发 setup 或旧 helper 的名字（如把失败门叫成旧理由门） | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
 | 边界词滞后于代码 | 旧 helper 名、旧字段名仍在门名、文档、注释里流通 | 代码、日志 key、门/工具、测试名、活文档同一批改；`docs/sessions/**` 等 dated 快照不追溯。 |

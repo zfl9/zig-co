@@ -68,7 +68,7 @@
 
 ## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
 
-**状态**：open（2026-11-03 裁定；实现未开始）。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
+**状态**：open（2026-11-03 裁定）。剩余：plant、residue、drain、road。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
 `docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
 `conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
@@ -81,15 +81,6 @@
 |---|---|---|---|
 | plant / planted | pass 插入的 `z_label`/`z_br`/`z_cond_br` | **insert / inserted**；谓词 **`isZInsertedTag`**；完整表述 “the lowering-inserted `z_label`/`z_br`/`z_cond_br`” | 编译器 pass 的标准动作是 insert（LLVM `IRBuilder` 的 insertion point），无源级拼写节点常称 synthesized；glossary 自己的定义已写“**插入**的”；旧 “planted mutation” 是已删除调试门的第二个所指，保留该隐喻没有收益 |
 | drain | `@cancel` 时执行的 defer 体：Sema 按 `(func, owning zcall site)` 登记，pass 把它当 body 排序、splice 到该站点的 cancel arm | 概念 **cancel cleanup**，产物 **defer cleanup body** | 最近的 standard analogue 是 LLVM coroutine lowering 的 cleanup block（`coro.destroy` 的落点）；`z-spec.md` 用的是“取消回卷／子帧析构”，代码不应另造 drain；glossary 现在必须声明“不是排空队列”，正是借错域的迹象 |
-| comp（glossary） | 含 `zcall` 的 zfn 形状 | **compositor** | `z-spec.md` §1.1 的正式词；`comp` 与到处出现的 `comp: *Compilation` 撞名，且是缩写 |
-| wantsExpansionTag | 搜索是否要展开该 tag | **`needsExpansionTag`** | 拟人化的 wants 不是编译器术语；needs/requires 是标准用法 |
-| isValueCarrier | 指令类型有 runtime bits，需要存储 | **`carriesValue`** | 函数实际就是 `hasRuntimeBits`；“carrier”是容器隐喻，且 Sema 的 `ies_carrier` 是另一个概念（error-union carrier） |
-| emitYieldRejoin | resume 点把 yield 载荷复制进帧槽 | **`emitYieldResumeCopy`**；注释 “rejoin arm” → “resume copy arm” | “rejoin”与 CFG 的 join（glossary 的 join shape）撞名，且掩盖了函数实际只做 resume 值复制。glossary 的“重入（rejoin）”阶段还包含 child 指针重派生（`emitChildCall`），**不能只按函数名整体改**；该阶段英文另定（候选 “resume entry”），动手前先读全段逻辑 |
-| mat（物化） | 跨挂起值物化的规划视角 | 写全 **materialize** | 代码本来就用 `materialize`/`rematerialization`；“mat”只是文档缩写，不是术语 |
-| twin tails | yield/done 双尾 | **yield/done exit pair** | 拟物；“exit pair”直接说两个出口 |
-| trunk | join 后的尾 | **tail** | 树／CFG 的标准词是 tail（或 merge point） |
-| iron rule | 每条静态目标都走 `z_br`/`z_cond_br` 的不变量 | **invariant** | “iron rule”是口号，不是技术词 |
-| mint | 创建句柄 | **create** | 仅 1 处注释，非术语 |
 | residue / residual / leftover | lowering 后残留的 frontend z 指令 | 集合 = **frontend z tags**（`isZFrontendTag`）；实例 = **leftover z instruction** | 见下节；**不做一半**：日志 token、事件名、Check 成员、schema、门、测试、活文档一起改 |
 | road | 控制流路径（done/cancel/error/out-of-range） | 注释统一 **path** | 同文件已经在用 path 表达同一概念（success path／return path／lowering path）；`z_lowering.zig` 59 处、`Sema.zig` 3 处，纯注释 |
 
@@ -152,11 +143,6 @@ Check 成员、schema、门、测试、活文档）不再保留 `residue`/`resid
 - 活文档：`docs/glossary.md` 的 drain 行、`docs/conventions.md` 的命名示例（`z_defer_drain`）、
   `docs/fork-divergence.md` 的文字与逐文件读数（改名后行数会动，按测量刷新处理）。
   `docs/z-spec.md` 没有 “drain”，**不要**把该词引进 spec；spec 继续用“取消回卷／子帧析构”。
-
-**其余小改的面**：`comp`→`compositor` 只动 glossary；`wantsExpansionTag` → `needsExpansionTag`
-（`z_lowering.zig` 2 处 ＋ `docs/conventions.md` §8 的命名示例）；`isValueCarrier` 3 处；
-`emitYieldRejoin` 的声明＋调用＋注释约 7 处；其余文字（`mat`/`twin tails`/`trunk`/`iron rule`/
-`mint`）全是文档/注释。
 
 **暂不动，等 §4.2 调研**：`survey`、`census`。**其余保留，不为了“标准化”而动**：`audit`、`plan`、
 `drive`/`driver`、`slot`、`spill`、`frame`、`prologue`、`segment`、`body`、`arm`、`prong`、
@@ -232,9 +218,8 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 “survey 七处”与 `docs/perf-baseline.md` 的 `census` 引用同步；`work/tools/census/` 的去留
 按上一条的“一个概念一个词”规则一并裁定。
 
-**批次与顺序**（按内容命名，不设字母代号）：术语小改（glossary `comp`、`wants`、`carrier`、
-`rejoin`、其余文字）→ plant → residue（全面）→ drain → road（纯注释）；abstain 与 survey/census
-等调研/拍板后做。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
+**批次与顺序**（按内容命名，不设字母代号）：plant → residue（全面）→ drain → road（纯注释）；
+abstain 与 survey/census 等调研/拍板后做。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
 `--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。
 
@@ -263,15 +248,16 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 6. 当前水线（唯一基准）
 
-指纹 `129e054f625e9a2ffa9ae66cd807414e3e1e5763ee3de88723e0068119ddf41a`
+指纹 `2a9ca8231acdb9b8ba08a80298a53c2af997b696fd8676fe3646e458beb0d32d`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-11-03，Debug；`appendSwitchBr` 改名后的全量复核，覆盖 zfn 内
-`@branchHint` 的全形状：`if`、多 item／range `switch`、11-case switch 的第二只 hint bag，
-以及 `cold` 的块标记）：
+最近一次验证（2026-11-03，Debug；术语收口后的全量复核：resume copy／resume entry、
+`needsExpansionTag`、`carriesValue`、compositor、yield/done exit pair、tail、invariant、create
+的活代码与活文档同步）：
 **BUILD OK**；`./work/run-tests.sh` **630/630**、`./work/run-reject.sh` **81/81**、
 `./work/gates.sh` **33/33 pass / 0 red / 0 skip**、`./work/run-unit.sh` **75/75**、`teeth` **30/30**、
-`check-guard-coverage.sh` `guards=56 covered=41 gaps=0 pins=20`、`log-schema` **42 行 / 32 事件**、
-`failure-origins` 6 helpers ＋ `spawnRefusal`、`walk-lockstep` `abstain=4`。
+`check-guard-coverage.sh` `guards=56 covered=41 gaps=0 allowlisted=15 pins=20`、
+`log-schema` **42 行 / 20 helper 字段 / 32 事件**、`failure-origins` 6 helpers ＋ `spawnRefusal`
+＋ 5 first-cause、`walk-lockstep` `tags=221 visit=217 live=221 extra_rows=34 abstain=4`。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

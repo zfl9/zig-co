@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 const State = enum { start, done };
 
 // The dispatch plus a resume value read after a further suspension: the value needs the frame slot
-// the rejoin arm fills, and the read after that suspension is what proves the slot survives it.
+// the resume copy arm fills, and the read after that suspension is what proves the slot survives it.
 // The value is the *first* resume's argument: the second yield reads its own resume argument,
 // which this body never looks at.
 zfn machine() u32 {

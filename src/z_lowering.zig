@@ -947,7 +947,7 @@ fn borrowBody(sema: *const Sema, end: usize, len: u32) BodyRef {
 
 /// Convert a just-borrowed body slice into an offset handle (see BodyRef). The slice must lie
 /// within the live backing store (true when no append happened since the borrow); otherwise
-/// fail loud instead of minting a handle to freed memory. Empty bodies carry no pointer, so
+/// fail loud instead of creating a handle to freed memory. Empty bodies carry no pointer, so
 /// they convert trivially (the rollback tripwire still applies on read).
 fn bodyRefOf(sema: *const Sema, body: []const Air.Inst.Index) BodyRef {
     const items = sema.air_extra.items;
@@ -4823,7 +4823,7 @@ fn sameBody(lhs: InstLoc, rhs: InstLoc) bool {
 /// layer), `.spawn` = z_spawn. `z_yield` and `z_call` are found by their own walks, not through this
 /// enum.
 const ExpansionKind = enum { drive, spawn };
-fn wantsExpansionTag(expansion_kind: ExpansionKind, inst_tag: Air.Inst.Tag) bool {
+fn needsExpansionTag(expansion_kind: ExpansionKind, inst_tag: Air.Inst.Tag) bool {
     return switch (expansion_kind) {
         .drive => inst_tag == .z_resume or inst_tag == .z_cancel,
         .spawn => inst_tag == .z_spawn,
@@ -4871,7 +4871,7 @@ fn findUnskippedRec(
     const view = airViewOf(sema);
     for (body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
-        if (wantsExpansionTag(expansion_kind, inst_tag) and !skipped.contains(inst)) return inst;
+        if (needsExpansionTag(expansion_kind, inst_tag) and !skipped.contains(inst)) return inst;
         if (inst_tag == .cond_br) {
             const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(inst)].pl_op.payload);
             const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
@@ -6419,7 +6419,7 @@ const LowerWriter = struct {
     // append inside the stretch below would land in the middle of this switch's cases (reserve
     // once, then write with `Assume` calls only). Nothing here takes a block address or an indirect
     // branch, which is what keeps a lowered zfn inlinable: LLVM counts both as never-inline
-    // patterns. Iron rule: every statically-known target takes z_br / z_cond_br; the switch is the
+    // patterns. Invariant: every statically-known target takes z_br / z_cond_br; the switch is the
     // only dynamic form.
     fn appendSwitchBr(
         writer: *LowerWriter,
@@ -7470,7 +7470,7 @@ fn localStaysOnStack(
 /// value. Same shape as the local-promotion test above, except that the definition is the
 /// z instruction itself. Both kinds of z instruction that carry a result use it: a
 /// call site's child writes the result in the run that resumes past the z instruction, and a
-/// yield's rejoin arm copies the task payload into its slot in that same run, so in both cases the
+/// yield's resume copy arm copies the task payload into its slot in that same run, so in both cases the
 /// reads are the caller's own uses and no later write reaches the slot. A read the loop carries back
 /// is caught by the suspend point test below: the segment comparison alone cannot see it, because the loop
 /// head is written down once and its second iteration runs after the suspend point the first iteration
@@ -8195,7 +8195,7 @@ const Emitter = struct {
     /// True when an instruction's type carries a value the frame has to hold: `noreturn` delivers
     /// nothing, and a type with no runtime bits has one possible value that every reader names
     /// without any storage at all.
-    fn isValueCarrier(self: *Emitter, inst: Air.Inst.Index) bool {
+    fn carriesValue(self: *Emitter, inst: Air.Inst.Index) bool {
         return dataOf(self.sema, inst).ty_pl.ty.toType().hasRuntimeBits(self.pt.zcu);
     }
 
@@ -8311,7 +8311,7 @@ const Emitter = struct {
     /// suspension needs the copy: the next resume overwrites the payload, and reading it there would
     /// silently hand the reader the next argument instead. A value read before that point is not copied
     /// at all, because the payload is where it already stands.
-    fn emitYieldRejoin(
+    fn emitYieldResumeCopy(
         self: *Emitter,
         inst: Air.Inst.Index,
         slot: u32,
@@ -8975,7 +8975,7 @@ const Emitter = struct {
         // Only a frame slot is filled here: a direct-tier value is read where the driver left it, so
         // there is nothing to copy.
         if (self.tables.yield_slot.get(inst)) |slot| {
-            if ((try self.emitYieldRejoin(inst, slot)).failureOrNull()) |failure|
+            if ((try self.emitYieldResumeCopy(inst, slot)).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         return .{ .ok = {} };
@@ -8994,7 +8994,7 @@ const Emitter = struct {
     fn emitBrArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const br_data = dataOf(self.sema, inst).br;
         const target_block = br_data.block_inst;
-        if (self.isValueCarrier(target_block)) {
+        if (self.carriesValue(target_block)) {
             // A call site writes the block's slot itself; every other source is a value in hand, so it
             // is copied into the slot here. A `yield` is a suspend point that writes nothing, so it is
             // left alone as well.
@@ -10086,7 +10086,7 @@ const PlanTables = struct {
     local_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Suspend points whose value has no runtime bits: a yield whose resume type has none needs no
-    /// rejoin, and a call whose result has none needs no delivery location. So both take the value
+    /// resume copy, and a call whose result has none needs no delivery location. So both take the value
     /// road instead -- every reader names the type's one value (see `placeZeroWidthReads`).
     zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
@@ -10495,7 +10495,7 @@ const SlotLayout = struct {
         // take. The driver writes the argument into the task's payload before dispatching, so a read
         // that happens before the next suspension reads it in place and needs no slot at all: there
         // the payload is the slot. A read that crosses a further suspension reads a slot in the frame
-        // that the rejoin arm fills, because a copy is the only thing that outlives the payload.
+        // that the resume copy arm fills, because a copy is the only thing that outlives the payload.
         {
             var walker = RefReader{ .sema = sema };
             for (tables.yield_slot_requests.items) |inst| {
@@ -11063,7 +11063,7 @@ const BodyPrologue = struct {
     /// A value-carrying container delivers its result into its own frame slot, or into the alloca
     /// that stands in for one when the read stays in the same run. The slot pointer is issued in
     /// the prologue, so the read stays valid across a suspend as well. A container whose value has
-    /// no runtime bits has no slot (`SlotLayout` skipped it) and no store (`isValueCarrier` refuses
+    /// no runtime bits has no slot (`SlotLayout` skipped it) and no store (`carriesValue` refuses
     /// it): its readers name the type's one value instead.
     fn placeContainerReads(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
         for (self.tables.value_containers.items) |block_inst| {
@@ -11112,7 +11112,7 @@ const BodyPrologue = struct {
     /// A resume value is delivered out of band: the driver writes the argument into the task
     /// payload, so a read that happens before the next suspension reads it in place there, with no
     /// slot and no consumer to write for. Only a read that crosses a further suspension needs the
-    /// frame slot the rejoin arm fills, and its field pointer is laid down once per yield.
+    /// frame slot the resume copy arm fills, and its field pointer is laid down once per yield.
     fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const direct_state_ptr = try self.payloadStatePointer(task_arg);
         for (self.tables.yield_slot_requests.items) |inst| {
@@ -11166,7 +11166,7 @@ const BodyPrologue = struct {
     }
 
     /// Issue the task's resume-payload pointer, once, when some yield reads its value straight from
-    /// the payload instead of going through a frame slot (the rejoin arm fills that slot).
+    /// the payload instead of going through a frame slot (the resume copy arm fills that slot).
     fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Index {
         if (self.layout.yield_direct.count() == 0) return null;
         const task_ty = self.tables.task_ty.?;
@@ -11625,7 +11625,7 @@ fn emitPlan(
     const emitted = try emitter.emitBody(0, null);
     emitted_body = emitter.body;
     if (emitted.failureOrNull()) |failure| return .{ .failure = failure };
-    // Twin tails: done carries the delivered result, exit hands control to the driver.
+    // Yield/done exit pair: done carries the delivered result; yield hands control back to the driver.
     try emitted_body.appendSlice(gpa, &.{
         try writer.appendZLabel(run.plan.label_count),
         try writer.appendRet(base_refs.done_ref),
