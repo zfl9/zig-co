@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // validate_const in AstGen (an explicit-type const local = alloc+make_ptr_const) --
 // the V71 zUserStoreBetween write-target root filter (writing c no longer kills the read of v) plus
 // the alloc_tys
-// interned registration fix let frame-slot promotion carry it directly.
+// interned registration fix let the frame-slot spill carry it directly.
 
 // V69 probe graduated: enum value copy const binding across a suspend (var c's value copied into const v)
 // -- expects a compile-time reject (when the enum is not spilled into an explicit-type frame slot

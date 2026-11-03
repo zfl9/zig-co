@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Stress: zcall plus @yield inside a loop -- each round's zcall result is const-promoted (r
+// Stress: zcall plus @yield inside a loop -- each round's zcall result gets its call-result slot (r
 // crosses the suspend)
 // and the acc frame slot is read and written across the suspend; the loop label is re-entered each round.
 // Expect result = sum(0..99) = 4950.

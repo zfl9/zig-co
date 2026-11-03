@@ -41,8 +41,8 @@ EVENTS = {
     "failure",
     "frame-bytes",
     "frame-padding",
-    "local-demote",
-    "local-demote-also",
+    "local-promotion",
+    "local-promotion-also",
     "local-no-segment",
     "local-stack-residency",
     "operand-walk-miss",
@@ -138,7 +138,7 @@ FIELD_KEYS = {
     "direct_bytes",
     "allocs",
     "stack_resident",
-    # demotion and placement detail
+    # promotion and placement detail
     "context",
     "role",
     "is_member",

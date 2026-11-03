@@ -3,9 +3,9 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// A zcall result across a double suspend (nested promotion): const a first crosses the child
+// A zcall result across a double suspend (nested call-result slot): const a first crosses the child
 // zcall (mid) suspend,
-// then crosses @yield -- the promotion mechanism must reload across multiple segments
+// then crosses @yield -- the slot mechanism must reload across multiple segments
 zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 2;

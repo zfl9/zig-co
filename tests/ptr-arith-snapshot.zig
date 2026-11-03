@@ -3,7 +3,7 @@ const std = @import("std");
 // with arr[2] rewritten to 9 before the suspend -- snapshot semantics: v = 7 from definition time
 // (7009). History: after V69
 // silently produced the wrong value 9009 the guard rejected it; the V71 recognizer arm passed
-// make_ptr_const through and promotion took effect.
+// make_ptr_const through and the spill took effect.
 
 // V69 probe graduated: an element snapshot read through a pointer relay (const p=&arr; const v=p[2]),
 // with arr[2] rewritten before the suspend -- expects a graceful compile-time reject (snapshot violation).

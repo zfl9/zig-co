@@ -1,7 +1,7 @@
 // [tests-bug] @frameAddress() across a suspend -> compiler panic (reached unreachable code).
 // Symptom: `const a = @frameAddress(); @yield(); _ = a;` aborts with SIGABRT at compile time. The
 // frame address
-//       interacts directly with the zfn frame promotion mechanism (the task frame is on the heap
+//       interacts directly with the zfn frame allocation mechanism (the task frame is on the heap
 //       and its address should be
 //       stable after re-entry) -> Sema-time frame type synthesis or the Air path does not expect
 //       frame_addr. Next step: capture the stack to locate it.
@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Probe: @frameAddress() across a suspend -- the zfn frame is promoted to the heap, so the address
+// Probe: @frameAddress() across a suspend -- the zfn frame lives on the heap, so the address
 // should be stable after replay.
 // Expect: the normal 1.
 zfn job() u32 {

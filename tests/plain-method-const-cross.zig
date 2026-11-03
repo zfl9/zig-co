@@ -1,6 +1,6 @@
 // A non-generic method call (field_call) result bound to a const across a suspend:
 // fieldCallRetTy gained the obj shape make_ptr_const (const local) plus param --
-// type inference connects to zSnapDestTy; the ordinary const-call promotion slot mechanism takes over.
+// type inference connects to zSnapDestTy; the ordinary const-call delivery slot mechanism takes over.
 // A generic instance obj (Wrap(u32).get()) lacks the closure context during scanning (proven by a
 // closure_get panic on empty captures) and is still rejected gracefully; see the same-named file
 // under tests-reject.

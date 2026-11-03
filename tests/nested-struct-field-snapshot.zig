@@ -8,12 +8,12 @@ pub const ZTaskContext = struct {
 // definition time. V69 rejected it conservatively
 // ("promoting a nested struct is not supported yet"); the V71 recognizer arm recursively resolves
 // the field type level by level
-// (Outer.inner -> Inner.x) and promotion took effect.
+// (Outer.inner -> Inner.x) and the snapshot entered its slot.
 
 // V69 probe graduated: a multi-level field_val chain (s.inner.x) snapshot read across a suspend
 // with a user write between
 // definition and suspend -- expects a graceful compile-time reject (snapshot violation).
-// The promotion path does not support an unpromoted named nested struct yet (the field chain is not
+// The spill path does not support an unpromoted named nested struct yet (the field chain is not
 // fully resolved at declaration time),
 // so a conservative reject is the correct end state (never a silent wrong value such as 9009/5009).
 const Inner = struct { x: u32, y: u32 };

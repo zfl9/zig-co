@@ -2,7 +2,7 @@ const std = @import("std");
 // V71 graduated: optional struct unwrap field read (opt.?.x) snapshot across a suspend plus a
 // user write opt.?.x=9 before the suspend -- snapshot semantics: v = 5 from definition time.
 // History: V69 silently produced
-// the wrong value 9009; V70 rejected it; V71 passed optional_payload_safe through and promotion took effect.
+// the wrong value 9009; V70 rejected it; V71 passed optional_payload_safe through and the spill took effect.
 
 // V70 closeout graduated: optional struct unwrap field read (opt.?.x) snapshot across a suspend plus
 // a user write opt.?.x=9 before the suspend -- graceful compile-time reject (snapshot violation).

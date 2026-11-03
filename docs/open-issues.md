@@ -87,63 +87,7 @@ resume 后参数位置的形状钉与性能读数。
 
 **非目标**：把 tuple 的 declared align 变成 struct 字段 `align` 那样的可降语义（它是 floor，判词见 `closed-issues.md` 的「tuple 的 declared align 是下界」行）。
 
-## 4. 术语收口：`demote` / `demotion`（open，待议）
-
-**状态**：open；只剩 `demote` 的替代名未定，下一会话先议。只动名字与 doc，不动行为。
-
-**现状**：fork 的 `LocalDemote`（`z_lowering.zig:7346`，七个成员）、
-`localStaysOnStack(..., demote: *LocalDemote)`（out 参数）、事件 `local-demote:` /
-`local-demote-also:`、`frame-bytes.py` 的 `DEMOTE_RE` 与表头 `allocation demotion reasons`、
-`check-live-across-suspend-reach.py` 的 `DEMOTE_LINE`/`saw_demote`、`failure-handling.md` 四处、
-`perf-baseline.md` 的历史行、两个 loop-carried 测试注释，以及 `closed-issues.md` 的判词。
-上游/无关、不动：`translate_c.zig` 的 `opaque_demotes`、x86 `cldemote`、wasm
-`f32_demote_f64`、SPIR-V `OpDemoteToHelperInvocation`。
-
-**为什么它不是这个方向的词**：
-
-- “demote/demotion” 在编译器里的标准语义是**表示收窄**：C 的整型提升/降级、LLVM/MLIR
-  的类型或地址空间 demote、SPIR-V 的 `OpDemoteToHelperInvocation`；寄存器分配里偶尔说
-  “demote a value to memory”，但标准词是 **spill**。
-- 协程的标准框架是 **frame allocation**：地址或生命周期跨挂起点的 alloca 被分配进协程帧
-  （LLVM coroutine pass、C++ 的 “stored in the coroutine frame”、Rust generator 的
-  “saved local”）。值级对应词才是 **spill**。
-- 本仓同一个方向已经叫 **promotion**：`z-spec.md` §2 “动作：出生即帧内”、§3.1
-  “帧内提升判据”、pass 的 “On-demand promotion” 注释、perf 阶段名 `promote`。
-  `demote` 是同一件事的第二个词，违反“一个概念一个词”（`conventions.md` §8.1）。
-  **该退役的是 `demote`，不是 `promote`**。
-
-**候选**（拍板前先读）：
-
-| 候选 | 新名 | 优点 | 缺点 |
-|---|---|---|---|
-| A（最小改动） | `LocalPromotionReason` / `local-promotion:` / `local-promotion-also:`；表头 “allocation promotion reasons” | 与 spec、pass 注释、perf 阶段名一致；不造新词；只改诊断面 | “promotion” 在编译器语里常含“变快/变精确”，这里是进更慢的帧；doc 必须点明是“帧内提升” |
-| B（最标准） | `LocalFrameReason` / `local-frame:`；表头 “allocation frame reasons” | 贴协程标准（frame-allocated），不误导速度方向 | 事件名偏短；要彻底一致，还得把 pass 的 “On-demand promotion” 与 spec 的“提升”一起收口（spec 是权威 #1，需单独拍板） |
-| C（最字面，不推荐） | `StackHomeRefusal` / `local-stack-refusal:` | 与 `localStaysOnStack`、`local-stack-residency:` 完全对称 | `refusal` 已被 `spawnRefusal` 占用为“用户可避的形状拒绝”，语义会串 |
-
-**建议**：A 或 B，不选 C。A 的收益是零 spec 改动、立刻消除两词；B 的收益是行业内
-最准的词，代价是同一批要决定 spec 的“提升”是否改成“帧内分配/帧内放置”。
-
-**若拍板后施工的同步面**：`z_lowering.zig`（类型、out 参数、两个事件、注释）、
-`frame-bytes.py`（`DEMOTE_RE`、`demoted`、`file_demoted`、表头）、
-`check-live-across-suspend-reach.py`（`DEMOTE_LINE`、`demoted`、`saw_demote`、输出行与 gap 名）、
-`check-log-schema.py`（EVENTS 两项＋注释）、`work/tools/README.md`（“demotion reasons”）、
-`docs/failure-handling.md`（219/230/309/312）、`docs/perf-baseline.md`（历史行措辞）、
-`tests/loop-carried-local.zig`、`tests/loop-carried-value-read.zig`、`docs/closed-issues.md` 判词。
-两个注意点：
-
-- **sweep 名单不能只写 `demote`**：`demotion` 不是它的子串，`DEMOTE_RE` / `DEMOTE_LINE` 是
-  大写标识符，`demote` 的 bounded 匹配都看不到它们。完整名单至少
-  `LocalDemote,demote,demotion,DEMOTE_RE,DEMOTE_LINE`，再加文本 `grep` 扫
-  `local-demote` / `allocation demotion reasons` / `saw_demote`。
-- `demote-behind` 是已删工具的原名（`work/tools/README.md` 的 Retired 段与
-  `docs/perf-baseline.md` 的历史行），`demote` 的 sweep 会命中它。两条引用应当**去掉这个
-  名字**（README 已声明已删文件的名字由 git 保管），而不是 `--except` 整个文件——那会把
-  同文件里的活词一起放过。
-
-`local-demote:` 事件不带 `inst` 字段（只记每函数的原因计数），改名不改变工具口径；
-`local-demote-also:` 带 `inst`，随新词改为 `local-promotion-also:` 或 `local-frame-also:`。
-
-## 5. 复现命令
+## 4. 复现命令
 
 ```bash
 ./work/run-tests.sh            # 正向全量（研发期用关键词过滤）
@@ -162,16 +106,17 @@ d=$(ls -td work/log/run-tests-* | head -1)
 grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/t_*.log
 ```
 
-## 6. 当前水线（唯一基准）
+## 5. 当前水线（唯一基准）
 
-指纹 `127fbcf75b9b10fc48005f4750b09e09fd42c017257c0120f0af77e7803d54d8`
+指纹 `c69d358e75cc75bf875a55e1dc29325449541d7633d09640197161c47a564e8a`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-03，Debug）：**BUILD OK**；`./work/run-unit.sh` **75/75**；
-`./work/run-tests.sh cancel` **34/34 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
-`./work/gates.sh` **33/33 pass / 0 red / 0 skip**。
+`./work/run-tests.sh loop-carried promote frame snapshot` **42/42 PASS**（测试注释那批改完又跑
+`./work/run-tests.sh snapshot promote frame alloc-free …` **79/79 PASS**）；
+`./work/run-reject.sh` **81/81 REJECT**；`./work/gates.sh` **33/33 pass / 0 red / 0 skip**。
 
-正向全量矩阵未在本指纹上重跑：采样口径只覆盖 cancel 族，不能用它推断其余语料。
-未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
+正向全量矩阵未在本指纹上重跑：采样口径覆盖 local 进帧、值槽与 loop-carried 族，
+不能用它推断其余语料。未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

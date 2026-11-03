@@ -35,7 +35,7 @@ PADDING_RE = re.compile(
 )
 PADDING_PARTS = (*GROUPS, "tail")
 LIVE_ACROSS_SUSPEND_RE = re.compile(r"live-across-suspend: kind=(\w+)")
-DEMOTE_RE = re.compile(r"local-demote: reason=(\w+)")
+PROMOTION_RE = re.compile(r"local-promotion: reason=(\w+)")
 # The on-demand spill ratio. A definition whose uses all stay in its own segment never gets a
 # frame slot, so the gap between the two numbers is what the linear test keeps in registers.
 SPILL_RE = re.compile(r"spill-placement: candidates=(\d+) placed=(\d+)")
@@ -68,11 +68,11 @@ def main() -> int:
     cases = 0
     realm_bytes = 0
     worst: list[tuple[int, str, list[int]]] = []
-    # Each live-across-suspend decision and each demotion reason is counted once per line and once
+    # Each live-across-suspend decision and each promotion reason is counted once per line and once
     # per case, so a rule that fires often in one shape is not mistaken for a rule that covers many
     # shapes.
     live_across_suspend: dict[str, list[int]] = {}
-    demoted: dict[str, list[int]] = {}
+    promoted: dict[str, list[int]] = {}
     spill_candidates = 0
     spill_slots = 0
     spill_lines = 0
@@ -90,11 +90,11 @@ def main() -> int:
         case_spills = 0
         case_body_slots = 0
         file_live_across_suspend: set[str] = set()
-        file_demoted: set[str] = set()
+        file_promoted: set[str] = set()
         for line in path.read_text(errors="replace").splitlines():
             for pattern, table, seen in (
                 (LIVE_ACROSS_SUSPEND_RE, live_across_suspend, file_live_across_suspend),
-                (DEMOTE_RE, demoted, file_demoted),
+                (PROMOTION_RE, promoted, file_promoted),
             ):
                 hit = pattern.search(line)
                 if hit is None:
@@ -163,8 +163,8 @@ def main() -> int:
             recoverable_bytes += observed - pad_min
         for key in file_live_across_suspend:
             live_across_suspend[key][1] += 1
-        for key in file_demoted:
-            demoted[key][1] += 1
+        for key in file_promoted:
+            promoted[key][1] += 1
         cases += 1 if case_frames else 0
         spill_cases += 1 if case_spills else 0
         body_slot_cases += 1 if case_body_slots else 0
@@ -261,7 +261,7 @@ def main() -> int:
             print(f"{key:>16} {lines:>6} {case_count:>5}")
 
     print_table("live-across-suspend decisions", live_across_suspend)
-    print_table("allocation demotion reasons", demoted)
+    print_table("allocation promotion reasons", promoted)
     return 0
 
 

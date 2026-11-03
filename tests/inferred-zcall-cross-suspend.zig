@@ -5,8 +5,8 @@ pub const ZTaskContext = struct {
 };
 // An inferred-type var binding a zcall result, used across a suspend: the replay layer already
 // handles it
-// (the replay garbage read that expect-fail once feared no longer occurs -- boundary reload and
-// promotion take over);
+// (the replay garbage read that expect-fail once feared no longer occurs -- boundary reloads
+// take over);
 // this case verifies that the accumulation is correct after crossing two segments.
 zfn leaf() u32 {
     _ = @yield();

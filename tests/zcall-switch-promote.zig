@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Promoting a zcall inside a switch prong: the prong's zcall result crosses an @yield inside the prong
+// Promoting the local that receives a zcall inside a switch prong: its result crosses an @yield inside the prong
 // (verifies the preventive switch fix for that pitfall -- analyzeProngRuntime saves and restores
 // the derived state)
 zfn leaf(v: u32) u32 {

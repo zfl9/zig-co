@@ -5,8 +5,8 @@ pub const ZTaskContext = struct {
 };
 // @truncate value-transform chain snapshot: an explicit-type const v binds @truncate(big)=9,
 // big is then written 0 and a suspend follows -- v must keep the snapshot value 9 from binding time
-// (the value enters a promotion slot).
-// History: before the fix the trunc chain neither promoted nor blocked it -> segment 1 replay read the
+// (the value enters its spill slot).
+// History: before the fix the trunc chain neither spilled nor blocked it -> segment 1 replay read the
 // already-written big=0
 // (a silent wrong value) and could even crash during collection; the snapshot is correct after the fix.
 zfn job() u32 {

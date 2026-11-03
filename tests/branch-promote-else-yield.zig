@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Control: the then branch promotes a zcall; the else branch only @yield (a fresh derive, not z_frame_ptr)
+// Control: the then branch promotes the local that receives a zcall; the else branch only @yield (a fresh derive, not z_frame_ptr)
 zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 10;

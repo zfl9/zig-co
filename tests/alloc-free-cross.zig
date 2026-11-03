@@ -1,6 +1,6 @@
 // Graduated: method-level generic instantiation (Allocator.alloc/free ret_ty depends on the method's own
 // generic parameter T; the call site evaluates a comptime argument -> generic_inst_map -> declaration-file
-// slice resolveGenericBody) plus cross-segment promotion (try wrapping / snapshot-guard
+// slice resolveGenericBody) plus cross-segment spill (try wrapping / snapshot-guard
 // pointer-derived writes
 // admitted / a dedicated airArg entry slot) now yields 42.
 const std = @import("std");

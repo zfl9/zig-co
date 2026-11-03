@@ -2773,7 +2773,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // a value), so `.none` must stay a legal input here. The trailing init arguments are
                 // references as well, and the layout walk runs before the spawn expansion: a local or
                 // a call result handed to a child that way has to be visible to the promotion and
-                // spill analyses, or a value read across a suspension would be demoted to stack
+                // spill analyses, or a value read across a suspension would be left in stack
                 // storage that does not survive it.
                 .z_spawn => {
                     const extra_ref_ptrs = [5]*u32{
@@ -6792,8 +6792,8 @@ fn readsNothing(tag: Air.Inst.Tag) bool {
 /// path.
 const SpillPlan = struct {
     defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Register-value definitions the emission order offered (the denominator of the promotion
-    /// ratio). Not the slot count: `defs.items.len` is that.
+    /// Register-value definitions the emission order offered (the denominator of the
+    /// spill-placement ratio). Not the slot count: `defs.items.len` is that.
     candidates: u32 = 0,
     ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
     slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
@@ -7129,7 +7129,7 @@ fn commonLoopBody(body_tree: *const BodyTree, a: u32, b: u32) bool {
 /// count: it may be skipped, and then the slot still holds the value the suspension destroyed. That
 /// distinction holds by construction, because the member enumeration reads the body's own
 /// instruction list and never a descendant's members (`bodyRefFromOwner`); the pass log shows it
-/// holding, since a conditional write inside a loop body leaves the loop-carried clause to demote
+/// holding, since a conditional write inside a loop body leaves the loop-carried clause to promote
 /// the local (`tests/loop-carried-local.zig` second shape).
 ///
 /// The subjects differ in how many instructions can re-establish them, and so in what the answer
@@ -7340,10 +7340,10 @@ fn spillAnalyze(
     return .{ .ok = {} };
 }
 
-/// Why a local was refused a stack home. The reason travels with the decision so the counts can say
-/// which rule costs what: a rule that blocks nothing is free, and a rule that blocks most locals is
-/// the one whose necessity is worth proving.
-const LocalDemote = enum {
+/// Why a local is promoted into the coroutine frame. The reason travels with the decision so the
+/// counts can say which rule costs what: a rule that blocks nothing is free, and a rule that blocks
+/// most locals is the one whose necessity is worth proving.
+const LocalPromotionReason = enum {
     no_segment,
     call_arg,
     /// The operand walk does not model this instruction's operands, so isolation could not be
@@ -7377,10 +7377,10 @@ fn localStaysOnStack(
     missed_refs: []const bool,
     local_inst: Air.Inst.Index,
     call_site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
-    demote: *LocalDemote,
+    promotion_reason: *LocalPromotionReason,
 ) Zcu.SemaError!bool {
     const local_seg = order_walk.seg_of.get(local_inst) orelse {
-        demote.* = .no_segment;
+        promotion_reason.* = .no_segment;
         // Name the role that has no segment: the criterion cannot tell a dead local apart from a
         // walk that skipped it, so the tag names the shape. `is_member` splits that further -- a
         // local that is in no walked body at all is a different story from one the walk passed over
@@ -7399,7 +7399,7 @@ fn localStaysOnStack(
             for (site.user_args.items) |arg| {
                 const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
                 if (arg_inst == local_inst) {
-                    demote.* = .call_arg;
+                    promotion_reason.* = .call_arg;
                     return false;
                 }
             }
@@ -7407,11 +7407,11 @@ fn localStaysOnStack(
     }
     const inst_count: u32 = @intCast(sema.air_instructions.len);
     // The reason names the first rule in scan order, and several can fire for one local: a use the
-    // loop carries back and a use in a later segment are different reasons for the same demotion.
+    // loop carries back and a use in a later segment are different reasons for the same promotion.
     // Collect every rule that fires while keeping the first as the reported reason, so the decision
     // and its label stay exactly where they were and the counts can read the rest.
-    var fired: std.EnumSet(LocalDemote) = .initEmpty();
-    var first: ?LocalDemote = null;
+    var fired: std.EnumSet(LocalPromotionReason) = .initEmpty();
+    var first: ?LocalPromotionReason = null;
     for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == local_inst) continue;
@@ -7466,11 +7466,11 @@ fn localStaysOnStack(
         }
     }
     if (first) |reason| {
-        demote.* = reason;
+        promotion_reason.* = reason;
         var fired_it = fired.iterator();
         while (fired_it.next()) |hidden| {
             if (hidden == reason) continue;
-            log.debug("local-demote-also: inst={d} reason={s} also_reason={s}", .{
+            log.debug("local-promotion-also: inst={d} reason={s} also_reason={s}", .{
                 @intFromEnum(local_inst), @tagName(reason), @tagName(hidden),
             });
         }
@@ -7565,7 +7565,7 @@ test "a br names a container through its target or its operand, and nothing else
         .{ .br = .{ .block_inst = other, .operand = container.toRef() } },
         container,
     ));
-    // An unrelated branch must not count: counting it would demote the slot to the frame.
+    // An unrelated branch must not count: counting it would promote the slot into the frame.
     try std.testing.expect(!brNamesContainer(
         .br,
         .{ .br = .{ .block_inst = other, .operand = other.toRef() } },
@@ -8182,7 +8182,7 @@ const Emitter = struct {
     /// and the function-level storage the prologue rewired. Read-only from here on; the owner is
     /// `PlanTables`, and the emitter only asks it questions.
     tables: *const PlanTables,
-    /// The finished frame layout: which slots exist, and the two promotion tiers (an entry-zone
+    /// The finished frame layout: which slots exist, and the two delivery tiers (an entry-zone
     /// alloca instead of a frame slot) that decide where a delivered value is read from.
     layout: *const SlotLayout,
     /// Store that parks a cross-suspend definition into its slot, laid down right after the
@@ -10443,7 +10443,7 @@ const SlotLayout = struct {
             var walker = RefReader{ .sema = sema };
             var stack_resident: u32 = 0;
             for (tables.local_insts.items) |inst| {
-                var demote: LocalDemote = .no_segment;
+                var promotion_reason: LocalPromotionReason = .no_segment;
                 if (!try localStaysOnStack(
                     sema,
                     &run.order_walk,
@@ -10451,9 +10451,9 @@ const SlotLayout = struct {
                     run.plan.missed_refs,
                     inst,
                     &tables.call_site_of,
-                    &demote,
+                    &promotion_reason,
                 )) {
-                    log.debug("local-demote: reason={s}", .{@tagName(demote)});
+                    log.debug("local-promotion: reason={s}", .{@tagName(promotion_reason)});
                     continue;
                 }
                 try layout.local_stack.put(gpa, inst, {});
@@ -10790,7 +10790,7 @@ const RewriteContext = enum {
 /// redirects, the slots for spilled values and for delivered results, and the reads that consume them.
 /// A spilled definition and a delivered result take the same path (a slot pointer laid down ahead of
 /// the body, a store where the value is defined, a load at every reader); the shapes differ only in
-/// where that slot lives -- a frame field, an alloca-promoted call result slot, or the resume payload the
+/// where that slot lives -- a frame field, an entry-zone alloca for a call result, or the resume payload the
 /// driver fills -- which is why they share this walker and these tables instead of repeating the
 /// argument list per shape. Everything here mutates the AIR being built, so the struct is built once
 /// the frame is final (the frame decides which slot a value gets) and lives until the emitter reads

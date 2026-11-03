@@ -1,6 +1,6 @@
 const std = @import("std");
 // @spawn with a counting allocator: verifies the frame is heap-allocated (exactly one alloc, size >
-// 0) and the parameters go by promotion
+// 0) and the parameters occupy the frame's params group
 var calls: usize = 0;
 var last_len: usize = 0;
 fn countAlloc(_: *anyopaque, len: usize, _: std.mem.Alignment, _: usize) ?[*]u8 {

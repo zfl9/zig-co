@@ -5,7 +5,7 @@ const std = @import("std");
 // Expect 5009 (snapshot semantics).
 //
 // History: only elem_val_node/load were covered at first -> field_val slipped through (a silent wrong value 9009).
-// The inst_map start offset misalignment in zReloadZCallResults was fixed and promotion took effect.
+// The inst_map start offset misalignment in zReloadZCallResults was fixed and the spill took effect.
 zfn job() u32 {
     var s = Pair{ .x = 5, .y = 3 };
     const v = s.x;

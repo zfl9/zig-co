@@ -52,7 +52,8 @@
 | slot | 帧/栈/任务载荷中的存储单元（字段或编号）；AIR 操作数字段、实参列表元素、输出参数不叫 slot | `FrameLayout.appendSlot` / `*_slot` |
 | body slot | lowered zfn body 自己拥有的帧槽组：跨挂起仍需稳定身份的值（loop switch 操作数、容器/调用结果、帧驻留 local、yield resume 值）；不是 `BodyId` 里的槽，也不是参数/溢出/child 帧 | `appendBodySlot` / `body_slots` |
 | prologue | 帧头派生：frame_ptr（bitcast 后的帧指针）/pc_ptr/base/param loads/result | zfn 体装配头 |
-| spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 恢复点结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpillSlot` / `spillAnalyze` |
+| spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 恢复点结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址）；local 进帧不叫 spill（见 promotion 行） | `appendSpillSlot` / `spillAnalyze` |
+| promotion（提升 / 帧内提升） | `alloc` 局部因跨挂起或地址可观察而把存储放进帧：`localStaysOnStack` 为假的那些，占 `body_slots` 的槽；与值级 spill 分工（值走 spill，局部走 promotion）。词源是 LLVM `coro.outside.frame`（“promoted to the coroutine frame”）与 GCC coroutines.cc；退役的 demote 不用于这个方向（LLVM 的 DemoteRegToStack 是 register→stack） | `LocalPromotionReason` / `local-promotion:` / `appendBodySlot` |
 | suspend_ordinal | 挂起点在挂起点表里的零基序号；pc 存的是它 +1（入口 label 占 case 0），故恢复只需稠密序号、不需地址 | `FlatPlan.suspend_ordinal` / `FlatPlan.suspend_points` |
 | entry | 首入口：pc=0 经 dispatch 直达的第一个恢复点 | `emitEntryDispatch` |
 | resume 1..N | 挂起点恢复点；**resume block** = resume block head（续点 label）＋ 把跨挂起态还原为帧内可读态，随后是调用点自己的 call 或 yield 的继续 | `emitBody` |

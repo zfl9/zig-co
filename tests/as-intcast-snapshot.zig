@@ -8,7 +8,7 @@ pub const ZTaskContext = struct {
 // definition time (not crossed by 9).
 // History: V69 silently produced 9009; V70 the dep guard rejected it (a safety net); V71 the recognizer arm
 // was extended (as_node dest_type dual-path resolution plus an alloc_tys interned registration fix)
-// and promotion took effect: the value enters a tail promotion slot and boundary reloads take over.
+// and the spill took effect: the value enters a tail spill slot and boundary reloads take over.
 
 // V70 closeout graduated: @as implicit intcast snapshot across a suspend (const v = @as(u32, small)),
 // where small is rewritten before the suspend -- graceful compile-time reject (snapshot violation).

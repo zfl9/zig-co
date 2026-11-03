@@ -5,13 +5,13 @@
 //
 // The second shape exercises a conditional write: the write that sets the local lives in a nested
 // body, so every later iteration skips it, and a barrier that counted it as a re-establishment would
-// leave the local on the native stack. The pass log shows the allocation rule demoting the local on
+// leave the local on the native stack. The pass log shows the allocation rule promoting the local on
 // the loop-carried clause instead, which is the reading this shape documents; it is not sensitive to
-// an order-only barrier, because another rule demotes that local anyway. Expected: 4 * 22 + 7 = 95.
+// an order-only barrier, because another rule promotes that local anyway. Expected: 4 * 22 + 7 = 95.
 //
 // The third shape puts the two ends in different bodies: every write to the local happens before the
 // outer loop, the read sits in the inner loop body, and the suspend point sits in the outer loop body, so
-// the clause that demotes the local is the loop-carried one. Removing that clause re-settles the
+// the clause that promotes the local is the loop-carried one. Removing that clause re-settles the
 // decision but not the value -- the native slot the read lands in still holds what the write left
 // there -- so this shape pins the result of a legal program rather than the clause.
 // Expected: 3 rounds * 2 reads * 3 + 7 = 25.

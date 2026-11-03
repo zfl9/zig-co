@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// History BUG (found by the V66.5 snapshot guard, graduated by the V67 promotion implementation): a
+// History BUG (found by the V66.5 snapshot guard, graduated by the V67 spill implementation): a
 // cross-suspend const
 // snapshot was polluted by boundary replay and produced a silent wrong value.
 //
@@ -13,9 +13,9 @@ pub const ZTaskContext = struct {
 //
 // The V66.5 guard: at compile time it rejects a snapshot read whose definition->boundary window is
 // crossed by a non-downstream user write.
-// The V67 promotion implementation: at declaration time it recognizes a const snapshot read (a
+// The V67 spill implementation: at declaration time it recognizes a const snapshot read (a
 // validate_const target with a container
-// pointing straight at an in-frame local) and allocates a tail promotion slot; the value at
+// pointing straight at an in-frame local) and allocates a tail spill slot; the value at
 // definition time enters the slot, boundary reloads take over the inst_map,
 // the slot, so it compiles and runs to 5009.
 // The guard degrades to a safety net for complex (non-straight-chain) shapes.

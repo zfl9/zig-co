@@ -543,6 +543,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
 | 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
 | `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`localStaysOnStack`） | 用 `local` 指帧槽组 |
+| `alloc` 局部进帧 | `promotion`（`LocalPromotionReason`、`local-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
 | 帧内存储槽 | `slot`（`body_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数） | 两者混用 |
 | 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（必要时 `child_result_ty`） | 单字母 `R` |

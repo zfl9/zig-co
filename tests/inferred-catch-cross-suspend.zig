@@ -1,7 +1,7 @@
 // Inferred-type automatic spill -- a const binding of a catch-unwrapped result with no explicit type
 // annotation (init = the catch block of a single zcall); at declaration time zInferredLiftTy
 // lazily infers the payload
-// type and promotes it into the frame. Asserts both the success and error paths.
+// type and spills it into the frame. Asserts both the success and error paths.
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = u32;

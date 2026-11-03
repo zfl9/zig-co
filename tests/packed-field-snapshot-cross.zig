@@ -1,6 +1,6 @@
 // packed struct bitfield snapshot read across a suspend plus a write after the read:
 // Fix chain: (1) the field-name table is lazy during scanning (nameIndex null), so it is re-read after
-// resolveFields and the u5 snapshot type can be inferred -> the value enters a tail promotion slot
+// resolveFields and the u5 snapshot type can be inferred -> the value enters its spill slot
 // (evaluated at the read point 7, not replayed);
 // (2) zAirMemReadDirty gained value-transform unary descent (bitcast/trunc and friends) --
 // the packed read chain load -> bitcast -> shr -> trunc no longer breaks (it once admitted replay -> a silent

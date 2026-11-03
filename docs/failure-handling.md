@@ -216,7 +216,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ### 词法
 
-- 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`local-demote:`、
+- 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`local-promotion:`、
   `verify-operand:`、`failure:`、`spawn-refusal:`）。没有例外。
 - 失败与自检事件在冒号后先给一个 **subject**：`failure: decode`、`spawn-refusal: frame-too-large`、
   `abi-size-fail: drive-arg-size err=...`、`self-check: unlowered-z-inst tag=...`。subject 是单个
@@ -227,7 +227,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （枚举的默认格式是成员名）。
 - 值用 tag 名（`@tagName`，snake_case）或 origin/context token（kebab-case）；自由文本只允许作为
   最后一个字段的值（`plan-audit-fail` 的 `reason=`、`unlowered` 的 `failure_detail=`），且字段名要说明
-  它是文本。`reason=` 也用于 `@tagName` 的 token（`body-tree`、`local-demote`），不要一律当文本解析。
+  它是文本。`reason=` 也用于 `@tagName` 的 token（`body-tree`、`local-promotion`），不要一律当文本解析。
 - 数据流字段用 `def`/`use` 命名：`def_pos`、`def_block`、`use_inst`、`use_tag`、`use_pos`。代码和注释里
   的 `user` 仍表示 AIR 使用指令（`UsersIndex`、`user` 参数），不进入日志字段；日志不写 `user=`。
 
@@ -280,7 +280,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 ### 阶段与计数
 
 - `plan: func=... air_len=...` 与 `emit: func=... bodies=... suspend_points=...` —— 每个 zfn 体各一行，
-  在过滤日志里把一个函数的降级过程括起来。
+  在过滤日志里把一个函数的降层过程括起来。
 - `z-inst-counts: func=... is_zfn=... z_insts=... z_yield=... z_call=... z_spawn=... z_resume=... z_cancel=... z_task=...`
   —— 每函数 z 指令计数；残留 z 指令逃到后端时，这是第一刀。
 - `body-tree: func=... bodies=... yield_sites=... in_loop_body=... complete=... reason=... audit=...` —— 每函数
@@ -306,12 +306,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是它**活在哪**
   （`z_inst` 槽／`container`／`spill`）。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
-  就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。而 `local-demote: reason=loop_carried`
+  就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。而 `local-promotion: reason=loop_carried`
   里的 loop-carried 说的是**回边携带**，是另一个概念——两者不共用词根，`grep live-across-suspend`
   与 `grep loop_carried` 各查各的。
-- `local-demote: reason=...` / `local-demote-also: inst=... reason=... also_reason=...` /
+- `local-promotion: reason=...` / `local-promotion-also: inst=... reason=... also_reason=...` /
   `local-no-segment: role=def|use tag=... is_member=...` / `local-stack-residency: allocs=... stack_resident=...` /
-  `store-of-alloc: context=... inst=... air_len=...` —— 降级、段、提升三种分析要 grep 的分类行
+  `store-of-alloc: context=... inst=... air_len=...` —— 提升、段、栈驻留三种分析要 grep 的分类行
   （记录在 `docs/sessions/2026-09-18-c1-alloc-census.md` 与帧字节/ROI 文档里；帧字节那行是唯一
   有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的分类，所以这些名字是分析
   的一部分，不是装饰。

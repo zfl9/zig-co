@@ -7,18 +7,17 @@ pub const ZTaskContext = struct {
 // call snapshot read across a suspend.
 //
 // Evidence chain: the method call c.get() has the AstGen tag field_call
-// (not .call) -- scanZCallPromotions collection, plainCallRetTy inference and replay short-circuiting
-// (zReplayPromotedCall) were all written for .call -> method calls never entered pcalls -> promotion
-// was absent -> the guard rejected -> zfn body analysis failed -> a half-built NAV entered linking
-// -> an empty-name symbol
+// (not .call) -- the call-result scan, plainCallRetTy inference and replay short-circuiting were all
+// written for .call -> method calls never entered the scan -> the slot was absent -> the guard
+// rejected -> zfn body analysis failed -> a half-built NAV entered linking -> an empty-name symbol
 // symtab assert crash. The fix is the three-part set:
-//   - scanZCallPromotions collects .field_call (auto/never_tail/always_inline)
+//   - the call-result scan collects .field_call (auto/never_tail/always_inline)
 //   - fieldCallRetTy: obj value instruction -> struct -> field func / decl reverse lookup of the ret ty
 //   - zirStructMethodRetTy: the method nav does not exist during scanning, so look up declaration
 //   -> func ret_ty from the struct
 //     declaration-time ZIR (the decls body of the struct_decl extra)
 //
-// Semantics: v = c.get() snapshots 5 (a promotion slot, kept fresh by boundary reloads); after c.inc() c.n=6;
+// Semantics: v = c.get() snapshots 5 (a spill slot, kept fresh by boundary reloads); after c.inc() c.n=6;
 // after the suspend return v*1000 + c.n -> 5006.
 const Counter = struct {
     n: u32,

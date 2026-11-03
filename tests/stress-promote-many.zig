@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Stress: 8 zcall promotion slots plus a dependency chain -- each const result is used across later suspends
+// Stress: 8 zcall result slots plus a dependency chain -- each const result is used across later suspends
 // and they form arithmetic dependencies on each other (a later const's add depends on an earlier value).
 // Expect result = 1+2+...+8 = 36.
 zfn leaf(v: u32) u32 {

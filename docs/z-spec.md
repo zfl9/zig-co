@@ -507,7 +507,7 @@ Frame(f) = {
 
 ### 5. 复用 vs 重写
 
-- 复用（占现有代码大头）：frame 版式（含 promotes 分区）、param load、result 槽、drive 合成、
+- 复用（占现有代码大头）：frame 版式（`pc`/`params`/`body_slots`/`spills`/`child`）、param load、result 槽、drive 合成、
   Task.entry、门卫、dispatch 原语、RefWalker（use 扫描器继续用）。
 - 重写：chunk 分配＋跨 chunk 改写＋deny-list 整段删除（`if/loop/switch/try` 重获自由，错误传播语法连带恢复）。
 
@@ -612,7 +612,7 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 
 ### 3. 动作：出生即帧内
 
-- 该局部**本身**搬进 frame（尾部追加 promote 槽，与 params/spills 同构第三类槽，分区编号）；
+- 该局部**本身**搬进 frame（占 `body_slots` 的槽，与 params/spills 同构；2026-11-03 更正：旧文写“尾部追加 promote 槽”，独立 promote 分区已并入 `body_slots`，见 §3.1）；
   其 `alloc` 本体改写为帧槽指针，所有 uses（var_ptr/load/store/取址）路由到帧槽。
 - **出生即帧内**，不是"先栈后搬"（中途搬地址会变）。实现含义：两趟——先定提升集，再统一改写
   （与 decode/合成两阶段纪律一致）。
@@ -644,15 +644,15 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 ### 6. 实施清单（粗，前提：keep-body 落地后）
 
 1. 提升集判定（address-taken 扫描 × 跨 suspend 可达，两趟之第一趟）。
-2. frame 追加 promote 槽（版式分区；如需版式常量届时加）。
+2. frame 追加 body 槽（`body_slots`；如需版式常量届时加）。
 3. alloc 本体改写（全 uses 路由帧槽；注意 `1+idx` 派生规律保持）。
 4. 与 spill/drive 对接＋组合矩阵（循环×分支×取址位置×派生形状）验证。
 
 ### 7. 与 spec 的关系
 
-- spec §1 §3 Frame `{pc,params,body_slots,children}` → 加 promotes 分区说明；§1 §6 加"地址稳定性"不变量
+- spec §1 §3 Frame `{pc,params,body_slots,children}` → 说明进帧 alloc 占 `body_slots`（旧称 promotes 分区）；§1 §6 加"地址稳定性"不变量
   （提升变量地址跨 suspend 稳定；栈地址跨 suspend = 非法/UB，由提升集全覆盖保证不出现合法程序）。
-- spec 补丁已合入本文 §1（`promotes` 行＋§1 §6.7），实施时照此执行。
+- spec 补丁已合入本文 §1（`body_slots` 行＋§1 §6.7），实施时照此执行。
 
 ### 8. 状态
 

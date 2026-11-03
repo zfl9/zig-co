@@ -2,7 +2,7 @@ const std = @import("std");
 // V71 graduated: err union try unwrap (const v = try val) snapshot across a suspend plus the payload
 // user-written before the suspend (val = 9) -- snapshot semantics: v = 5 from definition time. History: V69
 // once silently produced 9009; V70 rejected it; V71's recognizer arm for .@"try" (inferring from
-// the payload) made promotion work.
+// the payload) made the spill work.
 
 // V70 closeout graduated: err union try unwrap (`try val`) snapshot across a suspend plus the payload
 // user-written before the suspend (val = 9) -- graceful compile-time reject (snapshot violation).

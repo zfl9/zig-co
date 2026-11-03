@@ -322,7 +322,7 @@ gate dispatch-shape python3 "$G/check-dispatch-shape.py"
 # The case holds a plain twin for each shape, which is the positive control that the frontend still
 # attaches the hint (work/tools/gates/check-branch-hint.py).
 gate branch-hints python3 "$G/check-branch-hint.py"
-# Loop-carried reachability check: the spill set, the z instruction slot and the alloc demotion
+# Loop-carried reachability check: the spill set, the z instruction slot and the alloc promotion
 # each keep a value alive through a loop's back edge, and each is silent when it stops firing -- the
 # frame grows and every case still passes, which is how the hole they close went unnoticed. The
 # existing ladder gate cannot cover this: it reads the cases' own stdout, and these rules only report

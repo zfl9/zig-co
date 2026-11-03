@@ -1,6 +1,6 @@
 // catch unwrap binding of an error-union local across a suspend (the source is written again
 // after the catch).
-// Mechanism: block-form const snapshot promotion -- the value enters the slot at catch execution
+// Mechanism: block-form const snapshot spill -- the value enters its spill slot at catch execution
 // time, so the user write of e=7
 // does not pollute the snapshot (the root cause of the errset-merge wrong value 58 vs 42).
 const std = @import("std");
