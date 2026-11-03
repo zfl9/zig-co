@@ -136,7 +136,7 @@ pub const ZTaskContext = struct {
   | 5 | `canceling` | `bool`（隐藏位） | spawn 头（false）/ `@cancel`（true） | leaf 协作感知 |
 
   `state` 的大小随 `Result` 变化（`.done` 的 payload 内联）⇒ `Result` 直接进头的大小预算
-  （`tests/task-head-layout.zig` 钉住）。pass 要求 prologue 必须 seed 的是 1/2/3/4/5，**不含 0**
+  （`tests/task-head-layout.zig` 钉住）。pass 要求 prologue 必须写入的是 1/2/3/4/5，**不含 0**
   （`ctx` 的写入形态随 `init` 有无而变，由覆盖断言单独处理）
 
 - **唯一形态**：只有 `*@Task()`（擦除），无值类型、无 @Task(T)/@Task(f) 变体

@@ -296,7 +296,7 @@ fn FailureOr(comptime T: type) type {
 
 /// Record that a step could not read the body it was handed. Every `failure:` line in this file is
 /// written by one of the failure helpers (`decodeFailure`, `decodeFailureFmt`, `decodeCalleeFailure`,
-/// `instructionFailure`, `driveFailure`, `checkFailure`): the log keeps the origin for the debug
+/// `instructionFailure`, `driveFailure`, `emittedBodyFailure`): the log keeps the origin for the debug
 /// transcript, the failure carries it as debug detail while `Failure` chooses the wording, and one
 /// writer per channel keeps the two from drifting apart (`check-failure-origins.py` checks that shape).
 fn decodeFailure(origin: []const u8) Failure {
@@ -345,7 +345,7 @@ fn driveFailure(
 /// Record an emission-stage body-check failure: the log line and the failure come from one place,
 /// so the token the log records cannot drift from the token the note prints. `fmt`/`args` are the
 /// fields the check wants on the record (its tag, position or block); the helper owns the separator.
-fn checkFailure(
+fn emittedBodyFailure(
     violation: Failure.Internal.Check.EmittedBodyViolation,
     comptime fmt: []const u8,
     args: anytype,
@@ -357,7 +357,7 @@ fn checkFailure(
 /// Record a lowered-AIR invariant failure and hand the verdict back, so the `self-check:` line a
 /// reader greps and the token the ICE note prints come from one place: the helper owns the log,
 /// the returned value carries the same token.
-fn loweredAirViolation(
+fn recordLoweredAirViolation(
     violation: Failure.Internal.Check.LoweredAirViolation,
     comptime fmt: []const u8,
     args: anytype,
@@ -456,9 +456,9 @@ const z_frame_field_pc: usize = 0;
 /// one per runtime parameter that has more than one possible value (see `paramNeedsSlot`). A site
 /// counts slots with its own cursor, never with the declared argument position.
 const z_frame_field_param_base: usize = 1;
-/// Head fields a prologue must seed. The ctx field is deliberately absent: an empty payload has an
-/// address but no bytes, so the coverage assertion takes it separately.
-const z_task_seeded_head_fields = [_]usize{
+/// Head fields the spawn prologue must write. The ctx field is deliberately absent: an empty
+/// payload has an address but no bytes, so the coverage assertion takes it separately.
+const z_task_required_head_fields = [_]usize{
     z_task_field_entry,
     z_task_field_alloc_align,
     z_task_field_alloc_size,
@@ -646,9 +646,9 @@ const TaskHead = struct {
 /// its own layout -- panic rather than refuse, because a refusal would hide the broken prologue
 /// behind the fallback lowering.
 ///
-/// A union tag write counts like a store: the head's state field is seeded as a tag (`set_union_tag`),
-/// not as a value.
-fn assertSpawnHeadSeeded(
+/// A union tag write counts like a store: the head's state field is written as a tag
+/// (`set_union_tag`), not as a value.
+fn assertSpawnHeadFieldsWritten(
     sema: *const Sema,
     prologue_insts: []const Air.Inst.Index,
     head_ptr: Air.Inst.Ref,
@@ -656,7 +656,7 @@ fn assertSpawnHeadSeeded(
 ) void {
     for (fields) |field| {
         if (findPrologueStoreTarget(sema, prologue_insts, head_ptr, field) == null) {
-            abortCompilation("spawn prologue did not seed @Task() head field {d}", .{field});
+            abortCompilation("spawn prologue did not write @Task() head field {d}", .{field});
         }
     }
 }
@@ -670,7 +670,7 @@ fn assertSpawnHeadSeeded(
 /// bit mask could be sized against (past 63 slots the shift itself would be undefined once the
 /// compiler is built without safety). Each required slot is therefore looked up on its own: the set is
 /// tiny (the pc plus the parameters), so the repeated scans cost nothing next to the AIR they read.
-fn assertFrameParamsSeeded(
+fn assertFramePrologueSlotsWritten(
     sema: *const Sema,
     prologue_insts: []const Air.Inst.Index,
     frame_ptr: Air.Inst.Ref,
@@ -679,7 +679,7 @@ fn assertFrameParamsSeeded(
     prologue_kind: []const u8,
 ) void {
     if (findPrologueStoreTarget(sema, prologue_insts, frame_ptr, z_frame_field_pc) == null) {
-        abortCompilation("{s} prologue did not seed the frame program counter", .{prologue_kind});
+        abortCompilation("{s} prologue did not write the frame program counter", .{prologue_kind});
     }
     const zcu = sema.pt.zcu;
     const field_count = frame_ty.structFieldCount(zcu);
@@ -691,28 +691,28 @@ fn assertFrameParamsSeeded(
             });
         }
         const store_target = findPrologueStoreTarget(sema, prologue_insts, frame_ptr, slot) orelse {
-            abortCompilation("{s} prologue did not seed frame parameter slot {d}", .{ prologue_kind, slot });
+            abortCompilation("{s} prologue did not write frame parameter slot {d}", .{ prologue_kind, slot });
         };
         const store_target_inst = store_target.toIndex() orelse {
-            abortCompilation("{s} prologue seeded frame parameter slot {d} through a non-instruction pointer", .{
+            abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-instruction pointer", .{
                 prologue_kind, slot,
             });
         };
         const written_ty = childTypeOfFieldPointer(sema, store_target_inst) orelse {
-            abortCompilation("{s} prologue seeded frame parameter slot {d} through a non-field pointer", .{
+            abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-field pointer", .{
                 prologue_kind, slot,
             });
         };
         const declared_ty = frame_ty.fieldType(slot, zcu);
         if (written_ty.toIntern() != declared_ty.toIntern()) {
-            abortCompilation("{s} prologue seeded frame parameter slot {d} as type {d} but the frame declares {d}", .{
+            abortCompilation("{s} prologue wrote frame parameter slot {d} as type {d} but the frame declares {d}", .{
                 prologue_kind, slot, @intFromEnum(written_ty.toIntern()), @intFromEnum(declared_ty.toIntern()),
             });
         }
     }
 }
 
-/// The pointer that seeds field `field` of `base`: the target of a `store`/`store_safe`, or the
+/// The pointer that writes field `field` of `base`: the target of a `store`/`store_safe`, or the
 /// pointer `set_union_tag` tags. Null when the prologue has no such write.
 fn findPrologueStoreTarget(
     sema: *const Sema,
@@ -733,7 +733,7 @@ fn findPrologueStoreTarget(
         // Same decoding the frontend uses when it builds a field pointer: the first four indices are
         // tags of their own (base in the operand, index implied), the rest carry both in an
         // `Air.StructField`. Decoding both shapes keeps this check from misreading a prologue that
-        // seeds a low-numbered field.
+        // writes a low-numbered field.
         const base_ref: Air.Inst.Ref, const field_index: u32 = switch (store_target_tag) {
             .struct_field_ptr => blk: {
                 const sf = air.extraData(Air.StructField, datas[@intFromEnum(store_target_inst)].ty_pl.payload).data;
@@ -984,14 +984,14 @@ fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
 /// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure
 /// error, not a shape failure, so it has its own event and never enters the `failure:`
 /// family; the enum keeps the five call sites from inventing a sixth spelling.
-const AbiSizeSubject = enum {
+const AbiSizeSite = enum {
     drive_arg,
     drive_task,
     spawn_task,
     spawn_frame,
     spawn_ctx,
 
-    fn token(self: AbiSizeSubject) []const u8 {
+    fn token(self: AbiSizeSite) []const u8 {
         return switch (self) {
             .drive_arg => "drive-arg-size",
             .drive_task => "drive-task-size",
@@ -1006,11 +1006,11 @@ const AbiSizeSubject = enum {
 ///
 /// A size failure is not a shape mismatch, so it must not be degraded to a refusal: `OutOfMemory`
 /// has to surface as itself, and an `AnalysisFail` means the error is already reported, so
-/// swallowing it would let the body's analysis finish on top of a failed dependency. The subject
+/// swallowing it would let the body's analysis finish on top of a failed dependency. The site
 /// names what was being measured; nothing else differs between callers.
-fn abiSizeOrFail(pt: Zcu.PerThread, subject: AbiSizeSubject, ty: Type) Zcu.SemaError!u64 {
+fn abiSizeOrFail(pt: Zcu.PerThread, size_site: AbiSizeSite, ty: Type) Zcu.SemaError!u64 {
     return ty.abiSizeSema(pt) catch |err| {
-        log.debug("abi-size-fail: {s} err={s}", .{ subject.token(), @errorName(err) });
+        log.debug("abi-size-fail: {s} err={s}", .{ size_site.token(), @errorName(err) });
         return err;
     };
 }
@@ -1018,7 +1018,7 @@ fn abiSizeOrFail(pt: Zcu.PerThread, subject: AbiSizeSubject, ty: Type) Zcu.SemaE
 /// What `emitTerminalSequence` needs from its caller. Both terminal routes (the drive
 /// expansion and the spawn first drive) emit the same native-if shape, so the sequence and
 /// everything that hangs off it -- the terminal hook call and the assertion that nothing
-/// touches the task afterwards -- are written once here instead of once per route.
+/// accesses the task afterwards -- are written once here instead of once per route.
 const TerminalSequence = struct {
     /// Block both arms branch to; the caller creates it and puts it in the owner body (the
     /// only terminal instruction that needs owner-body scope: the `outer_cond` lives in its
@@ -1090,7 +1090,7 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
 
 /// z-dialect: insert the terminal hook call in a final-state arm, or a placeholder when the
 /// context type declares none (one emitted shape either way). The final tag is committed
-/// before this hook on every arm; the hook is the framework's last touch of the task.
+/// before this hook on every arm; the hook is the framework's last access to the task.
 /// Writes one instruction (the placeholder) or two (the field pointer plus the call) into
 /// `out_insts`: every operand the call reads must join the same walked arm, or codegen meets
 /// an instruction it never lowered.
@@ -1138,16 +1138,16 @@ fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) Air.
     };
 }
 
-/// Prove the terminal hook is the last touch of the task's memory inside the arm that carries it:
-/// past the hook, that arm touches no memory of the task. The AIR verifier proves operand
+/// Prove no task memory is accessed after the terminal hook inside the arm that carries it: past
+/// the hook, that arm accesses no memory of the task. The AIR verifier proves operand
 /// definedness and dominance, but it sees instructions, not their position relative to the
 /// hook in the arm, so this property rested on the shape the emitter assembles -- panic
 /// rather than refuse, because a refusal would hide a stray post-hook access behind the
-/// fallback lowering (same reasoning as `assertFrameParamsSeeded`).
+/// fallback lowering (same reasoning as `assertFramePrologueSlotsWritten`).
 ///
 /// Only direct operands are chased (`task` itself and the hook's field pointer into it); a
 /// pointer laundered through another instruction would need the same scrutiny at review.
-fn assertHookIsLastTouch(
+fn assertNoTaskAccessAfterHook(
     sema: *const Sema,
     arm: []const Air.Inst.Index,
     tail_start: usize,
@@ -1158,7 +1158,7 @@ fn assertHookIsLastTouch(
     const datas = sema.air_instructions.items(.data);
     for (arm[tail_start..]) |inst| {
         const tag = tags[@intFromEnum(inst)];
-        const touched: Air.Inst.Ref = switch (tag) {
+        const accessed_ref: Air.Inst.Ref = switch (tag) {
             .struct_field_ptr,
             .struct_field_ptr_index_0,
             .struct_field_ptr_index_1,
@@ -1169,9 +1169,9 @@ fn assertHookIsLastTouch(
             .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
             else => continue,
         };
-        const through_alias = if (hook_field_ptr_inst) |alias| touched == alias.toRef() else false;
-        if (touched == task_ref or through_alias) {
-            abortCompilation("z lowering pass terminal sequence touches the task after the on_finish hook", .{});
+        const through_alias = if (hook_field_ptr_inst) |alias| accessed_ref == alias.toRef() else false;
+        if (accessed_ref == task_ref or through_alias) {
+            abortCompilation("z lowering pass terminal sequence accesses the task after the on_finish hook", .{});
         }
     }
 }
@@ -1275,7 +1275,7 @@ fn emitTerminalSequence(
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{outer_cond_inst}));
         setPayload(sema, sequence.outer_block_inst, outer_block_pay);
     }
-    assertHookIsLastTouch(
+    assertNoTaskAccessAfterHook(
         sema,
         outer_else[0 .. outer_else_len + hook_inst_count + 1],
         outer_else_len + hook_inst_count,
@@ -2685,14 +2685,14 @@ fn Walker(comptime SemaPtr: type) type {
         fn extra(walker: *Self, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) VisitResult {
             const items = walker.sema.air_extra.items;
             const bin_pair = struct {
-                fn apply_pair(nested_walker: *Self, pair_idx: u32, inner_ctx: VisitContext) VisitResult {
+                fn applyPair(nested_walker: *Self, pair_idx: u32, inner_ctx: VisitContext) VisitResult {
                     const first_ptr = &nested_walker.sema.air_extra.items[pair_idx];
                     const second_ptr = &nested_walker.sema.air_extra.items[pair_idx + 1];
                     const first_result = nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), nested_walker.writableExtra(first_ptr), inner_ctx);
                     const second_result = nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), nested_walker.writableExtra(second_ptr), inner_ctx);
                     return .{ .ok = first_result.ok and second_result.ok, .found = first_result.found or second_result.found };
                 }
-            }.apply_pair;
+            }.applyPair;
             switch (tag) {
                 // Bin shape {lhs, rhs} (ty_pl family is the TyPlBin group; pl_op family is
                 // select/mul_add).
@@ -3256,26 +3256,26 @@ fn isNamedContainerField(comptime member: []const u8, comptime field: []const u8
 /// Whether `T` holds `Needle` anywhere inside it. The kind list is exhaustive on purpose: a kind
 /// this version does not know stops the build, where the decision belongs, instead of being walked
 /// past as "holds nothing".
-fn mentions(comptime T: type, comptime Needle: type) bool {
+fn typeMentions(comptime T: type, comptime Needle: type) bool {
     if (T == Needle) return true;
     return switch (@typeInfo(T)) {
         .@"struct" => |info| blk: {
             inline for (info.fields) |field| {
-                if (mentions(field.type, Needle)) break :blk true;
+                if (typeMentions(field.type, Needle)) break :blk true;
             }
             break :blk false;
         },
         .@"union" => |info| blk: {
             inline for (info.fields) |field| {
-                if (mentions(field.type, Needle)) break :blk true;
+                if (typeMentions(field.type, Needle)) break :blk true;
             }
             break :blk false;
         },
-        .array => |info| mentions(info.child, Needle),
-        .vector => |info| mentions(info.child, Needle),
-        .optional => |info| mentions(info.child, Needle),
-        .pointer => |info| mentions(info.child, Needle),
-        .error_union => |info| mentions(info.error_set, Needle) or mentions(info.payload, Needle),
+        .array => |info| typeMentions(info.child, Needle),
+        .vector => |info| typeMentions(info.child, Needle),
+        .optional => |info| typeMentions(info.child, Needle),
+        .pointer => |info| typeMentions(info.child, Needle),
+        .error_union => |info| typeMentions(info.error_set, Needle) or typeMentions(info.payload, Needle),
         .int, .float, .bool, .void, .noreturn, .null, .undefined, .comptime_int, .comptime_float, .@"enum", .@"fn", .enum_literal, .error_set, .type, .@"opaque", .frame, .@"anyframe" => false,
     };
 }
@@ -3297,7 +3297,7 @@ fn collectUnenumerated(
             inline for (info.fields) |field| {
                 if (field.type == Air.Inst.Ref) continue;
                 const path = comptime std.fmt.comptimePrint("{s}.{s}", .{ member, field.name });
-                if (mentions(field.type, Air.Inst.Ref)) {
+                if (typeMentions(field.type, Air.Inst.Ref)) {
                     report.add(path);
                     continue;
                 }
@@ -3305,11 +3305,11 @@ fn collectUnenumerated(
                     if (!isNamedContainerField(member, field.name)) report.add(path);
                     continue;
                 }
-                if (mentions(field.type, Air.Inst.Index)) report.add(path);
+                if (typeMentions(field.type, Air.Inst.Index)) report.add(path);
             }
         },
         else => {
-            if (mentions(Member, Air.Inst.Ref) or mentions(Member, Air.Inst.Index)) {
+            if (typeMentions(Member, Air.Inst.Ref) or typeMentions(Member, Air.Inst.Index)) {
                 report.add(comptime std.fmt.comptimePrint("{s}", .{member}));
             }
         },
@@ -3509,11 +3509,11 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirVio
     const extra_items = sema.air_extra.items;
     const main_idx = extra_items[@intFromEnum(Air.ExtraIndex.main_block)];
     if (main_idx + 1 >= extra_items.len) {
-        return loweredAirViolation(.main_body_unreadable, "payload_offset={d} air_len={d}", .{ main_idx, extra_items.len });
+        return recordLoweredAirViolation(.main_body_unreadable, "payload_offset={d} air_len={d}", .{ main_idx, extra_items.len });
     }
     const main_len: u32 = extra_items[main_idx];
     if (main_idx + 1 + main_len > extra_items.len) {
-        return loweredAirViolation(.main_body_unreadable, "payload_offset={d} body_len={d} air_len={d}", .{
+        return recordLoweredAirViolation(.main_body_unreadable, "payload_offset={d} body_len={d} air_len={d}", .{
             main_idx, main_len, extra_items.len,
         });
     }
@@ -3530,7 +3530,7 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirVio
     while (body_idx < bodies.items.len) : (body_idx += 1) {
         for (bodies.items[body_idx]) |inst| {
             if (@intFromEnum(inst) >= tags.len) {
-                return loweredAirViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ @intFromEnum(inst), tags.len });
+                return recordLoweredAirViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ @intFromEnum(inst), tags.len });
             }
             // Expand switch arms (the switch's extra data holds each arm as a separate body;
             // `childrenOf`'s fixed slots cannot hold multiple arms).
@@ -3545,7 +3545,7 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirVio
                 try bodies.append(gpa, case_iter.elseBody());
                 continue;
             }
-            const children = childrenOf(sema, inst) orelse return loweredAirViolation(
+            const children = childrenOf(sema, inst) orelse return recordLoweredAirViolation(
                 .nested_body_unreadable,
                 "tag={s} inst=%{d}",
                 .{ @tagName(inst_tag), @intFromEnum(inst) },
@@ -3666,23 +3666,23 @@ fn checkEmitOrder(
     // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
     // shape check this is meant to be.
     if (depth > max_body_nesting) {
-        return loweredAirViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, max_body_nesting });
+        return recordLoweredAirViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, max_body_nesting });
     }
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     for (body) |inst| {
         const inst_idx = @intFromEnum(inst);
         if (inst_idx >= tags.len) {
-            return loweredAirViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ inst_idx, tags.len });
+            return recordLoweredAirViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ inst_idx, tags.len });
         }
         const tag = tags[inst_idx];
         if (Air.isZFrontendTag(tag)) {
-            return loweredAirViolation(.unlowered_z_inst, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            return recordLoweredAirViolation(.unlowered_z_inst, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
         }
         if (isStructuralRefTag(tag)) {
             const target = structuralRefTarget(datas[inst_idx], tag);
             if (!full.contains(target)) {
-                return loweredAirViolation(.structural_ref_absent, "tag={s} inst=%{d} target_inst={d}", .{
+                return recordLoweredAirViolation(.structural_ref_absent, "tag={s} inst=%{d} target_inst={d}", .{
                     @tagName(tag), inst_idx, @intFromEnum(target),
                 });
             }
@@ -3690,11 +3690,11 @@ fn checkEmitOrder(
         // A flagged instruction names an operand the walk does not report, so this order check runs
         // on a short operand list and can pass a shape it cannot see.
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return loweredAirViolation(.operand_walk_missed_ref, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            return recordLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
         }
         const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
-            return loweredAirViolation(
+            return recordLoweredAirViolation(
                 .dangling_or_out_of_order_use,
                 "tag={s} inst=%{d}",
                 .{ @tagName(tag), inst_idx },
@@ -3717,7 +3717,7 @@ fn checkEmitOrder(
             }
             continue;
         }
-        const children = childrenOf(sema, inst) orelse return loweredAirViolation(
+        const children = childrenOf(sema, inst) orelse return recordLoweredAirViolation(
             .nested_body_unreadable,
             "tag={s} inst=%{d}",
             .{ @tagName(tag), inst_idx },
@@ -5797,9 +5797,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     // prologue filled are written here, before the first lowered zfn call, and nothing later adds
     // those writes.
     {
-        var head_fields: [1 + z_task_seeded_head_fields.len]usize = undefined;
+        var head_fields: [1 + z_task_required_head_fields.len]usize = undefined;
         var head_count: usize = 0;
-        // The ctx field counts as seeded when the context type declares `init`: the field is then
+        // The ctx field counts as written when the context type declares `init`: the field is then
         // built by `emitSpawnCtx`'s call rather than by a store, and this guard reads stores. That
         // call is unconditional and appends to the same `task_init_insts` list the checks below read,
         // so the coverage of the other fields is not weakened -- only the way this one field gets
@@ -5810,12 +5810,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
             head_fields[head_count] = z_task_field_ctx;
             head_count += 1;
         }
-        for (z_task_seeded_head_fields) |field| {
+        for (z_task_required_head_fields) |field| {
             head_fields[head_count] = field;
             head_count += 1;
         }
-        assertSpawnHeadSeeded(sema, task_init_insts.items, head.task.toRef(), head_fields[0..head_count]);
-        assertFrameParamsSeeded(sema, task_init_insts.items, frame.typed_ptr.toRef(), site.frame_ty, frame.param_slot_count, "spawn");
+        assertSpawnHeadFieldsWritten(sema, task_init_insts.items, head.task.toRef(), head_fields[0..head_count]);
+        assertFramePrologueSlotsWritten(sema, task_init_insts.items, frame.typed_ptr.toRef(), site.frame_ty, frame.param_slot_count, "spawn");
     }
     // The result operand goes after the coverage check, which reads the prologue as the head, the
     // ctx field and the frame leave it.
@@ -6018,7 +6018,7 @@ fn emitSpawnHead(
 /// there is nothing to write.
 ///
 /// Returns the context's size, which decides both whether that store exists and whether the
-/// prologue coverage check counts the field as seeded by one.
+/// prologue coverage check counts the field as written by one.
 fn emitSpawnCtx(
     writer: *LowerWriter,
     pt: Zcu.PerThread,
@@ -7088,10 +7088,10 @@ fn lowerTries(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     }
     return .{ .ok = {} };
 }
-/// What a cross-suspension question is asked about. A register value is defined by the one
-/// instruction that computes it; a local's storage is re-established by any store through it, so the
-/// two differ only in which instruction counts as a redefinition.
-const CrossSuspendSubject = union(enum) {
+/// The value a cross-suspension question is asked about. A register value is defined by the one
+/// instruction that computes it; a local's storage is re-established by any store through it, so
+/// the two differ only in which instruction counts as a redefinition.
+const CrossSuspendValue = union(enum) {
     value: Air.Inst.Index,
     local: Air.Inst.Index,
 };
@@ -7126,29 +7126,29 @@ fn commonLoopBody(body_tree: *const BodyTree, a: u32, b: u32) bool {
     return false;
 }
 
-/// Whether the entity is re-established earlier in the same body as the read. Execution inside a
-/// body is sequential, so such a write runs before the read in whatever run reaches it, which is
-/// what makes it a barrier rather than a guess. A write in a child body deliberately does not
-/// count: it may be skipped, and then the slot still holds the value the suspension destroyed. That
-/// distinction holds by construction, because the member enumeration reads the body's own
-/// instruction list and never a descendant's members (`bodyRefFromOwner`); the pass log shows it
-/// holding, since a conditional write inside a loop body leaves the loop-carried clause to promote
-/// the local (`tests/loop-carried-local.zig` second shape).
+/// Whether the cross-suspension value is re-established earlier in the same body as the read.
+/// Execution inside a body is sequential, so such a write runs before the read in whatever run
+/// reaches it, which is what makes it a barrier rather than a guess. A write in a child body
+/// deliberately does not count: it may be skipped, and then the slot still holds the value the
+/// suspension destroyed. That distinction holds by construction, because the member enumeration
+/// reads the body's own instruction list and never a descendant's members (`bodyRefFromOwner`);
+/// the pass log shows it holding, since a conditional write inside a loop body leaves the
+/// loop-carried clause to promote the local (`tests/loop-carried-local.zig` second shape).
 ///
-/// The subjects differ in how many instructions can re-establish them, and so in what the answer
+/// The two forms differ in how many instructions can re-establish them, and so in what the answer
 /// costs. A value has exactly one definition, so its half is a membership question plus a position
 /// comparison, both answered from the dense tables; `InstTable.setOnce` is what lets membership be
 /// spelled that way, "this body lists the definition" being `body_of(def) == body_id`. A local has
 /// one write per store through it, so its half has to look for them across the body's members.
-fn isSubjectRedefinedBefore(
+fn isValueRedefinedBefore(
     sema: *const Sema,
     order_walk: *const OrderWalk,
-    subject: CrossSuspendSubject,
+    cross_value: CrossSuspendValue,
     body_id: u32,
     use_pos: u32,
 ) bool {
     const body_tree = order_walk.body_tree;
-    switch (subject) {
+    switch (cross_value) {
         .value => |def| {
             if (body_tree.body_of.get(def) != body_id) return false;
             const def_pos = order_walk.pos_of.get(def) orelse return false;
@@ -7183,18 +7183,18 @@ fn useIsLoopCarried(
     sema: *const Sema,
     order_walk: *const OrderWalk,
     use_inst: Air.Inst.Index,
-    subject: CrossSuspendSubject,
+    cross_value: CrossSuspendValue,
 ) bool {
     const body_tree = order_walk.body_tree;
     const use_body = body_tree.body_of.get(use_inst) orelse return false;
     const use_pos = order_walk.pos_of.get(use_inst) orelse return false;
     // The suspend point half answers first because it is a necessary condition: no suspend point that can
     // follow the read in a loop the read shares settles the question as false on its own. What the
-    // barrier half costs depends on the subject -- one membership and position comparison for a
+    // barrier half costs depends on the form -- one membership and position comparison for a
     // value, a scan of the read's body members for a local -- and the spill pair loop asks this
     // question body-count squared times.
     if (!suspendPointRunsAfterUse(order_walk, use_inst)) return false;
-    return !isSubjectRedefinedBefore(sema, order_walk, subject, use_body, use_pos);
+    return !isValueRedefinedBefore(sema, order_walk, cross_value, use_body, use_pos);
 }
 
 /// The suspend point half of the test above, without the redefinition barrier: a suspend point at or after a read
@@ -7244,7 +7244,7 @@ fn buildUsersIndex(
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
         if (!order_walk.seg_of.contains(user)) continue;
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return .{ .failure = checkFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
+            return .{ .failure = emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
                 @tagName(tagOf(sema, user)), inst_idx,
             }) };
         }
@@ -7264,10 +7264,10 @@ fn buildUsersIndex(
     }
     return .{ .ok = {} };
 }
-/// Derive the spill set from the emission order. A failure names a shape the shared slot
+/// Analyze the emission order and derive the spill set. A failure names a shape the shared slot
 /// machinery cannot carry, so the caller reports it instead of laying down a body that reads a
 /// value its resume edge does not define.
-fn spillAnalyze(
+fn analyzeSpills(
     pt: Zcu.PerThread,
     sema: *Sema,
     order_walk: *OrderWalk,
@@ -8420,7 +8420,7 @@ const Emitter = struct {
             // Prologue coverage for the child frame: the program counter and every parameter slot are
             // written here, before the call. A resume re-enters past this setup at the continuation
             // label, so the slots it reads back hold the values written on the first drive.
-            assertFrameParamsSeeded(self.sema, self.body.items[setup_begin..], setup_typed.toRef(), site.child_frame_ty, slot_pos, "child call");
+            assertFramePrologueSlotsWritten(self.sema, self.body.items[setup_begin..], setup_typed.toRef(), site.child_frame_ty, slot_pos, "child call");
         }
         // The dynamic edge enters at the continuation, so the child frame pointer is derived
         // again on this side of the label instead of borrowing the setup's value.
@@ -9119,7 +9119,7 @@ const Emitter = struct {
 /// source control-flow tag arriving here would mean the body does not match what this graph
 /// assumes, and the fallthrough below is the only answer the scan gives without asking -- which is
 /// what makes that rewrite a precondition rather than an optimisation.
-fn blockTargets(
+fn collectBlockTargets(
     sema: *const Sema,
     body: []const Air.Inst.Index,
     starts: []const u32,
@@ -9138,12 +9138,12 @@ fn blockTargets(
         switch (tagOf(sema, inst)) {
             .z_br => {
                 const id = view.extraData(Air.ZBr, data.ty_pl.payload).data.id;
-                return branchTargetBlock(label_block, id, gpa, out);
+                return appendBranchTarget(label_block, id, gpa, out);
             },
             .z_cond_br => {
                 const extra = view.extraData(Air.ZCondBr, data.pl_op.payload).data;
-                try branchTargetBlock(label_block, extra.then_label, gpa, out);
-                return branchTargetBlock(label_block, extra.else_label, gpa, out);
+                try appendBranchTarget(label_block, extra.then_label, gpa, out);
+                return appendBranchTarget(label_block, extra.else_label, gpa, out);
             },
             // A switch a laid-down body carries: the entry dispatch, or a user switch the emitter
             // kept as one. Its case bodies live in `air_extra` (one jump each), so the block scan
@@ -9153,9 +9153,9 @@ fn blockTargets(
                 const unwrapped = view.unwrapSwitch(inst);
                 var case_it = unwrapped.iterateCases();
                 while (case_it.next()) |case| {
-                    try switchBodyTargets(sema, case.body, view, label_block, gpa, out);
+                    try collectSwitchBodyTargets(sema, case.body, view, label_block, gpa, out);
                 }
-                try switchBodyTargets(sema, case_it.elseBody(), view, label_block, gpa, out);
+                try collectSwitchBodyTargets(sema, case_it.elseBody(), view, label_block, gpa, out);
                 return;
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
@@ -9170,7 +9170,7 @@ fn blockTargets(
 /// plan emitted, so a miss means the verifier's graph does not cover the body and the dominance
 /// result would be a guess -- and a missing edge can only widen what looks dominating. Loud rather
 /// than skipped: the check exists to fail before the backend does.
-fn branchTargetBlock(
+fn appendBranchTarget(
     label_block: *const std.AutoHashMapUnmanaged(u32, u32),
     id: u32,
     gpa: std.mem.Allocator,
@@ -9180,11 +9180,11 @@ fn branchTargetBlock(
     try out.append(gpa, target);
 }
 
-/// Successor blocks of one switch body. The body lives in `air_extra` instead of the laid-down
-/// body, so it is decoded here under the block scan's own rule: walk to the branch that ends it,
-/// name the targets, stop. A nested switch (no current shape emits one) recurses, and an unknown
-/// instruction keeps the scan going as it does in `blockTargets`.
-fn switchBodyTargets(
+/// Collect the successor blocks of one switch body. The body lives in `air_extra` instead of the
+/// laid-down body, so it is decoded here under the block scan's own rule: walk to the branch that
+/// ends it, name the targets, stop. A nested switch (no current shape emits one) recurses, and an
+/// unknown instruction keeps the scan going as it does in `collectBlockTargets`.
+fn collectSwitchBodyTargets(
     sema: *const Sema,
     case_body: []const Air.Inst.Index,
     view: Air,
@@ -9196,20 +9196,20 @@ fn switchBodyTargets(
         switch (tagOf(sema, inst)) {
             .z_br => {
                 const id = view.extraData(Air.ZBr, dataOf(sema, inst).ty_pl.payload).data.id;
-                return branchTargetBlock(label_block, id, gpa, out);
+                return appendBranchTarget(label_block, id, gpa, out);
             },
             .z_cond_br => {
                 const extra = view.extraData(Air.ZCondBr, dataOf(sema, inst).pl_op.payload).data;
-                try branchTargetBlock(label_block, extra.then_label, gpa, out);
-                return branchTargetBlock(label_block, extra.else_label, gpa, out);
+                try appendBranchTarget(label_block, extra.then_label, gpa, out);
+                return appendBranchTarget(label_block, extra.else_label, gpa, out);
             },
             .switch_br, .loop_switch_br => {
                 const unwrapped = view.unwrapSwitch(inst);
                 var case_it = unwrapped.iterateCases();
                 while (case_it.next()) |case| {
-                    try switchBodyTargets(sema, case.body, view, label_block, gpa, out);
+                    try collectSwitchBodyTargets(sema, case.body, view, label_block, gpa, out);
                 }
-                return switchBodyTargets(sema, case_it.elseBody(), view, label_block, gpa, out);
+                return collectSwitchBodyTargets(sema, case_it.elseBody(), view, label_block, gpa, out);
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
             else => {},
@@ -9528,7 +9528,7 @@ fn checkEmittedBody(
     try pos_of.reset(gpa, @intCast(sema.air_instructions.len));
     for (body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
-            return .{ .failure = checkFailure(.duplicate, "use_tag={s}", .{@tagName(tagOf(sema, inst))}) };
+            return .{ .failure = emittedBodyFailure(.duplicate, "use_tag={s}", .{@tagName(tagOf(sema, inst))}) };
         }
         pos_of.set(inst, @intCast(pos));
     }
@@ -9547,7 +9547,7 @@ fn checkEmittedBody(
     defer gpa.free(edge_start);
     for (0..block_count) |block| {
         edge_start[block] = @intCast(edges.items.len);
-        try blockTargets(sema, body, starts.items, &label_block, @intCast(block), gpa, &edges);
+        try collectBlockTargets(sema, body, starts.items, &label_block, @intCast(block), gpa, &edges);
     }
     edge_start[block_count] = @intCast(edges.items.len);
     const tin = try gpa.alloc(u32, block_count);
@@ -9580,7 +9580,7 @@ fn checkEmittedBody(
             // A flagged instruction names an operand the walk does not report, so the check below
             // would read a short operand list and pass on a shape it cannot see.
             if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-                return .{ .failure = checkFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d}", .{
+                return .{ .failure = emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d}", .{
                     @tagName(tagOf(sema, inst)), inst_idx, pos,
                 }) };
             }
@@ -9628,7 +9628,7 @@ fn checkEmittedBody(
                     break;
                 }
                 if (invisible) {
-                    return .{ .failure = checkFailure(.dominance, "use_tag={s} block={d}", .{
+                    return .{ .failure = emittedBodyFailure(.dominance, "use_tag={s} block={d}", .{
                         @tagName(tagOf(sema, inst)), block,
                     }) };
                 } else {
@@ -9688,7 +9688,7 @@ fn checkSlotAlign(
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
         const want = try naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
-            return .{ .failure = checkFailure(.slot_align, "use_tag={s}", .{@tagName(tagOf(sema, inst))}) };
+            return .{ .failure = emittedBodyFailure(.slot_align, "use_tag={s}", .{@tagName(tagOf(sema, inst))}) };
         }
     }
     return .{ .ok = {} };
@@ -10067,7 +10067,7 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
             return .{ .failure = decodeFailure("order-walk-cleanup") };
         }
     }
-    if ((try spillAnalyze(pt, sema, order_walk, plan.missed_refs, spill)).failureOrNull()) |failure|
+    if ((try analyzeSpills(pt, sema, order_walk, plan.missed_refs, spill)).failureOrNull()) |failure|
         return .{ .failure = failure };
     return .{ .ok = {} };
 }
@@ -10542,7 +10542,7 @@ const SlotLayout = struct {
             const slot = try frame.appendSpillSlot(gpa, def_ty.toIntern());
             try run.spill.slot_of.put(gpa, def, slot);
         }
-        // Reported here rather than in `spillAnalyze` because a plan rebuild re-runs that analysis
+        // Reported here rather than in `analyzeSpills` because a plan rebuild re-runs that analysis
         // with an equal set: logging there would count one body twice, and the ratio is exactly the
         // number a slot-reuse change would be argued from.
         if (run.spill.candidates > 0) {
@@ -10905,7 +10905,7 @@ const BodyPrologue = struct {
             }
             if (dataHoldsRef(self.sema, user, old)) |word| {
                 reportMissedRef(self.sema, user, old, word);
-                return .{ .failure = checkFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
+                return .{ .failure = emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
                     @tagName(tagOf(self.sema, user)), @intFromEnum(user),
                 }) };
             }

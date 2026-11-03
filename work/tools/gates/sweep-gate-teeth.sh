@@ -140,7 +140,7 @@ cp "$PROJ_ROOT/docs/glossary.md" "$T/gloss/glossary.md"
 python3 - "$T/gloss/glossary.md" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-for candidate in ("emitDriveSequence", "spillAnalyze", "lowerFnBody"):
+for candidate in ("emitDriveSequence", "analyzeSpills", "lowerFnBody"):
     if "`%s`" % candidate in t:
         p.write_text(t.replace("`%s`" % candidate, "`%sGone`" % candidate, 1))
         print("renamed anchor:", candidate)

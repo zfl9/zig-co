@@ -11,7 +11,7 @@ event header or the field spelling changes per author, so this gate pins the lex
   * the debug environment switches stay gone: no `getenv` and no `ZIG_CO_*` in the pass.
 
 The gate reads the format-string literals, including the `fmt` argument of the failure helpers
-(`decodeFailureFmt`, `driveFailure`, `checkFailure`). A key that appears only in a helper's
+(`decodeFailureFmt`, `driveFailure`, `emittedBodyFailure`). A key that appears only in a helper's
 own body is checked there (`instructionFailure` writes `tag=`).
 
 Usage:
@@ -154,7 +154,7 @@ FIELD_KEYS = {
 }
 # The failure helpers whose `fmt` argument reaches a `failure:` line. The key check has to
 # read their call sites because the log literal lives in the helper, not at the call.
-FMT_HELPERS = ("decodeFailureFmt", "driveFailure", "checkFailure")
+FMT_HELPERS = ("decodeFailureFmt", "driveFailure", "emittedBodyFailure")
 LOG_START = re.compile(r"\blog\.(?:debug|err|info|warn)\(")
 STRING_LIT = re.compile(r'"((?:[^"\\]|\\.)*)"')
 KEY_RE = re.compile(r"(?:^|\s)([a-z][a-z0-9_]*)=")
@@ -223,8 +223,8 @@ def check_helper_formats(lines, problems):
         text = call_text(lines, i)
         literals = STRING_LIT.findall(text)
         # `decodeFailureFmt` and `driveFailure` take the origin as their first literal and the
-        # field format as the second; `checkFailure` takes only the field format after its enum.
-        fmt_literals = literals[1:] if helper != "checkFailure" else literals
+        # field format as the second; `emittedBodyFailure` takes only the field format after its enum.
+        fmt_literals = literals[1:] if helper != "emittedBodyFailure" else literals
         for literal in fmt_literals:
             for key in KEY_RE.findall(literal):
                 checked += 1

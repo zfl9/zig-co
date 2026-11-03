@@ -121,7 +121,7 @@
 | `perf-wide-arms-400.zig` | **72.04s** | **5.03s** | 14.3× | 2.53s ✓（修前修后同值 ✓） |
 | `perf-wide-sequence-400.zig` | **133.32s** | **5.71s** | 23.3× | 2.53s ✓ |
 
-* **相位分解 ✓**（临时计时器 ✗，构建 `db915eaa` ✗，已删 ✓；仅 arms 形状）：`spillAnalyze` **70.4s / 总计 72.0s** ✓
+* **相位分解 ✓**（临时计时器 ✗，构建 `db915eaa` ✗，已删 ✓；仅 arms 形状）：`analyzeSpills` **70.4s / 总计 72.0s** ✓
   （body-tree 2ms ✓、plan-build 1ms ✓、lower-tries 2ms ✓、order-walk 4ms ✓、promote 1ms ✓）⇒ 热点单一 ✓
   （`checkEmittedBody` 不在其中 ✓）。pair 计数 ✓：`defs=408 × insts=2824 ⇒ pairs=1 152 192` ✓，其中 99.8% 进
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
@@ -145,7 +145,7 @@
 
 ### 2.7 溢出配对代价普查 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
 
-口径 ✓：临时构建（`spillAnalyze` / `useIsLoopCarried` / `suspendPointRunsAfterUse` 内装计数器 + `std.time.nanoTimestamp`
+口径 ✓：临时构建（`analyzeSpills` / `useIsLoopCarried` / `suspendPointRunsAfterUse` 内装计数器 + `std.time.nanoTimestamp`
 相位计时 ✓，`ZIG_CO_AUDIT_SPILL_COST` 门控打印 ✓；构建 `faac9848` ✓，读数后回退、指纹复原到 `2f239bc2` ✓）；
 每形状一个全新 cache ✓、`-fno-emit-bin` ✓。
 
@@ -159,7 +159,7 @@
   （`seg_of` 1 + `useIsLoopCarried` 2 + 重复的 use 2 + 每个挂起点（1 个）2）。
 * **每对成本可拆**：arms-400 的 1148ms 里 `suspendPointRunsAfterUse` 595ms、`useIsLoopCarried` 自身 ≈350ms、
   其余 ≈200ms（每对 `seg_of` 查找 + 循环/调用开销，含 ≈50–90ms 计时开销）。
-* **挂起点密集形状**：24 142ms 里 23 404ms 落在 `isSubjectRedefinedBefore`（`loop_ms` 24 027 − `suspend_point_ms` 621）
+* **挂起点密集形状**：24 142ms 里 23 404ms 落在 `isValueRedefinedBefore`（`loop_ms` 24 027 − `suspend_point_ms` 621）
   ⇒ 主导项是屏障扫描（整 body 成员扫描），不是挂起点循环（早退）。
 * **同类扫描还有两处**：发射期 `placeReads`（每个溢出 def 一趟）、`emitPlan` 的 `7918–7923`。
 * **外推（按实测常数；其后均落地并复测 ✓）**：② 稠密化 ≈**1.0s**（实测 5.03→4.11s ✓）；④ 反向边索引 ≈**1.15s**
@@ -198,13 +198,13 @@
 | `perf-suspend-point-dense-100` | 5.68s | **2.89s** | **2.79s** | 26.84s（9.6×） |
 | `perf-deep-100-buried` | 2.864s | 2.82s | 2.82s | 2.967s |
 
-* **⑥（`6a21d857`，仅 `.value` 半边）**：`isSubjectRedefinedBefore` 对 value 主体从“扫全 body 找那一条定义”改为
+* **⑥（`6a21d857`，仅 `.value` 半边）**：`isValueRedefinedBefore` 对 value 主体从“扫全 body 找那一条定义”改为
   `body_of(def) == body_id and pos_of(def) < use_pos`（两个稠密数组读）。成员枚举“不含子孙 body”这条性质改由
   `InstTable.setOnce`（一条指令只能被一个 body 登记）在**登记处**把关 —— 覆盖面比原来的扫描断言更广。
   等价性用临时 `ZIG_CO_AUDIT_LOOP_BARRIER` 差分（旧扫描 vs 新答案）证明：538 语料 + 64 单测 + 四个热点形状
   零分歧，对照实现删净。挂起点密集形状**减半**（5.68→2.89s），宽体几乎不动 —— 它们的 barrier 代价本来就是查找，
   已随 ② 走掉。
-* **④（`b047167e`）**：三处“每定义 × 每指令”扫描（`spillAnalyze`、`placeReads`、`emitPlan` 的落 store 循环）
+* **④（`b047167e`）**：三处“每定义 × 每指令”扫描（`analyzeSpills`、`placeReads`、`emitPlan` 的落 store 循环）
   合并为一趟反向边索引（`UsersIndex`，`Walker` 新增 `collect` 模式）。索引按指令序建 ⇒ 每个定义的 user 列表
   顺序 = 旧循环顺序 ⇒ 落下的 load 及其顺序**逐位不变**。等价性用临时 `ZIG_CO_AUDIT_USERS_INDEX` 双向差分
   （枚举的边都在索引里、索引里的边都能被 `find` 走查证）证明：538 语料 + 三个热点形状零分歧，对照实现删净。

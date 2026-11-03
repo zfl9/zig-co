@@ -615,7 +615,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
-| `decodeFailure` / `decodeFailureFmt` / `decodeCalleeFailure` / `instructionFailure` / `driveFailure` / `checkFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`spawnRefusal` 只有带尺寸的那一档进 `shape`（第三个参数 `?FrameTooLarge` 就是分类开关，不是可选载荷） |
+| `decodeFailure` / `decodeFailureFmt` / `decodeCalleeFailure` / `instructionFailure` / `driveFailure` / `emittedBodyFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`spawnRefusal` 只有带尺寸的那一档进 `shape`（第三个参数 `?FrameTooLarge` 就是分类开关，不是可选载荷） |
 
 - **同一失败语义只有一个通道**：形状不支持走 `FailureOr.failure`；编译器自检走 `check*` + 回滚，
   失败同样返回 `Failure`；内部不变量或门后不可能走 `abortCompilation`。
@@ -639,7 +639,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 （`fieldIsNamedContainer`）。
 
 允许主语加谓词的命题名（`staysOnStack`、`readsStayInRun`、`sameBody`），也允许明确的比较/查询名
-（`fits`、`contains`、`mentions`）；不要为了统一给每个返回 bool 的函数加 `is`：`isSameBody`
+（`fits`、`contains`、`typeMentions`）；不要为了统一给每个返回 bool 的函数加 `is`：`isSameBody`
 和 `isFits` 反而比原名难读。判据仍是“读名字知道真假问题是什么”，不是前缀仪式。
 
 ### 8.6 缩写

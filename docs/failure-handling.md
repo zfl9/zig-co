@@ -149,7 +149,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 | `decodeCalleeFailure` | `internal.decode.callee{origin}` | 读不动 `zcall` 点名的 callee：`callee-analysis`（ensure 它的体）、`callee-ies-unresolved`（它的推断错误集还开着） |
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `driveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
-| `checkFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的四项裁决：`duplicate`／`dominance`／`slot_align` 来自提交门（`checkEmittedBody` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
+| `emittedBodyFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的四项裁决：`duplicate`／`dominance`／`slot_align` 来自提交门（`checkEmittedBody` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
 | `spawnRefusal` | `shape.spawn{FrameTooLarge}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；带尺寸的那一个才进 shape |
 
 `decodeFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `decode`，可观测性
@@ -245,12 +245,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志，唯一带尺寸的那档把三个
   字节数带进 `shape.spawn{FrameTooLarge}`，其余 31 个 origin 是 `.decode.spawn`（前端造好的部件读不回来）。
 - `abi-size-fail: <subject> err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
-  `Failure`，所以不属于 `failure:` 家族；subject 由 `AbiSizeSubject` 枚举给出。
+  `Failure`，所以不属于 `failure:` 家族；subject 由 `AbiSizeSite` 枚举给出。
 - `self-check: <violation> ...` —— 自检失败：悬垂操作数、替换只读走查器，以及 lowered 体的八条不动量。
   只有不变量真的破了才打。`violation` 是封闭 token：两条独立检查（`dangling-operand`、
   `replace-on-read-only-walker`），加上 `LoweredAirViolation` 的八个 token（七个 `lowered-*` 加
-  `unlowered-z-inst`）——这八个由
-  `loweredBodyViolation` 一个助手写出并原样作为 `Failure` 返回，所以日志行与 ICE note 里的 token 是同一个字符串。
+  `unlowered-z-inst`）——这八个由 `recordLoweredAirViolation` 一个助手写出并原样返回
+  `LoweredAirViolation`，调用方再把它放进 `Failure`；所以日志行与 ICE note 里的 token 是同一个字符串。
   字段规则：每条都点名它在体里的位置；读得到指令的给 `inst=`，读不到指令的给引起失败的那个量
   （`payload_offset=`／`body_len=`／`air_len=`，或 `depth=`／`cap=`）；能读 tag 的五条（`lowered-nested-body-unreadable`、
   `lowered-structural-ref-absent`、`unlowered-z-inst`、`lowered-operand-walk-missed-ref`、

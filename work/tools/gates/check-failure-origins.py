@@ -43,7 +43,7 @@ FAILURE_HELPERS = {
     "decodeCalleeFailure": "internal.decode.callee, the callee a zcall names could not be read",
     "instructionFailure": "shape.instruction, with the tag the message names",
     "driveFailure": "internal.decode.drive, the @resume/@cancel family",
-    "checkFailure": "internal.check.emitted_body, an emitted-body verification failure",
+    "emittedBodyFailure": "internal.check.emitted_body, an emitted-body verification failure",
 }
 
 # The spawn refusal is its own log spelling because one refusal carries the structured size the
