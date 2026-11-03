@@ -89,9 +89,9 @@ resume 后参数位置的形状钉与性能读数。
 
 ## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
 
-**状态**：open。剩余四项：road（纯注释）、`expand` 的 glossary 措辞、§4.1 的 abstain、
-§4.2 的 survey/census。已完工批次与保留项的判词见 `closed-issues.md` 的术语收口行。目标：把 pass
-的本地隐喻换成编译器／PL 的标准词，
+**状态**：open。剩余五项：road（纯注释）、`expand` 的 glossary 措辞、§4.1 的 abstain、
+§4.2 的 survey/census、§4.4 的 cleanup 指令名。已完工批次与保留项的判词见 `closed-issues.md` 的
+术语收口行。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
 `docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
 `conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
@@ -106,6 +106,7 @@ resume 后参数位置的形状钉与性能读数。
 | expand | 只修 glossary 的“待展开的五个”措辞，不做批量改名 | 待施工 |
 | abstain | §4.1 | 待拍板 |
 | survey / census | §4.2 | 待拍板 |
+| cleanup 指令名 | §4.4：保留 `z_defer_cleanup` vs 统一 `z_cancel_cleanup`/`z_cleanup` | 待拍板 |
 
 `road` 的面：`z_lowering.zig` 47 处、`Sema.zig` 3 处，另有 `Compilation.zig`、`codegen/llvm.zig`、
 `lib/std/ztask.zig` 的零散命中；纯注释，不混提交。
@@ -198,7 +199,61 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 drive/spawn 走 expansion 子阶段，yield/call 走 emitter，z_task 由 `lowerZTaskInst` 重写”。除此之外不做
 `expand` 的批量改名。
 
-**批次与顺序**：road → expand glossary；abstain 与 survey/census 等拍板后做。新项与 road 不混提交；
+### 4.4 `cancel cleanup` 的指令名（待拍板）
+
+**状态**：open（2026-11-03 语义审查；只涉及命名，不改行为）。待拍板的问题：ZIR tag 及同族标识符
+是否由 `z_defer_cleanup` 统一改成 `z_cancel_cleanup`，或省略 cancel 改成 `z_cleanup`。
+**未拍板前不动任何标识符**；本项只登记语义事实、候选与建议。
+
+**现状（按角色分层，不是多套拼法）**
+
+| 层 | 名字 | 回答的问题 |
+|---|---|---|
+| 行为/概念 | cancel cleanup | 何时/为何跑（`docs/glossary.md`、`tests/cancel-cleanup-*.zig`） |
+| ZIR 指令 | `z_defer_cleanup` / `emitZDeferCleanup` / `zirZDeferCleanup` / `writeZDeferCleanup` | 携带什么：live plain defers 的克隆体 |
+| Zcu 表 | `z_cleanup_ranges` / `ZCleanupKey` / `ZCleanupRange` | cleanup body 的 `air_extra` range |
+| pass | `CleanupBody` / `CleanupBodies` / `FuncCleanup` / `BodyKind.cleanup_body` / `cleanup_*` | body 的产物类别 |
+
+`docs/glossary.md` 已把概念定为 **cancel cleanup**、把产物定为 **defer cleanup body**；ZIR tag 与
+`.@"defer"` 共享 `{index, len}` body-range 布局。
+
+**语义事实**
+
+- `emitZDeferCleanup` 在**每个有 live plain defer 的 `zcall` 站**发出（errdefer 排除，用
+  `genDefers(..., .normal_only)`）；它克隆的是该点作用域栈上的普通 defer。
+- 执行位置是 `emitCancelGuard` 的 `zcall` 续点，不是 `yield` 点，也不是 `@cancel` 站：
+  `z_cancel` 在取消者 frame，cleanup 在被取消任务的 zcall 站。
+- 判据是 sticky 的 `task.canceling`，不是“这次 drive 由 `@cancel` 发起”。标志置位后，后续由
+  `@resume` 发起的 drive 只要走到下一个 zcall 续点也会执行 cleanup；drive 收尾把 `.done` 翻译成
+  `.canceled`。因此“正常 resume 永远不触发”只对从未被 cancel 请求过的 task 成立。
+- AstGen 不知道未来是否 cancel，有 live plain defer 就发；只有执行是条件性的。AstGen/Sema/print
+  需要的是 payload 是什么，触发条件是 guard 的事。
+
+**候选与判词**
+
+| 候选 | 判词 |
+|---|---|
+| 保留 `z_defer_cleanup`（建议） | tag 按 payload 命名：`defer` 说明克隆来源，`cleanup` 说明用途；与 `.@"defer"` 的布局关系一眼可见。触发面由 `emitCancelGuard` 和 doc 承担。不需要改任何标识符 |
+| `z_cancel_cleanup` | 按触发面命名。风险：读成 `z_cancel`/`@cancel` 的附属物（实际在 zcall 站，跨 frame）；不说明 body 是 defer；英文可读成“取消 cleanup”。要成体系需把 Zcu/pass/日志一并改成 `CancelCleanup*`，并处理 `order-walk-cleanup` 这类不含 cancel 的 token |
+| `z_cleanup` | 更差：在全局 ZIR tag 枚举里是裸上位词，丢掉“live plain defers 克隆”这个事实；与 error/temporary/arena cleanup 等通用词冲突；未来出现第二种 cleanup 就要再改名；测试仍需 `cancel-cleanup-*`，并不能真正统一 |
+
+**建议**：保留 `z_defer_cleanup`，不改 Zcu/pass 的裸 `cleanup`（它们的上下文已由模块/doc 限定）；
+只补两处 doc，把分层钉死：
+
+- `lib/std/zig/Zir.zig` 的 `z_defer_cleanup` doc：写明它在每个有 live plain defer 的 zcall 站发出，
+  执行由续点的 `task.canceling` 门控，不由发起 drive 的原语决定。
+- `docs/glossary.md` 的 cancel cleanup 行：写明 ZIR tag 按 payload 命名（defer clone），cancel 是
+  消费者/触发面；`z_cleanup_ranges`/`CleanupBody` 是产物类别。
+
+排序：`z_defer_cleanup`（现状）> `z_cancel_cleanup` > `z_cleanup`。
+
+**若拍板统一**：先定案是 `cancel_cleanup` 还是 `cleanup`，再列概念表；用
+`work/tools/rename-identifiers.py` 改 ZIR 族（`AstGen.zig`、`Zir.zig`、`Sema.zig`、`print_zir.zig`）、
+Zcu 族、pass 族、`docs/conventions.md` §8.11 的 canonical tag 顺序、glossary、日志/schema/门与
+`--verify-sweep`；`tests/cancel-cleanup-*` 是行为名，不随标识符机械改。改完按 §4 的批次纪律跑
+build、定向测试、全量矩阵＋`run-unit`＋`gates.sh` 并更新 §6 水线。
+
+**批次与顺序**：road → expand glossary；abstain、survey/census 与 §4.4 等拍板后做。新项与 road 不混提交；
 施工顺序按用户指定。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
 `--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。
