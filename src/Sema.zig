@@ -1314,8 +1314,8 @@ fn analyzeBodyInner(
             .z_yield                      => try sema.zirZYield(block, inst),
             .z_call                       => try sema.zirZCall(block, inst),
             .z_spawn                      => try sema.zirZSpawn(block, inst),
-            .z_resume                     => try sema.zirZResumeCancel(block, inst, .z_resume, "@resume"),
-            .z_cancel                     => try sema.zirZResumeCancel(block, inst, .z_cancel, "@cancel"),
+            .z_resume                     => try sema.zirZResumeOrCancel(block, inst, .z_resume, "@resume"),
+            .z_cancel                     => try sema.zirZResumeOrCancel(block, inst, .z_cancel, "@cancel"),
             .z_task                       => try sema.zirZTask(block, inst),
             .z_task_ty                    => try sema.zirZTaskTy(block, inst),
             .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
@@ -7813,7 +7813,7 @@ fn zirZTaskTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
 /// z-dialect: `@resume/@cancel(t, arg)` -> z_resume/z_cancel z instructions (void). t must be
 /// *@Task() (strictly equal; always holds in legal programs), arg conventionally
 /// coerced toward ResumeArg.
-fn zirZResumeCancel(
+fn zirZResumeOrCancel(
     sema: *Sema,
     block: *Block,
     inst: Zir.Inst.Index,

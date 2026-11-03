@@ -1093,7 +1093,9 @@ pub const Inst = struct {
         z_spawn,
         /// `@resume(task, arg)`: the resume instruction. Uses the `pl_node` with payload `Bin`.
         z_resume,
-        /// `@cancel(task, arg)`: the cancel instruction. Uses the `pl_node` with payload `Bin`.
+        /// `@cancel(task, arg)`: the cancel instruction. Sets `Task.canceling` and drives the task
+        /// (`canceling = true` plus a resume); a task already in a terminal state is left untouched.
+        /// Uses the `pl_node` with payload `Bin`.
         z_cancel,
         /// `@task()`: the current task pointer instruction. Uses the `un_node` field.
         z_task,

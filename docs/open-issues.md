@@ -87,40 +87,9 @@ resume 后参数位置的形状钉与性能读数。
 
 **非目标**：把 tuple 的 declared align 变成 struct 字段 `align` 那样的可降语义（它是 floor，判词见 `closed-issues.md` 的「tuple 的 declared align 是下界」行）。
 
-## 4. 术语收口：cleanup 命名与 `demote`（open；三项已拍板待施工，`demote` 待议）
+## 4. 术语收口：`demote` / `demotion`（open，待议）
 
-**状态**：open。2026-11-03 用户拍板三项（§4.1），并裁定裸 `cleanup` 保留（§4.2）；
-`demote` 的替代名未定（§4.3），下一会话先议。本批不动行为，只动名字与 doc。
-
-### 4.1 已拍板待施工的三项
-
-| 项 | 拍板 | 现状 → 目标与位置 |
-|---|---|---|
-| `zirZResumeCancel` | 改名 **`zirZResumeOrCancel`**：一名两 tag，名字直接说清 | `src/Sema.zig:7816` 定义；`:1317`/`:1318` 两行 dispatch；`tests-reject/rej-cancel-task-operand.zig:2` 的注释也点名了它 |
-| `CleanupBodies` | 改名 **`CleanupBodyIter`**：它是持锁迭代器，不是集合 | `src/z_lowering.zig:3393` 定义、`:3397`/`:3402`/`:3406` 三个方法签名、`:3423` 的 doc，以及 `:1351`/`:3429`/`:4862`/`:4934` 四处 `CleanupBodies.init`（共 9 处） |
-| `z_cancel` 的 ZIR doc | **只补一句 doc，不改名**：写明 `@cancel` = 置 `Task.canceling` 并驱动任务（`canceling=true + resume`），已到终态的任务不动 | `lib/std/zig/Zir.zig` 的 `z_cancel` tag doc；与 `src/Air.zig` 的同名 tag doc 同义，不复制实现细节 |
-
-**施工纪律**（三项同一批）：
-
-- 标识符改名一律走 `work/tools/rename-identifiers.py --file … --map old=new`；完成后
-  `--verify-sweep`（旧名从活树消失；`docs/sessions/`、`docs/discussions/` 显式 `--except`）。
-- 工具之外再 `grep -rn '<旧名>'` 复核注释、doc、门、测试头：`zirZResumeCancel` 已经有一处
-  在 `tests-reject` 的注释里，这类引用工具看不见。
-- `./zig ast-check <file>` → `./work/build.sh` → 定向 `./work/run-tests.sh cancel` ＋
-  `./work/run-reject.sh cancel` → 收口全量矩阵＋`./work/run-unit.sh`＋`./work/gates.sh`；
-  更新 §6 水线。
-- 验收：三项旧名在活树只剩 frozen 记录；本批不碰日志 key、不改行为，门禁应保持全绿。
-
-### 4.2 已裁定：裸 `cleanup` 保留
-
-`FuncCleanup` / `CleanupBody` / `cleanup_ranges` / `BodyKind.cleanup_body` /
-`BodyKey.cleanup_ordinal` 的 `cleanup` **不加 `cancel_` 前缀**。理由：模块与 doc 已把
-“cancel cleanup”限定清楚；`BodyKind` 成员要短，且与 `block_body`/`then_body`/`try_body`
-同族；`z_cleanup_ranges` 的键形状（`func` + 拥有它的 zcall 站）已经说明归属。
-将来真出现第二种 cleanup（例如 error cleanup）再按“一个概念一个词”重新分层；现在加前缀
-只制造长名，不消除歧义。
-
-### 4.3 `demote` / `demotion`（待议）
+**状态**：open；只剩 `demote` 的替代名未定，下一会话先议。只动名字与 doc，不动行为。
 
 **现状**：fork 的 `LocalDemote`（`z_lowering.zig:7346`，七个成员）、
 `localStaysOnStack(..., demote: *LocalDemote)`（out 参数）、事件 `local-demote:` /
@@ -195,12 +164,13 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 6. 当前水线（唯一基准）
 
-指纹 `df2808d6a25b72f9cd03672d9dbf9f260bfc9edcc9d2461220db28607a3a84ec`
+指纹 `127fbcf75b9b10fc48005f4750b09e09fd42c017257c0120f0af77e7803d54d8`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的全量验证（2026-11-03，Debug）：**BUILD OK**；`./work/run-unit.sh` **75/75**；
-`./work/run-tests.sh` **630/630 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
+本指纹上的验证（2026-11-03，Debug）：**BUILD OK**；`./work/run-unit.sh` **75/75**；
+`./work/run-tests.sh cancel` **34/34 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
 `./work/gates.sh` **33/33 pass / 0 red / 0 skip**。
 
+正向全量矩阵未在本指纹上重跑：采样口径只覆盖 cancel 族，不能用它推断其余语料。
 未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。

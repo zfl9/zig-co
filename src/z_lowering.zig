@@ -1348,7 +1348,7 @@ fn assertLoweredAir(sema: *const Sema) void {
     // z instruction inside a `defer` expands, so the self-description check has to reach
     // them: otherwise a rewrite that left a cleanup pointing outside itself would be walked as if
     // it were consistent.
-    var bodies = CleanupBodies.init(sema);
+    var bodies = CleanupBodyIter.init(sema);
     defer bodies.deinit();
     while (bodies.next()) |body| assertBodyShape(sema, body.members, 0);
 }
@@ -3382,28 +3382,28 @@ const CleanupBody = struct {
     members: []const Air.Inst.Index,
 };
 
-/// The cancel-cleanup bodies one function registered, in map order, borrowed under `comp.mutex` for the
-/// whole walk.
+/// Iterator over the cancel-cleanup bodies one function registered, in map order, holding
+/// `comp.mutex` for the whole walk.
 ///
 /// The lock is load-bearing rather than decorative: a callee's analysis runs further down this
 /// thread's stack (`ensureFuncBodyUpToDate`) and can grow the table mid-walk, so the iterator and
 /// every slice it hands out have to stay inside the locked window. Callers must therefore neither
 /// take the mutex nor analyse anything while iterating. Empty ranges are skipped here: the table can
 /// hold one and no caller wants it.
-const CleanupBodies = struct {
+const CleanupBodyIter = struct {
     sema: *const Sema,
     it: std.AutoArrayHashMapUnmanaged(Zcu.ZCleanupKey, Zcu.ZCleanupRange).Iterator,
 
-    fn init(sema: *const Sema) CleanupBodies {
+    fn init(sema: *const Sema) CleanupBodyIter {
         sema.pt.zcu.comp.mutex.lock();
         return .{ .sema = sema, .it = sema.pt.zcu.z_cleanup_ranges.iterator() };
     }
 
-    fn deinit(self: *CleanupBodies) void {
+    fn deinit(self: *CleanupBodyIter) void {
         self.sema.pt.zcu.comp.mutex.unlock();
     }
 
-    fn next(self: *CleanupBodies) ?CleanupBody {
+    fn next(self: *CleanupBodyIter) ?CleanupBody {
         while (self.it.next()) |entry| {
             if (entry.key_ptr.func != self.sema.func_index) continue;
             const range = entry.value_ptr.*;
@@ -3420,13 +3420,13 @@ const CleanupBodies = struct {
 
 /// Copy the cleanups of one function in map order -- the order in which the body tree tables the
 /// cleanup bodies, so both tables number the i-th entry the same way. The copy is what survives the
-/// unlock; `CleanupBodies` says why the walk itself has to stay inside it.
+/// unlock; `CleanupBodyIter` says why the walk itself has to stay inside it.
 fn copyFuncCleanups(
     sema: *const Sema,
     out: *std.ArrayListUnmanaged(FuncCleanup),
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!void {
-    var bodies = CleanupBodies.init(sema);
+    var bodies = CleanupBodyIter.init(sema);
     defer bodies.deinit();
     while (bodies.next()) |body| try out.append(gpa, .{ .key = body.key, .range = body.range });
 }
@@ -4859,7 +4859,7 @@ fn findUnskipped(
     // The cancel cleanups are bodies too, and no container references them: a z instruction
     // inside a `defer` (the cleanup is that defer's clone) would otherwise never be found, and the
     // emitter would refuse the unlowered z instruction of a shape the expansions could have carried.
-    var bodies = CleanupBodies.init(sema);
+    var bodies = CleanupBodyIter.init(sema);
     defer bodies.deinit();
     while (bodies.next()) |body| {
         // A z instruction nested in a container inside the cleanup is reached by the same recursion the
@@ -4931,7 +4931,7 @@ fn locateInstBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
     }
     // Same reach as `findUnskipped`: a cleanup member is located through the site that carries it,
     // and a direct member is the cleanup's own (its position is the index in the recorded range).
-    var bodies = CleanupBodies.init(sema);
+    var bodies = CleanupBodyIter.init(sema);
     defer bodies.deinit();
     while (bodies.next()) |body| {
         for (body.members, 0..) |member, pos| {
