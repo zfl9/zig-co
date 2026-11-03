@@ -72,7 +72,7 @@ and reverts; it doctors copies, never this tree, so it runs in the same pool.
 | `dir.sh` | every entry point and every gate that touches a directory: the repository root, the cache tree with its budgets and per-group `flock`s, `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`, run directories, scratch and stable working directories, `TMPDIR`, the run lock (sourced; one implementation of the layout contracts in `docs/conventions.md` §1, §4.1, §4.2) |
 | `repo.py` | the Python tools: the repository root (walking up to `.git`), the `work/` path constants, and `anchor()` so no tool depends on the caller's working directory |
 | `pins.py` | `gates/check-{live-across-suspend-reach,delivery-ladder,dispatch-shape,branch-hint}.py`: run the corpus pins in a private log root, prove the run happened, and sum the counts they print |
-| `zfn_bodies.py` | `instruments/spawn-meta.py`: a zfn's body span in Zig source (the brace past error-set and anonymous-type braces) and a comment-stripped view of it |
+| `zfn_bodies.py` | `instruments/spawn-result.py`: a zfn's body span in Zig source (the brace past error-set and anonymous-type braces) and a comment-stripped view of it |
 
 This is the leaf of the tree: every tool may import from here, and nothing here imports a tool,
 which is why a module belongs here as soon as it is imported rather than run -- even with a single
@@ -108,7 +108,7 @@ disagree. None of them writes; anything that writes belongs one level up (see Ro
 |---|---|---|
 | `frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, demotion reasons, the on-demand ratios (`body-slot-placement: candidates=… placed=…`, `spill-placement: candidates=… placed=…`) and the slot-reuse ceiling (`bytes - largest_bytes`; exits when `placed == frame_fields` or the slot bytes disagree with the frame table) |
 | `corpus-footprint.py` | `[RUN_DIR] [--root DIR]` (defaults to this repository) | the task head and the allocator size class added to the frame counts, plus the head-8 layout projection |
-| `spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
+| `spawn-result.py` | `DIR [DIR...]` | the spawn target's return type against the unit's `ZTaskContext.Result` across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
 | `zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/tools/instruments/zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
 
 ## Root tools

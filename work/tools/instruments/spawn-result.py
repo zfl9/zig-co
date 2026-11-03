@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Lint the @spawn contract of a z dialect test corpus.
+"""Report @spawn targets whose return type cannot match a unit's ZTaskContext.Result.
 
-The spawn contract requires the spawn target's user return type to equal the unit's Result exactly
-(Sema compares interned types, so no coercion is admitted), and the default when a file declares
-no `ZTaskContext.Result` is `void`. A case that spawns a target with a different return type
-can never compile, which has already happened twice: once when a revert rewrote a worker's
-signature to a narrower error set, once when a migration added a single-root-type meta to a case
-that drives several instantiations.
+The spawn contract requires the spawn target's user return type to equal the unit's
+`ZTaskContext.Result` exactly (Sema compares interned types, so no coercion is admitted), and the
+default when a file declares none is `void`. A case that spawns a target with a different return
+type can never compile, which has already happened twice: once when a revert rewrote a worker's
+signature to a narrower error set, once when a migration gave a case one file-level
+`ZTaskContext.Result` while it drives several instantiations.
 
 The comparison here is textual, so two things are left unjudged or intentionally noisy: an aliased
 Result can produce a false positive, and a return type that is only concrete at the spawn site
@@ -16,7 +16,7 @@ candidate finder, not a decision -- confirm a hit by compiling the case.
 Scan the forward corpora only. `tests-reject/` pins the guard on purpose (see
 `rej-spawn-result-type-mismatch.zig`), so its hits are the expected verdict, not a defect.
 
-Usage: work/tools/instruments/spawn-meta.py DIR [DIR...]
+Usage: work/tools/instruments/spawn-result.py DIR [DIR...]
 """
 import re
 import sys
@@ -157,7 +157,7 @@ def main(argv: list[str]) -> int:
     # Usage errors are reported rather than asserted: `python -O` strips asserts, and a check that
     # silently covers no file (and exits 0) reads exactly like a clean corpus.
     if not argv:
-        sys.exit("usage: work/tools/instruments/spawn-meta.py DIR [DIR...]")
+        sys.exit("usage: work/tools/instruments/spawn-result.py DIR [DIR...]")
     files = []
     for arg in argv:
         directory = Path(arg)
