@@ -66,7 +66,183 @@
 
 **非目标**：把 tuple 的 declared align 变成 struct 字段 `align` 那样的可降语义（它是 floor，判词见 `closed-issues.md` 的「tuple 的 declared align 是下界」行）。
 
-## 4. 复现命令
+## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
+
+**状态**：open（2026-11-03 裁定；实现未开始）。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
+一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
+`docs/sessions/**`、`docs/archive/**`、历史 `docs/discussions/**` 是 dated 记录，按
+`conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这三处显式 `--except`；
+除这三处外不允许旧名残留。每批动手前先读懂该词的代码与逻辑现状，改完读一遍新名字
+（英文是否准确、优雅，是否和实际行为一致），不要机械替换，也不要做一半。
+
+**裁定**
+
+| 现名 | 所指 | 终名 | 依据／备注 |
+|---|---|---|---|
+| plant / planted | pass 插入的 `z_label`/`z_br`/`z_cond_br` | **insert / inserted**；谓词 **`isZInsertedTag`**；完整表述 “the lowering-inserted `z_label`/`z_br`/`z_cond_br`” | 编译器 pass 的标准动作是 insert（LLVM `IRBuilder` 的 insertion point），无源级拼写节点常称 synthesized；glossary 自己的定义已写“**插入**的”；旧 “planted mutation” 是已删除调试门的第二个所指，保留该隐喻没有收益 |
+| drain | `@cancel` 时执行的 defer 体：Sema 按 `(func, owning zcall site)` 登记，pass 把它当 body 排序、splice 到该站点的 cancel arm | 概念 **cancel cleanup**，产物 **defer cleanup body** | 最近的 standard analogue 是 LLVM coroutine lowering 的 cleanup block（`coro.destroy` 的落点）；`z-spec.md` 用的是“取消回卷／子帧析构”，代码不应另造 drain；glossary 现在必须声明“不是排空队列”，正是借错域的迹象 |
+| comp（glossary） | 含 `zcall` 的 zfn 形状 | **compositor** | `z-spec.md` §1.1 的正式词；`comp` 与到处出现的 `comp: *Compilation` 撞名，且是缩写 |
+| wantsExpansionTag | 搜索是否要展开该 tag | **`needsExpansionTag`** | 拟人化的 wants 不是编译器术语；needs/requires 是标准用法 |
+| isValueCarrier | 指令类型有 runtime bits，需要存储 | **`carriesValue`** | 函数实际就是 `hasRuntimeBits`；“carrier”是容器隐喻，且 Sema 的 `ies_carrier` 是另一个概念（error-union carrier） |
+| emitYieldRejoin | resume 点把 yield 载荷复制进帧槽 | **`emitYieldResumeCopy`**；注释 “rejoin arm” → “resume copy arm” | “rejoin”与 CFG 的 join（glossary 的 join shape）撞名，且掩盖了函数实际只做 resume 值复制。glossary 的“重入（rejoin）”阶段还包含 child 指针重派生（`emitChildCall`），**不能只按函数名整体改**；该阶段英文另定（候选 “resume entry”），动手前先读全段逻辑 |
+| mat（物化） | 跨挂起值物化的规划视角 | 写全 **materialize** | 代码本来就用 `materialize`/`rematerialization`；“mat”只是文档缩写，不是术语 |
+| twin tails | yield/done 双尾 | **yield/done exit pair** | 拟物；“exit pair”直接说两个出口 |
+| trunk | join 后的尾 | **tail** | 树／CFG 的标准词是 tail（或 merge point） |
+| iron rule | 每条静态目标都走 `z_br`/`z_cond_br` 的不变量 | **invariant** | “iron rule”是口号，不是技术词 |
+| mint | 创建句柄 | **create** | 仅 1 处注释，非术语 |
+| residue / residual / leftover | lowering 后残留的 frontend z 指令 | 集合 = **frontend z tags**（`isZFrontendTag`）；实例 = **leftover z instruction** | 见下节；**不做一半**：日志 token、事件名、Check 成员、schema、门、测试、活文档一起改 |
+| road | 控制流路径（done/cancel/error/out-of-range） | 注释统一 **path** | 同文件已经在用 path 表达同一概念（success path／return path／lowering path）；`z_lowering.zig` 59 处、`Sema.zig` 3 处，纯注释 |
+
+**plant 的符号面**：`Air.isZPlantedTag` → **`isZInsertedTag`**（`Air.zig` 声明＋`hasZTag`＋
+`Air/Legalize.zig`/`Air/Liveness.zig`/`Air/Liveness/Verify.zig`/`Air/print.zig`/`codegen/llvm.zig`/
+`arch/*`/`z_lowering.zig` 的注释与测试名），`docs/glossary.md` 的 plant 行、
+`docs/conventions.md` §8 的 `isZPlantedTag`/planted 行、`docs/closed-issues.md` 的 “planted tag” 行。
+旧 “planted mutation” 只在冻结记录保留。
+
+**residue 族的终态**（这一条按“全面清理”执行，不做一半）：
+
+**回答“是否全面清理 residue/residual”**：是。活表面（代码标识符、注释、日志 token、事件名、
+Check 成员、schema、门、测试、活文档）不再保留 `residue`/`residual`；只有 `conventions.md` §8
+定义为 frozen 的 dated 记录例外——那是规则要求的保留，不算半成品。
+
+- 静态集合（6 个 tag：`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/`z_task`）：原名
+  `isZResidueTag`，改为 **`Air.isZFrontendTag`**；doc 改成“frontend 发出的 z tag；lowered zfn body
+  不得保留”。旧 doc 说“lowering has to expand”，但 `z_task` 由 emitter 重写、不是 expand，
+  “frontend”才准确；`z_task` 仍在集合里，因为它同样是 frontend 发出的。
+- 实例（body 里残留的那条）：**leftover z instruction**。
+  `countResidualZInsts` → `countLeftoverZInsts`；`firstResidueTag` → `firstLeftoverTag`；
+  `Failure.residue` → `Failure.leftover`；`residual_tag` → `leftover_tag`；
+  `Failure.Internal.Check.residual_z_inst` → `leftover_z_inst`；
+  token `lowered-residual-z-inst` → **`lowered-leftover-z-inst`**；
+  日志事件 `residue:` → **`leftover:`**（字段名 `z_insts`/`failure_class`/`failure_detail` 保留）。
+- 同步面：`Air.zig`、`Air/Legalize.zig`、`Air/Liveness.zig`、`Air/Liveness/Verify.zig`、
+  `Air/print.zig`、`codegen/llvm.zig`（`failZResidue` → `failZLeftover`）、`arch/*` 的 unreachable
+  注释、`Zcu/PerThread.zig`、`z_lowering.zig` 的全部注释与测试名、
+  `tests/*.zig` 注释里的 residue/residual（含 dated conclusion 行）、
+  `docs/failure-handling.md`（token、`residue:` 行、走查措辞）、`docs/glossary.md`、
+  `docs/conventions.md` §8 的命名表与 §4.1 的 gate 举例、`docs/fork-divergence.md` 的符号名
+  （行数另行测量），以及 **gate 名/脚本**：`work/gates.sh` 的 `z-residue` → **`z-leftover`**、
+  `work/tools/gates/check-z-residue.sh` → **`check-z-leftover.sh`**（名字＋内部文案）、
+  `work/tools/README.md` 门表、`check-reject-annotations.sh` 注释、
+  `check-log-schema.py` 的 `FIELD_KEYS`（`"residue"` → `"leftover"`）与 token 注释、
+  `docs/z-spec.md` 的 gate 路径引用（§5 的出厂判据）。
+- 验收：`git grep -i 'residu'` 在活树上为空（冻结三处除外）；`--verify-sweep` 通过；
+  failure schema 门、log-schema、teeth 全绿。
+- 范围边界：上游无关的 “leftover” 用法（`Package/Fetch.zig`、`Sema/bitcast.zig`、`main.zig`、
+  `translate_c.zig`）是别的概念，不要顺手扫。
+
+**drain 的符号面**（改名时逐项点名，最后再读一遍语义）：
+
+- ZIR：`z_defer_drain` → **`z_defer_cleanup`**（`lib/std/zig/Zir.zig` 的 tag 列表／Data／
+  FieldEnum／formatter，`lib/std/zig/AstGen.zig` 的发射与 `unreachable`）；
+  `zirZDeferDrain` → **`zirZDeferCleanup`**（`Sema.zig` 分发＋实现），
+  `writeZDeferDrain` → **`writeZDeferCleanup`**（`print_zir.zig`）。
+  `z_defer_drain` 是 enum 成员不是 `fn`/`const`，rename 工具对这些文件要 `--allow-undeclared`；
+  ZIR dump 文本会变，缓存会失效，没有用户可见语言面。
+- Zcu 表：`z_drain_ranges` → **`z_cleanup_ranges`**；`ZDrainKey`/`ZDrainRange` →
+  **`ZCleanupKey`/`ZCleanupRange`**。
+- pass：`DrainBody`/`DrainBodies` → **`CleanupBody`/`CleanupBodies`**；`FuncDrain` → **`FuncCleanup`**；
+  `copyFuncDrains` → **`copyFuncCleanups`**；`BodyKind.drain_body` → **`cleanup_body`**；
+  `drain_ordinal`/`drain_ranges`/`drain_owners`/`drain_bodies`/`drain_body_base` 等 → `cleanup_*`；
+  `writeDrainBody`/`emitZDeferDrain`/`drainRangeOf` 等同族。
+- 测试文件名（`git mv`，suite 按文件名发现，矩阵计数不变）：`tests/drain-cancel.zig`、
+  `drain-labeled-switch.zig`、`drain-resume.zig`、`drain-spawn.zig`、`drain-task-query.zig`、
+  `cancel-drain-two-sites.zig`；正文提到 drain 的 `cancel-scoped-defer.zig`、`zcall-pruned-callee.zig`
+  只改正文，不改文件名。
+- 活文档：`docs/glossary.md` 的 drain 行、`docs/conventions.md` 的命名示例（`z_defer_drain`）、
+  `docs/fork-divergence.md` 的文字与逐文件读数（改名后行数会动，按测量刷新处理）。
+  `docs/z-spec.md` 没有 “drain”，**不要**把该词引进 spec；spec 继续用“取消回卷／子帧析构”。
+
+**其余小改的面**：`comp`→`compositor` 只动 glossary；`wantsExpansionTag` → `needsExpansionTag`
+（`z_lowering.zig` 2 处 ＋ `docs/conventions.md` §8 的命名示例）；`isValueCarrier` 3 处；
+`emitYieldRejoin` 的声明＋调用＋注释约 7 处；其余文字（`mat`/`twin tails`/`trunk`/`iron rule`/
+`mint`）全是文档/注释。
+
+**暂不动，等 §4.2 调研**：`survey`、`census`。**其余保留，不为了“标准化”而动**：`audit`、`plan`、
+`drive`/`driver`、`slot`、`spill`、`frame`、`prologue`、`segment`、`body`、`arm`、`prong`、
+`dispatch`、`decode`、`site`/`point`。理由：要么本身是标准词（spill/frame/prologue/arm/prong/
+dispatch），要么是已由 glossary 钉住且无歧义的工程词（drive 是异步运行时标准用法）。
+
+### 4.1 待调研：abstain
+
+**现状**：`walkAbstainNote`（`z_lowering.zig`，`fn walkAbstainNote`）为 4 个 tag 写拒绝措辞：
+`wasm_memory_size`、`work_group_id`、`work_group_size`、`work_item_id`；
+`check-walk-lockstep.py` 的 `ACK_ABSTAIN` 说它们“upstream reads nothing; uncovered-safe”，
+walk 的 else arm “refuses the function”；日志 `walk-abstain:`、`LocalDemote.walk_abstained`、
+`docs/failure-handling.md` 的“走查 abstain”都用这个词。
+
+**它是什么**：operand walk 对这 4 个 builtin 没有 arm；它们被**显式承认**，pass 拒绝一个使用
+它们的 zfn body（pass 没有对应 lowering）。任何不在承认集合里的 tag 走到 else 是覆盖漂移
+（内部失败），不是“abstain”。同一个词还出现在 rewrite 侧：`rewrite-abstain`（`z_lowering.zig`
+的 rewrite 日志）和 `docs/failure-handling.md` 的 `rewrite-abstain`/`walk-abstain` 两条细节行；
+统一时必须一起处理，否则又是一概念两词。
+
+**候选**：
+
+- **unsupported**：对 4 个 tag 最准确（用户写的就是一个“zfn body 不能用”的构造），编译器标准
+  说法；与 `shape.instruction` 的拒绝语义一致。风险：else 还接未知 tag，那部分是“未处理/覆盖
+  漂移”，不能也叫 unsupported。
+- **declined**：与仓里 `decline*` 族一致（自检拒绝）；但 `decline*` 是编译器拒绝继续自检，
+  不是“程序用了不支持的 builtin”，混用会把两个概念并成一个。
+- **unhandled**：walk 没有 handler，标准；但听起来像遗漏，而这 4 个是刻意的、带门的集合。
+- **unmodeled**：walk 不建模操作数，精确；但它同时拒绝整条指令，低估了语义。
+
+**建议方向**（待拍板）：把两类拆开命名：
+
+- 承认集合 = **unsupported tags**：`walkUnsupportedNote`、`ACK_UNSUPPORTED`、
+  `walk-unsupported:`、`walk_unsupported`；doc 说“the walk does not support this tag in a zfn
+  body; the set is acknowledged and gated”。
+- 未写措辞的 tag = **coverage miss**（内部 abort），不再用 abstain。
+
+**同步面**：`work/tools/gates/check-walk-lockstep.py`（`ACK_ABSTAIN`＋文案）、
+`work/tools/gates/check-guard-coverage.sh`（`fn walkAbstainNote(` 的匹配）、
+`work/tools/gates/check-log-schema.py`（`walk-abstain`/`rewrite-abstain` 两个 key）、
+`work/tools/README.md` 的 `walk` 行、`docs/failure-handling.md` 的 4 处措辞（含 `rewrite-abstain`）、
+`z_lowering.zig` 的 `Failure.Shape.instruction` doc、`walkAbstainNote`、`LocalDemote.walk_abstained`、
+`walk-abstain`/`rewrite-abstain` 日志与注释。
+
+动手前读 `skip_zero_ref` 门、`walkAbstainNote` 的 4 条措辞与 `failure-handling.md` 的对应行；
+改后跑 `gates.sh --only walk,guard,log-schema` 并全量。
+
+### 4.2 待调研：survey / census
+
+**现状与区别**（两者不是同义词，用户的“很接近”是语域接近，不是所指相同）：
+
+- **`Survey`**（`z_lowering.zig` 的 `const Survey`，约 176 处）：对 Sema 原始体的递归只读扫描，产出 body
+  归属、挂起点、段号、drain 表；是**结构索引**。
+- **`census`**（约 22 处）：`z-census:` 的 z 指令计数、frame-byte census、delivery tier census；
+  是**数值 tally**。这个词还命名了只读仪器树：`work/tools/census/`（`census-frame-bytes.py` 等）
+  以及 `docs/perf-baseline.md`/`work/tools/README.md` 的引用；若在 pass 里改成 `counts`，
+  要么把仪器树一起改名（同一概念一个词），要么明确“仪器树沿用 profiler 语的 census”并把理由写进
+  glossary；不能留下两个词指同一件事。
+
+**是不是标准术语**：都不是 compiler/PL 的 term of art，都是普通英语的“清点”隐喻；“census”
+在 profiler（heap census）里有使用，但不属于编译器 IR 的标准词汇。
+
+**候选**：
+
+- `Survey` → **`BodyIndex`**（结果）／`indexBodies`（动作），或 **`BodyScan`**。"Index"最准确：
+  产出的是按 body/指令索引的表。改名面大（类型＋注释＋section banner＋glossary），除非确认
+  读感明显更好，否则可以先保留。
+- `census` → **`counts`**（`z-counts:`、`deliveryCounts`、"frame-byte counts"、"tier counts"）。
+  面小、隐喻更少，优先做。
+
+**建议**：先不与其他批混；`census→counts` 可单独一小批；`Survey` 需在读完 `Survey` 的字段与
+section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`docs/port-checklist.md` 的
+“survey 七处”与 `docs/perf-baseline.md` 的 `census` 引用同步；`work/tools/census/` 的去留
+按上一条的“一个概念一个词”规则一并裁定。
+
+**批次与顺序**（按内容命名，不设字母代号）：术语小改（glossary `comp`、`wants`、`carrier`、
+`rejoin`、其余文字）→ plant → residue（全面）→ drain → road（纯注释）；abstain 与 survey/census
+等调研/拍板后做。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
+`--verify-sweep` 带 frozen 三前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
+更新 §6 水线；commit＋push。
+
+**完成判据**：活树 `git grep` 旧词为空（frozen 三处除外）；新名字在英文里读得通、与实际行为一致；
+日志 token／事件名／schema／门／测试／活文档全部同步；glossary 与 failure-handling 已更新；
+全量矩阵绿。
+
+## 5. 复现命令
 
 ```bash
 ./work/run-tests.sh            # 正向全量（研发期用关键词过滤）
@@ -85,7 +261,7 @@ d=$(ls -td work/log/run-tests-* | head -1)
 grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/t_*.log
 ```
 
-## 5. 当前水线（唯一基准）
+## 6. 当前水线（唯一基准）
 
 指纹 `129e054f625e9a2ffa9ae66cd807414e3e1e5763ee3de88723e0068119ddf41a`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
