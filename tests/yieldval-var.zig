@@ -1,4 +1,4 @@
-// plant yield value materialization, nested var shape: `v = @yield()` inside an arm stores into a
+// yield value materialization, nested var shape: `v = @yield()` inside an arm stores into a
 // memory var, read outside the block.
 // Expect: PASS, RUN=0 (resume(41) -> v==41 -> return 46).
 // Semantics: a non-suspended path reading the undefined initial value is the user's own semantics,

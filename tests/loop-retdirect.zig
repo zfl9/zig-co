@@ -1,4 +1,4 @@
-// plant loop-body direct ret shape: ret falls unconditionally into loop_body (covering the
+// loop-body direct ret shape: ret falls unconditionally into loop_body (covering the
 // ret-splice loop read/write path).
 // Expect: PASS, RUN=0 (resume -> done(7)).
 const std = @import("std");

@@ -1040,7 +1040,7 @@ const TerminalSequence = struct {
 /// z-dialect: find the terminal hook from the ctx type, emitting nothing. A function
 /// value in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction,
 /// so resolving the hook costs zero instructions: intern the pointer, hand its ref to the
-/// emitter. Returns null when the context type declares no hook (the emitter then plants a
+/// emitter. Returns null when the context type declares no hook (the emitter then inserts a
 /// placeholder, keeping one shape for both cases). Mirrors `Sema.lookupInNamespace` (public
 /// declarations first, then private ones -- a hook is an ordinary member).
 ///
@@ -1087,7 +1087,7 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
     } })));
 }
 
-/// z-dialect: plant the terminal hook call in a final-state arm, or a placeholder when the
+/// z-dialect: insert the terminal hook call in a final-state arm, or a placeholder when the
 /// context type declares none (one emitted shape either way). The final tag is committed
 /// before this hook on every arm; the hook is the framework's last touch of the task.
 /// Writes one instruction (the placeholder) or two (the field pointer plus the call) into
@@ -2188,7 +2188,7 @@ fn reportDecodeNote(
 /// residue like any other. Excluding it would hide exactly the leftover the assert is about to
 /// reject; naming it first would blame a prologue artifact instead of the z instruction that
 /// failed, which is why the census counts all six while `firstResidueTag` prefers an expandable tag.
-/// The planted `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass
+/// The inserted `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass
 /// leaves *for* codegen.
 fn countResidualZInsts(tags: []const Air.Inst.Tag) usize {
     var count: usize = 0;
@@ -2219,10 +2219,10 @@ fn firstResidueTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
 
 // The reporter has to see what the success-path assert rejects: a leftover `z_task` used to be
 // invisible to this scan (the set stopped at the five source-spelled z instructions), so the refusal that
-// the assert caused could not name it. The planted labels are the mirror case -- they are what the
+// the assert caused could not name it. The inserted labels are the mirror case -- they are what the
 // pass leaves for codegen, so counting them would make every lowered body look like a residue. When
 // a prologue artifact and an expandable z instruction both survive, the expandable one is the subject.
-test "the residue reporter counts and names every z instruction, and leaves the planted labels alone" {
+test "the residue reporter counts and names every z instruction, and leaves the inserted labels alone" {
     const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .z_call };
     try std.testing.expectEqual(@as(usize, 2), countResidualZInsts(&tags));
     try std.testing.expectEqual(Air.Inst.Tag.z_call, firstResidueTag(&tags).?);
@@ -2235,17 +2235,17 @@ test "the residue reporter counts and names every z instruction, and leaves the 
 // assert, and the backend's backstop). The fork's tags have to land in exactly one of the two
 // classes, so a new z instruction cannot be quietly counted as already lowered. Both counts are
 // pinned too: moving a tag from one class to the other is a decision, not a detail.
-test "the residue predicate splits the fork's tags into exactly the expanded and the planted" {
+test "the residue predicate splits the fork's tags into exactly the expanded and the inserted" {
     var residues: usize = 0;
-    var planted: usize = 0;
+    var inserted_count: usize = 0;
     for (std.enums.values(Air.Inst.Tag)) |tag| {
         if (!std.mem.startsWith(u8, @tagName(tag), "z_")) continue;
         const is_residue = Air.isZResidueTag(tag);
-        try std.testing.expect(is_residue != Air.isZPlantedTag(tag));
-        if (is_residue) residues += 1 else planted += 1;
+        try std.testing.expect(is_residue != Air.isZInsertedTag(tag));
+        if (is_residue) residues += 1 else inserted_count += 1;
     }
     try std.testing.expectEqual(@as(usize, 6), residues);
-    try std.testing.expectEqual(@as(usize, 3), planted);
+    try std.testing.expectEqual(@as(usize, 3), inserted_count);
 }
 
 /// The members of one switch arm: `case_idx` names a case, `null` names the else body. Switch

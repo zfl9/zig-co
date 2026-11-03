@@ -1,4 +1,4 @@
-// plant in-block alloc shape: a var inside a label block plus an in-block suspend plus a break with
+// in-block alloc shape: a var inside a label block plus an in-block suspend plus a break with
 // a value (br operand inside the arm, correct).
 // Expect: PASS, RUN=0 (n=5 -> resume -> done(107)).
 const std = @import("std");

@@ -1,4 +1,4 @@
-// plant yield value materialization extended: two straight-line suspends plus a value used across
+// yield value materialization extended: two straight-line suspends plus a value used across
 // segments (v1 used in seg2; a different payload per resume).
 // Expect: PASS, RUN=0 (resume(10) -> v1=10; resume(20) -> v2=20; return 30).
 const std = @import("std");

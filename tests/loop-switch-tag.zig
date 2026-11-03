@@ -1,4 +1,4 @@
-// plant loop_switch evidence shape v2: a switch as the bare while body plus a labeled continue in
+// loop_switch evidence shape v2: a switch as the bare while body plus a labeled continue in
 // an arm plus a suspend in the same arm.
 // Goal: force the loop_switch_br tag out (the switch is the direct loop body with non-empty merges).
 const std = @import("std");

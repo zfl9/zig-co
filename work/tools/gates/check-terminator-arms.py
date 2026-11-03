@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keep the no-return arms of `genBody` in step with the terminator contract.
 
-The pass plants `z_label` blocks behind terminators, so an arm that emits one and returns straight
+The pass inserts `z_label` blocks behind terminators, so an arm that emits one and returns straight
 away leaves the instructions the pass placed after it unemitted. That is a truncated body, not a
 rejection: the function still compiles and the follower label block is simply never filled, which is
 why the rule needs a gate instead of a review habit.
@@ -36,7 +36,7 @@ DIRECT_ARM = re.compile(r"^ {16}\.(\w+)\s+=>\s+return self\.air\w+\(inst\),$")
 BARE_RETURN = re.compile(r"^\s+return;$")
 CALLSITE = "zTerminatorFollowedByLabel(air_tags, body, i)"
 
-# The arms that emit a terminator and return without asking whether the pass planted a label
+# The arms that emit a terminator and return without asking whether the pass inserted a label
 # behind it. Each one's justification is written beside the arm itself.
 SKIPPING_TAGS = {"br", "repeat", "switch_dispatch"}
 CONSULTING_COUNT = 11

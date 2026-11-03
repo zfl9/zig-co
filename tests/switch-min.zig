@@ -1,4 +1,4 @@
-// plant minimal switch slot shape: a suspend inside a single case (a void yield), with the else
+// minimal switch slot shape: a suspend inside a single case (a void yield), with the else
 // passing through.
 // Expect: PASS, RUN=0 (k=1 -> suspend -> resume -> done(11), g=10; k=2 -> straight to done(21), g=20).
 const std = @import("std");

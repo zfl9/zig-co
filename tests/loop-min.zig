@@ -1,4 +1,4 @@
-// plant minimal loop-body direct suspend: a suspend directly inside the while body, with a var
+// minimal loop-body direct suspend: a suspend directly inside the while body, with a var
 // counter across iterations (memory naturally survives).
 // Expect: PASS, RUN=0 (n=3 -> 3 resumes -> done(300), g=3).
 const std = @import("std");

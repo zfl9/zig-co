@@ -1,4 +1,4 @@
-// plant loop_switch condition shape: a switch as the while condition plus a labeled continue plus a
+// loop_switch condition shape: a switch as the while condition plus a labeled continue plus a
 // suspend in the arm.
 // Goal: gather evidence on whether Sema emits loop_switch_br (has_any_continues requires the switch
 // to be a direct loop operand).

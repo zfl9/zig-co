@@ -1,4 +1,4 @@
-// plant switch value shape: a switch-expression case arm yields a value out through br, used
+// switch value shape: a switch-expression case arm yields a value out through br, used
 // outside the container result block.
 // Expect: PASS, RUN=0 (k=1 -> resume(41) -> v=41 -> 42; k=2 -> v=0 -> 1).
 const std = @import("std");

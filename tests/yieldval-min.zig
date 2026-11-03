@@ -1,4 +1,4 @@
-// plant yield value materialization minimal ring: a single straight-line suspend plus a u32
+// yield value materialization minimal ring: a single straight-line suspend plus a u32
 // ResumeArg (the resume value used across the suspend).
 // Expect: PASS, RUN=0 (resume(41) -> v==41 -> return 42).
 const std = @import("std");

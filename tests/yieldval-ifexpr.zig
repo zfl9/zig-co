@@ -1,4 +1,4 @@
-// plant yield value materialization, if-expression shape: a yield value in an arm travels out
+// yield value materialization, if-expression shape: a yield value in an arm travels out
 // through a br operand, used outside the container result block.
 // Expect: PASS, RUN=0 (resume(41) -> v==41 -> return 42).
 // Structure: the br use point is inside the arm (R region, correct); the outside use is the

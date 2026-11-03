@@ -1,4 +1,4 @@
-// plant switch-else suspend shape: a suspend inside the else arm (a void yield), with the case
+// switch-else suspend shape: a suspend inside the else arm (a void yield), with the case
 // passing through.
 // Expect: PASS, RUN=0 (k=9 -> suspend -> resume -> done(101), g=100; k=1 -> straight to done(11), g=10).
 const std = @import("std");

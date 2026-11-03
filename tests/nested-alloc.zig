@@ -1,4 +1,4 @@
-// plant minimal nested alloc shape: a var inside the then arm plus a suspend in the same arm plus a
+// minimal nested alloc shape: a var inside the then arm plus a suspend in the same arm plus a
 // cross-suspend use (the frame slot survives the suspend).
 // Expect: PASS, RUN=0 (k=1 -> resume -> done(111); k=0 -> straight to done(101)).
 const std = @import("std");

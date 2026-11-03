@@ -1528,7 +1528,7 @@ pub const Object = struct {
         defer fg.deinit();
         deinit_wip = false;
 
-        // z-dialect planted label: the zfn pre-scan counts only the total AIR `.arg`, to
+        // z-dialect inserted label: the zfn pre-scan counts only the total AIR `.arg`, to
         // discriminate the leading user args. Label blocks are all built lazily
         // (`getZLabelBlock` on demand), because a label may be reached after the jump that
         // names it, so nothing may assume a pre-built position order (first block = entry,
@@ -4790,7 +4790,7 @@ pub const FuncGen = struct {
     z_total_args: u32 = 0,
     /// Consumed AIR `.arg` ordinals (including skipped user args).
     z_arg_ordinal: u32 = 0,
-    /// z-dialect planted label: label id -> LLVM basic block (built lazily; `z_br`/`z_cond_br`
+    /// z-dialect inserted label: label id -> LLVM basic block (built lazily; `z_br`/`z_cond_br`
     /// targets). Keyed by id, not by instruction: the same label can be deep-cloned into many
     /// copies, so the id is the label's identity where an instruction is only one occurrence.
     z_label_blocks: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
@@ -5249,7 +5249,7 @@ pub const FuncGen = struct {
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
-                // z-dialect planted label: a terminator inside a planted body may be followed by a
+                // z-dialect inserted label: a terminator inside a lowered body may be followed by a
                 // same-body z_label, which must continue (an upstream-style return would
                 // exit genBody skipping everything, leaving the follower label blocks empty
                 // -> broken module). With no followers, return (the block is already
@@ -5280,7 +5280,7 @@ pub const FuncGen = struct {
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
-                // z-dialect plant: a divergent tail (`@panic` / `unreachable` / `@trap`) can
+                // z-dialect inserted label: a divergent tail (`@panic` / `unreachable` / `@trap`) can
                 // close the user's body while the unified exit tail (z_label + ret) still
                 // follows it in the same body, so followers must continue. Upstream returned
                 // here, which left every follower z_label block unterminated (broken module).
@@ -5307,7 +5307,7 @@ pub const FuncGen = struct {
                     if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
                     break :res res;
                 },
-                // z-dialect planted label: `z_label` is pure labeling (cuts blocks, no value, via
+                // z-dialect inserted label: `z_label` is pure labeling (cuts blocks, no value, via
                 // airZLabel).
                 .z_label          => { try self.airZLabel(inst); continue; },
                 // z-dialect: the residues were reported before the switch, so reaching this arm would take
@@ -6191,7 +6191,7 @@ pub const FuncGen = struct {
         _ = try self.wip.br(block.parent_bb);
     }
 
-    /// z-dialect planted label: label id -> LLVM basic block, built lazily. The flat body is
+    /// z-dialect inserted label: label id -> LLVM basic block, built lazily. The flat body is
     /// emitted in walk order, so a jump may name its target before the label that opens it has
     /// been reached. The block is created on first mention and filled when its label is reached.
     fn getZLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {

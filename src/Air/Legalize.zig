@@ -292,8 +292,8 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             // z-dialect: nothing here needs legalizing, for one of two reasons. The residue z instructions
             // (`Air.isZResidueTag`) are expanded by the pass before Legalize runs, so one reaching
             // this point means analysis already failed and it passes through unchanged. The label,
-            // branch and conditional branch (`Air.isZPlantedTag`) are the flat label control flow
-            // graph the lowering plants for codegen, and a terminator has nothing to legalize.
+            // branch and conditional branch (`Air.isZInsertedTag`) are the flat label control flow
+            // graph the lowering inserts for codegen, and a terminator has nothing to legalize.
             .z_yield,
             .z_call,
             .z_spawn,

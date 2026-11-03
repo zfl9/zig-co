@@ -61,7 +61,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 
 Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures and the
 `build-summary` fixture, located relative to the gate that reads them). `sweep-gate-teeth.sh` is the
-`teeth` gate: it plants one defect per overridable gate, asserts the red with the gate's own wording,
+`teeth` gate: it injects one defect per overridable gate, asserts the red with the gate's own wording,
 and reverts; it doctors copies, never this tree, so it runs in the same pool.
 
 ## lib/

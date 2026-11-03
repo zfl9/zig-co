@@ -1,4 +1,4 @@
-// plant-ok minimal ring: a single straight-line suspend plus zero spill (a global variable, no
+// accepted minimal ring: a single straight-line suspend plus zero spill (a global variable, no
 // cross-suspend SSA).
 // Expect: PASS, RUN=0 (g: 1 -> 11; done after one yield).
 const std = @import("std");

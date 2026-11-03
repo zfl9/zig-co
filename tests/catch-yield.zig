@@ -1,4 +1,4 @@
-// plant catch-handler suspend shape: a suspend inside the error handler block, then break a value
+// catch-handler suspend shape: a suspend inside the error handler block, then break a value
 // out (degrades to a conditional arm, an existing path).
 // Expect: PASS, RUN=0 (v=0 -> handler suspends -> resume -> a=99 -> 100).
 const std = @import("std");

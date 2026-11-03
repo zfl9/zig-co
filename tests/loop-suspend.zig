@@ -1,5 +1,5 @@
 // Boundary 2c: @yield inside a while loop body (a leaf-side loop suspend).
-// Expect (status quo): REJECT (plant-loop-nyi: loop_depth>0).
+// Expect (status quo): REJECT (loop-lowering-nyi: loop_depth>0).
 // Target: PASS, RUN=0 (n=3: done after 3 yields, rv==6).
 const std = @import("std");
 pub const ZTaskContext = struct {

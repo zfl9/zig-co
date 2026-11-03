@@ -1,4 +1,4 @@
-// plant loop-body value shape: an accumulator over yield values inside while(true) (a different
+// loop-body value shape: an accumulator over yield values inside while(true) (a different
 // payload per resume, carried across iterations by the frame).
 // Expect: PASS, RUN=0 (10+20+30=60).
 const std = @import("std");

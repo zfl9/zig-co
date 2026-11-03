@@ -1,4 +1,4 @@
-// plant zero-width yield value shape: ResumeArg=struct{} with a real use point (return).
+// zero-width yield value shape: ResumeArg=struct{} with a real use point (return).
 // Expect: PASS, RUN=0 (resume(.{}) -> done).
 const std = @import("std");
 const U = struct {};

@@ -1,4 +1,4 @@
-// plant in-loop switch shape: a switch inside the while body, with a suspend in a case arm (a
+// in-loop switch shape: a switch inside the while body, with a suspend in a case arm (a
 // common state-machine shape).
 // Expect: PASS, RUN=0 (k=1 -> 3 resumes -> done(3); k=0 -> straight to done(3), no suspend).
 const std = @import("std");

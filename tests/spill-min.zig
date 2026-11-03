@@ -1,4 +1,4 @@
-// plant minimal spill ring: a single straight-line suspend plus a scalar across the suspend (x
+// minimal spill ring: a single straight-line suspend plus a scalar across the suspend (x
 // defined before the yield and used after, going through a frame slot).
 // Expect: PASS, RUN=0 (out == 5+1111, the same leaf-side semantics as loc1b; a single leaf here g:
 // 0->1->11, x=5, out=16).

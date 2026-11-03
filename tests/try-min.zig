@@ -1,4 +1,4 @@
-// plant minimal try slot shape: a suspend inside the try continuation (a void yield, no value
+// minimal try slot shape: a suspend inside the try continuation (a void yield, no value
 // across segments).
 // Expect: PASS, RUN=0 (after resume g==10 and done).
 const std = @import("std");

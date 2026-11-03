@@ -1,4 +1,4 @@
-// plant catch shape: catch tolerance plus a straight-line suspend after it (catch degrades to
+// catch shape: catch tolerance plus a straight-line suspend after it (catch degrades to
 // cond/block, no try_body).
 // Expect: PASS, RUN=0 (v=5 -> a=10 -> 11; v=0 -> a=0 -> 1).
 const std = @import("std");

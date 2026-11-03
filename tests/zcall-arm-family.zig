@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // The named branch-promote/switch-arm cases (branch-promote-if-else, opt-if-capture-orelse,
 // zcall-switch-enum-payload, zcall-in-if-return) are all green in tests/ now, and the "straight-line
-// var promotion exclusion" wall they hit belonged to the pre-flat plant machinery that has since
+// var promotion exclusion" wall they hit belonged to the pre-flat lowering machinery that has since
 // been retired. So instead of relying on that coverage, this file pushes the same family through
 // unnamed shapes: a single arm with no counterpart z instruction, post-code after the
 // z instruction, a nested block, a switch arm, two sites in one arm, a loop inside an arm, and

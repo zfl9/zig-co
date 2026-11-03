@@ -57,7 +57,7 @@
 # be the bug this whole tree exists to avoid.
 #
 # Usage: check-work-tree-hygiene.sh [work-dir]     (default: the repository's work/; the argument is
-# for the negative controls, which plant a violation in a scratch tree instead of the real one)
+# for the negative controls, which inject a violation in a scratch tree instead of the real one)
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh

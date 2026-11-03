@@ -1,4 +1,4 @@
-// plant zero-width yield value nested shape: a struct{} yield inside an if-expression arm travels
+// zero-width yield value nested shape: a struct{} yield inside an if-expression arm travels
 // out via br (a real user br operand).
 // Expect: PASS, RUN=0 (k=1 -> resume(.{}) -> done(7)).
 const std = @import("std");

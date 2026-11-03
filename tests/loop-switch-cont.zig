@@ -1,4 +1,4 @@
-// plant loop_switch true shape: continue inside the switch returns to the loop (Sema emits loop_switch_br).
+// loop_switch true shape: continue inside the switch returns to the loop (Sema emits loop_switch_br).
 // Expect: PASS, RUN=0 (k=1 -> 3 resumes -> done(30); k=0 -> straight to done(30)).
 const std = @import("std");
 pub const ZTaskContext = struct {

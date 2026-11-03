@@ -168,13 +168,13 @@ mkdir -p "$T/docref/docs" "$T/docref/src" "$T/docref/lib/std"
 : >"$T/docref/docs/design.md"
 : >"$T/docref/lib/std/ztask.zig"
 printf 'pub const lowerFnBody = 1;\n' >"$T/docref/src/z_lowering.zig"
-printf '// see docs/design.md for the rule\npub const x = 1;\n' >"$T/docref/src/planted.zig"
+printf '// see docs/design.md for the rule\npub const x = 1;\n' >"$T/docref/src/injected.zig"
 expect_red docref 'doc reference in source' python3 "$TOOLS/check-source-doc-refs.py" --root "$T/docref"
 
-# 10. spec refs: a spec number planted in a scratch corpus (the gate scans --root).
+# 10. spec refs: a spec number injected in a scratch corpus (the gate scans --root).
 prepare specref
 mkdir -p "$T/specref/tests"
-printf '// spec 5.2\npub fn main() void {}\n' >"$T/specref/tests/zz-planted.zig"
+printf '// spec 5.2\npub fn main() void {}\n' >"$T/specref/tests/zz-injected.zig"
 expect_red specref 'new spec reference' python3 "$TOOLS/check-spec-refs.py" --root "$T/specref"
 
 # 11. zon keywords: the negative fixture replaced by the positive one, in a copy of the fixture
@@ -184,7 +184,7 @@ cp "$SCRIPT_DIR/testdata/zon-"*.zon "$T/zon/"
 cp "$T/zon/zon-plain.zon" "$T/zon/zon-z-call.zon"
 expect_red zon 'FAIL' bash "$TOOLS/check-zon-z-keywords.sh" "$T/zon"
 
-# 12-19. work tree hygiene: one planted violation per shape the contract names, in scratch work/
+# 12-19. work tree hygiene: one injected violation per shape the contract names, in scratch work/
 # trees rather than the real one. All three trees are covered because each rots in its own way and a
 # check that only reads one of them would pass while the others grow.
 #

@@ -1,4 +1,4 @@
-// plant switch two-arm suspend shape: one suspend point in each of two case arms (a second splice
+// switch two-arm suspend shape: one suspend point in each of two case arms (a second splice
 // on the same owner; the rebuild must not cross-wire).
 // Expect: PASS, RUN=0 (k=1 -> 11; k=2 -> 21; k=3 -> straight 31).
 const std = @import("std");

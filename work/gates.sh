@@ -352,7 +352,7 @@ gate body-containers python3 "$G/check-body-container-lockstep.py"
 # backend; a fork z instruction arriving unexpanded is the shape that catches. Without the
 # second, an arm is a decision nobody wrote down (work/tools/gates/check-tag-placement.py).
 gate tag-placement python3 "$G/check-tag-placement.py"
-# Terminator arms: `genBody` returns the moment a terminator is emitted, while the pass plants
+# Terminator arms: `genBody` returns the moment a terminator is emitted, while the pass inserts
 # `z_label` work behind terminators -- so an arm that returns without asking leaves the pass's
 # followers unemitted. The body still compiles and the label block is simply never filled, which is
 # the quiet shape this gate exists for. Eleven arms consult the check and three skip it on purpose

@@ -1930,15 +1930,16 @@ pub const NullTerminatedString = enum(u32) {
 /// z-dialect: whether the tag is a z instruction the lowering has to expand. A body that keeps one
 /// never lowers truthfully -- the pass's reporter counts these, its success-path assert rejects them,
 /// and codegen reports the leftover instead of emitting a call to a zfn ABI it cannot see. The
-/// planted `z_label`/`z_br`/`z_cond_br` are not residue: those are what the pass leaves *for* codegen.
+/// inserted `z_label`/`z_br`/`z_cond_br` are not residue: those are what the pass leaves *for* codegen.
 /// Listed by cause, not in the enum's declaration order: `z_yield` is the primitive suspension, a
 /// `zcall` suspends only because the callee it inlines reaches one, then the spawn and driver
 /// constructs, then the `@task()` artifacts.
 ///
 /// These two sets are also what the codegen backstops enumerate as `unreachable`, and that is the
 /// reason the lists exist at all: the x86_64, wasm, riscv64, sparc64, C and aarch64-select backends,
-/// both `Air.Liveness` switches and its verifier each spell out residue-plus-planted (nine tags),
-/// while the LLVM backend names the residues alone because it gives the three planted tags real arms.
+/// both `Air.Liveness` switches and its verifier each spell out the residue and inserted sets
+/// (nine tags), while the LLVM backend names the residues alone because it gives the three
+/// inserted tags real arms.
 /// A z tag added here has to be added to those nine lists too; one left behind panics the first time
 /// a body reaches it, which is what makes the duplication tolerable rather than dangerous.
 pub fn isZResidueTag(tag: Inst.Tag) bool {
@@ -1949,19 +1950,19 @@ pub fn isZResidueTag(tag: Inst.Tag) bool {
 }
 
 /// z-dialect: whether the tag is one the lowering leaves behind on purpose, for codegen to lay down.
-pub fn isZPlantedTag(tag: Inst.Tag) bool {
+pub fn isZInsertedTag(tag: Inst.Tag) bool {
     return switch (tag) {
         .z_label, .z_br, .z_cond_br => true,
         else => false,
     };
 }
 
-/// z-dialect: whether the body still carries a z tag -- a residue z instruction or a planted
+/// z-dialect: whether the body still carries a z tag -- a residue z instruction or an inserted
 /// label/branch. `Air.Liveness` treats every one as `unreachable`, so codegen asks this before
 /// deciding whether to analyze a body.
 pub fn hasZTag(air: Air) bool {
     for (air.instructions.items(.tag)) |tag| {
-        if (isZResidueTag(tag) or isZPlantedTag(tag)) return true;
+        if (isZResidueTag(tag) or isZInsertedTag(tag)) return true;
     }
     return false;
 }

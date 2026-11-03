@@ -68,7 +68,7 @@
 
 ## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
 
-**状态**：open（2026-11-03 裁定）。剩余：plant、residue、drain、road。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
+**状态**：open（2026-11-03 裁定）。剩余：residue、drain、road。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
 `docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
 `conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
@@ -79,16 +79,9 @@
 
 | 现名 | 所指 | 终名 | 依据／备注 |
 |---|---|---|---|
-| plant / planted | pass 插入的 `z_label`/`z_br`/`z_cond_br` | **insert / inserted**；谓词 **`isZInsertedTag`**；完整表述 “the lowering-inserted `z_label`/`z_br`/`z_cond_br`” | 编译器 pass 的标准动作是 insert（LLVM `IRBuilder` 的 insertion point），无源级拼写节点常称 synthesized；glossary 自己的定义已写“**插入**的”；旧 “planted mutation” 是已删除调试门的第二个所指，保留该隐喻没有收益 |
 | drain | `@cancel` 时执行的 defer 体：Sema 按 `(func, owning zcall site)` 登记，pass 把它当 body 排序、splice 到该站点的 cancel arm | 概念 **cancel cleanup**，产物 **defer cleanup body** | 最近的 standard analogue 是 LLVM coroutine lowering 的 cleanup block（`coro.destroy` 的落点）；`z-spec.md` 用的是“取消回卷／子帧析构”，代码不应另造 drain；glossary 现在必须声明“不是排空队列”，正是借错域的迹象 |
 | residue / residual / leftover | lowering 后残留的 frontend z 指令 | 集合 = **frontend z tags**（`isZFrontendTag`）；实例 = **leftover z instruction** | 见下节；**不做一半**：日志 token、事件名、Check 成员、schema、门、测试、活文档一起改 |
 | road | 控制流路径（done/cancel/error/out-of-range） | 注释统一 **path** | 同文件已经在用 path 表达同一概念（success path／return path／lowering path）；`z_lowering.zig` 59 处、`Sema.zig` 3 处，纯注释 |
-
-**plant 的符号面**：`Air.isZPlantedTag` → **`isZInsertedTag`**（`Air.zig` 声明＋`hasZTag`＋
-`Air/Legalize.zig`/`Air/Liveness.zig`/`Air/Liveness/Verify.zig`/`Air/print.zig`/`codegen/llvm.zig`/
-`arch/*`/`z_lowering.zig` 的注释与测试名），`docs/glossary.md` 的 plant 行、
-`docs/conventions.md` §8 的 `isZPlantedTag`/planted 行、`docs/closed-issues.md` 的 “planted tag” 行。
-旧 “planted mutation” 只在冻结记录保留。
 
 **residue 族的终态**（这一条按“全面清理”执行，不做一半）：
 
@@ -218,7 +211,7 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 “survey 七处”与 `docs/perf-baseline.md` 的 `census` 引用同步；`work/tools/census/` 的去留
 按上一条的“一个概念一个词”规则一并裁定。
 
-**批次与顺序**（按内容命名，不设字母代号）：plant → residue（全面）→ drain → road（纯注释）；
+**批次与顺序**（按内容命名，不设字母代号）：residue（全面）→ drain → road（纯注释）；
 abstain 与 survey/census 等调研/拍板后做。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
 `--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。
@@ -248,11 +241,10 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 6. 当前水线（唯一基准）
 
-指纹 `2a9ca8231acdb9b8ba08a80298a53c2af997b696fd8676fe3646e458beb0d32d`
+指纹 `cd7e69400c7d99df331950032f7234badc6f22ec6e5b14c35286902a0fa275dc`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-最近一次验证（2026-11-03，Debug；术语收口后的全量复核：resume copy／resume entry、
-`needsExpansionTag`、`carriesValue`、compositor、yield/done exit pair、tail、invariant、create
-的活代码与活文档同步）：
+最近一次验证（2026-11-03，Debug；insert/inserted 的 AIR 谓词、后端注释与测试形状说明
+在活代码与活文档中同步）：
 **BUILD OK**；`./work/run-tests.sh` **630/630**、`./work/run-reject.sh` **81/81**、
 `./work/gates.sh` **33/33 pass / 0 red / 0 skip**、`./work/run-unit.sh` **75/75**、`teeth` **30/30**、
 `check-guard-coverage.sh` `guards=56 covered=41 gaps=0 allowlisted=15 pins=20`、

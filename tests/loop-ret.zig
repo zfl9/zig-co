@@ -1,4 +1,4 @@
-// plant in-loop ret shape: an early exit inside an arm of the while body (ret with loopdepth>0
+// in-loop ret shape: an early exit inside an arm of the while body (ret with loopdepth>0
 // converges to DONE).
 // Expect: PASS, RUN=0 (k=0 -> straight to done(999), no suspend; k=1 -> 2 resumes -> done(200)).
 const std = @import("std");

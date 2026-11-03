@@ -1,5 +1,5 @@
 // 1b-5a lead case, minimal loop: a single zcall inside a while plus a counter across the suspend
-// (var framing already proven; isomorphic to the leaf plant-loop).
+// (var framing already proven; isomorphic to the leaf loop shape).
 // Expect: PASS, RUN=0 (n=2: done(2) after two yields, g==2).
 const std = @import("std");
 pub const ZTaskContext = struct {

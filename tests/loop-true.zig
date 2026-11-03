@@ -1,4 +1,4 @@
-// plant loop-body true direct suspend shape: a suspend directly inside while(true) (no conditional
+// loop-body true direct suspend shape: a suspend directly inside while(true) (no conditional
 // wrapper; lands in the loop_body slot).
 // Expect: PASS, RUN=0 (n=3 -> 3 resumes -> done(300)).
 const std = @import("std");
