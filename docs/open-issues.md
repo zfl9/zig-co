@@ -70,9 +70,9 @@
 
 **状态**：open（2026-11-03 裁定；实现未开始）。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
-`docs/sessions/**`、`docs/archive/**`、历史 `docs/discussions/**` 是 dated 记录，按
-`conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这三处显式 `--except`；
-除这三处外不允许旧名残留。每批动手前先读懂该词的代码与逻辑现状，改完读一遍新名字
+`docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
+`conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
+除这两处外不允许旧名残留。每批动手前先读懂该词的代码与逻辑现状，改完读一遍新名字
 （英文是否准确、优雅，是否和实际行为一致），不要机械替换，也不要做一半。
 
 **裁定**
@@ -126,7 +126,7 @@ Check 成员、schema、门、测试、活文档）不再保留 `residue`/`resid
   `work/tools/README.md` 门表、`check-reject-annotations.sh` 注释、
   `check-log-schema.py` 的 `FIELD_KEYS`（`"residue"` → `"leftover"`）与 token 注释、
   `docs/z-spec.md` 的 gate 路径引用（§5 的出厂判据）。
-- 验收：`git grep -i 'residu'` 在活树上为空（冻结三处除外）；`--verify-sweep` 通过；
+- 验收：`git grep -i 'residu'` 在活树上为空（冻结两处除外）；`--verify-sweep` 通过；
   failure schema 门、log-schema、teeth 全绿。
 - 范围边界：上游无关的 “leftover” 用法（`Package/Fetch.zig`、`Sema/bitcast.zig`、`main.zig`、
   `translate_c.zig`）是别的概念，不要顺手扫。
@@ -235,10 +235,10 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 **批次与顺序**（按内容命名，不设字母代号）：术语小改（glossary `comp`、`wants`、`carrier`、
 `rejoin`、其余文字）→ plant → residue（全面）→ drain → road（纯注释）；abstain 与 survey/census
 等调研/拍板后做。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
-`--verify-sweep` 带 frozen 三前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
+`--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。
 
-**完成判据**：活树 `git grep` 旧词为空（frozen 三处除外）；新名字在英文里读得通、与实际行为一致；
+**完成判据**：活树 `git grep` 旧词为空（frozen 两处除外）；新名字在英文里读得通、与实际行为一致；
 日志 token／事件名／schema／门／测试／活文档全部同步；glossary 与 failure-handling 已更新；
 全量矩阵绿。
 
