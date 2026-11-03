@@ -11,12 +11,12 @@
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/shape-matrix.py metrics` | **156 形状矩阵**（`tests-shape/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/shape-matrix.py metrics` ✓（读最新 `work/log/run-shape-*` ✓，输出表格 ✓，落该目录的 `metrics.tsv` ✓） |
-| `work/tools/census/census-frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 558，见活台账水线） | 每帧逐组分解：`pc` / `params` / `body_slots` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/census/census-frame-bytes.py` ✓ |
+| `work/tools/census/census-frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **630**，见 `docs/open-issues.md` 的当前水线） | 每帧逐组分解：`pc` / `params` / `body_slots` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/census/census-frame-bytes.py` ✓ |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
 * **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
   ✗ **不可**用 `-femit-llvm-ir`（= 优化**后** ✓，`.post_ir_path` ✓）= LLVM 版本相关 ✗，同一份 AIR 会给出不同数字 ✓。
-* 语料口径 ✓：156 形状是**极端形状扫描** ✓（帧天然偏大 ✓）；**当时的** 490 语料是**真实用例** ✓（当前 558）。两者的“均帧”**本来就不该相等** ✗（见 §2 ✓）。
+* 语料口径 ✓：156 形状是**极端形状扫描** ✓（帧天然偏大 ✓）；**当时的** 490 语料是**真实用例** ✓（当前 **630**）。两者的“均帧”**本来就不该相等** ✗（见 §2 ✓）。
 
 ---
 
@@ -27,7 +27,7 @@
 | 问题 | 最新记录 | 说明 |
 |---|---|---|
 | 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
-| 全量 `tests/` 帧分解 | **12,207 B / 993 帧**（2026-10-27，`open-issues.md` 水线） | 仪器 `census-frame-bytes.py`；当前语料 558 |
+| 全量 `tests/` 帧分解 | **12,207 B / 993 帧**（2026-10-27；读数时语料 558） | 仪器 `census-frame-bytes.py`，复现见 §1 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/census/census-frame-bytes.py` | 口径见 §1 |
 
@@ -271,7 +271,7 @@ verify 本就只有十几毫秒 ✓，落回噪声 ✓。水线 538 · 63 · 64 
 
 ## 4. 诚实边界 ✗
 
-* **语料测得** ✓（156 + 当时的 490；当前 558 ✓），对任意程序**无证明** ✗ —— 与“零拒绝”判据同性质 ✓（见 `docs/z-spec.md` §5.1 出厂判据 ✓）。
+* **语料测得** ✓（156 + 当时的 490；当前 **630** ✓），对任意程序**无证明** ✗ —— 与“零拒绝”判据同性质 ✓（见 `docs/z-spec.md` §5.1 出厂判据 ✓）。
 * **不含二进制尺寸** ✗（未测 ✓）；`zfn_insts` 是**静态计数** ✓ 不是执行成本 ✓；wall-clock 自 §2.6 起**只对两个宽体形状**有数 ✓（其余形状仍无 ✗）✓。
 * 直投/栈槽/帧槽三档的收益 = **帧字节** ✓，**不是寄存器** ✗（已由优化后 IR 实测证伪 ✓，见 `sessions/2026-09-19-hardening-round.md` §1-③ ✓）。
 * 均帧跨语料不可比 ✓（§2.1 55.15 ✗ vs §2.2 15.9 ✓）；引用数字时必须写清**仪器 + 语料 + 提交** ✓。

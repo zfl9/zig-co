@@ -50,8 +50,8 @@ zfn name(params) T { body }
 - **UserRet 必须在 spawn 点可解析**：UserRet 参与 ABI（`DriveStatus`）与帧布局（§2 的 root frame 尾随、§5.1 的
   spawn 分配式）。显式错误集声明时即定；**推断错误集（`!T`）亦支持**（具体与泛型）：
   具体函数在声明处登记，泛型函数每实例各拥其集，spawn 点按需 resolve 并按 coercion 判定
-  Result 一致；解不出的集响亮失败，不进 codegen。设计细节见台账 `docs/open-issues.md`
-  「zfn 推断错误集」节（已关闭）。
+  Result 一致；解不出的集响亮失败，不进 codegen。设计细节见 `docs/closed-issues.md` 的
+  「zfn 推断错误集」行。
 - 分类约束（z 元素间）：
   - **compositor**：含 `zcall`（无 `@yield`）
   - **leaf**：含 `@yield`（无 `zcall`）

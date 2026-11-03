@@ -113,9 +113,9 @@ pub const ZTaskContext = struct {
 
 > `nosuspend` 关键字（连同裸 `suspend`/`resume`）是 async/await 时代的遗留语料 ✓，与本方言原语**无关** ✗：
 > `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend zcall f()`
-> 照常挂起 ✓（2026-10-22 实测，台账 D69）。判断“这段挂不挂起”只看 `@yield`/`zcall` 本身 ✓。
+> 照常挂起 ✓（2026-10-22 实测）。判断“这段挂不挂起”只看 `@yield`/`zcall` 本身 ✓。
 
-## 5. 会被**编译期拒绝**的形状（a)–e) 全部有 `tests-reject/` 用例钉子 ✓；f) 是深度包线，**无语料钉子**、由前端自身递归先挡住；除此之外“合法形状被拒”已无已知项，见台账 D17 / D8）
+## 5. 会被**编译期拒绝**的形状（a)–e) 全部有 `tests-reject/` 用例钉子 ✓；f) 是深度包线，**无语料钉子**、由前端自身递归先挡住；除此之外“合法形状被拒”已无已知项）
 
 **a) 语言层的“窄拒绝清单”** ✓（spec §5.2 ✓ —— 这三类是**有意**保留的拒绝 ✓）：
 
@@ -196,5 +196,6 @@ pub const ZTaskContext = struct {
 
 ## 8. 参考
 
-`docs/z-spec.md`（spec ✓ 权威）· `docs/glossary.md`（术语 ✓）· `docs/open-issues.md`（已知问题、状态与发布对账 ✓）·
+`docs/z-spec.md`（spec ✓ 权威）· `docs/glossary.md`（术语 ✓）· `docs/open-issues.md`（当前待办与水线 ✓）·
+`docs/closed-issues.md`（已关闭问题的判词与重开判据 ✓）·
 `tests/`（可跑的形状库 ✓）· `tests-reject/`（拒绝清单 ✓）。

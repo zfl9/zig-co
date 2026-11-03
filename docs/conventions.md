@@ -820,7 +820,7 @@ callee 侧 `.arg` 指令序列叫 `user_param_insts`（`BodyParams` / `SlotLayou
   文件里再抄一份，就是一本手工维护的第二本账，下次编辑就开始过期。
 - **相对时间**：“昨晚”“上次”“目前这版”——比日期更糟，一周后完全无法还原。
 - **变更叙述**：“2026-09-22 重测，`.rejected` 通道退役，最后 5 个 `unreachable` 改成 `abortCompilation`”
-  ⇒ 它们是 git log 的条目与 `docs/open-issues.md` 的判词，不该穿过两份账。
+  ⇒ 它们是 git log 的条目与 `docs/closed-issues.md` 的判词，不该穿过两份账。
 
 **三种日期例外（只有这三种）**：
 
