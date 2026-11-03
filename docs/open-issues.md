@@ -14,11 +14,11 @@
 
 ## 1. zfn 内的优化面缺口（open，优化质量）
 
-**状态**：open（2026-10-29 派发形状审查；两项都不影响正确性）。
+**状态**：open（2026-10-29 派发形状审查；表内两项与 §1.1 都不影响正确性）。
 
 审查结论：派发形状本身是对的（入口 = `load pc` + dense `switch`，无 `blockaddress`/`indirectbr`；
-`zcall` 与 `@spawn` 首驱都是直接调用，同 module 内可被 LLVM 内联）。下面两项是同一份审查里
-落在优化面的缺口，按修法风险从低到高排：
+`zcall` 与 `@spawn` 首驱都是直接调用，同 module 内可被 LLVM 内联）。表内两项是同一份审查里
+落在优化面的缺口，按修法风险从低到高排；§1.1 另列一项代码走查发现的冗余。
 
 | 缺口 | 症状与机理 | 修法 | 验收 |
 |---|---|---|---|
@@ -28,6 +28,27 @@
 **复现**：`work/tools/gates/check-dispatch-shape.py`（派发形状）＋上表两处引用的探针形状。
 
 **非目标**：帧版式 padding 重排（`docs/perf-baseline.md` 已论证收益 ≤4%）；头部大小随 `Result`/`ResumeArg` 增长（设计取舍）。
+
+### 1.1 zcall 恢复点的 user args 重载（open，性能/ABI）
+
+**状态**：open（2026-11-03 代码走查；不影响正确性，暂无探针）。
+
+`emitChildCall` 在 continuation label 之后从 child frame 重新 load 每个 user arg，再交给
+`appendChildCall`。参数实际不是靠 call 的 user args 传递：caller setup 已把参数写进
+`child.params`，callee prologue 又把每个 user `.arg` 的 use 改成从 frame load。因此就 lowered
+callee 的参数读取而言，这些 call args 是死的；重载不是参数传递。
+
+重载仍存在，是因为 direct zcall 的 `.call` 按 callee 的完整函数类型构造（user params + hidden
+triple）；resume 的 dispatch 边不支配 label 之前的 SSA args，只能用 child frame 里的同类型值填满
+这些位置。
+
+影响：每次进入这个 call site（首入和 resume）多 N 条 frame load；callee 被内联后 LLVM 可能 DCE，
+不内联就是真实开销。候选修法：direct zcall 也走 hidden-triple-only 的 erased ABI（`emitDriveCall`
+已如此），或证明 callee 不读这些位置后传 undef 或其它不依赖 frame load 的值。前者是 ABI 改动，
+后者是跨函数不变量；两者都不与命名清理混做。
+
+**验收**：resume 后不再为每个 user arg 发 frame load，或给出必须保留的判词；若改 ABI，补一个
+resume 后参数位置的形状钉与性能读数。
 
 ## 2. 跨 `-M` module 的 `zcall` 不内联（open，待裁定）
 
@@ -68,7 +89,7 @@
 
 ## 4. 术语收口：z-lowering 的标准编译器词汇（open，已裁定方向）
 
-**状态**：open（2026-11-03 裁定）。剩余：drain、road。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
+**状态**：open（2026-11-03 裁定）。原定剩余：drain、road；§4.3 的复审项另列。目标：把 pass 的本地隐喻换成编译器／PL 的标准词，
 一个概念一个词；**活代码、日志 key/token、门、测试名、活文档**全部收口。
 `docs/sessions/**`、历史 `docs/discussions/**` 是 dated 记录，按
 `conventions.md` §8 的 frozen-record 规则保留旧名，`--verify-sweep` 对这两处显式 `--except`；
@@ -105,9 +126,10 @@
   `docs/z-spec.md` 没有 “drain”，**不要**把该词引进 spec；spec 继续用“取消回卷／子帧析构”。
 
 **暂不动，等 §4.2 调研**：`survey`、`census`。**其余保留，不为了“标准化”而动**：`audit`、`plan`、
-`drive`/`driver`、`slot`、`spill`、`frame`、`prologue`、`segment`、`body`、`arm`、`prong`、
-`dispatch`、`decode`、`site`/`point`。理由：要么本身是标准词（spill/frame/prologue/arm/prong/
+`drive`/`driver`、`slot`、`spill`、`frame`、`prologue`、`segment`、`body`、`prong`、
+`dispatch`、`decode`、`site`/`point`。理由：要么本身是标准词（spill/frame/prologue/prong/
 dispatch），要么是已由 glossary 钉住且无歧义的工程词（drive 是异步运行时标准用法）。
+`arm` 只保留给真正的 CFG 分支臂；tag handler 的 `Arm` 后缀见 §4.3。
 
 ### 4.1 待调研：abstain
 
@@ -178,14 +200,128 @@ section map 后再定（`BodyIndex` 是首选候选）。若 `Survey` 改名，`
 “survey 七处”与 `docs/perf-baseline.md` 的 `census` 引用同步；`work/tools/census/` 的去留
 按上一条的“一个概念一个词”规则一并裁定。
 
+### 4.3 复审补充：resume 块、unlowered、arm 与 expansion（2026-11-03）
+
+**状态**：方向已复审；下表标“已确认”的条目是结论，标“待施工/待拍板”的尚未改代码。这里只记录
+结论与符号面，不是完成记录。
+
+| 项 | 结论 | 状态 |
+|---|---|---|
+| `rejoin` | 活表面 0 处；`docs/sessions/2026-09-04-zpass-l2a-handoff.md` 冻结 3 处；`lib/libc`、`lib/libtsan` 的 `REJOIN`/`BeforeJoin` 是无关上游命中。退役，不再作为活术语。 | 已确认 |
+| `resume entry` | 改 **`resume block`**，对齐 `z-spec.md` 的“resume 块”；`R` 只作 spec 证明记号，不进入代码/文档术语；需要指块头时说 **`resume block head`**。 | 已裁定，待改活文档/注释 |
+| `resume copy arm` | 去掉 `arm`：这段是续点后的直线复制，不是分支臂。动作名候选 **`resume copy`** 与 **`resume value save`**；`emitYieldResumeCopy` 的建议见下。 | 待拍板 |
+| `leftover` | 改 **`unlowered`**；`unlowered_z_inst` 作为 check 名。`residual` 活表面已为 0，只剩冻结记录。 | 已裁定方向，待施工 |
+| `ResumeArg` / `resume_arg` | 不改。`ResumeArg` 是用户写在 `ZTaskContext` 的语言面类型名；`z_resume_arg_ty` 是它的 ZIR 对应 tag。 | 已确认 |
+| `Arm` 后缀 | `arm` 只留给真正的 CFG 分支臂；`emitYieldArm`/`emitBrArm`/`emitRetArm` 等是 tag handler，不是分支臂。 | 已确认过载，待施工 |
+| `expand` | 不是 `lower` 的同义词：lowering 是整个 pass，expansion 是其中把 z 指令展开成序列的子阶段。`needsExpansionTag` 只覆盖 drive/spawn 子阶段，不改成 `needsLoweringTag`。 | 已确认，只修文档 |
+
+#### 4.3.1 `rejoin`
+
+旧名同时指两个范围：文档里的“恢复点前半段”，和函数 `emitYieldRejoin` 实际只做的 yield resume
+值复制。后者只发 `payload load → frame slot store`，没有 label、没有 branch，不是 CFG join。活表面
+改名后已无 `rejoin`；`docs/sessions` 的旧记录保留。检索时排除冻结两处：
+
+`git grep -in rejoin -- . ':!docs/sessions' ':!docs/discussions'`
+
+上游 `lib/libc`、`lib/libtsan` 的命中是网络常量或 `BeforeJoin`，与 z lowering 无关。
+
+#### 4.3.2 resume 块与 resume copy
+
+`resume entry` 容易和两个既有 `entry` 混淆：pc=0 的首次入口，以及 `Task.entry`（lowered zfn 函数
+指针）。每次 resume 仍从函数顶部进入并跑 prologue，再由 entry dispatch 跳到续点 label；该 label
+不是函数入口，而是 **resume block** 的头。`z-spec` §2/§4 已经用“resume 块”和“resume 块头的物化”，
+所以术语应回到 `resume block`；`R` 只是证明记号，不进入代码/文档术语，需要时说
+`resume block head`。
+
+续点 label 之后的代码分两种：
+
+- `zcall`：重新派生 child 指针、从 child frame 重载参数、取 result pointer，然后 call；
+- `yield`：frame 档把 `task.state.resuming` 的值复制进 frame slot；direct 档不复制，读者在 use 点读 payload。
+
+后者的复制是一段直线代码，不是分支臂，所以 `resume copy arm` 的 `arm` 应去掉。动作名有两个候选：
+
+- **`resume copy`**：描述实际动作（load + store），与当前 `emitYieldResumeCopy` 一致；
+- **`resume value save`**：描述目的（把 resume 值保存下来跨下一次 resume）。
+
+建议保留 `emitYieldResumeCopy`，因为 `save` 会与 `spill`/`materialize` 以及已有的
+`emitDriveResumeStore`（driver 侧写 payload）重叠；若按目的命名，应写 **`emitYieldResumeSave`**，
+不要写无 `yield` 前缀的 `emitResumeValueSave`，后者会和 driver 侧 store 混淆。待拍板。
+
+#### 4.3.3 `leftover` → `unlowered`
+
+`leftover` 描述现象（剩下来），不描述契约（lowering 没有消除它）；`residual` 已被清理出活表面。
+`unlowered` 与 `z_lowering` 对齐，且覆盖六个 frontend tags；`unexpanded` 不行，因为 `z_task` 不是
+expand 而是 `lowerZTaskInst` 重写。
+
+建议符号面：
+
+| 现名 | 新名 |
+|---|---|
+| `countLeftoverZInsts` | `countUnloweredZInsts` |
+| `firstLeftoverTag` | `firstUnloweredTag` |
+| `leftover_count` / `leftover_tag` | `unlowered_count` / `unlowered_tag` |
+| `not_lowered_leftover` | `not_lowered_with_z_inst` |
+| `not_lowered_empty` | `not_lowered_without_z_inst` |
+| `Failure.leftover` | `Failure.unlowered_z_inst` |
+| `Internal.Check...leftover_z_inst` | `unlowered_z_inst` |
+| `failZLeftover` | `failZUnlowered` |
+| `lowered-leftover-z-inst` | `unlowered-z-inst` |
+| `leftover:` | `unlowered:` |
+| 门 `z-leftover` / `check-z-leftover.sh` | `z-unlowered` / `check-z-unlowered.sh` |
+
+`not_lowered_*` 是条件变量，不用 `not_lowered_unlowered`。只改 z-instruction 语义的 `leftover`；
+`src/Package/Fetch.zig`、`src/translate_c.zig`、`src/main.zig`、`src/Sema/bitcast.zig`、
+`work/tools/lib/dir.sh` 里的通用“剩余文件/剩余位”不在此列。
+
+#### 4.3.4 `ResumeArg` 与 `resume_arg`
+
+不改。`ZTaskContext.ResumeArg` 是用户声明的类型，同时是 `@yield` 的返回类型和 `@resume` 的参数类型；
+`z_resume_arg_ty` / `zirZResumeArgTy` 是 ZIR 侧对应物。改它要同步 spec、guide、所有 tests 与用户代码，
+属于语言面/API 变更，不是术语收口。
+
+三个层次保持区分：`ResumeArg` 是类型，resume value 是值，resume payload（`task.state.resuming`）
+是存储。`resume argument`（driver 视角）和 `resume value`（yield 视角）只用于文档措辞，不改类型名。
+
+#### 4.3.5 `Arm` 后缀
+
+`emitYieldArm` 是 `emitBody` 的 tag switch 的一个 arm，严格说不是错；但 `arm` 同时是 CFG 分支臂，
+`emitBrArm`/`emitRetArm` 又没有分支臂，读者会把 tag handler 误读成控制流臂。按“一词一概念”，
+`arm` 只保留给 `cond_br`/`switch`/`try` 的真分支臂；tag handler 改为 `emit*` 或 `emit*Inst`。
+候选：`emitYieldArm`→`emitYield`、`emitBrArm`→`emitBr`、`emitRetArm`→`emitRet`、
+`emitRepeatArm`→`emitRepeat`、`emitCallArm`→`emitZCall`、`emitSwitchDispatchArm`→`emitSwitchDispatch`。
+`emitCondBrArm`/`emitTryArm` 可保留 `Arm`（确实发射分支臂），或改成复数 `Arms`。待施工。
+
+#### 4.3.6 `expand` 盘点
+
+`expand` 不是 `lower` 的同义词，至少四类：
+
+- **lowering**：整个 z lowering pass；`lowerFnBody`/`lowerZFnBody`/`lowered` 等；
+- **expansion**：lowering 的子阶段，把一个 z 指令展开成普通 AIR / driver 序列；
+  `expandDrive`、`expandResumeOne`、`expandCancelOne`、`expandSpawn`、`expandSpawnOne`、
+  `ExpansionKind`、`needsExpansionTag`、`isSpawnExpansionInst`；
+- **Sema 的 `expandZCall`**：前端把 `zcall` 语法展开成 inner call + z_call 包装；
+- **Legalize/upstream 的 `expand_*`**：与 z 无关，不动。
+
+`needsExpansionTag` 只覆盖 drive/spawn 子阶段：`.drive` → `z_resume`/`z_cancel`，`.spawn` →
+`z_spawn`；`z_yield`/`z_call` 由 emitter 处理，`z_task` 由 `lowerZTaskInst` 重写。把它改成
+`needsLoweringTag` 会变成错误的全集谓词，所以不改。
+
+需要修的是 glossary 的“待展开的五个”：应写成“pass 降低五个 frontend z instructions；其中
+drive/spawn 走 expansion 子阶段，yield/call 走 emitter，z_task 由 `lowerZTaskInst` 重写”。除此之外不做
+`expand` 的批量改名。
+
 **批次与顺序**（按内容命名，不设字母代号）：drain → road（纯注释）；
-abstain 与 survey/census 等调研/拍板后做。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
+`leftover→unlowered`、`Arm` 后缀、resume 术语（`resume block` / `resume copy` 或 `resume value save`）
+各自独立；`expand` 只修 glossary；abstain 与 survey/census 等调研/拍板后做。新项与 drain/road
+不混提交；施工顺序按用户指定。每批：先读代码与逻辑现状；用 `work/tools/rename-identifiers.py`；
 `--verify-sweep` 带 frozen 两前缀；build；定向测试；收口跑全量矩阵＋`run-unit`＋`gates.sh`；
 更新 §6 水线；commit＋push。
 
-**完成判据**：活树 `git grep` 旧词为空（frozen 两处除外）；新名字在英文里读得通、与实际行为一致；
+**完成判据**：活树 `git grep` 旧词为空（frozen 两处、以及本文件 §4 的对照/裁定行除外）；新名字在英文里读得通、与实际行为一致；
 日志 token／事件名／schema／门／测试／活文档全部同步；glossary 与 failure-handling 已更新；
-全量矩阵绿。
+全量矩阵绿。旧词判据按概念限定：`rejoin`、`resume entry`、`resume copy arm` 与 z-instruction 语义的
+`leftover`/`residual` 在活表面为空；`expand` 不是旧词；`Arm` 若清理，只要求 tag handler 的后缀消失，
+CFG 分支臂的 `arm` 保留。`src/Package/Fetch.zig` 等通用“剩余文件/剩余位”不在此列。
 
 ## 5. 复现命令
 
