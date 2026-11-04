@@ -38,12 +38,12 @@ LIVE_ACROSS_SUSPEND_RE = re.compile(r"live-across-suspend: kind=(\w+)")
 PROMOTION_RE = re.compile(r"local-promotion: reason=(\w+)")
 # The on-demand spill ratio. A definition whose uses all stay in its own segment never gets a
 # frame slot, so the gap between the two numbers is what the linear test keeps in registers.
-SPILL_RE = re.compile(r"spill-placement: candidates=(\d+) placed=(\d+)")
+SPILL_RE = re.compile(r"spill-placement: candidates=(\d+) frame=(\d+)")
 # The same question for the locals group: call results, containers, allocs, resume values and
 # loop-switch operands that asked for a slot against the ones that took one. The gap is what the
-# delivery ladder kept on the stack or delivered in place.
+# delivery placements kept on the stack or delivered in place.
 LOCAL_PLACEMENT_RE = re.compile(
-    r"local-placement: candidates=(\d+) placed=(\d+) frame_fields=(\d+) "
+    r"local-placement: candidates=(\d+) frame=(\d+) frame_fields=(\d+) "
     r"bytes=(\d+) largest_bytes=(\d+)"
 )
 
@@ -108,7 +108,7 @@ def main() -> int:
                 if slots != fields:
                     sys.exit(
                         f"local counts: {slots} slot(s) but {fields} frame field(s) in {path.name}; "
-                        "a slot was appended outside the counted tiers"
+                        "a slot was appended outside the counted placements"
                     )
                 local_candidates += defs
                 placed_locals += slots
@@ -189,11 +189,11 @@ def main() -> int:
         share = 100 * placed_locals / local_candidates
         print("\nlocal placement (call results, containers, allocs, resume values, switch operands):")
         print(f"{'candidates':>12} {local_candidates:>8}")
-        print(f"{'placed':>12} {placed_locals:>8} ({share:.1f}% of candidates)")
+        print(f"{'frame':>12} {placed_locals:>8} ({share:.1f}% of candidates)")
         print(f"{'off frame':>12} {off_frame:>8} ({100 - share:.1f}%)")
         print(
             f"  over {local_lines} planned body(ies) in {local_cases} case(s); "
-            "loop-switch operands have no other tier"
+            "loop-switch operands have no other placement"
         )
         if local_bytes != totals[GROUPS.index("locals")]:
             sys.exit(
@@ -213,7 +213,7 @@ def main() -> int:
         share = 100 * kept / spill_candidates
         print("\nspill placement (bodies that offered a slot candidate):")
         print(f"{'candidates':>12} {spill_candidates:>8}")
-        print(f"{'placed':>12} {spill_slots:>8} ({100 - share:.1f}% of candidates)")
+        print(f"{'frame':>12} {spill_slots:>8} ({100 - share:.1f}% of candidates)")
         print(f"{'in register':>12} {kept:>8} ({share:.1f}%)")
         print(f"  over {spill_lines} planned body(ies) in {spill_cases} case(s); a slot is one frame field")
 

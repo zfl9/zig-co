@@ -1742,7 +1742,8 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
 /// Frame access material shared by every body kind: the cast frame pointer and the program
 /// counter slot pointer. Construction only; the caller places the pair in the emitted body. There is
 /// one such caller -- the flat path appends both right after the entry label, following the
-/// parameter definitions they read -- so placement is a local decision, not a per-body-kind one.
+/// parameter definitions they read -- so where the pair lands is a local decision, not a
+/// per-body-kind one.
 const FrameAccess = struct {
     frame_ptr_inst: Air.Inst.Index,
     pc_ptr_inst: Air.Inst.Index,
@@ -2505,8 +2506,9 @@ fn decodeCallSite(
     // z-dialect: a callee with an inferred error set reports its union unresolved; the body
     // was just ensured above, so the resolved memo must exist (miss = refusal, not guess). The
     // resolved union is not written back: `CallSite.child_result_ty` is the z instruction's own type,
-    // the type identity every AIR use of the call site was built against, and the delivery tiers
-    // keep the pre-resolution form (an inferred-error-set callee delivers through its slot).
+    // the type identity every AIR use of the call site was built against, and the delivery
+    // placements keep the pre-resolution form (an inferred-error-set callee delivers through its
+    // slot).
     if (try resolveIesUnion(pt, child_result_ty) == null) {
         return .{ .failure = decodeCalleeFailure("callee-ies-unresolved") };
     }
@@ -3285,7 +3287,7 @@ fn typeMentions(comptime T: type, comptime Needle: type) bool {
 /// type is exactly `Air.Inst.Ref`; everything else holding a reference is invisible to it, and the
 /// walk's answer is what the promotion and liveness rules decide on. A reference nested below a
 /// struct field is the case that would otherwise slip through silently: no rule would see the
-/// operand and the local would keep its stack tier across a suspension.
+/// operand and the local would keep its stack placement across a suspension.
 fn collectUnenumerated(
     comptime member: []const u8,
     comptime Member: type,
@@ -7543,7 +7545,7 @@ fn brNamesContainerLive(sema: *Sema, inst: Air.Inst.Index, block_inst: Air.Inst.
 
 /// The comparison core, split from the Sema accessor so a unit test can pin the rule on its own: the
 /// check is an exact comparison rather than a scan of the instruction words, because an unrelated
-/// instruction holding the same integer would otherwise cost the container its stack tier.
+/// instruction holding the same integer would otherwise cost the container its stack placement.
 fn brNamesContainer(tag: Air.Inst.Tag, data: Air.Inst.Data, block_inst: Air.Inst.Index) bool {
     if (tag != .br) return false;
     const br_data = data.br;
@@ -7800,8 +7802,8 @@ comptime {
 /// does. A hit names the instruction whose reference the visitor does not enumerate, which is the one
 /// question a scan for a bare index cannot answer. Every caller treats a hit as an internal
 /// invariant break: it reports it and takes the conservative action for its own rule (keep the local
-/// in the frame, refuse the body), so a hit never admits a tier. The step is the alignment of a
-/// `Ref`, because a match stitched from the tail of one field and the head of the next is what a
+/// in the frame, refuse the body), so a hit never admits a placement. The step is the alignment of
+/// a `Ref`, because a match stitched from the tail of one field and the head of the next is what a
 /// ReleaseFast-shaped body produced once.
 ///
 /// Reachability: a hit means the payload holds a reference the operand walk does not report, which
@@ -8185,8 +8187,8 @@ const Emitter = struct {
     /// and the function-level storage the prologue rewired. Read-only from here on; the owner is
     /// `PlanTables`, and the emitter only asks it questions.
     tables: *const PlanTables,
-    /// The finished frame layout: which slots exist, and the two delivery tiers (an entry-zone
-    /// alloca instead of a frame slot) that decide where a delivered value is read from.
+    /// The finished frame layout: which slots exist, and the two placements that keep a delivered
+    /// value out of a frame slot (its consumer's own location, an entry-zone alloca).
     layout: *const SlotLayout,
     /// Store that parks a cross-suspend definition into its slot, laid down right after the
     /// definition itself.
@@ -8974,8 +8976,8 @@ const Emitter = struct {
     fn emitYield(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const continuation_label = self.plan.cont_label.get(inst) orelse
             return .{ .failure = decodeFailure("body-walk-yield-cont") };
-        // A valued yield is claimed by one of the two tiers; a zero-width one is claimed by neither
-        // and needs no lowering at all.
+        // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
+        // neither and needs no lowering at all.
         const has_slot = self.layout.yield_direct.contains(inst) or self.tables.yield_slot.contains(inst);
         if (!has_slot and !self.tables.zero_width_yields.contains(inst)) {
             return .{ .failure = decodeFailure("body-walk-yield-value") };
@@ -8991,8 +8993,8 @@ const Emitter = struct {
         // used, on either path.
         try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
         try self.emitLabel(continuation_label);
-        // Only a frame slot is filled here: a direct-tier value is read where the driver left it, so
-        // there is nothing to save.
+        // Only a frame slot is filled here: a directly placed value is read where the driver left
+        // it, so there is nothing to save.
         if (self.tables.yield_slot.get(inst)) |slot| {
             if ((try self.emitYieldResumeSave(inst, slot)).failureOrNull()) |failure|
                 return .{ .failure = failure };
@@ -9090,7 +9092,7 @@ const Emitter = struct {
         if (self.tables.loop_switch_ptr.get(br.block_inst)) |slot_ptr| {
             if (br.operand.toIndexAllowNone()) |operand_inst| {
                 // Same rule as the switch head: a call result still standing here has no
-                // register to store, so the read placement would have failed first.
+                // register to store, so the read shape would have failed first.
                 if (self.tables.call_site_of.contains(operand_inst)) {
                     return .{ .failure = decodeFailure("body-walk-dispatch-operand") };
                 }
@@ -9622,7 +9624,7 @@ fn checkEmittedBody(
                     const def = pos_of.get(candidate);
                     const def_pos: u32 = def orelse @intCast(body.len);
                     const def_block: u32 = if (def) |at| pos_block[at] else std.math.maxInt(u32);
-                    log.debug("verify-place: def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
+                    log.debug("verify-dominance: def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
                         def_pos, pos, def_block, block,
                     });
                     break;
@@ -9931,10 +9933,10 @@ const FrameSignature = struct {
     suspend_points: []Air.Inst.Index,
     spill_defs: []Air.Inst.Index,
 
-    /// Tiers the frame decided on. A value the emitter keeps on the stack instead of in a frame slot
-    /// lives for one drive only, so a use the expansion adds may not cross a suspension: it would
-    /// read storage the next drive never wrote.
-    const StackTiers = struct {
+    /// The placements the frame did not take. A value the emitter keeps on the stack instead of in
+    /// a frame slot lives for one drive only, so a use the expansion adds may not cross a
+    /// suspension: it would read storage the next drive never wrote.
+    const OutsideFrame = struct {
         local_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
         call_result_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
         value_container_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
@@ -9975,7 +9977,7 @@ const FrameSignature = struct {
         plan: *const FlatPlan,
         spill: *const SpillPlan,
         order_walk: *const OrderWalk,
-        tiers: StackTiers,
+        outside_frame: OutsideFrame,
     ) Zcu.SemaError!void {
         if (plan.pc_ty.toIntern() != self.pc_ty.toIntern()) {
             abortCompilation("spawn expansion changed the program-counter type the frame sized", .{});
@@ -10011,8 +10013,9 @@ const FrameSignature = struct {
             }
             operands.clearRetainingCapacity();
             const outcome = try walkInstruction(&walker, inst, .{ .collect = &operands });
-            // Every tag above is one this walk reads, so an abstention means the walk regressed -- and
-            // an instruction it skips is a stack-tier read the scan below never sees.
+            // Every tag above is one this walk reads, so an abstention means the walk regressed --
+            // and an instruction it skips is a read of a value placed outside the frame, which the
+            // scan below never sees.
             if (!outcome.ok) {
                 abortCompilation("spawn expansion built a {s} instruction the operand walk does not read", .{
                     @tagName(tagOf(sema, inst)),
@@ -10020,14 +10023,14 @@ const FrameSignature = struct {
             }
             const inst_seg = order_walk.seg_of.get(inst) orelse continue;
             for (operands.items) |operand| {
-                const on_stack = tiers.local_stack.contains(operand) or
-                    tiers.call_result_stack.contains(operand) or
-                    tiers.value_container_stack.contains(operand) or
-                    tiers.yield_direct.contains(operand);
+                const on_stack = outside_frame.local_stack.contains(operand) or
+                    outside_frame.call_result_stack.contains(operand) or
+                    outside_frame.value_container_stack.contains(operand) or
+                    outside_frame.yield_direct.contains(operand);
                 if (!on_stack) continue;
                 const operand_seg = order_walk.seg_of.get(operand) orelse continue;
                 if (operand_seg != inst_seg) {
-                    abortCompilation("spawn expansion reads stack-tier value %{} from a later segment", .{
+                    abortCompilation("spawn expansion reads off-frame value %{} from a later segment", .{
                         @intFromEnum(operand),
                     });
                 }
@@ -10399,7 +10402,7 @@ const SlotLayout = struct {
         // A loop switch keeps its operand in the frame: the head dispatch loads the slot, and every
         // `switch_dispatch` stores the next operand there before handing control back. The slot is
         // what carries that operand across the back edge, a suspension inside a case body included,
-        // so it cannot take the entry-zone alloca tier a same-run container result uses. A
+        // so it cannot take the entry-zone alloca placement a same-run container result uses. A
         // zero-width operand (`switch (@as(void, {}))`) has nothing to carry across that edge: it
         // gets no slot, so the head emits neither a store nor a load and a re-dispatch only
         // branches back.
@@ -10409,8 +10412,8 @@ const SlotLayout = struct {
             const slot = try frame.appendLocalSlot(gpa, operand_ty.toIntern());
             try tables.loop_switch_slot.put(gpa, inst, slot);
         }
-        // A value container takes the same ladder as a call result: writes and reads that share
-        // one run need no frame space, so the slot becomes an entry-zone alloca instead. The
+        // A value container takes the same placements a call result does: writes and reads that
+        // share one run need no frame space, so the slot becomes an entry-zone alloca instead. The
         // alloca is issued here and appended once, and the reader below takes it as it is.
         {
             var walker = RefReader{ .sema = sema };
@@ -10444,7 +10447,7 @@ const SlotLayout = struct {
         // the frame -- and the count below is the measurement that judges it.
         {
             var walker = RefReader{ .sema = sema };
-            var stack_resident: u32 = 0;
+            var stack_placed: u32 = 0;
             for (tables.local_insts.items) |inst| {
                 var promotion_reason: LocalPromotionReason = .no_segment;
                 if (!try localStaysOnStack(
@@ -10460,10 +10463,10 @@ const SlotLayout = struct {
                     continue;
                 }
                 try layout.local_stack.put(gpa, inst, {});
-                stack_resident += 1;
+                stack_placed += 1;
             }
-            log.debug("local-stack-residency: allocs={d} stack_resident={d}", .{
-                tables.local_insts.items.len, stack_resident,
+            log.debug("alloc-placement: allocs={d} stack={d}", .{
+                tables.local_insts.items.len, stack_placed,
             });
         }
         for (tables.local_insts.items) |inst| {
@@ -10480,14 +10483,15 @@ const SlotLayout = struct {
             frame.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), local_ty.abiAlignment(zcu));
             try tables.local_slot.put(gpa, inst, slot);
         }
-        // Delivery ladder: a call result reaches its consumer directly, or through a stack slot,
-        // or through a frame slot. The stack tier is the one whose reads all stay in the run that
-        // produces the result: the child writes there and the caller reads there inside one drive,
-        // so the frame's reason to exist, surviving a suspension, does not apply. The alloca sits in
-        // the entry zone, which dominates every continuation (a re-drive is a fresh call that runs
-        // that zone again), so the pointer a child receives is always the one this drive allocated;
-        // a child that suspends and resumes takes the fresh pointer from the result argument of its
-        // next call.
+        // Delivery placement: a call result reaches its consumer in the consumer's own location
+        // (`direct`), through an entry-zone stack slot (`stack`), or through a frame slot
+        // (`frame`) -- the smallest storage whose scope covers the value's live range. The stack
+        // placement is the one whose reads all stay in the run that produces the result: the child
+        // writes there and the caller reads there inside one drive, so the frame's reason to exist,
+        // surviving a suspension, does not apply. The alloca sits in the entry zone, which dominates
+        // every continuation (a re-drive is a fresh call that runs that zone again), so the pointer a
+        // child receives is always the one this drive allocated; a child that suspends and resumes
+        // takes the fresh pointer from the result argument of its next call.
         {
             var walker = RefReader{ .sema = sema };
             for (tables.call_result_slot_requests.items) |z_inst| {
@@ -10510,10 +10514,10 @@ const SlotLayout = struct {
             const slot = try frame.appendLocalSlot(gpa, z_inst_site.child_result_ty.toIntern());
             try tables.call_result_slot.put(gpa, z_inst, slot);
         }
-        // A yield's resume value takes the same ladder the call results and the container slots
-        // take. The driver writes the argument into the task's payload before dispatching, so a read
-        // that happens before the next suspension reads it in place and needs no slot at all: there
-        // the payload is the slot. A read that crosses a further suspension reads a slot in the frame
+        // A yield's resume value takes the same placements the call results and the container slots
+        // take. The driver writes the argument into the task's payload before dispatching, so a
+        // read before the next suspension reads it in place and needs no slot at all: there the
+        // payload is the slot. A read that crosses a further suspension reads a slot in the frame
         // that the resume value save fills, because only a save outlives the payload.
         {
             var walker = RefReader{ .sema = sema };
@@ -10533,7 +10537,7 @@ const SlotLayout = struct {
                 try tables.yield_slot.put(gpa, inst, slot);
             }
         }
-        try reportTierCounts(pt, sema, tables, &layout);
+        try reportPlacementCounts(pt, sema, tables, &layout);
         for (run.spill.defs.items) |def| {
             const def_ty = run.spill.ty_of.get(def).?;
             // A spilled value with no runtime bits has nothing to park: every reader takes the
@@ -10546,7 +10550,7 @@ const SlotLayout = struct {
         // with an equal set: logging there would count one body twice, and the ratio is exactly the
         // number a slot-reuse change would be argued from.
         if (run.spill.candidates > 0) {
-            log.debug("spill-placement: candidates={d} placed={d}", .{
+            log.debug("spill-placement: candidates={d} frame={d}", .{
                 run.spill.candidates, run.spill.defs.items.len,
             });
         }
@@ -10623,20 +10627,21 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
     });
 }
 
-/// Tier counts of the three delivery ladders (diagnostic only): how each value reaches its
-/// consumer, and what each tier carries in bytes of the delivered type. A stack-tier value occupies
-/// no frame slot, so its byte count is the traffic the ladder keeps out of the frame. Every count is
-/// a property of the decisions rather than of the order the ladders ran in, which is why they are all
-/// reported here, after the last ladder, instead of between them.
-fn reportTierCounts(
+/// Placement counts of the three deliveries (diagnostic only): where each value lives on its way to
+/// its consumer, and what each placement carries in bytes of the delivered type. A value placed
+/// outside the frame occupies no frame slot, so its byte count is the traffic that placement keeps
+/// out of the frame. Every count is a property of the decisions rather than of the order the
+/// placements were decided in, which is why they are all reported here, after the last of them,
+/// instead of between them.
+fn reportPlacementCounts(
     pt: Zcu.PerThread,
     sema: *const Sema,
     tables: *const PlanTables,
     layout: *const SlotLayout,
 ) Zcu.SemaError!void {
-    // Delivery counts (diagnostic): how each call result reaches its consumer, by tier, and
-    // what each tier costs in bytes of the result type. The stack count is the number of results
-    // that left the frame, so the two byte counts size what the ladder bought.
+    // Delivery counts (diagnostic): how each call result reaches its consumer, by placement, and
+    // what each placement costs in bytes of the result type. The stack count is the number of
+    // results that left the frame, so the two byte counts size what the placement bought.
     {
         var stack_bytes: u64 = 0;
         var frame_bytes: u64 = 0;
@@ -10648,12 +10653,12 @@ fn reportTierCounts(
                 frame_bytes += slot_bytes;
             }
         }
-        log.debug("call-result-delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+        log.debug("call-result-placement: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             tables.call_result_target.count(), layout.call_result_stack.count(), tables.call_result_slot.count(), stack_bytes, frame_bytes,
         });
     }
-    // Value-container counts (diagnostic): which tier each container slot took, and what each
-    // tier costs in bytes of the delivered type. A container whose writes and reads share one
+    // Value-container counts (diagnostic): which placement each container slot took, and what each
+    // placement costs in bytes of the delivered type. A container whose writes and reads share one
     // run leaves the frame the way a call result does.
     {
         var stack_bytes: u64 = 0;
@@ -10670,9 +10675,9 @@ fn reportTierCounts(
             layout.value_container_stack.count(), tables.value_container_slot.count(), stack_bytes, frame_bytes,
         });
     }
-    // Yield value placement counts (diagnostic): which tier each resume value took, and how many bytes of the
-    // resume type each tier carries. The direct tier needs no frame space, so its byte count is
-    // the traffic it keeps out of the frame.
+    // Yield value placement counts (diagnostic): which placement each resume value took, and how
+    // many bytes of the resume type each placement carries. The direct placement needs no frame
+    // space, so its byte count is the traffic it keeps out of the frame.
     {
         var direct_bytes: u64 = 0;
         var frame_bytes: u64 = 0;
@@ -10689,16 +10694,17 @@ fn reportTierCounts(
         });
     }
     // Local counts (diagnostic): values that asked for a frame-local slot against the ones that took
-    // one, over every tier that can ask (call results, value containers, allocs, resume values,
+    // one, over every kind that can ask (call results, value containers, allocs, resume values,
     // loop-switch operands). The frame table reports the locals group's bytes, not how many slots
-    // it holds, so this is the denominator a slot-reuse change would be argued from. A tier that keeps
-    // its values on the stack contributes candidates but no slots: that difference is the placement
-    // working, not a defect.
+    // it holds, so this is the denominator a slot-reuse change would be argued from. A kind that
+    // keeps its values on the stack contributes candidates but no slots: that difference is the
+    // placement working, not a defect.
     {
         const local_candidates = tables.local_insts.items.len;
         // A call result is a candidate whether it went out directly (`call_result_target`) or asked
-        // for a slot (`call_result_slot_requests`, later split into the stack and frame tiers). Counting
-        // only one of the two maps loses whichever half the body happens to use.
+        // for a slot (`call_result_slot_requests`, later split into the stack and frame
+        // placements). Counting only one of the two maps loses whichever half the body happens to
+        // use.
         const candidates = tables.call_result_target.count() + tables.call_result_slot_requests.items.len +
             tables.value_containers.items.len +
             local_candidates +
@@ -10713,7 +10719,7 @@ fn reportTierCounts(
         // what the frame spends on them and `largest_slot_bytes` the largest field, so a reader can
         // bound what sharing slots could ever recover (`bytes - largest_slot_bytes`, since at least
         // one slot survives). The field count has to equal the slot count -- a slot appended
-        // outside the tiers counted above would be a count that silently covers less, so it is
+        // outside the placements counted above would be a count that silently covers less, so it is
         // printed and compared by the tool
         // instead of asserted here: this is a diagnostic, and a diagnostic that aborts the compiler
         // is worse than one that reports the drift.
@@ -10733,7 +10739,7 @@ fn reportTierCounts(
             largest_slot_bytes = @max(largest_slot_bytes, field_size);
         }
         if (candidates > 0) {
-            log.debug("local-placement: candidates={d} placed={d} frame_fields={d} bytes={d} largest_bytes={d}", .{
+            log.debug("local-placement: candidates={d} frame={d} frame_fields={d} bytes={d} largest_bytes={d}", .{
                 candidates, slots, local_end - local_start, local_bytes, largest_slot_bytes,
             });
         }
@@ -10749,17 +10755,17 @@ const LoadsByUser = std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmana
 /// rewrite a read of a spilled value through the store that already filled the slot.
 const StoreByDef = std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index);
 
-/// Which read-placement shape could not name a value with no runtime bits. The token is the
+/// Which read shape could not name a value with no runtime bits. The token is the
 /// failure origin the body boundary reports; the enum keeps the five shapes from drifting into
 /// free-form strings.
-const ReadPlacement = enum {
+const ReadShape = enum {
     spill_single_value,
     block_reads,
     call_result_reads,
     yield_reads,
     zero_width_reads,
 
-    fn token(self: ReadPlacement) []const u8 {
+    fn token(self: ReadShape) []const u8 {
         return switch (self) {
             .spill_single_value => "spill-single-value",
             .block_reads => "block-reads",
@@ -10915,7 +10921,7 @@ const BodyPrologue = struct {
 
     /// Append a load of `slot_ptr` for `user`, register it against that reader, and point the read at
     /// it. The caller owns the guards (which readers need a load at all); this is the part every
-    /// placement shape does the same way.
+    /// read shape does the same way.
     fn loadRedirect(
         self: *BodyPrologue,
         walker: *RefWalker,
@@ -10937,7 +10943,7 @@ const BodyPrologue = struct {
     /// Point one reader at `replacement` and answer whether the walk understood the instruction. The
     /// replacement is a slot load for a value that crosses a suspend, or the type's one value for a
     /// value that has no bits. The call-site argument tables are a copy of the body's operands, so
-    /// they are relinked here rather than at each placement shape.
+    /// they are relinked here rather than at each read shape.
     fn redirectRead(
         self: *BodyPrologue,
         walker: *RefWalker,
@@ -11041,19 +11047,19 @@ const BodyPrologue = struct {
     /// instruction the walk lays down can dangle, and a `br` into a container is that container's
     /// delivery, not a read of its result. The unmodeled tag goes into the returned failure so the
     /// user-visible wording can name the construct instead of the stage; the caller names its own
-    /// delivery shape in the log. `placement` is the missing-value origin for a zero-width shape.
+    /// delivery shape in the log. `shape` is the missing-value origin for a zero-width read.
     fn placeReads(
         self: *BodyPrologue,
         def: Air.Inst.Index,
         def_ty: Type,
         slot_ptr: ?Air.Inst.Index,
-        placement: ReadPlacement,
+        shape: ReadShape,
     ) Zcu.SemaError!FailureOr(void) {
         const single: ?Air.Inst.Ref = if (slot_ptr == null)
             (try singleValueRef(self.sema, def_ty)) orelse {
                 // A type with no runtime bits and no single value (`noreturn`, an empty enum) cannot
                 // be named by its readers either; that shape is refused instead of parked.
-                return .{ .failure = decodeFailure(placement.token()) };
+                return .{ .failure = decodeFailure(shape.token()) };
             }
         else
             null;
@@ -11072,7 +11078,7 @@ const BodyPrologue = struct {
                     user,
                     def,
                     def_ty,
-                    slot_ptr orelse abortCompilation("read placement without a slot or a single value", .{}),
+                    slot_ptr orelse abortCompilation("read shape without a slot or a single value", .{}),
                 );
             if (placed.failureOrNull()) |failure| return .{ .failure = failure };
         }

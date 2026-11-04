@@ -1,12 +1,12 @@
-// The three tiers a call result can reach its consumer by, in one program. `direct_return` hands
-// its result straight to its own return, which is the single delivery shape the emitter can pass
-// through, so no slot is involved at all; `two_reads` reads the result twice inside the run that
-// produces it, so the slot it is delivered through does not have to survive a suspension;
+// The three placements a call result can reach its consumer by, in one program. `direct_return`
+// hands its result straight to its own return, which is the single delivery shape the emitter can
+// pass through, so no slot is involved at all; `two_reads` reads the result twice inside the run
+// that produces it, so the slot it is delivered through does not have to survive a suspension;
 // `crossing` reads its first result only after a second call site has run, which only the frame can
 // carry, while that second result is read in its own run; and the children suspend three times
-// before they return, which is the case the stack tier's lifetime argument has to get right (a child
-// takes the delivery pointer from the result argument of each call, so a resume hands it the slot
-// this drive allocated).
+// before they return, which is the case the stack placement's lifetime argument has to get right (a
+// child takes the delivery pointer from the result argument of each call, so a resume hands it the
+// slot this drive allocated).
 const std = @import("std");
 
 pub const ZTaskContext = struct {

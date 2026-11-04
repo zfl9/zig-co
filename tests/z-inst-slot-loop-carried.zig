@@ -1,6 +1,6 @@
 // Nail: a z instruction's result slot delivered before a loop and read inside it, with the call site that
 // closes the iteration standing after the read. The read shares the z instruction's own segment, so the
-// linear criterion hands the slot the direct tier; the second iteration then reads whatever the
+// linear criterion hands the slot the direct placement; the second iteration then reads whatever the
 // driver wrote at the next resume instead of the value the first resume delivered. The yield case
 // resumes with 1, 2, 3, so a stale read shows up in the sum (3 correct, 6 stale), and the call site
 // case reads a child result the same way while a second child stands after the read. Disabling the

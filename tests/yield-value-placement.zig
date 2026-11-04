@@ -1,21 +1,23 @@
-// The yield resume slot's two tiers, and the loop shapes that make the tier decision dangerous.
+// The yield resume value's two placements, and the loop shapes that make the placement decision
+// dangerous.
 //
 // A yield's resume value comes from the driver: it stores the argument into the task's payload before
 // dispatching. A read that happens before the next suspension therefore reads the payload in place and
-// needs no slot at all, the direct tier; only a read that crosses a further suspension needs a slot in
-// the frame, because the next resume overwrites the payload and a copy is the only thing that outlives
-// it. The tier decision is the same one the call result and the container slot take, so the same
+// needs no slot at all, the direct placement; only a read that crosses a further suspension needs a
+// slot in the frame, because the next resume overwrites the payload and a copy is the only thing that
+// outlives it. The decision is the same one the call result and the container slot take, so the same
 // criterion decides it.
 //
 // `yield_same_run` reads its value in the run the driver wrote it, so no slot is needed;
 // `yield_crossing` reads its first value only after a second yield, so that slot stays in the frame
 // while the second one does not. The loop cases are the ones a per-iteration reuse can get wrong: the
 // driver writes the payload again on every resume, so a value read inside one iteration is still safe,
-// while a value whose read crosses the iteration's second yield is not. `call_result_loop_crossing` is the
-// same distinction one ladder over, for a call result: the first child's value is read after the
-// second child has run, so a stack slot would hand the reader a word from a later drive.
+// while a value whose read crosses the iteration's second yield is not. `call_result_loop_crossing` is
+// the same distinction one delivery over, for a call result: the first child's value is read after
+// the second child has run, so a stack slot would hand the reader a word from a later drive.
 //
-// The delivery-ladder gate reads the counts this file prints and fails when a tier reports no slot.
+// The placement-reach gate reads the counts this file prints and fails when a placement reports no
+// slot.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

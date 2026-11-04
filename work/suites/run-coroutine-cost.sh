@@ -131,9 +131,9 @@ for head in void u32 u64 array resume-arg big-payload; do
     run_probe "head-result-$head" ReleaseFast no
 done
 
-# On-demand promotion tiers and the spawn argument copy.
-run_probe promotion-tier-buffer ReleaseFast no
-run_probe promotion-tier-aggregates ReleaseFast no
+# Where a local lands, and the spawn argument copy.
+run_probe local-placement-buffer ReleaseFast no
+run_probe local-placement-aggregates ReleaseFast no
 run_probe spawn-arg-copy ReleaseFast no
 
 if [ "$SLOW" = "1" ]; then

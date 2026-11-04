@@ -11,7 +11,8 @@ collapse, while the same lowered zfn inlined into the same parent in the same mo
 constructs were rewritten away, measured with -pass-remarks on real pass IR.
 
 None of that is visible to the other checks. The program still runs, the frames still report the same
-bytes, and every delivery tier still reports its call result, because the shape only shows up in the IR.
+bytes, and every delivery placement still reports its call result, because the shape only shows up in
+the IR.
 So this gate compiles one zcall chain with the IR kept and fails when a lowered zfn body contains an
 indirect branch or a block address, or when a lowered zfn resumes without a switch at all: a lowered zfn whose
 body has a single continuation still needs one, since otherwise nothing reads the pc and the value a

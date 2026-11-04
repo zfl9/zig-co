@@ -1,8 +1,8 @@
 """Run the corpus pins a gate depends on, and read what they printed.
 
 Four gates assert that a lowering rule is *reached*: a spill set keeps a loop-carried value, a call
-result lands on a delivery tier, a resume dispatches through a switch. Whether a rule fired is only
-visible in the pass log of a real run, so each gate runs a handful of pins through the engine the
+result lands on a delivery placement, a resume dispatches through a switch. Whether a rule fired is
+only visible in the pass log of a real run, so each gate runs a handful of pins through the engine the
 corpus uses, with the count lines enabled, and fails when the line that rule prints never appears.
 
 The rules differ per gate. Everything around them does not: a private run root, the engine

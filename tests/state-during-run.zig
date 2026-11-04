@@ -1,6 +1,6 @@
 // The state a drive runs under, read from inside the zfn itself.
 //
-// The direct tier of the yield slot ladder reads the resume payload in place, which is sound only
+// The direct placement of a yield's resume value reads the payload in place, which is sound only
 // while `.resuming` and its payload stay valid for the whole drive. An implementation that consumed
 // the argument at the yield and switched the tag back to the first-drive state would pass every other
 // test in the corpus, so this pin reads the tag from inside the running zfn: `@task()` names the

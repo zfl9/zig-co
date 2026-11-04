@@ -1,10 +1,10 @@
-// The `zcall` result used directly as an `if` condition. The delivery ladder gives the result a
+// The `zcall` result used directly as an `if` condition. The delivery placement gives the result a
 // place before the walk reaches the branch, so the condition arrives as a register value and the
 // body walk never sees a call site there. Expect: 1, and the false arm is never taken.
 //
 // A pass refusal named `body-walk-cond-call-site` covers the case where a condition still names
 // the call site. No program reaches it: the arm this test exercises is what Sema and the delivery
-// ladder produce for the shape, so the refusal is a decode backstop rather than a shape.
+// placements produce for the shape, so the refusal is a decode backstop rather than a shape.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

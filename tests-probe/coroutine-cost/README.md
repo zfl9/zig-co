@@ -37,8 +37,8 @@ read the external proto tree (`$ZTASK_SRC`, default `~/ztask/src`); without it t
 | `head-ctx-growth.zig` | head size as the inline ctx body grows | §4.3 |
 | `head-layout-proposal.zig` | u16-only vs canceling-move vs reordered head layout | §6.2, §10.2 |
 | `head-align-cap.zig` | 64 KiB-aligned local: head, alloc_align, alloc_size; the u16 cap threshold | §10.3 |
-| `promotion-tier-buffer.zig` | 1 KB buffer used before vs across the suspension | §6.5 |
-| `promotion-tier-aggregates.zig` | scalar vs field-accessed struct local | §6.5 |
+| `local-placement-buffer.zig` | 1 KB buffer used before vs across the suspension | §6.5 |
+| `local-placement-aggregates.zig` | scalar vs field-accessed struct local | §6.5 |
 | `spawn-arg-copy.zig` | a 1 KB `@spawn` argument lands in the frame params slots | §3.3, §5.7 |
 | `cpp/ztask-size.cpp` | `sizeof` of the C++ prototype's task base and one root | §3.5 |
 | `cpp/ztask-nest.cpp` | `sizeof` of 1..5 nested `zcall` frames | §3.4 |

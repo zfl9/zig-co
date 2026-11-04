@@ -306,11 +306,13 @@ gate spec-refs python3 "$G/check-spec-refs.py"
 # on the upstream comments that cite upstream's own documentation
 # (work/tools/gates/check-source-doc-refs.py).
 gate source-doc-refs python3 "$G/check-source-doc-refs.py"
-# Delivery ladder check: it runs the one case whose program reaches all three call-result delivery
-# tiers (work/tools/gates/check-delivery-ladder.py) and fails when a tier reports no call result. The tiers
-# are an optimization, so dropping one is not a compile error, and only the frame is visible in the
-# byte counts -- without this gate the stack tier could disappear with every other check green.
-gate delivery-ladder python3 "$G/check-delivery-ladder.py"
+# Placement reachability check: it runs the three cases whose programs reach every placement of each
+# delivery -- all three of a call result, both of a container's slot, both of a yield's resume value
+# (work/tools/gates/check-placement-reach.py) -- and fails when a placement reports no slot. The
+# placements are an optimization, so dropping one is not a compile error, and only the frame is
+# visible in the byte counts -- without this gate the stack and direct placements could disappear
+# with every other check green.
+gate placement-reach python3 "$G/check-placement-reach.py"
 # Dispatch shape check: the lowered zfn resumes through a switch over dense indexes, and a regression back
 # to a computed address would bring an indirect branch and a block address back with it -- which is
 # exactly what LLVM refuses to inline (see work/tools/gates/check-dispatch-shape.py). Nothing else notices:
@@ -325,7 +327,7 @@ gate branch-hints python3 "$G/check-branch-hint.py"
 # Loop-carried reachability check: the spill set, the z instruction slot and the alloc promotion
 # each keep a value alive through a loop's back edge, and each is silent when it stops firing -- the
 # frame grows and every case still passes, which is how the hole they close went unnoticed. The
-# existing ladder gate cannot cover this: it reads the cases' own stdout, and these rules only report
+# existing placement gate cannot cover this: it reads the cases' own stdout, and these rules only report
 # in the pass log (work/tools/gates/check-live-across-suspend-reach.py).
 gate live-across-suspend-reach python3 "$G/check-live-across-suspend-reach.py"
 # AIR payload window: the reference scans may only read the bytes the tag's own `Air.Inst.Data`

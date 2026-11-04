@@ -1,5 +1,6 @@
-// A zero-sized zcall result with two consumers. Expect: 2. The delivery ladder has no frame slot
-// for a result with no runtime bits, so both plain-call uses must still see a defined value.
+// A zero-sized zcall result with two consumers. Expect: 2. A result with no runtime bits takes no
+// placement at all -- there is no frame slot for it -- so both plain-call uses must still see a
+// defined value.
 const std = @import("std");
 
 const Empty = struct {};

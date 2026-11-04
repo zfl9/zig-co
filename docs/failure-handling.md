@@ -212,7 +212,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 怎么看：`log.debug` 需要开 scope 过滤，Debug 构建本身**不**代表就会打 —— 加
 `--debug-log z_lowering`，或者全量跑时用 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`。
 普通调用下 grep 什么都拿不到，看起来和"这行根本不存在"一模一样（有人为此绕过一次弯路：
-`local-stack-residency` 是按需提升唯一的观测口，过滤没开就像机制没干活）。
+`alloc-placement` 是按需提升唯一的观测口，过滤没开就像机制没干活）。
 
 ### 词法
 
@@ -289,19 +289,19 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `frame-bytes: pc= params= locals= spills= child= total= align=...` —— 帧字节计数
   （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。
 - `frame-padding: pc= params= locals= spills= child= tail=...` —— 每个分组的 padding。
-- `local-placement: candidates=... placed=... frame_fields=... bytes=... largest_bytes=...` ——
+- `local-placement: candidates=... frame=... frame_fields=... bytes=... largest_bytes=...` ——
   每个落成的帧上，申请过帧内局部槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
-  对上了实际拿到槽的数量，外加该帧自己的局部字段数、字节与最大槽的字节。`frame_fields`
-  必须等于 `placed`：在计数档位之外塞进去的槽，否则会读成"全覆盖"。`bytes - largest_bytes` 给出
+  对上了实际拿到帧槽的数量，外加该帧自己的局部字段数、字节与最大槽的字节。`frame_fields`
+  必须等于 `frame`：在计数范围之外塞进去的槽，否则会读成"全覆盖"。`bytes - largest_bytes` 给出
   槽位复用最多还能省多少的上界。`work/tools/instruments/frame-bytes.py` 聚合这行，两处对不上就退出。
-- `spill-placement: candidates=... placed=...` —— 每个落成的帧上，发射顺序提供了多少个寄存器值
+- `spill-placement: candidates=... frame=...` —— 每个落成的帧上，发射顺序提供了多少个寄存器值
   定义、其中多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/instruments/frame-bytes.py` 聚合
   比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
   会把同一个体数两次。
-- `call-result-delivery: direct=... stack=... frame=...` /
+- `call-result-placement: direct=... stack=... frame=...` /
   `value-container-placement: stack=... frame=...` /
-  `yield-value-placement: direct=... frame=...` —— 投递阶梯计数
-  （`work/tools/gates/check-delivery-ladder.py` 解析这些形状）。
+  `yield-value-placement: direct=... frame=...` —— 投递放置计数：每类值走了哪个放置
+  （`work/tools/gates/check-placement-reach.py` 解析这些形状，并断言每个放置仍被命中）。
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/tools/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是它**活在哪**
@@ -310,8 +310,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   里的 loop-carried 说的是**回边携带**，是另一个概念——两者不共用词根，`grep live-across-suspend`
   与 `grep loop_carried` 各查各的。
 - `local-promotion: reason=...` / `local-promotion-also: inst=... reason=... also_reason=...` /
-  `local-no-segment: role=def|use tag=... is_member=...` / `local-stack-residency: allocs=... stack_resident=...` /
-  `store-of-alloc: context=... inst=... air_len=...` —— 提升、段、栈驻留三种分析要 grep 的分类行
+  `local-no-segment: role=def|use tag=... is_member=...` / `alloc-placement: allocs=... stack=...` /
+  `store-of-alloc: context=... inst=... air_len=...` —— 提升、段、按需放置三种分析要 grep 的分类行
   （记录在 `docs/sessions/2026-09-18-c1-alloc-census.md` 与帧字节/ROI 文档里；帧字节那行是唯一
   有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的分类，所以这些名字是分析
   的一部分，不是装饰。
@@ -323,7 +323,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `verify-store: inst=... air_len=... ptr_tag=... value_tag=...` —— emit-verify 里的 store 落位记录：
   交给操作数检查的那个形状（小的 AIR index 是源指令，计划期一体长之外的是合成材料）。操作数是常量时
   两个 tag 槽写 `const`：常量没有 tag，这个值是“不是指令”的声明，不要当 tag 名解析。
-- `verify-place: def_pos=... use_pos=... def_block=... use_block=...` —— 支配检查失败时的位置对照。
+- `verify-dominance: def_pos=... use_pos=... def_block=... use_block=...` —— 支配检查失败时的位置对照。
 - `walk-unmodeled: use_inst=...` / `rewrite-unmodeled: context=... use_inst=...` / `spill-rewrite: use_inst=...` ——
   走查、改写、落槽各步骤的旁注；它们不带 `failure:` 事件头，不是另一个 failure。
 

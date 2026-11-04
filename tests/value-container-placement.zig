@@ -1,5 +1,5 @@
-// A value container's slot takes the same ladder a call result does. In `in_run` the block's value
-// is consumed in the run that wrote it, so the slot only has to live as long as that run; in
+// A value container's slot takes the same placements a call result does. In `in_run` the block's
+// value is consumed in the run that wrote it, so the slot only has to live as long as that run; in
 // `crossing` the call site runs between the container's delivery and its only read, so the value has to
 // survive the suspension and only the frame can hold it. Both containers break out of two arms,
 // because a labeled block with a single break is folded away by Sema and never reaches the lowering,
