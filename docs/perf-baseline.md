@@ -29,9 +29,10 @@
 | 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
 | 全量 `tests/` 帧分解 | **12,207 B / 993 帧**（2026-10-27；读数时语料 558） | 仪器 `frame-bytes.py`，复现见 §1 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
+| 直接 `zcall` 的调用实参与 child frame | **caller AIR 61 条 / 549 B、优化前 IR 24 条**（2026-11-04，`094f7d6d`，Debug） | `tests/zcall-param-frame-transfer.zig`；口径与修前对照见 §2.12 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1 |
 
-> §2.1–§2.11 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
+> §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
 
 ### 2.1 156 形状矩阵 ✓（`run-gen-0919-120836/metrics.tsv` ✓）
 
@@ -248,6 +249,25 @@ arms / seq 各降 ≈0.8–1.0s ✓，与 §2.10 仪器给出的 verify 884ms / 
 verify 本就只有十几毫秒 ✓，落回噪声 ✓。水线 538 · 63 · 64 · 8 ✓，指纹 `1fc4a77b` ✓；包线常量 doc
 里「verify 占 97%」那句也随本轮改成「两轴对 pass 都只有线性代价」✓（支配检查改由支配树回答），该注释
 订正重建为 `f4984178`，水线复跑同绿 ✓。
+
+### 2.12 直接 `zcall` 的调用实参与 child frame（2026-11-04，本机 WSL2，Debug）
+
+**口径**：`tests/zcall-param-frame-transfer.zig`（3 个 `u32` 参数，callee 内一次 `@yield`）；修前读数
+在同一形状的探针上取得（符号名不影响计数）。读数来自 `--verbose-air` 与 `--verbose-llvm-ir`（优化前 IR = pass
+产物），只统计 `caller` 这一个 lowered zfn；指纹 `094f7d6d`。
+
+| 量 | 修前 | 修后 | Δ |
+|---|---|---|---|
+| caller AIR 指令 / 字节 | 66 / 594 B | 61 / 549 B | −5 条 / −45 B |
+| caller 优化前 LLVM IR 指令 | 30 | 24 | −6 条（3 GEP + 3 load；AIR 新增的 `bitcast` 在 opaque pointer 下折叠） |
+| caller 从 child frame 读参数的 load | 3 | 0 | −3 |
+| callee 从自身 frame 读参数的 load | 4 | 4 | Δ0（参数传递本体未动） |
+| `call @callee` 的 LLVM 实参 | trace + task + frame + result | 同左 | Δ0 |
+
+**读法**：修前的 3 条 load 已经是死值——backend 的 ABI 收窄从 `param_types.len - 3` 起走
+（`iterateParamTypes`），user 实参根本不进 LLVM 原型，`-OReleaseFast` 下它们本来就被 DCE。所以收益在
+**Debug 机器码 / AIR 体积**，Release 运行期 **Δ0**。`call` 的 LLVM 形态修前修后相同：这不是一次机器
+ABI 改动，而是把 AIR 的 call 形状对齐到 spec §4 已声明的“恒 3 参数”。
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 

@@ -323,7 +323,7 @@ Frame(f) = {
    **首入一次性**——R 标定位于其后，见下；每次重驱都重置则子无限重启，§5.4 整体不成立）
 2. **store args → children.c{k}.params 槽**（首入一次性；参数不可变——args 表达式求值一次；
    z_task 侧为每次重传（调用实参语义），纯表达式不可区分，有副作用者以一次为准，属有意改进）
-3. **R_k 标定（恢复点；位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（传 result_ptr = caller 槽，见下条）：
+3. **R_k 标定（恢复点；位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒三参 `(task, frame, result)`，user args 只经 `children.c{k}.params` 传递；传 result_ptr = caller 槽，见下条）：
    - callee `.yielded` → **caller 存自己 frame.pc = R_k 偏移（label − &base）→ return .yielded**（级联挂起）
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 zcall 表达式值 → 继续执行
    （注：旧文"zcall 之后 label"指"参数就绪之后"，非整个表达式之后——否则子永不推进，

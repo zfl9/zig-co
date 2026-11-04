@@ -14,11 +14,11 @@
 
 ## 1. zfn 内的优化面缺口（open，优化质量）
 
-**状态**：open（2026-10-29 派发形状审查；表内两项与 §1.1 都不影响正确性）。
+**状态**：open（2026-10-29 派发形状审查；表内两项都不影响正确性）。
 
 审查结论：派发形状本身是对的（入口 = `load pc` + dense `switch`，无 `blockaddress`/`indirectbr`；
 `zcall` 与 `@spawn` 首驱都是直接调用，同 module 内可被 LLVM 内联）。表内两项是同一份审查里
-落在优化面的缺口，按修法风险从低到高排；§1.1 另列一项代码走查发现的冗余。
+落在优化面的缺口，按修法风险从低到高排。
 
 | 缺口 | 症状与机理 | 修法 | 验收 |
 |---|---|---|---|
@@ -28,27 +28,6 @@
 **复现**：`work/tools/gates/check-dispatch-shape.py`（派发形状）＋上表两处引用的探针形状。
 
 **非目标**：帧版式 padding 重排（`docs/perf-baseline.md` 已论证收益 ≤4%）；头部大小随 `Result`/`ResumeArg` 增长（设计取舍）。
-
-### 1.1 zcall 恢复点的 user args 重载（open，性能/ABI）
-
-**状态**：open（2026-11-03 代码走查；不影响正确性，暂无探针）。
-
-`emitChildCall` 在 continuation label 之后从 child frame 重新 load 每个 user arg，再交给
-`appendChildCall`。参数实际不是靠 call 的 user args 传递：caller setup 已把参数写进
-`child.params`，callee prologue 又把每个 user `.arg` 的 use 改成从 frame load。因此就 lowered
-callee 的参数读取而言，这些 call args 是死的；重载不是参数传递。
-
-重载仍存在，是因为 direct zcall 的 `.call` 按 callee 的完整函数类型构造（user params + hidden
-triple）；resume 的 dispatch 边不支配 label 之前的 SSA args，只能用 child frame 里的同类型值填满
-这些位置。
-
-影响：每次进入这个 call site（首入和 resume）多 N 条 frame load；callee 被内联后 LLVM 可能 DCE，
-不内联就是真实开销。候选修法：direct zcall 也走 hidden-triple-only 的 erased ABI（`emitDriveCall`
-已如此），或证明 callee 不读这些位置后传 undef 或其它不依赖 frame load 的值。前者是 ABI 改动，
-后者是跨函数不变量；两者都不与命名清理混做。
-
-**验收**：resume 后不再为每个 user arg 发 frame load，或给出必须保留的判词；若改 ABI，补一个
-resume 后参数位置的形状钉与性能读数。
 
 ### 1.2 局部放置：把“地址发布即进帧”换成逃逸/别名判据（open，重构）
 
@@ -125,14 +104,14 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 4. 当前水线（唯一基准）
 
-指纹 `64a0930515bd74e7c8e23012886ccb3a273801f44d869b764ba651c0523eefc7`
+指纹 `094f7d6d16bb2768a4e5f0d521348884dd69444d6d27739180854f222b5e8f84`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-04，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh frame-align typeinfo tuple spawn-align` **7/7 PASS**；
-`./work/run-reject.sh` **81/81 REJECT**；
-`./work/gates.sh --only source-doc-refs,glossary,work-tree` **3/3 pass / 0 red / 0 skip**（filtered=30）。
-上一指纹（`6a64192f`）的全量读数是 `./work/run-tests.sh` **631/631 PASS**、`./work/gates.sh` **33/33**；
-按“上一轮全量 + 本轮 keyword 子集”的口径引用，不把它当成当前指纹的全量覆盖。
+`./work/run-tests.sh` 全量 **632/632 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
+`./work/gates.sh` **34/34 pass / 0 red / 0 skip**。
+上一指纹（`64a09305`）是抽样读数（`frame-align typeinfo tuple spawn-align` 7/7、
+`--only source-doc-refs,glossary,work-tree` 3/3）；再上一指纹（`6a64192f`）的全量读数是
+631/631、33 门。本轮语料 632 例 = 631 + 新增的 `tests/zcall-param-frame-transfer.zig`。
 
 未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
 

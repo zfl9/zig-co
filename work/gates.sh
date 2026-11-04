@@ -318,6 +318,12 @@ gate placement-reach python3 "$G/check-placement-reach.py"
 # exactly what LLVM refuses to inline (see work/tools/gates/check-dispatch-shape.py). Nothing else notices:
 # the program still runs and the frames still report the same bytes, so only the IR says it.
 gate dispatch-shape python3 "$G/check-dispatch-shape.py"
+# Direct zcall ABI check: a lowered zfn takes only the hidden triple, so the caller must not reload
+# the parameters it stored into the child frame. The backend drops the user-argument positions, so a
+# reload is dead weight no case can observe -- only the pre-optimization IR shows the loads
+# (work/tools/gates/check-zcall-frame-transfer.py). The callee's own frame loads are the positive
+# control that the parameter transfer itself is still through the frame.
+gate zcall-frame-transfer python3 "$G/check-zcall-frame-transfer.py"
 # Branch hint check: `@branchHint` rides on the AIR prongs, and collapsing a `cond_br` into
 # `z_cond_br` links (or re-emitting a `switch_br` without its hint bags) silently drops it -- the
 # same arms still run, so only the pre-optimization IR shows the missing `!prof` branch weights.

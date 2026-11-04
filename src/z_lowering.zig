@@ -2344,23 +2344,21 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
 
 // ==== Child call and union helpers ====
 
-/// Append the child's call (callee + owned user args + the hidden triple;
-/// params share the source with inner).
+/// Append the child's call: the callee plus the hidden triple. A lowered zfn takes no user
+/// arguments -- the caller wrote them into the child frame's parameter section and the callee's
+/// prologue reads them back -- so the argument list is the ABI's three pointers and nothing more.
 fn appendChildCall(
     pt: Zcu.PerThread,
     sema: *Sema,
     writer: *LowerWriter,
     callee: Air.Inst.Ref,
-    user_arg_refs: []const Air.Inst.Ref,
     task_arg_ref: Air.Inst.Ref,
     child_frame_ref: Air.Inst.Ref,
     result_arg_ref: Air.Inst.Ref,
 ) Zcu.SemaError!Air.Inst.Index {
     const gpa = pt.zcu.gpa;
-    const new_args_count: usize = user_arg_refs.len + z_hidden_param_count;
-    const call_pay = try sema.addExtra(Air.Call{ .args_len = @intCast(new_args_count) });
-    try sema.air_extra.ensureUnusedCapacity(gpa, new_args_count);
-    for (user_arg_refs) |arg| sema.air_extra.appendAssumeCapacity(@intFromEnum(arg));
+    const call_pay = try sema.addExtra(Air.Call{ .args_len = z_hidden_param_count });
+    try sema.air_extra.ensureUnusedCapacity(gpa, z_hidden_param_count);
     sema.air_extra.appendAssumeCapacity(@intFromEnum(task_arg_ref));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(child_frame_ref));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(result_arg_ref));
@@ -8440,45 +8438,26 @@ const Emitter = struct {
         else
             null;
         const result_arg: Air.Inst.Ref = if (result_opt) |opt| opt.toRef() else self.base_refs.null_opt_anyopaque_ref;
-        // The dynamic edge enters at the continuation, so the call's operands have to be read on
-        // this side of the label: a value defined before the call site does not dominate a block
-        // the dispatch jumps into, which is what the flat verifier rejects and what LLVM refuses
-        // to compile outright. The setup above wrote every argument that owns a slot into the child
-        // frame's parameter section, so read those back from there -- on a resume that is the first
-        // drive's value, which is what the child would have been given anyway. An argument without
-        // a slot has no storage to read and is passed as the one value its type has.
-        var call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
-        defer call_args.deinit(self.gpa);
-        var arg_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer arg_body.deinit(self.gpa);
-        var slot_pos: usize = 0;
-        for (site.user_args.items) |arg| {
-            if (try paramNeedsSlot(self.sema, arg.param_ty)) {
-                const param_ptr = try self.writer.appendFieldPtr(
-                    Air.internedToRef((try naturalPtrType(self.pt, arg.param_ty)).toIntern()),
-                    resume_typed.toRef(),
-                    z_frame_field_param_base + slot_pos,
-                );
-                const param_load = try self.writer.appendLoad(Air.internedToRef(arg.param_ty.toIntern()), param_ptr.toRef());
-                try arg_body.appendSlice(self.gpa, &.{ param_ptr, param_load });
-                try call_args.append(self.gpa, param_load.toRef());
-                slot_pos += 1;
-            } else {
-                // The call's argument array keeps one position per declared parameter, because codegen
-                // locates the hidden triple by `param_types.len - 3`; shortening it would misplace
-                // them. A single-valued parameter needs no load: its one value is what the callee's
-                // body uses in place of an `.arg`.
-                const single = (try singleValueRef(self.sema, arg.param_ty)) orelse
-                    abortCompilation("parameter without a slot but with more than one value", .{});
-                try call_args.append(self.gpa, single);
-            }
-        }
+        // The call carries the ABI's three pointers, not the callee's user parameters: the setup
+        // above wrote those into the child frame and the callee's prologue reads them back. Naming
+        // the task head's `entry` type states that in the AIR -- it is the same erased function
+        // pointer `@spawn` stores and the drive calls through, and the type the backend already
+        // lowers a zfn prototype to. The cast has to sit after the label: the resume edge enters
+        // there, so a value defined on the first-drive path does not dominate it, while the callee
+        // reference is an interned constant. With opaque pointers the cast folds away, so the LLVM
+        // call is unchanged.
+        const task_ty = self.tables.task_ty orelse
+            abortCompilation("child call without a task type", .{});
+        const entry_ty = task_ty.fieldType(z_task_field_entry, self.pt.zcu);
+        const erased_callee = try self.writer.appendBitcast(
+            Air.internedToRef(entry_ty.toIntern()),
+            site.callee_ref,
+        );
         const call = try appendChildCall(
             self.pt,
             self.sema,
             &self.writer,
-            site.callee_ref,
-            call_args.items,
+            erased_callee.toRef(),
             self.task_arg_ref,
             child_any.toRef(),
             result_arg,
@@ -8493,8 +8472,7 @@ const Emitter = struct {
             z_frame_field_pc,
         );
         const pc_store = try self.writer.appendStore(pc_ptr_inst.toRef(), pc_value);
-        try self.body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any });
-        try self.body.appendSlice(self.gpa, arg_body.items);
+        try self.body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any, erased_callee });
         if (result_any) |any| try self.body.append(self.gpa, any);
         if (result_opt) |opt| try self.body.append(self.gpa, opt);
         try self.body.appendSlice(self.gpa, &.{ call, cmp, pc_ptr_inst, pc_store });
