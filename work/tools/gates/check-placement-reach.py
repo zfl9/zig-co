@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check that every delivery keeps all of its placements reachable, for call results, container slots
-and yield values.
+and resume values.
 
 The emitter places each call result in one of three places: the consumer's own location when a single
 consumer is a delivery shape (`direct`), an entry-zone stack slot when every read stays inside the run
@@ -19,7 +19,7 @@ when a placement reports no slot.
 Three pins carry it, one per delivery, and all run in a single engine invocation because the keyword
 filter matches any of the names: `tests/zcall-result-placement.zig` claims all three call-result
 placements, `tests/value-container-placement.zig` claims both container placements, and
-`tests/yield-value-placement.zig` claims both yield placements together with the loop shapes that
+`tests/resume-value-placement.zig` claims both resume-value placements together with the loop shapes that
 make the decision dangerous (a value written and read inside one iteration is safe, a read that
 crosses the iteration's second yield is not). The counts are summed over the lowered zfns of each
 case, and the per-zfn split is not asserted: a refactor may move a slot between zfns as long as every
@@ -48,17 +48,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins, sum_event_fields  # noqa: E402 (sibling helper, located by its own marker)
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
-CASES = ("zcall-result-placement", "value-container-placement", "yield-value-placement")
+CASES = ("zcall-result-placement", "value-container-placement", "resume-value-placement")
 RUN_ROOT = "work/log/gate-placement-reach"
 CALL_RESULT_PLACEMENTS = ("direct", "stack", "frame")
 CONTAINER_PLACEMENTS = ("stack", "frame")
-YIELD_PLACEMENTS = ("direct", "frame")
+RESUME_VALUE_PLACEMENTS = ("direct", "frame")
 CALL_RESULT_LINE = re.compile(
-    r"call-result-placement: direct=(\d+) stack=(\d+) frame=(\d+)"
-    r" stack_bytes=(\d+) frame_bytes=(\d+)"
+    r"call-result-placement: total=\d+ direct=(\d+) stack=(\d+) frame=(\d+)"
+    r" direct_bytes=\d+ stack_bytes=\d+ frame_bytes=\d+"
 )
-CONTAINER_LINE = re.compile(r"value-container-placement: stack=(\d+) frame=(\d+)")
-YIELD_LINE = re.compile(r"yield-value-placement: direct=(\d+) frame=(\d+)")
+CONTAINER_LINE = re.compile(r"value-container-placement: total=\d+ stack=(\d+) frame=(\d+)")
+RESUME_VALUE_LINE = re.compile(r"resume-value-placement: total=\d+ direct=(\d+) frame=(\d+)")
 
 
 def count_totals(pins, case: str, pattern: re.Pattern, fields: int) -> list[int]:
@@ -76,7 +76,7 @@ def main() -> int:
     for case, pattern, names in (
         (CASES[0], CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS),
         (CASES[1], CONTAINER_LINE, CONTAINER_PLACEMENTS),
-        (CASES[2], YIELD_LINE, YIELD_PLACEMENTS),
+        (CASES[2], RESUME_VALUE_LINE, RESUME_VALUE_PLACEMENTS),
     ):
         totals = count_totals(pins, case, pattern, len(names))
         summary = " ".join(f"{name}={count}" for name, count in zip(names, totals))

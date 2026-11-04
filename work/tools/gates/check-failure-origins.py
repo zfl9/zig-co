@@ -38,11 +38,11 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 # decision, so it lands here with its family rather than by accident. The family text is the one
 # `docs/failure-handling.md` documents: a helper's return is what decides who is told to act.
 FAILURE_HELPERS = {
-    "decodeFailure": "internal.decode.air, a read of the body did not hold",
-    "decodeFailureFmt": "internal.decode.air, log carries fields of this origin",
+    "decodeAirFailure": "internal.decode.air, a read of the body did not hold",
+    "decodeAirFailureFmt": "internal.decode.air, log carries fields of this origin",
     "decodeCalleeFailure": "internal.decode.callee, the callee a zcall names could not be read",
     "instructionFailure": "shape.instruction, with the tag the message names",
-    "driveFailure": "internal.decode.drive, the @resume/@cancel family",
+    "decodeDriveFailure": "internal.decode.drive, the @resume/@cancel family",
     "emittedBodyFailure": "internal.check.emitted_body, an emitted-body verification failure",
 }
 

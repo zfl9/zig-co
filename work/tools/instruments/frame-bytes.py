@@ -38,13 +38,14 @@ LIVE_ACROSS_SUSPEND_RE = re.compile(r"live-across-suspend: kind=(\w+)")
 PROMOTION_RE = re.compile(r"local-promotion: reason=(\w+)")
 # The on-demand spill ratio. A definition whose uses all stay in its own segment never gets a
 # frame slot, so the gap between the two numbers is what the linear test keeps in registers.
-SPILL_RE = re.compile(r"spill-placement: candidates=(\d+) frame=(\d+)")
+SPILL_RE = re.compile(r"spill-placement: total=(\d+) frame=(\d+) off_frame=\d+ frame_bytes=\d+")
 # The same question for the locals group: call results, containers, allocs, resume values and
 # loop-switch operands that asked for a slot against the ones that took one. The gap is what the
 # delivery placements kept on the stack or delivered in place.
-LOCAL_PLACEMENT_RE = re.compile(
-    r"local-placement: candidates=(\d+) frame=(\d+) frame_fields=(\d+) "
-    r"bytes=(\d+) largest_bytes=(\d+)"
+LOCALS_PLACEMENT_RE = re.compile(
+    r"locals-placement: total=(\d+) direct=\d+ stack=\d+ frame=(\d+) "
+    r"direct_bytes=\d+ stack_bytes=\d+ frame_bytes=(\d+) frame_slots=(\d+) "
+    r"max_slot_bytes=(\d+)"
 )
 
 
@@ -73,11 +74,11 @@ def main() -> int:
     # shapes.
     live_across_suspend: dict[str, list[int]] = {}
     promoted: dict[str, list[int]] = {}
-    spill_candidates = 0
+    spill_total = 0
     spill_slots = 0
     spill_lines = 0
     spill_cases = 0
-    local_candidates = 0
+    local_total = 0
     placed_locals = 0
     local_lines = 0
     local_cases = 0
@@ -102,26 +103,26 @@ def main() -> int:
                 entry = table.setdefault(hit.group(1), [0, 0])
                 entry[0] += 1
                 seen.add(hit.group(1))
-            match = LOCAL_PLACEMENT_RE.search(line)
+            match = LOCALS_PLACEMENT_RE.search(line)
             if match is not None:
-                defs, slots, fields, slot_bytes, largest_slot_bytes = map(int, match.groups())
+                total, slots, slot_bytes, fields, max_slot_bytes = map(int, match.groups())
                 if slots != fields:
                     sys.exit(
                         f"local counts: {slots} slot(s) but {fields} frame field(s) in {path.name}; "
                         "a slot was appended outside the counted placements"
                     )
-                local_candidates += defs
+                local_total += total
                 placed_locals += slots
                 local_fields += fields
                 local_bytes += slot_bytes
                 # One slot always survives, so sharing every slot could recover at most the rest.
-                local_ceiling += slot_bytes - largest_slot_bytes
+                local_ceiling += slot_bytes - max_slot_bytes
                 local_share[slots] = local_share.get(slots, 0) + 1
                 local_lines += 1
                 case_locals += 1
             match = SPILL_RE.search(line)
             if match is not None:
-                spill_candidates += int(match.group(1))
+                spill_total += int(match.group(1))
                 spill_slots += int(match.group(2))
                 spill_lines += 1
                 case_spills += 1
@@ -183,13 +184,13 @@ def main() -> int:
     print(f"{'padding':>9} {realm_bytes - total_bytes:>8} {(realm_bytes - total_bytes) / frames:>10.1f}")
 
     if local_lines:
-        if placed_locals > local_candidates:
-            sys.exit(f"local counts: {placed_locals} slot(s) over {local_candidates} candidate(s)")
-        off_frame = local_candidates - placed_locals
-        share = 100 * placed_locals / local_candidates
-        print("\nlocal placement (call results, containers, allocs, resume values, switch operands):")
-        print(f"{'candidates':>12} {local_candidates:>8}")
-        print(f"{'frame':>12} {placed_locals:>8} ({share:.1f}% of candidates)")
+        if placed_locals > local_total:
+            sys.exit(f"local counts: {placed_locals} slot(s) over {local_total} total value(s)")
+        off_frame = local_total - placed_locals
+        share = 100 * placed_locals / local_total
+        print("\nlocals placement (call results, containers, allocs, resume values, switch operands):")
+        print(f"{'total':>12} {local_total:>8}")
+        print(f"{'frame':>12} {placed_locals:>8} ({share:.1f}% of total)")
         print(f"{'off frame':>12} {off_frame:>8} ({100 - share:.1f}%)")
         print(
             f"  over {local_lines} planned body(ies) in {local_cases} case(s); "
@@ -201,19 +202,19 @@ def main() -> int:
                 f"{totals[GROUPS.index('locals')]} for the locals group"
             )
         at_most = sum(count for slots, count in local_share.items() if slots <= 1)
-        print(f"  reuse ceiling: {local_ceiling} B (bytes - largest slot, every body), "
+        print(f"  reuse ceiling: {local_ceiling} B (frame_bytes - max_slot_bytes, every body), "
               f"{local_ceiling / local_lines:.2f} B per body")
         print(f"  bodies with 0 or 1 local slot: {at_most} of {local_lines} "
               f"({100 * at_most / local_lines:.1f}%) -- sharing cannot help them")
 
     if spill_lines:
-        if spill_slots > spill_candidates:
-            sys.exit(f"spill counts: {spill_slots} slot(s) over {spill_candidates} candidate(s)")
-        kept = spill_candidates - spill_slots
-        share = 100 * kept / spill_candidates
-        print("\nspill placement (bodies that offered a slot candidate):")
-        print(f"{'candidates':>12} {spill_candidates:>8}")
-        print(f"{'frame':>12} {spill_slots:>8} ({100 - share:.1f}% of candidates)")
+        if spill_slots > spill_total:
+            sys.exit(f"spill counts: {spill_slots} slot(s) over {spill_total} total value(s)")
+        kept = spill_total - spill_slots
+        share = 100 * kept / spill_total
+        print("\nspill placement (bodies that offered register-value definitions):")
+        print(f"{'total':>12} {spill_total:>8}")
+        print(f"{'frame':>12} {spill_slots:>8} ({100 - share:.1f}% of total)")
         print(f"{'in register':>12} {kept:>8} ({share:.1f}%)")
         print(f"  over {spill_lines} planned body(ies) in {spill_cases} case(s); a slot is one frame field")
 

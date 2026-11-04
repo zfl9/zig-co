@@ -46,7 +46,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `glossary` | `check-glossary-anchors.py` | every code anchor in `docs/glossary.md` still names a symbol that exists |
 | `spec-refs` | `check-spec-refs.py` | a test comment states the constraint it relies on instead of a spec section number; the allowlist baseline is empty and only shrinks |
 | `source-doc-refs` | `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silent on upstream files that cite upstream's own docs |
-| `placement-reach` | `check-placement-reach.py` | every delivery keeps all of its placements reachable (call results, container slots, yield values) |
+| `placement-reach` | `check-placement-reach.py` | every delivery keeps all of its placements reachable (call results, container slots, resume values) |
 | `dispatch-shape` | `check-dispatch-shape.py` | a lowered zfn resumes through a switch over dense indexes, not through a computed address |
 | `branch-hints` | `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights and cold markers: the pre-optimization IR of an `if`, a `switch` (items, a multi-item case, a range, an else hint) and an eleven-case switch (second hint bag) carries the same `!prof` `branch_weights` as the plain twin, and a master switch keeps the `"cold"` operand bundle whose absence on a flattened `cond_br` is the documented boundary |
 | `live-across-suspend-reach` | `check-live-across-suspend-reach.py` | the loop-carried criteria stay reachable (spill sets, z instruction slots, allocs) |
@@ -106,7 +106,7 @@ disagree. None of them writes; anything that writes belongs one level up (see Ro
 
 | tool | how to run | produces |
 |---|---|---|
-| `frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, promotion reasons, the on-demand ratios (`local-placement: candidates=… frame=…`, `spill-placement: candidates=… frame=…`) and the slot-reuse ceiling (`bytes - largest_bytes`; exits when `frame != frame_fields` or the slot bytes disagree with the frame table) |
+| `frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, promotion reasons, the on-demand ratios (`locals-placement: total=… frame=…`, `spill-placement: total=… frame=…`) and the slot-reuse ceiling (`frame_bytes - max_slot_bytes`; exits when `frame != frame_slots` or the slot bytes disagree with the frame table) |
 | `corpus-footprint.py` | `[RUN_DIR] [--root DIR]` (defaults to this repository) | the task head and the allocator size class added to the frame counts, plus the head-8 layout projection |
 | `spawn-result.py` | `DIR [DIR...]` | the spawn target's return type against the unit's `ZTaskContext.Result` across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
 | `zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/tools/instruments/zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |

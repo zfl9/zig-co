@@ -144,15 +144,15 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 
 | 助手 | 返回的失败 | 用途 |
 |---|---|---|
-| `decodeFailure` | `internal.decode.air{origin}` | 前端布局、容器体、plan／普查表、spill 候选的读取不成立；`decode` 等阶段级 origin 可被多个守卫共用 |
-| `decodeFailureFmt` | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
+| `decodeAirFailure` | `internal.decode.air{origin}` | 前端布局、容器体、plan／普查表、spill 候选的读取不成立；`decode` 等阶段级 origin 可被多个守卫共用 |
+| `decodeAirFailureFmt` | 同上（日志带本原点的字段） | 需要 z instruction / body / instruction 细节的步骤 |
 | `decodeCalleeFailure` | `internal.decode.callee{origin}` | 读不动 `zcall` 点名的 callee：`callee-analysis`（ensure 它的体）、`callee-ies-unresolved`（它的推断错误集还开着） |
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
-| `driveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
+| `decodeDriveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
 | `emittedBodyFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的四项裁决：`duplicate`／`dominance`／`slot_align` 来自提交门（`checkEmittedBody` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
 | `spawnRefusal` | `shape.spawn{FrameTooLarge}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；带尺寸的那一个才进 shape |
 
-`decodeFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `decode`，可观测性
+`decodeAirFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `decode`，可观测性
 按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `.decode.air`。
 
 操作数走查的调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
@@ -212,7 +212,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 怎么看：`log.debug` 需要开 scope 过滤，Debug 构建本身**不**代表就会打 —— 加
 `--debug-log z_lowering`，或者全量跑时用 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`。
 普通调用下 grep 什么都拿不到，看起来和"这行根本不存在"一模一样（有人为此绕过一次弯路：
-`alloc-placement` 是按需提升唯一的观测口，过滤没开就像机制没干活）。
+`alloc-placement`/`locals-placement` 是按需提升的观测口，过滤没开就像机制没干活）。
 
 ### 词法
 
@@ -249,7 +249,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `self-check: <violation> ...` —— 自检失败：悬垂操作数、替换只读走查器，以及 lowered 体的八条不动量。
   只有不变量真的破了才打。`violation` 是封闭 token：两条独立检查（`dangling-operand`、
   `replace-on-read-only-walker`），加上 `LoweredAirViolation` 的八个 token（七个 `lowered-*` 加
-  `unlowered-z-inst`）——这八个由 `recordLoweredAirViolation` 一个助手写出并原样返回
+  `unlowered-z-inst`）——这八个由 `logLoweredAirViolation` 一个助手写出并原样返回
   `LoweredAirViolation`，调用方再把它放进 `Failure`；所以日志行与 ICE note 里的 token 是同一个字符串。
   字段规则：每条都点名它在体里的位置；读得到指令的给 `inst=`，读不到指令的给引起失败的那个量
   （`payload_offset=`／`body_len=`／`air_len=`，或 `depth=`／`cap=`）；能读 tag 的五条（`lowered-nested-body-unreadable`、
@@ -289,19 +289,29 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `frame-bytes: pc= params= locals= spills= child= total= align=...` —— 帧字节计数
   （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。
 - `frame-padding: pc= params= locals= spills= child= tail=...` —— 每个分组的 padding。
-- `local-placement: candidates=... frame=... frame_fields=... bytes=... largest_bytes=...` ——
+- 所有 placement 事件同一形状：`total` 是事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的
+  计数，`*_bytes` 是字节；各放置计数之和等于 `total`（spill 的 `off_frame` 是未落槽部分）。
+- `locals-placement: total=... direct=... stack=... frame=...
+  direct_bytes=... stack_bytes=... frame_bytes=... frame_slots=... max_slot_bytes=...` ——
   每个落成的帧上，申请过帧内局部槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
-  对上了实际拿到帧槽的数量，外加该帧自己的局部字段数、字节与最大槽的字节。`frame_fields`
-  必须等于 `frame`：在计数范围之外塞进去的槽，否则会读成"全覆盖"。`bytes - largest_bytes` 给出
-  槽位复用最多还能省多少的上界。`work/tools/instruments/frame-bytes.py` 聚合这行，两处对不上就退出。
-- `spill-placement: candidates=... frame=...` —— 每个落成的帧上，发射顺序提供了多少个寄存器值
-  定义、其中多少个需要帧槽；差额就是线性测试留在寄存器里的那些。`work/tools/instruments/frame-bytes.py` 聚合
-  比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
+  按放置分成 direct / stack / frame 三档，外加该帧自己的局部字段数、帧字节与最大槽字节。
+  `frame` 必须等于 `frame_slots`：在计数范围之外塞进去的槽，否则会读成"全覆盖"。
+  `frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。
+  `work/tools/instruments/frame-bytes.py` 聚合这行，两处对不上就退出。
+- `alloc-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
+  每个落成的帧上，`.alloc` 局部（用户 `var` 与编译器生成的局部）的放置：留在原生栈的进 `stack`，
+  其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。
+- `spill-placement: total=... frame=... off_frame=... frame_bytes=...` ——
+  每个落成的帧上，发射顺序提供了多少个寄存器值定义（`total`）、其中多少个实际拿到帧槽
+  （`frame`）；`off_frame` 是同段留寄存器或不占槽的零宽定义，`frame_bytes` 是实际
+  槽的字节和。`work/tools/instruments/frame-bytes.py` 聚合比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
   会把同一个体数两次。
-- `call-result-placement: direct=... stack=... frame=...` /
-  `value-container-placement: stack=... frame=...` /
-  `yield-value-placement: direct=... frame=...` —— 投递放置计数：每类值走了哪个放置
-  （`work/tools/gates/check-placement-reach.py` 解析这些形状，并断言每个放置仍被命中）。
+- `call-result-placement: total=... direct=... stack=... frame=...
+  direct_bytes=... stack_bytes=... frame_bytes=...` /
+  `value-container-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` /
+  `resume-value-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
+  投递放置计数。`total` 是该事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的数量，`*_bytes` 是该放置
+  承载的类型的字节和（`work/tools/gates/check-placement-reach.py` 解析这些形状，并断言每个放置仍被命中）。
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/tools/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是它**活在哪**
@@ -310,7 +320,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   里的 loop-carried 说的是**回边携带**，是另一个概念——两者不共用词根，`grep live-across-suspend`
   与 `grep loop_carried` 各查各的。
 - `local-promotion: reason=...` / `local-promotion-also: inst=... reason=... also_reason=...` /
-  `local-no-segment: role=def|use tag=... is_member=...` / `alloc-placement: allocs=... stack=...` /
+  `local-no-segment: role=def|use tag=... is_member=...` / `alloc-placement: total=... stack=... frame=...` /
   `store-of-alloc: context=... inst=... air_len=...` —— 提升、段、按需放置三种分析要 grep 的分类行
   （原始普查记录在 git 历史；帧字节/ROI 文档里有对应读数，其中帧字节那行是唯一
   有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的分类，所以这些名字是分析
@@ -338,9 +348,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   能力，不是守卫的问题。
 - **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
   `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活夹具。
-- **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 31 个无尺寸 origin、`driveFailure` 的 3 个、
-  `decodeCalleeFailure` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeFailure` /
-  `decodeFailureFmt` 的 41 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
+- **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 31 个无尺寸 origin、`decodeDriveFailure` 的 3 个、
+  `decodeCalleeFailure` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeAirFailure` /
+  `decodeAirFailureFmt` 的 41 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
   个，所以运行期是 46 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
   隐藏实参、`spawn_alloc` 的三参调用、drive 的 status 类型）或 pass 自己派生的 plan／体树表。
   Sema 先 `checkZCallArity`／`checkCallArgumentCount`／`isZFn` 检查才发射，所以前端能拒的形状在

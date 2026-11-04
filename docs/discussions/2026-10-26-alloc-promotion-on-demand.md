@@ -253,7 +253,7 @@ the frame"** —— 不是不能做，是不值得做。
      user_seg != alloc_seg    → different_segment
      循环携带                 → loop_carried
      不是 plain access        → address_outlives_run
-③ 一条都没触发 ⇒ 驻留栈（`alloc-placement: allocs=<候选> stack=<驻留>`）
+③ 一条都没触发 ⇒ 驻留栈（`alloc-placement: total=<候选> stack=<驻留> frame=<进帧>`）
 ```
 
 第一步**立即返回**；第二步起在循环里只**记录**（`fired.insert`），因为同一个 local 可能同时踩
@@ -300,14 +300,15 @@ and a rule that blocks most locals is the one whose necessity is worth proving"*
 ```bash
 ./zig build-exe tests/locals-var.zig -femit-bin=work/tmp/scratch/x \
     --debug-log z_lowering \
-    2>&1 | grep -E 'local-promotion|alloc-placement'
+    2>&1 | grep -E 'local-promotion|alloc-placement|locals-placement'
 ```
 
 输出形状：
 
 ```
 debug(z_lowering): local-promotion: reason=different_segment
-debug(z_lowering): alloc-placement: allocs=1 stack=0
+debug(z_lowering): alloc-placement: total=1 stack=0 frame=1 stack_bytes=0 frame_bytes=4
+debug(z_lowering): locals-placement: total=2 direct=0 stack=1 frame=1 direct_bytes=0 stack_bytes=4 frame_bytes=4 frame_slots=1 max_slot_bytes=4
 ```
 
 全量语料走矩阵入口：
@@ -318,7 +319,7 @@ python3 work/tools/instruments/frame-bytes.py
 ```
 
 `frame-bytes.py` 的 `PROMOTION_RE = re.compile(r"local-promotion: reason=(\w+)")` 是**通配**抓取，
-所以理由名改名后无需改工具；它还读 `local-placement` 与 `spill-placement` 的候选/槽位行。
+所以理由名改名后无需改工具；它还读 `locals-placement` 与 `spill-placement` 的候选/槽位行。
 
 ### 6.2 分布
 
@@ -335,11 +336,11 @@ python3 work/tools/instruments/frame-bytes.py
 `station_arg` 已退役（地址发布规则覆盖其形状），现行为六条；上表只作历史读数，不能拿来当现行
 规则集的分布。
 
-**2026-10-27 抽样**（14 个含 suspend 的测试点）：`alloc-placement: allocs=33 stack=0`；分布
+**2026-10-27 抽样**（14 个含 suspend 的测试点）：`alloc-placement: total=33 stack=0 frame=33`；分布
 `loop_carried` 20、`different_segment` 10、`address_outlives_run` 2、`no_segment` 1。
 
-**当前全量放置读数**（2026-11-04，631 例，`z_lowering` 日志）：`alloc-placement: allocs=460
-stack=53`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（见 `docs/open-issues.md` §1.2）。
+**当前全量放置读数**（2026-11-04，631 例，`z_lowering` 日志）：`alloc-placement: total=460
+stack=53 frame=407`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（见 `docs/open-issues.md` §1.2）。
 这轮只记录了放置与 `address_outlives_run` 的份额，没有按 reason 重新分布；六条规则的完整 census
 要等下一次带 `--debug-log z_lowering` 的全量运行。
 
@@ -351,7 +352,7 @@ stack=53`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（见 `d
 | **同段**，但一次 `@atomicLoad(&x)` | `reason=use_shape` ❌ |
 | **同段**，但 `&x` 流向 spawn | `reason=use_shape`（`ref` 先命中）❌ |
 
-现行事件名是 `alloc-placement: allocs=… stack=…` 与 `local-promotion: reason=…`；上表保留探针
+现行事件名是 `alloc-placement: total=… stack=… frame=…`、`locals-placement: total=… direct=… stack=… frame=…` 与 `local-promotion: reason=…`；上表保留探针
 当时的读数，没有重跑。
 
 ⇒ **"同段"是必要条件，不是充分条件。**
@@ -362,12 +363,12 @@ stack=53`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（见 `d
 
 ### 6.4 spills 侧的按需比率（2026-10-27，`run-tests-1027-110039`）
 
-`spill-placement: candidates=<候选> frame=<槽位>` 把 spill 那一半的"按需"变成可量化的比率：
+`spill-placement: total=<候选> frame=<槽位> off_frame=<未落槽> frame_bytes=<槽字节>` 把 spill 那一半的"按需"变成可量化的比率：
 
 | 量 | 值 |
 |---|---|
 | 候选（有段、需要判定的寄存器值定义） | **8,365** |
-| 实际拿到槽位 | **207（2.5%）** |
+| `frame`（当时按 `defs.len` 计） | **207（2.5%）** —— 零宽定义也计入；现行 `frame` 只数实际槽 |
 | 同段留在寄存器 | **8,158（97.5%）** |
 | 覆盖 | 989 个 planned body / 552 例；993 帧 |
 
@@ -380,7 +381,7 @@ stack=53`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（见 `d
 
 ### 6.5 locals 侧的按需比率（2026-10-27，`run-tests-1027-115942`）
 
-`local-placement: candidates=<候选> frame=<槽位> frame_fields=<字段> bytes=<槽字节> largest_bytes=<最大槽>`
+`locals-placement: total=<候选> direct=<直接> stack=<栈> frame=<槽位> direct_bytes=<直接字节> stack_bytes=<栈字节> frame_bytes=<槽字节> frame_slots=<字段> max_slot_bytes=<最大槽>`
 覆盖**全部**会要本地槽位的阶梯，不只是 allocs：
 
 | 阶梯 | 候选 | 槽位 | 未进帧 |
@@ -388,12 +389,12 @@ stack=53`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（见 `d
 | `alloc`（`alloc-placement`） | 437 | 391 | 46（栈驻留） |
 | 调用结果（`call-result-placement`） | 306 | 81 | 225（栈 177 + 直接 48） |
 | 值容器（`value-container-placement`） | 109 | 43 | 66（栈） |
-| resume 值（`yield-value-placement`） | 59 | 7 | 52（直接） |
+| resume 值（`resume-value-placement`） | 59 | 7 | 52（直接） |
 | 循环 switch 操作数 | 15 | 15 | 0（该阶梯只有帧） |
 | **合计** | **926** | **537（58.0%）** | **389（42.0%）** |
 
 对照帧字节（同轮）：`locals` 组 **3,753 B**（组和 12,207 的 **30.7%**，均帧 **3.8 B**），
-即一个本地槽平均 ≈7.0 B。`local-placement` 的 `frame` 必须等于 `frame_fields`，槽字节必须等于
+即一个本地槽平均 ≈7.0 B。`locals-placement` 的 `frame` 必须等于 `frame_slots`，`frame_bytes` 必须等于
 帧表 `locals`；工具在两处对不上时直接退出。
 
 **这对槽位复用意味着什么**：spills 侧（§6.4）上限 1,260 B / 207 槽；locals 侧是 **537 槽 /
@@ -401,13 +402,13 @@ stack=53`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（见 `d
 信息（哪些槽的区间不相交），这一层还没有读数，不要拿槽位数当收益。
 
 **一致性核对**（两处独立求和，2026-10-27 手工做过一次）：四条阶梯线的候选/槽位之和 = **911 / 522**；
-`local-placement` 合计 = 926 / 537；差额 **15 / 15** 恰好是循环 switch 那一档（没有单独的阶梯行，
+`locals-placement` 合计 = 926 / 537；差额 **15 / 15** 恰好是循环 switch 那一档（没有单独的阶梯行，
 且它只有帧档）。差额相等说明聚合没有漏掉第二个未登记的阶梯。
 
 ### 6.6 槽位复用的上界：942 B，不做（2026-10-27，`run-tests-1027-122644`）
 
-`local-placement` 补齐了 `frame_fields`／`bytes`／`largest_bytes`，于是"完美复用能省多少"有了
-**上界**：每帧至少留一个槽 ⇒ 省下 ≤ `bytes - largest_bytes`。
+`locals-placement` 补齐了 `frame_slots`／`frame_bytes`／`max_slot_bytes`，于是"完美复用能省多少"有了
+**上界**：每帧至少留一个槽 ⇒ 省下 ≤ `frame_bytes - max_slot_bytes`。
 
 | 量 | 值 |
 |---|---|
@@ -418,20 +419,20 @@ stack=53`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（见 `d
 **结论：槽位复用不做**（按实测否决，不是"以后再说"）。上界已 <1 B/帧，真实收益更小（生命周期重叠、
 大小/对齐兼容只会继续压缩）；八成 body 连共享机会都没有。若重开，需要的证据是语料形状改变。
 
-两处对账由 `frame-bytes.py` 内置（不符即退出）：`frame == frame_fields`（537/537）、槽字节 == 帧表
+两处对账由 `frame-bytes.py` 内置（不符即退出）：`frame == frame_slots`（537/537）、槽字节 == 帧表
 `locals`（3,753）。第三处"与四条阶梯线之和差 15/15（循环 switch 档）"是 §6.5 的手工核对，不在
 工具里。
 
 ## 7. 诚实边界
 
 - **按需放置不是零收益，但也不是主战场**：2026-10-27 的 14 点抽样是 0/33 驻留，2026-11-04 的全量
-  读数已是 `allocs=460 stack=53`（约 11.5%）。这个机制的价值是"不亏"而非"大赚"，它只在单段 local
+  读数已是 `total=460 stack=53 frame=407`（栈驻留约 11.5%）。这个机制的价值是"不亏"而非"大赚"，它只在单段 local
   上省字节；`loop_carried` 占多数说明"循环里的 local 基本都不驻留"是真实形状。
 - **槽位不复用 —— 已实测否决（§6.6）**：`FrameLayout.appendSpillSlot`/`appendLocalSlot` 每个 def
-  一个独立槽位。上界 `bytes - largest_bytes` 全语料 **942 B（0.95 B/帧）**、八成 body 只有 0 或 1 个
+  一个独立槽位。上界 `frame_bytes - max_slot_bytes` 全语料 **942 B（0.95 B/帧）**、八成 body 只有 0 或 1 个
   本地槽 ⇒ 不值得做；理由已从"没记录成决定"升级为"有上界的否决"。
-- **spills 侧的比率已可量**（2026-10-27 起）：`analyzeSpills` 把候选数记进 `SpillPlan.candidates`，
-  槽位落盘处打 `spill-placement: candidates=… frame=…`（**不在**分析处打：计划重建会用相等的集合
-  重跑分析，打在那里会把一个体算两次）。全量读数见 §6.4：候选 **8,365** → 槽位 **207（2.5%）**。
+- **spills 侧的比率已可量**（2026-10-27 起）：`analyzeSpills` 把候选数记进 `SpillPlan.total_count`，
+  槽位落盘处打 `spill-placement: total=… frame=… off_frame=…`（**不在**分析处打：计划重建会用相等的集合
+  重跑分析，打在那里会把一个体算两次）。全量读数见 §6.4：候选 **8,365** → `frame` **207（2.5%）**（历史口径，当时 `frame` = `defs.len`；现行 `frame` 是实际槽数）。
 - 本文的六条规则描述针对 **locals**；`analyzeSpills` 用的是同一套段/循环判据，但规则集更小
   （只有 `use_seg > def_seg` 与 `useIsLoopCarried`，没有 `address_outlives_run` 那类形状检查）。

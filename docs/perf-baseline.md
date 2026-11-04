@@ -61,9 +61,9 @@
 ### 2.3 yield 恢复值槽放置 ✓（2026-09-19 ✓，终态 = **direct / frame 两个放置** ✓）
 
 * **156 矩阵：0 变化** ✗（`frame_bytes` 仍 **8604** ✓）—— 形状生成器**不用有值 `@yield`** ✓ ⇒ 矩阵测不到这个放置 ✓（= 仪器盲区 ✓，已记 §4 ✓）。
-* **语料（492 例 / 879 帧 ✓）**：诊断行 `flat cfg yield slot:`（今 `yield-value-placement:`）合计 ✓ —— 有值 `@yield` 共 **40** 个 ✓ ⇒ **36 走 direct 放置**（**152 B 不进帧** ✓，且**连复制都省了** ✗：旧的栈档还要一条 `alloc` + head 的 load/store ✓）、**4 走帧槽**（16 B、需要 head 复制 ✓）✓。
+* **语料（492 例 / 879 帧 ✓）**：诊断行 `flat cfg yield slot:`（今 `resume-value-placement:`）合计 ✓ —— 有值 `@yield` 共 **40** 个 ✓ ⇒ **36 走 direct 放置**（**152 B 不进帧** ✓，且**连复制都省了** ✗：旧的栈档还要一条 `alloc` + head 的 load/store ✓）、**4 走帧槽**（16 B、需要 head 复制 ✓）✓。
 * **放置演进** ✓：旧行为 = **全部无条件 `frame.appendLocalSlot`** ✗ ⇒ 先落地**栈/帧两个放置**（`70e57517` 后、`54a3b39b` ✓）⇒ 本轮把**栈放置换成 direct 放置** ✓（判据相同 ⇒ 栈放置被**取代** ✗、不是叠加 ✓）。
-* **正确性前提** ✓（随本轮 spec 定稿 ✓）：`.resuming` 及其 payload **存留整个 drive** ✓ ⇒ “同一次运行内直读”才成立 ✓；`tests/yield-value-placement.zig` 的两个循环形状（同迭代安全 ✓ / 跨本次第二 yield 不安全 ✗）就是这条的钉子 ✓，`placement-reach` 门读其 counts（`direct=5 frame=2` ✓）。
+* **正确性前提** ✓（随本轮 spec 定稿 ✓）：`.resuming` 及其 payload **存留整个 drive** ✓ ⇒ “同一次运行内直读”才成立 ✓；`tests/resume-value-placement.zig` 的两个循环形状（同迭代安全 ✓ / 跨本次第二 yield 不安全 ✗）就是这条的钉子 ✓，`placement-reach` 门读其 counts（`direct=5 frame=2` ✓）。
 
 ### 2.4 内联与寄存器化实测 ✓（2026-09-20 ✓，公司机器 ✓）
 
