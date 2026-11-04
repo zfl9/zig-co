@@ -9933,16 +9933,6 @@ const FrameSignature = struct {
     suspend_points: []Air.Inst.Index,
     spill_defs: []Air.Inst.Index,
 
-    /// The placements the frame did not take. A value the emitter keeps on the stack instead of in
-    /// a frame slot lives for one drive only, so a use the expansion adds may not cross a
-    /// suspension: it would read storage the next drive never wrote.
-    const OutsideFrame = struct {
-        local_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-        call_result_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
-        value_container_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
-        yield_direct: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    };
-
     fn capture(
         gpa: std.mem.Allocator,
         inst_count: u32,
@@ -9977,7 +9967,7 @@ const FrameSignature = struct {
         plan: *const FlatPlan,
         spill: *const SpillPlan,
         order_walk: *const OrderWalk,
-        outside_frame: OutsideFrame,
+        layout: *const SlotLayout,
     ) Zcu.SemaError!void {
         if (plan.pc_ty.toIntern() != self.pc_ty.toIntern()) {
             abortCompilation("spawn expansion changed the program-counter type the frame sized", .{});
@@ -9989,11 +9979,12 @@ const FrameSignature = struct {
             abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
         }
         // Every use the expansion added must stay in the segment that owns the storage it reads: a
-        // value the frame left on the stack lives for one drive, so a read from a later segment
-        // would take the next drive's unwritten storage. The scan covers the instructions appended
-        // since the capture -- those are the ones the expansion added -- and the spill comparison
-        // above is the other half: the rebuild re-derived the spill set over the whole rewritten
-        // body, so a value that now has to cross a suspension is named there instead.
+        // value the frame did not take -- an entry-zone alloca or the yield payload the driver
+        // wrote -- lives for one drive, so a read from a later segment would take the next drive's
+        // unwritten storage. The scan covers the instructions appended since the capture -- those
+        // are the ones the expansion added -- and the spill comparison above is the other half: the
+        // rebuild re-derived the spill set over the whole rewritten body, so a value that now has
+        // to cross a suspension is named there instead.
         const sema = order_walk.sema;
         const air_len: u32 = @intCast(sema.air_instructions.len);
         var walker = RefReader{ .sema = sema };
@@ -10023,11 +10014,11 @@ const FrameSignature = struct {
             }
             const inst_seg = order_walk.seg_of.get(inst) orelse continue;
             for (operands.items) |operand| {
-                const on_stack = outside_frame.local_stack.contains(operand) or
-                    outside_frame.call_result_stack.contains(operand) or
-                    outside_frame.value_container_stack.contains(operand) or
-                    outside_frame.yield_direct.contains(operand);
-                if (!on_stack) continue;
+                const off_frame = layout.local_stack.contains(operand) or
+                    layout.call_result_stack.contains(operand) or
+                    layout.value_container_stack.contains(operand) or
+                    layout.yield_direct.contains(operand);
+                if (!off_frame) continue;
                 const operand_seg = order_walk.seg_of.get(operand) orelse continue;
                 if (operand_seg != inst_seg) {
                     abortCompilation("spawn expansion reads off-frame value %{} from a later segment", .{
@@ -11540,12 +11531,7 @@ fn emitPlan(
             run.reset();
             if ((try buildPlan(&run, &carried_tries)).failureOrNull()) |failure| return .{ .failure = failure };
             if ((try buildOrderWalk(&run)).failureOrNull()) |failure| return .{ .failure = failure };
-            try signature.assertFrameSignature(pt, &run.plan, &run.spill, &run.order_walk, .{
-                .local_stack = &layout.local_stack,
-                .call_result_stack = &layout.call_result_stack,
-                .value_container_stack = &layout.value_container_stack,
-                .yield_direct = &layout.yield_direct,
-            });
+            try signature.assertFrameSignature(pt, &run.plan, &run.spill, &run.order_walk, &layout);
         }
     }
     const frame_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());
