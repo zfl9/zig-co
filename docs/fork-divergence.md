@@ -176,9 +176,9 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | 项 | 值 |
 |---|---|
 | 文件 | `src/Compilation.zig`（+9/−8）、`src/main.zig`（本处 +9/−0）；两者都在 §2 的 D 组 |
-| 内容 | `addCCArgs` 的 `.ReleaseFast` 从 `-O2` 改为 `-O3`（`.ReleaseSafe` 的交叉引用注释改写为自足表述）；`ClangArgIterator` 的 `.optimize` 分支把所有级别都转发进 `cc_argv`，`-O4` 归一化为 `-O3` |
+| 内容 | `addCCArgs` 的 `.ReleaseFast` 从 `-O2` 改为 `-O3`（`.ReleaseSafe` 的交叉引用注释改写为自足表述）；`ClangArgIterator` 的 `.optimize` 分支把所有级别原样转发进 `cc_argv`，`-O4` 也原样转发，由 driver 视为 `-O3` 并给出告警 |
 | 为什么值得改 | 粗粒度 `OptimizeMode` 只有四级，`zig cc -O1/-O2/-O3` 全被折成同一级，连 C 对象缓存键都相同；改后级别既到达 Clang 也进入缓存键 |
-| 已知副作用 | `addCCArgs` 的另一个调用方 `src/libs/wasi_libc.zig` 在 wasi 目标下也会拿到 `-O3`；本仓语料不含 wasi 目标 |
+| 覆盖关系 | `Compilation.addCCArgs` 的默认 `-O` 先写入，C 源的 `extra_flags` 随后追加；因此 `src/libs/wasi_libc.zig` 自带的 `-O3`/`-Os` 仍覆盖默认值 |
 | 钉子 | 新门 `work/tools/gates/check-c-opt-flags.sh`（`work/gates.sh` 的一道）：参数表 ＋ 模块模式映射 ＋ 两条路端到端跑起来 |
 | 上游同步要点 | 上游的 `-O2` 是**有意选择**（注释给了 UB 论证）。合并上游时若它仍写 `-O2`，这是我们的差异而不是上游回归；`check-c-opt-flags.sh` 会先红，按 `docs/port-checklist.md` 处置 |
 
