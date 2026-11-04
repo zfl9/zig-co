@@ -8353,8 +8353,9 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Inner first call: ordinary call semantics (zfn ABI). operation=.z_call exempts
     // the zfn rejection. The call stays in the block flow: it is the child's first drive, and
     // the z instruction names it directly, so no wrapper z instruction is emitted; the pass
-    // owns the head/argument stores and the call's hidden slots. UserRet comes from the
-    // callee's registration (the FuncType already returns DriveStatus).
+    // owns the head/argument stores and replaces the call with the erased entry call at the same
+    // position. UserRet comes from the callee's registration (the FuncType already returns
+    // DriveStatus).
     const inner = try sema.analyzeCall(&ok_sub, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
         .src = src,
         .args = spread,

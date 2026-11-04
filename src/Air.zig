@@ -1330,8 +1330,8 @@ pub const ZSpawn = struct {
     /// The allocator value the allocation comes from (the spawn site's allocator argument).
     allocator: Inst.Ref,
     /// The child's first `.call`, which Sema leaves in the block flow as the drive's site and
-    /// argument table. It is an ordinary `.call`, not a `zcall`: the spawn expansion owns its
-    /// hidden slots and emits the drive from it.
+    /// argument table. It is an ordinary `.call`, not a `zcall`: the spawn expansion replaces it
+    /// with the erased entry call at the same body position, so the carrier itself is not emitted.
     first_call: Inst.Ref,
     /// The allocation: the `[]u8` the allocator try produced (payload of its error union). The head
     /// is carved out of its first bytes and the frame fills the rest.

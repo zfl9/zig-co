@@ -5455,7 +5455,8 @@ inline fn spawnRefusal(
 /// it: the allocator try-unwrap join and the inner `.call` (the first drive). Sema stores the
 /// site's shape as a
 /// `ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len}` payload followed by the
-/// `init` arguments, and the call's hidden slots are backfilled later.
+/// `init` arguments; the expansion replaces the carrier call with the erased entry call at the
+/// carrier's body position.
 ///
 /// Decoding only reads. Every field here is either a value the emit half needs (a type, a
 /// reference, a position) or an owned copy of a span, because the emit half appends to
@@ -5484,8 +5485,8 @@ const SpawnSite = struct {
     /// `init` function to call (its receiver is the head's own ctx field).
     ctx_ref: Air.Inst.Ref,
     init_fn_ref: Air.Inst.Ref,
-    /// The inner `.call`: the first drive and the argument table the expansion reads. The pass
-    /// writes its hidden slots; the call itself stays where Sema put it.
+    /// The carrier `.call`: the callee and user arguments the expansion reads, and the body
+    /// position the erased first drive takes. The carrier itself is not emitted.
     inner_call_inst: Air.Inst.Index,
     /// Allocation shape: the task head's size padded up to `alloc_align`, the frame that trails it,
     /// and the alignment both halves need.
@@ -5789,16 +5790,20 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
         const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());
         extra_items[site.alloc_call_payload + 3] = @intFromEnum(alloc_align_ref);
     }
-    {
-        const live_datas = sema.air_instructions.items(.data);
-        const extra_items = sema.air_extra.items;
-        const backfill_payload = live_datas[@intFromEnum(site.inner_call_inst)].pl_op.payload;
-        const arg_ref_count: usize = @intCast(extra_items[backfill_payload]);
-        extra_items[backfill_payload + arg_ref_count - 2] = @intFromEnum(head.task.toRef());
-        extra_items[backfill_payload + arg_ref_count - 1] = @intFromEnum(frame.erased_ptr.toRef());
-        extra_items[backfill_payload + arg_ref_count] = @intFromEnum(result_ref);
-    }
-    // First-call state branch, inserted after the inner call; the drive result is read in place.
+    // The first drive is the erased entry call, not the carrier Sema left in the block flow: the
+    // carrier only supplied the callee and the user arguments the frame stores above consumed. Its
+    // body position is reused below, so the call still runs after every argument store and before
+    // the state branch; the entry bitcast comes from the head, which keeps the call direct.
+    const erased_call_inst = try appendChildCall(
+        pt,
+        sema,
+        &writer,
+        head.entry_val_inst.toRef(),
+        head.task.toRef(),
+        frame.erased_ptr.toRef(),
+        result_ref,
+    );
+    // First-call state branch, inserted after the erased first call; the drive result is read in place.
     // Sema native-if isomorphic: outer block + dual-arm br. Arms always end with br
     // (structural requirement: block arms must converge with a terminator, br carrying the block
     // result; writing the task value through `ret` is the counterexample).
@@ -5809,7 +5814,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
         break :blk Type.fromInterned(zcu.z_drive_status_ty);
     };
     const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_yielded);
-    const drive_status_ref: Air.Inst.Ref = site.inner_call_inst.toRef();
+    const drive_status_ref: Air.Inst.Ref = erased_call_inst.toRef();
     const is_yielded_inst = try writer.appendCmpEq(drive_status_ref, drive_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_inst);
     const outer_block_inst = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -5825,11 +5830,11 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
         .ctx_ty = site.task_ty.fieldType(z_task_field_ctx, zcu),
         .checks_canceling = false,
     });
-    // splice + z instruction eliminated in place (unused z_call -> dbg no-op; z_spawn -> wrap payload
-    // which is the task value). The owning body must be re-fetched: emit-time addExtra may
-    // reallocate extra, so decode-time borrowed slices dangle; reading one after the append reads
-    // freed memory and writes garbage bodies. The recorded positions are plain integers, immune to
-    // reallocation.
+    // splice + z instruction eliminated in place (the carrier call is replaced by the erased first
+    // drive; z_spawn -> wrap payload, which is the task value). The owning body must be re-fetched:
+    // emit-time addExtra may reallocate extra, so decode-time borrowed slices dangle; reading one
+    // after the append reads freed memory and writes garbage bodies. The recorded positions are
+    // plain integers, immune to reallocation.
     // Block nesting: dual-point insertion inside the home body (main/block bodies/cond
     // arms uniformly through writeBodyAt).
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -5845,14 +5850,22 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     var owner_scan = bodyContaining(sema, site.spawn_inst_loc).cursor();
     while (owner_scan.next()) |inst| {
         const k = owner_scan.pos - 1;
+        if (k == site.first_call_pos) {
+            // The carrier call is not emitted: the erased first drive takes its position, and the
+            // branch reads that call's result. The carrier's own argument table fed the frame
+            // stores above; only its callee and user args were read from it.
+            if (inst != site.inner_call_inst) {
+                abortCompilation("spawn first-call position no longer holds its carrier", .{});
+            }
+            try new_body.append(gpa, erased_call_inst);
+            try new_body.appendSlice(gpa, state_branch_insts.items);
+            inserted_branch = true;
+            continue;
+        }
         try new_body.append(gpa, inst);
         if (k == site.task_init_pos) {
             try new_body.appendSlice(gpa, task_init_insts.items);
             inserted_init = true;
-        }
-        if (k == site.first_call_pos) {
-            try new_body.appendSlice(gpa, state_branch_insts.items);
-            inserted_branch = true;
         }
     }
     if (!inserted_init) abortCompilation("spawn prologue position not in its body", .{});
@@ -5872,10 +5885,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
 }
 
 /// The task head the spawn expansion builds: the `*Task` every head field hangs off, and its state
-/// field pointer, which the first-call branch and the result slot both read back.
+/// field pointer, which the first-call branch and the result slot both read back, and the erased
+/// entry bitcast stored in the head, which the first drive calls through directly.
 const SpawnHead = struct {
     task: Air.Inst.Index,
     state_ptr_inst: Air.Inst.Index,
+    entry_val_inst: Air.Inst.Index,
 };
 
 /// Lay down one task head: the address the allocator returned, the fields that must hold before the
@@ -5959,7 +5974,7 @@ fn emitSpawnHead(
     );
     const alloc_size_store_inst = try writer.appendStore(alloc_size_ptr_inst.toRef(), alloc_size_u32_ref);
     try out.appendSlice(gpa, &.{ alloc_size_ptr_inst, alloc_size_store_inst });
-    return .{ .task = task_inst, .state_ptr_inst = state_ptr_inst };
+    return .{ .task = task_inst, .state_ptr_inst = state_ptr_inst, .entry_val_inst = entry_val_inst };
 }
 
 /// Build the head's ctx field, the one head field with two shapes: Sema's default value stored into
@@ -6012,8 +6027,8 @@ fn emitSpawnCtx(
 }
 
 /// The frame address in the two shapes the prologue needs: `*Frame` for the field pointers and
-/// parameter stores, and a `*anyopaque`, which is the shape the lowered zfn's hidden frame parameter holds
-/// and the one the inner call is backfilled with.
+/// parameter stores, and a `*anyopaque`, which is the shape the lowered zfn's hidden frame parameter
+/// holds and the one the erased first drive passes.
 const SpawnFrame = struct {
     typed_ptr: Air.Inst.Index,
     erased_ptr: Air.Inst.Index,

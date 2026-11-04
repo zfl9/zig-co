@@ -273,6 +273,26 @@ ABI 改动，而是把 AIR 的 call 形状对齐到 spec §4 已声明的“恒 
 `DIFile` 的 std 安装路径不同，那是修前二进制从复制位置调用导致的调试元数据差异），`callee` 仍完整内联进
 `caller`。直接调用、callee 符号、`fastcc`、调用点属性与原型都没变，内联判定没有可变的输入。
 
+### 2.13 `@spawn` 首驱改走擦除入口（2026-11-04，本机 WSL2，Debug）
+
+**口径**：`tests/spawn-param.zig`（1 个 `*u32` 参数），`--verbose-llvm-ir`（优化前 IR = pass 产物），
+只读 `spawn-param.main` 与 `spawn-param.leaf`；指纹 `bcad9572`。
+
+| 量 | C（carrier） | D（erased） |
+|---|---|---|
+| emitted AIR 的 call 实参 | user + hidden triple | hidden triple（3） |
+| 优化前 IR call | trace + task + frame + result（4） | 同左（Δ0） |
+| callee 取 user 参数 | 从自身 frame load | 同左（Δ0） |
+| 运行期 | — | Δ0（LLVM 调用形状未变） |
+
+D 的 IR 读数：
+`%31 = call fastcc i1 @spawn-param.leaf(ptr %0, ptr align 1 nonnull %22, ptr align 1 nonnull %28, ptr align 1 null)`；
+`%9 = load ptr`（`%2` 所指 frame 的 `out` 槽）→ `store i32 7, ptr %9`，user 参数不在实参表里。
+**读法**：C 的 carrier 在 codegen 侧同样跳过 user 实参（`iterateParamTypes`），所以 D 不是机器 ABI 改动，
+IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首驱与 direct `zcall` 共用
+`appendChildCall` 的三参形状。carrier 仍留在 AIR 表里作为 orphan（与 source `zcall` 被剪掉的 inner call
+同形），因此 AIR 表新增 1 条 erased call + 3 个实参词，**不是体积收益**；emitted body 的 call 指令数 Δ0。
+
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 
 | 里程碑 | `frame_bytes` 合计 | 均 | `zfn_insts` 均 | `zfn_blocks` 均 | Δ |

@@ -83,81 +83,8 @@ cast、整数往返、optional 包装、元组构造与取字段）收集“真�
 | 回归钉 | 暂无（探针未入库；形状写在 `docs/discussions/2026-10-29-zfn-lowering-dispatch-and-optimization-review.md` §5.3）。 |
 | 非目标 | 同 module 内联（已成立：`tests/zcall-result-placement.zig` 的优化后 IR 里 `multi_yield` 被完全内联）。 |
 
-## 3. spawn 首驱的伴生 zcall：删掉表示层的伪挂起点（open，重构；方案 C+D）
+## 3. 复现命令
 
-**状态**：open（2026-11-04 用户裁定走 C+D）。不是错码：当前 AIR 把 `@spawn` 表示成“inner `.call`
-+ 一条伴生 `.z_call`”。伴生不是挂起点、不是 call site，expansion 里被改写成 `dbg_empty_stmt`；
-所有枚举 `.z_call` 的消费者都要用带外表或计数把它排除。这是表示层双语义，不是优化项。
-
-### 3.1 症状与机理
-
-Sema 的 `zirZSpawn` 先 `analyzeCall(... .z_call)` 造出 inner `.call`，**不剪掉**（它是首驱，留在
-`ok_sub`），再手工造一条 `.z_call` 包装（type = child `UserRet`，payload = `{args_len}` + inner
-call index），最后 `z_spawn` 的 `z_call_ref` 指向包装。源级 `zcall` 的 inner `.call` 则被剪掉，包装是
-唯一站点载体；两路共用 tag，但控制流类别不同：源 zcall 是挂起点（续点/pc entry/segment/slot），
-spawn 首驱是同步 drive（无续点）。于是：
-
-- `lowerFnBody` 用 `z_call_count - z_spawn_count` 推 source call 数（`z_lowering.zig:1954`），
-  用全局计数表达逐站点 membership；`z_call_count < z_spawn_count` 是缺伴生的弱 backstop，
-  “少一条伴生、多一条 source call”的相等情形它抓不到。
-- `SpawnCalls`（`z_lowering.zig:2383`）在 `OrderWalk`、`buildFlatPlan`、`collectSites` 三处跳过；
-  任何新 walk 忘查就为不存在的挂起点分配 pc entry/segment/slot。表还“收集一次、reset 不重建”，
-  安全依赖 expansion 恰好把伴生改成 `dbg_empty_stmt` 这一顺序。
-- `SpawnSite.decode` 走 `z_spawn → z_call → inner call`，重复 callee/参数/同 body 检查；
-  `expandSpawnOne` 把 z_call 改成 no-op；失败分类与文档钉住 `"not-a-zcall"`。
-- 伴生除 child `UserRet` 缓存外无独有信息；`UserRet` 可由 callee 实例的
-  `zcu.zUserRetTyOf` 重新取得（Sema 当初就是这条链）。
-
-### 3.2 方案 C：删掉伴生，`z_spawn` 直接指向首驱 call
-
-- `Air.ZSpawn.z_call_ref` 改为 `first_call`（先保持 `Inst.Ref`；五 Ref 偏移不变，
-  `check-walk-lockstep` 的 ZSpawn 行只需改语义/引文）。
-- `Sema.zirZSpawn` 删掉包装的 `Air.Call` payload 与 `.z_call` 指令；`checkZSpawnResult` 直接用
-  已算出的 `user_ret_ty`；payload 存 `inner`。
-- `z_lowering` 删除 `SpawnCalls`/`PlanRun.spawn_calls`/三处 skip/两个 count abort；
-  yield 禁令变 `z_yield_count > 0 and z_call_count > 0`（与 AstGen 的 `has_call` 同义）。
-- `SpawnSite.decode` 直接读 `first_call`，检查 `.call` 与 `alloc < first_call < z_spawn` 同 body；
-  `child_result_ty` 在 `resolveChildFrameType` 之后从 `zcu.zUserRetTyOf(callee)` 取，miss 为
-  `spawnRefusal(..., "child-user-ret-unresolved", null)`。
-- `expandSpawnOne` 只把 `z_spawn` 改成 `wrap_errunion_payload`；不再改写任何 z_call。
-- 失败面/文档同步：删 `"not-a-zcall"`、`"zcall-ref-not-an-index"`、`"zcall-not-located"`，
-  改 `docs/failure-handling.md` 的“配对的 zcall”句。
-
-**C 后不变量**：AIR 里每条 `.z_call` 都是源级挂起点；`z_spawn` 的首驱是一条留在 body 里的
-普通 `.call`；`z_call_count` 就是 source call 数。
-
-### 3.3 方案 D：首驱也走擦除入口（C 之上）
-
-C 之后 inner `.call` 仍是全参 zfn call。D 让 `expandSpawnOne` 在 `first_call_pos` 用擦除入口重建首驱：
-
-1. head 暴露写 `task.entry` 的那个 `bitcast`（entry 类型）；
-2. 用现成的 `appendChildCall` 建 3 参 call（task/frame/result），callee = entry bitcast；
-3. state branch 的 `cmp_eq` 改读新 call 结果；
-4. body rebuild 在 `first_call_pos` **跳过旧 inner call**，插入新 call + branch；旧 call 成为
-   orphan（与 source zcall 被剪掉的 inner call 同形）；
-5. 删掉旧 call 的 hidden 三参回填（它不再发射）。
-
-结果：emitted AIR 里没有全参 zfn call；首驱仍是直接符号调用（bitcast 在 opaque pointer 下折叠），
-内联不受影响；LLVM IR 与修前相同，运行期 Δ0。这一条和“direct zcall 改走 erased entry”同一形状，
-使两条调用路径统一。
-
-### 3.4 验收与回归钉
-
-- 全量：`run-unit` 76、`run-tests` 632、`run-reject` 81、`gates` 34；抽样先跑
-  `spawn zcall yield resume cancel` 与 AIR/IR 探针。
-- IR/AIR：spawn 首驱 `args_len=3`、callee 为 entry bitcast、LLVM 仍是
-  `call fastcc i1 @callee(<triple>)` 直接调用；callee 仍从 frame 读参数；
-  `@spawn`+`@yield` 用例仍绿（C 后若伴生回归，yield 禁令会立刻触发）。
-- 门：`check-walk-lockstep` 的 ZSpawn 行；`grep z_call_ref`/`SpawnCalls`/`zcall-ref-not-an-index`
-  全仓清零（历史快照除外）。
-- 台账：`docs/perf-baseline.md` 记 AIR 体积/IR 读数（D 的 AIR 收益），`open-issues` 水线在收口时更新。
-
-### 3.5 非目标
-
-不新增 tag（方案 B 已否：九处后端/Liveness 列表换一条永远到不了后端的 tag）；
-不改 ABI/帧版式；不把首驱改成 `task.entry` 间接调用（会丢首驱内联）；不过程间分析。
-
-## 4. 复现命令
 
 ```bash
 ./work/run-tests.sh            # 正向全量（研发期用关键词过滤）
@@ -176,16 +103,16 @@ d=$(ls -td work/log/run-tests-* | head -1)
 grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/t_*.log
 ```
 
-## 5. 当前水线（唯一基准）
+## 4. 当前水线（唯一基准）
 
-指纹 `4ab11c93e629c57b47f3d32687b09728b2040fa6b6822d96bd8aa0982e57edd8`
+指纹 `bbea6f3b5f43a3f59edf042a939109755b5a9aa132c4ee444d36434b6e1ab8fd`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-04，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
 `./work/run-tests.sh` 全量 **632/632 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
 `./work/gates.sh` **34/34 pass / 0 red / 0 skip**。
-上一指纹（`094f7d6d`）同样是全量 632/632、81/81、34/34；再上一指纹（`64a09305`）是抽样读数
-（`frame-align typeinfo tuple spawn-align` 7/7、`--only source-doc-refs,glossary,work-tree` 3/3）。
-本轮语料 632 例 = 631 + 新增的 `tests/zcall-param-frame-transfer.zig`。
+上一指纹（`bcad9572`）是同一 D 代码在 comment-only 重建前的全量读数（632/632、81/81、34/34）；
+再上一指纹（`4ab11c93`）是 C（删伴生 zcall）的全量 632/632、81/81、34/34。本轮语料 632 例 =
+631 + 新增的 `tests/zcall-param-frame-transfer.zig`。
 
 未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
 
