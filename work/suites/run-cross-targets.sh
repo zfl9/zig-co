@@ -42,8 +42,10 @@
 # Exit codes: 0 all green; 1 any FAIL/CRASH/TIMEOUT (or SKIP with --strict);
 #             2 usage/environment/stale compiler/insufficient disk.
 #
-# Before the MachO x86_64 relaxation fix, macos_x86_64 Debug/ReleaseSafe are expected to CRASH.
-# After the fix, every selected case must be green.
+# Every selected case must be green. The macos_x86_64 Debug/ReleaseSafe plain/zprobe and
+# GOT-load cases pin the MachO x86_64 TLV/GOT relaxation paths; a failure there is a real
+# regression, not a known one. See
+# docs/discussions/2026-10-27-cross-compile-probe-and-macho-x86_64.md.
 
 set -u
 
@@ -610,10 +612,6 @@ fi
 if [ "${#REDS[@]}" -gt 0 ]; then
     echo "---- failures ----"
     printf '%s\n' "${REDS[@]}"
-    if printf '%s\n' "${REDS[@]}" | grep -q 'macos_x86_64'; then
-        echo "NOTE: macos_x86_64 Debug/ReleaseSafe failures match the known MachO x86_64"
-        echo "      relaxation regression; see docs/discussions/2026-10-27-cross-compile-probe-and-macho-x86_64.md"
-    fi
 fi
 echo "matrix log: $RUN_DIR/matrix.log"
 
