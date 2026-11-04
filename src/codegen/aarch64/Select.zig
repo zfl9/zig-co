@@ -7096,13 +7096,10 @@ pub fn body(isel: *Select, air_body: []const Air.Inst.Index) error{ OutOfMemory,
                             tuple_type.types.get(ip),
                             tuple_type.values.get(ip),
                             elems,
-                            0..,
-                        ) |field_ty_index, field_val, elem, field_index| {
+                        ) |field_ty_index, field_val, elem| {
                             if (field_val != .none) continue;
                             const field_ty: ZigType = .fromInterned(field_ty_index);
-                            // A declared tuple alignment raises the field's own; offsets and the
-                            // aggregate alignment must read the raised value.
-                            const field_align = agg_ty.fieldAlignment(field_index, zcu);
+                            const field_align = field_ty.abiAlignment(zcu);
                             tuple_align = tuple_align.maxStrict(field_align);
                             field_offset = field_align.forward(field_offset);
                             const field_size = field_ty.abiSize(zcu);
@@ -10430,10 +10427,10 @@ pub const Value = struct {
                         var parts: [Value.max_parts]Part = undefined;
                         var parts_len: Value.PartsLen = 0;
                         var field_end: u64 = 0;
-                        for (tuple_type.types.get(ip), tuple_type.values.get(ip), 0..) |field_type, field_value, field_index| {
+                        for (tuple_type.types.get(ip), tuple_type.values.get(ip)) |field_type, field_value| {
                             if (field_value != .none) continue;
                             const field_ty: ZigType = .fromInterned(field_type);
-                            const field_begin = ty.fieldAlignment(field_index, zcu).forward(field_end);
+                            const field_begin = field_ty.abiAlignment(zcu).forward(field_end);
                             if (field_begin >= offset + size) break;
                             const field_size = field_ty.abiSize(zcu);
                             if (field_size == 0) continue;
@@ -11074,12 +11071,11 @@ pub const Value = struct {
                                         }
                                     },
                                     .tuple_type => |tuple_type| {
-                                        const aggregate_ty: ZigType = .fromInterned(aggregate.ty);
                                         var field_offset: u64 = 0;
                                         for (tuple_type.types.get(ip), tuple_type.values.get(ip), 0..) |field_type, field_value, field_index| {
                                             if (field_value != .none) continue;
                                             const field_ty: ZigType = .fromInterned(field_type);
-                                            field_offset = aggregate_ty.fieldAlignment(field_index, zcu).forward(field_offset);
+                                            field_offset = field_ty.abiAlignment(zcu).forward(field_offset);
                                             const field_size = field_ty.abiSize(zcu);
                                             if (offset >= field_offset and offset + size <= field_offset + field_size) {
                                                 offset -= field_offset;
@@ -11440,12 +11436,11 @@ fn writeKeyToMemory(isel: *Select, constant_key: InternPool.Key, buffer: []u8) e
                 }
             },
             .tuple_type => |tuple_type| {
-                const aggregate_ty: ZigType = .fromInterned(aggregate.ty);
                 var field_offset: u64 = 0;
                 for (tuple_type.types.get(ip), tuple_type.values.get(ip), 0..) |field_type, field_value, field_index| {
                     if (field_value != .none) continue;
                     const field_ty: ZigType = .fromInterned(field_type);
-                    field_offset = aggregate_ty.fieldAlignment(field_index, zcu).forward(field_offset);
+                    field_offset = field_ty.abiAlignment(zcu).forward(field_offset);
                     const field_size = field_ty.abiSize(zcu);
                     if (!try isel.writeToMemory(.fromInterned(switch (aggregate.storage) {
                         .bytes => unreachable,
@@ -12199,7 +12194,7 @@ pub const CallAbiIterator = struct {
                                 defer field_index += 1;
                                 if (tuple_type.values.get(ip)[field_index] != .none) continue;
                                 const field_ty: ZigType = .fromInterned(tuple_type.types.get(ip)[field_index]);
-                                const next_field_begin = ty.fieldAlignment(field_index, zcu).forward(field_end);
+                                const next_field_begin = field_ty.abiAlignment(zcu).forward(field_end);
                                 next_field_end = next_field_begin + field_ty.abiSize(zcu);
                                 break next_field_begin;
                             } else std.mem.alignForward(u64, size, 8);

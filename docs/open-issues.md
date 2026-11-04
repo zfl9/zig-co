@@ -85,11 +85,14 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 4. 当前水线（唯一基准）
 
-指纹 `6a64192f67ee3e09385045dee6bfd335f12b5bff4c3d3631dbdde7c117ef784a`
+指纹 `64a0930515bd74e7c8e23012886ccb3a273801f44d869b764ba651c0523eefc7`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-04，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` **631/631 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
-`./work/gates.sh` **33/33 pass / 0 red / 0 skip**。
+`./work/run-tests.sh frame-align typeinfo tuple spawn-align` **7/7 PASS**；
+`./work/run-reject.sh` **81/81 REJECT**；
+`./work/gates.sh --only source-doc-refs,glossary,work-tree` **3/3 pass / 0 red / 0 skip**（filtered=30）。
+上一指纹（`6a64192f`）的全量读数是 `./work/run-tests.sh` **631/631 PASS**、`./work/gates.sh` **33/33**；
+按“上一轮全量 + 本轮 keyword 子集”的口径引用，不把它当成当前指纹的全量覆盖。
 
 未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
 

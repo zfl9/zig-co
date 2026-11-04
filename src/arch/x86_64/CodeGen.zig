@@ -167131,9 +167131,7 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
                             const elem_dies = bt.feed();
                             if (tuple_type.values.get(ip)[field_index] != .none) continue;
                             const field_type = Type.fromInterned(tuple_type.types.get(ip)[field_index]);
-                            // A declared tuple alignment raises the field's own, so the write
-                            // displacement has to read the raised value, not the natural one.
-                            elem_disp = @intCast(agg_ty.fieldAlignment(field_index, zcu).forward(elem_disp));
+                            elem_disp = @intCast(field_type.abiAlignment(zcu).forward(elem_disp));
                             var elem = try cg.tempFromOperand(elem_ref, elem_dies);
                             try res.write(&elem, .{ .disp = elem_disp }, cg);
                             try elem.die(cg);
