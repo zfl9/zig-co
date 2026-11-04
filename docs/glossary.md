@@ -102,7 +102,7 @@
 | InstLoc / splice | 定位 AIR 指令所在 body 并原位改写（写回整 body；也定位普通 alloc/call） | `locateInstBody` / `spliceAtLoc` |
 | RefWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefWalker` |
 | hidden args | zcall 前的隐藏实参区（`z_hidden_param_count`） | `appendChildCall` |
-| shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `BodyTree`；论证与四实现对照见 `docs/discussions/2026-09-14-uniform-lowering-study.md` |
+| shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `BodyTree`；旧形状识别器与逐形状豁免随统一发射器删除 |
 
 ## 历史代号（已退役，不再解码）
 

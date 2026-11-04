@@ -1,7 +1,7 @@
 # Spec section references the test corpus still carries -- empty since 2026-10-20.
 #
 # The rule is that a test comment states the constraint it relies on, not a section number: inside
-# section 1 of docs/zpass-final.md the number "1.1" has named the classification constraint, the
+# section 1 of docs/z-spec.md the number "1.1" has named the classification constraint, the
 # "must contain a z element" rule and the mix ban, so a bare pointer reads as whichever rule the
 # reader happens to remember.
 #

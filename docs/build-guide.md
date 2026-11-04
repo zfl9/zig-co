@@ -117,7 +117,7 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 现算并追加（`--full` 走 `-DZIG_STAGE3_VERSION_METADATA`，增量走 `-Dversion-metadata`），
 因为写进 `stage3.args` 的值在 configure 期就冻住了，增量路径用它必然陈旧。
 
-**单模式（V86 起：自研后端已移除，恒 LLVM，C 后端仅 bootstrap）**：
+**单模式（自研后端已移除，恒 LLVM，C 后端仅 bootstrap）**：
 
 | 模式 | 自举后端 | 输出 prefix | 用途 |
 |---|---|---|---|
@@ -244,9 +244,9 @@ work/log/build.pid           # 后台 PID 句柄
 
 ## 构建/测试循环优化
 
-**现行见 `docs/conventions.md` §2 + `docs/discussions/2026-08-31-backend-slim-v86.md`**。
+**现行见 `docs/conventions.md` §2**。
 
-要点速览（V86 单 LLVM 模式）：
+要点速览（单 LLVM 后端模式）：
 - `work/build.sh` 单入口（bootstrap 树齐备则增量，否则全量；`--full` / `--incremental` 可强制）
 - 编译器陈旧检测：按**内容指纹**（非 mtime）——`build.sh` 构建成功时把编译器全部构建输入的摘要
   （`src/`、`lib/std/`、`lib/compiler/`、`build.zig`、`build.zig.zon`、`CMakeLists.txt`，全部文件类型）

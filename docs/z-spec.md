@@ -443,7 +443,6 @@ Frame(f) = {
   - 物理表示变更，可观察行为不变（首入→start、无分支、无哨兵）
   - ✗ **2026-09-19 取代** ✓：pc 由“相对 &base 偏移”改为**稠密序号**（0 = 入口；k+1 = 第 k 个 `suspend_ordinal`），入口由 `indirectbr(base + pc)` 改为**稠密 `switch`**（case 体 = 一跳 `z_br` ✓，default = `unreachable` ✓ —— pass 是 pc 唯一写者 ✓）。
     **动因** = LLVM 对含 `indirectbr` 或 `blockaddress` 的**被调方**是硬性 never-inline（实测 remark：`uninlinable pattern (indirect branch)` / `blockaddress used outside of callbr`）⇒ 旧形状下 zcall 链永不内联 ✗；新形状下同模块里 4 个 lowered zfn 的调用链折叠为 1 ✓（真 pass 输出实测 ✓）。
-    见 `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓。
 
 ### 8. 工程纪律（2026-09-04 定案）
 
