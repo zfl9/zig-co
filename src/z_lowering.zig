@@ -7350,7 +7350,6 @@ fn analyzeSpills(
 /// most locals is the one whose necessity is worth proving.
 const LocalPromotionReason = enum {
     no_segment,
-    call_arg,
     /// The operand walk does not model this instruction's operands, so isolation could not be
     /// proven.
     unmodeled_operands,
@@ -7363,7 +7362,16 @@ const LocalPromotionReason = enum {
     /// come earlier in emission order and still cross a suspension; only "same segment" is free.
     different_segment,
     loop_carried,
-    use_shape,
+    /// The use can observe the local's address after the run that declares it ends: the address
+    /// leaves this instruction and the holder can read through it from a later segment. That covers
+    /// a plain call's argument, a store into another location, an integer round trip and a `zcall`
+    /// argument alike -- the storage has to be where the holder looks, wherever the address went.
+    /// An address handed to a drive (`@spawn`/`@resume`/`@cancel`) is published the same way. The
+    /// language stops that use's validity at the drive -- the child may keep the pointer for a later
+    /// run only at its peril, which is a use-after-free -- but the placement keeps promoting:
+    /// a later read through that holder is indistinguishable from a drive-bounded one here, and a
+    /// missed promotion is a silent wrong value rather than a loud failure.
+    address_outlives_run,
 };
 
 /// Whether a local may keep its stack home instead of moving into the frame.
@@ -7371,8 +7379,8 @@ const LocalPromotionReason = enum {
 /// A local whose accesses never leave the segment that declares it is free, and the frame only grows
 /// for what a suspension can actually reach. Being wrong in the cheap direction costs frame bytes;
 /// being wrong the other way leaves a stack address a later segment can read, and that is a silent
-/// wrong value rather than a loud failure -- so an address-taken local, or one handed to a call,
-/// always moves into the frame. The reason the conservative side has to be this wide: a pointer
+/// wrong value rather than a loud failure -- so an address the program can still reach after the run
+/// ends always moves into the frame. The reason the conservative side has to be this wide: a pointer
 /// published into another local outlives the segment through that holder, and the holder's later
 /// read is a fresh AIR value that mentions neither the local nor its address.
 fn localStaysOnStack(
@@ -7381,7 +7389,6 @@ fn localStaysOnStack(
     walker: *RefReader,
     missed_refs: []const bool,
     local_inst: Air.Inst.Index,
-    call_site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
     promotion_reason: *LocalPromotionReason,
 ) Zcu.SemaError!bool {
     const local_seg = order_walk.seg_of.get(local_inst) orelse {
@@ -7395,21 +7402,6 @@ fn localStaysOnStack(
         });
         return false;
     };
-    // A call site copies its operands from `air_extra` into the child frame, so the word search below
-    // cannot see them. Handing a local's address to a child is the shape that outlives the segment
-    // by definition, so the copies are checked here instead of relying on the owning z instruction's tag.
-    {
-        var site_it = call_site_of.valueIterator();
-        while (site_it.next()) |site| {
-            for (site.user_args.items) |arg| {
-                const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
-                if (arg_inst == local_inst) {
-                    promotion_reason.* = .call_arg;
-                    return false;
-                }
-            }
-        }
-    }
     const inst_count: u32 = @intCast(sema.air_instructions.len);
     // The reason names the first rule in scan order, and several can fire for one local: a use the
     // loop carries back and a use in a later segment are different reasons for the same promotion.
@@ -7466,8 +7458,8 @@ fn localStaysOnStack(
             fired.insert(.loop_carried);
         }
         if (!localUseIsPlainAccess(sema, user, local_inst)) {
-            if (first == null) first = .use_shape;
-            fired.insert(.use_shape);
+            if (first == null) first = .address_outlives_run;
+            fired.insert(.address_outlives_run);
         }
     }
     if (first) |reason| {
@@ -7662,8 +7654,11 @@ fn valueContainerStaysOnStack(
 
 /// A reference that only reads or writes the local without taking its address: a load, a store
 /// whose destination is the local, or a debug decoration. Everything else -- a derivation, a call
-/// argument, a returned address -- publishes the address, and a published address can outlive
-/// the segment, so the local moves into the frame.
+/// argument, a returned address -- publishes the address, and a published address the program can
+/// still reach after the run ends puts the local into the frame. Publication is judged on the
+/// instruction that mentions the local, not on where the value travels next: a drive's argument
+/// tuple, a plain call's argument and a store into a global are one shape here, and the cheap
+/// direction (a frame slot) is the one that cannot be observed as a wrong value.
 fn localUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, local_inst: Air.Inst.Index) bool {
     switch (tagOf(sema, user)) {
         .load,
@@ -10447,7 +10442,6 @@ const SlotLayout = struct {
                     &walker,
                     run.plan.missed_refs,
                     inst,
-                    &tables.call_site_of,
                     &promotion_reason,
                 )) {
                     log.debug("local-promotion: reason={s}", .{@tagName(promotion_reason)});

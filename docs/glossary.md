@@ -11,6 +11,7 @@
 |---|---|---|
 | leaf / compositor | zfn 体的两种**语义**形（leaf 只含 `@yield`，compositor 只含 `zcall`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 zfn lowering 路吃下全部形状 | `FnLoweringRecord.is_lowered` |
 | drive | 一次进入 lowered zfn 的调用（spawn 首驱、zcall callee、@resume/@cancel）；相一展开 resume/cancel 的驱动帧 | `emitDriveSequence` / `expandDrive` |
+| drive primitive（驱动原语） | `z_spawn`/`z_resume`/`z_cancel`：在 caller 的**同一次 run** 内同步驱动子任务，**不产生挂起点**（不切段）。所以“交给它的 `&local` 只在那次 drive 内有效”，越过 = UAF（spec §6.7 第 8 条）；`zcall` 不在此列（caller 在它上面挂起、子帧内联在 caller 帧里）。与 `suspend point` 是两个词，不互换 | `expandSpawnOne` / `expandResumeOne` / `expandCancelOne` |
 | driver | 执行一次 drive 的一侧；含 spawn 首驱，所以 `driver_z_insts` 覆盖 `z_spawn`/`z_resume`/`z_cancel` | `driver_z_insts` / `lowerFnBody` |
 | spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 | decode | 把 z instruction 的 packed payload（`air_extra`）按 tag 解包成 typed record；当前 body 只读，但可能触发 callee 分析。不是字节码解码器 | `decodeCallSite` / `decodeDriveInputs` / `SpawnSite.decode` |

@@ -1,9 +1,10 @@
 // Address-taken locals always move into the frame, whatever shape publishes the address:
 // through a bare pointer, through a global holder, as a plain-call argument, or laundered
-// through an integer. Taking the address is itself the promotion condition (`use_shape`,
-// independent of segment), so every read below -- all after a suspension -- sees the value
-// the frame slot holds. A local left on the stack would dangle: the lowered zfn re-enters on
-// resume and the old stack is gone.
+// through an integer. Taking the address is itself the promotion condition
+// (`address_outlives_run`, independent of segment) -- except for the bare pointer below, whose
+// reads are uses of the local in a later segment and are caught by the segment test alone.
+// So every read here -- all after a suspension -- sees the value the frame slot holds. A local
+// left on the stack would dangle: the lowered zfn re-enters on resume and the old stack is gone.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -31,7 +32,7 @@ zfn global_holder() u32 {
     return holder.?.* + 1;
 }
 
-zfn call_arg() u32 {
+zfn plain_call_arg() u32 {
     var v: u32 = 5;
     const p = id(&v);
     _ = @yield();
@@ -64,7 +65,7 @@ pub fn main() !void {
         else => return error.GlobalHolderNotDone,
     }
 
-    const t3 = try @spawn(gpa, call_arg, .{});
+    const t3 = try @spawn(gpa, plain_call_arg, .{});
     while (t3.state == .yielded) @resume(t3, .{});
     switch (t3.state) {
         .done => |rv| if (rv != 6) return error.CallArgFlowBroke,
