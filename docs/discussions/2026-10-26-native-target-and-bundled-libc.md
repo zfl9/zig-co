@@ -1,26 +1,24 @@
-# `native` target 与系统 libc：为什么 `-target native` 会使用宿主头文件和 crt
+# `native` target 与系统 libc
 
-日期：2026-10-26。状态：**调研记录，未决**。本文只沉淀当前源码与实测结论，不改源码、
-不改 `work/build.sh`，也不把任何方案定为实施项。后续是否处理由维护者决定。
+适用：本仓 Zig 0.15.2 fork。本文说明 `-target native` 为什么使用宿主头文件和 crt，以及
+“Zig 自带 libc”覆盖到什么边界。源码按文件与函数定位，不按行号；下文描述当前源码的行为。
 
-调研对象：本仓 `work/zig-src`（Zig 0.15.2 fork）。行号是当前工作树的时点读数，会随源码漂移；
-定位时优先看函数名与代码形状。
-
-关联锚点：
+源码锚点：
 
 - `lib/std/Target/Query.zig`：`isNativeCpu` / `isNativeOs` / `isNativeAbi`
 - `lib/std/zig/system.zig`：`resolveTargetQuery`、`detectAbiAndDynamicLinker`
 - `lib/std/zig/LibCDirs.zig`：系统 libc 与 Zig 自带 libc 的分流
 - `lib/std/zig/LibCInstallation.zig`：`findNative`、`cc -E -Wp,-v`、`cc -print-file-name=crt1.o`
-- `src/Compilation.zig`：`LibCDirs.detect` 调用、glibc crt 与共享库 stub 的排队、`getCrtPaths`
+- `src/Compilation.zig`：`LibCDirs.detect` 调用、`getCrtPaths`、`load_host_libc` 排队
 - `src/main.zig`：`NativePaths` 的触发条件
-- `src/Compilation/Config.zig`：LLD 选择、链接模式与 native ABI 的关系
-- `src/link/Elf/Atom.zig`：自研 ELF 链接器的 `unhandled relocation type` 报文
-- `work/build.sh`：当前按 gcc 主版本选择 target 的构建入口
+- `src/Package/Module.zig`：`ResolvedTarget` 保留 `is_native_os` / `is_native_abi`
+- `src/Compilation/Config.zig`：链接模式、静态 glibc 与 native ABI 的关系
+- `src/libs/glibc.zig`：自带 glibc 的 crt、stub 与 abilists
+- `work/build.sh`：stage3 构建时的 target 选择
 
 ---
 
-## 1. 结论先行
+## 1. 结论
 
 用户直觉中的模型是：
 
@@ -45,9 +43,9 @@ Zig 当前的实际模型是：
 2. OS 版本、glibc 版本、动态链接器是否按本机检测；
 3. C ABI 是否使用本机 libc 安装（头文件、`crt*.o`、系统 `libc`）。
 
-第三项是本文的核心：**第三段 ABI 不是单纯的 ABI 名字，而是“ABI 是否由用户固定”的开关。**
-只要第三段显式写了 `gnu`，即使前两段是 `native`，`isNativeAbi()` 也会变成 false，从而改走
-Zig 自带 glibc 的路径。
+第三项是核心：**在 OS 段为 native 的前提下，第三段 ABI 是否显式，决定 `isNativeAbi()`
+是否为真。** 只要第三段显式写了 `gnu`，即使前两段是 `native`，`isNativeAbi()` 也会变成
+false，从而改走 Zig 自带 glibc 的路径。
 
 一句话概括根本问题：
 
@@ -71,20 +69,20 @@ Zig 的 target 处理分三层：
          -> is_native_os / is_native_abi   // 原始意图的布尔投影
 ```
 
-`Target.Query` 的字段以 `null` 表示 native：
+`Target.Query` 的 arch/os/abi 以 `null` 表示 native：
 
 ```zig
 // lib/std/Target/Query.zig
 cpu_arch: ?Target.Cpu.Arch = null,   // null = native
 os_tag: ?Target.Os.Tag = null,       // null = native
-abi: ?Target.Abi = null,             // null = native ABI
+abi: ?Target.Abi = null,             // null = native C ABI when os_tag is native
 ```
 
 `resolveTargetQuery()` 会把这些字段填成具体值，例如：
 
 ```text
 native
-  -> x86_64-linux.5.10...6.16-gnu.2.39
+  -> x86_64-linux.<宿主内核版本范围>-gnu.<宿主 glibc 版本>
 ```
 
 但解析后的 `Target` 已经看不出用户当初写的是 `native` 还是显式 triple。因此编译器必须
@@ -115,13 +113,15 @@ Query 的 native 语义已经消失。
 ### 2.2 三个 native 字段的语义并不对称
 
 - `cpu_arch = null` / `-mcpu native`：检测本机 CPU 型号和 feature。
-- `os_tag = null`：检测本机 OS 版本、内核版本、glibc 版本、动态链接器。
-- `abi = null`：不仅表示“解析成本机 ABI”，还表示**使用本机 C 运行时的安装**。
+- `os_tag = null`（且版本/链接器字段为 null）：检测本机 OS 版本、内核版本、glibc 版本、
+  动态链接器。
+- `abi = null`：当 `os_tag` 也为 null 时，不仅表示“解析成本机 ABI”，还表示**使用本机
+  C 运行时的安装**。
 
 `isNativeAbi()` 的定义非常窄：
 
 ```zig
-// lib/std/Target/Query.zig:381
+// lib/std/Target/Query.zig
 pub fn isNativeAbi(self: Query) bool {
     return self.os_tag == null and self.abi == null;
 }
@@ -141,7 +141,7 @@ pub fn isNativeAbi(self: Query) bool {
 
 同时也解释了另一处差异：
 
-- `native` / `native-native-gnu`：OS 段仍为 native，会自动检测宿主 glibc 版本（例如 2.39）；
+- `native` / `native-native-gnu`：OS 段仍为 native，会自动检测宿主 glibc 版本；
 - `x86_64-linux-gnu`：OS 段显式，glibc 版本使用默认值（x86_64 当前为 2.31），不是宿主版本；
 - `x86_64-linux-gnu.2.39`：版本固定为 2.39。
 
@@ -154,7 +154,7 @@ pub fn isNativeAbi(self: Query) bool {
 
 ### 3.1 `LibCDirs.detect` 的分流
 
-`lib/std/zig/LibCDirs.zig:37`：
+`lib/std/zig/LibCDirs.zig`：
 
 ```zig
 // If linking system libraries and targeting the native abi, default to
@@ -166,29 +166,35 @@ if (is_native_abi and !target.isMinGW()) {
 }
 ```
 
-注意：只有 `link_libc == true` 时才会走到这里。没有 `-lc` 的 Zig 程序不会因为 native 就
-自动加载系统 libc；真正触发系统头文件/crt 的是“native ABI + 链接 libc”的组合。
+注意：只有 `link_libc == true` 时才会走到这里。在 Linux 上，不链接 libc 的 Zig 程序不会
+因为 native 就自动加载系统 libc；真正触发系统头文件/crt 的是“native ABI + 链接 libc”的组合。
+显式 `--libc` 的优先级更高，会在该分支之前直接使用指定的安装。
 
-`findNative()` 在 Linux 上会执行宿主编译器：
+`findNative()` 在 Linux 上会执行宿主 C 编译器（默认 `cc`，可由 `CC` 覆盖）：
 
 ```text
 cc -E -Wp,-v -xc /dev/null          // 找系统 include 目录
 cc -print-file-name=crt1.o          // 找系统 crt 目录
 ```
 
-相关位置：`LibCInstallation.zig:167`、`:230`、`:443`、`:585`。
-
-拿到 `libc_installation` 后，后续会：
+`crt1.o` 是 glibc 包提供的文件，不是 gcc 包提供的；`cc -print-file-name=crt1.o` 只是向
+编译器询问 glibc 把它安装在哪里。crt 的 section 形状随发行版和 glibc/gcc 版本变化，
+某个文件能否被链接器处理是链接器能力问题，不是 libc 来源策略问题。拿到 `libc_installation`
+后，后续会：
 
 - 编译 C 代码时使用系统的 `include_dir` / `sys_include_dir`；
-- 链接时从系统 `crt_dir` 加载 `crt1.o`、`crti.o`、`crtn.o`；
-- 通过 `load_host_libc` 链接系统 libc；
+- 链接时从系统 `crt_dir` 按链接模式加载 `crt1.o` / `Scrt1.o`、`crti.o`、`crtn.o` 等；
+- 通过 `load_host_libc` 加载系统 libc 及其配套库；
 - `Compilation.getCrtPaths()` 使用 `libc_installation.resolveCrtPaths()`，而不是 Zig 自己
   构建的 crt。
 
+如果宿主 C 编译器不可用，`findNative` 的若干错误会回退到 `detectFromBuilding`（前提是
+`canBuildLibC(target)`）。因此 `native` 的 libc 来源是“优先系统安装；宿主 C 工具链不可用
+且可以自带时回退自带”，不是无条件使用系统安装。
+
 ### 3.2 显式 ABI 的 Zig 自带路径
 
-当 `is_native_abi == false` 时，会落到：
+当 `is_native_abi == false` 且 `canBuildLibC(target)` 为真时，会落到：
 
 ```zig
 if (std.zig.target.canBuildLibC(target)) {
@@ -208,6 +214,8 @@ if (std.zig.target.canBuildLibC(target)) {
 
 ### 3.3 同一个具体 triple，可以有两套链接输入
 
+以 glibc 2.39 的宿主为例：
+
 ```text
 -target native
   解析结果：x86_64-linux-gnu.2.39
@@ -225,7 +233,7 @@ if (std.zig.target.canBuildLibC(target)) {
 
 ## 4. `is_native_abi` 还管着系统非 libc 库
 
-`src/main.zig:3941`：
+`src/main.zig` 中的 `NativePaths` 检测：
 
 ```zig
 if (create_module.sysroot == null and
@@ -237,24 +245,24 @@ if (create_module.sysroot == null and
 }
 ```
 
-因此：
+`want_native_include_dirs` 在 `zig cc` 模式或存在未解析的 `-l` 名称时置位。因此：
 
 - `native`：系统 libc + 系统库搜索（`-lz`、`-lzstd`、`-lxml2` 等）；
 - `native-native-gnu`：Zig 自带 libc，但**系统库搜索也被关掉**；
 - `x86_64-linux-gnu`：同上。
 
-当前工作树上的实测结果：
+在 Linux 上的行为：
 
 ```text
-native              -lz 成功
-native-native-gnu   -lz 失败：unable to find dynamic system library 'z'
-x86_64-linux-gnu    -lz 失败
+native              -lc -lz 成功
+native-native-gnu   -lc -lz 失败：unable to find dynamic system library 'z'
+x86_64-linux-gnu    -lc -lz 失败
 ```
 
-这解释了为什么不能简单地把 `work/build.sh` 里的 target 全部改成显式 ABI：Arch 上 LLVM
-库路径由 CMake 显式传入，问题被掩盖了；Ubuntu 上 `z/zstd/xml2` 会找不到。
+这也是为什么把构建 target 一律改成显式 ABI 不是等价替换：系统非 libc 库的搜索会一起关掉。
+需要这些库时，只能额外给 `-L`（或 `zig build` 的 `--search-prefix`）等路径。
 
-另外，`is_native_abi` 还被 `Compilation/Config.zig` 用来判断：
+另外，`is_native_abi` 还被 `src/Compilation/Config.zig` 用来判断：
 
 - native glibc 默认动态链接；
 - 只有 native 才允许某些静态 glibc 组合；
@@ -264,48 +272,7 @@ x86_64-linux-gnu    -lz 失败
 
 ---
 
-## 5. `crt1.o` / `.sframe` 的事实核对
-
-历史构建指南里记录过 Arch + gcc 16 的 `crt1.o` 链接失败。核对后需要区分几件事：
-
-1. **`crt1.o` 是 glibc 包提供的，不是 gcc 包提供的。**
-   `gcc -print-file-name=crt1.o` 只是告诉你 glibc 把它安装在哪里；用 gcc 主版本判断 crt
-   是否带 `.sframe` 并不可靠。
-
-2. **Arch glibc 2.44 的 `crt1.o` 确实带特殊 section。**
-   从 Arch 官方 glibc 2.44 包抽出的 `/usr/lib/crt1.o`：
-
-   ```text
-   .sframe          LOOS+0xffffff4
-   .rela.sframe     3 个 R_X86_64_PC64，目标都是 .text
-   ```
-
-   这是 SFrame 栈回溯用的 section，不是普通 `.eh_frame`。
-
-3. **历史错误文本更像自研 ELF 链接器，而不是 LLD。**
-   `fatal linker error: unhandled relocation type R_X86_64_PC64` 与
-   `src/link/Elf/Atom.zig:522` 的格式完全一致。
-
-4. **当前 fork 已强制 LLVM 后端使用 LLD。**
-   `src/Compilation/Config.zig:439`：
-
-   ```zig
-   if (use_llvm) break :b true;
-   ```
-
-   用 Arch glibc 2.44 的 `crt1.o` 单独跑当前 `./zig ld.lld`（LLD 20.1.8）做最小链接，
-   可以成功。因此如果当前仍看到该错误，需要先确认跑的是不是当前 stage3，而不是旧
-   stage3 / 旧 zig2 / 自研链接器构建。
-
-   这条结论只覆盖一次最小链接验证，不等于“LLD 对所有 SFrame 形状都完全正确”；要下最终
-   结论，仍应在真实 Arch 环境跑完整 stage3 构建并检查产物。
-
-无论 LLD 是否能容忍，系统 crt 仍然不应成为可复现构建的默认输入。这里的事实核对是为了
-避免把“链接器能力”与“libc 来源策略”混为一谈。
-
----
-
-## 6. Zig 为什么故意使用系统 libc
+## 5. Zig 为什么故意使用系统 libc
 
 因为 Zig 的目标之一是 **drop-in C 工具链**，尤其是 `zig cc`：
 
@@ -325,16 +292,18 @@ x86_64-linux-gnu    -lz 失败
   = “把 host 解析成具体 triple，然后走和交叉编译完全相同的 hermetic 路径”
 ```
 
-显式 target 才是“我知道目标是什么，按 Zig 自带 libc 做可复现构建”的语义。
+显式 glibc target 才是“我知道目标是什么，按 Zig 自带 libc 构建”的语义。
 
 从“可复现构建”角度看，这个默认值确实反直觉；从“native 兼容宿主”角度看，它是有意为之。
-因此这是语义选择，不是简单的 bug。
+因此这是语义选择，不是简单的 bug；其可复现性边界见 §6.2。
 
 ---
 
-## 7. “Zig 自带 libc”也不是完全的“不用系统 libc”
+## 6. “Zig 自带 libc”的边界
 
-需要澄清边界。Zig 自带的不是一整套可独立运行的用户态 glibc，而是：
+### 6.1 编译期自带，运行期仍用宿主 glibc
+
+Zig 自带的不是一整套可独立运行的用户态 glibc，而是：
 
 - glibc 头文件；
 - 启动对象 `crt1.o` / `Scrt1.o` 的源码并现场编译；
@@ -355,16 +324,31 @@ x86_64-linux-gnu    -lz 失败
 
 这不是改一个 target 解析就能完成的。
 
-另外，CMake 里的 `zigcpp`（`src/*.cpp`）仍然是宿主编译器编译的，它用的系统 glibc 头文件
+另外，CMake 里的 `zigcpp`（`src/*.cpp`）仍然由宿主编译器编译，它用的系统 glibc 头文件
 和符号不会因为 Zig 换 libc 而改变。所以 stage3 构建也不是完全 hermetic。
 
-Zig 0.15.2 自带 glibc 的 abilists 最高到 **2.42**。宿主是 2.44 时，glibc 共享库生成会
-警告并用 2.42 stub，不会失败；但 2.43/2.44 新 API 不可用。当前构建脚本固定 `.2.39` 更保守，
-但也意味着宿主 gcc 编译出的 C++ 目标文件若引用更新符号，仍可能缺符号。
+### 6.2 版本与可复现性边界
+
+Zig 0.15.2 自带 glibc 的 abilists 最高到 **2.42**。目标版本更高时（例如在 glibc 2.44 的
+宿主上使用 `native-native-gnu`，或显式写 `.2.44`），`src/libs/glibc.zig` 生成 stub 时会
+警告并回退到 2.42，不会因版本过高直接失败；但 2.43/2.44 新增 API 不可用。
+
+`work/build.sh` 在 gcc 主版本 >= 16 时固定 `.2.39`，比 2.42 更保守；这也意味着宿主 gcc
+编译出的 C++ 目标文件若引用更新的符号，仍可能因 stub 缺少对应符号而链接失败。
+
+即使使用 `native-native-gnu`（OS 段 native、libc 用 Zig 自带），仍然存在：
+
+- 宿主 glibc 版本不同 → 自动检测出的 target glibc 版本不同；
+- 宿主 gcc 编译的 `zigcpp` 目标文件 → 仍使用宿主头文件和符号；
+- 运行期仍加载宿主 `libc.so.6` / 动态链接器；
+- 非 libc 系统库仍来自宿主（需要时由 `-L` 等路径提供）。
+
+所以这能解决“构建时混入系统 crt/头文件”的问题，但不能单独实现“跨机器 bit-identical”。
+若目标是后者，需要固定 glibc 版本、固定动态链接器、让 C++ 桥也走 Zig/clang，并控制系统库。
 
 ---
 
-## 8. 根本问题
+## 7. 根本问题
 
 一句话：
 
@@ -375,17 +359,10 @@ Zig 0.15.2 自带 glibc 的 abilists 最高到 **2.42**。宿主是 2.44 时，g
 
 1. `is_native_abi` 同时承担“ABI 是否固定”和“是否使用系统 libc 安装”两个职责；
 2. `NativePaths` 又复用同一个布尔值，导致“固定 ABI 但仍想搜索宿主非 libc 库”无法表达；
-3. `Compilation/Config.zig` 还用它决定链接模式和静态 glibc 规则；
+3. `src/Compilation/Config.zig` 还用它决定链接模式和静态 glibc 规则；
 4. 同一个具体 triple 可以因写法不同而对应不同的 C 运行时路径。
 
-你的直觉——“target 决定目标事实，其他路径应该一致”——在“target facts”层面是对的；
-当前设计在“target facts”之外又塞入了“宿主集成策略”。
-
----
-
-## 9. 要符合直觉，正确的设计方向
-
-### 9.1 拆成三个独立维度
+概念上可以拆成三个独立维度：
 
 ```text
 1. Target facts
@@ -395,137 +372,58 @@ Zig 0.15.2 自带 glibc 的 abilists 最高到 **2.42**。宿主是 2.44 时，g
    system installation / Zig bundled / explicit --libc
 
 3. Native library search
-   on / off / explicit --search-prefix
+   on / off / explicit search prefix
 ```
 
-理想的语义：
+当前 Query 把后两者折叠进 native 标记：`is_native_abi` 参与 libc 来源判断，并与
+`is_native_os` 一起决定是否搜索系统库；`LibCDirs.detect` 的 native 分支只看这一个布尔值。
+用户的直觉——“target 决定目标事实，其他路径应该一致”——在“target facts”层面是对的；
+当前设计在“target facts”之外又塞入了“宿主集成策略”。
 
-```text
--target native
-  -> 只负责解析 host 的 arch/os/abi/版本
-  -> 不再隐含“必须使用系统 libc”
+---
 
-libc 来源由独立选项决定：
-  --libc=...            显式指定，最高优先级
-  -fbundled-libc        使用 Zig 自带 glibc
-  -fsystem-libc         使用系统 libc 安装
-```
-
-或者更贴近上游兼容性的设计：
-
-```text
--target native 默认仍可保持 system libc（为了 zig cc 的 drop-in 兼容）
-但提供独立的 -fbundled-libc / --libc-source=bundled，
-让用户显式选择“native 目标 + Zig libc”
-```
-
-这样：
-
-- `-target native -fbundled-libc`：本机 arch/os/版本 + Zig 头/crt；
-- `-target native-native-gnu`：现有写法，但不再因为第三段而顺带关掉系统库搜索；
-- `-target x86_64-linux-gnu.2.39`：完全固定的交叉目标；
-- `-target native`：保持上游的 host 集成语义。
-
-### 9.2 需要动的策略点（未实施）
-
-如果将来决定处理，建议按策略层而不是 target 解析层改：
-
-1. `LibCDirs.detect` 接受 `libc_source` 策略，而不是只看 `is_native_abi`；
-2. `Compilation` 单独传这个策略；
-3. `NativePaths` 的条件从 `is_native_os && is_native_abi` 改为独立的
-   `native_library_paths` 策略；
-4. 静态链接显式回退系统 libc，或明确拒绝，因为 Zig 自带 glibc 没有 `libc.a`；
-5. `--libc` 保持最高优先级；
-6. 全量重建一次 zig2，因为 stage3 自己是由 zig2 链接的，`zig2` 内部的 `LibCDirs` 也必须
-   更新；只增量构建 stage3 不会改变 zig2 找 libc 的行为。
-
-### 9.3 静态链接边界
+## 8. 静态链接边界
 
 当前行为：
 
 ```text
-native                -lc -static 成功
+native                -lc -static 成功（宿主提供静态 libc.a 时）
 x86_64-linux-gnu.2.39 -lc -static 失败：libc of the specified target requires dynamic linking
 ```
 
-如果“永远使用 Zig 自带 libc”成为默认策略，必须明确：
-
-- 静态链接回退系统 libc；或
-- 明确拒绝 native glibc 静态链接，并说明 Zig 0.15.2 不带静态 glibc。
-
-不能静默生成一个不符合 `-static` 语义的二进制。
-
-### 9.4 可复现性边界
-
-即使改成“native + Zig 自带 glibc”，仍然存在：
-
-- 宿主 glibc 版本不同 → 自动检测出的 target glibc 版本不同；
-- 宿主 gcc 编译的 `zigcpp` 目标文件 → 仍使用宿主头文件和符号；
-- 运行期仍加载宿主 `libc.so.6` / 动态链接器；
-- 非 libc 系统库仍来自宿主。
-
-所以这能解决“构建时混入系统 crt/头文件”的问题，但不能单独实现“跨机器 bit-identical”。
-若目标是后者，还需要固定 glibc 版本、固定动态链接器、让 C++ 桥也走 Zig/clang，并控制系统库。
+`native` 的静态链接会使用系统 `libc.a`；显式 glibc target 的静态链接在
+`src/Compilation/Config.zig` 中被拒绝。Zig 自带 glibc 不提供 `libc.a`，因此“Zig 自带
+glibc”路径无法满足 glibc 静态链接：要么回退系统 libc，要么明确拒绝，不能静默生成一个
+不符合 `-static` 语义的二进制。
 
 ---
 
-## 10. 现有可用选项
+## 9. 现有可用选项
 
 在现有 Zig 语义下：
 
-- **想要 Zig 自带头/crt**：用 `-target native-native-gnu` 或 `-target x86_64-linux-gnu.<version>`。
-  - `native-native-gnu` 会自动检测宿主 glibc 版本，比不带版本后缀的 `x86_64-linux-gnu` 更好；
-    后者默认 glibc 2.31。
-  - 两者都会关掉系统非 libc 库搜索，需要额外 `-L` / `--search-prefix`。
+- **想要 Zig 自带头/crt**：用 `-target native-native-gnu` 或
+  `-target x86_64-linux-gnu.<version>`。
+  - `native-native-gnu` 会自动检测宿主 glibc 版本，通常比不带版本后缀的 `x86_64-linux-gnu`
+    更合适；后者默认 glibc 2.31。
+  - 两者都会关掉系统非 libc 库搜索，需要额外 `-L`（或 `zig build` 的 `--search-prefix`）。
 - **想要 native 宿主集成**：用 `-target native`，并接受系统 libc 头/crt。
-- **想要固定可复现的 glibc 版本**：显式写 `x86_64-linux-gnu.2.39` 之类，并自己管理系统库路径。
+- **想要固定链接期的 glibc 版本**：显式写 `x86_64-linux-gnu.2.39` 之类，并自己管理系统库路径。
 - **想要真正不依赖宿主 libc**：考虑 musl 静态目标，而不是只改 glibc target；同时还要处理
   C++ 桥、LLVM 等宿主依赖。
+- **想要指定某套 libc 安装**：用 `--libc`，它的优先级高于 native 推断和 Zig 自带路径。
 
-`work/build.sh` 当前按 gcc 主版本选择 target 的做法只是构建脚本层的代理，不是通用语义：
+`work/build.sh` 按 gcc 主版本选择 stage3 的 target：
 
-- 它只影响 stage3 自己怎么被链接，不影响 stage3 之后编译用户代码时的 native 行为；
+```text
+gcc >= 16  -> -DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39 -DZIG_TARGET_MCPU=x86_64
+否则       -> 不传 target，按 native 推断
+```
+
+这是构建脚本层的代理，不是通用语义：
+
+- 它决定 stage3 自身的构建目标；用户代码不传 `-target` 时仍走 native 查询，不会自动
+  沿用构建 stage3 时写的 `.2.39`；
 - gcc 主版本与 glibc/crt 的实际性质不一一对应；
 - 硬编码 `x86_64` 和 `.2.39` 不能跨架构/发行版；
-- 在 Ubuntu 上强制显式 target 会丢掉系统库搜索。
-
----
-
-## 11. 调研期间的验证记录
-
-环境：Ubuntu 24.04 / gcc 14 / glibc 2.39；Arch 数据来自官方 glibc 2.44 包中抽出的
-`crt1.o`。
-
-已观察到的现象：
-
-1. `-target native` 的链接行使用
-   `/usr/lib/gcc/x86_64-linux-gnu/14/../../../x86_64-linux-gnu/crt1.o`；
-2. `-target x86_64-linux-gnu` / `native-native-gnu` 使用 Zig cache 中的 `crt1.o`；
-3. `native-native-gnu` 与 `x86_64-linux-gnu` 下 `-lz` 找不到系统库；
-4. 调研期间用临时探针让 native GNU 走 Zig 自带 libc 后：
-   - 链接行改用 Zig cache 的 `crt1.o`；
-   - `-lz` 仍能解析到 `/usr/lib/x86_64-linux-gnu/libz.so`；
-   - `zig cc -###` 显示 bundled glibc include 在 `/usr/include` 之前；
-   - 程序能正常编译运行；
-5. Arch glibc 2.44 `crt1.o` 的 LLD 最小链接成功；旧错误文本与自研链接器报文格式一致。
-
-临时探针与产物已回退/清理，没有把验证性改动留在源码树中。上述第 4 条说明“拆开 libc
-来源与系统库搜索”在技术上可行，但不等于已经决定实施。
-
----
-
-## 12. 待决问题
-
-后续若要处理，需要先回答：
-
-1. `-target native` 的默认语义要不要从“宿主 C 集成”改为“Zig 自带 libc”？
-2. 如果默认不改，是否增加显式的 `-fbundled-libc` / `--libc-source=bundled`？
-3. 固定 ABI 时（例如 `native-native-gnu`）是否仍应搜索宿主非 libc 库？
-4. `-static` 是回退系统 libc，还是明确拒绝 native glibc 静态链接？
-5. 是否把“native 链接输入不含系统 `crt1.o`”做成构建/测试门？
-6. 是否需要在真实 Arch 上跑完整 stage3 构建，以确认 SFrame 在当前 LLD 路径下的最终行为？
-7. 是否接受“编译期自带 libc、运行期仍用宿主 glibc”这一边界，还是要把 musl/静态链接
-   作为真正的 hermetic 方案？
-
-在这些问题有结论前，保持现状是合理的：当前默认行为是上游 native 语义，显式 target 仍可
-作为用户侧的规避手段。
+- 在 Ubuntu 上强制显式 target 会丢掉 native 系统库搜索。
