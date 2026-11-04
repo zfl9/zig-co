@@ -280,6 +280,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 间接 call 返回后经 `task` 读 `state.done`，`zcall` 调用方在返回后经自己的 `frame` 读结果槽。
 对象级的互不相交承诺会在这些读上换出陈旧值。而且它能买到的也不存在：指针实参的 ModRef 区间是无界的，
 能约束它的只有 `byval`／`sret` 这类改 ABI 的属性；跨调用转发靠的是让优化器看见被调方 body。
+测量形状：`tests/zcall-noinline-frame-local.zig`（未内联的子调用前后对同一帧槽的 store/reload）。
 重开判据见 `closed-issues.md` 的“隐藏参数的 `noalias`”。
 
 ### 5. 生命周期闭环

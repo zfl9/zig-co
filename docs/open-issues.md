@@ -23,6 +23,13 @@
 |---|---|---|---|
 | 循环内挂起让 loop 多入口 | resume 的 switch case 直接跳进循环体，loop header 不再支配 latch ⇒ `print<loops>` 报不到 natural loop，`LoopInfo` 依赖的 LICM/unroll/vectorize/loop-idiom 都不作用于该循环。**只影响“多轮才挂起一次”的循环**：每轮都挂起的循环在单次 drive 内本来没有回边 | 先量：真实语料里有多少 zfn 循环是“多轮才挂起”；收益成立才设计 loop-aware lowering | 先出 `print<loops>` 统计读数，再谈实现 |
 
+**首条读数（2026-11-05，形状 `tests/zcall-noinline-frame-local.zig`）**：`-OReleaseFast` 的优化后 IR 上跑
+`opt -passes='print<loops>' -disable-output`，`parent`（含一个 `zcall` 的循环，`acc` 槽跨调用存活）**0 个
+natural loop**；同一模块里 std 的普通循环都被正常报出（正控），所以不是读数方法的问题。机理与上表一致：
+首次入循环经 `ZLabel3`，而子调用挂起后的 resume 直接进 `ZLabel1`（循环体内），header 不支配 latch。
+剩余的量：全语料里这种形状有多少例、其中哪些是“多轮才挂起”（方法：逐例 `-femit-llvm-ir` +
+`print<loops>`，数是“有 CFG 回边但报不到 natural loop”的 zfn 函数）。
+
 **复现**：`work/tools/gates/check-dispatch-shape.py`（派发形状）。
 
 **非目标**：帧版式 padding 重排（`docs/perf-baseline.md` 已论证收益 ≤4%）；头部大小随 `Result`/`ResumeArg` 增长（设计取舍）。
@@ -106,17 +113,48 @@ d=$(ls -td work/log/run-tests-* | head -1)
 grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/t_*.log
 ```
 
+**优化面取证**（属性、循环结构、内联、跨调用转发；**不能用 `--verbose-llvm-ir`**，它是未优化 IR）：
+
+```bash
+# 优化后的模块（读数用这个）
+./zig build-exe -fllvm -OReleaseFast -femit-llvm-ir=<out.ll> <case.zig>
+# natural loop 读数（`print<loops>` 只打印，`-disable-output` 不落盘）
+opt -passes='print<loops>' -disable-output <out.ll>
+# 隔离的 LLVM 实验：手改“未优化 IR”的副本后重跑 O3，两边都过 opt，差异只能来自手改
+./zig build-exe -fllvm -OReleaseFast --verbose-llvm-ir=<pre.ll> <case.zig>
+cp <pre.ll> <variant.ll>                       # 手改 variant：例如给 hidden params 加 noalias
+opt -passes='default<O3>' -S <pre.ll> -o <base-opt.ll>
+opt -passes='default<O3>' -S <variant.ll> -o <variant-opt.ll>
+```
+
+`opt` 是系统 LLVM（本仓不附带，与 stage3 同一代：`opt-20`），只用于对**手改的** IR 做隔离实验；
+它不是编译路径（“拿系统工具试一下 fork 源码”不成立，那必须走 `./work/build.sh`）。
+测量形状照针形存档：`tests/zcall-noinline-frame-local.zig`（未内联 `zcall` 前后的帧槽 store/reload）、
+`tests/frame-addr-taken-cross-suspend.zig`（地址发布四形状）、`tests/zcall-result-placement.zig`
+（结果投递三个 placement）。
+
 ## 4. 当前水线（唯一基准）
 
 指纹 `4f5d4754d3fabf1c3159a64c2c910546ccb07ea8272ef415b17c89de44b31020`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-05，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` 全量 **632/632 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
+`./work/run-tests.sh` 全量 **633/633 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
 `./work/gates.sh` **35/35 pass / 0 red / 0 skip**（34 道旧门 + 新增的 `zfn-abi-attrs`）。
 
-本轮语料 **632 例**。优化模式（同一指纹）：`ZIG_CO_ZFLAGS=-OReleaseSafe ./work/run-tests.sh` 全量
-**632/632 PASS**；`-OReleaseFast` **631/632**，唯一红是 `resume-after-done-panics`——该用例按设计只钉
-Debug/ReleaseSafe 的门卫 panic（ReleaseFast 下门卫降成 `.unreach`，见 `z-spec.md` §4），不是回归。
+本轮语料 **633 例**（新增 `tests/zcall-noinline-frame-local.zig`：未内联 `zcall` 前后的帧槽 store/reload，
+同时是该台账关闭条目的测量形状）。优化模式（同一指纹）：`ZIG_CO_ZFLAGS=-OReleaseSafe ./work/run-tests.sh`
+全量 **633/633 PASS**；`-OReleaseFast` 全量 **632/633**，唯一红是 `resume-after-done-panics`——该用例按设计
+只钉 Debug/ReleaseSafe 的门卫 panic（ReleaseFast 下门卫降成 `.unreach`，见 `z-spec.md` §4），不是回归。
+
+`-OReleaseSmall` 本轮未跑，不隐含通过。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。
+
+## 5. 文档读数待重测
+
+`docs/fork-divergence.md` 的代码面数字（文件数 / ± 行 / 占比）是 **2026-10-30、pin `e4cbd752`** 的读数；
+本轮实测同一命令已是 **41 文件 / +4,169 / −193**（其中只有 144 行来自 hidden-param 属性这一批，其余是那次读数
+之后已合入的改动）。该文已经声明时点与 pin，所以不算失真，但下次里程碑收口时应按文中给的同一命令
+（`git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP …`，先核对 pin）**整段重测替换**，
+而不是只把总数改一个数。
