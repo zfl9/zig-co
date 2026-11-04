@@ -7159,38 +7159,38 @@ fn checkZSpawnResult(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
-    z_call_user_ret_ty: Type,
+    child_user_ret_ty: Type,
     result_ty: Type,
     shown_ty: *Type,
 ) CompileError!?Type {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    var z_call_user_ret = z_call_user_ret_ty;
-    if (z_call_user_ret.zigTypeTag(zcu) == .error_union) {
-        const set_idx = ip.errorUnionSet(z_call_user_ret.toIntern());
+    var child_user_ret = child_user_ret_ty;
+    if (child_user_ret.zigTypeTag(zcu) == .error_union) {
+        const set_idx = ip.errorUnionSet(child_user_ret.toIntern());
         if (ip.indexToKey(set_idx) == .inferred_error_set_type) {
             const resolved = try sema.resolveInferredErrorSet(block, src, set_idx);
-            z_call_user_ret = try pt.errorUnionType(
+            child_user_ret = try pt.errorUnionType(
                 Type.fromInterned(resolved),
-                Type.fromInterned(ip.errorUnionPayload(z_call_user_ret.toIntern())),
+                Type.fromInterned(ip.errorUnionPayload(child_user_ret.toIntern())),
             );
         }
     }
     // The caller prints this on mismatch; it must be the resolved type, never the
     // raw inferred-set expression.
-    shown_ty.* = z_call_user_ret;
-    if (z_call_user_ret.toIntern() == result_ty.toIntern()) return z_call_user_ret;
-    if (z_call_user_ret.zigTypeTag(zcu) != .error_union or result_ty.zigTypeTag(zcu) != .error_union)
+    shown_ty.* = child_user_ret;
+    if (child_user_ret.toIntern() == result_ty.toIntern()) return child_user_ret;
+    if (child_user_ret.zigTypeTag(zcu) != .error_union or result_ty.zigTypeTag(zcu) != .error_union)
         return null;
-    if (ip.errorUnionPayload(z_call_user_ret.toIntern()) != ip.errorUnionPayload(result_ty.toIntern()))
+    if (ip.errorUnionPayload(child_user_ret.toIntern()) != ip.errorUnionPayload(result_ty.toIntern()))
         return null;
-    const z_call_set = ip.errorUnionSet(z_call_user_ret.toIntern());
+    const child_set = ip.errorUnionSet(child_user_ret.toIntern());
     const result_set = ip.errorUnionSet(result_ty.toIntern());
-    if (z_call_set == result_set) return z_call_user_ret;
-    if (result_set == .anyerror_type) return z_call_user_ret;
-    if (z_call_set == .anyerror_type) return null;
-    const z_call_names = switch (ip.indexToKey(z_call_set)) {
+    if (child_set == result_set) return child_user_ret;
+    if (result_set == .anyerror_type) return child_user_ret;
+    if (child_set == .anyerror_type) return null;
+    const child_names = switch (ip.indexToKey(child_set)) {
         .error_set_type => |t| t.names,
         else => return null,
     };
@@ -7198,10 +7198,10 @@ fn checkZSpawnResult(
         .error_set_type => |t| t,
         else => return null,
     };
-    for (z_call_names.get(ip)) |name| {
+    for (child_names.get(ip)) |name| {
         if (result_names.nameIndex(ip, name) == null) return null;
     }
-    return z_call_user_ret;
+    return child_user_ret;
 }
 
 /// z-dialect: look up a zfn UserRet (`Zcu.zUserRetTyOf`). A full miss is a compile error
@@ -8187,10 +8187,10 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     });
 }
 /// z-dialect: `@spawn(alloc, f, args)` -> z_spawn z instruction (type `!*@Task()`). Design: Sema
-/// co-emits the inner `.z_call` (reusing arg checks / generic instantiation / body
-/// queueing); the z instruction only chains `{allocator, inner_call}`; the pass expands wrapped
-/// in alloc + head init + first call. f must be a zfn with (monomorphic) return ==
-/// Result; args must be a tuple (expanded per element).
+/// analyzes the child's first `.call` (reusing arg checks / generic instantiation / body
+/// queueing) and leaves it in the block flow; that call is the first drive. The z instruction
+/// chains `{allocator, first_call}` and the pass expands it into alloc + head init + first drive.
+/// f must be a zfn with (monomorphic) return == Result; args must be a tuple (expanded per element).
 fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -8351,33 +8351,20 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // post-handling semantics; ok-relative: the save must sit past the OOM fork).
     const block_index: Air.Inst.Index = @enumFromInt(ok_sub.instructions.items.len);
     // Inner first call: ordinary call semantics (zfn ABI). operation=.z_call exempts
-    // the zfn rejection (the emit layer always emits .call). UserRet looked up via
-    // zUserRetTyOfCallee (FuncType already DriveStatus).
+    // the zfn rejection. The call stays in the block flow: it is the child's first drive, and
+    // the z instruction names it directly, so no wrapper z instruction is emitted; the pass
+    // owns the head/argument stores and the call's hidden slots. UserRet comes from the
+    // callee's registration (the FuncType already returns DriveStatus).
     const inner = try sema.analyzeCall(&ok_sub, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
         .src = src,
         .args = spread,
     } }, null, .z_call);
-    const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
-    // z instruction: UserRet type; the pass uses it for Result checks and result
-    // slots; the trailing word holds the inner `.call`'s instruction Index (callee + args
-    // all live on inner). Inner zcall sites use .call; z instructions are the zcall
-    // primitive (LLVM todo backstop).
-    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
-    const z_call_payload = sema.addExtraAssumeCapacity(Air.Call{
-        .args_len = @intCast(spread.len),
-    });
-    const inner_idx = inner.toIndexAllowNone() orelse
+    if (inner.toIndexAllowNone() == null) {
         return sema.fail(&ok_sub, src, "z_spawn inner call must be an instruction", .{});
-    sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)));
-    const z_inst = try ok_sub.addInst(.{
-        .tag = .z_call,
-        .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef(user_ret_ty.toIntern()),
-            .payload = z_call_payload,
-        } },
-    });
+    }
+    const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
     var shown_ty: Type = undefined;
-    if (try sema.checkZSpawnResult(&ok_sub, func_src, sema.typeOf(z_inst), info.result_ty, &shown_ty) == null) {
+    if (try sema.checkZSpawnResult(&ok_sub, func_src, user_ret_ty, info.result_ty, &shown_ty) == null) {
         return sema.fail(&ok_sub, func_src, "@spawn target must return Result '{f}', found '{f}'", .{
             info.result_ty.fmt(pt), shown_ty.fmt(pt),
         });
@@ -8395,7 +8382,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     );
     const payload = sema.addExtraAssumeCapacity(Air.ZSpawn{
         .allocator = alloc_ref,
-        .z_call_ref = z_inst,
+        .first_call = inner,
         .allocation = alloc_mem,
         .ctx_value = ctx_ref,
         .init_fn = info.init_fn,
@@ -8452,7 +8439,10 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
                 .payload = @intCast(field_index),
             } },
         });
-        try sema.popErrorReturnTrace(&ok_sub, src, z_inst, save_inst);
+        // The first drive returns DriveStatus, never an error to this caller, so the argument
+        // trace is popped unconditionally; the child's UserRet error travels through the task
+        // state instead of this call.
+        try sema.popErrorReturnTrace(&ok_sub, src, inner, save_inst);
     }
     return join_idx.toRef();
 }

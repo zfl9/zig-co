@@ -1316,8 +1316,8 @@ pub const Call = struct {
 
 /// z-dialect `@spawn` z instruction payload (stored in extra, passed via `ty_pl.payload`):
 /// the values Sema derived for the site, followed by the trailing `init` arguments. At expansion
-/// the pass turns it into allocator adjudication + head init + the child's first call, and
-/// backfills that call's hidden slots. Result type = `!*@Task()`.
+/// the pass turns it into allocator adjudication + head init + the child's first drive. Result
+/// type = `!*@Task()`.
 ///
 /// NOTE: shares its name with `Zir.Inst.ZSpawn`, which is a different payload at a different
 /// stage (the ZIR-side node carries allocator/callee/args as written by the frontend). This side
@@ -1329,9 +1329,10 @@ pub const Call = struct {
 pub const ZSpawn = struct {
     /// The allocator value the allocation comes from (the spawn site's allocator argument).
     allocator: Inst.Ref,
-    /// The `zcall` z instruction around the child's first `.call`. Not that `.call` itself:
-    /// the zcall is what the pass turns into a no-op and what carries the hidden argument slots.
-    z_call_ref: Inst.Ref,
+    /// The child's first `.call`, which Sema leaves in the block flow as the drive's site and
+    /// argument table. It is an ordinary `.call`, not a `zcall`: the spawn expansion owns its
+    /// hidden slots and emits the drive from it.
+    first_call: Inst.Ref,
     /// The allocation: the `[]u8` the allocator try produced (payload of its error union). The head
     /// is carved out of its first bytes and the frame fills the rest.
     allocation: Inst.Ref,

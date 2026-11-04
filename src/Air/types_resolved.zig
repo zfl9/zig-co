@@ -171,13 +171,13 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             },
 
             // z-dialect: reference checks for the `z_spawn` z instruction (the allocator, the
-            // `zcall` z instruction and the allocation), plus the context value / init function
+            // first call and the allocation), plus the context value / init function
             // (each `.none` when the other form is used) and the trailing init arguments.
             .z_spawn => {
                 const extra = air.extraData(Air.ZSpawn, data.ty_pl.payload);
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
                 if (!checkRef(extra.data.allocator, zcu)) return false;
-                if (!checkRef(extra.data.z_call_ref, zcu)) return false;
+                if (!checkRef(extra.data.first_call, zcu)) return false;
                 if (!checkRef(extra.data.allocation, zcu)) return false;
                 if (extra.data.ctx_value != .none and !checkRef(extra.data.ctx_value, zcu)) return false;
                 if (extra.data.init_fn != .none and !checkRef(extra.data.init_fn, zcu)) return false;

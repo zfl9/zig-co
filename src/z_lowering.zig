@@ -1951,17 +1951,12 @@ pub fn lowerFnBody(
     // The driver expansion therefore handles only the drives there; a plain body has no frame and
     // expands its sites during driver expansion, where the drive order is still the whole story.
     //
-    // The front end bans a body that mixes a source-level zcall with @yield. A @spawn contributes
-    // one zcall of its own, added by the front end (the child's entry call, `Air.ZSpawn.z_call_ref`), so
-    // the calls above one per spawn are the ones the source spelled -- the only ones that ban is
-    // about. Seeing
-    // such a call next to a yield here means the two layers disagree about a program the compiler
-    // built itself, so it crashes instead of picking a lowering for a shape the semantics do not
-    // define.
-    if (record.z_call_count < record.z_spawn_count) {
-        abortCompilation("z_spawn without its companion zcall in the body", .{});
-    }
-    if (record.z_yield_count > 0 and record.z_call_count > record.z_spawn_count) {
+    // The front end bans a body that mixes a source-level zcall with @yield. A @spawn is not a
+    // source zcall (AstGen's `has_call` tracks only `zcall`), and its first drive is an ordinary
+    // `.call`, so the AIR's `.z_call` tags are exactly the calls the ban is about. Seeing one next
+    // to a yield here means the two layers disagree about a program the compiler built itself, so
+    // it crashes instead of picking a lowering for a shape the semantics do not define.
+    if (record.z_yield_count > 0 and record.z_call_count > 0) {
         abortCompilation("zfn body holds both a source zcall and @yield (the front end admits one or the other)", .{});
     }
 
@@ -2380,47 +2375,6 @@ fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
 
 // ==== Call site decoding (CallSite) ====
 
-/// The `zcall` z instructions that a `@spawn` owns. The front end adds one per spawn to
-/// carry the child's argument table, and the spawn expansion replaces it with the child's entry
-/// call. It is not a suspend point: it has no continuation of its own, delivers no result through the
-/// call result slot, and surrounds no suspension -- so every walk that enumerates suspend points skips it, or
-/// the layout would reserve a pc entry, a segment and a slot for a site the emitted body no longer
-/// has.
-const SpawnCalls = struct {
-    items: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-
-    /// Collect the table from the AIR as it stands. The front end's `ZSpawn.z_call_ref` field always names
-    /// a `zcall`, so a record that names anything else is an internal break, not a shape to refuse.
-    fn collect(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError!SpawnCalls {
-        var calls = SpawnCalls{};
-        errdefer calls.deinit(gpa);
-        const tags = sema.air_instructions.items(.tag);
-        const datas = sema.air_instructions.items(.data);
-        for (tags, 0..) |tag, inst_idx| {
-            if (tag != .z_spawn) continue;
-            const payload = datas[inst_idx].ty_pl.payload;
-            const z_call_ref = airViewOf(sema).extraData(Air.ZSpawn, payload).data.z_call_ref;
-            const z_call_inst = z_call_ref.toIndexAllowNone() orelse
-                abortCompilation("z_spawn %{d} carries no zcall", .{inst_idx});
-            if (tags[@intFromEnum(z_call_inst)] != .z_call) {
-                abortCompilation("z_spawn %{d} names %{} which is not a zcall", .{
-                    inst_idx, @intFromEnum(z_call_inst),
-                });
-            }
-            try calls.items.put(gpa, z_call_inst, {});
-        }
-        return calls;
-    }
-
-    fn deinit(self: *SpawnCalls, gpa: std.mem.Allocator) void {
-        self.items.deinit(gpa);
-    }
-
-    fn contains(self: *const SpawnCalls, inst: Air.Inst.Index) bool {
-        return self.items.contains(inst);
-    }
-};
-
 /// Decode one call site's z instruction into a `CallSite` record (the callee/argument-count/frame rules the
 /// top-level scan enforces). `.failure` means the decoder could not shape a site that the caller
 /// reached. Shared by the top-level scan and the catch-join admission so both admit exactly the
@@ -2766,7 +2720,7 @@ fn Walker(comptime SemaPtr: type) type {
                     }
                     return .{ .ok = all_ok, .found = found };
                 },
-                // z_spawn = ZSpawn{allocator, z_call_ref, allocation, ctx_value, init_fn, init_args_len}
+                // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len}
                 // plus the init arguments trailing the struct. The offsets are literals because this
                 // arm hands `visitOperand` writable pointers, which a decoded struct copy cannot
                 // provide; `walk-lockstep` pins them against the Ref fields Air.zig declares, and
@@ -3140,7 +3094,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // `visitCallArgs` right after this arm returns. The z instruction owns no
                 // operand of its own here.
                 .z_call => return .{ .ok = true, .found = false },
-                // z_spawn = ZSpawn{allocator, z_call_ref, allocation, ctx_value, init_fn, init_args_len} plus
+                // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len} plus
                 // the init arguments trailing that struct: the decode lives in `extra()`, where the
                 // walk lockstep gate pins its five Ref offsets against the declaration, and this arm
                 // only hands the payload over. A field reorder or an argument-count change now fails that gate
@@ -4257,7 +4211,7 @@ test "the failure model keeps shapes and internal failures on their own side" {
         .{ .internal = .{ .check = .{ .body_tree_audit = .yield_table } } },
         .{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } },
         .{ .internal = .{ .decode = .{ .callee = "callee-analysis" } } },
-        .{ .internal = .{ .decode = .{ .spawn = "not-a-zcall" } } },
+        .{ .internal = .{ .decode = .{ .spawn = "first-call-not-a-call" } } },
         .{ .internal = .{ .decode = .{ .drive = "drive-inst-loc" } } },
         .{ .internal = .{ .unlowered_z_inst = .arg } },
     };
@@ -5482,8 +5436,8 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
 /// `too_large` is the class switch, not just a payload: the allocation not fitting the task head's
 /// size field is the one refusal a program can avoid, so its presence is what makes the result
 /// `shape.spawn`; when it is absent the result is `.decode.spawn`. Every other step here reads
-/// parts Sema emitted around the same z instruction -- the allocator join, the inner `.call`, the
-/// `zcall`, the hidden arguments -- and Sema builds all of them from the same node, checking the
+/// parts Sema emitted around the same z instruction -- the allocator join, the inner `.call`,
+/// the hidden arguments -- and Sema builds all of them from the same node, checking the
 /// callee, its arity and the argument tuple before it emits anything. A miss therefore means the
 /// pass misread what it was handed, which no source change can remove. The caller keeps the first
 /// failure, so a later refusal cannot overwrite the diagnostic.
@@ -5497,10 +5451,10 @@ inline fn spawnRefusal(
     return .{ .failure = .{ .internal = .{ .decode = .{ .spawn = origin } } } };
 }
 
-/// One spawn site, decoded from the z instruction and the three instructions Sema emitted
-/// around it: the allocator try-unwrap join, the inner `.call`, and the `zcall` that wraps it.
-/// Sema stores the site's shape as a
-/// `ZSpawn{allocator, z_call_ref, allocation, ctx_value, init_fn, init_args_len}` payload followed by the
+/// One spawn site, decoded from the z instruction and the two instructions Sema emitted around
+/// it: the allocator try-unwrap join and the inner `.call` (the first drive). Sema stores the
+/// site's shape as a
+/// `ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len}` payload followed by the
 /// `init` arguments, and the call's hidden slots are backfilled later.
 ///
 /// Decoding only reads. Every field here is either a value the emit half needs (a type, a
@@ -5530,10 +5484,9 @@ const SpawnSite = struct {
     /// `init` function to call (its receiver is the head's own ctx field).
     ctx_ref: Air.Inst.Ref,
     init_fn_ref: Air.Inst.Ref,
-    /// The inner `.call` (first drive, rewritten with its hidden slots) and the `zcall`
-    /// wrapper (turned into an empty statement, the spawn value coming from the z instruction).
+    /// The inner `.call`: the first drive and the argument table the expansion reads. The pass
+    /// writes its hidden slots; the call itself stays where Sema put it.
     inner_call_inst: Air.Inst.Index,
-    z_call_inst: Air.Inst.Index,
     /// Allocation shape: the task head's size padded up to `alloc_align`, the frame that trails it,
     /// and the alignment both halves need.
     frame_start: u64,
@@ -5565,22 +5518,19 @@ const SpawnSite = struct {
         if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal(SpawnSite, "z-inst-not-error-union", null);
         const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
         const spawn_extra = airViewOf(sema).extraData(Air.ZSpawn, dataOf(sema, z_inst).ty_pl.payload);
-        const z_call_ref = spawn_extra.data.z_call_ref;
+        const first_call = spawn_extra.data.first_call;
         const alloc_ref = spawn_extra.data.allocation;
         const ctx_ref = spawn_extra.data.ctx_value;
         const init_fn_ref = spawn_extra.data.init_fn;
         const init_args_len: usize = @intCast(spawn_extra.data.init_args_len);
         if (init_fn_ref == .none and init_args_len != 0) return spawnRefusal(SpawnSite, "init-args-without-init", null);
         const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[spawn_extra.end..][0..init_args_len]);
-        // The zcall's `ty_pl`: its result type, then the inner `.call`'s trailing Index.
-        const z_call_inst = z_call_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "zcall-ref-not-an-index", null);
-        if (tagOf(sema, z_call_inst) != .z_call) return spawnRefusal(SpawnSite, "not-a-zcall", null);
-        const z_call_ty_pl = dataOf(sema, z_call_inst).ty_pl;
-        const child_result_ty = z_call_ty_pl.ty.toType();
-        const inner_call_off = airViewOf(sema).extraData(Air.Call, z_call_ty_pl.payload).end;
-        const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[inner_call_off]);
+        // The first call's own `ty_pl`: it is the `.call` Sema left in the block flow, not a
+        // wrapper z instruction; its callee and user arguments are the site's argument table.
+        const inner_call_inst = first_call.toIndexAllowNone() orelse
+            return spawnRefusal(SpawnSite, "first-call-ref-not-an-index", null);
         // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
-        if (tagOf(sema, inner_call_inst) != .call) return spawnRefusal(SpawnSite, "inner-not-a-call", null);
+        if (tagOf(sema, inner_call_inst) != .call) return spawnRefusal(SpawnSite, "first-call-not-a-call", null);
         const inner_call_op = dataOf(sema, inner_call_inst).pl_op;
         const inner_call_payload = inner_call_op.payload;
         const arg_count: usize = @intCast(sema.air_extra.items[inner_call_payload]);
@@ -5604,6 +5554,15 @@ const SpawnSite = struct {
         const frame_ty = switch (try resolveChildFrameType(pt, callee_value.toIntern())) {
             .ok => |frame_ty| frame_ty,
             .failure => |failure| return .{ .failure = failure },
+        };
+        // The child's user return type is registered by the callee's body analysis, which the frame
+        // resolution above has just ensured; read it after that ensure, under the registry's own
+        // lock. Sema checked the same value against the spawn Result when it built the site, so a
+        // miss here is an internal read failure, not a user shape.
+        const child_result_ty = blk: {
+            const user_ret = zcu.zUserRetTyOf(callee_value.toIntern()) orelse
+                return spawnRefusal(SpawnSite, "child-user-ret-unresolved", null);
+            break :blk Type.fromInterned(user_ret);
         };
         // Measure Task + state union (resolveFields failure propagates; a broken task head =
         // a systemic error reported loudly).
@@ -5648,22 +5607,18 @@ const SpawnSite = struct {
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
         if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(SpawnSite, "alloc-type-still-error-union", null);
-        // Locate (all must hit in the same body with alloc < inner < zcall < z instruction;
+        // Locate (all must hit in the same body with alloc < first call < z instruction;
         // block-nested owners consistent).
         const alloc_loc = locateInstBody(sema, alloc_inst) orelse return spawnRefusal(SpawnSite, "alloc-not-located", null);
         const inner_loc = locateInstBody(sema, inner_call_inst) orelse return spawnRefusal(SpawnSite, "inner-not-located", null);
-        const z_call_loc = locateInstBody(sema, z_call_inst) orelse return spawnRefusal(SpawnSite, "zcall-not-located", null);
         const inst_loc = locateInstBody(sema, z_inst) orelse return spawnRefusal(SpawnSite, "z-inst-not-located", null);
-        if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, z_call_loc) or
-            !sameBody(z_call_loc, inst_loc))
-        {
+        if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, inst_loc)) {
             return spawnRefusal(SpawnSite, "parts-in-different-bodies", null);
         }
         const alloc_pos = alloc_loc.pos;
         const first_call_pos = inner_loc.pos;
-        const z_call_pos = z_call_loc.pos;
         const z_inst_pos = inst_loc.pos;
-        if (!(alloc_pos < first_call_pos and first_call_pos < z_call_pos and z_call_pos < z_inst_pos)) {
+        if (!(alloc_pos < first_call_pos and first_call_pos < z_inst_pos)) {
             return spawnRefusal(SpawnSite, "parts-out-of-order", null);
         }
         // Splice point for the task prologue. The prologue reads the alloc and every user arg, so
@@ -5695,7 +5650,6 @@ const SpawnSite = struct {
             .ctx_ref = ctx_ref,
             .init_fn_ref = init_fn_ref,
             .inner_call_inst = inner_call_inst,
-            .z_call_inst = z_call_inst,
             .frame_start = frame_start,
             .frame_size = frame_size,
             .alloc_align = alloc_align,
@@ -5907,8 +5861,6 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     {
         const live_tags = sema.air_instructions.items(.tag);
         const live_datas = sema.air_instructions.items(.data);
-        live_tags[@intFromEnum(site.z_call_inst)] = .dbg_empty_stmt;
-        live_datas[@intFromEnum(site.z_call_inst)] = .{ .no_op = {} };
         live_tags[@intFromEnum(z_inst)] = .wrap_errunion_payload;
         const spawn_eu_ty_ref = Air.internedToRef(site.error_union_ty.toIntern());
         live_datas[@intFromEnum(z_inst)] = .{ .ty_op = .{
@@ -6822,9 +6774,6 @@ const OrderWalk = struct {
     gpa: std.mem.Allocator,
     /// What a lowered try put in its place, so the walk orders the pair rather than the try.
     try_lowered: *const std.AutoHashMapUnmanaged(Air.Inst.Index, TryLowered),
-    /// The spawn-owned `zcall` table: such an instruction takes a position and a segment of its
-    /// own, but it is not a suspend point, so it does not start one.
-    spawn_calls: *const SpawnCalls,
     order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Suspend-point instructions in emission order; segment numbers index this list.
     suspend_points: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -6880,11 +6829,8 @@ const OrderWalk = struct {
                     try self.suspend_points.append(self.gpa, inst);
                 },
                 .z_call => {
-                    // A spawn's argument table is replaced by the child's entry call before the
-                    // emitter runs, and nothing suspends there: it is ordered like an ordinary
-                    // member so its arguments keep a position, and it opens no segment.
                     try self.record(inst);
-                    if (!self.spawn_calls.contains(inst)) try self.suspend_points.append(self.gpa, inst);
+                    try self.suspend_points.append(self.gpa, inst);
                 },
                 .block => {
                     try self.record(inst);
@@ -7882,7 +7828,6 @@ fn scanMissedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
 fn buildFlatPlan(
     sema: *const Sema,
     body_tree: *const BodyTree,
-    spawn_calls: *const SpawnCalls,
 ) Zcu.SemaError!FlatPlan {
     const gpa = sema.gpa;
     var plan = FlatPlan{};
@@ -7912,9 +7857,6 @@ fn buildFlatPlan(
                 plan.label_count += 1;
             }
             if (tag != .z_yield and tag != .z_call) continue;
-            // A spawn's argument table is not a suspend point (see `SpawnCalls`): it takes no
-            // continuation and no pc entry, so it stays out of the suspend-point list.
-            if (spawn_calls.contains(inst)) continue;
             try plan.suspend_points.append(gpa, inst);
             try plan.suspend_ordinal.put(gpa, inst, @intCast(plan.suspend_points.items.len - 1));
             try plan.cont_label.put(gpa, inst, plan.label_count);
@@ -9751,8 +9693,8 @@ fn lowerZFnBody(
 }
 
 /// One body's plan layer: the body tree of its bodies, the flat plan built over it, the
-/// spawn-owned call table every walk skips, the emission-order walk over the plan, and the spill plan
-/// that walk derives -- plus the lowering context they all read.
+/// emission-order walk over the plan, and the spill plan that walk derives -- plus the lowering
+/// context they all read.
 ///
 /// Each step that follows took five to eight positional parameters before it took the run, and the
 /// rebuild after a spawn expansion repeated every one of them; naming the state they share is what
@@ -9766,9 +9708,6 @@ const PlanRun = struct {
 
     body_tree: BodyTree,
     plan: FlatPlan,
-    /// Collected once and never rebuilt: a spawn expansion changes what a site expands into, not
-    /// which z instructions the spawn owns, so the table survives `reset`.
-    spawn_calls: SpawnCalls,
     order_walk: OrderWalk,
     spill: SpillPlan,
 
@@ -9788,7 +9727,6 @@ const PlanRun = struct {
             .body_tree = .{},
             .plan = .{},
             .spill = .{},
-            .spawn_calls = try SpawnCalls.collect(sema, pt.zcu.gpa),
             .order_walk = undefined,
         };
         // Last, once the fields it borrows exist.
@@ -9803,14 +9741,13 @@ const PlanRun = struct {
         const gpa = run.allocator();
         run.body_tree.deinit(gpa);
         run.plan.deinit(gpa);
-        run.spawn_calls.deinit(gpa);
         run.order_walk.deinit();
         run.spill.deinit(gpa);
     }
 
     /// Re-derive the plan layer after a spawn expansion appended instructions and spliced them into
     /// bodies, so the tables describing the pre-expansion body are stale. The frame is not rebuilt
-    /// (a caller has already sized a task from its published type) and neither is the spawn table.
+    /// (a caller has already sized a task from its published type).
     ///
     /// The spill slot *numbering* survives: those slots were reserved in the frame, and the re-derived
     /// analysis only decides which definitions need one -- the caller's signature check proves that
@@ -9840,7 +9777,6 @@ const PlanRun = struct {
             .body_tree = &run.body_tree,
             .gpa = run.allocator(),
             .try_lowered = &run.plan.try_lowered,
-            .spawn_calls = &run.spawn_calls,
         };
     }
 };
@@ -9859,7 +9795,6 @@ fn buildPlan(
     const sema = run.sema;
     const body_tree = &run.body_tree;
     const plan = &run.plan;
-    const spawn_calls = &run.spawn_calls;
     try body_tree.run(sema, run.func_index, airViewOf(sema).getMainBody());
     if (!body_tree.complete) {
         // An audit outranks a shape: a body range that did not fit also makes bodies look
@@ -9874,7 +9809,7 @@ fn buildPlan(
             return .{ .failure = .{ .shape = shape } };
         }
     }
-    plan.* = try buildFlatPlan(sema, body_tree, spawn_calls);
+    plan.* = try buildFlatPlan(sema, body_tree);
     if (carried_tries) |carried| {
         plan.try_lowered = carried.*;
         carried.* = .empty;
@@ -10121,7 +10056,6 @@ const PlanTables = struct {
         sema: *Sema,
         func_index: InternPool.Index,
         body_tree: *const BodyTree,
-        spawn_calls: *const SpawnCalls,
         result_ty: Type,
     ) Zcu.SemaError!FailureOr(void) {
         const zcu = pt.zcu;
@@ -10138,7 +10072,6 @@ const PlanTables = struct {
             var member_cursor = members.cursor();
             while (member_cursor.next()) |inst| {
                 if (tagOf(sema, inst) != .z_call) continue;
-                if (spawn_calls.contains(inst)) continue;
                 const site = switch (try decodeCallSite(pt, sema, inst)) {
                     .ok => |site| site,
                     .failure => |failure| return .{ .failure = failure },
@@ -10296,10 +10229,9 @@ fn buildPlanTables(run: *PlanRun, result_ty: Type) Zcu.SemaError!FailureOr(PlanT
     const pt = run.pt;
     const sema = run.sema;
     const body_tree = &run.body_tree;
-    const spawn_calls = &run.spawn_calls;
     const gpa = sema.gpa;
     var tables = PlanTables{};
-    if ((try tables.collectSites(pt, sema, run.func_index, body_tree, spawn_calls, result_ty)).failureOrNull()) |failure| {
+    if ((try tables.collectSites(pt, sema, run.func_index, body_tree, result_ty)).failureOrNull()) |failure| {
         tables.deinit(gpa);
         return .{ .failure = failure };
     }
@@ -11395,9 +11327,8 @@ fn emitPlan(
 
     // ---- Plan layer (read-only) ----
     // A spawn site is still a z instruction here (a zfn body expands its sites after this
-    // layout), and the `zcall` it owns is an argument table, not a suspend point: the table tells every
-    // walk below which z instructions to skip, so the layout matches the body the emitter
-    // lays down once the sites are expanded.
+    // layout), but its first drive is an ordinary `.call`: no walk has to skip anything, so the
+    // layout matches the body the emitter lays down once the sites are expanded.
     var run: PlanRun = undefined;
     try PlanRun.init(&run, pt, sema, func_index);
     defer run.deinit();

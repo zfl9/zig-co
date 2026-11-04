@@ -779,7 +779,7 @@ const Writer = struct {
         ));
         try w.writeOperand(s, inst, 0, extra.data.allocator);
         try s.writeAll(", ");
-        try w.writeOperand(s, inst, 1, extra.data.z_call_ref);
+        try w.writeOperand(s, inst, 1, extra.data.first_call);
         try s.writeAll(", ");
         try w.writeOperand(s, inst, 2, extra.data.allocation);
         try s.writeAll(", ctx_value=");

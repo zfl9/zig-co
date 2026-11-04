@@ -71,7 +71,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 编译的其余部分藏起来。其余所有出口都是拒绝。
 
 现成的例子：一个体同时含源级 `zcall` 和 `@yield`（前端只放行其中之一）→ `abortCompilation`；
-`z_spawn` 少了配对的 `zcall` → `abortCompilation`；Task 头偏离发射器编码的版式常量（字段移位、
+Task 头偏离发射器编码的版式常量（字段移位、
 类型变了、state 变体重排）→ `abortCompilation`，因为这个头类型来自编译器自己的
 `lib/std/ztask.zig`；zfn 降完却没有快照 → `abortCompilation`；零宽度的 switch 操作数 → 单值类型
 折叠成一条分支，无值类型才拒绝（报文只说这是本 pass 尚不支持的控制流形状，origin
