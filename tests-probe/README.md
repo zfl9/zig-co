@@ -82,5 +82,5 @@ rm -rf work/tmp/mmc-cache work/tmp/mmc-gcache
 2. Verdicts: PASS with a checked value → promote to `tests/` (strict assertion required);
    graceful reject → `tests-reject/` with `// error:`; wrong value or crash → `tests-bug/`;
    obsolete → delete.
-3. A promoted probe leaves this directory; historical probe narratives belong in
-   `docs/sessions/` or git log, not in this README.
+3. A promoted probe leaves this directory; historical probe narratives belong in git log or a dated
+   note under `docs/discussions/`, not in this README.

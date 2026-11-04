@@ -7,7 +7,7 @@
 > 守护它的钉子；把规则正文再抄一份，下次改规则就会有两份账。
 >
 > **过程不在这里**：谁在哪个提交改的、当时跑了多少例、旧水线是多少，都在 `git log` 与
-> `docs/sessions/`、`docs/discussions/`；两本账的旧读数用
+> `docs/discussions/`；两本账的旧读数用
 > `git log -p -- docs/open-issues.md docs/closed-issues.md`（改名前叫 `docs/zpass-open-issues.md`，
 > 两个路径都给才覆盖改名前后）查。
 >

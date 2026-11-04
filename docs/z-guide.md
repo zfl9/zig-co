@@ -161,7 +161,7 @@ pub const ZTaskContext = struct {
 
 * **取消的生效延迟取决于“任务离下一个挂起点有多远”** ✓：任务停在某个挂起点上而收到取消请求时，
   可能需要**额外 1–3 次驱动**才转为 `.canceled` ✓（终态与数据都是对的 ✓，只有**轮数**不保证 ✓；
-  证据 `docs/sessions/2026-09-19-dogfood-task-pool.md` ✓）。
+  原始记录见 git 历史 ✓）。
 * **被取消者不写结果、也不跑调用点之后的 tail** ✓（`tests/cancel-*.zig` ✓，spec §5.5 ✓）；
   取消者若持有错误（`error` 值 ✓）也一并被放弃 ✓（`tests/cancel-try-call.zig` ✓）。
 * **句柄可以放进数组** ✓，**动态下标**也支持 ✓（`tests/task-array-dynamic-index.zig` ✓）；

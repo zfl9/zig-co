@@ -24,10 +24,11 @@
 
 ### 0.4 并入记录（编辑规则）
 
-- `docs/sessions/2026-09-04-z-semantics-spec.md` §1–§8 全文 → 本文 §1（标题降级，节号/交叉引用不动；另含三决策前瞻补丁行（entry／promotes／§1 §6.7，均已逐行标注，实施时转正；纯净 spec 见 git 历史））。
+并入前的原档只在 git 历史；下面的文件名只说明并入关系，不是活指针。
+
+- 语义 spec §1–§8 全文 → 本文 §1（标题降级，节号/交叉引用不动；另含三决策前瞻补丁行（entry／promotes／§1 §6.7，均已逐行标注，实施时转正））。
 - `2026-09-05-zpass-keepbody.md`、`-task-entry.md`、`-pointer-promotion.md` 全文 → 本文 §2–§4
   （标题降级，节号不动；技术节逐字，仅 §2 §4 末补一条二分说明（已标注）；过程尾收敛为定案顺序见 §5.1／补丁已合入 §1，避免双源）。
-- 原三决策档已删；spec 原文件留 3 行桩（保 `conventions.md` 等历史引用可达）。
 - 审计档 `2026-09-05-z-dialect-review.md` 为已落实档案（问题全部解决），不并入，见 §5.5。
 - 基线快照：z-dialect @ `37d4d4af`，探针 47＝37PASS＋10REJECT（benign）＋0crash。
 
@@ -37,7 +38,7 @@
 
 > 状态：用户核对通过（细节修正见 §7 记录）；这是后续代码实施的**总体指导方针**
 > 分支：z-dialect（源码树即本仓根：`src/`、`lib/`）；master 冻结为旧架构参考
-> 蓝图过程稿：`docs/sessions/2026-09-04-zpass-blueprint.md`（§5.1-5.19 逐条定案记录）
+> 蓝图过程稿在 git 历史（§5.1-5.19 逐条定案记录）
 
 ### 1. 语言层（用户可见语法）
 
@@ -442,7 +443,7 @@ Frame(f) = {
   - 物理表示变更，可观察行为不变（首入→start、无分支、无哨兵）
   - ✗ **2026-09-19 取代** ✓：pc 由“相对 &base 偏移”改为**稠密序号**（0 = 入口；k+1 = 第 k 个 `suspend_ordinal`），入口由 `indirectbr(base + pc)` 改为**稠密 `switch`**（case 体 = 一跳 `z_br` ✓，default = `unreachable` ✓ —— pass 是 pc 唯一写者 ✓）。
     **动因** = LLVM 对含 `indirectbr` 或 `blockaddress` 的**被调方**是硬性 never-inline（实测 remark：`uninlinable pattern (indirect branch)` / `blockaddress used outside of callbr`）⇒ 旧形状下 zcall 链永不内联 ✗；新形状下同模块里 4 个 lowered zfn 的调用链折叠为 1 ✓（真 pass 输出实测 ✓）。
-    见 `docs/sessions/2026-09-19-switch-dispatch-plan.md` §5/§6 与 `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓。
+    见 `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓。
 
 ### 8. 工程纪律（2026-09-04 定案）
 
@@ -698,8 +699,7 @@ keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓�
 
 - 基线：z-dialect @ `37d4d4af`，探针 47＝37PASS＋10REJECT（benign，Sema 拒绝探针）＋0crash。
 - 已落实：工程债（魔法数常量化＋去类型化 comptime_int）＋spec 三处补注
-  （§1 §5.2 责任条款／§1 §5.5 无标记／§1 §4 门卫局限）；审计档
-  `docs/sessions/2026-09-05-z-dialect-review.md`（已提交，档案）。
+  （§1 §5.2 责任条款／§1 §5.5 无标记／§1 §4 门卫局限）；审计档（2026-09-05 的 z-dialect review，git 历史）。
 - Task/Frame 字段字节最优（对齐锁定，省无可省；证明见会话）；性能杠杆只剩按需精度（phase-2）。
 
 ### 5.5 状态

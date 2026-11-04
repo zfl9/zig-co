@@ -427,7 +427,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - 每轮收口：`tests-bug/README` 同步 + **全量矩阵全绿** → commit → push（`git push origin master`）。
   收口状态（HEAD、矩阵数、在账清单、下一步坐标）写进提交信息；**不写纯交接档**——git 提交已经
   保存过程，交接档是第二本会过期的账。机制级确认的结论必须写进拥有它的活文档（spec／台账／源码
-  注释）；只有跨轮仍要引用的取证、设计、测量才落 `docs/sessions/`。
+  注释）；取证原件与过程读数归 git 历史，不另立归档目录。
 - **提交信息的引号与转义**：多段 message 用 heredoc 送到 `git commit -F -`，不要在双引号里
   `-m` 拼——message 里的反引号、`"`、`$` 会被 shell 解释，于是每个都变成一层转义，改一句话就要重数
   反斜杠。单引号 `-m '...'` 只适合没有撇号的单行；有撇号或换行就一律 heredoc：
@@ -669,9 +669,9 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
    而不是写 `G6` / `item 18` / `L2b`。**症状＋机理＋用例文件名**就是天然标识。
 3. **交叉引用用节名**：确需回指旧条目时，**先实名、后括号节名**；台账编号已全部退役，不再引用编号。
 4. **文件名、提交信息、分支名、对话同样适用**。
-5. **不追溯改写 dated 快照**（`docs/sessions/**` 旧条目保持原样，
+5. **不追溯改写 dated 快照**（`docs/discussions/**` 旧条目保持原样，
    只加 dated 更新行）；**活文档**新写内容一律实名。
-6. **不设解码表**：历史代号不维护对照表；含义查 git log 与 `docs/sessions/` 留档的技术记录，活文档一律实名。
+6. **不设解码表**：历史代号不维护对照表；含义查 git log 与 `docs/discussions/` 的 dated 记录，活文档一律实名。
 7. **回写前自检**：提交前 grep 自己新写的文本（`grep -nE '\b(item [0-9]+|[A-Z][0-9][a-z]?)\b|坑 ?[0-9]+|pit ?[0-9]+'`），
    命中即改实名；本条对 agent 与人都适用。
 8. **不借英文行话，不生造混合词**：能说清就别用英文行话（写“对照自检（新旧两套实现各答一遍
@@ -698,7 +698,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断是否有未降 z 指令，连 inserted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出的）、`Air.isZInsertedTag`（留给后端）；搜索待展开族用 `needsExpansionTag`。 |
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；cleanup 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
 | 工具/测试名描述旧实现或旧 setup | 门名、测试名写成触发 setup 或旧 helper 的名字（如把失败门叫成旧理由门） | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
-| 边界词滞后于代码 | 旧 helper 名、旧字段名仍在门名、文档、注释里流通 | 代码、日志 key、门/工具、测试名、活文档同一批改；`docs/sessions/**` 等 dated 快照不追溯。 |
+| 边界词滞后于代码 | 旧 helper 名、旧字段名仍在门名、文档、注释里流通 | 代码、日志 key、门/工具、测试名、活文档同一批改；`docs/discussions/**` 等 dated 快照不追溯。 |
 | 同一个词借给不同层 | 运行期挂起位置叫 `site`；`ZTaskInfo` 与 `ZTaskTypes` 被当成同义词；`Air.ZSpawn` 与 `Zir.Inst.ZSpawn` 被误读成同一 payload | 同层一个词一个概念；跨层同名只有在所有者/阶段已限定且两边注释互相指认时才允许。`call site` / `spawn site` / `suspend point` 分开。 |
 
 **改名的证明责任**：每个改名都要能回答“读者现在会误读成什么？改名后误读为什么消失？”如果答不出，保留原名，最多补 glossary/注释。
@@ -712,7 +712,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，所以 `appendPcSlot` / `appendParamSlot` / `appendLocalSlot` / `appendChildSlot` / `appendSpillSlot` 整族带 `Slot`；这是消除“append 的是 slot 还是 frame/body”的角色歧义，不是为对称而对称。除此之外仍按“限定词只为消除歧义”，不要因为这一族就机械扩散。
 - **公开/上游名字不内改**：公开 z 语法、`std.ztask` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。
 - **不要按词替换测试名**：`arity` 从测试名/注释退场（文件名用既有的 `arg-count` token，用户报文用 `argument count`），不是允许把 `rej-spawn-plain-arity` 机械改成 `...arg-count` 而不看断言。测试名必须描述断言；断言与名字冲突时先停手。
-- **不要改 frozen 记录**：`docs/sessions/**`、历史 `docs/discussions/**` 的旧名是 dated 证据，保留；只改活代码、活工具、活规范和当前台账。
+- **不要改 frozen 记录**：历史 `docs/discussions/**` 的旧名是 dated 证据，保留；只改活代码、活工具、活规范和当前台账。
 
 ### 8.10 命名审查的最小流程
 

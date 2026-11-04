@@ -312,7 +312,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `local-promotion: reason=...` / `local-promotion-also: inst=... reason=... also_reason=...` /
   `local-no-segment: role=def|use tag=... is_member=...` / `alloc-placement: allocs=... stack=...` /
   `store-of-alloc: context=... inst=... air_len=...` —— 提升、段、按需放置三种分析要 grep 的分类行
-  （记录在 `docs/sessions/2026-09-18-c1-alloc-census.md` 与帧字节/ROI 文档里；帧字节那行是唯一
+  （原始普查记录在 git 历史；帧字节/ROI 文档里有对应读数，其中帧字节那行是唯一
   有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的分类，所以这些名字是分析
   的一部分，不是装饰。
 
