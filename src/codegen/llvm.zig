@@ -4003,11 +4003,12 @@ pub const Object = struct {
                         0..,
                     ) |field_ty, field_val, field_index| {
                         if (field_val != .none) continue;
-                        if (!Type.fromInterned(field_ty).hasRuntimeBitsIgnoreComptime(zcu)) continue;
 
                         // Match `lowerType`: a tuple field may carry a declared alignment above its
                         // type's, and the constant's padding has to line up with the struct type it
-                        // is parsed against.
+                        // is parsed against. A zero-bit field still advances the offset through that
+                        // alignment, so it is skipped only after the padding is emitted; skipping it
+                        // first would shift every later field.
                         const field_align = ty.fieldAlignment(field_index, zcu);
                         big_align = big_align.max(field_align);
                         const prev_offset = offset;
@@ -4022,6 +4023,8 @@ pub const Object = struct {
                             assert(fields[llvm_index] == struct_ty.structFields(&o.builder)[llvm_index]);
                             llvm_index += 1;
                         }
+
+                        if (!Type.fromInterned(field_ty).hasRuntimeBitsIgnoreComptime(zcu)) continue;
 
                         vals[llvm_index] =
                             try o.lowerValue(pt, (try val.fieldValue(pt, field_index)).toIntern());

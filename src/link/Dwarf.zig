@@ -3830,10 +3830,12 @@ fn updateLazyType(
                 }
                 try wip_nav.refType(field_type);
                 if (comptime_value == .none) {
-                    const field_align = field_type.abiAlignment(zcu);
+                    // A declared tuple alignment raises the field's own, so the DWARF member offset
+                    // and alignment must read it through `fieldAlignment` to match the code layout.
+                    const field_align = ty.fieldAlignment(field_index, zcu);
                     field_byte_offset = field_align.forward(field_byte_offset);
                     try diw.writeUleb128(field_byte_offset);
-                    try diw.writeUleb128(field_type.abiAlignment(zcu).toByteUnits().?);
+                    try diw.writeUleb128(field_align.toByteUnits().?);
                     field_byte_offset += field_type.abiSize(zcu);
                 }
                 if (has_comptime_state)

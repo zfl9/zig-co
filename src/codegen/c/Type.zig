@@ -2578,8 +2578,10 @@ pub const Pool = struct {
                         pool.addHashedExtraAssumeCapacityTo(scratch, &hasher, Field, .{
                             .name = field_name.index,
                             .ctype = field_ctype.index,
+                            // A declared tuple alignment raises the field's own; `alignas` must
+                            // carry the raised value or the C member offset drifts from Zig's.
                             .flags = .{ .alignas = AlignAs.fromAbiAlignment(
-                                field_type.abiAlignment(zcu),
+                                ty.fieldAlignment(field_index, zcu),
                             ) },
                         });
                     }

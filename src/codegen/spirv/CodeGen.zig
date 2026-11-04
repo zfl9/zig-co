@@ -1475,6 +1475,10 @@ fn resolveType(cg: *CodeGen, ty: Type, repr: Repr) Error!Id {
         .@"struct" => {
             const struct_type = switch (ip.indexToKey(ty.toIntern())) {
                 .tuple_type => |tuple| {
+                    // This backend resolves tuple members without field offsets, so a declared tuple
+                    // alignment cannot be reproduced here; decline instead of laying it out with
+                    // the natural alignment only.
+                    if (tuple.aligns.len != 0) return cg.todo("implement aligned tuple types", .{});
                     const scratch_top = cg.id_scratch.items.len;
                     defer cg.id_scratch.shrinkRetainingCapacity(scratch_top);
                     const member_types = try cg.id_scratch.addManyAsSlice(gpa, tuple.values.len);

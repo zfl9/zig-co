@@ -64,30 +64,7 @@ resume 后参数位置的形状钉与性能读数。
 | 回归钉 | 暂无（探针未入库；形状写在 `docs/discussions/2026-10-29-zfn-lowering-dispatch-and-optimization-review.md` §5.3）。 |
 | 非目标 | 同 module 内联（已成立：`tests/zcall-result-three-tier.zig` 的优化后 IR 里 `multi_yield` 被完全内联）。 |
 
-## 3. aligned tuple 的边界收敛（open，潜在错码）
-
-**状态**：open（2026-10-29 对齐审查）；三条**当前都不可达**，因为用户源码构造不出
-“字段声明对齐超过自然对齐”的 tuple，而 frame tuple 只经指针使用。一旦内部 frame tuple
-出现在下列通道上，它们是静默错位而不是响亮失败。
-
-| 面 | 症状与机理 | 修法 |
-|---|---|---|
-| `lowerValue` 的 zero-bit 顺序 | tuple 常量路径在 `fieldAlignment`/`forward(offset)` **之前**就 `continue` 跳过零位字段；而 `lowerType` 是“先 forward + 插 padding，再决定是否推进 offset”，`structFieldOffset` 同构 ⇒ 带 declared align 的零位字段既不插 padding 也不计入 `big_align`，末尾 padding 可能偏小，`assert(llvm_index == llvm_len)` 在 ReleaseFast 下失去意义 | 把零位判断移到对齐与 padding 之后，与 `lowerType`/struct 的常量分支同构；退路是在该分支对 `aligns.len != 0 && 零位` fail-loud |
-| 非 LLVM 布局读者 | `link/Dwarf.zig` 的 tuple 成员偏移、`codegen/c/Type.zig` 的 `alignas`、self-hosted `codegen/aarch64/Select.zig` 与 `arch/x86_64/CodeGen.zig` 的 tuple 聚合读写都仍按 `abiAlignment` 手工算 | 改为 `fieldAlignment`/`structFieldOffset`，与 LLVM 主路径共用规则；最低成本是在这些分支对 `aligns.len != 0` 显式未支持 |
-| `@typeInfo` 的 tuple 分支 | `Sema` 的 `.@"struct"` → `.tuple_type` 路径用 `Type.fromInterned(field_ty).abiAlignment(zcu)` 填 `StructField.alignment`，不是 `fieldAlignment` ⇒ 反射值与布局不一致（同一行对 struct 的 `align(N)` 也一样） | 统一走 `fieldAlignment`，或在注释里写明“aligned tuple 是内部类型，不进入 `@typeInfo`” |
-
-**复现**：三条都要先构造内部 aligned tuple 才能触达，属代码走查结论；逐行定位见
-`docs/discussions/2026-10-29-task-frame-alignment-and-tuple-align-review.md` §3.3/§3.4。
-
-**修法纪律**：fail-fast 优先 —— 能让不支持的路径响亮拒绝，就不要让它按自然对齐静默算。
-
-**验收**：`Type.zig`/`InternPool.zig`/`z_lowering.zig` 补 aligned tuple 的单测（`getTupleType` 的 all-`none` 归一化、hash/eql、extra 回读；`abiAlignment`/`structFieldOffset`/`abiSize` 在“声明 < 自然”“声明 > 自然”“零位字段在中间/末尾”三种形状下的期望值）；普通 tuple 的行为与字节不变。
-
-**回归钉**：暂无（上述单测即钉子）。
-
-**非目标**：把 tuple 的 declared align 变成 struct 字段 `align` 那样的可降语义（它是 floor，判词见 `closed-issues.md` 的「tuple 的 declared align 是下界」行）。
-
-## 4. 复现命令
+## 3. 复现命令
 
 ```bash
 ./work/run-tests.sh            # 正向全量（研发期用关键词过滤）
@@ -106,12 +83,12 @@ d=$(ls -td work/log/run-tests-* | head -1)
 grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$d"/t_*.log
 ```
 
-## 5. 当前水线（唯一基准）
+## 4. 当前水线（唯一基准）
 
-指纹 `5d0c541bb25646a71a0c0487723be78e32e79fe7b28aafc052b8208d116a45e0`
+指纹 `6a64192f67ee3e09385045dee6bfd335f12b5bff4c3d3631dbdde7c117ef784a`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证（2026-11-04，Debug）：**BUILD OK**；`./work/run-unit.sh` **75/75**；
-`./work/run-tests.sh` **630/630 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
+本指纹上的验证（2026-11-04，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
+`./work/run-tests.sh` **631/631 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
 `./work/gates.sh` **33/33 pass / 0 red / 0 skip**。
 
 未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。

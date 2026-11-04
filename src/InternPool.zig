@@ -9194,6 +9194,60 @@ pub fn getTupleType(
     return gop.put();
 }
 
+test "tuple type normalizes an all-none alignment list and round-trips declared alignments" {
+    const gpa = std.testing.allocator;
+
+    var ip: InternPool = .empty;
+    try ip.init(gpa, 1);
+    defer ip.deinit(gpa);
+
+    const types = [_]Index{ .u8_type, .u64_type, .u8_type };
+    const values = [_]Index{ .none, .none, .none };
+    const no_aligns = [_]Alignment{ .none, .none, .none };
+
+    const plain = try ip.getTupleType(gpa, .main, .{
+        .types = &types,
+        .values = &values,
+    });
+    const normalized = try ip.getTupleType(gpa, .main, .{
+        .types = &types,
+        .values = &values,
+        .field_aligns = &no_aligns,
+    });
+    // A list that declares nothing must not survive as type identity: the default-off promise is
+    // that an ordinary tuple keys exactly as it did before field alignments existed.
+    try std.testing.expectEqual(plain, normalized);
+    try std.testing.expectEqual(@as(u32, 0), ip.indexToKey(plain).tuple_type.aligns.len);
+
+    const declared = [_]Alignment{ .none, .@"64", .none };
+    const aligned = try ip.getTupleType(gpa, .main, .{
+        .types = &types,
+        .values = &values,
+        .field_aligns = &declared,
+    });
+    const aligned_again = try ip.getTupleType(gpa, .main, .{
+        .types = &types,
+        .values = &values,
+        .field_aligns = &declared,
+    });
+    // The same declaration is one key; a different one is a distinct type.
+    try std.testing.expectEqual(aligned, aligned_again);
+    try std.testing.expect(plain != aligned);
+
+    const loaded = ip.indexToKey(aligned).tuple_type;
+    try std.testing.expectEqualSlices(Index, &types, loaded.types.get(&ip));
+    try std.testing.expectEqualSlices(Index, &values, loaded.values.get(&ip));
+    try std.testing.expectEqualSlices(Alignment, &declared, loaded.aligns.get(&ip));
+
+    const weaker = [_]Alignment{ .none, .@"32", .none };
+    const other = try ip.getTupleType(gpa, .main, .{
+        .types = &types,
+        .values = &values,
+        .field_aligns = &weaker,
+    });
+    try std.testing.expect(other != aligned);
+}
+
 /// This is equivalent to `Key.FuncType` but adjusted to have a slice for `param_types`.
 pub const GetFuncTypeKey = struct {
     param_types: []const Index,
