@@ -108,16 +108,13 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `5e5f1cb8f949749964f143eec8985bbdbdaf703700e4234cbdb4e91b82af5180`
+指纹 `5d0c541bb25646a71a0c0487723be78e32e79fe7b28aafc052b8208d116a45e0`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证（2026-11-03，Debug）：**BUILD OK**；`./work/run-unit.sh` **75/75**；
-`./work/run-tests.sh frame loop-carried promote snapshot` **42/42 PASS**；
-`./work/run-reject.sh` **81/81 REJECT**；`./work/gates.sh` **33/33 pass / 0 red / 0 skip**。
-帧组改名后的日志口径已用真实读数验证（`ZIG_CO_ZFLAGS="--debug-log z_lowering"` 跑 5 例：
-`frame-bytes.py` 认出 `locals` 组与 `local-placement:`，`corpus-footprint.py` 帧数 14 与帧字节一致）。
+本指纹上的验证（2026-11-04，Debug）：**BUILD OK**；`./work/run-unit.sh` **75/75**；
+`./work/run-tests.sh` **630/630 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
+`./work/gates.sh` **33/33 pass / 0 red / 0 skip**。
 
-正向全量矩阵未在本指纹上重跑：采样口径覆盖 local 进帧、值槽与 loop-carried 族，
-不能用它推断其余语料。未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
+未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。
