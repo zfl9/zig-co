@@ -29,7 +29,7 @@
 | `work/cache/` | 编译器 cache 树：按**什么使它失效**分组；`{local,global}` 是手跑默认对，见 §1.1 | ❌ gitignore |
 | `.git-upstream/` | 上游基线裸克隆（`work/tools/fetch-upstream-baseline.sh` 可再生）；放在根上与 `.git` 对仗——两者都是拿来对照的仓库 | ❌ gitignore |
 | （树根）`build/` | 编译器构建产物与自举链的中间件（产物 `build/stage3/bin/zig`） | ❌ 上游 `.gitignore` + fork 段 |
-| （树根）`.zig-cache/`、`.zig-global-cache/` | 手跑命令的合法访客（`zig fmt`、`ast-check` 会建一个空的 `.zig-cache/tmp`）；**构建与测试的 cache 不许落在这里**——它们一律在 `work/cache/`（§1.1），根上出现内容说明两个 cache 变量没传到编译器，`build.sh` 结尾会警告 | ❌ 上游 `.gitignore` + fork 段 |
+| （树根）`.zig-cache/`、`.zig-global-cache/` | 手跑命令的合法访客（`zig fmt`、`ast-check` 会建一个空的 `.zig-cache/tmp`）；**构建与测试的 cache 不许落在这里**——它们一律在 `work/cache/`（§1.1）。根上出现 `o/`、`h/`、`z/` 下的条目有两个生产者：① 脚本拉起的编译，说明两个 cache 变量没传到编译器（`build.sh` 结尾会告警）；② **编辑器/LSP 拉起的编译**（如 ZLS 的 build-on-save 用默认 cache 目录、cwd 就是树根）——这一种不归脚本管，判据（`work-tree` 门）只看树、不看进程，遇到就把 `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 给它或关掉该功能，别追脚本 | ❌ 上游 `.gitignore` + fork 段 |
 
 **顶层与上游逐条对应**——`src/ lib/ test/ doc/ tools/ ci/ cmake/ stage1/ build.zig build.zig.zon
 CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目，就地修改。同名冲突只有一条规则：
