@@ -6799,7 +6799,7 @@ fn readsNothing(tag: Air.Inst.Tag) bool {
 const SpillPlan = struct {
     defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Register-value definitions the emission order offered (the denominator of the
-    /// spill-placement ratio). Not the slot count: `slot_of.count()` is that, and zero-width
+    /// spills-placement ratio). Not the slot count: `slot_of.count()` is that, and zero-width
     /// definitions are why the two differ.
     total_count: u32 = 0,
     ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
@@ -10537,7 +10537,7 @@ const SlotLayout = struct {
         // number a slot-reuse change would be argued from.
         if (run.spill.total_count > 0) {
             const spill_total: usize = run.spill.total_count;
-            log.debug("spill-placement: total={d} frame={d} off_frame={d} frame_bytes={d}", .{
+            log.debug("spills-placement: total={d} frame={d} off_frame={d} frame_bytes={d}", .{
                 spill_total, spill_frame, spill_total - spill_frame, spill_frame_bytes,
             });
         }
@@ -10629,6 +10629,33 @@ fn reportPlacementCounts(
     tables: *const PlanTables,
     layout: *const SlotLayout,
 ) Zcu.SemaError!void {
+    // `.alloc` locals: the only category with a native-stack placement. A local that stays on the
+    // stack contributes to `stack_bytes`; every other local has a `frame` slot and its type size
+    // contributes to `frame_bytes`.
+    const alloc_total: usize = tables.local_insts.items.len;
+    const alloc_stack: usize = layout.local_stack.count();
+    const alloc_frame = alloc_total - alloc_stack;
+    var alloc_stack_bytes: u64 = 0;
+    var alloc_frame_bytes: u64 = 0;
+    for (tables.local_insts.items) |inst| {
+        const local_ty = dataOf(sema, inst).ty.childType(pt.zcu);
+        const slot_bytes = try local_ty.abiSizeSema(pt);
+        if (layout.local_stack.contains(inst)) {
+            alloc_stack_bytes += slot_bytes;
+        } else {
+            alloc_frame_bytes += slot_bytes;
+        }
+    }
+    if (alloc_total > 0) {
+        log.debug("alloc-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+            alloc_total,
+            alloc_stack,
+            alloc_frame,
+            alloc_stack_bytes,
+            alloc_frame_bytes,
+        });
+    }
+
     // Call-result delivery: direct (the consumer's own location), stack (one entry-zone slot), or
     // frame. The three counts partition `total`; the byte counts size what each placement carries.
     const call_direct: usize = tables.call_result_target.count();
@@ -10704,33 +10731,6 @@ fn reportPlacementCounts(
         resume_frame_bytes,
     });
 
-    // `.alloc` locals: the only category with a native-stack placement. A local that stays on the
-    // stack contributes to `stack_bytes`; every other local has a `frame` slot and its type size
-    // contributes to `frame_bytes`.
-    const alloc_total: usize = tables.local_insts.items.len;
-    const alloc_stack: usize = layout.local_stack.count();
-    const alloc_frame = alloc_total - alloc_stack;
-    var alloc_stack_bytes: u64 = 0;
-    var alloc_frame_bytes: u64 = 0;
-    for (tables.local_insts.items) |inst| {
-        const local_ty = dataOf(sema, inst).ty.childType(pt.zcu);
-        const slot_bytes = try local_ty.abiSizeSema(pt);
-        if (layout.local_stack.contains(inst)) {
-            alloc_stack_bytes += slot_bytes;
-        } else {
-            alloc_frame_bytes += slot_bytes;
-        }
-    }
-    if (alloc_total > 0) {
-        log.debug("alloc-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-            alloc_total,
-            alloc_stack,
-            alloc_frame,
-            alloc_stack_bytes,
-            alloc_frame_bytes,
-        });
-    }
-
     // Loop-switch operands are the one local category with only a frame placement: the head
     // dispatch loads the slot and a re-dispatch stores the next operand through it.
     const loop_switch_frame: usize = tables.loop_switch_slot.count();
@@ -10739,6 +10739,11 @@ fn reportPlacementCounts(
     while (loop_switch_it.next()) |entry| {
         const operand_ty = airViewOf(sema).typeOf(dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
         loop_switch_frame_bytes += try operand_ty.abiSizeSema(pt);
+    }
+    if (loop_switch_frame > 0) {
+        log.debug("loop-switch-placement: total={d} frame={d} frame_bytes={d}", .{
+            loop_switch_frame, loop_switch_frame, loop_switch_frame_bytes,
+        });
     }
 
     // The locals group aggregate: every value that asked for a local slot, by the placement it

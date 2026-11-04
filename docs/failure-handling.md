@@ -291,6 +291,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `frame-padding: pc= params= locals= spills= child= tail=...` —— 每个分组的 padding。
 - 所有 placement 事件同一形状：`total` 是事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的
   计数，`*_bytes` 是字节；各放置计数之和等于 `total`（spill 的 `off_frame` 是未落槽部分）。
+  每个 body 的打印顺序是 `alloc` → `call-result` → `value-container` → `resume-value` →
+  `loop-switch` → `locals` → `spills`。
 - `locals-placement: total=... direct=... stack=... frame=...
   direct_bytes=... stack_bytes=... frame_bytes=... frame_slots=... max_slot_bytes=...` ——
   每个落成的帧上，申请过帧内局部槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
@@ -301,7 +303,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `alloc-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   每个落成的帧上，`.alloc` 局部（用户 `var` 与编译器生成的局部）的放置：留在原生栈的进 `stack`，
   其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。
-- `spill-placement: total=... frame=... off_frame=... frame_bytes=...` ——
+- `loop-switch-placement: total=... frame=... frame_bytes=...` ——
+  loop-switch 操作数只有 frame 放置；`total` 是拿到槽的操作数数（零宽操作数不进槽，也不计入），
+  `frame_bytes` 是这些操作数类型的字节和。
+- `spills-placement: total=... frame=... off_frame=... frame_bytes=...` ——
   每个落成的帧上，发射顺序提供了多少个寄存器值定义（`total`）、其中多少个实际拿到帧槽
   （`frame`）；`off_frame` 是同段留寄存器或不占槽的零宽定义，`frame_bytes` 是实际
   槽的字节和。`work/tools/instruments/frame-bytes.py` 聚合比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里

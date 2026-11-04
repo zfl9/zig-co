@@ -38,7 +38,7 @@ LIVE_ACROSS_SUSPEND_RE = re.compile(r"live-across-suspend: kind=(\w+)")
 PROMOTION_RE = re.compile(r"local-promotion: reason=(\w+)")
 # The on-demand spill ratio. A definition whose uses all stay in its own segment never gets a
 # frame slot, so the gap between the two numbers is what the linear test keeps in registers.
-SPILL_RE = re.compile(r"spill-placement: total=(\d+) frame=(\d+) off_frame=\d+ frame_bytes=\d+")
+SPILL_RE = re.compile(r"spills-placement: total=(\d+) frame=(\d+) off_frame=\d+ frame_bytes=\d+")
 # The same question for the locals group: call results, containers, allocs, resume values and
 # loop-switch operands that asked for a slot against the ones that took one. The gap is what the
 # delivery placements kept on the stack or delivered in place.
@@ -212,7 +212,7 @@ def main() -> int:
             sys.exit(f"spill counts: {spill_slots} slot(s) over {spill_total} total value(s)")
         kept = spill_total - spill_slots
         share = 100 * kept / spill_total
-        print("\nspill placement (bodies that offered register-value definitions):")
+        print("\nspills placement (bodies that offered register-value definitions):")
         print(f"{'total':>12} {spill_total:>8}")
         print(f"{'frame':>12} {spill_slots:>8} ({100 - share:.1f}% of total)")
         print(f"{'in register':>12} {kept:>8} ({share:.1f}%)")

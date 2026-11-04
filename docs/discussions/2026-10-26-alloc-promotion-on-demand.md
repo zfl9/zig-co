@@ -319,7 +319,7 @@ python3 work/tools/instruments/frame-bytes.py
 ```
 
 `frame-bytes.py` 的 `PROMOTION_RE = re.compile(r"local-promotion: reason=(\w+)")` 是**通配**抓取，
-所以理由名改名后无需改工具；它还读 `locals-placement` 与 `spill-placement` 的候选/槽位行。
+所以理由名改名后无需改工具；它还读 `locals-placement` 与 `spills-placement` 的候选/槽位行。
 
 ### 6.2 分布
 
@@ -363,7 +363,7 @@ stack=53 frame=407`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例*
 
 ### 6.4 spills 侧的按需比率（2026-10-27，`run-tests-1027-110039`）
 
-`spill-placement: total=<候选> frame=<槽位> off_frame=<未落槽> frame_bytes=<槽字节>` 把 spill 那一半的"按需"变成可量化的比率：
+`spills-placement: total=<候选> frame=<槽位> off_frame=<未落槽> frame_bytes=<槽字节>` 把 spill 那一半的"按需"变成可量化的比率：
 
 | 量 | 值 |
 |---|---|
@@ -390,7 +390,7 @@ stack=53 frame=407`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例*
 | 调用结果（`call-result-placement`） | 306 | 81 | 225（栈 177 + 直接 48） |
 | 值容器（`value-container-placement`） | 109 | 43 | 66（栈） |
 | resume 值（`resume-value-placement`） | 59 | 7 | 52（直接） |
-| 循环 switch 操作数 | 15 | 15 | 0（该阶梯只有帧） |
+| 循环 switch 操作数（`loop-switch-placement`） | 15 | 15 | 0（该阶梯只有帧） |
 | **合计** | **926** | **537（58.0%）** | **389（42.0%）** |
 
 对照帧字节（同轮）：`locals` 组 **3,753 B**（组和 12,207 的 **30.7%**，均帧 **3.8 B**），
@@ -432,7 +432,7 @@ stack=53 frame=407`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例*
   一个独立槽位。上界 `frame_bytes - max_slot_bytes` 全语料 **942 B（0.95 B/帧）**、八成 body 只有 0 或 1 个
   本地槽 ⇒ 不值得做；理由已从"没记录成决定"升级为"有上界的否决"。
 - **spills 侧的比率已可量**（2026-10-27 起）：`analyzeSpills` 把候选数记进 `SpillPlan.total_count`，
-  槽位落盘处打 `spill-placement: total=… frame=… off_frame=…`（**不在**分析处打：计划重建会用相等的集合
+  槽位落盘处打 `spills-placement: total=… frame=… off_frame=…`（**不在**分析处打：计划重建会用相等的集合
   重跑分析，打在那里会把一个体算两次）。全量读数见 §6.4：候选 **8,365** → `frame` **207（2.5%）**（历史口径，当时 `frame` = `defs.len`；现行 `frame` 是实际槽数）。
 - 本文的六条规则描述针对 **locals**；`analyzeSpills` 用的是同一套段/循环判据，但规则集更小
   （只有 `use_seg > def_seg` 与 `useIsLoopCarried`，没有 `address_outlives_run` 那类形状检查）。
