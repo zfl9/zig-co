@@ -331,6 +331,12 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - **要长期留证的读数写进 docs / 交接档**，不靠 `work/log`——它是缓存，不是档案。
 - **善用 zig debug 选项**（`zig build-exe --help` 可查）：`--verbose-air`、
   `--verbose-llvm-ir`、`--debug-log [scope]`（常用 scope：`liveness`、`z_lowering`）。
+- **判 LLVM 优化面（属性、循环结构、内联、转发）只认 `-femit-llvm-ir=<path>`**：它写的是
+  **优化后**的模块。`--verbose-llvm-ir` 名不副实，写的是**未优化** IR（`--help` 原文
+  “unoptimized LLVM IR”，实现走 `pre_ir_path`），那里后端自己推出来的
+  `memory(argmem: …)`、`nocapture`、逐参 `readonly`／`writeonly`、内联结果一律看不见——
+  于是“LLVM 什么都不敢动”这类结论会被推出来，而它只是读错了文件。
+  拿优化面读数前先看这条。
 - 取证插桩统一 env 开关，仅 env 开启时打印，收口前 grep 确认 0 残留；
   插桩清理本身要过全量矩阵。TEMP 调试打印破案后必删；报案时贴“症状→抓手”而非原始 log 堆砌。
 - 编译期 crash 先补探针（`tests-probe/`）复现再修根因，不许凭猜测下刀。

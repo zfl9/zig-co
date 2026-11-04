@@ -324,6 +324,11 @@ gate dispatch-shape python3 "$G/check-dispatch-shape.py"
 # (work/tools/gates/check-zcall-frame-transfer.py). The callee's own frame loads are the positive
 # control that the parameter transfer itself is still through the frame.
 gate zcall-frame-transfer python3 "$G/check-zcall-frame-transfer.py"
+# Hidden-parameter ABI attributes: the erased `*anyopaque` triple cannot carry the alignment and
+# extent the pass proved for the head, the frame and the result, so the backend restates them from the
+# registered types. Losing that restatement is silent -- the program runs and the frames keep their
+# bytes -- and only the pre-optimization signature says it (work/tools/gates/check-zfn-abi-attrs.py).
+gate zfn-abi-attrs python3 "$G/check-zfn-abi-attrs.py"
 # Branch hint check: `@branchHint` rides on the AIR prongs, and collapsing a `cond_br` into
 # `z_cond_br` links (or re-emitting a `switch_br` without its hint bags) silently drops it -- the
 # same arms still run, so only the pre-optimization IR shows the missing `!prof` branch weights.

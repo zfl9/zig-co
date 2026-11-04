@@ -27,6 +27,7 @@
 | DriveStatus | 一次 drive 的返回状态（`yielded`/`done`）；zcall 链上每个 callee 各返回自己的值 | `DriveStatus` |
 | UserRet | zfn 声明的用户返回类型（进 `Task.state.done` 载荷）；与 `DriveStatus` 是两个轴：`UserRet` 是用户写的，`DriveStatus` 是 drive 的机器返回 | `zfn_user_ret_types` / `zUserRetTyOf` |
 | zfn ABI | lowered zfn 的隐藏参数尾（task/frame/result）与 `DriveStatus` 返回约定 | `z_hidden_param_count` |
+| hidden regions（三区间） | 三个隐藏参数各自指向的字节区间：head（`[0, S)`）、frame（头之尾或 caller 的 `child` 槽）、result slot（root 的 `.done` 载荷或 caller 的结果槽）。ABI 的对齐／长度属性与“不声明 `noalias`”的裁定都以区间为单位：后端用这三个区间把对齐与长度重新声明到擦除后的参数上；不相交只在**访问**粒度成立，靠“状态只改 tag”与“不整块访问”两条不变量撑住 | `assertHiddenRegionsStayTyped` |
 | root zfn | `@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向 | `zirZSpawn` |
 | z instruction（z 指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象。pass 降低五个 frontend z instructions（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`）：drive/spawn 走 expansion 子阶段，yield/call 走 emitter；`z_task` 由 `lowerZTaskInst` 重写成 bitcast（不新增指令）；`z_task_ty` 是 ZIR 类型指令，不产生 AIR。body 里仍留下的即 unlowered z instruction（frontend z tags 由 `Air.isZFrontendTag` 判定）。不是汇编器伪操作 | `needsExpansionTag` / `Air.isZFrontendTag` / `Air.hasZTag` / `lowerZTaskInst` |
 | body tree（体树） | 对 Sema 原始体的递归扫描结果（纯读）：body 归属、挂起点表与依据它数出的段号 | `BodyTree` |

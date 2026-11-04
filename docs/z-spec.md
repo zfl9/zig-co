@@ -248,6 +248,40 @@ Frame(f) = {
   门卫合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
   静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：z 指令未载 safety 位，真需时再加）
 
+#### 4.1 隐藏参数的存储契约
+
+三个隐藏参数指向**同一块分配里的三个字节区间**，ABI 与优化器对它们的假设只落在这三块区间上：
+
+| 参数 | 区间 | 谁写 | 谁读 |
+|---|---|---|---|
+| `task` | `[0, S)`，`S = @sizeOf(@Task())` 的头（分配基址） | spawn 头（`ctx`/`entry`/`alloc_align`/`alloc_size`/`state` tag/`canceling`）、drive（`state` tag、`.resuming` 载荷）、lowered body（`state` tag、`canceling`） | 驱动门卫、`@task()`、lowered body（`.resuming` 载荷） |
+| `frame` | 头之后 `alignForward(@sizeOf(@Task()), alloc_align)` 起的帧；`zcall` 下是 caller 帧的 `child` 槽 | lowered body 的槽（params/locals/spills/child）、spawn 头的首入参数与 `pc` | 同左 |
+| `result` | root：`state.done` 的载荷；`zcall`：caller 的结果槽（栈或帧） | callee 终态的一次 `result.* = value` | 发起者（`t.state.done` 或 zcall 的结果读者） |
+
+**两条不变量撑住“区间两两不相交”**（它们就是上表能成立的根据；`assertHiddenRegionsStayTyped` 在每个降低的
+body 上把这两条的 store 形状当内部不变量检查，违反即 `abortCompilation`：整 union store 的落点就是 `*State`，
+与 head／frame 的整块 store 同一道检查）：
+
+1. **状态迁移只改 tag**：`.spawning`/`.yielded`/`.done`/`.canceled`/`.resuming` 一律走
+   `set_union_tag`（一条 tag 字节的 store），**不得整 union store**；union 载荷只有两处写者——
+   drive 写 `.resuming` 载荷（`@resume` 的实参）、callee 经 `result` 写 `.done` 载荷。
+2. **不整块访问**：三个区间只经字段/元素指针命名，不得有元素类型为 head／state union／frame 的
+   store（`assertHiddenRegionsStayTyped` 的检查面）。字节级拷贝（`@memcpy` 过 `[*]u8`）不在检查面内：
+   那种程序已经在运行时契约之外，类型层没有办法跟住洗过的指针。
+
+**参数属性**：类型擦除给三个参数留下 `align 1`，而后端把 pass 已经证明的事实重新声明上去——
+`task` 取 `@alignOf(@Task())`／`@sizeOf(@Task())`，`frame` 取帧自身的对齐／字节数，`result` 取
+`@alignOf(UserRet)`／`@sizeOf(UserRet)`（无运行期位的结果传 null：不声明 `dereferenceable`）。
+依据就是上面的区间表与 §2 的帧对齐不变式（分配基址对齐 `A ≥ max(@alignOf(@Task()), frame_align)`、
+帧偏移是 `A` 的整数倍、`child` 槽的对齐取候选最大值）；钉子见 `work/tools/gates/check-zfn-abi-attrs.py`。
+
+**不声明 `noalias`**（已裁定，理由属语义）：三个指针同属一块分配，而“不相交”只在**访问**粒度成立——
+root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resuming` 载荷是同一段字节；driver 在
+间接 call 返回后经 `task` 读 `state.done`，`zcall` 调用方在返回后经自己的 `frame` 读结果槽。
+对象级的互不相交承诺会在这些读上换出陈旧值。而且它能买到的也不存在：指针实参的 ModRef 区间是无界的，
+能约束它的只有 `byval`／`sret` 这类改 ABI 的属性；跨调用转发靠的是让优化器看见被调方 body。
+重开判据见 `closed-issues.md` 的“隐藏参数的 `noalias`”。
+
 ### 5. 生命周期闭环
 
 #### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行

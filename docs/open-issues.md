@@ -14,20 +14,23 @@
 
 ## 1. zfn 内的优化面缺口（open，优化质量）
 
-**状态**：open（2026-10-29 派发形状审查；表内两项都不影响正确性）。
+**状态**：open（2026-10-29 派发形状审查；本项不影响正确性）。
 
 审查结论：派发形状本身是对的（入口 = `load pc` + dense `switch`，无 `blockaddress`/`indirectbr`；
-`zcall` 与 `@spawn` 首驱都是直接调用，同 module 内可被 LLVM 内联）。表内两项是同一份审查里
-落在优化面的缺口，按修法风险从低到高排。
+`zcall` 与 `@spawn` 首驱都是直接调用，同 module 内可被 LLVM 内联）。
 
 | 缺口 | 症状与机理 | 修法 | 验收 |
 |---|---|---|---|
 | 循环内挂起让 loop 多入口 | resume 的 switch case 直接跳进循环体，loop header 不再支配 latch ⇒ `print<loops>` 报不到 natural loop，`LoopInfo` 依赖的 LICM/unroll/vectorize/loop-idiom 都不作用于该循环。**只影响“多轮才挂起一次”的循环**：每轮都挂起的循环在单次 drive 内本来没有回边 | 先量：真实语料里有多少 zfn 循环是“多轮才挂起”；收益成立才设计 loop-aware lowering | 先出 `print<loops>` 统计读数，再谈实现 |
-| hidden params 无 `noalias`/TBAA | task/frame/result 是 `*anyopaque`/`?*anyopaque`（align 1）且无 `noalias` ⇒ LLVM 不能证明 `zcall` 子调用不碰 caller frame 的其他槽，跨调用的帧槽 load 不能转发；`task.entry` 的 load 也不能在 resume 循环里 hoist | 先证别名契约再加：`@spawn` 的 result 指向 `task.state.done` **内部**，task 与 result 重叠 ⇒ 不能对两者都加 `noalias`；更稳的一步是把“entry 不可变”表达成 LLVM 可读的属性 | 跨 module、未内联的 `zcall` 上，caller store → callee → caller reload 的往返消失（探针形状见 `docs/discussions/2026-10-29-zfn-lowering-dispatch-and-optimization-review.md` §5.3） |
 
-**复现**：`work/tools/gates/check-dispatch-shape.py`（派发形状）＋上表两处引用的探针形状。
+**复现**：`work/tools/gates/check-dispatch-shape.py`（派发形状）。
 
 **非目标**：帧版式 padding 重排（`docs/perf-baseline.md` 已论证收益 ≤4%）；头部大小随 `Result`/`ResumeArg` 增长（设计取舍）。
+
+**已关闭的一行**：原表第二行（hidden params 无 `noalias`／TBAA）判定“前提与修法都不成立”，判词与重开
+判据在 `closed-issues.md` 的“隐藏参数的 `noalias`”；能做的那一半（三个区间的对齐与长度）已落地为参数属性，
+钉在门 `zfn-abi-attrs`，契约在 `z-spec.md` §4.1。修法没了，但跨调用转发还剩两个真实来源，各自有账：
+跨 `-M` 的内联可见性（下一节）、循环多入口（上表，LICM 要先有 natural loop 才有用武之地）。
 
 ### 1.2 局部放置：把“地址发布即进帧”换成逃逸/别名判据（open，重构）
 
@@ -105,16 +108,15 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 
 ## 4. 当前水线（唯一基准）
 
-指纹 `bbea6f3b5f43a3f59edf042a939109755b5a9aa132c4ee444d36434b6e1ab8fd`
+指纹 `4f5d4754d3fabf1c3159a64c2c910546ccb07ea8272ef415b17c89de44b31020`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证（2026-11-04，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
+本指纹上的验证（2026-11-05，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
 `./work/run-tests.sh` 全量 **632/632 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
-`./work/gates.sh` **34/34 pass / 0 red / 0 skip**。
-上一指纹（`bcad9572`）是同一 D 代码在 comment-only 重建前的全量读数（632/632、81/81、34/34）；
-再上一指纹（`4ab11c93`）是 C（删伴生 zcall）的全量 632/632、81/81、34/34。本轮语料 632 例 =
-631 + 新增的 `tests/zcall-param-frame-transfer.zig`。
+`./work/gates.sh` **35/35 pass / 0 red / 0 skip**（34 道旧门 + 新增的 `zfn-abi-attrs`）。
 
-未跑的模式（`-OReleaseFast`／`-OReleaseSmall`）不隐含通过。
+本轮语料 **632 例**。优化模式（同一指纹）：`ZIG_CO_ZFLAGS=-OReleaseSafe ./work/run-tests.sh` 全量
+**632/632 PASS**；`-OReleaseFast` **631/632**，唯一红是 `resume-after-done-panics`——该用例按设计只钉
+Debug/ReleaseSafe 的门卫 panic（ReleaseFast 下门卫降成 `.unreach`，见 `z-spec.md` §4），不是回归。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

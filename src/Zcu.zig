@@ -4099,22 +4099,66 @@ pub fn funcInfo(zcu: *const Zcu, func_index: InternPool.Index) InternPool.Key.Fu
     return zcu.intern_pool.toFunc(func_index);
 }
 
-/// z-dialect: look up a zfn's user return type (see `zfn_user_ret_types`). The key order is the
-/// func (instance/decl) key, then the owner nav, then the generic owner (template)'s owner nav;
-/// body analysis, call sites, and spawn expansion all resolve through this one chain. Locks
-/// `comp.mutex`. A null result is a full miss, and each caller decides whether that is a
-/// user-facing compile error, a refusal, or an internal invariant breach.
-pub fn zUserRetTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
+/// z-dialect: one z-side table lookup, with the key order every reader shares: the func
+/// (instance/decl) key, then the owner nav, then the generic owner (template)'s owner nav; body
+/// analysis, call sites, spawn expansion and the backend all resolve through this one chain. Locks
+/// `comp.mutex`. A null result is a full miss, and each caller decides whether that is a user-facing
+/// compile error, a refusal, or an internal invariant breach.
+fn zFnTableTyOf(
+    zcu: *Zcu,
+    table: *const std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index),
+    func_index: InternPool.Index,
+) ?InternPool.Index {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (zcu.zfn_user_ret_types.get(func_index)) |ret| return ret;
+    if (table.get(func_index)) |ty| return ty;
     const func = zcu.funcInfo(func_index);
-    if (zcu.zfn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |ret| return ret;
+    if (table.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |ty| return ty;
     if (func.generic_owner != .none) {
         const generic_owner_nav = zcu.funcInfo(func.generic_owner).owner_nav;
-        if (zcu.zfn_user_ret_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |ret| return ret;
+        if (table.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |ty| return ty;
     }
     return null;
+}
+
+/// z-dialect: look up a zfn's user return type (see `zfn_user_ret_types`). Locks `comp.mutex`.
+pub fn zUserRetTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
+    return zFnTableTyOf(zcu, &zcu.zfn_user_ret_types, func_index);
+}
+
+/// z-dialect: look up the task head type a zfn's hidden task parameter erases to (see
+/// `zfn_task_types`). Locks `comp.mutex`.
+pub fn zTaskTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
+    return zFnTableTyOf(zcu, &zcu.zfn_task_types, func_index);
+}
+
+/// z-dialect: look up the frame type a zfn's lowered body runs in (see `zfn_frame_types`). A miss
+/// covers two cases a caller has to tell apart by other means: a body this compilation never
+/// lowered, and a call site that asked before the callee published (only call sites can, and only
+/// while the callee's body is still being analyzed). Locks `comp.mutex`.
+pub fn zFrameTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
+    return zFnTableTyOf(zcu, &zcu.zfn_frame_types, func_index);
+}
+
+/// z-dialect: the three types a lowered zfn's hidden parameters address -- the task head, the frame,
+/// and the user result. They are the ABI's memory regions: the head and the frame are one
+/// allocation (the frame trailing the head, or inlined into a caller's frame child slot), and the
+/// result slot is either the head's `.done` payload or a slot in the caller's frame. The backend
+/// restates each region's alignment and extent on the erased parameters from these types, which is
+/// why a miss has to leave the parameters unannotated instead of guessing.
+pub const ZHiddenAbiTypes = struct {
+    task_ty: InternPool.Index,
+    frame_ty: InternPool.Index,
+    user_ret_ty: InternPool.Index,
+};
+
+/// z-dialect: all three hidden-parameter regions or nothing. Locks `comp.mutex` per lookup.
+pub fn zHiddenAbiTypesOf(zcu: *Zcu, func_index: InternPool.Index) ?ZHiddenAbiTypes {
+    return .{
+        .task_ty = zcu.zTaskTyOf(func_index) orelse return null,
+        .frame_ty = zcu.zFrameTyOf(func_index) orelse return null,
+        .user_ret_ty = zcu.zUserRetTyOf(func_index) orelse return null,
+    };
 }
 
 pub const UnionLayout = struct {

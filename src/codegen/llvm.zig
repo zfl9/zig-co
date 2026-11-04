@@ -1277,6 +1277,21 @@ pub const Object = struct {
         var args: std.ArrayListUnmanaged(Builder.Value) = .empty;
         defer args.deinit(gpa);
 
+        // z-dialect: the hidden task/frame/result parameters are the last three, and their erased
+        // types cannot carry the alignment and extent the pass proved for the regions they address.
+        // This loop is the only place that knows the zig-parameter-to-LLVM-argument mapping, so the
+        // three argument indexes are collected here and restated after the loop
+        // (`addZfnHiddenParamAttrs`).
+        var z_hidden_llvm_args: [std.zig.AstGen.z_hidden_param_count]u32 =
+            .{0} ** std.zig.AstGen.z_hidden_param_count;
+        var z_hidden_arg_count: u32 = 0;
+        // `zAbiHiddenStart` answers 0 for an ordinary function (lowering starts at its first
+        // parameter), so the empty tail is stated here as the parameter count instead.
+        const z_hidden_start = if (fn_info.is_zfn)
+            Type.zAbiHiddenStart(true, fn_info.param_types.len)
+        else
+            fn_info.param_types.len;
+
         {
             var it = iterateParamTypes(o, pt, fn_info);
             while (try it.next()) |lowering| {
@@ -1287,6 +1302,12 @@ pub const Object = struct {
                     .byval => {
                         assert(!it.byval_attr);
                         const param_index = it.zig_index - 1;
+                        if (param_index >= z_hidden_start) {
+                            const hidden_pos = param_index - z_hidden_start;
+                            assert(hidden_pos < z_hidden_llvm_args.len);
+                            if (hidden_pos < z_hidden_llvm_args.len) z_hidden_llvm_args[hidden_pos] = llvm_arg_i;
+                            z_hidden_arg_count += 1;
+                        }
                         const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[param_index]);
                         const param = wip.arg(llvm_arg_i);
 
@@ -1437,6 +1458,15 @@ pub const Object = struct {
                             try wip.load(.normal, param_llvm_ty, arg_ptr, alignment, ""));
                     },
                 }
+            }
+        }
+        // A zfn's hidden parameters always lower to one LLVM argument each (an erased pointer), so a
+        // count that does not match says the ABI tail moved; the attributes are then left off rather
+        // than attached to the wrong arguments.
+        if (fn_info.is_zfn) {
+            assert(z_hidden_arg_count == z_hidden_llvm_args.len);
+            if (z_hidden_arg_count == z_hidden_llvm_args.len) {
+                try o.addZfnHiddenParamAttrs(pt, &attributes, func_index, &z_hidden_llvm_args);
             }
         }
 
@@ -4461,6 +4491,58 @@ pub const Object = struct {
             .signed => try attributes.addParamAttr(llvm_arg_i, .signext, &o.builder),
             .unsigned => try attributes.addParamAttr(llvm_arg_i, .zeroext, &o.builder),
         };
+    }
+
+    /// z-dialect: restate the hidden parameters' true alignment and extent.
+    ///
+    /// The three hidden parameters address three byte ranges of one allocation: the task head, the
+    /// frame (trailing the head, or inlined into a caller's frame child slot), and the result slot
+    /// (the head's `.done` payload at the root, a caller slot under `zcall`). Their types are erased to
+    /// `*anyopaque`/`?*anyopaque` so one prototype serves every zfn and the head can name its own
+    /// entry, which leaves `align 1` on the parameter -- an under-claim rather than a false one: every
+    /// access re-derives its alignment from the typed pointer the pass casts to. What the under-claim
+    /// still costs is the transforms that must derive an alignment without a typed access of their
+    /// own (widened vector accesses, memcpy-style moves, object-size queries), so the facts the pass
+    /// already proved are stated here: the frame's own alignment and size, the head's, and the user
+    /// result's. `addByValParamAttrs` has claimed `align 1` for the erased type already, so the claim
+    /// is replaced instead of being added to (two `align` entries on one parameter are invalid IR).
+    ///
+    /// None of this is `noalias`: the ranges are disjoint as *accesses*, not as objects. The caller
+    /// reads a result back through the head (`.done`) and through its own frame (a `zcall` result
+    /// slot) while all three pointers live in one allocation, so an object-level promise would license
+    /// exactly the stale forwarding that makes the program wrong. The pass enforces the access-level
+    /// rule instead (`assertHiddenRegionsStayTyped`), which is the whole contract these attributes
+    /// rest on: the three regions are disjoint as accesses, never as objects.
+    fn addZfnHiddenParamAttrs(
+        o: *Object,
+        pt: Zcu.PerThread,
+        attributes: *Builder.FunctionAttributes.Wip,
+        func_index: InternPool.Index,
+        llvm_args: *const [std.zig.AstGen.z_hidden_param_count]u32,
+    ) Allocator.Error!void {
+        const zcu = pt.zcu;
+        const abi = zcu.zHiddenAbiTypesOf(func_index) orelse return;
+        const regions = [std.zig.AstGen.z_hidden_param_count]struct { llvm_arg: u32, ty: Type }{
+            .{ .llvm_arg = llvm_args[0], .ty = Type.fromInterned(abi.task_ty) },
+            .{ .llvm_arg = llvm_args[1], .ty = Type.fromInterned(abi.frame_ty) },
+            .{ .llvm_arg = llvm_args[2], .ty = Type.fromInterned(abi.user_ret_ty) },
+        };
+        for (regions, 0..) |region, region_pos| {
+            _ = try attributes.removeParamAttr(region.llvm_arg, .@"align");
+            const alignment = region.ty.abiAlignment(zcu).toLlvm();
+            try attributes.addParamAttr(region.llvm_arg, .{ .@"align" = alignment }, &o.builder);
+            // A result with no runtime bits is delivered as a null pointer: the callee never writes
+            // through it, so there is no extent to claim (its alignment is the truth `void` gives,
+            // `align 1`). `dereferenceable` would be false on a null, so only an occupying result gets
+            // one.
+            if (region_pos == std.zig.AstGen.z_hidden_param_count - 1 and
+                !region.ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
+            // The extent is a promise about the caller's allocation; the head carries a `u32` size and
+            // a frame past 4 GiB is already refused at spawn, so a value that cannot be stated here is
+            // left unstated rather than truncated.
+            const extent = std.math.cast(u32, region.ty.abiSize(zcu)) orelse continue;
+            try attributes.addParamAttr(region.llvm_arg, .{ .dereferenceable = extent }, &o.builder);
+        }
     }
 
     fn addByRefParamAttrs(

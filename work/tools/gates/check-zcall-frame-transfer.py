@@ -44,15 +44,31 @@ DERIVED = re.compile(r"^\s*(" + VALUE + r") = (?:getelementptr|bitcast|addrspace
 LOAD = re.compile(r"^\s*(" + VALUE + r") = load\b[^\n]*\bptr (" + VALUE + r")")
 
 
+def paren_end(text: str, open_pos: int) -> int:
+    """The index of the `)` that closes the `(` at `open_pos`, attributes included.
+
+    A parameter list holds parenthesized attributes (`dereferenceable(32)`, `byval({ i8 })`), so the
+    first `)` after the open paren is not the list's end; the depth is what says which one is.
+    """
+    depth = 0
+    for pos in range(open_pos, len(text)):
+        if text[pos] == "(":
+            depth += 1
+        elif text[pos] == ")":
+            depth -= 1
+            if depth == 0:
+                return pos
+    sys.exit("an unterminated parameter list in the IR: the file is truncated")
+
+
 def define_params(ir: str, symbol: str) -> list[str] | None:
     """The `%value` of each parameter on the function's define line."""
     match = re.search(r"^define [^\n]*@" + re.escape(symbol) + r"\(", ir, re.M)
     if match is None:
         return None
-    end = ir.find(")", match.end())
-    if end < 0:
-        sys.exit(f"the define line for {symbol} never closes: the IR is truncated")
-    return re.findall(VALUE, ir[match.end():end])
+    open_pos = match.end() - 1
+    end = paren_end(ir, open_pos)
+    return re.findall(VALUE, ir[open_pos + 1:end])
 
 
 def function_body(ir: str, symbol: str) -> str | None:
@@ -74,10 +90,9 @@ def call_arguments(body: str, symbol: str) -> list[list[str]]:
         start = line.find(marker)
         if start < 0 or " = call " not in line:
             continue
-        end = line.find(")", start + len(marker))
-        if end < 0:
-            sys.exit(f"a call to {symbol} has no closing parenthesis: the IR is truncated")
-        calls.append(re.findall(VALUE, line[start + len(marker):end]))
+        open_pos = start + len(marker) - 1
+        end = paren_end(line, open_pos)
+        calls.append(re.findall(VALUE, line[open_pos + 1:end]))
     return calls
 
 

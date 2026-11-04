@@ -9628,6 +9628,60 @@ fn checkSlotAlign(
     return .{ .ok = {} };
 }
 
+/// The hidden parameters must stay inside their own region.
+///
+/// `task`, `frame` and `result` address three byte ranges of one allocation: the head, the frame
+/// (trailing the head, or inlined as a caller's frame child slot), and the result slot (the head's
+/// `.done` payload at the root, a caller slot under `zcall`). The ABI's parameter attributes rest on
+/// those ranges staying disjoint -- the backend states each one's true alignment and extent on the
+/// erased pointers -- so a write that named a whole region would hand LLVM a promise the program
+/// does not keep. Two facts keep the ranges disjoint today: state transitions change the union tag
+/// only (`set_union_tag`, never a whole-union store), and every writer names bytes through a
+/// field/element pointer (that is also why the ABI states no `noalias`: the caller reads the result
+/// back through the head and through its own frame while all three pointers live in one allocation).
+///
+/// This check enforces the second fact on the emitted body: a store whose destination's element type
+/// is the head, the state union, or the frame aborts here instead of reaching the backend as an
+/// over-wide claim. Two boundaries are deliberate. Only the tags the pass itself emits are walked: a
+/// typed bulk copy (`@memcpy` over a laundered `[]@Task()`) is user-reachable and would turn this
+/// tripwire into an internal abort on someone else's program, while a byte-level copy through a
+/// `[*]u8` carries no typed region to recognize -- such programs are already outside the runtime's
+/// contract, and no type-level gate can follow a laundered pointer. A user *store* to either region
+/// needs no coverage here for the same reason it needs none elsewhere: the frontend refuses it by
+/// type (`cannot assign to the whole @Task()`), whatever the pointer was cast from.
+fn assertHiddenRegionsStayTyped(
+    sema: *Sema,
+    body: []const Air.Inst.Index,
+    task_ty: ?Type,
+    frame_ty: Type,
+) Zcu.SemaError!void {
+    const zcu = sema.pt.zcu;
+    const ip = &zcu.intern_pool;
+    const view = airViewOf(sema);
+    const state_ty: ?Type = if (task_ty) |head| head.fieldType(z_task_field_state, zcu) else null;
+    for (body) |inst| {
+        const tag = tagOf(sema, inst);
+        const dest: Air.Inst.Ref = switch (tag) {
+            .store, .store_safe => dataOf(sema, inst).bin_op.lhs,
+            else => continue,
+        };
+        const dest_ty = view.typeOf(dest, ip);
+        if (dest_ty.zigTypeTag(zcu) != .pointer) continue;
+        const region = dest_ty.childType(zcu).toIntern();
+        const hits_state = if (state_ty) |state| region == state.toIntern() else false;
+        const hits_task = if (task_ty) |head| region == head.toIntern() else false;
+        if (region == frame_ty.toIntern()) {
+            abortCompilation("z lowering wrote the frame as a whole (use_tag={s})", .{@tagName(tag)});
+        }
+        if (hits_state) {
+            abortCompilation("z lowering wrote the task state union as a whole (use_tag={s})", .{@tagName(tag)});
+        }
+        if (hits_task) {
+            abortCompilation("z lowering wrote the task head as a whole (use_tag={s})", .{@tagName(tag)});
+        }
+    }
+}
+
 /// Swap an inferred-error-set union for its resolved concrete union. Reads only the post-body memo
 /// (callers run after the owning body is analyzed). `null` means the set is still open -- the caller
 /// fails loudly rather than sizing a guess; an allocation failure propagates instead, the way
@@ -9646,22 +9700,12 @@ fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
 }
 
 /// The true Task type of a zfn: the hidden task parameter erases to `*anyopaque`, so its layout
-/// is unusable and the registry has to supply the real one. Registered per function, per owner,
-/// or per generic owner; a miss means the registration never happened, and a caller that needs
-/// the layout has to refuse rather than guess.
+/// is unusable and the registry has to supply the real one (`Zcu.zTaskTyOf` owns the key chain). A
+/// miss means the registration never happened, and a caller that needs the layout has to refuse
+/// rather than guess.
 fn taskTypeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    if (zcu.zfn_task_types.get(func_index)) |task_inst| return Type.fromInterned(task_inst);
-    const func = zcu.funcInfo(func_index);
-    if (zcu.zfn_task_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |task_inst|
-        return Type.fromInterned(task_inst);
-    if (func.generic_owner != .none) {
-        const generic_owner_nav = zcu.funcInfo(func.generic_owner).owner_nav;
-        if (zcu.zfn_task_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |task_inst|
-            return Type.fromInterned(task_inst);
-    }
-    return null;
+    const task_ty = zcu.zTaskTyOf(func_index) orelse return null;
+    return Type.fromInterned(task_ty);
 }
 
 /// Pointer type for storage whose address carries the pointee's own alignment. Every site uses this
@@ -11626,6 +11670,10 @@ fn emitPlan(
         run.plan.missed_refs,
         gpa,
     )).failureOrNull()) |failure| return .{ .failure = failure };
+    // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
+    // hold only while no access spans two regions; the rule and its two supporting facts are on the
+    // check itself.
+    try assertHiddenRegionsStayTyped(sema, emitted_body.items, tables.task_ty, frame_ty);
     try writer.setMainBody(emitted_body.items);
     log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
         @intFromEnum(func_index), run.plan.body_label.items.len, run.plan.suspend_points.items.len,
