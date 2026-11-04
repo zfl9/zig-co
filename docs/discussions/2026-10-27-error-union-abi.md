@@ -1,77 +1,38 @@
-# error union 的运行时表示与调用 ABI（Zig 0.15.2 源码考据）
+# error union 的运行时表示与调用 ABI（Zig 0.15.2）
 
-> **落档（2026-10-27）**：为回答“error union 是否是 `union { err, payload }`、是否用两个独立寄存器、`try`/`catch` 是否有解包开销”做的源码调研。结论对理解本仓的错误路径与帧布局有参考价值，故独立成文。状态：源码考据完成，无代码改动。
+> **范围**：Zig 0.15.2 普通函数的 error union（`anyerror!T`、具体 error set 的 `E!T`）；`zfn` 的 `ActorRet`/`DriveStatus` 包装是另一层 ABI，不在本文范围。
 >
-> **判据口径**：`docs/discussions/` 只作参考、**不作判据**；行为以 `docs/z-spec.md` 和实际编译器为准。行号是当前 `work/zig-src`（Zig 0.15.2 fork）的时点读数，会随上游漂移；每条证据同时给函数名锚点。
+> **口径**：x86_64-linux，默认 `--error-limit`；布局读数于 2026-11-05 用本仓 stage3（`0.15.2+ztask`）复测。行为以 `docs/z-spec.md` 和实际编译器为准，本文是源码考据，不作判据。
 >
-> **实测目标**：x86_64-linux，默认 `--error-limit`。IR/汇编用官方 0.15.2 实测；`work/zig-src` 的 vendor 基线就是 0.15.2，本仓 stage3 由同一源码构建。范围是普通函数的 error union；`z_fn` 的 `ActorRet` 包装不在本文范围。
+> **后端**：本仓 stage3 只构建 LLVM 后端；`-fno-llvm` 在 `src/main.zig` 中被静默忽略，其他后端在 `llvm_only` 配置下被编译剔除。因此本文只讨论 LLVM `.auto` 与 C ABI，不讨论非 LLVM 的 x86_64 后端。
+>
+> **锚点**：源码路径相对仓库根；定位用函数/符号名，不记行号——行号会随上游与 fork 改动漂移。
 
-## 1. 结论先行
+## 1. 模型：product type，error 字段兼作成功标记
 
-| 猜想 | 结论 |
-|---|---|
-| 是 `union { err: u16, payload: T }` 的 overlay？ | **否**。运行时是 payload 与 err 两个字段的 product type（struct 式布局；字段顺序按对齐可交换，可能是 `{payload, err}` 或 `{err, payload}`），`err == 0` 表示成功；两个字段同时存在，不 overlay。 |
-| 不物化 EU 时用两个独立寄存器？ | **否**。没有“按使用方式切换 ABI”的规则；ABI 由后端与调用约定决定。 |
-| payload 能进寄存器时就是 2 个寄存器？ | **否**。0.15.2 LLVM `.auto` 对所有有 payload 的 EU 用 byref/sret；自研 x86_64 后端 `<= 8` 字节用**一个**寄存器，`> 8` 字节用内存。 |
-| payload 太大走栈返回，error 仍是独立寄存器？ | **否**。内存模式下 error 是返回内存块里的一个字段（固定偏移），可用 `cmp word ptr [ptr+off], 0` 直接比较；不是独立寄存器。 |
-| `try`/`catch` 没有解包开销？ | **语义上对，机器层要看优化**：没有 tag 解码、没有 variant 展开；只有 `err != 0` 比较 + 分支 + 固定偏移字段读取。未优化时这个读取可能是一次 load；内联/SROA 后可变成寄存器比较甚至完全消失。 |
+error union 是一个 **product type**：一个 error 字段和一个 payload 字段同时存在。error 字段存放 error set 的运行时整数，`0` 表示成功，非零值就是错误码。它同时承担“成功/失败判定”的角色，但没有额外的 tag 字段，也没有 union overlay。
 
-一句话：**error 字段就是 tag（0 = 成功），EU 是 product type；`try` 只用这个 tag 做分支，payload 按固定偏移取，不做传统 tagged union 的解包。但当前 Zig 的 EU ABI 不是“两个独立寄存器”。**
+由此可以直接推出三件事：
 
-## 2. 类型与内存布局
+- 成功时 payload 有效，error 字段为 0；
+- 失败时 error 字段非零，payload 无定义；
+- 两个字段的偏移在编译期固定，不共享字节，不需要“当前哪个字段有效”的运行时状态。
 
-### 2.1 类型层
+`InternPool.Key.ErrorUnionType` 只保存 `error_set_type` 与 `payload_type` 两个类型，没有独立的 tag 类型。这就是“error 字段自己就是 tag”的类型层证据。
 
-`InternPool` 里 error union 的 key 就是两个类型，没有独立的 bool tag：
+## 2. error 值
 
-```zig
-// work/zig-src/src/InternPool.zig
-pub const ErrorUnionType = extern struct {
-    error_set_type: Index,
-    payload_type: Index,
-};
-```
+error set 在运行时是一个无符号整数，宽度由整个编译单元统一决定：
 
-运行时“tag”就是 error 值本身。
+- 默认 `error_limit = 65534`，因此 `errorSetBits = 16`，即 error 字段占 2 字节。
+- `ErrorInt` 本身是 `u32`，所以 error 宽度理论上可到 32 位；`--error-limit` 调小后，整个编译单元里所有 error set 一起变窄。
+- 具体 error set 也按同一宽度存放，不按集合元素个数压缩。
+- 所有 error 名字在编译单元内分配为从 1 开始的稠密编号；`0` 保留表示“没有错误”。
+- 编号是编译期分配的，不是跨构建稳定的外部 ABI。不要把 error 的整数值写进持久化协议或跨进程协议。
 
-### 2.2 error 值是什么
+因为 error 是普通整数，`switch (err)` 就是普通整数 switch，可以利用跳转表；扩张到同宽 error set 的强转通常是 no-op bitcast，收窄在安全模式另有检查。
 
-- error set 在运行时是一个无符号整数，默认 `u16`。
-- 所有 error 名字在整个编译单元里被分配成从 1 开始的稠密整数；`0` 保留表示“没有错误”。
-
-```zig
-// work/zig-src/src/InternPool.zig
-const Index = enum(Zcu.ErrorInt) {
-    none = 0,
-    _,
-};
-```
-
-默认宽度：
-
-```zig
-// work/zig-src/src/Compilation.zig
-const error_limit = options.error_limit orelse (std.math.maxInt(u16) - 1);
-```
-
-```zig
-// work/zig-src/src/Zcu.zig
-pub fn errorSetBits(zcu: *const Zcu) u16 {
-    ...
-    return @as(u16, std.math.log2_int(ErrorInt, zcu.error_limit)) + 1;
-}
-```
-
-默认 `error_limit = 65534`，所以 `errorSetBits = 16`，即 error 字段默认 2 字节。`--error-limit` 会改变整个编译单元里所有 error set 的宽度，因此也改变 error union 的布局。`ErrorInt` 本身是 `u32`，理论上可到 32 位。
-
-### 2.3 布局公式
-
-源码：
-
-- `work/zig-src/src/Type.zig:1375`（error union 的 `abiSizeInner`）
-- `work/zig-src/src/Type.zig:1182`（`abiAlignmentInnerErrorUnion`）
-- `work/zig-src/src/codegen.zig:1226`（`errUnionPayloadOffset`）
-- `work/zig-src/src/codegen.zig:1237`（`errUnionErrorOffset`）
+## 3. 内存布局
 
 设：
 
@@ -79,7 +40,7 @@ pub fn errorSetBits(zcu: *const Zcu) u16 {
 - `a_e = @alignOf(anyerror)`，默认 2
 - `s_p = @sizeOf(T)`，`a_p = @alignOf(T)`
 
-布局规则：
+`Type.abiSizeInner` 与 `Type.abiAlignmentInnerErrorUnion` 使用同一条规则：
 
 ```text
 if (a_p >= a_e) {
@@ -94,9 +55,11 @@ if (a_p >= a_e) {
 align = max(a_p, a_e)
 ```
 
-也就是：**谁的对齐要求大，谁放在前面**；另一个字段放在后面，最后按较大的对齐向上取整。字段顺序是布局优化的结果，不是语言语义。
+也就是：**对齐要求大的字段放在前面**，另一个字段放在后面，最后按较大的对齐补齐。字段顺序是布局优化的结果，不是语言语义；`codegen.errUnionPayloadOffset` 与 `codegen.errUnionErrorOffset` 用同一规则计算偏移。
 
-### 2.4 实测大小与字段顺序
+payload 没有运行时位时（典型是 `!void`），整个 error union 退化为 error set 本身，默认 2 字节。
+
+### 3.1 实测大小与字段顺序
 
 x86_64-linux，默认 `--error-limit`：
 
@@ -111,60 +74,32 @@ x86_64-linux，默认 `--error-limit`：
 | `anyerror![100]u8` | 102 | 2 | `err:2, payload:100` |
 | `anyerror!*u8` | 16 | 8 | `payload:8, err:2, pad:6` |
 
-注意 `!u8`、`![100]u8` 是 **error 在前**，因为 payload 对齐 1 < error 对齐 2；`u16` 及以上的标量通常是 payload 在前。因此“payload 永远在 offset 0”是错的。
+`!u8` 与 `![100]u8` 是 **error 在前**，因为 payload 的对齐 1 小于 error 的对齐 2；`!u16` 及以上的标量通常是 payload 在前。所以“payload 永远在 offset 0”是错的。
 
-字节 dump 验证 `var eu: anyerror![4]u8 = .{ 1, 2, 3, 4 };`：
+`--error-limit 100` 会把 error 宽度降到 1 字节：`anyerror` 变成 1 字节，`!u8` 从 4 字节降到 2 字节（payload 在前）。这说明 error 字宽度不是固定的 `u16`，而是编译单元的属性。
 
-```text
-00 00 01 02 03 04
-```
+### 3.2 为什么不是 `union { err, payload }`
 
-前两个字节是 `err = 0`，后面是 payload，确实是 error 在前。
-
-### 2.5 为什么不是 `union { err, payload }`
-
-因为 **`err == 0` 就是“成功”这个 tag**。如果做成 C union 的 overlay：
+因为 **`err == 0` 就是“成功”这个标记**。如果做成 C union 的 overlay：
 
 ```zig
 union { err: u16, payload: T }
 ```
 
-成功时 payload 会覆盖 `err` 字段，`0` 这个成功标记就不存在了。要让它工作，必须再加一个独立的 tag/bit，或者依赖 `T` 的某个非法值做 niche。
+成功时 payload 会覆盖 error 字段，`0` 这个成功标记就不存在了。要让它工作，必须再加一个独立 tag/bit，或者依赖 `T` 的某个非法值做 niche。
 
-Zig 选择让 error 字段**一直存在**，既当 tag 又当错误码。代价是 EU 至少多一个 error 字（默认 2 字节）加 padding；收益是：
+Zig 选择让 error 字段一直存在：
 
-- 不需要单独的 tag；
+- 不需要独立 tag；
 - `try` 只比较 error 字；
-- payload 地址稳定，`if (eu) |*p|` 可以直接拿到指向 payload 的指针；
-- 没有 type punning / active field 的问题。
+- payload 偏移固定，`if (eu) |*p|` 可以直接拿到指向 payload 的指针；
+- 没有 active field / type punning 的问题。
 
-所以它更像 Rust 的 `Result<T, E>`（product type），而不是 `union(enum) { payload, err }`（sum type）。事实上，Zig 的 `union(enum)` 和 EU 在不少尺寸上相同（例如 `!u64` 与 `union(enum) { payload: u64, err: anyerror }` 都是 16 字节），但 EU 没有独立的 tag 字段。
+代价是至少多一个 error 字和 padding。也因为没有 niche 优化，`!*u8` 是 16 字节而不是 8 字节，`!u64` 也是 16 字节。
 
-### 2.6 没有 niche 优化
+## 4. LLVM IR 类型
 
-`!*u8` 是 16 字节，不是 8 字节；Zig 不会把 error 塞进空指针的 niche。布局代码永远存两个字段。payload 没有运行时位时（最常见的是 `!void`；`!noreturn` 同理），整个 EU 退化成 error set 本身（2 字节）。
-
-## 3. LLVM IR 类型
-
-`lowerType` 对 error union 的处理在 `work/zig-src/src/codegen/llvm.zig:3239`，逻辑和上面的布局公式一致：
-
-```zig
-.error_union_type => |error_union_type| {
-    const error_type = try o.errorIntType(pt);
-    if (!payload_type.hasRuntimeBitsIgnoreComptime(zcu))
-        return error_type; // !void 就是 i16
-
-    // 按对齐决定字段顺序
-    if (error_align > payload_align) {
-        fields = { error_type, payload_type, padding };
-    } else {
-        fields = { payload_type, error_type, padding };
-    }
-    return structType(fields);
-}
-```
-
-实际 IR：
+LLVM 后端的 `lowerType` 把 error union 降成带 padding 的 struct；`!void` 直接降成 error 整数。字段顺序与内存布局公式一致：
 
 ```llvm
 ; anyerror!u32
@@ -180,50 +115,31 @@ Zig 选择让 error 字段**一直存在**，既当 tag 又当错误码。代价
 i16
 ```
 
-常量 lowering 也一样：成功是 `{ payload, 0 }`，失败是 `{ undef, err }`（`codegen/llvm.zig:3767` 附近）。
+常量 lowering 也遵循同一形状：成功是 `{ payload, 0 }`，失败是 `{ undef, err }`。
 
-## 4. 调用 ABI：为什么“两个寄存器”不成立
+注意：LLVM IR 类型只描述值的形状，不决定调用 ABI。下面的 `.auto` 约定会把有 payload 的 EU 作为指针传递，所以 IR 里看到 `{ i32, i16, [2 x i8] }` 并不等于函数返回值会按两个字段拆进两个寄存器。
 
-### 4.1 LLVM `.auto`：有运行时 payload 的 EU 都 byref/sret
+## 5. 调用 ABI
 
-`work/zig-src/src/codegen/llvm.zig:13046` 的 `isByRef` 是“LLVM 值是直接值还是指针”的唯一判断源。对 error union：
+### 5.1 `.auto`：有运行时 payload 的 EU 按 byref/sret
 
-```zig
-.error_union => {
-    const payload_ty = ty.errorUnionPayload(zcu);
-    if (!payload_ty.hasRuntimeBitsIgnoreComptime(zcu)) {
-        return false; // !void 按值 i16
-    }
-    return true;      // 其余 EU 一律 byref
-},
-```
+`codegen/llvm.zig` 的 `isByRef` 是“LLVM 值直接传递还是用指针”的唯一判断源。对 error union：
 
-`.auto` 参数 lowering（`ParamTypeIterator.nextInner`，约 12720 行）直接走 `isByRef -> .byref`：
+- payload 没有运行时位（`!void`）→ 按值传递，LLVM 类型是 error 整数；
+- payload 有运行时位 → 一律 byref。
 
-- 参数：LLVM `ptr`，加 `readonly`/`nonnull`/`align` 属性；
-- 返回：`sret` 指针，函数返回 `void`。
+这不是 error union 独有的规则：LLVM 后端对多数聚合值也选择 byref，让 AIR 值与 LLVM 值的对应关系保持简单，寄存器化交给 LLVM 的 SROA/mem2reg；packed 聚合仍按整数处理。
 
-`returnTypeByRef` / `firstParamSRet` 对 `.auto` 也确认了这一点：
+返回侧由 `returnTypeByRef` / `firstParamSRet` 走同一条判断：
 
-```zig
-// codegen/llvm.zig:12457
-fn returnTypeByRef(zcu, target, ty) bool {
-    if (isByRef(ty, zcu)) return true;
-    ...
-}
-
-// codegen/llvm.zig:12472
-fn firstParamSRet(fn_info, zcu, target) bool {
-    ...
-    .auto => returnTypeByRef(zcu, target, return_type),
-    ...
-}
-```
+- 有 payload 的 EU：函数返回 `void`，第一个参数是 `sret` 指针；
+- 参数侧同样传 `ptr`，并带 `readonly`/`nonnull`/`align` 等属性；
+- `!void` 是例外：`isByRef` 为 false，直接按值返回 error 整数。
 
 实测 `pub noinline fn make_u32(x: u32) anyerror!u32`，ReleaseFast IR：
 
 ```llvm
-define internal fastcc void @t.make_u32(
+define internal fastcc void @make_u32(
     ptr noalias nocapture nonnull writeonly initializes((0, 6)) %0,
     i32 %1
 ) {
@@ -235,158 +151,72 @@ define internal fastcc void @t.make_u32(
 }
 ```
 
-不是 `{i32, i16}` 按值返回，而是 `ptr sret`。Debug 下还多一个 error trace 指针参数：
+不是 `{i32, i16}` 按值返回，而是返回指针。Debug 下还会多一个 error return trace 指针：
 
 ```llvm
-define internal fastcc void @t.make_u32(
+define internal fastcc void @make_u32(
     ptr noalias nonnull sret({ i32, i16, [2 x i8] }) %0,
     ptr nonnull %1,   ; error return trace
     i32 %2
 )
 ```
 
-`!void` 是例外，因为 payload 没有运行时位，`isByRef` 为 false：
+`!void` 则是真正的按值返回：LLVM 类型是 `i16`，函数直接返回 error 整数。
 
-```llvm
-define internal fastcc range(i16 0, 2) i16 @v.check(i32 %0)
-```
+### 5.2 C ABI 不接受 error union
 
-直接返回 `i16`，这才是真正的“一个寄存器”。
-
-### 4.2 C ABI：error union 根本不允许
-
-`export fn f() anyerror!u32` 会被 Sema 直接拒绝：
+`export fn f() anyerror!u32` 会被 Sema 直接拒绝（`finishFunc` / `validateExternType`）：
 
 ```text
 error: return type 'anyerror!u32' not allowed in function with calling convention 'x86_64_sysv'
 ```
 
-参数也一样：
+参数同理：
 
 ```text
 error: parameter of type 'anyerror!u32' not allowed in function with calling convention 'x86_64_sysv'
 ```
 
-原因在 `Sema.zig` 的 `finishFunc` / `validateExternType`：error union 不是 extern-compatible 类型。所以不存在“error union 的 C ABI”。
+所以不存在“error union 的 C ABI”。如果手写一个纯整数字段的 `extern struct { payload: T, err: u16 }`，那才是 C ABI 的地盘；SysV x86_64 会按结构大小分类：
 
-如果手动定义纯整数字段的 `extern struct { payload: T, err: u16 }`，那才是 C ABI 的地盘。SysV x86_64 的返回值分类（纯整数字段）：
-
-- `size <= 8`：一个 eightbyte，一个寄存器；
-- `8 < size <= 16`：两个 eightbyte，两个寄存器；
+- `size <= 8`：一个 eightbyte，一个整数寄存器；
+- `8 < size <= 16`：两个 eightbyte，两个整数寄存器；
 - `size > 16`：内存返回。
 
-error 只有落在第二个 eightbyte 时才单独占一个寄存器。例如：
+例如 `extern struct { payload: u32, err: u16 }` 是 8 字节，error 与 payload 共享同一个 eightbyte、同一个寄存器；`extern struct { payload: u64, err: u16 }` 是 16 字节，error 落在第二个 eightbyte，才会单独占一个寄存器。这说明“两个寄存器”是某个 C 结构分类的结果，不是 error union 的规则。Zig 的 EU 不接受 C ABI，所以这个对比只能用来澄清误解，不能拿来描述 EU。
 
-```c
-struct eu32 { uint32_t payload; uint16_t err; }; // size 8
-struct eu64 { uint64_t payload; uint16_t err; }; // size 16
-```
+### 5.3 本仓的后端范围
 
-clang `-O2`：
+本仓 stage3 只构建 LLVM 后端：`src/Compilation/Config.zig` 的 `llvm_only` 配置会编译掉其他后端，`src/main.zig` 对 `-fno-llvm` 是显式忽略。因此：
 
-```asm
-; eu32: 一个寄存器 RAX，error 在 bits 32..47
-make32:
-    xorl %ecx, %ecx
-    testl %edi, %edi
-    sete %cl
-    shlq $32, %rcx
-    leal 1(%rdi), %eax
-    orq %rcx, %rax
-    retq
+- 不要用 `-fno-llvm` 去观察另一套 error union ABI；在这个二进制里它不会切换后端；
+- `src/arch/x86_64/CodeGen.zig` 里仍有非 LLVM 后端的源码，但它不是本仓 stage3 的产线路径；
+- 本文的 ABI 结论只覆盖 LLVM `.auto` 与“C ABI 拒绝 EU”这两件事。
 
-; eu64: RAX = payload, RDX = error
-make64:
-    xorl %edx, %edx
-    testq %rdi, %rdi
-    sete %dl
-    leaq 1(%rdi), %rax
-    retq
-```
+## 6. `try` / `catch` 的机器层行为
 
-所以“两个寄存器”只在“C ABI + 至少 16 字节的结构”时出现；`!u32` 这种 8 字节的 EU，即使走 C ABI 也是**一个**寄存器，error 与 payload 共享同一个 eightbyte。
+### 6.1 AIR 与 Sema
 
-### 4.3 自研 x86_64 后端：一个寄存器或内存，没有两个寄存器
+`try` 是一个单独的 AIR 指令，不是“先 is_err 再 unwrap”的普通组合。`Air.@"try"` 的语义是：操作数是 error union；错误时控制流进入指令携带的 block，成功时继续执行，结果就是 unwrapped payload；错误分支带 `.unlikely` hint。`try_cold` 则把错误分支标成 `.cold` 并插入 cold 假设。
 
-`src/arch/x86_64/CodeGen.zig` 的 `.auto` ABI（`resolveCallingConventionValues`，约 185565 行）：
+`catch` 在 AstGen 里被降成 `switch_block_err_union`；Sema 再用 `is_non_err` + `cond_br` + `unwrap_errunion_payload` / `unwrap_errunion_err` 实现。两条路径最终都是“读固定偏移的 error 字段，比较是否为 0”，不做 tag 解码或 variant switch。
 
-- 返回：`ret_size <= 8` -> 一个 GP 寄存器；否则 -> 间接内存（sret 指针）；
-- 参数：`param_size <= 8` -> 一个 GP 寄存器；否则 -> 栈（`load_frame`）。
+### 6.2 LLVM `lowerTry`
 
-所以：
-
-- `!u32`：size 8 -> RAX，整个 EU 在 RAX 中；error 在 bits 32..47。
-- `!u64`：size 16 -> 间接内存；error 在内存块 offset 8。
-- `!void`：size 2 -> 一个寄存器。
-- `!u8`：size 4 -> 一个寄存器；error 在低 16 位，payload 在 bits 16..23。
-
-反汇编 `!u32` 的 `try`：
-
-```asm
-mov %rax,%rdx
-shr $0x20,%rdx      ; 取 error（offset 4）
-cmp $0x0,%dx
-...
-and $0xffffffff,%edx ; 成功路径取 payload（offset 0）
-```
-
-这是**一个寄存器内部按偏移拆分**，不是两个独立寄存器。`!u64` 的 `try` 则是从内存 `[ptr+8]` 读 error。
-
-## 5. `try` / `catch` 到底做了什么
-
-### 5.1 AIR 层
-
-`try` 是一个单独的 AIR 指令，不是“先 is_err 再 unwrap”的普通组合：
+`lowerTry` 的核心可以概括为：
 
 ```zig
-// work/zig-src/src/Air.zig:446
-/// Given an operand which is an error union, splits control flow. In
-/// case of error, control flow goes into the block that is part of this
-/// instruction, ...
-/// In the case of non-error, control flow proceeds to the next instruction
-/// after the `try`, with the result of this instruction being the unwrapped
-/// payload value, ...
-@"try",
-```
-
-`catch` 在 AstGen 里被降成 `switch_block_err_union`（`lib/std/zig/AstGen.zig:7277` 的 `switchExprErrUnion`），Sema 再用 `is_non_err` + `cond_br` + `unwrap_errunion_payload` / `unwrap_errunion_err` 实现（`Sema.zig:12587`）。
-
-### 5.2 LLVM 后端
-
-`lowerTry`（`codegen/llvm.zig:6539`）的核心（示意）：
-
-```zig
-const err_field_index = try errUnionErrorOffset(payload_ty, pt);
-if (operand_is_ptr or isByRef(err_union_ty, zcu)) {
-    const err_field_ptr = gepStruct(err_union_llvm_ty, err_union, err_field_index);
-    loaded = load(error_type, err_field_ptr);
-} else {
-    loaded = extractValue(err_union, &.{err_field_index});
+if (!err_union_ty.errorUnionSet(zcu).errorSetIsEmpty(zcu)) {
+    const err_field = gepOrExtract(err_union, error_offset);
+    const is_err = icmp(.ne, err_field, 0);
+    brCond(is_err, return_block, continue_block, .else_likely);
 }
-const is_err = icmp(.ne, loaded, 0);
-brCond(is_err, return_block, continue_block, .else_likely);
+const payload = gepOrLoadOrExtract(err_union, payload_offset);
 ```
 
-普通 `try` 把错误分支标成 unlikely；`try_cold` 还会在错误块加 `@llvm.assume` cold。
+成功路径只做一次 payload 字段读取；大 payload 可以只返回指针不复制，`isByRef(payload_ty)` 时还会尝试省掉 load。内联和 SROA 之后，整个 EU 可能完全消失。
 
-成功路径：
-
-```zig
-const offset = try errUnionPayloadOffset(payload_ty, pt);
-if (operand_is_ptr) return gepStruct(...);
-else if (isByRef(err_union_ty)) {
-    const payload_ptr = gepStruct(...);
-    // 大 payload 可以直接返回指针，不复制
-    if (isByRef(payload_ty)) {
-        if (can_elide_load) return payload_ptr;
-        return loadByRef(...);
-    }
-    return load(payload_ty, payload_ptr);
-}
-return extractValue(err_union, &.{offset});
-```
-
-实际 IR：
+实际 IR 形态：
 
 ```llvm
 %errp = getelementptr inbounds { i32, i16, [2 x i8] }, ptr %eu, i32 0, i32 1
@@ -399,11 +229,11 @@ TryCont:
 %p = load i32, ptr %payp
 ```
 
-没有 tag 解码，没有 variant switch，没有额外分配。`error` 字段在编译期已知的固定偏移；成功判断是 `err != 0`；payload 是另一个固定偏移的字段。
+没有 tag 解码，没有 variant switch，没有额外分配，也没有 unwinding。
 
-### 5.3 错误路径很轻
+### 6.3 错误路径
 
-`airWrapErrUnionErr`（`codegen/llvm.zig:8381`）只写 error 字段，payload 留 `undef`：
+`airWrapErrUnionErr` 只保证 error 字段有效，payload 留 `undef`：
 
 ```zig
 // TODO set payload bytes to undef
@@ -411,181 +241,116 @@ const undef = try o.builder.undefValue(err_un_llvm_ty);
 return self.wip.insertValue(undef, operand, &.{error_offset}, "");
 ```
 
-在内存模式下，`airWrapErrUnionErr` 也只写 error 字段；`try` 的错误返回路径在未优化 IR 里可能整块复制，但 LLVM 可以收缩成只写 error 字段。LLVM 的 `initializes` 属性会精确记录这一点，比如 `!u32` 的 `try` 错误路径只初始化 `(4,6)`：
+“payload 留 undef”不等于“机器码只写 error 的两字节”。LLVM 可以把这次写合并成更宽的 store；例如 `!u8` 的错误路径会出现 `store i32 1`，把相邻的 payload 字节和 padding 一起写掉。语义上 payload 仍然无定义，错误路径不需要构造一个有效的 payload。
+
+`try_u32` 的 `initializes` 属性可以精确看到这一点：
 
 ```llvm
-define internal fastcc void @t.try_u32(
+define internal fastcc void @try_u32(
     ptr noalias nocapture nonnull writeonly initializes((4, 6)) %0,
     i32 %1
 )
 ```
 
-这意味着错误路径不需要碰 payload，不需要构造完整的 EU。
+错误路径只初始化 `(4, 6)`，也就是 `!u32` 的 error 字段；payload 没有被触碰。
 
-### 5.4 内存模式下的“解包”是一次 load / 内存比较
+### 6.4 Debug 的 error return trace
 
-在 0.15.2 LLVM 后端，`.auto` 的 `!u32` 也是 sret。未优化/未内联时，调用方会：
+Debug 默认开启 error tracing：`Compilation/Config.zig` 的 `root_error_tracing` 在 `.Debug` 为 true，在 ReleaseSafe/ReleaseFast/ReleaseSmall 为 false。开启后：
 
-```asm
-lea rdi, [rbp - 44]
-call t.try_u32
-cmp word ptr [rbp - 40], 0   ; error 字段，直接内存操作数
-jne ...
-mov r12d, dword ptr [rbp - 44] ; 成功路径才读 payload
-```
-
-所以它不是“读一个寄存器”，而是“读返回内存块里的 error 字段”。但 x86 可以把 load 折进 `cmp` 的内存操作数，所以仍然是一条指令。
-
-如果内联 + SROA，EU 可以完全消失。例如：
-
-```zig
-fn make_u32(x: u32) anyerror!u32 {
-    if (x == 0) return error.Bad;
-    return x + 1;
-}
-export fn root(x: u32) u32 {
-    const y = make_u32(x) catch return 99;
-    return y + 1;
-}
-```
-
-ReleaseFast 汇编：
-
-```asm
-root:
-    lea ecx, [rdi + 2]
-    test edi, edi
-    mov eax, 99
-    cmovne eax, ecx
-    ret
-```
-
-EU 的构造、error 判断、payload 读取全被优化掉了。
-
-### 5.5 Debug 的额外成本：error return trace
-
-Debug 默认开启 error tracing（`Compilation/Config.zig` 的 `root_error_tracing`：`.Debug => true`，ReleaseFast/Small 为 false）。开启后：
-
-- 每个可返回 error 的 `.auto` 函数多一个隐藏的 `*StackTrace` 参数；
+- `.auto` 函数多一个隐藏的 `*StackTrace` 参数；
 - 错误路径调用 `builtin.returnError` 构建 trace；
 - `try` 也要把 trace 指针传给被调用者。
 
-这会让 Debug 下 error 返回明显变贵，但它不是 EU 布局的一部分。ReleaseFast 默认关闭，可用 `-ferror-tracing` 强制打开，或 `-fno-error-tracing` 在 Debug 关闭。
+这会让 Debug 下 error 返回明显变贵，但它是额外的 ABI 参数，不是 error union 布局的一部分。release 模式默认关闭；可以用 `-ferror-tracing` 在 release 强制开启，或 `-fno-error-tracing` 在 Debug 关闭。
 
-### 5.6 安全检查和空 error set
+### 6.5 安全检查与空 error set
 
-- `try` 本身**不加**安全解包检查（`analyzeErrUnionPayload(..., false)`），因为它只是把错误继续返回。
-- `catch unreachable` 的错误路径是一个 `unreachable` 指令：Debug/ReleaseSafe 下会 panic，ReleaseFast 下是 UB；它不是 EU 布局的额外开销。
-- 把 `anyerror` 收窄到具体 error set 时，安全模式会插入 `error_set_has_value` 检查；ReleaseFast 不加。这个检查可能是一个 switch/查表，不是零成本。
-- 如果 error set 被证明为空，`try`/`catch` 在 Sema 就退化为直接取 payload；后端连 `err != 0` 分支都不生成（`lowerTry` 里有 `errorSetIsEmpty` 判断）。
+- `try` 本身不加安全解包检查；它只是把错误继续返回。
+- `catch unreachable` 的错误路径是一个 `unreachable` 指令：Debug/ReleaseSafe 下会 panic，ReleaseFast 下是 UB。它不是 EU 布局的额外开销。
+- 把 `anyerror` 收窄到具体 error set 时，安全模式会插入 `error_set_has_value` 检查；ReleaseFast 不加。这个检查不是零成本，但只在窄化转换处出现。
+- 如果 error set 被证明为空，`lowerTry` 不生成 `err != 0` 分支，`airIsErr` 也直接返回常量；后端连比较都不需要。
 
-## 6. 设计思想
+## 7. 设计取舍与成本
 
-1. **errors are values, not exceptions**
-   - 没有 unwinding、landing pad、RTTI、异常表；
-   - 错误返回就是普通 return；
-   - `try` 是显式控制流，错误路径就是一个分支到 return 块。
+### 7.1 设计
 
-2. **error code 是全局稠密整数，0 = 成功**
-   - 所有 error set 共享同一个运行时宽度（默认 16 位）；
-   - 子集/超集强转在运行时通常是 no-op bitcast（宽度相同）；
-   - `switch (err)` 就是普通整数 switch，可利用跳转表；
-   - 代价是具体 error set 默认也至少 2 字节，而不是按集合大小压缩。
+1. **errors are values, not exceptions**：没有 unwinding、landing pad、RTTI、异常表；错误返回就是普通 return；`try` 是显式控制流。
+2. **error code 是全局稠密整数，0 = 成功**：所有 error set 共享同一个运行时宽度；扩张到同宽 error set 的强转通常是 no-op bitcast；`switch (err)` 是普通整数 switch。
+3. **error 字段兼作 tag，所以不做 union overlay**：字段一直存在，代价是 error 字 + padding，收益是无独立 tag、偏移固定、payload 地址稳定。
+4. **ABI 不是语言契约**：LLVM 后端选择“有运行时 payload 的 EU 统一 byref/sret”，把寄存器化留给优化器；C ABI 不接受 EU；实际 ABI 由后端和调用约定决定。
 
-3. **error 字段兼作 tag，所以不做 union overlay**
-   - 如果 overlay，成功时 payload 会覆盖 0 tag；
-   - 要么加独立 tag，要么依赖 niche；
-   - Zig 选择“error 字段一直存在”，代价是多一个 error 字 + padding，收益是无独立 tag、字段偏移固定、payload 地址稳定。
+### 7.2 成本
 
-4. **ABI 不是语言契约，后端可自由选择**
-   - LLVM 后端的选择是：把所有有 payload 的聚合类型（包括 EU）统一按 byref/sret 传递，AIR 值与 LLVM 值的对应关系因此很简单；寄存器化交给 LLVM 的 SROA/mem2reg。
-   - 自研 x86_64 后端用“`<= 8` 字节单寄存器 / 否则内存”的简单规则；
-   - C ABI 不接受 EU，所以不存在稳定的跨语言 EU ABI。
+| 维度 | 成本 |
+|---|---|
+| 成功路径 | 一次 `err != 0` 比较 + 分支；一次 payload 固定偏移读取；没有 tag 解码、分配或 unwinding。 |
+| 错误路径 | 不需要构造有效 payload；普通 return；Debug 下额外构建 error return trace，release 模式默认关闭。 |
+| 大小 | 至少多一个 error 字（默认 2 字节）+ padding；没有 niche 优化；`!void` 退化为 error set，最便宜；`--error-limit` 可以收窄 error 字。 |
+| ABI | LLVM `.auto` 对有 payload 的 EU 一律 sret/byref，未内联时是内存往返；优化能消除一部分，但不保证；C ABI 不接受 EU。 |
 
-## 7. 性能结论
+本文没有做微基准；性能结论来自 IR/汇编形态，不是计时数字。
 
-### 成功路径
+## 8. 常见误解
 
-- 一次 `err != 0` 比较 + 分支；
-- 一次 payload 字段读取（寄存器或内存；大 payload 可以只返回指针不复制）；
-- 没有 tag 解码、没有分配、没有 unwinding；
-- 内联/SROA 后通常变成寄存器比较，甚至完全消失。
+| 误解 | 实际 |
+|---|---|
+| error union 是 `union { err, payload }` 的 overlay。 | 不是。它是 product type，两个字段同时存在，不共享字节。 |
+| 成功时用一个独立的 tag 位标记。 | 没有独立 tag；`err == 0` 就是成功标记，error 字段本身就是 tag。 |
+| payload 永远在 offset 0。 | 不一定。字段顺序由对齐决定；`!u8`、`![100]u8` 是 error 在前。 |
+| 有 payload 的 EU 用两个独立寄存器返回。 | LLVM `.auto` 对这类 EU 一律 byref/sret，返回的是指针；C ABI 直接拒绝 EU。 |
+| 大 payload 走栈返回时，error 还在另一个独立寄存器。 | 不是。error 是返回内存块里的一个字段，偏移固定，可直接用内存比较。 |
+| `try` / `catch` 需要 tag 解码或 variant 展开。 | 不需要。只有 `err != 0` 比较、分支和固定偏移字段读取。 |
+| `try` 自带安全解包检查。 | 没有。`catch unreachable`、强制解包和 error set 收窄才涉及安全检查。 |
+| `!*u8` 可以把 error 塞进空指针 niche，变成 8 字节。 | 没有 niche 优化。`!*u8` 是 16 字节。 |
+| 可以用 `-fno-llvm` 观察非 LLVM 的 x86_64 后端 ABI。 | 本仓 stage3 只构建 LLVM 后端，`-fno-llvm` 被静默忽略，不会切换后端。 |
+| error union 可以跨 C ABI 传递。 | 不能。`finishFunc` / `validateExternType` 会拒绝 EU 作为参数或返回值。 |
 
-### 错误路径
+## 9. 复现
 
-- 只写/传递 error 字段，payload 不碰；
-- 普通 return，不 unwinding；
-- Debug 下额外构建 error return trace，ReleaseFast 默认关闭；
-- `catch unreachable` 的错误路径（`unreachable`）在 Debug/ReleaseSafe 会 panic，ReleaseFast 是 UB；error set 收窄在安全模式另有 `error_set_has_value` 检查。
-
-### 大小成本
-
-- 至少多一个 error 字（默认 2 字节）+ padding；
-- 没有 niche 优化：`!*u8` 是 16 字节，`!u64` 是 16 字节；
-- `!void` 退化成 2 字节的 error set，最便宜；
-- `--error-limit` 可以调小 error 字宽度（例如 100 时 `anyerror` 是 1 字节，`!u8` 从 4 字节降到 2 字节）。
-
-### ABI 成本
-
-- 0.15.2 LLVM `.auto`：有运行时 payload 的 EU 一律 sret，跨函数未内联时是内存往返；LLVM 优化能消除一部分，但不能保证；
-- 自研 x86_64：`<= 8` 单寄存器，`> 8` 内存；
-- 没有“两个独立寄存器”的 EU ABI；C ABI 也不接受 EU。
-
-## 8. 复现方式
-
-按仓库规范，探针放 `work/tmp/`（gitignored），不要放 `/tmp`：
+需要保留的探针放 `tests-probe/`（git 跟踪）；一次性的读数放 `work/tmp/scratch/`。下面的命令都在仓库根执行，cache 按 `docs/conventions.md` 指向 `work/cache/local` 与共享的 `work/cache/global`：
 
 ```sh
-mkdir -p work/tmp/eu-abi
-cd work/tmp/eu-abi
+source work/tools/lib/dir.sh
+zig_co_use_cache local
+mkdir -p work/tmp/scratch/eu-abi
 ```
 
-下面的编译命令为简洁省略了 `--global-cache-dir` / `--cache-dir`；实际执行按 `conventions.md` 把它们指向仓库根下的 `work/tmp/gc-eu-abi` 与 `work/tmp/cache-eu-abi`（从当前目录写 `../../../work/tmp/...`）。
-
-最小源文件：
+最小源文件 `work/tmp/scratch/eu-abi/eu.zig`：
 
 ```zig
 pub noinline fn make_u32(x: u32) anyerror!u32 {
     if (x == 0) return error.Bad;
     return x + 1;
 }
-pub noinline fn make_u64(x: u64) anyerror!u64 {
-    if (x == 0) return error.Bad;
-    return x + 1;
-}
-pub noinline fn make_u8(x: u8) anyerror!u8 {
-    if (x == 0) return error.Bad;
-    return x + 1;
-}
+
 pub noinline fn try_u32(x: u32) anyerror!u32 {
     const y = try make_u32(x);
     return y + 1;
 }
-pub fn catch_u32(x: u32) u32 {
-    return make_u32(x) catch 0;
-}
+
 export fn root(x: u32) u32 {
-    return catch_u32(x);
+    return try_u32(x) catch 0;
 }
 ```
 
-LLVM IR（`.auto`）：
+`export fn root` 负责保留调用链，避免未使用的 `pub` 函数被优化掉。
+
+LLVM IR：
 
 ```sh
-../../../zig build-obj -femit-llvm-ir=eu.ll -O ReleaseFast eu.zig
-```
-
-自研 x86_64 后端：
-
-```sh
-../../../zig build-obj -fno-llvm -femit-bin=eu-x86.o -O ReleaseFast eu.zig
-objdump -d eu-x86.o
+./zig build-obj \
+    -femit-llvm-ir=work/tmp/scratch/eu-abi/eu.ll \
+    -femit-bin=work/tmp/scratch/eu-abi/eu.o \
+    -O ReleaseFast \
+    work/tmp/scratch/eu-abi/eu.zig
 ```
 
 查看 `@sizeOf` / `@alignOf`：
 
 ```zig
 const std = @import("std");
+
 pub fn main() void {
     std.debug.print("{} {} {} {}\n", .{
         @sizeOf(anyerror!u8), @sizeOf(anyerror!u32),
@@ -595,39 +360,40 @@ pub fn main() void {
 ```
 
 ```sh
-../../../zig run -O ReleaseFast size.zig
+./zig run -O ReleaseFast work/tmp/scratch/eu-abi/size.zig
+./zig run -O ReleaseFast --error-limit 100 work/tmp/scratch/eu-abi/size.zig
 ```
 
-`--error-limit` 对布局的影响：
+`--error-limit` 会改变整个编译单元的 error 宽度，所以第二行同时改变 `anyerror` 和所有具体 error set 的大小。
 
-```sh
-../../../zig run -O ReleaseFast --error-limit 100 size.zig
-```
+## 10. 源码锚点
 
-## 9. 源码锚点
-
-下表路径均相对 `work/zig-src/`。
+下表路径均相对仓库根；检索时优先用符号名，不依赖行号。
 
 | 内容 | 位置 |
 |---|---|
-| error union 类型 key | `src/InternPool.zig` `ErrorUnionType` |
-| error 值 0 保留 | `src/InternPool.zig` `GlobalErrorSet.Index.none = 0` |
-| 默认 error 宽度 | `src/Compilation.zig:2109`、`src/Zcu.zig:3802` |
-| EU 大小/对齐公式 | `src/Type.zig:1375`、`src/Type.zig:1182` |
-| 内存偏移 | `src/codegen.zig:1226`、`src/codegen.zig:1237` |
-| LLVM EU 类型 | `src/codegen/llvm.zig:3239`、`:3087` |
-| byref 判定 | `src/codegen/llvm.zig:13046`、`:13111` |
-| `.auto` 参数/返回 | `src/codegen/llvm.zig:12720`、`:12457`、`:12472`、`:12501` |
-| `try` lowering | `src/codegen/llvm.zig:6539` |
-| is_err / unwrap / wrap | `src/codegen/llvm.zig:7962`、`:8097`、`:8133`、`:8334`、`:8381` |
-| AIR `try` 语义 | `src/Air.zig:446`、`:504` |
-| Sema `try` / catch | `src/Sema.zig:20034`、`:10243`、`:12587` |
-| 自研 x86_64 `try` / ABI | `src/arch/x86_64/CodeGen.zig:179010`、`:179127`、`:185565` |
-| AstGen catch lowering | `lib/std/zig/AstGen.zig:7277` |
+| error union 类型 key（只有 error set 与 payload） | `src/InternPool.zig` `Key.ErrorUnionType` |
+| error 值 0 保留 | `src/InternPool.zig` `GlobalErrorSet.Index.none` |
+| error 整数的类型与宽度 | `src/Zcu.zig` `ErrorInt`、`errorSetBits` |
+| 默认 error limit | `src/Compilation.zig` 中 `error_limit` 的默认值 |
+| EU 大小/对齐公式 | `src/Type.zig` `abiSizeInner`、`abiAlignmentInnerErrorUnion` |
+| 内存偏移 | `src/codegen.zig` `errUnionPayloadOffset`、`errUnionErrorOffset` |
+| LLVM EU 类型 | `src/codegen/llvm.zig` `lowerType` 的 `.error_union_type` 分支 |
+| byref 判定 | `src/codegen/llvm.zig` `isByRef` |
+| `.auto` 返回/参数 | `src/codegen/llvm.zig` `returnTypeByRef`、`firstParamSRet` |
+| `try` lowering | `src/codegen/llvm.zig` `lowerTry` |
+| is_err / wrap / unwrap | `src/codegen/llvm.zig` `airIsErr`、`airWrapErrUnionPayload`、`airWrapErrUnionErr` |
+| AIR `try` 语义 | `src/Air.zig` 的 `@"try"` / `try_cold` / `try_ptr` 文档 |
+| Sema `try` / catch | `src/Sema.zig` `zirTry`、`zirSwitchBlockErrUnion`、`analyzeErrUnionPayload` |
+| AstGen catch lowering | `lib/std/zig/AstGen.zig` `switchExprErrUnion` |
+| Debug error tracing 默认 | `src/Compilation/Config.zig` `root_error_tracing` |
+| C ABI 拒绝 EU | `src/Sema.zig` `finishFunc`、`validateExternType` |
+| `-fno-llvm` 被忽略 | `src/main.zig` 的参数解析 |
+| 只构建 LLVM 后端 | `src/Compilation/Config.zig` 的 `use_llvm` / `llvm_only` 分支 |
 
-## 10. 边界与未覆盖
+## 11. 边界
 
-- 尺寸/ABI 数据是 x86_64-linux + 默认 `--error-limit` 的读数；其他目标（尤其 AArch64/Windows）的 C ABI 分类不同，但有运行时 payload 的 EU 在 Zig `.auto` 下的 byref/sret 规则由 `isByRef` 统一决定。
+- 尺寸与字段顺序是 x86_64-linux + 默认 `--error-limit` 的读数；其他目标上 C ABI 分类不同，但 `.auto` 的 byref/sret 规则由 `isByRef` 按类型统一决定，不按目标散落。
 - 本文没有做微基准；性能结论来自 IR/汇编形态，不是计时数字。
-- `z_fn` 的 `ActorRet` 包装是另一层 ABI（见 `codegen/llvm.zig` 中 `airWrapErrUnionPayload` 的 z_fn 注释），普通函数的 EU 规则仍如本文。
-- 行号是时点读数；检索时优先用函数名锚点。
+- `z_fn` 的 `ActorRet` 包装是另一层 ABI；普通函数的 EU 规则仍如本文。
+- 行号不入档；需要定位时用第 10 节的符号名检索。
