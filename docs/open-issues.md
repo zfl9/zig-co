@@ -21,14 +21,35 @@
 
 | 缺口 | 症状与机理 | 修法 | 验收 |
 |---|---|---|---|
-| 循环内挂起让 loop 多入口 | resume 的 switch case 直接跳进循环体，loop header 不再支配 latch ⇒ `print<loops>` 报不到 natural loop，`LoopInfo` 依赖的 LICM/unroll/vectorize/loop-idiom 都不作用于该循环。**只影响“多轮才挂起一次”的循环**：每轮都挂起的循环在单次 drive 内本来没有回边 | 先量：真实语料里有多少 zfn 循环是“多轮才挂起”；收益成立才设计 loop-aware lowering | 先出 `print<loops>` 统计读数，再谈实现 |
+| 循环内挂起让 loop 多入口 | resume 的 switch case 直接跳进循环体，loop header 不再支配 latch ⇒ `print<loops>` 报不到 natural loop，`LoopInfo` 依赖的 LICM/unroll/vectorize/loop-idiom 都不作用于该循环。**只影响“多轮才挂起一次”的循环**：每轮都挂起的循环在单次 drive 内本来没有回边 | 先量：真实语料里有多少 zfn 循环是“多轮才挂起”；收益成立才设计 loop-aware lowering | 语料读数见本节（`lost` = 37/1,088 zfn、35 例）；下一步按这 35 例评估 loop-aware lowering 的收益与代价 |
+| 序言无条件 load 全部用户形参 | 序言在入口 dispatch 之前，每次 drive 重跑每个带槽形参的 load；只在后段用的形参每次 resume 白付一条。按读者位置放置又会让循环内的读者变成每轮一条（含挂起的循环不是 natural loop，提不出来）——两档都要量（§1.3） | 按读者位置分档：读者都在循环外 ⇒ 逐读者 load；有读者在循环内 ⇒ 保持序言 load | IR 门读两种形状（§1.3 的验收 1–2）＋ `perf-baseline` 一行 |
 
 **首条读数（2026-11-05，形状 `tests/zcall-noinline-frame-local.zig`）**：`-OReleaseFast` 的优化后 IR 上跑
 `opt -passes='print<loops>' -disable-output`，`parent`（含一个 `zcall` 的循环，`acc` 槽跨调用存活）**0 个
 natural loop**；同一模块里 std 的普通循环都被正常报出（正控），所以不是读数方法的问题。机理与上表一致：
 首次入循环经 `ZLabel3`，而子调用挂起后的 resume 直接进 `ZLabel1`（循环体内），header 不支配 latch。
-剩余的量：全语料里这种形状有多少例、其中哪些是“多轮才挂起”（方法：逐例 `-femit-llvm-ir` +
-`print<loops>`，数是“有 CFG 回边但报不到 natural loop”的 zfn 函数）。
+
+**语料读数（2026-11-05，指纹 `4f5d4754`，633 例）**：`ZIG_CO_IR=pre ./work/run-tests.sh` 把每例的 pass 产物
+留在运行目录，`work/tools/instruments/loop-census.py` 用 LLVM 自己的两个打印机给每个 lowered zfn 分类：
+`print<cycles>` 回答“CFG 到底有没有 intra-run 环”，`print<loops>` 回答“LoopInfo 认不认它”。
+
+| 桶 | zfn 数 | 含义 |
+|---|---|---|
+| `straight` | 1,010 | 无 intra-run 环：每轮都挂起的循环在单次 drive 内没有回边，本来没有可优化的循环 |
+| `natural` | 41 | 有环且 LoopInfo 认 |
+| `lost` | **37** | 有环但 LoopInfo 不报 —— 本条目说的形状 |
+
+`lost` 落在 **35 个用例**（633 的 5.5%），分布正是“多轮才挂起”那一类：`while-*`、`comp-*-min`、`loop-switch-*`、
+`cancel-in-loop`、`cancel-loop-call-site`、`control-*`、`stress-loop-zcall`、`zcall-in-loop`、
+`dogfood-task-pool-deadline`、`nested-loop-yield`、`resume-value-placement.call_result_loop_crossing`、
+`zcall-noinline-frame-local.parent` 等。
+
+**读法**：37/1,088 是“zfn 会失去循环优化”的**语料面**，不是“损失多大”——收益仍要按这 35 例的真实负载量。
+一个 zfn 只要有一个环报不到就算进 `lost`（单位是函数，不是环），所以 37 不是环数。个体的机制读数
+（`ZLabel3` / `ZLabel1` 那条）由上一条给出。
+
+**复现**：`ZIG_CO_IR=pre ./work/run-tests.sh`（IR 落在本次运行目录，约 8 GB，随运行目录按保留规则剪）
+⇒ `python3 work/tools/instruments/loop-census.py`（默认取最新运行目录；12 核约 1 分钟，`-jN` 改并发）。
 
 **复现**：`work/tools/gates/check-dispatch-shape.py`（派发形状）。
 
@@ -79,6 +100,98 @@ cast、整数往返、optional 包装、元组构造与取字段）收集“真�
 **非目标**：过程间分析（“普通调用返回了该指针”仍按逃逸处理）、内存别名分析（写进全局再读仍是保守进帧）、
 把段判据推广到“所有逃逸形状”的正式证明（本仓的判据是工程保守，不是形式化健全性证明）。
 
+### 1.3 序言无条件 load 全部用户形参（open，优化质量）
+
+**状态**：open（测量口径 2026-11-05，指纹 `4f5d4754`；不影响正确性）。
+
+**症状**：lowered zfn 的序言为每个带槽形参发一条 `load`，而序言在入口 dispatch 之前，所以**每次 drive
+都重跑全部形参 load**，哪怕这次 resume 的续点根本不读它们。形状（`late_done`：`k` 只在循环三次挂起之后的
+done 路读）：
+
+```zig
+zfn late_done(k: u32) u32 {
+    var a: u32 = 0;
+    var i: u32 = 0;
+    while (i < 3) : (i += 1) {
+        _ = @yield();
+        a +%= i;
+    }
+    return a +% k;
+}
+```
+
+优化前 IR（`--verbose-llvm-ir`；帧 `{ i8, [3 x i8], i32, i32, i32 }` = `pc` / 填充 / `k` / `a` / `i`）：
+
+```llvm
+%4 = getelementptr inbounds { i8, [3 x i8], i32, i32, i32 }, ptr %1, i32 0, i32 2  ; k 的槽
+%5 = load i32, ptr %4, align 4       ; 序言：dispatch 之前
+%8 = load i8, ptr %3, align 1        ; pc
+switch i8 %8, label %Default [ ... ]
+...
+ZLabel9:                             ; done 路：%5 的唯一读者
+  %17 = add i32 %16, %5
+```
+
+优化后（`-femit-llvm-ir`，`-OReleaseFast`）**位置不变**：`%4 = load i32, ptr %3` 仍在 `Entry`，`%4` 只在
+`ZLabel9` 读。该任务 4 次 drive（spawn 首驱 ＋ 3 次 resume），这条 load 执行 4 次、被读 1 次。
+
+**不是“LLVM 会收掉”**：同一探针里恢复与否取决于形状，实测三档——
+
+| 形状 | `k` 的读者 | 优化后 IR 里的形参 load |
+|---|---|---|
+| `late_done`（上面这个） | 只在循环退出的 done 路 | 留在 `Entry`，每次 drive 一条 |
+| `both_mut`（`var a = k;` ＋ 挂起 ＋ `a +%= k`） | 挂起两侧 | 留在 `Entry`，两侧复用，无冗余 |
+| `sparse_read`（`a +%= k *% i` 每轮读，每四轮挂起一次） | 循环内 | 留在 `Entry`，被循环复用 ⇒ **一次 drive 一条** |
+
+所以“把 load 挪到读者旁边”只对第一档是收益；第二档持平（两个 drive 各一条、各用一次）；对第三档
+是**回退**：循环内的 per-use load 每轮执行一次，而含挂起的循环报不到 natural loop（本文件 §1 的同组
+条目），LICM 提不出来。`sparse_read` 形状因此从“每次 drive 一条、共 3 条”变成“每轮一条、共 8 条”
+（3 次 drive 的循环轮数分别 4/4/0）。
+
+**机理**：`BodyPrologue.rewriteStorage` 对每个 `.arg` 发一对 `field_ptr` + `load`，再用 `redirectUses`
+把全函数对该 `.arg` 的引用换成这条 load。一条 load 是必需的（AIR 操作数是值，`field_ptr` 不能顶替值位），
+但它被放在序言，是因为要用一条定义支配所有读者；序言是唯一“在 dispatch 之前”的位置，执行频率因此被抬到
+“每次 drive”。
+
+**修法**：按**读者位置**分档，而不是一律挪走。
+
+1. 形参的读者**都在循环外** ⇒ 每条读者发一条 load（`loadRedirect` ＋ `loads_by_user`，`emitBody` 的
+   成员钩子在该读者之前把它落下；容器读、调用结果读、resume 值读都走这条路）。序言只留 `field_ptr`。
+   收益 = 读者不在本次 resume 的段里就不付。
+2. 有读者**在循环内** ⇒ 保持今天的序言 load（循环外的定义，循环里复用）。要更省就把它下沉到包住全部
+   循环内读者的最外层循环头，但那要先解决“含挂起的循环不是 natural loop”，属 §1 的同组条目。
+3. “每段一条 load”不可行：段的边界不是支配边界（回边把后段跳回前段），段首不支配段内全部指令。
+   只有“读者旁边”和“循环外的定义”这两个落点是构造上安全的。
+
+必须先改的守卫：`redirectUses` 现在顺带证明“体里不再留 `.arg` 引用”（`missed_ref` 通道）；改成按读者
+重写后，这条证明由“users 索引覆盖每个会被发射的读者”＋`checkEmittedBody` 的可见性检查共同承担
+（`.arg` 不在体内 ⇒ 其读被判为不可见）。覆盖是完整的：`order_walk` 把 cleanup body 也走一遍，所以
+`defer` 体里的读者同样会被 `placeReads`/`loadRedirect` 承担；不在任何 body 里的指令不再被重写，
+而 `setMainBody` 已经把函数体换成发射列表，那些指令本来就不会进函数。诊断族会从 `missed_ref`
+变成 `dominance`，先改门/工具再改代码。`zcall` 实参副本走 `call_site_of[...].user_args`：
+`loadRedirect` 已带 `relinkSiteArgs`，逐读者重写会保住它。单值形参没有 `.arg`（Sema 已换成常量），
+不在本项内。
+
+**验收**：
+
+1. 门（pre-opt IR）：`late_done` 形状的形参 load 不在序言块、在其读者所在块；`sparse_read` 形状仍只有
+   一条 load 且在循环外；正控 = `both_mut`（两侧读者各一条，或一条在支配两者的位置）。
+2. 优化后 IR：`late_done` 的 `Entry` 不再有形参读；`sparse_read` 的循环体内无形参 load。
+3. AIR/IR 体积：`docs/perf-baseline.md` 追一行 `zfn_insts`（形状矩阵口径）；帧字节不变（load 不进帧）。
+4. 计时：`work/suites/run-coroutine-cost.sh` 的 `bench-resume` 形状不得变慢；噪声内不显著才算收益成立。
+5. 全量矩阵 ＋ `gates.sh`。
+
+**回归钉**：`tests/` 新增值断言用例（`late_done` 与 `sparse_read` 两个形状，断言结果）；IR 钉子 = 上面
+的门。
+
+**非目标**：loop-aware 放置/提升（与“循环内挂起让 loop 多入口”同根）；`noalias`/TBAA（已判不做）；
+形参在帧里的布局与 ABI；`@spawn`/`zcall` 的形参传递（已固定为帧槽）。
+
+**诚实边界**：读数是指令级的（冗余执行的 load），没有给出墙上时钟收益。单条 L1 load 相对一次 resume
+（~1.1 ns）是同量级里最小的一档；收益先在 `bench-resume` 上量，再决定是否值得改 AIR 形状。
+
+**复现**：§4 的优化面取证命令 ＋ 上面的形状（两个形状都要跑：一个量收益，一个量回退）。
+
 ## 2. 跨 `-M` module 的 `zcall` 不内联（open，待裁定）
 
 **状态**：open（2026-10-29 探针记录；当前构建的行为，不是 z lowering 的语义）。
@@ -93,7 +206,41 @@ cast、整数往返、optional 包装、元组构造与取字段）收集“真�
 | 回归钉 | 暂无（探针未入库；形状写在 `docs/discussions/2026-10-29-zfn-lowering-dispatch-and-optimization-review.md` §5.3）。 |
 | 非目标 | 同 module 内联（已成立：`tests/zcall-result-placement.zig` 的优化后 IR 里 `multi_yield` 被完全内联）。 |
 
-## 3. 复现命令
+## 3. 头尺寸：`alloc_align` 收窄到 `u16`（open，spec 决定）
+
+**状态**：open（待裁定；读数口径 2026-11-05，指纹 `4f5d4754`，语料 633 例 / 1,091 帧）。不影响正确性。
+
+**现状**：`@Task()` 头的字段表在 `z-spec.md` §1/§2，`lib/std/ztask.zig` 的 `alloc_align` 是 `u32`。头尺寸台阶
+（`tests-probe/coroutine-cost/` 的 `head-result-*`、`task-sizes`）：`void` 24 / `u32` 32 / `u64` 40 / 切片 48；
+本语料 1,026/1,091 帧（94%）在 32 B 这一档，32 B 头里有 10 B 是 padding（union 内 3 B ＋ 尾部 7 B）。
+
+**提案（只改一处）**：`alloc_align: u16`。Zig 的自动布局会重排字段，所以 `canceling` **不需要**前移：
+模拟布局（`head-layout-proposal.zig`）的三种写法尺寸一致 —— `void` 16 / `u32` 24 / `u64` 32。
+`A` 一定是 2 的幂，`u16` 能表示的最大值是 32768；`A > 32768` 需要在 `@spawn` 点编译期拒绝（`A` 在
+lowering 时已知）。超过这个值的帧实测已是很不划算的布局（64 KiB 对齐的 `u32` 局部量 ⇒ 每任务 192 KiB，
+`head-align-cap.zig`），正常帧的 `A` 是 1–64。
+
+**收益（语料折算；口径见 `perf-baseline.md` §2.14）**：「头＋帧」请求字节 **46.76 → 38.76**；按分配器
+size-class 取整后，二次幂（`smp_allocator`/`DebugAllocator`）**70.83 → 52.33（−18.5 B，−26%）**，
+glibc `max(32, align16(n+8))` **60.04 → 54.64（−5.4 B，−9%）**。收益集中在 minimal 任务掉一个类，不是
+每个任务都省 26%；单线程事件循环的目标口径下 glibc 是主线，所以 **spec 成本按 5.4 B 评估**，换 smp 才是 18.5 B。
+
+**代价**：`TaskHead.resolve` 的期望类型、`z-spec.md` §1/§2 的字段表、`tests/task-head-layout.zig`
+（`void` 24→16）都要跟；`spawn-align-request.zig`/`frame-align-zero-sized-cross.zig` 在 u16 下仍成立
+（字段当 `usize` 用时自动扩展）。需要一条编译期拒绝路径（`A > 32768`，比运行期 `@intCast` 陷阱诚实）。
+
+**已评估的替代**：`u8` log2（同样 16/24/32、无上限，但每次 resume/free 多一条 `shl`，字段语义从字节变
+log2）；`u32` ＋ cancel 高位（不省 `void` 的 8 B，且每次读多一条 `and`）。两者都不推荐。
+
+**裁定要回答的两件事**：① 做不做；② 做的话 cap 选 `u16` ＋ 编译期拒绝，还是 `u8` log2。
+
+**复现**：`python3 work/tools/instruments/corpus-footprint.py`（默认取最新 `run-tests-*`，需要带
+`--debug-log z_lowering` 的那次运行）；布局模拟 `./work/suites/run-coroutine-cost.sh head-layout head-align-cap`。
+
+**诚实边界**：投影来自 `head-layout-proposal.zig` 的普通 struct 模拟（与 `@Task()` 同字段序），不是已实现的
+布局；`corpus-footprint.py` 按 `Result` 推头（`head_for`，误差约 ±2 B）。真做时按同一仪器重测。
+
+## 4. 复现命令
 
 
 ```bash
@@ -114,7 +261,6 @@ grep -m1 -oE 'z_lowering\.zig:[0-9]+|InternPool\.zig:[0-9]+|Sema\.zig:[0-9]+' "$
 ```
 
 **优化面取证**（属性、循环结构、内联、跨调用转发；**不能用 `--verbose-llvm-ir`**，它是未优化 IR）：
-
 ```bash
 # 优化后的模块（读数用这个）
 ./zig build-exe -fllvm -OReleaseFast -femit-llvm-ir=<out.ll> <case.zig>
@@ -129,11 +275,19 @@ opt -passes='default<O3>' -S <variant.ll> -o <variant-opt.ll>
 
 `opt` 是系统 LLVM（本仓不附带，与 stage3 同一代：`opt-20`），只用于对**手改的** IR 做隔离实验；
 它不是编译路径（“拿系统工具试一下 fork 源码”不成立，那必须走 `./work/build.sh`）。
+
+**语料级 CFG 读数**（循环形状普查）：
+
+```bash
+ZIG_CO_IR=pre ./work/run-tests.sh            # 每例的 pass 产物落运行目录（约 8 GB，随目录剪）
+python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> 逐 zfn 分类，-jN 改并发
+```
+
 测量形状照针形存档：`tests/zcall-noinline-frame-local.zig`（未内联 `zcall` 前后的帧槽 store/reload）、
 `tests/frame-addr-taken-cross-suspend.zig`（地址发布四形状）、`tests/zcall-result-placement.zig`
 （结果投递三个 placement）。
 
-## 4. 当前水线（唯一基准）
+## 5. 当前水线（唯一基准）
 
 指纹 `4f5d4754d3fabf1c3159a64c2c910546ccb07ea8272ef415b17c89de44b31020`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
@@ -151,7 +305,7 @@ opt -passes='default<O3>' -S <variant.ll> -o <variant-opt.ll>
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。
 
-## 5. 文档读数待重测
+## 6. 文档读数待重测
 
 `docs/fork-divergence.md` 的代码面数字（文件数 / ± 行 / 占比）是 **2026-10-30、pin `e4cbd752`** 的读数；
 本轮实测同一命令已是 **41 文件 / +4,169 / −193**（其中只有 144 行来自 hidden-param 属性这一批，其余是那次读数

@@ -11,12 +11,14 @@
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/shape-matrix.py metrics` | **156 形状矩阵**（`tests-shape/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/shape-matrix.py metrics` ✓（读最新 `work/log/run-shape-*` ✓，输出表格 ✓，落该目录的 `metrics.tsv` ✓） |
-| `work/tools/instruments/frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **630**，见 `docs/open-issues.md` 的当前水线） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/instruments/frame-bytes.py` ✓ |
+| `work/tools/instruments/frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **633**，见 `docs/open-issues.md` 的当前水线） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/instruments/frame-bytes.py` ✓ |
+| `work/tools/instruments/corpus-footprint.py` | **全量 `tests/` 语料**（读数时 **633 例 / 1,091 帧**） | 每任务**请求字节** = 头（按 `Result` 推）＋ 帧，再按分配器 size-class 取整（二次幂 / glibc 两条规则），并给出头 −8 B 的折算 | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/corpus-footprint.py` |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
 * **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
   ✗ **不可**用 `-femit-llvm-ir`（= 优化**后** ✓，`.post_ir_path` ✓）= LLVM 版本相关 ✗，同一份 AIR 会给出不同数字 ✓。
-* 语料口径 ✓：156 形状是**极端形状扫描** ✓（帧天然偏大 ✓）；**当时的** 490 语料是**真实用例** ✓（当前 **630**）。两者的“均帧”**本来就不该相等** ✗（见 §2 ✓）。
+* 语料口径 ✓：156 形状是**极端形状扫描** ✓（帧天然偏大 ✓）；**当时的** 490 语料是**真实用例** ✓（当前 **633**）。两者的“均帧”**本来就不该相等** ✗（见 §2 ✓）。
+* **均帧不等于每任务占用**：`frame-bytes.py` 只量尾帧，活任务还要付头与分配器的 size-class 取整。引用容量时写「头＋帧＋size-class」，用 `corpus-footprint.py` 的数（§2.14）；把均帧当每任务成本会低报 3–4 倍。
 
 ---
 
@@ -27,7 +29,8 @@
 | 问题 | 最新记录 | 说明 |
 |---|---|---|
 | 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
-| 全量 `tests/` 帧分解 | **12,207 B / 993 帧**（2026-10-27；读数时语料 558） | 仪器 `frame-bytes.py`，复现见 §1 |
+| 全量 `tests/` 帧分解 | **12,668 B / 1,091 帧**（2026-11-05，`4f5d4754`；读数时语料 633） | 仪器 `frame-bytes.py`，复现见 §1；逐组与放置读数见 §2.14 |
+| 每任务请求字节（头＋帧＋size-class） | **46.76 / 70.83（二次幂）/ 60.04（glibc）**（2026-11-05，`4f5d4754`；633 例） | 仪器 `corpus-footprint.py`；头 −8 的折算见 §2.14 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 61 条 / 549 B、优化前 IR 24 条**（2026-11-04，`094f7d6d`，Debug） | `tests/zcall-param-frame-transfer.zig`；口径与修前对照见 §2.12 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1 |
@@ -293,6 +296,30 @@ IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首�
 `appendChildCall` 的三参形状。carrier 仍留在 AIR 表里作为 orphan（与 source `zcall` 被剪掉的 inner call
 同形），因此 AIR 表新增 1 条 erased call + 3 个实参词，**不是体积收益**；emitted body 的 call 指令数 Δ0。
 
+### 2.14 全量语料：帧分解 ＋ 每任务请求字节（2026-11-05，本机 WSL2，Debug）
+
+**口径**：`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（633 例，全 PASS；指纹
+`4f5d4754`）；帧分解 `frame-bytes.py`，每任务占用 `corpus-footprint.py`（仪器与复现见 §1）。
+
+| 量 | 读数 |
+|---|---|
+| 有帧用例 / 帧数 | 627 / **1,091** |
+| 组和 / 均帧 | 12,668 B / **11.6 B**；均帧（含尾部 padding）**14.9 B** |
+| 逐组（每帧） | `pc` 1.0 / `params` 3.2 / `locals` 3.5 / `spills` 1.2 / `child` 2.8；padding 3.3 |
+| padding 归属（每帧） | `params` 1.6 / `locals` 0.9 / `spills` 0.2 |
+| locals 放置 | total 964，frame 556（57.7%），off-frame 408（42.3%） |
+| 槽位复用上界 | 946 B，1.80 B/body；81.6% 的 body 只有 0–1 个 local 槽 |
+| spills 放置 | total 8,647，frame 211（**2.4%**） |
+| 头尺寸分布 | 24 → 42 帧、32 → **1,026**、40 → 20、48 → 3（94% 在 32 B） |
+| 每任务请求字节（头＋帧） | **46.76** |
+| 按 size-class 取整 | 二次幂 **70.83**；glibc **60.04** |
+| 头 −8 B（`alloc_align: u16`）折算 | 请求 38.76；二次幂 **52.33**（−18.5 B）；glibc **54.64**（−5.4 B） |
+
+**读法**：均帧 14.9 B 不是每任务成本；头 −8 的收益在单线程 glibc 口径是 **5.4 B/任务**，在 smp 的二次幂类
+才是 18.5 B —— spec 成本按前者评估，取舍见 `docs/open-issues.md` 的头尺寸条目。相较 2026-10-27 的读数
+（12,207 B / 993 帧，语料 558），组和 12,207 → 12,668、帧数 993 → 1,091，差来自语料增长（558 → 633 例）
+与放置改动的累积；两个读数不可混比。
+
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 
 | 里程碑 | `frame_bytes` 合计 | 均 | `zfn_insts` 均 | `zfn_blocks` 均 | Δ |
@@ -314,7 +341,7 @@ IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首�
 
 ## 4. 诚实边界 ✗
 
-* **语料测得** ✓（156 + 当时的 490；当前 **630** ✓），对任意程序**无证明** ✗ —— 与“零拒绝”判据同性质 ✓（见 `docs/z-spec.md` §5.1 出厂判据 ✓）。
+* **语料测得** ✓（156 + 当时的 490；当前 **633** ✓），对任意程序**无证明** ✗ —— 与“零拒绝”判据同性质 ✓（见 `docs/z-spec.md` §5.1 出厂判据 ✓）。
 * **不含二进制尺寸** ✗（未测 ✓）；`zfn_insts` 是**静态计数** ✓ 不是执行成本 ✓；wall-clock 自 §2.6 起**只对两个宽体形状**有数 ✓（其余形状仍无 ✗）✓。
 * 直投/栈槽/帧槽三个放置的收益 = **帧字节** ✓，**不是寄存器** ✗（已由优化后 IR 实测证伪 ✓，见硬化轮记录 §1-③，git 历史 ✓）。
 * 均帧跨语料不可比 ✓（§2.1 55.15 ✗ vs §2.2 15.9 ✓）；引用数字时必须写清**仪器 + 语料 + 提交** ✓。
