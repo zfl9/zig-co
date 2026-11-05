@@ -110,6 +110,10 @@ run_probe bench-round-robin ReleaseFast yes 100000 2000000 s
 run_probe bench-wide-dispatch ReleaseFast no 20000 z
 run_probe bench-wide-dispatch ReleaseFast no 20000 native
 
+# Loop-switch dispatch: the current compare chain against a head switch.
+run_probe bench-loop-switch-dispatch ReleaseFast no 20000 z
+run_probe bench-loop-switch-dispatch ReleaseFast no 20000 head
+
 # Chain depth: the slope over 1/2/4/8/16 is the per-level cost.
 for depth in 1 2 4 8 16; do
     run_probe "chain-depth-$depth" ReleaseFast no 2000000
