@@ -798,6 +798,17 @@ fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?T
 /// `Sema.typeHasOnePossibleValue` wrapped for the pass: the model gives `void`, zero-width
 /// aggregates, one-variant enums/unions and an empty enum a single value, and `noreturn` the value
 /// `unreachable`.
+///
+/// `Type.hasRuntimeBits` answers the same question for a type that can carry a runtime value -- its
+/// doc names the two reasons it can be false, comptime-only and one possible value -- and most
+/// sites ask that cheaper predicate. The answers diverge only for comptime-only types (`type`,
+/// `comptime_int`), which have neither a runtime size nor a single value; Sema keeps them out of
+/// runtime positions (a parameter must be declared `comptime`, an argument whose type is
+/// comptime-only is instantiated as a comptime argument, and `Sema.failIfComptimeOnlyResult`
+/// refuses a result), so every value that reaches the pass sees the two agree. `paramNeedsSlot`
+/// still asks this function rather than `hasRuntimeBits`: the callee's `.arg` sequence is built from
+/// `Sema.typeHasOnePossibleValue` itself (`Zcu.PerThread.analyzeFnBodyInner`), so the caller's slot
+/// count has to answer the identical question or it writes into the wrong fields.
 fn singleValueRef(sema: *Sema, ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const one_possible_value = sema.typeHasOnePossibleValue(ty) catch |err| switch (err) {
         // Neither is raisable here: the pass asks about resolved types outside a comptime frame.
@@ -2468,16 +2479,13 @@ fn decodeCallSite(
     site.child_frame_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        const owner_nav = ip.indexToKey(interned_index).func.owner_nav;
-        if (zcu.zfn_frame_types.get(interned_index)) |owner_frame_ty|
-            break :blk Type.fromInterned(owner_frame_ty);
+        if (zcu.zfn_frame_types.get(interned_index)) |frame_ty|
+            break :blk Type.fromInterned(frame_ty);
         // Reached only when the callee published nothing, which `ensureFuncBodyUpToDate` above has
         // already reduced to two cases: a re-entrant callee (a ring, which Sema rejects) or a failed
-        // one (whose keys `dropFrameKeys` removed). The template key is tried anyway as depth, and it
-        // can only hold the last instance of that template -- the func key is what makes an answer
-        // exact, so this fallback must never be the thing an admitted program relies on.
-        if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
-            break :blk Type.fromInterned(owner_frame_ty);
+        // one (whose key `dropFrameKeys` removed). Both leave the compilation failing before this
+        // refusal can reach a user, and the instance key is the only one a frame is published
+        // under, so no second lookup could answer for another body.
         return .{ .failure = decodeAirFailure("decode") };
     };
     // The list is filled last: every failure above returns `.failure` rather than an error, so an
@@ -3688,25 +3696,18 @@ fn checkEmitOrder(
 
 // ==== Body tree and its index tables ====
 
-/// Rollback hygiene: drop this function's frame registration.
-///
-/// The template key is shared rather than owned -- every instance of one generic template publishes
-/// under the same owner nav -- so this can remove an entry another live instance wrote. It is safe
-/// for a reason outside this table: a callee whose lowering failed reports that from
-/// `ensureFuncBodyUpToDate`, and both readers ask that first and refuse on the error, so a failed
-/// body is never reached through either key, and no admitted program reads a template key hoping
-/// for a specific instance.
+/// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
+/// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
+/// failure first and both readers refuse on it, so the removal is a second line of defence rather
+/// than the answer a reader relies on.
 fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
     // The table's readers and writers all take the compiler mutex: that is the protocol every z
     // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
     // contention today. A put can rehash, so the removal has to be inside the same discipline.
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     _ = zcu.zfn_frame_types.swapRemove(func_index);
-    const owner_nav = ip.indexToKey(func_index).func.owner_nav;
-    _ = zcu.zfn_frame_types.swapRemove(@enumFromInt(@intFromEnum(owner_nav)));
 }
 
 /// A table dense over AIR instruction indices. The body tree and the order walk each answer one such
@@ -5683,8 +5684,11 @@ const SpawnSite = struct {
     }
 };
 
-/// Resolve the frame type a spawn target published. The table is keyed by function instance and by
-/// owner template (`owner_nav`), same as `zfn_user_ret_types`; a miss means the callee has not been
+/// Resolve the frame type a spawn target published. The table is keyed by function instance only:
+/// a frame depends on the instance's parameters (`byLen(N = 0)` and `byLen(N = 4)` differ), so a
+/// template-level answer could only hold the last instance that published and would be wrong for
+/// every other one. `zfn_user_ret_types` and `zfn_task_types` keep their template key because their
+/// answer is the same for every instance. A miss means the callee has not been
 /// lowered yet, so it is analyzed through the normal path and the table is read again.
 ///
 /// `ensureFuncBodyUpToDate`, never `analyzeFnBodyInner`: the latter only sets Sema's `is_analyzed`
@@ -5706,15 +5710,12 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     const ip = &zcu.intern_pool;
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (zcu.zfn_frame_types.get(callee)) |owner_frame_ty| return .{ .ok = Type.fromInterned(owner_frame_ty) };
+    if (zcu.zfn_frame_types.get(callee)) |frame_ty| return .{ .ok = Type.fromInterned(frame_ty) };
     // Sema refuses a spawn target that is not a function value, and the call-site decoder guards the
     // same unpack; keeping the guard local means a future non-function callee is refused instead of
     // reading the wrong union field.
     const callee_key = ip.indexToKey(callee);
     if (callee_key != .func) return spawnRefusal(Type, "callee-not-a-function", null);
-    const owner_nav = callee_key.func.owner_nav;
-    if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
-        return .{ .ok = Type.fromInterned(owner_frame_ty) };
     zcu.comp.mutex.unlock();
     pt.ensureFuncBodyUpToDate(callee) catch {
         // The wait returns with the mutex free on every return path, so the function's own release still has
@@ -5725,9 +5726,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     // The wait returns with the mutex free (its own contract), so the tables are read again under the
     // lock.
     zcu.comp.mutex.lock();
-    if (zcu.zfn_frame_types.get(callee)) |owner_frame_ty| return .{ .ok = Type.fromInterned(owner_frame_ty) };
-    if (zcu.zfn_frame_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
-        return .{ .ok = Type.fromInterned(owner_frame_ty) };
+    if (zcu.zfn_frame_types.get(callee)) |frame_ty| return .{ .ok = Type.fromInterned(frame_ty) };
     return spawnRefusal(Type, "child-frame-not-registered", null);
 }
 
@@ -10388,10 +10387,12 @@ const SlotLayout = struct {
         // continuation resumed in a later drive writes and reads the alloca that drive reissued, not
         // a previous drive's stack address. A zero-width operand (`switch (@as(void, {}))`) has
         // nothing to carry across the back edge: it gets no slot, so the head emits neither a store
-        // nor a load and a re-dispatch only branches back.
+        // nor a load and a re-dispatch only branches back. `hasRuntimeBits` is the same predicate
+        // `emitSwitch` folds the case list with, so an operand that gets no slot here is exactly
+        // one whose dispatch has no value to compare.
         for (loop_switch_insts.items) |inst| {
             const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
-            if (operand_ty.abiSize(zcu) == 0) continue;
+            if (!operand_ty.hasRuntimeBits(zcu)) continue;
             const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, operand_ty));
             try emitted_body.append(gpa, alloc_inst);
             try layout.loop_switch_stack.put(gpa, inst, alloc_inst);
@@ -11092,6 +11093,13 @@ const BodyPrologue = struct {
     /// delivery, not a read of its result. The unmodeled tag goes into the returned failure so the
     /// user-visible wording can name the construct instead of the stage; the caller names its own
     /// delivery shape in the log. `shape` is the missing-value origin for a zero-width read.
+    ///
+    /// A one-valued type is named by its one possible value even when that value has no
+    /// representation of its own (an empty enum's `u0` tag): no consumer of a zero-width value
+    /// lowers it. A `switch_br` folds its case list, a store never reaches AIR (Sema drops a store
+    /// of a type with one possible value), a call argument is reported `.no_bits` by the callee's
+    /// parameter iteration, and the result slot and the resume payload are gated on "has runtime
+    /// bits". Handing the constant to a reader is therefore safe.
     fn placeReads(
         self: *BodyPrologue,
         def: Air.Inst.Index,
@@ -11101,8 +11109,9 @@ const BodyPrologue = struct {
     ) Zcu.SemaError!FailureOr(void) {
         const single: ?Air.Inst.Ref = if (slot_ptr == null)
             (try singleValueRef(self.sema, def_ty)) orelse {
-                // A type with no runtime bits and no single value (`noreturn`, an empty enum) cannot
-                // be named by its readers either; that shape is refused instead of parked.
+                // No runtime bits and no single value: a comptime-only type (`type`,
+                // `comptime_int`), which Sema keeps out of runtime values (see `singleValueRef`).
+                // Refusing here keeps the pass from parking a value its readers could not name.
                 return .{ .failure = decodeAirFailure(shape.token()) };
             }
         else
@@ -11227,8 +11236,10 @@ const BodyPrologue = struct {
     /// itself stays (a yield still parks, a call still drives its child); only its value stops being
     /// storage.
     ///
-    /// A type with no runtime bits and no single value (`noreturn`, an empty enum) cannot be named
-    /// this way; `placeReads` refuses it rather than parking a value nobody can read.
+    /// A type with no runtime bits is named by its one possible value. `noreturn`'s is the
+    /// unreachable marker, which the emitter lowers as `unreachable`; an empty enum's is its `u0`
+    /// tag, which no consumer lowers (see `placeReads`). A value with no reader at all needs
+    /// neither: the call still drives, the yield still parks.
     fn placeZeroWidthReads(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
         const sets = [_]*const std.AutoHashMapUnmanaged(Air.Inst.Index, void){
             &self.tables.zero_width_calls,
@@ -11442,7 +11453,6 @@ fn emitPlan(
     // ---- Scope gate (no appends before this point) ----
     const drive_status_ty = publishedDriveStatusTy(zcu) orelse
         return .{ .failure = decodeAirFailure("plan-drive-status-missing") };
-    const owner_nav = zcu.funcInfo(func_index).owner_nav;
     const user_ret = zcu.zUserRetTyOf(func_index);
     var result_ty = Type.fromInterned(user_ret orelse
         return .{ .failure = decodeAirFailure("no-ret-ty") });
@@ -11556,17 +11566,15 @@ fn emitPlan(
     // expanded anything. A body that fails after this point drops the entry again
     // (`dropFrameKeys`).
     //
-    // Two keys, one layout. The func key is the one every reader wants: it names one instance, and a
-    // lookup that reaches it cannot be about any other body. The owner-nav key is the template's
-    // slot, and every instance of one generic template writes it, so it holds the last instance that
-    // published. Readers fall back to it only when the func key missed, which means the callee did
-    // not publish -- and that is either a ring (`decodeCallSite`) or a failed callee, and both
-    // failure before the fallback can say something. It is depth, not a second answer.
+    // One key, one layout: the instance. A generic template's instances size their frames from their
+    // own parameters (`byLen(N = 0)` and `byLen(N = 4)` differ), so a template-level key could only
+    // hold the last instance that published and would be wrong for every other one.
+    // `zfn_user_ret_types` and `zfn_task_types` keep their template key because their answer does
+    // not vary by instance; the frame table never registers one.
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         try zcu.zfn_frame_types.put(gpa, func_index, frame_ty.toIntern());
-        try zcu.zfn_frame_types.put(gpa, @enumFromInt(@intFromEnum(owner_nav)), frame_ty.toIntern());
     }
     // Spawn sites expand here: after the layout whose frame they size, and before the emitter lays
     // the body down. They append instructions and splice them into bodies, so the plan-layer tables

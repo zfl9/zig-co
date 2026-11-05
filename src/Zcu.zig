@@ -189,7 +189,9 @@ intern_pool: InternPool = .empty,
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// z-dialect: zfn frame types (key=func instance; used by spawn expansion and inlined child
 /// frames), published before a body expands its own sites so a spawn cycle can
-/// read the frame of the body it is inside. A caller skips the site when the entry is missing, and
+/// read the frame of the body it is inside. Only the instance key exists: a frame depends on the
+/// instance's parameters, so a template-level entry could only hold the last instance that
+/// published. A caller skips the site when the entry is missing, and
 /// there are only two ways to miss: the callee's pass is still running further up this thread's
 /// analysis stack, or the callee's analysis failed (the compilation is failing either way). The
 /// first is a ring of spawn sites -- a spawn site runs after its own frame is published, so a spawn
@@ -4135,7 +4137,9 @@ pub fn zTaskTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
 /// z-dialect: look up the frame type a zfn's lowered body runs in (see `zfn_frame_types`). A miss
 /// covers two cases a caller has to tell apart by other means: a body this compilation never
 /// lowered, and a call site that asked before the callee published (only call sites can, and only
-/// while the callee's body is still being analyzed). Locks `comp.mutex`.
+/// while the callee's body is still being analyzed). Frames are registered under the instance key
+/// only, so the template level `zFnTableTyOf` consults for the other two tables never answers
+/// here. Locks `comp.mutex`.
 pub fn zFrameTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
     return zFnTableTyOf(zcu, &zcu.zfn_frame_types, func_index);
 }

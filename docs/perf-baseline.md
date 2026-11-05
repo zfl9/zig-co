@@ -380,6 +380,24 @@ AIR，ReleaseFast 少 1 B 帧）；resume 值不再需要帧槽与 save（−4 B
 `zcall` 结果的形状在语料里少，而本轮语料多了 4 例（三个带 loop switch），所以均值变化落在语料增长的
 噪声内，不能当作语料面收益。
 
+### 2.17 零位 local 的声明对齐成本（2026-11-05，本机 WSL2，Debug）
+
+**口径**：`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh zero-local-align-frame`
+（指纹 `a75b0303`）；读数取每个 body 的 `frame-bytes:` 与 `frame-padding:` 行。三个 `zfn` 同文件、
+各一个形状，只有 local 不同；`&e` 跨挂起比较，所以地址要活着，local 随之进帧。
+
+| 形状 | `frame-bytes` | `frame-padding` |
+|---|---|---|
+| `zfn base(x: u32)` | `pc=1 params=4 total=8 align=4` | `tail=0` |
+| `var e: Empty` ＋ 跨挂起比较 `&e` | `pc=1 params=4 spills=8 total=16 align=8` | `tail=0` |
+| `var e: struct { u: u0 align(64) }` ＋ 同上 | `pc=1 params=4 spills=8 total=128 align=64` | `locals=56 tail=56` |
+
+**读法**：`spills=8` 是跨挂起保存的地址（`p: usize`），零位 local 本身不贡献字节；它贡献的是
+**声明对齐** —— `align(64)` 把帧对齐抬到 64，`total` 从 16 B 变成 128 B，多出的 112 B 全是 padding。
+所以“零宽度 ⇒ 零成本”只对**不取地址**的零位值成立；取地址的零位 local 仍是一个槽，这是
+`@intFromPtr(&e)` 跨 drive 稳定的语义要求，不是布局缺陷。复核判据：任何“零位 local 不留槽”的
+提案必须先证明地址稳定性与声明对齐不被破坏。
+
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 
 | 里程碑 | `frame_bytes` 合计 | 均 | `zfn_insts` 均 | `zfn_blocks` 均 | Δ |
