@@ -29,8 +29,8 @@
 | 问题 | 最新记录 | 说明 |
 |---|---|---|
 | 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
-| 全量 `tests/` 帧分解 | **12,671 B / 1,093 帧**（2026-11-05，`31652f30`；读数时语料 634） | 仪器 `frame-bytes.py`，复现见 §1；逐组与放置读数见 §2.15 |
-| 每任务请求字节（头＋帧＋size-class） | **46.74 / 70.82（二次幂）/ 60.05（glibc）**（2026-11-05，`31652f30`；634 例） | 仪器 `corpus-footprint.py`；头 −8 的折算见 §2.15 |
+| 全量 `tests/` 帧分解 | **12,398 B / 1,101 帧**（2026-11-05，`f92c641b`；读数时语料 638） | 仪器 `frame-bytes.py`，复现见 §1；逐组与放置读数见 §2.16 |
+| 每任务请求字节（头＋帧＋size-class） | **46.37 / 70.51（二次幂）/ 59.65（glibc）**（2026-11-05，`f92c641b`；638 例） | 仪器 `corpus-footprint.py`；头 −8 的折算见 §2.16 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 61 条 / 549 B、优化前 IR 24 条**（2026-11-04，`094f7d6d`，Debug） | `tests/zcall-param-frame-transfer.zig`；口径与修前对照见 §2.12 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1 |
@@ -346,6 +346,40 @@ IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首�
 `switch_br` 是代码形状/编译期改动，不改帧字节；它的 IR 读数在 `tests/zfn-branch-hint.zig` 与门
 `branch-hints` 里。
 
+### 2.16 loop-switch 的 dispatch 作为投递目的地（2026-11-05，本机 WSL2，Debug）
+
+**口径**：`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（638 例，全 PASS；指纹
+`f92c641b`）；帧分解 `frame-bytes.py`，每任务占用 `corpus-footprint.py`（仪器与复现见 §1）。本轮比
+§2.15 多 4 例（三个 `switch-continue-*` 钉子与 `zcall-try-after-later-call`），所以语料级绝对值只作现状
+记录，不把差值当净收益；净效果按形状读，修前一列是 `31652f30` 行为上的同一用例。
+
+| 量 | 读数 |
+|---|---|
+| 有帧用例 / 帧数 | 632 / **1,101** |
+| 组和 / 均帧 | 12,398 B / **11.3 B**；均帧（含尾部 padding）**14.5 B** |
+| 逐组（每帧） | `pc` 1.0 / `params` 3.2 / `locals` 3.2 / `spills` 1.2 / `child` 2.7；padding 3.2 |
+| locals 放置 | total 979，frame 521（53.2%），off-frame 458（46.8%） |
+| 调用结果放置 | total 318：direct 56（229 B）、stack 196（955 B）、frame 66（300 B） |
+| resume 值放置 | total 62：direct 54（218 B）、frame 8（29 B） |
+| loop-switch 放置 | total 20，stack 20，frame 0，stack_bytes 26，frame_bytes 0 |
+| spills 放置 | total 8,743，frame 212（**2.4%**） |
+| 头尺寸分布 | 24 → 42 帧、32 → **1,036**、40 → 20、48 → 3 |
+| 每任务请求字节（头＋帧） | **46.37** |
+| 按 size-class 取整 | 二次幂 **70.51**；glibc **59.65** |
+
+| 用例（模式） | 修前 | 修后 |
+|---|---|---|
+| `switch-continue-call-result-operand.zig`（Debug） | `call-result-placement direct=0 stack=1`；AIR 92 条；child 的 result pointer 是 caller 侧 call-result alloca | `direct=1`；AIR **89** 条；result pointer 就是 loop-switch 槽，dispatch 只剩 `z_br` |
+| `switch-continue-call-result-operand.zig`（`-OReleaseFast`） | `frame=1`、`frame_bytes=1` | `direct=1`、`frame_bytes=0` |
+| `continue :sw @yield()`（Debug） | `resume-value-placement frame=1`；帧 **12 B**（含 4 B resume 槽与一条 resume value save） | `direct=1`；帧 **8 B**，dispatch 从 task payload 读一条 load 后写槽 |
+| `switch-continue-*-operand-cross-suspend.zig`（Debug） | —（本轮新增的对照） | `frame=1`，dispatch 保留 store：槽每次 drive 重发，跨挂起时不能当结果存储 |
+
+**读法**：收益是三项形状事实 —— caller 侧的 call-result 槽与 dispatch 的 load/store 对消失（Debug 少 3 条
+AIR，ReleaseFast 少 1 B 帧）；resume 值不再需要帧槽与 save（−4 B 帧）；跨一步挂起的对照仍是 `frame`，
+所以“同 run”前提没被放宽。语料级 `locals` 组 3.2 B/帧与 §2.15 的 3.5 B/帧同量级：`continue` 的操作数是
+`zcall` 结果的形状在语料里少，而本轮语料多了 4 例（三个带 loop switch），所以均值变化落在语料增长的
+噪声内，不能当作语料面收益。
+
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 
 | 里程碑 | `frame_bytes` 合计 | 均 | `zfn_insts` 均 | `zfn_blocks` 均 | Δ |
@@ -360,6 +394,7 @@ IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首�
 ⇒ 合计 **−328 B / 156 例** ✓（**−3.7%** ✓）；指令数**下降** ✓（容器不再需要帧 `field_ptr` ✓）。
 
 ---
+| `f92c641b` **loop-switch 的 dispatch 作为投递目的地** ✓（调用结果唯一的交付形状是 dispatch 时落在 switch 的 entry-zone 槽，dispatch 只剩跳回；`continue :sw @yield()` 的 resume 值走 direct，不再占帧槽） | 矩阵未复跑（§2.0 的最后一次矩阵读数仍属 `69948cd5`） | — | 未复跑 | 未复跑 | 语料 **638/638**（Debug ✓）＋ reject **81/81** ✓ ＋ 单测 **76/76** ✓ ＋ 门 **35/35** ✓；语料组和 **12,398 B / 1,101 帧**（`frame-bytes.py`，比 §2.15 多 4 例 ⇒ 绝对值只作现状）；形状读数（AIR 92 → 89 条、Debug 的 zcall 结果槽与 dispatch 的 load/store 对消失、resume 值帧 −4 B、跨挂起对照仍 `frame`）见 §2.16 |
 | `69948cd5` **① pc 位宽自适应** ✓（`pcSlotType` ✓：恢复点 ≤255 ⇒ `u8` ✓，≤65535 ⇒ `u16` ✓，否则 `u32` ✓；父子帧宽度一致由 `fieldType(pc)` 反查 ✓） | **8072**（**−532 B / −6.2%** ✓） | **51.7** | 14109 **Δ0** ✓ | 4201 **Δ0** ✓ | 语料 **493/493**（Debug + ReleaseFast ✓）+ reject **42/42 + 七关** ✓ + 单测 **58/58** ✓；counts `pc` 组 **4.0 → 1.0 B/帧** ✓（占均帧 **24.3% → 8.7%** ✓，padding 相应上升 ✓ —— −532 B 是**扣掉 padding 增长后**的净额 ✓）；**独占且唯一**到手的收益 = 帧字节 ✗（帧槽提升进寄存器（register promotion）/ 分配消除均未发生 ✗，证据见 switch 分发计划的 §10（git 历史）✓） |
 | `69948cd5` **tuple 逐字段声明对齐** ✓（Route B ✓：`TupleTypeInit.field_aligns` ✓，让帧槽能声明**超过其类型自然对齐**的对齐 ✓） | **8072（Δ0 ✓）** | **51.7** | 14109 Δ0 ✓ | 4201 Δ0 ✓ | 矩阵 **版式中性** ✓（生成器不用 `align(N)` 局部 ⇒ Δ0 ✓）；新增 `tests/frame-align-32-cross.zig` ✓（`align(32)` 局部跨挂起 ⇒ 地址前后皆为 32 的倍数 ✓，修前 `before=1 after=1` ✗）；两条 `@alignCast` 用例由“**偶合**成立”（旧 pc=u32 让局部组从 4 对齐起 ✓）变“**保证**成立” ✓；`step=child-type-align` decline **退役** ✓（child 槽改挂**最严子帧对齐** ✓，子帧按自身类型 bitcast 重解释 ✓）；上游改动**默认关** ✓（`any_aligned_fields=false` ⇒ 既有 tuple 的 extra / key / hash **逐字节不变** ✓） |
 | `9899b7d4` **tuple 声明对齐取“下界”** ✓ + **child 槽对齐钉子 ×2** ✓ | **8072（Δ0 ✓）** | **51.7** | 14109 Δ0 ✓ | 4201 Δ0 ✓ | ① 版式内改 `max(声明值, 自然对齐)` ✓（原为**替换** ✗）⇒ “声明 ≥ 自然”自证 ✓；`maxUnionTy` 删掉同尺寸比对齐的**残留** ✗（只比 `abiSize` ✓）；LLVM tuple 分支的 `packed` 保底变**死码** ✗ ⇒ 删 ✓。**新钉子**：`tests/frame-align-child-mixed.zig` ✓（存储类型选大帧 ✓、对齐只能靠声明通道 ✓）、`tests/frame-align-hostile-alloc.zig` ✓（敌意分配器 ⇒ 请求过弱就现形 ✓）；两条均经**反向**验证敏感 ✓（实测 `%64 = 16` ✗ / `before=8` ✗）。**语料 counts**（`run-tests-0920-002605` ✓，495 例 ✓）：491 例有帧 / **884 帧** ✓ / 组和 11.9 / 均帧 **15.3** ✓；逐组 ✓ `pc` 1.0（8.4% ✓）/ `params` 3.0（24.9% ✓）/ `locals` 4.0（33.3% ✓）/ `spills` 1.2（9.7% ✓）/ `child` 2.8（23.7% ✓）；padding 3.4 ✓（↑ 起于新增的超额对齐局部 ✓）。**水线** ✓ Debug **495/495** ✓ + ReleaseFast **495/495** ✓ + 单测 **58/58** ✓ + reject 42/42 + 七关 ✓。|

@@ -63,7 +63,9 @@ zfn name(params) T { body }
 
 > **zfn 内的 loop-switch dispatch（现行形状）**：`loop_switch_br` 进入 zfn 后被扁平化；lowering 的
 > head 把初始操作数存进 entry-zone stack 槽并开 label，随后用与普通 `switch_br` 相同的 master
-> `switch_br` 派发；`switch_dispatch` 只存下一个操作数并跳回 head。case hints 与 else hint 都随
+> `switch_br` 派发；`switch_dispatch` 存下一个操作数并跳回 head。操作数是 `zcall` 结果时，子调用的
+> 写就是这次 store（结果直接落在该槽），dispatch 只剩跳回；该放置只在该结果的读取都在同一次 drive 内
+> 时成立，跨一步挂起时结果改走 frame 槽、dispatch 恢复 store。case hints 与 else hint 都随
 > switch payload 保留；不引入 `blockaddress`/`indirectbr`，lowered zfn 仍可内联。上游普通 fn 的同一
 > 指令仍由后端按原生 case block ＋ jump table/switch 发射，不受影响。纯 VM dispatch（无
 > suspend/zcall）应写普通 fn：zfn 至少需要一个 z 元素，且只有普通 fn 保留 direct-threading。用

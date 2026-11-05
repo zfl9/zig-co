@@ -1,0 +1,41 @@
+// The `try` that unwraps a zcall result sits after another suspension, so the zcall result itself
+// crosses that suspension: the pair of stand-ins that replaces the `try` reads it there. The result
+// must take the frame slot (`call-result-placement` reports `frame=1`) -- a stack alloca is reissued
+// every drive, so the child's earlier write would be gone -- and the assertion reads the value the
+// child returned, not the unwritten slot the later drive would offer.
+const std = @import("std");
+
+pub const ZTaskContext = struct {
+    pub const Result = anyerror!u32;
+    pub const ResumeArg = struct {};
+};
+
+zfn maybe(id: u32) anyerror!u32 {
+    _ = @yield();
+    if (id > 10) return error.TooBig;
+    return id * 2;
+}
+
+zfn yield_leaf() void {
+    _ = @yield();
+}
+
+zfn chef(n: u32) anyerror!u32 {
+    const e = zcall maybe(n);
+    _ = zcall yield_leaf();
+    const a = try e;
+    return a;
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, chef, .{5});
+    var n: u32 = 0;
+    while (rt.state == .yielded) {
+        @resume(rt, .{});
+        n += 1;
+        if (n > 8) return error.TooManyResumes;
+    }
+    if ((try rt.state.done) != 10) return error.Want10;
+}

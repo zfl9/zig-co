@@ -192,58 +192,6 @@ ZLabel9:                             ; done 路：%5 的唯一读者
 
 **复现**：§4 的优化面取证命令 ＋ 上面的形状（两个形状都要跑：一个量收益，一个量回退）。
 
-### 1.4 loop-switch 的 `switch_dispatch` 作为投递目的地（open，优化质量）
-
-**状态**：open（2026-11-05 探针记录；不影响正确性）。与操作数的 stack 放置独立：本项只去掉
-`switch_dispatch` 把同一值再搬一次的多余存储，并检查 resume value 的 direct 档。
-
-**症状一（zcall 结果）**：`continue :sw (zcall foo())` 的唯一读者是 `switch_dispatch`，但
-`collectSites` 的 direct-delivery 过滤器只认 `br` / `ret` / `store`，不认 `switch_dispatch`。于是
-zcall 结果拿一个 caller-side call-result 槽，`switch_dispatch` 再从该槽 load 后 store 进
-loop-switch 槽：
-
-```text
-子任务写 call-result 槽 → 父任务 load → store 进 loop-switch 槽 → head load
-```
-
-`tests/switch-continue-call-result-operand.zig` 的 pre-opt IR 是 `%7`（call-result alloca）与
-`%8`（loop-switch alloca），`%27 = load %7; store %28, %8`。多出的 load/store 只在“结果已在同一次
-drive 到达”的形状里存在；若结果跨进一步挂起，call-result 仍需 frame，不能 direct。
-
-**症状二（resume value）**：`continue :sw @yield()` 目前 **不是 direct**：实测
-`resume-value-placement: total=1 direct=0 frame=1`，loop-switch 仍是 `stack=1`。`@yield()` 的
-resume value 被 `switch_dispatch` 读取，但 `zInstReadsStayInRun` 对该 reader 返回 false，于是发射
-resume value save 到 frame，`switch_dispatch` 从 frame load 后 store 进 loop-switch 槽。按语义它发生在
-yield 之后的同一次 drive，direct 才是安全的；这里先定位是段比较还是 `switch_dispatch` replacement
-block 的落点造成的保守判定。
-
-**修法**：
-
-1. `collectSites` 的 consumer 过滤加 `.switch_dispatch`（读 `.br.operand`，目标 `.br.block_inst`）；
-   `CallResultTarget` 加 `.switch_dispatch` 变体；`directDeliveryOk` 要求子结果类型与 loop-switch
-   操作数类型一致；`deliveryPtr` 返回该 switch 的 `loop_switch_stack` alloca；`emitSwitchDispatch`
-   在 direct 时只发 `z_br head`（照 `dropped_store` 的做法记一个 dropped marker）。
-2. resume value：让 `switch_dispatch` 这个 reader 落到 yield 之后的 segment（修 body/order walk 的
-   落点，或在 `zInstReadsStayInRun` 里按 `switch_dispatch` 的赢家单独判断）；只有 reader 在 resumed
-   run 时才 direct。
-3. 两者都只在“本次 drive 写、本次 drive 读”时成立；跨进一步挂起时 call-result/resume value 仍走
-   frame，loop-switch 槽仍是 stack。
-
-**验收**：
-
-1. `continue :sw (zcall foo())` 的 pre-opt IR 不再有 call-result 槽到 loop-switch 槽的 load/store 对；
-   child 的 result pointer 直接是 loop-switch alloca。
-2. `continue :sw @yield()` 的 `resume-value-placement` 变成 `direct=1`，IR 里 `switch_dispatch` 直接
-   从 task payload 读；中间再挂起一次时仍回 `frame=1`。
-3. `tests/switch-continue-call-result-operand.zig` 全绿；新增两个值断言钉子（zcall direct、resume
-   direct）及其“跨进一步挂起仍 frame”的对照。
-4. `loop-switch-placement` 仍 `total=stack`、`frame=0`；`call-result-placement` 的计数按 direct 变化；
-   门 `placement-reach` / `log-schema` 同步。
-5. 全量矩阵 ＋ `gates.sh`。
-
-**非目标**：把 loop-switch 槽改成 frame；把 `switch_dispatch` 改成普通 store（它仍是 terminator，
-必须保留跳回 head 的语义）；过程间/别名分析。
-
 ## 2. 跨 `-M` module 的 `zcall` 不内联（open，待裁定）
 
 **状态**：open（2026-10-29 探针记录；当前构建的行为，不是 z lowering 的语义）。
@@ -372,16 +320,16 @@ python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `31652f30a1bf35ccbbc573fba07f243aa0a24756ac4fa3723282511a3c877bf5`
+指纹 `f92c641b36128f6d1e06b38d6fc4f9ff36d8824e9453dfae26f4e98c7dfae70e`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-05，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` 全量 **634/634 PASS**（同一次运行带 `ZIG_CO_ZFLAGS="--debug-log z_lowering"`，
-`perf-baseline.md` §2.15 的读数出自这里）；`./work/run-reject.sh` **81/81 REJECT**；
+`./work/run-tests.sh` 全量 **638/638 PASS**（同一次运行带 `ZIG_CO_ZFLAGS="--debug-log z_lowering"`，
+`perf-baseline.md` §2.16 的读数出自这里）；`./work/run-reject.sh` **81/81 REJECT**；
 `./work/gates.sh` **35/35 pass / 0 red / 0 skip**。
 
-语料 **634 例**。优化模式（本指纹未复跑全量；只跑了 loop-switch／switch-continue／zst-loop-switch／
-zfn-branch-hint 子集，`-OReleaseSafe` **23/23**、`-OReleaseFast` **23/23**；全量 Release* **不隐含通过**）：
-`-OReleaseSmall` 未跑。
+语料 **638 例**。优化模式（本指纹未复跑全量；投递放置动的是值的存储与生命周期，按那一类补了
+loop-switch／switch-continue／resume-value／zcall-result／zcall-try／value-container／zcall-param 一组：
+`-OReleaseSafe` **35/35**、`-OReleaseFast` **35/35**；全量 Release* **不隐含通过**）：`-OReleaseSmall` 未跑。
 
 §1 的 `lost`/语料读数与 `perf-baseline.md` §2.14 仍按 `1853d5ab` 的口径标注；本轮没有复跑 loop census，
 引用时按那两个指纹读，不当作本指纹读数。

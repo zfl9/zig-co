@@ -31,13 +31,25 @@ the resume, so the operand's stack count must stay nonzero. The counts are summe
 zfns of each case, and the per-zfn split is not asserted: a refactor may move a slot between zfns as
 long as every placement is still reached somewhere in the case.
 
+A second group pins the dispatch delivery, where the counts are asserted exactly rather than merely
+reached: a call result or a resume value whose consumer is a `switch_dispatch` lands in the loop
+switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement (the
+slot is an entry-zone alloca, reissued every drive, so it cannot carry a value written in an earlier
+one). The value assertions in the pins are not the pin for these two placements: a reissued stack
+alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read back correctly.
+The count line is the observable, and each pin is a minimal shape whose counts change only when the
+rule or the test does.
+
 Blind spots, by construction:
   * the gate proves a placement is reachable, not that it is chosen whenever it applies, so a rule
     that kept one slot on the stack placement while sending every other one to the frame would pass;
-  * it is tied to four cases, so a change that makes any case reach its placements from different
-    zfns is reported even when all four deliveries are intact;
+  * it is tied to those cases, so a change that makes any case reach its placements from different
+    zfns is reported even when every delivery is intact;
   * the count lines themselves are trusted, so a placement whose counting is wrong in both
-    directions reads as present.
+    directions reads as present;
+  * the dispatch group pins one shape per placement, not the choice rule: a change that sent every
+    other dispatch-fed value to the frame would still pass here, and only the corpus-level counts in
+    `docs/perf-baseline.md` would show it.
 
 Usage:
     python3 work/tools/gates/check-placement-reach.py
@@ -59,6 +71,10 @@ CASES = (
     "value-container-placement",
     "resume-value-placement",
     "loop-switch-stack-placement",
+    "switch-continue-call-result-operand",
+    "switch-continue-call-result-operand-cross-suspend",
+    "switch-continue-resume-value-operand",
+    "switch-continue-resume-value-operand-cross-suspend",
 )
 RUN_ROOT = "work/log/gate-placement-reach"
 CALL_RESULT_PLACEMENTS = ("direct", "stack", "frame")
@@ -74,6 +90,19 @@ RESUME_VALUE_LINE = re.compile(r"resume-value-placement: total=\d+ direct=(\d+) 
 LOOP_SWITCH_LINE = re.compile(
     r"loop-switch-placement: total=(\d+) stack=(\d+) frame=(\d+)"
     r" stack_bytes=(\d+) frame_bytes=(\d+)"
+)
+# (case, count line, placement names in the line, expected counts). The two `cross-suspend` controls
+# keep the frame placement with non-zero `frame`: a value whose reads cross a further suspension can
+# only live in the frame.
+DISPATCH_SHAPES = (
+    ("switch-continue-call-result-operand", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 1, "stack": 0, "frame": 0}),
+    ("switch-continue-call-result-operand-cross-suspend", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "frame": 1}),
+    ("switch-continue-resume-value-operand", RESUME_VALUE_LINE, RESUME_VALUE_PLACEMENTS,
+     {"direct": 1, "frame": 0}),
+    ("switch-continue-resume-value-operand-cross-suspend", RESUME_VALUE_LINE, RESUME_VALUE_PLACEMENTS,
+     {"direct": 1, "frame": 1}),
 )
 
 
@@ -116,10 +145,18 @@ def main() -> int:
         faults.append(f"{CASES[3]}: loop-switch operand reached the frame")
     if stack > 0 and stack_bytes == 0:
         faults.append(f"{CASES[3]}: {stack} stack slot(s) but no stack bytes")
+    # The dispatch delivery, one pin per shape: the exact counts are the pin (see the module doc).
+    for case, pattern, names, want in DISPATCH_SHAPES:
+        totals = count_totals(pins, case, pattern, len(names))
+        got = dict(zip(names, totals))
+        print(f"{case}: " + " ".join(f"{name}={got[name]}" for name in names))
+        for name, expected in want.items():
+            if got[name] != expected:
+                faults.append(f"{case}: {name}={got[name]}, want {expected}")
     if gaps:
         sys.exit(f"placement gap: no slot reached {', '.join(gaps)}")
     if faults:
-        sys.exit("loop-switch placement shape broken: " + "; ".join(faults))
+        sys.exit("placement shape broken: " + "; ".join(faults))
     return 0
 
 

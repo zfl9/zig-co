@@ -305,7 +305,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。
 - `loop-switch-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   loop-switch 操作数只走 entry-zone stack 放置：head 的 store/load 与 `switch_dispatch` 的 store
-  都在同一个 drive 内，槽不需要跨挂起。`total = stack + frame`；`frame` 与 `frame_bytes` 恒为 0，
+  （或代替它的子调用写）都在同一个 drive 内，槽不需要跨挂起。`total = stack + frame`；`frame` 与 `frame_bytes` 恒为 0，
   这是不变量而不是测量：若同一 run 的证明被破坏，操作数会落进 frame，`placement-reach` 门会失败。
   保留这两个字段是为了让该不变量与标准的 `total = stack + frame` 形状在日志里可见。`total` 是
   拿到槽的操作数数（零宽操作数不进槽，也不计入），`stack_bytes` 是这些操作数类型的字节和。
@@ -320,6 +320,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `resume-value-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   投递放置计数。`total` 是该事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的数量，`*_bytes` 是该放置
   承载的类型的字节和（`work/tools/gates/check-placement-reach.py` 解析这些形状，并断言每个放置仍被命中）。
+  调用结果的 `direct` 是“消费者自己的位置”：结果位置、容器槽、store 的目的地，以及 loop switch 的
+  dispatch 槽 —— 最后一种就是一个 entry-zone alloca，所以 `direct` 不等于“不占栈”。
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/tools/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是它**活在哪**

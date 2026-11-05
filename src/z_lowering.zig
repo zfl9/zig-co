@@ -3978,6 +3978,17 @@ const BodyTree = struct {
         return null;
     }
 
+    /// Whether a body the tree tabled lists this instruction: `body_of` records one entry per
+    /// visited member and nothing else. A Sema-era index missing here was superseded in place --
+    /// Sema rewrites a placeholder by overwriting its slot, leaving the instruction it built for
+    /// that slot unreferenced, as the `switch_dispatch` behind a `continue :label` does -- so no
+    /// body carries it, it is never emitted, and its operand words are not reads at runtime.
+    /// Callers before the order walk ask here; after the walk, `OrderWalk.seg_of` answers the same
+    /// question for the same bodies, plus the lowered-try stand-ins the walk records in their place.
+    fn hasMember(self: *const BodyTree, inst: Air.Inst.Index) bool {
+        return self.body_of.contains(inst);
+    }
+
     fn run(
         self: *BodyTree,
         sema: *const Sema,
@@ -6793,18 +6804,12 @@ const OrderWalk = struct {
         self.users.deinit(self.gpa);
     }
 
-    /// Whether an instruction is a member of any tabled body. The walk records what it visits, so
-    /// this tells a coverage miss apart from an instruction the lowering built: a stand-in is
-    /// appended to the AIR but belongs to no body, and the parking stores are exactly those.
+    /// Whether a tabled body lists this instruction.
+    /// The body tree's membership table is exactly the set those bodies hold -- the walk that tabled
+    /// them recorded each member as it visited it -- so one lookup replaces a scan over every body,
+    /// and a stand-in the lowering built (appended to the AIR, listed by no body) answers no.
     fn isBodyMember(self: *const OrderWalk, inst: Air.Inst.Index) bool {
-        for (self.body_tree.bodies.items, 0..) |_, body_id| {
-            const members = bodyRefFor(self.sema, self.body_tree, @intCast(body_id)) orelse continue;
-            var cursor = members.cursor();
-            while (cursor.next()) |member| {
-                if (member == inst) return true;
-            }
-        }
-        return false;
+        return self.body_tree.hasMember(inst);
     }
 
     fn record(self: *OrderWalk, inst: Air.Inst.Index) Zcu.SemaError!void {
@@ -6886,18 +6891,23 @@ const OrderWalk = struct {
     }
 };
 
-/// Count the reads of `def` that the emitter will lay down: every instruction the walk covers
+/// Count the reads of `def` that the emitter will lay down: every instruction a tabled body lists
 /// that names it as an operand. The call result delivery rules ask this rather than counting delivery
 /// shapes, because a consumer that is not a delivery shape (a comparison, an arithmetic step)
 /// reads the z instruction where it stands. `.failure` means the walker refused an instruction,
 /// so the caller cannot mistake it for a zero count.
-fn countReads(sema: *Sema, def: Air.Inst.Index) Zcu.SemaError!FailureOr(u32) {
+fn countReads(sema: *Sema, body_tree: *const BodyTree, def: Air.Inst.Index) Zcu.SemaError!FailureOr(u32) {
     var walker = RefReader{ .sema = sema };
     var count: u32 = 0;
     const live_count: u32 = @intCast(sema.air_instructions.len);
     for (0..live_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == def) continue;
+        // A superseded instruction is not laid down (see `BodyTree.hasMember`), so it reads
+        // nothing and must not veto a single-reader delivery. This runs before the order walk, so
+        // the body tree's membership table is the authority; the lowered-try stand-ins do not
+        // exist yet and cannot be a delivery shape's competition.
+        if (!body_tree.hasMember(user)) continue;
         // The body walk drops these, so they read nothing at emission time.
         if (readsNothing(tagOf(sema, user))) continue;
         const found = try walkInstruction(&walker, user, .{ .find = def });
@@ -7427,7 +7437,9 @@ fn localStaysOnStack(
 /// both cases the reads are the caller's own uses and no later write reaches the slot. A read the
 /// loop carries back is caught by the suspend point test below: the segment comparison alone cannot
 /// see it, because the loop head is written down once and its second iteration runs after the suspend
-/// point the first iteration stopped at.
+/// point the first iteration stopped at. Only a read that is laid down counts: an instruction no body
+/// lists is superseded (see `BodyTree.hasMember`), and a dead operand word must not move the value
+/// into the frame.
 fn zInstReadsStayInRun(
     sema: *Sema,
     order_walk: *const OrderWalk,
@@ -7440,6 +7452,11 @@ fn zInstReadsStayInRun(
     for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == z_inst) continue;
+        // Only an instruction the walk recorded is laid down: a superseded Sema index has no body
+        // that carries it, and a stand-in the walk does record (the pair that replaces a try) is
+        // read exactly like a member. Counting a superseded one would park the value in the frame
+        // for a reader the emitter never emits.
+        if (!order_walk.seg_of.contains(user)) continue;
         const refs = try walkInstruction(walker, user, .{ .find = z_inst });
         if (!refs.ok) return false;
         if (!refs.found) {
@@ -7547,6 +7564,9 @@ fn valueContainerStaysOnStack(
     for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == container_inst) continue;
+        // Only an instruction the walk recorded is laid down (see `zInstReadsStayInRun`): a
+        // superseded Sema index reads nothing, and a lowered-try stand-in reads like a member.
+        if (!order_walk.seg_of.contains(user)) continue;
         const refs = try walkInstruction(walker, user, .{ .find = container_inst });
         if (!refs.ok) return false;
         if (!refs.found) {
@@ -7943,8 +7963,9 @@ fn checkPlan(run: *const PlanRun) ?[]const u8 {
 
 /// Where a call result value lands when it has exactly one consumer and that consumer is a
 /// delivery shape: a `ret` reads the function result location, a `br` into a value container reads
-/// that block's own frame slot, and a store names its destination directly. Every other consumer
-/// shape (and every multi-consumer call site) takes the caller-side slot instead.
+/// that block's own frame slot, a store names its destination directly, and a `switch_dispatch`
+/// names the loop switch's own slot. Every other consumer shape (and every multi-consumer call site)
+/// takes the caller-side slot instead.
 const CallResultTarget = union(enum) {
     result,
     container: Air.Inst.Index,
@@ -7952,6 +7973,12 @@ const CallResultTarget = union(enum) {
     /// own write. The instruction is kept because its destination only becomes final after the
     /// prologue redirects it at a frame slot or the caller's result location.
     store: Air.Inst.Index,
+    /// The single delivery shape is the `switch_dispatch` a `continue :label <value>` emits: the
+    /// store that re-dispatch would make is the child's write, so the loop switch's own slot holds
+    /// the result and the dispatch keeps only its jump. The site lands in `PlanTables.dispatch_delivery`
+    /// rather than in `call_result_target`, because a dispatch-fed result may also have ordinary
+    /// readers, which read that same slot (see `SlotLayout`).
+    dispatch: Air.Inst.Index,
 };
 
 /// Whether a call result may land in a store's destination instead of through that store.
@@ -7973,9 +8000,10 @@ fn storeDeliveryOk(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.In
 /// Whether a single consumer may take the child's own write instead of the caller-side slot.
 /// The child writes through the ABI's `*anyopaque` result pointer, so the destination has to
 /// carry exactly the child's result type. AIR types every operand, which already proves the
-/// match for the `ret` and `br` shapes, and the store check proves its own case; naming the
-/// destination here keeps any mismatch on the slot path rather than writing a wrong type into
-/// a location the caller owns.
+/// match for the `ret` and `br` shapes, and the store check proves its own case; the loop switch
+/// names the type it dispatches on, and that is the slot the child writes. Naming the destination
+/// here keeps any mismatch on the slot path rather than writing a wrong type into a location the
+/// caller owns.
 fn directDeliveryOk(
     pt: Zcu.PerThread,
     sema: *const Sema,
@@ -7988,6 +8016,11 @@ fn directDeliveryOk(
         .container => |container_inst| dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
             child_result_ty.toIntern(),
         .store => |store_inst| storeDeliveryOk(pt, sema, store_inst, child_result_ty),
+        .dispatch => |dispatch_inst| blk: {
+            const switch_inst = dataOf(sema, dispatch_inst).br.block_inst;
+            const operand_ty = airViewOf(sema).typeOf(dataOf(sema, switch_inst).pl_op.operand, &pt.zcu.intern_pool);
+            break :blk operand_ty.toIntern() == child_result_ty.toIntern();
+        },
     };
 }
 
@@ -8172,11 +8205,20 @@ const Emitter = struct {
         return .{ .ptr = field_ptr, .needs_append = true };
     }
 
-    /// Pointer a call site hands the child for its result: the caller-side frame slot when no
-    /// single delivery shape can carry it, the shape's own location otherwise, and the function
-    /// result location by default. A result with no runtime bits has no location at all -- the child
-    /// writes nothing and every reader names the type's one value -- so the child is handed a typed
-    /// null there, exactly as a `void` result is.
+    /// The entry-zone alloca a loop switch keeps its operand in, named through the `switch_dispatch`
+    /// that re-enters it. A dispatch-fed call result only exists when the switch's operand type
+    /// carries the result's type with runtime bits, so the slot is there; a miss is a plan bug.
+    fn loopSwitchSlot(self: *Emitter, dispatch_inst: Air.Inst.Index) Air.Inst.Index {
+        const switch_inst = dataOf(self.sema, dispatch_inst).br.block_inst;
+        return self.layout.loop_switch_stack.get(switch_inst) orelse
+            abortCompilation("dispatch delivery without a loop-switch slot", .{});
+    }
+
+    /// Pointer a call site hands the child for its result: the caller-side slot when no single
+    /// delivery shape can carry it, the shape's own location otherwise, and the function result
+    /// location by default. A result with no runtime bits has no location at all -- the child writes
+    /// nothing and every reader names the type's one value -- so the child is handed a typed null
+    /// there, exactly as a `void` result is.
     fn deliveryPtr(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
         const site = self.tables.call_site_of.get(z_inst) orelse
             abortCompilation("call delivery pointer without a call-site record", .{});
@@ -8188,6 +8230,11 @@ const Emitter = struct {
             try self.body.append(self.gpa, slot_ptr);
             return slot_ptr.toRef();
         }
+        // A dispatch-fed result lands in the switch's own slot: the child's write is the store the
+        // re-dispatch would have made, so the head reads exactly what the child wrote. The alloca
+        // stands in the entry zone, so the pointer is this drive's even when the child finishes in
+        // a later one.
+        if (self.tables.dispatch_delivery.get(z_inst)) |dispatch_inst| return self.loopSwitchSlot(dispatch_inst).toRef();
         if (self.result_ptr == null) return null;
         const target = self.tables.call_result_target.get(z_inst) orelse return self.result_ptr.?.ref;
         return switch (target) {
@@ -8200,6 +8247,9 @@ const Emitter = struct {
             // Read now, not at plan time: the prologue has redirected this destination at a
             // frame slot or the caller's result location, and the child writes straight there.
             .store => |store_inst| dataOf(self.sema, store_inst).bin_op.lhs,
+            // Never recorded here: a dispatch-fed result is tabled in `dispatch_delivery`, which
+            // resolves the switch's slot above and drops the dispatch's store.
+            .dispatch => abortCompilation("dispatch target outside the dispatch delivery table", .{}),
         };
     }
 
@@ -8694,7 +8744,7 @@ const Emitter = struct {
                 // A store whose value a call site already delivered into that destination: the
                 // child wrote it, so the store itself carries no code.
                 .store, .store_safe => {
-                    if (!self.tables.dropped_store.contains(inst)) try self.body.append(self.gpa, inst);
+                    if (!self.tables.store_filled.contains(inst)) try self.body.append(self.gpa, inst);
                 },
                 else => {
                     // The fallback that keeps "every input instruction is answered for" true even
@@ -8953,7 +9003,8 @@ const Emitter = struct {
     }
 
     /// Re-dispatch a loop switch: store this case's operand into the switch's slot and jump back to
-    /// the head that reads it.
+    /// the head that reads it. A call site that delivered the operand filled that slot itself, so the
+    /// store is the write the child already made (`PlanTables.store_filled`) and only the jump remains.
     ///
     /// `block_inst` names the switch (an index, so the operand is the only word to carry) and the
     /// instruction is a terminator, so what follows this case is dead.
@@ -8961,6 +9012,12 @@ const Emitter = struct {
         const br = dataOf(self.sema, inst).br;
         const head_label = self.loop_switch_head.get(br.block_inst) orelse
             return .{ .failure = decodeAirFailure("body-walk-dispatch-head") };
+        if (self.tables.store_filled.contains(inst)) {
+            // The operand is the call result the child wrote straight into the slot this dispatch
+            // would store into, so the value the head reads next already stands there.
+            try self.body.append(self.gpa, try self.writer.appendZBr(head_label));
+            return .{ .ok = {} };
+        }
         if (self.layout.loop_switch_stack.get(br.block_inst)) |slot_ptr| {
             if (br.operand.toIndexAllowNone()) |operand_inst| {
                 // Same rule as the switch head: a call result still standing here has no
@@ -9993,11 +10050,21 @@ const PlanTables = struct {
     /// Real Task layout of this zfn, for the cancel guard. A body with no call site never reads
     /// it, so a miss only forbids a call-site body.
     task_ty: ?Type = null,
-    /// z instructions whose result goes through a stack slot the entry zone allocates: their reads stay in
-    /// the run that produces the result, so the slot need not survive a suspension.
+    /// Call sites whose single delivery shape carries the child's write itself (`direct`): the
+    /// function result location, a container's own slot, a store's destination, or the slot of the
+    /// loop switch a dispatch re-enters.
     call_result_target: std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget) = .empty,
-    /// Stores a call result already filled, so the walk drops them.
-    dropped_store: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    /// Instructions whose store the child's write already fills: a `store` of the call result (the
+    /// child wrote that destination) and a `switch_dispatch` whose next operand is the result (the
+    /// child wrote the loop-switch slot the store would have written). The emitter lays no store
+    /// down for either, and neither reads the value; the dispatch keeps its jump.
+    store_filled: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    /// Call sites whose result the loop switch's own slot holds; the value names the
+    /// `switch_dispatch` whose store the child's write replaces. Filled when the site is collected;
+    /// `SlotLayout` keeps the entry only when every read of the result stays in the run that resumes
+    /// past the call (the slot is an entry-zone alloca, reissued every drive), and otherwise drops it
+    /// for a frame slot, which gives the dispatch its store back.
+    dispatch_delivery: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     /// Frame slot a call result lands in when no single delivery shape can carry it; the
     /// child writes it and every consumer reads it.
     call_result_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
@@ -10027,7 +10094,8 @@ const PlanTables = struct {
         self.value_containers.deinit(gpa);
         self.value_container_slot.deinit(gpa);
         self.call_result_target.deinit(gpa);
-        self.dropped_store.deinit(gpa);
+        self.store_filled.deinit(gpa);
+        self.dispatch_delivery.deinit(gpa);
         self.call_result_slot.deinit(gpa);
         self.call_result_slot_requests.deinit(gpa);
         self.local_insts.deinit(gpa);
@@ -10091,12 +10159,15 @@ const PlanTables = struct {
         }
         // A call result is a value like any other. When it has exactly one consumer and that
         // consumer is a delivery shape, the child writes that location itself and no material is
-        // needed. Otherwise the result lands in a caller-side frame slot and every consumer reads
-        // the slot back where it stands, which covers any number of consumers and any consumer
-        // shape. A result with no runtime bits never reaches that walk: it takes the value path
-        // below, where every consumer names the type's one value.
-        // Stores a call result already filled, so the walk drops them instead of overwriting the
-        // delivered value with the register one.
+        // needed. Otherwise the result lands in a caller-side slot -- an entry-zone alloca when
+        // every read stays in the run that produces it, a frame slot when a read crosses a
+        // suspension -- and every consumer reads that slot where it stands, which covers any
+        // number of consumers and any consumer shape. A `switch_dispatch` consumer is a delivery
+        // shape that comes with a slot: the loop switch's own slot holds the result and the
+        // dispatch loses the store it would have made. That placement is decided with the reads
+        // (see `SlotLayout`), because only the order walk can prove they share the run. A result
+        // with no runtime bits never reaches that walk: it takes the value path below, where every
+        // consumer names the type's one value.
         {
             var call_site_it = self.call_site_of.keyIterator();
             while (call_site_it.next()) |z_inst| {
@@ -10122,6 +10193,9 @@ const PlanTables = struct {
                             // Only the stored value counts: a result used as the address of a store
                             // names no destination to deliver into.
                             .store, .store_safe => dataOf(sema, inst).bin_op.rhs,
+                            // A re-dispatch stores its operand into the loop switch's slot, so the
+                            // result is the value the switch heads for next.
+                            .switch_dispatch => dataOf(sema, inst).br.operand,
                             else => continue,
                         };
                         const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
@@ -10131,22 +10205,34 @@ const PlanTables = struct {
                             .br => .{ .container = dataOf(sema, inst).br.block_inst },
                             .ret, .ret_safe => .result,
                             .store, .store_safe => .{ .store = inst },
+                            .switch_dispatch => .{ .dispatch = inst },
                             else => abortCompilation("z instruction use past the br/ret/store filter above", .{}),
                         };
                     }
                 }
                 // The direct write below serves exactly one consumer, so it stands only when the
-                // delivery shape above is the *only* read: another consumer would keep reading the
-                // z instruction itself, which nothing lays down.
-                const all_reads = switch (try countReads(sema, z_inst.*)) {
+                // delivery shape above is the *only* laid-down read: another consumer would keep
+                // reading the z instruction itself, which nothing lays down.
+                const all_reads = switch (try countReads(sema, body_tree, z_inst.*)) {
                     .ok => |reads| reads,
                     .failure => |failure| return .{ .failure = failure },
                 };
-                if (uses == 1 and all_reads == 1) {
+                if (uses == 1) {
                     const resolved = target.?;
+                    // A dispatch-fed result lands in the switch's slot even when ordinary reads of
+                    // it exist -- the safety check on a dispatch operand is one -- because those
+                    // reads read that same slot. The type check keeps a result the slot cannot
+                    // carry on the caller-side path below.
+                    if (resolved == .dispatch and
+                        directDeliveryOk(pt, sema, resolved, z_inst_site.child_result_ty, result_ty))
+                    {
+                        try self.dispatch_delivery.put(gpa, z_inst.*, resolved.dispatch);
+                        try self.call_result_slot_requests.append(gpa, z_inst.*);
+                        continue;
+                    }
                     // A shape the direct write cannot serve drops to the slot below.
-                    if (directDeliveryOk(pt, sema, resolved, z_inst_site.child_result_ty, result_ty)) {
-                        if (resolved == .store) try self.dropped_store.put(gpa, resolved.store, {});
+                    if (all_reads == 1 and directDeliveryOk(pt, sema, resolved, z_inst_site.child_result_ty, result_ty)) {
+                        if (resolved == .store) try self.store_filled.put(gpa, resolved.store, {});
                         try self.call_result_target.put(gpa, z_inst.*, resolved);
                         continue;
                     }
@@ -10384,27 +10470,41 @@ const SlotLayout = struct {
         // every continuation (a re-drive is a fresh call that runs that zone again), so the pointer a
         // child receives is always the one this drive allocated; a child that suspends and resumes
         // takes the fresh pointer from the result argument of its next call.
+        //
+        // A dispatch-fed result has that same same-run condition and no slot to allocate: the loop
+        // switch's own slot is its storage, so the child's write is the dispatch's store. A read
+        // that crosses a further suspension drops the entry and takes the frame slot below, which
+        // gives the dispatch its store back (it reads the frame, then writes the switch's slot).
         {
             var walker = RefReader{ .sema = sema };
             for (tables.call_result_slot_requests.items) |z_inst| {
-                if (!try zInstReadsStayInRun(
+                const stays_in_run = try zInstReadsStayInRun(
                     sema,
                     &run.order_walk,
                     &walker,
                     run.plan.missed_refs,
                     z_inst,
-                )) continue;
+                );
+                if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
+                    if (stays_in_run) {
+                        try tables.store_filled.put(gpa, dispatch_inst, {});
+                        continue;
+                    }
+                    // The reads cross a further suspension, and the switch slot is reissued by the
+                    // entry zone on every drive: the value takes a frame slot instead and the
+                    // dispatch keeps its store (it reads the frame, then writes the switch slot).
+                    _ = tables.dispatch_delivery.remove(z_inst);
+                }
                 const z_inst_site = tables.call_site_of.get(z_inst).?;
-                const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, z_inst_site.child_result_ty));
-                try emitted_body.append(gpa, alloc_inst);
-                try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
+                if (stays_in_run) {
+                    const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, z_inst_site.child_result_ty));
+                    try emitted_body.append(gpa, alloc_inst);
+                    try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
+                    continue;
+                }
+                const slot = try frame.appendLocalSlot(gpa, z_inst_site.child_result_ty.toIntern());
+                try tables.call_result_slot.put(gpa, z_inst, slot);
             }
-        }
-        for (tables.call_result_slot_requests.items) |z_inst| {
-            if (layout.call_result_stack.contains(z_inst)) continue;
-            const z_inst_site = tables.call_site_of.get(z_inst).?;
-            const slot = try frame.appendLocalSlot(gpa, z_inst_site.child_result_ty.toIntern());
-            try tables.call_result_slot.put(gpa, z_inst, slot);
         }
         // A yield's resume value takes the same placements the call results and the container slots
         // take. The driver writes the argument into the task's payload before dispatching, so a
@@ -10568,8 +10668,10 @@ fn reportPlacementCounts(
     }
 
     // Call-result delivery: direct (the consumer's own location), stack (one entry-zone slot), or
-    // frame. The three counts partition `total`; the byte counts size what each placement carries.
-    const call_direct: usize = tables.call_result_target.count();
+    // frame. The counts partition `total`; the byte counts size what each placement carries. A
+    // dispatch-fed result is direct: the loop switch's slot is the destination the dispatch would
+    // have stored into, not storage the pass allocated for the value.
+    const call_direct: usize = tables.call_result_target.count() + tables.dispatch_delivery.count();
     const call_stack: usize = layout.call_result_stack.count();
     const call_frame: usize = tables.call_result_slot.count();
     var call_direct_bytes: u64 = 0;
@@ -10579,11 +10681,15 @@ fn reportPlacementCounts(
     while (call_direct_it.next()) |entry| {
         call_direct_bytes += try tables.call_site_of.get(entry.key_ptr.*).?.child_result_ty.abiSizeSema(pt);
     }
+    var dispatch_direct_it = tables.dispatch_delivery.iterator();
+    while (dispatch_direct_it.next()) |entry| {
+        call_direct_bytes += try tables.call_site_of.get(entry.key_ptr.*).?.child_result_ty.abiSizeSema(pt);
+    }
     for (tables.call_result_slot_requests.items) |z_inst| {
         const slot_bytes = try tables.call_site_of.get(z_inst).?.child_result_ty.abiSizeSema(pt);
         if (layout.call_result_stack.contains(z_inst)) {
             call_stack_bytes += slot_bytes;
-        } else {
+        } else if (!tables.dispatch_delivery.contains(z_inst)) {
             call_frame_bytes += slot_bytes;
         }
     }
@@ -11007,6 +11113,9 @@ const BodyPrologue = struct {
             if (user == def) continue;
             const use_tag = tagOf(self.sema, user);
             if (readsNothing(use_tag)) continue;
+            // A store the child's write already filled reads nothing (see `PlanTables.store_filled`),
+            // so its operand keeps naming the z instruction and the emitter lays no store down.
+            if (self.tables.store_filled.contains(user)) continue;
             if (use_tag == .br and dataOf(self.sema, user).br.block_inst == def) continue;
             const placed = if (single) |value|
                 try self.redirectRead(&walker, user, def, value)
@@ -11051,13 +11160,21 @@ const BodyPrologue = struct {
         return .{ .ok = {} };
     }
 
-    /// A call result lands in the caller-side slot the frame reserved for it, or in the alloca
-    /// that serves the single consumer in this run.
+    /// A call result lands in the caller-side slot the frame reserved for it, in the alloca that
+    /// serves the reads in this run, or in the loop switch's slot a dispatch re-enters.
     fn placeCallResultReads(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
         for (self.tables.call_result_slot_requests.items) |z_inst| {
             const z_inst_site = self.tables.call_site_of.get(z_inst).?;
             const call_result_ty = z_inst_site.child_result_ty;
-            const slot_ptr = if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| alloc_inst else blk: {
+            const slot_ptr: Air.Inst.Index = blk: {
+                if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| break :blk alloc_inst;
+                // The switch's slot is issued with the entry zone, before the frame access, so the
+                // read needs no pointer of its own: the alloca already says where the value is.
+                if (self.tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
+                    const switch_inst = dataOf(self.sema, dispatch_inst).br.block_inst;
+                    break :blk self.layout.loop_switch_stack.get(switch_inst) orelse
+                        abortCompilation("dispatch delivery without a loop-switch slot", .{});
+                }
                 const field_ptr = try self.writer.appendFieldPtr(
                     Air.internedToRef((try naturalPtrType(self.pt, call_result_ty)).toIntern()),
                     self.frame_ptr_inst.toRef(),

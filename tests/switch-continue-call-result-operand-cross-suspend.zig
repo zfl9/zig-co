@@ -1,0 +1,53 @@
+// A call result that reaches the dispatch one suspension later (a second `zcall`) cannot live in the
+// loop-switch slot: the entry zone reissues that alloca every drive, so a value the child wrote in
+// an earlier drive is gone. The result takes the frame slot (`call-result-placement` reports
+// `direct=0 frame=1`), and the dispatch reads it there before storing it into the switch's slot.
+// The value assertion is the harness guard, not the pin for the placement: a reissued stack alloca
+// may still hold the bytes the first child wrote, so a misplaced result can read back correctly. The
+// placement itself is pinned by the `call-result-placement` count (gate `placement-reach`), which
+// reports `direct=0 frame=1` for this shape.
+const std = @import("std");
+
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
+
+const State = enum { start, done };
+
+zfn pick() State {
+    _ = @yield();
+    return .done;
+}
+
+zfn spacer() u32 {
+    _ = @yield();
+    return 0;
+}
+
+zfn machine() u32 {
+    sw: switch (@as(State, .start)) {
+        .start => {
+            const v = zcall pick();
+            const w = zcall spacer();
+            if (w != 0) return 2;
+            continue :sw v;
+        },
+        .done => {},
+    }
+    return 1;
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const root = try @spawn(alloc, machine, .{});
+    if (root.state != .yielded) return error.WantYield1;
+    @resume(root, .{});
+    if (root.state != .yielded) return error.WantYield2;
+    @resume(root, .{});
+    switch (root.state) {
+        .done => |value| if (value != 1) return error.BadResult,
+        else => return error.WantDone,
+    }
+}
