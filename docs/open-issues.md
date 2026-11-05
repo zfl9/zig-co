@@ -192,6 +192,56 @@ ZLabel9:                             ; done 路：%5 的唯一读者
 
 **复现**：§4 的优化面取证命令 ＋ 上面的形状（两个形状都要跑：一个量收益，一个量回退）。
 
+### 1.4 loop-switch 操作数一律进 frame（open，优化质量）
+
+**状态**：open（2026-11-05 复核；不影响正确性）。与 §1.2、§1.3 同属“没有证明就进帧”的保守放置。
+
+**症状**：`SlotLayout.init` 对每个非零宽 `loop_switch_br` 操作数直接 `frame.appendLocalSlot`，所以
+`loop-switch-placement` 永远是 `frame=total`，没有 stack 路径。历史全量读数（2026-10-27，631 例）是
+15 个操作数 / 15 个 frame（见 `docs/discussions/2026-10-26-alloc-promotion-on-demand.md` §6.5）；本轮
+`switch-continue` 12 例子集也仍是每个事件 `frame=total`。操作数多为 1–4 B，单看字节不大，但会白占
+`frame.locals`，并让 `frame-bytes` 的 locals 读数偏高。
+
+**机理**：loop-switch 槽只在两处访问：
+
+- head：把初始操作数 store 进槽，紧接着 load 出来比较；
+- 每个 `switch_dispatch`：store 下一个操作数，然后跳回 head，head 立即 load。
+
+每次 store 到对应 load 之间没有挂起点。resume 的 entry dispatch 直接跳到 yield 后的 continuation，
+不会回到 head；continuation 里的 `switch_dispatch` 先 store、再跳 head，head load 仍在同一个 run。
+entry-zone alloca 每次 drive 都在 entry dispatch 之前重跑，所以 continuation 用的是本 drive 的新
+alloca，不是上一次 drive 的旧栈地址。
+
+因此当前证据指向：**所有**非零宽 loop-switch 槽都可以用 entry-zone stack alloca。它不是“有些操作数
+跨挂起、有些没有”的分档问题；至少应先尝试全栈，再谈按形状分档。这里不能套用普通值的“读者是否跨
+挂起”判据：槽的读者只有 head load，而 store→head-load 是构造上相邻的。
+
+**修法**：
+
+1. 在 `SlotLayout.init` 把 loop-switch 槽从 `appendLocalSlot` 改为 `writer.appendAlloc` ＋
+   `emitted_body.append`（与 call-result/value-container 的 stack 放置同路），`loop_switch_ptr`
+   指向这个 alloca。
+2. `loop-switch-placement` 字段跟着改：可以变成 `total= stack= stack_bytes=`，也可以并入现有 stack
+   计数；`frame-bytes.py` 与 `log-schema` 同步。
+3. 确保所有 head/dispatch 读写使用本 drive 的 alloca；不要把这个指针跨 drive 保存。
+
+**验收**：
+
+1. `tests/switch-continue-case-suspend.zig`、`tests/switch-continue-*.zig`、`tests/loop-switch*.zig`、
+   `tests/zst-loop-switch-*.zig` 全绿；yield 后 re-dispatch 仍进入正确 case。
+2. 同轮 `frame-bytes`：`locals` 字节按操作数类型下降；`loop-switch-placement` 不再报 frame（或改报
+   stack）。
+3. `frame-bytes.py` 对账、`log-schema`、`placement-reach` 通过；事件 schema 若改成 stack，同步
+   `check-log-schema.py` 与 `docs/failure-handling.md`。
+4. 至少 loop-switch ＋ switch-continue 子集的读数记入本条，确认没有值断言回归。
+
+**回归钉**：现有 `tests/loop-switch*.zig` / `tests/switch-continue-*.zig`；新增
+`tests/loop-switch-stack-placement.zig`（或等价探针），钉住 `loop-switch-placement` 的 stack 计数与
+运行值。
+
+**非目标**：把 `loop_switch_br` 的比较链改成 master `switch_br`。那是独立的派发形状优化，当前是有意
+保留的（见 `docs/closed-issues.md` 的 branch hint / loop switch else hint 条目）；本项只改槽的存储位置。
+
 ## 2. 跨 `-M` module 的 `zcall` 不内联（open，待裁定）
 
 **状态**：open（2026-10-29 探针记录；当前构建的行为，不是 z lowering 的语义）。
