@@ -10358,11 +10358,11 @@ const SlotLayout = struct {
         }
         // A loop switch keeps its operand in the frame: the head dispatch loads the slot, and every
         // `switch_dispatch` stores the next operand there before handing control back. The slot is
-        // what carries that operand across the back edge, a suspension inside a case body included,
-        // so it cannot take the entry-zone alloca placement a same-run container result uses. A
-        // zero-width operand (`switch (@as(void, {}))`) has nothing to carry across that edge: it
-        // gets no slot, so the head emits neither a store nor a load and a re-dispatch only
-        // branches back.
+        // the switch's re-dispatch state across the back edge; a `switch_dispatch` may run after a
+        // case body resumes, and the implementation places every non-zero operand in the frame
+        // rather than proving a same-run alloca for each store/head-load pair. A zero-width operand
+        // (`switch (@as(void, {}))`) has nothing to carry across that edge: it gets no slot, so the
+        // head emits neither a store nor a load and a re-dispatch only branches back.
         for (loop_switch_insts.items) |inst| {
             const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
             if (operand_ty.abiSize(zcu) == 0) continue;

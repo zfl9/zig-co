@@ -1,6 +1,6 @@
 # `locals` 的五个组成部分与放置选择
 
-> 记录日期 2026-11-04；对照的源码是 `2d96798d` 的 `src/z_lowering.zig`。
+> 记录日期 2026-11-04；对照 2026-11-04 的 `src/z_lowering.zig`。
 > 本文是阅读记录，只作参考、**不作判据**；行为以 `docs/z-spec.md` 和实际编译器为准。
 > 相关钉例：`tests/zcall-result-placement.zig`、`tests/value-container-placement.zig`、
 > `tests/resume-value-placement.zig`、`tests/switch-continue-case-suspend.zig`、
@@ -245,13 +245,23 @@ sw: switch (@as(State, .start)) {
 }
 ```
 
-- `.spin` 分支在 `@yield()` 前，switch 的当前操作数是 `.spin`；
-- 挂起后 resume，需要重新 dispatch 回 `.spin`，所以 `.spin` 必须保存在帧槽里；
-- 恢复后执行 `continue :sw .done`，把下一个操作数 `.done` 写回同一个槽。
+- 在 `.start` 分支的 `continue :sw .spin` 里，`switch_dispatch` 把 `.spin` 写进槽，然后跳回
+  head；head 读这个槽，按 `.spin` 进入 `.spin` 分支。
+- `.spin` 分支里的 `@yield()` 挂起。resume 的 entry dispatch 直接跳到 yield 后面的
+  continuation，**不会回到 loop-switch 的 head**；恢复后执行 `continue :sw .done`，先把
+  `.done` 写进同一个槽，再跳 head，head 读到的是 `.done`。
+- 所以 `.spin` 在挂起之后没有再被读；它不需要为了这次 resume 保存。把这里说成“resume 后
+  重新 dispatch 回 `.spin`”是错的。
 
-这就是为什么 loop-switch 操作数只有 frame：head dispatch 要读它，每次 `switch_dispatch`
-要写它，而且中间可能隔着挂起。当前实现给每个非零宽操作数一个 `frame` 槽，不做 direct / stack
-特判。零宽操作数（比如 `switch (@as(void, {}))`）没有东西可保存，不给槽，也不计入
+loop-switch 槽服务的是 **`continue :sw` 的 back-edge dispatch**：head 每次读当前操作数，
+`switch_dispatch` 每次写下一个操作数。它不是因为“操作数跨挂起”才存在。
+
+当前 `SlotLayout.init` 对每个非零宽 loop-switch 操作数统一 `appendLocalSlot`，所以这个槽
+在 frame 里；这是实现选择的统一放置，不是这个例子中 `.spin` 跨挂起的必要性。要把它降到
+stack，至少需要证明所有 store 到 head-load 的对都在同一个 run；当前实现没有做这个优化。
+因此 `loop-switch-placement frame` 只表示当前放置是 frame，不表示操作数跨挂起。
+
+零宽操作数（比如 `switch (@as(void, {}))`）没有东西可保存，不给槽，也不计入
 `loop-switch-placement`；它走零值路径，具体可接受的形状由现有 walk 决定。
 
 `tests/switch-continue-case-suspend.zig` 是“挂起发生在 case body 里”的钉例；
