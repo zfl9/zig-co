@@ -473,8 +473,7 @@ python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> �
 本指纹上的验证（2026-11-05，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
 `./work/run-tests.sh` 全量 **633/633 PASS**（带 `ZIG_CO_IR=pre`＋`--debug-log z_lowering` 的同一次运行，
 §1 的语料读数与 `perf-baseline.md` §2.14 出自这里）；`./work/run-reject.sh` **81/81 REJECT**；
-`./work/gates.sh` **34/35 pass / 1 red**——唯一红是 `work-tree`，原因是 `work/tmp` 顶层有并发会话的松散文件
-（`commit-index`、`open-issues-*.md`），不是本轮产物，也不是树的结构问题。
+`./work/gates.sh` **35/35 pass / 0 red / 0 skip**。
 
 语料 **633 例**。优化模式（**上一指纹 `4f5d4754` 的读数，本指纹未复跑，不隐含通过**）：
 `ZIG_CO_ZFLAGS=-OReleaseSafe ./work/run-tests.sh` 全量 **633/633 PASS**；`-OReleaseFast` 全量 **632/633**，
