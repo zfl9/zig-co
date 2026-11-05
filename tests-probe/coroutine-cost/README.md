@@ -35,8 +35,8 @@ read the external proto tree (`$ZTASK_SRC`, default `~/ztask/src`); without it t
 | `head-offsets.zig` | field offsets of `@Task()` for the dominant shape | §3.1 |
 | `head-result-*.zig` | head size per `Result`/`ResumeArg` payload | §3.1 |
 | `head-ctx-growth.zig` | head size as the inline ctx body grows | §4.3 |
-| `head-layout-proposal.zig` | u16-only vs canceling-move vs reordered head layout | §6.2, §10.2 |
-| `head-align-cap.zig` | 64 KiB-aligned local: head, alloc_align, alloc_size; the u16 cap threshold | §10.3 |
+| `head-layout-proposal.zig` | u16-only vs canceling-move vs reordered head layout | §6.2 |
+| `head-align-cap.zig` | 64 KiB-aligned local: head, alloc_align, alloc_size; the u16 cap threshold | §6.2 |
 | `local-placement-buffer.zig` | 1 KB buffer used before vs across the suspension | §6.5 |
 | `local-placement-aggregates.zig` | scalar vs field-accessed struct local | §6.5 |
 | `spawn-arg-copy.zig` | a 1 KB `@spawn` argument lands in the frame params slots | §3.3, §5.7 |

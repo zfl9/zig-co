@@ -29,8 +29,8 @@
 | 问题 | 最新记录 | 说明 |
 |---|---|---|
 | 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
-| 全量 `tests/` 帧分解 | **12,668 B / 1,091 帧**（2026-11-05，`4f5d4754`；读数时语料 633） | 仪器 `frame-bytes.py`，复现见 §1；逐组与放置读数见 §2.14 |
-| 每任务请求字节（头＋帧＋size-class） | **46.76 / 70.83（二次幂）/ 60.04（glibc）**（2026-11-05，`4f5d4754`；633 例） | 仪器 `corpus-footprint.py`；头 −8 的折算见 §2.14 |
+| 全量 `tests/` 帧分解 | **12,668 B / 1,091 帧**（2026-11-05，`1853d5ab`；读数时语料 633） | 仪器 `frame-bytes.py`，复现见 §1；逐组与放置读数见 §2.14 |
+| 每任务请求字节（头＋帧＋size-class） | **46.76 / 70.83（二次幂）/ 60.04（glibc）**（2026-11-05，`1853d5ab`；633 例） | 仪器 `corpus-footprint.py`；头 −8 的折算见 §2.14 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 61 条 / 549 B、优化前 IR 24 条**（2026-11-04，`094f7d6d`，Debug） | `tests/zcall-param-frame-transfer.zig`；口径与修前对照见 §2.12 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1 |
@@ -299,7 +299,7 @@ IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首�
 ### 2.14 全量语料：帧分解 ＋ 每任务请求字节（2026-11-05，本机 WSL2，Debug）
 
 **口径**：`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（633 例，全 PASS；指纹
-`4f5d4754`）；帧分解 `frame-bytes.py`，每任务占用 `corpus-footprint.py`（仪器与复现见 §1）。
+`1853d5ab`）；帧分解 `frame-bytes.py`，每任务占用 `corpus-footprint.py`（仪器与复现见 §1）。
 
 | 量 | 读数 |
 |---|---|

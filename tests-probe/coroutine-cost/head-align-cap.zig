@@ -2,7 +2,7 @@
 // 64 KiB alignment; this probe prints the head, the alignment the head records, and the
 // requested bytes, which is the threshold the u16 alloc_align proposal would reject.
 // Run: ./work/suites/run-coroutine-cost.sh head-align-cap
-// Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §10.3.
+// Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.2.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

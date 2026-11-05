@@ -29,7 +29,7 @@
 natural loop**；同一模块里 std 的普通循环都被正常报出（正控），所以不是读数方法的问题。机理与上表一致：
 首次入循环经 `ZLabel3`，而子调用挂起后的 resume 直接进 `ZLabel1`（循环体内），header 不支配 latch。
 
-**语料读数（2026-11-05，指纹 `4f5d4754`，633 例）**：`ZIG_CO_IR=pre ./work/run-tests.sh` 把每例的 pass 产物
+**语料读数（2026-11-05，指纹 `1853d5ab`，633 例）**：`ZIG_CO_IR=pre ./work/run-tests.sh` 把每例的 pass 产物
 留在运行目录，`work/tools/instruments/loop-census.py` 用 LLVM 自己的两个打印机给每个 lowered zfn 分类：
 `print<cycles>` 回答“CFG 到底有没有 intra-run 环”，`print<loops>` 回答“LoopInfo 认不认它”。
 
@@ -102,7 +102,7 @@ cast、整数往返、optional 包装、元组构造与取字段）收集“真�
 
 ### 1.3 序言无条件 load 全部用户形参（open，优化质量）
 
-**状态**：open（测量口径 2026-11-05，指纹 `4f5d4754`；不影响正确性）。
+**状态**：open（测量口径 2026-11-05，指纹 `1853d5ab`；不影响正确性）。
 
 **症状**：lowered zfn 的序言为每个带槽形参发一条 `load`，而序言在入口 dispatch 之前，所以**每次 drive
 都重跑全部形参 load**，哪怕这次 resume 的续点根本不读它们。形状（`late_done`：`k` 只在循环三次挂起之后的
@@ -253,12 +253,39 @@ alloca，不是上一次 drive 的旧栈地址。
 | 影响 | 依赖 `zcall` 链折叠的热路径，跨 package/module 边界时掉出该假设。不是错码。 |
 | 修法 | 先定案“为什么这个构建里 LLVM 不跨 module 内联”，再决定是否给 `zcall` 边加内联提示；后者要跟代码膨胀一起权衡。exported zfn 的形状也未测。 |
 | 验收 | 跨 `-M` 的两个模块在优化构建下二选一：call 消失，或保留 call 且给出机制结论。 |
-| 回归钉 | 暂无（探针未入库；形状写在 `docs/discussions/2026-10-29-zfn-lowering-dispatch-and-optimization-review.md` §5.3）。 |
+| 回归钉 | 暂无（形状与命令写在下面的“形状与复现”；永久钉子需要一个能传 `-Mdep` 的运行器） |
 | 非目标 | 同 module 内联（已成立：`tests/zcall-result-placement.zig` 的优化后 IR 里 `multi_yield` 被完全内联）。 |
+
+**形状与复现**（两个模块，一个 `zcall` 边）：
+
+```zig
+// dep.zig
+pub zfn leaf(v: u32) u32 {
+    _ = @yield();
+    return v * 2;
+}
+
+// root.zig
+zfn comp(v: u32) u32 {
+    const a = zcall dep.leaf(v);
+    return a + 1;
+}
+```
+
+```bash
+./zig build-exe --dep dep -Mroot=root.zig -Mdep=dep.zig -OReleaseFast \
+  --cache-dir work/cache/local --global-cache-dir work/cache/global \
+  -femit-llvm-ir=work/tmp/cross.opt.ll -fno-emit-bin
+# 对照：把 root.zig 的 @import 改成同一 module 的 @import("dep.zig")
+```
+
+读法：`cross.opt.ll` 里仍有 `define internal fastcc i1 @dep.leaf` 与 `call fastcc i1 @dep.leaf`；改成同一
+module 后两者都消失。两个版本在优化前都是 `internal fastcc`、无 `noinline`，所以差异来自 module 边界/
+内联时机，不是 `zcall` 的调用形状。
 
 ## 3. 头尺寸：`alloc_align` 收窄到 `u16`（open，spec 决定）
 
-**状态**：open（待裁定；读数口径 2026-11-05，指纹 `4f5d4754`，语料 633 例 / 1,091 帧）。不影响正确性。
+**状态**：open（待裁定；读数口径 2026-11-05，指纹 `1853d5ab`，语料 633 例 / 1,091 帧）。不影响正确性。
 
 **现状**：`@Task()` 头的字段表在 `z-spec.md` §1/§2，`lib/std/ztask.zig` 的 `alloc_align` 是 `u32`。头尺寸台阶
 （`tests-probe/coroutine-cost/` 的 `head-result-*`、`task-sizes`）：`void` 24 / `u32` 32 / `u64` 40 / 切片 48；
@@ -283,6 +310,10 @@ glibc `max(32, align16(n+8))` **60.04 → 54.64（−5.4 B，−9%）**。收益
 log2）；`u32` ＋ cancel 高位（不省 `void` 的 8 B，且每次读多一条 `and`）。两者都不推荐。
 
 **裁定要回答的两件事**：① 做不做；② 做的话 cap 选 `u16` ＋ 编译期拒绝，还是 `u8` log2。
+
+**验收**（裁定为“做”时）：`TaskHead.resolve` 与 `z-spec.md` §1/§2 的字段表同步；`tests/task-head-layout.zig`
+（`void` 24→16）；补 `u32`/`u64`/`ctx` 台阶的钉子（现在只有 `void` 24 B，语料 94% 是 `u32`）；`A > 32768`
+的编译期拒绝钉子；语料重跑 `perf-baseline.md` §2.14 的同一仪器；全量矩阵 ＋ `gates.sh`。
 
 **复现**：`python3 work/tools/instruments/corpus-footprint.py`（默认取最新 `run-tests-*`，需要带
 `--debug-log z_lowering` 的那次运行）；布局模拟 `./work/suites/run-coroutine-cost.sh head-layout head-align-cap`。
@@ -339,18 +370,18 @@ python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `4f5d4754d3fabf1c3159a64c2c910546ccb07ea8272ef415b17c89de44b31020`
+指纹 `1853d5ab0cb56357e556bec27fc151739eb236d722af48958f99f3d6235951bc`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-05，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` 全量 **633/633 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
-`./work/gates.sh` **35/35 pass / 0 red / 0 skip**（34 道旧门 + 新增的 `zfn-abi-attrs`）。
+`./work/run-tests.sh` 全量 **633/633 PASS**（带 `ZIG_CO_IR=pre`＋`--debug-log z_lowering` 的同一次运行，
+§1 的语料读数与 `perf-baseline.md` §2.14 出自这里）；`./work/run-reject.sh` **81/81 REJECT**；
+`./work/gates.sh` **34/35 pass / 1 red**——唯一红是 `work-tree`，原因是 `work/tmp` 顶层有并发会话的松散文件
+（`commit-index`、`open-issues-*.md`），不是本轮产物，也不是树的结构问题。
 
-本轮语料 **633 例**（新增 `tests/zcall-noinline-frame-local.zig`：未内联 `zcall` 前后的帧槽 store/reload，
-同时是该台账关闭条目的测量形状）。优化模式（同一指纹）：`ZIG_CO_ZFLAGS=-OReleaseSafe ./work/run-tests.sh`
-全量 **633/633 PASS**；`-OReleaseFast` 全量 **632/633**，唯一红是 `resume-after-done-panics`——该用例按设计
-只钉 Debug/ReleaseSafe 的门卫 panic（ReleaseFast 下门卫降成 `.unreach`，见 `z-spec.md` §4），不是回归。
-
-`-OReleaseSmall` 本轮未跑，不隐含通过。
+语料 **633 例**。优化模式（**上一指纹 `4f5d4754` 的读数，本指纹未复跑，不隐含通过**）：
+`ZIG_CO_ZFLAGS=-OReleaseSafe ./work/run-tests.sh` 全量 **633/633 PASS**；`-OReleaseFast` 全量 **632/633**，
+唯一红是 `resume-after-done-panics`——该用例按设计只钉 Debug/ReleaseSafe 的门卫 panic（ReleaseFast 下门卫
+降成 `.unreach`，见 `z-spec.md` §4），不是回归；`-OReleaseSmall` 未跑。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

@@ -177,6 +177,15 @@ drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 
   所以必须用**同一个** allocator ✓。**前置条件：只在终态**（`.done` / `.canceled`）调用 ✓；
   安全构建里对挂起任务调用会 `assert` 失败 ✓（挂起态释放会把续体帧搞浅，属于配对错误，与“重驱终态”同一条规则）✓。
   `alloc_size > u32` 的形状会在**编译期**被拒 ✓。
+* **分配器选择**（读数见 `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md`
+  §4.1、§5.6）：`@spawn` 只有**一次**分配（头＋帧），但真实占用由分配器的 size-class 决定 —— 33 B 的
+  minimal 任务在 `smp_allocator` 下占 64 B、在 libc 下占 48 B；1 KB 级帧（1064 B）是 2048 / 1072 B。
+  ⇒ 单线程事件循环用 **libc 或池**；多线程（每线程独立 loop、任务不跨线程）用 `smp_allocator` 或每线程
+  一个 libc/池。**不要**用 `GeneralPurposeAllocator` 的 Debug 配置做基准或高频分配：实测 163 B/任务、
+  约 22 µs/任务（safety ＋ 6 帧栈回溯 ＋ 空 bucket 逐次归还页），那是分配器的成本，不是协程的成本。
+  `Result`/`ResumeArg`/`ctx` 直接进头预算（16 B `ctx` ⇒ 头 48；64 B 载荷 ⇒ 头 96），跨过一个
+  size-class 边界就是每任务多一倍，胖载荷用指针/box 或放进 `ctx` 之外的存储。池化不是本仓/std 的职责：
+  `@spawn` 接受任意 `Allocator`，按需用 `std.heap` 的对象池或自己的 size-class 池。
 * **refcount ＋ `launch` 模式** ✓（范本 `tests/task-ctx-refcount.zig` ✓）：框架**不**内置引用计数
   （Zig 没有析构函数），推荐在 `ctx` 上做用户态计数 —— 两个用户侧方法 `ref`（取一份）／`unref`
   （放一份，归零就 `Task.free`）；`on_finish` 就是**执行流那一份的 `unref`**（框架保证它在终态调用、

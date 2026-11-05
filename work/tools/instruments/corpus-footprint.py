@@ -10,8 +10,9 @@ task also pays the `@Task()` head and the allocator's size-class rounding, and f
   * the allocation class uses the power-of-two rule of `smp_allocator`/`DebugAllocator` and the
     glibc chunk rule, so the two allocator families can be compared.
 
-It also projects the proposed head-8 layout (u16 alloc_align and `canceling` before `state`).
-Ctx fields are ignored; only 11 tests declare any, so the mean is accurate to about +-2 B.
+It also projects the head-8 layout under discussion (`alloc_align: u16`; moving `canceling` makes no
+size difference on any shape). Ctx fields are ignored; only 11 tests declare any, so the mean is
+accurate to about +-2 B.
 
 Usage:
     work/tools/instruments/corpus-footprint.py [RUN_DIR] [--root DIR]
@@ -19,7 +20,8 @@ Usage:
 RUN_DIR is a `work/log/run-tests-*` directory from a run made with
 `ZIG_CO_ZFLAGS="--debug-log z_lowering"`; it defaults to the newest such directory under `--root`.
 The reading and its caveats live in
-`docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §2.3, §4.2.
+`docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §2.3, §4.2; the caliber it
+enforces ("a mean frame is not a per-task cost") is stated in `docs/perf-baseline.md` §1.
 """
 
 import argparse

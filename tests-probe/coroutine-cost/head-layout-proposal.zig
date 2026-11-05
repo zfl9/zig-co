@@ -3,7 +3,7 @@
 // 1-byte `canceling` and `state` into the space the wider alignment used to reserve, so
 // moving `canceling` before `state` changes no size. A plain struct, not @Task().
 // Run: ./work/suites/run-coroutine-cost.sh head-layout-proposal
-// Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §10.2.
+// Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.2.
 const std = @import("std");
 const DriveStatus = enum { yielded, done };
 const Entry = *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus;
