@@ -61,6 +61,12 @@ zfn name(params) T { body }
 - zcall 的 callee 必须是 zfn；普通 fn 调用用普通语法 `foo()`
   - callee 可为**限定名**或**方法**语法（`zcall ns.helper(v)` / `zcall obj.method(v)`）：receiver 作为**首个实参**传递，照常占用一个帧槽；callee 仍必须是 zfn
 
+> **已知限制（zfn 内的 loop-switch dispatch）**：`loop_switch_br` 进入 zfn 后被扁平化，
+> `z_lowering` 当前用比较链 ＋ frame 槽发射；上游普通 fn 的同一指令仍由后端按原生 case block ＋
+> jump table/switch 发射，不受影响。纯 VM dispatch（无 suspend/zcall）应写普通 fn：zfn 至少需要一个
+> z 元素，且只有普通 fn 保留 direct-threading。带 `@yield`/`zcall` 的 zfn 若携带 loop switch，接受
+> 该比较链成本；判词与重开判据见 `docs/closed-issues.md`。
+
 #### 1.2 原语（全部独立 ZIR tag）
 | 原语 | 语法 | 可用位置 | 语义 |
 |---|---|---|---|

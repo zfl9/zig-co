@@ -239,85 +239,8 @@ alloca，不是上一次 drive 的旧栈地址。
 `tests/loop-switch-stack-placement.zig`（或等价探针），钉住 `loop-switch-placement` 的 stack 计数与
 运行值。
 
-**非目标**：把 `loop_switch_br` 的比较链改成 master `switch_br`。那是独立的派发形状优化，当前是有意
-保留的（见 `docs/closed-issues.md` 的 branch hint / loop switch else hint 条目）；本项只改槽的存储位置。
-
-### 1.5 loop-switch 的 dispatch 仍是比较链（open，优化质量；A 探针）
-
-**状态**：open（2026-11-05 复核；A 探针已开始；不影响正确性）。普通 `switch_br` 已保留 master
-`switch_br`；本项只针对 `loop_switch_br`。与 §1.4 的槽放置是两个独立问题：本项改 dispatch 形状，不改
-槽的存储位置。
-
-**症状**：`emitSwitch` 对 `loop_switch_br` 逐 case 发 `icmp` + `z_cond_br`，`switch_dispatch` 变成
-`store` + `z_br` 回 head。未优化 IR 是一条 N 项比较链；N 个 case 的 dispatch 最坏 N 次比较，而不是
-一次跳表/间接跳转。
-
-**上游形状**：普通函数里的 `loop_switch_br` 由 LLVM backend 的 `airSwitchBr(inst, true)` 预先建立 case
-block，并记进 `switch_dispatch_info`；初始 dispatch 与每个 `switch_dispatch` 复用同一组 case block。
-稠密、无符号的 int/enum/error set、范围 ≤1024、非 wasm、非 `ReleaseSafe` 时，它手动构造 jump table，
-用 `blockaddress` + `indirectbr` 做 O(1) dispatch；否则退回 LLVM `switch` 或 range 条件链。`continue`
-复用同一张表，这就是 labeled switch 面向 VM 的 direct-threading 形状。
-
-**当前行为是有意保留**：commit `4688da83` 只把普通 `switch_br` 改成 master switch，明确让
-`loop_switch_br` 保留比较链 + 槽；`docs/closed-issues.md` 的 branch hint / loop switch else hint 两条
-记录也以比较链为前提。它不是漏改，但“有意”不等于“最优”。
-
-**不能直接照搬上游的原因**：
-
-1. 上游跳表依赖 `blockaddress`/`indirectbr`，LLVM 把它们视为 never-inline；zfn 的入口 dispatch 故意
-   用稠密 `switch`，就是为了保留内联性。直接照搬会把 lowered zfn 变成不可内联。
-2. zfn 扁平化后不再保留 `loop_switch_br`/`switch_dispatch` 和上游的 case block 表；要复用
-   `switch_dispatch_info`，得让这两种指令穿过 flatten，改动远大于 `emitSwitch`。
-3. `continue` 会重入 dispatch 只要求 head 每次重新读 operand；并不证明 head 不能发一个共享
-   `switch_br`。当前比较链是保守实现，head switch 是一个可单独验证的优化。
-
-**性能边界**：小 switch（2–5 case）通常不是问题；大而稠密的 VM dispatch 是目标形状。LLVM 有可能
-把比较链恢复成 switch/jump table，但上游代码注释明确说它给 loop switch 的汇编很糟，所以不能把恢复
-当作保证。当前语料 loop-switch 数量很少，现有测试也不构成性能读数；专用探针的首轮读数见下。
-
-**方案与代价**：
-
-| 方案 | 工作量 | 代价/风险 | 收益 |
-|---|---|---|---|
-| A. head 用共享 `switch_br` | 小到中等：局部改 `emitSwitch` 的 loop 分支，复用 `SwitchCasePlan`；不改 ABI/帧 | LLVM 在循环内的 switch lowering 可能仍差；要更新 branch-hints 门与测试期望 | 把 N 次比较变成一次 switch；稠密 case 可能折成跳表；保留内联 |
-| B. 精确复刻上游 jump table + `indirectbr` | 大：保留/重建 `loop_switch_br`/`switch_dispatch` 或合成 `blockaddress` 表；改验证器、legalizer、codegen | zfn 失去内联；wasm/ReleaseSafe 等限制；复杂度和风险高 | 真正的 direct threading，接近上游 VM 的 dispatch 行为 |
-| C. 保持比较链 | 0 | O(N) dispatch，依赖 LLVM 恢复 | 简单、可内联、正确性稳定 |
-
-**A 的探针**：`tests-probe/coroutine-cost/bench-loop-switch-dispatch.zig`。同一个 zfn 任务框架里放两个
-形状：`z` 走当前 `loop_switch_br` 比较链，`head` 走 `while` + 普通 `switch`（当前普通 switch 已是
-master `switch_br`），两者做同样的 64 次状态推进和 resume。运行：
-
-```sh
-./work/suites/run-coroutine-cost.sh bench-loop-switch-dispatch
-```
-
-首轮读数（2026-11-05，`ReleaseFast`，200,000 tasks，13,000,000 dispatch，5 轮交替）：
-
-| 形状 | ps / dispatch（5 轮范围） | 均值 |
-|---|---|---|
-| `z`（当前 loop-switch 比较链） | 2,283–2,333 | **2,317** |
-| `head`（head 普通 switch） | 2,166–2,174 | **2,170** |
-
-`head` 约快 **6–7%**，但不是把 O(N) 变成 O(1)：pre-opt IR 里 `z` 是 **64 条 `icmp` + 64 条条件跳转**，
-`head` 是 switch；到 `-OReleaseFast` 后两者都被 LLVM 折成 **1 个 switch**（函数内 `icmp=0`），汇编里
-都是跳表间接跳转。差异更像 frame 槽/状态布局造成的，不是比较链的线性成本。也就是说，**这个稠密形状
-下 LLVM 已经恢复了 dispatch**；A 的收益主要是保证形状、减少 pre-opt 代码和消除“恢复不了”的风险，
-不是必然的 64× 提升。
-
-下一步探针要先覆盖 sparse item、range case 和不那么规则的 case 分布，确认哪些形状 LLVM 不能恢复；
-如果收益只出现在 LLVM 本来就能恢复的稠密形状，A 的优先级应降为代码形状/编译期收益，而不是运行时热路径
-收益。这只是 A 的形状对照，不是把 A 实现进 lowering。
-
-**验收（A 落地时）**：
-
-1. 探针的 `head` 与 `z` 做同样的值断言/工作量；`ps_per_dispatch` 在噪声外不劣于当前链。
-2. pre-opt IR 里 `loop_switch_br` head 是单个 `switch`（或等价 dispatch），不再是 N 项 `icmp` 链；
-   case hints/else hint 的门同步更新。
-3. `tests/switch-continue-*.zig`、`tests/loop-switch*.zig`、`tests/zst-loop-switch-*.zig` 全绿。
-4. 帧/ABI 不变；§1.4 的槽放置不在本项内。
-
-**非目标**：B 的 `blockaddress`/`indirectbr` 跳表（除非先证明值得牺牲内联）；§1.4 的 frame → stack
-放置；普通 `switch_br` 的 master switch（已落地）。
+**非目标**：把 `loop_switch_br` 的比较链改成 master `switch_br`。这是独立的派发形状问题，已作为
+已知限制收口（见 `docs/closed-issues.md` 的 zfn loop-switch direct-threading 条目）；本项只改槽的存储位置。
 
 ## 2. 跨 `-M` module 的 `zcall` 不内联（open，待裁定）
 
