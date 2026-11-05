@@ -28,7 +28,7 @@
 4. **大 `Result`/`ResumeArg` 按 size-class 直接翻倍**：64 B 载荷让头 32 → **96**，任务从 64 类跳到
    128 类；每个任务都付，哪怕它永远不 `done`。设计上是有意内联（`state.done` / `state.resuming`），
    代价应写进使用指南（小 `Result`、胖载荷用指针/box）。
-5. **`use_shape` 的保守面可见**：提升判据只把 `load` 与“目标为本地的 `store`”算普通访问，任何下标/
+5. **`address_outlives_run` 的保守面可见**：提升判据只把 `load` 与“目标为本地的 `store`”算普通访问，任何下标/
    字段/取址都把整个聚合钉进帧。实测只在首个挂起前用的 1 KB buffer 仍进帧（`alloc_size=1068`，二次幂
    类 2048 B/任务）。语料里影响小（locals 进帧 556/964），但新程序里的“临时大 buffer”会直接变成每任务
    内存。目标判据见 `open-issues.md` §1.2。
@@ -64,7 +64,7 @@
 | `bench-resume.zig` | 单任务 N 次 yield/resume，对手写 `switch` 状态机（同工作量、`noinline` 驱动）；`z` / `native` / `pair`（同进程配对） | §5.1, §5.2 |
 | `bench-spawn.zig` | `spawn→首驱→resume 到终态→free` vs 同尺寸裸 `alloc/free`；分配器 c/smp/GPA，参数 `count mode kind` | §5.6 |
 | `bench-round-robin.zig` | 任务轮转驱动（工作集效应） | §3.4, §5.5 |
-| `bench-wide-dispatch.zig` | 64 个顺序站点的派发（jump table）vs 64 case 手写状态机 | §5.4 |
+| `bench-wide-dispatch.zig` | 64 个顺序挂起点的派发（jump table）vs 64 case 手写状态机 | §5.4 |
 | `chain-depth-{1,2,4,8,16}.zig` | `zcall` 链深对单次 resume 的影响 | §5.3 |
 | `mem-shapes.zig` | `/proc` RSS/任务，三种帧形状 × c/smp/GPA，参数 `count kind shape` | §4.1 |
 | `task-sizes.zig` | 头尺寸/字段偏移；三种形状的 `alloc_size`/`alloc_align` | §3.1, §3.3 |
@@ -84,7 +84,7 @@
 
 帧普查只给帧字节，不含头，也不含 size-class 取整。折算步骤（`corpus-footprint.py`）：
 
-1. 从运行目录的 `frame bytes:` 行取每帧 `total`；
+1. 从运行目录的 `frame-bytes:` 行取每帧 `total`；
 2. 按每个用例的 `ZTaskContext.Result` 折算头大小：`void`/`error…!void`/≤2 B 载荷（`u8`/`u16`/`bool`）→24；
    4–8 B 的 4 字节对齐载荷（`u32`/`i32`/`?u32`/`error…!u32`/8 B struct）→32；8 字节对齐载荷
    （`u64`/`i64`/`usize`/`f64`/指针）→40；16 B 载荷（切片）→48；`ctx` 非空的用例忽略（11 例）；
@@ -129,7 +129,7 @@ python3 work/tools/instruments/corpus-footprint.py
 | `alloc_align` | 8 | 4 | drive 用于派生帧偏移；free 逐位回传 |
 | `alloc_size` | 12 | 4 | free 用 |
 | `state` | 16 | 8 | payload 4 B ＋ tag 1 B ＋ 3 B padding（tag 落在 +20） |
-| `canceling` | 24 | 1 | `@cancel` 写、site done 路读 |
+| `canceling` | 24 | 1 | `@cancel` 写、`zcall` 调用点 done 路读 |
 | `ctx` | 24 | 0 | **零尺寸**上下文落在 padding 里；非零时按 8 B 台阶增长 |
 | 尾部 padding | 25 | 7 | 头 32 B 的余量 |
 
@@ -185,7 +185,7 @@ python3 work/tools/instruments/corpus-footprint.py
 
 ### 3.4 嵌套、cache line 与工作集
 
-* **child 单槽**（`maxUnionTy` 按 `abiSize` 取最大，对齐另取 max）⇒ 顺序 `zcall` 只付“最大子帧”，
+* **child 单槽**（`childSlotSummary` 用 `widerChildFrameType` 按 `abiSize` 取最大，对齐另取 max）⇒ 顺序 `zcall` 只付“最大子帧”，
   不是求和。
 * **嵌套成本**：`stress-deep-chain` 的 12 层链帧依次 1,1,2,3,…,13 B ⇒ **每层约 +1 B**（`pc` 的 u8
   宽度）。对照 C++ 原型（`z_fields` 每层带 `_z_subtask_deinit` 8 B ＋ `_z_resume_point` 4 B）：
@@ -290,7 +290,7 @@ python3 work/tools/instruments/corpus-footprint.py
 
 * drive：`load state.tag`（门卫）、`store tag=resuming`、`store resuming.payload`、
   `load alloc_align`（u32）、`zext`、`sub/or/GEP-add`（帧基址）、`load entry`、**间接 call**；
-* actor：`load frame.pc`、`jmp [table]`（站点少时是 `cmp`）；站点体是用户代码；
+* lowered zfn：`load frame.pc`、`jmp [table]`（挂起点少时是 `cmp`）；之后是用户代码；
 * `@yield`：`store frame.pc`、`ret .yielded`；
 * drive 收尾：`store tag=yielded|done`。
 
@@ -298,7 +298,7 @@ python3 work/tools/instruments/corpus-footprint.py
 `load(u32) + zext + sub/or/add`（`z-spec.md` §1 §2 记的“2 条 ALU”是 `(S-1)|(A-1)` 本体；GEP 的 `+1`
 与 `zext` 另算，量级仍是噪声）。
 
-### 5.3 `z_call` 链
+### 5.3 `zcall` 链
 
 | 深度 | 1 | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|---|
@@ -310,14 +310,14 @@ python3 work/tools/instruments/corpus-footprint.py
 
 ### 5.4 宽体派发
 
-64 个顺序站点的 actor 编成 **jump table**（优化后汇编）：
+含 64 个顺序挂起点的 lowered zfn，其 dispatch 编成 **jump table**（优化后汇编）：
 
 ```asm
 movzx eax, byte ptr [rsi]        ; frame.pc
 jmp   qword ptr [8*rax + .LJTI2_0]
 ```
 
-20,000 个任务轮转、128 万次 resume：**2.13 ns/resume**（同批 64-case 手写状态机 2.35 ns）。站点数只把
+20,000 个任务轮转、128 万次 resume：**2.13 ns/resume**（同批 64-case 手写状态机 2.35 ns）。挂起点数只把
 间接跳转的目标集合变大，不改变单次 resume 的复杂度；分支预测难度随 yield 模式变化，与 C++ 的 computed
 goto 同类。
 
@@ -348,13 +348,13 @@ Debug 下同一形状（100k 次）：libc z 45 / 裸 66 ns、smp z 99 / 裸 129
 
 ### 5.7 内联与派发的形状（证据链）
 
-* **首驱**：`@spawn` 直接调用 actor（经擦除入口的 bitcast，opaque pointer 下折叠）；优化后 IR 里 worker
+* **首驱**：`@spawn` 直接调用 lowered zfn（经擦除入口的 bitcast，opaque pointer 下折叠）；优化后 IR 里 `worker`
   的首驱路径被内联进 spawn 点，所以首驱不需要走 `entry` 的间接调用。
-* **`z_call` 子帧**：站点是直接调用已知 actor，优化后子 actor 内联进父函数（§5.3）；只有根任务的
+* **`zcall` 子帧**：`zcall` 的调用点是直接调用已知 lowered zfn，优化后子调用内联进父函数（§5.3）；只有根任务的
   resume 经 `entry` 间接调用。跨 `-M` module 的 `zcall` 仍保留 call（`open-issues.md` §2）。
 * **派发**：稠密 `pc` ⇒ `switch` 折成 jump table（§5.4）；`blockaddress`/`indirectbr` 仍为 0
-  （门 `dispatch-shape` 按 actor body 断言）。
-* **取消**：每个站点 done 路读一次 `canceling` 字节（同一 cache line），成本已包含在 §5.3 的
+  （门 `dispatch-shape` 按 lowered zfn body 断言）。
+* **取消**：每个 `zcall` 调用点的 done 路读一次 `canceling` 字节（同一 cache line），成本已包含在 §5.3 的
   0.2 ns/层里。
 * **形参读**：序言在 dispatch 之前对每个带槽形参各发一条 `load`，每次 drive 重跑；只在后段用的形参
   因此每次 resume 白付一条（`open-issues.md` §1.3）。
@@ -395,7 +395,7 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 帧 1064 → 2048（smp），1.9×；对持有 1 KB 级 buffer 的任务，选分配器的收益大于任何帧版式优化。池按
 64 B 粒度兜住即可，不需要新的编译器机制。
 
-### 6.5 `use_shape` 的保守面（目标优化）
+### 6.5 `address_outlives_run` 的保守面（目标优化）
 
 判据只承认 `load` / `dbg_var_ptr` / `dbg_var_val` / “目标为本地的 `store`”（`src/z_lowering.zig` 的
 `localUseIsPlainAccess`）；`elem_ptr` / `struct_field_ptr` / 取址一律算发布 ⇒ 整个聚合进帧。实测
@@ -424,7 +424,7 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 * **`alloc_align` vs 帧偏移**：存偏移与存对齐同为 4 B，派生式只多 `sub/or/GEP`；现状等价。
 * **`canceling` 前移**：u16 后头尺寸不变（§6.2），只改声明索引/偏移；不要为了“符合文档”搬字段。
 * **首驱入口**：首驱已被 LLVM 内联进 spawn 点，省 `switch(pc=0)` 的第二入口没有可测收益。
-* **`canceling` 的站点检查**：一次字节读 ＋ 分支，已含在 0.2 ns/层内。
+* **`canceling` 的 `zcall` 调用点检查**：一次字节读 ＋ 分支，已含在 0.2 ns/层内。
 * **`state` 的 tag 存取**：本构建是 1 字节 load/store（`cmp byte ptr [...]`），无掩码开销。
 * **头＋帧同块 vs 分开两次分配**：同块省一次 alloc、且让头与 `pc` 同线；分开只会更差。
 
