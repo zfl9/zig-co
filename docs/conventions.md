@@ -362,7 +362,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 
 ### 4.3 `ZIG_CO_*` 环境变量全表
 
-当前 **34 个**（以 `grep -rhoE 'ZIG_CO_[A-Z0-9_]+' work --include='*.sh' --include='*.py' | sort -u` 为准）。
+当前 **35 个**（以 `grep -rhoE 'ZIG_CO_[A-Z0-9_]+' work --include='*.sh' --include='*.py' | sort -u` 为准）。
 未列的 `ZIG_*` 是 zig 自带的（`ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 由 `dir.sh` 导出，见 §2.3）。
 
 **目录与保留**
@@ -402,6 +402,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60` | 单例编译墙钟上限（秒） |
 | `ZIG_CO_RUN_TIMEOUT` | `10` | 单例运行上限（秒；协程成本探针用 300） |
 | `ZIG_CO_ZFLAGS` | 空 | 透传给每次 `build-exe` 的额外 flag（如 `--debug-log z_lowering`） |
+| `ZIG_CO_IR` | 未设 | `pre`/`opt`：把每例的模块（pass 产物 / 优化后）留在运行目录，供语料级 IR 读者（`instruments/loop-census.py`）使用；这是引擎变量而不是 `ZIG_CO_ZFLAGS` 的内容，因为路径必须按例命名 |
 | `ZIG_CO_ZIG` | `build/stage3/bin/zig` | 受测编译器（交叉矩阵的交叉编译器也从这里换） |
 | `ZIG_CO_ALLOW_STALE` | 未设 | `=1` 放行“编译器与源码指纹不一致”（默认拒跑） |
 

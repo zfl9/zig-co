@@ -165,6 +165,21 @@ mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
 # ZIG_CO_ZFLAGS="--debug-log z_lowering" (log.debug always available).
 # shellcheck disable=SC2206
 ZFLAGS=(${ZIG_CO_ZFLAGS:-})
+# ZIG_CO_IR: keep each case's LLVM module as evidence in the run directory, `pre` (the module the
+# lowering pass emits) or `opt` (after LLVM's pipeline). The flag has to name a per-case path, which
+# ZIG_CO_ZFLAGS cannot (one fixed string for every case), and that is the only reason this is an
+# engine variable: a corpus-wide reader (`work/tools/instruments/loop-census.py`) classifies the
+# lowered zfns from these modules instead of compiling the corpus a second time. A case that fails
+# to compile leaves no module behind, so a reader must treat absence as "skipped", not as "clean".
+IR_MODE="${ZIG_CO_IR:-}"
+case "$IR_MODE" in
+    "" | pre | opt) ;;
+    *) echo "ZIG_CO_IR must be pre or opt (got '$IR_MODE')" >&2; exit 2 ;;
+esac
+if [ -n "$IR_MODE" ] && [ "$ZIG_CO_SUITE_MODE" = reverse ]; then
+    echo "ZIG_CO_IR=$IR_MODE is forward-only: a rejected case produces no module" >&2
+    exit 2
+fi
 
 # Link temp files likewise converge into the project (same rationale, one implementation).
 zig_co_tmpdir
@@ -266,6 +281,11 @@ run_one() {
     local extra_args=()
     case "$name" in
         *cimport*) extra_args=(-lc) ;;
+    esac
+    case "$IR_MODE" in
+        pre) extra_args+=(--verbose-llvm-ir="$RUN_DIR/t_${name}.pre.ll") ;;
+        opt) extra_args+=(-femit-llvm-ir="$RUN_DIR/t_${name}.opt.ll") ;;
+        "") ;;
     esac
     if timeout "$CC_T" $Z build-exe "$f" "${ZFLAGS[@]}" "${extra_args[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
         # The binary runs inside this run's own directory: a case that writes a relative path (the
