@@ -16,6 +16,9 @@
 - `comptime` 形参位于运行期形参之后/中间，以及纯 comptime 形参；
 - 零位类型在 `switch`、`loop_switch`、错误联合、可选、ctx、slice 等结构中的落点。
 
+> **2026-11-05 补注**：上一份审查文档已删除，结论并入 `z-spec.md` §3.1（单值运行期形参不占槽）
+> 与 `tests/zfn-param-*`（13 例）。
+
 术语按 Zig 的实际语义使用：
 
 - **零位类型**：`@bitSizeOf(T) == 0`，典型是 `void`、`struct {}`、`[0]T`、单变体

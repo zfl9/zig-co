@@ -75,6 +75,8 @@ pub fn actorAbiHiddenStart(is_z_fn: bool, count: u32) u32 {
 > **2026-10-28 补注**：本段的“既不进帧，也没有 store/load”只在 **callee 侧** 成立。站点侧的
 > `emitSpawnFrame` / `emitChildCall` 仍按完整实参列表 store/load，导致单值运行期形参的帧槽
 > 错位；见 `docs/discussions/2026-10-28-zfn-param-support-review.md` 与 `docs/open-issues.md`。
+> **2026-11-05 补注**：该错位已修复，帧参数槽与 `.arg` 序列同源，单值运行期形参两侧都不占槽；
+> 审查文档已删除，规则以 `z-spec.md` §3.1 为准。
 
 ## 4. 值路径：站点写、callee 读、正文改指
 
