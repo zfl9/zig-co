@@ -1,7 +1,8 @@
 // A resume value that reaches the dispatch one suspension later cannot be read out of the task
-// payload: the next resume overwrites it, so the value takes the frame slot the resume value save
-// fills (`resume-value-placement` reports `direct=0 frame=1`). The second resume argument differs
-// from the first on purpose: a payload read would re-dispatch `.start` and never finish.
+// payload: the next resume overwrites it, so the first value takes the frame slot the resume value
+// save fills. The second yield's value is discarded, so it takes the direct placement; the aggregated
+// `resume-value-placement` line is `direct=1 frame=1`. The second resume argument differs from the
+// first on purpose: a payload read of the first value would re-dispatch `.start` and never finish.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

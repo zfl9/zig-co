@@ -1,7 +1,9 @@
-// [coroutine cost: loop-switch dispatch] The current loop-switch compare chain against a
-// head switch with the same state machine. Modes: `z` uses `continue :sw`, `head` uses a
-// `while` + ordinary `switch`. Run: ./work/suites/run-coroutine-cost.sh bench-loop-switch-dispatch
-// Reading: docs/open-issues.md §1.5. This probe is a measurement instrument, not a test.
+// [coroutine cost: loop-switch dispatch] The lowered loop-switch dispatch (`z`, a master switch
+// over an entry-zone operand slot) against a head ordinary switch (`head`, a `while` with the same
+// state machine). Modes: `z` uses `continue :sw`, `head` uses `while` + ordinary `switch`. Run:
+// ./work/suites/run-coroutine-cost.sh bench-loop-switch-dispatch
+// Reading: the shape verdict is in docs/closed-issues.md (`zfn 内 loop-switch 的 dispatch 形状`) and
+// docs/perf-baseline.md §2.15. This probe is a measurement instrument, not a test.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

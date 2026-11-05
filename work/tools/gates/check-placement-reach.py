@@ -14,31 +14,31 @@ fills (`frame`). The placements are an optimization, so losing one is not a comp
 dropped placement carried move back into the frame, the byte count merely reports the growth, and
 every other check stays green while the middle placement quietly stops existing. A loop-switch
 operand has one placement: the entry-zone alloca that carries the switch's re-dispatch operand
-across the back edge, never the frame. The event still carries the schema's frame fields as a zero
-guard; the gate asserts they stay zero and that `total = stack + frame`, so a change that breaks
-the same-run proof shows up as a red gate rather than a quietly larger frame. Which placements a
-program reached is only visible in a run, so this gate reads the counts the lowering prints and
-fails when a placement reports no slot.
+across the back edge, never the frame. The event still carries the schema's frame fields; they are
+derived as `total - stack`, so a change that drops the alloca shows up as a red gate rather than a
+quietly larger frame. Which placements a program reached is only visible in a run, so this gate
+reads the counts the lowering prints and fails when a placement reports no slot.
 
-Three pins carry the delivery placements, one per delivery, and all run in a single engine invocation
+Four pins carry the delivery placements, one per delivery, and all run in a single engine invocation
 because the keyword filter matches any of the names: `tests/zcall-result-placement.zig` claims all
 three call-result placements, `tests/value-container-placement.zig` claims both container
 placements, and `tests/resume-value-placement.zig` claims both resume-value placements together
 with the loop shapes that make the decision dangerous (a value written and read inside one iteration
-is safe, a read that crosses the iteration's second yield is not). A fourth pin,
+is safe, a read that crosses the iteration's second yield is not). A fifth pin,
 `tests/loop-switch-stack-placement.zig`, suspends inside a loop-switch case and re-dispatches after
 the resume, so the operand's stack count must stay nonzero. The counts are summed over the lowered
 zfns of each case, and the per-zfn split is not asserted: a refactor may move a slot between zfns as
 long as every placement is still reached somewhere in the case.
 
-A second group pins the dispatch delivery, where the counts are asserted exactly rather than merely
-reached: a call result or a resume value whose consumer is a `switch_dispatch` lands in the loop
-switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement (the
-slot is an entry-zone alloca, reissued every drive, so it cannot carry a value written in an earlier
-one). The value assertions in the pins are not the pin for these two placements: a reissued stack
-alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read back correctly.
-The count line is the observable, and each pin is a minimal shape whose counts change only when the
-rule or the test does.
+A second group pins exact counts for shapes where the placement is the observable: the dispatch
+delivery (a call result or a resume value whose consumer is a `switch_dispatch` lands in the loop
+switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement, since
+the slot is an entry-zone alloca reissued every drive), and `tests/zcall-try-after-later-call.zig` (a
+call result read by the lowered `try` after another suspension must take the frame placement). The
+value assertions in the pins are not the pin for these placements: a reissued stack alloca may still
+hold the bytes an earlier drive wrote, so a misplaced value can read back correctly. The count line
+is the observable, and each pin is a minimal shape whose counts change only when the rule or the test
+does.
 
 Blind spots, by construction:
   * the gate proves a placement is reachable, not that it is chosen whenever it applies, so a rule
@@ -47,7 +47,7 @@ Blind spots, by construction:
     zfns is reported even when every delivery is intact;
   * the count lines themselves are trusted, so a placement whose counting is wrong in both
     directions reads as present;
-  * the dispatch group pins one shape per placement, not the choice rule: a change that sent every
+  * the exact group pins one shape per placement, not the choice rule: a change that sent every
     other dispatch-fed value to the frame would still pass here, and only the corpus-level counts in
     `docs/perf-baseline.md` would show it.
 
@@ -75,6 +75,7 @@ CASES = (
     "switch-continue-call-result-operand-cross-suspend",
     "switch-continue-resume-value-operand",
     "switch-continue-resume-value-operand-cross-suspend",
+    "zcall-try-after-later-call",
 )
 RUN_ROOT = "work/log/gate-placement-reach"
 CALL_RESULT_PLACEMENTS = ("direct", "stack", "frame")
@@ -93,8 +94,9 @@ LOOP_SWITCH_LINE = re.compile(
 )
 # (case, count line, placement names in the line, expected counts). The two `cross-suspend` controls
 # keep the frame placement with non-zero `frame`: a value whose reads cross a further suspension can
-# only live in the frame.
-DISPATCH_SHAPES = (
+# only live in the frame. The try case pins the same rule for a read after a later suspension, whose
+# value assertion alone cannot tell a frame slot from a stale reissued stack alloca.
+EXACT_SHAPES = (
     ("switch-continue-call-result-operand", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("switch-continue-call-result-operand-cross-suspend", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
@@ -103,6 +105,8 @@ DISPATCH_SHAPES = (
      {"direct": 1, "frame": 0}),
     ("switch-continue-resume-value-operand-cross-suspend", RESUME_VALUE_LINE, RESUME_VALUE_PLACEMENTS,
      {"direct": 1, "frame": 1}),
+    ("zcall-try-after-later-call", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 0, "frame": 1}),
 )
 
 
@@ -145,8 +149,8 @@ def main() -> int:
         faults.append(f"{CASES[3]}: loop-switch operand reached the frame")
     if stack > 0 and stack_bytes == 0:
         faults.append(f"{CASES[3]}: {stack} stack slot(s) but no stack bytes")
-    # The dispatch delivery, one pin per shape: the exact counts are the pin (see the module doc).
-    for case, pattern, names, want in DISPATCH_SHAPES:
+    # The exact group, one pin per shape: the counts are the pin (see the module doc).
+    for case, pattern, names, want in EXACT_SHAPES:
         totals = count_totals(pins, case, pattern, len(names))
         got = dict(zip(names, totals))
         print(f"{case}: " + " ".join(f"{name}={got[name]}" for name in names))

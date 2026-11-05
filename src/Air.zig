@@ -1359,8 +1359,7 @@ pub const ZBr = ZLabel;
 /// z-dialect `z_cond_br` payload (stored in extra, passed via `pl_op.payload`; operand =
 /// cond). `then_label`/`else_label` are label numbers assigned by the pass, the same space
 /// `ZLabel.id` draws from. `branch_hints` keeps the prong hints of the `.cond_br` the jump
-/// replaces; on a `loop_switch_br`'s compare chain it carries the hint of the case the comparison
-/// tests (a chain has no single switch edge). The pass's own guards leave it at the default.
+/// replaces. The pass's own guards leave it at the default.
 pub const ZCondBr = struct {
     then_label: u32,
     else_label: u32,

@@ -110,7 +110,7 @@ run_probe bench-round-robin ReleaseFast yes 100000 2000000 s
 run_probe bench-wide-dispatch ReleaseFast no 20000 z
 run_probe bench-wide-dispatch ReleaseFast no 20000 native
 
-# Loop-switch dispatch: the current compare chain against a head switch.
+# Loop-switch dispatch: the lowered loop switch against a head switch.
 run_probe bench-loop-switch-dispatch ReleaseFast no 20000 z
 run_probe bench-loop-switch-dispatch ReleaseFast no 20000 head
 

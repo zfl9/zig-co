@@ -10354,6 +10354,13 @@ const SlotLayout = struct {
     /// every `switch_dispatch` stores the next one before jumping back, so the slot only has to
     /// survive the back edge inside one drive; the entry zone reissues it at the start of each drive.
     loop_switch_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+    /// Non-zero-width loop-switch operands the plan asked to place, and their total bytes. The
+    /// report's `frame` is `operands - stack` and `frame_bytes` is the byte remainder, so an operand
+    /// that stops getting its entry-zone slot is reported as a frame placement instead of a
+    /// hardcoded zero. The stack placement is unconditional today because the head's store, every
+    /// dispatch store and the head's load share one drive; the subtraction keeps a regression visible.
+    loop_switch_operands: usize = 0,
+    loop_switch_bytes: u64 = 0,
     /// Yield resume values read straight out of the task payload. The driver writes the argument
     /// before dispatching, and every read of such a value happens in the run that resumes past the
     /// yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
@@ -10393,6 +10400,8 @@ const SlotLayout = struct {
         for (loop_switch_insts.items) |inst| {
             const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
             if (!operand_ty.hasRuntimeBits(zcu)) continue;
+            layout.loop_switch_operands += 1;
+            layout.loop_switch_bytes += try operand_ty.abiSizeSema(pt);
             const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, operand_ty));
             try emitted_body.append(gpa, alloc_inst);
             try layout.loop_switch_stack.put(gpa, inst, alloc_inst);
@@ -10751,8 +10760,10 @@ fn reportPlacementCounts(
 
     // A loop switch's operand only has to survive the back edge inside one drive, so the lowering
     // puts it in an entry-zone alloca: the head stores the initial operand and every
-    // `switch_dispatch` stores the next one before jumping back, all in the same drive. The slot
-    // therefore never enters the frame.
+    // `switch_dispatch` stores the next one before jumping back, all in the same drive. The total
+    // and its bytes are the operands the plan asked to place; `stack` is what the table holds. An
+    // operand the table does not hold is therefore reported as frame -- a regression that drops the
+    // alloca shows up here instead of a hardcoded zero.
     const loop_switch_stack: usize = layout.loop_switch_stack.count();
     var loop_switch_stack_bytes: u64 = 0;
     var loop_switch_it = layout.loop_switch_stack.iterator();
@@ -10760,16 +10771,14 @@ fn reportPlacementCounts(
         const operand_ty = airViewOf(sema).typeOf(dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
         loop_switch_stack_bytes += try operand_ty.abiSizeSema(pt);
     }
-    // The event keeps the placement schema's frame fields even though no loop-switch operand has
-    // a frame placement: the head's store and the re-dispatch's store both run in the same drive
-    // as the head's load, so the stack slot always suffices. The zero frame fields are a guard,
-    // not a measurement: if a change breaks that same-run proof, the operand starts landing in
-    // the frame and the placement-reach gate fails instead of the frame quietly growing.
-    const loop_switch_frame: usize = 0;
-    const loop_switch_frame_bytes: u64 = 0;
-    if (loop_switch_stack + loop_switch_frame > 0) {
+    alwaysAssert(loop_switch_stack <= layout.loop_switch_operands, "loop-switch stack placements exceed the operands");
+    alwaysAssert(loop_switch_stack_bytes <= layout.loop_switch_bytes, "loop-switch stack bytes exceed the operand bytes");
+    const loop_switch_total: usize = layout.loop_switch_operands;
+    const loop_switch_frame = loop_switch_total - loop_switch_stack;
+    const loop_switch_frame_bytes = layout.loop_switch_bytes - loop_switch_stack_bytes;
+    if (loop_switch_total > 0) {
         log.debug("loop-switch-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-            loop_switch_stack + loop_switch_frame,
+            loop_switch_total,
             loop_switch_stack,
             loop_switch_frame,
             loop_switch_stack_bytes,
@@ -10783,7 +10792,7 @@ fn reportPlacementCounts(
     // largest of them, so `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
     const direct = call_direct + resume_direct;
     const stack = alloc_stack + call_stack + container_stack + loop_switch_stack;
-    const frame_count = alloc_frame + call_frame + container_frame + resume_frame;
+    const frame_count = alloc_frame + call_frame + container_frame + resume_frame + loop_switch_frame;
     const total = direct + stack + frame_count;
     const direct_bytes = call_direct_bytes + resume_direct_bytes;
     const stack_bytes = alloc_stack_bytes + call_stack_bytes + container_stack_bytes + loop_switch_stack_bytes;
@@ -11521,10 +11530,10 @@ fn emitPlan(
     }
     if ((try lowerTries(&run)).failureOrNull()) |failure| return .{ .failure = failure };
     if ((try buildOrderWalk(&run)).failureOrNull()) |failure| return .{ .failure = failure };
-    // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: its operand lives
-    // in an AIR slot that the dispatch writes back, so the lowering gives that operand a frame slot
-    // of its own. The containers come from every body the body tree tabled -- a cleanup holds one too --
-    // collected before any append below.
+    // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: each non-zero-width
+    // operand gets an entry-zone alloca that the head stores and loads and every dispatch stores back
+    // (the slot only has to survive the back edge inside one drive). The containers come from every
+    // body the body tree tabled -- a cleanup holds one too -- collected before any append below.
     var loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer loop_switch_insts.deinit(gpa);
     try collectBodyTagged(sema, &run.body_tree, .loop_switch_br, &loop_switch_insts, gpa);

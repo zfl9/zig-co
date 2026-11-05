@@ -1,9 +1,8 @@
 # tests-probe/coroutine-cost -- task memory and resume cost
 
-The probes that produced `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md`.
-They are measurement instruments, not assertions: each prints its reading and exits 0, and the
-runner reports a build or run failure. The reading (and every caveat about it) lives in that
-discussion; this directory only holds the code.
+The probes behind the readings in the table below. They are measurement instruments, not assertions:
+each prints its reading and exits 0, and the runner reports a build or run failure. The reading (and
+every caveat about it) lives in the document the table names; this directory only holds the code.
 
 ## Why a subdirectory
 
@@ -23,13 +22,13 @@ read the external proto tree (`$ZTASK_SRC`, default `~/ztask/src`); without it t
 
 ## Probes
 
-| file | reading | discussion section |
+| file | reading | where it is read |
 |---|---|---|
 | `bench-resume.zig` | single-task resume, `z` / `native` / same-process `pair` | §5.1, §5.2 |
 | `bench-spawn.zig` | spawn + first drive + resume to terminal + free, against a raw alloc/free | §5.6 |
 | `bench-round-robin.zig` | round-robin resume over 10..100k live tasks | §3.4, §5.5 |
 | `bench-wide-dispatch.zig` | 64 sequential suspend points (the lowered zfn's jump table) | §5.4 |
-| `bench-loop-switch-dispatch.zig` | 64-case loop switch: current compare chain (`z`) vs head ordinary switch (`head`) | `docs/open-issues.md` §1.5 |
+| `bench-loop-switch-dispatch.zig` | lowered loop-switch dispatch (`z`) vs head ordinary switch (`head`) | `docs/perf-baseline.md` §2.15；`docs/closed-issues.md`（`zfn 内 loop-switch 的 dispatch 形状`） |
 | `chain-depth-{1,2,4,8,16}.zig` | one suspension per level through a `zcall` chain | §5.3 |
 | `mem-shapes.zig` | resident bytes per task for minimal / medium / big frames | §4.1 |
 | `task-sizes.zig` | head size/offsets and requested allocation bytes | §3.1, §4.3 |
