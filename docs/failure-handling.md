@@ -287,12 +287,25 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   的体树结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。
 - `drive-skip: skipped=...` —— drive 展开循环里保留下来的 z 指令数；不写成 failure。
 - `frame-bytes: pc= params= locals= spills= child= total= align=...` —— 帧字节计数
-  （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。
+  （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
+  帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。
 - `frame-padding: pc= params= locals= spills= child= tail=...` —— 每个分组的 padding。
-- 所有 placement 事件同一形状：`total` 是事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的
-  计数，`*_bytes` 是字节；各放置计数之和等于 `total`（spill 的 `off_frame` 是未落槽部分）。
-  每个 body 的打印顺序是 `alloc` → `call-result` → `value-container` → `resume-value` →
-  `loop-switch` → `locals` → `spills`。
+- placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
+  放置名以逐条 bullet 为准（`alloc` / `value-container` / `loop-switch` 没有 `direct`，
+  `resume-value` 没有 `stack`，`spills` 只分 `frame` / `off_frame`），各放置计数之和等于 `total`。
+  发射条件不对称：`call-result` / `value-container` / `resume-value` 每个 body 都发（`total=0`
+  也发），其余四条只在事件覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是"带该事件的
+  体"而不是"所有体"。每个 body 的打印顺序是 `alloc` → `call-result` → `value-container` →
+  `resume-value` → `loop-switch` → `locals` → `spills` → `frame-bytes` → `frame-padding`。
+- placement 行不带 `func=`：这一块的归属是它**之后最近的一条** `emit: func=N`，不是上一行
+  `plan:`（那行在分析阶段打印，与块不邻接）。`frame-padding` 与 `emit:` 之间还会出现发射期诊断
+  （`live-across-suspend`、`spill-rewrite`、`rewrite-unmodeled`），按函数统计放置时只能顺着
+  `emit:` 认领。
+- 字段顺序是消费者契约而不是排版：`check-placement-reach.py` 钉它读的放置计数（`call-result`
+  的 `direct` / `stack` / `frame`、`value-container` 的 `stack` / `frame`、`resume-value` 的
+  `direct` / `frame`）与 `call-result` / `loop-switch` 的字节尾；`frame-bytes.py` 钉 `locals` /
+  `spills` 的整条尾巴，改坏这两个形状不会报错，只会让对应的聚合段空掉。在行中间插字段是破坏性
+  变更，末尾追加不是。
 - `locals-placement: total=... direct=... stack=... frame=...
   direct_bytes=... stack_bytes=... frame_bytes=... frame_slots=... max_slot_bytes=...` ——
   每个落成的帧上，申请过局部槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
