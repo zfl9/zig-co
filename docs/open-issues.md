@@ -344,3 +344,93 @@ loop-switch／switch-continue／resume-value／zcall-result／zcall-try／value-
 之后已合入的改动）。该文已经声明时点与 pin，所以不算失真，但下次里程碑收口时应按文中给的同一命令
 （`git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP …`，先核对 pin）**整段重测替换**，
 而不是只把总数改一个数。
+
+## 7. zfn 单值/零位判据的清理（open，护栏与维护性）
+
+**状态**：open（2026-11-05 记录）。语义面已经落地：`z-spec.md` §3.1 写明 `params` 只给“声明运行期
+参数中 `typeHasOnePossibleValue` 为 null”的那些，§4.1 写明 `@typeInfo` 看到的是机器签名。下面是
+代码与注释面的待办，四条都不改语义。
+
+### 7.1 空枚举：注释承诺的“按名拒绝”不存在（潜在 ICE）
+
+**症状**：`placeReads` 的注释说“没有运行时位、也没有唯一值的类型（`noreturn`、空枚举）”会被按名
+拒绝；实际只有 `noreturn` 的标记（`Value.@"unreachable"`）会交给读者，空枚举的
+`Sema.typeHasOnePossibleValue` 返回 `.empty_enum_value`，所以它走“取 OPV 常量”那条路。而
+`.empty_enum_value` 在 `lowerValue` 与 `lowerType` 里都是 `unreachable`：空枚举的 tag 是 `u0`，
+`lowerType` 对 `.u0_type` 直接 `unreachable`（零位整数没有 LLVM 表示）。
+
+**为什么还不是 bug**：没有用户形状能把该值送到 backend —— 对它做 store 在 Sema 的 `storePtr2` 里
+因 OPV 被丢弃，`@intFromEnum`/`@tagName` 干净拒绝，`&e` 只产出地址，比较与 `switch` 由 Sema 折叠
+或拒绝。当前可用的空枚举形状（均实测 PASS）：形参 `@spawn(f, .{ undefined, 10 })`、
+`ResumeArg = enum {}` 的 `@resume(t, undefined)`、`Result = enum {}` 的 `@spawn`、以及结果被丢弃的
+`zcall` 返回 `enum {}`。
+
+**修法**（两处都要）：
+1. 改注释：`noreturn` 的唯一值是可命名的 unreachable 标记（codegen 按 unreachable 降）；空枚举的
+   标记不可 lower。`placeReads` 的 `orelse` 分支实际只覆盖 comptime-only 类型。
+2. 在 `placeReads` **真正 redirect 之前**加守卫（读者循环里、`readsNothing`／`store_filled`／`br`
+   三个跳过之后），把潜在 ICE 变成 pass 的命名拒绝：
+   ```zig
+   const placed = if (single) |value| blk: {
+       if (value.toIntern() == .empty_enum_value) return .{ .failure = decodeAirFailure(shape.token()) };
+       break :blk try self.redirectRead(&walker, user, def, value);
+   } else try self.loadRedirect(...);
+   ```
+   不能在 `placeReads` 入口处判断：`zero_width_calls`／`zero_width_yields` 对**没有读者**的零宽值
+   也会调到这里（`zcall` 返回 `enum {}` 且结果被丢弃、`@yield()` 的值无人读），入口处拒绝会把当前
+   可用的形状整体变成编译错。同理不改 `singleValueRef`：`paramNeedsSlot` 必须继续与
+   `Zcu.PerThread` 的 `.arg` 判据一致，否则带空枚举形参的 zfn 会在 `assertParamSlotSequence` 上误报。
+
+**验收**：`tests/zst-*.zig`（46 例）与 13 个 `tests/zfn-param-*` 全 PASS；上面四种空枚举形状的
+探针保持 PASS；`grep -n "empty_enum_value" src/z_lowering.zig` 只剩这一处守卫。
+
+### 7.2 “要不要存储”的三种拼写收敛
+
+**症状**：同一个问题有三种写法 —— `paramNeedsSlot`/`singleValueRef`（OPV）、`hasRuntimeBits`
+（容器、spill、yield、结果、local 等约十处）、`abiSize == 0`（`SlotLayout.init` 的 loop-switch
+操作数）。对运行期有效值三者等价（`struct { u: u0 align(64) }` 的 `@sizeOf` 是 0；`error{}!Empty`
+有错误码，所以有运行期位且非 OPV，两侧都保守地给槽），但没有一处写出这条等价，`abiSize == 0`
+是唯一的异体。
+
+**修法**：loop-switch 改问 `hasRuntimeBits`（`emitSwitch` 的折叠判据已经在用它，两处随之同源）；
+在 `singleValueRef` 的 doc 写下等价及其前提 —— 对能承载运行期值的类型，“单值 ⟺ 无运行期位”，
+comptime-only 类型两者皆否，且被 Sema 的三道门挡在运行期值之外（形参必须声明 `comptime`、结果由
+`failIfComptimeOnlyResult` 拒绝、实参经 `validateRuntimeValue`）。
+
+**验收**：`tests/zst-loop-switch-*.zig`、`tests/loop-switch-stack-placement.zig`、门
+`placement-reach` 全绿；`grep -n "abiSize(zcu) == 0" src/z_lowering.zig` 在 loop-switch 分支清零。
+
+### 7.3 帧表的 owner-nav 回退可能指到别的实例
+
+**症状**：`zfn_frame_types` 同时写 func 键与模板 owner-nav 键（publish 处），`resolveChildFrameType`
+与 `decodeCallSite` 在 func 键缺失时回退到 owner-nav，而 owner-nav 只保存“最后发布的实例”。两个
+实例的帧可以不同：`zfn byLen(comptime N: usize, a: [N]u8, x: u32)` 的 N=0／N=4 两实例，
+`frame-bytes` 读数是 `params=4` 与 `params=8` 字节。回退只在 callee 未发布时可达（ring 或失败的
+callee，编译已在失败中），所以是“靠失败状态挡住”的错答，不是活 bug；但它把跨实例的静默错答留在
+唯一路径上。
+
+**修法**：删掉两处回退；同时删掉 publish 的 owner-nav `put`、`dropFrameKeys` 的 owner-nav
+`swapRemove`（连同它的 doc 与 `emitPlan` 里因此不再使用的 `owner_nav`）。self/mutual spawn 不需要
+它：帧在 `expandSpawn` 之前发布，环里的调用方读的是自己或伙伴已发布的 func 键。`Zcu.zFnTableTyOf`
+的 owner-nav 链对帧表随之空转，不删 —— `zfn_user_ret_types`／`zfn_task_types` 仍靠 nav 键（非泛型
+zfn 的双键登记不变）。
+
+**验收**：`tests/spawn-self-recursive.zig`、`tests/spawn-mutual-recursive.zig`、
+`tests/generic-spawn-two-instances.zig`、`tests/zfn-param-generic-zero-type.zig` 全 PASS；两个不同 N
+的 `byLen` 实例同进程跑；`grep -n "owner_nav" src/z_lowering.zig` 在帧表路径清零
+（`zfn_user_ret_types` 的双键不动）。
+
+### 7.4 零位 local 的声明对齐成本（读数，待记入 perf-baseline）
+
+**事实**：零位 local 仍占槽（地址可观察，`@intFromPtr` 跨挂起必须稳定），声明对齐随之进入帧。探针
+读数（2026-11-05，Debug，stage3 指纹 `2dbd099a`，`--debug-log z_lowering`；三个形状同文件、
+各一个 zfn）：
+
+| 形状 | `frame-bytes` |
+|---|---|
+| `zfn base(x: u32)` | `pc=1 params=4 total=8 align=4` |
+| 加 `var e: Empty`，跨挂起读 `&e` | `pc=1 params=4 spills=8 total=16 align=8` |
+| 加 `var e: struct { u: u0 align(64) }` | `pc=1 params=4 spills=8 total=128 align=64`，`frame-padding: locals=56 tail=56` |
+
+**待办**：在 `docs/perf-baseline.md` 记一行。**不是布局缺陷**：`@intFromPtr(&e)` 的 64 对齐是语义
+要求。复核判据：任何“零位 local 不留槽”的提案必须先证明地址稳定性与声明对齐不被破坏。

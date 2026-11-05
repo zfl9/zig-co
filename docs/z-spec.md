@@ -207,7 +207,8 @@ Frame(f) = {
                // **位宽自适应**：按挂起点数取 u8/u16/u32（见 §3.1）；首入 = 0；
                // @yield/调用结果就绪时写常量（一条 store），
                // 全程无分支：入口恒 `switch(pc)`（无 blockaddress、无 indirectbr ✓）
-    params,    // user params 槽（首入一次性 store）
+    params,    // user params 槽（**按需**：只给不止一个可能值的运行期参数，判据见 §3.1）
+               // 首入一次性 store
     locals,    // 帧内局部存储（**按需**：栈层成立就不进这里，见 §3.1）：用户 `var` 与编译器生成的
                // 局部同等对待 —— 环回携带的循环 switch 操作数、值容器/block 结果、未得栈籍的
                // alloc 局部、调用结果、`@yield` 的 resume 值
@@ -241,6 +242,12 @@ Frame(f) = {
 **帧版式不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后按 `params → locals → spills → child` **组秩递增**
 （`assertLayout` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
 `pc` 位宽自适应（按挂起点数取 u8/u16/u32）；帧起始偏移 = `alignForward(@sizeOf(@Task()), alloc_align)`、对齐 = `frame_align(f)`。
+
+**`params` 的成员判据**：只给**声明运行期参数**里 `typeHasOnePossibleValue` 为 null 的那些，与 callee
+body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param_types` 去掉末尾三个隐藏参数
+（`comptime` 形参在实例化时已不在其中）。单值参数（`void`、`struct {}`、`[0]T`、单变体 `enum`／
+`union(enum)`，以及泛型实例或 `anytype` 绑定到这些类型时）**不占槽、不 store、不 load**，body 对它的
+引用直接绑定该类型的唯一值：零宽 store 在 LLVM 下不可表示，而按声明位置寻址槽会让它后面的参数整体错位。
 
 **成本上界（实测，2026-09-22）**：全量 497 例 / 895 帧 ⇒ 均帧 **15.2 B**（组和 11.9 + padding 3.3）；
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，
@@ -294,6 +301,12 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 测量形状：`tests/zcall-noinline-frame-local.zig`（未内联的子调用前后对同一帧槽的 store/reload）。
 重开判据见 `closed-issues.md` 的“隐藏参数的 `noalias`”。
 
+**反射面看到的是机器签名**：`@typeInfo(@TypeOf(f)).@"fn".params` 是用户参数后接三个无名隐藏参数
+（`*anyopaque`／`*anyopaque`／`?*anyopaque`），`calling_convention` 仍是 `auto`；`comptime` 形参在
+实例化后已不在参数表里。这不是可用的调用通道：普通调用、`@call` 与函数指针 coercion 对 zfn 一律拒绝
+（`function is a zfn; call it with 'zcall'`），所以反射只能看见、不能误用。按参数个数生成代码的
+comptime 助手要把这三个位置算进去（`AstGen.z_hidden_param_count`）。
+
 ### 5. 生命周期闭环
 
 #### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
@@ -310,7 +323,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    - 有 `init` ⇒ `call init(&task.ctx, 第4参...)`，第 4 参是 `init` 的**位置实参元组**
      （在 spawn 处求值；`.{}` ≡ 省略）✓。这是**自引用构造**（`prev = next = self`）唯一可行的通道：
      值必须先落在头上，hook 才拿得到它的地址 ✓。**头在 `@spawn` 返回前已构造完** ✓
-4. **store args → frame.params 槽**（一次性）
+4. **store args → frame.params 槽**（一次性；只存占槽参数，判据见 §3.1）
 5. **立即 call root zfn 的 lowered zfn**（无 arg，不需要 .resuming）
 6. lowered zfn 返回：
    - `.yielded` → state = .yielded（task 挂起，spawn 返回 *@Task()）
@@ -367,9 +380,9 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 #### 5.2 zcall 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
 1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题；
    **首入一次性**——R 标定位于其后，见下；每次重驱都重置则子无限重启，§5.4 整体不成立）
-2. **store args → children.c{k}.params 槽**（首入一次性；参数不可变——args 表达式求值一次；
+2. **store args → children.c{k}.params 槽**（首入一次性；只存占槽参数，见 §3.1；参数不可变——args 表达式求值一次；
    z_task 侧为每次重传（调用实参语义），纯表达式不可区分，有副作用者以一次为准，属有意改进）
-3. **R_k 标定（恢复点；位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒三参 `(task, frame, result)`，user args 只经 `children.c{k}.params` 传递；传 result_ptr = caller 槽，见下条）：
+3. **R_k 标定（恢复点；位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒三参 `(task, frame, result)`，user args 只经 `children.c{k}.params` 传递，单值参数除外（见 §3.1）；传 result_ptr = caller 槽，见下条）：
    - callee `.yielded` → **caller 存自己 frame.pc = R_k 偏移（label − &base）→ return .yielded**（级联挂起）
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 zcall 表达式值 → 继续执行
    （注：旧文"zcall 之后 label"指"参数就绪之后"，非整个表达式之后——否则子永不推进，
@@ -448,7 +461,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 
 ### 6. 关键不变量
 1. **yield/resume 严格配对**：多少次 @yield 就多少次 @resume；多 resume = UB（unreachable）
-2. **参数不可变**：params 槽首入 store 后永不重写；重入只 dispatch 不重 store
+2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
 4. **结果传递**：无 frame.result 字段——result 指针由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传 caller 槽），callee 最终 return 时 result.* = value；无 result 传 null
 5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.spawning/.resuming 是同步执行中的**瞬态**，

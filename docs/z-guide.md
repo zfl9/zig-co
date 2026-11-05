@@ -134,7 +134,7 @@ pub const ZTaskContext = struct {
 **c) 调用面** ✓：
 
 * 像普通函数那样调用 `zfn` ✓（必须走 `zcall` ✓），手工补隐藏参数 ✓，`z` 调用修饰符语法 ✓；
-* `zcall` 的**操作数不是调用** ✓ / 被调者不是 `zfn` ✓ / 实参个数不符 ✓ / 实参是 `void` ✓；
+* `zcall` 的**操作数不是调用** ✓ / 被调者不是 `zfn` ✓ / 实参个数或类型不符（含把 `void` 值传给非 `void` 形参）✓；
 * 在普通 `fn` 或 comptime 里用 `zcall` ✓。
 
 **d) 任务原语的位置** ✓：`@yield` 在普通 `fn` 或 comptime ✓；`@spawn`/`@resume`/`@cancel` 在 comptime ✓；
@@ -149,6 +149,12 @@ pub const ZTaskContext = struct {
 
 > 口径 ✓：**“合法程序零拒绝”** ✓ —— 除上述清单外，任何合法形状都应被接受 ✓；
 > 目前这道线是**语料测得**的 ✓（558 例正例 ＋ 156 种形状组合 ✓），不是形式化保证 ✓。
+
+> **零位形参是支持形状** ✓（不在拒绝清单里）：运行期形参可以是单值类型（`void`、`struct {}`、
+> `[0]T`、单变体 `enum`/`union(enum)`，以及泛型或 `anytype` 实例化成这些的）。它**不占帧槽、不
+> store、不 load**，body 里的引用直接是该类型的唯一值（spec §3.1）；把它写在首位、中间、末位都
+> 一样，后面的形参不会错位 ✓。`Result`/`ResumeArg` 用 `void`/`u0`/单变体 enum 也照常接受
+> （spec §1.3）；只拒绝 comptime-only（`type`/`comptime_int` 之类）。
 
 **f) 嵌套深度包线** ✓（实现策略，不是语言规则）：一个 `zfn` 体的 body 嵌套上限是 **1024 层**
 （`max_body_nesting`）。源级每层条件构造占两级（`then` 与 `else` 各是一个 body），所以相当于
