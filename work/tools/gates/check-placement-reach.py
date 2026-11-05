@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Check that every delivery keeps all of its placements reachable, for call results, container slots
-and resume values.
+"""Check that every delivery keeps all of its placements reachable, for call results, container slots,
+resume values and loop-switch operands.
 
 The emitter places each call result in one of three places: the consumer's own location when a single
 consumer is a delivery shape (`direct`), an entry-zone stack slot when every read stays inside the run
@@ -12,24 +12,30 @@ dispatching: a read that happens before the next suspension reads it in place an
 (`direct`), and only a read that crosses a further suspension needs the one the resume value save
 fills (`frame`). The placements are an optimization, so losing one is not a compile error: values a
 dropped placement carried move back into the frame, the byte count merely reports the growth, and
-every other check stays green while the middle placement quietly stops existing. Which placements a
-program reached is only visible in a run, so this gate reads the counts the lowering prints and fails
-when a placement reports no slot.
+every other check stays green while the middle placement quietly stops existing. A loop-switch
+operand has one placement: the entry-zone alloca that carries the switch's re-dispatch operand
+across the back edge, never the frame. The event still carries the schema's frame fields as a zero
+guard; the gate asserts they stay zero and that `total = stack + frame`, so a change that breaks
+the same-run proof shows up as a red gate rather than a quietly larger frame. Which placements a
+program reached is only visible in a run, so this gate reads the counts the lowering prints and
+fails when a placement reports no slot.
 
-Three pins carry it, one per delivery, and all run in a single engine invocation because the keyword
-filter matches any of the names: `tests/zcall-result-placement.zig` claims all three call-result
-placements, `tests/value-container-placement.zig` claims both container placements, and
-`tests/resume-value-placement.zig` claims both resume-value placements together with the loop shapes that
-make the decision dangerous (a value written and read inside one iteration is safe, a read that
-crosses the iteration's second yield is not). The counts are summed over the lowered zfns of each
-case, and the per-zfn split is not asserted: a refactor may move a slot between zfns as long as every
-placement is still reached somewhere in the case.
+Three pins carry the delivery placements, one per delivery, and all run in a single engine invocation
+because the keyword filter matches any of the names: `tests/zcall-result-placement.zig` claims all
+three call-result placements, `tests/value-container-placement.zig` claims both container
+placements, and `tests/resume-value-placement.zig` claims both resume-value placements together
+with the loop shapes that make the decision dangerous (a value written and read inside one iteration
+is safe, a read that crosses the iteration's second yield is not). A fourth pin,
+`tests/loop-switch-stack-placement.zig`, suspends inside a loop-switch case and re-dispatches after
+the resume, so the operand's stack count must stay nonzero. The counts are summed over the lowered
+zfns of each case, and the per-zfn split is not asserted: a refactor may move a slot between zfns as
+long as every placement is still reached somewhere in the case.
 
 Blind spots, by construction:
   * the gate proves a placement is reachable, not that it is chosen whenever it applies, so a rule
     that kept one slot on the stack placement while sending every other one to the frame would pass;
-  * it is tied to three cases, so a change that makes any case reach its placements from different
-    zfns is reported even when all three deliveries are intact;
+  * it is tied to four cases, so a change that makes any case reach its placements from different
+    zfns is reported even when all four deliveries are intact;
   * the count lines themselves are trusted, so a placement whose counting is wrong in both
     directions reads as present.
 
@@ -48,17 +54,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins, sum_event_fields  # noqa: E402 (sibling helper, located by its own marker)
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
-CASES = ("zcall-result-placement", "value-container-placement", "resume-value-placement")
+CASES = (
+    "zcall-result-placement",
+    "value-container-placement",
+    "resume-value-placement",
+    "loop-switch-stack-placement",
+)
 RUN_ROOT = "work/log/gate-placement-reach"
 CALL_RESULT_PLACEMENTS = ("direct", "stack", "frame")
 CONTAINER_PLACEMENTS = ("stack", "frame")
 RESUME_VALUE_PLACEMENTS = ("direct", "frame")
+LOOP_SWITCH_PLACEMENTS = ("total", "stack", "frame", "stack_bytes", "frame_bytes")
 CALL_RESULT_LINE = re.compile(
     r"call-result-placement: total=\d+ direct=(\d+) stack=(\d+) frame=(\d+)"
     r" direct_bytes=\d+ stack_bytes=\d+ frame_bytes=\d+"
 )
 CONTAINER_LINE = re.compile(r"value-container-placement: total=\d+ stack=(\d+) frame=(\d+)")
 RESUME_VALUE_LINE = re.compile(r"resume-value-placement: total=\d+ direct=(\d+) frame=(\d+)")
+LOOP_SWITCH_LINE = re.compile(
+    r"loop-switch-placement: total=(\d+) stack=(\d+) frame=(\d+)"
+    r" stack_bytes=(\d+) frame_bytes=(\d+)"
+)
 
 
 def count_totals(pins, case: str, pattern: re.Pattern, fields: int) -> list[int]:
@@ -73,6 +89,7 @@ def main() -> int:
     pins = run_pins(CASES, RUN_ROOT)
     pins.require_pass()
     gaps: list[str] = []
+    faults: list[str] = []
     for case, pattern, names in (
         (CASES[0], CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS),
         (CASES[1], CONTAINER_LINE, CONTAINER_PLACEMENTS),
@@ -82,8 +99,27 @@ def main() -> int:
         summary = " ".join(f"{name}={count}" for name, count in zip(names, totals))
         print(f"{case}: {summary} total={sum(totals)}")
         gaps += [f"{case}:{name}" for name, count in zip(names, totals) if count == 0]
+    # The loop-switch event keeps the whole placement schema, so it is read as one line rather than
+    # as a subset: `stack` must carry the operand, the frame fields must stay zero, and `total` must
+    # be their sum.
+    loop_totals = count_totals(pins, CASES[3], LOOP_SWITCH_LINE, len(LOOP_SWITCH_PLACEMENTS))
+    total, stack, frame, stack_bytes, frame_bytes = loop_totals
+    print(
+        f"{CASES[3]}: total={total} stack={stack} frame={frame} "
+        f"stack_bytes={stack_bytes} frame_bytes={frame_bytes}"
+    )
+    if stack == 0:
+        gaps.append(f"{CASES[3]}:stack")
+    if total != stack + frame:
+        faults.append(f"{CASES[3]}: total {total} != stack {stack} + frame {frame}")
+    if frame != 0 or frame_bytes != 0:
+        faults.append(f"{CASES[3]}: loop-switch operand reached the frame")
+    if stack > 0 and stack_bytes == 0:
+        faults.append(f"{CASES[3]}: {stack} stack slot(s) but no stack bytes")
     if gaps:
         sys.exit(f"placement gap: no slot reached {', '.join(gaps)}")
+    if faults:
+        sys.exit("loop-switch placement shape broken: " + "; ".join(faults))
     return 0
 
 

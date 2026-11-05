@@ -40,8 +40,8 @@ PROMOTION_RE = re.compile(r"local-promotion: reason=(\w+)")
 # frame slot, so the gap between the two numbers is what the linear test keeps in registers.
 SPILL_RE = re.compile(r"spills-placement: total=(\d+) frame=(\d+) off_frame=\d+ frame_bytes=\d+")
 # The same question for the locals group: call results, containers, allocs, resume values and
-# loop-switch operands that asked for a slot against the ones that took one. The gap is what the
-# delivery placements kept on the stack or delivered in place.
+# loop-switch operands that asked for a slot against the ones that took a frame slot. The gap is
+# direct delivery or an entry-zone stack slot.
 LOCALS_PLACEMENT_RE = re.compile(
     r"locals-placement: total=(\d+) direct=\d+ stack=\d+ frame=(\d+) "
     r"direct_bytes=\d+ stack_bytes=\d+ frame_bytes=(\d+) frame_slots=(\d+) "
@@ -194,7 +194,7 @@ def main() -> int:
         print(f"{'off frame':>12} {off_frame:>8} ({100 - share:.1f}%)")
         print(
             f"  over {local_lines} planned body(ies) in {local_cases} case(s); "
-            "loop-switch operands have no other placement"
+            "the gap is the direct and stack placements"
         )
         if local_bytes != totals[GROUPS.index("locals")]:
             sys.exit(

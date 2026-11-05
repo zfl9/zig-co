@@ -61,12 +61,14 @@ zfn name(params) T { body }
 - zcall 的 callee 必须是 zfn；普通 fn 调用用普通语法 `foo()`
   - callee 可为**限定名**或**方法**语法（`zcall ns.helper(v)` / `zcall obj.method(v)`）：receiver 作为**首个实参**传递，照常占用一个帧槽；callee 仍必须是 zfn
 
-> **当前限制 / 开放优化（zfn 内的 loop-switch dispatch）**：`loop_switch_br` 进入 zfn 后被扁平化，
-> `z_lowering` 当前用比较链 ＋ frame 槽发射；上游普通 fn 的同一指令仍由后端按原生 case block ＋
-> jump table/switch 发射，不受影响。纯 VM dispatch（无 suspend/zcall）应写普通 fn：zfn 至少需要一个
-> z 元素，且只有普通 fn 保留 direct-threading。A（head 共享 `switch_br`，保留内联）与 stack/frame
-> 槽位优化在 `docs/open-issues.md` §1.5／§1.4 评估；用 `blockaddress`/`indirectbr` 复刻上游跳表不作为
-> 默认路径（会牺牲内联），判词见 `docs/closed-issues.md`。
+> **zfn 内的 loop-switch dispatch（现行形状）**：`loop_switch_br` 进入 zfn 后被扁平化；lowering 的
+> head 把初始操作数存进 entry-zone stack 槽并开 label，随后用与普通 `switch_br` 相同的 master
+> `switch_br` 派发；`switch_dispatch` 只存下一个操作数并跳回 head。case hints 与 else hint 都随
+> switch payload 保留；不引入 `blockaddress`/`indirectbr`，lowered zfn 仍可内联。上游普通 fn 的同一
+> 指令仍由后端按原生 case block ＋ jump table/switch 发射，不受影响。纯 VM dispatch（无
+> suspend/zcall）应写普通 fn：zfn 至少需要一个 z 元素，且只有普通 fn 保留 direct-threading。用
+> `blockaddress`/`indirectbr` 复刻上游跳表不作为默认路径（会牺牲内联），判词见
+> `docs/closed-issues.md`。
 
 #### 1.2 原语（全部独立 ZIR tag）
 | 原语 | 语法 | 可用位置 | 语义 |

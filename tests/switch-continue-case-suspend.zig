@@ -8,8 +8,8 @@ pub const ZTaskContext = struct {
 const State = enum { start, spin, done };
 
 // The suspension sits inside a loop-switch case body, so the run that resumes into that case
-// reaches the re-dispatch in a later run than the head: the operand slot has to cross the run
-// boundary, not just the back edge.
+// reaches the re-dispatch in a later run than the head. The slot itself still only spans the back
+// edge: the re-dispatch stores the next operand in the resumed run and the head loads it there.
 zfn machine() u32 {
     var acc: u32 = 1;
     sw: switch (@as(State, .start)) {

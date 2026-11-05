@@ -7,6 +7,8 @@
 // weights as its plain twin. A `cold` prong is not a weight -- it is an `llvm.assume` with a
 // `"cold"` operand bundle -- and the wide switch puts its eleventh case and its else prong past the
 // first ten-prong hint bag, so both the packing boundary and the block-level marker are exercised.
+// The loop switch reuses `plain_switch`'s case list and hints; its own plain twin is the value
+// control, because the backend's loop-switch jump table does not carry the case weights.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -141,6 +143,69 @@ zfn hinted_wide_switch(x: u32) u32 {
     }
 }
 
+fn plain_loop_switch(x: u32) u32 {
+    var operand = x;
+    var rounds: u32 = 0;
+    sw: switch (operand) {
+        0, 5 => {
+            @branchHint(.unlikely);
+            rounds += 1;
+            operand = 1;
+            if (rounds < 4) continue :sw operand;
+        },
+        1 => {
+            rounds += 1;
+            operand = 2;
+            if (rounds < 4) continue :sw operand;
+        },
+        2...4 => {
+            @branchHint(.unlikely);
+            rounds += 1;
+            operand = 5;
+            if (rounds < 4) continue :sw operand;
+        },
+        else => {
+            @branchHint(.likely);
+            rounds += 1;
+            operand = 1;
+            if (rounds < 4) continue :sw operand;
+        },
+    }
+    return rounds;
+}
+
+zfn hinted_loop_switch(x: u32) u32 {
+    _ = @yield();
+    var operand = x;
+    var rounds: u32 = 0;
+    sw: switch (operand) {
+        0, 5 => {
+            @branchHint(.unlikely);
+            rounds += 1;
+            operand = 1;
+            if (rounds < 4) continue :sw operand;
+        },
+        1 => {
+            rounds += 1;
+            operand = 2;
+            if (rounds < 4) continue :sw operand;
+        },
+        2...4 => {
+            @branchHint(.unlikely);
+            rounds += 1;
+            operand = 5;
+            if (rounds < 4) continue :sw operand;
+        },
+        else => {
+            @branchHint(.likely);
+            rounds += 1;
+            operand = 1;
+            if (rounds < 4) continue :sw operand;
+        },
+    }
+    return rounds;
+}
+
 fn expectPlain(value: u32, want: u32) !void {
     if (value != want) return error.PlainResult;
 }
@@ -183,6 +248,10 @@ pub fn main() !void {
     try expectPlain(plain_switch(other), 4);
     try expectPlain(plain_switch(in_range), 3);
     try expectPlain(plain_switch(five), 1);
+    try expectPlain(plain_loop_switch(zero), 4);
+    try expectPlain(plain_loop_switch(one), 4);
+    try expectPlain(plain_loop_switch(in_range), 4);
+    try expectPlain(plain_loop_switch(out_of_range), 4);
     try expectPlain(plain_wide_switch(zero), 100);
     try expectPlain(plain_wide_switch(seven), 107);
     try expectPlain(plain_wide_switch(ten), 110);
@@ -197,6 +266,10 @@ pub fn main() !void {
     try expectTask(alloc, hinted_switch, other, 4);
     try expectTask(alloc, hinted_switch, in_range, 3);
     try expectTask(alloc, hinted_switch, five, 1);
+    try expectTask(alloc, hinted_loop_switch, zero, 4);
+    try expectTask(alloc, hinted_loop_switch, one, 4);
+    try expectTask(alloc, hinted_loop_switch, in_range, 4);
+    try expectTask(alloc, hinted_loop_switch, out_of_range, 4);
     try expectTask(alloc, hinted_wide_switch, zero, 100);
     try expectTask(alloc, hinted_wide_switch, seven, 107);
     try expectTask(alloc, hinted_wide_switch, ten, 110);

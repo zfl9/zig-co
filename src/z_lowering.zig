@@ -6283,27 +6283,6 @@ const LowerWriter = struct {
         } } });
     }
 
-    fn appendCmpGte(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .cmp_gte, .data = .{ .bin_op = .{
-            .lhs = lhs,
-            .rhs = rhs,
-        } } });
-    }
-
-    fn appendCmpLte(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .cmp_lte, .data = .{ .bin_op = .{
-            .lhs = lhs,
-            .rhs = rhs,
-        } } });
-    }
-
-    fn appendBoolAnd(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .bool_and, .data = .{ .bin_op = .{
-            .lhs = lhs,
-            .rhs = rhs,
-        } } });
-    }
-
     fn appendBoolOr(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInstIndex(.{ .tag = .bool_or, .data = .{ .bin_op = .{
             .lhs = lhs,
@@ -8450,18 +8429,18 @@ const Emitter = struct {
 
     /// Lay down a source switch, in the shape its re-entry needs.
     ///
-    /// A regular `switch_br` is emitted as one `switch_br` over the source's items, ranges and
-    /// prong hints, with a `z_br` to each case label as that case's body; codegen then sees the
-    /// same dispatch (and the same weights) a plain function's switch gives it, instead of an
-    /// O(N) compare chain whose recovery into a switch or range check is LLVM's decision.
+    /// A regular `switch_br` and a `loop_switch_br` are both emitted as one `switch_br` over the
+    /// source's items, ranges and prong hints, with a `z_br` to each case label as that case's
+    /// body; codegen then sees the same dispatch (and the same weights) a plain function's switch
+    /// gives it, instead of an O(N) compare chain whose recovery into a switch or range check is
+    /// LLVM's decision.
     ///
-    /// A `loop_switch_br` cannot use that shape: a `continue :label <operand>` re-enters its own
-    /// dispatch, so the operand cannot be read once where the switch stands. The head stores the
-    /// initial operand into the frame slot the plan gave the switch and opens the label every
-    /// `switch_dispatch` jumps back to; the dispatch is a compare chain over a fresh load of that
-    /// slot, each case's items and ranges compared in source order (first match wins), with the
-    /// case's `@branchHint` on the comparisons that test it. The chain has no single switch edge
-    /// to weight, which is why the loop shape cannot carry an else hint of its own.
+    /// A `loop_switch_br` cannot read its operand once where the switch stands: a
+    /// `continue :label <operand>` re-enters the same dispatch. The head stores the initial operand
+    /// into the entry-zone slot the plan gave the switch and opens the label every
+    /// `switch_dispatch` jumps back to; the switch reads a fresh load of that slot, so a
+    /// re-dispatch only has to store the next operand and branch back. The switch carries the
+    /// source's per-case hints and its else hint like any other master switch.
     ///
     /// An operand with no runtime bits has nothing to compare, so a type with one possible value
     /// folds the whole case list into one branch (see the fold before the head). A failure names a
@@ -8538,14 +8517,15 @@ const Emitter = struct {
             }
         }
         // A loop switch re-enters its own dispatch, so its operand cannot be read once
-        // where the switch stands: the head stores the initial operand into the frame
+        // where the switch stands: the head stores the initial operand into the entry-zone
         // slot the plan gave this switch, opens the label its `switch_dispatch`
-        // instructions jump back to, and compares a fresh load of that slot there.
+        // instructions jump back to, and reads a fresh load of that slot there. The switch the
+        // head emits is the same `switch_br` a regular switch uses.
         if (tagOf(self.sema, inst) == .loop_switch_br) {
             const head_label = self.next_label;
             self.next_label += 1;
             try self.loop_switch_head.put(self.gpa, inst, head_label);
-            if (self.tables.loop_switch_ptr.get(inst)) |slot_ptr| {
+            if (self.layout.loop_switch_stack.get(inst)) |slot_ptr| {
                 const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
                 try self.body.append(self.gpa, head);
                 try self.emitLabel(head_label);
@@ -8569,72 +8549,32 @@ const Emitter = struct {
             // Straight to the case the operand's one value selects: a dispatch here would compare a
             // value with no bits, and every comparison it made would have come out true.
             try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[case_body]));
-        } else if (tagOf(self.sema, inst) == .switch_br) {
-            // A regular switch keeps its dispatch shape: one `switch_br` over the source's items,
-            // ranges and prong hints, each case body a jump to the label the walk lays down below.
-            // The chain the loop switch needs would leave codegen to recover the switch from O(N)
-            // comparisons; that recovery is not guaranteed for every shape.
-            if (case_body_ids.items.len == 0) {
-                // Nothing tests the operand, so the switch is the else path itself.
-                try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
-            } else {
-                const plan_cases = try self.gpa.alloc(SwitchCasePlan, case_body_ids.items.len);
-                defer self.gpa.free(plan_cases);
-                var item_cursor: usize = 0;
-                var range_cursor: usize = 0;
-                for (plan_cases, case_body_ids.items, case_item_counts.items, case_range_counts.items, case_hints.items) |*plan_case, case_body, count, range_count, case_hint| {
-                    plan_case.* = .{
-                        .items = case_items.items[item_cursor..][0..count],
-                        .ranges = case_ranges.items[range_cursor..][0..range_count],
-                        // The jump is built here, before the switch payload: that payload is
-                        // written in one reserved stretch.
-                        .body = try self.writer.appendZBr(self.plan.body_label.items[case_body]),
-                        .hint = case_hint,
-                    };
-                    item_cursor += count;
-                    range_cursor += range_count;
-                }
-                const else_jump = try self.writer.appendZBr(self.plan.body_label.items[else_body_id]);
-                try self.body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, else_jump, else_hint));
-            }
+        } else if (case_body_ids.items.len == 0) {
+            // Nothing tests the operand, so the switch is the else path itself. A plain switch with
+            // only an else body and a loop switch whose case list is empty both land here.
+            try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
         } else {
-            // Only a loop switch is left: it re-enters its own dispatch, so it needs the chain.
+            // Both tags use one `switch_br`: a regular switch reads its operand where it stands,
+            // and a loop switch reads the load the head laid down. The head's back edge makes the
+            // switch re-execute, so a `continue` needs no second copy of the case plan.
+            const plan_cases = try self.gpa.alloc(SwitchCasePlan, case_body_ids.items.len);
+            defer self.gpa.free(plan_cases);
             var item_cursor: usize = 0;
             var range_cursor: usize = 0;
-            for (case_body_ids.items, case_item_counts.items, case_range_counts.items, case_hints.items) |case_body, count, range_count, case_hint| {
-                const case_label = self.plan.body_label.items[case_body];
-                for (case_items.items[item_cursor..][0..count]) |item| {
-                    const cmp = try self.writer.appendCmpEq(switch_operand, item);
-                    const miss_label = self.next_label;
-                    self.next_label += 1;
-                    try self.body.appendSlice(self.gpa, &.{
-                        cmp,
-                        try self.writer.appendZCondBr(cmp.toRef(), case_label, miss_label, .{ .then_prong = case_hint }),
-                    });
-                    try self.emitLabel(miss_label);
-                }
+            for (plan_cases, case_body_ids.items, case_item_counts.items, case_range_counts.items, case_hints.items) |*plan_case, case_body, count, range_count, case_hint| {
+                plan_case.* = .{
+                    .items = case_items.items[item_cursor..][0..count],
+                    .ranges = case_ranges.items[range_cursor..][0..range_count],
+                    // The jump is built here, before the switch payload: that payload is
+                    // written in one reserved stretch.
+                    .body = try self.writer.appendZBr(self.plan.body_label.items[case_body]),
+                    .hint = case_hint,
+                };
                 item_cursor += count;
-                // A range case is an inclusive interval, so it takes two comparisons the
-                // case label sees as one condition: the same chain shape as an item, with
-                // the conjunction standing in for the equality. Emitting one condition
-                // per range and leaving the case order alone keeps first-match-wins.
-                for (case_ranges.items[range_cursor..][0..range_count]) |range| {
-                    const cmp_lo = try self.writer.appendCmpGte(switch_operand, range[0]);
-                    const cmp_hi = try self.writer.appendCmpLte(switch_operand, range[1]);
-                    const both = try self.writer.appendBoolAnd(cmp_lo.toRef(), cmp_hi.toRef());
-                    const miss_label = self.next_label;
-                    self.next_label += 1;
-                    try self.body.appendSlice(self.gpa, &.{
-                        cmp_lo,
-                        cmp_hi,
-                        both,
-                        try self.writer.appendZCondBr(both.toRef(), case_label, miss_label, .{ .then_prong = case_hint }),
-                    });
-                    try self.emitLabel(miss_label);
-                }
                 range_cursor += range_count;
             }
-            try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
+            const else_jump = try self.writer.appendZBr(self.plan.body_label.items[else_body_id]);
+            try self.body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, else_jump, else_hint));
         }
         for (case_body_ids.items) |case_body| {
             if ((try self.emitBody(case_body, join)).failureOrNull()) |failure|
@@ -9021,7 +8961,7 @@ const Emitter = struct {
         const br = dataOf(self.sema, inst).br;
         const head_label = self.loop_switch_head.get(br.block_inst) orelse
             return .{ .failure = decodeAirFailure("body-walk-dispatch-head") };
-        if (self.tables.loop_switch_ptr.get(br.block_inst)) |slot_ptr| {
+        if (self.layout.loop_switch_stack.get(br.block_inst)) |slot_ptr| {
             if (br.operand.toIndexAllowNone()) |operand_inst| {
                 // Same rule as the switch head: a call result still standing here has no
                 // register to store, so the read shape would have failed first.
@@ -10077,10 +10017,6 @@ const PlanTables = struct {
     /// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
     /// is what outlives it.
     yield_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    /// Frame slot holding a loop switch's operand: the head dispatch loads it and every
-    /// `switch_dispatch` stores the next operand there before handing control back.
-    loop_switch_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    loop_switch_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 
     fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
         var site_it = self.call_site_of.valueIterator();
@@ -10101,8 +10037,6 @@ const PlanTables = struct {
         self.zero_width_calls.deinit(gpa);
         self.yield_slot_requests.deinit(gpa);
         self.yield_slot.deinit(gpa);
-        self.loop_switch_slot.deinit(gpa);
-        self.loop_switch_ptr.deinit(gpa);
     }
 
     /// What the body holds: every call site (decoded once, because the decode can fail), the
@@ -10331,6 +10265,10 @@ const SlotLayout = struct {
     local_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+    /// Entry-zone allocas holding a loop switch's operand. The head stores the initial operand and
+    /// every `switch_dispatch` stores the next one before jumping back, so the slot only has to
+    /// survive the back edge inside one drive; the entry zone reissues it at the start of each drive.
+    loop_switch_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     /// Yield resume values read straight out of the task payload. The driver writes the argument
     /// before dispatching, and every read of such a value happens in the run that resumes past the
     /// yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
@@ -10356,18 +10294,21 @@ const SlotLayout = struct {
         for (user_param_insts.items) |arg_inst| {
             try frame.appendParamSlot(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
         }
-        // A loop switch keeps its operand in the frame: the head dispatch loads the slot, and every
-        // `switch_dispatch` stores the next operand there before handing control back. The slot is
-        // the switch's re-dispatch state across the back edge; a `switch_dispatch` may run after a
-        // case body resumes, and the implementation places every non-zero operand in the frame
-        // rather than proving a same-run alloca for each store/head-load pair. A zero-width operand
-        // (`switch (@as(void, {}))`) has nothing to carry across that edge: it gets no slot, so the
-        // head emits neither a store nor a load and a re-dispatch only branches back.
+        // A loop switch's operand is the switch's re-dispatch state: the head stores the initial
+        // operand and every `switch_dispatch` stores the next one before jumping back to the head.
+        // Both stores and the head's load run in the same drive -- a resume enters the continuation
+        // after the yield, never the head -- so an entry-zone alloca is enough and the slot never
+        // has to outlive the run. The alloca is issued here, before the entry dispatch; a
+        // continuation resumed in a later drive writes and reads the alloca that drive reissued, not
+        // a previous drive's stack address. A zero-width operand (`switch (@as(void, {}))`) has
+        // nothing to carry across the back edge: it gets no slot, so the head emits neither a store
+        // nor a load and a re-dispatch only branches back.
         for (loop_switch_insts.items) |inst| {
             const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
             if (operand_ty.abiSize(zcu) == 0) continue;
-            const slot = try frame.appendLocalSlot(gpa, operand_ty.toIntern());
-            try tables.loop_switch_slot.put(gpa, inst, slot);
+            const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, operand_ty));
+            try emitted_body.append(gpa, alloc_inst);
+            try layout.loop_switch_stack.put(gpa, inst, alloc_inst);
         }
         // A value container takes the same placements a call result does: writes and reads that
         // share one run need no frame space, so the slot becomes an entry-zone alloca instead. The
@@ -10523,6 +10464,7 @@ const SlotLayout = struct {
         self.local_stack.deinit(gpa);
         self.call_result_stack.deinit(gpa);
         self.value_container_stack.deinit(gpa);
+        self.loop_switch_stack.deinit(gpa);
         self.yield_direct.deinit(gpa);
     }
 };
@@ -10700,18 +10642,31 @@ fn reportPlacementCounts(
         resume_frame_bytes,
     });
 
-    // Loop-switch operands are the one local category with only a frame placement: the head
-    // dispatch loads the slot and a re-dispatch stores the next operand through it.
-    const loop_switch_frame: usize = tables.loop_switch_slot.count();
-    var loop_switch_frame_bytes: u64 = 0;
-    var loop_switch_it = tables.loop_switch_slot.iterator();
+    // A loop switch's operand only has to survive the back edge inside one drive, so the lowering
+    // puts it in an entry-zone alloca: the head stores the initial operand and every
+    // `switch_dispatch` stores the next one before jumping back, all in the same drive. The slot
+    // therefore never enters the frame.
+    const loop_switch_stack: usize = layout.loop_switch_stack.count();
+    var loop_switch_stack_bytes: u64 = 0;
+    var loop_switch_it = layout.loop_switch_stack.iterator();
     while (loop_switch_it.next()) |entry| {
         const operand_ty = airViewOf(sema).typeOf(dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
-        loop_switch_frame_bytes += try operand_ty.abiSizeSema(pt);
+        loop_switch_stack_bytes += try operand_ty.abiSizeSema(pt);
     }
-    if (loop_switch_frame > 0) {
-        log.debug("loop-switch-placement: total={d} frame={d} frame_bytes={d}", .{
-            loop_switch_frame, loop_switch_frame, loop_switch_frame_bytes,
+    // The event keeps the placement schema's frame fields even though no loop-switch operand has
+    // a frame placement: the head's store and the re-dispatch's store both run in the same drive
+    // as the head's load, so the stack slot always suffices. The zero frame fields are a guard,
+    // not a measurement: if a change breaks that same-run proof, the operand starts landing in
+    // the frame and the placement-reach gate fails instead of the frame quietly growing.
+    const loop_switch_frame: usize = 0;
+    const loop_switch_frame_bytes: u64 = 0;
+    if (loop_switch_stack + loop_switch_frame > 0) {
+        log.debug("loop-switch-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+            loop_switch_stack + loop_switch_frame,
+            loop_switch_stack,
+            loop_switch_frame,
+            loop_switch_stack_bytes,
+            loop_switch_frame_bytes,
         });
     }
 
@@ -10720,11 +10675,11 @@ fn reportPlacementCounts(
     // `frame`; `frame_bytes` is the byte sum of the frame fields, and `max_slot_bytes` the
     // largest of them, so `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
     const direct = call_direct + resume_direct;
-    const stack = alloc_stack + call_stack + container_stack;
-    const frame_count = alloc_frame + call_frame + container_frame + resume_frame + loop_switch_frame;
+    const stack = alloc_stack + call_stack + container_stack + loop_switch_stack;
+    const frame_count = alloc_frame + call_frame + container_frame + resume_frame;
     const total = direct + stack + frame_count;
     const direct_bytes = call_direct_bytes + resume_direct_bytes;
-    const stack_bytes = alloc_stack_bytes + call_stack_bytes + container_stack_bytes;
+    const stack_bytes = alloc_stack_bytes + call_stack_bytes + container_stack_bytes + loop_switch_stack_bytes;
     const frame = &layout.frame;
     const local_start = frame.localBase();
     const local_end: u32 = if (frame.has_spills)
@@ -10975,7 +10930,7 @@ const BodyPrologue = struct {
     ///
     /// Answers `false` when the operand walk does not model a reader: the shape it cannot enumerate
     /// is a failure the caller has to report, not a failure to allocate. Every prologue step that
-    /// walks answers this way; `emitDispatchSlots`, which walks nothing, is the one that does not.
+    /// walks answers this way.
     fn emitSpills(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
         // The users index was built before this material existed, so the walk below visits the
         // instructions that existed then; the material itself carries no cross-suspend operand.
@@ -11022,32 +10977,6 @@ const BodyPrologue = struct {
             }
         }
         return .{ .ok = {} };
-    }
-
-    /// Issue the dispatch slot pointers in the prologue, like every other slot. A re-drive runs
-    /// that zone again, so a continuation loads and stores the slot this drive owns. A zero-width
-    /// operand took no frame slot (the frame block above ties slot presence to width), so it has no
-    /// slot pointer either: the head and the dispatch arms read that absence as "no store".
-    /// Lay down the frame slot pointer of every loop-switch operand, keyed by the switch: the head
-    /// loads it, and each `switch_dispatch` stores the next operand through it before handing control
-    /// back.
-    ///
-    /// Answers nothing but OOM, which is the whole difference from the steps around it: this one reads
-    /// the plan's tables and appends a field pointer, so no walk stands between it and the AIR and
-    /// nothing here can fail.
-    fn emitDispatchSlots(self: *BodyPrologue, insts: []const Air.Inst.Index) Zcu.SemaError!void {
-        for (insts) |inst| {
-            const slot = self.tables.loop_switch_slot.get(inst) orelse continue;
-            const operand = dataOf(self.sema, inst).pl_op.operand;
-            const operand_ty = airViewOf(self.sema).typeOf(operand, &self.pt.zcu.intern_pool);
-            const field_ptr = try self.writer.appendFieldPtr(
-                Air.internedToRef((try naturalPtrType(self.pt, operand_ty)).toIntern()),
-                self.frame_ptr_inst.toRef(),
-                slot,
-            );
-            try self.emitted_body.append(self.gpa, field_ptr);
-            try self.tables.loop_switch_ptr.put(self.gpa, inst, field_ptr);
-        }
     }
 
     /// Point every reader of `def` at a fresh load of `slot_ptr`, or, when the value has no runtime
@@ -11603,7 +11532,6 @@ fn emitPlan(
     };
     if ((try prologue.rewriteStorage()).failureOrNull()) |failure| return .{ .failure = failure };
     if ((try prologue.emitSpills()).failureOrNull()) |failure| return .{ .failure = failure };
-    try prologue.emitDispatchSlots(loop_switch_insts.items);
     if ((try prologue.placeContainerReads()).failureOrNull()) |failure| return .{ .failure = failure };
     if ((try prologue.placeCallResultReads()).failureOrNull()) |failure| return .{ .failure = failure };
     if ((try prologue.placeYieldReads(params.task)).failureOrNull()) |failure| return .{ .failure = failure };

@@ -192,154 +192,6 @@ ZLabel9:                             ; done 路：%5 的唯一读者
 
 **复现**：§4 的优化面取证命令 ＋ 上面的形状（两个形状都要跑：一个量收益，一个量回退）。
 
-### 1.4 loop-switch 操作数一律进 frame（open，优化质量）
-
-**状态**：open（2026-11-05 复核；不影响正确性）。与 §1.2、§1.3 同属“没有证明就进帧”的保守放置。
-
-**症状**：`SlotLayout.init` 对每个非零宽 `loop_switch_br` 操作数直接 `frame.appendLocalSlot`，所以
-`loop-switch-placement` 永远是 `frame=total`，没有 stack 路径。历史全量读数（2026-10-27，631 例）是
-15 个操作数 / 15 个 frame（见 `docs/discussions/2026-10-26-alloc-promotion-on-demand.md` §6.5）；本轮
-`switch-continue` 12 例子集也仍是每个事件 `frame=total`。操作数多为 1–4 B，单看字节不大，但会白占
-`frame.locals`，并让 `frame-bytes` 的 locals 读数偏高。
-
-**机理**：loop-switch 槽只在两处访问：
-
-- head：把初始操作数 store 进槽，紧接着 load 出来比较；
-- 每个 `switch_dispatch`：store 下一个操作数，然后跳回 head，head 立即 load。
-
-每次 store 到对应 load 之间没有挂起点。resume 的 entry dispatch 直接跳到 yield 后的 continuation，
-不会回到 head；continuation 里的 `switch_dispatch` 先 store、再跳 head，head load 仍在同一个 run。
-entry-zone alloca 每次 drive 都在 entry dispatch 之前重跑，所以 continuation 用的是本 drive 的新
-alloca，不是上一次 drive 的旧栈地址。
-
-因此当前证据指向：**所有**非零宽 loop-switch 槽都可以用 entry-zone stack alloca。它不是“有些操作数
-跨挂起、有些没有”的分档问题；至少应先尝试全栈，再谈按形状分档。这里不能套用普通值的“读者是否跨
-挂起”判据：槽的读者只有 head load，而 store→head-load 是构造上相邻的。
-
-**修法**：
-
-1. 在 `SlotLayout.init` 把 loop-switch 槽从 `appendLocalSlot` 改为 `writer.appendAlloc` ＋
-   `emitted_body.append`（与 call-result/value-container 的 stack 放置同路），`loop_switch_ptr`
-   指向这个 alloca。
-2. `loop-switch-placement` 字段跟着改：可以变成 `total= stack= stack_bytes=`，也可以并入现有 stack
-   计数；`frame-bytes.py` 与 `log-schema` 同步。
-3. 确保所有 head/dispatch 读写使用本 drive 的 alloca；不要把这个指针跨 drive 保存。
-
-**验收**：
-
-1. `tests/switch-continue-case-suspend.zig`、`tests/switch-continue-*.zig`、`tests/loop-switch*.zig`、
-   `tests/zst-loop-switch-*.zig` 全绿；yield 后 re-dispatch 仍进入正确 case。
-2. 同轮 `frame-bytes`：`locals` 字节按操作数类型下降；`loop-switch-placement` 不再报 frame（或改报
-   stack）。
-3. `frame-bytes.py` 对账、`log-schema`、`placement-reach` 通过；事件 schema 若改成 stack，同步
-   `check-log-schema.py` 与 `docs/failure-handling.md`。
-4. 至少 loop-switch ＋ switch-continue 子集的读数记入本条，确认没有值断言回归。
-
-**回归钉**：现有 `tests/loop-switch*.zig` / `tests/switch-continue-*.zig`；新增
-`tests/loop-switch-stack-placement.zig`（或等价探针），钉住 `loop-switch-placement` 的 stack 计数与
-运行值。
-
-**非目标**：把 `loop_switch_br` 的比较链改成 master `switch_br`。这是独立的派发形状问题，见 §1.5
-的 A；本项只改槽的存储位置。
-
-### 1.5 loop-switch 的 dispatch 仍是比较链（open，优化质量；A 探针）
-
-**状态**：open（2026-11-05 复核；A 探针已开始；本项按用户裁定重新作为优化方向）。普通 `switch_br` 已保留 master
-`switch_br`；本项只针对 `loop_switch_br`。与 §1.4 的槽放置是两个独立问题：本项改 dispatch 形状，不改
-槽的存储位置。
-
-**症状**：`emitSwitch` 对 `loop_switch_br` 逐 case 发 `icmp` + `z_cond_br`，`switch_dispatch` 变成
-`store` + `z_br` 回 head。未优化 IR 是一条 N 项比较链；N 个 case 的 dispatch 最坏 N 次比较，而不是
-一次跳表/间接跳转。
-
-**上游形状**：普通函数里的 `loop_switch_br` 由 LLVM backend 的 `airSwitchBr(inst, true)` 预先建立 case
-block，并记进 `switch_dispatch_info`；初始 dispatch 与每个 `switch_dispatch` 复用同一组 case block。
-稠密、无符号的 int/enum/error set、范围 ≤1024、非 wasm、非 `ReleaseSafe` 时，它手动构造 jump table，
-用 `blockaddress` + `indirectbr` 做 O(1) dispatch；否则退回 LLVM `switch` 或 range 条件链。`continue`
-复用同一张表，这就是 labeled switch 面向 VM 的 direct-threading 形状。
-
-**当前行为是有意保留**：commit `4688da83` 只把普通 `switch_br` 改成 master switch，明确让
-`loop_switch_br` 保留比较链 + 槽；`docs/closed-issues.md` 的 branch hint / loop switch else hint 两条
-记录也以比较链为前提。它不是漏改，但“有意”不等于“最优”。
-
-**不能直接照搬上游的原因**：
-
-1. 上游跳表依赖 `blockaddress`/`indirectbr`，LLVM 把它们视为 never-inline；zfn 的入口 dispatch 故意
-   用稠密 `switch`，就是为了保留内联性。直接照搬会把 lowered zfn 变成不可内联。
-2. zfn 扁平化后不再保留 `loop_switch_br`/`switch_dispatch` 和上游的 case block 表；要复用
-   `switch_dispatch_info`，得让这两种指令穿过 flatten，改动远大于 `emitSwitch`。
-3. `continue` 会重入 dispatch 只要求 head 每次重新读 operand；并不证明 head 不能发一个共享
-   `switch_br`。当前比较链是保守实现，head switch 是一个可单独验证的优化。
-
-**A 的可行形状（3.3）**：head 每次从槽里重新 load operand，发一个共享 `switch_br`；case 体仍指向
-原 label，`switch_dispatch` 只负责把下一个 operand 写回槽再跳回 head：
-
-```text
-head:
-  store initial operand -> slot
-  load slot
-  switch operand -> case labels
-...
-switch_dispatch:
-  store next operand -> slot
-  br head
-```
-
-这不依赖 `blockaddress`/`indirectbr`，因此保留内联；`switch_dispatch` 的 store 与下一次 head load
-之间也没有挂起点。它是 §1.4 槽放置之外的另一个独立改动：A 改 dispatch 形状，§1.4 只改槽的位置。
-
-**槽位（独立 §1.4）**：loop-switch 槽没有 direct 挡位——dispatch 需要可反复写入的存储，不是单一消费者
-的最终位置。当前证据指向所有非零宽槽都能用 entry-zone stack alloca；若实现保守，可以按“store 到对应
-head load 是否同 run”分 stack/frame 两档，frame 只作证明失败时的兜底。两档都不改变 A 的 dispatch 形状。
-
-**性能边界**：小 switch（2–5 case）通常不是问题；大而稠密的 VM dispatch 是目标形状。LLVM 有可能
-把比较链恢复成 switch/jump table，但上游代码注释明确说它给 loop switch 的汇编很糟，所以不能把恢复
-当作保证。当前语料 loop-switch 数量很少，现有测试也不构成性能读数；专用探针的首轮读数见下。
-
-**方案与代价**：
-
-| 方案 | 工作量 | 代价/风险 | 收益 |
-|---|---|---|---|
-| A. head 用共享 `switch_br` | 小到中等：局部改 `emitSwitch` 的 loop 分支，复用 `SwitchCasePlan`；不改 ABI/帧 | LLVM 在循环内的 switch lowering 可能仍差；要更新 branch-hints 门与测试期望 | 把 N 次比较变成一次 switch；稠密 case 可能折成跳表；保留内联 |
-| B. 精确复刻上游 jump table + `indirectbr` | 大：保留/重建 `loop_switch_br`/`switch_dispatch` 或合成 `blockaddress` 表；改验证器、legalizer、codegen | zfn 失去内联；wasm/ReleaseSafe 等限制；复杂度和风险高 | 真正的 direct threading，接近上游 VM 的 dispatch 行为 |
-| C. 保持比较链 | 0 | O(N) dispatch，依赖 LLVM 恢复 | 简单、可内联、正确性稳定 |
-
-**A 的探针**：`tests-probe/coroutine-cost/bench-loop-switch-dispatch.zig`。同一个 zfn 任务框架里放两个
-形状：`z` 走当前 `loop_switch_br` 比较链，`head` 走 `while` + 普通 `switch`（当前普通 switch 已是
-master `switch_br`），两者做同样的 64 次状态推进和 resume。运行：
-
-```sh
-./work/suites/run-coroutine-cost.sh bench-loop-switch-dispatch
-```
-
-首轮读数（2026-11-05，`ReleaseFast`，200,000 tasks，13,000,000 dispatch，5 轮交替）：
-
-| 形状 | ps / dispatch（5 轮范围） | 均值 |
-|---|---|---|
-| `z`（当前 loop-switch 比较链） | 2,283–2,333 | **2,317** |
-| `head`（head 普通 switch） | 2,166–2,174 | **2,170** |
-
-`head` 约快 **6–7%**，但不是把 O(N) 变成 O(1)：pre-opt IR 里 `z` 是 **64 条 `icmp` + 64 条条件跳转**，
-`head` 是 switch；到 `-OReleaseFast` 后两者都被 LLVM 折成 **1 个 switch**（函数内 `icmp=0`），汇编里
-都是跳表间接跳转。差异更像 frame 槽/状态布局造成的，不是比较链的线性成本。也就是说，**这个稠密形状
-下 LLVM 已经恢复了 dispatch**；A 的收益主要是保证形状、减少 pre-opt 代码和消除“恢复不了”的风险，
-不是必然的 64× 提升。
-
-下一步探针要先覆盖 sparse item、range case 和不那么规则的 case 分布，确认哪些形状 LLVM 不能恢复；
-如果收益只出现在 LLVM 本来就能恢复的稠密形状，A 的优先级应降为代码形状/编译期收益，而不是运行时热路径
-收益。这只是 A 的形状对照，不是把 A 实现进 lowering。
-
-**验收（A 落地时）**：
-
-1. 探针的 `head` 与 `z` 做同样的值断言/工作量；`ps_per_dispatch` 在噪声外不劣于当前链。
-2. pre-opt IR 里 `loop_switch_br` head 是单个 `switch`（或等价 dispatch），不再是 N 项 `icmp` 链；
-   case hints/else hint 的门同步更新。
-3. `tests/switch-continue-*.zig`、`tests/loop-switch*.zig`、`tests/zst-loop-switch-*.zig` 全绿。
-4. 帧/ABI 不变；§1.4 的槽放置不在本项内。
-
-**非目标**：B 的 `blockaddress`/`indirectbr` 跳表（除非先证明值得牺牲内联）；§1.4 的 frame → stack
-放置；普通 `switch_br` 的 master switch（已落地）。
-
 ## 2. 跨 `-M` module 的 `zcall` 不内联（open，待裁定）
 
 **状态**：open（2026-10-29 探针记录；当前构建的行为，不是 z lowering 的语义）。
@@ -468,17 +320,19 @@ python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `1853d5ab0cb56357e556bec27fc151739eb236d722af48958f99f3d6235951bc`
+指纹 `31652f30a1bf35ccbbc573fba07f243aa0a24756ac4fa3723282511a3c877bf5`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-05，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` 全量 **633/633 PASS**（带 `ZIG_CO_IR=pre`＋`--debug-log z_lowering` 的同一次运行，
-§1 的语料读数与 `perf-baseline.md` §2.14 出自这里）；`./work/run-reject.sh` **81/81 REJECT**；
+`./work/run-tests.sh` 全量 **634/634 PASS**（同一次运行带 `ZIG_CO_ZFLAGS="--debug-log z_lowering"`，
+`perf-baseline.md` §2.15 的读数出自这里）；`./work/run-reject.sh` **81/81 REJECT**；
 `./work/gates.sh` **35/35 pass / 0 red / 0 skip**。
 
-语料 **633 例**。优化模式（**上一指纹 `4f5d4754` 的读数，本指纹未复跑，不隐含通过**）：
-`ZIG_CO_ZFLAGS=-OReleaseSafe ./work/run-tests.sh` 全量 **633/633 PASS**；`-OReleaseFast` 全量 **632/633**，
-唯一红是 `resume-after-done-panics`——该用例按设计只钉 Debug/ReleaseSafe 的门卫 panic（ReleaseFast 下门卫
-降成 `.unreach`，见 `z-spec.md` §4），不是回归；`-OReleaseSmall` 未跑。
+语料 **634 例**。优化模式（本指纹未复跑全量；只跑了 loop-switch／switch-continue／zst-loop-switch／
+zfn-branch-hint 子集，`-OReleaseSafe` **23/23**、`-OReleaseFast` **23/23**；全量 Release* **不隐含通过**）：
+`-OReleaseSmall` 未跑。
+
+§1 的 `lost`/语料读数与 `perf-baseline.md` §2.14 仍按 `1853d5ab` 的口径标注；本轮没有复跑 loop census，
+引用时按那两个指纹读，不当作本指纹读数。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

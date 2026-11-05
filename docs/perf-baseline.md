@@ -29,8 +29,8 @@
 | 问题 | 最新记录 | 说明 |
 |---|---|---|
 | 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
-| 全量 `tests/` 帧分解 | **12,668 B / 1,091 帧**（2026-11-05，`1853d5ab`；读数时语料 633） | 仪器 `frame-bytes.py`，复现见 §1；逐组与放置读数见 §2.14 |
-| 每任务请求字节（头＋帧＋size-class） | **46.76 / 70.83（二次幂）/ 60.04（glibc）**（2026-11-05，`1853d5ab`；633 例） | 仪器 `corpus-footprint.py`；头 −8 的折算见 §2.14 |
+| 全量 `tests/` 帧分解 | **12,671 B / 1,093 帧**（2026-11-05，`31652f30`；读数时语料 634） | 仪器 `frame-bytes.py`，复现见 §1；逐组与放置读数见 §2.15 |
+| 每任务请求字节（头＋帧＋size-class） | **46.74 / 70.82（二次幂）/ 60.05（glibc）**（2026-11-05，`31652f30`；634 例） | 仪器 `corpus-footprint.py`；头 −8 的折算见 §2.15 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 61 条 / 549 B、优化前 IR 24 条**（2026-11-04，`094f7d6d`，Debug） | `tests/zcall-param-frame-transfer.zig`；口径与修前对照见 §2.12 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1 |
@@ -319,6 +319,32 @@ IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首�
 才是 18.5 B —— spec 成本按前者评估，取舍见 `docs/open-issues.md` 的头尺寸条目。相较 2026-10-27 的读数
 （12,207 B / 993 帧，语料 558），组和 12,207 → 12,668、帧数 993 → 1,091，差来自语料增长（558 → 633 例）
 与放置改动的累积；两个读数不可混比。
+
+### 2.15 loop-switch 操作数出帧 ＋ head 共享 switch（2026-11-05，本机 WSL2，Debug）
+
+**口径**：`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（634 例，全 PASS；指纹
+`31652f30`）；帧分解 `frame-bytes.py`，每任务占用 `corpus-footprint.py`（仪器与复现见 §1）。本轮比
+§2.14 多 1 例（`tests/loop-switch-stack-placement.zig`），所以绝对值只作现状记录，不把差值当净收益。
+
+| 量 | 读数 |
+|---|---|
+| 有帧用例 / 帧数 | 628 / **1,093** |
+| 组和 / 均帧 | 12,671 B / **11.6 B**；均帧（含尾部 padding）**14.9 B** |
+| 逐组（每帧） | `pc` 1.0 / `params` 3.2 / `locals` 3.5 / `spills` 1.2 / `child` 2.8；padding 3.3 |
+| locals 放置 | total 970，frame 544（56.1%），off-frame 426（43.9%） |
+| loop-switch 放置 | total 17，stack 17，frame 0，stack_bytes 23，frame_bytes 0（15 条日志行） |
+| spills 放置 | total 8,708，frame 211（**2.4%**） |
+| 头尺寸分布 | 24 → 42 帧、32 → **1,028**、40 → 20、48 → 3 |
+| 每任务请求字节（头＋帧） | **46.74** |
+| 按 size-class 取整 | 二次幂 **70.82**；glibc **60.05** |
+| 头 −8 B（`alloc_align: u16`）折算 | 请求 38.74；二次幂 **52.35**；glibc **54.62** |
+
+**读法**：loop-switch 的 17 个操作数 / 23 B 从 frame 组移到 entry-zone stack；`frame-bytes` 的
+`locals` 组只包含仍进帧的局部。相对 §2.14，整树组和 +3 B、帧数 +2 落在新增用例的量级；本项的净效果就是
+`loop-switch-placement` 的 `frame=0` / `stack=17` / `23 B`（零宽操作数不计入）。`corpus-footprint`
+的请求字节在噪声内（46.76 → 46.74），因为 loop-switch 槽原本只占小类型。head 的 dispatch 换成共享
+`switch_br` 是代码形状/编译期改动，不改帧字节；它的 IR 读数在 `tests/zfn-branch-hint.zig` 与门
+`branch-hints` 里。
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 

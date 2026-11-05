@@ -10,10 +10,13 @@ one carries none for that edge.
 
 The case (`tests/zfn-branch-hint.zig`) holds one plain and one lowered shape for each source form
 the pass rewrites: an `if` (`Air.CondBr`), a user `switch` (`Air.SwitchBr` with items, a multi-item
-case and a range case), and an eleven-case `switch` whose last case and else prong land in the
-second packed hint bag. Both sides are asserted. The plain side is the positive control: it proves
-the frontend still attaches the hint, so a parse that silently finds nothing cannot read as success.
-The lowered side is the subject.
+case and a range case), an eleven-case `switch` whose last case and else prong land in the second
+packed hint bag, and a loop switch whose head re-dispatches through `continue :sw`. Both sides are
+asserted. The plain side is the positive control: it proves the frontend still attaches the hint, so
+a parse that silently finds nothing cannot read as success. The lowered side is the subject. The
+loop switch reuses `plain_switch`'s case list and hints; its own plain twin (`plain_loop_switch`)
+is the runtime value control, because the backend's loop-switch lowering uses a jump table and does
+not carry the case weights.
 
 A `cold` prong is not a weight: it is an `llvm.assume` carrying the `"cold"` operand bundle, so the
 gate counts that call too. The plain `if` has one (the then prong's block); the lowered `if` has
@@ -25,8 +28,9 @@ truthful there, and the wide switch asserts that both sides carry it.
 
 Blind spots, by construction:
   * it reads one case, so a lowering path only another program reaches is not covered;
-  * a `loop_switch_br` is still lowered to a compare chain; its case hints are exercised by the
-    matrix run, not by this gate's IR (only the chain's case edges can carry them);
+  * the loop switch's own plain twin is not the IR reference: the backend's loop-switch path uses a
+    jump table and does not carry the case weights, so the gate compares the lowered loop switch to
+    `plain_switch`, whose case list and hints it reuses;
   * it asserts the presence or absence of the cold bundle, not how the optimizer later places the
     block;
   * a wide switch's second hint bag is covered for items and the else prong, not for ranges (a
@@ -124,6 +128,8 @@ def main() -> int:
         "hinted_cold_if",
         "plain_switch",
         "hinted_switch",
+        "plain_loop_switch",
+        "hinted_loop_switch",
         "plain_wide_switch",
         "hinted_wide_switch",
     )
@@ -136,6 +142,7 @@ def main() -> int:
     hinted_if_edges = edges("hinted_if", bodies["hinted_if"], metadata)
     plain_switch_edges = edges("plain_switch", bodies["plain_switch"], metadata)
     hinted_switch_edges = edges("hinted_switch", bodies["hinted_switch"], metadata)
+    hinted_loop_edges = edges("hinted_loop_switch", bodies["hinted_loop_switch"], metadata)
     plain_wide_edges = edges("plain_wide_switch", bodies["plain_wide_switch"], metadata)
     hinted_wide_edges = edges("hinted_wide_switch", bodies["hinted_wide_switch"], metadata)
     plain_cold_if_cold = cold_bundles("plain_cold_if", bodies["plain_cold_if"])
@@ -164,6 +171,11 @@ def main() -> int:
         faults.append(f"hinted_if: edges {hinted_if_edges}, want the plain twin's {plain_if_edges}")
     if hinted_switch_edges != plain_switch_edges:
         faults.append(f"hinted_switch: edges {hinted_switch_edges}, want the plain twin's {plain_switch_edges}")
+    if hinted_loop_edges != plain_switch_edges:
+        faults.append(
+            f"hinted_loop_switch: edges {hinted_loop_edges}, want plain_switch's {plain_switch_edges}: "
+            "the loop switch head lost a case or else hint"
+        )
 
     # The wide switch has eleven cases and an else prong, so the eleventh case and the else prong
     # live in the second hint bag: case 10 asks for `likely` (2000), the else prong for `cold`

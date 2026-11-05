@@ -295,7 +295,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `loop-switch` → `locals` → `spills`。
 - `locals-placement: total=... direct=... stack=... frame=...
   direct_bytes=... stack_bytes=... frame_bytes=... frame_slots=... max_slot_bytes=...` ——
-  每个落成的帧上，申请过帧内局部槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
+  每个落成的帧上，申请过局部槽的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
   按放置分成 direct / stack / frame 三档，外加该帧自己的局部字段数、帧字节与最大槽字节。
   `frame` 必须等于 `frame_slots`：在计数范围之外塞进去的槽，否则会读成"全覆盖"。
   `frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。
@@ -303,9 +303,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `alloc-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   每个落成的帧上，`.alloc` 局部（用户 `var` 与编译器生成的局部）的放置：留在原生栈的进 `stack`，
   其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。
-- `loop-switch-placement: total=... frame=... frame_bytes=...` ——
-  loop-switch 操作数只有 frame 放置；`total` 是拿到槽的操作数数（零宽操作数不进槽，也不计入），
-  `frame_bytes` 是这些操作数类型的字节和。
+- `loop-switch-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
+  loop-switch 操作数只走 entry-zone stack 放置：head 的 store/load 与 `switch_dispatch` 的 store
+  都在同一个 drive 内，槽不需要跨挂起。`total = stack + frame`；`frame` 与 `frame_bytes` 恒为 0，
+  这是不变量而不是测量：若同一 run 的证明被破坏，操作数会落进 frame，`placement-reach` 门会失败。
+  保留这两个字段是为了让该不变量与标准的 `total = stack + frame` 形状在日志里可见。`total` 是
+  拿到槽的操作数数（零宽操作数不进槽，也不计入），`stack_bytes` 是这些操作数类型的字节和。
 - `spills-placement: total=... frame=... off_frame=... frame_bytes=...` ——
   每个落成的帧上，发射顺序提供了多少个寄存器值定义（`total`）、其中多少个实际拿到帧槽
   （`frame`）；`off_frame` 是同段留寄存器或不占槽的零宽定义，`frame_bytes` 是实际
