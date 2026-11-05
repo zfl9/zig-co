@@ -320,16 +320,21 @@ python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `a75b0303699baaf12d3476fabb446260f14d4e329e0fa77e2a51894795ef8f7e`
+指纹 `a9cc21fe59bfdf4764b0d7febb58e76f649179b66e032c2d712be411f6a36af6`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-05，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` 全量 **639/639 PASS**；`./work/run-reject.sh` **81/81 REJECT**；
-`./work/gates.sh` **35/35 pass / 0 red / 0 skip**。
+`./work/run-tests.sh loop-switch switch-continue zcall-try-after-later-call zst-empty-enum`
+**27/27 PASS**；`./work/gates.sh` **35/35 pass / 0 red / 0 skip**（`annot`／`dup`／
+`z-unlowered` 读的仍是上一轮 `a75b0303` 的 reject transcript）。**全量矩阵未在本指纹复跑**：上一轮
+全量基线是 `a75b0303` 的 `run-tests` **639/639 PASS**、`run-reject` **81/81
+REJECT**、`gates` **35/35 pass**；本轮只改注释与 `loop-switch-placement` 的计数推导，抽样覆盖了
+loop-switch／switch-continue／zcall-try／zst-empty-enum 与全部门。引用 639/81/35 时必须
+同时写 `a75b0303`。
 
-语料 **639 例**（新增 `tests/zst-empty-enum-uses.zig`）。优化模式（本指纹未复跑全量；按值的存储与
+语料 **639 例**（新增 `tests/zst-empty-enum-uses.zig`）。优化模式在上一轮 `a75b0303` 未复跑全量；按值的存储与
 生命周期这一类补了 loop-switch／switch-continue／resume-value／zcall-result／zcall-try／value-container／
 zcall-param 一组加新增用例：`-OReleaseSafe` **36/36**、`-OReleaseFast` **36/36**；全量 Release*
-**不隐含通过**）：`-OReleaseSmall` 未跑。
+**不隐含通过**；`-OReleaseSmall` 未跑。
 
 §1 的 `lost`/语料读数与 `perf-baseline.md` §2.14 仍按 `1853d5ab` 的口径标注；本轮没有复跑 loop census，
 引用时按那两个指纹读，不当作本指纹读数。
@@ -337,10 +342,73 @@ zcall-param 一组加新增用例：`-OReleaseSafe` **36/36**、`-OReleaseFast` 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。
 
-## 6. 文档读数待重测
+## 6. 零宽值经 inline asm 进入 codegen（open，ICE）
 
-`docs/fork-divergence.md` 的代码面数字（文件数 / ± 行 / 占比）是 **2026-10-30、pin `e4cbd752`** 的读数；
-本轮实测同一命令已是 **41 文件 / +4,169 / −193**（其中只有 144 行来自 hidden-param 属性这一批，其余是那次读数
-之后已合入的改动）。该文已经声明时点与 pin，所以不算失真，但下次里程碑收口时应按文中给的同一命令
-（`git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP …`，先核对 pin）**整段重测替换**，
-而不是只把总数改一个数。
+**状态**：open（2026-11-05 记录；用户裁定先记录，暂不改实现）。这是**编译器崩溃**，不是优化缺口；
+`closed-issues.md` 的“零位值的存储、结果位置与读者”说“没有消费者会 lower 一个零宽值”，那只对当时列出的
+消费者成立，`assembly` 输入不在那张清单里。
+
+**症状**：下面这个合法 zfn 在 codegen 崩溃（`rc=134`）：
+
+```zig
+const std = @import("std");
+const Empty = enum {};
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = Empty;
+};
+
+zfn f() u32 {
+    const e: Empty = @yield();
+    asm volatile ("" : : [e] "r" (e));
+    return 1;
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const task = try @spawn(alloc, f, .{});
+    while (task.state == .yielded) @resume(task, undefined);
+}
+```
+
+编译命令与 trace（`./zig build-exe -fno-emit-bin t.zig`，cache 用项目内路径）：
+
+```text
+src/codegen/llvm.zig:3778: lowerValue => unreachable, // non-runtime values
+src/codegen/llvm.zig:7746: airAssembly -> resolveInst(input)
+```
+
+`--verbose-air` 的 lowered AIR 里，pass 交给 asm 读者的是 OPV 常量：
+
+```text
+%7 = assembly(void, volatile, [e] in r = (<t.Empty, (empty enum value)>), ...)
+```
+
+**机理**：空枚举的 `Sema.typeHasOnePossibleValue` 返回 `.empty_enum_value`；`placeZeroWidthReads` /
+`placeReads` 按“单值”把读者改写成该常量（不按名拒绝，见 closed 的零位判词）。`airAssembly` 对每个输入
+调用 `resolveInst` → `lowerValue`，而 `.empty_enum_value` 在 LLVM backend 没有表示，直接 `unreachable`。
+普通 `fn` 的同类 asm 输入同样崩（上游 `airAssembly` 的路径），所以根因在 codegen 的零宽输入处理；
+zfn 的问题是 pass 的零宽读者改写让这个形状可达。
+
+**与本次收口的关系**：`904985dc` 删除了旧 open-issues 的“空枚举：注释承诺的按名拒绝不存在”计划，理由是
+“没有消费者会 lower 一个零宽值”。`tests/zst-empty-enum-uses.zig` 覆盖的七个形状（调用实参、比较、
+switch、形参、`ResumeArg`、`Result`、丢弃调用）都不含 `assembly`；这个 ICE 说明该理由不能作为**全局**判据。
+
+**修法（待裁定，二选一）**：
+
+1. 修 codegen：`airAssembly` 对没有运行期位的输入跳过/降成 undef，或让 `lowerValue` 给
+   `.empty_enum_value` 一个可 lower 的占位。这同时修掉普通 `fn` 的上游崩溃。
+2. pass/Sema 定向拒绝：只拦“会把零宽值送进 lower 的读者”（`assembly` 这类），不要用旧 open-issues 的
+   通用 `.empty_enum_value` 守卫；那会误杀 `takeEmpty(zcall f())`（调用实参按 `.no_bits` 跳过，本来可用）。
+
+**验收**：上面的 zfn 与普通 fn 形状二选一——编译成功或优雅拒绝（命名 shape 诊断，不得 crash）；
+若选拒绝，`tests-reject/` 补注解；若选 codegen 修复，补 `tests/` 值断言或 `tests-probe/` 读数。
+全量矩阵 ＋ `gates.sh`。
+
+**回归钉**：待修法确定后补；当前先把形状记在这里，**不要**把“无消费者 lower 零宽值”再写进
+closed-issues 的现行边界。
+
+**复现**：把上面代码存成文件，用 `./zig build-exe -fno-emit-bin --cache-dir work/cache/local
+--global-cache-dir work/cache/global <file>` 编译；`--verbose-air` 看
+`assembly(... (empty enum value))`。

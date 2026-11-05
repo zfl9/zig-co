@@ -210,8 +210,9 @@ Frame(f) = {
     params,    // user params 槽（**按需**：只给不止一个可能值的运行期参数，判据见 §3.1）
                // 首入一次性 store
     locals,    // 帧内局部存储（**按需**：栈层成立就不进这里，见 §3.1）：用户 `var` 与编译器生成的
-               // 局部同等对待 —— 环回携带的循环 switch 操作数、值容器/block 结果、未得栈籍的
-               // alloc 局部、调用结果、`@yield` 的 resume 值
+               // 局部同等对待 —— 值容器/block 结果、未得栈籍的 alloc 局部、调用结果、`@yield` 的
+               // resume 值。loop-switch 操作数不在本组：它只跨同一 drive 的 back edge，走 entry-zone
+               // stack alloca（见 §1.3）
     spills,    // 溢出槽（**按需**：同段留寄存器的值不进这里）：值溢出、环回跨越；
                // 调用结果**不在**本组（走 `locals`）；组秩在 `locals` 之后
     child,     // zcall 子帧逻辑 union 单槽（帧内联，无动态分配；当年旧案：单字段 =
@@ -248,6 +249,13 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
 （`comptime` 形参在实例化时已不在其中）。单值参数（`void`、`struct {}`、`[0]T`、单变体 `enum`／
 `union(enum)`，以及泛型实例或 `anytype` 绑定到这些类型时）**不占槽、不 store、不 load**，body 对它的
 引用直接绑定该类型的唯一值：零宽 store 在 LLVM 下不可表示，而按声明位置寻址槽会让它后面的参数整体错位。
+
+**loop-switch 操作数不进 `locals`**：它只跨同一 drive 的 back edge —— head 的初始 store、每个
+`switch_dispatch` 的 store 与随后的 head load 都在同一个 drive 内（resume 的 entry dispatch 只进
+挂起点之后的 continuation，不回 head），所以 lowering 给它 entry-zone stack alloca，不占 frame。
+`loop-switch-placement` 的 `total` 是申请槽的非零宽操作数，`stack` 是拿到 alloca 的，
+`frame = total - stack`、`frame_bytes` 是未拿到 alloca 的操作数字节和；今天恒 0，是防回退的
+可测不变量。
 
 **成本上界（实测，2026-09-22）**：全量 497 例 / 895 帧 ⇒ 均帧 **15.2 B**（组和 11.9 + padding 3.3）；
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，

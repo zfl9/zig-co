@@ -45,7 +45,7 @@ locals = alloc + call-result + value-container + resume-value + loop-switch
 | `call-result` | `zcall` 的返回值 | `direct` / `stack` / `frame` |
 | `value-container` | `block` / `loop` / `dbg_inline_block` 的结果容器 | `stack` / `frame` |
 | `resume-value` | `@yield()` 的返回值 | `direct` / `frame` |
-| `loop-switch` | `loop_switch_br` 的 switch 操作数 | 只有 `frame` |
+| `loop-switch` | `loop_switch_br` 的 switch 操作数 | 只有 `stack`（记录当时是 `frame`，现行见 §8 的 2026-11-05 补注） |
 
 没有 direct 的类别不是“漏了优化”，而是它们的值没有“单一消费者最终位置”这种形状：`alloc`
 需要可寻址存储；容器由 `br` 写入后再被读；loop-switch 操作数要跨 re-dispatch 保留。
@@ -256,10 +256,15 @@ sw: switch (@as(State, .start)) {
 loop-switch 槽服务的是 **`continue :sw` 的 back-edge dispatch**：head 每次读当前操作数，
 `switch_dispatch` 每次写下一个操作数。它不是因为“操作数跨挂起”才存在。
 
-当前 `SlotLayout.init` 对每个非零宽 loop-switch 操作数统一 `appendLocalSlot`，所以这个槽
-在 frame 里；这是实现选择的统一放置，不是这个例子中 `.spin` 跨挂起的必要性。要把它降到
-stack，至少需要证明所有 store 到 head-load 的对都在同一个 run；当前实现没有做这个优化。
-因此 `loop-switch-placement frame` 只表示当前放置是 frame，不表示操作数跨挂起。
+> **2026-11-05 补注**：下面的“当前实现”是记录时的状态。现行 `SlotLayout.init` 把每个非零宽
+> loop-switch 操作数放进 entry-zone stack alloca，不占 frame：head 的初始 store、每个
+> `switch_dispatch` 的 store 与随后的 head load 都在同一个 drive 内，alloca 在每次 drive 的 entry
+> dispatch 之前重发。`loop-switch-placement` 的 `frame` 由 `total - stack` 推导，今天恒 0；
+> 只有零宽操作数没有槽。
+
+记录当时（2026-11-04）的 `SlotLayout.init` 对每个非零宽 loop-switch 操作数统一 `appendLocalSlot`，
+所以这个槽在 frame 里；那时这是实现选择的统一放置，不是这个例子中 `.spin` 跨挂起的必要性。
+因此当时的 `loop-switch-placement frame` 只表示放置是 frame，不表示操作数跨挂起。
 
 零宽操作数（比如 `switch (@as(void, {}))`）没有东西可保存，不给槽，也不计入
 `loop-switch-placement`；它走零值路径，具体可接受的形状由现有 walk 决定。

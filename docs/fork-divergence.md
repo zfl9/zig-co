@@ -47,7 +47,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 
 | 账目 | 内容 |
 |---|---|
-| **代码面** | **40 个上游文件，+3,784 / −142** |
+| **代码面** | **41 个上游文件，+4,172 / −193** |
 | 内容 MOD（顶层） | `.gitignore`：上游原 22 行逐字不动 ＋ fork 段（git 只读根 `.gitignore`，无法让位） |
 | 纯改名（0 行改动） | `.github/**` → `.github-upstream/**`（7 文件）、`README.md` → `README-upstream.md`（1 文件） |
 
@@ -55,16 +55,16 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 
 | 项 | 数 |
 |---|---|
-| 修改的上游文件 | **40** |
-| 新增文件 | **2**（`src/z_lowering.zig` 11,011 行、`lib/std/ztask.zig` 161 行） |
-| 上游侵入 | **+3,784 / −142** |
-| 新增总量 | 11,011 + 161 + 3,784 = **14,956 行** |
-| `z_lowering.zig` 占比 | **73.6%** |
-| 改写强度 | 142 / (3,784 + 142) = **3.6%** |
+| 修改的上游文件 | **41** |
+| 新增文件 | **2**（`src/z_lowering.zig` 11,769 行、`lib/std/ztask.zig` 161 行） |
+| 上游侵入 | **+4,172 / −193** |
+| 新增总量 | 11,769 + 161 + 4,172 = **16,102 行** |
+| `z_lowering.zig` 占比 | **73.1%** |
+| 改写强度 | 193 / (4,172 + 193) = **4.4%** |
 
-有删除的文件只有 **18** 个，删除总计 142 行；其余 22 个文件是**纯加法**。
+有删除的文件只有 **21** 个，删除总计 193 行；其余 20 个文件是**纯加法**。
 
-读数时点：2026-10-30（顶层布局改为与上游同构之后），pin `e4cbd752`，命令（`work/tools/fetch-upstream-baseline.sh`
+读数时点：2026-11-05（顶层布局改为与上游同构之后），pin `e4cbd752`，命令（`work/tools/fetch-upstream-baseline.sh`
 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 ```sh
@@ -79,12 +79,12 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 ## 2. 按角色分组
 
-**A. 词法 / 语法 / ZIR（11 个，+687 / −12）** —— z 方言的定义本身
+**A. 词法 / 语法 / ZIR（11 个，+694 / −12）** —— z 方言的定义本身
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `lib/std/zig/AstGen.zig` | +359/−5 | 5 条新 ZIR 指令的生成 |
-| `lib/std/zig/Zir.zig` | +153/−5 | `Tag u8→u16`、指令载荷 |
+| `lib/std/zig/AstGen.zig` | +360/−5 | 5 条新 ZIR 指令的生成 |
+| `lib/std/zig/Zir.zig` | +159/−5 | `Tag u8→u16`、指令载荷 |
 | `lib/std/zig/BuiltinFn.zig` | +53/−0 | `@Task()` |
 | `lib/std/zig/parser_test.zig` | +43/−0 | `zig fmt` 对 z 关键字的往返回归 |
 | `lib/std/zig/AstRlAnnotate.zig` | +37/−1 | 高亮 |
@@ -95,28 +95,28 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `lib/std/std.zig` | +2/−0 | `pub const ztask` |
 | `lib/std/zig/Ast/Render.zig` | +1/−0 | 打印 |
 
-**B. 语义 / IR（12 个，+2,358 / −44）**
+**B. 语义 / IR（12 个，+2,599 / −59）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/Sema.zig` | +1,678/−22 | zfn 的语义分析（最大的一块上游侵入） |
-| `src/Air.zig` | +171/−0 | `z_` tag 族、`hasZTag`、`isZFrontendTag` |
-| `src/Zcu.zig` | +131/−0 | `z_cleanup_ranges`、`z_frame_ty_of`、`ZCleanupRange` |
-| `src/InternPool.zig` | +114/−12 | erru 与函数类型的 z 扩展 |
-| `src/Air/print.zig` | +76/−2 | `z_` 指令的 AIR 打印 |
+| `src/Sema.zig` | +1,779/−30 | zfn 的语义分析（最大的一块上游侵入） |
+| `src/Air.zig` | +200/−5 | `z_` tag 族、`hasZTag`、`isZFrontendTag` |
+| `src/Zcu.zig` | +179/−0 | `z_cleanup_ranges`、`zFrameTyOf`、`ZCleanupRange` |
+| `src/InternPool.zig` | +168/−12 | erru 与函数类型的 z 扩展 |
+| `src/Air/print.zig` | +83/−2 | `z_` 指令的 AIR 打印 |
 | `src/Type.zig` | +56/−6 | tuple 布局与 `fn (` 打印 |
 | `src/Air/types_resolved.zig` | +48/−0 | `z_` tag 的类型解析 |
 | `src/Zcu/PerThread.zig` | +28/−2 | `wantsLiveness` 迁入 |
 | `src/Compilation/Config.zig` | +24/−0 | 强制 LLVM / LLD |
-| `src/Air/Legalize.zig` | +15/−0 | `z_` tag 的合法化豁免 |
+| `src/Air/Legalize.zig` | +17/−2 | `z_` tag 的合法化豁免 |
 | `src/Air/Liveness.zig` | +12/−0 | `z_` tag 的 `unreachable` |
 | `src/Air/Liveness/Verify.zig` | +5/−0 | 同上 |
 
-**C. 后端（9 个，+401 / −35）**
+**C. 后端（9 个，+537 / −69）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/codegen/llvm.zig` | +356/−30 | `z_` z instruction 的唯一实现 |
+| `src/codegen/llvm.zig` | +492/−64 | `z_` z instruction 的唯一实现 |
 | `src/codegen/aarch64/Select.zig` | +12/−0 | backstop |
 | `src/codegen.zig` | +8/−1 | `hasZTag` 豁免 liveness |
 | `src/arch/riscv64/CodeGen.zig` | +5/−0 | backstop |
@@ -138,15 +138,16 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `lib/compiler/build_runner.zig` | +10/−6 | `zig build` 默认全量摘要（§4） |
 | `src/Compilation.zig` | +9/−8 | C/C++ 优化级别映射（§4） |
 
-**E. 链接（1 个，+5 / −2）**
+**E. 链接（2 个，+9 / −4）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
 | `src/link/MachO/Atom.zig` | +5/−2 | MachO x86_64 重定位放宽 |
+| `src/link/Dwarf.zig` | +4/−2 | aligned tuple 的 Dwarf 成员偏移/对齐 |
 
 ## 3. 五处需要人脑逐行审的改写点
 
-删除的 142 行里，绝大多数是机械的（enum 成员表、注册表项、`+#` 计数、版本串拼接）。
+删除的 193 行里，绝大多数是机械的（enum 成员表、注册表项、`+#` 计数、版本串拼接）。
 剩下五处是**改写上游行为**（下列括号里的行数是 2026-10-28 那一轮逐 hunk 的读数，只随这五处自身的改动而变；§1 的合计才是每次重测就换的那一份）：
 
 1. `CMakeLists.txt` + `build.zig`（30 行）：上游的 `git describe` 版本推导被替换成指纹注入
