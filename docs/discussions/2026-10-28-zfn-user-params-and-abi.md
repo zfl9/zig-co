@@ -1,5 +1,7 @@
-# zfn 的用户参数：不进机器签名、经 frame.params 传递、单值参数不占槽
+# zfn 用户参数与 ABI
 
+> 用户参数不进机器签名；值经 `frame.params` 传递；单值参数不占槽。codegen 的 `undef` 只是 callee 侧的兜底。
+>
 > **基线（2026-11-05，源码 HEAD `1d1e1341`）**：读当前 AstGen / z_lowering / codegen；
 > 引用符号名而非行号。本文只作参考，不作判据：语义与帧版式以 `docs/z-spec.md` 为准
 > （单值参数与 `params` 规则见 §3.1，隐藏参数的存储契约见 §4.1）；open 的优化项见
@@ -7,6 +9,8 @@
 
 **术语（本文内）**：
 
+- **zfn ABI**：lowered zfn 的隐藏参数尾 `(task, frame, result)` 与 `DriveStatus` 返回约定；
+  本文只展开与用户参数有关的部分。
 - **用户参数**：实例 `FuncType.param_types` 去掉末尾三个隐藏参数后的运行期参数表。
   `comptime` 形参由 `comptime_args` 承担，不在实例表里。
 - **占槽参数**：`paramNeedsSlot` 为 true 的用户参数，即 `typeHasOnePossibleValue` 为 null。
@@ -15,9 +19,9 @@
 
 ## 1. 结论
 
-1. **用户参数不在机器签名里**：zfn 的 ABI 恒为 `(task, frame, result)` 三个擦除指针
-   （`*anyopaque`、`*anyopaque`、`?*anyopaque`）。不存在“先给用户参数留寄存器/栈位置、
-   再填掉”的影子槽，也没有运行时参数计数或开关。
+1. **用户参数不在机器签名里**：zfn ABI 的隐藏参数尾恒为 `(task, frame, result)` 三个擦除指针
+   （`*anyopaque`、`*anyopaque`、`?*anyopaque`；Debug 默认开启 error tracing，会在前面再加一个
+   trace 指针，见 §6）。不存在“先给用户参数留寄存器/栈位置、再填掉”的影子槽，也没有运行时参数计数或开关。
 2. **边界只有一处定义**：`Type.zAbiHiddenStart` 从某个参数列表的末尾减去
    `AstGen.z_hidden_param_count`（恒 3）。但两个列表对单值参数的处理不同，所以
    “声明参数个数”和“AIR `.arg` 条数”不能互相替代（见 §2）。
@@ -33,7 +37,7 @@
    callee 序言一条 `load`。形参不需要跨挂起 spill：入口 `load` 支配所有续点（见 §4.2）。
 8. **不是运行时机制**：隐藏参数边界是编译期换路；不存在“先传进去再删掉”的阶段。
 
-## 2. 边界的唯一定义
+## 2. 隐藏参数的边界
 
 ```zig
 pub fn zAbiHiddenStart(is_zfn: bool, count: u32) u32 {
@@ -44,7 +48,8 @@ pub fn zAbiHiddenStart(is_zfn: bool, count: u32) u32 {
 ```
 
 `AstGen.z_hidden_param_count` 是隐藏三元组的数量来源（`lib/std/zig/AstGen.zig`）。
-被减的 `count` 来自两类列表，它们的长度不一定相同：
+被减的 `count` 来自两类列表：它们的末尾都是同一组隐藏参数，所以各自减 3 都得到自己的
+隐藏参数起点；差别只在前缀的成员，长度不一定相同。
 
 | 列表 | 内容 | 末尾 | `- 3` 得到的边界 |
 |---|---|---|---|
@@ -70,7 +75,7 @@ pub fn zAbiHiddenStart(is_zfn: bool, count: u32) u32 {
 换句话说：原型侧靠 `iterateParamTypes` 跳过用户前缀，调用侧靠“callee 已被擦成 entry 类型”
 得到同一结果，两条路不会在同一个列表上重复减 3。
 
-## 3. 前端不变的部分
+## 3. 前端：类型、反射与 `.arg`
 
 - 实例的 `FuncType.param_types` 保存**运行期用户参数**并在末尾接隐藏三元组；
   `comptime` 形参已由 `comptime_args` 承担，不在实例表里。
@@ -95,9 +100,9 @@ pub fn zAbiHiddenStart(is_zfn: bool, count: u32) u32 {
 
 ## 4. 值路径：站点写、callee 读、正文改指
 
-### 4.1 站点侧
+### 4.1 站点：写 `frame.params`
 
-`@spawn` 的新任务帧由 `emitSpawnFrame` 铺：先写 `pc = 0`，然后按 `site.user_args` 逐个处理。
+`@spawn` 的新任务帧由 `emitSpawnFrame` 写入：先写 `pc = 0`，然后按 `site.user_args` 逐个处理。
 **只有 `paramNeedsSlot` 为 true 的实参才写槽**；槽号由独立的 `slot_pos` 计数：
 
 ```zig
@@ -109,11 +114,11 @@ slot_pos += 1
 单值参数在中间时，`slot_pos` 不前进，所以它后面的参数不会整体错位。
 `CallArg` 把实参 ref 和 callee 的**声明参数类型**放在一起；`paramNeedsSlot` 问的是声明类型
 （与 callee body 的 `.arg` 同源），不是实参表达式自身的类型。
-函数返回 `param_slot_count`，`assertFramePrologueSlotsWritten` 按这个数逐槽检查：
+返回的 `param_slot_count` 交给 `assertFramePrologueSlotsWritten` 逐槽检查：
 `pc` 必须写过，每个参数槽必须写过，且写入值的类型必须等于帧字段声明的类型。
 
 `zcall` 的子帧在 `emitChildCall` 里做同一件事（写进父帧的 `child` 槽），
-并用同一个 `assertFramePrologueSlotsWritten` 检查；`pc` 只在首入写 0。
+并用同一个 `assertFramePrologueSlotsWritten` 检查；`pc` 只在首次进入子帧时写 0。
 参数 `store` 在 continuation label **之前**完成。
 
 label 之后重新从父帧派生 child 指针并 bitcast 到 callee 帧型，是因为 resume 边从 label
@@ -122,7 +127,7 @@ call 只带隐藏三元组，用户参数已经在前面的 store 里。`tests/z
 与门 `zcall-frame-transfer` 同时钉住两半：callee 从自己的帧读参数，caller 不通过交给 call 的
 child frame 指针重新 load。
 
-### 4.2 callee 侧
+### 4.2 callee：入口读槽与改指
 
 `SlotLayout.init` 先 `appendPcSlot` 建 `pc`，再对 `params.user_param_insts` 逐个 `appendParamSlot`。
 在这之前，`assertParamSlotSequence` 已经证明了一件事：body 的 user `.arg` 序列恰好是
@@ -130,7 +135,7 @@ child frame 指针重新 load。
 “站点按 `slot_pos` 写”和“callee 按 `.arg` 序号读”绑在一起；破坏它只会表现为静默的错槽，
 所以它是内部不变量（违反即编译期 abort）。
 
-入口铺料由 `BodyPrologue.rewriteStorage` 完成：按 body 的 `.arg` 顺序走，第 k 个 user `.arg`
+入口取值由 `BodyPrologue.rewriteStorage` 完成：按 body 的 `.arg` 顺序走，第 k 个 user `.arg`
 （从 1 计）对应 `z_frame_field_param_base + (k - 1)`；对每个 user `.arg` 调 `emitParamLoad` 生成
 
 ```
@@ -140,17 +145,17 @@ child frame 指针重新 load。
 
 然后 `redirectUses` 先把 call-site 表的实参槽改指到新值，再对 `0..inst_count` 的全部 AIR
 指令做 `RefWalker` 替换。defer / errdefer / cancel-cleanup 的指令都在这个范围内，
-所以它们的引用也一起被改指。此后 user `.arg` 没有任何用户；`lowerFnBody` 仍把它放在
-body 开头（定义先于 frame access），发射时它只是一个死值。
+所以它们的引用也一起被改指。此后 user `.arg` 没有任何用户；`lowerFnBody` 仍把所有 `.arg`
+放在 body 开头（定义先于 frame access），发射时它们只是死值。
 
 **形参不跨挂起 spill**。序言 `load` 位于入口 dispatch 之前，而每次 drive 都从函数入口重入，
 所以同一条 SSA `load` 支配所有 continuation label：一个参数无论读在哪个段，都读同一条
 入口 `load`。`loads_by_user` 和 spill 槽服务于其它跨挂起值（容器结果、调用结果、yield 值、
 普通寄存器值），不是形参；形参的读者直接复用入口 `load`，不存在按段重读。
 
-## 5. `undef` 的准确位置
+## 5. `undef` 兜底与 call 的实参
 
-`airArg` 因为 `mustLower(.arg) == true` 必须为每条 `.arg` 产一个值。对 user `.arg`，
+`airArg` 因为 `mustLower(.arg) == true` 必须为每条 `.arg` 产一个值；对 user `.arg`，
 它不索引 `self.args`（那里只有隐藏实参），而是构造一个 `undef`：
 
 - 类型按该参数在 ABI 里的形态给：`isByRef` 时给“指向它的指针”的 `undef`，其余给值类型的 `undef`；
@@ -171,7 +176,7 @@ body 开头（定义先于 frame access），发射时它只是一个死值。
 内容就是 `(task, frame, result)`。`ParamTypeIterator.nextCall` 看到的 callee 也已经是
 擦除后的 entry 类型。因此不存在“参数寄存器槽位浪费”，也没有“先物化再删除”的阶段。
 
-## 6. 机器层形状
+## 6. 机器层：签名、结果与属性
 
 - `-OReleaseFast` 的 x86-64 SysV 原型：三个普通指针参数，返回 `DriveStatus` 的 `i1`
   表示（`al`）；没有 `sret`。Debug 构建默认启用 error tracing，`auto` cc 会在最前面多一个
@@ -189,7 +194,7 @@ body 开头（定义先于 frame access），发射时它只是一个死值。
   `(*anyopaque, *anyopaque, ?*anyopaque)`；返回类型与已发布的 `DriveStatus` 比对。
   spawn 用 bitcast 写入该字段，所以“任意函数指针都能塞进去”不会破坏这个形状。
 
-## 7. 成本账
+## 7. 成本
 
 | 项 | 代价 |
 |---|---|
@@ -243,7 +248,7 @@ grep -n 'store i32\|load i32' work/tmp/zcall-param.ir
 # 站点 store 进 child/params；callee 从自己的 frame 读回
 ```
 
-专项门把上面两条钉成断言：
+这两条形状由专项门钉住：
 
 ```sh
 ./work/gates.sh --only zcall-frame-transfer,zfn-abi-attrs
