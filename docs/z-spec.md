@@ -122,7 +122,8 @@ pub const ZTaskContext = struct {
   同一个谓词圈定的边界——**接受**：`void`／`u0`／`struct {}`／`union {}`／零长数组与向量（各有一个
   值）、空 enum（唯一值是它自己的 `u0` tag）、`?noreturn`（唯一值 `null`，`return null` 走得通完成
   路径）、`error{}!T`（错误联合有成功载荷）。只看声明的类型本身：内部含无值字段的聚合（如
-  `struct { e: error{} }`）不是本条的拒绝面。
+  `struct { e: error{} }`）不是本条的拒绝面，读该字段会让 codegen 崩在上游缺口上
+  （`open-issues.md` 的「无值字段的读取让 codegen 崩」）。
 
 两族措辞：`… must not be comptime-only, found '<ty>'`、`… must be able to hold a value, found '<ty>'`；
 zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺省都是 `void`，不受影响。
