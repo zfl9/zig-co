@@ -345,19 +345,14 @@ python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> �
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-06，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
 `./work/run-tests.sh` **651/651 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
-`./work/gates.sh` **36/36 pass / 0 red / 0 skip**。**全量 Release\* 未在本指纹复跑**；
-上一轮 `a75b0303` 的 `-OReleaseSafe`/`-OReleaseFast` 子集是 **36/36**，全量 Release\* 不隐含通过，
-`-OReleaseSmall` 未跑。
+`./work/gates.sh` **36/36 pass / 0 red / 0 skip**。全量 ReleaseSafe **651/651**；全量 ReleaseFast
+**650/651**，唯一 `resume-after-done-panics` 是 Debug/ReleaseSafe-only 的 guard panic 用例（Fast 无
+safety guard，按设计不适用）；`-OReleaseSmall` 未跑。上一轮 `a75b0303` 的 36/36 仅作历史。
 
 语料 **651 例**；reject 语料 **98 例**（上一轮新增 `rej-zfn-return-empty-error-set.zig`、
 `rej-ztask-{result,resume-arg}-empty-error-set.zig`：结果位置的无值类型改按语义属性判，`error{}` 与
 `noreturn` 同族拒绝，判词见 `closed-issues.md`）。本轮形参 load 放置新增
 `tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与 IR 门 `zfn-param-load`；
-Release* 只补跑 `zfn-param` 子集（RF 28/28、RS 17/17），全量 Release* 不隐含通过。
-优化模式在上一轮 `a75b0303` 未复跑全量；按值的存储与
-生命周期这一类补了 loop-switch／switch-continue／resume-value／zcall-result／zcall-try／value-container／
-zcall-param 一组加新增用例：`-OReleaseSafe` **36/36**、`-OReleaseFast` **36/36**；全量 Release*
-**不隐含通过**；`-OReleaseSmall` 未跑。
 
 §1 的 `lost`/语料读数与 `perf-baseline.md` §2.14 仍按 `1853d5ab` 的口径标注；本轮没有复跑 loop census，
 引用时按那两个指纹读，不当作本指纹读数。
