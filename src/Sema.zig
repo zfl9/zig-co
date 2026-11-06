@@ -7005,6 +7005,48 @@ fn failIfComptimeOnlyResult(
     });
 }
 
+/// z-dialect: refuse a result type that can hold no value. `noreturn` is the only such type: every
+/// other zero-bit type still produces a value (`undefined` casts to it), while this one produces
+/// none and has no layout to state. A body of that type never returns, so it never reaches the
+/// head's `state.done` -- and a task that cannot enter a terminal state can never be released
+/// (`Task.free` requires one), which is why the type is refused instead of lowered. `error{}` stays
+/// accepted: it is uninhabited as a value but carries an error-code representation.
+fn failIfNoValueResult(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    ty: Type,
+) CompileError!void {
+    if (ty.zigTypeTag(sema.pt.zcu) != .noreturn) return;
+    return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(src, "zfn result type must be able to hold a value, found '{f}'", .{ty.fmt(sema.pt)});
+        errdefer msg.destroy(sema.gpa);
+        try sema.errNote(
+            src,
+            msg,
+            "a task stores its result in the head's 'state.done', which only a returning body reaches",
+            .{},
+        );
+        break :msg msg;
+    });
+}
+
+/// z-dialect: the declaration site of a `ZTaskContext` field, for a refusal that has to point at it:
+/// the offending type is written there, while the refusal itself fires at a zfn declaration, a
+/// `@spawn` or a `@task()`. Null when the field keeps its default (`void`), which no refusal covers.
+fn taskFieldDeclSrc(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    ctx_ns: InternPool.NamespaceIndex,
+    comptime field_name: []const u8,
+) CompileError!?LazySrcLoc {
+    const zcu = sema.pt.zcu;
+    const decl_name = try zcu.intern_pool.getOrPutString(sema.gpa, sema.pt.tid, field_name, .no_embedded_nulls);
+    if (try sema.namespaceLookup(block, src, ctx_ns, decl_name)) |nav| return zcu.navSrcLoc(nav);
+    return null;
+}
+
 /// z-dialect: refuse a `ZTaskContext` type with no runtime representation, and point the note at the
 /// declaration that has to change. The message names the field (`ZTaskContext.Result`), because the
 /// refusal can fire from a zfn's declaration, a `@spawn` or a `@task()` -- none of which is where the
@@ -7019,14 +7061,32 @@ fn failIfComptimeOnlyTaskType(
 ) CompileError!void {
     const pt = sema.pt;
     if (!try ty.comptimeOnlySema(pt)) return;
-    const zcu = pt.zcu;
-    const decl_name = try zcu.intern_pool.getOrPutString(sema.gpa, pt.tid, field_name, .no_embedded_nulls);
-    const decl_src: ?LazySrcLoc = if (try sema.namespaceLookup(block, src, ctx_ns, decl_name)) |nav|
-        zcu.navSrcLoc(nav)
-    else
-        null;
+    const decl_src = try taskFieldDeclSrc(sema, block, src, ctx_ns, field_name);
     return sema.failWithOwnedErrorMsg(block, msg: {
         const msg = try sema.errMsg(src, "ZTaskContext." ++ field_name ++ " must not be comptime-only, found '{f}'", .{ty.fmt(pt)});
+        errdefer msg.destroy(sema.gpa);
+        if (decl_src) |decl| try sema.errNote(decl, msg, "{s} declared here", .{field_name});
+        break :msg msg;
+    });
+}
+
+/// z-dialect: refuse a `ZTaskContext` type that can hold no value (`noreturn`). `Result` is written by
+/// the lowered body at completion and read back by the driver, so a value-less declaration gives the
+/// head a `state.done` no body can reach; `ResumeArg` is written from the argument of `@resume`/
+/// `@cancel`, neither of which can form one. Same note shape as the comptime-only refusal.
+fn failIfNoValueTaskType(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    ctx_ns: InternPool.NamespaceIndex,
+    comptime field_name: []const u8,
+    ty: Type,
+) CompileError!void {
+    const pt = sema.pt;
+    if (ty.zigTypeTag(pt.zcu) != .noreturn) return;
+    const decl_src = try taskFieldDeclSrc(sema, block, src, ctx_ns, field_name);
+    return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(src, "ZTaskContext." ++ field_name ++ " must be able to hold a value, found '{f}'", .{ty.fmt(pt)});
         errdefer msg.destroy(sema.gpa);
         if (decl_src) |decl| try sema.errNote(decl, msg, "{s} declared here", .{field_name});
         break :msg msg;
@@ -7092,6 +7152,7 @@ fn evalZFnUserRetTy(
         });
     }
     try failIfComptimeOnlyResult(sema, block, func_ret_ty_src, full_ty);
+    try failIfNoValueResult(sema, block, func_ret_ty_src, full_ty);
     return full_ty;
 }
 
@@ -7108,6 +7169,7 @@ pub fn recordZUserRetTy(
 ) CompileError!void {
     if (bare_return_type.isGenericPoison()) return;
     try failIfComptimeOnlyResult(sema, block, src, bare_return_type);
+    try failIfNoValueResult(sema, block, src, bare_return_type);
     const ip = &sema.pt.zcu.intern_pool;
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
     // Derived before the lock: the task types may have to analyze declarations (the context type),
@@ -7294,13 +7356,15 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
 
     // Both types cross a frame boundary: the head stores the result at completion, and a suspension
     // hands the resume argument back to the body. A comptime-only one has no storage to hold either,
-    // so the context declaration is refused here, where it could not name a value at all. Zero-bit
-    // runtime types (`void`, `u0`, a single-variant enum) stay accepted: they have a representation,
-    // just an empty one. A context declared through a void ctx cannot reach this: both default to
-    // `void`, which has a representation.
+    // and a `noreturn` one has no value to store at all, so the context declaration is refused here.
+    // Zero-bit runtime types (`void`, `u0`, a single-variant enum) stay accepted: they have a
+    // representation, just an empty one. A context declared through a void ctx cannot reach this:
+    // both default to `void`, which has a representation.
     if (ctx_ns) |ctx_ns_index| {
         try failIfComptimeOnlyTaskType(sema, block, src, ctx_ns_index, "Result", result_ty);
+        try failIfNoValueTaskType(sema, block, src, ctx_ns_index, "Result", result_ty);
         try failIfComptimeOnlyTaskType(sema, block, src, ctx_ns_index, "ResumeArg", resume_ty);
+        try failIfNoValueTaskType(sema, block, src, ctx_ns_index, "ResumeArg", resume_ty);
     }
 
     // Fast path: identity only, no analysis and no validation. The lookups above are idempotent
