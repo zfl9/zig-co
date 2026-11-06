@@ -4,8 +4,8 @@
 >
 > **基线（2026-11-05，源码 HEAD `1d1e1341`）**：读当前 AstGen / z_lowering / codegen；
 > 引用符号名而非行号。本文只作参考，不作判据：语义与帧版式以 `docs/z-spec.md` 为准
-> （单值参数与 `params` 规则见 §3.1，隐藏参数的存储契约见 §4.1）；open 的优化项见
-> `docs/open-issues.md` §1.3。
+> （单值参数与 `params` 规则见 §3.1，隐藏参数的存储契约见 §4.1）；形参 load 的放置判词见
+> `docs/closed-issues.md`（“序言无条件 load 全部用户形参”）。
 
 **术语（本文内）**：
 
@@ -33,8 +33,9 @@
    不占寄存器、不占栈。正常路径上 user `.arg` 没有读者。
 6. **前端检查不变**：arity 在声明类型上按同一减 3 规则检查；类型、实参 coercion、body 分析
    在实例化类型上照常进行。`@typeInfo` / `@TypeOf` 看到的是“用户参数 + 三个无名隐藏参数”的机器签名。
-7. **成本在帧上**：每个占槽参数一个 `params` 槽（未使用也建）、站点一条 `store`、
-   callee 序言一条 `load`。形参不需要跨挂起 spill：入口 `load` 支配所有续点（见 §4.2）。
+7. **成本在帧上**：每个占槽参数一个 `params` 槽（未使用也建）、站点一条 `store`；callee 侧的
+   `load` 按 reader 分档：无环 reader 在 reader 前各一条，有环 reader 在序言一条，无 reader 不发
+   （见 `closed-issues.md` 的“序言无条件 load 全部用户形参”）。形参不需要跨挂起 spill。
 8. **不是运行时机制**：隐藏参数边界是编译期换路；不存在“先传进去再删掉”的阶段。
 
 ## 2. 隐藏参数的边界
@@ -148,10 +149,10 @@ child frame 指针重新 load。
 所以它们的引用也一起被改指。此后 user `.arg` 没有任何用户；`lowerFnBody` 仍把所有 `.arg`
 放在 body 开头（定义先于 frame access），发射时它们只是死值。
 
-**形参不跨挂起 spill**。序言 `load` 位于入口 dispatch 之前，而每次 drive 都从函数入口重入，
-所以同一条 SSA `load` 支配所有 continuation label：一个参数无论读在哪个段，都读同一条
-入口 `load`。`loads_by_user` 和 spill 槽服务于其它跨挂起值（容器结果、调用结果、yield 值、
-普通寄存器值），不是形参；形参的读者直接复用入口 `load`，不存在按段重读。
+**形参不跨挂起 spill**。无环 reader 的 `load` 放在 reader 前；有环 reader 的 `load` 位于入口
+dispatch 之前，而每次 drive 都从函数入口重入，所以它支配所有 continuation label。per-reader 的
+形参 load 也走 `loads_by_user` 作为发射钩子，但它不是 spill 槽；spill 槽服务于其它跨挂起值
+（容器结果、调用结果、yield 值、普通寄存器值）。
 
 ## 5. `undef` 兜底与 call 的实参
 
@@ -200,18 +201,17 @@ child frame 指针重新 load。
 |---|---|
 | 边界计算 | 编译期减法；0 条指令、0 分支、0 元数据 |
 | 站点 | 每个占槽参数 1 条 `store`；单值参数 0 条 |
-| callee 序言 | 每个占槽参数 1 条 `load`；每次 drive 重入都执行；无读者时 LLVM 可删 |
+| callee 形参 load | 无环 reader 在 reader 前各 1 条；有环 reader 序言 1 条；无 reader 不发（帧槽仍在） |
 | 帧 | 每个占槽参数一个 `params` 槽；未使用也建；偏移由 `pc` 位宽与各槽对齐推出 |
-| 跨挂起 | 形参无 spill、无按段 reload；入口 `load` 支配所有续点 |
+| 跨挂起 | 形参无 spill、无按段 reload；per-reader load 在读者处，环内 reader 复用序言 load |
 | result | 有位结果一个指针（caller 槽或 `state.done`）；零位结果 typed null，callee 不 store |
 | 可优化 | 同 module 内联后 `store`→`load` 可能被转发；跨 resume 的真实内存读保留；按读者放置 `load` 是 open issue |
 
 槽的存在只由**类型**决定，不由使用决定：站点和 callee 必须在没有过程间使用分析的前提下
 对槽号达成一致，`paramNeedsSlot` 与 `.arg` 判据同源，`assertParamSlotSequence` 把这条契约
-变成可检查的不变量。未使用的**占槽**参数仍有槽、站点仍发 `store`、序言仍发 `load`（LLVM 在能证明
-无读者时会删掉 `load`），这是这条契约的成本；要省掉它需要让帧版式依赖 callee 的使用信息，
-另属设计问题。`docs/open-issues.md` §1.3 记的是另一半：序言无条件 load 全部形参，
-按读者位置分档是待评估的优化，不影响正确性。
+变成可检查的不变量。未使用的**占槽**参数仍有槽、站点仍发 `store`；callee 侧的 `load` 现在按 reader
+分档（无 emitted reader 不发），要省掉帧槽本身才需要让帧版式依赖 callee 的使用信息，另属设计问题。
+`docs/closed-issues.md`（“序言无条件 load 全部用户形参”）记的是 load 放置这一半。
 
 所以准确说法是“**参数从寄存器传参换成帧内存传参**”，这是“参数必须能跨挂起存活”的设计交换；
 不是“参数占了一个本该给别人的寄存器/栈槽”。

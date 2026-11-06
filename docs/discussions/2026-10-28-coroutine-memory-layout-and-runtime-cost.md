@@ -471,7 +471,8 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 | 活文档 | 对应内容 |
 |---|---|
 | `perf-baseline.md` §1/§2.18 | 帧分解与每任务请求字节的**口径与当前读数**（均帧 ≠ 每任务成本） |
-| `open-issues.md` §1 / §1.2 / §1.3 | `zfn` 的循环多入口与语料普查；局部放置的逃逸判据；序言无条件 load 形参 |
+| `open-issues.md` §1 / §1.2 | `zfn` 的循环多入口与语料普查；局部放置的逃逸判据 |
+| `closed-issues.md`（“序言无条件 load 全部用户形参”） | 形参 load 按 reader 位置分档的判词、钉子与重开判据 |
 | `open-issues.md` §2 | 跨 `-M` module 的 `zcall` 不内联 |
 | `closed-issues.md`（任务头 `alloc_align` 收窄到 u16） | 头 u16 的判词、上限与钉子；读数见 `perf-baseline.md` §2.18 |
 | `z-guide.md` §6 | 用户向的运行期注意：分配器选择、size-class、`&local` 的存活边界 |
