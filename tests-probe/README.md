@@ -38,6 +38,20 @@ spawned task's `state.done` payload receives the store. The chain only applies t
 runtime bits: a zero-bit result takes no result pointer at all, and a layer with an intermediate
 consumer or conversion breaks the alias.
 
+Frame-size fixture (measured 2026-11-05): `zero-local-frame-size.zig` runs three zfns that differ
+only in their locals (none, a zero-sized `Empty`, the same with `align(64)`). Read its
+`frame-bytes:`/`frame-padding:` lines through
+`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh zero-local-frame-size`; the readings
+are quoted in `docs/perf-baseline.md` §2.17. It is not part of the `perf-` timing batch: that
+prefix keys the probes run with `-j8 perf-`, while this fixture is read from `frame-bytes:` /
+`frame-padding:` lines. It is a measuring instrument, not a correctness pin:
+`tests/zst-local-address.zig` and `tests/frame-align-zero-sized-cross.zig` already cover address
+stability and declared alignment.
+
+| file | shape | measured | purpose |
+|---|---|---|---|
+| `zero-local-frame-size.zig` | base / zero local / zero local `align(64)` | PASS | frame size and padding of a zero-sized local; correctness is pinned by `tests/zst-local-address.zig` and `tests/frame-align-zero-sized-cross.zig` |
+
 The zero-bit zfn parameter shapes are pinned in `tests/zfn-param-*`: a single-valued parameter takes
 no frame slot, and the parameters behind it keep theirs. A probe that passes is a test that has not
 been filed yet, so none of those shapes remains here.

@@ -382,7 +382,7 @@ AIR，ReleaseFast 少 1 B 帧）；resume 值不再需要帧槽与 save（−4 B
 
 ### 2.17 零位 local 的声明对齐成本（2026-11-05，本机 WSL2，Debug）
 
-**口径**：`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh zero-local-align-frame`
+**口径**：`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh zero-local-frame-size`
 （指纹 `a75b0303`）；读数取每个 body 的 `frame-bytes:` 与 `frame-padding:` 行。三个 `zfn` 同文件、
 各一个形状，只有 local 不同；`&e` 跨挂起比较，所以地址要活着，local 随之进帧。
 
