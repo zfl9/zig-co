@@ -1,51 +1,42 @@
 # `.{}` 与 `T{}`：result location、拷贝与可观察语义
 
-> **测量口径**：2026-10-29，`work/zig-src` 的 stage3 编译器
-> `0.15.2+ztask.1a2af6eb78a804e848f57ac914a33291b1d955a0afb5015c33ccad86b1ef180f`。
-> 行号会随上游漂移，复核以函数名和注释为锚点。本文的“整块拷贝”指完整聚合值的构造/写入，
-> 不把字段级的标量 coercion 算作一次整块拷贝。机器码形态来自 `zig build-obj -femit-llvm-ir=...`
-> 的 `-ODebug` / `-OReleaseSafe` / `-OReleaseFast` / `-OReleaseSmall` 对比；语义用例在 Debug 下运行。
+> **适用范围**：当前树（上游 0.15.2 基线，fork 就地增量）的 stage3 编译器。源码路径相对仓库根；
+> 行号随上游漂移，复核以函数名和注释为锚点。
+> **测量口径**（2026-11-06，stage3 `0.15.2+ztask.a9cc21fe59bfdf4764b0d7febb58e76f649179b66e032c2d712be411f6a36af6`）：
+> 机器码形态来自 `zig build-obj -femit-llvm-ir=...` 的 `-ODebug` / `-OReleaseSafe` / `-OReleaseFast` /
+> `-OReleaseSmall` 对比；语义用例在 Debug 下运行。本文的“整块拷贝”指完整聚合值的构造/写入，不把
+> 字段级的标量 coercion 算作一次整块拷贝。
 
 ## 结论
 
-- `.{...}` 是匿名初始化器：类型由上下文给出。当上下文给出的是 `.ptr` 目标（赋值、`var x: T`、
-  `return`）时，AstGen 对 struct 的每个字段发 `struct_init_field_ptr`（数组对应
-  `arrayInitExprPtr` 的 `elem_ptr`），字段表达式直接以 `&目标字段/元素` 为 result location（下称
-  RL）求值，目标被逐字段/元素就地初始化。`&.{...}` 的 `.ref_coerced_ty` 走
-  `struct_init_ref`（数组为 `array_init_ref`），由 Sema alloc + 字段/元素 store，也没有整块
-  临时值。语言规范对匿名 struct literal 的措辞是 “directly instantiate the result location,
-  with no copy”。
-- `T{...}` 是 typed initializer：它不把 pointer RL 传播给字段表达式。字段先各自求值；在普通
-  `.ptr` 目标（`obj = ...`、`p.* = ...`）上，它构造出一个完整的 `T` 值，再由外层把这个值
-  coercion/store 到目标。`obj = T{}` 因此语义上多一个完整聚合值 + 一次整体写入；Debug 下通常
-  表现为 `alloca T` + `memcpy`。
-- “`T{}` 没有 result location” 是不精确的。更准确：`T{}` 不把 pointer RL 传播给字段表达式；字段先
-  各自求值，然后才由 Sema/AstGen 写入目标（普通 `.ptr` 是值 + store；精确 `.ref` 是
-  `struct_init_ref` 的 alloc + 字段 store）。`T{}` 自己仍然可以有一个 RL（例如赋值给它的 `&obj`），
-  但字段表达式不会以字段指针为 RL 求值。语言规范表格给 `T{...}` 的 Result Location 列写的是 `ptr`，
-  而 Sub-expression Result Locations 列写的是 “typed initializers do not propagate result locations”。
+- `.{...}` 是匿名初始化器，类型由上下文给出。当上下文给出的是 `.ptr` 目标（赋值、`var x: T`、
+  `const x: T`、`return`）时，AstGen 对 struct 的每个字段发 `struct_init_field_ptr`（数组用
+  `array_init_elem_ptr`），字段表达式直接以 `&目标字段/元素` 为 result location（下称 RL）求值，
+  目标被逐字段/元素就地初始化。`&.{...}` 的 `.ref_coerced_ty` 走 `struct_init_ref`（数组为
+  `array_init_ref`），由 Sema 分配对象 + 字段/元素 store，也没有整块临时值。语言规范对匿名 struct
+  literal 的措辞是 “directly instantiate the result location, with no copy”。
+- `T{...}` 是 typed initializer：它不把 pointer RL 传播给字段表达式。字段先各自求值；在普通 `.ptr`
+  目标（`obj = ...`、`p.* = ...`）上，它构造出一个完整的 `T` 值，再由外层把这个值 coercion/store 到
+  目标。`obj = T{}` 因此语义上多一个完整聚合值 + 一次整体写入；Debug 下通常表现为 `alloca T` +
+  `memcpy`。
+- “`T{}` 没有 result location” 是不精确的。准确说法：`T{}` 不把 pointer RL 传播给字段表达式；字段先
+  各自求值，然后才由 Sema/AstGen 写入目标（普通 `.ptr` 是值 + store；精确 `.ref` 是 `struct_init_ref`
+  的 alloc + 字段 store）。`T{}` 自己仍然可以有一个 RL（例如 `&T{...}` 拿到的指针 RL），但字段表达式
+  不会以字段指针为 RL 求值。语言规范表格给 `T{...}` 的 Result Location 列写的是 `ptr`，而 Sub-expression
+  Result Locations 列写的是 “typed initializers do not propagate result locations”。
 - 这不是纯优化问题。字段初始化器读取目标、错误/panic 的部分写入、volatile/MMIO、packed struct
   的读-改-写，都会让两种写法产生可观察差异。机器码里的临时值只有在不可观察时才能被优化掉。
 - `.{}` 也不是无条件更快。它避免整块临时值，但可能把一次宽 store 拆成 N 次字段 store；
   packed/volatile 下 `T{}` 反而可能更少、更正确。
 
-| 写法 | AIR 形态 | 额外完整聚合值 |
-|---|---|---|
-| `p.* = .{...}` / `obj = .{...}` | 逐字段 `field_ptr` + `store`，直写目标 | 无 |
-| `p.* = T{...}` / `obj = T{...}` | 值构造 + `store` | 一个 |
-| `var x: T = .{...}` | 逐字段直写 `x` | 无 |
-| `var x: T = T{...}` | 值 + `store` 到 `x` | 一个 |
-| `return .{...}` | 逐字段直写 sret/返回槽 | 无 |
-| `return T{...}` | 值 + `store` 到 sret/返回槽 | 一个 |
-
-## 规范与源码依据
+## 机制
 
 ### 语言规范
 
 `doc/langref.html.in` 的 “Anonymous Struct Literals” 明确写：
 
-> When the result is coerced, the struct literal will directly instantiate the result location,
-> with no copy.
+> Zig allows omitting the struct type of a literal. When the result is coerced, the struct literal
+> will directly instantiate the result location, with no copy.
 
 “Result Locations” 表里：
 
@@ -69,7 +60,8 @@ arr = .{ arr[1], arr[0] };
 ```zig
 if (struct_init.ast.type_expr.unwrap()) |type_expr| {
     // Typed inits do not use RLS for language simplicity.
-    ...
+    const ty_inst = try typeExpr(gz, scope, type_expr);
+    _ = try gz.addUnNode(.validate_struct_init_ty, ty_inst, node);
     switch (ri.rl) {
         .ref => return structInitExprTyped(gz, scope, node, struct_init, ty_inst, true),
         else => {
@@ -80,8 +72,9 @@ if (struct_init.ast.type_expr.unwrap()) |type_expr| {
 }
 ```
 
-除精确的 `.ref` 外，typed init 都先构造值，再交给 `rvalue` 写到目标。数组初始化有同款处理，
-见 `arrayInitExpr` 家族的注释。
+除精确的 `.ref` 外，typed init 都先构造值，再交给 `rvalue` 写到目标。字段表达式拿到的是
+`.coerced_ty = struct_init_field_type`（数组是 `array_init_elem_type`），不是字段指针。
+`arrayInitExprTyped` 对数组做同款处理。
 
 ### AstGen：匿名 init 在 `.ptr` RL 上逐字段展开
 
@@ -94,7 +87,8 @@ if (struct_init.ast.type_expr.unwrap()) |type_expr| {
 },
 ```
 
-`structInitExprPtr` 对每个字段：
+`structInitExprPtr` 先对指针做 `opt_eu_base_ptr_init`，再为每个字段发指针，并把字段表达式以该指针为 RL
+求值：
 
 ```zig
 const field_ptr = try gz.addPlNode(.struct_init_field_ptr, field_init, Zir.Inst.Field{
@@ -104,11 +98,18 @@ const field_ptr = try gz.addPlNode(.struct_init_field_ptr, field_init, Zir.Inst.
 _ = try expr(gz, scope, .{ .rl = .{ .ptr = .{ .inst = field_ptr } } }, field_init);
 ```
 
-字段的初始化表达式直接以字段指针为 RL，所以中途没有聚合临时值可拷。`.ref_coerced_ty` 的
-`&.{...}` 不走这条 `structInitExprPtr` 路径，而是 `struct_init_ref` + Sema alloc/字段 store；同样
-没有整块临时值。
+整组字段最后用 `validate_ptr_struct_init` 收尾；数组版本是 `arrayInitExprPtr` + `array_init_elem_ptr` +
+`validate_ptr_array_init`。字段的初始化表达式直接以字段指针为 RL，所以中途没有聚合临时值可拷。
 
-### AstGen：赋值和 return 的 RL 来源
+`.ref_coerced_ty` 的 `&.{...}` 不走这条展开路径：AstGen 取 `elem_type` 后调用
+`structInitExprTyped(..., is_ref = true)`，生成 `struct_init_ref`（数组为 `array_init_ref`），由 Sema
+分配对象并逐字段/元素 store；同样没有整块临时值。
+
+空 `.{}` 在进入字段展开前就被特判：`.ptr` 目标走 `struct_init_empty_result` + `rvalue`（一次常量
+store），`.ref_coerced_ty` 走 `struct_init_empty_ref_result`，`.ty`/`.coerced_ty` 走
+`struct_init_empty_result`。空初始化器没有字段可展开。
+
+### AstGen：赋值、return 与 varDecl 的 RL 来源
 
 `assign` 对 RHS 一律给左值指针：
 
@@ -133,23 +134,23 @@ const ri: ResultInfo = if (astgen.nodes_need_rl.contains(node)) .{
 };
 ```
 
-`lib/std/zig/AstRlAnnotate.zig` 的 struct init 分支：
+`lib/std/zig/AstRlAnnotate.zig` 的规则：
 
-- 带 `type_expr` 的 typed init：注释 “Explicitly typed init does not participate in RLS”，
-  返回 `false`；
+- `return` 以 `ResultInfo.typed_ptr`（有类型、有指针）注解操作数；操作数消费指针时把 return 节点记入
+  `nodes_need_rl`。
+- 带 `type_expr` 的 typed init：注释 “Explicitly typed init does not participate in RLS”，返回
+  `false`。
 - 无 `type_expr` 的匿名 init：在 `ri.have_type` 时把 `ri` 转发给每个字段，并返回 `ri.have_ptr`。
 
-因此 `return .{...}` 会把 return 节点标记为需要 RL，拿到 `ret_ptr` 并直接写入；
-`return T{...}` 不会，typed init 走 `.coerced_ty`，由 Sema 把值写到返回槽。
-
-### AstGen：`var` / `const` 的 RL
+因此 `return .{...}` 会把 return 节点标记为需要 RL，拿到 `ret_ptr` 并直接写入；`return T{...}` 不会，
+typed init 走 `.coerced_ty`，由 Sema 把值写到返回槽。
 
 `varDecl` 的两条路：
 
-- 有显式类型：创建 typed `alloc`，初始化 RL 是 `.ptr`。`var x: T = .{...}` 走这里，所以是逐字段
-  直写；`var x: T = T{...}` 也走这里，但 typed init 忽略字段 RL，值 + store。
-- 无显式类型：初始化 RL 是 `.inferred_ptr`。匿名 init 的 `.inferred_ptr` 分支自陈无法取得字段
-  指针，只能先做匿名初始化再 rvalue store：
+- 有显式类型：创建 typed `alloc`/`alloc_mut`，初始化 RL 是 `.ptr`。`var x: T = .{...}` 走这里，所以
+  是逐字段直写；`var x: T = T{...}` 也走这里，但 typed init 忽略字段 RL，值 + store。
+- 无显式类型：初始化 RL 是 `.inferred_ptr`。匿名 init 的 `.inferred_ptr` 分支自陈无法取得字段指针，
+  只能先做匿名初始化再 rvalue store：
 
 ```zig
 .inferred_ptr => {
@@ -164,61 +165,68 @@ const ri: ResultInfo = if (astgen.nodes_need_rl.contains(node)) .{
 所以 `var x = .{...}`（无类型标注）不是零拷贝形态；`var x: T = .{...}` 才是。
 `var x = T{...}` 也是值 + store，只是类型由 `T` 推断，不是字段指针直写。
 
+`const` 与 `var` 共用同一条 `varDecl` 判定，差别在目标指令：显式类型的 `const` 在匿名 init 消费指针
+（`AstRlAnnotate` 把 const 节点记入 `nodes_need_rl`）时创建 typed `alloc` 并给 `.ptr`；typed init 不消费
+指针，因此 `const x: T = T{...}` 走 `.ty` 的值绑定。全 comptime 时后者可能直接折叠；runtime 值在
+取地址时再物化到 const 的存储。
+
 ### Sema：三条终局
 
-`src/Sema.zig` 的 `finishStructInit`：
+`src/Sema.zig` 的 `finishStructInit`（struct 与 tuple 共用）把字段初始化收敛到三条路：
 
-1. 所有字段 comptime 已知 ⇒ `aggregateValue`，整个值成为常量；
-2. `is_ref` ⇒ `alloc` + 逐字段 `store`；
-3. 否则 ⇒ `addAggregateInit` 造值，由调用方 coercion/store。
+1. 所有字段 comptime 已知 ⇒ `aggregateValue` 组装常量，coerce 到 result type；`is_ref` 时返回该常量的
+   地址（`uavRef`）。
+2. `is_ref` ⇒ 分配一个 result type 的局部对象，逐字段 `structFieldPtrByIndex` + `storePtr`，最后
+   `makePtrConst`。
+3. 否则 ⇒ `requireRuntimeBlock` + `addAggregateInit`，再由 `coerce` 写到 result type。
 
-`zirStructInit` 和 `structInitAnon` 共享这套终局；区别是 `structInitAnon` 把 `is_ref` 硬编码为
-`false`。匿名 init 在 `.ptr` 目标上的 in-place 来自 AstGen 的 `structInitExprPtr`；
-`&.{...}` 的 `.ref_coerced_ty` 则走 `struct_init_ref` + Sema 的 `is_ref` 路径。两者都不是
-aggregate + store。typed init 在 `obj = T{}` / `p.* = T{}` 这类 `.ptr` 位置上拿到的是
-`is_ref=false`；若存在 runtime 字段，就走第 3 条。
+`finishStructInit` 是 typed init 的收口；`zirStructInitAnon`/`structInitAnon` 有一套同形的并行实现
+（常量 / `is_ref` 分配对象 + 逐字段 store / `addAggregateInit`），区别是 `zirStructInitAnon` 把
+`is_ref` 硬编码为 `false`，而被 generic poison 降级成匿名初始化的 typed init 会把 `is_ref` 原样带进来。
+匿名 init 在 `.ptr` 目标上的 in-place 来自 AstGen 的 `structInitExprPtr`；`&.{...}` 的
+`.ref_coerced_ty` 则走 `struct_init_ref` + Sema 的 `is_ref` 路径。两者都不是 aggregate + store。
+typed init 在 `obj = T{}` / `p.* = T{}` 这类 `.ptr` 位置上拿到的是 `is_ref = false`；若存在 runtime
+字段，就走第 3 条。
 
-`union` 的 typed init 走 `zirStructInit` 的 union 分支：runtime、非 `is_ref` 时是 `union_init` +
-store，精确 `.ref` 时是 alloc + 字段 store；它同样不传播字段 RL。本文的结论对 union 成立，只是
-Sema 的 AIR tag 不同。数组 typed init 走 `array_init`（`arrayInitExprTyped`），元素表达式同样拿
-`.coerced_ty`；Sema 的数组初始化终局与 struct 同构。
+`union` 的 typed init 走 `zirStructInit` 的 union 分支：runtime、非 `is_ref` 时是 `addUnionInit` +
+coerce；精确 `.ref` 时是 alloc + `unionFieldPtr` store + `setUnionTag`（tag 有多种可能时）。它同样不传播
+字段 RL，结论对 union 成立，只是 Sema 的 AIR tag 不同。数组 typed init 走 `array_init`（`arrayInitExprTyped`），元素
+表达式同样拿 `.coerced_ty`；`zirArrayInit` 的终局与 struct 同构（常量 / alloc + 逐元素 store /
+`addAggregateInit` + coerce）。
 
 ## 上下文矩阵
 
 | 写法 | 结果位置 / 路径 | AIR / 机器码形态 | 额外整块值 |
 |---|---|---|---|
 | `p.* = .{...}` / `obj = .{...}` | `.ptr`；`structInitExprPtr`/`arrayInitExprPtr` | 每个字段/元素 `field_ptr`/`elem_ptr` + store，直写目标 | 无 |
-| `p.* = T{...}` / `obj = T{...}` | `.ptr`，typed init 不传播给字段 | 值构造（`aggregate_init`/`array_init`/`union_init`）+ store；Debug 常见 `alloca T` + `memcpy` | 一个完整聚合值 |
+| `p.* = T{...}` / `obj = T{...}` | `.ptr`，typed init 不传播给字段 | 值构造（`aggregate_init`/`array_init`/`union_init`）+ coerce + store；Debug 常见 `alloca T` + `memcpy` | 一个完整聚合值 |
 | `var x: T = .{...}` | typed alloc 的 `.ptr` | 逐字段/元素直写 `x` | 无 |
 | `var x: T = T{...}` | typed alloc 的 `.ptr` | 值 + store 到 `x` | 一个完整聚合值 |
 | `var x = .{...}`（无类型标注） | `.inferred_ptr` | 匿名值 + `store_to_inferred_ptr` | 一个匿名聚合值；类型是匿名 struct/tuple |
 | `var x = T{...}`（无类型标注） | `.inferred_ptr` | T 值 + `store_to_inferred_ptr`；无字段指针 | 一个 T 值 |
-| `const x: T = .{...}` | typed alloc 的 `.ptr` | 逐字段/元素直写 const 的存储 | 无中间值 |
-| `const x: T = T{...}` | `.ty` | const 绑定值；取地址时再物化 | 取决于用途，不是赋值目标拷贝 |
+| `const x: T = .{...}` | typed alloc 的 `.ptr` | 逐字段/元素直写 const 的存储 | 无 |
+| `const x: T = T{...}` | `.ty` | const 绑定值；取地址时物化到 const 存储 | 纯值使用时无；取地址时一个 |
 | `return .{...}` | `ret_ptr` 的 `.ptr` | 逐字段/元素写入 sret/返回槽 | 无 |
 | `return T{...}` | `.coerced_ty` | 值 + store 到返回槽 | 一个完整聚合值（大结构体尤其明显） |
-| `f(.{...})` / `f(T{...})` | `.coerced_ty`（参数类型） | 两者都是值；调用参数不传 pointer RL | 无差别 |
+| `f(.{...})` / `f(T{...})` | `.coerced_ty`（参数类型） | 两者都是值；调用参数不传 pointer RL | 两者相同：参数值本身 |
 | `p.* = @as(T, .{...})` | `.ty`；`@as` 截断指针 | 值 + store；与 `T{}` 相同 | 一个完整聚合值 |
-| `&.{...}`（有期望指针类型） | `.ref_coerced_ty` | 匿名 init 走 `is_ref=true`，逐字段/元素直写 | 无 |
-| `&T{...}`（指针类型已知） | `.ref_coerced_ty` | typed init 只认精确 `.ref`，先造值再 `analyzeRef` | 一个完整聚合值 |
+| `&.{...}`（有期望指针类型） | `.ref_coerced_ty` | `struct_init_ref`/`array_init_ref`：Sema 分配对象 + 逐字段/元素 store（alloc 就是取址对象，不是临时值） | 无 |
+| `&T{...}`（指针类型已知） | `.ref_coerced_ty` | typed init 只认精确 `.ref`，先造值再 `coerce_ptr_elem_ty` + `ref` 物化 | 一个完整聚合值 |
 | `&T{...}`（`const p = &T{...}`，无指针类型标注） | 精确 `.ref` | `struct_init_ref` 的 alloc + 逐字段 store | 无 |
 
 补充说明：
 
-- 表中的 typed init 值构造（`aggregate_init` 等）以至少一个 runtime 字段为前提；全 comptime
-  字段时 typed init 走 Sema 常量路径。匿名 init 在 `.ptr` RL 上仍是逐字段/元素 store，即使字段全是
-  常量（见性能节的 8 个常量字段用例）。
-- `const x: T = .{}` 在 AstGen 层会创建一个 typed alloc；`AstRlAnnotate` 把 const 节点标记为需要
-  RL。全 comptime 时它可能被折叠，但这不是运行时目标拷贝。
-- 空 `.{}` 走 `struct_init_empty_result` 的常量 store；`T{}` 的零字段同样在 Sema 常量路径。
-  两者都没有整块聚合临时值。
-- `f(...)` 的参数只有 result type，没有 result pointer；因此 `.{}`/`T{}` 都构造值。
-  `f(&.{...})` 与 `f(&T{...})` 不同，因为 `&` 会提供指针 RL，见矩阵最后几行。
+- 表中的 typed init 值构造以至少一个 runtime 字段为前提；全 comptime 字段时 typed init 走 Sema 常量
+  路径。匿名 init 在 `.ptr` RL 上仍是逐字段/元素 store，即使字段全是常量（见性能节的 8 个常量字段
+  用例）。
+- 空 `.{}` 不展开字段，走 `struct_init_empty_result`（或 `_ref_result`）的常量 store；`T{}` 的零字段
+  同样在 Sema 常量路径。两者都没有整块聚合临时值。
+- `f(...)` 的参数只有 result type，没有 result pointer；因此 `.{}`/`T{}` 都构造值。`f(&.{...})` 与
+  `f(&T{...})` 不同，因为 `&` 会提供指针 RL，见矩阵最后几行。
 - 嵌套时逐层看：`p.* = .{ .inner = .{...} }` 的内层也拿到字段指针；
-  `p.* = .{ .inner = U{...} }` 的外层直写，但内层 `U{}` 仍是值 + store。
-- 非空数组在 `.ptr` RL 上走 `arrayInitExprPtr`，逐元素 `elem_ptr + store`；`&.{...}` 的
-  `.ref_coerced_ty` 走 `array_init_ref` + Sema alloc/字段 store。元组按 struct 处理。表里以
-  `field_ptr` 代表这些同类展开。
+  `p.* = .{ .inner = U{...} }` 的外层直写，但内层 `U{}` 仍是值 + store。反过来，
+  `p.* = T{ .inner = .{...} }` 的内层 `.{}` 拿到的是 `.coerced_ty`，同样构造值；RL 只沿匿名 init
+  链传播。
 
 ## 语义差异
 
@@ -245,9 +253,8 @@ p.a = p.b;
 p.b = p.a;
 ```
 
-`T{}` 先把 `p.b`、`p.a` 两个旧值都求出来，再整体写入。数组/元组/向量同规则；langref 的
-array swap 例子就是前者的失败案例。需要“快照后更新”时，用 `T{}`；需要“就地逐字段更新”时，
-用 `.{}`。
+`T{}` 先把 `p.b`、`p.a` 两个旧值都求出来，再整体写入。数组/元组/向量同规则；langref 的 array swap
+例子就是前者的失败案例。需要“快照后更新”时，用 `T{}`；需要“就地逐字段更新”时，用 `.{}`。
 
 ### 错误 / panic 时的部分写入
 
@@ -265,13 +272,13 @@ anon after error: a=111 b=2
 typed after error: a=1 b=2
 ```
 
-`.{}` 的字段 store 在后续字段求值前已经发生；`T{}` 的初始化写入在错误路径上不会发生（字段
-表达式自身的副作用除外）。需要事务式更新或错误后保持目标不变时，用 `T{}`。
+`.{}` 的字段 store 在后续字段求值前已经发生；`T{}` 的初始化写入在错误路径上不会发生（字段表达式
+自身的副作用除外）。需要事务式更新或错误后保持目标不变时，用 `T{}`。
 
 ### volatile / MMIO
 
-langref 对 packed struct 的 MMIO 注释已经给出规则：对 volatile packed struct 逐字段访问不是
-原子的，应该先构造完整值，再整体写。
+langref 对 packed struct 的 MMIO 注释已经给出规则：对 volatile packed struct 逐字段访问不是原子的，
+应该先构造完整值，再整体写。
 
 ```zig
 const GpioRegister = packed struct(u8) {
@@ -288,12 +295,12 @@ gpio.* = .{ .GPIO0 = true, .GPIO1 = false, .GPIO2 = true, .GPIO3 = false };
 gpio.* = GpioRegister{ .GPIO0 = true, .GPIO1 = false, .GPIO2 = true, .GPIO3 = false };
 ```
 
-当前树 Debug 下实测：
+Debug 下实测：
 
-- `.{...}`：多次 `load` + 多次 volatile `store`，每个字段一次读-改-写；
+- `.{...}`：5 次 `load` + 5 次 volatile `store`（含默认的 `reserved`），每个字段一次读-改-写；
 - `GpioRegister{...}`：一条 volatile store。
 
-对 MMIO 寄存器，前者不是“慢一点”，而是语义错误。`p.* = .{}` 在普通 `*volatile T` 上同样是
+对 MMIO 寄存器，前者不是“慢一点”，而是语义错误。`p.* = .{...}` 在普通 `*volatile T` 上同样是
 逐字段 volatile 访问；需要一次整体写时，用 `T{}` 或先赋给一个普通值再整体 store。
 
 ### packed struct
@@ -303,10 +310,18 @@ gpio.* = GpioRegister{ .GPIO0 = true, .GPIO1 = false, .GPIO2 = true, .GPIO3 = fa
 
 ```zig
 const P = packed struct { a: u3, b: u5, c: u8, d: u16 };
+
+fn anon(p: *P, x: u8, y: u8) void {
+    p.* = .{ .a = @intCast(x & 7), .b = @intCast(y & 31), .c = 7, .d = 1000 };
+}
+
+fn typed(p: *P, x: u8, y: u8) void {
+    p.* = P{ .a = @intCast(x & 7), .b = @intCast(y & 31), .c = 7, .d = 1000 };
+}
 ```
 
-- `p.* = .{...}`：2 次 load + 4 次 store（`a`/`b` 两个 bitfield 需要 RMW）；
-- `p.* = P{...}`：1 次 32-bit store。
+- `anon`：2 次 backing-integer 读-改-写（`a`/`b` 两个 bitfield）+ 4 次字段 store；
+- `typed`：1 次 32-bit store，没有 RMW。
 
 因此 `.{}` 的“零整块临时值”不等于“总是更快”。packed/bitfield 场景优先 `T{}`，除非确实需要
 逐字段更新。
@@ -317,13 +332,6 @@ const P = packed struct { a: u3, b: u5, c: u8, d: u16 };
 `obj = T{}` 先按 `T` 的字段类型构造，再把整个 `T` coercion 到目标类型。两者只在 `T` 就是目标
 类型（或 coercion 无差异）时等价；目标类型与 `T` 不同时，可能一个能编译、另一个不能，或者经过
 不同的 coercion。
-
-### 地址与嵌套
-
-- `.{}` 在 pointer RL 上直接初始化最终存储，适合避免“先造临时值、再整体搬过去”。
-- `T{}` 先造值，再写目标；如果字段初始化表达式需要观察目标的最终地址/最终字段值，必须明确选择
-  语义，不能指望优化器替你改。
-- 嵌套 `.{}` 才能把 RL 一路传下去；内层写成 `U{...}` 会在内层产生临时值。
 
 ## 性能
 
@@ -340,8 +348,8 @@ Debug 下 LLVM 基本不优化，typed init 的临时值会真实落栈。实测
 
 ### ReleaseSafe / ReleaseFast / ReleaseSmall
 
-简单、无别名、无 volatile 的情况下，LLVM 通常会把临时值优化掉。实测 `p.* = .{}` 和
-`p.* = T{}` 在 ReleaseSafe/ReleaseFast/ReleaseSmall 下都变成等价的字段 store，没有 `memcpy`。
+简单、无别名、无 volatile 的情况下，LLVM 通常会把临时值优化掉。实测 `p.* = .{...}` 和
+`p.* = T{...}` 在 ReleaseSafe/ReleaseFast/ReleaseSmall 下都变成等价的字段 store，没有 `memcpy`。
 
 但这不是保证：
 
@@ -359,11 +367,8 @@ Debug 下 LLVM 基本不优化，typed init 的临时值会真实落栈。实测
 
 这种情况下 `T{}` 反而可能更好。零字段/零大小类型则两条路都退化为常量/空操作，没有差别。
 
-### 函数参数
-
-函数参数只提供 result type，不提供 result pointer；`.{}` 和 `T{}` 在参数位置都构造值，因此没有
-RLS 导致的整块拷贝差异。`f(&.{...})` 和 `f(&T{...})` 则不同，因为 `&` 提供了指针 RL；有期望
-指针类型时 `&.{...}` 直写，`&T{...}` 会先造值再 `analyzeRef`。
+AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和 `memcpy` 在 Release* 下可能被 LLVM
+消掉（简单无别名用例实测）。alias、volatile、packed 等情况下不会被消掉，语义差异始终在。
 
 ## 实践建议
 
@@ -377,46 +382,43 @@ RLS 导致的整块拷贝差异。`f(&.{...})` 和 `f(&T{...})` 则不同，因�
 - 需要“错误/panic 后目标不变”或“字段全部按旧值快照”时，用 `T{...}`。
 - 想在赋值/初始化中零拷贝，不要写 `@as(T, .{...})`，也不要用无类型标注的 `var x = .{...}`；
   前者截断指针 RL，后者走 `.inferred_ptr`。
-- `ZTaskContext.init` 的推荐写法仍是 `self.* = .{ .a = ..., .b = ... }`；
+- `ZTaskContext.init` 的推荐写法是 `self.* = .{ .a = ..., .b = ... }`；
   `self.* = T{...}` 会多一个临时值 + 拷贝。
 
-## 两条容易复发的误读
-
-以下两条读法与当前源码/IR 不符；按它们写代码会得到错误结论：
+## 常见误读
 
 - **`var x: T = .{...}` 不走 `.inferred_ptr`。** 当前 `AstGen.varDecl` 在显式类型时创建 typed
-  `alloc` 并给 `.ptr`，匿名 init 直接逐字段写 `x`，零中间值。`.inferred_ptr` 的注释适用于
-  `var x = .{...}`（无类型标注），那种写法才需要“匿名初始化 + rvalue store”。
+  `alloc`/`alloc_mut` 并给 `.ptr`，匿名 init 直接逐字段写 `x`，零中间值。`.inferred_ptr` 的注释
+  适用于 `var x = .{...}`（无类型标注），那种写法才需要“匿名初始化 + rvalue store”。
 - **`&T{...}` 不是无条件 in-place。** 当前 `address_of` 在指针结果类型已知时给操作数
   `.ref_coerced_ty`，而 typed init 只对精确 `.ref` 走 `struct_init_ref`；所以
   `return &T{...}` / `const p: *const T = &T{...}` 在 32 字节用例的 Debug IR 中是两个 `alloca` +
   `memcpy`。`&.{...}`（有期望类型）才是直写；`const p = &T{...}`（不标注 `p` 的类型）才会走 `.ref`。
 
-还要区分 AIR 形态与机器码：AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和
-`memcpy` 在 ReleaseSafe/ReleaseFast/ReleaseSmall 下可能被 LLVM 消掉（简单无别名用例实测）。
-alias、volatile、packed 等情况下不会被消掉，语义差异始终在。
-
 ## 对本仓的影响
 
-- `ZTaskContext.init`：用 `self.* = .{...}` 时，`self` 是 `*@This()`，`assign` 把 `.ptr` 给
-  RHS，匿名 init 逐字段直写，零中间值。用 `self.* = T{...}` 则按 typed init 造值再 store，
-  多一个完整聚合值的写入。正例见 `tests/spawn-ctx-init-runtime-args.zig`。
-- 无 `init` 路径：`zirZSpawn` 用 `struct_init_empty` 造默认值，`finishStructInit` 的全 comptime
-  分支给出常量，pass 只需一次整块 store。不要为了让字段逐个初始化而把这个常量拆成对 userdata
-  指针的逐字段 store：userdata 槽的地址只有 pass 掌握，让 Sema 生成该序列会把头布局知识漏进
-  Sema，而且一次常量块 store 已经足够好。
+- `ZTaskContext.init`：用 `self.* = .{...}` 时，`self` 是 `*@This()`，`assign` 把 `.ptr` 给 RHS，
+  匿名 init 逐字段直写，零中间值。用 `self.* = T{...}` 则按 typed init 造值再 store，多一个完整
+  聚合值的写入。正例见 `tests/spawn-ctx-init-runtime-args.zig`，同族还有
+  `tests/spawn-ctx-init-selfref.zig`、`tests/spawn-ctx-init-noargs.zig`。
+- 无 `init` 路径：`zirZSpawn` 直接调 `sema.structInitEmpty`，`finishStructInit` 的全 comptime
+  分支给出常量，pass 的 `emitSpawnCtx` 把它一次 store 进头的 ctx 字段（零尺寸 ctx 跳过 store）。不要为了
+  让字段逐个初始化而把这个常量拆成对头字段的逐字段 store：头的版式只有 pass 掌握，让 Sema 生成该
+  序列会把头布局知识漏进 Sema，而且一次常量块 store 已经足够好。
 - `docs/z-guide.md` 的 init 段保留“`self.* = .{}` 零拷贝”的建议；本文是它的源码依据和边界条件。
 
-## 复核方法
+## 复核锚点与最小复现
 
 上游同步后，用函数名和注释锚点重定位：
 
 ```sh
 grep -n 'Typed inits do not use RLS' lib/std/zig/AstGen.zig
 grep -n 'fn structInitExprPtr' lib/std/zig/AstGen.zig
-grep -n 'address_of' lib/std/zig/AstGen.zig
+grep -n 'address_of =>' lib/std/zig/AstGen.zig
 grep -n 'Explicitly typed init does not participate in RLS' lib/std/zig/AstRlAnnotate.zig
 grep -n 'fn finishStructInit' src/Sema.zig
+grep -n 'fn structInitEmpty' src/Sema.zig
+grep -n 'fn emitSpawnCtx' src/z_lowering.zig
 grep -n 'typed initializers do not propagate result locations' doc/langref.html.in
 ```
 
@@ -436,10 +438,16 @@ export fn viaTyped(p: *T, x: u64) void {
 }
 ```
 
+把上面的最小复现保存到 `work/tmp/scratch/rl-probe/rl.zig`（目录不存在时先 `mkdir -p`），然后执行：
+
 ```sh
-zig build-obj -ODebug -femit-llvm-ir=/tmp/rl.ll -femit-bin=/tmp/rl.o rl.zig
+build/stage3/bin/zig build-obj -ODebug \
+  -femit-llvm-ir="$PWD/work/tmp/scratch/rl-probe/rl.debug.ll" \
+  -femit-bin="$PWD/work/tmp/scratch/rl-probe/rl.debug.o" \
+  --cache-dir "$PWD/work/cache/local" --global-cache-dir "$PWD/work/cache/global" \
+  work/tmp/scratch/rl-probe/rl.zig
 ```
 
-在 `rl.ll` 中对比 `viaAnon`/`viaTyped`：前者直接字段 store；后者出现 `alloca %T` +
+在 `rl.debug.ll` 中对比 `viaAnon`/`viaTyped`：前者直接字段 store；后者出现 `alloca %T` +
 `llvm.memcpy`。改用 `-OReleaseSafe` 或 `-OReleaseFast` 再跑一次，简单无别名用例两者会合并；
 加入字段读取目标的 alias 用例、volatile 目标或 packed struct 后，差异会保留。
