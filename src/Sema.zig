@@ -17993,6 +17993,13 @@ fn zirLoad(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.In
     return sema.analyzeLoad(block, src, ptr, ptr_src);
 }
 
+/// Inline-assembly operands must have a runtime representation. A function body value is
+/// comptime-only (pass `&f` for a function pointer), and a zero-bit type has no machine operand
+/// at all; both are rejected here rather than materialized as a fabricated value.
+fn asmOperandHasRuntimeBits(sema: *Sema, ty: Type) SemaError!bool {
+    return ty.hasRuntimeBitsSema(sema.pt);
+}
+
 fn zirAsm(
     sema: *Sema,
     block: *Block,
@@ -18058,6 +18065,11 @@ fn zirAsm(
             // Indicate the output is the asm instruction return value.
             arg.* = .none;
             const out_ty = try sema.resolveType(block, ret_ty_src, output.data.operand);
+            if (!try asmOperandHasRuntimeBits(sema, out_ty)) {
+                return sema.fail(block, ret_ty_src, "inline assembly output type '{f}' has no runtime representation", .{
+                    out_ty.fmt(pt),
+                });
+            }
             expr_ty = Air.internedToRef(out_ty.toIntern());
         } else {
             arg.* = try sema.resolveInst(output.data.operand);
@@ -18071,6 +18083,18 @@ fn zirAsm(
             if (zir_tags[@intFromEnum(index)] == .ref) {
                 // TODO: better error location; it would be even nicer if there were notes that pointed at the output and the variable definition
                 return sema.fail(block, src, "asm cannot output to const local '{s}'", .{name});
+            }
+        }
+
+        if (!is_type) {
+            const out_ptr_ty = sema.typeOf(arg.*);
+            if (out_ptr_ty.zigTypeTag(zcu) == .pointer) {
+                const out_ty = out_ptr_ty.childType(zcu);
+                if (!try asmOperandHasRuntimeBits(sema, out_ty)) {
+                    return sema.fail(block, src, "inline assembly output '{s}' has type '{f}', which has no runtime representation", .{
+                        name, out_ty.fmt(pt),
+                    });
+                }
             }
         }
 
@@ -18096,6 +18120,12 @@ fn zirAsm(
 
         const constraint = sema.code.nullTerminatedString(input.data.constraint);
         const name = sema.code.nullTerminatedString(input.data.name);
+        const arg_ty = sema.typeOf(arg.*);
+        if (!try asmOperandHasRuntimeBits(sema, arg_ty)) {
+            return sema.fail(block, src, "inline assembly input '{s}' has type '{f}', which has no runtime representation", .{
+                name, arg_ty.fmt(pt),
+            });
+        }
         needed_capacity += (constraint.len + name.len + (2 + 3)) / 4;
         inputs[arg_i] = .{ .c = constraint, .n = name };
     }

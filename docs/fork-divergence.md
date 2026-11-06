@@ -145,10 +145,10 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `src/link/MachO/Atom.zig` | +5/−2 | MachO x86_64 重定位放宽 |
 | `src/link/Dwarf.zig` | +4/−2 | aligned tuple 的 Dwarf 成员偏移/对齐 |
 
-## 3. 五处需要人脑逐行审的改写点
+## 3. 六处需要人脑逐行审的改写点
 
 删除的 193 行里，绝大多数是机械的（enum 成员表、注册表项、`+#` 计数、版本串拼接）。
-剩下五处是**改写上游行为**（下列括号里的行数是 2026-10-28 那一轮逐 hunk 的读数，只随这五处自身的改动而变；§1 的合计才是每次重测就换的那一份）：
+剩下六处是**改写上游行为**（下列括号里的行数是 2026-10-28 那一轮逐 hunk 的读数，只随这些改写点自身的改动而变；§1 的合计才是每次重测就换的那一份）：
 
 1. `CMakeLists.txt` + `build.zig`（30 行）：上游的 `git describe` 版本推导被替换成指纹注入
 2. `src/Sema.zig`（22 行）：`wantSafetyByMode` 提取、`.zir_call` 的 `num_args`、`analyzeCall` 的
@@ -156,6 +156,10 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 3. `src/codegen/llvm.zig`（28 行）：`iterateParamTypes` 重构
 4. `src/InternPool.zig`（14 行）：erru payload 传播、`TypeTuple` 布局
 5. `src/Type.zig`（6 行）：tuple 与 `fn (` 的打印
+6. `src/Sema.zig`（`zirAsm`，约 30 行）：拒绝没有运行期表示的 inline-asm 操作数（输入、值输出、
+   类型输出；裸函数体值改走 `&f`）。这是上游 0.15.2 的崩溃缺口（`airAssembly` → `lowerValue`），
+   配套 codegen backstop；钉子 `tests-reject/rej-asm-*`、`tests/asm-function-pointer.zig`、
+   `tests/asm-one-value-runtime-bits.zig`。
 
 ## 4. 两处 fork 个性化默认值
 

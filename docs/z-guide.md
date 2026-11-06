@@ -155,6 +155,12 @@ pub const ZTaskContext = struct {
 > store、不 load**，body 里的引用直接是该类型的唯一值（spec §3.1）；把它写在首位、中间、末位都
 > 一样，后面的形参不会错位 ✓。`Result`/`ResumeArg` 用 `void`/`u0`/单变体 enum 也照常接受
 > （spec §1.3）；只拒绝 comptime-only（`type`/`comptime_int` 之类）。
+>
+> **inline asm 的操作数不在此列** ✓：零位值（空枚举、`void`、`struct {}`、`[0]T` 等）和
+> comptime-only 值（含裸函数体值）不能作为 asm 的输入或输出；Sema 以
+> `inline assembly input/output ... has no runtime representation` 拒绝（钉子
+> `tests-reject/rej-asm-*`）。函数指针写 `&f`；零位局部的地址（`&x`、`@intFromPtr(&x)`）仍可
+> 传给 asm。
 
 **f) 嵌套深度包线** ✓（实现策略，不是语言规则）：一个 `zfn` 体的 body 嵌套上限是 **1024 层**
 （`max_body_nesting`）。源级每层条件构造占两级（`then` 与 `else` 各是一个 body），所以相当于

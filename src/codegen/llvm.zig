@@ -4991,6 +4991,23 @@ pub const FuncGen = struct {
         return error.CodegenFail;
     }
 
+    /// Backstop for an inline-assembly operand that codegen cannot materialize. Sema rejects
+    /// these in `zirAsm`, so reaching this arm means a front-end hole; report a diagnostic rather
+    /// than letting `lowerValue` hit its non-runtime `unreachable`.
+    fn failInlineAsmNonRuntime(self: *FuncGen, ty: Type) Error {
+        @branchHint(.cold);
+        const ng = self.ng;
+        assert(ng.err_msg == null);
+        const src_loc = ng.pt.zcu.navSrcLoc(ng.nav_index);
+        ng.err_msg = try Zcu.ErrorMsg.create(
+            ng.object.gpa,
+            src_loc,
+            "inline assembly operand of type '{f}' has no runtime representation",
+            .{ty.fmt(ng.pt)},
+        );
+        return error.CodegenFail;
+    }
+
     fn resolveInst(self: *FuncGen, inst: Air.Inst.Ref) !Builder.Value {
         const gpa = self.gpa;
         const gop = try self.func_inst_table.getOrPut(gpa, inst);
@@ -7672,7 +7689,11 @@ pub const FuncGen = struct {
                 const output_inst = try self.resolveInst(output);
                 const output_ty = self.typeOf(output);
                 assert(output_ty.zigTypeTag(zcu) == .pointer);
-                const elem_llvm_ty = try o.lowerPtrElemTy(pt, output_ty.childType(zcu));
+                const elem_ty = output_ty.childType(zcu);
+                if (!elem_ty.hasRuntimeBits(zcu)) {
+                    return self.failInlineAsmNonRuntime(elem_ty);
+                }
+                const elem_llvm_ty = try o.lowerPtrElemTy(pt, elem_ty);
 
                 switch (constraint[0]) {
                     '=' => {},
@@ -7710,6 +7731,9 @@ pub const FuncGen = struct {
                 is_indirect.* = false;
 
                 const ret_ty = self.typeOfIndex(inst);
+                if (!ret_ty.hasRuntimeBits(zcu)) {
+                    return self.failInlineAsmNonRuntime(ret_ty);
+                }
                 llvm_ret_types[llvm_ret_i] = try o.lowerType(pt, ret_ty);
                 llvm_ret_i += 1;
             }
@@ -7743,8 +7767,11 @@ pub const FuncGen = struct {
             // for the string, we still use the next u32 for the null terminator.
             extra_i += (constraint.len + name.len + (2 + 3)) / 4;
 
-            const arg_llvm_value = try self.resolveInst(input);
             const arg_ty = self.typeOf(input);
+            if (!arg_ty.hasRuntimeBits(zcu)) {
+                return self.failInlineAsmNonRuntime(arg_ty);
+            }
+            const arg_llvm_value = try self.resolveInst(input);
             const is_by_ref = isByRef(arg_ty, zcu);
             if (is_by_ref) {
                 if (constraintAllowsMemory(constraint)) {

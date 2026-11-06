@@ -11104,11 +11104,12 @@ const BodyPrologue = struct {
     /// delivery shape in the log. `shape` is the missing-value origin for a zero-width read.
     ///
     /// A one-valued type is named by its one possible value even when that value has no
-    /// representation of its own (an empty enum's `u0` tag): no consumer of a zero-width value
-    /// lowers it. A `switch_br` folds its case list, a store never reaches AIR (Sema drops a store
-    /// of a type with one possible value), a call argument is reported `.no_bits` by the callee's
-    /// parameter iteration, and the result slot and the resume payload are gated on "has runtime
-    /// bits". Handing the constant to a reader is therefore safe.
+    /// representation of its own (an empty enum's `u0` tag). The consumers this pass rewrites
+    /// either fold it (`switch_br`), drop the store (Sema drops a store of a type with one possible
+    /// value), skip the call argument (the callee's parameter iteration reports `.no_bits`), or
+    /// gate the slot on "has runtime bits" (the result slot and the resume payload). Inline
+    /// assembly is the one consumer that would materialize it, and Sema rejects a zero-bit operand
+    /// in `zirAsm`, so an accepted body never hands one to codegen.
     fn placeReads(
         self: *BodyPrologue,
         def: Air.Inst.Index,
@@ -11247,8 +11248,9 @@ const BodyPrologue = struct {
     ///
     /// A type with no runtime bits is named by its one possible value. `noreturn`'s is the
     /// unreachable marker, which the emitter lowers as `unreachable`; an empty enum's is its `u0`
-    /// tag, which no consumer lowers (see `placeReads`). A value with no reader at all needs
-    /// neither: the call still drives, the yield still parks.
+    /// tag, which the accepted consumers above do not materialize (inline assembly rejects it in
+    /// Sema; see `placeReads`). A value with no reader at all needs neither: the call still drives,
+    /// the yield still parks.
     fn placeZeroWidthReads(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
         const sets = [_]*const std.AutoHashMapUnmanaged(Air.Inst.Index, void){
             &self.tables.zero_width_calls,
