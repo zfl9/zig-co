@@ -93,6 +93,9 @@ run_probe bench-resume ReleaseFast no 5000000 pair
 run_probe bench-resume ReleaseSafe no 5000000 pair
 run_probe bench-resume Debug        no 5000000 pair
 
+# Late parameter read: the prologue loads a parameter that only the final drive reads.
+run_probe bench-late-param ReleaseFast no 5000000 pair
+
 # Task lifecycle: the runtime against a raw alloc/free of the same size.
 run_probe bench-spawn ReleaseFast yes 200000 z     c
 run_probe bench-spawn ReleaseFast yes 200000 raw48 c

@@ -63,6 +63,7 @@
 | 探针/脚本 | 量什么 | 读数节 |
 |---|---|---|
 | `bench-resume.zig` | 单任务 N 次 yield/resume，对手写 `switch` 状态机（同工作量、`noinline` 驱动）；`z` / `native` / `pair`（同进程配对） | §5.1, §5.2 |
+| `bench-late-param.zig` | 迟读形参：`late_value` 只在最终块读，`rounds` 驱动循环；量序言每次 drive 的形参 load | §5.8 |
 | `bench-spawn.zig` | `spawn→首驱→resume 到终态→free` vs 同尺寸裸 `alloc/free`；分配器 c/smp/GPA，参数 `count mode kind` | §5.6 |
 | `bench-round-robin.zig` | 任务轮转驱动（工作集效应） | §3.4, §5.5 |
 | `bench-wide-dispatch.zig` | 64 个顺序挂起点的派发（jump table）vs 64 case 手写状态机 | §5.4 |
@@ -359,6 +360,30 @@ Debug 下同一形状（100k 次）：libc z 45 / 裸 66 ns、smp z 99 / 裸 129
   0.2 ns/层里。
 * **形参读**：序言在 dispatch 之前对每个带槽形参各发一条 `load`，每次 drive 重跑；只在后段用的形参
   因此每次 resume 白付一条（`open-issues.md` §1.3）。
+
+### 5.8 迟读形参的序言 load
+
+`bench-late-param.zig` 把一个带槽形参 `late_value` 放在所有挂起之后才读，`rounds` 仍驱动循环。当前
+lowering 在每次 drive 的序言都 load `late_value`，除最后一次外都是白付。用 post-opt IR
+（`-femit-llvm-ir`）复制两份：控制组不动，reader 组把 Entry 的 GEP+load 移到最终 `ZLabel11`，其余不变；
+两份都用 `llc-20 -O3 -filetype=obj` 编译，`zig cc -nostdlib` 链接。WSL2 的 `perf stat` 没有 PMU
+（`cycles`/`instructions` 报 `<not supported>`），动态计数用 cachegrind。
+
+1M 次 resume 的 cachegrind 读数：
+
+| 版本 | D1 reads | I refs | D1 read misses | 说明 |
+|---|---:|---:|---:|---|
+| 控制组 | 10,000,445 | 32,002,477 | 41 | 每次 drive 一条 `load late_value` |
+| reader | 9,000,446 | 30,002,477 | 41 | 只在最终块 load 一次 |
+
+D1 read 恰好少 **1,000,000** 次（每次 resume 一条 L1 hit），D1 miss 不变；I refs 少 2,000,000：一条是
+load，另一条是本编辑带来的布局省下的 `jmp`，不能都记在 load 账上。50 对交替 A/B（5M 次 resume、
+`pair`）：控制组约 1,490 ps/resume，reader 约 1,435 ps/resume，中位差 ~45–55 ps（~3%）；同二进制的
+control-vs-control null 约 25 ps，所以时间收益的置信度低于计数收益，但方向一致。真实 Zig 二进制的 worker
+反汇编与 `llc` 控制组逐字节同形，paired 差约 0，说明 `llc` 控制组是可用的基线。
+
+边界：一次只测一个迟读形参；多个迟读形参的 load 数线性相加，但时间收益受 load port 和最终布局影响，
+不能直接乘。`rounds` 这类环内 reader 不走这条路径（per-reader 方案回退序言），本读数只覆盖“环外形参”。
 
 ## 6. 发现与归属
 
