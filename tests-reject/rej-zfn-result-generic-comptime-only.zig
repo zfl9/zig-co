@@ -1,4 +1,4 @@
-// error: zfn result type must not be comptime-only, found 'type'
+// error: zfn return type must not be comptime-only, found 'type'
 // note: a zfn is a runtime coroutine: a comptime-only result would force the whole body into comptime
 // The generic instantiation path into the same gate. A template's declared return type can be a
 // comptime parameter, so the type only becomes concrete at the call; the instance's result is

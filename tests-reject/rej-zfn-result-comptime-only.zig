@@ -1,4 +1,4 @@
-// error: zfn result type must not be comptime-only, found 'type'
+// error: zfn return type must not be comptime-only, found 'type'
 // note: a zfn is a runtime coroutine: a comptime-only result would force the whole body into comptime
 // A zfn's result is the value a caller reads back across a suspension, so it has to exist at
 // runtime. `type` is comptime-only: accepting it as a result would put the whole body in comptime,

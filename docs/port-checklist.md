@@ -62,7 +62,7 @@
 | `lib/std/zig/Zir.zig` | Tag 枚举**只增** ✓（空间已升 `u16` ✓）；payload 结构体加字段 ✓；**`Data`/`FieldEnum` 锁步** ✓ | `work/tools/gates/check-zir-data-lockstep.py` ✓ |
 | `lib/std/zig/AstGen.zig` | 5 处 MOD 容纳 ✓；`@spawn` 第 4 参真结果类型 ✓ | `tests/spawn-ctx-init-{selfref,runtime-args}.zig` ✓、`tests-reject/rej-spawn-operand-count.zig` ✓、`tests-reject/rej-spawn-ctx-init-arg-type.zig` ✓ |
 | `lib/std/zig/BuiltinFn.zig` | 原语注册表 ✓（`@spawn` 用 `param_count = null` 自校验 3..4 ✓） | `work/tools/instruments/spawn-result.py` ✓ |
-| `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZCtxInitArgsTy` ✓；`ZTaskContext.init` 签名校验 ✓；头/帧字段写守卫 ✓；`zirAsm` 的 inline-asm 操作数守卫（无运行期表示即拒，裸函数体值走 `&f`） ✓；结果位与任务字段的无值类型拒绝（`noreturn` 三处，`failIfNoValueUserRet`／`failIfNoValueTaskCtxField`） ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-spawn-ctx-*.zig` ✓、`rej-asm-*` ✓、`rej-*noreturn*` ✓ |
+| `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZCtxInitArgsTy` ✓；`ZTaskContext.init` 签名校验 ✓；头/帧字段写守卫 ✓；`zirAsm` 的 inline-asm 操作数守卫（无运行期表示即拒，裸函数体值走 `&f`） ✓；结果位与任务字段的无值类型拒绝（`noreturn` 三处，`failIfUserRetNoValue`／`failIfTaskFieldNoValue`） ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-spawn-ctx-*.zig` ✓、`rej-asm-*` ✓、`rej-*noreturn*` ✓ |
 | `src/InternPool.zig` | `FuncType` 加 `is_zfn` 位 ✓；z 面查询 ✓ | `tests/task-head-layout.zig` ✓、单测 ✓ |
 | `src/Type.zig` | 纯增（z ABI / 帧类型 ✓） | 单测 ✓、形状矩阵 metrics ✓ |
 | `src/Air.zig` | 新 Tag 只增 ✓（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |

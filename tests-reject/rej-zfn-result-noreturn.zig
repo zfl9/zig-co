@@ -1,4 +1,4 @@
-// error: zfn result type must be able to hold a value, found 'noreturn'
+// error: zfn return type must be able to hold a value, found 'noreturn'
 // note: a task stores its result in the head's 'state.done', which only a returning body reaches
 // A task's result is written into the head at completion, so a zfn whose body cannot return can never
 // fill it: the task would never enter a terminal state, and only a terminal task may be freed

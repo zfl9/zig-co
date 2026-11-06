@@ -804,8 +804,8 @@ fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?T
 /// sites ask that cheaper predicate. The answers diverge only for comptime-only types (`type`,
 /// `comptime_int`), which have neither a runtime size nor a single value; Sema keeps them out of
 /// runtime positions (a parameter must be declared `comptime`, an argument whose type is
-/// comptime-only is instantiated as a comptime argument, and `Sema.failIfComptimeOnlyUserRet`
-/// refuses a result), so every value that reaches the pass sees the two agree. `paramNeedsSlot`
+/// comptime-only is instantiated as a comptime argument, and `Sema.failIfUserRetComptimeOnly`
+/// refuses the declaration), so every value that reaches the pass sees the two agree. `paramNeedsSlot`
 /// still asks this function rather than `hasRuntimeBits`: the callee's `.arg` sequence is built from
 /// `Sema.typeHasOnePossibleValue` itself (`Zcu.PerThread.analyzeFnBodyInner`), so the caller's slot
 /// count has to answer the identical question or it writes into the wrong fields.

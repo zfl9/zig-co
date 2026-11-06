@@ -118,7 +118,7 @@ pub const ZTaskContext = struct {
   不在：它的唯一值是 `null`，`return null` 就走得通完成路径。
 
 两族措辞：`… must not be comptime-only, found '<ty>'`、`… must be able to hold a value, found '<ty>'`；
-zfn 结果那条另带一句说明为什么。`Result`／`ResumeArg` 缺省都是 `void`，不受影响。
+zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺省都是 `void`，不受影响。
 
 ### 2. 类型层（编译器合成）
 
