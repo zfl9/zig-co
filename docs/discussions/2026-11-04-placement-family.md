@@ -1,0 +1,396 @@
+# placement 家族：五类局部值放置与 spills
+
+> 记录日期 2026-11-04；对照当前 `src/z_lowering.zig`。
+> 本文是阅读记录，只作参考、**不作判据**；行为以 `docs/z-spec.md` 和实际编译器为准。
+> 相关钉例：`tests/zcall-result-placement.zig`、`tests/value-container-placement.zig`、
+> `tests/resume-value-placement.zig`、`tests/loop-switch-stack-placement.zig`、
+> `tests/loop-carried-value-read.zig`、`tests/frame-addr-taken-cross-suspend.zig`。
+
+## 1. 家族全图
+
+`placement` 回答的是“一个值在生产者与消费者之间放在哪”，判据是**取能覆盖这个值 live range
+的最小存储**。lowering 用七个日志事件报告 placement：
+
+- 五类值由 `locals-placement` 聚合：`alloc`、`call-result`、`value-container`、`resume-value`、
+  `loop-switch`。
+- `spills-placement` 是值级放置的另一类，**不属于** `locals-placement`，也**不属于**
+  `FrameLayout.locals`；它有自己的 `spills` 帧组。
+- `FrameLayout.locals` 只装五类中落到 `frame` 的槽。`loop-switch` 的 `stack` 在 entry zone，
+  不在该组；`spills` 是独立组。因此 `locals-placement.total` 不是帧组大小，`spills` 也不在这个
+  总数里。
+
+| 事件 | `total` 覆盖 | 计数取值 | 实际存储 |
+|---|---|---|---|
+| `alloc-placement` | 所有 `.alloc` 局部（用户 `var` 与编译器局部） | `stack` / `frame` | `stack`：局部留在当前 run 的原生栈；`frame`：`locals` 槽 |
+| `call-result-placement` | 所有有运行期位的 `zcall` 结果 | `direct` / `stack` / `frame` | `direct`：消费者的最终位置（dispatch 时是 loop-switch 的 entry-zone 槽）；`stack`：entry-zone alloca；`frame`：`locals` 槽 |
+| `value-container-placement` | 所有有运行期位的 `block` / `loop` / `inline_block` 结果容器 | `stack` / `frame` | `stack`：entry-zone alloca；`frame`：`locals` 槽 |
+| `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 task payload；`frame`：`locals` 槽 |
+| `loop-switch-placement` | 非零宽 `loop_switch_br` 操作数 | `stack` / `frame`（派生） | `stack`：entry-zone alloca；`frame` 是防回退字段，今天恒 0 |
+| `locals-placement` | 上述五类值之和 | `direct` / `stack` / `frame` | 聚合计数；`frame` 对应 `locals` 组字段 |
+| `spills-placement` | 发射顺序中的寄存器值定义 | `frame` / `off_frame` | `frame`：`spills` 槽；`off_frame`：不占槽（同段留寄存器或零宽定义） |
+
+所有 `*_bytes` 都是**承载值的类型字节和**，不是槽的内存开销（对齐、padding、帧头都不在内）。
+帧分组自己的字节与 padding 由 `frame-bytes` / `frame-padding` 报告。
+
+## 2. 判据：run、最小存储与 loop-carried
+
+一个 **run** 是一次 drive，也就是两个挂起点之间的一段执行。只有 `@yield` 与 `zcall` 是挂起点；
+`@spawn`、`@resume`、`@cancel` 是 drive 原语，在调用者的同一次 run 内同步驱动子任务，不切段。
+
+| 放置 | 含义 | 能跨挂起 |
+|---|---|---|
+| `direct` | 生产者直接写进消费者自己的最终位置，不额外分配槽 | 不适用：不额外分配槽 |
+| `stack` | 原生栈上的存储，只在当前 run 有效 | 否 |
+| `frame` | 任务帧里的槽，跟任务一起存活 | 是 |
+| `off_frame` | 不是放置：`spills-placement` 中“没有槽”的计数 | 不适用 |
+
+`stack` 不一定是同一种 alloca：
+
+- `alloc` 的 `stack` 是它本来的 alloca，位置就在声明它的 body 里；
+- 投递槽与 `loop-switch` 槽是 **entry-zone alloca**，在每次 drive 的 entry dispatch 之前重发。
+
+两者共同点是只保证当前 run 有效；下一次 resume 读到的会是另一次 drive 的栈，而不是原来的值。
+
+**loop-carried 是独立的一条判据**。循环头只写一次，段号比较看不出“本次迭代定义、下一次迭代读取”
+这种回边；`useIsLoopCarried` 把它判成跨挂起。只看段号会把值留在旧栈上，所以 local promotion、
+spills 和投递判据都显式处理这一形状。
+
+## 3. `alloc`：用户 `var` 和编译器局部
+
+`.alloc` 是带地址的存储。典型来源是源码里的 `var`，也有 lowering 生成的局部。它只可能是
+`stack` 或 `frame`。
+
+### 留在 stack
+
+```zig
+zfn f() u32 {
+    var x: u32 = 1;
+    return x;
+}
+```
+
+`x` 的写和读都在同一个 run 里，下一次挂起之前就结束了，所以不需要进帧。
+
+### 进 frame
+
+```zig
+zfn g() u32 {
+    var x: u32 = 1;
+    _ = @yield();
+    return x;
+}
+```
+
+`x` 跨过了 `@yield()`。原生栈上的临时存储不能保证下一次 resume 还在，因此只能进帧。
+
+取地址也会让它进帧：
+
+```zig
+zfn h() u32 {
+    var v: u32 = 5;
+    const p = &v;
+    _ = @yield();
+    return p.* + 1;
+}
+```
+
+地址逃出了当前 run，触发 `address_outlives_run`。`tests/frame-addr-taken-cross-suspend.zig`
+覆盖了裸指针、全局 holder、普通调用参数和整数洗白四种发布地址的形状。
+
+完整判据是 `localStaysOnStack` 的六条反向条件（`LocalPromotionReason`），以 `z-spec.md` §3.1
+为准；本节只描述放置结果，不复制规则表。判定偏保守：看不懂或漏看一个引用时一律进帧。
+
+## 4. `call-result`：`zcall` 的返回值
+
+结果有三种放置。direct 的条件很窄：
+
+- 交付形状只有一个，且（dispatch 之外）它是全函数唯一的 laid-down read；
+- 这个交付形状是 `ret`、写进某个 value container 的 `br`、`store`，或 `switch_dispatch`；
+- 类型和目标位置完全兼容，且 store 不是 volatile。
+
+### direct
+
+```zig
+zfn direct_return(v: u32) u32 {
+    return zcall multi_yield(v); // ret：直接写调用者的结果位置
+}
+```
+
+`switch_dispatch` 是特例：子调用的写可以就是 dispatch 的 store，结果落在 loop switch 自己的
+entry-zone 槽里。即使还有普通读者，也可以 direct，因为它们读的是同一个槽；所以 direct 不等于
+“完全不占存储”。
+
+### stack
+
+没有 direct，但结果的所有读都还在产生它的那个 run 里：
+
+```zig
+zfn two_reads(v: u32) u32 {
+    const r = zcall multi_yield(v);
+    return r + r; // 两次读都在同一个 run
+}
+```
+
+这时结果放进当前 run 的 entry-zone alloca，不必进帧。子任务在每次 resume 时从 result 参数重新
+取得该 drive 的指针，所以栈槽被重发不会让它读到旧地址。
+
+### frame
+
+结果的读跨过了下一次挂起：
+
+```zig
+zfn crossing(v: u32) u32 {
+    const r = zcall multi_yield(v);
+    const t = zcall multi_yield(1);
+    return r + t; // r 跨过了第二次 zcall，进 frame
+}
+```
+
+这里 `t` 的读还在自己的 run 里，可以是 stack；`r` 必须是 frame。
+`tests/zcall-result-placement.zig` 把三种放置都放进了同一个程序。
+
+### `if (zcall foo())` 不是 direct
+
+```zig
+if (zcall foo()) { ... }
+```
+
+消费者是 `cond_br` 的条件，不在 `ret` / `br` / `store` / `switch_dispatch` 这几种投递形状里，
+所以不会 direct。如果结果只在这里用、且没有跨挂起，它通常是 stack；跨挂起才进 frame。
+
+## 5. `value-container`：block/loop 的结果容器
+
+它不是“`zcall` 的结果”，而是 **block/loop 这个结构自身的结果**。`break :blk value` 把值写进
+容器，后面的读者再从容器读。
+
+```zig
+const res = b: {
+    ...
+    break :b zcall foo();
+};
+```
+
+这里有两层：
+
+- `zcall foo()` 自己的结果是一个 `call-result`；
+- block 的结果是另一个 `value-container`。
+
+`zcall` 的结果可能 direct 写进 block 的容器；容器本身再根据“读者是否跨挂起”决定 stack 还是
+frame。`value-container` 没有 direct，只有 stack / frame。
+
+### 留在 stack
+
+```zig
+const sum = (blk: {
+    if (v > 2) break :blk v * 3;
+    break :blk v * 4;
+}) + 1;
+```
+
+容器的写和读都在同一个 run 里，放 entry-zone alloca。投递进容器的 `br` 和把调用结果写进容器的
+子任务也算写者；它们与读者必须同段。
+
+### 进 frame
+
+```zig
+return (blk: {
+    if (v > 2) break :blk v * 3;
+    break :blk v * 4;
+}) + (zcall suspend_once(0));
+```
+
+容器先产出值，然后 `zcall` 挂起；等它返回后再读容器，容器的读者跨了挂起，只能进 frame。
+`tests/value-container-placement.zig` 的 `in_run` / `crossing` 就是这两个形状。
+
+Sema 可能把只有一个 `break` 的 block 折掉，所以测试里常用两个 `break` 臂来强制容器真的出现。
+
+## 6. `resume-value`：`@yield()` 的返回值
+
+`@yield()` 的返回值由 driver 在 resume 前写进 task payload。它有两种放置：
+
+### direct
+
+所有读都发生在“这次 resume 之后的那个 run”里：
+
+```zig
+zfn yield_same_run() u32 {
+    const got = @yield();
+    return got + 1;
+}
+```
+
+直接读 task payload，不额外分配槽。
+
+### frame
+
+读到这个值之前又发生了一次挂起：
+
+```zig
+zfn yield_crossing() u32 {
+    const first = @yield();
+    _ = @yield(); // 下一次 resume 会覆盖 payload
+    return first + 1; // first 必须已经保存进 frame
+}
+```
+
+所以准确说法是：**`@yield()` 的读者跨过了“下一次”挂起**才进 frame，不是跨过 `@yield()` 本身。
+它没有 stack 放置。`tests/resume-value-placement.zig` 的 `yield_same_run` / `yield_crossing`
+是钉例；同一文件还覆盖了循环里“本次迭代的第二次挂起”使值进帧的形状。
+
+## 7. `loop-switch`：loop switch 的 switch 操作数
+
+它不是所有 `switch`，而是 lowering 里的 `loop_switch_br`：通常出现在带 `continue :sw` 的 switch
+中，switch 自己构成一个可重新进入的 dispatch 循环。
+
+它的操作数是 **switch 正在判断的那个值**，不是“从跨挂起结果来的值”。任何值都可以是操作数；
+如果这个操作数本身来自 `zcall` 或 `@yield()`，那只是它另外还有自己的放置类别。
+
+```zig
+sw: switch (operand) {
+    0 => {
+        operand = 1;
+        continue :sw operand;
+    },
+    1 => {
+        _ = @yield();
+        operand = 2;
+        continue :sw operand;
+    },
+    2 => {},
+    else => unreachable,
+}
+```
+
+head 把初始操作数写进槽；每次 `continue :sw` 的 `switch_dispatch` 把下一个操作数写进同一个槽，
+再跳回 head；head 读槽后进入对应 case。这三个动作都在同一个 drive 内。
+
+`1` 分支里的 `@yield()` 挂起后，resume 的 entry dispatch 直接跳到 yield 后面的 continuation，
+**不会回到 loop-switch 的 head**；恢复后执行 `operand = 2; continue :sw operand`，先写入新操作数，
+再跳 head。所以 loop-switch 槽服务的是 **`continue :sw` 的 back-edge dispatch**，不是因为“操作数跨挂起”才存在。
+它只需要在一次 drive 内活着，entry-zone alloca 就够。
+
+`loop-switch-placement` 的 `total` 是申请槽的非零宽操作数，`stack` 是拿到 alloca 的，
+`frame = total - stack`、`frame_bytes` 是未拿到 alloca 的操作数字节和。`frame` 是**派生防回退字段**，
+不是另一条实际放置路径：当前实现不会为没拿到 alloca 的操作数补帧槽，所以它一旦非零，计数和门会
+先报红。零宽操作数（比如 `switch (@as(void, {}))`）没有东西可保存，不给槽，也不计入
+`loop-switch-placement`。
+
+`tests/switch-continue-case-suspend.zig` 是“挂起发生在 case body 里”的钉例；
+`tests/loop-switch-stack-placement.zig` 覆盖挂起后 re-dispatch 的形状。
+
+## 8. `spills`：跨挂起的寄存器值
+
+`spills` 处理的是**纯值**，不是带地址的存储：一个寄存器值定义如果被更晚的 segment 读取，或被
+循环回边携带，resume 边上的读者就找不到支配它的定义。lowering 在定义处把值存进 `spills` 帧槽，
+在每个读者处重新 load。标量和聚合走同一条路径。
+
+```zig
+zfn spill_example(v: u32) u32 {
+    const doubled = v * 2;
+    _ = @yield();
+    return doubled;
+}
+```
+
+`doubled` 是普通值（不是 `var`，也不是 `zcall` 结果），读跨过了 `@yield`，所以进 `spills` 槽。
+如果读还在产生它的 run 里，它留在寄存器里，不分配任何槽。
+
+### `spills-placement` 的读法
+
+```text
+spills-placement: total=<值定义> frame=<槽位> off_frame=<未落槽> frame_bytes=<槽字节>
+```
+
+- `total` 是发射顺序提供的**寄存器值定义**总数（`isRegisterValue`），不是“spill 候选数”。
+  它包含没有读者的定义，也包含零宽定义。
+- `frame` 是实际拿到 `spills` 槽的非零宽定义数。
+- `off_frame = total - frame` 是同段留寄存器、没有读者的定义，以及不占槽的零宽定义。
+  它是“没有槽”的计数，不是一种放置。
+- `frame_bytes` 是这些槽承载的类型的字节和。
+
+这行记在**落槽**的地方，不记在 `analyzeSpills` 里：计划重建会用同样的集合重跑分析，记在那里会
+把同一个体数两次。
+
+### 为什么没有 direct / stack
+
+`spills` 的两种结局只有“有槽”和“没槽”。没有槽时值就留在寄存器里，根本不存在 direct 写入或
+entry-zone alloca 这种存储；所以它不像 `call-result` 那样有 `direct` / `stack` 两档。它也没有
+地址，`address_outlives_run` 那类判据不适用；规则集比 local promotion 小，只看更晚的 segment 与
+loop-carried。
+
+### 与 `locals` 的分工
+
+三者不要互相解释：
+
+| 形状 | 机制 | 去处 |
+|---|---|---|
+| `var` 局部跨挂起或地址被发布 | promotion | `locals` 组的槽 |
+| `zcall` 结果跨挂起 | call-result placement | `locals` 组的槽 |
+| 普通寄存器值跨挂起 | spill | `spills` 组的槽 |
+
+`spills` 是独立的帧组，组秩在 `locals` 之后；它不放进 `locals-placement` 的聚合，也不计入
+`FrameLayout.locals`。
+
+## 9. 计数等式与对账
+
+```text
+locals-placement.total
+  = alloc-placement.total
+  + call-result-placement.total
+  + value-container-placement.total
+  + resume-value-placement.total
+  + loop-switch-placement.total
+```
+
+按放置拆开：
+
+```text
+locals-placement.direct = call-result.direct + resume-value.direct
+locals-placement.stack  = alloc.stack + call-result.stack
+                        + value-container.stack + loop-switch.stack
+locals-placement.frame  = alloc.frame + call-result.frame
+                        + value-container.frame + resume-value.frame
+                        + loop-switch.frame
+```
+
+每个类别只拥有其子集：`alloc` 没有 direct，`value-container` 没有 direct，`resume-value` 没有
+stack，`loop-switch` 只有 stack。
+
+`locals-placement` 与帧布局的关系：
+
+- `frame` 必须等于 `frame_slots`。`loop-switch.frame` 是为回退可见而保留的派生字段，今天恒 0；
+  它一旦非零，`frame` 会大于 `frame_slots`，`frame-bytes.py` 会报错，`placement-reach` 也会钉
+  `loop-switch` 的零值。
+- `frame_bytes` 是 `frame-bytes: locals=` 的字段字节和，不是整个帧的大小；`max_slot_bytes` 是其中
+  最大的槽，`frame_bytes - max_slot_bytes` 是槽位复用的上界。
+- `spills` 不参与上面两条：`spills-placement.frame` 对应 `spills` 组字段数，`spills-placement.frame_bytes`
+  对应 `frame-bytes: spills=` 的字段字节和。
+
+读数时还要注意事件发射条件：`call-result` / `value-container` / `resume-value` 每个 body 都发
+（`total=0` 也发）；`alloc` / `loop-switch` / `locals` / `spills` 只在至少覆盖一个值时发，行缺席
+按零读。逐例日志归属与字段顺序见 `docs/failure-handling.md`。
+
+## 10. 零宽值边界
+
+零宽值没有可写的位，通常不建容器、不建调用结果槽，也不建 spill 槽；读者直接取该类型的唯一值。
+
+- 零宽 `zcall` 结果不进入 `call-result-placement`；零宽 `@yield` 不进入 `resume-value-placement`；
+  零宽容器不建槽；零宽 `loop-switch` 操作数不计数。
+- `spills-placement.total` 仍会把零宽寄存器值定义算进去，但它拿不到槽，落在 `off_frame`。
+- `alloc` 是例外：零宽 local 仍保留帧槽，因为地址本身是可观察的，`@intFromPtr(&x)` 必须跨挂起
+  保持稳定。
+
+## 11. 源码锚点
+
+- `PlanTables.collectSites` / `PlanTables.collectStorage`：收集 call result、value container、
+  alloc、yield resume value、loop-switch operand。
+- `SlotLayout.init`：实际决定 `stack` / `frame`；append 每个类别的槽，最后打印 `spills-placement`。
+- `FrameLayout.appendLocalSlot` / `appendSpillSlot`：`locals` 与 `spills` 两个帧组的槽分配。
+- `CallResultTarget` / `directDeliveryOk` / `storeDeliveryOk`：direct 的四种交付目标与类型/volatile
+  检查。
+- `localStaysOnStack` / `LocalPromotionReason`：alloc 的按需提升判据（六条反向条件）。
+- `valueContainerStaysOnStack` / `zInstReadsStayInRun`：容器、call result、resume value 的
+  “读者是否留在同一个 run”判据。
+- `analyzeSpills` / `SpillPlan`：spill 集合与 `total_count` 分母。
+- `reportPlacementCounts` / `reportFrameBytes`：五类计数、`locals-placement` 聚合与帧字节分解的
+  打印处。

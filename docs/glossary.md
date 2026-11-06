@@ -53,7 +53,7 @@
 |---|---|---|
 | frame | lowered zfn 帧（尾随 Task 头之后的元组）；槽区 = pc + params/locals/spills/child（组序 = `FrameLayout` 的 rank） | `FrameLayout` / `zfn_frame_types` |
 | slot | 帧/栈/任务载荷中的存储单元（字段或编号）；AIR 操作数字段、实参列表元素、输出参数不叫 slot | `FrameLayout.appendSlot` / `*_slot` |
-| locals（帧内局部组） | 帧里需要跨挂起保持身份的局部存储：用户 `var`（promotion 进来的 alloc）与编译器生成的局部（调用结果、值容器结果、loop switch 操作数、`@yield` resume 值）。“局部”指**存储角色**（栈帧局部区的帧内对应物，编译器临时量与源码 `var` 同等对待），不是“只装用户变量”——同构于 `params`（只装需槽的参数）与 `spills`（只装被溢出的值）。与 `local_stack`（保住栈籍的那些）是 promotion 的两个结局 | `appendLocalSlot` / `locals` |
+| locals（帧内局部组） | 帧里需要跨挂起保持身份的局部存储：用户 `var`（promotion 进来的 alloc）与编译器生成的局部（调用结果、值容器结果、`@yield` resume 值；loop-switch 操作数走 entry-zone stack alloca，不在本组）。“局部”指**存储角色**（栈帧局部区的帧内对应物，编译器临时量与源码 `var` 同等对待），不是“只装用户变量”——同构于 `params`（只装需槽的参数）与 `spills`（只装被溢出的值）。与 `local_stack`（保住栈籍的那些）是 promotion 的两个结局 | `appendLocalSlot` / `locals` |
 | prologue | 帧头派生：frame_ptr（bitcast 后的帧指针）/pc_ptr/base/param loads/result | zfn 体装配头 |
 | spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 恢复点结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址）；local 进帧不叫 spill（见 promotion 行） | `appendSpillSlot` / `analyzeSpills` |
 | promotion（提升 / 帧内提升） | `alloc` 局部因跨挂起或地址可观察而把存储放进帧：`localStaysOnStack` 为假的那些，占 `locals` 组的槽；与值级 spill 分工（值走 spill，局部走 promotion）。词源是 LLVM `coro.outside.frame`（“promoted to the coroutine frame”）与 GCC coroutines.cc；退役的 demote 不用于这个方向（LLVM 的 DemoteRegToStack 是 register→stack） | `LocalPromotionReason` / `local-promotion:` / `appendLocalSlot` |
