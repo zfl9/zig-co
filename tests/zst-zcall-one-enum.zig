@@ -1,5 +1,7 @@
-// A one-variant enum returned by a zcall child and consumed by a plain call. Expect: 1. The tag
-// has no bits; the result still has to reach the consumer after the child's drive.
+// A one-variant enum returned by a zcall child and consumed by a plain call and by the two
+// reflection readers. Expect: 1. The tag has no bits; the result still has to reach its consumers
+// after the child's drive, and `@intFromEnum`/`@tagName` must name the one tag without lowering a
+// `u0` integer.
 const std = @import("std");
 
 const One = enum { only };
@@ -20,6 +22,8 @@ zfn child() One {
 
 zfn parent() u32 {
     const e = zcall child();
+    if (@intFromEnum(e) != 0) return 0xdead;
+    if (!std.mem.eql(u8, @tagName(e), "only")) return 0xdead;
     return take(e);
 }
 

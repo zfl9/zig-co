@@ -412,3 +412,65 @@ closed-issues 的现行边界。
 **复现**：把上面代码存成文件，用 `./zig build-exe -fno-emit-bin --cache-dir work/cache/local
 --global-cache-dir work/cache/global <file>` 编译；`--verbose-air` 看
 `assembly(... (empty enum value))`。
+
+## 7. `noreturn` 作为 `Result` 在隐藏参数属性处 ICE（open，ICE）
+
+**状态**：open（2026-11-06 记录）。`Result = noreturn` 在 codegen 崩溃；`tests-bug/zst-noreturn-result.zig`
+是先行的钉子，修法确定后按判词转 `tests-reject/` 或 `tests/`。
+
+**症状**：下面这个形状在 `./work/run-bug.sh zst-noreturn-result` 中得到 `CRASH rc=134`：
+
+```zig
+pub const ZTaskContext = struct {
+    pub const Result = noreturn;
+    pub const ResumeArg = struct {};
+};
+
+zfn worker() noreturn {
+    _ = @yield();
+    unreachable;
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const t = try @spawn(gpa.allocator(), worker, .{});
+    if (t.state != .yielded) return error.BadState;
+}
+```
+
+崩溃栈：
+
+```text
+src/Type.zig:1086: .noreturn => unreachable  // abiAlignmentInner
+src/Type.zig:949:  abiAlignment
+src/codegen/llvm.zig:4532: addZfnHiddenParamAttrs -> region.ty.abiAlignment(zcu)
+```
+
+**机理**：`Sema.typeHasOnePossibleValue(.noreturn_type)` 返回 `Value.unreachable`，所以 zero-bit 结果路径
+把它当作“有唯一值”的类型处理：caller 传 typed null，callee 不建 `ResultPointer`、不 store。这与
+closed-issues 的零位结果规则一致；缺陷在 codegen 的隐藏参数属性：`addZfnHiddenParamAttrs` 对三个 region
+**先**无条件调用 `abiAlignment`，再判断 `hasRuntimeBitsIgnoreComptime` 决定要不要 `dereferenceable`。
+`noreturn` 没有 ABI 布局，`abiAlignmentInner` 直接 `unreachable`。
+
+同一个“无值类型”问题也存在于 `ResumeArg = noreturn`：它当前被接受，首次 drive 能到 `.yielded`，但
+`@resume`/`@cancel` 的实参无法形成（`undefined` 报 `cannot cast to noreturn`），任务永远不能离开
+`.yielded`。这条今天不崩溃，但需要和 `Result = noreturn` 一起裁定。
+
+`error{}` 不属于这一条：它有错误码的运行期表示；`Result = error{}` 可以编译运行（只要不把 payload 绑成
+`const`）。`const e: error{} = undefined` 的 Sema 断言在普通 `fn` 里同样复现，是上游缺陷，不是 z 结果路径。
+
+**修法（待裁定，二选一）**：
+
+1. 在 `Result`/`ResumeArg` 注册处拒绝无值类型，复用 comptime-only 的报文族或补一条同族措辞；这与 spec
+   的“必须有运行期表示”和 closed 的“无值类型拒绝”一致。
+2. 接受它们：`addZfnHiddenParamAttrs` 在调用 `abiAlignment` 之前先按 `hasRuntimeBitsIgnoreComptime` 跳过
+   零位结果；同时明确“永远不会完成的任务”是否合法。若接受，`ResumeArg = noreturn` 仍然没有源级 resume
+   实参，任务只能 spawn 后停在首次 yield。
+
+**验收**：`tests-bug/zst-noreturn-result.zig` 二选一——转 `tests-reject/` 并补 `// error:` 注解，或转
+`tests/` 并断言首次 drive；`ResumeArg = noreturn` 的决定也要有对应用例。全量矩阵 ＋ `gates.sh`。
+
+**回归钉**：`tests-bug/zst-noreturn-result.zig`（修好后按上条移动）。
+
+**复现**：`./work/run-bug.sh zst-noreturn-result`；或直接
+`./zig build-exe -fno-emit-bin --cache-dir work/cache/local --global-cache-dir work/cache/global <file>`。

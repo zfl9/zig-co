@@ -32,9 +32,11 @@ chain and ends at the spawned task's `state.done` payload, with no intermediate 
 |---|---|---|---|
 | `zcall-result-chain-alias.zig` | all-direct-return `zcall` chain, runtime-bit result | PASS | result pointer aliases to `state.done`; no copy |
 
-See `docs/discussions/2026-10-28-zst-comptime-edge-review.md` §10.6 for the AIR, LLVM IR, and
-assembly evidence. The chain only applies to results with runtime bits: a zero-bit result takes no
-result pointer at all, and a layer with an intermediate consumer or conversion breaks the alias.
+The `--debug-log z_lowering` reading is `call result delivery: direct=1 stack=0 frame=0` for both
+`middle` and `outer`; the pre-opt AIR hands each layer's own result pointer to the next call, and the
+spawned task's `state.done` payload receives the store. The chain only applies to results with
+runtime bits: a zero-bit result takes no result pointer at all, and a layer with an intermediate
+consumer or conversion breaks the alias.
 
 The zero-bit zfn parameter shapes are pinned in `tests/zfn-param-*`: a single-valued parameter takes
 no frame slot, and the parameters behind it keep theirs. A probe that passes is a test that has not
