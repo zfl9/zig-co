@@ -324,6 +324,12 @@ gate dispatch-shape python3 "$G/check-dispatch-shape.py"
 # (work/tools/gates/check-zcall-frame-transfer.py). The callee's own frame loads are the positive
 # control that the parameter transfer itself is still through the frame.
 gate zcall-frame-transfer python3 "$G/check-zcall-frame-transfer.py"
+# Parameter-load placement check: a stored user parameter is materialized where its readers run. An
+# always-prologue load is the old baseline, not a correctness bug; a per-reader load that lands inside a
+# loop turns one load per drive into one per iteration. Both are invisible to the program's result, so the
+# pre-optimization IR of late_done, sparse_read, loop_switch and both_mut is the only evidence
+# (work/tools/gates/check-zfn-param-load.py).
+gate zfn-param-load python3 "$G/check-zfn-param-load.py"
 # Hidden-parameter ABI attributes: the erased `*anyopaque` triple cannot carry the alignment and
 # extent the pass proved for the head, the frame and the result, so the backend restates them from the
 # registered types. Losing that restatement is silent -- the program runs and the frames keep their

@@ -1802,6 +1802,18 @@ const ParamLoad = struct {
     load: Air.Inst.Index,
 };
 
+fn emitParamFieldPtr(
+    pt: Zcu.PerThread,
+    writer: *LowerWriter,
+    frame_ptr_inst: Air.Inst.Index,
+    arg_inst: Air.Inst.Index,
+    field: u32,
+) Zcu.SemaError!Air.Inst.Index {
+    const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
+    const arg_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern());
+    return writer.appendFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
+}
+
 fn emitParamLoad(
     pt: Zcu.PerThread,
     writer: *LowerWriter,
@@ -1811,8 +1823,7 @@ fn emitParamLoad(
 ) Zcu.SemaError!ParamLoad {
     const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
     const arg_ty_ref = Air.internedToRef(arg_ty.toIntern());
-    const arg_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern());
-    const field_ptr = try writer.appendFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
+    const field_ptr = try emitParamFieldPtr(pt, writer, frame_ptr_inst, arg_inst, field);
     const param_load = try writer.appendLoad(arg_ty_ref, field_ptr.toRef());
     return .{ .field_ptr = field_ptr, .load = param_load };
 }
@@ -10967,7 +10978,6 @@ const BodyPrologue = struct {
     spill: *SpillPlan,
     order_walk: *const OrderWalk,
     params: BodyParams,
-    main: []const Air.Inst.Index,
     frame_ptr_inst: Air.Inst.Index,
     result_ptr: ?ResultPointer,
     loads_by_user: *LoadsByUser,
@@ -10984,15 +10994,43 @@ const BodyPrologue = struct {
         // reference that needs redirecting -- and reading the count once keeps each rewrite linear
         // in the body instead of in what the rewrites themselves append.
         const inst_count: u32 = @intCast(self.sema.air_instructions.len);
-        var param_idx: u32 = 0;
-        for (self.main) |arg_inst| {
-            if (tagOf(self.sema, arg_inst) != .arg) continue;
-            param_idx += 1;
-            if (param_idx > self.params.user_param_insts.items.len) break;
-            const param = try emitParamLoad(self.pt, self.writer, self.frame_ptr_inst, arg_inst, param_idx);
-            try self.emitted_body.appendSlice(self.gpa, &.{ param.field_ptr, param.load });
-            if ((try self.redirectUses(inst_count, arg_inst, param.load.toRef(), .rewrite)).failureOrNull()) |failure|
-                return .{ .failure = failure };
+        for (self.params.user_param_insts.items, 0..) |arg_inst, slot_pos| {
+            const field: u32 = @intCast(z_frame_field_param_base + slot_pos);
+            const arg_ty = dataOf(self.sema, arg_inst).arg.ty.toType();
+            var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer readers.deinit(self.gpa);
+            var has_loop_reader = false;
+            var user_cursor = self.order_walk.users.usersCursor(arg_inst);
+            while (user_cursor.next()) |user| {
+                if (user == arg_inst) continue;
+                if (!self.readerIsEmitted(user)) continue;
+                try readers.append(self.gpa, user);
+                if (!has_loop_reader and self.readerInLoop(user)) has_loop_reader = true;
+            }
+            // A parameter with no emitted reader keeps its frame slot but costs no material: the
+            // caller still writes it, and no instruction in this body will load it.
+            if (readers.items.len == 0) continue;
+            if (has_loop_reader) {
+                // A loop can re-enter the same reader through a back edge. The only position that
+                // dominates every reader and is still outside the loop is the prologue, so keep the
+                // single load there and redirect every use to it.
+                const param = try emitParamLoad(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
+                try self.emitted_body.appendSlice(self.gpa, &.{ param.field_ptr, param.load });
+                if ((try self.redirectUses(inst_count, arg_inst, param.load.toRef(), .rewrite)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
+            } else {
+                // Every reader executes at most once in a drive. Keep one shared field pointer in the
+                // prologue and let the emitter lay a load down at each reader; a drive that reaches
+                // no reader therefore pays no load, and each load is dominated by the reader's own
+                // position.
+                const field_ptr = try emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
+                try self.emitted_body.append(self.gpa, field_ptr);
+                var walker = RefWalker{ .sema = self.sema };
+                for (readers.items) |user| {
+                    if ((try self.loadRedirect(&walker, user, arg_inst, arg_ty, field_ptr)).failureOrNull()) |failure|
+                        return .{ .failure = failure };
+                }
+            }
         }
         for (self.tables.local_insts.items) |local_inst| {
             // A local that stays on the stack keeps its own storage: there is no slot pointer to
@@ -11030,6 +11068,71 @@ const BodyPrologue = struct {
             }
         }
         return .{ .ok = {} };
+    }
+
+    /// Whether an instruction the users index reports will actually be laid down as a reader.
+    /// Debug records and stores a child already filled are dropped by the emitter, so a load placed
+    /// before them would run without being read. Every other user is a real operand read.
+    fn readerIsEmitted(self: *const BodyPrologue, user: Air.Inst.Index) bool {
+        if (emitsNothing(tagOf(self.sema, user))) return false;
+        if (self.tables.store_filled.contains(user)) return false;
+        return true;
+    }
+
+    /// The body a reader is emitted in. A lowered-try stand-in is not a body member, so its owner is
+    /// found by reversing `plan.try_lowered`; a user that is neither is not emitted and is treated
+    /// conservatively by the caller.
+    fn readerBodyId(self: *const BodyPrologue, user: Air.Inst.Index) ?u32 {
+        const body_tree = self.order_walk.body_tree;
+        if (body_tree.body_of.get(user)) |body_id| return body_id;
+        var try_it = self.order_walk.try_lowered.iterator();
+        while (try_it.next()) |entry| {
+            if (entry.value_ptr.flag == user or entry.value_ptr.payload == user) {
+                return body_tree.body_of.get(entry.key_ptr.*);
+            }
+        }
+        return null;
+    }
+
+    /// Follow a body's owner chain to the entry body, looking for a back edge. `enclosing_loop`
+    /// covers ordinary `.loop` ancestors; a `loop_switch_br` case body is not inside a `.loop` and
+    /// reaches its back edge through the switch owner instead. A cleanup body has no owner payload,
+    /// so its owning zcall site is the parent for this walk: a cleanup reached from a loop is
+    /// re-entered on each iteration, and a cleanup reached outside one is not.
+    fn bodyIsInLoop(self: *const BodyPrologue, body_id: u32) bool {
+        const body_tree = self.order_walk.body_tree;
+        var current = body_id;
+        var steps: usize = 0;
+        while (true) {
+            // The owner relation is acyclic. A cycle would be a body-tree bug; treating it as a loop
+            // is the safe answer for placement (the prologue load dominates every reader).
+            if (steps > body_tree.bodies.items.len) return true;
+            const info = body_tree.bodies.items[current];
+            if (info.body_kind == .loop_body) return true;
+            if (info.enclosing_loop != null) return true;
+            if (info.owner) |owner| {
+                if (tagOf(self.sema, owner) == .loop_switch_br) return true;
+                current = body_tree.body_of.get(owner) orelse return false;
+            } else if (info.body_kind == .cleanup_body) {
+                const ordinal = switch (info.key) {
+                    .cleanup_ordinal => |value| value,
+                    else => return true,
+                };
+                const site = body_tree.cleanup_owners.items[ordinal].toIndex() orelse return true;
+                current = body_tree.body_of.get(site) orelse return true;
+            } else {
+                return false;
+            }
+            steps += 1;
+        }
+    }
+
+    fn readerInLoop(self: *const BodyPrologue, user: Air.Inst.Index) bool {
+        // The switch instruction itself is the loop head that a `switch_dispatch` re-enters, even
+        // when the switch body is the entry body and therefore has no owner edge to follow.
+        if (tagOf(self.sema, user) == .loop_switch_br) return true;
+        const body_id = self.readerBodyId(user) orelse return true;
+        return self.bodyIsInLoop(body_id);
     }
 
     /// Swap every use of `old` for `new` among the body's first `inst_count` instructions, then the
@@ -11690,8 +11793,10 @@ fn emitPlan(
     }
     const frame_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());
     const child_slot = if (frame.has_child) frame.childSlot() else 0;
-    // The argument instructions are the parameters' definitions; the frame access below reads
-    // them, so they are emitted first and the body walk skips them.
+    // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
+    // parameter for them: the backend's `airArg` advances its parameter ordinal per AIR `.arg` and
+    // answers `undef` for the leading user ones. Dropping them would shift the hidden triple onto
+    // the user positions. Their reads are redirected below; the emitted `undef` has no consumer.
     for (main) |inst| {
         if (tagOf(sema, inst) == .arg) try emitted_body.append(gpa, inst);
     }
@@ -11732,7 +11837,6 @@ fn emitPlan(
         .spill = &run.spill,
         .order_walk = &run.order_walk,
         .params = params,
-        .main = main,
         .frame_ptr_inst = frame_ptr_inst,
         .result_ptr = result_ptr,
         .loads_by_user = &loads_by_user,

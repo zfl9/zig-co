@@ -358,12 +358,12 @@ Debug 下同一形状（100k 次）：libc z 45 / 裸 66 ns、smp z 99 / 裸 129
   （门 `dispatch-shape` 按 lowered zfn body 断言）。
 * **取消**：每个 `zcall` 调用点的 done 路读一次 `canceling` 字节（同一 cache line），成本已包含在 §5.3 的
   0.2 ns/层里。
-* **形参读**：序言在 dispatch 之前对每个带槽形参各发一条 `load`，每次 drive 重跑；只在后段用的形参
-  因此每次 resume 白付一条（`open-issues.md` §1.3）。
+* **形参读**：无环 reader 的形参在序言只留一条 `field_ptr`，每个 reader 前各发一条 `load`；有环
+  reader 的形参仍保留序言一条 `load`（回边可能重入）；没有 reader 的形参不发 material。读数见 §5.8。
 
 ### 5.8 迟读形参的序言 load
 
-`bench-late-param.zig` 把一个带槽形参 `late_value` 放在所有挂起之后才读，`rounds` 仍驱动循环。当前
+`bench-late-param.zig` 把一个带槽形参 `late_value` 放在所有挂起之后才读，`rounds` 仍驱动循环。改动前的
 lowering 在每次 drive 的序言都 load `late_value`，除最后一次外都是白付。用 post-opt IR
 （`-femit-llvm-ir`）复制两份：控制组不动，reader 组把 Entry 的 GEP+load 移到最终 `ZLabel11`，其余不变；
 两份都用 `llc-20 -O3 -filetype=obj` 编译，`zig cc -nostdlib` 链接。WSL2 的 `perf stat` 没有 PMU
@@ -384,6 +384,8 @@ control-vs-control null 约 25 ps，所以时间收益的置信度低于计数�
 
 边界：一次只测一个迟读形参；多个迟读形参的 load 数线性相加，但时间收益受 load port 和最终布局影响，
 不能直接乘。`rounds` 这类环内 reader 不走这条路径（per-reader 方案回退序言），本读数只覆盖“环外形参”。
+实现后 `late_done` 的 load 已在最终块、`sparse_read` 的循环体内没有形参 load（IR 门
+`zfn-param-load` 钉住两种形状，并加了 `loop_switch_br` 回边与 `both_mut` 两侧读者）。
 
 ## 6. 发现与归属
 

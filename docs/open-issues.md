@@ -105,7 +105,7 @@ cast、整数往返、optional 包装、元组构造与取字段）收集“真�
 
 ### 1.3 序言无条件 load 全部用户形参（open，优化质量）
 
-**状态**：open（测量口径 2026-11-05，指纹 `1853d5ab`；不影响正确性）。
+**状态**：open（2026-11-06 实现落地；Debug 全量与门已过，全量 Release* 待复跑；不影响正确性）。
 
 **症状**：lowered zfn 的序言为每个带槽形参发一条 `load`，而序言在入口 dispatch 之前，所以**每次 drive
 都重跑全部形参 load**，哪怕这次 resume 的续点根本不读它们。形状（`late_done`：`k` 只在循环三次挂起之后的
@@ -202,17 +202,19 @@ root，不是段边界。先量语料面，收益成立再做。
 （`z_frame_field_param_base + index`），不要再用 `main` 里的 `.arg` 计数。无环 reader ⇒ 只发
 `field_ptr`，每个 reader `loadRedirect`；有环 reader ⇒ 保持 `emitParamLoad` + `redirectUses`。
 一个 reader 都没有的形参不发任何 material，但帧槽保留（caller 仍按 `paramNeedsSlot` 写）。
-`dbg_var_val`/`dbg_var_ptr` 与不在任何 body 的 superseded 指令不算 reader。user `.arg` 不再进入
-`emitted_body`，只发射 hidden triple，漏改的 reader 才会以不可见定义被 `checkEmittedBody` 抓住。
+`dbg_var_val`/`dbg_var_ptr` 与不在任何 body 的 superseded 指令不算 reader。user `.arg` 仍留在
+`emitted_body`：LLVM 后端 `airArg` 按 AIR `.arg` 的出现顺序推进参数序数，并把 leading user 位置返回
+`undef`；删掉它们会把 hidden triple 挤到 user 位置（已用 `late_done`/`sparse_read` 复现 frame 读到
+task 指针）。保留的 `.arg` 没有消费者，所有读由上面的 reader 集重定向；`buildUsersIndex` 的覆盖和
+`redirectRead` 的失败通道负责漏改。
 
 必须先改的守卫：`redirectUses` 现在顺带证明“体里不再留 `.arg` 引用”（`missed_ref` 通道）；改成按读者
-重写后，这条证明由“users 索引覆盖每个会被发射的读者”＋`checkEmittedBody` 的可见性检查共同承担
-（`.arg` 不在体内 ⇒ 其读被判为不可见）。覆盖是完整的：`order_walk` 把 cleanup body 也走一遍，所以
-`defer` 体里的读者同样会被 `placeReads`/`loadRedirect` 承担；不在任何 body 里的指令不再被重写，
-而 `setMainBody` 已经把函数体换成发射列表，那些指令本来就不会进函数。诊断族会从 `missed_ref`
-变成 `dominance`，先改门/工具再改代码。`zcall` 实参副本走 `call_site_of[...].user_args`：
-`loadRedirect` 已带 `relinkSiteArgs`，逐读者重写会保住它。单值形参没有 `.arg`（Sema 已换成常量），
-不在本项内。
+重写后，这条证明由“users 索引覆盖每个会被发射的读者”＋`redirectRead` 的失败通道承担。覆盖是完整的：
+`order_walk` 把 cleanup body 也走一遍，所以 `defer` 体里的读者同样会被 `placeReads`/`loadRedirect`
+承担；不在任何 body 里的指令不再被重写，而 `setMainBody` 已经把函数体换成发射列表，那些指令本来就
+不会进函数。user `.arg` 保留为 ABI 序数占位，不再靠“不可见定义”抓漏改。`zcall` 实参副本走
+`call_site_of[...].user_args`：`loadRedirect` 已带 `relinkSiteArgs`，逐读者重写会保住它。单值形参没有
+`.arg`（Sema 已换成常量），不在本项内。
 
 **验收**：
 
@@ -339,17 +341,19 @@ python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `981da000ad6b2e35219d0b38e464624ad59519aa55e4b42b57c935678a8eaa95`
+指纹 `0f69431bd1352a00861d58e45c9c1cacb4e9655118bb679fbd81549285d49bdf`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-06，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` **647/647 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
-`./work/gates.sh` **35/35 pass / 0 red / 0 skip**。**全量 Release\* 未在本指纹复跑**；
+`./work/run-tests.sh` **651/651 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
+`./work/gates.sh` **36/36 pass / 0 red / 0 skip**。**全量 Release\* 未在本指纹复跑**；
 上一轮 `a75b0303` 的 `-OReleaseSafe`/`-OReleaseFast` 子集是 **36/36**，全量 Release\* 不隐含通过，
 `-OReleaseSmall` 未跑。
 
-语料 **647 例**；reject 语料 **98 例**（本轮新增 `rej-zfn-return-empty-error-set.zig`、
+语料 **651 例**；reject 语料 **98 例**（上一轮新增 `rej-zfn-return-empty-error-set.zig`、
 `rej-ztask-{result,resume-arg}-empty-error-set.zig`：结果位置的无值类型改按语义属性判，`error{}` 与
-`noreturn` 同族拒绝，判词见 `closed-issues.md`）。
+`noreturn` 同族拒绝，判词见 `closed-issues.md`）。本轮形参 load 放置新增
+`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与 IR 门 `zfn-param-load`；
+Release* 只补跑 `zfn-param` 子集（RF 28/28、RS 17/17），全量 Release* 不隐含通过。
 优化模式在上一轮 `a75b0303` 未复跑全量；按值的存储与
 生命周期这一类补了 loop-switch／switch-continue／resume-value／zcall-result／zcall-try／value-container／
 zcall-param 一组加新增用例：`-OReleaseSafe` **36/36**、`-OReleaseFast` **36/36**；全量 Release*
