@@ -32,14 +32,16 @@ Two modes answer different halves of one discipline. The first rewrites one file
 nothing else on its lines alone; the second proves the old name is gone from the repository, which
 the first cannot see. A rename is only complete once both hold: a reference left behind in tooling or
 a test header is not a stale string, it is an anchor that reads as live and silently stops matching.
-Historical records that narrate a rename are the one legitimate exception, and they are named
-explicitly with --except rather than assumed.
+A record whose subject *is* a rename (a naming-review note, or a quoted third-party excerpt under
+research/) is the one legitimate exception, named explicitly with --except rather than assumed.
+`docs/discussions/**` is otherwise swept like every other doc: it is maintained, not frozen.
 
 Usage:
     rename-identifiers.py --file src/z_lowering.zig --map oldName=newName [--dry-run]
     rename-identifiers.py --file src/z_lowering.zig --map slot=first_reason --scope-lines 125:127
     rename-identifiers.py --file src/z_lowering.zig --map state_ptr_idx=state_ptr_inst,state_ptr=state_ptr_inst --allow-merge
-    rename-identifiers.py --verify-sweep zIce,zGateFail [--except docs/discussions/] [--except research/]
+    rename-identifiers.py --verify-sweep zIce,zGateFail [--except research/]
+    rename-identifiers.py --verify-sweep oldName [--except docs/discussions/<naming-review>.md]
 
 Prints the replacement count per name, or the sweep's verdict; exits 1 on any violation.
 """

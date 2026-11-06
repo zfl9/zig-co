@@ -2,6 +2,8 @@
 
 > 记录日期 2026-11-04；对照当前 `src/z_lowering.zig`。
 > 本文是阅读记录，只作参考、**不作判据**；行为以 `docs/z-spec.md` 和实际编译器为准。
+> 按需进帧的判据（locals 的六条规则、spills 的段/回边判定与发射）见
+> `docs/discussions/2026-10-26-promotion-and-spill-on-demand.md`；本文只描述放置家族与计数。
 > 相关钉例：`tests/zcall-result-placement.zig`、`tests/value-container-placement.zig`、
 > `tests/resume-value-placement.zig`、`tests/loop-switch-stack-placement.zig`、
 > `tests/loop-carried-value-read.zig`、`tests/frame-addr-taken-cross-suspend.zig`。

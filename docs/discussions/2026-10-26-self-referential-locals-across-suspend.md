@@ -68,7 +68,7 @@ node.init();
 
 因此，跨挂起的自引用局部对象一定在 `Frame.locals`，不会先放栈上、跨挂起时再拷贝值。保守方向是
 明确的：多提升只浪费帧字节，漏提升才会留下静默悬空指针。按需提升的完整判据见
-`docs/discussions/2026-10-26-alloc-promotion-on-demand.md`；这里只保留与自引用有关的结论。
+`docs/discussions/2026-10-26-promotion-and-spill-on-demand.md`；这里只保留与自引用有关的结论。
 
 ### 3.2 `.alloc` 不是寄存器值，不参与 spill 选槽
 
