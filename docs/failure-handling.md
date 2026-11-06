@@ -293,8 +293,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` / `loop-switch` 没有 `direct`，
   `resume-value` 没有 `stack`，`spills` 只分 `frame` / `off_frame`），各放置计数之和等于 `total`。
-  发射条件不对称：`call-result` / `value-container` / `resume-value` 每个 body 都发（`total=0`
-  也发），其余四条只在事件覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是"带该事件的
+  发射条件相同：七个事件都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是"带该事件的
   体"而不是"所有体"。每个 body 的打印顺序是 `alloc` → `call-result` → `value-container` →
   `resume-value` → `loop-switch` → `locals` → `spills` → `frame-bytes` → `frame-padding`。
 - placement 行不带 `func=`：这一块的归属是它**之后最近的一条** `emit: func=N`，不是上一行

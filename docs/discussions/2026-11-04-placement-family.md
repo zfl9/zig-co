@@ -366,9 +366,9 @@ stack，`loop-switch` 只有 stack。
 - `spills` 不参与上面两条：`spills-placement.frame` 对应 `spills` 组字段数，`spills-placement.frame_bytes`
   对应 `frame-bytes: spills=` 的字段字节和。
 
-读数时还要注意事件发射条件：`call-result` / `value-container` / `resume-value` 每个 body 都发
-（`total=0` 也发）；`alloc` / `loop-switch` / `locals` / `spills` 只在至少覆盖一个值时发，行缺席
-按零读。逐例日志归属与字段顺序见 `docs/failure-handling.md`。
+读数时还要注意事件发射条件：七个 placement 事件都只在至少覆盖一个值时发，行缺席按零读；
+聚合工具的分母因此是“带该事件的体”而不是“所有体”。逐例日志归属与字段顺序见
+`docs/failure-handling.md`。
 
 ## 10. 零宽值边界
 

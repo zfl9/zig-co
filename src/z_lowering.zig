@@ -10639,7 +10639,9 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
 /// each placement carries in bytes of the delivered type. Every event reports the same shape:
 /// `total` is the number of values the event covers, the placement names (`direct` / `stack` /
 /// `frame`) are counts of those values, and `*_bytes` are the sizes of the delivered types in that
-/// placement. A value placed
+/// placement. An event whose `total` is zero prints nothing: an absent line reads as zero, so a
+/// body's counts are its lines and the aggregate tools divide by the bodies that emitted the event.
+/// A value placed
 /// outside the frame occupies no frame slot, so its byte count is the traffic that placement keeps
 /// out of the frame. Every count is a property of the decisions rather than of the order the
 /// placements were decided in, which is why they are all reported here, after the last of them,
@@ -10703,15 +10705,18 @@ fn reportPlacementCounts(
             call_frame_bytes += slot_bytes;
         }
     }
-    log.debug("call-result-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d}", .{
-        call_direct + call_stack + call_frame,
-        call_direct,
-        call_stack,
-        call_frame,
-        call_direct_bytes,
-        call_stack_bytes,
-        call_frame_bytes,
-    });
+    const call_total = call_direct + call_stack + call_frame;
+    if (call_total > 0) {
+        log.debug("call-result-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d}", .{
+            call_total,
+            call_direct,
+            call_stack,
+            call_frame,
+            call_direct_bytes,
+            call_stack_bytes,
+            call_frame_bytes,
+        });
+    }
 
     // Value-container placement: a container has no direct placement; its writes and reads either
     // share one run (stack) or cross a suspension (frame).
@@ -10727,13 +10732,16 @@ fn reportPlacementCounts(
             container_frame_bytes += slot_bytes;
         }
     }
-    log.debug("value-container-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-        container_stack + container_frame,
-        container_stack,
-        container_frame,
-        container_stack_bytes,
-        container_frame_bytes,
-    });
+    const container_total = container_stack + container_frame;
+    if (container_total > 0) {
+        log.debug("value-container-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+            container_total,
+            container_stack,
+            container_frame,
+            container_stack_bytes,
+            container_frame_bytes,
+        });
+    }
 
     // Resume-value placement: the driver writes the argument into the task payload before
     // dispatching, so a read in the same run reads it in place (direct); only a read crossing a
@@ -10750,13 +10758,16 @@ fn reportPlacementCounts(
             resume_frame_bytes += slot_bytes;
         }
     }
-    log.debug("resume-value-placement: total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
-        resume_direct + resume_frame,
-        resume_direct,
-        resume_frame,
-        resume_direct_bytes,
-        resume_frame_bytes,
-    });
+    const resume_total = resume_direct + resume_frame;
+    if (resume_total > 0) {
+        log.debug("resume-value-placement: total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+            resume_total,
+            resume_direct,
+            resume_frame,
+            resume_direct_bytes,
+            resume_frame_bytes,
+        });
+    }
 
     // A loop switch's operand only has to survive the back edge inside one drive, so the lowering
     // puts it in an entry-zone alloca: the head stores the initial operand and every
