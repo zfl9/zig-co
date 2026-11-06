@@ -135,7 +135,9 @@ pub const ZTaskContext = struct {
 
 * 像普通函数那样调用 `zfn` ✓（必须走 `zcall` ✓），手工补隐藏参数 ✓，`z` 调用修饰符语法 ✓；
 * `zcall` 的**操作数不是调用** ✓ / 被调者不是 `zfn` ✓ / 实参个数或类型不符（含把 `void` 值传给非 `void` 形参）✓；
-* 在普通 `fn` 或 comptime 里用 `zcall` ✓。
+* 在普通 `fn` 或 comptime 里用 `zcall` ✓；
+* `@spawn` 的分配对齐 **`A > 32768`** ⇒ 编译错 ✓（任务头的 `alloc_align` 是 u16 字节字段，最大可表示
+  的 2 的幂是 32768；`tests-reject/rej-spawn-align-too-large.zig` ✓）。
 
 **d) 任务原语的位置** ✓：`@yield` 在普通 `fn` 或 comptime ✓；`@spawn`/`@resume`/`@cancel` 在 comptime ✓；
 `@spawn` 目标不是 `zfn` ✓；`@task()` 在普通 `fn` 或 comptime ✓。

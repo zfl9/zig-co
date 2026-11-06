@@ -24,7 +24,8 @@
    **46.76 B**，二次幂类 **70.83 B**、glibc **60.04 B**。只统计帧会低报每任务真实占用约 3–4.5 倍。
 3. **头 32→24 B**：只把 `alloc_align` 收窄到 `u16`（`canceling` 不需要前移）即可得 `void` 16 /
    `u32` 24 / `u64` 32；语料折算二次幂 **70.83 → 52.33（−18.5 B）**、glibc **60.04 → 54.64（−5.4 B）**。
-   收益集中在 minimal 任务掉一个类。这是 spec 决定，见 `open-issues.md` §3。
+   收益集中在 minimal 任务掉一个类。这是 spec 决定；u16 已落地，判词见 `closed-issues.md`，读数见
+   `perf-baseline.md` §2.18。
 4. **大 `Result`/`ResumeArg` 按 size-class 直接翻倍**：64 B 载荷让头 32 → **96**，任务从 64 类跳到
    128 类；每个任务都付，哪怕它永远不 `done`。设计上是有意内联（`state.done` / `state.resuming`），
    代价应写进使用指南（小 `Result`、胖载荷用指针/box）。
@@ -382,7 +383,13 @@ Debug 下同一形状（100k 次）：libc z 45 / 裸 66 ns、smp z 99 / 裸 129
   别用运行期 `@intCast` 陷阱。
 * 已评估的替代：`u8` log2（同样 16/24/32、无上限，代价是每次 resume/free 多一条 `shl`，字段语义从
   字节变 log2）；`u32` ＋ cancel 高位（不省 `void` 的 8 B，且每次读多一条 `and`）。
-* **决定在 `open-issues.md` §3**（做不做、cap 取值、验收与钉子）。
+* **决定已关闭**：判词与重开判据在 `closed-issues.md`（“任务头 `alloc_align` 收窄到 u16”），实施读数在
+  `perf-baseline.md` §2.18。
+
+> **2026-11-06 落地注记**：`alloc_align: u16` 已实现（指纹 `56295c7a`）。本节“布局模拟/不是已实现”与
+> 46.76 → 38.76 的折算保留为决定时的读数；现状、实际语料与 `bench-resume` 读数见 `perf-baseline.md`
+> §2.18。`head-align-cap.zig` 已改成 32 KiB 正例，64 KiB 由 `rej-spawn-align-too-large` 编译期拒绝；
+> 判词在 `closed-issues.md`（“任务头 `alloc_align` 收窄到 u16”）。
 
 ### 6.3 分配器口径
 
@@ -415,13 +422,17 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 ### 6.6 头预算的钉子只覆盖 `void` 配置
 
 `tests/task-head-layout.zig` 钉的是 24 B（`Result=void`），而语料 94% 是 `u32`（32 B）。补 `u32`/`u64`/
-`ctx` 台阶的钉子挂在 `open-issues.md` §3 的验收里；否则头预算的 tripwire 抓不到主导形状的漂移。
+`ctx` 台阶的钉子已落在 `tests/task-head-layout-{u32,u64,u8,ctx}.zig`；否则头预算的 tripwire 抓不到主导形状的漂移。
+
+> **2026-11-06 落地注记**：u16 头落地后 `void` 是 **16 B**、`u32` 是 **24 B**；`u32`/`u64`/`ctx` 台阶已由
+> `tests/task-head-layout-{u32,u64,ctx}.zig` 钉住，另加 `u8` 的 24 B 钉子；本条“24 B/32 B”是修前读数。
 
 ### 6.7 已核对、不建议动的项
 
 * **帧版式重排**：地板 2.8 B/帧、可回收 0.6 B/帧（18.7% padding），实测收益 ≤4%（`perf-baseline.md`
   §2.5）；不建议重开。
-* **`alloc_align` vs 帧偏移**：存偏移与存对齐同为 4 B，派生式只多 `sub/or/GEP`；现状等价。
+* **`alloc_align` vs 帧偏移**：u16 落地后存对齐是 2 B（偏移若存至少 4 B），且偏移可由 `S`/`A` 派生；
+  旧“同为 4 B”的等价结论随 u16 失效，不再考虑存偏移。
 * **`canceling` 前移**：u16 后头尺寸不变（§6.2），只改声明索引/偏移；不要为了“符合文档”搬字段。
 * **首驱入口**：首驱已被 LLVM 内联进 spawn 点，省 `switch(pc=0)` 的第二入口没有可测收益。
 * **`canceling` 的 `zcall` 调用点检查**：一次字节读 ＋ 分支，已含在 0.2 ns/层内。
@@ -432,12 +443,12 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 
 | 活文档 | 对应内容 |
 |---|---|
-| `perf-baseline.md` §1/§2.14 | 帧分解与每任务请求字节的**口径与当前读数**（均帧 ≠ 每任务成本） |
+| `perf-baseline.md` §1/§2.18 | 帧分解与每任务请求字节的**口径与当前读数**（均帧 ≠ 每任务成本） |
 | `open-issues.md` §1 / §1.2 / §1.3 | `zfn` 的循环多入口与语料普查；局部放置的逃逸判据；序言无条件 load 形参 |
 | `open-issues.md` §2 | 跨 `-M` module 的 `zcall` 不内联 |
-| `open-issues.md` §3 | 头 `alloc_align: u16` 的决定、验收与钉子 |
+| `closed-issues.md`（任务头 `alloc_align` 收窄到 u16） | 头 u16 的判词、上限与钉子；读数见 `perf-baseline.md` §2.18 |
 | `z-guide.md` §6 | 用户向的运行期注意：分配器选择、size-class、`&local` 的存活边界 |
-| `z-spec.md` §1 §2 | 头的字段表与分配/释放契约（`alloc_align: u32` 的现状） |
+| `z-spec.md` §1 §2 | 头的字段表与分配/释放契约（`alloc_align: u16`，上限 32768） |
 | `closed-issues.md` | 隐藏参数的 `noalias` 判为“不做”（跨调用转发靠内联，不靠别名属性） |
 
 ## 8. 诚实边界

@@ -11,8 +11,8 @@
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/shape-matrix.py metrics` | **156 形状矩阵**（`tests-shape/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/shape-matrix.py metrics` ✓（读最新 `work/log/run-shape-*` ✓，输出表格 ✓，落该目录的 `metrics.tsv` ✓） |
-| `work/tools/instruments/frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **633**，见 `docs/open-issues.md` 的当前水线） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/instruments/frame-bytes.py` ✓ |
-| `work/tools/instruments/corpus-footprint.py` | **全量 `tests/` 语料**（读数时 **633 例 / 1,091 帧**） | 每任务**请求字节** = 头（按 `Result` 推）＋ 帧，再按分配器 size-class 取整（二次幂 / glibc 两条规则），并给出头 −8 B 的折算 | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/corpus-footprint.py` |
+| `work/tools/instruments/frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **647**，见 `docs/open-issues.md` 的当前水线） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/instruments/frame-bytes.py` ✓ |
+| `work/tools/instruments/corpus-footprint.py` | **全量 `tests/` 语料**（读数时 **647 例 / 1,109 帧**） | 每任务**请求字节** = 头（按 `Result` 推；ctx/ResumeArg 近似）＋ 帧，再按分配器 size-class 取整（二次幂 / glibc 两条规则） | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/corpus-footprint.py` |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
 * **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
@@ -29,8 +29,8 @@
 | 问题 | 最新记录 | 说明 |
 |---|---|---|
 | 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **8072 / 14109 / 4201**（2026-09-19，`69948cd5`，Debug） | 最后一次矩阵读数；之后未复测，引用时必须带提交 |
-| 全量 `tests/` 帧分解 | **12,398 B / 1,101 帧**（2026-11-05，`f92c641b`；读数时语料 638） | 仪器 `frame-bytes.py`，复现见 §1；逐组与放置读数见 §2.16 |
-| 每任务请求字节（头＋帧＋size-class） | **46.37 / 70.51（二次幂）/ 59.65（glibc）**（2026-11-05，`f92c641b`；638 例） | 仪器 `corpus-footprint.py`；头 −8 的折算见 §2.16 |
+| 全量 `tests/` 帧分解 | **12,463 B / 1,109 帧**（2026-11-06，`56295c7a`；读数时语料 647） | 仪器 `frame-bytes.py`，复现见 §1；逐组与放置读数见 §2.18 |
+| 每任务请求字节（头＋帧＋size-class） | **39.56 / 55.08（二次幂）/ 54.85（glibc）**（2026-11-06，`56295c7a`；647 例） | 仪器 `corpus-footprint.py`；头 u16 档见 §2.18 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 61 条 / 549 B、优化前 IR 24 条**（2026-11-04，`094f7d6d`，Debug） | `tests/zcall-param-frame-transfer.zig`；口径与修前对照见 §2.12 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1 |
@@ -316,7 +316,7 @@ IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首�
 | 头 −8 B（`alloc_align: u16`）折算 | 请求 38.76；二次幂 **52.33**（−18.5 B）；glibc **54.64**（−5.4 B） |
 
 **读法**：均帧 14.9 B 不是每任务成本；头 −8 的收益在单线程 glibc 口径是 **5.4 B/任务**，在 smp 的二次幂类
-才是 18.5 B —— spec 成本按前者评估，取舍见 `docs/open-issues.md` 的头尺寸条目。相较 2026-10-27 的读数
+才是 18.5 B —— spec 成本按前者评估；u16 已落地，判词见 `docs/closed-issues.md`，实际读数见 §2.18。相较 2026-10-27 的读数
 （12,207 B / 993 帧，语料 558），组和 12,207 → 12,668、帧数 993 → 1,091，差来自语料增长（558 → 633 例）
 与放置改动的累积；两个读数不可混比。
 
@@ -397,6 +397,50 @@ AIR，ReleaseFast 少 1 B 帧）；resume 值不再需要帧槽与 save（−4 B
 所以“零宽度 ⇒ 零成本”只对**不取地址**的零位值成立；取地址的零位 local 仍是一个槽，这是
 `@intFromPtr(&e)` 跨 drive 稳定的语义要求，不是布局缺陷。复核判据：任何“零位 local 不留槽”的
 提案必须先证明地址稳定性与声明对齐不被破坏。
+
+### 2.18 任务头 `alloc_align` u32 → u16（2026-11-06，本机 WSL2，Debug）
+
+**口径**：`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（647 例，全 PASS；指纹
+`56295c7a`）；帧/头仪器 `frame-bytes.py`、`corpus-footprint.py`；头尺寸/上限用
+`./work/suites/run-coroutine-cost.sh task-sizes head-result head-align-cap`；resume 用
+`./work/suites/run-coroutine-cost.sh bench-resume`（5M 次同进程配对）。
+
+| 量 | 读数 |
+|---|---|
+| 头尺寸（空 ctx/ResumeArg） | `void` **16** / `u32` **24** / `u64` **32**；1 字节 `u8` **24**（不落 16） |
+| ctx/ResumeArg 台阶 | 单 u32 ctx + u32 Result **32**；u32 Result + 8 B ResumeArg **32**；`[64]u8` Result **80** |
+| 语料头档分布（仪器按 Result 推） | 16 → 37 帧、24 → **890**、32 → 176、40 → 3、48 → 3 |
+| 有帧用例 / 帧数 | 635 / **1,109** |
+| 组和 / 均帧 | 12,463 B / **11.2 B**；均帧（含尾 padding）**14.5 B** |
+| 每任务请求字节（头＋帧） | **39.56** |
+| 按 size-class 取整 | 二次幂 **55.08**；glibc **54.85** |
+| `alloc_align` 上限探针 | `A=32768` 正例：`alloc_size=98304`、`frame_off=32768`；`A=65536` 由 `rej-spawn-align-too-large` 拒绝 |
+
+**读法**：主收益是 94% 的 u32 档从 32 B 降到 24 B；`void` 档到 16 B。1 字节 Result 仍是 24 B，这是
+u16 字节字段相对 u8 log2 的代价（后者可到 16），被 `bench-resume` 的读数否决。语料 647 例比上一轮
+638/1,101 帧多，所以 39.56 与 §2.16 的 46.37 不是同一语料的净差；同一仪器下当前值只作现状，头档
+分布与头 pin 是形状证据。按旧 head −8 投影（46.76 → 38.76 / 70.83 → 52.33 / 60.04 → 54.64）只作量级；
+当前 39.56/55.08/54.85 在更大的语料上测得，不能与 46.76 的旧值直接相减；`error!u32`/`?u32` 等 32 B 档
+并不缩，是实际收益小于“全头 −8”投影的原因之一（仪器的 ctx/ResumeArg 仍近似）。
+
+**resume 硬门**（5M pair，同机；`z_ps`，native 1800/1020 量级）：
+
+| 版本 | RF | RS |
+|---|---:|---:|
+| 基线 u32 字节（`37a1cf83`） | 1278 | 1288 |
+| u16 对照（`533eab4e`，旧公式） | 1282 | 1282 |
+| u8 log2 round（`b38fa22b`） | 1394（+9%） | 1540（+19%） |
+| u8 log2 mask（`01cfa199`） | 1513（+18%） | 1953 |
+| 本项 u16（`56295c7a`，三次） | 1300/1299/1291（中位 1299） | 1281/1283/1283 |
+
+读法：u16 的 RF 中位比基线高 21 ps（约 1.6%），落在本机 `bench-resume` 的 run-to-run 漂移内；
+RS 低于基线；u8 的 +9%/+18% RF 明确在噪声外，因此 u8 log2 被否决。`u16` 对照证明头尺寸与帧偏移
+本身没有回退，回退来自 u8 的 variable shift。本轮 **全量 Debug**：tests **647/647**、reject **95/95**、
+unit **76/76**、gates **35/35**；Release* 未在本指纹复跑。
+
+**钉子**：`tests/task-head-layout{,-u32,-u64,-u8,-ctx}.zig`；`tests-reject/rej-spawn-align-too-large.zig`；
+`rej-spawn-frame-too-large-ctx-none.zig`（头变 16 B 后调整帧尺寸仍越界）；`spawn-align-request.zig`、
+`frame-align-zero-sized-cross.zig`（字节对齐/帧偏移不变式）。
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 

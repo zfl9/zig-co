@@ -50,7 +50,7 @@ FAILURE_HELPERS = {
 # user-facing diagnostic translates and every other one is a failed read of Sema's parts.
 # `spawnRefusal` writes that line and returns the failure; there is no separate log-only helper.
 SPAWN_REFUSAL_HELPERS = {
-    "spawnRefusal": "spawn refusal: shape.spawn with the frame size, or internal.decode.spawn",
+    "spawnRefusal": "spawn refusal: shape.spawn with the frame size or alignment, or internal.decode.spawn",
 }
 
 FN_START = re.compile(r"^\s*(?:pub\s+)?(?:inline\s+)?fn (\w+)\(")

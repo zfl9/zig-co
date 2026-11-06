@@ -94,17 +94,16 @@ pub fn Task(
         /// cannot be rederived there. The frame offset is
         /// `alignForward(@sizeOf(@Task()), alloc_align)`; `Task.free` passes this same value
         /// back to the allocator, bit for bit.
-        /// 32 bits: an alignment never comes near the limit, so the field costs no
-        /// run-time check.
-        alloc_align: u32,
+        /// 16 bits: the value is a power of two, so 32768 is the largest alignment it can hold;
+        /// `@spawn` refuses a frame that needs more (a compile error, not a run-time trap).
+        alloc_align: u16,
         /// Allocation size (z-dialect reserved): byte length of the one allocation holding head
         /// and frame. `Allocator.free` takes the length (unlike C's `free`), and a task
         /// outlives its spawning scope, so the freeing side learns it only here -- the task
         /// pointer is the only handle a driver holds. The allocation alignment rides along
         /// in `alloc_align` (not derivable from the size alone).
-        /// 32 bits: the spawn lowering computes `alignForward(@sizeOf(@Task()), alloc_align) +
-        /// frame_size` and narrows it with `@intCast`, so a frame past 4 GiB traps in safe
-        /// builds; no per-task frame comes near that.
+        /// 32 bits: the spawn lowering refuses an allocation past 4 GiB (`FrameTooLarge`) rather
+        /// than narrowing it, so no per-task frame comes near that.
         alloc_size: u32,
         /// Task state (z-dialect reserved): the aggregate at the task root. A nested zcall
         /// returns `DriveStatus` to its caller and does not rewrite this field; only the root

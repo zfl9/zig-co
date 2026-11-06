@@ -1,6 +1,7 @@
-// [coroutine cost: alignment cap] A 64 KiB-aligned local forces the task allocation to
-// 64 KiB alignment; this probe prints the head, the alignment the head records, and the
-// requested bytes, which is the threshold the u16 alloc_align proposal would reject.
+// [coroutine cost: alignment cap] A 32 KiB-aligned local is the largest alignment the task
+// head's u16 alloc_align can store (a power of two; 32768). This probe prints the head, the
+// alignment the head records, and the requested bytes. The next power of two, 64 KiB, is refused
+// at compile time; `tests-reject/rej-spawn-align-too-large.zig` pins that refusal.
 // Run: ./work/suites/run-coroutine-cost.sh head-align-cap
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.2.
 const std = @import("std");
@@ -10,7 +11,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-const Wide = struct { x: u32 align(65536) };
+const Wide = struct { x: u32 align(32768) };
 
 zfn worker(seed: u32) u32 {
     var buf: Wide = .{ .x = seed };

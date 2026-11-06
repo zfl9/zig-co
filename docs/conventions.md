@@ -625,7 +625,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
-| `decodeAirFailure` / `decodeAirFailureFmt` / `decodeCalleeFailure` / `instructionFailure` / `decodeDriveFailure` / `emittedBodyFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`spawnRefusal` 只有带尺寸的那一档进 `shape`（第三个参数 `?FrameTooLarge` 就是分类开关，不是可选载荷） |
+| `decodeAirFailure` / `decodeAirFailureFmt` / `decodeCalleeFailure` / `instructionFailure` / `decodeDriveFailure` / `emittedBodyFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
 
 - **同一失败语义只有一个通道**：形状不支持走 `FailureOr.failure`；编译器自检走 `check*` + 回滚，
   失败同样返回 `Failure`；内部不变量或门后不可能走 `abortCompilation`。
@@ -699,7 +699,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 失败原因借用成功谓词 | `if (!fits(...)) reason = .fits_block`；失败枚举成员叫 `fits_*` | 失败名写失败：`block_overflow` / `nest_too_deep`。成功谓词只做 guard；若失败属于自检，把它迁到自检族（`BodyTree.Audit`），不要留在形状原因里。 |
 | 同一概念多套拼法 | `suspend_sites` / `resume_rank` / `yields` 同指挂起点；`user_args` 同时指三类载荷 | 先列概念表，再决定一个词。只有角色真的不同时才分层（调用侧 `user_args` 对 callee 侧 `user_param_insts`），并在声明处写明。 |
 | 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词（§8.4）；`verify*` 不再开新名字。 |
-| 同一件事两种命名方式 | 失败助手大多按**类**命名（`decodeAirFailure` 写 `internal.decode.air`），而 `spawnRefusal` 按**它写的日志事件**命名 | 命名跟着读者能看见的那一面：助手的返回决定用户读到哪族措辞，所以按类命名；`spawnRefusal` 拥有自己的事件（`spawn-refusal: <origin>`，一个 writer 一条日志），按事件命名才能与那行日志对得上，而“refusal”对 shape 与 internal 两档都成立。不要把它“统一”成 `spawnFailure`；若哪天多出第二种结构化原因，“带尺寸进 shape”就不再是单条规则，那时才应改成按类拆。 |
+| 同一件事两种命名方式 | 失败助手大多按**类**命名（`decodeAirFailure` 写 `internal.decode.air`），而 `spawnRefusal` 按**它写的日志事件**命名 | 命名跟着读者能看见的那一面：助手的返回决定用户读到哪族措辞，所以按类命名；`spawnRefusal` 拥有自己的事件（`spawn-refusal: <origin>`，一个 writer 一条日志），按事件命名才能与那行日志对得上，而“refusal”对 shape 与 internal 两档都成立。不要把它“统一”成 `spawnFailure`；它现在携带两种 head-field 上限（`frame_too_large`／`alignment_too_large`），但仍是同一个 class switch（head 字段装不下 ⇒ shape，否则 decode），所以不按 payload 拆。若哪天出现不是 head-field 上限的第二种 shape 原因，才应改成按类拆。 |
 | 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
 | 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`unlowered` 只描述未展开状态，不描述定位或投递。 |
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断是否有未降 z 指令，连 inserted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出的）、`Air.isZInsertedTag`（留给后端）；搜索待展开族用 `needsExpansionTag`。 |

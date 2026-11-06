@@ -5,14 +5,14 @@ The frame counts (`work/tools/instruments/frame-bytes.py`) measure the trailing 
 task also pays the `@Task()` head and the allocator's size-class rounding, and for the dominant
 `Result=u32` shape the head is two thirds of the requested bytes. This tool adds both:
 
-  * the head size is derived from each test's `ZTaskContext.Result` (void / 4-byte / 8-byte /
-    16-byte payload, mapped to the measured 24/32/40/48-byte heads of this compiler build);
+  * the head size is derived from each test's `ZTaskContext.Result` (mapped to the measured
+    16/24/32/40/48-byte u16-head tiers of this compiler build; `ResumeArg` and ctx fields are
+    ignored, so a non-empty resume payload can be one tier larger than the mapping says);
   * the allocation class uses the power-of-two rule of `smp_allocator`/`DebugAllocator` and the
     glibc chunk rule, so the two allocator families can be compared.
 
-It also projects the head-8 layout under discussion (`alloc_align: u16`; moving `canceling` makes no
-size difference on any shape). Ctx fields are ignored; only 11 tests declare any, so the mean is
-accurate to about +-2 B.
+The head sizes are the current `alloc_align: u16` layout; there is no projection row. Ctx fields
+are ignored, and so is `ResumeArg`; the mean is an estimate for the corpus, not a per-task oracle.
 
 Usage:
     work/tools/instruments/corpus-footprint.py [RUN_DIR] [--root DIR]
@@ -69,22 +69,38 @@ def head_for(root, name):
     if not match:
         return 32, True
     ty = " ".join(match.group(1).split())
-    if ty in ("void", "bool", "u8", "u16"):
+    if ty in ("void", "u0"):
+        return 16, True
+    if ty in ("bool", "u8", "u16", "u32", "i32", "f32"):
         return 24, True
+    if ty in ("u64", "i64", "usize", "isize", "f64") or ty.startswith("*"):
+        return 32, True
+    if ty.startswith("[]") or ty.startswith("[*]"):
+        return 40, True
     if ty.startswith("error{") or ty.startswith("anyerror"):
         payload = ty.split("!")[-1].strip()
         if payload in ("void", "bool", "u8", "u16"):
             return 24, True
-        if payload in ("u64", "usize", "i64", "f64"):
+        if payload in ("u32", "i32", "f32"):
+            return 32, True
+        if payload in ("u64", "usize", "i64", "isize", "f64") or payload.startswith("*"):
+            return 40, True
+        if payload.startswith("[]") or payload.startswith("[*]"):
             return 48, True
         return 32, True
-    if ty in ("u64", "i64", "usize", "isize", "f64") or ty.startswith("*"):
-        return 40, True
-    if ty.startswith("[]") or ty.startswith("[*]"):
-        return 48, True
     if ty.startswith("?"):
         inner = ty[1:].strip()
-        return (40 if inner in ("u64", "usize", "i64", "f64") else 32), True
+        if inner in ("void", "bool", "u8", "u16"):
+            return 24, True
+        if inner == "noreturn":
+            return 16, True
+        if inner in ("u32", "i32", "f32"):
+            return 32, True
+        if inner in ("u64", "usize", "i64", "isize", "f64") or inner.startswith("*"):
+            return 40, True
+        return 32, True
+    if ty.startswith("["):
+        return (16 if ty.startswith("[0]") or "u0" in ty else 24), True
     return 32, True
 
 
@@ -128,11 +144,10 @@ def main(argv) -> int:
     n = len(frames)
     print("run %s" % run)
     print("frames %d  heads %s  missing tests %d" % (n, dict(sorted(heads.items())), missing))
-    for label, shrink in (("current", 0), ("head-8", 8)):
-        req = sum(frame + max(16, head - shrink) for frame, head in frames)
-        smp = sum(pow2(frame + max(16, head - shrink)) for frame, head in frames)
-        cl = sum(glibc(frame + max(16, head - shrink)) for frame, head in frames)
-        print("%-8s req %.2f  pow2 %.2f  glibc %.2f" % (label, req / n, smp / n, cl / n))
+    req = sum(frame + head for frame, head in frames)
+    smp = sum(pow2(frame + head) for frame, head in frames)
+    cl = sum(glibc(frame + head) for frame, head in frames)
+    print("%-8s req %.2f  pow2 %.2f  glibc %.2f" % ("current", req / n, smp / n, cl / n))
     return 0
 
 

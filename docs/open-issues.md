@@ -233,81 +233,8 @@ zfn comp(v: u32) u32 {
 module 后两者都消失。两个版本在优化前都是 `internal fastcc`、无 `noinline`，所以差异来自 module 边界/
 内联时机，不是 `zcall` 的调用形状。
 
-## 3. 头尺寸：`alloc_align` 收窄到 `u16`（open，已裁定 `u16` bytes，待实施）
-
-**状态**：open（已裁定 2026-11-06：`u16` bytes ＋ `A > 32768` 编译期拒绝；待实施。测量口径
-2026-11-06，本机 WSL2；基线指纹 `37a1cf83`，u8 round `b38fa22b`，u8 mask `01cfa199`，u16 对照
-`533eab4e`）。不影响正确性。
-
-**现状**：`@Task()` 头的字段表在 `z-spec.md` §1/§2，`lib/std/ztask.zig` 的 `alloc_align` 是 `u32`。头尺寸台阶
-（`tests-probe/coroutine-cost/` 的 `head-result-*`、`task-sizes`）：`void` 24 / `u32` 32 / `u64` 40 / 切片 48；
-本语料 1,026/1,091 帧（94%）在 32 B 这一档，32 B 头里有 10 B 是 padding（union 内 3 B ＋ 尾部 7 B）。
-
-**裁定（2026-11-06）**：采用 **`alloc_align: u16`（字节）**，`A > 32768` 在 `@spawn` 点编译期拒绝。
-不采用 `u8` log2，也不采用“存 `A-1` 的 mask”。`u8` 被 `bench-resume` 硬门挡下：
-
-| 版本（5M 次 resume，同机配对） | ReleaseFast z_ps | ReleaseSafe z_ps |
-|---|---:|---:|
-| 基线：`u32` 字节 ＋ 旧公式 | **1278** | **1288** |
-| `u16` 字节对照：头 32 B（与 u8 同），旧公式 | **1282** | **1282** |
-| `u8` log2，round 恒等式 | 1394（+9%） | 1540（+19%） |
-| `u8` log2，mask 形式 | 1513（+18%） | 1953 |
-
-读法：`u16` 对照把头从 40 降到 32、`frame_start` 提前 8 B，RF/RS 仍与基线持平 ⇒ 头尺寸与帧偏移
-不是回退来源；`u8` 的两条 variable shift 才是。`u8` 对 1 字节 `Result` 的额外 8 B（head 16 vs 24）
-在语料上只有 1 帧，换不来热路径的 9%。`u16` 对照已经过门，本项按它实施。
-
-**实现（只改一处 ＋ 拒绝通道）**：`alloc_align: u16`。Zig 的自动布局会重排字段，所以 `canceling`
-**不需要**前移：模拟布局（`head-layout-proposal.zig`）的三种写法尺寸一致 —— `void` 16 / `u32` 24 /
-`u64` 32 / 切片 40；`bool`/`u8`/`u16` 配置是 24（u16 字段对 1 字节 Result 没有 `u8` 的 16 B 档）。
-`A` 一定是 2 的幂，`u16` 能表示的最大值是 32768；`A > 32768` 必须在 `@spawn` 点编译期拒绝（`A` 在
-lowering 时已知），不能留给运行期 `@intCast` 陷阱。超过这个值的帧实测已是很不划算的布局（64 KiB 对齐的
-`u32` 局部量 ⇒ 每任务 192 KiB，`head-align-cap.zig`），正常帧的 `A` 是 1–64。
-
-**收益（语料折算；口径见 `perf-baseline.md` §2.14）**：「头＋帧」请求字节 **46.76 → 38.76**；按分配器
-size-class 取整后，二次幂（`smp_allocator`/`DebugAllocator`）**70.83 → 52.33（−18.5 B，−26%）**，
-glibc `max(32, align16(n+8))` **60.04 → 54.64（−5.4 B，−9%）**。收益集中在 minimal 任务掉一个类，不是
-每个任务都省 26%；单线程事件循环的目标口径下 glibc 是主线，所以 **spec 成本按 5.4 B 评估**，换 smp 才是 18.5 B。
-
-**代价**：`TaskHead.resolve` 的期望类型、`z-spec.md` §1/§2 的字段表、`tests/task-head-layout.zig`
-（`void` 24→16）都要跟；`spawn-align-request.zig`/`frame-align-zero-sized-cross.zig` 在 u16 下仍成立
-（字段当 `usize` 用时自动扩展，`Task.free` 不变）。拒绝通道不是一行 `if`：要新增 `Failure.Shape` 变体
-（或扩展 `FrameTooLarge` 的分类）、报文、`tests-reject/rej-spawn-align-too-large.zig`，同步
-`failure-handling.md` 与 `z-guide`；`head-align-cap.zig`（A=65536）从正例转成 reject 证据。先例是
-`FrameTooLarge`（`alloc_size > u32`）：同一类“head 的字段装不下就干净拒绝”，不是新语义边界。
-
-**已评估的替代**：
-
-* `u8` log2：布局 `void`/`bool`/`u8` 16、`u32` 24、`u64` 32、切片 40，无上限；但 `bench-resume` 的
-  RF 回退 9%（mask 更差），被硬门否决。`Task.free` 的 `1 << alloc_align` 方案本身是安全的，只是
-  热路径不划算。
-* `u16` mask（存 `A-1`）：drive 只要 `((S-1)|mask)+1`（比基线少一条 ALU），cap 65536，64 KiB 探针
-  可以保留；但仍要新的拒绝形状（`A > 65536`），且字段语义从“对齐”变成“mask”，名字/文档/`free +1`
-  都要跟。它不解决“新增拒绝”的顾虑，只是把阈值抬高，故不选。
-* `u32` ＋ cancel 高位：不省 `void` 的 8 B，且每次读多一条 `and`；不选。
-
-**验收**：
-
-1. `alloc_align: u16`；`TaskHead.resolve` 期望 `u16`；drive 仍按字节 `(S-1)|(A-1)+1`；`Task.free`
-   不变；`z-spec.md` §1/§2 字段表与 `lib/std/ztask.zig` 的字段 doc 改成字节语义，不再提 log2/`1 <<`。
-2. `tests/task-head-layout.zig`（`void` 24→16）；补 `u32` 24 / `u64` 32 / `ctx` 台阶的钉子；
-   `bool`/`u8` 配置钉 24（不要照 u8 的 16 写）。
-3. `A > 32768` 的编译期拒绝：新 `Failure.Shape`（或 `FrameTooLarge` 分类）＋报文＋
-   `tests-reject/rej-spawn-align-too-large.zig`；`head-align-cap.zig` 转成该拒绝的证据或删除；
-   `failure-handling.md`、`z-guide`、spec 的拒绝说明同步。
-4. `tests/spawn-align-request.zig`/`frame-align-zero-sized-cross.zig` 保持字节读法（不引入 `1 <<`）；
-   `corpus-footprint.py` 的 `head_for` 改成 u16 头尺寸（`void` 16、`bool`/`u8`/`u16`/`u32` 24、
-   `u64`/指针 32、切片 40），`perf-baseline.md` 追加一行实际语料读数。
-5. `bench-resume` 复测（u16 对照已经 1282/1282，与基线持平；实现后再跑一次并记录）；全量矩阵 ＋
-   `gates.sh` ＋ `run-unit.sh`；语料数/指纹写回 §5。
-
-**复现**：`python3 work/tools/instruments/corpus-footprint.py`（默认取最新 `run-tests-*`，需要带
-`--debug-log z_lowering` 的那次运行）；布局模拟 `./work/suites/run-coroutine-cost.sh head-layout head-align-cap`；
-硬门 `./work/suites/run-coroutine-cost.sh bench-resume`。
-
-**诚实边界**：投影来自 `head-layout-proposal.zig` 的普通 struct 模拟（与 `@Task()` 同字段序），不是已实现的
-布局；`corpus-footprint.py` 按 `Result` 推头（`head_for`，误差约 ±2 B）。`bench-resume` 是配对的 5M 次读数，
-单次绝对值的机器漂移仍在 ±10–20%；上表的 u16 对照与基线持平、u8 两次稳定回退，方向明确。真做时按同一仪器重测。
+> 原 §3（任务头 `alloc_align` 收窄到 u16）已关闭：判词与钉子见 `closed-issues.md`，读数见
+> `perf-baseline.md` §2.18。编号保留空位，现有 §4/§5 的引用不漂移。
 
 ## 4. 复现命令
 
@@ -358,26 +285,23 @@ python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `8adfa9dcb2125c61d37333eedde44d24862fa021bab4e3753d02f78ca1eb1ac1`
+指纹 `56295c7ad295aa8bb9d7a833c4f16c302f047ec7030e0662b26b6bbd1e70f954`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-06，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` **643/643 PASS**；`./work/run-reject.sh` **94/94 REJECT**；
+`./work/run-tests.sh` **647/647 PASS**；`./work/run-reject.sh` **95/95 REJECT**；
 `./work/gates.sh` **35/35 pass / 0 red / 0 skip**。**全量 Release\* 未在本指纹复跑**；
 上一轮 `a75b0303` 的 `-OReleaseSafe`/`-OReleaseFast` 子集是 **36/36**，全量 Release\* 不隐含通过，
 `-OReleaseSmall` 未跑。
 
-语料 **643 例**（新增 `tests/result-optional-noreturn.zig`）；reject 语料 **94 例**（新增五个
-`rej-*noreturn*`）。优化模式在上一轮 `a75b0303` 未复跑全量；按值的存储与
+语料 **647 例**（本轮新增 `tests/task-head-layout-{u32,u64,u8,ctx}.zig`）；reject 语料 **95 例**
+（本轮新增 `rej-spawn-align-too-large.zig`，并调整 `rej-spawn-frame-too-large-ctx-none.zig` 的帧尺寸）。
+优化模式在上一轮 `a75b0303` 未复跑全量；按值的存储与
 生命周期这一类补了 loop-switch／switch-continue／resume-value／zcall-result／zcall-try／value-container／
 zcall-param 一组加新增用例：`-OReleaseSafe` **36/36**、`-OReleaseFast` **36/36**；全量 Release*
 **不隐含通过**；`-OReleaseSmall` 未跑。
 
 §1 的 `lost`/语料读数与 `perf-baseline.md` §2.14 仍按 `1853d5ab` 的口径标注；本轮没有复跑 loop census，
 引用时按那两个指纹读，不当作本指纹读数。
-
-> 2026-11-06 头尺寸裁定的测量不在本节水线上：基线 `37a1cf83`、u8 round `b38fa22b`、u8 mask
-> `01cfa199`、u16 对照 `533eab4e`（见 §3）。当前树已还原为干净构建 `a78d6ac4`，**未重跑全量**；
-> u16 实现落地时刷新本节。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

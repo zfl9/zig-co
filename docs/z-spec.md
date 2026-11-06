@@ -129,8 +129,9 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
                                           // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）；
                                           // 有 init ⇒ 钩子就地构造（见 §5.1 第 4 步）
     entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus, // 保留（§3 决策，见 §2 补丁）
-    alloc_align: u32,  // 保留（**分配对齐** = max(@alignOf(@Task()), frame_align(f))：@spawn 写入；
-                       // free 需逐位相同的对齐（见下方“分配与释放契约”），帧偏移则由它派生）
+    alloc_align: u16,  // 保留（**分配对齐** = max(@alignOf(@Task()), frame_align(f))：@spawn 写入；
+                       // free 需逐位相同的对齐（见下方“分配与释放契约”），帧偏移则由它派生；
+                       // A 是 2 的幂，最大可表示 32768；更大的 A 在 @spawn 点编译期拒绝）
     alloc_size: u32,   // 保留（整块分配长度：Allocator.free 收 slice，必须知道长度）
     state: union(enum) {
         spawning,                   // 首驱中（瞬态，无 payload；唯一写者 = spawn 头）
@@ -151,14 +152,18 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   |---|---|---|---|---|
   | 0 | `ctx` | `Context`（= `ZTaskContext` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().ctx` |
   | 1 | `entry` | `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus` | `@spawn` | drive load → 间接 call |
-  | 2 | `alloc_align` | `u32`（= `A`） | `@spawn` | load → 派生帧偏移 |
+  | 2 | `alloc_align` | `u16`（= `A`，字节） | `@spawn` | load → 零扩展到 `usize` → 派生帧偏移 |
   | 3 | `alloc_size` | `u32` | `@spawn` | 用户 `free`（头里携带，因任务可活过 spawn 作用域） |
   | 4 | `state` | `union(enum) { spawning, yielded, resuming: ResumeArg, done: Result, canceled }` | spawn 头 / drive / lowered zfn（`done` payload 经 result 指针） | 门卫与终态判定 |
   | 5 | `canceling` | `bool`（隐藏位） | spawn 头（false）/ `@cancel`（true） | leaf 协作感知 |
 
   `state` 的大小随 `Result` 变化（`.done` 的 payload 内联）⇒ `Result` 直接进头的大小预算
-  （`tests/task-head-layout.zig` 钉住）。pass 要求 prologue 必须写入的是 1/2/3/4/5，**不含 0**
+  （`tests/task-head-layout*.zig` 钉住）。pass 要求 prologue 必须写入的是 1/2/3/4/5，**不含 0**
   （`ctx` 的写入形态随 `init` 有无而变，由覆盖断言单独处理）
+
+- **对齐上限**：`A` 是 2 的幂，`u16` 能表示的最大对齐是 **32768**（65535 虽在 u16 内，但不是 2 的幂）。
+  `A > 32768`（例如 64 KiB 对齐的局部量）在 `@spawn` 点**编译期拒绝**，报文归
+  `shape.spawn{alignment_too_large}`；不能留给运行期 `@intCast` 截断/陷阱。正常帧的 `A` 是 1–64。
 
 - **唯一形态**：只有 `*@Task()`（擦除），无值类型、无 @Task(T)/@Task(f) 变体
 - root frame 内存**尾随 @Task() 之后**，起始偏移按分配对齐向上取整，记 `S = @sizeOf(@Task())`、
@@ -174,7 +179,8 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   则 `A = frame_align`，两式字面相同；若 `frame_align ≤ alignOf(@Task())` 则 `S` 同时被两者整除
   （均为 2 的幂），两式都等于 `S`。⇒ 实现须统一用 `A` 计算（消除“二者恰好相等”的隐式依赖）。
 - **成本**（已审议）：每次 drive 额外 2 条 ALU（`add` + `and`；`S` 常量折叠掉），load 条数不变
-  （改前 load `frame_off`、改后 load `alloc_align`，均一条 u32 load）；`A` 是运行时值 ⇒ **LLVM 不可折叠**
+  （改前 load `frame_off`、改后 load `alloc_align`，均一条 load；`alloc_align` 是 u16，读后零扩展一次到
+  `usize`）；`A` 是运行时值 ⇒ **LLVM 不可折叠**
   （drive 侧是独立合成体，不知该 task 来自哪个 `@spawn` 点）⇒ ReleaseSmall 下同样存在，
   但相对一次 drive 的全部工作属噪声级（OoO 下与相邻指令并行）。**取舍**：省 4 B 常驻内存 > 2 条瞬时 ALU；
   **附带消除** `frame_off ≤ u32` 约束（不再存它），`alloc_size: u32` 的长度上限仍在

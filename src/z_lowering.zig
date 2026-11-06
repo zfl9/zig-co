@@ -114,16 +114,31 @@ const Failure = union(enum) {
         /// a tag without a wording is a walk-coverage miss and fails loudly in that function rather
         /// than reaching a user as a shape.
         instruction: Air.Inst.Tag,
-        /// A `@spawn` whose allocation does not fit the task head's size field. This is the only
-        /// spawn refusal a program can avoid: every other refusal means the parts Sema emitted do
-        /// not have the shape the expansion reads, which no source change can fix (see
+        /// A `@spawn` whose allocation does not fit the task head's shape fields: the size in
+        /// `alloc_size` (u32) or the alignment in `alloc_align` (u16). This is the only spawn
+        /// refusal a program can avoid: every other refusal means the parts Sema emitted do not
+        /// have the shape the expansion reads, which no source change can fix (see
         /// `spawnRefusal`).
-        spawn: FrameTooLarge,
+        spawn: SpawnLimit,
+
+        /// Which head field cannot hold the allocation's shape. Both members are facts about the
+        /// user's frame (its size or alignment), not about the parts Sema emitted.
+        const SpawnLimit = union(enum) {
+            /// The head's u32 `alloc_size` cannot hold the allocation length.
+            frame_too_large: FrameTooLarge,
+            /// The head's u16 `alloc_align` cannot hold the power-of-two alignment.
+            alignment_too_large: AlignmentTooLarge,
+        };
 
         const FrameTooLarge = struct {
             allocation_size: u64,
             frame_size: u64,
             max_size: u64,
+        };
+
+        const AlignmentTooLarge = struct {
+            alignment: u64,
+            max_alignment: u64,
         };
     };
 
@@ -288,7 +303,10 @@ const Failure = union(enum) {
             .shape => |shape| switch (shape) {
                 .nesting_limit => "nesting-limit",
                 .instruction => |tag| @tagName(tag),
-                .spawn => "frame-too-large",
+                .spawn => |limit| switch (limit) {
+                    .frame_too_large => "frame-too-large",
+                    .alignment_too_large => "alignment-too-large",
+                },
             },
             .internal => |internal| switch (internal) {
                 .check => |check| check.detail(),
@@ -492,6 +510,11 @@ const z_task_required_head_fields = [_]usize{
     z_task_field_canceling,
 };
 
+/// Largest allocation alignment the head's u16 `alloc_align` can store. The allocation alignment
+/// is a power of two, so 32768 (`1 << 15`) is the last value that fits; 65536 would need 17 bits.
+/// `SpawnSite` refuses a larger one at the @spawn point instead of narrowing with `@intCast`.
+const z_task_max_alloc_align: u64 = 1 << 15;
+
 /// DriveStatus = enum{ yielded:0, done:1 } and State union = { spawning:0, yielded:1, resuming:2,
 /// done:3, canceled:4 }: the constants below are variant indices, so the declaration order is part
 /// of the contract. Neither is trusted by position: `TaskHead.resolve` proves the five state
@@ -533,7 +556,7 @@ fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool
 
 /// The Task head as the pass addresses it. Nothing is trusted by position: every reserved field
 /// is resolved by name and compared against the layout constant the emitter encodes, its type is
-/// checked against the AIR the emitter builds for it (u32 frame offset and allocation size, bool
+/// checked against the AIR the emitter builds for it (u16 alignment and u32 allocation size, bool
 /// cancel flag, pointer entry, tagged union state), and the state variants are proved to sit in
 /// the order the tag constants name.
 ///
@@ -579,8 +602,8 @@ const TaskHead = struct {
         const alloc_size = fieldIndex(struct_type, ip, "alloc_size", z_task_field_alloc_size);
         const state = fieldIndex(struct_type, ip, "state", z_task_field_state);
         const canceling = fieldIndex(struct_type, ip, "canceling", z_task_field_canceling);
-        if (task_ty.fieldType(alloc_align, zcu).toIntern() != .u32_type) {
-            abortCompilation("Task head field 'alloc_align' is not u32", .{});
+        if (task_ty.fieldType(alloc_align, zcu).toIntern() != .u16_type) {
+            abortCompilation("Task head field 'alloc_align' is not u16", .{});
         }
         if (task_ty.fieldType(alloc_size, zcu).toIntern() != .u32_type) {
             abortCompilation("Task head field 'alloc_size' is not u32", .{});
@@ -2123,13 +2146,22 @@ fn reportShapeFailure(
             "z lowering pass could not lower this function: {s}",
             .{walkUnsupportedNote(tag)},
         ),
-        .spawn => |info| sema.errMsg(
-            fn_src,
-            "z lowering pass could not lower this @spawn: the task head plus child frame needs " ++
-                "{d} bytes (child frame {d}), but the task head stores the allocation size " ++
-                "in a u32 (maximum {d})",
-            .{ info.allocation_size, info.frame_size, info.max_size },
-        ),
+        .spawn => |limit| switch (limit) {
+            .frame_too_large => |info| sema.errMsg(
+                fn_src,
+                "z lowering pass could not lower this @spawn: the task head plus child frame needs " ++
+                    "{d} bytes (child frame {d}), but the task head stores the allocation size " ++
+                    "in a u32 (maximum {d})",
+                .{ info.allocation_size, info.frame_size, info.max_size },
+            ),
+            .alignment_too_large => |info| sema.errMsg(
+                fn_src,
+                "z lowering pass could not lower this @spawn: the allocation needs {d}-byte alignment; " ++
+                    "the task head's alloc_align field is a u16, whose largest power-of-two alignment " ++
+                    "is {d} bytes",
+                .{ info.alignment, info.max_alignment },
+            ),
+        },
     };
 }
 
@@ -4209,7 +4241,8 @@ test "the failure model keeps shapes and internal failures on their own side" {
     const shapes = [_]Failure{
         .{ .shape = .nesting_limit },
         .{ .shape = .{ .instruction = .wasm_memory_size } },
-        .{ .shape = .{ .spawn = .{ .allocation_size = 8, .frame_size = 4, .max_size = std.math.maxInt(u32) } } },
+        .{ .shape = .{ .spawn = .{ .frame_too_large = .{ .allocation_size = 8, .frame_size = 4, .max_size = std.math.maxInt(u32) } } } },
+        .{ .shape = .{ .spawn = .{ .alignment_too_large = .{ .alignment = 65536, .max_alignment = 32768 } } } },
     };
     for (shapes) |failure| try std.testing.expectEqualStrings("shape", failure.debugTag());
 
@@ -4233,6 +4266,23 @@ test "the failure model keeps shapes and internal failures on their own side" {
     try std.testing.expectEqualStrings(
         "body-walk-br-join",
         (Failure{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } }).debugDetail(),
+    );
+    // The two head-field limits keep their own transcript tokens: a reader can tell a size
+    // refusal from an alignment refusal without decoding the wording.
+    try std.testing.expectEqualStrings(
+        "frame-too-large",
+        (Failure{ .shape = .{ .spawn = .{ .frame_too_large = .{
+            .allocation_size = 8,
+            .frame_size = 4,
+            .max_size = std.math.maxInt(u32),
+        } } } }).debugDetail(),
+    );
+    try std.testing.expectEqualStrings(
+        "alignment-too-large",
+        (Failure{ .shape = .{ .spawn = .{ .alignment_too_large = .{
+            .alignment = 65536,
+            .max_alignment = 32768,
+        } } } }).debugDetail(),
     );
 }
 
@@ -4665,27 +4715,27 @@ fn emitDriveCalleeOperands(
     const sema = writer.sema;
     const gpa = zcu.gpa;
     const usize_ty = Type.fromInterned(.usize_type);
-    const u32_ty = Type.fromInterned(.u32_type);
+    const u16_ty = Type.fromInterned(.u16_type);
     const bytes_ptr_ty_ref = Air.internedToRef((try pt.ptrType(.{
         .child = .u8_type,
         .flags = .{ .size = .many },
     })).toIntern());
     const alloc_align_ptr_inst = try writer.appendFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
+        Air.internedToRef((try pt.singleMutPtrType(u16_ty)).toIntern()),
         drive_inputs.task_ref,
         z_task_field_alloc_align,
     );
     try out.append(gpa, alloc_align_ptr_inst);
-    // The head keeps the alignment in 32 bits; the byte arithmetic below is pointer-sized, so it is
+    // The head keeps the alignment in 16 bits; the byte arithmetic below is pointer-sized, so it is
     // widened once here.
-    const alloc_align_u32_inst = try writer.appendLoad(
-        Air.internedToRef(u32_ty.toIntern()),
+    const alloc_align_u16_inst = try writer.appendLoad(
+        Air.internedToRef(u16_ty.toIntern()),
         alloc_align_ptr_inst.toRef(),
     );
-    try out.append(gpa, alloc_align_u32_inst);
+    try out.append(gpa, alloc_align_u16_inst);
     const alloc_align_value_inst = try writer.appendIntcast(
         Air.internedToRef(usize_ty.toIntern()),
-        alloc_align_u32_inst.toRef(),
+        alloc_align_u16_inst.toRef(),
     );
     try out.append(gpa, alloc_align_value_inst);
     // Fresh read: the appends above may have reallocated the instruction backing (never hold a read
@@ -5445,21 +5495,21 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
 /// Refuse a spawn z instruction, naming the origin in the debug log and returning the result type
 /// the step owns. The origin is the only record of which step refused, so it stays the log key.
 ///
-/// `too_large` is the class switch, not just a payload: the allocation not fitting the task head's
-/// size field is the one refusal a program can avoid, so its presence is what makes the result
-/// `shape.spawn`; when it is absent the result is `.decode.spawn`. Every other step here reads
-/// parts Sema emitted around the same z instruction -- the allocator join, the inner `.call`,
-/// the hidden arguments -- and Sema builds all of them from the same node, checking the
-/// callee, its arity and the argument tuple before it emits anything. A miss therefore means the
-/// pass misread what it was handed, which no source change can remove. The caller keeps the first
-/// failure, so a later refusal cannot overwrite the diagnostic.
+/// `limit` is the class switch, not just a payload: an allocation that does not fit the task
+/// head's size or alignment field is the one kind of refusal a program can avoid, so its presence
+/// is what makes the result `shape.spawn`; when it is absent the result is `.decode.spawn`. Every
+/// other step here reads parts Sema emitted around the same z instruction -- the allocator join,
+/// the inner `.call`, the hidden arguments -- and Sema builds all of them from the same node,
+/// checking the callee, its arity and the argument tuple before it emits anything. A miss therefore
+/// means the pass misread what it was handed, which no source change can remove. The caller keeps
+/// the first failure, so a later refusal cannot overwrite the diagnostic.
 inline fn spawnRefusal(
     comptime T: type,
     origin: []const u8,
-    too_large: ?Failure.Shape.FrameTooLarge,
+    limit: ?Failure.Shape.SpawnLimit,
 ) FailureOr(T) {
     log.debug("spawn-refusal: {s}", .{origin});
-    if (too_large) |info| return .{ .failure = .{ .shape = .{ .spawn = info } } };
+    if (limit) |info| return .{ .failure = .{ .shape = .{ .spawn = info } } };
     return .{ .failure = .{ .internal = .{ .decode = .{ .spawn = origin } } } };
 }
 
@@ -5590,6 +5640,16 @@ const SpawnSite = struct {
         const task_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(SpawnSite, "task-align-unresolved", null);
         const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(SpawnSite, "frame-align-unresolved", null);
         const alloc_align: u64 = @max(task_align, frame_align);
+        // The head stores the alignment in u16 bytes; A is a power of two, so 32768 is the last
+        // representable value. Refuse above it here, before the frame offset is derived and before
+        // the head store would need an @intCast. A larger alignment is a property of the user's
+        // frame, not a malformed part, so it is a shape refusal like a too-large allocation.
+        if (alloc_align > z_task_max_alloc_align) {
+            return spawnRefusal(SpawnSite, "alignment-too-large", .{ .alignment_too_large = .{
+                .alignment = alloc_align,
+                .max_alignment = z_task_max_alloc_align,
+            } });
+        }
         // Frame start offset: the head is sized for a `*Task` alone, so the frame is padded up
         // to a multiple of the allocation alignment. The drive layer derives this same value
         // from the stored alignment, so the padding is decided once, here, where the frame
@@ -5600,11 +5660,11 @@ const SpawnSite = struct {
         // representation there: refuse loudly instead of truncating.
         const allocation_size = frame_start + frame_size;
         if (allocation_size > std.math.maxInt(u32)) {
-            return spawnRefusal(SpawnSite, "frame-too-large", .{
+            return spawnRefusal(SpawnSite, "frame-too-large", .{ .frame_too_large = .{
                 .allocation_size = allocation_size,
                 .frame_size = frame_size,
                 .max_size = @as(u64, std.math.maxInt(u32)),
-            });
+            } });
         }
         const head = try TaskHead.resolve(pt, task_ty);
         // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
@@ -5907,8 +5967,8 @@ const SpawnHead = struct {
 /// lowered zfn runs, and the allocation shape `Task.free` reads back.
 ///
 /// Every field written here is read later by machinery this file does not own: the cancel flag, the
-/// state tag (`.spawning`), the lowered zfn entry the driver calls through, and the two 32-bit shape
-/// fields -- the alignment for the drive layer's offset derivation and the size for `Task.free`,
+/// state tag (`.spawning`), the lowered zfn entry the driver calls through, and the two shape fields
+/// -- the 16-bit alignment for the drive layer's offset derivation and the 32-bit size for `Task.free`,
 /// whose allocator takes a length so a task that outlived its spawn scope can still hand its bytes
 /// back. The ctx field is not here: it is built from a value or by a call, so it has a step of its
 /// own (`emitSpawnCtx`).
@@ -5921,10 +5981,12 @@ fn emitSpawnHead(
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const sema = writer.sema;
+    const u16_ty = Type.fromInterned(.u16_type);
     const u32_ty = Type.fromInterned(.u32_type);
     const u8_ty = Type.fromInterned(.u8_type);
     const bool_ty = Type.fromInterned(.bool_type);
     const u8_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u8_ty)).toIntern());
+    const u16_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u16_ty)).toIntern());
     const u32_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
     const bool_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
     const state_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
@@ -5962,20 +6024,20 @@ fn emitSpawnHead(
     );
     const entry_store_inst = try writer.appendStore(entry_ptr_inst.toRef(), entry_val_inst.toRef());
     try out.appendSlice(gpa, &.{ entry_ptr_inst, entry_val_inst, entry_store_inst });
-    const alloc_align_u32_ref = Air.internedToRef((try pt.intValue(
-        u32_ty,
-        @as(u32, @intCast(site.alloc_align)),
+    const alloc_align_u16_ref = Air.internedToRef((try pt.intValue(
+        u16_ty,
+        @as(u16, @intCast(site.alloc_align)),
     )).toIntern());
     const alloc_size_u32_ref = Air.internedToRef((try pt.intValue(
         u32_ty,
         @as(u32, @intCast(site.frame_start + site.frame_size)),
     )).toIntern());
     const alloc_align_ptr_inst = try writer.appendFieldPtr(
-        u32_ptr_ty_ref,
+        u16_ptr_ty_ref,
         task_inst.toRef(),
         z_task_field_alloc_align,
     );
-    const alloc_align_store_inst = try writer.appendStore(alloc_align_ptr_inst.toRef(), alloc_align_u32_ref);
+    const alloc_align_store_inst = try writer.appendStore(alloc_align_ptr_inst.toRef(), alloc_align_u16_ref);
     try out.appendSlice(gpa, &.{ alloc_align_ptr_inst, alloc_align_store_inst });
     const alloc_size_ptr_inst = try writer.appendFieldPtr(
         u32_ptr_ty_ref,

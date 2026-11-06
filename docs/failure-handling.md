@@ -49,14 +49,14 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 
 | 类 | 成员 | 装什么 |
 |---|---|---|
-| `shape` | `nesting_limit`／`instruction{tag}`／`spawn{FrameTooLarge}` | 用户改源码就能避开的构造：嵌套上限、走查没有 lowering 的指令、`@spawn` 分配体积装不进 head 的 u32 字段 |
+| `shape` | `nesting_limit`／`instruction{tag}`／`spawn{frame_too_large\|alignment_too_large}` | 用户改源码就能避开的构造：嵌套上限、走查没有 lowering 的指令、`@spawn` 分配体积/对齐装不进 head 的 u32 `alloc_size`/u16 `alloc_align` 字段 |
 | `internal` | `check{emitted_body\|lowered_air\|plan_audit\|body_tree_audit}` | 对**自己产出**的验证及其结论 |
 | `internal` | `decode{air\|callee\|spawn\|drive}` | 对**拿到的体或它点名的 callee** 的读取不成立：前端布局、容器体、自己派生的 plan、spill 候选，以及 `zcall` 指向的 callee 的体与推断错误集 |
 | `internal` | `unlowered_z_inst{tag}` | 普通函数留下的 z instruction，只作终端报告的 fallback |
 
 这条边界是可被编译器检查的：`reportShapeFailure`／`reportInternalFailure` 对各自的 union 穷尽 switch，
-所以一个“无法措辞”的成员加不进去；`spawnRefusal` 的类型也只留两条出路（带尺寸的 `shape.spawn`
-或 `.decode.spawn`），旧形状里“形状失败但没有任何结构化原因”不再可表示。
+所以一个“无法措辞”的成员加不进去；`spawnRefusal` 的类型也只留两条出路（带尺寸或对齐的
+`shape.spawn` 或 `.decode.spawn`），旧形状里“形状失败但没有任何结构化原因”不再可表示。
 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
@@ -150,7 +150,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `decodeDriveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
 | `emittedBodyFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的四项裁决：`duplicate`／`dominance`／`slot_align` 来自提交门（`checkEmittedBody` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
-| `spawnRefusal` | `shape.spawn{FrameTooLarge}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；带尺寸的那一个才进 shape |
+| `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；带尺寸或对齐的那两档才进 shape |
 
 `decodeAirFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `decode`，可观测性
 按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `.decode.air`。
@@ -219,7 +219,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`local-promotion:`、
   `verify-operand:`、`failure:`、`spawn-refusal:`）。没有例外。
 - 失败与自检事件在冒号后先给一个 **subject**：`failure: decode`、`spawn-refusal: frame-too-large`、
-  `abi-size-fail: drive-arg-size err=...`、`self-check: unlowered-z-inst tag=...`。subject 是单个
+  `spawn-refusal: alignment-too-large`、`abi-size-fail: drive-arg-size err=...`、
+  `self-check: unlowered-z-inst tag=...`。subject 是单个
   kebab token；其余事件直接进 `key=value`。
 - 字段是小写 snake_case 的 `key=value`，单个空格分隔；行尾不再跟说明句或括号状态。
 - 数字用 `{d}`，布尔用 `{}`（`true`/`false`）；直接打印 `Air.Inst.Index` 用 `%{d}`，先
@@ -242,8 +243,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `lowerZFnBody` 的 `internal.check.lowered_air`（回滚行 `rollback: func=...`）、`buildPlan` 的
   `internal.check.body_tree_audit`／`shape.nesting_limit`／`internal.check.plan_audit`（`body-tree:`／`plan-audit-fail:` 旁注）
   是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
-- `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志，唯一带尺寸的那档把三个
-  字节数带进 `shape.spawn{FrameTooLarge}`，其余 31 个 origin 是 `.decode.spawn`（前端造好的部件读不回来）。
+- `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志。两个结构化 origin
+  进 `shape.spawn`：`frame-too-large` 带分配/帧/上限三个字节数，`alignment-too-large` 带对齐与上限；
+  其余 31 个 origin 是 `.decode.spawn`（前端造好的部件读不回来）。
 - `abi-size-fail: <subject> err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
   `Failure`，所以不属于 `failure:` 家族；subject 由 `AbiSizeSite` 枚举给出。
 - `self-check: <violation> ...` —— 自检失败：悬垂操作数、替换只读走查器，以及 lowered 体的八条不动量。

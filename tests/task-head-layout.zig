@@ -6,8 +6,8 @@ const std = @import("std");
 // would only add churn whenever a toolchain moves one -- so this test does not.
 //
 // What it does pin is the head's footprint, because that is a design budget: the payload, the entry
-// pointer, the two u32 layout fields and the state machinery fit in 24 bytes, and the head's
-// alignment is the pointer alignment the whole allocation is requested with. Nothing in the pass
+// pointer, the u16 alignment field, the u32 size field and the state machinery fit in 16
+// bytes, and the head's alignment is the pointer alignment the whole allocation is requested with. Nothing in the pass
 // reads those numbers back -- spawn measures the task type, and the drive layer reads the alignment
 // the spawn site stored and derives the offset -- so this is a tripwire for the budget, not for
 // the ABI.
@@ -25,7 +25,7 @@ pub const ZTaskContext = struct {
 pub fn main() !void {
     const Task = @Task();
     std.debug.print("size={d} align={d}\n", .{ @sizeOf(Task), @alignOf(Task) });
-    if (@sizeOf(Task) != 24) return error.HeadSizeDrifted;
+    if (@sizeOf(Task) != 16) return error.HeadSizeDrifted;
     if (@alignOf(Task) != 8) return error.HeadAlignDrifted;
     std.debug.print("ok task-head-layout\n", .{});
 }
