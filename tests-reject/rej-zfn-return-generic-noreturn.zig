@@ -1,5 +1,5 @@
 // error: zfn return type must be able to hold a value, found 'noreturn'
-// note: a task stores its result in the head's 'state.done', which only a returning body reaches
+// note: the head's 'state.done' payload must hold a value a caller reads back, and this type has none
 // The generic instantiation path into the same gate. A template's declared return type can be a
 // comptime parameter, so the type only becomes concrete at the call; the instance's result is
 // checked where the instantiation registers it, not only at the declaration.

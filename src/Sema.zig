@@ -7005,26 +7005,27 @@ fn failIfUserRetComptimeOnly(
     });
 }
 
-/// z-dialect: refuse a user return type that can hold no value. `noreturn` is the only such type:
-/// every other zero-bit type still produces a value (`undefined` casts to it), while this one produces
-/// none and has no layout to state. A body of that type never returns, so it never reaches the
-/// head's `state.done` -- and a task that cannot enter a terminal state can never be released
-/// (`Task.free` requires one), which is why the type is refused instead of lowered. `error{}` stays
-/// accepted: it is uninhabited as a value but carries an error-code representation.
+/// z-dialect: refuse a user return type that can hold no value. The predicate is `Type.isNoReturn`,
+/// the front end's own answer for "a read of this type never produces a value", so it covers an
+/// error set that names no error (`error{}`) as well as `noreturn` -- and Sema skips the prong that
+/// would consume either one. A `noreturn` body never returns, so it never reaches the head's
+/// `state.done` (and a task that cannot enter a terminal state can never be released: `Task.free`
+/// requires one); an `error{}` payload is equally unreadable. The property decides, not the type
+/// name: a tag check for `noreturn` would accept `error{}`, a second shape of the same rule.
 fn failIfUserRetNoValue(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
     ty: Type,
 ) CompileError!void {
-    if (ty.zigTypeTag(sema.pt.zcu) != .noreturn) return;
+    if (!ty.isNoReturn(sema.pt.zcu)) return;
     return sema.failWithOwnedErrorMsg(block, msg: {
         const msg = try sema.errMsg(src, "zfn return type must be able to hold a value, found '{f}'", .{ty.fmt(sema.pt)});
         errdefer msg.destroy(sema.gpa);
         try sema.errNote(
             src,
             msg,
-            "a task stores its result in the head's 'state.done', which only a returning body reaches",
+            "the head's 'state.done' payload must hold a value a caller reads back, and this type has none",
             .{},
         );
         break :msg msg;
@@ -7071,10 +7072,11 @@ fn failIfTaskFieldComptimeOnly(
     });
 }
 
-/// z-dialect: refuse a task field whose type can hold no value (`noreturn`). `Result` is written by
-/// the lowered body at completion and read back by the driver, so a value-less declaration gives the
-/// head a `state.done` no body can reach; `ResumeArg` is written from the argument of `@resume`/
-/// `@cancel`, neither of which can form one. Same note shape as the comptime-only refusal.
+/// z-dialect: refuse a task field whose type can hold no value (`Type.isNoReturn`: `noreturn` or an
+/// error set that names no error). `Result` is written by the lowered body at completion and read
+/// back by the driver, so a value-less declaration gives the head a `state.done` that either no body
+/// reaches or no reader can consume; `ResumeArg` is written from the argument of `@resume`/`@cancel`,
+/// neither of which can form one. Same note shape as the comptime-only refusal.
 fn failIfTaskFieldNoValue(
     sema: *Sema,
     block: *Block,
@@ -7084,7 +7086,7 @@ fn failIfTaskFieldNoValue(
     ty: Type,
 ) CompileError!void {
     const pt = sema.pt;
-    if (ty.zigTypeTag(pt.zcu) != .noreturn) return;
+    if (!ty.isNoReturn(pt.zcu)) return;
     const decl_src = try taskFieldDeclSrc(sema, block, src, ctx_ns, field_name);
     return sema.failWithOwnedErrorMsg(block, msg: {
         const msg = try sema.errMsg(src, "ZTaskContext." ++ field_name ++ " must be able to hold a value, found '{f}'", .{ty.fmt(pt)});
@@ -18058,13 +18060,11 @@ fn zirLoad(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.In
     return sema.analyzeLoad(block, src, ptr, ptr_src);
 }
 
-/// Inline-assembly operands must have a runtime representation. A function body value is
-/// comptime-only (pass `&f` for a function pointer), and a zero-bit type has no machine operand
-/// at all; both are rejected here rather than materialized as a fabricated value.
-fn asmOperandHasRuntimeBits(sema: *Sema, ty: Type) SemaError!bool {
-    return ty.hasRuntimeBitsSema(sema.pt);
-}
-
+/// z-dialect: an inline-assembly operand is materialized by codegen (`airAssembly` -> `lowerValue`),
+/// which has no representation for a comptime-only or zero-bit value: a function body value is
+/// comptime-only (`&f` is the pointer), and a zero-bit type has no machine operand at all. Each of
+/// the three operand positions is checked before the instruction is built, instead of fabricating a
+/// value that codegen would lower through its non-runtime `unreachable`.
 fn zirAsm(
     sema: *Sema,
     block: *Block,
@@ -18130,7 +18130,7 @@ fn zirAsm(
             // Indicate the output is the asm instruction return value.
             arg.* = .none;
             const out_ty = try sema.resolveType(block, ret_ty_src, output.data.operand);
-            if (!try asmOperandHasRuntimeBits(sema, out_ty)) {
+            if (!try out_ty.hasRuntimeBitsSema(pt)) {
                 return sema.fail(block, ret_ty_src, "inline assembly output type '{f}' has no runtime representation", .{
                     out_ty.fmt(pt),
                 });
@@ -18155,7 +18155,7 @@ fn zirAsm(
             const out_ptr_ty = sema.typeOf(arg.*);
             if (out_ptr_ty.zigTypeTag(zcu) == .pointer) {
                 const out_ty = out_ptr_ty.childType(zcu);
-                if (!try asmOperandHasRuntimeBits(sema, out_ty)) {
+                if (!try out_ty.hasRuntimeBitsSema(pt)) {
                     return sema.fail(block, src, "inline assembly output '{s}' has type '{f}', which has no runtime representation", .{
                         name, out_ty.fmt(pt),
                     });
@@ -18186,7 +18186,7 @@ fn zirAsm(
         const constraint = sema.code.nullTerminatedString(input.data.constraint);
         const name = sema.code.nullTerminatedString(input.data.name);
         const arg_ty = sema.typeOf(arg.*);
-        if (!try asmOperandHasRuntimeBits(sema, arg_ty)) {
+        if (!try arg_ty.hasRuntimeBitsSema(pt)) {
             return sema.fail(block, src, "inline assembly input '{s}' has type '{f}', which has no runtime representation", .{
                 name, arg_ty.fmt(pt),
             });

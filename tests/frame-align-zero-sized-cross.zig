@@ -27,8 +27,8 @@ pub fn main() !void {
     const rt = try @spawn(gpa.allocator(), job, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     // The frame holds pc(u8) + a(u32) + z([0]u8, align 64, no bytes) + b(u32) + a usize
-    // spill. Honoring z's declared alignment pads the frame to 128 bytes; the head (16)
-    // is padded to the frame alignment (64), so the one allocation is 64 + 128 = 192.
+    // spill. Honoring z's declared alignment pads the frame to 128 bytes; the head (24 for this
+    // Result=u32 shape) is padded to the frame alignment (64), so the one allocation is 64 + 128 = 192.
     // A layout that skipped zero-bit fields before reading their alignment sized the frame
     // at 24 (allocation 88) while LLVM laid out 128 -- under-allocation a tight allocator
     // would turn into corruption. This pins the size, like task-head-layout pins the head.

@@ -1,6 +1,8 @@
 // Empty error set with a ZST success payload: Result = error{}!Empty. The error union has only the
 // success value, but its error code still occupies bytes; check that the result path handles the
-// zero-sized payload without inventing an error.
+// zero-sized payload without inventing an error. The bare set is the boundary of the same rule and
+// is refused where it is declared: it names no error, so it has no value to store in `state.done`
+// (`tests-reject/rej-ztask-result-empty-error-set.zig`).
 const std = @import("std");
 
 const E = error{};

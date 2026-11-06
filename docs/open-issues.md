@@ -11,6 +11,9 @@
 > **总纲（最小惊讶，用户复述）**：普通 `fn` 直接改成 `zfn`、加 `@yield` 或 `zcall` 就应该能编译、
 > 能跑对。凡本文件或别处出现“只准入 X”的记述，一律读作 **NYI（暂未实现）**，而不是设计边界；
 > 经用户决策的语义性拒绝只有 spec 的窄拒绝清单（defer/errdefer 内挂起、comptime 内原语、递归）。
+> **类型合法性拒绝不列该清单**：结果位置与任务字段要求“能持有值”（`comptime-only`、无值类型如
+> `noreturn`／`error{}`），任务头保留字段禁写，都是声明处的良构条件，不是被禁的构造；判据见
+> `z-spec.md` §1、§5.2。
 
 ## 1. zfn 内的优化面缺口（open，优化质量）
 
@@ -336,16 +339,17 @@ python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `56295c7ad295aa8bb9d7a833c4f16c302f047ec7030e0662b26b6bbd1e70f954`
+指纹 `981da000ad6b2e35219d0b38e464624ad59519aa55e4b42b57c935678a8eaa95`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（2026-11-06，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` **647/647 PASS**；`./work/run-reject.sh` **95/95 REJECT**；
+`./work/run-tests.sh` **647/647 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
 `./work/gates.sh` **35/35 pass / 0 red / 0 skip**。**全量 Release\* 未在本指纹复跑**；
 上一轮 `a75b0303` 的 `-OReleaseSafe`/`-OReleaseFast` 子集是 **36/36**，全量 Release\* 不隐含通过，
 `-OReleaseSmall` 未跑。
 
-语料 **647 例**（本轮新增 `tests/task-head-layout-{u32,u64,u8,ctx}.zig`）；reject 语料 **95 例**
-（本轮新增 `rej-spawn-align-too-large.zig`，并调整 `rej-spawn-frame-too-large-ctx-none.zig` 的帧尺寸）。
+语料 **647 例**；reject 语料 **98 例**（本轮新增 `rej-zfn-return-empty-error-set.zig`、
+`rej-ztask-{result,resume-arg}-empty-error-set.zig`：结果位置的无值类型改按语义属性判，`error{}` 与
+`noreturn` 同族拒绝，判词见 `closed-issues.md`）。
 优化模式在上一轮 `a75b0303` 未复跑全量；按值的存储与
 生命周期这一类补了 loop-switch／switch-continue／resume-value／zcall-result／zcall-try／value-container／
 zcall-param 一组加新增用例：`-OReleaseSafe` **36/36**、`-OReleaseFast` **36/36**；全量 Release*

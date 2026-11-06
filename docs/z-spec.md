@@ -110,12 +110,19 @@ pub const ZTaskContext = struct {
 - **comptime-only**（`type`／`comptime_int` 之类）没有运行期表示，写不成跨帧的值；zfn 是运行时无栈
   协程，comptime-only 的结果还会让整个体现在编译期（这也正是 comptime block 里禁用 z 原语的理由）。
   `void`、`u0`、单变体 enum 这类**零位但可表示**的类型照常接受。
-- **`noreturn`** 没有值。结果侧由 body 在完成时写入、driver 读回，而永不返回的 body 让 `state.done`
-  永不可达 ⇒ 任务永不进终态，`Task.free` 只接受终态（§2）⇒ 这个任务按契约无法释放。`ResumeArg` 由
-  `@resume`／`@cancel` 的实参写入，两个内建都形成不了该类型的实参。替代写法：`void`（body 在挂起点
-  读 `@task().canceling` 后 `return`，任务仍可取消、可释放）；`ResumeArg` 要“无 resume 值”就写
-  `void` 或空 struct。`error{}` 不在此列：它作为值不可构造，但有错误码的运行期表示；`?noreturn` 也
-  不在：它的唯一值是 `null`，`return null` 就走得通完成路径。
+- **没有值**（`noreturn`、`error{}`）：两者都不可被值实例化，`undefined` 也不是值。判据就是编译器自己
+  回答“读这个类型的值永远不会返回”的那个谓词（`Type.isNoReturn`），因此 `error{}` 不指名任何错误，
+  却与 `noreturn` 同族——不靠类型名特判。读这两类值都被判为不可达（switch prong 的 capture 分析据此
+  直接判该 prong 不可达），所以写进去的载荷没有消费者能被发射出来。结果侧由 body 在完成时写入、
+  driver 读回：`noreturn` 让 `state.done` 永不可达 ⇒ 任务永不进终态，`Task.free` 只接受终态（§2）
+  ⇒ 按契约无法释放；`error{}` 的完成载荷存了也读不出来。`ResumeArg` 由 `@resume`／`@cancel` 的实参
+  写入，两个内建都形成不了这两类实参。替代写法：`void`（body 在挂起点读 `@task().canceling` 后
+  `return`，任务仍可取消、可释放）；`ResumeArg` 要“无 resume 值”就写 `void` 或空 struct。
+
+  同一个谓词圈定的边界——**接受**：`void`／`u0`／`struct {}`／`union {}`／零长数组与向量（各有一个
+  值）、空 enum（唯一值是它自己的 `u0` tag）、`?noreturn`（唯一值 `null`，`return null` 走得通完成
+  路径）、`error{}!T`（错误联合有成功载荷）。只看声明的类型本身：内部含无值字段的聚合（如
+  `struct { e: error{} }`）不是本条的拒绝面。
 
 两族措辞：`… must not be comptime-only, found '<ty>'`、`… must be able to hold a value, found '<ty>'`；
 zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺省都是 `void`，不受影响。

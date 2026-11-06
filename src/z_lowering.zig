@@ -10703,11 +10703,10 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
 /// `frame`) are counts of those values, and `*_bytes` are the sizes of the delivered types in that
 /// placement. An event whose `total` is zero prints nothing: an absent line reads as zero, so a
 /// body's counts are its lines and the aggregate tools divide by the bodies that emitted the event.
-/// A value placed
-/// outside the frame occupies no frame slot, so its byte count is the traffic that placement keeps
-/// out of the frame. Every count is a property of the decisions rather than of the order the
-/// placements were decided in, which is why they are all reported here, after the last of them,
-/// instead of between them.
+/// A value placed outside the frame occupies no frame slot, so its byte count is the traffic that
+/// placement keeps out of the frame. Every count is a property of the decisions rather than of the
+/// order the placements were decided in, which is why they are all reported here, after the last of
+/// them, instead of between them.
 fn reportPlacementCounts(
     pt: Zcu.PerThread,
     sema: *const Sema,

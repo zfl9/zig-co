@@ -1,5 +1,5 @@
 // error: zfn return type must be able to hold a value, found 'noreturn'
-// note: a task stores its result in the head's 'state.done', which only a returning body reaches
+// note: the head's 'state.done' payload must hold a value a caller reads back, and this type has none
 // The refusal is a property of the declaration, not of a spawn: `zcall` sets no Result gate, so a
 // callee that is never a spawn target would otherwise reach codegen, where the hidden-parameter
 // attributes would have to state an alignment for a type that has no layout.

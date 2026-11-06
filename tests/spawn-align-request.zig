@@ -1,5 +1,5 @@
 const std = @import("std");
-// [b1 allocation alignment] One allocation holds the task head and the frame trailing it, so
+// [allocation alignment] One allocation holds the task head and the frame trailing it, so
 // `@spawn` has to request the alignment of both halves. A counting allocator records what the pass
 // asked for: the request must always cover `@alignOf(@Task())`, and it must cover the frame when a
 // vector parameter makes the frame ask for more than the head does (a vector parameter lives in the

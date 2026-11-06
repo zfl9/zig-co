@@ -156,10 +156,13 @@ pub const ZTaskContext = struct {
 > `[0]T`、单变体 `enum`/`union(enum)`，以及泛型或 `anytype` 实例化成这些的）。它**不占帧槽、不
 > store、不 load**，body 里的引用直接是该类型的唯一值（spec §3.1）；把它写在首位、中间、末位都
 > 一样，后面的形参不会错位 ✓。`Result`/`ResumeArg` 用 `void`/`u0`/单变体 enum 也照常接受
-> （spec §1.3）；拒绝 comptime-only（`type`/`comptime_int` 之类）与 `noreturn`。`noreturn` 是唯一
-> 没有值的类型：body 永不返回 ⇒ 任务永不进终态 ⇒ `Task.free`（只接受终态）恒不成立；`ResumeArg`
-> 写 `noreturn` 则 `@resume`/`@cancel` 都形成不了实参。要“永不返回的 body”就写 `void`，在挂起点读
-> `@task().canceling` 后 `return`，任务仍可取消、可释放。
+> （spec §1.3）；拒绝 comptime-only（`type`/`comptime_int` 之类）与**没有任何值**的类型
+> （`noreturn`、`error{}`）——判据是编译器自己的 `Type.isNoReturn`（“读它的值永远不会返回”），
+> 不是类型名清单。`noreturn` body 永不返回 ⇒ 任务永不进终态 ⇒ `Task.free`（只接受终态）恒不
+> 成立；`error{}` 不指名错误，完成载荷存了也读不出来（读它被 `Type.isNoReturn` 判为永不返回）。
+> `ResumeArg` 写这两类则 `@resume`/`@cancel` 都形成不了实参。要“永不返回的 body”就写 `void`，
+> 在挂起点读 `@task().canceling` 后 `return`，任务仍可取消、可释放。同在边界但**接受**：
+> `?noreturn`（唯一值 `null`）与 `error{}!T`（有成功载荷）。
 >
 > **inline asm 的操作数不在此列** ✓：零位值（空枚举、`void`、`struct {}`、`[0]T` 等）和
 > comptime-only 值（含裸函数体值）不能作为 asm 的输入或输出；Sema 以

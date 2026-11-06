@@ -1,8 +1,8 @@
 // error: z lowering pass could not lower this @spawn: the task head plus child frame needs 4294967296 bytes (child frame 4294967272), but the task head stores the allocation size in a u32 (maximum 4294967295)
 // A spawn whose child frame cannot fit the 32-bit allocation size is refused by design: the child
-// frame alone is 4294967272 bytes, and the 16-byte head plus its padding pushes the allocation
-// to 4294967296, one byte over `maxInt(u32)`. The refusal leaves the `z_spawn` z instruction in
-// the body; the walk must still read that z instruction safely even though the context declares
+// frame alone is 4294967272 bytes, and the 24-byte head pushes the allocation to 4294967296, one
+// byte over `maxInt(u32)`. The refusal leaves the `z_spawn` z instruction in the body; the walk
+// must still read that z instruction safely even though the context declares
 // `init` (so the z instruction's `ctx_value` slot is `.none` by contract). Before the fix the
 // walker fed that `.none` to the asserting `Ref.toIndex`, so the compiler aborted instead of
 // reporting the refusal in its own words.
