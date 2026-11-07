@@ -59,52 +59,13 @@ natural loop**；同一模块里 std 的普通循环都被正常报出（正控�
 
 **已关闭的一行**：原表第二行（hidden params 无 `noalias`／TBAA）判定“前提与修法都不成立”，判词与重开
 判据在 `closed-issues.md` 的“隐藏参数的 `noalias`”；能做的那一半（三个区间的对齐与长度）已落地为参数属性，
-钉在门 `zfn-abi-attrs`，契约在 `z-spec.md` §4.1。修法没了，但跨调用转发还剩两个真实来源，各自有账：
-跨 `-M` 的内联可见性（下一节）、循环多入口（上表，LICM 要先有 natural loop 才有用武之地）。
+钉在门 `zfn-abi-attrs`，契约在 `z-spec.md` §4.1。修法没了，但跨调用转发还剩一个真实来源：
+循环多入口（上表，LICM 要先有 natural loop 才有用武之地）。跨 `-M` 的内联不属于此列——它不是缺口，
+原读数来自 flag 位置造成的 Debug 编译，判词在 `closed-issues.md` 的「跨 `-M` module 的 `zcall` 不内联」。
 
-## 2. 跨 `-M` module 的 `zcall` 不内联（open，待裁定）
-
-**状态**：open（2026-10-29 探针记录；当前构建的行为，不是 z lowering 的语义）。
-
-| 项 | 内容 |
-|---|---|
-| 症状 | 同一 Zig module 内（同 root 下的 `@import`），`zcall` 的 lowered zfn 可被内联、链可折叠成一个函数；用 `-Mdep` 分模块时，优化后 IR 仍保留 `call fastcc i1 @dep.leaf`，尽管 `dep.leaf` 与 caller 都在最终 module 里且是 `internal fastcc`、无 `noinline`。 |
-| 机制 | 不在 `zcall` lowering 里：pass 发的就是直接调用。差异出在 module 边界与内联时机；本次只确认了现象，机制未定案。 |
-| 影响 | 依赖 `zcall` 链折叠的热路径，跨 package/module 边界时掉出该假设。不是错码。 |
-| 修法 | 先定案“为什么这个构建里 LLVM 不跨 module 内联”，再决定是否给 `zcall` 边加内联提示；后者要跟代码膨胀一起权衡。exported zfn 的形状也未测。 |
-| 验收 | 跨 `-M` 的两个模块在优化构建下二选一：call 消失，或保留 call 且给出机制结论。 |
-| 回归钉 | 暂无（形状与命令写在下面的“形状与复现”；永久钉子需要一个能传 `-Mdep` 的运行器） |
-| 非目标 | 同 module 内联（已成立：`tests/zcall-result-placement.zig` 的优化后 IR 里 `multi_yield` 被完全内联）。 |
-
-**形状与复现**（两个模块，一个 `zcall` 边）：
-
-```zig
-// dep.zig
-pub zfn leaf(v: u32) u32 {
-    _ = @yield();
-    return v * 2;
-}
-
-// root.zig
-zfn comp(v: u32) u32 {
-    const a = zcall dep.leaf(v);
-    return a + 1;
-}
-```
-
-```bash
-./zig build-exe --dep dep -Mroot=root.zig -Mdep=dep.zig -OReleaseFast \
-  --cache-dir work/cache/local --global-cache-dir work/cache/global \
-  -femit-llvm-ir=work/tmp/cross.opt.ll -fno-emit-bin
-# 对照：把 root.zig 的 @import 改成同一 module 的 @import("dep.zig")
-```
-
-读法：`cross.opt.ll` 里仍有 `define internal fastcc i1 @dep.leaf` 与 `call fastcc i1 @dep.leaf`；改成同一
-module 后两者都消失。两个版本在优化前都是 `internal fastcc`、无 `noinline`，所以差异来自 module 边界/
-内联时机，不是 `zcall` 的调用形状。
-
-> 原 §3（任务头 `alloc_align` 收窄到 u16）已关闭：判词与钉子见 `closed-issues.md`，读数见
-> `perf-baseline.md` §2.18。编号保留空位，现有 §4/§5 的引用不漂移。
+> 原 §2（跨 `-M` module 的 `zcall` 不内联）与原 §3（任务头 `alloc_align` 收窄到 u16）都已关闭：判词与
+> 钉子见 `closed-issues.md`（§3 的读数见 `perf-baseline.md` §2.18）。编号保留空位，现有 §4/§5 的引用
+> 不漂移。
 
 ## 4. 复现命令
 

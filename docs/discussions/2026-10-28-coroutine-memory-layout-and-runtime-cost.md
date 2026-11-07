@@ -356,7 +356,9 @@ Debug 下同一形状（100k 次）：libc z 45 / 裸 66 ns、smp z 99 / 裸 129
 * **首驱**：`@spawn` 直接调用 lowered zfn（经擦除入口的 bitcast，opaque pointer 下折叠）；优化后 IR 里 `worker`
   的首驱路径被内联进 spawn 点，所以首驱不需要走 `entry` 的间接调用。
 * **`zcall` 子帧**：`zcall` 的调用点是直接调用已知 lowered zfn，优化后子调用内联进父函数（§5.3）；只有根任务的
-  resume 经 `entry` 间接调用。跨 `-M` module 的 `zcall` 仍保留 call（`open-issues.md` §2）。
+  resume 经 `entry` 间接调用。跨 `-M` module 的 `zcall` 在 ReleaseFast 下同样内联；保留 call 的读数是
+  `-OReleaseFast` 落在最后一个 `-M` 之后的 Debug 编译产物（判词见 `closed-issues.md` 的「跨 `-M` module 的
+  `zcall` 不内联」，命令与读数在 `tests-probe/cross-module-inline/`）。
 * **派发**：稠密 `pc` ⇒ `switch` 折成 jump table（§5.4）；`blockaddress`/`indirectbr` 仍为 0
   （门 `dispatch-shape` 按 lowered zfn body 断言）。
 * **取消**：每个 `zcall` 调用点的 done 路读一次 `canceling` 字节（同一 cache line），成本已包含在 §5.3 的
@@ -476,7 +478,7 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 | `perf-baseline.md` §1/§2.18 | 帧分解与每任务请求字节的**口径与当前读数**（均帧 ≠ 每任务成本） |
 | `open-issues.md` §1 | `zfn` 的循环多入口与语料普查；局部放置的判词已移入 `closed-issues.md` |
 | `closed-issues.md`（“序言无条件 load 全部用户形参”） | 形参 load 按 reader 位置分档的判词、钉子与重开判据 |
-| `open-issues.md` §2 | 跨 `-M` module 的 `zcall` 不内联 |
+| `closed-issues.md`（“跨 `-M` module 的 `zcall` 不内联”） | 判为测量假象：`-M` 不是代码生成边界；正确 flag 顺序下的读数与探针 |
 | `closed-issues.md`（任务头 `alloc_align` 收窄到 u16） | 头 u16 的判词、上限与钉子；读数见 `perf-baseline.md` §2.18 |
 | `z-guide.md` §6 | 用户向的运行期注意：分配器选择、size-class、`&local` 的存活边界 |
 | `z-spec.md` §1 §2 | 头的字段表与分配/释放契约（`alloc_align: u16`，上限 32768） |

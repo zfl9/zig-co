@@ -92,6 +92,10 @@ rm -rf work/tmp/mmc-cache work/tmp/mmc-gcache
 ./work/tmp/mmc.out   # expects hook=A twice
 ```
 
+`cross-module-inline/` is not run-probe runnable either: it measures whether the `-M` boundary
+stops inlining, which needs a two-module compilation per arm. Its `README.md` holds the commands,
+the readings, and the `-M` flag-order pitfall that decides the optimize mode.
+
 ## Triage flow
 
 1. Reproduce with `./work/run-probe.sh <keyword>`; never hand-build the compiler command line.
