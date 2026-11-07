@@ -341,6 +341,13 @@ gate zfn-param-load python3 "$G/check-zfn-param-load.py"
 # registered types. Losing that restatement is silent -- the program runs and the frames keep their
 # bytes -- and only the pre-optimization signature says it (work/tools/gates/check-zfn-abi-attrs.py).
 gate zfn-abi-attrs python3 "$G/check-zfn-abi-attrs.py"
+# Hidden-parameter debug materialization: `airArg` gives every parameter a debug home (a Debug build
+# an alloca plus the store that fills it, other modes a `dbg.value`). The hidden triple is ABI plumbing
+# with an empty source name, so its home shows nothing by name while the Debug one sits in the entry
+# block every drive re-executes. The skip must stay targeted: a plain function's named parameter keeps
+# its debug intrinsic, which is the control in the same module and in both modes
+# (work/tools/gates/check-zfn-hidden-debug.py).
+gate zfn-hidden-debug python3 "$G/check-zfn-hidden-debug.py"
 # Branch hint check: `@branchHint` rides on the AIR prongs, and collapsing a `cond_br` into
 # `z_cond_br` links (or re-emitting a `switch_br` without its hint bags) silently drops it -- the
 # same arms still run, so only the pre-optimization IR shows the missing `!prof` branch weights.

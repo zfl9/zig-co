@@ -491,6 +491,36 @@ gates **37/37**；ReleaseFast tests **656/657**（唯一 `resume-after-done-pani
 §2.12 那一行仍是它自己那次修复的快照，不改写；本行只记随后的去重。
 
 
+### 2.21 lowered zfn 的 hidden 三参不带调试物化（2026-11-08，本机 WSL2，Debug）
+
+**口径**：新旧两个编译器各编同一份探针，交替跑
+`./work/suites/run-coroutine-cost.sh bench-resume|bench-late-param`（5M 次同进程配对，`best-of-5`）；
+动态指令数用 `valgrind --tool=cachegrind` 跑 `z` 模式的 100k resume；IR 用 `--verbose-llvm-ir`
+（`basic-params-yield`、`catch-min`）；机器码用 `objdump -d` 看 `bench-resume.worker` 的入口。
+被测改动是 `airArg` 对 `is_zfn and !is_user_arg` 直接回 `arg_val`（对照构建 `9c1dcbeb` 为该参数建
+`alloca`+`declare`，其它模式给 `dbg.value`；被测构建 `403f3866`）。
+
+| 量 | 读数 |
+|---|---|
+| 入口调试物化（`basic-params-yield.counter` 预优化 IR） | 3×(`alloca` ＋ `store` ＋ `dbg.declare`) → **0**；`gep pc` / `load pc` / `switch` 不变 |
+| 同模块普通函数的命名形参（正控） | Debug 仍有 `dbg.declare`，ReleaseSafe 仍有 `dbg.value` |
+| 每次 resume 的指令数（cachegrind Ir，100k resume） | `bench-resume` 8,836,996 → **8,536,993**；`bench-late-param` 9,037,578 → **8,737,575**；两者都 **−3.00003 条/resume**（−3.3% / −3.4%） |
+| Debug 栈帧（`bench-resume.worker`） | `sub $0x60` → `sub $0x50`（**−16 B**） |
+| `bench-resume` Debug z_ps（11 对交替） | 旧中位 **7218** → 新中位 **6724**（−6.8%） |
+| `bench-late-param` Debug z_ps（3 对交替） | 旧 6011/5644/6128、新 6027/6587/6919 ⇒ **方向相反** |
+| ReleaseFast / ReleaseSafe | 两条路径都在发任何 IR 之前返回 `arg_val`，IR 等价；读数 Δ 落在漂移内 |
+
+**读法**：确定项只有两项 —— 每次 drive 少 **3 条 store**（三个 hidden 参数各一条），Debug 栈帧小 16 B；
+`alloca` 在 Debug 是静态栈槽，本身不产生逐 drive 指令。墙钟面落在噪声里：`bench-resume` 方向一致，
+`bench-late-param` 相反，而两者的 Ir 差完全相同 ⇒ 差额来自代码布局，不是本项。两个探针没有 `zcall`
+站点，所以同一对构建间的另一处改动（§2.20 的 pc 槽指针复用，只改 AIR 体积）不会进入这两份产物。
+所以本项的定性是**删掉一个无信息的调试产物**（无名变量的 home），不报成性能优化。
+
+**钉子**：门 `zfn-hidden-debug`（两例 × Debug/ReleaseSafe；对旧编译器按 3 条 `dbg.declare` 报红）；
+`tests/basic-params-yield.zig`（hidden 侧）、`tests/catch-min.zig` 的 `fallible`（正控）。本项不改 z 帧版式
+（帧字节 Δ0），改的只是编译器 Debug 构建里 lowered zfn 的栈帧。
+
+
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 
 | 里程碑 | `frame_bytes` 合计 | 均 | `zfn_insts` 均 | `zfn_blocks` 均 | Δ |

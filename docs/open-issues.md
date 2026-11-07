@@ -211,48 +211,7 @@ continuation body 只有 `ret`/`ret_load` + `cleanupBodyFor(z_inst) == null` ⇒
 `emitChildCall`、`emitDriveSequence`、`emitTerminalSequence`；`z-spec.md` §5.5（取消协作式与
 done 路切断）；`tests/cancel-*`、`tests/net-graceful-shutdown.zig`。
 
-### 1.4 Debug 构建的 hidden 参数调试物化（open，Debug 性能）
-
-**分类**：Debug-only 实现开销；不影响 Release 语义/机器 ABI，也不是正确性缺陷。hidden 三参的真实
-值仍由 `.arg` 提供；只是不为无名参数生成 `alloca`/`dbg.declare`。
-
-**症状**：`basic-params-yield.counter` 的优化前 IR 在 `Entry`（`switch(pc)` 之前）有 3 组
-`alloca ptr` + `store` + `llvm.dbg.declare`，对应 hidden task/frame/result；DWARF 名字为空。
-Debug 下这些指令每次 drive 都执行；Release O3 会清掉。`save_err_return_trace_index` 在 label 0，
-只首次 drive 执行，不是主要项；主要是 `switch(pc)` 之前的 hidden 调试物化。
-
-**机理**：`src/codegen/llvm.zig` 的 `airArg` 在 Debug 下为每个 arg 建 `dbg.declare`；hidden 参数是
-pass/ABI 的管道，没有源码名字。`alloca` 只为 debug declare 服务，不是 ABI 需要的存储。
-
-**目标**：对 hidden/无名参数跳过 `dbg.declare` 物化（或用 `dbg.value` 而不是 `alloca+declare`），
-保留有名用户参数的调试信息；Release/ABI 不变。先量 Debug `bench-resume` 与 `bench-late-param`，
-再决定是否值得改 codegen。
-
-**不做什么**：不改 hidden 参数顺序/类型/ABI；不删用户参数调试信息；不为 Release 做任何改动；
-不把“Debug 慢”全部归因于本项（未优化与安全检查是主因）；不引入新的用户可见行为。
-
-**验收**：
-
-1. Debug 预优化 IR 门（可名 `zfn-hidden-debug`）：lowered zfn 的 hidden 三参没有
-   `alloca`/`dbg.declare`；有名用户参数仍有 `DILocalVariable`；`@Task()`/drive 不受影响。
-2. `./work/run-unit.sh`、`./work/run-tests.sh` 全量 Debug 绿；`bench-resume` Debug 配对读数
-   有可追下降才保留；ReleaseFast 读数 Δ0。
-3. 若调试器仍需要 hidden 值，`dbg.value` 方案作为备选；不为了 debugger 体验保留无名 alloca。
-4. 全量 reject/gates 全绿；ReleaseSafe 复跑。
-
-**回归钉**：`tests-probe/coroutine-cost/bench-resume.zig`、`bench-late-param.zig`；
-`tests/basic-params-yield.zig`、`tests/zcall-param-frame-transfer.zig`（参数读回仍对）；
-门 `zfn-abi-attrs` 继续接受 Debug 的四指针形状；新增 `zfn-hidden-debug` 门。
-
-**读数**：`9c1dcbeb` 的 `basic-params-yield.counter` 优化前 IR 有 3 组 hidden 参数
-`alloca+store+dbg.declare`。`perf-baseline.md` §2.18 的 `bench-resume` 历史读数约 Debug 7.4 ns、
-ReleaseFast 1.3 ns（不是本指纹复测；差值还包含未优化与安全检查，不能全部记到本项）。
-
-**参考**：`src/codegen/llvm.zig` 的 `airArg`（Debug `dbg.declare` 分支）、
-`src/z_lowering.zig` 的 `.arg` 发射与 hidden triple；
-`docs/discussions/2026-10-28-zfn-user-params-and-abi.md` §6；`docs/perf-baseline.md` §2.18。
-
-### 1.5 `Task.entry` 的源码类型与 error-trace ABI 的边界（open，文档/API 诚实性）
+### 1.4 `Task.entry` 的源码类型与 error-trace ABI 的边界（open，文档/API 诚实性）
 
 **分类**：文档/API 边界，不是运行期性能问题，也不是 pass 内部正确性缺陷。`entry` 是保留字段，
 写禁读放行；本条只把“读”与“调用”的边界说清楚，或加一道调用门。
@@ -385,6 +344,10 @@ reject 语料 **98 例**。门新增 `local-address-reach`，读六个钉子的 
 单入口」；本文只记验证读数，不复述各条的形状读数。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
-本文 1.1–1.5 里标注 `9c1dcbeb` 的是本轮审计构建的形状读数；该构建不是 §5 水线，未做全量水线复测，
+本文 1.1–1.4 里标注 `9c1dcbeb` 的是本轮审计构建的形状读数；该构建不是 §5 水线，未做全量水线复测，
 水线仍以本节指纹为准，改动编译器后需重建重测。
+指纹 `403f3866`（hidden 三参不带调试变量，判词与钉子见 `closed-issues.md`）只做抽样验证、
+不替换本节水线：`gates` **38/38**（含新门 `zfn-hidden-debug`）、`run-reject` **98/98**、
+`run-tests param zcall catch` **121/121**、`run-unit` **76/76**；全量矩阵未在该指纹复跑，读数见
+`perf-baseline.md` §2.21。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

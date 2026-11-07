@@ -1,8 +1,9 @@
 // [coroutine cost: late parameter read] A parameter that only the final drive reads.
 //
-// The lowered zfn loads every user parameter in the prologue, so a parameter read only after
-// the loop has finished still costs one frame load per drive. This probe makes that shape
-// measurable: `late_value` is read once in the final block, while `rounds` drives the loop.
+// A parameter's frame load is placed where its readers run, so this shape pays it once, in the
+// block that reads it after the loop has finished, and the prologue keeps only the shared field
+// pointer. The probe makes that placement measurable: `late_value` is read once in the final block,
+// while `rounds` drives the loop.
 //
 // Modes: `z` (the runtime), `native` (the same state machine reading its late field), `pair`
 // (both in one process, best of five each). Run: ./work/suites/run-coroutine-cost.sh bench-late-param

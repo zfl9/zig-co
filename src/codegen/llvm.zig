@@ -9990,6 +9990,16 @@ pub const FuncGen = struct {
         // llvm does not support debug info for naked function arguments
         if (self.is_naked) return arg_val;
 
+        // z-dialect: the hidden triple (task/frame/result) is ABI plumbing, and AstGen appends it
+        // with an empty name, so a DILocalVariable built for it names nothing a debugger can show.
+        // What the variable costs is a Debug-mode home: `alloca` plus the store that fills it, both
+        // in the entry block, so every drive pays them again (a resume re-enters through the pc
+        // dispatch, which the entry block dominates); the other modes pass the value to
+        // `dbg.value` and it is still nameless. So the hidden parameters carry no debug variable at
+        // all. The parameter value itself is unaffected, and the machine prototype stays stated by
+        // the zfn arm of `lowerDebugType`. Named user parameters keep their debug info as before.
+        if (self.is_zfn and !is_user_arg) return arg_val;
+
         const inst_ty = self.typeOfIndex(inst);
 
         const func = zcu.funcInfo(zcu.navValue(self.ng.nav_index).toIntern());
