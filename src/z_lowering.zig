@@ -1776,9 +1776,11 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
 
 /// Frame access material shared by every body kind: the cast frame pointer and the program
 /// counter slot pointer. Construction only; the caller places the pair in the emitted body. There is
-/// one such caller -- the flat path appends both right after the entry label, following the
-/// parameter definitions they read -- so where the pair lands is a local decision, not a
-/// per-body-kind one.
+/// one such caller -- the flat path lays both down at the head of the body, ahead of the entry
+/// dispatch -- so where the pair lands is a local decision, not a per-body-kind one. That position
+/// is what the rest of the prologue and every suspend point need: every other slot pointer is a
+/// field of the frame pointer, and the pc slot pointer has to dominate the constant pc store each
+/// suspend point emits.
 const FrameAccess = struct {
     frame_ptr_inst: Air.Inst.Index,
     pc_ptr_inst: Air.Inst.Index,
@@ -8850,16 +8852,13 @@ const Emitter = struct {
         const suspend_ordinal = self.plan.suspend_ordinal.get(z_inst) orelse
             return .{ .failure = decodeAirFailure("call-suspend-ordinal") };
         const pc_value = try self.resumePcRef(suspend_ordinal);
-        const pc_ptr_inst = try self.writer.appendFieldPtr(
-            self.base_refs.pc_ptr_ty_ref,
-            self.frame_access.frame_ptr_inst.toRef(),
-            z_frame_field_pc,
-        );
-        const pc_store = try self.writer.appendStore(pc_ptr_inst.toRef(), pc_value);
+        // The prologue's pc slot pointer, not a fresh one per call site: it is the same field of the
+        // same frame, and it dominates every segment this store can sit in.
+        const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_inst.toRef(), pc_value);
         try self.body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any, erased_callee });
         if (result_any) |any| try self.body.append(self.gpa, any);
         if (result_opt) |opt| try self.body.append(self.gpa, opt);
-        try self.body.appendSlice(self.gpa, &.{ call, cmp, pc_ptr_inst, pc_store });
+        try self.body.appendSlice(self.gpa, &.{ call, cmp, pc_store });
         // The call either suspended the task or fell through with the child done; both paths end
         // at the continuation, where the values a later segment reads are read where they are
         // used. The done path passes the cancel guard first.

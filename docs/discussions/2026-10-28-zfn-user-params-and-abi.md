@@ -205,7 +205,7 @@ dispatch 之前，而每次 drive 都从函数入口重入，所以它支配所�
 | 帧 | 每个占槽参数一个 `params` 槽；未使用也建；偏移由 `pc` 位宽与各槽对齐推出 |
 | 跨挂起 | 形参无 spill、无按段 reload；per-reader load 在读者处，环内 reader 复用序言 load |
 | result | 有位结果一个指针（caller 槽或 `state.done`）；零位结果 typed null，callee 不 store |
-| 可优化 | 同 module 内联后 `store`→`load` 可能被转发；跨 resume 的真实内存读保留；按读者放置 `load` 是 open issue |
+| 可优化 | 同 module 内联后 `store`→`load` 可能被转发；跨 resume 的真实内存读保留；形参 `load` 的放置（无环 reader 就近、有环 reader 回退序言）与 LLVM 能否代提，见 §9 |
 
 槽的存在只由**类型**决定，不由使用决定：站点和 callee 必须在没有过程间使用分析的前提下
 对槽号达成一致，`paramNeedsSlot` 与 `.arg` 判据同源，`assertParamSlotSequence` 把这条契约
@@ -277,3 +277,69 @@ python3 work/tools/instruments/frame-bytes.py
 - `tests/zfn-param-zero-bit-last-spawn.zig`：单值参数在末位，不得凭空多占一个槽。
 - `tests/zfn-param-generic-zero-type.zig`：泛型实例化后 `T` 是单值类型，槽规则按实例类型走。
 - `tests/zcall-param-frame-transfer.zig`：三参 call + 子帧传参 + 跨挂起读回。
+
+## 9. 形参 `load` 的放置 vs LLVM 的环优化（2026-11-07 读数，指纹 `9c1dcbeb`）
+
+**问题**：有环 reader 走“序言一条 `load`”这一档（`BodyPrologue.rewriteStorage` 的 `has_loop_reader`
+分支，判据 `readerInLoop`／`bodyIsInLoop`）。删掉它、一律按 reader 放置，逻辑少约 80 行
+（`readerBodyId`／`bodyIsInLoop`／`readerInLoop`／`emitParamLoad` 与其结果类型），代价只剩
+“LLVM 能不能自己把那条 `load` 提出环”。下面两组读数回答这个问题；做法都是手改 pre-IR 的副本再重跑
+系统 `opt`（`opt-20`，不是编译路径），即 `docs/open-issues.md`“复现命令”一节的隔离实验。
+
+**A. 带挂起的环：LLVM 提不出来**
+
+用例 `tests/zfn-param-sparse-read.zig` 的 `worker`（`k` 在带 `@yield` 的环里读）。
+
+- `opt-20 -passes='print<loops>'` 对该 worker **不报任何环**。机理与 `closed-issues.md` 的
+  “含挂起点的 zfn 循环改单入口”同一条：回边是 `ZLabel12 → ZLabel3`，而 resume 路径
+  `Entry → ZLabel1 → ZLabel11 → OverflowOk → ZLabel12` 不经 header，header 因此不支配 latch
+  ⇒ 不是 natural loop（该 SCC 有 2 个入口：preheader 与 resume）。
+- 把序言那条 `load i32, ptr %8` 手工下沉到 reader 所在块（`ZLabel5`，并改它唯一的 use）后跑
+  `opt-20 -passes='default<O3>'`：该 `load` **仍留在环体内**。
+- 所以这个形状里按 reader 放置 = **每轮一条 `load`**，序言放置 = **每 drive 一条**；
+  `sparse-read` 本身是 8 轮 / 3 次 drive。
+
+**B. 无挂起的环：LLVM 会提**
+
+用例 `tests-probe/param-load-natural-loop.zig` 的 `worker(n, k)`（两个形参都在无挂起的环里读，
+行程是运行期值，环不会被整体展开）。
+
+- `print<loops>` 报 natural loop（header 与 latch 成对）。
+- 同样把两条形参 `load` 下沉到各自 reader 后跑 O3：两条都被提到环的 preheader。
+- 所以这个形状里按 reader 放置不比序言差，而且**更好**——只有进入环的 drive 才付这条 `load`。
+
+**判词**：保留这一档。
+
+| 形状 | 现状（有环 reader ⇒ 序言 `load`） | 一律按 reader 放置 |
+|---|---|---|
+| 无环 reader | 每 reader 一条 | 同（已实测，见 `closed-issues.md` 那行） |
+| natural loop reader | 每 drive 一条（含不进环的 drive） | 每进环一次一条（LICM 提到 preheader）⇒ 略好 |
+| 带挂起的环 reader | 每 drive 一条 | 每轮一条（LICM 不作用）⇒ 差 |
+
+- 差异落在“一次 drive 跑多轮、偶尔挂起”的协程主形状上，而这正是这一档存在的理由：带挂起的环里
+  **没有**比序言更晚、又能覆盖 reader 全部执行的位置（header 仍支配 reader，但它每轮都跑）。
+- 同类代价本仓已经付过账：
+  `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §5.8 对“每次 resume
+  少一条 `load`”测得约 45–55 ps（约 1.4 ns/resume 的 3%）。删掉这一档等于把同类一条 `load`
+  从每 drive 退回每轮。
+- 删掉还会连带删掉钉住它的用例（`work/tools/gates/check-zfn-param-load.py` 的两个“序言 `load`”
+  形状），回归随之不可见 —— 与本仓“把测量做成门”的纪律相反。
+
+**若将来要再动**：方向不是“全下沉”，而是把规则升级成“放在支配该 reader 全部执行的最晚块”：
+natural loop 用 header/preheader，环内没有这样的块时退回序言。收益是“不进环的 drive 少一条
+`load`”，成本是在扁平 body 上算支配关系。**重开判据**：真实负载上出现“不进环的 drive 占多数且序言
+`load` 可测”，并给出同机配对读数；或语料里多轮 / 多 drive 挂起环的占比明显变化。
+
+**复现**（手跑 cache 对见 `docs/conventions.md` §1.1）：
+
+```sh
+# A：带挂起的环
+./zig build-exe -fllvm --verbose-llvm-ir=work/tmp/scratch/a.ll \
+    -femit-bin=work/tmp/scratch/a --cache-dir work/cache/local \
+    --global-cache-dir work/cache/global tests/zfn-param-sparse-read.zig
+opt-20 -passes='print<loops>' -disable-output work/tmp/scratch/a.ll 2>&1 | grep -A2 'sparse-read.worker'
+# 把 worker Entry 的 `load i32, ptr %8` 移到 `ZLabel5:` 之后（并改它唯一的 use），再：
+opt-20 -passes='default<O3>' -S work/tmp/scratch/a.ll -o work/tmp/scratch/a-opt.ll
+# B：同一套步骤换成 tests-probe/param-load-natural-loop.zig
+```
+

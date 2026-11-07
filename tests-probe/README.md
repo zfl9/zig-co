@@ -52,6 +52,18 @@ stability and declared alignment.
 |---|---|---|---|
 | `zero-local-frame-size.zig` | base / zero local / zero local `align(64)` | PASS | frame size and padding of a zero-sized local; correctness is pinned by `tests/zst-local-address.zig` and `tests/frame-align-zero-sized-cross.zig` |
 
+Parameter-load placement fixture (measured 2026-11-07): `param-load-natural-loop.zig` reads two stored
+parameters inside a loop that does not suspend (the `@yield` sits after it), with the trip count a
+runtime value so the loop cannot be unrolled away. It is the input of the reading that decides whether
+the prologue-load tier survives: compile to pre-optimization IR, move the two prologue loads into
+their reader blocks, rerun `opt -passes=default<O3>`, and check whether the loads were hoisted. That
+reading, and the same steps applied to the suspending loop in `tests/zfn-param-sparse-read.zig`, live
+in `docs/discussions/2026-10-28-zfn-user-params-and-abi.md`.
+
+| file | shape | measured | purpose |
+|---|---|---|---|
+| `param-load-natural-loop.zig` | two stored parameters read inside a non-suspending loop with a runtime trip count | PASS | whether LICM hoists a per-reader load out of a natural lowered-zfn loop |
+
 The zero-bit zfn parameter shapes are pinned in `tests/zfn-param-*`: a single-valued parameter takes
 no frame slot, and the parameters behind it keep theirs. A probe that passes is a test that has not
 been filed yet, so none of those shapes remains here.

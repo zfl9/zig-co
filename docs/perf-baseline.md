@@ -32,7 +32,7 @@
 | 全量 `tests/` 帧分解 | **12,399 B / 1,128 帧**（2026-11-07，`9ea7b1d7`；语料 657，645 例有帧） | 仪器 `frame-bytes.py`，复现见 §1；新增 6 例带来的读数见 §2.19 |
 | 每任务请求字节（头＋帧＋size-class） | **39.56 / 55.08（二次幂）/ 54.85（glibc）**（2026-11-06，`56295c7a`；647 例） | 仪器 `corpus-footprint.py`；头 u16 档见 §2.18 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
-| 直接 `zcall` 的调用实参与 child frame | **caller AIR 61 条 / 549 B、优化前 IR 24 条**（2026-11-04，`094f7d6d`，Debug） | `tests/zcall-param-frame-transfer.zig`；口径与修前对照见 §2.12 |
+| 直接 `zcall` 的调用实参与 child frame | **caller AIR 60 条 / 540 B、优化前 IR 24 条**（2026-11-07，`9c1dcbeb`，Debug） | `tests/zcall-param-frame-transfer.zig`；修前对照见 §2.12，pc 槽指针复用序言那一条见 §2.20 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1 |
 
 > §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
@@ -472,6 +472,23 @@ unit **76/76**、gates **35/35**；Release* 未在本指纹复跑。
 gates **37/37**；ReleaseFast tests **656/657**（唯一 `resume-after-done-panics` 仍是 safety-only 用例）。
 新增门 `local-address-reach` 读六个钉子的 `alloc-placement` 精确计数与 `loop_carried`/
 `different_segment`/`address_outlives_run` 理由行。
+
+
+### 2.20 `zcall` 站点的 pc 槽指针复用序言那一条（2026-11-07，本机 WSL2，Debug）
+
+**口径**：与 §2.12 同一个用例（`tests/zcall-param-frame-transfer.zig`）的 `caller` lowered zfn；
+`--verbose-air` 读 pass 产物 AIR，`--verbose-llvm-ir` 读优化前 IR；编译器指纹 `9c1dcbeb`。
+本项只把每个 `zcall` 站点重发的那条**本帧** pc `field_ptr` 换成序言那条（`FrameAccess.pc_ptr_inst`，
+与 `emitYield` 同形）；child 帧自己的 pc 指针仍按站点从 child 槽派生，那是另一个对象。
+帧版式与任何投递放置都不变。
+
+| 量 | 换前（§2.12 的行） | 换后 | Δ |
+|---|---|---|---|
+| caller AIR 指令 / 字节 | 61 / 549 B | **60 / 540 B** | −1 条 / −9 B |
+| caller 优化前 LLVM IR 指令 | 24 | **24** | Δ0：那条 GEP 本来就被 CSE，机器码与 `zfn_insts` 基线都不动 |
+
+**读法**：收益只在 AIR 体积（Debug 的 AIR 转储与 pass 内部走查读的都是这张表），运行期 Δ0。
+§2.12 那一行仍是它自己那次修复的快照，不改写；本行只记随后的去重。
 
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
