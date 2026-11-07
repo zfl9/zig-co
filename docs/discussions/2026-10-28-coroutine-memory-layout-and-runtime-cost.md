@@ -7,6 +7,9 @@
 >
 > **基线**：编译器指纹 `1853d5ab`（`build/stage3/.source-stamp`），语料 633 例。
 >
+> **后续变化**：局部地址放置已由 `LocalAddressFlow` 取代旧的发布判据（2026-11-07）；本文引用的
+> `address_outlives_run` 保守面与帧字节是 `1853d5ab` 的读数，当前水线见 `perf-baseline.md` §2.19。
+>
 > **环境**（墙钟与 RSS 跨机器不可比，按批记）：
 > * **语料级**（帧字节、头尺寸、放置、每任务请求字节）：由编译器决定，与机器无关；语料运行是 Debug。
 > * **运行期**（resume/lifecycle 墙钟、RSS）：**i5-12400 ＋ Arch（VMware 虚拟机）**，2026-11-05。
@@ -32,7 +35,7 @@
 5. **`address_outlives_run` 的保守面可见**：提升判据只把 `load` 与“目标为本地的 `store`”算普通访问，任何下标/
    字段/取址都把整个聚合钉进帧。实测只在首个挂起前用的 1 KB buffer 仍进帧（`alloc_size=1068`，二次幂
    类 2048 B/任务）。语料里影响小（locals 进帧 556/964），但新程序里的“临时大 buffer”会直接变成每任务
-   内存。目标判据见 `open-issues.md` §1.2。
+   内存。目标判据见 `closed-issues.md` 的「局部地址放置」。
 6. **Debug 构建与 `GeneralPurposeAllocator` 的 Debug 配置会严重误导观感**：`@resume` 7.44 ns（RF 1.30）；
    GPA-Debug 每任务 **163 B**、生命周期 **21.9 µs/任务**（栈回溯 ＋ safety 元数据）。这些是分配器的成本，
    不是协程的成本。分配器选择见 `z-guide.md` §6。
@@ -443,7 +446,7 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 | 同 1 KB buffer，跨挂起 | 1024 | 1064 | 2048 |
 
 语料里影响很小（locals 进帧 556/964），但新程序里的“临时大 buffer”会直接变成每任务内存。目标判据
-（按**存储访问**的段判据，而不是“地址被提过一次”）与验收在 `open-issues.md` §1.2。短期 workaround：
+（按**存储访问**的段判据，而不是“地址被提过一次”）与验收见 `closed-issues.md` 的「局部地址放置」及 `perf-baseline.md` §2.19。短期 workaround：
 临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指针/slice。
 
 ### 6.6 头预算的钉子只覆盖 `void` 配置
@@ -471,7 +474,7 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 | 活文档 | 对应内容 |
 |---|---|
 | `perf-baseline.md` §1/§2.18 | 帧分解与每任务请求字节的**口径与当前读数**（均帧 ≠ 每任务成本） |
-| `open-issues.md` §1 / §1.2 | `zfn` 的循环多入口与语料普查；局部放置的逃逸判据 |
+| `open-issues.md` §1 | `zfn` 的循环多入口与语料普查；局部放置的判词已移入 `closed-issues.md` |
 | `closed-issues.md`（“序言无条件 load 全部用户形参”） | 形参 load 按 reader 位置分档的判词、钉子与重开判据 |
 | `open-issues.md` §2 | 跨 `-M` module 的 `zcall` 不内联 |
 | `closed-issues.md`（任务头 `alloc_align` 收窄到 u16） | 头 u16 的判词、上限与钉子；读数见 `perf-baseline.md` §2.18 |

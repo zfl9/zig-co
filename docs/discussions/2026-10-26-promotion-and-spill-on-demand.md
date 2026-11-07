@@ -5,6 +5,10 @@
 > 五类局部值放置（`alloc`、call result、value container、resume value、loop-switch 操作数）的家族
 > 全景与计数等式见 `docs/discussions/2026-11-04-placement-family.md`；诊断行的字段契约见
 > `docs/failure-handling.md`；当前水线读数见 `docs/perf-baseline.md`。
+>
+> **后续判据**：2026-11-07 起 `localUseIsPlainAccess` 已被 `LocalAddressFlow` 的地址闭包取代；
+> 本文第 3 节及 `address_outlives_run` 的“发布即进帧”描述是当时的机制记录，不是现行规则。现行规则见
+> `z-spec.md` §3.1 与 `src/z_lowering.zig` 的 `LocalAddressFlow`，读数见 `perf-baseline.md` §2.19。
 
 帧里只有两类存储和"按需"有关：带地址的 local（`.alloc` 指令）和会跨挂起的寄存器值。
 两者问的是同一个问题——**这次访问/这个值真的要跨过挂起点吗**——但默认值相反：local 默认进帧，
@@ -322,7 +326,7 @@ _ = @atomicLoad(u32, &x, .monotonic);                 => address_outlives_run
 
 这条规则与段无关：即使整个 zfn 没有挂起点，发布过地址的 local 也照样进帧；测试头把它写成
 "taking the address is itself the promotion condition"。把这条换成按真实跨段访问判定的逃逸/别名
-分析是优化，不改语义，待办见 `docs/open-issues.md` §1.2。
+分析是优化，不改语义；判词见 `docs/closed-issues.md` 的「局部地址放置」。
 
 ### 每一条在防什么
 
@@ -548,7 +552,7 @@ spill 侧只断言 `frame <= total`；`spills-placement.frame_bytes` 与帧表 `
 抽样只说明形状，不能当全语料分布。
 
 **2026-11-04 全量放置读数**（631 例，`z_lowering` 日志）：`alloc-placement: total=460 stack=53
-frame=407`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（目标面见 `docs/open-issues.md` §1.2）。
+frame=407`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（目标面读数见 `docs/perf-baseline.md` §2.19）。
 这一轮只记录了放置与 `address_outlives_run` 的份额；本文没有一次覆盖全语料、按 reason 的完整分布。
 
 ### 6.3 spills 侧的按需比率
@@ -643,7 +647,7 @@ spills-placement.frame_bytes = frame-bytes: spills
   "大赚"，它只在单段 local 上省字节；`loop_carried` 在抽样里占多数，说明"循环里的 local 基本都
   不驻留"是真实形状。
 - **`address_outlives_run` 是当前的目标面**：2026-11-04 的全量里 93 行 / 77 例因它进帧。把它换成
-  按真实跨段访问判定的逃逸/别名分析是 `docs/open-issues.md` §1.2 的 open 项；落地时
+  按真实跨段访问判定的逃逸/别名分析已落地，判词见 `docs/closed-issues.md` 的「局部地址放置」；落地时
   `docs/z-spec.md` §3.1 的第 ④ 条（`address_outlives_run`）要同步重写。本文第 3 节描述的是**今天**
   的判据，不是那个目标。
 - **spills 的比率低是分母的性质，不是"没有工作"**：`total` 包含所有寄存器值定义，绝大多数本来

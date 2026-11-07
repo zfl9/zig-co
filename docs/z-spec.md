@@ -250,18 +250,19 @@ Frame(f) = {
 
 **提升判据（“按需提升”的可执行口径）**：`alloc` 仅在下列六条**全部不成立**时留在**栈**上，否则进帧 ——
 ① 该局部不属于任何段（`no_segment`）；② 没有读落在别的段（`different_segment`，判据是 `!=`，不是先后）；
-③ 没有读被环回携带（`loop_carried`）；④ 没有任何 use **发布它的地址**（`address_outlives_run`：普通调用实参、
-写进别处、`zcall` 实参、整数往返、atomic 家族都算）；⑤ 走查对该指令的枚举没有漏参考（`missed_ref`，
-属**内部不变量破** ⇒ 一律进帧并报 `log.err`）；⑥ 走查读不懂它的操作数（`unmodeled_operands`：看不懂 ≠ 没引用）。
-**语义边界**：局部进帧是**跨挂起存活的必然**，不是“分析尚未完成”；栈局部只在“其地址不跨挂起”时可证。
+③ 没有读被环回携带（`loop_carried`）；④ 没有任何地址逃逸到分析跟不上的持有者（`address_outlives_run`：
+普通调用/`zcall` 实参、`return`、写进别的存储、`asm`、atomic 家族、无法追踪的整数运算等）；⑤ 走查对该指令的
+枚举没有漏参考（`missed_ref`，属**内部不变量破** ⇒ 一律进帧并报 `log.err`）；⑥ 走查读不懂它的操作数
+（`unmodeled_operands`：看不懂 ≠ 没引用）。**语义边界**：局部进帧是**跨挂起存活的必然**，不是“分析尚未完成”；
+栈局部只在“其地址不跨挂起”时可证。
 
-第 ④ 条为什么宽松到“只看提到它的那条指令、不看地址流向何处”：发布之后“读它的存储”不再以它为操作数，
-段判据看不见（`p = id(&v)`、`holder = &v`、`@intFromPtr(&v)` 三种形状由
-`tests/frame-addr-taken-cross-suspend.zig` 钉住），所以只能按进帧处理。`@spawn`/`@resume`/`@cancel` 的实参
-同样触发第 ④ 条（实参元组是 `aggregate_init` → `struct_field_val` → 实参槽，没有一条提到 local 的指令能看出
-目的地），但它们的**可用性边界**由 §6.7 第 8 条另行规定：放置比契约保守，不构成承诺。
-把第 ④ 条换成按真实跨段判定的逃逸/别名分析是**优化**（省帧字节），不改本节语义，待办见
-`docs/open-issues.md` §1.2。
+第 ④ 条按**地址派生闭包**判定：从 `alloc` 出发，沿指针运算、字段/切片、`@ptrCast`/`@alignCast`、
+optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返等可追踪派生传播；只有派生后的真实存储
+访问（`load`/`store`/`ptr_elem_val`/`slice_elem_val`/`memset`/`memcpy` 等）和 drive 实参过第 ②③ 条。
+派生指令本身若落在别的段，也是一次跨 run 的地址观察，按第 ② 条进帧（零宽地址的稳定性即此形状）。
+读不懂的 tag、追不到的派生和任何存储发布仍然一律进帧，这是没有形式化健全性证明时的 fail-closed 边界。
+`@spawn`/`@resume`/`@cancel` 的用户操作数按 §6.7 第 8 条归为 drive 实参，不再一律触发第 ④ 条；
+跨 run 使用仍是 UB，放置只承诺本次 drive。
 
 **帧版式不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后按 `params → locals → spills → child` **组秩递增**
 （`assertLayout` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
@@ -501,14 +502,14 @@ comptime 助手要把这三个位置算进去（`AstGen.z_hidden_param_count`）
 6. **取消协作式**：canceling 是请求标志，zfn 侧自行清理；终态 .canceled 与 .done 互斥；
    **“返回什么值”同样协作式** ✓：取消回卷下 callee 写入的结果槽不被读取/消费/defer（见 §5.5.6/§5.5.7）
 7. **地址稳定性**（§4 决策，前瞻）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，
-   由提升集全覆盖保证合法程序中不出现（已实施 ✓：取址本身即进帧条件（`address_outlives_run`，与段无关），
-   无论地址之后经指针、全局、调用实参还是整数带往何处；行走未枚举的引用由 `missed_ref` 兜底进帧
-   并上报；`tests/frame-addr-taken-cross-suspend.zig` 钉住四种发布形状）。
+   由提升集全覆盖保证合法程序中不出现（已实施 ✓：按地址派生闭包判定；同段派生访问可留栈，跨段访问、
+   跨段派生观察和任何逃逸进帧；行走未枚举的引用由 `missed_ref` 兜底进帧并上报；
+   `tests/frame-addr-taken-cross-suspend.zig` 钉住四种跨段形状）。
 8. **drive 实参的存活边界**（用户裁定 2026-11-04）✓：`&local` 交给 `@spawn`/`@resume`/`@cancel` 之后，
    指针只在**那一次 drive** 内有效 —— drive 的同步执行不会离开 caller 的段（段边界是 caller 自己指令流上的
    挂起点），所以“当前段有效”的地址在整次调用内有效、之后不再有效。目标 task 在**后续 run** 里再访问该地址
    = use-after-free（UB，与原生逃逸同类 ✓）：编译器不诊断，也不为它延长存储寿命。两条边界：
-   ① 放置**不承诺**与契约一致 —— 第 7 条的发布判据对 drive 实参同样触发，局部仍可能进帧，那是实现保守；
+   ① 放置与契约对齐 —— drive 实参按本次 drive 的段/回边判据决定是否留栈；跨 run 访问仍是 UB，编译器不承诺；
    ② `zcall` 不在此列：caller 在 `zcall` 上挂起、子帧内联在 caller 帧里、只由该调用点的续点推进，
    所以给 zcall 子任务的地址必须进帧，也确实进帧（`tests/addr-local.zig`）。
 
@@ -729,9 +730,9 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 
 - **宁可多提**：提升判定保守过头 = 帧稍大（正确）；漏提 = 悬空**静默错码**（与 spill 的 fail-loud
   不同，提升没有响亮失败模式）。判定边界一律向多提倾斜＋组合矩阵验证。
-- **drive 实参只把契约收窄，不把判据收窄**：§6.7 第 8 条把 `&local` 交给 `@spawn/@resume/@cancel` 之后
-  的可用性限制在那一次 drive（越界是 UB），但放置仍按发布判据进帧 —— 因为把“只在该次 drive 内使用”
-  与“后续 run 再用”分开需要洗白链分析，判错的代价是静默错值。省帧字节不是这里的自标。
+- **drive 实参按本次 drive 放置**：§6.7 第 8 条把 `&local` 交给 `@spawn/@resume/@cancel` 之后
+  的可用性限制在那一次 drive（越界是 UB）。放置按地址闭包检查 drive 实参的段与回边：本次 drive 同段且不被
+  环回携带可留栈；跨 run 使用是 UB，编译器不延长任何被指向对象的寿命。
 - 用户责任（编译器不另加门）：提升变量地址逃逸到全局、task 结束后继续使用 = use-after-free，
   与原生逃逸同类 UB；`intToPtr` 伪造地址同理。
 

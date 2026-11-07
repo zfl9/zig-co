@@ -7384,118 +7384,472 @@ const LocalPromotionReason = enum {
     /// come earlier in emission order and still cross a suspension; only "same segment" is free.
     different_segment,
     loop_carried,
-    /// The use can observe the local's address after the run that declares it ends: the address
-    /// leaves this instruction and the holder can read through it from a later segment. That covers
-    /// a plain call's argument, a store into another location, an integer round trip and a `zcall`
-    /// argument alike -- the storage has to be where the holder looks, wherever the address went.
-    /// An address handed to a drive (`@spawn`/`@resume`/`@cancel`) is published the same way. The
-    /// language stops that use's validity at the drive -- the child may keep the pointer for a later
-    /// run only at its peril, which is a use-after-free -- but the placement keeps promoting:
-    /// a later read through that holder is indistinguishable from a drive-bounded one here, and a
-    /// missed promotion is a silent wrong value rather than a loud failure.
+    /// The address reaches a holder the closure cannot follow: a plain call or `zcall` argument, a
+    /// return, a store into memory the analysis does not model, an opaque assembly block, an atomic
+    /// operation, or an integer operation that loses provenance. The storage has to be where the
+    /// holder looks, wherever the address went. A drive argument is not in this set: it is checked
+    /// against the drive's own segment and loop edge, and a later-run use is UB under spec 6.7.
     address_outlives_run,
+};
+
+/// The shape a tracked value carries. An address is a pointer the analysis can still name; a
+/// carrier holds an address inside a by-value aggregate, optional, union or slice. The carrier is
+/// deliberately one bit wide: a field mask buys precision only for aggregates that carry several
+/// pointers, while a false positive costs frame bytes and a false negative would be a missed access.
+const AddressState = enum {
+    address,
+    carrier,
+    /// A local memory cell holding an address. The slice and pointer materializations Sema emits
+    /// store a derived pointer into a temporary local before reading it back; following the cell
+    /// keeps that load a derivation instead of turning the store into an escape.
+    cell_address,
+    /// The same, for a cell holding a by-value carrier.
+    cell_carrier,
+};
+
+/// One address-flow step's verdict for a use of a tracked value.
+const AddressUse = struct {
+    access: bool = false,
+    drive_arg: bool = false,
+    escape: bool = false,
+    derive: ?AddressState = null,
+    /// The instruction that receives `derive`; a store into a tracked memory cell derives the cell,
+    /// not the store instruction.
+    derive_target: ?Air.Inst.Index = null,
+};
+
+/// A pointer derived from a tracked value. A cell address stays a cell address: loading through it
+/// reads the cell's contents, so collapsing it to `address` would lose the load edge.
+fn derivedPointerState(state: AddressState) AddressState {
+    return switch (state) {
+        .address => .address,
+        .carrier => .address,
+        .cell_address, .cell_carrier => state,
+    };
+}
+
+/// The contents state a cell receives when `state` is stored into it. A pointer to a cell is not
+/// the cell's contents, so that shape is left to escape rather than propagated as another level.
+fn cellState(state: AddressState) ?AddressState {
+    return switch (state) {
+        .address => .cell_address,
+        .carrier => .cell_carrier,
+        else => null,
+    };
+}
+
+/// Walk the address derivations of one local and decide whether every storage access stays in the
+/// local's segment. The closure is a worklist over the reverse-edge index; a value is queued when it
+/// first becomes tracked, and a use is classified against the tracked operand that reached it.
+/// Unknown shapes and every role the table cannot name fall back to `escape`: this analysis can only
+/// cost frame bytes, never leave a stack address a later segment can read.
+const LocalAddressFlow = struct {
+    sema: *Sema,
+    order_walk: *const OrderWalk,
+    walker: *RefReader,
+    local_inst: Air.Inst.Index,
+    local_seg: u32,
+    states: std.AutoHashMapUnmanaged(Air.Inst.Index, AddressState) = .empty,
+    /// The inner calls owned by a `z_spawn`; their argument table is the drive-argument table, so
+    /// a local reaching one is a drive use rather than an ordinary call.
+    spawn_first_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    worklist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    fired: std.EnumSet(LocalPromotionReason) = .initEmpty(),
+    first_reason: ?LocalPromotionReason = null,
+    first_use: ?u32 = null,
+
+    fn init(
+        sema: *Sema,
+        order_walk: *const OrderWalk,
+        walker: *RefReader,
+        local_inst: Air.Inst.Index,
+        local_seg: u32,
+    ) Zcu.SemaError!LocalAddressFlow {
+        var flow = LocalAddressFlow{
+            .sema = sema,
+            .order_walk = order_walk,
+            .walker = walker,
+            .local_inst = local_inst,
+            .local_seg = local_seg,
+        };
+        try flow.states.put(sema.gpa, local_inst, .address);
+        try flow.worklist.append(sema.gpa, local_inst);
+        const tags = sema.air_instructions.items(.tag);
+        const datas = sema.air_instructions.items(.data);
+        for (order_walk.order.items) |site| {
+            if (tags[@intFromEnum(site)] != .z_spawn) continue;
+            const spawn = airViewOf(sema).extraData(
+                Air.ZSpawn,
+                datas[@intFromEnum(site)].ty_pl.payload,
+            ).data;
+            if (spawn.first_call.toIndexAllowNone()) |first_call| {
+                try flow.spawn_first_calls.put(sema.gpa, first_call, {});
+            }
+        }
+        return flow;
+    }
+
+    fn deinit(self: *LocalAddressFlow) void {
+        self.states.deinit(self.sema.gpa);
+        self.spawn_first_calls.deinit(self.sema.gpa);
+        self.worklist.deinit(self.sema.gpa);
+        self.collected.deinit(self.sema.gpa);
+    }
+
+    /// Record one rule hit. The reported reason is the first use by instruction index; an escape
+    /// wins a tie because it moves the local into the frame without any segment question.
+    fn note(self: *LocalAddressFlow, reason: LocalPromotionReason, use_inst: Air.Inst.Index) void {
+        self.fired.insert(reason);
+        const use_index: u32 = @intFromEnum(use_inst);
+        const replace = if (self.first_use) |first| blk: {
+            if (use_index < first) break :blk true;
+            if (use_index > first) break :blk false;
+            break :blk self.first_reason != .address_outlives_run and reason == .address_outlives_run;
+        } else true;
+        if (!replace) return;
+        self.first_reason = reason;
+        self.first_use = use_index;
+    }
+
+    fn checkRun(self: *LocalAddressFlow, use_inst: Air.Inst.Index) void {
+        const use_seg = self.order_walk.seg_of.get(use_inst) orelse {
+            if (self.first_use == null) {
+                log.debug("local-no-segment: role=use tag={s} is_member={}", .{
+                    @tagName(tagOf(self.sema, use_inst)), self.order_walk.isBodyMember(use_inst),
+                });
+            }
+            self.note(.no_segment, use_inst);
+            return;
+        };
+        if (use_seg != self.local_seg) self.note(.different_segment, use_inst);
+        if (useIsLoopCarried(self.sema, self.order_walk, use_inst, .{ .local = self.local_inst })) {
+            self.note(.loop_carried, use_inst);
+        }
+    }
+
+    fn merge(self: *LocalAddressFlow, result: Air.Inst.Index, state: AddressState) Zcu.SemaError!void {
+        if (self.states.get(result)) |existing| {
+            if (existing != state) self.note(.address_outlives_run, result);
+            return;
+        }
+        try self.states.put(self.sema.gpa, result, state);
+        try self.worklist.append(self.sema.gpa, result);
+    }
+
+    fn trackedOperandState(self: *LocalAddressFlow, user: Air.Inst.Index) Zcu.SemaError!?AddressState {
+        self.collected.clearRetainingCapacity();
+        const outcome = try walkInstruction(self.walker, user, .{ .collect = &self.collected });
+        if (!outcome.ok) return .address;
+        var found: ?AddressState = null;
+        for (self.collected.items) |operand| {
+            if (self.states.get(operand)) |state| found = state;
+        }
+        return found;
+    }
+
+    fn refIs(ref: Air.Inst.Ref, inst: Air.Inst.Index) bool {
+        const index = ref.toIndexAllowNone() orelse return false;
+        return index == inst;
+    }
+
+    fn classify(self: *LocalAddressFlow, tracked: Air.Inst.Index, user: Air.Inst.Index) Zcu.SemaError!AddressUse {
+        const tagged = tagOf(self.sema, user);
+        const tracked_state = self.states.get(tracked) orelse return .{};
+        switch (tagged) {
+            .z_spawn, .z_resume, .z_cancel => return .{ .drive_arg = true },
+            .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+                if (self.spawn_first_calls.contains(user)) return .{ .drive_arg = true };
+                return .{ .escape = true };
+            },
+            .z_call,
+            .ret,
+            .ret_safe,
+            .ret_load,
+            .assembly,
+            .atomic_load,
+            .atomic_store_unordered,
+            .atomic_store_monotonic,
+            .atomic_store_release,
+            .atomic_store_seq_cst,
+            .atomic_rmw,
+            .cmpxchg_weak,
+            .cmpxchg_strong,
+            .br,
+            .switch_dispatch,
+            .loop_switch_br,
+            .try_ptr,
+            .try_ptr_cold,
+            => return .{ .escape = true },
+
+            .load => {
+                return switch (tracked_state) {
+                    .address => .{ .access = true },
+                    .carrier => .{ .escape = true },
+                    .cell_address => .{ .derive = .address },
+                    .cell_carrier => .{ .derive = .carrier },
+                };
+            },
+            .ptr_elem_val, .slice_elem_val => {
+                const bin = dataOf(self.sema, user).bin_op;
+                if (refIs(bin.lhs, tracked)) {
+                    return switch (tracked_state) {
+                        .cell_address => .{ .derive = .address },
+                        .cell_carrier => .{ .derive = .carrier },
+                        else => .{ .access = true },
+                    };
+                }
+                if (refIs(bin.rhs, tracked)) return .{ .escape = true };
+                return .{};
+            },
+            .store, .store_safe => {
+                const bin = dataOf(self.sema, user).bin_op;
+                if (refIs(bin.lhs, tracked)) return .{ .access = true };
+                if (!refIs(bin.rhs, tracked)) return .{};
+                const dest = bin.lhs.toIndexAllowNone() orelse return .{ .escape = true };
+                if (dest == self.local_inst) return .{ .escape = true };
+                if (tagOf(self.sema, dest) != .alloc) return .{ .escape = true };
+                const content = cellState(tracked_state) orelse return .{ .escape = true };
+                return .{ .derive = content, .derive_target = dest };
+            },
+            .memset, .memset_safe, .memcpy, .memmove => {
+                const bin = dataOf(self.sema, user).bin_op;
+                if (refIs(bin.lhs, tracked) or refIs(bin.rhs, tracked)) {
+                    // The destination is an access. `memset`'s rhs is a value, and a pointer
+                    // hidden in that value is being written into memory, which is an escape.
+                    if (tagged == .memset or tagged == .memset_safe) {
+                        if (refIs(bin.rhs, tracked)) return .{ .escape = true };
+                        return .{ .access = true };
+                    }
+                    // A memory cell's contents are not modeled across a byte copy: moving them
+                    // could put the address in a holder the closure never sees.
+                    if (tracked_state == .cell_address or tracked_state == .cell_carrier) {
+                        return .{ .escape = true };
+                    }
+                    return .{ .access = true };
+                }
+                return .{};
+            },
+            .vector_store_elem => {
+                const vector_ptr = dataOf(self.sema, user).vector_store_elem.vector_ptr;
+                if (refIs(vector_ptr, tracked)) return .{ .access = true };
+                return .{ .escape = true };
+            },
+            .set_union_tag => {
+                const bin = dataOf(self.sema, user).bin_op;
+                if (refIs(bin.lhs, tracked)) return .{ .access = true };
+                if (refIs(bin.rhs, tracked)) return .{ .escape = true };
+                return .{};
+            },
+
+            .ptr_add, .ptr_sub, .ptr_elem_ptr, .slice_elem_ptr, .slice => {
+                const bin = airViewOf(self.sema).extraData(Air.Bin, dataOf(self.sema, user).ty_pl.payload).data;
+                if (refIs(bin.lhs, tracked)) {
+                    if (tagged == .slice) {
+                        if (tracked_state == .cell_address or tracked_state == .cell_carrier) {
+                            return .{ .escape = true };
+                        }
+                        return .{ .derive = .carrier };
+                    }
+                    return .{ .derive = derivedPointerState(tracked_state) };
+                }
+                if (refIs(bin.rhs, tracked)) return .{ .escape = true };
+                return .{};
+            },
+            .struct_field_ptr, .struct_field_val => {
+                const field = airViewOf(self.sema).extraData(
+                    Air.StructField,
+                    dataOf(self.sema, user).ty_pl.payload,
+                ).data;
+                if (refIs(field.struct_operand, tracked)) return .{ .derive = derivedPointerState(tracked_state) };
+                return .{};
+            },
+            .struct_field_ptr_index_0,
+            .struct_field_ptr_index_1,
+            .struct_field_ptr_index_2,
+            .struct_field_ptr_index_3,
+            => {
+                if (!refIs(dataOf(self.sema, user).ty_op.operand, tracked)) return .{};
+                return .{ .derive = derivedPointerState(tracked_state) };
+            },
+            .field_parent_ptr => {
+                const field = airViewOf(self.sema).extraData(
+                    Air.FieldParentPtr,
+                    dataOf(self.sema, user).ty_pl.payload,
+                ).data;
+                if (refIs(field.field_ptr, tracked)) return .{ .derive = derivedPointerState(tracked_state) };
+                return .{};
+            },
+            .optional_payload_ptr,
+            .unwrap_errunion_payload_ptr,
+            .unwrap_errunion_err_ptr,
+            .optional_payload_ptr_set,
+            .errunion_payload_ptr_set,
+            .optional_payload,
+            .unwrap_errunion_payload,
+            .unwrap_errunion_err,
+            .ptr_slice_ptr_ptr,
+            .ptr_slice_len_ptr,
+            .slice_ptr,
+            => {
+                if (!refIs(dataOf(self.sema, user).ty_op.operand, tracked)) return .{};
+                return .{
+                    .access = tagged == .optional_payload_ptr_set or tagged == .errunion_payload_ptr_set,
+                    .derive = derivedPointerState(tracked_state),
+                };
+            },
+            .wrap_optional, .wrap_errunion_payload, .wrap_errunion_err => {
+                if (!refIs(dataOf(self.sema, user).ty_op.operand, tracked)) return .{};
+                if (tracked_state == .cell_address or tracked_state == .cell_carrier) {
+                    return .{ .escape = true };
+                }
+                return .{ .derive = .carrier };
+            },
+            .array_to_slice => {
+                if (!refIs(dataOf(self.sema, user).ty_op.operand, tracked)) return .{};
+                if (tracked_state == .cell_address or tracked_state == .cell_carrier) {
+                    return .{ .escape = true };
+                }
+                return .{ .derive = .carrier };
+            },
+            .bitcast, .addrspace_cast => {
+                if (!refIs(dataOf(self.sema, user).ty_op.operand, tracked)) return .{};
+                return .{ .derive = tracked_state };
+            },
+            .aggregate_init, .union_init => {
+                const state = try self.trackedOperandState(user) orelse return .{ .escape = true };
+                if (state == .cell_address or state == .cell_carrier) return .{ .escape = true };
+                return .{ .derive = .carrier };
+            },
+            .array_elem_val => {
+                const bin = dataOf(self.sema, user).bin_op;
+                if (refIs(bin.lhs, tracked)) return .{ .derive = .address };
+                if (refIs(bin.rhs, tracked)) return .{ .escape = true };
+                return .{};
+            },
+            .select => {
+                const state = try self.trackedOperandState(user) orelse return .{ .escape = true };
+                if (state == .cell_address or state == .cell_carrier) return .{ .escape = true };
+                return .{ .derive = .address };
+            },
+
+            .dbg_var_ptr,
+            .dbg_var_val,
+            .dbg_arg_inline,
+            .is_null,
+            .is_non_null,
+            .is_null_ptr,
+            .is_non_null_ptr,
+            .is_err,
+            .is_non_err,
+            .is_err_ptr,
+            .is_non_err_ptr,
+            .cmp_eq,
+            .cmp_neq,
+            .cmp_lt,
+            .cmp_lte,
+            .cmp_gt,
+            .cmp_gte,
+            .get_union_tag,
+            .slice_len,
+            .prefetch,
+            => return .{},
+
+            else => return .{ .escape = true },
+        }
+    }
+
+    /// Check the first-drive call table, which the users index cannot see: the inner `.call` is
+    /// Sema's argument table, not a member of any walked body. The z_spawn itself carries the other
+    /// drive operands (allocator, allocation, ctx, init args) and reaches them through `users`.
+    fn checkSpawnArgs(self: *LocalAddressFlow) Zcu.SemaError!void {
+        const tags = self.sema.air_instructions.items(.tag);
+        const datas = self.sema.air_instructions.items(.data);
+        for (self.order_walk.order.items) |site| {
+            if (tags[@intFromEnum(site)] != .z_spawn) continue;
+            const spawn = airViewOf(self.sema).extraData(
+                Air.ZSpawn,
+                datas[@intFromEnum(site)].ty_pl.payload,
+            ).data;
+            const first_call = spawn.first_call.toIndexAllowNone() orelse continue;
+            if (tags[@intFromEnum(first_call)] != .call and
+                tags[@intFromEnum(first_call)] != .call_always_tail and
+                tags[@intFromEnum(first_call)] != .call_never_tail and
+                tags[@intFromEnum(first_call)] != .call_never_inline) continue;
+            const call_payload = datas[@intFromEnum(first_call)].pl_op.payload;
+            const call = airViewOf(self.sema).extraData(Air.Call, call_payload);
+            for (0..call.data.args_len) |k| {
+                const arg_ref: Air.Inst.Ref = @enumFromInt(self.sema.air_extra.items[call.end + k]);
+                const arg = arg_ref.toIndexAllowNone() orelse continue;
+                if (self.states.get(arg) == null) continue;
+                self.checkRun(site);
+            }
+        }
+    }
+
+    fn run(self: *LocalAddressFlow) Zcu.SemaError!void {
+        var cursor: usize = 0;
+        while (cursor < self.worklist.items.len) : (cursor += 1) {
+            const tracked = self.worklist.items[cursor];
+            var users = self.order_walk.users.usersCursor(tracked);
+            while (users.next()) |user| {
+                const decision = try self.classify(tracked, user);
+                if (decision.access or decision.drive_arg) self.checkRun(user);
+                if (decision.escape) self.note(.address_outlives_run, user);
+                if (decision.derive) |state| {
+                    // A derivation in a later segment observes the local's address after the run
+                    // that declared it ended. That is the zero-width address-stability case
+                    // (`@intFromPtr(&e)` after a yield) as well as an ordinary pointer derivation;
+                    // a derivation in the same segment only propagates state.
+                    self.checkRun(user);
+                    try self.merge(decision.derive_target orelse user, state);
+                }
+            }
+        }
+        try self.checkSpawnArgs();
+    }
+
+    fn decide(self: *LocalAddressFlow, promotion_reason: *LocalPromotionReason) bool {
+        if (self.first_reason) |reason| {
+            promotion_reason.* = reason;
+            var fired_it = self.fired.iterator();
+            while (fired_it.next()) |hidden| {
+                if (hidden == reason) continue;
+                log.debug("local-promotion-also: inst={d} reason={s} also_reason={s}", .{
+                    @intFromEnum(self.local_inst), @tagName(reason), @tagName(hidden),
+                });
+            }
+            return false;
+        }
+        return true;
+    }
 };
 
 /// Whether a local may keep its stack home instead of moving into the frame.
 ///
-/// A local whose accesses never leave the segment that declares it is free, and the frame only grows
-/// for what a suspension can actually reach. Being wrong in the cheap direction costs frame bytes;
-/// being wrong the other way leaves a stack address a later segment can read, and that is a silent
-/// wrong value rather than a loud failure -- so an address the program can still reach after the run
-/// ends always moves into the frame. The reason the conservative side has to be this wide: a pointer
-/// published into another local outlives the segment through that holder, and the holder's later
-/// read is a fresh AIR value that mentions neither the local nor its address.
+/// The decision is the address-flow closure above: every storage access and every drive argument
+/// reached from the local has to sit in the local's segment and must not be carried by a loop back
+/// edge; every other role either derives another address/carrier or escapes to a holder the analysis
+/// cannot follow. A missed promotion leaves a stack address a later segment can read, so the
+/// classification table fails closed.
 fn localStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
     walker: *RefReader,
-    missed_refs: []const bool,
     local_inst: Air.Inst.Index,
     promotion_reason: *LocalPromotionReason,
 ) Zcu.SemaError!bool {
     const local_seg = order_walk.seg_of.get(local_inst) orelse {
         promotion_reason.* = .no_segment;
-        // Name the role that has no segment: the criterion cannot tell a dead local apart from a
-        // walk that skipped it, so the tag names the shape. `is_member` splits that further -- a
-        // local that is in no walked body at all is a different story from one the walk passed over
-        // -- and it is on the use line too, so the two roles answer the same question.
         log.debug("local-no-segment: role=def tag={s} is_member={}", .{
             @tagName(tagOf(sema, local_inst)), order_walk.isBodyMember(local_inst),
         });
         return false;
     };
-    const inst_count: u32 = @intCast(sema.air_instructions.len);
-    // The reason names the first rule in scan order, and several can fire for one local: a use the
-    // loop carries back and a use in a later segment are different reasons for the same promotion.
-    // Collect every rule that fires while keeping the first as the reported reason, so the decision
-    // and its label stay exactly where they were and the counts can read the rest.
-    var fired: std.EnumSet(LocalPromotionReason) = .initEmpty();
-    var first: ?LocalPromotionReason = null;
-    for (0..inst_count) |user_idx| {
-        const user: Air.Inst.Index = @enumFromInt(user_idx);
-        if (user == local_inst) continue;
-        // An unmodeled instruction below (`refs.ok == false`) is one more reason to keep the local in
-        // the frame, and the scan continues so the counts still see every rule that fires; an error
-        // is not a shape fact and propagates like every other path in this pass.
-        const refs = try walkInstruction(walker, user, .{ .find = local_inst });
-        if (!refs.ok) {
-            if (first == null) first = .unmodeled_operands;
-            fired.insert(.unmodeled_operands);
-            continue;
-        }
-        if (!refs.found) {
-            // Only a flagged instruction can hold a reference the walk does not report (see
-            // dataHoldsRef). The gate that builds the users index refuses on every flagged in-body
-            // instruction, so the probe runs off the common path; the local still keeps its frame
-            // slot and the miss is reported instead of being believed.
-            if (user_idx < missed_refs.len and missed_refs[user_idx]) {
-                if (dataHoldsRef(sema, user, local_inst)) |word| {
-                    reportMissedRef(sema, user, local_inst, word);
-                    if (first == null) first = .missed_ref;
-                    fired.insert(.missed_ref);
-                }
-            }
-            continue;
-        }
-        const use_seg = order_walk.seg_of.get(user) orelse {
-            // Log only for the rule that decides the reason: a hidden `no_segment` is collected in
-            // the set below, and emitting its line twice would inflate that count in the tally.
-            if (first == null) {
-                first = .no_segment;
-                log.debug("local-no-segment: role=use tag={s} is_member={}", .{
-                    @tagName(tagOf(sema, user)), order_walk.isBodyMember(user),
-                });
-            }
-            fired.insert(.no_segment);
-            continue;
-        };
-        if (use_seg != local_seg) {
-            if (first == null) first = .different_segment;
-            fired.insert(.different_segment);
-        }
-        // A use the loop carries back to at or before the suspend point reads the slot after the
-        // suspension, even though no suspend point sits between the two in statement order.
-        if (useIsLoopCarried(sema, order_walk, user, .{ .local = local_inst })) {
-            if (first == null) first = .loop_carried;
-            fired.insert(.loop_carried);
-        }
-        if (!localUseIsPlainAccess(sema, user, local_inst)) {
-            if (first == null) first = .address_outlives_run;
-            fired.insert(.address_outlives_run);
-        }
-    }
-    if (first) |reason| {
-        promotion_reason.* = reason;
-        var fired_it = fired.iterator();
-        while (fired_it.next()) |hidden| {
-            if (hidden == reason) continue;
-            log.debug("local-promotion-also: inst={d} reason={s} also_reason={s}", .{
-                @intFromEnum(local_inst), @tagName(reason), @tagName(hidden),
-            });
-        }
-        return false;
-    }
-    return true;
+    var flow = try LocalAddressFlow.init(sema, order_walk, walker, local_inst, local_seg);
+    defer flow.deinit();
+    try flow.run();
+    return flow.decide(promotion_reason);
 }
 
 /// Whether every read of a z instruction's result stays in the run that produces it. The
@@ -7682,34 +8036,6 @@ fn valueContainerStaysOnStack(
         }
     }
     return true;
-}
-
-/// A reference that only reads or writes the local without taking its address: a load, a store
-/// whose destination is the local, or a debug decoration. Everything else -- a derivation, a call
-/// argument, a returned address -- publishes the address, and a published address the program can
-/// still reach after the run ends puts the local into the frame. Publication is judged on the
-/// instruction that mentions the local, not on where the value travels next: a drive's argument
-/// tuple, a plain call's argument and a store into a global are one shape here, and the cheap
-/// direction (a frame slot) is the one that cannot be observed as a wrong value.
-fn localUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, local_inst: Air.Inst.Index) bool {
-    switch (tagOf(sema, user)) {
-        .load,
-        .dbg_var_ptr,
-        .dbg_var_val,
-        => return true,
-        .store,
-        .store_safe,
-        => {
-            // A store's data is { lhs = destination, rhs = stored value }, so writing through the
-            // local is an access while storing the local itself publishes its address.
-            const dest = dataOf(sema, user).bin_op.lhs.toIndexAllowNone() orelse return false;
-            return dest == local_inst;
-        },
-        // The atomic family stays outside on purpose: reading its data layout would buy frame bytes
-        // in a shape nobody writes, and the conservative side of on-demand promotion is to move
-        // the local into the frame.
-        else => return false,
-    }
 }
 
 /// Byte count of an `Air.Inst.Data` payload. Every member of that union fits in these bytes, which the
@@ -10520,7 +10846,6 @@ const SlotLayout = struct {
                     sema,
                     &run.order_walk,
                     &walker,
-                    run.plan.missed_refs,
                     inst,
                     &promotion_reason,
                 )) {

@@ -313,6 +313,12 @@ gate source-doc-refs python3 "$G/check-source-doc-refs.py"
 # visible in the byte counts -- without this gate the stack and direct placements could disappear
 # with every other check green.
 gate placement-reach python3 "$G/check-placement-reach.py"
+# Local address placement check: derived-address reads and drive arguments are the two shapes the
+# on-demand closure decides. A same-segment derivation must stay on the stack, a cross-segment or
+# ordinary-call escape must move to the frame, and a loop back edge must report loop_carried. The
+# value assertions in the pins cannot see placement, so the counts are the observable
+# (work/tools/gates/check-local-address-reach.py).
+gate local-address-reach python3 "$G/check-local-address-reach.py"
 # Dispatch shape check: the lowered zfn resumes through a switch over dense indexes, and a regression back
 # to a computed address would bring an indirect branch and a block address back with it -- which is
 # exactly what LLVM refuses to inline (see work/tools/gates/check-dispatch-shape.py). Nothing else notices:

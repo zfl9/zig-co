@@ -11,7 +11,7 @@
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/shape-matrix.py metrics` | **156 形状矩阵**（`tests-shape/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/shape-matrix.py metrics` ✓（读最新 `work/log/run-shape-*` ✓，输出表格 ✓，落该目录的 `metrics.tsv` ✓） |
-| `work/tools/instruments/frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **651**，见 `docs/open-issues.md` 的当前水线） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/instruments/frame-bytes.py` ✓ |
+| `work/tools/instruments/frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **657**，见 §2.19） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/instruments/frame-bytes.py` ✓ |
 | `work/tools/instruments/corpus-footprint.py` | **全量 `tests/` 语料**（读数时 **651 例 / 1,113 帧**） | 每任务**请求字节** = 头（按 `Result` 推；ctx/ResumeArg 近似）＋ 帧，再按分配器 size-class 取整（二次幂 / glibc 两条规则） | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/corpus-footprint.py` |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
@@ -29,7 +29,7 @@
 | 问题 | 最新记录 | 说明 |
 |---|---|---|
 | 156 形状矩阵 `frame_bytes` / `zfn_insts` / `zfn_blocks` | **7272 / 13586 / 4215**（2026-11-06，`0f69431b`，Debug） | 最新矩阵读数；本项只改 load 位置，帧布局不变；总账含期间其它变化，不能单独归因 |
-| 全量 `tests/` 帧分解 | **12,507 B / 1,113 帧**（2026-11-06，`0f69431b`；语料 651，639 例有帧） | 仪器 `frame-bytes.py`，复现见 §1；新增 4 例带来的帧增量，逐组读数见 §2.18 |
+| 全量 `tests/` 帧分解 | **12,399 B / 1,128 帧**（2026-11-07，`9ea7b1d7`；语料 657，645 例有帧） | 仪器 `frame-bytes.py`，复现见 §1；新增 6 例带来的读数见 §2.19 |
 | 每任务请求字节（头＋帧＋size-class） | **39.56 / 55.08（二次幂）/ 54.85（glibc）**（2026-11-06，`56295c7a`；647 例） | 仪器 `corpus-footprint.py`；头 u16 档见 §2.18 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 61 条 / 549 B、优化前 IR 24 条**（2026-11-04，`094f7d6d`，Debug） | `tests/zcall-param-frame-transfer.zig`；口径与修前对照见 §2.12 |
@@ -446,6 +446,34 @@ unit **76/76**、gates **35/35**；Release* 未在本指纹复跑。
 `rej-spawn-frame-too-large-ctx-none.zig`（头变 16 B 后调整帧尺寸仍越界）；`spawn-align-request.zig`、
 `frame-align-zero-sized-cross.zig`（字节对齐/帧偏移不变式）。
 
+### 2.19 局部地址闭包：同段派生留栈 ＋ drive 实参按本次 drive 放置（2026-11-07，本机 WSL2，Debug）
+
+**语料**：`tests/` **657 例**（新增 6 例：同段/跨段/环回派生、spawn 实参同段/跨段、普通调用返回地址）；
+`run-tests-1107-050108`，`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` 全量绿。
+**提交**：编译器指纹 `9ea7b1d7`。
+
+| 量 | 读数 | 说明 |
+|---|---|---|
+| 帧分解 | **12,399 B / 1,128 帧**，均帧 **14.2 B**（组和 11.0） | `frame-bytes.py`；645 例有帧 |
+| 逐组 | `pc` 1.0 / `params` 3.1 / `locals` 3.0 / `spills` 1.3 / `child` 2.6 B/帧 | padding 3.2 B/帧 |
+| `alloc-placement` | **total=494 stack=94 frame=400**；stack 667 B / frame 2,841 B | 旧判据 2026-11-04（631 例）为 `460/53/407`；两轮语料不同，绝对值只作现状 |
+| promotion reasons | `different_segment` 247 行/161 例；`loop_carried` 111/70；`address_outlives_run` 42/36 | 旧 `address_outlives_run` 为 93 行/77 例（631 例） |
+| locals placement | total 1,016；frame 508；off-frame 508 | 含 call result / container / alloc / resume value / loop switch |
+| spills | total 9,132；frame 232（2.5%）；register 8,900 | 本轮不改 spill 判据 |
+
+**读法**：相对于 `0f69431b`（651 例 / 1,113 帧 / 12,507 B），本轮新增 6 例、帧数 +15，
+总帧字节 −108 B；语料已变，不能把差额全部归因于局部放置。可直接比较的是
+`alloc-placement` 的 stack 面：53 → 94，`address_outlives_run` 93 → 42 行（631 → 657 例）。
+同段派生的 slice 形状经临时地址 cell 继续追；检查构建下带对齐检查的 `@ptrFromInt` 仍按
+整数丢失来源进帧，因此 `tests/local-derived-address-same-segment.zig` 只覆盖直接 `@ptrCast`，
+整数往返只在跨段用例里作进帧钉子。
+
+**水线**：Debug tests **657/657**、ReleaseSafe **657/657**、reject **98/98**、unit **76/76**、
+gates **37/37**；ReleaseFast tests **656/657**（唯一 `resume-after-done-panics` 仍是 safety-only 用例）。
+新增门 `local-address-reach` 读六个钉子的 `alloc-placement` 精确计数与 `loop_carried`/
+`different_segment`/`address_outlives_run` 理由行。
+
+
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 
 | 里程碑 | `frame_bytes` 合计 | 均 | `zfn_insts` 均 | `zfn_blocks` 均 | Δ |
@@ -466,6 +494,7 @@ unit **76/76**、gates **35/35**；Release* 未在本指纹复跑。
 | `9899b7d4` **tuple 声明对齐取“下界”** ✓ + **child 槽对齐钉子 ×2** ✓ | **8072（Δ0 ✓）** | **51.7** | 14109 Δ0 ✓ | 4201 Δ0 ✓ | ① 版式内改 `max(声明值, 自然对齐)` ✓（原为**替换** ✗）⇒ “声明 ≥ 自然”自证 ✓；`maxUnionTy` 删掉同尺寸比对齐的**残留** ✗（只比 `abiSize` ✓）；LLVM tuple 分支的 `packed` 保底变**死码** ✗ ⇒ 删 ✓。**新钉子**：`tests/frame-align-child-mixed.zig` ✓（存储类型选大帧 ✓、对齐只能靠声明通道 ✓）、`tests/frame-align-hostile-alloc.zig` ✓（敌意分配器 ⇒ 请求过弱就现形 ✓）；两条均经**反向**验证敏感 ✓（实测 `%64 = 16` ✗ / `before=8` ✗）。**语料 counts**（`run-tests-0920-002605` ✓，495 例 ✓）：491 例有帧 / **884 帧** ✓ / 组和 11.9 / 均帧 **15.3** ✓；逐组 ✓ `pc` 1.0（8.4% ✓）/ `params` 3.0（24.9% ✓）/ `locals` 4.0（33.3% ✓）/ `spills` 1.2（9.7% ✓）/ `child` 2.8（23.7% ✓）；padding 3.4 ✓（↑ 起于新增的超额对齐局部 ✓）。**水线** ✓ Debug **495/495** ✓ + ReleaseFast **495/495** ✓ + 单测 **58/58** ✓ + reject 42/42 + 七关 ✓。|
 | `7e07d079` + `12d7ad90` + `f20f813b` **环回携带判据 ✓ + raw-word 兜底退役** ✗ | **8072（Δ0 ✓）** | **51.7** | **14105**（**−4** ✓） | 4201 Δ0 ✓ | 判据 = **线性段 ∨ 环回携带** ✓（读与某挂起点同环体且该挂起点在读之后 ⇒ 回边下一轮跑在挂起点后 ⇒ 必落帧/槽 ✓；**同体更早写** = 屏障 ✓，**子体内的写不算** ✗ —— 可能被跳过 ✓）；四类挂起点统一 ✓（alloc ✓ / 值溢出 ✓ / 溢出改写 ✓ / z 指令槽 ✓ / 容器槽 ✓）；**兜底退役** ✗：针是**裸下标** ⇒ 真引用（bit31 ✓）永不匹配 ⇒ 其全部命中皆为巧合 ✓（`net-poll-multi` 的 `stage` 全靠 `dbg_stmt` 行号 ✓），**删后全量仍绿** ✓ = 巧合从未承重 ✓；火线实测 ✓：溢出改写 **356 次 / 19 例** ✓（`control-loop-continue-label` 69 ✓、`net-poll-multi` 39 ✓）、容器槽 **6 例** ✓（真实用例 ✓）、z 指令槽 **0** ✗；新钉子 ✓ `tests/loop-carried-local.zig` ✓（209 ✓）/ `tests/loop-carried-value-read.zig` ✓（154 ✓，双臂 + 运行期值 ✓ —— 单臂块被 Sema 折叠 ⇒ 无槽 ✗；实际承重者是 alloc 判据 ✓，容器判据是第二票 ✓ ⇒ 名字因此修正 ✓）/ `tests/z-inst-slot-loop-carried.zig` ✓（z 指令槽判据的**见证** ✓：驱动**递增 resume** ⇒ 陈旧读落入和里 ✓，禁用判据后 yield 例**变红** ✗ ⇒ 想要 3 得 6 ✓）；**水线** ✓ Debug **501/501** ✓ + ReleaseFast **501/501** ✓ + 单测 58/58 ✓ + reject 49/49 + 七关 ✓（放置的钉子未位移 ✓）；counts（`run-tests-0920-205219` ✓）496 例 / **889 帧** ✓、组和 **11.8** ✓（`locals` 4.0 → **3.8** ✓、`spills` 1.3 ✓）；旧探针**退役** ✓；**counts 口径扩成** ✓：`frame-bytes.py` 新增 `live-across-suspend decisions` + `allocation promotion reasons` 两节 ✓（**行数 / 例数分开** ✓ —— 一个形状里火很多次 ≠ 覆盖很多形状 ✓）⇒ 全语料实测 ✓ spill **356 行 / 19 例** ✓、container **6 / 6** ✓、z_inst **2 / 1** ✓；理由 ✓ `different_segment` 163/94 ✓、`loop_carried` **97/59** ✓、`use_shape` 73/60 ✓、`no_segment` 26/24 ✓、`call_arg` 2/2 ✓；**屏障不变量入代码** ✓：`std.debug.assert(body_of(member) == body_id)` ✓ —— 本体枚举若伸进子体，屏障就会信任一个可能被跳过的写 ✗ ⇒ 现在是**响亮失败** ✓；全量 501 ✓ 通过 ⇒ 该性质在语料内成立 ✓；**新形状** ✓（`794861d9` ✓ + 后续 ✓）：`tests/loop-carried-local.zig` 四形状 ✓ + 25 ✓ + 7/1112 ✓；**第四形状 = alloc 判据的正向见证** ✓（同形双任务交替 ⇒ 原生帧同址 ⇒ B 的种子确定性覆写 A 的局部槽 ✓；禁用该子句后 A 读到 B 的种子 ⇒ `error: Want7` ✗ ✓）；第三形状对“砍祖先走链”注入**不敏感** ✗（原生槽残留仍为 3 ✓）⇒ 如实记为“钉值不钉判据” ✗（教训：**值不敏感 ≠ 判据不必要** ✓，要看见陈旧读必须让槽被确定性覆写 ✓）；刷新鲜读数（`run-tests-0920-223756` ✓）：497 例 / **895 帧** ✓、组和 **11.9** ✓。|
 | `0f69431b` **形参 load 按 reader 分档** ✓（无环 reader ⇒ 序言 `field_ptr` + 每 reader 一条 `load`；有环 reader ⇒ 序言一条 `load`；无 reader ⇒ 不发 material） | **7272**（矩阵读数；本项不改帧布局，Δ0 ✓） | **46.6** | **13586**（矩阵读数；本项单 reader 少 load、多 reader 多 load，总账含期间其它变化 ⇒ 不单独归因） | **4215** | 矩阵 156/156 ✓；语料 **651/651**（Debug ✓）＋ 全量 ReleaseSafe **651/651** ✓、全量 ReleaseFast **650/651**（唯一 `resume-after-done-panics` 为 safety-only 用例）✓ ＋ reject **98/98** ✓ ＋ 单测 **76/76** ✓ ＋ 门 **36/36** ✓；新增 IR 门 `zfn-param-load`（`late_done` 读者块、`sparse_read`/`loop_switch` 序言、`both_mut` 两侧各一条，且无 param store）；`bench-resume` 30 对旧/新二进制 paired 中位 **0 ps** ✓；`bench-late-param` 改为真实 per-reader 后 z_ps 约 **1120**（旧 lowerer 约 **1455**，仅同机参考）；帧字节本项 Δ0 ✓ |
+| `9ea7b1d7` **局部地址闭包**（`AddressState` 地址/载体/cell；access/drive_arg 过段与回边；escape 仍进帧） | 矩阵未复跑 | — | 未复跑 | 未复跑 | 语料 **657/657**（Debug）＋ ReleaseFast **656/657**（`resume-after-done-panics` safety-only）＋ reject **98/98** ＋ 单测 **76/76** ＋ 门 **37/37**；帧分解 **12,399 B / 1,128 帧**（`frame-bytes.py`，657 例，645 例有帧）；`alloc-placement total=494 stack=94 frame=400`；`address_outlives_run` **42 行 / 36 例**（旧 93/77，语料 631）；新增门 `local-address-reach` 与六个局部地址钉子，详见 §2.19 |
 
 ## 4. 诚实边界 ✗
 

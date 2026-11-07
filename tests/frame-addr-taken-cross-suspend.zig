@@ -1,10 +1,9 @@
-// Address-taken locals always move into the frame, whatever shape publishes the address:
-// through a bare pointer, through a global holder, as a plain-call argument, or laundered
-// through an integer. Taking the address is itself the promotion condition
-// (`address_outlives_run`, independent of segment) -- except for the bare pointer below, whose
-// reads are uses of the local in a later segment and are caught by the segment test alone.
-// So every read here -- all after a suspension -- sees the value the frame slot holds. A local
-// left on the stack would dangle: the lowered zfn re-enters on resume and the old stack is gone.
+// Address-taken locals must not leave a stack address alive across a suspension. The four shapes
+// publish the address through a bare pointer, a global holder, a plain-call argument, or an integer
+// round trip. The bare pointer is caught by the later-segment read; the global, the ordinary call
+// and the integer round trip are cross-segment uses of the address. Every read here runs after a
+// suspension, so every local has to be in the frame; a stack local would dangle when the lowered
+// zfn re-enters on resume.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

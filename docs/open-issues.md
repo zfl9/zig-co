@@ -62,46 +62,6 @@ natural loop**；同一模块里 std 的普通循环都被正常报出（正控�
 钉在门 `zfn-abi-attrs`，契约在 `z-spec.md` §4.1。修法没了，但跨调用转发还剩两个真实来源，各自有账：
 跨 `-M` 的内联可见性（下一节）、循环多入口（上表，LICM 要先有 natural loop 才有用武之地）。
 
-### 1.2 局部放置：把“地址发布即进帧”换成逃逸/别名判据（open，重构）
-
-**状态**：open（用户裁定 2026-11-04：def-use 分析重构为支持指针逃逸分析，`&x`、`x[start..end]` 这类
-派生地址都要跟进，只有**真正跨过挂起点**的访问才进帧）。不影响正确性：当前判据只是保守。
-
-**现状与代价**（测量口径 2026-11-04，`./work/run-tests.sh` 全量 631 例，`z_lowering` 日志）：
-`alloc-placement: total=460 stack=53 frame=407`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例** —— 这就是本项的目标面。
-判据目前以“提到 local 的那条指令”为单位：`localUseIsPlainAccess` 只认 `load`、写自己的 `store`、`dbg_*`，
-其余一律算发布。于是“取了地址、但派生使用都在同一段内”的局部也被提进帧：`x[i]`、`x[start..end]`、
-`&x.field`（`ptr_elem_ptr` / `slice_elem_ptr` / `ptr_add` / `struct_field_ptr` …）、一层 `@ptrCast`/`@alignCast`、
-`@intFromPtr` 往返，以及 `@spawn(..., .{&x})` 这种把地址交给 drive 的实参（实参元组是
-`aggregate_init` → `struct_field_val` → 实参槽，没有任何一条提到 local 的指令能看出目的地，见 spec §3.1 第 ④ 条）。
-
-**目标判据**：对每个 `alloc` 建一张**存储访问**表 —— 从 alloc 出发沿可追踪的派生（指针运算、字段、切片、
-cast、整数往返、optional 包装、元组构造与取字段）收集“真正读写该存储”的指令（`load`、`store`、atomic；
-把地址交给未知 callee 属另一类），再对**这些访问**跑段判据与环回携带判据：同段且不被环回携带 ⇒ 留栈；
-有访问落在别的段或被环回携带 ⇒ 进帧。即进帧的唯一理由是“**存储的访问**真的跨了 `@yield`/`zcall`”，
-而不是“地址被提过一次”。这也把 drive 实参的语义（spec §6.7 第 8 条：只在该次 drive 内有效）与放置对齐，
-前提是链可追。
-
-**必须保留的保守边界**（追不到 ⇒ 进帧，这是防静默错值的唯一保障）：普通调用实参（callee 可能存下指针，
-无过程间分析）、写进全局或别的存储（无内存别名分析）、`return` 出去的地址、`asm`、atomic 家族、
-走查读不懂的操作数（`unmodeled_operands`）、漏报的引用（`missed_ref`）。这几种形状就是今天
-`address_outlives_run` 里除“可追踪派生”之外剩下的部分，动工前先量出来。
-
-**验收**：
-1. 同段派生使用留栈：`p = &x[i]` / `&x.field` / `x[a..b]` 只在定义段内用 ⇒ `alloc-placement` 报 `stack=1`（形状钉）。
-2. 跨段派生使用仍正确：`p = &x[i]; @yield(); p.*` ⇒ 进帧且读到帧槽里的值（值断言）。
-3. `tests/frame-addr-taken-cross-suspend.zig` 四形状仍绿：裸指针走段判据，其余三种走保守边界。
-4. drive 实参：`@spawn(alloc, f, .{&x})` 且子任务只在本次 drive 内读 ⇒ 留栈；后续 run 再读是 UB，不写断言。
-5. 帧字节：`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` + `work/tools/instruments/frame-bytes.py`，
-   在 `docs/perf-baseline.md` 追一行；`allocs`/`stack` 读数同时记在本条目。
-6. `docs/z-spec.md` §3.1 第 ④ 条按新判据重写（`address_outlives_run` 的名字与语义同时收敛）。
-
-**回归钉**：新增 `tests/local-derived-address-same-segment.zig`（留栈 + 值对）与
-`tests/local-derived-address-cross-segment.zig`（进帧 + 值对）；放置读数用 `alloc-placement` 计数复核。
-
-**非目标**：过程间分析（“普通调用返回了该指针”仍按逃逸处理）、内存别名分析（写进全局再读仍是保守进帧）、
-把段判据推广到“所有逃逸形状”的正式证明（本仓的判据是工程保守，不是形式化健全性证明）。
-
 ## 2. 跨 `-M` module 的 `zcall` 不内联（open，待裁定）
 
 **状态**：open（2026-10-29 探针记录；当前构建的行为，不是 z lowering 的语义）。
@@ -195,18 +155,18 @@ python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `0f69431bd1352a00861d58e45c9c1cacb4e9655118bb679fbd81549285d49bdf`
+指纹 `9ea7b1d792f43abc29b7c5016daafc7f08112220fcbd565ba6b8ea89c910b9ae`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证（2026-11-06，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` **651/651 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
-`./work/gates.sh` **36/36 pass / 0 red / 0 skip**。全量 ReleaseSafe **651/651**；全量 ReleaseFast
-**650/651**，唯一 `resume-after-done-panics` 是 Debug/ReleaseSafe-only 的 guard panic 用例（Fast 无
-safety guard，按设计不适用）；`-OReleaseSmall` 未跑。上一轮 `a75b0303` 的 36/36 仅作历史。
+本指纹上的验证（2026-11-07，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
+`./work/run-tests.sh` **657/657 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
+`./work/gates.sh` **37/37 pass / 0 red / 0 skip**。全量 ReleaseSafe **657/657**；全量 ReleaseFast
+**656/657**，唯一 `resume-after-done-panics` 是 Debug/ReleaseSafe-only 的 guard panic 用例（Fast 无
+safety guard，按设计不适用）；`-OReleaseSmall` 未在本指纹复跑。上一轮 `0f69431b` 的 36/36 仅作历史。
 
-语料 **651 例**；reject 语料 **98 例**（上一轮新增 `rej-zfn-return-empty-error-set.zig`、
-`rej-ztask-{result,resume-arg}-empty-error-set.zig`：结果位置的无值类型改按语义属性判，`error{}` 与
-`noreturn` 同族拒绝，判词见 `closed-issues.md`）。本轮形参 load 放置新增
-`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与 IR 门 `zfn-param-load`；
+语料 **657 例**（新增局部地址放置六例：同段/跨段/环回派生、spawn 实参同段/跨段、普通调用返回地址）；
+reject 语料 **98 例**。门新增 `local-address-reach`，读六个钉子的 `alloc-placement` 精确计数与
+`loop_carried`/`different_segment`/`address_outlives_run` 理由行。帧字节与放置读数见
+`perf-baseline.md` §2.19。
 
 §1 的 `lost`/语料读数与 `perf-baseline.md` §2.14 仍按 `1853d5ab` 的口径标注；本轮没有复跑 loop census，
 引用时按那两个指纹读，不当作本指纹读数。
