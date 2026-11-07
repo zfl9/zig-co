@@ -2,7 +2,7 @@
 // z element), so the loop itself stays the subject.
 // Calling a runtime std function (std.mem.indexOfScalar) inside a loop in a zfn --
 // a real scenario (processing data in a loop). It once crashed in Liveness; PASS after the fix. total=3.
-// The result is asserted: the pilot original only printed it (see docs/open-issues.md).
+// The result is asserted: the pilot original only printed it.
 
 const std = @import("std");
 pub const ZTaskContext = struct {

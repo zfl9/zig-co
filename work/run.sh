@@ -166,7 +166,10 @@ mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
 # shellcheck disable=SC2206
 ZFLAGS=(${ZIG_CO_ZFLAGS:-})
 # ZIG_CO_IR: keep each case's LLVM module as evidence in the run directory, `pre` (the module the
-# lowering pass emits) or `opt` (after LLVM's pipeline). The flag has to name a per-case path, which
+# lowering pass emits) or `opt` (after LLVM's pipeline). `opt` is the pipeline of the level this
+# matrix compiles, and the matrix compiles Debug: without an -O level in ZIG_CO_ZFLAGS the two
+# stages differ only in being post-pipeline, and an optimization-shape reading would be wrong.
+# The flag has to name a per-case path, which
 # ZIG_CO_ZFLAGS cannot (one fixed string for every case), and that is the only reason this is an
 # engine variable: a corpus-wide reader (`work/tools/instruments/loop-census.py`) classifies the
 # lowered zfns from these modules instead of compiling the corpus a second time. A case that fails

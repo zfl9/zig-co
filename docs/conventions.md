@@ -332,8 +332,10 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - **善用 zig debug 选项**（`zig build-exe --help` 可查）：`--verbose-air`、
   `--verbose-llvm-ir`、`--debug-log [scope]`（常用 scope：`liveness`、`z_lowering`）。
 - **判 LLVM 优化面（属性、循环结构、内联、转发）只认 `-femit-llvm-ir=<path>`**：它写的是
-  **优化后**的模块。`--verbose-llvm-ir` 名不副实，写的是**未优化** IR（`--help` 原文
-  “unoptimized LLVM IR”，实现走 `pre_ir_path`），那里后端自己推出来的
+  **优化后**的模块。“优化后”指**该次编译所用优化级**的流水线之后：矩阵默认编 Debug，那里它与
+  `--verbose-llvm-ir` 同形，所以 `ZIG_CO_IR=opt` 要叠上 `ZIG_CO_ZFLAGS='-OReleaseFast'` 才是真正
+  的优化面读数（手编时直接把 `-OReleaseFast` 写进命令行）。`--verbose-llvm-ir` 名不副实，写的是
+  **未优化** IR（`--help` 原文 “unoptimized LLVM IR”，实现走 `pre_ir_path`），那里后端自己推出来的
   `memory(argmem: …)`、`nocapture`、逐参 `readonly`／`writeonly`、内联结果一律看不见——
   于是“LLVM 什么都不敢动”这类结论会被推出来，而它只是读错了文件。
   拿优化面读数前先看这条。
@@ -402,7 +404,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60` | 单例编译墙钟上限（秒） |
 | `ZIG_CO_RUN_TIMEOUT` | `10` | 单例运行上限（秒；协程成本探针用 300） |
 | `ZIG_CO_ZFLAGS` | 空 | 透传给每次 `build-exe` 的额外 flag（如 `--debug-log z_lowering`） |
-| `ZIG_CO_IR` | 未设 | `pre`/`opt`：把每例的模块（pass 产物 / 优化后）留在运行目录，供语料级 IR 读者（`instruments/loop-census.py`）使用；这是引擎变量而不是 `ZIG_CO_ZFLAGS` 的内容，因为路径必须按例命名 |
+| `ZIG_CO_IR` | 未设 | `pre`/`opt`：把每例的模块（pass 产物 / **该次编译优化级**的流水线之后）留在运行目录，供语料级 IR 读者（`instruments/loop-census.py`）使用；矩阵默认 Debug ⇒ `opt` 与 `pre` 同形，读优化面要叠 `ZIG_CO_ZFLAGS='-OReleaseFast'`（§4.1）；这是引擎变量而不是 `ZIG_CO_ZFLAGS` 的内容，因为路径必须按例命名 |
 | `ZIG_CO_ZIG` | `build/stage3/bin/zig` | 受测编译器（交叉矩阵的交叉编译器也从这里换） |
 | `ZIG_CO_ALLOW_STALE` | 未设 | `=1` 放行“编译器与源码指纹不一致”（默认拒跑） |
 

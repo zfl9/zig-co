@@ -15,57 +15,14 @@
 > `noreturn`／`error{}`），任务头保留字段禁写，都是声明处的良构条件，不是被禁的构造；判据见
 > `z-spec.md` §1、§5.2。
 
-## 1. zfn 内的优化面缺口（open，优化质量）
+## 1. 当前 open 条目：无
 
-**状态**：open（2026-10-29 派发形状审查；本项不影响正确性）。
+当前没有待办。最近关闭的那一条，判词、读数与重开判据在 `closed-issues.md`：
 
-审查结论：派发形状本身是对的（入口 = `load pc` + dense `switch`，无 `blockaddress`/`indirectbr`；
-`zcall` 与 `@spawn` 首驱都是直接调用，同 module 内可被 LLVM 内联）。
+- **含挂起点的 zfn 循环改单入口**（让 `LoopInfo` 看见环）判“不做”：优化后只剩 10 个形状仍丢环，
+  环内可提升的指令扣掉单入口派发后每轮净 0–6 条。
 
-| 缺口 | 症状与机理 | 修法 | 验收 |
-|---|---|---|---|
-| 循环内挂起让 loop 多入口 | resume 的 switch case 直接跳进循环体，loop header 不再支配 latch ⇒ `print<loops>` 报不到 natural loop，`LoopInfo` 依赖的 LICM/unroll/vectorize/loop-idiom 都不作用于该循环。**只影响“多轮才挂起一次”的循环**：每轮都挂起的循环在单次 drive 内本来没有回边 | 先量：真实语料里有多少 zfn 循环是“多轮才挂起”；收益成立才设计 loop-aware lowering | 语料读数见本节（`lost` = 37/1,088 zfn、35 例）；下一步按这 35 例评估 loop-aware lowering 的收益与代价 |
-
-**首条读数（2026-11-05，形状 `tests/zcall-noinline-frame-local.zig`）**：`-OReleaseFast` 的优化后 IR 上跑
-`opt -passes='print<loops>' -disable-output`，`parent`（含一个 `zcall` 的循环，`acc` 槽跨调用存活）**0 个
-natural loop**；同一模块里 std 的普通循环都被正常报出（正控），所以不是读数方法的问题。机理与上表一致：
-首次入循环经 `ZLabel3`，而子调用挂起后的 resume 直接进 `ZLabel1`（循环体内），header 不支配 latch。
-
-**语料读数（2026-11-05，指纹 `1853d5ab`，633 例）**：`ZIG_CO_IR=pre ./work/run-tests.sh` 把每例的 pass 产物
-留在运行目录，`work/tools/instruments/loop-census.py` 用 LLVM 自己的两个打印机给每个 lowered zfn 分类：
-`print<cycles>` 回答“CFG 到底有没有 intra-run 环”，`print<loops>` 回答“LoopInfo 认不认它”。
-
-| 桶 | zfn 数 | 含义 |
-|---|---|---|
-| `straight` | 1,010 | 无 intra-run 环：每轮都挂起的循环在单次 drive 内没有回边，本来没有可优化的循环 |
-| `natural` | 41 | 有环且 LoopInfo 认 |
-| `lost` | **37** | 有环但 LoopInfo 不报 —— 本条目说的形状 |
-
-`lost` 落在 **35 个用例**（633 的 5.5%），分布正是“多轮才挂起”那一类：`while-*`、`comp-*-min`、`loop-switch-*`、
-`cancel-in-loop`、`cancel-loop-call-site`、`control-*`、`stress-loop-zcall`、`zcall-in-loop`、
-`dogfood-task-pool-deadline`、`nested-loop-yield`、`resume-value-placement.call_result_loop_crossing`、
-`zcall-noinline-frame-local.parent` 等。
-
-**读法**：37/1,088 是“zfn 会失去循环优化”的**语料面**，不是“损失多大”——收益仍要按这 35 例的真实负载量。
-一个 zfn 只要有一个环报不到就算进 `lost`（单位是函数，不是环），所以 37 不是环数。个体的机制读数
-（`ZLabel3` / `ZLabel1` 那条）由上一条给出。
-
-**复现**：`ZIG_CO_IR=pre ./work/run-tests.sh`（IR 落在本次运行目录，约 8 GB，随运行目录按保留规则剪）
-⇒ `python3 work/tools/instruments/loop-census.py`（默认取最新运行目录；12 核约 1 分钟，`-jN` 改并发）。
-
-**复现**：`work/tools/gates/check-dispatch-shape.py`（派发形状）。
-
-**非目标**：帧版式 padding 重排（`docs/perf-baseline.md` 已论证收益 ≤4%）；头部大小随 `Result`/`ResumeArg` 增长（设计取舍）。
-
-**已关闭的一行**：原表第二行（hidden params 无 `noalias`／TBAA）判定“前提与修法都不成立”，判词与重开
-判据在 `closed-issues.md` 的“隐藏参数的 `noalias`”；能做的那一半（三个区间的对齐与长度）已落地为参数属性，
-钉在门 `zfn-abi-attrs`，契约在 `z-spec.md` §4.1。修法没了，但跨调用转发还剩一个真实来源：
-循环多入口（上表，LICM 要先有 natural loop 才有用武之地）。跨 `-M` 的内联不属于此列——它不是缺口，
-原读数来自 flag 位置造成的 Debug 编译，判词在 `closed-issues.md` 的「跨 `-M` module 的 `zcall` 不内联」。
-
-> 原 §2（跨 `-M` module 的 `zcall` 不内联）与原 §3（任务头 `alloc_align` 收窄到 u16）都已关闭：判词与
-> 钉子见 `closed-issues.md`（§3 的读数见 `perf-baseline.md` §2.18）。编号保留空位，现有 §4/§5 的引用
-> 不漂移。
+§1–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
 
 ## 4. 复现命令
 
@@ -110,6 +67,17 @@ ZIG_CO_IR=pre ./work/run-tests.sh            # 每例的 pass 产物落运行目
 python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> 逐 zfn 分类，-jN 改并发
 ```
 
+`ZIG_CO_IR=opt` 留的是**矩阵自己那个优化级**的流水线之后，而矩阵编 Debug ⇒ 它与 `pre` 同形。
+要读“优化后还剩什么”必须点名优化级，并把 pre 的 lost 逐个跟过去：
+
+```bash
+ZIG_CO_ZFLAGS='-OReleaseFast' ZIG_CO_IR=opt ./work/run-tests.sh <关键词...>
+python3 work/tools/instruments/loop-census.py --lost-from <pre 运行目录> <opt 运行目录>
+```
+
+pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR 里有环（子调用的返回边），内联后没有。
+判词与读数在 `closed-issues.md` 的「含挂起点的 zfn 循环改单入口」。
+
 测量形状照针形存档：`tests/zcall-noinline-frame-local.zig`（未内联 `zcall` 前后的帧槽 store/reload）、
 `tests/frame-addr-taken-cross-suspend.zig`（地址发布四形状）、`tests/zcall-result-placement.zig`
 （结果投递三个 placement）。
@@ -129,8 +97,9 @@ reject 语料 **98 例**。门新增 `local-address-reach`，读六个钉子的 
 `loop_carried`/`different_segment`/`address_outlives_run` 理由行。帧字节与放置读数见
 `perf-baseline.md` §2.19。
 
-§1 的 `lost`/语料读数与 `perf-baseline.md` §2.14 仍按 `1853d5ab` 的口径标注；本轮没有复跑 loop census，
-引用时按那两个指纹读，不当作本指纹读数。
+形状读数随条目走：本指纹上的循环普查是 pre-IR **39 lost/1,125 zfn**（37 用例），`-OReleaseFast`
+后 **10 lost／2 natural／27 无环**，判词与逐例读数在 `closed-issues.md` 的「含挂起点的 zfn 循环改
+单入口」；本文只记验证读数，不复述各条的形状读数。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

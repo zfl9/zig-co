@@ -44,7 +44,7 @@
    优化应投向头与分配器，而不是帧。
 8. **派发与内联的形状**：入口是 `load pc` ＋ dense `switch`，`zcall` 与 `@spawn` 首驱都是直接调用，
    同 module 内可被 LLVM 内联；`zfn` 里含挂起的循环会让 header 不支配 latch，是另一本账
-   （`open-issues.md` §1）。
+   （`closed-issues.md` 的「含挂起点的 zfn 循环改单入口」）。
 
 ## 2. 口径与方法
 
@@ -83,7 +83,7 @@
 | `work/suites/run-coroutine-cost.sh` | 单入口：按每行的优化档 / `-lc` / 参数构建并运行上述探针；`--slow` 追加 GPA/Debug 行 | — |
 | `work/tools/instruments/frame-bytes.py` | 全量语料帧分解（与编译器日志同源） | §3.2 |
 | `work/tools/instruments/corpus-footprint.py` | 把帧普查折算成“头＋帧＋size-class”的每任务均值 | §2.3, §4.2 |
-| `work/tools/instruments/loop-census.py` | 逐 lowered zfn 的 CFG 环与 natural loop 分类 | `open-issues.md` §1 |
+| `work/tools/instruments/loop-census.py` | 逐 lowered zfn 的 CFG 环与 natural loop 分类 | `closed-issues.md` 的「含挂起点的 zfn 循环改单入口」 |
 
 ### 2.3 语料级“每任务占用”的折算算法与误差
 
@@ -476,7 +476,7 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 | 活文档 | 对应内容 |
 |---|---|
 | `perf-baseline.md` §1/§2.18 | 帧分解与每任务请求字节的**口径与当前读数**（均帧 ≠ 每任务成本） |
-| `open-issues.md` §1 | `zfn` 的循环多入口与语料普查；局部放置的判词已移入 `closed-issues.md` |
+| `closed-issues.md`（「含挂起点的 zfn 循环改单入口」） | `zfn` 里含挂起的循环为何丢环、优化后的读数，以及判“不做”的理由与重开判据 |
 | `closed-issues.md`（“序言无条件 load 全部用户形参”） | 形参 load 按 reader 位置分档的判词、钉子与重开判据 |
 | `closed-issues.md`（“跨 `-M` module 的 `zcall` 不内联”） | 判为测量假象：`-M` 不是代码生成边界；正确 flag 顺序下的读数与探针 |
 | `closed-issues.md`（任务头 `alloc_align` 收窄到 u16） | 头 u16 的判词、上限与钉子；读数见 `perf-baseline.md` §2.18 |
