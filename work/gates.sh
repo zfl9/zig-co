@@ -330,6 +330,17 @@ gate dispatch-shape python3 "$G/check-dispatch-shape.py"
 # (work/tools/gates/check-zcall-frame-transfer.py). The callee's own frame loads are the positive
 # control that the parameter transfer itself is still through the frame.
 gate zcall-frame-transfer python3 "$G/check-zcall-frame-transfer.py"
+# Caller pc placement check: the caller records its resume ordinal only when the child yielded.
+# A child that finished in this drive leaves the pc unread, and only the pre-optimization IR shows
+# whether the store moved to the yielded edge or stayed before the comparison
+# (work/tools/gates/check-zcall-pc-store.py).
+gate zcall-pc-store python3 "$G/check-zcall-pc-store.py"
+# Cancel-guard shape check: a site whose done path is a pure return and has no live plain defer
+# skips the `task.canceling` load; every effectful tail, result read and defer site keeps it. Every
+# kept guard must carry the synthesized unlikely weights, and the elided/kept split is invisible at
+# run time -- the pre-optimization IR is the only evidence
+# (work/tools/gates/check-zcall-tail-cancel.py).
+gate zcall-tail-cancel python3 "$G/check-zcall-tail-cancel.py"
 # Parameter-load placement check: a stored user parameter is materialized where its readers run. An
 # always-prologue load is the old baseline, not a correctness bug; a per-reader load that lands inside a
 # loop turns one load per drive into one per iteration. Both are invisible to the program's result, so the

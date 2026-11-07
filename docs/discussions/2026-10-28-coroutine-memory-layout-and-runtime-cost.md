@@ -134,7 +134,7 @@ python3 work/tools/instruments/corpus-footprint.py
 | `alloc_align` | 8 | 4 | drive 用于派生帧偏移；free 逐位回传 |
 | `alloc_size` | 12 | 4 | free 用 |
 | `state` | 16 | 8 | payload 4 B ＋ tag 1 B ＋ 3 B padding（tag 落在 +20） |
-| `canceling` | 24 | 1 | `@cancel` 写、`zcall` 调用点 done 路读 |
+| `canceling` | 24 | 1 | `@cancel` 写、有可观察尾巴的 `zcall` 调用点 done 路读 |
 | `ctx` | 24 | 0 | **零尺寸**上下文落在 padding 里；非零时按 8 B 台阶增长 |
 | 尾部 padding | 25 | 7 | 头 32 B 的余量 |
 
@@ -311,7 +311,7 @@ python3 work/tools/instruments/corpus-footprint.py
 
 每层约 **+0.2 ns**（绝对基数随机器漂移，斜率是结论）。`chain-depth-4.zig` 的优化后 IR 里只剩 `level4`
 一个函数（`leaf`/`level1..3` 全部内联，0 条该链的 `call`）⇒ 链成本是“每层一次 `pc` load/switch ＋
-一次 `canceling` 检查”，没有调用开销。
+一次 `canceling` 检查”（纯 return 的 tail 层省略，见 `perf-baseline.md` §2.22），没有调用开销。
 
 ### 5.4 宽体派发
 
@@ -361,8 +361,9 @@ Debug 下同一形状（100k 次）：libc z 45 / 裸 66 ns、smp z 99 / 裸 129
   `zcall` 不内联」，命令与读数在 `tests-probe/cross-module-inline/`）。
 * **派发**：稠密 `pc` ⇒ `switch` 折成 jump table（§5.4）；`blockaddress`/`indirectbr` 仍为 0
   （门 `dispatch-shape` 按 lowered zfn body 断言）。
-* **取消**：每个 `zcall` 调用点的 done 路读一次 `canceling` 字节（同一 cache line），成本已包含在 §5.3 的
-  0.2 ns/层里。
+* **取消**：每个**带可观察尾巴或 live defer** 的 `zcall` 调用点 done 路读一次 `canceling` 字节（同一
+  cache line），成本已包含在 §5.3 的 0.2 ns/层里；纯 return 且无 live defer 的 tail 站点省略这次读，
+  终态翻译仍由 drive tail 完成。
 * **形参读**：无环 reader 的形参在序言只留一条 `field_ptr`，每个 reader 前各发一条 `load`；有环
   reader 的形参仍保留序言一条 `load`（回边可能重入）；没有 reader 的形参不发 material。读数见 §5.8。
 

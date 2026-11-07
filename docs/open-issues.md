@@ -96,121 +96,6 @@ storage/address”。分两步：
 `isValueRedefinedBefore`、`analyzeSpills`、`OrderWalk`；
 `docs/discussions/2026-11-07-local-address-placement-escape-analysis.md`；`docs/perf-baseline.md` §2.19。
 
-### 1.2 `zcall` done 路的 caller `pc` store 是死写（open，优化）
-
-**分类**：实现优化，不是语义边界，也不是正确性缺陷。`pc` 的稠密序号语义、child 的 `pc` 重置、
-`@yield` 的 store 都不动；只把 caller 在 `zcall` done 路上写的那一条 `pc` store 移到 yielded 边。
-
-**症状**：`emitChildCall` 在 call 返回后先发 `store caller.pc = resume_ordinal`，再用同一个
-`cmp` 分叉到 yielded/guard；因此 child `.done` 时也写一次 caller `pc`。优化前 IR 形状
-（`tests/zcall-result-placement.zig` 的 `two_reads`）：
-
-```llvm
-ZLabel1:
-  %18 = call fastcc i1 @...multi_yield(..., ptr %17, ptr %7)
-  %19 = icmp eq i1 %18, false          ; true = child yielded
-  store i8 1, ptr %8                    ; caller frame.pc = 1
-  br i1 %19, label %ZLabel2, label %ZLabel3
-ZLabel2:
-  ret i1 false                          ; .yielded
-ZLabel3:
-  %21 = load i1, ptr %20                ; task.canceling
-  br i1 %21, label %ZLabel4, label %ZLabel5
-```
-
-**机理**：`pc` 的唯一读者是下一次 drive 的入口 dispatch。child done 后，caller 要么继续走到
-下一个挂起点（那里会写自己的 `pc`），要么经 guard 返回 `.done`，要么最终 `ret`；这三条路都不读
-本次写的值。child yielded 时这条 store 才必须存在。因此 done 路的 store 是死写，
-`-OReleaseFast` 也不会把它下沉：frame 是调用者提供的外部内存，LLVM 不能把它当作可局部消除的
-`alloca`。
-
-**目标**：把 store 收进 yielded 边：给每个 call site 取一个 yield 边标签，`z_cond_br` 的 yielded
-分支先 `store pc`，再 `z_br` 到共享 yield tail（或直接 `ret .yielded`）。共享 tail 仍保留，
-两种写法的取舍按代码体积与分支布局实测；不要为了省一条 store 复制整套 yield tail。
-
-**不做什么**：不改 `resumePcRef` 的 ordinal；不改 child 的 `pc=0` store；不改 `@yield` 的 store；
-不用 conditional store/select 伪造；不删掉 done 路的 store 却不补 yielded 边；不为这条 store
-改 ABI 或帧版式。
-
-**验收**：
-
-1. 预优化 IR 门（可名 `zcall-pc-store`，或扩展现有 `zcall-frame-transfer`）：每个 zcall 站点的
-   caller `pc` store 只出现在 yielded 边，done 边没有；child 的 `pc=0` store 与 `@yield` 的 store
-   不受影响。
-2. `tests/zcall-result-placement.zig` 的 direct/stack/frame 三个结果放置仍对；
-   `tests/zcall-param-frame-transfer.zig`、`tests/stress-deep-chain.zig`、
-   `tests/zcall-noinline-frame-local.zig` 全绿。
-3. 新增一个“child 合法包含 `@yield`/`zcall`、但本路径不挂起、父循环反复 zcall”的形状（例如
-   child 为 `if (n == 0) return 1; _ = @yield(); return n;`，父循环传 0），在 `-OReleaseFast`
-   下比较优化后 IR/汇编的 store 数与墙钟；没有墙钟下降就只保留 AIR/IR 体积收益，不声称运行期收益。
-4. `chain-depth-{1,2,4,8,16}` 与 `bench-resume` 配对量：yielded 边可能多一条边块，必须确认
-   不倒退；`bench-resume` 的纯 yield 路径应 Δ0。
-5. 全量 `run-tests`、`run-reject`、`run-unit`、`gates` 全绿；ReleaseFast / ReleaseSafe 复跑。
-
-**回归钉**：`tests/zcall-result-placement.zig`、`tests/zcall-param-frame-transfer.zig`、
-`tests/zcall-noinline-frame-local.zig`、`tests/stress-deep-chain.zig`；
-门 `dispatch-shape` 继续保证没有 `blockaddress`/`indirectbr`；新增 `zcall-pc-store` 门。
-
-**读数**：`9c1dcbeb` 的 `two_reads` 优化后 IR 在 done 边仍保留 `store i8 1, ptr %8`；
-这是每完成一个 zcall 的一条 store 的静态证据，墙钟收益尚未测。按 `perf-baseline.md` 的口径，
-静态条数不能直接换算成执行成本，必须用 `chain-depth-*`、`bench-resume` 和上面的短子任务探针配对。
-
-**参考**：`src/z_lowering.zig` 的 `emitChildCall`（`pc_store` 与随后的 `appendZCondBr`）、
-`emitYield`、`resumePcRef`；`docs/perf-baseline.md` §2.12/§2.20（AIR/IR 体积口径）；
-`docs/closed-issues.md` 的「隐藏参数的 `noalias`」——本条不靠别名属性。
-
-### 1.3 尾调用式 `zcall` 的 cancel guard 可省略（open，优化）
-
-**分类**：实现优化，不是语义边界。取消仍是协作式；`@cancel` 的 cancel cleanup、drive tail 的
-`.canceled` 翻译、每个有副作用的 tail 的检查都不动。只对“结果直投 + 纯 return + 无 cleanup”的
-站点讨论省略 guard。
-
-**症状**：`emitCancelGuard` 目前对每个 zcall done 路无条件发 `load task.canceling; br`；源码注释
-也明确写了 “Unconditional on purpose”。`tests/zcall-result-placement.zig` 的 `direct_return`
-优化后仍含 `cmpb $0, 22(%r15)`。如果 child 已 done 且 caller 只是把直投结果返回，cancel 与否的
-可观察结果都是 caller 返回 `.done`（最终由 drive tail 翻成 `.canceled`）；这条 load+branch 是冗余的。
-
-**机理**：guard 的必要性来自两件事：① 站点有 live plain defer（cancel cleanup body）必须在取消时
-执行；② 站点之后、下一次挂起/返回之前有可观察副作用（store、普通 call/zcall、`@resume`/`@spawn`/
-`@cancel`、`asm`、安全构建下可能 panic 的算术等）需要被切断。没有这两件事时，guard 只改变“谁来
-返回 `.done`”，不改变可观察状态；drive tail 仍是终态 `.canceled` 的唯一翻译点。
-
-**目标**：先做最窄的证明：`call_result_target == .result`（child 已写 caller 的 result 位置）+
-continuation body 只有 `ret`/`ret_load` + `cleanupBodyFor(z_inst) == null` ⇒ 不发射 guard。之后再
-评估“纯计算尾”是否可以纳入；安全算术、可能 panic 的指令、任何 store/call 一律保守保留。
-
-**不做什么**：不删除有 defer/cleanup 的站点 guard；不把“结果反正会被丢弃”当作跳过副作用的理由；
-不改 `@cancel` 的 set-flag/terminal gate；不改 `emitDriveSequence` 的终态翻译；不放松
-`cancel-in-loop`、`net-graceful-shutdown` 的取消切断语义；不做通用纯度分析后一次性切换，
-先窄后宽。
-
-**验收**：
-
-1. 预优化 IR 门（可名 `zcall-tail-cancel`）：`direct_return` 形状的 tail site 不再有
-   `task.canceling` load；同一函数的非 tail site、带 defer 的 site、带 effectful tail 的 site
-   仍有 guard（正控）。
-2. 新增反例：`return zcall f() + 1` 在安全构建下可能 panic，guard 必须保留；`defer` 清理形状
-   必须保留；`store`/普通 call 在尾部必须保留；`@resume`/`@spawn` 在尾部必须保留。
-3. `tests/cancel-cleanup-spawn.zig`、`tests/cancel-cleanup-labeled-switch.zig`、
-   `tests/cancel-in-loop.zig`、`tests/net-graceful-shutdown.zig`、`tests/leaf-drives-tasks.zig`
-   全绿；取消后 defer 执行次数/顺序不变。
-4. 量 `tests/zcall-result-placement.zig` 的 `direct_return` 与一个深 tail 链；`chain-depth-*`
-   仍线性；`bench-resume` 应 Δ0（纯 yield 无 zcall）。无墙钟收益则不声称。
-5. 全量 `run-tests`、`run-reject`、`run-unit`、`gates` 全绿；ReleaseFast / ReleaseSafe 复跑；
-   Debug 的 guard panic 用例不受影响。
-
-**回归钉**：上面五个 cancel 用例；`tests/zcall-result-placement.zig` 的 `direct_return`；
-新增 `tests/zcall-tail-cancel-cleanup.zig`（暂名）与 `tests/zcall-tail-effect.zig`（暂名）；
-门 `cancel-cleanup` 相关计数（若已有）或新增 `zcall-tail-cancel`。
-
-**读数**：`9c1dcbeb` 的 `direct_return` 优化后汇编仍含 `cmpb $0, 22(%r15)`；这是一条 load+branch。
-`chain-depth-*` 的每层成本约 0.2 ns，但 tail site 的 done 路只在最终完成时走；收益按形状计，
-不按静态条数外推。
-
-**参考**：`src/z_lowering.zig` 的 `emitCancelGuard`（含 “Unconditional on purpose” 注释）、
-`emitChildCall`、`emitDriveSequence`、`emitTerminalSequence`；`z-spec.md` §5.5（取消协作式与
-done 路切断）；`tests/cancel-*`、`tests/net-graceful-shutdown.zig`。
-
 ### 1.4 `Task.entry` 的源码类型与 error-trace ABI 的边界（open，文档/API 诚实性）
 
 **分类**：文档/API 边界，不是运行期性能问题，也不是 pass 内部正确性缺陷。`entry` 是保留字段，
@@ -326,28 +211,25 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `9ea7b1d792f43abc29b7c5016daafc7f08112220fcbd565ba6b8ea89c910b9ae`
+指纹 `93edc616b0967a1114560587c019da3b65396fefa3fe4e7b76aab0e5e36e0940`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证（2026-11-07，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` **657/657 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
-`./work/gates.sh` **37/37 pass / 0 red / 0 skip**。全量 ReleaseSafe **657/657**；全量 ReleaseFast
-**656/657**，唯一 `resume-after-done-panics` 是 Debug/ReleaseSafe-only 的 guard panic 用例（Fast 无
-safety guard，按设计不适用）；`-OReleaseSmall` 未在本指纹复跑。上一轮 `0f69431b` 的 36/36 仅作历史。
+本指纹上的验证（2026-11-08，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
+`./work/run-tests.sh` **661/661 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
+`./work/gates.sh` **40/40 pass / 0 red / 0 skip**。全量 ReleaseSafe **661/661**；全量 ReleaseFast
+**660/661**，唯一 `resume-after-done-panics` 是 Debug/ReleaseSafe-only 的 guard panic 用例（Fast 无
+safety guard，按设计不适用）；`-OReleaseSmall` 未在本指纹复跑。
 
-语料 **657 例**（新增局部地址放置六例：同段/跨段/环回派生、spawn 实参同段/跨段、普通调用返回地址）；
-reject 语料 **98 例**。门新增 `local-address-reach`，读六个钉子的 `alloc-placement` 精确计数与
-`loop_carried`/`different_segment`/`address_outlives_run` 理由行。帧字节与放置读数见
-`perf-baseline.md` §2.19。
+语料 **661 例**（新增 `zcall-pc-store`、`zcall-tail-cancel-pure`、
+`zcall-tail-cancel-cleanup`、`zcall-tail-effect` 四例）；reject 语料 **98 例**。门新增
+`zcall-pc-store` 与 `zcall-tail-cancel`，前者读 yielded 边的 pc store 位置，后者读纯 tail 的
+guard 省略与保留 guard 的 `{1, 2000}` 权重。帧字节与放置读数见 `perf-baseline.md` §2.19；
+本项的 AIR/IR 与权重读数见 §2.22。
 
 形状读数随条目走：本指纹上的循环普查是 pre-IR **39 lost/1,125 zfn**（37 用例），`-OReleaseFast`
 后 **10 lost／2 natural／27 无环**，判词与逐例读数在 `closed-issues.md` 的「含挂起点的 zfn 循环改
 单入口」；本文只记验证读数，不复述各条的形状读数。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
-本文 1.1–1.4 里标注 `9c1dcbeb` 的是本轮审计构建的形状读数；该构建不是 §5 水线，未做全量水线复测，
-水线仍以本节指纹为准，改动编译器后需重建重测。
-指纹 `403f3866`（hidden 三参不带调试变量，判词与钉子见 `closed-issues.md`）只做抽样验证、
-不替换本节水线：`gates` **38/38**（含新门 `zfn-hidden-debug`）、`run-reject` **98/98**、
-`run-tests param zcall catch` **121/121**、`run-unit` **76/76**；全量矩阵未在该指纹复跑，读数见
-`perf-baseline.md` §2.21。
+本文仍留的 1.1／1.4 里标注 `9c1dcbeb` 的是本轮审计构建的形状读数；该构建不是 §5 水线，未做全量水线
+复测，水线仍以本节指纹为准，改动编译器后需重建重测。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

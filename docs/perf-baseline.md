@@ -33,6 +33,7 @@
 | 每任务请求字节（头＋帧＋size-class） | **39.56 / 55.08（二次幂）/ 54.85（glibc）**（2026-11-06，`56295c7a`；647 例） | 仪器 `corpus-footprint.py`；头 u16 档见 §2.18 |
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 60 条 / 540 B、优化前 IR 24 条**（2026-11-07，`9c1dcbeb`，Debug） | `tests/zcall-param-frame-transfer.zig`；修前对照见 §2.12，pc 槽指针复用序言那一条见 §2.20 |
+| `zcall` 的 pc 死写与纯 tail cancel guard | **caller AIR 57 条 / 513 B；纯 tail 无 cancel load，保留 guard 权重 {1,2000}**（2026-11-08，`93edc616`，Debug） | `tests/zcall-param-frame-transfer.zig`、`tests/zcall-result-placement.zig`、三个 `zcall-tail-cancel-*` 钉子；读数见 §2.22 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1 |
 
 > §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
@@ -519,6 +520,35 @@ gates **37/37**；ReleaseFast tests **656/657**（唯一 `resume-after-done-pani
 **钉子**：门 `zfn-hidden-debug`（两例 × Debug/ReleaseSafe；对旧编译器按 3 条 `dbg.declare` 报红）；
 `tests/basic-params-yield.zig`（hidden 侧）、`tests/catch-min.zig` 的 `fallible`（正控）。本项不改 z 帧版式
 （帧字节 Δ0），改的只是编译器 Debug 构建里 lowered zfn 的栈帧。
+
+
+### 2.22 `zcall` 的 pc 死写与纯 tail cancel guard（2026-11-08，本机 WSL2，Debug）
+
+**口径**：编译器指纹 `93edc616`；AIR 用 `--verbose-air`、优化前 IR 用 `--verbose-llvm-ir`、
+优化面用 `-OReleaseFast -femit-llvm-ir`（不是 `--verbose-llvm-ir`）。本项做两件事：
+① caller 的 `pc` store 从 yielded/done 分叉之前移到每个站点的 yielded edge 块（共享 yield/done
+exit 不变）；② done 路是纯 return 且无 live plain defer 的站点省略 `task.canceling` load，其余站点
+保留，并给保留的 guard 发 `.unlikely`/`.likely` 权重。
+
+| 量 | 换前 | 换后 | Δ |
+|---|---|---|---|
+| `zcall-param-frame-transfer.caller` AIR 指令 / 字节 | 60 / 540 B（§2.20） | **57 / 513 B** | −3 条 / −27 B：纯 tail 的 cancel load+branch 消失，yielded edge 补一条 label+`z_br`；pc store 本身只搬家 |
+| `zcall-result-placement.direct_return` 优化后 IR | done 路含 `task.canceling` load+branch | **无** cancel load | 纯 tail guard 省略 |
+| `zcall-result-placement.two_reads` 优化后 IR | done 路含 guard | **仍有** `load i1, ptr (frame/task + 22)` 与分支 | 非纯 tail 正控保留 |
+| 保留 guard 的分支权重 | 无 | **`branch_weights {1, 2000}`**（cancel prong `.unlikely`，continuation `.likely`） | 只影响布局提示，不改语义 |
+| 纯 tail 形状 | guard 保留 | 省略 | `scalar ret`、聚合 `ret_load`（child 直写 store）、零宽 `ret` 都过门 |
+
+**读法**：确定项是静态形状 —— 每个纯 tail 站点少一条 `canceling` load 与一条条件分支，pc store 从
+done 路消失；非纯 tail（`return zcall f() + 1`、读结果、live `defer`）原样保留 guard。墙钟收益**未
+声称**：本项交付的构建没有与旧二进制做同机配对；`bench-resume` 是纯 yield、不经 zcall，按构造不受
+这两项影响；`chain-depth-*` 的 `+1` 尾仍是非纯 tail，guard 保留，因此它的斜率也不被本项改变。
+纯 tail 链的墙钟需要另加探针并按 `chain-depth-*` 的配对口径读数。
+
+**钉子**：`tests/zcall-pc-store.zig`（tail + 非 tail 两个站点）；`tests/zcall-tail-cancel-pure.zig`
+（标量/聚合/零宽三种纯 tail，`root_pure` 作正控）；`tests/zcall-tail-cancel-cleanup.zig`（defer）；
+`tests/zcall-tail-effect.zig`（effectful tail）；门 `zcall-pc-store`、`zcall-tail-cancel`。纯 tail
+的终态断言在各用例的取消分支里，`checkEmittedBody` 另钉住 lowered body 恰有两条 native `ret`，且
+分别在 done/yield 标签之后。
 
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）

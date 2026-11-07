@@ -183,6 +183,7 @@ const Failure = union(enum) {
                 missed_ref,
                 dominance,
                 slot_align,
+                exit_pair,
 
                 /// The stable name the debug log records and the ICE note prints. Spelled out because
                 /// `@tagName` gives underscores where the log contract uses hyphens.
@@ -192,6 +193,7 @@ const Failure = union(enum) {
                         .missed_ref => "emit-verify-missed-ref",
                         .dominance => "emit-verify-dominance",
                         .slot_align => "emit-verify-slot-align",
+                        .exit_pair => "emit-verify-exit-pair",
                     };
                 }
             };
@@ -6528,8 +6530,8 @@ const LowerWriter = struct {
     }
 
     // z-dialect: append z_cond_br (static conditional direct jump; operand = cond;
-    // targets and prong hints carried by the ZCondBr payload). The synthesized guards pass the
-    // default hints: they have no source branch whose weights they would preserve.
+    // targets and prong hints carried by the ZCondBr payload). A jump that rewrites a source
+    // branch passes that branch's hints; a synthesized edit states its own.
     fn appendZCondBr(
         writer: *LowerWriter,
         cond: Air.Inst.Ref,
@@ -8424,6 +8426,107 @@ fn directDeliveryOk(
     };
 }
 
+/// The continuation shape that makes a call site's cancel guard redundant.
+const CallTailShape = union(enum) {
+    /// A `ret`/`ret_safe` names the call site directly. `zero_width` admits the same shape for a
+    /// result with no runtime bits, where `emitRet` stores nothing and the return is the exit jump.
+    direct_return: bool,
+    /// The call result's only consumer is this store, which the child fills itself, followed by a
+    /// `ret_load`. The store carries no code (`PlanTables.store_filled`) and the load is the
+    /// emitter's nothing-to-do arm, so the tail is the same exit jump as a direct return.
+    store_then_ret_load: Air.Inst.Index,
+};
+
+/// The way a call site's result reaches the function exit without the caller running any code,
+/// or null when the site is not one of the admitted pure-return shapes. The zero-width case has no
+/// `call_result_target` (there is no location to deliver), so it is named by its own table.
+fn callTailShape(tables: *const PlanTables, site: Air.Inst.Index) ?CallTailShape {
+    if (tables.zero_width_calls.contains(site)) return .{ .direct_return = true };
+    const target = tables.call_result_target.get(site) orelse return null;
+    return switch (target) {
+        .result => .{ .direct_return = false },
+        .store => |store_inst| if (tables.store_filled.contains(store_inst))
+            .{ .store_then_ret_load = store_inst }
+        else
+            null,
+        .container, .dispatch => null,
+    };
+}
+
+/// Whether the members after a call site, in the body that holds it, reach the function exit
+/// without running anything the caller would have to cut on a cancel. The scan skips members the
+/// emitter lays down no code for and accepts exactly the two forms `CallTailShape` names. Anything
+/// else -- a store, an alloc, a call, arithmetic, a container, a suspend point, a native trap, or
+/// running off the body's end into a join -- is not a pure return and keeps the guard.
+fn callContinuationIsPureReturn(
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+    site: Air.Inst.Index,
+    shape: CallTailShape,
+) bool {
+    const body_id = body_tree.body_of.get(site) orelse return false;
+    const body = bodyRefFor(sema, body_tree, body_id) orelse return false;
+    var cursor = body.cursor();
+    var found = false;
+    while (cursor.next()) |member| {
+        if (member == site) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) return false;
+    var rest = body.range(cursor.pos, body.len);
+    var store_seen = false;
+    while (rest.next()) |member| {
+        switch (tagOf(sema, member)) {
+            // Records the emitter carries but lays no code down for, plus the storage markers it
+            // never reads as values. They neither observe nor change anything on this path.
+            .arg,
+            .ret_ptr,
+            .dbg_stmt,
+            .dbg_empty_stmt,
+            .dbg_var_val,
+            .dbg_var_ptr,
+            .dbg_arg_inline,
+            => {},
+            .store, .store_safe => switch (shape) {
+                .store_then_ret_load => |want| {
+                    if (store_seen or member != want) return false;
+                    store_seen = true;
+                },
+                .direct_return => return false,
+            },
+            .ret, .ret_safe => switch (shape) {
+                .direct_return => {
+                    // The return must name the site itself, including a zero-width result: a return
+                    // of some other value would deliver that value on the skipped path instead of
+                    // running the site's pure exit, which is a tail the guard still has to cut.
+                    const operand = dataOf(sema, member).un_op;
+                    const operand_inst = operand.toIndexAllowNone() orelse return false;
+                    return operand_inst == site;
+                },
+                .store_then_ret_load => return false,
+            },
+            .ret_load => switch (shape) {
+                .direct_return => |zero_width| return zero_width,
+                .store_then_ret_load => return store_seen,
+            },
+            else => return false,
+        }
+    }
+    return false;
+}
+
+/// The body a call site's cancel cleanup was tabled as, or null when the site had no live plain
+/// defers. One helper serves the plan (which decides guard elision) and the emitter (which splices
+/// the cleanup), so both ask the same table the same way.
+fn cleanupBodyForSite(body_tree: *const BodyTree, site: Air.Inst.Ref) ?u32 {
+    for (body_tree.cleanup_owners.items, 0..) |ref, i| {
+        if (ref == site) return body_tree.cleanup_bodies.items[i];
+    }
+    return null;
+}
+
 /// Find or replace `def` in `user`, call arguments included. The flat path reads a call site's
 /// operands from the call its z instruction owns, so a value that reaches one has to be
 /// visible here; `visit` alone stops at the z instruction because it answers for that
@@ -8503,6 +8606,17 @@ fn collectBodyTagged(
 
 // ==== Emitter ====
 
+/// A per-site edge that records the caller's resume ordinal and joins the shared yield exit. The
+/// store has to run only when the child yielded, so it cannot sit before the yielded/done branch;
+/// the ordinal is a per-site constant, so the shared exit cannot hold it (AIR has no phi, and a
+/// frame slot would put the store back on the done path). Collecting the edges and laying them down
+/// after every body keeps the done path's fallthrough and leaves the yield/done pair as the only
+/// native returns.
+const PendingYieldEdge = struct {
+    label: u32,
+    pc_value: Air.Inst.Ref,
+};
+
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
@@ -8547,6 +8661,9 @@ const Emitter = struct {
     /// Head label of each loop switch, opened where the switch stands and jumped back to by its
     /// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
     loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Call-site yielded edges, flushed after the body walk and before the exit pair. Their labels
+    /// are reserved while a site emits, so a forward branch can target them.
+    pending_yield_edges: std.ArrayListUnmanaged(PendingYieldEdge) = .empty,
     /// The tables built before the frame: the call-site map, the values that deliver through a slot,
     /// and the function-level storage the prologue rewired. Read-only from here on; the owner is
     /// `PlanTables`, and the emitter only asks it questions.
@@ -8575,6 +8692,20 @@ const Emitter = struct {
 
     fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
         try self.body.append(self.gpa, try self.writer.appendZLabel(id));
+    }
+
+    /// Lay down every call site's yielded edge: store its resume ordinal, then join the shared
+    /// yield exit. A flush after the whole body walk rather than beside each site keeps the done
+    /// path contiguous and keeps the two native returns at the end of the body.
+    fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
+        for (self.pending_yield_edges.items) |edge| {
+            try self.emitLabel(edge.label);
+            try self.body.append(self.gpa, try self.writer.appendStore(
+                self.frame_access.pc_ptr_inst.toRef(),
+                edge.pc_value,
+            ));
+            try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
+        }
     }
 
     /// True when an instruction's type carries a value the frame has to hold: `noreturn` delivers
@@ -8657,10 +8788,7 @@ const Emitter = struct {
     /// live plain defers (the common case: nothing to unwind). The body tree keyed the cleanup bodies
     /// by site exactly as Sema recorded them, so this needs no lock.
     fn cleanupBodyFor(self: *Emitter, site: Air.Inst.Ref) ?u32 {
-        for (self.body_tree.cleanup_owners.items, 0..) |ref, i| {
-            if (ref == site) return self.body_tree.cleanup_bodies.items[i];
-        }
-        return null;
+        return cleanupBodyForSite(self.body_tree, site);
     }
 
     /// The done path of a call site checks the task's cancel flag before any of the caller's own
@@ -8680,8 +8808,17 @@ const Emitter = struct {
     /// yields can: a yield parks at the static exit and is re-entered at its own continuation,
     /// which deliberately has no guard because a yield is where cancellation is cooperative -- the
     /// body reads `canceling` (or the argument the driver stored) and returns, and the defers a body
-    /// skips on that path are the agreed cost of not checking. The guard below is therefore
-    /// emitted on every `zcall` call site, not on every suspension point.
+    /// skips on that path are the agreed cost of not checking.
+    ///
+    /// A site whose done path is a pure return does not need the guard: `PlanTables.cancel_guard_elided`
+    /// admits only a site with no live plain defer whose continuation runs no caller code and reads
+    /// no result (see `collectCallTails`). Both arms then reach the shared done exit, and the drive
+    /// tail still translates a set flag to `.canceled`, so skipping the load changes nothing
+    /// observable. Every other site keeps the guard.
+    ///
+    /// The cancel prong is marked `.unlikely`, not `.cold`: `airZCondBr` drops `.cold` to no
+    /// weights for a flattened branch (a cold marker would have to sit on a shared target block,
+    /// which is not cold), while `.unlikely` reaches the backend as branch weights.
     fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) Zcu.SemaError!FailureOr(void) {
         const task_ty = self.tables.task_ty orelse abortCompilation("cancel guard without a task type", .{});
         const bool_ty_ref = Air.internedToRef(.bool_type);
@@ -8696,7 +8833,13 @@ const Emitter = struct {
             self.plan.body_label.items[body_id]
         else
             self.done_label;
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), cancel_label, cont_label, .{}));
+        const cancel_hints: Air.ZCondBr.BranchHints = .{ .then_prong = .unlikely, .else_prong = .likely };
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(
+            cancel_load.toRef(),
+            cancel_label,
+            cont_label,
+            cancel_hints,
+        ));
         if (cleanup_body) |body_id| {
             // The cleanup is a body like any other: its label, its members and the branch back to
             // the retirement path all come from the ordinary walk.
@@ -8851,26 +8994,40 @@ const Emitter = struct {
         const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
         const suspend_ordinal = self.plan.suspend_ordinal.get(z_inst) orelse
             return .{ .failure = decodeAirFailure("call-suspend-ordinal") };
-        const pc_value = try self.resumePcRef(suspend_ordinal);
-        // The prologue's pc slot pointer, not a fresh one per call site: it is the same field of the
-        // same frame, and it dominates every segment this store can sit in.
-        const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_inst.toRef(), pc_value);
+        // The resume ordinal is a per-site constant, so the shared yield exit cannot hold it: AIR
+        // has no phi, and a frame slot would leave the store on the done path. The edge block is
+        // laid down after the body walk (`flushYieldEdges`), where it keeps this path's fallthrough
+        // and leaves the exit pair as the body's only native returns.
+        const yield_edge_label = self.next_label;
+        self.next_label += 1;
+        try self.pending_yield_edges.append(self.gpa, .{
+            .label = yield_edge_label,
+            .pc_value = try self.resumePcRef(suspend_ordinal),
+        });
         try self.body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any, erased_callee });
         if (result_any) |any| try self.body.append(self.gpa, any);
         if (result_opt) |opt| try self.body.append(self.gpa, opt);
-        try self.body.appendSlice(self.gpa, &.{ call, cmp, pc_store });
-        // The call either suspended the task or fell through with the child done; both paths end
-        // at the continuation, where the values a later segment reads are read where they are
-        // used. The done path passes the cancel guard first.
-        const guard_label = self.next_label;
-        self.next_label += 1;
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.yield_label, guard_label, .{}));
-        try self.emitLabel(guard_label);
-        // Unconditional on purpose: every call site's done path goes through the guard, which is
-        // what makes "a body cannot reach its end with the cancel flag set" hold (see the note on
-        // emitCancelGuard).
-        if ((try self.emitCancelGuard(z_inst, after_label)).failureOrNull()) |failure|
-            return .{ .failure = failure };
+        try self.body.appendSlice(self.gpa, &.{ call, cmp });
+        // The call either suspended the task or fell through with the child done. The done path
+        // enters the continuation; a pure-return site skips its cancel guard, since both arms then
+        // reach the shared done exit (see `collectCallTails`).
+        const elide_guard = self.tables.cancel_guard_elided.contains(z_inst);
+        const guard_label = if (elide_guard) after_label else blk: {
+            const label = self.next_label;
+            self.next_label += 1;
+            break :blk label;
+        };
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(
+            cmp.toRef(),
+            yield_edge_label,
+            guard_label,
+            .{},
+        ));
+        if (!elide_guard) {
+            try self.emitLabel(guard_label);
+            if ((try self.emitCancelGuard(z_inst, after_label)).failureOrNull()) |failure|
+                return .{ .failure = failure };
+        }
         return .{ .ok = {} };
     }
 
@@ -9817,6 +9974,8 @@ fn checkEmittedBody(
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,
     result_ptr_inst: ?Air.Inst.Index,
+    done_label: u32,
+    yield_label: u32,
     missed_refs: []const bool,
     gpa: std.mem.Allocator,
 ) !FailureOr(void) {
@@ -9845,6 +10004,49 @@ fn checkEmittedBody(
             const entry = try label_block.getOrPut(gpa, id);
             if (entry.found_existing) abortCompilation("duplicate z_label id", .{});
             entry.value_ptr.* = block;
+        }
+    }
+    // The shared-exit premise every rule below relies on: a lowered body has exactly two native
+    // returns, one immediately after the done label and one immediately after the yield label.
+    // Every source return is rewritten to `z_br done` and every suspension to `z_br yield`, so a
+    // third native return (or a return under another label) means the emitter grew a path that
+    // leaves the shared pair -- exactly the shape the cancel-guard elision assumes does not exist.
+    {
+        var native_ret_positions: [2]usize = undefined;
+        var native_ret_count: usize = 0;
+        var done_pos: ?usize = null;
+        var yield_pos: ?usize = null;
+        for (body, 0..) |inst, pos| {
+            switch (tagOf(sema, inst)) {
+                .ret, .ret_safe, .ret_load => {
+                    if (native_ret_count < native_ret_positions.len) native_ret_positions[native_ret_count] = pos;
+                    native_ret_count += 1;
+                },
+                .z_label => {
+                    const id = view.extraData(Air.ZLabel, dataOf(sema, inst).ty_pl.payload).data.id;
+                    if (id == done_label) done_pos = pos;
+                    if (id == yield_label) yield_pos = pos;
+                },
+                else => {},
+            }
+        }
+        if (native_ret_count != 2) {
+            return .{ .failure = emittedBodyFailure(.exit_pair, "native_ret={d}", .{native_ret_count}) };
+        }
+        const done_at = done_pos orelse
+            return .{ .failure = emittedBodyFailure(.exit_pair, "done_label={d} absent", .{done_label}) };
+        const yield_at = yield_pos orelse
+            return .{ .failure = emittedBodyFailure(.exit_pair, "yield_label={d} absent", .{yield_label}) };
+        if (native_ret_positions[0] != done_at + 1 or
+            tagOf(sema, body[done_at + 1]) != .ret or
+            native_ret_positions[1] != yield_at + 1 or
+            tagOf(sema, body[yield_at + 1]) != .ret)
+        {
+            return .{ .failure = emittedBodyFailure(
+                .exit_pair,
+                "done_label={d} yield_label={d} ret_pos={d},{d}",
+                .{ done_at, yield_at, native_ret_positions[0], native_ret_positions[1] },
+            ) };
         }
     }
     const block_count: u32 = @intCast(starts.items.len);
@@ -10481,6 +10683,11 @@ const PlanTables = struct {
     /// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
     /// is what outlives it.
     yield_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Call sites whose done path is a pure return and whose site has no live plain defer. The
+    /// cancel guard's two jobs are running that cleanup and cutting an observable tail; with neither
+    /// present, its taken and skipped arms both reach the shared done exit and the drive tail still
+    /// translates a set flag to `.canceled`. See `collectCallTails`.
+    cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
     fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
         var site_it = self.call_site_of.valueIterator();
@@ -10502,6 +10709,7 @@ const PlanTables = struct {
         self.zero_width_calls.deinit(gpa);
         self.yield_slot_requests.deinit(gpa);
         self.yield_slot.deinit(gpa);
+        self.cancel_guard_elided.deinit(gpa);
     }
 
     /// What the body holds: every call site (decoded once, because the decode can fail), the
@@ -10658,6 +10866,34 @@ const PlanTables = struct {
         return .{ .ok = {} };
     }
 
+    /// Mark the call sites whose cancel guard is redundant. The decision reads the finalized
+    /// call-result policy (a site's result target and the store it fills), the site's cleanup table,
+    /// and the body tree continuation; it must run after `collectSites` because those tables decide
+    /// whether a store carries code.
+    ///
+    /// The admitted shapes are deliberately narrow. A guard is skipped only when the continuation
+    /// runs no caller code at all: the site's result is either returned directly or written by the
+    /// child into a store the emitter drops, and the only remaining terminator is `ret`/`ret_load`.
+    /// A live plain defer keeps the guard (it owes the cleanup), and so does any effectful tail,
+    /// any result read, any container, and a body that falls through into a join. The drive tail
+    /// remains the one place that turns a `.done` return with `canceling` set into `.canceled`, so
+    /// the skipped check changes no terminal state.
+    fn collectCallTails(
+        self: *PlanTables,
+        sema: *const Sema,
+        body_tree: *const BodyTree,
+    ) Zcu.SemaError!void {
+        const gpa = sema.gpa;
+        var site_it = self.call_site_of.keyIterator();
+        while (site_it.next()) |site_ptr| {
+            const site = site_ptr.*;
+            if (cleanupBodyForSite(body_tree, site.toRef()) != null) continue;
+            const shape = callTailShape(self, site) orelse continue;
+            if (!callContinuationIsPureReturn(sema, body_tree, site, shape)) continue;
+            try self.cancel_guard_elided.put(gpa, site, {});
+        }
+    }
+
     /// What the prologue has to rewire: locals and the return pointer are function-level storage,
     /// so every `alloc` takes a frame slot and `ret_ptr` becomes the caller's result location. A
     /// yield whose resume value has runtime bits is a value like any other, and its body needs the
@@ -10711,6 +10947,7 @@ fn buildPlanTables(run: *PlanRun, result_ty: Type) Zcu.SemaError!FailureOr(PlanT
         tables.deinit(gpa);
         return .{ .failure = failure };
     }
+    try tables.collectCallTails(sema, body_tree);
     if ((try tables.collectStorage(pt, sema, body_tree)).failureOrNull()) |failure| {
         tables.deinit(gpa);
         return .{ .failure = failure };
@@ -12214,9 +12451,11 @@ fn emitPlan(
     };
     defer emitter.cleanups_used.deinit(gpa);
     defer emitter.loop_switch_head.deinit(gpa);
+    defer emitter.pending_yield_edges.deinit(gpa);
     const emitted = try emitter.emitBody(0, null);
-    emitted_body = emitter.body;
     if (emitted.failureOrNull()) |failure| return .{ .failure = failure };
+    try emitter.flushYieldEdges();
+    emitted_body = emitter.body;
     // Yield/done exit pair: done carries the delivered result; yield hands control back to the driver.
     try emitted_body.appendSlice(gpa, &.{
         try writer.appendZLabel(run.plan.label_count),
@@ -12231,6 +12470,8 @@ fn emitPlan(
         emitted_body.items,
         frame_access.frame_ptr_inst,
         if (result_ptr) |rp| rp.insts[1] else null,
+        run.plan.label_count,
+        run.plan.label_count + 1,
         run.plan.missed_refs,
         gpa,
     )).failureOrNull()) |failure| return .{ .failure = failure };

@@ -4,8 +4,9 @@ Four gates assert that a lowering rule is *reached*: a spill set keeps a loop-ca
 result lands on a delivery placement, a resume dispatches through a switch. Whether a rule fired is
 only visible in the pass log of a real run, so each gate runs a handful of pins through the engine the
 corpus uses, with the count lines enabled, and fails when the line that rule prints never appears.
-A fifth gate (`zcall-frame-transfer`) uses the same runner for a shape assertion in the
-pre-optimization IR rather than a count line; only the scaffolding is shared.
+Several shape gates (`zcall-frame-transfer`, `zcall-pc-store`, `zcall-tail-cancel`) use the same
+runner for an assertion in the pre-optimization IR rather than a count line; only the scaffolding is
+shared.
 
 The rules differ per gate. Everything around them does not: a private run root, the engine
 invocation with a small slot count, finding the run directory it just created, locating a pin's

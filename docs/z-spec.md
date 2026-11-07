@@ -457,7 +457,10 @@ comptime 助手要把这三个位置算进去（`AstGen.z_hidden_param_count`）
      无需单独 `if (@task().canceling)` 检查（代码更干净）。
      注：该 arg 无编译器级标记——与普通 @resume 的 arg 同类型同通道，值本身不可区分
      cancel 驱动；唯一依据是 `task.canceling`（`.cancel` 变体是框架层约定，编译器不强制）
-4. 回卷：zcall 的 .done case 强制检查 canceling → 逐级 return .done（defer 链执行），
+4. 回卷：zcall 的 .done case 必须**切断可观察尾巴**（站点有 live plain defer 时先执行 defer 链）→
+   逐级 return .done。检查是实现手段，不是契约本身：当 done 路只剩纯 return（无 live plain defer、
+   结果由 callee 直写而本帧不读它）时，省略 canceling 检查与执行检查后的路可观察等价，终态翻译仍由
+   drive tail 完成（canceling 置位时的 `.done` → `.canceled`）。其余站点不得省略。
    **且不再发散到被切断的尾巴** ⇒ 本帧自身的返回值既不写入也不读取（§6.4：根本没有 frame.result 字段，
    result 指针由发起者提供），无泄漏（见 §5.2 用户责任条款）
 5. 终局 → state = .canceled（与 .done 互斥）

@@ -149,6 +149,11 @@ FIELD_KEYS = {
     "use_block",
     "pos",
     "block",
+    # shared-exit check: the two native returns and the labels they follow
+    "native_ret",
+    "done_label",
+    "yield_label",
+    "ret_pos",
 }
 # The failure helpers whose `fmt` argument reaches a `failure:` line. The key check has to
 # read their call sites because the log literal lives in the helper, not at the call.
