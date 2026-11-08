@@ -9,36 +9,33 @@
 > 本文的落地结论要回写到拥有它的地方：机制进 `src/z_lowering.zig` 的注释，判词进
 > `closed-issues.md`，读数进 `perf-baseline.md`。讨论档不承载规则正文。
 
-## 1. 现状：一个近似、五个所有者
+## 1. 改造前的形态：一个近似、五个所有者（已由 §4 取代，函数名不再存在）
 
-跨挂起判据今天由 `OrderWalk` 的 `seg_of`（挂起点序号：一条指令之前有多少个挂起点）回答，
-五个站点各写一遍语义略有不同的子句：
+改造前，跨挂起判据由挂起点序号（`seg_of`：一条指令之前有多少个挂起点）回答，五个站点各写一遍
+语义略有不同的子句：
 
-| 站点 | 判据原文 | 位置 |
+| 站点（现行函数名） | 旧子句 | 今天 |
 |---|---|---|
-| SSA 值 spill 集合 | `use_seg <= def_seg and !useIsLoopCarried` ⇒ 继续（无需槽） | `analyzeSpills` |
-| spill 改写 | `use_seg <= def_seg and !useIsLoopCarried` ⇒ 不改写该读 | `emitSpills` |
-| `zcall` 结果 / `@yield` resume 值 | `use_seg != def_seg + 1` ⇒ frame | `zInstReadsStayInRun` |
-| value container | 所有读共享同一段，且 `!suspendPointRunsAfterUse` | `valueContainerStaysOnStack` |
-| `alloc` 局部 | `checkRun`：`use_seg != local_seg` ⇒ `different_segment`；回边 ⇒ `loop_carried` | `LocalAddressFlow` |
-| spawn 展开审计 | off-frame 值不得被更晚段读 | `checkEmittedBody` |
+| SSA 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `separation != .one_run` |
+| spill 改写 | 同一子句 ⇒ 不改写该读 | 同一 `separation` |
+| `zcall` 结果 / `@yield` resume 值 | `use_seg != def_seg + 1` ⇒ frame | 同一 `separation` |
+| value container | 所有读共享同一段，且挂起点不在读之后 | 同一 `separation`，锚在投递点 |
+| `alloc` 局部 | `use_seg != local_seg` ⇒ `different_segment`；回边 ⇒ `loop_carried` | 层 1 + 层 2 |
 
 段号只有一个本事：回答「a 在 b 之前的静态位置上吗」。它的缺陷不是算错，而是把**发射序**
-当成了**时间序**。这就是为什么 `useIsLoopCarried` 与 `suspendPointRunsAfterUse` 必须存在：
-回边让「静态上更早」的指令在时间上跑到更晚的位置，线性序表达不了控制流。**`loop_carried`
-不是段号算漏了的补丁，而是模型核心假设的有界反例补丁。**
+当成了**时间序**。回边让「静态上更早」的指令在时间上跑到更晚的位置，线性序表达不了控制流，
+所以每个站点都得再补一个回边子句，而各站点的补丁形状还不一样（`<=` / `!=` / 「共享同段」）。
+判据本身只有一个，站点有五个 —— 改一次要改五处，这是 §4 收敛的理由。
 
 同一近似的已知缺陷（全部偏保守，即错的方向是多付帧字节，不是错值）：
 
-1. 循环里 `use(obj); @yield(); break;` —— 挂起后没有回到下一次 use 的路径，仍判
-   `loop_carried`；这是 `open-issues.md` 那条登记的症状。
-2. 子 body 里的 `store` 不算屏障（`isValueRedefinedBefore` 只扫 use 所在 body 的直接成员），
-   因为段号无法证明「这条写支配这条读」。代码把这一点钉成响亮失败而不是默默放宽。
-3. 同一 natural loop 里的任意挂起点都算「use 之前的挂起」，不问从它出发是否可达该 use。
-4. 「段号相等」被当作「同一次 run」的充分条件（容器的 `common_seg`、`different_segment` 的
-   `!=`），而它只是必要近似。
+1. 循环里 `use(obj); @yield(); break;` —— 挂起后没有回到下一次 use 的路径，仍判回边携带。
+   这是当初 `open-issues.md` 登记的症状，现在由 `tests/local-loop-exit-not-carried.zig` 钉住。
+2. 子 body 里的 `store` 不算屏障：旧子句只扫读所在 body 的直接成员，而段号无法证明「这条写支配
+   这条读」。代码把这一点钉成响亮失败而不是默默放宽；图上的「绕回定义的路径」才是今天的答案。
+3. 同一 natural loop 里的任意挂起点都算「读之前的挂起」，不问从它出发是否可达该读。
+4. 「段号相等」被当作「同一次 run」的充分条件，而它只是必要近似。
 5. 误判代价是乘性的：一个挂起点在循环里，错一次就每轮付一对 store/load。
-6. 一个近似、五个所有者：改一次要改五处，各处的解释还不一致（`<=` / `!=` / 「共享同段」）。
 
 ## 2. 目标判据
 
@@ -387,12 +384,30 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 `frame_bytes` 组和 12,511 → 12,384；`spills` 的 `frame` 232 → 217。新增钉子
 `tests/local-loop-exit-not-carried.zig` 由 `check-local-address-reach.py` 精确计数。
 
-### 节点 3：B 类 escape 建模（层 2）
+### 节点 3：B 类 escape 建模（层 2）—— 已落地，预估被证伪
 
-8. `classify` 增加 `br` / `switch_dispatch` / `loop_switch_br` / `try_ptr` 四类边的 carrier 派生，
-   删掉它们对应的 `escape` 分支。
-9. 门与钉子：`check-local-address-reach.py` 的精确计数更新；`tests/local-call-return-address.zig`
-   保持 `address_outlives_run`；新增一个「地址经 `br` 块结果、跨挂起仍进帧」的钉子。
+8. ✓ `classify` 的 `.br` 改判派生：分支把操作数交给块，块的结果就是后续每个消费者点的名字，
+   所以地址留在闭包里；派生目标是 `br.block_inst`，读这个结果的人照常分类。**收益 = 0 B**
+   （语料里一次都不命中，见下），钉子自己那 4 B 是全部。
+9. ✓ 其余三个（`switch_dispatch` / `loop_switch_br` / `try_ptr`+`try_ptr_cold`）**保持闭合**，
+   并写明理由，不进 `classify` 的派生表：
+   - 两个 switch 指令的操作数是 switch 值，Zig 要求它是整数／枚举／错误集／bool ⇒ 地址与载体
+     都进不去，那两条臂按构造不可达；
+   - 两个 try 指令在 `lowerTries` 之后就不是 body 成员了（body 里躺的是 flag／payload 替身），
+     `buildUsersIndex` 只收录 `seg_of` 命中的指令 ⇒ 它们永远不会以“user”的身份出现；地址流经
+     替身，照常被判。若哪天出现新的发射形状落到这两条臂上，闭合是唯一安全答案。
+10. ✓ 门与钉子：`check-local-address-reach.py` 加 `local-br-block-result`，精确计数
+    `total=2 stack=1 frame=1`，并额外断言该例**不得**出现 `address_outlives_run`（块结果不再算
+    发布）。钉子 `tests/local-br-block-result.zig` 两个 zfn 一正一反：读在挂起之后 ⇒ 进帧（值断言
+    17），读全在挂起之前 ⇒ 留栈（值断言 23）。
+
+**预估被证伪的过程**（这条记在这里，因为它是“只降不升”纪律的一个实例）：计划里写的是
+“B 类缺口 42 行／36 例”，那是 `address_outlives_run` 的**全部**读数，不是那四个 tag 的。加一行
+`address-escape: inst=… tag=… state=…` 临时日志跑全量语料后，逃逸分类的实际构成是
+普通调用（`call`）压倒多数，其次 `z_call`、`ret_safe`、`store` 到未知目标、`assembly`，以及
+`@intFromPtr` 之后的整数运算（`rem`／`bit_and` —— 它们走 `bitcast` 的 `.address` 派生，转成整数
+后算术就落进 `else` 的闭合臂）。这五类全是 A 类（§7），不做。四个 B 标记里只有 `br` 可命中，
+而且语料里 0 次。日志已删除，没有留下第二个判据。
 
 ### 节点 4：spawn 展开审计改读支配（已裁定）
 
@@ -475,3 +490,24 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 上表两列都含 661 例。新钉 `tests/local-loop-exit-not-carried.zig` 加进来之后（**662 例**）是：
 650 例有帧 / 1,144 帧、组和 **12,406 B**、均帧 14.0；`alloc-placement` total=500 stack=**97**
 frame=**403**（新钉自己的 6 个局部里 2 个留栈、4 个进帧）。
+
+## 12. 节点 3 的读数（指纹 `38e917d2…`，Debug，**663 例**）
+
+同一语料前后对比用 stash 实验做（两次都是 663 例，只差 `.br` 那条派生），所以差值是逐例可查的：
+
+| 量 | 块结果算逃逸 | 块结果是派生 |
+|---|---|---|
+| 帧组和 | 12,430 B | **12,426 B**（−4） |
+| 逐例差异 | — | 只有 `local-br-block-result`：36 → 32 B |
+| `locals` 放置 frame | 509 | **508** |
+
+其余 662 例逐例 Δ0 —— 与逃逸普查一致：语料里 `br` 一次都没当过逃逸，「42 行／36 例」的预估
+从一开始就指的是 `address_outlives_run` 的全量，不是这四个 tag。
+
+663 例的绝对值：651 例有帧 / 1,146 帧、组和 **12,426 B**、均帧 14.0、padding 3,671；逐组
+`pc` 1,147 ／ `params` 3,591 ／ `locals` 3,337 ／ `spills` 1,329 ／ `child` 3,022；`locals` 放置
+total 1,034 / frame 508；`spills-placement` total 8,617 / frame 218；提升理由
+`crosses_suspend` 362/207 ＋ `address_outlives_run` 42/36（与节点 2 同，**没有**因为这次改动变化：
+那 42 个局部走的是调用／返回／未知目标存储／asm／整数运算）。语料 **663/663**（Debug ＋
+ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-only）＋ reject
+**98/98** ＋ 单测 **76/76** ＋ 门 **40/40**。

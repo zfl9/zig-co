@@ -264,8 +264,9 @@ Frame(f) = {
 的路径不算跨挂起。
 
 第 ③ 条按**地址派生闭包**判定：从 `alloc` 出发，沿指针运算、字段/切片、`@ptrCast`/`@alignCast`、
-optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返等可追踪派生传播；只有派生后的真实存储
-访问（`load`/`store`/`ptr_elem_val`/`slice_elem_val`/`memset`/`memcpy` 等）和 drive 实参过第 ② 条。
+optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返、块结果（`br` 的操作数交给块，块的
+结果就是后续消费者的名字）等可追踪派生传播；只有派生后的真实存储访问
+（`load`/`store`/`ptr_elem_val`/`slice_elem_val`/`memset`/`memcpy` 等）和 drive 实参过第 ② 条。
 派生指令本身若与 alloc 之间隔着挂起，也是一次跨 run 的地址观察，按第 ② 条进帧（零宽地址的稳定性即此形状）。
 读不懂的 tag、追不到的派生和任何存储发布仍然一律进帧，这是没有形式化健全性证明时的 fail-closed 边界。
 `@spawn`/`@resume`/`@cancel` 的用户操作数按 §6.7 第 8 条归为 drive 实参，不再一律触发第 ③ 条；

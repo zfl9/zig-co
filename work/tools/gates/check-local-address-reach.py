@@ -16,6 +16,11 @@ suspension written between the two and reports no such line. Both end in the sam
 
 The counts are summed per case, not per zfn: a case may contain several independent shapes, and the
 pin is that each side of the rule is reached somewhere in the case.
+
+`local-br-block-result` covers the one value the escape table used to close: a pointer delivered through
+a block's result. The branch hands the value to the block and the block's result is what the later
+consumer names, so the address stays inside the closure -- the placement question is only whether a
+suspension stands between the storage and a read, which is why the case has one zfn of each kind.
 """
 
 import re
@@ -30,6 +35,7 @@ from pins import run_pins, sum_event_fields  # noqa: E402 (sibling helper, locat
 
 CASES = (
     "local-loop-exit-not-carried",
+    "local-br-block-result",
     "local-derived-address-same-segment",
     "local-derived-address-cross-segment",
     "local-derived-address-loop-carried",
@@ -57,6 +63,9 @@ EXACT = {
     "local-drive-arg-same-run": {"total": 1, "stack": 1, "frame": 0},
     "local-drive-arg-cross-segment": {"total": 1, "stack": 0, "frame": 1},
     "local-call-return-address": {"total": 1, "stack": 0, "frame": 1},
+    # One local per zfn: the block-result address read after the yield is promoted, the one whose
+    # reads all precede the yield stays. Treating a block result as an escape reads 0/2 here.
+    "local-br-block-result": {"total": 2, "stack": 1, "frame": 1},
 }
 
 
@@ -89,6 +98,11 @@ def main() -> int:
         faults.append("local-call-return-address: address_outlives_run reason not reached")
     if "local-promotion: reason=crosses_suspend" not in pins.text("local-drive-arg-cross-segment"):
         faults.append("local-drive-arg-cross-segment: crosses_suspend reason not reached")
+    br_text = pins.text("local-br-block-result")
+    if "local-promotion: reason=crosses_suspend" not in br_text:
+        faults.append("local-br-block-result: crosses_suspend reason not reached")
+    if "address_outlives_run" in br_text:
+        faults.append("local-br-block-result: a block result is still read as an escape")
     if faults:
         sys.exit("local address placement broken: " + "; ".join(faults))
     return 0

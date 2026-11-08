@@ -8005,12 +8005,27 @@ const LocalAddressFlow = struct {
             .atomic_rmw,
             .cmpxchg_weak,
             .cmpxchg_strong,
-            .br,
+            // The switch arms read the value a `switch_dispatch` wrote, and Zig requires a switch
+            // operand to be an integer, enum, error set or bool, so no address or carrier can occupy
+            // one. The try arms name an instruction the lowering took apart before the walk: what the
+            // body lays down are the flag and payload stand-ins, and those carry the address flow.
+            // Both stay closed rather than unmodeled: a shape that reaches them is one this table
+            // does not understand.
             .switch_dispatch,
             .loop_switch_br,
             .try_ptr,
             .try_ptr_cold,
             => return .{ .escape = true },
+
+            // A branch hands its operand to the block, and the block's result is what every later
+            // consumer names: the address travels through a value the analysis still follows, and the
+            // reads of that result are classified like any other. Writing the block's result slot is
+            // not a memory access here -- the slot is how the value moves, not where the local lives.
+            .br => {
+                const branch = dataOf(self.sema, user).br;
+                if (!refIs(branch.operand, tracked)) return .{};
+                return .{ .derive = tracked_state, .derive_target = branch.block_inst };
+            },
 
             .load => {
                 return switch (tracked_state) {

@@ -46,6 +46,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `glossary` | `check-glossary-anchors.py` | every code anchor in `docs/glossary.md` still names a symbol that exists |
 | `spec-refs` | `check-spec-refs.py` | a test comment states the constraint it relies on instead of a spec section number; the allowlist baseline is empty and only shrinks |
 | `source-doc-refs` | `check-source-doc-refs.py` | a compiler comment states the rule instead of naming a file under `docs/`; silent on upstream files that cite upstream's own docs |
+| `local-address-reach` | `check-local-address-reach.py` | a local's placement is the observable: the derived-address, block-result, drive-argument and ordinary-call pins keep their exact stack/frame counts, and the reason lines separate a crossing the loop carries back around the read from an ordinary one |
 | `placement-reach` | `check-placement-reach.py` | every delivery keeps all of its placements reachable (call results, container slots, resume values) |
 | `dispatch-shape` | `check-dispatch-shape.py` | a lowered zfn resumes through a switch over dense indexes, not through a computed address |
 | `zcall-frame-transfer` | `check-zcall-frame-transfer.py` | a direct zcall calls with the hidden triple: the caller stores the user parameters into the child frame and never loads them back, and the callee reads them from its own frame |
