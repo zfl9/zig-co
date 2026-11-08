@@ -515,7 +515,7 @@ comptime 助手要把这三个位置算进去（`AstGen.z_hidden_param_count`）
 7. **地址稳定性**（§4 决策，前瞻）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，
    由提升集全覆盖保证合法程序中不出现（已实施 ✓：按地址派生闭包判定；同 run 派生访问可留栈，跨挂起访问、
    跨 run 派生观察和任何逃逸进帧；行走未枚举的引用由 `missed_ref` 兜底进帧并上报；
-   `tests/frame-addr-taken-cross-suspend.zig` 钉住四种跨段形状）。
+   `tests/frame-addr-taken-cross-suspend.zig` 钉住四种跨挂起形状）。
 8. **drive 实参的存活边界**（用户裁定 2026-11-04）✓：`&local` 交给 `@spawn`/`@resume`/`@cancel` 之后，
    指针只在**那一次 drive** 内有效 —— drive 的同步执行不会离开 caller 的段（段边界是 caller 自己指令流上的
    挂起点），所以“当前段有效”的地址在整次调用内有效、之后不再有效。目标 task 在**后续 run** 里再访问该地址
@@ -621,7 +621,7 @@ comptime 助手要把这三个位置算进去（`AstGen.z_hidden_param_count`）
 - 方向纪律：多存/多载（废操作）✅ 安全；漏存/误改写 ❌ 致命。与提升集"宁可多提"同源。
 - R 头物化（resuming payload load／result slot load）视为 R 内 def，走同一套规则。
 - 无家值专用：本节只管纯 SSA 值（算术结果/const/call 结果…）；有家变量（alloc）见 §4，
-  两者泾渭分明（`var x` 上浮 `x+=1` 跨段是搬家问题，不是拷值问题）。（2026-09-05 并入时补）
+  两者泾渭分明（`var x` 上浮 `x+=1` 跨挂起是搬家问题，不是拷值问题）。（2026-09-05 并入时补）
 
 ### 5. 复用 vs 重写
 

@@ -326,7 +326,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `placement-reach` 门会失败。`total` 不含零宽操作数。
 - `spills-placement: total=... frame=... off_frame=... frame_bytes=...` ——
   每个落成的帧上，发射顺序提供了多少个寄存器值定义（`total`）、其中多少个实际拿到帧槽
-  （`frame`）；`off_frame` 是同段留寄存器或不占槽的零宽定义，`frame_bytes` 是实际
+  （`frame`）；`off_frame` 是同 run 留寄存器或不占槽的零宽定义，`frame_bytes` 是实际
   槽的字节和。`work/tools/instruments/frame-bytes.py` 聚合比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
   会把同一个体数两次。
 - `call-result-placement: total=... direct=... stack=... frame=...

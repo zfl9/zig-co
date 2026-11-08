@@ -662,7 +662,8 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
   换读者一次解码。
 - **不造**：自造双字母前缀（`sa_*` 指 `spawn_alloc`）、把“真概念”压成单字母（`l` 指 liveness；
   不要用 `R` 作返回类型记号；spec 的 `S`/`R` 数据流记号是唯一例外，定义处已注明）。
-- **领域缩写**：`seg` = segment（帧槽组/段号语境，保留）；`arity` 只作为代码规则名保留
+- **领域缩写**：`seg` = segment **已退役**（段号判据没有了，代码里也没有 `seg_of`；不要再新造
+  `seg` 名字）；`arity` 只作为代码规则名保留
   （`checkZCallArity`），注释与用户报文写 `argument count` / `parameter count`；测试文件名沿
   既有的连字符 token（`arg-count` / `arg-type` / `arg-missing`），不写 `arity`，也不为了统一
   把 `arg-*` 展开成 `argument-*`。
