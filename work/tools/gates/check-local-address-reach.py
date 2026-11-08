@@ -3,10 +3,16 @@
 
 The local promotion rule is an optimization: a local left in the frame still runs, so the value
 assertions in the corpus cannot distinguish a working closure from one that stopped recognizing a
-safe derivation. These pins make the placement counts the observable. The same-segment case must
-keep every local on the stack, the cross-segment and ordinary-call cases must move theirs into the
-frame, the loop pin must report `loop_carried`, and the two spawn pins must distinguish a drive
-argument in the spawn's own run from one whose pointer value crossed a suspension first.
+safe derivation. These pins make the placement counts the observable. The same-run case must keep
+every local on the stack, the cross-run and ordinary-call cases must move theirs into the frame, and
+the two spawn pins must distinguish a drive argument in the spawn's own run from one whose pointer
+value crossed a suspension first.
+
+The reason lines separate the shapes the counts cannot: `local-derived-address-loop-carried` is
+reached by a suspension the loop carries back around the read, which the lowering names in a
+`live-across-suspend: kind=local` line, while `local-derived-address-cross-segment` is reached by a
+suspension written between the two and reports no such line. Both end in the same promotion reason
+(`crosses_suspend`), so the event is what tells a loop-carried crossing from an ordinary one.
 
 The counts are summed per case, not per zfn: a case may contain several independent shapes, and the
 pin is that each side of the rule is reached somewhere in the case.
@@ -23,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins, sum_event_fields  # noqa: E402 (sibling helper, located by its own marker)
 
 CASES = (
+    "local-loop-exit-not-carried",
     "local-derived-address-same-segment",
     "local-derived-address-cross-segment",
     "local-derived-address-loop-carried",
@@ -35,8 +42,15 @@ ALLOC_LINE = re.compile(r"alloc-placement: total=(\d+) stack=(\d+) frame=(\d+)")
 
 # A case's expected aggregate placement. `same` and `drive-same` keep every local on the stack;
 # `cross`, `drive-cross` and the ordinary call move them into the frame. `loop` has two locals
-# (the array and the loop-switch materialization), both carried by the back edge.
+# (the array and the loop-switch materialization), both separated by a suspension the loop carries
+# back around the read.
 EXACT = {
+    # Two zfns, both counted: the loop that exits after its suspension carries nothing around, so only
+    # its loop counter -- read at the head, written by the continue expression after the yield -- is
+    # promoted, and its two array-driven locals stay on the stack. The control loop comes back around,
+    # so all three of its locals are promoted. A rule that framed the first shape too reads 5 here,
+    # and one that kept the second on the stack reads 1.
+    "local-loop-exit-not-carried": {"total": 6, "stack": 2, "frame": 4},
     "local-derived-address-same-segment": {"total": 5, "stack": 5, "frame": 0},
     "local-derived-address-cross-segment": {"total": 6, "stack": 0, "frame": 6},
     "local-derived-address-loop-carried": {"total": 2, "stack": 0, "frame": 2},
@@ -59,16 +73,22 @@ def main() -> int:
         for name, expected in want.items():
             if got[name] != expected:
                 faults.append(f"{case}: {name}={got[name]}, want {expected}")
-    # The reason lines are what make the loop and escape pins distinguishable from a segment
-    # mismatch that happens to produce the same counts.
-    if "local-promotion: reason=loop_carried" not in pins.text("local-derived-address-loop-carried"):
-        faults.append("local-derived-address-loop-carried: loop_carried reason not reached")
-    if "local-promotion: reason=different_segment" not in pins.text("local-derived-address-cross-segment"):
-        faults.append("local-derived-address-cross-segment: different_segment reason not reached")
+    # The reason and event lines are what make the loop and escape pins distinguishable from a
+    # crossing that happens to produce the same counts.
+    loop_text = pins.text("local-derived-address-loop-carried")
+    if "local-promotion: reason=crosses_suspend" not in loop_text:
+        faults.append("local-derived-address-loop-carried: crosses_suspend reason not reached")
+    if "live-across-suspend: kind=local" not in loop_text:
+        faults.append("local-derived-address-loop-carried: no crossing the loop carries back")
+    cross_text = pins.text("local-derived-address-cross-segment")
+    if "local-promotion: reason=crosses_suspend" not in cross_text:
+        faults.append("local-derived-address-cross-segment: crosses_suspend reason not reached")
+    if "live-across-suspend: kind=local" in cross_text:
+        faults.append("local-derived-address-cross-segment: crossing reported as loop-carried")
     if "local-promotion: reason=address_outlives_run" not in pins.text("local-call-return-address"):
         faults.append("local-call-return-address: address_outlives_run reason not reached")
-    if "local-promotion: reason=different_segment" not in pins.text("local-drive-arg-cross-segment"):
-        faults.append("local-drive-arg-cross-segment: different_segment reason not reached")
+    if "local-promotion: reason=crosses_suspend" not in pins.text("local-drive-arg-cross-segment"):
+        faults.append("local-drive-arg-cross-segment: crosses_suspend reason not reached")
     if faults:
         sys.exit("local address placement broken: " + "; ".join(faults))
     return 0

@@ -340,13 +340,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/tools/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是它**活在哪**
-  （`z_inst` 槽／`container`／`spill`）。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
-  就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。而 `local-promotion: reason=loop_carried`
-  里的 loop-carried 说的是**回边携带**，是另一个概念——两者不共用词根，`grep live-across-suspend`
-  与 `grep loop_carried` 各查各的。
+  （`z_inst` 槽／`container`／`spill`／`local`）。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
+  就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。这行只在**发射序看不出的那一种**上打：
+  读在挂起之前写下、而环回把它带到挂起之后再跑一次。其余跨挂起由位置本身就能读出，不必再记一行。
+  判定用的是同一张图（`SuspensionGraph`），提升理由因此只有一个 `crosses_suspend`——理由名说判据，
+  事件说形态，`grep live-across-suspend` 与 `grep crosses_suspend` 各查各的。
 - `local-promotion: reason=...` / `local-promotion-also: inst=... reason=... also_reason=...` /
   `local-no-segment: role=def|use tag=... is_member=...` / `alloc-placement: total=... stack=... frame=...` /
-  `store-of-alloc: context=... inst=... air_len=...` —— 提升、段、按需放置三种分析要 grep 的分类行
+  `store-of-alloc: context=... inst=... air_len=...` —— 提升、跨挂起判定、按需放置三种分析要 grep 的分类行
   （原始计数记录在 git 历史；机制判据与实测读数见
   `docs/discussions/2026-10-26-promotion-and-spill-on-demand.md` 与 `docs/perf-baseline.md`，
   其中帧字节那行是唯一有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的

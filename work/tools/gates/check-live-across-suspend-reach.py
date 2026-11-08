@@ -1,30 +1,32 @@
 #!/usr/bin/env python3
-"""Check that the loop-carried criteria stay reachable, for spill sets, z instruction slots and allocs.
+"""Check that the crossings no linear reading can see stay reachable, for spill sets, z instruction
+slots, container slots and allocs.
 
-The lowering decides whether a value survives a suspension by comparing linear positions, and a
-loop's second iteration re-enters the same body it left, so a linear comparison alone cannot see a
-read that the back edge carries. Three rules exist to close that hole, and each names its decision in
-`live-across-suspend: kind=...` when it fires, because every one of them is about a value that has to
-stay reachable across a suspend point: a spill set keeps the value when a use is loop-carried, a z
-instruction slot keeps it for the same reason, and an alloc stays on the stack only when no use is
-loop-carried (the promotion reason names the rule that decided).
+Every placement rule asks the emitted control-flow graph whether a suspension runs between a
+definition and a read. Most crossings sit between the two in emission order, and a linear reading of
+the walk finds those. One shape it cannot: the read is written down *before* the suspension, and the
+loop is what carries it around to run again on the far side. That shape is what costs the frame, and
+each site names it in a `live-across-suspend: kind=...` line when it decides on one: a definition
+that needs a spill slot, a z instruction result that cannot stay in the run, a container slot that has
+to leave the stack, and an alloc that is promoted (the promotion reason `crosses_suspend` names the
+criterion itself).
 
-All three are silent when they stop firing. Losing one is not a compile error, the frame merely
-grows, and the corpus stays green -- which is exactly how the hole this rule closes survived a
-full waterline before it was found. Only a run shows whether a rule was reached, so this gate runs
-the pins with the pass log on and fails when any kind or the loop-carried promotion reason reports
-nothing.
+All four are silent when they stop firing. Losing one is not a compile error, the frame merely
+grows, and the corpus stays green -- which is exactly how the hole these rules close survived a full
+waterline before it was found. Only a run shows whether a rule was reached, so this gate runs the
+pins with the pass log on and fails when any kind or the promotion reason reports nothing.
 
-The pins are three cases chosen for the kinds they reach, and the counts are summed across them: a
+The pins are four cases chosen for the kinds they reach, and the counts are summed across them: a
 refactor may move a hit from one case to another as long as every kind is still reached somewhere.
-`tests/z-inst-slot-loop-carried.zig` reaches the z instruction slot (the one kind with a single
-pin, since the z instruction slot only exists for a value a loop carries),
-`tests/while-let-loop-suspend.zig` reaches the container slot, and
-`tests/control-loop-continue-label.zig` reaches the spill set.
+`tests/z-inst-slot-loop-carried.zig` reaches the z instruction slot (the one kind with a single pin,
+since the z instruction slot only exists for a value a loop carries),
+`tests/while-let-loop-suspend.zig` and `tests/control-loop-continue-label.zig` reach the container
+slot, and `tests/loop-switch-stack-placement.zig` reaches the spill set: a value read on the
+re-dispatch path after a case body suspended.
 
-`live-across-suspend` is the count event; `loop_carried` is a promotion reason, a different concept
-(a use the back edge carries into the next iteration). The two share no spelling, so `grep
-live-across-suspend` and `grep loop_carried` answer different questions.
+`live-across-suspend` is the count event; `crosses_suspend` is the promotion reason that names the
+criterion whichever shape reached it. The two share no spelling, so `grep live-across-suspend` and
+`grep crosses_suspend` answer different questions.
 
 Blind spots, by construction:
   * reachability is not correctness: a rule that fires on every value would pass, and so would one
@@ -50,10 +52,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import Pins, count_event_subjects, run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
-CASES = ("z-inst-slot-loop-carried", "while-let-loop-suspend", "control-loop-continue-label")
+CASES = (
+    "z-inst-slot-loop-carried",
+    "while-let-loop-suspend",
+    "control-loop-continue-label",
+    "loop-switch-stack-placement",
+)
 RUN_ROOT = "work/log/gate-live-across-suspend-reach"
-COUNT_KINDS = ("z_inst", "container", "spill")
-LOOP_CARRIED_REASON = "loop_carried"
+COUNT_KINDS = ("z_inst", "container", "spill", "local")
+CROSSES_REASON = "crosses_suspend"
 SUSPEND_LINE = re.compile(r"live-across-suspend: kind=(\w+) ")
 PROMOTION_LINE = re.compile(r"local-promotion: reason=(\w+)")
 
@@ -94,10 +101,10 @@ def main() -> int:
     if not saw_promotion:
         problems.append("no promotion counts in the pins: is the lowering still printing it?")
     gaps = [kind for kind in COUNT_KINDS if totals[kind] == 0]
-    if promoted.get(LOOP_CARRIED_REASON, 0) == 0:
-        gaps.append(f"promotion:{LOOP_CARRIED_REASON}")
+    if promoted.get(CROSSES_REASON, 0) == 0:
+        gaps.append(f"promotion:{CROSSES_REASON}")
     if gaps:
-        problems.append(f"loop-carried criterion unreachable: no hit for {', '.join(gaps)}")
+        problems.append(f"crossing criterion unreachable: no hit for {', '.join(gaps)}")
     if problems:
         sys.exit("\n".join(problems))
     return 0

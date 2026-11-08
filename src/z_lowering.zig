@@ -3902,8 +3902,6 @@ const UsersCursor = struct {
 const BodyTree = struct {
     /// One walked body. `loop_depth` counts the loop bodies that are this body or enclose it;
     /// `enclosing_loop` names the innermost loop body strictly above it, `null` when no loop does.
-    /// Following that field from any body walks its loop ancestors outermost-ward, which is what
-    /// `commonLoopBody` compares instead of climbing owner links per query.
     const BodyInfo = struct {
         owner: ?Air.Inst.Index,
         body_kind: BodyKind,
@@ -4001,15 +3999,6 @@ const BodyTree = struct {
             if (self.bodies.items[yield_pos.body].body_kind == .loop_body) return true;
         }
         return false;
-    }
-
-    /// The innermost body that is `body_id` itself when that is a loop, or that encloses it
-    /// otherwise. `commonLoopBody` starts from these and continues at each loop body's own
-    /// `enclosing_loop`, so the walk stays on loop ancestors and `null` answers "outside every
-    /// loop" without touching the body map.
-    fn innermostLoop(self: *const BodyTree, body_id: u32) ?u32 {
-        if (self.bodies.items[body_id].body_kind == .loop_body) return body_id;
-        return self.bodies.items[body_id].enclosing_loop;
     }
 
     /// Body id of the child an instruction owns in `body_kind`, keyed by `key` when the kind carries
@@ -6843,6 +6832,11 @@ const SpillPlan = struct {
     }
 };
 
+/// Node id that names no instruction: control leaves the function here (a return, a trap), or a
+/// body has no member to enter. Carried as a value rather than an optional so the control-flow graph
+/// can store one id per node without a second representation of "absent".
+const no_node = std.math.maxInt(u32);
+
 /// Emission-order walk over the plan's bodies. Once the structured control flow is flattened,
 /// the order in which the emitter lays its members down is the only order in which a
 /// definition dominates its uses: a container's child bodies come before the member that
@@ -6871,6 +6865,20 @@ const OrderWalk = struct {
     /// analysis and all three delivery placements), so it belongs to the walk that fixes the order
     /// rather than to any one plan built on top of it.
     users: UsersIndex = .{},
+    /// First member of each body as a node id (an index into `order`), and the link from an
+    /// instruction to the next member of its own body. The control-flow graph reads these instead of
+    /// `order[i + 1]`, because a container's child bodies are laid down between the container and the
+    /// member that follows it: the next element of `order` may be a child body's first instruction.
+    first_of: std.ArrayListUnmanaged(u32) = .empty,
+    next_in_body: InstTable = .{},
+    /// The body each node was recorded under. The lowered-try stand-ins are laid down inside a body
+    /// but are not its members, so `body_tree.body_of` answers nothing for them and the graph needs
+    /// its own record.
+    node_body: std.ArrayListUnmanaged(u32) = .empty,
+    /// Whether `walk` already recorded a body. The cleanup walk starts from the first cleanup body and
+    /// covers everything after it, which includes the bodies its recursive walk already entered, so
+    /// without this guard one body's members are recorded once per covering walk.
+    walked: std.ArrayListUnmanaged(bool) = .empty,
 
     fn deinit(self: *OrderWalk) void {
         self.order.deinit(self.gpa);
@@ -6878,6 +6886,10 @@ const OrderWalk = struct {
         self.seg_of.deinit(self.gpa);
         self.pos_of.deinit(self.gpa);
         self.users.deinit(self.gpa);
+        self.first_of.deinit(self.gpa);
+        self.next_in_body.deinit(self.gpa);
+        self.node_body.deinit(self.gpa);
+        self.walked.deinit(self.gpa);
     }
 
     /// Whether a tabled body lists this instruction.
@@ -6894,45 +6906,68 @@ const OrderWalk = struct {
         try self.order.append(self.gpa, inst);
     }
 
+    /// Record one laid-down instruction and chain it behind the one recorded before it in the same
+    /// body. `previous` lives in the body's own walk frame, so the chain crosses the recursion: the
+    /// member after a container links to the container, not to the child body's last instruction.
+    fn recordMember(
+        self: *OrderWalk,
+        body_id: u32,
+        inst: Air.Inst.Index,
+        previous: *?Air.Inst.Index,
+    ) Zcu.SemaError!void {
+        const node: u32 = @intCast(self.order.items.len);
+        try self.record(inst);
+        if (previous.*) |before| self.next_in_body.set(before, node);
+        alwaysAssert(body_id < self.first_of.items.len, "order walk recorded into an unknown body");
+        if (self.first_of.items[body_id] == no_node) self.first_of.items[body_id] = node;
+        try self.node_body.append(self.gpa, body_id);
+        previous.* = inst;
+    }
+
     fn walk(self: *OrderWalk, body_id: u32) Zcu.SemaError!bool {
+        if (self.walked.items[body_id]) return true;
+        self.walked.items[body_id] = true;
         const members = bodyRefFor(self.sema, self.body_tree, body_id) orelse return false;
+        // The member chain of this body, carried across the recursion so a container's successor is
+        // the member that follows it rather than the first instruction of the body it owns.
+        var previous: ?Air.Inst.Index = null;
         var cursor = members.cursor();
         while (cursor.next()) |inst| {
             switch (tagOf(self.sema, inst)) {
                 .z_yield => {
-                    try self.record(inst);
+                    try self.recordMember(body_id, inst, &previous);
                     try self.suspend_points.append(self.gpa, inst);
                 },
                 .z_call => {
-                    try self.record(inst);
+                    try self.recordMember(body_id, inst, &previous);
                     try self.suspend_points.append(self.gpa, inst);
                 },
                 .block => {
-                    try self.record(inst);
+                    try self.recordMember(body_id, inst, &previous);
                     const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return false;
                     if (!try self.walk(child)) return false;
                 },
                 .dbg_inline_block => {
                     // An inlined call is a block whose body carries the inline debug scope: lay
                     // the body down here and let it hand control back through the same join.
-                    try self.record(inst);
+                    try self.recordMember(body_id, inst, &previous);
                     const child = self.body_tree.childBodyId(inst, .inline_body, .none) orelse return false;
                     if (!try self.walk(child)) return false;
                 },
                 .loop => {
-                    try self.record(inst);
+                    try self.recordMember(body_id, inst, &previous);
                     const child = self.body_tree.childBodyId(inst, .loop_body, .none) orelse return false;
                     if (!try self.walk(child)) return false;
                 },
                 .cond_br => {
-                    try self.record(inst);
+                    try self.recordMember(body_id, inst, &previous);
                     const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse return false;
                     const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse return false;
                     if (!try self.walk(then_id)) return false;
                     if (!try self.walk(else_id)) return false;
                 },
                 .switch_br, .loop_switch_br => {
-                    try self.record(inst);
+                    try self.recordMember(body_id, inst, &previous);
                     // Name the view: it copies the extra table's pointer and length, so the window it
                     // is good for ends at the next append (the trap `writeSwitchBody` documents).
                     // This walk records into its own lists and appends nothing, so the case slices
@@ -6952,20 +6987,529 @@ const OrderWalk = struct {
                     // stands in its place; the error path is a body like any other and the
                     // suspend points inside it take their segments in emission order.
                     const lowered = self.try_lowered.get(inst) orelse return false;
-                    try self.record(lowered.flag);
-                    try self.record(lowered.payload);
+                    try self.recordMember(body_id, lowered.flag, &previous);
+                    try self.recordMember(body_id, lowered.payload, &previous);
                     const child = self.body_tree.childBodyId(inst, .try_body, .none) orelse return false;
                     if (!try self.walk(child)) return false;
                 },
                 else => {
                     if (isContainerTag(tagOf(self.sema, inst))) return false;
-                    try self.record(inst);
+                    try self.recordMember(body_id, inst, &previous);
                 },
             }
         }
         return true;
     }
 };
+
+/// How a suspension stands between a definition and a read of it. The first three are the answers the
+/// placement rules act on; `unknown` is the conservative one, for an instruction the walk never laid
+/// down, and it counts as a crossing.
+const Separation = enum {
+    /// No suspension runs between them: one run holds both, and the storage keeps its stack home.
+    one_run,
+    /// A suspension between them in emission order. A position comparison sees this shape too, which
+    /// is what the segment criterion reduced to when nothing re-entered.
+    forward,
+    /// A suspension laid down *after* the read that reaches it again around a cycle, so the second
+    /// execution of the read runs on the far side of it. Emission order cannot express this: the read
+    /// is written down once and the back edge is what re-runs it.
+    back_edge,
+    /// One side is not a node of the graph, so the question cannot be answered. A frame slot costs
+    /// bytes; a read of storage a suspension destroyed is a wrong answer.
+    unknown,
+};
+
+/// The control-flow graph of the emission order with its suspend points marked, and the rows that
+/// answer the question every placement rule asks: does this read run with the definition that produced
+/// the value, or in a later run?
+///
+/// Nodes are indices into `OrderWalk.order`, so a node id is also the emission position of the
+/// instruction. Edges are the branches the emitter will lay down, derived from the member links the
+/// order walk recorded: the graph describes the emitted body without the emitter having run, which it
+/// cannot, because the emitter needs the frame this graph sizes.
+///
+/// A "run" is what one drive executes between two suspensions. A read runs with the value only when
+/// both halves hold, and each half alone is wrong in a way the corpus has a shape for:
+///   * the read is reachable from the definition at all (`reaches`). A cleanup body is entered from
+///     the cancel arm and from no ordinary instruction, so nothing reaches it; the value it reads is
+///     the one a previous run left behind, and without this half a def read only there would look
+///     like it never leaves its run.
+///   * no suspension runs between them (`can_reach_suspend` against `cut_rows`). Reachability alone
+///     would accept a read at the loop head that the back edge carries past a suspension, and that
+///     read gets the storage the suspension destroyed.
+const SuspensionGraph = struct {
+    gpa: std.mem.Allocator,
+    /// Successor lists in compressed form: `succ[offsets[node]..offsets[node + 1]]`, zero-length for
+    /// an instruction control does not leave.
+    offsets: []u32 = &.{},
+    succ: []u32 = &.{},
+    /// Words per suspend-set row: the suspend-point count rounded up to whole words.
+    words: usize = 0,
+    /// Suspend points reachable from a node.
+    can_reach_suspend: []u64 = &.{},
+    /// Suspend points whose continuation reaches a node.
+    resumes_can_reach: []u64 = &.{},
+    /// The node a suspend point resumes at, `no_node` for every other node. It is what lets a `zcall`
+    /// result and a `@yield` resume value start their live range after the resume instead of at the
+    /// instruction that produced them.
+    resume_of: []u32 = &.{},
+    /// The suspend ordinal of a node, `no_node` for every other node. A value a suspend point delivers
+    /// must not be reported as crossing that same point: it comes into existence on the far side of it.
+    ordinal_of: []u32 = &.{},
+    /// Suspend node per ordinal; the seed of the resume-reach sweep and of `cut_rows`.
+    suspend_nodes: []u32 = &.{},
+    /// Scratch for the one definition `scratch_def` names, rebuilt when the query moves to another
+    /// definition: the nodes reachable from its live range, and the resume-reach rows with the paths
+    /// that come back through it cut. Both are per-definition fixed points, and a placement decision
+    /// asks about every read of one definition.
+    reach: []u64 = &.{},
+    cut_rows: []u64 = &.{},
+    scratch_def: u32 = no_node,
+
+    fn deinit(self: *SuspensionGraph) void {
+        const gpa = self.gpa;
+        gpa.free(self.offsets);
+        gpa.free(self.succ);
+        gpa.free(self.can_reach_suspend);
+        gpa.free(self.resumes_can_reach);
+        gpa.free(self.resume_of);
+        gpa.free(self.ordinal_of);
+        gpa.free(self.suspend_nodes);
+        gpa.free(self.reach);
+        gpa.free(self.cut_rows);
+        self.* = .{ .gpa = gpa };
+    }
+
+    fn successors(self: *const SuspensionGraph, node: u32) []const u32 {
+        return self.succ[self.offsets[node]..self.offsets[node + 1]];
+    }
+
+    /// Whether a suspension stands between a definition and a read of it, and in which direction.
+    ///
+    /// A definition that *is* a suspend point -- a `zcall` result, a `@yield` resume value -- becomes
+    /// available only after the resume, so its live range starts at the continuation. An instruction no
+    /// body lists cannot be answered, and the answer is then a separation: the conservative side costs
+    /// frame bytes, while a missed crossing is a read of storage the suspension destroyed.
+    fn separation(
+        self: *SuspensionGraph,
+        order_walk: *const OrderWalk,
+        def: Air.Inst.Index,
+        use: Air.Inst.Index,
+    ) Separation {
+        const def_node = order_walk.pos_of.get(def) orelse return .unknown;
+        const use_node = order_walk.pos_of.get(use) orelse return .unknown;
+        const start = self.runStart(def_node) orelse return .unknown;
+        self.ensureScratch(def_node);
+        if (!bitSet(self.reach, use_node)) {
+            // No run of the definition reaches this read at all: it sits in a body entered from
+            // elsewhere (a cleanup body is entered from the cancel arm, from no ordinary instruction),
+            // so the value it reads is one a previous run left behind. There is no suspension to point
+            // at, and emission order is all that is left to say which way it runs.
+            return if (use_node <= start) .back_edge else .forward;
+        }
+        // Node ids are emission positions, so a witness laid down at or after the read is the shape no
+        // position comparison can express: the read is written down once, and only the graph sees the
+        // loop carry it around to run again on the far side of that suspension.
+        var shape: Separation = .one_run;
+        const reached = rowOf(self.can_reach_suspend, self.words, start);
+        const arrived = rowOf(self.cut_rows, self.words, use_node);
+        const except_ordinal = self.ordinal_of[def_node];
+        for (reached, arrived, 0..) |left, right, word| {
+            var both = left & right;
+            // The definition's own suspend point: a value a `zcall` or `@yield` delivers does not have
+            // to survive the suspension that delivered it, so that ordinal never counts, however many
+            // paths lead back to the point.
+            if (except_ordinal != no_node and except_ordinal / 64 == word) {
+                both &= ~(@as(u64, 1) << @intCast(except_ordinal % 64));
+            }
+            while (both != 0) {
+                const bit: u32 = @intCast(@ctz(both));
+                both &= both - 1;
+                const witness = self.suspend_nodes[@as(u32, @intCast(word)) * 64 + bit];
+                if (witness != no_node and witness >= use_node) return .back_edge;
+                shape = .forward;
+            }
+        }
+        return shape;
+    }
+
+    /// Whether a suspension runs between a definition and a read of it: `true` when the read does not
+    /// run with the value, so the definition needs a frame slot.
+    fn crossesSuspend(
+        self: *SuspensionGraph,
+        order_walk: *const OrderWalk,
+        def: Air.Inst.Index,
+        use: Air.Inst.Index,
+    ) bool {
+        return self.separation(order_walk, def, use) != .one_run;
+    }
+
+    /// Whether a suspension separates two instructions in either direction, so that no run holds
+    /// both. Unlike `separation` neither side is a definition: neither re-establishes anything by
+    /// running again, so the answer is the conjunction of the two directions.
+    fn separatedBySuspend(
+        self: *SuspensionGraph,
+        order_walk: *const OrderWalk,
+        a: Air.Inst.Index,
+        b: Air.Inst.Index,
+    ) bool {
+        if (self.separation(order_walk, a, b) == .one_run) return false;
+        return self.separation(order_walk, b, a) != .one_run;
+    }
+
+    /// The node a live range starting at `node` begins at: a suspend point delivers its value only
+    /// after the resume, so the first instruction of the new run is where its storage first holds the
+    /// value.
+    fn runStart(self: *const SuspensionGraph, node: u32) ?u32 {
+        if (self.ordinal_of[node] == no_node) return node;
+        const continuation = self.resume_of[node];
+        return if (continuation == no_node) null else continuation;
+    }
+
+    /// Build the two per-definition sets `separation` asks for.
+    fn ensureScratch(self: *SuspensionGraph, def_node: u32) void {
+        if (self.scratch_def == def_node) return;
+        self.scratch_def = def_node;
+        @memset(self.reach, 0);
+        @memset(self.cut_rows, 0);
+        // A suspend point whose continuation the emitter never wrote has no run after it; nothing is
+        // reachable from it and no resume row can be seeded, which leaves every read separated.
+        const start = self.runStart(def_node) orelse return;
+        setBit(self.reach, start);
+        const node_count: u32 = @intCast(self.offsets.len - 1);
+        var changed = true;
+        while (changed) {
+            changed = false;
+            for (0..node_count) |node_usize| {
+                const node: u32 = @intCast(node_usize);
+                if (!bitSet(self.reach, node)) continue;
+                for (self.successors(node)) |successor| {
+                    if (bitSet(self.reach, successor)) continue;
+                    setBit(self.reach, successor);
+                    changed = true;
+                }
+            }
+        }
+        // The resume rows the read is asked against, with the paths that come back around through the
+        // definition cut: a definition inside a loop runs again on the next iteration and produces a
+        // fresh value, so a read the loop reaches by re-running the definition reads that new one.
+        // Without the cut, `load; add_safe` with a suspend later in the same loop body reports a
+        // crossing no execution can take.
+        @memset(self.cut_rows, 0);
+        for (self.suspend_nodes) |node| {
+            if (node == no_node) continue;
+            const ordinal = self.ordinal_of[node];
+            if (ordinal == no_node) continue;
+            const continuation = self.resume_of[node];
+            if (continuation == no_node) continue;
+            // A definition that is itself the first instruction of the resumed run is produced by that
+            // resume, so it does not cross it; seeding there would hand its ordinal to every successor.
+            if (continuation == def_node) continue;
+            setOrdinal(rowOf(self.cut_rows, self.words, continuation), ordinal);
+        }
+        changed = true;
+        while (changed) {
+            changed = false;
+            for (0..node_count) |node_usize| {
+                const node: u32 = @intCast(node_usize);
+                const row = rowOf(self.cut_rows, self.words, node);
+                for (self.successors(node)) |successor| {
+                    if (successor == def_node) continue;
+                    if (unionRow(rowOf(self.cut_rows, self.words, successor), row)) changed = true;
+                }
+            }
+        }
+    }
+};
+
+/// One suspend-set row of `node`.
+fn rowOf(rows: []u64, words: usize, node: u32) []u64 {
+    const base = @as(usize, node) * words;
+    return rows[base .. base + words];
+}
+
+/// Union `source` into `target`; the answer is whether anything was added, which is what drives the
+/// fixed-point sweeps.
+fn unionRow(target: []u64, source: []const u64) bool {
+    var added = false;
+    for (target, source) |*slot, bits| {
+        const merged = slot.* | bits;
+        if (merged != slot.*) {
+            slot.* = merged;
+            added = true;
+        }
+    }
+    return added;
+}
+
+fn setOrdinal(row: []u64, ordinal: u32) void {
+    row[ordinal / 64] |= @as(u64, 1) << @intCast(ordinal % 64);
+}
+
+/// One node bit in a bitset over nodes.
+fn bitSet(bits: []const u64, node: u32) bool {
+    return bits[node / 64] & (@as(u64, 1) << @intCast(node % 64)) != 0;
+}
+
+fn setBit(bits: []u64, node: u32) void {
+    bits[node / 64] |= @as(u64, 1) << @intCast(node % 64);
+}
+
+/// Record one successor, unless there is none: a body that runs off its end into nothing (the entry
+/// body's, a cleanup's, a terminator's) ends the path.
+fn appendEdge(edges: *std.ArrayListUnmanaged(u32), gpa: std.mem.Allocator, node: u32) Zcu.SemaError!void {
+    if (node == no_node) return;
+    try edges.append(gpa, node);
+}
+
+/// The node a body starts at, or `no_node` when it holds no member: an empty arm falls straight
+/// through to the container's join.
+fn bodyEntry(order_walk: *const OrderWalk, body_id: u32) u32 {
+    if (body_id == no_node or body_id >= order_walk.first_of.items.len) return no_node;
+    return order_walk.first_of.items[body_id];
+}
+
+/// The node control reaches after `node` when it stays in the same body: the next member, or whatever
+/// the end of that body continues into.
+fn fallThrough(
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+    order_walk: *const OrderWalk,
+    node: u32,
+) u32 {
+    if (node == no_node) return no_node;
+    const inst = order_walk.order.items[node];
+    if (order_walk.next_in_body.get(inst)) |next| return next;
+    return fallOffBody(sema, body_tree, order_walk, order_walk.node_body.items[node]);
+}
+
+/// Where the end of a body continues. A loop body that runs out the bottom re-enters its own head --
+/// that is the back edge, and it is the only one the emitter writes without a `repeat`. The entry and
+/// cleanup bodies are entered from outside the control flow (the prologue and the cancel arm), so
+/// their end goes nowhere. Every other body belongs to a container and continues at that container's
+/// join.
+fn fallOffBody(
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+    order_walk: *const OrderWalk,
+    body_id: u32,
+) u32 {
+    if (body_id == no_node) return no_node;
+    const info = body_tree.bodies.items[body_id];
+    switch (info.body_kind) {
+        .loop_body => return bodyEntry(order_walk, body_id),
+        .main, .cleanup_body => return no_node,
+        else => {},
+    }
+    const owner = info.owner orelse return no_node;
+    return containerContinuation(sema, body_tree, order_walk, owner);
+}
+
+/// The node a container's join starts at: the member that follows the container in the container's
+/// own body. A lowered try has no member of its own standing in the flow, so its join is read from the
+/// payload stand-in, which is what the consumers of the try's value follow.
+fn containerContinuation(
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+    order_walk: *const OrderWalk,
+    container: Air.Inst.Index,
+) u32 {
+    if (order_walk.pos_of.get(container)) |node| return fallThrough(sema, body_tree, order_walk, node);
+    const lowered = order_walk.try_lowered.get(container) orelse return no_node;
+    const payload_node = order_walk.pos_of.get(lowered.payload) orelse return no_node;
+    return fallThrough(sema, body_tree, order_walk, payload_node);
+}
+
+/// The node a container's child body starts at, falling through to the container's join when the body
+/// is empty.
+fn containerEntry(
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+    order_walk: *const OrderWalk,
+    node: u32,
+    body_id: u32,
+) u32 {
+    const entry = bodyEntry(order_walk, body_id);
+    return if (entry == no_node) fallThrough(sema, body_tree, order_walk, node) else entry;
+}
+
+/// Build the control-flow graph over the order the walk fixed, then close the two bitsets under its
+/// edges.
+fn buildSuspensionGraph(
+    gpa: std.mem.Allocator,
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+    order_walk: *const OrderWalk,
+) Zcu.SemaError!SuspensionGraph {
+    const node_count: u32 = @intCast(order_walk.order.items.len);
+    const suspension_count: usize = order_walk.suspend_points.items.len;
+    const words = (suspension_count + 63) / 64;
+    var graph = SuspensionGraph{ .gpa = gpa };
+    errdefer graph.deinit();
+    graph.words = words;
+    graph.offsets = try gpa.alloc(u32, @as(usize, node_count) + 1);
+    graph.resume_of = try gpa.alloc(u32, node_count);
+    @memset(graph.resume_of, no_node);
+    graph.ordinal_of = try gpa.alloc(u32, node_count);
+    @memset(graph.ordinal_of, no_node);
+    graph.suspend_nodes = try gpa.alloc(u32, suspension_count);
+    @memset(graph.suspend_nodes, no_node);
+    const row_count = @as(usize, node_count) * words;
+    graph.can_reach_suspend = try gpa.alloc(u64, row_count);
+    @memset(graph.can_reach_suspend, 0);
+    graph.resumes_can_reach = try gpa.alloc(u64, row_count);
+    @memset(graph.resumes_can_reach, 0);
+    graph.reach = try gpa.alloc(u64, @as(usize, node_count + 63) / 64);
+    @memset(graph.reach, 0);
+    graph.cut_rows = try gpa.alloc(u64, row_count);
+    @memset(graph.cut_rows, 0);
+
+    // A lowered try is laid down as two stand-ins plus the branch that reads the flag, so the pair -- not
+    // the try instruction -- carries the branch: the flag runs into the payload, and the payload chooses
+    // between the try body (error path) and the try's continuation (success path).
+    var try_flag_to_payload: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+    defer try_flag_to_payload.deinit(gpa);
+    var try_payload_to_body: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+    defer try_payload_to_body.deinit(gpa);
+    var lowered_it = order_walk.try_lowered.iterator();
+    while (lowered_it.next()) |entry| {
+        const flag_node = order_walk.pos_of.get(entry.value_ptr.flag) orelse continue;
+        const payload_node = order_walk.pos_of.get(entry.value_ptr.payload) orelse continue;
+        try try_flag_to_payload.put(gpa, flag_node, payload_node);
+        const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse continue;
+        try try_payload_to_body.put(gpa, payload_node, try_body);
+    }
+
+    var edges: std.ArrayListUnmanaged(u32) = .empty;
+    defer edges.deinit(gpa);
+    graph.offsets[0] = 0;
+    for (0..node_count) |node_usize| {
+        const node: u32 = @intCast(node_usize);
+        const inst = order_walk.order.items[node];
+        const tag = tagOf(sema, inst);
+        if (try_flag_to_payload.get(node)) |payload_node| {
+            try appendEdge(&edges, gpa, payload_node);
+        } else if (try_payload_to_body.get(node)) |try_body| {
+            try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, try_body));
+            try appendEdge(&edges, gpa, fallThrough(sema, body_tree, order_walk, node));
+        } else switch (tag) {
+            // A suspend point resumes at its continuation. That edge is what the criterion is about: a
+            // value defined before it and read after it has lost its storage to the suspension.
+            .z_yield, .z_call => {
+                const continuation = fallThrough(sema, body_tree, order_walk, node);
+                graph.resume_of[node] = continuation;
+                try appendEdge(&edges, gpa, continuation);
+            },
+            .block, .dbg_inline_block, .loop => {
+                const body_kind: BodyKind = switch (tag) {
+                    .block => .block_body,
+                    .dbg_inline_block => .inline_body,
+                    else => .loop_body,
+                };
+                if (body_tree.childBodyId(inst, body_kind, .none)) |child| {
+                    try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
+                }
+            },
+            .cond_br => {
+                if (body_tree.childBodyId(inst, .then_body, .none)) |child| {
+                    try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
+                }
+                if (body_tree.childBodyId(inst, .else_body, .none)) |child| {
+                    try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
+                }
+            },
+            .switch_br, .loop_switch_br => {
+                // The case slices are borrowed from the extra table and this walk appends nothing, so the
+                // view stays valid for the whole loop (the trap `writeSwitchBody` documents).
+                const unwrapped = airViewOf(sema).unwrapSwitch(inst);
+                var case_iter = unwrapped.iterateCases();
+                while (case_iter.next()) |switch_case| {
+                    if (body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx })) |child| {
+                        try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
+                    }
+                }
+                if (body_tree.childBodyId(inst, .switch_else, .none)) |child| {
+                    try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
+                }
+            },
+            // A `br` leaves for the join of the block it names, which is the member that follows that block
+            // in the block's own body.
+            .br => try appendEdge(
+                &edges,
+                gpa,
+                containerContinuation(sema, body_tree, order_walk, dataOf(sema, inst).br.block_inst),
+            ),
+            // A `repeat` re-enters the loop head: the back edge the loop-carried rule needed a clause for.
+            .repeat => {
+                const loop_inst = dataOf(sema, inst).repeat.loop_inst;
+                const child = body_tree.childBodyId(loop_inst, .loop_body, .none) orelse no_node;
+                try appendEdge(&edges, gpa, bodyEntry(order_walk, child));
+            },
+            // A dispatch re-enters the loop-switch head. The head's operand is not re-read from where
+            // it was defined: the dispatch writes the switch's slot and the head loads it, so the run
+            // that resumes continues into the head's *successors*, not into the operand's definition.
+            // The head's own read is a read of the slot, which every entry into the loop body has
+            // already written.
+            .switch_dispatch => {
+                const head = order_walk.pos_of.get(dataOf(sema, inst).br.block_inst) orelse no_node;
+                try appendEdge(&edges, gpa, head);
+            },
+            // Terminators: control does not continue in this function.
+            .ret, .ret_safe, .ret_load, .trap, .unreach => {},
+            else => try appendEdge(&edges, gpa, fallThrough(sema, body_tree, order_walk, node)),
+        }
+        graph.offsets[node + 1] = @intCast(edges.items.len);
+    }
+    graph.succ = try gpa.dupe(u32, edges.items);
+
+    // Seed, then close under the edges. A suspend point carries its own ordinal where it stands (a
+    // definition there is already past it once the resume runs) and on its continuation (a read there
+    // is the first of the new run).
+    for (order_walk.suspend_points.items, 0..) |suspend_point, ordinal| {
+        const node = order_walk.pos_of.get(suspend_point) orelse continue;
+        graph.ordinal_of[node] = @intCast(ordinal);
+        graph.suspend_nodes[ordinal] = node;
+        setOrdinal(rowOf(graph.can_reach_suspend, words, node), @intCast(ordinal));
+        const continuation = graph.resume_of[node];
+        if (continuation != no_node) {
+            setOrdinal(rowOf(graph.resumes_can_reach, words, continuation), @intCast(ordinal));
+        }
+    }
+    // A back edge can carry a suspend point into a node a sweep has already passed, so both sweeps run
+    // to a fixed point. The graphs hold hundreds of nodes and a handful of suspend points, so repeated
+    // sweeps cost less than the predecessor table a worklist would need for the backward half.
+    var changed = true;
+    while (changed) {
+        changed = false;
+        // Backward: a node reaches every suspend point its successors reach.
+        var node = node_count;
+        while (node > 0) {
+            node -= 1;
+            const row = rowOf(graph.can_reach_suspend, words, node);
+            for (graph.successors(node)) |successor| {
+                if (unionRow(row, rowOf(graph.can_reach_suspend, words, successor))) changed = true;
+            }
+        }
+        // Forward: a continuation reaches everything its successors' reads do.
+        for (0..node_count) |forward_usize| {
+            const forward_node: u32 = @intCast(forward_usize);
+            const row = rowOf(graph.resumes_can_reach, words, forward_node);
+            for (graph.successors(forward_node)) |successor| {
+                if (unionRow(rowOf(graph.resumes_can_reach, words, successor), row)) changed = true;
+            }
+        }
+    }
+    return graph;
+}
+
+/// The body that contains `body_id`'s container instruction, which is where the container's join
+/// continues. The entry body has no container, and neither has a cleanup body, which is entered from
+/// the cancel machinery rather than from the body above it.
+fn parentBody(body_tree: *const BodyTree, body_id: u32) ?u32 {
+    const owner = body_tree.bodies.items[body_id].owner orelse return null;
+    return body_tree.body_of.get(owner);
+}
 
 /// Count the reads of `def` that the emitter will lay down: every instruction a tabled body lists
 /// that names it as an operand. The call result delivery rules ask this rather than counting delivery
@@ -7116,133 +7660,6 @@ fn lowerTries(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     }
     return .{ .ok = {} };
 }
-/// The value a cross-suspension question is asked about. A register value is defined by the one
-/// instruction that computes it; a local's storage is re-established by any store through it, so
-/// the two differ only in which instruction counts as a redefinition.
-const CrossSuspendValue = union(enum) {
-    value: Air.Inst.Index,
-    local: Air.Inst.Index,
-};
-
-/// The body that contains `body_id`'s container instruction, which is where the container's join
-/// continues. The entry body has no container, and neither has a cleanup body, which is entered from
-/// the cancel machinery rather than from the body above it.
-fn parentBody(body_tree: *const BodyTree, body_id: u32) ?u32 {
-    const owner = body_tree.bodies.items[body_id].owner orelse return null;
-    return body_tree.body_of.get(owner);
-}
-
-/// Whether both bodies sit inside one loop body. A suspend point there can run before the next execution
-/// of anything the loop holds, which is the case a statement order cannot express.
-///
-/// The two loop-ancestor chains are precomputed, so they are compared in lockstep outwards: a chain
-/// node deeper than the other chain's current node cannot appear on it at all, and at equal depth
-/// only the node itself could match. A body outside every loop answers immediately, which is the
-/// shape most calls ask about: the pairwise climb this replaced walked owner links per query, and
-/// the spill pair loop asks that question body-count squared times.
-fn commonLoopBody(body_tree: *const BodyTree, a: u32, b: u32) bool {
-    var a_loop = body_tree.innermostLoop(a);
-    var b_loop = body_tree.innermostLoop(b);
-    while (a_loop != null and b_loop != null) {
-        if (a_loop == b_loop) return true;
-        if (body_tree.bodies.items[a_loop.?].loop_depth >= body_tree.bodies.items[b_loop.?].loop_depth) {
-            a_loop = body_tree.bodies.items[a_loop.?].enclosing_loop;
-        } else {
-            b_loop = body_tree.bodies.items[b_loop.?].enclosing_loop;
-        }
-    }
-    return false;
-}
-
-/// Whether the cross-suspension value is re-established earlier in the same body as the read.
-/// Execution inside a body is sequential, so such a write runs before the read in whatever run
-/// reaches it, which is what makes it a barrier rather than a guess. A write in a child body
-/// deliberately does not count: it may be skipped, and then the slot still holds the value the
-/// suspension destroyed. That distinction holds by construction, because the member enumeration
-/// reads the body's own instruction list and never a descendant's members (`bodyRefFromOwner`);
-/// the pass log shows it holding, since a conditional write inside a loop body leaves the
-/// loop-carried clause to promote the local (`tests/loop-carried-local.zig` second shape).
-///
-/// The two forms differ in how many instructions can re-establish them, and so in what the answer
-/// costs. A value has exactly one definition, so its half is a membership question plus a position
-/// comparison, both answered from the dense tables; `InstTable.setOnce` is what lets membership be
-/// spelled that way, "this body lists the definition" being `body_of(def) == body_id`. A local has
-/// one write per store through it, so its half has to look for them across the body's members.
-fn isValueRedefinedBefore(
-    sema: *const Sema,
-    order_walk: *const OrderWalk,
-    cross_value: CrossSuspendValue,
-    body_id: u32,
-    use_pos: u32,
-) bool {
-    const body_tree = order_walk.body_tree;
-    switch (cross_value) {
-        .value => |def| {
-            if (body_tree.body_of.get(def) != body_id) return false;
-            const def_pos = order_walk.pos_of.get(def) orelse return false;
-            return def_pos < use_pos;
-        },
-        .local => |alloc| {
-            const members = bodyRefFor(sema, body_tree, body_id) orelse return false;
-            var cursor = members.cursor();
-            while (cursor.next()) |member| {
-                const member_pos = order_walk.pos_of.get(member) orelse continue;
-                if (member_pos >= use_pos) continue;
-                switch (tagOf(sema, member)) {
-                    .store, .store_safe => {
-                        const dest = dataOf(sema, member).bin_op.lhs.toIndexAllowNone() orelse continue;
-                        if (dest == alloc) return true;
-                    },
-                    else => {},
-                }
-            }
-            return false;
-        },
-    }
-}
-
-/// Whether a suspend point can run between the read and that read's next execution, so the value the
-/// storage held before the suspension is read back from storage the suspension has destroyed. Only
-/// a loop can do that: every other edge is forward, so a use that a suspend point follows linearly is
-/// already covered by the segment comparison this complements. The loop head is written down once,
-/// which is why the linear segments match even though the second iteration runs it after the
-/// suspension.
-fn useIsLoopCarried(
-    sema: *const Sema,
-    order_walk: *const OrderWalk,
-    use_inst: Air.Inst.Index,
-    cross_value: CrossSuspendValue,
-) bool {
-    const body_tree = order_walk.body_tree;
-    const use_body = body_tree.body_of.get(use_inst) orelse return false;
-    const use_pos = order_walk.pos_of.get(use_inst) orelse return false;
-    // The suspend point half answers first because it is a necessary condition: no suspend point that can
-    // follow the read in a loop the read shares settles the question as false on its own. What the
-    // barrier half costs depends on the form -- one membership and position comparison for a
-    // value, a scan of the read's body members for a local -- and the spill pair loop asks this
-    // question body-count squared times.
-    if (!suspendPointRunsAfterUse(order_walk, use_inst)) return false;
-    return !isValueRedefinedBefore(sema, order_walk, cross_value, use_body, use_pos);
-}
-
-/// The suspend point half of the test above, without the redefinition barrier: a suspend point at or after a read
-/// in a loop body the read shares can run between that read and its next execution, because the back
-/// edge re-enters the body. Callers whose slot has no write this pass can name use it directly, which
-/// is the conservative side of the same question -- a re-established value costs frame bytes, while a
-/// missed one is a read of storage the suspension destroyed.
-fn suspendPointRunsAfterUse(order_walk: *const OrderWalk, use_inst: Air.Inst.Index) bool {
-    const body_tree = order_walk.body_tree;
-    const use_body = body_tree.body_of.get(use_inst) orelse return false;
-    const use_pos = order_walk.pos_of.get(use_inst) orelse return false;
-    for (order_walk.suspend_points.items) |suspend_point| {
-        const suspend_pos = order_walk.pos_of.get(suspend_point) orelse continue;
-        if (suspend_pos < use_pos) continue;
-        const suspend_body = body_tree.body_of.get(suspend_point) orelse continue;
-        if (commonLoopBody(body_tree, use_body, suspend_body)) return true;
-    }
-    return false;
-}
-
 /// Build the reverse-edge index (`UsersIndex`) with the operand walk, one walk per instruction.
 /// Every consumer used to walk every instruction once per definition, so the index turns a per-pair
 /// operand walk into a per-instruction one; membership in the index is what the callers' `find` walk
@@ -7299,6 +7716,7 @@ fn analyzeSpills(
     pt: Zcu.PerThread,
     sema: *Sema,
     order_walk: *OrderWalk,
+    graph: *SuspensionGraph,
     missed_refs: []const bool,
     spill: *SpillPlan,
 ) Zcu.SemaError!FailureOr(void) {
@@ -7316,24 +7734,24 @@ fn analyzeSpills(
     // yes or no, so the flag is the whole of what placement consumes.
     var needs_slot = false;
     // Counts for the slot-reuse question: how many register-value definitions the emission
-    // order offers, and how many of them needed a frame slot. The difference is what the linear test
-    // keeps in registers, so the ratio is the denominator any reuse change has to beat.
+    // order offers, and how many of them needed a frame slot. The difference is what the reachability
+    // criterion keeps in registers, so the ratio is the denominator any reuse change has to beat.
     var total_count: u32 = 0;
     for (order_walk.order.items) |def| {
         if (!isRegisterValue(tagOf(sema, def))) continue;
-        const def_seg = order_walk.seg_of.get(def) orelse continue;
+        // A definition the walk gave no node has no read the graph could place, and the walk is what
+        // says which instructions the body lays down at all.
+        if (!order_walk.pos_of.contains(def)) continue;
         total_count += 1;
         needs_slot = false;
         var user_cursor = order_walk.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
-            const use_seg = order_walk.seg_of.get(user) orelse continue;
-            // A use in a later segment is the linear test. A use the loop carries back to at or
-            // before the suspend point is the one statement order cannot express, and it needs the slot
-            // just the same: the next iteration reads a value the suspension has already taken.
-            if (use_seg <= def_seg and
-                !useIsLoopCarried(sema, order_walk, user, .{ .value = def })) continue;
-            needs_slot = true;
+            // A read the walk recorded nothing for is skipped here and in `emitSpills` alike: the
+            // predicate answers "crosses" for it, and a slot nobody loads from is a wrong request --
+            // the definition is placed for the reads the body actually has.
+            if (!order_walk.pos_of.contains(user)) continue;
+            needs_slot = needs_slot or graph.crossesSuspend(order_walk, def, user);
         }
         if (!needs_slot) continue;
         const def_ty = view.typeOfIndex(def, ip);
@@ -7383,11 +7801,11 @@ const LocalPromotionReason = enum {
     /// isolation could not be proven and the frame keeps it. The hit is an internal invariant
     /// break and is reported, never believed (`reportMissedRef`).
     missed_ref,
-    /// The definition and the use sit in different suspend segments -- an inequality, not an order
-    /// test. A container's child body is laid down before the member that follows it, so a use can
-    /// come earlier in emission order and still cross a suspension; only "same segment" is free.
-    different_segment,
-    loop_carried,
+    /// A suspension runs between the storage the local establishes and an access to it, so the frame
+    /// is the only storage that outlives the access. The question is asked of the emitted control-flow
+    /// graph, which sees both shapes: a suspension in emission order between the two, and one the loop
+    /// brings around to run between two executions of the same access.
+    crosses_suspend,
     /// The address reaches a holder the closure cannot follow: a plain call or `zcall` argument, a
     /// return, a store into memory the analysis does not model, an opaque assembly block, an atomic
     /// operation, or an integer operation that loses provenance. The storage has to be where the
@@ -7450,9 +7868,9 @@ fn cellState(state: AddressState) ?AddressState {
 const LocalAddressFlow = struct {
     sema: *Sema,
     order_walk: *const OrderWalk,
+    graph: *SuspensionGraph,
     walker: *RefReader,
     local_inst: Air.Inst.Index,
-    local_seg: u32,
     states: std.AutoHashMapUnmanaged(Air.Inst.Index, AddressState) = .empty,
     /// The inner calls owned by a `z_spawn`; their argument table is the drive-argument table, so
     /// a local reaching one is a drive use rather than an ordinary call.
@@ -7466,16 +7884,16 @@ const LocalAddressFlow = struct {
     fn init(
         sema: *Sema,
         order_walk: *const OrderWalk,
+        graph: *SuspensionGraph,
         walker: *RefReader,
         local_inst: Air.Inst.Index,
-        local_seg: u32,
     ) Zcu.SemaError!LocalAddressFlow {
         var flow = LocalAddressFlow{
             .sema = sema,
             .order_walk = order_walk,
+            .graph = graph,
             .walker = walker,
             .local_inst = local_inst,
-            .local_seg = local_seg,
         };
         try flow.states.put(sema.gpa, local_inst, .address);
         try flow.worklist.append(sema.gpa, local_inst);
@@ -7511,13 +7929,18 @@ const LocalAddressFlow = struct {
             if (use_index > first) break :blk false;
             break :blk self.first_reason != .address_outlives_run and reason == .address_outlives_run;
         } else true;
-        if (!replace) return;
-        self.first_reason = reason;
-        self.first_use = use_index;
+        if (replace) {
+            self.first_reason = reason;
+            self.first_use = use_index;
+        }
     }
 
+    /// Record the placement verdict for one storage access. The local's storage is established where
+    /// the allocation runs, and an allocation that runs again -- a loop body re-executing it -- gives
+    /// its own fresh storage, which is why the graph query starts there and cuts every path that comes
+    /// back through it.
     fn checkRun(self: *LocalAddressFlow, use_inst: Air.Inst.Index) void {
-        const use_seg = self.order_walk.seg_of.get(use_inst) orelse {
+        if (!self.order_walk.pos_of.contains(use_inst)) {
             if (self.first_use == null) {
                 log.debug("local-no-segment: role=use tag={s} is_member={}", .{
                     @tagName(tagOf(self.sema, use_inst)), self.order_walk.isBodyMember(use_inst),
@@ -7525,11 +7948,14 @@ const LocalAddressFlow = struct {
             }
             self.note(.no_segment, use_inst);
             return;
-        };
-        if (use_seg != self.local_seg) self.note(.different_segment, use_inst);
-        if (useIsLoopCarried(self.sema, self.order_walk, use_inst, .{ .local = self.local_inst })) {
-            self.note(.loop_carried, use_inst);
         }
+        const separation = self.graph.separation(self.order_walk, self.local_inst, use_inst);
+        if (separation == .back_edge) {
+            log.debug("live-across-suspend: kind=local use_inst={d} anchor={d}", .{
+                @intFromEnum(use_inst), @intFromEnum(self.local_inst),
+            });
+        }
+        if (separation != .one_run) self.note(.crosses_suspend, use_inst);
     }
 
     fn merge(self: *LocalAddressFlow, result: Air.Inst.Index, state: AddressState) Zcu.SemaError!void {
@@ -7831,53 +8257,50 @@ const LocalAddressFlow = struct {
 
 /// Whether a local may keep its stack home instead of moving into the frame.
 ///
-/// The decision is the address-flow closure above: every storage access and every drive argument
-/// reached from the local has to sit in the local's segment and must not be carried by a loop back
-/// edge; every other role either derives another address/carrier or escapes to a holder the analysis
-/// cannot follow. A missed promotion leaves a stack address a later segment can read, so the
-/// classification table fails closed.
+/// The decision is the address-flow closure above: every storage access reached from the local has to
+/// share one run with the storage the allocation establishes, and every other role either derives
+/// another address/carrier or escapes to a holder the analysis cannot follow. A missed promotion
+/// leaves a stack address a resumed run can read, so the classification table fails closed.
 fn localStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
+    graph: *SuspensionGraph,
     walker: *RefReader,
     local_inst: Air.Inst.Index,
     promotion_reason: *LocalPromotionReason,
 ) Zcu.SemaError!bool {
-    const local_seg = order_walk.seg_of.get(local_inst) orelse {
+    if (!order_walk.pos_of.contains(local_inst)) {
         promotion_reason.* = .no_segment;
         log.debug("local-no-segment: role=def tag={s} is_member={}", .{
             @tagName(tagOf(sema, local_inst)), order_walk.isBodyMember(local_inst),
         });
         return false;
-    };
-    var flow = try LocalAddressFlow.init(sema, order_walk, walker, local_inst, local_seg);
+    }
+    var flow = try LocalAddressFlow.init(sema, order_walk, graph, walker, local_inst);
     defer flow.deinit();
     try flow.run();
     return flow.decide(promotion_reason);
 }
 
-/// Whether every read of a z instruction's result stays in the run that produces it. The
-/// z instruction is recorded in the segment that ends with it (`seg_of` counts the suspend points
-/// strictly before an instruction), so the reads that share its run sit in the segment right after
-/// it; a read one suspend point further out has crossed a suspension, and only the frame can hold the
-/// value. Same shape as the local-promotion test above, except that the definition is the
-/// z instruction itself. Both kinds of z instruction that carry a result use it: a
-/// call site's child writes the result in the run that resumes past the z instruction, and a
-/// yield's resume value save stores the task payload's value into its slot in that same run, so in
-/// both cases the reads are the caller's own uses and no later write reaches the slot. A read the
-/// loop carries back is caught by the suspend point test below: the segment comparison alone cannot
-/// see it, because the loop head is written down once and its second iteration runs after the suspend
-/// point the first iteration stopped at. Only a read that is laid down counts: an instruction no body
-/// lists is superseded (see `BodyTree.hasMember`), and a dead operand word must not move the value
-/// into the frame.
+/// Whether every read of a z instruction's result stays in the run that produces it, so that no
+/// suspension ever stands between the value and a read of it. Both kinds of z instruction that carry
+/// a result use it: a call site's child writes the result in the run that resumes past the z
+/// instruction, and a yield's resume value save stores the task payload's value into its slot in that
+/// same run, so in both cases the reads are the caller's own uses and no later write reaches the slot.
+///
+/// The z instruction is a suspend point, so its live range starts at the continuation; the graph query
+/// knows that, and it also knows about the read a loop carries back, which the read's emission position
+/// alone cannot show. Only a read that is laid down counts: an instruction no body lists is superseded
+/// (see `BodyTree.hasMember`), and a dead operand word must not move the value into the frame.
 fn zInstReadsStayInRun(
     sema: *Sema,
     order_walk: *const OrderWalk,
+    graph: *SuspensionGraph,
     walker: *RefReader,
     missed_refs: []const bool,
     z_inst: Air.Inst.Index,
 ) Zcu.SemaError!bool {
-    const run_seg = (order_walk.seg_of.get(z_inst) orelse return false) + 1;
+    if (!order_walk.pos_of.contains(z_inst)) return false;
     const inst_count: u32 = @intCast(sema.air_instructions.len);
     for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
@@ -7886,7 +8309,7 @@ fn zInstReadsStayInRun(
         // that carries it, and a stand-in the walk does record (the pair that replaces a try) is
         // read exactly like a member. Counting a superseded one would park the value in the frame
         // for a reader the emitter never emits.
-        if (!order_walk.seg_of.contains(user)) continue;
+        if (!order_walk.pos_of.contains(user)) continue;
         const refs = try walkInstruction(walker, user, .{ .find = z_inst });
         if (!refs.ok) return false;
         if (!refs.found) {
@@ -7900,17 +8323,17 @@ fn zInstReadsStayInRun(
             }
             continue;
         }
-        const use_seg = order_walk.seg_of.get(user) orelse return false;
-        if (use_seg != run_seg) return false;
-        // A read the loop carries back runs after a suspend point even though it is written down in this
-        // same run, and the z instruction's own earlier execution in that body means the slot write has
-        // already happened in the run that reaches this read.
-        if (useIsLoopCarried(sema, order_walk, user, .{ .value = z_inst })) {
+        // The result is delivered by the run that resumes past the z instruction, and the reads that
+        // share that run never see a suspension between the two. A read a loop carries back does, even
+        // though it is written down in this same run: the z instruction's own earlier execution is what
+        // wrote the slot the read finds.
+        const separation = graph.separation(order_walk, z_inst, user);
+        if (separation == .back_edge) {
             log.debug("live-across-suspend: kind=z_inst use_inst={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(z_inst),
             });
-            return false;
         }
+        if (separation != .one_run) return false;
     }
     return true;
 }
@@ -7970,59 +8393,62 @@ test "a br names a container through its target or its operand, and nothing else
 }
 
 /// Whether a value container's slot can live on the native stack instead of in the frame. The slot
-/// is written where the container's value is delivered and read by its consumers, so the writes and
-/// the reads all have to share one run. Consumers are the uses the walk reports, but a delivery is
-/// not always one of them, so it is found two other ways: a `br` that names the container, and a
-/// call site that hands the child this container's pointer, which records the container as the
-/// z instruction's target and writes the slot in the run that resumes the body past it. The
-/// segment is not anchored on the container itself: that instruction is the header standing before
-/// the body that breaks out of it, so its own segment is the earliest of the group, and demanding
-/// reads there would refuse slots that stay inside a single later run. A read the loop carries back is
-/// caught by the plain call-site test, without the redefinition barrier: the delivery is a write this
-/// loop cannot name on its own, and guessing one would be exactly the error the barrier exists to
-/// prevent.
+/// is written by the delivery -- the `br` that breaks out of the container, or a call site that hands
+/// the child the container's pointer and so writes it in the run that resumes the body past the z
+/// instruction -- and read by the container's consumers. A read a suspension separates from a delivery
+/// reads storage that no longer exists, so every read has to share one run with every delivery. The
+/// deliveries are not compared with each other: they sit in arms that exclude one another, only one of
+/// them runs, and a read only has to share a run with the one that did.
+///
+/// Anchoring the query on the deliveries is what makes its answer the right one. A delivery that runs
+/// again writes the slot again, so a path that comes back around through it delivers the value the
+/// read is after; a *read* that runs again establishes nothing, so anchoring on one would hide the
+/// crossing a loop creates. The container instruction is not an anchor either: it is the header
+/// standing before the body that breaks out of it, and it never writes the slot.
 fn valueContainerStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
+    graph: *SuspensionGraph,
     walker: *RefReader,
     missed_refs: []const bool,
     call_result_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget),
     container_inst: Air.Inst.Index,
 ) Zcu.SemaError!bool {
-    var common_seg: ?u32 = null;
+    const gpa = sema.gpa;
+    var deliveries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer deliveries.deinit(gpa);
+    var reads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer reads.deinit(gpa);
     const inst_count: u32 = @intCast(sema.air_instructions.len);
     for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == container_inst) continue;
         // Only an instruction the walk recorded is laid down (see `zInstReadsStayInRun`): a
         // superseded Sema index reads nothing, and a lowered-try stand-in reads like a member.
-        if (!order_walk.seg_of.contains(user)) continue;
+        if (!order_walk.pos_of.contains(user)) continue;
         const refs = try walkInstruction(walker, user, .{ .find = container_inst });
         if (!refs.ok) return false;
-        if (!refs.found) {
-            // See localStaysOnStack: only a flagged instruction can hold a reference the walk does
-            // not report, and the users-index gate removed the common path. A `br` still names its
-            // container by target, which the walk reports separately.
-            if (user_idx < missed_refs.len and missed_refs[user_idx]) {
-                if (dataHoldsRef(sema, user, container_inst)) |word| {
-                    reportMissedRef(sema, user, container_inst, word);
-                    return false;
-                }
+        if (refs.found) {
+            try reads.append(gpa, user);
+            continue;
+        }
+        // See localStaysOnStack: only a flagged instruction can hold a reference the walk does
+        // not report, and the users-index gate removed the common path. A `br` still names its
+        // container by target, which the walk reports separately.
+        if (user_idx < missed_refs.len and missed_refs[user_idx]) {
+            if (dataHoldsRef(sema, user, container_inst)) |word| {
+                reportMissedRef(sema, user, container_inst, word);
+                return false;
             }
-            if (!brNamesContainerLive(sema, user, container_inst)) continue;
         }
-        if (suspendPointRunsAfterUse(order_walk, user)) {
-            log.debug("live-across-suspend: kind=container use_inst={d} anchor={d}", .{
-                @intFromEnum(user), @intFromEnum(container_inst),
-            });
-            return false;
-        }
-        const use_seg = order_walk.seg_of.get(user) orelse return false;
-        if (common_seg) |seg| {
-            if (seg != use_seg) return false;
-        } else {
-            common_seg = use_seg;
-        }
+        if (!brNamesContainerLive(sema, user, container_inst)) continue;
+        // What is left is the delivery: the walk does not report it because writing the container's
+        // slot is not reading it.
+        alwaysAssert(
+            tagOf(sema, user) == .br and dataOf(sema, user).br.block_inst == container_inst,
+            "a branch that names a container the walk does not report must target it",
+        );
+        try deliveries.append(gpa, user);
     }
     var call_result_target_it = call_result_target.iterator();
     while (call_result_target_it.next()) |entry| {
@@ -8031,12 +8457,26 @@ fn valueContainerStaysOnStack(
             else => false,
         };
         if (!targets_container) continue;
-        // The child writes the slot during the run that resumes this body past the z instruction.
-        const delivery_seg = (order_walk.seg_of.get(entry.key_ptr.*) orelse return false) + 1;
-        if (common_seg) |seg| {
-            if (seg != delivery_seg) return false;
-        } else {
-            common_seg = delivery_seg;
+        try deliveries.append(gpa, entry.key_ptr.*);
+    }
+    for (deliveries.items) |delivery| {
+        for (reads.items) |read| {
+            const separation = graph.separation(order_walk, delivery, read);
+            if (separation == .back_edge) {
+                log.debug("live-across-suspend: kind=container use_inst={d} anchor={d}", .{
+                    @intFromEnum(read), @intFromEnum(delivery),
+                });
+            }
+            if (separation != .one_run) return false;
+        }
+    }
+    // A container no delivery writes has no run this pass can anchor on, so its reads are compared
+    // with each other: the run a read performs in has to be the run the value exists in, whoever
+    // wrote it.
+    if (reads.items.len > 1) {
+        for (reads.items[1..]) |read| {
+            if (!graph.separatedBySuspend(order_walk, reads.items[0], read)) continue;
+            return false;
         }
     }
     return true;
@@ -10073,6 +10513,8 @@ fn checkEmittedBody(
     // made this check quadratic in the instruction count.
     var edges: std.ArrayListUnmanaged(u32) = .empty;
     defer edges.deinit(gpa);
+    var dispatched: std.ArrayListUnmanaged(u32) = .empty;
+    defer dispatched.deinit(gpa);
     const edge_start = try gpa.alloc(u32, @as(usize, block_count) + 1);
     defer gpa.free(edge_start);
     for (0..block_count) |block| {
@@ -10270,7 +10712,12 @@ fn assertHiddenRegionsStayTyped(
             abortCompilation("z lowering wrote the frame as a whole (use_tag={s})", .{@tagName(tag)});
         }
         if (hits_state) {
-            abortCompilation("z lowering wrote the task state union as a whole (use_tag={s})", .{@tagName(tag)});
+            abortCompilation("z lowering wrote the task state union as a whole (use_tag={s} inst={d} lhs_tag={s} value_tag={s})", .{
+                @tagName(tag),
+                @intFromEnum(inst),
+                if (dataOf(sema, inst).bin_op.lhs.toIndexAllowNone()) |lhs| @tagName(tagOf(sema, lhs)) else "const",
+                if (dataOf(sema, inst).bin_op.rhs.toIndexAllowNone()) |rhs| @tagName(tagOf(sema, rhs)) else "const",
+            });
         }
         if (hits_task) {
             abortCompilation("z lowering wrote the task head as a whole (use_tag={s})", .{@tagName(tag)});
@@ -10365,6 +10812,9 @@ const PlanRun = struct {
     plan: FlatPlan,
     order_walk: OrderWalk,
     spill: SpillPlan,
+    /// The control-flow graph over the emission order and its suspend-crossing bitsets. Rebuilt with
+    /// the plan (the graphs describe the body the plan describes), and dead once the frame is sized.
+    graph: SuspensionGraph,
 
     /// Build a run where it lives. In place rather than by value because the walk borrows the other
     /// fields: a `PlanRun` copied away would leave that borrow pointing into the original. Every field
@@ -10383,6 +10833,7 @@ const PlanRun = struct {
             .plan = .{},
             .spill = .{},
             .order_walk = undefined,
+            .graph = .{ .gpa = pt.zcu.gpa },
         };
         // Last, once the fields it borrows exist.
         run.order_walk = run.orderWalk();
@@ -10398,6 +10849,7 @@ const PlanRun = struct {
         run.plan.deinit(gpa);
         run.order_walk.deinit();
         run.spill.deinit(gpa);
+        run.graph.deinit();
     }
 
     /// Re-derive the plan layer after a spawn expansion appended instructions and spliced them into
@@ -10421,6 +10873,8 @@ const PlanRun = struct {
         run.spill.defs = .empty;
         run.spill.ty_of = .empty;
         run.spill.total_count = 0;
+        run.graph.deinit();
+        run.graph = .{ .gpa = gpa };
         run.order_walk = run.orderWalk();
     }
 
@@ -10610,6 +11064,12 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     const order_inst_count: u32 = @intCast(sema.air_instructions.len);
     try order_walk.seg_of.reset(gpa, order_inst_count);
     try order_walk.pos_of.reset(gpa, order_inst_count);
+    try order_walk.next_in_body.reset(gpa, order_inst_count);
+    order_walk.node_body.clearRetainingCapacity();
+    try order_walk.first_of.resize(gpa, body_tree.bodies.items.len);
+    @memset(order_walk.first_of.items, no_node);
+    try order_walk.walked.resize(gpa, body_tree.bodies.items.len);
+    @memset(order_walk.walked.items, false);
     if (!try order_walk.walk(0)) {
         return .{ .failure = decodeAirFailure("order-walk") };
     }
@@ -10626,7 +11086,12 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
             return .{ .failure = decodeAirFailure("order-walk-cleanup") };
         }
     }
-    if ((try analyzeSpills(pt, sema, order_walk, plan.missed_refs, spill)).failureOrNull()) |failure|
+    // The placement rules ask whether a suspension runs between a definition and its read, which is a
+    // question about the control flow the order walk just fixed. Building the graph here keeps it on the
+    // tables the walk filled and ahead of its first consumer.
+    run.graph.deinit();
+    run.graph = try buildSuspensionGraph(gpa, sema, body_tree, order_walk);
+    if ((try analyzeSpills(pt, sema, order_walk, &run.graph, plan.missed_refs, spill)).failureOrNull()) |failure|
         return .{ .failure = failure };
     return .{ .ok = {} };
 }
@@ -11056,6 +11521,7 @@ const SlotLayout = struct {
                 if (try valueContainerStaysOnStack(
                     sema,
                     &run.order_walk,
+                    &run.graph,
                     &walker,
                     run.plan.missed_refs,
                     &tables.call_result_target,
@@ -11081,6 +11547,7 @@ const SlotLayout = struct {
                 if (!try localStaysOnStack(
                     sema,
                     &run.order_walk,
+                    &run.graph,
                     &walker,
                     inst,
                     &promotion_reason,
@@ -11125,6 +11592,7 @@ const SlotLayout = struct {
                 const stays_in_run = try zInstReadsStayInRun(
                     sema,
                     &run.order_walk,
+                    &run.graph,
                     &walker,
                     run.plan.missed_refs,
                     z_inst,
@@ -11162,6 +11630,7 @@ const SlotLayout = struct {
                 if (try zInstReadsStayInRun(
                     sema,
                     &run.order_walk,
+                    &run.graph,
                     &walker,
                     run.plan.missed_refs,
                     inst,
@@ -11538,6 +12007,7 @@ const BodyPrologue = struct {
     layout: *const SlotLayout,
     spill: *SpillPlan,
     order_walk: *const OrderWalk,
+    graph: *SuspensionGraph,
     params: BodyParams,
     frame_ptr_inst: Air.Inst.Index,
     result_ptr: ?ResultPointer,
@@ -11807,17 +12277,20 @@ const BodyPrologue = struct {
             const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
             logAllocStore(self.sema, def.toRef(), .spill_def);
             try self.store_by_def.put(self.gpa, def, store);
-            const def_seg = self.order_walk.seg_of.get(def).?;
             var spill_walker = RefWalker{ .sema = self.sema };
             var user_cursor = self.order_walk.users.usersCursor(def);
             while (user_cursor.next()) |user| {
                 if (user == def) continue;
-                const use_seg = self.order_walk.seg_of.get(user) orelse continue;
-                // The spill set was derived with the same loop-carried clause, so a user the loop
-                // carries back has to be rewritten here as well: skipping it would leave the
-                // original value live across the suspension the frame slot exists to survive.
-                if (use_seg <= def_seg) {
-                    if (!useIsLoopCarried(self.sema, self.order_walk, user, .{ .value = def })) continue;
+                // The spill set was derived from this same predicate, so a read it does not report is
+                // left alone and a read it reports is rewritten: the two passes have to agree, or a
+                // read would use the original value across the suspension the slot exists to survive.
+                if (!self.order_walk.pos_of.contains(user)) continue;
+                const separation = self.graph.separation(self.order_walk, def, user);
+                if (separation == .one_run) continue;
+                // A back-edge crossing is the shape a position comparison cannot see, and the one the
+                // `live-across-suspend` counts name: the read sits before the suspension in emission
+                // order and the loop brings it around to run again after it.
+                if (separation == .back_edge) {
                     log.debug("live-across-suspend: kind=spill use_inst={d} anchor={d}", .{
                         @intFromEnum(user), @intFromEnum(def),
                     });
@@ -12397,6 +12870,7 @@ fn emitPlan(
         .layout = &layout,
         .spill = &run.spill,
         .order_walk = &run.order_walk,
+        .graph = &run.graph,
         .params = params,
         .frame_ptr_inst = frame_ptr_inst,
         .result_ptr = result_ptr,

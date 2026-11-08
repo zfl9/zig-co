@@ -17,85 +17,6 @@
 
 ## 1. 当前 open 条目
 
-### 1.1 `loop_carried` 判据路径不敏感（local 提升与值级 spill，open，优化）
-
-**分类**：实现优化，不是语义边界，也不是正确性缺陷。当前判据偏保守：真实回边必须进帧/槽；
-本条只处理“看见 suspend 在 use 之后，但 suspend 之后其实回不到下一次 use”的多余提升。
-
-**症状**：`useIsLoopCarried` / `suspendPointRunsAfterUse` 目前问三件事：
-
-1. use 和某个 suspend point 是否同属一个 natural loop（可以是不同嵌套层）；
-2. suspend 在发射序上是否位于 use 之后；
-3. use 所在 body 里、use 之前是否没有直接 `store` 到该 local 的屏障。
-
-它不判断“从该 suspend 出发，是否真的存在一条回到下一次 use 的路径”。于是：
-
-- `use(obj); @yield(); break;`：挂起后退出循环，没有下一次 use，仍判 `loop_carried`；
-- suspend 在 `if` 分支或嵌套循环里，静态位置在 use 之后，但实际路径到不了下一次 use；
-- 子 body 里的 store、派生 store 不算屏障，可能进一步多提；
-- 同一 natural loop 里的任意 suspend 都可能被当成“下一次 use 之前的挂起”，没有路径可行性。
-
-`obj += 1; @yield();` 这种真有回边的形状仍然必须进帧；本条只处理过近似，不能拿它当放宽
-所有循环的理由。
-
-**同一判据也服务值级 spill**：`analyzeSpills` 对 `.value` 调用 `useIsLoopCarried`，所以本条
-不只覆盖 `alloc` 局部。现成形状是 `tests/control-yield-in-loop-switch.zig` 的 `switch (i % 2)`：
-switch 操作数在每轮 dispatch 前重新求值，挂起发生在 case 内；当前仍给它 4 B frame 槽。
-编译器指纹 `9c1dcbeb` 上 `--debug-log z_lowering` 的读数是
-`spills-placement: total=19 frame=1 frame_bytes=4` 与
-`live-across-suspend: kind=spill use_inst=45 anchor=22`，优化前 IR 是该槽的一对 store/load。
-它是不是“多余跨挂起”要由 record-only 的可达性对照回答，不能仅凭静态形状先改判据。
-
-**机理**：`OrderWalk.seg_of` 是静态指令的段号；`suspendPointRunsAfterUse` 只看发射位置和
-`commonLoopBody`；`isValueRedefinedBefore` 只扫 use 所在 body 的直接 `store`。这是“段号 + 回边补丁”
-的线性近似，没有 CFG 可达性、活跃性或 reaching-definition 数据流。它能抓住真实回边，但分不清
-suspend 之后是否有路径回到 use。
-
-**对照**：业界通用做法通常是“计算跨 suspend 仍 live 的存储/值”，循环回边只是 CFG 的一条边，
-由活跃性自然覆盖（LLVM coroutine frame、Clang `CoroutineFrameBuilder`、Rust generator transform
-都走这个方向）。本实现是适合当前 AIR/`OrderWalk` 的低成本保守近似，不是通用标准算法。
-
-**目标**：把“suspend 之后有 use”改成“suspend 之后存在**可达**的下一次 use，且中间没有重新建立
-storage/address”。分两步：
-
-1. 短期：给 `suspendPointRunsAfterUse` 加 CFG 可达性，只放宽路径不可达的 suspend；保留现有
-   escape 闭包与 reason 词表；
-2. 中期：按 `OrderWalk` 的 body tree 建 CFG，标记 suspend 点，计算 local 存储/地址值的
-   live-in/live-out；跨 suspend 仍 live 的才进 frame，循环回边自然覆盖，不再需要单独子句。
-
-活跃性不能替代 `LocalAddressFlow`：地址已经逃逸到未知 holder 时，即使可见 use 不在 suspend 后，
-仍必须进帧；两条判据是叠加关系，不是替代关系。
-
-**不做什么**：不放松真实回边；不把“所有循环都进帧”改成“所有循环都留栈”；不改 `tests/`
-的值断言；不引入新的用户可见拒绝；OOM 仍按现有 `Zcu.SemaError` 传播。
-
-**验收**：
-
-1. 新增钉子（暂名 `tests/local-loop-exit-not-carried.zig`）：循环里 `use(obj); @yield(); break;`
-   且挂起后不再访问 `obj` ⇒ `obj` 不再因这条回边进帧；精确 `alloc-placement` 计数在落地时写死到门里。
-2. 真实回边 `obj += 1; @yield();` 仍 `frame`，并保留 `loop_carried` reason；
-   `tests/loop-carried-local.zig`、`tests/local-derived-address-loop-carried.zig` 仍绿。
-3. 分支/嵌套循环的不可达 suspend 形状有正反例；`break` / `return` / `continue` 至少各一；
-   能否改为栈放置以实际计数为准，不以“看起来安全”为准。
-4. `--debug-log z_lowering` 的 `loop_carried` 行数/例数下降，`frame_bytes` 不倒退；改动先在
-   record-only 对照里逐条解释 old/new，再切换放置。
-5. 全量 `run-tests`、`run-reject`、`run-unit`、`gates` 全绿；ReleaseFast / ReleaseSafe 复跑。
-6. 值级 spill 侧同样有正反例：上面 `control-yield` 形状纳入 record-only 对照；真实跨挂起值
-   仍 `frame`；`spills-placement` 的 `frame`/`frame_bytes` 不倒退。
-
-**回归钉**：`tests/loop-carried-local.zig`、`tests/local-derived-address-loop-carried.zig`
-（真实回边必须仍 frame）；新增 `tests/local-loop-exit-not-carried.zig`（暂名）；
-门 `local-address-reach` 增加该钉的精确计数，或新增一个只读 `loop_carried` 可达性的门。
-
-**读数**：`9ea7b1d7` 上 `loop_carried` **111 行 / 70 例**；这个数不是可回收量，先做 record-only
-的 CFG 可达性对照，量出其中多少是“suspend 后回不到 use”的多余提升，再决定是否改判据。
-`9c1dcbeb` 上 `control-yield` 这一例的 `spills-placement` 是 `frame=1 / 4 B`；它是形状读数，
-不是全语料可回收量。
-
-**参考**：`src/z_lowering.zig` 的 `useIsLoopCarried`、`suspendPointRunsAfterUse`、
-`isValueRedefinedBefore`、`analyzeSpills`、`OrderWalk`；
-`docs/discussions/2026-11-07-local-address-placement-escape-analysis.md`；`docs/perf-baseline.md` §2.19。
-
 ### 1.4 `Task.entry` 的源码类型与 error-trace ABI 的边界（open，文档/API 诚实性）
 
 **分类**：文档/API 边界，不是运行期性能问题，也不是 pass 内部正确性缺陷。`entry` 是保留字段，
@@ -211,9 +132,9 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `93edc616b0967a1114560587c019da3b65396fefa3fe4e7b76aab0e5e36e0940`
+指纹 `0f32ceaccea79f6c09502ef2fa1bd122be183b0ae50a47538c42d1a577e0fbbd`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证（2026-11-08，Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
+本指纹上的验证（Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
 `./work/run-tests.sh` **661/661 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
 `./work/gates.sh` **40/40 pass / 0 red / 0 skip**。全量 ReleaseSafe **661/661**；全量 ReleaseFast
 **660/661**，唯一 `resume-after-done-panics` 是 Debug/ReleaseSafe-only 的 guard panic 用例（Fast 无
@@ -230,6 +151,6 @@ guard 省略与保留 guard 的 `{1, 2000}` 权重。帧字节与放置读数见
 单入口」；本文只记验证读数，不复述各条的形状读数。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
-本文仍留的 1.1／1.4 里标注 `9c1dcbeb` 的是本轮审计构建的形状读数；该构建不是 §5 水线，未做全量水线
+本文仍留的 1.4 里标注 `9c1dcbeb` 的是本轮审计构建的形状读数；该构建不是 §5 水线，未做全量水线
 复测，水线仍以本节指纹为准，改动编译器后需重建重测。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。
