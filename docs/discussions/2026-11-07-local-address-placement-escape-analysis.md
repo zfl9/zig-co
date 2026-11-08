@@ -1,5 +1,10 @@
 # 局部放置：地址流、存储访问与逃逸判据
 
+> **已被 `docs/discussions/2026-11-09-cfg-reachability-placement.md` 取代（2026-11-09）**：本文
+> 记录的 `different_segment`／`loop_carried` 判据已退役，跨挂起问题改由发射序控制流图回答；
+> 文中提到的 `seg_of`、`useIsLoopCarried`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore`
+> 都不在代码里了。地址面的两层结构（层 1 跨挂起 + 层 2 捕获上界）与 `AddressState` 表沿用至今。
+>
 > 记录日期 2026-11-07；对象是 `src/z_lowering.zig` 的 `localStaysOnStack` 与
 > `LocalAddressFlow`。本文是设计记录，只作参考、**不作判据**；语义权威是
 > `docs/z-spec.md`，判词在 `docs/closed-issues.md` 的「局部地址放置」条，纪律是

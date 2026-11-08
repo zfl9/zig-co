@@ -132,12 +132,12 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `0f32ceaccea79f6c09502ef2fa1bd122be183b0ae50a47538c42d1a577e0fbbd`
+指纹 `6628696b44330ba43d37616c82a2e529a43f6849947ddf4a61dfb093b114a0df`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证（Debug）：**BUILD OK**；`./work/run-unit.sh` **76/76**；
-`./work/run-tests.sh` **661/661 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
-`./work/gates.sh` **40/40 pass / 0 red / 0 skip**。全量 ReleaseSafe **661/661**；全量 ReleaseFast
-**660/661**，唯一 `resume-after-done-panics` 是 Debug/ReleaseSafe-only 的 guard panic 用例（Fast 无
+`./work/run-tests.sh` **663/663 PASS**；`./work/run-reject.sh` **98/98 REJECT**；
+`./work/gates.sh` **40/40 pass / 0 red / 0 skip**。全量 ReleaseSafe **663/663**；全量 ReleaseFast
+**662/663**，唯一 `resume-after-done-panics` 是 Debug/ReleaseSafe-only 的 guard panic 用例（Fast 无
 safety guard，按设计不适用）；`-OReleaseSmall` 未在本指纹复跑。
 
 语料 **661 例**（新增 `zcall-pc-store`、`zcall-tail-cancel-pure`、

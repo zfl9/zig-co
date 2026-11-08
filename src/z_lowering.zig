@@ -1374,8 +1374,9 @@ fn publishedDriveStatusTy(zcu: *Zcu) ?Type {
 /// to the rewrite that caused it. Runs in every build mode: the tripwire must not depend on
 /// the compiler's own optimize mode.
 ///
-/// Member uniqueness is deliberately not checked here: the rewrite re-lists one value under
-/// several paths (segment replay), so a repeated member is a normal shape once the pass has run.
+/// Member uniqueness is deliberately not checked here: a rewrite can list one value under several
+/// paths (the same body is entered more than once), so a repeated member is a normal shape once the
+/// pass has run.
 ///
 /// A violation panics (`abortCompilation`): an AIR table contradicting itself is the pass breaking
 /// its own invariant, never a shape a program can have.
@@ -2835,7 +2836,7 @@ fn Walker(comptime SemaPtr: type) type {
         }
 
         /// Visit the argument table of the call a `zcall` z instruction owns. The inner call is cut
-        /// out of the block flow, so it is not a body member and has no segment of its own: no body scan
+        /// out of the block flow, so it is not a body member and has no node of its own: no body scan
         /// reaches its arguments, and the z instruction stands in for it without duplicating a ref
         /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
         /// own payload: the z instruction's payload holds an index, not the operands, so a scan that has to
@@ -3758,9 +3759,9 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
 }
 
 /// A table dense over AIR instruction indices. The body tree and the order walk each answer one such
-/// question per instruction ("which body is this in", "where does it stand", "which segment"), and
-/// the spill pair loop asks the same questions once per pair: a hash lookup per question was the
-/// pass's dominant cost on wide bodies, an array index is not. `unset` records what the maps
+/// question per instruction ("which body is this in", "where does it stand", "did the walk record
+/// it"), and the spill pair loop asks the same questions once per pair: a hash lookup per question
+/// was the pass's dominant cost on wide bodies, an array index is not. `unset` records what the maps
 /// recorded by absence -- an index no walk reached, either a superseded Sema instruction or a stand-in
 /// appended after the table was filled -- and a query past the filled range answers the same way,
 /// so callers need no bounds check of their own.
@@ -3875,30 +3876,16 @@ const UsersCursor = struct {
 /// Body tree - the recursive walk over the bodies Sema laid down (observes only, never decides;
 /// emission changes zero behavior). Runs before all gates and any AIR append (REJECT bodies covered
 /// too), taking Sema's original bodies as input (zero appends while the tree is built, extra slice
-/// borrows stable; every record is an index, naturally immune to reallocation). Outputs
-/// body membership + suspend point table (inputs to the segment split / loop structure
-/// gate; `suspendInLoopBody` = the loop criterion). Unknown shapes always
-/// yield complete=false (loud, never skipping functions); OOM propagates upward. Trust
-/// layering: body-level slices hand-guarded (fits); switch internals reuse upstream
-/// battle-tested iterators (unwrapSwitch/CaseIterator, isomorphic with print+Liveness);
+/// borrows stable; every record is an index, naturally immune to reallocation). Outputs body
+/// membership and the suspend point table, which is what the order walk turns into the emission
+/// order and its control-flow graph; `suspendInLoopBody` answers the lexical loop question that
+/// cross-checks it. Unknown shapes always yield complete=false (loud, never skipping functions); OOM
+/// propagates upward. Trust layering: body-level slices hand-guarded (fits); switch internals reuse
+/// upstream battle-tested iterators (unwrapSwitch/CaseIterator, isomorphic with print+Liveness);
 /// cond trailing confirmed via Sema emission as an Index table (zirCondBr appends
 /// instructions.items []Index; Air.zig's Ref note is loose wording), read directly as
 /// Index; flat self-audit at the end (any z_yield slipping the net means incomplete,
 /// guarding against walker blind spots).
-///
-/// Nested split emission (split-in-place). Input = the body tree (body membership +
-/// suspend points,
-/// position-immune); never re-scans AIR. Splits only directly-containing bodies: head
-/// ends in place with `store pc=<ordinal> + ret.yielded`, tail (with the original arm-tail ret)
-/// moves to a top-level resume block; a kept original ret at that block's tail is a merge
-/// (self-terminating inside the arm - forced by the cond-noreturn dual-arm inline shape, no M, no
-/// redistribution, no merge blocks). Multiple suspends split iteratively (a resume block holding
-/// later points still ends store+ret). Invariant: splitting only adds dispatch-table
-/// rows + reorders body indices, never changing any value's def/use membership
-/// semantics - whatever spills still spills (only the segment numbers become suspend
-/// ordinals, see BodyTree); so segmentation decouples from spill: spill logic untouched
-/// line by line, only the segment-number source changes (the recorded positions become body-tree suspend
-/// ordinals).
 const BodyTree = struct {
     /// One walked body. `loop_depth` counts the loop bodies that are this body or enclose it;
     /// `enclosing_loop` names the innermost loop body strictly above it, `null` when no loop does.
@@ -4020,7 +4007,7 @@ const BodyTree = struct {
     /// Sema rewrites a placeholder by overwriting its slot, leaving the instruction it built for
     /// that slot unreferenced, as the `switch_dispatch` behind a `continue :label` does -- so no
     /// body carries it, it is never emitted, and its operand words are not reads at runtime.
-    /// Callers before the order walk ask here; after the walk, `OrderWalk.seg_of` answers the same
+    /// Callers before the order walk ask here; after the walk, `OrderWalk.pos_of` answers the same
     /// question for the same bodies, plus the lowered-try stand-ins the walk records in their place.
     fn hasMember(self: *const BodyTree, inst: Air.Inst.Index) bool {
         return self.body_of.contains(inst);
@@ -6812,8 +6799,8 @@ fn readsNothing(tag: Air.Inst.Tag) bool {
 }
 
 /// Cross-suspend spill plan: which register values ride a frame slot. The criterion is data
-/// flow, not shape: a definition whose use sits in a later suspend segment would be read
-/// through a resume edge that no pre-suspend definition dominates, so it parks itself in its
+/// flow, not shape: a definition a suspension stands between and one of its reads would be read
+/// through a resume edge that no pre-suspension definition dominates, so it parks itself in its
 /// slot where it is defined and reloads at every use. A scalar and an aggregate take the same
 /// path.
 const SpillPlan = struct {
@@ -6850,15 +6837,15 @@ const OrderWalk = struct {
     /// What a lowered try put in its place, so the walk orders the pair rather than the try.
     try_lowered: *const std.AutoHashMapUnmanaged(Air.Inst.Index, TryLowered),
     order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Suspend-point instructions in emission order; segment numbers index this list.
+    /// Suspend-point instructions in emission order. The graph numbers its suspend nodes by this
+    /// list, which is what lets a definition's own suspension be excluded from its own question.
     suspend_points: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Suspend segment of an instruction: the number of suspend points strictly before it. Both order
-    /// tables are dense over the instruction range as it stood when the walks began, so an
-    /// instruction appended later (the emitter's own loads and stores) answers absence.
-    seg_of: InstTable = .{},
-    /// Position in `order`, the emission order. A body's members keep their relative order here
-    /// even though a container's child bodies are laid down between them, so two members of one
-    /// body compare by position, and "runs at or before" is a position test.
+    /// Position in `order`, the emission order, and the answer to "the walk laid this instruction
+    /// down". A body's members keep their relative order here even though a container's child bodies
+    /// are laid down between them, so two members of one body compare by position, and "runs at or
+    /// before" is a position test. The table is dense over the instruction range as it stood when the
+    /// walks began, so an instruction appended later (the emitter's own loads and stores) answers
+    /// absence -- which is what makes it the laid-down test too.
     pos_of: InstTable = .{},
     /// Reverse edges over this order: which instructions read a given definition. Every consumer of
     /// "does this value need a slot, and where does its read go" asks this one index (the spill
@@ -6883,7 +6870,6 @@ const OrderWalk = struct {
     fn deinit(self: *OrderWalk) void {
         self.order.deinit(self.gpa);
         self.suspend_points.deinit(self.gpa);
-        self.seg_of.deinit(self.gpa);
         self.pos_of.deinit(self.gpa);
         self.users.deinit(self.gpa);
         self.first_of.deinit(self.gpa);
@@ -6901,7 +6887,6 @@ const OrderWalk = struct {
     }
 
     fn record(self: *OrderWalk, inst: Air.Inst.Index) Zcu.SemaError!void {
-        self.seg_of.set(inst, @intCast(self.suspend_points.items.len));
         self.pos_of.set(inst, @intCast(self.order.items.len));
         try self.order.append(self.gpa, inst);
     }
@@ -6985,7 +6970,7 @@ const OrderWalk = struct {
                 .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
                     // The instruction was taken apart, so what the walk orders is the pair that
                     // stands in its place; the error path is a body like any other and the
-                    // suspend points inside it take their segments in emission order.
+                    // suspend points inside it are recorded in emission order like any other.
                     const lowered = self.try_lowered.get(inst) orelse return false;
                     try self.recordMember(body_id, lowered.flag, &previous);
                     try self.recordMember(body_id, lowered.payload, &previous);
@@ -7009,7 +6994,7 @@ const Separation = enum {
     /// No suspension runs between them: one run holds both, and the storage keeps its stack home.
     one_run,
     /// A suspension between them in emission order. A position comparison sees this shape too, which
-    /// is what the segment criterion reduced to when nothing re-entered.
+    /// is all the retired segment-number criterion could ever answer.
     forward,
     /// A suspension laid down *after* the read that reaches it again around a cycle, so the second
     /// execution of the read runs on the far side of it. Emission order cannot express this: the read
@@ -7687,7 +7672,7 @@ fn buildUsersIndex(
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
-        if (!order_walk.seg_of.contains(user)) continue;
+        if (!order_walk.pos_of.contains(user)) continue;
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
             return .{ .failure = emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
                 @tagName(tagOf(sema, user)), inst_idx,
@@ -7793,6 +7778,9 @@ fn analyzeSpills(
 /// counts can say which rule costs what: a rule that blocks nothing is free, and a rule that blocks
 /// most locals is the one whose necessity is worth proving.
 const LocalPromotionReason = enum {
+    /// The walk recorded no node for the local, so it is not laid down and no run can be shown to
+    /// hold its storage. The name is the one the counts and the log schema use; the question behind
+    /// it is membership in the order walk, not a segment number.
     no_segment,
     /// The operand walk does not model this instruction's operands, so isolation could not be
     /// proven.
@@ -7810,7 +7798,7 @@ const LocalPromotionReason = enum {
     /// return, a store into memory the analysis does not model, an opaque assembly block, an atomic
     /// operation, or an integer operation that loses provenance. The storage has to be where the
     /// holder looks, wherever the address went. A drive argument is not in this set: it is checked
-    /// against the drive's own segment and loop edge, and a later-run use is UB under spec 6.7.
+    /// against the drive's own run, and a later-run use is UB under spec 6.7.
     address_outlives_run,
 };
 
@@ -7861,10 +7849,10 @@ fn cellState(state: AddressState) ?AddressState {
 }
 
 /// Walk the address derivations of one local and decide whether every storage access stays in the
-/// local's segment. The closure is a worklist over the reverse-edge index; a value is queued when it
+/// local's run. The closure is a worklist over the reverse-edge index; a value is queued when it
 /// first becomes tracked, and a use is classified against the tracked operand that reached it.
 /// Unknown shapes and every role the table cannot name fall back to `escape`: this analysis can only
-/// cost frame bytes, never leave a stack address a later segment can read.
+/// cost frame bytes, never leave a stack address a later run can read.
 const LocalAddressFlow = struct {
     sema: *Sema,
     order_walk: *const OrderWalk,
@@ -7920,7 +7908,7 @@ const LocalAddressFlow = struct {
     }
 
     /// Record one rule hit. The reported reason is the first use by instruction index; an escape
-    /// wins a tie because it moves the local into the frame without any segment question.
+    /// wins a tie because it moves the local into the frame without any crossing question.
     fn note(self: *LocalAddressFlow, reason: LocalPromotionReason, use_inst: Air.Inst.Index) void {
         self.fired.insert(reason);
         const use_index: u32 = @intFromEnum(use_inst);
@@ -8242,10 +8230,10 @@ const LocalAddressFlow = struct {
                 if (decision.access or decision.drive_arg) self.checkRun(user);
                 if (decision.escape) self.note(.address_outlives_run, user);
                 if (decision.derive) |state| {
-                    // A derivation in a later segment observes the local's address after the run
+                    // A derivation in a later run observes the local's address after the run
                     // that declared it ended. That is the zero-width address-stability case
                     // (`@intFromPtr(&e)` after a yield) as well as an ordinary pointer derivation;
-                    // a derivation in the same segment only propagates state.
+                    // a derivation in the same run only propagates state.
                     self.checkRun(user);
                     try self.merge(decision.derive_target orelse user, state);
                 }
@@ -9920,8 +9908,8 @@ const Emitter = struct {
         // The constant needs no instruction of its own, exactly as the entry store does not: the
         // store carries it as an operand ref.
         try self.body.appendSlice(self.gpa, &.{pc_store});
-        // The park path leaves the body; the values a later segment reads are read where they are
-        // used, on either path.
+        // The park path leaves the body; the values a later run reads are read where they are used,
+        // on either path.
         try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
         try self.emitLabel(continuation_label);
         // Only a frame slot is filled here: a directly placed value is read where the driver left
@@ -9991,9 +9979,9 @@ const Emitter = struct {
                 // writes nothing: a yield whose resume value has runtime bits already failed in
                 // the body walk, so a yield reads here only when there are no bits to store.
             } else {
-                // A definition from an earlier segment, and a container's own result, both reach
-                // this instruction as the read the rewrite placed at it, so the value is in hand
-                // and dominates here.
+                // A definition from an earlier run, and a container's own result, both reach this
+                // instruction as the read the rewrite placed at it, so the value is in hand and
+                // dominates here.
                 const result_ptr = self.result_ptr orelse
                     return .{ .failure = decodeAirFailure("body-walk-ret-result") };
                 const store = try self.writer.appendStore(result_ptr.ref, operand);
@@ -11001,6 +10989,7 @@ const FrameSignature = struct {
         plan: *const FlatPlan,
         spill: *const SpillPlan,
         order_walk: *const OrderWalk,
+        graph: *SuspensionGraph,
         layout: *const SlotLayout,
     ) Zcu.SemaError!void {
         if (plan.pc_ty.toIntern() != self.pc_ty.toIntern()) {
@@ -11012,13 +11001,20 @@ const FrameSignature = struct {
         if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
             abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
         }
-        // Every use the expansion added must stay in the segment that owns the storage it reads: a
-        // value the frame did not take -- an entry-zone alloca or the yield payload the driver
-        // wrote -- lives for one drive, so a read from a later segment would take the next drive's
-        // unwritten storage. The scan covers the instructions appended since the capture -- those
-        // are the ones the expansion added -- and the spill comparison above is the other half: the
-        // rebuild re-derived the spill set over the whole rewritten body, so a value that now has
-        // to cross a suspension is named there instead.
+        // Every use the expansion added must stay in the run that owns the storage it reads: a value
+        // the frame did not take -- an entry-zone alloca or the yield payload the driver wrote --
+        // lives for one drive, so a read a suspension stands between would take the next drive's
+        // unwritten storage. The answer comes from the same graph query the placement passes use, not
+        // from comparing emission segments: a value a suspend point delivers starts its run at the
+        // continuation and never counts the suspension that delivered it, and a loop carries a read
+        // around to run past a suspension without changing the segment it was recorded in. The anchor
+        // here is the value's own instruction, which for a container is wider than the delivery its
+        // placement compares against -- and safely so, because the delivery is in the container's run,
+        // so a suspension between delivery and read is one between the container and the read too.
+        // The scan covers the instructions appended since the capture -- those are the ones the
+        // expansion added -- and the spill comparison above is the other half: the rebuild re-derived
+        // the spill set over the whole rewritten body, so a value that now has to cross a suspension is
+        // named there instead.
         const sema = order_walk.sema;
         const air_len: u32 = @intCast(sema.air_instructions.len);
         var walker = RefReader{ .sema = sema };
@@ -11046,16 +11042,19 @@ const FrameSignature = struct {
                     @tagName(tagOf(sema, inst)),
                 });
             }
-            const inst_seg = order_walk.seg_of.get(inst) orelse continue;
+            // An instruction the walk records is one the body lays down; the graph answers
+            // `unknown` for anything else, which would read as a crossing. The walk is also what
+            // says the operand is laid down at all, so a superseded index on either side is skipped.
+            if (!order_walk.pos_of.contains(inst)) continue;
             for (operands.items) |operand| {
                 const off_frame = layout.local_stack.contains(operand) or
                     layout.call_result_stack.contains(operand) or
                     layout.value_container_stack.contains(operand) or
                     layout.yield_direct.contains(operand);
                 if (!off_frame) continue;
-                const operand_seg = order_walk.seg_of.get(operand) orelse continue;
-                if (operand_seg != inst_seg) {
-                    abortCompilation("spawn expansion reads off-frame value %{} from a later segment", .{
+                if (!order_walk.pos_of.contains(operand)) continue;
+                if (graph.crossesSuspend(order_walk, operand, inst)) {
+                    abortCompilation("spawn expansion reads off-frame value %{} across a suspension", .{
                         @intFromEnum(operand),
                     });
                 }
@@ -11077,7 +11076,6 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     const spill = &run.spill;
     const gpa = pt.zcu.gpa;
     const order_inst_count: u32 = @intCast(sema.air_instructions.len);
-    try order_walk.seg_of.reset(gpa, order_inst_count);
     try order_walk.pos_of.reset(gpa, order_inst_count);
     try order_walk.next_in_body.reset(gpa, order_inst_count);
     order_walk.node_body.clearRetainingCapacity();
@@ -11089,12 +11087,12 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
         return .{ .failure = decodeAirFailure("order-walk") };
     }
     // A cleanup body is not reachable from the entry body, so it needs an explicit walk. That walk
-    // is what gives its members their suspend segment -- past every suspend point, which is where the
-    // cancel arm runs -- and what lets the whole-AIR rewrites treat the cleanup as an ordinary
-    // consumer of a call result. Without it a cleanup reading the zcall result kept the z instruction
-    // operand, which nothing defines, and the emitted-body check refused the body. The walk runs over
-    // every body the body tree tabled from the first cleanup on, which is the cleanups plus the containers
-    // inside them.
+    // is what records its members at all -- the graph reads a cleanup body as an island entered from
+    // the cancel arm, past every suspend point, which is where that arm runs -- and what lets the
+    // whole-AIR rewrites treat the cleanup as an ordinary consumer of a call result. Without it a
+    // cleanup reading the zcall result kept the z instruction operand, which nothing defines, and
+    // the emitted-body check refused the body. The walk runs over every body the body tree tabled
+    // from the first cleanup on, which is the cleanups plus the containers inside them.
     var cleanup_body_id: u32 = body_tree.cleanup_body_base;
     while (cleanup_body_id < body_tree.bodies.items.len) : (cleanup_body_id += 1) {
         if (!try order_walk.walk(cleanup_body_id)) {
@@ -11551,10 +11549,10 @@ const SlotLayout = struct {
                 try tables.value_container_slot.put(gpa, inst, slot);
             }
         }
-        // On-demand promotion: a local whose accesses stay inside the segment that defines it
-        // needs no frame space, because no suspension can outlive it. The decision
-        // leans conservative -- anything the visitor cannot see or classify puts the local back in
-        // the frame -- and the count below is the measurement that judges it.
+        // On-demand promotion: a local whose accesses stay in the run that establishes it needs no
+        // frame space, because no suspension outlives the access. The decision leans conservative --
+        // anything the visitor cannot see or classify puts the local back in the frame -- and the
+        // count below is the measurement that judges it.
         {
             var walker = RefReader{ .sema = sema };
             for (tables.local_insts.items) |inst| {
@@ -12259,11 +12257,11 @@ const BodyPrologue = struct {
     }
 
     /// Lay down a spilled definition: its slot pointer, the store that fills it, and a load at
-    /// every reader the segment order puts after the definition. The definition dominates its
+    /// every reader a suspension separates from the definition. The definition dominates its
     /// readers, so the store runs on every path that reaches one; the slot pointer keeps every
     /// such load valid after the suspension.
     /// Lay down the slot pointer and the definition's store for every spilled value, then point each
-    /// reader that stands in a later segment at a fresh load of that slot.
+    /// reader that crosses a suspension at a fresh load of that slot.
     ///
     /// Answers `false` when the operand walk does not model a reader: the shape it cannot enumerate
     /// is a failure the caller has to report, not a failure to allocate. Every prologue step that
@@ -12644,8 +12642,9 @@ fn lowerZTaskInst(
 ///                      leaves the instruction stream exactly as the caller's snapshot will restore it.
 ///   . first growth   — the try stand-ins appear here and never earlier: the walk below orders them
 ///                      like any other definition, so they must exist before it starts.
-///   . layout         — the frame asks the order walk for its evidence (segment and emission
-///                      position) and takes its spill slots from the plan, so both have to be
+///   . layout         — the frame asks the order walk for its evidence (the run a value lives in,
+///                      derived from emission position) and takes its spill slots from the plan, so
+///                      both have to be
 ///                      complete; the slot maps it fills are what the prologue rewrites through.
 ///   . publish        — the frame is registered before the spawn sites expand, because a site sizes
 ///                      the child's task allocation from the child frame, and that is also what lets
@@ -12837,7 +12836,7 @@ fn emitPlan(
             run.reset();
             if ((try buildPlan(&run, &carried_tries)).failureOrNull()) |failure| return .{ .failure = failure };
             if ((try buildOrderWalk(&run)).failureOrNull()) |failure| return .{ .failure = failure };
-            try signature.assertFrameSignature(pt, &run.plan, &run.spill, &run.order_walk, &layout);
+            try signature.assertFrameSignature(pt, &run.plan, &run.spill, &run.order_walk, &run.graph, &layout);
         }
     }
     const frame_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());
