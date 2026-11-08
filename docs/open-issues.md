@@ -72,6 +72,86 @@ drive 也按四参调用。内部 lowering 是自洽的（`lowerTypeFn` 对 `cc 
 
 §2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
 
+### 1.5 放置判据的维护契约未落盘（open，文档/维护）
+
+**现状（2026-11-09 收口）**：判据侧的四个节点已全部落地——发射序控制流图（`SuspensionGraph`）、
+五条按需提升路径统一到 `crossesSuspend`、B 类 escape 的 `br` 派生、spawn 展开审计改读跨挂起并让
+`seg_of` 退役。机制与读数在 `docs/discussions/2026-11-09-cfg-reachability-placement.md` 的 §4、§8、
+§11、§12，判词在 `closed-issues.md` 的「跨挂起存活的判据」与「地址经块结果传递」两行。本条是紧接着
+要做的一件事：把“新增一个 tag / 挂起点 / 容器时得同步什么”写成可执行的规则，路径见下面的**目标**。
+
+**分类**：文档/维护契约，不是运行期性能问题，也不是 pass 内部正确性缺陷。目标是把“新增/修改
+lowering 时必须同步哪些表、注释、门和测试”写成可执行的规则；不改变当前放置行为。
+
+**症状**：`LocalAddressFlow` 的 `classify` 用 `else => escape` 兜住“看见但读不懂”的 use，但
+`OrderWalk` / `SuspensionGraph` / `UsersIndex` / 隐藏 z 操作数的完整性没有同等的成文清单。相关
+规则目前散在 `z-spec.md` §3.1、`docs/discussions/2026-11-09-cfg-reachability-placement.md`、
+`docs/discussions/2026-11-07-local-address-placement-escape-analysis.md`、源码注释和锁步门里；
+不同读者会得到不同的“新增一个 tag 要改什么”的答案。尤其注意，旧清单里的
+`useIsLoopCarried` / `suspendPointRunsAfterUse` / `isValueRedefinedBefore` 已被 CFG 可达性取代，
+`local-promotion` 的 reason 词表也已是 `no_segment`／`crosses_suspend`／`address_outlives_run`／
+`missed_ref`／`unmodeled_operands` 五条；不能再按旧段号/回边屏障写维护规则。
+
+**机理**：分类表的 fallback 只保证“节点看见了但分类不懂”的 use 安全；新增 suspend/control-flow/
+container/z 操作数时，如果 `OrderWalk`、`SuspensionGraph` 或 `UsersIndex` 没看见该 use，fallback
+不会触发，结果是真实的漏提。反过来，新增 access/derive tag 只加分类、不加正反钉，也无法证明
+判据没有被写反。两类风险必须分开记录。
+
+**目标**：按三步落盘，暂不改代码行为：
+
+1. 在 `docs/discussions/2026-11-09-cfg-reachability-placement.md` 增加“维护契约：新增 suspend /
+   control-flow / z 操作数 / AIR tag 时必须同步什么”。至少覆盖：
+   - 新增 caller suspend point：`OrderWalk.walk`、`suspend_points`、`SuspensionGraph` 的
+     `resume_of`／`ordinal_of`／`suspend_nodes`／`separation`，以及 `z_yield`/`z_call` 之外的
+     新形状测试；
+   - 新增 container/control-flow tag：`OrderWalk` 的成员链（`first_of`／`next_in_body`／
+     `node_body`）与 `buildSuspensionGraph` 的边规则，`check-body-container-lockstep.py` 的
+     覆盖；
+   - 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`checkSpawnArgs` / `Air.ZSpawn.first_call`
+     是前例）、`Air.Call`／`Air.ZSpawn` 布局锁步、AIR 门；
+   - 新增 access/derive AIR tag：`classify` 的分类与正反钉；读不懂时保持 `escape`；
+   - 改 carrier/cell：保持一位 carrier 的安全方向（若扩成字段位图，未知/动态/超宽必须饱和）；
+     cell 只跟直接 alloc 的一层内容，`memcpy`/二级 cell 保持 escape；
+   - 改 integer roundtrip：检查构建下 `@ptrFromInt` 的 `bit_and`，不要断言 Debug/ReleaseFast
+     放置一致；
+   - 改 reason/log：只使用当前五条 reason，保持 `local-promotion` 事件与门读数一致。
+2. 在 `OrderWalk`、`SuspensionGraph`、`classify`、`checkSpawnArgs` 的源码注释各写一条短规则，
+   规则本身说明“同步什么”，不写 `docs/` 路径（源码注释必须自足，`check-source-doc-refs.py` 守）。
+3. 对旧清单逐条做一次审计（保留/改写/删除），把“已由 CFG 取代”的 `loop_carried` 屏障和
+   “先 record-only”这类与当前纪律冲突的条目明确退役；只有审计发现**当前确实缺少门/测试**的
+   项，才另开 open 条目，带症状、修法、验收和回归钉。
+
+**不做什么**：不把整份维护清单塞进 `open-issues.md`；不改当前放置行为；不改 `tests/` 的值断言；
+不新增用户可见拒绝；不复制 `z-spec.md` 的判据正文；不把“新增门”当作“先加门再想语义”。
+
+**验收**：
+
+1. 设计稿出现“维护契约”一节，覆盖上述变更面，并明确旧 `loop_carried`/`record-only` 条目的状态。
+2. 四处源码注释各有一条可执行的同步规则，且不引用 `docs/` 文件或临时对话。
+3. 旧清单审计表完成：每条标为“已有规则/已有门/已过时/缺口”；缺口才进入新的 open 条目。
+4. 该轮只改文档与注释时，`section-map`、`glossary`、`spec-refs`、`source-doc-refs` 全绿；
+   若同时改源码，再跑全量 `run-tests`、`run-reject`、`run-unit`、`gates` 与 Release*。
+
+**回归钉**：当前 CFG 判据的钉子 `tests/local-loop-exit-not-carried.zig`、
+`tests/local-derived-address-{same-segment,cross-segment,loop-carried}.zig`、
+`tests/local-br-block-result.zig`、`tests/loop-carried-local.zig`；门
+`local-address-reach`、`live-across-suspend-reach`、`check-body-container-lockstep.py`、
+`check-walk-lockstep.py`、`check-air-data-lockstep.py`。
+
+**读数**：当前水线以 `open-issues.md` §5 为准；本条不新增性能读数，只要求维护契约落盘后，
+后续新增 tag 的改动能引用同一组门与钉子。
+
+**参考**：`src/z_lowering.zig` 的 `OrderWalk`、`SuspensionGraph`、`LocalAddressFlow`、
+`classify`、`checkSpawnArgs`；`docs/z-spec.md` §3.1；`docs/closed-issues.md` 的
+「跨挂起存活的判据」与「局部地址放置」；`docs/discussions/2026-11-09-cfg-reachability-placement.md`
+§3、§5、§8；`docs/failure-handling.md` 的 lockstep 门说明。
+
+**审计边界（不是 open 条目）**：本轮审计同时核对了帧版式重排、槽位复用、hidden `noalias`/TBAA、
+含挂起循环单入口；它们的判词与重开判据已在 `closed-issues.md`，本文不重复，也不作为上面各条
+的前置条件。低层读数见 `perf-baseline.md` §2.5/§2.18/§2.19。
+
+§2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
+
 ## 4. 复现命令
 
 
