@@ -524,10 +524,10 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    跨 run 派生观察和任何逃逸进帧；行走未枚举的引用由 `missed_ref` 兜底进帧并上报；
    `tests/frame-addr-taken-cross-suspend.zig` 钉住四种跨挂起形状）。
 8. **drive 实参的存活边界**（用户裁定 2026-11-04）✓：`&local` 交给 `@spawn`/`@resume`/`@cancel` 之后，
-   指针只在**那一次 drive** 内有效 —— drive 的同步执行不会离开 caller 的段（段边界是 caller 自己指令流上的
-   挂起点），所以“当前段有效”的地址在整次调用内有效、之后不再有效。目标 task 在**后续 run** 里再访问该地址
+   指针只在**那一次 drive** 内有效 —— drive 的同步执行不会离开 caller 的 run（run 边界是 caller 自己指令流上的
+   挂起点），所以“当前 run 有效”的地址在整次调用内有效、之后不再有效。目标 task 在**后续 run** 里再访问该地址
    = use-after-free（UB，与原生逃逸同类 ✓）：编译器不诊断，也不为它延长存储寿命。两条边界：
-   ① 放置与契约对齐 —— drive 实参按本次 drive 的段/回边判据决定是否留栈；跨 run 访问仍是 UB，编译器不承诺；
+   ① 放置与契约对齐 —— drive 实参按本次 drive 的 run/可达性判据决定是否留栈；跨 run 访问仍是 UB，编译器不承诺；
    ② `zcall` 不在此列：caller 在 `zcall` 上挂起、子帧内联在 caller 帧里、只由该调用点的续点推进，
    所以给 zcall 子任务的地址必须进帧，也确实进帧（`tests/addr-local.zig`）。
 

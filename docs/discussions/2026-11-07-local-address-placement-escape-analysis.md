@@ -1,10 +1,12 @@
 # 局部放置：地址流、存储访问与逃逸判据
 
 > **已被 `docs/discussions/2026-11-09-cfg-reachability-placement.md` 取代（2026-11-09）**：本文
-> 记录的 `different_segment`／`loop_carried` 判据已退役，跨挂起问题改由发射序控制流图回答；
-> 文中提到的 `seg_of`、`useIsLoopCarried`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore`
-> 都不在代码里了。地址面的两层结构（层 1 跨挂起 + 层 2 捕获上界）与 `AddressState` 表沿用至今。
-> 扩展 pass 时按 `docs/z-lowering-maintenance.md` 的变更面清单执行。
+> 的层 1（跨挂起）判据已被发射序控制流图取代。`seg_of`、`different_segment`、`loop_carried`、
+> `useIsLoopCarried`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore`、`localUseIsPlainAccess`
+> 都只作历史名出现，不在代码里；现行判据是 `SuspensionGraph.separation`（层 1）与
+> `LocalAddressFlow.classify`／`AddressState`（层 2 捕获上界）。本文仍有效的是层 2 的地址流模型、
+> 分类表与 `classify` 的判定；`算法` 节里的 `seg_of`／`useIsLoopCarried` 是当时的层 1 实现，
+> 不是现行代码；扩展 pass 时按 `docs/z-lowering-maintenance.md` 的变更面清单执行。
 >
 > 记录日期 2026-11-07；对象是 `src/z_lowering.zig` 的 `localStaysOnStack` 与
 > `LocalAddressFlow`。本文是设计记录，只作参考、**不作判据**；语义权威是
@@ -17,9 +19,9 @@
 >
 > **落地读数（2026-11-07，657 例）**：`alloc-placement: total=494 stack=94 frame=400`；
 > `address_outlives_run` 42 行 / 36 例。实现落在 `src/z_lowering.zig` 的
-> `LocalAddressFlow`、`AddressState` 与 `classify`；新增同段/跨段/loop/drive/call 六个钉子与门
-> `check-local-address-reach.py`。两处实现口径比设计稿更窄：① 派生指令本身落在别的段按
-> `different_segment` 进帧（`tests/zst-local-address.zig` 的零宽地址稳定性）；② Sema 把 slice
+> `LocalAddressFlow`、`AddressState` 与 `classify`；新增 `local-derived-address-*`／
+> `local-drive-arg-*`／`local-call-return-address` 六个钉子与门 `check-local-address-reach.py`。两处实现口径比设计稿更窄：① 派生指令本身与 alloc 隔着挂起时
+> 按 `crosses_suspend` 进帧（`tests/zst-local-address.zig` 的零宽地址稳定性）；② Sema 把 slice
 > 指针先 store 进一个临时 local 再 load，闭包把那个 local 记为地址 cell 并沿 load 继续追。
 > 检查构建下 `@ptrFromInt` 带对齐 `bit_and`，非直接 bitcast，仍按整数丢失来源处理（进帧）。
 
@@ -36,7 +38,7 @@ z 的语义：多给帧槽只是多几个字节，漏给才是静默错值。
 * `@intFromPtr` ↔ `@ptrFromInt` 的直接往返；
 * tuple / struct / slice 这类**值级载体**，以及 `@spawn` / `@resume` / `@cancel` 的
   drive 实参；
-* 同段且不被回边携带的派生访问留栈；访问落在别的段或被回边携带则进帧；
+* 同 run 且不被回边携带的派生访问留栈；访问跨挂起或被回边携带则进帧；
 * 地址交给分析跟不上的持有者时仍然进帧。
 
 非目标：
@@ -46,7 +48,7 @@ z 的语义：多给帧槽只是多几个字节，漏给才是静默错值。
 * 形式化的健全性证明。本文给的是工程上的封闭世界论证，保守边界写清楚即可。
 * 改变帧版式、ABI、`Frame.locals` 组序或现有放置计数口径。
 
-## 结论先行：新的放置判据
+## 结论先行：当时的放置判据（层 1 已被取代）
 
 对一个 `.alloc` 局部 `origin`：
 
@@ -185,16 +187,16 @@ origin 的地址，无论指到哪个子对象，load/store 都是对 origin 存
 
 `store` 的“值操作数 tracked ⇒ escape”包括把 `&x` 写进 `x` 自己（自引用）：当前实现
 本来就对字段指针 store 判 `address_outlives_run`；新实现保持这条保守边界，不做内存内容
-追踪。将来若要优化“同段自引用对象留栈”，需要另做“内存里哪些字段存了哪个 origin”的
-分析，不能只靠本条。
+追踪。将来若要优化“同 run 自引用对象留栈”，需要另做“内存里哪些字段存了哪个 origin”的
+分析，不能只靠本条；本项未采纳，不登记为待办。
 
 ### drive 实参（drive_arg）
 
 `@spawn` / `@resume` / `@cancel` 是**同步 drive 原语**：它们在 caller 的当前调用栈上执行目标
 task，目标 task 在本次 drive 内对 `&local` 的访问是安全的；本次 drive 结束后再访问同一地址
 是 UB（spec §6.7 第 8 条）。因此，这些原语求值出的、携带 local 地址的用户操作数一律归为
-**drive_arg**，**不是 escape**。它们和 access 一样只过段/回边判据：只要 drive 与 origin 同段，
-且不被回边带过挂起点，origin 就可以留栈。
+**drive_arg**，**不是 escape**。它们和 access 一样只过层 1 的 run/可达性判据：只要 drive 与
+origin 在同一个 run，且不被回边带过挂起点，origin 就可以留栈。
 
 | 形状 | 说明 |
 |---|---|
@@ -220,7 +222,7 @@ task。如果 `allocation` 来自稳定堆，槽本身随 task 存活，但槽�
 因此“之后不会再访问”不是编译器的保证，而是 spec 把之后的访问定为 UB；分析只按这个契约
 放行，不延长任何被指向对象的寿命。
 
-drive_arg 仍然要过段与回边判据：drive 在 caller 的当前 run 内执行；若它和 origin 不同段，
+drive_arg 仍然要过 run/可达性判据：drive 在 caller 的当前 run 内执行；若它和 origin 不同 run，
 origin 的栈存储已经不在了，必须进帧。
 
 ### ignore
@@ -235,7 +237,8 @@ origin 的栈存储已经不在了，必须进帧。
 * `prefetch`（不构成可观察的存储读写）。
 
 这些形状在跨挂起后仍可能观察到一个过期的地址值；按本文的“只认存储访问”口径，它们不提升。
-若将来要恢复“地址值观察也提升”，把上述集合改成 observation 并接受与 access 相同的段判据即可。
+若将来要恢复“地址值观察也提升”，把上述集合改成 observation 并接受与 access 相同的
+run/可达性判据即可；本项未采纳，不登记为待办。
 
 ### escape（fail-closed）
 
@@ -335,7 +338,7 @@ else if (useIsLoopCarried(order_walk, use, .{ .local = origin })) note(.loop_car
   这类形状在放置前失败，保留成员是为了不改变日志词表与外部工具的解析面。
 
 reason 取所有违规中 **use 指令号最小** 的那一条，保证日志稳定；同一条 use 同时命中
-escape 与段/回边时，escape 优先（它无条件进帧）。其余命中仍走
+escape 与层 1 判据时，escape 优先（它无条件进帧）。其余命中仍走
 `local-promotion-also:`，与今天一致。
 
 ### 复杂度
@@ -394,7 +397,7 @@ node.prev = &node;        // store 的值是 tracked address -> escape
 即使目标 `node.prev` 在 `node` 自己内部，也按 escape 处理。原因不是 store 目标，而是
 “地址进了内存”：之后 `const p = node.prev; ...; p.val` 可能从一个不以 `node` 为操作数的
 load 得到 `&node`。当前实现对字段指针 store 也是进帧；新设计保持这个保守边界，不把
-“同段自引用对象留栈”作为本轮目标。
+“同 run 自引用对象留栈”作为本轮目标。
 
 ### `@spawn` / `@resume` / `@cancel`
 
@@ -409,7 +412,7 @@ return got;                                  // return the copy, not x
 
 `&x` 经 `aggregate_init` → `struct_field_val` 进入 inner call 的实参表；这张表不在
 `users` 索引里，所以由 `checkSpawnArgs` 单独检查。sink 是 `z_spawn`，要求它和 `x`
-同段且不被回边携带。满足时 `x` 可以留栈；子任务在后续 run 再读该指针是 spec 的
+同 run 且不被回边携带。满足时 `x` 可以留栈；子任务在后续 run 再读该指针是 spec 的
 UB，不写断言。
 
 `@spawn` 的 `allocator`、`allocation`、`ctx_value`、`init_args` 与 `@resume`/`@cancel`
@@ -517,38 +520,43 @@ while (round < 4) : (round += 1) {
 
 ## 测试与门
 
-新增正例：
+新增正例（已落地）：
 
 * `tests/local-derived-address-same-segment.zig`：下标、字段、切片、`@ptrCast`、
-  直接 `@intFromPtr` 往返都在同一段访问；`alloc-placement` 应为 `stack`，值必须对。
+  直接 `@intFromPtr` 往返都在同一 run 访问；`alloc-placement` 应为 `stack`，值必须对。
 * `tests/local-derived-address-cross-segment.zig`：同形状的访问落在 `@yield` 之后；
   `alloc-placement` 应为 `frame`，值必须对。
 * `tests/local-derived-address-loop-carried.zig`：派生访问在循环里被回边带到挂起点之后；
-  `frame`，并让 `loop_carried` 理由可观测。
+  `frame`，并让 `crosses_suspend` 理由与 `live-across-suspend: kind=local` 可观测。
 * `tests/local-drive-arg-same-run.zig`：`@spawn(..., .{&x})`，子任务只在本次 drive 内读；
   `stack`，值必须对。
 * `tests/local-drive-arg-cross-segment.zig`：`x` 在 `@yield` 前声明、spawn 在之后；
-  drive 实参与 origin 不同段 ⇒ `frame`，值必须对。
+  drive 实参与 origin 不在同一 run ⇒ `frame`，值必须对。
 * `tests/local-call-return-address.zig`：普通 `fn identity(p: *T) *T` 返回 `&obj`，
   `@yield` 后读返回值；`obj` 必须是 `frame`（普通调用 escape），返回值指针自身按值放置；
   值必须对。
-* 可选：`tests/local-address-memory-builtin.zig`：`@memset`/`@memcpy` 通过派生指针
-  在同一段内访问，验证内存内建被当作 access 而不是 escape。
+* 可选（未加入语料，不构成待办）：`tests/local-address-memory-builtin.zig`：`@memset`/`@memcpy`
+  通过派生指针在同一 run 内访问，验证内存内建被当作 access 而不是 escape。
 
-保留用例：
+保留用例（已落地）：
 
-* `tests/frame-addr-taken-cross-suspend.zig` 四形状仍绿：裸指针跨段访问、全局 holder、
-  普通调用实参、整数洗白都进帧；测试头部的说明要从“取址本身即进帧”改成“跨段访问/
+* `tests/frame-addr-taken-cross-suspend.zig` 四形状仍绿：裸指针跨挂起访问、全局 holder、
+  普通调用实参、整数洗白都进帧；测试头部的说明要从“取址本身即进帧”改成“跨挂起访问/
   逃逸进帧”。
 * `tests/loop-carried-local.zig`、`tests/selfref-*.zig`、`tests/addr-local.zig`、
   `tests/locals-*.zig`、`tests/zcall-*` 与 `tests/spawn-*` 全量绿。
 
-新增门：
+新增门（已落地）：
 
-* `work/tools/gates/check-local-address-reach.py`：运行上述同段/跨段/drive 用例，
+> 下面是落地时的清单；六个钉子和门都已落地。门的**现行**断言不再含 `different_segment`／
+> `loop_carried`：它读 `crosses_suspend` 与 `address_outlives_run`（见
+> `work/tools/gates/check-local-address-reach.py`）。本节其余句子保留当时的口径。
+
+* `work/tools/gates/check-local-address-reach.py`：运行上述 `local-derived-address-*`／
+  `local-drive-arg-*`／`local-call-return-address` 用例，
   按 `alloc-placement` 的精确计数断言 `stack` / `frame` 仍被命中；再断言
-  `local-promotion: reason=...` 至少命中 `different_segment`、`loop_carried`、
-  `address_outlives_run` 三个理由。门只证明“判据可达且放置对”，不替代值断言。
+  `local-promotion: reason=crosses_suspend` 与 `address_outlives_run` 都命中。门只证明
+  “判据可达且放置对”，不替代值断言。
 * 现有 `placement-reach`、`live-across-suspend-reach`、`frame-bytes.py` 不改口径；
   新门与它们并列，注册进 `work/gates.sh`。
 
@@ -563,10 +571,10 @@ while (round < 4) : (round += 1) {
 
 实现落地时同一批改：
 
-* `docs/z-spec.md` 的帧层地址发布判据：按“地址派生闭包 + 存储访问段判据 + escape”重写；
+* `docs/z-spec.md` 的帧层地址发布判据：按“地址派生闭包 + 同 run 存储访问判据 + escape”重写；
   “关键不变量”里的地址稳定性句子收窄为“跨 run 的存储访问非法；纯地址值携带/比较不在
   编译器保证内”；§6.7 第 8 条的“放置不承诺与契约一致”改为“drive_arg 按本次 drive
-  的段/回边判据放置，跨 run 访问仍是 UB”。
+  的 run/可达性判据放置，跨 run 访问仍是 UB”。
 * `docs/discussions/2026-10-26-promotion-and-spill-on-demand.md`：把“今天的
   `address_outlives_run`”描述换成新判据，删掉“目标面”措辞。
 * `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` 的
@@ -582,7 +590,7 @@ while (round < 4) : (round += 1) {
 | 风险 | 对策 |
 |---|---|
 | 漏掉一条 access 路径，导致栈局部跨挂起被写/读 | 分类表 fallback 一律 escape；`users` 索引完整性由 `buildUsersIndex` 保证；未知 tag 不猜安全 |
-| 派生 store 当屏障造成错误的 `loop_carried` 判定 | 本轮不把派生 store 当屏障，保守进帧；后续做路径敏感屏障再放宽 |
+| 派生 store 当屏障造成错误的回边判定 | 本轮不把派生 store 当屏障，保守进帧；路径敏感屏障未采纳，不登记为待办 |
 | `@spawn` 首驱实参不在 `users` 索引里 | 单独解码 `first_call` 实参表，按 drive_arg 检查段与回边 |
 | 自引用/写内存的地址被 load 后再次使用 | 任何 store-of-address 都 escape；不做内存内容追踪 |
 | 整数算术洗掉 provenance | 只有直接 `bitcast` 往返可追；其他整数操作 escape |
@@ -594,16 +602,17 @@ while (round < 4) : (round += 1) {
 
 ## 需要确认的设计选择
 
-下面几条是本文的默认选择；若不采纳，改动点都在分类表里，不需要改闭包算法：
+下面几条是本文的默认选择；没有一项登记为待办。若不采纳，改动点都在分类表里，不需要改闭包
+算法；重开须先在 `docs/open-issues.md` 立条目并给出语料或读数证据：
 
 1. **只认存储访问**：纯地址值的携带/比较不提升。若要求“地址值观察也提升”，加 observation
-   类，与 access 共用段/回边判据。
+   类，与 access 共用 run/可达性判据。
 2. **atomic 家族整体 escape**：按本轮保守边界；若以后要建模，建议只把
    `atomic_load` / `atomic_store_*` 当 access，`atomic_rmw` / `cmpxchg` 仍 escape。
-3. **写内存即 escape，包括自引用**：本轮不优化同段自引用对象的栈驻留。
+3. **写内存即 escape，包括自引用**：本轮不优化同 run 自引用对象的栈驻留。
 4. **drive 原语的全部用户操作数都按 drive_arg 处理**：`@spawn` 的首驱/init 实参、
    allocator、allocation、ctx，以及 `@resume`/`@cancel` 的 lhs/rhs。它们不 promote，只过
-   本次 drive 的段/回边判据；跨 run 访问按 spec 是 UB。`entry`/`init_fn` 是函数指针，
+   本次 drive 的 run/可达性判据；跨 run 访问按 spec 是 UB。`entry`/`init_fn` 是函数指针，
    不在此列。
 5. **整数往返只认直接 bitcast**：`intcast` / `trunc` / 算术 / 浮点互转 escape。
 6. **一级字段位图**：嵌套聚合、动态下标、超宽字段饱和为“任意字段”，只影响精度，不影响
@@ -611,10 +620,9 @@ while (round < 4) : (round += 1) {
 
 ## 源码锚点
 
-* `src/z_lowering.zig`：`localStaysOnStack`、`localUseIsPlainAccess`、
-  `LocalPromotionReason`、`useIsLoopCarried`、`suspendPointRunsAfterUse`、
-  `isValueRedefinedBefore`、`OrderWalk`、`UsersIndex`、`buildUsersIndex`、
-  `SlotLayout.init`、`reportPlacementCounts`。
+* `src/z_lowering.zig`：`localStaysOnStack`、`LocalAddressFlow`（`AddressState`、`classify`、
+  `decide`）、`LocalPromotionReason`、`SuspensionGraph.separation`、`OrderWalk.pos_of`、
+  `UsersIndex`、`buildUsersIndex`、`SlotLayout.init`、`reportPlacementCounts`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`、`Air.UnionInit`；`Air.Inst.Tag` 的 pointer/aggregate 家族。
 * `src/Sema.zig`：`zirZResumeOrCancel`、`zirZSpawn`、`zirIntFromPtr`、

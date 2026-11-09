@@ -32,10 +32,11 @@
 4. **大 `Result`/`ResumeArg` 按 size-class 直接翻倍**：64 B 载荷让头 32 → **96**，任务从 64 类跳到
    128 类；每个任务都付，哪怕它永远不 `done`。设计上是有意内联（`state.done` / `state.resuming`），
    代价应写进使用指南（小 `Result`、胖载荷用指针/box）。
-5. **`address_outlives_run` 的保守面可见**：提升判据只把 `load` 与“目标为本地的 `store`”算普通访问，任何下标/
-   字段/取址都把整个聚合钉进帧。实测只在首个挂起前用的 1 KB buffer 仍进帧（`alloc_size=1068`，二次幂
-   类 2048 B/任务）。语料里影响小（locals 进帧 556/964），但新程序里的“临时大 buffer”会直接变成每任务
-   内存。目标判据见 `closed-issues.md` 的「局部地址放置」。
+5. **`address_outlives_run` 的保守面（`1853d5ab` 旧读数，已被 2026-11-07 的 `LocalAddressFlow` 取代）**：
+   当时判据只把 `load` 与“目标为本地的 `store`”算普通访问，任何下标/字段/取址都把整个聚合
+   钉进帧。实测只在首个挂起前用的 1 KB buffer 仍进帧（`alloc_size=1068`，二次幂类 2048 B/任务）。
+   语料里影响小（locals 进帧 556/964），但新程序里的“临时大 buffer”会直接变成每任务内存。
+   这些是旧水线，不是当前行为；现行判据见 `z-spec.md` §3.1 与 `closed-issues.md` 的「局部地址放置」。
 6. **Debug 构建与 `GeneralPurposeAllocator` 的 Debug 配置会严重误导观感**：`@resume` 7.44 ns（RF 1.30）；
    GPA-Debug 每任务 **163 B**、生命周期 **21.9 µs/任务**（栈回溯 ＋ safety 元数据）。这些是分配器的成本，
    不是协程的成本。分配器选择见 `z-guide.md` §6。
@@ -435,10 +436,15 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 帧 1064 → 2048（smp），1.9×；对持有 1 KB 级 buffer 的任务，选分配器的收益大于任何帧版式优化。池按
 64 B 粒度兜住即可，不需要新的编译器机制。
 
-### 6.5 `address_outlives_run` 的保守面（目标优化）
+### 6.5 `address_outlives_run` 的保守面（`1853d5ab` 旧读数，已由 `LocalAddressFlow` 取代）
 
-判据只承认 `load` / `dbg_var_ptr` / `dbg_var_val` / “目标为本地的 `store`”（`src/z_lowering.zig` 的
-`localUseIsPlainAccess`）；`elem_ptr` / `struct_field_ptr` / 取址一律算发布 ⇒ 整个聚合进帧。实测
+以下表格是 `1853d5ab` 上旧判据的读数，不是当前编译器的行为。2026-11-07 的
+`LocalAddressFlow` 已把同 run 的字段/下标/切片派生访问改为可留栈；2026-11-09 的 CFG 判据又把
+`different_segment`／`loop_carried` 合并为 `crosses_suspend`。旧读数保留作水线，现行判据见
+`z-spec.md` §3.1 与 `closed-issues.md` 的「局部地址放置」。
+
+当时判据只承认 `load` / `dbg_var_ptr` / `dbg_var_val` / “目标为本地的 `store`”（`src/z_lowering.zig` 的
+`localUseIsPlainAccess`，已删除）；`elem_ptr` / `struct_field_ptr` / 取址一律算发布 ⇒ 整个聚合进帧。实测
 （都只在首个挂起前使用）：
 
 | 形状 | frame locals | alloc_size | 二次幂类 |
@@ -448,9 +454,9 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 | 1 KB buffer（下标访问） | 1024 | 1068 | **2048** |
 | 同 1 KB buffer，跨挂起 | 1024 | 1064 | 2048 |
 
-语料里影响很小（locals 进帧 556/964），但新程序里的“临时大 buffer”会直接变成每任务内存。目标判据
-（按**存储访问**的段判据，而不是“地址被提过一次”）与验收见 `closed-issues.md` 的「局部地址放置」及 `perf-baseline.md` §2.19。短期 workaround：
-临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指针/slice。
+语料里影响很小（locals 进帧 556/964），但新程序里的“临时大 buffer”在旧判据下会直接变成每任务
+内存。旧读数与验收保留在 `closed-issues.md` 的「局部地址放置」及 `perf-baseline.md` §2.19；当时建议的
+workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指针/slice。
 
 ### 6.6 头预算的钉子只覆盖 `void` 配置
 

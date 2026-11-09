@@ -35,7 +35,9 @@
    在实例化类型上照常进行。`@typeInfo` / `@TypeOf` 看到的是“用户参数 + 三个无名隐藏参数”的
    源码签名；error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置补的机器参数，不在反射面里（§6）。
 7. **成本在帧上**：每个占槽参数一个 `params` 槽（未使用也建）、站点一条 `store`；callee 侧的
-   `load` 按 reader 分档：无环 reader 在 reader 前各一条，有环 reader 在序言一条，无 reader 不发
+   `load` 按 reader 分档：无环 reader 在 reader 前各一条；有环 reader 由
+   `SuspensionGraph.driveRootSet` 求 drive 入口根集合，单根且最外层 cycle 容器在根之后时在容器
+   preheader 发一条，多根、根落在容器内、cleanup 域或图/属主缺失才退回序言一条；无 reader 不发
    （见 `closed-issues.md` 的“序言无条件 load 全部用户形参”）。形参不需要跨挂起 spill。
 8. **不是运行时机制**：隐藏参数边界是编译期换路；不存在“先传进去再删掉”的阶段。
 
@@ -150,10 +152,15 @@ child frame 指针重新 load。
 所以它们的引用也一起被改指。此后 user `.arg` 没有任何用户；`lowerFnBody` 仍把所有 `.arg`
 放在 body 开头（定义先于 frame access），发射时它们只是死值。
 
-**形参不跨挂起 spill**。无环 reader 的 `load` 放在 reader 前；有环 reader 的 `load` 位于入口
-dispatch 之前，而每次 drive 都从函数入口重入，所以它支配所有 continuation label。per-reader 的
+**形参不跨挂起 spill**。无环 reader 的 `load` 放在 reader 前；有环 reader 先由
+`SuspensionGraph.driveRootSet` 求 drive 入口根集合：单根且最外层 cycle 容器在根之后时，在容器
+preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边跳过它）；多根、根落在
+容器内、cleanup 域或图/属主缺失时退回入口 dispatch 前的序言一条。每次 drive 都从函数入口重入，
+所以序言 load 支配所有 continuation label；preheader load 支配该容器覆盖的 reader。per-reader 的
 形参 load 也走 `loads_by_user` 作为发射钩子，但它不是 spill 槽；spill 槽服务于其它跨挂起值
-（容器结果、调用结果、yield 值、普通寄存器值）。
+（容器结果、调用结果、yield 值、普通寄存器值）。判词见 `closed-issues.md` 的「序言无条件 load
+全部用户形参」，机制与回退条件见 `docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md`
+§4–§6。
 
 ## 5. `undef` 兜底与 call 的实参
 
@@ -206,11 +213,11 @@ dispatch 之前，而每次 drive 都从函数入口重入，所以它支配所�
 |---|---|
 | 边界计算 | 编译期减法；0 条指令、0 分支、0 元数据 |
 | 站点 | 每个占槽参数 1 条 `store`；单值参数 0 条 |
-| callee 形参 load | 无环 reader 在 reader 前各 1 条；有环 reader 序言 1 条；无 reader 不发（帧槽仍在） |
+| callee 形参 load | 无环 reader 在 reader 前各 1 条；有环 reader 单根容器 preheader 1 条，多根/cleanup 序言 1 条；无 reader 不发（帧槽仍在） |
 | 帧 | 每个占槽参数一个 `params` 槽；未使用也建；偏移由 `pc` 位宽与各槽对齐推出 |
-| 跨挂起 | 形参无 spill、无按段 reload；per-reader load 在读者处，环内 reader 复用序言 load |
+| 跨挂起 | 形参无 spill、无按 run reload；per-reader load 在读者处，环内 reader 复用容器 preheader load；回退时复用序言 load |
 | result | 有位结果一个指针（caller 槽或 `state.done`）；零位结果 typed null，callee 不 store |
-| 可优化 | 同 module 内联后 `store`→`load` 可能被转发；跨 resume 的真实内存读保留；形参 `load` 的放置（无环 reader 就近、有环 reader 回退序言）与 LLVM 能否代提，见 §9 |
+| 可优化 | 同 module 内联后 `store`→`load` 可能被转发；跨 resume 的真实内存读保留；形参 `load` 的放置（无环 reader 就近、单根环 reader 容器 preheader、多根/cleanup 回退序言）与 LLVM 能否代提，见 §9 |
 
 槽的存在只由**类型**决定，不由使用决定：站点和 callee 必须在没有过程间使用分析的前提下
 对槽号达成一致，`paramNeedsSlot` 与 `.arg` 判据同源，`assertParamSlotSequence` 把这条契约

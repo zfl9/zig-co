@@ -34,7 +34,7 @@
 | `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 task payload；`frame`：`locals` 槽 |
 | `loop-switch-placement` | 非零宽 `loop_switch_br` 操作数 | `stack` / `frame`（派生） | `stack`：entry-zone alloca；`frame` 是防回退字段，今天恒 0 |
 | `locals-placement` | 上述五类值之和 | `direct` / `stack` / `frame` | 聚合计数；`frame` 对应 `locals` 组字段 |
-| `spills-placement` | 发射顺序中的寄存器值定义 | `frame` / `off_frame` | `frame`：`spills` 槽；`off_frame`：不占槽（同段留寄存器或零宽定义） |
+| `spills-placement` | 发射顺序中的寄存器值定义 | `frame` / `off_frame` | `frame`：`spills` 槽；`off_frame`：不占槽（同 run 留寄存器或零宽定义） |
 
 所有 `*_bytes` 都是**承载值的类型字节和**，不是槽的内存开销（对齐、padding、帧头都不在内）。
 帧分组自己的字节与 padding 由 `frame-bytes` / `frame-padding` 报告。
@@ -42,7 +42,7 @@
 ## 2. 判据：run、最小存储与跨挂起
 
 一个 **run** 是一次 drive，也就是两个挂起点之间的一段执行。只有 `@yield` 与 `zcall` 是挂起点；
-`@spawn`、`@resume`、`@cancel` 是 drive 原语，在调用者的同一次 run 内同步驱动子任务，不切段。
+`@spawn`、`@resume`、`@cancel` 是 drive 原语，在调用者的同一次 run 内同步驱动子任务，不切 run。
 
 | 放置 | 含义 | 能跨挂起 |
 |---|---|---|
@@ -104,7 +104,7 @@ zfn h() u32 {
 地址逃出了当前 run，触发 `address_outlives_run`。`tests/frame-addr-taken-cross-suspend.zig`
 覆盖了裸指针、全局 holder、普通调用参数和整数洗白四种发布地址的形状。
 
-完整判据是 `localStaysOnStack` 的六条反向条件（`LocalPromotionReason`），以 `z-spec.md` §3.1
+完整判据是 `localStaysOnStack` 的五条反向条件（`LocalPromotionReason`），以 `z-spec.md` §3.1
 为准；本节只描述放置结果，不复制规则表。判定偏保守：看不懂或漏看一个引用时一律进帧。
 
 ## 4. `call-result`：`zcall` 的返回值
@@ -195,7 +195,7 @@ const sum = (blk: {
 ```
 
 容器的写和读都在同一个 run 里，放 entry-zone alloca。投递进容器的 `br` 和把调用结果写进容器的
-子任务也算写者；它们与读者必须同段。
+子任务也算写者；它们与读者必须同一个 run。
 
 ### 进 frame
 
@@ -311,7 +311,7 @@ spills-placement: total=<值定义> frame=<槽位> off_frame=<未落槽> frame_b
 - `total` 是发射顺序提供的**寄存器值定义**总数（`isRegisterValue`），不是“spill 候选数”。
   它包含没有读者的定义，也包含零宽定义。
 - `frame` 是实际拿到 `spills` 槽的非零宽定义数。
-- `off_frame = total - frame` 是同段留寄存器、没有读者的定义，以及不占槽的零宽定义。
+- `off_frame = total - frame` 是同 run 留寄存器、没有读者的定义，以及不占槽的零宽定义。
   它是“没有槽”的计数，不是一种放置。
 - `frame_bytes` 是这些槽承载的类型的字节和。
 
@@ -394,7 +394,7 @@ stack，`loop-switch` 只有 stack。
 - `FrameLayout.appendLocalSlot` / `appendSpillSlot`：`locals` 与 `spills` 两个帧组的槽分配。
 - `CallResultTarget` / `directDeliveryOk` / `storeDeliveryOk`：direct 的四种交付目标与类型/volatile
   检查。
-- `localStaysOnStack` / `LocalPromotionReason`：alloc 的按需提升判据（六条反向条件）。
+- `localStaysOnStack` / `LocalPromotionReason`：alloc 的按需提升判据（五条反向条件）。
 - `valueContainerStaysOnStack` / `zInstResultReadsStayInRun`：容器、call result、resume value 的
   “读者是否留在同一个 run”判据。
 - `analyzeSpills` / `SpillPlan`：spill 集合与 `total_count` 分母。

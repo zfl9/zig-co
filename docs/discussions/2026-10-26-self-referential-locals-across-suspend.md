@@ -103,7 +103,7 @@ resume 时重建帧。
 ## 4. spill 是值拷贝，不是地址重定位
 
 这里的 spill 指跨挂起的值停放，不是寄存器分配溢出。对有运行时位的 spill 定义，`emitSpills`
-做三件事：取帧槽指针、在定义处 `store` 值、在后续段（以及被循环带回到挂起点之后的同段使用者）
+做三件事：取帧槽指针、在定义处 `store` 值、在后续 run（以及被循环带回到挂起点之后的同一 run 使用者）
 处插入 `load`。它复制的是值，不会遍历值内部的指针并改写它们。因此：
 
 - **指针指向 `node`**：spill 的是指针值，目标仍是帧槽，安全（task 存活期间）。
@@ -164,8 +164,7 @@ AIR tag 必须同步登记到操作数遍历，否则这个保守兜底是维护
 
 | 函数 | 作用 |
 |---|---|
-| `localStaysOnStack` | 判定局部能否留在原生栈 |
-| `localUseIsPlainAccess` | 哪些用法算普通访问（plain access） |
+| `localStaysOnStack` / `LocalAddressFlow.classify` | 判定局部能否留在原生栈；`classify` 区分存储访问、派生与 escape（地址发布判据已取代旧的 `localUseIsPlainAccess`） |
 | `analyzeSpills` | 推导跨挂起的 spill 集合 |
 | `isRegisterValue` / `non_register_tags` | 哪些定义可进入 spill 集合 |
 | `rewriteStorage` / `redirectUses` | 把帧驻留 `alloc` 的用途改写到帧槽 |

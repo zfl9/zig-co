@@ -8,14 +8,15 @@
 >
 > **后续判据**：2026-11-07 起 `localUseIsPlainAccess` 已被 `LocalAddressFlow` 的地址闭包取代；
 > 段号、`loop_carried`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore` 与“写前屏障”判据也已在
-> 2026-11-09 退役，跨挂起问题改由发射序控制流图的 `separation` 回答。本文第 3 节及
-> `address_outlives_run` 的“发布即进帧”描述是当时的机制记录，不是现行规则。现行规则见
-> `z-spec.md` §3.1 与 `src/z_lowering.zig` 的 `LocalAddressFlow`，扩展步骤见
+> 2026-11-09 退役，跨挂起问题改由发射序控制流图的 `separation` 回答。本文 §1–§3 与 §7 里出现的
+> 这些旧名字和“六条规则”都是**当时的机制记录**，不是现行代码；现行 `LocalPromotionReason` 是五条
+> （`no_segment`／`crosses_suspend`／`address_outlives_run`／`missed_ref`／`unmodeled_operands`）。
+> 现行规则见 `z-spec.md` §3.1、`LocalAddressFlow` 与 `SuspensionGraph.separation`，扩展步骤见
 > `docs/z-lowering-maintenance.md`，读数见 `perf-baseline.md` §2.19。
 
 帧里只有两类存储和"按需"有关：带地址的 local（`.alloc` 指令）和会跨挂起的寄存器值。
 两者问的是同一个问题——**这次访问/这个值真的要跨过挂起点吗**——但默认值相反：local 默认进帧，
-只有六条规则全不触发才留栈；寄存器值默认留在寄存器，只有证明有读者跨段或经回边才落 `spills` 槽。
+当时只有六条规则全不触发才留栈；寄存器值默认留在寄存器，只有证明有读者跨段或经回边才落 `spills` 槽。
 本文把两侧放在一起，因为判据的基础是同一套：段与回边。
 
 ## 1. 结论：反向的默认值，同一个问题
@@ -49,7 +50,7 @@ for (tables.local_insts.items) |inst| {
 ```
 
 **没有"没证明 → 栈"这个分支**：少给槽位会让 suspend 之后的读读到已被销毁的存储（静默错值），
-多给只是浪费帧字节。所以六条规则都朝同一侧倒。
+多给只是浪费帧字节。所以当时的六条规则都朝同一侧倒。
 
 spills 侧的核心只有两行（`analyzeSpills`）：
 
@@ -66,7 +67,7 @@ needs_slot = true;
 |---|---|---|
 | 决策单位 | 一条 `.alloc` 指令 | 一条寄存器值定义 |
 | 默认归宿 | 帧 | 寄存器（不占槽） |
-| 占帧的条件 | 六条规则任一触发 | 读者落在更晚的段，或经回边携带 |
+| 占帧的条件 | 当时的六条规则任一触发 | 读者落在更晚的段，或经回边携带 |
 | 段判据 | `use_seg != alloc_seg` 即跨；同段仍可能被其它规则挡下 | `use_seg > def_seg` 即跨，另加回边携带 |
 | 引用集 | **开放**：地址可以经指针、全局、调用实参离开分析视野 | **封闭**：引用就是操作数 ref，走查枚举，漏了当场拒绝 |
 | 证明不了时 | 进帧（静默错值不可接受） | 到不了这里：引用表建不起来就拒绝整个函数 |
@@ -120,7 +121,7 @@ then/else 两臂互斥却共享同一个计数器（then 里的挂起点会把 e
 代价也要说清：段号是线性近似，互斥臂的 use 可能因为另一臂的挂起点被算成"更晚的段"，于是多给一个
 帧槽或 spill 槽——**严，但不会漏**。这是判据选保守侧的同一个理由。
 
-六条规则里有五条是在给这个不变量打补丁——补它**看不见**的情形：`no_segment`、
+六条规则里有五条是在给这个不变量打补丁——补它**看不见**的情形（当时的口径）：`no_segment`、
 `unmodeled_operands`、`missed_ref` 补"分析自身能不能看见"，`loop_carried` 补"循环把执行带回挂起点
 之后"，`address_outlives_run` 补"地址离开这条指令后，读它的存储不再以它为操作数"。只有
 `different_segment` 是这个不变量的直接应用。
@@ -162,9 +163,9 @@ missed one is a read of storage the suspension destroyed"。
 调用方可以跳过屏障只问挂起点那一半（`valueContainerStaysOnStack` 就是这样）：它不知道有哪条写能重新
 建立这个槽，保守侧同样是进帧。
 
-## 3. locals 侧：`LocalPromotionReason` 六条规则
+## 3. locals 侧：`LocalPromotionReason` 当时的六条规则
 
-一条 `.alloc` 局部只有在六条规则**全不触发**时才留在 `local_stack`；其余一律拿 `locals` 组的一个
+一条 `.alloc` 局部当时只有在六条规则**全不触发**时才留在 `local_stack`；其余一律拿 `locals` 组的一个
 槽。判定按下面的顺序跑：def 侧先看段，然后逐条 user 扫。
 
 ### `no_segment` —— 指令不属于任何被走查的 body
@@ -483,7 +484,7 @@ if (run.spill.total_count > 0) {
 - `total` 是**分母**：发射顺序提供的寄存器值定义数，包含没有读者的定义和零宽定义，不是"候选
   spill 数"。
 - `frame` 是实际拿到槽的非零宽定义数；`frame_bytes` 是这些槽承载的类型字节和。
-- `off_frame = total - frame` 是"没有槽"的计数：同段留寄存器、没有读者、零宽定义都在这里面。
+- `off_frame = total - frame` 是"没有槽"的计数：同 run 留寄存器、没有读者、零宽定义都在这里面。
   它不是一种放置。
 - 这行记在**落槽**的地方（`SlotLayout.init`），不记在 `analyzeSpills`：计划重建会用相等的集合
   重跑分析，记在那里会把同一个体数两次。
@@ -491,17 +492,20 @@ if (run.spill.total_count > 0) {
 
 ## 5. 两侧的对照
 
+> 下表是当时的对照；现行 locals 判据是 `LocalPromotionReason` 五条（见 `z-spec.md` §3.1），
+> spills 判据是 `SuspensionGraph.separation`。表中“发布即进帧”与“屏障”也是当时的口径。
+
 | 问题 | locals | spills |
 |---|---|---|
 | 决策单位 | `.alloc` 指令 | 寄存器值定义 |
 | 默认值 | 帧 | 寄存器 |
-| 留栈/留寄存器的条件 | 六条规则全不触发 | 没有更晚的读者、也没有回边携带 |
-| 地址 | 有；发布即进帧（与段无关） | 没有 |
+| 留栈/留寄存器的条件 | 当时六条规则全不触发 | 没有更晚的读者、也没有回边携带 |
+| 地址 | 有；当时口径是发布即进帧（与段无关） | 没有 |
 | 引用完整性 | 开放（地址可流出）；看不见 ⇒ 进帧 | 封闭（操作数表）；漏洞 ⇒ 整个函数失败 |
 | 零宽 | 进帧后仍占槽（地址稳定） | 不占槽 |
 | 回边判据 | 有屏障（同 body 的 store） | 有屏障（单一定义） |
 | 计数事件 | `alloc-placement` / `locals-placement` | `spills-placement` |
-| 理由标签 | `LocalPromotionReason` 六个 | 无（只有布尔判定） |
+| 理由标签 | `LocalPromotionReason` 当时六个 | 无（只有布尔判定） |
 
 两个"默认值相反"不是风格差异，而是引用集是否封闭的直接结果：local 的后续读者可以完全不以它
 为操作数（`p = &x; yield; p.*` 里 `p.*` 只提到 `p`），所以只能在发布地址的那条指令上拦；
@@ -566,7 +570,7 @@ frame=407`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（目�
 |---|---|
 | `total`（发射顺序里的寄存器值定义） | **8,365** |
 | `frame`（当时按 `defs.len` 计，零宽定义也在内） | **207（2.5%）** |
-| `off_frame`（同段、无读者、零宽） | **8,158（97.5%）** |
+| `off_frame`（同 run、无读者、零宽） | **8,158（97.5%）** |
 | 覆盖 | 989 个 planned body / 552 例；993 帧 |
 
 对照帧字节（同一轮）：`spills` 组 **1,260 B**（组和 12,207 的 **10.3%**，均帧 **1.3 B**），
@@ -643,16 +647,16 @@ spills-placement.frame_bytes = frame-bytes: spills
   `resume-value-placement`、`loop-switch-stack-placement`）见 placement 家族一文与门
   `placement-reach`。
 
-## 7. 诚实边界与待办
+## 7. 诚实边界与旧目标
 
 - **按需放置不是零收益，但也不是主战场**：2026-10-27 的 14 点抽样是 0/33 驻留，2026-11-04 的
   全量读数已是 `total=460 stack=53 frame=407`（栈驻留约 11.5%）。这个机制的价值是"不亏"而非
   "大赚"，它只在单段 local 上省字节；`loop_carried` 在抽样里占多数，说明"循环里的 local 基本都
   不驻留"是真实形状。
-- **`address_outlives_run` 是当前的目标面**：2026-11-04 的全量里 93 行 / 77 例因它进帧。把它换成
-  按真实跨段访问判定的逃逸/别名分析已落地，判词见 `docs/closed-issues.md` 的「局部地址放置」；落地时
-  `docs/z-spec.md` §3.1 的第 ④ 条（`address_outlives_run`）要同步重写。本文第 3 节描述的是**今天**
-  的判据，不是那个目标。
+- **`address_outlives_run` 的旧目标面（已落地）**：2026-11-04 的 93 行 / 77 例是旧判据的读数；
+  2026-11-07 的地址闭包已落地，判词见 `docs/closed-issues.md` 的「局部地址放置」；2026-11-09 的
+  CFG 判据把 `different_segment`／`loop_carried` 合并为 `crosses_suspend`。本文第 3 节是历史记录，
+  现行规则见 `z-spec.md` §3.1 与 `LocalAddressFlow`。
 - **spills 的比率低是分母的性质，不是"没有工作"**：`total` 包含所有寄存器值定义，绝大多数本来
   就不该有槽；`off_frame` 不是放置，别拿它当"栈放置"读。
 - **本文没有全语料的按 reason 分布**：6.2 的抽样与 6.3/6.4/6.5 的读数各自标注水线；当前水线在
@@ -662,10 +666,11 @@ spills-placement.frame_bytes = frame-bytes: spills
 
 ## 8. 源码锚点
 
-- `OrderWalk`：`walk`（哪些 tag 开段）、`record`（段号/位置）、`seg_of` / `pos_of`、`users`。
-- `localStaysOnStack` / `LocalPromotionReason`：locals 的六条规则。
-- `localUseIsPlainAccess`：地址发布的指令级判据。
-- `useIsLoopCarried` / `suspendPointRunsAfterUse` / `isValueRedefinedBefore`：两侧共用的回边与屏障。
+- `OrderWalk`：`walk`（body 成员与顺序）、`record`（`pos_of`／order）、`pos_of`、`users`。
+- `localStaysOnStack` / `LocalPromotionReason`：locals 的五条规则（`no_segment`／`crosses_suspend`／
+  `address_outlives_run`／`missed_ref`／`unmodeled_operands`）。
+- `LocalAddressFlow` / `AddressState` / `classify` / `decide`：地址派生闭包与层 2 捕获上界。
+- `SuspensionGraph.separation`：跨挂起判定（取代段号与回边子句）。
 - `analyzeSpills` / `SpillPlan`：spill 集合、类型门槛与 `total_count` 分母。
 - `emitSpills` / `store_by_def` / `loads_by_user`：store-at-def、load-at-reader 的发射。
 - `SlotLayout.init`：放置决定与槽位分配；`reportPlacementCounts`：五类计数与 `locals-placement` 聚合。

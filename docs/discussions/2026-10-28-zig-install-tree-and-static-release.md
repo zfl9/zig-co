@@ -571,6 +571,9 @@ LLVM 构建是一次性基础设施，不属于 Zig 的增量构建循环；每�
 
 ## 11 检查清单
 
+> 这是执行静态发布时的 runbook 清单，不是当前待办；当前没有登记静态发布 issue。若开始发布，
+> 先把对应步骤登记到 `docs/open-issues.md`，清单本身只给执行顺序，不承担状态。
+
 - [ ] `zig-bootstrap` 检出 `0.15.2` tag（不是 master），核对 `cmake/Modules/LLVMVersion.cmake`
       为 20.1.x
 - [ ] 前缀内有 `libLLVM*.a`、`libclang*.a`、`liblld*.a`、`libz.a`、`libzstd.a`

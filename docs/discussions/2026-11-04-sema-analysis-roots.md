@@ -65,7 +65,7 @@ AstGen 的“按文件”还有一个容易忽略的后果：**import 的发现�
 
 每个单元执行时创建一个 `Sema` 实例，`Sema.analyzeBodyInner` 是解释 ZIR 的主循环（`src/Sema.zig:1126`）；`resolveInlineBody` 用于 comptime / inline 求值（`:1096`），`analyzeFnBody` 用于函数体（`:1047`）。分析结果写回 `InternPool`：Nav 的状态、类型布局、函数实例的分析状态等；函数 AIR 则交给后续的 `codegen_func` job，comptime 副作用记录在 `Zcu` 的单元状态里。
 
-一个重要的细节：**`.nav_val` 和 `.nav_ty` 是隐式互相引用的**。为了省内存，编译器不为这对关系存显式 reference 表项，而是在 `Zcu.resolveReferencesInner` 里成对入队（`src/Zcu.zig:4319`）。所以“解析 decl 的类型”和“解析 decl 的值”在可达性上通常一起出现，但实际执行仍分先后，且函数 body 是第三个单元（`.func`）。
+一个重要的细节：**`.nav_val` 和 `.nav_ty` 是隐式互相引用的**。为了省内存，编译器不为这对关系存显式 reference 表项，而是在 `src/Zcu.zig` 的 `resolveReferencesInner` 里成对入队（`nav_val`／`nav_ty` 分支）。所以“解析 decl 的类型”和“解析 decl 的值”在可达性上通常一起出现，但实际执行仍分先后，且函数 body 是第三个单元（`.func`）。
 
 ### 1.4 namespace、`Nav` 和容器
 
@@ -336,6 +336,9 @@ pub const S = struct {
 - **临时探针**：在疑似的 comptime 块/函数体里放 `@compileError` 或 `@compileLog`，看它是否触发；注意这会改变编译结果，只用于定位。
 
 ## 6. 代码地图
+
+> 下表行号是 2026-11-04 的测量水线；`Sema.zig`／`Zcu.zig` 在 2026-11-06 后又有改动，行号已整体漂移。
+> 复核时按函数名检索，不要按行号跳转。
 
 | 位置 | 作用 |
 |---|---|

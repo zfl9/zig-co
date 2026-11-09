@@ -403,7 +403,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    - 两个 switch 指令的操作数是 switch 值，Zig 要求它是整数／枚举／错误集／bool ⇒ 地址与载体
      都进不去，那两条臂按构造不可达；
    - 两个 try 指令在 `lowerTries` 之后就不是 body 成员了（body 里躺的是 flag／payload 替身），
-     `buildUsersIndex` 只收录 `seg_of` 命中的指令 ⇒ 它们永远不会以“user”的身份出现；地址流经
+     `buildUsersIndex` 只收录 `pos_of` 命中的指令 ⇒ 它们永远不会以“user”的身份出现；地址流经
      替身，照常被判。若哪天出现新的发射形状落到这两条臂上，闭合是唯一安全答案。
 10. ✓ 门与钉子：`check-local-address-reach.py` 加 `local-br-block-result`，精确计数
     `total=4 stack=1 frame=3`，并额外断言该例**不得**出现 `address_outlives_run`（块结果不再算
