@@ -9481,8 +9481,9 @@ pub const GetFuncDeclIesKey = struct {
     is_noinline: bool,
     is_zfn: bool,
     /// z-dialect: when not `.none`, the declared function type returns this instead of the
-    /// inferred-error-set union (the union is still created and linked). Lets a zfn-ABI
-    /// function keep its machine return while retaining its error set for user returns.
+    /// inferred-error-set union. The union is still created and returned for the user-return side
+    /// table, but the function type no longer mentions it, which makes that type canonical and
+    /// shareable with any other declaration of the same machine signature.
     func_return_override: Index = .none,
     zir_body_inst: TrackedInst.Index,
     lbrace_line: u32,
@@ -9507,6 +9508,12 @@ pub fn getFuncDeclIes(
     // Validate input parameters.
     assert(key.bare_return_type != .none);
     for (key.param_types) |param_type| assert(param_type != .none);
+
+    // z-dialect: an override return detaches the function type from the inferred error union,
+    // which is the link upstream's four-item group relies on for the type to be fresh. See
+    // `getFuncDeclIesMachineReturn`.
+    if (key.func_return_override != .none)
+        return getFuncDeclIesMachineReturn(ip, gpa, tid, key);
 
     const local = ip.getLocal(tid);
     const items = local.getMutableItems(gpa);
@@ -9645,6 +9652,135 @@ pub fn getFuncDeclIes(
     error_union_type_gop.putFinal(error_union_type);
     error_set_type_gop.putFinal(error_set_type);
     func_ty_gop.putFinal(func_ty);
+    return .{ .func = func_index, .error_union = error_union_type };
+}
+
+/// z-dialect: register an inferred-error-set declaration whose function type carries
+/// `key.func_return_override` (a zfn's machine return) instead of the new error union.
+///
+/// The override is what frees the function type from this declaration: it is an ordinary
+/// canonical type, and another zfn with the same machine signature may have interned it already.
+/// Intern the type through the ordinary path first, then attach the declaration and the two
+/// inferred-set items. That order is the straight dependency chain left after the override cuts
+/// the type-to-union edge. `getFuncDeclIes` keeps upstream's opposite order, where the type
+/// embeds the fresh union and all four items are therefore necessarily new.
+fn getFuncDeclIesMachineReturn(
+    ip: *InternPool,
+    gpa: Allocator,
+    tid: Zcu.PerThread.Id,
+    key: GetFuncDeclIesKey,
+) Allocator.Error!GetFuncDeclIesResult {
+    assert(key.func_return_override != .none);
+
+    const func_ty = try ip.getFuncType(gpa, tid, .{
+        .param_types = key.param_types,
+        .noalias_bits = key.noalias_bits,
+        .comptime_bits = key.comptime_bits,
+        .return_type = key.func_return_override,
+        .cc = key.cc,
+        .is_var_args = key.is_var_args,
+        .is_generic = key.is_generic,
+        .is_noinline = key.is_noinline,
+        .is_zfn = key.is_zfn,
+    });
+
+    const local = ip.getLocal(tid);
+    const items = local.getMutableItems(gpa);
+    try items.ensureUnusedCapacity(3);
+    const extra = local.getMutableExtra(gpa);
+
+    const prev_items_len = items.mutate.len;
+    errdefer items.mutate.len = prev_items_len;
+    const prev_extra_len = extra.mutate.len;
+    errdefer extra.mutate.len = prev_extra_len;
+
+    try extra.ensureUnusedCapacity(@typeInfo(Tag.FuncDecl).@"struct".fields.len +
+        1 + // inferred_error_set
+        @typeInfo(Tag.ErrorUnionType).@"struct".fields.len);
+
+    const func_index = Index.Unwrapped.wrap(.{
+        .tid = tid,
+        .index = items.mutate.len + 0,
+    }, ip);
+    const error_set_type = Index.Unwrapped.wrap(.{
+        .tid = tid,
+        .index = items.mutate.len + 1,
+    }, ip);
+    const error_union_type = Index.Unwrapped.wrap(.{
+        .tid = tid,
+        .index = items.mutate.len + 2,
+    }, ip);
+
+    const func_decl_extra_index = addExtraAssumeCapacity(extra, Tag.FuncDecl{
+        .analysis = .{
+            .is_analyzed = false,
+            .branch_hint = .none,
+            .is_noinline = key.is_noinline,
+            .has_error_trace = false,
+            .inferred_error_set = true,
+            .disable_instrumentation = false,
+            .disable_intrinsics = false,
+        },
+        .owner_nav = key.owner_nav,
+        .ty = func_ty,
+        .zir_body_inst = key.zir_body_inst,
+        .lbrace_line = key.lbrace_line,
+        .rbrace_line = key.rbrace_line,
+        .lbrace_column = key.lbrace_column,
+        .rbrace_column = key.rbrace_column,
+    });
+    extra.appendAssumeCapacity(.{@intFromEnum(Index.none)});
+    items.appendAssumeCapacity(.{ .tag = .func_decl, .data = func_decl_extra_index });
+
+    var func_gop = try ip.getOrPutKeyEnsuringAdditionalCapacity(gpa, tid, .{
+        .func = extraFuncDecl(tid, extra.list.*, func_decl_extra_index),
+    }, 2);
+    defer func_gop.deinit();
+    if (func_gop == .existing) {
+        // The declaration is already registered, so its inferred-set items are too.
+        items.mutate.len = prev_items_len;
+        extra.mutate.len = prev_extra_len;
+
+        const zir_body_inst_ptr = ip.funcDeclInfo(func_gop.existing).zirBodyInstPtr(ip);
+        if (zir_body_inst_ptr.* != key.zir_body_inst) {
+            // Since this function's `owner_nav` matches `key`, this *is* the function we're talking
+            // about. The only way it could have a different ZIR `func` instruction is if the old
+            // instruction has been lost and replaced with a new `TrackedInst.Index`.
+            assert(zir_body_inst_ptr.resolve(ip) == null);
+            zir_body_inst_ptr.* = key.zir_body_inst;
+        }
+
+        return .{ .func = func_gop.existing, .error_union = .none };
+    }
+    func_gop.putTentative(func_index);
+
+    items.appendAssumeCapacity(.{
+        .tag = .type_inferred_error_set,
+        .data = @intFromEnum(func_index),
+    });
+    var error_set_type_gop = try ip.getOrPutKeyEnsuringAdditionalCapacity(gpa, tid, .{
+        .inferred_error_set_type = func_index,
+    }, 1);
+    defer error_set_type_gop.deinit();
+    error_set_type_gop.putTentative(error_set_type);
+
+    const error_union_extra_index = addExtraAssumeCapacity(extra, Tag.ErrorUnionType{
+        .error_set_type = error_set_type,
+        .payload_type = key.bare_return_type,
+    });
+    items.appendAssumeCapacity(.{ .tag = .type_error_union, .data = error_union_extra_index });
+    var error_union_type_gop = try ip.getOrPutKey(gpa, tid, .{
+        .error_union_type = .{
+            .error_set_type = error_set_type,
+            .payload_type = key.bare_return_type,
+        },
+    });
+    defer error_union_type_gop.deinit();
+    error_union_type_gop.putTentative(error_union_type);
+
+    func_gop.putFinal(func_index);
+    error_set_type_gop.putFinal(error_set_type);
+    error_union_type_gop.putFinal(error_union_type);
     return .{ .func = func_index, .error_union = error_union_type };
 }
 

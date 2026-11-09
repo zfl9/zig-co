@@ -17,41 +17,6 @@
 
 ## 1. 当前 open 条目
 
-### 批量编译中推断错误集 zfn 触发 InternPool 函数声明断言（open，编译器）
-
-**分类**：编译器崩溃；只在 batch unit（多个 case 模块共享一次编译）里出现，单文件编译不复现。
-
-**症状**：`./work/run-tests.sh` 生成的批量根同时包含 `tests/zfn-inferred-ret.zig`（推断错误集
-zfn）与 `tests/zfn-erru-multitask.zig` 或 `tests/zfn-erru-nested.zig` 时，stage3 在
-`src/InternPool.zig` 的 `getFuncDeclIes`（`.existing => unreachable`）中止，栈经
-`src/Sema.zig` 的 `funcCommon`／`zirFuncFancy`；终端只留下
-`Panicked while dumping inner panic stack: reached unreachable code`。三个文件各自单文件编译、运行都正常。
-
-**机理**：批量根把多个 case 模块放进同一 compilation/InternPool。带推断错误集的 zfn（`!T`）在
-`funcCommon` 里登记函数声明时，`getFuncDeclIes` 的缓存已经存在一个 tentatively inserted 的函数类型，
-代码走 `.existing => unreachable`。单文件时每个模块只有一个这样的声明，批量后同一编译里同时出现
-多个推断错误集与 error-union 用例，触发这条断言。断言不是语义拒绝，是编译器状态未覆盖批量形状。
-
-**现状（临时 workaround）**：`work/tools/gen-case-batches.py` 把含推断错误集 zfn 的 case 全部标为
-legacy（单文件编译）。这是根因的临时绕行；unit 尺寸上限已去掉，生成器只按 `ZTaskContext` 的
-`Result`／`ResumeArg` 兼容键分组。2026-11-09 在指纹 `56785bdc` 上实测：含 474 例的单个 unit
-编译通过，未复现 `getFuncDeclIes` 断言；因此尺寸不是必要护栏，真正避开崩溃的是 legacy 规则。
-
-**修法**：在 `getFuncDeclIes`／`funcCommon` 处理 tentatively inserted 函数类型时，允许推断错误集的
-第二次登记命中既有条目，或让批量编译的 InternPool 不把两个独立模块的同形声明当成冲突；修后删除
-生成器的 inferred-error-set legacy 规则，只保留 context key。
-
-**验收**：一个批量根同时包含上述三个用例时编译通过并运行；`./work/run-tests.sh` 全量 0 crash；
-生成器 `--check` 仍覆盖每个 case 一次；无尺寸上限的全量矩阵仍绿。
-
-**回归钉**：`tests/zfn-inferred-ret.zig`、`tests/zfn-erru-multitask.zig`、
-`tests/zfn-erru-nested.zig`；批量根形状由 `work/tools/gen-case-batches.py --check` 与
-`work/tools/gates/check-case-batches.py` 看住。
-
-**参考**：`src/InternPool.zig` 的 `getFuncDeclIes`；`src/Sema.zig` 的 `funcCommon`／
-`zirFuncFancy`；`work/tools/gen-case-batches.py` 的 inferred-error-set 检测；
-`work/tools/gates/check-case-batches.py`。
-
 ### cleanup body 的形参 load 按一次性入口放置（open，放置）
 
 **分类**：放置判据修正。用户指出：cleanup body 每任务至多执行一次，owner zcall 的 loop 频率与
@@ -231,20 +196,15 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `56ea529c1d1211c9819f80b5046b990b47d4e38ad0e173306b9daf03f065ae1a`
+指纹 `28547ca3c83d162195bec0e266c8c5e99dfda7af594203aa1bcd3ac672ce1791`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证：**BUILD OK**；Debug **673/673 PASS**（批量 unit 与 `ZIG_CO_NO_BATCH=1` 逐例各一次；
-unit 尺寸上限已去掉；含 `yield-before-loop` 的 continuation-root pin）；
-ReleaseSafe **673/673**；ReleaseFast **672/673**（唯一 `resume-after-done-panics` 是 safety-only 用例，
-与水线一致）；`./work/run-unit.sh` **82/82**；`./work/run-reject.sh` **99/99 REJECT**；
-`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。ReleaseSmall 未复跑；未跑的模式不隐含通过。
+本指纹上的验证：**BUILD OK**；Debug **674/674 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
+只用于逐例日志仪器与 keyword 隔离排障）；ReleaseSafe **674/674**；ReleaseFast **673/674**（唯一
+`resume-after-done-panics` 是 safety-only 用例，与水线一致）；`./work/run-unit.sh` **82/82**；
+`./work/run-reject.sh` **99/99 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
+ReleaseSmall 未复跑；未跑的模式不隐含通过。
 
-语料 **673 例**、reject **99 例**、单测 **82 例**。
-形参 load 的判定在 Debug 全量上打出 `param-root-set` **35** 行（有容器的环 reader）：
-**17** 个 preheader（3 个首驱根、14 个续点根）＋ **18** 个多根退回序言；**10** 例命中 preheader。门 `zfn-param-load` 覆盖 **12** 个
-pin（reader／prologue／preheader／switch-preheader／cleanup-reader 五种落点；preheader 含首驱根与 continuation-root 两侧）。形参 load 的放置改动只移动 load 的
-发射位置，不改帧版式与 ABI，所以 `frame-bytes.py` 与 156 形状矩阵未在本指纹复跑；不把旧指纹的
-读数当作本水线的一部分。
+语料 **674 例**、reject **99 例**、单测 **82 例**。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

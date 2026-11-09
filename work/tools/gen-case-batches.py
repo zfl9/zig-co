@@ -307,11 +307,6 @@ def classify(path: Path) -> dict:
         return result
     if re.search(r"(?m)^\s*(?:export|extern)\s+", code):
         return result
-    # An inferred error-set zfn (`!T`) currently reaches an InternPool function-declaration
-    # assertion when the same unit also carries certain error-union cases. Keep those cases
-    # standalone; the compiler side owns the fix, and the case remains a normal one-file program.
-    if re.search(r"\bzfn\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)\s*!(?!=)", code):
-        return result
 
     span = find_context_span(text)
     if span is None:
