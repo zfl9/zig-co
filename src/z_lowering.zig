@@ -7090,12 +7090,12 @@ const SuspensionGraph = struct {
     /// frame bytes, while a missed crossing is a read of storage the suspension destroyed.
     fn separation(
         self: *SuspensionGraph,
-        order_walk: *const OrderWalk,
+        pos_of: *const InstTable,
         def: Air.Inst.Index,
         use: Air.Inst.Index,
     ) Separation {
-        const def_node = order_walk.pos_of.get(def) orelse return .unknown;
-        const use_node = order_walk.pos_of.get(use) orelse return .unknown;
+        const def_node = pos_of.get(def) orelse return .unknown;
+        const use_node = pos_of.get(use) orelse return .unknown;
         const start = self.runStart(def_node) orelse return .unknown;
         self.ensureScratch(def_node);
         if (!bitSet(self.reach, use_node)) {
@@ -7135,11 +7135,11 @@ const SuspensionGraph = struct {
     /// run with the value, so the definition needs a frame slot.
     fn crossesSuspend(
         self: *SuspensionGraph,
-        order_walk: *const OrderWalk,
+        pos_of: *const InstTable,
         def: Air.Inst.Index,
         use: Air.Inst.Index,
     ) bool {
-        return self.separation(order_walk, def, use) != .one_run;
+        return self.separation(pos_of, def, use) != .one_run;
     }
 
     /// Whether a suspension separates two instructions in either direction, so that no run holds
@@ -7147,12 +7147,12 @@ const SuspensionGraph = struct {
     /// running again, so the answer is the conjunction of the two directions.
     fn separatedBySuspend(
         self: *SuspensionGraph,
-        order_walk: *const OrderWalk,
+        pos_of: *const InstTable,
         a: Air.Inst.Index,
         b: Air.Inst.Index,
     ) bool {
-        if (self.separation(order_walk, a, b) == .one_run) return false;
-        return self.separation(order_walk, b, a) != .one_run;
+        if (self.separation(pos_of, a, b) == .one_run) return false;
+        return self.separation(pos_of, b, a) != .one_run;
     }
 
     /// The node a live range starting at `node` begins at: a suspend point delivers its value only
@@ -7219,6 +7219,190 @@ const SuspensionGraph = struct {
         }
     }
 };
+
+/// A `SuspensionGraph` built by hand for the `separation` tests. The production builder derives the
+/// same fields from a `Sema` and an `OrderWalk`, and a unit test can construct neither; the placement
+/// question reads only the edges, the suspend points and their continuations, so the fixture supplies
+/// those directly. Instruction `i` stands at node `i`, and an index past the last node is the "not
+/// laid down" shape.
+const SeparationFixture = struct {
+    const Suspend = struct {
+        node: u32,
+        continuation: u32,
+    };
+
+    graph: SuspensionGraph,
+    pos_of: InstTable,
+
+    fn init(
+        gpa: std.mem.Allocator,
+        edges: []const u32,
+        offsets: []const u32,
+        suspends: []const Suspend,
+    ) !SeparationFixture {
+        const node_count: u32 = @intCast(offsets.len - 1);
+        const words = (suspends.len + 63) / 64;
+        const row_count = @as(usize, node_count) * words;
+        var graph = SuspensionGraph{ .gpa = gpa };
+        errdefer graph.deinit();
+        graph.words = words;
+        graph.offsets = try gpa.dupe(u32, offsets);
+        graph.succ = try gpa.dupe(u32, edges);
+        graph.can_reach_suspend = try gpa.alloc(u64, row_count);
+        @memset(graph.can_reach_suspend, 0);
+        graph.resume_of = try gpa.alloc(u32, node_count);
+        @memset(graph.resume_of, no_node);
+        graph.ordinal_of = try gpa.alloc(u32, node_count);
+        @memset(graph.ordinal_of, no_node);
+        graph.suspend_nodes = try gpa.alloc(u32, suspends.len);
+        @memset(graph.suspend_nodes, no_node);
+        graph.reach = try gpa.alloc(u64, @as(usize, node_count + 63) / 64);
+        @memset(graph.reach, 0);
+        graph.cut_rows = try gpa.alloc(u64, row_count);
+        @memset(graph.cut_rows, 0);
+
+        for (suspends, 0..) |suspend_point, ordinal| {
+            graph.resume_of[suspend_point.node] = suspend_point.continuation;
+            graph.ordinal_of[suspend_point.node] = @intCast(ordinal);
+            graph.suspend_nodes[ordinal] = suspend_point.node;
+            setOrdinal(rowOf(graph.can_reach_suspend, words, suspend_point.node), @intCast(ordinal));
+        }
+        // The builder's backward fixed point, so the fixture hands `separation` the same reach relation
+        // the production graph does.
+        var changed = true;
+        while (changed) {
+            changed = false;
+            var node = node_count;
+            while (node > 0) {
+                node -= 1;
+                const row = rowOf(graph.can_reach_suspend, words, node);
+                for (graph.successors(node)) |successor| {
+                    if (unionRow(row, rowOf(graph.can_reach_suspend, words, successor))) changed = true;
+                }
+            }
+        }
+
+        var pos_of: InstTable = .{};
+        errdefer pos_of.deinit(gpa);
+        try pos_of.reset(gpa, node_count);
+        for (0..node_count) |node| pos_of.set(@enumFromInt(@as(u32, @intCast(node))), @intCast(node));
+        return .{ .graph = graph, .pos_of = pos_of };
+    }
+
+    fn deinit(self: *SeparationFixture, gpa: std.mem.Allocator) void {
+        self.graph.deinit();
+        self.pos_of.deinit(gpa);
+    }
+
+    /// Whether the closed reach relation says `node` reaches suspend `ordinal`. The rows are indexed
+    /// by node, one word per 64 suspend points, so this is not the node bitset `bitSet` answers.
+    fn reachesSuspend(graph: *const SuspensionGraph, node: u32, ordinal: u32) bool {
+        const row = rowOf(graph.can_reach_suspend, graph.words, node);
+        return row[ordinal / 64] & (@as(u64, 1) << @intCast(ordinal % 64)) != 0;
+    }
+};
+
+test "an unreachable read is placed by emission order on either side of the start" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 suspend -> 2 resume -> 3 join. Node 4 is a cleanup-body read: it is entered from the
+    // cancel arm and from no ordinary instruction, so no run of the definition reaches it.
+    const edges = [_]u32{ 1, 2, 3 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 3, 3 };
+    var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+
+    // The cleanup body is laid down after the main body, so emission order puts the read after the
+    // start even though the reach set does not hold it.
+    try std.testing.expectEqual(
+        Separation.forward,
+        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(4)),
+    );
+    // The same fallback in the other direction: a read laid down before the start is a back edge.
+    try std.testing.expectEqual(
+        Separation.back_edge,
+        fixture.graph.separation(&fixture.pos_of, @enumFromInt(2), @enumFromInt(0)),
+    );
+    // A reachable read on the far side of the suspension is the position-visible crossing.
+    try std.testing.expectEqual(
+        Separation.forward,
+        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(2)),
+    );
+    // An instruction the position table does not hold (node 5, past the last node) cannot be answered.
+    try std.testing.expectEqual(
+        Separation.unknown,
+        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(5)),
+    );
+}
+
+test "a witness suspension at or after the read is a back edge" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 read -> 2 suspend -> 3 resume -> 1. The read is written down once, and the back edge
+    // from 3 re-runs it on the far side of the suspension.
+    const edges = [_]u32{ 1, 2, 3, 1 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
+    var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 2, .continuation = 3 },
+    });
+    defer fixture.deinit(gpa);
+
+    // Emission order sees the read before the suspension; only the witness position (2 >= 1) answers
+    // that the loop carries the read past it.
+    try std.testing.expectEqual(
+        Separation.back_edge,
+        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+    );
+    // A read laid down after the same suspension is separated in the ordinary direction.
+    try std.testing.expectEqual(
+        Separation.forward,
+        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(3)),
+    );
+}
+
+test "a definition at a resume point does not inherit that suspension" {
+    const gpa = std.testing.allocator;
+    // 0 suspend -> 1 def -> 2 read -> 3 repeat -> 0. The definition is the first instruction of the
+    // resumed run, so the suspension that delivered it is behind it, not between it and the read.
+    const edges = [_]u32{ 1, 2, 3, 0 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
+    var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 0, .continuation = 1 },
+    });
+    defer fixture.deinit(gpa);
+
+    // The definition's run does reach the suspension (3 -> 0), so the one-run answer below is the
+    // seed rule's doing and not an empty reach set.
+    try std.testing.expect(SeparationFixture.reachesSuspend(&fixture.graph, 1, 0));
+    try std.testing.expectEqual(
+        Separation.one_run,
+        fixture.graph.separation(&fixture.pos_of, @enumFromInt(1), @enumFromInt(2)),
+    );
+}
+
+test "the resume sweep cuts the path that re-runs the definition" {
+    const gpa = std.testing.allocator;
+    // 4 outside -> 0 def -> 1 read -> 2 suspend -> 3 repeat -> 0. The back edge re-runs the definition
+    // at 0 before the read runs again, so the read never finds storage the suspension destroyed.
+    const edges = [_]u32{ 1, 2, 3, 0, 0 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4, 5 };
+    var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 2, .continuation = 3 },
+    });
+    defer fixture.deinit(gpa);
+
+    try std.testing.expect(SeparationFixture.reachesSuspend(&fixture.graph, 0, 0));
+    try std.testing.expectEqual(
+        Separation.one_run,
+        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+    );
+    // A definition outside the cycle (4 -> 0) has no such path back through itself before the read:
+    // the suspension stays between the two.
+    try std.testing.expectEqual(
+        Separation.back_edge,
+        fixture.graph.separation(&fixture.pos_of, @enumFromInt(4), @enumFromInt(1)),
+    );
+}
 
 /// One suspend-set row of `node`.
 fn rowOf(rows: []u64, words: usize, node: u32) []u64 {
@@ -7734,7 +7918,7 @@ fn analyzeSpills(
             // predicate answers "crosses" for it, and a slot nobody loads from is a wrong request --
             // the definition is placed for the reads the body actually has.
             if (!order_walk.pos_of.contains(user)) continue;
-            needs_slot = needs_slot or graph.crossesSuspend(order_walk, def, user);
+            needs_slot = needs_slot or graph.crossesSuspend(&order_walk.pos_of, def, user);
         }
         if (!needs_slot) continue;
         const def_ty = view.typeOfIndex(def, ip);
@@ -7935,7 +8119,7 @@ const LocalAddressFlow = struct {
             self.note(.no_segment, use_inst);
             return;
         }
-        const separation = self.graph.separation(self.order_walk, self.local_inst, use_inst);
+        const separation = self.graph.separation(&self.order_walk.pos_of, self.local_inst, use_inst);
         if (separation == .back_edge) {
             log.debug("live-across-suspend: kind=local use_inst={d} anchor={d}", .{
                 @intFromEnum(use_inst), @intFromEnum(self.local_inst),
@@ -8336,7 +8520,7 @@ fn zInstReadsStayInRun(
         // share that run never see a suspension between the two. A read a loop carries back does, even
         // though it is written down in this same run: the z instruction's own earlier execution is what
         // wrote the slot the read finds.
-        const separation = graph.separation(order_walk, z_inst, user);
+        const separation = graph.separation(&order_walk.pos_of, z_inst, user);
         if (separation == .back_edge) {
             log.debug("live-across-suspend: kind=z_inst use_inst={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(z_inst),
@@ -8470,7 +8654,7 @@ fn valueContainerStaysOnStack(
     }
     for (deliveries.items) |delivery| {
         for (reads.items) |read| {
-            const separation = graph.separation(order_walk, delivery, read);
+            const separation = graph.separation(&order_walk.pos_of, delivery, read);
             if (separation == .back_edge) {
                 log.debug("live-across-suspend: kind=container use_inst={d} anchor={d}", .{
                     @intFromEnum(read), @intFromEnum(delivery),
@@ -8484,7 +8668,7 @@ fn valueContainerStaysOnStack(
     // wrote it.
     if (reads.items.len > 1) {
         for (reads.items[1..]) |read| {
-            if (!graph.separatedBySuspend(order_walk, reads.items[0], read)) continue;
+            if (!graph.separatedBySuspend(&order_walk.pos_of, reads.items[0], read)) continue;
             return false;
         }
     }
@@ -11071,7 +11255,7 @@ const FrameSignature = struct {
                     layout.yield_direct.contains(operand);
                 if (!off_frame) continue;
                 if (!order_walk.pos_of.contains(operand)) continue;
-                if (graph.crossesSuspend(order_walk, operand, inst)) {
+                if (graph.crossesSuspend(&order_walk.pos_of, operand, inst)) {
                     abortCompilation("spawn expansion reads off-frame value %{} across a suspension", .{
                         @intFromEnum(operand),
                     });
@@ -12319,7 +12503,7 @@ const BodyPrologue = struct {
                 // left alone and a read it reports is rewritten: the two passes have to agree, or a
                 // read would use the original value across the suspension the slot exists to survive.
                 if (!self.order_walk.pos_of.contains(user)) continue;
-                const separation = self.graph.separation(self.order_walk, def, user);
+                const separation = self.graph.separation(&self.order_walk.pos_of, def, user);
                 if (separation == .one_run) continue;
                 // A back-edge crossing is the shape a position comparison cannot see, and the one the
                 // `live-across-suspend` counts name: the read sits before the suspension in emission

@@ -41,6 +41,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - emitter：挂起点必须切在同一个位置，并让 done 路继续走到下一个成员；续点必须成为 dispatch 表的一项。
 - 测试：至少一条“读写在挂起之前、回边把它带到挂起之后”的 `live-across-suspend` 形状，以及一条
   “挂起之后才定义、挂起之前读不到”的负例。只有普通直线形状的用例证明不了这份契约。
+  图的四条边界另有 `SeparationFixture` 的单测直接钉住（不可达读、witness 位置、续点上的定义、
+  回卷剪枝）；新挂起点若改变其中一条，同一批改动里更新那份夹具。
 
 不要只加 `suspend_points.append`：`cont_label` 缺失时 `checkPlan` 会拒绝整个 body，而不是只丢一个续点。
 
