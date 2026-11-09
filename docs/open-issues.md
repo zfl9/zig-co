@@ -33,9 +33,9 @@ zfn）与 `tests/zfn-erru-multitask.zig` 或 `tests/zfn-erru-nested.zig` 时，s
 多个推断错误集与 error-union 用例，触发这条断言。断言不是语义拒绝，是编译器状态未覆盖批量形状。
 
 **现状（临时 workaround）**：`work/tools/gen-case-batches.py` 把含推断错误集 zfn 的 case 全部标为
-legacy（单文件编译），并暂时限制一个 unit 最多 12 例。两者都是护栏，不是设计边界；用户已明确要求
-去掉尺寸上限，只按 `ZTaskContext` 的 `Result`／`ResumeArg` 兼容键分组。去掉上限前必须先修下面的
-根因，否则同类组合仍会把全量矩阵打成 CRASH。
+legacy（单文件编译），并暂时限制一个 unit 最多 12 例。前者是根因的临时绕行；后者是诊断期间加的
+保守护栏，用户已明确要求去掉，只按 `ZTaskContext` 的 `Result`／`ResumeArg` 兼容键分组。去掉上限
+后若同一断言复现，按下面的修法修编译器，不以尺寸上限掩盖。
 
 **修法**：在 `getFuncDeclIes`／`funcCommon` 处理 tentatively inserted 函数类型时，允许推断错误集的
 第二次登记命中既有条目，或让批量编译的 InternPool 不把两个独立模块的同形声明当成冲突；修后删除
