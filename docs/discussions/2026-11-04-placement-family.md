@@ -395,7 +395,7 @@ stack，`loop-switch` 只有 stack。
 - `CallResultTarget` / `directDeliveryOk` / `storeDeliveryOk`：direct 的四种交付目标与类型/volatile
   检查。
 - `localStaysOnStack` / `LocalPromotionReason`：alloc 的按需提升判据（六条反向条件）。
-- `valueContainerStaysOnStack` / `zInstReadsStayInRun`：容器、call result、resume value 的
+- `valueContainerStaysOnStack` / `zInstResultReadsStayInRun`：容器、call result、resume value 的
   “读者是否留在同一个 run”判据。
 - `analyzeSpills` / `SpillPlan`：spill 集合与 `total_count` 分母。
 - `reportPlacementCounts` / `reportFrameBytes`：五类计数、`locals-placement` 聚合与帧字节分解的

@@ -356,9 +356,9 @@ cp "$PROJ_ROOT/src/z_lowering.zig" "$T/log_schema/z_lowering.zig"
 python3 - "$T/log_schema/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = 'log.debug("drive-skip: skipped={d}", .{skipped.count()});'
+old = 'log.debug("drive-expansion-failures: failed_expansions={d}", .{failed_expansions.count()});'
 assert t.count(old) == 1
-p.write_text(t.replace(old, 'log.debug("drive skip: skipped={d}", .{skipped.count()});', 1))
+p.write_text(t.replace(old, 'log.debug("drive expansion failures: failed_expansions={d}", .{failed_expansions.count()});', 1))
 PY
 expect_red log_schema 'unknown log event' python3 "$TOOLS/check-log-schema.py" --file "$T/log_schema/z_lowering.zig"
 

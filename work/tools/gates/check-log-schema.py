@@ -36,7 +36,7 @@ EVENTS = {
     "alloc-placement",
     "call-result-placement",
     "live-across-suspend",
-    "drive-skip",
+    "drive-expansion-failures",
     "emit",
     "failure",
     "frame-bytes",
@@ -114,7 +114,7 @@ FIELD_KEYS = {
     "in_loop_body",
     "complete",
     "audit",
-    "skipped",
+    "failed_expansions",
     "air_len",
     "suspend_points",
     # frame and slot counts

@@ -4260,15 +4260,15 @@ test "the body tree blames shapes and audits its own tables, with a distinct tok
 /// The task operand only has to be a `*@Task()` value: the lowered zfn address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
-/// Each z instruction is independent: an ill-fitting step skips that one, and an unlowered
-/// z instruction is then named when the body fails -- the unlowered tag on a plain body, the
-/// returned failure on a zfn body. The backend's `failZUnlowered` arm is a backstop neither path
-/// reaches.
+/// Each z instruction is independent: a step that fails leaves that instruction unexpanded, and
+/// an unlowered z instruction is then named when the body fails -- the unlowered tag on a plain
+/// body, the returned failure on a zfn body. The backend's `failZUnlowered` arm is a backstop
+/// neither path reaches.
 fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    var skipped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
-    defer skipped.deinit(gpa);
+    var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer failed_expansions.deinit(gpa);
     var first_failure: ?Failure = null;
     while (true) {
         // Each round rewrites the AIR, and the next round's search reads it. Checking here,
@@ -4277,17 +4277,17 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
         assertLoweredAir(sema);
         // Live read per round (each round rewrites the AIR; a bound slice would dangle
         // past the first expansion - use_after_growth).
-        const target = findUnskipped(sema, .drive, &skipped);
+        const target = findNextExpansionInst(sema, .drive, &failed_expansions);
         const z_inst = target orelse break;
         const is_cancel = tagOf(sema, z_inst) == .z_cancel;
         const outcome = if (is_cancel) try expandCancelOne(pt, sema, z_inst) else try expandResumeOne(pt, sema, z_inst);
         if (outcome.failureOrNull()) |failure| {
             if (first_failure == null) first_failure = failure;
-            try skipped.put(gpa, z_inst, {});
+            try failed_expansions.put(gpa, z_inst, {});
         }
     }
-    if (skipped.count() != 0) {
-        log.debug("drive-skip: skipped={d}", .{skipped.count()});
+    if (failed_expansions.count() != 0) {
+        log.debug("drive-expansion-failures: failed_expansions={d}", .{failed_expansions.count()});
     }
     if (first_failure) |failure| return .{ .failure = failure };
     return .{ .ok = {} };
@@ -4306,7 +4306,8 @@ const DriveInputs = struct {
 };
 
 /// Decode the drive inputs (shared by resume/cancel; z instruction void + Bin{t,arg}). A failure
-/// carries the refusing origin; the caller skips the z instruction and keeps the baseline.
+/// carries the refusing origin; the caller leaves the z instruction unexpanded and keeps the
+/// baseline.
 /// Convention: decode time read-only (appends may reallocate).
 fn decodeDriveInputs(
     pt: Zcu.PerThread,
@@ -4389,7 +4390,7 @@ fn emitDriveSequence(
     drive_inputs: *const DriveInputs,
 ) Zcu.SemaError!FailureOr(std.ArrayListUnmanaged(Air.Inst.Index)) {
     // Read-only, and before a single instruction exists: a failure leaves the AIR untouched, so the
-    // caller can skip the z instruction and keep the baseline body.
+    // caller can leave the z instruction unexpanded and keep the baseline body.
     const drive_status_ty = switch (driveStatusTy(pt.zcu, drive_inputs.task_ref)) {
         .ok => |ty| ty,
         .failure => |failure| return .{ .failure = failure },
@@ -4759,24 +4760,25 @@ fn needsExpansionTag(expansion_kind: ExpansionKind, inst_tag: Air.Inst.Tag) bool
     };
 }
 
-/// Recursively DFS for the first unskipped z instruction (main + block/loop bodies + inlined bodies
-/// (`.dbg_inline_block`, where z instructions carried in by an `inline fn` live) + cond both arms + every
-/// switch arm, each case and the else body); depth capped at the walker's own nesting limit,
-/// conservatively stopping past the cap. Read-only, no appends, borrowing safe.
-fn findUnskipped(
+/// Recursively DFS for the next z instruction of `expansion_kind` whose expansion has not already
+/// failed. Reaches the main body, block/loop bodies, inlined bodies (`.dbg_inline_block`, where z
+/// instructions carried in by an `inline fn` live), both cond arms, every switch arm (each case and
+/// the else body); depth capped at the walker's own nesting limit, conservatively stopping past the
+/// cap. Read-only, no appends, borrowing safe.
+fn findNextExpansionInst(
     sema: *Sema,
     expansion_kind: ExpansionKind,
-    skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    failed_expansions: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 ) ?Air.Inst.Index {
     const main_body = bodyRefOf(sema, airViewOf(sema).getMainBody());
-    return findUnskippedRec(sema, main_body.get(), expansion_kind, skipped, 0);
+    return findNextExpansionInstRec(sema, main_body.get(), expansion_kind, failed_expansions, 0);
 }
 
-fn findUnskippedRec(
+fn findNextExpansionInstRec(
     sema: *Sema,
     body: []const Air.Inst.Index,
     expansion_kind: ExpansionKind,
-    skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    failed_expansions: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     depth: usize,
 ) ?Air.Inst.Index {
     // The body-tree walk admits nesting up to max_body_nesting, so the search has to reach at
@@ -4789,28 +4791,28 @@ fn findUnskippedRec(
     const view = airViewOf(sema);
     for (body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
-        if (needsExpansionTag(expansion_kind, inst_tag) and !skipped.contains(inst)) return inst;
+        if (needsExpansionTag(expansion_kind, inst_tag) and !failed_expansions.contains(inst)) return inst;
         if (inst_tag == .cond_br) {
             const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(inst)].pl_op.payload);
             const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-            if (findUnskippedRec(sema, then_body.get(), expansion_kind, skipped, depth + 1)) |found| return found;
+            if (findNextExpansionInstRec(sema, then_body.get(), expansion_kind, failed_expansions, depth + 1)) |found| return found;
             const else_body = borrowBody(
                 sema,
                 cond_extra.end + cond_extra.data.then_body_len,
                 cond_extra.data.else_body_len,
             );
-            if (findUnskippedRec(sema, else_body.get(), expansion_kind, skipped, depth + 1)) |found| return found;
+            if (findNextExpansionInstRec(sema, else_body.get(), expansion_kind, failed_expansions, depth + 1)) |found| return found;
         } else if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
             // A switch arm is a body like a cond arm: the emitter lowers every case and the else
             // body, so the expansions have to reach them too, or their z instructions survive
             // unlowered and the emitter is handed a body it would have carried.
             var case_iter = view.unwrapSwitch(inst).iterateCases();
             while (case_iter.next()) |switch_case| {
-                if (findUnskippedRec(sema, switch_case.body, expansion_kind, skipped, depth + 1)) |found| {
+                if (findNextExpansionInstRec(sema, switch_case.body, expansion_kind, failed_expansions, depth + 1)) |found| {
                     return found;
                 }
             }
-            if (findUnskippedRec(sema, case_iter.elseBody(), expansion_kind, skipped, depth + 1)) |found| {
+            if (findNextExpansionInstRec(sema, case_iter.elseBody(), expansion_kind, failed_expansions, depth + 1)) |found| {
                 return found;
             }
         } else if (inst_tag == .z_call) {
@@ -4820,12 +4822,12 @@ fn findUnskippedRec(
             const z_call_payload = view.extraData(Air.ZCall, datas[@intFromEnum(inst)].ty_pl.payload).data;
             if (z_call_payload.cleanup_len == 0) continue;
             const cleanup_body = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
-            if (findUnskippedRec(sema, cleanup_body.get(), expansion_kind, skipped, depth + 1)) |found| {
+            if (findNextExpansionInstRec(sema, cleanup_body.get(), expansion_kind, failed_expansions, depth + 1)) |found| {
                 return found;
             }
         } else if (singleBodyWindow(sema, inst)) |window| {
             const child_body = borrowBody(sema, window.start, window.len);
-            if (findUnskippedRec(sema, child_body.get(), expansion_kind, skipped, depth + 1)) |found| {
+            if (findNextExpansionInstRec(sema, child_body.get(), expansion_kind, failed_expansions, depth + 1)) |found| {
                 return found;
             }
         }
@@ -4839,8 +4841,8 @@ fn locateInstBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
     while (main_scan.next()) |inst| {
         if (inst == target) return .{ .owner = null, .body_kind = .main, .pos = main_scan.pos - 1 };
     }
-    // Same reach as `findUnskipped`: the cancel cleanups are reached from the sites that own
-    // them, so a cleanup member is located by the same recursion rather than by a second walk.
+    // Same reach as `findNextExpansionInst`: the cancel cleanups are reached from the sites that
+    // own them, so a cleanup member is located by the same recursion rather than by a second walk.
     return locateInstRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0);
 }
 
@@ -4850,9 +4852,9 @@ fn locateInstRec(
     target: Air.Inst.Index,
     depth: usize,
 ) ?InstLoc {
-    // Reach has to match the search that handed over the target (findUnskippedRec): a z instruction
-    // admitted there but not locatable here refuses a suspend point the emitter would have carried,
-    // which looks like a missing shape rather than a depth cap.
+    // Reach has to match the search that handed over the target (findNextExpansionInstRec): a z
+    // instruction admitted there but not locatable here refuses a suspend point the emitter would
+    // have carried, which looks like a missing shape rather than a depth cap.
     if (depth > max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -5229,8 +5231,8 @@ fn replaceZInstWithNoOp(sema: *Sema, z_inst: Air.Inst.Index) void {
 
 // ==== Resume, cancel and spawn expansion ====
 
-/// Expand a single z_resume. A failure carries the refusing origin; the caller skips the z
-/// instruction and preserves the baseline.
+/// Expand a single z_resume. A failure carries the refusing origin; the caller leaves the z
+/// instruction unexpanded and preserves the baseline.
 fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const gpa = pt.zcu.gpa;
     const drive_inputs = switch (try decodeDriveInputs(pt, sema, z_inst)) {
@@ -5248,8 +5250,8 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
 }
 
 /// Expand a single z_cancel (canceling set-bit + thin resume wrapper; already-set skips
-/// driving). A failure carries the refusing origin; the caller skips the z instruction and
-/// preserves the baseline. Outer native if (is_cancel? skip : set-bit + drive); drive all inside
+/// driving). A failure carries the refusing origin; the caller leaves the z instruction unexpanded
+/// and preserves the baseline. Outer native if (is_cancel? skip : set-bit + drive); drive all inside
 /// the else arm, the main splice takes only [cancel_ptr, is_c, outer] (single home, yield-value
 /// discipline). `.canceled` finale translation is left to the terminal sequence (a body returns
 /// only yielded/done to its caller).
@@ -5347,31 +5349,31 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
 }
 
 /// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
-/// branch). Each z instruction is independent: an ill-fitting step skips that one, and an
-/// unlowered z instruction is then named when the body fails (unlowered tag or failure reason),
-/// never handed to the backend's unlowered backstop. The first refusal is the one returned: a later
-/// refusal must not overwrite it.
+/// branch). Each z instruction is independent: a step that fails leaves that instruction
+/// unexpanded, and an unlowered z instruction is then named when the body fails (unlowered tag or
+/// failure reason), never handed to the backend's unlowered backstop. The first refusal is the one
+/// returned: a later refusal must not overwrite it.
 /// A plain body runs this before its plan exists; a zfn body runs it from the emitter, after
 /// publishing the frame its sites size themselves from.
 fn expandSpawn(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    var skipped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
-    defer skipped.deinit(gpa);
+    var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer failed_expansions.deinit(gpa);
     var first_failure: ?Failure = null;
     while (true) {
         // The same tripwire the drive loop runs: each round rewrites the AIR and the next round's
         // search reads it, so a rewrite that left a body pointing outside itself is reported
         // instead of being walked.
         assertLoweredAir(sema);
-        // Block-nested locating (recursive DFS; first unskipped z_spawn wins).
-        const target = findUnskipped(sema, .spawn, &skipped);
+        // Block-nested locating (recursive DFS; first expansion candidate wins).
+        const target = findNextExpansionInst(sema, .spawn, &failed_expansions);
         const z_inst = target orelse break;
         switch (try expandSpawnOne(pt, sema, z_inst)) {
             .ok => {},
             .failure => |failure| {
                 if (first_failure == null) first_failure = failure;
-                try skipped.put(gpa, z_inst, {});
+                try failed_expansions.put(gpa, z_inst, {});
             },
         }
     }
@@ -5459,7 +5461,7 @@ const SpawnSite = struct {
 
     /// Decode one `z_spawn` z instruction into a `FailureOr(SpawnSite)`. A `.failure` means the
     /// shape does not fit a spawn expansion; the refusing origin names itself in the log and the
-    /// caller skips the z instruction, leaving it for the unlowered report.
+    /// caller leaves the z instruction unexpanded, for the unlowered report.
     fn decode(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(SpawnSite) {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
@@ -5680,7 +5682,8 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
 /// Expand a single z_spawn: build the task head, the frame's parameters and the first drive
 /// from what `SpawnSite.decode` read, then splice both chunks into the body that owns the
 /// z instruction. `.ok` on success; `.failure` carries the refusing origin and cause (the caller
-/// skips, and unlowered z instructions preserve the baseline). The split is by data boundary:
+/// leaves the z instruction unexpanded, and unlowered z instructions preserve the baseline). The
+/// split is by data boundary:
 /// decode reads and copies, the emit half appends (so its reads re-fetch by index, and its
 /// writes go by index).
 fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
@@ -8607,7 +8610,7 @@ fn localStaysOnStack(
 /// knows that, and it also knows about the read a loop carries back, which the read's emission position
 /// alone cannot show. Only a read that is laid down counts: an instruction no body lists is superseded
 /// (see `BodyTree.hasMember`), and a dead operand word must not move the value into the frame.
-fn zInstReadsStayInRun(
+fn zInstResultReadsStayInRun(
     sema: *Sema,
     order_walk: *const OrderWalk,
     graph: *SuspensionGraph,
@@ -8738,7 +8741,7 @@ fn valueContainerStaysOnStack(
     for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == container_inst) continue;
-        // Only an instruction the walk recorded is laid down (see `zInstReadsStayInRun`): a
+        // Only an instruction the walk recorded is laid down (see `zInstResultReadsStayInRun`): a
         // superseded Sema index reads nothing, and a lowered-try stand-in reads like a member.
         if (!order_walk.pos_of.contains(user)) continue;
         const refs = try walkInstruction(walker, user, .{ .find = container_inst });
@@ -11909,7 +11912,7 @@ const SlotLayout = struct {
         {
             var walker = RefReader{ .sema = sema };
             for (tables.call_result_slot_requests.items) |z_inst| {
-                const stays_in_run = try zInstReadsStayInRun(
+                const stays_in_run = try zInstResultReadsStayInRun(
                     sema,
                     &run.order_walk,
                     &run.graph,
@@ -11947,7 +11950,7 @@ const SlotLayout = struct {
             var walker = RefReader{ .sema = sema };
             for (tables.yield_slot_requests.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-                if (try zInstReadsStayInRun(
+                if (try zInstResultReadsStayInRun(
                     sema,
                     &run.order_walk,
                     &run.graph,
