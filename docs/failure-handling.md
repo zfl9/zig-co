@@ -292,6 +292,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
   帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。
 - `frame-padding: pc= params= locals= spills= child= tail=...` —— 每个分组的 padding。
+- `param-root-set: container=... reader=... roots=... entry=... placement=...` —— 每个有容器的
+  同 drive 环形参 reader 一行：`roots` 是 drive 入口根集合的大小（2 表示多根），`entry` 表示
+  单根是否首驱入口，`placement` 是 `preheader` 或 `prologue`。它同时是放置判定的诊断和
+  `perf-baseline.md` §2.23 的 census 读数；`zfn-param-load` 门钉落点。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` / `loop-switch` 没有 `direct`，
   `resume-value` 没有 `stack`，`spills` 只分 `frame` / `off_frame`），各放置计数之和等于 `total`。

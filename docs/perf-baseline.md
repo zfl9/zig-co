@@ -34,6 +34,7 @@
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 60 条 / 540 B、优化前 IR 24 条**（2026-11-07，`9c1dcbeb`，Debug） | `tests/zcall-param-frame-transfer.zig`；修前对照见 §2.12，pc 槽指针复用序言那一条见 §2.20 |
 | `zcall` 的 pc 死写与纯 tail cancel guard | **caller AIR 57 条 / 513 B；纯 tail 无 cancel load，保留 guard 权重 {1,2000}**（2026-11-08，`93edc616`，Debug） | `tests/zcall-param-frame-transfer.zig`、`tests/zcall-result-placement.zig`、三个 `zcall-tail-cancel-*` 钉子；读数见 §2.22 |
+| 形参 load 的同 drive 环 / 容器 preheader | **33 个有容器的环 reader：15 preheader / 18 多根序言；9 例命中**（2026-11-09，`56785bdc`，Debug） | 门 `zfn-param-load` 11 个 pin；`param-root-set` Debug 计数；读数见 §2.23 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1 |
 
 > §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
@@ -549,6 +550,30 @@ done 路消失；非纯 tail（`return zcall f() + 1`、读结果、live `defer`
 `tests/zcall-tail-effect.zig`（effectful tail）；门 `zcall-pc-store`、`zcall-tail-cancel`。纯 tail
 的终态断言在各用例的取消分支里，`checkEmittedBody` 另钉住 lowered body 恰有两条 native `ret`，且
 分别在 done/yield 标签之后。
+
+
+### 2.23 形参 load 的同 drive 环与容器 preheader（2026-11-09，本机 WSL2，Debug）
+
+**口径**：编译器指纹 `56785bdc`；矩阵 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
+留下 `param-root-set` 行；落点读数来自门 `zfn-param-load` 的优化前 IR（`--verbose-llvm-ir`）。
+本项只移动有槽形参的 `load`：序言、reader 旁、或最外层 cycle 容器的 preheader；不改帧版式、
+ABI 或 spill/container 的放置。
+
+| 量 | 读数 |
+|---|---|
+| 语料 / reject / 单测 / 门 | **671/671** Debug ＋ **671/671** ReleaseSafe ＋ **670/671** ReleaseFast（`resume-after-done-panics` safety-only）／**98/98**／**82/82**／**40/40** |
+| `param-root-set` 决策 | **33** 个有容器的环 reader：**15** preheader（3 个首驱根、12 个续点根）＋ **18** 多根退回序言；**9** 例命中 preheader |
+| 门 `zfn-param-load` | **11** 个 pin，五种落点：reader、prologue、preheader、switch-preheader、cleanup-reader |
+| 新增钉子 | dispatch-after-yield、自然环（首驱跑完循环、两次 resume）、yield-tail、break、loop 内 zcall、cleanup 两侧 |
+
+**读法**：收益是**静态 load 频率**：preheader 只在到达该容器的 drive 付一条，序言每个 drive 都付；
+同一 drive 多根或根在容器内（resume 落在容器体内）无法保证 preheader 先执行，退回序言。没有做
+墙钟配对；`tests-probe/param-load-natural-loop.zig` 仍是测量夹具，本项不为它声称墙钟收益。
+
+**钉子**：`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 四个旧形状；
+`tests/zfn-param-switch-dispatch-after-yield.zig`、`zfn-param-natural-loop.zig`、
+`zfn-param-yield-tail.zig`、`zfn-param-break-loop.zig`、`zfn-param-zcall-loop.zig`、
+`zfn-param-cleanup-{outside,loop}.zig`；`SuspensionGraph` 的环与根集合单测。
 
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）

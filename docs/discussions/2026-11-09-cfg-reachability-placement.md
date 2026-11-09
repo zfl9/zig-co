@@ -148,8 +148,8 @@ Sema 的 block 结果承担），实测最坏几百个节点。
 控制流（resume 从 pc dispatch 重入），两者是相反建模；`src/codegen.zig` 的 `wantsLiveness`
 因此对带 z tag 的 body 直接跳过上游 liveness。本 pass 的 AIR 又没有 `label`/`br` 循环结构
 （全部扁平化），所以既拿不到 LoopInfo 也拿不到现成的支配树，图与环判定都得自建。
-`BodyTree` 的 `innermostLoop` / `enclosing_loop` / `loop_depth` 只有**词法**环信息，
-足够当交叉检查的对照，不足以当判据。
+`BodyTree` 曾经提供的 `enclosing_loop` / `loop_depth` 词法环信息已随旧形参判据退役；
+现行环判定由 `SuspensionGraph.cycleWithinDrive` / `driveRootSet` 在发射图上回答。
 
 ### 3.4 落地后的五条修正（实现期量出来的，不是设计期的猜测）
 
@@ -332,7 +332,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 节点 2 拿到全部帧字节收益（−127 B；`alloc-placement` 只动一个局部，其余来自 spill 与投递面），
 节点 3 只值 4 B，节点 4 是 0 B 但删掉了一整张表——三个节点里有两个的预估在实现时被证伪，这也是“先量再改”在这个仓库里必须成立的原因。
 
-### 节点 1：拓扑图（已定方案，未实现）
+### 节点 1：拓扑图（已落地）
 
 1. 新增 `SuspensionGraph`：从 `OrderWalk.order` + `BodyTree` + `plan.{body_label, after_label, cont_label}`
    派生 §3.3 的边集。**不碰 emitter**、不新增发射模式、不改 `seg_of`。

@@ -2,17 +2,22 @@
 """Check where the lowering places a user parameter's frame load.
 
 The prologue used to load every stored parameter before dispatch, so a drive that never reads the
-parameter still paid the load. The placement rule now has two shapes:
+parameter still paid the load. The placement rule now has three outcomes:
 
-  * every reader is outside a loop: one shared field pointer in the prologue and one load at each
-    reader; a reader-free drive pays nothing;
-  * any reader is inside a loop: one prologue load, because a loop can re-enter a reader through its
-    back edge and only the prologue dominates every entry.
+  * every reader executes at most once in a drive: one shared field pointer in the prologue and one
+    load at each reader; a reader-free drive pays nothing;
+  * a reader repeats in a drive but all repetitions share one drive root and one enclosing cycle
+    container: one load in the container's preheader, which a dispatch or loop back edge skips;
+  * a reader repeats in a drive with no such container (a cleanup body, a root inside the container,
+    or several possible roots): one prologue load, because only the prologue dominates every entry.
 
-This gate reads the pre-optimization IR of four corpus cases. `late_done` must have its load in the
-final block; `sparse_read` and `loop_switch` must keep their single load in the entry block;
-`both_mut` must have one load in each side's block. The cases also prove the parameter slot is read-only: a store through the
-slot pointer would make later loads observe a different value than the prologue load did.
+This gate reads the pre-optimization IR of eleven corpus cases. The four original shapes pin one
+reader load (`late_done`), the prologue load that a resume inside the loop can force
+(`sparse_read`), the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The
+seven added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
+a yield-tail loop, a loop that breaks, a loop with a zcall, and the two cleanup-owner cases. The
+cases also prove the parameter slot is read-only: a store through the slot pointer would make later
+loads observe a different value than the load that filled them.
 
 The frame slot is the first parameter slot. With one `u32` parameter the printed frame type has a
 padding field after the `i8` program counter, so the slot is field 2 in the IR; the gate keys on that
@@ -37,9 +42,16 @@ RUN_ROOT = "work/log/gate-zfn-param-load"
 IR_ROOT = LOG_ROOT / "gate-zfn-param-load"
 CASES = (
     ("zfn-param-late-done", "late"),
-    ("zfn-param-sparse-read", "loop"),
-    ("zfn-param-loop-switch", "loop"),
+    ("zfn-param-sparse-read", "prologue"),
+    ("zfn-param-loop-switch", "switch-preheader"),
+    ("zfn-param-switch-dispatch-after-yield", "reader"),
     ("zfn-param-both-mut", "both"),
+    ("zfn-param-natural-loop", "preheader"),
+    ("zfn-param-yield-tail", "reader"),
+    ("zfn-param-break-loop", "reader"),
+    ("zfn-param-zcall-loop", "prologue"),
+    ("zfn-param-cleanup-outside", "cleanup-reader"),
+    ("zfn-param-cleanup-loop", "prologue"),
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
@@ -59,8 +71,8 @@ def function_body(ir: str, symbol: str) -> str | None:
     return ir[match.end():end]
 
 
-def scan_param_access(body: str) -> tuple[list[tuple[str, str]], list[str]]:
-    """The blocks of every load through field 2, and every store through it."""
+def scan_param_access(body: str) -> tuple[list[tuple[str, str, int]], list[str]]:
+    """The blocks, text and line index of every load through field 2, and every store through it."""
     gepts: dict[str, str] = {}
     block = "?"
     for line in body.splitlines():
@@ -71,21 +83,100 @@ def scan_param_access(body: str) -> tuple[list[tuple[str, str]], list[str]]:
         gep = PARAM_GEP.match(line)
         if gep is not None:
             gepts[gep.group(1)] = block
-    loads: list[tuple[str, str]] = []
+    loads: list[tuple[str, str, int]] = []
     stores: list[str] = []
     block = "?"
-    for line in body.splitlines():
+    for index, line in enumerate(body.splitlines()):
         label = BLOCK.match(line)
         if label is not None:
             block = label.group(1)
             continue
         load = LOAD.match(line)
         if load is not None and load.group(2) in gepts:
-            loads.append((block, line.strip()))
+            loads.append((block, line.strip(), index))
         store = STORE.match(line)
         if store is not None and store.group(1) in gepts:
             stores.append(line.strip())
     return loads, stores
+
+
+def block_bounds(lines: list[str], name: str) -> tuple[int, int] | None:
+    start = None
+    for index, line in enumerate(lines):
+        label = BLOCK.match(line)
+        if label is not None and label.group(1) == name:
+            start = index
+            break
+    if start is None:
+        return None
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        if BLOCK.match(lines[index]) is not None:
+            end = index
+            break
+    return start, end
+
+
+def switch_block_after(body: str, load_line: int) -> str | None:
+    """The block of the first switch after the load, or None when the read has no cycle head."""
+    block = "?"
+    for index, line in enumerate(body.splitlines()):
+        label = BLOCK.match(line)
+        if label is not None:
+            block = label.group(1)
+            continue
+        if index > load_line and line.lstrip().startswith("switch "):
+            return block
+    return None
+
+
+BRANCH_TARGET = re.compile(r"\blabel %([A-Za-z_][-A-Za-z0-9_.$]*)")
+
+
+def block_branch_targets(body: str, block: str) -> set[str]:
+    lines = body.splitlines()
+    bounds = block_bounds(lines, block)
+    if bounds is None:
+        return set()
+    start, end = bounds
+    targets: set[str] = set()
+    for line in lines[start:end]:
+        if re.search(r"\bbr\b", line) is None:
+            continue
+        targets.update(BRANCH_TARGET.findall(line))
+    return targets
+
+
+def block_branches_to(body: str, block: str, target: str) -> bool:
+    return target in block_branch_targets(body, block)
+
+
+def back_edge_targets(body: str) -> set[str]:
+    lines = body.splitlines()
+    starts: dict[str, int] = {}
+    block = "?"
+    for index, line in enumerate(lines):
+        label = BLOCK.match(line)
+        if label is not None:
+            block = label.group(1)
+            starts[block] = index
+    targets: set[str] = set()
+    block = "?"
+    for line in lines:
+        label = BLOCK.match(line)
+        if label is not None:
+            block = label.group(1)
+            continue
+        if re.search(r"\bbr\b", line) is None:
+            continue
+        for target in BRANCH_TARGET.findall(line):
+            if target in starts and starts[target] < starts[block]:
+                targets.add(target)
+    return targets
+
+
+def is_preheader(body: str, block: str) -> bool:
+    return bool(block_branch_targets(body, block) & back_edge_targets(body))
 
 
 def main() -> int:
@@ -106,14 +197,35 @@ def main() -> int:
         loads, stores = scan_param_access(body)
         if stores:
             sys.exit(f"{case} stores through the parameter slot: " + "; ".join(stores[:3]))
-        blocks = [block for block, _ in loads]
+        blocks = [block for block, _, _ in loads]
         print(f"{case}: shape={shape} loads={len(loads)} blocks={','.join(blocks)}")
         if shape == "late":
             if len(loads) != 1 or blocks[0] == "Entry":
                 sys.exit(f"{case}: expected one load outside Entry, found {len(loads)} in {blocks}")
-        elif shape == "loop":
+        elif shape == "prologue":
             if len(loads) != 1 or blocks[0] != "Entry":
-                sys.exit(f"{case}: expected one loop-shared load in Entry, found {len(loads)} in {blocks}")
+                sys.exit(f"{case}: expected one prologue load in Entry, found {len(loads)} in {blocks}")
+        elif shape == "preheader":
+            if len(loads) != 1:
+                sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
+            if not is_preheader(body, blocks[0]):
+                sys.exit(f"{case}: block {blocks[0]} does not branch to a back-edge target")
+        elif shape == "switch-preheader":
+            if len(loads) != 1:
+                sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
+            switch_block = switch_block_after(body, loads[0][2])
+            if switch_block is None or switch_block == blocks[0]:
+                sys.exit(f"{case}: the load is not in a block before a switch head (block {blocks[0]})")
+            if not block_branches_to(body, blocks[0], switch_block):
+                sys.exit(f"{case}: block {blocks[0]} does not branch to the switch head {switch_block}")
+        elif shape == "reader":
+            if len(loads) != 1 or blocks[0] == "Entry":
+                sys.exit(f"{case}: expected one reader load outside Entry, found {len(loads)} in {blocks}")
+            if is_preheader(body, blocks[0]):
+                sys.exit(f"{case}: reader load in block {blocks[0]} looks like a preheader")
+        elif shape == "cleanup-reader":
+            if not loads or "Entry" in blocks:
+                sys.exit(f"{case}: expected reader loads outside Entry, found {len(loads)} in {blocks}")
         else:
             if len(loads) != 2 or "Entry" in blocks or len(set(blocks)) != 2:
                 sys.exit(f"{case}: expected one load in each side block, found {len(loads)} in {blocks}")

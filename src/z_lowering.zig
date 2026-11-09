@@ -3890,14 +3890,11 @@ const UsersCursor = struct {
 /// Index; flat self-audit at the end (any z_yield slipping the net means incomplete,
 /// guarding against walker blind spots).
 const BodyTree = struct {
-    /// One walked body. `loop_depth` counts the loop bodies that are this body or enclose it;
-    /// `enclosing_loop` names the innermost loop body strictly above it, `null` when no loop does.
+    /// One walked body.
     const BodyInfo = struct {
         owner: ?Air.Inst.Index,
         body_kind: BodyKind,
         key: BodyKey,
-        loop_depth: u32,
-        enclosing_loop: ?u32,
         len: u32,
     };
     const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
@@ -4028,11 +4025,9 @@ const BodyTree = struct {
             .owner = null,
             .body_kind = .main,
             .key = .none,
-            .loop_depth = 0,
-            .enclosing_loop = null,
             .len = @intCast(main_body.len),
         });
-        try self.walkBody(sema, 0, main_body, 0, 0);
+        try self.walkBody(sema, 0, main_body, 0);
         // Table one body per recorded cancel cleanup. The members are already an `air_extra` slice,
         // so walking them registers the cleanup's own containers and gives the plan the body label
         // and join labels it needs; the cleanup is then laid down through `emitBody` like any other
@@ -4051,7 +4046,7 @@ const BodyTree = struct {
         self.cleanup_body_base = @intCast(self.bodies.items.len);
         for (self.cleanup_ranges.items, 0..) |range, i| {
             try self.cleanup_bodies.append(gpa, @intCast(self.bodies.items.len));
-            try self.addBody(sema, null, .cleanup_body, .{ .cleanup_ordinal = @intCast(i) }, 0, @ptrCast(sema.air_extra.items[range.off..][0..range.len]), 0);
+            try self.addBody(sema, null, .cleanup_body, .{ .cleanup_ordinal = @intCast(i) }, @ptrCast(sema.air_extra.items[range.off..][0..range.len]), 0);
         }
         // The three cleanup tables are read by one cleanup ordinal: `cleanupBodyFor` looks a body up by
         // the site it found in `cleanup_owners`, and the owner-payload switch indexes `cleanup_ranges` by
@@ -4061,20 +4056,6 @@ const BodyTree = struct {
         const cleanup_count = self.cleanup_ranges.items.len;
         alwaysAssert(cleanup_count == self.cleanup_owners.items.len, "body tree cleanup ranges and sites disagree");
         alwaysAssert(cleanup_count == self.cleanup_bodies.items.len, "body tree cleanup ranges and bodies disagree");
-        // Loop ancestry, filled once every body is tabled. A body's loop ancestors are its parent
-        // body's, plus that parent itself when it is a loop; body ids are assigned parent-first (a
-        // body is tabled before its members are walked), so one pass in id order suffices.
-        for (self.bodies.items, 0..) |*info, body_id| {
-            const parent = parentBody(self, @intCast(body_id)) orelse continue;
-            // Parent-first numbering is `addBody`'s own promise, and this loop reads the parent's
-            // entry as already filled; a ReleaseFast build that let the order slip would compute an
-            // `enclosing_loop` from a stale entry instead of reporting the mistake.
-            alwaysAssert(parent < body_id, "body tree ids are not parent-first");
-            info.enclosing_loop = if (self.bodies.items[parent].body_kind == .loop_body)
-                parent
-            else
-                self.bodies.items[parent].enclosing_loop;
-        }
         // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
         // spot). Only a walk that finished can answer the count: a shape downgrade stops it
         // below the nesting cap, so the yields in the part it never reached are unvisited by
@@ -4110,21 +4091,26 @@ const BodyTree = struct {
         owner: ?Air.Inst.Index,
         body_kind: BodyKind,
         key: BodyKey,
-        loop_depth: u32,
         child: []const Air.Inst.Index,
         nest_depth: u32,
     ) Zcu.SemaError!void {
         const gpa = sema.gpa;
         const body_id: u32 = @intCast(self.bodies.items.len);
+        if (owner) |owner_inst| {
+            // Parent-first numbering is this function's own promise: the owner is a member of the
+            // body that is already tabled, so its id is smaller. A ReleaseFast build that let the
+            // order slip would pair a body with an unrelated parent instead of reporting the mistake.
+            const parent = self.body_of.get(owner_inst) orelse
+                abortCompilation("body tree owner is not in a walked body", .{});
+            alwaysAssert(parent < body_id, "body tree ids are not parent-first");
+        }
         try self.bodies.append(gpa, .{
             .owner = owner,
             .body_kind = body_kind,
             .key = key,
-            .loop_depth = loop_depth,
-            .enclosing_loop = null,
             .len = @intCast(child.len),
         });
-        try self.walkBody(sema, body_id, child, loop_depth, nest_depth + 1);
+        try self.walkBody(sema, body_id, child, nest_depth + 1);
     }
 
     fn walkBody(
@@ -4132,7 +4118,6 @@ const BodyTree = struct {
         sema: *const Sema,
         body_id: u32,
         body: []const Air.Inst.Index,
-        loop_depth: u32,
         nest_depth: u32,
     ) Zcu.SemaError!void {
         // The pass's nesting envelope; this is the site that enforces it.
@@ -4162,9 +4147,8 @@ const BodyTree = struct {
                         continue;
                     }
                     const child_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
-                    const child_depth = if (tag == .loop) loop_depth + 1 else loop_depth;
                     const body_kind: BodyKind = if (tag == .loop) .loop_body else .block_body;
-                    try self.addBody(sema, inst, body_kind, .none, child_depth, child_body.get(), nest_depth);
+                    try self.addBody(sema, inst, body_kind, .none, child_body.get(), nest_depth);
                 },
                 .cond_br => {
                     const payload = datas[@intFromEnum(inst)].pl_op.payload;
@@ -4179,8 +4163,8 @@ const BodyTree = struct {
                     // directly through a validated handle.
                     const then_arm = borrowBody(sema, cond_extra.end, then_len);
                     const else_arm = borrowBody(sema, cond_extra.end + then_len, else_len);
-                    try self.addBody(sema, inst, .then_body, .none, loop_depth, then_arm.get(), nest_depth);
-                    try self.addBody(sema, inst, .else_body, .none, loop_depth, else_arm.get(), nest_depth);
+                    try self.addBody(sema, inst, .then_body, .none, then_arm.get(), nest_depth);
+                    try self.addBody(sema, inst, .else_body, .none, else_arm.get(), nest_depth);
                 },
                 .@"try", .try_cold => {
                     const payload = datas[@intFromEnum(inst)].pl_op.payload;
@@ -4190,7 +4174,7 @@ const BodyTree = struct {
                         continue;
                     }
                     const child_body = borrowBody(sema, try_extra.end, try_extra.data.body_len);
-                    try self.addBody(sema, inst, .try_body, .none, loop_depth, child_body.get(), nest_depth);
+                    try self.addBody(sema, inst, .try_body, .none, child_body.get(), nest_depth);
                 },
                 .try_ptr, .try_ptr_cold => {
                     const payload = datas[@intFromEnum(inst)].ty_pl.payload;
@@ -4200,15 +4184,15 @@ const BodyTree = struct {
                         continue;
                     }
                     const child_body = borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
-                    try self.addBody(sema, inst, .try_body, .none, loop_depth, child_body.get(), nest_depth);
+                    try self.addBody(sema, inst, .try_body, .none, child_body.get(), nest_depth);
                 },
                 .switch_br, .loop_switch_br => {
                     const unwrapped_switch = view.unwrapSwitch(inst);
                     var case_iter = unwrapped_switch.iterateCases();
                     while (case_iter.next()) |switch_case| {
-                        try self.addBody(sema, inst, .case_body, .{ .case_idx = switch_case.idx }, loop_depth, bodyRefOf(sema, switch_case.body).get(), nest_depth);
+                        try self.addBody(sema, inst, .case_body, .{ .case_idx = switch_case.idx }, bodyRefOf(sema, switch_case.body).get(), nest_depth);
                     }
-                    try self.addBody(sema, inst, .switch_else, .none, loop_depth, bodyRefOf(sema, case_iter.elseBody()).get(), nest_depth);
+                    try self.addBody(sema, inst, .switch_else, .none, bodyRefOf(sema, case_iter.elseBody()).get(), nest_depth);
                 },
                 .dbg_inline_block => {
                     const payload = datas[@intFromEnum(inst)].ty_pl.payload;
@@ -4218,7 +4202,7 @@ const BodyTree = struct {
                         continue;
                     }
                     const child_body = borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
-                    try self.addBody(sema, inst, .inline_body, .none, loop_depth, child_body.get(), nest_depth);
+                    try self.addBody(sema, inst, .inline_body, .none, child_body.get(), nest_depth);
                 },
                 else => {},
             }
@@ -7015,6 +6999,13 @@ const Separation = enum {
     unknown,
 };
 
+/// Which drive entries can reach a node along the same-drive edges. A `single` root is the only
+/// shape a container preheader can use: the container must sit after that root, so the load runs at
+/// most once per drive and dominates every reader in its body. `none` is a node no drive entry
+/// reaches (a cleanup body is entered from the cancel arm), and `multiple` has no single position
+/// that dominates every entry -- the prologue is the fallback for both.
+const DriveRootSet = union(enum) { single: u32, none, multiple };
+
 /// The control-flow graph of the emission order with its suspend points marked, and the rows that
 /// answer the question every placement rule asks: does this read run with the definition that produced
 /// the value, or in a later run?
@@ -7057,6 +7048,22 @@ const SuspensionGraph = struct {
     ordinal_of: []u32 = &.{},
     /// Suspend node per ordinal; the seed of the resume-reach sweep and of `cut_rows`.
     suspend_nodes: []u32 = &.{},
+    /// Whether a node is a `@yield`. Its out-edge goes to the continuation, which belongs to the next
+    /// drive, so the same-drive cycle query does not expand it. A `zcall` out-edge stays: a child that
+    /// finishes synchronously continues in the caller's drive.
+    is_yield: []bool = &.{},
+    /// Whether a node is the continuation of some suspend point. Drive-entry roots are the entry body's
+    /// first node plus every continuation.
+    is_continuation: []bool = &.{},
+    /// Reverse successor lists in compressed form: `pred[pred_offsets[node]..pred_offsets[node + 1]]`.
+    /// The drive-root query walks backwards from a reader.
+    pred_offsets: []u32 = &.{},
+    pred: []u32 = &.{},
+    /// Scratch for the cycle and drive-root walks. The two queries never nest, so they share one
+    /// generation stamp array and one stack; `query_generation` is bumped per query.
+    query_seen: []u32 = &.{},
+    query_stack: []u32 = &.{},
+    query_generation: u32 = 0,
     /// Scratch for the one definition `scratch_def` names, rebuilt when the query moves to another
     /// definition: the nodes reachable from its live range, and the resume-reach rows with the paths
     /// that come back through it cut. Both are per-definition fixed points, and a placement decision
@@ -7073,6 +7080,12 @@ const SuspensionGraph = struct {
         gpa.free(self.resume_of);
         gpa.free(self.ordinal_of);
         gpa.free(self.suspend_nodes);
+        gpa.free(self.is_yield);
+        gpa.free(self.is_continuation);
+        gpa.free(self.pred_offsets);
+        gpa.free(self.pred);
+        gpa.free(self.query_seen);
+        gpa.free(self.query_stack);
         gpa.free(self.reach);
         gpa.free(self.cut_rows);
         self.* = .{ .gpa = gpa };
@@ -7080,6 +7093,83 @@ const SuspensionGraph = struct {
 
     fn successors(self: *const SuspensionGraph, node: u32) []const u32 {
         return self.succ[self.offsets[node]..self.offsets[node + 1]];
+    }
+
+    fn predecessors(self: *const SuspensionGraph, node: u32) []const u32 {
+        return self.pred[self.pred_offsets[node]..self.pred_offsets[node + 1]];
+    }
+
+    /// Bump the shared visited stamp. Zero is reserved for "never seen"; a wrap clears the array
+    /// instead of letting an old stamp alias the new query.
+    fn nextQueryStamp(self: *SuspensionGraph) u32 {
+        self.query_generation +%= 1;
+        if (self.query_generation == 0) {
+            @memset(self.query_seen, 0);
+            self.query_generation = 1;
+        }
+        return self.query_generation;
+    }
+
+    /// Whether one drive can execute `node` again without first suspending. A `@yield` cuts the
+    /// search at its out-edge; a `zcall` does not, because a child that finishes synchronously
+    /// continues in the caller's drive. The reader is the original instruction, not the load the
+    /// redirect inserts: that load has no graph node and runs exactly when its reader does.
+    fn cycleWithinDrive(self: *SuspensionGraph, node: u32) bool {
+        if (self.is_yield[node]) return false;
+        const stamp = self.nextQueryStamp();
+        var len: usize = 0;
+        for (self.successors(node)) |successor| {
+            if (successor == node) return true;
+            if (self.query_seen[successor] == stamp) continue;
+            self.query_seen[successor] = stamp;
+            self.query_stack[len] = successor;
+            len += 1;
+        }
+        while (len > 0) {
+            len -= 1;
+            const current = self.query_stack[len];
+            if (self.is_yield[current]) continue;
+            for (self.successors(current)) |successor| {
+                if (successor == node) return true;
+                if (self.query_seen[successor] == stamp) continue;
+                self.query_seen[successor] = stamp;
+                self.query_stack[len] = successor;
+                len += 1;
+            }
+        }
+        return false;
+    }
+
+    /// The drive entries that can reach `node` along the same-drive edges. Reverse traversal stops
+    /// at a root only for recording; it keeps going so a second root reachable through a `zcall`
+    /// continuation cannot be missed. A reverse edge whose source is a `@yield` is the cut forward
+    /// edge, so it is not traversed.
+    fn driveRootSet(self: *SuspensionGraph, entry_root: u32, node: u32) DriveRootSet {
+        if (self.is_yield[node]) return .none;
+        const stamp = self.nextQueryStamp();
+        self.query_seen[node] = stamp;
+        self.query_stack[0] = node;
+        var len: usize = 1;
+        var root: ?u32 = null;
+        while (len > 0) {
+            len -= 1;
+            const current = self.query_stack[len];
+            if (current == entry_root or self.is_continuation[current]) {
+                if (root) |found| {
+                    if (found != current) return .multiple;
+                } else {
+                    root = current;
+                }
+            }
+            for (self.predecessors(current)) |predecessor| {
+                if (self.is_yield[predecessor]) continue;
+                if (self.query_seen[predecessor] == stamp) continue;
+                self.query_seen[predecessor] = stamp;
+                self.query_stack[len] = predecessor;
+                len += 1;
+            }
+        }
+        return if (root) |found| .{ .single = found } else .none;
     }
 
     /// Whether a suspension stands between a definition and a read of it, and in which direction.
@@ -7229,6 +7319,7 @@ const SeparationFixture = struct {
     const Suspend = struct {
         node: u32,
         continuation: u32,
+        is_yield: bool = false,
     };
 
     graph: SuspensionGraph,
@@ -7256,15 +7347,28 @@ const SeparationFixture = struct {
         @memset(graph.ordinal_of, no_node);
         graph.suspend_nodes = try gpa.alloc(u32, suspends.len);
         @memset(graph.suspend_nodes, no_node);
+        graph.is_yield = try gpa.alloc(bool, node_count);
+        @memset(graph.is_yield, false);
+        graph.is_continuation = try gpa.alloc(bool, node_count);
+        @memset(graph.is_continuation, false);
+        graph.query_seen = try gpa.alloc(u32, node_count);
+        @memset(graph.query_seen, 0);
+        graph.query_stack = try gpa.alloc(u32, node_count);
+        @memset(graph.query_stack, 0);
         graph.reach = try gpa.alloc(u64, @as(usize, node_count + 63) / 64);
         @memset(graph.reach, 0);
         graph.cut_rows = try gpa.alloc(u64, row_count);
         @memset(graph.cut_rows, 0);
+        const reverse = try buildReverseEdges(gpa, graph.offsets, graph.succ);
+        graph.pred_offsets = reverse.offsets;
+        graph.pred = reverse.succ;
 
         for (suspends, 0..) |suspend_point, ordinal| {
             graph.resume_of[suspend_point.node] = suspend_point.continuation;
             graph.ordinal_of[suspend_point.node] = @intCast(ordinal);
             graph.suspend_nodes[ordinal] = suspend_point.node;
+            graph.is_yield[suspend_point.node] = suspend_point.is_yield;
+            graph.is_continuation[suspend_point.continuation] = true;
             setOrdinal(rowOf(graph.can_reach_suspend, words, suspend_point.node), @intCast(ordinal));
         }
         // The builder's backward fixed point, so the fixture hands `separation` the same reach relation
@@ -7404,6 +7508,74 @@ test "the resume sweep cuts the path that re-runs the definition" {
     );
 }
 
+test "the same-drive cycle cuts at a yield and keeps a zcall" {
+    const gpa = std.testing.allocator;
+    // 0 -> 1 -> 2 -> 0, with 3 outside the cycle.
+    const edges = [_]u32{ 1, 2, 0 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
+    {
+        var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{});
+        defer fixture.deinit(gpa);
+        try std.testing.expect(fixture.graph.cycleWithinDrive(0));
+        try std.testing.expect(fixture.graph.cycleWithinDrive(1));
+        try std.testing.expect(fixture.graph.cycleWithinDrive(2));
+        try std.testing.expect(!fixture.graph.cycleWithinDrive(3));
+    }
+    // The same cycle with a yield at 1: its continuation belongs to the next drive, so nothing
+    // reaches 0 again within one drive.
+    {
+        var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+            .{ .node = 1, .continuation = 2, .is_yield = true },
+        });
+        defer fixture.deinit(gpa);
+        try std.testing.expect(!fixture.graph.cycleWithinDrive(0));
+        try std.testing.expect(!fixture.graph.cycleWithinDrive(1));
+        try std.testing.expect(!fixture.graph.cycleWithinDrive(2));
+    }
+    // A `zcall` at the same node keeps its continuation in the drive, so the cycle survives.
+    {
+        var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+            .{ .node = 1, .continuation = 2 },
+        });
+        defer fixture.deinit(gpa);
+        try std.testing.expect(fixture.graph.cycleWithinDrive(0));
+        try std.testing.expect(fixture.graph.cycleWithinDrive(2));
+    }
+}
+
+test "the drive roots stop at a yield and follow a zcall back to the entry" {
+    const gpa = std.testing.allocator;
+    // 0 entry -> 1 suspend -> 2 continuation -> 3 reader. A yield makes 2 the only root of 3; a
+    // zcall keeps the same-drive edge back to the entry, so 3 has two possible drive entries.
+    const edges = [_]u32{ 1, 2, 3 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
+    {
+        var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+            .{ .node = 1, .continuation = 2, .is_yield = true },
+        });
+        defer fixture.deinit(gpa);
+        const roots = fixture.graph.driveRootSet(0, 3);
+        try std.testing.expectEqual(@as(u32, 2), roots.single);
+    }
+    {
+        var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+            .{ .node = 1, .continuation = 2 },
+        });
+        defer fixture.deinit(gpa);
+        try std.testing.expect(std.meta.activeTag(fixture.graph.driveRootSet(0, 3)) == .multiple);
+    }
+    // A linear body has one root; an isolated node has none.
+    {
+        const linear_edges = [_]u32{1};
+        const linear_offsets = [_]u32{ 0, 1, 1, 1 };
+        var fixture = try SeparationFixture.init(gpa, &linear_edges, &linear_offsets, &.{});
+        defer fixture.deinit(gpa);
+        const roots = fixture.graph.driveRootSet(0, 1);
+        try std.testing.expectEqual(@as(u32, 0), roots.single);
+        try std.testing.expect(std.meta.activeTag(fixture.graph.driveRootSet(0, 2)) == .none);
+    }
+}
+
 /// One suspend-set row of `node`.
 fn rowOf(rows: []u64, words: usize, node: u32) []u64 {
     const base = @as(usize, node) * words;
@@ -7515,6 +7687,42 @@ fn containerEntry(
     return if (entry == no_node) fallThrough(sema, body_tree, order_walk, node) else entry;
 }
 
+/// Build the reverse of the graph's compressed successor lists. The drive-root query needs the
+/// edges in the other direction; deriving them once here keeps the graph builder the only place
+/// that knows how an edge is spelled.
+const ReverseEdges = struct {
+    offsets: []u32 = &.{},
+    succ: []u32 = &.{},
+
+    fn deinit(self: *ReverseEdges, gpa: std.mem.Allocator) void {
+        gpa.free(self.offsets);
+        gpa.free(self.succ);
+    }
+};
+
+fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []const u32) !ReverseEdges {
+    const node_count: usize = offsets.len - 1;
+    var reverse = ReverseEdges{};
+    errdefer reverse.deinit(gpa);
+    reverse.offsets = try gpa.alloc(u32, node_count + 1);
+    @memset(reverse.offsets, 0);
+    for (succ) |target| {
+        alwaysAssert(@as(usize, target) < node_count, "suspension graph edge targets an unknown node");
+        reverse.offsets[target + 1] += 1;
+    }
+    for (1..node_count + 1) |node| reverse.offsets[node] += reverse.offsets[node - 1];
+    reverse.succ = try gpa.alloc(u32, succ.len);
+    const cursor = try gpa.dupe(u32, reverse.offsets[0..node_count]);
+    defer gpa.free(cursor);
+    for (0..node_count) |source| {
+        for (succ[offsets[source]..offsets[source + 1]]) |target| {
+            reverse.succ[cursor[target]] = @intCast(source);
+            cursor[target] += 1;
+        }
+    }
+    return reverse;
+}
+
 /// Build the control-flow graph over the order the walk fixed, then close the two bitsets under its
 /// edges.
 fn buildSuspensionGraph(
@@ -7536,6 +7744,14 @@ fn buildSuspensionGraph(
     @memset(graph.ordinal_of, no_node);
     graph.suspend_nodes = try gpa.alloc(u32, suspension_count);
     @memset(graph.suspend_nodes, no_node);
+    graph.is_yield = try gpa.alloc(bool, node_count);
+    @memset(graph.is_yield, false);
+    graph.is_continuation = try gpa.alloc(bool, node_count);
+    @memset(graph.is_continuation, false);
+    graph.query_seen = try gpa.alloc(u32, node_count);
+    @memset(graph.query_seen, 0);
+    graph.query_stack = try gpa.alloc(u32, node_count);
+    @memset(graph.query_stack, 0);
     const row_count = @as(usize, node_count) * words;
     graph.can_reach_suspend = try gpa.alloc(u64, row_count);
     @memset(graph.can_reach_suspend, 0);
@@ -7567,6 +7783,7 @@ fn buildSuspensionGraph(
         const node: u32 = @intCast(node_usize);
         const inst = order_walk.order.items[node];
         const tag = tagOf(sema, inst);
+        graph.is_yield[node] = tag == .z_yield;
         if (try_flag_to_payload.get(node)) |payload_node| {
             try appendEdge(&edges, gpa, payload_node);
         } else if (try_payload_to_body.get(node)) |try_body| {
@@ -7641,6 +7858,9 @@ fn buildSuspensionGraph(
         graph.offsets[node + 1] = @intCast(edges.items.len);
     }
     graph.succ = try gpa.dupe(u32, edges.items);
+    const reverse = try buildReverseEdges(gpa, graph.offsets, graph.succ);
+    graph.pred_offsets = reverse.offsets;
+    graph.pred = reverse.succ;
 
     // Seed, then close under the edges. A suspend point carries its own ordinal where it stands (a
     // definition there is already past it once the resume runs); a read there is the first of the
@@ -7649,6 +7869,7 @@ fn buildSuspensionGraph(
         const node = order_walk.pos_of.get(suspend_point) orelse continue;
         graph.ordinal_of[node] = @intCast(ordinal);
         graph.suspend_nodes[ordinal] = node;
+        if (graph.resume_of[node] != no_node) graph.is_continuation[graph.resume_of[node]] = true;
         setOrdinal(rowOf(graph.can_reach_suspend, words, node), @intCast(ordinal));
     }
     // A back edge can carry a suspend point into a node the sweep has already passed, so the sweep
@@ -7668,14 +7889,6 @@ fn buildSuspensionGraph(
         }
     }
     return graph;
-}
-
-/// The body that contains `body_id`'s container instruction, which is where the container's join
-/// continues. The entry body has no container, and neither has a cleanup body, which is entered from
-/// the cancel machinery rather than from the body above it.
-fn parentBody(body_tree: *const BodyTree, body_id: u32) ?u32 {
-    const owner = body_tree.bodies.items[body_id].owner orelse return null;
-    return body_tree.body_of.get(owner);
 }
 
 /// Count the reads of `def` that the emitter will lay down: every instruction a tabled body lists
@@ -12202,6 +12415,30 @@ const RewriteContext = enum {
     }
 };
 
+/// Which cleanup domain owns a body, if any. A cleanup body is entered from the cancel arm rather
+/// than from an ordinary instruction, so a reader there inherits the drive frequency of the zcall
+/// site that owns the cleanup -- not the body-tree position it was laid down at.
+const CleanupOwner = union(enum) { not_cleanup, missing, site: Air.Inst.Index };
+
+/// One parameter's cycle readers that share a container, plus the single drive root the container is
+/// reached from. A group is one preheader load: every reader in it is redirected to that load.
+const ParamCycleGroup = struct {
+    container: Air.Inst.Index,
+    root_node: u32,
+    readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+};
+
+/// One cycle reader's drive-root answer, kept only long enough to log it after the whole parameter
+/// has been classified: a group's placement can still fall back because another reader in the same
+/// parameter has no usable container.
+const ParamRootDecision = struct {
+    reader: Air.Inst.Index,
+    container: Air.Inst.Index,
+    roots: u8,
+    entry: bool,
+    accepted: bool,
+};
+
 /// The material every body position may depend on, laid down before the walk emits anything, plus
 /// the rewrites that point the body's uses at it: the frame access, the parameter and return-pointer
 /// redirects, the slots for spilled values and for delivered results, and the reads that consume them.
@@ -12240,42 +12477,145 @@ const BodyPrologue = struct {
         // reference that needs redirecting -- and reading the count once keeps each rewrite linear
         // in the body instead of in what the rewrites themselves append.
         const inst_count: u32 = @intCast(self.sema.air_instructions.len);
+        const entry_root = bodyEntry(self.order_walk, 0);
         for (self.params.user_param_insts.items, 0..) |arg_inst, slot_pos| {
             const field: u32 = @intCast(z_frame_field_param_base + slot_pos);
             const arg_ty = dataOf(self.sema, arg_inst).arg.ty.toType();
             var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer readers.deinit(self.gpa);
-            var has_loop_reader = false;
+            var cycle_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer cycle_readers.deinit(self.gpa);
+            var plain_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer plain_readers.deinit(self.gpa);
             var user_cursor = self.order_walk.users.usersCursor(arg_inst);
             while (user_cursor.next()) |user| {
                 if (user == arg_inst) continue;
                 if (!self.readerIsEmitted(user)) continue;
                 try readers.append(self.gpa, user);
-                if (!has_loop_reader and self.readerInLoop(user)) has_loop_reader = true;
+                if (self.readerRepeatsWithinDrive(user)) {
+                    try cycle_readers.append(self.gpa, user);
+                } else {
+                    try plain_readers.append(self.gpa, user);
+                }
             }
             // A parameter with no emitted reader keeps its frame slot but costs no material: the
             // caller still writes it, and no instruction in this body will load it.
             if (readers.items.len == 0) continue;
-            if (has_loop_reader) {
-                // A loop can re-enter the same reader through a back edge. The only position that
-                // dominates every reader and is still outside the loop is the prologue, so keep the
-                // single load there and redirect every use to it.
+
+            var groups: std.ArrayListUnmanaged(ParamCycleGroup) = .empty;
+            defer {
+                for (groups.items) |*group| group.readers.deinit(self.gpa);
+                groups.deinit(self.gpa);
+            }
+            var root_decisions: std.ArrayListUnmanaged(ParamRootDecision) = .empty;
+            defer root_decisions.deinit(self.gpa);
+            var fallback_to_prologue = false;
+            for (cycle_readers.items) |user| {
+                const user_node = self.order_walk.pos_of.get(user) orelse {
+                    fallback_to_prologue = true;
+                    break;
+                };
+                // A cleanup reader takes the drive frequency of the zcall that owns the cleanup. The
+                // container query answers null there, so the placement stays in the prologue rather
+                // than putting a load in a body the cancel arm enters by itself.
+                const container = self.cycleContainer(user) orelse {
+                    fallback_to_prologue = true;
+                    break;
+                };
+                const container_node = self.order_walk.pos_of.get(container) orelse {
+                    fallback_to_prologue = true;
+                    break;
+                };
+                const roots = self.graph.driveRootSet(entry_root, user_node);
+                const roots_count: u8 = switch (roots) {
+                    .single => 1,
+                    .multiple => 2,
+                    .none => 0,
+                };
+                const enters_at_entry = switch (roots) {
+                    .single => |root| root == entry_root,
+                    else => false,
+                };
+                try root_decisions.append(self.gpa, .{
+                    .reader = user,
+                    .container = container,
+                    .roots = roots_count,
+                    .entry = enters_at_entry,
+                    .accepted = false,
+                });
+                const root_node = switch (roots) {
+                    .single => |root| root,
+                    .multiple, .none => {
+                        fallback_to_prologue = true;
+                        break;
+                    },
+                };
+                // A root inside the container means a drive can resume there without running the
+                // container's own instruction; a load hung on the container would not have run.
+                if (container_node < root_node) {
+                    fallback_to_prologue = true;
+                    break;
+                }
+                var group_index: ?usize = null;
+                for (groups.items, 0..) |*group, index| {
+                    if (group.container == container) {
+                        group_index = index;
+                        break;
+                    }
+                }
+                if (group_index) |index| {
+                    // One container, one load: every reader share of it must come from the same drive
+                    // entry, or the first reader's load is not guaranteed to have run on the other
+                    // reader's path.
+                    if (groups.items[index].root_node != root_node) {
+                        fallback_to_prologue = true;
+                        break;
+                    }
+                } else {
+                    try groups.append(self.gpa, .{ .container = container, .root_node = root_node });
+                    group_index = groups.items.len - 1;
+                }
+                try groups.items[group_index.?].readers.append(self.gpa, user);
+                root_decisions.items[root_decisions.items.len - 1].accepted = true;
+            }
+            for (root_decisions.items) |decision| {
+                log.debug("param-root-set: container={d} reader={d} roots={d} entry={} placement={s}", .{
+                    @intFromEnum(decision.container),
+                    @intFromEnum(decision.reader),
+                    decision.roots,
+                    decision.entry,
+                    if (decision.accepted and !fallback_to_prologue) "preheader" else "prologue",
+                });
+            }
+
+            if (fallback_to_prologue) {
+                // A reader a container cannot cover (or a drive with several possible entries) keeps
+                // the single prologue load: it dominates every reader, including a cleanup body the
+                // ordinary control flow never reaches.
                 const param = try emitParamLoad(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
                 try self.emitted_body.appendSlice(self.gpa, &.{ param.field_ptr, param.load });
                 if ((try self.redirectUses(inst_count, arg_inst, param.load.toRef(), .rewrite)).failureOrNull()) |failure|
                     return .{ .failure = failure };
-            } else {
-                // Every reader executes at most once in a drive. Keep one shared field pointer in the
-                // prologue and let the emitter lay a load down at each reader; a drive that reaches
-                // no reader therefore pays no load, and each load is dominated by the reader's own
-                // position.
-                const field_ptr = try emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
-                try self.emitted_body.append(self.gpa, field_ptr);
-                var walker = RefWalker{ .sema = self.sema };
-                for (readers.items) |user| {
-                    if ((try self.loadRedirect(&walker, user, arg_inst, arg_ty, field_ptr)).failureOrNull()) |failure|
+                continue;
+            }
+
+            // Every reader executes at most once in a drive, and every cycle group has a container
+            // whose preheader runs once per drive that reaches it. Keep one shared field pointer in
+            // the prologue; the container groups and the plain readers each get their own load.
+            const field_ptr = try emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
+            try self.emitted_body.append(self.gpa, field_ptr);
+            var walker = RefWalker{ .sema = self.sema };
+            for (groups.items) |group| {
+                const load = try self.writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());
+                try self.registerLoad(group.container, load);
+                for (group.readers.items) |user| {
+                    if ((try self.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
                         return .{ .failure = failure };
                 }
+            }
+            for (plain_readers.items) |user| {
+                if ((try self.loadRedirect(&walker, user, arg_inst, arg_ty, field_ptr)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
             }
         }
         for (self.tables.local_insts.items) |local_inst| {
@@ -12340,48 +12680,77 @@ const BodyPrologue = struct {
         return null;
     }
 
-    /// Follow a body's owner chain to the entry body, looking for a back edge. `enclosing_loop`
-    /// covers ordinary `.loop` ancestors; a `loop_switch_br` case body is not inside a `.loop` and
-    /// reaches its back edge through the switch owner instead. A cleanup body has no owner payload,
-    /// so its owning zcall site is the parent for this walk: a cleanup reached from a loop is
-    /// re-entered on each iteration, and a cleanup reached outside one is not.
-    ///
-    /// A missing owner body is the same fail-safe direction as a cycle: the body tree failed to
-    /// record a parent, so the prologue load is kept rather than risking a per-iteration load.
-    fn bodyIsInLoop(self: *const BodyPrologue, body_id: u32) bool {
+    /// The cleanup domain that owns `body_id`, if any. A cleanup body has no owner instruction; its
+    /// `cleanup_ordinal` indexes `cleanup_owners`. A nested body reaches the cleanup through its
+    /// owner chain, so a reader inside a loop inside a cleanup still inherits the owning zcall site.
+    fn cleanupOwner(self: *const BodyPrologue, body_id: u32) CleanupOwner {
         const body_tree = self.order_walk.body_tree;
         var current = body_id;
         var steps: usize = 0;
         while (true) {
-            // The owner relation is acyclic. A cycle would be a body-tree bug; treating it as a loop
-            // is the safe answer for placement (the prologue load dominates every reader).
-            if (steps > body_tree.bodies.items.len) return true;
+            // The owner relation is acyclic. A cycle would be a body-tree bug; missing is the same
+            // fail-safe direction as a cycle (the prologue load dominates every reader).
+            if (steps > body_tree.bodies.items.len) return .missing;
             const info = body_tree.bodies.items[current];
-            if (info.body_kind == .loop_body) return true;
-            if (info.enclosing_loop != null) return true;
-            if (info.owner) |owner| {
-                if (tagOf(self.sema, owner) == .loop_switch_br) return true;
-                current = body_tree.body_of.get(owner) orelse return true;
-            } else if (info.body_kind == .cleanup_body) {
+            if (info.body_kind == .cleanup_body) {
                 const ordinal = switch (info.key) {
                     .cleanup_ordinal => |value| value,
-                    else => return true,
+                    else => return .missing,
                 };
-                const site = body_tree.cleanup_owners.items[ordinal].toIndex() orelse return true;
-                current = body_tree.body_of.get(site) orelse return true;
-            } else {
-                return false;
+                if (ordinal >= body_tree.cleanup_owners.items.len) return .missing;
+                const site = body_tree.cleanup_owners.items[ordinal].toIndex() orelse return .missing;
+                return .{ .site = site };
             }
+            const owner = info.owner orelse return .not_cleanup;
+            current = body_tree.body_of.get(owner) orelse return .missing;
             steps += 1;
         }
     }
 
-    fn readerInLoop(self: *const BodyPrologue, user: Air.Inst.Index) bool {
-        // The switch instruction itself is the loop head that a `switch_dispatch` re-enters, even
-        // when the switch body is the entry body and therefore has no owner edge to follow.
-        if (tagOf(self.sema, user) == .loop_switch_br) return true;
+    /// Whether one drive can execute this reader more than once. The graph answers the loop question
+    /// on emission edges: a `@yield` cuts the back edge, a `zcall` does not. A cleanup reader is
+    /// entered from the cancel arm, so its external repetition is the owning zcall site's; a missing
+    /// body, owner or graph node keeps the prologue (the safe direction).
+    fn readerRepeatsWithinDrive(self: *BodyPrologue, user: Air.Inst.Index) bool {
+        const node = self.order_walk.pos_of.get(user) orelse return true;
+        if (self.graph.cycleWithinDrive(node)) return true;
         const body_id = self.readerBodyId(user) orelse return true;
-        return self.bodyIsInLoop(body_id);
+        return switch (self.cleanupOwner(body_id)) {
+            .not_cleanup => false,
+            .missing => true,
+            .site => |site| blk: {
+                const owner_node = self.order_walk.pos_of.get(site) orelse break :blk true;
+                break :blk self.graph.cycleWithinDrive(owner_node);
+            },
+        };
+    }
+
+    /// The outermost cycle container that encloses the reader and can carry its preheader load.
+    /// `null` for a cleanup domain or for a reader no body-tree owner chain encloses. A loop-switch
+    /// head with no outer cycle is its own container: the member hook emits the load before the
+    /// switch's initial store and head label, and a dispatch jumps back past it.
+    fn cycleContainer(self: *const BodyPrologue, user: Air.Inst.Index) ?Air.Inst.Index {
+        const body_tree = self.order_walk.body_tree;
+        var current = self.readerBodyId(user) orelse return null;
+        var container: ?Air.Inst.Index = null;
+        var steps: usize = 0;
+        while (true) {
+            if (steps > body_tree.bodies.items.len) return null;
+            const info = body_tree.bodies.items[current];
+            // A cleanup body is a separate entry domain: the cancel arm enters it, and a preheader
+            // in an ordinary body does not dominate that entry. Keep the prologue load.
+            if (info.body_kind == .cleanup_body) return null;
+            const owner = info.owner orelse break;
+            switch (tagOf(self.sema, owner)) {
+                .loop, .loop_switch_br => container = owner,
+                else => {},
+            }
+            current = body_tree.body_of.get(owner) orelse return null;
+            steps += 1;
+        }
+        if (container) |found| return found;
+        if (tagOf(self.sema, user) == .loop_switch_br) return user;
+        return null;
     }
 
     /// Swap every use of `old` for `new` among the body's first `inst_count` instructions, then the
@@ -12423,6 +12792,15 @@ const BodyPrologue = struct {
         return .{ .ok = {} };
     }
 
+    /// Register a load to splice in front of `user`. A reader may already hold loads for other
+    /// values, and a container owns one shared load for all readers in its cycle group, so the list
+    /// is appended to rather than replaced.
+    fn registerLoad(self: *BodyPrologue, user: Air.Inst.Index, load: Air.Inst.Index) Zcu.SemaError!void {
+        const entry = try self.loads_by_user.getOrPut(self.gpa, user);
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        try entry.value_ptr.append(self.gpa, load);
+    }
+
     /// Append a load of `slot_ptr` for `user`, register it against that reader, and point the read at
     /// it. The caller owns the guards (which readers need a load at all); this is the part every
     /// read shape does the same way.
@@ -12438,9 +12816,7 @@ const BodyPrologue = struct {
             Air.internedToRef(def_ty.toIntern()),
             slot_ptr.toRef(),
         );
-        const entry = try self.loads_by_user.getOrPut(self.gpa, user);
-        if (!entry.found_existing) entry.value_ptr.* = .empty;
-        try entry.value_ptr.append(self.gpa, load);
+        try self.registerLoad(user, load);
         return self.redirectRead(walker, user, def, load.toRef());
     }
 

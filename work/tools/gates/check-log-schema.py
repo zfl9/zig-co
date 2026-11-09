@@ -46,6 +46,7 @@ EVENTS = {
     "local-no-segment",
     "locals-placement",
     "operand-walk-miss",
+    "param-root-set",
     "plan",
     "plan-audit-fail",
     "unlowered",
@@ -142,6 +143,12 @@ FIELD_KEYS = {
     "is_member",
     "also_reason",
     "kind",
+    # parameter-load placement: one cycle reader's drive roots and the chosen placement
+    "container",
+    "reader",
+    "roots",
+    "entry",
+    "placement",
     # verification positions
     "def_pos",
     "use_pos",

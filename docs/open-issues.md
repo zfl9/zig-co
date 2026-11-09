@@ -80,17 +80,19 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `ea9abd2638898a5976d59e4870643e84c28cf390134f1055e31b46655ff80900`
+指纹 `56785bdc8a4d28b1eb16a5c341c623811d46f0f7e2a73d20467d243df1659362`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证：**BUILD OK**；Debug **664/664 PASS**；`./work/run-unit.sh` **80/80**；
-`./work/run-reject.sh` **98/98 REJECT**；抽样门 `local-address-reach`、`live-across-suspend-reach`
-**2/2 pass**（全量门未在本指纹复跑）。本轮改动只新增 `SuspensionGraph` 的单测，并把 `separation`
-的入参从整份 `OrderWalk` 收窄到 `pos_of`（同一次查表），不改变放置判定，所以
-ReleaseSafe／ReleaseFast／ReleaseSmall 未复跑；未跑的模式不隐含通过。
+本指纹上的验证：**BUILD OK**；Debug **671/671 PASS**（含本轮新增的 7 个形参用例）；
+ReleaseSafe **671/671**；ReleaseFast **670/671**（唯一 `resume-after-done-panics` 是 safety-only 用例，
+与水线一致）；`./work/run-unit.sh` **82/82**；`./work/run-reject.sh` **98/98 REJECT**；
+`./work/gates.sh` **40/40 pass / 0 red / 0 skip**。ReleaseSmall 未复跑；未跑的模式不隐含通过。
 
-语料 **664 例**（含 `task-entry-read`）、reject **98 例**、单测 **80 例**（新增四条
-`SuspensionGraph`）。放置门 `local-address-reach` 与 `live-across-suspend-reach` 全绿且计数不变，
-说明本轮改动没有改变放置判定；帧字节与循环普查未在本指纹复跑，不把旧指纹的读数当作本水线的一部分。
+语料 **671 例**、reject **98 例**、单测 **82 例**（新增两条 `SuspensionGraph` 环/根查询测试）。
+形参 load 的判定在 Debug 全量上打出 `param-root-set` **33** 行（有容器的环 reader）：
+**15** 个 preheader（3 个首驱根、12 个续点根）＋ **18** 个多根退回序言；**9** 例命中 preheader。门 `zfn-param-load` 覆盖 **11** 个
+pin（reader／prologue／preheader／switch-preheader／cleanup-reader 五种落点）。本轮只移动 load 的
+发射位置，不改帧版式与 ABI，所以 `frame-bytes.py` 与 156 形状矩阵未在本指纹复跑；不把旧指纹的
+读数当作本水线的一部分。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

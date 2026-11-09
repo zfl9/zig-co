@@ -1,9 +1,14 @@
 # placement 家族：五类局部值放置与 spills
 
+> **判据已更新（2026-11-09）**：`loop-carried`／`useIsLoopCarried` 与段号比较已退役；
+> 跨挂起问题由 `SuspensionGraph.separation` 回答。设计记录见
+> `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4，扩展步骤见
+> `docs/z-lowering-maintenance.md`。本文其余关于 placement 家族、计数与零宽边界的描述仍是现行口径。
+>
 > 记录日期 2026-11-04；对照当前 `src/z_lowering.zig`。
 > 本文是阅读记录，只作参考、**不作判据**；行为以 `docs/z-spec.md` 和实际编译器为准。
-> 按需进帧的判据（locals 的六条规则、spills 的段/回边判定与发射）见
-> `docs/discussions/2026-10-26-promotion-and-spill-on-demand.md`；本文只描述放置家族与计数。
+> 按需进帧的判据（跨挂起与 `alloc` 地址闭包）见
+> `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4–§6；本文只描述放置家族与计数。
 > 相关钉例：`tests/zcall-result-placement.zig`、`tests/value-container-placement.zig`、
 > `tests/resume-value-placement.zig`、`tests/loop-switch-stack-placement.zig`、
 > `tests/loop-carried-value-read.zig`、`tests/frame-addr-taken-cross-suspend.zig`。
@@ -34,7 +39,7 @@
 所有 `*_bytes` 都是**承载值的类型字节和**，不是槽的内存开销（对齐、padding、帧头都不在内）。
 帧分组自己的字节与 padding 由 `frame-bytes` / `frame-padding` 报告。
 
-## 2. 判据：run、最小存储与 loop-carried
+## 2. 判据：run、最小存储与跨挂起
 
 一个 **run** 是一次 drive，也就是两个挂起点之间的一段执行。只有 `@yield` 与 `zcall` 是挂起点；
 `@spawn`、`@resume`、`@cancel` 是 drive 原语，在调用者的同一次 run 内同步驱动子任务，不切段。
@@ -53,9 +58,9 @@
 
 两者共同点是只保证当前 run 有效；下一次 resume 读到的会是另一次 drive 的栈，而不是原来的值。
 
-**loop-carried 是独立的一条判据**。循环头只写一次，段号比较看不出“本次迭代定义、下一次迭代读取”
-这种回边；`useIsLoopCarried` 把它判成跨挂起。只看段号会把值留在旧栈上，所以 local promotion、
-spills 和投递判据都显式处理这一形状。
+**回边不是另一条判据**。`SuspensionGraph.separation` 已经用发射边回答“读是否与定义在同一个 run”：
+`@yield` 与 `zcall` 都是挂起点，回边把读带到挂起点之后时判 `back_edge`。local promotion、spills 和
+投递判据都消费同一个 `separation`，不再各自维护 `loop_carried` 条款。
 
 ## 3. `alloc`：用户 `var` 和编译器局部
 
@@ -282,9 +287,9 @@ head 把初始操作数写进槽；每次 `continue :sw` 的 `switch_dispatch` �
 
 ## 8. `spills`：跨挂起的寄存器值
 
-`spills` 处理的是**纯值**，不是带地址的存储：一个寄存器值定义如果被更晚的 segment 读取，或被
-循环回边携带，resume 边上的读者就找不到支配它的定义。lowering 在定义处把值存进 `spills` 帧槽，
-在每个读者处重新 load。标量和聚合走同一条路径。
+`spills` 处理的是**纯值**，不是带地址的存储：一个寄存器值定义如果与读不在同一个 run（挂起点
+站在两者之间），或被循环回边带到挂起点之后，resume 边上的读者就找不到仍然有效的定义。lowering
+在定义处把值存进 `spills` 帧槽，在每个读者处重新 load。标量和聚合走同一条路径。
 
 ```zig
 zfn spill_example(v: u32) u32 {
@@ -317,8 +322,7 @@ spills-placement: total=<值定义> frame=<槽位> off_frame=<未落槽> frame_b
 
 `spills` 的两种结局只有“有槽”和“没槽”。没有槽时值就留在寄存器里，根本不存在 direct 写入或
 entry-zone alloca 这种存储；所以它不像 `call-result` 那样有 `direct` / `stack` 两档。它也没有
-地址，`address_outlives_run` 那类判据不适用；规则集比 local promotion 小，只看更晚的 segment 与
-loop-carried。
+地址，`address_outlives_run` 那类判据不适用；规则集比 local promotion 小，只看更晚的挂起点。
 
 ### 与 `locals` 的分工
 
