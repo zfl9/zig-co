@@ -9,6 +9,11 @@
 // `rej-spawn-align-too-large.zig`), and the @resume is what makes the range move before the failure.
 // The drive expansion runs before the spawn expansion, so the cleanup is rewritten first and refused
 // second.
+//
+// The defer body is also analyzed again at each normal exit (upstream has no shared cleanup block:
+// `genDefers` emits one `.@"defer"` per exit, so every exit carries its own copy of the body). The
+// refused spawn therefore exists once at `return` and once in the cleanup clone: the debug log names
+// two refusals, and the sticky first cause still reports one error.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
