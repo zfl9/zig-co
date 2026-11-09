@@ -43,10 +43,11 @@ cleanup 组（`:12540-12553`）与 `groups`／`plain_readers`（`:12555-12568`�
 **机理**：`prologue_readers` 非空 + cleanup 组同时存在有两条来路：①普通 reader 退回序言
 （`driveRootSet` 返回 `multiple`、根在容器内、图节点缺失等，`fallback_to_prologue` 为真），
 ②cleanup reader 自己退回序言（cleanup body 或首成员缺失、属主链 `.missing`）。①的现实形状：
-参数 `k` 在某个 `while` 里先经过一个 `@yield`（它的续点根与首驱根并存，使 `driveRootSet` 返回
-`multiple`），随后作 `zcall leaf(k)` 的实参（环 reader），又在 `defer { g +%= k; }` 的 cleanup body
-里被读。这时 `prologue_readers` 含 `zcall` reader，sweep 把 cleanup reader 一并改成序言 load。②时
-`fallback_to_prologue` 为假，sweep 还会顺手覆盖本应去 preheader／reader 旁的普通 reader。
+循环体里在 `zcall leaf(k)` 之前还有另一个 `zcall`（`zcall` 不切同 drive 环），或循环本身位于一个
+`@yield` 之后；这让 `zcall leaf(k)` 的 `k` reader 成为环 reader，且 `driveRootSet` 返回
+`multiple`（首驱根 + 前一个挂起点的续点根）。这时 `prologue_readers` 含 `zcall` reader，sweep 把
+cleanup reader 一并改成序言 load。②时 `fallback_to_prologue` 为假，sweep 还会顺手覆盖本应去
+preheader／reader 旁的普通 reader。
 
 **修法**：把 `redirectUses` 的 all-uses sweep 移到**全部** `redirectRead`／`loadRedirect` 之后，
 一次收尾；序言 load 仍可在前面发射（它只要求支配所有读者，块内顺序不影响）。或让 sweep 跳过
@@ -54,9 +55,9 @@ cleanup 组／`groups`／`plain_readers` 的用户。`redirectRead` 应返回／
 让双重改写在 Debug 构建里响亮失败，而不是静默留下死 load。
 
 **验收**：新增或扩展现有用例，让参数同时出现在多根环 reader 与 cleanup reader 中（最小的改法是把
-`tests/zfn-param-cleanup-loop.zig` 的 `zcall leaf(i)` 改成 `zcall leaf(k)`）；`zfn-param-load` 的
-`cleanup-entry` shape 不只检查 cancel target 里有 load，还要检查这条 load 的结果被 cleanup body
-内的 reader 使用；全量矩阵与 Release*。
+`tests/zfn-param-cleanup-loop.zig` 的循环体改成先一个 `zcall`、再 `zcall leaf(k)`，或把整个 loop
+放到一个 `@yield` 之后）；`zfn-param-load` 的 `cleanup-entry` shape 不只检查 cancel target 里有
+load，还要检查这条 load 的结果被 cleanup body 内的 reader 使用；全量矩阵与 Release*。
 
 **回归钉**：上述用例；`param-cleanup-load` 的 `reader_count` 与真实重定向数一致；`zfn-param-load`
 的 `cleanup-entry` pin 增加“load 有使用”的判据（当前只查存在性，死 load 也能绿）。
