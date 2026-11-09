@@ -7114,7 +7114,7 @@ const SuspensionGraph = struct {
     /// search at its out-edge; a `zcall` does not, because a child that finishes synchronously
     /// continues in the caller's drive. The reader is the original instruction, not the load the
     /// redirect inserts: that load has no graph node and runs exactly when its reader does.
-    fn cycleWithinDrive(self: *SuspensionGraph, node: u32) bool {
+    fn hasCycleWithinDrive(self: *SuspensionGraph, node: u32) bool {
         if (self.is_yield[node]) return false;
         const stamp = self.nextQueryStamp();
         var len: usize = 0;
@@ -7361,7 +7361,7 @@ const SeparationFixture = struct {
         @memset(graph.cut_rows, 0);
         const reverse = try buildReverseEdges(gpa, graph.offsets, graph.succ);
         graph.pred_offsets = reverse.offsets;
-        graph.pred = reverse.succ;
+        graph.pred = reverse.sources;
 
         for (suspends, 0..) |suspend_point, ordinal| {
             graph.resume_of[suspend_point.node] = suspend_point.continuation;
@@ -7516,10 +7516,10 @@ test "the same-drive cycle cuts at a yield and keeps a zcall" {
     {
         var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{});
         defer fixture.deinit(gpa);
-        try std.testing.expect(fixture.graph.cycleWithinDrive(0));
-        try std.testing.expect(fixture.graph.cycleWithinDrive(1));
-        try std.testing.expect(fixture.graph.cycleWithinDrive(2));
-        try std.testing.expect(!fixture.graph.cycleWithinDrive(3));
+        try std.testing.expect(fixture.graph.hasCycleWithinDrive(0));
+        try std.testing.expect(fixture.graph.hasCycleWithinDrive(1));
+        try std.testing.expect(fixture.graph.hasCycleWithinDrive(2));
+        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(3));
     }
     // The same cycle with a yield at 1: its continuation belongs to the next drive, so nothing
     // reaches 0 again within one drive.
@@ -7528,9 +7528,9 @@ test "the same-drive cycle cuts at a yield and keeps a zcall" {
             .{ .node = 1, .continuation = 2, .is_yield = true },
         });
         defer fixture.deinit(gpa);
-        try std.testing.expect(!fixture.graph.cycleWithinDrive(0));
-        try std.testing.expect(!fixture.graph.cycleWithinDrive(1));
-        try std.testing.expect(!fixture.graph.cycleWithinDrive(2));
+        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(0));
+        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(1));
+        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(2));
     }
     // A `zcall` at the same node keeps its continuation in the drive, so the cycle survives.
     {
@@ -7538,8 +7538,8 @@ test "the same-drive cycle cuts at a yield and keeps a zcall" {
             .{ .node = 1, .continuation = 2 },
         });
         defer fixture.deinit(gpa);
-        try std.testing.expect(fixture.graph.cycleWithinDrive(0));
-        try std.testing.expect(fixture.graph.cycleWithinDrive(2));
+        try std.testing.expect(fixture.graph.hasCycleWithinDrive(0));
+        try std.testing.expect(fixture.graph.hasCycleWithinDrive(2));
     }
 }
 
@@ -7689,14 +7689,14 @@ fn containerEntry(
 
 /// Build the reverse of the graph's compressed successor lists. The drive-root query needs the
 /// edges in the other direction; deriving them once here keeps the graph builder the only place
-/// that knows how an edge is spelled.
+/// that knows how an edge is spelled. `sources` holds each edge's source node, grouped by target.
 const ReverseEdges = struct {
     offsets: []u32 = &.{},
-    succ: []u32 = &.{},
+    sources: []u32 = &.{},
 
     fn deinit(self: *ReverseEdges, gpa: std.mem.Allocator) void {
         gpa.free(self.offsets);
-        gpa.free(self.succ);
+        gpa.free(self.sources);
     }
 };
 
@@ -7711,12 +7711,12 @@ fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []const
         reverse.offsets[target + 1] += 1;
     }
     for (1..node_count + 1) |node| reverse.offsets[node] += reverse.offsets[node - 1];
-    reverse.succ = try gpa.alloc(u32, succ.len);
+    reverse.sources = try gpa.alloc(u32, succ.len);
     const cursor = try gpa.dupe(u32, reverse.offsets[0..node_count]);
     defer gpa.free(cursor);
     for (0..node_count) |source| {
         for (succ[offsets[source]..offsets[source + 1]]) |target| {
-            reverse.succ[cursor[target]] = @intCast(source);
+            reverse.sources[cursor[target]] = @intCast(source);
             cursor[target] += 1;
         }
     }
@@ -7860,7 +7860,7 @@ fn buildSuspensionGraph(
     graph.succ = try gpa.dupe(u32, edges.items);
     const reverse = try buildReverseEdges(gpa, graph.offsets, graph.succ);
     graph.pred_offsets = reverse.offsets;
-    graph.pred = reverse.succ;
+    graph.pred = reverse.sources;
 
     // Seed, then close under the edges. A suspend point carries its own ordinal where it stands (a
     // definition there is already past it once the resume runs); a read there is the first of the
@@ -12434,8 +12434,8 @@ const ParamCycleGroup = struct {
 const ParamRootDecision = struct {
     reader: Air.Inst.Index,
     container: Air.Inst.Index,
-    roots: u8,
-    entry: bool,
+    roots_count: u8,
+    is_entry: bool,
     accepted: bool,
 };
 
@@ -12527,7 +12527,7 @@ const BodyPrologue = struct {
                     break;
                 };
                 const roots = self.graph.driveRootSet(entry_root, user_node);
-                const roots_count: u8 = switch (roots) {
+                const root_count: u8 = switch (roots) {
                     .single => 1,
                     .multiple => 2,
                     .none => 0,
@@ -12539,8 +12539,8 @@ const BodyPrologue = struct {
                 try root_decisions.append(self.gpa, .{
                     .reader = user,
                     .container = container,
-                    .roots = roots_count,
-                    .entry = enters_at_entry,
+                    .roots_count = root_count,
+                    .is_entry = enters_at_entry,
                     .accepted = false,
                 });
                 const root_node = switch (roots) {
@@ -12582,8 +12582,8 @@ const BodyPrologue = struct {
                 log.debug("param-root-set: container={d} reader={d} roots={d} entry={} placement={s}", .{
                     @intFromEnum(decision.container),
                     @intFromEnum(decision.reader),
-                    decision.roots,
-                    decision.entry,
+                    decision.roots_count,
+                    decision.is_entry,
                     if (decision.accepted and !fallback_to_prologue) "preheader" else "prologue",
                 });
             }
@@ -12713,14 +12713,14 @@ const BodyPrologue = struct {
     /// body, owner or graph node keeps the prologue (the safe direction).
     fn readerRepeatsWithinDrive(self: *BodyPrologue, user: Air.Inst.Index) bool {
         const node = self.order_walk.pos_of.get(user) orelse return true;
-        if (self.graph.cycleWithinDrive(node)) return true;
+        if (self.graph.hasCycleWithinDrive(node)) return true;
         const body_id = self.readerBodyId(user) orelse return true;
         return switch (self.cleanupOwner(body_id)) {
             .not_cleanup => false,
             .missing => true,
             .site => |site| blk: {
                 const owner_node = self.order_walk.pos_of.get(site) orelse break :blk true;
-                break :blk self.graph.cycleWithinDrive(owner_node);
+                break :blk self.graph.hasCycleWithinDrive(owner_node);
             },
         };
     }

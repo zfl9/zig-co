@@ -149,7 +149,7 @@ Sema 的 block 结果承担），实测最坏几百个节点。
 因此对带 z tag 的 body 直接跳过上游 liveness。本 pass 的 AIR 又没有 `label`/`br` 循环结构
 （全部扁平化），所以既拿不到 LoopInfo 也拿不到现成的支配树，图与环判定都得自建。
 `BodyTree` 曾经提供的 `enclosing_loop` / `loop_depth` 词法环信息已随旧形参判据退役；
-现行环判定由 `SuspensionGraph.cycleWithinDrive` / `driveRootSet` 在发射图上回答。
+现行环判定由 `SuspensionGraph.hasCycleWithinDrive` / `driveRootSet` 在发射图上回答。
 
 ### 3.4 落地后的五条修正（实现期量出来的，不是设计期的猜测）
 
@@ -521,6 +521,27 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 650 例有帧 / 1,144 帧、组和 **12,406 B**、均帧 14.0；`alloc-placement` total=500 stack=**97**
 frame=**403**（新钉自己的 6 个局部里 2 个留栈、4 个进帧）。
 
+## 12. 节点 3 的读数（指纹 `38e917d2…`，Debug，**663 例**）
+
+同一语料前后对比用 stash 实验做（两次都是 663 例，只差 `.br` 那条派生），所以差值是逐例可查的：
+
+| 量 | 块结果算逃逸 | 块结果是派生 |
+|---|---|---|
+| 帧组和 | 12,430 B | **12,426 B**（−4） |
+| 逐例差异 | — | 只有 `local-br-block-result`：36 → 32 B |
+| `locals` 放置 frame | 509 | **508** |
+
+其余 662 例逐例 Δ0 —— 与逃逸普查一致：语料里 `br` 一次都没当过逃逸，「42 行／36 例」的预估
+从一开始就指的是 `address_outlives_run` 的全量，不是这四个 tag。
+
+663 例的绝对值：651 例有帧 / 1,146 帧、组和 **12,426 B**、均帧 14.0、padding 3,671；逐组
+`pc` 1,147 ／ `params` 3,591 ／ `locals` 3,337 ／ `spills` 1,329 ／ `child` 3,022；`locals` 放置
+total 1,034 / frame 508；`spills-placement` total 8,617 / frame 218；提升理由
+`crosses_suspend` 362/207 ＋ `address_outlives_run` 42/36（与节点 2 同，**没有**因为这次改动变化：
+那 42 个局部走的是调用／返回／未知目标存储／asm／整数运算）。语料 **663/663**（Debug ＋
+ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-only）＋ reject
+**98/98** ＋ 单测 **76/76** ＋ 门 **40/40**。
+
 ## 13. 维护契约（规则正文在 `docs/z-lowering-maintenance.md`）
 
 本条落地时把“新增/修改 lowering 时要同步什么”收成了一份可执行清单，规则正文不在本档复制。
@@ -542,24 +563,3 @@ frame=**403**（新钉自己的 6 个局部里 2 个留栈、4 个进帧）。
 旧清单的处置也写在那份契约的审计表里：`useIsLoopCarried`、`loop_carried`、
 `suspendPointRunsAfterUse`、`isValueRedefinedBefore`、`seg_of`、写前屏障、“def 在 loop 里才剪”
 都已退役；`record-only` / shadow 对照不作为常设门，`OrderWalk` 与 emitter 同步下降这条仍然有效。
-
-## 12. 节点 3 的读数（指纹 `38e917d2…`，Debug，**663 例**）
-
-同一语料前后对比用 stash 实验做（两次都是 663 例，只差 `.br` 那条派生），所以差值是逐例可查的：
-
-| 量 | 块结果算逃逸 | 块结果是派生 |
-|---|---|---|
-| 帧组和 | 12,430 B | **12,426 B**（−4） |
-| 逐例差异 | — | 只有 `local-br-block-result`：36 → 32 B |
-| `locals` 放置 frame | 509 | **508** |
-
-其余 662 例逐例 Δ0 —— 与逃逸普查一致：语料里 `br` 一次都没当过逃逸，「42 行／36 例」的预估
-从一开始就指的是 `address_outlives_run` 的全量，不是这四个 tag。
-
-663 例的绝对值：651 例有帧 / 1,146 帧、组和 **12,426 B**、均帧 14.0、padding 3,671；逐组
-`pc` 1,147 ／ `params` 3,591 ／ `locals` 3,337 ／ `spills` 1,329 ／ `child` 3,022；`locals` 放置
-total 1,034 / frame 508；`spills-placement` total 8,617 / frame 218；提升理由
-`crosses_suspend` 362/207 ＋ `address_outlives_run` 42/36（与节点 2 同，**没有**因为这次改动变化：
-那 42 个局部走的是调用／返回／未知目标存储／asm／整数运算）。语料 **663/663**（Debug ＋
-ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-only）＋ reject
-**98/98** ＋ 单测 **76/76** ＋ 门 **40/40**。

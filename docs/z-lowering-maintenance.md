@@ -134,7 +134,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 有槽形参的 load 不是帧版式的一部分：它由 `BodyPrologue.rewriteStorage` 按 reader 的执行频率放置。
 改这条规则时同步：
 
-- `SuspensionGraph.cycleWithinDrive`：`is_yield` 由 `buildSuspensionGraph` 按 tag 填；新增
+- `SuspensionGraph.hasCycleWithinDrive`：`is_yield` 由 `buildSuspensionGraph` 按 tag 填；新增
   caller suspend point 时确认它的 tag 是否切出边（`@yield` 切、`zcall` 留）。
 - `SuspensionGraph.driveRootSet`：`is_continuation` 与反向 `pred` 边由 builder 维护；新增
   挂起点时续点必须进 `resume_of`，否则根集合会漏一个 drive 入口。
@@ -143,8 +143,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - 放置三态：reader 旁、容器 preheader、序言；preheader 只在单根且容器在该根之后，
   多根／根在容器内／cleanup 域退回序言。
 - 测试：`work/tools/gates/check-zfn-param-load.py` 的 reader／prologue／preheader／
-  switch-preheader／cleanup-reader 五种 pin；`tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、
-  yield-tail、break、zcall-loop、自然环、cleanup 两侧；`SuspensionGraph` 的 yield/zcall/根集合单测。
+  switch-preheader／cleanup-reader 五种 pin（preheader 分首驱根与 continuation-root 两侧）；
+  `tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、yield-tail、break、zcall-loop、自然环、
+  yield-before-loop、cleanup 两侧；`SuspensionGraph` 的 yield/zcall/根集合单测。
 - 日志：`param-root-set` 逐环 reader 报 `container`/`reader`/`roots`/`entry`/`placement`；改字段先改
   `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，不要按旧词法环写规则。
 

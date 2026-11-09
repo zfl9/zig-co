@@ -693,7 +693,7 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 ### 3. 影响面（实施清单）
 
-1. Sema `getZTaskInfo`：Task 合成加第 4 字段（类型上式）。
+1. Sema `getZTaskInfo`：Task 合成加 `entry` 字段（现行逻辑索引 1，见 §2 字段表）。
 2. pass spawn 展开：init 序列加 entry store（callee 符号→擦除→store）。
 3. pass drive 合成（`emitDriveSequence`）：callee 来源由"同体 spawn 链反查"改为"task.entry load"。
    同体链可退化为断言/优化（entry 恒对得上），跨函数即通。
@@ -704,12 +704,12 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 ### 4. 与 spec 的关系
 
-- spec §1 §2 `@Task()` 三字段 → 四字段（entry 保留，用户不可写）；§1 §5.4 drive 调用点改为"经 entry 间接调 root zfn 的 lowered zfn"。
+- spec §1 §2 `@Task()` 增加 `entry` 字段（保留，用户不可写）；§1 §5.4 drive 调用点改为"经 entry 间接调 root zfn 的 lowered zfn"。
 - spec 补丁已合入本文 §1（`entry` 行＋§1 §5.4/§1 §5.5 驱动描述），实施时照此执行。
 
 ### 5. 状态
 
-**已实施（2026-09-13）**。落地面：`Task` 第 4 字段 + `z_lowering.zig` spawn 写入 + drive 改为 `entry` load 后间接调用
+**已实施（2026-09-13）**。落地面：`Task` 的 `entry` 字段（现行逻辑索引 1） + `z_lowering.zig` spawn 写入 + drive 改为 `entry` load 后间接调用
 （驱动输入集全部从任务值类型推导：帧偏移/状态 union/结果载荷/entry）；用户形参从 zfn ABI 彻底抹除本就在
 codegen 侧实现（`llvm.zig` `iterateParamTypes` 的 `zig_index` 跳越 + `airArg` 的 undef 回退），已核对对齐。
 同体 spawn 链反查已删除（`spawnMarkerThroughJoin` 随之退役）。两个在账用例（`stress-100-tasks`、

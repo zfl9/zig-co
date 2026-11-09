@@ -33,32 +33,32 @@ zfn）与 `tests/zfn-erru-multitask.zig` 或 `tests/zfn-erru-nested.zig` 时，s
 多个推断错误集与 error-union 用例，触发这条断言。断言不是语义拒绝，是编译器状态未覆盖批量形状。
 
 **现状（临时 workaround）**：`work/tools/gen-case-batches.py` 把含推断错误集 zfn 的 case 全部标为
-legacy（单文件编译），并暂时限制一个 unit 最多 12 例。前者是根因的临时绕行；后者是诊断期间加的
-保守护栏，用户已明确要求去掉，只按 `ZTaskContext` 的 `Result`／`ResumeArg` 兼容键分组。去掉上限
-后若同一断言复现，按下面的修法修编译器，不以尺寸上限掩盖。
+legacy（单文件编译）。这是根因的临时绕行；unit 尺寸上限已去掉，生成器只按 `ZTaskContext` 的
+`Result`／`ResumeArg` 兼容键分组。2026-11-09 在指纹 `56785bdc` 上实测：含 474 例的单个 unit
+编译通过，未复现 `getFuncDeclIes` 断言；因此尺寸不是必要护栏，真正避开崩溃的是 legacy 规则。
 
 **修法**：在 `getFuncDeclIes`／`funcCommon` 处理 tentatively inserted 函数类型时，允许推断错误集的
 第二次登记命中既有条目，或让批量编译的 InternPool 不把两个独立模块的同形声明当成冲突；修后删除
-生成器的 inferred-error-set legacy 规则和 unit 尺寸上限，只保留 context key。
+生成器的 inferred-error-set legacy 规则，只保留 context key。
 
 **验收**：一个批量根同时包含上述三个用例时编译通过并运行；`./work/run-tests.sh` 全量 0 crash；
-生成器 `--check` 仍覆盖每个 case 一次；去掉 cap 后全量矩阵仍绿。
+生成器 `--check` 仍覆盖每个 case 一次；无尺寸上限的全量矩阵仍绿。
 
 **回归钉**：`tests/zfn-inferred-ret.zig`、`tests/zfn-erru-multitask.zig`、
 `tests/zfn-erru-nested.zig`；批量根形状由 `work/tools/gen-case-batches.py --check` 与
 `work/tools/gates/check-case-batches.py` 看住。
 
 **参考**：`src/InternPool.zig` 的 `getFuncDeclIes`；`src/Sema.zig` 的 `funcCommon`／
-`zirFuncFancy`；`work/tools/gen-case-batches.py` 的 `MAX_CASES_PER_UNIT` 与 inferred-error-set
-检测；`work/tools/gates/check-case-batches.py`。
+`zirFuncFancy`；`work/tools/gen-case-batches.py` 的 inferred-error-set 检测；
+`work/tools/gates/check-case-batches.py`。
 
 ### cleanup body 的形参 load 按一次性入口放置（open，放置）
 
 **分类**：放置判据修正。用户指出：cleanup body 每任务至多执行一次，owner zcall 的 loop 频率与
 cleanup 内部循环都不能当作“每 drive 重复”。
 
-**现状**：`readerRepeatsWithinDrive` 对 cleanup reader 先查 `cycleWithinDrive(reader)`，再查 owning
-zcall site 的 `cycleWithinDrive`；owner 在环上或 cleanup 内部有循环时退回序言，owner 不在环上时
+**现状**：`readerRepeatsWithinDrive` 对 cleanup reader 先查 `hasCycleWithinDrive(reader)`，再查 owning
+zcall site 的 `hasCycleWithinDrive`；owner 在环上或 cleanup 内部有循环时退回序言，owner 不在环上时
 每 reader 一条。cleanup body 只由 cancel guard 进入一次（cleanup 以 done 收尾，任务终态
 `.canceled`；`@cancel` 一次），所以这两种判据都问错了频率。代价是序言 load 在每个 drive 都付，
 或者 cleanup 内部循环的每轮都付。
@@ -75,7 +75,7 @@ load。多个 zcall 站点的 cleanup body 各自持有一条静态 load，但�
 **修法**：cleanup reader 单独分类（`cleanupBodyOf` 返回 cleanup body id），每个 cleanup body 在
 **首成员**挂一条共享 load（`loads_by_user[first_inst]`；`emitBody` 的成员钩子在首成员前发射），
 重定向该 body 的全部 reader；不查 owner 环频率，也不因 cleanup 内部循环退回序言。cleanup body
-或首成员缺失才退回序言。`cycleWithinDrive` 只用于非 cleanup reader。
+或首成员缺失才退回序言。`hasCycleWithinDrive` 只用于非 cleanup reader。
 
 **验收**：cleanup 两侧测试的落点从“owner 环→序言／owner 外→每 reader”统一成“cleanup body 首成员
 一条”；cleanup 内部循环的用例证明仍是一条；门 `zfn-param-load` 的 `cleanup-reader` pin 与
@@ -159,7 +159,7 @@ body 的成员”直接满足）。`replaceZInstWithNoOp` 从不作用于 z_call
 **回归钉**：`tests/cancel-cleanup*.zig`（含两站点、spawn、resume、task query、labeled switch、
 switch arm）、`tests/defer-zcall-result.zig`、`tests/cancel-scoped-defer.zig`、
 `tests/cancel-switch-call-site.zig`、`tests/zfn-param-cleanup-*.zig`、
-`tests-reject/rej-cleanup-rewrite-rollback.zig`；门 `zcall-tail-cancel`、`zfn-param-load`
+`tests-reject/rej-spawn-align-after-cleanup-rewrite.zig`；门 `zcall-tail-cancel`、`zfn-param-load`
 （`cleanup-reader`）、`failure-origins`。
 
 **参考**：`src/Zcu.zig` 的 `z_cleanup_ranges`／`ZCleanupKey`／`ZCleanupRange`；`src/Sema.zig` 的
@@ -208,15 +208,17 @@ opt -passes='default<O3>' -S <variant.ll> -o <variant-opt.ll>
 **语料级 CFG 读数**（循环形状普查）：
 
 ```bash
-ZIG_CO_IR=pre ./work/run-tests.sh            # 每例的 pass 产物落运行目录（约 8 GB，随目录剪）
+ZIG_CO_NO_BATCH=1 ZIG_CO_IR=pre ./work/run-tests.sh  # 每例的 pass 产物落运行目录（约 8 GB，随目录剪）
 python3 work/tools/instruments/loop-census.py  # print<cycles> + print<loops> 逐 zfn 分类，-jN 改并发
 ```
+
+不叠 `ZIG_CO_NO_BATCH=1` 时模块按 batch unit 分组，`case` 列是 unit id，不是用例名。
 
 `ZIG_CO_IR=opt` 留的是**矩阵自己那个优化级**的流水线之后，而矩阵编 Debug ⇒ 它与 `pre` 同形。
 要读“优化后还剩什么”必须点名优化级，并把 pre 的 lost 逐个跟过去：
 
 ```bash
-ZIG_CO_ZFLAGS='-OReleaseFast' ZIG_CO_IR=opt ./work/run-tests.sh <关键词...>
+ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS='-OReleaseFast' ZIG_CO_IR=opt ./work/run-tests.sh <关键词...>
 python3 work/tools/instruments/loop-census.py --lost-from <pre 运行目录> <opt 运行目录>
 ```
 
@@ -229,17 +231,18 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `56785bdc8a4d28b1eb16a5c341c623811d46f0f7e2a73d20467d243df1659362`
+指纹 `56ea529c1d1211c9819f80b5046b990b47d4e38ad0e173306b9daf03f065ae1a`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证：**BUILD OK**；Debug **671/671 PASS**（含本轮新增的 7 个形参用例）；
-ReleaseSafe **671/671**；ReleaseFast **670/671**（唯一 `resume-after-done-panics` 是 safety-only 用例，
-与水线一致）；`./work/run-unit.sh` **82/82**；`./work/run-reject.sh` **98/98 REJECT**；
-`./work/gates.sh` **40/40 pass / 0 red / 0 skip**。ReleaseSmall 未复跑；未跑的模式不隐含通过。
+本指纹上的验证：**BUILD OK**；Debug **673/673 PASS**（批量 unit 与 `ZIG_CO_NO_BATCH=1` 逐例各一次；
+unit 尺寸上限已去掉；含 `yield-before-loop` 的 continuation-root pin）；
+ReleaseSafe **673/673**；ReleaseFast **672/673**（唯一 `resume-after-done-panics` 是 safety-only 用例，
+与水线一致）；`./work/run-unit.sh` **82/82**；`./work/run-reject.sh` **99/99 REJECT**；
+`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。ReleaseSmall 未复跑；未跑的模式不隐含通过。
 
-语料 **671 例**、reject **98 例**、单测 **82 例**（新增两条 `SuspensionGraph` 环/根查询测试）。
-形参 load 的判定在 Debug 全量上打出 `param-root-set` **33** 行（有容器的环 reader）：
-**15** 个 preheader（3 个首驱根、12 个续点根）＋ **18** 个多根退回序言；**9** 例命中 preheader。门 `zfn-param-load` 覆盖 **11** 个
-pin（reader／prologue／preheader／switch-preheader／cleanup-reader 五种落点）。本轮只移动 load 的
+语料 **673 例**、reject **99 例**、单测 **82 例**。
+形参 load 的判定在 Debug 全量上打出 `param-root-set` **35** 行（有容器的环 reader）：
+**17** 个 preheader（3 个首驱根、14 个续点根）＋ **18** 个多根退回序言；**10** 例命中 preheader。门 `zfn-param-load` 覆盖 **12** 个
+pin（reader／prologue／preheader／switch-preheader／cleanup-reader 五种落点；preheader 含首驱根与 continuation-root 两侧）。形参 load 的放置改动只移动 load 的
 发射位置，不改帧版式与 ABI，所以 `frame-bytes.py` 与 156 形状矩阵未在本指纹复跑；不把旧指纹的
 读数当作本水线的一部分。
 

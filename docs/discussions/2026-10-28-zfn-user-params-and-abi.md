@@ -286,7 +286,7 @@ python3 work/tools/instruments/frame-bytes.py
 ## 9. 形参 `load` 的放置 vs LLVM 的环优化（2026-11-07 读数，指纹 `9c1dcbeb`）
 
 > **状态（2026-11-09）**：当时的 `has_loop_reader`／`readerInLoop`／`bodyIsInLoop` 已被
-> `SuspensionGraph.cycleWithinDrive` ＋ `driveRootSet` 取代；本节“若将来要再动”的方向已落地为
+> `SuspensionGraph.hasCycleWithinDrive` ＋ `driveRootSet` 取代；本节“若将来要再动”的方向已落地为
 > 容器 preheader。现行判词见 `closed-issues.md`，读数见 `perf-baseline.md` §2.23；下面的读数是
 > 当时的水线，保留不动。
 

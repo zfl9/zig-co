@@ -26,6 +26,11 @@ consists solely of `Result` and `ResumeArg` declarations whose types are canonic
 the case does not otherwise mention `ZTaskContext`, and when no root-level hook (`panic`, cImport,
 std_options) changes the meaning of being an imported module. Everything else is legacy. A case
 that is not understood therefore loses speed, never semantics.
+
+Compatible cases are grouped by the exact `ZTaskContext` contract and by nothing else: a unit may
+carry any number of cases sharing that contract. Corpus size is not a reason to split a unit; the
+engine's compile budget is per unit (`work/run.sh`), and a case that must be isolated is run with
+`ZIG_CO_NO_BATCH=1`.
 """
 
 from __future__ import annotations
@@ -45,11 +50,9 @@ from repo import REPO_ROOT, anchor  # noqa: E402
 
 PLAN_HEADER = "# case\tunit_path\tunit\trun_arg"
 BATCH_PREFIX = ".z-batch-"
-BATCH_VERSION = "v1"
-# A unit that carries many error-union cases has exposed the stage3 InternPool function-declaration
-# assertion in getFuncDeclIes. The cap is mechanical, not thematic: it keeps one compilation below
-# the observed shape while leaving every case standalone. Raise it only with a full-matrix reading.
-MAX_CASES_PER_UNIT = 12
+# Part of the unit id. Bump it when the key or the root shape changes so a stale root from the
+# previous generator is not reused under the same name.
+BATCH_VERSION = "v2"
 
 # Types whose identity is canonical across modules: primitives, error unions of primitives, slices,
 # optionals and arrays of those. A named type (including an inline struct/enum) is not included: two
@@ -296,7 +299,11 @@ def classify(path: Path) -> dict:
     # declarations of either would be ignored, which changes the case rather than speeding it up.
     if re.search(r"\bpub\s+const\s+panic\b", code) or "@cImport" in code or "std_options" in code:
         return result
-    if re.search(r"\b@import\s*\(\s*\"root\"\s*\)", code):
+    # The raw text is searched, not `code`: strip_comments blanks string literals, so a builtin
+    # spelled `@import("root")` would never match there. A comment or string that mentions it only
+    # costs a legacy classification, which is the safe direction. The `@` is not a word character,
+    # so the pattern must not use a leading `\b`.
+    if re.search(r"@import\s*\(\s*\"root\"\s*\)", text):
         return result
     if re.search(r"(?m)^\s*(?:export|extern)\s+", code):
         return result
@@ -411,35 +418,20 @@ def write_if_changed(path: Path, text: str) -> None:
             return
     except FileNotFoundError:
         pass
-    temporary = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    temporary = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def relative_to_repo(path: Path) -> str:
     return path.resolve().relative_to(REPO_ROOT).as_posix()
 
 
-def split_groups(
-    base_groups: dict[str, list[dict]], max_cases: int
-) -> dict[str, list[dict]]:
-    if max_cases < 1:
-        sys.exit("--max-cases must be positive")
-    groups: dict[str, list[dict]] = {}
-    for base_key, group in base_groups.items():
-        ordered = sorted(group, key=lambda item: item["name"])
-        for part, start in enumerate(range(0, len(ordered), max_cases)):
-            chunk = ordered[start : start + max_cases]
-            key = f"{base_key}|part:{part}" if len(ordered) > max_cases else base_key
-            for case in chunk:
-                case["unit_key"] = key
-            groups[key] = chunk
-    return groups
-
-
-def build_plan(
-    root_dir: Path, max_cases: int
-) -> tuple[list[dict], dict[str, list[dict]]]:
+def build_plan(root_dir: Path) -> tuple[list[dict], dict[str, list[dict]]]:
     if not root_dir.is_dir():
         sys.exit(f"case directory not found: {root_dir}")
     files = sorted(
@@ -455,11 +447,13 @@ def build_plan(
         if case["name"] in names:
             sys.exit(f"duplicate case name {case['name']}: {names[case['name']]} and {case['path']}")
         names[case["name"]] = case["path"]
-    base_groups: dict[str, list[dict]] = {}
+    groups: dict[str, list[dict]] = {}
     for case in cases:
         if case["kind"] == "batch":
-            base_groups.setdefault(case["unit_key"], []).append(case)
-    return cases, split_groups(base_groups, max_cases)
+            groups.setdefault(case["unit_key"], []).append(case)
+    for group in groups.values():
+        group.sort(key=lambda item: item["name"])
+    return cases, groups
 
 
 def write_batch_roots(root_dir: Path, groups: dict[str, list[dict]]) -> dict[str, str]:
@@ -531,12 +525,6 @@ def main(argv: list[str]) -> int:
         help="validate the classification and plan construction without writing anything",
     )
     parser.add_argument(
-        "--max-cases",
-        type=int,
-        default=MAX_CASES_PER_UNIT,
-        help=f"mechanical unit-size cap (default: {MAX_CASES_PER_UNIT})",
-    )
-    parser.add_argument(
         "--gc",
         action="store_true",
         help="remove generated roots not named by this plan (manual cleanup; do not run concurrently)",
@@ -544,7 +532,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     root_dir = anchor(args.root_dir)
-    cases, groups = build_plan(root_dir, args.max_cases)
+    cases, groups = build_plan(root_dir)
     if args.check:
         # Unit ids are a pure function of the key, so the check does not need to write roots.
         units = {key: unit_id(key) for key in groups}

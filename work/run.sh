@@ -213,9 +213,9 @@ if [ "${avail_m:-0}" -lt 4096 ]; then
     echo "ERROR: $RUN_ROOT only ${avail_m}M free (need >= 4G). Clean up and retry, or point ZIG_CO_RUN_ROOT= at a big disk." >&2
     exit 3
 fi
-# Compile/run budgets, both wall-clock caps per case. They are no longer verdict-correctness
-# knobs: pass/reject/runfail measured identical at 60s and 900s, with timeout=0 either way.
-# Exceeding CC_T now means a genuine hang.
+# Budgets: the compile cap is per compilation unit (one or more cases sharing a plan unit), the
+# run cap is per case. They are no longer verdict-correctness knobs: pass/reject/runfail measured
+# identical at 60s and 900s, with timeout=0 either way. Exceeding CC_T now means a genuine hang.
 CC_T="${ZIG_CO_RUN_COMPILE_TIMEOUT:-60}"
 RUN_T="${ZIG_CO_RUN_TIMEOUT:-10}"
 

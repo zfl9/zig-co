@@ -4,7 +4,7 @@
 `run-tests.sh` regenerates the hidden roots and the plan on every run, so this gate does not judge
 whether a root on disk is fresh. It judges the classifier and the accounting that determine what the
 matrix will run: every top-level case is classified, no case name is duplicated, every batch group
-is non-empty, and no generated root has been committed as source.
+is non-empty, and no generated root or its temporary file has been committed as source.
 """
 
 from __future__ import annotations
@@ -44,10 +44,10 @@ def main() -> int:
     generated = [
         line
         for line in tracked.stdout.splitlines()
-        if line.startswith("tests/.z-batch-") and line.endswith(".zig")
+        if line.startswith("tests/") and ".z-batch-" in line
     ]
     if generated:
-        print("FAIL generated batch roots are tracked as source:", file=sys.stderr)
+        print("FAIL generated batch roots or temporary files are tracked as source:", file=sys.stderr)
         for line in generated:
             print(f"  {line}", file=sys.stderr)
         return 1

@@ -16,7 +16,7 @@
 | 位置 | 性质 | 版本控制 |
 |---|---|---|
 | `docs/` | 文档（含索引与权威层级：`docs/README.md`） | ✅ git |
-| `tests/` | 转正正例（必须带严格断言：结果不对 `@panic`） | ✅ git |
+| `tests/` | 转正正例（必须带严格断言：结果不对 `@panic`）；`tests/lib/` 只放批量根的共享 import 模块（`batch.zig`），不是用例 | ✅ git |
 | `tests-reject/` | 期望编译期拒绝组（优雅拒绝，不得崩溃） | ✅ git |
 | `tests-bug/` | 在账 bug 铁证（run-tests 不扫描；修复后转正并移除） | ✅ git |
 | `tests-probe/` | 探针暂存区（分拣完成即转正/删除，不留存量） | ✅ git |
@@ -155,6 +155,10 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - **矩阵规模按改动面匹配**：纯注释/单用例改动（含新增/修改用例文件）用 keyword 过滤子集即可
   （如 `./work/run-tests.sh <kw>`）；**全量矩阵只留给编译器源码（`src/`、`lib/std/`）改动收口 / 里程碑**；
   **“想拿一个新的总数报数”不是理由**——报数口径 = **上一轮全量 + 本轮 keyword 子集**。
+- **批量 unit 的编译面是 unit，不是 case**：`run-tests.sh` 把同一 `ZTaskContext` 契约的用例编成一个
+  unit；keyword 只筛运行，**不改编译面**——同 unit 任一 case 编译失败会报给被选中的 case。要逐例编译 /
+  隔离排障用 `ZIG_CO_NO_BATCH=1`。编译预算按 unit 计（`ZIG_CO_RUN_COMPILE_TIMEOUT`，默认 60s），
+  不是按 case；运行预算仍按 case。
 - **迭代途中抽样，收口时一次全量**：同一个主题的多步改动（即使动的是 `src/`）不必每步跑全量——
   中途形状是没人会引用的中间态，而全量是水线的测量，不是进度条；跑法按“受影响的关键词族”抽样
   （如改失败分类走 `run-tests.sh zcall spawn`、改 resume 路径走 `run-tests.sh resume`），
@@ -277,7 +281,8 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   `ZTaskContext`、自定义 `panic`/`@cImport` 等拿不准的形状退化为 legacy 单文件，绝不为了速度
   改变语义。用例源文件保持独立可编译，
   批量根只是 derived：`/tests/.z-batch-*.zig` 进 `.gitignore`，由生成器按内容寻址覆盖，
-  `--gc` 只允许手工或持有套件锁时清理陈旧根。
+  `--gc` 只允许手工或持有套件锁时清理陈旧根。`tests/lib/` 只放批量根 import 的共享模块
+  （`batch.zig`）；生成器与引擎只扫 `tests/*.zig`，不会把 helper 当用例。
 
 ## 4. 日志与取证纪律
 
@@ -411,9 +416,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 |---|---|---|
 | `ZIG_CO_SUITE_DIR` / `ZIG_CO_SUITE_MODE` | 由薄壳设 | 薄壳→引擎的契约：语料目录（`tests`/`tests-reject`/…）与 `forward`/`reverse` |
 | `ZIG_CO_SUITE_PLAN` | 未设 | 可选的 `case -> unit -> run_arg` TSV；设置时每个 unit 编译一次、每个 case 单独跑，未设时保持一文件一用例的旧行为 |
-| `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 跳过批量生成，按一文件一用例编译；逐例日志仪器（frame-bytes／corpus-footprint／loop-census）用它取得逐例 compile log |
+| `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 跳过批量生成，按一文件一用例编译；逐例日志仪器（frame-bytes／corpus-footprint／loop-census）用它取得逐例 compile log，keyword 隔离排障也用它 |
 | `ZIG_CO_RUN_JOBS` | 半核，2..16 | 并发槽位（`-jN` 也改它）；每个编译自身已开线程，默认不再叠满核心 |
-| `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60` | 单例编译墙钟上限（秒） |
+| `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60` | 单次编译（一个 unit，可含多例）墙钟上限（秒） |
 | `ZIG_CO_RUN_TIMEOUT` | `10` | 单例运行上限（秒；协程成本探针用 300） |
 | `ZIG_CO_ZFLAGS` | 空 | 透传给每次 `build-exe` 的额外 flag（如 `--debug-log z_lowering`） |
 | `ZIG_CO_IR` | 未设 | `pre`/`opt`：把每个编译 unit 的模块（pass 产物 / **该次编译优化级**的流水线之后）留在运行目录，供语料级 IR 读者（`instruments/loop-census.py`）使用；legacy unit 即一例，批量 unit 的 case 口径是 unit，逐例读数要叠 `ZIG_CO_NO_BATCH=1`。矩阵默认 Debug ⇒ `opt` 与 `pre` 同形，读优化面要叠 `ZIG_CO_ZFLAGS='-OReleaseFast'`（§4.1）；这是引擎变量而不是 `ZIG_CO_ZFLAGS` 的内容，因为路径必须按 unit 命名 |

@@ -1,7 +1,7 @@
 # 形参 load 放置：CFG 判环与单入口 cycle 的边界
 
 > 记录日期 2026-11-09；对象是 `src/z_lowering.zig` 的 `BodyPrologue.rewriteStorage`、
-> `SuspensionGraph.cycleWithinDrive`/`driveRootSet`、`readerRepeatsWithinDrive`/`cycleContainer`/
+> `SuspensionGraph.hasCycleWithinDrive`/`driveRootSet`、`readerRepeatsWithinDrive`/`cycleContainer`/
 > `cleanupOwner`，以及形参 load 的容器 preheader。**已落地**；本文是设计记录，只作参考、
 > **不作判据**：机制进源码注释，判词进 `docs/closed-issues.md` 的「序言无条件 load 全部用户形参」
 > 行，读数进 `docs/perf-baseline.md` §2.23。
@@ -15,7 +15,7 @@
 - 旧的 `readerInLoop`/`bodyIsInLoop` 用的是 `BodyTree` 的**词法**环信息，已删除；CFG 是发射
   拓扑的权威，项目自己的 CFG 讨论档已声明词法环信息“足够当交叉检查的对照，不足以当判据”。
 - 放置要问的是“把 load 放在 reader 旁边，它在**同一次 drive** 内会不会执行多次”。正确的
-  谓词是 **同 drive 环**（`cycleWithinDrive`），不是“节点在不在任意环上”。
+  谓词是 **同 drive 环**（`hasCycleWithinDrive`），不是“节点在不在任意环上”。
 - `@yield` 是硬边界：它的续点只在下次 drive 到达，查询时切掉它的出边。`zcall` 是**条件**
   挂起：子任务 `done` 时调用者在同一 drive 落到续点，查询时**保留**它的出边。把 `zcall`
   当边界切掉，会把序言的复用变成每次迭代一条。
@@ -39,7 +39,7 @@
 | 来源 | 粒度 | 现在的消费者 | 能不能当放置判据 |
 |---|---|---|---|
 | `BodyTree.loop_depth`/`enclosing_loop` | 词法 body（`.loop` 祖先） | **已退役**（无生产者、无消费者） | 曾经只能当交叉检查的对照；现在不再存在 |
-| `SuspensionGraph.cycleWithinDrive` | 发射 CFG 的指令节点 | 形参 load 的频率判定 | 是；`@yield` 切出边、`zcall` 保留 |
+| `SuspensionGraph.hasCycleWithinDrive` | 发射 CFG 的指令节点 | 形参 load 的频率判定 | 是；`@yield` 切出边、`zcall` 保留 |
 | `SuspensionGraph.driveRootSet` | 同一张图 + 反向边 | 单入口 cycle 的根集合 | 是；单根才允许容器 preheader |
 | `SuspensionGraph.separation` 等 | 同一张图 | `crossesSuspend`／五个跨挂起站点 | 是；回答值是否需要帧 |
 | `dominatorIntervals` | **发射后**的 block 图 | `DefinitionVisibility`/`checkEmitOrder` | 当前只在发射后使用，且按单入口 0 号 block 写；不是发射前的指令图 |
@@ -54,7 +54,7 @@
 - `can_reach_suspend`（节点能到达哪些挂起点），以及 `separation` 的 per-definition scratch
   （`reach` / `cut_rows`；`cut_rows` 从续点播种，剪掉绕回定义的路径）；
 - `is_yield`/`is_continuation`、反向 `pred` 边与 `query_seen`/`query_stack` scratch 支撑
-  `cycleWithinDrive` 与 `driveRootSet`。
+  `hasCycleWithinDrive` 与 `driveRootSet`。
 
 图在 `buildPlan` 的 `buildOrderWalk` 之后、`analyzeSpills` 与帧版式之前构建；`BodyPrologue`
 已经持有 `graph`，放置决策不需要新增 pass 遍历或新的图。
@@ -79,7 +79,7 @@ drive**（子任务同步完成时调用者继续）。所以本文的谓词叫�
 “全图环”是一个安全但更粗的近似：任何同 drive 环当然也是全图环；全图环可能包含 `@yield`
 的跨 drive 边（这类环里 per-reader 本来安全），也可能包含 `zcall` 的条件边（保守地当作
 同 drive 可走，per-reader 可能不安全）。全图环适合做迁移期的保守版本，但既然要动，最好
-一次问对：**切 yield、留 zcall 的同 drive 环**。现行查询是 `cycleWithinDrive`：从 reader 节点出发，沿发射边能回到自己，且路径不经过
+一次问对：**切 yield、留 zcall 的同 drive 环**。现行查询是 `hasCycleWithinDrive`：从 reader 节点出发，沿发射边能回到自己，且路径不经过
 `.z_yield` 的出边；`.z_call` 的出边保留（见 §4.1）。
 
 现有四个形状的落点：
@@ -142,8 +142,8 @@ zfn worker(k: u32) u32 {
 
 ```text
 reader 在同 drive 环上 ⇔
-    cycleWithinDrive(reader_node)
-    or (reader 属于 cleanup body and cycleWithinDrive(cleanup_owner_site_node))
+    hasCycleWithinDrive(reader_node)
+    or (reader 属于 cleanup body and hasCycleWithinDrive(cleanup_owner_site_node))
 ```
 
 - cleanup 节点自己的查询只覆盖 cleanup **内部**的循环（cleanup 里的 `while`/`loop_switch`）；
@@ -162,7 +162,7 @@ placement-only 的 overlay，或保留这一次 owner 查表。
 最小实现是每个 reader 一次 DFS，带 generation stamp 的 visited 数组：
 
 ```text
-cycleWithinDrive(node):
+hasCycleWithinDrive(node):
     if node 是 .z_yield: return false       // 它的出边全切
     stack = successors(node)
     visited = {}
@@ -192,7 +192,7 @@ cycleWithinDrive(node):
 
 ### 4.4 替换面（已落地）
 
-- `readerInLoop` → `readerRepeatsWithinDrive`：`cycleWithinDrive(reader)` 或 `cleanupOwner`
+- `readerInLoop` → `readerRepeatsWithinDrive`：`hasCycleWithinDrive(reader)` 或 `cleanupOwner`
   对 owning zcall site 的同一查询；
 - `bodyIsInLoop` 删除；`readerInLoop` 里 `tag == .loop_switch_br` 的特判删除（head 节点是否在
   环上由图判；`cycleContainer` 只在没有外层 cycle 时把 switch 自己当容器）；
@@ -319,10 +319,12 @@ return，或条件的非 yield 臂不回到 reader），根集合可能仍是单
 
 - Debug-only census：对每个“同 drive 环”的 reader/container 记录
   `param-root-set: container=<id> reader=<id> roots=<n> entry=<bool> placement=<preheader|prologue>`；
-  全量语料落地读数 **33** 个环 reader：**15** preheader（3 个首驱根、12 个续点根）＋ **18**
-  多根退序言，**9** 例命中；
+  当前语料（673 例）读数 **35** 个环 reader：**17** preheader（3 个首驱根、14 个续点根）＋ **18**
+  多根退序言，**10** 例命中；
 - `tests-probe/param-load-natural-loop.zig` 是首驱入口测量夹具；`tests/zfn-param-natural-loop.zig`
-  是“首驱跑完循环、之后两次 resume”的正式钉子；
+  是“首驱跑完循环、之后两次 resume”的正式钉子；`tests/zfn-param-yield-before-loop.zig` 是续点
+  入口的正式钉子（yield 之后的循环，单根 continuation，门同时断言 `param-root-set` 的
+  `roots=1 entry=false placement=preheader`）；
 - `bench-late-param` 是“循环每轮挂起、reader 在循环之后”的形状，不是本项；
 - 读数进 `docs/perf-baseline.md`，并与 `bench-resume` 的噪声对比。
 
@@ -336,26 +338,27 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
 
 ## 6. 推进顺序（全部落地）
 
-1. **交叉检查**：未保留临时 shadow 日志；由四个旧形状 ＋ 七个新钉子（dispatch-after-yield、
-   自然环 preheader、yield-tail、break、loop 内 zcall、cleanup 两侧）承担，门 `zfn-param-load`
-   直接读 pre-opt IR。`param-root-set` 记录落地后的分布。
-2. **谓词替换**：`cycleWithinDrive` + `cleanupOwner` 已替换 `bodyIsInLoop`；旧 `loop_switch`
+1. **交叉检查**：未保留临时 shadow 日志；由四个旧形状 ＋ 八个新钉子（dispatch-after-yield、
+   自然环 preheader、yield-before-loop 的 continuation-root preheader、yield-tail、break、loop 内
+   zcall、cleanup 两侧）承担，门 `zfn-param-load` 直接读 pre-opt IR。`param-root-set` 记录落地后的分布。
+2. **谓词替换**：`hasCycleWithinDrive` + `cleanupOwner` 已替换 `bodyIsInLoop`；旧 `loop_switch`
    特判已删除；`@yield` 切边、`zcall` 保边的单测已加。
 3. **单入口 preheader**：根集合查询 `driveRootSet` + 最外层 cycle 容器已放置
    `loads_by_user[container]`；多根、容器在根之前、cleanup 域退回序言。Debug 全量 census：
-   33 个环 reader 决策 = 15 preheader ＋ 18 多根序言，9 例命中；读数见 `perf-baseline.md` §2.23。
+   35 个环 reader 决策 = 17 preheader（3 个首驱根、14 个续点根）＋ 18 多根序言，10 例命中；读数见 `perf-baseline.md` §2.23。
 4. **词法字段退役**：`BodyTree.loop_depth`/`enclosing_loop` 已删除；`body_kind == .loop_body`
    保留。
 
 ## 7. 指针与验算
 
 - 源码：`SuspensionGraph`/`buildSuspensionGraph`（图的节点、边、挂起集，以及
-  `cycleWithinDrive`/`driveRootSet`）、`BodyPrologue.rewriteStorage`（放置入口）、
+  `hasCycleWithinDrive`/`driveRootSet`）、`BodyPrologue.rewriteStorage`（放置入口）、
   `readerRepeatsWithinDrive`/`cycleContainer`/`cleanupOwner`、`emitChildCall`（`zcall` 的条件
   续点）、`emitYield`（`@yield` 的硬边界）、`emitSwitch`（loop-switch head label 在初始 store
   之后）、`emitBody` 的 `loads_by_user` 成员钩子（preheader load 的落点）。
-- 测试与门：`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与七个新钉子；
-  `work/tools/gates/check-zfn-param-load.py`（11 个 pin 的 pre-opt IR ＋ callee params 组无
+- 测试与门：`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与八个新钉子
+  （含 `yield-before-loop` 的 continuation-root preheader）；
+  `work/tools/gates/check-zfn-param-load.py`（12 个 pin 的 pre-opt IR ＋ callee params 组无
   store）；`SuspensionGraph` 的环/根集合单测。
 - 现有判词：`docs/closed-issues.md` 的「序言无条件 load 全部用户形参」行；本项替换的是它的
   放置机制，不改变其语义边界。

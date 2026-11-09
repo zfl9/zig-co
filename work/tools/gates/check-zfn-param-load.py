@@ -11,13 +11,14 @@ parameter still paid the load. The placement rule now has three outcomes:
   * a reader repeats in a drive with no such container (a cleanup body, a root inside the container,
     or several possible roots): one prologue load, because only the prologue dominates every entry.
 
-This gate reads the pre-optimization IR of eleven corpus cases. The four original shapes pin one
+This gate reads the pre-optimization IR of twelve corpus cases. The four original shapes pin one
 reader load (`late_done`), the prologue load that a resume inside the loop can force
 (`sparse_read`), the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The
-seven added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
-a yield-tail loop, a loop that breaks, a loop with a zcall, and the two cleanup-owner cases. The
-cases also prove the parameter slot is read-only: a store through the slot pointer would make later
-loads observe a different value than the load that filled them.
+eight added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
+a yield-before-loop continuation-root preheader, a yield-tail loop, a loop that breaks, a loop with a
+zcall, and the two cleanup-owner cases. The cases also prove the parameter slot is read-only: a store
+through the slot pointer would make later loads observe a different value than the load that filled
+them.
 
 The frame slot is the first parameter slot. With one `u32` parameter the printed frame type has a
 padding field after the `i8` program counter, so the slot is field 2 in the IR; the gate keys on that
@@ -47,6 +48,7 @@ CASES = (
     ("zfn-param-switch-dispatch-after-yield", "reader"),
     ("zfn-param-both-mut", "both"),
     ("zfn-param-natural-loop", "preheader"),
+    ("zfn-param-yield-before-loop", "preheader-continuation"),
     ("zfn-param-yield-tail", "reader"),
     ("zfn-param-break-loop", "reader"),
     ("zfn-param-zcall-loop", "prologue"),
@@ -186,7 +188,7 @@ def main() -> int:
         pins = run_pins(
             (case,),
             f"{RUN_ROOT}/{case}",
-            extra_flags=f"--verbose-llvm-ir={ir_path}",
+            extra_flags=f"--debug-log z_lowering --verbose-llvm-ir={ir_path}",
         )
         pins.require_pass()
         ir = ir_path.read_text(errors="replace")
@@ -210,6 +212,20 @@ def main() -> int:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
             if not is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: block {blocks[0]} does not branch to a back-edge target")
+        elif shape == "preheader-continuation":
+            if len(loads) != 1:
+                sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
+            if not is_preheader(body, blocks[0]):
+                sys.exit(f"{case}: block {blocks[0]} does not branch to a back-edge target")
+            log = pins.text(case)
+            if "param-root-set:" not in log:
+                sys.exit(f"{case}: no param-root-set line in the compile log")
+            if "roots=1" not in log or "entry=false" not in log:
+                sys.exit(f"{case}: the reader's drive root is not a single continuation root")
+            if "placement=prologue" in log:
+                sys.exit(f"{case}: a cycle reader fell back to the prologue")
+            if "placement=preheader" not in log:
+                sys.exit(f"{case}: no cycle reader was placed in a preheader")
         elif shape == "switch-preheader":
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")

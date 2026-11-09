@@ -13,13 +13,14 @@ source "$SCRIPT_DIR/tools/lib/dir.sh"
 # Per-case instruments (frame-bytes, corpus-footprint, loop-census) read one compile log per case.
 # A batch unit would put several cases in one log, so they opt out of generation explicitly.
 if [ "${ZIG_CO_NO_BATCH:-}" = "1" ]; then
+    unset ZIG_CO_SUITE_PLAN
     export ZIG_CO_SUITE_DIR="tests"
     export ZIG_CO_SUITE_MODE="forward"
     exec "$SCRIPT_DIR/run.sh" "$@"
 fi
 
-mkdir -p "$TMP_ROOT/transient"
-PLAN_DIR="$(mktemp -d "$TMP_ROOT/transient/case-plan.XXXXXX")"
+zig_co_tmpdir
+PLAN_DIR="$(mktemp -d "$TMPDIR/case-plan.XXXXXX")"
 PLAN="$PLAN_DIR/plan.tsv"
 python3 "$SCRIPT_DIR/tools/gen-case-batches.py" \
     --root-dir "$PROJ_ROOT/tests" \
