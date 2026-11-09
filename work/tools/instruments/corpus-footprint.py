@@ -17,8 +17,9 @@ are ignored, and so is `ResumeArg`; the mean is an estimate for the corpus, not 
 Usage:
     work/tools/instruments/corpus-footprint.py [RUN_DIR] [--root DIR]
 
-RUN_DIR is a `work/log/run-tests-*` directory from a run made with
-`ZIG_CO_ZFLAGS="--debug-log z_lowering"`; it defaults to the newest such directory under `--root`.
+RUN_DIR is a `work/log/run-tests-*` directory from a per-case run made with
+`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering"`; it defaults to the newest such directory
+under `--root`. The head lookup names one test file per log, so a batch unit's log cannot answer it.
 The reading and its caveats live in
 `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §2.3, §4.2; the caliber it
 enforces ("a mean frame is not a per-task cost") is stated in `docs/perf-baseline.md` §1.

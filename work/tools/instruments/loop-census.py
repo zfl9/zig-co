@@ -28,11 +28,16 @@ That number is what LICM could hoist, and it is a lower bound -- an operand prod
 block of the same cycle is not counted, although LICM hoists such a chain together.
 
 Usage:
+    # per-case modules: the case column below is the case name
+    ZIG_CO_NO_BATCH=1 ZIG_CO_IR=pre ./work/run-tests.sh
+    python3 work/tools/instruments/loop-census.py [-jN] [RUN_DIR]
+
+    # batched modules: one module per unit, so the case column is the unit id
     ZIG_CO_IR=pre ./work/run-tests.sh
     python3 work/tools/instruments/loop-census.py [-jN] [RUN_DIR]
 
     # where did those lost zfns end up once the optimizer ran?
-    ZIG_CO_ZFLAGS='-OReleaseFast' ZIG_CO_IR=opt ./work/run-tests.sh <keyword...>
+    ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS='-OReleaseFast' ZIG_CO_IR=opt ./work/run-tests.sh <keyword...>
     python3 work/tools/instruments/loop-census.py --lost-from PRE_RUN_DIR OPT_RUN_DIR
 
 `RUN_DIR` is a `work/log/run-tests-*` directory (default: the newest). It must come from a run made

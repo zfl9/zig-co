@@ -244,6 +244,10 @@ gate layout python3 "$G/check-repo-layout.py"
 # cache into the temp tree is the same defect as a cache over budget
 # (work/tools/gates/check-work-tree-hygiene.sh, contracts in docs/conventions.md sections 1 and 4).
 gate work-tree "$G/check-work-tree-hygiene.sh"
+# The tests corpus is still one case per source file, but run-tests.sh compiles compatible cases
+# together. The classifier must cover every case exactly once and must not let a generated root
+# become tracked source (work/tools/gates/check-case-batches.py).
+gate case-batches python3 "$G/check-case-batches.py"
 # No compile may reach the host cache, and the two undocumented environment variables that put the
 # caches inside the project must still be honoured. Both failures are invisible in a green run: the
 # builds work, they just stop being reproducible by directory, and ~/.cache/zig grows back

@@ -37,6 +37,11 @@ zig-cache/
 # Generated shape matrix (work/tools/shape-matrix.py regenerates it on every run-shape.sh).
 /tests-shape/
 
+# Generated case-batch roots (work/tools/gen-case-batches.py writes them for run-tests.sh).
+# They are derived from tests/*.zig and the plan, never source of truth.
+/tests/.z-batch-*.zig
+/tests/.z-batch-*.tmp.*
+
 # zig symlink -> build/stage3/bin/zig
 /zig
 

@@ -77,9 +77,13 @@ def run_pins(
         # with the siblings that started it, so it must not clear or trim them (run.sh's compiler
         # stamp would otherwise wipe the global cache mid-pool right after every full rebuild).
         ZIG_CO_CACHE_KEEP="1",
+        # Direct engine call: no plan means one file per unit and per-case compile logs.
+        ZIG_CO_SUITE_DIR="tests",
+        ZIG_CO_SUITE_MODE="forward",
+        ZIG_CO_SUITE_PLAN="",
     )
     run = subprocess.run(
-        [str(REPO_ROOT / "work/run-tests.sh"), f"-j{JOBS}", *cases],
+        [str(REPO_ROOT / "work/run.sh"), f"-j{JOBS}", *cases],
         cwd=REPO_ROOT,
         env={**os.environ, **env},
         capture_output=True,

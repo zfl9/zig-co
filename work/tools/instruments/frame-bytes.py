@@ -9,7 +9,7 @@ region come from decisions the lowering makes. The lowering prints one line per 
 compile logs into group totals, per-group shares and the worst frames.
 
 Usage:
-    ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh
+    ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh
     python3 work/tools/instruments/frame-bytes.py [log-dir]
 """
 import re

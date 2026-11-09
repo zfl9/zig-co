@@ -17,6 +17,41 @@
 
 ## 1. 当前 open 条目
 
+### 批量编译中推断错误集 zfn 触发 InternPool 函数声明断言（open，编译器）
+
+**分类**：编译器崩溃；只在 batch unit（多个 case 模块共享一次编译）里出现，单文件编译不复现。
+
+**症状**：`./work/run-tests.sh` 生成的批量根同时包含 `tests/zfn-inferred-ret.zig`（推断错误集
+zfn）与 `tests/zfn-erru-multitask.zig` 或 `tests/zfn-erru-nested.zig` 时，stage3 在
+`src/InternPool.zig` 的 `getFuncDeclIes`（`.existing => unreachable`）中止，栈经
+`src/Sema.zig` 的 `funcCommon`／`zirFuncFancy`；终端只留下
+`Panicked while dumping inner panic stack: reached unreachable code`。三个文件各自单文件编译、运行都正常。
+
+**机理**：批量根把多个 case 模块放进同一 compilation/InternPool。带推断错误集的 zfn（`!T`）在
+`funcCommon` 里登记函数声明时，`getFuncDeclIes` 的缓存已经存在一个 tentatively inserted 的函数类型，
+代码走 `.existing => unreachable`。单文件时每个模块只有一个这样的声明，批量后同一编译里同时出现
+多个推断错误集与 error-union 用例，触发这条断言。断言不是语义拒绝，是编译器状态未覆盖批量形状。
+
+**现状（临时 workaround）**：`work/tools/gen-case-batches.py` 把含推断错误集 zfn 的 case 全部标为
+legacy（单文件编译），并暂时限制一个 unit 最多 12 例。两者都是护栏，不是设计边界；用户已明确要求
+去掉尺寸上限，只按 `ZTaskContext` 的 `Result`／`ResumeArg` 兼容键分组。去掉上限前必须先修下面的
+根因，否则同类组合仍会把全量矩阵打成 CRASH。
+
+**修法**：在 `getFuncDeclIes`／`funcCommon` 处理 tentatively inserted 函数类型时，允许推断错误集的
+第二次登记命中既有条目，或让批量编译的 InternPool 不把两个独立模块的同形声明当成冲突；修后删除
+生成器的 inferred-error-set legacy 规则和 unit 尺寸上限，只保留 context key。
+
+**验收**：一个批量根同时包含上述三个用例时编译通过并运行；`./work/run-tests.sh` 全量 0 crash；
+生成器 `--check` 仍覆盖每个 case 一次；去掉 cap 后全量矩阵仍绿。
+
+**回归钉**：`tests/zfn-inferred-ret.zig`、`tests/zfn-erru-multitask.zig`、
+`tests/zfn-erru-nested.zig`；批量根形状由 `work/tools/gen-case-batches.py --check` 与
+`work/tools/gates/check-case-batches.py` 看住。
+
+**参考**：`src/InternPool.zig` 的 `getFuncDeclIes`；`src/Sema.zig` 的 `funcCommon`／
+`zirFuncFancy`；`work/tools/gen-case-batches.py` 的 `MAX_CASES_PER_UNIT` 与 inferred-error-set
+检测；`work/tools/gates/check-case-batches.py`。
+
 ### cleanup body 的形参 load 按一次性入口放置（open，放置）
 
 **分类**：放置判据修正。用户指出：cleanup body 每任务至多执行一次，owner zcall 的 loop 频率与

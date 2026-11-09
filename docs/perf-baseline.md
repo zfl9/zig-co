@@ -11,13 +11,15 @@
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/shape-matrix.py metrics` | **156 形状矩阵**（`tests-shape/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/shape-matrix.py metrics` ✓（读最新 `work/log/run-shape-*` ✓，输出表格 ✓，落该目录的 `metrics.tsv` ✓） |
-| `work/tools/instruments/frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **657**，见 §2.19） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/instruments/frame-bytes.py` ✓ |
-| `work/tools/instruments/corpus-footprint.py` | **全量 `tests/` 语料**（读数时 **651 例 / 1,113 帧**） | 每任务**请求字节** = 头（按 `Result` 推；ctx/ResumeArg 近似）＋ 帧，再按分配器 size-class 取整（二次幂 / glibc 两条规则） | `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/corpus-footprint.py` |
+| `work/tools/instruments/frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **657**，见 §2.19） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/instruments/frame-bytes.py` ✓ |
+| `work/tools/instruments/corpus-footprint.py` | **全量 `tests/` 语料**（读数时 **651 例 / 1,113 帧**） | 每任务**请求字节** = 头（按 `Result` 推；ctx/ResumeArg 近似）＋ 帧，再按分配器 size-class 取整（二次幂 / glibc 两条规则） | `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/corpus-footprint.py` |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
 * **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
   ✗ **不可**用 `-femit-llvm-ir`（= 优化**后** ✓，`.post_ir_path` ✓）= LLVM 版本相关 ✗，同一份 AIR 会给出不同数字 ✓。
 * 语料口径 ✓：156 形状是**极端形状扫描** ✓（帧天然偏大 ✓）；**当时的** 490 语料是**真实用例** ✓（当前 **633**）。两者的“均帧”**本来就不该相等** ✗（见 §2 ✓）。
+* **逐例日志仪器要绕开批量**：`frame-bytes.py`、`corpus-footprint.py`、`loop-census.py` 的逐例读法用
+  `ZIG_CO_NO_BATCH=1 ./work/run-tests.sh`；不加时一次编译的 log 覆盖整个 unit，case 口径会变成 unit。
 * **均帧不等于每任务占用**：`frame-bytes.py` 只量尾帧，活任务还要付头与分配器的 size-class 取整。引用容量时写「头＋帧＋size-class」，用 `corpus-footprint.py` 的数（§2.14）；把均帧当每任务成本会低报 3–4 倍。
 
 ---
@@ -35,7 +37,7 @@
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 60 条 / 540 B、优化前 IR 24 条**（2026-11-07，`9c1dcbeb`，Debug） | `tests/zcall-param-frame-transfer.zig`；修前对照见 §2.12，pc 槽指针复用序言那一条见 §2.20 |
 | `zcall` 的 pc 死写与纯 tail cancel guard | **caller AIR 57 条 / 513 B；纯 tail 无 cancel load，保留 guard 权重 {1,2000}**（2026-11-08，`93edc616`，Debug） | `tests/zcall-param-frame-transfer.zig`、`tests/zcall-result-placement.zig`、三个 `zcall-tail-cancel-*` 钉子；读数见 §2.22 |
 | 形参 load 的同 drive 环 / 容器 preheader | **33 个有容器的环 reader：15 preheader / 18 多根序言；9 例命中**（2026-11-09，`56785bdc`，Debug） | 门 `zfn-param-load` 11 个 pin；`param-root-set` Debug 计数；读数见 §2.23 |
-| 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1 |
+| 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1；逐例日志仪器必须绕开批量 unit |
 
 > §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
 

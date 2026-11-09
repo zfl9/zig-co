@@ -101,23 +101,24 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 ```bash
 ./work/build.sh                   # 构建 stage3；自动判定全量/增量（~2-5m 增量，日志自治）
 ./work/build.sh --full            # 强制 cmake 全量（bootstrap 链变更时）
-./work/run-tests.sh [kw...]       # tests/ 全量矩阵（恒走 LLVM；并发默认 -j16）
+./work/run-tests.sh [kw...]       # tests/ 全量矩阵（恒走 LLVM；并发默认半核，2..16）
 ./work/run-reject.sh [kw...]      # tests-reject/ 期望拒绝组（reverse 模式）
 ./work/gates.sh                   # 结构门全跑（默认并行 -j3；读 work/log/run-reject 的 transcript）
 ./work/gates.sh --list            # 列出全部门名（声明顺序；数量以 grep -cE '^[[:space:]]*gate ' work/gates.sh 为准）
 ./work/gates.sh --only layout,zir-lockstep   # 只跑这几道（迭代单个门时用）
-./work/run-tests.sh anytype       # 关键字过滤（basename 子串匹配）
+./work/run-tests.sh anytype       # 关键字过滤（用例名子串匹配）
 ```
 
 - **编辑后三连**：`git diff` 自审（确认代码逻辑 OK）→ `./zig ast-check <单文件>`（排低级问题）
   → 再 build。批量标识符重命名走 `work/tools/rename-identifiers.py`，见 §2.2。
 - **`work/run-<suite>.sh` 是该套件的入口，证据落在 `work/log/run-<suite>-<stamp>/`**——这是文件名的
   承诺，与用哪个引擎无关。`run.sh` 是引擎本身，不属于这一族（直接调用会报错退出）。
-  `run-tests`／`run-reject`／`run-probe`／`run-bug` 是薄壳（声明套件与模式后 exec 引擎）；
-  `run-shape` 在引擎前后各加一步（`gen` 派生语料、`report` 读回结论）；`run-unit` 不由引擎驱动
+  `run-tests` 在 exec 引擎前加一步（调 Python 生成批量根与 plan）；`run-reject`／`run-probe`／`run-bug`
+  仍是薄壳（声明套件与模式后 exec 引擎）；`run-shape` 在引擎前后各加一步（`gen` 派生语料、
+  `report` 读回结论）；`run-unit` 不由引擎驱动
   （`zig build test-unit`，用法 `[filter]`，没有 `-jN` 与 keyword），只共享运行目录、锁、缓存与裁剪。
-  薄壳统一 CLI（`[-jN] [keyword...]`）、verdict 词表与 summary 格式。**不要手传 `-j16`**：那就是默认值；
-  `-jN` 只在确需改变并发度时用。
+  薄壳统一 CLI（`[-jN] [keyword...]`）、verdict 词表与 summary 格式。默认并发是**半核（2..16）**，
+  因为每个 stage3 编译自己已经开线程；`-jN` 只在确需改变并发度时用。
 - **门与矩阵是两条命令、两种口径**：`gates.sh` 并行跑（默认 `nproc/4` 且不超过 4；各门自己的编译也并行），
   每门一行 `pass/red <名字> <耗时>`、红门附全文，日志落
   `work/log/run-gates-<stamp>/gate-<name>.log`。默认并发是实测值而非猜测：12 核上 `-j3`、20 核上 `-j4`
@@ -185,7 +186,8 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 需求 | 唯一正确工具 |
 |---|---|
 | 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
-| tests/ 全量矩阵 | `./work/run-tests.sh [kw...]` |
+| tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先跑 `gen-case-batches.py` 生成批量根与 plan） |
+| tests/ 批量根生成/分类检查 | `python3 work/tools/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
 | 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
 | 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.sh [-v]` |
@@ -202,7 +204,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   **scratch 不随 git 走**：只留在 `work/tmp/` 的形状，换机器或换会话就没了 ⇒ 任何还想留着复现或
   转正的形状，落笔当时就进 `tests-probe/`（哪怕先 staged、无断言）。
 - 工具清单与状态（门 / 库 / 一次性）见 `work/tools/README.md`（新增工具时一并登记）。
-- 五个走引擎的入口统一由 `work/run.sh` 承载，默认并行**恒为 16**（`ZIG_CO_RUN_JOBS` 可覆写）；
+- 五个走引擎的入口统一由 `work/run.sh` 承载，默认并行是**半核（2..16）**（`ZIG_CO_RUN_JOBS` 可覆写）；
   `run-unit.sh` 的并行度属于 `zig build test-unit`。依赖单向：引擎不反向依赖任何薄壳。
   **读矩阵产物做判断的东西不进薄壳**——注解对账、重复诊断、z 指令残留三门随 `gates.sh` 跑
   （它读 `work/log/run-reject` 这份 transcript），所以 `run-*.sh` 只回答“这套语料过没过”。
@@ -268,6 +270,14 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   活账本必须同步。
 - **`tests-bug/` 不改名**：该目录的语义是“当前实现有 bug，待修”；**先 bugfix，修好实现后才能定性**，
   再分拣到 `tests/`（按覆盖点命名）或 `tests-reject/`（按上面的主题优先规则命名）。
+- **批量根是派生文件，不是用例**：`work/run-tests.sh` 先调用 `work/tools/gen-case-batches.py`，
+  把共享同一 `ZTaskContext` 契约的用例编译成一个隐藏根 `tests/.z-batch-<hash>.zig`，并写出
+  `case -> unit -> run_arg` 的 plan；`run.sh` 每个 unit 只编译一次，每个 case 仍单独进程运行。
+  批量键是 `Result` / `ResumeArg` 的精确类型；有 context 字段或 hook、命名类型、引用自身
+  `ZTaskContext`、自定义 `panic`/`@cImport` 等拿不准的形状退化为 legacy 单文件，绝不为了速度
+  改变语义。用例源文件保持独立可编译，
+  批量根只是 derived：`/tests/.z-batch-*.zig` 进 `.gitignore`，由生成器按内容寻址覆盖，
+  `--gc` 只允许手工或持有套件锁时清理陈旧根。
 
 ## 4. 日志与取证纪律
 
@@ -364,7 +374,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 
 ### 4.3 `ZIG_CO_*` 环境变量全表
 
-当前 **35 个**（以 `grep -rhoE 'ZIG_CO_[A-Z0-9_]+' work --include='*.sh' --include='*.py' | sort -u` 为准）。
+当前 **37 个**（以 `grep -rhoE 'ZIG_CO_[A-Z0-9_]+' work --include='*.sh' --include='*.py' | sort -u` 为准）。
 未列的 `ZIG_*` 是 zig 自带的（`ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 由 `dir.sh` 导出，见 §2.3）。
 
 **目录与保留**
@@ -400,11 +410,13 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `ZIG_CO_SUITE_DIR` / `ZIG_CO_SUITE_MODE` | 由薄壳设 | 薄壳→引擎的契约：语料目录（`tests`/`tests-reject`/…）与 `forward`/`reverse` |
-| `ZIG_CO_RUN_JOBS` | `16` | 并发槽位（`-jN` 也改它） |
+| `ZIG_CO_SUITE_PLAN` | 未设 | 可选的 `case -> unit -> run_arg` TSV；设置时每个 unit 编译一次、每个 case 单独跑，未设时保持一文件一用例的旧行为 |
+| `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 跳过批量生成，按一文件一用例编译；逐例日志仪器（frame-bytes／corpus-footprint／loop-census）用它取得逐例 compile log |
+| `ZIG_CO_RUN_JOBS` | 半核，2..16 | 并发槽位（`-jN` 也改它）；每个编译自身已开线程，默认不再叠满核心 |
 | `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60` | 单例编译墙钟上限（秒） |
 | `ZIG_CO_RUN_TIMEOUT` | `10` | 单例运行上限（秒；协程成本探针用 300） |
 | `ZIG_CO_ZFLAGS` | 空 | 透传给每次 `build-exe` 的额外 flag（如 `--debug-log z_lowering`） |
-| `ZIG_CO_IR` | 未设 | `pre`/`opt`：把每例的模块（pass 产物 / **该次编译优化级**的流水线之后）留在运行目录，供语料级 IR 读者（`instruments/loop-census.py`）使用；矩阵默认 Debug ⇒ `opt` 与 `pre` 同形，读优化面要叠 `ZIG_CO_ZFLAGS='-OReleaseFast'`（§4.1）；这是引擎变量而不是 `ZIG_CO_ZFLAGS` 的内容，因为路径必须按例命名 |
+| `ZIG_CO_IR` | 未设 | `pre`/`opt`：把每个编译 unit 的模块（pass 产物 / **该次编译优化级**的流水线之后）留在运行目录，供语料级 IR 读者（`instruments/loop-census.py`）使用；legacy unit 即一例，批量 unit 的 case 口径是 unit，逐例读数要叠 `ZIG_CO_NO_BATCH=1`。矩阵默认 Debug ⇒ `opt` 与 `pre` 同形，读优化面要叠 `ZIG_CO_ZFLAGS='-OReleaseFast'`（§4.1）；这是引擎变量而不是 `ZIG_CO_ZFLAGS` 的内容，因为路径必须按 unit 命名 |
 | `ZIG_CO_ZIG` | `build/stage3/bin/zig` | 受测编译器（交叉矩阵的交叉编译器也从这里换） |
 | `ZIG_CO_ALLOW_STALE` | 未设 | `=1` 放行“编译器与源码指纹不一致”（默认拒跑） |
 

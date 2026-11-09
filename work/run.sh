@@ -9,6 +9,9 @@
 #   ZIG_CO_SUITE_DIR   case directory, e.g. tests / tests-reject / tests-probe / tests-bug
 #   ZIG_CO_SUITE_MODE  forward (cases should compile and run clean)
 #                      reverse (cases should be rejected at compile time)
+#   ZIG_CO_SUITE_PLAN  optional TSV: case -> unit_path -> unit -> run_arg. When set, one unit is
+#                      compiled once and every selected case still runs in its own process; when
+#                      unset, each .zig file is its own unit (the original matrix contract).
 # Everything else derives from the directory name (short name = DIR minus the
 # "tests-" prefix): log tag run-<short>, banner "<short> matrix start", summary
 # "==== <short> summary ====", per-run directory work/log/run-<short>-<stamp>/
@@ -50,7 +53,17 @@ esac
 unset _v _missing
 
 ARGS=()
-JOBS="${ZIG_CO_RUN_JOBS:-16}"
+# The pool carries one compiler process per slot, and each stage3 build already uses its own worker
+# threads. Half the cores keeps the matrix off the machine's throat; the old fixed 16 on a 12-core
+# host spent materially more CPU for a few seconds of wall time. ZIG_CO_RUN_JOBS or -jN override it.
+if [ -n "${ZIG_CO_RUN_JOBS:-}" ]; then
+    JOBS="$ZIG_CO_RUN_JOBS"
+else
+    JOBS=$(nproc 2>/dev/null || echo 4)
+    JOBS=$((JOBS / 2))
+    [ "$JOBS" -lt 2 ] && JOBS=2
+    [ "$JOBS" -gt 16 ] && JOBS=16
+fi
 for a in "$@"; do
     case "$a" in
         -j[0-9]*) JOBS="${a#-j}" ;;
@@ -165,15 +178,16 @@ mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
 # ZIG_CO_ZFLAGS="--debug-log z_lowering" (log.debug always available).
 # shellcheck disable=SC2206
 ZFLAGS=(${ZIG_CO_ZFLAGS:-})
-# ZIG_CO_IR: keep each case's LLVM module as evidence in the run directory, `pre` (the module the
-# lowering pass emits) or `opt` (after LLVM's pipeline). `opt` is the pipeline of the level this
-# matrix compiles, and the matrix compiles Debug: without an -O level in ZIG_CO_ZFLAGS the two
-# stages differ only in being post-pipeline, and an optimization-shape reading would be wrong.
-# The flag has to name a per-case path, which
-# ZIG_CO_ZFLAGS cannot (one fixed string for every case), and that is the only reason this is an
-# engine variable: a corpus-wide reader (`work/tools/instruments/loop-census.py`) classifies the
-# lowered zfns from these modules instead of compiling the corpus a second time. A case that fails
-# to compile leaves no module behind, so a reader must treat absence as "skipped", not as "clean".
+# ZIG_CO_IR: keep each compilation unit's LLVM module as evidence in the run directory, `pre` (the
+# module the lowering pass emits) or `opt` (after LLVM's pipeline). `opt` is the pipeline of the
+# level this matrix compiles, and the matrix compiles Debug: without an -O level in ZIG_CO_ZFLAGS
+# the two stages differ only in being post-pipeline, and an optimization-shape reading would be
+# wrong. A batch unit's module carries several cases, so a per-case reader opts out with
+# ZIG_CO_NO_BATCH=1. The flag has to name a per-unit path, which ZIG_CO_ZFLAGS cannot (one fixed
+# string for every unit), and that is the only reason this is an engine variable: a corpus-wide
+# reader (`work/tools/instruments/loop-census.py`) classifies the lowered zfns from these modules
+# instead of compiling the corpus a second time. A unit that fails to compile leaves no module
+# behind, so a reader must treat absence as "skipped", not as "clean".
 IR_MODE="${ZIG_CO_IR:-}"
 case "$IR_MODE" in
     "" | pre | opt) ;;
@@ -205,14 +219,82 @@ fi
 CC_T="${ZIG_CO_RUN_COMPILE_TIMEOUT:-60}"
 RUN_T="${ZIG_CO_RUN_TIMEOUT:-10}"
 
+# ===== Case table =====
+# A plan (ZIG_CO_SUITE_PLAN) lets several cases share one compilation unit. The unit is compiled
+# once; every case still runs in its own process and keeps its own verdict. Without a plan each
+# case is its own unit, which is the original matrix contract and still the shape of every suite
+# except tests/.
+CASE_NAMES=()
+CASE_UNIT_IDS=()
+CASE_RUN_ARGS=()
+declare -A CASE_UNIT_OF=() UNIT_PATH=() UNIT_CASES=() UNIT_SEEN=()
+JOB_UNITS=()
+
+append_case() {
+    local name="$1" unit_path="$2" unit="$3" run_arg="$4" index
+    case "$name" in
+        "" | *[!A-Za-z0-9._-]*) echo "ERROR: bad case name '$name' in $DIR plan" >&2; exit 2 ;;
+    esac
+    case "$unit" in
+        "" | *[!A-Za-z0-9._-]*) echo "ERROR: bad unit name '$unit' for case '$name'" >&2; exit 2 ;;
+    esac
+    if [ -n "${CASE_UNIT_OF[$name]+x}" ]; then
+        echo "ERROR: duplicate case '$name' in $DIR plan" >&2; exit 2
+    fi
+    if [ -n "${UNIT_PATH[$unit]+x}" ] && [ "${UNIT_PATH[$unit]}" != "$unit_path" ]; then
+        echo "ERROR: unit '$unit' names two files: ${UNIT_PATH[$unit]} and $unit_path" >&2; exit 2
+    fi
+    UNIT_PATH[$unit]="$unit_path"
+    index=${#CASE_NAMES[@]}
+    CASE_NAMES+=("$name")
+    CASE_UNIT_IDS+=("$unit")
+    CASE_RUN_ARGS+=("$run_arg")
+    CASE_UNIT_OF[$name]="$unit"
+    UNIT_CASES[$unit]="${UNIT_CASES[$unit]:-}${UNIT_CASES[$unit]:+ }$index"
+}
+
+load_plan() {
+    local plan="$1" line name unit_path unit run_arg lineno=0
+    [ -f "$plan" ] || { echo "ERROR: case plan not found: $plan" >&2; exit 2; }
+    while IFS=$'\t' read -r name unit_path unit run_arg || [ -n "${name}${unit_path}${unit}${run_arg}" ]; do
+        lineno=$((lineno + 1))
+        case "$name" in "" | \#*) continue ;; esac
+        [ -n "$unit_path" ] && [ -n "$unit" ] || {
+            echo "ERROR: malformed plan row $lineno in $plan (want case, unit_path, unit, run_arg)" >&2
+            exit 2
+        }
+        [ "$run_arg" = "-" ] && run_arg=""
+        match_name "$name" || continue
+        append_case "$name" "$unit_path" "$unit" "$run_arg"
+    done <"$plan"
+}
+
 collect_cases() {
     local f name
     for f in "$PROJ_ROOT/$DIR"/*.zig; do
         [ -e "$f" ] || continue
         name=$(basename "$f" .zig)
         match_name "$name" || continue
-        echo "$f"
+        append_case "$name" "$DIR/$name.zig" "$name" ""
     done
+}
+
+build_jobs() {
+    local i unit
+    JOB_UNITS=()
+    for i in "${!CASE_NAMES[@]}"; do
+        unit="${CASE_UNIT_IDS[$i]}"
+        [ -n "${UNIT_SEEN[$unit]+x}" ] && continue
+        UNIT_SEEN[$unit]=1
+        JOB_UNITS+=("$unit")
+    done
+}
+
+unit_path_abs() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s/%s' "$PROJ_ROOT" "$1" ;;
+    esac
 }
 
 # CRASH false-positive guard: with --verbose-air, the compile log holds
@@ -253,71 +335,92 @@ error_suffix() {
     return 0
 }
 
-# Single-case verdict. Output: "<WORD> <name>[: detail]" to stdout.
-# Crash detection (both modes): exit 124 = timeout, any 128+signal (134 SIGABRT, 139
-# SIGSEGV, 137 SIGKILL from the OOM killer, ...) = crash. The 128+signal sweep is needed
-# because a SIGKILLed compiler (OOM under 16-way parallelism) would otherwise fall through
-# to REJECT and pass for a graceful semantic guard.
+# Crash detection: exit 124 = timeout, any 128+signal (134 SIGABRT, 139 SIGSEGV, 137 SIGKILL from
+# the OOM killer, ...) = crash. The 128+signal sweep is needed because a SIGKILLed compiler (OOM
+# under pool parallelism) would otherwise fall through to REJECT and pass for a graceful guard.
 is_crash_rc() {
     [ "$1" -ge 128 ]
 }
-run_one() {
-    local name="$1" f="$2" cl rl cc rc
-    cl="$RUN_DIR/t_${name}.c.log"
+
+# One compilation unit. The unit may carry several cases: compile once, then run each selected
+# case in its own process (with its run argument, when it has one). A compile failure is fanned out
+# to every selected case in the unit because there is no per-case binary to run.
+run_unit() {
+    local unit="$1" f cl cc rc verdict detail idx cname arg rl
+    f="$(unit_path_abs "${UNIT_PATH[$unit]}")"
+    cl="$RUN_DIR/t_${unit}.c.log"
     if [ "$ZIG_CO_SUITE_MODE" = reverse ]; then
         if timeout "$CC_T" $Z build-exe "$f" "${ZFLAGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
-            echo "COMPILED $name: should have been rejected but compiled"
+            verdict="COMPILED"; detail="should have been rejected but compiled"
         else
             cc=$?
             if [ $cc -eq 124 ]; then
-                echo "TIMEOUT $name: compile timeout(>${CC_T}s)"
+                verdict="TIMEOUT"; detail="compile timeout(>${CC_T}s)"
             elif is_crash_rc $cc || crash_hint "$cl"; then
-                echo "CRASH $name: compiler crash rc=$cc $(crash_hint_line "$cl")"
+                verdict="CRASH"; detail="compiler crash rc=$cc $(crash_hint_line "$cl")"
             else
-                echo "REJECT $name: $(first_error_line "$cl")$(error_suffix "$cl")"
+                verdict="REJECT"; detail="$(first_error_line "$cl")$(error_suffix "$cl")"
             fi
         fi
+        printf '%s\n' "$verdict" >"$RUN_DIR/t_${unit}.status"
+        for idx in ${UNIT_CASES[$unit]}; do
+            cname="${CASE_NAMES[$idx]}"
+            echo "$verdict $cname: $detail"
+        done
         return
     fi
-    rl="$RUN_DIR/t_${name}.r.log"
-    # Note: @cImport cases need libc linkage (include path probing depends on -lc).
+
     local extra_args=()
-    case "$name" in
+    # Note: @cImport cases need libc linkage (include path probing depends on -lc).
+    case "$unit" in
         *cimport*) extra_args=(-lc) ;;
     esac
     case "$IR_MODE" in
-        pre) extra_args+=(--verbose-llvm-ir="$RUN_DIR/t_${name}.pre.ll") ;;
-        opt) extra_args+=(-femit-llvm-ir="$RUN_DIR/t_${name}.opt.ll") ;;
+        pre) extra_args+=(--verbose-llvm-ir="$RUN_DIR/t_${unit}.pre.ll") ;;
+        opt) extra_args+=(-femit-llvm-ir="$RUN_DIR/t_${unit}.opt.ll") ;;
         "") ;;
     esac
-    if timeout "$CC_T" $Z build-exe "$f" "${ZFLAGS[@]}" "${extra_args[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
-        # The binary runs inside this run's own directory: a case that writes a relative path (the
-        # two fs cases do) then lands in the evidence directory it belongs to, instead of wherever
-        # the caller happened to stand -- which put those files at the top of work/tmp, a tree with
-        # no owner to remove them.
-        if (cd "$RUN_DIR" && timeout "$RUN_T" "./t_$name") >"$rl" 2>&1; then
-            echo "PASS $name"
-        else
-            rc=$?
-            if [ $rc -eq 124 ]; then
-                echo "RUNFAIL $name: run timeout(>${RUN_T}s)"
+    if timeout "$CC_T" $Z build-exe "$f" "${ZFLAGS[@]}" "${extra_args[@]}" -femit-bin="$RUN_DIR/t_$unit" >"$cl" 2>&1; then
+        printf 'ok\n' >"$RUN_DIR/t_${unit}.status"
+        for idx in ${UNIT_CASES[$unit]}; do
+            cname="${CASE_NAMES[$idx]}"
+            arg="${CASE_RUN_ARGS[$idx]}"
+            rl="$RUN_DIR/t_${cname}.r.log"
+            # The binary runs inside this run's own directory: a case that writes a relative path
+            # (the fs cases) then lands in the evidence directory it belongs to, instead of
+            # wherever the caller happened to stand.
+            if [ -n "$arg" ]; then
+                (cd "$RUN_DIR" && timeout "$RUN_T" "./t_$unit" "$arg") >"$rl" 2>&1
             else
-                echo "RUNFAIL $name: run failed rc=$rc $(tail -1 "$rl" | tr -d '\r')"
+                (cd "$RUN_DIR" && timeout "$RUN_T" "./t_$unit") >"$rl" 2>&1
             fi
-        fi
-        # Delete binaries right after verdict (~8M/case): the run logs already archive the
-        # verdict basis and a rerun hits the compile cache in seconds, whereas keeping them
-        # costs ~1.6G per matrix round.
-        rm -f "$RUN_DIR/t_$name"
+            rc=$?
+            if [ $rc -eq 0 ]; then
+                echo "PASS $cname"
+            elif [ $rc -eq 124 ]; then
+                echo "RUNFAIL $cname: run timeout(>${RUN_T}s)"
+            else
+                echo "RUNFAIL $cname: run failed rc=$rc $(tail -1 "$rl" | tr -d '\r')"
+            fi
+        done
+        # Delete the binary after all its cases ran (~8M per unit): the run logs already archive the
+        # verdict basis and a rerun hits the compile cache, whereas keeping binaries costs ~1.6G per
+        # matrix round.
+        rm -f "$RUN_DIR/t_$unit"
     else
         cc=$?
         if [ $cc -eq 124 ]; then
-            echo "TIMEOUT $name: compile timeout(>${CC_T}s)"
+            verdict="TIMEOUT"; detail="compile timeout(>${CC_T}s)"
         elif is_crash_rc $cc || crash_hint "$cl"; then
-            echo "CRASH $name: compiler crash rc=$cc $(crash_hint_line "$cl")"
+            verdict="CRASH"; detail="compiler crash rc=$cc $(crash_hint_line "$cl")"
         else
-            echo "REJECT $name: $(first_error_line "$cl")$(error_suffix "$cl")"
+            verdict="REJECT"; detail="$(first_error_line "$cl")$(error_suffix "$cl")"
         fi
+        printf '%s\n' "$verdict" >"$RUN_DIR/t_${unit}.status"
+        for idx in ${UNIT_CASES[$unit]}; do
+            cname="${CASE_NAMES[$idx]}"
+            echo "$verdict $cname: $detail"
+        done
     fi
 }
 
@@ -361,32 +464,31 @@ pool_launch() {
     # Drop the job's stderr: when a compile dies from a signal, bash appends its own
     # "<script>: line N: PID Aborted <cmd>" status report, which would otherwise land
     # in the OUT file and masquerade as an extra verdict line.
-    (run_one "$(basename "${CASES[$idx]}" .zig)" "${CASES[$idx]}" > "$out") 2>/dev/null &
+    (run_unit "${JOB_UNITS[$idx]}" >"$out") 2>/dev/null &
     PIDS+=("$!")
     idx=$((idx+1))
 }
 
-# Slot-pool scheduler + in-order verdict collection. Fills all slots, then replaces
-# each finished job immediately (wait -n), so one slow case never stalls the rest.
-# Per-case OUT files persist until read; the no-verdict guard counts the case as
-# RUNFAIL (never lets cases vanish silently).
+# Slot-pool scheduler + in-order verdict collection. A job is a compilation unit; its OUT file
+# carries one verdict line per selected case in that unit. Fills all slots, then replaces each
+# finished job immediately (wait -n), so one slow unit never stalls the rest.
 pool_run() {
-    local total i kind name line cname done_pid pid
-    local -a vlines remaining
-    total=${#CASES[@]}
-    [ "$total" -eq 0 ] && return 0
+    local unit_total i kind name line cname done_pid pid found idx unit
+    local -a vlines remaining unit_case_indices
+    local -A by_name
+    unit_total=${#JOB_UNITS[@]}
+    [ "$unit_total" -eq 0 ] && return 0
     idx=0
     OUTFILES=()
     PIDS=()
-    while [ "$idx" -lt "$total" ] && [ "${#PIDS[@]}" -lt "$JOBS" ]; do
+    while [ "$idx" -lt "$unit_total" ] && [ "${#PIDS[@]}" -lt "$JOBS" ]; do
         pool_launch
     done
     # Reap by identity, not by a hand-kept counter: `wait -n` on a busy machine can return
     # without a job to report, and a count that decrements anyway reaches zero while jobs are
     # still writing -- the collector then reads an empty file and a passing case is called a
     # scheduler anomaly. `-p` names the job that finished, so the set only shrinks by a job
-    # that really finished. (Reproduced before the fix: eight concurrent matrices lost
-    # verdicts within two rounds; after it, none in thirty.)
+    # that really finished.
     while [ "${#PIDS[@]}" -gt 0 ]; do
         done_pid=""
         wait -n -p done_pid || true
@@ -399,48 +501,75 @@ pool_run() {
             [ "$pid" = "$done_pid" ] || remaining+=("$pid")
         done
         PIDS=("${remaining[@]}")
-        while [ "$idx" -lt "$total" ] && [ "${#PIDS[@]}" -lt "$JOBS" ]; do
+        while [ "$idx" -lt "$unit_total" ] && [ "${#PIDS[@]}" -lt "$JOBS" ]; do
             pool_launch
         done
     done
-    for i in $(seq 0 $((total-1))); do
-        # Only verdict-shaped lines count. Anything else is stray output (bash
-        # job-status reports, compiler noise) and must never be classified.
+    for i in $(seq 0 $((unit_total - 1))); do
+        unit="${JOB_UNITS[$i]}"
+        # Only verdict-shaped lines count. Anything else is stray output (bash job-status reports,
+        # compiler noise) and must never be classified.
         vlines=()
         while IFS= read -r line; do
             case "$line" in
                 PASS\ *|REJECT\ *|COMPILED\ *|RUNFAIL\ *|TIMEOUT\ *|CRASH\ *) vlines+=("$line") ;;
             esac
-        done < "${OUTFILES[$i]}"
-        if [ "${#vlines[@]}" -eq 1 ]; then
-            line="${vlines[0]}"
-            kind=$(classify "$line")
-            CNT[$kind]=$((CNT[$kind]+1))
+        done <"${OUTFILES[$i]}"
+        by_name=()
+        for line in "${vlines[@]}"; do
             name=$(echo "$line" | awk '{print $2}')
             name="${name%:}"
-            is_green "$kind" || record_red "$name" "$kind"
-            echo "$line"
-        else
-            cname="$(basename "${CASES[$i]}" .zig)"
-            CNT[runfail]=$((CNT[runfail]+1))
-            record_red "$cname" runfail
-            echo "RUNFAIL $cname: expected exactly 1 verdict, saw ${#vlines[@]} (scheduler anomaly?)"
-            for line in "${vlines[@]}"; do echo "  stray: $line"; done
-        fi
+            by_name[$name]="$line"
+        done
+        read -r -a unit_case_indices <<<"${UNIT_CASES[$unit]}"
+        for idx in "${unit_case_indices[@]}"; do
+            cname="${CASE_NAMES[$idx]}"
+            if [ -n "${by_name[$cname]+x}" ]; then
+                line="${by_name[$cname]}"
+                kind=$(classify "$line")
+                CNT[$kind]=$((CNT[$kind]+1))
+                is_green "$kind" || record_red "$cname" "$kind"
+                echo "$line"
+            else
+                CNT[runfail]=$((CNT[runfail]+1))
+                record_red "$cname" runfail
+                echo "RUNFAIL $cname: no verdict from unit $unit (scheduler anomaly?)"
+            fi
+        done
+        # Surface lines that name no case of this unit; they are evidence, not verdicts.
+        for name in "${!by_name[@]}"; do
+            found=0
+            for idx in "${unit_case_indices[@]}"; do
+                [ "${CASE_NAMES[$idx]}" = "$name" ] && { found=1; break; }
+            done
+            [ "$found" -eq 1 ] || echo "  stray: ${by_name[$name]}"
+        done
         rm -f "${OUTFILES[$i]}"
     done
 }
 
-mapfile -t CASES < <(collect_cases)
-total=${#CASES[@]}
+if [ -n "${ZIG_CO_SUITE_PLAN:-}" ]; then
+    if [ "$ZIG_CO_SUITE_MODE" != "forward" ]; then
+        echo "ERROR: ZIG_CO_SUITE_PLAN is forward-only (mode=$ZIG_CO_SUITE_MODE)" >&2
+        exit 2
+    fi
+    [ -f "$ZIG_CO_SUITE_PLAN" ] || { echo "ERROR: case plan not found: $ZIG_CO_SUITE_PLAN" >&2; exit 2; }
+    cp "$ZIG_CO_SUITE_PLAN" "$RUN_DIR/case-plan.tsv" || { echo "ERROR: could not copy case plan" >&2; exit 2; }
+    load_plan "$ZIG_CO_SUITE_PLAN"
+else
+    collect_cases
+fi
+build_jobs
+CASE_TOTAL=${#CASE_NAMES[@]}
+UNIT_TOTAL=${#JOB_UNITS[@]}
 # A filter that matches nothing is a misspelled keyword or a renamed case, never a green run: the
 # filter is an OR of substrings, so an empty match means the intended cases were not found.
-if [ "$total" -eq 0 ]; then
+if [ "$CASE_TOTAL" -eq 0 ]; then
     echo "ERROR: no cases matched in $DIR/ (filter: ${FILTER_ARGS[*]:-<none>})" >&2
     echo "  the filter is an OR of substrings; check the keywords before reading this as green." >&2
     exit 2
 fi
-echo "=== $SHORT matrix start: $total cases, $JOBS slots, mode=$ZIG_CO_SUITE_MODE ==="
+echo "=== $SHORT matrix start: $CASE_TOTAL cases in $UNIT_TOTAL units, $JOBS slots, mode=$ZIG_CO_SUITE_MODE ==="
 # Provenance for future forensics: an outsized per-case log is only explicable with the
 # flags that produced it (e.g. --verbose-llvm-ir dumps the whole module into every .c.log).
 echo "--- compile flags: ${ZFLAGS[*]:-<none>} ---"
@@ -453,17 +582,30 @@ echo ""
 echo "work dir (logs): $RUN_DIR"
 
 # Red-case error details dumped directly: compile errors -> error: lines; crashes ->
-# stack tails; run failures -> output tails (log bodies fully kept in RUN_DIR).
+# stack tails; run failures -> output tails (log bodies fully kept in RUN_DIR). A compile failure is
+# shown once per unit: every case in that unit carries the same failure and repeating the same
+# tail per case would drown the useful run-failure rows.
+declare -A SEEN_COMPILE_DETAIL=()
 show_detail() {
-    local n="$1" f="$RUN_DIR/t_${n}.c.log"
-    if first_error_line "$f" | grep -q .; then
-        echo "  > $n - compile error lines:"
-        grep -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null | head -6 | sed 's/^/      /'
-        return
-    fi
-    if crash_hint "$f"; then
-        echo "  > $n - compiler crash stack tail:"
-        tail -6 "$f" | sed 's/^/      /'
+    local n="$1" unit f status
+    unit="${CASE_UNIT_OF[$n]:-$n}"
+    f="$RUN_DIR/t_${unit}.c.log"
+    status=$(cat "$RUN_DIR/t_${unit}.status" 2>/dev/null || echo missing)
+    if [ "$status" != "ok" ] && [ "$status" != "COMPILED" ]; then
+        [ -n "${SEEN_COMPILE_DETAIL[$unit]+x}" ] && return
+        SEEN_COMPILE_DETAIL[$unit]=1
+        if first_error_line "$f" | grep -q .; then
+            echo "  > $n (unit $unit) - compile error lines:"
+            grep -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null | head -6 | sed 's/^/      /'
+            return
+        fi
+        if crash_hint "$f"; then
+            echo "  > $n (unit $unit) - compiler crash stack tail:"
+            tail -6 "$f" | sed 's/^/      /'
+            return
+        fi
+        echo "  > $n (unit $unit) - compile failure ($status):"
+        tail -6 "$f" 2>/dev/null | sed 's/^/      /'
         return
     fi
     f="$RUN_DIR/t_${n}.r.log"
@@ -486,12 +628,12 @@ fi
 [ ${#REDS[@]} -gt 0 ] && echo "failed: ${REDS[*]}"
 echo "matrix log: $LOG_FILE"
 echo "==== $SHORT summary ===="
-echo "pass=${CNT[pass]} reject=${CNT[reject]} compiled=${CNT[compiled]} runfail=${CNT[runfail]} timeout=${CNT[timeout]} crash=${CNT[crash]} (total=$total)"
+echo "pass=${CNT[pass]} reject=${CNT[reject]} compiled=${CNT[compiled]} runfail=${CNT[runfail]} timeout=${CNT[timeout]} crash=${CNT[crash]} (total=$CASE_TOTAL)"
 # Accounting invariant: every classified verdict must land in a named bucket. A hit
 # here means a classify() result missed the summary echo (silent undercount).
 counted=$((CNT[pass]+CNT[reject]+CNT[compiled]+CNT[runfail]+CNT[timeout]+CNT[crash]+CNT[other]))
-if [ "$counted" -ne "$total" ] || [ "${CNT[other]}" -ne 0 ]; then
-    echo "SUITE-ACCOUNTING-ERROR: ${counted} classified vs total=${total}, other=${CNT[other]}"
+if [ "$counted" -ne "$CASE_TOTAL" ] || [ "${CNT[other]}" -ne 0 ]; then
+    echo "SUITE-ACCOUNTING-ERROR: ${counted} classified vs total=${CASE_TOTAL}, other=${CNT[other]}"
     exit 1
 fi
 # Explicit exit codes: 0=all green; 1=any red. Ending on a trailing [ ] expression would

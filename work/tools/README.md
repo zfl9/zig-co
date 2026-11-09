@@ -32,6 +32,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `zon` | `check-zon-z-keywords.sh` | the ZON reader refuses `zcall`/`zfn` with a message, never a panic (positive control included) |
 | `layout` | `check-repo-layout.py` | the root is upstream's tree plus the fork's entries: every `*-upstream` copy equals the baseline byte for byte and mode for mode, no `*-upstream` names anything upstream lacks, `.gitignore` still starts with upstream's lines, and nothing is tracked under the retired `work/zig-src/` |
 | `work-tree` | `check-work-tree-hygiene.sh` | the three workspace trees hold only what their contracts allow: `work/log` (run directories within their keep count, allowed shapes, closed sets of suite and gate names, every `run-<suite>` pointer naming a live run of its own suite), `work/tmp` (one directory per run plus `transient/`, `scratch/` and the cache-lock `locks/`, total and hand-run caps), `work/cache` (the budget-table groups, each within its budget, and no script may reach for the hand-run default pair `{local,global}` instead of naming its role), and `work/tools` (source, so the one thing it may not hold is bytecode: a `__pycache__`/`.pyc` means an entry point ran Python without `lib/dir.sh`) |
+| `case-batches` | `check-case-batches.py` | the tests batch plan covers every case exactly once, no generated root is tracked, and the classifier still accounts for batch + legacy = total |
 | `cache-isolation` | `check-cache-isolation.sh` | a compile never reaches the host cache: the exported global is honoured, a real compile lands in the exported local, and a gate started without cache variables writes nothing into `HOME`/`XDG_CACHE_HOME` |
 | `cache-lock` | `check-cache-lock.sh` | the per-group `flock` refuses a second top-level owner by name, releases on exit, and lets a nested owner reuse only its parent's groups |
 | `ir-verifier` | `check-ir-verifier.sh` | the LLVM verifier stays in the pipeline: `assertions_on` reads `true`, sits outside every `#if`, and gates both `VerifierPass()` sites |
@@ -113,17 +114,17 @@ disagree. None of them writes; anything that writes belongs one level up (see Ro
 
 | tool | how to run | produces |
 |---|---|---|
-| `frame-bytes.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, promotion reasons, the on-demand ratios (`locals-placement: total=… frame=…`, `spills-placement: total=… frame=…`) and the slot-reuse ceiling (`frame_bytes - max_slot_bytes`; exits when `frame != frame_slots` or the slot bytes disagree with the frame table) |
-| `loop-census.py` | `[-jN] [--lost-from PRE_RUN_DIR] [RUN_DIR]` from a run made with `ZIG_CO_IR=pre` (or `opt`; add `ZIG_CO_ZFLAGS='-OReleaseFast'` for an optimization-level reading) | per lowered zfn, whether its CFG has an intra-run cycle at all (`print<cycles>`) and whether LoopInfo recognizes it (`print<loops>`), bucketed `straight` / `natural` / `lost`, each lost row carrying the cycle's size and loop-invariant instruction count; `--lost-from` follows a previous run's lost zfns into a later module pair and buckets them `lost` / `natural` / `gone` / `missing`; exits when the controls find no zfn or no cycle |
-| `corpus-footprint.py` | `[RUN_DIR] [--root DIR]` (defaults to this repository) | the task head and the allocator size class added to the frame counts, plus the head-8 layout projection |
+| `frame-bytes.py` | `<run-dir>` from a per-case run made with `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering"` | frame group totals, promotion reasons, the on-demand ratios (`locals-placement: total=… frame=…`, `spills-placement: total=… frame=…`) and the slot-reuse ceiling (`frame_bytes - max_slot_bytes`; exits when `frame != frame_slots` or the slot bytes disagree with the frame table) |
+| `loop-census.py` | `[-jN] [--lost-from PRE_RUN_DIR] [RUN_DIR]` from a run made with `ZIG_CO_IR=pre` (or `opt`; add `ZIG_CO_ZFLAGS='-OReleaseFast'` for an optimization-level reading); add `ZIG_CO_NO_BATCH=1` for per-case modules, otherwise the case column is the batch unit | per lowered zfn, whether its CFG has an intra-run cycle at all (`print<cycles>`) and whether LoopInfo recognizes it (`print<loops>`), bucketed `straight` / `natural` / `lost`, each lost row carrying the cycle's size and loop-invariant instruction count; `--lost-from` follows a previous run's lost zfns into a later module pair and buckets them `lost` / `natural` / `gone` / `missing`; exits when the controls find no zfn or no cycle |
+| `corpus-footprint.py` | `[RUN_DIR] [--root DIR]` from a per-case `ZIG_CO_NO_BATCH=1` run (defaults to the newest run under this repository) | the task head and the allocator size class added to the frame counts, plus the head-8 layout projection |
 | `spawn-result.py` | `DIR [DIR...]` | the spawn target's return type against the unit's `ZTaskContext.Result` across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
 | `zir-union-layout.zig` | `./zig run --cache-dir work/tmp/scratch/tools-cache work/tools/instruments/zir-union-layout.zig` | the hidden safety tag's offset and width, the premise the ZIR lockstep invariant builds on (the byte dump includes uninitialized padding) |
 
 ## Root tools
 
 One file each. `shape-matrix.py` is the shape suite's driver (`work/run-shape.sh` calls its `gen` and
-`report` modes around the engine; `metrics` and `list` are run by hand), the rest are run by hand
-only. What they write is what tells them apart, and it is also what a reader needs to know before
+`report` modes around the engine; `metrics` and `list` are run by hand), `gen-case-batches.py` is the
+tests wrapper's plan/root generator, and the rest are run by hand only. What they write is what tells them apart, and it is also what a reader needs to know before
 running one: nothing at this level only reads.
 
 | tool | writes | how to run | result |
@@ -132,6 +133,7 @@ running one: nothing at this level only reads.
 | `rename-identifiers.py` | source files | `--file F --map old=new[,old=new...] [--scope-lines START:END] [--allow-merge]`, then `--verify-sweep old[,old...] [--except PREFIX]` | identifier renames with word boundaries and a round-trip proof per file (required by AGENTS.md) |
 | `gen-perf-probe.py` | `tests-probe/` | `deep LEVELS {buried,top,plain} [--width W]` / `suspend-point SUSPEND_POINTS` | the perf cost shapes, one probe per invocation: depth and wide-and-deep (`tests-probe/perf-deep-100-*`), suspend-point-dense (`tests-probe/perf-suspend-point-dense-100.zig`) |
 | `shape-matrix.py` | `tests-shape/` | `gen` / `run` / `report` / `metrics` / `list` | the shape matrix: 12 call-site shapes × 13 result types of legal programs, all of which must pass (`docs/conventions.md` §2) |
+| `gen-case-batches.py` | `tests/.z-batch-*.zig` and the run plan | `--check`, `--plan PATH`, `--max-cases N`, `--gc`; `run-tests.sh` calls it before the engine | groups cases sharing one `ZTaskContext` into hidden batch roots, writes the `case -> unit -> run_arg` plan, and leaves everything it cannot prove compatible as a standalone case |
 
 The generator produced corpora that are now checked in. It is kept because each generated file
 names the tool and the arguments that produced it: the shape is re-derived from the command instead
