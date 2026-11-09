@@ -66,12 +66,6 @@ drive 也按四参调用。内部 lowering 是自洽的（`lowerTypeFn` 对 `cc 
 `airArg`、`addZfnHiddenParamAttrs`、`lowerTypeFn`；`lib/std/zig/AstGen.zig` 的
 `z_hidden_param_count`；`z-spec.md` §2/§4；`docs/discussions/2026-10-28-zfn-user-params-and-abi.md`。
 
-**审计边界（不是 open 条目）**：本轮审计同时核对了帧版式重排、槽位复用、hidden `noalias`/TBAA、
-含挂起循环单入口；它们的判词与重开判据已在 `closed-issues.md`，本文不重复，也不作为上面各条
-的前置条件。低层读数见 `perf-baseline.md` §2.5/§2.18/§2.19。
-
-§2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
-
 ### 1.5 放置判据的维护契约未落盘（open，文档/维护）
 
 **现状（2026-11-09 收口）**：判据侧的四个节点已全部落地——发射序控制流图（`SuspensionGraph`）、
@@ -145,6 +139,111 @@ container/z 操作数时，如果 `OrderWalk`、`SuspensionGraph` 或 `UsersInde
 `classify`、`checkSpawnArgs`；`docs/z-spec.md` §3.1；`docs/closed-issues.md` 的
 「跨挂起存活的判据」与「局部地址放置」；`docs/discussions/2026-11-09-cfg-reachability-placement.md`
 §3、§5、§8；`docs/failure-handling.md` 的 lockstep 门说明。
+
+### 1.6 函数体落空会走进 yielded edge（open，健壮性）
+
+**分类**：发射器尾部的结构契约，不是当前可触发的错值。
+
+**症状**：`emitBody` 收尾的注释写的是“函数体没有 join，落空即继续走进 caller 紧随其后追加的尾部”，
+而 `emitPlan` 改成先 `flushYieldEdges()`（每个 `zcall` 站点的 `store pc = ordinal + 1; z_br yield_label`
+块）再铺 shared done/yield exit pair。于是“函数体落空”的落点从 `done_label: ret .done` 变成第一个
+yielded edge 块：会写一条 resume ordinal 再 `ret .yielded`。
+
+**机理**：Sema 的 AIR 体总以 terminator 或自身以 terminator 收尾的容器结束，所以今天到不了那条
+边；但这条契约既没写进注释也没被断言：新增的 `exit_pair` 只数“恰好两条 native ret、各自紧跟
+done/yield 标签”，而落空不改这两个数；`checkEmitOrder` 的支配校验甚至会照 `collectBlockTargets`
+的“无 terminator 就落进下一块”把这条边接上，于是它看起来跟普通边一样。
+
+**修法**：二选一。① 把 `flushYieldEdges()` 挪到 exit pair **之后**（label id 与位置无关：
+`checkEmittedBody` 按 id 建块表，`zcall-pc-store` 门断言的是“store 在 yielded 目标块、该块只有
+call 块一个前驱”，与块位置无关）；② 保持顺序，把落空变成显式跳（`join == null` 时也追加
+`z_br done_label`），或对“body 0 不以 branch 收尾”加一条 `abortCompilation`。
+
+**验收**：`emitBody` 尾部的注释按新顺序改写（现状描述，不写变更史）；`tests/zcall-pc-store.zig`、
+`tests/zcall-tail-cancel-*.zig` 与门 `zcall-pc-store`、`zcall-tail-cancel` 仍绿；若选 ②，用
+`tests-probe/` 先证伪再转正一条断言。
+
+**不做什么**：不为这条边加 shadow 门；不改 emitter 的两条 native ret 形状。
+
+**回归钉**：门 `zcall-pc-store`（它已断言 yielded edge 块的前驱集合 = {call 块}，落空边一旦接进去
+就红）；`checkEmittedBody` 的 `exit_pair` 块。
+
+### 1.7 `SuspensionGraph.resumes_can_reach` 没有读者（open，代码卫生与编译期成本）
+
+**分类**：死状态，不改任何判定；影响的是每次定义查询的扫描量与读代码的人。
+
+**症状**：这张 `node_count × words` 的行集在 `buildSuspensionGraph` 里分配、置零、按每个挂起点的
+续点播种，并参与那份 `while (changed)` 不动点，但**没有任何读者**：`separation` 用的是
+`ensureScratch` 里按定义现算的 `cut_rows`。
+
+**机理**：判据从“两张全局表（`can_reach_suspend` ∩ `resumes_can_reach`）”收敛成“一张全局表 ∩
+一张按定义剪枝的行集”时，`cut_rows` 接替了 `resumes_can_reach` 的位置，后者没跟着退役。它还把
+`changed` 置真，因此每次 sweep 都可能多跑一轮；而 `ensureScratch` 每换一个定义就重算一遍，这笔
+成本乘在“定义数 × 节点数 × words”上。`SuspensionGraph` 的字段注释现在把它与 `can_reach_suspend`
+并列描述成“回答每个放置规则的那两行”，读者会顺着注释去找它的消费者。
+
+**修法**：二选一。① 删字段、删播种、删那半 sweep，并把 `separation` 的 doc 改成“一张 `cut_rows`
+表按定义重建”；② 让 `ensureScratch` 以它为基础（复制 use 所在节点的行再剪 def 路径），省掉每次
+定义的整轮前向传播。
+
+**验收**：`run-tests`/`run-reject`/`run-unit`/`gates` 全绿，且 `alloc-placement`、`spills-placement`、
+`locals-placement`、`frame-bytes` 的读数逐项不变（这条只改分析过程，不该改任何判定）。
+
+**回归钉**：无新钉子；`local-address-reach` 与 `live-across-suspend-reach` 的计数必须逐字节一致。
+
+### 1.8 `bodyIsInLoop` 缺失属主 body 时的回退方向与注释相反（open，保守方向一致性）
+
+**分类**：一致性（代码与注释相反），代价只在性能；不影响正确性。
+
+**症状**：`body_tree.body_of.get(owner) orelse return false` 在“找不到属主 body”时回答“不在环里”，
+而同一函数开头的注释写的是“owner 关系成环是 body-tree bug，按环内处理才是放置的保守答案”。
+
+**机理**：环判定的两个方向代价不同：误判“在环内” ⇒ 该形参保留序言 load（一次 drive 一条，退化到
+旧基线）；误判“不在环内” ⇒ per-reader load 落进循环（每轮一条）。正确性不受影响（形参槽
+write-once，per-reader load 仍支配自己的读者），所以这是一条“读者会按注释改代码”的不一致。
+
+**修法**：让代码跟注释一致（缺失属主 body ⇒ `return true`），或把注释改成“缺属主 body ⇒ 视为
+不在环内，代价是每轮一条 load”并写明为什么接受。
+
+**验收**：门 `zfn-param-load` 四例三落点不变（`late` 的读者块、`loop` 的 `Entry`、`both` 的两侧）。
+
+**回归钉**：门 `zfn-param-load`；`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig`。
+
+### 1.9 `exit_pair` 断言靠 `||` 短路才不越界（open，可读性）
+
+**分类**：自检断言的可读性，不是缺陷。
+
+**症状**：`tagOf(sema, body[done_at + 1])` 只在 `native_ret_positions[0] == done_at + 1` 时求值
+（`or` 短路），此时下标必有效；yield 那侧同理。逻辑对，但 grep 不到任何“这个下标没检查、靠什么
+保证”的说明，改这个断言的人会以为漏了边界检查。
+
+**机理**：断言本身在写一条“恰好两条 native ret、各自紧跟 done/yield 标签”的结构性质，`or` 的
+求值顺序是这条性质的一部分（相等 ⇒ 位置存在），不是顺手写法。
+
+**修法**：显式写出 `done_at + 1 < body.len` 前置，或在该分支上补一句注释说明短路是刻意的。
+
+**验收**：`./work/build.sh` 绿；无行为变化。
+
+### 1.10 `SuspensionGraph` 没有单测（open，测试缺口）
+
+**分类**：测试覆盖缺口，不是已知缺陷。
+
+**症状**：五个放置站点收敛到 `separation` 一个判定、`LocalPromotionReason` 从六条降到五条、
+`live-across-suspend` 只在“发射序看不出的那一种”上打，但单测数前后都是 76/76，`SuspensionGraph`
+一行单测也没有。
+
+**机理**：`separation`/`ensureScratch` 是纯切片运算（`reach`/`cut_rows` 位集 ＋ `pos_of` 一张
+`InstTable`），设计档里那四条实现期修正正是“边界形状”：绕回定义的路径剪枝、种子不落在 def 上、
+cleanup 体不可达时按发射序、`witness >= use` 判回边。语料只能通过 `alloc-placement` /
+`spills-placement` 的计数间接观察；把剪枝写成“def 在 loop 里才剪”会让 `switch_dispatch` 形状
+静默丢精度而全绿。相比之下 `brNamesContainer` 这种小得多的规则已经有单测。
+
+**修法**：手搓 `SuspensionGraph`（字段都是普通切片）＋一个只填 `pos_of` 与 `suspend_points` 的
+`OrderWalk` 桩，为四条修正各写一条 `test`；`ensureScratch` 不需要 `Sema`。
+
+**验收**：`./work/run-unit.sh` 单测数上升且新例全绿；不放宽任何既有语料或门。
+
+**回归钉**：四条新 `test` 块本身；门 `live-across-suspend-reach`、`local-address-reach` 的计数不变。
 
 **审计边界（不是 open 条目）**：本轮审计同时核对了帧版式重排、槽位复用、hidden `noalias`/TBAA、
 含挂起循环单入口；它们的判词与重开判据已在 `closed-issues.md`，本文不重复，也不作为上面各条
@@ -220,8 +319,11 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 **662/663**，唯一 `resume-after-done-panics` 是 Debug/ReleaseSafe-only 的 guard panic 用例（Fast 无
 safety guard，按设计不适用）；`-OReleaseSmall` 未在本指纹复跑。
 
-语料 **661 例**（新增 `zcall-pc-store`、`zcall-tail-cancel-pure`、
-`zcall-tail-cancel-cleanup`、`zcall-tail-effect` 四例）；reject 语料 **98 例**。门新增
+语料 **663 例**（本轮新增 16 例）：`zcall-pc-store`、`zcall-tail-cancel-{pure,cleanup}`、
+`zcall-tail-effect` 四例钉 pc store 与 cancel guard；
+`local-derived-address-{same-segment,cross-segment,loop-carried}`、`local-call-return-address`、
+`local-drive-arg-{same-run,cross-segment}`、`local-br-block-result`、`local-loop-exit-not-carried`、
+`zfn-param-{late-done,sparse-read,loop-switch,both-mut}` 十二例钉放置；reject 语料 **98 例**。门新增
 `zcall-pc-store` 与 `zcall-tail-cancel`，前者读 yielded 边的 pc store 位置，后者读纯 tail 的
 guard 省略与保留 guard 的 `{1, 2000}` 权重。帧字节与放置读数见 `perf-baseline.md` §2.19；
 本项的 AIR/IR 与权重读数见 §2.22。

@@ -20,7 +20,13 @@ pin is that each side of the rule is reached somewhere in the case.
 `local-br-block-result` covers the one value the escape table used to close: a pointer delivered through
 a block's result. The branch hands the value to the block and the block's result is what the later
 consumer names, so the address stays inside the closure -- the placement question is only whether a
-suspension stands between the storage and a read, which is why the case has one zfn of each kind.
+suspension stands between the storage and a read, which is why the case has one zfn of each kind plus
+the shape whose read the loop carries back around a suspension.
+
+`local-derived-address-cross-segment` also holds the two cell shapes: an address stored into a source
+`var p: *T` before the yield and read through it after. Those follow the cell state machine (`store`
+into an alloc cell, `load` back out of it) rather than a bare derived pointer, which is why the case
+counts both the cell and its pointee.
 """
 
 import re
@@ -58,14 +64,16 @@ EXACT = {
     # and one that kept the second on the stack reads 1.
     "local-loop-exit-not-carried": {"total": 6, "stack": 2, "frame": 4},
     "local-derived-address-same-segment": {"total": 5, "stack": 5, "frame": 0},
-    "local-derived-address-cross-segment": {"total": 6, "stack": 0, "frame": 6},
+    "local-derived-address-cross-segment": {"total": 10, "stack": 0, "frame": 10},
     "local-derived-address-loop-carried": {"total": 2, "stack": 0, "frame": 2},
     "local-drive-arg-same-run": {"total": 1, "stack": 1, "frame": 0},
     "local-drive-arg-cross-segment": {"total": 1, "stack": 0, "frame": 1},
     "local-call-return-address": {"total": 1, "stack": 0, "frame": 1},
-    # One local per zfn: the block-result address read after the yield is promoted, the one whose
-    # reads all precede the yield stays. Treating a block result as an escape reads 0/2 here.
-    "local-br-block-result": {"total": 2, "stack": 1, "frame": 1},
+    # Four locals: the block-result address read after the yield, the one whose reads all precede the
+    # yield, and the two the loop-carried shape promotes (its accumulator is read after the yield and
+    # its counter is written on the far side of it). Treating a block result as an escape reads 0/4
+    # here, and losing the back-edge clause reads 2/4.
+    "local-br-block-result": {"total": 4, "stack": 1, "frame": 3},
 }
 
 
@@ -101,6 +109,8 @@ def main() -> int:
     br_text = pins.text("local-br-block-result")
     if "local-promotion: reason=crosses_suspend" not in br_text:
         faults.append("local-br-block-result: crosses_suspend reason not reached")
+    if "live-across-suspend: kind=local" not in br_text:
+        faults.append("local-br-block-result: no crossing the loop carries back")
     if "address_outlives_run" in br_text:
         faults.append("local-br-block-result: a block result is still read as an escape")
     if faults:
