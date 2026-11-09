@@ -43,13 +43,16 @@ Four checks:
       and the relation between them (the word a table starts past, the order
       two runs appear in, the operands both sides must name). A row without a
       pin, or a pin without a row, is a convention nobody checked.
-  body_tag_agreement: the tags that own a child body have to be the same set on
-      three sides: the extra records Air.zig declares a body length for (upstream
-      derived, read through the liveness arms and the helpers they call), the tags
-      the body tree registers a body for, and the emitter's container tag list. A
-      container the body tree walks but the emitter does not know gets no join label,
-      and one the emitter knows but the body tree does not walk is a label for a body
-      that does not exist.
+  body_tag_agreement: the tags that own a *container* child body have to be the same
+      set on three sides: the extra records Air.zig declares a body length for (upstream
+      derived, read through the liveness arms and the helpers they call), the tags whose
+      `walkBody` prong registers a body through `addBody`, and the emitter's container tag
+      list. A container the body tree walks but the emitter does not know gets no join label,
+      and one the emitter knows but the body tree does not walk is a label for a body that
+      does not exist. The cancel cleanup is deliberately outside that equality: its host is
+      the `z_call` site's own payload (a member-range pair, not an upstream body length) and
+      the emitter lays it down from the cancel arm, so that pair is pinned directly -- the
+      tree tables a `.cleanup_body` from the site payload and `emitCancelGuard` splices it.
   skip_zero_ref: a skip arm must walk nothing and upstream must read nothing
       for the tag (no operands, no Ref extra). A skip arm is one that calls no
       walker method and returns the constant result that says so; the else arm
@@ -352,12 +355,44 @@ def body_shapes(air_file):
 
 
 def body_tree_tags(lower_file):
-    """Return the tags BodyTree.walkBody registers a child body for."""
+    """Return the tags BodyTree.walkBody registers a container body for.
+
+    A prong counts when it calls `addBody`. `walkBody` also has prongs that do work for a tag
+    without owning a container body (`.z_call` records the site whose payload names a cancel
+    cleanup, which `run` tables after this walk): counting every prong would report that tag as a
+    container and hide the distinction behind a coincidence.
+    """
     tags = set()
-    for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkBody"):
-        if not is_else:
-            tags.update(prong_tags)
+    for prong_tags, span, is_else in indexed_prongs(lower_file, "walkBody"):
+        if is_else:
+            continue
+        if not lower_file.expr.calls_named(span, "addBody"):
+            continue
+        tags.update(prong_tags)
     return tags
+
+
+def cleanup_host_pins(lower_file):
+    """Return whether both sides of the cancel-cleanup pairing are still stated.
+
+    The cleanup is the one body the tree tables with no upstream record: its host is the `z_call`
+    site's payload (a member-range pair, not a body length), and the emitter lays it down from that
+    site's cancel arm. The container equality above is a container rule, so this pairing is pinned
+    instead of being assumed absent: the tree tables it and the emitter splices it.
+    """
+    tables_it = False
+    splices_it = False
+    for function in lower_file.record["functions"]:
+        span = function["body_span"]
+        if function["name"] == "run":
+            for call in lower_file.expr.calls_named(span, "addBody"):
+                if ".cleanup_body" in lower_file.expr.parts(call):
+                    tables_it = True
+        elif function["name"] == "emitCancelGuard":
+            for call in lower_file.expr.calls_named(span, "childBodyId"):
+                if ".cleanup_body" in lower_file.expr.parts(call):
+                    splices_it = True
+    return tables_it, splices_it
 
 
 def unsupported_wording_tags(lower_file):
@@ -908,6 +943,15 @@ def main(argv: list[str]) -> int:
             problems.append(f"body tags: {name} is missing {missing} that upstream reads a body for")
         if extra:
             problems.append(f"body tags: {name} claims {extra}, which own no body upstream")
+    tables_it, splices_it = cleanup_host_pins(lower_file)
+    if not tables_it:
+        problems.append(
+            "body tags: BodyTree.run no longer tables a .cleanup_body from its site payload"
+        )
+    if not splices_it:
+        problems.append(
+            "body tags: emitCancelGuard no longer splices the site's .cleanup_body"
+        )
 
     if problems:
         print("FAIL: operand walk out of lockstep with liveness:")

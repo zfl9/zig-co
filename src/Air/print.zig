@@ -818,9 +818,13 @@ const Writer = struct {
 
     fn writeZCall(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
-        const extra = w.air.extraData(Air.Call, ty_pl.payload).data;
+        const z_call_payload = w.air.extraData(Air.ZCall, ty_pl.payload).data;
         try w.writeType(s, ty_pl.ty.toType());
-        try s.print(", args_len={d}", .{extra.args_len});
+        try s.print(", args_len={d}, inner=", .{z_call_payload.args_len});
+        try w.writeInstIndex(s, z_call_payload.inner_call, false);
+        if (z_call_payload.cleanup_len != 0) {
+            try s.print(", cleanup={{ {d}, {d} }}", .{ z_call_payload.cleanup_off, z_call_payload.cleanup_len });
+        }
     }
 
     fn writeCall(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {

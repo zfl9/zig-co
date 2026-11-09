@@ -7754,12 +7754,12 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
 
 /// z-dialect: cancel cleanup range for one `zcall` site. The clone range is analyzed into a side
 /// sub-block, never inline: normal flow must not run it, and no AIR z instruction is emitted (the flat
-/// emitter splices the recorded indices onto the cancel arm of the site's done path). The range
-/// is referenced by no body, so the lowering must treat its members as live instructions.
+/// emitter splices the recorded indices onto the cancel arm of the site's done path). No AIR
+/// instruction references the range either: it is written into the site's own `z_call` payload, and
+/// the lowering tables it as a body from there and treats its members as live instructions.
 /// A z instruction with no associated site degrades to a skip, which is the behavior without any cleanup
 /// at all. Returns void, like the `.@"defer"` case, which likewise emits nothing itself.
 fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
-    const zcu = sema.pt.zcu;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_cleanup;
     const cleanup_body = sema.code.bodySlice(inst_data.index, inst_data.len);
     // The anchor names the `zcall` site this instruction follows in the ZIR stream, so it belongs
@@ -7789,16 +7789,20 @@ fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErr
     // instead of after it. The list is not contiguous with the AIR table and does not need to
     // be: a defer body holding an inline block registers that block's body in a list of its own,
     // and the container instruction already accounts for it.
+    //
+    // The range goes onto the site's own payload, not into a side table: the relation is
+    // AIR-to-AIR, so it lives and dies with the instruction. That is what keeps a rollback honest
+    // -- restoring the `air_extra` prefix restores the range, because the payload was written
+    // before the members were appended -- and what lets the site's body tree entry name its owner
+    // without a second lookup keyed by function and site.
     const members = sub.instructions.items;
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @intCast(members.len));
     const off: u32 = @intCast(sema.air_extra.items.len);
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    try zcu.z_cleanup_ranges.put(sema.gpa, .{
-        .func = sema.func_index,
-        .owner = owner,
-    }, .{ .off = off, .len = @intCast(members.len) });
+    const owner_inst = owner.toIndexAllowNone() orelse
+        @panic("zcall cleanup anchor is not an instruction");
+    const owner_payload = sema.air_instructions.items(.data)[@intFromEnum(owner_inst)].ty_pl.payload;
+    Air.setZCallCleanupRange(&sema.air_extra, owner_payload, .{ .off = off, .len = @intCast(members.len) });
     return .void_value;
 }
 
@@ -8052,20 +8056,23 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     if (inner_pos == block.instructions.items.len) inner_pos = call_start;
     block.instructions.items.len = inner_pos;
 
-    // outer `.z_call` z instruction: UserRet type; payload = Call{args_len} + one trailing
-    // word holding the inner `.call`'s instruction Index (callee + args all live on
-    // inner, the z instruction owns no duplicates). Method syntax contributes one extra
-    // argument: the receiver, which analyzeCall prepends from `args_info`'s bound arg
-    // and the call site must copy like any other.
+    // outer `.z_call` z instruction: UserRet type; payload = ZCall{args_len, inner_call,
+    // cleanup range}. The inner call's index is what the pass re-emits; callee + args all live on
+    // it, so the z instruction owns no duplicates. Method syntax contributes one extra argument:
+    // the receiver, which analyzeCall prepends from `args_info`'s bound arg and the call site must
+    // copy like any other. The cleanup range starts empty: `zirZDeferCleanup` fills it in when
+    // AstGen follows this site with the live plain defers' clone.
     const bound_args: u32 = switch (args_info) {
         .zir_call => |call| @intFromBool(call.bound_arg != .none),
         else => 0,
     };
-    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
-    const z_inst_payload = sema.addExtraAssumeCapacity(Air.Call{
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, std.meta.fields(Air.ZCall).len);
+    const z_inst_payload = sema.addExtraAssumeCapacity(Air.ZCall{
         .args_len = @intCast(args_len + z_hidden_param_count + bound_args),
+        .inner_call = inner_idx,
+        .cleanup_off = 0,
+        .cleanup_len = 0,
     });
-    sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)));
     const z_inst = try block.addInst(.{
         .tag = .z_call,
         .data = .{ .ty_pl = .{
@@ -38141,7 +38148,7 @@ fn payloadToExtraItems(data: anytype) [@typeInfo(@TypeOf(data)).@"struct".fields
         val.* = switch (field.type) {
             u32 => @field(data, field.name),
             i32, Air.CondBr.BranchHints, Air.ZCondBr.BranchHints, Air.Asm.Flags => @bitCast(@field(data, field.name)),
-            Air.Inst.Ref, InternPool.Index => @intFromEnum(@field(data, field.name)),
+            Air.Inst.Ref, Air.Inst.Index, InternPool.Index => @intFromEnum(@field(data, field.name)),
             else => @compileError("bad field type: " ++ @typeName(field.type)),
         };
     }

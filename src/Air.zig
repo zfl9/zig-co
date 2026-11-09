@@ -925,11 +925,11 @@ pub const Inst = struct {
         /// Result type = ResumeArg (the @yield expression value).
         z_yield,
         /// `zcall callee(args)`: in-frame inline call z instruction. Uses the `ty_pl` field with
-        /// the `Call` payload (args_len = user args + 3 hidden) plus one trailing word: the inner
-        /// `.call`'s instruction index (an `Index`, not a `Ref`). Sema cuts that call out of the
-        /// block flow, so no body owns it and callee + args stay in its own argument table: the
-        /// z instruction names it structurally and owns no operand. Result type = UserRet (ty
-        /// field stored explicitly; the pass builds result slots from ty).
+        /// the `ZCall` payload: the inner `.call`'s instruction index (an `Index`, not a `Ref`),
+        /// the site's cancel-cleanup member range, and the call's argument count. Sema cuts the
+        /// inner call out of the block flow, so no body owns it and callee + args stay in its own
+        /// argument table: the z instruction names it structurally and owns no operand. Result
+        /// type = UserRet (ty field stored explicitly; the pass builds result slots from ty).
         z_call,
         /// `@spawn(alloc, f, args)`: task creation z instruction. Uses the `ty_pl` field with the
         /// `ZSpawn` payload. Result type = `!*@Task()`. size backfilled by the pass.
@@ -1313,6 +1313,48 @@ pub const DbgInlineBlock = struct {
 pub const Call = struct {
     args_len: u32,
 };
+
+/// z-dialect `zcall` payload (stored in extra, passed via `ty_pl.payload`): the call the site
+/// re-emits, the inner `.call` Sema analyzed, and the member range of the site's cancel cleanup.
+///
+/// The site owns no operand. Callee and arguments stay on the inner `.call`'s own argument table,
+/// so no body lists that instruction and the site names it structurally here.
+///
+/// The cleanup members cannot follow this struct the way a container's body follows its payload:
+/// Sema analyzes the cleanup after the site's payload is written, and AIR has no renumbering, so
+/// the range names members appended to `extra` later. `cleanup_len == 0` means the site had no
+/// live plain defer (an empty cleanup is never recorded) and `cleanup_off` is then meaningless.
+/// `setZCallCleanupRange` is the only writer of the pair.
+pub const ZCall = struct {
+    /// The inner call's argument count: the user arguments, the hidden tail, and a method
+    /// receiver.
+    args_len: u32,
+    /// The inner `.call`'s instruction index. An `Index`, not a `Ref`: it has no operand slot.
+    inner_call: Inst.Index,
+    cleanup_off: u32,
+    cleanup_len: u32,
+
+    /// The pair `setZCallCleanupRange` re-points, so a caller can name a range without two
+    /// positional words.
+    pub const Cleanup = struct { off: u32, len: u32 };
+
+    /// Word offset of one payload field from the payload start: `extraData` lays fields in
+    /// declaration order, so a field's index is its word.
+    fn wordOf(comptime name: []const u8) u32 {
+        return std.meta.fieldIndex(ZCall, name) orelse
+            @compileError("no such ZCall field: " ++ name);
+    }
+};
+
+/// z-dialect: re-point one `z_call`'s cancel cleanup at a replacement member range, in place. This
+/// is the only writer of the pair, and it writes below the payload the site was created with --
+/// inside the prefix an `AirSnapshot` copies -- so a rollback that restores `air_extra` restores the
+/// old range with it instead of needing a second ledger. The caller appends the replacement members
+/// first and then passes the live list, never a slice taken before that append.
+pub fn setZCallCleanupRange(extra: *std.ArrayListUnmanaged(u32), payload: u32, range: ZCall.Cleanup) void {
+    extra.items[payload + ZCall.wordOf("cleanup_off")] = range.off;
+    extra.items[payload + ZCall.wordOf("cleanup_len")] = range.len;
+}
 
 /// z-dialect `@spawn` z instruction payload (stored in extra, passed via `ty_pl.payload`):
 /// the values Sema derived for the site, followed by the trailing `init` arguments. At expansion
@@ -1886,7 +1928,7 @@ pub fn extraData(air: Air, comptime T: type, index: usize) struct { data: T, end
     inline for (fields) |field| {
         @field(result, field.name) = switch (field.type) {
             u32 => air.extra.items[i],
-            InternPool.Index, Inst.Ref => @enumFromInt(air.extra.items[i]),
+            InternPool.Index, Inst.Ref, Inst.Index => @enumFromInt(air.extra.items[i]),
             i32, CondBr.BranchHints, ZCondBr.BranchHints, Asm.Flags => @bitCast(air.extra.items[i]),
             else => @compileError("bad field type: " ++ @typeName(field.type)),
         };

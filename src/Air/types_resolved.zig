@@ -383,14 +383,18 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 for (args) |arg| if (!checkRef(arg, zcu)) return false;
             },
 
-            // z-dialect: the `zcall` z instruction payload is Call{args_len} (ty_pl) plus the
-            // inner call's instruction index. Sema cuts that inner call out of the block flow, so no
-            // body walk reaches it; the pass re-reads callee+args from it, so validate the orphan's
-            // shape and operands here (the same checks the `.call` arm above applies).
+            // z-dialect: the `zcall` z instruction payload is `ZCall`, whose `inner_call` names the
+            // call Sema cut out of the block flow; no body walk reaches it, and the pass re-reads
+            // callee+args from it, so validate the orphan's shape and operands here (the same
+            // checks the `.call` arm above applies). The cleanup range names an `air_extra` body
+            // whose members the pass reads back as instructions, so its extent is checked against
+            // the table here: a pair running past the end would make the body tree read past it.
             .z_call => {
-                const extra = air.extraData(Air.Call, data.ty_pl.payload);
+                const z_call_payload = air.extraData(Air.ZCall, data.ty_pl.payload).data;
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
-                const inner: Air.Inst.Index = @enumFromInt(air.extra.items[extra.end]);
+                const cleanup_end: usize = @as(usize, z_call_payload.cleanup_off) + z_call_payload.cleanup_len;
+                if (cleanup_end > air.extra.items.len) return false;
+                const inner = z_call_payload.inner_call;
                 if (air.instructions.items(.tag)[@intFromEnum(inner)] != .call) return false;
                 const inner_op = air.instructions.items(.data)[@intFromEnum(inner)].pl_op;
                 const inner_extra = air.extraData(Air.Call, inner_op.payload);

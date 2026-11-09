@@ -450,7 +450,8 @@ const BodyKind = enum {
     case_body,
     switch_else,
     inline_body,
-    /// A cancel cleanup recorded in `z_cleanup_ranges`; no container owns it.
+    /// A cancel cleanup: the members a `z_defer_cleanup` registered for one `zcall` site. Its
+    /// owner is that site's `z_call` instruction, and the member range lives in the site's payload.
     cleanup_body,
 
     /// The container's name in a `body-walk-<name>-body` origin. Only the three container kinds
@@ -465,14 +466,12 @@ const BodyKind = enum {
     }
 };
 
-/// The second identifier a body's kind may need: a switch case body is keyed by its case index, a
-/// cancel cleanup by its position in `cleanup_ranges`. Every other kind carries `.none`, so a reader
-/// that asks for the wrong key fails loud instead of indexing the other table with a number that
-/// happens to be in range.
+/// The second identifier a body's kind may need: a switch case body is keyed by its case index.
+/// Every other kind carries `.none`, so a reader that asks for the wrong key fails loud instead of
+/// indexing another table with a number that happens to be in range.
 const BodyKey = union(enum) {
     none,
     case_idx: u32,
-    cleanup_ordinal: u32,
 };
 
 /// z-dialect layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
@@ -1384,14 +1383,10 @@ fn publishedDriveStatusTy(zcu: *Zcu) ?Type {
 /// A violation panics (`abortCompilation`): an AIR table contradicting itself is the pass breaking
 /// its own invariant, never a shape a program can have.
 fn assertLoweredAir(sema: *const Sema) void {
+    // Cleanups are bodies this pass lays down too, and the expansion paths rewrite one when a z
+    // instruction inside a `defer` expands, so the self-description check reaches them through
+    // the sites that own them -- the same `.z_call` arm the search and the locator use.
     assertBodyShape(sema, airViewOf(sema).getMainBody(), 0);
-    // A cleanup is a body this pass lays down too, and the expansion paths rewrite one when a
-    // z instruction inside a `defer` expands, so the self-description check has to reach
-    // them: otherwise a rewrite that left a cleanup pointing outside itself would be walked as if
-    // it were consistent.
-    var bodies = CleanupBodyIter.init(sema);
-    defer bodies.deinit();
-    while (bodies.next()) |body| assertBodyShape(sema, body.members, 0);
 }
 
 /// Walk one laid-down body and its containers, checking that every member names an instruction the
@@ -1430,6 +1425,20 @@ fn assertBodyShape(
                 assertBodyShape(sema, switch_case.body, depth + 1);
             }
             assertBodyShape(sema, case_iter.elseBody(), depth + 1);
+            continue;
+        }
+        // A cancel cleanup is not a container body: its range lives in the site's payload and an
+        // expansion re-points it, so a rewrite that left it pointing outside itself is caught here
+        // rather than by the emitter reading past the table.
+        if (tag == .z_call) {
+            const z_call_payload = airViewOf(sema).extraData(
+                Air.ZCall,
+                sema.air_instructions.items(.data)[idx].ty_pl.payload,
+            ).data;
+            if (z_call_payload.cleanup_len != 0) {
+                const cleanup_body = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+                assertBodyShape(sema, cleanup_body.get(), depth + 1);
+            }
             continue;
         }
         const children = childrenOf(sema, inst) orelse
@@ -2339,20 +2348,14 @@ fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?BodyRe
 /// dangle it.
 fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?BodyRef {
     const info = body_tree.bodies.items[body_id];
-    // A cleanup has no owner container: its members are the ones Sema recorded for the site, in the
-    // `air_extra` shape every other body uses.
-    if (info.body_kind == .cleanup_body) {
-        const ordinal = switch (info.key) {
-            .cleanup_ordinal => |ordinal| ordinal,
-            else => abortCompilation("cleanup body without a cleanup ordinal", .{}),
-        };
-        const range = body_tree.cleanup_ranges.items[ordinal];
-        return bodyRefOf(sema, @ptrCast(sema.air_extra.items[range.off..][0..range.len]));
-    }
     const owner = info.owner orelse return null;
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
     switch (info.body_kind) {
+        // A cleanup's members are the ones Sema recorded for the site, in the same `air_extra`
+        // shape every other body has; the site's payload names the range, so the re-point every
+        // expansion does is visible here without a table to keep in step.
+        .cleanup_body => return cleanupBodyOf(sema, owner),
         .block_body, .loop_body => {
             const block_extra = view.extraData(Air.Block, datas[@intFromEnum(owner)].ty_pl.payload);
             return borrowBody(sema, block_extra.end, block_extra.data.body_len);
@@ -2395,7 +2398,6 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
         },
         .switch_else => return switchArmOf(sema, owner, null),
         .main => return null,
-        .cleanup_body => abortCompilation("cleanup body reached the owner-payload switch", .{}),
     }
 }
 
@@ -2457,9 +2459,11 @@ fn decodeCallSite(
         return .{ .failure = decodeAirFailure("decode") };
     }
     const child_result_ty: Type = datas[@intFromEnum(z_inst)].ty_pl.ty.toType();
-    const z_inst_payload = datas[@intFromEnum(z_inst)].ty_pl.payload;
-    const z_call_extra = airViewOf(sema).extraData(Air.Call, z_inst_payload);
-    const inner_call_inst: Air.Inst.Index = @enumFromInt(sema.air_extra.items[z_call_extra.end]);
+    const z_call_payload = airViewOf(sema).extraData(
+        Air.ZCall,
+        datas[@intFromEnum(z_inst)].ty_pl.payload,
+    ).data;
+    const inner_call_inst = z_call_payload.inner_call;
     if (tags[@intFromEnum(inner_call_inst)] != .call) {
         return .{ .failure = decodeAirFailure("decode") };
     }
@@ -2848,8 +2852,7 @@ fn Walker(comptime SemaPtr: type) type {
             const tags = walker.sema.air_instructions.items(.tag);
             if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
             const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(z_inst)].ty_pl.payload;
-            const inner_call_off = airViewOf(walker.sema).extraData(Air.Call, payload).end;
-            const inner_call_inst: Air.Inst.Index = @enumFromInt(walker.sema.air_extra.items[inner_call_off]);
+            const inner_call_inst = airViewOf(walker.sema).extraData(Air.ZCall, payload).data.inner_call;
             const inner_tag = tags[@intFromEnum(inner_call_inst)];
             switch (inner_tag) {
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {},
@@ -3147,11 +3150,12 @@ fn Walker(comptime SemaPtr: type) type {
                 .loop,
                 => return .{ .ok = true, .found = false },
                 // ty_pl + z z instruction:
-                // zcall = Call{args_len} payload + one trailing word, which is the inner `.call`'s
-                // instruction index (an `Index`, not a `Ref`): Sema cuts that call out of the block
-                // flow, so no body owns it and callee + args stay in its own argument table, walked by
-                // `visitCallArgs` right after this arm returns. The z instruction owns no
-                // operand of its own here.
+                // zcall = ZCall{args_len, inner_call, cleanup_off, cleanup_len}, where `inner_call`
+                // is the inner `.call`'s instruction index (an `Index`, not a `Ref`): Sema cuts that
+                // call out of the block flow, so no body owns it and callee + args stay in its own
+                // argument table, walked by `visitCallArgs` right after this arm returns. The z
+                // instruction owns no operand of its own here; the cleanup words name an
+                // `air_extra` body that the site's cancel arm enters.
                 .z_call => return .{ .ok = true, .found = false },
                 // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len} plus
                 // the init arguments trailing that struct: the decode lives in `extra()`, where the
@@ -3385,69 +3389,6 @@ test "the narrow window table names each tag once and stays inside the payload" 
 
 // ==== Self-verification asserts ====
 
-/// One cancel cleanup: the `zcall` site whose cancel arm runs it, and the `air_extra` range that
-/// holds its members. Sema records one per site while it analyzes the body, behind `comp.mutex`,
-/// and the expansion paths re-point a range when they splice a cleanup (the members themselves are
-/// this function's own `air_extra`, which only its analysis writes).
-const FuncCleanup = struct { key: Zcu.ZCleanupKey, range: Zcu.ZCleanupRange };
-
-/// One registered cancel-cleanup body: `key` names the owning site, `range` locates the members in
-/// `air_extra`, and `members` is that slice -- the shape every other AIR body has.
-const CleanupBody = struct {
-    key: Zcu.ZCleanupKey,
-    range: Zcu.ZCleanupRange,
-    members: []const Air.Inst.Index,
-};
-
-/// Iterator over the cancel-cleanup bodies one function registered, in map order, holding
-/// `comp.mutex` for the whole walk.
-///
-/// The lock is load-bearing rather than decorative: a callee's analysis runs further down this
-/// thread's stack (`ensureFuncBodyUpToDate`) and can grow the table mid-walk, so the iterator and
-/// every slice it hands out have to stay inside the locked window. Callers must therefore neither
-/// take the mutex nor analyse anything while iterating. Empty ranges are skipped here: the table can
-/// hold one and no caller wants it.
-const CleanupBodyIter = struct {
-    sema: *const Sema,
-    it: std.AutoArrayHashMapUnmanaged(Zcu.ZCleanupKey, Zcu.ZCleanupRange).Iterator,
-
-    fn init(sema: *const Sema) CleanupBodyIter {
-        sema.pt.zcu.comp.mutex.lock();
-        return .{ .sema = sema, .it = sema.pt.zcu.z_cleanup_ranges.iterator() };
-    }
-
-    fn deinit(self: *CleanupBodyIter) void {
-        self.sema.pt.zcu.comp.mutex.unlock();
-    }
-
-    fn next(self: *CleanupBodyIter) ?CleanupBody {
-        while (self.it.next()) |entry| {
-            if (entry.key_ptr.func != self.sema.func_index) continue;
-            const range = entry.value_ptr.*;
-            if (range.len == 0) continue;
-            return .{
-                .key = entry.key_ptr.*,
-                .range = range,
-                .members = @ptrCast(self.sema.air_extra.items[range.off..][0..range.len]),
-            };
-        }
-        return null;
-    }
-};
-
-/// Copy the cleanups of one function in map order -- the order in which the body tree tables the
-/// cleanup bodies, so both tables number the i-th entry the same way. The copy is what survives the
-/// unlock; `CleanupBodyIter` says why the walk itself has to stay inside it.
-fn copyFuncCleanups(
-    sema: *const Sema,
-    out: *std.ArrayListUnmanaged(FuncCleanup),
-    gpa: std.mem.Allocator,
-) Zcu.SemaError!void {
-    var bodies = CleanupBodyIter.init(sema);
-    defer bodies.deinit();
-    while (bodies.next()) |body| try out.append(gpa, .{ .key = body.key, .range = body.range });
-}
-
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
 /// but success, so a failed attempt leaves its z instructions in place, where the pass names
 /// them and fails the compilation -- an unlowered instruction names its tag, a rolled-back body names the
@@ -3459,18 +3400,14 @@ fn copyFuncCleanups(
 /// BodyRef.get's length check loud, in every build mode. Side maps are attempt-locals too;
 /// globals are dropped explicitly by the caller (dropFrameKeys).
 /// extra fully copied (including hidden-operand backfills and other in-place overwrite
-/// entries; the main_block entry listed, restored together).
+/// entries; the main_block entry listed, restored together). That copy is also what a rewritten
+/// cancel cleanup rides on: its range lives in the owning `z_call`'s payload, below this length,
+/// so restoring the prefix puts the old range back without a second ledger.
 const AirSnapshot = struct {
     tags: []Air.Inst.Tag = &.{},
     datas: []Air.Inst.Data = &.{},
     extra: []u32 = &.{},
-    /// The function's cleanup ranges as they stood at capture. The expansion paths rewrite one by
-    /// appending the cleanup's new members and re-pointing the site's entry, so a rollback has to
-    /// re-point it back: the restored `air_extra` is shorter than any range this attempt wrote.
-    cleanups: []FuncCleanup = &.{},
 
-    /// The snapshot belongs to the body `sema` is analysing: the cleanup ranges it holds are filtered by
-    /// `sema.func_index`, and `restore` writes back through the same handle.
     fn capture(sema: *Sema) Zcu.SemaError!AirSnapshot {
         const gpa = sema.gpa;
         const tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag));
@@ -3479,10 +3416,7 @@ const AirSnapshot = struct {
         errdefer gpa.free(datas);
         const extra = try gpa.dupe(u32, sema.air_extra.items);
         errdefer gpa.free(extra);
-        var cleanups: std.ArrayListUnmanaged(FuncCleanup) = .empty;
-        errdefer cleanups.deinit(gpa);
-        try copyFuncCleanups(sema, &cleanups, gpa);
-        return .{ .tags = tags, .datas = datas, .extra = extra, .cleanups = try cleanups.toOwnedSlice(gpa) };
+        return .{ .tags = tags, .datas = datas, .extra = extra };
     }
     fn restore(self: *const AirSnapshot, sema: *Sema) void {
         @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
@@ -3490,23 +3424,12 @@ const AirSnapshot = struct {
         sema.air_instructions.len = self.tags.len;
         @memcpy(sema.air_extra.items[0..self.extra.len], self.extra);
         sema.air_extra.shrinkRetainingCapacity(self.extra.len);
-        // The map entries come after the AIR: each names a range inside the `air_extra` that was
-        // just restored, and the shrink is what makes a leftover offset stale.
-        const zcu = sema.pt.zcu;
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        for (self.cleanups) |cleanup| {
-            const entry = zcu.z_cleanup_ranges.getPtr(cleanup.key) orelse
-                abortCompilation("cleanup range vanished under a rollback", .{});
-            entry.* = cleanup.range;
-        }
     }
     fn release(self: *AirSnapshot, sema: *Sema) void {
         const gpa = sema.gpa;
         gpa.free(self.tags);
         gpa.free(self.datas);
         gpa.free(self.extra);
-        gpa.free(self.cleanups);
         self.* = .{};
     }
 };
@@ -3895,7 +3818,6 @@ const BodyTree = struct {
         owner: ?Air.Inst.Index,
         body_kind: BodyKind,
         key: BodyKey,
-        len: u32,
     };
     const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
 
@@ -3904,17 +3826,12 @@ const BodyTree = struct {
     /// stood when the walk started.
     body_of: InstTable = .{},
     yield_sites: std.ArrayListUnmanaged(YieldSite) = .empty,
-    /// One entry per recorded cancel cleanup, with the site it unwinds. A cleanup is a body like any
-    /// other -- its members live in `air_extra`, so the plan gives it labels and the order walk
-    /// orders it -- and the three cleanup tables are indexed by the same cleanup ordinal.
-    cleanup_ranges: std.ArrayListUnmanaged(Zcu.ZCleanupRange) = .empty,
-    cleanup_owners: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
-    /// The body each cleanup was tabled as. Recorded at table time rather than derived: a cleanup's
-    /// nested bodies are tabled between it and the next cleanup, so the ids are not contiguous.
-    cleanup_bodies: std.ArrayListUnmanaged(u32) = .empty,
-    /// The first cleanup body's id; from here on the body table holds the cleanups and their nested
-    /// bodies (the part of the tree the entry body cannot reach).
-    cleanup_body_base: u32 = 0,
+    /// The `z_call` sites whose payload names a cancel cleanup, in the order the walk met them. A
+    /// cleanup is a body like any other -- the plan gives it a label and the order walk orders it
+    /// -- but it is entered from the site's cancel arm and from no ordinary instruction, so it is
+    /// tabled after the body the entry point reaches and named here rather than discovered by a
+    /// container.
+    cleanup_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     complete: bool = true,
     /// First downgrade a shape caused (sticky; resident for forensics). Only a reason no table can
     /// contradict lives here: it is worded as a construct the program wrote.
@@ -3933,6 +3850,7 @@ const BodyTree = struct {
         air_table_try,
         air_table_try_ptr,
         air_table_inline,
+        air_table_cleanup,
         yield_table,
 
         /// The stable name the note carries; spelled out because `@tagName` gives underscores where
@@ -3945,6 +3863,7 @@ const BodyTree = struct {
                 .air_table_try => "body-tree-air-table-try",
                 .air_table_try_ptr => "body-tree-air-table-try-ptr",
                 .air_table_inline => "body-tree-air-table-inline",
+                .air_table_cleanup => "body-tree-air-table-cleanup",
                 .yield_table => "body-tree-yield-table",
             };
         }
@@ -3954,9 +3873,7 @@ const BodyTree = struct {
         self.bodies.deinit(gpa);
         self.body_of.deinit(gpa);
         self.yield_sites.deinit(gpa);
-        self.cleanup_ranges.deinit(gpa);
-        self.cleanup_owners.deinit(gpa);
-        self.cleanup_bodies.deinit(gpa);
+        self.cleanup_sites.deinit(gpa);
     }
 
     /// Downgrade on a shape (first cause sticky + loud).
@@ -4025,37 +3942,27 @@ const BodyTree = struct {
             .owner = null,
             .body_kind = .main,
             .key = .none,
-            .len = @intCast(main_body.len),
         });
         try self.walkBody(sema, 0, main_body, 0);
-        // Table one body per recorded cancel cleanup. The members are already an `air_extra` slice,
-        // so walking them registers the cleanup's own containers and gives the plan the body label
-        // and join labels it needs; the cleanup is then laid down through `emitBody` like any other
-        // body, which is what keeps a cross-suspend read inside the cleanup ahead of the instruction
-        // that reads it. The ranges come from `copyFuncCleanups`, the one reader of that map, so the
-        // cleanup order this walk numbers by is the order every other cleanup consumer sees.
-        {
-            var cleanups: std.ArrayListUnmanaged(FuncCleanup) = .empty;
-            defer cleanups.deinit(gpa);
-            try copyFuncCleanups(sema, &cleanups, gpa);
-            for (cleanups.items) |cleanup| {
-                try self.cleanup_ranges.append(gpa, cleanup.range);
-                try self.cleanup_owners.append(gpa, cleanup.key.owner);
-            }
+        // Table one body per cancel cleanup. The site's payload names the member range, so walking
+        // the cleanup registers its own containers and gives the plan the body label and join
+        // labels it needs; the emitter then lays it down through `emitBody` like any other body,
+        // which is what keeps a cross-suspend read inside the cleanup ahead of the instruction that
+        // reads it. The bodies are tabled after everything the entry point reaches, in the order
+        // the walk met the sites (AIR creation order): a cleanup is entered from its site's cancel
+        // arm, an entry domain of its own, and keeping their ids at the end keeps body numbering
+        // and the order walk's node numbering independent of the representation.
+        //
+        // A defer body cannot hold a `z_call` (AstGen bans suspension there), so the list does not
+        // grow while it is being tabled; the index form keeps that from being load-bearing.
+        var site_pos: usize = 0;
+        while (site_pos < self.cleanup_sites.items.len) : (site_pos += 1) {
+            const site = self.cleanup_sites.items[site_pos];
+            const payload = sema.air_instructions.items(.data)[@intFromEnum(site)].ty_pl.payload;
+            const z_call_payload = airViewOf(sema).extraData(Air.ZCall, payload).data;
+            const members = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+            try self.addBody(sema, site, .cleanup_body, .none, members.get(), 0);
         }
-        self.cleanup_body_base = @intCast(self.bodies.items.len);
-        for (self.cleanup_ranges.items, 0..) |range, i| {
-            try self.cleanup_bodies.append(gpa, @intCast(self.bodies.items.len));
-            try self.addBody(sema, null, .cleanup_body, .{ .cleanup_ordinal = @intCast(i) }, @ptrCast(sema.air_extra.items[range.off..][0..range.len]), 0);
-        }
-        // The three cleanup tables are read by one cleanup ordinal: `cleanupBodyFor` looks a body up by
-        // the site it found in `cleanup_owners`, and the owner-payload switch indexes `cleanup_ranges` by
-        // the ordinal it stored. A table filled with a different count would pair a site with another
-        // cleanup's body -- a wrong unwind target rather than a visible failure -- and the two fills are
-        // separate loops, which is exactly why this is worth checking.
-        const cleanup_count = self.cleanup_ranges.items.len;
-        alwaysAssert(cleanup_count == self.cleanup_owners.items.len, "body tree cleanup ranges and sites disagree");
-        alwaysAssert(cleanup_count == self.cleanup_bodies.items.len, "body tree cleanup ranges and bodies disagree");
         // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
         // spot). Only a walk that finished can answer the count: a shape downgrade stops it
         // below the nesting cap, so the yields in the part it never reached are unvisited by
@@ -4108,7 +4015,6 @@ const BodyTree = struct {
             .owner = owner,
             .body_kind = body_kind,
             .key = key,
-            .len = @intCast(child.len),
         });
         try self.walkBody(sema, body_id, child, nest_depth + 1);
     }
@@ -4203,6 +4109,18 @@ const BodyTree = struct {
                     }
                     const child_body = borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
                     try self.addBody(sema, inst, .inline_body, .none, child_body.get(), nest_depth);
+                },
+                // The site's payload names the cancel cleanup's members. A range past the table is
+                // a written-wrong payload (Sema's), so it audits instead of reading out of bounds;
+                // the body itself is tabled after the entry body's walk, so the ids stay put.
+                .z_call => {
+                    const z_call_payload = view.extraData(Air.ZCall, datas[@intFromEnum(inst)].ty_pl.payload).data;
+                    if (z_call_payload.cleanup_len == 0) continue;
+                    if (!fits(extra.len, z_call_payload.cleanup_off, z_call_payload.cleanup_len)) {
+                        self.downgradeAudit(.air_table_cleanup);
+                        continue;
+                    }
+                    try self.cleanup_sites.append(gpa, inst);
                 },
                 else => {},
             }
@@ -4327,8 +4245,8 @@ test "the body tree blames shapes and audits its own tables, with a distinct tok
         tokens[count] = token;
         count += 1;
     }
-    // The five AIR extra table ranges the walk reads back, plus the flat `z_yield` count.
-    try std.testing.expectEqual(@as(usize, 6), count);
+    // The six AIR extra table ranges the walk reads back, plus the flat `z_yield` count.
+    try std.testing.expectEqual(@as(usize, 7), count);
 }
 
 // ==== Drive input decode and expansion ====
@@ -4812,15 +4730,13 @@ fn emitDriveCall(
 // ==== Instruction location and write-back ====
 
 /// Locate result for any AIR instruction: which body a member sits in and where. `owner` is the
-/// container instruction that holds the body, null for the main body and for a cleanup (which no
-/// container owns); `body_kind` says which of that container's bodies it is, `case_idx` which case
-/// of a switch arm, and `cleanup_owner` the zcall site that owns the cleanup when it is one -- two
-/// cleanups are distinct bodies even though no container owns either.
+/// instruction that holds the body -- a container, or the `z_call` a cancel cleanup belongs to --
+/// and null only for the main body; `body_kind` says which of that owner's bodies it is, and
+/// `case_idx` which case of a switch arm.
 const InstLoc = struct {
     owner: ?Air.Inst.Index,
     body_kind: BodyKind,
     pos: usize,
-    cleanup_owner: Air.Inst.Ref = .none,
     /// Names the case when `body_kind` is `.case_body`; unused by every other kind.
     case_idx: u32 = 0,
 };
@@ -4829,7 +4745,7 @@ const InstLoc = struct {
 /// arm by the case it belongs to).
 fn sameBody(lhs: InstLoc, rhs: InstLoc) bool {
     return lhs.owner == rhs.owner and lhs.body_kind == rhs.body_kind and
-        lhs.cleanup_owner == rhs.cleanup_owner and lhs.case_idx == rhs.case_idx;
+        lhs.case_idx == rhs.case_idx;
 }
 
 /// Which z instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
@@ -4853,18 +4769,7 @@ fn findUnskipped(
     skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 ) ?Air.Inst.Index {
     const main_body = bodyRefOf(sema, airViewOf(sema).getMainBody());
-    if (findUnskippedRec(sema, main_body.get(), expansion_kind, skipped, 0)) |found| return found;
-    // The cancel cleanups are bodies too, and no container references them: a z instruction
-    // inside a `defer` (the cleanup is that defer's clone) would otherwise never be found, and the
-    // emitter would refuse the unlowered z instruction of a shape the expansions could have carried.
-    var bodies = CleanupBodyIter.init(sema);
-    defer bodies.deinit();
-    while (bodies.next()) |body| {
-        // A z instruction nested in a container inside the cleanup is reached by the same recursion the
-        // main-body search uses.
-        if (findUnskippedRec(sema, body.members, expansion_kind, skipped, 0)) |found| return found;
-    }
-    return null;
+    return findUnskippedRec(sema, main_body.get(), expansion_kind, skipped, 0);
 }
 
 fn findUnskippedRec(
@@ -4908,6 +4813,16 @@ fn findUnskippedRec(
             if (findUnskippedRec(sema, case_iter.elseBody(), expansion_kind, skipped, depth + 1)) |found| {
                 return found;
             }
+        } else if (inst_tag == .z_call) {
+            // A cleanup is entered from the site's cancel arm, so the search reaches its members
+            // only through the site. A z instruction inside a `defer` would otherwise stay
+            // unexpanded and be refused as unlowered.
+            const z_call_payload = view.extraData(Air.ZCall, datas[@intFromEnum(inst)].ty_pl.payload).data;
+            if (z_call_payload.cleanup_len == 0) continue;
+            const cleanup_body = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+            if (findUnskippedRec(sema, cleanup_body.get(), expansion_kind, skipped, depth + 1)) |found| {
+                return found;
+            }
         } else if (singleBodyWindow(sema, inst)) |window| {
             const child_body = borrowBody(sema, window.start, window.len);
             if (findUnskippedRec(sema, child_body.get(), expansion_kind, skipped, depth + 1)) |found| {
@@ -4924,25 +4839,9 @@ fn locateInstBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
     while (main_scan.next()) |inst| {
         if (inst == target) return .{ .owner = null, .body_kind = .main, .pos = main_scan.pos - 1 };
     }
-    if (locateInstRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0)) |found| {
-        return found;
-    }
-    // Same reach as `findUnskipped`: a cleanup member is located through the site that carries it,
-    // and a direct member is the cleanup's own (its position is the index in the recorded range).
-    var bodies = CleanupBodyIter.init(sema);
-    defer bodies.deinit();
-    while (bodies.next()) |body| {
-        for (body.members, 0..) |member, pos| {
-            if (member == target) return .{
-                .owner = null,
-                .body_kind = .cleanup_body,
-                .pos = pos,
-                .cleanup_owner = body.key.owner,
-            };
-        }
-        if (locateInstRec(sema, body.members, target, 0)) |found| return found;
-    }
-    return null;
+    // Same reach as `findUnskipped`: the cancel cleanups are reached from the sites that own
+    // them, so a cleanup member is located by the same recursion rather than by a second walk.
+    return locateInstRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0);
 }
 
 fn locateInstRec(
@@ -5000,6 +4899,24 @@ fn locateInstRec(
                 if (member == target) return .{ .owner = inst, .body_kind = .switch_else, .pos = pos };
             }
             if (locateInstRec(sema, else_body, target, depth + 1)) |found| return found;
+            continue;
+        }
+        if (inst_tag == .z_call) {
+            // The cleanup is a body of the site, entered from its cancel arm: a direct member's
+            // position is its index in the recorded range, and a nested one is reached by the same
+            // recursion the site's own body uses.
+            const z_call_payload = view.extraData(Air.ZCall, datas[@intFromEnum(inst)].ty_pl.payload).data;
+            if (z_call_payload.cleanup_len == 0) continue;
+            const cleanup_body = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+            var cleanup_scan = cleanup_body.cursor();
+            while (cleanup_scan.next()) |member| {
+                if (member == target) return .{
+                    .owner = inst,
+                    .body_kind = .cleanup_body,
+                    .pos = cleanup_scan.pos - 1,
+                };
+            }
+            if (locateInstRec(sema, cleanup_body.get(), target, depth + 1)) |found| return found;
             continue;
         }
         const window = singleBodyWindow(sema, inst) orelse continue;
@@ -5090,16 +5007,13 @@ fn writeOwnBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Ins
     setPayload(sema, owner, new_block_extra);
 }
 
-/// The range a cleanup's members live in, read under `comp.mutex` (the expansion paths re-point it
-/// when they splice the cleanup; the other writers are analyses of other functions, which today run on
-/// this same thread, so the lock is uncontended -- it stays for a future parallel queue).
-fn cleanupRangeOf(sema: *const Sema, owner: Air.Inst.Ref) Zcu.ZCleanupRange {
-    const zcu = sema.pt.zcu;
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    const entry = zcu.z_cleanup_ranges.getPtr(.{ .func = sema.func_index, .owner = owner }) orelse
-        abortCompilation("cleanup range missing for a located cleanup member", .{});
-    return entry.*;
+/// Members of a cancel cleanup, read from the owning site's payload. The range is re-pointed by
+/// `writeCleanupBody`, so this reads it live rather than caching it: a `BodyRef` handle stays valid
+/// across later appends, and every read re-checks it against the live table.
+fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
+    const z_call_payload = airViewOf(sema).extraData(Air.ZCall, dataOf(sema, owner).ty_pl.payload).data;
+    if (z_call_payload.cleanup_len == 0) abortCompilation("cleanup body without a recorded range", .{});
+    return borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
 }
 
 /// Re-fetch the owner body (called after the appends; the offset handle stays valid across
@@ -5115,32 +5029,27 @@ fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
             abortCompilation("switch case body missing for a located arm", .{}),
         .switch_else => return switchArmOf(sema, inst_loc.owner.?, null) orelse
             abortCompilation("switch else body missing for a located arm", .{}),
-        .cleanup_body => {
-            const range = cleanupRangeOf(sema, inst_loc.cleanup_owner);
-            return borrowBody(sema, range.off, range.len);
-        },
+        .cleanup_body => return cleanupBodyOf(sema, inst_loc.owner.?),
         .try_body => abortCompilation("try body is not a located instruction body", .{}),
     }
 }
 
-/// Re-point a cleanup at a replacement member list. A cleanup has no container payload to rewrite:
-/// its members are addressed by the owner's entry in `zcu.z_cleanup_ranges`, so the new slice goes
-/// into `air_extra` and the entry moves to it (append-only: the old members stay behind,
-/// orphaned, exactly as a rewritten container body leaves its old payload behind). The lock
-/// covers the entry write; the entry is the one the locator just read, and nothing removes
-/// entries.
-fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Ref, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+/// Re-point a cleanup at a replacement member list. The members are appended (the old ones stay
+/// behind, orphaned, exactly as a rewritten container body leaves its old payload behind) and the
+/// site's own payload is re-pointed at the new range. That write is an in-place word pair below any
+/// `AirSnapshot` extra length, so a rollback restores the previous range by restoring the prefix --
+/// which is why the pair belongs to the instruction instead of a table beside the AIR. The site
+/// itself is never turned into a no-op afterwards: `replaceZInstWithNoOp` only rewrites the drive z
+/// instructions, and every expansion runs before the emitter reads the payload.
+fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     // The offset is a value, so it can be taken before the append that may move the store.
     const off: u32 = @intCast(sema.air_extra.items.len);
     try sema.air_extra.ensureUnusedCapacity(gpa, replacement.len);
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
-    const zcu = sema.pt.zcu;
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    const entry = zcu.z_cleanup_ranges.getPtr(.{ .func = sema.func_index, .owner = owner }) orelse
-        abortCompilation("cleanup body rewritten after its range disappeared", .{});
-    entry.* = .{ .off = off, .len = @intCast(replacement.len) };
+    // After the append: the setter takes the live list, never a slice taken before it.
+    const payload = dataOf(sema, owner).ty_pl.payload;
+    Air.setZCallCleanupRange(&sema.air_extra, payload, .{ .off = off, .len = @intCast(replacement.len) });
 }
 
 /// Write back one arm of a switch: the whole payload is re-serialized (hint bags copied verbatim,
@@ -5227,7 +5136,7 @@ fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Ind
     var writer = LowerWriter{ .sema = sema };
     switch (location.body_kind) {
         .cleanup_body => {
-            try writeCleanupBody(sema, location.cleanup_owner, replacement);
+            try writeCleanupBody(sema, location.owner.?, replacement);
             return;
         },
         .case_body, .switch_else => {
@@ -9363,16 +9272,6 @@ fn callContinuationIsPureReturn(
     return false;
 }
 
-/// The body a call site's cancel cleanup was tabled as, or null when the site had no live plain
-/// defers. One helper serves the plan (which decides guard elision) and the emitter (which splices
-/// the cleanup), so both ask the same table the same way.
-fn cleanupBodyForSite(body_tree: *const BodyTree, site: Air.Inst.Ref) ?u32 {
-    for (body_tree.cleanup_owners.items, 0..) |ref, i| {
-        if (ref == site) return body_tree.cleanup_bodies.items[i];
-    }
-    return null;
-}
-
 /// Find or replace `def` in `user`, call arguments included. The flat path reads a call site's
 /// operands from the call its z instruction owns, so a value that reaches one has to be
 /// visible here; `visit` alone stops at the z instruction because it answers for that
@@ -9495,15 +9394,12 @@ const Emitter = struct {
     /// The body under construction: instructions in the order this emission lays them down. The
     /// walk appends, and nothing reads it until the finished body is handed back.
     body: std.ArrayListUnmanaged(Air.Inst.Index),
-    /// Call-site z instructions whose cancel-cleanup members this emission spliced. The plan's success path
-    /// compares them against the cleanups Sema recorded (see the wiring contract there); a cleanup that
-    /// was recorded but never spliced would silently skip the defers live at its site.
-    /// A set rather than a list: the only question asked of it is membership, one lookup per
-    /// recorded site, where a list would make the check quadratic in the number of cleanup sites.
-    /// The gain is asymptotic and cleanup sites are rare today, so this buys the right container
-    /// rather than a measured speedup -- the list was also fine at present sizes, just for a reason
-    /// that stops holding as soon as one body carries many cancel sites.
-    cleanups_used: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    /// Cancel cleanups this emission spliced onto a site's cancel arm. The plan's success path
+    /// compares the count against the cleanup bodies the body tree tabled (see the wiring contract
+    /// there); a cleanup tabled but never spliced would silently skip the defers live at its site.
+    /// A count rather than a set: each site splices at most once and the comparison is a total, so
+    /// the identity of a spliced site adds nothing a total does not already answer.
+    cleanup_bodies_spliced: u32 = 0,
     /// Head label of each loop switch, opened where the switch stands and jumped back to by its
     /// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
     loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
@@ -9632,13 +9528,6 @@ const Emitter = struct {
         };
     }
 
-    /// The body tabled for one call site's cancel cleanup, or null when the site had no
-    /// live plain defers (the common case: nothing to unwind). The body tree keyed the cleanup bodies
-    /// by site exactly as Sema recorded them, so this needs no lock.
-    fn cleanupBodyFor(self: *Emitter, site: Air.Inst.Ref) ?u32 {
-        return cleanupBodyForSite(self.body_tree, site);
-    }
-
     /// The done path of a call site checks the task's cancel flag before any of the caller's own
     /// code runs. A pending cancel cuts the rest of this body: without the cut a
     /// cancel-driven resume would run the effectful tail (counter bumps, global stores) that the
@@ -9676,7 +9565,7 @@ const Emitter = struct {
         const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ty_ref, task_cast.toRef(), z_task_field_canceling);
         const cancel_load = try self.writer.appendLoad(bool_ty_ref, cancel_ptr.toRef());
         try self.body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
-        const cleanup_body = self.cleanupBodyFor(z_inst.toRef());
+        const cleanup_body = self.body_tree.childBodyId(z_inst, .cleanup_body, .none);
         const cancel_label = if (cleanup_body) |body_id|
             self.plan.body_label.items[body_id]
         else
@@ -9693,7 +9582,7 @@ const Emitter = struct {
             // the retirement path all come from the ordinary walk.
             if ((try self.emitBody(body_id, self.done_label)).failureOrNull()) |failure|
                 return .{ .failure = failure };
-            try self.cleanups_used.put(self.gpa, z_inst, {});
+            self.cleanup_bodies_spliced += 1;
         }
         return .{ .ok = {} };
     }
@@ -11506,11 +11395,12 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     // the cancel arm, past every suspend point, which is where that arm runs -- and what lets the
     // whole-AIR rewrites treat the cleanup as an ordinary consumer of a call result. Without it a
     // cleanup reading the zcall result kept the z instruction operand, which nothing defines, and
-    // the emitted-body check refused the body. The walk runs over every body the body tree tabled
-    // from the first cleanup on, which is the cleanups plus the containers inside them.
-    var cleanup_body_id: u32 = body_tree.cleanup_body_base;
-    while (cleanup_body_id < body_tree.bodies.items.len) : (cleanup_body_id += 1) {
-        if (!try order_walk.walk(cleanup_body_id)) {
+    // the emitted-body check refused the body. The bodies come from the body tree (the cleanups the
+    // entry-body walk could not reach), not from a site list: `walk` memoizes, so a container inside
+    // a cleanup already visited by an earlier iteration is not recorded twice.
+    for (body_tree.bodies.items, 0..) |info, body_id| {
+        if (info.body_kind != .cleanup_body) continue;
+        if (!try order_walk.walk(@intCast(body_id))) {
             return .{ .failure = decodeAirFailure("order-walk-cleanup") };
         }
     }
@@ -11780,7 +11670,9 @@ const PlanTables = struct {
         var site_it = self.call_site_of.keyIterator();
         while (site_it.next()) |site_ptr| {
             const site = site_ptr.*;
-            if (cleanupBodyForSite(body_tree, site.toRef()) != null) continue;
+            // A site with a cleanup child always keeps its guard: the cleanup is the thing the guard
+            // exists to run.
+            if (body_tree.childBodyId(site, .cleanup_body, .none) != null) continue;
             const shape = callTailShape(self, site) orelse continue;
             if (!callContinuationIsPureReturn(sema, body_tree, site, shape)) continue;
             try self.cancel_guard_elided.put(gpa, site, {});
@@ -12680,9 +12572,9 @@ const BodyPrologue = struct {
         return null;
     }
 
-    /// The cleanup domain that owns `body_id`, if any. A cleanup body has no owner instruction; its
-    /// `cleanup_ordinal` indexes `cleanup_owners`. A nested body reaches the cleanup through its
-    /// owner chain, so a reader inside a loop inside a cleanup still inherits the owning zcall site.
+    /// The cleanup domain that owns `body_id`, if any. A cleanup body's owner is the `z_call`
+    /// instruction whose payload names it. A nested body reaches the cleanup through its owner
+    /// chain, so a reader inside a loop inside a cleanup still inherits the owning site.
     fn cleanupOwner(self: *const BodyPrologue, body_id: u32) CleanupOwner {
         const body_tree = self.order_walk.body_tree;
         var current = body_id;
@@ -12693,12 +12585,7 @@ const BodyPrologue = struct {
             if (steps > body_tree.bodies.items.len) return .missing;
             const info = body_tree.bodies.items[current];
             if (info.body_kind == .cleanup_body) {
-                const ordinal = switch (info.key) {
-                    .cleanup_ordinal => |value| value,
-                    else => return .missing,
-                };
-                if (ordinal >= body_tree.cleanup_owners.items.len) return .missing;
-                const site = body_tree.cleanup_owners.items[ordinal].toIndex() orelse return .missing;
+                const site = info.owner orelse return .missing;
                 return .{ .site = site };
             }
             const owner = info.owner orelse return .not_cleanup;
@@ -13518,7 +13405,6 @@ fn emitPlan(
         .store_by_def = &store_by_def,
         .loads_by_user = &loads_by_user,
     };
-    defer emitter.cleanups_used.deinit(gpa);
     defer emitter.loop_switch_head.deinit(gpa);
     defer emitter.pending_yield_edges.deinit(gpa);
     const emitted = try emitter.emitBody(0, null);
@@ -13554,30 +13440,19 @@ fn emitPlan(
     log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
         @intFromEnum(func_index), run.plan.body_label.items.len, run.plan.suspend_points.items.len,
     });
-    // Cancel-cleanup wiring contract: every call site whose record includes a cleanup must have spliced it
-    // onto its cancel arm. A recorded range no guard consumed would leave the scopes the task had
+    // Cancel-cleanup wiring contract: every cleanup body this plan holds must have been spliced onto
+    // its site's cancel arm. A cleanup tabled but never spliced would leave the scopes the task had
     // entered unrun while the task still reports `.canceled`, so this aborts rather than refusing
-    // -- a refusal would read as an unsupported shape instead of the bug it is.
-    //
-    // The lock is here and nowhere else in this function because this is the only part that reads a
-    // Zcu table. `run.plan`, `emitter` and the writer above are this analysis's own state -- one
-    // `Sema` owns them, and every job runs as `PerThread.Id.main` today -- so locking them would
-    // guard nothing. The rule is the one written on the tables themselves: `comp.mutex` guards the
-    // Zcu side tables, not the pass's working set.
-    {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        for (run.plan.suspend_points.items) |owner| {
-            const hit = zcu.z_cleanup_ranges.get(.{
-                .func = func_index,
-                .owner = owner.toRef(),
-            }) orelse continue;
-            if (hit.len == 0) continue;
-            if (!emitter.cleanups_used.contains(owner)) abortCompilation(
-                "cancel cleanup for zcall site %{} was never spliced",
-                .{@intFromEnum(owner)},
-            );
-        }
+    // -- a refusal would read as an unsupported shape instead of the bug it is. The two sides are
+    // independent: the body tree counts what the plan holds, the emitter counts what it laid down,
+    // and a site whose guard was elided while a cleanup exists fails here instead of dropping it.
+    var cleanup_body_count: u32 = 0;
+    for (run.body_tree.bodies.items) |info| {
+        if (info.body_kind == .cleanup_body) cleanup_body_count += 1;
     }
+    if (emitter.cleanup_bodies_spliced != cleanup_body_count) abortCompilation(
+        "cancel cleanup bodies spliced={d} tabled={d}",
+        .{ emitter.cleanup_bodies_spliced, cleanup_body_count },
+    );
     return .{ .ok = {} };
 }

@@ -63,6 +63,13 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - 测试：容器形状至少一条值断言 + 一条放置/计数钉；如果新 tag 只改变控制流，还要一条能区分
   “边接上了”与“边漏了”的 `local-*` 或 `live-across-suspend` 用例。
 
+**cleanup 不是 container，但也是 body。** `BodyKind.cleanup_body` 的 owner 是拥有它的 `z_call`，成员范围是
+`Air.ZCall.cleanup_{off,len}` 里的一对原位词（`writeCleanupBody` 是唯一写者，`cleanupBodyOf` 是唯一读者）。
+它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.run` 在入口 body 走完之后才登记它
+（`cleanup_sites`）；`buildOrderWalk` 对每个 `.cleanup_body` 单独起走；`assertBodyShape`／
+`findUnskippedRec`／`locateInstRec` 各有一条 `.z_call` 臂。新增任何“从 main body 递归”的扫描器都必须
+补上同样的臂，而 `childrenOf`／`isContainerTag` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
+
 ### 2.3 新增 z 原语或隐藏操作数
 
 pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`UsersIndex` 只走它认识的载荷。

@@ -255,11 +255,11 @@ errdefer 的收集、站点选择与展开本身没有 fork 改动；fork 只在
   §6）。计数按函数体隔离：`fnDeclInner` 进入新函数体时清零、退出时恢复，因此 defer 内嵌套
   声明的新函数体不受外层限制。
 - **`z_defer_cleanup`**：每个有活普通 defer 的 `zcall` 站点额外克隆一份 `.normal_only` 的
-  defer 序列（errdefer 不参与，取消不是错误返回）。空体不生成指令、不建 Sema 表项、也不进
-  `zcu.z_cleanup_ranges`；非空体由 `zirZDeferCleanup` 分析进侧块，成员以 `air_extra` 记入
-  `zcu.z_cleanup_ranges`（key = `(func, 拥有它的 zcall 站)`），由统一发射器当作普通 body 打标签、
-  排序，并 splice 到该站点 done 路径的取消臂，执行由 `task.canceling` 门控。发射器在提交前
-  检查每个登记过的范围是否真的被消费，未 splice 即 `abortCompilation`。
+  defer 序列（errdefer 不参与，取消不是错误返回）。空体不生成指令、不登记范围；非空体由
+  `zirZDeferCleanup` 分析进侧块，成员以 `air_extra` 记下、范围（`{off, len}`）写进拥有它的
+  `zcall` 站点自己的 `Air.ZCall` payload，由统一发射器当作普通 body 打标签、排序，并 splice 到
+  该站点 done 路径的取消臂，执行由 `task.canceling` 门控。发射器在提交前把 splice 过的
+  cleanup body 数量与 body tree 里的数量对账，不等即 `abortCompilation`。
 
 三层约定（无活 defer ⇒ 无指令 ⇒ 无表项 ⇒ 无 splice）写在 `emitZDeferCleanup` 的注释里；
 `z_defer_depth` 是把“站点锚点不会移动”从跨文件约定变成 `zirZDeferCleanup` 内断言的依据。

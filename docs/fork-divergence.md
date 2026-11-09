@@ -101,7 +101,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 |---|---|---|
 | `src/Sema.zig` | +1,874/−30 | zfn 的语义分析（最大的一块上游侵入） |
 | `src/Air.zig` | +200/−5 | `z_` tag 族、`hasZTag`、`isZFrontendTag` |
-| `src/Zcu.zig` | +179/−0 | `z_cleanup_ranges`、`zFrameTyOf`、`ZCleanupRange` |
+| `src/Zcu.zig` | +179/−0 | `zfn_frame_types`、`zFrameTyOf`、`zcall_edges` |
 | `src/InternPool.zig` | +168/−12 | erru 与函数类型的 z 扩展 |
 | `src/Air/print.zig` | +83/−2 | `z_` 指令的 AIR 打印 |
 | `src/Type.zig` | +56/−6 | tuple 布局与 `fn (` 打印 |
