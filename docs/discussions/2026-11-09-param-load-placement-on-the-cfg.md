@@ -128,6 +128,11 @@ zfn worker(k: u32) u32 {
 
 ### 4.2 cleanup 是图的独立入口域
 
+> **待办（2026-11-09）**：cleanup body 每任务至多执行一次（cancel guard 进入后直接收尾为
+> `.canceled`），cleanup reader 不应继承 owning zcall site 的环频率，也不应因 cleanup 内部循环
+> 退回序言；目标是在 cleanup body 的**首成员**放一条共享 load。下面写的是当前实现，不是目标；
+> 落地项见 `docs/open-issues.md` 的「cleanup body 的形参 load 按一次性入口放置」。
+
 `buildSuspensionGraph` 不建“cancel arm → cleanup body”的边（`BodyTree` 把 cleanup 体作为
 `owner = null` 的独立 body；图的注释和 CFG 讨论档都说明它是独立入口域）。`separation` 的
 第一半依赖这一点：cleanup 读不在普通控制流的射程内，读到的是上一次 run 留下的存储，所以
