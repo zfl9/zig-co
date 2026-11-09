@@ -653,6 +653,9 @@ const TaskHead = struct {
         // The entry signature is the zfn ABI: the drive calls through it with exactly three
         // erased arguments (task, frame, result), and the spawn writes the field with a bitcast,
         // which accepts any function pointer type. So the parameters are proved here or nowhere.
+        // This is the source signature; a build with error tracing prepends a trace pointer at the
+        // calling convention, so the machine form can have four. The field must stay three params
+        // in source because one type has to cover both build configurations.
         const entry_fn_ty = zcu.typeToFunc(entry_ty.childType(zcu)) orelse
             abortCompilation("Task head field 'entry' does not point at a function", .{});
         const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
@@ -6830,6 +6833,13 @@ const no_node = std.math.maxInt(u32);
 /// follows it. The cross-suspend analysis needs that order before the frame exists, so the
 /// walk runs separately from the emitter and must descend into exactly the tags the emitter
 /// descends into.
+///
+/// A tag that owns a body or changes control flow must be recorded here and in the emitter's
+/// matching arm in the same change: `first_of`, `next_in_body` and `node_body` are what the graph
+/// reads, and a tag this walk does not record is a path no later fallback can recover. A new
+/// suspend point is recorded in `order` and `suspend_points` here and given its continuation by the
+/// plan; the graph numbers it from those two tables. The container and operand-walk gates compare
+/// the descents; they do not infer it from this comment.
 const OrderWalk = struct {
     sema: *const Sema,
     body_tree: *const BodyTree,
@@ -7023,6 +7033,11 @@ const Separation = enum {
 ///   * no suspension runs between them (`can_reach_suspend` against `cut_rows`). Reachability alone
 ///     would accept a read at the loop head that the back edge carries past a suspension, and that
 ///     read gets the storage the suspension destroyed.
+///
+/// The graph constructor (`buildSuspensionGraph`) is the single place a new suspend point or
+/// control-flow tag is taught to this graph. A missing suspend point has no ordinal and cuts no run;
+/// a missing edge lets a fixed point skip a path. Both are silent, so a new shape arrives with its
+/// edge and a corpus case that flips a placement verdict.
 const SuspensionGraph = struct {
     gpa: std.mem.Allocator,
     /// Successor lists in compressed form: `succ[offsets[node]..offsets[node + 1]]`, zero-length for
@@ -7033,8 +7048,6 @@ const SuspensionGraph = struct {
     words: usize = 0,
     /// Suspend points reachable from a node.
     can_reach_suspend: []u64 = &.{},
-    /// Suspend points whose continuation reaches a node.
-    resumes_can_reach: []u64 = &.{},
     /// The node a suspend point resumes at, `no_node` for every other node. It is what lets a `zcall`
     /// result and a `@yield` resume value start their live range after the resume instead of at the
     /// instruction that produced them.
@@ -7057,7 +7070,6 @@ const SuspensionGraph = struct {
         gpa.free(self.offsets);
         gpa.free(self.succ);
         gpa.free(self.can_reach_suspend);
-        gpa.free(self.resumes_can_reach);
         gpa.free(self.resume_of);
         gpa.free(self.ordinal_of);
         gpa.free(self.suspend_nodes);
@@ -7343,8 +7355,6 @@ fn buildSuspensionGraph(
     const row_count = @as(usize, node_count) * words;
     graph.can_reach_suspend = try gpa.alloc(u64, row_count);
     @memset(graph.can_reach_suspend, 0);
-    graph.resumes_can_reach = try gpa.alloc(u64, row_count);
-    @memset(graph.resumes_can_reach, 0);
     graph.reach = try gpa.alloc(u64, @as(usize, node_count + 63) / 64);
     @memset(graph.reach, 0);
     graph.cut_rows = try gpa.alloc(u64, row_count);
@@ -7449,21 +7459,17 @@ fn buildSuspensionGraph(
     graph.succ = try gpa.dupe(u32, edges.items);
 
     // Seed, then close under the edges. A suspend point carries its own ordinal where it stands (a
-    // definition there is already past it once the resume runs) and on its continuation (a read there
-    // is the first of the new run).
+    // definition there is already past it once the resume runs); a read there is the first of the
+    // new run.
     for (order_walk.suspend_points.items, 0..) |suspend_point, ordinal| {
         const node = order_walk.pos_of.get(suspend_point) orelse continue;
         graph.ordinal_of[node] = @intCast(ordinal);
         graph.suspend_nodes[ordinal] = node;
         setOrdinal(rowOf(graph.can_reach_suspend, words, node), @intCast(ordinal));
-        const continuation = graph.resume_of[node];
-        if (continuation != no_node) {
-            setOrdinal(rowOf(graph.resumes_can_reach, words, continuation), @intCast(ordinal));
-        }
     }
-    // A back edge can carry a suspend point into a node a sweep has already passed, so both sweeps run
-    // to a fixed point. The graphs hold hundreds of nodes and a handful of suspend points, so repeated
-    // sweeps cost less than the predecessor table a worklist would need for the backward half.
+    // A back edge can carry a suspend point into a node the sweep has already passed, so the sweep
+    // runs to a fixed point. The graph holds hundreds of nodes and a handful of suspend points, so
+    // repeated sweeps cost less than the predecessor table a worklist would need.
     var changed = true;
     while (changed) {
         changed = false;
@@ -7474,14 +7480,6 @@ fn buildSuspensionGraph(
             const row = rowOf(graph.can_reach_suspend, words, node);
             for (graph.successors(node)) |successor| {
                 if (unionRow(row, rowOf(graph.can_reach_suspend, words, successor))) changed = true;
-            }
-        }
-        // Forward: a continuation reaches everything its successors' reads do.
-        for (0..node_count) |forward_usize| {
-            const forward_node: u32 = @intCast(forward_usize);
-            const row = rowOf(graph.resumes_can_reach, words, forward_node);
-            for (graph.successors(forward_node)) |successor| {
-                if (unionRow(rowOf(graph.resumes_can_reach, words, successor), row)) changed = true;
             }
         }
     }
@@ -7971,6 +7969,10 @@ const LocalAddressFlow = struct {
         return index == inst;
     }
 
+    /// Classify one use of a tracked address. Every tag that accesses or derives an address gets an
+    /// explicit arm here; the fallback is escape, which is safe but loses stack placement. A new arm
+    /// needs a same-run pin and a cross-run pin: an arm that reads the wrong operand can invert the
+    /// direction while both the corpus and the counts stay green.
     fn classify(self: *LocalAddressFlow, tracked: Air.Inst.Index, user: Air.Inst.Index) Zcu.SemaError!AddressUse {
         const tagged = tagOf(self.sema, user);
         const tracked_state = self.states.get(tracked) orelse return .{};
@@ -8195,6 +8197,10 @@ const LocalAddressFlow = struct {
     /// Check the first-drive call table, which the users index cannot see: the inner `.call` is
     /// Sema's argument table, not a member of any walked body. The z_spawn itself carries the other
     /// drive operands (allocator, allocation, ctx, init args) and reaches them through `users`.
+    /// A new z primitive whose operands live outside its own instruction needs the same treatment:
+    /// scan it here or teach `UsersIndex` about it. `Air.Call` and `Air.ZSpawn` payloads move with
+    /// the AIR lockstep gate, and a case with an address in such an operand must prove the address
+    /// leaves the stack.
     fn checkSpawnArgs(self: *LocalAddressFlow) Zcu.SemaError!void {
         const tags = self.sema.air_instructions.items(.tag);
         const datas = self.sema.air_instructions.items(.data);
@@ -9104,7 +9110,7 @@ const Emitter = struct {
     /// Head label of each loop switch, opened where the switch stands and jumped back to by its
     /// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
     loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-    /// Call-site yielded edges, flushed after the body walk and before the exit pair. Their labels
+    /// Call-site yielded edges, flushed after the body walk and behind the exit pair. Their labels
     /// are reserved while a site emits, so a forward branch can target them.
     pending_yield_edges: std.ArrayListUnmanaged(PendingYieldEdge) = .empty,
     /// The tables built before the frame: the call-site map, the values that deliver through a slot,
@@ -9138,8 +9144,10 @@ const Emitter = struct {
     }
 
     /// Lay down every call site's yielded edge: store its resume ordinal, then join the shared
-    /// yield exit. A flush after the whole body walk rather than beside each site keeps the done
-    /// path contiguous and keeps the two native returns at the end of the body.
+    /// yield exit. Flushing after the exit pair, rather than beside each site, keeps the done path
+    /// contiguous and makes the function body's documented fall-through land on the done label. The
+    /// edge blocks are reachable only from their call-site branches, so their position behind the
+    /// two native returns changes no reachability.
     fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
         for (self.pending_yield_edges.items) |edge| {
             try self.emitLabel(edge.label);
@@ -9439,8 +9447,8 @@ const Emitter = struct {
             return .{ .failure = decodeAirFailure("call-suspend-ordinal") };
         // The resume ordinal is a per-site constant, so the shared yield exit cannot hold it: AIR
         // has no phi, and a frame slot would leave the store on the done path. The edge block is
-        // laid down after the body walk (`flushYieldEdges`), where it keeps this path's fallthrough
-        // and leaves the exit pair as the body's only native returns.
+        // laid down after the body walk (`flushYieldEdges`), behind the exit pair, where it keeps
+        // the done path's fallthrough and leaves the exit pair as the body's only native returns.
         const yield_edge_label = self.next_label;
         self.next_label += 1;
         try self.pending_yield_edges.append(self.gpa, .{
@@ -10480,6 +10488,16 @@ fn checkEmittedBody(
             return .{ .failure = emittedBodyFailure(.exit_pair, "done_label={d} absent", .{done_label}) };
         const yield_at = yield_pos orelse
             return .{ .failure = emittedBodyFailure(.exit_pair, "yield_label={d} absent", .{yield_label}) };
+        // The equality tests below index the instruction after each terminal label. State the bounds
+        // first so the index is proved safe before the structural comparison reads it; a label at the
+        // end of the body is a malformed emitted body, not a reason to trust the following test.
+        if (done_at + 1 >= body.len or yield_at + 1 >= body.len) {
+            return .{ .failure = emittedBodyFailure(
+                .exit_pair,
+                "done_label={d} yield_label={d} body_len={d}",
+                .{ done_at, yield_at, body.len },
+            ) };
+        }
         if (native_ret_positions[0] != done_at + 1 or
             tagOf(sema, body[done_at + 1]) != .ret or
             native_ret_positions[1] != yield_at + 1 or
@@ -12143,6 +12161,9 @@ const BodyPrologue = struct {
     /// reaches its back edge through the switch owner instead. A cleanup body has no owner payload,
     /// so its owning zcall site is the parent for this walk: a cleanup reached from a loop is
     /// re-entered on each iteration, and a cleanup reached outside one is not.
+    ///
+    /// A missing owner body is the same fail-safe direction as a cycle: the body tree failed to
+    /// record a parent, so the prologue load is kept rather than risking a per-iteration load.
     fn bodyIsInLoop(self: *const BodyPrologue, body_id: u32) bool {
         const body_tree = self.order_walk.body_tree;
         var current = body_id;
@@ -12156,7 +12177,7 @@ const BodyPrologue = struct {
             if (info.enclosing_loop != null) return true;
             if (info.owner) |owner| {
                 if (tagOf(self.sema, owner) == .loop_switch_br) return true;
-                current = body_tree.body_of.get(owner) orelse return false;
+                current = body_tree.body_of.get(owner) orelse return true;
             } else if (info.body_kind == .cleanup_body) {
                 const ordinal = switch (info.key) {
                     .cleanup_ordinal => |value| value,
@@ -12942,15 +12963,17 @@ fn emitPlan(
     defer emitter.pending_yield_edges.deinit(gpa);
     const emitted = try emitter.emitBody(0, null);
     if (emitted.failureOrNull()) |failure| return .{ .failure = failure };
-    try emitter.flushYieldEdges();
-    emitted_body = emitter.body;
     // Yield/done exit pair: done carries the delivered result; yield hands control back to the driver.
-    try emitted_body.appendSlice(gpa, &.{
+    // It goes down before the yielded edges so a body that runs off its end falls through into the
+    // done label, as the body walk documents, rather than into the first call-site edge block.
+    try emitter.body.appendSlice(gpa, &.{
         try writer.appendZLabel(run.plan.label_count),
         try writer.appendRet(base_refs.done_ref),
         try writer.appendZLabel(run.plan.label_count + 1),
         try writer.appendRet(base_refs.yielded_ref),
     });
+    try emitter.flushYieldEdges();
+    emitted_body = emitter.body;
     // The body is complete here: check it before the pass commits, so a structural mistake
     // fails and names itself instead of reaching the backend as a broken module.
     if ((try checkEmittedBody(
