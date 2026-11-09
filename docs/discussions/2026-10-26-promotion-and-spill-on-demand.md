@@ -7,8 +7,11 @@
 > `docs/failure-handling.md`；当前水线读数见 `docs/perf-baseline.md`。
 >
 > **后续判据**：2026-11-07 起 `localUseIsPlainAccess` 已被 `LocalAddressFlow` 的地址闭包取代；
-> 本文第 3 节及 `address_outlives_run` 的“发布即进帧”描述是当时的机制记录，不是现行规则。现行规则见
-> `z-spec.md` §3.1 与 `src/z_lowering.zig` 的 `LocalAddressFlow`，读数见 `perf-baseline.md` §2.19。
+> 段号、`loop_carried`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore` 与“写前屏障”判据也已在
+> 2026-11-09 退役，跨挂起问题改由发射序控制流图的 `separation` 回答。本文第 3 节及
+> `address_outlives_run` 的“发布即进帧”描述是当时的机制记录，不是现行规则。现行规则见
+> `z-spec.md` §3.1 与 `src/z_lowering.zig` 的 `LocalAddressFlow`，扩展步骤见
+> `docs/z-lowering-maintenance.md`，读数见 `perf-baseline.md` §2.19。
 
 帧里只有两类存储和"按需"有关：带地址的 local（`.alloc` 指令）和会跨挂起的寄存器值。
 两者问的是同一个问题——**这次访问/这个值真的要跨过挂起点吗**——但默认值相反：local 默认进帧，

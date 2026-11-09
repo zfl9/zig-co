@@ -48,8 +48,8 @@
   `cond_br`/`switch_br`/`block`/`inline`/`try`/`br` 的 join；
 - `z_yield`/`z_call` 是挂起点，有一条到 `cont_label` 的“跨挂起边”；
 - `resume_of`/`ordinal_of`/`suspend_nodes` 给出每个挂起点的续点与序号；
-- `can_reach_suspend`（节点能到达哪些挂起点）、`resumes_can_reach`（哪些挂起点的续点能到达
-  节点），以及 `separation` 的 per-definition scratch（`reach`/`cut_rows`）。
+- `can_reach_suspend`（节点能到达哪些挂起点），以及 `separation` 的 per-definition scratch
+  （`reach` / `cut_rows`；`cut_rows` 从续点播种，剪掉绕回定义的路径）。
 
 图在 `buildPlan` 的 `buildOrderWalk` 之后、`analyzeSpills` 与帧版式之前构建；`BodyPrologue`
 已经持有 `graph`，放置决策不需要新增 pass 遍历或新的图。
@@ -234,10 +234,10 @@ owner 查询。
 - 反向 BFS 需要一张反向边表（或正向从每个根扫，根数小时也行；图只有几百个节点）；
 - 或者正向数据流，给每个节点维护根 bitset（根数多时内存更大，反向 BFS 更省）。
 
-**不能直接复用 `resumes_can_reach`**：它是“哪些挂起点的续点能到达这个节点”，种子在所有
-continuation 上、沿所有边传播（包括别的 `z_yield`），会跨 drive 累计；而且它没有首驱入口
-这一位。用它当根集合会把“从 C1 出发、先经过 yield2 才到 reader”误算成 C1 的贡献，也会漏掉
-首驱入口。根集合需要一张新的、切 yield 的数据流。
+**不能直接复用现有的挂起可达行集**：`can_reach_suspend` / `cut_rows` 回答的是“哪些挂起点能截断
+一个 run”，种子在挂起点或其续点上、沿所有边传播，会跨 drive 累计；而且它们没有首驱入口这一位。
+拿它们当根集合会把“从 C1 出发、先经过 yield2 才到 reader”误算成 C1 的贡献，也会漏掉首驱入口。
+根集合需要一张新的、切 yield 的数据流。
 
 ### 5.3 单根 ⇒ 根支配，落点可以在 cycle 容器
 

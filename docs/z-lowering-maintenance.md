@@ -1,0 +1,171 @@
+# `z_lowering.zig` 维护契约
+
+> **地位**：pass 扩展步骤的活文档。它回答“新增或修改 lowering 时必须同步哪些表、注释、门和测试”，
+> 不改语言语义，也不复制判词。语义权威是 `z-spec.md`，关闭判词与重开判据在 `closed-issues.md`，
+> 纪律与命名在 `conventions.md`，当前待办在 `open-issues.md`。
+>
+> **边界**：`port-checklist.md` 管“把上游拉过来时怎么核对”，`fork-divergence.md` 管“相对上游改了哪些
+> 文件、为什么改”；本档只管“我们自己往 pass 里加东西时怎么落地”。源码注释必须自足，不能把规则
+> 指向本档（`check-source-doc-refs.py` 守）。
+
+## 1. 总则：新形状必须同时被三处看见
+
+pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少答一个就会留下静默缺口：
+
+1. **走查看见了吗？** `OrderWalk` 的成员链（`first_of` / `next_in_body` / `node_body`）与
+   `order` 记录发射序；没被记录的指令没有节点，`separation` 只能回答 `.unknown`。
+2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 run。漏一条边，
+   前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 run，实际跨挂起”。
+3. **放置分类看见了吗？** `LocalAddressFlow.classify` 决定一个地址 use 是 access、derive、drive_arg
+   还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、专用扫描或
+   图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
+
+`OrderWalk` 与 emitter 的下降面必须一致：`OrderWalk` 多走一个 tag 会造出 emitter 不发的节点，
+少走一个 tag 会让 emitter 发出的指令没有节点。`check-body-container-lockstep.py`、`check-walk-lockstep.py`
+与 `check-air-data-lockstep.py` 分别从容器枚举、操作数走查与 AIR 载荷窗口三个方向守这条一致性。
+
+## 2. 按变更面
+
+### 2.1 新增 caller suspend point
+
+挂起点是“这次 drive 在这里切开，resume 从 pc dispatch 重入”的指令，不是普通控制流。
+
+必须同步：
+
+- `buildPlan`：把指令加入 `plan.suspend_points`，分配 `plan.cont_label` 与 `plan.suspend_ordinal`；
+  `checkPlan` 会核对三张表的计数与每个续点标签。
+- `OrderWalk.walk`：把指令加入 `order` 与 `suspend_points`；新原语若在 `z_yield` / `z_call` 之外，
+  还要给出它的续点如何从 `plan.cont_label` 取到。
+- `SuspensionGraph`：`resume_of`、`ordinal_of`、`suspend_nodes` 与 `separation` 的“定义自己那次挂起
+  不算”都依赖这两个表；新挂起点必须能被 `runStart` 找到续点。
+- emitter：挂起点必须切在同一个位置，并让 done 路继续走到下一个成员；续点必须成为 dispatch 表的一项。
+- 测试：至少一条“读写在挂起之前、回边把它带到挂起之后”的 `live-across-suspend` 形状，以及一条
+  “挂起之后才定义、挂起之前读不到”的负例。只有普通直线形状的用例证明不了这份契约。
+
+不要只加 `suspend_points.append`：`cont_label` 缺失时 `checkPlan` 会拒绝整个 body，而不是只丢一个续点。
+
+### 2.2 新增 container 或 control-flow tag
+
+容器拥有子 body 与 join；控制流 tag 决定边。两者都会改变发射序图。
+
+必须同步：
+
+- `container_tags`、`childrenOf` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
+  `check-body-container-lockstep.py` 把“三个枚举必须同集合”做成门。
+- `OrderWalk`：`recordMember` 的链要跨过子 body，`node_body` 要记录 stand-in 所属的 body；walk 必须
+  下降到 emitter 会下降的每一个子体。
+- `buildSuspensionGraph`：为 tag 写后继边（body 首位、`after_label`、`repeat` 回边、`switch_dispatch`
+  回 head 等）。没有边的 tag 会静默终止路径，而不是报错。
+- `check-tag-placement.py` 与 `non_register_tags`：emitter 不当作寄存器值的 tag 必须有专属臂或进入
+  拒降名单；`check-terminator-arms.py` 管 no-return 臂是否补了 follower label。
+- 测试：容器形状至少一条值断言 + 一条放置/计数钉；如果新 tag 只改变控制流，还要一条能区分
+  “边接上了”与“边漏了”的 `local-*` 或 `live-across-suspend` 用例。
+
+### 2.3 新增 z 原语或隐藏操作数
+
+pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`UsersIndex` 只走它认识的载荷。
+
+必须同步：
+
+- `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么像 `checkSpawnArgs`
+  一样有专用扫描。前例是 `Air.ZSpawn.first_call`：首驱 `.call` 不在任何 body 的成员链里，
+  所以单独走 `Air.Call` 的参数表。
+- `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
+  的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddressFlow` 会把它当未知。
+- 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面
+  与 `check-zir-data-lockstep.py`、`check-air-data-lockstep.py` 同步；这是完整新增原语时的上游层清单，
+  pass 侧只负责消费。
+- 测试：一条把地址放进新操作数的负例（必须进帧），一条同一操作数不跨挂起的正例（留栈）。
+  只有“能编译”的用例证明不了扫描面。
+
+### 2.4 新增 access / derive AIR tag
+
+`classify` 的 `else => escape` 是安全网，不是分类表。
+
+必须同步：
+
+- `classify`：明确该 tag 是 access、derive、drive_arg、ignore 还是 escape；derive 要写清目标与状态。
+- `AddressState` 的合并：同一目标被多条路径派生时，状态冲突按 `merge` 的规则饱和；新状态若有
+  “任意字段”语义，必须吸收其它状态而不是随机取一个。
+- 正反钉：一条同 run 用例保持栈籍，一条跨挂起用例进帧；`check-local-address-reach.py` 的精确计数
+  随改动更新。只加分类、不加正反钉，等于没有证明方向。
+- 如果 tag 的载荷字段超出 `walkInstruction` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
+  否则 `classify` 看到的是别的字节。
+
+### 2.5 改 carrier / cell
+
+`AddressState` 的 carrier 是一位状态，不是字段位图；cell 只跟直接 `alloc` 的一层内容。
+
+必须同步：
+
+- 保持 carrier 的**安全方向**：读不懂时按 carrier 已发布处理，宁可进帧。
+- 若扩成字段位图，未知字段、动态字段与超宽字段必须饱和到“整值逃逸”，不能只标记已知位。
+- cell 只跟“存进直接 `alloc`、再从同一 cell 读回”这一层；`memcpy` / `memmove`、二级 cell、
+  把 cell 地址再发布出去，保持 `escape`。
+- 测试：`local-derived-address-cross-segment` 的两个 cell 形状是正控；新增 cell 形状必须同时有
+  “同 run 留栈”和“跨 run 进帧”两侧。
+
+### 2.6 改 integer roundtrip
+
+整数往返只在直接 `bitcast` 形状上可追。检查构建里 `@ptrFromInt` 的对齐检查是 `bit_and`，
+所以：
+
+- 改动这条路径后，先看当前构建下 `@ptrFromInt` 是否多出 `bit_and`；
+- 不要断言 Debug 与 ReleaseFast 的放置结果一致——检查构建可能把直接往返变成“丢了来源”的整数运算；
+- 需要固定行为时，用 `check-local-address-reach.py` 的计数钉，不要用跨模式逐字节比较。
+
+### 2.7 改 reason / log
+
+`LocalPromotionReason` 只有五条：`no_segment`、`crosses_suspend`、`address_outlives_run`、`missed_ref`、
+`unmodeled_operands`。`local-no-segment` 是子规则诊断，不是第六个 reason。
+
+必须同步：
+
+- 新 reason 不得为了日志方便而增加；先证明现有五条无法表达，再改 `log-schema`、门与所有读日志的工具。
+- `local-promotion:` / `local-promotion-also:` 的字段与 `alloc-placement` 计数同批改；
+  `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`separation == .back_edge`）。
+- 改事件名或字段前先改 gate 与解析器，再改代码；否则门会以“解析不到”而不是“行为变了”报红。
+
+## 3. 旧清单审计
+
+这张表把 2026-11-07 与 2026-10-26 两轮设计稿里的维护条目逐条定性。**“已退役”不是建议：现行代码里
+没有这些名字，按旧名写规则会写出不存在的同步点。**
+
+| 旧条目 | 状态 | 现行规则 |
+|---|---|---|
+| `useIsLoopCarried` / `loop_carried` reason | 已退役 | 由 `separation` / `crosses_suspend` 取代；回边形状仍由 `live-across-suspend: kind=local` 区分 |
+| `suspendPointRunsAfterUse` | 已退役 | 由 `can_reach_suspend` 与 `cut_rows` 的挂起集合交集回答 |
+| `isValueRedefinedBefore` | 已退役 | 绕回定义的路径**无条件**剪掉；判据不是“def 在 loop body 里” |
+| `commonLoopBody` / `CrossSuspendValue` | 已退役 | 五个站点共用 `separation`，不再各养一套值级结构 |
+| `seg_of` / 段号表 | 已退役 | `pos_of` 兼任“走查记录过这条指令”的判据；代码里不再有“一条指令之前有几个挂起点”这个概念 |
+| “写前屏障 / 子体内的写不算屏障” | 已退役 | 屏障是 CFG 边与可达性，不是词法 body 扫描；子体内的写按节点参与图 |
+| “def 在 loop 里才剪” | 已退役 | 剪 def 路径是空操作还是真剪，只取决于图，不取决于词法环 |
+| “先 record-only / shadow 门对照” | 已退役 | 用真实钉子与精确计数；一次性对照日志可以临时加，收口前删除，不留成门 |
+| “新增 tag 只加分类、不加正反钉” | 禁止 | 分类与正反钉同批落地；未知形状保持 `escape`/`unknown` |
+| “`OrderWalk` 必须与 emitter 同步下降” | **仍有效** | 由 `check-body-container-lockstep.py`、`check-walk-lockstep.py` 与容器/终止符门守 |
+| 六条 promotion reason | 已退役 | 五条：`no_segment` / `crosses_suspend` / `address_outlives_run` / `missed_ref` / `unmodeled_operands` |
+
+## 4. 收口清单
+
+按改动面选最小充分集，不把“跑过全量”当进度条：
+
+- **只改文档或注释**：`section-map`、`glossary`、`spec-refs`、`source-doc-refs` 全绿。
+- **改 `src/z_lowering.zig`**：`./work/run-unit.sh`，再按关键词跑受影响的 `run-tests` 子集；
+  主题收口时跑一次全量 `run-tests`、`run-reject`、`gates`。
+- **改放置判据或帧版式**：全量 `run-tests` + `run-reject` + `run-unit` + `gates`；收口前补
+  ReleaseSafe / ReleaseFast，并逐项对照 `alloc-placement`、`spills-placement`、`locals-placement`、
+  `frame-bytes` 的读数。
+- **改 reason / 日志字段**：先跑 `log-schema` 与读该日志的门，再跑行为矩阵。
+- **报告水线**：写明模式、指纹与计数；未跑的模式不隐含通过。
+
+## 5. 门与钉子地图
+
+| 漂移面 | 门 / 钉子 |
+|---|---|
+| 容器枚举三处不同步 | `check-body-container-lockstep.py` |
+| 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py` |
+| emitter 把不认识的 tag 当叶子透传 | `check-tag-placement.py`、`check-terminator-arms.py` |
+| 新挂起点/边漏接 | `local-address-reach`、`live-across-suspend-reach` 的精确计数；`local-*` 钉子 |
+| 地址分类方向写反 | `check-local-address-reach.py` 的正反例与 `address_outlives_run` 断言 |
+| reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
+| 源码注释引用文档 | `check-source-doc-refs.py` |

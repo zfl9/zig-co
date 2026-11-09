@@ -4,6 +4,7 @@
 > 记录的 `different_segment`／`loop_carried` 判据已退役，跨挂起问题改由发射序控制流图回答；
 > 文中提到的 `seg_of`、`useIsLoopCarried`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore`
 > 都不在代码里了。地址面的两层结构（层 1 跨挂起 + 层 2 捕获上界）与 `AddressState` 表沿用至今。
+> 扩展 pass 时按 `docs/z-lowering-maintenance.md` 的变更面清单执行。
 >
 > 记录日期 2026-11-07；对象是 `src/z_lowering.zig` 的 `localStaysOnStack` 与
 > `LocalAddressFlow`。本文是设计记录，只作参考、**不作判据**；语义权威是

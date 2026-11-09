@@ -1,10 +1,10 @@
 # 放置判据：CFG 可达性取代静态段号，兼谈地址逃逸的封闭世界
 
-> 记录日期 2026-11-09；对象是 `src/z_lowering.zig` 的 `OrderWalk`、`useIsLoopCarried`、
-> `suspendPointRunsAfterUse`、`isValueRedefinedBefore`、`LocalAddressFlow`，以及五个消费
-> 「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**；语义权威是
+> 记录日期 2026-11-09；对象是 `src/z_lowering.zig` 的 `OrderWalk`、改造前的 `useIsLoopCarried`、
+> `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`LocalAddressFlow`，以及
+> 五个消费「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**；语义权威是
 > `docs/z-spec.md`，判词与重开判据在 `docs/closed-issues.md`，纪律与命名在
-> `docs/conventions.md`，当前待办在 `docs/open-issues.md` 的「`loop_carried` 判据路径不敏感」条。
+> `docs/conventions.md`，当前待办见 `docs/open-issues.md`。
 >
 > 本文的落地结论要回写到拥有它的地方：机制进 `src/z_lowering.zig` 的注释，判词进
 > `closed-issues.md`，读数进 `perf-baseline.md`。讨论档不承载规则正文。
@@ -245,7 +245,8 @@ separation(d, u) =
 
 ### 4.3 被否掉的三条简化
 
-- **只用交集**（`needsFrame = canReachSuspend(d) ∩ resumesCanReach(u) ≠ ∅`）：漏 cleanup body
+- **只用交集**（当时写作 `needsFrame = canReachSuspend(d) ∩ resumesCanReach(u) ≠ ∅`；
+  `resumes_can_reach` 后来退役，现行由按定义重建的 `cut_rows` 承担同一角色）：漏 cleanup body
   （§4.1 第 1 条）。
 - **只用可达性**（“读不在 `run(d)` 里就进帧”，`run` 不跨挂起点）：loop-carried 全体漏判——读在
   环头、挂起在环体，读**确实**在 `run(d)` 里（第一轮就到得了），只有环回才把它带到挂起之后。
@@ -335,7 +336,8 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 1. 新增 `SuspensionGraph`：从 `OrderWalk.order` + `BodyTree` + `plan.{body_label, after_label, cont_label}`
    派生 §3.3 的边集。**不碰 emitter**、不新增发射模式、不改 `seg_of`。
-2. 两趟反向数据流（§4）产出两张位集表：`canReachSuspend` / `resumesCanReach`。
+2. 一张全局 `can_reach_suspend` 行集，加 `separation` 按定义重建的 `cut_rows`（从续点播种，
+   剪掉绕回定义的路径）；`resumes_can_reach` 这张无读者的表已退役。
 3. 只加一处可观测面：一条 `segment-decisions:` 日志，逐 def/use 对报 `crosses` 或 `same-run`，
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
 4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，
@@ -518,6 +520,28 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 上表两列都含 661 例。新钉 `tests/local-loop-exit-not-carried.zig` 加进来之后（**662 例**）是：
 650 例有帧 / 1,144 帧、组和 **12,406 B**、均帧 14.0；`alloc-placement` total=500 stack=**97**
 frame=**403**（新钉自己的 6 个局部里 2 个留栈、4 个进帧）。
+
+## 13. 维护契约（规则正文在 `docs/z-lowering-maintenance.md`）
+
+本条落地时把“新增/修改 lowering 时要同步什么”收成了一份可执行清单，规则正文不在本档复制。
+扩展时按变更面查那份清单：
+
+- 新增 caller suspend point：`buildPlan` 的 `suspend_points` / `cont_label` / `suspend_ordinal`，
+  `OrderWalk.walk` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `ordinal_of` /
+  `suspend_nodes` / `separation`，emitter 的续点与 dispatch 表，以及回边形状的测试。
+- 新增 container / control-flow tag：`container_tags`、`childrenOf`、`emitBody` 的下降臂，
+  `OrderWalk` 的成员链，`buildSuspensionGraph` 的边规则，以及锁步门与终止符门。
+- 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`checkSpawnArgs` / `Air.ZSpawn.first_call`
+  是前例）、`Air.Call` / `Air.ZSpawn` 布局锁步、AIR 门与正反钉。
+- 新增 access / derive tag：`classify` 的显式分类、正反钉；读不懂时保持 `escape`。
+- 改 carrier / cell：保持 carrier 的安全方向；扩成字段位图时未知/动态/超宽必须饱和；cell 只跟
+  直接 `alloc` 的一层内容，`memcpy` 与二级 cell 保持 `escape`。
+- 改 integer roundtrip：先看当前构建下 `@ptrFromInt` 的 `bit_and`，不要断言 Debug/ReleaseFast 放置一致。
+- 改 reason / log：只使用五条 reason，改事件或字段前先改门与解析器。
+
+旧清单的处置也写在那份契约的审计表里：`useIsLoopCarried`、`loop_carried`、
+`suspendPointRunsAfterUse`、`isValueRedefinedBefore`、`seg_of`、写前屏障、“def 在 loop 里才剪”
+都已退役；`record-only` / shadow 对照不作为常设门，`OrderWalk` 与 emitter 同步下降这条仍然有效。
 
 ## 12. 节点 3 的读数（指纹 `38e917d2…`，Debug，**663 例**）
 
