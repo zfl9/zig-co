@@ -2,9 +2,10 @@
 
 > 记录日期 2026-11-09；对象是 `src/z_lowering.zig` 的 `BodyPrologue.rewriteStorage`、
 > `SuspensionGraph.hasCycleWithinDrive`/`driveRootSet`、`readerRepeatsWithinDrive`/`cycleContainer`/
-> `cleanupOwner`，以及形参 load 的容器 preheader。**已落地**；本文是设计记录，只作参考、
-> **不作判据**：机制进源码注释，判词进 `docs/closed-issues.md` 的「序言无条件 load 全部用户形参」
-> 行，读数进 `docs/perf-baseline.md` §2.23。
+> `cleanupOwner`/`firstBodyMember`，以及形参 load 的容器 preheader 与 cleanup entry。**已落地**；
+> 本文是设计记录，只作参考、**不作判据**：机制进源码注释，判词进 `docs/closed-issues.md` 的
+> 「序言无条件 load 全部用户形参」与「cleanup body 的形参 load 按一次性入口放置」两行，
+> 读数进 `docs/perf-baseline.md` §2.23（普通 reader）与 §2.24（cleanup entry）。
 >
 > 相关：`docs/discussions/2026-11-09-cfg-reachability-placement.md`（CFG 判据的总体设计）、
 > `tests/zfn-param-*.zig`、`work/tools/gates/check-zfn-param-load.py`、
@@ -128,34 +129,30 @@ zfn worker(k: u32) u32 {
 
 ### 4.2 cleanup 是图的独立入口域
 
-> **待办（2026-11-09）**：cleanup body 每任务至多执行一次（cancel guard 进入后直接收尾为
-> `.canceled`），cleanup reader 不应继承 owning zcall site 的环频率，也不应因 cleanup 内部循环
-> 退回序言；目标是在 cleanup body 的**首成员**放一条共享 load。下面写的是当前实现，不是目标；
-> 落地项见 `docs/open-issues.md` 的「cleanup body 的形参 load 按一次性入口放置」。
-
 `buildSuspensionGraph` 不建“cancel arm → cleanup body”的边（`BodyTree` 把 cleanup 体作为
-`owner = null` 的独立 body；图的注释和 CFG 讨论档都说明它是独立入口域）。`separation` 的
-第一半依赖这一点：cleanup 读不在普通控制流的射程内，读到的是上一次 run 留下的存储，所以
-必须进帧。
+独立 body；图的注释和 CFG 讨论档都说明它是独立入口域）。`separation` 的第一半依赖这一点：
+cleanup 读不在普通控制流的射程内，读到的是上一次 run 留下的存储，所以必须进帧。
 
 对放置的影响：
 
-```text
-reader 在同 drive 环上 ⇔
-    hasCycleWithinDrive(reader_node)
-    or (reader 属于 cleanup body and hasCycleWithinDrive(cleanup_owner_site_node))
-```
+- cleanup body 每任务至多进入一次：cancel guard 进入后 cleanup 以 done 收尾，任务终态
+  `.canceled`。cleanup 内部循环只重复这一次入口内的执行，回边只回到内层 head，不重新经过
+  body 首成员。
+- 因此 cleanup reader 不参与同 drive 环查询：`cleanupOwner` 沿 body-tree 属主链返回 cleanup
+  body id，`rewriteStorage` 按 body id 分组，在首成员前挂一条共享 load
+  （`loads_by_user[first_inst]`，`emitBody` 的成员钩子发射），重定向该 body 的全部 reader。
+  owning zcall site 是否在环上、cleanup 内部是否有循环，都不改变这个落点。
+- cleanup body 或首成员缺失才退回序言；`readerRepeatsWithinDrive` 只服务非 cleanup reader。
+- lowered-try 的 stand-in 没有 `body_of`，`readerBodyId` 反查 `plan.try_lowered` 找到 try 的
+  body，再判 cleanup。
+- `cycleContainer` 对 cleanup 域返回 null 只是防御：cleanup reader 在分类时已离开这条路径。
 
-- cleanup 节点自己的查询只覆盖 cleanup **内部**的循环（cleanup 里的 `while`/`loop_switch`）；
-- 外部“每轮都进来”的重复来自 owning zcall site，仍要解析 owner；
-- owner 解析是 `body_tree.cleanup_owners[ordinal]` 的一次查表，不是按 body kind 爬 owner 链；
-- lowered-try 的 stand-in 没有 `body_of`，要反查 `plan.try_lowered` 找到 try 的 body，再判
-  cleanup；cycle 查询本身用 stand-in 自己的节点，不需要反查；
-- 查不到 owner 或 body 时保守返回 true（当作在环上），保持当前行为。
+放置诊断分两行：普通环形 reader 走 `param-root-set`，cleanup body 走
+`param-cleanup-load`（`body_id`/`param_inst`/`first_inst`/`reader_count`/`placement`）。
 
 **不要**给共享 `SuspensionGraph` 加 cancel 边。那会让 cleanup 读变成 reachable，可能把
 `separation` 的 `forward`/`back_edge` 翻成 `one_run`，改变 spill 判据。要纯图就另建
-placement-only 的 overlay，或保留这一次 owner 查表。
+placement-only 的 overlay。cleanup reader 的放置只需要 cleanup body id，不需要改图。
 
 ### 4.3 查询形态
 
@@ -192,8 +189,8 @@ hasCycleWithinDrive(node):
 
 ### 4.4 替换面（已落地）
 
-- `readerInLoop` → `readerRepeatsWithinDrive`：`hasCycleWithinDrive(reader)` 或 `cleanupOwner`
-  对 owning zcall site 的同一查询；
+- `readerInLoop` → `readerRepeatsWithinDrive`：只问 `hasCycleWithinDrive(reader)`；cleanup
+  reader 在进入这个谓词之前已由 `cleanupOwner` 分类到 cleanup body；
 - `bodyIsInLoop` 删除；`readerInLoop` 里 `tag == .loop_switch_br` 的特判删除（head 节点是否在
   环上由图判；`cycleContainer` 只在没有外层 cycle 时把 switch 自己当容器）；
 - `readerBodyId` 保留，用于 cleanup 归属与容器查询，不再爬环；
@@ -207,8 +204,8 @@ hasCycleWithinDrive(node):
 - 不要用 `separation(reader, reader)` 判自环。
 - 不要用上游 LoopInfo/`print<loops>` 当判据：pass 在每个 z tag 处切开控制流，上游 liveness
   把 z tag 当 `unreachable`，建模方向相反；`loop-census` 只是取证。
-- 不要按 body 首合并 load：body 内的 reader 可能分处不同分支臂；每个 reader 一条是构造上
-  安全的，同块的重复交给 GVN。
+- 不要按普通 body 首合并 load：body 内的 reader 可能分处不同分支臂。cleanup body 是唯一
+  例外：它每任务只进入一次，首成员支配该 body 的全部 reader（§4.2）。
 - 图只有指令粒度：`loop_switch_br` 的 head 是**一个**节点，但 emitter 把 head 的初始
   store 放在 head label **之前**，dispatch 回边跳过它。一个“reader 是 loop switch 操作数”
   的形状，图的同 drive 环会说“在环上”，而 head 的 param 读实际上只发生一次（首次进入该
@@ -228,8 +225,7 @@ hasCycleWithinDrive(node):
 “每个到达该 cycle 的 drive 一条 load”，而不是“每个 drive 一条序言 load”。
 
 本节的根集合是**主图**（首驱入口 + continuations）的 drive 入口；cleanup body 是独立入口域
-（§4.2），cleanup 内部循环的容器放置要先按 owner 频率界定，本文不展开；谓词替换仍按 §4.2 的
-owner 查询。
+（§4.2），cleanup reader 在首成员共享一条 load，不参与这里的根集合与容器 preheader。
 
 ### 5.2 根集合怎么算
 
@@ -338,14 +334,16 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
 
 ## 6. 推进顺序（全部落地）
 
-1. **交叉检查**：未保留临时 shadow 日志；由四个旧形状 ＋ 八个新钉子（dispatch-after-yield、
+1. **交叉检查**：未保留临时 shadow 日志；由四个旧形状 ＋ 九个新钉子（dispatch-after-yield、
    自然环 preheader、yield-before-loop 的 continuation-root preheader、yield-tail、break、loop 内
-   zcall、cleanup 两侧）承担，门 `zfn-param-load` 直接读 pre-opt IR。`param-root-set` 记录落地后的分布。
+   zcall、cleanup 三例）承担，门 `zfn-param-load` 直接读 pre-opt IR。`param-root-set` 记录普通
+   环形 reader 的分布，`param-cleanup-load` 记录 cleanup body 的共享 load。
 2. **谓词替换**：`hasCycleWithinDrive` + `cleanupOwner` 已替换 `bodyIsInLoop`；旧 `loop_switch`
    特判已删除；`@yield` 切边、`zcall` 保边的单测已加。
 3. **单入口 preheader**：根集合查询 `driveRootSet` + 最外层 cycle 容器已放置
-   `loads_by_user[container]`；多根、容器在根之前、cleanup 域退回序言。Debug 全量 census：
-   35 个环 reader 决策 = 17 preheader（3 个首驱根、14 个续点根）＋ 18 多根序言，10 例命中；读数见 `perf-baseline.md` §2.23。
+   `loads_by_user[container]`；多根、容器在根之前退回序言，cleanup reader 由 §4.2 单独放置。
+   Debug 全量 census：35 个环 reader 决策 = 17 preheader（3 个首驱根、14 个续点根）＋ 18 多根
+   序言，10 例命中；该读数是 cleanup reader 分离之前的水线，读数见 `perf-baseline.md` §2.23。
 4. **词法字段退役**：`BodyTree.loop_depth`/`enclosing_loop` 已删除；`body_kind == .loop_body`
    保留。
 
@@ -353,15 +351,16 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
 
 - 源码：`SuspensionGraph`/`buildSuspensionGraph`（图的节点、边、挂起集，以及
   `hasCycleWithinDrive`/`driveRootSet`）、`BodyPrologue.rewriteStorage`（放置入口）、
-  `readerRepeatsWithinDrive`/`cycleContainer`/`cleanupOwner`、`emitChildCall`（`zcall` 的条件
-  续点）、`emitYield`（`@yield` 的硬边界）、`emitSwitch`（loop-switch head label 在初始 store
-  之后）、`emitBody` 的 `loads_by_user` 成员钩子（preheader load 的落点）。
-- 测试与门：`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与八个新钉子
-  （含 `yield-before-loop` 的 continuation-root preheader）；
-  `work/tools/gates/check-zfn-param-load.py`（12 个 pin 的 pre-opt IR ＋ callee params 组无
+  `readerRepeatsWithinDrive`/`cycleContainer`/`cleanupOwner`/`firstBodyMember`、`emitChildCall`
+  （`zcall` 的条件续点）、`emitYield`（`@yield` 的硬边界）、`emitSwitch`（loop-switch head
+  label 在初始 store 之后）、`emitBody` 的 `loads_by_user` 成员钩子（preheader 与 cleanup
+  entry load 的落点）。
+- 测试与门：`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与九个新钉子
+  （含 `yield-before-loop` 的 continuation-root preheader、cleanup 三例）；
+  `work/tools/gates/check-zfn-param-load.py`（13 个 pin 的 pre-opt IR ＋ callee params 组无
   store）；`SuspensionGraph` 的环/根集合单测。
-- 现有判词：`docs/closed-issues.md` 的「序言无条件 load 全部用户形参」行；本项替换的是它的
-  放置机制，不改变其语义边界。
+- 现有判词：`docs/closed-issues.md` 的「序言无条件 load 全部用户形参」与「cleanup body 的
+  形参 load 按一次性入口放置」两行；本项替换的是放置机制，不改变其语义边界。
 - 相关设计记录：`docs/discussions/2026-11-09-cfg-reachability-placement.md`（CFG 取代段号、
   cleanup 独立入口域、`z_yield`/`z_call` 都是挂起点但控制流不合并）。
 

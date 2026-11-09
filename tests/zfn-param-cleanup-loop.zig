@@ -1,5 +1,6 @@
 // A parameter read only in a cancel cleanup whose owning zcall site sits inside a loop: the cleanup
-// can be entered from each iteration, so the reader keeps the prologue load.
+// is entered at most once per task, so its reader shares one load at the cleanup entry. The normal
+// defer body is a separate path and keeps its own placement.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

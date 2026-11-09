@@ -140,14 +140,11 @@ child frame 指针重新 load。
 所以它是内部不变量（违反即编译期 abort）。
 
 入口取值由 `BodyPrologue.rewriteStorage` 完成：按 body 的 `.arg` 顺序走，第 k 个 user `.arg`
-（从 1 计）对应 `z_frame_field_param_base + (k - 1)`；对每个 user `.arg` 调 `emitParamLoad` 生成
+（从 1 计）对应 `z_frame_field_param_base + (k - 1)`；对每个 user `.arg` 调 `emitParamFieldPtr`
+生成 `%p = struct_field_ptr(frame, k)`，再按 reader 的执行位置发 `load`（prologue、reader 旁、
+容器 preheader 或 cleanup entry）。
 
-```
-%p = struct_field_ptr(frame, k)
-%v = load %p
-```
-
-然后 `redirectUses` 先把 call-site 表的实参槽改指到新值，再对 `0..inst_count` 的全部 AIR
+序言回退时 `redirectUses` 先把 call-site 表的实参槽改指到新值，再对 `0..inst_count` 的全部 AIR
 指令做 `RefWalker` 替换。defer / errdefer / cancel-cleanup 的指令都在这个范围内，
 所以它们的引用也一起被改指。此后 user `.arg` 没有任何用户；`lowerFnBody` 仍把所有 `.arg`
 放在 body 开头（定义先于 frame access），发射时它们只是死值。
@@ -242,7 +239,7 @@ preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边
 | callee 侧 `undef` | `airArg` |
 | 站点写槽 | `emitSpawnFrame`、`emitChildCall`、`paramNeedsSlot` |
 | 发射的 call | `appendChildCall`、`emitDriveCall` |
-| callee 读槽与改写 | `BodyPrologue.rewriteStorage`、`emitParamLoad`、`redirectUses` |
+| callee 读槽与改写 | `BodyPrologue.rewriteStorage`、`emitParamFieldPtr`、`redirectUses` |
 | 版式 / 序列断言 | `splitBodyParams`、`assertParamSlotSequence`、`assertFramePrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
 | entry 类型 | `TaskHead.resolve` |
 | 隐藏参数属性 | `addZfnHiddenParamAttrs` |
@@ -299,7 +296,7 @@ python3 work/tools/instruments/frame-bytes.py
 
 **问题**：有环 reader 走“序言一条 `load`”这一档（`BodyPrologue.rewriteStorage` 的 `has_loop_reader`
 分支，判据 `readerInLoop`／`bodyIsInLoop`，均已删除）。删掉它、一律按 reader 放置，逻辑少约 80 行
-（`readerBodyId`／`bodyIsInLoop`／`readerInLoop`／`emitParamLoad` 与其结果类型），代价只剩
+（`readerBodyId`／`bodyIsInLoop`／`readerInLoop` 与其结果类型），代价只剩
 “LLVM 能不能自己把那条 `load` 提出环”。下面两组读数回答这个问题；做法都是手改 pre-IR 的副本再重跑
 系统 `opt`（`opt-20`，不是编译路径），即 `docs/open-issues.md`“复现命令”一节的隔离实验。
 

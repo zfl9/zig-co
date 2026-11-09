@@ -46,6 +46,7 @@ EVENTS = {
     "local-no-segment",
     "locals-placement",
     "operand-walk-miss",
+    "param-cleanup-load",
     "param-root-set",
     "plan",
     "plan-audit-fail",
@@ -143,12 +144,16 @@ FIELD_KEYS = {
     "is_member",
     "also_reason",
     "kind",
-    # parameter-load placement: one cycle reader's drive roots and the chosen placement
+    # parameter-load placement: one cycle reader's drive roots, one cleanup entry's shared load,
+    # and the chosen placement
     "container",
     "reader",
+    "reader_count",
     "roots",
     "entry",
     "placement",
+    "param_inst",
+    "first_inst",
     # verification positions
     "def_pos",
     "use_pos",

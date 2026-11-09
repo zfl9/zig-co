@@ -1812,13 +1812,8 @@ fn emitFrameAccess(
     return .{ .frame_ptr_inst = frame_ptr_inst, .pc_ptr_inst = pc_ptr_inst };
 }
 
-/// One frame parameter load: the slot pointer plus the load. The prologue lays the pair down and
-/// points every use of the parameter at the load, `call_site_of` argument copies included.
-const ParamLoad = struct {
-    field_ptr: Air.Inst.Index,
-    load: Air.Inst.Index,
-};
-
+/// One frame parameter's field pointer. The placement decides where the load lands: the prologue,
+/// a reader, a container preheader, or a cleanup entry; every load reads through this pointer.
 fn emitParamFieldPtr(
     pt: Zcu.PerThread,
     writer: *LowerWriter,
@@ -1829,20 +1824,6 @@ fn emitParamFieldPtr(
     const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
     const arg_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern());
     return writer.appendFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
-}
-
-fn emitParamLoad(
-    pt: Zcu.PerThread,
-    writer: *LowerWriter,
-    frame_ptr_inst: Air.Inst.Index,
-    arg_inst: Air.Inst.Index,
-    field: u32,
-) Zcu.SemaError!ParamLoad {
-    const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
-    const arg_ty_ref = Air.internedToRef(arg_ty.toIntern());
-    const field_ptr = try emitParamFieldPtr(pt, writer, frame_ptr_inst, arg_inst, field);
-    const param_load = try writer.appendLoad(arg_ty_ref, field_ptr.toRef());
-    return .{ .field_ptr = field_ptr, .load = param_load };
 }
 
 /// Non-void result location: unwrap the hidden result argument (`?*anyopaque`) and cast it
@@ -12310,10 +12291,19 @@ const RewriteContext = enum {
     }
 };
 
-/// Which cleanup domain owns a body, if any. A cleanup body is entered from the cancel arm rather
-/// than from an ordinary instruction, so a reader there inherits the drive frequency of the zcall
-/// site that owns the cleanup -- not the body-tree position it was laid down at.
-const CleanupOwner = union(enum) { not_cleanup, missing, site: Air.Inst.Index };
+/// Which cleanup body owns a body, if any. A cleanup is an entry domain of its own: the cancel arm
+/// enters it at most once per task, so a reader there is placed at the cleanup entry rather than by
+/// the drive-cycle question. The owner chain of a body nested inside the cleanup reaches the same
+/// cleanup body id.
+const CleanupOwner = union(enum) { not_cleanup, missing, body: u32 };
+
+/// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
+/// its first member serves every reader, including readers inside loops the cleanup contains.
+const ParamCleanupGroup = struct {
+    body_id: u32,
+    first_inst: Air.Inst.Index,
+    readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+};
 
 /// One parameter's cycle readers that share a container, plus the single drive root the container is
 /// reached from. A group is one preheader load: every reader in it is redirected to that load.
@@ -12378,19 +12368,56 @@ const BodyPrologue = struct {
             const arg_ty = dataOf(self.sema, arg_inst).arg.ty.toType();
             var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer readers.deinit(self.gpa);
+            var cleanup_groups: std.ArrayListUnmanaged(ParamCleanupGroup) = .empty;
+            defer {
+                for (cleanup_groups.items) |*group| group.readers.deinit(self.gpa);
+                cleanup_groups.deinit(self.gpa);
+            }
             var cycle_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer cycle_readers.deinit(self.gpa);
             var plain_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer plain_readers.deinit(self.gpa);
+            var prologue_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer prologue_readers.deinit(self.gpa);
             var user_cursor = self.order_walk.users.usersCursor(arg_inst);
             while (user_cursor.next()) |user| {
                 if (user == arg_inst) continue;
                 if (!self.readerIsEmitted(user)) continue;
                 try readers.append(self.gpa, user);
-                if (self.readerRepeatsWithinDrive(user)) {
-                    try cycle_readers.append(self.gpa, user);
-                } else {
-                    try plain_readers.append(self.gpa, user);
+                const owner = if (self.readerBodyId(user)) |body_id|
+                    self.cleanupOwner(body_id)
+                else
+                    .missing;
+                switch (owner) {
+                    .body => |cleanup_body_id| {
+                        const first_inst = self.firstBodyMember(cleanup_body_id) orelse {
+                            try prologue_readers.append(self.gpa, user);
+                            continue;
+                        };
+                        var group_index: ?usize = null;
+                        for (cleanup_groups.items, 0..) |group, index| {
+                            if (group.body_id == cleanup_body_id) {
+                                group_index = index;
+                                break;
+                            }
+                        }
+                        if (group_index == null) {
+                            try cleanup_groups.append(self.gpa, .{
+                                .body_id = cleanup_body_id,
+                                .first_inst = first_inst,
+                            });
+                            group_index = cleanup_groups.items.len - 1;
+                        }
+                        try cleanup_groups.items[group_index.?].readers.append(self.gpa, user);
+                    },
+                    .not_cleanup => {
+                        if (self.readerRepeatsWithinDrive(user)) {
+                            try cycle_readers.append(self.gpa, user);
+                        } else {
+                            try plain_readers.append(self.gpa, user);
+                        }
+                    },
+                    .missing => try prologue_readers.append(self.gpa, user),
                 }
             }
             // A parameter with no emitted reader keeps its frame slot but costs no material: the
@@ -12410,9 +12437,9 @@ const BodyPrologue = struct {
                     fallback_to_prologue = true;
                     break;
                 };
-                // A cleanup reader takes the drive frequency of the zcall that owns the cleanup. The
-                // container query answers null there, so the placement stays in the prologue rather
-                // than putting a load in a body the cancel arm enters by itself.
+                // Cleanup readers never reach this query: `rewriteStorage` places them at their own
+                // body entry, not by the cycle question. A container query that still answers null
+                // is an ordinary reader with no usable container.
                 const container = self.cycleContainer(user) orelse {
                     fallback_to_prologue = true;
                     break;
@@ -12482,35 +12509,62 @@ const BodyPrologue = struct {
                     if (decision.accepted and !fallback_to_prologue) "preheader" else "prologue",
                 });
             }
-
+            // A reader a container cannot cover (or a drive with several possible entries) keeps
+            // the single prologue load: it dominates every ordinary reader. Cleanup groups are
+            // placed separately: their body entry is the only path the cancel arm takes, and a
+            // prologue load there would be paid by every normal drive.
             if (fallback_to_prologue) {
-                // A reader a container cannot cover (or a drive with several possible entries) keeps
-                // the single prologue load: it dominates every reader, including a cleanup body the
-                // ordinary control flow never reaches.
-                const param = try emitParamLoad(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
-                try self.emitted_body.appendSlice(self.gpa, &.{ param.field_ptr, param.load });
-                if ((try self.redirectUses(inst_count, arg_inst, param.load.toRef(), .rewrite)).failureOrNull()) |failure|
-                    return .{ .failure = failure };
-                continue;
+                try prologue_readers.appendSlice(self.gpa, cycle_readers.items);
+                try prologue_readers.appendSlice(self.gpa, plain_readers.items);
             }
 
-            // Every reader executes at most once in a drive, and every cycle group has a container
-            // whose preheader runs once per drive that reaches it. Keep one shared field pointer in
-            // the prologue; the container groups and the plain readers each get their own load.
+            // All placements share the one field pointer; the loads differ only in where they run.
             const field_ptr = try emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
             try self.emitted_body.append(self.gpa, field_ptr);
             var walker = RefWalker{ .sema = self.sema };
-            for (groups.items) |group| {
+
+            if (prologue_readers.items.len != 0) {
                 const load = try self.writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());
-                try self.registerLoad(group.container, load);
+                try self.emitted_body.append(self.gpa, load);
+                for (prologue_readers.items) |user| {
+                    if ((try self.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
+                        return .{ .failure = failure };
+                }
+                // Keep the all-uses sweep as the audit for a reference the users index did not
+                // report: the readers this pass placed are already redirected, so a remaining
+                // reference reaches this dominating prologue load instead of being left behind.
+                if ((try self.redirectUses(inst_count, arg_inst, load.toRef(), .rewrite)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
+            }
+
+            for (cleanup_groups.items) |group| {
+                const load = try self.writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());
+                try self.registerLoad(group.first_inst, load);
+                log.debug("param-cleanup-load: body_id={d} param_inst={d} first_inst={d} reader_count={d} placement=cleanup-entry", .{
+                    group.body_id,
+                    @intFromEnum(arg_inst),
+                    @intFromEnum(group.first_inst),
+                    group.readers.items.len,
+                });
                 for (group.readers.items) |user| {
                     if ((try self.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
                         return .{ .failure = failure };
                 }
             }
-            for (plain_readers.items) |user| {
-                if ((try self.loadRedirect(&walker, user, arg_inst, arg_ty, field_ptr)).failureOrNull()) |failure|
-                    return .{ .failure = failure };
+
+            if (!fallback_to_prologue) {
+                for (groups.items) |group| {
+                    const load = try self.writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());
+                    try self.registerLoad(group.container, load);
+                    for (group.readers.items) |user| {
+                        if ((try self.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
+                            return .{ .failure = failure };
+                    }
+                }
+                for (plain_readers.items) |user| {
+                    if ((try self.loadRedirect(&walker, user, arg_inst, arg_ty, field_ptr)).failureOrNull()) |failure|
+                        return .{ .failure = failure };
+                }
             }
         }
         for (self.tables.local_insts.items) |local_inst| {
@@ -12575,9 +12629,10 @@ const BodyPrologue = struct {
         return null;
     }
 
-    /// The cleanup domain that owns `body_id`, if any. A cleanup body's owner is the `z_call`
-    /// instruction whose payload names it. A nested body reaches the cleanup through its owner
-    /// chain, so a reader inside a loop inside a cleanup still inherits the owning site.
+    /// The cleanup body that owns `body_id`, if any. A cleanup body is its own owner; a nested body
+    /// reaches it through the owner chain, so a reader inside a loop inside a cleanup still answers
+    /// the same body. A broken owner chain is the conservative answer: the caller keeps the prologue
+    /// load, which dominates every reader.
     fn cleanupOwner(self: *const BodyPrologue, body_id: u32) CleanupOwner {
         const body_tree = self.order_walk.body_tree;
         var current = body_id;
@@ -12587,32 +12642,30 @@ const BodyPrologue = struct {
             // fail-safe direction as a cycle (the prologue load dominates every reader).
             if (steps > body_tree.bodies.items.len) return .missing;
             const info = body_tree.bodies.items[current];
-            if (info.body_kind == .cleanup_body) {
-                const site = info.owner orelse return .missing;
-                return .{ .site = site };
-            }
+            if (info.body_kind == .cleanup_body) return .{ .body = current };
             const owner = info.owner orelse return .not_cleanup;
             current = body_tree.body_of.get(owner) orelse return .missing;
             steps += 1;
         }
     }
 
-    /// Whether one drive can execute this reader more than once. The graph answers the loop question
-    /// on emission edges: a `@yield` cuts the back edge, a `zcall` does not. A cleanup reader is
-    /// entered from the cancel arm, so its external repetition is the owning zcall site's; a missing
-    /// body, owner or graph node keeps the prologue (the safe direction).
+    /// The first member of a tabled body, or null when it holds none. A load placed at a cleanup
+    /// entry rides in front of this member, so `emitBody` lays it down before anything the cleanup
+    /// itself emits, a container's own labels included.
+    fn firstBodyMember(self: *const BodyPrologue, body_id: u32) ?Air.Inst.Index {
+        const node = bodyEntry(self.order_walk, body_id);
+        if (node == no_node) return null;
+        return self.order_walk.order.items[node];
+    }
+
+    /// Whether one drive can execute this ordinary reader more than once. A cleanup reader never
+    /// reaches this question: its body is entered at most once per task, and `rewriteStorage`
+    /// places its load at the cleanup entry. The graph answers the loop question on emission edges:
+    /// a `@yield` cuts the back edge, a `zcall` does not. A missing graph node keeps the prologue
+    /// (the safe direction).
     fn readerRepeatsWithinDrive(self: *BodyPrologue, user: Air.Inst.Index) bool {
         const node = self.order_walk.pos_of.get(user) orelse return true;
-        if (self.graph.hasCycleWithinDrive(node)) return true;
-        const body_id = self.readerBodyId(user) orelse return true;
-        return switch (self.cleanupOwner(body_id)) {
-            .not_cleanup => false,
-            .missing => true,
-            .site => |site| blk: {
-                const owner_node = self.order_walk.pos_of.get(site) orelse break :blk true;
-                break :blk self.graph.hasCycleWithinDrive(owner_node);
-            },
-        };
+        return self.graph.hasCycleWithinDrive(node);
     }
 
     /// The outermost cycle container that encloses the reader and can carry its preheader load.
@@ -12627,8 +12680,10 @@ const BodyPrologue = struct {
         while (true) {
             if (steps > body_tree.bodies.items.len) return null;
             const info = body_tree.bodies.items[current];
-            // A cleanup body is a separate entry domain: the cancel arm enters it, and a preheader
-            // in an ordinary body does not dominate that entry. Keep the prologue load.
+            // A cleanup body is an entry domain of its own: the cancel arm enters it, and a
+            // preheader in an ordinary body does not dominate that entry. Cleanup readers are
+            // classified before this query, so this guard only keeps an unexpected caller on the
+            // safe answer.
             if (info.body_kind == .cleanup_body) return null;
             const owner = info.owner orelse break;
             switch (tagOf(self.sema, owner)) {

@@ -1,5 +1,6 @@
 // A parameter read only in a cancel cleanup whose owning zcall site is outside any loop: the cleanup
-// runs once per drive, so the reader carries its own load in the cleanup body.
+// runs at most once per task, so its reader shares one load at the cleanup entry. The normal defer
+// body is a separate path and keeps its own load.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

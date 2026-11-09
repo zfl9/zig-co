@@ -2,23 +2,26 @@
 """Check where the lowering places a user parameter's frame load.
 
 The prologue used to load every stored parameter before dispatch, so a drive that never reads the
-parameter still paid the load. The placement rule now has three outcomes:
+parameter still paid the load. The placement rule now has four outcomes:
 
-  * every reader executes at most once in a drive: one shared field pointer in the prologue and one
-    load at each reader; a reader-free drive pays nothing;
-  * a reader repeats in a drive but all repetitions share one drive root and one enclosing cycle
-    container: one load in the container's preheader, which a dispatch or loop back edge skips;
-  * a reader repeats in a drive with no such container (a cleanup body, a root inside the container,
-    or several possible roots): one prologue load, because only the prologue dominates every entry.
+  * every ordinary reader executes at most once in a drive: one shared field pointer in the prologue
+    and one load at each reader; a reader-free drive pays nothing;
+  * an ordinary reader repeats in a drive but all repetitions share one drive root and one enclosing
+    cycle container: one load in the container's preheader, which a dispatch or loop back edge skips;
+  * a cleanup reader runs in a body the cancel arm enters at most once per task: one load at the
+    cleanup body's first member, regardless of loops around or inside the cleanup;
+  * an ordinary reader repeats in a drive with no such container (a root inside the container or
+    several possible roots), or its body/entry cannot be resolved: one prologue load, because only
+    the prologue dominates every entry.
 
-This gate reads the pre-optimization IR of twelve corpus cases. The four original shapes pin one
+This gate reads the pre-optimization IR of thirteen corpus cases. The four original shapes pin one
 reader load (`late_done`), the prologue load that a resume inside the loop can force
 (`sparse_read`), the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The
-eight added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
+nine added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
 a yield-before-loop continuation-root preheader, a yield-tail loop, a loop that breaks, a loop with a
-zcall, and the two cleanup-owner cases. The cases also prove the parameter slot is read-only: a store
-through the slot pointer would make later loads observe a different value than the load that filled
-them.
+zcall, and three cleanup-entry cases (owner outside a loop, owner inside a loop, and a loop inside
+the cleanup body itself). The cases also prove the parameter slot is read-only: a store through the
+slot pointer would make later loads observe a different value than the load that filled them.
 
 The frame slot is the first parameter slot. With one `u32` parameter the printed frame type has a
 padding field after the `i8` program counter, so the slot is field 2 in the IR; the gate keys on that
@@ -52,8 +55,9 @@ CASES = (
     ("zfn-param-yield-tail", "reader"),
     ("zfn-param-break-loop", "reader"),
     ("zfn-param-zcall-loop", "prologue"),
-    ("zfn-param-cleanup-outside", "cleanup-reader"),
-    ("zfn-param-cleanup-loop", "prologue"),
+    ("zfn-param-cleanup-outside", "cleanup-entry"),
+    ("zfn-param-cleanup-loop", "cleanup-entry"),
+    ("zfn-param-cleanup-inner-loop", "cleanup-entry"),
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
@@ -61,6 +65,12 @@ BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
 PARAM_GEP = re.compile(r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 2$")
 LOAD = re.compile(r"^\s*(" + VALUE + r") = load\b[^\n]*\bptr (" + VALUE + r")")
 STORE = re.compile(r"^\s*store\b[^\n]*\bptr (" + VALUE + r")")
+# The cancel guard: a field pointer into the Task type, loaded as `i1`, then branched with the
+# canceling prong first. The true target is the cleanup body the guard enters.
+TASK_GEP = re.compile(r'^\s*(' + VALUE + r') = getelementptr inbounds %"ztask\.Task\([^"]*\)", ptr ' + VALUE + r", i32 0, i32 \d+")
+CANCEL_LOAD = re.compile(r"^\s*(" + VALUE + r") = load i1, ptr (" + VALUE + r")")
+CANCEL_BRANCH = re.compile(r"^\s*br i1 (" + VALUE + r"), label %([A-Za-z_][-A-Za-z0-9_.$]*), label %")
+CLEANUP_EVENT = re.compile(r"param-cleanup-load: body_id=(\d+) param_inst=(\d+) first_inst=(\d+) reader_count=(\d+) placement=cleanup-entry")
 
 
 def function_body(ir: str, symbol: str) -> str | None:
@@ -153,6 +163,26 @@ def block_branches_to(body: str, block: str, target: str) -> bool:
     return target in block_branch_targets(body, block)
 
 
+def cancel_guard_targets(body: str) -> set[str]:
+    """The blocks a cancel guard branches to when `task.canceling` is set."""
+    task_geps: set[str] = set()
+    cancel_loads: set[str] = set()
+    targets: set[str] = set()
+    for line in body.splitlines():
+        gep = TASK_GEP.match(line)
+        if gep is not None:
+            task_geps.add(gep.group(1))
+    for line in body.splitlines():
+        load = CANCEL_LOAD.match(line)
+        if load is not None and load.group(2) in task_geps:
+            cancel_loads.add(load.group(1))
+    for line in body.splitlines():
+        branch = CANCEL_BRANCH.match(line)
+        if branch is not None and branch.group(1) in cancel_loads:
+            targets.add(branch.group(2))
+    return targets
+
+
 def back_edge_targets(body: str) -> set[str]:
     lines = body.splitlines()
     starts: dict[str, int] = {}
@@ -239,9 +269,26 @@ def main() -> int:
                 sys.exit(f"{case}: expected one reader load outside Entry, found {len(loads)} in {blocks}")
             if is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: reader load in block {blocks[0]} looks like a preheader")
-        elif shape == "cleanup-reader":
-            if not loads or "Entry" in blocks:
-                sys.exit(f"{case}: expected reader loads outside Entry, found {len(loads)} in {blocks}")
+        elif shape == "cleanup-entry":
+            events = list(CLEANUP_EVENT.finditer(pins.text(case)))
+            if not events:
+                sys.exit(f"{case}: no param-cleanup-load event in the compile log")
+            targets = cancel_guard_targets(body)
+            if not targets:
+                sys.exit(f"{case}: no cancel guard target in the IR")
+            cleanup_blocks = [block for block, _, _ in loads if block in targets]
+            if len(cleanup_blocks) != len(events):
+                sys.exit(
+                    f"{case}: {len(events)} cleanup load event(s) but {len(cleanup_blocks)} "
+                    f"parameter load(s) in cancel targets {sorted(targets)}: blocks={blocks}"
+                )
+            if len(set(cleanup_blocks)) != len(cleanup_blocks):
+                sys.exit(f"{case}: more than one cleanup load in a body entry: {cleanup_blocks}")
+            if "Entry" in cleanup_blocks:
+                sys.exit(f"{case}: a cleanup load stayed in Entry: {cleanup_blocks}")
+            for event in events:
+                if int(event.group(4)) < 1:
+                    sys.exit(f"{case}: a cleanup load has no reader: {event.group(0)}")
         else:
             if len(loads) != 2 or "Entry" in blocks or len(set(blocks)) != 2:
                 sys.exit(f"{case}: expected one load in each side block, found {len(loads)} in {blocks}")

@@ -297,6 +297,11 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   同 drive 环形参 reader 一行：`roots` 是 drive 入口根集合的大小（2 表示多根），`entry` 表示
   单根是否首驱入口，`placement` 是 `preheader` 或 `prologue`。它同时是放置判定的诊断和
   `perf-baseline.md` §2.23 的 census 读数；`zfn-param-load` 门钉落点。
+- `param-cleanup-load: body_id=... param_inst=... first_inst=... reader_count=... placement=cleanup-entry`
+  —— 每个 cleanup body 一条共享形参 load：`body_id` 是 cleanup body，`first_inst` 是它前面
+  发射这条 load 的首成员，`reader_count` 是该 body 内被重定向的 reader 数。cleanup 只由 cancel
+  arm 进入一次，所以这条 load 不按 owner zcall 的环频率、也不按 cleanup 内部循环放置；
+  `zfn-param-load` 门的 `cleanup-entry` pin 钉落点。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` / `loop-switch` 没有 `direct`，
   `resume-value` 没有 `stack`，`spills` 只分 `frame` / `off_frame`），各放置计数之和等于 `total`。

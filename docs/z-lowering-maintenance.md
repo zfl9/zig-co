@@ -138,23 +138,31 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 ### 2.8 改形参 load 放置
 
-有槽形参的 load 不是帧版式的一部分：它由 `BodyPrologue.rewriteStorage` 按 reader 的执行频率放置。
+有槽形参的 load 不是帧版式的一部分：它由 `BodyPrologue.rewriteStorage` 按 reader 的执行位置放置。
 改这条规则时同步：
 
 - `SuspensionGraph.hasCycleWithinDrive`：`is_yield` 由 `buildSuspensionGraph` 按 tag 填；新增
   caller suspend point 时确认它的 tag 是否切出边（`@yield` 切、`zcall` 留）。
 - `SuspensionGraph.driveRootSet`：`is_continuation` 与反向 `pred` 边由 builder 维护；新增
   挂起点时续点必须进 `resume_of`，否则根集合会漏一个 drive 入口。
-- `BodyPrologue.readerRepeatsWithinDrive`：cleanup reader 查 `cleanupOwner`；`cycleContainer`
-  取最外层 `.loop`／`.loop_switch_br`，cleanup 域返回 null；缺 body／属主／图节点一律退回序言。
-- 放置三态：reader 旁、容器 preheader、序言；preheader 只在单根且容器在该根之后，
-  多根／根在容器内／cleanup 域退回序言。
+- `BodyPrologue.cleanupOwner`：沿 body-tree 属主链找到 `.cleanup_body`，返回 cleanup body id；
+  `rewriteStorage` 按 body id 分组 reader，在该 body 的**首成员**挂一条共享 load
+  （`loads_by_user[first_inst]`）。cleanup 只由 cancel arm 进入一次，不查 owning zcall site 的
+  环频率，也不因 cleanup 内部循环退回序言。cleanup body 或首成员缺失才退回序言。
+- `BodyPrologue.readerRepeatsWithinDrive`：只服务非 cleanup reader，`hasCycleWithinDrive` 答同
+  drive 环；`cycleContainer` 取最外层 `.loop`／`.loop_switch_br`，cleanup 域返回 null 只是防御
+  （cleanup reader 在分类时已离开这条路径）。
+- 放置四态：reader 旁、cleanup entry、容器 preheader、序言；preheader 只在单根且容器在该根之后，
+  多根／根在容器内／图或属主缺失退回序言。
 - 测试：`work/tools/gates/check-zfn-param-load.py` 的 reader／prologue／preheader／
-  switch-preheader／cleanup-reader 五种 pin（preheader 分首驱根与 continuation-root 两侧）；
+  switch-preheader／cleanup-entry 五种 pin（preheader 分首驱根与 continuation-root 两侧；
+  cleanup-entry 分 owner 在环外、owner 在环内、cleanup 内部循环三种）；
   `tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、yield-tail、break、zcall-loop、自然环、
-  yield-before-loop、cleanup 两侧；`SuspensionGraph` 的 yield/zcall/根集合单测。
-- 日志：`param-root-set` 逐环 reader 报 `container`/`reader`/`roots`/`entry`/`placement`；改字段先改
-  `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，不要按旧词法环写规则。
+  yield-before-loop、cleanup 三例；`SuspensionGraph` 的 yield/zcall/根集合单测。
+- 日志：`param-root-set` 逐环 reader 报 `container`/`reader`/`roots`/`entry`/`placement`；
+  `param-cleanup-load` 逐 cleanup body 报 `body_id`/`param_inst`/`first_inst`/`reader_count`/
+  `placement`。改字段先改 `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，
+  不要按旧词法环写规则。
 
 ## 3. 旧清单审计
 
@@ -199,4 +207,4 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | 地址分类方向写反 | `check-local-address-reach.py` 的正反例与 `address_outlives_run` 断言 |
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
-| 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`SuspensionGraph` 环/根集合单测 |
+| 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
