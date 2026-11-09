@@ -146,6 +146,9 @@ pub const ZTaskContext = struct {
 
 * **写** `@Task()` 的 `entry` / `alloc_align` / `alloc_size` / `state`（含 `state.done = x` 穿透）/ `canceling` ⇒ 编译错 ✓（整头 `t.* = v` 也拒 ✓）；
 * **读**全部合法 ✓（`@task().canceling` 是协作取消的正规读法 ✓）；**`ctx` 是唯一可写字段** ✓；
+  读 `entry` 也合法，但只用于观察函数指针 ✓ —— **经 `t.entry(...)` 调用不是支持通道** ✗：它绕过
+  drive 状态机、resume 协议与取消门卫，属 UB ✗（源码类型是三参擦除签名；Debug 开 error tracing
+  时机器原型多一个前导 trace 指针，ReleaseFast/Small 没有，`@typeInfo` 只看见源码三参）；
 * **边界** ✗：守卫只看 `storePtr2` 的指针链，所以两类写法**拦不住** ✗：①地址经**函数参数**离开跟踪链（callee 在其指针参数上写）✓；②不经 store 路径的写（`@memset`/`@memcpy` 等）✓ —— 别把保留字段当本地可改状态 ✓。
   反过来，`const p = &t.canceling; p.* = true` 这类**常量别名仍被拦** ✓（Sema 仍解析到同一条字段指针指令；实测）。
 
@@ -228,8 +231,10 @@ drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 
 * 具体**驱动次数**（除测试钉子外 ✓）、生成的 IR/机器码形状、诊断文案与日志格式 ✓；
 * 编译期 codegen 的 liveness/deliveness 策略 ✓（含 z tag 的 body 用 deliveness、其余走上游 liveness ✓）——实现细节，别依赖其剪枝行为 ✓；
 * 跨版本 ABI ✓（本仓是给 0.15.2 的改造 ✓，别与上游二进制混用 ✓）。
-* `@typeName`/`@typeInfo` 看到的 `zfn` 类型是**机器签名** ✓：含 AstGen 追加的三个隐藏形参、返回 `DriveStatus` ✓
+* `@typeName`/`@typeInfo` 看到的 `zfn` 类型是**源码签名** ✓：含 AstGen 追加的三个隐藏形参、返回 `DriveStatus` ✓
   （类型名以 `zfn (` 开头，与普通 `fn (` 区分 ✓）；用户写的返回类型在编译器侧表里、不在类型里 ✗。
+  error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置补的机器参数（Debug 默认有，ReleaseFast/Small
+  没有），不在 `@TypeOf`/`@typeInfo` 的参数表里 ✓。`Task.entry` 同一条边界：可读、不可调用 ✓。
 
 ## 8. 参考
 

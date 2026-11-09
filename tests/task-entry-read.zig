@@ -1,0 +1,35 @@
+// `Task.entry` is a reserved head field, and reading it is legal: this case reads the same field
+// twice and requires the stored function pointer to be stable. Calling through it is not a
+// supported user channel -- it bypasses the drive state machine, the resume protocol and the
+// cancel guard -- so this file deliberately never calls it. The source type is the three-parameter
+// erased signature; a build with error tracing adds a leading trace parameter only at the machine
+// calling convention, and the reflection type still shows the three source parameters.
+const std = @import("std");
+const Entry = *const fn (*anyopaque, *anyopaque, ?*anyopaque) std.ztask.DriveStatus;
+
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
+
+zfn root() u32 {
+    const task = @task();
+    if (@TypeOf(task.entry) != Entry) return 2;
+    const first = task.entry;
+    const second = task.entry;
+    if (first != second) return 1;
+    _ = @yield();
+    return 42;
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const task = try @spawn(alloc, root, .{});
+    if (task.state != .yielded) return error.WantYielded;
+    @resume(task, .{});
+    switch (task.state) {
+        .done => |value| if (value != 42) return error.BadResult,
+        else => return error.WantDone,
+    }
+}

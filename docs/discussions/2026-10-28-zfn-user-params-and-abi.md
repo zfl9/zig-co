@@ -32,7 +32,8 @@
 5. **`undef` 只出现在 codegen 的 callee 侧兜底**（`airArg`）：它是 SSA 常量，不产指令、
    不占寄存器、不占栈。正常路径上 user `.arg` 没有读者。
 6. **前端检查不变**：arity 在声明类型上按同一减 3 规则检查；类型、实参 coercion、body 分析
-   在实例化类型上照常进行。`@typeInfo` / `@TypeOf` 看到的是“用户参数 + 三个无名隐藏参数”的机器签名。
+   在实例化类型上照常进行。`@typeInfo` / `@TypeOf` 看到的是“用户参数 + 三个无名隐藏参数”的
+   源码签名；error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置补的机器参数，不在反射面里（§6）。
 7. **成本在帧上**：每个占槽参数一个 `params` 槽（未使用也建）、站点一条 `store`；callee 侧的
    `load` 按 reader 分档：无环 reader 在 reader 前各一条，有环 reader 在序言一条，无 reader 不发
    （见 `closed-issues.md` 的“序言无条件 load 全部用户形参”）。形参不需要跨挂起 spill。
@@ -194,6 +195,10 @@ dispatch 之前，而每次 drive 都从函数入口重入，所以它支配所�
   `TaskHead.resolve` 按名解析 `entry` 字段，并证明其参数恰好是
   `(*anyopaque, *anyopaque, ?*anyopaque)`；返回类型与已发布的 `DriveStatus` 比对。
   spawn 用 bitcast 写入该字段，所以“任意函数指针都能塞进去”不会破坏这个形状。
+- `Task.entry` 的源码类型恒为三参，反射面也只看见三参；开启 error tracing 时机器原型在最前面
+  多一个 trace 指针，门 `zfn-abi-attrs` 把“三或四个擦除指针”两种形状都算进去。`entry` 只供
+  pass/drive 内部使用：用户可读（观察函数指针），但经 `t.entry(...)` 调用绕过 drive 状态机、
+  resume 协议与取消门卫，属 UB；这不是 ABI 错位，而是不支持的用户调用通道。
 
 ## 7. 成本
 

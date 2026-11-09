@@ -195,8 +195,14 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
 - **用户可见性**：`alloc_align` 是头保留字段（用户禁写）；`tests/spawn-align-request.zig` 改读它并现算偏移
   （该测试钉的正是帧对齐不变式，改造后继续有效）；须另立测试钉上述恒等式
 - 用户可见字段：`t.state`（switch 探测）；`t.ctx`（TCB 字段）；`t.canceling` 只读可见性待定
-- `entry`：lowered zfn 入口（擦除签名），仅 `@spawn` 写入、pass 侧 drive 读取，用户禁写（§2 决策；
-  Sema 合成＋spawn store＋drive load＋写门，四件套已实施 ✓）
+- `entry`：lowered zfn 入口（擦除签名）。源码类型恒为三参
+  `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus`；开启 error tracing 时，机器原型在
+  最前面多一个 trace 指针（Debug 默认；`-fno-error-tracing` 与 ReleaseFast/Small 没有），两种形状
+  都由同一份源码生成。`@spawn` 写入、pass 侧 drive 读取，用户禁写；读放行只用于观察（例如比较
+  函数指针）。**`entry` 不是用户调用通道**：`t.entry(task, frame, result)` 即使能通过源码类型检查，
+  也绕过 drive 状态机、resume 协议与取消门卫，调用属 UB；编译器不为 pass/drive 之外的调用提供
+  任何保证。三参不是 ABI 错位：源码级 `@TypeOf` 只看见三个 z hidden，trace 是 `auto` 调用约定按
+  构建配置补的前导参数（`zAbiHiddenStart` 只数 z hidden，不数 trace）。
 
 **分配与释放契约（判据）**：`@spawn` 的头与帧是**一次分配**（基址 = task 指针），分配与释放走
 `Allocator` 的 **raw 层**：`std.ztask.spawn_alloc` 用 `rawAlloc`、释放用 `rawFree`。理由与契约：
@@ -341,11 +347,12 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 测量形状：`tests/zcall-noinline-frame-local.zig`（未内联的子调用前后对同一帧槽的 store/reload）。
 重开判据见 `closed-issues.md` 的“隐藏参数的 `noalias`”。
 
-**反射面看到的是机器签名**：`@typeInfo(@TypeOf(f)).@"fn".params` 是用户参数后接三个无名隐藏参数
+**反射面看到的是源码签名**：`@typeInfo(@TypeOf(f)).@"fn".params` 是用户参数后接三个无名隐藏参数
 （`*anyopaque`／`*anyopaque`／`?*anyopaque`），`calling_convention` 仍是 `auto`；`comptime` 形参在
-实例化后已不在参数表里。这不是可用的调用通道：普通调用、`@call` 与函数指针 coercion 对 zfn 一律拒绝
-（`function is a zfn; call it with 'zcall'`），所以反射只能看见、不能误用。按参数个数生成代码的
-comptime 助手要把这三个位置算进去（`AstGen.z_hidden_param_count`）。
+实例化后已不在参数表里。error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置补的机器参数，
+不出现在 `@TypeOf`/`@typeInfo` 的参数表里。zfn 本身不是可用的调用通道：普通调用、`@call` 与函数
+指针 coercion 对 zfn 一律拒绝（`function is a zfn; call it with 'zcall'`），所以反射只能看见、不能
+误用。按参数个数生成代码的 comptime 助手要把这三个位置算进去（`AstGen.z_hidden_param_count`）。
 
 ### 5. 生命周期闭环
 
@@ -670,8 +677,8 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 ### 2. 决策
 
-- **版式**：Task 尾部追加保留字段 `entry`（index 3；`meta:0/canceling:1/state:2` 不动，
-  既有 `z_task_field_*` 常量零影响；改版式只动 Sema 合成一处）。
+- **版式**：Task 头的保留字段 `entry`（现行逻辑索引 1，见 §2 的字段表；字段按名解析，
+  改版式只动 Sema 合成一处）。
 - **类型**（实现要点）：擦除签名 `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus`。
   task/frame/result 逐一擦除为空指针——调用约定只依赖"三个指针位宽"，frame/result 具体类型
   只在 lowered zfn 内部解引用，擦除后 direct call 改 indirect call，零成本 bitcast。
@@ -679,7 +686,8 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 - **写入**：仅 `@spawn` 展开（pass 合成）。spawn 点 callee 静态已知 → 取 lowered zfn 的符号地址 →
   bitcast 擦除 → store。用户写入 → Sema clean error（store-field 门，实现时加）。
 - **读取**：仅 pass 侧 `@resume/@cancel` drive 合成（load → AIR `.call` 运行时 callee 间接调；
-  AIR call 天然支持运行时 callee，plain fnptr 同款）。用户读取放行（无害，无意义）。
+  AIR call 天然支持运行时 callee，plain fnptr 同款）。用户读取放行，用于观察（例如比较函数指针），
+  但读取不等于可以调用：经 `t.entry(...)` 调用绕过了 drive 状态机、resume 协议与取消门卫，属 UB。
 - **用户禁碰**：写禁（Sema 门）＋命名 `entry` 即保留信号；读放行。spawn 前 Task 内存不存在，
   不存在"未初始化 entry 被读到"的窗口。
 

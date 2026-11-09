@@ -86,7 +86,12 @@ pub fn Task(
         /// Drive entry (z-dialect reserved): erased address of the lowered zfn that implements
         /// the root zfn. `@spawn` writes it, the drive build loads it, so the task carries its own
         /// identity and a driver needs no spawn chain in scope. A hand-written literal missing it
-        /// is a compile error of its own (no default declared).
+        /// is a compile error of its own (no default declared). The source signature is always the
+        /// three erased parameters below; a build with error tracing prepends a trace pointer at
+        /// the machine calling convention, so the emitted form can have four. The field is readable
+        /// for observation (for example, comparing function pointers), but calling through it is
+        /// not a supported user channel: it bypasses the drive state machine, the resume protocol
+        /// and the cancel guard, which is undefined behaviour.
         entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus,
         /// Allocation alignment (z-dialect reserved): `max(@alignOf(@Task()), @alignOf(frame))`.
         /// Only `@spawn` writes it (only it knows the frame); `@resume`/`@cancel` hold just
