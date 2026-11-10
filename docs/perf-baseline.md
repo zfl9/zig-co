@@ -36,7 +36,7 @@
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 60 条 / 540 B、优化前 IR 24 条**（2026-11-07，`9c1dcbeb`，Debug） | `tests/zcall-param-frame-transfer.zig`；修前对照见 §2.12，pc 槽指针复用序言那一条见 §2.20 |
 | `zcall` 的 pc 死写与纯 tail cancel guard | **caller AIR 57 条 / 513 B；纯 tail 无 cancel load，保留 guard 权重 {1,2000}**（2026-11-08，`93edc616`，Debug） | `tests/zcall-param-frame-transfer.zig`、`tests/zcall-result-placement.zig`、三个 `zcall-tail-cancel-*` 钉子；读数见 §2.22 |
-| 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **15 个 pin，cleanup 五例均为 cleanup entry 一条（一个 body 读两个参数时每参数各一条）**（2026-11-10，`93ce7543`，Debug） | 门 `zfn-param-load`；`param-root-set` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；cleanup-entry pin 要求那条 load 有使用者；读数见 §2.25，前两项水线见 §2.23／§2.24 |
+| 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **15 个 pin；cleanup 五例都落在 cleanup entry（单参数一条，双参数每参数一条）**（2026-11-10，`93ce7543`，Debug） | 门 `zfn-param-load`；`param-root-set` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；每个 pin 的每条形参 load 都必须有使用者；读数见 §2.25，前两项水线见 §2.23／§2.24 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1；逐例日志仪器必须绕开批量 unit |
 
 > §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
@@ -620,8 +620,9 @@ reader、容器 preheader 与序言三条路径不变；不改帧版式、ABI、
 | 混合形状 | 同一参数同时有“多根环 reader（退回序言）”与 cleanup reader：`param-root-set … roots=2 … placement=prologue` 与 `param-cleanup-load … reader_count=1 placement=cleanup-entry` 同时成立，修复前 cleanup reader 实际读的是序言 load（那条 cleanup load 无使用者），修复后两条 load 各服务各自的 reader |
 | 帧字节 | **Δ0**（本项只改重定向顺序；未重跑 `frame-bytes.py`，不以未测读数报通过） |
 
-**读法**：cleanup 每任务的静态成本回到一条 load（而不是每个 drive 一条序言 load）；
-`param-cleanup-load` 的 `reader_count` 与 `param-root-set` 的 `placement` 从此与真实重定向一致。
+**读法**：cleanup 每任务的静态成本是每个被读参数一条 load（单参数 cleanup 即一条，而不是每个
+drive 一条序言 load）；`param-cleanup-load` 的 `reader_count` 与 `param-root-set` 的 `placement`
+与真实重定向一致。
 这是**诊断与静态频率**的修正，没有墙钟配对读数。
 
 **钉子**：`tests/zfn-param-cleanup-multi-root.zig`；门 `zfn-param-load` 的 `cleanup-entry` pin；

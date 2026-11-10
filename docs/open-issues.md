@@ -230,9 +230,10 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
 `./work/run-reject.sh` **99/99 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
-本项把序言 all-uses sweep 移到全部放置之后并收紧 `cleanup-entry` pin（详见
-`closed-issues.md` 的「序言 all-uses sweep 排在全部放置之后」与 `perf-baseline.md` §2.25）：
-它不改变帧版式、ABI 或放置判据本身，不落在“只有 Release* 才现形”的危险类，所以 ReleaseSafe／
+本指纹上的门 `zfn-param-load` 有 15 个 pin（含 `zfn-param-cleanup-two-params`），每个 pin 的每条
+形参 load 都必须有使用者（死 load 即红）；序言 all-uses sweep 排在全部放置之后（详见
+`closed-issues.md` 的「序言 all-uses sweep 排在全部放置之后」与 `perf-baseline.md` §2.25）。
+这些改动不改变帧版式、ABI 或放置判据本身，不落在“只有 Release* 才现形”的危险类，所以 ReleaseSafe／
 ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过。
 
 语料 **677 例**、reject **99 例**、单测 **82 例**。

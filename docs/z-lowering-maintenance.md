@@ -163,11 +163,12 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - 测试：`work/tools/gates/check-zfn-param-load.py` 的 reader／prologue／preheader／
   switch-preheader／cleanup-entry 五种 pin（preheader 分首驱根与 continuation-root 两侧；
   cleanup-entry 分 owner 在环外、owner 在环内、cleanup 内部循环、与多根环 reader 共参数、
-  同一 body 读两个参数五种——最后一种按 field 逐参数核对“cancel target 里恰好一条”），
+  同一 body 读两个参数五种——最后一种按 field 逐参数核对“cancel target 里恰好一条”，
+  并要求两条事件同 `body_id`／`first_inst`），
   且每个 pin 的每条形参 load 都必须被读——落在对的块里只证明它发射了，被 sweep 覆盖的死 load 也
   照样出现在对的块里；
   `tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、yield-tail、break、zcall-loop、自然环、
-  yield-before-loop、cleanup 四例；`SuspensionGraph` 的 yield/zcall/根集合单测。
+  yield-before-loop、cleanup 五例；`SuspensionGraph` 的 yield/zcall/根集合单测。
 - 日志：`param-root-set` 逐环 reader 报 `container`/`reader`/`roots`/`entry`/`placement`；
   `param-cleanup-load` 逐 cleanup body 报 `body_id`/`param_inst`/`first_inst`/`reader_count`/
   `placement`。改字段先改 `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，

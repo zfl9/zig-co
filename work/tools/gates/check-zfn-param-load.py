@@ -335,6 +335,12 @@ def main() -> int:
                 sys.exit(f"{case}: {len(events)} cleanup load event(s) for {params} parameter(s)")
             if len({event.group(2) for event in events}) != params:
                 sys.exit(f"{case}: the cleanup events do not name {params} distinct parameters")
+            entries = {(event.group(1), event.group(3)) for event in events}
+            if len(entries) != 1:
+                sys.exit(
+                    f"{case}: the cleanup events do not share one body entry "
+                    f"(body_id, first_inst): {sorted(entries)}"
+                )
             targets = cancel_guard_targets(body)
             if not targets:
                 sys.exit(f"{case}: no cancel guard target in the IR")
