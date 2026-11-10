@@ -14,22 +14,25 @@ parameter still paid the load. The placement rule now has four outcomes:
     several possible roots), or its body/entry cannot be resolved: one prologue load, because only
     the prologue dominates every entry.
 
-This gate reads the pre-optimization IR of fourteen corpus cases. The four original shapes pin one
+This gate reads the pre-optimization IR of fifteen corpus cases. The four original shapes pin one
 reader load (`late_done`), the prologue load that a resume inside the loop can force
 (`sparse_read`), the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The
-ten added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
+eleven added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
 a yield-before-loop continuation-root preheader, a yield-tail loop, a loop that breaks, a loop with a
 zcall, and four cleanup-entry cases (owner outside a loop, owner inside a loop, a loop inside the
-cleanup body itself, and a cleanup reader sharing the parameter with a multi-root cycle reader).
+cleanup body itself, and a cleanup reader sharing the parameter with a multi-root cycle reader),
+and one cleanup body reading two parameters, which carries one load per parameter in front of the
+same first member.
 Every pin also requires each parameter load's result to be read: standing in the expected block is not
 a placement, and a load that serves nobody is exactly the shape a reader re-pointed by another rewrite
 leaves behind (the prologue's all-uses sweep across a cleanup or preheader reader is the case that
 produced it). The cases also prove the parameter slot is read-only: a store through the slot pointer
 would make later loads observe a different value than the load that filled them.
 
-The frame slot is the first parameter slot. With one `u32` parameter the printed frame type has a
-padding field after the `i8` program counter, so the slot is field 2 in the IR; the gate keys on that
-field and a rename of the case or its worker fails the symbol lookup rather than passing silently.
+The frame prints its parameter slots after the `i8` program counter and its padding field, so the
+slots of a case with P parameters are fields 2 .. 2+P-1 in declaration order; the case table carries
+P and a load through any other field (a value container) is not a parameter read. A rename of the
+case or its worker fails the symbol lookup rather than passing silently.
 
 Usage:
     python3 work/tools/gates/check-zfn-param-load.py
@@ -49,25 +52,31 @@ from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own mark
 RUN_ROOT = "work/log/gate-zfn-param-load"
 IR_ROOT = LOG_ROOT / "gate-zfn-param-load"
 CASES = (
-    ("zfn-param-late-done", "late"),
-    ("zfn-param-sparse-read", "prologue"),
-    ("zfn-param-loop-switch", "switch-preheader"),
-    ("zfn-param-switch-dispatch-after-yield", "reader"),
-    ("zfn-param-both-mut", "both"),
-    ("zfn-param-natural-loop", "preheader"),
-    ("zfn-param-yield-before-loop", "preheader-continuation"),
-    ("zfn-param-yield-tail", "reader"),
-    ("zfn-param-break-loop", "reader"),
-    ("zfn-param-zcall-loop", "prologue"),
-    ("zfn-param-cleanup-outside", "cleanup-entry"),
-    ("zfn-param-cleanup-loop", "cleanup-entry"),
-    ("zfn-param-cleanup-inner-loop", "cleanup-entry"),
-    ("zfn-param-cleanup-multi-root", "cleanup-entry"),
+    ("zfn-param-late-done", "late", 1),
+    ("zfn-param-sparse-read", "prologue", 1),
+    ("zfn-param-loop-switch", "switch-preheader", 1),
+    ("zfn-param-switch-dispatch-after-yield", "reader", 1),
+    ("zfn-param-both-mut", "both", 1),
+    ("zfn-param-natural-loop", "preheader", 1),
+    ("zfn-param-yield-before-loop", "preheader-continuation", 1),
+    ("zfn-param-yield-tail", "reader", 1),
+    ("zfn-param-break-loop", "reader", 1),
+    ("zfn-param-zcall-loop", "prologue", 1),
+    ("zfn-param-cleanup-outside", "cleanup-entry", 1),
+    ("zfn-param-cleanup-loop", "cleanup-entry", 1),
+    ("zfn-param-cleanup-inner-loop", "cleanup-entry", 1),
+    ("zfn-param-cleanup-multi-root", "cleanup-entry", 1),
+    ("zfn-param-cleanup-two-params", "cleanup-entry-multi", 2),
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
-# The one-user-u32 frame prints the parameter after the pc and its padding field.
-PARAM_GEP = re.compile(r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 2$")
+# The frame prints its parameter slots after the pc and its padding field, so the slots of a case
+# with P parameters are fields 2 .. 2+P-1, in declaration order. Later fields are value containers,
+# not parameters, and are deliberately not matched.
+PARAM_FIELD_BASE = 2
+PARAM_GEP = re.compile(
+    r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 (\d+)$"
+)
 LOAD = re.compile(r"^\s*(" + VALUE + r") = load\b[^\n]*\bptr (" + VALUE + r")")
 STORE = re.compile(r"^\s*store\b[^\n]*\bptr (" + VALUE + r")")
 # The cancel guard: a field pointer into the Task type, loaded as `i1`, then branched with the
@@ -88,9 +97,9 @@ def function_body(ir: str, symbol: str) -> str | None:
     return ir[match.end():end]
 
 
-def scan_param_access(body: str) -> tuple[list[tuple[str, str, int]], list[str]]:
-    """The blocks, text and line index of every load through field 2, and every store through it."""
-    gepts: dict[str, str] = {}
+def scan_param_access(body: str, param_fields: set[int]) -> tuple[list[tuple[int, str, str, int]], list[str]]:
+    """The field, block, text and line index of every parameter load, and every store through a slot."""
+    gepts: dict[str, int] = {}
     block = "?"
     for line in body.splitlines():
         label = BLOCK.match(line)
@@ -98,9 +107,9 @@ def scan_param_access(body: str) -> tuple[list[tuple[str, str, int]], list[str]]
             block = label.group(1)
             continue
         gep = PARAM_GEP.match(line)
-        if gep is not None:
-            gepts[gep.group(1)] = block
-    loads: list[tuple[str, str, int]] = []
+        if gep is not None and int(gep.group(3)) in param_fields:
+            gepts[gep.group(1)] = int(gep.group(3))
+    loads: list[tuple[int, str, str, int]] = []
     stores: list[str] = []
     block = "?"
     for index, line in enumerate(body.splitlines()):
@@ -110,7 +119,7 @@ def scan_param_access(body: str) -> tuple[list[tuple[str, str, int]], list[str]]
             continue
         load = LOAD.match(line)
         if load is not None and load.group(2) in gepts:
-            loads.append((block, line.strip(), index))
+            loads.append((gepts[load.group(2)], block, line.strip(), index))
         store = STORE.match(line)
         if store is not None and store.group(1) in gepts:
             stores.append(line.strip())
@@ -231,7 +240,7 @@ def is_preheader(body: str, block: str) -> bool:
 
 
 def main() -> int:
-    for case, shape in CASES:
+    for case, shape, params in CASES:
         ir_path = IR_ROOT / f"{case}.ll"
         ir_path.parent.mkdir(parents=True, exist_ok=True)
         pins = run_pins(
@@ -245,14 +254,15 @@ def main() -> int:
         body = function_body(ir, symbol)
         if body is None:
             sys.exit(f"missing the {symbol} definition in {ir_path}: the case shape changed")
-        loads, stores = scan_param_access(body)
+        param_fields = set(range(PARAM_FIELD_BASE, PARAM_FIELD_BASE + params))
+        loads, stores = scan_param_access(body, param_fields)
         if stores:
             sys.exit(f"{case} stores through the parameter slot: " + "; ".join(stores[:3]))
-        blocks = [block for block, _, _ in loads]
+        blocks = [block for _, block, _, _ in loads]
         print(f"{case}: shape={shape} loads={len(loads)} blocks={','.join(blocks)}")
         # Whatever the shape, a load nobody reads is a placement that did not happen: the reader it
         # was hung for had already been re-pointed, so the redirect found nothing to rewrite.
-        unread = [block for block, line, _ in loads if not load_result_is_read(body, line)]
+        unread = [block for _, block, line, _ in loads if not load_result_is_read(body, line)]
         if unread:
             sys.exit(
                 f"{case}: parameter load read by nothing in {unread}: the reader was re-pointed by "
@@ -286,7 +296,7 @@ def main() -> int:
         elif shape == "switch-preheader":
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
-            switch_block = switch_block_after(body, loads[0][2])
+            switch_block = switch_block_after(body, loads[0][3])
             if switch_block is None or switch_block == blocks[0]:
                 sys.exit(f"{case}: the load is not in a block before a switch head (block {blocks[0]})")
             if not block_branches_to(body, blocks[0], switch_block):
@@ -303,7 +313,7 @@ def main() -> int:
             targets = cancel_guard_targets(body)
             if not targets:
                 sys.exit(f"{case}: no cancel guard target in the IR")
-            cleanup_loads = [(block, line) for block, line, _ in loads if block in targets]
+            cleanup_loads = [(block, line) for _, block, line, _ in loads if block in targets]
             cleanup_blocks = [block for block, _ in cleanup_loads]
             if len(cleanup_blocks) != len(events):
                 sys.exit(
@@ -314,6 +324,32 @@ def main() -> int:
                 sys.exit(f"{case}: more than one cleanup load in a body entry: {cleanup_blocks}")
             if "Entry" in cleanup_blocks:
                 sys.exit(f"{case}: a cleanup load stayed in Entry: {cleanup_blocks}")
+            for event in events:
+                if int(event.group(4)) < 1:
+                    sys.exit(f"{case}: a cleanup load has no reader: {event.group(0)}")
+        elif shape == "cleanup-entry-multi":
+            # One cleanup body reading several parameters carries one load per parameter, all
+            # spliced in front of the same first member: one entry point, N loads.
+            events = list(CLEANUP_EVENT.finditer(pins.text(case)))
+            if len(events) != params:
+                sys.exit(f"{case}: {len(events)} cleanup load event(s) for {params} parameter(s)")
+            if len({event.group(2) for event in events}) != params:
+                sys.exit(f"{case}: the cleanup events do not name {params} distinct parameters")
+            targets = cancel_guard_targets(body)
+            if not targets:
+                sys.exit(f"{case}: no cancel guard target in the IR")
+            by_field: dict[int, list[str]] = {}
+            for field, block, _, _ in loads:
+                by_field.setdefault(field, []).append(block)
+            if set(by_field) != param_fields:
+                sys.exit(f"{case}: loads through fields {sorted(by_field)}, expected {sorted(param_fields)}")
+            for field, entry_blocks in sorted(by_field.items()):
+                in_targets = [block for block in entry_blocks if block in targets]
+                if len(in_targets) != 1:
+                    sys.exit(
+                        f"{case}: field {field} has {len(in_targets)} cleanup loads "
+                        f"({in_targets}) in cancel targets {sorted(targets)}: blocks={entry_blocks}"
+                    )
             for event in events:
                 if int(event.group(4)) < 1:
                     sys.exit(f"{case}: a cleanup load has no reader: {event.group(0)}")

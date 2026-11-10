@@ -227,7 +227,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 指纹 `93ce75437c3c31d538f1ec62c703ff8b21b8de54712cbe7d8770584139b284e4`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证：**BUILD OK**；Debug **676/676 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
+本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
 `./work/run-reject.sh` **99/99 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
 本项把序言 all-uses sweep 移到全部放置之后并收紧 `cleanup-entry` pin（详见
@@ -235,7 +235,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 它不改变帧版式、ABI 或放置判据本身，不落在“只有 Release* 才现形”的危险类，所以 ReleaseSafe／
 ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过。
 
-语料 **676 例**、reject **99 例**、单测 **82 例**。
+语料 **677 例**、reject **99 例**、单测 **82 例**。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

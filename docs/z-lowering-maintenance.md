@@ -162,7 +162,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   未发生的放置。新增一种放置时，它的重定向必须排在这条 sweep 之前。
 - 测试：`work/tools/gates/check-zfn-param-load.py` 的 reader／prologue／preheader／
   switch-preheader／cleanup-entry 五种 pin（preheader 分首驱根与 continuation-root 两侧；
-  cleanup-entry 分 owner 在环外、owner 在环内、cleanup 内部循环、与多根环 reader 共参数四种），
+  cleanup-entry 分 owner 在环外、owner 在环内、cleanup 内部循环、与多根环 reader 共参数、
+  同一 body 读两个参数五种——最后一种按 field 逐参数核对“cancel target 里恰好一条”），
   且每个 pin 的每条形参 load 都必须被读——落在对的块里只证明它发射了，被 sweep 覆盖的死 load 也
   照样出现在对的块里；
   `tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、yield-tail、break、zcall-loop、自然环、

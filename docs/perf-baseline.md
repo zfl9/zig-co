@@ -36,7 +36,7 @@
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 60 条 / 540 B、优化前 IR 24 条**（2026-11-07，`9c1dcbeb`，Debug） | `tests/zcall-param-frame-transfer.zig`；修前对照见 §2.12，pc 槽指针复用序言那一条见 §2.20 |
 | `zcall` 的 pc 死写与纯 tail cancel guard | **caller AIR 57 条 / 513 B；纯 tail 无 cancel load，保留 guard 权重 {1,2000}**（2026-11-08，`93edc616`，Debug） | `tests/zcall-param-frame-transfer.zig`、`tests/zcall-result-placement.zig`、三个 `zcall-tail-cancel-*` 钉子；读数见 §2.22 |
-| 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **14 个 pin，cleanup 四例均为 cleanup entry 一条**（2026-11-10，`93ce7543`，Debug） | 门 `zfn-param-load`；`param-root-set` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；cleanup-entry pin 要求那条 load 有使用者；读数见 §2.25，前两项水线见 §2.23／§2.24 |
+| 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **15 个 pin，cleanup 五例均为 cleanup entry 一条（一个 body 读两个参数时每参数各一条）**（2026-11-10，`93ce7543`，Debug） | 门 `zfn-param-load`；`param-root-set` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；cleanup-entry pin 要求那条 load 有使用者；读数见 §2.25，前两项水线见 §2.23／§2.24 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1；逐例日志仪器必须绕开批量 unit |
 
 > §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
@@ -559,7 +559,7 @@ done 路消失；非纯 tail（`return zcall f() + 1`、读结果、live `defer`
 **口径**：编译器指纹 `56ea529c`；矩阵 `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
 留下逐例 `param-root-set` 行（不叠 `ZIG_CO_NO_BATCH=1` 时按 unit 分组，reader 行数不变，但“例”无法按文件数出）；
 落点读数来自门 `zfn-param-load` 的优化前 IR（`--verbose-llvm-ir`）。本节的 `cleanup-reader`
-pin 与 12 个 pin 是该次水线的读数；现行 gate 已改名为 `cleanup-entry` 并增加到 14 个 pin，
+pin 与 12 个 pin 是该次水线的读数；现行 gate 已改名为 `cleanup-entry` 并增加到 15 个 pin，
 最新读数见 §2.25。
 本项只移动有槽形参的 `load`：序言、reader 旁、或最外层 cycle 容器的 preheader；不改帧版式、
 ABI 或 spill/container 的放置。
@@ -614,8 +614,9 @@ reader、容器 preheader 与序言三条路径不变；不改帧版式、ABI、
 
 | 量 | 读数 |
 |---|---|
-| 语料 / reject / 单测 / 门 | **676/676** Debug（`zfn-param-cleanup-multi-root` 已入语料）／**99/99**／**82/82**／**41/41**；ReleaseSafe／ReleaseFast／ReleaseSmall 未在本指纹复跑，不隐含通过 |
-| 门 `zfn-param-load` | **14** 个 pin；每个 pin 的每条形参 load 都必须有使用者（`load_result_is_read`），死 load 即红 |
+| 语料 / reject / 单测 / 门 | **677/677** Debug（`zfn-param-cleanup-multi-root`、`zfn-param-cleanup-two-params` 已入语料）／**99/99**／**82/82**／**41/41**；ReleaseSafe／ReleaseFast／ReleaseSmall 未在本指纹复跑，不隐含通过 |
+| 门 `zfn-param-load` | **15** 个 pin；每个 pin 的每条形参 load 都必须有使用者（`load_result_is_read`），死 load 即红 |
+| 多参数 cleanup | 同一 cleanup body 读两个参数：入口处 `%17 = load i32, ptr %5`、`%18 = load i32, ptr %6` 两条，各喂自己的读者，事件两行同 `body_id=1`／`first_inst=9`、不同 `param_inst`；非 cancel 的 defer 路径仍每读者一条 |
 | 混合形状 | 同一参数同时有“多根环 reader（退回序言）”与 cleanup reader：`param-root-set … roots=2 … placement=prologue` 与 `param-cleanup-load … reader_count=1 placement=cleanup-entry` 同时成立，修复前 cleanup reader 实际读的是序言 load（那条 cleanup load 无使用者），修复后两条 load 各服务各自的 reader |
 | 帧字节 | **Δ0**（本项只改重定向顺序；未重跑 `frame-bytes.py`，不以未测读数报通过） |
 
