@@ -17,34 +17,10 @@
 
 ## 1. 当前 open 条目
 
-以下条目来自 2026-11-10 对 `src/z_lowering.zig` 的日志／schema／分类只读审计（切树指纹
-`e1b9750e`），审计本身未改代码。结论先行：**事件名、字段名、`check-log-schema.py` 的 allowlist
-与 `failure-handling.md` 的日志表目前同批一致**（34 个事件、44 条 `log.*`、62 个 helper 字段；
-无 `getenv`／`ZIG_CO_`，无 `std.debug.print`，只有一条 `log.err`）；残留集中在
-**注释层的历史叙事与格式规则**。
-**已关闭**：序言 all-uses sweep 覆盖 cleanup／preheader 放置；promotion 分类收敛为三条可达理由，
-`no_segment` 更名 `not_laid_down`、`local-no-segment` 事件删除；`log-schema` 的双向 membership、
-`logLoweredAirViolation` 的 call-site fmt 与文档表对账；UsersIndex 的两处放置消费者改读索引，
-`countReads` 作为 order walk 之前的唯一例外保留并写明（判词见 `closed-issues.md` 的
-「序言 all-uses sweep 排在全部放置之后」「promotion 分类收口」「log-schema 双向 membership
-与文档表对账」与「UsersIndex 的放置消费者改读索引，countReads 保留为 pre-index 例外」）。
-
-### 历史叙事注释与格式规则（open，清理）
-
-**分类**：AGENTS §2 的“记现状与理由，不记改动史”；另一条是格式规则不一致。
-
-- 历史叙事：`Separation.forward` 的“retired segment-number criterion”（`:6891`）、
-  spill 类型的“took the same path”（`:8061`）、
-  `lowerFnBody` 的“shape used to fall through every route”（`:1985`）、
-  `assertFrameSignature` 的“comparing emission segments”（`:11255`）、
-  `dominatorIntervals` 的“used to run”（`:10422`）与 `checkEmittedBody` 的“used to hold”（`:10783`）。
-  这些句子读起来像 changelog；改成现在时的规则／理由即可，不改行为。
-- 格式规则：`failure-handling.md` 说“直接打印 `Air.Inst.Index` 用 `%{d}`，先 `@intFromEnum` 成
-  整数则用 `{d}`”，但 `:3451`／`:3594`／`:3598`／`:3611`／`:4317`／`:4338` 都在 `@intFromEnum`
-  后用 `%{d}`。`%` 是字面量，输出同样是 `%` + 十进制，所以不是行为问题；要么统一代码，要么把
-  规则改成“`inst=` 字段带 `%` 前缀”。
-
-**验收**：`git diff` 只动注释／格式；`log-schema` 与 `run-tests` 抽样。
+当前无 open 条目。2026-11-10 对 `src/z_lowering.zig` 的日志／schema／分类审计所发现的条目已全部
+关闭：序言 all-uses sweep、promotion 分类、`log-schema` 的双向 membership、`UsersIndex` 的放置
+消费者，以及历史叙事注释与 `%{d}` 格式规则；判词见 `closed-issues.md` 的同名条目。审计基线指纹
+`e1b9750e` 与当时的读数属于历史，当前水线见 §5。
 
 §2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
 
@@ -109,7 +85,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `0f875288ebad2542907c575fcad963e4336175376ccfac2deb2f50e7fa135f13`
+指纹 `0a9e4fab1321d867fd0fa772fe50895f41c03920a1fd8ba54b399045ac40034e`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
@@ -125,6 +101,8 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 `zInstResultReadsStayInRun` 与 `valueContainerStaysOnStack` 的读侧改读 `UsersIndex`，容器投递侧读
 `OrderWalk.br_targets`；`countReads` 仍是 order walk 之前的逐定义扫描（call-result 表，注释已写明）。
 `placement-reach`／`local-address-reach`／`live-across-suspend-reach` 的每例计数逐项不变。
+历史叙事注释已改为现在时；`%{d}` 只保留给直接打印 `Air.Inst.Index` 的两条 `self-check` 行，
+`@intFromEnum`／整数路径统一 `{d}`。
 这些改动不改变帧版式、ABI 或放置判据本身，不落在“只有 Release* 才现形”的危险类，所以 ReleaseSafe／
 ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过。
 

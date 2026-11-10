@@ -1411,7 +1411,7 @@ fn assertBodyShape(
         // A body member names an instruction that exists (abortCompilation, not a recoverable
         // check: the panic message is the diagnosis, and the pass would otherwise read it out of
         // bounds deeper in).
-        if (idx >= inst_count) abortCompilation("body member %{d} out of range (air len {d})", .{ idx, inst_count });
+        if (idx >= inst_count) abortCompilation("body member {d} out of range (air len {d})", .{ idx, inst_count });
         const tag = tags[idx];
         // The fixed-layout containers decode through the same helper the success-path asserts use,
         // so this tripwire and those asserts cannot drift apart. A switch stores variable-width
@@ -1442,7 +1442,7 @@ fn assertBodyShape(
             continue;
         }
         const children = childrenOf(sema, inst) orelse
-            abortCompilation("container {s} %{d} does not decode", .{ @tagName(tag), idx });
+            abortCompilation("container {s} {d} does not decode", .{ @tagName(tag), idx });
         for (children.bodies[0..children.count]) |child| assertBodyShape(sema, child, depth + 1);
     }
 }
@@ -1981,11 +1981,11 @@ pub fn lowerFnBody(
     // entry dispatch and terminal tail, which is also where `@task()` becomes a read of the hidden
     // task parameter -- an ABI fact only this step knows. It runs for every zfn body whatever the
     // AIR holds, including one whose z constructs all sat in branches Sema pruned: the front end
-    // judges the source form and this step judges the AIR, so neither sees the other's fact. That
-    // shape used to fall through every route -- not lowered, it registered no frame type and failed
-    // later as whatever touched it first, as a generic spawn refusal pointing away from the
-    // declaration that is actually misshapen. The emitter carries a body with
-    // no call site (a spawn-only zfn is one), so the shape is admitted rather than refused.
+    // judges the source form and this step judges the AIR, so neither sees the other's fact. Without
+    // that rule the shape would fall through every route: not lowered, it would register no frame
+    // type and fail later as whatever touched it first, as a generic spawn refusal pointing away from
+    // the declaration that is actually misshapen. The emitter carries a body with no call site (a
+    // spawn-only zfn is one), so the shape is admitted rather than refused.
     //
     // A zfn body's `@spawn` sites belong to the zfn lowering, between its layout and its emission:
     // a site sizes the child's task allocation from the child frame and types its prologue from it,
@@ -3448,7 +3448,7 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirVio
     while (body_idx < bodies.items.len) : (body_idx += 1) {
         for (bodies.items[body_idx]) |inst| {
             if (@intFromEnum(inst) >= tags.len) {
-                return logLoweredAirViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ @intFromEnum(inst), tags.len });
+                return logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ @intFromEnum(inst), tags.len });
             }
             // Expand switch arms (the switch's extra data holds each arm as a separate body;
             // `childrenOf`'s fixed slots cannot hold multiple arms).
@@ -3465,7 +3465,7 @@ fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirVio
             }
             const children = childrenOf(sema, inst) orelse return logLoweredAirViolation(
                 .nested_body_unreadable,
-                "tag={s} inst=%{d}",
+                "tag={s} inst={d}",
                 .{ @tagName(inst_tag), @intFromEnum(inst) },
             );
             if (children.count >= 1) try bodies.append(gpa, children.bodies[0]);
@@ -3591,16 +3591,16 @@ fn checkEmitOrder(
     for (body) |inst| {
         const inst_idx = @intFromEnum(inst);
         if (inst_idx >= tags.len) {
-            return logLoweredAirViolation(.dangling_inst, "inst=%{d} air_len={d}", .{ inst_idx, tags.len });
+            return logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ inst_idx, tags.len });
         }
         const tag = tags[inst_idx];
         if (Air.isZFrontendTag(tag)) {
-            return logLoweredAirViolation(.unlowered_z_inst, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            return logLoweredAirViolation(.unlowered_z_inst, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
         }
         if (isStructuralRefTag(tag)) {
             const target = structuralRefTarget(datas[inst_idx], tag);
             if (!full.contains(target)) {
-                return logLoweredAirViolation(.structural_ref_absent, "tag={s} inst=%{d} target_inst={d}", .{
+                return logLoweredAirViolation(.structural_ref_absent, "tag={s} inst={d} target_inst={d}", .{
                     @tagName(tag), inst_idx, @intFromEnum(target),
                 });
             }
@@ -3608,13 +3608,13 @@ fn checkEmitOrder(
         // A flagged instruction names an operand the walk does not report, so this order check runs
         // on a short operand list and can pass a shape it cannot see.
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return logLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst=%{d}", .{ @tagName(tag), inst_idx });
+            return logLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
         }
         const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
             return logLoweredAirViolation(
                 .dangling_or_out_of_order_use,
-                "tag={s} inst=%{d}",
+                "tag={s} inst={d}",
                 .{ @tagName(tag), inst_idx },
             );
         }
@@ -3637,7 +3637,7 @@ fn checkEmitOrder(
         }
         const children = childrenOf(sema, inst) orelse return logLoweredAirViolation(
             .nested_body_unreadable,
-            "tag={s} inst=%{d}",
+            "tag={s} inst={d}",
             .{ @tagName(tag), inst_idx },
         );
         for (0..children.count) |k| {
@@ -4314,7 +4314,7 @@ fn decodeDriveInputs(
     // every zfn of a given signature, hence the entry rather than a type lookup).
     const task_ptr_ty = view.typeOf(task_ref, ip);
     if (task_ptr_ty.zigTypeTag(zcu) != .pointer) {
-        return .{ .failure = decodeDriveFailure("drive-task-not-ptr", "z_inst=%{d} type_tag={s}", .{
+        return .{ .failure = decodeDriveFailure("drive-task-not-ptr", "z_inst={d} type_tag={s}", .{
             @intFromEnum(z_inst), @tagName(task_ptr_ty.zigTypeTag(zcu)),
         }) };
     }
@@ -4335,7 +4335,7 @@ fn decodeDriveInputs(
     // Locate z instruction membership (main top level + block/loop nesting; decode-time
     // read-only, positions authoritative).
     const inst_loc = locateInstBody(sema, z_inst) orelse {
-        return .{ .failure = decodeDriveFailure("drive-inst-loc", "z_inst=%{d} task_ref={d}", .{
+        return .{ .failure = decodeDriveFailure("drive-inst-loc", "z_inst={d} task_ref={d}", .{
             @intFromEnum(z_inst), @intFromEnum(task_ref),
         }) };
     };
@@ -6887,8 +6887,8 @@ const OrderWalk = struct {
 const Separation = enum {
     /// No suspension runs between them: one run holds both, and the storage keeps its stack home.
     one_run,
-    /// A suspension between them in emission order. A position comparison sees this shape too, which
-    /// is all the retired segment-number criterion could ever answer.
+    /// A suspension between them in emission order. A position comparison sees this shape, but it
+    /// cannot see `back_edge`; that is why the criterion is graph reachability, not position.
     forward,
     /// A suspension laid down *after* the read that reaches it again around a cycle, so the second
     /// execution of the read runs on the far side of it. Emission order cannot express this: the read
@@ -8058,7 +8058,7 @@ fn analyzeSpills(
             // value's own type (the emitter derives it from `ty_of`), so store and load need no
             // shape special-casing, and the two halves are just fields. Non-scalar values have to
             // cross suspends, so the family does not need to stay out; the graduated
-            // siblings (optional / union / struct / array / vector) took the same path.
+            // siblings (optional / union / struct / array / vector) take the same path.
             .error_union,
             => {},
             else => return .{ .failure = decodeAirFailure("spill-type") },
@@ -10418,9 +10418,9 @@ const DefinitionVisibility = struct {
 /// Preorder intervals of the dominator tree over `block_count` blocks whose paths are
 /// `edges[edge_start[block]..edge_start[block + 1]]`, plus the blocks the entry reaches. A
 /// visibility question needs "does D dominate B", which the intervals answer as
-/// `tin[D] <= tin[B] and tout[B] <= tout[D]`; computing the tree once replaces the per-block
-/// reachability pass this check used to run, which rescanned every block for every candidate
-/// dominator and was the pass's largest single cost.
+/// `tin[D] <= tin[B] and tout[B] <= tout[D]`; the tree answers every candidate from the intervals.
+/// A per-block reachability pass would rescan every block for every candidate dominator, which is
+/// the cost the tree removes.
 ///
 /// Immediate dominators follow Cooper/Harvey/Kennedy: walk the blocks in reverse postorder and
 /// intersect the already settled predecessors of each one, repeating until nothing moves. The
@@ -10780,7 +10780,8 @@ fn checkEmittedBody(
     defer reachable.deinit(gpa);
     // Walk every block with the definitions visible at each instruction: the ones in blocks that
     // dominate it, plus the ones already laid down in the block itself. Each block hands the walk
-    // its own range, so a use is answered from the same relation the materialized set used to hold.
+    // its own range, so a use is answered from dominance plus block-local order, not from a
+    // materialized set of definitions.
     var walker = RefReader{ .sema = sema };
     for (0..block_count) |block| {
         const lo: usize = starts.items[block];
@@ -11252,9 +11253,9 @@ const FrameSignature = struct {
         // the frame did not take -- an entry-zone alloca or the yield payload the driver wrote --
         // lives for one drive, so a read a suspension stands between would take the next drive's
         // unwritten storage. The answer comes from the same graph query the placement passes use, not
-        // from comparing emission segments: a value a suspend point delivers starts its run at the
+        // from a position comparison: a value a suspend point delivers starts its run at the
         // continuation and never counts the suspension that delivered it, and a loop carries a read
-        // around to run past a suspension without changing the segment it was recorded in. The anchor
+        // around to run past a suspension without changing the position at which it was written down. The anchor
         // here is the value's own instruction, which for a container is wider than the delivery its
         // placement compares against -- and safely so, because the delivery is in the container's run,
         // so a suspension between delivery and read is one between the container and the read too.
