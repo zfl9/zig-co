@@ -20,11 +20,12 @@ reader load (`late_done`), the prologue load that a resume inside the loop can f
 ten added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
 a yield-before-loop continuation-root preheader, a yield-tail loop, a loop that breaks, a loop with a
 zcall, and four cleanup-entry cases (owner outside a loop, owner inside a loop, a loop inside the
-cleanup body itself, and a cleanup reader sharing the parameter with a multi-root cycle reader). The
-cleanup-entry pin also requires the load's result to be read: a load that exists but serves nobody is
-the shape a placement overwritten by the prologue's all-uses sweep leaves behind, and existence is
-otherwise enough to look green. The cases also prove the parameter slot is read-only: a store through
-the slot pointer would make later loads observe a different value than the load that filled them.
+cleanup body itself, and a cleanup reader sharing the parameter with a multi-root cycle reader).
+Every pin also requires each parameter load's result to be read: standing in the expected block is not
+a placement, and a load that serves nobody is exactly the shape a reader re-pointed by another rewrite
+leaves behind (the prologue's all-uses sweep across a cleanup or preheader reader is the case that
+produced it). The cases also prove the parameter slot is read-only: a store through the slot pointer
+would make later loads observe a different value than the load that filled them.
 
 The frame slot is the first parameter slot. With one `u32` parameter the printed frame type has a
 padding field after the `i8` program counter, so the slot is field 2 in the IR; the gate keys on that
@@ -120,8 +121,8 @@ def load_result_is_read(body: str, load_line: str) -> bool:
     """Whether some other instruction in the body names the value this load defines.
 
     Existence in the right block says where the load stands, not that anyone reads it: a reader
-    whose operand an earlier rewrite already replaced leaves its own load dead, and a dead load in
-    the cancel target block is exactly what a placement that did not happen looks like.
+    whose operand an earlier rewrite already replaced leaves its own load dead, and a dead load is
+    exactly what a placement that did not happen looks like.
     """
     result = load_line.split("=", 1)[0].strip()
     if not result.startswith("%"):
@@ -249,6 +250,14 @@ def main() -> int:
             sys.exit(f"{case} stores through the parameter slot: " + "; ".join(stores[:3]))
         blocks = [block for block, _, _ in loads]
         print(f"{case}: shape={shape} loads={len(loads)} blocks={','.join(blocks)}")
+        # Whatever the shape, a load nobody reads is a placement that did not happen: the reader it
+        # was hung for had already been re-pointed, so the redirect found nothing to rewrite.
+        unread = [block for block, line, _ in loads if not load_result_is_read(body, line)]
+        if unread:
+            sys.exit(
+                f"{case}: parameter load read by nothing in {unread}: the reader was re-pointed by "
+                "an earlier rewrite, so this placement did not happen"
+            )
         if shape == "late":
             if len(loads) != 1 or blocks[0] == "Entry":
                 sys.exit(f"{case}: expected one load outside Entry, found {len(loads)} in {blocks}")
@@ -308,12 +317,6 @@ def main() -> int:
             for event in events:
                 if int(event.group(4)) < 1:
                     sys.exit(f"{case}: a cleanup load has no reader: {event.group(0)}")
-            for block, line in cleanup_loads:
-                if not load_result_is_read(body, line):
-                    sys.exit(
-                        f"{case}: the cleanup load in {block} is read by nothing: the reader was "
-                        "re-pointed by an earlier rewrite, so this placement did not happen"
-                    )
         else:
             if len(loads) != 2 or "Entry" in blocks or len(set(blocks)) != 2:
                 sys.exit(f"{case}: expected one load in each side block, found {len(loads)} in {blocks}")

@@ -154,7 +154,7 @@ cleanup 读不在普通控制流的射程内，读到的是上一次 run 留下�
 **序言 load 的 all-uses sweep 在全部放置之后才跑。** 它只为收住 users index 没报出来的引用；
 放在放置中间时，cleanup 组与容器 preheader 的 reader 会被它先改到序言 load 上，随后各自的
 重定向找不到引用、静默 no-op，load 变死而事件仍报 `cleanup-entry`/`preheader`。`redirectRead` 因此
-要求“确实替换到一个引用”（`alwaysAssert`），`cleanup-entry` pin 也要求该 load 有使用者。
+要求“确实替换到一个引用”（`alwaysAssert`），门对每个 pin 的每条形参 load 都要求有使用者。
 同参数同时有“多根环 reader（退回序言）”与 cleanup reader 的形状由
 `tests/zfn-param-cleanup-multi-root.zig` 钉住。
 
