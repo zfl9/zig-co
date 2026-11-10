@@ -8,8 +8,8 @@
 > 分类表与 `classify` 的判定；`算法` 节里的 `seg_of`／`useIsLoopCarried` 是当时的层 1 实现，
 > 不是现行代码；扩展 pass 时按 `docs/z-lowering-maintenance.md` 的变更面清单执行。
 >
-> 记录日期 2026-11-07；对象是 `src/z_lowering.zig` 的 `localStaysOnStack` 与
-> `LocalAddressFlow`。本文是设计记录，只作参考、**不作判据**；语义权威是
+> 记录日期 2026-11-07；对象是 `src/z_lowering.zig` 的 `localPromotionReason`（当时叫
+> `localStaysOnStack`）与 `LocalAddressFlow`。本文是设计记录，只作参考、**不作判据**；语义权威是
 > `docs/z-spec.md`，判词在 `docs/closed-issues.md` 的「局部地址放置」条，纪律是
 > `docs/conventions.md`。
 >
@@ -52,7 +52,7 @@ z 的语义：多给帧槽只是多几个字节，漏给才是静默错值。
 
 对一个 `.alloc` 局部 `origin`：
 
-1. `origin` 没有段号 ⇒ `no_segment`，进帧。
+1. `origin` 不在 order walk ⇒ `not_laid_down`，进帧。
 2. 从 `origin` 出发，沿**可追踪派生**与**值级载体**做闭包，得到所有“基于该局部的地址值”。
 3. 对闭包中的每个 use 分类：
    * **access**：通过该地址读写 `origin` 存储；
@@ -328,14 +328,14 @@ else if (useIsLoopCarried(order_walk, use, .{ .local = origin })) note(.loop_car
 
 ### 违规记录的优先级
 
-`LocalPromotionReason` 保留现有的名字，语义收窄为：
+`LocalPromotionReason` 现在是三条，语义是：
 
-* `no_segment`：origin 或闭包中的值没有段号；
+* `not_laid_down`：origin 或闭包中的值不在 order walk；
 * `address_outlives_run`：任一 escape；
-* `different_segment`：access/drive_arg 不在 origin 的段；
-* `loop_carried`：access/drive_arg 被回边携带；
-* `unmodeled_operands` / `missed_ref`：完整性守卫；`buildUsersIndex` 已经让 body 内的
-  这类形状在放置前失败，保留成员是为了不改变日志词表与外部工具的解析面。
+* `crosses_suspend`：access/drive_arg 与 origin 不在同一个 run（含回边携带）。
+
+漏参考与读不懂的操作数不是 reason：`buildUsersIndex` 在放置前就拒绝整个 body
+（`emit-verify-missed-ref`／`operand-walk`）。
 
 reason 取所有违规中 **use 指令号最小** 的那一条，保证日志稳定；同一条 use 同时命中
 escape 与层 1 判据时，escape 优先（它无条件进帧）。其余命中仍走
@@ -620,7 +620,7 @@ while (round < 4) : (round += 1) {
 
 ## 源码锚点
 
-* `src/z_lowering.zig`：`localStaysOnStack`、`LocalAddressFlow`（`AddressState`、`classify`、
+* `src/z_lowering.zig`：`localPromotionReason`、`LocalAddressFlow`（`AddressState`、`classify`、
   `decide`）、`LocalPromotionReason`、`SuspensionGraph.separation`、`OrderWalk.pos_of`、
   `UsersIndex`、`buildUsersIndex`、`SlotLayout.init`、`reportPlacementCounts`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、

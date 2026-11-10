@@ -6765,14 +6765,6 @@ const OrderWalk = struct {
         self.walked.deinit(self.gpa);
     }
 
-    /// Whether a tabled body lists this instruction.
-    /// The body tree's membership table is exactly the set those bodies hold -- the walk that tabled
-    /// them recorded each member as it visited it -- so one lookup replaces a scan over every body,
-    /// and a stand-in the lowering built (appended to the AIR, listed by no body) answers no.
-    fn isBodyMember(self: *const OrderWalk, inst: Air.Inst.Index) bool {
-        return self.body_tree.hasMember(inst);
-    }
-
     fn record(self: *OrderWalk, inst: Air.Inst.Index) Zcu.SemaError!void {
         self.pos_of.set(inst, @intCast(self.order.items.len));
         try self.order.append(self.gpa, inst);
@@ -8066,17 +8058,10 @@ fn analyzeSpills(
 /// counts can say which rule costs what: a rule that blocks nothing is free, and a rule that blocks
 /// most locals is the one whose necessity is worth proving.
 const LocalPromotionReason = enum {
-    /// The walk recorded no node for the local, so it is not laid down and no run can be shown to
-    /// hold its storage. The name is the one the counts and the log schema use; the question behind
-    /// it is membership in the order walk, not a segment number.
-    no_segment,
-    /// The operand walk does not model this instruction's operands, so isolation could not be
-    /// proven.
-    unmodeled_operands,
-    /// The operand walk did not enumerate a reference the encoder wrote down, so the local's
-    /// isolation could not be proven and the frame keeps it. The hit is an internal invariant
-    /// break and is reported, never believed (`reportMissedRef`).
-    missed_ref,
+    /// The order walk laid down no node for the local or for a use of it: the instruction is not a
+    /// member of a tabled body (a stand-in the lowering built, or an instruction appended after the
+    /// walk), so no run can be shown to hold its storage and the frame keeps it.
+    not_laid_down,
     /// A suspension runs between the storage the local establishes and an access to it, so the frame
     /// is the only storage that outlives the access. The question is asked of the emitted control-flow
     /// graph, which sees both shapes: a suspension in emission order between the two, and one the loop
@@ -8217,12 +8202,7 @@ const LocalAddressFlow = struct {
     /// back through it.
     fn checkRun(self: *LocalAddressFlow, use_inst: Air.Inst.Index) void {
         if (!self.order_walk.pos_of.contains(use_inst)) {
-            if (self.first_use == null) {
-                log.debug("local-no-segment: role=use tag={s} is_member={}", .{
-                    @tagName(tagOf(self.sema, use_inst)), self.order_walk.isBodyMember(use_inst),
-                });
-            }
-            self.note(.no_segment, use_inst);
+            self.note(.not_laid_down, use_inst);
             return;
         }
         const separation = self.graph.separation(&self.order_walk.pos_of, self.local_inst, use_inst);
@@ -8246,7 +8226,15 @@ const LocalAddressFlow = struct {
     fn trackedOperandState(self: *LocalAddressFlow, user: Air.Inst.Index) Zcu.SemaError!?AddressState {
         self.collected.clearRetainingCapacity();
         const outcome = try walkInstruction(self.walker, user, .{ .collect = &self.collected });
-        if (!outcome.ok) return .address;
+        // `buildUsersIndex` refuses the whole body when this walk cannot read an instruction, so a
+        // reader the index reported cannot fail here. Degrading to a bare address would claim the
+        // local's isolation is unproven in a direction the analysis cannot justify; the invariant
+        // break is loud instead.
+        if (!outcome.ok) {
+            abortCompilation("operand walk refused a reader the users index reported: tag={s}", .{
+                @tagName(tagOf(self.sema, user)),
+            });
+        }
         var found: ?AddressState = null;
         for (self.collected.items) |operand| {
             if (self.states.get(operand)) |state| found = state;
@@ -8538,47 +8526,40 @@ const LocalAddressFlow = struct {
         try self.checkSpawnArgs();
     }
 
-    fn decide(self: *LocalAddressFlow, promotion_reason: *LocalPromotionReason) bool {
-        if (self.first_reason) |reason| {
-            promotion_reason.* = reason;
-            var fired_it = self.fired.iterator();
-            while (fired_it.next()) |hidden| {
-                if (hidden == reason) continue;
-                log.debug("local-promotion-also: inst={d} reason={s} also_reason={s}", .{
-                    @intFromEnum(self.local_inst), @tagName(reason), @tagName(hidden),
-                });
-            }
-            return false;
+    /// Return why the local is promoted, or null when every rule held. The reported reason is the
+    /// first use by instruction index; an escape wins a tie because it moves the local into the frame
+    /// without any crossing question (see `note`).
+    fn decide(self: *LocalAddressFlow) ?LocalPromotionReason {
+        const reason = self.first_reason orelse return null;
+        var fired_it = self.fired.iterator();
+        while (fired_it.next()) |hidden| {
+            if (hidden == reason) continue;
+            log.debug("local-promotion-also: inst={d} reason={s} also_reason={s}", .{
+                @intFromEnum(self.local_inst), @tagName(reason), @tagName(hidden),
+            });
         }
-        return true;
+        return reason;
     }
 };
 
-/// Whether a local may keep its stack home instead of moving into the frame.
+/// Why a local is promoted into the coroutine frame, or null when it may keep its stack home.
 ///
 /// The decision is the address-flow closure above: every storage access reached from the local has to
 /// share one run with the storage the allocation establishes, and every other role either derives
 /// another address/carrier or escapes to a holder the analysis cannot follow. A missed promotion
 /// leaves a stack address a resumed run can read, so the classification table fails closed.
-fn localStaysOnStack(
+fn localPromotionReason(
     sema: *Sema,
     order_walk: *const OrderWalk,
     graph: *SuspensionGraph,
     walker: *RefReader,
     local_inst: Air.Inst.Index,
-    promotion_reason: *LocalPromotionReason,
-) Zcu.SemaError!bool {
-    if (!order_walk.pos_of.contains(local_inst)) {
-        promotion_reason.* = .no_segment;
-        log.debug("local-no-segment: role=def tag={s} is_member={}", .{
-            @tagName(tagOf(sema, local_inst)), order_walk.isBodyMember(local_inst),
-        });
-        return false;
-    }
+) Zcu.SemaError!?LocalPromotionReason {
+    if (!order_walk.pos_of.contains(local_inst)) return .not_laid_down;
     var flow = try LocalAddressFlow.init(sema, order_walk, graph, walker, local_inst);
     defer flow.deinit();
     try flow.run();
-    return flow.decide(promotion_reason);
+    return flow.decide();
 }
 
 /// Whether every read of a z instruction's result stays in the run that produces it, so that no
@@ -8612,7 +8593,7 @@ fn zInstResultReadsStayInRun(
         const refs = try walkInstruction(walker, user, .{ .find = z_inst });
         if (!refs.ok) return false;
         if (!refs.found) {
-            // See localStaysOnStack: only a flagged instruction can hold a reference the walk does
+            // See localPromotionReason: only a flagged instruction can hold a reference the walk does
             // not report, and the users-index gate removed the common path.
             if (user_idx < missed_refs.len and missed_refs[user_idx]) {
                 if (dataHoldsRef(sema, user, z_inst)) |word| {
@@ -8731,7 +8712,7 @@ fn valueContainerStaysOnStack(
             try reads.append(gpa, user);
             continue;
         }
-        // See localStaysOnStack: only a flagged instruction can hold a reference the walk does
+        // See localPromotionReason: only a flagged instruction can hold a reference the walk does
         // not report, and the users-index gate removed the common path. A `br` still names its
         // container by target, which the walk reports separately.
         if (user_idx < missed_refs.len and missed_refs[user_idx]) {
@@ -11847,16 +11828,14 @@ const SlotLayout = struct {
         {
             var walker = RefReader{ .sema = sema };
             for (tables.local_insts.items) |inst| {
-                var promotion_reason: LocalPromotionReason = .no_segment;
-                if (!try localStaysOnStack(
+                if (try localPromotionReason(
                     sema,
                     &run.order_walk,
                     &run.graph,
                     &walker,
                     inst,
-                    &promotion_reason,
-                )) {
-                    log.debug("local-promotion: reason={s}", .{@tagName(promotion_reason)});
+                )) |reason| {
+                    log.debug("local-promotion: reason={s}", .{@tagName(reason)});
                     continue;
                 }
                 try layout.local_stack.put(gpa, inst, {});

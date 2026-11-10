@@ -356,12 +356,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   判定用的是同一张图（`SuspensionGraph`），提升理由因此只有一个 `crosses_suspend`——理由名说判据，
   事件说形态，`grep live-across-suspend` 与 `grep crosses_suspend` 各查各的。
 - `local-promotion: reason=...` / `local-promotion-also: inst=... reason=... also_reason=...` /
-  `local-no-segment: role=def|use tag=... is_member=...` / `alloc-placement: total=... stack=... frame=...` /
+  `alloc-placement: total=... stack=... frame=...` /
   `store-of-alloc: context=... inst=... air_len=...` —— 提升、跨挂起判定、按需放置三种分析要 grep 的分类行
   （原始计数记录在 git 历史；机制判据与实测读数见
   `docs/discussions/2026-10-26-promotion-and-spill-on-demand.md` 与 `docs/perf-baseline.md`，
   其中帧字节那行是唯一有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
-  分类，所以这些名字是分析的一部分，不是装饰。
+  分类，所以这些名字是分析的一部分，不是装饰。`reason=` 的取值只有 `not_laid_down`／
+  `crosses_suspend`／`address_outlives_run`；`log-schema` 的 `PROMOTION_REASONS` 断言源码 enum、
+  `.note` 生产者与词表相等。
 
 ### 细节追踪
 

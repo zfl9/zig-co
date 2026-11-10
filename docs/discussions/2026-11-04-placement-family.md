@@ -104,7 +104,7 @@ zfn h() u32 {
 地址逃出了当前 run，触发 `address_outlives_run`。`tests/frame-addr-taken-cross-suspend.zig`
 覆盖了裸指针、全局 holder、普通调用参数和整数洗白四种发布地址的形状。
 
-完整判据是 `localStaysOnStack` 的五条反向条件（`LocalPromotionReason`），以 `z-spec.md` §3.1
+完整判据是 `localPromotionReason` 的三条反向条件（`LocalPromotionReason`），以 `z-spec.md` §3.1
 为准；本节只描述放置结果，不复制规则表。判定偏保守：看不懂或漏看一个引用时一律进帧。
 
 ## 4. `call-result`：`zcall` 的返回值
@@ -394,7 +394,7 @@ stack，`loop-switch` 只有 stack。
 - `FrameLayout.appendLocalSlot` / `appendSpillSlot`：`locals` 与 `spills` 两个帧组的槽分配。
 - `CallResultTarget` / `directDeliveryOk` / `storeDeliveryOk`：direct 的四种交付目标与类型/volatile
   检查。
-- `localStaysOnStack` / `LocalPromotionReason`：alloc 的按需提升判据（五条反向条件）。
+- `localPromotionReason` / `LocalPromotionReason`：alloc 的按需提升判据（三条反向条件）。
 - `valueContainerStaysOnStack` / `zInstResultReadsStayInRun`：容器、call result、resume value 的
   “读者是否留在同一个 run”判据。
 - `analyzeSpills` / `SpillPlan`：spill 集合与 `total_count` 分母。

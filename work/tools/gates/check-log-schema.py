@@ -8,6 +8,8 @@ event header or the field spelling changes per author, so this gate pins the lex
   * every `log.debug`/`log.err` line starts with a known kebab-case event and a colon;
   * the failure and self-check events put one kebab subject (or `{s}` placeholder) after the colon;
   * every field key is lower snake_case and comes from the declared vocabulary;
+  * the promotion vocabulary is closed: `LocalPromotionReason` members, the `.note` producers and
+    `PROMOTION_REASONS` are one set;
   * the debug environment switches stay gone: no `getenv` and no `ZIG_CO_*` in the pass.
 
 The gate reads the format-string literals, including the `fmt` argument of the failure helpers
@@ -43,7 +45,6 @@ EVENTS = {
     "frame-padding",
     "local-promotion",
     "local-promotion-also",
-    "local-no-segment",
     "locals-placement",
     "operand-walk-miss",
     "param-cleanup-load",
@@ -72,6 +73,12 @@ EVENTS = {
 # A helper may pass the subject through `{s}`; the gate accepts that placeholder and the runtime
 # value is covered by the enum that produced it.
 SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
+# The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
+# producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
+PROMOTION_REASONS = {"not_laid_down", "crosses_suspend", "address_outlives_run"}
+PROMOTION_ENUM = re.compile(r"const LocalPromotionReason = enum \{(.*?)\n\};", re.S)
+PROMOTION_MEMBER = re.compile(r"^ {4}([a-z_][a-z0-9_]*),$", re.M)
+PROMOTION_PRODUCER = re.compile(r"\.note\(\.([a-z_][a-z0-9_]*)\b")
 # Every key that may appear in a log format string or a failure helper's `fmt`. Grouped by the
 # question the reader asks, not by the line that prints it.
 FIELD_KEYS = {
@@ -250,6 +257,29 @@ def check_helper_formats(lines, problems):
     return checked
 
 
+def check_promotion_reasons(text, problems):
+    """The declared reasons, their producers and the vocabulary must be one set.
+
+    A member with no producer is a name the counts can never print, and a producer outside the
+    vocabulary is a reason no reader of the schema was told about. `not_laid_down` is also returned
+    directly for a definition outside the walk, so the `.note` call only has to cover the use-side
+    hit; the two paths together are what makes the member reachable.
+    """
+    match = PROMOTION_ENUM.search(text)
+    if match is None:
+        problems.append("`LocalPromotionReason` enum not found; the promotion vocabulary cannot be checked")
+        return 0
+    members = set(PROMOTION_MEMBER.findall(match.group(1)))
+    producers = set(PROMOTION_PRODUCER.findall(text))
+    for name in sorted(members - producers):
+        problems.append(f"promotion reason `{name}` is declared but no `.note` call produces it")
+    for name in sorted(producers - members):
+        problems.append(f"promotion reason `{name}` is produced but not declared in `LocalPromotionReason`")
+    for name in sorted(members ^ PROMOTION_REASONS):
+        problems.append(f"promotion reason `{name}` is not in `PROMOTION_REASONS`")
+    return len(members)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--file", default=str(REPO_ROOT / "src" / "z_lowering.zig"))
@@ -267,13 +297,14 @@ def main() -> int:
 
     events = check_events(lines, problems)
     fields = check_helper_formats(lines, problems)
+    reasons = check_promotion_reasons(text, problems)
 
     if problems:
         for problem in problems:
             print(problem)
         print(f"log schema: FAIL  {len(problems)} problem(s), {events} event line(s), {fields} helper field(s)")
         return 1
-    print(f"log schema: OK  {events} event line(s), {fields} helper field(s), {len(EVENTS)} event names")
+    print(f"log schema: OK  {events} event line(s), {fields} helper field(s), {len(EVENTS)} event names, {reasons} promotion reasons")
     return 0
 
 

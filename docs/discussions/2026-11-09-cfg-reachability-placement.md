@@ -378,13 +378,14 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 2：五条路径统一到新判据（完成）
 
-5. `localStaysOnStack` / `zInstResultReadsStayInRun` / `valueContainerStaysOnStack` / `analyzeSpills` /
+5. `localPromotionReason` / `zInstResultReadsStayInRun` / `valueContainerStaysOnStack` / `analyzeSpills` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`separation` 对未知指令
    返回 `.unknown` 并算作跨挂起——少了这层过滤就会凭空多要帧槽。
-6. `LocalPromotionReason` 收敛为五条：`no_segment` / `crosses_suspend` / `address_outlives_run` /
-   `missed_ref` / `unmodeled_operands`。`segment-decisions` 事件与影子字段随两条旧判据一起退役。
+6. `LocalPromotionReason` 收敛为三条：`not_laid_down` / `crosses_suspend` / `address_outlives_run`。
+   漏参考与读不懂的操作数在 `buildUsersIndex` 放置前就拒绝整个 body，不是提升理由。
+   `segment-decisions` 事件与影子字段随两条旧判据一起退役。
    外围工具（`check-live-across-suspend-reach.py`、`check-local-address-reach.py`、`frame-bytes.py`、
    `log-schema`）已改；`perf-baseline.md` 的历史读数不重写，新读数见 §11。
 7. 支配自检没有单独进 pass：见 §4.3 末——`checkEmitOrder` 已经在做，而且真报了错（§4.1 第 4 条）。
@@ -450,8 +451,8 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
     没有读者，只剩“这条指令被走查记录过吗”这个存在性问题。`pos_of` 与它同键集（两个表都在
     `record` 里同时写），于是整张表删掉，`pos_of` 兼任“已落盘”的判据（`buildUsersIndex` 的那处
     跳过改成问 `pos_of`）。判据侧最后一点段号模型的残留也随之消失：代码里不再有“一条指令之前有
-    几个挂起点”这个概念。随同一次清扫，源码注释里残留的 “segment” 措辞也改成了 run（`no_segment`
-    这个名字保留——门与日志 schema 用它——但它的注释写明问的是“走查有没有记录这条指令”）。
+    几个挂起点”这个概念。随同一次清扫，源码注释里残留的 “segment” 措辞也改成了 run；
+    `no_segment` 后来更名为 `not_laid_down`，判据是“走查有没有记录这条指令”。
 
 **收口纪律**（每个节点做完就跑，不等全部完成）
 
@@ -558,7 +559,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 - 改 carrier / cell：保持 carrier 的安全方向；扩成字段位图时未知/动态/超宽必须饱和；cell 只跟
   直接 `alloc` 的一层内容，`memcpy` 与二级 cell 保持 `escape`。
 - 改 integer roundtrip：先看当前构建下 `@ptrFromInt` 的 `bit_and`，不要断言 Debug/ReleaseFast 放置一致。
-- 改 reason / log：只使用五条 reason，改事件或字段前先改门与解析器。
+- 改 reason / log：只使用三条 reason，改事件或字段前先改门与解析器。
 
 旧清单的处置也写在那份契约的审计表里：`useIsLoopCarried`、`loop_carried`、
 `suspendPointRunsAfterUse`、`isValueRedefinedBefore`、`seg_of`、写前屏障、“def 在 loop 里才剪”
