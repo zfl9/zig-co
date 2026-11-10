@@ -47,10 +47,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
-from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-zfn-param-load"
-IR_ROOT = LOG_ROOT / "gate-zfn-param-load"
 CASES = (
     ("zfn-param-late-done", "late", 1),
     ("zfn-param-sparse-read", "prologue", 1),
@@ -240,15 +238,17 @@ def is_preheader(body: str, block: str) -> bool:
 
 
 def main() -> int:
+    # One engine run for every pin, so the fifteen compiles overlap at the engine's slot count. The
+    # module has to be per case and the flag that writes it takes one path per invocation, which is
+    # what ZIG_CO_IR is for: with no plan each case is its own unit, so the engine names the module
+    # after it (`t_<case>.pre.ll`, the module the lowering pass emits). One invocation per case would
+    # compile them one after another and pay the engine's start-up fifteen times.
+    pins = run_pins(tuple(case for case, _, _ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
+    pins.require_pass()
     for case, shape, params in CASES:
-        ir_path = IR_ROOT / f"{case}.ll"
-        ir_path.parent.mkdir(parents=True, exist_ok=True)
-        pins = run_pins(
-            (case,),
-            f"{RUN_ROOT}/{case}",
-            extra_flags=f"--debug-log z_lowering --verbose-llvm-ir={ir_path}",
-        )
-        pins.require_pass()
+        ir_path = pins.run_dir / f"t_{case}.pre.ll"
+        if not ir_path.is_file():
+            sys.exit(f"missing {ir_path}: the engine kept no module for {case}")
         ir = ir_path.read_text(errors="replace")
         symbol = f"{case}.worker"
         body = function_body(ir, symbol)

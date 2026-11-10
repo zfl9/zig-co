@@ -38,7 +38,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
-from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+
+RUN_ROOT = "work/log/gate-zcall-tail-cancel"
 
 VALUE = r"%[-A-Za-z$._0-9]+"
 TASK_TYPE = re.compile(r'^%"ztask\.Task\([^\n]*?\)" = type \{ ([^\n]*) \}$', re.M)
@@ -159,13 +160,15 @@ def guard_shape(
 
 def main() -> int:
     faults: list[str] = []
+    # One engine run for every case, so the three compiles overlap; ZIG_CO_IR names the emitted module
+    # after the unit, and with no plan every case is its own unit (see check-zfn-param-load.py for why
+    # this replaces one invocation per case).
+    pins = run_pins(tuple(EXPECT), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
+    pins.require_pass()
     for case, expected in EXPECT.items():
-        ir_path = LOG_ROOT / "gate-zcall-tail-cancel" / case / "ir.ll"
-        ir_path.parent.mkdir(parents=True, exist_ok=True)
-        pins = run_pins((case,), f"work/log/gate-zcall-tail-cancel/{case}", extra_flags=f"--verbose-llvm-ir={ir_path}")
-        pins.require_pass()
+        ir_path = pins.run_dir / f"t_{case}.pre.ll"
         if not ir_path.is_file():
-            sys.exit(f"the IR was not written to {ir_path}: is --verbose-llvm-ir still honored?")
+            sys.exit(f"the IR was not written to {ir_path}: is the engine still asked for the pre module?")
         ir = ir_path.read_text(errors="replace")
         weights = branch_weights(ir)
         field = cancel_field(ir)

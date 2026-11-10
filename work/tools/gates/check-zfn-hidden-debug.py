@@ -39,10 +39,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
-from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-zfn-hidden-debug"
-IR_ROOT = LOG_ROOT / "gate-zfn-hidden-debug"
 # The lowered zfn to pin, and the plain named-parameter function that is its control. `catch-min`
 # carries both; `basic-params-yield.counter` is the corpus row the hidden-triple shape was recorded
 # on, and it has no plain named-parameter twin.
@@ -68,16 +66,21 @@ def function_body(ir: str, symbol: str) -> str | None:
 
 
 def main() -> int:
-    for case, zfn, control in CASES:
-        for mode, flag, control_record in MODES:
-            ir_path = IR_ROOT / f"{case}-{mode}.ll"
-            ir_path.parent.mkdir(parents=True, exist_ok=True)
-            pins = run_pins(
-                (case,),
-                f"{RUN_ROOT}/{case}-{mode}",
-                extra_flags=f"{flag} --verbose-llvm-ir={ir_path}".strip(),
-            )
-            pins.require_pass()
+    # One engine run per mode: the two pins of a mode share the -O level but not a module, and
+    # ZIG_CO_IR names the emitted module after the unit, so one invocation keeps both modules and the
+    # two compiles overlap (see check-zfn-param-load.py for why one invocation per case is not used).
+    for mode, flag, control_record in MODES:
+        pins = run_pins(
+            tuple(case for case, _, _ in CASES),
+            f"{RUN_ROOT}/{mode}",
+            extra_flags=flag,
+            extra_env={"ZIG_CO_IR": "pre"},
+        )
+        pins.require_pass()
+        for case, zfn, control in CASES:
+            ir_path = pins.run_dir / f"t_{case}.pre.ll"
+            if not ir_path.is_file():
+                sys.exit(f"missing {ir_path}: the engine kept no module for {case} ({mode})")
             ir = ir_path.read_text(errors="replace")
             body = function_body(ir, zfn)
             if body is None:
