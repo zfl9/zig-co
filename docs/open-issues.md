@@ -123,20 +123,22 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `219f060b5ea1d9d62471c3dc095fa3202237e742580c8a203edbeba03b1ac459`
+指纹 `4f2c1aa234b296027fb670013c2996caefe0d8e001ae2b0f8a1ad10d45d61edb`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
 `./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
-本指纹上的收口：`analyzeSpills` 与 `emitSpills` 都跳过 `no_read_tags`（`dbg_var_val`／`dbg_var_ptr`）
-——发射器不为它们落指令，所以它们不是槽请求，也不是 load 的放置对象；`void` 定义不再静默 `continue`，
-而是 `abortCompilation`（零位值没有可搬的状态，跳过上述记录后还能命名它的读者就是前后端分歧）。
-`singleValueRef` 的 `error.ComptimeReturn`／`error.ComptimeBreak` 仍是 `abortCompilation`，但注释与消息
-改成断言口径：`lowerFnBody` 只从 `PerThread.analyzeFnBodyInner`（运行时 AIR 路径）进入，而进入 z body
-的每条路（`zcall`、`@spawn`、`@resume`、`@cancel`、`@yield`、普通调用）都在 comptime 块里被前端拒绝。
-证据：`tests-reject/rej-call-zfn-in-comptime.zig`（普通 zfn 调用在 comptime 里的首错是
-`function is a zfn; call it with 'zcall'`）；`spills-placement` 与 `frame-bytes` 的每例逐组读数在改动前后
-逐项相同（spill 集合与槽未变），所以本次不收放任何放置判据。
+本指纹上的收口：**“发射器不落指令的记录不是读者”是一个判据、两问两答**——槽与 load 侧
+（`analyzeSpills`、`emitSpills`、`placeReads`）问 `emitsNothing`（`emitted_nothing_tags`：`dbg_var_val`／
+`dbg_var_ptr`／`dbg_arg_inline`），与参数侧的 `readerIsEmitted` 同答；投递竞争侧（`countReads`）问较窄的
+`readsNothing`，把内联参数记录算作竞争者是对那一问的保守答。语料上这条跳过只命中一次
+（`tests/inline-helper-resume-in-zfn.zig` 内联 `drive` 的 `task` 参数记录，`placeReads` 路径 ⇒ 少一条
+死 load），`frame-bytes` 与 `spills-placement` 的每例逐组读数与前一指纹逐项相同，所以它不动任何放置。
+`void` 定义的跨挂起读者是 ICE（零位值没有可搬的状态，跳过上述记录后还能命名它的读者就是前后端
+分歧）。`singleValueRef` 的 `error.ComptimeReturn`／`error.ComptimeBreak` 是断言型 ICE：`lowerFnBody`
+只从 `PerThread.analyzeFnBodyInner`（运行时 AIR 路径）进入，而进入 z body 的每条路（`zcall`、`@spawn`、
+`@resume`、`@cancel`、`@yield`、普通调用）都在 comptime 块里被前端拒绝；可见的一半由
+`tests-reject/rej-call-zfn-in-comptime.zig` 钉住（首错 `function is a zfn; call it with 'zcall'`）。
 本指纹上的门 `zfn-param-load` 有 15 个 pin（含 `zfn-param-cleanup-two-params`），每个 pin 的每条
 形参 load 都必须有使用者（死 load 即红）；序言 all-uses sweep 排在全部放置之后。promotion 分类
 收敛为两条可达理由（`crosses_suspend`／`address_escape`）；alloc 或使用不在 order walk 是
@@ -158,7 +160,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 历史叙事注释已改为现在时；`%{d}` 只保留给直接打印 `Air.Inst.Index` 的两条 `self-check` 行，
 `@intFromEnum`／整数路径统一 `{d}`。
 本次收口不改帧版式、ABI 或放置判据，也不消任何“只有 Release* 才现形”的 UB 类形状，所以
-ReleaseSafe／ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过（上一指纹 `4e9be3ab` 上补跑的
+ReleaseSafe／ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过（`4e9be3ab` 指纹上补跑的
 ReleaseFast 是 **676/677**，唯一 runfail 是 safety-only 的 `resume-after-done-panics`）。
 
 语料 **677 例**、reject **100 例**、单测 **82 例**。

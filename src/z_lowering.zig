@@ -6697,12 +6697,19 @@ fn isRegisterValue(tag: Air.Inst.Tag) bool {
     return !tagIn(&non_register_tags, tag);
 }
 
-/// True for the tags the body walk emits no instruction for, so their operands read nothing.
+/// True for the tags the body walk lays no instruction down for: the flattening erases the record, so
+/// nothing about it reaches the emitted body. The slot and load sites ask this one -- a dropped record
+/// consumes no slot and no load. `dbg_arg_inline` is a member here but not in `readsNothing`; the two
+/// questions differ, and that function's note says how.
 fn emitsNothing(tag: Air.Inst.Tag) bool {
     return tagIn(&emitted_nothing_tags, tag);
 }
 
-/// True for the tags whose operand the emitter never reads at emission time.
+/// True for the tags the emitter never reads the operand of, although the walk still indexes the record
+/// as a user of the value it names. Only `countReads` asks this: it decides whether another consumer
+/// competes with a direct delivery, and counting a dropped record as a competitor is the conservative
+/// answer there. The slot and load sites ask `emitsNothing` instead, because a record the emitter drops
+/// consumes neither.
 fn readsNothing(tag: Air.Inst.Tag) bool {
     return tagIn(&no_read_tags, tag);
 }
@@ -7874,7 +7881,8 @@ fn countReads(sema: *Sema, body_tree: *const BodyTree, def: Air.Inst.Index) Zcu.
         // the body tree's membership table is the authority; the lowered-try stand-ins do not
         // exist yet and cannot be a delivery shape's competition.
         if (!body_tree.hasMember(user)) continue;
-        // The body walk drops these, so they read nothing at emission time.
+        // A `dbg_var_*` record is dropped by the emitter, so it cannot consume a delivery and does
+        // not compete for one; `dbg_arg_inline` keeps competing here on purpose (`readsNothing`).
         if (readsNothing(tagOf(sema, user))) continue;
         const found = try walkInstruction(&walker, user, .{ .find = def });
         if (!found.ok) {
@@ -8099,12 +8107,11 @@ fn analyzeSpills(
             // is that index and the node table disagreeing. Skipping it would leave the value in a
             // register across the suspension the slot exists to survive.
             alwaysAssert(order_walk.pos_of.contains(user), "a read the users index reported has no node");
-            // A record the emitter drops (`no_read_tags`) is not a read the slot exists for: the
-            // debugger's view of the value is erased with the flattening, so nothing would consume
-            // the load such a slot places. `placeReads` skips the same tags when it places loads,
-            // and skipping here keeps the slot set from depending on whether the frontend happened
-            // to name a value the record cannot describe.
-            if (readsNothing(tagOf(sema, user))) continue;
+            // A record the emitter lays no instruction down for is not a read the slot exists for:
+            // the flattening erases it, so nothing would consume the load such a slot places.
+            // `placeReads` skips the same set when it places loads, and skipping here keeps the slot
+            // set derived from the reads the emitted body actually performs.
+            if (emitsNothing(tagOf(sema, user))) continue;
             needs_slot = needs_slot or graph.crossesSuspend(&order_walk.pos_of, def, user);
         }
         if (!needs_slot) continue;
@@ -12979,9 +12986,9 @@ const BodyPrologue = struct {
                 // The index holds laid-down users only, so a read without a node is the index and the
                 // node table disagreeing, not a read to skip.
                 alwaysAssert(self.order_walk.pos_of.contains(user), "a read the users index reported has no node");
-                // A record the emitter drops takes no load, and `analyzeSpills` derived the set
-                // without it; `placeReads` skips the same tags when it places its own loads.
-                if (readsNothing(tagOf(self.sema, user))) continue;
+                // A record the emitter lays no instruction down for takes no load, and `analyzeSpills`
+                // derived the set without it; `placeReads` skips the same set.
+                if (emitsNothing(tagOf(self.sema, user))) continue;
                 const separation = self.graph.separation(&self.order_walk.pos_of, def, user);
                 if (separation == .one_run) continue;
                 // A back-edge crossing is the shape a position comparison cannot see, and the one the
@@ -13037,7 +13044,9 @@ const BodyPrologue = struct {
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             const use_tag = tagOf(self.sema, user);
-            if (readsNothing(use_tag)) continue;
+            // A record the emitter lays no instruction down for is not a reader of this value: the
+            // flattening drops it, so a load placed before it would run with nothing to consume it.
+            if (emitsNothing(use_tag)) continue;
             // A store the child's write already filled reads nothing (see `PlanTables.store_filled`),
             // so its operand keeps naming the z instruction and the emitter lays no store down.
             if (self.tables.store_filled.contains(user)) continue;

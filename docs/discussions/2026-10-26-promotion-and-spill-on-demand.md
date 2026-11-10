@@ -417,7 +417,7 @@ for (order_walk.order.items) |def| {
     var user_cursor = order_walk.users.usersCursor(def);
     while (user_cursor.next()) |user| {
         if (user == def) continue;
-        if (readsNothing(tagOf(sema, user))) continue;
+        if (emitsNothing(tagOf(sema, user))) continue;
         needs_slot = needs_slot or graph.crossesSuspend(&order_walk.pos_of, def, user);
     }
     if (!needs_slot) continue;
@@ -433,8 +433,11 @@ for (order_walk.order.items) |def| {
   `crossesSuspend` 是它的布尔形式。节点是 `OrderWalk` 记下的发射序（`pos_of` 同时兼任“这条
   指令已落盘”），边是成员链与挂起点派生出来的，所以“读者在挂起之后”和“回边把读者带回挂起之后”
   由同一次查询回答；位置比较看不见后一种，早期实现的段号近似就是为了补它。
-- **发射器不落指令的记录不算读者**：`no_read_tags`（`dbg_var_val`／`dbg_var_ptr`）的视野随展开
-  一起被丢掉，没有消费者会读这种槽；`placeReads` 放置 load 时跳过同一组 tag。
+- **发射器不落指令的记录不算读者**：`emitsNothing`（`emitted_nothing_tags`：`dbg_var_val`／
+  `dbg_var_ptr`／`dbg_arg_inline`）的记录随展开一起被丢掉，没有消费者会读这种槽；`placeReads`
+  与 `emitSpills` 跳过同一组 tag，参数侧的 `readerIsEmitted` 早就这么答。`countReads` 仍用较窄的
+  `readsNothing`：它问的是“有没有别的消费者和直接投递竞争”，把内联参数记录算作竞争者是对
+  那一问的保守答，两问两答而不是两套判据。
 - **没有 `address_escape`**：值没有地址，没有“谁拿着它”的问题；它也不会经 holder 被读。
 - **没有 `unmodeled_operands`/`missed_ref` 理由**：`buildUsersIndex` 在放置之前就跑完整张
   引用表，body 成员的操作数读不懂或漏报会让整个函数失败，而不是让某个值“多占一个槽”。
@@ -471,7 +474,7 @@ if ((try self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr)).failureO
 ```
 
 分析放进 `defs` 的每条定义的读者都必须在发射时改写，否则它会读"定义处那条 store 之前"的寄存器值；
-两边用的是同一张 `users` 索引、同一组 `no_read_tags` 跳过和同一个 `separation`，一边分叉就是错值。
+两边用的是同一张 `users` 索引、同一组 `emitsNothing` 跳过和同一个 `separation`，一边分叉就是错值。
 （`placeReads` 还跳过 `store_filled`：那种 store 的值已由子体的写出填好，不再落指令；
 `analyzeSpills` 在计划表建好之前跑，看不到那张表，所以那里不可能有它的对应跳过。）
 
