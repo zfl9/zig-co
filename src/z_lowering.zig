@@ -838,8 +838,17 @@ fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?T
 /// count has to answer the identical question or it writes into the wrong fields.
 fn singleValueRef(sema: *Sema, ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const one_possible_value = sema.typeHasOnePossibleValue(ty) catch |err| switch (err) {
-        // Neither is raisable here: the pass asks about resolved types outside a comptime frame.
-        error.ComptimeReturn, error.ComptimeBreak => abortCompilation("asked for a single value inside a comptime frame", .{}),
+        // A comptime exit cannot be raised for a resolved type: this pass runs on the runtime body
+        // (`PerThread.analyzeFnBodyInner`), and every way into a z body refuses a comptime block
+        // before the callee is analyzed -- `zcall`, `@spawn`, `@resume`, `@cancel` and `@yield`
+        // each refuse one, and an ordinary call to a zfn is refused at the call site (all pinned in
+        // `tests-reject/rej-*-in-comptime.zig`). A comptime frame cannot therefore be the parent of
+        // a lowered body, and a program cannot reach this: the message names the broken invariant
+        // instead of reporting a rejection.
+        error.ComptimeReturn, error.ComptimeBreak => abortCompilation(
+            "asked for a single value inside a comptime frame: z bodies are lowered from the runtime body only",
+            .{},
+        ),
         else => |e| return e,
     };
     return if (one_possible_value) |value| Air.internedToRef(value.toIntern()) else null;
@@ -8090,14 +8099,24 @@ fn analyzeSpills(
             // is that index and the node table disagreeing. Skipping it would leave the value in a
             // register across the suspension the slot exists to survive.
             alwaysAssert(order_walk.pos_of.contains(user), "a read the users index reported has no node");
+            // A record the emitter drops (`no_read_tags`) is not a read the slot exists for: the
+            // debugger's view of the value is erased with the flattening, so nothing would consume
+            // the load such a slot places. `placeReads` skips the same tags when it places loads,
+            // and skipping here keeps the slot set from depending on whether the frontend happened
+            // to name a value the record cannot describe.
+            if (readsNothing(tagOf(sema, user))) continue;
             needs_slot = needs_slot or graph.crossesSuspend(&order_walk.pos_of, def, user);
         }
         if (!needs_slot) continue;
         const def_ty = view.typeOfIndex(def, ip);
         if (def_ty.toIntern() == .noreturn_type) return .{ .failure = decodeAirFailure("spill-type") };
-        // A void definition carries no value (a store has no consumers), so a "use" here is
-        // an invariant break rather than a slot request.
-        if (def_ty.toIntern() == .void_type) continue;
+        // A void value carries no bits, so no reader of one can need state carried across a
+        // suspension: every user that can even name a void value is a record the loop above skips.
+        // A read that reaches this point is the frontend and the walk disagreeing about what a
+        // value is, never a slot request.
+        if (def_ty.toIntern() == .void_type) {
+            abortCompilation("a void definition has a reader that crosses a suspension: inst={d}", .{@intFromEnum(def)});
+        }
         switch (def_ty.zigTypeTag(zcu)) {
             .int,
             .float,
@@ -12960,6 +12979,9 @@ const BodyPrologue = struct {
                 // The index holds laid-down users only, so a read without a node is the index and the
                 // node table disagreeing, not a read to skip.
                 alwaysAssert(self.order_walk.pos_of.contains(user), "a read the users index reported has no node");
+                // A record the emitter drops takes no load, and `analyzeSpills` derived the set
+                // without it; `placeReads` skips the same tags when it places its own loads.
+                if (readsNothing(tagOf(self.sema, user))) continue;
                 const separation = self.graph.separation(&self.order_walk.pos_of, def, user);
                 if (separation == .one_run) continue;
                 // A back-edge crossing is the shape a position comparison cannot see, and the one the

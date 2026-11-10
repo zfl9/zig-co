@@ -387,8 +387,9 @@ free, and a rule that blocks most locals is the one whose necessity is worth pro
 
 ## 4. spills 侧：值级判据与发射
 
-一个寄存器值如果被更晚的段读取，resume 边上的读者就找不到支配它的定义——值本身不能留在旧栈上，
-也不能假设它仍在寄存器里。lowering 在定义处把值存进 `spills` 槽，在每个读者处重新 load：
+一个寄存器值如果在定义与读者之间放得下一次挂起（包括回边把读者带回挂起之后），resume 之后
+读者就找不到支配它的定义——值本身不能留在旧栈上，也不能假设它仍在寄存器里。lowering 在定义处
+把值存进 `spills` 槽，在每个读者处重新 load：
 
 ```zig
 zfn spill_example(v: u32) u32 {
@@ -411,16 +412,13 @@ var needs_slot = false;
 var total_count: u32 = 0;
 for (order_walk.order.items) |def| {
     if (!isRegisterValue(tagOf(sema, def))) continue;
-    const def_seg = order_walk.seg_of.get(def) orelse continue;
     total_count += 1;
     needs_slot = false;
     var user_cursor = order_walk.users.usersCursor(def);
     while (user_cursor.next()) |user| {
         if (user == def) continue;
-        const use_seg = order_walk.seg_of.get(user) orelse continue;
-        if (use_seg <= def_seg and
-            !useIsLoopCarried(sema, order_walk, user, .{ .value = def })) continue;
-        needs_slot = true;
+        if (readsNothing(tagOf(sema, user))) continue;
+        needs_slot = needs_slot or graph.crossesSuspend(&order_walk.pos_of, def, user);
     }
     if (!needs_slot) continue;
     // ... type gate (below) ...
@@ -429,19 +427,23 @@ for (order_walk.order.items) |def| {
 
 读法：
 
-- **单位是"发射顺序里的一条寄存器值定义"**（`isRegisterValue`，排除 alloc、参数定义、容器、
-  z 指令与终结符）。定义必须有段号；走查不记录的指令不会出现在 `order` 里。
-- **判据只有两条**：读者在严格更晚的段（`use_seg > def_seg`），或读者在同一个段但被回边携带。
-  更早段号的读者不单独判——它只可能经回边执行，由 `useIsLoopCarried` 接住。段号是发射顺序的
-  近似，互斥臂可能被算成更晚，那是多给一个槽的保守侧（见 §2）。
-- **没有 `address_escape`**：值没有地址，没有"谁拿着它"的问题；它也不会经 holder 被读。
+- **单位是“发射顺序里的一条寄存器值定义”**（`isRegisterValue`，排除 alloc、参数定义、容器、
+  z 指令与终结符）。走查不记录的指令不会出现在 `order` 里，所以“定义有没有节点”不需要在这一层问。
+- **判据是一条图查询**：`SuspensionGraph.separation(&pos_of, def, user) != .one_run`，
+  `crossesSuspend` 是它的布尔形式。节点是 `OrderWalk` 记下的发射序（`pos_of` 同时兼任“这条
+  指令已落盘”），边是成员链与挂起点派生出来的，所以“读者在挂起之后”和“回边把读者带回挂起之后”
+  由同一次查询回答；位置比较看不见后一种，早期实现的段号近似就是为了补它。
+- **发射器不落指令的记录不算读者**：`no_read_tags`（`dbg_var_val`／`dbg_var_ptr`）的视野随展开
+  一起被丢掉，没有消费者会读这种槽；`placeReads` 放置 load 时跳过同一组 tag。
+- **没有 `address_escape`**：值没有地址，没有“谁拿着它”的问题；它也不会经 holder 被读。
 - **没有 `unmodeled_operands`/`missed_ref` 理由**：`buildUsersIndex` 在放置之前就跑完整张
-  引用表，body 成员的操作数读不懂或漏报会让整个函数失败，而不是让某个值"多占一个槽"。
+  引用表，body 成员的操作数读不懂或漏报会让整个函数失败，而不是让某个值“多占一个槽”。
 - **没有任何挂起点的函数不跑逐定义的循环**（`suspend_point_count == 0` 提前返回），所以
   `spills-placement` 也不会出现。
 
-类型门槛只对"需要落槽"的定义生效：`noreturn` 直接以 `decodeAirFailure("spill-type")` 拒绝；
-`void` 定义没有可保存的值，跳过（注释把它写成 invariant break，不是槽请求）；其余类型走标量、
+类型门槛只对“需要落槽”的定义生效：`noreturn` 直接以 `decodeAirFailure("spill-type")` 拒绝；
+`void` 定义没有位可搬，读者里能命名它的只有发射器丢掉的记录（上一段已经跳过），所以走到这里是
+`abortCompilation`——那是前端与走查对“什么是一个值”的分歧，不是槽请求；其余类型走标量、
 指针与聚合的白名单（int/float 含 comptime 变体，bool/enum/error_set/pointer/optional/union/
 struct/array/vector/error_union），白名单之外同样是 `spill-type` 失败，不静默留寄存器。
 
@@ -457,19 +459,21 @@ lower 的流量。
 ```zig
 const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
 ...
-const def_seg = self.order_walk.seg_of.get(def).?;
-...
-if (use_seg <= def_seg) {
-    if (!useIsLoopCarried(self.sema, self.order_walk, user, .{ .value = def })) continue;
+const separation = self.graph.separation(&self.order_walk.pos_of, def, user);
+if (separation == .one_run) continue;
+if (separation == .back_edge) {
     log.debug("live-across-suspend: kind=spill use_inst={d} anchor={d}", .{
         @intFromEnum(user), @intFromEnum(def),
     });
 }
+if ((try self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr)).failureOrNull()) |failure|
+    return .{ .failure = failure };
 ```
 
 分析放进 `defs` 的每条定义的读者都必须在发射时改写，否则它会读"定义处那条 store 之前"的寄存器值；
-回边判据因此要在这里重问一遍——分析与发射用的是同一张 `users` 索引和同一个 `seg_of`，两边分叉
-就是错值。
+两边用的是同一张 `users` 索引、同一组 `no_read_tags` 跳过和同一个 `separation`，一边分叉就是错值。
+（`placeReads` 还跳过 `store_filled`：那种 store 的值已由子体的写出填好，不再落指令；
+`analyzeSpills` 在计划表建好之前跑，看不到那张表，所以那里不可能有它的对应跳过。）
 
 ### 计数
 

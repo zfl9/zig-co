@@ -17,49 +17,11 @@
 
 ## 1. 当前 open 条目
 
-当前 open 条目见 §1.4 与 §1.7；§1.9 是已核对保留清单，不列为 open。
+当前**没有** open 条目；§1.9 是已核对保留清单，不列为 open。
 
 每条都带函数名与锚点；行号只是定位提示，源码改动后会漂，按函数名与锚点重新定位。
 
-§1.1／§1.2／§1.3／§1.5／§1.6／§1.8 与 §2–§3 是留空的旧编号（每一项的判词都在
-`closed-issues.md`），§4／§5 的引用因此不漂移。
-
-### 1.4 `analyzeSpills` 的 void definition
-
-- **位置**：`src/z_lowering.zig:8041-8042`。
-- **症状**：注释说 void definition 的 use 是 invariant break，代码却 `continue`。`continue` 对 void
-  本身是正确结果（void 没有存储），但它把“本不该存在的 use”吞掉了。
-- **机理／待证明**：users index 包含 `dbg_var_val`／`dbg_var_ptr`，而 `Walker.visit` 会读这两个 tag
-  的 operand；因此“void def 的 use”可能只是 debug record，不是真正的值读。先确认 Sema 是否会给
-  void definition 发 debug record：若不会，直接 abort；若会，先在 `analyzeSpills` 跳过
-  `readsNothing` 的 user，再对剩余的 void use abort。
-- **修法**：按上一句的证据选择“直接 abort”或“跳过 debug record 后 abort”；不要用 `continue` 同时
-  承担两种解释。
-- **验收／回归钉**：`spills-placement` 的每例计数不变；若存在“void call ＋ debug record”的合法
-  形状，补一条用例证明它不会触发 abort，再固化跳过规则；否则用全量套件覆盖。
-
-### 1.7 `singleValueRef` 的 comptime abort（待确认的反向风险）
-
-- **位置**：`src/z_lowering.zig:839-843` 的 `singleValueRef`；`typeHasOnePossibleValue` 的
-  `error.ComptimeReturn`／`error.ComptimeBreak` 被转成
-  `abortCompilation("asked for a single value inside a comptime frame")`。
-- **症状**：这是反向风险，不是静默兜底：它可能让**用户可构造的 comptime 形状**触发 abort。`singleValueRef`
-  由 `paramNeedsSlot`（帧参数、spawn／call 参数、`assertParamSlotSequence`）和 `placeReads`
-  （零宽 spill／container／call result／yield／zero-width reads）调用；如果 zfn lowering 在 comptime
-  frame 内发生，这两个 error 会走到 abort，用户看到的是 ICE，而不是 spec 的“comptime 内原语”拒绝。
-- **机理／现状**：函数注释假设“the pass asks about resolved types outside a comptime frame”，但
-  这个假设只写在注释里，没有在本函数处强制。`z-spec.md` §5.2 的窄拒绝清单包含“comptime 内原语”；
-  `tests-reject/rej-{zcall,spawn,resume,cancel,yield,task}-in-comptime.zig` 已覆盖各原语，但还缺
-  一条“普通 zfn 调用／最短能触达 zfn body 的 comptime 形状是否在 `lowerFnBody` 前被拒绝”的确认。
-  因此本条是**待确认**，不是已确认漏洞。
-- **待确认／修法**：先补一个最小 reject 用例：在 `comptime` 块里调用 `zfn`（或最小能触达该 zfn body
-  的 comptime 形状），确认 Sema 在 lowering 前给出 §5.2 的拒绝。若已经拒绝，保留 abort 并把注释改成
-  “前端已拒绝，本条是断言”；若未拒绝，把 abort 改成正常诊断（comptime 原语拒绝），不要留 ICE。
-- **验收／回归钉**：`tests-reject` 的新例（或确认现有例覆盖）；`run-reject.sh` 在 99/99 基础上加一例；
-  全量套件不出现 `asked for a single value inside a comptime frame`。若保留 abort，注释必须引用
-  这条前端拒绝；若改成诊断，按 `failure-handling.md` 的措辞规则命名。
-- **重开／优先级**：任何新路径让 zfn body 在 comptime 分析，都应先命中 spec 的 comptime 拒绝，而不是
-  本条 abort。它是低优先的“反向风险确认”，不阻塞 §1.1–§1.3 的放置修复。
+§1.1–§1.8 与 §2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
 
 ### 1.9 已核对、保留的兜底（不列为 open）
 
@@ -93,12 +55,12 @@
 没有任何已确认的“用户能造出来却被 abort”的形状；`walkUnsupportedNote` 的 `else => abort` 由
 `check-walk-lockstep` 和 `check-tag-placement` 在构建期守住。
 
-剩余两条的共同验收：重建后 `BUILD OK`；Debug 677/677、`./work/run-unit.sh` 82/82、
-`./work/run-reject.sh` 99/99、`./work/gates.sh` 41/41；对应 `*-placement`／`*-reach` 事件逐项不变；
-新 abort 不在语料命中。已收口的三条放置判据（`buildSuspensionGraph`、`LocalAddressFlow.classify`、
-`zInstResultReadsStayInRun`）与严格化（collect、冗余 `contains`、owner helper）的判词在
-`closed-issues.md`；剩下两条按此顺序：`analyzeSpills` 的 void definition 先取证再定（§1.4），
-`singleValueRef` 的 comptime abort 先补一条 reject 例确认前端已在降前拒绝（§1.7）。
+没有 open 条目时的口径：新症状先按本文档头部的分类写成一条带回钉的条目，再动手；已关闭条目的
+判词与重开判据在 `closed-issues.md`，包括放置判据的三条严格化（`buildSuspensionGraph`、
+`LocalAddressFlow.classify`、`zInstResultReadsStayInRun`）、前置检查已证明不可达的静默跳过、
+`Walker.collect` 的 OOM 通道、`InstLoc.owner` 解包，以及取证后收口的两条：
+`analyzeSpills` 的 void definition（“invariant break” 是错注释，真正的规则是“零位值没有可搬的
+状态”）与 `singleValueRef` 的 comptime abort（前端已在降前拒绝，abort 是断言）。
 
 ## 4. 复现命令
 
@@ -161,19 +123,20 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `4e9be3ab08a721947618cd9099f27604820df58acd89abe23d0d0c2d46328a13`
+指纹 `219f060b5ea1d9d62471c3dc095fa3202237e742580c8a203edbeba03b1ac459`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
-`./work/run-reject.sh` **99/99 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
-本指纹上新增的严格化：图／放置／携带请求的查表 miss 一律 **ICE**（`buildSuspensionGraph` 的节点与子体、
-`bodyEntry` 的越界 id、`containerContinuation` 的未知容器与 try 替身、`LocalAddressFlow.classify` 的
-`states` miss、`zInstResultReadsStayInRun` 的 pos miss）；`tabledBodyRef` 取代 `bodyRefFor ... orelse continue`
-（`collectSites` 后两循环、`collectStorage`、`collectBodyTagged`）；`analyzeSpills`／`emitSpills` 的
-`pos_of.contains` 改 `alwaysAssert`；`collectBlockTargets`／`collectSwitchBodyTargets` 对仍带
-`.br`／`.cond_br`／`.repeat`／`.switch_dispatch` 的发射体按 tag 名 abort；`bodyOwner` 取代 10 处裸
-`InstLoc.owner.?`；操作数走查的 OOM 沿 `Zcu.SemaError` 上抛（`ok = false` 只表示 tag 不可枚举）。判词与
-重开判据在 `closed-issues.md`，新 abort 在语料零命中。
+`./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
+本指纹上的收口：`analyzeSpills` 与 `emitSpills` 都跳过 `no_read_tags`（`dbg_var_val`／`dbg_var_ptr`）
+——发射器不为它们落指令，所以它们不是槽请求，也不是 load 的放置对象；`void` 定义不再静默 `continue`，
+而是 `abortCompilation`（零位值没有可搬的状态，跳过上述记录后还能命名它的读者就是前后端分歧）。
+`singleValueRef` 的 `error.ComptimeReturn`／`error.ComptimeBreak` 仍是 `abortCompilation`，但注释与消息
+改成断言口径：`lowerFnBody` 只从 `PerThread.analyzeFnBodyInner`（运行时 AIR 路径）进入，而进入 z body
+的每条路（`zcall`、`@spawn`、`@resume`、`@cancel`、`@yield`、普通调用）都在 comptime 块里被前端拒绝。
+证据：`tests-reject/rej-call-zfn-in-comptime.zig`（普通 zfn 调用在 comptime 里的首错是
+`function is a zfn; call it with 'zcall'`）；`spills-placement` 与 `frame-bytes` 的每例逐组读数在改动前后
+逐项相同（spill 集合与槽未变），所以本次不收放任何放置判据。
 本指纹上的门 `zfn-param-load` 有 15 个 pin（含 `zfn-param-cleanup-two-params`），每个 pin 的每条
 形参 load 都必须有使用者（死 load 即红）；序言 all-uses sweep 排在全部放置之后。promotion 分类
 收敛为两条可达理由（`crosses_suspend`／`address_escape`）；alloc 或使用不在 order walk 是
@@ -194,12 +157,11 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 序言回退只剩多根、容器在 root 之前与同 container 的 root 不一致。
 历史叙事注释已改为现在时；`%{d}` 只保留给直接打印 `Air.Inst.Index` 的两条 `self-check` 行，
 `@intFromEnum`／整数路径统一 `{d}`。
-本指纹上的严格化不改变帧版式、ABI 或放置判据本身。它消掉的“裸 `InstLoc.owner.?` 解包”正属于
-“只有 Release* 才现形”的 UB 类（无安全检查的构建下读任意字），因此随改动补跑 ReleaseFast：
-**676/677 PASS**，唯一 runfail 是 `resume-after-done-panics`（safety-only，`error.NotDone`，与各
-Release* 历史水线一致）；ReleaseSafe／ReleaseSmall **未在本指纹复跑**，不隐含通过。
+本次收口不改帧版式、ABI 或放置判据，也不消任何“只有 Release* 才现形”的 UB 类形状，所以
+ReleaseSafe／ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过（上一指纹 `4e9be3ab` 上补跑的
+ReleaseFast 是 **676/677**，唯一 runfail 是 safety-only 的 `resume-after-done-panics`）。
 
-语料 **677 例**、reject **99 例**、单测 **82 例**。
+语料 **677 例**、reject **100 例**、单测 **82 例**。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。
