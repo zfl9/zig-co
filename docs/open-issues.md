@@ -17,57 +17,12 @@
 
 ## 1. 当前 open 条目
 
-当前 open 条目见 §1.1–§1.8（§1.9 是已核对保留清单，不列为 open）。
+当前 open 条目见 §1.4 与 §1.7；§1.9 是已核对保留清单，不列为 open。
 
 每条都带函数名与锚点；行号只是定位提示，源码改动后会漂，按函数名与锚点重新定位。
 
-§2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
-
-### 1.1 `buildSuspensionGraph` 的缺边静默落空
-
-- **位置**：`src/z_lowering.zig` 的 `buildSuspensionGraph`：`try_lowered` 的 flag／payload／try body
-  （7672／7673／7675）、block／inline／loop 子体（7706）、cond 的 then／else（7711／7714）、switch
-  的 case／else（7724／7728）、`repeat` 的 loop body（7742）、`switch_dispatch` 的 head（7751）、
-  suspend point（7769）；以及 `fallOffBody` 的 child body owner（7558）、`containerContinuation` 的
-  lowered-try payload（7572／7573）、`bodyEntry` 的越界 body id（7522）。
-- **症状**：查找失败走 `continue`、`if` 无 `else` 或 `orelse no_node`，graph 少一个节点或一条边。
-  `separation` 会因此把实际跨 suspend 的读答成 `one_run`，该 spill／放置的值没有拿到应有 slot。
-  这不是“少一个优化”，而是放置判据读了一张不完整的 CFG。
-- **机理**：`buildSuspensionGraph` 只在 `OrderWalk.walk` 成功后构建；成功的 walk 已记录每个 try 的
-  flag／payload／try body、每个容器子体、每个 switch head 和每个 suspend point。miss 只能是
-  body tree、plan、walk 三者不一致，程序形状造不出来。
-- **修法**：这些位置改为 `abortCompilation`（bool 位置用 `alwaysAssert`）。`bodyEntry` 保留空 body
-  的 `no_node`，只对非 `no_node` 的越界 body id abort；`appendEdge(no_node)` 是合法的空体和终结符，
-  不动。
-- **验收／回归钉**：`buildOrderWalk` 的成功路径＋全量语料；`SeparationFixture` 的 `.unknown`
-  单测不变；`placement-reach`／`live-across-suspend-reach` 的每例计数逐项不变。新 abort 不应在
-  语料命中；命中即说明“body 必在 walk 中”的证明有洞，先补证明或定义放置规则，不恢复静默缺边。
-
-### 1.2 地址流丢失 tracked state
-
-- **位置**：`LocalAddressFlow.classify`，`src/z_lowering.zig:8326`。
-- **症状**：`self.states.get(tracked) orelse return .{}`。`.{}` 表示这条 use 不 access、不 escape、
-  不 derive，也就是直接忽略。真实地址访问可能因此没被看到，local 留在 stack 上，resume 后读到
-  旧 stack 地址。
-- **机理**：`worklist` 只在 `init`（先 `states.put(local_inst, .address)`）和 `merge`（先
-  `states.put(result, state)` 再 append）增长；`classify` 的 `tracked` 只来自 `worklist`。miss 只能是
-  内部表丢了条目。注意 `.{}` 不是保守方向：真正的保守答案是 `.escape = true`（进 frame）。
-- **修法**：`abortCompilation("local address flow lost the state of a tracked use: inst=...")`。如果
-  将来真出现合法 miss，第一版兜底必须是 `.escape = true` 并附形状说明，不能继续返回 `.{}`。
-- **验收／回归钉**：`local-address-reach` 的每例计数逐项不变；全量 Debug＋单测＋reject＋门。若新
-  abort 在语料命中，先检查 `worklist`／`states` 的写入协议，不能把 abort 改回忽略。
-
-### 1.3 `zInstResultReadsStayInRun` 的 pos miss
-
-- **位置**：`src/z_lowering.zig:8643`。
-- **症状**：`if (!order_walk.pos_of.contains(z_inst)) return false;`。`false` 会走 frame slot；方向是
-  安全的，但静默掩盖了“z 指令不在 order walk”这个模型不一致。
-- **机理**：调用者只传两类指令：`call_result_slot_requests`（`collectSites` 扫全部 body tree）和
-  `yield_slot_requests`（`collectStorage` 扫全部 body tree）。`OrderWalk.walk` 覆盖 main、每个 cleanup
-  及其递归子体，所以 `z_inst` 必在 `pos_of`。
-- **修法**：`abortCompilation("a z instruction carrying a placement request is outside the order walk")`。
-- **验收／回归钉**：`call-result-placement`／`resume-value-placement` 的每例计数不变；全量套件。
-  若命中，先修 `collectStorage`／`collectSites` 与 walk 的覆盖关系，不恢复 `false`。
+§1.1／§1.2／§1.3／§1.5／§1.6／§1.8 与 §2–§3 是留空的旧编号（每一项的判词都在
+`closed-issues.md`），§4／§5 的引用因此不漂移。
 
 ### 1.4 `analyzeSpills` 的 void definition
 
@@ -82,63 +37,6 @@
   承担两种解释。
 - **验收／回归钉**：`spills-placement` 的每例计数不变；若存在“void call ＋ debug record”的合法
   形状，补一条用例证明它不会触发 abort，再固化跳过规则；否则用全量套件覆盖。
-
-### 1.5 中风险：前置检查已证明不可达的静默跳过
-
-这些位置即使改成 abort，也不会改变现有语料的结果；目的只是把“不可达”从注释变成机制。表中
-“处置”一列区分本轮要收口的与已确认安全、保留原状的。
-
-| 位置 | 当前行为 | 前面的证明 | 处置 |
-|---|---|---|---|
-| 11527／11584 | `collectSites` 第二／第三循环 `bodyRefFor(...) orelse continue` | 首循环 11471 已对不可读 body 返回 `decodeAirFailure("body-members")` | 收口为 `alwaysAssert`／abort |
-| 11648 | `collectStorage` 的 `bodyRefFor(...) orelse continue` | `buildPlan` 的 `checkPlan` 已拒绝不可读 body（`"tabled body without readable members"`） | 同上 |
-| 9292 | `collectBodyTagged` 的 `bodyRefFor(...) orelse continue` | 调用前 `checkPlan` 已通过 | 同上 |
-| 8025 | `analyzeSpills` 的 `!pos_of.contains(def)` | `def` 直接来自 `order_walk.order` | 收口为 `alwaysAssert` |
-| 8034 | `analyzeSpills` 的 `!pos_of.contains(user)` | `user` 来自 users index，index 只收 laid-down user（7971） | 同上 |
-| 12818 | `emitSpills` 的同一检查 | 同上 | 同上 |
-| 9174／9175 | `callContinuationIsPureReturn` 缺 body／site → `false` | `false` 是保留 cancel guard，方向安全；但 site 来自 body tree，缺 body 仍是内部不一致 | 保留 `false`（安全方向）；如收口，先 assert body 存在 |
-| 8450／8461 | `trackedOperandState` 找不到 state → `.escape = true` | users index 报告的 tracked user 至少一个 operand 有 state；escape 是安全方向 | 保留 `.escape`（安全方向） |
-| 1408 | `assertBodyShape` 的 `depth > max_body_nesting` 直接 `return` | body tree 的 nesting cap 应当先拒绝；这是自检在深层静默截断 | 保留；若要让自检不可截断，再改 abort |
-| 10335 | `collectBlockTargets` 的非终止 tag `else => {}` 继续扫 | 前置条件是 emitter 已把 source `br`／`cond_br`／`repeat`／`switch_dispatch` 全部改写；残留会静默少一条边 | 待定：建议对 source control tag 单独 abort |
-| 9257 | `relinkSiteArgs` 的 `getPtr orelse return` | 非 `z_call` 的 user 本来就没有调用参数表可 relink；只有 `z_call` 缺表才是 bug | 保留；当前 map 完整 |
-
-前六行是同一批严格化，修复后的验收：全量套件＋`spills-placement`／`local-address-reach` 计数不变；
-新 abort 不在语料命中。后五行中，9174／9175、8450／8461、1408、9257 本轮保留原状（安全方向或正常
-分支）；10335 的 source control tag 守卫作为低优先待定项，若实施则加一个按 tag 名报出的 abort。
-
-### 1.6 `Walker.collect` 的 OOM 被折叠成 `ok = false`
-
-- **位置**：`src/z_lowering.zig:2637-2644` 的 `Walker.visitOperand` `.collect`；三条 caller：
-  `buildUsersIndex`（7978）、`LocalAddressFlow.trackedOperandState`（8245）、
-  `FrameSignature.assertFrameSignature`（11293）。
-- **症状**：`list.append(gpa, operand_inst) catch return .{ .ok = false, .found = false };`。
-  `VisitResult.ok` 同时表示“walker 无法枚举这个 tag”“dangling operand”“替换落在只读 walker 上”
-  和“分配失败”，三条 caller 对 `ok = false` 的处理并不一致：
-  - `buildUsersIndex` 转成 `instructionFailure("operand-walk", tag)`，即 `Failure.Shape.instruction`；
-    用户看到的是“这个指令不支持”，不是 OOM。若 tag 不是四个已承认的 builtin，
-    `walkUnsupportedNote` 还会直接 abort，OOM 变成 ICE。
-  - `trackedOperandState` 直接 `abortCompilation("operand walk refused a reader the users index
-    reported: tag=...")`，OOM 变成 ICE。
-  - `assertFrameSignature` 直接 `abortCompilation("spawn expansion built a ... instruction the
-    operand walk does not read")`，OOM 变成 ICE。
-- **机理**：OOM 是环境失败，不是程序形状，也不是 pass 的不变量。它应当沿 `Zcu.SemaError` 上抛，
-  最终走编译器自己的 out-of-memory 处理；当前 `VisitResult` 没有 error 通道，`.collect` 只能把
-  它折叠进 `ok = false`。`visitOperand` 的注释把“caller refuses”当成 safe direction，但 safe 只
-  针对“缺边不要放行”这个放置问题，不针对“把 OOM 说成 shape/ICE”这个诊断分类。
-- **修法**：
-  1. 首选：让 `visitOperand`／`memberOperands`／`extra`／`visitCallArgs` 返回
-     `Zcu.SemaError!VisitResult`，`.collect` 用 `try list.append(...)` 传播；三条 caller 在判断
-     `ok` 之前先处理 OOM，返回 `error.OutOfMemory`。`visit` 本身已经是
-     `Zcu.SemaError!VisitResult`，但内层 helper 不是，改动面要覆盖所有 `walker.visitOperand(...)`
-     的 `return` 和 AND 组合，不能只在 `.collect` 一个点加分支。
-  2. 退路：给 `VisitResult` 加 `oom: bool`，组合处 OR，三处 caller 显式转 `error.OutOfMemory`。
-     无论走哪条，都不要把 OOM 交给 `abortCompilation`。
-- **验收／回归钉**：全量套件；`failure-origins`／`log-schema` 不新增事件；三条 caller 的 OOM
-  分支各有明确走向。若能用 `std.testing.failing_allocator` 驱动 walker（当前没有 Sema 级
-  fixture），补一条“分配失败 → `error.OutOfMemory`”的单测；若构造不出，至少把三条路径的
-  `ok = false` 分支改成显式 OOM，并把“无 fixture”记为验收缺口。
-- **优先级**：这是**可达**的环境失败，不是不可达路径；优先于 §1.5 的严格化，低于 §1.1–§1.3
-  的放置正确性。它与“用户造不出的内部不变量”不同：触发者可以是任何一次 malloc 失败。
 
 ### 1.7 `singleValueRef` 的 comptime abort（待确认的反向风险）
 
@@ -163,25 +61,6 @@
 - **重开／优先级**：任何新路径让 zfn body 在 comptime 分析，都应先命中 spec 的 comptime 拒绝，而不是
   本条 abort。它是低优先的“反向风险确认”，不阻塞 §1.1–§1.3 的放置修复。
 
-### 1.8 `InstLoc.owner` 的裸 `.?`
-
-- **位置**：共 10 处，全部在已排除 `.main` 的 arm 里：
-  - `bodyContaining`：`.block_body`／`.loop_body`／`.inline_body`（5008）、`.then_body`（5009）、
-    `.else_body`（5010）、`.case_body`（5011）、`.switch_else`（5013）、`.cleanup_body`（5015）。
-  - `writeInstBody`：`.cleanup_body`（5122）、`.case_body`／`.switch_else`（5126）、
-    `.block_body`／`.loop_body`／`.inline_body`（5134）、`.then_body`／`.else_body`（5143）。
-  - `.main` 由各自的 arm 直接返回，`.try_body` 走既有的 `abortCompilation`，两者不经过 `.?`。
-- **症状**：对非 main body 直接 `inst_loc.owner.?`；`InstLoc` 的文档只保证 main 的 owner 为 null。
-  如果定位器或调用者将来破坏这个合同，ReleaseFast 下是未定义行为，而不是明确的 ICE。
-- **机理**：`InstLoc` 的每个非 main 分支都由 `locateInstRec` 构造并带 owner；这些 arm 又都排除了
-  `.main`，所以 null 只能是内部模型破损。
-- **修法**：提取 `ownerOf(loc)`（或同类 helper），null 时
-  `abortCompilation("located {s} body without an owner", ...)`；10 处统一走 helper。helper 的
-  契约可以直接写成“`InstLoc.owner` 只在 `.main` 为 null；调用者已经排除 `.main`，所以 null 是
-  定位器或调用者的内部破损”，这样 `.?` 不再需要注释解释。
-- **验收／回归钉**：全量套件；`bodyContaining`／`writeInstBody` 的现有 locator 用例。其余 24 处
-  `.?`（含 2 处测试断言）都是同一作用域刚 `get`／`contains` 过的局部解包，本轮不改。
-
 ### 1.9 已核对、保留的兜底（不列为 open）
 
 以下按当前证据是真实缺失或安全方向，不能为了“全部 abort”而改：
@@ -198,6 +77,11 @@
   显式转 failure）、`callTailShape` 返回 null（不是纯 return 尾）。
 - `classify` 的 `else => escape`、`valueContainerReadsStayInRun` 无 delivery 时比较 reads、
   `ensureScratch` 的 `runStart` null。
+- `callContinuationIsPureReturn` 缺 body／site 时答 `false`：`false` 是保留 cancel guard 的安全
+  方向；`trackedOperandState` 找不到 state 时 `.escape = true`（users index 报告的 tracked
+  user 至少一个 operand 有 state）；`relinkSiteArgs` 的 `getPtr orelse return`（非 `z_call`
+  的用户本来就没有调用参数表）；`assertBodyShape` 的 `depth > max_body_nesting` 直接 `return`
+  （自检在深层截断）。
 - `findNextExpansionInstRec`／`locateInstRec` 的 nesting cap、`assertHiddenRegionsStayTyped` 对用户
   `@memcpy` 的排除（用户可构造，不能 abort）、`reportFrameBytes` 的 `abiAlignment orelse 0`
   （诊断日志）。
@@ -206,14 +90,15 @@
 `buildPlan` 的 body-tree／plan audit、emitter 的 child／join／continuation 缺失、`decodeCallSite`、
 `decodeDriveInputs`、`splitBodyParams`、`placeReads` 的 single-value、`checkLowered`／
 `checkEmitOrder`／`checkEmittedBody`；`abortCompilation`／`alwaysAssert` 已经是 panic 型 ICE。
-本轮没有发现“用户能造出来却被 abort”的确认问题；`walkUnsupportedNote` 的 `else => abort` 由
+没有任何已确认的“用户能造出来却被 abort”的形状；`walkUnsupportedNote` 的 `else => abort` 由
 `check-walk-lockstep` 和 `check-tag-placement` 在构建期守住。
 
-各条修复后的共同验收：重建后 `BUILD OK`；Debug 677/677、`./work/run-unit.sh` 82/82、
+剩余两条的共同验收：重建后 `BUILD OK`；Debug 677/677、`./work/run-unit.sh` 82/82、
 `./work/run-reject.sh` 99/99、`./work/gates.sh` 41/41；对应 `*-placement`／`*-reach` 事件逐项不变；
-新 abort 不在语料命中。先做会改变放置判据的三条（`buildSuspensionGraph`、`LocalAddressFlow.classify`、
-`zInstResultReadsStayInRun`），再做严格化（collect、冗余 contains、owner helper），
-`analyzeSpills` 的 void definition 先取证再定。
+新 abort 不在语料命中。已收口的三条放置判据（`buildSuspensionGraph`、`LocalAddressFlow.classify`、
+`zInstResultReadsStayInRun`）与严格化（collect、冗余 `contains`、owner helper）的判词在
+`closed-issues.md`；剩下两条按此顺序：`analyzeSpills` 的 void definition 先取证再定（§1.4），
+`singleValueRef` 的 comptime abort 先补一条 reject 例确认前端已在降前拒绝（§1.7）。
 
 ## 4. 复现命令
 
@@ -276,11 +161,19 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `ad6e3b6c0bef232fc4373f7370a5df42a8ff19adb0f791c8a10619d58c7742e9`
+指纹 `4e9be3ab08a721947618cd9099f27604820df58acd89abe23d0d0c2d46328a13`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
 `./work/run-reject.sh` **99/99 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
+本指纹上新增的严格化：图／放置／携带请求的查表 miss 一律 **ICE**（`buildSuspensionGraph` 的节点与子体、
+`bodyEntry` 的越界 id、`containerContinuation` 的未知容器与 try 替身、`LocalAddressFlow.classify` 的
+`states` miss、`zInstResultReadsStayInRun` 的 pos miss）；`tabledBodyRef` 取代 `bodyRefFor ... orelse continue`
+（`collectSites` 后两循环、`collectStorage`、`collectBodyTagged`）；`analyzeSpills`／`emitSpills` 的
+`pos_of.contains` 改 `alwaysAssert`；`collectBlockTargets`／`collectSwitchBodyTargets` 对仍带
+`.br`／`.cond_br`／`.repeat`／`.switch_dispatch` 的发射体按 tag 名 abort；`bodyOwner` 取代 10 处裸
+`InstLoc.owner.?`；操作数走查的 OOM 沿 `Zcu.SemaError` 上抛（`ok = false` 只表示 tag 不可枚举）。判词与
+重开判据在 `closed-issues.md`，新 abort 在语料零命中。
 本指纹上的门 `zfn-param-load` 有 15 个 pin（含 `zfn-param-cleanup-two-params`），每个 pin 的每条
 形参 load 都必须有使用者（死 load 即红）；序言 all-uses sweep 排在全部放置之后。promotion 分类
 收敛为两条可达理由（`crosses_suspend`／`address_escape`）；alloc 或使用不在 order walk 是
@@ -301,8 +194,10 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 序言回退只剩多根、容器在 root 之前与同 container 的 root 不一致。
 历史叙事注释已改为现在时；`%{d}` 只保留给直接打印 `Air.Inst.Index` 的两条 `self-check` 行，
 `@intFromEnum`／整数路径统一 `{d}`。
-这些改动不改变帧版式、ABI 或放置判据本身，不落在“只有 Release* 才现形”的危险类，所以 ReleaseSafe／
-ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过。
+本指纹上的严格化不改变帧版式、ABI 或放置判据本身。它消掉的“裸 `InstLoc.owner.?` 解包”正属于
+“只有 Release* 才现形”的 UB 类（无安全检查的构建下读任意字），因此随改动补跑 ReleaseFast：
+**676/677 PASS**，唯一 runfail 是 `resume-after-done-panics`（safety-only，`error.NotDone`，与各
+Release* 历史水线一致）；ReleaseSafe／ReleaseSmall **未在本指纹复跑**，不隐含通过。
 
 语料 **677 例**、reject **99 例**、单测 **82 例**。
 

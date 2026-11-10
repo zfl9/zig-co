@@ -2563,7 +2563,10 @@ const CallSite = struct {
 /// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
 /// `Ref` fields by reflection, so an operand field cannot be skipped or invented; layer-2
 /// handles per-tag extras containing Refs; anything unknown returns ok=false (callers skip
-/// the function, preserving the baseline).
+/// the function, preserving the baseline). `ok=false` is a verdict about the program's shape and
+/// nothing else: the one failure here that is not a shape -- an allocation while collecting
+/// operands -- leaves on the error channel as `error.OutOfMemory`, so a caller worded for "this tag
+/// is unmodeled" never reports a memory failure as a construct it cannot read.
 /// Constraints: no appends inside visit (slice-stability assumption); Ref comparison
 /// always passes the toIndex guard (interned refs of types/consts auto-excluded,
 /// preventing crosstalk).
@@ -2619,7 +2622,12 @@ fn Walker(comptime SemaPtr: type) type {
             if (read_only) return null;
             return @ptrCast(ptr);
         }
-        fn visitOperand(walker: *Self, value_ref: Air.Inst.Ref, ptr: ?*Air.Inst.Ref, ctx: VisitContext) VisitResult {
+        fn visitOperand(
+            walker: *Self,
+            value_ref: Air.Inst.Ref,
+            ptr: ?*Air.Inst.Ref,
+            ctx: VisitContext,
+        ) Zcu.SemaError!VisitResult {
             // `.none` is a legal operand value (see the `.z_spawn` arm): it names no instruction, so
             // every visit mode treats it as nothing to read. `toIndex` asserts instead.
             const operand_inst = value_ref.toIndexAllowNone() orelse return .{ .ok = true, .found = false };
@@ -2635,11 +2643,13 @@ fn Walker(comptime SemaPtr: type) type {
                     return .{ .ok = false, .found = false };
                 },
                 .collect => |list| {
-                    // An allocation failure answers like a shape the walk cannot enumerate: the caller
-                    // refuses, which is the safe direction for an index whose missing edge would drop
-                    // an operand (the alternative, a fixed operand buffer, would bound the walk's reach).
-                    list.append(walker.sema.gpa, operand_inst) catch
-                        return .{ .ok = false, .found = false };
+                    // A failed allocation is the environment's, not the program's: it goes up the error
+                    // channel so the caller reports out-of-memory. Folding it into `ok = false` would
+                    // hand it to wording that says this construct cannot be read, and the two callers
+                    // that answer an unreadable instruction by aborting would turn a malloc failure
+                    // into an ICE. A fixed operand buffer is not the alternative: it would bound the
+                    // walk's reach and start dropping operands silently.
+                    try list.append(walker.sema.gpa, operand_inst);
                     return .{ .ok = true, .found = false };
                 },
                 .replace => |replacement| {
@@ -2659,7 +2669,7 @@ fn Walker(comptime SemaPtr: type) type {
         /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `visitOperand`,
         /// so enumerating the fields reflectively cannot skip an operand or invent one. Members
         /// without operand fields (void, `Type`, InternPool indexes) answer themselves.
-        fn memberOperands(walker: *Self, member_ptr: anytype, ctx: VisitContext) VisitResult {
+        fn memberOperands(walker: *Self, member_ptr: anytype, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const Member = @TypeOf(member_ptr.*);
             if (Member == Air.Inst.Ref) {
                 return walker.visitOperand(member_ptr.*, walker.writableRef(member_ptr), ctx);
@@ -2671,7 +2681,7 @@ fn Walker(comptime SemaPtr: type) type {
                     inline for (struct_info.fields) |field| {
                         if (field.type != Air.Inst.Ref) continue;
                         const field_ptr = &@field(member_ptr.*, field.name);
-                        const result = walker.visitOperand(field_ptr.*, walker.writableRef(field_ptr), ctx);
+                        const result = try walker.visitOperand(field_ptr.*, walker.writableRef(field_ptr), ctx);
                         all_ok = all_ok and result.ok;
                         found = found or result.found;
                     }
@@ -2681,14 +2691,14 @@ fn Walker(comptime SemaPtr: type) type {
             return .{ .ok = all_ok, .found = found };
         }
 
-        fn extra(walker: *Self, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) VisitResult {
+        fn extra(walker: *Self, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const items = walker.sema.air_extra.items;
             const bin_pair = struct {
-                fn applyPair(nested_walker: *Self, pair_idx: u32, inner_ctx: VisitContext) VisitResult {
+                fn applyPair(nested_walker: *Self, pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
                     const first_ptr = &nested_walker.sema.air_extra.items[pair_idx];
                     const second_ptr = &nested_walker.sema.air_extra.items[pair_idx + 1];
-                    const first_result = nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), nested_walker.writableExtra(first_ptr), inner_ctx);
-                    const second_result = nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), nested_walker.writableExtra(second_ptr), inner_ctx);
+                    const first_result = try nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), nested_walker.writableExtra(first_ptr), inner_ctx);
+                    const second_result = try nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), nested_walker.writableExtra(second_ptr), inner_ctx);
                     return .{ .ok = first_result.ok and second_result.ok, .found = first_result.found or second_result.found };
                 }
             }.applyPair;
@@ -2740,9 +2750,9 @@ fn Walker(comptime SemaPtr: type) type {
                     const first_ptr = &items[payload];
                     const second_ptr = &items[payload + 1];
                     const third_ptr = &items[payload + 2];
-                    const first_result = walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), ctx);
-                    const second_result = walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), walker.writableExtra(second_ptr), ctx);
-                    const third_result = walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(third_ptr.*)), walker.writableExtra(third_ptr), ctx);
+                    const first_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), ctx);
+                    const second_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), walker.writableExtra(second_ptr), ctx);
+                    const third_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(third_ptr.*)), walker.writableExtra(third_ptr), ctx);
                     return .{
                         .ok = first_result.ok and second_result.ok and third_result.ok,
                         .found = first_result.found or second_result.found or third_result.found,
@@ -2758,7 +2768,7 @@ fn Walker(comptime SemaPtr: type) type {
                     var found = false;
                     for (0..operand_count) |k| {
                         const extra_ptr = &items[payload + 1 + k];
-                        const result = walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
+                        const result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                         all_ok = all_ok and result.ok;
                         found = found or result.found;
                     }
@@ -2786,7 +2796,7 @@ fn Walker(comptime SemaPtr: type) type {
                     var all_ok = true;
                     var found = false;
                     for (extra_ref_ptrs) |ptr| {
-                        const result = walker.visitOperand(
+                        const result = try walker.visitOperand(
                             @as(Air.Inst.Ref, @enumFromInt(ptr.*)),
                             walker.writableExtra(ptr),
                             ctx,
@@ -2797,7 +2807,7 @@ fn Walker(comptime SemaPtr: type) type {
                     const init_args_len: usize = @intCast(items[payload + 5]);
                     for (0..init_args_len) |k| {
                         const extra_ptr = &items[payload + 6 + k];
-                        const result = walker.visitOperand(
+                        const result = try walker.visitOperand(
                             @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
                             walker.writableExtra(extra_ptr),
                             ctx,
@@ -2829,7 +2839,7 @@ fn Walker(comptime SemaPtr: type) type {
         /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
         /// own payload: the z instruction's payload holds an index, not the operands, so a scan that has to
         /// see the call site's arguments asks for them here (`walkInstruction`).
-        fn visitCallArgs(walker: *Self, z_inst: Air.Inst.Index, ctx: VisitContext) VisitResult {
+        fn visitCallArgs(walker: *Self, z_inst: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const tags = walker.sema.air_instructions.items(.tag);
             if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
             const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(z_inst)].ty_pl.payload;
@@ -2971,7 +2981,7 @@ fn Walker(comptime SemaPtr: type) type {
                     var elem_idx: usize = 0;
                     while (elem_idx < elem_count) : (elem_idx += 1) {
                         const elem_ptr = &items[ty_pl.payload + elem_idx];
-                        const elem_result = walker.visitOperand(
+                        const elem_result = try walker.visitOperand(
                             @as(Air.Inst.Ref, @enumFromInt(elem_ptr.*)),
                             walker.writableExtra(elem_ptr),
                             ctx,
@@ -3084,8 +3094,8 @@ fn Walker(comptime SemaPtr: type) type {
                 .switch_br, .loop_switch_br => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
                 // pl_op+Bin extra:operand+lhs/rhs.
                 .select, .mul_add => {
-                    const member_result = walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
-                    const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
+                    const extra_result = try walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
                 },
                 // asm: the Ref operands live in the extra record (output pointers first, then input
@@ -3103,7 +3113,7 @@ fn Walker(comptime SemaPtr: type) type {
                     var found = false;
                     for (0..ref_count) |k| {
                         const ref_ptr = &sema.air_extra.items[asm_extra.end + k];
-                        const ref_result = walker.visitOperand(
+                        const ref_result = try walker.visitOperand(
                             @as(Air.Inst.Ref, @enumFromInt(ref_ptr.*)),
                             walker.writableExtra(ref_ptr),
                             ctx,
@@ -3115,14 +3125,14 @@ fn Walker(comptime SemaPtr: type) type {
                 },
                 // pl_op+AtomicRmw extra: member operand + extra.operand.
                 .atomic_rmw => {
-                    const member_result = walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
-                    const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
+                    const extra_result = try walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
                 },
                 // pl_op + Call extra: func (member operand) + args table.
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-                    const member_result = walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
-                    const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
+                    const extra_result = try walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
                 },
                 // ty_pl + no Ref extra (index bodies/u32): safely ignored.
@@ -3172,8 +3182,8 @@ fn Walker(comptime SemaPtr: type) type {
                 .prefetch => return walker.memberOperands(&datas[@intFromEnum(idx)].prefetch, ctx),
                 .reduce, .reduce_optimized => return walker.memberOperands(&datas[@intFromEnum(idx)].reduce, ctx),
                 .vector_store_elem => {
-                    const member_result = walker.memberOperands(&datas[@intFromEnum(idx)].vector_store_elem, ctx);
-                    const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
+                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].vector_store_elem, ctx);
+                    const extra_result = try walker.extra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
                     return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
                 },
                 // shuffle_one / shuffle_two: the mask is a plain u32 table (ShuffleOneMask /
@@ -3192,8 +3202,8 @@ fn Walker(comptime SemaPtr: type) type {
                     const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
                     const a_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
                     const b_ptr = &sema.air_extra.items[ty_pl.payload + mask_len + 1];
-                    const a_result = walker.visitOperand(@enumFromInt(a_ptr.*), walker.writableExtra(a_ptr), ctx);
-                    const b_result = walker.visitOperand(@enumFromInt(b_ptr.*), walker.writableExtra(b_ptr), ctx);
+                    const a_result = try walker.visitOperand(@enumFromInt(a_ptr.*), walker.writableExtra(a_ptr), ctx);
+                    const b_result = try walker.visitOperand(@enumFromInt(b_ptr.*), walker.writableExtra(b_ptr), ctx);
                     return .{ .ok = a_result.ok and b_result.ok, .found = a_result.found or b_result.found };
                 },
                 // The fault happens at the shuffle itself on its first execution, not after a
@@ -5001,20 +5011,28 @@ fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
     return borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
 }
 
+/// The container a located body belongs to. `InstLoc.owner` is null for `.main` only, so a caller that
+/// has already excluded `.main` has no null to unwrap: one here means the locator or the caller broke
+/// the contract, and a plain `.?` would read whatever word happened to be there in a safety-off build.
+fn bodyOwner(inst_loc: InstLoc) Air.Inst.Index {
+    return inst_loc.owner orelse
+        abortCompilation("located {s} body without an owner", .{@tagName(inst_loc.body_kind)});
+}
+
 /// Re-fetch the owner body (called after the appends; the offset handle stays valid across
 /// them). The main body has no container: convert its live slice
 /// at the borrow point (no append happens inside this call, so the conversion is exact).
 fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
     switch (inst_loc.body_kind) {
         .main => return bodyRefOf(sema, airViewOf(sema).getMainBody()),
-        .block_body, .loop_body, .inline_body => return ownedBody(sema, inst_loc.owner.?),
-        .then_body => return condArmOf(sema, inst_loc.owner.?, .then_body),
-        .else_body => return condArmOf(sema, inst_loc.owner.?, .else_body),
-        .case_body => return switchArmOf(sema, inst_loc.owner.?, inst_loc.case_idx) orelse
+        .block_body, .loop_body, .inline_body => return ownedBody(sema, bodyOwner(inst_loc)),
+        .then_body => return condArmOf(sema, bodyOwner(inst_loc), .then_body),
+        .else_body => return condArmOf(sema, bodyOwner(inst_loc), .else_body),
+        .case_body => return switchArmOf(sema, bodyOwner(inst_loc), inst_loc.case_idx) orelse
             abortCompilation("switch case body missing for a located arm", .{}),
-        .switch_else => return switchArmOf(sema, inst_loc.owner.?, null) orelse
+        .switch_else => return switchArmOf(sema, bodyOwner(inst_loc), null) orelse
             abortCompilation("switch else body missing for a located arm", .{}),
-        .cleanup_body => return cleanupBodyOf(sema, inst_loc.owner.?),
+        .cleanup_body => return cleanupBodyOf(sema, bodyOwner(inst_loc)),
         .try_body => abortCompilation("try body is not a located instruction body", .{}),
     }
 }
@@ -5121,11 +5139,11 @@ fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Ind
     var writer = LowerWriter{ .sema = sema };
     switch (location.body_kind) {
         .cleanup_body => {
-            try writeCleanupBody(sema, location.owner.?, replacement);
+            try writeCleanupBody(sema, bodyOwner(location), replacement);
             return;
         },
         .case_body, .switch_else => {
-            try writeSwitchBody(sema, location.owner.?, location.body_kind, location.case_idx, replacement);
+            try writeSwitchBody(sema, bodyOwner(location), location.body_kind, location.case_idx, replacement);
             return;
         },
         .main => {
@@ -5133,7 +5151,7 @@ fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Ind
             return;
         },
         .block_body, .loop_body, .inline_body => {
-            try writeOwnBody(sema, location.owner.?, replacement);
+            try writeOwnBody(sema, bodyOwner(location), replacement);
             return;
         },
         .then_body, .else_body => {},
@@ -5142,7 +5160,7 @@ fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Ind
         // rather than silently rewriting it as a block.
         .try_body => abortCompilation("try body is not a located instruction body", .{}),
     }
-    const owner = location.owner.?;
+    const owner = bodyOwner(location);
     const extra_idx = dataOf(sema, owner).pl_op.payload;
     const view = airViewOf(sema);
     const cond_extra = view.extraData(Air.CondBr, extra_idx);
@@ -7519,9 +7537,16 @@ fn appendEdge(edges: *std.ArrayListUnmanaged(u32), gpa: std.mem.Allocator, node:
 }
 
 /// The node a body starts at, or `no_node` when it holds no member: an empty arm falls straight
-/// through to the container's join.
+/// through to the container's join. An id the table does not know is not an empty body -- the walk
+/// never laid that body down, so its entry is unknown, and `no_node` would read as "runs off the end"
+/// and silently shorten a path the graph is supposed to describe.
 fn bodyEntry(order_walk: *const OrderWalk, body_id: u32) u32 {
-    if (body_id == no_node or body_id >= order_walk.first_of.items.len) return no_node;
+    if (body_id == no_node) return no_node;
+    if (body_id >= order_walk.first_of.items.len) {
+        abortCompilation("a body entry asked for a body id the order walk never saw: body={d} bodies={d}", .{
+            body_id, order_walk.first_of.items.len,
+        });
+    }
     return order_walk.first_of.items[body_id];
 }
 
@@ -7557,7 +7582,10 @@ fn fallOffBody(
         .main, .cleanup_body => return no_node,
         else => {},
     }
-    const owner = info.owner orelse return no_node;
+    // Every other body kind belongs to a container, so the continuation is that container's join. A
+    // body kind outside both groups means the body tree grew a kind this walk has not been told about.
+    const owner = info.owner orelse
+        abortCompilation("a {s} body has no owner to continue into", .{@tagName(info.body_kind)});
     return containerContinuation(sema, body_tree, order_walk, owner);
 }
 
@@ -7571,8 +7599,12 @@ fn containerContinuation(
     container: Air.Inst.Index,
 ) u32 {
     if (order_walk.pos_of.get(container)) |node| return fallThrough(sema, body_tree, order_walk, node);
-    const lowered = order_walk.try_lowered.get(container) orelse return no_node;
-    const payload_node = order_walk.pos_of.get(lowered.payload) orelse return no_node;
+    // Not laid down: the only container the emitter takes out of the flow is a lowered try, whose
+    // branch reads the flag stand-in and whose value the payload stand-in carries.
+    const lowered = order_walk.try_lowered.get(container) orelse
+        abortCompilation("a container's continuation is unknown: it is neither laid down nor a lowered try", .{});
+    const payload_node = order_walk.pos_of.get(lowered.payload) orelse
+        abortCompilation("a lowered try's payload stand-in is outside the order walk", .{});
     return fallThrough(sema, body_tree, order_walk, payload_node);
 }
 
@@ -7671,10 +7703,17 @@ fn buildSuspensionGraph(
     defer try_payload_to_body.deinit(gpa);
     var lowered_it = order_walk.try_lowered.iterator();
     while (lowered_it.next()) |entry| {
-        const flag_node = order_walk.pos_of.get(entry.value_ptr.flag) orelse continue;
-        const payload_node = order_walk.pos_of.get(entry.value_ptr.payload) orelse continue;
+        // Every node below is an instruction the walk laid down inside a body it collected, so a miss
+        // is the body collection and the walk disagreeing, not a shape. Leaving the node or edge out
+        // would let `separation` answer `one_run` for a read that really crosses the suspension, and
+        // the value such a read needs would be left in storage that does not survive it.
+        const flag_node = order_walk.pos_of.get(entry.value_ptr.flag) orelse
+            abortCompilation("a lowered try's flag stand-in is outside the order walk", .{});
+        const payload_node = order_walk.pos_of.get(entry.value_ptr.payload) orelse
+            abortCompilation("a lowered try's payload stand-in is outside the order walk", .{});
         try try_flag_to_payload.put(gpa, flag_node, payload_node);
-        const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse continue;
+        const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse
+            abortCompilation("a lowered try owns no try body in the body tree", .{});
         try try_payload_to_body.put(gpa, payload_node, try_body);
     }
 
@@ -7705,17 +7744,20 @@ fn buildSuspensionGraph(
                     .dbg_inline_block => .inline_body,
                     else => .loop_body,
                 };
-                if (body_tree.childBodyId(inst, body_kind, .none)) |child| {
-                    try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
-                }
+                // A laid-down container was entered by the walk, which enters a container only through
+                // the body tree: no child body means the two disagree, and the arm would otherwise
+                // leave the container's whole body out of the graph.
+                const child = body_tree.childBodyId(inst, body_kind, .none) orelse
+                    abortCompilation("a laid-down container owns no child body: tag={s}", .{@tagName(tag)});
+                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
             },
             .cond_br => {
-                if (body_tree.childBodyId(inst, .then_body, .none)) |child| {
-                    try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
-                }
-                if (body_tree.childBodyId(inst, .else_body, .none)) |child| {
-                    try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
-                }
+                const then_body = body_tree.childBodyId(inst, .then_body, .none) orelse
+                    abortCompilation("a laid-down cond_br owns no then body", .{});
+                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, then_body));
+                const else_body = body_tree.childBodyId(inst, .else_body, .none) orelse
+                    abortCompilation("a laid-down cond_br owns no else body", .{});
+                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, else_body));
             },
             .switch_br, .loop_switch_br => {
                 // The case slices are borrowed from the extra table and this walk appends nothing, so the
@@ -7723,13 +7765,15 @@ fn buildSuspensionGraph(
                 const unwrapped = airViewOf(sema).unwrapSwitch(inst);
                 var case_iter = unwrapped.iterateCases();
                 while (case_iter.next()) |switch_case| {
-                    if (body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx })) |child| {
-                        try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
-                    }
-                }
-                if (body_tree.childBodyId(inst, .switch_else, .none)) |child| {
+                    const child = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
+                        abortCompilation("a laid-down switch owns no body for case {d}", .{switch_case.idx});
                     try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
                 }
+                // The body tree tables a `switch_else` for every switch, empty or not, so a miss is the
+                // body tree and this graph disagreeing rather than a switch without an else arm.
+                const else_body = body_tree.childBodyId(inst, .switch_else, .none) orelse
+                    abortCompilation("a laid-down switch owns no else body", .{});
+                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, else_body));
             },
             // A `br` leaves for the join of the block it names, which is the member that follows that block
             // in the block's own body.
@@ -7741,7 +7785,11 @@ fn buildSuspensionGraph(
             // A `repeat` re-enters the loop head: the back edge the loop-carried rule needed a clause for.
             .repeat => {
                 const loop_inst = dataOf(sema, inst).repeat.loop_inst;
-                const child = body_tree.childBodyId(loop_inst, .loop_body, .none) orelse no_node;
+                // The back edge is the whole point of this arm: a `repeat` whose loop body the body tree
+                // does not know would drop it, and a read the loop carries back past a suspension would
+                // then look like a same-run read.
+                const child = body_tree.childBodyId(loop_inst, .loop_body, .none) orelse
+                    abortCompilation("a laid-down repeat names no loop body", .{});
                 try appendEdge(&edges, gpa, bodyEntry(order_walk, child));
             },
             // A dispatch re-enters the loop-switch head. The head's operand is not re-read from where
@@ -7750,7 +7798,8 @@ fn buildSuspensionGraph(
             // The head's own read is a read of the slot, which every entry into the loop body has
             // already written.
             .switch_dispatch => {
-                const head = order_walk.pos_of.get(dataOf(sema, inst).br.block_inst) orelse no_node;
+                const head = order_walk.pos_of.get(dataOf(sema, inst).br.block_inst) orelse
+                    abortCompilation("a laid-down dispatch names a switch head outside the order walk", .{});
                 try appendEdge(&edges, gpa, head);
             },
             // Terminators: control does not continue in this function.
@@ -7768,7 +7817,11 @@ fn buildSuspensionGraph(
     // definition there is already past it once the resume runs); a read there is the first of the
     // new run.
     for (order_walk.suspend_points.items, 0..) |suspend_point, ordinal| {
-        const node = order_walk.pos_of.get(suspend_point) orelse continue;
+        // The walk records a suspend point only after laying that instruction down, so a miss here is
+        // the record and the node table disagreeing. Skipping the seed would leave every query about
+        // this point answering for a suspension the graph does not know exists.
+        const node = order_walk.pos_of.get(suspend_point) orelse
+            abortCompilation("a recorded suspend point has no node: inst={d}", .{@intFromEnum(suspend_point)});
         graph.ordinal_of[node] = @intCast(ordinal);
         graph.suspend_nodes[ordinal] = node;
         if (graph.resume_of[node] != no_node) graph.is_continuation[graph.resume_of[node]] = true;
@@ -7955,7 +8008,8 @@ fn lowerTries(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
 /// `scanMissedRefs` recorded at plan audit: a flagged instruction names a reference its payload holds
 /// and the walk does not report, so its edges are short for the same reason. That flag already
 /// refuses the function there, which is what makes this check unreachable; keeping it is what keeps
-/// it that way.
+/// it that way. A failed allocation is neither: `walkInstruction` carries it out as
+/// `error.OutOfMemory` before `ok` is read, so it never reaches the wording above.
 fn buildUsersIndex(
     sema: *Sema,
     order_walk: *const OrderWalk,
@@ -8023,18 +8077,19 @@ fn analyzeSpills(
     var total_count: u32 = 0;
     for (order_walk.order.items) |def| {
         if (!isRegisterValue(tagOf(sema, def))) continue;
-        // A definition the walk gave no node has no read the graph could place, and the walk is what
-        // says which instructions the body lays down at all.
-        if (!order_walk.pos_of.contains(def)) continue;
+        // `def` comes straight out of the order list, and the node table is what the walk built while
+        // filling that list, so a definition without a node is two of the walk's own tables
+        // disagreeing -- never a program shape.
+        alwaysAssert(order_walk.pos_of.contains(def), "a definition in the order list has no node");
         total_count += 1;
         needs_slot = false;
         var user_cursor = order_walk.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
-            // A read the walk recorded nothing for is skipped here and in `emitSpills` alike: the
-            // predicate answers "crosses" for it, and a slot nobody loads from is a wrong request --
-            // the definition is placed for the reads the body actually has.
-            if (!order_walk.pos_of.contains(user)) continue;
+            // The users index holds laid-down users only (it skips the rest), so a read outside the walk
+            // is that index and the node table disagreeing. Skipping it would leave the value in a
+            // register across the suspension the slot exists to survive.
+            alwaysAssert(order_walk.pos_of.contains(user), "a read the users index reported has no node");
             needs_slot = needs_slot or graph.crossesSuspend(&order_walk.pos_of, def, user);
         }
         if (!needs_slot) continue;
@@ -8325,7 +8380,14 @@ const LocalAddressFlow = struct {
     /// direction while both the corpus and the counts stay green.
     fn classify(self: *LocalAddressFlow, tracked: Air.Inst.Index, user: Air.Inst.Index) Zcu.SemaError!AddressUse {
         const tagged = tagOf(self.sema, user);
-        const tracked_state = self.states.get(tracked) orelse return .{};
+        // `tracked` comes from the worklist, and every worklist entry is put there by `init` or `merge`
+        // after its state was recorded, so a miss means this analysis lost its own table. The old
+        // fallback answered "this use neither accesses nor escapes" -- and an unrecorded address read
+        // was then left on the stack, which a resume reads as the previous run's storage.
+        const tracked_state = self.states.get(tracked) orelse abortCompilation(
+            "local address flow lost the state of a tracked use: inst={d} use_inst={d}",
+            .{ @intFromEnum(tracked), @intFromEnum(user) },
+        );
         switch (tagged) {
             .z_spawn, .z_resume, .z_cancel => return .{ .drive_arg = true },
             .call, .call_always_tail, .call_never_tail, .call_never_inline => {
@@ -8645,7 +8707,16 @@ fn zInstResultReadsStayInRun(
     graph: *SuspensionGraph,
     z_inst: Air.Inst.Index,
 ) bool {
-    if (!order_walk.pos_of.contains(z_inst)) return false;
+    // Both callers hand in an instruction their own body-tree scans produced (`call_result_slot_requests`
+    // and `yield_slot_requests`), and a successful order walk records every member of every body it
+    // collects. A miss is therefore the collection and the walk disagreeing, not a shape: answering
+    // `false` would put the value in a frame slot the correct answer may not need, and would leave the
+    // inconsistency that produced it silently in place.
+    if (!order_walk.pos_of.contains(z_inst)) {
+        abortCompilation("a z instruction carrying a placement request is outside the order walk: inst={d}", .{
+            @intFromEnum(z_inst),
+        });
+    }
     var users = order_walk.users.usersCursor(z_inst);
     while (users.next()) |user| {
         if (user == z_inst) continue;
@@ -9279,7 +9350,7 @@ fn walkInstruction(
 ) Zcu.SemaError!@TypeOf(walker.*).VisitResult {
     const direct = try walker.visit(user, ctx);
     if (!direct.ok) return direct;
-    const args = walker.visitCallArgs(user, ctx);
+    const args = try walker.visitCallArgs(user, ctx);
     return .{ .ok = args.ok, .found = direct.found or args.found };
 }
 
@@ -9311,6 +9382,17 @@ fn bodyRefFor(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?Body
     return bodyRefFromOwner(sema, body_tree, body_id);
 }
 
+/// The members of a tabled body, or an ICE. `bodyRefFor` answers null when a body's payload cannot be
+/// read back, and `checkPlan` refuses a plan holding such a body before any consumer gets here. A miss
+/// at this point is therefore the audit and the consumer disagreeing, not a program shape: skipping
+/// the body would silently drop every member it holds.
+fn tabledBodyRef(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) BodyRef {
+    return bodyRefFor(sema, body_tree, body_id) orelse abortCompilation(
+        "a tabled body's members cannot be read back: body={d}",
+        .{body_id},
+    );
+}
+
 /// Collect every member carrying `want` over every body the body tree tabled, ascending by index.
 /// The body list comes from the body tree, not from a recursion over container payloads: a cancel
 /// cleanup is a body like any other -- the plan labels it and the emitter lays it down -- but no
@@ -9328,10 +9410,11 @@ fn collectBodyTagged(
     out.clearRetainingCapacity();
     const tags = sema.air_instructions.items(.tag);
     for (body_tree.bodies.items, 0..) |_, body_id| {
-        // No appends happen in this walk, so the borrowed member slices stay stable. A body
-        // whose members cannot be read back is a body-tree registration bug: skip it here (this
-        // loop has no failure channel) and let `checkPlan` reject the plan it would build.
-        const body = bodyRefFor(sema, body_tree, @intCast(body_id)) orelse continue;
+        // No appends happen in this walk, so the borrowed member slices stay stable. Every caller runs
+        // after `checkPlan`, which refuses a plan holding a body whose members cannot be read back, so
+        // a miss here is a registration bug this walk must not paper over: the members it would skip
+        // are exactly the instructions the caller is looking for.
+        const body = tabledBodyRef(sema, body_tree, @intCast(body_id));
         for (body.get()) |inst| {
             if (tags[@intFromEnum(inst)] == want) try out.append(gpa, inst);
         }
@@ -10375,6 +10458,14 @@ fn collectBlockTargets(
                 return;
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
+            // The emitter rewrites every source branch: `br` and `repeat` become a `z_br`,
+            // `cond_br` becomes a `z_cond_br`, and `switch_dispatch` becomes a store plus a jump.
+            // One surviving here means the emitted body does not match what this graph assumes, and
+            // the fallthrough below would answer for it with an edge the body does not have.
+            .br, .cond_br, .repeat, .switch_dispatch => abortCompilation(
+                "an emitted body still carries the source control instruction {s}",
+                .{@tagName(tagOf(sema, inst))},
+            ),
             else => {},
         }
     }
@@ -10428,6 +10519,12 @@ fn collectSwitchBodyTargets(
                 return collectSwitchBodyTargets(sema, case_it.elseBody(), view, label_block, gpa, out);
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
+            // Same precondition as the block scan: a source branch in a laid-down switch body was never
+            // rewritten, so this scan cannot tell where control leaves it.
+            .br, .cond_br, .repeat, .switch_dispatch => abortCompilation(
+                "an emitted body still carries the source control instruction {s}",
+                .{@tagName(tagOf(sema, inst))},
+            ),
             else => {},
         }
     }
@@ -11566,7 +11663,7 @@ const PlanTables = struct {
                 var target: ?CallResultTarget = null;
                 var uses: u32 = 0;
                 for (body_tree.bodies.items, 0..) |_, body_id| {
-                    const members = bodyRefFor(sema, body_tree, @intCast(body_id)) orelse continue;
+                    const members = tabledBodyRef(sema, body_tree, @intCast(body_id));
                     var member_cursor = members.cursor();
                     while (member_cursor.next()) |inst| {
                         const tag = tagOf(sema, inst);
@@ -11623,7 +11720,7 @@ const PlanTables = struct {
                 try self.call_result_slot_requests.append(gpa, z_inst.*);
             }
             for (body_tree.bodies.items, 0..) |_, body_id| {
-                const members = bodyRefFor(sema, body_tree, @intCast(body_id)) orelse continue;
+                const members = tabledBodyRef(sema, body_tree, @intCast(body_id));
                 var member_cursor = members.cursor();
                 while (member_cursor.next()) |inst| {
                     const tag = tagOf(sema, inst);
@@ -11687,7 +11784,7 @@ const PlanTables = struct {
         const zcu = pt.zcu;
         const gpa = sema.gpa;
         for (body_tree.bodies.items, 0..) |_, body_id| {
-            const members = bodyRefFor(sema, body_tree, @intCast(body_id)) orelse continue;
+            const members = tabledBodyRef(sema, body_tree, @intCast(body_id));
             var member_cursor = members.cursor();
             while (member_cursor.next()) |inst| {
                 switch (tagOf(sema, inst)) {
@@ -12860,7 +12957,9 @@ const BodyPrologue = struct {
                 // The spill set was derived from this same predicate, so a read it does not report is
                 // left alone and a read it reports is rewritten: the two passes have to agree, or a
                 // read would use the original value across the suspension the slot exists to survive.
-                if (!self.order_walk.pos_of.contains(user)) continue;
+                // The index holds laid-down users only, so a read without a node is the index and the
+                // node table disagreeing, not a read to skip.
+                alwaysAssert(self.order_walk.pos_of.contains(user), "a read the users index reported has no node");
                 const separation = self.graph.separation(&self.order_walk.pos_of, def, user);
                 if (separation == .one_run) continue;
                 // A back-edge crossing is the shape a position comparison cannot see, and the one the

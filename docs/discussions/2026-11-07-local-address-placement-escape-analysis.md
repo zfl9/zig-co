@@ -90,8 +90,9 @@ const AddressState = enum {
 `escape`、`derive` 与 `derive_target`。`run()` 对 `access` 与 `drive_arg` 调 `checkRun`
 （`SuspensionGraph.separation`），对 `derive` 调 `checkRun` 后把状态 `merge` 到目标；
 `merge` 遇到同一目标的两个不同状态时记 `address_escape`。分类表未列出的 tag 一律
-`escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked) orelse return .{}`）是当前
-实现里唯一不按 escape 处理的缺失，已记在 `docs/open-issues.md` §1.2，收口前不当作放置判据。
+`escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked)`）是分析丢了自己的表，
+`abortCompilation` 报 ICE：这条路径上没有任何“缺了就保守”的方向可取，旧的 `.{}` 回退
+把未记录的地址读当作不 access、不 escape，恰好是漏掉一次真实访问而把它留在栈上。
 
 ### 派生与载体
 

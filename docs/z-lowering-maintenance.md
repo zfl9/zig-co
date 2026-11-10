@@ -16,9 +16,14 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
    `order` 记录发射序；没被记录的指令没有节点，`separation` 只能回答 `.unknown`。
 2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 run。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 run，实际跨挂起”。
-3. **放置分类看见了吗？** `LocalAddressFlow.classify` 决定一个地址 use 是 access、derive、drive_arg
-   还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、专用扫描或
-   图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
+3. **放置分类看见了吗？** `LocalAddressFlow` 的 `classify` 决定一个地址 use 是 access、derive、
+   drive_arg 还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
+   专用扫描或图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
+
+三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有“缺了就往安全方向啈”
+的默认答案：缺一条边或漏一个节点会把真实的跨挂起读答成同 run，而静默跳过只把这个错误留在
+后面。安全方向只留给“真存在两种合法结局”的判断（如 `classify` 的 `else => escape`、
+`containerContinuation` 之外的 `.unknown`）。
 
 `OrderWalk` 与 emitter 的下降面必须一致：`OrderWalk` 多走一个 tag 会造出 emitter 不发的节点，
 少走一个 tag 会让 emitter 发出的指令没有节点。`check-body-container-lockstep.py`、`check-walk-lockstep.py`
