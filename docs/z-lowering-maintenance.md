@@ -81,6 +81,10 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么像 `checkSpawnArgs`
   一样有专用扫描。前例是 `Air.ZSpawn.first_call`：首驱 `.call` 不在任何 body 的成员链里，
   所以单独走 `Air.Call` 的参数表。
+- 放置消费者优先读索引：`zInstResultReadsStayInRun` 与 `valueContainerStaysOnStack` 的读侧用
+  `order_walk.users.usersCursor`，容器投递侧用 `OrderWalk.br_targets`（`OrderWalk.record` 填）。
+  唯一在 order walk 之前按定义扫 body 的是 `countReads`（call-result 表）；新增类似消费者要么
+  复用索引，要么在函数注释里写明为什么不能。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddressFlow` 会把它当未知。
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面

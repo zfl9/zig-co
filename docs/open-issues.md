@@ -20,43 +20,24 @@
 以下条目来自 2026-11-10 对 `src/z_lowering.zig` 的日志／schema／分类只读审计（切树指纹
 `e1b9750e`），审计本身未改代码。结论先行：**事件名、字段名、`check-log-schema.py` 的 allowlist
 与 `failure-handling.md` 的日志表目前同批一致**（34 个事件、44 条 `log.*`、62 个 helper 字段；
-无 `getenv`／`ZIG_CO_`，无 `std.debug.print`，只有一条 `log.err`）；残留集中在 **UsersIndex 的
-消费者**（三处仍逐定义全扫），以及 **注释层的历史叙事与格式规则**。
+无 `getenv`／`ZIG_CO_`，无 `std.debug.print`，只有一条 `log.err`）；残留集中在
+**注释层的历史叙事与格式规则**。
 **已关闭**：序言 all-uses sweep 覆盖 cleanup／preheader 放置；promotion 分类收敛为三条可达理由，
 `no_segment` 更名 `not_laid_down`、`local-no-segment` 事件删除；`log-schema` 的双向 membership、
-`logLoweredAirViolation` 的 call-site fmt 与文档表对账（判词见 `closed-issues.md` 的
-「序言 all-uses sweep 排在全部放置之后」「promotion 分类收口」与「log-schema 双向 membership
-与文档表对账」）。
-
-### `UsersIndex` 注释说“所有消费者都用索引”，三处仍逐定义全扫（open，技术债）
-
-**分类**：旧“逐对 operand walk”架构的遗留；正确性无碍，成本与注释不一致。
-
-**现状**：`buildUsersIndex` 的注释（`:7929`）说“Every consumer used to walk every instruction once
-per definition, so the index turns a per-pair operand walk into a per-instruction one”；但仍有：
-`countReads`（`:7784`，在 index 之前，`:11569` 调用）、`zInstResultReadsStayInRun`（`:8575`，
-`:8585` 的 `for (0..inst_count)` 对每个 `z_inst` 调 `walkInstruction(.find)`）、
-`valueContainerStaysOnStack`（`:8688`，`:8703` 同样）。后两者在 index 之后（`analyzeSpills`／
-`SlotLayout`），可以用 `order_walk.users.usersCursor` 取已报告的 reader，再对 `br` target 与
-missed-ref 做定点补充；`countReads` 在 plan tables 阶段，需要把 index 构建前移，或明确保留 O(n)
-并改掉“所有消费者”的注释。
-
-**修法**：优先改 `zInstResultReadsStayInRun` 与 `valueContainerStaysOnStack`（索引已在手，收益直接）；
-`countReads` 单独评估（它只需要“这个 z 指令有没有别的 laid-down 读者”，可改成一次索引查询）。
-若暂不改，至少把 `:7929` 改成现在时的事实，并记录“仍有三个 O(defs × air_len) 扫描”的例外。
-
-**验收**：改索引时用 `check-local-address-reach.py`／`check-live-across-suspend-reach.py` 的计数
-确认放置不变；`run-tests` 全量；如需报成本，用 `perf-baseline.md` 的编译时间／计数口径。
+`logLoweredAirViolation` 的 call-site fmt 与文档表对账；UsersIndex 的两处放置消费者改读索引，
+`countReads` 作为 order walk 之前的唯一例外保留并写明（判词见 `closed-issues.md` 的
+「序言 all-uses sweep 排在全部放置之后」「promotion 分类收口」「log-schema 双向 membership
+与文档表对账」与「UsersIndex 的放置消费者改读索引，countReads 保留为 pre-index 例外」）。
 
 ### 历史叙事注释与格式规则（open，清理）
 
 **分类**：AGENTS §2 的“记现状与理由，不记改动史”；另一条是格式规则不一致。
 
-- 历史叙事：`Separation.forward` 的“retired segment-number criterion”（`:6876`）、
-  `buildUsersIndex` 的“used to walk”（`:7929`）、spill 类型的“took the same path”（`:8045`）、
+- 历史叙事：`Separation.forward` 的“retired segment-number criterion”（`:6891`）、
+  spill 类型的“took the same path”（`:8061`）、
   `lowerFnBody` 的“shape used to fall through every route”（`:1985`）、
-  `assertFrameSignature` 的“comparing emission segments”（`:11277`）、
-  `dominatorIntervals` 的“used to run”（`:10444`）与 `checkEmittedBody` 的“used to hold”（`:10805`）。
+  `assertFrameSignature` 的“comparing emission segments”（`:11255`）、
+  `dominatorIntervals` 的“used to run”（`:10422`）与 `checkEmittedBody` 的“used to hold”（`:10783`）。
   这些句子读起来像 changelog；改成现在时的规则／理由即可，不改行为。
 - 格式规则：`failure-handling.md` 说“直接打印 `Air.Inst.Index` 用 `%{d}`，先 `@intFromEnum` 成
   整数则用 `{d}`”，但 `:3451`／`:3594`／`:3598`／`:3611`／`:4317`／`:4338` 都在 `@intFromEnum`
@@ -128,7 +109,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `d1947c99ebc3c3dcb9b813301cce19f98d9725feba355b8b12a93b70442a7640`
+指纹 `0f875288ebad2542907c575fcad963e4336175376ccfac2deb2f50e7fa135f13`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
@@ -141,6 +122,9 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 文档表两条新 mutation）。`no_segment` 更名 `not_laid_down`，`local-no-segment` 事件删除（详见
 `closed-issues.md` 的「序言 all-uses sweep 排在全部放置之后」「promotion 分类收口」与
 「log-schema 双向 membership 与文档表对账」，以及 `perf-baseline.md` §2.25）。
+`zInstResultReadsStayInRun` 与 `valueContainerStaysOnStack` 的读侧改读 `UsersIndex`，容器投递侧读
+`OrderWalk.br_targets`；`countReads` 仍是 order walk 之前的逐定义扫描（call-result 表，注释已写明）。
+`placement-reach`／`local-address-reach`／`live-across-suspend-reach` 的每例计数逐项不变。
 这些改动不改变帧版式、ABI 或放置判据本身，不落在“只有 Release* 才现形”的危险类，所以 ReleaseSafe／
 ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过。
 

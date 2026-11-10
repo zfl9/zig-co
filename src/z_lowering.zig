@@ -3239,7 +3239,7 @@ const UnenumeratedFieldReport = struct {
 /// purpose. Each one is listed here with the code that reads it: a field the rules cannot reach is
 /// the same missed operand problem, and listing a new one is the moment to decide how it is read.
 const container_fields = [_]struct { member: []const u8, field: []const u8, reader: []const u8 }{
-    .{ .member = "br", .field = "block_inst", .reader = "brNamesContainerLive, checkEmitOrder" },
+    .{ .member = "br", .field = "block_inst", .reader = "OrderWalk.record, checkEmitOrder" },
     .{ .member = "repeat", .field = "loop_inst", .reader = "checkEmitOrder" },
 };
 
@@ -3721,10 +3721,10 @@ const InstTable = struct {
 };
 
 /// Reverse edges of the operand walk: for each instruction, the instructions whose operand list
-/// names it. The spill analysis asks "which instructions read this definition" once per definition by
-/// walking every instruction, and the two placement passes ask it again; one build answers all
-/// three. The walk is the one the callers used, so an operand it does not report yields no edge --
-/// `buildUsersIndex` is where that reach is checked.
+/// names it. The spill analysis and the two placement passes ask "which instructions read this
+/// definition"; one build answers all three. The walk is the one the callers used, so an operand it
+/// does not report yields no edge -- `buildUsersIndex` is where that reach is checked. The
+/// call-result table's `countReads` runs before the order walk and keeps its own body-tree scan.
 const UsersIndex = struct {
     lists: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
 
@@ -6739,6 +6739,10 @@ const OrderWalk = struct {
     /// analysis and all three delivery placements), so it belongs to the walk that fixes the order
     /// rather than to any one plan built on top of it.
     users: UsersIndex = .{},
+    /// Reverse of `br.block_inst` over the recorded order: which branches target each container. The
+    /// operand index stops at `Ref` fields, so a branch that writes a container's slot by naming it
+    /// as its target has no edge there; `valueContainerStaysOnStack` needs those deliveries.
+    br_targets: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
     /// First member of each body as a node id (an index into `order`), and the link from an
     /// instruction to the next member of its own body. The control-flow graph reads these instead of
     /// `order[i + 1]`, because a container's child bodies are laid down between the container and the
@@ -6759,6 +6763,9 @@ const OrderWalk = struct {
         self.suspend_points.deinit(self.gpa);
         self.pos_of.deinit(self.gpa);
         self.users.deinit(self.gpa);
+        var br_it = self.br_targets.valueIterator();
+        while (br_it.next()) |list| list.deinit(self.gpa);
+        self.br_targets.deinit(self.gpa);
         self.first_of.deinit(self.gpa);
         self.next_in_body.deinit(self.gpa);
         self.node_body.deinit(self.gpa);
@@ -6768,6 +6775,14 @@ const OrderWalk = struct {
     fn record(self: *OrderWalk, inst: Air.Inst.Index) Zcu.SemaError!void {
         self.pos_of.set(inst, @intCast(self.order.items.len));
         try self.order.append(self.gpa, inst);
+        if (tagOf(self.sema, inst) == .br) {
+            const target = dataOf(self.sema, inst).br.block_inst;
+            if (isContainerTag(tagOf(self.sema, target))) {
+                const entry = try self.br_targets.getOrPut(self.gpa, target);
+                if (!entry.found_existing) entry.value_ptr.* = .empty;
+                try entry.value_ptr.append(self.gpa, inst);
+            }
+        }
     }
 
     /// Record one laid-down instruction and chain it behind the one recorded before it in the same
@@ -7779,7 +7794,9 @@ fn buildSuspensionGraph(
 /// Count the reads of `def` that the emitter will lay down: every instruction a tabled body lists
 /// that names it as an operand. The call result delivery rules ask this rather than counting delivery
 /// shapes, because a consumer that is not a delivery shape (a comparison, an arithmetic step)
-/// reads the z instruction where it stands. `.failure` means the walker refused an instruction,
+/// reads the z instruction where it stands. This runs before the order walk and its users index, so it
+/// asks the body tree's membership table instead; it is the one per-definition scan that predates the
+/// index. `.failure` means the walker refused an instruction,
 /// so the caller cannot mistake it for a zero count.
 fn countReads(sema: *Sema, body_tree: *const BodyTree, def: Air.Inst.Index) Zcu.SemaError!FailureOr(u32) {
     var walker = RefReader{ .sema = sema };
@@ -7926,9 +7943,8 @@ fn lowerTries(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     return .{ .ok = {} };
 }
 /// Build the reverse-edge index (`UsersIndex`) with the operand walk, one walk per instruction.
-/// Every consumer used to walk every instruction once per definition, so the index turns a per-pair
-/// operand walk into a per-instruction one; membership in the index is what the callers' `find` walk
-/// answered, which is why they need no walk of their own.
+/// The spill analysis and the two placement passes consume it; the call-result table's `countReads`
+/// runs before the order walk, so its body-tree scan stays the one pre-index consumer.
 ///
 /// Two checks keep that substitution honest. The walk's own unmodeled result (`ok = false`) fails: an
 /// instruction whose operands the walk cannot enumerate has no edges here, and a missing edge is a
@@ -8570,39 +8586,18 @@ fn localPromotionReason(
 ///
 /// The z instruction is a suspend point, so its live range starts at the continuation; the graph query
 /// knows that, and it also knows about the read a loop carries back, which the read's emission position
-/// alone cannot show. Only a read that is laid down counts: an instruction no body lists is superseded
-/// (see `BodyTree.hasMember`), and a dead operand word must not move the value into the frame.
+/// alone cannot show. Only a read the users index recorded counts: the index holds the laid-down
+/// instructions and their operand edges, so a superseded Sema index and a reader the walk cannot
+/// enumerate have no edge and cannot move the value into the frame.
 fn zInstResultReadsStayInRun(
-    sema: *Sema,
     order_walk: *const OrderWalk,
     graph: *SuspensionGraph,
-    walker: *RefReader,
-    missed_refs: []const bool,
     z_inst: Air.Inst.Index,
-) Zcu.SemaError!bool {
+) bool {
     if (!order_walk.pos_of.contains(z_inst)) return false;
-    const inst_count: u32 = @intCast(sema.air_instructions.len);
-    for (0..inst_count) |user_idx| {
-        const user: Air.Inst.Index = @enumFromInt(user_idx);
+    var users = order_walk.users.usersCursor(z_inst);
+    while (users.next()) |user| {
         if (user == z_inst) continue;
-        // Only an instruction the walk recorded is laid down: a superseded Sema index has no body
-        // that carries it, and a stand-in the walk does record (the pair that replaces a try) is
-        // read exactly like a member. Counting a superseded one would park the value in the frame
-        // for a reader the emitter never emits.
-        if (!order_walk.pos_of.contains(user)) continue;
-        const refs = try walkInstruction(walker, user, .{ .find = z_inst });
-        if (!refs.ok) return false;
-        if (!refs.found) {
-            // See localPromotionReason: only a flagged instruction can hold a reference the walk does
-            // not report, and the users-index gate removed the common path.
-            if (user_idx < missed_refs.len and missed_refs[user_idx]) {
-                if (dataHoldsRef(sema, user, z_inst)) |word| {
-                    reportMissedRef(sema, user, z_inst, word);
-                    return false;
-                }
-            }
-            continue;
-        }
         // The result is delivered by the run that resumes past the z instruction, and the reads that
         // share that run never see a suspension between the two. A read a loop carries back does, even
         // though it is written down in this same run: the z instruction's own earlier execution is what
@@ -8616,13 +8611,6 @@ fn zInstResultReadsStayInRun(
         if (separation != .one_run) return false;
     }
     return true;
-}
-
-/// Whether a `br` names a container: as its target, the delivery that writes the container's slot
-/// (the use walk does not report it), or as the operand it carries, an ordinary read of the value
-/// that the walk does report.
-fn brNamesContainerLive(sema: *Sema, inst: Air.Inst.Index, block_inst: Air.Inst.Index) bool {
-    return brNamesContainer(tagOf(sema, inst), dataOf(sema, inst), block_inst);
 }
 
 /// The comparison core, split from the Sema accessor so a unit test can pin the rule on its own: the
@@ -8689,8 +8677,6 @@ fn valueContainerStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
     graph: *SuspensionGraph,
-    walker: *RefReader,
-    missed_refs: []const bool,
     call_result_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget),
     container_inst: Air.Inst.Index,
 ) Zcu.SemaError!bool {
@@ -8699,36 +8685,28 @@ fn valueContainerStaysOnStack(
     defer deliveries.deinit(gpa);
     var reads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer reads.deinit(gpa);
-    const inst_count: u32 = @intCast(sema.air_instructions.len);
-    for (0..inst_count) |user_idx| {
-        const user: Air.Inst.Index = @enumFromInt(user_idx);
+    // The operand index is the read side: every laid-down instruction whose operand walk names the
+    // container. A lowered-try stand-in reads like a member; a superseded Sema index has no edge.
+    var users = order_walk.users.usersCursor(container_inst);
+    while (users.next()) |user| {
         if (user == container_inst) continue;
-        // Only an instruction the walk recorded is laid down (see `zInstResultReadsStayInRun`): a
-        // superseded Sema index reads nothing, and a lowered-try stand-in reads like a member.
-        if (!order_walk.pos_of.contains(user)) continue;
-        const refs = try walkInstruction(walker, user, .{ .find = container_inst });
-        if (!refs.ok) return false;
-        if (refs.found) {
-            try reads.append(gpa, user);
-            continue;
-        }
-        // See localPromotionReason: only a flagged instruction can hold a reference the walk does
-        // not report, and the users-index gate removed the common path. A `br` still names its
-        // container by target, which the walk reports separately.
-        if (user_idx < missed_refs.len and missed_refs[user_idx]) {
-            if (dataHoldsRef(sema, user, container_inst)) |word| {
-                reportMissedRef(sema, user, container_inst, word);
-                return false;
+        try reads.append(gpa, user);
+    }
+    // The target index is the delivery side: writing the container's slot by branching to it is not
+    // an operand read, so the users index cannot report it.
+    if (order_walk.br_targets.get(container_inst)) |brs| {
+        for (brs.items) |br| {
+            // A branch that also carries the container's value is a read the index above already
+            // holds; only the target-only shape is a delivery.
+            if (dataOf(sema, br).br.operand.toIndexAllowNone()) |operand_inst| {
+                if (operand_inst == container_inst) continue;
             }
+            alwaysAssert(
+                brNamesContainer(.br, dataOf(sema, br), container_inst),
+                "container target index entry does not name the container",
+            );
+            try deliveries.append(gpa, br);
         }
-        if (!brNamesContainerLive(sema, user, container_inst)) continue;
-        // What is left is the delivery: the walk does not report it because writing the container's
-        // slot is not reading it.
-        alwaysAssert(
-            tagOf(sema, user) == .br and dataOf(sema, user).br.block_inst == container_inst,
-            "a branch that names a container the walk does not report must target it",
-        );
-        try deliveries.append(gpa, user);
     }
     var call_result_target_it = call_result_target.iterator();
     while (call_result_target_it.next()) |entry| {
@@ -11795,7 +11773,6 @@ const SlotLayout = struct {
         // share one run need no frame space, so the slot becomes an entry-zone alloca instead. The
         // alloca is issued here and appended once, and the reader below takes it as it is.
         {
-            var walker = RefReader{ .sema = sema };
             for (tables.value_containers.items) |inst| {
                 const container_ty = dataOf(sema, inst).ty_pl.ty.toType();
                 // A container whose value has no runtime bits stores and delivers nothing: its
@@ -11807,8 +11784,6 @@ const SlotLayout = struct {
                     sema,
                     &run.order_walk,
                     &run.graph,
-                    &walker,
-                    run.plan.missed_refs,
                     &tables.call_result_target,
                     inst,
                 )) {
@@ -11870,16 +11845,8 @@ const SlotLayout = struct {
         // that crosses a further suspension drops the entry and takes the frame slot below, which
         // gives the dispatch its store back (it reads the frame, then writes the switch's slot).
         {
-            var walker = RefReader{ .sema = sema };
             for (tables.call_result_slot_requests.items) |z_inst| {
-                const stays_in_run = try zInstResultReadsStayInRun(
-                    sema,
-                    &run.order_walk,
-                    &run.graph,
-                    &walker,
-                    run.plan.missed_refs,
-                    z_inst,
-                );
+                const stays_in_run = zInstResultReadsStayInRun(&run.order_walk, &run.graph, z_inst);
                 if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
                     if (stays_in_run) {
                         try tables.store_filled.put(gpa, dispatch_inst, {});
@@ -11907,17 +11874,9 @@ const SlotLayout = struct {
         // payload is the slot. A read that crosses a further suspension reads a slot in the frame
         // that the resume value save fills, because only a save outlives the payload.
         {
-            var walker = RefReader{ .sema = sema };
             for (tables.yield_slot_requests.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-                if (try zInstResultReadsStayInRun(
-                    sema,
-                    &run.order_walk,
-                    &run.graph,
-                    &walker,
-                    run.plan.missed_refs,
-                    inst,
-                )) {
+                if (zInstResultReadsStayInRun(&run.order_walk, &run.graph, inst)) {
                     try layout.yield_direct.put(gpa, inst, {});
                     continue;
                 }
