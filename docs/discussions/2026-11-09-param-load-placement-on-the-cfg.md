@@ -20,9 +20,10 @@
 - `@yield` 是硬边界：它的续点只在下次 drive 到达，查询时切掉它的出边。`zcall` 是**条件**
   挂起：子任务 `done` 时调用者在同一 drive 落到续点，查询时**保留**它的出边。把 `zcall`
   当边界切掉，会把序言的复用变成每次迭代一条。
-- cleanup 是 CFG 的**独立入口域**：图里没有 cancel arm 到 cleanup body 的边。保留一次
-  `cleanup_owners` 查表，再对 owning zcall site 做同一个查询；不要给共享图加这条边，否则
-  `separation` 的“cleanup 读不在普通控制流射程内”会变。
+- cleanup 是 CFG 的**独立入口域**：图里没有 cancel arm 到 cleanup body 的边。它每任务至多进入
+  一次，所以 cleanup reader 不参与环查询：`cleanupOwner` 沿 body-tree 属主链拿出 cleanup body id，
+  按该 id 分组后在首成员前挂一条共享 load。不要给共享图加这条边，否则 `separation` 的
+  “cleanup 读不在普通控制流射程内”会变。
 - 单入口 cycle 可以由同一张图回答：计算 reader 的 **drive 入口根集合**（首驱入口 + 各续点），
   沿同一个“切 yield、留 zcall”的图做反向可达。单根 ⇒ 根支配 reader，load 可以放在根或根之后
   的 cycle preheader；多根 ⇒ 仍用序言。
@@ -149,6 +150,13 @@ cleanup 读不在普通控制流的射程内，读到的是上一次 run 留下�
 
 放置诊断分两行：普通环形 reader 走 `param-root-set`，cleanup body 走
 `param-cleanup-load`（`body_id`/`param_inst`/`first_inst`/`reader_count`/`placement`）。
+
+**序言 load 的 all-uses sweep 在全部放置之后才跑。** 它只为收住 users index 没报出来的引用；
+放在放置中间时，cleanup 组与容器 preheader 的 reader 会被它先改到序言 load 上，随后各自的
+重定向找不到引用、静默 no-op，load 变死而事件仍报 `cleanup-entry`/`preheader`。`redirectRead` 因此
+要求“确实替换到一个引用”（`alwaysAssert`），`cleanup-entry` pin 也要求该 load 有使用者。
+同参数同时有“多根环 reader（退回序言）”与 cleanup reader 的形状由
+`tests/zfn-param-cleanup-multi-root.zig` 钉住。
 
 **不要**给共享 `SuspensionGraph` 加 cancel 边。那会让 cleanup 读变成 reachable，可能把
 `separation` 的 `forward`/`back_edge` 翻成 `one_run`，改变 spill 判据。要纯图就另建
@@ -334,9 +342,9 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
 
 ## 6. 推进顺序（全部落地）
 
-1. **交叉检查**：未保留临时 shadow 日志；由四个旧形状 ＋ 九个新钉子（dispatch-after-yield、
+1. **交叉检查**：未保留临时 shadow 日志；由四个旧形状 ＋ 十个新钉子（dispatch-after-yield、
    自然环 preheader、yield-before-loop 的 continuation-root preheader、yield-tail、break、loop 内
-   zcall、cleanup 三例）承担，门 `zfn-param-load` 直接读 pre-opt IR。`param-root-set` 记录普通
+   zcall、cleanup 四例）承担，门 `zfn-param-load` 直接读 pre-opt IR。`param-root-set` 记录普通
    环形 reader 的分布，`param-cleanup-load` 记录 cleanup body 的共享 load。
 2. **谓词替换**：`hasCycleWithinDrive` + `cleanupOwner` 已替换 `bodyIsInLoop`；旧 `loop_switch`
    特判已删除；`@yield` 切边、`zcall` 保边的单测已加。
@@ -355,9 +363,9 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
   （`zcall` 的条件续点）、`emitYield`（`@yield` 的硬边界）、`emitSwitch`（loop-switch head
   label 在初始 store 之后）、`emitBody` 的 `loads_by_user` 成员钩子（preheader 与 cleanup
   entry load 的落点）。
-- 测试与门：`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与九个新钉子
-  （含 `yield-before-loop` 的 continuation-root preheader、cleanup 三例）；
-  `work/tools/gates/check-zfn-param-load.py`（13 个 pin 的 pre-opt IR ＋ callee params 组无
+- 测试与门：`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与十个新钉子
+  （含 `yield-before-loop` 的 continuation-root preheader、cleanup 四例）；
+  `work/tools/gates/check-zfn-param-load.py`（14 个 pin 的 pre-opt IR ＋ callee params 组无
   store）；`SuspensionGraph` 的环/根集合单测。
 - 现有判词：`docs/closed-issues.md` 的「序言无条件 load 全部用户形参」与「cleanup body 的
   形参 load 按一次性入口放置」两行；本项替换的是放置机制，不改变其语义边界。
@@ -380,7 +388,9 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
 | `while (...) { use k; if (c) @yield(); }` | true | true | true | 序言（非 yield 臂可回边，根集合多根） |
 | `while (...) { zcall leaf(); use k; }` | true | true | true（zcall 边保留） | 序言（防回退钉，根集合多根） |
 | `while (i < n) { use k; break; }` | true | false | false | 每 reader 一条 |
-| cleanup（owner 在环上，cleanup 无内部环） | true | cleanup 节点 false，owner true | owner true | 序言（容器查询为 null） |
-| cleanup（owner 不在环上，cleanup 无内部环） | false | false | false | 每 reader 一条 |
+| cleanup（owner 在环上，cleanup 无内部环） | true | cleanup 节点 false，owner true | owner true | cleanup entry 一条 |
+| cleanup（owner 不在环上，cleanup 无内部环） | false | false | false | cleanup entry 一条 |
+| cleanup（cleanup 内部循环） | true | cleanup 节点 true | cleanup 节点 true | cleanup entry 一条 |
 
-多根、根落在容器内或 cleanup 域一律退回序言；单根且容器在根之后的形状走容器 preheader。
+多根、根落在容器内一律退回序言；单根且容器在根之后的形状走容器 preheader。cleanup 域不参与
+这两条：它由 §4.2 的 cleanup entry 放置。

@@ -7,9 +7,10 @@ pub const ZTaskContext = struct {
 // the cancel cleanup of the zcall below, so the cleanup holds its own copy of the spawn, of the
 // inner `zcall` Sema cuts out of the block flow, and of the resume. The z instruction
 // search reaches cleanup bodies, so that copy expands too; the cleanup is spliced through the site's
-// recorded range (`zcu.z_cleanup_ranges`), which is what a rewrite has to re-point -- a cleanup has no
-// container payload. A cleanup the search misses keeps its z instruction, which the pass reports
-// at the declaration; `--debug-log z_lowering` names the failure origin (`failure: body-walk-tag tag=z_spawn`).
+// own `z_call` payload (`Air.ZCall.cleanup_{off,len}`), which is what a rewrite re-points in place --
+// a cleanup has no container payload. A cleanup the search misses keeps its z instruction, which the
+// pass reports at the declaration; `--debug-log z_lowering` names the failure origin
+// (`failure: body-walk-tag tag=z_spawn`).
 //
 // The cleanup runs on the cancel arm, so main cancels the worker and the cleanup spawns and drives
 // its child there: the child's result is the observation.

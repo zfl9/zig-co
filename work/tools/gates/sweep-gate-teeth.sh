@@ -278,11 +278,20 @@ mkdir -p "$T/hyg-cache-group/log" "$T/hyg-cache-group/tmp" "$T/hyg-cache-group/c
 expect_red hyg-cache-group 'work/cache/unknown: not a cache group' \
     bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-cache-group"
 
-# 20. reject annotations: a real case log with its error line removed.
+# 20. reject annotations: a real case log with its error line removed. The log has to belong to a
+# case that still exists: a transcript from before a rename would trip the checker's NOFILE arm
+# instead, passing the mutation for a reason the removed error line had nothing to do with.
 prepare annot
-log=$(ls "$PROJ_ROOT/work/log/run-reject/t_"*.log 2>/dev/null | head -1 || true)
+log=""
+for candidate in "$PROJ_ROOT"/work/log/run-reject/t_*.c.log; do
+    [ -f "$candidate" ] || continue
+    case_name="$(basename "$candidate" .c.log)"
+    [ -f "$PROJ_ROOT/tests-reject/${case_name#t_}.zig" ] || continue
+    log="$candidate"
+    break
+done
 if [ -z "$log" ]; then
-    echo "SWEEP SKIP annot: no work/log/run-reject logs (run ./work/run-reject.sh first)"
+    echo "SWEEP SKIP annot: no work/log/run-reject log with a live case (run ./work/run-reject.sh first)"
     skip=$((skip + 1))
 else
 cp "$log" "$T/annot/$(basename "$log")"
@@ -297,11 +306,19 @@ PY
 expect_red annot 'FAIL' bash "$TOOLS/check-reject-annotations.sh" "$T/annot"
 fi
 
-# 21. duplicate diagnostics: a real case log with its error line printed twice.
+# 21. duplicate diagnostics: a real case log with its error line printed twice. Same liveness rule
+# as the annot mutation: the checker keys a log by its case file.
 prepare dup
-log=$(ls "$PROJ_ROOT/work/log/run-reject/t_"*.log 2>/dev/null | head -1 || true)
+log=""
+for candidate in "$PROJ_ROOT"/work/log/run-reject/t_*.c.log; do
+    [ -f "$candidate" ] || continue
+    case_name="$(basename "$candidate" .c.log)"
+    [ -f "$PROJ_ROOT/tests-reject/${case_name#t_}.zig" ] || continue
+    log="$candidate"
+    break
+done
 if [ -z "$log" ]; then
-    echo "SWEEP SKIP dup: no work/log/run-reject logs (run ./work/run-reject.sh first)"
+    echo "SWEEP SKIP dup: no work/log/run-reject log with a live case (run ./work/run-reject.sh first)"
     skip=$((skip + 1))
 else
 cp "$log" "$T/dup/$(basename "$log")"

@@ -522,7 +522,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--gc",
         action="store_true",
-        help="remove generated roots not named by this plan (manual cleanup; do not run concurrently)",
+        help="remove generated roots and leftover temporary files not named by this plan "
+        "(manual cleanup; do not run concurrently)",
     )
     args = parser.parse_args(argv)
 
@@ -538,9 +539,14 @@ def main(argv: list[str]) -> int:
     units = write_batch_roots(root_dir, groups)
     if args.gc:
         keep = {root_name(unit) for unit in units.values()}
-        for stale in root_dir.glob(f"{BATCH_PREFIX}*.zig"):
-            if stale.name not in keep:
-                stale.unlink()
+        # Everything the generator can leave behind, not only the roots: a run killed between the
+        # temporary write and the replace keeps `<root>.tmp.<pid>`, and that pattern is not a root
+        # name, so a roots-only glob would never remove it (it is gitignored, so nothing else does
+        # either).
+        for stale in root_dir.glob(f"{BATCH_PREFIX}*"):
+            if not stale.is_file() or stale.name in keep:
+                continue
+            stale.unlink()
     plan = plan_lines(cases, units)
     plan_path = anchor(args.plan)
     if not plan_path.parent.is_dir():

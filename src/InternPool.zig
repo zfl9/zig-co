@@ -9573,7 +9573,10 @@ pub fn getFuncDeclIes(
 
     const func_type_extra_index = addExtraAssumeCapacity(extra, Tag.TypeFunction{
         .params_len = params_len,
-        .return_type = if (key.func_return_override != .none) key.func_return_override else error_union_type,
+        // z-dialect: an override return never reaches this group; `getFuncDeclIes` hands it to
+        // `getFuncDeclIesMachineReturn` before the four-item insertion below, so the type here
+        // always embeds the fresh union.
+        .return_type = error_union_type,
         .flags = .{
             .cc = .pack(key.cc orelse .auto),
             .is_var_args = key.is_var_args,

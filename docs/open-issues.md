@@ -22,50 +22,9 @@
 与 `failure-handling.md` 的日志表目前同批一致**（35 个事件、46 条 `log.*`、38 个 helper 字段；
 无 `getenv`／`ZIG_CO_`，无 `std.debug.print`，只有一条 `log.err`）；残留集中在 **promotion 分类**
 （声明五条、可达三条）、**退役段号词法**（`no_segment`／`local-no-segment` 及外围 `segment`／
-`loop_carried` 注释）、**gate 的单向牙齿**（`logLoweredAirViolation` 的 call-site fmt 不受检），
-以及本轮 cleanup-entry 新放置的**序言 sweep 覆盖顺序**缺口。
-
-### cleanup entry 的共享形参 load 可被序言 all-uses sweep 覆盖（open，放置／诊断）
-
-**分类**：放置优化与诊断准确性，不是错值。序言 load 与被覆盖的 cleanup load 读同一个帧槽，
-所以被覆盖的 reader 仍读到正确参数；损失的是 cleanup 每任务一次的静态成本（退回每个 drive 一条）
-和一条死 load，同时 `param-cleanup-load` 的 `reader_count` 与 `param-root-set` 的 `placement`
-会说一个没有发生的放置。
-
-**现状**：`BodyPrologue.rewriteStorage` 在 `prologue_readers` 非空时先发射序言 load 并调用
-`redirectUses(inst_count, arg_inst, ...)`（`src/z_lowering.zig:12526-12538`），**之后**才处理
-cleanup 组（`:12540-12553`）与 `groups`／`plain_readers`（`:12555-12568`）。`redirectUses` 遍历
-`0..inst_count` 的每条原始指令，把所有剩余的 `arg_inst` 操作数改成序言 load；cleanup reader 的
-操作数已经不再是 `arg_inst`，于是随后的 `redirectRead`（`:12772`）走 `walkInstruction(.replace)`
-时找不到旧值，**静默 no-op**。cleanup load 被 `registerLoad` 挂在首成员前，但没有任何读者；
-`param-cleanup-load` 仍按 `group.readers.items.len` 打印 `reader_count`。
-
-**机理**：`prologue_readers` 非空 + cleanup 组同时存在有两条来路：①普通 reader 退回序言
-（`driveRootSet` 返回 `multiple`、根在容器内、图节点缺失等，`fallback_to_prologue` 为真），
-②cleanup reader 自己退回序言（cleanup body 或首成员缺失、属主链 `.missing`）。①的现实形状：
-循环体里在 `zcall leaf(k)` 之前还有另一个 `zcall`（`zcall` 不切同 drive 环），或循环本身位于一个
-`@yield` 之后；这让 `zcall leaf(k)` 的 `k` reader 成为环 reader，且 `driveRootSet` 返回
-`multiple`（首驱根 + 前一个挂起点的续点根）。这时 `prologue_readers` 含 `zcall` reader，sweep 把
-cleanup reader 一并改成序言 load。②时 `fallback_to_prologue` 为假，sweep 还会顺手覆盖本应去
-preheader／reader 旁的普通 reader。
-
-**修法**：把 `redirectUses` 的 all-uses sweep 移到**全部** `redirectRead`／`loadRedirect` 之后，
-一次收尾；序言 load 仍可在前面发射（它只要求支配所有读者，块内顺序不影响）。或让 sweep 跳过
-cleanup 组／`groups`／`plain_readers` 的用户。`redirectRead` 应返回／断言“确实替换了一个引用”，
-让双重改写在 Debug 构建里响亮失败，而不是静默留下死 load。
-
-**验收**：新增或扩展现有用例，让参数同时出现在多根环 reader 与 cleanup reader 中（最小的改法是把
-`tests/zfn-param-cleanup-loop.zig` 的循环体改成先一个 `zcall`、再 `zcall leaf(k)`，或把整个 loop
-放到一个 `@yield` 之后）；`zfn-param-load` 的 `cleanup-entry` shape 不只检查 cancel target 里有
-load，还要检查这条 load 的结果被 cleanup body 内的 reader 使用；全量矩阵与 Release*。
-
-**回归钉**：上述用例；`param-cleanup-load` 的 `reader_count` 与真实重定向数一致；`zfn-param-load`
-的 `cleanup-entry` pin 增加“load 有使用”的判据（当前只查存在性，死 load 也能绿）。
-
-**参考**：`src/z_lowering.zig` 的 `rewriteStorage`／`redirectUses`／`redirectRead`／
-`registerLoad`；`work/tools/gates/check-zfn-param-load.py` 的 `cleanup-entry` 分支；
-`docs/perf-baseline.md` §2.24；`docs/closed-issues.md` 的「cleanup body 的形参 load 按一次性入口放置」
-（该行的“重定向全部 reader”在本混合形状下尚未成立，重开判据没有覆盖它）。
+`loop_carried` 注释）、以及 **gate 的单向牙齿**（`logLoweredAirViolation` 的 call-site fmt 不受检）。
+**已关闭**：序言 all-uses sweep 覆盖 cleanup／preheader 放置（判词与回归钉见 `closed-issues.md`
+的「序言 all-uses sweep 排在全部放置之后」）。
 
 ### `LocalPromotionReason` 声明五条，只有三条可达（open，分类／日志）
 
@@ -266,16 +225,17 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `e1b9750e90a4bf8228b031a1157efcb36de1b594c02f831cd83ba2d46bb30b96`
+指纹 `93ce75437c3c31d538f1ec62c703ff8b21b8de54712cbe7d8770584139b284e4`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本指纹上的验证：**BUILD OK**；Debug **675/675 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
+本指纹上的验证：**BUILD OK**；Debug **676/676 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
 `./work/run-reject.sh` **99/99 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
-本项改形参 load 的放置判据与 `param-cleanup-load` 事件，按“改放置判据”的口径补齐全量 Release*：
-ReleaseSafe **675/675**、ReleaseFast **674/675**、ReleaseSmall **674/675**（唯一
-`resume-after-done-panics` 为 safety-only）。未跑的模式不隐含通过。
+本项把序言 all-uses sweep 移到全部放置之后并收紧 `cleanup-entry` pin（详见
+`closed-issues.md` 的「序言 all-uses sweep 排在全部放置之后」与 `perf-baseline.md` §2.25）：
+它不改变帧版式、ABI 或放置判据本身，不落在“只有 Release* 才现形”的危险类，所以 ReleaseSafe／
+ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过。
 
-语料 **675 例**、reject **99 例**、单测 **82 例**。
+语料 **676 例**、reject **99 例**、单测 **82 例**。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），不拿旧指纹对账。
 更早的水线与每轮的读数在 `git log -p -- docs/open-issues.md docs/zpass-open-issues.md` 里。

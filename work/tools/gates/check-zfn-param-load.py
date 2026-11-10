@@ -14,14 +14,17 @@ parameter still paid the load. The placement rule now has four outcomes:
     several possible roots), or its body/entry cannot be resolved: one prologue load, because only
     the prologue dominates every entry.
 
-This gate reads the pre-optimization IR of thirteen corpus cases. The four original shapes pin one
+This gate reads the pre-optimization IR of fourteen corpus cases. The four original shapes pin one
 reader load (`late_done`), the prologue load that a resume inside the loop can force
 (`sparse_read`), the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The
-nine added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
+ten added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
 a yield-before-loop continuation-root preheader, a yield-tail loop, a loop that breaks, a loop with a
-zcall, and three cleanup-entry cases (owner outside a loop, owner inside a loop, and a loop inside
-the cleanup body itself). The cases also prove the parameter slot is read-only: a store through the
-slot pointer would make later loads observe a different value than the load that filled them.
+zcall, and four cleanup-entry cases (owner outside a loop, owner inside a loop, a loop inside the
+cleanup body itself, and a cleanup reader sharing the parameter with a multi-root cycle reader). The
+cleanup-entry pin also requires the load's result to be read: a load that exists but serves nobody is
+the shape a placement overwritten by the prologue's all-uses sweep leaves behind, and existence is
+otherwise enough to look green. The cases also prove the parameter slot is read-only: a store through
+the slot pointer would make later loads observe a different value than the load that filled them.
 
 The frame slot is the first parameter slot. With one `u32` parameter the printed frame type has a
 padding field after the `i8` program counter, so the slot is field 2 in the IR; the gate keys on that
@@ -58,6 +61,7 @@ CASES = (
     ("zfn-param-cleanup-outside", "cleanup-entry"),
     ("zfn-param-cleanup-loop", "cleanup-entry"),
     ("zfn-param-cleanup-inner-loop", "cleanup-entry"),
+    ("zfn-param-cleanup-multi-root", "cleanup-entry"),
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
@@ -110,6 +114,20 @@ def scan_param_access(body: str) -> tuple[list[tuple[str, str, int]], list[str]]
         if store is not None and store.group(1) in gepts:
             stores.append(line.strip())
     return loads, stores
+
+
+def load_result_is_read(body: str, load_line: str) -> bool:
+    """Whether some other instruction in the body names the value this load defines.
+
+    Existence in the right block says where the load stands, not that anyone reads it: a reader
+    whose operand an earlier rewrite already replaced leaves its own load dead, and a dead load in
+    the cancel target block is exactly what a placement that did not happen looks like.
+    """
+    result = load_line.split("=", 1)[0].strip()
+    if not result.startswith("%"):
+        return False
+    pattern = r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])"
+    return len(re.findall(pattern, body)) > 1
 
 
 def block_bounds(lines: list[str], name: str) -> tuple[int, int] | None:
@@ -276,7 +294,8 @@ def main() -> int:
             targets = cancel_guard_targets(body)
             if not targets:
                 sys.exit(f"{case}: no cancel guard target in the IR")
-            cleanup_blocks = [block for block, _, _ in loads if block in targets]
+            cleanup_loads = [(block, line) for block, line, _ in loads if block in targets]
+            cleanup_blocks = [block for block, _ in cleanup_loads]
             if len(cleanup_blocks) != len(events):
                 sys.exit(
                     f"{case}: {len(events)} cleanup load event(s) but {len(cleanup_blocks)} "
@@ -289,6 +308,12 @@ def main() -> int:
             for event in events:
                 if int(event.group(4)) < 1:
                     sys.exit(f"{case}: a cleanup load has no reader: {event.group(0)}")
+            for block, line in cleanup_loads:
+                if not load_result_is_read(body, line):
+                    sys.exit(
+                        f"{case}: the cleanup load in {block} is read by nothing: the reader was "
+                        "re-pointed by an earlier rewrite, so this placement did not happen"
+                    )
         else:
             if len(loads) != 2 or "Entry" in blocks or len(set(blocks)) != 2:
                 sys.exit(f"{case}: expected one load in each side block, found {len(loads)} in {blocks}")

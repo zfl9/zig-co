@@ -64,10 +64,12 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   “边接上了”与“边漏了”的 `local-*` 或 `live-across-suspend` 用例。
 
 **cleanup 不是 container，但也是 body。** `BodyKind.cleanup_body` 的 owner 是拥有它的 `z_call`，成员范围是
-`Air.ZCall.cleanup_{off,len}` 里的一对原位词（`writeCleanupBody` 是唯一写者，`cleanupBodyOf` 是唯一读者）。
+`Air.ZCall.cleanup_{off,len}` 里的一对原位词：`Air.setZCallCleanupRange` 是唯一写入原语，两个写入点是 Sema
+的 `zirZDeferCleanup`（首次登记）与 `writeCleanupBody`（展开后重指）；body 句柄统一经 `cleanupBodyOf` 现读，
+而三个以 main body 为根的扫描器（`assertBodyShape`／`findNextExpansionInstRec`／`locateInstRec`）各自
+有一条 `.z_call` 臂直接读这对词。
 它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.run` 在入口 body 走完之后才登记它
-（`cleanup_sites`）；`buildOrderWalk` 对每个 `.cleanup_body` 单独起走；`assertBodyShape`／
-`findNextExpansionInstRec`／`locateInstRec` 各有一条 `.z_call` 臂。新增任何“从 main body 递归”的扫描器都必须
+（`cleanup_sites`）；`buildOrderWalk` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须
 补上同样的臂，而 `childrenOf`／`isContainerTag` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
 
 ### 2.3 新增 z 原语或隐藏操作数
@@ -154,11 +156,16 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   （cleanup reader 在分类时已离开这条路径）。
 - 放置四态：reader 旁、cleanup entry、容器 preheader、序言；preheader 只在单根且容器在该根之后，
   多根／根在容器内／图或属主缺失退回序言。
+- `rewriteStorage` 的序言 all-uses sweep（`redirectUses`）只能在**全部**放置之后跑：它收的是
+  users index 没报出来的引用，放在中间会把 cleanup 组／容器 preheader 的 reader 先改到序言 load，
+  后续 `redirectRead` 找不到引用（它已用 `alwaysAssert` 要求确实替换一个），load 变死而事件仍报
+  未发生的放置。新增一种放置时，它的重定向必须排在这条 sweep 之前。
 - 测试：`work/tools/gates/check-zfn-param-load.py` 的 reader／prologue／preheader／
   switch-preheader／cleanup-entry 五种 pin（preheader 分首驱根与 continuation-root 两侧；
-  cleanup-entry 分 owner 在环外、owner 在环内、cleanup 内部循环三种）；
+  cleanup-entry 分 owner 在环外、owner 在环内、cleanup 内部循环、与多根环 reader 共参数四种，
+  并要求那条 load 真的被读——只查存在性的话，被 sweep 覆盖的死 load 也能绿）；
   `tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、yield-tail、break、zcall-loop、自然环、
-  yield-before-loop、cleanup 三例；`SuspensionGraph` 的 yield/zcall/根集合单测。
+  yield-before-loop、cleanup 四例；`SuspensionGraph` 的 yield/zcall/根集合单测。
 - 日志：`param-root-set` 逐环 reader 报 `container`/`reader`/`roots`/`entry`/`placement`；
   `param-cleanup-load` 逐 cleanup body 报 `body_id`/`param_inst`/`first_inst`/`reader_count`/
   `placement`。改字段先改 `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，

@@ -5,9 +5,10 @@ pub const ZTaskContext = struct {
 };
 // `@resume` inside a defer body: the cleanup copy drives a child that the worker spawned before its
 // suspension. The z instruction search reaches cleanup bodies, so that copy expands and the
-// expansion writes the cleaned member list back through the site's `zcu.z_cleanup_ranges` entry.
-// A cleanup the search misses keeps its z instruction, which the pass reports at the declaration;
-// `--debug-log z_lowering` names the failure origin it stopped at (`failure: body-walk-tag tag=z_resume`).
+// expansion writes the cleaned member list back through the site's own `z_call` payload
+// (`Air.ZCall.cleanup_{off,len}`, re-pointed in place). A cleanup the search misses keeps its z
+// instruction, which the pass reports at the declaration; `--debug-log z_lowering` names the
+// failure origin it stopped at (`failure: body-walk-tag tag=z_resume`).
 //
 // The cleanup runs on the cancel arm and reads the task local across the suspension, so the
 // observation is both that the resume ran and that the child finished.

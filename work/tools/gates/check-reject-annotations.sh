@@ -28,7 +28,10 @@
 #   MISMATCH  some annotation had no unused line to match (stale wording, or a subject the
 #             compiler no longer rejects); printed, exit status 1
 #   NOANN     the case carries no `// error:` annotation at all; printed, exit status 1
-#   NOFILE    a log exists but its case file is gone (stale transcript); informational
+#   NOFILE    a log exists but its case file is gone; printed, exit status 1 -- a transcript from
+#             before a rename, or a case removed without rerunning the matrix. Informational-only
+#             would let a stale transcript read as a clean sweep over zero cases, and the gate-teeth
+#             sweep would then be armed with a log whose case no longer exists.
 #
 # Output: one line per failure plus a single closing line (matched/total per kind), so a caller
 # can tail the log and still see the matrix summary above it (the matrix prints its own summary
@@ -145,7 +148,7 @@ for log in "$LOG_DIR"/t_*.c.log; do
     name="${name#t_}"
     file="$CASE_DIR/${name}.zig"
     if [ ! -f "$file" ]; then
-        echo "NOFILE    $name (no $file)"
+        echo "NOFILE    $name (no $file; the transcript predates a rename -- rerun ./work/run-reject.sh)"
         nofile_cases=$((nofile_cases + 1))
         continue
     fi
@@ -188,7 +191,7 @@ for log in "$LOG_DIR"/t_*.c.log; do
 done
 
 verdict=OK
-if [ "$mismatched_cases" -ne 0 ] || [ "$noann_cases" -ne 0 ]; then
+if [ "$mismatched_cases" -ne 0 ] || [ "$noann_cases" -ne 0 ] || [ "$nofile_cases" -ne 0 ]; then
     verdict=FAIL
 fi
 printf 'annotation check: %s  cases=%d errors=%d/%d notes=%d/%d uncovered=%d' \

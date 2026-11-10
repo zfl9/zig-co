@@ -12523,18 +12523,19 @@ const BodyPrologue = struct {
             try self.emitted_body.append(self.gpa, field_ptr);
             var walker = RefWalker{ .sema = self.sema };
 
-            if (prologue_readers.items.len != 0) {
+            // The prologue load is laid down first because it has to dominate every reader it
+            // serves; its readers are redirected with the others below, and the all-uses sweep that
+            // ends this parameter runs after them (see the note there).
+            const prologue_load: ?Air.Inst.Index = if (prologue_readers.items.len != 0) blk: {
                 const load = try self.writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());
                 try self.emitted_body.append(self.gpa, load);
+                break :blk load;
+            } else null;
+            if (prologue_load) |load| {
                 for (prologue_readers.items) |user| {
                     if ((try self.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
                         return .{ .failure = failure };
                 }
-                // Keep the all-uses sweep as the audit for a reference the users index did not
-                // report: the readers this pass placed are already redirected, so a remaining
-                // reference reaches this dominating prologue load instead of being left behind.
-                if ((try self.redirectUses(inst_count, arg_inst, load.toRef(), .rewrite)).failureOrNull()) |failure|
-                    return .{ .failure = failure };
             }
 
             for (cleanup_groups.items) |group| {
@@ -12565,6 +12566,17 @@ const BodyPrologue = struct {
                     if ((try self.loadRedirect(&walker, user, arg_inst, arg_ty, field_ptr)).failureOrNull()) |failure|
                         return .{ .failure = failure };
                 }
+            }
+
+            // The all-uses sweep closes this parameter: it is the audit for a reference the users
+            // index did not report, and it has to run after every placement. Between them it would
+            // re-point the readers whose own redirect has not been written yet -- cleanup groups and
+            // container preheaders both sit after the prologue -- and their `redirectRead` would then
+            // find nothing, silently leaving its load dead and reporting a placement that did not
+            // happen. A remaining reference reaches this dominating prologue load instead.
+            if (prologue_load) |load| {
+                if ((try self.redirectUses(inst_count, arg_inst, load.toRef(), .rewrite)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
             }
         }
         for (self.tables.local_insts.items) |local_inst| {
@@ -12765,10 +12777,16 @@ const BodyPrologue = struct {
         return self.redirectRead(walker, user, def, load.toRef());
     }
 
-    /// Point one reader at `replacement` and answer whether the walk understood the instruction. The
+    /// Point one reader at `replacement`, and require that the rewrite landed. The
     /// replacement is a slot load for a value that crosses a suspend, or the type's one value for a
     /// value that has no bits. The call-site argument tables are a copy of the body's operands, so
     /// they are relinked here rather than at each read shape.
+    ///
+    /// A reader with no reference left is the shape a second rewrite of the same instruction leaves
+    /// behind: the first replacement stands, the second load is dead, and the placement it reports
+    /// never happened. Every caller takes its readers from `UsersIndex`, which reports only
+    /// instructions that hold the definition, so the miss can only come from this pass rewriting one
+    /// reader twice -- an invariant no program shape can produce, hence `alwaysAssert`.
     fn redirectRead(
         self: *BodyPrologue,
         walker: *RefWalker,
@@ -12778,6 +12796,7 @@ const BodyPrologue = struct {
     ) Zcu.SemaError!FailureOr(void) {
         const outcome = try walkInstruction(walker, user, .{ .replace = .{ .old = def, .new = replacement } });
         if (!outcome.ok) return .{ .failure = instructionFailure("operand-walk", tagOf(self.sema, user)) };
+        alwaysAssert(outcome.found, "reader holds no reference to the value being redirected");
         relinkSiteArgs(&self.tables.call_site_of, user, def, replacement);
         return .{ .ok = {} };
     }

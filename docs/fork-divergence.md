@@ -47,7 +47,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 
 | 账目 | 内容 |
 |---|---|
-| **代码面** | **41 个上游文件，+4,296 / −195** |
+| **代码面** | **41 个上游文件，+4,486 / −196** |
 | 内容 MOD（顶层） | `.gitignore`：上游原 22 行逐字不动 ＋ fork 段（git 只读根 `.gitignore`，无法让位） |
 | 纯改名（0 行改动） | `.github/**` → `.github-upstream/**`（7 文件）、`README.md` → `README-upstream.md`（1 文件） |
 
@@ -56,15 +56,15 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **41** |
-| 新增文件 | **2**（`src/z_lowering.zig` 11,843 行、`lib/std/ztask.zig` 160 行） |
-| 上游侵入 | **+4,296 / −195** |
-| 新增总量 | 11,843 + 160 + 4,296 = **16,299 行** |
-| `z_lowering.zig` 占比 | **72.7%** |
-| 改写强度 | 195 / (4,296 + 195) = **4.3%** |
+| 新增文件 | **2**（`src/z_lowering.zig` 13,535 行、`lib/std/ztask.zig` 165 行） |
+| 上游侵入 | **+4,486 / −196** |
+| 新增总量 | 13,535 + 165 + 4,486 = **18,186 行** |
+| `z_lowering.zig` 占比 | **74.4%** |
+| 改写强度 | 196 / (4,486 + 196) = **4.2%** |
 
-有删除的文件只有 **21** 个，删除总计 195 行；其余 20 个文件是**纯加法**。
+有删除的文件只有 **21** 个，删除总计 196 行；其余 20 个文件是**纯加法**。
 
-读数时点：2026-11-06，pin `e4cbd752`，命令（`work/tools/fetch-upstream-baseline.sh`
+读数时点：2026-11-10，pin `e4cbd752`，命令（`work/tools/fetch-upstream-baseline.sh`
 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 ```sh
@@ -95,28 +95,28 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `lib/std/std.zig` | +2/−0 | `pub const ztask` |
 | `lib/std/zig/Ast/Render.zig` | +1/−0 | 打印 |
 
-**B. 语义 / IR（12 个，+2,694 / −59）**
+**B. 语义 / IR（12 个，+2,874 / −60）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/Sema.zig` | +1,874/−30 | zfn 的语义分析（最大的一块上游侵入） |
-| `src/Air.zig` | +200/−5 | `z_` tag 族、`hasZTag`、`isZFrontendTag` |
-| `src/Zcu.zig` | +179/−0 | `zfn_frame_types`、`zFrameTyOf`、`zcall_edges` |
-| `src/InternPool.zig` | +168/−12 | erru 与函数类型的 z 扩展 |
-| `src/Air/print.zig` | +83/−2 | `z_` 指令的 AIR 打印 |
+| `src/Sema.zig` | +1,887/−31 | zfn 的语义分析（最大的一块上游侵入） |
+| `src/Air.zig` | +244/−6 | `z_` tag 族、`hasZTag`、`isZFrontendTag` |
+| `src/Zcu.zig` | +156/−0 | `zfn_frame_types`、`zFrameTyOf`、`zcall_edges` |
+| `src/InternPool.zig` | +306/−11 | erru、函数类型与推断错误集机器返回的 z 扩展 |
+| `src/Air/print.zig` | +87/−2 | `z_` 指令的 AIR 打印 |
 | `src/Type.zig` | +56/−6 | tuple 布局与 `fn (` 打印 |
-| `src/Air/types_resolved.zig` | +48/−0 | `z_` tag 的类型解析 |
+| `src/Air/types_resolved.zig` | +52/−0 | `z_` tag 的类型解析 |
 | `src/Zcu/PerThread.zig` | +28/−2 | `wantsLiveness` 迁入 |
 | `src/Compilation/Config.zig` | +24/−0 | 强制 LLVM / LLD |
 | `src/Air/Legalize.zig` | +17/−2 | `z_` tag 的合法化豁免 |
 | `src/Air/Liveness.zig` | +12/−0 | `z_` tag 的 `unreachable` |
 | `src/Air/Liveness/Verify.zig` | +5/−0 | 同上 |
 
-**C. 后端（9 个，+566 / −71）**
+**C. 后端（9 个，+576 / −71）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/codegen/llvm.zig` | +521/−66 | `z_` z instruction 的唯一实现 |
+| `src/codegen/llvm.zig` | +531/−66 | `z_` z instruction 的唯一实现 |
 | `src/codegen/aarch64/Select.zig` | +12/−0 | backstop |
 | `src/codegen.zig` | +8/−1 | `hasZTag` 豁免 liveness |
 | `src/arch/riscv64/CodeGen.zig` | +5/−0 | backstop |
@@ -147,7 +147,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 ## 3. 六处需要人脑逐行审的改写点
 
-删除的 195 行里，绝大多数是机械的（enum 成员表、注册表项、`+#` 计数、版本串拼接）。
+删除的 196 行里，绝大多数是机械的（enum 成员表、注册表项、`+#` 计数、版本串拼接）。
 剩下六处是**改写上游行为**（下列括号里的行数是 2026-10-28 那一轮逐 hunk 的读数，只随这些改写点自身的改动而变；§1 的合计才是每次重测就换的那一份）：
 
 1. `CMakeLists.txt` + `build.zig`（30 行）：上游的 `git describe` 版本推导被替换成指纹注入
