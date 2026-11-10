@@ -189,26 +189,37 @@ promotion 分类、`log-schema` 的双向 membership、
 - **验收／回归钉**：全量套件；`bodyContaining`／`writeInstBody` 的现有 locator 用例。其余 24 处
   `.?`（含 2 处测试断言）都是同一作用域刚 `get`／`contains` 过的局部解包，本轮不改。
 
-### 1.9 待定设计：promotion 判定的 out-param 形状
+### 1.9 已定待实施：promotion 判定返回 `LocalPlacement`
 
-这条不是已确认缺陷，是等具体调用面和日志消费确定后再选的形状问题；当前实现已经是备选 1，本条
-记录的是“是否保留”，不是从零选型。
+用户已决定（2026-11-10）：**不使用 bool + out-param，也不继续保留
+`?LocalPromotionReason` 的隐式 null；用显式 union 返回结果。** 参数归参数，返回值归返回值，
+调用者只接一个返回值。
 
-- **现状**：`LocalAddressFlow.decide`（8549）和 `localPromotionReason`（8568）返回
-  `?LocalPromotionReason`；`null` = 留栈，`some(reason)` = 进 frame。`SlotLayout.init`（约 11816）
-  按这个分支把 null 的 local 放进 `local_stack`，并把 reason 写进 `local-promotion` 日志。
-- **备选 1（当前）**：保留 `?LocalPromotionReason`。它贴着“reason 只在进帧时存在”：留栈是正常结果，
-  用 null 表示，调用者必须显式处理；不需要给每条留栈路径写 `alwaysAssert`，也不会出现“bool 说留栈、
-  reason 却说进帧”的第二份状态。代价是“是否进帧”和“为什么进帧”绑在同一个返回值里。
-- **备选 2**：保留 bool（若是 `localStaysOnStack` 语义，`false` = 进帧），每条 `false` 路径
-  `alwaysAssert(reason != null)`，reason 另走 out-param／日志。若从先前的 bool 形状出发，改动面更小；
-  但当前树已经是备选 1，选 2 等于回退这部分。`false` 是正常结果，断言只能证明“进帧必有 reason”，
-  不能证明“留栈必无 reason”；调用者仍要维护两个返回值的一致性。
-- **待定**：先看 `decide`／`localPromotionReason`／`SlotLayout.init` 的实际调用面与日志消费，再决定；
-  不在本轮静默兜底修复里顺手改。若选 2，必须把 `false` 的语义（进帧）写进函数名和注释，避免与
-  `null = 留栈` 的直觉相反；`PROMOTION_REASONS` 仍只 pin 两条可达 reason。
-- **验收**：无论选哪种，`local-promotion`／`local-promotion-also` 的 reason 文本与计数不变，
-  `local-address-reach` 计数不变；全量套件；`PROMOTION_REASONS` gate 仍两条。选型确定后再更新本条，
+- **现状**：当前树上没有 out-param：`LocalAddressFlow.decide`（8549）和
+  `localPromotionReason`（8568）返回 `?LocalPromotionReason`；`null` = 留栈，`some(reason)` = 进
+  frame。`SlotLayout.init`（约 11816）用 `if (try localPromotionReason(...)) |reason|` 分支，
+  `null` 时把 local 放进 `local_stack`。`first_reason`／`fired` 是 flow 内部状态，不跨调用边界。
+- **决定**：改成显式 union，reason 只存在于 `.frame`：
+
+  ```zig
+  const LocalPlacement = union(enum) {
+      stack,
+      frame: LocalPromotionReason,
+  };
+  ```
+
+  `decide` 返回 `LocalPlacement`（`first_reason orelse return .stack`，有 reason 时
+  `return .{ .frame = reason }`）；`localPromotionReason` 原样转交。唯一调用点
+  `SlotLayout.init` 改成 `switch`：`.stack` 放 `local_stack`，`.frame` 记
+  `local-promotion` 日志。没有 bool，没有 out-param，也不需要每条路径 `alwaysAssert`。
+- **理由**：`?T` 虽然已经是返回值，但 `null` 的“留栈”含义只靠约定；显式 union 让
+  “进帧但没 reason”“留栈却有 reason”在类型上不可表示，调用者的 `switch` 也天然穷尽。bool 方案
+  要把 reason 另走 out-param／第二个返回值，正是本次要避免的范式。
+- **改动面**：`LocalAddressFlow.decide`、`localPromotionReason`、`SlotLayout.init` 三处；
+  `LocalAddressFlow.first_reason` 仍是内部 `?LocalPromotionReason`，保持不变；
+  `PROMOTION_REASONS` 仍只 pin 两条可达 reason。
+- **验收**：重建后全量 Debug／单测／reject／门；`local-promotion`／`local-promotion-also` 的
+  reason 文本与计数不变；`local-address-reach` 每例计数不变。本条只记录决定，实施时按上述三处收口，
   不先改代码。
 
 ### 1.10 已核对、保留的兜底（不列为 open）
