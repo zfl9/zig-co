@@ -29,8 +29,9 @@ from repo import REPO_ROOT, anchor
 # A small slot count on purpose: these gates run a handful of pins, and the gate runner already runs
 # several gates at once. Asking for the engine default would put every pin of every concurrent gate
 # in flight and oversubscribe the box; under that load a compile can be killed and its verdict lost,
-# which reads as a pin failure that is not one.
-JOBS = 3
+# which reads as a pin failure that is not one. A quarter of the cores under the pool's own bounds
+# (work/gates.sh) keeps the inner and the outer layer in proportion on a machine of any size.
+JOBS = max(2, min(4, (os.cpu_count() or 1) // 4))
 
 
 @dataclasses.dataclass(frozen=True)
