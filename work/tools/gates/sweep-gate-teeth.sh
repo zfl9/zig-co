@@ -379,6 +379,32 @@ p.write_text(t.replace(old, 'log.debug("drive expansion failures: failed_expansi
 PY
 expect_red log_schema 'unknown log event' python3 "$TOOLS/check-log-schema.py" --file "$T/log_schema/z_lowering.zig"
 
+# 25b. log schema helper format: a call-site key the helper's own body does not spell. The `fmt`
+# argument lives at the call site, so a gate that only reads `log.debug` literals never sees it.
+prepare log_schema_fmt
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/log_schema_fmt/z_lowering.zig"
+python3 - "$T/log_schema_fmt/z_lowering.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = '"payload_offset={d} body_len={d} air_len={d}"'
+assert t.count(old) == 1
+p.write_text(t.replace(old, '"payload_offset={d} body_len_extra={d} air_len={d}"', 1))
+PY
+expect_red log_schema_fmt 'unknown helper field key' python3 "$TOOLS/check-log-schema.py" --file "$T/log_schema_fmt/z_lowering.zig"
+
+# 25c. log schema doc table: an event row the reader-facing section no longer names. The section is
+# the half of the contract a reader follows; an event only the code knows is a line nobody can find.
+prepare log_schema_doc
+cp "$PROJ_ROOT/docs/failure-handling.md" "$T/log_schema_doc/failure-handling.md"
+python3 - "$T/log_schema_doc/failure-handling.md" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = '`z-inst-counts: func='
+assert t.count(old) == 1
+p.write_text(t.replace(old, '`z-inst-countz: func=', 1))
+PY
+expect_red log_schema_doc 'in EVENTS but not documented' python3 "$TOOLS/check-log-schema.py" --doc "$T/log_schema_doc/failure-handling.md"
+
 # 26. guard coverage pins: an allowlist entry whose pin names a case that is not there. The entry
 # still silences its guard, so only the pin check separates a live justification from a memory of
 # one; a reader who trusts the allowlist would read a coverage hole as covered.

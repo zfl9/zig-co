@@ -138,6 +138,12 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `local-promotion:` / `local-promotion-also:` 的字段与 `alloc-placement` 计数同批改；
   `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`separation == .back_edge`）。
 - 改事件名或字段前先改 gate 与解析器，再改代码；否则门会以“解析不到”而不是“行为变了”报红。
+- 新 helper 若自己的 `fmt` 写成 `log.debug("<event>: {s} " ++ fmt, ...)`，把 helper 名加进
+  `check-log-schema.py` 的 `FMT_HELPERS`；第一个字面量就是字段格式时同时加进 `FMT_FIRST_HELPERS`，
+  否则门读不到它的 call-site 字段。
+- `log-schema` 也反向检查：`EVENTS`／`FIELD_KEYS` 的每个名字都必须仍有生产者，
+  `failure-handling.md` 的「诊断」段必须与 `EVENTS` 相等。删事件／字段时同批删词表与文档行；确需
+  保留的空名字要在门里写带理由的例外，而不是让它静默留在词表里。
 
 
 ### 2.8 改形参 load 放置

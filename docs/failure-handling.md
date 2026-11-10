@@ -205,9 +205,11 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ## 诊断：哪些日志行必须保留
 
+<!-- log-schema-table: begin -->
 每一条诊断行都是跟"以后来 grep 它的人"的契约，所以这个集合是封闭的，每个成员都有写明用途。
-`work/tools/gates/check-log-schema.py`（门 `log-schema`）在源码里钉住事件头与字段名；本表是它的
-读者版，两者必须同批维护。要加一行，必须同时改代码、本表和门。
+`work/tools/gates/check-log-schema.py`（门 `log-schema`）在源码里钉住事件头与字段名，并从本节提取
+事件集合与 `EVENTS` 对账（缺一行、多一行都报红）；扫描范围由 `log-schema-table` 的 begin/end 注释
+界定，改标题不会让它失配。本表是它的读者版，两者必须同批维护。要加一行，必须同时改代码、本表和门。
 
 怎么看：`log.debug` 需要开 scope 过滤，Debug 构建本身**不**代表就会打 —— 加
 `--debug-log z_lowering`，或者全量跑时用 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`。
@@ -375,6 +377,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `verify-dominance: def_pos=... use_pos=... def_block=... use_block=...` —— 支配检查失败时的位置对照。
 - `walk-unmodeled: use_inst=...` / `rewrite-unmodeled: context=... use_inst=...` / `spill-rewrite: use_inst=...` ——
   走查、改写、落槽各步骤的旁注；它们不带 `failure:` 事件头，不是另一个 failure。
+
+<!-- log-schema-table: end -->
 
 ## 没有夹具的守卫：不可达与内部态
 

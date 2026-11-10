@@ -12,12 +12,14 @@ event header or the field spelling changes per author, so this gate pins the lex
     `PROMOTION_REASONS` are one set;
   * the debug environment switches stay gone: no `getenv` and no `ZIG_CO_*` in the pass.
 
-The gate reads the format-string literals, including the `fmt` argument of the failure helpers
-(`decodeAirFailureFmt`, `decodeDriveFailure`, `emittedBodyFailure`). A key that appears only in a helper's
-own body is checked there (`instructionFailure` writes `tag=`).
+The gate reads the format-string literals, including the `fmt` argument of the failure and self-check
+helpers (`decodeAirFailureFmt`, `decodeDriveFailure`, `emittedBodyFailure`, `logLoweredAirViolation`).
+A key that appears only in a helper's own body is checked there (`instructionFailure` writes `tag=`).
+Both directions are checked: a declared event or key must still be printed, and
+`docs/failure-handling.md` must name exactly the events in `EVENTS`.
 
 Usage:
-    python3 work/tools/gates/check-log-schema.py [--file src/z_lowering.zig]
+    python3 work/tools/gates/check-log-schema.py [--file src/z_lowering.zig] [--doc docs/failure-handling.md]
 """
 
 import argparse
@@ -147,8 +149,6 @@ FIELD_KEYS = {
     "direct_bytes",
     # promotion and placement detail
     "context",
-    "role",
-    "is_member",
     "also_reason",
     "kind",
     # parameter-load placement: one cycle reader's drive roots, one cleanup entry's shared load,
@@ -174,9 +174,12 @@ FIELD_KEYS = {
     "yield_label",
     "ret_pos",
 }
-# The failure helpers whose `fmt` argument reaches a `failure:` line. The key check has to
+# The failure and self-check helpers whose `fmt` argument reaches a log line. The key check has to
 # read their call sites because the log literal lives in the helper, not at the call.
-FMT_HELPERS = ("decodeAirFailureFmt", "decodeDriveFailure", "emittedBodyFailure")
+FMT_HELPERS = ("decodeAirFailureFmt", "decodeDriveFailure", "emittedBodyFailure", "logLoweredAirViolation")
+# These helpers take only the field format after the enum/token, so the first literal in the call is
+# the format; the decoders name the failure origin first.
+FMT_FIRST_HELPERS = {"emittedBodyFailure", "logLoweredAirViolation"}
 LOG_START = re.compile(r"\blog\.(?:debug|err|info|warn)\(")
 STRING_LIT = re.compile(r'"((?:[^"\\]|\\.)*)"')
 KEY_RE = re.compile(r"(?:^|\s)([a-z][a-z0-9_]*)=")
@@ -196,16 +199,21 @@ def call_text(lines, start):
 
 
 def check_keys(literals, event, line_no, problems):
+    seen = set()
     for part in literals:
         for key in KEY_RE.findall(part):
+            seen.add(key)
             if key not in FIELD_KEYS:
                 problems.append(f"{line_no}: unknown field key `{key}` in `{event}`")
             elif not SNAKE_RE.match(key):
                 problems.append(f"{line_no}: field key `{key}` is not lower snake_case")
+    return seen
 
 
 def check_events(lines, problems):
     events = 0
+    seen_events = set()
+    seen_keys = set()
     for i, line in enumerate(lines):
         if not LOG_START.search(line):
             continue
@@ -232,12 +240,14 @@ def check_events(lines, problems):
                 problems.append(f"{i + 1}: `{event}` needs a kebab subject or `{{s}}` after the colon")
                 continue
         events += 1
-        check_keys(literals, event, i + 1, problems)
-    return events
+        seen_events.add(event)
+        seen_keys.update(check_keys(literals, event, i + 1, problems))
+    return events, seen_events, seen_keys
 
 
 def check_helper_formats(lines, problems):
     checked = 0
+    seen_keys = set()
     for i, line in enumerate(lines):
         helper = next((name for name in FMT_HELPERS if name + "(" in line), None)
         if helper is None:
@@ -245,16 +255,18 @@ def check_helper_formats(lines, problems):
         text = call_text(lines, i)
         literals = STRING_LIT.findall(text)
         # `decodeAirFailureFmt` and `decodeDriveFailure` take the origin as their first literal and the
-        # field format as the second; `emittedBodyFailure` takes only the field format after its enum.
-        fmt_literals = literals[1:] if helper != "emittedBodyFailure" else literals
+        # field format as the second; `emittedBodyFailure` and `logLoweredAirViolation` take only the
+        # field format after their enum/token.
+        fmt_literals = literals if helper in FMT_FIRST_HELPERS else literals[1:]
         for literal in fmt_literals:
             for key in KEY_RE.findall(literal):
                 checked += 1
+                seen_keys.add(key)
                 if key not in FIELD_KEYS:
                     problems.append(f"{i + 1}: unknown helper field key `{key}` in `{helper}`")
                 elif not SNAKE_RE.match(key):
                     problems.append(f"{i + 1}: helper field key `{key}` is not lower snake_case")
-    return checked
+    return checked, seen_keys
 
 
 def check_promotion_reasons(text, problems):
@@ -280,9 +292,35 @@ def check_promotion_reasons(text, problems):
     return len(members)
 
 
+def check_doc_table(path, problems):
+    """The reader-facing log table and `EVENTS` must be one set.
+
+    The table is the half of the contract a reader follows; an event that exists only in code
+    cannot be found there, and a documented row without a producer is a promise nobody keeps.
+    The markers keep the extraction on the table itself, so prose before or after it cannot
+    contribute tokens and a heading edit cannot move the boundary.
+    """
+    begin = "<!-- log-schema-table: begin -->"
+    end = "<!-- log-schema-table: end -->"
+    text = path.read_text()
+    start = text.find(begin)
+    stop = text.find(end, start + 1) if start >= 0 else -1
+    if start < 0 or stop < 0:
+        problems.append(f"`log-schema-table` markers not found in {path.name}")
+        return 0
+    section = text[start + len(begin):stop]
+    documented = set(re.findall(r"`([a-z][a-z0-9-]*):", section))
+    for name in sorted(EVENTS - documented):
+        problems.append(f"event `{name}` is in EVENTS but not documented in {path.name}")
+    for name in sorted(documented - EVENTS):
+        problems.append(f"event `{name}` is documented in {path.name} but not in EVENTS")
+    return len(documented)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--file", default=str(REPO_ROOT / "src" / "z_lowering.zig"))
+    parser.add_argument("--doc", default=str(REPO_ROOT / "docs" / "failure-handling.md"))
     args = parser.parse_args()
 
     path = Path(args.file)
@@ -295,9 +333,15 @@ def main() -> int:
         if needle in text:
             problems.append(f"`{needle}` is back in {path.name}; the debug switches were removed on purpose")
 
-    events = check_events(lines, problems)
-    fields = check_helper_formats(lines, problems)
+    events, seen_events, seen_keys = check_events(lines, problems)
+    fields, helper_keys = check_helper_formats(lines, problems)
+    seen_keys |= helper_keys
+    for event in sorted(EVENTS - seen_events):
+        problems.append(f"event `{event}` is in EVENTS but no log line emits it")
+    for key in sorted(FIELD_KEYS - seen_keys):
+        problems.append(f"field key `{key}` is in FIELD_KEYS but no log line prints it")
     reasons = check_promotion_reasons(text, problems)
+    check_doc_table(Path(args.doc), problems)
 
     if problems:
         for problem in problems:

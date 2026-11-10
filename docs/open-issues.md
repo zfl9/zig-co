@@ -19,36 +19,14 @@
 
 以下条目来自 2026-11-10 对 `src/z_lowering.zig` 的日志／schema／分类只读审计（切树指纹
 `e1b9750e`），审计本身未改代码。结论先行：**事件名、字段名、`check-log-schema.py` 的 allowlist
-与 `failure-handling.md` 的日志表目前同批一致**（34 个事件、44 条 `log.*`、38 个 helper 字段；
+与 `failure-handling.md` 的日志表目前同批一致**（34 个事件、44 条 `log.*`、62 个 helper 字段；
 无 `getenv`／`ZIG_CO_`，无 `std.debug.print`，只有一条 `log.err`）；残留集中在 **UsersIndex 的
-消费者**（三处仍逐定义全扫）、**gate 的单向牙齿**（`logLoweredAirViolation` 的 call-site fmt
-不受检，allowlist 与文档表无反向断言），以及 **注释层的历史叙事与格式规则**。
+消费者**（三处仍逐定义全扫），以及 **注释层的历史叙事与格式规则**。
 **已关闭**：序言 all-uses sweep 覆盖 cleanup／preheader 放置；promotion 分类收敛为三条可达理由，
-`no_segment` 更名 `not_laid_down`、`local-no-segment` 事件删除（判词见 `closed-issues.md` 的
-「序言 all-uses sweep 排在全部放置之后」与「promotion 分类收口」）。
-
-### `log-schema` 只做单向 membership，`logLoweredAirViolation` 的 fmt 不受检（open，schema／工具）
-
-**分类**：门的牙齿缺口；当前事件／字段集合本身是干净的。
-
-**现状**：`check-log-schema.py` 只检查“代码里出现的 event/field 已在 allowlist”，不检查
-“allowlist 里的每个 event/field 仍被使用”，也不检查 `failure-handling.md` 的表与 allowlist 相等；
-`reason=` 的取值原先不在词表（`PROMOTION_REASONS` 已补上）。最具体的缺口是 `logLoweredAirViolation`
-（`src/z_lowering.zig:406`）不在 `FMT_HELPERS`（gate `:179`）：它本身是 `log.debug("self-check: {s} " ++
-fmt, ...)`，而 11 个 call site（`:3430`–`:3640`）的 `fmt` 字面量（`payload_offset`／`body_len`／
-`depth`／`cap`／`target_inst` 等）从未被检查。实测：把 `:3434` 的 `body_len={d}` 改成
-`body_lenX={d}`，`check-log-schema.py --file` 仍打印 `OK ... 34 event names`。
-
-**修法**：把 `logLoweredAirViolation` 加进 `FMT_HELPERS`（它的第一个字面量就是 `fmt`，与
-`emittedBodyFailure` 相同）；加反向集合断言（每个 `EVENTS`／`FIELD_KEYS` 至少命中一次）；
-从 `docs/failure-handling.md` 提取 `` `event: `` 表并与 `EVENTS` 比较。`PROMOTION_REASONS`
-已在 promotion 分类收口时落地（见 `closed-issues.md` 的「promotion 分类收口」），本项只剩 helper
-fmt、反向 membership 与文档表对账。`sweep-gate-teeth.sh` 可为这个 helper 加一条 mutation。
-
-**验收**：上面的 doctored copy 必须报红；`gates.sh` 全绿；无行为变化。
-
-**回归钉**：`log-schema` 与 `sweep-gate-teeth.sh` 的新 mutation；`failure-handling.md` 的表成为
-gate 的输入，而不是纯人工承诺。
+`no_segment` 更名 `not_laid_down`、`local-no-segment` 事件删除；`log-schema` 的双向 membership、
+`logLoweredAirViolation` 的 call-site fmt 与文档表对账（判词见 `closed-issues.md` 的
+「序言 all-uses sweep 排在全部放置之后」「promotion 分类收口」与「log-schema 双向 membership
+与文档表对账」）。
 
 ### `UsersIndex` 注释说“所有消费者都用索引”，三处仍逐定义全扫（open，技术债）
 
@@ -157,10 +135,12 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 `./work/run-reject.sh` **99/99 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
 本指纹上的门 `zfn-param-load` 有 15 个 pin（含 `zfn-param-cleanup-two-params`），每个 pin 的每条
 形参 load 都必须有使用者（死 load 即红）；序言 all-uses sweep 排在全部放置之后。promotion 分类
-收敛为三条可达理由（`not_laid_down`／`crosses_suspend`／`address_outlives_run`），`log-schema` 的
-`PROMOTION_REASONS` 断言 enum 成员、`.note` 生产者与词表相等；`no_segment` 更名 `not_laid_down`，
-`local-no-segment` 事件删除（详见 `closed-issues.md` 的「序言 all-uses sweep 排在全部放置之后」与
-「promotion 分类收口」，以及 `perf-baseline.md` §2.25）。
+收敛为三条可达理由（`not_laid_down`／`crosses_suspend`／`address_outlives_run`）；`log-schema`
+同时正向与反向检查事件／字段，并把 `failure-handling.md` 的「诊断」段与 `EVENTS` 对账，
+`logLoweredAirViolation` 的 call-site `fmt` 也受检；`sweep-gate-teeth.sh` 32/32（含 helper fmt 与
+文档表两条新 mutation）。`no_segment` 更名 `not_laid_down`，`local-no-segment` 事件删除（详见
+`closed-issues.md` 的「序言 all-uses sweep 排在全部放置之后」「promotion 分类收口」与
+「log-schema 双向 membership 与文档表对账」，以及 `perf-baseline.md` §2.25）。
 这些改动不改变帧版式、ABI 或放置判据本身，不落在“只有 Release* 才现形”的危险类，所以 ReleaseSafe／
 ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过。
 
