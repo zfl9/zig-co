@@ -17,12 +17,150 @@
 
 ## 1. 当前 open 条目
 
-当前无 open 条目。2026-11-10 对 `src/z_lowering.zig` 的日志／schema／分类审计所发现的条目已全部
-关闭：序言 all-uses sweep、promotion 分类、`log-schema` 的双向 membership、`UsersIndex` 的放置
-消费者，以及历史叙事注释与 `%{d}` 格式规则；判词见 `closed-issues.md` 的同名条目。审计基线指纹
-`e1b9750e` 与当时的读数属于历史，当前水线见 §5。
+当前 open 条目见 §1.1–§1.7。2026-11-10 上一轮对 `src/z_lowering.zig` 的日志／schema／分类审计
+所发现的条目已全部关闭：序言 all-uses sweep、promotion 分类、`log-schema` 的双向 membership、
+`UsersIndex` 的放置消费者，以及历史叙事注释与 `%{d}` 格式规则；判词见 `closed-issues.md` 的同名
+条目。审计基线指纹 `e1b9750e` 与当时的读数属于历史，当前水线见 §5。
+
+本轮（2026-11-10）对 `src/z_lowering.zig` 的静默兜底做了一次盘点：156 处 `orelse`、34 处 `.?`、
+57 个 `else` 分支、37 处 `alwaysAssert`、110 处 `abortCompilation` 逐类过了一遍。源码未改，基线
+指纹仍是 `70564e08`；下文的行号以该指纹为准，条目实施后行号会漂，按函数名和锚点重新定位。这些
+条目尚未实施，§5 的水线不代表已修复。
 
 §2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
+
+### 1.1 `buildSuspensionGraph` 的缺边静默落空
+
+- **位置**：`src/z_lowering.zig` 的 `buildSuspensionGraph`：`try_lowered` 的 flag／payload／try body
+  （7672／7673／7675）、block／inline／loop 子体（7706）、cond 的 then／else（7711／7714）、switch
+  的 case／else（7724／7728）、`repeat` 的 loop body（7742）、`switch_dispatch` 的 head（7751）、
+  suspend point（7769）；以及 `fallOffBody` 的 child body owner（7558）、`containerContinuation` 的
+  lowered-try payload（7572／7573）、`bodyEntry` 的越界 body id（7522）。
+- **症状**：查找失败走 `continue`、`if` 无 `else` 或 `orelse no_node`，graph 少一个节点或一条边。
+  `separation` 会因此把实际跨 suspend 的读答成 `one_run`，该 spill／放置的值没有拿到应有 slot。
+  这不是“少一个优化”，而是放置判据读了一张不完整的 CFG。
+- **机理**：`buildSuspensionGraph` 只在 `OrderWalk.walk` 成功后构建；成功的 walk 已记录每个 try 的
+  flag／payload／try body、每个容器子体、每个 switch head 和每个 suspend point。miss 只能是
+  body tree、plan、walk 三者不一致，程序形状造不出来。
+- **修法**：这些位置改为 `abortCompilation`（bool 位置用 `alwaysAssert`）。`bodyEntry` 保留空 body
+  的 `no_node`，只对非 `no_node` 的越界 body id abort；`appendEdge(no_node)` 是合法的空体和终结符，
+  不动。
+- **验收／回归钉**：`buildOrderWalk` 的成功路径＋全量语料；`SeparationFixture` 的 `.unknown`
+  单测不变；`placement-reach`／`live-across-suspend-reach` 的每例计数逐项不变。新 abort 不应在
+  语料命中；命中即说明“body 必在 walk 中”的证明有洞，先补证明或定义放置规则，不恢复静默缺边。
+
+### 1.2 地址流丢失 tracked state
+
+- **位置**：`LocalAddressFlow.classify`，`src/z_lowering.zig:8273`。
+- **症状**：`self.states.get(tracked) orelse return .{}`。`.{}` 表示这条 use 不 access、不 escape、
+  不 derive，也就是直接忽略。真实地址访问可能因此没被看到，local 留在 stack 上，resume 后读到
+  旧 stack 地址。
+- **机理**：`worklist` 只在 `init`（先 `states.put(local_inst, .address)`）和 `merge`（先
+  `states.put(result, state)` 再 append）增长；`classify` 的 `tracked` 只来自 `worklist`。miss 只能是
+  内部表丢了条目。注意 `.{}` 不是保守方向：真正的保守答案是 `.escape = true`（进 frame）。
+- **修法**：`abortCompilation("local address flow lost the state of a tracked use: inst=...")`。如果
+  将来真出现合法 miss，第一版兜底必须是 `.escape = true` 并附形状说明，不能继续返回 `.{}`。
+- **验收／回归钉**：`local-address-reach` 的每例计数逐项不变；全量 Debug＋单测＋reject＋门。若新
+  abort 在语料命中，先检查 `worklist`／`states` 的写入协议，不能把 abort 改回忽略。
+
+### 1.3 `zInstResultReadsStayInRun` 的 pos miss
+
+- **位置**：`src/z_lowering.zig:8606`。
+- **症状**：`if (!order_walk.pos_of.contains(z_inst)) return false;`。`false` 会走 frame slot；方向是
+  安全的，但静默掩盖了“z 指令不在 order walk”这个模型不一致。
+- **机理**：调用者只传两类指令：`call_result_slot_requests`（`collectSites` 扫全部 body tree）和
+  `yield_slot_requests`（`collectStorage` 扫全部 body tree）。`OrderWalk.walk` 覆盖 main、每个 cleanup
+  及其递归子体，所以 `z_inst` 必在 `pos_of`。
+- **修法**：`abortCompilation("a z instruction carrying a placement request is outside the order walk")`。
+- **验收／回归钉**：`call-result-placement`／`resume-value-placement` 的每例计数不变；全量套件。
+  若命中，先修 `collectStorage`／`collectSites` 与 walk 的覆盖关系，不恢复 `false`。
+
+### 1.4 `analyzeSpills` 的 void definition
+
+- **位置**：`src/z_lowering.zig:8041-8042`。
+- **症状**：注释说 void definition 的 use 是 invariant break，代码却 `continue`。`continue` 对 void
+  本身是正确结果（void 没有存储），但它把“本不该存在的 use”吞掉了。
+- **机理／待证明**：users index 包含 `dbg_var_val`／`dbg_var_ptr`，而 `Walker.visit` 会读这两个 tag
+  的 operand；因此“void def 的 use”可能只是 debug record，不是真正的值读。先确认 Sema 是否会给
+  void definition 发 debug record：若不会，直接 abort；若会，先在 `analyzeSpills` 跳过
+  `readsNothing` 的 user，再对剩余的 void use abort。
+- **修法**：按上一句的证据选择“直接 abort”或“跳过 debug record 后 abort”；不要用 `continue` 同时
+  承担两种解释。
+- **验收／回归钉**：`spills-placement` 的每例计数不变；若存在“void call ＋ debug record”的合法
+  形状，补一条用例证明它不会触发 abort，再固化跳过规则；否则用全量套件覆盖。
+
+### 1.5 collect 路径的不可读 body 跳过
+
+- **位置**：`collectSites` 的第二／第三个循环（11527／11584）、`collectStorage`（11648）、
+  `collectBodyTagged`（9292）。
+- **症状**：`bodyRefFor(...) orelse continue`，读不到成员就跳过整条 body，且不报错误。
+- **机理**：`collectSites` 的第一个循环（11471）已经对任何不可读 body 返回
+  `decodeAirFailure("body-members")`；`collectStorage` 和 `collectBodyTagged` 调用前 `buildPlan` 的
+  `checkPlan` 已用 `"tabled body without readable members"` 拒绝过同类形状。后续 miss 不可达。
+- **修法**：改为 `alwaysAssert`／`abortCompilation`，把“前面已经证明可读”写成机制；保留
+  `checkPlan` 作为 plan 层的唯一拒绝点。
+- **验收／回归钉**：全量套件；`checkPlan` 的 plan-audit 用例不变；新 abort 不在语料命中。
+
+### 1.6 冗余的 `pos_of.contains` 守卫
+
+- **位置**：`analyzeSpills` 的 `def`／`user` 守卫（8025／8034），`emitSpills` 的 `user` 守卫（12818）。
+- **症状**：`!pos_of.contains(...)` 时 `continue`，静默跳过该 def／user。
+- **机理**：`def` 直接来自 `order_walk.order`，不可能不在 `pos_of`；`user` 来自 `users` index，而
+  `buildUsersIndex` 只收 `pos_of.contains(user)` 的指令（7971）。三处都是“已经成立再检查一遍”。
+- **修法**：改为 `alwaysAssert`，并把原因写成“来源保证 membership”，避免以后有人把它当成可发生的
+  分支。
+- **验收／回归钉**：`spills-placement`／`local-address-reach` 计数不变；全量套件。
+
+### 1.7 `InstLoc.owner` 的裸 `.?`
+
+- **位置**：`bodyContaining` 的 5008／5009／5010／5011／5013／5015，`writeInstBody` 的
+  5122／5126／5134／5143，共 10 处。
+- **症状**：对非 main body 直接 `inst_loc.owner.?`；`InstLoc` 的文档只保证 main 的 owner 为 null。
+  如果定位器或调用者将来破坏这个合同，ReleaseFast 下是未定义行为，而不是明确的 ICE。
+- **机理**：`InstLoc` 的每个非 main 分支都由 `locateInstRec` 构造并带 owner；这些 arm 又都排除了
+  `.main`，所以 null 只能是内部模型破损。
+- **修法**：提取 `ownerOf(loc)`（或同类 helper），null 时
+  `abortCompilation("located {s} body without an owner", ...)`；10 处统一走 helper。
+- **验收／回归钉**：全量套件；`bodyContaining`／`writeInstBody` 的现有 locator 用例。其余 24 处
+  `.?`（含 2 处测试断言）都是同一作用域刚 `get`／`contains` 过的局部解包，本轮不改。
+
+### 1.8 已核对、保留的兜底（不列为 open）
+
+以下按当前证据是真实缺失或安全方向，不能为了“全部 abort”而改：
+
+- `separation` 的 `.unknown`：cleanup body 的读、walk 之外的指令、suspend 没有 continuation
+  （`runStart` 返回 null）；`.unknown` 已按“分离”处理。
+- `readerIsEmitted` 跳过 `emitsNothing`／`store_filled`：它们不是会执行的 reader。
+- `BodyPrologue.rewriteStorage` 的 `fallback_to_prologue`：drive root 多根／无根、container 在 root
+  之前、同 container 的 root 不一致；这是图上的真实选择。
+- main body 的 `bodyRefFromOwner` owner null、空 body／空 arm 的 `bodyEntry no_node`、body 结束的
+  `fallThrough`、main body 的 `emitBody join == null`。
+- `singleValueRef` 返回 null（多个可能值）、`resolveTerminalHook` 找不到 `on_finish`、
+  `widerChildFrameType` 的 null 累加器、`taskTypeOfZFn`／`publishedDriveStatusTy` 的 null（调用者会
+  显式转 failure）、`callTailShape` 返回 null（不是纯 return 尾）。
+- `callContinuationIsPureReturn` 缺 body／site 时返回 false（保留 cancel guard）、
+  `trackedOperandState` 找不到 state 时 `.escape = true`、`classify` 的 `else => escape`、
+  `valueContainerStaysOnStack` 无 delivery 时比较 reads、`ensureScratch` 的 `runStart` null。
+- `findNextExpansionInstRec`／`locateInstRec` 的 nesting cap、`assertBodyShape` 的 depth 返回
+  （body-tree cap 已先拒绝）、`assertHiddenRegionsStayTyped` 对用户 `@memcpy` 的排除
+  （用户可构造，不能 abort）、`reportFrameBytes` 的 `abiAlignment orelse 0`（诊断日志）。
+- `relinkSiteArgs` 的 `getPtr orelse return`：非 `z_call` 的 user 本来就没有调用参数表可 relink；
+  只有 `z_call` 缺表才是 bug，当前 map 完整。
+- `Walker.collect` 的 OOM → `ok = false`：这是真实分配失败，不是内部不变量；但调用者可能把它
+  误报成 shape，属于另一个分类问题，不在本轮静默兜底清单里。
+
+所有 `Failure.Internal` 的 `decode`／`check` 路径已经是报告型 ICE：`OrderWalk.walk` 失败、
+`buildPlan` 的 body-tree／plan audit、emitter 的 child／join／continuation 缺失、`decodeCallSite`、
+`decodeDriveInputs`、`splitBodyParams`、`placeReads` 的 single-value、`checkLowered`／
+`checkEmitOrder`／`checkEmittedBody`；`abortCompilation`／`alwaysAssert` 已经是 panic 型 ICE。
+本轮没有发现“用户能造出来却被 abort”的确认问题；`walkUnsupportedNote` 的 `else => abort` 由
+`check-walk-lockstep` 和 `check-tag-placement` 在构建期守住。
+
+各条修复后的共同验收：重建后 `BUILD OK`；Debug 677/677、`./work/run-unit.sh` 82/82、
+`./work/run-reject.sh` 99/99、`./work/gates.sh` 41/41；对应 `*-placement`／`*-reach` 事件逐项不变；
+新 abort 不在语料命中。先做会改变放置判据的三条（`buildSuspensionGraph`、`LocalAddressFlow.classify`、
+`zInstResultReadsStayInRun`），再做严格化（collect、冗余 contains、owner helper），
+`analyzeSpills` 的 void definition 先取证再定。
 
 ## 4. 复现命令
 
