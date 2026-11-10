@@ -182,8 +182,8 @@ fi
 if [ "${#FILTER[@]}" -eq 0 ]; then
     cat <<'EOF'
 
-Corpus-level per-task footprint (needs a full run with the lowering logged):
-  ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh -j16
+Corpus-level per-task footprint (needs a full per-case run with the lowering logged):
+  ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh
   python3 work/tools/instruments/frame-bytes.py "$(ls -td work/log/run-tests-* | head -1)"
   python3 work/tools/instruments/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
 EOF
