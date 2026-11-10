@@ -12242,8 +12242,8 @@ const RewriteContext = enum {
 /// Which cleanup body owns a body, if any. A cleanup is an entry domain of its own: the cancel arm
 /// enters it at most once per task, so a reader there is placed at the cleanup entry rather than by
 /// the drive-cycle question. The owner chain of a body nested inside the cleanup reaches the same
-/// cleanup body id.
-const CleanupOwner = union(enum) { not_cleanup, missing, body: u32 };
+/// cleanup body id. A broken chain is an internal invariant break, not a fourth answer.
+const CleanupOwner = union(enum) { not_cleanup, body: u32 };
 
 /// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
 /// its first member serves every reader, including readers inside loops the cleanup contains.
@@ -12332,16 +12332,10 @@ const BodyPrologue = struct {
                 if (user == arg_inst) continue;
                 if (!self.readerIsEmitted(user)) continue;
                 try readers.append(self.gpa, user);
-                const owner = if (self.readerBodyId(user)) |body_id|
-                    self.cleanupOwner(body_id)
-                else
-                    .missing;
+                const owner = self.cleanupOwner(self.readerBodyId(user));
                 switch (owner) {
                     .body => |cleanup_body_id| {
-                        const first_inst = self.firstBodyMember(cleanup_body_id) orelse {
-                            try prologue_readers.append(self.gpa, user);
-                            continue;
-                        };
+                        const first_inst = self.firstBodyMember(cleanup_body_id);
                         var group_index: ?usize = null;
                         for (cleanup_groups.items, 0..) |group, index| {
                             if (group.body_id == cleanup_body_id) {
@@ -12365,7 +12359,6 @@ const BodyPrologue = struct {
                             try plain_readers.append(self.gpa, user);
                         }
                     },
-                    .missing => try prologue_readers.append(self.gpa, user),
                 }
             }
             // A parameter with no emitted reader keeps its frame slot but costs no material: the
@@ -12381,21 +12374,19 @@ const BodyPrologue = struct {
             defer root_decisions.deinit(self.gpa);
             var fallback_to_prologue = false;
             for (cycle_readers.items) |user| {
-                const user_node = self.order_walk.pos_of.get(user) orelse {
-                    fallback_to_prologue = true;
-                    break;
-                };
+                const user_node = self.order_walk.pos_of.get(user) orelse
+                    abortCompilation("a parameter reader is not in the order walk: inst={d}", .{
+                        @intFromEnum(user),
+                    });
                 // Cleanup readers never reach this query: `rewriteStorage` places them at their own
-                // body entry, not by the cycle question. A container query that still answers null
-                // is an ordinary reader with no usable container.
-                const container = self.cycleContainer(user) orelse {
-                    fallback_to_prologue = true;
-                    break;
-                };
-                const container_node = self.order_walk.pos_of.get(container) orelse {
-                    fallback_to_prologue = true;
-                    break;
-                };
+                // body entry, not by the cycle question. A repeating reader always has an enclosing
+                // loop (or is the loop switch head), so a miss here is a body-tree/graph
+                // disagreement rather than a reader without a container.
+                const container = self.cycleContainer(user);
+                const container_node = self.order_walk.pos_of.get(container) orelse
+                    abortCompilation("a cycle container is not in the order walk: inst={d}", .{
+                        @intFromEnum(container),
+                    });
                 const roots = self.graph.driveRootSet(entry_root, user_node);
                 const root_count: u8 = switch (roots) {
                     .single => 1,
@@ -12575,87 +12566,121 @@ const BodyPrologue = struct {
     }
 
     /// The body a reader is emitted in. A lowered-try stand-in is not a body member, so its owner is
-    /// found by reversing `plan.try_lowered`; a user that is neither is not emitted and is treated
-    /// conservatively by the caller.
-    fn readerBodyId(self: *const BodyPrologue, user: Air.Inst.Index) ?u32 {
+    /// found by reversing `plan.try_lowered`. Callers take readers from `UsersIndex` and drop the
+    /// shapes the emitter skips, so every remaining reader is one of these two; a miss means the
+    /// body tree, the order walk and the index disagree.
+    fn readerBodyId(self: *const BodyPrologue, user: Air.Inst.Index) u32 {
         const body_tree = self.order_walk.body_tree;
         if (body_tree.body_of.get(user)) |body_id| return body_id;
         var try_it = self.order_walk.try_lowered.iterator();
         while (try_it.next()) |entry| {
             if (entry.value_ptr.flag == user or entry.value_ptr.payload == user) {
-                return body_tree.body_of.get(entry.key_ptr.*);
+                return body_tree.body_of.get(entry.key_ptr.*) orelse
+                    abortCompilation("a lowered try stand-in has no owning body: inst={d}", .{
+                        @intFromEnum(entry.key_ptr.*),
+                    });
             }
         }
-        return null;
+        abortCompilation("a parameter reader is neither a body member nor a lowered-try stand-in: inst={d}", .{
+            @intFromEnum(user),
+        });
     }
 
     /// The cleanup body that owns `body_id`, if any. A cleanup body is its own owner; a nested body
     /// reaches it through the owner chain, so a reader inside a loop inside a cleanup still answers
-    /// the same body. A broken owner chain is the conservative answer: the caller keeps the prologue
-    /// load, which dominates every reader.
+    /// the same body. The owner relation is a tree: a cycle, a missing owner, or an owner outside
+    /// the body table means the body tree and the walk disagree, which is not a placement answer.
     fn cleanupOwner(self: *const BodyPrologue, body_id: u32) CleanupOwner {
         const body_tree = self.order_walk.body_tree;
         var current = body_id;
         var steps: usize = 0;
         while (true) {
-            // The owner relation is acyclic. A cycle would be a body-tree bug; missing is the same
-            // fail-safe direction as a cycle (the prologue load dominates every reader).
-            if (steps > body_tree.bodies.items.len) return .missing;
+            if (@as(usize, current) >= body_tree.bodies.items.len) {
+                abortCompilation("body owner chain left the body table: body={d}", .{current});
+            }
+            if (steps > body_tree.bodies.items.len) {
+                abortCompilation("body owner chain does not terminate: body={d}", .{body_id});
+            }
             const info = body_tree.bodies.items[current];
             if (info.body_kind == .cleanup_body) return .{ .body = current };
             const owner = info.owner orelse return .not_cleanup;
-            current = body_tree.body_of.get(owner) orelse return .missing;
+            current = body_tree.body_of.get(owner) orelse
+                abortCompilation("a body owner is not a body member: body={d} owner={d}", .{
+                    current, @intFromEnum(owner),
+                });
             steps += 1;
         }
     }
 
-    /// The first member of a tabled body, or null when it holds none. A load placed at a cleanup
-    /// entry rides in front of this member, so `emitBody` lays it down before anything the cleanup
-    /// itself emits, a container's own labels included.
-    fn firstBodyMember(self: *const BodyPrologue, body_id: u32) ?Air.Inst.Index {
+    /// The first member of a tabled body. A load placed at a cleanup entry rides in front of this
+    /// member, so `emitBody` lays it down before anything the cleanup itself emits, a container's own
+    /// labels included. Callers ask only about a cleanup body that already has a reader, so the
+    /// body cannot be empty.
+    fn firstBodyMember(self: *const BodyPrologue, body_id: u32) Air.Inst.Index {
         const node = bodyEntry(self.order_walk, body_id);
-        if (node == no_node) return null;
+        if (node == no_node) {
+            abortCompilation("a body with a parameter reader has no first member: body={d}", .{body_id});
+        }
         return self.order_walk.order.items[node];
     }
 
     /// Whether one drive can execute this ordinary reader more than once. A cleanup reader never
     /// reaches this question: its body is entered at most once per task, and `rewriteStorage`
     /// places its load at the cleanup entry. The graph answers the loop question on emission edges:
-    /// a `@yield` cuts the back edge, a `zcall` does not. A missing graph node keeps the prologue
-    /// (the safe direction).
+    /// a `@yield` cuts the back edge, a `zcall` does not. The reader came from `UsersIndex`, so its
+    /// node exists; a miss is an internal invariant break.
     fn readerRepeatsWithinDrive(self: *BodyPrologue, user: Air.Inst.Index) bool {
-        const node = self.order_walk.pos_of.get(user) orelse return true;
+        const node = self.order_walk.pos_of.get(user) orelse
+            abortCompilation("a parameter reader is not in the order walk: inst={d}", .{
+                @intFromEnum(user),
+            });
         return self.graph.hasCycleWithinDrive(node);
     }
 
     /// The outermost cycle container that encloses the reader and can carry its preheader load.
-    /// `null` for a cleanup domain or for a reader no body-tree owner chain encloses. A loop-switch
-    /// head with no outer cycle is its own container: the member hook emits the load before the
-    /// switch's initial store and head label, and a dispatch jumps back past it.
-    fn cycleContainer(self: *const BodyPrologue, user: Air.Inst.Index) ?Air.Inst.Index {
+    /// A loop-switch head with no outer cycle is its own container: the member hook emits the load
+    /// before the switch's initial store and head label, and a dispatch jumps back past it. Callers
+    /// ask only about a reader the graph reports as repeating within one drive, so the answer is
+    /// always an enclosing loop (or the reader itself); a cleanup domain or a broken owner chain is
+    /// an internal invariant break.
+    fn cycleContainer(self: *const BodyPrologue, user: Air.Inst.Index) Air.Inst.Index {
         const body_tree = self.order_walk.body_tree;
-        var current = self.readerBodyId(user) orelse return null;
+        var current = self.readerBodyId(user);
         var container: ?Air.Inst.Index = null;
         var steps: usize = 0;
         while (true) {
-            if (steps > body_tree.bodies.items.len) return null;
+            if (@as(usize, current) >= body_tree.bodies.items.len) {
+                abortCompilation("body owner chain left the body table: body={d}", .{current});
+            }
+            if (steps > body_tree.bodies.items.len) {
+                abortCompilation("body owner chain does not terminate: inst={d}", .{@intFromEnum(user)});
+            }
             const info = body_tree.bodies.items[current];
             // A cleanup body is an entry domain of its own: the cancel arm enters it, and a
             // preheader in an ordinary body does not dominate that entry. Cleanup readers are
-            // classified before this query, so this guard only keeps an unexpected caller on the
-            // safe answer.
-            if (info.body_kind == .cleanup_body) return null;
+            // classified before this query, so reaching one here means the two classifications
+            // disagree.
+            if (info.body_kind == .cleanup_body) {
+                abortCompilation("a cleanup reader reached the cycle-container query: inst={d}", .{
+                    @intFromEnum(user),
+                });
+            }
             const owner = info.owner orelse break;
             switch (tagOf(self.sema, owner)) {
                 .loop, .loop_switch_br => container = owner,
                 else => {},
             }
-            current = body_tree.body_of.get(owner) orelse return null;
+            current = body_tree.body_of.get(owner) orelse
+                abortCompilation("a body owner is not a body member: body={d} owner={d}", .{
+                    current, @intFromEnum(owner),
+                });
             steps += 1;
         }
         if (container) |found| return found;
         if (tagOf(self.sema, user) == .loop_switch_br) return user;
-        return null;
+        abortCompilation("a reader that repeats within a drive has no enclosing loop container: inst={d}", .{
+            @intFromEnum(user),
+        });
     }
 
     /// Swap every use of `old` for `new` among the body's first `inst_count` instructions, then the

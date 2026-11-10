@@ -85,7 +85,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `d8942924f0a72eafbbbf4e027d94248a89ffdd468c1b8b25ec596fd43a39336b`
+指纹 `70564e08bfda9ca3eb856ecfa7c7efbfc932f70809ffe5ad723abd92625a62a7`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
@@ -103,6 +103,8 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 `zInstResultReadsStayInRun` 与 `valueContainerStaysOnStack` 的读侧改读 `UsersIndex`，容器投递侧读
 `OrderWalk.br_targets`；`countReads` 仍是 order walk 之前的逐定义扫描（call-result 表，注释已写明）。
 `placement-reach`／`local-address-reach`／`live-across-suspend-reach` 的每例计数逐项不变。
+形参 reader 分类中的 body／cleanup owner／首成员／cycle container 缺项是内部不变量（abort），
+序言回退只剩多根、容器在 root 之前与同 container 的 root 不一致。
 历史叙事注释已改为现在时；`%{d}` 只保留给直接打印 `Air.Inst.Index` 的两条 `self-check` 行，
 `@intFromEnum`／整数路径统一 `{d}`。
 这些改动不改变帧版式、ABI 或放置判据本身，不落在“只有 Release* 才现形”的危险类，所以 ReleaseSafe／

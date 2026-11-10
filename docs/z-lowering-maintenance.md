@@ -163,12 +163,13 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `BodyPrologue.cleanupOwner`：沿 body-tree 属主链找到 `.cleanup_body`，返回 cleanup body id；
   `rewriteStorage` 按 body id 分组 reader，在该 body 的**首成员**挂一条共享 load
   （`loads_by_user[first_inst]`）。cleanup 只由 cancel arm 进入一次，不查 owning zcall site 的
-  环频率，也不因 cleanup 内部循环退回序言。cleanup body 或首成员缺失才退回序言。
+  环频率，也不因 cleanup 内部循环退回序言。cleanup body 与首成员是分类不变量，缺失即 abort。
 - `BodyPrologue.readerRepeatsWithinDrive`：只服务非 cleanup reader，`hasCycleWithinDrive` 答同
-  drive 环；`cycleContainer` 取最外层 `.loop`／`.loop_switch_br`，cleanup 域返回 null 只是防御
-  （cleanup reader 在分类时已离开这条路径）。
+  drive 环；`cycleContainer` 取最外层 `.loop`／`.loop_switch_br`。cleanup 域、缺 body、属主链断/环
+  都是内部不变量（`abortCompilation`），不是可回退的答案。
 - 放置四态：reader 旁、cleanup entry、容器 preheader、序言；preheader 只在单根且容器在该根之后，
-  多根／根在容器内／图或属主缺失退回序言。
+  多根／根在容器内／同 container 的 root 不一致退回序言；图节点、属主链、首成员缺失一律 abort。
+  `readerIsEmitted` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退。
 - `rewriteStorage` 的序言 all-uses sweep（`redirectUses`）只能在**全部**放置之后跑：它收的是
   users index 没报出来的引用，放在中间会把 cleanup 组／容器 preheader 的 reader 先改到序言 load，
   后续 `redirectRead` 找不到引用（它已用 `alwaysAssert` 要求确实替换一个），load 变死而事件仍报

@@ -144,7 +144,8 @@ cleanup 读不在普通控制流的射程内，读到的是上一次 run 留下�
   body id，`rewriteStorage` 按 body id 分组，在首成员前挂一条共享 load
   （`loads_by_user[first_inst]`，`emitBody` 的成员钩子发射），重定向该 body 的全部 reader。
   owning zcall site 是否在环上、cleanup 内部是否有循环，都不改变这个落点。
-- cleanup body 或首成员缺失才退回序言；`readerRepeatsWithinDrive` 只服务非 cleanup reader。
+- cleanup body 与首成员是分类不变量；属主链断/环是内部不变量（abort），不是序言回退。
+  `readerRepeatsWithinDrive` 只服务非 cleanup reader。
 - lowered-try 的 stand-in 没有 `body_of`，`readerBodyId` 反查 `plan.try_lowered` 找到 try 的
   body，再判 cleanup。
 - `cycleContainer` 对 cleanup 域返回 null 只是防御：cleanup reader 在分类时已离开这条路径。
