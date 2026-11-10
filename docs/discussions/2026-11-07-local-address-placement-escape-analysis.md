@@ -52,7 +52,7 @@ z 的语义：多给帧槽只是多几个字节，漏给才是静默错值。
 
 对一个 `.alloc` 局部 `origin`：
 
-1. `origin` 不在 order walk ⇒ `not_laid_down`，进帧。
+1. `origin` 不在 order walk ⇒ 内部不变量破（`abortCompilation`），不是提升理由。
 2. 从 `origin` 出发，沿**可追踪派生**与**值级载体**做闭包，得到所有“基于该局部的地址值”。
 3. 对闭包中的每个 use 分类：
    * **access**：通过该地址读写 `origin` 存储；
@@ -328,14 +328,14 @@ else if (useIsLoopCarried(order_walk, use, .{ .local = origin })) note(.loop_car
 
 ### 违规记录的优先级
 
-`LocalPromotionReason` 现在是三条，语义是：
+`LocalPromotionReason` 现在是两条，语义是：
 
-* `not_laid_down`：origin 或闭包中的值不在 order walk；
 * `address_outlives_run`：任一 escape；
 * `crosses_suspend`：access/drive_arg 与 origin 不在同一个 run（含回边携带）。
 
 漏参考与读不懂的操作数不是 reason：`buildUsersIndex` 在放置前就拒绝整个 body
-（`emit-verify-missed-ref`／`operand-walk`）。
+（`emit-verify-missed-ref`／`operand-walk`）。origin 或闭包中的值不在 order walk 里也不是
+reason：那是 body 收集与走查不一致的内部不变量，`abortCompilation` 报 ICE。
 
 reason 取所有违规中 **use 指令号最小** 的那一条，保证日志稳定；同一条 use 同时命中
 escape 与层 1 判据时，escape 优先（它无条件进帧）。其余命中仍走

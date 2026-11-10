@@ -8074,10 +8074,6 @@ fn analyzeSpills(
 /// counts can say which rule costs what: a rule that blocks nothing is free, and a rule that blocks
 /// most locals is the one whose necessity is worth proving.
 const LocalPromotionReason = enum {
-    /// The order walk laid down no node for the local or for a use of it: the instruction is not a
-    /// member of a tabled body (a stand-in the lowering built, or an instruction appended after the
-    /// walk), so no run can be shown to hold its storage and the frame keeps it.
-    not_laid_down,
     /// A suspension runs between the storage the local establishes and an access to it, so the frame
     /// is the only storage that outlives the access. The question is asked of the emitted control-flow
     /// graph, which sees both shapes: a suspension in emission order between the two, and one the loop
@@ -8217,9 +8213,14 @@ const LocalAddressFlow = struct {
     /// its own fresh storage, which is why the graph query starts there and cuts every path that comes
     /// back through it.
     fn checkRun(self: *LocalAddressFlow, use_inst: Air.Inst.Index) void {
+        // Every caller hands in an instruction the walk laid down: the order list itself, or a
+        // reader the users index reported (that index only holds laid-down users). A miss means the
+        // body collection and the walk disagree, which is an internal invariant break, not a shape
+        // whose storage should be promoted.
         if (!self.order_walk.pos_of.contains(use_inst)) {
-            self.note(.not_laid_down, use_inst);
-            return;
+            abortCompilation("local address flow saw a use outside the order walk: inst={d}", .{
+                @intFromEnum(use_inst),
+            });
         }
         const separation = self.graph.separation(&self.order_walk.pos_of, self.local_inst, use_inst);
         if (separation == .back_edge) {
@@ -8571,7 +8572,15 @@ fn localPromotionReason(
     walker: *RefReader,
     local_inst: Air.Inst.Index,
 ) Zcu.SemaError!?LocalPromotionReason {
-    if (!order_walk.pos_of.contains(local_inst)) return .not_laid_down;
+    // `local_insts` is collected from the body tree, and a successful order walk records every
+    // member of every body it collects: main, each cleanup body, and each container child. A miss
+    // means the collection and the walk disagree, so fail loudly instead of framing the local for a
+    // reason the analysis cannot name.
+    if (!order_walk.pos_of.contains(local_inst)) {
+        abortCompilation("an alloc collected from a body is outside the order walk: inst={d}", .{
+            @intFromEnum(local_inst),
+        });
+    }
     var flow = try LocalAddressFlow.init(sema, order_walk, graph, walker, local_inst);
     defer flow.deinit();
     try flow.run();

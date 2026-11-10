@@ -9,8 +9,8 @@
 > **后续判据**：2026-11-07 起 `localUseIsPlainAccess` 已被 `LocalAddressFlow` 的地址闭包取代；
 > 段号、`loop_carried`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore` 与“写前屏障”判据也已在
 > 2026-11-09 退役，跨挂起问题改由发射序控制流图的 `separation` 回答。本文 §1–§3 与 §7 里出现的
-> 这些旧名字和“六条规则”都是**当时的机制记录**，不是现行代码；现行 `LocalPromotionReason` 是三条
-> （`not_laid_down`／`crosses_suspend`／`address_outlives_run`）。
+> 这些旧名字和“六条规则”都是**当时的机制记录**，不是现行代码；现行 `LocalPromotionReason` 是两条
+> （`crosses_suspend`／`address_outlives_run`），alloc/使用不在 order walk 是内部不变量（abort）。
 > 现行规则见 `z-spec.md` §3.1、`LocalAddressFlow` 与 `SuspensionGraph.separation`，扩展步骤见
 > `docs/z-lowering-maintenance.md`，读数见 `perf-baseline.md` §2.19。
 
@@ -492,7 +492,7 @@ if (run.spill.total_count > 0) {
 
 ## 5. 两侧的对照
 
-> 下表是当时的对照；现行 locals 判据是 `LocalPromotionReason` 三条（见 `z-spec.md` §3.1），
+> 下表是当时的对照；现行 locals 判据是 `LocalPromotionReason` 两条（见 `z-spec.md` §3.1），
 > spills 判据是 `SuspensionGraph.separation`。表中“发布即进帧”与“屏障”也是当时的口径。
 
 | 问题 | locals | spills |
@@ -667,8 +667,8 @@ spills-placement.frame_bytes = frame-bytes: spills
 ## 8. 源码锚点
 
 - `OrderWalk`：`walk`（body 成员与顺序）、`record`（`pos_of`／order）、`pos_of`、`users`。
-- `localPromotionReason` / `LocalPromotionReason`：locals 的三条规则（`not_laid_down`／`crosses_suspend`／
-  `address_outlives_run`）。
+- `localPromotionReason` / `LocalPromotionReason`：locals 的两条规则（`crosses_suspend`／
+  `address_outlives_run`）；不在走查里是内部不变量（abort）。
 - `LocalAddressFlow` / `AddressState` / `classify` / `decide`：地址派生闭包与层 2 捕获上界。
 - `SuspensionGraph.separation`：跨挂起判定（取代段号与回边子句）。
 - `analyzeSpills` / `SpillPlan`：spill 集合、类型门槛与 `total_count` 分母。

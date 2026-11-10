@@ -254,13 +254,14 @@ Frame(f) = {
 
 #### 3.1 帧内提升判据与帧版式不变量（判据裁定：发射序 CFG 的跨挂起可达性，2026-11-09）
 
-**提升判据（“按需提升”的可执行口径）**：`alloc` 仅在下列三条**全部不成立**时留在**栈**上，否则进帧 ——
-① 走查没有为它或它的某个使用记下发身节点（`not_laid_down`：不属于任何被走查 body 的指令没有 run）；
-② 没有任何由它派生的存储访问与它不在**同一个 run** 内（`crosses_suspend`）；③ 没有任何地址逃逸到分析跟不上的
+**提升判据（“按需提升”的可执行口径）**：`alloc` 仅在下列两条**全部不成立**时留在**栈**上，否则进帧 ——
+① 没有任何由它派生的存储访问与它不在**同一个 run** 内（`crosses_suspend`）；② 没有任何地址逃逸到分析跟不上的
 持有者（`address_outlives_run`：普通调用/`zcall` 实参、`return`、写进别的存储、`asm`、atomic 家族、无法追踪的
 整数运算等）。**语义边界**：局部进帧是**跨挂起存活的必然**，不是“分析尚未完成”；栈局部只在
 “其地址不跨挂起”时可证。漏参考与读不懂的操作数不是提升理由：`buildUsersIndex` 在放置前就拒绝整个 body
-（`emit-verify-missed-ref`／`operand-walk`），它们到不了放置。
+（`emit-verify-missed-ref`／`operand-walk`），它们到不了放置。`alloc` 或它的某个使用不在 order walk 里也不是
+理由：`local_insts` 来自 body tree，成功走查记录 main、每个 cleanup body 与每个容器子体的全部成员；两者不一致
+是 body 收集与走查的内部不变量破，`abortCompilation` 报 ICE，而不是静默进帧。
 
 “同一个 run”是**发射序控制流图上的可达性**，不是写入位置上的段号比较：从定义的可用点出发（`zcall` 结果与
 `@yield` resume 值从续点起算，它自己那次挂起不算），沿发射器将要放下的边前进、**不经过任何挂起点**所能到达的
@@ -269,13 +270,13 @@ Frame(f) = {
 没有普通指令可达它，读到的是上一次 run 留下的值）。定义自己若在同一环上重新执行，它送的是**新**值，绕回定义
 的路径不算跨挂起。
 
-第 ③ 条按**地址派生闭包**判定：从 `alloc` 出发，沿指针运算、字段/切片、`@ptrCast`/`@alignCast`、
+第 ② 条按**地址派生闭包**判定：从 `alloc` 出发，沿指针运算、字段/切片、`@ptrCast`/`@alignCast`、
 optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返、块结果（`br` 的操作数交给块，块的
 结果就是后续消费者的名字）等可追踪派生传播；只有派生后的真实存储访问
-（`load`/`store`/`ptr_elem_val`/`slice_elem_val`/`memset`/`memcpy` 等）和 drive 实参过第 ② 条。
-派生指令本身若与 alloc 之间隔着挂起，也是一次跨 run 的地址观察，按第 ② 条进帧（零宽地址的稳定性即此形状）。
+（`load`/`store`/`ptr_elem_val`/`slice_elem_val`/`memset`/`memcpy` 等）和 drive 实参过第 ① 条。
+派生指令本身若与 alloc 之间隔着挂起，也是一次跨 run 的地址观察，按第 ① 条进帧（零宽地址的稳定性即此形状）。
 读不懂的 tag、追不到的派生和任何存储发布仍然一律进帧，这是没有形式化健全性证明时的 fail-closed 边界。
-`@spawn`/`@resume`/`@cancel` 的用户操作数按 §6.7 第 8 条归为 drive 实参，不再一律触发第 ③ 条；
+`@spawn`/`@resume`/`@cancel` 的用户操作数按 §6.7 第 8 条归为 drive 实参，不再一律触发第 ② 条；
 跨 run 使用仍是 UB，放置只承诺本次 drive。
 
 **帧版式不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后按 `params → locals → spills → child` **组秩递增**

@@ -131,14 +131,15 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 ### 2.7 改 reason / log
 
-`LocalPromotionReason` 只有三条：`not_laid_down`、`crosses_suspend`、`address_outlives_run`。漏参考与
-读不懂的操作数不是 reason：`buildUsersIndex` 在放置前就拒绝整个 body（`emit-verify-missed-ref` /
-`operand-walk`）。理由与词表由 `log-schema` 的 `PROMOTION_REASONS` 锁定：enum 成员、至少一处 `.note`
-生产者与词表三者相等。
+`LocalPromotionReason` 只有两条：`crosses_suspend`、`address_outlives_run`。漏参考与读不懂的操作数
+不是 reason：`buildUsersIndex` 在放置前就拒绝整个 body（`emit-verify-missed-ref` / `operand-walk`）。
+`alloc` 或它的使用不在 order walk 里也不是 reason：那是 body 收集与走查不一致的内部不变量，
+`abortCompilation` 报 ICE。理由与词表由 `log-schema` 的 `PROMOTION_REASONS` 锁定：enum 成员、
+每个成员至少一处 `.note` 生产者与词表三者相等。
 
 必须同步：
 
-- 新 reason 不得为了日志方便而增加；先证明现有三条无法表达，再改 `log-schema`、门与所有读日志的工具。
+- 新 reason 不得为了日志方便而增加；先证明现有两条无法表达，再改 `log-schema`、门与所有读日志的工具。
 - `local-promotion:` / `local-promotion-also:` 的字段与 `alloc-placement` 计数同批改；
   `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`separation == .back_edge`）。
 - 改事件名或字段前先改 gate 与解析器，再改代码；否则门会以“解析不到”而不是“行为变了”报红。
@@ -203,7 +204,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | “先 record-only / shadow 门对照” | 已退役 | 用真实钉子与精确计数；一次性对照日志可以临时加，收口前删除，不留成门 |
 | “新增 tag 只加分类、不加正反钉” | 禁止 | 分类与正反钉同批落地；未知形状保持 `escape`/`unknown` |
 | “`OrderWalk` 必须与 emitter 同步下降” | **仍有效** | 由 `check-body-container-lockstep.py`、`check-walk-lockstep.py` 与容器/终止符门守 |
-| 六条 promotion reason | 已退役 | 三条：`not_laid_down` / `crosses_suspend` / `address_outlives_run`；漏参考与读不懂的操作数在 `buildUsersIndex` 放置前拒绝 |
+| 六条 promotion reason | 已退役 | 两条：`crosses_suspend` / `address_outlives_run`；漏参考与读不懂的操作数在 `buildUsersIndex` 放置前拒绝，alloc/使用不在走查里是内部不变量（abort） |
 
 ## 4. 收口清单
 

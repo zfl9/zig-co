@@ -85,17 +85,19 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `0a9e4fab1321d867fd0fa772fe50895f41c03920a1fd8ba54b399045ac40034e`
+指纹 `d8942924f0a72eafbbbf4e027d94248a89ffdd468c1b8b25ec596fd43a39336b`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
 `./work/run-reject.sh` **99/99 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
 本指纹上的门 `zfn-param-load` 有 15 个 pin（含 `zfn-param-cleanup-two-params`），每个 pin 的每条
 形参 load 都必须有使用者（死 load 即红）；序言 all-uses sweep 排在全部放置之后。promotion 分类
-收敛为三条可达理由（`not_laid_down`／`crosses_suspend`／`address_outlives_run`）；`log-schema`
+收敛为两条可达理由（`crosses_suspend`／`address_outlives_run`）；alloc 或使用不在 order walk 是
+内部不变量（`abortCompilation`），不是 reason；`log-schema`
 同时正向与反向检查事件／字段，并把 `failure-handling.md` 的「诊断」段与 `EVENTS` 对账，
 `logLoweredAirViolation` 的 call-site `fmt` 也受检；`sweep-gate-teeth.sh` 32/32（含 helper fmt 与
-文档表两条新 mutation）。`no_segment` 更名 `not_laid_down`，`local-no-segment` 事件删除（详见
+文档表两条新 mutation）。`no_segment`／`not_laid_down` 判据删除（不在走查 → `abortCompilation`），
+`local-no-segment` 事件删除（详见
 `closed-issues.md` 的「序言 all-uses sweep 排在全部放置之后」「promotion 分类收口」与
 「log-schema 双向 membership 与文档表对账」，以及 `perf-baseline.md` §2.25）。
 `zInstResultReadsStayInRun` 与 `valueContainerStaysOnStack` 的读侧改读 `UsersIndex`，容器投递侧读

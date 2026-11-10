@@ -77,7 +77,7 @@ EVENTS = {
 SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
 # The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
 # producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
-PROMOTION_REASONS = {"not_laid_down", "crosses_suspend", "address_outlives_run"}
+PROMOTION_REASONS = {"crosses_suspend", "address_outlives_run"}
 PROMOTION_ENUM = re.compile(r"const LocalPromotionReason = enum \{(.*?)\n\};", re.S)
 PROMOTION_MEMBER = re.compile(r"^ {4}([a-z_][a-z0-9_]*),$", re.M)
 PROMOTION_PRODUCER = re.compile(r"\.note\(\.([a-z_][a-z0-9_]*)\b")
@@ -273,9 +273,7 @@ def check_promotion_reasons(text, problems):
     """The declared reasons, their producers and the vocabulary must be one set.
 
     A member with no producer is a name the counts can never print, and a producer outside the
-    vocabulary is a reason no reader of the schema was told about. `not_laid_down` is also returned
-    directly for a definition outside the walk, so the `.note` call only has to cover the use-side
-    hit; the two paths together are what makes the member reachable.
+    vocabulary is a reason no reader of the schema was told about.
     """
     match = PROMOTION_ENUM.search(text)
     if match is None:
