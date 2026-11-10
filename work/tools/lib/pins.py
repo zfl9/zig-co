@@ -30,8 +30,13 @@ from repo import REPO_ROOT, anchor
 # several gates at once. Asking for the engine default would put every pin of every concurrent gate
 # in flight and oversubscribe the box; under that load a compile can be killed and its verdict lost,
 # which reads as a pin failure that is not one. A quarter of the cores under the pool's own bounds
-# (work/gates.sh) keeps the inner and the outer layer in proportion on a machine of any size.
-JOBS = max(2, min(4, (os.cpu_count() or 1) // 4))
+# (work/gates.sh) keeps the inner and the outer layer in proportion on a machine of any size. The
+# count must be the same one `nproc` reports: a cpuset-limited run may expose fewer CPUs than
+# `os.cpu_count()` names, and the two layers would then disagree about the machine they share.
+CPU_COUNT = (
+    len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+)
+JOBS = max(2, min(4, CPU_COUNT // 4))
 
 
 @dataclasses.dataclass(frozen=True)

@@ -3721,10 +3721,12 @@ const InstTable = struct {
 };
 
 /// Reverse edges of the operand walk: for each instruction, the instructions whose operand list
-/// names it. The spill analysis and the two placement passes ask "which instructions read this
-/// definition"; one build answers all three. The walk is the one the callers used, so an operand it
-/// does not report yields no edge -- `buildUsersIndex` is where that reach is checked. The
-/// call-result table's `countReads` runs before the order walk and keeps its own body-tree scan.
+/// names it. Every placement consumer asks "which instructions read this definition" -- the spill
+/// analysis, the address-flow closure, the delivery placements (call result, value container, yield
+/// value), the parameter prologue's readers, and `emitSpills` -- and one build answers all of them.
+/// The walk is the one those callers used, so an operand it does not report yields no edge --
+/// `buildUsersIndex` is where that reach is checked. The call-result table's `countReads` runs before
+/// the order walk and is the one per-definition body-tree scan left.
 const UsersIndex = struct {
     lists: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
 
@@ -6741,7 +6743,7 @@ const OrderWalk = struct {
     users: UsersIndex = .{},
     /// Reverse of `br.block_inst` over the recorded order: which branches target each container. The
     /// operand index stops at `Ref` fields, so a branch that writes a container's slot by naming it
-    /// as its target has no edge there; `valueContainerStaysOnStack` needs those deliveries.
+    /// as its target has no edge there; `valueContainerReadsStayInRun` needs those deliveries.
     br_targets: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
     /// First member of each body as a node id (an index into `order`), and the link from an
     /// instruction to the next member of its own body. The control-flow graph reads these instead of
@@ -7943,8 +7945,9 @@ fn lowerTries(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     return .{ .ok = {} };
 }
 /// Build the reverse-edge index (`UsersIndex`) with the operand walk, one walk per instruction.
-/// The spill analysis and the two placement passes consume it; the call-result table's `countReads`
-/// runs before the order walk, so its body-tree scan stays the one pre-index consumer.
+/// Every placement consumer reads it -- the spill analysis, the address-flow closure, the delivery
+/// placements, the parameter prologue and `emitSpills`; the call-result table's `countReads` runs
+/// before the order walk, so its body-tree scan stays the one pre-index consumer.
 ///
 /// Two checks keep that substitution honest. The walk's own unmodeled result (`ok = false`) fails: an
 /// instruction whose operands the walk cannot enumerate has no edges here, and a missing edge is a
@@ -8084,7 +8087,14 @@ const LocalPromotionReason = enum {
     /// operation, or an integer operation that loses provenance. The storage has to be where the
     /// holder looks, wherever the address went. A drive argument is not in this set: it is checked
     /// against the drive's own run, and a later-run use is UB under spec 6.7.
-    address_outlives_run,
+    address_escape,
+};
+
+/// Where a local's storage lives, with the reason a frame placement carries. The union makes the two
+/// invalid shapes -- stack with a reason, frame without one -- unrepresentable.
+const LocalPlacement = union(enum) {
+    stack,
+    frame: LocalPromotionReason,
 };
 
 /// The shape a tracked value carries. An address is a pointer the analysis can still name; a
@@ -8133,21 +8143,77 @@ fn cellState(state: AddressState) ?AddressState {
     };
 }
 
+/// The drive-argument table of every `z_spawn` in the order walk, decoded once and shared by every
+/// local's flow. The inner call is Sema's argument table rather than a member of a walked body, so
+/// `UsersIndex` has no edge for it; without this table each flow would rescan the whole order and
+/// re-decode the same payloads. `checkSpawnArgs` consults `sites`, and `classify` consults
+/// `first_calls` to tell a drive argument from an ordinary call argument.
+const SpawnSites = struct {
+    const Site = struct {
+        site: Air.Inst.Index,
+        /// Instruction-index arguments of the inner call, in AIR order. A constant ref has no index
+        /// and cannot be tracked, so it is dropped here.
+        drive_args: []const Air.Inst.Index,
+    };
+
+    sites: std.ArrayListUnmanaged(Site) = .empty,
+    first_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+
+    fn collect(self: *SpawnSites, sema: *Sema, order_walk: *const OrderWalk) Zcu.SemaError!void {
+        const gpa = sema.gpa;
+        const tags = sema.air_instructions.items(.tag);
+        const datas = sema.air_instructions.items(.data);
+        for (order_walk.order.items) |site| {
+            if (tags[@intFromEnum(site)] != .z_spawn) continue;
+            const spawn = airViewOf(sema).extraData(
+                Air.ZSpawn,
+                datas[@intFromEnum(site)].ty_pl.payload,
+            ).data;
+            const first_call = spawn.first_call.toIndexAllowNone() orelse continue;
+            try self.first_calls.put(gpa, first_call, {});
+            const tag = tags[@intFromEnum(first_call)];
+            if (tag != .call and tag != .call_always_tail and tag != .call_never_tail and
+                tag != .call_never_inline) continue;
+            const call = airViewOf(sema).extraData(
+                Air.Call,
+                datas[@intFromEnum(first_call)].pl_op.payload,
+            );
+            var args: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            errdefer args.deinit(gpa);
+            for (0..call.data.args_len) |k| {
+                const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[call.end + k]);
+                const arg = arg_ref.toIndexAllowNone() orelse continue;
+                try args.append(gpa, arg);
+            }
+            const owned = try args.toOwnedSlice(gpa);
+            self.sites.append(gpa, .{ .site = site, .drive_args = owned }) catch |err| {
+                gpa.free(owned);
+                return err;
+            };
+        }
+    }
+
+    fn deinit(self: *SpawnSites, gpa: std.mem.Allocator) void {
+        for (self.sites.items) |site| gpa.free(site.drive_args);
+        self.sites.deinit(gpa);
+        self.first_calls.deinit(gpa);
+    }
+};
+
 /// Walk the address derivations of one local and decide whether every storage access stays in the
 /// local's run. The closure is a worklist over the reverse-edge index; a value is queued when it
-/// first becomes tracked, and a use is classified against the tracked operand that reached it.
+/// first becomes tracked, and a use is classified against the tracked operand that reached it. The
+/// spawn drive-argument table is decoded once by `SpawnSites` and shared by every local's flow.
 /// Unknown shapes and every role the table cannot name fall back to `escape`: this analysis can only
 /// cost frame bytes, never leave a stack address a later run can read.
 const LocalAddressFlow = struct {
     sema: *Sema,
     order_walk: *const OrderWalk,
     graph: *SuspensionGraph,
+    spawn_sites: *const SpawnSites,
     walker: *RefReader,
     local_inst: Air.Inst.Index,
     states: std.AutoHashMapUnmanaged(Air.Inst.Index, AddressState) = .empty,
-    /// The inner calls owned by a `z_spawn`; their argument table is the drive-argument table, so
-    /// a local reaching one is a drive use rather than an ordinary call.
-    spawn_first_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     worklist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     fired: std.EnumSet(LocalPromotionReason) = .initEmpty(),
@@ -8158,6 +8224,7 @@ const LocalAddressFlow = struct {
         sema: *Sema,
         order_walk: *const OrderWalk,
         graph: *SuspensionGraph,
+        spawn_sites: *const SpawnSites,
         walker: *RefReader,
         local_inst: Air.Inst.Index,
     ) Zcu.SemaError!LocalAddressFlow {
@@ -8165,29 +8232,17 @@ const LocalAddressFlow = struct {
             .sema = sema,
             .order_walk = order_walk,
             .graph = graph,
+            .spawn_sites = spawn_sites,
             .walker = walker,
             .local_inst = local_inst,
         };
         try flow.states.put(sema.gpa, local_inst, .address);
         try flow.worklist.append(sema.gpa, local_inst);
-        const tags = sema.air_instructions.items(.tag);
-        const datas = sema.air_instructions.items(.data);
-        for (order_walk.order.items) |site| {
-            if (tags[@intFromEnum(site)] != .z_spawn) continue;
-            const spawn = airViewOf(sema).extraData(
-                Air.ZSpawn,
-                datas[@intFromEnum(site)].ty_pl.payload,
-            ).data;
-            if (spawn.first_call.toIndexAllowNone()) |first_call| {
-                try flow.spawn_first_calls.put(sema.gpa, first_call, {});
-            }
-        }
         return flow;
     }
 
     fn deinit(self: *LocalAddressFlow) void {
         self.states.deinit(self.sema.gpa);
-        self.spawn_first_calls.deinit(self.sema.gpa);
         self.worklist.deinit(self.sema.gpa);
         self.collected.deinit(self.sema.gpa);
     }
@@ -8200,7 +8255,7 @@ const LocalAddressFlow = struct {
         const replace = if (self.first_use) |first| blk: {
             if (use_index < first) break :blk true;
             if (use_index > first) break :blk false;
-            break :blk self.first_reason != .address_outlives_run and reason == .address_outlives_run;
+            break :blk self.first_reason != .address_escape and reason == .address_escape;
         } else true;
         if (replace) {
             self.first_reason = reason;
@@ -8233,7 +8288,7 @@ const LocalAddressFlow = struct {
 
     fn merge(self: *LocalAddressFlow, result: Air.Inst.Index, state: AddressState) Zcu.SemaError!void {
         if (self.states.get(result)) |existing| {
-            if (existing != state) self.note(.address_outlives_run, result);
+            if (existing != state) self.note(.address_escape, result);
             return;
         }
         try self.states.put(self.sema.gpa, result, state);
@@ -8274,7 +8329,7 @@ const LocalAddressFlow = struct {
         switch (tagged) {
             .z_spawn, .z_resume, .z_cancel => return .{ .drive_arg = true },
             .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-                if (self.spawn_first_calls.contains(user)) return .{ .drive_arg = true };
+                if (self.spawn_sites.first_calls.contains(user)) return .{ .drive_arg = true };
                 return .{ .escape = true };
             },
             .z_call,
@@ -8489,34 +8544,19 @@ const LocalAddressFlow = struct {
         }
     }
 
-    /// Check the first-drive call table, which the users index cannot see: the inner `.call` is
-    /// Sema's argument table, not a member of any walked body. The z_spawn itself carries the other
-    /// drive operands (allocator, allocation, ctx, init args) and reaches them through `users`.
+    /// Check the drive-argument table, which the users index cannot see: the inner `.call` is Sema's
+    /// argument table, not a member of any walked body. `SpawnSites` decodes it once for every local,
+    /// so this pass visits only spawn sites and their drive arguments. The z_spawn itself carries the
+    /// other drive operands (allocator, allocation, ctx, init args) and reaches them through `users`.
     /// A new z primitive whose operands live outside its own instruction needs the same treatment:
-    /// scan it here or teach `UsersIndex` about it. `Air.Call` and `Air.ZSpawn` payloads move with
-    /// the AIR lockstep gate, and a case with an address in such an operand must prove the address
-    /// leaves the stack.
-    fn checkSpawnArgs(self: *LocalAddressFlow) Zcu.SemaError!void {
-        const tags = self.sema.air_instructions.items(.tag);
-        const datas = self.sema.air_instructions.items(.data);
-        for (self.order_walk.order.items) |site| {
-            if (tags[@intFromEnum(site)] != .z_spawn) continue;
-            const spawn = airViewOf(self.sema).extraData(
-                Air.ZSpawn,
-                datas[@intFromEnum(site)].ty_pl.payload,
-            ).data;
-            const first_call = spawn.first_call.toIndexAllowNone() orelse continue;
-            if (tags[@intFromEnum(first_call)] != .call and
-                tags[@intFromEnum(first_call)] != .call_always_tail and
-                tags[@intFromEnum(first_call)] != .call_never_tail and
-                tags[@intFromEnum(first_call)] != .call_never_inline) continue;
-            const call_payload = datas[@intFromEnum(first_call)].pl_op.payload;
-            const call = airViewOf(self.sema).extraData(Air.Call, call_payload);
-            for (0..call.data.args_len) |k| {
-                const arg_ref: Air.Inst.Ref = @enumFromInt(self.sema.air_extra.items[call.end + k]);
-                const arg = arg_ref.toIndexAllowNone() orelse continue;
-                if (self.states.get(arg) == null) continue;
-                self.checkRun(site);
+    /// teach `SpawnSites` about it or teach `UsersIndex` about it. `Air.Call` and `Air.ZSpawn`
+    /// payloads move with the AIR lockstep gate, and a case with an address in such an operand must
+    /// prove the address leaves the stack.
+    fn checkSpawnArgs(self: *LocalAddressFlow) void {
+        for (self.spawn_sites.sites.items) |site| {
+            for (site.drive_args) |arg| {
+                if (!self.states.contains(arg)) continue;
+                self.checkRun(site.site);
             }
         }
     }
@@ -8529,7 +8569,7 @@ const LocalAddressFlow = struct {
             while (users.next()) |user| {
                 const decision = try self.classify(tracked, user);
                 if (decision.access or decision.drive_arg) self.checkRun(user);
-                if (decision.escape) self.note(.address_outlives_run, user);
+                if (decision.escape) self.note(.address_escape, user);
                 if (decision.derive) |state| {
                     // A derivation in a later run observes the local's address after the run
                     // that declared it ended. That is the zero-width address-stability case
@@ -8540,14 +8580,14 @@ const LocalAddressFlow = struct {
                 }
             }
         }
-        try self.checkSpawnArgs();
+        self.checkSpawnArgs();
     }
 
-    /// Return why the local is promoted, or null when every rule held. The reported reason is the
-    /// first use by instruction index; an escape wins a tie because it moves the local into the frame
-    /// without any crossing question (see `note`).
-    fn decide(self: *LocalAddressFlow) ?LocalPromotionReason {
-        const reason = self.first_reason orelse return null;
+    /// Return the placement the closure reached: `.stack` when no rule held, `.frame` with the first
+    /// reported reason otherwise. The reason is the first use by instruction index; an escape wins a
+    /// tie because it moves the local into the frame without any crossing question (see `note`).
+    fn decide(self: *LocalAddressFlow) LocalPlacement {
+        const reason = self.first_reason orelse return .stack;
         var fired_it = self.fired.iterator();
         while (fired_it.next()) |hidden| {
             if (hidden == reason) continue;
@@ -8555,23 +8595,25 @@ const LocalAddressFlow = struct {
                 @intFromEnum(self.local_inst), @tagName(reason), @tagName(hidden),
             });
         }
-        return reason;
+        return .{ .frame = reason };
     }
 };
 
-/// Why a local is promoted into the coroutine frame, or null when it may keep its stack home.
+/// Place a local: `.stack` when the address-flow closure finds no reason to promote it, `.frame`
+/// with the reason otherwise.
 ///
 /// The decision is the address-flow closure above: every storage access reached from the local has to
 /// share one run with the storage the allocation establishes, and every other role either derives
 /// another address/carrier or escapes to a holder the analysis cannot follow. A missed promotion
 /// leaves a stack address a resumed run can read, so the classification table fails closed.
-fn localPromotionReason(
+fn localPlacement(
     sema: *Sema,
     order_walk: *const OrderWalk,
     graph: *SuspensionGraph,
+    spawn_sites: *const SpawnSites,
     walker: *RefReader,
     local_inst: Air.Inst.Index,
-) Zcu.SemaError!?LocalPromotionReason {
+) Zcu.SemaError!LocalPlacement {
     // `local_insts` is collected from the body tree, and a successful order walk records every
     // member of every body it collects: main, each cleanup body, and each container child. A miss
     // means the collection and the walk disagree, so fail loudly instead of framing the local for a
@@ -8581,7 +8623,7 @@ fn localPromotionReason(
             @intFromEnum(local_inst),
         });
     }
-    var flow = try LocalAddressFlow.init(sema, order_walk, graph, walker, local_inst);
+    var flow = try LocalAddressFlow.init(sema, order_walk, graph, spawn_sites, walker, local_inst);
     defer flow.deinit();
     try flow.run();
     return flow.decide();
@@ -8682,7 +8724,7 @@ test "a br names a container through its target or its operand, and nothing else
 /// read is after; a *read* that runs again establishes nothing, so anchoring on one would hide the
 /// crossing a loop creates. The container instruction is not an anchor either: it is the header
 /// standing before the body that breaks out of it, and it never writes the slot.
-fn valueContainerStaysOnStack(
+fn valueContainerReadsStayInRun(
     sema: *Sema,
     order_walk: *const OrderWalk,
     graph: *SuspensionGraph,
@@ -11311,7 +11353,7 @@ const FrameSignature = struct {
                 if (!off_frame) continue;
                 if (!order_walk.pos_of.contains(operand)) continue;
                 if (graph.crossesSuspend(&order_walk.pos_of, operand, inst)) {
-                    abortCompilation("spawn expansion reads off-frame value %{} across a suspension", .{
+                    abortCompilation("spawn expansion reads off-frame value {d} across a suspension", .{
                         @intFromEnum(operand),
                     });
                 }
@@ -11790,7 +11832,7 @@ const SlotLayout = struct {
                 // here -- and `valueContainerPtr` then reports a missed reader by name instead of
                 // handing it zero-width storage.
                 if (!container_ty.hasRuntimeBits(zcu)) continue;
-                if (try valueContainerStaysOnStack(
+                if (try valueContainerReadsStayInRun(
                     sema,
                     &run.order_walk,
                     &run.graph,
@@ -11811,19 +11853,22 @@ const SlotLayout = struct {
         // anything the visitor cannot see or classify puts the local back in the frame -- and the
         // count below is the measurement that judges it.
         {
+            var spawn_sites = SpawnSites{};
+            defer spawn_sites.deinit(gpa);
+            if (tables.local_insts.items.len != 0) try spawn_sites.collect(sema, &run.order_walk);
             var walker = RefReader{ .sema = sema };
             for (tables.local_insts.items) |inst| {
-                if (try localPromotionReason(
+                switch (try localPlacement(
                     sema,
                     &run.order_walk,
                     &run.graph,
+                    &spawn_sites,
                     &walker,
                     inst,
-                )) |reason| {
-                    log.debug("local-promotion: reason={s}", .{@tagName(reason)});
-                    continue;
+                )) {
+                    .stack => try layout.local_stack.put(gpa, inst, {}),
+                    .frame => |reason| log.debug("local-promotion: reason={s}", .{@tagName(reason)}),
                 }
-                try layout.local_stack.put(gpa, inst, {});
             }
         }
         for (tables.local_insts.items) |inst| {

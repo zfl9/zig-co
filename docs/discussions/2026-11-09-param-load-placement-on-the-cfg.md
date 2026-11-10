@@ -148,7 +148,7 @@ cleanup 读不在普通控制流的射程内，读到的是上一次 run 留下�
   `readerRepeatsWithinDrive` 只服务非 cleanup reader。
 - lowered-try 的 stand-in 没有 `body_of`，`readerBodyId` 反查 `plan.try_lowered` 找到 try 的
   body，再判 cleanup。
-- `cycleContainer` 对 cleanup 域返回 null 只是防御：cleanup reader 在分类时已离开这条路径。
+- `cycleContainer` 只在非 cleanup reader 上调用；cleanup reader 在分类时已离开这条路径，若仍到达则是内部不变量破（`abortCompilation`）。
 
 放置诊断分两行：普通环形 reader 走 `param-root-set`，cleanup body 走
 `param-cleanup-load`（`body_id`/`param_inst`/`first_inst`/`reader_count`/`placement`）。

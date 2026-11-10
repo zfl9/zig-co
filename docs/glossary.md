@@ -41,7 +41,7 @@
 | call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/child frame；`user_args` 为 `[]CallArg`（实参与其 `param_ty` 配对）；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
 | 投递放置（placement） | 一个值在生产者与消费者之间**放在哪**：判据是它的 live range 与 run 边界（挂起），取能覆盖该范围的最小存储。三层不共用词：`delivery` = 怎么到、`placement` = 放在哪、`location` = 放置解析出的地址（`deliveryPtr` 返回的就是它）。每类值只拥有其放置子集 | `reportPlacementCounts` / `zInstResultReadsStayInRun` |
 | call result 放置（三个） | 调用结果到消费者的三条路：**direct**（消费者自己的位置；唯一消费者且形状可直写 ⇒ 0 槽）/ **stack**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **frame**（`call_result_slot`，跨挂起必须）。日志 `call-result-placement:` | `deliveryPtr` / `zInstResultReadsStayInRun` |
-| 值容器槽放置（两个） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一放置：**stack**（`value_container_stack`，判据 = 每对投递与读都在同一个 run；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **frame**（`value_container_slot`，跨挂起）。没有 direct 放置：投递进容器的 `br` 写的就是槽本身 | `valueContainerStaysOnStack` / `br_targets` |
+| 值容器槽放置（两个） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一放置：**stack**（`value_container_stack`，判据 = 每对投递与读都在同一个 run；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **frame**（`value_container_slot`，跨挂起）。没有 direct 放置：投递进容器的 `br` 写的就是槽本身 | `valueContainerReadsStayInRun` / `br_targets` |
 | yield 恢复值放置（两个） | `@yield` 恢复值走同一放置：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **frame**（`yield_slot`，跨挂起 ⇒ **resume value save** 在续点把值写入槽）。判据同调用结果/容器（`zInstResultReadsStayInRun`）；**保存只有 frame 放置需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldResumeSave` / `zInstResultReadsStayInRun` |
 | site | 识别期静态记录：`CallSite`（`zcall`）/ `YieldSite` / `SpawnSite`；运行期挂起位置叫 suspend point | `CallSite` 族 |
 | yield/done exit pair | yield/done 出口对（ret.yielded / ret.done）：lowered body 里唯一的两条 native `ret`，分别在 done / yield 标签之后 | `checkEmittedBody` |
@@ -58,7 +58,7 @@
 | locals（帧内局部组） | 帧里需要跨挂起保持身份的局部存储：用户 `var`（promotion 进来的 alloc）与编译器生成的局部（调用结果、值容器结果、`@yield` resume 值；loop-switch 操作数走 entry-zone stack alloca，不在本组）。“局部”指**存储角色**（栈帧局部区的帧内对应物，编译器临时量与源码 `var` 同等对待），不是“只装用户变量”——同构于 `params`（只装需槽的参数）与 `spills`（只装被溢出的值）。与 `local_stack`（保住栈籍的那些）是 promotion 的两个结局 | `appendLocalSlot` / `locals` |
 | prologue | 帧头派生：frame_ptr（bitcast 后的帧指针）/pc_ptr/base/result，以及按 reader 放置的 param field_ptr/load | zfn 体装配头 |
 | spill（溢出） | 跨挂起值经帧槽传递（帧尾的 `spills` 槽区：值溢出；SSA 式一写多读、不可寻址）；local 进帧不叫 spill（见 promotion 行） | `appendSpillSlot` / `analyzeSpills` |
-| promotion（提升 / 帧内提升） | `alloc` 局部因跨挂起存储访问、跨 run 派生观察或地址逃逸而把存储放进帧：`localPromotionReason` 给出理由的那些，占 `locals` 组的槽；与存储同一个 run 的派生访问可以留栈。与值级 spill 分工（值走 spill，局部走 promotion）。词源是 LLVM `coro.outside.frame`（“promoted to the coroutine frame”）与 GCC coroutines.cc；退役的 demote 不用于这个方向（LLVM 的 DemoteRegToStack 是 register→stack） | `LocalPromotionReason` / `local-promotion:` / `appendLocalSlot` |
+| promotion（提升 / 帧内提升） | `alloc` 局部因跨挂起存储访问、跨 run 派生观察或地址逃逸而把存储放进帧：`localPlacement` 返回 `.frame(reason)` 的那些，占 `locals` 组的槽；与存储同一个 run 的派生访问可以留栈。与值级 spill 分工（值走 spill，局部走 promotion）。词源是 LLVM `coro.outside.frame`（“promoted to the coroutine frame”）与 GCC coroutines.cc；退役的 demote 不用于这个方向（LLVM 的 DemoteRegToStack 是 register→stack） | `LocalPlacement` / `LocalPromotionReason` / `local-promotion:` / `appendLocalSlot` |
 | suspend_ordinal | 挂起点在挂起点表里的零基序号；pc 存的是它 +1（入口 label 占 case 0），故恢复只需稠密序号、不需地址 | `FlatPlan.suspend_ordinal` / `FlatPlan.suspend_points` |
 | entry | 首入口：pc=0 经 dispatch 直达的第一个恢复点 | `emitEntryDispatch` |
 | resume 1..N | 挂起点恢复点；**resume block** = resume block head（续点 label）＋ 把跨挂起态还原为帧内可读态，随后是调用点自己的 call 或 yield 的继续 | `emitBody` |

@@ -60,10 +60,10 @@ node.init();
 
 ### 3.1 局部是否进帧由使用形状决定
 
-`localPromotionReason` 给出一个 `zfn` 局部被提升进帧的理由（`null` = 留在原生栈）。只有 `load`、整块写回自身
+`localPlacement` 给出一个 `zfn` 局部被提升进帧的理由（`null` = 留在原生栈）。只有 `load`、整块写回自身
 （`store` 的目标就是该局部，不是 `x.f = ...` 的字段指针），以及 `dbg_var_ptr` / `dbg_var_val`
 记录算普通访问（plain access）；派生字段指针、把地址交给普通调用或 `zcall`、`@intFromPtr`、
-`@ptrCast` 等都不是普通访问，会以 `address_outlives_run` 强制进帧，这一条与段号无关。即使
+`@ptrCast` 等都不是普通访问，会以 `address_escape` 强制进帧，这一条与段号无关。即使
 取地址被表示成 `alloc` 自身的引用传播、没有单独的取地址指令，跨段的读取仍会让该局部进帧。
 
 因此，跨挂起的自引用局部对象一定在 `Frame.locals`，不会先放栈上、跨挂起时再拷贝值。保守方向是
@@ -164,7 +164,7 @@ AIR tag 必须同步登记到操作数遍历，否则这个保守兜底是维护
 
 | 函数 | 作用 |
 |---|---|
-| `localPromotionReason` / `LocalAddressFlow.classify` | 给出局部被提升进帧的理由（`null` = 留在原生栈）；`classify` 区分存储访问、派生与 escape（地址发布判据已取代旧的 `localUseIsPlainAccess`） |
+| `localPlacement` / `LocalAddressFlow.classify` | 给出局部被提升进帧的理由（`null` = 留在原生栈）；`classify` 区分存储访问、派生与 escape（地址发布判据已取代旧的 `localUseIsPlainAccess`） |
 | `analyzeSpills` | 推导跨挂起的 spill 集合 |
 | `isRegisterValue` / `non_register_tags` | 哪些定义可进入 spill 集合 |
 | `rewriteStorage` / `redirectUses` | 把帧驻留 `alloc` 的用途改写到帧槽 |

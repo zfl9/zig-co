@@ -256,7 +256,7 @@ Frame(f) = {
 
 **提升判据（“按需提升”的可执行口径）**：`alloc` 仅在下列两条**全部不成立**时留在**栈**上，否则进帧 ——
 ① 没有任何由它派生的存储访问与它不在**同一个 run** 内（`crosses_suspend`）；② 没有任何地址逃逸到分析跟不上的
-持有者（`address_outlives_run`：普通调用/`zcall` 实参、`return`、写进别的存储、`asm`、atomic 家族、无法追踪的
+持有者（`address_escape`：普通调用/`zcall` 实参、`return`、写进别的存储、`asm`、atomic 家族、无法追踪的
 整数运算等）。**语义边界**：局部进帧是**跨挂起存活的必然**，不是“分析尚未完成”；栈局部只在
 “其地址不跨挂起”时可证。漏参考与读不懂的操作数不是提升理由：`buildUsersIndex` 在放置前就拒绝整个 body
 （`emit-verify-missed-ref`／`operand-walk`），它们到不了放置。`alloc` 或它的某个使用不在 order walk 里也不是

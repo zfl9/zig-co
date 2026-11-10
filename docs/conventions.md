@@ -594,7 +594,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 值容器（block/loop/inline 的统一词） | `container`（`value_container*`） | 用 `block` 兼指非真 block |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
 | 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
-| `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`localPromotionReason`） | 用 `local` 兼指“局部变量的两个归宿”（哪个归宿要说清） |
+| `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`localPlacement`） | 用 `local` 兼指“局部变量的两个归宿”（哪个归宿要说清） |
 | `alloc` 局部进帧 | `promotion`（`LocalPromotionReason`、`local-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
 | 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var` 与编译器生成的局部） | 与保住栈籍的 `local_stack` 混为一谈 |
 | 帧内存储槽 | `slot`（`local_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |

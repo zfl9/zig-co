@@ -101,10 +101,10 @@ zfn h() u32 {
 }
 ```
 
-地址逃出了当前 run，触发 `address_outlives_run`。`tests/frame-addr-taken-cross-suspend.zig`
+地址逃出了当前 run，触发 `address_escape`。`tests/frame-addr-taken-cross-suspend.zig`
 覆盖了裸指针、全局 holder、普通调用参数和整数洗白四种发布地址的形状。
 
-完整判据是 `localPromotionReason` 的两条反向条件（`LocalPromotionReason`），以 `z-spec.md` §3.1
+完整判据是 `localPlacement` 的两条反向条件（`LocalPromotionReason`），以 `z-spec.md` §3.1
 为准；本节只描述放置结果，不复制规则表。判定偏保守：看不懂或漏看一个引用时一律进帧。
 
 ## 4. `call-result`：`zcall` 的返回值
@@ -322,7 +322,7 @@ spills-placement: total=<值定义> frame=<槽位> off_frame=<未落槽> frame_b
 
 `spills` 的两种结局只有“有槽”和“没槽”。没有槽时值就留在寄存器里，根本不存在 direct 写入或
 entry-zone alloca 这种存储；所以它不像 `call-result` 那样有 `direct` / `stack` 两档。它也没有
-地址，`address_outlives_run` 那类判据不适用；规则集比 local promotion 小，只看更晚的挂起点。
+地址，`address_escape` 那类判据不适用；规则集比 local promotion 小，只看更晚的挂起点。
 
 ### 与 `locals` 的分工
 
@@ -394,8 +394,8 @@ stack，`loop-switch` 只有 stack。
 - `FrameLayout.appendLocalSlot` / `appendSpillSlot`：`locals` 与 `spills` 两个帧组的槽分配。
 - `CallResultTarget` / `directDeliveryOk` / `storeDeliveryOk`：direct 的四种交付目标与类型/volatile
   检查。
-- `localPromotionReason` / `LocalPromotionReason`：alloc 的按需提升判据（两条反向条件）。
-- `valueContainerStaysOnStack` / `zInstResultReadsStayInRun`：容器、call result、resume value 的
+- `localPlacement` / `LocalPromotionReason`：alloc 的按需提升判据（两条反向条件）。
+- `valueContainerReadsStayInRun` / `zInstResultReadsStayInRun`：容器、call result、resume value 的
   “读者是否留在同一个 run”判据。
 - `analyzeSpills` / `SpillPlan`：spill 集合与 `total_count` 分母。
 - `reportPlacementCounts` / `reportFrameBytes`：五类计数、`locals-placement` 聚合与帧字节分解的

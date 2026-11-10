@@ -102,8 +102,8 @@ def main() -> int:
         faults.append("local-derived-address-cross-segment: crosses_suspend reason not reached")
     if "live-across-suspend: kind=local" in cross_text:
         faults.append("local-derived-address-cross-segment: crossing reported as loop-carried")
-    if "local-promotion: reason=address_outlives_run" not in pins.text("local-call-return-address"):
-        faults.append("local-call-return-address: address_outlives_run reason not reached")
+    if "local-promotion: reason=address_escape" not in pins.text("local-call-return-address"):
+        faults.append("local-call-return-address: address_escape reason not reached")
     if "local-promotion: reason=crosses_suspend" not in pins.text("local-drive-arg-cross-segment"):
         faults.append("local-drive-arg-cross-segment: crosses_suspend reason not reached")
     br_text = pins.text("local-br-block-result")
@@ -111,7 +111,7 @@ def main() -> int:
         faults.append("local-br-block-result: crosses_suspend reason not reached")
     if "live-across-suspend: kind=local" not in br_text:
         faults.append("local-br-block-result: no crossing the loop carries back")
-    if "address_outlives_run" in br_text:
+    if "address_escape" in br_text:
         faults.append("local-br-block-result: a block result is still read as an escape")
     if faults:
         sys.exit("local address placement broken: " + "; ".join(faults))

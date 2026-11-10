@@ -17,16 +17,9 @@
 
 ## 1. 当前 open 条目
 
-当前 open 条目见 §1.1–§1.9（§1.10 是已核对保留清单，不列为 open）。2026-11-10 上一轮对
-`src/z_lowering.zig` 的日志／schema／分类审计所发现的条目已全部关闭：序言 all-uses sweep、
-promotion 分类、`log-schema` 的双向 membership、
-`UsersIndex` 的放置消费者，以及历史叙事注释与 `%{d}` 格式规则；判词见 `closed-issues.md` 的同名
-条目。审计基线指纹 `e1b9750e` 与当时的读数属于历史，当前水线见 §5。
+当前 open 条目见 §1.1–§1.8（§1.9 是已核对保留清单，不列为 open）。
 
-本轮（2026-11-10）对 `src/z_lowering.zig` 的静默兜底做了一次盘点：156 处 `orelse`、34 处 `.?`、
-57 个 `else` 分支、37 处 `alwaysAssert`、110 处 `abortCompilation` 逐类过了一遍。源码未改，基线
-指纹仍是 `70564e08`；下文的行号以该指纹为准，条目实施后行号会漂，按函数名和锚点重新定位。这些
-条目尚未实施，§5 的水线不代表已修复。
+每条都带函数名与锚点；行号只是定位提示，源码改动后会漂，按函数名与锚点重新定位。
 
 §2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
 
@@ -52,7 +45,7 @@ promotion 分类、`log-schema` 的双向 membership、
 
 ### 1.2 地址流丢失 tracked state
 
-- **位置**：`LocalAddressFlow.classify`，`src/z_lowering.zig:8273`。
+- **位置**：`LocalAddressFlow.classify`，`src/z_lowering.zig:8326`。
 - **症状**：`self.states.get(tracked) orelse return .{}`。`.{}` 表示这条 use 不 access、不 escape、
   不 derive，也就是直接忽略。真实地址访问可能因此没被看到，local 留在 stack 上，resume 后读到
   旧 stack 地址。
@@ -66,7 +59,7 @@ promotion 分类、`log-schema` 的双向 membership、
 
 ### 1.3 `zInstResultReadsStayInRun` 的 pos miss
 
-- **位置**：`src/z_lowering.zig:8606`。
+- **位置**：`src/z_lowering.zig:8643`。
 - **症状**：`if (!order_walk.pos_of.contains(z_inst)) return false;`。`false` 会走 frame slot；方向是
   安全的，但静默掩盖了“z 指令不在 order walk”这个模型不一致。
 - **机理**：调用者只传两类指令：`call_result_slot_requests`（`collectSites` 扫全部 body tree）和
@@ -189,40 +182,7 @@ promotion 分类、`log-schema` 的双向 membership、
 - **验收／回归钉**：全量套件；`bodyContaining`／`writeInstBody` 的现有 locator 用例。其余 24 处
   `.?`（含 2 处测试断言）都是同一作用域刚 `get`／`contains` 过的局部解包，本轮不改。
 
-### 1.9 已定待实施：promotion 判定返回 `LocalPlacement`
-
-用户已决定（2026-11-10）：**不使用 bool + out-param，也不继续保留
-`?LocalPromotionReason` 的隐式 null；用显式 union 返回结果。** 参数归参数，返回值归返回值，
-调用者只接一个返回值。
-
-- **现状**：当前树上没有 out-param：`LocalAddressFlow.decide`（8549）和
-  `localPromotionReason`（8568）返回 `?LocalPromotionReason`；`null` = 留栈，`some(reason)` = 进
-  frame。`SlotLayout.init`（约 11816）用 `if (try localPromotionReason(...)) |reason|` 分支，
-  `null` 时把 local 放进 `local_stack`。`first_reason`／`fired` 是 flow 内部状态，不跨调用边界。
-- **决定**：改成显式 union，reason 只存在于 `.frame`：
-
-  ```zig
-  const LocalPlacement = union(enum) {
-      stack,
-      frame: LocalPromotionReason,
-  };
-  ```
-
-  `decide` 返回 `LocalPlacement`（`first_reason orelse return .stack`，有 reason 时
-  `return .{ .frame = reason }`）；`localPromotionReason` 原样转交。唯一调用点
-  `SlotLayout.init` 改成 `switch`：`.stack` 放 `local_stack`，`.frame` 记
-  `local-promotion` 日志。没有 bool，没有 out-param，也不需要每条路径 `alwaysAssert`。
-- **理由**：`?T` 虽然已经是返回值，但 `null` 的“留栈”含义只靠约定；显式 union 让
-  “进帧但没 reason”“留栈却有 reason”在类型上不可表示，调用者的 `switch` 也天然穷尽。bool 方案
-  要把 reason 另走 out-param／第二个返回值，正是本次要避免的范式。
-- **改动面**：`LocalAddressFlow.decide`、`localPromotionReason`、`SlotLayout.init` 三处；
-  `LocalAddressFlow.first_reason` 仍是内部 `?LocalPromotionReason`，保持不变；
-  `PROMOTION_REASONS` 仍只 pin 两条可达 reason。
-- **验收**：重建后全量 Debug／单测／reject／门；`local-promotion`／`local-promotion-also` 的
-  reason 文本与计数不变；`local-address-reach` 每例计数不变。本条只记录决定，实施时按上述三处收口，
-  不先改代码。
-
-### 1.10 已核对、保留的兜底（不列为 open）
+### 1.9 已核对、保留的兜底（不列为 open）
 
 以下按当前证据是真实缺失或安全方向，不能为了“全部 abort”而改：
 
@@ -236,7 +196,7 @@ promotion 分类、`log-schema` 的双向 membership、
 - `singleValueRef` 返回 null（多个可能值）、`resolveTerminalHook` 找不到 `on_finish`、
   `widerChildFrameType` 的 null 累加器、`taskTypeOfZFn`／`publishedDriveStatusTy` 的 null（调用者会
   显式转 failure）、`callTailShape` 返回 null（不是纯 return 尾）。
-- `classify` 的 `else => escape`、`valueContainerStaysOnStack` 无 delivery 时比较 reads、
+- `classify` 的 `else => escape`、`valueContainerReadsStayInRun` 无 delivery 时比较 reads、
   `ensureScratch` 的 `runStart` null。
 - `findNextExpansionInstRec`／`locateInstRec` 的 nesting cap、`assertHiddenRegionsStayTyped` 对用户
   `@memcpy` 的排除（用户可构造，不能 abort）、`reportFrameBytes` 的 `abiAlignment orelse 0`
@@ -316,23 +276,26 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `70564e08bfda9ca3eb856ecfa7c7efbfc932f70809ffe5ad723abd92625a62a7`
+指纹 `ad6e3b6c0bef232fc4373f7370a5df42a8ff19adb0f791c8a10619d58c7742e9`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
 `./work/run-reject.sh` **99/99 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
 本指纹上的门 `zfn-param-load` 有 15 个 pin（含 `zfn-param-cleanup-two-params`），每个 pin 的每条
 形参 load 都必须有使用者（死 load 即红）；序言 all-uses sweep 排在全部放置之后。promotion 分类
-收敛为两条可达理由（`crosses_suspend`／`address_outlives_run`）；alloc 或使用不在 order walk 是
-内部不变量（`abortCompilation`），不是 reason；`log-schema`
+收敛为两条可达理由（`crosses_suspend`／`address_escape`）；alloc 或使用不在 order walk 是
+内部不变量（`abortCompilation`），不是 reason；promotion 判定返回 `LocalPlacement`
+（`.stack`／`.frame(reason)`），`SlotLayout.init` 的调用点用穷尽 `switch`；`log-schema`
 同时正向与反向检查事件／字段，并把 `failure-handling.md` 的「诊断」段与 `EVENTS` 对账，
 `logLoweredAirViolation` 的 call-site `fmt` 也受检；`sweep-gate-teeth.sh` 32/32（含 helper fmt 与
 文档表两条新 mutation）。`no_segment`／`not_laid_down` 判据删除（不在走查 → `abortCompilation`），
 `local-no-segment` 事件删除（详见
 `closed-issues.md` 的「序言 all-uses sweep 排在全部放置之后」「promotion 分类收口」与
 「log-schema 双向 membership 与文档表对账」，以及 `perf-baseline.md` §2.25）。
-`zInstResultReadsStayInRun` 与 `valueContainerStaysOnStack` 的读侧改读 `UsersIndex`，容器投递侧读
-`OrderWalk.br_targets`；`countReads` 仍是 order walk 之前的逐定义扫描（call-result 表，注释已写明）。
+`zInstResultReadsStayInRun` 与 `valueContainerReadsStayInRun` 的读侧改读 `UsersIndex`，容器投递侧读
+`OrderWalk.br_targets`；`SpawnSites` 把 `z_spawn` 内层调用的 drive 实参表解码一次，local flow
+不再逐 local 扫 order；`countReads` 仍是 order walk 之前唯一的逐定义 body-tree 扫描
+（call-result 表，注释已写明）。
 `placement-reach`／`local-address-reach`／`live-across-suspend-reach` 的每例计数逐项不变。
 形参 reader 分类中的 body／cleanup owner／首成员／cycle container 缺项是内部不变量（abort），
 序言回退只剩多根、容器在 root 之前与同 container 的 root 不一致。

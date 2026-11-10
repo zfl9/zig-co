@@ -236,7 +236,7 @@ separation(d, u) =
 |---|---|---|---|
 | 值级 spill（`analyzeSpills` / `emitSpills`） | 定义指令 | user 表里的读 | 两处必须同一判定，否则漏改一条读 |
 | z 指令槽（`zInstResultReadsStayInRun`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
-| 容器槽（`valueContainerStaysOnStack`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
+| 容器槽（`valueContainerReadsStayInRun`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
 | alloc 局部（`LocalAddressFlow.checkRun`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
 | resume 值 | `@yield` | 直接操作数里的读 | 与 z 指令槽同一个函数 |
 
@@ -298,13 +298,13 @@ tracked .address --br--> block_inst 成为 .carrier
 ```
 
 `classify` 对 `.aggregate_init` / `.select` / `wrap_optional` / `array_to_slice` 已经是这么做的
-（`derive = .carrier`），多前驱的状态冲突由 `merge` 记 `address_outlives_run`——那已经是一个
+（`derive = .carrier`），多前驱的状态冲突由 `merge` 记 `address_escape`——那已经是一个
 正确的 join，fail-closed 不变。缺的只有 `br`/`switch_dispatch`/`loop_switch_br`/`try_ptr`
 这四类边的派生入口。
 
-- 收益上限：`address_outlives_run` 42 行 / 36 例（657 例语料，`perf-baseline.md` §2.19）。
+- 收益上限：`address_escape` 42 行 / 36 例（657 例语料，`perf-baseline.md` §2.19）。
 - 风险：错误方向是**悬垂栈地址**，比多付 4 字节严重一个数量级。因此这一步带值敏感钉子
-  （`tests/local-call-return-address.zig` 是 `address_outlives_run` 的正控），`local-address-reach`
+  （`tests/local-call-return-address.zig` 是 `address_escape` 的正控），`local-address-reach`
   门的精确计数随改随更。
 - 这一步**不依赖 CFG**，可以独立于 §4 落地。
 
@@ -372,18 +372,18 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 | 逐组 | `pc` 1,143 / `params` 3,589 / `locals` 3,332 / `spills` 1,425 / `child` 3,022 B |
 | `locals` 放置 | total 1,024：frame 508（49.6%）、off-frame 516 |
 | `live-across-suspend` | spill 30 行/16 例、container 6/6、z_inst 2/1 |
-| promotion reasons | `different_segment` 247 行/161 例、`loop_carried` 111/70、`address_outlives_run` 42/36 |
+| promotion reasons | `different_segment` 247 行/161 例、`loop_carried` 111/70、`address_escape` 42/36 |
 
 节点 2 收口时这三张表逐行对照：组和与 `locals` 的 frame 数只降不升，`spills` 的 frame 数只降不升。
 
 ### 节点 2：五条路径统一到新判据（完成）
 
-5. `localPromotionReason` / `zInstResultReadsStayInRun` / `valueContainerStaysOnStack` / `analyzeSpills` /
+5. `localPlacement` / `zInstResultReadsStayInRun` / `valueContainerReadsStayInRun` / `analyzeSpills` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`separation` 对未知指令
    返回 `.unknown` 并算作跨挂起——少了这层过滤就会凭空多要帧槽。
-6. `LocalPromotionReason` 收敛为两条：`crosses_suspend` / `address_outlives_run`。
+6. `LocalPromotionReason` 收敛为两条：`crosses_suspend` / `address_escape`。
    漏参考与读不懂的操作数在 `buildUsersIndex` 放置前就拒绝整个 body，不是提升理由；alloc/使用
    不在 order walk 里是内部不变量（abort）。
    `segment-decisions` 事件与影子字段随两条旧判据一起退役。
@@ -408,13 +408,13 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
      `buildUsersIndex` 只收录 `pos_of` 命中的指令 ⇒ 它们永远不会以“user”的身份出现；地址流经
      替身，照常被判。若哪天出现新的发射形状落到这两条臂上，闭合是唯一安全答案。
 10. ✓ 门与钉子：`check-local-address-reach.py` 加 `local-br-block-result`，精确计数
-    `total=4 stack=1 frame=3`，并额外断言该例**不得**出现 `address_outlives_run`（块结果不再算
+    `total=4 stack=1 frame=3`，并额外断言该例**不得**出现 `address_escape`（块结果不再算
     发布）。钉子 `tests/local-br-block-result.zig` 三个 zfn：读在挂起之后 ⇒ 进帧（值断言 17）、
     读全在挂起之前 ⇒ 留栈（值断言 23）、读写在挂起之前而回边把它带到挂起之后 ⇒ 进帧且报
     `live-across-suspend: kind=local`（值断言 2）。
 
 **预估被证伪的过程**（这条记在这里，因为它是“只降不升”纪律的一个实例）：计划里写的是
-“B 类缺口 42 行／36 例”，那是 `address_outlives_run` 的**全部**读数，不是那四个 tag 的。加一行
+“B 类缺口 42 行／36 例”，那是 `address_escape` 的**全部**读数，不是那四个 tag 的。加一行
 `address-escape: inst=… tag=… state=…` 临时日志跑全量语料后，逃逸分类的实际构成是
 普通调用（`call`）压倒多数，其次 `z_call`、`ret_safe`、`store` 到未知目标、`assembly`，以及
 `@intFromPtr` 之后的整数运算（`rem`／`bit_and` —— 它们走 `bitcast` 的 `.address` 派生，转成整数
@@ -502,7 +502,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 | `locals` 放置 | total 1,024，frame 508 | total 1,024，frame 502 |
 | `alloc-placement` | total 494，stack 94，frame 400 | total 494，stack **95**，frame **399** |
 | `spills-placement` | total 9,132，frame 232 | total **8,559**，frame **217** |
-| 提升理由 | `different_segment` 247/161、`loop_carried` 111/70、`address_outlives_run` 42/36 | `crosses_suspend` 357/205、`address_outlives_run` 42/36 |
+| 提升理由 | `different_segment` 247/161、`loop_carried` 111/70、`address_escape` 42/36 | `crosses_suspend` 357/205、`address_escape` 42/36 |
 
 三点需要读对：
 
@@ -535,12 +535,12 @@ frame=**403**（新钉自己的 6 个局部里 2 个留栈、4 个进帧）。
 | `locals` 放置 frame | 509 | **508** |
 
 其余 662 例逐例 Δ0 —— 与逃逸普查一致：语料里 `br` 一次都没当过逃逸，「42 行／36 例」的预估
-从一开始就指的是 `address_outlives_run` 的全量，不是这四个 tag。
+从一开始就指的是 `address_escape` 的全量，不是这四个 tag。
 
 663 例的绝对值：651 例有帧 / 1,146 帧、组和 **12,426 B**、均帧 14.0、padding 3,671；逐组
 `pc` 1,147 ／ `params` 3,591 ／ `locals` 3,337 ／ `spills` 1,329 ／ `child` 3,022；`locals` 放置
 total 1,034 / frame 508；`spills-placement` total 8,617 / frame 218；提升理由
-`crosses_suspend` 362/207 ＋ `address_outlives_run` 42/36（与节点 2 同，**没有**因为这次改动变化：
+`crosses_suspend` 362/207 ＋ `address_escape` 42/36（与节点 2 同，**没有**因为这次改动变化：
 那 42 个局部走的是调用／返回／未知目标存储／asm／整数运算）。语料 **663/663**（Debug ＋
 ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-only）＋ reject
 **98/98** ＋ 单测 **76/76** ＋ 门 **40/40**。

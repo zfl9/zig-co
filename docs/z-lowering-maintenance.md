@@ -81,7 +81,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么像 `checkSpawnArgs`
   一样有专用扫描。前例是 `Air.ZSpawn.first_call`：首驱 `.call` 不在任何 body 的成员链里，
   所以单独走 `Air.Call` 的参数表。
-- 放置消费者优先读索引：`zInstResultReadsStayInRun` 与 `valueContainerStaysOnStack` 的读侧用
+- 放置消费者优先读索引：`zInstResultReadsStayInRun` 与 `valueContainerReadsStayInRun` 的读侧用
   `order_walk.users.usersCursor`，容器投递侧用 `OrderWalk.br_targets`（`OrderWalk.record` 填）。
   唯一在 order walk 之前按定义扫 body 的是 `countReads`（call-result 表）；新增类似消费者要么
   复用索引，要么在函数注释里写明为什么不能。
@@ -131,7 +131,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 ### 2.7 改 reason / log
 
-`LocalPromotionReason` 只有两条：`crosses_suspend`、`address_outlives_run`。漏参考与读不懂的操作数
+`LocalPromotionReason` 只有两条：`crosses_suspend`、`address_escape`。漏参考与读不懂的操作数
 不是 reason：`buildUsersIndex` 在放置前就拒绝整个 body（`emit-verify-missed-ref` / `operand-walk`）。
 `alloc` 或它的使用不在 order walk 里也不是 reason：那是 body 收集与走查不一致的内部不变量，
 `abortCompilation` 报 ICE。理由与词表由 `log-schema` 的 `PROMOTION_REASONS` 锁定：enum 成员、
@@ -205,7 +205,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | “先 record-only / shadow 门对照” | 已退役 | 用真实钉子与精确计数；一次性对照日志可以临时加，收口前删除，不留成门 |
 | “新增 tag 只加分类、不加正反钉” | 禁止 | 分类与正反钉同批落地；未知形状保持 `escape`/`unknown` |
 | “`OrderWalk` 必须与 emitter 同步下降” | **仍有效** | 由 `check-body-container-lockstep.py`、`check-walk-lockstep.py` 与容器/终止符门守 |
-| 六条 promotion reason | 已退役 | 两条：`crosses_suspend` / `address_outlives_run`；漏参考与读不懂的操作数在 `buildUsersIndex` 放置前拒绝，alloc/使用不在走查里是内部不变量（abort） |
+| 六条 promotion reason | 已退役 | 两条：`crosses_suspend` / `address_escape`；漏参考与读不懂的操作数在 `buildUsersIndex` 放置前拒绝，alloc/使用不在走查里是内部不变量（abort） |
 
 ## 4. 收口清单
 
@@ -228,7 +228,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py` |
 | emitter 把不认识的 tag 当叶子透传 | `check-tag-placement.py`、`check-terminator-arms.py` |
 | 新挂起点/边漏接 | `local-address-reach`、`live-across-suspend-reach` 的精确计数；`local-*` 钉子 |
-| 地址分类方向写反 | `check-local-address-reach.py` 的正反例与 `address_outlives_run` 断言 |
+| 地址分类方向写反 | `check-local-address-reach.py` 的正反例与 `address_escape` 断言 |
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |

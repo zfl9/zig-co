@@ -56,15 +56,15 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **41** |
-| 新增文件 | **2**（`src/z_lowering.zig` 13,535 行、`lib/std/ztask.zig` 165 行） |
+| 新增文件 | **2**（`src/z_lowering.zig` 13,553 行、`lib/std/ztask.zig` 165 行） |
 | 上游侵入 | **+4,486 / −196** |
-| 新增总量 | 13,535 + 165 + 4,486 = **18,186 行** |
+| 新增总量 | 13,553 + 165 + 4,486 = **18,204 行** |
 | `z_lowering.zig` 占比 | **74.4%** |
 | 改写强度 | 196 / (4,486 + 196) = **4.2%** |
 
 有删除的文件只有 **21** 个，删除总计 196 行；其余 20 个文件是**纯加法**。
 
-读数时点：2026-11-10，pin `e4cbd752`，命令（`work/tools/fetch-upstream-baseline.sh`
+读数时点：2026-11-10，上游 pin `e4cbd752`，树指纹 `ad6e3b6c`，命令（`work/tools/fetch-upstream-baseline.sh`
 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 ```sh

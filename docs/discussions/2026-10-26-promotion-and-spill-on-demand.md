@@ -10,7 +10,7 @@
 > 段号、`loop_carried`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore` 与“写前屏障”判据也已在
 > 2026-11-09 退役，跨挂起问题改由发射序控制流图的 `separation` 回答。本文 §1–§3 与 §7 里出现的
 > 这些旧名字和“六条规则”都是**当时的机制记录**，不是现行代码；现行 `LocalPromotionReason` 是两条
-> （`crosses_suspend`／`address_outlives_run`），alloc/使用不在 order walk 是内部不变量（abort）。
+> （`crosses_suspend`／`address_escape`），alloc/使用不在 order walk 是内部不变量（abort）。
 > 现行规则见 `z-spec.md` §3.1、`LocalAddressFlow` 与 `SuspensionGraph.separation`，扩展步骤见
 > `docs/z-lowering-maintenance.md`，读数见 `perf-baseline.md` §2.19。
 
@@ -123,7 +123,7 @@ then/else 两臂互斥却共享同一个计数器（then 里的挂起点会把 e
 
 六条规则里有五条是在给这个不变量打补丁——补它**看不见**的情形（当时的口径）：`no_segment`、
 `unmodeled_operands`、`missed_ref` 补"分析自身能不能看见"，`loop_carried` 补"循环把执行带回挂起点
-之后"，`address_outlives_run` 补"地址离开这条指令后，读它的存储不再以它为操作数"。只有
+之后"，`address_escape` 补"地址离开这条指令后，读它的存储不再以它为操作数"。只有
 `different_segment` 是这个不变量的直接应用。
 
 ### 回边携带（两侧共用）
@@ -160,7 +160,7 @@ zfn root() u32 {
 "the conservative side of the same question -- a re-established value costs frame bytes, while a
 missed one is a read of storage the suspension destroyed"。
 
-调用方可以跳过屏障只问挂起点那一半（`valueContainerStaysOnStack` 就是这样）：它不知道有哪条写能重新
+调用方可以跳过屏障只问挂起点那一半（`valueContainerReadsStayInRun` 就是这样）：它不知道有哪条写能重新
 建立这个槽，保守侧同样是进帧。
 
 ## 3. locals 侧：`LocalPromotionReason` 当时的六条规则
@@ -277,12 +277,12 @@ if (useIsLoopCarried(sema, order_walk, user, .{ .local = local_inst })) {
 且位置在 read 之前），local 要扫 read 所在 body 的成员找读之前的 store。`tests/loop-carried-local.zig`
 的第二个形状（条件写）与第三个形状（写在外层、读在内层）就是这条的钉子。
 
-### `address_outlives_run` —— 不是 plain access
+### `address_escape` —— 不是 plain access
 
 ```zig
 if (!localUseIsPlainAccess(sema, user, local_inst)) {
-    if (first == null) first = .address_outlives_run;
-    fired.insert(.address_outlives_run);
+    if (first == null) first = .address_escape;
+    fired.insert(.address_escape);
 }
 ```
 
@@ -313,9 +313,9 @@ fn localUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, local_inst: Ai
 
 ```zig
 x = 5;          // store { lhs = alloc(x), rhs = 5 }  => plain access
-p.* = 5;        // store { lhs = p,        rhs = 5 }  => address_outlives_run (aliased write)
-const q = &x;   // the alloc's address leaves this instruction => address_outlives_run
-_ = @atomicLoad(u32, &x, .monotonic);                 => address_outlives_run
+p.* = 5;        // store { lhs = p,        rhs = 5 }  => address_escape (aliased write)
+const q = &x;   // the alloc's address leaves this instruction => address_escape
+_ = @atomicLoad(u32, &x, .monotonic);                 => address_escape
 ```
 
 `store` 那个条件：第一个是"写我自己的家"，第二个是"有人拿着我的地址在写"——后者在挂起之后
@@ -341,7 +341,7 @@ _ = @atomicLoad(u32, &x, .monotonic);                 => address_outlives_run
 | `missed_ref` | 读懂了、确实有引用，但一般扫描漏报了 |
 | `different_segment` | 定义和使用之间有挂起点 |
 | `loop_carried` | 没有挂起点，但循环把这次执行带到上一轮的挂起点之后 |
-| `address_outlives_run` | 这次访问不是"读写我自己家"，而是地址离开或别名写入 |
+| `address_escape` | 这次访问不是"读写我自己家"，而是地址离开或别名写入 |
 
 前三条是**关于分析自身的怀疑**（能不能看见），后三条是**关于程序的判断**（看见了，安不安全）。
 这条分界线也解释了为什么 `unmodeled_operands`/`missed_ref` 的日志那么啰嗦——它们出问题意味着
@@ -357,7 +357,7 @@ _ = @atomicLoad(u32, &x, .monotonic);                 => address_outlives_run
      user 没有段                -> no_segment（记录）
      user_seg != alloc_seg      -> different_segment
      循环携带                   -> loop_carried
-     不是 plain access          -> address_outlives_run
+     不是 plain access          -> address_escape
 3. 一条都没触发 => 驻留栈
 ```
 
@@ -434,7 +434,7 @@ for (order_walk.order.items) |def| {
 - **判据只有两条**：读者在严格更晚的段（`use_seg > def_seg`），或读者在同一个段但被回边携带。
   更早段号的读者不单独判——它只可能经回边执行，由 `useIsLoopCarried` 接住。段号是发射顺序的
   近似，互斥臂可能被算成更晚，那是多给一个槽的保守侧（见 §2）。
-- **没有 `address_outlives_run`**：值没有地址，没有"谁拿着它"的问题；它也不会经 holder 被读。
+- **没有 `address_escape`**：值没有地址，没有"谁拿着它"的问题；它也不会经 holder 被读。
 - **没有 `unmodeled_operands`/`missed_ref` 理由**：`buildUsersIndex` 在放置之前就跑完整张
   引用表，body 成员的操作数读不懂或漏报会让整个函数失败，而不是让某个值"多占一个槽"。
 - **没有任何挂起点的函数不跑逐定义的循环**（`suspend_point_count == 0` 提前返回），所以
@@ -555,12 +555,12 @@ spill 侧只断言 `frame <= total`；`spills-placement.frame_bytes` 与帧表 `
 ### 6.2 locals 侧的理由分布
 
 **2026-10-27 抽样**（14 个含 suspend 的测试点）：`alloc-placement: total=33 stack=0 frame=33`；
-分布 `loop_carried` 20、`different_segment` 10、`address_outlives_run` 2、`no_segment` 1。
+分布 `loop_carried` 20、`different_segment` 10、`address_escape` 2、`no_segment` 1。
 抽样只说明形状，不能当全语料分布。
 
 **2026-11-04 全量放置读数**（631 例，`z_lowering` 日志）：`alloc-placement: total=460 stack=53
-frame=407`，其中因 `address_outlives_run` 进帧 **93 行 / 77 例**（目标面读数见 `docs/perf-baseline.md` §2.19）。
-这一轮只记录了放置与 `address_outlives_run` 的份额；本文没有一次覆盖全语料、按 reason 的完整分布。
+frame=407`，其中因 `address_escape` 进帧 **93 行 / 77 例**（目标面读数见 `docs/perf-baseline.md` §2.19）。
+这一轮只记录了放置与 `address_escape` 的份额；本文没有一次覆盖全语料、按 reason 的完整分布。
 
 ### 6.3 spills 侧的按需比率
 
@@ -653,7 +653,7 @@ spills-placement.frame_bytes = frame-bytes: spills
   全量读数已是 `total=460 stack=53 frame=407`（栈驻留约 11.5%）。这个机制的价值是"不亏"而非
   "大赚"，它只在单段 local 上省字节；`loop_carried` 在抽样里占多数，说明"循环里的 local 基本都
   不驻留"是真实形状。
-- **`address_outlives_run` 的旧目标面（已落地）**：2026-11-04 的 93 行 / 77 例是旧判据的读数；
+- **`address_escape` 的旧目标面（已落地）**：2026-11-04 的 93 行 / 77 例是旧判据的读数；
   2026-11-07 的地址闭包已落地，判词见 `docs/closed-issues.md` 的「局部地址放置」；2026-11-09 的
   CFG 判据把 `different_segment`／`loop_carried` 合并为 `crosses_suspend`。本文第 3 节是历史记录，
   现行规则见 `z-spec.md` §3.1 与 `LocalAddressFlow`。
@@ -667,8 +667,8 @@ spills-placement.frame_bytes = frame-bytes: spills
 ## 8. 源码锚点
 
 - `OrderWalk`：`walk`（body 成员与顺序）、`record`（`pos_of`／order）、`pos_of`、`users`。
-- `localPromotionReason` / `LocalPromotionReason`：locals 的两条规则（`crosses_suspend`／
-  `address_outlives_run`）；不在走查里是内部不变量（abort）。
+- `localPlacement` / `LocalPromotionReason`：locals 的两条规则（`crosses_suspend`／
+  `address_escape`）；不在走查里是内部不变量（abort）。
 - `LocalAddressFlow` / `AddressState` / `classify` / `decide`：地址派生闭包与层 2 捕获上界。
 - `SuspensionGraph.separation`：跨挂起判定（取代段号与回边子句）。
 - `analyzeSpills` / `SpillPlan`：spill 集合、类型门槛与 `total_count` 分母。

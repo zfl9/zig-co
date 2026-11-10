@@ -77,7 +77,7 @@ EVENTS = {
 SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
 # The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
 # producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
-PROMOTION_REASONS = {"crosses_suspend", "address_outlives_run"}
+PROMOTION_REASONS = {"crosses_suspend", "address_escape"}
 PROMOTION_ENUM = re.compile(r"const LocalPromotionReason = enum \{(.*?)\n\};", re.S)
 PROMOTION_MEMBER = re.compile(r"^ {4}([a-z_][a-z0-9_]*),$", re.M)
 PROMOTION_PRODUCER = re.compile(r"\.note\(\.([a-z_][a-z0-9_]*)\b")

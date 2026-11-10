@@ -14,7 +14,7 @@
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
-`return false` 的处数包含大量普通谓词（`valueContainerStaysOnStack`、`brNamesContainer` 等），
+`return false` 的处数包含大量普通谓词（`valueContainerReadsStayInRun`、`brNamesContainer` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
 `assert*` 是高层具名断言（`assertBodyShape`、`assertFrameSignature` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
@@ -364,7 +364,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `docs/discussions/2026-10-26-promotion-and-spill-on-demand.md` 与 `docs/perf-baseline.md`，
   其中帧字节那行是唯一有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
   分类，所以这些名字是分析的一部分，不是装饰。`reason=` 的取值只有 `crosses_suspend`／
-  `address_outlives_run`；`log-schema` 的 `PROMOTION_REASONS` 断言源码 enum、`.note` 生产者与
+  `address_escape`；`log-schema` 的 `PROMOTION_REASONS` 断言源码 enum、`.note` 生产者与
   词表相等。alloc 或使用不在 order walk 里不是 reason：那是 body 收集与走查不一致的内部不变量，
   `abortCompilation` 报 ICE。
 
