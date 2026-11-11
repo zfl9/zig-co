@@ -128,8 +128,10 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   `==== <suite> summary ====` 的六词 verdict）。不要再 `| grep`、`> file` 手动重定向，也不要
   管进 `head/grep` 取开头或片段当结论：那会丢错误摘要行。矩阵输出很长时（`run-tests` / `run-reject` /
   `run-probe` / `run-bug` / `run-unit`），**允许并建议 `| tail -N`** 收窄 agent 上下文，但 N 必须
-  覆盖整个摘要块（至少 8 行）；管道会吃掉退出码 ⇒ 判定仍只读尾部摘要，失败细节到 `work/log/`
-  的逐例证据里读。`tail` 是唯一允许的输出收窄方式。
+  覆盖整个摘要块（至少 8 行）；管道会吃掉退出码——`$?` 只是管道**最后一个命令**（通常是 `tail`）
+  的状态，`cmd | tail -3; echo $?` 报的是 `tail` 的 0，不是被判命令的（要读被判命令用
+  `${PIPESTATUS[0]}`，或根本不在带管道的命令里取 rc）⇒ 判定仍只读尾部摘要，失败细节到
+  `work/log/` 的逐例证据里读。`tail` 是唯一允许的输出收窄方式。
 - **一次 bash 调用只做一种任务**：`build` / `run-*` / `ast-check` / `git` / 文件操作**不得串联或并联**
   在同一条命令里。理由：① 各类动作判定口径不同（构建看 rc + `BUILD OK`，矩阵看六词 verdict，
   检查看自身输出），混在一起无法逐项判读；② **管道会吃掉退出码**，`&&` 守卫**静默失效**。
