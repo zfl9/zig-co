@@ -45,7 +45,7 @@
 | `SuspensionGraph.hasCycleWithinDrive` | 发射 CFG 的指令节点 | 形参 load 的频率判定 | 是；`@yield` 切出边、`zcall` 保留 |
 | `SuspensionGraph.driveRootSet` | 同一张图 + 反向边 | 单入口 cycle 的根集合 | 是；单根才允许容器 preheader |
 | `SuspensionGraph.separation` 等 | 同一张图 | `crossesSuspend`／五个跨挂起站点 | 是；回答值是否需要帧 |
-| `dominatorIntervals` | **发射后**的 block 图 | `VisibleDefinitions`/`checkEmitOrder` | 当前只在发射后使用，且按单入口 0 号 block 写；不是发射前的指令图 |
+| `dominatorIntervals` | **发射后**的 block 图 | `DefinitionVisibility`/`checkEmitOrder` | 当前只在发射后使用，且按单入口 0 号 block 写；不是发射前的指令图 |
 
 `SuspensionGraph` 已经具备的形态：
 

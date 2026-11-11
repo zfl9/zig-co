@@ -83,7 +83,7 @@ BODY_NAMES = {
 # A body-named bind is AIR-sourced when its RHS comes from a borrow constructor;
 # an owned buffer (`x = local.items`) re-binds the name away from AIR.
 AIR_SRC = re.compile(
-    r"borrowBody\(|bodyRefOf\(|bodyRefFromOwner\(|bodyRefFor\(|getMainBody\("
+    r"borrowBody\(|bodyRefFromSlice\(|bodyRefFromOwner\(|bodyRefById\(|getMainBody\("
 )
 # Reviewed slice-returning primitive (see slice_return): the handle read. Any other body-slice
 # return is a materialization hazard. Both checks read the return type only: a parameter spelled
@@ -97,7 +97,7 @@ RET_PARAMS_BODY_SLICE = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
 # return it without the return type ever spelling the slice out.
 BODY_SLICE_TXT = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
 BORROW_SRC = re.compile(
-    r"borrowBody\(|bodyRefOf\(|bodyRefFromOwner\(|bodyRefFor\(|getMainBody\("
+    r"borrowBody\(|bodyRefFromSlice\(|bodyRefFromOwner\(|bodyRefById\(|getMainBody\("
 )
 
 
@@ -238,7 +238,7 @@ def main() -> int:
     text = "\n".join(raw)
     anchors = (
         ("borrowBody(", 1),
-        ("bodyRefOf(", 1),
+        ("bodyRefFromSlice(", 1),
         ("BodyCursor", 1),
         (".get()", 1),
         ("air_extra.items", 1),

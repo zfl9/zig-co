@@ -4,12 +4,12 @@ slots, container slots and allocs.
 
 Every placement rule asks the emitted control-flow graph whether a suspend point stands between a
 definition and a read. Most crossings sit between the two in emission order, and a linear reading of
-the walk finds those. One shape it cannot: the read is written down *before* the suspension, and the
-loop is what carries it around to execute again on the far side. That shape is what costs the frame,
-and each site names it in a `live-across-suspend: kind=...` line when it decides on one: a definition
-that needs a spill slot, a z instruction result that cannot stay in its segment, a container slot
-that has to leave the stack, and an alloc that is promoted (the promotion reason `crosses_suspend`
-names the criterion itself).
+the emission order finds those. One shape it cannot: the read is written down *before* the suspension,
+and the loop is what carries it around to execute again on the far side. That shape is what costs the
+frame, and each site names it in a `live-across-suspend: kind=...` line when it decides on one: a
+definition that needs a spill slot, a z instruction result that cannot stay in its segment, a
+container slot that has to leave the stack, and an alloc that is promoted (the promotion reason
+`crosses_suspend` names the criterion itself).
 
 All four are silent when they stop firing. Losing one is not a compile error, the frame merely
 grows, and the corpus stays green -- which is exactly how the hole these rules close survived a full

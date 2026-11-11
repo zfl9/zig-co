@@ -602,7 +602,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 帧内存储槽 | `slot`（`local_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`reportPlacementCounts`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）；`location` 只指放置解析出的地址 |
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`Separation.same_segment`） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
-| 单函数 lowering 的计划会话 | `PlanSession`（局部量 `session`：持有 body tree、flat plan、emission order、graph） | `PlanRun`；`run`／`segment`（放置单位，见上一行） |
+| 单函数 lowering 的计划会话 | `PlanSession`（局部量 `session`：持有 body tree、flat plan、emission order、graph） | `PlanRun`（旧名）；`run`（已退役，见上一行）；`segment` 是放置单位，不是会话 |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数） | 两者混用 |
 | 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（必要时 `child_result_ty`） | 单字母 `R` |
@@ -677,12 +677,14 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
-| `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*` |
+| `note*` | 把一次观察记入分析状态（判定表/理由表） | 不写用户可见诊断、不改 AIR、无返回值 |
+| `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*`；可把它记录的那个值原样返回（`logLoweredAirViolation`），让调用点一行写完日志与结论，不得借返回值计算新结论 |
 | `decodeAirFailure` / `decodeAirFailureFmt` / `decodeCalleeFailure` / `instructionFailure` / `decodeDriveFailure` / `emittedBodyFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
 
 `report*` 与 `log*` 的分界是**读者**，不是日志级别：`report*` 产出的是人或工具当作证据读的东西
 （`errMsg`/diagnostic note、门与仪器解析的 `*-placement:` 度量行、`frame-padding` 统计），
 `log*` 只写调试 transcript（`store-of-alloc`、`self-check`），删掉它不改变任何消费者。
+`note*` 与两者的区别是它改变后续决策：观察进了判定状态，但既不产出诊断，也不改 AIR。
 
 - **同一失败语义只有一个通道**：形状不支持走 `FailureOr.failure`；编译器自检走 `check*` + 回滚，
   失败同样返回 `Failure`；内部不变量或门后不可能走 `abortCompilation`。
@@ -705,7 +707,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 `paramNeedsSlot`、`needsExpansionTag`）。不写名词短语（`containerTag`），不把 `Is` 放中间
 （`fieldIsNamedContainer`）。
 
-允许主语加谓词的命题名（`staysOnStack`、`readsStayInRun`、`sameBody`），也允许明确的比较/查询名
+允许主语加谓词的命题名（`staysOnStack`、`readsStayInSegment`、`sameBody`），也允许明确的比较/查询名
 （`fits`、`contains`、`typeMentions`）；不要为了统一给每个返回 bool 的函数加 `is`：`isSameBody`
 和 `isFits` 反而比原名难读。判据仍是“读名字知道真假问题是什么”，不是前缀仪式。
 
@@ -717,8 +719,9 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
   换读者一次解码。
 - **不造**：自造双字母前缀（`sa_*` 指 `spawn_alloc`）、把“真概念”压成单字母（`l` 指 liveness；
   不要用 `R` 作返回类型记号；spec 的 `S`/`R` 数据流记号是唯一例外，定义处已注明）。
-- **领域缩写**：`seg` = segment **已退役**（段号判据没有了，代码里也没有 `seg_of`；不要再新造
-  `seg` 名字）；`arity` 只作为代码规则名保留
+- **领域缩写**：`seg` 这个缩写不新造，`segment` 写全词（它是活的放置单位，见 §8.1）；退役的是
+  `seg_of`／`segment number` 这条**线性近似**（段号 = 一条指令之前有几个挂起点），代码里没有它。
+  `arity` 只作为代码规则名保留
   （`checkZCallArity`），注释与用户报文写 `argument count` / `parameter count`；测试文件名沿
   既有的连字符 token（`arg-count` / `arg-type` / `arg-missing`），不写 `arity`，也不为了统一
   把 `arg-*` 展开成 `argument-*`。
@@ -776,7 +779,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 
 命名审查的失败模式不只有“词不统一”，还有“为了统一把有用的词改掉”。以下边界必须保留：
 
-- **领域词不等于行话**：`decode`、`site`、`spawn`、`drive`、`segment` 的 `seg`、编译器规则名里的 `arity`，先查 glossary/上游用法；能定义就定义，不为了“更直白”全量替换。
+- **领域词不等于行话**：`decode`、`site`、`spawn`、`drive`、`segment`（以及已退役的 `segment number`）、编译器规则名里的 `arity`，先查 glossary/上游用法；能定义就定义，不为了“更直白”全量替换。
 - **上下文已限定角色时不加限定词**：`TaskHead.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 各自的所有者已经说明角色，不要合并成一套新词。
 - **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，所以 `appendPcSlot` / `appendParamSlot` / `appendLocalSlot` / `appendChildSlot` / `appendSpillSlot` 整族带 `Slot`；这是消除“append 的是 slot 还是 frame/body”的角色歧义，不是为对称而对称。除此之外仍按“限定词只为消除歧义”，不要因为这一族就机械扩散。
 - **公开/上游名字不内改**：公开 z 语法、`std.ztask` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。

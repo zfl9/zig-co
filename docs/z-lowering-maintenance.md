@@ -83,12 +83,12 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 必须同步：
 
-- `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么像 `checkSpawnArgs`
+- `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么像 `noteSpawnSiteUses`
   一样有专用扫描。前例是 `Air.ZSpawn.first_call`：首驱 `.call` 不在任何 body 的成员链里，
   所以单独走 `Air.Call` 的参数表。
 - 放置消费者优先读索引：`zInstResultReadsStayInSegment` 与 `valueContainerReadsStayInSegment` 的读侧用
   `emission_order.users.usersCursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）。
-  唯一在 order walk 之前按定义扫 body 的是 `countReads`（call-result 表）；新增类似消费者要么
+  唯一在发射序之前按定义扫 body 的是 `countReads`（call-result 表）；新增类似消费者要么
   复用索引，要么在函数注释里写明为什么不能。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddressFlow` 会把它当未知。
@@ -138,7 +138,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 `LocalPromotionReason` 只有两条：`crosses_suspend`、`address_escape`。漏参考与读不懂的操作数
 不是 reason：`buildUsersIndex` 在放置前就拒绝整个 body（`emit-verify-missed-ref` / `operand-walk`）。
-`alloc` 或它的使用不在 order walk 里也不是 reason：那是 body 收集与走查不一致的内部不变量，
+`alloc` 或它的使用不在发射序里也不是 reason：那是 body 收集与走查不一致的内部不变量，
 `abortCompilation` 报 ICE。理由与词表由 `log-schema` 的 `PROMOTION_REASONS` 锁定：enum 成员、
 每个成员至少一处 `.note` 生产者与词表三者相等。
 

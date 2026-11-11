@@ -241,7 +241,7 @@ separation(d, u) =
 | 值级 spill（`analyzeSpills` / `emitSpills`） | 定义指令 | user 表里的读 | 两处必须同一判定，否则漏改一条读 |
 | z 指令槽（`zInstResultReadsStayInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
 | 容器槽（`valueContainerReadsStayInSegment`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
-| alloc 局部（`LocalAddressFlow.checkSegment`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
+| alloc 局部（`LocalAddressFlow.noteSegmentUse`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
 | resume 值 | `@yield` | 直接操作数里的读 | 与 z 指令槽同一个函数 |
 
 投递面锚在投递上而不是容器指令上：容器指令是“站在 body 前面”的头部，它从不写槽；而**读**做锚
@@ -389,7 +389,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    返回 `.unknown` 并算作跨挂起——少了这层过滤就会凭空多要帧槽。
 6. `LocalPromotionReason` 收敛为两条：`crosses_suspend` / `address_escape`。
    漏参考与读不懂的操作数在 `buildUsersIndex` 放置前就拒绝整个 body，不是提升理由；alloc/使用
-   不在 order walk 里是内部不变量（abort）。
+   不在发射序里是内部不变量（abort）。
    `segment-decisions` 事件与影子字段随两条旧判据一起退役。
    外围工具（`check-live-across-suspend-reach.py`、`check-local-address-reach.py`、`frame-bytes.py`、
    `log-schema`）已改；`perf-baseline.md` 的历史读数不重写，新读数见 §11。
@@ -491,7 +491,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 | # | 组件 | 结论 |
 |---|---|---|
 | 1 | CFG 可达性（层 1） | **取代**静态段号判据与 `loop_carried`；`EmissionOrder` 的 `pos_of` 与 body tree 保留 |
-| 2 | `LocalAddressFlow` 地址闭包（`AddressState` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `checkSegment` 的段子句换成层 1 的裁决 |
+| 2 | `LocalAddressFlow` 地址闭包（`AddressState` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `noteSegmentUse` 的段子句换成层 1 的裁决 |
 | 3 | `alloc` 的 escape 收窄 | **只收窄 B 类**（`br`/dispatch/try 的 CFG 边投递），A 类保持 fail-closed |
 
 一个近似、五个所有者收敛成「一张 def-use 图 + 一条共存判据 + 一个捕获上界」。
@@ -560,7 +560,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
   `suspend_nodes` / `separation`，emitter 的续点与 dispatch 表，以及回边形状的测试。
 - 新增 container / control-flow tag：`container_tags`、`childrenOf`、`emitBody` 的下降臂，
   `EmissionOrder` 的成员链，`buildSuspensionGraph` 的边规则，以及锁步门与终止符门。
-- 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`checkSpawnArgs` / `Air.ZSpawn.first_call`
+- 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`noteSpawnSiteUses` / `Air.ZSpawn.first_call`
   是前例）、`Air.Call` / `Air.ZSpawn` 布局锁步、AIR 门与正反钉。
 - 新增 access / derive tag：`classify` 的显式分类、正反钉；读不懂时保持 `escape`。
 - 改 carrier / cell：保持 carrier 的安全方向；扩成字段位图时未知/动态/超宽必须饱和；cell 只跟

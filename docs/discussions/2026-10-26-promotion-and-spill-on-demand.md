@@ -10,7 +10,7 @@
 > 段号、`loop_carried`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore` 与“写前屏障”判据也已在
 > 2026-11-09 退役，跨挂起问题改由发射序控制流图的 `separation` 回答。本文 §1–§3 与 §7 里出现的
 > 这些旧名字和“六条规则”都是**当时的机制记录**，不是现行代码；现行 `LocalPromotionReason` 是两条
-> （`crosses_suspend`／`address_escape`），alloc/使用不在 order walk 是内部不变量（abort）。
+> （`crosses_suspend`／`address_escape`），alloc/使用不在发射序是内部不变量（abort）。
 > 现行规则见 `z-spec.md` §3.1、`LocalAddressFlow` 与 `SuspensionGraph.separation`，扩展步骤见
 > `docs/z-lowering-maintenance.md`，读数见 `perf-baseline.md` §2.19。
 >

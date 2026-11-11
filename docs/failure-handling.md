@@ -175,7 +175,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
   `next()` 每步重推）持有。**绝不**把体切片绑住再跨过可能 append 的代码。句柄活过回滚时
   `abortCompilation("stale body handle")` 绊线在所有构建模式下都会响。
 - 从走查里把体交出去的 helper 返回 `BodyRef`，不返回 `[]const Air.Inst.Index`：调用方把那个切片
-  绑过自己的 append，正是句柄要防的那个 bug（`bodyRefFor` 的形状）。
+  绑过自己的 append，正是句柄要防的那个 bug（`bodyRefById` 的形状）。
 - 所在函数可能 append 时，指令表按 `tagOf`/`dataOf` 每次现读，不要绑 `.items(.tag)`／
   `.items(.data)` 切片。两张表是独立的：`addExtra` 只搬 `air_extra`，`writer.` 的追加搬
   `air_instructions`（通常也搬 `air_extra`）。
@@ -365,7 +365,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   其中帧字节那行是唯一有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
   分类，所以这些名字是分析的一部分，不是装饰。`reason=` 的取值只有 `crosses_suspend`／
   `address_escape`；`log-schema` 的 `PROMOTION_REASONS` 断言源码 enum、`.note` 生产者与
-  词表相等。alloc 或使用不在 order walk 里不是 reason：那是 body 收集与走查不一致的内部不变量，
+  词表相等。alloc 或使用不在发射序里不是 reason：那是 body 收集与走查不一致的内部不变量，
   `abortCompilation` 报 ICE。
 
 ### 细节追踪

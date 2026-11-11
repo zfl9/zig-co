@@ -259,7 +259,7 @@ Frame(f) = {
 持有者（`address_escape`：普通调用/`zcall` 实参、`return`、写进别的存储、`asm`、atomic 家族、无法追踪的
 整数运算等）。**语义边界**：局部进帧是**跨挂起存活的必然**，不是“分析尚未完成”；栈局部只在
 “其地址不跨挂起”时可证。漏参考与读不懂的操作数不是提升理由：`buildUsersIndex` 在放置前就拒绝整个 body
-（`emit-verify-missed-ref`／`operand-walk`），它们到不了放置。`alloc` 或它的某个使用不在 order walk 里也不是
+（`emit-verify-missed-ref`／`operand-walk`），它们到不了放置。`alloc` 或它的某个使用不在发射序里也不是
 理由：`local_insts` 来自 body tree，成功走查记录 main、每个 cleanup body 与每个容器子体的全部成员；两者不一致
 是 body 收集与走查的内部不变量破，`abortCompilation` 报 ICE，而不是静默进帧。
 

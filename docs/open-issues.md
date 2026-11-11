@@ -27,7 +27,7 @@
 
 以下按当前证据是真实缺失或安全方向，不能为了“全部 abort”而改：
 
-- `separation` 的 `.unknown`：cleanup body 的读、walk 之外的指令、suspend 没有 continuation
+- `separation` 的 `.unknown`：cleanup body 的读、发射序之外的指令、suspend 没有 continuation
   （`segmentStart` 返回 null）；`.unknown` 已按“分离”处理。
 - `readerIsEmitted` 跳过 `emitsNothing`／`store_filled`：它们不是会执行的 reader。
 - `BodyPrologue.rewriteStorage` 的 `fallback_to_prologue`：drive root 多根／无根、container 在 root
@@ -141,7 +141,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 `tests-reject/rej-call-zfn-in-comptime.zig` 钉住（首错 `function is a zfn; call it with 'zcall'`）。
 本指纹上的门 `zfn-param-load` 有 15 个 pin（含 `zfn-param-cleanup-two-params`），每个 pin 的每条
 形参 load 都必须有使用者（死 load 即红）；序言 all-uses sweep 排在全部放置之后。promotion 分类
-收敛为两条可达理由（`crosses_suspend`／`address_escape`）；alloc 或使用不在 order walk 是
+收敛为两条可达理由（`crosses_suspend`／`address_escape`）；alloc 或使用不在发射序是
 内部不变量（`abortCompilation`），不是 reason；promotion 判定返回 `LocalPlacement`
 （`.stack`／`.frame(reason)`），`SlotLayout.init` 的调用点用穷尽 `switch`；`log-schema`
 同时正向与反向检查事件／字段，并把 `failure-handling.md` 的「诊断」段与 `EVENTS` 对账，
@@ -152,9 +152,9 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 「log-schema 双向 membership 与文档表对账」，以及 `perf-baseline.md` §2.25）。
 `zInstResultReadsStayInSegment` 与 `valueContainerReadsStayInSegment` 的读侧改读 `UsersIndex`，容器投递侧读
 `EmissionOrder.branches_of`；`SpawnSites` 把 `z_spawn` 内层调用的 drive 实参表解码一次，local flow
-不再逐 local 扫 order；`countReads` 仍是 order walk 之前唯一的逐定义 body-tree 扫描
+不再逐 local 扫 order；`countReads` 仍是发射序之前唯一的逐定义 body-tree 扫描
 （call-result 表，注释已写明）。
-`bodyEntry` 对越界或 order walk 未访问的 body id abort（`alwaysAssert(recorded_bodies[body_id])`）；
+`bodyEntry` 对越界或发射序未访问的 body id abort（`alwaysAssert(recorded_bodies[body_id])`）；
 空体仍返回 `no_node`。
 `placement-reach`／`local-address-reach`／`live-across-suspend-reach` 的每例计数逐项不变。
 形参 reader 分类中的 body／cleanup owner／首成员／cycle container 缺项是内部不变量（abort），

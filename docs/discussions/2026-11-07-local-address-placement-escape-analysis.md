@@ -15,7 +15,7 @@
 * `address_escape`：地址到达了一个闭包跟不上的持有者，或派生合并时同一目标出现两个
   不同状态（`merge` 冲突）。
 
-两条都不成立时局部留栈。`alloc` 或它的 use 不在 order walk 里不是提升理由，而是 body
+两条都不成立时局部留栈。`alloc` 或它的 use 不在发射序里不是提升理由，而是 body
 收集与走查不一致的内部不变量（`abortCompilation`）。
 
 ## 目标与非目标
@@ -87,8 +87,8 @@ const AddressState = enum {
 ## 分类
 
 `classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`drive_arg`、
-`escape`、`derive` 与 `derive_target`。`solve()` 对 `access` 与 `drive_arg` 调 `checkSegment`
-（`SuspensionGraph.separation`），对 `derive` 调 `checkSegment` 后把状态 `merge` 到目标；
+`escape`、`derive` 与 `derive_target`。`solve()` 对 `access` 与 `drive_arg` 调 `noteSegmentUse`
+（`SuspensionGraph.separation`），对 `derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标；
 `merge` 遇到同一目标的两个不同状态时记 `address_escape`。分类表未列出的 tag 一律
 `escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked)`）是分析丢了自己的表，
 `abortCompilation` 报 ICE：这条路径上没有任何“缺了就保守”的方向可取，旧的 `.{}` 回退
@@ -136,7 +136,7 @@ const AddressState = enum {
 带过挂起点，origin 就可以留栈。
 
 `@spawn` 首驱 inner call 的实参表不在 `users` 索引里（inner call 不是 body member），由
-`checkSpawnArgs` 单独解码 `Air.ZSpawn.first_call` 的实参表，按 drive_arg 检查。`allocator`、
+`noteSpawnSiteUses` 单独解码 `Air.ZSpawn.first_call` 的实参表，按 drive_arg 检查。`allocator`、
 `allocation`、`ctx_value`、`init_args` 以及 `@resume`/`@cancel` 的 `lhs`/`rhs` 都在
 `z_spawn`/`z_resume`/`z_cancel` 自己的操作数里，走正常 use 分类。
 
@@ -231,7 +231,7 @@ return got;                                  // return the copy, not x
 ```
 
 `&x` 经 `aggregate_init` → `struct_field_val` 进入 inner call 的实参表；这张表由
-`checkSpawnArgs` 检查。sink 是 `z_spawn`，要求它和 `x` 同 segment 且不被回边携带。满足时 `x`
+`noteSpawnSiteUses` 检查。sink 是 `z_spawn`，要求它和 `x` 同 segment 且不被回边携带。满足时 `x`
 可以留栈；子任务在后续 segment 再读该指针是 spec 的 UB，编译器不写断言，也不延长任何被指向
 对象的寿命。
 
@@ -282,8 +282,8 @@ while (round < 4) : (round += 1) {
 保持变体逻辑集中在 `src/z_lowering.zig`，不新增上游文件、不改 `FrameLayout`：
 
 * `LocalAddressFlow`：状态表、worklist、`fired` 与
-  `first_reason`，以及 `solve`/`checkSegment`/`merge`/`classify`/`trackedOperandState`/
-  `checkSpawnArgs`。spawn 的内层调用实参表由共享的 `SpawnSites` 解码一次传入。
+  `first_reason`，以及 `solve`/`noteSegmentUse`/`merge`/`classify`/`trackedOperandState`/
+  `noteSpawnSiteUses`。spawn 的内层调用实参表由共享的 `SpawnSites` 解码一次传入。
 * `localPlacement`：由 `LocalAddressFlow` 给出 `LocalPlacement`（`.stack` 留栈，
   `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `local_stack`，
   剩下的由下面的帧循环分配 `local_slot`。
@@ -348,7 +348,7 @@ while (round < 4) : (round += 1) {
 ## 源码锚点
 
 * `src/z_lowering.zig`：`localPlacement`、`LocalPlacement`、`LocalAddressFlow`
-  （`AddressState`、`classify`、`checkSegment`、`merge`、`trackedOperandState`、`checkSpawnArgs`）、
+  （`AddressState`、`classify`、`noteSegmentUse`、`merge`、`trackedOperandState`、`noteSpawnSiteUses`）、
   `SpawnSites`、`LocalPromotionReason`、`SuspensionGraph.separation`、`EmissionOrder.pos_of`、
   `UsersIndex`、`buildUsersIndex`、`SlotLayout.init`、`reportPlacementCounts`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
