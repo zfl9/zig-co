@@ -17,11 +17,58 @@
 
 ## 1. 当前 open 条目
 
-当前**没有** open 条目；§1.9 是已核对保留清单，不列为 open。
+当前 open 条目见 §1.10；§1.9 是已核对保留清单，不列为 open。
 
 每条都带函数名与锚点；行号只是定位提示，源码改动后会漂，按函数名与锚点重新定位。
 
 §1.1–§1.8 与 §2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
+
+### 1.10 挂起关系两套拼法（`Separation` 对 `crosses`/`crossing`）
+
+- **位置**：`src/z_lowering.zig` 的 `SuspensionGraph.Separation`／`separation`；消费者
+  `crossesSuspend`（`analyzeSpills`、spawn 展开审计）、`separatedBySuspend`
+  （`valueContainerReadsStayInSegment` 的无投递分支）、`zInstResultReadsStayInSegment`、
+  `LocalAddressFlow.noteSegmentUse`、`emitSpills` 的重写循环；夹具 `SeparationFixture`。
+- **症状**：同一个概念两套拼法。类型与查询叫 `separation`，而 spec 的理由词
+  （`crosses_suspend`）、谓词（`crossesSuspend`）、日志事件（`live-across-suspend`）、门
+  （`check-live-across-suspend-reach.py`）与用例（`frame-addr-taken-cross-suspend.zig`）都叫
+  cross／crossing。按概念 grep 落在两个词上；`separation` 在编译器语境里唯一稳定的外部含义是
+  separation logic，与本题无关。
+- **机理**：判据从是/否升级成四态分类（方向＋保守态）时，类型沿用了 LLVM 文档 “separated from
+  the definition by a suspend point” 的名词化，周边词没有跟着定。工业界对同一分析命名是
+  `SuspendCrossingInfo`／`isDefinitionAcrossSuspend`（LLVM `CoroFrame`）。
+- **修法**：`Separation`→`SuspendCrossing`、`separation()`→`classifySuspendCrossing()`、
+  `.same_segment`→`.none`、`separatedBySuspend`→`crossesSuspendBothWays`、`segmentStart`→
+  `availabilityPoint`（原名读成“段起点”，实际是 spec §3.1 的可用点：非挂起定义返回自身）、
+  `SeparationFixture`→`SuspendCrossingFixture`；`.forward`／`.back_edge`／`.unknown` 保留
+  （不重开退役的 `loop_carried`，也不用 DFS 的 `forward_edge`）。同批补 `.unknown` 的第二个
+  成因（续点缺失）。保留 `segment`、`SuspensionGraph`、`crossesSuspend`、`crosses_suspend`、
+  `live-across-suspend` 与门名：它们写属性，不写类型，且被 `check-log-schema.py` 等钉住。
+  文档同批：`conventions.md` §8.1 的“值存活的执行段”行、`glossary.md` 的 segment 行、
+  `z-lowering-maintenance.md`、两本台账的引用，以及
+  `discussions/2026-10-26-promotion-and-spill-on-demand.md`、`2026-11-04-placement-family.md`、
+  `2026-11-07-local-address-placement-escape-analysis.md`、
+  `2026-11-09-cfg-reachability-placement.md`、`2026-11-09-param-load-placement-on-the-cfg.md`。
+- **已议定不采用**（防止重开）：① `AcrossSuspend`／`LiveAcrossSuspend` 不做类型名：介词短语
+  不是名词，喂不出 `.forward`／`.back_edge` 的值组合；“across” 在上游正是谓词位置
+  （`isDefinitionAcrossSuspend`），本地谓词已由 `crossesSuspend` 占住；`live` 还会假指 liveness
+  （含 z tag 的 body 不跑 `Air.Liveness`）。② `zInstResultReadsStayInSegment`／
+  `valueContainerReadsStayInSegment` 不改名：它们问的是放置的正面问题（每个读是否留在同一
+  segment），调用点 `if (...) 发栈 alloca／direct` 的极性正确；换成 crossing 族会反转极性，
+  并与 `crossesSuspend` 形成同一概念的第二个谓词拼法。③ 分类不压成 bool：四个直接站点把
+  `same`／非 `same` 用于放置、`.back_edge` 用于 `live-across-suspend` 计数（门钉住），
+  `.unknown` 必须不等于 `same`（fail-closed）；`forward` 与 `unknown` 在站点上没有名字，是
+  分类层的证据，不是站点层的判断。
+- **验收**：`rename-identifiers.py`（`same_segment` 要 `--allow-undeclared --allow-merge`：
+  枚举成员不是声明，且 `.none` 已被其他枚举使用，折叠证明仍逐字节成立）；`--verify-sweep` 除
+  四个 tests 文件里描述同段形状的 `same_segment` 名字外无残留（精确 `--except` 点名）；
+  `run-unit.sh`、四套矩阵、`gates.sh` 全绿；放置计数与 `frame_bytes` 逐项不变（纯改名）。
+  工具会把注释里的普通名词一起换掉（`separation` 在本文件含散文出现），机械替换后逐 hunk
+  改回英文散文。
+- **回归钉**：`conventions.md` §8.1 新增“def↔use 的挂起关系”一行（`SuspendCrossing` /
+  `classifySuspendCrossing`，值四态）；`SuspendCrossingFixture` 的四条单测逐条不变（不可达读、
+  witness 位置、续点定义、未知）；`check-glossary-anchors.py` 保锚点。**重开判据**：出现需要
+  第五态的形状（同一对 def/use 上既有前向又有回边的见证），或 `segment` 的语义本身改变。
 
 ### 1.9 已核对、保留的兜底（不列为 open）
 
@@ -58,7 +105,7 @@
 没有 open 条目时的口径：新症状先按本文档头部的分类写成一条带回钉的条目，再动手；已关闭条目的
 判词与重开判据在 `closed-issues.md`，包括放置判据的三条严格化（`buildSuspensionGraph`、
 `LocalAddressFlow.classify`、`zInstResultReadsStayInSegment`）、前置检查已证明不可达的静默跳过、
-`Walker.collect` 的 OOM 通道、`InstLoc.owner` 解包，以及取证后收口的两条：
+`OperandWalker.collect` 的 OOM 通道、`InstLoc.owner` 解包，以及取证后收口的两条：
 `analyzeSpills` 的 void definition（“invariant break” 是错注释，真正的规则是“零位值没有可搬的
 状态”）与 `singleValueRef` 的 comptime abort（前端已在降前拒绝，abort 是断言）。
 
@@ -129,7 +176,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
 `./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
 本指纹上的收口：**“发射器不落指令的记录不是读者”是一个判据、两问两答**——槽与 load 侧
-（`analyzeSpills`、`emitSpills`、`placeReads`）问 `emitsNothing`（`emitted_nothing_tags`：`dbg_var_val`／
+（`analyzeSpills`、`emitSpills`、`placeReads`）问 `emitsNothing`（`TagSets.emits_nothing`：`dbg_var_val`／
 `dbg_var_ptr`／`dbg_arg_inline`），与参数侧的 `readerIsEmitted` 同答；投递竞争侧（`countReads`）问较窄的
 `readsNothing`，把内联参数记录算作竞争者是对那一问的保守答。语料上这条跳过只命中一次
 （`tests/inline-helper-resume-in-zfn.zig` 内联 `drive` 的 `task` 参数记录，`placeReads` 路径 ⇒ 少一条
