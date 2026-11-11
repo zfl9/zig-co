@@ -86,11 +86,11 @@ const AddressState = enum {
 
 ## 分类
 
-`classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`drive_arg`、
+`classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`drive_borrow`、
 `escape`、`derive` 与 `derive_target`。它先读纯函数 `localUseRole(tag)` 的角色表（`access`／
-`drive_arg`／`escape`／`ignore`／`derived`），只有 `derived` 才落到按状态与操作数位置精化的逐 tag
+`drive_borrow`／`escape`／`ignore`／`derived`），只有 `derived` 才落到按状态与操作数位置精化的逐 tag
 表；两张表对同一个 `derived` tag 不一致是内部不变量，`abortCompilation` 报 ICE。`solve()` 对
-`access` 与 `drive_arg` 调 `noteSegmentUse`（`SuspensionGraph.classifySuspendCrossing`），对
+`access` 与 `drive_borrow` 调 `noteSegmentUse`（`SuspensionGraph.classifySuspendCrossing`），对
 `derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标；`merge` 用显式 `joinAddressState` 合并，
 cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲突：值可能两种形状都成立，记
 `address_escape`（放置理由的词表不变），并由 `local-state-join` 事件点名实际原因。
@@ -141,14 +141,14 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 
 `@spawn` / `@resume` / `@cancel` 是**同步 drive 原语**：它们在 caller 的当前调用栈上执行
 目标 task，目标 task 在本次 drive 内对 `&local` 的访问是安全的；本次 drive 结束后再访问
-同一地址是 UB（`z-spec.md` §6.7 第 8 条）。因此这些原语的用户操作数一律归为 **drive_arg**，
+同一地址是 UB（`z-spec.md` §6.7 第 8 条）。因此这些原语的用户操作数一律归为 **drive_borrow**，
 不是 escape；它们和 access 一样过 segment 判据，只要 drive 与 origin 在同一个 segment 且不被回边
 带过挂起点，origin 就可以留栈。
 
 `@spawn` 首驱 inner call 的实参表在 `users` 索引里：inner call 是 body member（`expandSpawnOne`
 用 `locateInstBody` 定位它，要求 `alloc < first call < z instruction`），且放置发生在 `expandSpawn`
 之前，所以它的实参就是索引边。`SpawnFirstCalls` 只记“哪些 `.call` 是首驱”，让 `classify` 把它的
-实参归为 drive_arg 而不是普通调用的 escape；`allocator`、`allocation`、`ctx_value`、`init_args`
+实参归为 drive_borrow 而不是普通调用的 escape；`allocator`、`allocation`、`ctx_value`、`init_args`
 以及 `@resume`/`@cancel` 的 `lhs`/`rhs` 都在 `z_spawn`/`z_resume`/`z_cancel` 自己的操作数里，走
 同一条 use 分类。
 
@@ -173,7 +173,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 
 ### escape（fail-closed）
 
-除 derive/access/drive_arg/ignore 之外，带 tracked 操作数的 use 一律 escape。最重要的有：
+除 derive/access/drive_borrow/ignore 之外，带 tracked 操作数的 use 一律 escape。最重要的有：
 
 * 普通 `call*`；`z_call`（caller 会挂起，子帧还可能持续存在）；
 * `ret`, `ret_safe`, `ret_load`：返回地址给调用者；
@@ -350,7 +350,7 @@ while (round < 4) : (round += 1) {
 | 风险 | 对策 |
 |---|---|
 | 漏掉一条 access 路径，导致栈局部跨挂起被写/读 | 分类表 fallback 一律 escape；`users` 索引完整性由 `buildUsersIndex` 保证；未知 tag 不猜安全 |
-| `@spawn` 首驱实参的归属 | 首驱 `.call` 是 body member，实参走 users 索引；`SpawnFirstCalls` 只把该 `.call` 认成 drive_arg |
+| `@spawn` 首驱实参的归属 | 首驱 `.call` 是 body member，实参走 users 索引；`SpawnFirstCalls` 只把该 `.call` 认成 drive_borrow |
 | 自引用/写内存的地址被 load 后再次使用 | 任何 store-of-address 都 escape；不做内存内容追踪 |
 | 整数算术洗掉 provenance | 只有直接 `bitcast` 往返可追；其他整数操作 escape |
 | atomic/asm 本身就能存指针 | 整体 escape |
@@ -361,7 +361,7 @@ while (round < 4) : (round += 1) {
 1. **只认存储访问**：纯地址值的携带/比较不提升；
 2. **atomic 家族整体 escape**；
 3. **写内存即 escape，包括自引用**；
-4. **drive 原语的全部用户操作数按 drive_arg 处理**，跨 segment 访问按 spec 是 UB；
+4. **drive 原语的全部用户操作数按 drive_borrow 处理**，跨 segment 访问按 spec 是 UB；
 5. **整数往返只认直接 bitcast**；
 6. **carrier 只有一位**：不记录字段号，嵌套聚合与动态下标饱和为“任意”状态，只影响精度，
    不影响安全性。

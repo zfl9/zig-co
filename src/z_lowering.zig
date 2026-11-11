@@ -8273,7 +8273,7 @@ const AddressState = enum {
 /// One address-flow step's verdict for a use of a tracked value.
 const AddressUse = struct {
     access: bool = false,
-    drive_arg: bool = false,
+    drive_borrow: bool = false,
     escape: bool = false,
     derive: ?AddressState = null,
     /// The instruction that receives `derive`; a store into a tracked memory cell derives the cell,
@@ -8323,12 +8323,12 @@ fn joinAddressState(a: AddressState, b: AddressState) ?AddressState {
 
 /// The role a tag's use of a tracked value takes, independent of the value's `AddressState`. The
 /// table is the classification contract in one place: a tag that reads or writes the storage the
-/// address names is `access`; a tag the drive primitives see is `drive_arg` (valid for the
-/// synchronous drive only); a tag that hands the address to a holder the closure cannot follow is
-/// `escape`; a tag that observes a value which cannot carry the address is `ignore`; and a tag whose
-/// result can still carry the address is `derived`, with `classify`'s per-tag table owning the
-/// state, the target and the state-specific escapes. A tag this table has not been taught falls
-/// through to `escape`.
+/// address names is `access`; a tag that lends the address to a drive primitive is `drive_borrow`
+/// (the borrow lasts through the synchronous drive and no later segment); a tag that hands the
+/// address to a holder the closure cannot follow is `escape`; a tag that observes a value which
+/// cannot carry the address is `ignore`; and a tag whose result can still carry the address is
+/// `derived`, with `classify`'s per-tag table owning the state, the target and the state-specific
+/// escapes. A tag this table has not been taught falls through to `escape`.
 ///
 /// The four pointer predicates belong to `access`, not to the value forms: `*?T => bool` and
 /// `*E!T => bool` read the tag through the operand (Air.zig documents the pointer operand, and the
@@ -8337,7 +8337,7 @@ fn joinAddressState(a: AddressState, b: AddressState) ?AddressState {
 /// and observe no storage.
 const LocalUseRole = enum {
     access,
-    drive_arg,
+    drive_borrow,
     escape,
     ignore,
     derived,
@@ -8345,9 +8345,9 @@ const LocalUseRole = enum {
 
 fn localUseRole(tag: Air.Inst.Tag) LocalUseRole {
     return switch (tag) {
-        // Drive primitives: the address is valid for the synchronous execution of this
+        // Drive primitives: the address is borrowed for the synchronous execution of this
         // drive and no later segment (spec 6.7 item 8).
-        .z_spawn, .z_resume, .z_cancel => .drive_arg,
+        .z_spawn, .z_resume, .z_cancel => .drive_borrow,
 
         // Pointer predicates: the operand is a pointer, and the tag is read through it.
         .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,
@@ -8503,9 +8503,9 @@ test "the local use role table separates pointer predicates from value predicate
     }) |tag| {
         try std.testing.expectEqual(LocalUseRole.ignore, localUseRole(tag));
     }
-    // The drive-argument contract is what lets a same-segment spawn argument keep its stack home.
+    // The drive-borrow contract is what lets a same-segment spawn argument keep its stack home.
     for ([_]Air.Inst.Tag{ .z_spawn, .z_resume, .z_cancel }) |tag| {
-        try std.testing.expectEqual(LocalUseRole.drive_arg, localUseRole(tag));
+        try std.testing.expectEqual(LocalUseRole.drive_borrow, localUseRole(tag));
     }
     // The table is total over the enum; a tag added upstream lands on the `else` (escape) branch
     // instead of being silently unclassified.
@@ -8675,14 +8675,14 @@ const LocalAddressFlow = struct {
         // break rather than a shape.
         switch (localUseRole(tagged)) {
             .access => return .{ .access = true },
-            .drive_arg => return .{ .drive_arg = true },
+            .drive_borrow => return .{ .drive_borrow = true },
             .escape => return .{ .escape = true },
             .ignore => return .{},
             .derived => {},
         }
         switch (tagged) {
             .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-                if (self.spawn_first_calls.contains(user)) return .{ .drive_arg = true };
+                if (self.spawn_first_calls.contains(user)) return .{ .drive_borrow = true };
                 return .{ .escape = true };
             },
 
@@ -8869,7 +8869,7 @@ const LocalAddressFlow = struct {
             var users = self.emission_order.users.usersCursor(tracked);
             while (users.next()) |user| {
                 const decision = try self.classify(tracked, user);
-                if (decision.access or decision.drive_arg) self.noteSegmentUse(user);
+                if (decision.access or decision.drive_borrow) self.noteSegmentUse(user);
                 if (decision.escape) self.note(.address_escape, user);
                 if (decision.derive) |state| {
                     // A derivation in a later segment observes the local's address after the segment
