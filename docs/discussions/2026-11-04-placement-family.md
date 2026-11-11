@@ -394,7 +394,7 @@ stack，`loop-switch` 只有 stack。
   alloc、yield resume value、loop-switch operand。
 - `SlotLayout.init`：实际决定 `stack` / `frame`；append 每个类别的槽，最后打印 `spills-placement`。
 - `FrameLayout.appendLocalSlot` / `appendSpillSlot`：`locals` 与 `spills` 两个帧组的槽分配。
-- `CallResultTarget` / `targetAcceptsChildResult` / `storeAcceptsChildResult`：direct 的四种交付目标与类型/volatile
+- `CallResultTarget` / `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`：direct 的四种交付目标与类型/volatile
   检查。
 - `localPlacement` / `LocalPromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `valueContainerReadsStayInSegment` / `zInstResultReadsStayInSegment`：容器、call result、resume value 的

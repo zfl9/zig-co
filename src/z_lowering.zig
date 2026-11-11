@@ -2450,7 +2450,7 @@ fn decodeCallSite(
     if (tags[@intFromEnum(z_inst)] != .z_call) {
         return .{ .failure = decodeAirFailure("decode") };
     }
-    const child_result_ty: Type = datas[@intFromEnum(z_inst)].ty_pl.ty.toType();
+    const callee_result_ty: Type = datas[@intFromEnum(z_inst)].ty_pl.ty.toType();
     const z_call_payload = airViewOf(sema).extraData(
         Air.ZCall,
         datas[@intFromEnum(z_inst)].ty_pl.payload,
@@ -2495,7 +2495,7 @@ fn decodeCallSite(
         .callee_ref = callee_ref,
         .user_args = .empty,
         .child_frame_ty = undefined,
-        .child_result_ty = child_result_ty,
+        .callee_result_ty = callee_result_ty,
     };
     errdefer site.user_args.deinit(gpa);
     // A call site's child frame is embedded in this frame, so the child has to be lowered before the
@@ -2516,11 +2516,11 @@ fn decodeCallSite(
     };
     // z-dialect: a callee with an inferred error set reports its union unresolved; the body
     // was just ensured above, so the resolved memo must exist (miss = refusal, not guess). The
-    // resolved union is not written back: `CallSite.child_result_ty` is the z instruction's own type,
+    // resolved union is not written back: `CallSite.callee_result_ty` is the z instruction's own type,
     // the type identity every AIR use of the call site was built against, and the delivery
     // placements keep the pre-resolution form (an inferred-error-set callee delivers through its
     // slot).
-    if (try resolveIesUnion(pt, child_result_ty) == null) {
+    if (try resolveIesUnion(pt, callee_result_ty) == null) {
         return .{ .failure = decodeCalleeFailure("callee-ies-unresolved") };
     }
     site.child_frame_ty = blk: {
@@ -2557,15 +2557,15 @@ const CallArg = struct {
 
 /// One admitted `zcall` call-site record as the body tree sees it: the callee ref, the user arguments
 /// paired with their parameter types (the hidden trailing parameters are dropped at decode), the
-/// child frame type and the child's user result type. A child frame is persistent and the child
-/// re-drives through its own dispatch, so re-calling child k is idempotent.
+/// child frame type and the callee's user result type. A child frame is persistent and the callee
+/// re-drives through its own dispatch, so re-calling it is idempotent.
 const CallSite = struct {
     callee_ref: Air.Inst.Ref,
     user_args: std.ArrayListUnmanaged(CallArg),
     child_frame_ty: Type,
-    /// The child's user return type (`UserRet`; void = void child). A non-void call site's
+    /// The callee's user return type (`UserRet`; void = void callee). A non-void call site's
     /// result is delivered through a slot the frame carries (see call_result_slot).
-    child_result_ty: Type,
+    callee_result_ty: Type,
 };
 
 // ==== Operand walker: find, replace, check ====
@@ -5527,7 +5527,7 @@ const SpawnSite = struct {
             .ok => |frame_ty| frame_ty,
             .failure => |failure| return .{ .failure = failure },
         };
-        // The child's user return type is registered by the callee's body analysis, which the frame
+        // The callee's user return type is registered by its body analysis, which the frame
         // resolution above has just ensured; read it after that ensure, under the registry's own
         // lock. Sema checked the same value against the spawn Result when it built the site, so a
         // miss here is an internal read failure, not a user shape.
@@ -9273,44 +9273,44 @@ const CallResultTarget = union(enum) {
 };
 
 /// Whether a call result may land in a store's destination instead of through that store.
-/// The child writes at its `ret`, which is where the store would have written, so the two agree
+/// The callee writes at its `ret`, which is where the store would have written, so the two agree
 /// on what the destination holds and on everything read afterwards. A volatile destination
 /// keeps its store, because its write is an observable event with a programmed position. The
-/// destination must carry exactly the child's result type, since the child writes it through
+/// destination must carry exactly the callee's result type, since the callee writes it through
 /// the ABI's `*anyopaque` result pointer.
-fn storeAcceptsChildResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, child_result_ty: Type) bool {
+fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
     const zcu = pt.zcu;
     const air = airViewOf(sema);
     const dest_ty = air.typeOf(dataOf(sema, store_inst).bin_op.lhs, &zcu.intern_pool);
     if (dest_ty.zigTypeTag(zcu) != .pointer) return false;
     const ptr_info = dest_ty.ptrInfo(zcu);
     if (ptr_info.flags.is_volatile) return false;
-    return Type.fromInterned(ptr_info.child).toIntern() == child_result_ty.toIntern();
+    return Type.fromInterned(ptr_info.child).toIntern() == callee_result_ty.toIntern();
 }
 
-/// Whether a single consumer may take the child's own write instead of the caller-side slot.
-/// The child writes through the ABI's `*anyopaque` result pointer, so the destination has to
-/// carry exactly the child's result type. AIR types every operand, which already proves the
+/// Whether a single consumer may take the callee's own write instead of the caller-side slot.
+/// The callee writes through the ABI's `*anyopaque` result pointer, so the destination has to
+/// carry exactly the callee's result type. AIR types every operand, which already proves the
 /// match for the `ret` and `br` shapes, and the store check proves its own case; the loop switch
-/// names the type it dispatches on, and that is the slot the child writes. Naming the destination
+/// names the type it dispatches on, and that is the slot the callee writes. Naming the destination
 /// here keeps any mismatch on the slot path rather than writing a wrong type into a location the
 /// caller owns.
-fn targetAcceptsChildResult(
+fn targetAcceptsCalleeResult(
     pt: Zcu.PerThread,
     sema: *const Sema,
     target: CallResultTarget,
-    child_result_ty: Type,
+    callee_result_ty: Type,
     result_ty: Type,
 ) bool {
     return switch (target) {
-        .result => result_ty.toIntern() == child_result_ty.toIntern(),
+        .result => result_ty.toIntern() == callee_result_ty.toIntern(),
         .container => |container_inst| dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
-            child_result_ty.toIntern(),
-        .store => |store_inst| storeAcceptsChildResult(pt, sema, store_inst, child_result_ty),
+            callee_result_ty.toIntern(),
+        .store => |store_inst| storeAcceptsCalleeResult(pt, sema, store_inst, callee_result_ty),
         .dispatch => |dispatch_inst| blk: {
             const switch_inst = dataOf(sema, dispatch_inst).br.block_inst;
             const operand_ty = airViewOf(sema).typeOf(dataOf(sema, switch_inst).pl_op.operand, &pt.zcu.intern_pool);
-            break :blk operand_ty.toIntern() == child_result_ty.toIntern();
+            break :blk operand_ty.toIntern() == callee_result_ty.toIntern();
         },
     };
 }
@@ -9643,10 +9643,10 @@ const Emitter = struct {
     fn deliveryPtr(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
         const site = self.tables.call_site_of.get(z_inst) orelse
             abortCompilation("call delivery pointer without a call-site record", .{});
-        if (!site.child_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
+        if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
         if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| return alloc_inst.toRef();
         if (self.tables.call_result_slot.get(z_inst)) |slot| {
-            const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_result_ty)).toIntern());
+            const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
             try self.body.append(self.gpa, slot_ptr);
             return slot_ptr.toRef();
@@ -11678,9 +11678,9 @@ const PlanTables = struct {
         const zcu = pt.zcu;
         const gpa = sema.gpa;
         // Decode every call site up front: the emitter needs the callee and the argument types, and
-        // the decode itself can fail. The child result type is the z instruction's own, not
+        // the decode itself can fail. The callee result type is the z instruction's own, not
         // the function's -- a `zcall` may deliver a type the caller's result does not carry
-        // (`tests/zcall-child-result-type-free.zig`) -- so the delivery material decides where the
+        // (`tests/zcall-callee-result-type-free.zig`) -- so the delivery material decides where the
         // value lands rather than assuming one location for every call site.
         for (body_tree.bodies.items, 0..) |_, body_id| {
             const members = bodyRefById(sema, body_tree, @intCast(body_id)) orelse {
@@ -11732,7 +11732,7 @@ const PlanTables = struct {
                 // writes one (its own `ret` names a value, not storage) and every reader names the
                 // type's one value, whatever shape it has. The z instruction still drives the child, so it
                 // stays a suspend point; only its value stops being storage.
-                if (!z_inst_site.child_result_ty.hasRuntimeBits(zcu)) {
+                if (!z_inst_site.callee_result_ty.hasRuntimeBits(zcu)) {
                     try self.zero_width_calls.put(gpa, z_inst.*, {});
                     continue;
                 }
@@ -11780,14 +11780,14 @@ const PlanTables = struct {
                     // reads read that same slot. The type check keeps a result the slot cannot
                     // carry on the caller-side path below.
                     if (resolved == .dispatch and
-                        targetAcceptsChildResult(pt, sema, resolved, z_inst_site.child_result_ty, result_ty))
+                        targetAcceptsCalleeResult(pt, sema, resolved, z_inst_site.callee_result_ty, result_ty))
                     {
                         try self.dispatch_delivery.put(gpa, z_inst.*, resolved.dispatch);
                         try self.call_result_slot_requests.append(gpa, z_inst.*);
                         continue;
                     }
                     // A shape the direct write cannot serve drops to the slot below.
-                    if (all_reads == 1 and targetAcceptsChildResult(pt, sema, resolved, z_inst_site.child_result_ty, result_ty)) {
+                    if (all_reads == 1 and targetAcceptsCalleeResult(pt, sema, resolved, z_inst_site.callee_result_ty, result_ty)) {
                         if (resolved == .store) try self.store_filled.put(gpa, resolved.store, {});
                         try self.call_result_target.put(gpa, z_inst.*, resolved);
                         continue;
@@ -12088,12 +12088,12 @@ const SlotLayout = struct {
                 }
                 const z_inst_site = tables.call_site_of.get(z_inst).?;
                 if (stays_in_segment) {
-                    const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, z_inst_site.child_result_ty));
+                    const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, z_inst_site.callee_result_ty));
                     try emitted_body.append(gpa, alloc_inst);
                     try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
                     continue;
                 }
-                const slot = try frame.appendLocalSlot(gpa, z_inst_site.child_result_ty.toIntern());
+                const slot = try frame.appendLocalSlot(gpa, z_inst_site.callee_result_ty.toIntern());
                 try tables.call_result_slot.put(gpa, z_inst, slot);
             }
         }
@@ -12264,14 +12264,14 @@ fn reportPlacementCounts(
     var call_frame_bytes: u64 = 0;
     var call_direct_it = tables.call_result_target.iterator();
     while (call_direct_it.next()) |entry| {
-        call_direct_bytes += try tables.call_site_of.get(entry.key_ptr.*).?.child_result_ty.abiSizeSema(pt);
+        call_direct_bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
     }
     var dispatch_direct_it = tables.dispatch_delivery.iterator();
     while (dispatch_direct_it.next()) |entry| {
-        call_direct_bytes += try tables.call_site_of.get(entry.key_ptr.*).?.child_result_ty.abiSizeSema(pt);
+        call_direct_bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
     }
     for (tables.call_result_slot_requests.items) |z_inst| {
-        const slot_bytes = try tables.call_site_of.get(z_inst).?.child_result_ty.abiSizeSema(pt);
+        const slot_bytes = try tables.call_site_of.get(z_inst).?.callee_result_ty.abiSizeSema(pt);
         if (layout.call_result_stack.contains(z_inst)) {
             call_stack_bytes += slot_bytes;
         } else if (!tables.dispatch_delivery.contains(z_inst)) {
@@ -13150,7 +13150,7 @@ const BodyPrologue = struct {
     fn placeCallResultReads(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
         for (self.tables.call_result_slot_requests.items) |z_inst| {
             const z_inst_site = self.tables.call_site_of.get(z_inst).?;
-            const call_result_ty = z_inst_site.child_result_ty;
+            const callee_result_ty = z_inst_site.callee_result_ty;
             const slot_ptr: Air.Inst.Index = blk: {
                 if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| break :blk alloc_inst;
                 // The switch's slot is issued with the entry zone, before the frame access, so the
@@ -13161,14 +13161,14 @@ const BodyPrologue = struct {
                         abortCompilation("dispatch delivery without a loop-switch slot", .{});
                 }
                 const field_ptr = try self.writer.appendFieldPtr(
-                    Air.internedToRef((try naturalPtrType(self.pt, call_result_ty)).toIntern()),
+                    Air.internedToRef((try naturalPtrType(self.pt, callee_result_ty)).toIntern()),
                     self.frame_ptr_inst.toRef(),
                     self.tables.call_result_slot.get(z_inst).?,
                 );
                 try self.emitted_body.append(self.gpa, field_ptr);
                 break :blk field_ptr;
             };
-            if ((try self.placeReads(z_inst, call_result_ty, slot_ptr, .call_result_reads)).failureOrNull()) |failure|
+            if ((try self.placeReads(z_inst, callee_result_ty, slot_ptr, .call_result_reads)).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         return .{ .ok = {} };

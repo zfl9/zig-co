@@ -130,7 +130,7 @@
 | `perf-wide-sequence-400.zig` | **133.32s** | **5.71s** | 23.3× | 2.53s ✓ |
 
 * **相位分解 ✓**（临时计时器 ✗，构建 `db915eaa` ✗，已删 ✓；仅 arms 形状）：`analyzeSpills` **70.4s / 总计 72.0s** ✓
-  （body-tree 2ms ✓、plan-build 1ms ✓、lower-tries 2ms ✓、order-walk 4ms ✓、promote 1ms ✓）⇒ 热点单一 ✓
+  （body-tree 2ms ✓、plan-build 1ms ✓、lower-tries 2ms ✓、emission-order 4ms ✓、promote 1ms ✓）⇒ 热点单一 ✓
   （`checkEmittedBody` 不在其中 ✓）。pair 计数 ✓：`defs=408 × insts=2824 ⇒ pairs=1 152 192` ✓，其中 99.8% 进
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
 * **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）。
