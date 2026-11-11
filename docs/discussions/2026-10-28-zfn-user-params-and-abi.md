@@ -110,7 +110,7 @@ pub fn zAbiHiddenStart(is_zfn: bool, count: u32) u32 {
 **只有 `paramNeedsSlot` 为 true 的实参才写槽**；槽号由独立的 `slot_pos` 计数：
 
 ```zig
-field = z_frame_field_param_base + slot_pos   // base = 1，pc 占 0
+field = FrameLayout.param_base + slot_pos   // base = 1，pc 占 0
 store(field_ptr(frame, field), arg_ref)
 slot_pos += 1
 ```
@@ -140,7 +140,7 @@ child frame 指针重新 load。
 所以它是内部不变量（违反即编译期 abort）。
 
 入口取值由 `BodyPrologue.rewriteStorage` 完成：按 body 的 `.arg` 顺序走，第 k 个 user `.arg`
-（从 1 计）对应 `z_frame_field_param_base + (k - 1)`；对每个 user `.arg` 调 `emitParamFieldPtr`
+（从 1 计）对应 `FrameLayout.param_base + (k - 1)`；对每个 user `.arg` 调 `emitParamFieldPtr`
 生成 `%p = struct_field_ptr(frame, k)`，再按 reader 的执行位置发 `load`（prologue、reader 旁、
 容器 preheader 或 cleanup entry）。
 

@@ -170,7 +170,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `99413e3b8fe4b3a0562ad53e50a289288a123ca9bafac03faa3ec5b6fe3bb734`
+指纹 `c61eb4929137f1b00bc8a88dc3853e22ae9991e63b4858a746fbbd0d8c0ca171`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；

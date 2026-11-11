@@ -21,8 +21,8 @@
 - 五类值由 `locals-placement` 聚合：`alloc`、`call-result`、`value-container`、`resume-value`、
   `loop-switch`。
 - `spills-placement` 是值级放置的另一类，**不属于** `locals-placement`，也**不属于**
-  `FrameLayout.locals`；它有自己的 `spills` 帧组。
-- `FrameLayout.locals` 只装五类中落到 `frame` 的槽。`loop-switch` 的 `stack` 在 entry zone，
+  `FrameLayout` 的 `locals` 组；它有自己的 `spills` 帧组。
+- `FrameLayout` 的 `locals` 组只装五类中落到 `frame` 的槽。`loop-switch` 的 `stack` 在 entry zone，
   不在该组；`spills` 是独立组。因此 `locals-placement.total` 不是帧组大小，`spills` 也不在这个
   总数里。
 
@@ -196,8 +196,8 @@ const sum = (blk: {
 }) + 1;
 ```
 
-容器的写和读都在同一个 segment 里，放 entry-zone alloca。投递进容器的 `br` 和把调用结果写进容器的
-callee 也算写者；它们与读者必须同一个 segment。
+容器的写和读都在同一个 segment 里，放 entry-zone alloca。投递进容器的 `br` 与投递进该容器的
+调用结果（`call_result_target`）也算写者；它们与读者必须同一个 segment。
 
 ### 进 frame
 
@@ -209,7 +209,7 @@ return (blk: {
 ```
 
 容器先产出值，然后 `zcall` 挂起；等它返回后再读容器，容器的读者跨了挂起，只能进 frame。
-`tests/value-container-placement.zig` 的 `in_run` / `crossing` 就是这两个形状。
+`tests/value-container-placement.zig` 的 `in_segment` / `crossing` 就是这两个形状。
 
 Sema 可能把只有一个 `break` 的 block 折掉，所以测试里常用两个 `break` 臂来强制容器真的出现。
 
@@ -222,7 +222,7 @@ Sema 可能把只有一个 `break` 的 block 折掉，所以测试里常用两�
 所有读都发生在“这次 resume 之后的那个 segment”里：
 
 ```zig
-zfn yield_same_run() u32 {
+zfn yield_same_segment() u32 {
     const got = @yield();
     return got + 1;
 }
@@ -243,7 +243,7 @@ zfn yield_crossing() u32 {
 ```
 
 所以准确说法是：**`@yield()` 的读者跨过了“下一次”挂起**才进 frame，不是跨过 `@yield()` 本身。
-它没有 stack 放置。`tests/resume-value-placement.zig` 的 `yield_same_run` / `yield_crossing`
+它没有 stack 放置。`tests/resume-value-placement.zig` 的 `yield_same_segment` / `yield_crossing`
 是钉例；同一文件还覆盖了循环里“本次迭代的第二次挂起”使值进帧的形状。
 
 ## 7. `loop-switch`：loop switch 的 switch 操作数
@@ -337,7 +337,7 @@ entry-zone alloca 这种存储；所以它不像 `call-result` 那样有 `direct
 | 普通寄存器值跨挂起 | spill | `spills` 组的槽 |
 
 `spills` 是独立的帧组，组秩在 `locals` 之后；它不放进 `locals-placement` 的聚合，也不计入
-`FrameLayout.locals`。
+`FrameLayout` 的 `locals` 组。
 
 ## 9. 计数等式与对账
 

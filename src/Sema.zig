@@ -6961,8 +6961,8 @@ pub fn getZDriveStatusType(
     const drive_status_ref = (try sema.namespaceLookupVal(block, src, ztask_ns_ty.getNamespaceIndex(zcu), str_drive_status)) orelse
         return sema.fail(block, src, "std.ztask.DriveStatus not found", .{});
     const drive_status_ty = try sema.analyzeAsType(block, src, drive_status_ref);
-    // The pass addresses the two drive statuses by variant index (`z_drive_status_yielded` = 0,
-    // `z_drive_status_done` = 1), so the declaration order belongs to the ABI contract. Proving it here,
+    // The pass addresses the two drive statuses by variant index (`DriveStatusIndex.yielded` = 0,
+    // `DriveStatusIndex.done` = 1), so the declaration order belongs to the ABI contract. Proving it here,
     // where the type is resolved by name, keeps a reorder in std.ztask from silently swapping the
     // two returns; the state union gets the same treatment in `TaskHead.resolve`.
     if (drive_status_ty.zigTypeTag(zcu) != .@"enum")
@@ -7225,38 +7225,38 @@ fn checkZSpawnResult(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
-    child_user_ret_ty: Type,
+    callee_user_ret_ty: Type,
     result_ty: Type,
     shown_ty: *Type,
 ) CompileError!?Type {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    var child_user_ret = child_user_ret_ty;
-    if (child_user_ret.zigTypeTag(zcu) == .error_union) {
-        const set_idx = ip.errorUnionSet(child_user_ret.toIntern());
+    var callee_user_ret = callee_user_ret_ty;
+    if (callee_user_ret.zigTypeTag(zcu) == .error_union) {
+        const set_idx = ip.errorUnionSet(callee_user_ret.toIntern());
         if (ip.indexToKey(set_idx) == .inferred_error_set_type) {
             const resolved = try sema.resolveInferredErrorSet(block, src, set_idx);
-            child_user_ret = try pt.errorUnionType(
+            callee_user_ret = try pt.errorUnionType(
                 Type.fromInterned(resolved),
-                Type.fromInterned(ip.errorUnionPayload(child_user_ret.toIntern())),
+                Type.fromInterned(ip.errorUnionPayload(callee_user_ret.toIntern())),
             );
         }
     }
     // The caller prints this on mismatch; it must be the resolved type, never the
     // raw inferred-set expression.
-    shown_ty.* = child_user_ret;
-    if (child_user_ret.toIntern() == result_ty.toIntern()) return child_user_ret;
-    if (child_user_ret.zigTypeTag(zcu) != .error_union or result_ty.zigTypeTag(zcu) != .error_union)
+    shown_ty.* = callee_user_ret;
+    if (callee_user_ret.toIntern() == result_ty.toIntern()) return callee_user_ret;
+    if (callee_user_ret.zigTypeTag(zcu) != .error_union or result_ty.zigTypeTag(zcu) != .error_union)
         return null;
-    if (ip.errorUnionPayload(child_user_ret.toIntern()) != ip.errorUnionPayload(result_ty.toIntern()))
+    if (ip.errorUnionPayload(callee_user_ret.toIntern()) != ip.errorUnionPayload(result_ty.toIntern()))
         return null;
-    const child_set = ip.errorUnionSet(child_user_ret.toIntern());
+    const callee_set = ip.errorUnionSet(callee_user_ret.toIntern());
     const result_set = ip.errorUnionSet(result_ty.toIntern());
-    if (child_set == result_set) return child_user_ret;
-    if (result_set == .anyerror_type) return child_user_ret;
-    if (child_set == .anyerror_type) return null;
-    const child_names = switch (ip.indexToKey(child_set)) {
+    if (callee_set == result_set) return callee_user_ret;
+    if (result_set == .anyerror_type) return callee_user_ret;
+    if (callee_set == .anyerror_type) return null;
+    const callee_names = switch (ip.indexToKey(callee_set)) {
         .error_set_type => |t| t.names,
         else => return null,
     };
@@ -7264,10 +7264,10 @@ fn checkZSpawnResult(
         .error_set_type => |t| t,
         else => return null,
     };
-    for (child_names.get(ip)) |name| {
+    for (callee_names.get(ip)) |name| {
         if (result_names.nameIndex(ip, name) == null) return null;
     }
-    return child_user_ret;
+    return callee_user_ret;
 }
 
 /// z-dialect: look up a zfn UserRet (`Zcu.zUserRetTypeOf`). A full miss is a compile error
