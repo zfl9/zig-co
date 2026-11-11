@@ -18,7 +18,7 @@
 - 放置要问的是“把 load 放在 reader 旁边，它在**同一次 drive** 内会不会执行多次”。正确的
   谓词是 **同 drive 环**（`hasCycleWithinDrive`），不是“节点在不在任意环上”。
 - `@yield` 是硬边界：它的续点只在下次 drive 到达，查询时切掉它的出边。`zcall` 是**条件**
-  挂起：子任务 `done` 时调用者在同一 drive 落到续点，查询时**保留**它的出边。把 `zcall`
+  挂起：callee `done` 时调用者在同一 drive 落到续点，查询时**保留**它的出边。把 `zcall`
   当边界切掉，会把序言的复用变成每次迭代一条。
 - cleanup 是 CFG 的**独立入口域**：图里没有 cancel arm 到 cleanup body 的边。它每任务至多进入
   一次，所以 cleanup reader 不参与环查询：`cleanupOwner` 沿 body-tree 属主链拿出 cleanup body id，
@@ -68,7 +68,7 @@
 - **drive**：一次对 lowered 函数的调用，也就是放置频率的单位。
 
 `z_yield` 同时结束 segment 和 drive；`z_call` 结束 segment（值判据要按挂起点处理），但**不一定结束
-drive**（子任务同步完成时调用者继续）。所以本文的谓词叫“同 drive 环”，不是“同 segment 环”。
+drive**（callee 同步完成时调用者继续）。所以本文的谓词叫“同 drive 环”，不是“同 segment 环”。
 
 ## 3. 放置问题：同一次 drive 内会不会重复
 
@@ -98,10 +98,10 @@ drive**（子任务同步完成时调用者继续）。所以本文的谓词叫�
 
 ### 4.1 `zcall` 是条件挂起
 
-`emitChildCall` 把子任务的 `DriveStatus` 与 `yielded` 比较：
+`emitChildCall` 把 callee 的 `DriveStatus` 与 `yielded` 比较：
 
-- 子任务 `done` ⇒ 调用者落到 continuation，**同一次 drive** 继续；
-- 子任务 `yielded` ⇒ 调用者返回 `yielded`，下次 drive 才进 continuation。
+- callee `done` ⇒ 调用者落到 continuation，**同一次 drive** 继续；
+- callee `yielded` ⇒ 调用者返回 `yielded`，下次 drive 才进 continuation。
 
 所以 `zcall` 站点在一个 drive 内可以执行多次。反例：
 
@@ -123,7 +123,7 @@ zfn worker(k: u32) u32 {
 因此查询的边规则是：
 
 - **跳过 `.z_yield` 的出边**：续点属于下一次 drive；
-- **保留 `.z_call` 的出边**：子任务可能同步完成，保守当作同 drive 可走；
+- **保留 `.z_call` 的出边**：callee 可能同步完成，保守当作同 drive 可走；
 - 其他边照常（`repeat`/`switch_dispatch`/`cond_br`/`switch`/`br`/`try`）。
 
 `@yield` 的硬边界是 emitter 的事实：`emitYield` 在 `z_yield` 处把 pc 写好后 `ret` 到
@@ -297,7 +297,7 @@ return，或条件的非 yield 臂不回到 reader），根集合可能仍是单
 按 reader 的实际根集合数，而不是按“循环里有没有 yield”猜；落地后的计数见 `perf-baseline.md` §2.23。
 
 `zcall` 的续点按当前规则保留边：如果首驱/外层入口能沿它到达 reader，根集合就会算多根，
-保持序言；只有它前面的路径已经被切掉（例如前一个 `@yield`）时，它才可能是单根。即使子任务
+保持序言；只有它前面的路径已经被切掉（例如前一个 `@yield`）时，它才可能是单根。即使 callee
 实际会 yield，这个保守方向也不会造成回退。想做“确定会 yield 的 zcall”需要 callee 摘要，
 属于跨过程分析，不在本次。
 

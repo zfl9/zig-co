@@ -1084,7 +1084,7 @@ pub const Inst = struct {
         // pseudo-instructions, the z lowering pass expands the semantics)
         /// `@yield()`: the suspend instruction (returns ResumeArg). Uses the `un_node` field.
         z_yield,
-        /// `zcall callee(args)`: the in-frame inline subtask call instruction.
+        /// `zcall callee(args)`: the in-frame zcall instruction.
         /// Uses the `pl_node` union field with payload `Call`
         /// (flags.packed_modifier is always auto). The AST node is the zcall wrapper node.
         z_call,

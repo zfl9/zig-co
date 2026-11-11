@@ -1,6 +1,6 @@
 // A mutual spawn pair: `even_level` spawns `odd_level` and the other way round. Neither frame is
-// embedded in the other (a spawn allocates the child's task and frame separately), so the frame
-// dependency is not a cycle even though the call graph is: each body publishes its layout before it
+// inlined into the other (each spawn gives the new task its own head-and-frame allocation), so the
+// frame dependency is not a cycle even though the call graph is: each body publishes its layout before it
 // expands a site, which is what lets the pair lower. The two functions return different bases so a
 // swapped or duplicated level shows up in the result.
 const std = @import("std");

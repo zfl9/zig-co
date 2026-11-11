@@ -6,6 +6,8 @@
 //! trails the head in one allocation: `@spawn` allocates `alignForward(head_size,
 //! alloc_align) + frame_size`, and the head carries the alignment and the length, so a
 //! task that outlives its spawning scope can still free its own bytes (`Task.free`).
+//! The task is that whole allocation (head plus root frame); `@Task()` names only the head type.
+//! A zcall callee's frame is inlined into its caller's `child` slot and stays in the same task.
 
 const debug = @import("debug.zig");
 const mem = @import("mem.zig");

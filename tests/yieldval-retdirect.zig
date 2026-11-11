@@ -1,5 +1,5 @@
 // A return pointing directly at a cross-suspend value: no local holds it, so the ret operand reads
-// the yield's resume value from the task payload in place.
+// the yield's resume value from the `.resuming` payload in place.
 // Expect: PASS, RUN=0 (resume(41) -> done(41)).
 const std = @import("std");
 pub const ZTaskContext = struct {

@@ -4,8 +4,8 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // zcall cancel propagation (ztask: `if (z_current()->is_canceled()) z__do_return()`):
-// after the subtask finishes, the parent checks the *root* frame's canceled; if canceled it finishes early,
-// skipping the code after the zcall
+// after the zcall callee finishes, the caller checks the *root* frame's canceled; if canceled it
+// finishes early, skipping the code after the zcall
 zfn leaf() u32 {
     _ = @yield();
     return 7;

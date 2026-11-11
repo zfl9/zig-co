@@ -76,7 +76,7 @@ zfn name(params) T { body }
 | 原语 | 语法 | 可用位置 | 语义 |
 |---|---|---|---|
 | @yield | `@yield() -> ResumeArg` | leaf 内 | 挂起；返回本次 resume 注入的 arg |
-| zcall | `zcall callee(args) -> T` | compositor 内 | 帧内联子任务调用；callee 返回任意 T |
+| zcall | `zcall callee(args) -> T` | compositor 内 | 子帧内联的调用（callee 的帧进 caller 的 `child` 槽）；callee 返回任意 T |
 | @spawn | `@spawn(alloc, f, args[, init_args]) -> !*@Task()` | 任意 | 创建并立即执行 root task |
 | @resume | `@resume(t, arg) -> void` | 任意 | 恢复挂起的 task |
 | @cancel | `@cancel(t, arg) -> void` | 任意 | canceling=true + resume（幂等薄封装） |
@@ -174,6 +174,10 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   `shape.spawn{alignment_too_large}`；不能留给运行期 `@intCast` 截断/陷阱。正常帧的 `A` 是 1–64。
 
 - **唯一形态**：只有 `*@Task()`（擦除），无值类型、无 @Task(T)/@Task(f) 变体
+- **task 与 `@Task()`**：task 是一次 `@spawn` 的整块分配（head + 尾随 root frame）；`@Task()` 只是 head
+  类型，`*@Task()` 是 head/allocation-base 指针。`zcall` callee 的 child frame 内联在 caller 帧的
+  `child` 槽，仍是同一个 task；task 之间没有父子关系（`@spawn` 创建并启动新 task，`@resume`/`@cancel`
+  驱动目标 task）
 - root frame 内存**尾随 @Task() 之后**，起始偏移按分配对齐向上取整，记 `S = @sizeOf(@Task())`、
   `A = alloc_align = max(@alignOf(@Task()), frame_align(f))` ⇒
   **帧起始偏移 = `alignForward(S, A)`**（`@spawn` 分配总 size = `alignForward(S, A) + frame_size(f)`）
@@ -247,7 +251,7 @@ Frame(f) = {
     child,     // zcall 子帧逻辑 union 单槽（帧内联，无动态分配；当年旧案：单字段 =
                // max child frame（按 `abiSize` 取最大，**等大保留先者** ⇒ 选择与候选顺序无关），
                // 槽的声明对齐取所有候选 `abiAlignment` 的最大；调用点内 bitcast 到各自 callee
-               // 帧型（LLVM 零指令）；顺序 zcall 同时至多一子活跃；对齐 z_task `_z_subtask_u`）
+               // 帧型（LLVM 零指令）；顺序 zcall 同时至多一个 child frame 活跃；布局对应旧 C 原型的 child union）
 };
 // 无 result 字段！结果由发起者提供的 result 指针承接（见 §5.2 与 result 指针模型条）
 ```
@@ -531,7 +535,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    = use-after-free（UB，与原生逃逸同类 ✓）：编译器不诊断，也不为它延长存储寿命。两条边界：
    ① 放置与契约对齐 —— drive 实参按本次 drive 的 segment/可达性判据决定是否留栈；跨 segment 访问仍是 UB，编译器不承诺；
    ② `zcall` 不在此列：caller 在 `zcall` 上挂起、子帧内联在 caller 帧里、只由该调用点的续点推进，
-   所以给 zcall 子任务的地址必须进帧，也确实进帧（`tests/addr-local.zig`）。
+   所以给 zcall 子帧的地址必须进帧，也确实进帧（`tests/addr-local.zig`）。
 
 ### 7. 用户核对修正记录
 

@@ -123,7 +123,7 @@ pub const ZTaskContext = struct {
 * **comptime 内**使用原语（`@yield`/`zcall`/`@spawn`/`@resume`/`@cancel`/`@task` ✓）；
 * **递归**（直接 ✓ 或间接 ✓）—— 指 `zcall` 链上的递归：调用点的子帧按值内联进父帧，环会让帧成为无限
   类型，所以前端在闭合环的那次调用上报错。`@spawn` 的递归（自 spawn / 互相 spawn）**不受此限** ✓：
-  子任务单独分配，父帧只存指针，环只是用户程序。
+  新 task 单独分配，发起 @spawn 的帧只存指针，环只是用户程序。
 
 **b) `zfn` 自身的形状** ✓：
 
@@ -185,7 +185,7 @@ pub const ZTaskContext = struct {
 * **`&local` 交给 `@spawn`/`@resume`/`@cancel` 的存活边界** ✓（用户裁定 2026-11-04 ✓）：指针只在**那一次
 drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 ✓（这是普通同步调用，C/Zig 惯用法 ✓）；
 被调方把它存下、在**后续 segment** 里再读 = use-after-free ✗（UB ✓，`docs/z-spec.md` §6.7 第 8 条 ✓）。
-`zcall` 不同 ✓：caller 在调用点挂起、子帧内联在 caller 帧里，子任务跨挂起使用输入输出指针是该原语的
+`zcall` 不同 ✓：caller 在调用点挂起、callee 的帧内联在 caller 帧里，callee 跨挂起使用输入输出指针是该原语的
 正常用法 ✓（`tests/addr-local.zig` ✓）。也不要把它当“变量活到作用域结束” ✓：一个局部量完全可能
 在你还能写出它的名字时已经不可用了。
 * **取消的生效延迟取决于“任务离下一个挂起点有多远”** ✓：任务停在某个挂起点上而收到取消请求时，

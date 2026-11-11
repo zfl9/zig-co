@@ -375,7 +375,7 @@ IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首�
 |---|---|---|
 | `switch-continue-call-result-operand.zig`（Debug） | `call-result-placement direct=0 stack=1`；AIR 92 条；child 的 result pointer 是 caller 侧 call-result alloca | `direct=1`；AIR **89** 条；result pointer 就是 loop-switch 槽，dispatch 只剩 `z_br` |
 | `switch-continue-call-result-operand.zig`（`-OReleaseFast`） | `frame=1`、`frame_bytes=1` | `direct=1`、`frame_bytes=0` |
-| `continue :sw @yield()`（Debug） | `resume-value-placement frame=1`；帧 **12 B**（含 4 B resume 槽与一条 resume value save） | `direct=1`；帧 **8 B**，dispatch 从 task payload 读一条 load 后写槽 |
+| `continue :sw @yield()`（Debug） | `resume-value-placement frame=1`；帧 **12 B**（含 4 B resume 槽与一条 resume value save） | `direct=1`；帧 **8 B**，dispatch 从 `.resuming` payload 读一条 load 后写槽 |
 | `switch-continue-*-operand-cross-suspend.zig`（Debug） | —（本轮新增的对照） | `frame=1`，dispatch 保留 store：槽每次 drive 重发，跨挂起时不能当结果存储 |
 
 **读法**：收益是三项形状事实 —— caller 侧的 call-result 槽与 dispatch 的 load/store 对消失（Debug 少 3 条

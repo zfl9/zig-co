@@ -1,16 +1,16 @@
-// [V77] Nested spawn tree: @spawn a subtask inside a zfn body (root-cause fix).
+// [V77] Two-level spawn: @spawn a second task inside a zfn body (root-cause fix).
 // 2026-09-12 ruling: any @spawn'ed f IS a root zfn (wherever the spawn sits) and its
 // R must equal the unit Result; the same f may also be zcall'ed (no conflict). This
 // file exercises both roles of one function: `leaf` is spawned by `mid` (root zfn,
 // R = !u32) and also called by `mid` through zcall (non-root callee).
 // Blockers (all red here): (1) no pass claims a zfn body containing z_spawn (leaf gate
 // bans spawn, compositor demands zcall, drive gate demands a plain fn); (2) `try` on a
-// zcall result needs post-call-site control flow; (3) the pass must then nest a driven
-// child task inside a compositor. Minimal !u32 root spawn outside a zfn is green.
-// History: the symtab crash was closed by an earlier fix round; the runtime infinite loop (the subtask
-// completion signal was not returned) was fixed alongside by normalized type resolution
-// during replay plus memory-form suspend stores. The assertion below reflects the dual role:
-// leaf(7) via @spawn (70) + leaf(4) via zcall (40) + 1 = 111.
+// zcall result needs post-call-site control flow; (3) the pass must then lower a spawn inside a
+// compositor. Minimal !u32 root spawn outside a zfn is green.
+// History: the symtab crash was closed by an earlier fix round; the runtime infinite loop (the
+// spawned task completion signal was not returned) was fixed alongside by normalized type
+// resolution during replay plus memory-form suspend stores. The assertion below reflects the dual
+// role: leaf(7) via @spawn (70) + leaf(4) via zcall (40) + 1 = 111.
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
@@ -24,7 +24,7 @@ zfn leaf(x: u32) error{OutOfMemory}!u32 {
 // inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
 zfn mid(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
     const sub = try @spawn(gpa, leaf, .{7});
-    // wait for the subtask to finish
+    // wait for the spawned task to finish
     while (sub.state == .yielded) @resume(sub, .{});
     // leaf's second role: zcall callee (non-root; callee R is unrestricted there).
     const direct = try zcall leaf(4);

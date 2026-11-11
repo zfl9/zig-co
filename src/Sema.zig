@@ -7186,7 +7186,8 @@ pub fn recordZUserRetType(
     try sema.pt.zcu.zfn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern());
     // Task side table registered isomorphically (hidden task params erased, the pass's
     // only origin; mutex already held). Only the task type is recorded, so only the task
-    // types are derived: hook validation belongs to the sites that create or drive a task.
+    // types are derived: hook validation belongs to the sites that create, drive, suspend, or
+    // observe a task.
     const task_ty_idx = task_types.task_ty.toIntern();
     try sema.pt.zcu.zfn_task_types.put(sema.gpa, func_index, task_ty_idx);
     try sema.pt.zcu.zfn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_ty_idx);

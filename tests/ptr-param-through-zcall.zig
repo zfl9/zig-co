@@ -1,5 +1,5 @@
-// A pointer parameter passed to a zcall subtask (a buffer shared across tasks) --
-// the orchestrator passes main's &buf to the writer subtask, which writes 999.
+// A pointer parameter passed to a zcall callee (a buffer shared by caller and callee, both in the
+// same task) -- the orchestrator passes main's &buf to the writer callee, which writes 999.
 
 const std = @import("std");
 
@@ -21,7 +21,7 @@ zfn yield_leaf() void {
 }
 zfn orchestrator(buf: *u32) u32 {
     _ = zcall yield_leaf();
-    zcall writer(buf); // pass the pointer to the subtask
+    zcall writer(buf); // pass the pointer to the callee
     return buf.*;
 }
 

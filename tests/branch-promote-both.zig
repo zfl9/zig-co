@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Boundary: zcall inside an if branch (one suspending subtask per branch)
+// Boundary: zcall inside an if branch (one suspending callee per branch)
 zfn leaf(v: u32) u32 {
     _ = @yield();
     return v * 10;

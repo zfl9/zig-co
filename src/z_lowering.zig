@@ -484,7 +484,7 @@ const BodyKey = union(enum) {
 /// addressing the wrong field.
 /// The frame side needs no table beyond pc, and tests/task-head-layout pins the head budget.
 ///
-/// The task and frame constants above are field *indices* into a type's field tables, whose API is
+/// The task-head and frame constants above are field *indices* into a type's field tables, whose API is
 /// `usize` (`Type.fieldType`, `structFieldCount`, union payload indices), so they are declared
 /// `usize`. Only the AIR side channel is narrower (its extra array holds u32 words, and instruction
 /// indices and refs are u32), so the one cast happens where that word is written (`appendFieldPtr`).
@@ -1034,16 +1034,16 @@ fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
 /// family; the enum keeps the five call sites from inventing a sixth spelling.
 const AbiSizeSite = enum {
     drive_arg,
-    drive_task,
-    spawn_task,
+    drive_head,
+    spawn_head,
     spawn_frame,
     spawn_ctx,
 
     fn token(self: AbiSizeSite) []const u8 {
         return switch (self) {
             .drive_arg => "drive-arg-size",
-            .drive_task => "drive-task-size",
-            .spawn_task => "spawn-task-size",
+            .drive_head => "drive-head-size",
+            .spawn_head => "spawn-head-size",
             .spawn_frame => "spawn-frame-size",
             .spawn_ctx => "spawn-ctx-size",
         };
@@ -1096,12 +1096,13 @@ const TerminalSequence = struct {
 /// The signature is not re-read here, and the reason is a producer the pass can name: `getZTaskInfo`
 /// validates `on_finish` (argument count, `*@This()`, `*@Task()`, void return, no comptime/generic/variadic
 /// parameters, not a `zfn`) and publishes the context type in `zcu.z_validated_ctx_ty`. That call
-/// belongs to the sites that create or drive a task -- every `@spawn`, `@yield`, `@task`, `@resume`
-/// and `@cancel` -- so a lowered body was created by a `@spawn` whose analysis validated the hooks
-/// before the body could even be analyzed. One context governs the compilation, so that one entry is
-/// the whole truth. The assertion below reads the entry instead of trusting the comment: a path that
-/// lowers a zfn without that analysis fails loudly here rather than emitting a call with a
-/// signature nobody checked. `ensureNavValUpToDate` is the same reliance stated for the hook's body.
+/// belongs to the sites that create, drive, suspend, or observe a task -- every `@spawn`, `@yield`,
+/// `@task`, `@resume` and `@cancel` -- so a lowered body was created by a `@spawn` whose analysis
+/// validated the hooks before the body could even be analyzed. One context governs the compilation, so
+/// that one entry is the whole truth. The assertion below reads the entry instead of trusting the
+/// comment: a path that lowers a zfn without that analysis fails loudly here rather than emitting a
+/// call with a signature nobody checked. `ensureNavValUpToDate` is the same reliance stated for the
+/// hook's body.
 fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -1482,7 +1483,7 @@ fn pcSlotType(suspend_point_count: usize) Type {
 /// addresses the parameter section by slot position (`z_frame_field_param_base + slot_pos`), so
 /// those two are pinned; every group after them is reached through a recorded field index, so their
 /// order is free. What is left reads as identity, inputs, the locals the pass keeps in the frame,
-/// the parking slots it adds for values that cross a suspension, and the nested frame a callee
+/// the parking slots it adds for values that cross a suspension, and the child frame a callee
 /// writes into.
 const FrameLayout = struct {
     types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
@@ -1931,12 +1932,13 @@ pub fn lowerFnBody(
     const is_zfn = Type.fromInterned(func.ty).isZFn(zcu);
     // Every zfn body is laid down against the zfn ABI the context type defines: head field order,
     // result slot, and the `init`/`on_finish` signatures the pass calls without re-reading them. Sema
-    // validates both signatures and publishes that type wherever a task is created or driven, and a
-    // zfn body only exists once something drove or spawned it, so assert it was published before a
-    // body is lowered. Presence only here: the identity is compared at the two places that spell the
-    // shape out (the terminal hook and the spawn head's ctx field), because deriving the type from the
-    // task type's field table does not work on every path (an inferred-error-set spawn re-enters body
-    // analysis while that instantiation is still being resolved).
+    // validates both signatures and publishes that type wherever a task is created, driven,
+    // suspended, or observed, and a zfn body only exists once something drove or spawned it, so
+    // assert it was published before a body is lowered. Presence only here: the identity is compared
+    // at the two places that spell the shape out (the terminal hook and the spawn head's ctx field),
+    // because deriving the type from the task type's field table does not work on every path (an
+    // inferred-error-set spawn re-enters body analysis while that instantiation is still being
+    // resolved).
     if (is_zfn and zcu.z_validated_ctx_ty == .none) {
         abortCompilation("zfn body lowered before Sema validated its context type", .{});
     }
@@ -1997,7 +1999,7 @@ pub fn lowerFnBody(
     // spawn-only zfn is one), so the shape is admitted rather than refused.
     //
     // A zfn body's `@spawn` sites belong to the zfn lowering, between its layout and its emission:
-    // a site sizes the child's task allocation from the child frame and types its prologue from it,
+    // a site sizes the spawned task's allocation from the target frame and types its prologue from it,
     // so it can only run once every frame it reads is published -- its own (a worker spawning its
     // own type) and its partner's (a mutual pair, where each member publishes before expanding).
     // The driver expansion therefore handles only the drives there; a plain body has no frame and
@@ -2026,8 +2028,8 @@ pub fn lowerFnBody(
         if ((try expandDrive(pt, sema)).failureOrNull()) |failure| {
             if (first_failure == null) first_failure = failure;
         }
-        // A zfn body's spawn sites wait for its own layout: a site sizes the child's task
-        // allocation from the child frame and types the prologue's frame pointer from it, so a
+        // A zfn body's spawn sites wait for its own layout: a site sizes the spawned task's
+        // allocation from the target frame and types the prologue's frame pointer from it, so a
         // worker spawning its own type has no frame to read until this body published one, and a
         // mutual pair reads the partner's layout the same way (each member publishes before it
         // expands anything). The emitter expands them, right after publishing; a plain body has no
@@ -2167,8 +2169,8 @@ fn reportShapeFailure(
         .spawn => |limit| switch (limit) {
             .frame_too_large => |info| sema.errMsg(
                 fn_src,
-                "z lowering pass could not lower this @spawn: the task head plus child frame needs " ++
-                    "{d} bytes (child frame {d}), but the task head stores the allocation size " ++
+                "z lowering pass could not lower this @spawn: the task head plus root frame needs " ++
+                    "{d} bytes (root frame {d}), but the task head stores the allocation size " ++
                     "in a u32 (maximum {d})",
                 .{ info.allocation_size, info.frame_size, info.max_size },
             ),
@@ -4304,7 +4306,7 @@ const DriveInputs = struct {
     arg_ref: Air.Inst.Ref,
     state_union_ty: Type,
     state_tag_ty: Type,
-    result_ty: Type, // The task's UserRet payload (what `.done` carries).
+    result_ty: Type, // The root zfn's UserRet payload (what `.done` carries).
     entry_ty: Type, // Erased lowered zfn entry pointer (task `entry` field, spawn-written)
     ctx_ty: Type, // ctx type (head field 0); void when the root declares no ZTaskContext.
     inst_loc: InstLoc, // Body nesting (body/cond arm) and position of the drive z instruction.
@@ -4641,17 +4643,17 @@ fn emitDriveCalleeOperands(
     );
     try out.append(gpa, alloc_align_value_inst);
     // Fresh read: the appends above may have reallocated the instruction backing (never hold a read
-    // across appends). The handle is a task *pointer*; the size the derivation needs is the
-    // struct's.
+    // across appends). The handle is a task pointer (the allocation base); the size the derivation
+    // needs is the head struct's.
     const task_ty = airViewOf(sema).typeOf(drive_inputs.task_ref, ip).childType(zcu);
-    const task_size = try abiSizeOrFail(pt, .drive_task, task_ty);
+    const head_size = try abiSizeOrFail(pt, .drive_head, task_ty);
     const align_minus_one_inst = try writer.appendSub(
         alloc_align_value_inst.toRef(),
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
     );
     try out.append(gpa, align_minus_one_inst);
     const aligned_size_inst = try writer.appendOr(
-        Air.internedToRef((try pt.intValue(usize_ty, task_size - 1)).toIntern()),
+        Air.internedToRef((try pt.intValue(usize_ty, head_size - 1)).toIntern()),
         align_minus_one_inst.toRef(),
     );
     try out.append(gpa, aligned_size_inst);
@@ -5434,10 +5436,12 @@ const SpawnSite = struct {
     /// The z instruction's own type, `Eu = !*@Task()`: the rewritten value and the `*Task`
     /// payload pointer are interned from it.
     error_union_ty: Type,
+    /// The new task's head type (`@Task()`), the allocation's first region.
     task_ty: Type,
+    /// The spawn target's root frame type (the new task's root frame).
     frame_ty: Type,
-    /// The child call's result type (the callee's UserRet).
-    child_result_ty: Type,
+    /// The spawn target's result type (the callee's UserRet).
+    callee_result_ty: Type,
     /// The task's state union and its tag type, as measured by `TaskHead.resolve`.
     state_union_ty: Type,
     state_tag_ty: Type,
@@ -5527,24 +5531,24 @@ const SpawnSite = struct {
         // resolution above has just ensured; read it after that ensure, under the registry's own
         // lock. Sema checked the same value against the spawn Result when it built the site, so a
         // miss here is an internal read failure, not a user shape.
-        const child_result_ty = blk: {
+        const callee_result_ty = blk: {
             const user_ret = zcu.zUserRetTypeOf(callee_value.toIntern()) orelse
-                return spawnRefusal(SpawnSite, "child-user-ret-unresolved", null);
+                return spawnRefusal(SpawnSite, "callee-user-ret-unresolved", null);
             break :blk Type.fromInterned(user_ret);
         };
-        // Measure Task + state union (resolveFields failure propagates; a broken task head =
-        // a systemic error reported loudly).
+        // Measure the task head (Task + state union; resolveFields failure propagates; a broken
+        // head = a systemic error reported loudly).
         try task_ty.resolveFields(pt);
-        const task_size = try abiSizeOrFail(pt, .spawn_task, task_ty);
+        const head_size = try abiSizeOrFail(pt, .spawn_head, task_ty);
         const frame_size = try abiSizeOrFail(pt, .spawn_frame, frame_ty);
         // One allocation holds the task head and the frame that trails it, and the head is reached
         // through a `*Task` that claims the task's natural alignment, so the allocation is requested
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
         // `entry` pointer (8) while a vector parameter or a promoted vector local in the frame asks
         // for 16 or more.
-        const task_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(SpawnSite, "task-align-unresolved", null);
+        const head_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(SpawnSite, "head-align-unresolved", null);
         const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnRefusal(SpawnSite, "frame-align-unresolved", null);
-        const alloc_align: u64 = @max(task_align, frame_align);
+        const alloc_align: u64 = @max(head_align, frame_align);
         // The head stores the alignment in u16 bytes; A is a power of two, so 32768 is the last
         // representable value. Refuse above it here, before the frame offset is derived and before
         // the head store would need an @intCast. A larger alignment is a property of the user's
@@ -5560,7 +5564,7 @@ const SpawnSite = struct {
         // from the stored alignment, so the padding is decided once, here, where the frame
         // type is known (and both sides compute `alignForward(S, A)`, never the old
         // frame-align-only form).
-        const frame_start: u64 = std.mem.alignForward(u64, task_size, alloc_align);
+        const frame_start: u64 = std.mem.alignForward(u64, head_size, alloc_align);
         // The head stores the allocation size in 32 bits, so a task that does not fit has no
         // representation there: refuse loudly instead of truncating.
         const allocation_size = frame_start + frame_size;
@@ -5620,7 +5624,7 @@ const SpawnSite = struct {
             .error_union_ty = z_inst_ty,
             .task_ty = task_ty,
             .frame_ty = frame_ty,
-            .child_result_ty = child_result_ty,
+            .callee_result_ty = callee_result_ty,
             .state_union_ty = head.state_union_ty,
             .state_tag_ty = head.state_tag_ty,
             .alloc_ref = alloc_ref,
@@ -6112,11 +6116,11 @@ fn emitSpawnResultOperand(
     const anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern());
-    if (!site.child_result_ty.hasRuntimeBits(pt.zcu)) {
+    if (!site.callee_result_ty.hasRuntimeBits(pt.zcu)) {
         return Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
     }
     const result_ptr_inst = try writer.appendFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(site.child_result_ty)).toIntern()),
+        Air.internedToRef((try pt.singleMutPtrType(site.callee_result_ty)).toIntern()),
         state_ptr_inst.toRef(),
         z_state_done,
     );
@@ -8758,7 +8762,7 @@ fn localPlacement(
 /// Whether every read of a z instruction's result stays in the segment that produces it, so that no
 /// suspension ever stands between the value and a read of it. Both kinds of z instruction that carry
 /// a result use it: a call site's child writes the result in the segment that resumes past the z
-/// instruction, and a yield's resume value save stores the task payload's value into its slot in that
+/// instruction, and a yield's resume value save stores the `.resuming` payload's value into its slot in that
 /// same segment, so in both cases the reads are the caller's own uses and no later write reaches the
 /// slot.
 ///
@@ -9675,8 +9679,8 @@ const Emitter = struct {
     /// cancel-driven resume would run the effectful tail (counter bumps, global stores) that the
     /// request is meant to stop. The cut still owes
     /// the defers that were live at this site: their bodies are spliced onto the cancel arm
-    /// ahead of the `.done` return, so a cancel unwinds the scopes the task had entered instead
-    /// of skipping them (an unentered defer is not in the recorded set, so it does not run).
+    /// ahead of the `.done` return, so a cancel unwinds the scopes the caller body had entered
+    /// instead of skipping them (an unentered defer is not in the recorded set, so it does not run).
     ///
     /// Cutting rather than continuing is also what keeps a function-end cleanup unnecessary, and the
     /// reason is the drive tail rather than this guard alone: the tail records a body that returned
@@ -9729,8 +9733,8 @@ const Emitter = struct {
         return .{ .ok = {} };
     }
 
-    /// Save a yield's resume value out of the task payload into the frame slot the plan reserved. The
-    /// driver sets the state to `.resuming` and stores the argument into the payload before it
+    /// Save a yield's resume value out of the `.resuming` payload into the frame slot the plan reserved.
+    /// The driver sets the state to `.resuming` and stores the argument into the payload before it
     /// dispatches, so the payload is current on every resume. Only a slot whose readers cross a further
     /// suspension needs the save: the next resume overwrites the payload, and reading it there would
     /// silently hand the reader the next argument instead. A value read before that point is not saved
@@ -11206,10 +11210,11 @@ fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
     return try pt.errorUnionType(Type.fromInterned(resolved), payload);
 }
 
-/// The true Task type of a zfn: the hidden task parameter erases to `*anyopaque`, so its layout
-/// is unusable and the registry has to supply the real one (`Zcu.zTaskTypeOf` owns the key chain). A
-/// miss means the registration never happened, and a caller that needs the layout has to refuse
-/// rather than guess.
+/// The real `@Task()` type behind a zfn's erased task parameter: the hidden parameter erases to
+/// `*anyopaque`, so its layout is unusable and the registry has to supply the real one
+/// (`Zcu.zTaskTypeOf` owns the key chain). The compilation's one context type stands behind every
+/// zfn's erased parameter; a miss means the registration never happened, and a caller that needs the
+/// layout has to refuse rather than guess.
 fn taskTypeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
     const task_ty = zcu.zTaskTypeOf(func_index) orelse return null;
     return Type.fromInterned(task_ty);
@@ -11872,8 +11877,9 @@ const PlanTables = struct {
                 }
             }
         }
-        // A valued yield reads the resume payload out of the task, so its body needs the same real
-        // Task layout the cancel guard reads; without the registry entry there is no field to read.
+        // A valued yield reads the `.resuming` payload out of the task state, so its body needs the
+        // same real Task layout the cancel guard reads; without the registry entry there is no field
+        // to read.
         if (self.yield_slot_requests.items.len != 0 and self.task_ty == null) {
             return .{ .failure = decodeAirFailure("yield-task-ty") };
         }
@@ -11944,7 +11950,7 @@ const SlotLayout = struct {
     /// dispatch store and the head's load share one drive; the subtraction keeps a regression visible.
     loop_switch_operands: usize = 0,
     loop_switch_bytes: u64 = 0,
-    /// Yield resume values read straight out of the task payload. The driver writes the argument
+    /// Yield resume values read straight out of the `.resuming` payload. The driver writes the argument
     /// before dispatching, and every read of such a value happens in the segment that resumes past
     /// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
     yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
@@ -12092,10 +12098,10 @@ const SlotLayout = struct {
             }
         }
         // A yield's resume value takes the same placements the call results and the container slots
-        // take. The driver writes the argument into the task's payload before dispatching, so a
-        // read before the next suspension reads it in place and needs no slot at all: there the
-        // payload is the slot. A read that crosses a further suspension reads a slot in the frame
-        // that the resume value save fills, because only a save outlives the payload.
+        // take. The driver writes the argument into the task's `.resuming` payload before
+        // dispatching, so a read before the next suspension reads it in place and needs no slot at
+        // all: there the payload is the slot. A read that crosses a further suspension reads a slot
+        // in the frame that the resume value save fills, because only a save outlives the payload.
         {
             for (tables.yield_slot_requests.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
@@ -12310,7 +12316,7 @@ fn reportPlacementCounts(
         });
     }
 
-    // Resume-value placement: the driver writes the argument into the task payload before
+    // Resume-value placement: the driver writes the argument into the `.resuming` payload before
     // dispatching, so a read in the same segment reads it in place (direct); only a read crossing a
     // further suspension needs the frame slot the resume value save fills.
     const resume_direct: usize = layout.yield_direct.count();
@@ -13168,10 +13174,11 @@ const BodyPrologue = struct {
         return .{ .ok = {} };
     }
 
-    /// A resume value is delivered out of band: the driver writes the argument into the task
-    /// payload, so a read that happens before the next suspension reads it in place there, with no
-    /// slot and no consumer to write for. Only a read that crosses a further suspension needs the
-    /// frame slot the resume value save fills, and its field pointer is laid down once per yield.
+    /// A resume value is delivered out of band: the driver writes the argument into the task's
+    /// `.resuming` payload, so a read that happens before the next suspension reads it in place
+    /// there, with no slot and no consumer to write for. Only a read that crosses a further
+    /// suspension needs the frame slot the resume value save fills, and its field pointer is laid
+    /// down once per yield.
     fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         const direct_state_ptr = try self.payloadStatePointer(task_arg);
         for (self.tables.yield_slot_requests.items) |inst| {
@@ -13247,8 +13254,9 @@ const BodyPrologue = struct {
     }
 };
 
-/// A zfn body's parameters in the order the zfn ABI lays them down: the user's own first, then
-/// the three hidden ones (the task pointer, the frame pointer and the result pointer).
+/// A zfn body's parameters in the order the zfn ABI lays them down: the user's own first, then the
+/// three hidden ones -- the task pointer (the allocation base/head, the same for every frame in the
+/// call chain), the frame pointer, and the result pointer.
 const BodyParams = struct {
     user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     task: Air.Inst.Index,
@@ -13385,7 +13393,7 @@ fn lowerZTaskInst(
 ///                      both have to be
 ///                      complete; the slot maps it fills are what the prologue rewrites through.
 ///   . publish        — the frame is registered before the spawn sites expand, because a site sizes
-///                      the child's task allocation from the child frame, and that is also what lets
+///                      the spawned task's allocation from the target frame, and that is also what lets
 ///                      a worker spawn its own type.
 ///   . expand         — expansion mutates bodies, so the plan is rebuilt over the new AIR and
 ///                      `FrameSignature` proves the rebuild still asks for the published layout
@@ -13532,7 +13540,7 @@ fn emitPlan(
     frame.assertLayout();
     try reportFrameBytes(pt, frame, frame_ty);
     // The frame is final here. Publishing it before the rest of the body is emitted is what makes a
-    // spawn cycle lowerable: a site sizes the child's task allocation from the child frame and types
+    // spawn cycle lowerable: a site sizes the spawned task's allocation from the target frame and types
     // its prologue from it, so a worker spawning its own type reads the frame of the body it is
     // inside, and a mutual pair reads the partner's layout, which that partner published before it
     // expanded anything. A body that fails after this point drops the entry again
@@ -13711,8 +13719,8 @@ fn emitPlan(
         @intFromEnum(func_index), session.plan.body_label.items.len, session.plan.suspend_points.items.len,
     });
     // Cancel-cleanup wiring contract: every cleanup body this plan holds must have been spliced onto
-    // its site's cancel arm. A cleanup tabled but never spliced would leave the scopes the task had
-    // entered unrun while the task still reports `.canceled`, so this aborts rather than refusing
+    // its site's cancel arm. A cleanup tabled but never spliced would leave the scopes the caller
+    // body had entered unrun while the task still reports `.canceled`, so this aborts rather than refusing
     // -- a refusal would read as an unsupported shape instead of the bug it is. The two sides are
     // independent: the body tree counts what the plan holds, the emitter counts what it laid down,
     // and a site whose guard was elided while a cleanup exists fails here instead of dropping it.

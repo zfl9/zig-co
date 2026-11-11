@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // never registered, so it must not run. Terminal state is .canceled.
 // Pinned (2026-09-17): the site's done path checks the task's cancel flag before its own tail
 // runs, and a cancel splices the plain defers live at that site onto the cancel arm ahead of
-// the retirement label, so the cut still unwinds the scopes the task had entered.
+// the retirement label, so the cut still unwinds the scopes the caller body had entered.
 var g_d1: u32 = 0;
 var g_d2: u32 = 0;
 zfn leaf() u32 {

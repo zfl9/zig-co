@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Multiple zcall points: two different subtasks (children c0/c1 slots)
+// Multiple zcall points: two different callees (child slots c0/c1)
 zfn leaf_a(v: u32) u32 {
     _ = @yield();
     return v + 1;

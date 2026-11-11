@@ -1,12 +1,12 @@
 // The yield resume value's two placements, and the loop shapes that make the placement decision
 // dangerous.
 //
-// A yield's resume value comes from the driver: it stores the argument into the task's payload before
-// dispatching. A read that happens before the next suspension therefore reads the payload in place and
-// needs no slot at all, the direct placement; only a read that crosses a further suspension needs a
-// slot in the frame, because the next resume overwrites the payload and a copy is the only thing that
-// outlives it. The decision is the same one the call result and the container slot take, so the same
-// criterion decides it.
+// A yield's resume value comes from the driver: it stores the argument into the task's `.resuming`
+// payload before dispatching. A read that happens before the next suspension therefore reads it in
+// place and needs no slot at all, the direct placement; only a read that crosses a further suspension
+// needs a slot in the frame, because the next resume overwrites the `.resuming` payload and a copy is
+// the only thing that outlives it. The decision is the same one the call result and the container
+// slot take, so the same criterion decides it.
 //
 // `yield_same_segment` reads its value in the segment the driver wrote it, so no slot is needed;
 // `yield_crossing` reads its first value only after a second yield, so that slot stays in the frame

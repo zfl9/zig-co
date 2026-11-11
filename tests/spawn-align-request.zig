@@ -58,16 +58,16 @@ zfn vector_worker(v: @Vector(4, u32)) void {
 }
 pub fn main() !void {
     const vec_align = @alignOf(@Vector(4, u32));
-    const task_align = @alignOf(@Task());
+    const head_align = @alignOf(@Task());
     const rt = try @spawn(count_alloc, vector_worker, .{@Vector(4, u32){ 1, 2, 3, 4 }});
     while (rt.state == .yielded) @resume(rt, .{});
     const frame_start = std.mem.alignForward(usize, @sizeOf(@Task()), @as(usize, rt.alloc_align));
-    std.debug.print("allocs={d} align={d} task_align={d} vec_align={d} alloc_align={d} " ++
+    std.debug.print("allocs={d} align={d} head_align={d} vec_align={d} alloc_align={d} " ++
         "frame_start={d} alloc_size={d} head={d}\n", .{
-        allocs, last_align, task_align, vec_align, rt.alloc_align, frame_start, rt.alloc_size, @sizeOf(@Task()),
+        allocs, last_align, head_align, vec_align, rt.alloc_align, frame_start, rt.alloc_size, @sizeOf(@Task()),
     });
     if (allocs != 1) return error.AllocOnce;
-    if (last_align < task_align) return error.HeadAlignUncovered;
+    if (last_align < head_align) return error.HeadAlignUncovered;
     if (last_align < vec_align) return error.FrameAlignUncovered;
     if (@intFromPtr(rt) % last_align != 0) return error.BaseNotAligned;
     if (last_align != rt.alloc_align) return error.StoredAlignMismatch;

@@ -1,8 +1,7 @@
 // Real scenario: the accept loop (the core event-loop pattern) -- the scheduler loops resuming every
 // unfinished connection handler each round; a handler simulates read request -> process (zcall
-// subtask) -> write response,
-// yielding between stages; a new "connection" is spawned dynamically inside the loop. Verifies
-// interleaved completion and correct results.
+// callee) -> write response, yielding between stages; a new "connection" is spawned dynamically
+// inside the loop. Verifies interleaved completion and correct results.
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = u32;

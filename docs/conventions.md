@@ -604,8 +604,9 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`Separation.same_segment`） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
 | 单函数 lowering 的计划会话 | `PlanSession`（局部量 `session`：持有 body tree、flat plan、emission order、graph） | `PlanRun`（旧名）；`run`（已退役，见上一行）；`segment` 是放置单位，不是会话 |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
-| 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数） | 两者混用 |
-| 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（必要时 `child_result_ty`） | 单字母 `R` |
+| 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；`子任务`/`child task`（task 之间没有父子关系） |
+| 调度实体 | `task`（整块分配：head + root frame；`@Task()` 只是 head 类型） | `子任务`/`subtask`；用 `Task` 指整块而非 head 类型 |
+| 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（zcall 侧必要时 `child_result_ty`；spawn 侧 `callee_result_ty`） | 单字母 `R` |
 | 调用侧实参 / callee 侧形参 | `user_args`（`[]CallArg`）/ `user_param_insts`（`.arg` 序列） | 用 `user_args` 指 callee 的 `.arg` 序列 |
 | 发射器正在拼的平坦输出体（未提交前的那条指令序列） | `emitted_body` | `z_main`（pass 自己的输出不挂方言前缀）；也不用 `lowered_body` 称呼它 |
 | 提交（`setMainBody`）后的整份 AIR（main block ＋派生的体表） | `lowered_air` | `lowered_body`（把两者当同义写法，会让一个拼法指两个对象） |

@@ -31,7 +31,7 @@
 | `alloc-placement` | 所有 `.alloc` 局部（用户 `var` 与编译器局部） | `stack` / `frame` | `stack`：局部留在当前 segment 的原生栈；`frame`：`locals` 槽 |
 | `call-result-placement` | 所有有运行期位的 `zcall` 结果 | `direct` / `stack` / `frame` | `direct`：消费者的最终位置（dispatch 时是 loop-switch 的 entry-zone 槽）；`stack`：entry-zone alloca；`frame`：`locals` 槽 |
 | `value-container-placement` | 所有有运行期位的 `block` / `loop` / `inline_block` 结果容器 | `stack` / `frame` | `stack`：entry-zone alloca；`frame`：`locals` 槽 |
-| `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 task payload；`frame`：`locals` 槽 |
+| `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 `.resuming` payload；`frame`：`locals` 槽 |
 | `loop-switch-placement` | 非零宽 `loop_switch_br` 操作数 | `stack` / `frame`（派生） | `stack`：entry-zone alloca；`frame` 是防回退字段，今天恒 0 |
 | `locals-placement` | 上述五类值之和 | `direct` / `stack` / `frame` | 聚合计数；`frame` 对应 `locals` 组字段 |
 | `spills-placement` | 发射顺序中的寄存器值定义 | `frame` / `off_frame` | `frame`：`spills` 槽；`off_frame`：不占槽（同 segment 留寄存器或零宽定义） |
@@ -41,9 +41,10 @@
 
 ## 2. 判据：segment、最小存储与跨挂起
 
-一个 **segment** 是 drive 内**不穿挂起点**的一段执行；一个 drive 可以执行多个 segment（`zcall` 子任务同步完成时），
-同一个 segment 也可以被循环执行多次。只有 `@yield` 与 `zcall` 是挂起点（潜在挂起：`zcall` 即使子任务同步完成也切
-segment）；`@spawn`、`@resume`、`@cancel` 是 drive 原语，在调用者的同一次 segment 内同步驱动子任务，不切 segment。
+一个 **segment** 是 drive 内**不穿挂起点**的一段执行；一个 drive 可以执行多个 segment（`zcall` callee 同步完成时），
+同一个 segment 也可以被循环执行多次。只有 `@yield` 与 `zcall` 是挂起点（潜在挂起：`zcall` 即使 callee 同步完成也切
+segment）；`@spawn` 创建并启动新 task，`@resume`/`@cancel` 驱动目标 task，三者都在调用者的同一次
+segment 内完成这次创建/驱动，不切 segment。
 
 | 放置 | 含义 | 能跨挂起 |
 |---|---|---|
@@ -139,7 +140,7 @@ zfn two_reads(v: u32) u32 {
 }
 ```
 
-这时结果放进当前 segment 的 entry-zone alloca，不必进帧。子任务在每次 resume 时从 result 参数重新
+这时结果放进当前 segment 的 entry-zone alloca，不必进帧。callee 在每次 resume 时从 result 参数重新
 取得该 drive 的指针，所以栈槽被重发不会让它读到旧地址。
 
 ### frame
@@ -196,7 +197,7 @@ const sum = (blk: {
 ```
 
 容器的写和读都在同一个 segment 里，放 entry-zone alloca。投递进容器的 `br` 和把调用结果写进容器的
-子任务也算写者；它们与读者必须同一个 segment。
+callee 也算写者；它们与读者必须同一个 segment。
 
 ### 进 frame
 
@@ -214,7 +215,7 @@ Sema 可能把只有一个 `break` 的 block 折掉，所以测试里常用两�
 
 ## 6. `resume-value`：`@yield()` 的返回值
 
-`@yield()` 的返回值由 driver 在 resume 前写进 task payload。它有两种放置：
+`@yield()` 的返回值由 driver 在 resume 前写进 `.resuming` payload。它有两种放置：
 
 ### direct
 
@@ -227,7 +228,7 @@ zfn yield_same_run() u32 {
 }
 ```
 
-直接读 task payload，不额外分配槽。
+直接读 `.resuming` payload，不额外分配槽。
 
 ### frame
 

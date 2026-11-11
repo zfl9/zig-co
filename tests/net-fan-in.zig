@@ -1,4 +1,4 @@
-// Real scenario: fan-in aggregation -- 3 parallel workers (each with a zcall subtask) driven interleaved;
+// Real scenario: fan-in aggregation -- 3 parallel workers (each with a zcall callee) driven interleaved;
 // after all finish, main aggregates the sum (simulating aggregating parallel request results).
 const std = @import("std");
 

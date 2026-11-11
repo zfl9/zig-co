@@ -21,10 +21,10 @@ zfn sleeper() u32 {
     return 1;
 }
 
-// A leaf by the front-end gate (has @yield, no zcall) that also drives a child task. The spec
+// A leaf by the front-end gate (has @yield, no zcall) that also drives another task. The spec
 // allows @spawn/@resume/@cancel anywhere, and the drive layer does not care which kind of body
-// issued it: the spawn writes the child's lowered zfn address into the task head, so the resume that
-// follows reads it from there rather than from any route-specific state.
+// issued it: the spawn writes the target zfn's lowered address into the task head, so the resume
+// that follows reads it from there rather than from any route-specific state.
 zfn driver(mode: u32) u32 {
     const gpa = std.heap.page_allocator;
     if (mode == 0) {
@@ -72,5 +72,5 @@ pub fn main() !void {
         };
         if (got != 8) return error.Want8;
     }
-    std.debug.print("ok: a leaf body drives child tasks\n", .{});
+    std.debug.print("ok: a leaf body drives other tasks\n", .{});
 }

@@ -1,6 +1,6 @@
 // A `continue :sw @yield()` hands the switch the resume value of that same yield. The driver writes
-// the argument into the task payload before dispatching, so the read that follows the resume is the
-// value itself and needs no slot: `resume-value-placement` reports `direct=1`, and the dispatch
+// the argument into the `.resuming` payload before dispatching, so the read that follows the resume
+// is the value itself and needs no slot: `resume-value-placement` reports `direct=1`, and the dispatch
 // stores it into the loop-switch slot. The assertion pins that the case the switch takes is the one
 // the argument names.
 const std = @import("std");

@@ -1,5 +1,5 @@
-// error: z lowering pass could not lower this @spawn: the task head plus child frame needs 4294967296 bytes (child frame 4294967272), but the task head stores the allocation size in a u32 (maximum 4294967295)
-// A spawn whose child frame cannot fit the 32-bit allocation size is refused by design: the child
+// error: z lowering pass could not lower this @spawn: the task head plus root frame needs 4294967296 bytes (root frame 4294967272), but the task head stores the allocation size in a u32 (maximum 4294967295)
+// A spawn whose root frame cannot fit the 32-bit allocation size is refused by design: the root
 // frame alone is 4294967272 bytes, and the 24-byte head pushes the allocation to 4294967296, one
 // byte over `maxInt(u32)`. The refusal leaves the `z_spawn` z instruction in the body; the walk
 // must still read that z instruction safely even though the context declares
@@ -17,7 +17,7 @@ pub const ZTaskContext = struct {
     }
 };
 
-zfn child() u32 {
+zfn worker() u32 {
     var big: [4_294_967_271]u8 = undefined;
     big[0] = 0; // The write keeps the local live, so its frame slot is real.
     _ = @yield();
@@ -25,7 +25,7 @@ zfn child() u32 {
 }
 
 zfn driver() u32 {
-    _ = @spawn(std.heap.page_allocator, child, .{}) catch return 3;
+    _ = @spawn(std.heap.page_allocator, worker, .{}) catch return 3;
     _ = @yield(); // A zfn needs a suspension point; the refused spawn is not one.
     return 1;
 }

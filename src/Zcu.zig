@@ -221,10 +221,11 @@ z_task_ty: InternPool.Index = .none,
 /// (`.void_type` when the root declares no `ZTaskContext`). One context governs a compilation
 /// (`getZTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
 /// asserts it before filling in the zfn ABI, turning "Sema already checked" into a checked fact
-/// rather than a comment. Written on the sites that create or drive a task and read by the pass on
-/// the same thread, so it takes no lock; analysis runs every job as `PerThread.Id.main`
-/// (`Compilation.zig`), so no reader runs anywhere else. A parallel analysis queue would have to
-/// re-derive that, not just add a lock, because the three readers are semantic assertions.
+/// rather than a comment. Written on the sites that create, drive, suspend, or observe a task and
+/// read by the pass on the same thread, so it takes no lock; analysis runs every job as
+/// `PerThread.Id.main` (`Compilation.zig`), so no reader runs anywhere else. A parallel analysis
+/// queue would have to re-derive that, not just add a lock, because the three readers are semantic
+/// assertions.
 z_validated_ctx_ty: InternPool.Index = .none,
 /// z-dialect: set once a context validation has failed and been reported. `getZTaskInfo` re-runs the
 /// hook checks on every call (they are cheap and the sites that call it are independent: a spawn

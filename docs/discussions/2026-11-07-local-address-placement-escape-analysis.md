@@ -232,7 +232,7 @@ return got;                                  // return the copy, not x
 
 `&x` 经 `aggregate_init` → `struct_field_val` 进入 inner call 的实参表；这张表由
 `noteSpawnSiteUses` 检查。sink 是 `z_spawn`，要求它和 `x` 同 segment 且不被回边携带。满足时 `x`
-可以留栈；子任务在后续 segment 再读该指针是 spec 的 UB，编译器不写断言，也不延长任何被指向
+可以留栈；新 task 在后续 segment 再读该指针是 spec 的 UB，编译器不写断言，也不延长任何被指向
 对象的寿命。
 
 `entry`/`init_fn` 是函数指针，不携带 local 存储地址；读取保存它们的 local 是普通 access。
@@ -310,7 +310,7 @@ while (round < 4) : (round += 1) {
   （含两个用户 cell 形状）；
 * `tests/local-derived-address-loop-carried.zig`：派生访问被回边带到挂起点之后，`frame`，
   并打 `live-across-suspend: kind=local`；
-* `tests/local-drive-arg-same-segment.zig`：`@spawn(..., .{&x})`，子任务只在本次 drive 内读；
+* `tests/local-drive-arg-same-segment.zig`：`@spawn(..., .{&x})`，新 task 只在本次 drive 内读；
   `stack`；
 * `tests/local-drive-arg-cross-segment.zig`：`x` 在 `@yield` 前声明、spawn 在之后；
   drive 实参与 origin 不在同一 segment ⇒ `frame`；

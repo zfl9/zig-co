@@ -82,7 +82,7 @@ needs_slot = true;
 ## 2. 判据的基础：段号与回边
 
 **suspend point（挂起点）= `z_yield` 或 `z_call`**（`EmissionOrder.recordBody`）。`@spawn`、`@resume`、`@cancel`
-是 drive 原语：它们在调用者的同一次 drive 内同步驱动子任务，子任务可以挂起，但调用者的指令流不被切断，
+是 drive 原语：它们在调用者的同一次 drive 内同步创建/驱动目标 task，目标 task 可以挂起，但调用者的指令流不被切断，
 所以不开新段：
 
 ```zig

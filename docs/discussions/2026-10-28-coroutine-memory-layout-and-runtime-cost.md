@@ -194,7 +194,7 @@ python3 work/tools/instruments/corpus-footprint.py
 * **child 单槽**（`childSlotSummary` 用 `widerChildFrameType` 按 `abiSize` 取最大，对齐另取 max）⇒ 顺序 `zcall` 只付“最大子帧”，
   不是求和。
 * **嵌套成本**：`stress-deep-chain` 的 12 层链帧依次 1,1,2,3,…,13 B ⇒ **每层约 +1 B**（`pc` 的 u8
-  宽度）。对照 C++ 原型（`z_fields` 每层带 `_z_subtask_deinit` 8 B ＋ `_z_resume_point` 4 B）：
+  宽度）。对照 C++ 原型（`z_fields` 每层带 8 B 的清理槽 ＋ 4 B 的 resume point）：
   1–5 层 4/16/32/48/64 B ⇒ **+16 B/层**。
 * **cache line**：头 ≤ 56 B 且 `A ≤ 8` 时 `alignForward(head, A) < 64`，`pc` 与头在第一条线上；均值
   46.76 B 的请求在 64 B 类（`smp_allocator` 的 `slotSize = 1 << (class + 3)`，64 B 槽按 64 B 对齐）
