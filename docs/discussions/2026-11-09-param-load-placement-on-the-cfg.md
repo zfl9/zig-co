@@ -23,7 +23,7 @@
 - cleanup 是 CFG 的**独立入口域**：图里没有 cancel arm 到 cleanup body 的边。它每任务至多进入
   一次，所以 cleanup reader 不参与环查询：`cleanupOwner` 沿 body-tree 属主链拿出 cleanup body id，
   按该 id 分组后在首成员前挂一条共享 load；一个 body 读到几个参数就发几条（同一首成员前，按声明
-  顺序），入口仍只进一次。不要给共享图加这条边，否则 `separation` 的
+  顺序），入口仍只进一次。不要给共享图加这条边，否则 `classifySuspendCrossing` 的
   “cleanup 读不在普通控制流射程内”会变。
 - 单入口 cycle 可以由同一张图回答：计算 reader 的 **drive 入口根集合**（首驱入口 + 各续点），
   沿同一个“切 yield、留 zcall”的图做反向可达。单根 ⇒ 根支配 reader，load 可以放在根或根之后
@@ -44,7 +44,7 @@
 | `BodyTree.loop_depth`/`enclosing_loop` | 词法 body（`.loop` 祖先） | **已退役**（无生产者、无消费者） | 曾经只能当交叉检查的对照；现在不再存在 |
 | `SuspensionGraph.hasCycleWithinDrive` | 发射 CFG 的指令节点 | 形参 load 的频率判定 | 是；`@yield` 切出边、`zcall` 保留 |
 | `SuspensionGraph.driveRootSet` | 同一张图 + 反向边 | 单入口 cycle 的根集合 | 是；单根才允许容器 preheader |
-| `SuspensionGraph.separation` 等 | 同一张图 | `crossesSuspend`／五个跨挂起站点 | 是；回答值是否需要帧 |
+| `SuspensionGraph.classifySuspendCrossing` 等 | 同一张图 | `crossesSuspend`／五个跨挂起站点 | 是；回答值是否需要帧 |
 | `dominatorIntervals` | **发射后**的 block 图 | `DefinitionVisibility`/`checkEmitOrder` | 当前只在发射后使用，且按单入口 0 号 block 写；不是发射前的指令图 |
 
 `SuspensionGraph` 已经具备的形态：
@@ -54,7 +54,7 @@
   `cond_br`/`switch_br`/`block`/`inline`/`try`/`br` 的 join；
 - `z_yield`/`z_call` 是挂起点，有一条到 `cont_label` 的“跨挂起边”；
 - `resume_of`/`ordinal_of`/`suspend_nodes` 给出每个挂起点的续点与序号；
-- `can_reach_suspend`（节点能到达哪些挂起点），以及 `separation` 的 per-definition scratch
+- `can_reach_suspend`（节点能到达哪些挂起点），以及 `classifySuspendCrossing` 的 per-definition scratch
   （`reach` / `cut_rows`；`cut_rows` 从续点播种，剪掉绕回定义的路径）；
 - `is_yield`/`is_continuation`、反向 `pred` 边与 `query_seen`/`query_stack` scratch 支撑
   `hasCycleWithinDrive` 与 `driveRootSet`。
@@ -132,7 +132,7 @@ zfn worker(k: u32) u32 {
 ### 4.2 cleanup 是图的独立入口域
 
 `buildSuspensionGraph` 不建“cancel arm → cleanup body”的边（`BodyTree` 把 cleanup 体作为
-独立 body；图的注释和 CFG 讨论档都说明它是独立入口域）。`separation` 的第一半依赖这一点：
+独立 body；图的注释和 CFG 讨论档都说明它是独立入口域）。`classifySuspendCrossing` 的第一半依赖这一点：
 cleanup 读不在普通控制流的射程内，读到的是上一次 segment 留下的存储，所以必须进帧。
 
 对放置的影响：
@@ -161,7 +161,7 @@ cleanup 读不在普通控制流的射程内，读到的是上一次 segment 留
 `tests/zfn-param-cleanup-multi-root.zig` 钉住。
 
 **不要**给共享 `SuspensionGraph` 加 cancel 边。那会让 cleanup 读变成 reachable，可能把
-`separation` 的 `forward`/`back_edge` 翻成 `same_segment`，改变 spill 判据。要纯图就另建
+`classifySuspendCrossing` 的 `forward`/`back_edge` 翻成 `none`，改变 spill 判据。要纯图就另建
 placement-only 的 overlay。cleanup reader 的放置只需要 cleanup body id，不需要改图。
 
 ### 4.3 查询形态
@@ -191,10 +191,10 @@ hasCycleWithinDrive(node):
 - 在 `buildSuspensionGraph` 里顺手存一个 `is_yield: []bool`（或 bitset），比查询时反复
   `tagOf` 干净；
 - visited scratch 用 `cycle_visit`/`cycle_gen` 新字段，**不要复用** `reach`/`cut_rows`
-  （它们属于 `separation` 的 per-definition 状态）；
+  （它们属于 `classifySuspendCrossing` 的 per-definition 状态）；
 - 查询的是**原始 reader 节点**（`emission_order.pos_of`），不是 `loadRedirect` 插入的 load——
   那个 load 不在 `emission_order.order` 里，没有图节点；它的执行频率等于 reader 的频率；
-- 不要用 `separation(reader, reader)` 当自环查询：`ensureScratch` 在 `cut_rows` 里故意剪掉
+- 不要用 `classifySuspendCrossing(reader, reader)` 当自环查询：`ensureScratch` 在 `cut_rows` 里故意剪掉
   绕回定义节点的路径（“定义自己重新执行送新值”），它答不了自环。
 
 ### 4.4 替换面（已落地）
@@ -211,7 +211,7 @@ hasCycleWithinDrive(node):
 
 - 不要把 `zcall` 当硬边界切掉；同 drive 完成是正常路径。
 - 不要给共享图加 cleanup cancel 边；用 owner 查表或 placement-only overlay。
-- 不要用 `separation(reader, reader)` 判自环。
+- 不要用 `classifySuspendCrossing(reader, reader)` 判自环。
 - 不要用上游 LoopInfo/`print<loops>` 当判据：pass 在每个 z tag 处切开控制流，上游 liveness
   把 z tag 当 `unreachable`，建模方向相反；`loop-census` 只是取证。
 - 不要按普通 body 首合并 load：body 内的 reader 可能分处不同分支臂。cleanup body 是唯一

@@ -601,7 +601,8 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var` 与编译器生成的局部） | 与保住栈籍的 `local_stack` 混为一谈 |
 | 帧内存储槽 | `slot`（`local_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`reportPlacementCounts`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）；`location` 只指放置解析出的地址 |
-| 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`Separation.same_segment`） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
+| 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
+| def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifySuspendCrossing` 的四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法；两向查询叫 `crossesSuspendBothWays`） |
 | 单函数 lowering 的计划会话 | `PlanSession`（局部量 `session`：持有 body tree、flat plan、emission order、graph） | `PlanRun`（旧名）；`run`（已退役，见上一行）；`segment` 是放置单位，不是会话 |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |

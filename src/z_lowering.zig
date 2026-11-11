@@ -6957,16 +6957,16 @@ const EmissionOrder = struct {
     }
 };
 
-/// Where a suspend point stands relative to a definition and a read of it. The placement rules act on
-/// `same_segment` against everything else; `forward` and `back_edge` name the direction the crossing
-/// takes in emission order, and `back_edge` is the shape `live-across-suspend` records. `unknown` is
-/// the conservative answer for an instruction the emission order never recorded, and it counts as a
-/// crossing.
-const Separation = enum {
+/// Which suspend points stand between a definition and a read, and in which direction they lie. The
+/// placement rules ask whether the answer is `none`: that is the answer that keeps the storage on the
+/// stack. `forward` and `back_edge` name the direction in emission order, and `back_edge` is the
+/// shape `live-across-suspend` records. `unknown` is the conservative answer for a question the graph
+/// cannot answer, and it counts as a crossing.
+const SuspendCrossing = enum {
     /// No suspend point lies on any path from the definition to the read: one segment holds both, and
     /// the storage keeps its stack home. A single arm that crosses a suspend point is enough to deny
     /// it, because on that arm the value is live across the possible suspension.
-    same_segment,
+    none,
     /// A suspend point between them in emission order. A position comparison sees this shape, but it
     /// cannot see `back_edge`; that is why the criterion is graph reachability, not position.
     forward,
@@ -6974,7 +6974,8 @@ const Separation = enum {
     /// execution of the read happens on the far side of it. Emission order cannot express this: the
     /// read is written down once and the back edge is what re-executes it.
     back_edge,
-    /// One side is not a node of the graph, so the question cannot be answered. A frame slot costs
+    /// The graph cannot answer: one side is not a node of the graph, or the suspend point at the
+    /// definition has no continuation the emitter wrote, so no segment follows it. A frame slot costs
     /// bytes; a read of storage a suspension destroyed is a wrong answer.
     unknown,
 };
@@ -7157,21 +7158,21 @@ const SuspensionGraph = struct {
         return if (root) |found| .{ .single = found } else .none;
     }
 
-    /// Whether a suspension stands between a definition and a read of it, and in which direction.
+    /// Which suspend points stand between a definition and a read of it, and in which direction.
     ///
     /// A definition that *is* a suspend point -- a `zcall` result, a `@yield` resume value -- becomes
-    /// available only after the resume, so its live range starts at the continuation. An instruction no
-    /// body lists cannot be answered, and the answer is then a separation: the conservative side costs
-    /// frame bytes, while a missed crossing is a read of storage the suspension destroyed.
-    fn separation(
+    /// available only after the resume, so its live range starts at the continuation. An instruction
+    /// no body lists cannot be answered, and the answer is then a crossing: the conservative side
+    /// costs frame bytes, while a missed crossing is a read of storage the suspension destroyed.
+    fn classifySuspendCrossing(
         self: *SuspensionGraph,
         pos_of: *const InstTable,
         def: Air.Inst.Index,
         use: Air.Inst.Index,
-    ) Separation {
+    ) SuspendCrossing {
         const def_node = pos_of.get(def) orelse return .unknown;
         const use_node = pos_of.get(use) orelse return .unknown;
-        const start = self.segmentStart(def_node) orelse return .unknown;
+        const start = self.availabilityPoint(def_node) orelse return .unknown;
         self.ensureScratch(def_node);
         if (!isBitSet(self.reach, use_node)) {
             // No segment of the definition reaches this read at all: it sits in a body entered from
@@ -7185,7 +7186,7 @@ const SuspensionGraph = struct {
         // Node ids are emission positions, so a witness laid down at or after the read is the shape no
         // position comparison can express: the read is written down once, and only the graph sees the
         // loop carry it around to execute again on the far side of that suspension.
-        var shape: Separation = .same_segment;
+        var crossing: SuspendCrossing = .none;
         const reached = rowOf(self.can_reach_suspend, self.row_words, start);
         const arrived = rowOf(self.cut_rows, self.row_words, use_node);
         const except_ordinal = self.ordinal_of[def_node];
@@ -7202,10 +7203,10 @@ const SuspensionGraph = struct {
                 both &= both - 1;
                 const witness = self.suspend_nodes[@as(u32, @intCast(word)) * 64 + bit];
                 if (witness != no_node and witness >= use_node) return .back_edge;
-                shape = .forward;
+                crossing = .forward;
             }
         }
-        return shape;
+        return crossing;
     }
 
     /// Whether a suspend point stands between a definition and a read of it: `true` when the read does
@@ -7216,32 +7217,33 @@ const SuspensionGraph = struct {
         def: Air.Inst.Index,
         use: Air.Inst.Index,
     ) bool {
-        return self.separation(pos_of, def, use) != .same_segment;
+        return self.classifySuspendCrossing(pos_of, def, use) != .none;
     }
 
     /// Whether a suspension separates two instructions in either direction, so that no segment holds
-    /// both. Unlike `separation` neither side is a definition: neither re-establishes anything by
-    /// running again, so the answer is the conjunction of the two directions.
-    fn separatedBySuspend(
+    /// both. Unlike `classifySuspendCrossing` neither side is a definition: neither re-establishes
+    /// anything by running again, so the answer is the conjunction of the two directions.
+    fn crossesSuspendBothWays(
         self: *SuspensionGraph,
         pos_of: *const InstTable,
         a: Air.Inst.Index,
         b: Air.Inst.Index,
     ) bool {
-        if (self.separation(pos_of, a, b) == .same_segment) return false;
-        return self.separation(pos_of, b, a) != .same_segment;
+        if (self.classifySuspendCrossing(pos_of, a, b) == .none) return false;
+        return self.classifySuspendCrossing(pos_of, b, a) != .none;
     }
 
-    /// The node a live range starting at `node` begins at: a suspend point delivers its value only
-    /// after the resume, so the first instruction of the new segment is where its storage first holds
-    /// the value.
-    fn segmentStart(self: *const SuspensionGraph, node: u32) ?u32 {
+    /// The node a live range starting at `node` becomes available at: a suspend point delivers its
+    /// value only after the resume, so the first instruction of the new segment is where its storage
+    /// first holds the value. `null` when that suspend point has no continuation the emitter wrote,
+    /// which is the second way `unknown` arises.
+    fn availabilityPoint(self: *const SuspensionGraph, node: u32) ?u32 {
         if (self.ordinal_of[node] == no_node) return node;
         const continuation = self.resume_of[node];
         return if (continuation == no_node) null else continuation;
     }
 
-    /// Build the two per-definition sets `separation` asks for.
+    /// Build the two per-definition sets `classifySuspendCrossing` asks for.
     fn ensureScratch(self: *SuspensionGraph, def_node: u32) void {
         if (self.scratch_def == def_node) return;
         self.scratch_def = def_node;
@@ -7249,7 +7251,7 @@ const SuspensionGraph = struct {
         @memset(self.cut_rows, 0);
         // A suspend point whose continuation the emitter never wrote has no segment after it; nothing
         // is reachable from it and no resume row can be seeded, which leaves every read separated.
-        const start = self.segmentStart(def_node) orelse return;
+        const start = self.availabilityPoint(def_node) orelse return;
         setBit(self.reach, start);
         const node_count: u32 = @intCast(self.offsets.len - 1);
         var changed = true;
@@ -7298,12 +7300,12 @@ const SuspensionGraph = struct {
     }
 };
 
-/// A `SuspensionGraph` built by hand for the `separation` tests. The production builder derives the
+/// A `SuspensionGraph` built by hand for the `SuspendCrossing` tests. The production builder derives the
 /// same fields from a `Sema` and an `EmissionOrder`, and a unit test can construct neither; the placement
 /// question reads only the edges, the suspend points and their continuations, so the fixture supplies
 /// those directly. Instruction `i` stands at node `i`, and an index past the last node is the "not
 /// laid down" shape.
-const SeparationFixture = struct {
+const SuspendCrossingFixture = struct {
     const Suspend = struct {
         node: u32,
         continuation: u32,
@@ -7318,7 +7320,7 @@ const SeparationFixture = struct {
         edges: []const u32,
         offsets: []const u32,
         suspends: []const Suspend,
-    ) !SeparationFixture {
+    ) !SuspendCrossingFixture {
         const node_count: u32 = @intCast(offsets.len - 1);
         const row_words = (suspends.len + 63) / 64;
         const row_count = @as(usize, node_count) * row_words;
@@ -7359,7 +7361,7 @@ const SeparationFixture = struct {
             graph.is_continuation[suspend_point.continuation] = true;
             setOrdinal(rowOf(graph.can_reach_suspend, row_words, suspend_point.node), @intCast(ordinal));
         }
-        // The builder's backward fixed point, so the fixture hands `separation` the same reach relation
+        // The builder's backward fixed point, so the fixture hands `classifySuspendCrossing` the same reach relation
         // the production graph does.
         var changed = true;
         while (changed) {
@@ -7381,7 +7383,7 @@ const SeparationFixture = struct {
         return .{ .graph = graph, .pos_of = pos_of };
     }
 
-    fn deinit(self: *SeparationFixture, gpa: std.mem.Allocator) void {
+    fn deinit(self: *SuspendCrossingFixture, gpa: std.mem.Allocator) void {
         self.graph.deinit();
         self.pos_of.deinit(gpa);
     }
@@ -7400,7 +7402,7 @@ test "an unreachable read is placed by emission order on either side of the star
     // cancel arm and from no ordinary instruction, so no segment of the definition reaches it.
     const edges = [_]u32{ 1, 2, 3 };
     const offsets = [_]u32{ 0, 1, 2, 3, 3, 3 };
-    var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
         .{ .node = 1, .continuation = 2 },
     });
     defer fixture.deinit(gpa);
@@ -7408,23 +7410,23 @@ test "an unreachable read is placed by emission order on either side of the star
     // The cleanup body is laid down after the main body, so emission order puts the read after the
     // start even though the reach set does not hold it.
     try std.testing.expectEqual(
-        Separation.forward,
-        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(4)),
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(4)),
     );
     // The same fallback in the other direction: a read laid down before the start is a back edge.
     try std.testing.expectEqual(
-        Separation.back_edge,
-        fixture.graph.separation(&fixture.pos_of, @enumFromInt(2), @enumFromInt(0)),
+        SuspendCrossing.back_edge,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(2), @enumFromInt(0)),
     );
     // A reachable read on the far side of the suspension is the position-visible crossing.
     try std.testing.expectEqual(
-        Separation.forward,
-        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(2)),
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(2)),
     );
     // An instruction the position table does not hold (node 5, past the last node) cannot be answered.
     try std.testing.expectEqual(
-        Separation.unknown,
-        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(5)),
+        SuspendCrossing.unknown,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(5)),
     );
 }
 
@@ -7434,7 +7436,7 @@ test "a witness suspension at or after the read is a back edge" {
     // from 3 re-executes it on the far side of the suspension.
     const edges = [_]u32{ 1, 2, 3, 1 };
     const offsets = [_]u32{ 0, 1, 2, 3, 4 };
-    var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
         .{ .node = 2, .continuation = 3 },
     });
     defer fixture.deinit(gpa);
@@ -7442,13 +7444,13 @@ test "a witness suspension at or after the read is a back edge" {
     // Emission order sees the read before the suspension; only the witness position (2 >= 1) answers
     // that the loop carries the read past it.
     try std.testing.expectEqual(
-        Separation.back_edge,
-        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+        SuspendCrossing.back_edge,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
     );
     // A read laid down after the same suspension is separated in the ordinary direction.
     try std.testing.expectEqual(
-        Separation.forward,
-        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(3)),
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(3)),
     );
 }
 
@@ -7458,17 +7460,17 @@ test "a definition at a resume point does not inherit that suspension" {
     // resumed segment, so the suspension that delivered it is behind it, not between it and the read.
     const edges = [_]u32{ 1, 2, 3, 0 };
     const offsets = [_]u32{ 0, 1, 2, 3, 4 };
-    var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
         .{ .node = 0, .continuation = 1 },
     });
     defer fixture.deinit(gpa);
 
     // The definition's segment does reach the suspension (3 -> 0), so the same-segment answer below is
     // the seed rule's doing and not an empty reach set.
-    try std.testing.expect(SeparationFixture.reachesSuspend(&fixture.graph, 1, 0));
+    try std.testing.expect(SuspendCrossingFixture.reachesSuspend(&fixture.graph, 1, 0));
     try std.testing.expectEqual(
-        Separation.same_segment,
-        fixture.graph.separation(&fixture.pos_of, @enumFromInt(1), @enumFromInt(2)),
+        SuspendCrossing.none,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(1), @enumFromInt(2)),
     );
 }
 
@@ -7479,21 +7481,21 @@ test "the resume sweep cuts the path that re-executes the definition" {
     // destroyed.
     const edges = [_]u32{ 1, 2, 3, 0, 0 };
     const offsets = [_]u32{ 0, 1, 2, 3, 4, 5 };
-    var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
         .{ .node = 2, .continuation = 3 },
     });
     defer fixture.deinit(gpa);
 
-    try std.testing.expect(SeparationFixture.reachesSuspend(&fixture.graph, 0, 0));
+    try std.testing.expect(SuspendCrossingFixture.reachesSuspend(&fixture.graph, 0, 0));
     try std.testing.expectEqual(
-        Separation.same_segment,
-        fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+        SuspendCrossing.none,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
     );
     // A definition outside the cycle (4 -> 0) has no such path back through itself before the read:
     // the suspension stays between the two.
     try std.testing.expectEqual(
-        Separation.back_edge,
-        fixture.graph.separation(&fixture.pos_of, @enumFromInt(4), @enumFromInt(1)),
+        SuspendCrossing.back_edge,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(4), @enumFromInt(1)),
     );
 }
 
@@ -7503,7 +7505,7 @@ test "the same-drive cycle cuts at a yield and keeps a zcall" {
     const edges = [_]u32{ 1, 2, 0 };
     const offsets = [_]u32{ 0, 1, 2, 3, 3 };
     {
-        var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{});
+        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{});
         defer fixture.deinit(gpa);
         try std.testing.expect(fixture.graph.hasCycleWithinDrive(0));
         try std.testing.expect(fixture.graph.hasCycleWithinDrive(1));
@@ -7513,7 +7515,7 @@ test "the same-drive cycle cuts at a yield and keeps a zcall" {
     // The same cycle with a yield at 1: its continuation belongs to the next drive, so nothing
     // reaches 0 again within one drive.
     {
-        var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
             .{ .node = 1, .continuation = 2, .is_yield = true },
         });
         defer fixture.deinit(gpa);
@@ -7523,7 +7525,7 @@ test "the same-drive cycle cuts at a yield and keeps a zcall" {
     }
     // A `zcall` at the same node keeps its continuation in the drive, so the cycle survives.
     {
-        var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
             .{ .node = 1, .continuation = 2 },
         });
         defer fixture.deinit(gpa);
@@ -7539,7 +7541,7 @@ test "the drive roots stop at a yield and follow a zcall back to the entry" {
     const edges = [_]u32{ 1, 2, 3 };
     const offsets = [_]u32{ 0, 1, 2, 3, 3 };
     {
-        var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
             .{ .node = 1, .continuation = 2, .is_yield = true },
         });
         defer fixture.deinit(gpa);
@@ -7547,7 +7549,7 @@ test "the drive roots stop at a yield and follow a zcall back to the entry" {
         try std.testing.expectEqual(@as(u32, 2), roots.single);
     }
     {
-        var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
+        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
             .{ .node = 1, .continuation = 2 },
         });
         defer fixture.deinit(gpa);
@@ -7557,7 +7559,7 @@ test "the drive roots stop at a yield and follow a zcall back to the entry" {
     {
         const linear_edges = [_]u32{1};
         const linear_offsets = [_]u32{ 0, 1, 1, 1 };
-        var fixture = try SeparationFixture.init(gpa, &linear_edges, &linear_offsets, &.{});
+        var fixture = try SuspendCrossingFixture.init(gpa, &linear_edges, &linear_offsets, &.{});
         defer fixture.deinit(gpa);
         const roots = fixture.graph.driveRootSet(0, 1);
         try std.testing.expectEqual(@as(u32, 0), roots.single);
@@ -7778,7 +7780,7 @@ fn buildSuspensionGraph(
     while (lowered_it.next()) |entry| {
         // Every node below is an instruction the recording laid down inside a body it collected, so a
         // miss is the body collection and the recording disagreeing, not a shape. Leaving the node or
-        // edge out would let `separation` answer `same_segment` for a read that really crosses the
+        // edge out would let `classifySuspendCrossing` answer `none` for a read that really crosses the
         // suspension, and the value such a read needs would be left in storage that does not survive it.
         const flag_node = emission_order.pos_of.get(entry.value_ptr.flag) orelse
             abortCompilation("a lowered try's flag stand-in is outside the emission order", .{});
@@ -8416,13 +8418,13 @@ const LocalAddressFlow = struct {
                 @intFromEnum(use_inst),
             });
         }
-        const separation = self.graph.separation(&self.emission_order.pos_of, self.local_inst, use_inst);
-        if (separation == .back_edge) {
+        const crossing = self.graph.classifySuspendCrossing(&self.emission_order.pos_of, self.local_inst, use_inst);
+        if (crossing == .back_edge) {
             log.debug("live-across-suspend: kind=local use_inst={d} anchor={d}", .{
                 @intFromEnum(use_inst), @intFromEnum(self.local_inst),
             });
         }
-        if (separation != .same_segment) self.note(.crosses_suspend, use_inst);
+        if (crossing != .none) self.note(.crosses_suspend, use_inst);
     }
 
     fn merge(self: *LocalAddressFlow, result: Air.Inst.Index, state: AddressState) Zcu.SemaError!void {
@@ -8811,13 +8813,13 @@ fn zInstResultReadsStayInSegment(
         // that share that segment never see a suspension between the two. A read a loop carries back
         // does, even though it is written down in this same segment: the z instruction's own earlier
         // execution is what wrote the slot the read finds.
-        const separation = graph.separation(&emission_order.pos_of, z_inst, user);
-        if (separation == .back_edge) {
+        const crossing = graph.classifySuspendCrossing(&emission_order.pos_of, z_inst, user);
+        if (crossing == .back_edge) {
             log.debug("live-across-suspend: kind=z_inst use_inst={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(z_inst),
             });
         }
-        if (separation != .same_segment) return false;
+        if (crossing != .none) return false;
     }
     return true;
 }
@@ -8928,13 +8930,13 @@ fn valueContainerReadsStayInSegment(
     }
     for (deliveries.items) |delivery| {
         for (reads.items) |read| {
-            const separation = graph.separation(&emission_order.pos_of, delivery, read);
-            if (separation == .back_edge) {
+            const crossing = graph.classifySuspendCrossing(&emission_order.pos_of, delivery, read);
+            if (crossing == .back_edge) {
                 log.debug("live-across-suspend: kind=container use_inst={d} anchor={d}", .{
                     @intFromEnum(read), @intFromEnum(delivery),
                 });
             }
-            if (separation != .same_segment) return false;
+            if (crossing != .none) return false;
         }
     }
     // A container no delivery writes has no segment this pass can anchor on, so its reads are compared
@@ -8942,7 +8944,7 @@ fn valueContainerReadsStayInSegment(
     // whoever wrote it.
     if (reads.items.len > 1) {
         for (reads.items[1..]) |read| {
-            if (!graph.separatedBySuspend(&emission_order.pos_of, reads.items[0], read)) continue;
+            if (!graph.crossesSuspendBothWays(&emission_order.pos_of, reads.items[0], read)) continue;
             return false;
         }
     }
@@ -11300,8 +11302,8 @@ fn lowerZFnBody(
 /// `buildPlanTables` hands its tables back, and the frame, together with the spill slot numbers it
 /// reserves, belongs to `SlotLayout`.
 ///
-/// The name is not `segment`: a segment is the placement unit (`SuspensionGraph.separation` answers
-/// in segments), while one session plans one function and contains every segment of it.
+/// The name is not `segment`: a segment is the placement unit (`SuspensionGraph` classifies each read's
+/// suspend crossing against it), while one session plans one function and contains every segment of it.
 const PlanSession = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -13068,12 +13070,12 @@ const BodyPrologue = struct {
                 // A record the emitter lays no instruction down for takes no load, and `analyzeSpills`
                 // derived the set without it; `placeReads` skips the same set.
                 if (emitsNothing(tagOf(self.sema, user))) continue;
-                const separation = self.graph.separation(&self.emission_order.pos_of, def, user);
-                if (separation == .same_segment) continue;
+                const crossing = self.graph.classifySuspendCrossing(&self.emission_order.pos_of, def, user);
+                if (crossing == .none) continue;
                 // A back-edge crossing is the shape a position comparison cannot see, and the one the
                 // `live-across-suspend` counts name: the read sits before the suspension in emission
                 // order and the loop brings it around to run again after it.
-                if (separation == .back_edge) {
+                if (crossing == .back_edge) {
                     log.debug("live-across-suspend: kind=spill use_inst={d} anchor={d}", .{
                         @intFromEnum(user), @intFromEnum(def),
                     });

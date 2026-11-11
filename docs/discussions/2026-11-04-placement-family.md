@@ -1,7 +1,7 @@
 # placement 家族：五类局部值放置与 spills
 
 > **判据已更新（2026-11-09）**：`loop-carried`／`useIsLoopCarried` 与段号比较已退役；
-> 跨挂起问题由 `SuspensionGraph.separation` 回答。设计记录见
+> 跨挂起问题由 `SuspensionGraph.classifySuspendCrossing` 回答。设计记录见
 > `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4，扩展步骤见
 > `docs/z-lowering-maintenance.md`。本文其余关于 placement 家族、计数与零宽边界的描述仍是现行口径。
 >
@@ -60,9 +60,9 @@ segment 内完成这次创建/驱动，不切 segment。
 
 两者共同点是只保证当前 segment 有效；下一次 resume 读到的会是另一次 drive 的栈，而不是原来的值。
 
-**回边不是另一条判据**。`SuspensionGraph.separation` 已经用发射边回答“读是否与定义在同一个 segment”：
+**回边不是另一条判据**。`SuspensionGraph.classifySuspendCrossing` 已经用发射边回答“读是否与定义在同一个 segment”：
 `@yield` 与 `zcall` 都是挂起点，回边把读带到挂起点之后时判 `back_edge`。local promotion、spills 和
-投递判据都消费同一个 `separation`，不再各自维护 `loop_carried` 条款。
+投递判据都消费同一个 `classifySuspendCrossing`，不再各自维护 `loop_carried` 条款。
 
 ## 3. `alloc`：用户 `var` 和编译器局部
 

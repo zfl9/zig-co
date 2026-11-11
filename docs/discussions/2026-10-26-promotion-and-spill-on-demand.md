@@ -8,10 +8,10 @@
 >
 > **后续判据**：2026-11-07 起 `localUseIsPlainAccess` 已被 `LocalAddressFlow` 的地址闭包取代；
 > 段号、`loop_carried`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore` 与“写前屏障”判据也已在
-> 2026-11-09 退役，跨挂起问题改由发射序控制流图的 `separation` 回答。本文 §1–§3 与 §7 里出现的
+> 2026-11-09 退役，跨挂起问题改由发射序控制流图的 `classifySuspendCrossing` 回答。本文 §1–§3 与 §7 里出现的
 > 这些旧名字和“六条规则”都是**当时的机制记录**，不是现行代码；现行 `LocalPromotionReason` 是两条
 > （`crosses_suspend`／`address_escape`），alloc/使用不在发射序是内部不变量（abort）。
-> 现行规则见 `z-spec.md` §3.1、`LocalAddressFlow` 与 `SuspensionGraph.separation`，扩展步骤见
+> 现行规则见 `z-spec.md` §3.1、`LocalAddressFlow` 与 `SuspensionGraph.classifySuspendCrossing`，扩展步骤见
 > `docs/z-lowering-maintenance.md`，读数见 `perf-baseline.md` §2.19。
 >
 > **术语**：该单位现在叫 **segment**（发射序 CFG 上不穿挂起点的一段执行，见 glossary）；
@@ -432,7 +432,7 @@ for (emission_order.order.items) |def| {
 
 - **单位是“发射顺序里的一条寄存器值定义”**（`isRegisterValue`，排除 alloc、参数定义、容器、
   z 指令与终结符）。走查不记录的指令不会出现在 `order` 里，所以“定义有没有节点”不需要在这一层问。
-- **判据是一条图查询**：`SuspensionGraph.separation(&pos_of, def, user) != .same_segment`，
+- **判据是一条图查询**：`SuspensionGraph.classifySuspendCrossing(&pos_of, def, user) != .none`，
   `crossesSuspend` 是它的布尔形式。节点是 `EmissionOrder` 记下的发射序（`pos_of` 同时兼任“这条
   指令已落盘”），边是成员链与挂起点派生出来的，所以“读者在挂起之后”和“回边把读者带回挂起之后”
   由同一次查询回答；位置比较看不见后一种，早期实现的段号近似就是为了补它。
@@ -465,9 +465,9 @@ lower 的流量。
 ```zig
 const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
 ...
-const separation = self.graph.separation(&self.emission_order.pos_of, def, user);
-if (separation == .same_segment) continue;
-if (separation == .back_edge) {
+const crossing = self.graph.classifySuspendCrossing(&self.emission_order.pos_of, def, user);
+if (crossing == .none) continue;
+if (crossing == .back_edge) {
     log.debug("live-across-suspend: kind=spill use_inst={d} anchor={d}", .{
         @intFromEnum(user), @intFromEnum(def),
     });
@@ -477,7 +477,7 @@ if ((try self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr)).failureO
 ```
 
 分析放进 `defs` 的每条定义的读者都必须在发射时改写，否则它会读"定义处那条 store 之前"的寄存器值；
-两边用的是同一张 `users` 索引、同一组 `emitsNothing` 跳过和同一个 `separation`，一边分叉就是错值。
+两边用的是同一张 `users` 索引、同一组 `emitsNothing` 跳过和同一个 `classifySuspendCrossing`，一边分叉就是错值。
 （`placeReads` 还跳过 `store_filled`：那种 store 的值已由子体的写出填好，不再落指令；
 `analyzeSpills` 在计划表建好之前跑，看不到那张表，所以那里不可能有它的对应跳过。）
 
@@ -503,7 +503,7 @@ if (session.spill.total_count > 0) {
 ## 5. 两侧的对照
 
 > 下表是当时的对照；现行 locals 判据是 `LocalPromotionReason` 两条（见 `z-spec.md` §3.1），
-> spills 判据是 `SuspensionGraph.separation`。表中“发布即进帧”与“屏障”也是当时的口径。
+> spills 判据是 `SuspensionGraph.classifySuspendCrossing`。表中“发布即进帧”与“屏障”也是当时的口径。
 
 | 问题 | locals | spills |
 |---|---|---|
@@ -680,7 +680,7 @@ spills-placement.frame_bytes = frame-bytes: spills
 - `decideLocalPlacement` / `LocalPromotionReason`：locals 的两条规则（`crosses_suspend`／
   `address_escape`）；不在走查里是内部不变量（abort）。
 - `LocalAddressFlow` / `AddressState` / `classify` / `decide`：地址派生闭包与层 2 捕获上界。
-- `SuspensionGraph.separation`：跨挂起判定（取代段号与回边子句）。
+- `SuspensionGraph.classifySuspendCrossing`：跨挂起判定（取代段号与回边子句）。
 - `analyzeSpills` / `SpillPlan`：spill 集合、类型门槛与 `total_count` 分母。
 - `emitSpills` / `store_by_def` / `loads_by_user`：store-at-def、load-at-reader 的发射。
 - `SlotLayout.init`：放置决定与槽位分配；`reportPlacementCounts`：五类计数与 `locals-placement` 聚合。

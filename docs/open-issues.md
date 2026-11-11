@@ -17,65 +17,18 @@
 
 ## 1. 当前 open 条目
 
-当前 open 条目见 §1.10；§1.9 是已核对保留清单，不列为 open。
+当前没有 open 条目；§1.9 是已核对保留清单，不列为 open。
 
 每条都带函数名与锚点；行号只是定位提示，源码改动后会漂，按函数名与锚点重新定位。
 
-§1.1–§1.8 与 §2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
-
-### 1.10 挂起关系两套拼法（`Separation` 对 `crosses`/`crossing`）
-
-- **位置**：`src/z_lowering.zig` 的 `SuspensionGraph.Separation`／`separation`；消费者
-  `crossesSuspend`（`analyzeSpills`、spawn 展开审计）、`separatedBySuspend`
-  （`valueContainerReadsStayInSegment` 的无投递分支）、`zInstResultReadsStayInSegment`、
-  `LocalAddressFlow.noteSegmentUse`、`emitSpills` 的重写循环；夹具 `SeparationFixture`。
-- **症状**：同一个概念两套拼法。类型与查询叫 `separation`，而 spec 的理由词
-  （`crosses_suspend`）、谓词（`crossesSuspend`）、日志事件（`live-across-suspend`）、门
-  （`check-live-across-suspend-reach.py`）与用例（`frame-addr-taken-cross-suspend.zig`）都叫
-  cross／crossing。按概念 grep 落在两个词上；`separation` 在编译器语境里唯一稳定的外部含义是
-  separation logic，与本题无关。
-- **机理**：判据从是/否升级成四态分类（方向＋保守态）时，类型沿用了 LLVM 文档 “separated from
-  the definition by a suspend point” 的名词化，周边词没有跟着定。工业界对同一分析命名是
-  `SuspendCrossingInfo`／`isDefinitionAcrossSuspend`（LLVM `CoroFrame`）。
-- **修法**：`Separation`→`SuspendCrossing`、`separation()`→`classifySuspendCrossing()`、
-  `.same_segment`→`.none`、`separatedBySuspend`→`crossesSuspendBothWays`、`segmentStart`→
-  `availabilityPoint`（原名读成“段起点”，实际是 spec §3.1 的可用点：非挂起定义返回自身）、
-  `SeparationFixture`→`SuspendCrossingFixture`；`.forward`／`.back_edge`／`.unknown` 保留
-  （不重开退役的 `loop_carried`，也不用 DFS 的 `forward_edge`）。同批补 `.unknown` 的第二个
-  成因（续点缺失）。保留 `segment`、`SuspensionGraph`、`crossesSuspend`、`crosses_suspend`、
-  `live-across-suspend` 与门名：它们写属性，不写类型，且被 `check-log-schema.py` 等钉住。
-  文档同批：`conventions.md` §8.1 的“值存活的执行段”行、`glossary.md` 的 segment 行、
-  `z-lowering-maintenance.md`、两本台账的引用，以及
-  `discussions/2026-10-26-promotion-and-spill-on-demand.md`、`2026-11-04-placement-family.md`、
-  `2026-11-07-local-address-placement-escape-analysis.md`、
-  `2026-11-09-cfg-reachability-placement.md`、`2026-11-09-param-load-placement-on-the-cfg.md`。
-- **已议定不采用**（防止重开）：① `AcrossSuspend`／`LiveAcrossSuspend` 不做类型名：介词短语
-  不是名词，喂不出 `.forward`／`.back_edge` 的值组合；“across” 在上游正是谓词位置
-  （`isDefinitionAcrossSuspend`），本地谓词已由 `crossesSuspend` 占住；`live` 还会假指 liveness
-  （含 z tag 的 body 不跑 `Air.Liveness`）。② `zInstResultReadsStayInSegment`／
-  `valueContainerReadsStayInSegment` 不改名：它们问的是放置的正面问题（每个读是否留在同一
-  segment），调用点 `if (...) 发栈 alloca／direct` 的极性正确；换成 crossing 族会反转极性，
-  并与 `crossesSuspend` 形成同一概念的第二个谓词拼法。③ 分类不压成 bool：四个直接站点把
-  `same`／非 `same` 用于放置、`.back_edge` 用于 `live-across-suspend` 计数（门钉住），
-  `.unknown` 必须不等于 `same`（fail-closed）；`forward` 与 `unknown` 在站点上没有名字，是
-  分类层的证据，不是站点层的判断。
-- **验收**：`rename-identifiers.py`（`same_segment` 要 `--allow-undeclared --allow-merge`：
-  枚举成员不是声明，且 `.none` 已被其他枚举使用，折叠证明仍逐字节成立）；`--verify-sweep` 除
-  四个 tests 文件里描述同段形状的 `same_segment` 名字外无残留（精确 `--except` 点名）；
-  `run-unit.sh`、四套矩阵、`gates.sh` 全绿；放置计数与 `frame_bytes` 逐项不变（纯改名）。
-  工具会把注释里的普通名词一起换掉（`separation` 在本文件含散文出现），机械替换后逐 hunk
-  改回英文散文。
-- **回归钉**：`conventions.md` §8.1 新增“def↔use 的挂起关系”一行（`SuspendCrossing` /
-  `classifySuspendCrossing`，值四态）；`SuspendCrossingFixture` 的四条单测逐条不变（不可达读、
-  witness 位置、续点定义、未知）；`check-glossary-anchors.py` 保锚点。**重开判据**：出现需要
-  第五态的形状（同一对 def/use 上既有前向又有回边的见证），或 `segment` 的语义本身改变。
+§1.1–§1.8、§1.10 与 §2–§3 是留空的旧编号（每一项的判词都在 `closed-issues.md`），§4／§5 的引用因此不漂移。
 
 ### 1.9 已核对、保留的兜底（不列为 open）
 
 以下按当前证据是真实缺失或安全方向，不能为了“全部 abort”而改：
 
-- `separation` 的 `.unknown`：cleanup body 的读、发射序之外的指令、suspend 没有 continuation
-  （`segmentStart` 返回 null）；`.unknown` 已按“分离”处理。
+- `classifySuspendCrossing` 的 `.unknown`：cleanup body 的读、发射序之外的指令、suspend 没有
+  continuation（`availabilityPoint` 返回 null）；`.unknown` 已按“分离”处理。
 - `readerIsEmitted` 跳过 `emitsNothing`／`store_filled`：它们不是会执行的 reader。
 - `BodyPrologue.rewriteStorage` 的 `fallback_to_prologue`：drive root 多根／无根、container 在 root
   之前、同 container 的 root 不一致；这是图上的真实选择。
@@ -85,7 +38,7 @@
   `widerChildFrameType` 的 null 累加器、`taskTypeOfZFn`／`publishedDriveStatusType` 的 null（调用者会
   显式转 failure）、`callTailShape` 返回 null（不是纯 return 尾）。
 - `classify` 的 `else => escape`、`valueContainerReadsStayInSegment` 无 delivery 时比较 reads、
-  `ensureScratch` 的 `segmentStart` null。
+  `ensureScratch` 的 `availabilityPoint` null。
 - `callContinuationIsPureReturn` 缺 body／site 时答 `false`：`false` 是保留 cancel guard 的安全
   方向；`trackedOperandState` 找不到 state 时 `.escape = true`（users index 报告的 tracked
   user 至少一个 operand 有 state）；`relinkSiteArgs` 的 `getPtr orelse return`（非 `z_call`
@@ -170,12 +123,23 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `c61eb4929137f1b00bc8a88dc3853e22ae9991e63b4858a746fbbd0d8c0ca171`
+指纹 `976ec878946dc18600aa694d830b3a1255fb6f583670d042d8e0743702ce608d`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
-`./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**。
-本指纹上的收口：**“发射器不落指令的记录不是读者”是一个判据、两问两答**——槽与 load 侧
+`./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**；
+`./work/run-probe.sh` **11/12**（唯一 CRASH 是 `tests-probe/void-switch-plain.zig`：它是“零位
+loop-switch 操作数在普通函数里本来就致命”的对照，不是回归）；`tests-bug/` 空。
+本指纹上的收口：**挂起关系只有一套拼法**——类型与查询是 `SuspendCrossing`／
+`classifySuspendCrossing`（四态 `none`／`forward`／`back_edge`／`unknown`），同族谓词是
+`crossesSuspend`／`crossesSuspendBothWays`，可用点查询是 `availabilityPoint`，四态的否定档
+`.none` 就是保住栈籍的那一档。纯改名：判据、放置、帧版式与 ABI 均未变，
+`rename-identifiers.py` 的字节级证明覆盖每一次替换；`placement-reach`／`local-address-reach`／
+`live-across-suspend-reach` 的每例计数逐项不变。ReleaseSafe／ReleaseFast／ReleaseSmall
+**未在本指纹复跑**，不隐含通过。
+
+以下机制与钉子是前一指纹收口的判词，本指纹未改动，照旧成立：
+**“发射器不落指令的记录不是读者”是一个判据、两问两答**——槽与 load 侧
 （`analyzeSpills`、`emitSpills`、`placeReads`）问 `emitsNothing`（`TagSets.emits_nothing`：`dbg_var_val`／
 `dbg_var_ptr`／`dbg_arg_inline`），与参数侧的 `readerIsEmitted` 同答；投递竞争侧（`countReads`）问较窄的
 `readsNothing`，把内联参数记录算作竞争者是对那一问的保守答。语料上这条跳过只命中一次
@@ -206,11 +170,6 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 `placement-reach`／`local-address-reach`／`live-across-suspend-reach` 的每例计数逐项不变。
 形参 reader 分类中的 body／cleanup owner／首成员／cycle container 缺项是内部不变量（abort），
 序言回退只剩多根、容器在 root 之前与同 container 的 root 不一致。
-历史叙事注释已改为现在时；`%{d}` 只保留给直接打印 `Air.Inst.Index` 的两条 `self-check` 行，
-`@intFromEnum`／整数路径统一 `{d}`。
-本次收口不改帧版式、ABI 或放置判据，也不消任何“只有 Release* 才现形”的 UB 类形状，所以
-ReleaseSafe／ReleaseFast／ReleaseSmall **未在本指纹复跑**，不隐含通过（`4e9be3ab` 指纹上补跑的
-ReleaseFast 是 **676/677**，唯一 runfail 是 safety-only 的 `resume-after-done-panics`）。
 
 语料 **677 例**、reject **100 例**、单测 **82 例**。
 

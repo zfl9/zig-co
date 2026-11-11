@@ -3,7 +3,7 @@
 本文解释 `LocalAddressFlow` 的地址流：一个 `.alloc` 局部能否留在原生栈，取决于它的地址
 有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。语义规则在 `docs/z-spec.md` §3.1，
 判词与回归钉在 `docs/closed-issues.md` 的「局部地址放置」条；跨挂起可达性本身
-（`SuspensionGraph.separation`）见 `docs/discussions/2026-11-09-cfg-reachability-placement.md`，
+（`SuspensionGraph.classifySuspendCrossing`）见 `docs/discussions/2026-11-09-cfg-reachability-placement.md`，
 本文只讲地址流这一半。
 
 ## 判据
@@ -54,7 +54,7 @@
 * 外部代码也拿不到这个地址。
 
 因此所有能访问 `x` 存储的指针，必然在从 `origin` 出发的派生闭包里。闭包里的每个 access
-都通过 `SuspensionGraph.separation` 的 segment 判据之后，栈上的 `x` 在其被访问的每个 segment 里
+都通过 `SuspensionGraph.classifySuspendCrossing` 的 segment 判据之后，栈上的 `x` 在其被访问的每个 segment 里
 都还活着。反过来，一旦某个地址逃逸，本设计不再声称知道谁会读它，直接进帧。
 
 这条论证也是“把地址写进内存”必须 fail-closed 的原因：一旦 store 把地址写进内存，后续
@@ -88,7 +88,7 @@ const AddressState = enum {
 
 `classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`drive_arg`、
 `escape`、`derive` 与 `derive_target`。`solve()` 对 `access` 与 `drive_arg` 调 `noteSegmentUse`
-（`SuspensionGraph.separation`），对 `derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标；
+（`SuspensionGraph.classifySuspendCrossing`），对 `derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标；
 `merge` 遇到同一目标的两个不同状态时记 `address_escape`。分类表未列出的 tag 一律
 `escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked)`）是分析丢了自己的表，
 `abortCompilation` 报 ICE：这条路径上没有任何“缺了就保守”的方向可取，旧的 `.{}` 回退
@@ -268,7 +268,7 @@ while (round < 4) : (round += 1) {
 }
 ```
 
-`SuspensionGraph.separation` 的 `back_edge` 回答的正是“写在挂起之前、回边又把它带到挂起
+`SuspensionGraph.classifySuspendCrossing` 的 `back_edge` 回答的正是“写在挂起之前、回边又把它带到挂起
 之后执行”的读；位置比较看不见这种形状。`tests/local-derived-address-loop-carried.zig` 与
 `tests/loop-carried-local.zig` 钉住它。
 
@@ -287,7 +287,7 @@ while (round < 4) : (round += 1) {
 * `decideLocalPlacement`：由 `LocalAddressFlow` 给出 `LocalPlacement`（`.stack` 留栈，
   `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `local_stack`，
   剩下的由下面的帧循环分配 `local_slot`。
-* `SuspensionGraph.separation`：跨挂起判定；`UsersIndex`/`buildUsersIndex`：操作数反向边；
+* `SuspensionGraph.classifySuspendCrossing`：跨挂起判定；`UsersIndex`/`buildUsersIndex`：操作数反向边；
   `analyzeSpills`：值级 spill 的同一套 segment 判据。
 * `SlotLayout.init`：只读这些结果并分配帧槽；帧组、槽分配、`redirectUses` 与 `emitSpills`
   不因地址流改变。
@@ -349,7 +349,7 @@ while (round < 4) : (round += 1) {
 
 * `src/z_lowering.zig`：`decideLocalPlacement`、`LocalPlacement`、`LocalAddressFlow`
   （`AddressState`、`classify`、`noteSegmentUse`、`merge`、`trackedOperandState`、`noteSpawnSiteUses`）、
-  `SpawnSites`、`LocalPromotionReason`、`SuspensionGraph.separation`、`EmissionOrder.pos_of`、
+  `SpawnSites`、`LocalPromotionReason`、`SuspensionGraph.classifySuspendCrossing`、`EmissionOrder.pos_of`、
   `UsersIndex`、`buildUsersIndex`、`SlotLayout.init`、`reportPlacementCounts`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。

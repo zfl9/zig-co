@@ -20,10 +20,10 @@
 
 | 站点（现行函数名） | 旧子句 | 今天 |
 |---|---|---|
-| SSA 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `separation != .same_segment` |
-| spill 改写 | 同一子句 ⇒ 不改写该读 | 同一 `separation` |
-| `zcall` 结果 / `@yield` resume 值 | `use_seg != def_seg + 1` ⇒ frame | 同一 `separation` |
-| value container | 所有读共享同一段，且挂起点不在读之后 | 同一 `separation`，锚在投递点 |
+| SSA 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `classifySuspendCrossing != .none` |
+| spill 改写 | 同一子句 ⇒ 不改写该读 | 同一 `classifySuspendCrossing` |
+| `zcall` 结果 / `@yield` resume 值 | `use_seg != def_seg + 1` ⇒ frame | 同一 `classifySuspendCrossing` |
+| value container | 所有读共享同一段，且挂起点不在读之后 | 同一 `classifySuspendCrossing`，锚在投递点 |
 | `alloc` 局部 | `use_seg != local_seg` ⇒ `different_segment`；回边 ⇒ `loop_carried` | 层 1 + 层 2 |
 
 段号只有一个本事：回答「a 在 b 之前的静态位置上吗」。它的缺陷不是算错，而是把**发射序**
@@ -200,10 +200,10 @@ Sema 的 block 结果承担），实测最坏几百个节点。
    （扣掉 d 自己那次挂起，剪掉绕回 d 的路径）。这一步才是“值在同一个 segment 里还活着”。
 
 ```
-separation(d, u) =
+classifySuspendCrossing(d, u) =
     | u 不在 reach(可用点(d))            → forward（u 写在 d 之后）/ back_edge（写在之前或同时）
     | ∃s: d 可达 s，cont(s) 可达 u      → back_edge（s 落在 u 之后）/ forward（落在之前）
-    | 否则                               → same_segment
+    | 否则                               → none
 ```
 
 **分类看的是挂起点落在读的前面还是后面**：`witness >= u` 就是“读写下之后才挂起、环回把它带到
@@ -261,7 +261,7 @@ separation(d, u) =
   s，但一个问“谁能到达 d”，一个问“u 能到达谁”）。
 
 支配自检：pass 的放置是支配正确的，承载它的性质是 `loadRedirect` 把每条 load 摆在读之前。
-按会话决定**不新增 shadow 门**；判定为 `same_segment` 的每一对由 `checkEmitOrder`
+按会话决定**不新增 shadow 门**；判定为 `none` 的每一对由 `checkEmitOrder`
 （`emit-verify-dominance`）在检查构建里兜底——它本来就在验证输出体，节点 2 期间正是它先报出了
 cleanup 体的那次重复记录。
 
@@ -340,7 +340,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 1. 新增 `SuspensionGraph`：从 `EmissionOrder.order` + `BodyTree` + `plan.{body_label, after_label, cont_label}`
    派生 §3.3 的边集。**不碰 emitter**、不新增发射模式、不改 `seg_of`。
-2. 一张全局 `can_reach_suspend` 行集，加 `separation` 按定义重建的 `cut_rows`（从续点播种，
+2. 一张全局 `can_reach_suspend` 行集，加 `classifySuspendCrossing` 按定义重建的 `cut_rows`（从续点播种，
    剪掉绕回定义的路径）；`resumes_can_reach` 这张无读者的表已退役。
 3. 只加一处可观测面：一条 `segment-decisions:` 日志，逐 def/use 对报 `crosses` 或 `same-segment`，
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
@@ -385,7 +385,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 5. `decideLocalPlacement` / `zInstResultReadsStayInSegment` / `valueContainerReadsStayInSegment` / `analyzeSpills` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
-   **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`separation` 对未知指令
+   **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifySuspendCrossing` 对未知指令
    返回 `.unknown` 并算作跨挂起——少了这层过滤就会凭空多要帧槽。
 6. `LocalPromotionReason` 收敛为两条：`crosses_suspend` / `address_escape`。
    漏参考与读不懂的操作数在 `buildUsersIndex` 放置前就拒绝整个 body，不是提升理由；alloc/使用
@@ -557,7 +557,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 
 - 新增 caller suspend point：`buildPlan` 的 `suspend_points` / `cont_label` / `suspend_ordinal`，
   `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `ordinal_of` /
-  `suspend_nodes` / `separation`，emitter 的续点与 dispatch 表，以及回边形状的测试。
+  `suspend_nodes` / `classifySuspendCrossing`，emitter 的续点与 dispatch 表，以及回边形状的测试。
 - 新增 container / control-flow tag：`TagSets.container`、`childrenOf`、`emitBody` 的下降臂，
   `EmissionOrder` 的成员链，`buildSuspensionGraph` 的边规则，以及锁步门与终止符门。
 - 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`noteSpawnSiteUses` / `Air.ZSpawn.first_call`

@@ -13,7 +13,7 @@
 pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少答一个就会留下静默缺口：
 
 1. **走查看见了吗？** `EmissionOrder` 的成员链（`first_of` / `next_in_body` / `body_of_node`）与
-   `order` 记录发射序；没被记录的指令没有节点，`separation` 只能回答 `.unknown`。
+   `order` 记录发射序；没被记录的指令没有节点，`classifySuspendCrossing` 只能回答 `.unknown`。
 2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 segment，实际跨挂起”。
 3. **放置分类看见了吗？** `LocalAddressFlow` 的 `classify` 决定一个地址 use 是 access、derive、
@@ -41,12 +41,12 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   `checkPlan` 会核对三张表的计数与每个续点标签。
 - `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；新原语若在 `z_yield` / `z_call` 之外，
   还要给出它的续点如何从 `plan.cont_label` 取到。
-- `SuspensionGraph`：`resume_of`、`ordinal_of`、`suspend_nodes` 与 `separation` 的“定义自己那次挂起
-  不算”都依赖这两个表；新挂起点必须能被 `segmentStart` 找到续点。
+- `SuspensionGraph`：`resume_of`、`ordinal_of`、`suspend_nodes` 与 `classifySuspendCrossing` 的“定义自己那次挂起
+  不算”都依赖这两个表；新挂起点必须能被 `availabilityPoint` 找到续点。
 - emitter：挂起点必须切在同一个位置，并让 done 路继续走到下一个成员；续点必须成为 dispatch 表的一项。
 - 测试：至少一条“读写在挂起之前、回边把它带到挂起之后”的 `live-across-suspend` 形状，以及一条
   “挂起之后才定义、挂起之前读不到”的负例。只有普通直线形状的用例证明不了这份契约。
-  图的四条边界另有 `SeparationFixture` 的单测直接钉住（不可达读、witness 位置、续点上的定义、
+  图的四条边界另有 `SuspendCrossingFixture` 的单测直接钉住（不可达读、witness 位置、续点上的定义、
   回卷剪枝）；新挂起点若改变其中一条，同一批改动里更新那份夹具。
 
 不要只加 `suspend_points.append`：`cont_label` 缺失时 `checkPlan` 会拒绝整个 body，而不是只丢一个续点。
@@ -146,7 +146,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 - 新 reason 不得为了日志方便而增加；先证明现有两条无法表达，再改 `log-schema`、门与所有读日志的工具。
 - `local-promotion:` / `local-promotion-also:` 的字段与 `alloc-placement` 计数同批改；
-  `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`separation == .back_edge`）。
+  `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`classifySuspendCrossing == .back_edge`）。
 - 改事件名或字段前先改 gate 与解析器，再改代码；否则门会以“解析不到”而不是“行为变了”报红。
 - 新 helper 若自己的 `fmt` 写成 `log.debug("<event>: {s} " ++ fmt, ...)`，把 helper 名加进
   `check-log-schema.py` 的 `FMT_HELPERS`；第一个字面量就是字段格式时同时加进 `FMT_FIRST_HELPERS`，
@@ -200,10 +200,10 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 | 旧条目 | 状态 | 现行规则 |
 |---|---|---|
-| `useIsLoopCarried` / `loop_carried` reason | 已退役 | 由 `separation` / `crosses_suspend` 取代；回边形状仍由 `live-across-suspend: kind=local` 区分 |
+| `useIsLoopCarried` / `loop_carried` reason | 已退役 | 由 `classifySuspendCrossing` / `crosses_suspend` 取代；回边形状仍由 `live-across-suspend: kind=local` 区分 |
 | `suspendPointRunsAfterUse` | 已退役 | 由 `can_reach_suspend` 与 `cut_rows` 的挂起集合交集回答 |
 | `isValueRedefinedBefore` | 已退役 | 绕回定义的路径**无条件**剪掉；判据不是“def 在 loop body 里” |
-| `commonLoopBody` / `CrossSuspendValue` | 已退役 | 五个站点共用 `separation`，不再各养一套值级结构 |
+| `commonLoopBody` / `CrossSuspendValue` | 已退役 | 五个站点共用 `classifySuspendCrossing`，不再各养一套值级结构 |
 | `seg_of` / 段号表 | 已退役 | `pos_of` 兼任“走查记录过这条指令”的判据；代码里不再有“一条指令之前有几个挂起点”这个概念 |
 | “写前屏障 / 子体内的写不算屏障” | 已退役 | 屏障是 CFG 边与可达性，不是词法 body 扫描；子体内的写按节点参与图 |
 | “def 在 loop 里才剪” | 已退役 | 剪 def 路径是空操作还是真剪，只取决于图，不取决于词法环 |
