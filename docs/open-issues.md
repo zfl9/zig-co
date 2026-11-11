@@ -123,7 +123,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 
 ## 5. 当前水线（唯一基准）
 
-指纹 `4f2c1aa234b296027fb670013c2996caefe0d8e001ae2b0f8a1ad10d45d61edb`
+指纹 `99413e3b8fe4b3a0562ad53e50a289288a123ca9bafac03faa3ec5b6fe3bb734`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本指纹上的验证：**BUILD OK**；Debug **677/677 PASS**（批量 unit；`ZIG_CO_NO_BATCH=1` 不作为水线，
 只用于逐例日志仪器与 keyword 隔离排障）；`./work/run-unit.sh` **82/82**；
@@ -154,6 +154,8 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 `OrderWalk.br_targets`；`SpawnSites` 把 `z_spawn` 内层调用的 drive 实参表解码一次，local flow
 不再逐 local 扫 order；`countReads` 仍是 order walk 之前唯一的逐定义 body-tree 扫描
 （call-result 表，注释已写明）。
+`bodyEntry` 对越界或 order walk 未访问的 body id abort（`alwaysAssert(walked[body_id])`）；
+空体仍返回 `no_node`。
 `placement-reach`／`local-address-reach`／`live-across-suspend-reach` 的每例计数逐项不变。
 形参 reader 分类中的 body／cleanup owner／首成员／cycle container 缺项是内部不变量（abort），
 序言回退只剩多根、容器在 root 之前与同 container 的 root 不一致。

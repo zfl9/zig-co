@@ -20,7 +20,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
    drive_arg 还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
    专用扫描或图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
 
-三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有“缺了就往安全方向啈”
+三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有“缺了就往安全方向倒”
 的默认答案：缺一条边或漏一个节点会把真实的跨挂起读答成同 run，而静默跳过只把这个错误留在
 后面。安全方向只留给“真存在两种合法结局”的判断（如 `classify` 的 `else => escape`、
 `containerContinuation` 之外的 `.unknown`）。

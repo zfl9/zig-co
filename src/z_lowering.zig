@@ -7553,16 +7553,20 @@ fn appendEdge(edges: *std.ArrayListUnmanaged(u32), gpa: std.mem.Allocator, node:
 }
 
 /// The node a body starts at, or `no_node` when it holds no member: an empty arm falls straight
-/// through to the container's join. An id the table does not know is not an empty body -- the walk
-/// never laid that body down, so its entry is unknown, and `no_node` would read as "runs off the end"
-/// and silently shorten a path the graph is supposed to describe.
+/// through to the container's join. A body id outside the table, or inside it but never visited by
+/// the walk, is not an empty body: its entry is unknown, and `no_node` would read as "runs off the
+/// end" and silently shorten a path the graph is supposed to describe.
 fn bodyEntry(order_walk: *const OrderWalk, body_id: u32) u32 {
     if (body_id == no_node) return no_node;
-    if (body_id >= order_walk.first_of.items.len) {
+    if (body_id >= order_walk.first_of.items.len or body_id >= order_walk.walked.items.len) {
         abortCompilation("a body entry asked for a body id the order walk never saw: body={d} bodies={d}", .{
             body_id, order_walk.first_of.items.len,
         });
     }
+    // `first_of` and `walked` are sized and filled by the same walk. A body in the table that the
+    // walk never visited leaves its `first_of` slot at `no_node`, which would read as an empty body;
+    // the two tables disagreeing is a body-tree/walk drift, not a legal shape.
+    alwaysAssert(order_walk.walked.items[body_id], "a body entry asked for a body the order walk never visited");
     return order_walk.first_of.items[body_id];
 }
 
