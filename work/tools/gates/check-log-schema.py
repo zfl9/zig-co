@@ -47,6 +47,7 @@ EVENTS = {
     "frame-padding",
     "local-promotion",
     "local-promotion-also",
+    "local-state-join",
     "locals-placement",
     "operand-walk-miss",
     "param-cleanup-load",
@@ -150,6 +151,8 @@ FIELD_KEYS = {
     # promotion and placement detail
     "context",
     "also_reason",
+    "existing",
+    "incoming",
     "kind",
     # parameter-load placement: one cycle reader's drive roots, one cleanup entry's shared load,
     # and the chosen placement

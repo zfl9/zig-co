@@ -92,9 +92,10 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 必须同步：
 
-- `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么像 `noteSpawnSiteUses`
-  一样有专用扫描。前例是 `Air.ZSpawn.first_call`：首驱 `.call` 不在任何 body 的成员链里，
-  所以单独走 `Air.Call` 的参数表。
+- `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么有专用扫描并在函数
+  注释里写明为什么索引看不见它。前例是 `Air.ZSpawn` 的首驱 `.call`：它**是** body member（`expandSpawnOne`
+  用 `locateInstBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
+  `SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 drive_arg 而不是普通调用实参处理。
 - 放置消费者优先读索引：`zInstResultReadsStayInSegment` 与 `valueContainerReadsStayInSegment` 的读侧用
   `emission_order.users.usersCursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）。
   唯一在发射序之前按定义扫 body 的是 `countReads`（call-result 表）；新增类似消费者要么
@@ -109,13 +110,21 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 #### 1.2.4 新增 access / derive AIR tag
 
-`classify` 的 `else => escape` 是安全网，不是分类表。
+`localUseRole` 的角色表是分类的第一权威；`classify` 的逐 tag 表只精化 `.derived`，其 `else`
+是 ICE。新增 tag 时先把它放进角色表（`access`／`drive_arg`／`escape`／`ignore`／`derived`），
+再决定是否需要逐 tag 的细节：
 
 必须同步：
 
-- `classify`：明确该 tag 是 access、derive、drive_arg、ignore 还是 escape；derive 要写清目标与状态。
-- `AddressState` 的合并：同一目标被多条路径派生时，状态冲突按 `merge` 的规则饱和；新状态若有
-  “任意字段”语义，必须吸收其它状态而不是随机取一个。
+- `localUseRole`：明确该 tag 的角色。**指针形式与值形式分开**：比如 `is_null_ptr` 读操作数指向的
+  tag，是 access；`is_null` 读寄存器里的值，是 ignore。把两者混在一张 ignore 表里是漏提升的
+  经典来源（`local-address-reach` 的语料可能被兄弟 payload-pointer 指令掩盖，所以行为钉不一定
+  能发现）。
+- `classify`：只对 `derived` tag 写状态、目标操作数与状态相关的 escape；两张表对同一个
+  `derived` tag 不一致会 abort，不是回退成 escape。
+- `AddressState` 的合并：显式 `joinAddressState`；cell 与任何非 cell 是冲突，冲突记
+  `address_escape` 并用 `local-state-join` 事件点名。新状态若有“任意字段”语义，必须吸收其它
+  状态而不是随机取一个。
 - 正反钉：一条同 segment 用例保持栈籍，一条跨挂起用例进帧；`check-local-address-reach.py` 的精确计数
   随改动更新。只加分类、不加正反钉，等于没有证明方向。
 - 如果 tag 的载荷字段超出 `walkInstruction` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；

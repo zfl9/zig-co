@@ -7045,17 +7045,19 @@ const SuspensionGraph = struct {
     /// The drive-root query walks backwards from a reader.
     pred_offsets: []u32 = &.{},
     pred: []u32 = &.{},
-    /// Scratch for the cycle and drive-root walks. The two queries never nest, so they share one
-    /// generation stamp array and one stack; `query_generation` is bumped per query.
+    /// Scratch for the cycle, drive-root and placement walks. They never nest, so they share one
+    /// generation stamp array and one stack; `query_generation` is bumped per query. `ensureScratch`
+    /// reuses the stack for its reach DFS and its `cut_rows` worklist.
     query_seen: []u32 = &.{},
     query_stack: []u32 = &.{},
     query_generation: u32 = 0,
     /// Scratch for the one definition `scratch_def` names, rebuilt when the query moves to another
-    /// definition: the nodes reachable from its live range, and the resume-reach rows with the paths
-    /// that come back through it cut. Both are per-definition fixed points, and a placement decision
-    /// asks about every read of one definition.
+    /// definition: the nodes reachable from its live range, the resume-reach rows with the paths
+    /// that come back through it cut, and the worklist flags of that propagation. All are
+    /// per-definition state, and a placement decision asks about every read of one definition.
     reach: []u64 = &.{},
     cut_rows: []u64 = &.{},
+    cut_queued: []bool = &.{},
     scratch_def: u32 = no_node,
 
     fn deinit(self: *SuspensionGraph) void {
@@ -7074,6 +7076,7 @@ const SuspensionGraph = struct {
         gpa.free(self.query_stack);
         gpa.free(self.reach);
         gpa.free(self.cut_rows);
+        gpa.free(self.cut_queued);
         self.* = .{ .gpa = gpa };
     }
 
@@ -7249,30 +7252,34 @@ const SuspensionGraph = struct {
         self.scratch_def = def_node;
         @memset(self.reach, 0);
         @memset(self.cut_rows, 0);
+        @memset(self.cut_queued, false);
         // A suspend point whose continuation the emitter never wrote has no segment after it; nothing
         // is reachable from it and no resume row can be seeded, which leaves every read separated.
         const start = self.availabilityPoint(def_node) orelse return;
+        // Forward reachability from the definition is a plain DFS: a node's answer does not depend on
+        // the path that reached it, and marking on push visits every node once.
         setBit(self.reach, start);
-        const node_count: u32 = @intCast(self.offsets.len - 1);
-        var changed = true;
-        while (changed) {
-            changed = false;
-            for (0..node_count) |node_usize| {
-                const node: u32 = @intCast(node_usize);
-                if (!isBitSet(self.reach, node)) continue;
-                for (self.successors(node)) |successor| {
-                    if (isBitSet(self.reach, successor)) continue;
-                    setBit(self.reach, successor);
-                    changed = true;
-                }
+        var stack_len: usize = 0;
+        self.query_stack[stack_len] = start;
+        stack_len += 1;
+        while (stack_len > 0) {
+            stack_len -= 1;
+            const node = self.query_stack[stack_len];
+            for (self.successors(node)) |successor| {
+                if (isBitSet(self.reach, successor)) continue;
+                setBit(self.reach, successor);
+                self.query_stack[stack_len] = successor;
+                stack_len += 1;
             }
         }
         // The resume rows the read is asked against, with the paths that come back around through the
         // definition cut: a definition inside a loop executes again on the next iteration and produces
         // a fresh value, so a read the loop reaches by executing the definition again reads that new
         // one. Without the cut, `load; add_safe` with a suspend later in the same loop body reports a
-        // crossing no execution can take.
-        @memset(self.cut_rows, 0);
+        // crossing no execution can take. The rows are a set-union dataflow, so a worklist hands a
+        // grown row to its successors instead of paying a full node scan per round; `cut_queued`
+        // keeps a growing row from being pushed once per predecessor.
+        stack_len = 0;
         for (self.suspend_nodes) |node| {
             if (node == no_node) continue;
             const ordinal = self.ordinal_of[node];
@@ -7284,17 +7291,23 @@ const SuspensionGraph = struct {
             // successor.
             if (continuation == def_node) continue;
             setOrdinal(rowOf(self.cut_rows, self.row_words, continuation), ordinal);
+            if (self.cut_queued[continuation]) continue;
+            self.cut_queued[continuation] = true;
+            self.query_stack[stack_len] = continuation;
+            stack_len += 1;
         }
-        changed = true;
-        while (changed) {
-            changed = false;
-            for (0..node_count) |node_usize| {
-                const node: u32 = @intCast(node_usize);
-                const row = rowOf(self.cut_rows, self.row_words, node);
-                for (self.successors(node)) |successor| {
-                    if (successor == def_node) continue;
-                    if (unionRow(rowOf(self.cut_rows, self.row_words, successor), row)) changed = true;
-                }
+        while (stack_len > 0) {
+            stack_len -= 1;
+            const node = self.query_stack[stack_len];
+            self.cut_queued[node] = false;
+            const row = rowOf(self.cut_rows, self.row_words, node);
+            for (self.successors(node)) |successor| {
+                if (successor == def_node) continue;
+                if (!unionRow(rowOf(self.cut_rows, self.row_words, successor), row)) continue;
+                if (self.cut_queued[successor]) continue;
+                self.cut_queued[successor] = true;
+                self.query_stack[stack_len] = successor;
+                stack_len += 1;
             }
         }
     }
@@ -7349,6 +7362,8 @@ const SuspendCrossingFixture = struct {
         @memset(graph.reach, 0);
         graph.cut_rows = try gpa.alloc(u64, row_count);
         @memset(graph.cut_rows, 0);
+        graph.cut_queued = try gpa.alloc(bool, node_count);
+        @memset(graph.cut_queued, false);
         const reverse = try buildReverseEdges(gpa, graph.offsets, graph.succ);
         graph.pred_offsets = reverse.pred_offsets;
         graph.pred = reverse.pred;
@@ -7768,6 +7783,8 @@ fn buildSuspensionGraph(
     @memset(graph.reach, 0);
     graph.cut_rows = try gpa.alloc(u64, row_count);
     @memset(graph.cut_rows, 0);
+    graph.cut_queued = try gpa.alloc(bool, node_count);
+    @memset(graph.cut_queued, false);
 
     // A lowered try is laid down as two stand-ins plus the branch that reads the flag, so the pair -- not
     // the try instruction -- carries the branch: the flag runs into the payload, and the payload chooses
@@ -8284,23 +8301,168 @@ fn cellState(state: AddressState) ?AddressState {
     };
 }
 
-/// The drive-argument table of every `z_spawn` in the emission order, decoded once and shared by every
-/// local's flow. The inner call is Sema's argument table rather than a member of a walked body, so
-/// `UsersIndex` has no edge for it; without this table each flow would rescan the whole order and
-/// re-decode the same payloads. `noteSpawnSiteUses` consults `sites`, and `classify` consults
-/// `first_calls` to tell a drive argument from an ordinary call argument.
-const SpawnSites = struct {
-    const Row = struct {
-        inst: Air.Inst.Index,
-        /// Instruction-index arguments of the inner call, in AIR order. A constant ref has no index
-        /// and cannot be tracked, so it is dropped here.
-        drive_args: []const Air.Inst.Index,
+/// Join two states a value can carry on different control-flow paths. The lattice is deliberately
+/// shallow: a cell state joined with anything else is a conflict, because the value may or may not
+/// be the cell of the tracked address and guessing either way would lose the cell edge; a bare
+/// address joined with a carrier is the carrier, whose uses fail closed on a load and keep the
+/// address tracked otherwise. `null` is a conflict, and the caller turns it into `address_escape`.
+fn joinAddressState(a: AddressState, b: AddressState) ?AddressState {
+    if (a == b) return a;
+    return switch (a) {
+        .address => switch (b) {
+            .carrier => .carrier,
+            else => null,
+        },
+        .carrier => switch (b) {
+            .address => .carrier,
+            else => null,
+        },
+        .cell_address, .cell_carrier => null,
     };
+}
 
-    sites: std.ArrayListUnmanaged(Row) = .empty,
-    first_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// The role a tag's use of a tracked value takes, independent of the value's `AddressState`. The
+/// table is the classification contract in one place: a tag that reads or writes the storage the
+/// address names is `access`; a tag the drive primitives see is `drive_arg` (valid for the
+/// synchronous drive only); a tag that hands the address to a holder the closure cannot follow is
+/// `escape`; a tag that observes a value which cannot carry the address is `ignore`; and a tag whose
+/// result can still carry the address is `derived`, with `classify`'s per-tag table owning the
+/// state, the target and the state-specific escapes. A tag this table has not been taught falls
+/// through to `escape`.
+///
+/// The four pointer predicates belong to `access`, not to the value forms: `*?T => bool` and
+/// `*E!T => bool` read the tag through the operand (Air.zig documents the pointer operand, and the
+/// backend loads when the operand is a pointer), so the operand is an access exactly like `load`.
+/// The value forms (`is_null`, `is_non_null`, `is_err`, `is_non_err`) take the tag in a register
+/// and observe no storage.
+const LocalUseRole = enum {
+    access,
+    drive_arg,
+    escape,
+    ignore,
+    derived,
+};
 
-    fn collect(self: *SpawnSites, sema: *Sema, emission_order: *const EmissionOrder) Zcu.SemaError!void {
+fn localUseRole(tag: Air.Inst.Tag) LocalUseRole {
+    return switch (tag) {
+        // Drive primitives: the address is valid for the synchronous execution of this
+        // drive and no later segment (spec 6.7 item 8).
+        .z_spawn, .z_resume, .z_cancel => .drive_arg,
+
+        // Pointer predicates: the operand is a pointer, and the tag is read through it.
+        .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,
+
+        // Value-only observations: the tag/length/predicate is in a register, and the
+        // result carries no address. Debug records have no code at all.
+        .is_null,
+        .is_non_null,
+        .is_err,
+        .is_non_err,
+        .cmp_eq,
+        .cmp_neq,
+        .cmp_lt,
+        .cmp_lte,
+        .cmp_gt,
+        .cmp_gte,
+        .get_union_tag,
+        .slice_len,
+        .prefetch,
+        .dbg_var_ptr,
+        .dbg_var_val,
+        .dbg_arg_inline,
+        => .ignore,
+
+        // Holders the closure cannot follow: a return, an opaque asm block, the atomic
+        // family, a switch whose operand this pass does not model, and a try pointer
+        // lowering left in place.
+        .z_call,
+        .ret,
+        .ret_safe,
+        .ret_load,
+        .assembly,
+        .atomic_load,
+        .atomic_store_unordered,
+        .atomic_store_monotonic,
+        .atomic_store_release,
+        .atomic_store_seq_cst,
+        .atomic_rmw,
+        .cmpxchg_weak,
+        .cmpxchg_strong,
+        .switch_br,
+        .switch_dispatch,
+        .loop_switch_br,
+        .try_ptr,
+        .try_ptr_cold,
+        => .escape,
+
+        // The result can carry the address (or a cell of it). `classify` owns the
+        // state, the target and the state-specific escapes; a plain call and a spawn
+        // first drive are told apart there.
+        .call,
+        .call_always_tail,
+        .call_never_tail,
+        .call_never_inline,
+        .br,
+        .load,
+        .ptr_elem_val,
+        .slice_elem_val,
+        .store,
+        .store_safe,
+        .memset,
+        .memset_safe,
+        .memcpy,
+        .memmove,
+        .vector_store_elem,
+        .set_union_tag,
+        .ptr_add,
+        .ptr_sub,
+        .ptr_elem_ptr,
+        .slice_elem_ptr,
+        .slice,
+        .struct_field_ptr,
+        .struct_field_val,
+        .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2,
+        .struct_field_ptr_index_3,
+        .field_parent_ptr,
+        .optional_payload_ptr,
+        .unwrap_errunion_payload_ptr,
+        .unwrap_errunion_err_ptr,
+        .optional_payload_ptr_set,
+        .errunion_payload_ptr_set,
+        .optional_payload,
+        .unwrap_errunion_payload,
+        .unwrap_errunion_err,
+        .ptr_slice_ptr_ptr,
+        .ptr_slice_len_ptr,
+        .slice_ptr,
+        .wrap_optional,
+        .wrap_errunion_payload,
+        .wrap_errunion_err,
+        .array_to_slice,
+        .bitcast,
+        .addrspace_cast,
+        .aggregate_init,
+        .union_init,
+        .array_elem_val,
+        .select,
+        => .derived,
+
+        // A tag this table has not been taught: fail closed.
+        else => .escape,
+    };
+}
+
+/// The first-drive call of every `z_spawn` in the emission order. A spawn site's user arguments
+/// are operands of the `.call` Sema emitted as the first drive, and that call is a body member
+/// until `expandSpawn` replaces it (which happens after the placement), so the users index already
+/// reports them. This set is what lets `classify` tell a drive argument -- valid for the synchronous
+/// drive, so only the segment test applies -- from an ordinary call argument, which escapes.
+const SpawnFirstCalls = struct {
+    calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+
+    fn collect(self: *SpawnFirstCalls, sema: *Sema, emission_order: *const EmissionOrder) Zcu.SemaError!void {
         const gpa = sema.gpa;
         const tags = sema.air_instructions.items(.tag);
         const datas = sema.air_instructions.items(.data);
@@ -8311,47 +8473,56 @@ const SpawnSites = struct {
                 datas[@intFromEnum(inst)].ty_pl.payload,
             ).data;
             const first_call = spawn.first_call.toIndexAllowNone() orelse continue;
-            try self.first_calls.put(gpa, first_call, {});
-            const tag = tags[@intFromEnum(first_call)];
-            if (tag != .call and tag != .call_always_tail and tag != .call_never_tail and
-                tag != .call_never_inline) continue;
-            const call = airViewOf(sema).extraData(
-                Air.Call,
-                datas[@intFromEnum(first_call)].pl_op.payload,
-            );
-            var args: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-            errdefer args.deinit(gpa);
-            for (0..call.data.args_len) |k| {
-                const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[call.end + k]);
-                const arg = arg_ref.toIndexAllowNone() orelse continue;
-                try args.append(gpa, arg);
-            }
-            const owned = try args.toOwnedSlice(gpa);
-            self.sites.append(gpa, .{ .inst = inst, .drive_args = owned }) catch |err| {
-                gpa.free(owned);
-                return err;
-            };
+            try self.calls.put(gpa, first_call, {});
         }
     }
 
-    fn deinit(self: *SpawnSites, gpa: std.mem.Allocator) void {
-        for (self.sites.items) |row| gpa.free(row.drive_args);
-        self.sites.deinit(gpa);
-        self.first_calls.deinit(gpa);
+    fn deinit(self: *SpawnFirstCalls, gpa: std.mem.Allocator) void {
+        self.calls.deinit(gpa);
+    }
+
+    fn contains(self: *const SpawnFirstCalls, inst: Air.Inst.Index) bool {
+        return self.calls.contains(inst);
     }
 };
+
+test "the local use role table separates pointer predicates from value predicates" {
+    // `*?T => bool` and `*E!T => bool` read the tag through the operand, so they are accesses.
+    // The value forms take the tag in a register and observe no storage. Lumping the two lists
+    // together is the classification mistake that leaves a later-segment tag read on the stack,
+    // and it is invisible to the corpus whenever a sibling payload-pointer derivation happens to
+    // cover the same crossing.
+    for ([_]Air.Inst.Tag{ .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr }) |tag| {
+        try std.testing.expectEqual(LocalUseRole.access, localUseRole(tag));
+    }
+    for ([_]Air.Inst.Tag{
+        .is_null,  .is_non_null, .is_err,      .is_non_err,
+        .cmp_eq,   .cmp_neq,     .cmp_lt,      .cmp_lte,
+        .cmp_gt,   .cmp_gte,     .slice_len,   .get_union_tag,
+        .prefetch, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline,
+    }) |tag| {
+        try std.testing.expectEqual(LocalUseRole.ignore, localUseRole(tag));
+    }
+    // The drive-argument contract is what lets a same-segment spawn argument keep its stack home.
+    for ([_]Air.Inst.Tag{ .z_spawn, .z_resume, .z_cancel }) |tag| {
+        try std.testing.expectEqual(LocalUseRole.drive_arg, localUseRole(tag));
+    }
+    // The table is total over the enum; a tag added upstream lands on the `else` (escape) branch
+    // instead of being silently unclassified.
+    for (std.enums.values(Air.Inst.Tag)) |tag| _ = localUseRole(tag);
+}
 
 /// Walk the address derivations of one local and decide whether every storage access stays in the
 /// local's segment. The closure is a worklist over the reverse-edge index; a value is queued when it
 /// first becomes tracked, and a use is classified against the tracked operand that reached it. The
-/// spawn drive-argument table is decoded once by `SpawnSites` and shared by every local's flow.
+/// spawn first-call set is decoded once and shared by every local's flow.
 /// Unknown shapes and every role the table cannot name fall back to `escape`: this analysis can only
 /// cost frame bytes, never leave a stack address a later segment can read.
 const LocalAddressFlow = struct {
     sema: *Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
-    spawn_sites: *const SpawnSites,
+    spawn_first_calls: *const SpawnFirstCalls,
     walker: *RefReader,
     local_inst: Air.Inst.Index,
     states: std.AutoHashMapUnmanaged(Air.Inst.Index, AddressState) = .empty,
@@ -8365,7 +8536,7 @@ const LocalAddressFlow = struct {
         sema: *Sema,
         emission_order: *const EmissionOrder,
         graph: *SuspensionGraph,
-        spawn_sites: *const SpawnSites,
+        spawn_first_calls: *const SpawnFirstCalls,
         walker: *RefReader,
         local_inst: Air.Inst.Index,
     ) Zcu.SemaError!LocalAddressFlow {
@@ -8373,7 +8544,7 @@ const LocalAddressFlow = struct {
             .sema = sema,
             .emission_order = emission_order,
             .graph = graph,
-            .spawn_sites = spawn_sites,
+            .spawn_first_calls = spawn_first_calls,
             .walker = walker,
             .local_inst = local_inst,
         };
@@ -8429,7 +8600,23 @@ const LocalAddressFlow = struct {
 
     fn merge(self: *LocalAddressFlow, result: Air.Inst.Index, state: AddressState) Zcu.SemaError!void {
         if (self.states.get(result)) |existing| {
-            if (existing != state) self.note(.address_escape, result);
+            const joined = joinAddressState(existing, state) orelse {
+                // The paths disagree in a way the lattice cannot represent, so the value may be read
+                // as either shape and the local has to be where every holder looks. The placement
+                // reason stays `address_escape` (the log schema's closed vocabulary); this event
+                // names the actual cause, so a real publication and a join that fell back are
+                // distinguishable in the transcript.
+                log.debug("local-state-join: inst={d} existing={s} incoming={s}", .{
+                    @intFromEnum(result), @tagName(existing), @tagName(state),
+                });
+                self.note(.address_escape, result);
+                return;
+            };
+            if (joined == existing) return;
+            try self.states.put(self.sema.gpa, result, joined);
+            // A refinement changes what the users see, so replay them. The lattice is finite and the
+            // only refinement is `address` -> `carrier`, so this happens at most once per value.
+            try self.worklist.append(self.sema.gpa, result);
             return;
         }
         try self.states.put(self.sema.gpa, result, state);
@@ -8450,7 +8637,14 @@ const LocalAddressFlow = struct {
         }
         var found: ?AddressState = null;
         for (self.collected.items) |operand| {
-            if (self.states.get(operand)) |state| found = state;
+            const state = self.states.get(operand) orelse continue;
+            const existing = found orelse {
+                found = state;
+                continue;
+            };
+            // Two aggregands carrying different shapes are a conflict; the caller turns `null` into
+            // `escape`, the same answer `merge` gives to the same disagreement.
+            found = joinAddressState(existing, state) orelse return null;
         }
         return found;
     }
@@ -8460,10 +8654,12 @@ const LocalAddressFlow = struct {
         return index == inst;
     }
 
-    /// Classify one use of a tracked address. Every tag that accesses or derives an address gets an
-    /// explicit arm here; the fallback is escape, which is safe but loses stack placement. A new arm
-    /// needs a same-segment pin and a cross-segment pin: an arm that reads the wrong operand can invert
-    /// the direction while both the corpus and the counts stay green.
+    /// Classify one use of a tracked address. `localUseRole` answers the role first; this table
+    /// owns the `.derived` tags only, where the state, the target operand and the state-specific
+    /// escapes live. A tag the role table has not been taught is `.escape` there; a `.derived` tag
+    /// missing here is an internal break (the two tables disagree) and aborts. A new arm needs a
+    /// same-segment pin and a cross-segment pin: an arm that reads the wrong operand can invert the
+    /// direction while both the corpus and the counts stay green.
     fn classify(self: *LocalAddressFlow, tracked: Air.Inst.Index, user: Air.Inst.Index) Zcu.SemaError!AddressUse {
         const tagged = tagOf(self.sema, user);
         // `tracked` comes from the worklist, and every worklist entry is put there by `init` or `merge`
@@ -8474,36 +8670,21 @@ const LocalAddressFlow = struct {
             "local address flow lost the state of a tracked use: inst={d} use_inst={d}",
             .{ @intFromEnum(tracked), @intFromEnum(user) },
         );
+        // The role table answers every tag whose use does not depend on the tracked state. The
+        // per-tag table below only refines `.derived`, so a tag the two disagree on is an internal
+        // break rather than a shape.
+        switch (localUseRole(tagged)) {
+            .access => return .{ .access = true },
+            .drive_arg => return .{ .drive_arg = true },
+            .escape => return .{ .escape = true },
+            .ignore => return .{},
+            .derived => {},
+        }
         switch (tagged) {
-            .z_spawn, .z_resume, .z_cancel => return .{ .drive_arg = true },
             .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-                if (self.spawn_sites.first_calls.contains(user)) return .{ .drive_arg = true };
+                if (self.spawn_first_calls.contains(user)) return .{ .drive_arg = true };
                 return .{ .escape = true };
             },
-            .z_call,
-            .ret,
-            .ret_safe,
-            .ret_load,
-            .assembly,
-            .atomic_load,
-            .atomic_store_unordered,
-            .atomic_store_monotonic,
-            .atomic_store_release,
-            .atomic_store_seq_cst,
-            .atomic_rmw,
-            .cmpxchg_weak,
-            .cmpxchg_strong,
-            // The switch arms read the value a `switch_dispatch` wrote, and Zig requires a switch
-            // operand to be an integer, enum, error set or bool, so no address or carrier can occupy
-            // one. The try arms name an instruction the lowering took apart before the walk: what the
-            // body lays down are the flag and payload stand-ins, and those carry the address flow.
-            // Both stay closed rather than unmodeled: a shape that reaches them is one this table
-            // does not understand.
-            .switch_dispatch,
-            .loop_switch_br,
-            .try_ptr,
-            .try_ptr_cold,
-            => return .{ .escape = true },
 
             // A branch hands its operand to the block, and the block's result is what every later
             // consumer names: the address travels through a value the analysis still follows, and the
@@ -8548,6 +8729,11 @@ const LocalAddressFlow = struct {
             .memset, .memset_safe, .memcpy, .memmove => {
                 const bin = dataOf(self.sema, user).bin_op;
                 if (refIs(bin.lhs, tracked) or refIs(bin.rhs, tracked)) {
+                    // `classify` runs once per tracked instruction, so when both operands are tracked
+                    // the lhs answer below does not hide the rhs: the source value's own flow
+                    // classifies this instruction again with the source as `tracked`, and that call
+                    // is the one that can report the byte copy's escape.
+                    //
                     // The destination is an access. `memset`'s rhs is a value, and a pointer
                     // hidden in that value is being written into memory, which is an escape.
                     if (tagged == .memset or tagged == .memset_safe) {
@@ -8666,48 +8852,13 @@ const LocalAddressFlow = struct {
                 return .{ .derive = .address };
             },
 
-            .dbg_var_ptr,
-            .dbg_var_val,
-            .dbg_arg_inline,
-            .is_null,
-            .is_non_null,
-            .is_null_ptr,
-            .is_non_null_ptr,
-            .is_err,
-            .is_non_err,
-            .is_err_ptr,
-            .is_non_err_ptr,
-            .cmp_eq,
-            .cmp_neq,
-            .cmp_lt,
-            .cmp_lte,
-            .cmp_gt,
-            .cmp_gte,
-            .get_union_tag,
-            .slice_len,
-            .prefetch,
-            => return .{},
-
-            else => return .{ .escape = true },
-        }
-    }
-
-    /// Note the spawn site's placement verdict when one of its drive arguments is the tracked
-    /// address. The drive-argument table is what the users index cannot see: the inner `.call` is
-    /// Sema's argument table, not a member of any walked body. `SpawnSites` decodes it once for every
-    /// local, so this pass visits only spawn sites and their drive arguments. The z_spawn itself
-    /// carries the other drive operands (allocator, allocation, ctx, init args) and reaches them
-    /// through `users`.
-    /// A new z primitive whose operands live outside its own instruction needs the same treatment:
-    /// teach `SpawnSites` about it or teach `UsersIndex` about it. `Air.Call` and `Air.ZSpawn`
-    /// payloads move with the AIR lockstep gate, and a case with an address in such an operand must
-    /// prove the address leaves the stack.
-    fn noteSpawnSiteUses(self: *LocalAddressFlow) void {
-        for (self.spawn_sites.sites.items) |row| {
-            for (row.drive_args) |arg| {
-                if (!self.states.contains(arg)) continue;
-                self.noteSegmentUse(row.inst);
-            }
+            // `localUseRole` sent this tag here as `.derived`, so the detail table has to answer
+            // it: a miss means the two tables disagree, which is an internal break, not a shape.
+            // A tag neither table has been taught is `.escape` in `localUseRole` and never gets
+            // here.
+            else => abortCompilation("local address flow has no detail for a derived tag: tag={s}", .{
+                @tagName(tagged),
+            }),
         }
     }
 
@@ -8730,7 +8881,6 @@ const LocalAddressFlow = struct {
                 }
             }
         }
-        self.noteSpawnSiteUses();
     }
 
     /// Return the placement the closure reached: `.stack` when no rule held, `.frame` with the first
@@ -8760,7 +8910,7 @@ fn decideLocalPlacement(
     sema: *Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
-    spawn_sites: *const SpawnSites,
+    spawn_first_calls: *const SpawnFirstCalls,
     walker: *RefReader,
     local_inst: Air.Inst.Index,
 ) Zcu.SemaError!LocalPlacement {
@@ -8773,7 +8923,7 @@ fn decideLocalPlacement(
             @intFromEnum(local_inst),
         });
     }
-    var flow = try LocalAddressFlow.init(sema, emission_order, graph, spawn_sites, walker, local_inst);
+    var flow = try LocalAddressFlow.init(sema, emission_order, graph, spawn_first_calls, walker, local_inst);
     defer flow.deinit();
     try flow.solve();
     return flow.decide();
@@ -11109,6 +11259,87 @@ fn checkEmittedBody(
     return .{ .ok = {} };
 }
 
+/// Re-check the stack-local placement on the body the backend will see.
+///
+/// The decision runs on the plan that exists before `expandSpawn` splices the spawn prologue and
+/// before the emitter appends its own stores and loads; both can name a stack local's `alloc`
+/// through an instruction `classify` never saw. The pass produced both sides, so a violation is an
+/// internal invariant, not a program shape.
+///
+/// A laid-down use is a node of the rebuilt emission order, so the same segment query the placement
+/// used can be asked again on the final graph. A use the emitter appended has no node: every such
+/// use the pass builds stores the address *value* (a spill store at the definition, or the spawn
+/// prologue's copy into the child frame, which sits before the first call), so anything else is the
+/// access this check exists to catch.
+///
+/// `checkEmittedBody`'s dominance test catches the same later-segment uses today: a continuation is
+/// entered by the drive dispatch, not by the suspended block, so the `alloc`'s block cannot dominate
+/// it. This check does not rely on that property -- it asks the placement's own criterion -- so a
+/// change to how the emitter exposes a continuation cannot silently drop the guard.
+fn checkLocalPlacements(
+    sema: *Sema,
+    body: []const Air.Inst.Index,
+    layout: *const SlotLayout,
+    emission_order: *const EmissionOrder,
+    graph: *SuspensionGraph,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    if (layout.local_stack.count() == 0) return;
+    var walker = RefReader{ .sema = sema };
+    var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer collected.deinit(gpa);
+    for (body) |inst| {
+        collected.clearRetainingCapacity();
+        const outcome = try walkInstruction(&walker, inst, .{ .collect = &collected });
+        if (!outcome.ok) abortCompilation(
+            "the emitted body holds a tag the operand walk cannot read: tag={s}",
+            .{@tagName(tagOf(sema, inst))},
+        );
+        for (collected.items) |operand| {
+            if (!layout.local_stack.contains(operand)) continue;
+            if (emission_order.pos_of.contains(inst)) {
+                // An unconditional escape role (a return, an asm block, the atomic family, a
+                // switch operand, ...) has no same-segment exception: the holder can read the
+                // address after this drive. A plain call is context-dependent -- a spawn's first
+                // drive is a drive argument -- so the placement decision owns that distinction and
+                // this check only pins the tags whose role never depends on the state.
+                if (localUseRole(tagOf(sema, inst)) == .escape) abortCompilation(
+                    "a stack local is used by an escaping tag: local_inst={d} use={d} tag={s}",
+                    .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tagOf(sema, inst)) },
+                );
+                if (graph.classifySuspendCrossing(&emission_order.pos_of, operand, inst) != .none) abortCompilation(
+                    "a stack local is used in a later segment: local_inst={d} use={d} tag={s}",
+                    .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tagOf(sema, inst)) },
+                );
+                continue;
+            }
+            switch (tagOf(sema, inst)) {
+                .store, .store_safe => {
+                    const bin = dataOf(sema, inst).bin_op;
+                    // The appended stores the pass builds write the address *value* into a slot; a
+                    // store whose destination is the stack local itself would be an access this
+                    // check cannot classify (it has no graph node), so it is refused here too.
+                    if (bin.lhs.toIndexAllowNone()) |lhs| {
+                        if (lhs == operand) abortCompilation(
+                            "a stack local's storage is a pass-appended store target: local_inst={d} store={d}",
+                            .{ @intFromEnum(operand), @intFromEnum(inst) },
+                        );
+                    }
+                    if (bin.rhs.toIndexAllowNone() == operand) continue;
+                    abortCompilation(
+                        "a stack local is a pass-appended store operand but not its value: local_inst={d} store={d}",
+                        .{ @intFromEnum(operand), @intFromEnum(inst) },
+                    );
+                },
+                else => abortCompilation(
+                    "a stack local is used by a pass-appended tag: local_inst={d} use={d} tag={s}",
+                    .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tagOf(sema, inst)) },
+                ),
+            }
+        }
+    }
+}
+
 /// Every pointer the pass takes out of the frame must claim exactly the alignment the frame
 /// guarantees, and nothing more.
 ///
@@ -12057,16 +12288,16 @@ const SlotLayout = struct {
         // -- anything the visitor cannot see or classify puts the local back in the frame -- and the
         // count below is the measurement that judges it.
         {
-            var spawn_sites = SpawnSites{};
-            defer spawn_sites.deinit(gpa);
-            if (tables.local_insts.items.len != 0) try spawn_sites.collect(sema, &session.emission_order);
+            var spawn_first_calls = SpawnFirstCalls{};
+            defer spawn_first_calls.deinit(gpa);
+            if (tables.local_insts.items.len != 0) try spawn_first_calls.collect(sema, &session.emission_order);
             var walker = RefReader{ .sema = sema };
             for (tables.local_insts.items) |inst| {
                 switch (try decideLocalPlacement(
                     sema,
                     &session.emission_order,
                     &session.graph,
-                    &spawn_sites,
+                    &spawn_first_calls,
                     &walker,
                     inst,
                 )) {
@@ -13740,6 +13971,16 @@ fn emitPlan(
         session.plan.missed_refs,
         gpa,
     )).failureOrNull()) |failure| return .{ .failure = failure };
+    // The placement was decided before the spawn prologue and the emitter's appends existed; this
+    // is the same invariant re-asked on the body the backend will see.
+    try checkLocalPlacements(
+        sema,
+        emitted_body.items,
+        &layout,
+        &session.emission_order,
+        &session.graph,
+        gpa,
+    );
     // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
     // hold only while no access spans two regions; the rule and its two supporting facts are on the
     // check itself.

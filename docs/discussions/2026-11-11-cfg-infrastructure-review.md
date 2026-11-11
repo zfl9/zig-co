@@ -296,10 +296,10 @@ which a definition dominates its uses”（`:6791`）也把“发射序”说成
 
 ### 4.4 隐藏 use 清单：不止 store 直投
 
-本仓的维护契约（`docs/z-lowering-maintenance.md` §2.3）已经写明：
+本仓的维护契约（`docs/maintenance.md` §1.2.3）已经写明：
 
 > pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`UsersIndex` 只走它认识的载荷。
-> 新原语的隐藏操作数要么进入 `UsersIndex`，要么像 `noteSpawnSiteUses` 一样有专用扫描。
+> 新原语的隐藏操作数要么进入 `UsersIndex`，要么有专用扫描并在函数注释里写明为什么索引看不见它。
 
 `.store` 直投的目标指针正是一个没有进入 `UsersIndex` 的隐藏操作数：它属于 store 的 payload，
 但读取点在 zcall 的 continuation 之后。按这条契约，它应该有一条 delivery-use 记录或专用扫描；
@@ -310,9 +310,9 @@ which a definition dominates its uses”（`:6791`）也把“发射序”说成
 - `deliveryPtr` 的 `.store` 分支是本次确认的漏点；
 - `.container`、`.result`、`.dispatch` 的目标是 prologue/entry-zone 材料，通常稳定，但改
   `valueContainerPtr`／`loopSwitchSlot` 的发射位置时要重新核对；
-- `z_spawn` 的 first-call user args 由 `SpawnSites` 单独收集，地址流有 `noteSpawnSiteUses`；
-  spawn 展开会重建 plan/emission，当前看起来覆盖，但任何“展开后不再重扫”的改动都会重新打开
-  这个口子；
+- `z_spawn` 的 first-call user args 走普通 `.call` 的 users 边（首驱 call 是 body member）；
+  `SpawnFirstCalls` 只把该 call 认成 drive_arg，`checkLocalPlacements` 在最终体上复验
+  spawn 展开后的栈籍 use。任何“展开后不再重扫/不再复验”的改动都会重新打开这个口子；
 - `dbg_arg_inline` 的 operand 仍然被 walker 读取，但 emitter 不落指令；这是“visible but not
   emitted”的另一类，当前由 `readsNothing`／`emitsNothing` 两问分开处理。
 

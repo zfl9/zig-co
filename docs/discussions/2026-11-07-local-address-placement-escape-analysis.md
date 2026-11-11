@@ -87,12 +87,22 @@ const AddressState = enum {
 ## 分类
 
 `classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`drive_arg`、
-`escape`、`derive` 与 `derive_target`。`solve()` 对 `access` 与 `drive_arg` 调 `noteSegmentUse`
-（`SuspensionGraph.classifySuspendCrossing`），对 `derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标；
-`merge` 遇到同一目标的两个不同状态时记 `address_escape`。分类表未列出的 tag 一律
-`escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked)`）是分析丢了自己的表，
-`abortCompilation` 报 ICE：这条路径上没有任何“缺了就保守”的方向可取，旧的 `.{}` 回退
+`escape`、`derive` 与 `derive_target`。它先读纯函数 `localUseRole(tag)` 的角色表（`access`／
+`drive_arg`／`escape`／`ignore`／`derived`），只有 `derived` 才落到按状态与操作数位置精化的逐 tag
+表；两张表对同一个 `derived` tag 不一致是内部不变量，`abortCompilation` 报 ICE。`solve()` 对
+`access` 与 `drive_arg` 调 `noteSegmentUse`（`SuspensionGraph.classifySuspendCrossing`），对
+`derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标；`merge` 用显式 `joinAddressState` 合并，
+cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲突：值可能两种形状都成立，记
+`address_escape`（放置理由的词表不变），并由 `local-state-join` 事件点名实际原因。
+角色表未列出的 tag 一律 `escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked)`）是分析
+丢了自己的表，`abortCompilation` 报 ICE：这条路径上没有任何“缺了就保守”的方向可取，旧的 `{}` 回退
 把未记录的地址读当作不 access、不 escape，恰好是漏掉一次真实访问而把它留在栈上。
+
+放置决策之后、发射体落成之后还有一次 `checkLocalPlacements` 复验：决策发生在 `expandSpawn` 与
+发射器自身 append 之前，而两者都可能用一条 `classify` 没见过的指令去命名栈籍 `alloc`；最终体上的
+图节点复用同一个 segment 查询，非节点（发射器 append）只允许是“把地址**值**写进别处”的 store。
+这与 Clang `CoroFrame` 在最终 IR 上做 spill 分析同向：属性在产物上验证，而不是在变换前的中间
+表示上假定。
 
 ### 派生与载体
 
@@ -135,21 +145,31 @@ const AddressState = enum {
 不是 escape；它们和 access 一样过 segment 判据，只要 drive 与 origin 在同一个 segment 且不被回边
 带过挂起点，origin 就可以留栈。
 
-`@spawn` 首驱 inner call 的实参表不在 `users` 索引里（inner call 不是 body member），由
-`noteSpawnSiteUses` 单独解码 `Air.ZSpawn.first_call` 的实参表，按 drive_arg 检查。`allocator`、
-`allocation`、`ctx_value`、`init_args` 以及 `@resume`/`@cancel` 的 `lhs`/`rhs` 都在
-`z_spawn`/`z_resume`/`z_cancel` 自己的操作数里，走正常 use 分类。
+`@spawn` 首驱 inner call 的实参表在 `users` 索引里：inner call 是 body member（`expandSpawnOne`
+用 `locateInstBody` 定位它，要求 `alloc < first call < z instruction`），且放置发生在 `expandSpawn`
+之前，所以它的实参就是索引边。`SpawnFirstCalls` 只记“哪些 `.call` 是首驱”，让 `classify` 把它的
+实参归为 drive_arg 而不是普通调用的 escape；`allocator`、`allocation`、`ctx_value`、`init_args`
+以及 `@resume`/`@cancel` 的 `lhs`/`rhs` 都在 `z_spawn`/`z_resume`/`z_cancel` 自己的操作数里，走
+同一条 use 分类。
 
 ### ignore
 
 这些 use 只读 tag/长度/谓词，不通过地址读写 origin 存储，也不把地址继续携带到别的值：
 
 * `dbg_var_ptr`, `dbg_var_val`, `dbg_arg_inline`；
-* `is_null`, `is_non_null`, `is_null_ptr`, `is_non_null_ptr`；
-* `is_err`, `is_non_err`, `is_err_ptr`, `is_non_err_ptr`；
+* `is_null`, `is_non_null`, `is_err`, `is_non_err`（值形式：tag 在寄存器里）；
 * `cmp_*` 比较；
 * `get_union_tag`, `slice_len`；
 * `prefetch`。
+
+### access 里的指针谓词
+
+`is_null_ptr`、`is_non_null_ptr`、`is_err_ptr`、`is_non_err_ptr` 是 **access，不是 ignore**：
+`Air.zig` 把它们的操作数写成 `*?T`／`*E!T`，后端在操作数是指针时真的 `load`（`llvm.zig` 的
+`airIsNonNull`），所以它们和 `load` 一样读 origin 存储。把四个与值形式混在一张 ignore 表里，
+会让“只有 tag 测试”的跨挂起形状留在栈上；今天 Sema 的 `if (x) |*v|`／ref 模式 `orelse`/`catch`
+和 `lowerTries` 都会在同一路径上陪一个 payload-pointer 派生，掩盖了漏提升，但那是巧合，不是契约。
+角色表把它们钉成 `access`，并用单测枚举四个 tag 防止回退。
 
 ### escape（fail-closed）
 
@@ -230,10 +250,10 @@ _ = @yield();                                // x is not accessed after this
 return got;                                  // return the copy, not x
 ```
 
-`&x` 经 `aggregate_init` → `struct_field_val` 进入 inner call 的实参表；这张表由
-`noteSpawnSiteUses` 检查。sink 是 `z_spawn`，要求它和 `x` 同 segment 且不被回边携带。满足时 `x`
-可以留栈；新 task 在后续 segment 再读该指针是 spec 的 UB，编译器不写断言，也不延长任何被指向
-对象的寿命。
+`&x` 经 `aggregate_init` → `struct_field_val` 进入 inner call 的实参表；这张表就是 users 索引
+里的普通 `.call` 边，`SpawnFirstCalls` 只用来把该 `.call` 认成首驱。sink 是首驱 `.call`，要求它和
+`x` 同 segment 且不被回边携带。满足时 `x` 可以留栈；新 task 在后续 segment 再读该指针是 spec 的
+UB，编译器不写断言，也不延长任何被指向对象的寿命。
 
 `entry`/`init_fn` 是函数指针，不携带 local 存储地址；读取保存它们的 local 是普通 access。
 
@@ -282,11 +302,14 @@ while (round < 4) : (round += 1) {
 保持变体逻辑集中在 `src/z_lowering.zig`，不新增上游文件、不改 `FrameLayout`：
 
 * `LocalAddressFlow`：状态表、worklist、`fired` 与
-  `first_reason`，以及 `solve`/`noteSegmentUse`/`merge`/`classify`/`trackedOperandState`/
-  `noteSpawnSiteUses`。spawn 的内层调用实参表由共享的 `SpawnSites` 解码一次传入。
+  `first_reason`，以及 `solve`/`noteSegmentUse`/`merge`/`classify`/`trackedOperandState`；
+  `localUseRole` 的角色表与 `joinAddressState` 的显式合并各自独立，spawn 首驱集合由共享的
+  `SpawnFirstCalls` 解码一次传入。
 * `decideLocalPlacement`：由 `LocalAddressFlow` 给出 `LocalPlacement`（`.stack` 留栈，
   `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `local_stack`，
   剩下的由下面的帧循环分配 `local_slot`。
+* `checkLocalPlacements`：发射完成后在最终体上复验栈籍 local 的 use；节点走同一个
+  `classifySuspendCrossing`，非节点的发射器 append 只允许是写地址值的 store。
 * `SuspensionGraph.classifySuspendCrossing`：跨挂起判定；`UsersIndex`/`buildUsersIndex`：操作数反向边；
   `analyzeSpills`：值级 spill 的同一套 segment 判据。
 * `SlotLayout.init`：只读这些结果并分配帧槽；帧组、槽分配、`redirectUses` 与 `emitSpills`
@@ -327,7 +350,7 @@ while (round < 4) : (round += 1) {
 | 风险 | 对策 |
 |---|---|
 | 漏掉一条 access 路径，导致栈局部跨挂起被写/读 | 分类表 fallback 一律 escape；`users` 索引完整性由 `buildUsersIndex` 保证；未知 tag 不猜安全 |
-| `@spawn` 首驱实参不在 `users` 索引里 | `SpawnSites` 一次性解码 `first_call` 实参表，按 drive_arg 检查 |
+| `@spawn` 首驱实参的归属 | 首驱 `.call` 是 body member，实参走 users 索引；`SpawnFirstCalls` 只把该 `.call` 认成 drive_arg |
 | 自引用/写内存的地址被 load 后再次使用 | 任何 store-of-address 都 escape；不做内存内容追踪 |
 | 整数算术洗掉 provenance | 只有直接 `bitcast` 往返可追；其他整数操作 escape |
 | atomic/asm 本身就能存指针 | 整体 escape |
@@ -348,9 +371,10 @@ while (round < 4) : (round += 1) {
 ## 源码锚点
 
 * `src/z_lowering.zig`：`decideLocalPlacement`、`LocalPlacement`、`LocalAddressFlow`
-  （`AddressState`、`classify`、`noteSegmentUse`、`merge`、`trackedOperandState`、`noteSpawnSiteUses`）、
-  `SpawnSites`、`LocalPromotionReason`、`SuspensionGraph.classifySuspendCrossing`、`EmissionOrder.pos_of`、
-  `UsersIndex`、`buildUsersIndex`、`SlotLayout.init`、`reportPlacementCounts`。
+  （`AddressState`、`localUseRole`、`joinAddressState`、`classify`、`noteSegmentUse`、`merge`、
+  `trackedOperandState`）、`SpawnFirstCalls`、`checkLocalPlacements`、`LocalPromotionReason`、
+  `SuspensionGraph.classifySuspendCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
+  `SlotLayout.init`、`reportPlacementCounts`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。
 * `docs/z-spec.md` §3.1、§6.7 第 8 条；
