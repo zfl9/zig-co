@@ -3,7 +3,7 @@
 > **判据已更新（2026-11-09）**：`loop-carried`／`useIsLoopCarried` 与段号比较已退役；
 > 跨挂起问题由 `SuspensionGraph.classifySuspendCrossing` 回答。设计记录见
 > `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4，扩展步骤见
-> `docs/maintenance.md`。本文其余关于 placement 家族、计数与零宽边界的描述仍是现行口径。
+> `docs/maintenance.md` §1。本文其余关于 placement 家族、计数与零宽边界的描述仍是现行口径。
 >
 > 记录日期 2026-11-04；对照当前 `src/z_lowering.zig`。
 > 本文是阅读记录，只作参考、**不作判据**；行为以 `docs/z-spec.md` 和实际编译器为准。

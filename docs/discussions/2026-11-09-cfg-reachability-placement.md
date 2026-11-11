@@ -549,7 +549,7 @@ total 1,034 / frame 508；`spills-placement` total 8,617 / frame 218；提升理
 ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-only）＋ reject
 **98/98** ＋ 单测 **76/76** ＋ 门 **40/40**。
 
-## 13. 维护契约（规则正文在 `docs/maintenance.md`）
+## 13. lowering 维护契约（规则正文在 `docs/maintenance.md` §1）
 
 本条落地时把“新增/修改 lowering 时要同步什么”收成了一份可执行清单，规则正文不在本档复制。
 扩展时按变更面查那份清单：

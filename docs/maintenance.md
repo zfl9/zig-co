@@ -1,14 +1,23 @@
-# `z_lowering.zig` 维护契约
+# z-dialect fork 维护事项
 
-> **地位**：pass 扩展步骤的活文档。它回答“新增或修改 lowering 时必须同步哪些表、注释、门和测试”，
-> 不改语言语义，也不复制判词。语义权威是 `z-spec.md`，“不做”的方向与重开判据在 `closed-issues.md`，
-> 纪律与命名在 `conventions.md`，当前待办在 `open-issues.md`。
+> **地位**：本 fork 值得长期保留的维护事项。每条回答“改这里时必须同时改什么、查什么”，
+> 不记录过程、读数与待办——那些归 git、`perf-baseline.md` 与 `open-issues.md`。
+> 语义权威是 `z-spec.md`，“不做”的方向与重开判据在 `closed-issues.md`，纪律与命名在
+> `conventions.md`。源码注释必须自足，不能把规则指向本档（`check-source-doc-refs.py` 守）。
 >
-> **边界**：`port-checklist.md` 管“把上游拉过来时怎么核对”，`fork-divergence.md` 管“相对上游改了哪些
-> 文件、为什么改”；本档只管“我们自己往 pass 里加东西时怎么落地”。源码注释必须自足，不能把规则
-> 指向本档（`check-source-doc-refs.py` 守）。
+> **收录判据**：跨轮仍需遵守，且只靠源码注释不足以让维护者找全的变更面。每条按
+> “触发条件 → 必须同步的表／注释／门／测试 → 验证方式”组织；一次性的修复、已关闭的判词、
+> 读数、旧水线与待办不进来。
+>
+> **当前条目**：§1 `z_lowering.zig` 扩展契约。其它维护面按同一格式追加同级章节。上游拉取见
+> `port-checklist.md`，相对上游的差异见 `fork-divergence.md`；本档不复制它们。
 
-## 1. 总则：新形状必须同时被三处看见
+## 1. `z_lowering.zig` 扩展契约
+
+> 本契约回答“新增或修改 lowering 时必须同步哪些表、注释、门和测试”，不改语言语义，
+> 也不复制判词。
+
+### 1.1 总则：新形状必须同时被三处看见
 
 pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少答一个就会留下静默缺口：
 
@@ -29,9 +38,9 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 少走一个 tag 会让 emitter 发出的指令没有节点。`check-body-container-lockstep.py`、`check-walk-lockstep.py`
 与 `check-air-data-lockstep.py` 分别从容器枚举、操作数走查与 AIR 载荷窗口三个方向守这条一致性。
 
-## 2. 按变更面
+### 1.2 按变更面
 
-### 2.1 新增 caller suspend point
+#### 1.2.1 新增 caller suspend point
 
 挂起点是“这次 drive 在这里切开，resume 从 pc dispatch 重入”的指令，不是普通控制流。
 
@@ -51,7 +60,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 不要只加 `suspend_points.append`：`cont_label` 缺失时 `checkPlan` 会拒绝整个 body，而不是只丢一个续点。
 
-### 2.2 新增 container 或 control-flow tag
+#### 1.2.2 新增 container 或 control-flow tag
 
 容器拥有子 body 与 join；控制流 tag 决定边。两者都会改变发射序图。
 
@@ -77,7 +86,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 （`cleanup_sites`）；`buildEmissionOrder` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须
 补上同样的臂，而 `childrenOf`／`isContainerTag` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
 
-### 2.3 新增 z 原语或隐藏操作数
+#### 1.2.3 新增 z 原语或隐藏操作数
 
 pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`UsersIndex` 只走它认识的载荷。
 
@@ -98,7 +107,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - 测试：一条把地址放进新操作数的负例（必须进帧），一条同一操作数不跨挂起的正例（留栈）。
   只有“能编译”的用例证明不了扫描面。
 
-### 2.4 新增 access / derive AIR tag
+#### 1.2.4 新增 access / derive AIR tag
 
 `classify` 的 `else => escape` 是安全网，不是分类表。
 
@@ -112,7 +121,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - 如果 tag 的载荷字段超出 `walkInstruction` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
   否则 `classify` 看到的是别的字节。
 
-### 2.5 改 carrier / cell
+#### 1.2.5 改 carrier / cell
 
 `AddressState` 的 carrier 是一位状态，不是字段位图；cell 只跟直接 `alloc` 的一层内容。
 
@@ -125,7 +134,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - 测试：`local-derived-address-cross-segment` 的两个 cell 形状是正控；新增 cell 形状必须同时有
   “同 segment 留栈”和“跨 segment 进帧”两侧。
 
-### 2.6 改 integer roundtrip
+#### 1.2.6 改 integer roundtrip
 
 整数往返只在直接 `bitcast` 形状上可追。检查构建里 `@ptrFromInt` 的对齐检查是 `bit_and`，
 所以：
@@ -134,7 +143,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - 不要断言 Debug 与 ReleaseFast 的放置结果一致——检查构建可能把直接往返变成“丢了来源”的整数运算；
 - 需要固定行为时，用 `check-local-address-reach.py` 的计数钉，不要用跨模式逐字节比较。
 
-### 2.7 改 reason / log
+#### 1.2.7 改 reason / log
 
 `LocalPromotionReason` 只有两条：`crosses_suspend`、`address_escape`。漏参考与读不懂的操作数
 不是 reason：`buildUsersIndex` 在放置前就拒绝整个 body（`emit-verify-missed-ref` / `operand-walk`）。
@@ -156,7 +165,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   保留的空名字要在门里写带理由的例外，而不是让它静默留在词表里。
 
 
-### 2.8 改形参 load 放置
+#### 1.2.8 改形参 load 放置
 
 有槽形参的 load 不是帧版式的一部分：它由 `BodyPrologue.rewriteStorage` 按 reader 的执行位置放置。
 改这条规则时同步：
@@ -193,7 +202,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `placement`。改字段先改 `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，
   不要按旧词法环写规则。
 
-## 3. 旧清单审计
+### 1.3 旧清单审计
 
 这张表把 2026-11-07 与 2026-10-26 两轮设计稿里的维护条目逐条定性。**“已退役”不是建议：现行代码里
 没有这些名字，按旧名写规则会写出不存在的同步点。**
@@ -212,7 +221,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | “`EmissionOrder` 必须与 emitter 同步下降” | **仍有效** | 由 `check-body-container-lockstep.py`、`check-walk-lockstep.py` 与容器/终止符门守 |
 | 六条 promotion reason | 已退役 | 两条：`crosses_suspend` / `address_escape`；漏参考与读不懂的操作数在 `buildUsersIndex` 放置前拒绝，alloc/使用不在走查里是内部不变量（abort） |
 
-## 4. 收口清单
+### 1.4 收口清单
 
 按改动面选最小充分集，不把“跑过全量”当进度条：
 
@@ -225,7 +234,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - **改 reason / 日志字段**：先跑 `log-schema` 与读该日志的门，再跑行为矩阵。
 - **报告水线**：写明模式、指纹与计数；未跑的模式不隐含通过。
 
-## 5. 门与钉子地图
+### 1.5 门与钉子地图
 
 | 漂移面 | 门 / 钉子 |
 |---|---|
