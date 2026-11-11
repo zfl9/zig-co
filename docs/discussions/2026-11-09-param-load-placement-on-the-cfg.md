@@ -4,7 +4,7 @@
 > `SuspensionGraph.hasCycleWithinDrive`/`driveRootSet`、`readerRepeatsWithinDrive`/`cycleContainer`/
 > `cleanupOwner`/`firstBodyMember`，以及形参 load 的容器 preheader 与 cleanup entry。**已落地**；
 > 本文是设计记录，只作参考、**不作判据**：机制进源码注释，现行规则见
-> `docs/z-lowering-maintenance.md` 的形参 load 条目，
+> `docs/maintenance.md` 的形参 load 条目，
 > 读数进 `docs/perf-baseline.md` §2.23（普通 reader）与 §2.24（cleanup entry）。
 >
 > 相关：`docs/discussions/2026-11-09-cfg-reachability-placement.md`（CFG 判据的总体设计）、
@@ -369,7 +369,7 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
   （含 `yield-before-loop` 的 continuation-root preheader、cleanup 五例）；
   `work/tools/gates/check-zfn-param-load.py`（15 个 pin 的 pre-opt IR ＋ callee params 组无
   store）；`SuspensionGraph` 的环/根集合单测。
-- 现行规则：`docs/z-lowering-maintenance.md` 的形参 load 条目；本项替换的是放置机制，不改变其语义边界。
+- 现行规则：`docs/maintenance.md` 的形参 load 条目；本项替换的是放置机制，不改变其语义边界。
 - 相关设计记录：`docs/discussions/2026-11-09-cfg-reachability-placement.md`（CFG 取代段号、
   cleanup 独立入口域、`z_yield`/`z_call` 都是挂起点但控制流不合并）。
 

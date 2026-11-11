@@ -12,7 +12,7 @@
 > 这些旧名字和“六条规则”都是**当时的机制记录**，不是现行代码；现行 `LocalPromotionReason` 是两条
 > （`crosses_suspend`／`address_escape`），alloc/使用不在发射序是内部不变量（abort）。
 > 现行规则见 `z-spec.md` §3.1、`LocalAddressFlow` 与 `SuspensionGraph.classifySuspendCrossing`，扩展步骤见
-> `docs/z-lowering-maintenance.md`，读数见 `perf-baseline.md` §2.19。
+> `docs/maintenance.md`，读数见 `perf-baseline.md` §2.19。
 >
 > **术语**：该单位现在叫 **segment**（发射序 CFG 上不穿挂起点的一段执行，见 glossary）；
 > 本文的“段号”是退役的线性近似（一条指令之前有几个挂起点），不是现在的 segment。

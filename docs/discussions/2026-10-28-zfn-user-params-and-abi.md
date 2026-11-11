@@ -5,7 +5,7 @@
 > **基线（2026-11-05，源码 HEAD `1d1e1341`）**：读当前 AstGen / z_lowering / codegen；
 > 引用符号名而非行号。本文只作参考，不作判据：语义与帧版式以 `docs/z-spec.md` 为准
 > （单值参数与 `params` 规则见 §3.1，隐藏参数的存储契约见 §4.1）；形参 load 的放置规则见
-> `docs/z-lowering-maintenance.md` 的形参 load 条目。
+> `docs/maintenance.md` 的形参 load 条目。
 
 **术语（本文内）**：
 
@@ -38,7 +38,7 @@
    `load` 按 reader 分档：无环 reader 在 reader 前各一条；有环 reader 由
    `SuspensionGraph.driveRootSet` 求 drive 入口根集合，单根且最外层 cycle 容器在根之后时在容器
    preheader 发一条，多根、根落在容器内、cleanup 域或图/属主缺失才退回序言一条；无 reader 不发
-   （见 `z-lowering-maintenance.md` 的形参 load 条目）。形参不需要跨挂起 spill。
+   （见 `maintenance.md` 的形参 load 条目）。形参不需要跨挂起 spill。
 8. **不是运行时机制**：隐藏参数边界是编译期换路；不存在“先传进去再删掉”的阶段。
 
 ## 2. 隐藏参数的边界
@@ -155,7 +155,7 @@ preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边
 容器内、cleanup 域或图/属主缺失时退回入口 dispatch 前的序言一条。每次 drive 都从函数入口重入，
 所以序言 load 支配所有 continuation label；preheader load 支配该容器覆盖的 reader。per-reader 的
 形参 load 也走 `loads_by_user` 作为发射钩子，但它不是 spill 槽；spill 槽服务于其它跨挂起值
-（容器结果、调用结果、yield 值、普通寄存器值）。规则见 `docs/z-lowering-maintenance.md` 的形参 load
+（容器结果、调用结果、yield 值、普通寄存器值）。规则见 `docs/maintenance.md` 的形参 load
 条目，机制与回退条件见 `docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md`
 §4–§6。
 
@@ -220,7 +220,7 @@ preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边
 对槽号达成一致，`paramNeedsSlot` 与 `.arg` 判据同源，`assertParamSlotSequence` 把这条契约
 变成可检查的不变量。未使用的**占槽**参数仍有槽、站点仍发 `store`；callee 侧的 `load` 现在按 reader
 分档（无 emitted reader 不发），要省掉帧槽本身才需要让帧版式依赖 callee 的使用信息，另属设计问题。
-`docs/z-lowering-maintenance.md` 的形参 load 条目记的是 load 放置这一半。
+`docs/maintenance.md` 的形参 load 条目记的是 load 放置这一半。
 
 所以准确说法是“**参数从寄存器传参换成帧内存传参**”，这是“参数必须能跨挂起存活”的设计交换；
 不是“参数占了一个本该给别人的寄存器/栈槽”。
@@ -291,7 +291,7 @@ python3 work/tools/instruments/frame-bytes.py
 
 > **状态（2026-11-09）**：当时的 `has_loop_reader`／`readerInLoop`／`bodyIsInLoop` 已被
 > `SuspensionGraph.hasCycleWithinDrive` ＋ `driveRootSet` 取代；本节“若将来要再动”的方向已落地为
-> 容器 preheader。现行规则见 `z-lowering-maintenance.md` 的形参 load 条目，读数见 `perf-baseline.md` §2.23；下面的读数是
+> 容器 preheader。现行规则见 `maintenance.md` 的形参 load 条目，读数见 `perf-baseline.md` §2.23；下面的读数是
 > 当时的水线，保留不动。
 
 **问题**：有环 reader 走“序言一条 `load`”这一档（`BodyPrologue.rewriteStorage` 的 `has_loop_reader`

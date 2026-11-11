@@ -627,7 +627,7 @@ drive 一条序言 load）；`param-cleanup-load` 的 `reader_count` 与 `param-
 
 **钉子**：`tests/zfn-param-cleanup-multi-root.zig`；门 `zfn-param-load` 的 `cleanup-entry` pin；
 `redirectRead` 的 `alwaysAssert`（`UsersIndex` 报出的 reader 必须确实持有被重定向的值）；顺序契约见
-`z-lowering-maintenance.md` 的 `rewriteStorage` 条目，机制见
+`maintenance.md` 的 `rewriteStorage` 条目，机制见
 `docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md` §4.2。
 
 
