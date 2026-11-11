@@ -60,7 +60,7 @@ node.init();
 
 ### 3.1 局部是否进帧由使用形状决定
 
-`localPlacement` 给出一个 `zfn` 局部被提升进帧的理由（`null` = 留在原生栈）。只有 `load`、整块写回自身
+`decideLocalPlacement` 给出一个 `zfn` 局部被提升进帧的理由（`null` = 留在原生栈）。只有 `load`、整块写回自身
 （`store` 的目标就是该局部，不是 `x.f = ...` 的字段指针），以及 `dbg_var_ptr` / `dbg_var_val`
 记录算普通访问（plain access）；派生字段指针、把地址交给普通调用或 `zcall`、`@intFromPtr`、
 `@ptrCast` 等都不是普通访问，会以 `address_escape` 强制进帧，这一条与段号无关。即使
@@ -73,7 +73,7 @@ node.init();
 ### 3.2 `.alloc` 不是寄存器值，不参与 spill 选槽
 
 `analyzeSpills` 只把 `isRegisterValue(tag)` 为真的定义纳入 spill 候选；
-`non_register_tags` 把 `.alloc`、`.inferred_alloc`、`.ret_ptr` 等列为不可 spill 的定义。因此局部
+`TagSets.non_register` 把 `.alloc`、`.inferred_alloc`、`.ret_ptr` 等列为不可 spill 的定义。因此局部
 `var node: Node` 对应的存储指令不会成为 `spill.defs`，也不会拿到 `Frame.spills` 槽。它只有两种
 去向：留在原生栈，或进入 `Frame.locals`。
 
@@ -164,9 +164,9 @@ AIR tag 必须同步登记到操作数遍历，否则这个保守兜底是维护
 
 | 函数 | 作用 |
 |---|---|
-| `localPlacement` / `LocalAddressFlow.classify` | 给出局部被提升进帧的理由（`null` = 留在原生栈）；`classify` 区分存储访问、派生与 escape（地址发布判据已取代旧的 `localUseIsPlainAccess`） |
+| `decideLocalPlacement` / `LocalAddressFlow.classify` | 给出局部被提升进帧的理由（`null` = 留在原生栈）；`classify` 区分存储访问、派生与 escape（地址发布判据已取代旧的 `localUseIsPlainAccess`） |
 | `analyzeSpills` | 推导跨挂起的 spill 集合 |
-| `isRegisterValue` / `non_register_tags` | 哪些定义可进入 spill 集合 |
+| `isRegisterValue` / `TagSets.non_register` | 哪些定义可进入 spill 集合 |
 | `rewriteStorage` / `redirectUses` | 把帧驻留 `alloc` 的用途改写到帧槽 |
 | `emitSpills` | 值停放：定义处 store、使用者处 load |
 | `emitSpawnCtx` | spawn 前导里构造 `ctx`（有 `init` 时调用它） |

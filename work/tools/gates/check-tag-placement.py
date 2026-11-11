@@ -3,7 +3,7 @@
 
 Two questions, both about `emitBody` and the tag tables above it.
 
-First, `non_register_tags` lists the tags the flat emitter does not keep in a register. Each of them
+First, `TagSets.non_register` lists the tags the flat emitter does not keep in a register. Each of them
 has a place in `emitBody`: an arm of its own, or a name in the fallback arm's refusal list. That is
 not an accident of how the switch happens to be written -- it is the claim the set makes. A tag in
 the set that has no arm falls through to the fallback, which carries an unrecognised instruction
@@ -113,15 +113,15 @@ def main() -> int:
     args = parser.parse_args()
 
     lines = args.file.read_text().splitlines()
-    declared = tag_list(lines, "non_register_tags")
-    containers = tag_list(lines, "container_tags")
+    declared = tag_list(lines, "non_register")
+    containers = tag_list(lines, "container")
     answered = arm_tags(lines, fn_span(lines, "emitBody"))
     if not answered:
         print("no arm labels parsed out of emitBody: the check cannot answer")
         return 1
     missing = sorted(declared - answered)
     if missing:
-        print("non_register_tags members with no arm in emitBody: %s" % ", ".join(missing))
+        print("TagSets.non_register members with no arm in emitBody: %s" % ", ".join(missing))
         print("a tag the pass declares it will not keep must be answered by name, not passed through")
         return 1
     exceptions = set(EXCEPTIONS)

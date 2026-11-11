@@ -420,7 +420,7 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
 /// Container nesting the pass admits below a function's main body. Shared by every walker that
 /// reads or rewrites a body: a tighter cap reads the emitter's own shapes as missing and refuses
-/// them, while deeper bodies refuse through the body tree's `.nest_depth` downgrade. One nested runtime
+/// them, while deeper bodies refuse through the body tree's `.nesting_limit` downgrade. One nested runtime
 /// construct costs two levels (its `then` and `else` bodies), so the cap admits half as many source
 /// levels: 1024 admits about 512 nested `if`s, and a shape at 520 source levels is refused cleanly.
 ///
@@ -448,7 +448,7 @@ const BodyKind = enum {
     else_body,
     try_body,
     case_body,
-    switch_else,
+    switch_else_body,
     inline_body,
     /// A cancel cleanup: the members a `z_defer_cleanup` registered for one `zcall` site. Its
     /// owner is that site's `z_call` instruction, and the member range lives in the site's payload.
@@ -474,61 +474,64 @@ const BodyKey = union(enum) {
     case_idx: u32,
 };
 
-/// z-dialect layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
-/// site with the context type's own default value), entry, alloc_align, alloc_size, state, canceling },
-/// frame tuple = { pc, params, locals, spills, child } (param/local/spill slots always
-/// derive as 1+idx, no separate constants). The task indices are declaration indices, and
-/// `TaskHead.resolve` below proves that each one still names its field and carries the type the
-/// emitted AIR assumes,
-/// so reordering or renaming the declaration in ztask.zig panics at the first lowered body instead of
-/// addressing the wrong field.
-/// The frame side needs no table beyond pc, and tests/task-head-layout pins the head budget.
+/// z-dialect layout facts for the Task head: `lib/std/ztask.zig` declares Task{ ctx (initialized at
+/// the spawn site with the context type's own default value), entry, alloc_align, alloc_size, state,
+/// canceling }. The field indices are declaration indices, and `TaskHead.resolve` below proves that
+/// each one still names its field and carries the type the emitted AIR assumes, so reordering or
+/// renaming the declaration in ztask.zig panics at the first lowered body instead of addressing the
+/// wrong field. tests/task-head-layout pins the head budget.
 ///
-/// The task-head and frame constants above are field *indices* into a type's field tables, whose API is
-/// `usize` (`Type.fieldType`, `structFieldCount`, union payload indices), so they are declared
-/// `usize`. Only the AIR side channel is narrower (its extra array holds u32 words, and instruction
-/// indices and refs are u32), so the one cast happens where that word is written (`appendFieldPtr`).
-/// The variant constants below stay u32: they are enum tag values and variant indices, compared
-/// against AIR tag payloads.
-const z_task_field_ctx: usize = 0;
-const z_task_field_entry: usize = 1;
-const z_task_field_alloc_align: usize = 2;
-const z_task_field_alloc_size: usize = 3;
-const z_task_field_state: usize = 4;
-const z_task_field_canceling: usize = 5;
-const z_frame_field_pc: usize = 0;
-/// First frame field after the program counter: the parameter slots follow it in declaration order,
-/// one per runtime parameter that has more than one possible value (see `paramNeedsSlot`). A site
-/// counts slots with its own cursor, never with the declared argument position.
-const z_frame_field_param_base: usize = 1;
-/// Head fields the spawn prologue must write. The ctx field is deliberately absent: an empty
-/// payload has an address but no bytes, so the coverage assertion takes it separately.
-const z_task_required_head_fields = [_]usize{
-    z_task_field_entry,
-    z_task_field_alloc_align,
-    z_task_field_alloc_size,
-    z_task_field_state,
-    z_task_field_canceling,
+/// The indices are `usize` because that is the type of the field tables they are looked up in
+/// (`Type.fieldType`, `structFieldCount`, union payload indices). Only the AIR side channel is
+/// narrower (its extra array holds u32 words, and instruction indices and refs are u32), so the one
+/// cast happens where that word is written (`appendFieldPtr`).
+///
+/// This is a namespace rather than constants on `TaskHead` itself: `TaskHead.resolve` and the
+/// spawn expansion keep locals named `entry`, `state`, `alloc_align`, `alloc_size` and `canceling`,
+/// and a container-level constant with one of those names is a compile error (Zig forbids a local
+/// shadowing a container declaration).
+const TaskHeadLayout = struct {
+    const ctx: usize = 0;
+    const entry: usize = 1;
+    const alloc_align: usize = 2;
+    const alloc_size: usize = 3;
+    const state: usize = 4;
+    const canceling: usize = 5;
+
+    /// Head fields the spawn prologue must write. The ctx field is deliberately absent: an empty
+    /// payload has an address but no bytes, so the coverage assertion takes it separately.
+    const required_fields = [_]usize{
+        entry,
+        alloc_align,
+        alloc_size,
+        state,
+        canceling,
+    };
+
+    /// Largest allocation alignment the head's u16 `alloc_align` can store. The allocation alignment
+    /// is a power of two, so 32768 (`1 << 15`) is the last value that fits; 65536 would need 17 bits.
+    /// `SpawnSite` refuses a larger one at the @spawn point instead of narrowing with `@intCast`.
+    const max_alloc_align: u64 = 1 << 15;
 };
 
-/// Largest allocation alignment the head's u16 `alloc_align` can store. The allocation alignment
-/// is a power of two, so 32768 (`1 << 15`) is the last value that fits; 65536 would need 17 bits.
-/// `SpawnSite` refuses a larger one at the @spawn point instead of narrowing with `@intCast`.
-const z_task_max_alloc_align: u64 = 1 << 15;
+/// Declaration-order indices of the two return values of `DriveStatus`. The declaration order is
+/// part of the contract: `publishedDriveStatusType` proves the two by name when it resolves the type
+/// from std.ztask, so a reorder fails compilation instead of silently swapping the returns.
+const DriveStatusIndex = struct {
+    const yielded: u32 = 0;
+    const done: u32 = 1;
+};
 
-/// DriveStatus = enum{ yielded:0, done:1 } and State union = { spawning:0, yielded:1, resuming:2,
-/// done:3, canceled:4 }: the constants below are variant indices, so the declaration order is part
-/// of the contract. Neither is trusted by position: `TaskHead.resolve` proves the five state
-/// variants by name against their constants, and `getZDriveStatusType` proves the two drive statuses when
-/// it resolves the type from std.ztask, so a reorder fails compilation instead of silently swapping
-/// the two returns.
-const z_drive_status_yielded: u32 = 0;
-const z_drive_status_done: u32 = 1;
-const z_state_spawning: u32 = 0;
-const z_state_yielded: u32 = 1;
-const z_state_resuming: u32 = 2;
-const z_state_done: u32 = 3;
-const z_state_canceled: u32 = 4;
+/// Declaration-order indices of the Task state union's variants. `TaskHead.resolve` proves the five
+/// by name against their declaration, so a reorder fails at the head rather than resuming in the
+/// wrong state.
+const TaskStateIndex = struct {
+    const spawning: u32 = 0;
+    const yielded: u32 = 1;
+    const resuming: u32 = 2;
+    const done: u32 = 3;
+    const canceled: u32 = 4;
+};
 
 /// Declaration index of a named struct field, found by scanning the declaration: the field name
 /// list is indexed in declaration order, which is exactly what `struct_field_ptr` carries. The
@@ -597,12 +600,12 @@ const TaskHead = struct {
         // constant matches the declaration, and every reader then uses the constant itself (the ctx
         // type on both routes, `@task().ctx`, the head's ctx store). Nothing else checks that
         // constant, so dropping the assertion would leave those readers with a number nobody proved.
-        _ = fieldIndex(struct_type, ip, "ctx", z_task_field_ctx);
-        const entry = fieldIndex(struct_type, ip, "entry", z_task_field_entry);
-        const alloc_align = fieldIndex(struct_type, ip, "alloc_align", z_task_field_alloc_align);
-        const alloc_size = fieldIndex(struct_type, ip, "alloc_size", z_task_field_alloc_size);
-        const state = fieldIndex(struct_type, ip, "state", z_task_field_state);
-        const canceling = fieldIndex(struct_type, ip, "canceling", z_task_field_canceling);
+        _ = fieldIndex(struct_type, ip, "ctx", TaskHeadLayout.ctx);
+        const entry = fieldIndex(struct_type, ip, "entry", TaskHeadLayout.entry);
+        const alloc_align = fieldIndex(struct_type, ip, "alloc_align", TaskHeadLayout.alloc_align);
+        const alloc_size = fieldIndex(struct_type, ip, "alloc_size", TaskHeadLayout.alloc_size);
+        const state = fieldIndex(struct_type, ip, "state", TaskHeadLayout.state);
+        const canceling = fieldIndex(struct_type, ip, "canceling", TaskHeadLayout.canceling);
         if (task_ty.fieldType(alloc_align, zcu).toIntern() != .u16_type) {
             abortCompilation("Task head field 'alloc_align' is not u16", .{});
         }
@@ -630,11 +633,11 @@ const TaskHead = struct {
             abortCompilation("Task state union does not decode", .{});
         const tag_type = union_type.loadTagType(ip);
         const state_variants = [_]struct { name: []const u8, index: u32 }{
-            .{ .name = "spawning", .index = z_state_spawning },
-            .{ .name = "yielded", .index = z_state_yielded },
-            .{ .name = "resuming", .index = z_state_resuming },
-            .{ .name = "done", .index = z_state_done },
-            .{ .name = "canceled", .index = z_state_canceled },
+            .{ .name = "spawning", .index = TaskStateIndex.spawning },
+            .{ .name = "yielded", .index = TaskStateIndex.yielded },
+            .{ .name = "resuming", .index = TaskStateIndex.resuming },
+            .{ .name = "done", .index = TaskStateIndex.done },
+            .{ .name = "canceled", .index = TaskStateIndex.canceled },
         };
         for (state_variants) |variant| {
             const found = variantIndexByName(tag_type, ip, variant.name) orelse
@@ -680,7 +683,7 @@ const TaskHead = struct {
         return .{
             .state_union_ty = state_union_ty,
             .state_tag_ty = state_tag_ty,
-            .result_ty = state_union_ty.unionFieldTypeByIndex(z_state_done, zcu),
+            .result_ty = state_union_ty.unionFieldTypeByIndex(TaskStateIndex.done, zcu),
             .entry_ty = entry_ty,
         };
     }
@@ -731,13 +734,13 @@ fn assertFramePrologueSlotsWritten(
     param_slot_count: usize,
     prologue_kind: []const u8,
 ) void {
-    if (findPrologueStoreTarget(sema, prologue_insts, frame_ptr, z_frame_field_pc) == null) {
+    if (findPrologueStoreTarget(sema, prologue_insts, frame_ptr, FrameLayout.pc) == null) {
         abortCompilation("{s} prologue did not write the frame program counter", .{prologue_kind});
     }
     const zcu = sema.pt.zcu;
     const field_count = frame_ty.structFieldCount(zcu);
     for (0..param_slot_count) |slot_pos| {
-        const slot = z_frame_field_param_base + slot_pos;
+        const slot = FrameLayout.param_base + slot_pos;
         if (slot >= field_count) {
             abortCompilation("{s} prologue wrote frame parameter slot {d} past the frame's {d} fields", .{
                 prologue_kind, slot, field_count,
@@ -941,7 +944,7 @@ fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
 /// `work/tools/gates/check-borrow-lifetimes.py`);
 /// mixed-provenance iterations in append-free functions stay raw slices by necessity.
 const BodyRef = struct {
-    sema: *const Sema, // borrow source: base re-derived live on every read (Walker precedent)
+    sema: *const Sema, // borrow source: base re-derived live on every read (OperandWalker precedent)
     off: u32,
     len: u32,
     extra_len: usize, // air_extra length at creation; shrink-only movement means rollback
@@ -1155,7 +1158,7 @@ fn appendTerminalHook(
         const ctx_ptr_inst = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
             task_ref,
-            z_task_field_ctx,
+            TaskHeadLayout.ctx,
         );
         const hook_call_inst = try writer.appendCall(callee, &.{ ctx_ptr_inst.toRef(), task_ref });
         out_insts.* = .{ ctx_ptr_inst, hook_call_inst };
@@ -1242,7 +1245,7 @@ fn emitTerminalSequence(
     const gpa = sema.gpa;
     const yielded_state_inst = try writer.appendSetUnionTag(
         sequence.state_ptr_inst.toRef(),
-        try enumFieldRef(pt, state_tag_ty, z_state_yielded),
+        try enumFieldRef(pt, state_tag_ty, TaskStateIndex.yielded),
     );
     const yield_br_inst = try writer.appendBr(sequence.outer_block_inst, .void_value);
     // Outer done arm: the canceling check nests one block deep, the spawn route stores
@@ -1266,7 +1269,7 @@ fn emitTerminalSequence(
         const cancel_ptr_inst = try writer.appendFieldPtr(
             Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
             sequence.task_ref,
-            z_task_field_canceling,
+            TaskHeadLayout.canceling,
         );
         const is_canceling_inst = try writer.appendLoad(
             Air.internedToRef(bool_ty.toIntern()),
@@ -1274,11 +1277,11 @@ fn emitTerminalSequence(
         );
         const canceled_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try enumFieldRef(pt, state_tag_ty, z_state_canceled),
+            try enumFieldRef(pt, state_tag_ty, TaskStateIndex.canceled),
         );
         const done_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try enumFieldRef(pt, state_tag_ty, z_state_done),
+            try enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
         );
         // Nested native if: drive done -> (canceling ? canceled : done). Both then/else br
         // to join.
@@ -1304,7 +1307,7 @@ fn emitTerminalSequence(
     } else {
         const done_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try enumFieldRef(pt, state_tag_ty, z_state_done),
+            try enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
         );
         outer_else = .{ done_state_inst, undefined, undefined, undefined, undefined, undefined };
         outer_else_len = 1;
@@ -1356,8 +1359,8 @@ const BaseRefs = struct {
         return .{
             .pc_ty = pc_ty,
             .pc_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, pc_ty)).toIntern()),
-            .yielded_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_yielded),
-            .done_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_done),
+            .yielded_ref = try enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded),
+            .done_ref = try enumFieldRef(pt, drive_status_ty, DriveStatusIndex.done),
             .anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
             .opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
             .null_opt_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
@@ -1480,12 +1483,19 @@ fn pcSlotType(suspend_point_count: usize) Type {
 /// construction site.
 ///
 /// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because every site
-/// addresses the parameter section by slot position (`z_frame_field_param_base + slot_pos`), so
-/// those two are pinned; every group after them is reached through a recorded field index, so their
+/// addresses the parameter section by slot position (`FrameLayout.param_base + slot_pos`), so those
+/// two are pinned; every group after them is reached through a recorded field index, so their
 /// order is free. What is left reads as identity, inputs, the locals the pass keeps in the frame,
 /// the parking slots it adds for values that cross a suspension, and the child frame a callee
 /// writes into.
 const FrameLayout = struct {
+    /// Field index of the program counter: the one frame field every body kind addresses directly.
+    const pc: usize = 0;
+    /// First frame field after the program counter: the parameter slots follow it in declaration
+    /// order, one per runtime parameter that has more than one possible value (see `paramNeedsSlot`).
+    /// A site counts slots with its own cursor, never with the declared argument position.
+    const param_base: usize = 1;
+
     types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
     values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
     /// Declared alignment per slot, aligned with `types`. `.none` means the slot takes whatever
@@ -1680,7 +1690,7 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
     const child_index = try layout.appendChildSlot(gpa, .u32_type);
 
     // The pc is field zero and the params follow it, so the locals always start right after them.
-    try std.testing.expectEqual(@as(usize, 0), z_frame_field_pc);
+    try std.testing.expectEqual(@as(usize, 0), FrameLayout.pc);
     try std.testing.expectEqual(@as(u32, 1), layout.param_start);
     try std.testing.expectEqual(@as(u32, 2), layout.param_count);
     try std.testing.expectEqual(@as(u32, 3), layout.localBase());
@@ -1818,7 +1828,7 @@ fn emitFrameAccess(
     pc_ptr_ty_ref: Air.Inst.Ref,
 ) Zcu.SemaError!FrameAccess {
     const frame_ptr_inst = try writer.appendBitcast(frame_ptr_ty_ref, frame_arg_ref);
-    const pc_ptr_inst = try writer.appendFieldPtr(pc_ptr_ty_ref, frame_ptr_inst.toRef(), z_frame_field_pc);
+    const pc_ptr_inst = try writer.appendFieldPtr(pc_ptr_ty_ref, frame_ptr_inst.toRef(), FrameLayout.pc);
     return .{ .frame_ptr_inst = frame_ptr_inst, .pc_ptr_inst = pc_ptr_inst };
 }
 
@@ -2388,7 +2398,7 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
             };
             return switchArmOf(sema, owner, case_idx);
         },
-        .switch_else => return switchArmOf(sema, owner, null),
+        .switch_else_body => return switchArmOf(sema, owner, null),
         .main => return null,
     }
 }
@@ -2398,7 +2408,7 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
 /// Append the child's call: the callee plus the hidden triple. A lowered zfn takes no user
 /// arguments -- the caller wrote them into the child frame's parameter section and the callee's
 /// prologue reads them back -- so the argument list is the ABI's three pointers and nothing more.
-fn appendChildCall(
+fn appendChildCallInst(
     pt: Zcu.PerThread,
     sema: *Sema,
     writer: *LowerWriter,
@@ -2494,7 +2504,7 @@ fn decodeCallSite(
     var site = CallSite{
         .callee_ref = callee_ref,
         .user_args = .empty,
-        .child_frame_ty = undefined,
+        .frame_ty = undefined,
         .callee_result_ty = callee_result_ty,
     };
     errdefer site.user_args.deinit(gpa);
@@ -2523,7 +2533,7 @@ fn decodeCallSite(
     if (try resolveIesUnion(pt, callee_result_ty) == null) {
         return .{ .failure = decodeCalleeFailure("callee-ies-unresolved") };
     }
-    site.child_frame_ty = blk: {
+    site.frame_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         if (zcu.zfn_frame_types.get(interned_index)) |frame_ty|
@@ -2562,7 +2572,7 @@ const CallArg = struct {
 const CallSite = struct {
     callee_ref: Air.Inst.Ref,
     user_args: std.ArrayListUnmanaged(CallArg),
-    child_frame_ty: Type,
+    frame_ty: Type,
     /// The callee's user return type (`UserRet`; void = void callee). A non-void call site's
     /// result is delivered through a slot the frame carries (see call_result_slot).
     callee_result_ty: Type,
@@ -2589,7 +2599,7 @@ const CallSite = struct {
 /// caller-supplied mutable pointer, and writableRef/writableExtra prune the mutable address before
 /// analysis (comptime branch), so const-side operand visits always carry null (a replace
 /// ctx arriving with null fails loudly in visitOperand, never silently).
-fn Walker(comptime SemaPtr: type) type {
+fn OperandWalker(comptime SemaPtr: type) type {
     const read_only = SemaPtr == *const Sema;
     return struct {
         sema: SemaPtr,
@@ -2606,6 +2616,9 @@ fn Walker(comptime SemaPtr: type) type {
             // answer about here and stays false.
             collect: *std.ArrayListUnmanaged(Air.Inst.Index),
         };
+        /// One walk's answer. `ok` is the mode's verdict: in `.check`, every operand reference is
+        /// inside the visible set; in `.replace`, the requested write landed; `.find` and `.collect`
+        /// answer true because they have no integrity question. `found` says the target was seen.
         const VisitResult = struct { ok: bool, found: bool };
 
         /// Operand-integrity scope of a `.check` walk. The emit-order audit walks containers in the
@@ -2702,7 +2715,7 @@ fn Walker(comptime SemaPtr: type) type {
             return .{ .ok = all_ok, .found = found };
         }
 
-        fn extra(walker: *Self, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn visitExtra(walker: *Self, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const items = walker.sema.air_extra.items;
             const bin_pair = struct {
                 fn applyPair(nested_walker: *Self, pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
@@ -2861,7 +2874,7 @@ fn Walker(comptime SemaPtr: type) type {
                 else => return .{ .ok = true, .found = false },
             }
             const inner_payload = walker.sema.air_instructions.items(.data)[@intFromEnum(inner_call_inst)].pl_op.payload;
-            return walker.extra(inner_tag, inner_payload, ctx);
+            return walker.visitExtra(inner_tag, inner_payload, ctx);
         }
 
         fn visit(walker: *Self, idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
@@ -3096,7 +3109,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // ty_pl + TryPtr extra (try_ptr): the member holds no Refs (type + payload
                 // index); the operand lives in extra (TryPtr.ptr). The trailing body is an
                 // index table, skipped - see extra().
-                .try_ptr, .try_ptr_cold => return walker.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                .try_ptr, .try_ptr_cold => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // pl_op + switch extra: swap only the operand (the tested value is the true
                 // reference); skip all of extra - hints are u32 bags, items/ranges are
                 // comptime constants (toIndex always null, swapping harmless but pointless),
@@ -3106,7 +3119,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // pl_op+Bin extra:operand+lhs/rhs.
                 .select, .mul_add => {
                     const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
-                    const extra_result = try walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
                 },
                 // asm: the Ref operands live in the extra record (output pointers first, then input
@@ -3137,13 +3150,13 @@ fn Walker(comptime SemaPtr: type) type {
                 // pl_op+AtomicRmw extra: member operand + extra.operand.
                 .atomic_rmw => {
                     const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
-                    const extra_result = try walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
                 },
                 // pl_op + Call extra: func (member operand) + args table.
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {
                     const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
-                    const extra_result = try walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
                 },
                 // ty_pl + no Ref extra (index bodies/u32): safely ignored.
@@ -3164,7 +3177,7 @@ fn Walker(comptime SemaPtr: type) type {
                 // walk lockstep gate pins its five Ref offsets against the declaration, and this arm
                 // only hands the payload over. A field reorder or an argument-count change now fails that gate
                 // instead of silently dropping an operand.
-                .z_spawn => return walker.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                .z_spawn => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // ty_pl + Bin extra (TyPlBin group + z dual channel): lhs/rhs.
                 .slice,
                 .slice_elem_ptr,
@@ -3177,7 +3190,7 @@ fn Walker(comptime SemaPtr: type) type {
                 .shl_with_overflow,
                 .z_resume,
                 .z_cancel,
-                => return walker.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // ty_pl + misc Ref extra (1-3 slots each, see extra()): handle per tag.
                 .struct_field_ptr,
                 .struct_field_val,
@@ -3187,14 +3200,14 @@ fn Walker(comptime SemaPtr: type) type {
                 .cmpxchg_strong,
                 .cmp_vector,
                 .cmp_vector_optimized,
-                => return walker.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // Independent variants: atomic_load/prefetch/reduce/vector_store_elem.
                 .atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),
                 .prefetch => return walker.memberOperands(&datas[@intFromEnum(idx)].prefetch, ctx),
                 .reduce, .reduce_optimized => return walker.memberOperands(&datas[@intFromEnum(idx)].reduce, ctx),
                 .vector_store_elem => {
                     const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].vector_store_elem, ctx);
-                    const extra_result = try walker.extra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
+                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
                     return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
                 },
                 // shuffle_one / shuffle_two: the mask is a plain u32 table (ShuffleOneMask /
@@ -3231,12 +3244,12 @@ fn Walker(comptime SemaPtr: type) type {
     };
 }
 
-const RefRewriter = Walker(*Sema);
+const RefRewriter = OperandWalker(*Sema);
 
 /// The find/collect instance: those call sites answer about an operand field and never rewrite one,
 /// so they take the read-only walker, whose writable-address suppliers prune to null at comptime.
 /// A replace added to one of them would need a mutable pointer the type cannot hand out.
-const RefReader = Walker(*const Sema);
+const RefReader = OperandWalker(*const Sema);
 
 /// The `Air.Inst.Data` fields the operand reflection in `memberOperands` cannot reach, named as
 /// "member.field". The list exists to be reported by the build-time check below.
@@ -3257,21 +3270,24 @@ const UnenumeratedFieldReport = struct {
 };
 
 /// `Air.Inst.Index` fields name containers instead of operands, so `memberOperands` skips them on
-/// purpose. Each one is listed here with the code that reads it: a field the rules cannot reach is
-/// the same missed operand problem, and listing a new one is the moment to decide how it is read.
-const container_fields = [_]struct { member: []const u8, field: []const u8, reader: []const u8 }{
-    .{ .member = "br", .field = "block_inst", .reader = "EmissionOrder.record, checkEmitOrder" },
-    .{ .member = "repeat", .field = "loop_inst", .reader = "checkEmitOrder" },
-};
+/// purpose. Each one is listed in `entries` with the code that reads it: a field the rules cannot
+/// reach is the same missed operand problem, and listing a new one is the moment to decide how it is
+/// read.
+const ContainerFields = struct {
+    const entries = [_]struct { member: []const u8, field: []const u8, reader: []const u8 }{
+        .{ .member = "br", .field = "block_inst", .reader = "EmissionOrder.record, checkEmitOrder" },
+        .{ .member = "repeat", .field = "loop_inst", .reader = "checkEmitOrder" },
+    };
 
-fn isNamedContainerField(comptime member: []const u8, comptime field: []const u8) bool {
-    inline for (container_fields) |named| {
-        if (comptime std.mem.eql(u8, named.member, member) and std.mem.eql(u8, named.field, field)) {
-            return true;
+    fn isNamed(comptime member: []const u8, comptime field: []const u8) bool {
+        inline for (entries) |named| {
+            if (comptime std.mem.eql(u8, named.member, member) and std.mem.eql(u8, named.field, field)) {
+                return true;
+            }
         }
+        return false;
     }
-    return false;
-}
+};
 
 /// Whether `T` holds `Needle` anywhere inside it. The kind list is exhaustive on purpose: a kind
 /// this version does not know stops the build, where the decision belongs, instead of being walked
@@ -3322,7 +3338,7 @@ fn collectUnenumerated(
                     continue;
                 }
                 if (field.type == Air.Inst.Index) {
-                    if (!isNamedContainerField(member, field.name)) report.add(path);
+                    if (!ContainerFields.isNamed(member, field.name)) report.add(path);
                     continue;
                 }
                 if (typeMentions(field.type, Air.Inst.Index)) report.add(path);
@@ -3372,20 +3388,20 @@ test "the reference scan window follows the tag's own payload member" {
     // this instruction never wrote, and a leftover there can decode as a live reference. The window
     // has to come from the tag; the lockstep gate in `work/tools/gates/check-air-data-lockstep.py`
     // re-derives the narrow list from `Air.zig` and fails when it drifts.
-    try std.testing.expectEqual(@as(usize, 4), payloadWindow(.repeat, air_data_payload_bytes));
-    try std.testing.expectEqual(@as(usize, 0), payloadWindow(.ret_addr, air_data_payload_bytes));
-    try std.testing.expectEqual(@as(usize, 4), payloadWindow(.sqrt, air_data_payload_bytes));
-    try std.testing.expectEqual(@as(usize, 8), payloadWindow(.br, air_data_payload_bytes));
-    try std.testing.expectEqual(@as(usize, 8), payloadWindow(.add, air_data_payload_bytes));
+    try std.testing.expectEqual(@as(usize, 4), PayloadWindow.of(.repeat, PayloadWindow.bytes));
+    try std.testing.expectEqual(@as(usize, 0), PayloadWindow.of(.ret_addr, PayloadWindow.bytes));
+    try std.testing.expectEqual(@as(usize, 4), PayloadWindow.of(.sqrt, PayloadWindow.bytes));
+    try std.testing.expectEqual(@as(usize, 8), PayloadWindow.of(.br, PayloadWindow.bytes));
+    try std.testing.expectEqual(@as(usize, 8), PayloadWindow.of(.add, PayloadWindow.bytes));
 }
 
 test "the narrow window table names each tag once and stays inside the payload" {
-    var seen: [tag_count]bool = @splat(false);
-    for (narrow_window_tags) |narrow| {
+    var seen: [TagSets.count]bool = @splat(false);
+    for (PayloadWindow.narrow) |narrow| {
         try std.testing.expect(!seen[@intFromEnum(narrow.tag)]);
         seen[@intFromEnum(narrow.tag)] = true;
-        const window = payloadWindow(narrow.tag, air_data_payload_bytes);
-        try std.testing.expect(window < air_data_payload_bytes);
+        const window = PayloadWindow.of(narrow.tag, PayloadWindow.bytes);
+        try std.testing.expect(window < PayloadWindow.bytes);
     }
 }
 
@@ -3844,7 +3860,7 @@ const BodyTree = struct {
     /// choose the diagnostic family: the AIR extra table and the flat `z_yield` count are things
     /// Sema wrote, so a mismatch is a compiler bug and is worded as one.
     audit: Audit = .none,
-    const Reason = enum { none, nest_depth };
+    const Reason = enum { none, nesting_limit };
     /// One member per table the body tree reads back, plus the flat yield count. Named after the table and
     /// the tag whose body failed to fit, because the token is what the note names.
     const Audit = enum {
@@ -3903,8 +3919,8 @@ const BodyTree = struct {
     /// their ancestors, never constituting direct-hang rejection; the walk only
     /// records, never decides).
     fn suspendInLoopBody(self: *const BodyTree) bool {
-        for (self.yield_sites.items) |yield_pos| {
-            if (self.bodies.items[yield_pos.body].body_kind == .loop_body) return true;
+        for (self.yield_sites.items) |yield_site| {
+            if (self.bodies.items[yield_site.body].body_kind == .loop_body) return true;
         }
         return false;
     }
@@ -3981,8 +3997,8 @@ const BodyTree = struct {
                 if (tag != .z_yield) continue;
                 const yield_inst: Air.Inst.Index = @enumFromInt(i);
                 var seen = false;
-                for (self.yield_sites.items) |yield_pos| {
-                    if (yield_pos.inst == yield_inst) {
+                for (self.yield_sites.items) |yield_site| {
+                    if (yield_site.inst == yield_inst) {
                         seen = true;
                         break;
                     }
@@ -4035,7 +4051,7 @@ const BodyTree = struct {
     ) Zcu.SemaError!void {
         // The pass's nesting envelope; this is the site that enforces it.
         if (nest_depth > max_body_nesting) {
-            self.downgradeShape(.nest_depth);
+            self.downgradeShape(.nesting_limit);
             return;
         }
         const gpa = sema.gpa;
@@ -4105,7 +4121,7 @@ const BodyTree = struct {
                     while (case_iter.next()) |switch_case| {
                         try self.addBody(sema, inst, .case_body, .{ .case_idx = switch_case.idx }, bodyRefFromSlice(sema, switch_case.body).get(), nest_depth);
                     }
-                    try self.addBody(sema, inst, .switch_else, .none, bodyRefFromSlice(sema, case_iter.elseBody()).get(), nest_depth);
+                    try self.addBody(sema, inst, .switch_else_body, .none, bodyRefFromSlice(sema, case_iter.elseBody()).get(), nest_depth);
                 },
                 .dbg_inline_block => {
                     const payload = datas[@intFromEnum(inst)].ty_pl.payload;
@@ -4372,7 +4388,7 @@ fn decodeDriveInputs(
         .state_tag_ty = state_tag_ty,
         .result_ty = result_ty,
         .entry_ty = entry_ty,
-        .ctx_ty = task_ty.fieldType(z_task_field_ctx, zcu),
+        .ctx_ty = task_ty.fieldType(TaskHeadLayout.ctx, zcu),
         .inst_loc = inst_loc,
     } };
 }
@@ -4411,7 +4427,7 @@ fn emitDriveSequence(
     const drive_call_inst = try emitDriveCall(&writer, pt, &sequence, drive_inputs, operands);
     // Dispatch on what the drive returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
-    const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_yielded);
+    const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
     const is_yielded_inst = try writer.appendCmpEq(drive_call_inst.toRef(), drive_yielded_ref);
     try sequence.append(gpa, is_yielded_inst);
     const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -4485,7 +4501,7 @@ fn emitDriveGuard(
     const state_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(drive_inputs.state_union_ty)).toIntern()),
         drive_inputs.task_ref,
-        z_task_field_state,
+        TaskHeadLayout.state,
     );
     try out.append(gpa, state_ptr_inst);
     const guard_state_value = try writer.appendLoad(
@@ -4498,7 +4514,7 @@ fn emitDriveGuard(
         .operand = guard_state_value.toRef(),
     } } });
     try out.append(gpa, guard_tag_inst);
-    const yielded_tag = try enumFieldRef(pt, drive_inputs.state_tag_ty, z_state_yielded);
+    const yielded_tag = try enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.yielded);
     const guard_is_yielded = try writer.appendCmpEq(guard_tag_inst.toRef(), yielded_tag);
     try out.append(gpa, guard_is_yielded);
     const guard_block = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -4573,14 +4589,14 @@ fn emitDriveResumeStore(
     const need_arg_payload = (try abiSizeOrFail(pt, .drive_arg, arg_ty)) != 0;
     const resume_state_inst = try writer.appendSetUnionTag(
         state_ptr_inst.toRef(),
-        try enumFieldRef(pt, drive_inputs.state_tag_ty, z_state_resuming),
+        try enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.resuming),
     );
     try out.append(gpa, resume_state_inst);
     if (!need_arg_payload) return;
     const payload_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
         state_ptr_inst.toRef(),
-        z_state_resuming,
+        TaskStateIndex.resuming,
     );
     const arg_store_inst = try writer.appendStore(payload_ptr_inst.toRef(), drive_inputs.arg_ref);
     try out.appendSlice(gpa, &.{ payload_ptr_inst, arg_store_inst });
@@ -4627,7 +4643,7 @@ fn emitDriveCalleeOperands(
     const alloc_align_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(u16_ty)).toIntern()),
         drive_inputs.task_ref,
-        z_task_field_alloc_align,
+        TaskHeadLayout.alloc_align,
     );
     try out.append(gpa, alloc_align_ptr_inst);
     // The head keeps the alignment in 16 bits; the byte arithmetic below is pointer-sized, so it is
@@ -4680,7 +4696,7 @@ fn emitDriveCalleeOperands(
         const result_ptr_inst = try writer.appendFieldPtr(
             Air.internedToRef((try pt.singleMutPtrType(drive_inputs.result_ty)).toIntern()),
             state_ptr_inst.toRef(),
-            z_state_done,
+            TaskStateIndex.done,
         );
         try out.append(gpa, result_ptr_inst);
         const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ty_ref, result_ptr_inst.toRef());
@@ -4714,7 +4730,7 @@ fn emitDriveCall(
     const entry_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(drive_inputs.entry_ty)).toIntern()),
         drive_inputs.task_ref,
-        z_task_field_entry,
+        TaskHeadLayout.entry,
     );
     try out.append(gpa, entry_ptr_inst);
     const entry_val_inst = try writer.appendLoad(
@@ -4905,7 +4921,7 @@ fn locateInstRec(
             }
             const else_body = case_iter.elseBody();
             for (else_body, 0..) |member, pos| {
-                if (member == target) return .{ .owner = inst, .body_kind = .switch_else, .pos = pos };
+                if (member == target) return .{ .owner = inst, .body_kind = .switch_else_body, .pos = pos };
             }
             if (locateInstRec(sema, else_body, target, depth + 1)) |found| return found;
             continue;
@@ -5047,7 +5063,7 @@ fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
         .else_body => return condArmOf(sema, bodyOwner(inst_loc), .else_body),
         .case_body => return switchArmOf(sema, bodyOwner(inst_loc), inst_loc.case_idx) orelse
             abortCompilation("switch case body missing for a located arm", .{}),
-        .switch_else => return switchArmOf(sema, bodyOwner(inst_loc), null) orelse
+        .switch_else_body => return switchArmOf(sema, bodyOwner(inst_loc), null) orelse
             abortCompilation("switch else body missing for a located arm", .{}),
         .cleanup_body => return cleanupBodyOf(sema, bodyOwner(inst_loc)),
         .try_body => abortCompilation("try body is not a located instruction body", .{}),
@@ -5078,7 +5094,7 @@ fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air
 /// front of every arm that follows it, so a rewrite that changed one body's length cannot be
 /// patched in place. The reservation is taken before anything is borrowed, and every append after
 /// it is AssumeCapacity, so the source words stay put while the new payload is written.
-/// `body_kind` must name a switch body (`.case_body` or `.switch_else`); any other kind is a
+/// `body_kind` must name a switch body (`.case_body` or `.switch_else_body`); any other kind is a
 /// caller bug and fails loud before the payload is touched.
 fn writeSwitchBody(
     sema: *Sema,
@@ -5089,7 +5105,7 @@ fn writeSwitchBody(
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
     switch (body_kind) {
-        .case_body, .switch_else => {},
+        .case_body, .switch_else_body => {},
         else => abortCompilation("switch body kind expected", .{}),
     }
     // The view copies the extra table's pointer and length, so it is only good until something can
@@ -5111,7 +5127,7 @@ fn writeSwitchBody(
             switch_case.items.len + switch_case.ranges.len * 2 + switch_case.body.len;
         if (body_kind == .case_body and switch_case.idx == case_idx) replaced_old_len = switch_case.body.len;
     }
-    if (body_kind == .switch_else) replaced_old_len = unwrapped.else_body_len;
+    if (body_kind == .switch_else_body) replaced_old_len = unwrapped.else_body_len;
     const old_len = replaced_old_len orelse abortCompilation("switch arm to rewrite was not found", .{});
     try sema.air_extra.ensureUnusedCapacity(gpa, rebuilt_words - old_len + replacement.len);
     // Every append below is AssumeCapacity against that reservation, so none of them can move the
@@ -5122,7 +5138,7 @@ fn writeSwitchBody(
     const hints = rebuilt_view.extra.items[rebuilt.branch_hints_start..][0..hint_bag_count];
     const new_payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
         .cases_len = rebuilt.cases_len,
-        .else_body_len = @intCast(if (body_kind == .switch_else) replacement.len else rebuilt.else_body_len),
+        .else_body_len = @intCast(if (body_kind == .switch_else_body) replacement.len else rebuilt.else_body_len),
     });
     for (hints) |bag| sema.air_extra.appendAssumeCapacity(bag);
     var write_iter = rebuilt.iterateCases();
@@ -5143,7 +5159,7 @@ fn writeSwitchBody(
         }
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(body));
     }
-    const else_body = if (body_kind == .switch_else) replacement else write_iter.elseBody();
+    const else_body = if (body_kind == .switch_else_body) replacement else write_iter.elseBody();
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
     setPayload(sema, owner, new_payload);
 }
@@ -5159,7 +5175,7 @@ fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Ind
             try writeCleanupBody(sema, bodyOwner(location), replacement);
             return;
         },
-        .case_body, .switch_else => {
+        .case_body, .switch_else_body => {
             try writeSwitchBody(sema, bodyOwner(location), location.body_kind, location.case_idx, replacement);
             return;
         },
@@ -5285,7 +5301,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
     const cancel_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
         drive_inputs.task_ref,
-        z_task_field_canceling,
+        TaskHeadLayout.canceling,
     );
     const is_canceling_inst = try writer.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_inst.toRef());
     const store_true_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_true);
@@ -5312,7 +5328,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
     const state_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
         drive_inputs.task_ref,
-        z_task_field_state,
+        TaskHeadLayout.state,
     );
     const state_value_inst = try writer.appendLoad(
         Air.internedToRef(drive_inputs.state_union_ty.toIntern()),
@@ -5322,8 +5338,8 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
         .ty = Air.internedToRef(drive_inputs.state_tag_ty.toIntern()),
         .operand = state_value_inst.toRef(),
     } } });
-    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try enumFieldRef(pt, drive_inputs.state_tag_ty, z_state_done));
-    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try enumFieldRef(pt, drive_inputs.state_tag_ty, z_state_canceled));
+    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.done));
+    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.canceled));
     const is_terminal_inst = try writer.appendBoolOr(is_done_inst.toRef(), is_canceled_inst.toRef());
     const gate_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
@@ -5553,10 +5569,10 @@ const SpawnSite = struct {
         // representable value. Refuse above it here, before the frame offset is derived and before
         // the head store would need an @intCast. A larger alignment is a property of the user's
         // frame, not a malformed part, so it is a shape refusal like a too-large allocation.
-        if (alloc_align > z_task_max_alloc_align) {
+        if (alloc_align > TaskHeadLayout.max_alloc_align) {
             return spawnRefusal(SpawnSite, "alignment-too-large", .{ .alignment_too_large = .{
                 .alignment = alloc_align,
-                .max_alignment = z_task_max_alloc_align,
+                .max_alignment = TaskHeadLayout.max_alloc_align,
             } });
         }
         // Frame start offset: the head is sized for a `*Task` alone, so the frame is padded up
@@ -5727,13 +5743,13 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     // is the Sema allocator try-unwrap join's ok-arm unwrap `[]u8`, so nothing here unpacks it; the
     // OOM error path stays in Sema's err arm.
     const head = try emitSpawnHead(&writer, pt, &site, &task_init_insts);
-    const ctx_size = try emitSpawnCtx(&writer, pt, &site, head.task, &task_init_insts);
-    const frame = try emitSpawnFrame(&writer, pt, &site, head.task, &task_init_insts);
+    const ctx_size = try emitSpawnCtx(&writer, pt, &site, head.task_inst, &task_init_insts);
+    const frame = try emitSpawnFrame(&writer, pt, &site, head.task_inst, &task_init_insts);
     // Prologue coverage: the head fields, the frame's program counter and every parameter slot the
     // prologue filled are written here, before the first lowered zfn call, and nothing later adds
     // those writes.
     {
-        var head_fields: [1 + z_task_required_head_fields.len]usize = undefined;
+        var head_fields: [1 + TaskHeadLayout.required_fields.len]usize = undefined;
         var head_count: usize = 0;
         // The ctx field counts as written when the context type declares `init`: the field is then
         // built by `emitSpawnCtx`'s call rather than by a store, and this guard reads stores. That
@@ -5743,14 +5759,14 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
         // call ever moves out of the prologue, or becomes conditional, this line silently starts
         // claiming a field nobody wrote, so that is the function to revisit alongside this one.
         if (ctx_size > 0 and site.init_fn_ref == .none) {
-            head_fields[head_count] = z_task_field_ctx;
+            head_fields[head_count] = TaskHeadLayout.ctx;
             head_count += 1;
         }
-        for (z_task_required_head_fields) |field| {
+        for (TaskHeadLayout.required_fields) |field| {
             head_fields[head_count] = field;
             head_count += 1;
         }
-        assertSpawnHeadFieldsWritten(sema, task_init_insts.items, head.task.toRef(), head_fields[0..head_count]);
+        assertSpawnHeadFieldsWritten(sema, task_init_insts.items, head.task_inst.toRef(), head_fields[0..head_count]);
         assertFramePrologueSlotsWritten(sema, task_init_insts.items, frame.typed_ptr.toRef(), site.frame_ty, frame.param_slot_count, "spawn");
     }
     // The result operand goes after the coverage check, which reads the prologue as the head, the
@@ -5774,12 +5790,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     // carrier only supplied the callee and the user arguments the frame stores above consumed. Its
     // body position is reused below, so the call still runs after every argument store and before
     // the state branch; the entry bitcast comes from the head, which keeps the call direct.
-    const erased_call_inst = try appendChildCall(
+    const erased_call_inst = try appendChildCallInst(
         pt,
         sema,
         &writer,
         head.entry_val_inst.toRef(),
-        head.task.toRef(),
+        head.task_inst.toRef(),
         frame.erased_ptr.toRef(),
         result_ref,
     );
@@ -5793,7 +5809,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
         if (zcu.z_drive_status_ty == .none) return spawnRefusal(void, "drive-status-type-missing", null);
         break :blk Type.fromInterned(zcu.z_drive_status_ty);
     };
-    const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_yielded);
+    const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
     const drive_status_ref: Air.Inst.Ref = erased_call_inst.toRef();
     const is_yielded_inst = try writer.appendCmpEq(drive_status_ref, drive_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_inst);
@@ -5806,8 +5822,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
         .outer_block_inst = outer_block_inst,
         .is_yielded_inst = is_yielded_inst,
         .state_ptr_inst = head.state_ptr_inst,
-        .task_ref = head.task.toRef(),
-        .ctx_ty = site.task_ty.fieldType(z_task_field_ctx, zcu),
+        .task_ref = head.task_inst.toRef(),
+        .ctx_ty = site.task_ty.fieldType(TaskHeadLayout.ctx, zcu),
         .checks_canceling = false,
     });
     // splice + z instruction eliminated in place (the carrier call is replaced by the erased first
@@ -5858,7 +5874,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
         const spawn_eu_ty_ref = Air.internedToRef(site.error_union_ty.toIntern());
         live_datas[@intFromEnum(z_inst)] = .{ .ty_op = .{
             .ty = spawn_eu_ty_ref,
-            .operand = head.task.toRef(),
+            .operand = head.task_inst.toRef(),
         } };
     }
     return .{ .ok = {} };
@@ -5868,7 +5884,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
 /// field pointer, which the first-call branch and the result slot both read back, and the erased
 /// entry bitcast stored in the head, which the first drive calls through directly.
 const SpawnHead = struct {
-    task: Air.Inst.Index,
+    task_inst: Air.Inst.Index,
     state_ptr_inst: Air.Inst.Index,
     entry_val_inst: Air.Inst.Index,
 };
@@ -5901,7 +5917,7 @@ fn emitSpawnHead(
     const bool_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
     const state_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
     const task_ptr_ty_ref = Air.internedToRef(site.error_union_ty.errorUnionPayload(zcu).toIntern());
-    const spawning_tag = try enumFieldRef(pt, site.state_tag_ty, z_state_spawning);
+    const spawning_tag = try enumFieldRef(pt, site.state_tag_ty, TaskStateIndex.spawning);
     // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
     // allocation, which is where the head starts.
     const base_inst = try writer.appendInst(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
@@ -5911,10 +5927,10 @@ fn emitSpawnHead(
     try out.append(gpa, base_inst);
     const task_inst = try writer.appendBitcast(task_ptr_ty_ref, base_inst.toRef());
     try out.append(gpa, task_inst);
-    const cancel_ptr_inst = try writer.appendFieldPtr(bool_ptr_ty_ref, task_inst.toRef(), z_task_field_canceling);
+    const cancel_ptr_inst = try writer.appendFieldPtr(bool_ptr_ty_ref, task_inst.toRef(), TaskHeadLayout.canceling);
     const cancel_store_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_false);
     try out.appendSlice(gpa, &.{ cancel_ptr_inst, cancel_store_inst });
-    const state_ptr_inst = try writer.appendFieldPtr(state_ptr_ty_ref, task_inst.toRef(), z_task_field_state);
+    const state_ptr_inst = try writer.appendFieldPtr(state_ptr_ty_ref, task_inst.toRef(), TaskHeadLayout.state);
     const spawning_state_inst = try writer.appendSetUnionTag(state_ptr_inst.toRef(), spawning_tag);
     try out.appendSlice(gpa, &.{ state_ptr_inst, spawning_state_inst });
     // Drive entry: erase the lowered zfn address into the task head. The drive build (`@resume` and
@@ -5922,11 +5938,11 @@ fn emitSpawnHead(
     // data pointer does not name its zfn, and the same `@Task()` type is shared by every zfn of
     // the same signature). Type and field offset come from the task type itself, so the layout stays
     // defined in one place.
-    const entry_ty = site.task_ty.fieldType(z_task_field_entry, zcu);
+    const entry_ty = site.task_ty.fieldType(TaskHeadLayout.entry, zcu);
     const entry_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(entry_ty)).toIntern()),
         task_inst.toRef(),
-        z_task_field_entry,
+        TaskHeadLayout.entry,
     );
     const entry_val_inst = try writer.appendBitcast(
         Air.internedToRef(entry_ty.toIntern()),
@@ -5945,18 +5961,18 @@ fn emitSpawnHead(
     const alloc_align_ptr_inst = try writer.appendFieldPtr(
         u16_ptr_ty_ref,
         task_inst.toRef(),
-        z_task_field_alloc_align,
+        TaskHeadLayout.alloc_align,
     );
     const alloc_align_store_inst = try writer.appendStore(alloc_align_ptr_inst.toRef(), alloc_align_u16_ref);
     try out.appendSlice(gpa, &.{ alloc_align_ptr_inst, alloc_align_store_inst });
     const alloc_size_ptr_inst = try writer.appendFieldPtr(
         u32_ptr_ty_ref,
         task_inst.toRef(),
-        z_task_field_alloc_size,
+        TaskHeadLayout.alloc_size,
     );
     const alloc_size_store_inst = try writer.appendStore(alloc_size_ptr_inst.toRef(), alloc_size_u32_ref);
     try out.appendSlice(gpa, &.{ alloc_size_ptr_inst, alloc_size_store_inst });
-    return .{ .task = task_inst, .state_ptr_inst = state_ptr_inst, .entry_val_inst = entry_val_inst };
+    return .{ .task_inst = task_inst, .state_ptr_inst = state_ptr_inst, .entry_val_inst = entry_val_inst };
 }
 
 /// Build the head's ctx field, the one head field with two shapes: Sema's default value stored into
@@ -5978,7 +5994,7 @@ fn emitSpawnCtx(
 ) Zcu.SemaError!u64 {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    const ctx_ty = site.task_ty.fieldType(z_task_field_ctx, zcu);
+    const ctx_ty = site.task_ty.fieldType(TaskHeadLayout.ctx, zcu);
     // The head's ctx field is filled from this type, either with Sema's default value or by calling
     // `init` -- whose signature Sema validated against this same type. Assert the identity instead
     // of trusting it, so a second context appearing in a compilation cannot be used silently.
@@ -5989,7 +6005,7 @@ fn emitSpawnCtx(
     const ctx_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
         task.toRef(),
-        z_task_field_ctx,
+        TaskHeadLayout.ctx,
     );
     try out.append(gpa, ctx_ptr_inst);
     if (site.init_fn_ref == .none) {
@@ -6048,7 +6064,7 @@ fn emitSpawnFrame(
     // The frame start offset: the drive layer derives this same value from the stored alignment, so
     // both agree by computing the same function rather than by sharing a stored offset.
     const frame_start_ref = Air.internedToRef((try pt.intValue(usize_ty, site.frame_start)).toIntern());
-    const child_pc_ty = site.frame_ty.fieldType(z_frame_field_pc, zcu);
+    const child_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, zcu);
     const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
     const task_bytes_inst = try writer.appendBitcast(bytes_ptr_ty_ref, task.toRef());
     try out.append(gpa, task_bytes_inst);
@@ -6067,7 +6083,7 @@ fn emitSpawnFrame(
     const pc_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try naturalPtrType(pt, child_pc_ty)).toIntern()),
         frame_typed_ptr_inst.toRef(),
-        z_frame_field_pc,
+        FrameLayout.pc,
     );
     const pc_store_inst = try writer.appendStore(pc_ptr_inst.toRef(), child_pc_zero);
     try out.appendSlice(gpa, &.{ pc_ptr_inst, pc_store_inst });
@@ -6083,7 +6099,7 @@ fn emitSpawnFrame(
         const arg_field_ptr_inst = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, user_arg.param_ty)).toIntern()),
             frame_typed_ptr_inst.toRef(),
-            z_frame_field_param_base + slot_pos,
+            FrameLayout.param_base + slot_pos,
         );
         const arg_store_inst = try writer.appendStore(arg_field_ptr_inst.toRef(), user_arg.ref);
         try out.appendSlice(gpa, &.{ arg_field_ptr_inst, arg_store_inst });
@@ -6122,7 +6138,7 @@ fn emitSpawnResultOperand(
     const result_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(site.callee_result_ty)).toIntern()),
         state_ptr_inst.toRef(),
-        z_state_done,
+        TaskStateIndex.done,
     );
     try out.append(gpa, result_ptr_inst);
     const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ty_ref, result_ptr_inst.toRef());
@@ -6555,65 +6571,67 @@ const FlatPlan = struct {
 /// quietly loses a member -- is decided in one place instead of drifting apart at the call sites.
 /// The comptime audit below turns both mistakes into build errors, and a tag `Air.Inst.Tag` gains
 /// on an upstream merge stops the build until it is placed in the set it belongs to.
-const tag_count: usize = 221;
+const TagSets = struct {
+    const count: usize = 221;
 
-/// Tags that own a child body and a join position.
-const container_tags = [_]Air.Inst.Tag{
-    .block,     .loop,           .cond_br,          .@"try", .try_cold, .try_ptr, .try_ptr_cold,
-    .switch_br, .loop_switch_br, .dbg_inline_block,
+    /// Tags that own a child body and a join position.
+    const container = [_]Air.Inst.Tag{
+        .block,     .loop,           .cond_br,          .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+        .switch_br, .loop_switch_br, .dbg_inline_block,
+    };
+
+    /// Tags the flat emitter does not keep in a register, besides the containers. Each group below
+    /// answers with its own mechanism; a tag that turns up in none of them is a decision nobody made.
+    const non_register = [_]Air.Inst.Tag{
+        // Framed storage: the value always lives in a slot, because the pass rewrote every use to
+        // point at it.
+        .alloc,
+        .ret_ptr,
+        .inferred_alloc,
+        .inferred_alloc_comptime,
+        // A parameter definition: the prologue stores the argument where its uses read it.
+        .arg,
+        // No-code decorations: no instruction is laid down (see `emits_nothing`), except the two
+        // whose record is kept for the debugger (see `kept_void`).
+        .dbg_stmt,
+        .dbg_empty_stmt,
+        .dbg_var_val,
+        .dbg_var_ptr,
+        .dbg_arg_inline,
+        // z instructions: expanded by the pass or refused by name; `z_yield` is the one that survives into the
+        // body, which is why it is laid down rather than expanded.
+        .z_yield,
+        .z_call,
+        .z_spawn,
+        .z_resume,
+        .z_cancel,
+        .z_task,
+        // Terminators and the loop edge: no consumer, so nothing is worth keeping.
+        .br,
+        .ret,
+        .ret_safe,
+        .ret_load,
+        .repeat,
+        .unreach,
+        .trap,
+    };
+
+    /// Tags the body walk emits no instruction for: the record names a value the flattening takes
+    /// away, and an inlined call's parameter record belongs to a scope the flat walk never enters.
+    /// `arg` and `ret_ptr` are skipped by their own arms, each for its own reason.
+    const emits_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline };
+
+    /// Tags whose operand the emitter never reads, because it lays down no instruction for them.
+    /// `dbg_arg_inline` stays out on purpose: the walk does read the value it names, and keeping that
+    /// read counted is the conservative side of the delivery rules.
+    const reads_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr };
+
+    /// Tags whose record is laid down although it defines no value: a line, a column, nothing else.
+    /// This is not the whole of "laid down without a value" -- `z_yield`, the terminators and `repeat`
+    /// define nothing either -- but it is the group whose `emitBody` arm asserts membership here, so
+    /// the set names that group rather than classifying every value-less tag.
+    const kept_void = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 };
-
-/// Tags the flat emitter does not keep in a register, besides the containers. Each group below
-/// answers with its own mechanism; a tag that turns up in none of them is a decision nobody made.
-const non_register_tags = [_]Air.Inst.Tag{
-    // Framed storage: the value always lives in a slot, because the pass rewrote every use to
-    // point at it.
-    .alloc,
-    .ret_ptr,
-    .inferred_alloc,
-    .inferred_alloc_comptime,
-    // A parameter definition: the prologue stores the argument where its uses read it.
-    .arg,
-    // No-code decorations: no instruction is laid down (see `emitted_nothing_tags`), except the two
-    // whose record is kept for the debugger (see `kept_void_tags`).
-    .dbg_stmt,
-    .dbg_empty_stmt,
-    .dbg_var_val,
-    .dbg_var_ptr,
-    .dbg_arg_inline,
-    // z instructions: expanded by the pass or refused by name; `z_yield` is the one that survives into the
-    // body, which is why it is laid down rather than expanded.
-    .z_yield,
-    .z_call,
-    .z_spawn,
-    .z_resume,
-    .z_cancel,
-    .z_task,
-    // Terminators and the loop edge: no consumer, so nothing is worth keeping.
-    .br,
-    .ret,
-    .ret_safe,
-    .ret_load,
-    .repeat,
-    .unreach,
-    .trap,
-};
-
-/// Tags the body walk emits no instruction for: the record names a value the flattening takes
-/// away, and an inlined call's parameter record belongs to a scope the flat walk never enters.
-/// `arg` and `ret_ptr` are skipped by their own arms, each for its own reason.
-const emitted_nothing_tags = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline };
-
-/// Tags whose operand the emitter never reads, because it lays down no instruction for them.
-/// `dbg_arg_inline` stays out on purpose: the walk does read the value it names, and keeping that
-/// read counted is the conservative side of the delivery rules.
-const no_read_tags = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr };
-
-/// Tags whose record is laid down although it defines no value: a line, a column, nothing else.
-/// This is not the whole of "laid down without a value" -- `z_yield`, the terminators and `repeat`
-/// define nothing either -- but it is the group whose `emitBody` arm asserts membership here, so
-/// the set names that group rather than classifying every value-less tag.
-const kept_void_tags = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 
 fn tagIn(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
     inline for (set) |member| {
@@ -6624,7 +6642,7 @@ fn tagIn(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
 
 /// Fail the build when a set repeats a tag or when a `subset` member is missing from `superset`.
 /// Both are claims about the sets above, so a wrong edit fails at comptime naming the tag.
-fn assertTagSet(comptime subset: []const Air.Inst.Tag, comptime superset: []const Air.Inst.Tag) void {
+fn assertTagSubset(comptime subset: []const Air.Inst.Tag, comptime superset: []const Air.Inst.Tag) void {
     inline for (subset, 0..) |member, index| {
         inline for (subset, 0..) |earlier, earlier_index| {
             if (earlier_index < index and member == earlier) {
@@ -6652,36 +6670,36 @@ comptime {
     // The sets answer different questions, so their relationships are the claim: containers are
     // never also a laid-down value, and everything with no code in it is outside the register
     // values by construction.
-    assertTagSetsDisjoint(&container_tags, &non_register_tags);
-    assertTagSet(&no_read_tags, &emitted_nothing_tags);
-    assertTagSet(&emitted_nothing_tags, &non_register_tags);
-    assertTagSet(&kept_void_tags, &non_register_tags);
+    assertTagSetsDisjoint(&TagSets.container, &TagSets.non_register);
+    assertTagSubset(&TagSets.reads_nothing, &TagSets.emits_nothing);
+    assertTagSubset(&TagSets.emits_nothing, &TagSets.non_register);
+    assertTagSubset(&TagSets.kept_void, &TagSets.non_register);
     // A record the walk lays down and a record it emits nothing for cannot be the same tag: the
     // first claims the body holds it, the second claims nothing of it reaches the body.
-    assertTagSetsDisjoint(&kept_void_tags, &emitted_nothing_tags);
+    assertTagSetsDisjoint(&TagSets.kept_void, &TagSets.emits_nothing);
     // The two debug-record arms in `emitBody` restate these memberships. Checking them here rather
     // than in the arm is the difference between a build failure and nothing at all: the arm would be
     // comparing a comptime constant against tags it already names, and a ReleaseFast compiler drops
     // the assertion.
     for ([_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline }) |tag| {
         if (!emitsNothing(tag)) {
-            @compileError(@tagName(tag) ++ " must stay in emitted_nothing_tags: the emission drops it");
+            @compileError(@tagName(tag) ++ " must stay in TagSets.emits_nothing: the emission drops it");
         }
     }
     for ([_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt }) |tag| {
-        if (!tagIn(&kept_void_tags, tag)) {
-            @compileError(@tagName(tag) ++ " must stay in kept_void_tags: the emission lays it down");
+        if (!tagIn(&TagSets.kept_void, tag)) {
+            @compileError(@tagName(tag) ++ " must stay in TagSets.kept_void: the emission lays it down");
         }
     }
     // `dbg_arg_inline` emits nothing, yet its operand is still read, so it must stay out of the
     // no-read set. Folding it in would silently stop a read the delivery rules count on.
-    if (tagIn(&no_read_tags, .dbg_arg_inline)) {
-        @compileError("no_read_tags must not hold dbg_arg_inline: the walk reads the value it names");
+    if (tagIn(&TagSets.reads_nothing, .dbg_arg_inline)) {
+        @compileError("TagSets.reads_nothing must not hold dbg_arg_inline: the walk reads the value it names");
     }
-    if (@typeInfo(Air.Inst.Tag).@"enum".fields.len != tag_count) {
+    if (@typeInfo(Air.Inst.Tag).@"enum".fields.len != TagSets.count) {
         @compileError(std.fmt.comptimePrint(
             "Air.Inst.Tag now holds {d} tags, {d} when the tag sets were written; place the new tag",
-            .{ @typeInfo(Air.Inst.Tag).@"enum".fields.len, tag_count },
+            .{ @typeInfo(Air.Inst.Tag).@"enum".fields.len, TagSets.count },
         ));
     }
 }
@@ -6689,13 +6707,13 @@ comptime {
 /// True for the tags that own a child body and a join position. Mirrors BodyTree's walk
 /// registration, so a container the body tree tabled always gets a join label.
 fn isContainerTag(tag: Air.Inst.Tag) bool {
-    return tagIn(&container_tags, tag);
+    return tagIn(&TagSets.container, tag);
 }
 
 /// True for a tag that can be the definition side of a cross-suspend value: everything outside the
 /// two sets above.
 ///
-/// The test is a subtraction because most of the enum produces a value, and `tag_count` fails the
+/// The test is a subtraction because most of the enum produces a value, and `TagSets.count` fails the
 /// build when upstream adds a tag, so a new one cannot fall into this answer unnoticed. Side-effect
 /// tags that define nothing (`store`, the memory and atomic stores, `prefetch`) are in this class
 /// too. Nothing names their result, so the user index answers "no use" and no slot is planned; if
@@ -6704,7 +6722,7 @@ fn isContainerTag(tag: Air.Inst.Tag) bool {
 /// decision explicit.
 fn isRegisterValue(tag: Air.Inst.Tag) bool {
     if (isContainerTag(tag)) return false;
-    return !tagIn(&non_register_tags, tag);
+    return !tagIn(&TagSets.non_register, tag);
 }
 
 /// True for the tags the body walk lays no instruction down for: the flattening erases the record, so
@@ -6712,7 +6730,7 @@ fn isRegisterValue(tag: Air.Inst.Tag) bool {
 /// consumes no slot and no load. `dbg_arg_inline` is a member here but not in `readsNothing`; the two
 /// questions differ, and that function's note says how.
 fn emitsNothing(tag: Air.Inst.Tag) bool {
-    return tagIn(&emitted_nothing_tags, tag);
+    return tagIn(&TagSets.emits_nothing, tag);
 }
 
 /// True for the tags the emitter never reads the operand of, although the walk still indexes the record
@@ -6721,7 +6739,7 @@ fn emitsNothing(tag: Air.Inst.Tag) bool {
 /// answer there. The slot and load sites ask `emitsNothing` instead, because a record the emitter drops
 /// consumes neither.
 fn readsNothing(tag: Air.Inst.Tag) bool {
-    return tagIn(&no_read_tags, tag);
+    return tagIn(&TagSets.reads_nothing, tag);
 }
 
 /// Cross-suspend spill plan: which register values ride a frame slot. The criterion is data
@@ -6916,7 +6934,7 @@ const EmissionOrder = struct {
                         const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse return false;
                         if (!try self.recordBody(case_body)) return false;
                     }
-                    const else_body = self.body_tree.childBodyId(inst, .switch_else, .none) orelse return false;
+                    const else_body = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse return false;
                     if (!try self.recordBody(else_body)) return false;
                 },
                 .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
@@ -7003,7 +7021,7 @@ const SuspensionGraph = struct {
     offsets: []u32 = &.{},
     succ: []u32 = &.{},
     /// Words per suspend-set row: the suspend-point count rounded up to whole words.
-    words: usize = 0,
+    row_words: usize = 0,
     /// Suspend points reachable from a node.
     can_reach_suspend: []u64 = &.{},
     /// The node a suspend point resumes at, `no_node` for every other node. It is what lets a `zcall`
@@ -7155,7 +7173,7 @@ const SuspensionGraph = struct {
         const use_node = pos_of.get(use) orelse return .unknown;
         const start = self.segmentStart(def_node) orelse return .unknown;
         self.ensureScratch(def_node);
-        if (!bitSet(self.reach, use_node)) {
+        if (!isBitSet(self.reach, use_node)) {
             // No segment of the definition reaches this read at all: it sits in a body entered from
             // elsewhere (a cleanup body is entered from the cancel arm, from no ordinary instruction).
             // The read executes in the cancel drive, after the owning call site suspended, so placement
@@ -7168,8 +7186,8 @@ const SuspensionGraph = struct {
         // position comparison can express: the read is written down once, and only the graph sees the
         // loop carry it around to execute again on the far side of that suspension.
         var shape: Separation = .same_segment;
-        const reached = rowOf(self.can_reach_suspend, self.words, start);
-        const arrived = rowOf(self.cut_rows, self.words, use_node);
+        const reached = rowOf(self.can_reach_suspend, self.row_words, start);
+        const arrived = rowOf(self.cut_rows, self.row_words, use_node);
         const except_ordinal = self.ordinal_of[def_node];
         for (reached, arrived, 0..) |left, right, word| {
             var both = left & right;
@@ -7239,9 +7257,9 @@ const SuspensionGraph = struct {
             changed = false;
             for (0..node_count) |node_usize| {
                 const node: u32 = @intCast(node_usize);
-                if (!bitSet(self.reach, node)) continue;
+                if (!isBitSet(self.reach, node)) continue;
                 for (self.successors(node)) |successor| {
-                    if (bitSet(self.reach, successor)) continue;
+                    if (isBitSet(self.reach, successor)) continue;
                     setBit(self.reach, successor);
                     changed = true;
                 }
@@ -7263,17 +7281,17 @@ const SuspensionGraph = struct {
             // that resume, so it does not cross it; seeding there would hand its ordinal to every
             // successor.
             if (continuation == def_node) continue;
-            setOrdinal(rowOf(self.cut_rows, self.words, continuation), ordinal);
+            setOrdinal(rowOf(self.cut_rows, self.row_words, continuation), ordinal);
         }
         changed = true;
         while (changed) {
             changed = false;
             for (0..node_count) |node_usize| {
                 const node: u32 = @intCast(node_usize);
-                const row = rowOf(self.cut_rows, self.words, node);
+                const row = rowOf(self.cut_rows, self.row_words, node);
                 for (self.successors(node)) |successor| {
                     if (successor == def_node) continue;
-                    if (unionRow(rowOf(self.cut_rows, self.words, successor), row)) changed = true;
+                    if (unionRow(rowOf(self.cut_rows, self.row_words, successor), row)) changed = true;
                 }
             }
         }
@@ -7302,11 +7320,11 @@ const SeparationFixture = struct {
         suspends: []const Suspend,
     ) !SeparationFixture {
         const node_count: u32 = @intCast(offsets.len - 1);
-        const words = (suspends.len + 63) / 64;
-        const row_count = @as(usize, node_count) * words;
+        const row_words = (suspends.len + 63) / 64;
+        const row_count = @as(usize, node_count) * row_words;
         var graph = SuspensionGraph{ .gpa = gpa };
         errdefer graph.deinit();
-        graph.words = words;
+        graph.row_words = row_words;
         graph.offsets = try gpa.dupe(u32, offsets);
         graph.succ = try gpa.dupe(u32, edges);
         graph.can_reach_suspend = try gpa.alloc(u64, row_count);
@@ -7330,8 +7348,8 @@ const SeparationFixture = struct {
         graph.cut_rows = try gpa.alloc(u64, row_count);
         @memset(graph.cut_rows, 0);
         const reverse = try buildReverseEdges(gpa, graph.offsets, graph.succ);
-        graph.pred_offsets = reverse.offsets;
-        graph.pred = reverse.sources;
+        graph.pred_offsets = reverse.pred_offsets;
+        graph.pred = reverse.pred;
 
         for (suspends, 0..) |suspend_point, ordinal| {
             graph.resume_of[suspend_point.node] = suspend_point.continuation;
@@ -7339,7 +7357,7 @@ const SeparationFixture = struct {
             graph.suspend_nodes[ordinal] = suspend_point.node;
             graph.is_yield[suspend_point.node] = suspend_point.is_yield;
             graph.is_continuation[suspend_point.continuation] = true;
-            setOrdinal(rowOf(graph.can_reach_suspend, words, suspend_point.node), @intCast(ordinal));
+            setOrdinal(rowOf(graph.can_reach_suspend, row_words, suspend_point.node), @intCast(ordinal));
         }
         // The builder's backward fixed point, so the fixture hands `separation` the same reach relation
         // the production graph does.
@@ -7349,9 +7367,9 @@ const SeparationFixture = struct {
             var node = node_count;
             while (node > 0) {
                 node -= 1;
-                const row = rowOf(graph.can_reach_suspend, words, node);
+                const row = rowOf(graph.can_reach_suspend, row_words, node);
                 for (graph.successors(node)) |successor| {
-                    if (unionRow(row, rowOf(graph.can_reach_suspend, words, successor))) changed = true;
+                    if (unionRow(row, rowOf(graph.can_reach_suspend, row_words, successor))) changed = true;
                 }
             }
         }
@@ -7369,9 +7387,9 @@ const SeparationFixture = struct {
     }
 
     /// Whether the closed reach relation says `node` reaches suspend `ordinal`. The rows are indexed
-    /// by node, one word per 64 suspend points, so this is not the node bitset `bitSet` answers.
+    /// by node, one word per 64 suspend points, so this is not the node bitset `isBitSet` answers.
     fn reachesSuspend(graph: *const SuspensionGraph, node: u32, ordinal: u32) bool {
-        const row = rowOf(graph.can_reach_suspend, graph.words, node);
+        const row = rowOf(graph.can_reach_suspend, graph.row_words, node);
         return row[ordinal / 64] & (@as(u64, 1) << @intCast(ordinal % 64)) != 0;
     }
 };
@@ -7548,9 +7566,9 @@ test "the drive roots stop at a yield and follow a zcall back to the entry" {
 }
 
 /// One suspend-set row of `node`.
-fn rowOf(rows: []u64, words: usize, node: u32) []u64 {
-    const base = @as(usize, node) * words;
-    return rows[base .. base + words];
+fn rowOf(rows: []u64, row_words: usize, node: u32) []u64 {
+    const base = @as(usize, node) * row_words;
+    return rows[base .. base + row_words];
 }
 
 /// Union `source` into `target`; the answer is whether anything was added, which is what drives the
@@ -7572,7 +7590,7 @@ fn setOrdinal(row: []u64, ordinal: u32) void {
 }
 
 /// One node bit in a bitset over nodes.
-fn bitSet(bits: []const u64, node: u32) bool {
+fn isBitSet(bits: []const u64, node: u32) bool {
     return bits[node / 64] & (@as(u64, 1) << @intCast(node % 64)) != 0;
 }
 
@@ -7680,12 +7698,12 @@ fn containerEntry(
 /// edges in the other direction; deriving them once here keeps the graph builder the only place
 /// that knows how an edge is spelled. `sources` holds each edge's source node, grouped by target.
 const ReverseEdges = struct {
-    offsets: []u32 = &.{},
-    sources: []u32 = &.{},
+    pred_offsets: []u32 = &.{},
+    pred: []u32 = &.{},
 
     fn deinit(self: *ReverseEdges, gpa: std.mem.Allocator) void {
-        gpa.free(self.offsets);
-        gpa.free(self.sources);
+        gpa.free(self.pred_offsets);
+        gpa.free(self.pred);
     }
 };
 
@@ -7693,19 +7711,19 @@ fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []const
     const node_count: usize = offsets.len - 1;
     var reverse = ReverseEdges{};
     errdefer reverse.deinit(gpa);
-    reverse.offsets = try gpa.alloc(u32, node_count + 1);
-    @memset(reverse.offsets, 0);
+    reverse.pred_offsets = try gpa.alloc(u32, node_count + 1);
+    @memset(reverse.pred_offsets, 0);
     for (succ) |target| {
         alwaysAssert(@as(usize, target) < node_count, "suspension graph edge targets an unknown node");
-        reverse.offsets[target + 1] += 1;
+        reverse.pred_offsets[target + 1] += 1;
     }
-    for (1..node_count + 1) |node| reverse.offsets[node] += reverse.offsets[node - 1];
-    reverse.sources = try gpa.alloc(u32, succ.len);
-    const cursor = try gpa.dupe(u32, reverse.offsets[0..node_count]);
+    for (1..node_count + 1) |node| reverse.pred_offsets[node] += reverse.pred_offsets[node - 1];
+    reverse.pred = try gpa.alloc(u32, succ.len);
+    const cursor = try gpa.dupe(u32, reverse.pred_offsets[0..node_count]);
     defer gpa.free(cursor);
     for (0..node_count) |source| {
         for (succ[offsets[source]..offsets[source + 1]]) |target| {
-            reverse.sources[cursor[target]] = @intCast(source);
+            reverse.pred[cursor[target]] = @intCast(source);
             cursor[target] += 1;
         }
     }
@@ -7722,10 +7740,10 @@ fn buildSuspensionGraph(
 ) Zcu.SemaError!SuspensionGraph {
     const node_count: u32 = @intCast(emission_order.order.items.len);
     const suspension_count: usize = emission_order.suspend_points.items.len;
-    const words = (suspension_count + 63) / 64;
+    const row_words = (suspension_count + 63) / 64;
     var graph = SuspensionGraph{ .gpa = gpa };
     errdefer graph.deinit();
-    graph.words = words;
+    graph.row_words = row_words;
     graph.offsets = try gpa.alloc(u32, @as(usize, node_count) + 1);
     graph.resume_of = try gpa.alloc(u32, node_count);
     @memset(graph.resume_of, no_node);
@@ -7741,7 +7759,7 @@ fn buildSuspensionGraph(
     @memset(graph.query_seen, 0);
     graph.query_stack = try gpa.alloc(u32, node_count);
     @memset(graph.query_stack, 0);
-    const row_count = @as(usize, node_count) * words;
+    const row_count = @as(usize, node_count) * row_words;
     graph.can_reach_suspend = try gpa.alloc(u64, row_count);
     @memset(graph.can_reach_suspend, 0);
     graph.reach = try gpa.alloc(u64, @as(usize, node_count + 63) / 64);
@@ -7824,9 +7842,9 @@ fn buildSuspensionGraph(
                         abortCompilation("a laid-down switch owns no body for case {d}", .{switch_case.idx});
                     try appendEdge(&edges, gpa, containerEntry(sema, body_tree, emission_order, node, child));
                 }
-                // The body tree tables a `switch_else` for every switch, empty or not, so a miss is the
+                // The body tree tables a `switch_else_body` for every switch, empty or not, so a miss is the
                 // body tree and this graph disagreeing rather than a switch without an else arm.
-                const else_body = body_tree.childBodyId(inst, .switch_else, .none) orelse
+                const else_body = body_tree.childBodyId(inst, .switch_else_body, .none) orelse
                     abortCompilation("a laid-down switch owns no else body", .{});
                 try appendEdge(&edges, gpa, containerEntry(sema, body_tree, emission_order, node, else_body));
             },
@@ -7866,8 +7884,8 @@ fn buildSuspensionGraph(
     }
     graph.succ = try gpa.dupe(u32, edges.items);
     const reverse = try buildReverseEdges(gpa, graph.offsets, graph.succ);
-    graph.pred_offsets = reverse.offsets;
-    graph.pred = reverse.sources;
+    graph.pred_offsets = reverse.pred_offsets;
+    graph.pred = reverse.pred;
 
     // Seed, then close under the edges. A suspend point carries its own ordinal where it stands (a
     // definition there is already past it once the resume runs); a read there is the first of the
@@ -7881,7 +7899,7 @@ fn buildSuspensionGraph(
         graph.ordinal_of[node] = @intCast(ordinal);
         graph.suspend_nodes[ordinal] = node;
         if (graph.resume_of[node] != no_node) graph.is_continuation[graph.resume_of[node]] = true;
-        setOrdinal(rowOf(graph.can_reach_suspend, words, node), @intCast(ordinal));
+        setOrdinal(rowOf(graph.can_reach_suspend, row_words, node), @intCast(ordinal));
     }
     // A back edge can carry a suspend point into a node the sweep has already passed, so the sweep
     // runs to a fixed point. The graph holds hundreds of nodes and a handful of suspend points, so
@@ -7893,9 +7911,9 @@ fn buildSuspensionGraph(
         var node = node_count;
         while (node > 0) {
             node -= 1;
-            const row = rowOf(graph.can_reach_suspend, words, node);
+            const row = rowOf(graph.can_reach_suspend, row_words, node);
             for (graph.successors(node)) |successor| {
-                if (unionRow(row, rowOf(graph.can_reach_suspend, words, successor))) changed = true;
+                if (unionRow(row, rowOf(graph.can_reach_suspend, row_words, successor))) changed = true;
             }
         }
     }
@@ -8270,25 +8288,25 @@ fn cellState(state: AddressState) ?AddressState {
 /// re-decode the same payloads. `noteSpawnSiteUses` consults `sites`, and `classify` consults
 /// `first_calls` to tell a drive argument from an ordinary call argument.
 const SpawnSites = struct {
-    const Site = struct {
-        site: Air.Inst.Index,
+    const Row = struct {
+        inst: Air.Inst.Index,
         /// Instruction-index arguments of the inner call, in AIR order. A constant ref has no index
         /// and cannot be tracked, so it is dropped here.
         drive_args: []const Air.Inst.Index,
     };
 
-    sites: std.ArrayListUnmanaged(Site) = .empty,
+    sites: std.ArrayListUnmanaged(Row) = .empty,
     first_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
     fn collect(self: *SpawnSites, sema: *Sema, emission_order: *const EmissionOrder) Zcu.SemaError!void {
         const gpa = sema.gpa;
         const tags = sema.air_instructions.items(.tag);
         const datas = sema.air_instructions.items(.data);
-        for (emission_order.order.items) |site| {
-            if (tags[@intFromEnum(site)] != .z_spawn) continue;
+        for (emission_order.order.items) |inst| {
+            if (tags[@intFromEnum(inst)] != .z_spawn) continue;
             const spawn = airViewOf(sema).extraData(
                 Air.ZSpawn,
-                datas[@intFromEnum(site)].ty_pl.payload,
+                datas[@intFromEnum(inst)].ty_pl.payload,
             ).data;
             const first_call = spawn.first_call.toIndexAllowNone() orelse continue;
             try self.first_calls.put(gpa, first_call, {});
@@ -8307,7 +8325,7 @@ const SpawnSites = struct {
                 try args.append(gpa, arg);
             }
             const owned = try args.toOwnedSlice(gpa);
-            self.sites.append(gpa, .{ .site = site, .drive_args = owned }) catch |err| {
+            self.sites.append(gpa, .{ .inst = inst, .drive_args = owned }) catch |err| {
                 gpa.free(owned);
                 return err;
             };
@@ -8315,7 +8333,7 @@ const SpawnSites = struct {
     }
 
     fn deinit(self: *SpawnSites, gpa: std.mem.Allocator) void {
-        for (self.sites.items) |site| gpa.free(site.drive_args);
+        for (self.sites.items) |row| gpa.free(row.drive_args);
         self.sites.deinit(gpa);
         self.first_calls.deinit(gpa);
     }
@@ -8683,10 +8701,10 @@ const LocalAddressFlow = struct {
     /// payloads move with the AIR lockstep gate, and a case with an address in such an operand must
     /// prove the address leaves the stack.
     fn noteSpawnSiteUses(self: *LocalAddressFlow) void {
-        for (self.spawn_sites.sites.items) |site| {
-            for (site.drive_args) |arg| {
+        for (self.spawn_sites.sites.items) |row| {
+            for (row.drive_args) |arg| {
                 if (!self.states.contains(arg)) continue;
-                self.noteSegmentUse(site.site);
+                self.noteSegmentUse(row.inst);
             }
         }
     }
@@ -8736,7 +8754,7 @@ const LocalAddressFlow = struct {
 /// share one segment with the storage the allocation establishes, and every other role either derives
 /// another address/carrier or escapes to a holder the analysis cannot follow. A missed promotion
 /// leaves a stack address a resumed segment can read, so the classification table fails closed.
-fn localPlacement(
+fn decideLocalPlacement(
     sema: *Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
@@ -8939,8 +8957,95 @@ fn valueContainerReadsStayInSegment(
 /// Payloads longer than the union live in `air_extra`, where the visitor's own paths are the only
 /// reader. Being inside the payload is not enough on its own: a tag activates one member of the
 /// union, and the bytes outside that member belong to whatever instruction used this slot before, so
-/// the reference scans read the window `payloadWindow` returns rather than these bytes.
-const air_data_payload_bytes: usize = 8;
+/// the reference scans read the window `PayloadWindow.of` returns rather than these bytes.
+/// The table is indexed by tag value, and `Air.Inst.Tag` must stay dense for that (checked below).
+const PayloadWindow = struct {
+    /// The full payload every tag's member fits inside. The `Air.Inst.Data` union stores no member
+    /// wider than this, asserted by the comptime block below.
+    const bytes: usize = 8;
+
+    /// Tags whose `Air.Inst.Data` member is narrower than the payload window. A scan that reads the whole
+    /// payload instead reaches bytes the instruction never wrote - the reused instruction array still
+    /// holds another instruction's payload there, and a leftover can decode as a live reference, which
+    /// is indistinguishable from a member the operand walk does not enumerate. The member is the tag's
+    /// own statement in `Air.zig` ("Uses the `X` field."), and `work/tools/gates/check-air-data-lockstep.py`
+    /// re-derives this list from that file, compares it with the member the operand walk consults, and
+    /// fails when either drifts. A tag missing here keeps the full window, so an upstream tag this table
+    /// has not been taught cannot narrow a scan. Undocumented tags adjudicated by reading the
+    /// writer live in `code_cited` below.
+    const narrow = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
+        .{ .tag = .repeat, .member = "repeat" },
+        .{ .tag = .ret_addr, .member = "no_op" },
+        .{ .tag = .frame_addr, .member = "no_op" },
+        .{ .tag = .alloc, .member = "ty" },
+        .{ .tag = .ret_ptr, .member = "ty" },
+        .{ .tag = .c_va_start, .member = "ty" },
+        .{ .tag = .sqrt, .member = "un_op" },
+        .{ .tag = .sin, .member = "un_op" },
+        .{ .tag = .cos, .member = "un_op" },
+        .{ .tag = .tan, .member = "un_op" },
+        .{ .tag = .exp, .member = "un_op" },
+        .{ .tag = .exp2, .member = "un_op" },
+        .{ .tag = .log, .member = "un_op" },
+        .{ .tag = .log2, .member = "un_op" },
+        .{ .tag = .log10, .member = "un_op" },
+        .{ .tag = .floor, .member = "un_op" },
+        .{ .tag = .ceil, .member = "un_op" },
+        .{ .tag = .round, .member = "un_op" },
+        .{ .tag = .trunc_float, .member = "un_op" },
+        .{ .tag = .neg, .member = "un_op" },
+        .{ .tag = .is_null, .member = "un_op" },
+        .{ .tag = .is_non_null, .member = "un_op" },
+        .{ .tag = .is_null_ptr, .member = "un_op" },
+        .{ .tag = .is_non_null_ptr, .member = "un_op" },
+        .{ .tag = .is_err, .member = "un_op" },
+        .{ .tag = .is_non_err, .member = "un_op" },
+        .{ .tag = .is_err_ptr, .member = "un_op" },
+        .{ .tag = .is_non_err_ptr, .member = "un_op" },
+        .{ .tag = .ret, .member = "un_op" },
+        .{ .tag = .ret_load, .member = "un_op" },
+        .{ .tag = .is_named_enum_value, .member = "un_op" },
+        .{ .tag = .tag_name, .member = "un_op" },
+        .{ .tag = .error_name, .member = "un_op" },
+        .{ .tag = .cmp_lt_errors_len, .member = "un_op" },
+        .{ .tag = .c_va_end, .member = "un_op" },
+    };
+
+    /// Tags Air.zig leaves undocumented, adjudicated by reading the writer instead of the docs
+    /// (all 44 undocumented tags read 2026-09-23; 8 narrow, 36 exactly the full payload and
+    /// needing no row). Each row cites its construction site; the gate pins the rows (narrow
+    /// member, still undocumented, writer-site comment present, present walker arm agrees).
+    /// A writer change needs a re-audit of the cited site.
+    const code_cited = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
+        .{ .tag = .breakpoint, .member = "no_op" }, // writer: addNoOp, Sema.zig
+        .{ .tag = .trap, .member = "no_op" }, // writer: addNoOp, Sema.zig
+        .{ .tag = .unreach, .member = "no_op" }, // writer: addNoOp, Sema.zig
+        .{ .tag = .dbg_empty_stmt, .member = "no_op" }, // writer: addNoOp, Sema.zig
+        .{ .tag = .neg_optimized, .member = "un_op" }, // writer: addUnOp shared with neg, Sema.zig
+        .{ .tag = .ret_safe, .member = "un_op" }, // writer: addUnOp shared with ret, Sema.zig
+        .{ .tag = .set_err_return_trace, .member = "un_op" }, // writer: addUnOp, Sema.zig
+        .{ .tag = .err_return_trace, .member = "ty" }, // writer: addTy, Sema.zig
+    };
+
+    /// Payload window the reference scans may read per tag: the size of the member the tag activates,
+    /// taken from reflection rather than from a copied number, and the full payload for every tag the
+    /// narrow list does not name.
+    const table = blk: {
+        var windows: [TagSets.count]u8 = @splat(@intCast(bytes));
+        for (narrow) |narrow_row| {
+            windows[@intFromEnum(narrow_row.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, narrow_row.member)));
+        }
+        for (code_cited) |cited| {
+            windows[@intFromEnum(cited.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, cited.member)));
+        }
+        break :blk windows;
+    };
+
+    /// Payload bytes the reference scans may read for `tag`, clamped to the bytes the union stores.
+    fn of(tag: Air.Inst.Tag, available: usize) usize {
+        return @min(available, table[@intFromEnum(tag)]);
+    }
+};
 
 comptime {
     // The window table is indexed by tag value, so a sparse upstream enum would index out of bounds.
@@ -8953,91 +9058,9 @@ comptime {
     }
 }
 
-/// Tags whose `Air.Inst.Data` member is narrower than the payload window. A scan that reads the whole
-/// payload instead reaches bytes the instruction never wrote - the reused instruction array still
-/// holds another instruction's payload there, and a leftover can decode as a live reference, which
-/// is indistinguishable from a member the operand walk does not enumerate. The member is the tag's
-/// own statement in `Air.zig` ("Uses the `X` field."), and `work/tools/gates/check-air-data-lockstep.py`
-/// re-derives this list from that file, compares it with the member the operand walk consults, and
-/// fails when either drifts. A tag missing here keeps the full window, so an upstream tag this table
-/// has not been taught cannot narrow a scan. Undocumented tags adjudicated by reading the
-/// writer live in code_cited_window_tags below.
-const narrow_window_tags = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
-    .{ .tag = .repeat, .member = "repeat" },
-    .{ .tag = .ret_addr, .member = "no_op" },
-    .{ .tag = .frame_addr, .member = "no_op" },
-    .{ .tag = .alloc, .member = "ty" },
-    .{ .tag = .ret_ptr, .member = "ty" },
-    .{ .tag = .c_va_start, .member = "ty" },
-    .{ .tag = .sqrt, .member = "un_op" },
-    .{ .tag = .sin, .member = "un_op" },
-    .{ .tag = .cos, .member = "un_op" },
-    .{ .tag = .tan, .member = "un_op" },
-    .{ .tag = .exp, .member = "un_op" },
-    .{ .tag = .exp2, .member = "un_op" },
-    .{ .tag = .log, .member = "un_op" },
-    .{ .tag = .log2, .member = "un_op" },
-    .{ .tag = .log10, .member = "un_op" },
-    .{ .tag = .floor, .member = "un_op" },
-    .{ .tag = .ceil, .member = "un_op" },
-    .{ .tag = .round, .member = "un_op" },
-    .{ .tag = .trunc_float, .member = "un_op" },
-    .{ .tag = .neg, .member = "un_op" },
-    .{ .tag = .is_null, .member = "un_op" },
-    .{ .tag = .is_non_null, .member = "un_op" },
-    .{ .tag = .is_null_ptr, .member = "un_op" },
-    .{ .tag = .is_non_null_ptr, .member = "un_op" },
-    .{ .tag = .is_err, .member = "un_op" },
-    .{ .tag = .is_non_err, .member = "un_op" },
-    .{ .tag = .is_err_ptr, .member = "un_op" },
-    .{ .tag = .is_non_err_ptr, .member = "un_op" },
-    .{ .tag = .ret, .member = "un_op" },
-    .{ .tag = .ret_load, .member = "un_op" },
-    .{ .tag = .is_named_enum_value, .member = "un_op" },
-    .{ .tag = .tag_name, .member = "un_op" },
-    .{ .tag = .error_name, .member = "un_op" },
-    .{ .tag = .cmp_lt_errors_len, .member = "un_op" },
-    .{ .tag = .c_va_end, .member = "un_op" },
-};
-
-/// Tags Air.zig leaves undocumented, adjudicated by reading the writer instead of the docs
-/// (all 44 undocumented tags read 2026-09-23; 8 narrow, 36 exactly the full payload and
-/// needing no row). Each row cites its construction site; the gate pins the rows (narrow
-/// member, still undocumented, writer-site comment present, present walker arm agrees).
-/// A writer change needs a re-audit of the cited site.
-const code_cited_window_tags = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
-    .{ .tag = .breakpoint, .member = "no_op" }, // writer: addNoOp, Sema.zig
-    .{ .tag = .trap, .member = "no_op" }, // writer: addNoOp, Sema.zig
-    .{ .tag = .unreach, .member = "no_op" }, // writer: addNoOp, Sema.zig
-    .{ .tag = .dbg_empty_stmt, .member = "no_op" }, // writer: addNoOp, Sema.zig
-    .{ .tag = .neg_optimized, .member = "un_op" }, // writer: addUnOp shared with neg, Sema.zig
-    .{ .tag = .ret_safe, .member = "un_op" }, // writer: addUnOp shared with ret, Sema.zig
-    .{ .tag = .set_err_return_trace, .member = "un_op" }, // writer: addUnOp, Sema.zig
-    .{ .tag = .err_return_trace, .member = "ty" }, // writer: addTy, Sema.zig
-};
-
-/// Payload window the reference scans may read per tag: the size of the member the tag activates,
-/// taken from reflection rather than from a copied number, and the full payload for every tag the
-/// narrow list does not name.
-const payload_window = blk: {
-    var table: [tag_count]u8 = @splat(@intCast(air_data_payload_bytes));
-    for (narrow_window_tags) |narrow| {
-        table[@intFromEnum(narrow.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, narrow.member)));
-    }
-    for (code_cited_window_tags) |cited| {
-        table[@intFromEnum(cited.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, cited.member)));
-    }
-    break :blk table;
-};
-
-/// Payload bytes the reference scans may read for `tag`, clamped to the bytes the union stores.
-fn payloadWindow(tag: Air.Inst.Tag, available: usize) usize {
-    return @min(available, payload_window[@intFromEnum(tag)]);
-}
-
 comptime {
     for (@typeInfo(Air.Inst.Data).@"union".fields) |field| {
-        if (@sizeOf(field.type) > air_data_payload_bytes) {
+        if (@sizeOf(field.type) > PayloadWindow.bytes) {
             @compileError("an Air.Inst.Data member is larger than the reference cross-check's bound");
         }
     }
@@ -9060,7 +9083,7 @@ comptime {
 fn dataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
     const bytes = std.mem.asBytes(data);
-    const payload_len = payloadWindow(tagOf(sema, user), bytes.len);
+    const payload_len = PayloadWindow.of(tagOf(sema, user), bytes.len);
     const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(target.toRef())));
     if (payload_len < needle.len) return null;
     var offset: usize = 0;
@@ -9092,7 +9115,7 @@ fn reportMissedRef(
 }
 
 /// One read-only pass over the instructions, flagging the ones whose payload names a reference the
-/// operand walk does not report. The scan reads the window `payloadWindow` allows, so every
+/// operand walk does not report. The scan reads the window `PayloadWindow.of` allows, so every
 /// word it asks about lies inside the member the tag activates; each naturally aligned word of that
 /// window is decoded with Air's own ref encoding, and asking the walk about that candidate is what
 /// separates a real miss from a coincidence: an interned type or constant fails the decoding, and a
@@ -9108,7 +9131,7 @@ fn scanMissedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         const bytes = std.mem.asBytes(&datas[inst_idx]);
-        const payload_len = payloadWindow(tagOf(sema, user), bytes.len);
+        const payload_len = PayloadWindow.of(tagOf(sema, user), bytes.len);
         var offset: usize = 0;
         while (offset + @sizeOf(Air.Inst.Ref) <= payload_len) : (offset += @alignOf(Air.Inst.Ref)) {
             const raw = std.mem.bytesToValue(u32, bytes[offset..][0..@sizeOf(Air.Inst.Ref)]);
@@ -9201,8 +9224,8 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
     for (plan.suspend_points.items) |suspend_point| {
         if (!body_tree.body_of.contains(suspend_point)) return "suspend point outside every tabled body";
     }
-    for (body_tree.yield_sites.items) |yield_pos| {
-        if (!plan.cont_label.contains(yield_pos.inst)) return "body-tree yield without a continuation label";
+    for (body_tree.yield_sites.items) |yield_site| {
+        if (!plan.cont_label.contains(yield_site.inst)) return "body-tree yield without a continuation label";
     }
     // Edge resolution: a break names its container's join, a continue names the loop body it
     // jumps back to, and a non-noreturn child body falls through to its owner's join. Anything
@@ -9317,9 +9340,11 @@ fn targetAcceptsCalleeResult(
 
 /// The continuation shape that makes a call site's cancel guard redundant.
 const CallTailShape = union(enum) {
-    /// A `ret`/`ret_safe` names the call site directly. `zero_width` admits the same shape for a
-    /// result with no runtime bits, where `emitRet` stores nothing and the return is the exit jump.
-    direct_return: bool,
+    /// A `ret`/`ret_safe` names the call site directly and delivers a result with runtime bits.
+    direct_return,
+    /// A `ret`/`ret_safe` names the call site directly for a result with no runtime bits: `emitRet`
+    /// stores nothing, so the trailing `ret_load` is the emitter's nothing-to-do arm.
+    zero_width_direct_return,
     /// The call result's only consumer is this store, which the child fills itself, followed by a
     /// `ret_load`. The store carries no code (`PlanTables.store_filled`) and the load is the
     /// emitter's nothing-to-do arm, so the tail is the same exit jump as a direct return.
@@ -9330,10 +9355,10 @@ const CallTailShape = union(enum) {
 /// or null when the site is not one of the admitted pure-return shapes. The zero-width case has no
 /// `call_result_target` (there is no location to deliver), so it is named by its own table.
 fn callTailShape(tables: *const PlanTables, site: Air.Inst.Index) ?CallTailShape {
-    if (tables.zero_width_calls.contains(site)) return .{ .direct_return = true };
+    if (tables.zero_width_calls.contains(site)) return .zero_width_direct_return;
     const target = tables.call_result_target.get(site) orelse return null;
     return switch (target) {
-        .result => .{ .direct_return = false },
+        .result => .direct_return,
         .store => |store_inst| if (tables.store_filled.contains(store_inst))
             .{ .store_then_ret_load = store_inst }
         else
@@ -9344,7 +9369,7 @@ fn callTailShape(tables: *const PlanTables, site: Air.Inst.Index) ?CallTailShape
 
 /// Whether the members after a call site, in the body that holds it, reach the function exit
 /// without running anything the caller would have to cut on a cancel. The scan skips members the
-/// emitter lays down no code for and accepts exactly the two forms `CallTailShape` names. Anything
+/// emitter lays down no code for and accepts exactly the forms `CallTailShape` names. Anything
 /// else -- a store, an alloc, a call, arithmetic, a container, a suspend point, a native trap, or
 /// running off the body's end into a join -- is not a pure return and keeps the guard.
 fn callContinuationIsPureReturn(
@@ -9383,10 +9408,10 @@ fn callContinuationIsPureReturn(
                     if (store_seen or member != want) return false;
                     store_seen = true;
                 },
-                .direct_return => return false,
+                .direct_return, .zero_width_direct_return => return false,
             },
             .ret, .ret_safe => switch (shape) {
-                .direct_return => {
+                .direct_return, .zero_width_direct_return => {
                     // The return must name the site itself, including a zero-width result: a return
                     // of some other value would deliver that value on the skipped path instead of
                     // running the site's pure exit, which is a tail the guard still has to cut.
@@ -9397,7 +9422,8 @@ fn callContinuationIsPureReturn(
                 .store_then_ret_load => return false,
             },
             .ret_load => switch (shape) {
-                .direct_return => |zero_width| return zero_width,
+                .direct_return => return false,
+                .zero_width_direct_return => return true,
                 .store_then_ret_load => return store_seen,
             },
             else => return false,
@@ -9469,7 +9495,7 @@ fn tabledBodyRef(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) Bo
 /// `@task()` or a labeled switch inside a `defer` was refused for exactly that reason. The
 /// indexes are sorted so the numbering is the one the old whole-array scan produced, unchanged
 /// wherever the two agree on the set.
-fn collectBodyTagged(
+fn collectTaggedMembers(
     sema: *const Sema,
     body_tree: *const BodyTree,
     want: Air.Inst.Tag,
@@ -9537,9 +9563,9 @@ const Emitter = struct {
     /// Label cursor for the continuation that follows a suspend point inside its own body; these
     /// are local to the flat body and never enter the dispatch table.
     next_label: u32,
-    /// The body under construction: instructions in the order this emission lays them down. The
-    /// walk appends, and nothing reads it until the finished body is handed back.
-    body: std.ArrayListUnmanaged(Air.Inst.Index),
+    /// The emitted body under construction: instructions in the order this emission lays them down.
+    /// The walk appends, and nothing reads it until the finished body is handed back.
+    emitted_body: std.ArrayListUnmanaged(Air.Inst.Index),
     /// Cancel cleanups this emission spliced onto a site's cancel arm. The plan's success path
     /// compares the count against the cleanup bodies the body tree tabled (see the wiring contract
     /// there); a cleanup tabled but never spliced would silently skip the defers live at its site.
@@ -9574,12 +9600,12 @@ const Emitter = struct {
     /// The member hook in `emitBody` does this while walking a body; a stand-in the lowering
     /// created is not a member, so its reads have to travel with it.
     fn appendWithReads(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
-        if (self.loads_by_user.get(inst)) |loads| try self.body.appendSlice(self.gpa, loads.items);
-        try self.body.append(self.gpa, inst);
+        if (self.loads_by_user.get(inst)) |loads| try self.emitted_body.appendSlice(self.gpa, loads.items);
+        try self.emitted_body.append(self.gpa, inst);
     }
 
     fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
-        try self.body.append(self.gpa, try self.writer.appendZLabel(id));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id));
     }
 
     /// Lay down every call site's yielded edge: store its resume ordinal, then join the shared
@@ -9590,11 +9616,11 @@ const Emitter = struct {
     fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
         for (self.pending_yield_edges.items) |edge| {
             try self.emitLabel(edge.label);
-            try self.body.append(self.gpa, try self.writer.appendStore(
+            try self.emitted_body.append(self.gpa, try self.writer.appendStore(
                 self.frame_access.pc_ptr_inst.toRef(),
                 edge.pc_value,
             ));
-            try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
         }
     }
 
@@ -9611,19 +9637,19 @@ const Emitter = struct {
     /// and appending it again from a body that already holds it (the entry body is `emitted_body`) would
     /// put one instruction in the
     /// list twice, which the emitter verifier rejects.
-    const SlotAccess = struct { ptr: Air.Inst.Index, needs_append: bool };
+    const SlotAccess = struct { ptr_inst: Air.Inst.Index, needs_append: bool };
 
     /// Pointer to a value container's own slot: the entry-zone alloca when the container's writes
     /// and reads share one segment, otherwise the frame slot. The slot list is built with the frame,
     /// and every non-void container reachable from the walk is in one list or the other, so a miss in
     /// both is an invariant break.
     fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
-        if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr = alloc_inst, .needs_append = false };
+        if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr_inst = alloc_inst, .needs_append = false };
         const slot = self.tables.value_container_slot.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
         const container_ty = dataOf(self.sema, container_inst).ty_pl.ty.toType();
         const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, container_ty)).toIntern());
         const field_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
-        return .{ .ptr = field_ptr, .needs_append = true };
+        return .{ .ptr_inst = field_ptr, .needs_append = true };
     }
 
     /// The entry-zone alloca a loop switch keeps its operand in, named through the `switch_dispatch`
@@ -9648,7 +9674,7 @@ const Emitter = struct {
         if (self.tables.call_result_slot.get(z_inst)) |slot| {
             const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
-            try self.body.append(self.gpa, slot_ptr);
+            try self.emitted_body.append(self.gpa, slot_ptr);
             return slot_ptr.toRef();
         }
         // A dispatch-fed result lands in the switch's own slot: the child's write is the store the
@@ -9662,8 +9688,8 @@ const Emitter = struct {
             .result => self.result_ptr.?.ref,
             .container => |container_inst| blk: {
                 const slot = try self.valueContainerPtr(container_inst);
-                if (slot.needs_append) try self.body.append(self.gpa, slot.ptr);
-                break :blk slot.ptr.toRef();
+                if (slot.needs_append) try self.emitted_body.append(self.gpa, slot.ptr_inst);
+                break :blk slot.ptr_inst.toRef();
             },
             // Read now, not at plan time: the prologue has redirected this destination at a
             // frame slot or the caller's result location, and the child writes straight there.
@@ -9708,16 +9734,16 @@ const Emitter = struct {
         const bool_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
         const task_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
         const task_cast = try self.writer.appendBitcast(task_ptr_ty_ref, self.task_arg_ref);
-        const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ty_ref, task_cast.toRef(), z_task_field_canceling);
+        const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ty_ref, task_cast.toRef(), TaskHeadLayout.canceling);
         const cancel_load = try self.writer.appendLoad(bool_ty_ref, cancel_ptr.toRef());
-        try self.body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
+        try self.emitted_body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
         const cleanup_body = self.body_tree.childBodyId(z_inst, .cleanup_body, .none);
         const cancel_label = if (cleanup_body) |body_id|
             self.plan.body_label.items[body_id]
         else
             self.done_label;
         const cancel_hints: Air.ZCondBr.BranchHints = .{ .then_prong = .unlikely, .else_prong = .likely };
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(
+        try self.emitted_body.append(self.gpa, try self.writer.appendZCondBr(
             cancel_load.toRef(),
             cancel_label,
             cont_label,
@@ -9747,7 +9773,7 @@ const Emitter = struct {
         const task_ty = self.tables.task_ty orelse
             return .{ .failure = decodeAirFailure("body-walk-yield-task") };
         const yield_ty = dataOf(self.sema, inst).ty_op.ty.toType();
-        const state_ty = task_ty.fieldType(z_task_field_state, self.pt.zcu);
+        const state_ty = task_ty.fieldType(TaskHeadLayout.state, self.pt.zcu);
         const task_ptr = try self.writer.appendBitcast(
             Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
             self.task_arg_ref,
@@ -9755,12 +9781,12 @@ const Emitter = struct {
         const state_ptr_inst = try self.writer.appendFieldPtr(
             Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
             task_ptr.toRef(),
-            z_task_field_state,
+            TaskHeadLayout.state,
         );
         const yield_ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
         // The resuming payload is the state union's resuming variant; the head check that every
         // lowered body runs proves the constant still names it.
-        const payload_ptr = try self.writer.appendFieldPtr(yield_ptr_ty_ref, state_ptr_inst.toRef(), z_state_resuming);
+        const payload_ptr = try self.writer.appendFieldPtr(yield_ptr_ty_ref, state_ptr_inst.toRef(), TaskStateIndex.resuming);
         const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
         const slot_ptr = try self.writer.appendFieldPtr(
             yield_ptr_ty_ref,
@@ -9768,7 +9794,7 @@ const Emitter = struct {
             slot,
         );
         const slot_store = try self.writer.appendStore(slot_ptr.toRef(), payload_load.toRef());
-        try self.body.appendSlice(self.gpa, &.{
+        try self.emitted_body.appendSlice(self.gpa, &.{
             task_ptr, state_ptr_inst, payload_ptr, payload_load, slot_ptr, slot_store,
         });
         return .{ .ok = {} };
@@ -9792,22 +9818,22 @@ const Emitter = struct {
         const child_slot_ty = self.child_slot_ty orelse
             return .{ .failure = decodeAirFailure("call-child") };
         const child_mut_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, child_slot_ty)).toIntern());
-        const child_mut_site_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_frame_ty)).toIntern());
-        const setup_begin = self.body.items.len;
+        const child_mut_site_ref = Air.internedToRef((try naturalPtrType(self.pt, site.frame_ty)).toIntern());
+        const setup_begin = self.emitted_body.items.len;
         const setup_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
         const setup_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_ptr.toRef());
         // The callee's frame, so the pc slot width comes from the callee's own layout.
-        const child_pc_ty = site.child_frame_ty.fieldType(z_frame_field_pc, self.pt.zcu);
+        const child_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, self.pt.zcu);
         const setup_pc_ptr = try self.writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(self.pt, child_pc_ty)).toIntern()),
             setup_typed.toRef(),
-            z_frame_field_pc,
+            FrameLayout.pc,
         );
         const setup_pc_store = try self.writer.appendStore(
             setup_pc_ptr.toRef(),
             Air.internedToRef((try self.pt.intValue(child_pc_ty, 0)).toIntern()),
         );
-        try self.body.appendSlice(self.gpa, &.{ setup_ptr, setup_typed, setup_pc_ptr, setup_pc_store });
+        try self.emitted_body.appendSlice(self.gpa, &.{ setup_ptr, setup_typed, setup_pc_ptr, setup_pc_store });
         {
             // One store per declared runtime parameter that has a slot, in declaration order (the same
             // rule the callee's `.arg` sequence follows, see `paramNeedsSlot`). `slot_pos` counts slots
@@ -9819,17 +9845,17 @@ const Emitter = struct {
                 const param_ptr = try self.writer.appendFieldPtr(
                     Air.internedToRef((try naturalPtrType(self.pt, arg.param_ty)).toIntern()),
                     setup_typed.toRef(),
-                    z_frame_field_param_base + slot_pos,
+                    FrameLayout.param_base + slot_pos,
                 );
                 const param_store = try self.writer.appendStore(param_ptr.toRef(), arg.ref);
                 logAllocStore(self.sema, arg.ref, .call_param);
-                try self.body.appendSlice(self.gpa, &.{ param_ptr, param_store });
+                try self.emitted_body.appendSlice(self.gpa, &.{ param_ptr, param_store });
                 slot_pos += 1;
             }
             // Prologue coverage for the child frame: the program counter and every parameter slot are
             // written here, before the call. A resume re-enters past this setup at the continuation
             // label, so the slots it reads back hold the values written on the first drive.
-            assertFramePrologueSlotsWritten(self.sema, self.body.items[setup_begin..], setup_typed.toRef(), site.child_frame_ty, slot_pos, "child call");
+            assertFramePrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_typed.toRef(), site.frame_ty, slot_pos, "child call");
         }
         // The dynamic edge enters at the continuation, so the child frame pointer is derived
         // again on this side of the label instead of borrowing the setup's value.
@@ -9860,12 +9886,12 @@ const Emitter = struct {
         // call is unchanged.
         const task_ty = self.tables.task_ty orelse
             abortCompilation("child call without a task type", .{});
-        const entry_ty = task_ty.fieldType(z_task_field_entry, self.pt.zcu);
+        const entry_ty = task_ty.fieldType(TaskHeadLayout.entry, self.pt.zcu);
         const erased_callee = try self.writer.appendBitcast(
             Air.internedToRef(entry_ty.toIntern()),
             site.callee_ref,
         );
-        const call = try appendChildCall(
+        const call = try appendChildCallInst(
             self.pt,
             self.sema,
             &self.writer,
@@ -9887,10 +9913,10 @@ const Emitter = struct {
             .label = yield_edge_label,
             .pc_value = try self.resumePcRef(suspend_ordinal),
         });
-        try self.body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any, erased_callee });
-        if (result_any) |any| try self.body.append(self.gpa, any);
-        if (result_opt) |opt| try self.body.append(self.gpa, opt);
-        try self.body.appendSlice(self.gpa, &.{ call, cmp });
+        try self.emitted_body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any, erased_callee });
+        if (result_any) |any| try self.emitted_body.append(self.gpa, any);
+        if (result_opt) |opt| try self.emitted_body.append(self.gpa, opt);
+        try self.emitted_body.appendSlice(self.gpa, &.{ call, cmp });
         // The call either suspended the task or fell through with the child done. The done path
         // enters the continuation; a pure-return site skips its cancel guard, since both arms then
         // reach the shared done exit (see `collectCallTails`).
@@ -9900,7 +9926,7 @@ const Emitter = struct {
             self.next_label += 1;
             break :blk label;
         };
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(
+        try self.emitted_body.append(self.gpa, try self.writer.appendZCondBr(
             cmp.toRef(),
             yield_edge_label,
             guard_label,
@@ -9967,7 +9993,7 @@ const Emitter = struct {
                 try case_ranges.appendSlice(self.gpa, switch_case.ranges);
                 try case_hints.append(self.gpa, unwrapped.getHint(switch_case.idx));
             }
-            else_body_id = self.body_tree.childBodyId(inst, .switch_else, .none) orelse
+            else_body_id = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse
                 return .{ .failure = decodeAirFailure("body-walk-switch-else") };
             else_hint = unwrapped.getElseHint();
         }
@@ -10014,7 +10040,7 @@ const Emitter = struct {
             try self.loop_switch_head.put(self.gpa, inst, head_label);
             if (self.layout.loop_switch_stack.get(inst)) |slot_ptr| {
                 const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
-                try self.body.append(self.gpa, head);
+                try self.emitted_body.append(self.gpa, head);
                 try self.emitLabel(head_label);
                 const slot_ty = airViewOf(self.sema).typeOf(
                     switch_operand,
@@ -10024,7 +10050,7 @@ const Emitter = struct {
                     Air.internedToRef(slot_ty.toIntern()),
                     slot_ptr.toRef(),
                 );
-                try self.body.append(self.gpa, loaded);
+                try self.emitted_body.append(self.gpa, loaded);
                 switch_operand = loaded.toRef();
             } else {
                 // A zero-width operand took no slot, so the head holds no store and no load; the
@@ -10035,11 +10061,11 @@ const Emitter = struct {
         if (folded_case_body) |case_body| {
             // Straight to the case the operand's one value selects: a dispatch here would compare a
             // value with no bits, and every comparison it made would have come out true.
-            try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[case_body]));
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[case_body]));
         } else if (case_body_ids.items.len == 0) {
             // Nothing tests the operand, so the switch is the else path itself. A plain switch with
             // only an else body and a loop switch whose case list is empty both land here.
-            try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
         } else {
             // Both tags use one `switch_br`: a regular switch reads its operand where it stands,
             // and a loop switch reads the load the head laid down. The head's back edge makes the
@@ -10061,7 +10087,7 @@ const Emitter = struct {
                 range_cursor += range_count;
             }
             const else_jump = try self.writer.appendZBr(self.plan.body_label.items[else_body_id]);
-            try self.body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, else_jump, else_hint));
+            try self.emitted_body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, else_jump, else_hint));
         }
         for (case_body_ids.items) |case_body| {
             if ((try self.emitBody(case_body, join)).failureOrNull()) |failure|
@@ -10109,7 +10135,7 @@ const Emitter = struct {
         while (members_cursor.next()) |inst| {
             // A cross-suspend value is read back right where it is used: the load stands in the
             // same body as the use, which no arm or join can route around.
-            if (self.loads_by_user.get(inst)) |loads| try self.body.appendSlice(self.gpa, loads.items);
+            if (self.loads_by_user.get(inst)) |loads| try self.emitted_body.appendSlice(self.gpa, loads.items);
             const inst_tag = tagOf(self.sema, inst);
             switch (inst_tag) {
                 .arg => {},
@@ -10121,13 +10147,13 @@ const Emitter = struct {
                 // is asserted with the tag sets, where it fails the build instead of vanishing from
                 // a ReleaseFast one.
                 .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline => {},
-                .dbg_stmt, .dbg_empty_stmt => try self.body.append(self.gpa, inst),
+                .dbg_stmt, .dbg_empty_stmt => try self.emitted_body.append(self.gpa, inst),
                 // Frame framing: the prologue redirected every use at a slot pointer (or the
                 // caller's result location), so the originals carry no code of their own. A local
                 // the promotion decision left on the stack is the exception: nothing else defines
                 // its storage, so its `alloc` is laid down here, where its uses run.
                 .alloc => {
-                    if (self.layout.local_stack.contains(inst)) try self.body.append(self.gpa, inst);
+                    if (self.layout.local_stack.contains(inst)) try self.emitted_body.append(self.gpa, inst);
                 },
                 .ret_ptr => {},
                 .block => {
@@ -10181,7 +10207,7 @@ const Emitter = struct {
                 // A store whose value a call site already delivered into that destination: the
                 // child wrote it, so the store itself carries no code.
                 .store, .store_safe => {
-                    if (!self.tables.store_filled.contains(inst)) try self.body.append(self.gpa, inst);
+                    if (!self.tables.store_filled.contains(inst)) try self.emitted_body.append(self.gpa, inst);
                 },
                 else => {
                     // The fallback that keeps "every input instruction is answered for" true even
@@ -10197,7 +10223,7 @@ const Emitter = struct {
                     // Reaching the fallback would mean the pass believes someone else will handle
                     // it, and nobody was told -- the instruction travels to the backend as if it
                     // were a leaf. That line is held by `work/tools/gates/check-tag-placement.py`: every
-                    // tag in `non_register_tags` needs an arm of its own or a name in this arm's
+                    // tag in `TagSets.non_register` needs an arm of its own or a name in this arm's
                     // refusal list, and the check names the ones it finds missing.
                     if (isContainerTag(tagOf(self.sema, inst))) {
                         return .{ .failure = decodeAirFailureFmt(
@@ -10215,7 +10241,7 @@ const Emitter = struct {
                             // are dead. Lowering verbatim keeps the distinction the backend draws:
                             // a trap aborts, and an unreachable path is UB rather than a quiet
                             // return into the driver.
-                            try self.body.append(self.gpa, inst);
+                            try self.emitted_body.append(self.gpa, inst);
                             return .{ .ok = {} };
                         },
                         .inferred_alloc,
@@ -10232,10 +10258,10 @@ const Emitter = struct {
                             ) };
                         },
                         else => {
-                            try self.body.append(self.gpa, inst);
+                            try self.emitted_body.append(self.gpa, inst);
                             // A cross-suspend definition parks itself right here, while its value
                             // is in hand and no path has left the definition behind yet.
-                            if (self.store_by_def.get(inst)) |store| try self.body.append(self.gpa, store);
+                            if (self.store_by_def.get(inst)) |store| try self.emitted_body.append(self.gpa, store);
                         },
                     }
                 },
@@ -10245,7 +10271,7 @@ const Emitter = struct {
         // has none: a fall-through there simply continues into the tail the caller appends right
         // after the body, so nothing needs to be branched to.
         const target = join orelse return .{ .ok = {} };
-        try self.body.append(self.gpa, try self.writer.appendZBr(target));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
         return .{ .ok = {} };
     }
 
@@ -10276,7 +10302,7 @@ const Emitter = struct {
             self.plan.body_label.items[else_id],
             .{ .then_prong = source_hints.true, .else_prong = source_hints.false },
         );
-        try self.body.append(self.gpa, branch);
+        try self.emitted_body.append(self.gpa, branch);
         if ((try self.emitBody(then_id, join)).failureOrNull()) |failure|
             return .{ .failure = failure };
         if ((try self.emitBody(else_id, join)).failureOrNull()) |failure|
@@ -10303,14 +10329,14 @@ const Emitter = struct {
         // them rather than through the member hook in the member loop.
         try self.appendWithReads(lowered.flag);
         try self.appendWithReads(lowered.payload);
-        if (self.store_by_def.get(lowered.payload)) |store| try self.body.append(self.gpa, store);
+        if (self.store_by_def.get(lowered.payload)) |store| try self.emitted_body.append(self.gpa, store);
         const branch = try self.writer.appendZCondBr(
             lowered.flag.toRef(),
             cont,
             self.plan.body_label.items[try_body_id],
             .{},
         );
-        try self.body.append(self.gpa, branch);
+        try self.emitted_body.append(self.gpa, branch);
         if ((try self.emitBody(try_body_id, try_join)).failureOrNull()) |failure|
             return .{ .failure = failure };
         try self.emitLabel(try_join);
@@ -10347,10 +10373,10 @@ const Emitter = struct {
         const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_inst.toRef(), pc_value);
         // The constant needs no instruction of its own, exactly as the entry store does not: the
         // store carries it as an operand ref.
-        try self.body.appendSlice(self.gpa, &.{pc_store});
+        try self.emitted_body.appendSlice(self.gpa, &.{pc_store});
         // The park path leaves the body; the values a later segment reads are read where they are
         // used, on either path.
-        try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
         try self.emitLabel(continuation_label);
         // Only a frame slot is filled here: a directly placed value is read where the driver left
         // it, so there is nothing to save.
@@ -10366,7 +10392,7 @@ const Emitter = struct {
         const loop_inst = dataOf(self.sema, inst).repeat.loop_inst;
         const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse
             return .{ .failure = decodeAirFailure("body-walk-repeat") };
-        try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[loop_body_id]));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[loop_body_id]));
         return .{ .ok = {} };
     }
 
@@ -10384,18 +10410,18 @@ const Emitter = struct {
                 false;
             if (!from_suspend) {
                 const slot = try self.valueContainerPtr(target_block);
-                const store = try self.writer.appendStore(slot.ptr.toRef(), br_data.operand);
+                const store = try self.writer.appendStore(slot.ptr_inst.toRef(), br_data.operand);
                 logAllocStore(self.sema, br_data.operand, .block_value);
                 if (slot.needs_append) {
-                    try self.body.appendSlice(self.gpa, &.{ slot.ptr, store });
+                    try self.emitted_body.appendSlice(self.gpa, &.{ slot.ptr_inst, store });
                 } else {
-                    try self.body.append(self.gpa, store);
+                    try self.emitted_body.append(self.gpa, store);
                 }
             }
         }
         const target = self.plan.after_label.get(target_block) orelse
             return .{ .failure = decodeAirFailure("body-walk-br-join") };
-        try self.body.append(self.gpa, try self.writer.appendZBr(target));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
         return .{ .ok = {} };
     }
 
@@ -10426,16 +10452,16 @@ const Emitter = struct {
                     return .{ .failure = decodeAirFailure("body-walk-ret-result") };
                 const store = try self.writer.appendStore(result_ptr.ref, operand);
                 logAllocStore(self.sema, operand, .ret_deliver);
-                try self.body.append(self.gpa, store);
+                try self.emitted_body.append(self.gpa, store);
             }
         } else {
             const result_ptr = self.result_ptr orelse
                 return .{ .failure = decodeAirFailure("body-walk-ret-result") };
             const store = try self.writer.appendStore(result_ptr.ref, operand);
             logAllocStore(self.sema, operand, .ret_deliver);
-            try self.body.append(self.gpa, store);
+            try self.emitted_body.append(self.gpa, store);
         }
-        try self.body.append(self.gpa, try self.writer.appendZBr(self.done_label));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label));
         return .{ .ok = {} };
     }
 
@@ -10452,7 +10478,7 @@ const Emitter = struct {
         if (self.tables.store_filled.contains(inst)) {
             // The operand is the call result the child wrote straight into the slot this dispatch
             // would store into, so the value the head reads next already stands there.
-            try self.body.append(self.gpa, try self.writer.appendZBr(head_label));
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
             return .{ .ok = {} };
         }
         if (self.layout.loop_switch_stack.get(br.block_inst)) |slot_ptr| {
@@ -10463,14 +10489,14 @@ const Emitter = struct {
                     return .{ .failure = decodeAirFailure("body-walk-dispatch-operand") };
                 }
             }
-            try self.body.appendSlice(self.gpa, &.{
+            try self.emitted_body.appendSlice(self.gpa, &.{
                 try self.writer.appendStore(slot_ptr.toRef(), br.operand),
                 try self.writer.appendZBr(head_label),
             });
         } else {
             // A zero-width switch took no slot, so the re-dispatch carries nothing: the head it
             // returns to holds no comparison, and the branch is the whole instruction.
-            try self.body.append(self.gpa, try self.writer.appendZBr(head_label));
+            try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
         }
         return .{ .ok = {} };
     }
@@ -10609,33 +10635,33 @@ const DefinitionVisibility = struct {
     sema: *const Sema,
     /// Laid-down position of every body instruction; anything else reads as absent.
     pos_of: *const InstTable,
-    pos_block: []const u32,
+    block_of_pos: []const u32,
     /// Dominator-tree preorder intervals (`dominatorIntervals`); an unreachable block keeps the
     /// sentinel, so no interval test can match it.
-    tin: []const u32,
-    tout: []const u32,
+    enter: []const u32,
+    exit: []const u32,
     reachable: *const std.DynamicBitSetUnmanaged,
     at_block: u32,
     at_pos: u32,
 
     fn contains(visibility: DefinitionVisibility, inst: Air.Inst.Index) bool {
         const pos = visibility.pos_of.get(inst) orelse return false;
-        const def_block = visibility.pos_block[pos];
+        const def_block = visibility.block_of_pos[pos];
         if (def_block == visibility.at_block) {
             if (pos >= visibility.at_pos) return false;
             return tagOf(visibility.sema, inst) != .z_label;
         }
         if (!visibility.reachable.isSet(visibility.at_block)) return true;
         if (!visibility.reachable.isSet(def_block)) return false;
-        return visibility.tin[def_block] <= visibility.tin[visibility.at_block] and
-            visibility.tout[visibility.at_block] <= visibility.tout[def_block];
+        return visibility.enter[def_block] <= visibility.enter[visibility.at_block] and
+            visibility.exit[visibility.at_block] <= visibility.exit[def_block];
     }
 };
 
 /// Preorder intervals of the dominator tree over `block_count` blocks whose paths are
 /// `edges[edge_start[block]..edge_start[block + 1]]`, plus the blocks the entry reaches. A
 /// visibility question needs "does D dominate B", which the intervals answer as
-/// `tin[D] <= tin[B] and tout[B] <= tout[D]`; the tree answers every candidate from the intervals.
+/// `enter[D] <= enter[B] and exit[B] <= exit[D]`; the tree answers every candidate from the intervals.
 /// A per-block reachability pass would rescan every block for every candidate dominator, which is
 /// the cost the tree removes.
 ///
@@ -10648,13 +10674,13 @@ fn dominatorIntervals(
     block_count: u32,
     edges: []const u32,
     edge_start: []const u32,
-    tin: []u32,
-    tout: []u32,
+    enter: []u32,
+    exit: []u32,
 ) !std.DynamicBitSetUnmanaged {
     const unset: u32 = std.math.maxInt(u32);
     const count: usize = block_count;
-    @memset(tin, unset);
-    @memset(tout, unset);
+    @memset(enter, unset);
+    @memset(exit, unset);
     // Depth first from the entry: the postorder it leaves behind read backwards is the reverse
     // postorder the dominator walk wants, and the same walk marks every block the entry reaches.
     var reachable = try std.DynamicBitSetUnmanaged.initEmpty(gpa, count);
@@ -10756,7 +10782,7 @@ fn dominatorIntervals(
         cursor[idom[block]] += 1;
     }
     var timer: u32 = 0;
-    tin[0] = timer;
+    enter[0] = timer;
     timer += 1;
     try frames.append(gpa, .{ .block = 0, .edge = child_start[0] });
     while (frames.items.len != 0) {
@@ -10765,11 +10791,11 @@ fn dominatorIntervals(
         if (frame.edge < child_start[block + 1]) {
             const next = children[frame.edge];
             frame.edge += 1;
-            tin[next] = timer;
+            enter[next] = timer;
             timer += 1;
             try frames.append(gpa, .{ .block = next, .edge = child_start[next] });
         } else {
-            tout[block] = timer - 1;
+            exit[block] = timer - 1;
             frames.items.len -= 1;
         }
     }
@@ -10790,51 +10816,51 @@ fn intersectDominators(a_in: u32, b_in: u32, idom: []const u32, rpo_index: []con
 
 test "the dominator intervals answer dominance over a diamond" {
     const gpa = std.testing.allocator;
-    // The visibility test asks `tin[D] <= tin[B] and tout[B] <= tout[D]`, so the answer is checked
+    // The visibility test asks `enter[D] <= enter[B] and exit[B] <= exit[D]`, so the answer is checked
     // through that relation rather than through the numbering the walk happens to produce.
     const Dom = struct {
-        fn holds(tin: []const u32, tout: []const u32, dominator: u32, block: u32) bool {
-            return tin[dominator] <= tin[block] and tout[block] <= tout[dominator];
+        fn holds(enter: []const u32, exit: []const u32, dominator: u32, block: u32) bool {
+            return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
         }
     };
     // 0 -> 1, 0 -> 2, 1 -> 3, 2 -> 3
     const edges = [_]u32{ 1, 2, 3, 3 };
     const edge_start = [_]u32{ 0, 2, 3, 4, 4 };
-    var tin: [4]u32 = undefined;
-    var tout: [4]u32 = undefined;
-    var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &tin, &tout);
+    var enter: [4]u32 = undefined;
+    var exit: [4]u32 = undefined;
+    var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &enter, &exit);
     defer reachable.deinit(gpa);
     for (0..4) |block| try std.testing.expect(reachable.isSet(block));
     // The entry dominates every block; neither arm dominates the join, and neither dominates the
     // other arm -- the two claims a one-pass walk over reverse postorder would also get right.
-    for (0..4) |block| try std.testing.expect(Dom.holds(&tin, &tout, 0, @intCast(block)));
-    try std.testing.expect(!Dom.holds(&tin, &tout, 1, 3));
-    try std.testing.expect(!Dom.holds(&tin, &tout, 2, 3));
-    try std.testing.expect(!Dom.holds(&tin, &tout, 1, 2));
-    try std.testing.expect(!Dom.holds(&tin, &tout, 2, 1));
+    for (0..4) |block| try std.testing.expect(Dom.holds(&enter, &exit, 0, @intCast(block)));
+    try std.testing.expect(!Dom.holds(&enter, &exit, 1, 3));
+    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 3));
+    try std.testing.expect(!Dom.holds(&enter, &exit, 1, 2));
+    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 1));
 }
 
 test "a back edge and a self loop leave the loop body under its header" {
     const gpa = std.testing.allocator;
     const Dom = struct {
-        fn holds(tin: []const u32, tout: []const u32, dominator: u32, block: u32) bool {
-            return tin[dominator] <= tin[block] and tout[block] <= tout[dominator];
+        fn holds(enter: []const u32, exit: []const u32, dominator: u32, block: u32) bool {
+            return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
         }
     };
     // 0 -> 1, 1 -> 2, 2 -> 1 (back edge), 2 -> 2 (self loop), 2 -> 3
     const edges = [_]u32{ 1, 2, 1, 2, 3 };
     const edge_start = [_]u32{ 0, 1, 2, 5, 5 };
-    var tin: [4]u32 = undefined;
-    var tout: [4]u32 = undefined;
-    var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &tin, &tout);
+    var enter: [4]u32 = undefined;
+    var exit: [4]u32 = undefined;
+    var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &enter, &exit);
     defer reachable.deinit(gpa);
     for (0..4) |block| try std.testing.expect(reachable.isSet(block));
-    try std.testing.expect(Dom.holds(&tin, &tout, 0, 3));
+    try std.testing.expect(Dom.holds(&enter, &exit, 0, 3));
     // The header dominates the body and everything the body reaches.
-    try std.testing.expect(Dom.holds(&tin, &tout, 1, 2));
-    try std.testing.expect(Dom.holds(&tin, &tout, 1, 3));
+    try std.testing.expect(Dom.holds(&enter, &exit, 1, 2));
+    try std.testing.expect(Dom.holds(&enter, &exit, 1, 3));
     // The body does not dominate the header: the entry reaches it without going through the body.
-    try std.testing.expect(!Dom.holds(&tin, &tout, 2, 1));
+    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 1));
 }
 
 test "an unreachable block keeps the sentinel so no interval test matches it" {
@@ -10842,19 +10868,19 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
     // 0 -> 1; block 2 has no predecessor at all.
     const edges = [_]u32{1};
     const edge_start = [_]u32{ 0, 1, 1, 1 };
-    var tin: [3]u32 = undefined;
-    var tout: [3]u32 = undefined;
-    var reachable = try dominatorIntervals(gpa, 3, &edges, &edge_start, &tin, &tout);
+    var enter: [3]u32 = undefined;
+    var exit: [3]u32 = undefined;
+    var reachable = try dominatorIntervals(gpa, 3, &edges, &edge_start, &enter, &exit);
     defer reachable.deinit(gpa);
     try std.testing.expect(reachable.isSet(0));
     try std.testing.expect(reachable.isSet(1));
     try std.testing.expect(!reachable.isSet(2));
-    try std.testing.expectEqual(std.math.maxInt(u32), tin[2]);
-    try std.testing.expectEqual(std.math.maxInt(u32), tout[2]);
+    try std.testing.expectEqual(std.math.maxInt(u32), enter[2]);
+    try std.testing.expectEqual(std.math.maxInt(u32), exit[2]);
     // `DefinitionVisibility` consults `reachable` before the intervals, so the sentinel never decides a
     // question on its own; this pins that it cannot answer `true` by accident either way.
-    try std.testing.expect(!(tin[2] <= tin[1] and tout[1] <= tout[2]));
-    try std.testing.expect(!(tin[1] <= tin[2] and tout[2] <= tout[1]));
+    try std.testing.expect(!(enter[2] <= enter[1] and exit[1] <= exit[2]));
+    try std.testing.expect(!(enter[1] <= enter[2] and exit[2] <= exit[1]));
 }
 
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
@@ -10879,8 +10905,8 @@ fn checkEmittedBody(
     if (body.len == 0) return .{ .ok = {} };
     var starts: std.ArrayListUnmanaged(u32) = .empty;
     defer starts.deinit(gpa);
-    var pos_block = try gpa.alloc(u32, body.len);
-    defer gpa.free(pos_block);
+    var block_of_pos = try gpa.alloc(u32, body.len);
+    defer gpa.free(block_of_pos);
     var label_block: std.AutoHashMapUnmanaged(u32, u32) = .empty;
     defer label_block.deinit(gpa);
     const view = airViewOf(sema);
@@ -10890,7 +10916,7 @@ fn checkEmittedBody(
         const tag = tagOf(sema, inst);
         if (tag == .z_label and pos != 0) try starts.append(gpa, @intCast(pos));
         const block: u32 = @intCast(starts.items.len - 1);
-        pos_block[pos] = block;
+        block_of_pos[pos] = block;
         if (tag == .z_label) {
             const id = view.extraData(Air.ZLabel, dataOf(sema, inst).ty_pl.payload).data.id;
             // Two labels sharing one id would have the second silently replace the first, and every
@@ -10989,11 +11015,11 @@ fn checkEmittedBody(
         try collectBlockTargets(sema, body, starts.items, &label_block, @intCast(block), gpa, &edges);
     }
     edge_start[block_count] = @intCast(edges.items.len);
-    const tin = try gpa.alloc(u32, block_count);
-    defer gpa.free(tin);
-    const tout = try gpa.alloc(u32, block_count);
-    defer gpa.free(tout);
-    var reachable = try dominatorIntervals(gpa, block_count, edges.items, edge_start, tin, tout);
+    const enter = try gpa.alloc(u32, block_count);
+    defer gpa.free(enter);
+    const exit = try gpa.alloc(u32, block_count);
+    defer gpa.free(exit);
+    var reachable = try dominatorIntervals(gpa, block_count, edges.items, edge_start, enter, exit);
     defer reachable.deinit(gpa);
     // Walk every block with the definitions visible at each instruction: the ones in blocks that
     // dominate it, plus the ones already laid down in the block itself. Each block hands the walk
@@ -11006,9 +11032,9 @@ fn checkEmittedBody(
         var visibility = DefinitionVisibility{
             .sema = sema,
             .pos_of = &pos_of,
-            .pos_block = pos_block,
-            .tin = tin,
-            .tout = tout,
+            .block_of_pos = block_of_pos,
+            .enter = enter,
+            .exit = exit,
             .reachable = &reachable,
             .at_block = @intCast(block),
             .at_pos = @intCast(lo),
@@ -11061,7 +11087,7 @@ fn checkEmittedBody(
                     }
                     const def = pos_of.get(candidate);
                     const def_pos: u32 = def orelse @intCast(body.len);
-                    const def_block: u32 = if (def) |at| pos_block[at] else std.math.maxInt(u32);
+                    const def_block: u32 = if (def) |at| block_of_pos[at] else std.math.maxInt(u32);
                     log.debug("verify-dominance: def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
                         def_pos, pos, def_block, block,
                     });
@@ -11164,7 +11190,7 @@ fn assertHiddenRegionsStayTyped(
     const zcu = sema.pt.zcu;
     const ip = &zcu.intern_pool;
     const view = airViewOf(sema);
-    const state_ty: ?Type = if (task_ty) |head| head.fieldType(z_task_field_state, zcu) else null;
+    const state_ty: ?Type = if (task_ty) |head| head.fieldType(TaskHeadLayout.state, zcu) else null;
     for (body) |inst| {
         const tag = tagOf(sema, inst);
         const dest: Air.Inst.Ref = switch (tag) {
@@ -11310,7 +11336,7 @@ const PlanSession = struct {
             .graph = .{ .gpa = pt.zcu.gpa },
         };
         // Last, once the fields it borrows exist.
-        session.emission_order = session.emissionOrder();
+        session.emission_order = session.newEmissionOrder();
     }
 
     fn allocator(session: *const PlanSession) std.mem.Allocator {
@@ -11349,12 +11375,12 @@ const PlanSession = struct {
         session.spill.total_count = 0;
         session.graph.deinit();
         session.graph = .{ .gpa = gpa };
-        session.emission_order = session.emissionOrder();
+        session.emission_order = session.newEmissionOrder();
     }
 
     /// The emission order borrows the plan's lowered-try table, so a rebuild points it at the plan
     /// that owns that table at that moment.
-    fn emissionOrder(session: *PlanSession) EmissionOrder {
+    fn newEmissionOrder(session: *PlanSession) EmissionOrder {
         return .{
             .sema = session.sema,
             .body_tree = &session.body_tree,
@@ -11386,7 +11412,9 @@ fn buildPlan(
             return .{ .failure = .{ .internal = .{ .check = .{ .body_tree_audit = body_tree.audit } } } };
         } else {
             const shape: Failure.Shape = switch (body_tree.reason) {
-                .nest_depth => .nesting_limit,
+                // The reason and the user-facing shape name the same fact; the switch stays exhaustive
+                // so a second reason cannot reach the report without a mapping.
+                .nesting_limit => .nesting_limit,
                 .none => abortCompilation("body-tree walk failed without a cause", .{}),
             };
             return .{ .failure = .{ .shape = shape } };
@@ -11727,12 +11755,12 @@ const PlanTables = struct {
         {
             var call_site_it = self.call_site_of.keyIterator();
             while (call_site_it.next()) |z_inst| {
-                const z_inst_site = self.call_site_of.get(z_inst.*).?;
+                const site = self.call_site_of.get(z_inst.*).?;
                 // A result with no runtime bits needs neither a location nor a slot: the child never
                 // writes one (its own `ret` names a value, not storage) and every reader names the
                 // type's one value, whatever shape it has. The z instruction still drives the child, so it
                 // stays a suspend point; only its value stops being storage.
-                if (!z_inst_site.callee_result_ty.hasRuntimeBits(zcu)) {
+                if (!site.callee_result_ty.hasRuntimeBits(zcu)) {
                     try self.zero_width_calls.put(gpa, z_inst.*, {});
                     continue;
                 }
@@ -11780,14 +11808,14 @@ const PlanTables = struct {
                     // reads read that same slot. The type check keeps a result the slot cannot
                     // carry on the caller-side path below.
                     if (resolved == .dispatch and
-                        targetAcceptsCalleeResult(pt, sema, resolved, z_inst_site.callee_result_ty, result_ty))
+                        targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty))
                     {
                         try self.dispatch_delivery.put(gpa, z_inst.*, resolved.dispatch);
                         try self.call_result_slot_requests.append(gpa, z_inst.*);
                         continue;
                     }
                     // A shape the direct write cannot serve drops to the slot below.
-                    if (all_reads == 1 and targetAcceptsCalleeResult(pt, sema, resolved, z_inst_site.callee_result_ty, result_ty)) {
+                    if (all_reads == 1 and targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
                         if (resolved == .store) try self.store_filled.put(gpa, resolved.store, {});
                         try self.call_result_target.put(gpa, z_inst.*, resolved);
                         continue;
@@ -11922,8 +11950,8 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
     var child = ChildSlot{};
     var site_it = call_site_of.valueIterator();
     while (site_it.next()) |site| {
-        child.ty = widerChildFrameType(child.ty, site.child_frame_ty, zcu);
-        child.alignment = child.alignment.max(site.child_frame_ty.abiAlignment(zcu));
+        child.ty = widerChildFrameType(child.ty, site.frame_ty, zcu);
+        child.alignment = child.alignment.max(site.frame_ty.abiAlignment(zcu));
     }
     return child;
 }
@@ -11948,7 +11976,7 @@ const SlotLayout = struct {
     /// that stops getting its entry-zone slot is reported as a frame placement instead of a
     /// hardcoded zero. The stack placement is unconditional today because the head's store, every
     /// dispatch store and the head's load share one drive; the subtraction keeps a regression visible.
-    loop_switch_operands: usize = 0,
+    loop_switch_operand_count: usize = 0,
     loop_switch_bytes: u64 = 0,
     /// Yield resume values read straight out of the `.resuming` payload. The driver writes the argument
     /// before dispatching, and every read of such a value happens in the segment that resumes past
@@ -11989,7 +12017,7 @@ const SlotLayout = struct {
         for (loop_switch_insts.items) |inst| {
             const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
             if (!operand_ty.hasRuntimeBits(zcu)) continue;
-            layout.loop_switch_operands += 1;
+            layout.loop_switch_operand_count += 1;
             layout.loop_switch_bytes += try operand_ty.abiSizeSema(pt);
             const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, operand_ty));
             try emitted_body.append(gpa, alloc_inst);
@@ -12032,7 +12060,7 @@ const SlotLayout = struct {
             if (tables.local_insts.items.len != 0) try spawn_sites.collect(sema, &session.emission_order);
             var walker = RefReader{ .sema = sema };
             for (tables.local_insts.items) |inst| {
-                switch (try localPlacement(
+                switch (try decideLocalPlacement(
                     sema,
                     &session.emission_order,
                     &session.graph,
@@ -12086,14 +12114,14 @@ const SlotLayout = struct {
                     // dispatch keeps its store (it reads the frame, then writes the switch slot).
                     _ = tables.dispatch_delivery.remove(z_inst);
                 }
-                const z_inst_site = tables.call_site_of.get(z_inst).?;
+                const site = tables.call_site_of.get(z_inst).?;
                 if (stays_in_segment) {
-                    const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, z_inst_site.callee_result_ty));
+                    const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, site.callee_result_ty));
                     try emitted_body.append(gpa, alloc_inst);
                     try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
                     continue;
                 }
-                const slot = try frame.appendLocalSlot(gpa, z_inst_site.callee_result_ty.toIntern());
+                const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern());
                 try tables.call_result_slot.put(gpa, z_inst, slot);
             }
         }
@@ -12355,9 +12383,9 @@ fn reportPlacementCounts(
         const operand_ty = airViewOf(sema).typeOf(dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
         loop_switch_stack_bytes += try operand_ty.abiSizeSema(pt);
     }
-    alwaysAssert(loop_switch_stack <= layout.loop_switch_operands, "loop-switch stack placements exceed the operands");
+    alwaysAssert(loop_switch_stack <= layout.loop_switch_operand_count, "loop-switch stack placements exceed the operands");
     alwaysAssert(loop_switch_stack_bytes <= layout.loop_switch_bytes, "loop-switch stack bytes exceed the operand bytes");
-    const loop_switch_total: usize = layout.loop_switch_operands;
+    const loop_switch_total: usize = layout.loop_switch_operand_count;
     const loop_switch_frame = loop_switch_total - loop_switch_stack;
     const loop_switch_frame_bytes = layout.loop_switch_bytes - loop_switch_stack_bytes;
     if (loop_switch_total > 0) {
@@ -12423,7 +12451,7 @@ const StoreByDef = std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index);
 /// failure origin the body boundary reports; the enum keeps the five shapes from drifting into
 /// free-form strings.
 const ReadShape = enum {
-    spill_single_value,
+    spill_reads,
     block_reads,
     call_result_reads,
     yield_reads,
@@ -12431,7 +12459,7 @@ const ReadShape = enum {
 
     fn token(self: ReadShape) []const u8 {
         return switch (self) {
-            .spill_single_value => "spill-single-value",
+            .spill_reads => "spill-reads",
             .block_reads => "block-reads",
             .call_result_reads => "call-result-reads",
             .yield_reads => "yield-reads",
@@ -12443,14 +12471,14 @@ const ReadShape = enum {
 /// Which redirect the prologue is performing. The value names the rewrite in the debug log and
 /// keeps the four call sites from spelling their own label.
 const RewriteContext = enum {
-    rewrite,
+    param_rewrite,
     alloc_rewrite,
     ret_ptr_rewrite,
     ret_ptr_scratch,
 
     fn token(self: RewriteContext) []const u8 {
         return switch (self) {
-            .rewrite => "rewrite",
+            .param_rewrite => "param-rewrite",
             .alloc_rewrite => "alloc-rewrite",
             .ret_ptr_rewrite => "ret-ptr-rewrite",
             .ret_ptr_scratch => "ret-ptr-scratch",
@@ -12531,7 +12559,7 @@ const BodyPrologue = struct {
         const inst_count: u32 = @intCast(self.sema.air_instructions.len);
         const entry_root = bodyEntry(self.emission_order, 0);
         for (self.params.user_param_insts.items, 0..) |arg_inst, slot_pos| {
-            const field: u32 = @intCast(z_frame_field_param_base + slot_pos);
+            const field: u32 = @intCast(FrameLayout.param_base + slot_pos);
             const arg_ty = dataOf(self.sema, arg_inst).arg.ty.toType();
             var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer readers.deinit(self.gpa);
@@ -12733,7 +12761,7 @@ const BodyPrologue = struct {
             // find nothing, silently leaving its load dead and reporting a placement that did not
             // happen. A remaining reference reaches this dominating prologue load instead.
             if (prologue_load) |load| {
-                if ((try self.redirectUses(inst_count, arg_inst, load.toRef(), .rewrite)).failureOrNull()) |failure|
+                if ((try self.redirectUses(inst_count, arg_inst, load.toRef(), .param_rewrite)).failureOrNull()) |failure|
                     return .{ .failure = failure };
             }
         }
@@ -13013,7 +13041,7 @@ const BodyPrologue = struct {
             // store/load pair a slot would cost is exactly the zero-width traffic no backend can
             // lower.
             if (!def_ty.hasRuntimeBits(self.pt.zcu)) {
-                if ((try self.placeReads(def, def_ty, null, .spill_single_value)).failureOrNull()) |failure|
+                if ((try self.placeReads(def, def_ty, null, .spill_reads)).failureOrNull()) |failure|
                     return .{ .failure = failure };
                 continue;
             }
@@ -13149,8 +13177,8 @@ const BodyPrologue = struct {
     /// serves the reads in this segment, or in the loop switch's slot a dispatch re-enters.
     fn placeCallResultReads(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
         for (self.tables.call_result_slot_requests.items) |z_inst| {
-            const z_inst_site = self.tables.call_site_of.get(z_inst).?;
-            const callee_result_ty = z_inst_site.callee_result_ty;
+            const site = self.tables.call_site_of.get(z_inst).?;
+            const callee_result_ty = site.callee_result_ty;
             const slot_ptr: Air.Inst.Index = blk: {
                 if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| break :blk alloc_inst;
                 // The switch's slot is issued with the entry zone, before the frame access, so the
@@ -13188,7 +13216,7 @@ const BodyPrologue = struct {
                 const payload_ptr = try self.writer.appendFieldPtr(
                     yield_ptr_ty_ref,
                     direct_state_ptr.?.toRef(),
-                    z_state_resuming,
+                    TaskStateIndex.resuming,
                 );
                 try self.emitted_body.append(self.gpa, payload_ptr);
                 break :payload_slot payload_ptr;
@@ -13243,11 +13271,11 @@ const BodyPrologue = struct {
             Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
             task_arg.toRef(),
         );
-        const state_ty = task_ty.fieldType(z_task_field_state, self.pt.zcu);
+        const state_ty = task_ty.fieldType(TaskHeadLayout.state, self.pt.zcu);
         const state_ptr_inst = try self.writer.appendFieldPtr(
             Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
             task_ptr.toRef(),
-            z_task_field_state,
+            TaskHeadLayout.state,
         );
         try self.emitted_body.appendSlice(self.gpa, &.{ task_ptr, state_ptr_inst });
         return state_ptr_inst;
@@ -13367,7 +13395,7 @@ fn lowerZTaskInst(
 ) Zcu.SemaError!void {
     var task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer task_defs.deinit(gpa);
-    try collectBodyTagged(sema, body_tree, .z_task, &task_defs, gpa);
+    try collectTaggedMembers(sema, body_tree, .z_task, &task_defs, gpa);
     for (task_defs.items) |inst| {
         const ty = dataOf(sema, inst).ty_op.ty;
         setTag(sema, inst, .bitcast);
@@ -13507,7 +13535,7 @@ fn emitPlan(
     // body the body tree tabled -- a cleanup holds one too -- collected before any append below.
     var loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer loop_switch_insts.deinit(gpa);
-    try collectBodyTagged(sema, &session.body_tree, .loop_switch_br, &loop_switch_insts, gpa);
+    try collectTaggedMembers(sema, &session.body_tree, .loop_switch_br, &loop_switch_insts, gpa);
 
     // ---- Mutation point ----
     const base_refs = try BaseRefs.derive(pt, drive_status_ty, session.plan.pc_ty);
@@ -13649,7 +13677,7 @@ fn emitPlan(
     var dispatch_labels: std.ArrayListUnmanaged(u32) = .empty;
     defer dispatch_labels.deinit(gpa);
     try dispatch_labels.append(gpa, 0);
-    for (session.plan.suspend_points.items) |site| try dispatch_labels.append(gpa, session.plan.cont_label.get(site).?);
+    for (session.plan.suspend_points.items) |suspend_point| try dispatch_labels.append(gpa, session.plan.cont_label.get(suspend_point).?);
     const entry = try emitEntryDispatch(
         &writer,
         frame_access.pc_ptr_inst.toRef(),
@@ -13679,7 +13707,7 @@ fn emitPlan(
         .next_label = session.plan.label_count + 2,
         .tables = &tables,
         .layout = &layout,
-        .body = emitted_body,
+        .emitted_body = emitted_body,
         .store_by_def = &store_by_def,
         .loads_by_user = &loads_by_user,
     };
@@ -13690,14 +13718,14 @@ fn emitPlan(
     // Yield/done exit pair: done carries the delivered result; yield hands control back to the driver.
     // It goes down before the yielded edges so a body that runs off its end falls through into the
     // done label, as the body walk documents, rather than into the first call-site edge block.
-    try emitter.body.appendSlice(gpa, &.{
+    try emitter.emitted_body.appendSlice(gpa, &.{
         try writer.appendZLabel(session.plan.label_count),
         try writer.appendRet(base_refs.done_ref),
         try writer.appendZLabel(session.plan.label_count + 1),
         try writer.appendRet(base_refs.yielded_ref),
     });
     try emitter.flushYieldEdges();
-    emitted_body = emitter.body;
+    emitted_body = emitter.emitted_body;
     // The body is complete here: check it before the pass commits, so a structural mistake
     // fails and names itself instead of reaching the backend as a broken module.
     if ((try checkEmittedBody(

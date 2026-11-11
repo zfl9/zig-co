@@ -4,7 +4,7 @@
 The reference scans in z_lowering.zig may only read the bytes the active `Air.Inst.Data` member
 occupies. Which member a tag activates is upstream's own statement: every tag documents it in
 Air.zig ("Uses the `X` field."). Two tables in z_lowering.zig restate the narrow part of
-that mapping: narrow_window_tags follows the docs, code_cited_window_tags follows
+that mapping: PayloadWindow.narrow follows the docs, PayloadWindow.code_cited follows
 the writer where docs are absent. This gate re-derives the mapping from
 Air.zig, compares it with the table, and compares both with the member the operand walk consults.
 
@@ -49,7 +49,7 @@ ROOT = REPO_ROOT
 AIR_ZIG = ROOT / "src" / "Air.zig"
 Z_LOWER_ZIG = ROOT / "src" / "z_lowering.zig"
 
-# Members narrower than `air_data_payload_bytes`: those are the only tags whose window changes, so
+# Members narrower than `PayloadWindow.bytes`: those are the only tags whose window changes, so
 # they are the only ones the table has to name. The sizes themselves are computed by the compiler
 # (`@sizeOf(@FieldType(...))`), never copied here.
 NARROW_MEMBERS = {"no_op": 0, "un_op": 4, "ty": 4, "repeat": 4}
@@ -65,9 +65,9 @@ STRING_LITERAL_RE = re.compile(r'^"([a-z_0-9]*)"$')
 # The receiver every visit arm indexes: the walk reads the active Data member off the
 # instruction's data union, never off a copy of it.
 VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
-DOC_TABLE = "const narrow_window_tags"
-CITED_TABLE = "const code_cited_window_tags"
-WINDOW_TABLES_END = "const payload_window"
+DOC_TABLE = "const narrow = "
+CITED_TABLE = "const code_cited = "
+WINDOW_TABLES_END = "const table = "
 
 
 def split_tables(text):

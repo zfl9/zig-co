@@ -28,7 +28,7 @@ this script). A scope is IMPURE when its own lines contain a direct growth
 pattern (LowerWriter appends, addExtra, ensureUnusedCapacity, writeBodyAt,
 spliceAtLoc, *Rewrite commits, setMainBody, rollback shrink, direct table
 appends) or call an IMPURE scope (fixpoint over the call graph, computed on
-comment/string-stripped bodies). Walker.visit/extra come out PURE automatically
+comment/string-stripped bodies). OperandWalker.visit/extra come out PURE automatically
 (in-place writes only, callees pure) - no allowlist. Same-name binds in one
 scope attach uses to the nearest preceding bind (lexical shadowing).
 Cross-file calls are assumed pure: every AIR append reachable from this pass

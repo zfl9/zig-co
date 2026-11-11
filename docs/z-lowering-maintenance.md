@@ -57,13 +57,13 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 必须同步：
 
-- `container_tags`、`childrenOf` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
+- `TagSets.container`、`childrenOf` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
   `check-body-container-lockstep.py` 把“三个枚举必须同集合”做成门。
 - `EmissionOrder`：`recordMember` 的链要跨过子 body，`body_of_node` 要记录 stand-in 所属的 body；`recordBody` 必须
   下降到 emitter 会下降的每一个子体。
 - `buildSuspensionGraph`：为 tag 写后继边（body 首位、`after_label`、`repeat` 回边、`switch_dispatch`
   回 head 等）。没有边的 tag 会静默终止路径，而不是报错。
-- `check-tag-placement.py` 与 `non_register_tags`：emitter 不当作寄存器值的 tag 必须有专属臂或进入
+- `check-tag-placement.py` 与 `TagSets.non_register`：emitter 不当作寄存器值的 tag 必须有专属臂或进入
   拒降名单；`check-terminator-arms.py` 管 no-return 臂是否补了 follower label。
 - 测试：容器形状至少一条值断言 + 一条放置/计数钉；如果新 tag 只改变控制流，还要一条能区分
   “边接上了”与“边漏了”的 `local-*` 或 `live-across-suspend` 用例。

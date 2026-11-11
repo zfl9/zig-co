@@ -213,7 +213,7 @@
   零分歧，对照实现删净。挂起点密集形状**减半**（5.68→2.89s），宽体几乎不动 —— 它们的 barrier 代价本来就是查找，
   已随 ② 走掉。
 * **④（`b047167e`）**：三处“每定义 × 每指令”扫描（`analyzeSpills`、`placeReads`、`emitPlan` 的落 store 循环）
-  合并为一趟反向边索引（`UsersIndex`，`Walker` 新增 `collect` 模式）。索引按指令序建 ⇒ 每个定义的 user 列表
+  合并为一趟反向边索引（`UsersIndex`，`OperandWalker` 新增 `collect` 模式）。索引按指令序建 ⇒ 每个定义的 user 列表
   顺序 = 旧循环顺序 ⇒ 落下的 load 及其顺序**逐位不变**。等价性用临时 `ZIG_CO_AUDIT_USERS_INDEX` 双向差分
   （枚举的边都在索引里、索引里的边都能被 `find` 走查证）证明：538 语料 + 三个热点形状零分歧，对照实现删净。
   收益小于普查外推（那是在 ② 之前的常数上算的；外推 5.03→2.9s 里的“迭代开销”实际很小），但**结构性代价消失**：
@@ -297,7 +297,7 @@ D 的 IR 读数：
 `%9 = load ptr`（`%2` 所指 frame 的 `out` 槽）→ `store i32 7, ptr %9`，user 参数不在实参表里。
 **读法**：C 的 carrier 在 codegen 侧同样跳过 user 实参（`iterateParamTypes`），所以 D 不是机器 ABI 改动，
 IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首驱与 direct `zcall` 共用
-`appendChildCall` 的三参形状。carrier 仍留在 AIR 表里作为 orphan（与 source `zcall` 被剪掉的 inner call
+`appendChildCallInst` 的三参形状。carrier 仍留在 AIR 表里作为 orphan（与 source `zcall` 被剪掉的 inner call
 同形），因此 AIR 表新增 1 条 erased call + 3 个实参词，**不是体积收益**；emitted body 的 call 指令数 Δ0。
 
 ### 2.14 全量语料：帧分解 ＋ 每任务请求字节（2026-11-05，本机 WSL2，Debug）

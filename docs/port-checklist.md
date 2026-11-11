@@ -13,7 +13,7 @@
    comptime pin 先爆，仍需人肉确认新布局语义。
 3. **emit 侧的 else-drop**：`grep -n "else => {}," src/z_lowering.zig` 的每处命中逐一定级 ——
    fail-closed（reject／false／null／ok=false）通过；fail-open（空体跳过且下游无门兜底）
-   必须改显式 reject。发射主开关对未列出的标签由 `non_register_tags` ＋
+   必须改显式 reject。发射主开关对未列出的标签由 `TagSets.non_register` ＋
    `check-tag-placement.py` 兜底：集合内每个标签要么有专属臂、要么在拒降名列表里，缺一即 FAIL。
 4. **resolveValue 语义**：diff `Sema.zig resolveValue` 系——七处 `sema_mut`
    调用依赖其"失败可转拒绝"语义；上游若改其错误发射/缓存行为，重估三处

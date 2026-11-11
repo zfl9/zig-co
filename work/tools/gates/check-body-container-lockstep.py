@@ -2,16 +2,16 @@
 """Keep the three enumerations of AIR body containers in step.
 
 `childrenOf` says which instructions carry a body, `emitBody` says which ones it lays a body
-down for, and `container_tags` is the list the emitter's fallback arm reads to refuse a container it
+down for, and `TagSets.container` is the list the emitter's fallback arm reads to refuse a container it
 did not lay down. They are the same set seen from three ends, and the three failures are not
 symmetric. Adding a container to `emitBody` alone makes the order check skip a body the emitter lays
 down -- the check gets weaker and nothing says so. Adding one to `childrenOf` alone makes the
 emitter treat a container as a leaf, which drops the body's instructions and fails the emitted-body
-walk loudly. Adding one to `container_tags` alone is the quietest of the three: the fallback arm is
+walk loudly. Adding one to `TagSets.container` alone is the quietest of the three: the fallback arm is
 what refuses a container the switch above did not name, so a container missing from the list gets
 passed through to the backend as if it were a leaf instruction, and nothing in the pass notices.
 
-So the rule is one set in three places: `container_tags`, `childrenOf`'s arms plus the two
+So the rule is one set in three places: `TagSets.container`, `childrenOf`'s arms plus the two
 switch tags its callers expand specially, and the tags whose `emitBody` arm expands a body. An arm
 counts as body-expanding when its body calls `emitChild`, `emitBody` or `emitSwitch`, or hands the
 work to a helper that does; that is what separates a container from `repeat`, whose arm names a loop
@@ -145,7 +145,7 @@ def main() -> int:
     args = parser.parse_args()
 
     lines = args.file.read_text().splitlines()
-    listed = tag_list(lines, "container_tags")
+    listed = tag_list(lines, "container")
     checks: set[str] = set()
     for tags, body in arms(lines, required_span(lines, "childrenOf"), "tags[inst_idx]"):
         checks |= tags
@@ -179,9 +179,9 @@ def main() -> int:
     extra = sorted(listed - checks)
     if absent or extra:
         if absent:
-            print("container_tags is missing containers the walk knows: %s" % ", ".join(absent))
+            print("TagSets.container is missing containers the walk knows: %s" % ", ".join(absent))
         if extra:
-            print("container_tags names tags that carry no body: %s" % ", ".join(extra))
+            print("TagSets.container names tags that carry no body: %s" % ", ".join(extra))
         return 1
     print("body containers agree in all three places: %s" % " ".join(sorted(checks)))
     return 0

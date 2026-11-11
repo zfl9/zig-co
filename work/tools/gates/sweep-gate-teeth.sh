@@ -102,11 +102,11 @@ cp "$PROJ_ROOT/src/z_lowering.zig" "$T/body/z_lowering.zig"
 python3 - "$T/body/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "    .switch_br, .loop_switch_br, .dbg_inline_block,\n};"
+old = "        .switch_br, .loop_switch_br, .dbg_inline_block,\n    };"
 assert t.count(old) == 1
-p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,\n};", 1))
+p.write_text(t.replace(old, "        .switch_br, .loop_switch_br,\n    };", 1))
 PY
-expect_red body 'container_tags is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
+expect_red body 'TagSets.container is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
     --file "$T/body/z_lowering.zig"
 
 # 5. tag placement: a tag declared non-register with no arm of its own.
@@ -115,11 +115,11 @@ cp "$PROJ_ROOT/src/z_lowering.zig" "$T/tagplace/z_lowering.zig"
 python3 - "$T/tagplace/z_lowering.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "const non_register_tags = [_]Air.Inst.Tag{\n"
+old = "    const non_register = [_]Air.Inst.Tag{\n"
 assert t.count(old) == 1
 p.write_text(t.replace(old, old + "    .breakpoint,\n", 1))
 PY
-expect_red tagplace 'non_register_tags members with no arm' python3 "$TOOLS/check-tag-placement.py" \
+expect_red tagplace 'TagSets.non_register members with no arm' python3 "$TOOLS/check-tag-placement.py" \
     --file "$T/tagplace/z_lowering.zig"
 
 # 6. ZIR data lockstep: a FieldEnum member removed.

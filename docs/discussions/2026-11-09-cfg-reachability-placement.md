@@ -382,7 +382,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 2：五条路径统一到新判据（完成）
 
-5. `localPlacement` / `zInstResultReadsStayInSegment` / `valueContainerReadsStayInSegment` / `analyzeSpills` /
+5. `decideLocalPlacement` / `zInstResultReadsStayInSegment` / `valueContainerReadsStayInSegment` / `analyzeSpills` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`separation` 对未知指令
@@ -558,7 +558,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 - 新增 caller suspend point：`buildPlan` 的 `suspend_points` / `cont_label` / `suspend_ordinal`，
   `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `ordinal_of` /
   `suspend_nodes` / `separation`，emitter 的续点与 dispatch 表，以及回边形状的测试。
-- 新增 container / control-flow tag：`container_tags`、`childrenOf`、`emitBody` 的下降臂，
+- 新增 container / control-flow tag：`TagSets.container`、`childrenOf`、`emitBody` 的下降臂，
   `EmissionOrder` 的成员链，`buildSuspensionGraph` 的边规则，以及锁步门与终止符门。
 - 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`noteSpawnSiteUses` / `Air.ZSpawn.first_call`
   是前例）、`Air.Call` / `Air.ZSpawn` 布局锁步、AIR 门与正反钉。

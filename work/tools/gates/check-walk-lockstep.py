@@ -5,7 +5,7 @@ The walk may only read the references the writer put where it looks. Which membe
 holds a tag's references, and which extra words are references, is upstream's own
 statement: Air/Liveness.zig reads them to compute liveness, and Air.zig declares
 the extra structs. This gate re-derives both sides from source - our visit() and
-extra() switches on one side, analyzeInst() and the struct declarations on the
+visitExtra() switches on one side, analyzeInst() and the struct declarations on the
 other - and requires them to agree. Every read goes through the source index's
 expression facts (member reads, extra-table reads, calls, struct literals) scoped
 to a switch arm's own span, so a comment that looks like code is prose and a row
@@ -24,18 +24,18 @@ Four checks:
       Fork-owned z_* z instructions must stay unreachable in liveness (the invariant
       their arms rely on), and composite-operand arms (call tables, aggregates,
       assembly, shuffles) resolve through the extra table below.
-  extra_agreement: every extra() arm decoding references must match the extra
+  extra_agreement: every visitExtra() arm decoding references must match the extra
       struct Air.zig declares: fixed structs pin their Ref offsets on both
       sides, trailing conventions (call args, spawn init arguments, aggregate
       elements, assembly references, shuffle operands) stay registered with
       their writer citation. An arm without a row, or a row without an arm,
       fails.
-      Boundary: these rows pin the arms that decode through extra(). A visit()
+      Boundary: these rows pin the arms that decode through visitExtra(). A visit()
       arm that read fixed extra offsets by hand would have no row, and the
       payload-window scans cannot reach extra words either, so nothing here
       would hold its shape; the one such arm (the `.z_spawn` slots) decodes
-      through extra() and carries a row. A new hand decode therefore needs
-      either a move into extra() or a check here that reads it in place.
+      through visitExtra() and carries a row. A new hand decode therefore needs
+      either a move into visitExtra() or a check here that reads it in place.
   trailing_agreement: the trailing conventions (call args, spawn init arguments,
       aggregate elements, assembly references, shuffle operands) are pinned as the operand chains
       each side reads: the walk's arm, every upstream reader of the same
@@ -106,7 +106,7 @@ VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
 # arms use. A member read is only comparable when both sides read the same receiver.
 LIVE_RECEIVERS = ("instructions.items(.data)", "inst_datas", "inst_data", "inst.data")
 # The walker methods a covering arm calls. A skip arm calls none of them.
-WALKER_METHODS = ("memberOperands", "extra", "visitOperand", "visitCallArgs", "writableRef", "writableExtra")
+WALKER_METHODS = ("memberOperands", "visitExtra", "visitOperand", "visitCallArgs", "writableRef", "writableExtra")
 # Upstream helpers whose body the arm's meaning depends on: an arm that calls one of these
 # reads whatever the helper reads, so the gate follows the call into the helper body.
 HELPER_PREFIXES = ("analyzeInst", "unwrapShuffle", "unwrapSwitch")
@@ -127,27 +127,27 @@ ACK_UNSUPPORTED = {
 
 # Extra arms decoding references. Fixed structs pin their Ref offsets, parsed out
 # of Air.zig on both sides; the call-args trailing convention stays registered
-# with the writer citation that owns its shape. Location matters: "extra" rows
-# must match an extra() arm, "visit" rows a visit() custom arm (their trailing
+# with the writer citation that owns its shape. Location matters: "visitExtra" rows
+# must match a visitExtra() arm, "visit" rows a visit() custom arm (their trailing
 # tables are walked by hand there), "fork" rows fork-owned tags with no
 # upstream counterparty (their liveness arm must stay unreachable).
 EXTRA_TABLE = {
     "Bin": ({"slice", "slice_elem_ptr", "ptr_elem_ptr", "ptr_add", "ptr_sub",
               "add_with_overflow", "sub_with_overflow", "mul_with_overflow",
               "shl_with_overflow", "select", "mul_add", "vector_store_elem"},
-            {0, 1}, None, "extra"),
-    "VectorCmp": ({"cmp_vector", "cmp_vector_optimized"}, {0, 1}, None, "extra"),
-    "StructField": ({"struct_field_ptr", "struct_field_val"}, {0}, None, "extra"),
-    "UnionInit": ({"union_init"}, {1}, None, "extra"),
-    "TryPtr": ({"try_ptr", "try_ptr_cold"}, {0}, None, "extra"),
-    "FieldParentPtr": ({"field_parent_ptr"}, {0}, None, "extra"),
-    "Cmpxchg": ({"cmpxchg_weak", "cmpxchg_strong"}, {0, 1, 2}, None, "extra"),
-    "AtomicRmw": ({"atomic_rmw"}, {0}, None, "extra"),
+            {0, 1}, None, "visitExtra"),
+    "VectorCmp": ({"cmp_vector", "cmp_vector_optimized"}, {0, 1}, None, "visitExtra"),
+    "StructField": ({"struct_field_ptr", "struct_field_val"}, {0}, None, "visitExtra"),
+    "UnionInit": ({"union_init"}, {1}, None, "visitExtra"),
+    "TryPtr": ({"try_ptr", "try_ptr_cold"}, {0}, None, "visitExtra"),
+    "FieldParentPtr": ({"field_parent_ptr"}, {0}, None, "visitExtra"),
+    "Cmpxchg": ({"cmpxchg_weak", "cmpxchg_strong"}, {0, 1, 2}, None, "visitExtra"),
+    "AtomicRmw": ({"atomic_rmw"}, {0}, None, "visitExtra"),
     "Call": ({"call", "call_always_tail", "call_never_tail", "call_never_inline"},
-             set(), "trailing Ref table: Air.Call documents one Ref per args_len", "extra"),
+             set(), "trailing Ref table: Air.Call documents one Ref per args_len", "visitExtra"),
     "ZSpawn": ({"z_spawn"}, {0, 1, 2, 3, 4}, "trailing Ref table: Air.ZSpawn declares "
                "init_args_len after its five Refs, and the front end writes the init "
-               "arguments as Refs after the record", "extra"),
+               "arguments as Refs after the record", "visitExtra"),
     "aggregate": ({"aggregate_init"}, set(), "trailing Ref table: liveness reads "
                   "items[payload..][0..len] as Refs, length from the aggregate type", "visit"),
     "assembly": ({"assembly"}, set(), "trailing Ref table: liveness reads outputs "
@@ -157,7 +157,7 @@ EXTRA_TABLE = {
     "fork": ({"z_resume", "z_cancel"}, set(), "fork-owned TyPlBin group; no upstream reader", "fork"),
 }
 
-# Tags whose liveness arm names no extra struct while our extra() skips them: the
+# Tags whose liveness arm names no extra struct while our visitExtra() skips them: the
 # payload is not an extra record at all (a variable-name string), so there is no
 # struct to pin - the citation is the registration itself.
 EXTRA_SKIP_CITED = {
@@ -185,7 +185,7 @@ TRAILING_TABLE = {
                     "declared Ref fields, the count word and then that table. Liveness never "
                     "reaches a fork tag, so this row has no upstream reader to pin against, and "
                     "the layout walk needs the table before the spawn expansion consumes it",
-        "ours": ("extra", "z_spawn",
+        "ours": ("visitExtra", "z_spawn",
                  ["payload", "payload+1", "payload+2", "payload+3", "payload+4", "payload+5",
                   "payload+6+k"],
                  (), ()),
@@ -195,7 +195,7 @@ TRAILING_TABLE = {
         "citation": "Air.Call declares one args_len word; the walk reads it at payload and the "
                     "Ref table at payload + 1 + k, and both liveness readers slice extra.end "
                     "for args_len words",
-        "ours": ("extra", "call", ["payload", "payload+1+k"], (), ()),
+        "ours": ("visitExtra", "call", ["payload", "payload+1+k"], (), ()),
         "theirs": [("categorizeOperand", "call", ["extra.end.."], ("extra.data.args_len",), ()),
                    ("analyzeInst", "call", ["extra.end.."], ("extra.data.args_len",), ())],
         "record": "Call",
@@ -555,7 +555,7 @@ def operands_empty(source, span):
 
 
 def extra_offsets(source, span):
-    """Return the extra-table offsets one extra() arm decodes, and any read it does not pin.
+    """Return the extra-table offsets one visitExtra() arm decodes, and any read it does not pin.
 
     A pinned read is `items[payload]` or `items[payload + n]`: one word of the record, at a
     fixed place. A read rooted at `payload` with a loop variable in the chain belongs to a
@@ -663,7 +663,7 @@ def main(argv: list[str]) -> int:
     helpers = helper_bodies([live_file, air_file])
 
     visit_prongs = indexed_prongs(lower_file, "visit")
-    extra_prongs = indexed_prongs(lower_file, "extra")
+    extra_prongs = indexed_prongs(lower_file, "visitExtra")
     live_prongs = indexed_prongs(live_file, "analyzeInst")
 
     # Our visit() coverage per tag.
@@ -760,7 +760,7 @@ def main(argv: list[str]) -> int:
                                         "skip": skip, "span": span})
     row_tags = {}
     for struct, (tags, offsets, trailing, where) in EXTRA_TABLE.items():
-        if where == "extra":
+        if where == "visitExtra":
             fields = air_struct_fields(air_file.record, struct)
             got = ref_offsets(fields)
             if got != offsets:
@@ -791,7 +791,7 @@ def main(argv: list[str]) -> int:
             continue
         arm = extra_arms.get(tag)
         if arm is None:
-            problems.append(f"{tag}: extra row {struct} has no arm in extra()")
+            problems.append(f"{tag}: extra row {struct} has no arm in visitExtra()")
             continue
         if arm["skip"]:
             problems.append(f"{tag}: extra row {struct} but the arm skips")
@@ -935,7 +935,7 @@ def main(argv: list[str]) -> int:
               f"{MIN_BODY_TAGS}", file=sys.stderr)
         return 1
     body_tree = body_tree_tags(lower_file)
-    emitter_body = declared_tag_list(lower_file, "const container_tags = ")
+    emitter_body = declared_tag_list(lower_file, "const container = ")
     for name, tags in (("body tree", body_tree), ("emitter", emitter_body)):
         missing = sorted(upstream_body - tags)
         extra = sorted(tags - upstream_body)

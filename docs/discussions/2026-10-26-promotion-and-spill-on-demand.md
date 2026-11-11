@@ -96,7 +96,7 @@ needs_slot = true;
 },
 ```
 
-`@spawn` 的首驱是普通子调用（`appendChildCall`，callee = task head 里存好的擦除入口），不是 `z_call`，
+`@spawn` 的首驱是普通子调用（`appendChildCallInst`，callee = task head 里存好的擦除入口），不是 `z_call`，
 所以 `EmissionOrder` 不需要 spawn 特例；每条 `z_call` 都是源级挂起点。首驱的形状与判词在 `closed-issues.md`
 的「`@spawn` 首驱的伴生 `zcall` 与全参 call」一行。
 
@@ -436,7 +436,7 @@ for (emission_order.order.items) |def| {
   `crossesSuspend` 是它的布尔形式。节点是 `EmissionOrder` 记下的发射序（`pos_of` 同时兼任“这条
   指令已落盘”），边是成员链与挂起点派生出来的，所以“读者在挂起之后”和“回边把读者带回挂起之后”
   由同一次查询回答；位置比较看不见后一种，早期实现的段号近似就是为了补它。
-- **发射器不落指令的记录不算读者**：`emitsNothing`（`emitted_nothing_tags`：`dbg_var_val`／
+- **发射器不落指令的记录不算读者**：`emitsNothing`（`TagSets.emits_nothing`：`dbg_var_val`／
   `dbg_var_ptr`／`dbg_arg_inline`）的记录随展开一起被丢掉，没有消费者会读这种槽；`placeReads`
   与 `emitSpills` 跳过同一组 tag，参数侧的 `readerIsEmitted` 早就这么答。`countReads` 仍用较窄的
   `readsNothing`：它问的是“有没有别的消费者和直接投递竞争”，把内联参数记录算作竞争者是对
@@ -677,7 +677,7 @@ spills-placement.frame_bytes = frame-bytes: spills
 ## 8. 源码锚点
 
 - `EmissionOrder`：`recordBody`（body 成员与顺序）、`record`（`pos_of`／order）、`pos_of`、`users`。
-- `localPlacement` / `LocalPromotionReason`：locals 的两条规则（`crosses_suspend`／
+- `decideLocalPlacement` / `LocalPromotionReason`：locals 的两条规则（`crosses_suspend`／
   `address_escape`）；不在走查里是内部不变量（abort）。
 - `LocalAddressFlow` / `AddressState` / `classify` / `decide`：地址派生闭包与层 2 捕获上界。
 - `SuspensionGraph.separation`：跨挂起判定（取代段号与回边子句）。

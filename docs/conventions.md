@@ -596,7 +596,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 值容器（block/loop/inline 的统一词） | `container`（`value_container*`） | 用 `block` 兼指非真 block |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
 | 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
-| `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`localPlacement`） | 用 `local` 兼指“局部变量的两个归宿”（哪个归宿要说清） |
+| `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`decideLocalPlacement`） | 用 `local` 兼指“局部变量的两个归宿”（哪个归宿要说清） |
 | `alloc` 局部进帧 | `promotion`（`LocalPromotionReason`、`local-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
 | 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var` 与编译器生成的局部） | 与保住栈籍的 `local_stack` 混为一谈 |
 | 帧内存储槽 | `slot`（`local_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
@@ -606,7 +606,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |
 | 调度实体 | `task`（整块分配：head + root frame；`@Task()` 只是 head 类型） | `子任务`/`subtask`；用 `Task` 指整块而非 head 类型 |
-| 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（zcall 与 spawn 两侧都用 `callee_result_ty`；帧类型用 `child_frame_ty`） | 单字母 `R` |
+| 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（zcall 与 spawn 两侧都用 `callee_result_ty`；帧类型用 `CallSite.frame_ty` / `SpawnSite.frame_ty`） | 单字母 `R` |
 | 调用侧实参 / callee 侧形参 | `user_args`（`[]CallArg`）/ `user_param_insts`（`.arg` 序列） | 用 `user_args` 指 callee 的 `.arg` 序列 |
 | 发射器正在拼的平坦输出体（未提交前的那条指令序列） | `emitted_body` | `z_main`（pass 自己的输出不挂方言前缀）；也不用 `lowered_body` 称呼它 |
 | 提交（`setMainBody`）后的整份 AIR（main block ＋派生的体表） | `lowered_air` | `lowered_body`（把两者当同义写法，会让一个拼法指两个对象） |
@@ -660,10 +660,11 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `_of` | 以容器键（指令 / body id / node id）查值的表或数组；`_of` 前是被查出的值 | `pos_of`、`body_of_node`、`first_of`、`lowered_try_of`、`branches_of` |
 
 `_inst` 与 `_idx` 按语义二分：指令值用 `_inst`，偏移、序号与池索引用 `_idx`（上游同构：
-`block_inst` 对 `field_idx`）。标签号用 `_label`，不用 `_id`；`_id` 只给真正的主体标识
-（`body_id`、`tid`）。后缀用来**区分相近概念**，不是仪式：声明处已写死类型、上下文没有
-同类词竞争时不必强加（`const store_target: Air.Inst.Ref` 就叫 `store_target`）。`_loc` 是
-位置记录，不是单个位置；只有位置本身才用 `_pos`。
+`block_inst` 对 `field_idx`）。上游已有的 `*_index` 拼法（`func_index`、`interned_index`）保持
+原样：它们是上游 API 的名字，不是本文件另造的第二套后缀。标签号用 `_label`，不用 `_id`；`_id`
+只给真正的主体标识（`body_id`、`tid`）。后缀用来**区分相近概念**，不是仪式：声明处已写死类型、
+上下文没有同类词竞争时不必强加（`const store_target: Air.Inst.Ref` 就叫 `store_target`）。
+`_loc` 是位置记录，不是单个位置；只有位置本身才用 `_pos`。
 
 `_ty` 是字段与局部量的后缀；函数名返回 `Type` 时写全 `Type`（`driveStatusType`、`pcSlotType`），
 不缩成 `Ty`：函数名没有声明类型可以兜底，缩写只能靠读者解码。

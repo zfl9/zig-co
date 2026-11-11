@@ -8,7 +8,7 @@
 
 ## 判据
 
-`localPlacement` 只在两条理由下把局部放进帧：
+`decideLocalPlacement` 只在两条理由下把局部放进帧：
 
 * `crosses_suspend`：某个存储访问或派生地址观察与分配不在同一个 segment，包括回边把一次读
   带到挂起之后的情形；
@@ -284,7 +284,7 @@ while (round < 4) : (round += 1) {
 * `LocalAddressFlow`：状态表、worklist、`fired` 与
   `first_reason`，以及 `solve`/`noteSegmentUse`/`merge`/`classify`/`trackedOperandState`/
   `noteSpawnSiteUses`。spawn 的内层调用实参表由共享的 `SpawnSites` 解码一次传入。
-* `localPlacement`：由 `LocalAddressFlow` 给出 `LocalPlacement`（`.stack` 留栈，
+* `decideLocalPlacement`：由 `LocalAddressFlow` 给出 `LocalPlacement`（`.stack` 留栈，
   `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `local_stack`，
   剩下的由下面的帧循环分配 `local_slot`。
 * `SuspensionGraph.separation`：跨挂起判定；`UsersIndex`/`buildUsersIndex`：操作数反向边；
@@ -347,7 +347,7 @@ while (round < 4) : (round += 1) {
 
 ## 源码锚点
 
-* `src/z_lowering.zig`：`localPlacement`、`LocalPlacement`、`LocalAddressFlow`
+* `src/z_lowering.zig`：`decideLocalPlacement`、`LocalPlacement`、`LocalAddressFlow`
   （`AddressState`、`classify`、`noteSegmentUse`、`merge`、`trackedOperandState`、`noteSpawnSiteUses`）、
   `SpawnSites`、`LocalPromotionReason`、`SuspensionGraph.separation`、`EmissionOrder.pos_of`、
   `UsersIndex`、`buildUsersIndex`、`SlotLayout.init`、`reportPlacementCounts`。
