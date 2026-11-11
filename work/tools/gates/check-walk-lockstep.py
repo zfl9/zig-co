@@ -384,7 +384,7 @@ def cleanup_host_pins(lower_file):
     splices_it = False
     for function in lower_file.record["functions"]:
         span = function["body_span"]
-        if function["name"] == "run":
+        if function["name"] == "scanBodies":
             for call in lower_file.expr.calls_named(span, "addBody"):
                 if ".cleanup_body" in lower_file.expr.parts(call):
                     tables_it = True
@@ -946,7 +946,7 @@ def main(argv: list[str]) -> int:
     tables_it, splices_it = cleanup_host_pins(lower_file)
     if not tables_it:
         problems.append(
-            "body tags: BodyTree.run no longer tables a .cleanup_body from its site payload"
+            "body tags: BodyTree.scanBodies no longer tables a .cleanup_body from its site payload"
         )
     if not splices_it:
         problems.append(

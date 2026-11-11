@@ -45,11 +45,11 @@
 | `SuspensionGraph.hasCycleWithinDrive` | 发射 CFG 的指令节点 | 形参 load 的频率判定 | 是；`@yield` 切出边、`zcall` 保留 |
 | `SuspensionGraph.driveRootSet` | 同一张图 + 反向边 | 单入口 cycle 的根集合 | 是；单根才允许容器 preheader |
 | `SuspensionGraph.separation` 等 | 同一张图 | `crossesSuspend`／五个跨挂起站点 | 是；回答值是否需要帧 |
-| `dominatorIntervals` | **发射后**的 block 图 | `DefinitionVisibility`/`checkEmitOrder` | 当前只在发射后使用，且按单入口 0 号 block 写；不是发射前的指令图 |
+| `dominatorIntervals` | **发射后**的 block 图 | `VisibleDefinitions`/`checkEmitOrder` | 当前只在发射后使用，且按单入口 0 号 block 写；不是发射前的指令图 |
 
 `SuspensionGraph` 已经具备的形态：
 
-- 节点 = `OrderWalk.order` 的下标（一条指令一个节点）；边是 emitter 真正会落下的分支：
+- 节点 = `EmissionOrder.order` 的下标（一条指令一个节点）；边是 emitter 真正会落下的分支：
   `loop` body 末尾/`repeat` → body 头，`switch_dispatch` → loop-switch head，
   `cond_br`/`switch_br`/`block`/`inline`/`try`/`br` 的 join；
 - `z_yield`/`z_call` 是挂起点，有一条到 `cont_label` 的“跨挂起边”；
@@ -59,7 +59,7 @@
 - `is_yield`/`is_continuation`、反向 `pred` 边与 `query_seen`/`query_stack` scratch 支撑
   `hasCycleWithinDrive` 与 `driveRootSet`。
 
-图在 `buildPlan` 的 `buildOrderWalk` 之后、`analyzeSpills` 与帧版式之前构建；`BodyPrologue`
+图在 `buildPlan` 的 `buildEmissionOrder` 之后、`analyzeSpills` 与帧版式之前构建；`BodyPrologue`
 已经持有 `graph`，放置决策不需要新增 pass 遍历或新的图。
 
 关键术语要分开：
@@ -146,7 +146,7 @@ cleanup 读不在普通控制流的射程内，读到的是上一次 run 留下�
   owning zcall site 是否在环上、cleanup 内部是否有循环，都不改变这个落点。
 - cleanup body 与首成员是分类不变量；属主链断/环是内部不变量（abort），不是序言回退。
   `readerRepeatsWithinDrive` 只服务非 cleanup reader。
-- lowered-try 的 stand-in 没有 `body_of`，`readerBodyId` 反查 `plan.try_lowered` 找到 try 的
+- lowered-try 的 stand-in 没有 `body_of`，`readerBodyId` 反查 `plan.lowered_try_of` 找到 try 的
   body，再判 cleanup。
 - `cycleContainer` 只在非 cleanup reader 上调用；cleanup reader 在分类时已离开这条路径，若仍到达则是内部不变量破（`abortCompilation`）。
 
@@ -192,8 +192,8 @@ hasCycleWithinDrive(node):
   `tagOf` 干净；
 - visited scratch 用 `cycle_visit`/`cycle_gen` 新字段，**不要复用** `reach`/`cut_rows`
   （它们属于 `separation` 的 per-definition 状态）；
-- 查询的是**原始 reader 节点**（`order_walk.pos_of`），不是 `loadRedirect` 插入的 load——
-  那个 load 不在 `order_walk.order` 里，没有图节点；它的执行频率等于 reader 的频率；
+- 查询的是**原始 reader 节点**（`emission_order.pos_of`），不是 `loadRedirect` 插入的 load——
+  那个 load 不在 `emission_order.order` 里，没有图节点；它的执行频率等于 reader 的频率；
 - 不要用 `separation(reader, reader)` 当自环查询：`ensureScratch` 在 `cut_rows` 里故意剪掉
   绕回定义节点的路径（“定义自己重新执行送新值”），它答不了自环。
 

@@ -349,7 +349,7 @@ while (round < 4) : (round += 1) {
 
 * `src/z_lowering.zig`：`localPlacement`、`LocalPlacement`、`LocalAddressFlow`
   （`AddressState`、`classify`、`checkRun`、`merge`、`trackedOperandState`、`checkSpawnArgs`）、
-  `SpawnSites`、`LocalPromotionReason`、`SuspensionGraph.separation`、`OrderWalk.pos_of`、
+  `SpawnSites`、`LocalPromotionReason`、`SuspensionGraph.separation`、`EmissionOrder.pos_of`、
   `UsersIndex`、`buildUsersIndex`、`SlotLayout.init`、`reportPlacementCounts`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。

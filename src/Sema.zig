@@ -6934,7 +6934,7 @@ const ZTaskInfo = struct {
 
 /// z-dialect: resolve the `std.ztask.DriveStatus` type (lazily cached in `Zcu.z_drive_status_ty`,
 /// guarded by comp.mutex). Called by funcCommon (rewriting zfn declared return types).
-pub fn getZDriveStatusTy(
+pub fn getZDriveStatusType(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
@@ -7100,7 +7100,7 @@ fn failIfTaskFieldNoValue(
 /// comptime args already in `inst_map`. Mirrors the `resolved_ret_ty` poison arm in
 /// `analyzeCall` (kept upstream-pristine on purpose for porting; keep the two in sync
 /// by hand, tests backstop divergence). Precondition: generic callee, `inst_map` populated.
-fn evalZFnUserRetTy(
+fn evalZFnUserRetType(
     sema: *Sema,
     block: *Block,
     generic_block: *Block,
@@ -7163,7 +7163,7 @@ fn evalZFnUserRetTy(
 /// instance lookup). Generic owners: register at declaration tip (no func key yet - tips
 /// have only nav); non-generics: register after funcCommon produces func_index (nav +
 /// func dual keys).
-pub fn recordZUserRetTy(
+pub fn recordZUserRetType(
     sema: *Sema,
     block: *Block,
     func_index: InternPool.Index,
@@ -7197,7 +7197,7 @@ pub fn recordZUserRetTy(
 /// so per-instance UserRet registered at instantiation is visible here; the template ref
 /// alone would miss for poisoned-UserRet shapes (and cross-talk for multi-instance ones).
 /// Falls back to resolving `func_ref` when `inner` is not a `.call` instruction.
-pub fn zUserRetTyOfInnerCall(
+pub fn zUserRetTypeOfInnerCall(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
@@ -7208,10 +7208,10 @@ pub fn zUserRetTyOfInnerCall(
         const air_tags = sema.air_instructions.items(.tag);
         if (air_tags[@intFromEnum(idx)] == .call) {
             const callee = sema.air_instructions.items(.data)[@intFromEnum(idx)].pl_op.operand;
-            return sema.zUserRetTyOfCallee(block, src, callee);
+            return sema.zUserRetTypeOfCallee(block, src, callee);
         }
     }
-    return sema.zUserRetTyOfCallee(block, src, func_ref);
+    return sema.zUserRetTypeOfCallee(block, src, func_ref);
 }
 
 /// z-dialect: `@spawn` Result agreement between the z instruction's UserRet and the context Result.
@@ -7269,9 +7269,9 @@ fn checkZSpawnResult(
     return child_user_ret;
 }
 
-/// z-dialect: look up a zfn UserRet (`Zcu.zUserRetTyOf`). A full miss is a compile error
+/// z-dialect: look up a zfn UserRet (`Zcu.zUserRetTypeOf`). A full miss is a compile error
 /// (should never happen: zfn declarations always pass funcCommon registration).
-pub fn zUserRetTyOfCallee(
+pub fn zUserRetTypeOfCallee(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
@@ -7286,7 +7286,7 @@ pub fn zUserRetTyOfCallee(
     if (ip_key != .func) {
         return sema.fail(block, src, "zfn callee must be a function", .{});
     }
-    if (zcu.zUserRetTyOf(interned.toIntern())) |ret| return .fromInterned(ret);
+    if (zcu.zUserRetTypeOf(interned.toIntern())) |ret| return .fromInterned(ret);
     return sema.fail(block, src, "zfn callee user return type not resolved yet", .{});
 }
 
@@ -7407,7 +7407,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     // of the root declarations, so every writer stores the same interned index; and this function's
     // own body analyzes declarations below (the context type, the `Task` instantiation), which take
     // `comp.mutex` themselves, so a caller already holding it would deadlock. Call sites therefore
-    // derive the task types before locking, a rule `recordZUserRetTy` states and every site follows.
+    // derive the task types before locking, a rule `recordZUserRetType` states and every site follows.
     // A reader sees either `.none` (and re-derives) or the type; the reserved-field guard cannot see
     // `.none` for a head-typed pointer, because naming `@Task()` is what creates one, and that
     // analysis published the slot on the reading thread first.
@@ -8039,7 +8039,7 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     // UserRet (FuncType already rewritten to DriveStatus). Resolved from the
     // analyzed inner call so generic instances hit their own registration (the
     // template ref would miss for poisoned-UserRet shapes); UserRet feeds the z instruction below.
-    const user_ret_ty = try sema.zUserRetTyOfInnerCall(block, site.callee_src, inner_call, func);
+    const user_ret_ty = try sema.zUserRetTypeOfInnerCall(block, site.callee_src, inner_call, func);
 
     const inner_idx = inner_call.toIndexAllowNone() orelse
         return sema.fail(block, site.call_src, "zcall inner call must be an instruction", .{});
@@ -8442,7 +8442,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     if (inner.toIndexAllowNone() == null) {
         return sema.fail(&ok_sub, src, "z_spawn inner call must be an instruction", .{});
     }
-    const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
+    const user_ret_ty = try sema.zUserRetTypeOfInnerCall(&ok_sub, func_src, inner, func_ref);
     var shown_ty: Type = undefined;
     if (try sema.checkZSpawnResult(&ok_sub, func_src, user_ret_ty, info.result_ty, &shown_ty) == null) {
         return sema.fail(&ok_sub, func_src, "@spawn target must return Result '{f}', found '{f}'", .{
@@ -9257,7 +9257,7 @@ fn analyzeCall(
                 // upstream's native resolution. Without it the instance EU would leak
                 // into the prologue compare (Air derives .call types from callees).
                 const inst_declared_ret = if (fn_zir_info.inferred_error_set) inst_eu: {
-                    const shadow_payload = try sema.evalZFnUserRetTy(
+                    const shadow_payload = try sema.evalZFnUserRetType(
                         block,
                         &generic_block,
                         fn_zir,
@@ -9280,7 +9280,7 @@ fn analyzeCall(
                     zcu.funcInfo(shadow).maxBranchQuota(ip, sema.branch_quota);
                     break :inst_eu ip.indexToKey(zcu.funcInfo(shadow).ty).func_type.return_type;
                 } else func_ty_info.return_type;
-                const inst_ret_ty = try sema.evalZFnUserRetTy(
+                const inst_ret_ty = try sema.evalZFnUserRetType(
                     block,
                     &generic_block,
                     fn_zir,
@@ -11075,11 +11075,11 @@ fn funcCommon(
     // declaration analysis -- a `zfn` hook would then resolve itself to check itself.
     //
     // The user return type is deliberately *not* registered here. Both continuations below write it
-    // (the declared-set branch through the four keys, `recordZUserRetTy` at body time), and a write
+    // (the declared-set branch through the four keys, `recordZUserRetType` at body time), and a write
     // in this block would only be reached by the second of them -- same keys, same values. A
     // no-body `zfn` would be the one path that needs it, and AstGen rejects those declarations
     // outright ("zfn declaration requires a body").
-    const machine_ret_ty: ?Type = if (!is_zfn) null else try sema.getZDriveStatusTy(block, ret_ty_src);
+    const machine_ret_ty: ?Type = if (!is_zfn) null else try sema.getZDriveStatusType(block, ret_ty_src);
     const param_types = block.params.items(.ty);
 
     if (inferred_error_set) {
@@ -11164,7 +11164,7 @@ fn funcCommon(
             .lbrace_column = @as(u16, @truncate(src_locs.columns)),
             .rbrace_column = @as(u16, @truncate(src_locs.columns >> 16)),
         });
-        if (is_zfn) try sema.recordZUserRetTy(block, func_index, bare_return_type, func_src);
+        if (is_zfn) try sema.recordZUserRetType(block, func_index, bare_return_type, func_src);
         return finishFunc(
             sema,
             block,
@@ -36842,7 +36842,7 @@ fn resolveInferredErrorSet(
     const ies_carrier: InternPool.Index = if (!ies_func_info.is_zfn)
         ies_func_info.return_type
     else
-        zcu.zUserRetTyOf(func_index) orelse
+        zcu.zUserRetTypeOf(func_index) orelse
             return sema.fail(block, src, "zfn callee user return type not resolved yet", .{});
     if (ies_func_info.return_type == .generic_poison_type) {
         assert(ies_func_info.cc == .@"inline");

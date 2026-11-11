@@ -35,7 +35,7 @@
 - main body 的 `bodyRefFromOwner` owner null、空 body／空 arm 的 `bodyEntry no_node`、body 结束的
   `fallThrough`、main body 的 `emitBody join == null`。
 - `singleValueRef` 返回 null（多个可能值）、`resolveTerminalHook` 找不到 `on_finish`、
-  `widerChildFrameType` 的 null 累加器、`taskTypeOfZFn`／`publishedDriveStatusTy` 的 null（调用者会
+  `widerChildFrameType` 的 null 累加器、`taskTypeOfZFn`／`publishedDriveStatusType` 的 null（调用者会
   显式转 failure）、`callTailShape` 返回 null（不是纯 return 尾）。
 - `classify` 的 `else => escape`、`valueContainerReadsStayInRun` 无 delivery 时比较 reads、
   `ensureScratch` 的 `runStart` null。
@@ -48,7 +48,7 @@
   `@memcpy` 的排除（用户可构造，不能 abort）、`reportFrameBytes` 的 `abiAlignment orelse 0`
   （诊断日志）。
 
-所有 `Failure.Internal` 的 `decode`／`check` 路径已经是报告型 ICE：`OrderWalk.walk` 失败、
+所有 `Failure.Internal` 的 `decode`／`check` 路径已经是报告型 ICE：`EmissionOrder.recordBody` 失败、
 `buildPlan` 的 body-tree／plan audit、emitter 的 child／join／continuation 缺失、`decodeCallSite`、
 `decodeDriveInputs`、`splitBodyParams`、`placeReads` 的 single-value、`checkLowered`／
 `checkEmitOrder`／`checkEmittedBody`；`abortCompilation`／`alwaysAssert` 已经是 panic 型 ICE。
@@ -151,10 +151,10 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 `closed-issues.md` 的「序言 all-uses sweep 排在全部放置之后」「promotion 分类收口」与
 「log-schema 双向 membership 与文档表对账」，以及 `perf-baseline.md` §2.25）。
 `zInstResultReadsStayInRun` 与 `valueContainerReadsStayInRun` 的读侧改读 `UsersIndex`，容器投递侧读
-`OrderWalk.br_targets`；`SpawnSites` 把 `z_spawn` 内层调用的 drive 实参表解码一次，local flow
+`EmissionOrder.branches_of`；`SpawnSites` 把 `z_spawn` 内层调用的 drive 实参表解码一次，local flow
 不再逐 local 扫 order；`countReads` 仍是 order walk 之前唯一的逐定义 body-tree 扫描
 （call-result 表，注释已写明）。
-`bodyEntry` 对越界或 order walk 未访问的 body id abort（`alwaysAssert(walked[body_id])`）；
+`bodyEntry` 对越界或 order walk 未访问的 body id abort（`alwaysAssert(recorded_bodies[body_id])`）；
 空体仍返回 `no_node`。
 `placement-reach`／`local-address-reach`／`live-across-suspend-reach` 的每例计数逐项不变。
 形参 reader 分类中的 body／cleanup owner／首成员／cycle container 缺项是内部不变量（abort），

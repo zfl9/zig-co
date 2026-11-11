@@ -16,7 +16,7 @@
 
 `return false` 的处数包含大量普通谓词（`valueContainerReadsStayInRun`、`brNamesContainer` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
-`assert*` 是高层具名断言（`assertBodyShape`、`assertFrameSignature` 等），失败也走
+`assert*` 是高层具名断言（`assertBodyShape`、`assertMatches` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
 
 ```

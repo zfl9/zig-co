@@ -599,6 +599,8 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var` 与编译器生成的局部） | 与保住栈籍的 `local_stack` 混为一谈 |
 | 帧内存储槽 | `slot`（`local_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`reportPlacementCounts`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）；`location` 只指放置解析出的地址 |
+| 单函数 lowering 的计划会话 | `PlanSession`（局部量 `session`：持有 body tree、flat plan、emission order、graph） | `run`（只指放置单位的执行片，`Separation.one_run`）；`PlanRun` |
+| 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（子帧/子结果）、`callee`（被调函数） | 两者混用 |
 | 源语义返回类型 / 结果位置 | `user_ret` / `result_ty`（必要时 `child_result_ty`） | 单字母 `R` |
 | 调用侧实参 / callee 侧形参 | `user_args`（`[]CallArg`）/ `user_param_insts`（`.arg` 序列） | 用 `user_args` 指 callee 的 `.arg` 序列 |
@@ -651,12 +653,16 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `_loc` | 指令位置记录（`InstLoc`：body + pos） | `inst_loc`、`spawn_inst_loc` |
 | `_body` | body 种类/编号 | `then_body`、`body_id` |
 | `_count` / `_len` | 计数 / 长度 | `param_slot_count`、`args_len` |
+| `_of` | 以容器键（指令 / body id / node id）查值的表或数组；`_of` 前是被查出的值 | `pos_of`、`body_of_node`、`first_of`、`lowered_try_of`、`branches_of` |
 
 `_inst` 与 `_idx` 按语义二分：指令值用 `_inst`，偏移、序号与池索引用 `_idx`（上游同构：
 `block_inst` 对 `field_idx`）。标签号用 `_label`，不用 `_id`；`_id` 只给真正的主体标识
 （`body_id`、`tid`）。后缀用来**区分相近概念**，不是仪式：声明处已写死类型、上下文没有
 同类词竞争时不必强加（`const store_target: Air.Inst.Ref` 就叫 `store_target`）。`_loc` 是
 位置记录，不是单个位置；只有位置本身才用 `_pos`。
+
+`_ty` 是字段与局部量的后缀；函数名返回 `Type` 时写全 `Type`（`driveStatusType`、`pcSlotType`），
+不缩成 `Ty`：函数名没有声明类型可以兜底，缩写只能靠读者解码。
 
 ### 8.4 动词与失败通道
 
@@ -668,7 +674,12 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
+| `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*` |
 | `decodeAirFailure` / `decodeAirFailureFmt` / `decodeCalleeFailure` / `instructionFailure` / `decodeDriveFailure` / `emittedBodyFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
+
+`report*` 与 `log*` 的分界是**读者**，不是日志级别：`report*` 产出的是人或工具当作证据读的东西
+（`errMsg`/diagnostic note、门与仪器解析的 `*-placement:` 度量行、`frame-padding` 统计），
+`log*` 只写调试 transcript（`store-of-alloc`、`self-check`），删掉它不改变任何消费者。
 
 - **同一失败语义只有一个通道**：形状不支持走 `FailureOr.failure`；编译器自检走 `check*` + 回滚，
   失败同样返回 `Failure`；内部不变量或门后不可能走 `abortCompilation`。
@@ -783,7 +794,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 
 ### 8.11 z 方言专名
 
-- **`z` 是方言限定词**，挂在被限定的名词上，动词仍在最前：`getZTaskInfo`、`recordZUserRetTy`、
+- **`z` 是方言限定词**，挂在被限定的名词上，动词仍在最前：`getZTaskInfo`、`recordZUserRetType`、
   `recordZCallEdge`、`noteZYield`、`expandZCall`、`taskTypeOfZFn`、`is_zfn`、`z_lowering.zig`。
 - 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zTaskReservedFieldName`、`ZSpawn`、
   `z_label_blocks`。
@@ -794,6 +805,8 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - **tag handler 按上游 1:1 拼法**：`zir<Tag>`／`air<Tag>`／`write<Tag>`，`Z` 只出现在 tag 名词的位置
   （`zirZYield`、`airZCondBr`、`writeZSpawn`）。不是 tag handler 的 helper 不得套用这套拼法，
   否则“`zir` 前缀 ⇒ 有同名 tag”的读者与工具会落空（反例见 `zirZCallFromField` 的档注）。
+  tag 名里的 `ty`（`z_task_ty`）因此让 handler 保留 `Ty` 拼法（`zirZTaskTy`），不受 §8.3 函数名写全
+  `Type` 的规则约束：1:1 拼法优先，改了 handler 名就丢了“有同名 tag”这条线索。
 - **源级与 tag 分层**：关键字是 `zfn`／`zcall`；AST/ZIR/AIR tag 用 `z_*` 下划线形式（`.z_yield`、`.z_call`）。
   只有 tag 及其数据字段用 `z_call_*`（`z_call_count`、`z_call_inst`），源级调用图仍用 `zcall_edges`。
 - **tag 声明顺序**：`z_yield`／`z_call`／`z_spawn`／`z_resume`／`z_cancel`／`z_task`；ZIR 辅助类型随后

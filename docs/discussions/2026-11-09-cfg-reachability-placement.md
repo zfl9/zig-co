@@ -1,6 +1,6 @@
 # 放置判据：CFG 可达性取代静态段号，兼谈地址逃逸的封闭世界
 
-> 记录日期 2026-11-09；对象是 `src/z_lowering.zig` 的 `OrderWalk`、改造前的 `useIsLoopCarried`、
+> 记录日期 2026-11-09；对象是 `src/z_lowering.zig` 的 `EmissionOrder`、改造前的 `useIsLoopCarried`、
 > `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`LocalAddressFlow`，以及
 > 五个消费「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**；语义权威是
 > `docs/z-spec.md`，判词与重开判据在 `docs/closed-issues.md`，纪律与命名在
@@ -78,7 +78,7 @@ frame 是一个 alloca 容器，Clang `CoroutineFrameBuilder` 与 Rust 的 corou
 所以它们只需活跃性就够；本仓的 frame 是固定版式加 pc dispatch，不在帧里的存储是原生 alloca，
 而 `buildAlloca` 把每条 alloca 都放在入口块，因此「不在帧里」与「只活一次 drive」是同一句话。
 
-**退役的是「段号作为时间序代理」，不是 `OrderWalk`**：`pos_of` 与 body tree 仍是帧版式、
+**退役的是「段号作为时间序代理」，不是 `EmissionOrder`**：`pos_of` 与 body tree 仍是帧版式、
 spill 改写顺序与验证器（如 `loadRedirect` 把 load 摆在读之前）的输入。段号表本身也已退役：
 最后一个读它的地方是 spawn 展开审计（节点 4），改成问图之后它的**值**没有读者了，只剩「这条
 指令被走查记录过吗」这个存在性问题——而 `pos_of` 与它同键集，于是整张表删掉，
@@ -106,17 +106,17 @@ spill 改写顺序与验证器（如 `loadRedirect` 把 load 摆在读之前）�
 ### 3.2 拓扑表已经是预计算产物
 
 关键事实：`plan.body_label`、`plan.after_label`、`plan.cont_label` 全部在 `buildPlan` 里分配，
-**早于 `OrderWalk` 与帧版式**，密集覆盖 `[0, label_count)`，并由 `checkPlan` 的两项断言守着
+**早于 `EmissionOrder` 与帧版式**，密集覆盖 `[0, label_count)`，并由 `checkPlan` 的两项断言守着
 （label cursor 与已发标签一致、每个 body 的 break/continue/fall-through 都解析到目标）。
 
 发射期 `next_label` 只分配 `label_count` **之上**的块：yield edge、cancel guard、
 loop-switch head、`zcall` 续点、try 续点。这些是线性拼接或在 `after_label` 汇合的内部块，
 **不改变用户指令之间的可达性**，所以放置分析可以忽略它们。
 
-于是图是这三张表的纯函数，全部在 `OrderWalk` 与帧版式之前可用：
+于是图是这三张表的纯函数，全部在 `EmissionOrder` 与帧版式之前可用：
 
 ```
-CFG = f(OrderWalk.order, BodyTree, plan.body_label / after_label / cont_label)
+CFG = f(EmissionOrder.order, BodyTree, plan.body_label / after_label / cont_label)
 ```
 
 ### 3.3 节点与边
@@ -143,7 +143,7 @@ Sema 的 block 结果承担），实测最坏几百个节点。
 | `ret` / `ret_safe` / `ret_load` / `trap` / `unreach` | 无 |
 | cleanup body | 单独入口域，从拥有它的 zcall 站点进入，出口是 `ret` |
 
-挂起点集合是现成的：`OrderWalk.suspend_points`。环判定**不能**复用上游设施：
+挂起点集合是现成的：`EmissionOrder.suspend_points`。环判定**不能**复用上游设施：
 `Air.Liveness` 把每个 z tag 当 `unreachable`，而本 pass 在每个 `z_yield` 与 `z_call` 处**切开**
 控制流（resume 从 pc dispatch 重入），两者是相反建模；`src/codegen.zig` 的 `wantsLiveness`
 因此对带 z tag 的 body 直接跳过上游 liveness。本 pass 的 AIR 又没有 `label`/`br` 循环结构
@@ -171,7 +171,7 @@ Sema 的 block 结果承担），实测最坏几百个节点。
    为假。落地后这一条被剪枝顺带解决了：绕回**定义**的路径本来就不送旧值，而 loop switch 的操作数
    定义在 head 之外，dispatch 回路也不经过它——`loop-switch-stack-placement` 的
    `loop-switch-placement: frame=0` 就是这一条的钉子。影子节点因此没有进代码。
-5. **cleanup 体只走查一次**（`walked` 表）。见 §4.1 第 4 条——那是实现期撞出来的，不是设计期想到的。
+5. **cleanup 体只走查一次**（`recorded_bodies` 表）。见 §4.1 第 4 条——那是实现期撞出来的，不是设计期想到的。
 
 ### 3.5 为什么不选另外三种架构
 
@@ -179,7 +179,7 @@ Sema 的 block 结果承担），实测最坏几百个节点。
 |---|---|---|
 | 扁平化后建图 | ✗ | §3.1 的三个硬约束；要成立就得把 AIR 换成可重编号的 IR |
 | 两阶段发射（skeleton 干跑 → 分析 → 真发射） | ✗ | 要在 emitter 每个 append 站点加模式分支（最热的函数长出模式位），而拓扑根本不依赖数据搬运 |
-| 另写一套 mirror emitter 的下降逻辑 | ✗ | 这正是 `OrderWalk` 今天的状态（其 doc 直言 “must descend into exactly the tags the emitter descends into”），靠 `check-body-container-lockstep.py` 兜 |
+| 另写一套 mirror emitter 的下降逻辑 | ✗ | 这正是 `EmissionOrder` 今天的状态（其 doc 直言 “must descend into exactly the tags the emitter descends into”），靠 `check-body-container-lockstep.py` 兜 |
 | **从拓扑表派生** | ✓ | 三张表已存在且已自检；无 emitter 模式、无重复下降、无回滚 |
 
 **真值校验**：扁平输出就是真值。发射完成后把派生边集与实际发射出的 label/branch 序列做一次
@@ -334,7 +334,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 1：拓扑图（已落地）
 
-1. 新增 `SuspensionGraph`：从 `OrderWalk.order` + `BodyTree` + `plan.{body_label, after_label, cont_label}`
+1. 新增 `SuspensionGraph`：从 `EmissionOrder.order` + `BodyTree` + `plan.{body_label, after_label, cont_label}`
    派生 §3.3 的边集。**不碰 emitter**、不新增发射模式、不改 `seg_of`。
 2. 一张全局 `can_reach_suspend` 行集，加 `separation` 按定义重建的 `cut_rows`（从续点播种，
    剪掉绕回定义的路径）；`resumes_can_reach` 这张无读者的表已退役。
@@ -343,8 +343,8 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，
    `alwaysAssert` 级别，失败走 `abortCompilation`。
 
-**落地状态：完成。** 拓扑直接从 `OrderWalk` 记录的成员链派生（`first_of` / `next_in_body` /
-`node_body`），**不读 `FlatPlan` 的任何标签**——比设计稿更省，图与帧版式完全解耦。上表 §3.4 的
+**落地状态：完成。** 拓扑直接从 `EmissionOrder` 记录的成员链派生（`first_of` / `next_in_body` /
+`body_of_node`），**不读 `FlatPlan` 的任何标签**——比设计稿更省，图与帧版式完全解耦。上表 §3.4 的
 四条修正是实现期量出来的。
 
 **节点 1 验收读数**（指纹 `b913b356…`，Debug）：`run-tests` **661/661**、`run-reject` **98/98**、
@@ -423,7 +423,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 4：spawn 展开审计改读跨挂起（已落地）
 
-10. ✓ `FrameSignature.assertFrameSignature` 的最后一个块（off-frame 值不得被更晚段读）改问
+10. ✓ `FrameSignature.assertMatches` 的最后一个块（off-frame 值不得被更晚段读）改问
     `crossesSuspend`：不是“两者的段号相同吗”，而是“该值是否跨挂起”。图的查询就是放置 pass
     问的那一句，区别只在锚点：这里锚在**值自己的指令**上，而容器的放置锚在**投递**上。这个
     宽化是安全的——投递本来就在容器自己的 run 里，所以隔开投递与读的挂起也隔开容器与读，
@@ -435,7 +435,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
     能问的，也就是第 10 条做的。
 
 **这一块在语料里是空的，测量记录在此**（因为“守卫还在”和“守卫在起作用”不是一回事）：加一行
-临时日志数出 663 例里 `assertFrameSignature` 共审计 **15 个**发生过展开的 body，其中被展开新增的
+临时日志数出 663 例里 `assertMatches` 共审计 **15 个**发生过展开的 body，其中被展开新增的
 指令读到的 off-frame 值 **0 个**；三个专门形状（`@spawn` 实参为块结果 / 为 `zcall` 结果 / 分配器
 为 `zcall` 结果）也都是 0。原因是展开新增的指令只读两类东西：常量（`pc=0`、`cancel=false`、尺寸、
 entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 侧已被装进实参 tuple、展开读的是
@@ -448,7 +448,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 的后备**，任何“改判据会让语料变红/变绿”的期待都是错的 —— 这条改动在 663 例上逐字节中性
 （12,426 B / 1,146 帧 / `locals` frame 508 / `spills` 1,329，与节点 3 完全相同：这一块不发指令）。
 
-12. ✓ **段号表退役**。`OrderWalk.seg_of` 的最后一个读者就是第 10 条改掉的那处比较；它的值从此
+12. ✓ **段号表退役**。`EmissionOrder.seg_of` 的最后一个读者就是第 10 条改掉的那处比较；它的值从此
     没有读者，只剩“这条指令被走查记录过吗”这个存在性问题。`pos_of` 与它同键集（两个表都在
     `record` 里同时写），于是整张表删掉，`pos_of` 兼任“已落盘”的判据（`buildUsersIndex` 的那处
     跳过改成问 `pos_of`）。判据侧最后一点段号模型的残留也随之消失：代码里不再有“一条指令之前有
@@ -477,7 +477,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 
 仍待实现的细节（不阻塞开始）：
 
-4. **图的消费者与所有者**：节点 1 把 `SuspensionGraph` 放在 `OrderWalk` 旁（同一模块、同一生命周期），
+4. **图的消费者与所有者**：节点 1 把 `SuspensionGraph` 放在 `EmissionOrder` 旁（同一模块、同一生命周期），
    只服务放置判据。若将来要复用（区域分析、指令线性化），再提升位置；上游 `Air.Liveness`
    不能当这张图的基础（§3.3 末）。
 
@@ -485,7 +485,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 
 | # | 组件 | 结论 |
 |---|---|---|
-| 1 | CFG 可达性（层 1） | **取代**静态段号判据与 `loop_carried`；`OrderWalk` 的 `pos_of` 与 body tree 保留 |
+| 1 | CFG 可达性（层 1） | **取代**静态段号判据与 `loop_carried`；`EmissionOrder` 的 `pos_of` 与 body tree 保留 |
 | 2 | `LocalAddressFlow` 地址闭包（`AddressState` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `checkRun` 的段子句换成层 1 的裁决 |
 | 3 | `alloc` 的 escape 收窄 | **只收窄 B 类**（`br`/dispatch/try 的 CFG 边投递），A 类保持 fail-closed |
 
@@ -551,10 +551,10 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 扩展时按变更面查那份清单：
 
 - 新增 caller suspend point：`buildPlan` 的 `suspend_points` / `cont_label` / `suspend_ordinal`，
-  `OrderWalk.walk` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `ordinal_of` /
+  `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `ordinal_of` /
   `suspend_nodes` / `separation`，emitter 的续点与 dispatch 表，以及回边形状的测试。
 - 新增 container / control-flow tag：`container_tags`、`childrenOf`、`emitBody` 的下降臂，
-  `OrderWalk` 的成员链，`buildSuspensionGraph` 的边规则，以及锁步门与终止符门。
+  `EmissionOrder` 的成员链，`buildSuspensionGraph` 的边规则，以及锁步门与终止符门。
 - 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`checkSpawnArgs` / `Air.ZSpawn.first_call`
   是前例）、`Air.Call` / `Air.ZSpawn` 布局锁步、AIR 门与正反钉。
 - 新增 access / derive tag：`classify` 的显式分类、正反钉；读不懂时保持 `escape`。
@@ -565,4 +565,4 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 
 旧清单的处置也写在那份契约的审计表里：`useIsLoopCarried`、`loop_carried`、
 `suspendPointRunsAfterUse`、`isValueRedefinedBefore`、`seg_of`、写前屏障、“def 在 loop 里才剪”
-都已退役；`record-only` / shadow 对照不作为常设门，`OrderWalk` 与 emitter 同步下降这条仍然有效。
+都已退役；`record-only` / shadow 对照不作为常设门，`EmissionOrder` 与 emitter 同步下降这条仍然有效。

@@ -12,7 +12,7 @@
 
 pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少答一个就会留下静默缺口：
 
-1. **走查看见了吗？** `OrderWalk` 的成员链（`first_of` / `next_in_body` / `node_body`）与
+1. **走查看见了吗？** `EmissionOrder` 的成员链（`first_of` / `next_in_body` / `body_of_node`）与
    `order` 记录发射序；没被记录的指令没有节点，`separation` 只能回答 `.unknown`。
 2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 run。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 run，实际跨挂起”。
@@ -25,7 +25,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 后面。安全方向只留给“真存在两种合法结局”的判断（如 `classify` 的 `else => escape`、
 `containerContinuation` 之外的 `.unknown`）。
 
-`OrderWalk` 与 emitter 的下降面必须一致：`OrderWalk` 多走一个 tag 会造出 emitter 不发的节点，
+`EmissionOrder` 与 emitter 的下降面必须一致：`EmissionOrder` 多走一个 tag 会造出 emitter 不发的节点，
 少走一个 tag 会让 emitter 发出的指令没有节点。`check-body-container-lockstep.py`、`check-walk-lockstep.py`
 与 `check-air-data-lockstep.py` 分别从容器枚举、操作数走查与 AIR 载荷窗口三个方向守这条一致性。
 
@@ -39,7 +39,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 - `buildPlan`：把指令加入 `plan.suspend_points`，分配 `plan.cont_label` 与 `plan.suspend_ordinal`；
   `checkPlan` 会核对三张表的计数与每个续点标签。
-- `OrderWalk.walk`：把指令加入 `order` 与 `suspend_points`；新原语若在 `z_yield` / `z_call` 之外，
+- `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；新原语若在 `z_yield` / `z_call` 之外，
   还要给出它的续点如何从 `plan.cont_label` 取到。
 - `SuspensionGraph`：`resume_of`、`ordinal_of`、`suspend_nodes` 与 `separation` 的“定义自己那次挂起
   不算”都依赖这两个表；新挂起点必须能被 `runStart` 找到续点。
@@ -59,7 +59,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 - `container_tags`、`childrenOf` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
   `check-body-container-lockstep.py` 把“三个枚举必须同集合”做成门。
-- `OrderWalk`：`recordMember` 的链要跨过子 body，`node_body` 要记录 stand-in 所属的 body；walk 必须
+- `EmissionOrder`：`recordMember` 的链要跨过子 body，`body_of_node` 要记录 stand-in 所属的 body；`recordBody` 必须
   下降到 emitter 会下降的每一个子体。
 - `buildSuspensionGraph`：为 tag 写后继边（body 首位、`after_label`、`repeat` 回边、`switch_dispatch`
   回 head 等）。没有边的 tag 会静默终止路径，而不是报错。
@@ -73,8 +73,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 的 `zirZDeferCleanup`（首次登记）与 `writeCleanupBody`（展开后重指）；body 句柄统一经 `cleanupBodyOf` 现读，
 而三个以 main body 为根的扫描器（`assertBodyShape`／`findNextExpansionInstRec`／`locateInstRec`）各自
 有一条 `.z_call` 臂直接读这对词。
-它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.run` 在入口 body 走完之后才登记它
-（`cleanup_sites`）；`buildOrderWalk` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须
+它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.scanBodies` 在入口 body 走完之后才登记它
+（`cleanup_sites`）；`buildEmissionOrder` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须
 补上同样的臂，而 `childrenOf`／`isContainerTag` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
 
 ### 2.3 新增 z 原语或隐藏操作数
@@ -87,7 +87,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   一样有专用扫描。前例是 `Air.ZSpawn.first_call`：首驱 `.call` 不在任何 body 的成员链里，
   所以单独走 `Air.Call` 的参数表。
 - 放置消费者优先读索引：`zInstResultReadsStayInRun` 与 `valueContainerReadsStayInRun` 的读侧用
-  `order_walk.users.usersCursor`，容器投递侧用 `OrderWalk.br_targets`（`OrderWalk.record` 填）。
+  `emission_order.users.usersCursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）。
   唯一在 order walk 之前按定义扫 body 的是 `countReads`（call-result 表）；新增类似消费者要么
   复用索引，要么在函数注释里写明为什么不能。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
@@ -209,7 +209,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | “def 在 loop 里才剪” | 已退役 | 剪 def 路径是空操作还是真剪，只取决于图，不取决于词法环 |
 | “先 record-only / shadow 门对照” | 已退役 | 用真实钉子与精确计数；一次性对照日志可以临时加，收口前删除，不留成门 |
 | “新增 tag 只加分类、不加正反钉” | 禁止 | 分类与正反钉同批落地；未知形状保持 `escape`/`unknown` |
-| “`OrderWalk` 必须与 emitter 同步下降” | **仍有效** | 由 `check-body-container-lockstep.py`、`check-walk-lockstep.py` 与容器/终止符门守 |
+| “`EmissionOrder` 必须与 emitter 同步下降” | **仍有效** | 由 `check-body-container-lockstep.py`、`check-walk-lockstep.py` 与容器/终止符门守 |
 | 六条 promotion reason | 已退役 | 两条：`crosses_suspend` / `address_escape`；漏参考与读不懂的操作数在 `buildUsersIndex` 放置前拒绝，alloc/使用不在走查里是内部不变量（abort） |
 
 ## 4. 收口清单

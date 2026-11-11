@@ -25,7 +25,7 @@
 | lowered body | lowered zfn 的函数体；普通函数被原地展开的 body 不叫此名。代码里分两段称呼：发射器正在拼的平坦序列叫 `emitted_body`，它提交后作为 AIR 表被 pass 自审时叫 `lowered_air` | `lowerFnBody` / `lowered_air` |
 | task | 运行期实例（`@Task()`）；其 `state` 是 root 聚合状态，不是 per-call 状态 | `Task` |
 | DriveStatus | 一次 drive 的返回状态（`yielded`/`done`）；zcall 链上每个 callee 各返回自己的值 | `DriveStatus` |
-| UserRet | zfn 声明的用户返回类型（进 `Task.state.done` 载荷）；与 `DriveStatus` 是两个轴：`UserRet` 是用户写的，`DriveStatus` 是 drive 的机器返回 | `zfn_user_ret_types` / `zUserRetTyOf` |
+| UserRet | zfn 声明的用户返回类型（进 `Task.state.done` 载荷）；与 `DriveStatus` 是两个轴：`UserRet` 是用户写的，`DriveStatus` 是 drive 的机器返回 | `zfn_user_ret_types` / `zUserRetTypeOf` |
 | zfn ABI | lowered zfn 的隐藏参数尾（task/frame/result）与 `DriveStatus` 返回约定 | `z_hidden_param_count` |
 | hidden regions（三区间） | 三个隐藏参数各自指向的字节区间：head（`[0, S)`）、frame（头之尾或 caller 的 `child` 槽）、result slot（root 的 `.done` 载荷或 caller 的结果槽）。ABI 的对齐／长度属性与“不声明 `noalias`”的裁定都以区间为单位：后端用这三个区间把对齐与长度重新声明到擦除后的参数上；不相交只在**访问**粒度成立，靠“状态只改 tag”与“不整块访问”两条不变量撑住 | `assertHiddenRegionsStayTyped` |
 | root zfn | `@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向 | `zirZSpawn` |
@@ -35,13 +35,13 @@
 | run（同一个 run） | 放置判据的单位：从定义的可用点出发，沿发射序控制流图前进、不经过任何挂起点所能到达的节点集。读与定义在同一个 run ⇔ 值不需要帧；定义在挂起点上时可用点是它的续点（它自己那次挂起不算），绕回定义重新执行的路径送的是新值、不算跨挂起 | `SuspensionGraph.separation` / `Separation` |
 | segment（段，已退役） | 旧判据的直线切分单元：段号 = 一条指令之前有几个挂起点。跨挂起问题改由发射序控制流图回答（见 run 行）；段号表与 different_segment／loop_carried 两个理由词都已退役，只作历史词保留 | `SuspensionGraph` |
 | body | AIR block/loop/cond 臂等指令体（成员表由 body tree 记录；种类统一为 `BodyKind`） | `BodyTree.BodyInfo` / `BodyKind` |
-| suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `FlatPlan.suspend_points` / `OrderWalk.suspend_points` |
+| suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `FlatPlan.suspend_points` / `EmissionOrder.suspend_points` |
 | cancel cleanup（取消清理） | `@cancel` 时执行的那段 defer 体的清理（产物 **defer cleanup body**）：Sema 把它的成员当一段 `air_extra` 表记下，并把 `{off, len}` 写进拥有它的 `zcall` 站自己的 `Air.ZCall` payload；pass 按这对词把它当普通 body 打标签、排序、splice；借 LLVM coroutine lowering 的 cleanup block，不是“排空队列”。分层：ZIR tag 按 payload 命名（`z_defer_cleanup` = live plain defers 的克隆，AstGen 在每个有 live plain defer 的 zcall 站发出、errdefer 排除），执行由续点的 `task.canceling` 门控；`cleanup_body` 是产物类别 | `Air.ZCall` / `zirZDeferCleanup` / `writeCleanupBody` |
 | cancel guard（取消门） | zcall done 路在 caller 继续前读 `task.canceling` 并切断可观察尾巴的分支；有 live plain defer 时先 splice 该站点的 cancel cleanup。纯 return（无 live defer、结果直写且本帧不读）的站点省略，判据在 `collectCallTails`；drive tail 仍是终态 `.canceled` 的唯一翻译点。分支权重把 cancel prong 标成 `.unlikely`（不是 `.cold`：扁平 `z_cond_br` 的 cold 没有块级落点） | `emitCancelGuard` / `collectCallTails` |
 | call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/child frame；`user_args` 为 `[]CallArg`（实参与其 `param_ty` 配对）；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
 | 投递放置（placement） | 一个值在生产者与消费者之间**放在哪**：判据是它的 live range 与 run 边界（挂起），取能覆盖该范围的最小存储。三层不共用词：`delivery` = 怎么到、`placement` = 放在哪、`location` = 放置解析出的地址（`deliveryPtr` 返回的就是它）。每类值只拥有其放置子集 | `reportPlacementCounts` / `zInstResultReadsStayInRun` |
 | call result 放置（三个） | 调用结果到消费者的三条路：**direct**（消费者自己的位置；唯一消费者且形状可直写 ⇒ 0 槽）/ **stack**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **frame**（`call_result_slot`，跨挂起必须）。日志 `call-result-placement:` | `deliveryPtr` / `zInstResultReadsStayInRun` |
-| 值容器槽放置（两个） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一放置：**stack**（`value_container_stack`，判据 = 每对投递与读都在同一个 run；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **frame**（`value_container_slot`，跨挂起）。没有 direct 放置：投递进容器的 `br` 写的就是槽本身 | `valueContainerReadsStayInRun` / `br_targets` |
+| 值容器槽放置（两个） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一放置：**stack**（`value_container_stack`，判据 = 每对投递与读都在同一个 run；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **frame**（`value_container_slot`，跨挂起）。没有 direct 放置：投递进容器的 `br` 写的就是槽本身 | `valueContainerReadsStayInRun` / `branches_of` |
 | yield 恢复值放置（两个） | `@yield` 恢复值走同一放置：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **frame**（`yield_slot`，跨挂起 ⇒ **resume value save** 在续点把值写入槽）。判据同调用结果/容器（`zInstResultReadsStayInRun`）；**保存只有 frame 放置需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldResumeSave` / `zInstResultReadsStayInRun` |
 | site | 识别期静态记录：`CallSite`（`zcall`）/ `YieldSite` / `SpawnSite`；运行期挂起位置叫 suspend point | `CallSite` 族 |
 | yield/done exit pair | yield/done 出口对（ret.yielded / ret.done）：lowered body 里唯一的两条 native `ret`，分别在 done / yield 标签之后 | `checkEmittedBody` |
@@ -98,13 +98,13 @@
 | 首因失败 | 多个嵌套步骤失败时只保留第一个 `Failure`；终端检查一次，unlowered z 指令只是无首因时的 fallback | `first_failure` / `Failure` |
 | Failure / first_failure | 失败只分 `shape`（用户能改）与 `internal`（编译器自己的产出没过检查）；`internal` 含 `check` 与普通函数的 `unlowered_z_inst`；阶段与 debug origin 是 payload；`first_failure` 是 `?Failure`，只在 body 边界与 drive/spawn 循环本地 sticky | `Failure` / `first_failure` |
 | FailureOr(T) | `FailureOr(T)` = `ok: T` 或 `failure: Failure`；真正 absence 仍用 `?T`，不混入结果联合 | `FailureOr` |
-| assert* / check* | `assert*` = 高层具名必真断言，失败经 `abortCompilation`（`assertBodyShape`、`assertFrameSignature`）；原语是 `alwaysAssert`（always-on）与 `debugAssert`（`std.debug.assert` 别名）；`check*` = 判定，自身拥有失败时返回 `FailureOr`，否则由调用方把 bool/原因转成 `Failure` 或回滚 | `alwaysAssert` 的 doc |
+| assert* / check* | `assert*` = 高层具名必真断言，失败经 `abortCompilation`（`assertBodyShape`、`assertMatches`）；原语是 `alwaysAssert`（always-on）与 `debugAssert`（`std.debug.assert` 别名）；`check*` = 判定，自身拥有失败时返回 `FailureOr`，否则由调用方把 bool/原因转成 `Failure` 或回滚 | `alwaysAssert` 的 doc |
 | arity | 参数个数/元数；只作为代码规则名保留（`checkZCallArity`），注释、测试文件名与用户报文用 `argument count` | `checkZCallArity` |
 | 快照回滚 | 非成功即 restore + drop frame 键（孤儿不外泄） | `AirSnapshot` / `dropFrameKeys` |
 | live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |
 | deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |
 | InstLoc / splice | 定位 AIR 指令所在 body 并原位改写（写回整 body；也定位普通 alloc/call） | `locateInstBody` / `spliceAtLoc` |
-| RefWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefWalker` |
+| RefRewriter | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefRewriter` |
 | hidden args | zcall 前的隐藏实参区（`z_hidden_param_count`） | `appendChildCall` |
 | shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `BodyTree`；旧形状识别器与逐形状豁免随统一发射器删除 |
 

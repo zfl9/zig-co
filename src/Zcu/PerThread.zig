@@ -2842,7 +2842,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     // registers its own concrete UserRet at instantiation, and templates additionally cover the
     // instances through owner_nav).
     const z_body_ret_ty: Type = if (!fn_ty.isZFn(zcu)) Type.fromInterned(fn_ty_info.return_type) else blk: {
-        const ip_ret = zcu.zUserRetTyOf(func_index) orelse
+        const ip_ret = zcu.zUserRetTypeOf(func_index) orelse
             // Reaching here is an internal bug, not a user error: funcCommon registers every
             // non-poison zfn return under the func key (which body analysis looks up), and a
             // poison (not yet instantiated) declaration never reaches body analysis. Returning

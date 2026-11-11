@@ -28,7 +28,7 @@ for (tables.local_insts.items) |inst| {
     var promotion_reason: LocalPromotionReason = .no_segment;
     if (!try localStaysOnStack(
         sema,
-        &run.order_walk,
+        &run.emission_order,
         &walker,
         run.plan.missed_refs,
         inst,
@@ -56,7 +56,7 @@ spills 侧的核心只有两行（`analyzeSpills`）：
 
 ```zig
 if (use_seg <= def_seg and
-    !useIsLoopCarried(sema, order_walk, user, .{ .value = def })) continue;
+    !useIsLoopCarried(sema, emission_order, user, .{ .value = def })) continue;
 needs_slot = true;
 ```
 
@@ -74,11 +74,11 @@ needs_slot = true;
 | 帧组 | `locals` | `spills` |
 | 观测 | `local-promotion:`、`alloc-placement:`、`locals-placement:` | `spills-placement:` |
 
-两侧共享的是段与回边的判据（下一节），以及"判据跑在发射之前、以 `OrderWalk` 的发射顺序为准"这条前提。
+两侧共享的是段与回边的判据（下一节），以及"判据跑在发射之前、以 `EmissionOrder` 的发射顺序为准"这条前提。
 
 ## 2. 判据的基础：段、run 与回边
 
-**suspend point（挂起点）= `z_yield` 或 `z_call`**（`OrderWalk.walk`）。`@spawn`、`@resume`、`@cancel`
+**suspend point（挂起点）= `z_yield` 或 `z_call`**（`EmissionOrder.recordBody`）。`@spawn`、`@resume`、`@cancel`
 是 drive 原语：它们在调用者的同一次 run 内同步驱动子任务，子任务可以挂起，但调用者的指令流不被切断，
 所以不开新段：
 
@@ -94,10 +94,10 @@ needs_slot = true;
 ```
 
 `@spawn` 的首驱是普通子调用（`appendChildCall`，callee = task head 里存好的擦除入口），不是 `z_call`，
-所以 `OrderWalk` 不需要 spawn 特例；每条 `z_call` 都是源级挂起点。首驱的形状与判词在 `closed-issues.md`
+所以 `EmissionOrder` 不需要 spawn 特例；每条 `z_call` 都是源级挂起点。首驱的形状与判词在 `closed-issues.md`
 的「`@spawn` 首驱的伴生 `zcall` 与全参 call」一行。
 
-段号 = 严格在它之前的挂起点数（`OrderWalk.record`）：
+段号 = 严格在它之前的挂起点数（`EmissionOrder.record`）：
 
 ```zig
 self.seg_of.set(inst, @intCast(self.suspend_points.items.len));
@@ -129,8 +129,8 @@ then/else 两臂互斥却共享同一个计数器（then 里的挂起点会把 e
 ### 回边携带（两侧共用）
 
 ```zig
-if (!suspendPointRunsAfterUse(order_walk, use_inst)) return false;
-return !isValueRedefinedBefore(sema, order_walk, cross_value, use_body, use_pos);
+if (!suspendPointRunsAfterUse(emission_order, use_inst)) return false;
+return !isValueRedefinedBefore(sema, emission_order, cross_value, use_body, use_pos);
 ```
 
 `use_body`/`use_pos` 来自 `body_tree.body_of` 与 `pos_of`；第一行是必要条件（先省掉昂贵的屏障扫描），
@@ -171,10 +171,10 @@ missed one is a read of storage the suspension destroyed"。
 ### `no_segment` —— 指令不属于任何被走查的 body
 
 ```zig
-const local_seg = order_walk.seg_of.get(local_inst) orelse {
+const local_seg = emission_order.seg_of.get(local_inst) orelse {
     promotion_reason.* = .no_segment;
     log.debug("local-no-segment: role=def tag={s} is_member={}", .{
-        @tagName(tagOf(sema, local_inst)), order_walk.isBodyMember(local_inst),
+        @tagName(tagOf(sema, local_inst)), emission_order.isBodyMember(local_inst),
     });
     return false;
 };
@@ -183,11 +183,11 @@ const local_seg = order_walk.seg_of.get(local_inst) orelse {
 use 侧同一个问题只记录、不立即返回：
 
 ```zig
-const use_seg = order_walk.seg_of.get(user) orelse {
+const use_seg = emission_order.seg_of.get(user) orelse {
     if (first == null) {
         first = .no_segment;
         log.debug("local-no-segment: role=use tag={s} is_member={}", .{
-            @tagName(tagOf(sema, user)), order_walk.isBodyMember(user),
+            @tagName(tagOf(sema, user)), emission_order.isBodyMember(user),
         });
     }
     fired.insert(.no_segment);
@@ -267,7 +267,7 @@ zfn root() u32 {
 段比较的盲区补丁，也是抽样里最多的一条（2026-10-27 的 14 点抽样：20 次 / 33 个 local）。
 
 ```zig
-if (useIsLoopCarried(sema, order_walk, user, .{ .local = local_inst })) {
+if (useIsLoopCarried(sema, emission_order, user, .{ .local = local_inst })) {
     if (first == null) first = .loop_carried;
     fired.insert(.loop_carried);
 }
@@ -405,20 +405,20 @@ zfn spill_example(v: u32) u32 {
 ### 判据
 
 ```zig
-if ((try buildUsersIndex(sema, order_walk, missed_refs, &order_walk.users, gpa)).failureOrNull()) |failure|
+if ((try buildUsersIndex(sema, emission_order, missed_refs, &emission_order.users, gpa)).failureOrNull()) |failure|
     return .{ .failure = failure };
 if (suspend_point_count == 0) return .{ .ok = {} };
 var needs_slot = false;
 var total_count: u32 = 0;
-for (order_walk.order.items) |def| {
+for (emission_order.order.items) |def| {
     if (!isRegisterValue(tagOf(sema, def))) continue;
     total_count += 1;
     needs_slot = false;
-    var user_cursor = order_walk.users.usersCursor(def);
+    var user_cursor = emission_order.users.usersCursor(def);
     while (user_cursor.next()) |user| {
         if (user == def) continue;
         if (emitsNothing(tagOf(sema, user))) continue;
-        needs_slot = needs_slot or graph.crossesSuspend(&order_walk.pos_of, def, user);
+        needs_slot = needs_slot or graph.crossesSuspend(&emission_order.pos_of, def, user);
     }
     if (!needs_slot) continue;
     // ... type gate (below) ...
@@ -430,7 +430,7 @@ for (order_walk.order.items) |def| {
 - **单位是“发射顺序里的一条寄存器值定义”**（`isRegisterValue`，排除 alloc、参数定义、容器、
   z 指令与终结符）。走查不记录的指令不会出现在 `order` 里，所以“定义有没有节点”不需要在这一层问。
 - **判据是一条图查询**：`SuspensionGraph.separation(&pos_of, def, user) != .one_run`，
-  `crossesSuspend` 是它的布尔形式。节点是 `OrderWalk` 记下的发射序（`pos_of` 同时兼任“这条
+  `crossesSuspend` 是它的布尔形式。节点是 `EmissionOrder` 记下的发射序（`pos_of` 同时兼任“这条
   指令已落盘”），边是成员链与挂起点派生出来的，所以“读者在挂起之后”和“回边把读者带回挂起之后”
   由同一次查询回答；位置比较看不见后一种，早期实现的段号近似就是为了补它。
 - **发射器不落指令的记录不算读者**：`emitsNothing`（`emitted_nothing_tags`：`dbg_var_val`／
@@ -462,7 +462,7 @@ lower 的流量。
 ```zig
 const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
 ...
-const separation = self.graph.separation(&self.order_walk.pos_of, def, user);
+const separation = self.graph.separation(&self.emission_order.pos_of, def, user);
 if (separation == .one_run) continue;
 if (separation == .back_edge) {
     log.debug("live-across-suspend: kind=spill use_inst={d} anchor={d}", .{
@@ -673,7 +673,7 @@ spills-placement.frame_bytes = frame-bytes: spills
 
 ## 8. 源码锚点
 
-- `OrderWalk`：`walk`（body 成员与顺序）、`record`（`pos_of`／order）、`pos_of`、`users`。
+- `EmissionOrder`：`recordBody`（body 成员与顺序）、`record`（`pos_of`／order）、`pos_of`、`users`。
 - `localPlacement` / `LocalPromotionReason`：locals 的两条规则（`crosses_suspend`／
   `address_escape`）；不在走查里是内部不变量（abort）。
 - `LocalAddressFlow` / `AddressState` / `classify` / `decide`：地址派生闭包与层 2 捕获上界。

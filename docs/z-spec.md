@@ -577,7 +577,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 
 **分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/`z_task` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓）），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lowering.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
 
-**最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为 z 指令层必须下限——`getZTaskInfo` 合成 `@Task()`、`getZDriveStatusTy`/`recordZUserRetTy`/`zUserRetTyOfCallee` 维护 `UserRet→DriveStatus` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
+**最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为 z 指令层必须下限——`getZTaskInfo` 合成 `@Task()`、`getZDriveStatusType`/`recordZUserRetType`/`zUserRetTypeOfCallee` 维护 `UserRet→DriveStatus` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 
 **命名/注释**：`z` 标记放在被限定的名词前（如 `getZTaskInfo`、`taskTypeOfZFn`），关键字为 `zfn`/`zcall`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；`36` 文件清单即清单，`z_lowering.zig` 只增不扩 `Sema`。
 
@@ -635,7 +635,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 ### 5. 复用 vs 重写
 
 - 复用（占现有代码大头）：frame 版式（`pc`/`params`/`locals`/`spills`/`child`）、param load、result 槽、drive 合成、
-  Task.entry、门卫、dispatch 原语、RefWalker（use 扫描器继续用）。
+  Task.entry、门卫、dispatch 原语、RefRewriter（use 扫描器继续用）。
 - 重写：chunk 分配＋跨 chunk 改写＋deny-list 整段删除（`if/loop/switch/try` 重获自由，错误传播语法连带恢复）。
 
 ### 6. 窄拒绝（保留，合理；用户决策 2026-09-05）

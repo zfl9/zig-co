@@ -4083,7 +4083,7 @@ pub fn funcInfo(zcu: *const Zcu, func_index: InternPool.Index) InternPool.Key.Fu
 /// analysis, call sites, spawn expansion and the backend all resolve through this one chain. Locks
 /// `comp.mutex`. A null result is a full miss, and each caller decides whether that is a user-facing
 /// compile error, a refusal, or an internal invariant breach.
-fn zFnTableTyOf(
+fn zFnTableTypeOf(
     zcu: *Zcu,
     table: *const std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index),
     func_index: InternPool.Index,
@@ -4101,24 +4101,24 @@ fn zFnTableTyOf(
 }
 
 /// z-dialect: look up a zfn's user return type (see `zfn_user_ret_types`). Locks `comp.mutex`.
-pub fn zUserRetTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
-    return zFnTableTyOf(zcu, &zcu.zfn_user_ret_types, func_index);
+pub fn zUserRetTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
+    return zFnTableTypeOf(zcu, &zcu.zfn_user_ret_types, func_index);
 }
 
 /// z-dialect: look up the task head type a zfn's hidden task parameter erases to (see
 /// `zfn_task_types`). Locks `comp.mutex`.
-pub fn zTaskTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
-    return zFnTableTyOf(zcu, &zcu.zfn_task_types, func_index);
+pub fn zTaskTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
+    return zFnTableTypeOf(zcu, &zcu.zfn_task_types, func_index);
 }
 
 /// z-dialect: look up the frame type a zfn's lowered body runs in (see `zfn_frame_types`). A miss
 /// covers two cases a caller has to tell apart by other means: a body this compilation never
 /// lowered, and a call site that asked before the callee published (only call sites can, and only
 /// while the callee's body is still being analyzed). Frames are registered under the instance key
-/// only, so the template level `zFnTableTyOf` consults for the other two tables never answers
+/// only, so the template level `zFnTableTypeOf` consults for the other two tables never answers
 /// here. Locks `comp.mutex`.
-pub fn zFrameTyOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
-    return zFnTableTyOf(zcu, &zcu.zfn_frame_types, func_index);
+pub fn zFrameTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
+    return zFnTableTypeOf(zcu, &zcu.zfn_frame_types, func_index);
 }
 
 /// z-dialect: the three types a lowered zfn's hidden parameters address -- the task head, the frame,
@@ -4136,9 +4136,9 @@ pub const ZHiddenAbiTypes = struct {
 /// z-dialect: all three hidden-parameter regions or nothing. Locks `comp.mutex` per lookup.
 pub fn zHiddenAbiTypesOf(zcu: *Zcu, func_index: InternPool.Index) ?ZHiddenAbiTypes {
     return .{
-        .task_ty = zcu.zTaskTyOf(func_index) orelse return null,
-        .frame_ty = zcu.zFrameTyOf(func_index) orelse return null,
-        .user_ret_ty = zcu.zUserRetTyOf(func_index) orelse return null,
+        .task_ty = zcu.zTaskTypeOf(func_index) orelse return null,
+        .frame_ty = zcu.zFrameTypeOf(func_index) orelse return null,
+        .user_ret_ty = zcu.zUserRetTypeOf(func_index) orelse return null,
     };
 }
 

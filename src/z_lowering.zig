@@ -60,7 +60,7 @@ fn abortCompilation(comptime fmt: []const u8, args: anytype) noreturn {
 /// one panics loudly in every build mode. A failure means the pass is wrong, not the program.
 ///
 /// Naming: `alwaysAssert`/`debugAssert` are the assertion primitives; higher-level helpers may
-/// keep the `assert*` prefix (`assertBodyShape`, `assertFrameSignature`). `assert*` says "this
+/// keep the `assert*` prefix (`assertBodyShape`, `assertMatches`). `assert*` says "this
 /// must hold or the compiler is broken"; `check*` says "decide, and the caller answers with a failure on a no".
 fn alwaysAssert(ok: bool, comptime why: []const u8) void {
     if (!ok) abortCompilation(why, .{});
@@ -519,7 +519,7 @@ const z_task_max_alloc_align: u64 = 1 << 15;
 /// DriveStatus = enum{ yielded:0, done:1 } and State union = { spawning:0, yielded:1, resuming:2,
 /// done:3, canceled:4 }: the constants below are variant indices, so the declaration order is part
 /// of the contract. Neither is trusted by position: `TaskHead.resolve` proves the five state
-/// variants by name against their constants, and `getZDriveStatusTy` proves the two drive statuses when
+/// variants by name against their constants, and `getZDriveStatusType` proves the two drive statuses when
 /// it resolves the type from std.ztask, so a reorder fails compilation instead of silently swapping
 /// the two returns.
 const z_drive_status_yielded: u32 = 0;
@@ -672,7 +672,7 @@ const TaskHead = struct {
         // name (`drive-status-missing`). Everywhere else the published type is the one the drive's
         // yielded/done comparison is built from, so a different return here would type that
         // comparison against the wrong enum.
-        if (publishedDriveStatusTy(zcu)) |expected_drive_status_ty| {
+        if (publishedDriveStatusType(zcu)) |expected_drive_status_ty| {
             if (entry_fn_ty.return_type != expected_drive_status_ty.toIntern()) {
                 abortCompilation("Task head field 'entry' does not return the DriveStatus Sema resolved", .{});
             }
@@ -1023,7 +1023,7 @@ fn appendFieldPayload(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
 
 /// One field of the enum type `enum_ty` as an AIR ref, named by its field index. Callers need it for
 /// both enums involved: the task head's state union tag and the DriveStatus return. Neither order is
-/// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZDriveStatusTy`
+/// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZDriveStatusType`
 /// proves the two drive statuses -- so a reorder fails at the head, not here.
 fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field)).toIntern());
@@ -1160,7 +1160,7 @@ fn appendTerminalHook(
         out_insts.* = .{ ctx_ptr_inst, hook_call_inst };
         return 2;
     }
-    out_insts[0] = try writer.appendInstIndex(.{
+    out_insts[0] = try writer.appendInst(.{
         .tag = .dbg_empty_stmt,
         .data = .{ .no_op = {} },
     });
@@ -1281,7 +1281,7 @@ fn emitTerminalSequence(
         );
         // Nested native if: drive done -> (canceling ? canceled : done). Both then/else br
         // to join.
-        const done_block_inst = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+        const done_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
             .ty = .void_type,
             .payload = 0,
         } } });
@@ -1336,7 +1336,7 @@ fn emitTerminalSequence(
 
 /// Base interned types/refs the flat emitter derives once at entry (drive/spawn derive
 /// their own - the member set differs). Pure intern-pool values: derive once, then unwrap
-/// only the members used here. The mutex for the DriveStatus type lives in publishedDriveStatusTy
+/// only the members used here. The mutex for the DriveStatus type lives in publishedDriveStatusType
 /// (call it first - it doubles as the gate).
 const BaseRefs = struct {
     pc_ty: Type,
@@ -1368,7 +1368,7 @@ const BaseRefs = struct {
 
 /// DriveStatus type Sema resolved for this compilation (lazily cached, mutex-guarded read).
 /// Null = no zfn has asked for it yet; every reader gates on that null before deriving base refs.
-fn publishedDriveStatusTy(zcu: *Zcu) ?Type {
+fn publishedDriveStatusType(zcu: *Zcu) ?Type {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     if (zcu.z_drive_status_ty == .none) return null;
@@ -1492,9 +1492,9 @@ const FrameLayout = struct {
     /// floor. Nothing records a declaration the slot type already satisfies: see `requireSlotAlign`.
     aligns: std.ArrayListUnmanaged(InternPool.Alignment) = .empty,
     // Group starts; only meaningful for groups the caller appended (see the has_ flags).
-    // params_start/param_count stay total: the locals always start right after them, so an
+    // param_start/param_count stay total: the locals always start right after them, so an
     // empty locals group still has a well-defined base (empty groups occupy zero width).
-    params_start: u32 = 0,
+    param_start: u32 = 0,
     param_count: u32 = 0,
     local_start: u32 = 0,
     spill_start: u32 = 0,
@@ -1549,7 +1549,7 @@ const FrameLayout = struct {
         alwaysAssert(self.types.items.len == 0, "frame layout pc must open the slot list");
         self.advance(0);
         _ = try self.appendSlot(gpa, pc_ty.toIntern());
-        self.params_start = @intCast(self.types.items.len);
+        self.param_start = @intCast(self.types.items.len);
     }
 
     fn appendParamSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !void {
@@ -1593,7 +1593,7 @@ const FrameLayout = struct {
     /// right after the params (an empty locals group occupies zero width there).
     fn localBase(self: *const FrameLayout) u32 {
         if (self.has_locals) return self.local_start;
-        return self.params_start + self.param_count;
+        return self.param_start + self.param_count;
     }
 
     fn childSlot(self: *const FrameLayout) u32 {
@@ -1609,7 +1609,7 @@ const FrameLayout = struct {
     /// is a silent mis-offset rather than a visible failure -- an always-on check, not a debug one.
     fn assertLayout(self: *const FrameLayout) void {
         const len: u32 = @intCast(self.types.items.len);
-        const after_params = self.params_start + self.param_count;
+        const after_params = self.param_start + self.param_count;
         alwaysAssert(after_params <= len, "frame layout boundaries run past the slots");
         // The pc slot is field zero and the param slots follow it, so the locals start where
         // the params end; an empty group keeps its start unset and reports a zero width instead.
@@ -1680,7 +1680,7 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
 
     // The pc is field zero and the params follow it, so the locals always start right after them.
     try std.testing.expectEqual(@as(usize, 0), z_frame_field_pc);
-    try std.testing.expectEqual(@as(u32, 1), layout.params_start);
+    try std.testing.expectEqual(@as(u32, 1), layout.param_start);
     try std.testing.expectEqual(@as(u32, 2), layout.param_count);
     try std.testing.expectEqual(@as(u32, 3), layout.localBase());
 
@@ -1876,7 +1876,7 @@ fn emitEntryDispatch(
     // for the entry and a suspend ordinal one past a suspend point for a resume, so every load is
     // a listed case. Claiming that is what lets the optimizer bound the pc instead of treating it
     // as an address that came from anywhere.
-    const out_of_range = try writer.appendInstIndex(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+    const out_of_range = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
     // The case values and jumps are built before the switch payload: the payload is written in one
     // reserved stretch, so nothing may append between its reserve and its last word.
     const case_values = try sema.gpa.alloc(Air.Inst.Ref, target_labels.len);
@@ -2411,7 +2411,7 @@ fn appendChildCall(
     sema.air_extra.appendAssumeCapacity(@intFromEnum(task_arg_ref));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(child_frame_ref));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(result_arg_ref));
-    return writer.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
+    return writer.appendInst(.{ .tag = .call, .data = .{ .pl_op = .{
         .operand = callee,
         .payload = call_pay,
     } } });
@@ -2612,7 +2612,7 @@ fn Walker(comptime SemaPtr: type) type {
         /// costs one entry per block and per instruction.
         const CheckScope = union(enum) {
             set: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-            visibility: *const DefinitionVisibility,
+            visibility: *const VisibleDefinitions,
 
             fn contains(scope: CheckScope, idx: Air.Inst.Index) bool {
                 return switch (scope) {
@@ -3229,7 +3229,7 @@ fn Walker(comptime SemaPtr: type) type {
     };
 }
 
-const RefWalker = Walker(*Sema);
+const RefRewriter = Walker(*Sema);
 
 /// The find/collect instance: those call sites answer about an operand field and never rewrite one,
 /// so they take the read-only walker, whose writable-address suppliers prune to null at comptime.
@@ -3258,7 +3258,7 @@ const UnenumeratedFieldReport = struct {
 /// purpose. Each one is listed here with the code that reads it: a field the rules cannot reach is
 /// the same missed operand problem, and listing a new one is the moment to decide how it is read.
 const container_fields = [_]struct { member: []const u8, field: []const u8, reader: []const u8 }{
-    .{ .member = "br", .field = "block_inst", .reader = "OrderWalk.record, checkEmitOrder" },
+    .{ .member = "br", .field = "block_inst", .reader = "EmissionOrder.record, checkEmitOrder" },
     .{ .member = "repeat", .field = "loop_inst", .reader = "checkEmitOrder" },
 };
 
@@ -3926,13 +3926,13 @@ const BodyTree = struct {
     /// Sema rewrites a placeholder by overwriting its slot, leaving the instruction it built for
     /// that slot unreferenced, as the `switch_dispatch` behind a `continue :label` does -- so no
     /// body carries it, it is never emitted, and its operand words are not reads at runtime.
-    /// Callers before the order walk ask here; after the walk, `OrderWalk.pos_of` answers the same
+    /// Callers before the order walk ask here; after the walk, `EmissionOrder.pos_of` answers the same
     /// question for the same bodies, plus the lowered-try stand-ins the walk records in their place.
     fn hasMember(self: *const BodyTree, inst: Air.Inst.Index) bool {
         return self.body_of.contains(inst);
     }
 
-    fn run(
+    fn scanBodies(
         self: *BodyTree,
         sema: *const Sema,
         func_index: InternPool.Index,
@@ -4377,7 +4377,7 @@ fn decodeDriveInputs(
 /// caller handles splice + z instruction). All inputs value-copied through DriveInputs (the
 /// entry type rides along; the entry itself is loaded at emission time).
 /// Shape failures (theoretically unreachable, decode already verified) carry the failure from
-/// `driveStatusTy`.
+/// `driveStatusType`.
 ///
 /// The sequence is built in steps, and each step owns the instructions it creates: it appends them
 /// to the list it is handed, so "this instruction belongs to the drive" is a property of the step
@@ -4393,7 +4393,7 @@ fn emitDriveSequence(
 ) Zcu.SemaError!FailureOr(std.ArrayListUnmanaged(Air.Inst.Index)) {
     // Read-only, and before a single instruction exists: a failure leaves the AIR untouched, so the
     // caller can leave the z instruction unexpanded and keep the baseline body.
-    const drive_status_ty = switch (driveStatusTy(pt.zcu, drive_inputs.task_ref)) {
+    const drive_status_ty = switch (driveStatusType(pt.zcu, drive_inputs.task_ref)) {
         .ok => |ty| ty,
         .failure => |failure| return .{ .failure = failure },
     };
@@ -4409,7 +4409,7 @@ fn emitDriveSequence(
     const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, z_drive_status_yielded);
     const is_yielded_inst = try writer.appendCmpEq(drive_call_inst.toRef(), drive_yielded_ref);
     try sequence.append(gpa, is_yielded_inst);
-    const outer_block_inst = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+    const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
         .payload = 0,
     } } });
@@ -4429,11 +4429,11 @@ fn emitDriveSequence(
 /// DriveStatus return type a drive compares against, or the failure when this body cannot build a
 /// drive.
 ///
-/// `publishedDriveStatusTy` owns the gate and its mutex; this route adds only the origin. The value
+/// `publishedDriveStatusType` owns the gate and its mutex; this route adds only the origin. The value
 /// is read once and carried: the slot is per compilation and another function's lowering may set
 /// it, so a second read late in the build could name a different zfn.
-fn driveStatusTy(zcu: *Zcu, task_ref: Air.Inst.Ref) FailureOr(Type) {
-    const ty = publishedDriveStatusTy(zcu) orelse {
+fn driveStatusType(zcu: *Zcu, task_ref: Air.Inst.Ref) FailureOr(Type) {
+    const ty = publishedDriveStatusType(zcu) orelse {
         // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite
         // sets the flow type first, so a miss would mean the front end changed that order.
         return .{ .failure = decodeDriveFailure("drive-status-missing", "task_ref={d}", .{@intFromEnum(task_ref)}) };
@@ -4488,7 +4488,7 @@ fn emitDriveGuard(
         state_ptr_inst.toRef(),
     );
     try out.append(gpa, guard_state_value);
-    const guard_tag_inst = try writer.appendInstIndex(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
+    const guard_tag_inst = try writer.appendInst(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
         .ty = Air.internedToRef(drive_inputs.state_tag_ty.toIntern()),
         .operand = guard_state_value.toRef(),
     } } });
@@ -4496,7 +4496,7 @@ fn emitDriveGuard(
     const yielded_tag = try enumFieldRef(pt, drive_inputs.state_tag_ty, z_state_yielded);
     const guard_is_yielded = try writer.appendCmpEq(guard_tag_inst.toRef(), yielded_tag);
     try out.append(gpa, guard_is_yielded);
-    const guard_block = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+    const guard_block = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
         .payload = 0,
     } } });
@@ -4516,12 +4516,12 @@ fn emitDriveGuard(
         }
         try zcu.ensureFuncBodyAnalysisQueued(ip.unwrapCoercedFunc(panic_fn_idx));
         const call_pay = try sema.addExtra(Air.Call{ .args_len = 0 });
-        break :blk try writer.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
+        break :blk try writer.appendInst(.{ .tag = .call, .data = .{ .pl_op = .{
             .operand = Air.internedToRef(panic_fn_idx),
             .payload = call_pay,
         } } });
     };
-    const guard_unreach_inst = try writer.appendInstIndex(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+    const guard_unreach_inst = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
     const guard_join_br = try writer.appendBr(guard_block, .void_value);
     const guard_cond_br = if (guard_panic_call) |panic_call|
         try writer.appendCondBr(guard_is_yielded.toRef(), &.{guard_join_br}, &.{ panic_call, guard_unreach_inst })
@@ -4659,7 +4659,7 @@ fn emitDriveCalleeOperands(
     try out.append(gpa, frame_start_inst);
     const task_bytes_inst = try writer.appendBitcast(bytes_ptr_ty_ref, drive_inputs.task_ref);
     try out.append(gpa, task_bytes_inst);
-    const frame_bytes_inst = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
+    const frame_bytes_inst = try writer.appendInst(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
         .ty = bytes_ptr_ty_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_inst.toRef(), .rhs = frame_start_inst.toRef() }),
     } } });
@@ -4722,7 +4722,7 @@ fn emitDriveCall(
     sema.air_extra.appendAssumeCapacity(@intFromEnum(drive_inputs.task_ref));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(operands.frame));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(operands.result));
-    const drive_call_inst = try writer.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
+    const drive_call_inst = try writer.appendInst(.{ .tag = .call, .data = .{ .pl_op = .{
         .operand = entry_val_inst.toRef(),
         .payload = call_pay,
     } } });
@@ -5286,7 +5286,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
         .failure => |failure| return .{ .failure = failure },
     };
     defer sequence.deinit(gpa);
-    const outer_block_inst = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+    const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
         .payload = 0,
     } } });
@@ -5310,14 +5310,14 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
         Air.internedToRef(drive_inputs.state_union_ty.toIntern()),
         state_ptr_inst.toRef(),
     );
-    const state_tag_inst = try writer.appendInstIndex(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
+    const state_tag_inst = try writer.appendInst(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
         .ty = Air.internedToRef(drive_inputs.state_tag_ty.toIntern()),
         .operand = state_value_inst.toRef(),
     } } });
     const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try enumFieldRef(pt, drive_inputs.state_tag_ty, z_state_done));
     const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try enumFieldRef(pt, drive_inputs.state_tag_ty, z_state_canceled));
     const is_terminal_inst = try writer.appendBoolOr(is_done_inst.toRef(), is_canceled_inst.toRef());
-    const gate_block_inst = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+    const gate_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
         .payload = 0,
     } } });
@@ -5522,7 +5522,7 @@ const SpawnSite = struct {
         // lock. Sema checked the same value against the spawn Result when it built the site, so a
         // miss here is an internal read failure, not a user shape.
         const child_result_ty = blk: {
-            const user_ret = zcu.zUserRetTyOf(callee_value.toIntern()) orelse
+            const user_ret = zcu.zUserRetTypeOf(callee_value.toIntern()) orelse
                 return spawnRefusal(SpawnSite, "child-user-ret-unresolved", null);
             break :blk Type.fromInterned(user_ret);
         };
@@ -5787,7 +5787,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     const drive_status_ref: Air.Inst.Ref = erased_call_inst.toRef();
     const is_yielded_inst = try writer.appendCmpEq(drive_status_ref, drive_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_inst);
-    const outer_block_inst = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+    const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = Air.internedToRef(.void_type),
         .payload = 0,
     } } });
@@ -5894,7 +5894,7 @@ fn emitSpawnHead(
     const spawning_tag = try enumFieldRef(pt, site.state_tag_ty, z_state_spawning);
     // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
     // allocation, which is where the head starts.
-    const base_inst = try writer.appendInstIndex(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
+    const base_inst = try writer.appendInst(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
         .ty = u8_ptr_ty_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = site.alloc_ref, .rhs = .zero_usize }),
     } } });
@@ -6042,7 +6042,7 @@ fn emitSpawnFrame(
     const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
     const task_bytes_inst = try writer.appendBitcast(bytes_ptr_ty_ref, task.toRef());
     try out.append(gpa, task_bytes_inst);
-    const frame_bytes_inst = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
+    const frame_bytes_inst = try writer.appendInst(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
         .ty = bytes_ptr_ty_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_inst.toRef(), .rhs = frame_start_ref }),
     } } });
@@ -6125,7 +6125,7 @@ fn emitSpawnResultOperand(
 /// The tags one spawn expansion appends: the task-head stores, the frame material, the first drive
 /// and the state branch that reads its outcome, all built by `expandSpawnOne` and `emitDriveSequence`
 /// (including the void blocks and the empty-statement placeholder the terminal sequence uses).
-/// `FrameSignature.assertFrameSignature` requires every instruction appended after the capture to be one of these,
+/// `FrameSignature.assertMatches` requires every instruction appended after the capture to be one of these,
 /// which is what proves the published frame still fits: the frame is not rebuilt (a caller already
 /// sized a task from it), and each tag kept out -- `.alloc` (local slot), a value-carrying
 /// `.block`/`.loop`/`.dbg_inline_block` (container slot), `.z_yield` (resume slot), `.loop_switch_br`
@@ -6159,7 +6159,7 @@ const SwitchCasePlan = struct {
 const LowerWriter = struct {
     sema: *Sema,
 
-    fn appendInstIndex(writer: *LowerWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Index {
+    fn appendInst(writer: *LowerWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Index {
         const sema = writer.sema;
         try sema.air_instructions.ensureUnusedCapacity(sema.gpa, 1);
         const idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
@@ -6173,7 +6173,7 @@ const LowerWriter = struct {
         base: Air.Inst.Ref,
         field: usize,
     ) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+        return writer.appendInst(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = ty,
             .payload = try appendFieldPayload(writer.sema, base, @intCast(field)),
         } } });
@@ -6191,7 +6191,7 @@ const LowerWriter = struct {
         if (!pointee.hasRuntimeBits(zcu)) {
             abortCompilation("z lowering pass built a store through a zero-width pointee", .{});
         }
-        return writer.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+        return writer.appendInst(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
@@ -6211,21 +6211,21 @@ const LowerWriter = struct {
         const call_payload = try sema.addExtra(Air.Call{ .args_len = @intCast(args.len) });
         try sema.air_extra.ensureUnusedCapacity(sema.gpa, args.len);
         for (args) |arg| sema.air_extra.appendAssumeCapacity(@intFromEnum(arg));
-        return writer.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
+        return writer.appendInst(.{ .tag = .call, .data = .{ .pl_op = .{
             .operand = callee,
             .payload = call_payload,
         } } });
     }
 
     fn appendBitcast(writer: *LowerWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+        return writer.appendInst(.{ .tag = .bitcast, .data = .{ .ty_op = .{
             .ty = ty,
             .operand = operand,
         } } });
     }
 
     fn appendLoad(writer: *LowerWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+        return writer.appendInst(.{ .tag = .load, .data = .{ .ty_op = .{
             .ty = ty,
             .operand = operand,
         } } });
@@ -6234,50 +6234,50 @@ const LowerWriter = struct {
     /// A stack slot. `.alloc` carries the pointer type in the bare `ty` field (`Air.zig`), and the
     /// backend takes the alignment from that type, so this matches what Sema emits for an allocation.
     fn appendAlloc(writer: *LowerWriter, ptr_ty: Type) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .alloc, .data = .{ .ty = ptr_ty } });
+        return writer.appendInst(.{ .tag = .alloc, .data = .{ .ty = ptr_ty } });
     }
 
     fn appendRet(writer: *LowerWriter, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = operand } });
+        return writer.appendInst(.{ .tag = .ret, .data = .{ .un_op = operand } });
     }
 
     fn appendBr(writer: *LowerWriter, block: Air.Inst.Index, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
+        return writer.appendInst(.{ .tag = .br, .data = .{ .br = .{
             .block_inst = block,
             .operand = operand,
         } } });
     }
 
     fn appendCmpEq(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
+        return writer.appendInst(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
     }
 
     fn appendBoolOr(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .bool_or, .data = .{ .bin_op = .{
+        return writer.appendInst(.{ .tag = .bool_or, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
     }
 
     fn appendSub(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
+        return writer.appendInst(.{ .tag = .sub, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
     }
 
     fn appendOr(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .bit_or, .data = .{ .bin_op = .{
+        return writer.appendInst(.{ .tag = .bit_or, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
     }
 
     fn appendAdd(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .add, .data = .{ .bin_op = .{
+        return writer.appendInst(.{ .tag = .add, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
@@ -6288,7 +6288,7 @@ const LowerWriter = struct {
         lhs: Air.Inst.Ref,
         rhs: Air.Inst.Ref,
     ) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
+        return writer.appendInst(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
@@ -6299,14 +6299,14 @@ const LowerWriter = struct {
         ty: Air.Inst.Ref,
         operand: Air.Inst.Ref,
     ) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
+        return writer.appendInst(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
             .ty = ty,
             .operand = operand,
         } } });
     }
 
     fn appendIntcast(writer: *LowerWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .intcast, .data = .{ .ty_op = .{
+        return writer.appendInst(.{ .tag = .intcast, .data = .{ .ty_op = .{
             .ty = ty,
             .operand = operand,
         } } });
@@ -6317,7 +6317,7 @@ const LowerWriter = struct {
         ty: Air.Inst.Ref,
         operand: Air.Inst.Ref,
     ) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .optional_payload, .data = .{ .ty_op = .{
+        return writer.appendInst(.{ .tag = .optional_payload, .data = .{ .ty_op = .{
             .ty = ty,
             .operand = operand,
         } } });
@@ -6326,7 +6326,7 @@ const LowerWriter = struct {
     // z-dialect: z_label pure labeling (void result; id carried by the ZLabel payload).
     fn appendZLabel(writer: *LowerWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try writer.sema.addExtra(Air.ZLabel{ .id = id });
-        return writer.appendInstIndex(.{ .tag = .z_label, .data = .{ .ty_pl = .{
+        return writer.appendInst(.{ .tag = .z_label, .data = .{ .ty_pl = .{
             .ty = .void_type,
             .payload = payload,
         } } });
@@ -6398,7 +6398,7 @@ const LowerWriter = struct {
         // existing nets check capacity and trailing bounds, neither of which sees a gap, so the
         // stretch is measured here instead.
         alwaysAssert(sema.air_extra.items.len == first_word + payload_words, "switch payload got a gap");
-        return writer.appendInstIndex(.{ .tag = .switch_br, .data = .{ .pl_op = .{
+        return writer.appendInst(.{ .tag = .switch_br, .data = .{ .pl_op = .{
             .operand = operand,
             .payload = payload,
         } } });
@@ -6408,7 +6408,7 @@ const LowerWriter = struct {
     // payload).
     fn appendZBr(writer: *LowerWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try writer.sema.addExtra(Air.ZBr{ .id = id });
-        return writer.appendInstIndex(.{ .tag = .z_br, .data = .{ .ty_pl = .{
+        return writer.appendInst(.{ .tag = .z_br, .data = .{ .ty_pl = .{
             .ty = .void_type,
             .payload = payload,
         } } });
@@ -6429,7 +6429,7 @@ const LowerWriter = struct {
             .else_label = else_label,
             .branch_hints = hints,
         });
-        return writer.appendInstIndex(.{ .tag = .z_cond_br, .data = .{ .pl_op = .{
+        return writer.appendInst(.{ .tag = .z_cond_br, .data = .{ .pl_op = .{
             .operand = cond,
             .payload = payload,
         } } });
@@ -6452,7 +6452,7 @@ const LowerWriter = struct {
         try sema.air_extra.ensureUnusedCapacity(sema.gpa, then_body.len + else_body.len);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_body));
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
-        return writer.appendInstIndex(.{ .tag = .cond_br, .data = .{ .pl_op = .{
+        return writer.appendInst(.{ .tag = .cond_br, .data = .{ .pl_op = .{
             .operand = cond,
             .payload = payload,
         } } });
@@ -6477,7 +6477,7 @@ const LowerWriter = struct {
 /// The two halves the flat path puts in a try's place: a flag that says whether the operand
 /// holds an error, and the payload read the value consumers follow. The try instruction itself
 /// stays untouched so the body tree can still find the error path it owns.
-const TryLowered = struct {
+const LoweredTry = struct {
     flag: Air.Inst.Index,
     payload: Air.Inst.Index,
 };
@@ -6495,7 +6495,7 @@ const FlatPlan = struct {
     /// order -- a member following a container is laid down after that container's body yet is
     /// scanned before it -- and nothing here needs it to be: the ordinal is a dense name, and the pc
     /// store and the dispatch case are both derived from this one list, so the pair agrees
-    /// whichever order the list is in. Emission order lives in `OrderWalk`.
+    /// whichever order the list is in. Emission order lives in `EmissionOrder`.
     suspend_points: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Zero-based position of a suspend point inside `suspend_points`. The pc records one more than this,
     /// because the entry dispatch lists the entry label first and every continuation after it in
@@ -6513,7 +6513,7 @@ const FlatPlan = struct {
     /// Body id of a `loop`'s body, the target a `repeat` jumps back to (continue).
     loop_body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// The stand-ins a lowered try was given, keyed by the try instruction.
-    try_lowered: std.AutoHashMapUnmanaged(Air.Inst.Index, TryLowered) = .empty,
+    lowered_try_of: std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry) = .empty,
     /// One past the highest label issued; labels are dense over [0, label_count).
     label_count: u32 = 1,
     /// Per-instruction flag: the payload names a reference the operand walk does not report, so that
@@ -6536,7 +6536,7 @@ const FlatPlan = struct {
         self.suspend_ordinal.deinit(gpa);
         self.after_label.deinit(gpa);
         self.loop_body_of.deinit(gpa);
-        self.try_lowered.deinit(gpa);
+        self.lowered_try_of.deinit(gpa);
     }
 };
 
@@ -6740,45 +6740,52 @@ const SpillPlan = struct {
 /// can store one id per node without a second representation of "absent".
 const no_node = std.math.maxInt(u32);
 
-/// Emission-order walk over the plan's bodies. Once the structured control flow is flattened,
-/// the order in which the emitter lays its members down is the only order in which a
-/// definition dominates its uses: a container's child bodies come before the member that
-/// follows it. The cross-suspend analysis needs that order before the frame exists, so the
-/// walk runs separately from the emitter and must descend into exactly the tags the emitter
+/// The emitted body's emission order, and the tables keyed by it. Once the structured control flow
+/// is flattened, the order in which the emitter lays its members down is the only order in which a
+/// definition dominates its uses: a container's child bodies come before the member that follows it.
+/// The cross-suspend analysis needs that order before the frame exists, so the order is recorded
+/// separately from the emitter and the recording must descend into exactly the tags the emitter
 /// descends into.
 ///
+/// A node id is an index into `order`, so it is also the instruction's emission position. Every
+/// table here is a function of that one order: the membership chain the graph walks, the suspend
+/// points it numbers, the position test that answers "laid down", and the two reverse indexes
+/// (readers of a definition, branches that target a container). They live together because each is
+/// meaningless without the order and each consumer already holds the order; `users` is filled later
+/// by `buildUsersIndex`, but it is keyed by this order, not by a plan built on top of it.
+///
 /// A tag that owns a body or changes control flow must be recorded here and in the emitter's
-/// matching arm in the same change: `first_of`, `next_in_body` and `node_body` are what the graph
-/// reads, and a tag this walk does not record is a path no later fallback can recover. A new
+/// matching arm in the same change: `first_of`, `next_in_body` and `body_of_node` are what the graph
+/// reads, and a tag the recording does not reach is a path no later fallback can recover. A new
 /// suspend point is recorded in `order` and `suspend_points` here and given its continuation by the
 /// plan; the graph numbers it from those two tables. The container and operand-walk gates compare
 /// the descents; they do not infer it from this comment.
-const OrderWalk = struct {
+const EmissionOrder = struct {
     sema: *const Sema,
     body_tree: *const BodyTree,
     gpa: std.mem.Allocator,
-    /// What a lowered try put in its place, so the walk orders the pair rather than the try.
-    try_lowered: *const std.AutoHashMapUnmanaged(Air.Inst.Index, TryLowered),
+    /// What a lowered try put in its place, so the order records the pair rather than the try.
+    lowered_try_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
     order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Suspend-point instructions in emission order. The graph numbers its suspend nodes by this
     /// list, which is what lets a definition's own suspension be excluded from its own question.
     suspend_points: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Position in `order`, the emission order, and the answer to "the walk laid this instruction
-    /// down". A body's members keep their relative order here even though a container's child bodies
-    /// are laid down between them, so two members of one body compare by position, and "runs at or
-    /// before" is a position test. The table is dense over the instruction range as it stood when the
-    /// walks began, so an instruction appended later (the emitter's own loads and stores) answers
-    /// absence -- which is what makes it the laid-down test too.
+    /// Position in `order`, the emission order, and the answer to "the recording laid this
+    /// instruction down". A body's members keep their relative order here even though a container's
+    /// child bodies are laid down between them, so two members of one body compare by position, and
+    /// "runs at or before" is a position test. The table is dense over the instruction range as it
+    /// stood when the recording began, so an instruction appended later (the emitter's own loads and
+    /// stores) answers absence -- which is what makes it the laid-down test too.
     pos_of: InstTable = .{},
     /// Reverse edges over this order: which instructions read a given definition. Every consumer of
     /// "does this value need a slot, and where does its read go" asks this one index (the spill
-    /// analysis and all three delivery placements), so it belongs to the walk that fixes the order
-    /// rather than to any one plan built on top of it.
+    /// analysis and all three delivery placements), so it belongs to the order that fixes every
+    /// placement rather than to any one plan built on top of it.
     users: UsersIndex = .{},
     /// Reverse of `br.block_inst` over the recorded order: which branches target each container. The
     /// operand index stops at `Ref` fields, so a branch that writes a container's slot by naming it
     /// as its target has no edge there; `valueContainerReadsStayInRun` needs those deliveries.
-    br_targets: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+    branches_of: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
     /// First member of each body as a node id (an index into `order`), and the link from an
     /// instruction to the next member of its own body. The control-flow graph reads these instead of
     /// `order[i + 1]`, because a container's child bodies are laid down between the container and the
@@ -6788,33 +6795,33 @@ const OrderWalk = struct {
     /// The body each node was recorded under. The lowered-try stand-ins are laid down inside a body
     /// but are not its members, so `body_tree.body_of` answers nothing for them and the graph needs
     /// its own record.
-    node_body: std.ArrayListUnmanaged(u32) = .empty,
-    /// Whether `walk` already recorded a body. The cleanup walk starts from the first cleanup body and
+    body_of_node: std.ArrayListUnmanaged(u32) = .empty,
+    /// Whether `recordBody` already recorded a body. The cleanup walk starts from the first cleanup body and
     /// covers everything after it, which includes the bodies its recursive walk already entered, so
     /// without this guard one body's members are recorded once per covering walk.
-    walked: std.ArrayListUnmanaged(bool) = .empty,
+    recorded_bodies: std.ArrayListUnmanaged(bool) = .empty,
 
-    fn deinit(self: *OrderWalk) void {
+    fn deinit(self: *EmissionOrder) void {
         self.order.deinit(self.gpa);
         self.suspend_points.deinit(self.gpa);
         self.pos_of.deinit(self.gpa);
         self.users.deinit(self.gpa);
-        var br_it = self.br_targets.valueIterator();
+        var br_it = self.branches_of.valueIterator();
         while (br_it.next()) |list| list.deinit(self.gpa);
-        self.br_targets.deinit(self.gpa);
+        self.branches_of.deinit(self.gpa);
         self.first_of.deinit(self.gpa);
         self.next_in_body.deinit(self.gpa);
-        self.node_body.deinit(self.gpa);
-        self.walked.deinit(self.gpa);
+        self.body_of_node.deinit(self.gpa);
+        self.recorded_bodies.deinit(self.gpa);
     }
 
-    fn record(self: *OrderWalk, inst: Air.Inst.Index) Zcu.SemaError!void {
+    fn record(self: *EmissionOrder, inst: Air.Inst.Index) Zcu.SemaError!void {
         self.pos_of.set(inst, @intCast(self.order.items.len));
         try self.order.append(self.gpa, inst);
         if (tagOf(self.sema, inst) == .br) {
             const target = dataOf(self.sema, inst).br.block_inst;
             if (isContainerTag(tagOf(self.sema, target))) {
-                const entry = try self.br_targets.getOrPut(self.gpa, target);
+                const entry = try self.branches_of.getOrPut(self.gpa, target);
                 if (!entry.found_existing) entry.value_ptr.* = .empty;
                 try entry.value_ptr.append(self.gpa, inst);
             }
@@ -6825,7 +6832,7 @@ const OrderWalk = struct {
     /// body. `previous` lives in the body's own walk frame, so the chain crosses the recursion: the
     /// member after a container links to the container, not to the child body's last instruction.
     fn recordMember(
-        self: *OrderWalk,
+        self: *EmissionOrder,
         body_id: u32,
         inst: Air.Inst.Index,
         previous: *?Air.Inst.Index,
@@ -6835,13 +6842,18 @@ const OrderWalk = struct {
         if (previous.*) |before| self.next_in_body.set(before, node);
         alwaysAssert(body_id < self.first_of.items.len, "order walk recorded into an unknown body");
         if (self.first_of.items[body_id] == no_node) self.first_of.items[body_id] = node;
-        try self.node_body.append(self.gpa, body_id);
+        try self.body_of_node.append(self.gpa, body_id);
         previous.* = inst;
     }
 
-    fn walk(self: *OrderWalk, body_id: u32) Zcu.SemaError!bool {
-        if (self.walked.items[body_id]) return true;
-        self.walked.items[body_id] = true;
+    /// Record one body's members in emission order, descending into the children the emitter descends
+    /// into. `recorded_bodies` memoizes the descent: the cleanup walk covers bodies an earlier walk
+    /// already entered, and the guard is what keeps one body's members from being recorded twice.
+    /// False when the body tree cannot name this body's members or one of its child bodies; the
+    /// caller reports either as a decode failure.
+    fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!bool {
+        if (self.recorded_bodies.items[body_id]) return true;
+        self.recorded_bodies.items[body_id] = true;
         const members = bodyRefFor(self.sema, self.body_tree, body_id) orelse return false;
         // The member chain of this body, carried across the recursion so a container's successor is
         // the member that follows it rather than the first instruction of the body it owns.
@@ -6860,52 +6872,52 @@ const OrderWalk = struct {
                 .block => {
                     try self.recordMember(body_id, inst, &previous);
                     const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return false;
-                    if (!try self.walk(child)) return false;
+                    if (!try self.recordBody(child)) return false;
                 },
                 .dbg_inline_block => {
                     // An inlined call is a block whose body carries the inline debug scope: lay
                     // the body down here and let it hand control back through the same join.
                     try self.recordMember(body_id, inst, &previous);
                     const child = self.body_tree.childBodyId(inst, .inline_body, .none) orelse return false;
-                    if (!try self.walk(child)) return false;
+                    if (!try self.recordBody(child)) return false;
                 },
                 .loop => {
                     try self.recordMember(body_id, inst, &previous);
                     const child = self.body_tree.childBodyId(inst, .loop_body, .none) orelse return false;
-                    if (!try self.walk(child)) return false;
+                    if (!try self.recordBody(child)) return false;
                 },
                 .cond_br => {
                     try self.recordMember(body_id, inst, &previous);
                     const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse return false;
                     const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse return false;
-                    if (!try self.walk(then_id)) return false;
-                    if (!try self.walk(else_id)) return false;
+                    if (!try self.recordBody(then_id)) return false;
+                    if (!try self.recordBody(else_id)) return false;
                 },
                 .switch_br, .loop_switch_br => {
                     try self.recordMember(body_id, inst, &previous);
                     // Name the view: it copies the extra table's pointer and length, so the window it
                     // is good for ends at the next append (the trap `writeSwitchBody` documents).
-                    // This walk records into its own lists and appends nothing, so the case slices
-                    // stay borrowed from a store that does not move.
+                    // Recording appends nothing: it writes into this order's own lists, so the case
+                    // slices stay borrowed from a store that does not move.
                     const view = airViewOf(self.sema);
                     const unwrapped = view.unwrapSwitch(inst);
                     var case_iter = unwrapped.iterateCases();
                     while (case_iter.next()) |switch_case| {
                         const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse return false;
-                        if (!try self.walk(case_body)) return false;
+                        if (!try self.recordBody(case_body)) return false;
                     }
                     const else_body = self.body_tree.childBodyId(inst, .switch_else, .none) orelse return false;
-                    if (!try self.walk(else_body)) return false;
+                    if (!try self.recordBody(else_body)) return false;
                 },
                 .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
-                    // The instruction was taken apart, so what the walk orders is the pair that
-                    // stands in its place; the error path is a body like any other and the
+                    // The instruction was taken apart, so what gets recorded is the pair that stands
+                    // in its place; the error path is a body like any other and the
                     // suspend points inside it are recorded in emission order like any other.
-                    const lowered = self.try_lowered.get(inst) orelse return false;
+                    const lowered = self.lowered_try_of.get(inst) orelse return false;
                     try self.recordMember(body_id, lowered.flag, &previous);
                     try self.recordMember(body_id, lowered.payload, &previous);
                     const child = self.body_tree.childBodyId(inst, .try_body, .none) orelse return false;
-                    if (!try self.walk(child)) return false;
+                    if (!try self.recordBody(child)) return false;
                 },
                 else => {
                     if (isContainerTag(tagOf(self.sema, inst))) return false;
@@ -6946,17 +6958,20 @@ const DriveRootSet = union(enum) { single: u32, none, multiple };
 /// answer the question every placement rule asks: does this read run with the definition that produced
 /// the value, or in a later run?
 ///
-/// Nodes are indices into `OrderWalk.order`, so a node id is also the emission position of the
+/// Nodes are indices into `EmissionOrder.order`, so a node id is also the emission position of the
 /// instruction. Edges are the branches the emitter will lay down, derived from the member links the
 /// order walk recorded: the graph describes the emitted body without the emitter having run, which it
 /// cannot, because the emitter needs the frame this graph sizes.
 ///
-/// A "run" is what one drive executes between two suspensions. A read runs with the value only when
+/// A "run" is what one drive executes between two suspensions. A `zcall` cuts a run but not a drive
+/// (a child that finishes synchronously continues in the caller's drive), so one drive can hold
+/// several runs; a `@yield` ends both. A read runs with the value only when
 /// both halves hold, and each half alone is wrong in a way the corpus has a shape for:
 ///   * the read is reachable from the definition at all (`reaches`). A cleanup body is entered from
-///     the cancel arm and from no ordinary instruction, so nothing reaches it; the value it reads is
-///     the one a previous run left behind, and without this half a def read only there would look
-///     like it never leaves its run.
+///     the cancel arm and from no ordinary instruction, so nothing reaches it: the read runs in the
+///     cancel drive, after the owning call site suspended, and sees the value only through the
+///     storage the producing run wrote before it suspended (the state that call site paused on).
+///     Without this half a def read only there would look like it never leaves its run.
 ///   * no suspension runs between them (`can_reach_suspend` against `cut_rows`). Reachability alone
 ///     would accept a read at the loop head that the back edge carries past a suspension, and that
 ///     read gets the storage the suspension destroyed.
@@ -7126,9 +7141,11 @@ const SuspensionGraph = struct {
         self.ensureScratch(def_node);
         if (!bitSet(self.reach, use_node)) {
             // No run of the definition reaches this read at all: it sits in a body entered from
-            // elsewhere (a cleanup body is entered from the cancel arm, from no ordinary instruction),
-            // so the value it reads is one a previous run left behind. There is no suspension to point
-            // at, and emission order is all that is left to say which way it runs.
+            // elsewhere (a cleanup body is entered from the cancel arm, from no ordinary instruction).
+            // The read runs in the cancel drive, after the owning call site suspended, so placement
+            // keeps the value in the frame; it sees the state that call site paused on (the latest
+            // write), not storage the two runs share. Emission order is all that is left to say which
+            // way it runs.
             return if (use_node <= start) .back_edge else .forward;
         }
         // Node ids are emission positions, so a witness laid down at or after the read is the shape no
@@ -7247,7 +7264,7 @@ const SuspensionGraph = struct {
 };
 
 /// A `SuspensionGraph` built by hand for the `separation` tests. The production builder derives the
-/// same fields from a `Sema` and an `OrderWalk`, and a unit test can construct neither; the placement
+/// same fields from a `Sema` and an `EmissionOrder`, and a unit test can construct neither; the placement
 /// question reads only the edges, the suspend points and their continuations, so the fixture supplies
 /// those directly. Instruction `i` stands at node `i`, and an index past the last node is the "not
 /// laid down" shape.
@@ -7556,18 +7573,18 @@ fn appendEdge(edges: *std.ArrayListUnmanaged(u32), gpa: std.mem.Allocator, node:
 /// through to the container's join. A body id outside the table, or inside it but never visited by
 /// the walk, is not an empty body: its entry is unknown, and `no_node` would read as "runs off the
 /// end" and silently shorten a path the graph is supposed to describe.
-fn bodyEntry(order_walk: *const OrderWalk, body_id: u32) u32 {
+fn bodyEntry(emission_order: *const EmissionOrder, body_id: u32) u32 {
     if (body_id == no_node) return no_node;
-    if (body_id >= order_walk.first_of.items.len or body_id >= order_walk.walked.items.len) {
+    if (body_id >= emission_order.first_of.items.len or body_id >= emission_order.recorded_bodies.items.len) {
         abortCompilation("a body entry asked for a body id the order walk never saw: body={d} bodies={d}", .{
-            body_id, order_walk.first_of.items.len,
+            body_id, emission_order.first_of.items.len,
         });
     }
-    // `first_of` and `walked` are sized and filled by the same walk. A body in the table that the
+    // `first_of` and `recorded_bodies` are sized and filled by the same walk. A body in the table that the
     // walk never visited leaves its `first_of` slot at `no_node`, which would read as an empty body;
     // the two tables disagreeing is a body-tree/walk drift, not a legal shape.
-    alwaysAssert(order_walk.walked.items[body_id], "a body entry asked for a body the order walk never visited");
-    return order_walk.first_of.items[body_id];
+    alwaysAssert(emission_order.recorded_bodies.items[body_id], "a body entry asked for a body the order walk never visited");
+    return emission_order.first_of.items[body_id];
 }
 
 /// The node control reaches after `node` when it stays in the same body: the next member, or whatever
@@ -7575,13 +7592,13 @@ fn bodyEntry(order_walk: *const OrderWalk, body_id: u32) u32 {
 fn fallThrough(
     sema: *const Sema,
     body_tree: *const BodyTree,
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
     node: u32,
 ) u32 {
     if (node == no_node) return no_node;
-    const inst = order_walk.order.items[node];
-    if (order_walk.next_in_body.get(inst)) |next| return next;
-    return fallOffBody(sema, body_tree, order_walk, order_walk.node_body.items[node]);
+    const inst = emission_order.order.items[node];
+    if (emission_order.next_in_body.get(inst)) |next| return next;
+    return fallOffBody(sema, body_tree, emission_order, emission_order.body_of_node.items[node]);
 }
 
 /// Where the end of a body continues. A loop body that runs out the bottom re-enters its own head --
@@ -7592,13 +7609,13 @@ fn fallThrough(
 fn fallOffBody(
     sema: *const Sema,
     body_tree: *const BodyTree,
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
     body_id: u32,
 ) u32 {
     if (body_id == no_node) return no_node;
     const info = body_tree.bodies.items[body_id];
     switch (info.body_kind) {
-        .loop_body => return bodyEntry(order_walk, body_id),
+        .loop_body => return bodyEntry(emission_order, body_id),
         .main, .cleanup_body => return no_node,
         else => {},
     }
@@ -7606,7 +7623,7 @@ fn fallOffBody(
     // body kind outside both groups means the body tree grew a kind this walk has not been told about.
     const owner = info.owner orelse
         abortCompilation("a {s} body has no owner to continue into", .{@tagName(info.body_kind)});
-    return containerContinuation(sema, body_tree, order_walk, owner);
+    return containerContinuation(sema, body_tree, emission_order, owner);
 }
 
 /// The node a container's join starts at: the member that follows the container in the container's
@@ -7615,17 +7632,17 @@ fn fallOffBody(
 fn containerContinuation(
     sema: *const Sema,
     body_tree: *const BodyTree,
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
     container: Air.Inst.Index,
 ) u32 {
-    if (order_walk.pos_of.get(container)) |node| return fallThrough(sema, body_tree, order_walk, node);
+    if (emission_order.pos_of.get(container)) |node| return fallThrough(sema, body_tree, emission_order, node);
     // Not laid down: the only container the emitter takes out of the flow is a lowered try, whose
     // branch reads the flag stand-in and whose value the payload stand-in carries.
-    const lowered = order_walk.try_lowered.get(container) orelse
+    const lowered = emission_order.lowered_try_of.get(container) orelse
         abortCompilation("a container's continuation is unknown: it is neither laid down nor a lowered try", .{});
-    const payload_node = order_walk.pos_of.get(lowered.payload) orelse
+    const payload_node = emission_order.pos_of.get(lowered.payload) orelse
         abortCompilation("a lowered try's payload stand-in is outside the order walk", .{});
-    return fallThrough(sema, body_tree, order_walk, payload_node);
+    return fallThrough(sema, body_tree, emission_order, payload_node);
 }
 
 /// The node a container's child body starts at, falling through to the container's join when the body
@@ -7633,12 +7650,12 @@ fn containerContinuation(
 fn containerEntry(
     sema: *const Sema,
     body_tree: *const BodyTree,
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
     node: u32,
     body_id: u32,
 ) u32 {
-    const entry = bodyEntry(order_walk, body_id);
-    return if (entry == no_node) fallThrough(sema, body_tree, order_walk, node) else entry;
+    const entry = bodyEntry(emission_order, body_id);
+    return if (entry == no_node) fallThrough(sema, body_tree, emission_order, node) else entry;
 }
 
 /// Build the reverse of the graph's compressed successor lists. The drive-root query needs the
@@ -7683,10 +7700,10 @@ fn buildSuspensionGraph(
     gpa: std.mem.Allocator,
     sema: *const Sema,
     body_tree: *const BodyTree,
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
 ) Zcu.SemaError!SuspensionGraph {
-    const node_count: u32 = @intCast(order_walk.order.items.len);
-    const suspension_count: usize = order_walk.suspend_points.items.len;
+    const node_count: u32 = @intCast(emission_order.order.items.len);
+    const suspension_count: usize = emission_order.suspend_points.items.len;
     const words = (suspension_count + 63) / 64;
     var graph = SuspensionGraph{ .gpa = gpa };
     errdefer graph.deinit();
@@ -7721,15 +7738,15 @@ fn buildSuspensionGraph(
     defer try_flag_to_payload.deinit(gpa);
     var try_payload_to_body: std.AutoHashMapUnmanaged(u32, u32) = .empty;
     defer try_payload_to_body.deinit(gpa);
-    var lowered_it = order_walk.try_lowered.iterator();
+    var lowered_it = emission_order.lowered_try_of.iterator();
     while (lowered_it.next()) |entry| {
         // Every node below is an instruction the walk laid down inside a body it collected, so a miss
         // is the body collection and the walk disagreeing, not a shape. Leaving the node or edge out
         // would let `separation` answer `one_run` for a read that really crosses the suspension, and
         // the value such a read needs would be left in storage that does not survive it.
-        const flag_node = order_walk.pos_of.get(entry.value_ptr.flag) orelse
+        const flag_node = emission_order.pos_of.get(entry.value_ptr.flag) orelse
             abortCompilation("a lowered try's flag stand-in is outside the order walk", .{});
-        const payload_node = order_walk.pos_of.get(entry.value_ptr.payload) orelse
+        const payload_node = emission_order.pos_of.get(entry.value_ptr.payload) orelse
             abortCompilation("a lowered try's payload stand-in is outside the order walk", .{});
         try try_flag_to_payload.put(gpa, flag_node, payload_node);
         const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse
@@ -7742,19 +7759,19 @@ fn buildSuspensionGraph(
     graph.offsets[0] = 0;
     for (0..node_count) |node_usize| {
         const node: u32 = @intCast(node_usize);
-        const inst = order_walk.order.items[node];
+        const inst = emission_order.order.items[node];
         const tag = tagOf(sema, inst);
         graph.is_yield[node] = tag == .z_yield;
         if (try_flag_to_payload.get(node)) |payload_node| {
             try appendEdge(&edges, gpa, payload_node);
         } else if (try_payload_to_body.get(node)) |try_body| {
-            try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, try_body));
-            try appendEdge(&edges, gpa, fallThrough(sema, body_tree, order_walk, node));
+            try appendEdge(&edges, gpa, containerEntry(sema, body_tree, emission_order, node, try_body));
+            try appendEdge(&edges, gpa, fallThrough(sema, body_tree, emission_order, node));
         } else switch (tag) {
             // A suspend point resumes at its continuation. That edge is what the criterion is about: a
             // value defined before it and read after it has lost its storage to the suspension.
             .z_yield, .z_call => {
-                const continuation = fallThrough(sema, body_tree, order_walk, node);
+                const continuation = fallThrough(sema, body_tree, emission_order, node);
                 graph.resume_of[node] = continuation;
                 try appendEdge(&edges, gpa, continuation);
             },
@@ -7769,15 +7786,15 @@ fn buildSuspensionGraph(
                 // leave the container's whole body out of the graph.
                 const child = body_tree.childBodyId(inst, body_kind, .none) orelse
                     abortCompilation("a laid-down container owns no child body: tag={s}", .{@tagName(tag)});
-                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
+                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, emission_order, node, child));
             },
             .cond_br => {
                 const then_body = body_tree.childBodyId(inst, .then_body, .none) orelse
                     abortCompilation("a laid-down cond_br owns no then body", .{});
-                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, then_body));
+                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, emission_order, node, then_body));
                 const else_body = body_tree.childBodyId(inst, .else_body, .none) orelse
                     abortCompilation("a laid-down cond_br owns no else body", .{});
-                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, else_body));
+                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, emission_order, node, else_body));
             },
             .switch_br, .loop_switch_br => {
                 // The case slices are borrowed from the extra table and this walk appends nothing, so the
@@ -7787,20 +7804,20 @@ fn buildSuspensionGraph(
                 while (case_iter.next()) |switch_case| {
                     const child = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
                         abortCompilation("a laid-down switch owns no body for case {d}", .{switch_case.idx});
-                    try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, child));
+                    try appendEdge(&edges, gpa, containerEntry(sema, body_tree, emission_order, node, child));
                 }
                 // The body tree tables a `switch_else` for every switch, empty or not, so a miss is the
                 // body tree and this graph disagreeing rather than a switch without an else arm.
                 const else_body = body_tree.childBodyId(inst, .switch_else, .none) orelse
                     abortCompilation("a laid-down switch owns no else body", .{});
-                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, order_walk, node, else_body));
+                try appendEdge(&edges, gpa, containerEntry(sema, body_tree, emission_order, node, else_body));
             },
             // A `br` leaves for the join of the block it names, which is the member that follows that block
             // in the block's own body.
             .br => try appendEdge(
                 &edges,
                 gpa,
-                containerContinuation(sema, body_tree, order_walk, dataOf(sema, inst).br.block_inst),
+                containerContinuation(sema, body_tree, emission_order, dataOf(sema, inst).br.block_inst),
             ),
             // A `repeat` re-enters the loop head: the back edge the loop-carried rule needed a clause for.
             .repeat => {
@@ -7810,7 +7827,7 @@ fn buildSuspensionGraph(
                 // then look like a same-run read.
                 const child = body_tree.childBodyId(loop_inst, .loop_body, .none) orelse
                     abortCompilation("a laid-down repeat names no loop body", .{});
-                try appendEdge(&edges, gpa, bodyEntry(order_walk, child));
+                try appendEdge(&edges, gpa, bodyEntry(emission_order, child));
             },
             // A dispatch re-enters the loop-switch head. The head's operand is not re-read from where
             // it was defined: the dispatch writes the switch's slot and the head loads it, so the run
@@ -7818,13 +7835,13 @@ fn buildSuspensionGraph(
             // The head's own read is a read of the slot, which every entry into the loop body has
             // already written.
             .switch_dispatch => {
-                const head = order_walk.pos_of.get(dataOf(sema, inst).br.block_inst) orelse
+                const head = emission_order.pos_of.get(dataOf(sema, inst).br.block_inst) orelse
                     abortCompilation("a laid-down dispatch names a switch head outside the order walk", .{});
                 try appendEdge(&edges, gpa, head);
             },
             // Terminators: control does not continue in this function.
             .ret, .ret_safe, .ret_load, .trap, .unreach => {},
-            else => try appendEdge(&edges, gpa, fallThrough(sema, body_tree, order_walk, node)),
+            else => try appendEdge(&edges, gpa, fallThrough(sema, body_tree, emission_order, node)),
         }
         graph.offsets[node + 1] = @intCast(edges.items.len);
     }
@@ -7836,11 +7853,11 @@ fn buildSuspensionGraph(
     // Seed, then close under the edges. A suspend point carries its own ordinal where it stands (a
     // definition there is already past it once the resume runs); a read there is the first of the
     // new run.
-    for (order_walk.suspend_points.items, 0..) |suspend_point, ordinal| {
+    for (emission_order.suspend_points.items, 0..) |suspend_point, ordinal| {
         // The walk records a suspend point only after laying that instruction down, so a miss here is
         // the record and the node table disagreeing. Skipping the seed would leave every query about
         // this point answering for a suspension the graph does not know exists.
-        const node = order_walk.pos_of.get(suspend_point) orelse
+        const node = emission_order.pos_of.get(suspend_point) orelse
             abortCompilation("a recorded suspend point has no node: inst={d}", .{@intFromEnum(suspend_point)});
         graph.ordinal_of[node] = @intCast(ordinal);
         graph.suspend_nodes[ordinal] = node;
@@ -7940,11 +7957,11 @@ fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: StoreContext) void {
 /// the value an ordinary register value the cross-suspend analysis can carry. The instruction
 /// itself keeps its shape, so the body tree still finds the error path it owns, and the emitter
 /// lays the path down with the rest of the body.
-fn lowerTries(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
-    const pt = run.pt;
-    const sema = run.sema;
-    const body_tree = &run.body_tree;
-    const plan = &run.plan;
+fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
+    const pt = session.pt;
+    const sema = session.sema;
+    const body_tree = &session.body_tree;
+    const plan = &session.plan;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     const ip = &zcu.intern_pool;
@@ -7978,24 +7995,24 @@ fn lowerTries(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
         else
             data.pl_op.operand;
         const result_ty = airViewOf(sema).typeOfIndex(inst, ip);
-        const flag = try writer.appendInstIndex(.{
+        const flag = try writer.appendInst(.{
             // Pointer operands read through is_non_err_ptr (same boolean contract as
             // is_non_err; the plain tag would hand codegen a pointer type it rejects).
             .tag = if (pointer_operand) .is_non_err_ptr else .is_non_err,
             .data = .{ .un_op = operand },
         });
-        const payload = try writer.appendInstIndex(.{
+        const payload = try writer.appendInst(.{
             .tag = if (pointer_operand) .unwrap_errunion_payload_ptr else .unwrap_errunion_payload,
             .data = .{ .ty_op = .{ .ty = Air.internedToRef(result_ty.toIntern()), .operand = operand } },
         });
-        try plan.try_lowered.put(gpa, inst, .{ .flag = flag, .payload = payload });
+        try plan.lowered_try_of.put(gpa, inst, .{ .flag = flag, .payload = payload });
     }
     // The stand-ins are not body members, so the shared walker is handed each candidate user
     // explicitly. A user outside every body is never emitted, and its operand is left alone.
-    var walker = RefWalker{ .sema = sema };
+    var walker = RefRewriter{ .sema = sema };
     const live_count: u32 = @intCast(sema.air_instructions.len);
     for (tries.items) |inst| {
-        const payload = plan.try_lowered.get(inst).?.payload;
+        const payload = plan.lowered_try_of.get(inst).?.payload;
         for (0..live_count) |user_idx| {
             const user: Air.Inst.Index = @enumFromInt(user_idx);
             if (user == inst) continue;
@@ -8033,7 +8050,7 @@ fn lowerTries(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
 /// `error.OutOfMemory` before `ok` is read, so it never reaches the wording above.
 fn buildUsersIndex(
     sema: *Sema,
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
     missed_refs: []const bool,
     index: *UsersIndex,
     gpa: std.mem.Allocator,
@@ -8046,7 +8063,7 @@ fn buildUsersIndex(
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
-        if (!order_walk.pos_of.contains(user)) continue;
+        if (!emission_order.pos_of.contains(user)) continue;
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
             return .{ .failure = emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
                 @tagName(tagOf(sema, user)), inst_idx,
@@ -8074,7 +8091,7 @@ fn buildUsersIndex(
 fn analyzeSpills(
     pt: Zcu.PerThread,
     sema: *Sema,
-    order_walk: *OrderWalk,
+    emission_order: *EmissionOrder,
     graph: *SuspensionGraph,
     missed_refs: []const bool,
     spill: *SpillPlan,
@@ -8083,10 +8100,10 @@ fn analyzeSpills(
     const gpa = sema.gpa;
     const view = airViewOf(sema);
     const ip = &zcu.intern_pool;
-    const suspend_point_count: u32 = @intCast(order_walk.suspend_points.items.len);
+    const suspend_point_count: u32 = @intCast(emission_order.suspend_points.items.len);
     // The placement passes run for containers and suspend points even when nothing spills, so the index is
     // built (and its walk checked) before the early answer below.
-    if ((try buildUsersIndex(sema, order_walk, missed_refs, &order_walk.users, gpa)).failureOrNull()) |failure|
+    if ((try buildUsersIndex(sema, emission_order, missed_refs, &emission_order.users, gpa)).failureOrNull()) |failure|
         return .{ .failure = failure };
     if (suspend_point_count == 0) return .{ .ok = {} };
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
@@ -8096,27 +8113,27 @@ fn analyzeSpills(
     // order offers, and how many of them needed a frame slot. The difference is what the reachability
     // criterion keeps in registers, so the ratio is the denominator any reuse change has to beat.
     var total_count: u32 = 0;
-    for (order_walk.order.items) |def| {
+    for (emission_order.order.items) |def| {
         if (!isRegisterValue(tagOf(sema, def))) continue;
         // `def` comes straight out of the order list, and the node table is what the walk built while
         // filling that list, so a definition without a node is two of the walk's own tables
         // disagreeing -- never a program shape.
-        alwaysAssert(order_walk.pos_of.contains(def), "a definition in the order list has no node");
+        alwaysAssert(emission_order.pos_of.contains(def), "a definition in the order list has no node");
         total_count += 1;
         needs_slot = false;
-        var user_cursor = order_walk.users.usersCursor(def);
+        var user_cursor = emission_order.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             // The users index holds laid-down users only (it skips the rest), so a read outside the walk
             // is that index and the node table disagreeing. Skipping it would leave the value in a
             // register across the suspension the slot exists to survive.
-            alwaysAssert(order_walk.pos_of.contains(user), "a read the users index reported has no node");
+            alwaysAssert(emission_order.pos_of.contains(user), "a read the users index reported has no node");
             // A record the emitter lays no instruction down for is not a read the slot exists for:
             // the flattening erases it, so nothing would consume the load such a slot places.
             // `placeReads` skips the same set when it places loads, and skipping here keeps the slot
             // set derived from the reads the emitted body actually performs.
             if (emitsNothing(tagOf(sema, user))) continue;
-            needs_slot = needs_slot or graph.crossesSuspend(&order_walk.pos_of, def, user);
+            needs_slot = needs_slot or graph.crossesSuspend(&emission_order.pos_of, def, user);
         }
         if (!needs_slot) continue;
         const def_ty = view.typeOfIndex(def, ip);
@@ -8244,11 +8261,11 @@ const SpawnSites = struct {
     sites: std.ArrayListUnmanaged(Site) = .empty,
     first_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
-    fn collect(self: *SpawnSites, sema: *Sema, order_walk: *const OrderWalk) Zcu.SemaError!void {
+    fn collect(self: *SpawnSites, sema: *Sema, emission_order: *const EmissionOrder) Zcu.SemaError!void {
         const gpa = sema.gpa;
         const tags = sema.air_instructions.items(.tag);
         const datas = sema.air_instructions.items(.data);
-        for (order_walk.order.items) |site| {
+        for (emission_order.order.items) |site| {
             if (tags[@intFromEnum(site)] != .z_spawn) continue;
             const spawn = airViewOf(sema).extraData(
                 Air.ZSpawn,
@@ -8293,7 +8310,7 @@ const SpawnSites = struct {
 /// cost frame bytes, never leave a stack address a later run can read.
 const LocalAddressFlow = struct {
     sema: *Sema,
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     spawn_sites: *const SpawnSites,
     walker: *RefReader,
@@ -8307,7 +8324,7 @@ const LocalAddressFlow = struct {
 
     fn init(
         sema: *Sema,
-        order_walk: *const OrderWalk,
+        emission_order: *const EmissionOrder,
         graph: *SuspensionGraph,
         spawn_sites: *const SpawnSites,
         walker: *RefReader,
@@ -8315,7 +8332,7 @@ const LocalAddressFlow = struct {
     ) Zcu.SemaError!LocalAddressFlow {
         var flow = LocalAddressFlow{
             .sema = sema,
-            .order_walk = order_walk,
+            .emission_order = emission_order,
             .graph = graph,
             .spawn_sites = spawn_sites,
             .walker = walker,
@@ -8357,12 +8374,12 @@ const LocalAddressFlow = struct {
         // reader the users index reported (that index only holds laid-down users). A miss means the
         // body collection and the walk disagree, which is an internal invariant break, not a shape
         // whose storage should be promoted.
-        if (!self.order_walk.pos_of.contains(use_inst)) {
+        if (!self.emission_order.pos_of.contains(use_inst)) {
             abortCompilation("local address flow saw a use outside the order walk: inst={d}", .{
                 @intFromEnum(use_inst),
             });
         }
-        const separation = self.graph.separation(&self.order_walk.pos_of, self.local_inst, use_inst);
+        const separation = self.graph.separation(&self.emission_order.pos_of, self.local_inst, use_inst);
         if (separation == .back_edge) {
             log.debug("live-across-suspend: kind=local use_inst={d} anchor={d}", .{
                 @intFromEnum(use_inst), @intFromEnum(self.local_inst),
@@ -8653,11 +8670,11 @@ const LocalAddressFlow = struct {
         }
     }
 
-    fn run(self: *LocalAddressFlow) Zcu.SemaError!void {
+    fn solve(self: *LocalAddressFlow) Zcu.SemaError!void {
         var cursor: usize = 0;
         while (cursor < self.worklist.items.len) : (cursor += 1) {
             const tracked = self.worklist.items[cursor];
-            var users = self.order_walk.users.usersCursor(tracked);
+            var users = self.emission_order.users.usersCursor(tracked);
             while (users.next()) |user| {
                 const decision = try self.classify(tracked, user);
                 if (decision.access or decision.drive_arg) self.checkRun(user);
@@ -8700,7 +8717,7 @@ const LocalAddressFlow = struct {
 /// leaves a stack address a resumed run can read, so the classification table fails closed.
 fn localPlacement(
     sema: *Sema,
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     spawn_sites: *const SpawnSites,
     walker: *RefReader,
@@ -8710,14 +8727,14 @@ fn localPlacement(
     // member of every body it collects: main, each cleanup body, and each container child. A miss
     // means the collection and the walk disagree, so fail loudly instead of framing the local for a
     // reason the analysis cannot name.
-    if (!order_walk.pos_of.contains(local_inst)) {
+    if (!emission_order.pos_of.contains(local_inst)) {
         abortCompilation("an alloc collected from a body is outside the order walk: inst={d}", .{
             @intFromEnum(local_inst),
         });
     }
-    var flow = try LocalAddressFlow.init(sema, order_walk, graph, spawn_sites, walker, local_inst);
+    var flow = try LocalAddressFlow.init(sema, emission_order, graph, spawn_sites, walker, local_inst);
     defer flow.deinit();
-    try flow.run();
+    try flow.solve();
     return flow.decide();
 }
 
@@ -8733,7 +8750,7 @@ fn localPlacement(
 /// instructions and their operand edges, so a superseded Sema index and a reader the walk cannot
 /// enumerate have no edge and cannot move the value into the frame.
 fn zInstResultReadsStayInRun(
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     z_inst: Air.Inst.Index,
 ) bool {
@@ -8742,19 +8759,19 @@ fn zInstResultReadsStayInRun(
     // collects. A miss is therefore the collection and the walk disagreeing, not a shape: answering
     // `false` would put the value in a frame slot the correct answer may not need, and would leave the
     // inconsistency that produced it silently in place.
-    if (!order_walk.pos_of.contains(z_inst)) {
+    if (!emission_order.pos_of.contains(z_inst)) {
         abortCompilation("a z instruction carrying a placement request is outside the order walk: inst={d}", .{
             @intFromEnum(z_inst),
         });
     }
-    var users = order_walk.users.usersCursor(z_inst);
+    var users = emission_order.users.usersCursor(z_inst);
     while (users.next()) |user| {
         if (user == z_inst) continue;
         // The result is delivered by the run that resumes past the z instruction, and the reads that
         // share that run never see a suspension between the two. A read a loop carries back does, even
         // though it is written down in this same run: the z instruction's own earlier execution is what
         // wrote the slot the read finds.
-        const separation = graph.separation(&order_walk.pos_of, z_inst, user);
+        const separation = graph.separation(&emission_order.pos_of, z_inst, user);
         if (separation == .back_edge) {
             log.debug("live-across-suspend: kind=z_inst use_inst={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(z_inst),
@@ -8827,7 +8844,7 @@ test "a br names a container through its target or its operand, and nothing else
 /// standing before the body that breaks out of it, and it never writes the slot.
 fn valueContainerReadsStayInRun(
     sema: *Sema,
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     call_result_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget),
     container_inst: Air.Inst.Index,
@@ -8839,14 +8856,14 @@ fn valueContainerReadsStayInRun(
     defer reads.deinit(gpa);
     // The operand index is the read side: every laid-down instruction whose operand walk names the
     // container. A lowered-try stand-in reads like a member; a superseded Sema index has no edge.
-    var users = order_walk.users.usersCursor(container_inst);
+    var users = emission_order.users.usersCursor(container_inst);
     while (users.next()) |user| {
         if (user == container_inst) continue;
         try reads.append(gpa, user);
     }
     // The target index is the delivery side: writing the container's slot by branching to it is not
     // an operand read, so the users index cannot report it.
-    if (order_walk.br_targets.get(container_inst)) |brs| {
+    if (emission_order.branches_of.get(container_inst)) |brs| {
         for (brs.items) |br| {
             // A branch that also carries the container's value is a read the index above already
             // holds; only the target-only shape is a delivery.
@@ -8871,7 +8888,7 @@ fn valueContainerReadsStayInRun(
     }
     for (deliveries.items) |delivery| {
         for (reads.items) |read| {
-            const separation = graph.separation(&order_walk.pos_of, delivery, read);
+            const separation = graph.separation(&emission_order.pos_of, delivery, read);
             if (separation == .back_edge) {
                 log.debug("live-across-suspend: kind=container use_inst={d} anchor={d}", .{
                     @intFromEnum(read), @intFromEnum(delivery),
@@ -8885,7 +8902,7 @@ fn valueContainerReadsStayInRun(
     // wrote it.
     if (reads.items.len > 1) {
         for (reads.items[1..]) |read| {
-            if (!graph.separatedBySuspend(&order_walk.pos_of, reads.items[0], read)) continue;
+            if (!graph.separatedBySuspend(&emission_order.pos_of, reads.items[0], read)) continue;
             return false;
         }
     }
@@ -9138,10 +9155,10 @@ fn buildFlatPlan(
 /// every branch/fall-through names a label it can reach. A downgraded body-tree walk leaves
 /// bodies unvisited, so the plan would silently miss suspend points; that is reported rather than
 /// papered over. Null = the plan was derived soundly.
-fn checkPlan(run: *const PlanRun) ?[]const u8 {
-    const sema: *const Sema = run.sema;
-    const plan = &run.plan;
-    const body_tree = &run.body_tree;
+fn checkPlan(session: *const PlanSession) ?[]const u8 {
+    const sema: *const Sema = session.sema;
+    const plan = &session.plan;
+    const body_tree = &session.body_tree;
     if (!body_tree.complete) return "body-tree walk downgraded";
     if (plan.body_label.items.len != body_tree.bodies.items.len) return "body label count mismatch";
     if (plan.cont_label.count() != plan.suspend_points.items.len) return "continuation label count mismatch";
@@ -9239,7 +9256,7 @@ const CallResultTarget = union(enum) {
 /// keeps its store, because its write is an observable event with a programmed position. The
 /// destination must carry exactly the child's result type, since the child writes it through
 /// the ABI's `*anyopaque` result pointer.
-fn storeDeliveryOk(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, child_result_ty: Type) bool {
+fn storeAcceptsChildResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, child_result_ty: Type) bool {
     const zcu = pt.zcu;
     const air = airViewOf(sema);
     const dest_ty = air.typeOf(dataOf(sema, store_inst).bin_op.lhs, &zcu.intern_pool);
@@ -9256,7 +9273,7 @@ fn storeDeliveryOk(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.In
 /// names the type it dispatches on, and that is the slot the child writes. Naming the destination
 /// here keeps any mismatch on the slot path rather than writing a wrong type into a location the
 /// caller owns.
-fn directDeliveryOk(
+fn targetAcceptsChildResult(
     pt: Zcu.PerThread,
     sema: *const Sema,
     target: CallResultTarget,
@@ -9267,7 +9284,7 @@ fn directDeliveryOk(
         .result => result_ty.toIntern() == child_result_ty.toIntern(),
         .container => |container_inst| dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
             child_result_ty.toIntern(),
-        .store => |store_inst| storeDeliveryOk(pt, sema, store_inst, child_result_ty),
+        .store => |store_inst| storeAcceptsChildResult(pt, sema, store_inst, child_result_ty),
         .dispatch => |dispatch_inst| blk: {
             const switch_inst = dataOf(sema, dispatch_inst).br.block_inst;
             const operand_ty = airViewOf(sema).typeOf(dataOf(sema, switch_inst).pl_op.operand, &pt.zcu.intern_pool);
@@ -10252,7 +10269,7 @@ const Emitter = struct {
     /// stays. The error path is a body that returns, so its delivery is the walk's usual `ret`
     /// rewrite.
     fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
-        const lowered = self.plan.try_lowered.get(inst) orelse
+        const lowered = self.plan.lowered_try_of.get(inst) orelse
             return .{ .failure = decodeAirFailure("body-walk-try-lowered") };
         const try_body_id = self.body_tree.childBodyId(inst, .try_body, .none) orelse
             return .{ .failure = decodeAirFailure("body-walk-try-body") };
@@ -10566,7 +10583,7 @@ fn collectSwitchBodyTargets(
 /// names no definition. Blocks no path from the entry reaches answer `true` for every definition
 /// outside themselves -- what the reachability test that measured dominance block by block said
 /// about them too, since a block nothing can reach falls out of the entry's paths either way.
-const DefinitionVisibility = struct {
+const VisibleDefinitions = struct {
     sema: *const Sema,
     /// Laid-down position of every body instruction; anything else reads as absent.
     pos_of: *const InstTable,
@@ -10579,7 +10596,7 @@ const DefinitionVisibility = struct {
     at_block: u32,
     at_pos: u32,
 
-    fn contains(visibility: DefinitionVisibility, inst: Air.Inst.Index) bool {
+    fn contains(visibility: VisibleDefinitions, inst: Air.Inst.Index) bool {
         const pos = visibility.pos_of.get(inst) orelse return false;
         const def_block = visibility.pos_block[pos];
         if (def_block == visibility.at_block) {
@@ -10812,7 +10829,7 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
     try std.testing.expect(!reachable.isSet(2));
     try std.testing.expectEqual(std.math.maxInt(u32), tin[2]);
     try std.testing.expectEqual(std.math.maxInt(u32), tout[2]);
-    // `DefinitionVisibility` consults `reachable` before the intervals, so the sentinel never decides a
+    // `VisibleDefinitions` consults `reachable` before the intervals, so the sentinel never decides a
     // question on its own; this pins that it cannot answer `true` by accident either way.
     try std.testing.expect(!(tin[2] <= tin[1] and tout[1] <= tout[2]));
     try std.testing.expect(!(tin[1] <= tin[2] and tout[2] <= tout[1]));
@@ -10964,7 +10981,7 @@ fn checkEmittedBody(
     for (0..block_count) |block| {
         const lo: usize = starts.items[block];
         const hi: usize = if (block + 1 < block_count) starts.items[block + 1] else body.len;
-        var visibility = DefinitionVisibility{
+        var visibility = VisibleDefinitions{
             .sema = sema,
             .pos_of = &pos_of,
             .pos_block = pos_block,
@@ -11172,11 +11189,11 @@ fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
 }
 
 /// The true Task type of a zfn: the hidden task parameter erases to `*anyopaque`, so its layout
-/// is unusable and the registry has to supply the real one (`Zcu.zTaskTyOf` owns the key chain). A
+/// is unusable and the registry has to supply the real one (`Zcu.zTaskTypeOf` owns the key chain). A
 /// miss means the registration never happened, and a caller that needs the layout has to refuse
 /// rather than guess.
 fn taskTypeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
-    const task_ty = zcu.zTaskTyOf(func_index) orelse return null;
+    const task_ty = zcu.zTaskTypeOf(func_index) orelse return null;
     return Type.fromInterned(task_ty);
 }
 
@@ -11223,62 +11240,67 @@ fn lowerZFnBody(
     return .{ .ok = {} };
 }
 
-/// One body's plan layer: the body tree of its bodies, the flat plan built over it, the
-/// emission-order walk over the plan, and the spill plan that walk derives -- plus the lowering
-/// context they all read.
+/// One function's planning session: the body tree of its bodies, the flat plan built over it, the
+/// emission order recorded over that plan, and the spill plan and control-flow graph derived from
+/// it -- plus the lowering context they all read. A spawn expansion that changes the body rebuilds
+/// it from the AIR as it then stands.
 ///
-/// Each step that follows took five to eight positional parameters before it took the run, and the
-/// rebuild after a spawn expansion repeated every one of them; naming the state they share is what
-/// lets a step say `run` and nothing else. What a step *produces* stays out of the struct:
+/// Each step that follows took five to eight positional parameters before it took the session, and
+/// the rebuild after a spawn expansion repeated every one of them; naming the state they share is
+/// what lets a step say `session` and nothing else. What a step *produces* stays out of the struct:
 /// `buildPlanTables` hands its tables back, and the frame, together with the spill slot numbers it
 /// reserves, belongs to `SlotLayout`.
-const PlanRun = struct {
+///
+/// The name is not `run`: a run is the placement unit (`SuspensionGraph.separation` answers in
+/// runs), while one session plans one function and contains every run of it.
+const PlanSession = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     func_index: InternPool.Index,
 
     body_tree: BodyTree,
     plan: FlatPlan,
-    order_walk: OrderWalk,
+    emission_order: EmissionOrder,
     spill: SpillPlan,
     /// The control-flow graph over the emission order and its suspend-crossing bitsets. Rebuilt with
     /// the plan (the graphs describe the body the plan describes), and dead once the frame is sized.
     graph: SuspensionGraph,
 
-    /// Build a run where it lives. In place rather than by value because the walk borrows the other
-    /// fields: a `PlanRun` copied away would leave that borrow pointing into the original. Every field
-    /// is named here, so one added later is a compile error rather than memory `deinit` reads blind.
+    /// Build a session in place. In place rather than by value because the emission order borrows the
+    /// other fields: a `PlanSession` copied away would leave that borrow pointing into the original.
+    /// Every field is named here, so one added later is a compile error rather than memory `deinit`
+    /// reads blind.
     fn init(
-        run: *PlanRun,
+        session: *PlanSession,
         pt: Zcu.PerThread,
         sema: *Sema,
         func_index: InternPool.Index,
     ) Zcu.SemaError!void {
-        run.* = .{
+        session.* = .{
             .pt = pt,
             .sema = sema,
             .func_index = func_index,
             .body_tree = .{},
             .plan = .{},
             .spill = .{},
-            .order_walk = undefined,
+            .emission_order = undefined,
             .graph = .{ .gpa = pt.zcu.gpa },
         };
         // Last, once the fields it borrows exist.
-        run.order_walk = run.orderWalk();
+        session.emission_order = session.emissionOrder();
     }
 
-    fn allocator(run: *const PlanRun) std.mem.Allocator {
-        return run.pt.zcu.gpa;
+    fn allocator(session: *const PlanSession) std.mem.Allocator {
+        return session.pt.zcu.gpa;
     }
 
-    fn deinit(run: *PlanRun) void {
-        const gpa = run.allocator();
-        run.body_tree.deinit(gpa);
-        run.plan.deinit(gpa);
-        run.order_walk.deinit();
-        run.spill.deinit(gpa);
-        run.graph.deinit();
+    fn deinit(session: *PlanSession) void {
+        const gpa = session.allocator();
+        session.body_tree.deinit(gpa);
+        session.plan.deinit(gpa);
+        session.emission_order.deinit();
+        session.spill.deinit(gpa);
+        session.graph.deinit();
     }
 
     /// Re-derive the plan layer after a spawn expansion appended instructions and spliced them into
@@ -11290,31 +11312,31 @@ const PlanRun = struct {
     /// set is unchanged. So the map stays where it is instead of being carried across the reset by
     /// hand; `SpillPlan.deinit` would free it, so a reset that dropped the whole plan would have to
     /// empty the field first and move the map back in afterwards.
-    fn reset(run: *PlanRun) void {
-        const gpa = run.allocator();
-        run.body_tree.deinit(gpa);
-        run.plan.deinit(gpa);
-        run.order_walk.deinit();
-        run.spill.defs.deinit(gpa);
-        run.spill.ty_of.deinit(gpa);
-        run.body_tree = .{};
-        run.plan = .{};
-        run.spill.defs = .empty;
-        run.spill.ty_of = .empty;
-        run.spill.total_count = 0;
-        run.graph.deinit();
-        run.graph = .{ .gpa = gpa };
-        run.order_walk = run.orderWalk();
+    fn reset(session: *PlanSession) void {
+        const gpa = session.allocator();
+        session.body_tree.deinit(gpa);
+        session.plan.deinit(gpa);
+        session.emission_order.deinit();
+        session.spill.defs.deinit(gpa);
+        session.spill.ty_of.deinit(gpa);
+        session.body_tree = .{};
+        session.plan = .{};
+        session.spill.defs = .empty;
+        session.spill.ty_of = .empty;
+        session.spill.total_count = 0;
+        session.graph.deinit();
+        session.graph = .{ .gpa = gpa };
+        session.emission_order = session.emissionOrder();
     }
 
-    /// The walk borrows the plan's lowered-try table, so a rebuild points it at the plan that owns that
-    /// table at that moment.
-    fn orderWalk(run: *PlanRun) OrderWalk {
+    /// The emission order borrows the plan's lowered-try table, so a rebuild points it at the plan
+    /// that owns that table at that moment.
+    fn emissionOrder(session: *PlanSession) EmissionOrder {
         return .{
-            .sema = run.sema,
-            .body_tree = &run.body_tree,
-            .gpa = run.allocator(),
-            .try_lowered = &run.plan.try_lowered,
+            .sema = session.sema,
+            .body_tree = &session.body_tree,
+            .gpa = session.allocator(),
+            .lowered_try_of = &session.plan.lowered_try_of,
         };
     }
 };
@@ -11322,18 +11344,18 @@ const PlanRun = struct {
 /// Build the body tree and the flat plan over the body as it stands, then audit the plan. Both are
 /// pure data over the current AIR, which is why the emitter can run this again after a spawn
 /// expansion changed the body: the lowering tries themselves are not re-run (their stand-ins are
-/// already in the AIR), and the caller carries `run.plan.try_lowered` across the rebuild.
+/// already in the AIR), and the caller carries `session.plan.lowered_try_of` across the rebuild.
 fn buildPlan(
-    run: *PlanRun,
+    session: *PlanSession,
     /// Lowered-try provenance to adopt instead of discovering it again. A rebuild runs after the
     /// lowering already left its stand-ins in the body, so the table travels with the plan; the
     /// caller hands over ownership and clears its own copy.
-    carried_tries: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, TryLowered),
+    carried_tries: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
 ) Zcu.SemaError!FailureOr(void) {
-    const sema = run.sema;
-    const body_tree = &run.body_tree;
-    const plan = &run.plan;
-    try body_tree.run(sema, run.func_index, airViewOf(sema).getMainBody());
+    const sema = session.sema;
+    const body_tree = &session.body_tree;
+    const plan = &session.plan;
+    try body_tree.scanBodies(sema, session.func_index, airViewOf(sema).getMainBody());
     if (!body_tree.complete) {
         // An audit outranks a shape: a body range that did not fit also makes bodies look
         // unvisited, so the shape reason would blame a construct the program did not write.
@@ -11349,11 +11371,11 @@ fn buildPlan(
     }
     plan.* = try buildFlatPlan(sema, body_tree);
     if (carried_tries) |carried| {
-        plan.try_lowered = carried.*;
+        plan.lowered_try_of = carried.*;
         carried.* = .empty;
     }
-    plan.missed_refs = try scanMissedRefs(sema, run.allocator());
-    if (checkPlan(run)) |audit_reason| {
+    plan.missed_refs = try scanMissedRefs(sema, session.allocator());
+    if (checkPlan(session)) |audit_reason| {
         log.debug("plan-audit-fail: reason={s}", .{audit_reason});
         return .{ .failure = .{ .internal = .{ .check = .{ .plan_audit = audit_reason } } } };
     }
@@ -11409,12 +11431,12 @@ const FrameSignature = struct {
     /// that differs, because a hit here means the expansion and the frame disagree about a slot and
     /// no later check can repair it. `try` is for the operand walk's own failure: an allocation that
     /// fails while a check runs is still an allocation that failed.
-    fn assertFrameSignature(
+    fn assertMatches(
         self: *const FrameSignature,
         pt: Zcu.PerThread,
         plan: *const FlatPlan,
         spill: *const SpillPlan,
-        order_walk: *const OrderWalk,
+        emission_order: *const EmissionOrder,
         graph: *SuspensionGraph,
         layout: *const SlotLayout,
     ) Zcu.SemaError!void {
@@ -11441,7 +11463,7 @@ const FrameSignature = struct {
         // expansion added -- and the spill comparison above is the other half: the rebuild re-derived
         // the spill set over the whole rewritten body, so a value that now has to cross a suspension is
         // named there instead.
-        const sema = order_walk.sema;
+        const sema = emission_order.sema;
         const air_len: u32 = @intCast(sema.air_instructions.len);
         var walker = RefReader{ .sema = sema };
         var operands: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -11471,15 +11493,15 @@ const FrameSignature = struct {
             // An instruction the walk records is one the body lays down; the graph answers
             // `unknown` for anything else, which would read as a crossing. The walk is also what
             // says the operand is laid down at all, so a superseded index on either side is skipped.
-            if (!order_walk.pos_of.contains(inst)) continue;
+            if (!emission_order.pos_of.contains(inst)) continue;
             for (operands.items) |operand| {
                 const off_frame = layout.local_stack.contains(operand) or
                     layout.call_result_stack.contains(operand) or
                     layout.value_container_stack.contains(operand) or
                     layout.yield_direct.contains(operand);
                 if (!off_frame) continue;
-                if (!order_walk.pos_of.contains(operand)) continue;
-                if (graph.crossesSuspend(&order_walk.pos_of, operand, inst)) {
+                if (!emission_order.pos_of.contains(operand)) continue;
+                if (graph.crossesSuspend(&emission_order.pos_of, operand, inst)) {
                     abortCompilation("spawn expansion reads off-frame value {d} across a suspension", .{
                         @intFromEnum(operand),
                     });
@@ -11489,27 +11511,27 @@ const FrameSignature = struct {
     }
 };
 
-/// Build the emission-order walk and the spill plan. The order tables are sized here, once the
-/// lowering tries have appended every stand-in they will: the walks only record body members, all of
-/// them Sema-era indices, and a query for an instruction appended after this point is a query about
-/// something no walk recorded.
-fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
-    const pt = run.pt;
-    const sema = run.sema;
-    const body_tree = &run.body_tree;
-    const plan = &run.plan;
-    const order_walk = &run.order_walk;
-    const spill = &run.spill;
+/// Build the emission order and the spill plan. The order tables are sized here, once the lowering
+/// tries have appended every stand-in they will: the recording only covers body members, all of them
+/// Sema-era indices, and a query for an instruction appended after this point is a query about
+/// something no recording saw.
+fn buildEmissionOrder(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
+    const pt = session.pt;
+    const sema = session.sema;
+    const body_tree = &session.body_tree;
+    const plan = &session.plan;
+    const emission_order = &session.emission_order;
+    const spill = &session.spill;
     const gpa = pt.zcu.gpa;
     const order_inst_count: u32 = @intCast(sema.air_instructions.len);
-    try order_walk.pos_of.reset(gpa, order_inst_count);
-    try order_walk.next_in_body.reset(gpa, order_inst_count);
-    order_walk.node_body.clearRetainingCapacity();
-    try order_walk.first_of.resize(gpa, body_tree.bodies.items.len);
-    @memset(order_walk.first_of.items, no_node);
-    try order_walk.walked.resize(gpa, body_tree.bodies.items.len);
-    @memset(order_walk.walked.items, false);
-    if (!try order_walk.walk(0)) {
+    try emission_order.pos_of.reset(gpa, order_inst_count);
+    try emission_order.next_in_body.reset(gpa, order_inst_count);
+    emission_order.body_of_node.clearRetainingCapacity();
+    try emission_order.first_of.resize(gpa, body_tree.bodies.items.len);
+    @memset(emission_order.first_of.items, no_node);
+    try emission_order.recorded_bodies.resize(gpa, body_tree.bodies.items.len);
+    @memset(emission_order.recorded_bodies.items, false);
+    if (!try emission_order.recordBody(0)) {
         return .{ .failure = decodeAirFailure("order-walk") };
     }
     // A cleanup body is not reachable from the entry body, so it needs an explicit walk. That walk
@@ -11522,16 +11544,16 @@ fn buildOrderWalk(run: *PlanRun) Zcu.SemaError!FailureOr(void) {
     // a cleanup already visited by an earlier iteration is not recorded twice.
     for (body_tree.bodies.items, 0..) |info, body_id| {
         if (info.body_kind != .cleanup_body) continue;
-        if (!try order_walk.walk(@intCast(body_id))) {
+        if (!try emission_order.recordBody(@intCast(body_id))) {
             return .{ .failure = decodeAirFailure("order-walk-cleanup") };
         }
     }
     // The placement rules ask whether a suspension runs between a definition and its read, which is a
     // question about the control flow the order walk just fixed. Building the graph here keeps it on the
     // tables the walk filled and ahead of its first consumer.
-    run.graph.deinit();
-    run.graph = try buildSuspensionGraph(gpa, sema, body_tree, order_walk);
-    if ((try analyzeSpills(pt, sema, order_walk, &run.graph, plan.missed_refs, spill)).failureOrNull()) |failure|
+    session.graph.deinit();
+    session.graph = try buildSuspensionGraph(gpa, sema, body_tree, emission_order);
+    if ((try analyzeSpills(pt, sema, emission_order, &session.graph, plan.missed_refs, spill)).failureOrNull()) |failure|
         return .{ .failure = failure };
     return .{ .ok = {} };
 }
@@ -11734,14 +11756,14 @@ const PlanTables = struct {
                     // reads read that same slot. The type check keeps a result the slot cannot
                     // carry on the caller-side path below.
                     if (resolved == .dispatch and
-                        directDeliveryOk(pt, sema, resolved, z_inst_site.child_result_ty, result_ty))
+                        targetAcceptsChildResult(pt, sema, resolved, z_inst_site.child_result_ty, result_ty))
                     {
                         try self.dispatch_delivery.put(gpa, z_inst.*, resolved.dispatch);
                         try self.call_result_slot_requests.append(gpa, z_inst.*);
                         continue;
                     }
                     // A shape the direct write cannot serve drops to the slot below.
-                    if (all_reads == 1 and directDeliveryOk(pt, sema, resolved, z_inst_site.child_result_ty, result_ty)) {
+                    if (all_reads == 1 and targetAcceptsChildResult(pt, sema, resolved, z_inst_site.child_result_ty, result_ty)) {
                         if (resolved == .store) try self.store_filled.put(gpa, resolved.store, {});
                         try self.call_result_target.put(gpa, z_inst.*, resolved);
                         continue;
@@ -11844,13 +11866,13 @@ const PlanTables = struct {
 /// are separate because they answer different questions; sharing the table keeps the call site from
 /// having to carry every collection that they fill. `.failure` is returned only after the failing
 /// collector has supplied its cause and the partial tables have been released.
-fn buildPlanTables(run: *PlanRun, result_ty: Type) Zcu.SemaError!FailureOr(PlanTables) {
-    const pt = run.pt;
-    const sema = run.sema;
-    const body_tree = &run.body_tree;
+fn buildPlanTables(session: *PlanSession, result_ty: Type) Zcu.SemaError!FailureOr(PlanTables) {
+    const pt = session.pt;
+    const sema = session.sema;
+    const body_tree = &session.body_tree;
     const gpa = sema.gpa;
     var tables = PlanTables{};
-    if ((try tables.collectSites(pt, sema, run.func_index, body_tree, result_ty)).failureOrNull()) |failure| {
+    if ((try tables.collectSites(pt, sema, session.func_index, body_tree, result_ty)).failureOrNull()) |failure| {
         tables.deinit(gpa);
         return .{ .failure = failure };
     }
@@ -11911,7 +11933,7 @@ const SlotLayout = struct {
     fn init(
         pt: Zcu.PerThread,
         sema: *Sema,
-        run: *PlanRun,
+        session: *PlanSession,
         tables: *PlanTables,
         user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index),
         loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index),
@@ -11924,7 +11946,7 @@ const SlotLayout = struct {
         var layout = SlotLayout{};
         errdefer layout.deinit(gpa);
         const frame = &layout.frame;
-        try frame.appendPcSlot(gpa, run.plan.pc_ty);
+        try frame.appendPcSlot(gpa, session.plan.pc_ty);
         for (user_param_insts.items) |arg_inst| {
             try frame.appendParamSlot(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
         }
@@ -11961,8 +11983,8 @@ const SlotLayout = struct {
                 if (!container_ty.hasRuntimeBits(zcu)) continue;
                 if (try valueContainerReadsStayInRun(
                     sema,
-                    &run.order_walk,
-                    &run.graph,
+                    &session.emission_order,
+                    &session.graph,
                     &tables.call_result_target,
                     inst,
                 )) {
@@ -11982,13 +12004,13 @@ const SlotLayout = struct {
         {
             var spawn_sites = SpawnSites{};
             defer spawn_sites.deinit(gpa);
-            if (tables.local_insts.items.len != 0) try spawn_sites.collect(sema, &run.order_walk);
+            if (tables.local_insts.items.len != 0) try spawn_sites.collect(sema, &session.emission_order);
             var walker = RefReader{ .sema = sema };
             for (tables.local_insts.items) |inst| {
                 switch (try localPlacement(
                     sema,
-                    &run.order_walk,
-                    &run.graph,
+                    &session.emission_order,
+                    &session.graph,
                     &spawn_sites,
                     &walker,
                     inst,
@@ -12028,7 +12050,7 @@ const SlotLayout = struct {
         // gives the dispatch its store back (it reads the frame, then writes the switch's slot).
         {
             for (tables.call_result_slot_requests.items) |z_inst| {
-                const stays_in_run = zInstResultReadsStayInRun(&run.order_walk, &run.graph, z_inst);
+                const stays_in_run = zInstResultReadsStayInRun(&session.emission_order, &session.graph, z_inst);
                 if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
                     if (stays_in_run) {
                         try tables.store_filled.put(gpa, dispatch_inst, {});
@@ -12058,7 +12080,7 @@ const SlotLayout = struct {
         {
             for (tables.yield_slot_requests.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-                if (zInstResultReadsStayInRun(&run.order_walk, &run.graph, inst)) {
+                if (zInstResultReadsStayInRun(&session.emission_order, &session.graph, inst)) {
                     try layout.yield_direct.put(gpa, inst, {});
                     continue;
                 }
@@ -12069,21 +12091,21 @@ const SlotLayout = struct {
         try reportPlacementCounts(pt, sema, tables, &layout);
         var spill_frame: usize = 0;
         var spill_frame_bytes: u64 = 0;
-        for (run.spill.defs.items) |def| {
-            const def_ty = run.spill.ty_of.get(def).?;
+        for (session.spill.defs.items) |def| {
+            const def_ty = session.spill.ty_of.get(def).?;
             // A spilled value with no runtime bits has nothing to park: every reader takes the
             // type's one value, so the definition keeps no slot (see `emitSpills`).
             if (!def_ty.hasRuntimeBits(zcu)) continue;
             const slot = try frame.appendSpillSlot(gpa, def_ty.toIntern());
-            try run.spill.slot_of.put(gpa, def, slot);
+            try session.spill.slot_of.put(gpa, def, slot);
             spill_frame += 1;
             spill_frame_bytes += try def_ty.abiSizeSema(pt);
         }
         // Reported here rather than in `analyzeSpills` because a plan rebuild re-runs that analysis
         // with an equal set: logging there would count one body twice, and the ratio is exactly the
         // number a slot-reuse change would be argued from.
-        if (run.spill.total_count > 0) {
-            const spill_total: usize = run.spill.total_count;
+        if (session.spill.total_count > 0) {
+            const spill_total: usize = session.spill.total_count;
             log.debug("spills-placement: total={d} frame={d} off_frame={d} frame_bytes={d}", .{
                 spill_total, spill_frame, spill_total - spill_frame, spill_frame_bytes,
             });
@@ -12113,7 +12135,7 @@ const SlotLayout = struct {
 fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type) Zcu.SemaError!void {
     const group_bounds = [_]struct { start: u32, present: bool }{
         .{ .start = 0, .present = true }, // pc
-        .{ .start = frame.params_start, .present = true }, // params
+        .{ .start = frame.param_start, .present = true }, // params
         .{ .start = frame.localBase(), .present = frame.has_locals }, // locals
         .{ .start = frame.spill_start, .present = frame.has_spills }, // spills
         .{ .start = frame.child_start, .present = frame.has_child }, // child
@@ -12463,7 +12485,7 @@ const BodyPrologue = struct {
     tables: *PlanTables,
     layout: *const SlotLayout,
     spill: *SpillPlan,
-    order_walk: *const OrderWalk,
+    emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     params: BodyParams,
     frame_ptr_inst: Air.Inst.Index,
@@ -12482,7 +12504,7 @@ const BodyPrologue = struct {
         // reference that needs redirecting -- and reading the count once keeps each rewrite linear
         // in the body instead of in what the rewrites themselves append.
         const inst_count: u32 = @intCast(self.sema.air_instructions.len);
-        const entry_root = bodyEntry(self.order_walk, 0);
+        const entry_root = bodyEntry(self.emission_order, 0);
         for (self.params.user_param_insts.items, 0..) |arg_inst, slot_pos| {
             const field: u32 = @intCast(z_frame_field_param_base + slot_pos);
             const arg_ty = dataOf(self.sema, arg_inst).arg.ty.toType();
@@ -12499,7 +12521,7 @@ const BodyPrologue = struct {
             defer plain_readers.deinit(self.gpa);
             var prologue_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer prologue_readers.deinit(self.gpa);
-            var user_cursor = self.order_walk.users.usersCursor(arg_inst);
+            var user_cursor = self.emission_order.users.usersCursor(arg_inst);
             while (user_cursor.next()) |user| {
                 if (user == arg_inst) continue;
                 if (!self.readerIsEmitted(user)) continue;
@@ -12546,7 +12568,7 @@ const BodyPrologue = struct {
             defer root_decisions.deinit(self.gpa);
             var fallback_to_prologue = false;
             for (cycle_readers.items) |user| {
-                const user_node = self.order_walk.pos_of.get(user) orelse
+                const user_node = self.emission_order.pos_of.get(user) orelse
                     abortCompilation("a parameter reader is not in the order walk: inst={d}", .{
                         @intFromEnum(user),
                     });
@@ -12555,7 +12577,7 @@ const BodyPrologue = struct {
                 // loop (or is the loop switch head), so a miss here is a body-tree/graph
                 // disagreement rather than a reader without a container.
                 const container = self.cycleContainer(user);
-                const container_node = self.order_walk.pos_of.get(container) orelse
+                const container_node = self.emission_order.pos_of.get(container) orelse
                     abortCompilation("a cycle container is not in the order walk: inst={d}", .{
                         @intFromEnum(container),
                     });
@@ -12632,7 +12654,7 @@ const BodyPrologue = struct {
             // All placements share the one field pointer; the loads differ only in where they run.
             const field_ptr = try emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
             try self.emitted_body.append(self.gpa, field_ptr);
-            var walker = RefWalker{ .sema = self.sema };
+            var walker = RefRewriter{ .sema = self.sema };
 
             // The prologue load is laid down first because it has to dominate every reader it
             // serves; its readers are redirected with the others below, and the all-uses sweep that
@@ -12738,13 +12760,13 @@ const BodyPrologue = struct {
     }
 
     /// The body a reader is emitted in. A lowered-try stand-in is not a body member, so its owner is
-    /// found by reversing `plan.try_lowered`. Callers take readers from `UsersIndex` and drop the
+    /// found by reversing `plan.lowered_try_of`. Callers take readers from `UsersIndex` and drop the
     /// shapes the emitter skips, so every remaining reader is one of these two; a miss means the
     /// body tree, the order walk and the index disagree.
     fn readerBodyId(self: *const BodyPrologue, user: Air.Inst.Index) u32 {
-        const body_tree = self.order_walk.body_tree;
+        const body_tree = self.emission_order.body_tree;
         if (body_tree.body_of.get(user)) |body_id| return body_id;
-        var try_it = self.order_walk.try_lowered.iterator();
+        var try_it = self.emission_order.lowered_try_of.iterator();
         while (try_it.next()) |entry| {
             if (entry.value_ptr.flag == user or entry.value_ptr.payload == user) {
                 return body_tree.body_of.get(entry.key_ptr.*) orelse
@@ -12763,7 +12785,7 @@ const BodyPrologue = struct {
     /// the same body. The owner relation is a tree: a cycle, a missing owner, or an owner outside
     /// the body table means the body tree and the walk disagree, which is not a placement answer.
     fn cleanupOwner(self: *const BodyPrologue, body_id: u32) CleanupOwner {
-        const body_tree = self.order_walk.body_tree;
+        const body_tree = self.emission_order.body_tree;
         var current = body_id;
         var steps: usize = 0;
         while (true) {
@@ -12789,11 +12811,11 @@ const BodyPrologue = struct {
     /// labels included. Callers ask only about a cleanup body that already has a reader, so the
     /// body cannot be empty.
     fn firstBodyMember(self: *const BodyPrologue, body_id: u32) Air.Inst.Index {
-        const node = bodyEntry(self.order_walk, body_id);
+        const node = bodyEntry(self.emission_order, body_id);
         if (node == no_node) {
             abortCompilation("a body with a parameter reader has no first member: body={d}", .{body_id});
         }
-        return self.order_walk.order.items[node];
+        return self.emission_order.order.items[node];
     }
 
     /// Whether one drive can execute this ordinary reader more than once. A cleanup reader never
@@ -12802,7 +12824,7 @@ const BodyPrologue = struct {
     /// a `@yield` cuts the back edge, a `zcall` does not. The reader came from `UsersIndex`, so its
     /// node exists; a miss is an internal invariant break.
     fn readerRepeatsWithinDrive(self: *BodyPrologue, user: Air.Inst.Index) bool {
-        const node = self.order_walk.pos_of.get(user) orelse
+        const node = self.emission_order.pos_of.get(user) orelse
             abortCompilation("a parameter reader is not in the order walk: inst={d}", .{
                 @intFromEnum(user),
             });
@@ -12816,7 +12838,7 @@ const BodyPrologue = struct {
     /// always an enclosing loop (or the reader itself); a cleanup domain or a broken owner chain is
     /// an internal invariant break.
     fn cycleContainer(self: *const BodyPrologue, user: Air.Inst.Index) Air.Inst.Index {
-        const body_tree = self.order_walk.body_tree;
+        const body_tree = self.emission_order.body_tree;
         var current = self.readerBodyId(user);
         var container: ?Air.Inst.Index = null;
         var steps: usize = 0;
@@ -12873,7 +12895,7 @@ const BodyPrologue = struct {
                 }
             }
         }
-        var walker = RefWalker{ .sema = self.sema };
+        var walker = RefRewriter{ .sema = self.sema };
         for (0..inst_count) |j| {
             const user: Air.Inst.Index = @enumFromInt(j);
             if (user == old) continue;
@@ -12908,7 +12930,7 @@ const BodyPrologue = struct {
     /// read shape does the same way.
     fn loadRedirect(
         self: *BodyPrologue,
-        walker: *RefWalker,
+        walker: *RefRewriter,
         user: Air.Inst.Index,
         def: Air.Inst.Index,
         def_ty: Type,
@@ -12934,7 +12956,7 @@ const BodyPrologue = struct {
     /// reader twice -- an invariant no program shape can produce, hence `alwaysAssert`.
     fn redirectRead(
         self: *BodyPrologue,
-        walker: *RefWalker,
+        walker: *RefRewriter,
         user: Air.Inst.Index,
         def: Air.Inst.Index,
         replacement: Air.Inst.Ref,
@@ -12980,8 +13002,8 @@ const BodyPrologue = struct {
             const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
             logAllocStore(self.sema, def.toRef(), .spill_def);
             try self.store_by_def.put(self.gpa, def, store);
-            var spill_walker = RefWalker{ .sema = self.sema };
-            var user_cursor = self.order_walk.users.usersCursor(def);
+            var spill_walker = RefRewriter{ .sema = self.sema };
+            var user_cursor = self.emission_order.users.usersCursor(def);
             while (user_cursor.next()) |user| {
                 if (user == def) continue;
                 // The spill set was derived from this same predicate, so a read it does not report is
@@ -12989,11 +13011,11 @@ const BodyPrologue = struct {
                 // read would use the original value across the suspension the slot exists to survive.
                 // The index holds laid-down users only, so a read without a node is the index and the
                 // node table disagreeing, not a read to skip.
-                alwaysAssert(self.order_walk.pos_of.contains(user), "a read the users index reported has no node");
+                alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node");
                 // A record the emitter lays no instruction down for takes no load, and `analyzeSpills`
                 // derived the set without it; `placeReads` skips the same set.
                 if (emitsNothing(tagOf(self.sema, user))) continue;
-                const separation = self.graph.separation(&self.order_walk.pos_of, def, user);
+                const separation = self.graph.separation(&self.emission_order.pos_of, def, user);
                 if (separation == .one_run) continue;
                 // A back-edge crossing is the shape a position comparison cannot see, and the one the
                 // `live-across-suspend` counts name: the read sits before the suspension in emission
@@ -13043,8 +13065,8 @@ const BodyPrologue = struct {
             }
         else
             null;
-        var walker = RefWalker{ .sema = self.sema };
-        var user_cursor = self.order_walk.users.usersCursor(def);
+        var walker = RefRewriter{ .sema = self.sema };
+        var user_cursor = self.emission_order.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             const use_tag = tagOf(self.sema, user);
@@ -13376,15 +13398,15 @@ fn emitPlan(
     // A spawn site is still a z instruction here (a zfn body expands its sites after this
     // layout), but its first drive is an ordinary `.call`: no walk has to skip anything, so the
     // layout matches the body the emitter lays down once the sites are expanded.
-    var run: PlanRun = undefined;
-    try PlanRun.init(&run, pt, sema, func_index);
-    defer run.deinit();
-    if ((try buildPlan(&run, null)).failureOrNull()) |failure| return .{ .failure = failure };
+    var session: PlanSession = undefined;
+    try PlanSession.init(&session, pt, sema, func_index);
+    defer session.deinit();
+    if ((try buildPlan(&session, null)).failureOrNull()) |failure| return .{ .failure = failure };
 
     // ---- Scope gate (no appends before this point) ----
-    const drive_status_ty = publishedDriveStatusTy(zcu) orelse
+    const drive_status_ty = publishedDriveStatusType(zcu) orelse
         return .{ .failure = decodeAirFailure("plan-drive-status-missing") };
-    const user_ret = zcu.zUserRetTyOf(func_index);
+    const user_ret = zcu.zUserRetTypeOf(func_index);
     var result_ty = Type.fromInterned(user_ret orelse
         return .{ .failure = decodeAirFailure("no-ret-ty") });
     // z-dialect: an inferred error set resolves at body end (this body is fully analyzed by
@@ -13422,10 +13444,10 @@ fn emitPlan(
     // parameter: rewrite the z instruction into the bitcast that names it, the same rewrite the leaf makes,
     // so the walk lays it down as an ordinary value and the cross-suspend analysis sees a value
     // rather than a z instruction.
-    try lowerZTaskInst(sema, &run.body_tree, params.task, gpa);
+    try lowerZTaskInst(sema, &session.body_tree, params.task, gpa);
     // The tables are built before the frame (it sizes what they ask for) and keep filling while the
     // frame fills the slot maps; the prologue then rewrites the call arguments in place.
-    var tables = switch (try buildPlanTables(&run, result_ty)) {
+    var tables = switch (try buildPlanTables(&session, result_ty)) {
         .ok => |tables| tables,
         .failure => |failure| return .{ .failure = failure },
     };
@@ -13433,14 +13455,14 @@ fn emitPlan(
 
     // ---- Cross-suspend analysis ----
     // The try lowering below is the pass's first AIR growth, and it has to sit here rather than in
-    // the frame block: the walk orders a lowered try through the two stand-ins that stand in its
-    // place, so they have to be in the AIR before the walks begin. From that append on, nothing
-    // reads the body through the view captured at the top; those reads go by index.
-    // A value the walk keeps in a register must not be read across a suspend point: the resume edge
-    // enters at a continuation label that no pre-suspend definition dominates. Deriving the
-    // plan from the emission order makes the criterion data flow rather than shape, so a
-    // scalar and an aggregate take the same path. Runs before the frame, because the slots it
-    // asks for are part of the layout.
+    // the frame block: the recording orders a lowered try through the two stand-ins that stand in
+    // its place, so they have to be in the AIR before the recording begins. From that append on,
+    // nothing reads the body through the view captured at the top; those reads go by index.
+    // A value the spill analysis keeps in a register must not be read across a suspend point: the
+    // resume edge enters at a continuation label that no pre-suspend definition dominates. Deriving
+    // the plan from the emission order makes the criterion data flow rather than shape, so a scalar
+    // and an aggregate take the same path. Runs before the frame, because the slots it asks for are
+    // part of the layout.
     // The read-only half ends here, and that is pinned rather than stated: an instruction appended
     // above this line would invalidate the body list copied at the top, the capture-time `view` and
     // every table built over Sema-era indices, and the damage would surface as a dangling slice
@@ -13450,18 +13472,18 @@ fn emitPlan(
             entry_air_len, sema.air_instructions.len,
         });
     }
-    if ((try lowerTries(&run)).failureOrNull()) |failure| return .{ .failure = failure };
-    if ((try buildOrderWalk(&run)).failureOrNull()) |failure| return .{ .failure = failure };
+    if ((try lowerTries(&session)).failureOrNull()) |failure| return .{ .failure = failure };
+    if ((try buildEmissionOrder(&session)).failureOrNull()) |failure| return .{ .failure = failure };
     // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: each non-zero-width
     // operand gets an entry-zone alloca that the head stores and loads and every dispatch stores back
     // (the slot only has to survive the back edge inside one drive). The containers come from every
     // body the body tree tabled -- a cleanup holds one too -- collected before any append below.
     var loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer loop_switch_insts.deinit(gpa);
-    try collectBodyTagged(sema, &run.body_tree, .loop_switch_br, &loop_switch_insts, gpa);
+    try collectBodyTagged(sema, &session.body_tree, .loop_switch_br, &loop_switch_insts, gpa);
 
     // ---- Mutation point ----
-    const base_refs = try BaseRefs.derive(pt, drive_status_ty, run.plan.pc_ty);
+    const base_refs = try BaseRefs.derive(pt, drive_status_ty, session.plan.pc_ty);
     // The emitter's own appends start here, not the first mutation of the AIR: the try stand-ins
     // above already grew it, and `@task` was rewritten in place before that. What this half reads it
     // reads by index -- the copied body list and fresh views -- and the writer's appends below are
@@ -13474,7 +13496,7 @@ fn emitPlan(
     var layout = try SlotLayout.init(
         pt,
         sema,
-        &run,
+        &session,
         &tables,
         params.user_param_insts,
         loop_switch_insts,
@@ -13521,19 +13543,19 @@ fn emitPlan(
         var signature = try FrameSignature.capture(
             gpa,
             @intCast(sema.air_instructions.len),
-            &run.plan,
-            &run.spill,
+            &session.plan,
+            &session.spill,
         );
         defer signature.deinit(gpa);
         if ((try expandSpawn(pt, sema)).failureOrNull()) |failure| return .{ .failure = failure };
         if (sema.air_instructions.len != signature.inst_count) {
-            var carried_tries = run.plan.try_lowered;
+            var carried_tries = session.plan.lowered_try_of;
             defer carried_tries.deinit(gpa);
-            run.plan.try_lowered = .empty;
-            run.reset();
-            if ((try buildPlan(&run, &carried_tries)).failureOrNull()) |failure| return .{ .failure = failure };
-            if ((try buildOrderWalk(&run)).failureOrNull()) |failure| return .{ .failure = failure };
-            try signature.assertFrameSignature(pt, &run.plan, &run.spill, &run.order_walk, &run.graph, &layout);
+            session.plan.lowered_try_of = .empty;
+            session.reset();
+            if ((try buildPlan(&session, &carried_tries)).failureOrNull()) |failure| return .{ .failure = failure };
+            if ((try buildEmissionOrder(&session)).failureOrNull()) |failure| return .{ .failure = failure };
+            try signature.assertMatches(pt, &session.plan, &session.spill, &session.emission_order, &session.graph, &layout);
         }
     }
     const frame_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());
@@ -13579,9 +13601,9 @@ fn emitPlan(
         .emitted_body = &emitted_body,
         .tables = &tables,
         .layout = &layout,
-        .spill = &run.spill,
-        .order_walk = &run.order_walk,
-        .graph = &run.graph,
+        .spill = &session.spill,
+        .emission_order = &session.emission_order,
+        .graph = &session.graph,
         .params = params,
         .frame_ptr_inst = frame_ptr_inst,
         .result_ptr = result_ptr,
@@ -13600,7 +13622,7 @@ fn emitPlan(
     var dispatch_labels: std.ArrayListUnmanaged(u32) = .empty;
     defer dispatch_labels.deinit(gpa);
     try dispatch_labels.append(gpa, 0);
-    for (run.plan.suspend_points.items) |site| try dispatch_labels.append(gpa, run.plan.cont_label.get(site).?);
+    for (session.plan.suspend_points.items) |site| try dispatch_labels.append(gpa, session.plan.cont_label.get(site).?);
     const entry = try emitEntryDispatch(
         &writer,
         frame_access.pc_ptr_inst.toRef(),
@@ -13617,17 +13639,17 @@ fn emitPlan(
         .sema = sema,
         .gpa = gpa,
         .writer = writer,
-        .body_tree = &run.body_tree,
-        .plan = &run.plan,
+        .body_tree = &session.body_tree,
+        .plan = &session.plan,
         .base_refs = base_refs,
         .frame_access = frame_access,
         .result_ptr = result_ptr,
         .child_slot_ty = child.ty,
         .task_arg_ref = params.task.toRef(),
         .child_slot = child_slot,
-        .done_label = run.plan.label_count,
-        .yield_label = run.plan.label_count + 1,
-        .next_label = run.plan.label_count + 2,
+        .done_label = session.plan.label_count,
+        .yield_label = session.plan.label_count + 1,
+        .next_label = session.plan.label_count + 2,
         .tables = &tables,
         .layout = &layout,
         .body = emitted_body,
@@ -13642,9 +13664,9 @@ fn emitPlan(
     // It goes down before the yielded edges so a body that runs off its end falls through into the
     // done label, as the body walk documents, rather than into the first call-site edge block.
     try emitter.body.appendSlice(gpa, &.{
-        try writer.appendZLabel(run.plan.label_count),
+        try writer.appendZLabel(session.plan.label_count),
         try writer.appendRet(base_refs.done_ref),
-        try writer.appendZLabel(run.plan.label_count + 1),
+        try writer.appendZLabel(session.plan.label_count + 1),
         try writer.appendRet(base_refs.yielded_ref),
     });
     try emitter.flushYieldEdges();
@@ -13656,9 +13678,9 @@ fn emitPlan(
         emitted_body.items,
         frame_access.frame_ptr_inst,
         if (result_ptr) |rp| rp.insts[1] else null,
-        run.plan.label_count,
-        run.plan.label_count + 1,
-        run.plan.missed_refs,
+        session.plan.label_count,
+        session.plan.label_count + 1,
+        session.plan.missed_refs,
         gpa,
     )).failureOrNull()) |failure| return .{ .failure = failure };
     // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
@@ -13667,7 +13689,7 @@ fn emitPlan(
     try assertHiddenRegionsStayTyped(sema, emitted_body.items, tables.task_ty, frame_ty);
     try writer.setMainBody(emitted_body.items);
     log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
-        @intFromEnum(func_index), run.plan.body_label.items.len, run.plan.suspend_points.items.len,
+        @intFromEnum(func_index), session.plan.body_label.items.len, session.plan.suspend_points.items.len,
     });
     // Cancel-cleanup wiring contract: every cleanup body this plan holds must have been spliced onto
     // its site's cancel arm. A cleanup tabled but never spliced would leave the scopes the task had
@@ -13676,7 +13698,7 @@ fn emitPlan(
     // independent: the body tree counts what the plan holds, the emitter counts what it laid down,
     // and a site whose guard was elided while a cleanup exists fails here instead of dropping it.
     var cleanup_body_count: u32 = 0;
-    for (run.body_tree.bodies.items) |info| {
+    for (session.body_tree.bodies.items) |info| {
         if (info.body_kind == .cleanup_body) cleanup_body_count += 1;
     }
     if (emitter.cleanup_bodies_spliced != cleanup_body_count) abortCompilation(

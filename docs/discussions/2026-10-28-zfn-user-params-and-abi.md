@@ -145,7 +145,7 @@ child frame 指针重新 load。
 容器 preheader 或 cleanup entry）。
 
 序言回退时 `redirectUses` 先把 call-site 表的实参槽改指到新值，再对 `0..inst_count` 的全部 AIR
-指令做 `RefWalker` 替换。defer / errdefer / cancel-cleanup 的指令都在这个范围内，
+指令做 `RefRewriter` 替换。defer / errdefer / cancel-cleanup 的指令都在这个范围内，
 所以它们的引用也一起被改指。此后 user `.arg` 没有任何用户；`lowerFnBody` 仍把所有 `.arg`
 放在 body 开头（定义先于 frame access），发射时它们只是死值。
 
