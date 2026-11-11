@@ -61,7 +61,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 |---|---|---|---|---|
 | `local` | `work/cache/local/` | 1024M | **手跑命令**（`./zig ast-check`、一次性 `build-exe` 等） | 超预算 |
 | `global` | `work/cache/global/` | 1024M | 所有 stage3 消费者 | 编译器内容变化（`run.sh` 的版本戳）、超预算 |
-| `build` | `work/cache/build/{local,global}/` | 768M | `build.sh`（zig1 → zig2 → stage3） | `build.sh --full`、超预算 |
+| `build` | `work/cache/build/{local,global}/` | 1024M | `build.sh`（zig1 → zig2 → stage3） | `build.sh --full`、超预算 |
 | `tests` | `work/cache/tests/local/` | 128M | `run-*.sh` 引擎 | 编译器变化、超预算 |
 | `unit` | `work/cache/unit/local/` | 768M | `run-unit.sh` | 源码变化、超预算 |
 | `gates` | `work/cache/gates/<gate>/{local,global}/` | 384M | 会 spawn 编译器的门 | `gates.sh` 开跑前、超预算 |
@@ -404,7 +404,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | `ZIG_CO_CACHE_LOCK_WAIT` | `1` | `0` 时 cache 组冲突立即失败；默认等待并打印组名 |
 | `ZIG_CO_LOCAL_CACHE_MB` | `1024` | `work/cache/local` |
 | `ZIG_CO_GLOBAL_CACHE_MB` | `1024` | `work/cache/global` |
-| `ZIG_CO_BUILD_CACHE_MB` | `768` | `work/cache/build` |
+| `ZIG_CO_BUILD_CACHE_MB` | `1024` | `work/cache/build` |
 | `ZIG_CO_TESTS_CACHE_MB` | `128` | `work/cache/tests` |
 | `ZIG_CO_UNIT_CACHE_MB` | `768` | `work/cache/unit` |
 | `ZIG_CO_GATES_CACHE_MB` | `384` | `work/cache/gates` |

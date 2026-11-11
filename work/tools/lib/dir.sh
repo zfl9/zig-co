@@ -90,7 +90,7 @@ zig_co_cache_budget() {
     case "$1" in
         local) echo "${ZIG_CO_LOCAL_CACHE_MB:-1024}" ;;
         global) echo "${ZIG_CO_GLOBAL_CACHE_MB:-1024}" ;;
-        build) echo "${ZIG_CO_BUILD_CACHE_MB:-768}" ;;
+        build) echo "${ZIG_CO_BUILD_CACHE_MB:-1024}" ;;
         tests) echo "${ZIG_CO_TESTS_CACHE_MB:-128}" ;;
         unit) echo "${ZIG_CO_UNIT_CACHE_MB:-768}" ;;
         gates) echo "${ZIG_CO_GATES_CACHE_MB:-384}" ;;
