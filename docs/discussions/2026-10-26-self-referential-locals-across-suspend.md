@@ -77,7 +77,7 @@ node.init();
 `var node: Node` 对应的存储指令不会成为 `spill.defs`，也不会拿到 `Frame.spills` 槽。它只有两种
 去向：留在原生栈，或进入 `Frame.locals`。
 
-槽的分配也分开：`appendLocalSlot` 建局部槽，`appendSpillSlot` 只给 `run.spill.defs`。
+槽的分配也分开：`appendLocalSlot` 建局部槽，`appendSpillSlot` 只给 `session.spill.defs`。
 
 ### 3.3 发射前把 `&node` 重写成帧槽地址
 
@@ -103,7 +103,7 @@ resume 时重建帧。
 ## 4. spill 是值拷贝，不是地址重定位
 
 这里的 spill 指跨挂起的值停放，不是寄存器分配溢出。对有运行时位的 spill 定义，`emitSpills`
-做三件事：取帧槽指针、在定义处 `store` 值、在后续 run（以及被循环带回到挂起点之后的同一 run 使用者）
+做三件事：取帧槽指针、在定义处 `store` 值、在后续 segment（以及被循环带回到挂起点之后的同一 segment 使用者）
 处插入 `load`。它复制的是值，不会遍历值内部的指针并改写它们。因此：
 
 - **指针指向 `node`**：spill 的是指针值，目标仍是帧槽，安全（task 存活期间）。

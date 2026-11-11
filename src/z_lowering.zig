@@ -6784,7 +6784,7 @@ const EmissionOrder = struct {
     users: UsersIndex = .{},
     /// Reverse of `br.block_inst` over the recorded order: which branches target each container. The
     /// operand index stops at `Ref` fields, so a branch that writes a container's slot by naming it
-    /// as its target has no edge there; `valueContainerReadsStayInRun` needs those deliveries.
+    /// as its target has no edge there; `valueContainerReadsStayInSegment` needs those deliveries.
     branches_of: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
     /// First member of each body as a node id (an index into `order`), and the link from an
     /// instruction to the next member of its own body. The control-flow graph reads these instead of
@@ -6933,14 +6933,16 @@ const EmissionOrder = struct {
 /// placement rules act on; `unknown` is the conservative one, for an instruction the walk never laid
 /// down, and it counts as a crossing.
 const Separation = enum {
-    /// No suspension runs between them: one run holds both, and the storage keeps its stack home.
-    one_run,
-    /// A suspension between them in emission order. A position comparison sees this shape, but it
+    /// No suspend point lies on any path from the definition to the read: one segment holds both, and
+    /// the storage keeps its stack home. A single arm that crosses a suspend point is enough to deny
+    /// it, because on that arm the value is live across the possible suspension.
+    same_segment,
+    /// A suspend point between them in emission order. A position comparison sees this shape, but it
     /// cannot see `back_edge`; that is why the criterion is graph reachability, not position.
     forward,
-    /// A suspension laid down *after* the read that reaches it again around a cycle, so the second
-    /// execution of the read runs on the far side of it. Emission order cannot express this: the read
-    /// is written down once and the back edge is what re-runs it.
+    /// A suspend point laid down *after* the read that reaches it again around a cycle, so the second
+    /// execution of the read happens on the far side of it. Emission order cannot express this: the
+    /// read is written down once and the back edge is what re-executes it.
     back_edge,
     /// One side is not a node of the graph, so the question cannot be answered. A frame slot costs
     /// bytes; a read of storage a suspension destroyed is a wrong answer.
@@ -6955,31 +6957,33 @@ const Separation = enum {
 const DriveRootSet = union(enum) { single: u32, none, multiple };
 
 /// The control-flow graph of the emission order with its suspend points marked, and the rows that
-/// answer the question every placement rule asks: does this read run with the definition that produced
-/// the value, or in a later run?
+/// answer the question every placement rule asks: does this read execute with the definition that
+/// produced the value, or in a later segment?
 ///
 /// Nodes are indices into `EmissionOrder.order`, so a node id is also the emission position of the
 /// instruction. Edges are the branches the emitter will lay down, derived from the member links the
 /// order walk recorded: the graph describes the emitted body without the emitter having run, which it
 /// cannot, because the emitter needs the frame this graph sizes.
 ///
-/// A "run" is what one drive executes between two suspensions. A `zcall` cuts a run but not a drive
-/// (a child that finishes synchronously continues in the caller's drive), so one drive can hold
-/// several runs; a `@yield` ends both. A read runs with the value only when
-/// both halves hold, and each half alone is wrong in a way the corpus has a shape for:
+/// A "segment" is one suspension-free stretch of the emitted body: a path through the graph that
+/// crosses no suspend point. A suspend point is a *potential* suspension, so it ends a segment even
+/// when a `zcall`'s child returns done; a `@yield` ends both the segment and the drive, while a
+/// `zcall` ends the drive only when the child yields. One drive can therefore execute several
+/// segments, and a loop can execute one segment several times. A read executes with the value only
+/// when both halves hold, and each half alone is wrong in a way the corpus has a shape for:
 ///   * the read is reachable from the definition at all (`reaches`). A cleanup body is entered from
-///     the cancel arm and from no ordinary instruction, so nothing reaches it: the read runs in the
-///     cancel drive, after the owning call site suspended, and sees the value only through the
-///     storage the producing run wrote before it suspended (the state that call site paused on).
-///     Without this half a def read only there would look like it never leaves its run.
-///   * no suspension runs between them (`can_reach_suspend` against `cut_rows`). Reachability alone
-///     would accept a read at the loop head that the back edge carries past a suspension, and that
-///     read gets the storage the suspension destroyed.
+///     the cancel arm and from no ordinary instruction, so nothing reaches it: the read executes in
+///     the cancel drive, after the owning call site suspended, and sees the value only through the
+///     storage the producing segment wrote before it suspended (the state that call site paused on).
+///     Without this half a def read only there would look like it never leaves its segment.
+///   * no suspend point lies on a path from the definition to the read (`can_reach_suspend` against
+///     `cut_rows`). Reachability alone would accept a read at the loop head that the back edge carries
+///     past a suspension, and that read gets the storage the suspension destroyed.
 ///
 /// The graph constructor (`buildSuspensionGraph`) is the single place a new suspend point or
-/// control-flow tag is taught to this graph. A missing suspend point has no ordinal and cuts no run;
-/// a missing edge lets a fixed point skip a path. Both are silent, so a new shape arrives with its
-/// edge and a corpus case that flips a placement verdict.
+/// control-flow tag is taught to this graph. A missing suspend point has no ordinal and cuts no
+/// segment; a missing edge lets a fixed point skip a path. Both are silent, so a new shape arrives
+/// with its edge and a corpus case that flips a placement verdict.
 const SuspensionGraph = struct {
     gpa: std.mem.Allocator,
     /// Successor lists in compressed form: `succ[offsets[node]..offsets[node + 1]]`, zero-length for
@@ -7137,21 +7141,21 @@ const SuspensionGraph = struct {
     ) Separation {
         const def_node = pos_of.get(def) orelse return .unknown;
         const use_node = pos_of.get(use) orelse return .unknown;
-        const start = self.runStart(def_node) orelse return .unknown;
+        const start = self.segmentStart(def_node) orelse return .unknown;
         self.ensureScratch(def_node);
         if (!bitSet(self.reach, use_node)) {
-            // No run of the definition reaches this read at all: it sits in a body entered from
+            // No segment of the definition reaches this read at all: it sits in a body entered from
             // elsewhere (a cleanup body is entered from the cancel arm, from no ordinary instruction).
-            // The read runs in the cancel drive, after the owning call site suspended, so placement
+            // The read executes in the cancel drive, after the owning call site suspended, so placement
             // keeps the value in the frame; it sees the state that call site paused on (the latest
-            // write), not storage the two runs share. Emission order is all that is left to say which
-            // way it runs.
+            // write), not storage two segments share. Emission order is all that is left to classify
+            // it.
             return if (use_node <= start) .back_edge else .forward;
         }
         // Node ids are emission positions, so a witness laid down at or after the read is the shape no
         // position comparison can express: the read is written down once, and only the graph sees the
-        // loop carry it around to run again on the far side of that suspension.
-        var shape: Separation = .one_run;
+        // loop carry it around to execute again on the far side of that suspension.
+        var shape: Separation = .same_segment;
         const reached = rowOf(self.can_reach_suspend, self.words, start);
         const arrived = rowOf(self.cut_rows, self.words, use_node);
         const except_ordinal = self.ordinal_of[def_node];
@@ -7174,18 +7178,18 @@ const SuspensionGraph = struct {
         return shape;
     }
 
-    /// Whether a suspension runs between a definition and a read of it: `true` when the read does not
-    /// run with the value, so the definition needs a frame slot.
+    /// Whether a suspend point stands between a definition and a read of it: `true` when the read does
+    /// not execute with the value, so the definition needs a frame slot.
     fn crossesSuspend(
         self: *SuspensionGraph,
         pos_of: *const InstTable,
         def: Air.Inst.Index,
         use: Air.Inst.Index,
     ) bool {
-        return self.separation(pos_of, def, use) != .one_run;
+        return self.separation(pos_of, def, use) != .same_segment;
     }
 
-    /// Whether a suspension separates two instructions in either direction, so that no run holds
+    /// Whether a suspension separates two instructions in either direction, so that no segment holds
     /// both. Unlike `separation` neither side is a definition: neither re-establishes anything by
     /// running again, so the answer is the conjunction of the two directions.
     fn separatedBySuspend(
@@ -7194,14 +7198,14 @@ const SuspensionGraph = struct {
         a: Air.Inst.Index,
         b: Air.Inst.Index,
     ) bool {
-        if (self.separation(pos_of, a, b) == .one_run) return false;
-        return self.separation(pos_of, b, a) != .one_run;
+        if (self.separation(pos_of, a, b) == .same_segment) return false;
+        return self.separation(pos_of, b, a) != .same_segment;
     }
 
     /// The node a live range starting at `node` begins at: a suspend point delivers its value only
-    /// after the resume, so the first instruction of the new run is where its storage first holds the
-    /// value.
-    fn runStart(self: *const SuspensionGraph, node: u32) ?u32 {
+    /// after the resume, so the first instruction of the new segment is where its storage first holds
+    /// the value.
+    fn segmentStart(self: *const SuspensionGraph, node: u32) ?u32 {
         if (self.ordinal_of[node] == no_node) return node;
         const continuation = self.resume_of[node];
         return if (continuation == no_node) null else continuation;
@@ -7213,9 +7217,9 @@ const SuspensionGraph = struct {
         self.scratch_def = def_node;
         @memset(self.reach, 0);
         @memset(self.cut_rows, 0);
-        // A suspend point whose continuation the emitter never wrote has no run after it; nothing is
-        // reachable from it and no resume row can be seeded, which leaves every read separated.
-        const start = self.runStart(def_node) orelse return;
+        // A suspend point whose continuation the emitter never wrote has no segment after it; nothing
+        // is reachable from it and no resume row can be seeded, which leaves every read separated.
+        const start = self.segmentStart(def_node) orelse return;
         setBit(self.reach, start);
         const node_count: u32 = @intCast(self.offsets.len - 1);
         var changed = true;
@@ -7232,9 +7236,9 @@ const SuspensionGraph = struct {
             }
         }
         // The resume rows the read is asked against, with the paths that come back around through the
-        // definition cut: a definition inside a loop runs again on the next iteration and produces a
-        // fresh value, so a read the loop reaches by re-running the definition reads that new one.
-        // Without the cut, `load; add_safe` with a suspend later in the same loop body reports a
+        // definition cut: a definition inside a loop executes again on the next iteration and produces
+        // a fresh value, so a read the loop reaches by executing the definition again reads that new
+        // one. Without the cut, `load; add_safe` with a suspend later in the same loop body reports a
         // crossing no execution can take.
         @memset(self.cut_rows, 0);
         for (self.suspend_nodes) |node| {
@@ -7243,8 +7247,9 @@ const SuspensionGraph = struct {
             if (ordinal == no_node) continue;
             const continuation = self.resume_of[node];
             if (continuation == no_node) continue;
-            // A definition that is itself the first instruction of the resumed run is produced by that
-            // resume, so it does not cross it; seeding there would hand its ordinal to every successor.
+            // A definition that is itself the first instruction of the resumed segment is produced by
+            // that resume, so it does not cross it; seeding there would hand its ordinal to every
+            // successor.
             if (continuation == def_node) continue;
             setOrdinal(rowOf(self.cut_rows, self.words, continuation), ordinal);
         }
@@ -7362,7 +7367,7 @@ const SeparationFixture = struct {
 test "an unreachable read is placed by emission order on either side of the start" {
     const gpa = std.testing.allocator;
     // 0 def -> 1 suspend -> 2 resume -> 3 join. Node 4 is a cleanup-body read: it is entered from the
-    // cancel arm and from no ordinary instruction, so no run of the definition reaches it.
+    // cancel arm and from no ordinary instruction, so no segment of the definition reaches it.
     const edges = [_]u32{ 1, 2, 3 };
     const offsets = [_]u32{ 0, 1, 2, 3, 3, 3 };
     var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
@@ -7396,7 +7401,7 @@ test "an unreachable read is placed by emission order on either side of the star
 test "a witness suspension at or after the read is a back edge" {
     const gpa = std.testing.allocator;
     // 0 def -> 1 read -> 2 suspend -> 3 resume -> 1. The read is written down once, and the back edge
-    // from 3 re-runs it on the far side of the suspension.
+    // from 3 re-executes it on the far side of the suspension.
     const edges = [_]u32{ 1, 2, 3, 1 };
     const offsets = [_]u32{ 0, 1, 2, 3, 4 };
     var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
@@ -7420,7 +7425,7 @@ test "a witness suspension at or after the read is a back edge" {
 test "a definition at a resume point does not inherit that suspension" {
     const gpa = std.testing.allocator;
     // 0 suspend -> 1 def -> 2 read -> 3 repeat -> 0. The definition is the first instruction of the
-    // resumed run, so the suspension that delivered it is behind it, not between it and the read.
+    // resumed segment, so the suspension that delivered it is behind it, not between it and the read.
     const edges = [_]u32{ 1, 2, 3, 0 };
     const offsets = [_]u32{ 0, 1, 2, 3, 4 };
     var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
@@ -7428,19 +7433,20 @@ test "a definition at a resume point does not inherit that suspension" {
     });
     defer fixture.deinit(gpa);
 
-    // The definition's run does reach the suspension (3 -> 0), so the one-run answer below is the
-    // seed rule's doing and not an empty reach set.
+    // The definition's segment does reach the suspension (3 -> 0), so the same-segment answer below is
+    // the seed rule's doing and not an empty reach set.
     try std.testing.expect(SeparationFixture.reachesSuspend(&fixture.graph, 1, 0));
     try std.testing.expectEqual(
-        Separation.one_run,
+        Separation.same_segment,
         fixture.graph.separation(&fixture.pos_of, @enumFromInt(1), @enumFromInt(2)),
     );
 }
 
-test "the resume sweep cuts the path that re-runs the definition" {
+test "the resume sweep cuts the path that re-executes the definition" {
     const gpa = std.testing.allocator;
-    // 4 outside -> 0 def -> 1 read -> 2 suspend -> 3 repeat -> 0. The back edge re-runs the definition
-    // at 0 before the read runs again, so the read never finds storage the suspension destroyed.
+    // 4 outside -> 0 def -> 1 read -> 2 suspend -> 3 repeat -> 0. The back edge re-executes the
+    // definition at 0 before the read runs again, so the read never finds storage the suspension
+    // destroyed.
     const edges = [_]u32{ 1, 2, 3, 0, 0 };
     const offsets = [_]u32{ 0, 1, 2, 3, 4, 5 };
     var fixture = try SeparationFixture.init(gpa, &edges, &offsets, &.{
@@ -7450,7 +7456,7 @@ test "the resume sweep cuts the path that re-runs the definition" {
 
     try std.testing.expect(SeparationFixture.reachesSuspend(&fixture.graph, 0, 0));
     try std.testing.expectEqual(
-        Separation.one_run,
+        Separation.same_segment,
         fixture.graph.separation(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
     );
     // A definition outside the cycle (4 -> 0) has no such path back through itself before the read:
@@ -7742,7 +7748,7 @@ fn buildSuspensionGraph(
     while (lowered_it.next()) |entry| {
         // Every node below is an instruction the walk laid down inside a body it collected, so a miss
         // is the body collection and the walk disagreeing, not a shape. Leaving the node or edge out
-        // would let `separation` answer `one_run` for a read that really crosses the suspension, and
+        // would let `separation` answer `same_segment` for a read that really crosses the suspension, and
         // the value such a read needs would be left in storage that does not survive it.
         const flag_node = emission_order.pos_of.get(entry.value_ptr.flag) orelse
             abortCompilation("a lowered try's flag stand-in is outside the order walk", .{});
@@ -7824,14 +7830,15 @@ fn buildSuspensionGraph(
                 const loop_inst = dataOf(sema, inst).repeat.loop_inst;
                 // The back edge is the whole point of this arm: a `repeat` whose loop body the body tree
                 // does not know would drop it, and a read the loop carries back past a suspension would
-                // then look like a same-run read.
+                // then look like a same-segment read.
                 const child = body_tree.childBodyId(loop_inst, .loop_body, .none) orelse
                     abortCompilation("a laid-down repeat names no loop body", .{});
                 try appendEdge(&edges, gpa, bodyEntry(emission_order, child));
             },
             // A dispatch re-enters the loop-switch head. The head's operand is not re-read from where
-            // it was defined: the dispatch writes the switch's slot and the head loads it, so the run
-            // that resumes continues into the head's *successors*, not into the operand's definition.
+            // it was defined: the dispatch writes the switch's slot and the head loads it, so the
+            // segment that resumes continues into the head's *successors*, not into the operand's
+            // definition.
             // The head's own read is a read of the slot, which every entry into the loop body has
             // already written.
             .switch_dispatch => {
@@ -7852,7 +7859,7 @@ fn buildSuspensionGraph(
 
     // Seed, then close under the edges. A suspend point carries its own ordinal where it stands (a
     // definition there is already past it once the resume runs); a read there is the first of the
-    // new run.
+    // new segment.
     for (emission_order.suspend_points.items, 0..) |suspend_point, ordinal| {
         // The walk records a suspend point only after laying that instruction down, so a miss here is
         // the record and the node table disagreeing. Skipping the seed would leave every query about
@@ -8182,13 +8189,13 @@ const LocalPromotionReason = enum {
     /// A suspension runs between the storage the local establishes and an access to it, so the frame
     /// is the only storage that outlives the access. The question is asked of the emitted control-flow
     /// graph, which sees both shapes: a suspension in emission order between the two, and one the loop
-    /// brings around to run between two executions of the same access.
+    /// brings around to execute between two executions of the same access.
     crosses_suspend,
     /// The address reaches a holder the closure cannot follow: a plain call or `zcall` argument, a
     /// return, a store into memory the analysis does not model, an opaque assembly block, an atomic
     /// operation, or an integer operation that loses provenance. The storage has to be where the
     /// holder looks, wherever the address went. A drive argument is not in this set: it is checked
-    /// against the drive's own run, and a later-run use is UB under spec 6.7.
+    /// against the drive's own segment, and a later-segment use is UB under spec 6.7.
     address_escape,
 };
 
@@ -8303,11 +8310,11 @@ const SpawnSites = struct {
 };
 
 /// Walk the address derivations of one local and decide whether every storage access stays in the
-/// local's run. The closure is a worklist over the reverse-edge index; a value is queued when it
+/// local's segment. The closure is a worklist over the reverse-edge index; a value is queued when it
 /// first becomes tracked, and a use is classified against the tracked operand that reached it. The
 /// spawn drive-argument table is decoded once by `SpawnSites` and shared by every local's flow.
 /// Unknown shapes and every role the table cannot name fall back to `escape`: this analysis can only
-/// cost frame bytes, never leave a stack address a later run can read.
+/// cost frame bytes, never leave a stack address a later segment can read.
 const LocalAddressFlow = struct {
     sema: *Sema,
     emission_order: *const EmissionOrder,
@@ -8369,7 +8376,7 @@ const LocalAddressFlow = struct {
     /// the allocation runs, and an allocation that runs again -- a loop body re-executing it -- gives
     /// its own fresh storage, which is why the graph query starts there and cuts every path that comes
     /// back through it.
-    fn checkRun(self: *LocalAddressFlow, use_inst: Air.Inst.Index) void {
+    fn checkSegment(self: *LocalAddressFlow, use_inst: Air.Inst.Index) void {
         // Every caller hands in an instruction the walk laid down: the order list itself, or a
         // reader the users index reported (that index only holds laid-down users). A miss means the
         // body collection and the walk disagree, which is an internal invariant break, not a shape
@@ -8385,7 +8392,7 @@ const LocalAddressFlow = struct {
                 @intFromEnum(use_inst), @intFromEnum(self.local_inst),
             });
         }
-        if (separation != .one_run) self.note(.crosses_suspend, use_inst);
+        if (separation != .same_segment) self.note(.crosses_suspend, use_inst);
     }
 
     fn merge(self: *LocalAddressFlow, result: Air.Inst.Index, state: AddressState) Zcu.SemaError!void {
@@ -8423,14 +8430,14 @@ const LocalAddressFlow = struct {
 
     /// Classify one use of a tracked address. Every tag that accesses or derives an address gets an
     /// explicit arm here; the fallback is escape, which is safe but loses stack placement. A new arm
-    /// needs a same-run pin and a cross-run pin: an arm that reads the wrong operand can invert the
-    /// direction while both the corpus and the counts stay green.
+    /// needs a same-segment pin and a cross-segment pin: an arm that reads the wrong operand can invert
+    /// the direction while both the corpus and the counts stay green.
     fn classify(self: *LocalAddressFlow, tracked: Air.Inst.Index, user: Air.Inst.Index) Zcu.SemaError!AddressUse {
         const tagged = tagOf(self.sema, user);
         // `tracked` comes from the worklist, and every worklist entry is put there by `init` or `merge`
         // after its state was recorded, so a miss means this analysis lost its own table. The old
         // fallback answered "this use neither accesses nor escapes" -- and an unrecorded address read
-        // was then left on the stack, which a resume reads as the previous run's storage.
+        // was then left on the stack, which a resume reads as the previous segment's storage.
         const tracked_state = self.states.get(tracked) orelse abortCompilation(
             "local address flow lost the state of a tracked use: inst={d} use_inst={d}",
             .{ @intFromEnum(tracked), @intFromEnum(user) },
@@ -8665,7 +8672,7 @@ const LocalAddressFlow = struct {
         for (self.spawn_sites.sites.items) |site| {
             for (site.drive_args) |arg| {
                 if (!self.states.contains(arg)) continue;
-                self.checkRun(site.site);
+                self.checkSegment(site.site);
             }
         }
     }
@@ -8677,14 +8684,14 @@ const LocalAddressFlow = struct {
             var users = self.emission_order.users.usersCursor(tracked);
             while (users.next()) |user| {
                 const decision = try self.classify(tracked, user);
-                if (decision.access or decision.drive_arg) self.checkRun(user);
+                if (decision.access or decision.drive_arg) self.checkSegment(user);
                 if (decision.escape) self.note(.address_escape, user);
                 if (decision.derive) |state| {
-                    // A derivation in a later run observes the local's address after the run
+                    // A derivation in a later segment observes the local's address after the segment
                     // that declared it ended. That is the zero-width address-stability case
                     // (`@intFromPtr(&e)` after a yield) as well as an ordinary pointer derivation;
-                    // a derivation in the same run only propagates state.
-                    self.checkRun(user);
+                    // a derivation in the same segment only propagates state.
+                    self.checkSegment(user);
                     try self.merge(decision.derive_target orelse user, state);
                 }
             }
@@ -8712,9 +8719,9 @@ const LocalAddressFlow = struct {
 /// with the reason otherwise.
 ///
 /// The decision is the address-flow closure above: every storage access reached from the local has to
-/// share one run with the storage the allocation establishes, and every other role either derives
+/// share one segment with the storage the allocation establishes, and every other role either derives
 /// another address/carrier or escapes to a holder the analysis cannot follow. A missed promotion
-/// leaves a stack address a resumed run can read, so the classification table fails closed.
+/// leaves a stack address a resumed segment can read, so the classification table fails closed.
 fn localPlacement(
     sema: *Sema,
     emission_order: *const EmissionOrder,
@@ -8738,18 +8745,19 @@ fn localPlacement(
     return flow.decide();
 }
 
-/// Whether every read of a z instruction's result stays in the run that produces it, so that no
+/// Whether every read of a z instruction's result stays in the segment that produces it, so that no
 /// suspension ever stands between the value and a read of it. Both kinds of z instruction that carry
-/// a result use it: a call site's child writes the result in the run that resumes past the z
+/// a result use it: a call site's child writes the result in the segment that resumes past the z
 /// instruction, and a yield's resume value save stores the task payload's value into its slot in that
-/// same run, so in both cases the reads are the caller's own uses and no later write reaches the slot.
+/// same segment, so in both cases the reads are the caller's own uses and no later write reaches the
+/// slot.
 ///
 /// The z instruction is a suspend point, so its live range starts at the continuation; the graph query
 /// knows that, and it also knows about the read a loop carries back, which the read's emission position
 /// alone cannot show. Only a read the users index recorded counts: the index holds the laid-down
 /// instructions and their operand edges, so a superseded Sema index and a reader the walk cannot
 /// enumerate have no edge and cannot move the value into the frame.
-fn zInstResultReadsStayInRun(
+fn zInstResultReadsStayInSegment(
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     z_inst: Air.Inst.Index,
@@ -8767,17 +8775,17 @@ fn zInstResultReadsStayInRun(
     var users = emission_order.users.usersCursor(z_inst);
     while (users.next()) |user| {
         if (user == z_inst) continue;
-        // The result is delivered by the run that resumes past the z instruction, and the reads that
-        // share that run never see a suspension between the two. A read a loop carries back does, even
-        // though it is written down in this same run: the z instruction's own earlier execution is what
-        // wrote the slot the read finds.
+        // The result is delivered by the segment that resumes past the z instruction, and the reads
+        // that share that segment never see a suspension between the two. A read a loop carries back
+        // does, even though it is written down in this same segment: the z instruction's own earlier
+        // execution is what wrote the slot the read finds.
         const separation = graph.separation(&emission_order.pos_of, z_inst, user);
         if (separation == .back_edge) {
             log.debug("live-across-suspend: kind=z_inst use_inst={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(z_inst),
             });
         }
-        if (separation != .one_run) return false;
+        if (separation != .same_segment) return false;
     }
     return true;
 }
@@ -8831,18 +8839,18 @@ test "a br names a container through its target or its operand, and nothing else
 
 /// Whether a value container's slot can live on the native stack instead of in the frame. The slot
 /// is written by the delivery -- the `br` that breaks out of the container, or a call site that hands
-/// the child the container's pointer and so writes it in the run that resumes the body past the z
-/// instruction -- and read by the container's consumers. A read a suspension separates from a delivery
-/// reads storage that no longer exists, so every read has to share one run with every delivery. The
-/// deliveries are not compared with each other: they sit in arms that exclude one another, only one of
-/// them runs, and a read only has to share a run with the one that did.
+/// the child the container's pointer and so writes it in the segment that resumes the body past the
+/// z instruction -- and read by the container's consumers. A read a suspension separates from a
+/// delivery reads storage that no longer exists, so every read has to share one segment with every
+/// delivery. The deliveries are not compared with each other: they sit in arms that exclude one
+/// another, only one of them executes, and a read only has to share a segment with the one that did.
 ///
 /// Anchoring the query on the deliveries is what makes its answer the right one. A delivery that runs
 /// again writes the slot again, so a path that comes back around through it delivers the value the
 /// read is after; a *read* that runs again establishes nothing, so anchoring on one would hide the
 /// crossing a loop creates. The container instruction is not an anchor either: it is the header
 /// standing before the body that breaks out of it, and it never writes the slot.
-fn valueContainerReadsStayInRun(
+fn valueContainerReadsStayInSegment(
     sema: *Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
@@ -8894,12 +8902,12 @@ fn valueContainerReadsStayInRun(
                     @intFromEnum(read), @intFromEnum(delivery),
                 });
             }
-            if (separation != .one_run) return false;
+            if (separation != .same_segment) return false;
         }
     }
-    // A container no delivery writes has no run this pass can anchor on, so its reads are compared
-    // with each other: the run a read performs in has to be the run the value exists in, whoever
-    // wrote it.
+    // A container no delivery writes has no segment this pass can anchor on, so its reads are compared
+    // with each other: the segment a read executes in has to be the segment the value exists in,
+    // whoever wrote it.
     if (reads.items.len > 1) {
         for (reads.items[1..]) |read| {
             if (!graph.separatedBySuspend(&emission_order.pos_of, reads.items[0], read)) continue;
@@ -9592,8 +9600,8 @@ const Emitter = struct {
     const SlotAccess = struct { ptr: Air.Inst.Index, needs_append: bool };
 
     /// Pointer to a value container's own slot: the entry-zone alloca when the container's writes
-    /// and reads share one run, otherwise the frame slot. The slot list is built with the frame, and
-    /// every non-void container reachable from the walk is in one list or the other, so a miss in
+    /// and reads share one segment, otherwise the frame slot. The slot list is built with the frame,
+    /// and every non-void container reachable from the walk is in one list or the other, so a miss in
     /// both is an invariant break.
     fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
         if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr = alloc_inst, .needs_append = false };
@@ -10326,8 +10334,8 @@ const Emitter = struct {
         // The constant needs no instruction of its own, exactly as the entry store does not: the
         // store carries it as an operand ref.
         try self.body.appendSlice(self.gpa, &.{pc_store});
-        // The park path leaves the body; the values a later run reads are read where they are used,
-        // on either path.
+        // The park path leaves the body; the values a later segment reads are read where they are
+        // used, on either path.
         try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
         try self.emitLabel(continuation_label);
         // Only a frame slot is filled here: a directly placed value is read where the driver left
@@ -10397,7 +10405,7 @@ const Emitter = struct {
                 // writes nothing: a yield whose resume value has runtime bits already failed in
                 // the body walk, so a yield reads here only when there are no bits to store.
             } else {
-                // A definition from an earlier run, and a container's own result, both reach this
+                // A definition from an earlier segment, and a container's own result, both reach this
                 // instruction as the read the rewrite placed at it, so the value is in hand and
                 // dominates here.
                 const result_ptr = self.result_ptr orelse
@@ -11251,8 +11259,8 @@ fn lowerZFnBody(
 /// `buildPlanTables` hands its tables back, and the frame, together with the spill slot numbers it
 /// reserves, belongs to `SlotLayout`.
 ///
-/// The name is not `run`: a run is the placement unit (`SuspensionGraph.separation` answers in
-/// runs), while one session plans one function and contains every run of it.
+/// The name is not `segment`: a segment is the placement unit (`SuspensionGraph.separation` answers
+/// in segments), while one session plans one function and contains every segment of it.
 const PlanSession = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -11449,16 +11457,17 @@ const FrameSignature = struct {
         if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
             abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
         }
-        // Every use the expansion added must stay in the run that owns the storage it reads: a value
-        // the frame did not take -- an entry-zone alloca or the yield payload the driver wrote --
+        // Every use the expansion added must stay in the segment that owns the storage it reads: a
+        // value the frame did not take -- an entry-zone alloca or the yield payload the driver wrote --
         // lives for one drive, so a read a suspension stands between would take the next drive's
         // unwritten storage. The answer comes from the same graph query the placement passes use, not
-        // from a position comparison: a value a suspend point delivers starts its run at the
+        // from a position comparison: a value a suspend point delivers starts its segment at the
         // continuation and never counts the suspension that delivered it, and a loop carries a read
-        // around to run past a suspension without changing the position at which it was written down. The anchor
-        // here is the value's own instruction, which for a container is wider than the delivery its
-        // placement compares against -- and safely so, because the delivery is in the container's run,
-        // so a suspension between delivery and read is one between the container and the read too.
+        // around to execute past a suspension without changing the position at which it was written
+        // down. The anchor here is the value's own instruction, which for a container is wider than
+        // the delivery its placement compares against -- and safely so, because the delivery is in
+        // the container's segment, so a suspension between delivery and read is one between the
+        // container and the read too.
         // The scan covers the instructions appended since the capture -- those are the ones the
         // expansion added -- and the spill comparison above is the other half: the rebuild re-derived
         // the spill set over the whole rewritten body, so a value that now has to cross a suspension is
@@ -11569,8 +11578,8 @@ fn buildEmissionOrder(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
 /// frame because the emitter reads it again when it places the reads.
 const PlanTables = struct {
     call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
-    /// Value containers whose slot went to the entry zone: every read of one stays in the run that
-    /// produces it, so the slot need not survive a suspension.
+    /// Value containers whose slot went to the entry zone: every read of one stays in the segment
+    /// that produces it, so the slot need not survive a suspension.
     value_containers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     value_container_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Real Task layout of this zfn, for the cancel guard. A body with no call site never reads
@@ -11587,9 +11596,9 @@ const PlanTables = struct {
     store_filled: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     /// Call sites whose result the loop switch's own slot holds; the value names the
     /// `switch_dispatch` whose store the child's write replaces. Filled when the site is collected;
-    /// `SlotLayout` keeps the entry only when every read of the result stays in the run that resumes
-    /// past the call (the slot is an entry-zone alloca, reissued every drive), and otherwise drops it
-    /// for a frame slot, which gives the dispatch its store back.
+    /// `SlotLayout` keeps the entry only when every read of the result stays in the segment that
+    /// resumes past the call (the slot is an entry-zone alloca, reissued every drive), and otherwise
+    /// drops it for a frame slot, which gives the dispatch its store back.
     dispatch_delivery: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     /// Frame slot a call result lands in when no single delivery shape can carry it; the
     /// child writes it and every consumer reads it.
@@ -11692,12 +11701,12 @@ const PlanTables = struct {
         // A call result is a value like any other. When it has exactly one consumer and that
         // consumer is a delivery shape, the child writes that location itself and no material is
         // needed. Otherwise the result lands in a caller-side slot -- an entry-zone alloca when
-        // every read stays in the run that produces it, a frame slot when a read crosses a
+        // every read stays in the segment that produces it, a frame slot when a read crosses a
         // suspension -- and every consumer reads that slot where it stands, which covers any
         // number of consumers and any consumer shape. A `switch_dispatch` consumer is a delivery
         // shape that comes with a slot: the loop switch's own slot holds the result and the
         // dispatch loses the store it would have made. That placement is decided with the reads
-        // (see `SlotLayout`), because only the order walk can prove they share the run. A result
+        // (see `SlotLayout`), because only the order walk can prove they share the segment. A result
         // with no runtime bits never reaches that walk: it takes the value path below, where every
         // consumer names the type's one value.
         {
@@ -11905,7 +11914,7 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
 
 /// The frame the emitter addresses, in the group order it depends on (pc, params, locals,
 /// spills, child), plus the values that never need a frame slot at all: a container result or a call
-/// result whose reads all stay in the run that produces it becomes an entry-zone alloca, because
+/// result whose reads all stay in the segment that produces it becomes an entry-zone alloca, because
 /// the frame's reason to exist -- surviving a suspension -- does not apply to it. Deciding that and
 /// laying the frame out happen together, since the decision is what asks for the slots.
 const SlotLayout = struct {
@@ -11926,8 +11935,8 @@ const SlotLayout = struct {
     loop_switch_operands: usize = 0,
     loop_switch_bytes: u64 = 0,
     /// Yield resume values read straight out of the task payload. The driver writes the argument
-    /// before dispatching, and every read of such a value happens in the run that resumes past the
-    /// yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
+    /// before dispatching, and every read of such a value happens in the segment that resumes past
+    /// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
     yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
     fn init(
@@ -11952,11 +11961,11 @@ const SlotLayout = struct {
         }
         // A loop switch's operand is the switch's re-dispatch state: the head stores the initial
         // operand and every `switch_dispatch` stores the next one before jumping back to the head.
-        // Both stores and the head's load run in the same drive -- a resume enters the continuation
-        // after the yield, never the head -- so an entry-zone alloca is enough and the slot never
-        // has to outlive the run. The alloca is issued here, before the entry dispatch; a
-        // continuation resumed in a later drive writes and reads the alloca that drive reissued, not
-        // a previous drive's stack address. A zero-width operand (`switch (@as(void, {}))`) has
+        // Both stores and the head's load execute in the same drive -- a resume enters the
+        // continuation after the yield, never the head -- so an entry-zone alloca is enough and the
+        // slot never has to outlive the segment. The alloca is issued here, before the entry dispatch;
+        // a continuation resumed in a later drive writes and reads the alloca that drive reissued,
+        // not a previous drive's stack address. A zero-width operand (`switch (@as(void, {}))`) has
         // nothing to carry across the back edge: it gets no slot, so the head emits neither a store
         // nor a load and a re-dispatch only branches back. `hasRuntimeBits` is the same predicate
         // `emitSwitch` folds the case list with, so an operand that gets no slot here is exactly
@@ -11971,8 +11980,8 @@ const SlotLayout = struct {
             try layout.loop_switch_stack.put(gpa, inst, alloc_inst);
         }
         // A value container takes the same placements a call result does: writes and reads that
-        // share one run need no frame space, so the slot becomes an entry-zone alloca instead. The
-        // alloca is issued here and appended once, and the reader below takes it as it is.
+        // share one segment need no frame space, so the slot becomes an entry-zone alloca instead.
+        // The alloca is issued here and appended once, and the reader below takes it as it is.
         {
             for (tables.value_containers.items) |inst| {
                 const container_ty = dataOf(sema, inst).ty_pl.ty.toType();
@@ -11981,7 +11990,7 @@ const SlotLayout = struct {
                 // here -- and `valueContainerPtr` then reports a missed reader by name instead of
                 // handing it zero-width storage.
                 if (!container_ty.hasRuntimeBits(zcu)) continue;
-                if (try valueContainerReadsStayInRun(
+                if (try valueContainerReadsStayInSegment(
                     sema,
                     &session.emission_order,
                     &session.graph,
@@ -11997,9 +12006,9 @@ const SlotLayout = struct {
                 try tables.value_container_slot.put(gpa, inst, slot);
             }
         }
-        // On-demand promotion: a local whose accesses stay in the run that establishes it needs no
-        // frame space, because no suspension outlives the access. The decision leans conservative --
-        // anything the visitor cannot see or classify puts the local back in the frame -- and the
+        // On-demand promotion: a local whose accesses stay in the segment that establishes it needs
+        // no frame space, because no suspension outlives the access. The decision leans conservative
+        // -- anything the visitor cannot see or classify puts the local back in the frame -- and the
         // count below is the measurement that judges it.
         {
             var spawn_sites = SpawnSites{};
@@ -12037,22 +12046,22 @@ const SlotLayout = struct {
         // Delivery placement: a call result reaches its consumer in the consumer's own location
         // (`direct`), through an entry-zone stack slot (`stack`), or through a frame slot
         // (`frame`) -- the smallest storage whose scope covers the value's live range. The stack
-        // placement is the one whose reads all stay in the run that produces the result: the child
-        // writes there and the caller reads there inside one drive, so the frame's reason to exist,
-        // surviving a suspension, does not apply. The alloca sits in the entry zone, which dominates
-        // every continuation (a re-drive is a fresh call that runs that zone again), so the pointer a
-        // child receives is always the one this drive allocated; a child that suspends and resumes
-        // takes the fresh pointer from the result argument of its next call.
+        // placement is the one whose reads all stay in the segment that produces the result: the
+        // child writes there and the caller reads there inside one drive, so the frame's reason to
+        // exist, surviving a suspension, does not apply. The alloca sits in the entry zone, which
+        // dominates every continuation (a re-drive is a fresh call that runs that zone again), so the
+        // pointer a child receives is always the one this drive allocated; a child that suspends and
+        // resumes takes the fresh pointer from the result argument of its next call.
         //
-        // A dispatch-fed result has that same same-run condition and no slot to allocate: the loop
-        // switch's own slot is its storage, so the child's write is the dispatch's store. A read
+        // A dispatch-fed result has that same same-segment condition and no slot to allocate: the
+        // loop switch's own slot is its storage, so the child's write is the dispatch's store. A read
         // that crosses a further suspension drops the entry and takes the frame slot below, which
         // gives the dispatch its store back (it reads the frame, then writes the switch's slot).
         {
             for (tables.call_result_slot_requests.items) |z_inst| {
-                const stays_in_run = zInstResultReadsStayInRun(&session.emission_order, &session.graph, z_inst);
+                const stays_in_segment = zInstResultReadsStayInSegment(&session.emission_order, &session.graph, z_inst);
                 if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
-                    if (stays_in_run) {
+                    if (stays_in_segment) {
                         try tables.store_filled.put(gpa, dispatch_inst, {});
                         continue;
                     }
@@ -12062,7 +12071,7 @@ const SlotLayout = struct {
                     _ = tables.dispatch_delivery.remove(z_inst);
                 }
                 const z_inst_site = tables.call_site_of.get(z_inst).?;
-                if (stays_in_run) {
+                if (stays_in_segment) {
                     const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, z_inst_site.child_result_ty));
                     try emitted_body.append(gpa, alloc_inst);
                     try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
@@ -12080,7 +12089,7 @@ const SlotLayout = struct {
         {
             for (tables.yield_slot_requests.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-                if (zInstResultReadsStayInRun(&session.emission_order, &session.graph, inst)) {
+                if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, inst)) {
                     try layout.yield_direct.put(gpa, inst, {});
                     continue;
                 }
@@ -12267,7 +12276,7 @@ fn reportPlacementCounts(
     }
 
     // Value-container placement: a container has no direct placement; its writes and reads either
-    // share one run (stack) or cross a suspension (frame).
+    // share one segment (stack) or cross a suspension (frame).
     const container_stack: usize = layout.value_container_stack.count();
     const container_frame: usize = tables.value_container_slot.count();
     var container_stack_bytes: u64 = 0;
@@ -12292,7 +12301,7 @@ fn reportPlacementCounts(
     }
 
     // Resume-value placement: the driver writes the argument into the task payload before
-    // dispatching, so a read in the same run reads it in place (direct); only a read crossing a
+    // dispatching, so a read in the same segment reads it in place (direct); only a read crossing a
     // further suspension needs the frame slot the resume value save fills.
     const resume_direct: usize = layout.yield_direct.count();
     const resume_frame: usize = tables.yield_slot.count();
@@ -13016,7 +13025,7 @@ const BodyPrologue = struct {
                 // derived the set without it; `placeReads` skips the same set.
                 if (emitsNothing(tagOf(self.sema, user))) continue;
                 const separation = self.graph.separation(&self.emission_order.pos_of, def, user);
-                if (separation == .one_run) continue;
+                if (separation == .same_segment) continue;
                 // A back-edge crossing is the shape a position comparison cannot see, and the one the
                 // `live-across-suspend` counts name: the read sits before the suspension in emission
                 // order and the loop brings it around to run again after it.
@@ -13093,7 +13102,7 @@ const BodyPrologue = struct {
     }
 
     /// A value-carrying container delivers its result into its own frame slot, or into the alloca
-    /// that stands in for one when the read stays in the same run. The slot pointer is issued in
+    /// that stands in for one when the read stays in the same segment. The slot pointer is issued in
     /// the prologue, so the read stays valid across a suspend as well. A container whose value has
     /// no runtime bits has no slot (`SlotLayout` skipped it) and no store (`carriesValue` refuses
     /// it): its readers name the type's one value instead.
@@ -13121,7 +13130,7 @@ const BodyPrologue = struct {
     }
 
     /// A call result lands in the caller-side slot the frame reserved for it, in the alloca that
-    /// serves the reads in this run, or in the loop switch's slot a dispatch re-enters.
+    /// serves the reads in this segment, or in the loop switch's slot a dispatch re-enters.
     fn placeCallResultReads(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
         for (self.tables.call_result_slot_requests.items) |z_inst| {
             const z_inst_site = self.tables.call_site_of.get(z_inst).?;
@@ -13361,7 +13370,7 @@ fn lowerZTaskInst(
 ///                      leaves the instruction stream exactly as the caller's snapshot will restore it.
 ///   . first growth   — the try stand-ins appear here and never earlier: the walk below orders them
 ///                      like any other definition, so they must exist before it starts.
-///   . layout         — the frame asks the order walk for its evidence (the run a value lives in,
+///   . layout         — the frame asks the order walk for its evidence (the segment a value lives in,
 ///                      derived from emission position) and takes its spill slots from the plan, so
 ///                      both have to be
 ///                      complete; the slot maps it fills are what the prologue rewrites through.

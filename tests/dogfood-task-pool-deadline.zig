@@ -27,7 +27,7 @@ zfn worker(units: u32) u32 {
     var round: u32 = 0;
     while (round < 2) : (round += 1) {
         // The result is consumed in the same round, so this is the shape that does not need to
-        // outlive the run that produced it.
+        // outlive the segment that produced it.
         const done = zcall step(units);
         total += done;
     }

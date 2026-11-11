@@ -78,7 +78,7 @@
 | `head-ctx-growth.zig` | `ctx` 0–32 B 的头增长台阶 | §4.3 |
 | `head-layout-proposal.zig` | `alloc_align: u16` 的布局模拟（普通 struct，非真 `@Task()`；`u16-only`/`u16-move`/重排三种写法） | §6.2 |
 | `head-align-cap.zig` | 64 KiB 对齐局部量的头/`alloc_align`/`alloc_size`；`u16` 的上限阈值 | §6.2 |
-| `local-placement-buffer.zig` / `local-placement-aggregates.zig` | 同 run vs 跨挂起的标量/结构体/数组/buffer | §6.5 |
+| `local-placement-buffer.zig` / `local-placement-aggregates.zig` | 同 segment vs 跨挂起的标量/结构体/数组/buffer | §6.5 |
 | `spawn-arg-copy.zig` | 1 KB 参数是否经临时副本；顺带确认头的真实偏移 | §3.3, §5.7 |
 | `cpp/ztask-size.cpp` / `cpp/ztask-nest.cpp` | C++ 原型 `~/ztask` 的 `sizeof` 与嵌套台阶（外部树，缺省跳过） | §3.5, §3.4 |
 | `work/suites/run-coroutine-cost.sh` | 单入口：按每行的优化档 / `-lc` / 参数构建并运行上述探针；`--slow` 追加 GPA/Debug 行 | — |
@@ -439,7 +439,7 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 ### 6.5 `address_escape` 的保守面（`1853d5ab` 旧读数，已由 `LocalAddressFlow` 取代）
 
 以下表格是 `1853d5ab` 上旧判据的读数，不是当前编译器的行为。2026-11-07 的
-`LocalAddressFlow` 已把同 run 的字段/下标/切片派生访问改为可留栈；2026-11-09 的 CFG 判据又把
+`LocalAddressFlow` 已把同 segment 的字段/下标/切片派生访问改为可留栈；2026-11-09 的 CFG 判据又把
 `different_segment`／`loop_carried` 合并为 `crosses_suspend`。旧读数保留作水线，现行判据见
 `z-spec.md` §3.1 与 `closed-issues.md` 的「局部地址放置」。
 

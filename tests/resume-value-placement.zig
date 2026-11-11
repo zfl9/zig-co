@@ -8,7 +8,7 @@
 // outlives it. The decision is the same one the call result and the container slot take, so the same
 // criterion decides it.
 //
-// `yield_same_run` reads its value in the run the driver wrote it, so no slot is needed;
+// `yield_same_segment` reads its value in the segment the driver wrote it, so no slot is needed;
 // `yield_crossing` reads its first value only after a second yield, so that slot stays in the frame
 // while the second one does not. The loop cases are the ones a per-iteration reuse can get wrong: the
 // driver writes the payload again on every resume, so a value read inside one iteration is still safe,
@@ -30,7 +30,7 @@ zfn child(v: u32) u32 {
     return v * 2;
 }
 
-zfn yield_same_run() u32 {
+zfn yield_same_segment() u32 {
     const got = @yield();
     return got + 1;
 }
@@ -41,7 +41,7 @@ zfn yield_crossing() u32 {
     return first + 1;
 }
 
-zfn yield_loop_same_run(n: u32) u32 {
+zfn yield_loop_same_segment(n: u32) u32 {
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
@@ -82,9 +82,9 @@ fn drive(alloc: std.mem.Allocator, comptime f: anytype, args: anytype, resume_ar
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    if (try drive(alloc, yield_same_run, .{}, 4) != 5) return error.YieldSameRunWant5;
+    if (try drive(alloc, yield_same_segment, .{}, 4) != 5) return error.YieldSameSegmentWant5;
     if (try drive(alloc, yield_crossing, .{}, 4) != 5) return error.YieldCrossingWant5;
-    if (try drive(alloc, yield_loop_same_run, .{3}, 7) != 21) return error.YieldLoopSameRunWant21;
+    if (try drive(alloc, yield_loop_same_segment, .{3}, 7) != 21) return error.YieldLoopSameSegmentWant21;
     if (try drive(alloc, yield_loop_crossing, .{3}, 7) != 21) return error.YieldLoopCrossingWant21;
     if (try drive(alloc, call_result_loop_crossing, .{3}, 0) != 24) return error.CallResultLoopCrossingWant24;
 }

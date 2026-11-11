@@ -13,6 +13,9 @@
 > （`crosses_suspend`／`address_escape`），alloc/使用不在 order walk 是内部不变量（abort）。
 > 现行规则见 `z-spec.md` §3.1、`LocalAddressFlow` 与 `SuspensionGraph.separation`，扩展步骤见
 > `docs/z-lowering-maintenance.md`，读数见 `perf-baseline.md` §2.19。
+>
+> **术语**：该单位现在叫 **segment**（发射序 CFG 上不穿挂起点的一段执行，见 glossary）；
+> 本文的“段号”是退役的线性近似（一条指令之前有几个挂起点），不是现在的 segment。
 
 帧里只有两类存储和"按需"有关：带地址的 local（`.alloc` 指令）和会跨挂起的寄存器值。
 两者问的是同一个问题——**这次访问/这个值真的要跨过挂起点吗**——但默认值相反：local 默认进帧，
@@ -28,9 +31,9 @@ for (tables.local_insts.items) |inst| {
     var promotion_reason: LocalPromotionReason = .no_segment;
     if (!try localStaysOnStack(
         sema,
-        &run.emission_order,
+        &session.emission_order,
         &walker,
-        run.plan.missed_refs,
+        session.plan.missed_refs,
         inst,
         &promotion_reason,
     )) {
@@ -76,10 +79,10 @@ needs_slot = true;
 
 两侧共享的是段与回边的判据（下一节），以及"判据跑在发射之前、以 `EmissionOrder` 的发射顺序为准"这条前提。
 
-## 2. 判据的基础：段、run 与回边
+## 2. 判据的基础：段号与回边
 
 **suspend point（挂起点）= `z_yield` 或 `z_call`**（`EmissionOrder.recordBody`）。`@spawn`、`@resume`、`@cancel`
-是 drive 原语：它们在调用者的同一次 run 内同步驱动子任务，子任务可以挂起，但调用者的指令流不被切断，
+是 drive 原语：它们在调用者的同一次 drive 内同步驱动子任务，子任务可以挂起，但调用者的指令流不被切断，
 所以不开新段：
 
 ```zig
@@ -160,7 +163,7 @@ zfn root() u32 {
 "the conservative side of the same question -- a re-established value costs frame bytes, while a
 missed one is a read of storage the suspension destroyed"。
 
-调用方可以跳过屏障只问挂起点那一半（`valueContainerReadsStayInRun` 就是这样）：它不知道有哪条写能重新
+调用方可以跳过屏障只问挂起点那一半（`valueContainerReadsStayInSegment` 就是这样）：它不知道有哪条写能重新
 建立这个槽，保守侧同样是进帧。
 
 ## 3. locals 侧：`LocalPromotionReason` 当时的六条规则
@@ -395,7 +398,7 @@ free, and a rule that blocks most locals is the one whose necessity is worth pro
 zfn spill_example(v: u32) u32 {
     const doubled = v * 2;   // register value
     _ = @yield();
-    return doubled;          // reader in the next run => spills slot
+    return doubled;          // reader in the next segment => spills slot
 }
 ```
 
@@ -429,7 +432,7 @@ for (emission_order.order.items) |def| {
 
 - **单位是“发射顺序里的一条寄存器值定义”**（`isRegisterValue`，排除 alloc、参数定义、容器、
   z 指令与终结符）。走查不记录的指令不会出现在 `order` 里，所以“定义有没有节点”不需要在这一层问。
-- **判据是一条图查询**：`SuspensionGraph.separation(&pos_of, def, user) != .one_run`，
+- **判据是一条图查询**：`SuspensionGraph.separation(&pos_of, def, user) != .same_segment`，
   `crossesSuspend` 是它的布尔形式。节点是 `EmissionOrder` 记下的发射序（`pos_of` 同时兼任“这条
   指令已落盘”），边是成员链与挂起点派生出来的，所以“读者在挂起之后”和“回边把读者带回挂起之后”
   由同一次查询回答；位置比较看不见后一种，早期实现的段号近似就是为了补它。
@@ -463,7 +466,7 @@ lower 的流量。
 const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
 ...
 const separation = self.graph.separation(&self.emission_order.pos_of, def, user);
-if (separation == .one_run) continue;
+if (separation == .same_segment) continue;
 if (separation == .back_edge) {
     log.debug("live-across-suspend: kind=spill use_inst={d} anchor={d}", .{
         @intFromEnum(user), @intFromEnum(def),
@@ -481,7 +484,7 @@ if ((try self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr)).failureO
 ### 计数
 
 ```zig
-if (run.spill.total_count > 0) {
+if (session.spill.total_count > 0) {
     log.debug("spills-placement: total={d} frame={d} off_frame={d} frame_bytes={d}", .{
         spill_total, spill_frame, spill_total - spill_frame, spill_frame_bytes,
     });
@@ -491,7 +494,7 @@ if (run.spill.total_count > 0) {
 - `total` 是**分母**：发射顺序提供的寄存器值定义数，包含没有读者的定义和零宽定义，不是"候选
   spill 数"。
 - `frame` 是实际拿到槽的非零宽定义数；`frame_bytes` 是这些槽承载的类型字节和。
-- `off_frame = total - frame` 是"没有槽"的计数：同 run 留寄存器、没有读者、零宽定义都在这里面。
+- `off_frame = total - frame` 是"没有槽"的计数：同 segment 留寄存器、没有读者、零宽定义都在这里面。
   它不是一种放置。
 - 这行记在**落槽**的地方（`SlotLayout.init`），不记在 `analyzeSpills`：计划重建会用相等的集合
   重跑分析，记在那里会把同一个体数两次。
@@ -577,7 +580,7 @@ frame=407`，其中因 `address_escape` 进帧 **93 行 / 77 例**（目标面�
 |---|---|
 | `total`（发射顺序里的寄存器值定义） | **8,365** |
 | `frame`（当时按 `defs.len` 计，零宽定义也在内） | **207（2.5%）** |
-| `off_frame`（同 run、无读者、零宽） | **8,158（97.5%）** |
+| `off_frame`（同 segment、无读者、零宽） | **8,158（97.5%）** |
 | 覆盖 | 989 个 planned body / 552 例；993 帧 |
 
 对照帧字节（同一轮）：`spills` 组 **1,260 B**（组和 12,207 的 **10.3%**，均帧 **1.3 B**），

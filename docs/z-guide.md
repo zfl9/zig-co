@@ -31,7 +31,7 @@ zfn leaf(v: u32) u32 { // 含 @yield 或 zcall 的函数就是 zfn
 }
 
 zfn worker(n: u32) u32 {
-    const a = zcall leaf(n); // 同栈嵌套调用；结果在同一个 run 里用掉
+    const a = zcall leaf(n); // 同栈嵌套调用；结果在同一个 segment 里用掉
     const b = zcall leaf(a + 1); // 实参是普通表达式
     return a + b;
 }
@@ -184,7 +184,7 @@ pub const ZTaskContext = struct {
 
 * **`&local` 交给 `@spawn`/`@resume`/`@cancel` 的存活边界** ✓（用户裁定 2026-11-04 ✓）：指针只在**那一次
 drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 ✓（这是普通同步调用，C/Zig 惯用法 ✓）；
-被调方把它存下、在**后续 run** 里再读 = use-after-free ✗（UB ✓，`docs/z-spec.md` §6.7 第 8 条 ✓）。
+被调方把它存下、在**后续 segment** 里再读 = use-after-free ✗（UB ✓，`docs/z-spec.md` §6.7 第 8 条 ✓）。
 `zcall` 不同 ✓：caller 在调用点挂起、子帧内联在 caller 帧里，子任务跨挂起使用输入输出指针是该原语的
 正常用法 ✓（`tests/addr-local.zig` ✓）。也不要把它当“变量活到作用域结束” ✓：一个局部量完全可能
 在你还能写出它的名字时已经不可用了。

@@ -52,8 +52,8 @@ zfn int_round_trip() u32 {
     return value;
 }
 
-// The address reaches this run's read through a user `var` of pointer type, so the closure has to
-// follow the cell: the store fills it, and the load after the yield is a derivation rather than an
+// The address reaches this segment's read through a user `var` of pointer type, so the closure has
+// to follow the cell: the store fills it, and the load after the yield is a derivation rather than an
 // escape. Both locals have to move into the frame -- the cell holds the address across the
 // suspension, and the value it points at is read afterwards.
 zfn cell_holder() u32 {

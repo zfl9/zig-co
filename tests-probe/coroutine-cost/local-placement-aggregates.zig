@@ -1,6 +1,6 @@
 // [coroutine cost: local placement] Scalar vs struct local used before the suspension: the 1853d5ab
 // reading kept the field-accessed aggregate in the frame under the old address_outlives_run rule;
-// the current LocalAddressFlow keeps a same-run field access on the stack.
+// the current LocalAddressFlow keeps a same-segment field access on the stack.
 // Run: ./work/suites/run-coroutine-cost.sh local-placement
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.5.
 const std = @import("std");

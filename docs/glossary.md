@@ -11,7 +11,7 @@
 |---|---|---|
 | leaf / compositor | zfn 体的两种**语义**形（leaf 只含 `@yield`，compositor 只含 `zcall`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 zfn lowering 路吃下全部形状 | `FnLoweringRecord.is_lowered` |
 | drive | 一次进入 lowered zfn 的调用（spawn 首驱、zcall callee、@resume/@cancel）；相一展开 resume/cancel 的驱动帧 | `emitDriveSequence` / `expandDrive` |
-| drive primitive（驱动原语） | `z_spawn`/`z_resume`/`z_cancel`：在 caller 的**同一次 run** 内同步驱动子任务，**不产生挂起点**（不切段）。所以“交给它的 `&local` 只在那次 drive 内有效”，越过 = UAF（spec §6.7 第 8 条）；`zcall` 不在此列（caller 在它上面挂起、子帧内联在 caller 帧里）。与 `suspend point` 是两个词，不互换 | `expandSpawnOne` / `expandResumeOne` / `expandCancelOne` |
+| drive primitive（驱动原语） | `z_spawn`/`z_resume`/`z_cancel`：在 caller 的**同一次 segment** 内同步驱动子任务，**不产生挂起点**（不切 segment）。所以“交给它的 `&local` 只在那次 drive 内有效”，越过 = UAF（spec §6.7 第 8 条）；`zcall` 不在此列（caller 在它上面挂起、子帧内联在 caller 帧里）。与 `suspend point` 是两个词，不互换 | `expandSpawnOne` / `expandResumeOne` / `expandCancelOne` |
 | driver | 执行一次 drive 的一侧；含 spawn 首驱，所以 `driver_z_insts` 覆盖 `z_spawn`/`z_resume`/`z_cancel` | `driver_z_insts` / `lowerFnBody` |
 | spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 | decode | 把 z instruction 的 packed payload（`air_extra`）按 tag 解包成 typed record；当前 body 只读，但可能触发 callee 分析。不是字节码解码器 | `decodeCallSite` / `decodeDriveInputs` / `SpawnSite.decode` |
@@ -32,17 +32,17 @@
 | z instruction（z 指令） | 前端为 z 原语发出的 AIR 指令，pass 的改写对象。pass 降低五个 frontend z instructions（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`）：drive/spawn 走 expansion 子阶段，yield/call 走 emitter；`z_task` 由 `lowerZTaskInst` 重写成 bitcast（不新增指令）；`z_task_ty` 是 ZIR 类型指令，不产生 AIR。body 里仍留下的即 unlowered z instruction（frontend z tags 由 `Air.isZFrontendTag` 判定）。不是汇编器伪操作 | `needsExpansionTag` / `Air.isZFrontendTag` / `Air.hasZTag` / `lowerZTaskInst` |
 | body tree（体树） | 对 Sema 原始体的递归扫描结果（纯读）：body 归属与挂起点表 | `BodyTree` |
 | insert / inserted | pass **插入**的 `z_label`/`z_br`/`z_cond_br`（与 frontend z tag 相对：它们是留给后端的产物） | `Air.isZInsertedTag` |
-| run（同一个 run） | 放置判据的单位：从定义的可用点出发，沿发射序控制流图前进、不经过任何挂起点所能到达的节点集。读与定义在同一个 run ⇔ 值不需要帧；定义在挂起点上时可用点是它的续点（它自己那次挂起不算），绕回定义重新执行的路径送的是新值、不算跨挂起 | `SuspensionGraph.separation` / `Separation` |
-| segment（段，已退役） | 旧判据的直线切分单元：段号 = 一条指令之前有几个挂起点。跨挂起问题改由发射序控制流图回答（见 run 行）；段号表与 different_segment／loop_carried 两个理由词都已退役，只作历史词保留 | `SuspensionGraph` |
+| segment（段） | 放置判据的单位：发射序 CFG 上**不穿任何挂起点**的一条执行路径。一个 drive 可以执行多个 segment（`zcall` 子任务同步完成时），同一个 segment 也可以被循环执行多次。读与定义同 segment ⇔ **每一条** def→read 路径都不穿挂起点（即值不在任何挂起边上活跃）；定义在挂起点上时可用点是它的续点（它自己那次挂起不算），绕回定义重新执行的路径送的是新值、不算跨挂起。挂起点是**潜在**挂起：`zcall` 即使子任务同步完成也切 segment；`@yield` 同时结束 segment 与 drive，`zcall` 只在子任务返回 `yielded` 时结束 drive。与 drive 的分工：drive 是调用/频率单位，segment 是存活/放置单位 | `SuspensionGraph.separation` / `Separation.same_segment` |
+| segment number（段号，已退役） | 旧判据的线性近似：段号 = 一条指令之前有几个挂起点；seg_of 表随判据一起退役。现在的 segment（上一行）是它在发射序 CFG 上的正确形式；different_segment／loop_carried 两个理由词也已退役，只作历史词 | `SuspensionGraph` |
 | body | AIR block/loop/cond 臂等指令体（成员表由 body tree 记录；种类统一为 `BodyKind`） | `BodyTree.BodyInfo` / `BodyKind` |
 | suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `FlatPlan.suspend_points` / `EmissionOrder.suspend_points` |
 | cancel cleanup（取消清理） | `@cancel` 时执行的那段 defer 体的清理（产物 **defer cleanup body**）：Sema 把它的成员当一段 `air_extra` 表记下，并把 `{off, len}` 写进拥有它的 `zcall` 站自己的 `Air.ZCall` payload；pass 按这对词把它当普通 body 打标签、排序、splice；借 LLVM coroutine lowering 的 cleanup block，不是“排空队列”。分层：ZIR tag 按 payload 命名（`z_defer_cleanup` = live plain defers 的克隆，AstGen 在每个有 live plain defer 的 zcall 站发出、errdefer 排除），执行由续点的 `task.canceling` 门控；`cleanup_body` 是产物类别 | `Air.ZCall` / `zirZDeferCleanup` / `writeCleanupBody` |
 | cancel guard（取消门） | zcall done 路在 caller 继续前读 `task.canceling` 并切断可观察尾巴的分支；有 live plain defer 时先 splice 该站点的 cancel cleanup。纯 return（无 live defer、结果直写且本帧不读）的站点省略，判据在 `collectCallTails`；drive tail 仍是终态 `.canceled` 的唯一翻译点。分支权重把 cancel prong 标成 `.unlikely`（不是 `.cold`：扁平 `z_cond_br` 的 cold 没有块级落点） | `emitCancelGuard` / `collectCallTails` |
 | call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/child frame；`user_args` 为 `[]CallArg`（实参与其 `param_ty` 配对）；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
-| 投递放置（placement） | 一个值在生产者与消费者之间**放在哪**：判据是它的 live range 与 run 边界（挂起），取能覆盖该范围的最小存储。三层不共用词：`delivery` = 怎么到、`placement` = 放在哪、`location` = 放置解析出的地址（`deliveryPtr` 返回的就是它）。每类值只拥有其放置子集 | `reportPlacementCounts` / `zInstResultReadsStayInRun` |
-| call result 放置（三个） | 调用结果到消费者的三条路：**direct**（消费者自己的位置；唯一消费者且形状可直写 ⇒ 0 槽）/ **stack**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **frame**（`call_result_slot`，跨挂起必须）。日志 `call-result-placement:` | `deliveryPtr` / `zInstResultReadsStayInRun` |
-| 值容器槽放置（两个） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一放置：**stack**（`value_container_stack`，判据 = 每对投递与读都在同一个 run；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **frame**（`value_container_slot`，跨挂起）。没有 direct 放置：投递进容器的 `br` 写的就是槽本身 | `valueContainerReadsStayInRun` / `branches_of` |
-| yield 恢复值放置（两个） | `@yield` 恢复值走同一放置：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **frame**（`yield_slot`，跨挂起 ⇒ **resume value save** 在续点把值写入槽）。判据同调用结果/容器（`zInstResultReadsStayInRun`）；**保存只有 frame 放置需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldResumeSave` / `zInstResultReadsStayInRun` |
+| 投递放置（placement） | 一个值在生产者与消费者之间**放在哪**：判据是它的 live range 与 segment 边界（挂起），取能覆盖该范围的最小存储。三层不共用词：`delivery` = 怎么到、`placement` = 放在哪、`location` = 放置解析出的地址（`deliveryPtr` 返回的就是它）。每类值只拥有其放置子集 | `reportPlacementCounts` / `zInstResultReadsStayInSegment` |
+| call result 放置（三个） | 调用结果到消费者的三条路：**direct**（消费者自己的位置；唯一消费者且形状可直写 ⇒ 0 槽）/ **stack**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **frame**（`call_result_slot`，跨挂起必须）。日志 `call-result-placement:` | `deliveryPtr` / `zInstResultReadsStayInSegment` |
+| 值容器槽放置（两个） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一放置：**stack**（`value_container_stack`，判据 = 每对投递与读都在同一个 segment；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **frame**（`value_container_slot`，跨挂起）。没有 direct 放置：投递进容器的 `br` 写的就是槽本身 | `valueContainerReadsStayInSegment` / `branches_of` |
+| yield 恢复值放置（两个） | `@yield` 恢复值走同一放置：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **frame**（`yield_slot`，跨挂起 ⇒ **resume value save** 在续点把值写入槽）。判据同调用结果/容器（`zInstResultReadsStayInSegment`）；**保存只有 frame 放置需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldResumeSave` / `zInstResultReadsStayInSegment` |
 | site | 识别期静态记录：`CallSite`（`zcall`）/ `YieldSite` / `SpawnSite`；运行期挂起位置叫 suspend point | `CallSite` 族 |
 | yield/done exit pair | yield/done 出口对（ret.yielded / ret.done）：lowered body 里唯一的两条 native `ret`，分别在 done / yield 标签之后 | `checkEmittedBody` |
 | ZTaskContext | 源语声明钩子（root 里声明）：**只声明类型**（`Result`/`ResumeArg`）+ 运行时载荷字段，无行为；结构体本体内联进 `Task.ctx` | `Sema.getZTaskInfo` |
@@ -58,7 +58,7 @@
 | locals（帧内局部组） | 帧里需要跨挂起保持身份的局部存储：用户 `var`（promotion 进来的 alloc）与编译器生成的局部（调用结果、值容器结果、`@yield` resume 值；loop-switch 操作数走 entry-zone stack alloca，不在本组）。“局部”指**存储角色**（栈帧局部区的帧内对应物，编译器临时量与源码 `var` 同等对待），不是“只装用户变量”——同构于 `params`（只装需槽的参数）与 `spills`（只装被溢出的值）。与 `local_stack`（保住栈籍的那些）是 promotion 的两个结局 | `appendLocalSlot` / `locals` |
 | prologue | 帧头派生：frame_ptr（bitcast 后的帧指针）/pc_ptr/base/result，以及按 reader 放置的 param field_ptr/load | zfn 体装配头 |
 | spill（溢出） | 跨挂起值经帧槽传递（帧尾的 `spills` 槽区：值溢出；SSA 式一写多读、不可寻址）；local 进帧不叫 spill（见 promotion 行） | `appendSpillSlot` / `analyzeSpills` |
-| promotion（提升 / 帧内提升） | `alloc` 局部因跨挂起存储访问、跨 run 派生观察或地址逃逸而把存储放进帧：`localPlacement` 返回 `.frame(reason)` 的那些，占 `locals` 组的槽；与存储同一个 run 的派生访问可以留栈。与值级 spill 分工（值走 spill，局部走 promotion）。词源是 LLVM `coro.outside.frame`（“promoted to the coroutine frame”）与 GCC coroutines.cc；退役的 demote 不用于这个方向（LLVM 的 DemoteRegToStack 是 register→stack） | `LocalPlacement` / `LocalPromotionReason` / `local-promotion:` / `appendLocalSlot` |
+| promotion（提升 / 帧内提升） | `alloc` 局部因跨挂起存储访问、跨 segment 派生观察或地址逃逸而把存储放进帧：`localPlacement` 返回 `.frame(reason)` 的那些，占 `locals` 组的槽；与存储同一个 segment 的派生访问可以留栈。与值级 spill 分工（值走 spill，局部走 promotion）。词源是 LLVM `coro.outside.frame`（“promoted to the coroutine frame”）与 GCC coroutines.cc；退役的 demote 不用于这个方向（LLVM 的 DemoteRegToStack 是 register→stack） | `LocalPlacement` / `LocalPromotionReason` / `local-promotion:` / `appendLocalSlot` |
 | suspend_ordinal | 挂起点在挂起点表里的零基序号；pc 存的是它 +1（入口 label 占 case 0），故恢复只需稠密序号、不需地址 | `FlatPlan.suspend_ordinal` / `FlatPlan.suspend_points` |
 | entry | 首入口：pc=0 经 dispatch 直达的第一个恢复点 | `emitEntryDispatch` |
 | resume 1..N | 挂起点恢复点；**resume block** = resume block head（续点 label）＋ 把跨挂起态还原为帧内可读态，随后是调用点自己的 call 或 yield 的继续 | `emitBody` |
@@ -109,6 +109,9 @@
 | shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `BodyTree`；旧形状识别器与逐形状豁免随统一发射器删除 |
 
 ## 历史代号（已退役，不再解码）
+
+`run`（放置单位的旧名）已更名为 **segment**；`segment number`（`seg_of`）是退役的线性近似，
+二者不是同一个东西。
 
 `item N` / `D1`–`D9` / `G1`–`G6` / `B1`–`B9` / `C1`–`C3` / `L1`–`L2d` / `S0`–`S3` /
 `P0`–`P4` / `R1`–`R7` / `FIND-NN` 等字母＋序号已随台账瘦身退役，不再是活文档的导航。

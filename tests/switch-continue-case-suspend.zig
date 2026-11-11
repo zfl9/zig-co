@@ -7,9 +7,9 @@ pub const ZTaskContext = struct {
 
 const State = enum { start, spin, done };
 
-// The suspension sits inside a loop-switch case body, so the run that resumes into that case
-// reaches the re-dispatch in a later run than the head. The slot itself still only spans the back
-// edge: the re-dispatch stores the next operand in the resumed run and the head loads it there.
+// The suspension sits inside a loop-switch case body, so the segment that resumes into that case
+// reaches the re-dispatch in a later segment than the head. The slot itself still only spans the back
+// edge: the re-dispatch stores the next operand in the resumed segment and the head loads it there.
 zfn machine() u32 {
     var acc: u32 = 1;
     sw: switch (@as(State, .start)) {
@@ -25,7 +25,7 @@ zfn machine() u32 {
 }
 
 // The canceled variant: the same case body observes the cancel flag and leaves the loop for good,
-// so the resumed run unwinds instead of re-dispatching.
+// so the resumed segment unwinds instead of re-dispatching.
 zfn canceling() u32 {
     sw: switch (@as(State, .start)) {
         .start => continue :sw .spin,

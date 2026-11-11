@@ -8,6 +8,10 @@
 >
 > 本文的落地结论要回写到拥有它的地方：机制进 `src/z_lowering.zig` 的注释，判词进
 > `closed-issues.md`，读数进 `perf-baseline.md`。讨论档不承载规则正文。
+>
+> **术语**：本文的 **segment** 指发射序 CFG 上不穿挂起点的一段执行（现行判据的单位）；
+> **segment number（段号，`seg_of`）** 指退役的线性近似（一条指令之前有几个挂起点）。
+> 两者不是同一个东西：前者由可达性回答，后者由发射序位置回答。
 
 ## 1. 改造前的形态：一个近似、五个所有者（已由 §4 取代，函数名不再存在）
 
@@ -16,7 +20,7 @@
 
 | 站点（现行函数名） | 旧子句 | 今天 |
 |---|---|---|
-| SSA 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `separation != .one_run` |
+| SSA 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `separation != .same_segment` |
 | spill 改写 | 同一子句 ⇒ 不改写该读 | 同一 `separation` |
 | `zcall` 结果 / `@yield` resume 值 | `use_seg != def_seg + 1` ⇒ frame | 同一 `separation` |
 | value container | 所有读共享同一段，且挂起点不在读之后 | 同一 `separation`，锚在投递点 |
@@ -34,7 +38,7 @@
 2. 子 body 里的 `store` 不算屏障：旧子句只扫读所在 body 的直接成员，而段号无法证明「这条写支配
    这条读」。代码把这一点钉成响亮失败而不是默默放宽；图上的「绕回定义的路径」才是今天的答案。
 3. 同一 natural loop 里的任意挂起点都算「读之前的挂起」，不问从它出发是否可达该读。
-4. 「段号相等」被当作「同一次 run」的充分条件，而它只是必要近似。
+4. 「段号相等」被当作「同 segment」的充分条件，而它只是必要近似。
 5. 误判代价是乘性的：一个挂起点在循环里，错一次就每轮付一对 store/load。
 
 ## 2. 目标判据
@@ -43,8 +47,8 @@
 
 **层 1（五条路径共用）—— 跨挂起存活**
 
-> 值需要帧 ⇔ 读与定义不在**同一个 run**：从定义的可用点出发、不经过任何挂起点就能到达那个读，
-> 且没有挂起点站在两者之间（绕回定义的路径不算——定义重新执行送的是新值）。
+> 值需要帧 ⇔ 读与定义不在**同一个 segment**：读不在定义的射程内（cleanup body），或者存在一条
+> 从定义到读的路径穿过挂起点。绕回定义的路径不算——定义重新执行送的是新值。
 
 两个方向都要，各自的失效形状见 §4.1：只有“经过挂起点”会漏掉定义根本到不了的读（cleanup body），
 只有“可达”会漏掉环回带到挂起之后的读（loop-carried）。
@@ -191,15 +195,15 @@ Sema 的 block 结果承担），实测最坏几百个节点。
 判据是两件事的合取，缺一条都会错（§4.3 记着每一条单独用时在语料上撞到的形状）：
 
 1. **读在定义的射程内**：`u` 必须能被定义的可用点到达。cleanup body 从 cancel arm 进入、没有普通
-   指令可达它，读到的是上一次 run 留下的存储——交集对它是空的，而它恰恰最需要帧。
+   指令可达它，读到的是上一次 segment 留下的存储——交集对它是空的，而它恰恰最需要帧。
 2. **没有挂起站在两者之间**：`canReachSuspend(可用点(d))` 与“续点能到达 `u`”的挂起点集合相交为空
-   （扣掉 d 自己那次挂起，剪掉绕回 d 的路径）。这一步才是“值在同一个 run 里还活着”。
+   （扣掉 d 自己那次挂起，剪掉绕回 d 的路径）。这一步才是“值在同一个 segment 里还活着”。
 
 ```
 separation(d, u) =
     | u 不在 reach(可用点(d))            → forward（u 写在 d 之后）/ back_edge（写在之前或同时）
     | ∃s: d 可达 s，cont(s) 可达 u      → back_edge（s 落在 u 之后）/ forward（落在之前）
-    | 否则                               → one_run
+    | 否则                               → same_segment
 ```
 
 **分类看的是挂起点落在读的前面还是后面**：`witness >= u` 就是“读写下之后才挂起、环回把它带到
@@ -212,14 +216,14 @@ separation(d, u) =
 |---|---|---|
 | `@yield(); var x; use(x);` | 留栈 | `x` 的可用点是续点，读在射程里，两者之间没有挂起 |
 | `obj += 1; @yield();` 且有回边 | 进帧 | 定义可达 `@yield`，而 `@yield` 的续点绕回环头后到达读，绕回路径不经过定义 |
-| `use(obj); @yield(); break;` | 留栈 | 定义与读同 run；`@yield` 的续点从这里出去后回不到这个读 |
+| `use(obj); @yield(); break;` | 留栈 | 定义与读同 segment；`@yield` 的续点从这里出去后回不到这个读 |
 | 内层循环读、外层循环体后段挂起（`loop-carried-local` 的 `nested`） | 留栈 | 绕回 `alloc` 的路径会重新执行 `alloc`，送的是新值；`loop_carried` 曾在这里误提升 |
 
 ### 4.1 四条实现期的修正
 
 1. **可达性单独不够，交集单独也不够**。`∃s: d → s → u` 答的是“值活着的时候挂起过”；读如果**根本
-   不在 d 的 run 内**（cleanup body 由 cancel arm 直接进入，没有普通指令可达它），这个交集是空的，
-   而那个读恰恰是最需要帧的一种——它读的是上一次 run 留下的存储。两条都要：读先得在 d 能到达的
+   不在 d 的 segment 内**（cleanup body 由 cancel arm 直接进入，没有普通指令可达它），这个交集是空的，
+   而那个读恰恰是最需要帧的一种——它读的是上一次 segment 留下的存储。两条都要：读先得在 d 能到达的
    节点集里，再看有没有挂起把两者隔开。
 2. **绕回定义的路径要剪掉**。定义自己在环上重新执行时送的是新值：`load; add_safe` 相邻、挂起点
    在同一环体稍后处，是语料打红的第一个误报。剪法是“以每个续点为种子”的同一张行集，**只是不穿过
@@ -235,9 +239,9 @@ separation(d, u) =
 | 站点 | 定义 | 读 | 备注 |
 |---|---|---|---|
 | 值级 spill（`analyzeSpills` / `emitSpills`） | 定义指令 | user 表里的读 | 两处必须同一判定，否则漏改一条读 |
-| z 指令槽（`zInstResultReadsStayInRun`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
-| 容器槽（`valueContainerReadsStayInRun`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
-| alloc 局部（`LocalAddressFlow.checkRun`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
+| z 指令槽（`zInstResultReadsStayInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
+| 容器槽（`valueContainerReadsStayInSegment`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
+| alloc 局部（`LocalAddressFlow.checkSegment`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
 | resume 值 | `@yield` | 直接操作数里的读 | 与 z 指令槽同一个函数 |
 
 投递面锚在投递上而不是容器指令上：容器指令是“站在 body 前面”的头部，它从不写槽；而**读**做锚
@@ -248,8 +252,8 @@ separation(d, u) =
 - **只用交集**（当时写作 `needsFrame = canReachSuspend(d) ∩ resumesCanReach(u) ≠ ∅`；
   `resumes_can_reach` 后来退役，现行由按定义重建的 `cut_rows` 承担同一角色）：漏 cleanup body
   （§4.1 第 1 条）。
-- **只用可达性**（“读不在 `run(d)` 里就进帧”，`run` 不跨挂起点）：loop-carried 全体漏判——读在
-  环头、挂起在环体，读**确实**在 `run(d)` 里（第一轮就到得了），只有环回才把它带到挂起之后。
+- **只用可达性**（“读不在 `segment(d)` 里就进帧”，`segment` 不跨挂起点）：loop-carried 全体漏判——读在
+  环头、挂起在环体，读**确实**在 `segment(d)` 里（第一轮就到得了），只有环回才把它带到挂起之后。
   语料里 28 个用例立刻变红（`loop-carried-local`、`while-let-loop-suspend` 等）。
 - **把全部实例两两相比**（cleanup clone 里同一指令出现多次）：clone 之间互不读取，比对只会造出
   假的跨挂起。根因是走查重复，见 §4.1 第 4 条。
@@ -257,7 +261,7 @@ separation(d, u) =
   s，但一个问“谁能到达 d”，一个问“u 能到达谁”）。
 
 支配自检：pass 的放置是支配正确的，承载它的性质是 `loadRedirect` 把每条 load 摆在读之前。
-按会话决定**不新增 shadow 门**；判定为 `one_run` 的每一对由 `checkEmitOrder`
+按会话决定**不新增 shadow 门**；判定为 `same_segment` 的每一对由 `checkEmitOrder`
 （`emit-verify-dominance`）在检查构建里兜底——它本来就在验证输出体，节点 2 期间正是它先报出了
 cleanup 体的那次重复记录。
 
@@ -338,7 +342,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    派生 §3.3 的边集。**不碰 emitter**、不新增发射模式、不改 `seg_of`。
 2. 一张全局 `can_reach_suspend` 行集，加 `separation` 按定义重建的 `cut_rows`（从续点播种，
    剪掉绕回定义的路径）；`resumes_can_reach` 这张无读者的表已退役。
-3. 只加一处可观测面：一条 `segment-decisions:` 日志，逐 def/use 对报 `crosses` 或 `same-run`，
+3. 只加一处可观测面：一条 `segment-decisions:` 日志，逐 def/use 对报 `crosses` 或 `same-segment`，
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
 4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，
    `alwaysAssert` 级别，失败走 `abortCompilation`。
@@ -359,7 +363,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 |---|---|---|
 | 值级 spill | 17 个定义 | 段号把相邻/兄弟分支的读当成跨挂起 |
 | local 进帧 | 1 个（`loop-carried-local` 的 `inner`） | 读在内层循环、挂起在外层循环体：`loop_carried` 因"同一 natural loop 里有挂起点在后"而误提升 |
-| **反向** | **0** | 全语料没有一例"段号说同 run、可达性说跨挂起"，即新判据不会凭空多要帧槽 |
+| **反向** | **0** | 全语料没有一例"段号说同 segment、可达性说跨挂起"，即新判据不会凭空多要帧槽 |
 
 这是节点 2 的安全前提：换判据不会丢掉任何旧判据认定的跨挂起。
 
@@ -378,7 +382,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 2：五条路径统一到新判据（完成）
 
-5. `localPlacement` / `zInstResultReadsStayInRun` / `valueContainerReadsStayInRun` / `analyzeSpills` /
+5. `localPlacement` / `zInstResultReadsStayInSegment` / `valueContainerReadsStayInSegment` / `analyzeSpills` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`separation` 对未知指令
@@ -426,7 +430,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 10. ✓ `FrameSignature.assertMatches` 的最后一个块（off-frame 值不得被更晚段读）改问
     `crossesSuspend`：不是“两者的段号相同吗”，而是“该值是否跨挂起”。图的查询就是放置 pass
     问的那一句，区别只在锚点：这里锚在**值自己的指令**上，而容器的放置锚在**投递**上。这个
-    宽化是安全的——投递本来就在容器自己的 run 里，所以隔开投递与读的挂起也隔开容器与读，
+    宽化是安全的——投递本来就在容器自己的 segment 里，所以隔开投递与读的挂起也隔开容器与读，
     审计只会更严，不会漏。两边的 `pos_of` 缺失判断原样保留（未收录的指令不是“读”）。
 11. ✓ 签名没有扩成“完整放置集”。做不了的原因不是成本：`layout` 是**携带**进来的，展开后不
     重建，所以“展开前后比放置集”只有一个边；要造出第二条边就得在审计里重跑一遍放置 pass，
@@ -452,7 +456,8 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
     没有读者，只剩“这条指令被走查记录过吗”这个存在性问题。`pos_of` 与它同键集（两个表都在
     `record` 里同时写），于是整张表删掉，`pos_of` 兼任“已落盘”的判据（`buildUsersIndex` 的那处
     跳过改成问 `pos_of`）。判据侧最后一点段号模型的残留也随之消失：代码里不再有“一条指令之前有
-    几个挂起点”这个概念。随同一次清扫，源码注释里残留的 “segment” 措辞也改成了 run；
+    几个挂起点”这个概念。随同一次清扫，源码注释里的“段号/segment”措辞也统一了：段号模型已退役，
+    `segment` 现在指发射序 CFG 上的存活单位（见文首术语注）；
     `no_segment` 后来更名为 `not_laid_down`，最终删除：记录不全属于内部不变量（abort），
     不是提升理由。
 
@@ -486,7 +491,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 | # | 组件 | 结论 |
 |---|---|---|
 | 1 | CFG 可达性（层 1） | **取代**静态段号判据与 `loop_carried`；`EmissionOrder` 的 `pos_of` 与 body tree 保留 |
-| 2 | `LocalAddressFlow` 地址闭包（`AddressState` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `checkRun` 的段子句换成层 1 的裁决 |
+| 2 | `LocalAddressFlow` 地址闭包（`AddressState` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `checkSegment` 的段子句换成层 1 的裁决 |
 | 3 | `alloc` 的 escape 收窄 | **只收窄 B 类**（`br`/dispatch/try 的 CFG 边投递），A 类保持 fail-closed |
 
 一个近似、五个所有者收敛成「一张 def-use 图 + 一条共存判据 + 一个捕获上界」。

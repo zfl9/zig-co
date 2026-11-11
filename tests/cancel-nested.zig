@@ -33,9 +33,9 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, a, .{});
-    // @spawn consumes a's first suspend (leaf's @yield is consumed inside a's first run by the zcall loop)
-    // s1: leaf re-runs -> constructs zcall leaf2 -> leaf2's first run suspends at @yield
-    // s2: leaf2 finishes its re-run -> leaf's cancel check (canceled) -> a's cancel check
+    // @spawn consumes a's first suspend (leaf's @yield is consumed inside a's first drive by the zcall loop)
+    // s1: leaf executes again -> constructs zcall leaf2 -> leaf2's first drive suspends at @yield
+    // s2: leaf2 finishes its re-drive -> leaf's cancel check (canceled) -> a's cancel check
     // (canceled) -> finishes
     // s3: already done
     @cancel(rt, .{});

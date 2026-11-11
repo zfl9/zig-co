@@ -16,8 +16,8 @@
 // there -- so this shape pins the result of a legal program rather than the clause.
 // Expected: 3 rounds * 2 reads * 3 + 7 = 25.
 //
-// The fourth shape is built so a stale read is visible and not merely wrong: two tasks run this same
-// function, so their native frames cover the same addresses, and the second task's run leaves its
+// The fourth shape is built so a stale read is visible and not merely wrong: two tasks execute this same
+// function, so their native frames cover the same addresses, and the second task's drive leaves its
 // seed where the first task's local lives. The frame keeps the two apart; with the loop-carried
 // clause disabled the first task reads the other seed and reports a different sum, which is the
 // witness that clause needs. Expected: 2 * 3 + 1 = 7 and 2 * 555 + 2 = 1112.

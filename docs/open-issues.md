@@ -28,7 +28,7 @@
 以下按当前证据是真实缺失或安全方向，不能为了“全部 abort”而改：
 
 - `separation` 的 `.unknown`：cleanup body 的读、walk 之外的指令、suspend 没有 continuation
-  （`runStart` 返回 null）；`.unknown` 已按“分离”处理。
+  （`segmentStart` 返回 null）；`.unknown` 已按“分离”处理。
 - `readerIsEmitted` 跳过 `emitsNothing`／`store_filled`：它们不是会执行的 reader。
 - `BodyPrologue.rewriteStorage` 的 `fallback_to_prologue`：drive root 多根／无根、container 在 root
   之前、同 container 的 root 不一致；这是图上的真实选择。
@@ -37,8 +37,8 @@
 - `singleValueRef` 返回 null（多个可能值）、`resolveTerminalHook` 找不到 `on_finish`、
   `widerChildFrameType` 的 null 累加器、`taskTypeOfZFn`／`publishedDriveStatusType` 的 null（调用者会
   显式转 failure）、`callTailShape` 返回 null（不是纯 return 尾）。
-- `classify` 的 `else => escape`、`valueContainerReadsStayInRun` 无 delivery 时比较 reads、
-  `ensureScratch` 的 `runStart` null。
+- `classify` 的 `else => escape`、`valueContainerReadsStayInSegment` 无 delivery 时比较 reads、
+  `ensureScratch` 的 `segmentStart` null。
 - `callContinuationIsPureReturn` 缺 body／site 时答 `false`：`false` 是保留 cancel guard 的安全
   方向；`trackedOperandState` 找不到 state 时 `.escape = true`（users index 报告的 tracked
   user 至少一个 operand 有 state）；`relinkSiteArgs` 的 `getPtr orelse return`（非 `z_call`
@@ -57,7 +57,7 @@
 
 没有 open 条目时的口径：新症状先按本文档头部的分类写成一条带回钉的条目，再动手；已关闭条目的
 判词与重开判据在 `closed-issues.md`，包括放置判据的三条严格化（`buildSuspensionGraph`、
-`LocalAddressFlow.classify`、`zInstResultReadsStayInRun`）、前置检查已证明不可达的静默跳过、
+`LocalAddressFlow.classify`、`zInstResultReadsStayInSegment`）、前置检查已证明不可达的静默跳过、
 `Walker.collect` 的 OOM 通道、`InstLoc.owner` 解包，以及取证后收口的两条：
 `analyzeSpills` 的 void definition（“invariant break” 是错注释，真正的规则是“零位值没有可搬的
 状态”）与 `singleValueRef` 的 comptime abort（前端已在降前拒绝，abort 是断言）。
@@ -150,7 +150,7 @@ pre 的 lost 只有一部分是真损失：每轮都挂起的循环在 pre-IR �
 `local-no-segment` 事件删除（详见
 `closed-issues.md` 的「序言 all-uses sweep 排在全部放置之后」「promotion 分类收口」与
 「log-schema 双向 membership 与文档表对账」，以及 `perf-baseline.md` §2.25）。
-`zInstResultReadsStayInRun` 与 `valueContainerReadsStayInRun` 的读侧改读 `UsersIndex`，容器投递侧读
+`zInstResultReadsStayInSegment` 与 `valueContainerReadsStayInSegment` 的读侧改读 `UsersIndex`，容器投递侧读
 `EmissionOrder.branches_of`；`SpawnSites` 把 `z_spawn` 内层调用的 drive 实参表解码一次，local flow
 不再逐 local 扫 order；`countReads` 仍是 order walk 之前唯一的逐定义 body-tree 扫描
 （call-result 表，注释已写明）。

@@ -242,7 +242,7 @@ Frame(f) = {
                // 局部同等对待 —— 值容器/block 结果、未得栈籍的 alloc 局部、调用结果、`@yield` 的
                // resume 值。loop-switch 操作数不在本组：它只跨同一 drive 的 back edge，走 entry-zone
                // stack alloca（见 §1.3）
-    spills,    // 溢出槽（**按需**：与定义同 run 留寄存器的值不进这里）：值溢出、跨挂起；
+    spills,    // 溢出槽（**按需**：与定义同 segment 留寄存器的值不进这里）：值溢出、跨挂起；
                // 调用结果**不在**本组（走 `locals`）；组秩在 `locals` 之后
     child,     // zcall 子帧逻辑 union 单槽（帧内联，无动态分配；当年旧案：单字段 =
                // max child frame（按 `abiSize` 取最大，**等大保留先者** ⇒ 选择与候选顺序无关），
@@ -255,7 +255,7 @@ Frame(f) = {
 #### 3.1 帧内提升判据与帧版式不变量（判据裁定：发射序 CFG 的跨挂起可达性，2026-11-09）
 
 **提升判据（“按需提升”的可执行口径）**：`alloc` 仅在下列两条**全部不成立**时留在**栈**上，否则进帧 ——
-① 没有任何由它派生的存储访问与它不在**同一个 run** 内（`crosses_suspend`）；② 没有任何地址逃逸到分析跟不上的
+① 没有任何由它派生的存储访问与它不在**同一个 segment** 内（`crosses_suspend`）；② 没有任何地址逃逸到分析跟不上的
 持有者（`address_escape`：普通调用/`zcall` 实参、`return`、写进别的存储、`asm`、atomic 家族、无法追踪的
 整数运算等）。**语义边界**：局部进帧是**跨挂起存活的必然**，不是“分析尚未完成”；栈局部只在
 “其地址不跨挂起”时可证。漏参考与读不懂的操作数不是提升理由：`buildUsersIndex` 在放置前就拒绝整个 body
@@ -263,21 +263,21 @@ Frame(f) = {
 理由：`local_insts` 来自 body tree，成功走查记录 main、每个 cleanup body 与每个容器子体的全部成员；两者不一致
 是 body 收集与走查的内部不变量破，`abortCompilation` 报 ICE，而不是静默进帧。
 
-“同一个 run”是**发射序控制流图上的可达性**，不是写入位置上的段号比较：从定义的可用点出发（`zcall` 结果与
-`@yield` resume 值从续点起算，它自己那次挂起不算），沿发射器将要放下的边前进、**不经过任何挂起点**所能到达的
-节点集。读出这个集合有三种，每一种都进帧：挂起点在定义与读之间；读被环回再次带到挂起之后（发射序上看读写在
-挂起之前，`live-across-suspend` 记录这一种）；读根本不在定义的 run 内（cleanup body 由 cancel arm 进入、
-没有普通指令可达它，读到的是上一次 run 留下的值）。定义自己若在同一环上重新执行，它送的是**新**值，绕回定义
-的路径不算跨挂起。
+“同一个 segment”的判据是**发射序控制流图上的可达性**，不是写入位置上的段号比较：读与定义同 segment ⇔ 从定义的
+可用点出发（`zcall` 结果与 `@yield` resume 值从续点起算，它自己那次挂起不算），到读的**每一条**路径都不穿
+挂起点，即值不在任何挂起边上活跃。三种读都进帧：挂起点在定义与读之间；读被环回再次带到挂起之后（发射序上看
+读写在挂起之前，`live-across-suspend` 记录这一种）；读根本不在定义的 segment 内（cleanup body 由 cancel arm
+进入、没有普通指令可达它，读到的是上一次 segment 留下的值）。定义自己若在同一环上重新执行，它送的是**新**值，
+绕回定义的路径不算跨挂起。
 
 第 ② 条按**地址派生闭包**判定：从 `alloc` 出发，沿指针运算、字段/切片、`@ptrCast`/`@alignCast`、
 optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返、块结果（`br` 的操作数交给块，块的
 结果就是后续消费者的名字）等可追踪派生传播；只有派生后的真实存储访问
 （`load`/`store`/`ptr_elem_val`/`slice_elem_val`/`memset`/`memcpy` 等）和 drive 实参过第 ① 条。
-派生指令本身若与 alloc 之间隔着挂起，也是一次跨 run 的地址观察，按第 ① 条进帧（零宽地址的稳定性即此形状）。
+派生指令本身若与 alloc 之间隔着挂起，也是一次跨 segment 的地址观察，按第 ① 条进帧（零宽地址的稳定性即此形状）。
 读不懂的 tag、追不到的派生和任何存储发布仍然一律进帧，这是没有形式化健全性证明时的 fail-closed 边界。
 `@spawn`/`@resume`/`@cancel` 的用户操作数按 §6.7 第 8 条归为 drive 实参，不再一律触发第 ② 条；
-跨 run 使用仍是 UB，放置只承诺本次 drive。
+跨 segment 使用仍是 UB，放置只承诺本次 drive。
 
 **帧版式不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后按 `params → locals → spills → child` **组秩递增**
 （`assertLayout` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
@@ -521,15 +521,15 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 6. **取消协作式**：canceling 是请求标志，zfn 侧自行清理；终态 .canceled 与 .done 互斥；
    **“返回什么值”同样协作式** ✓：取消回卷下 callee 写入的结果槽不被读取/消费/defer（见 §5.5.6/§5.5.7）
 7. **地址稳定性**（§4 决策，前瞻）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，
-   由提升集全覆盖保证合法程序中不出现（已实施 ✓：按地址派生闭包判定；同 run 派生访问可留栈，跨挂起访问、
-   跨 run 派生观察和任何逃逸进帧；行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／
+   由提升集全覆盖保证合法程序中不出现（已实施 ✓：按地址派生闭包判定；同 segment 派生访问可留栈、
+   跨挂起访问、跨 segment 派生观察和任何逃逸进帧；行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／
    `operand-walk`），不进帧；
    `tests/frame-addr-taken-cross-suspend.zig` 钉住四种跨挂起形状）。
 8. **drive 实参的存活边界**（用户裁定 2026-11-04）✓：`&local` 交给 `@spawn`/`@resume`/`@cancel` 之后，
-   指针只在**那一次 drive** 内有效 —— drive 的同步执行不会离开 caller 的 run（run 边界是 caller 自己指令流上的
-   挂起点），所以“当前 run 有效”的地址在整次调用内有效、之后不再有效。目标 task 在**后续 run** 里再访问该地址
+   指针只在**那一次 drive** 内有效 —— drive 的同步执行不会穿过 caller 指令流上的挂起点（segment 边界），
+   所以“当前 segment 有效”的地址在整次调用内有效、之后不再有效。目标 task 在**后续 segment** 里再访问该地址
    = use-after-free（UB，与原生逃逸同类 ✓）：编译器不诊断，也不为它延长存储寿命。两条边界：
-   ① 放置与契约对齐 —— drive 实参按本次 drive 的 run/可达性判据决定是否留栈；跨 run 访问仍是 UB，编译器不承诺；
+   ① 放置与契约对齐 —— drive 实参按本次 drive 的 segment/可达性判据决定是否留栈；跨 segment 访问仍是 UB，编译器不承诺；
    ② `zcall` 不在此列：caller 在 `zcall` 上挂起、子帧内联在 caller 帧里、只由该调用点的续点推进，
    所以给 zcall 子任务的地址必须进帧，也确实进帧（`tests/addr-local.zig`）。
 
@@ -752,8 +752,8 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 - **宁可多提**：提升判定保守过头 = 帧稍大（正确）；漏提 = 悬空**静默错码**（与 spill 的 fail-loud
   不同，提升没有响亮失败模式）。判定边界一律向多提倾斜＋组合矩阵验证。
 - **drive 实参按本次 drive 放置**：§6.7 第 8 条把 `&local` 交给 `@spawn/@resume/@cancel` 之后
-  的可用性限制在那一次 drive（越界是 UB）。放置按地址闭包检查 drive 实参的 run：本次 drive 与定义同 run
-  可留栈；跨 run 使用是 UB，编译器不延长任何被指向对象的寿命。
+  的可用性限制在那一次 drive（越界是 UB）。放置按地址闭包检查 drive 实参的 segment：本次 drive 与定义同
+  segment 可留栈；跨 segment 使用是 UB，编译器不延长任何被指向对象的寿命。
 - 用户责任（编译器不另加门）：提升变量地址逃逸到全局、task 结束后继续使用 = use-after-free，
   与原生逃逸同类 UB；`intToPtr` 伪造地址同理。
 

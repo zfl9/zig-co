@@ -10,7 +10,7 @@
 
 `localPlacement` 只在两条理由下把局部放进帧：
 
-* `crosses_suspend`：某个存储访问或派生地址观察与分配不在同一个 run，包括回边把一次读
+* `crosses_suspend`：某个存储访问或派生地址观察与分配不在同一个 segment，包括回边把一次读
   带到挂起之后的情形；
 * `address_escape`：地址到达了一个闭包跟不上的持有者，或派生合并时同一目标出现两个
   不同状态（`merge` 冲突）。
@@ -30,7 +30,7 @@
   `@fieldParentPtr`、optional / error-union 包装；
 * `@intFromPtr` ↔ `@ptrFromInt` 的直接往返；
 * tuple / struct / slice 这类值级载体，以及 `@spawn` / `@resume` / `@cancel` 的 drive 实参；
-* 同 run 且不被回边携带的派生访问留栈；访问跨挂起或被回边携带则进帧；
+* 同 segment 且不被回边携带的派生访问留栈；访问跨挂起或被回边携带则进帧；
 * 地址交给分析跟不上的持有者时仍然进帧。
 
 非目标：
@@ -54,7 +54,7 @@
 * 外部代码也拿不到这个地址。
 
 因此所有能访问 `x` 存储的指针，必然在从 `origin` 出发的派生闭包里。闭包里的每个 access
-都通过 `SuspensionGraph.separation` 的 run 判据之后，栈上的 `x` 在其被访问的每个 run 里
+都通过 `SuspensionGraph.separation` 的 segment 判据之后，栈上的 `x` 在其被访问的每个 segment 里
 都还活着。反过来，一旦某个地址逃逸，本设计不再声称知道谁会读它，直接进帧。
 
 这条论证也是“把地址写进内存”必须 fail-closed 的原因：一旦 store 把地址写进内存，后续
@@ -87,8 +87,8 @@ const AddressState = enum {
 ## 分类
 
 `classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`drive_arg`、
-`escape`、`derive` 与 `derive_target`。`run()` 对 `access` 与 `drive_arg` 调 `checkRun`
-（`SuspensionGraph.separation`），对 `derive` 调 `checkRun` 后把状态 `merge` 到目标；
+`escape`、`derive` 与 `derive_target`。`solve()` 对 `access` 与 `drive_arg` 调 `checkSegment`
+（`SuspensionGraph.separation`），对 `derive` 调 `checkSegment` 后把状态 `merge` 到目标；
 `merge` 遇到同一目标的两个不同状态时记 `address_escape`。分类表未列出的 tag 一律
 `escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked)`）是分析丢了自己的表，
 `abortCompilation` 报 ICE：这条路径上没有任何“缺了就保守”的方向可取，旧的 `.{}` 回退
@@ -132,7 +132,7 @@ const AddressState = enum {
 `@spawn` / `@resume` / `@cancel` 是**同步 drive 原语**：它们在 caller 的当前调用栈上执行
 目标 task，目标 task 在本次 drive 内对 `&local` 的访问是安全的；本次 drive 结束后再访问
 同一地址是 UB（`z-spec.md` §6.7 第 8 条）。因此这些原语的用户操作数一律归为 **drive_arg**，
-不是 escape；它们和 access 一样过 run 判据，只要 drive 与 origin 在同一个 run 且不被回边
+不是 escape；它们和 access 一样过 segment 判据，只要 drive 与 origin 在同一个 segment 且不被回边
 带过挂起点，origin 就可以留栈。
 
 `@spawn` 首驱 inner call 的实参表不在 `users` 索引里（inner call 不是 body member），由
@@ -203,7 +203,7 @@ pointer/integer/optional-pointer 时保留 provenance，所以直接往返可追
 const i = @intFromPtr(&x);
 _ = @yield();
 const p: *u32 = @ptrFromInt(i);
-p.* = 9;                  // access in a later run -> x promoted
+p.* = 9;                  // access in a later segment -> x promoted
 ```
 
 中间出现 `intcast`、`trunc`、加减、位运算、浮点互转等，按 escape 处理。
@@ -217,22 +217,22 @@ node.prev = &node;        // store 的值是 tracked address -> escape
 
 即使目标 `node.prev` 在 `node` 自己内部，也按 escape 处理。原因不是 store 目标，而是
 “地址进了内存”：之后 `const p = node.prev; ...; p.val` 可能从一个不以 `node` 为操作数的
-load 得到 `&node`。同 run 自引用对象留栈需要内存内容分析，不在本设计内。
+load 得到 `&node`。同 segment 自引用对象留栈需要内存内容分析，不在本设计内。
 
 ### `@spawn` / `@resume` / `@cancel`
 
 ```zig
 var x: u32 = 5;
-const t = try @spawn(alloc, child, .{&x});  // same run as x
-while (t.state == .yielded) @resume(t, .{}); // drive it inside this run
-const got = x;                               // same run as the spawn
+const t = try @spawn(alloc, child, .{&x});  // same segment as x
+while (t.state == .yielded) @resume(t, .{}); // drive it inside this segment
+const got = x;                               // same segment as the spawn
 _ = @yield();                                // x is not accessed after this
 return got;                                  // return the copy, not x
 ```
 
 `&x` 经 `aggregate_init` → `struct_field_val` 进入 inner call 的实参表；这张表由
-`checkSpawnArgs` 检查。sink 是 `z_spawn`，要求它和 `x` 同 run 且不被回边携带。满足时 `x`
-可以留栈；子任务在后续 run 再读该指针是 spec 的 UB，编译器不写断言，也不延长任何被指向
+`checkSpawnArgs` 检查。sink 是 `z_spawn`，要求它和 `x` 同 segment 且不被回边携带。满足时 `x`
+可以留栈；子任务在后续 segment 再读该指针是 spec 的 UB，编译器不写断言，也不延长任何被指向
 对象的寿命。
 
 `entry`/`init_fn` 是函数指针，不携带 local 存储地址；读取保存它们的 local 是普通 access。
@@ -282,13 +282,13 @@ while (round < 4) : (round += 1) {
 保持变体逻辑集中在 `src/z_lowering.zig`，不新增上游文件、不改 `FrameLayout`：
 
 * `LocalAddressFlow`：状态表、worklist、`fired` 与
-  `first_reason`，以及 `run`/`checkRun`/`merge`/`classify`/`trackedOperandState`/
+  `first_reason`，以及 `solve`/`checkSegment`/`merge`/`classify`/`trackedOperandState`/
   `checkSpawnArgs`。spawn 的内层调用实参表由共享的 `SpawnSites` 解码一次传入。
 * `localPlacement`：由 `LocalAddressFlow` 给出 `LocalPlacement`（`.stack` 留栈，
   `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `local_stack`，
   剩下的由下面的帧循环分配 `local_slot`。
 * `SuspensionGraph.separation`：跨挂起判定；`UsersIndex`/`buildUsersIndex`：操作数反向边；
-  `analyzeSpills`：值级 spill 的同一套 run 判据。
+  `analyzeSpills`：值级 spill 的同一套 segment 判据。
 * `SlotLayout.init`：只读这些结果并分配帧槽；帧组、槽分配、`redirectUses` 与 `emitSpills`
   不因地址流改变。
 
@@ -305,15 +305,15 @@ while (round < 4) : (round += 1) {
 * `tests/local-loop-exit-not-carried.zig`：循环在挂起后退出，环不携带任何访问；
 * `tests/local-br-block-result.zig`：块结果把地址交给后续消费者；
 * `tests/local-derived-address-same-segment.zig`：下标、字段、切片、`@ptrCast`、
-  直接 `@intFromPtr` 往返都在同一 run 访问，`stack`；
+  直接 `@intFromPtr` 往返都在同一 segment 访问，`stack`；
 * `tests/local-derived-address-cross-segment.zig`：同形状的访问落在 `@yield` 之后，`frame`
   （含两个用户 cell 形状）；
 * `tests/local-derived-address-loop-carried.zig`：派生访问被回边带到挂起点之后，`frame`，
   并打 `live-across-suspend: kind=local`；
-* `tests/local-drive-arg-same-run.zig`：`@spawn(..., .{&x})`，子任务只在本次 drive 内读；
+* `tests/local-drive-arg-same-segment.zig`：`@spawn(..., .{&x})`，子任务只在本次 drive 内读；
   `stack`；
 * `tests/local-drive-arg-cross-segment.zig`：`x` 在 `@yield` 前声明、spawn 在之后；
-  drive 实参与 origin 不在同一 run ⇒ `frame`；
+  drive 实参与 origin 不在同一 segment ⇒ `frame`；
 * `tests/local-call-return-address.zig`：普通 `fn identity(p: *T) *T` 返回 `&obj`，
   `@yield` 后读返回值；`obj` 是 `frame`（普通调用 escape），返回值指针自身按值放置。
 
@@ -338,7 +338,7 @@ while (round < 4) : (round += 1) {
 1. **只认存储访问**：纯地址值的携带/比较不提升；
 2. **atomic 家族整体 escape**；
 3. **写内存即 escape，包括自引用**；
-4. **drive 原语的全部用户操作数按 drive_arg 处理**，跨 run 访问按 spec 是 UB；
+4. **drive 原语的全部用户操作数按 drive_arg 处理**，跨 segment 访问按 spec 是 UB；
 5. **整数往返只认直接 bitcast**；
 6. **carrier 只有一位**：不记录字段号，嵌套聚合与动态下标饱和为“任意”状态，只影响精度，
    不影响安全性。
@@ -348,7 +348,7 @@ while (round < 4) : (round += 1) {
 ## 源码锚点
 
 * `src/z_lowering.zig`：`localPlacement`、`LocalPlacement`、`LocalAddressFlow`
-  （`AddressState`、`classify`、`checkRun`、`merge`、`trackedOperandState`、`checkSpawnArgs`）、
+  （`AddressState`、`classify`、`checkSegment`、`merge`、`trackedOperandState`、`checkSpawnArgs`）、
   `SpawnSites`、`LocalPromotionReason`、`SuspensionGraph.separation`、`EmissionOrder.pos_of`、
   `UsersIndex`、`buildUsersIndex`、`SlotLayout.init`、`reportPlacementCounts`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、

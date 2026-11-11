@@ -3,10 +3,10 @@
 
 The local promotion rule is an optimization: a local left in the frame still runs, so the value
 assertions in the corpus cannot distinguish a working closure from one that stopped recognizing a
-safe derivation. These pins make the placement counts the observable. The same-run case must keep
-every local on the stack, the cross-run and ordinary-call cases must move theirs into the frame, and
-the two spawn pins must distinguish a drive argument in the spawn's own run from one whose pointer
-value crossed a suspension first.
+safe derivation. These pins make the placement counts the observable. The same-segment case must keep
+every local on the stack, the cross-segment and ordinary-call cases must move theirs into the frame,
+and the two spawn pins must distinguish a drive argument in the spawn's own segment from one whose
+pointer value crossed a suspension first.
 
 The reason lines separate the shapes the counts cannot: `local-derived-address-loop-carried` is
 reached by a suspension the loop carries back around the read, which the lowering names in a
@@ -45,7 +45,7 @@ CASES = (
     "local-derived-address-same-segment",
     "local-derived-address-cross-segment",
     "local-derived-address-loop-carried",
-    "local-drive-arg-same-run",
+    "local-drive-arg-same-segment",
     "local-drive-arg-cross-segment",
     "local-call-return-address",
 )
@@ -66,7 +66,7 @@ EXACT = {
     "local-derived-address-same-segment": {"total": 5, "stack": 5, "frame": 0},
     "local-derived-address-cross-segment": {"total": 10, "stack": 0, "frame": 10},
     "local-derived-address-loop-carried": {"total": 2, "stack": 0, "frame": 2},
-    "local-drive-arg-same-run": {"total": 1, "stack": 1, "frame": 0},
+    "local-drive-arg-same-segment": {"total": 1, "stack": 1, "frame": 0},
     "local-drive-arg-cross-segment": {"total": 1, "stack": 0, "frame": 1},
     "local-call-return-address": {"total": 1, "stack": 0, "frame": 1},
     # Four locals: the block-result address read after the yield, the one whose reads all precede the

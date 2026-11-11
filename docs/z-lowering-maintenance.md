@@ -14,14 +14,14 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 1. **走查看见了吗？** `EmissionOrder` 的成员链（`first_of` / `next_in_body` / `body_of_node`）与
    `order` 记录发射序；没被记录的指令没有节点，`separation` 只能回答 `.unknown`。
-2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 run。漏一条边，
-   前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 run，实际跨挂起”。
+2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
+   前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 segment，实际跨挂起”。
 3. **放置分类看见了吗？** `LocalAddressFlow` 的 `classify` 决定一个地址 use 是 access、derive、
    drive_arg 还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
    专用扫描或图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
 
 三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有“缺了就往安全方向倒”
-的默认答案：缺一条边或漏一个节点会把真实的跨挂起读答成同 run，而静默跳过只把这个错误留在
+的默认答案：缺一条边或漏一个节点会把真实的跨挂起读答成同 segment，而静默跳过只把这个错误留在
 后面。安全方向只留给“真存在两种合法结局”的判断（如 `classify` 的 `else => escape`、
 `containerContinuation` 之外的 `.unknown`）。
 
@@ -42,7 +42,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；新原语若在 `z_yield` / `z_call` 之外，
   还要给出它的续点如何从 `plan.cont_label` 取到。
 - `SuspensionGraph`：`resume_of`、`ordinal_of`、`suspend_nodes` 与 `separation` 的“定义自己那次挂起
-  不算”都依赖这两个表；新挂起点必须能被 `runStart` 找到续点。
+  不算”都依赖这两个表；新挂起点必须能被 `segmentStart` 找到续点。
 - emitter：挂起点必须切在同一个位置，并让 done 路继续走到下一个成员；续点必须成为 dispatch 表的一项。
 - 测试：至少一条“读写在挂起之前、回边把它带到挂起之后”的 `live-across-suspend` 形状，以及一条
   “挂起之后才定义、挂起之前读不到”的负例。只有普通直线形状的用例证明不了这份契约。
@@ -86,7 +86,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么像 `checkSpawnArgs`
   一样有专用扫描。前例是 `Air.ZSpawn.first_call`：首驱 `.call` 不在任何 body 的成员链里，
   所以单独走 `Air.Call` 的参数表。
-- 放置消费者优先读索引：`zInstResultReadsStayInRun` 与 `valueContainerReadsStayInRun` 的读侧用
+- 放置消费者优先读索引：`zInstResultReadsStayInSegment` 与 `valueContainerReadsStayInSegment` 的读侧用
   `emission_order.users.usersCursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）。
   唯一在 order walk 之前按定义扫 body 的是 `countReads`（call-result 表）；新增类似消费者要么
   复用索引，要么在函数注释里写明为什么不能。
@@ -107,7 +107,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `classify`：明确该 tag 是 access、derive、drive_arg、ignore 还是 escape；derive 要写清目标与状态。
 - `AddressState` 的合并：同一目标被多条路径派生时，状态冲突按 `merge` 的规则饱和；新状态若有
   “任意字段”语义，必须吸收其它状态而不是随机取一个。
-- 正反钉：一条同 run 用例保持栈籍，一条跨挂起用例进帧；`check-local-address-reach.py` 的精确计数
+- 正反钉：一条同 segment 用例保持栈籍，一条跨挂起用例进帧；`check-local-address-reach.py` 的精确计数
   随改动更新。只加分类、不加正反钉，等于没有证明方向。
 - 如果 tag 的载荷字段超出 `walkInstruction` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
   否则 `classify` 看到的是别的字节。
@@ -123,7 +123,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - cell 只跟“存进直接 `alloc`、再从同一 cell 读回”这一层；`memcpy` / `memmove`、二级 cell、
   把 cell 地址再发布出去，保持 `escape`。
 - 测试：`local-derived-address-cross-segment` 的两个 cell 形状是正控；新增 cell 形状必须同时有
-  “同 run 留栈”和“跨 run 进帧”两侧。
+  “同 segment 留栈”和“跨 segment 进帧”两侧。
 
 ### 2.6 改 integer roundtrip
 

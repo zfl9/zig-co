@@ -64,11 +64,11 @@
 
 关键术语要分开：
 
-- **run**（glossary 的定义）：值存活单位，从定义的可用点出发、不经过任何挂起点能到达的节点集。
+- **segment**（glossary 的定义）：值存活/放置的单位，发射序 CFG 上不穿挂起点的一段执行。
 - **drive**：一次对 lowered 函数的调用，也就是放置频率的单位。
 
-`z_yield` 同时结束 run 和 drive；`z_call` 结束 run（值判据要按挂起点处理），但**不一定结束
-drive**（子任务同步完成时调用者继续）。所以本文的谓词叫“同 drive 环”，不叫“run 内环”。
+`z_yield` 同时结束 segment 和 drive；`z_call` 结束 segment（值判据要按挂起点处理），但**不一定结束
+drive**（子任务同步完成时调用者继续）。所以本文的谓词叫“同 drive 环”，不是“同 segment 环”。
 
 ## 3. 放置问题：同一次 drive 内会不会重复
 
@@ -133,7 +133,7 @@ zfn worker(k: u32) u32 {
 
 `buildSuspensionGraph` 不建“cancel arm → cleanup body”的边（`BodyTree` 把 cleanup 体作为
 独立 body；图的注释和 CFG 讨论档都说明它是独立入口域）。`separation` 的第一半依赖这一点：
-cleanup 读不在普通控制流的射程内，读到的是上一次 run 留下的存储，所以必须进帧。
+cleanup 读不在普通控制流的射程内，读到的是上一次 segment 留下的存储，所以必须进帧。
 
 对放置的影响：
 
@@ -161,7 +161,7 @@ cleanup 读不在普通控制流的射程内，读到的是上一次 run 留下�
 `tests/zfn-param-cleanup-multi-root.zig` 钉住。
 
 **不要**给共享 `SuspensionGraph` 加 cancel 边。那会让 cleanup 读变成 reachable，可能把
-`separation` 的 `forward`/`back_edge` 翻成 `one_run`，改变 spill 判据。要纯图就另建
+`separation` 的 `forward`/`back_edge` 翻成 `same_segment`，改变 spill 判据。要纯图就另建
 placement-only 的 overlay。cleanup reader 的放置只需要 cleanup body id，不需要改图。
 
 ### 4.3 查询形态
@@ -248,7 +248,7 @@ hasCycleWithinDrive(node):
 - 或者正向数据流，给每个节点维护根 bitset（根数多时内存更大，反向 BFS 更省）。
 
 **不能直接复用现有的挂起可达行集**：`can_reach_suspend` / `cut_rows` 回答的是“哪些挂起点能截断
-一个 run”，种子在挂起点或其续点上、沿所有边传播，会跨 drive 累计；而且它们没有首驱入口这一位。
+一个 segment”，种子在挂起点或其续点上、沿所有边传播，会跨 drive 累计；而且它们没有首驱入口这一位。
 拿它们当根集合会把“从 C1 出发、先经过 yield2 才到 reader”误算成 C1 的贡献，也会漏掉首驱入口。
 根集合由 `SuspensionGraph.driveRootSet` 提供：反向边 ＋ 同一张切 yield、留 zcall 的图。
 

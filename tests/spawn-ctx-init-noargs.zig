@@ -1,6 +1,6 @@
 // An `init` that takes nothing beyond its receiver: the fourth argument may be written as an
 // empty tuple or left out, and both mean the same call. Each zfn reads the field on its very
-// first run, which only ever sees the constructed value because the hook runs in the spawn
+// first drive, which only ever sees the constructed value because the hook runs in the spawn
 // prologue, ahead of the first drive that reaches a lowered body.
 const std = @import("std");
 

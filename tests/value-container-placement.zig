@@ -1,5 +1,5 @@
-// A value container's slot takes the same placements a call result does. In `in_run` the block's
-// value is consumed in the run that wrote it, so the slot only has to live as long as that run; in
+// A value container's slot takes the same placements a call result does. In `in_segment` the block's
+// value is consumed in the segment that wrote it, so the slot only has to live as long as that segment; in
 // `crossing` the call site runs between the container's delivery and its only read, so the value has to
 // survive the suspension and only the frame can hold it. Both containers break out of two arms,
 // because a labeled block with a single break is folded away by Sema and never reaches the lowering,
@@ -17,7 +17,7 @@ zfn suspend_once(_: u32) u32 {
     return 0;
 }
 
-zfn in_run(v: u32) u32 {
+zfn in_segment(v: u32) u32 {
     const sum = (blk: {
         if (v > 2) break :blk v * 3;
         break :blk v * 4;
@@ -36,9 +36,9 @@ zfn crossing(v: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const same_run = try @spawn(alloc, in_run, .{4});
-    while (same_run.state == .yielded) @resume(same_run, .{});
-    if (same_run.state.done != 13) return error.InRunWant13;
+    const same_segment = try @spawn(alloc, in_segment, .{4});
+    while (same_segment.state == .yielded) @resume(same_segment, .{});
+    if (same_segment.state.done != 13) return error.InSegmentWant13;
     const across = try @spawn(alloc, crossing, .{4});
     while (across.state == .yielded) @resume(across, .{});
     if (across.state.done != 12) return error.CrossingWant12;

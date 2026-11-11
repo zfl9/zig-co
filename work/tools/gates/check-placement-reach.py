@@ -3,8 +3,9 @@
 resume values and loop-switch operands.
 
 The emitter places each call result in one of three places: the consumer's own location when a single
-consumer is a delivery shape (`direct`), an entry-zone stack slot when every read stays inside the run
-that produces the value (`stack`), and a frame slot when a read crosses a suspension (`frame`). A
+consumer is a delivery shape (`direct`), an entry-zone stack slot when every read stays inside the
+segment that produces the value (`stack`), and a frame slot when a read crosses a suspension
+(`frame`). A
 value container's slot takes the same placements, with the container's own writes and reads deciding
 -- it has no direct placement, because the `br` that delivers into the container writes the slot
 itself -- and so does a yield's resume value, which the driver writes into the task payload before

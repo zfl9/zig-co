@@ -14,7 +14,7 @@
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
-`return false` 的处数包含大量普通谓词（`valueContainerReadsStayInRun`、`brNamesContainer` 等），
+`return false` 的处数包含大量普通谓词（`valueContainerReadsStayInSegment`、`brNamesContainer` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
 `assert*` 是高层具名断言（`assertBodyShape`、`assertMatches` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
@@ -338,7 +338,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `placement-reach` 门会失败。`total` 不含零宽操作数。
 - `spills-placement: total=... frame=... off_frame=... frame_bytes=...` ——
   每个落成的帧上，发射顺序提供了多少个寄存器值定义（`total`）、其中多少个实际拿到帧槽
-  （`frame`）；`off_frame` 是同 run 留寄存器或不占槽的零宽定义，`frame_bytes` 是实际
+  （`frame`）；`off_frame` 是同 segment 留寄存器或不占槽的零宽定义，`frame_bytes` 是实际
   槽的字节和。`work/tools/instruments/frame-bytes.py` 聚合比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
   会把同一个体数两次。
 - `call-result-placement: total=... direct=... stack=... frame=...

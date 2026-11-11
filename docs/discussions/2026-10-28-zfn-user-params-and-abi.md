@@ -212,7 +212,7 @@ preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边
 | 站点 | 每个占槽参数 1 条 `store`；单值参数 0 条 |
 | callee 形参 load | 无环 reader 在 reader 前各 1 条；有环 reader 单根容器 preheader 1 条，多根/cleanup 序言 1 条；无 reader 不发（帧槽仍在） |
 | 帧 | 每个占槽参数一个 `params` 槽；未使用也建；偏移由 `pc` 位宽与各槽对齐推出 |
-| 跨挂起 | 形参无 spill、无按 run reload；per-reader load 在读者处，环内 reader 复用容器 preheader load；回退时复用序言 load |
+| 跨挂起 | 形参无 spill、无按 segment reload；per-reader load 在读者处，环内 reader 复用容器 preheader load；回退时复用序言 load |
 | result | 有位结果一个指针（caller 槽或 `state.done`）；零位结果 typed null，callee 不 store |
 | 可优化 | 同 module 内联后 `store`→`load` 可能被转发；跨 resume 的真实内存读保留；形参 `load` 的放置（无环 reader 就近、单根环 reader 容器 preheader、多根/cleanup 回退序言）与 LLVM 能否代提，见 §9 |
 
