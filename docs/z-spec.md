@@ -309,7 +309,8 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
 **zfn → lowered zfn**：`fn lowered(task: *@Task(), frame: *Frame(f), result: ?*T) enum{yielded, done}`
 - **恒 3 ABI 参数**（task, frame, result）；user params 不在签名
 - **result 指针由发起者提供**（spawn/resume/zcall 的 caller），callee 最终 return 时
-  lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store）
+  lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store；
+  取消的 cut 帧不执行这条 store，见 §5.5.6）
 - 入口 dispatch：**恒稠密 `switch(frame.pc)`**（无首入分支、零特殊技巧；`blockaddress` 与
   `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/tools/gates/check-dispatch-shape.py`）；
   pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/调用结果就绪后 = 该恢复点的稠密序号
@@ -440,11 +441,17 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    （注：旧文"zcall 之后 label"指"参数就绪之后"，非整个表达式之后——否则子永不推进，
    与 §5.4.2 矛盾。label 在 call 前与 z_task `zcall` 宏逐字同构，见下注。）
 4. **用户责任条款（result_ptr 与取消路径）**：result_ptr = caller 的槽（栈 local
-   或 frame.locals spill 槽，pass 活分析决定）；callee 若因 canceling 提前
-   `return .done`，result_ptr 处**不 store**——此时 zcall 表达式值为 undef，
-   caller 不得读取（正确写法：查 canceling 后直接上浮，或任其逐级回卷）。
-   子帧无合成析构：回卷即逐级 `return .done`，每级的 `defer` 自然执行——
-   **用户 `defer` 就是子帧析构机制**（见 §7 与“zcall 展开 + cancel 回卷”条）；leaf cancel 分支不得返回需析构的 result
+   或 frame.locals spill 槽，pass 活分析决定）。取消路径上要区分两种 callee：
+   - **zcall 站点 guard 的 cut 帧**（内层 callee）：cancel arm 直接跳到 done label，
+     不执行本帧的 `ret` store ⇒ 发起者提供的 result_ptr 处**不 store**；该次 zcall
+     的 caller 拿到的表达式值不可用，不得读取（正确写法：查 canceling 后直接上浮，
+     或任其逐级回卷）。
+   - **leaf 在正常 return 路径上观察到 canceling**：`ret` 仍会 store（见 §5.5.6），
+     但值不可观察（caller 的 guard 会 cut，纯 return 站点则把值继续上浮；root 的终局
+     tag 仍是 `.canceled`）。
+   子帧无合成析构：回卷即逐级 `return .done`，每级的 **plain `defer`** 自然执行——
+   **用户 `defer` 就是子帧析构机制**（见 §7 与“zcall 展开 + cancel 回卷”条）；
+   **leaf 的 cancel 分支不得返回需析构的 result**（见 §5.5.7）。
    （注·与 z_task 对等性：`zcall` 宏 = [placement-new 子（标定后故首入一次）＋label＋重调＋
    子 done 显式析构＋`is_canceled → return`（≈§5.5.4 done-case 检查）]；差异仅两项语言层：
    (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）。
@@ -454,6 +461,12 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 1. 存自己 frame.pc = 恢复点偏移（&&label − &&base，lowered zfn 内计算）
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 点）
 3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值**（**不切 tag**：`.resuming` 存留整个 drive，见 §6.5）→ 继续执行
+4. **挂起不执行 defer**：yield 不是作用域退出；本次挂起不跑当前作用域的
+   `defer`，也不跑 `errdefer`。`defer` 留到该作用域正常退出（return 或块结束）
+   或之后某个 zcall 站点的 cleanup；`errdefer` 只在 error 返回路径上执行。
+   cancel 落在 yield 上只是置 `canceling` + resume（协作式），yield 点不跑
+   cleanup；body 继续执行，defer 在之后正常退出其作用域时跑，或在某个 zcall
+   guard 的 cleanup 里跑。
 
 #### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
@@ -477,15 +490,20 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
      无需单独 `if (@task().canceling)` 检查（代码更干净）。
      注：该 arg 无编译器级标记——与普通 @resume 的 arg 同类型同通道，值本身不可区分
      cancel 驱动；唯一依据是 `task.canceling`（`.cancel` 变体是框架层约定，编译器不强制）
-4. 回卷：zcall 的 .done case 必须**切断可观察尾巴**（站点有 live plain defer 时先执行 defer 链）→
+4. 回卷：zcall 的 .done case 必须**切断可观察尾巴**（站点有 live plain defer 时先执行
+   defer 链；**errdefer 不在此列**：取消不是 error 退出，没有 `|err|` 可绑定）→
    逐级 return .done。检查是实现手段，不是契约本身：当 done 路只剩纯 return（无 live plain defer、
    结果由 callee 直写而本帧不读它）时，省略 canceling 检查与执行检查后的路可观察等价，终态翻译仍由
    drive tail 完成（canceling 置位时的 `.done` → `.canceled`）。其余站点不得省略。
-   **且不再发散到被切断的尾巴** ⇒ 本帧自身的返回值既不写入也不读取（§6.4：根本没有 frame.result 字段，
-   result 指针由发起者提供），无泄漏（见 §5.2 用户责任条款）
+   **且不再发散到被切断的尾巴** ⇒ **cut 帧自身**的返回值既不写入也不读取（§6.4：根本没有
+   frame.result 字段，result 指针由发起者提供）；callee 若已在正常 return 路径上写过自己的
+   result，那个值同样是 dead（见 §5.5.6），资源的责任在 callee（见 §5.5.7）。
 5. 终局 → state = .canceled（与 .done 互斥）
 6. **取消路径上的结果槽语义（统一口径：root 与嵌套 callee 一致）**：
-   - callee 的 `return` **确实会写入**发起者提供的 result 指针——root/spawn 情形 = `&task.state.done` payload，
+   - 先区分两种形状：**guard cut 的帧**不执行自己的 `ret` store（对应 §5.2 的“不 store”）；
+     **在正常 return 路径上观察到 canceling 的 leaf** 仍会 store（本条下面的“确实会写入”）。
+     两者对发起者都是 dead：前者不写新值，后者有值但无人读取。
+   - **正常 return 的 callee**：它的 `return` **确实会写入**发起者提供的 result 指针——root/spawn 情形 = `&task.state.done` payload，
      `zcall` 情形 = **caller 槽**（可能是 caller 的原生局部量，也可能是 caller 帧里的 spill 槽位）；
    - 但回卷**不读取、不消费、也不对它跑任何 defer** ✗ —— caller 在调用点 done 路上即被切断 ⇒ 该槽成为
      “写了没人看”的值；root 情形再由终局 tag `.canceled` 使其不可达 ✓（`.canceled` 与 `.done` 互斥 ⇒
@@ -496,10 +514,17 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
      （`try`/`catch` 属 **caller 自己的代码** ⇒ 与尾巴一起被切断 ✗）；但错误是**纯标量 tag** ✓ ⇒
      放弃它**不涉及资源** ✓ —— 与 §5.5.7“拥有资源的成功值”性质不同 ✓。
 7. **资源所有权陷阱（用户可见，必须强调 ✓）**：若被丢弃的结果**拥有资源**（fd / 已分配内存 / 句柄 …），
-   该句柄即不可达 ⇒ 由 **callee 自己负责** ✓（属协作式取消的范畴 ✓）：正确做法是在 return 前查 `canceling`
-   （据此决定**返回什么值** ✓），或用 `defer`/`errdefer` 释放 ✓——defer 链在**正常返回路**上照常执行 ✓；
-   取消回卷只切断 **caller** 的尾巴 ✗，不影响 callee 自己的返回路 ✓。⇒ **“返回什么值”本身就是协作式的** ✓：
-   契约是“取消驱动的结果会被丢弃”，callee 必须知道这一点 ✓。
+   该句柄即不可达 ⇒ 由 **callee 自己负责** ✓（属协作式取消的范畴 ✓）：正确做法是在 return 前查
+   `canceling`（据此决定**返回什么值** ✓），或用一个**按取消/所有权条件化**的释放（无条件 `defer`
+   会在正常路径也释放，交给 caller 的是悬空值）✓。defer 链在**正常返回路**上照常执行 ✓；
+   取消回卷只切断 **caller** 的尾巴 ✗，不影响 callee 自己的返回路 ✓。⇒ **“返回什么值”本身就是
+   协作式的** ✓：契约是“取消驱动的结果会被丢弃”，callee 必须知道这一点 ✓。
+   - **errdefer 不参与**：取消不是 error 退出，cleanup 只跑 plain defer（无论 errdefer 有没有
+     `|err|` 捕获）；有捕获时也没有绑定值，且不应在 cancel 上伪造一个 error。
+   - **caller 的 post-call defer 不兜底**：`const res = zcall f(); defer res.free();` 的 defer
+     在站点**之后**注册，不在站点 cleanup 的 live set（cleanup 取站点处 scope 链的快照）；
+     站点 cancel 时 guard 直接 cut，defer 从未注册，`res` 也从未绑定。要保护调用**之前**就存在的
+     资源，defer 必须写在调用之前；调用**返回的**资源，取消路径由 callee 负责。
 
 #### 5.6 state 流转总图
 ```
@@ -510,20 +535,21 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
                                           │
                                    继续执行 → 再 @yield → .yielded ...
                                           │
-                                   return → .done（result 指针已直写 payload）
-                                   cancel 终局 → .canceled
+                                   return → .done（正常路径：result 指针已直写 payload）
+                                   cancel 终局 → .canceled（payload 不读；leaf 可能已写入 dead value）
 ```
 
 ### 6. 关键不变量
 1. **yield/resume 严格配对**：多少次 @yield 就多少次 @resume；多 resume = UB（unreachable）
 2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
-4. **结果传递**：无 frame.result 字段——result 指针由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传 caller 槽），callee 最终 return 时 result.* = value；无 result 传 null
+4. **结果传递**：无 frame.result 字段——result 指针由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传 caller 槽），callee 最终 return 时 result.* = value；无 result 传 null。取消的 cut 帧不执行这条 store；leaf 在 canceling 下正常 return 写的值也不可观察（§5.5.6）
 5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.spawning/.resuming 是同步执行中的**瞬态**，
    且都**存留整个 drive**：前者无 payload（首驱，无需接续上下文），后者 = 本次接续上下文（由 resume/cancel
    的 arg 写入，drive 内始终有效）；drive 结束后由**调用点**改写为 .yielded/.canceled/.done
 6. **取消协作式**：canceling 是请求标志，zfn 侧自行清理；终态 .canceled 与 .done 互斥；
-   **“返回什么值”同样协作式** ✓：取消回卷下 callee 写入的结果槽不被读取/消费/defer（见 §5.5.6/§5.5.7）
+   **“返回什么值”同样协作式** ✓：取消回卷下 callee 写入的结果槽不被读取/消费/defer；
+   cleanup 只含 plain defer，errdefer 不跑（见 §5.5.6/§5.5.7）
 7. **地址稳定性**（§4 决策，前瞻）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，
    由提升集全覆盖保证合法程序中不出现（已实施 ✓：按地址派生闭包判定；同 segment 派生访问可留栈、
    跨挂起访问、跨 segment 派生观察和任何逃逸进帧；行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／
