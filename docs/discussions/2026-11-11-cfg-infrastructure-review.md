@@ -1,0 +1,719 @@
+# 跨挂起 CFG 基础设施复核：判据、隐藏 use 与成熟编译器对照
+
+> 记录日期 2026-11-11；对象是 `src/z_lowering.zig` 的 `EmissionOrder`、`SuspensionGraph`、
+> `classifySuspendCrossing`、`driveRootSet`、`LocalAddressFlow`，以及五个消费“跨挂起”判据的放置站点。
+> 本文是复核记录与设计参考，**不作判据**；语义权威是 `docs/z-spec.md`，现行机制在源码注释，
+> 纪律与命名在 `docs/conventions.md`，当前待办在 `docs/open-issues.md`。
+>
+> 本文记录的是“读代码 + 定向探针”的结论，不是全量水线。没有跑 `run-tests`／`run-reject`／
+> `run-unit`／`gates`，不改变现有水线；第 9 节写明编译器指纹与复现命令。
+>
+> 术语沿用 `glossary.md`：**segment** 是发射序 CFG 上不穿挂起点的一段执行；**suspend point** 是
+> 潜在挂起；`zcall` 即使子调用同步完成也切 segment，`@yield` 同时结束 segment 与 drive。
+> 本文不使用无实名的“问题编号”；每一条都按症状与机制命名。
+>
+> **基线**：本文的代码引用、行号与探针读数以 stage3 指纹 `976ec878…` 那一版树为准；复核期间
+> 工作树若出现未提交改动，本文不覆盖那些改动，行号与机制需按当前树重新核对。
+
+## 1. 结论摘要
+
+**核心判据本身是自洽的。** `classifySuspendCrossing` 回答的是 may-crossing（是否存在一条
+从定义到读的路径穿过挂起点），不是“所有路径”问题；因此“取交集”是正确方向，不需要支配关系来
+收紧。`availabilityPoint` 把 `zcall`／`@yield` 的值起点移到续点，`except_ordinal` 扣掉定义自己
+那次挂起，`cut_rows` 剪掉绕回定义的路径，这三条是这条判据成立的关键，代码实现与单测都对得上。
+在 SSA AIR、图与 emitter 同构这两个前提下，我没有找到这个判据会漏判的缺陷。
+
+**但“def-use 基础设施”不完整。** 这套图只记录 `Air.Inst.Index` 之间的显式操作数关系；
+一个值的**真实读取点**如果不在发出它的那条指令上，图与消费它的放置代码就可能对不上。
+本次找到一个阻断级实例：`zcall` 结果直接投递到 `store` 时，store 的目标指针是在 zcall 的
+continuation label 之后读取的，但 `UsersIndex` 把这个 use 记在 store 上，放置代码又把
+`store_filled` 的 store 当成“不是 reader”跳过。结果是合法程序静默错值或 `emit-verify-dominance`
+ICE。第 2 节给复现与机理。
+
+**与成熟编译器相比**，本仓强在“判据单一来源 + 失败方向统一 + 语料/门/维护契约”，弱在
+“通用 CFG 数据流”：没有基本块，没有发射前的支配树，没有全局 liveness，没有 worklist/SCC，
+没有图与 emitter 的边集同构断言。它更像一个专用的、按定义重建的可达性查询器，而不是
+GCC/Clang/LLVM 那种可复用的 CFG 基础设施。第 7 节逐项对照。
+
+**最值得先做的三件事**：
+
+1. 修 `.store` 直投的目标指针问题：只有目标在 continuation 之后仍然可用时才允许直投，否则退回
+   caller-side result slot，并补 `p.*`／`arr[i]`／`s.x` 三类值断言用例。
+2. 给 `buildSuspensionGraph` 加一张 tag → 边规则的机械表/门，禁止新控制流 tag 落进默认
+   `fallThrough`；条件允许时加发射后边集同构断言。
+3. 把挂起点从“一个节点”拆成 pre-suspend／post-resume 两个点，或至少把 use 侧按 post 侧算的
+   保守规则写成明文契约；这是“操作数读多付槽”和“隐式 delivery use 落在哪一侧”的共同根因。
+
+## 2. 阻断级问题：zcall 直投 store 的目标指针是隐藏 use
+
+### 2.1 症状与复现
+
+四个探针（源码见第 9.2 节，位置 `work/tmp/scratch/`）用当前指纹的 stage3 编译：
+
+| 探针 | store 目标 | 结果 |
+|---|---|---|
+| `store-filled-local.zig` | 普通 `var a: u32`，prologue 重定向到 frame slot | `done=42`，正确 |
+| `store-filled-param2.zig` | 参数 `p: *u32` | `done=0 x=0`，**静默错值** |
+| `store-filled-cross.zig` | `arr[1] = zcall ...` | **ICE** `emit-verify-dominance` |
+| `store-filled-field.zig` | `s.x = zcall ...`（局部 struct 字段） | **ICE** `emit-verify-dominance` |
+
+参数版本的运行输出是：
+
+```text
+done=0 x=0
+```
+
+它的未优化 LLVM IR 里，子调用的 hidden result pointer 是 `undef`：
+
+```llvm
+%13 = call fastcc i1 @...idx(..., ptr align 1 nonnull %12, ptr align 1 undef)
+```
+
+数组/字段版本的 `--debug-log z_lowering` 关键行：
+
+```text
+self-check: dangling-operand inst=%43
+verify-operand: candidate_inst=43 candidate_tag=load use_tag=bitcast use_pos=44
+verify-dominance: def_pos=55 use_pos=44 def_block=8 use_block=6
+```
+
+即：spill/参数 load 被放在 **store 的位置**（emitted pos 55），而 `deliveryPtr` 在 zcall 的
+continuation label 之后（pos 44）就读取了它。
+
+### 2.2 机理
+
+相关代码路径（函数名是现名；行号是本次复核时的位置）：
+
+- `buildPlanTables`（`src/z_lowering.zig:11924`）在“就绪”判定里选择 `.store` 直投：
+  `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`（`:9306-9330`）只检查结果类型和
+  `volatile`，**不检查目标指针在 resume 之后是否可用**。
+- `Emitter.deliveryPtr`（`:9671`）对 `.store` 直接返回：
+
+  ```zig
+  .store => |store_inst| dataOf(self.sema, store_inst).bin_op.lhs,
+  ```
+
+  这个读取发生在 `emitChildCall`（`:9815`）的 `emitLabel(continuation_label)` **之后**。
+  也就是说，目标指针的真实 use 点在 zcall 的 post-resume 侧，而不是在 store 指令处。
+- `buildUsersIndex`（`:8090`）把这个 lhs 的 use 记在 **store** 上；`BodyPrologue.readerIsEmitted`
+  （`:12813`）和 `BodyPrologue.placeReads`（`:13125`）又以 `store_filled` 为理由把整个 store
+  当成“不是 reader”跳过。
+- 对参数目标：`rewriteStorage`（`:12556`）只有在存在 prologue load 时才跑 all-uses sweep；
+  `store_filled` 的 store 被 `readerIsEmitted` 跳过，于是没有 prologue load，store 的 lhs 仍是
+  原始 `.arg`；`deliveryPtr` 拿到 `.arg`，backend 把用户参数位置降低成 `undef`。
+- 对派生指针（`arr[i]`、`s.x`）或参数目标：放置层为它们选出的 load（spill load、参数 load 或局部重定向 load）落在**syntactic user**（store，或 store 之后更晚的 reader）处，而 `deliveryPtr` 在 zcall 内部、continuation label 之后就已经读取了 store 的 lhs。于是要么引用尚未定义的 load（`emit-verify-dominance`），要么拿到尚未重定向的 `.arg`/寄存器值（参数版本的 `undef`）。
+- 普通 `var a` 恰好因为 `rewriteStorage` 把 alloc 的所有 use 都重定向到 prologue 的 frame slot
+  pointer，所以能工作。这正好说明问题不是“zcall 结果直投”本身，而是**目标指针是否在
+  continuation 之后仍然可用**。
+
+### 2.3 为什么 verifier 没有拦住参数版本
+
+`checkEmittedBody`（`:10897`）的 `DefinitionVisibility` 检查 emitted body 里可见的 operand def。
+参数目标的 `undef` 不是可见 def，而是 hidden result pointer 的常量/`null` 形态，所以 dominance
+检查看不到它；数组/字段版本的目标是真实 def，才会以 `emit-verify-dominance` 报出来。
+
+这里还暴露出“可见”与“有值”的区别：用户参数的 `.arg` 指令仍然被发射进 emitted body（为了
+backend 的参数序号），它在支配意义上“可见”，但它的值对 backend 来说是 `undef`。`checkEmittedBody`
+检查的是“def 是否可见”，不是“def 是否携带值”。因此 `.arg` 直投能通过可见性检查，却在运行期
+拿到 `undef`。
+
+### 2.4 修法
+
+**最小、符合本仓 fail-closed 纪律的修法：**
+
+> 只有目标指针是 **prologue-stable**（prologue/entry dispatch 之前定义、在 continuation 之后
+> 仍然有效，例如参数 prologue load、frame slot pointer、result pointer）时，才允许 `.store`
+> direct delivery；否则退回 `call_result_slot`（caller-side frame slot），保留 store，让 child 写
+> frame slot，store 在 resume 之后读 frame slot。
+
+这不需要改 CFG。它只需要在 `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult` 增加
+“目标可用性”判据，并在 `callTailShape` 的 `.store_then_ret_load` 判定里同步撤掉不安全的 tail
+shape。
+
+**更激进的修法：**
+
+- 给 zcall 加一条指向 store lhs 的隐式 use 边（`delivery use`），让 `UsersIndex` 知道目标指针在
+  zcall 处被读；
+- 在 continuation label 之后发一条 load，或让 `deliveryPtr` 对 spilled 目标查 frame slot 并在
+  post 侧重新 load；
+- 这实际上就是第 3.2 节的“挂起点 pre/post 分裂”模型，工程量更大。
+
+无论选哪种，都需要补三类回归：
+
+- `p.* = zcall leaf();`
+- `arr[i] = zcall leaf();`
+- `s.x = zcall leaf();`
+
+并且断言值，而不只是“能编译”。当前语料没有覆盖这个形状；`tests/zst-consumer-volatile-store.zig`
+用 `volatile` 恰好把 direct store 关掉了，所以它不能替代这三类钉子。
+
+## 3. 核心判据逐条复核
+
+### 3.1 做对的部分
+
+- **定义自己那次挂起不算**：`availabilityPoint`（`:7240`）把 `zcall`／`@yield` 的值起点移到
+  continuation，`classifySuspendCrossing`（`:7167`）再用 `except_ordinal` 扣掉自己的序号。
+  这符合“值是被那次挂起送来的，不需要再熬过它一次”。
+- **绕回定义的路径必须剪掉**：`ensureScratch`（`:7247`）的 `cut_rows` 在传播时跳过
+  `successor == def_node`，并且 `continuation == def_node` 时不播种。这是对的；否则
+  `load; add_safe` 在循环里会被误判为跨挂起。
+- **不可达读的 fallback 是保守的**：cleanup body 的读不在普通射程内，返回 `forward`／
+  `back_edge`，两者都算跨挂起（`:7188-7202`）。这比“交集为空 ⇒ 同 segment”安全。
+- **`.unknown` 一律算跨挂起**：`availabilityPoint` 返回 null 或 `pos_of` 查不到时，代价是多付
+  帧字节，不会错值。
+- **单测覆盖了几个真正难的边界**：不可达读、witness 在 read 之后、定义在续点、绕回定义剪枝、
+  yield 切环/zcall 不切、drive root 集合（`:7400-7567`）。这些测试质量高于多数生产编译器 pass
+  的单元测试。
+
+### 3.2 挂起点只有“一个节点”：def 侧有续点，use 侧没有
+
+这是最明显的精度缺口：
+
+- `availabilityPoint(def_node)` 只调整了定义侧；use 侧仍然把挂起点本身当成“挂起之后”。
+- 因此 `v = ...; zcall f(v);` 中 `v` 在 zcall 操作数上的读（发生在挂起之前）会被判成跨挂起，
+  多拿一个 spill slot。
+- 这不是安全问题，但在 coroutine-heavy 代码里会系统性地多付帧字节。
+
+更严重的是：**不能简单地把 use 侧的自身序号扣掉**。例如循环里读同一个 zcall 的操作数：
+
+```zig
+while (...) {
+    zcall f(v); // 操作数读在挂起之前
+}
+```
+
+读在挂起之前，但上一轮的挂起仍然把它带到下一轮；简单扣掉会漏掉真实的 loop-carried crossing。
+正确模型是把挂起点拆成 **pre-suspend 节点**和 **post-resume 节点**：
+
+- 操作数读落在 pre；
+- 结果定义落在 post；
+- 挂起边 `pre -> post` 标成“跨挂起”；
+- 回边仍然可以把 post 带回 pre，于是 loop-carried crossing 自然可见。
+
+LLVM/GCC 处理 call/coroutine intrinsic 时就是这种 before/after 点模型。当前实现选择了一刀切的
+保守侧，逻辑上自洽，但应该在注释和 `SuspendCrossing` 文档里写清“use 在挂起点上按 post 侧算，
+是有意的 over-approximation”，而不是让读者以为 `none` 是精确的“读写同段”。
+
+### 3.3 `driveRootSet` / `cycleContainer` 是支配关系的代理，不是支配树
+
+`driveRootSet`（`:7133`）用反向遍历找 drive 入口，`cycleContainer`（`:12895`）用 body-tree
+属主链找最外层循环，再配上 `container_node < root_node` 的发射序比较（`rewriteStorage` 中
+`:12630-12650`）。这套规则是**保守的支配代理**，不是一般意义上的 dominator：
+
+- 多根、无根、root 在 container 之后，一律 fallback 到 prologue；
+- root 在 container 之前则接受，因为路径必然经过 container；
+- 这在结构化控制流下是 sound 的，但会产生不必要的 prologue load。
+
+一个具体的保守形状：reader 在循环体头部之前，root 是循环体后段的 continuation；从 root 回到
+reader 的路径会经过循环头，因此放在 container 的 load 其实会执行；当前规则因为
+`container_node < root_node` 直接 fallback。这是精度损失，不是错值。
+
+值得注意的是，代码里其实已经有一棵**发射后的真正支配树**：`dominatorIntervals`（`:10674`）和
+`checkEmittedBody`（`:10897`）。问题在于它只在扁平体发射之后可用，而放置分析必须在发射之前完成。
+这是一个真实的前后依赖约束，不是实现偷懒。建议把 `dominatorIntervals` 抽成共享设施，在“从
+body tree + plan 标签构造的 block CFG”上复用；至少不要让两套“支配”判断长期分家。
+
+### 3.4 `crossesSuspendBothWays` 的名字比它的行为强
+
+`crossesSuspendBothWays`（`:7226`）的实现是：
+
+```zig
+if (self.classifySuspendCrossing(pos_of, a, b) == .none) return false;
+return self.classifySuspendCrossing(pos_of, b, a) != .none;
+```
+
+它回答的是“两个方向都不是 `.none`”，因此在不同 arm、彼此没有路径的两个读上返回 `true`，进入
+frame。这是保守的、安全的，但名字容易被读成“存在一个挂起把两边都隔开”。更准确的名字应表达
+“no direction holds both”或“both directions are separated”；如果保留现名，注释里要写清这是
+一个合取，不是对称可达性。这个点属于命名/可读性，不是正确性缺陷。
+
+### 3.5 不可达读与 `.unknown` 的保守性是有意的
+
+`classifySuspendCrossing` 在 `use` 不在 `reach` 里时，按发射序返回 `forward`／`back_edge`；在
+`availabilityPoint` 返回 null 时返回 `.unknown`。两者都算跨挂起。这是正确的方向：
+
+- cleanup body 由 cancel arm 进入，没有普通指令可达它；读到的是上一次 segment 留下的存储，
+  不能用“交集为空”判成同 segment；
+- 没有 continuation 的挂起点没有“之后”可言，任何用到它的读都应该保守进帧。
+
+开放问题只在“代价”上：cleanup 读、无 continuation 的 zcall 结果都会多付 frame 字节，但没有
+错值方向。
+
+## 4. 图的保真度与机械校验
+
+### 4.1 `buildSuspensionGraph` 的默认 `fallThrough`
+
+`buildSuspensionGraph`（`:7737`）的 switch 是手写的：
+
+- 容器、`cond_br`、`switch_br`、`br`、`repeat`、`switch_dispatch`、`try`、terminator 各有臂；
+- 其余全部走 `else => fallThrough`。
+
+风险在于：**新增一个控制流 tag，或上游新增一个 tag，默认会变成单后继 fallthrough**。
+`check-body-container-lockstep.py` 只覆盖 container 集合；`check-tag-placement.py` 只覆盖
+emitter 的 tag 放置；`check-terminator-arms.py` 管 no-return 臂。没有门检查
+“`buildSuspensionGraph` 的边规则是否覆盖了所有控制流 tag”。
+
+这会直接导致**漏判**：少一条边，`can_reach_suspend` 和 `cut_rows` 都会少走一条路径，
+`classifySuspendCrossing` 可能回答 `.none`，值留在寄存器/栈上，resume 后读到旧存储。
+`checkEmittedBody` 的 dominance 检查也救不了：如果根本没生成 load，它没有东西可检查。
+
+建议加一个 `check-suspension-graph-arms.py`：
+
+- 从 `Air.Inst.Tag` 枚举全部 tag；
+- 要求每个 tag 属于三类之一：显式边臂、terminator（无后继）、fallthrough（普通指令）；
+- 新增 tag 不在任何一类就构建失败；
+- 进一步可在 Debug 构建里比较 `SuspensionGraph` 的边与 emitted body 的 block successor 关系
+  （允许插入的 guard/label 作为额外路径，但源级后继必须可达）。
+
+### 4.2 设计记录声称的“边集同构断言”没有落地
+
+`docs/discussions/2026-11-09-cfg-reachability-placement.md` 的 §3.5 写：
+
+> 发射完成后把派生边集与实际发射出的 label/branch 序列做一次**同构断言**（Debug 期，
+> `checkEmittedBody` 已经在走 emitted body）……
+
+当前代码里的 `checkEmittedBody` 做的是 operand 可见性/dominance，不是边集同构；它没有把
+`buildSuspensionGraph` 的 successor 集与 emitted body 的 block successor 集做比较。两者的图粒度
+也不同：前者是指令节点，后者是 `z_label` 分出的基本块。因此当前没有“派生图 = 发射图”的机械
+证明，只有“如果 load 放错位置，dominance 会报”的间接保险。
+
+这条设计记录需要与代码同批更新：要么实现同构断言，要么把记录改成“计划中/未实现”，不能保留
+一个读者会当成现有保险的说法。
+
+### 4.3 `checkEmitOrder` 不是 dominance
+
+`checkEmitOrder`（`:3611`）的注释说“true dominance violations go to the verifier”，它自己用的是
+单调 `seen` 集合，是 **use-before-def 的线性检查**，不是支配。真正的支配检查是发射后的
+`checkEmittedBody`（`:10897`）与 `dominatorIntervals`（`:10674`）。
+
+`EmissionOrder` 的注释“the order in which the emitter lays its members down is the only order in
+which a definition dominates its uses”（`:6791`）也把“发射序”说成了“支配”。对合法 SSA AIR 这个
+结论成立，但成立的原因是 SSA + 结构化控制流，不是发射序本身。建议把注释改成“依赖 SSA 支配
+不变量；发射序只用于定位和线性检查”，否则后来的人可能在非 SSA 的过渡形态上误用。
+
+`docs/discussions/2026-11-09-cfg-reachability-placement.md` 的 §4.3 把“支配自检”归给
+`checkEmitOrder`，同样需要改成 `checkEmittedBody`／`dominatorIntervals`。
+
+### 4.4 隐藏 use 清单：不止 store 直投
+
+本仓的维护契约（`docs/z-lowering-maintenance.md` §2.3）已经写明：
+
+> pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`UsersIndex` 只走它认识的载荷。
+> 新原语的隐藏操作数要么进入 `UsersIndex`，要么像 `noteSpawnSiteUses` 一样有专用扫描。
+
+`.store` 直投的目标指针正是一个没有进入 `UsersIndex` 的隐藏操作数：它属于 store 的 payload，
+但读取点在 zcall 的 continuation 之后。按这条契约，它应该有一条 delivery-use 记录或专用扫描；
+当前没有。
+
+同类风险（**代码审读，未逐一复现**）值得一并排查：
+
+- `deliveryPtr` 的 `.store` 分支是本次确认的漏点；
+- `.container`、`.result`、`.dispatch` 的目标是 prologue/entry-zone 材料，通常稳定，但改
+  `valueContainerPtr`／`loopSwitchSlot` 的发射位置时要重新核对；
+- `z_spawn` 的 first-call user args 由 `SpawnSites` 单独收集，地址流有 `noteSpawnSiteUses`；
+  spawn 展开会重建 plan/emission，当前看起来覆盖，但任何“展开后不再重扫”的改动都会重新打开
+  这个口子；
+- `dbg_arg_inline` 的 operand 仍然被 walker 读取，但 emitter 不落指令；这是“visible but not
+  emitted”的另一类，当前由 `readsNothing`／`emitsNothing` 两问分开处理。
+
+### 4.5 建议的机械校验
+
+优先级从高到低：
+
+1. **tag → 边规则表**：新增 `buildSuspensionGraph` 的显式分类门，禁止默认 fallthrough 吞掉新
+   tag。
+2. **delivery use 断言**：对每个 `.store` 直投，检查目标 ref 的定义点支配 zcall 的 continuation
+   标签，或在交付点重新 load；把“prologue-stable”写成可判定的谓词。
+3. **边集同构**：在 Debug 期比较派生 successor 与 emitted block successor；至少断言每个派生边
+   在 emitted body 中存在一条对应路径。
+4. **随机图差分**：对小图暴力枚举路径，对拍 `classifySuspendCrossing`。
+
+## 5. 复杂度与算法
+
+### 5.1 全数组固定点
+
+`ensureScratch` 对每个定义重建 `reach` 和 `cut_rows`：
+
+- `reach`：正向传播，按 `0..node_count` 扫描；
+- `cut_rows`：从所有 continuation 播种，正向传播；
+- `can_reach_suspend`：反向传播，按 `node_count..0` 扫描；
+- 三处都是 `while (changed)` 全数组重复扫。
+
+正确性没问题，但最坏情况是 O(n²·S/64)（长链 + 多个回边时每轮只前进一层）。注释里说
+“the graph holds hundreds of nodes and a handful of suspend points, so repeated sweeps cost less
+than the predecessor table a worklist would need”并不准确：`pred` 表已经为 `driveRootSet` 建好了
+（`:7702-7736`），worklist 不需要额外表。更合适的说法是“当前图规模下全数组扫足够便宜”，而不是
+“worklist 要额外表”。
+
+可以改成：
+
+- 反向传播用 succ 的 worklist（或 SCC 缩点后的 RPO）；
+- 正向传播用 pred 的 worklist；
+- `cut_rows` 对“不可由任何 continuation 到达的定义”直接复用一张全局 `resume_reach` 表，避免
+  每个直线函数都重建。
+
+这不是正确性缺陷，但如果语料里出现大函数/多挂起点，它会成为 pass 的二次方热点。
+
+### 5.2 每个定义重建 `cut_rows`
+
+`ensureScratch` 只按 `def_node` 缓存，换定义就重建。直线代码里没有任何 continuation 能到达
+定义，剪枝其实是空操作；这时重建 `cut_rows` 纯属浪费。可以先用一张节点级
+`resume_reachable` 位集判断“这个定义是否可能被某个 continuation 到达”，不能到达就复用全局表；
+只有可能到达（真正在环上）的定义才重建。
+
+### 5.3 测试夹具复刻了生产算法
+
+`SuspendCrossingFixture`（`:7308`）自己又写了一遍 `can_reach_suspend` 的反向闭包
+（`:7364-7382`）。生产 builder 与 fixture 是两份同构代码；如果以后改播种规则或剪枝规则，很容易
+只改一处。建议：
+
+- 把闭包抽成 `closeCanReachSuspend` 之类的共享函数，fixture 只负责填种子和边；
+- 加一个**随机小图**的差分测试：用暴力枚举路径/DFS 算“是否存在跨挂起路径”，与
+  `classifySuspendCrossing` 对拍。随机图能覆盖手工 fixture 想不到的环、重边、孤立节点、自环。
+
+### 5.4 现有单测的价值
+
+现有单测已经钉住四个最容易写错的边界：
+
+- 不可达读按发射序分 forward/back；
+- witness 在 read 之后 ⇒ `back_edge`；
+- 定义在续点 ⇒ 不继承那次挂起；
+- 绕回定义的路径被剪掉；
+- yield 切环、zcall 不切；drive root 集合。
+
+这些测试应该保留；随机差分是补充，不是替代。
+
+## 6. 命名、注释与代码异味
+
+### 6.1 两个 `ordinal`
+
+`FlatPlan.suspend_ordinal`（`buildFlatPlan`，`:9158` 起，body id 扫描顺序）和
+`SuspensionGraph.ordinal_of`（`:7018` 起，emission order）是**两个不同的序号域**。当前没有交叉
+使用，所以没有功能 bug；但两者都叫 `ordinal`，而 glossary 里 `suspend_ordinal` 指运行期 pc
+序号。只要有人把 `graph.ordinal_of` 当成 plan 的 `suspend_ordinal` 用（例如打印、做 dispatch
+表的 key），就会错。
+
+一个具体例子：
+
+```zig
+zfn f() void {
+    blk: {
+        zcall a();
+    }
+    zcall b();
+}
+```
+
+plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先下降进 `blk` 的 child body，
+得到 `[a, b]`。两个顺序不同，但都叫 `suspend_ordinal`/`ordinal_of`。
+
+建议把图侧命名为 `graph_suspend_index`／`row_bit`，或在构造时直接使用 plan 的 ordinal，并在注释
+里写明两个序号的来源不同。这是命名规范 §8.1 “一个概念一个词”的直接违反。
+
+### 6.2 `store_filled` 的不对称跳过
+
+- `analyzeSpills`（`:8130`）会跳过 `emitsNothing`，但**不**跳过 `store_filled`；
+- `placeReads`（`:13125`）两者都跳过；
+- `readerIsEmitted`（`:12813`）两者都跳过。
+
+`buildPlanTables` 在 `buildEmissionOrder` 之前就已经填好了 `store_filled`（`:13507` 对
+`:13533`），所以 `analyzeSpills` 运行时表是存在的；它只是没有拿到 `PlanTables`。旧讨论档说
+“`analyzeSpills` 在计划表建好之前跑，看不到那张表”，这个说法对当前调用顺序不准确，需要同批
+修正。
+
+更重要的是：`store_filled` 是“这条 store 不落指令”的事实，不是“这条 store 不读任何值”的事实。
+它的 **rhs**（call result）确实由 child 直接写；它的 **lhs**（目标指针）仍然在 `deliveryPtr`
+里被读。当前把一个 per-instruction 的代码生成事实当成 per-operand 的读事实，是这次阻断级问题
+的直接原因。
+
+### 6.3 `emitsNothing` 过滤不一致
+
+`zInstResultReadsStayInSegment`（`:8794`）和 `valueContainerReadsStayInSegment`（`:8887`）没有
+跳过 `emitsNothing` 的 user；`analyzeSpills`／`placeReads` 跳过了。一个被 emitter 丢掉的
+`dbg_var_*` 记录，如果在挂起之后读了一个 zcall 结果/容器结果，会把它判成跨挂起并多要一个 frame
+slot（然后 `placeReads` 又跳过它，load 也不会发）。这是浪费，不是错值；但它违反了“五个站点共用
+同一判据”的设计叙述。建议统一过滤，或者在函数注释里明确“这个站点故意把 dropped record 算作
+reader，因为……”。
+
+### 6.4 `deliveryPtr` 的注释是未检查的前置条件
+
+`deliveryPtr` 的 `.store` 分支注释写：
+
+> Read now, not at plan time: the prologue has redirected this destination at a frame slot or the
+> caller's result location, and the child writes straight there.
+
+这句话描述的是一个**前置条件**，但代码没有检查它。普通 `var a` 成立；参数、派生字段、数组元素
+不成立。注释应该改成“要求目标在 continuation 之后仍然可用；否则必须在 plan 阶段退回 slot”，
+并把检查放到 `targetAcceptsCalleeResult` 或 `buildPlanTables`。
+
+### 6.5 `readerIsEmitted` 的“not a reader”说法
+
+`readerIsEmitted` 的注释说：
+
+> Debug records and stores a child already filled are dropped by the emitter, so a load placed
+> before them would run without being read.
+
+对 `store_filled` 的 **结果值** 成立；对 **目标指针** 不成立。目标指针的 use 被 `deliveryPtr`
+移到了 zcall 的 post 侧，而 helper 只问“这条 user 指令是否发射”，没有问“这个 operand 的真实
+读点在哪里”。建议把 helper 的名字/注释收窄为“这条指令本身不落代码”，并在调用点区分 operand。
+
+### 6.6 `crossesSuspendBothWays` 的命名
+
+见 §3.4。名字读起来像“两个方向都有挂起”，实现是“两个方向都不是 none”。保留名字可以，但注释
+要明确“这是合取，不是对称可达性；不同 arm 的两个读也会命中”。
+
+### 6.7 `can_reach_suspend` 的性能理由已过时
+
+注释说 worklist 需要一张 predecessor 表；`pred` 表已经存在（`buildReverseEdges`，`:7702`）。
+建议把理由改成“当前图规模下全数组扫更简单”，不要说“worklist 需要额外表”。否则后来的人会按
+一个错误的前提保留二次方实现。
+
+### 6.8 `checkEmitOrder` 与 `EmissionOrder` 的支配措辞
+
+见 §4.3。`checkEmitOrder` 是 use-before-def 的线性检查；`EmissionOrder` 的“the only order in
+which a definition dominates its uses”应改成“SSA 不变量 + 发射序定位”。这是文档精度问题，
+但会直接影响后来人对“能不能依赖这张图做支配判断”的判断。
+
+### 6.9 `SuspendCrossingFixture` 的重复闭包
+
+见 §5.3。两份同构代码是测试漂移的温床；共享闭包或随机对拍都能解决。
+
+## 7. 与 GCC / Clang / LLVM 的对照
+
+| 维度 | 本仓 | LLVM / GCC / Clang |
+|---|---|---|
+| CFG 形态 | 指令级 emission-order 图，无基本块 | 基本块 CFG，entry/exit，结构化/非结构化都支持 |
+| 支配关系 | 放置期用 root-set/container 位置代理；发射后有真 dominator tree | `DominatorTree` / `PostDominatorTree` 是基础设施，放置/liveness 共用 |
+| 活跃性 | 按定义重建的 reach + cut 位集，5 个站点手工消费 | 全局 live-in/live-out、`LiveIntervals` 或等价数据流 |
+| 挂起点建模 | 单节点，def 侧移到续点，use 侧保守 | call/intrinsic 的 before/after 点，跨 call 活跃性精确 |
+| 迭代算法 | 全数组 `while changed` | worklist / SCC / RPO，通常接近线性 |
+| 机械校验 | 有 operand/container/placement 门；图边集无门 | verifier、pass 单测、随机 CFG 测试、`-verify` 类工具 |
+| 失败方向 | 明确偏保守（frame 字节换安全） | 同样偏保守，但通常有更精确的 liveness 减少代价 |
+
+更具体地说：
+
+- **LLVM**：`CoroSplit`／`CoroFrame` 建立在 `DominatorTree`、`LoopInfo`、
+  `LivenessAnalysis`／`LiveIntervals` 之上；挂起点是 call/intrinsic，值的 live range 跨 call
+  时会进入 coroutine frame。它的 frame 是一个 alloca 容器，布局由通用分析驱动，不需要为本 pass
+  的固定版式做专用查询。
+- **GCC**：`dominance_info`、`loop` 结构、`df`／live 分析是通用基础设施；coroutine 展开复用
+  这些结构，不需要在 pass 内手写“哪条边算回边”。
+- **Clang**：`CodeGenFunction` 的 `DominatorTree`、`CoroutineFrameBuilder` 与 Itanium C++ ABI 的
+  `eh_state.stores`（live across landing pad）共享同一套 CFG/支配判断；`isPotentiallyReachable`
+  这类查询也是现成的。
+
+本仓的取舍有明确理由：帧版式必须在扁平化之前定稿，而扁平体需要帧；这是一个真实的前后依赖
+约束（见 `2026-11-09-cfg-reachability-placement.md` §3.1）。所以不能简单地说“应该改成 LLVM
+那样”。但可以借鉴的是：
+
+- 把“支配/活跃性”做成共享分析，而不是每个站点手写；
+- 把 call/suspend 建成 before/after 两个点；
+- 用 worklist/SCC 代替全数组固定点；
+- 给图与 emitter 加机械一致性检查。
+
+**结论上的分寸**：作为“扁平化之前回答跨挂起 may-liveness”的专用分析，本仓的实现是合理的；
+作为“CFG 基础设施”，它还没有达到成熟编译器的通用性、精度和鲁棒性。本次阻断级问题不是
+`classifySuspendCrossing` 的集合运算错了，而是 def-use 图漏掉了 zcall 直投 store 时目标指针的
+真实 use 点。这说明当前最大的风险不在“相交判据”，而在“图的节点和 use 位置是否覆盖了 emitter
+真正读取的值”。
+
+## 8. 改进顺序
+
+1. **先修阻断级问题**：给 `.store` direct delivery 加“目标在 continuation 后可用”的前置条件；
+   不可用就退回 caller-side frame slot 并保留 store。补 `p.*`／`arr[i]`／`s.x` 三个值断言用例；
+   同步检查 `callTailShape.store_then_ret_load` 的 cancel guard 省略是否仍然成立。
+2. **给 `buildSuspensionGraph` 加边集门**：每个 `Air.Inst.Tag` 必须被显式分类为 fallthrough /
+   terminator / 显式边；新增 tag 不能在默认臂里静默通过。若成本允许，加发射后边集同构断言。
+3. **把挂起点拆成 pre/post 节点**（或至少把 use 侧的保守规则写成明文契约）：这能同时解决
+   “zcall 操作数多付槽”和“隐式 delivery use 该落在 post 侧”的建模问题。
+4. **把固定点换成 worklist/SCC**，并给“无 continuation 可达”的定义复用全局 `resume_reach`，
+   避免每个直线函数重建 `cut_rows`。
+5. **加随机差分测试**：小图暴力对拍 `classifySuspendCrossing`，覆盖手工 fixture 之外的环/重边/
+   孤立节点。
+6. **命名与文档**：区分 plan ordinal 与 graph ordinal；统一 `emitsNothing` 过滤；把
+   `checkEmitOrder` 和 `EmissionOrder` 注释里的“dominance”改成“SSA 支配不变量 + 发射序检查”；
+   修正 `deliveryPtr`／`readerIsEmitted`／`store_filled` 的注释与旧讨论档。
+
+## 9. 复现材料
+
+### 9.1 编译器与水线
+
+本次使用的 stage3：
+
+```text
+build/stage3/bin/zig
+build/stage3/.source-stamp = 976ec878946dc18600aa694d830b3a1255fb6f583670d042d8e0743702ce608d
+```
+
+用 `source work/tools/lib/source-stamp.sh; zig_co_source_fingerprint "$PWD"` 复核，指纹相同。
+本次只跑定向探针，没有跑全量矩阵；不把探针结果当水线，也不声称 `run-tests`／`gates` 已通过。
+复核结束后工作树若继续改动 `src/z_lowering.zig`，本文的行号与“当前代码”判断都需要按新树重读；
+探针只能证明 `976ec878…` 那一版 stage3 的行为。
+
+### 9.2 探针源码
+
+以下文件放在 `work/tmp/scratch/`（该目录是手工 scratch，脚本不读取也不清理；正式处理后可删除）。
+
+`store-filled-local.zig`（对照：普通 local）：
+
+```zig
+const std = @import("std");
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+zfn idx(v: u32) u32 { _ = @yield(); return v; }
+zfn store_local() u32 {
+    var a: u32 = 0;
+    a = zcall idx(42);
+    return a;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const t = try @spawn(alloc, store_local, .{});
+    while (t.state == .yielded) @resume(t, .{});
+    std.debug.print("done={d}\n", .{t.state.done});
+}
+```
+
+`store-filled-param2.zig`（静默错值：参数目标）：
+
+```zig
+const std = @import("std");
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+zfn idx(v: u32) u32 { _ = @yield(); return v; }
+zfn store_param(p: *u32) u32 {
+    p.* = zcall idx(42);
+    return p.*;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    var x: u32 = 0;
+    const t = try @spawn(alloc, store_param, .{&x});
+    while (t.state == .yielded) @resume(t, .{});
+    std.debug.print("done={d} x={d}\n", .{ t.state.done, x });
+}
+```
+
+`store-filled-cross.zig`（ICE：数组元素目标）：
+
+```zig
+const std = @import("std");
+
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
+
+zfn idx(v: u32) u32 {
+    _ = @yield();
+    return v;
+}
+
+zfn store_through(arr: []u32) u32 {
+    arr[1] = zcall idx(42);
+    return arr[1];
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    var storage = [_]u32{ 0, 0, 0 };
+    const t = try @spawn(alloc, store_through, .{storage[0..]});
+    while (t.state == .yielded) @resume(t, .{});
+    if (t.state.done != 42) return error.BadResult;
+    std.debug.print("ok: {d}\n", .{storage[1]});
+}
+```
+
+`store-filled-field.zig`（ICE：局部 struct 字段目标）：
+
+```zig
+const std = @import("std");
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+zfn idx(v: u32) u32 { _ = @yield(); return v; }
+const S = struct { x: u32, y: u32 };
+zfn store_field() u32 {
+    var s: S = .{ .x = 0, .y = 0 };
+    s.x = zcall idx(42);
+    return s.x;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const t = try @spawn(alloc, store_field, .{});
+    while (t.state == .yielded) @resume(t, .{});
+    std.debug.print("done={d}\n", .{t.state.done});
+}
+```
+
+### 9.3 构建与运行命令
+
+```bash
+cd /home/zfl9/zig-co
+
+rm -rf work/tmp/scratch/zig-local work/tmp/scratch/zig-global
+ZIG_LOCAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-local" \
+ZIG_GLOBAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-global" \
+build/stage3/bin/zig build-exe \
+  work/tmp/scratch/store-filled-param2.zig \
+  -femit-bin=/tmp/store-filled-param2
+
+/tmp/store-filled-param2
+# 输出：done=0 x=0
+```
+
+带 lowering 日志：
+
+```bash
+ZIG_LOCAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-local" \
+ZIG_GLOBAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-global" \
+build/stage3/bin/zig build-exe \
+  work/tmp/scratch/store-filled-cross.zig \
+  -femit-bin=/tmp/store-filled-cross \
+  --debug-log z_lowering
+```
+
+带未优化 LLVM IR：
+
+```bash
+ZIG_LOCAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-local" \
+ZIG_GLOBAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-global" \
+build/stage3/bin/zig build-exe \
+  work/tmp/scratch/store-filled-param2.zig \
+  -femit-bin=/tmp/store-filled-param2 \
+  --verbose-llvm-ir > /tmp/param2.ll 2>&1
+```
+
+### 9.4 关键日志与 IR
+
+参数版本的 IR：
+
+```llvm
+%13 = call fastcc i1 @...idx(..., ptr align 1 nonnull %12, ptr align 1 undef)
+```
+
+数组/字段版本的 lowering 日志：
+
+```text
+self-check: dangling-operand inst=%43
+verify-operand: candidate_inst=43 candidate_tag=load use_tag=bitcast use_pos=44
+verify-dominance: def_pos=55 use_pos=44 def_block=8 use_block=6
+failure: emit-verify-dominance use_tag=bitcast block=6
+```
+
+## 10. 与既有记录的关系与待回写
+
+本文不修改既有活文档的结论；以下三处需要后续同批处理：
+
+1. `docs/discussions/2026-11-09-cfg-reachability-placement.md` §3.5 的“发射后边集同构断言”
+   目前没有落地；`checkEmittedBody` 做的是 dominance/可见性，不是边集同构。要么实现断言，要么
+   把记录改成“计划中”。
+2. 同一档 §4.3 把“支配自检”归给 `checkEmitOrder`；真正的支配检查是
+   `checkEmittedBody`／`dominatorIntervals`，`checkEmitOrder` 只是线性 use-before-def 检查。
+3. `docs/open-issues.md` 的“`readerIsEmitted` 跳过 `store_filled`：它们不是会执行的 reader”
+   需要按 operand 拆分：结果值确实不是 reader，目标指针在 `deliveryPtr` 处仍然是 reader。
+   同时，`docs/discussions/2026-10-26-promotion-and-spill-on-demand.md` 里“`analyzeSpills` 看不到
+   `store_filled`”的说法，需要按当前调用顺序修正为“表已存在但分析没有拿到 `PlanTables`”。
+
+`docs/z-lowering-maintenance.md` §2.3 的隐藏操作数规则已经覆盖了这条问题的判据；修复时把
+“直投 store 的目标指针”作为该规则的又一个实例写进维护档，并按测试纪律补值断言钉子。
