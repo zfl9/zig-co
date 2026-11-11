@@ -358,6 +358,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   `memory(argmem: …)`、`nocapture`、逐参 `readonly`／`writeonly`、内联结果一律看不见——
   于是“LLVM 什么都不敢动”这类结论会被推出来，而它只是读错了文件。
   拿优化面读数前先看这条。
+- **隔离 LLVM 实验用系统 `opt`**（本仓不附带，与 stage3 同代，如 `opt-20`）：手改
+  `--verbose-llvm-ir` 的未优化 IR 副本，两边都过 `opt -passes='default<O3>'`，差异只能来自手改。
+  `opt` 不是编译路径：验证 fork 源码必须走 `./work/build.sh`。
 - 取证插桩统一 env 开关，仅 env 开启时打印，收口前 grep 确认 0 残留；
   插桩清理本身要过全量矩阵。TEMP 调试打印破案后必删；报案时贴“症状→抓手”而非原始 log 堆砌。
 - 编译期 crash 先补探针（`tests-probe/`）复现再修根因，不许凭猜测下刀。
@@ -602,7 +605,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 帧内存储槽 | `slot`（`local_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`reportPlacementCounts`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）；`location` 只指放置解析出的地址 |
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
-| def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifySuspendCrossing` 的四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法；两向查询叫 `crossesSuspendBothWays`） |
+| def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifySuspendCrossing` 的四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法；两向查询叫 `crossesSuspendBothWays`）、`AcrossSuspend`／`LiveAcrossSuspend`（介词短语不是名词，喂不出四态；`across` 是上游谓词位，`live` 会假指 liveness） |
 | 单函数 lowering 的计划会话 | `PlanSession`（局部量 `session`：持有 body tree、flat plan、emission order、graph） | `PlanRun`（旧名）；`run`（已退役，见上一行）；`segment` 是放置单位，不是会话 |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |
@@ -629,7 +632,8 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
   `_pos` 是列表位置，`_count` 是计数、`_len` 是长度。索引槽不要写成过去分词（`z_ctx_validated`
   读起来像布尔；布尔才用 `is_`/`_failed` 形态）。
 - **动作**：`find*` 只查、`locate*` 返回 `InstLoc`（body + 位置）、`emit*` 追加 AIR、`expand*` 把 z 指令
-  展开成普通 AIR、`rewrite*`/`redirect*` 原位改操作数。定位族服务任意 AIR 指令（spawn 的 alloc、
+  展开成普通 AIR、`rewrite*`/`redirect*` 原位改操作数；`arm` 只给 CFG 分支臂（`emitCondBrArm`／`emitTryArm`），
+  控制流路径的注释用 **path**。定位族服务任意 AIR 指令（spawn 的 alloc、
   inner `.call`、用户实参也走 `locateInstBody`），所以 `InstLoc`/`locateInstBody`/`spliceAtLoc` 不挂
   `z`/`pseudo`；只有确实只接收 z 指令的参数/局部量才叫 `z_inst`。动词与动作不符，读者就会在错的地方找代码。
 - **角色**：名字里的名词要与实际角色一致。判据是把它读回代码：只靠名字能不能选对字段、类型、分支。
@@ -856,7 +860,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
   文件里再抄一份，就是一本手工维护的第二本账，下次编辑就开始过期。
 - **相对时间**：“昨晚”“上次”“目前这版”——比日期更糟，一周后完全无法还原。
 - **变更叙述**：“2026-09-22 重测，`.rejected` 通道退役，最后 5 个 `unreachable` 改成 `abortCompilation`”
-  ⇒ 它们是 git log 的条目与 `docs/closed-issues.md` 的判词，不该穿过两份账。
+  ⇒ 它们是 git log 的条目，不该写进任何文件。
 
 **三种日期例外（只有这三种）**：
 

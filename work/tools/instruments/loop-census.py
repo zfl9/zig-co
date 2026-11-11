@@ -65,7 +65,7 @@ Blind spots, by construction:
     the answer is about the Debug pipeline, not about what ships;
   * the dispatch-switch signal is the pre-optimization shape; on the optimized module the ABI
     triple alone identifies candidates (above);
-  * `opt` is the system LLVM, not the one inside the compiler (`docs/open-issues.md` §4), so a loop
+  * `opt` is the system LLVM, not the one inside the compiler, so a loop
     analysis difference between the two would show up here and not in a build.
 """
 

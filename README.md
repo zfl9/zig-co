@@ -11,7 +11,8 @@
 ## 状态与判据
 
 出厂判据 = spec 的 §5.1 第 7 条：**零拒绝（窄拒绝清单除外）+ Debug/ReleaseFast/ReleaseSmall 三档行为一致**。
-当前水线与剩余工作维护在 `docs/open-issues.md`，已关闭的判词与重开判据在 `docs/closed-issues.md`；
+当前水线与剩余工作维护在 `docs/open-issues.md`，“已评估、不做”的裁定与重开判据在 `docs/closed-issues.md`；
+已关闭实现的判词写在 `docs/z-spec.md`、源码注释与测试里。
 本文不复制数字，避免第二份会过期的状态。
 
 后端：**仅 LLVM**（自研机器码后端已移除，C 后端只用于 bootstrap）。尚未打 tag；出厂判据见
@@ -87,7 +88,7 @@
 |---|---|
 | 写 z 代码，或查哪些形状会被编译期拒绝 | `docs/z-guide.md` |
 | 看语言与 ABI 的**定义**（最高判据） | `docs/z-spec.md` |
-| 看**现在**的状态与剩余工作 | `docs/open-issues.md`（open）；已关闭的判词看 `docs/closed-issues.md` |
+| 看**现在**的状态与剩余工作 | `docs/open-issues.md`（open）；已评估、不做的方向看 `docs/closed-issues.md` |
 | 看 fork 相对上游的完整差异 | `docs/fork-divergence.md` |
 | 参与开发前读纪律 | `docs/conventions.md` |
 | 看性能数字（帧字节 / 指令数）与复现命令 | `docs/perf-baseline.md` |

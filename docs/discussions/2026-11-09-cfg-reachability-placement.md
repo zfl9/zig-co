@@ -3,11 +3,11 @@
 > 记录日期 2026-11-09；对象是 `src/z_lowering.zig` 的 `EmissionOrder`、改造前的 `useIsLoopCarried`、
 > `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`LocalAddressFlow`，以及
 > 五个消费「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**；语义权威是
-> `docs/z-spec.md`，判词与重开判据在 `docs/closed-issues.md`，纪律与命名在
-> `docs/conventions.md`，当前待办见 `docs/open-issues.md`。
+> `docs/z-spec.md`（现行规则都在这里与源码注释），已评估、不做的方向在
+> `docs/closed-issues.md`，纪律与命名在 `docs/conventions.md`，当前待办见 `docs/open-issues.md`。
 >
-> 本文的落地结论要回写到拥有它的地方：机制进 `src/z_lowering.zig` 的注释，判词进
-> `closed-issues.md`，读数进 `perf-baseline.md`。讨论档不承载规则正文。
+> 本文的落地结论要回写到拥有它的地方：机制进 `src/z_lowering.zig` 的注释，规则进 `z-spec.md`，
+> 读数进 `perf-baseline.md`。讨论档不承载规则正文。
 >
 > **术语**：本文的 **segment** 指发射序 CFG 上不穿挂起点的一段执行（现行判据的单位）；
 > **segment number（段号，`seg_of`）** 指退役的线性近似（一条指令之前有几个挂起点）。
@@ -323,9 +323,8 @@ tracked .address --br--> block_inst 成为 .carrier
 
 block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tree 里。要让「世界无 suspend」
 这条论证成立，必须知道 callee 是否把指针存下来——这是跨过程逃逸分析，callee 可能是
-`anytype` 实例、虚表、函数指针、`extern`。`z-spec.md` 已把「地址发布给看不见的持有者」定为
-语义边界（`closed-issues.md` 的「局部地址放置」条写明了重开判据是 spec 被改），所以 A 类
-维持 fail-closed，不做摘要。
+`anytype` 实例、虚表、函数指针、`extern`。`z-spec.md` §3.1 与 §6.7 第 8 条已把「地址发布给看不见的持有者」定为
+语义边界，所以 A 类维持 fail-closed，不做摘要。
 
 ## 8. 实施计划
 

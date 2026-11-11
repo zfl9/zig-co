@@ -1,7 +1,7 @@
 # `z_lowering.zig` 维护契约
 
 > **地位**：pass 扩展步骤的活文档。它回答“新增或修改 lowering 时必须同步哪些表、注释、门和测试”，
-> 不改语言语义，也不复制判词。语义权威是 `z-spec.md`，关闭判词与重开判据在 `closed-issues.md`，
+> 不改语言语义，也不复制判词。语义权威是 `z-spec.md`，“不做”的方向与重开判据在 `closed-issues.md`，
 > 纪律与命名在 `conventions.md`，当前待办在 `open-issues.md`。
 >
 > **边界**：`port-checklist.md` 管“把上游拉过来时怎么核对”，`fork-divergence.md` 管“相对上游改了哪些

@@ -320,7 +320,7 @@ IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首�
 | 头 −8 B（`alloc_align: u16`）折算 | 请求 38.76；二次幂 **52.33**（−18.5 B）；glibc **54.64**（−5.4 B） |
 
 **读法**：均帧 14.9 B 不是每任务成本；头 −8 的收益在单线程 glibc 口径是 **5.4 B/任务**，在 smp 的二次幂类
-才是 18.5 B —— spec 成本按前者评估；u16 已落地，判词见 `docs/closed-issues.md`，实际读数见 §2.18。相较 2026-10-27 的读数
+才是 18.5 B —— spec 成本按前者评估；u16 已落地，规则见 `z-spec.md` §2，实际读数见 §2.18。相较 2026-10-27 的读数
 （12,207 B / 993 帧，语料 558），组和 12,207 → 12,668、帧数 993 → 1,091，差来自语料增长（558 → 633 例）
 与放置改动的累积；两个读数不可混比。
 
@@ -626,9 +626,9 @@ drive 一条序言 load）；`param-cleanup-load` 的 `reader_count` 与 `param-
 这是**诊断与静态频率**的修正，没有墙钟配对读数。
 
 **钉子**：`tests/zfn-param-cleanup-multi-root.zig`；门 `zfn-param-load` 的 `cleanup-entry` pin；
-`redirectRead` 的 `alwaysAssert`（`UsersIndex` 报出的 reader 必须确实持有被重定向的值）；机制见
-`docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md` §4.2，判词见 `closed-issues.md`
-的「序言 all-uses sweep 排在全部放置之后」。
+`redirectRead` 的 `alwaysAssert`（`UsersIndex` 报出的 reader 必须确实持有被重定向的值）；顺序契约见
+`z-lowering-maintenance.md` 的 `rewriteStorage` 条目，机制见
+`docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md` §4.2。
 
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）

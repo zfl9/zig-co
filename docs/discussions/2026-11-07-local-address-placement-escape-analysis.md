@@ -2,7 +2,7 @@
 
 本文解释 `LocalAddressFlow` 的地址流：一个 `.alloc` 局部能否留在原生栈，取决于它的地址
 有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。语义规则在 `docs/z-spec.md` §3.1，
-判词与回归钉在 `docs/closed-issues.md` 的「局部地址放置」条；跨挂起可达性本身
+回归钉在 `tests/local-{derived-address,drive-arg}-*.zig` 与门 `local-address-reach`；跨挂起可达性本身
 （`SuspensionGraph.classifySuspendCrossing`）见 `docs/discussions/2026-11-09-cfg-reachability-placement.md`，
 本文只讲地址流这一半。
 
@@ -343,7 +343,7 @@ while (round < 4) : (round += 1) {
 6. **carrier 只有一位**：不记录字段号，嵌套聚合与动态下标饱和为“任意”状态，只影响精度，
    不影响安全性。
 
-当前读数见 `docs/perf-baseline.md` §2.19；水线见 `docs/open-issues.md` §5。
+当前读数见 `docs/perf-baseline.md` §2.19；水线见 `docs/open-issues.md` §2。
 
 ## 源码锚点
 
@@ -353,5 +353,5 @@ while (round < 4) : (round += 1) {
   `UsersIndex`、`buildUsersIndex`、`SlotLayout.init`、`reportPlacementCounts`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。
-* `docs/z-spec.md` §3.1、§6.7 第 8 条；`docs/closed-issues.md` 的「局部地址放置」条；
+* `docs/z-spec.md` §3.1、§6.7 第 8 条；
   `work/tools/gates/check-local-address-reach.py`。

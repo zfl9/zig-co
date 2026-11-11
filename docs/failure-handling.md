@@ -64,6 +64,11 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 | 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`checkEmittedBody` 的走查未建模（unmodeled）是 `shape.instruction`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
+**用户报文的写法**：同一类“这里不允许”统一成 `is not allowed in/outside …`；带主语与单复数
+（`@spawn args: expected 1 argument, found 2`），args／target 还带 found 类型；递归拒绝补 note：
+子帧按值内联进父帧，环需要无限帧类型。守卫入口逐字传整句（`zFnScopeTopOrFail`），守卫清点
+才看得见它们。
+
 `abortCompilation` 是唯一的 always-on、`noreturn` 出口；`alwaysAssert` 失败时转到它，
 `debugAssert` 只是 `std.debug.assert` 的别名，不承担安全网。没有独立的 gate 门面：
 “gate 已经保证不可能”这一层语义只写在具体报文里，值位置由 `abortCompilation` 直接承担。
@@ -441,6 +446,9 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
   联合，也不保留兼容别名。
 - `Zcu.SemaError!T` / `!?T`：可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的
   `AnalysisFail`，绝不是形状不匹配（形状走 `FailureOr.failure`）。这里的 `?T` 仍按上一条解释。
+  操作数走查的 `ok = false` 只回答程序形状；四条 visit 返回 `SemaError!VisitResult`，caller 先 `try`
+  后判 `ok`。没有能驱动走查的 Sema 级夹具来测 `failing_allocator` 路径，OOM 通道由类型系统与
+  调用顺序保证。
 - `!bool`：可失败谓词。
 - `void` / `!void`：过程（不可失败/可失败）。
 - `abortCompilation`：`noreturn`，不是返回值，也不是可恢复的 error；只用于编译器自己的不变量。

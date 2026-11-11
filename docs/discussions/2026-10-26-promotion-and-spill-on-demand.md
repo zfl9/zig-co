@@ -97,8 +97,8 @@ needs_slot = true;
 ```
 
 `@spawn` 的首驱是普通子调用（`appendChildCallInst`，callee = task head 里存好的擦除入口），不是 `z_call`，
-所以 `EmissionOrder` 不需要 spawn 特例；每条 `z_call` 都是源级挂起点。首驱的形状与判词在 `closed-issues.md`
-的「`@spawn` 首驱的伴生 `zcall` 与全参 call」一行。
+所以 `EmissionOrder` 不需要 spawn 特例；每条 `z_call` 都是源级挂起点。形状见 `Air.ZSpawn.first_call`
+的注释。
 
 段号 = 严格在它之前的挂起点数（`EmissionOrder.record`）：
 
@@ -333,7 +333,7 @@ _ = @atomicLoad(u32, &x, .monotonic);                 => address_escape
 
 这条规则与段无关：即使整个 zfn 没有挂起点，发布过地址的 local 也照样进帧；测试头把它写成
 "taking the address is itself the promotion condition"。把这条换成按真实跨段访问判定的逃逸/别名
-分析是优化，不改语义；判词见 `docs/closed-issues.md` 的「局部地址放置」。
+分析是优化，不改语义；现行判据见 `z-spec.md` §3.1。
 
 ### 每一条在防什么
 
@@ -639,8 +639,8 @@ spills-placement.frame_bytes = frame-bytes: spills
 | 0 或 1 个本地槽的 body | 398 / 494（**80.6%**） | 81.6% |
 
 **结论：槽位复用不做**——上界已 <1 B/帧，真实收益更小（生命周期重叠、大小/对齐兼容只会继续压缩），
-八成 body 连共享机会都没有。判词与重开判据在 `docs/closed-issues.md` 的「槽位复用
-（`locals`／`spills` 共享槽）」行；本文不重开论证。
+八成 body 连共享机会都没有。重开只认语料出现大宗“多槽且槽宽差异大”的 body（新应用面带来的常态形状），
+不是更细的读数。
 
 ### 6.6 钉子
 
@@ -664,7 +664,7 @@ spills-placement.frame_bytes = frame-bytes: spills
   "大赚"，它只在单段 local 上省字节；`loop_carried` 在抽样里占多数，说明"循环里的 local 基本都
   不驻留"是真实形状。
 - **`address_escape` 的旧目标面（已落地）**：2026-11-04 的 93 行 / 77 例是旧判据的读数；
-  2026-11-07 的地址闭包已落地，判词见 `docs/closed-issues.md` 的「局部地址放置」；2026-11-09 的
+  2026-11-07 的地址闭包已落地，现行规则见 `z-spec.md` §3.1；2026-11-09 的
   CFG 判据把 `different_segment`／`loop_carried` 合并为 `crosses_suspend`。本文第 3 节是历史记录，
   现行规则见 `z-spec.md` §3.1 与 `LocalAddressFlow`。
 - **spills 的比率低是分母的性质，不是"没有工作"**：`total` 包含所有寄存器值定义，绝大多数本来

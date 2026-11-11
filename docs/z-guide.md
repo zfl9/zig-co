@@ -241,5 +241,5 @@ drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 
 ## 8. 参考
 
 `docs/z-spec.md`（spec ✓ 权威）· `docs/glossary.md`（术语 ✓）· `docs/open-issues.md`（当前待办与水线 ✓）·
-`docs/closed-issues.md`（已关闭问题的判词与重开判据 ✓）·
+`docs/closed-issues.md`（已评估、不做的方向与重开判据 ✓）·
 `tests/`（可跑的形状库 ✓）· `tests-reject/`（拒绝清单 ✓）。

@@ -51,8 +51,8 @@ zfn name(params) T { body }
 - **UserRet 必须在 spawn 点可解析**：UserRet 参与 ABI（`DriveStatus`）与帧布局（§2 的 root frame 尾随、§5.1 的
   spawn 分配式）。显式错误集声明时即定；**推断错误集（`!T`）亦支持**（具体与泛型）：
   具体函数在声明处登记，泛型函数每实例各拥其集，spawn 点按需 resolve 并按 coercion 判定
-  Result 一致；解不出的集响亮失败，不进 codegen。设计细节见 `docs/closed-issues.md` 的
-  「zfn 推断错误集」行。
+  Result 一致；解不出的集响亮失败，不进 codegen。设计细节见 `Sema` 的 inferred UserRet shadow
+  注册路径与 `Zcu.zfn_user_ret_types` 的注释。
 - 分类约束（z 元素间）：
   - **compositor**：含 `zcall`（无 `@yield`）
   - **leaf**：含 `@yield`（无 `zcall`）
@@ -69,8 +69,7 @@ zfn name(params) T { body }
 > switch payload 保留；不引入 `blockaddress`/`indirectbr`，lowered zfn 仍可内联。上游普通 fn 的同一
 > 指令仍由后端按原生 case block ＋ jump table/switch 发射，不受影响。纯 VM dispatch（无
 > suspend/zcall）应写普通 fn：zfn 至少需要一个 z 元素，且只有普通 fn 保留 direct-threading。用
-> `blockaddress`/`indirectbr` 复刻上游跳表不作为默认路径（会牺牲内联），判词见
-> `docs/closed-issues.md`。
+> `blockaddress`/`indirectbr` 复刻上游跳表不作为默认路径（会牺牲内联）。
 
 #### 1.2 原语（全部独立 ZIR tag）
 | 原语 | 语法 | 可用位置 | 语义 |
@@ -110,7 +109,7 @@ pub const ZTaskContext = struct {
 - **comptime-only**（`type`／`comptime_int` 之类）没有运行期表示，写不成跨帧的值；zfn 是运行时无栈
   协程，comptime-only 的结果还会让整个体现在编译期（这也正是 comptime block 里禁用 z 原语的理由）。
   `void`、`u0`、单变体 enum 这类**零位但可表示**的类型照常接受。
-- **没有值**（`noreturn`、`error{}`）：两者都不可被值实例化，`undefined` 也不是值。判据就是编译器自己
+- **没有值**（`noreturn`、`error{}`；用户裁定，2026-11-06）：两者都不可被值实例化，`undefined` 也不是值。判据就是编译器自己
   回答“读这个类型的值永远不会返回”的那个谓词（`Type.isNoReturn`），因此 `error{}` 不指名任何错误，
   却与 `noreturn` 同族——不靠类型名特判。读这两类值都被判为不可达（switch prong 的 capture 分析据此
   直接判该 prong 不可达），所以写进去的载荷没有消费者能被发射出来。结果侧由 body 在完成时写入、
@@ -123,7 +122,7 @@ pub const ZTaskContext = struct {
   值）、空 enum（唯一值是它自己的 `u0` tag）、`?noreturn`（唯一值 `null`，`return null` 走得通完成
   路径）、`error{}!T`（错误联合有成功载荷）。只看声明的类型本身：内部含无值字段的聚合（如
   `struct { e: error{} }`）不是本条的拒绝面，读该字段会让 codegen 崩在上游缺口上
-  （`closed-issues.md` 的「无值字段的读取让 codegen 崩」：上游缺口，本仓只记账）。
+  （Sema 在无值读前返回、codegen 按 liveness 跳过它，body 没有 terminator；本仓只记账）。
 
 两族措辞：`… must not be comptime-only, found '<ty>'`、`… must be able to hold a value, found '<ty>'`；
 zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺省都是 `void`，不受影响。
@@ -351,7 +350,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 对象级的互不相交承诺会在这些读上换出陈旧值。而且它能买到的也不存在：指针实参的 ModRef 区间是无界的，
 能约束它的只有 `byval`／`sret` 这类改 ABI 的属性；跨调用转发靠的是让优化器看见被调方 body。
 测量形状：`tests/zcall-noinline-frame-local.zig`（未内联的子调用前后对同一帧槽的 store/reload）。
-重开判据见 `closed-issues.md` 的“隐藏参数的 `noalias`”。
+重开判据：LLVM 给出能约束指针实参写区间的非 ABI 属性，或语料里出现没有任何跨根同字节访问、且必须靠别名承诺才能拿下的可测损失。
 
 **反射面看到的是源码签名**：`@typeInfo(@TypeOf(f)).@"fn".params` 是用户参数后接三个无名隐藏参数
 （`*anyopaque`／`*anyopaque`／`?*anyopaque`），`calling_convention` 仍是 `auto`；`comptime` 形参在

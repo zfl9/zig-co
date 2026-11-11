@@ -15,7 +15,7 @@
 | # | 档 | 地位 |
 |---|---|---|
 | 1 | `z-spec.md` | **spec（最高）**：语言语义、ABI、帧版式、窄拒绝清单、出厂判据（“收尾定案与出厂判据”章的验收条 = 零拒绝（窄清单除外）＋ 三档行为一致） |
-| 2 | `open-issues.md` / `closed-issues.md` | **活台账**：条目的状态以这两本账为准 —— open 放当前待办，closed 放判词、重开判据与回归钉；一个条目只在一处（其余档只是索引与结论） |
+| 2 | `open-issues.md` / `closed-issues.md` | **活台账**：open 放当前待办；closed 只放“已评估、不做”的方向与重开判据。已关闭实现的判词写在承载该规则的文档（`z-spec.md`、源码注释、测试与门） |
 | 3 | `conventions.md` | **工作规范（强制）**：文件收纳、脚本纪律、测试与报数口径、提交纪律、**命名规范（§8）**、Agent 执行纪律；编译器源码不变式（ZIR 锁步） |
 
 ## 活文档（`docs/` 根）
@@ -23,8 +23,8 @@
 | 文档 | 内容 |
 |---|---|
 | `z-spec.md` ★ | **spec**：z 语言定义（`zfn`/`@yield`/`zcall`/`@spawn`/`@resume`/`@cancel`/`@Task`/`@task`）、`ZTaskContext` 声明钩子、帧与 ABI、错误面、验收口径 |
-| `open-issues.md` ★ | **open 台账**：当前待办（症状/机理/修法/验收/回归钉）、复现命令、当前水线；已关闭的不留在本文 |
-| `closed-issues.md` ★ | **closed 台账**：已关闭问题的判词与钉子、“不做”的方向与重开判据；规则正文在拥有它的档，本表不复制 |
+| `open-issues.md` ★ | **open 台账**：当前待办（症状/机理/修法/验收/回归钉）与当前水线；命令与口径见 `conventions.md` |
+| `closed-issues.md` ★ | **“不做”台账**：已评估、决定不做的方向与重开判据；已关闭实现的判词在 `z-spec.md`、源码注释与测试，本文不复制 |
 | `conventions.md` ★ | 工作规范：一次 bash 只做一种任务、kw-filter 口径、模式频率（日常 Debug / 里程碑 Release*）、合成 AIR 硬规则、命名规范（术语/后缀/失败通道）、ZIR 锁步、Agent 执行纪律 |
 | `failure-handling.md` | 失败处理：七种机制何时用＋按“谁能修”分档＋借用纪律＋fail-fast 原语与构建模式＋**诊断行保留清单**＋返回约定 |
 | `glossary.md` | 术语表（域/结构/帧值流/R 系词汇）；锚点由 `work/tools/gates/check-glossary-anchors.py` 守护（挂在 `work/gates.sh`） |
@@ -37,8 +37,8 @@
 
 > ★ = 长期档（跨会话引用）；其余为工具性/流程性档。
 >
-> **已删除**：早期 review 报告与 `z_lowering.zig` 逐行精读账本已退役；判词与重开判据在
-> `closed-issues.md`，原始记录在 git 历史。按需进帧（locals 的 promotion 与值级 spill）的判据与实测
+> **已删除**：早期 review 报告与 `z_lowering.zig` 逐行精读账本已退役；原始记录在 git 历史，
+> 现行规则在 `z-spec.md` 与源码注释。按需进帧（locals 的 promotion 与值级 spill）的判据与实测
 > 记录在 `docs/discussions/2026-10-26-promotion-and-spill-on-demand.md`。
 > 讨论档不在此表；需要时用 `ls` / `grep` / `git log` 检索。
 
@@ -54,10 +54,11 @@
    讨论/设计 → `discussions/`；被推翻或完成的 → 直接删除（git 历史保留）；只有**当前活跃**的主线档才进 `docs/` 根。
    **不设归档层。**
    **纯交接/状态快照不落档**：收口状态写在提交信息与本轮台账，过程读数归 git；不另建一份会过期的交接账。
-   例外：仍会被再提一次的**闭合判词**（含“不做”与重开判据）进 `closed-issues.md` —— 它是活台账，
+   例外：仍可能被重新提出的**“不做”裁定**（含重开判据）进 `closed-issues.md` —— 它是活台账，
    不是 dated 快照；过程与读数归 git 与 `discussions/`。
-2. **状态只在两本账之间搬**：关闭 = 同一提交里从 `open-issues.md` 移到 `closed-issues.md`；
-   重开 = 按对应行的重开判据举证后移回。其余档只做索引与结论。
+2. **关闭 = 规则进承载它的文档**：实现判词写进 `z-spec.md`／源码注释／测试（同一提交；没有归属的
+   进 `discussions/`），不搬进 `closed-issues.md`；只有“不做”的方向留在那里。重开 = 按对应行的
+   重开判据举证后移回 open。
 3. **讨论档跟着当前树走**：机制、术语、路径、代码引用在源码/机制变更的同一批改动里更新；
    测量读数保留各自的水线。历史过程归 git，讨论档不承担保存旧状态。
 4. **退役要标**：某机制/路径被删后，在描述它的**现行档**里加“已退役 ⇒ 现行是 X”，避免读者按旧路找代码。
