@@ -26,7 +26,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 segment，实际跨挂起”。
 3. **放置分类看见了吗？** `LocalAddressFlow` 的 `classify` 决定一个地址 use 是 access、borrow、
-   observe、silent、derived 还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
+   observe、carrier_field、silent、derived 还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
    专用扫描或图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
 
 三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有“缺了就往安全方向倒”
@@ -108,11 +108,11 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - 测试：一条把地址放进新操作数的负例（必须进帧），一条同一操作数不跨挂起的正例（留栈）。
   只有“能编译”的用例证明不了扫描面。
 
-#### 1.2.4 新增 access / observe / derive AIR tag
+#### 1.2.4 新增 access / observe / carrier_field / derive AIR tag
 
 `localUseRole` 的角色表是分类的第一权威；`classify` 的逐 tag 表只精化 `.derived`，其 `else`
-是 ICE。新增 tag 时先把它放进角色表（`access`／`borrow`／`observe`／`silent`／`derived`／
-`escape`），再决定是否需要逐 tag 的细节：
+是 ICE。新增 tag 时先把它放进角色表（`access`／`borrow`／`observe`／`carrier_field`／`silent`／
+`derived`／`escape`），再决定是否需要逐 tag 的细节：
 
 必须同步：
 
@@ -120,11 +120,18 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   tag，是 access；`is_null` 读寄存器里的值，是 observe。把两者混在一张表里是漏提升的
   经典来源（`local-address-reach` 的语料可能被兄弟 payload-pointer 指令掩盖，所以行为钉不一定
   能发现）。
-- **`observe` 与 `silent` 不要合并**：`observe` 读的是地址**值**（比较、tag/长度读取、
-  `@prefetch`），零宽但不零信息，后来的 segment 读到的必须是声明段那一份，所以它和 `access`
-  一样过跨挂起判据；`silent` 是发射器根本不落指令的记录（`emits_nothing` 调试记录），没有任何
-  读取点，把两者并成一个“ignore”会让“挂起后 `p == &x`”这类合法程序静默留栈或报
-  `emit-verify-dominance` ICE。
+- **观察类的三种拼写要齐全**：`cmp_*` 的严格与 `_optimized` 是**不同的 AIR tag**
+  （`Air.Inst.Tag.fromCmpOp` 按 float mode 选，与操作数类型无关），标量与向量也是不同的 tag
+  （`cmp_vector`／`cmp_vector_optimized`），四种组合都落在 `observe`。漏一种就会被 `else`
+  归为 `escape`：程序仍然正确（fail-closed 进帧），但 `local-promotion: reason=` 会把一次跨段
+  观察错记成逃逸，污染 `frame-bytes.py` 的理由分布。
+- **`observe`、`carrier_field` 与 `silent` 三者不要合并**：`observe` 读的是地址**值**（比较、
+  指针值形式谓词、`@prefetch`），`carrier_field` 读的是承载地址的聚合里**另一个字段**
+  （`slice_len` 的 len、`get_union_tag` 的 tag），两者都不触碰地址命名的存储、但都读到了声明段
+  产生的那份值，所以都过跨挂起判据；`silent` 是发射器根本不落指令的记录（`emits_nothing`
+  调试记录），没有任何读取点。三条合并成一条“ignore”会让“挂起后 `p == &x`”这类合法程序静默
+  留栈或报 `emit-verify-dominance` ICE；把 `carrier_field` 并进 `observe` 则会让规则声称读了
+  地址的位，而它读的是长度或 tag。
 - `classifyRole`：只回答不需要 `AddressState` 的那一半（角色表 + call 族的落点），返回 `null`
   表示剩下的 `derived` tag 交给逐 tag 表；`classify` 只对 `derived` tag 写状态、目标操作数与
   状态相关的 escape。逐 tag 表对同一个 `derived` tag 没有答案（缺 arm）会 abort，不是回退成 escape。
@@ -137,8 +144,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `address_escape` 并用 `local-state-join` 事件点名。新状态若有“任意字段”语义，必须吸收其它
   状态而不是随机取一个。
 - 正反钉：一条同 segment 用例保持栈籍，一条跨挂起用例进帧；`check-local-address-reach.py` 的精确计数
-  随改动更新。只加分类、不加正反钉，等于没有证明方向。`observe` 两侧的形状在
-  `local-observe-cross-suspend`（三个跨段观察进帧 + 同段对照留栈）。
+  随改动更新。只加分类、不加正反钉，等于没有证明方向。`observe` 与 `carrier_field` 两侧的形状在
+  `local-observe-cross-suspend`（跨段观察进帧 + 同段对照留栈），其中切片长度与 union tag 两条
+  覆盖 `carrier_field` 的跨段一侧。
 - 如果 tag 的载荷字段超出 `walkInstruction` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
   否则 `classify` 看到的是别的字节。
 

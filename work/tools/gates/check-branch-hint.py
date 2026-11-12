@@ -19,22 +19,16 @@ is the runtime value control, because the backend's loop-switch lowering uses a 
 not carry the case weights.
 
 A `cold` prong is not a weight: it is an `llvm.assume` carrying the `"cold"` operand bundle, so the
-gate counts that call too. The plain `if` has one (the then prong's block); the lowered `if` has
-none -- a flattened `cond_br` has no block of its own for the assume, and the label it branches to
-carries no single-entry proof, so dropping the marker is the documented boundary. Pinning the absence
-makes a later implementation of per-edge cold fail here instead of changing behavior unnoticed. A
-master switch keeps its cold prong: the backend builds one block per case, so the assume is
-truthful there, and the wide switch asserts that both sides carry it.
-
-That asymmetry is the rule the docstring has to state, not just the observation: a `cold` bundle is
-block-scoped, so it can only be carried by a prong whose destination block the rewrite creates
-solely for it. The master `switch_br` creates one block per case and may carry the marker; a
-flattened `z_cond_br` targets a `z_label` whose entry block every other jump naming that label also
-shares, and the backend has no proof that a given label has a single predecessor, so attaching the
-bundle could mark unrelated paths cold. `tests/zfn-branch-hint.zig` pins both sides -- the
-wide switch asserts the bundle is present, `hinted_cold_if` asserts it is absent -- because a
-future implementation that simply copies every `cold` marker down would otherwise look like an
-improvement.
+gate counts that call too. A `cold` bundle is block-scoped, so only a prong whose destination block
+the rewrite creates solely for it can carry the marker: a master `switch_br` builds one block per
+case and keeps its cold prong (the wide switch asserts both sides carry it), while a flattened
+`z_cond_br` targets a `z_label` whose entry block every jump naming that label also shares, and the
+backend has no single-predecessor proof, so attaching the bundle could mark unrelated paths cold.
+The plain `if` has the bundle on the then prong's block and the lowered `if` has none; pinning that
+absence makes a later per-edge implementation fail here instead of changing behavior unnoticed.
+`tests/zfn-branch-hint.zig` pins both sides -- the wide switch asserts the bundle is present,
+`hinted_cold_if` asserts it is absent -- because an implementation that simply copied every `cold`
+marker down would otherwise look like an improvement.
 
 Blind spots, by construction:
   * it reads one case, so a lowering path only another program reaches is not covered;

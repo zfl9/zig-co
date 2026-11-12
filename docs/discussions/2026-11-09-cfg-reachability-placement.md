@@ -272,8 +272,8 @@ cleanup 体的那次重复记录。
 `borrow`（`@spawn`/`@resume`/`@cancel` 的全部操作数）、`escape`。前两类过层 1，第三类
 无条件进帧。问题在于 `escape` 这一列混着两种性质完全不同的东西：
 
-> 记录时的三种动作。此后 `observe`、`silent`、`derived` 各自成档，角色表共六态（机制见
-> `2026-11-07-local-address-placement-escape-analysis.md`）；这一节的分类问题与结论不变。
+> 记录时的三种动作。此后 `observe`、`carrier_field`、`silent`、`derived` 各自成档，角色表共七态
+> （机制见 `2026-11-07-local-address-placement-escape-analysis.md`）；这一节的分类问题与结论不变。
 
 | 类别 | 成员 | 性质 | 可收窄？ |
 |---|---|---|---|

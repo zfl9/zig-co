@@ -87,13 +87,13 @@ const AddressState = enum {
 ## 分类
 
 `classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`borrow`、`observe`、
-`escape`、`derive` 与 `derive_target`。不需要 `AddressState` 的那一半由 `classifyRole` 先答：它读纯
-函数 `localUseRole(tag)` 的角色表（`access`／`borrow`／`observe`／`silent`／`derived`／`escape`），
+`carrier_field`、`escape`、`derive` 与 `derive_target`。不需要 `AddressState` 的那一半由 `classifyRole` 先答：它读纯
+函数 `localUseRole(tag)` 的角色表（`access`／`borrow`／`observe`／`carrier_field`／`silent`／`derived`／`escape`），
 并把 call 族按 site 落成 `borrow`（首驱）或 `escape`（普通调用），返回 `null` 表示剩下的 `derived`
 tag 交给逐 tag 表；只有那些 tag 才落到按状态与操作数位置精化的表。逐 tag 表对同一个 `derived` tag
 没有答案（缺 arm）是内部不变量，
-`abortCompilation` 报 ICE。`solve()` 对 `access`、`borrow` 与 `observe` 调 `noteSegmentUse`
-（`SuspensionGraph.classifySuspendCrossing`），对
+`abortCompilation` 报 ICE。`solve()` 对 `access`、`borrow`、`observe` 与 `carrier_field` 调
+`noteSegmentUse`（`SuspensionGraph.classifySuspendCrossing`），对
 `derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标；`merge` 用显式 `joinAddressState` 合并，
 cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲突：值可能两种形状都成立，记
 `address_escape`（放置理由的词表不变），并由 `local-state-join` 事件点名实际原因。
@@ -133,10 +133,23 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 
 ### observe
 
-地址值（或承载它的聚合值）被读，但地址命名的存储没被触碰：比较（`cmp_*`）、值形式的指针谓词
-（`is_null`／`is_non_null`／`is_err`／`is_non_err`，tag 在寄存器里）、`get_union_tag`／`slice_len`、
-`prefetch`。它们不写任何存储、也不派生新值；但读的是那份在声明段建立的值，跨 segment 读到的
-不再同一份，所以它们和真实访问一样过 segment 判据（`noteSegmentUse`），跨段就进帧。
+地址值被读，但地址命名的存储没被触碰：比较、值形式的指针谓词（`is_null`／`is_non_null`／
+`is_err`／`is_non_err`，tag 在寄存器里）、`prefetch`。它们不写任何存储、也不派生新值；但读的是
+那份在声明段建立的值，跨 segment 读到的不再同一份，所以它们和真实访问一样过 segment 判据
+（`noteSegmentUse`），跨段就进帧。
+
+比较要按 **tag 拼写**而不是按形状枚举：`cmp_*` 的严格与 `_optimized` 是不同 AIR tag
+（`Air.Inst.Tag.fromCmpOp` 按 float mode 选，与操作数类型无关），标量与向量也是不同 tag
+（`cmp_vector`／`cmp_vector_optimized`），四种组合都读地址位。漏掉 `_optimized` 或 `cmp_vector`
+不会让程序错（`else => escape` 会进帧），但会把一次跨段观察记成 `address_escape`，让
+`local-promotion: reason=` 的读数撒谎。
+
+### carrier_field
+
+读承载地址的聚合里**另一个字段**：`slice_len` 读切片的长度，`get_union_tag` 读 union 的 tag。
+既不是地址的位，也不是地址命名的存储——那正是它与 `observe` 分开的理由（“读地址的位”这句话
+对它不成立）。但它读的仍然是声明段产生的那份值，所以过同一条 segment 判据：聚合整个进了帧
+或留在栈上，它的每个字段随它走；读与写落在不同 segment，读到的就不是声明段写下的那一份。
 
 ### silent
 
@@ -180,7 +193,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 
 ### escape（fail-closed）
 
-除 access/borrow/observe/silent/derived 之外，带 tracked 操作数的 use 一律 escape。最重要的有：
+除 access/borrow/observe/carrier_field/silent/derived 之外，带 tracked 操作数的 use 一律 escape。最重要的有：
 
 * 普通 `call*`；`z_call`（caller 会挂起，子帧还可能持续存在）；
 * `ret`, `ret_safe`, `ret_load`：返回地址给调用者；
