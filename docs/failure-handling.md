@@ -61,7 +61,7 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | 返回 `FailureOr(T).failure`（append 前无改动），或让 body 边界/expansion 循环的 `first_failure` 收到该失败；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLowered`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`checkEmittedBody` 的走查未建模（unmodeled）是 `shape.instruction`；不 panic。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLoweredAir`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`checkLoweredAir` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`checkEmittedBody` 的走查未建模（unmodeled）是 `shape.instruction`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
 
 **用户报文的写法**：同一类“这里不允许”统一成 `is not allowed in/outside …`；带主语与单复数
@@ -82,7 +82,7 @@ Task 头偏离发射器编码的版式常量（字段移位、
 折叠成一条分支，无值类型才拒绝（报文只说这是本 pass 尚不支持的控制流形状，origin
 `body-walk-switch-zero-width` 只进 debug log）；`check*` 失败 → zfn 体回滚，并按返回的 `Failure` 分类
 措辞（自检为 `internal.check`，报文说 `internal compiler error`、自检 token 进 note；
-`checkEmittedBody` 的走查未建模（unmodeled）为 `shape.instruction`，报文点名指令；`checkLowered` 的回滚写成 `rollback:`）。
+`checkEmittedBody` 的走查未建模（unmodeled）为 `shape.instruction`，报文点名指令；`checkLoweredAir` 的回滚写成 `rollback:`）。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫是 `abortCompilation`，不是 shape
 failure，因为前端已经只放行其中之一，走到这里说明两层不一致。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
@@ -265,8 +265,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `lowered-structural-ref-absent`、`unlowered-z-inst`、`lowered-operand-walk-missed-ref`、
   `lowered-dangling-or-out-of-order-use`）再给 `tag=`，`dangling-operand` 则只给索引——索引正是被怀疑悬垂的
   东西，读它就是这条检查不能做的动作。
-- `rollback: func=...` —— `checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
-  于是快照被还原（体回到落笔前的形态）。只在 `checkLowered` 的失败路径写一行；`checkEmittedBody`／
+- `rollback: func=...` —— `checkLoweredAir` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
+  于是快照被还原（体回到落笔前的形态）。只在 `checkLoweredAir` 的失败路径写一行；`checkEmittedBody`／
   `checkSlotAlign`／`checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
   不各写这一行。
 - `unlowered: func=... z_insts=... failure_class=... failure_detail=...` —— unlowered z 指令的条件行。它在

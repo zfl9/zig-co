@@ -311,7 +311,7 @@ which a definition dominates its uses”（`:6791`）也把“发射序”说成
 - `.container`、`.result`、`.dispatch` 的目标是 prologue/entry-zone 材料，通常稳定，但改
   `valueContainerPtr`／`loopSwitchSlot` 的发射位置时要重新核对；
 - `z_spawn` 的 first-call user args 走普通 `.call` 的 users 边（首驱 call 是 body member）；
-  `SpawnFirstCalls` 只把该 call 认成 drive_borrow，`checkLocalPlacements` 在最终体上复验
+  `SpawnFirstCalls` 只把该 call 认成 drive_borrow，`assertLocalPlacements` 在最终体上复验
   spawn 展开后的栈籍 use。任何“展开后不再重扫/不再复验”的改动都会重新打开这个口子；
 - `dbg_arg_inline` 的 operand 仍然被 walker 读取，但 emitter 不落指令；这是“visible but not
   emitted”的另一类，当前由 `readsNothing`／`emitsNothing` 两问分开处理。

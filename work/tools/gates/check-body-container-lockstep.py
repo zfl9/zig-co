@@ -152,7 +152,7 @@ def main() -> int:
     # The callers expand a switch's arms one by one, because a switch holds one body per case and
     # `childrenOf`'s two slots cannot. Both walks have to do it, or one of them skips the arms.
     special = set()
-    for name in ("checkLowered", "checkEmitOrder"):
+    for name in ("checkLoweredAir", "checkEmitOrder"):
         span = required_span(lines, name)
         text = "\n".join(lines[span[0] : span[1]])
         missing = sorted(tag for tag in SWITCH_TAGS if "== .%s" % tag not in text)

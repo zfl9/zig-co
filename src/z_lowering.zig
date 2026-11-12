@@ -165,7 +165,7 @@ const Failure = union(enum) {
             /// (`checkEmittedBody`/`checkSlotAlign`), which runs once on the flat body the emitter
             /// produced, immediately before that body becomes the AIR main block.
             emitted_body: EmittedBodyViolation,
-            /// One invariant of the whole lowered AIR (`checkLowered`/`checkEmitOrder`): the tables
+            /// One invariant of the whole lowered AIR (`checkLoweredAir`/`checkEmitOrder`): the tables
             /// the pass left behind, after the emitted body was installed as the main block.
             lowered_air: LoweredAirViolation,
             /// The plan audit could not account for the body. Its verdict is already an actionable
@@ -199,7 +199,7 @@ const Failure = union(enum) {
             };
 
             /// The invariants of the whole lowered AIR, one member per refusal in
-            /// `checkLowered`/`checkEmitOrder`: the body the front end laid out and the tables the
+            /// `checkLoweredAir`/`checkEmitOrder`: the body the front end laid out and the tables the
             /// pass derived from it must be readable, every body member must hold a live
             /// instruction, structural references must land inside the body set, the nesting must
             /// stay inside the walk cap, no z instruction may survive, the operand walk must have
@@ -2075,7 +2075,7 @@ pub fn lowerFnBody(
     // diagnostic, which the caller records as a transitive failure and keeps out of codegen (a
     // second error would only double-report).
     // A lowering path that succeeded may orphan the z instructions it replaced (dead code the backend
-    // never visits; checkLowered already proved the reachable bodies clean), so only a body that was
+    // never visits; checkLoweredAir already proved the reachable bodies clean), so only a body that was
     // not lowered can hand a live z instruction over. Plain functions never orphan (in-place expansion
     // only), and a failure restores the pristine body, where table presence equals reachability.
     const lowered = record.is_lowered;
@@ -3452,13 +3452,13 @@ const AirSnapshot = struct {
     }
 };
 
-/// Success-path check: (1) reference integrity (every operand ref of reachable bodies lands on
-/// constants/args/body definitions - orphan references caught on the spot); (2) zero
-/// unlowered z instruction in reachable bodies. Dominance/SSA fine checks belong to the LLVM
-/// verifier. A non-null answer names the invariant that broke, and the caller rolls the body back
-/// and rejects it: this is a judgement about the body, not an assertion about the pass, which is
-/// why the name says `check`.
-fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
+/// Success-path check of the whole lowered AIR: (1) reference integrity (every operand ref of
+/// reachable bodies lands on constants/args/body definitions - orphan references caught on the
+/// spot); (2) zero unlowered z instruction in reachable bodies. Dominance/SSA fine checks belong
+/// to the LLVM verifier. A non-null answer names the invariant that broke, and the caller rolls the
+/// body back and rejects it: this is a judgement about the body, not an assertion about the pass,
+/// which is why the name says `check`.
+fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
     const extra_items = sema.air_extra.items;
@@ -4233,7 +4233,7 @@ test "every lowered AIR invariant has its own family token" {
         tokens[count] = token;
         count += 1;
     }
-    // The eight refusals of `checkLowered`/`checkEmitOrder`.
+    // The eight refusals of `checkLoweredAir`/`checkEmitOrder`.
     try std.testing.expectEqual(@as(usize, 8), count);
 }
 
@@ -11259,24 +11259,27 @@ fn checkEmittedBody(
     return .{ .ok = {} };
 }
 
-/// Re-check the stack-local placement on the body the backend will see.
+/// Assert the stack-local placement on the body the backend will see.
 ///
 /// The decision runs on the plan that exists before `expandSpawn` splices the spawn prologue and
 /// before the emitter appends its own stores and loads; both can name a stack local's `alloc`
 /// through an instruction `classify` never saw. The pass produced both sides, so a violation is an
-/// internal invariant, not a program shape.
+/// internal invariant, not a program shape: it aborts through `abortCompilation` instead of
+/// returning a `Failure`, because a refusal would read as an unsupported shape and send the reader
+/// looking at their own program. The `SemaError` channel carries only the operand walk's allocation
+/// failure -- a failed allocation is the environment's, not the program's.
 ///
 /// A laid-down use is a node of the rebuilt emission order, so the same segment query the placement
 /// used can be asked again on the final graph. A use the emitter appended has no node: every such
 /// use the pass builds stores the address *value* (a spill store at the definition, or the spawn
 /// prologue's copy into the child frame, which sits before the first call), so anything else is the
-/// access this check exists to catch.
+/// access this assertion exists to catch.
 ///
 /// `checkEmittedBody`'s dominance test catches the same later-segment uses today: a continuation is
 /// entered by the drive dispatch, not by the suspended block, so the `alloc`'s block cannot dominate
-/// it. This check does not rely on that property -- it asks the placement's own criterion -- so a
+/// it. This assertion does not rely on that property -- it asks the placement's own criterion -- so a
 /// change to how the emitter exposes a continuation cannot silently drop the guard.
-fn checkLocalPlacements(
+fn assertLocalPlacements(
     sema: *Sema,
     body: []const Air.Inst.Index,
     layout: *const SlotLayout,
@@ -11513,7 +11516,7 @@ fn lowerZFnBody(
         dropFrameKeys(pt, func_index);
         return .{ .failure = failure };
     }
-    if (try checkLowered(sema)) |violation| {
+    if (try checkLoweredAir(sema)) |violation| {
         log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
         snapshot.restore(sema);
         dropFrameKeys(pt, func_index);
@@ -13972,8 +13975,9 @@ fn emitPlan(
         gpa,
     )).failureOrNull()) |failure| return .{ .failure = failure };
     // The placement was decided before the spawn prologue and the emitter's appends existed; this
-    // is the same invariant re-asked on the body the backend will see.
-    try checkLocalPlacements(
+    // is the same invariant asserted again on the body the backend will see. `try` belongs to the
+    // operand walk's allocation failure, not to the assertion.
+    try assertLocalPlacements(
         sema,
         emitted_body.items,
         &layout,
