@@ -8283,6 +8283,11 @@ const AddressUse = struct {
     /// placement consequence -- the bits must be the declaring segment's -- but not its meaning, so
     /// the two stay separate verdicts instead of one flag with an overloaded name.
     observe: bool = false,
+    /// A carrier field that is not the address is read (a slice's length, a union's tag). It shares
+    /// the segment question with `observe` and `access` and shares their meaning with neither: the
+    /// bits are not read, and no storage behind them is touched. Kept as its own verdict so the
+    /// role table can state which of the three a tag is instead of folding them into one flag.
+    carrier_field: bool = false,
     /// The use hands the address to a holder the closure cannot follow; the storage has to be where
     /// the holder looks, wherever the address went.
     escape: bool = false,
@@ -8363,12 +8368,18 @@ const LocalUseRole = enum {
     /// site is asked the segment question, which is why a same-segment argument keeps its stack
     /// home instead of escaping like an ordinary call argument.
     borrow,
-    /// The address is read as a value -- compared, tested, derived into an integer, prefetched --
-    /// and no storage it names is touched. The width is zero, but the *bits* are the local's
-    /// identity, so the value has to be the same one the declaring segment produced: a pointer
-    /// compare in a later segment reads the stack slot the first segment left behind. The
-    /// crossing therefore needs a frame home exactly like an access does.
+    /// The address is read as a value -- compared, tested, prefetched -- and no storage it names is
+    /// touched. The width is zero, but the *bits* are the local's identity, so the value has to be
+    /// the same one the declaring segment produced: a pointer compare in a later segment reads the
+    /// stack slot the first segment left behind. The crossing therefore needs a frame home exactly
+    /// like an access does.
     observe,
+    /// The use reads a field of a carrier value that is not the address: a slice's length, a
+    /// union's tag. The carrier travels inside the aggregate, so the read names the local's value
+    /// and has to find the one the declaring segment produced -- but it reads neither the address
+    /// bits nor any storage behind them, which is the fact that keeps it apart from `observe` and
+    /// `access`. It answers the segment question for the same reason either of them does.
+    carrier_field,
     /// The emitter lays no instruction down for the record (a dropped debug annotation), so no
     /// emitted instruction reads the local's value. Nothing can cross here and the placement rule
     /// has nothing to ask.
@@ -8395,9 +8406,11 @@ fn localUseRole(tag: Air.Inst.Tag) LocalUseRole {
         // drive and no later segment (spec 6.7 item 8).
         .z_spawn, .z_resume, .z_cancel => .borrow,
 
-        // The address is observed as a value: a compare, a tag/length read, an integer
-        // derivation, a cache hint. The storage the address names is not touched, but the bits
-        // are read, so a later-segment observation has to find the same storage.
+        // The address is observed as a value: a compare, a pointer predicate in its register form,
+        // a cache hint. The storage the address names is not touched, but the bits are read, so a
+        // later-segment observation has to find the same one the declaring segment produced. The
+        // `_optimized` spellings are separate AIR tags (`Air.Inst.Tag.fromCmpOp` picks one from
+        // the float mode, whatever the operand type), so they belong here beside the strict ones.
         .is_null,
         .is_non_null,
         .is_err,
@@ -8408,10 +8421,24 @@ fn localUseRole(tag: Air.Inst.Tag) LocalUseRole {
         .cmp_lte,
         .cmp_gt,
         .cmp_gte,
-        .get_union_tag,
-        .slice_len,
+        .cmp_eq_optimized,
+        .cmp_neq_optimized,
+        .cmp_lt_optimized,
+        .cmp_lte_optimized,
+        .cmp_gt_optimized,
+        .cmp_gte_optimized,
+        .cmp_vector,
+        .cmp_vector_optimized,
         .prefetch,
         => .observe,
+
+        // A field of the carrier that is not the address itself. `slice_len` reads the length and
+        // `get_union_tag` the tag out of the aggregate that carries the address, so neither the
+        // bits nor any storage behind them is read -- the reason this is not `observe`. The value
+        // still has to be the declaring segment's, so the segment question applies all the same.
+        .get_union_tag,
+        .slice_len,
+        => .carrier_field,
 
         // Debug records name a value the flattening drops: the emitter lays no instruction down
         // for them (`emits_nothing`), so no read of the local survives.
@@ -8549,14 +8576,30 @@ test "the local use role table separates pointer predicates from value predicate
     }
     // An observation reads the address value with no instruction for the storage. It still asks the
     // segment question: a compare in a later segment reads whatever the slot holds then, which is
-    // the previous segment's storage.
+    // the previous segment's storage. The `_optimized` spellings are distinct AIR tags, and
+    // `fromCmpOp` picks one from the float mode whatever the operand type, so a pointer compare in
+    // an optimized float scope lands on them; leaving them to the `else` arm would file a crossing
+    // as an escape and hide it in the reason counts.
     for ([_]Air.Inst.Tag{
-        .is_null,  .is_non_null, .is_err,    .is_non_err,
-        .cmp_eq,   .cmp_neq,     .cmp_lt,    .cmp_lte,
-        .cmp_gt,   .cmp_gte,     .slice_len, .get_union_tag,
+        .is_null,          .is_non_null,
+        .is_err,           .is_non_err,
+        .cmp_eq,           .cmp_neq,
+        .cmp_lt,           .cmp_lte,
+        .cmp_gt,           .cmp_gte,
+        .cmp_eq_optimized, .cmp_neq_optimized,
+        .cmp_lt_optimized, .cmp_lte_optimized,
+        .cmp_gt_optimized, .cmp_gte_optimized,
+        .cmp_vector,       .cmp_vector_optimized,
         .prefetch,
     }) |tag| {
         try std.testing.expectEqual(LocalUseRole.observe, localUseRole(tag));
+    }
+    // A carrier field that is not the address is not an observation: `slice_len` reads the length
+    // and `get_union_tag` the tag out of the aggregate the address travels in. Neither reads the
+    // bits, so neither belongs with the compares -- but the value must still be the declaring
+    // segment's, so the role asks the same segment question.
+    for ([_]Air.Inst.Tag{ .slice_len, .get_union_tag }) |tag| {
+        try std.testing.expectEqual(LocalUseRole.carrier_field, localUseRole(tag));
     }
     // A dropped debug record reads nothing: the emitter lays no instruction down for it.
     for ([_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline }) |tag| {
@@ -8589,6 +8632,7 @@ fn classifyRole(
         .access => .{ .access = true },
         .borrow => .{ .borrow = true },
         .observe => .{ .observe = true },
+        .carrier_field => .{ .carrier_field = true },
         .silent => .{},
         .derived => if (isCallTag(tag))
             if (spawn_first_calls.contains(user)) .{ .borrow = true } else .{ .escape = true }
@@ -8962,12 +9006,13 @@ const LocalAddressFlow = struct {
             var users = self.emission_order.users.usersCursor(tracked);
             while (users.next()) |user| {
                 const decision = try self.classify(tracked, user);
-                // An access touches the storage and an observation reads the bits; both are reads of
-                // something the declaring segment produced, so both ask the segment question. A
-                // borrow asks it too: it ends with the synchronous step that lent the address. Only
-                // a derivation and a record the emitter drops are exempt here (the derivation asks
-                // it in its own arm, and a dropped record has no instruction to cross anything).
-                if (decision.access or decision.borrow or decision.observe) self.noteSegmentUse(user);
+                // An access touches the storage, an observation reads the bits and a carrier field
+                // reads the rest of the aggregate; all three read something the declaring segment
+                // produced, so all three ask the segment question. A borrow asks it too: it ends
+                // with the synchronous step that lent the address. Only a derivation and a record
+                // the emitter drops are exempt here (the derivation asks it in its own arm, and a
+                // dropped record has no instruction to cross anything).
+                if (decision.access or decision.borrow or decision.observe or decision.carrier_field) self.noteSegmentUse(user);
                 if (decision.escape) self.note(.address_escape, user);
                 if (decision.derive) |state| {
                     // A derivation in a later segment observes the local's address after the segment

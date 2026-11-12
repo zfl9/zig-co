@@ -1,16 +1,17 @@
 // A local whose address is only *observed* across a suspension still needs a frame home.
 //
 // `localUseRole` separates an access (the storage the address names is read or written) from an
-// observation (the address bits are compared, tested, prefetched or turned into an integer). An
-// observation touches no storage, which is why it is not an access -- but the bits it reads are the
-// local's identity, so the observation has to see the same storage the declaring segment produced.
+// observation (the address bits are compared, tested or prefetched) and from a carrier-field read
+// (a slice's length, a union's tag -- a sibling field of the aggregate that carries the address).
+// None of the last two touches the storage the address names, which is why they are not accesses --
+// but both read a value the declaring segment produced, so the observation has to see the same one.
 // A pointer compare in a later segment reads whatever the stack slot holds then: the first
 // segment's, or in the emitted body a slot no predecessor of the continuation defines at all.
 //
-// The three shapes below are the observations that reach a later segment: a compare, a `@prefetch`,
-// and a slice length read off a slice that carries the address. The last local in the case runs the
-// same three observations *before* the yield, which is the same-segment side: the address never
-// crosses, so that local stays on the stack and the rule must not promote an observation by itself.
+// The shapes below cover both non-access read roles: a compare and a `@prefetch` for `observe`, a
+// slice length and a union tag for `carrier_field`. The last local in the case runs the same reads
+// *before* the yield, which is the same-segment side: the address never crosses, so that local
+// stays on the stack and the rule must not promote a read by itself.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -42,8 +43,9 @@ zfn prefetch_after_yield() u32 {
     return x;
 }
 
-// A slice whose length is read after the yield. The length lives in the slice value, but the slice
-// also carries the address, so the observation is what names the local.
+// A slice whose length is read after the yield. The length lives in the slice value beside the
+// pointer, so this is a `carrier_field` read rather than an address observation: it never reads the
+// bits, but the slice is still the declaring segment's value.
 zfn slice_len_after_yield() u32 {
     var a: [4]u32 = .{ 1, 2, 3, 4 };
     const s: []u32 = a[0..];
@@ -51,10 +53,29 @@ zfn slice_len_after_yield() u32 {
     return @intCast(s.len);
 }
 
-// The same-segment control: every observation precedes the suspension, so the local keeps its stack
-// home (the slice materialization adds a second local of its own, also observed before the yield,
-// so it stays on the stack too). Without this side a rule that framed every observation would still
-// pass the three above.
+// The same role on a union: the tag is a sibling field of the payload pointer, so reading it after
+// the yield is a `carrier_field` crossing. The payload pointer stays inside the value and is only
+// read in the same segment, so the tag is what puts the local in the frame.
+zfn union_tag_after_yield() u32 {
+    const Payload = union(enum) { scalar: u32, pointer: *u32 };
+    var x: u32 = 41;
+    const u: Payload = .{ .pointer = &x };
+    const before: u32 = switch (u) {
+        .pointer => |p| p.*,
+        .scalar => |v| v,
+    };
+    _ = @yield();
+    const tag: u32 = switch (u) {
+        .pointer => 1,
+        .scalar => 0,
+    };
+    return before + tag;
+}
+
+// The same-segment control: every read precedes the suspension, so the local keeps its stack home
+// (the slice materialization adds a second local of its own, also read before the yield, so it
+// stays on the stack too). Without this side a rule that framed every such read would still pass
+// the shapes above.
 zfn observations_before_yield() u32 {
     var a: [4]u32 = .{ 9, 0, 0, 0 };
     const s: []u32 = a[0..];
@@ -96,6 +117,15 @@ pub fn main() !void {
             .done => |value| value,
             else => @panic("slice_len_after_yield did not finish"),
         }, 4, "slice length after yield");
+    }
+    {
+        const task = try @spawn(alloc, union_tag_after_yield, .{});
+        defer task.free(alloc);
+        while (task.state == .yielded) @resume(task, .{});
+        expect(switch (task.state) {
+            .done => |value| value,
+            else => @panic("union_tag_after_yield did not finish"),
+        }, 41 + 1, "union tag after yield");
     }
     {
         const task = try @spawn(alloc, observations_before_yield, .{});
