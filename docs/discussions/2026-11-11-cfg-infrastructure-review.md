@@ -712,8 +712,9 @@ failure: emit-verify-dominance use_tag=bitcast block=6
    `checkEmittedBody`／`dominatorIntervals`，`checkEmitOrder` 只是线性 use-before-def 检查。
 3. `docs/open-issues.md` 的“`readerIsEmitted` 跳过 `store_filled`：它们不是会执行的 reader”
    需要按 operand 拆分：结果值确实不是 reader，目标指针在 `deliveryPtr` 处仍然是 reader。
-   同时，`docs/discussions/2026-10-26-promotion-and-spill-on-demand.md` 里“`analyzeSpills` 看不到
-   `store_filled`”的说法，需要按当前调用顺序修正为“表已存在但分析没有拿到 `PlanTables`”。
+   （原先并列在这里的“某份讨论档说 `analyzeSpills` 看不到 `store_filled`”随那份档一起删除：
+   说法本身不成立——`buildPlanTables` 在 `buildEmissionOrder` 之前就填好了表，`analyzeSpills`
+   只是没有拿到 `PlanTables`，所以它只能看到 tag 集合，问不到 per-operand 的读点。）
 
 `docs/z-lowering-maintenance.md` §2.3 的隐藏操作数规则已经覆盖了这条问题的判据；修复时把
 “直投 store 的目标指针”作为该规则的又一个实例写进维护档，并按测试纪律补值断言钉子。

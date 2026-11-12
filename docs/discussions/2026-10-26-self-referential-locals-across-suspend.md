@@ -60,15 +60,15 @@ node.init();
 
 ### 3.1 局部是否进帧由使用形状决定
 
-`decideLocalPlacement` 给出一个 `zfn` 局部被提升进帧的理由（`null` = 留在原生栈）。只有 `load`、整块写回自身
-（`store` 的目标就是该局部，不是 `x.f = ...` 的字段指针），以及 `dbg_var_ptr` / `dbg_var_val`
-记录算普通访问（plain access）；派生字段指针、把地址交给普通调用或 `zcall`、`@intFromPtr`、
-`@ptrCast` 等都不是普通访问，会以 `address_escape` 强制进帧，这一条与段号无关。即使
-取地址被表示成 `alloc` 自身的引用传播、没有单独的取地址指令，跨段的读取仍会让该局部进帧。
+`decideLocalPlacement` 返回一个 `zfn` 局部存放位置的判定（`.stack` = 留在原生栈，
+`.frame(reason)` = 进帧并携带理由）。判定是 `LocalAddressFlow` 的地址派生闭包：从 `alloc` 出发
+沿可追踪派生传播地址，每个派生的存储访问都过 `SuspensionGraph.classifySuspendCrossing`，读不懂的
+派生、追不到的持有者与任何存储发布一律收敛为 `address_escape`。两条理由就是这两个问题：
+`crosses_suspend` 与 `address_escape`。
 
 因此，跨挂起的自引用局部对象一定在 `Frame.locals`，不会先放栈上、跨挂起时再拷贝值。保守方向是
-明确的：多提升只浪费帧字节，漏提升才会留下静默悬空指针。按需提升的完整判据见
-`docs/discussions/2026-10-26-promotion-and-spill-on-demand.md`；这里只保留与自引用有关的结论。
+明确的：多提升只浪费帧字节，漏提升才会留下静默悬空指针。完整判据见 `z-spec.md` §3.1 与
+`docs/discussions/2026-11-07-local-address-placement-escape-analysis.md`；这里只保留与自引用有关的结论。
 
 ### 3.2 `.alloc` 不是寄存器值，不参与 spill 选槽
 

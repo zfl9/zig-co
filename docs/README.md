@@ -38,8 +38,10 @@
 > ★ = 长期档（跨会话引用）；其余为工具性/流程性档。
 >
 > **已删除**：早期 review 报告与 `z_lowering.zig` 逐行精读账本已退役；原始记录在 git 历史，
-> 现行规则在 `z-spec.md` 与源码注释。按需进帧（locals 的 promotion 与值级 spill）的判据与实测
-> 记录在 `docs/discussions/2026-10-26-promotion-and-spill-on-demand.md`。
+> 现行规则在 `z-spec.md` 与源码注释。按需进帧（locals 的 promotion 与值级 spill）的旧讨论档
+> 同样已删：现行判据在 `z-spec.md` §3.1 与 `maintenance.md` §1.2，放置家族与计数在
+> `discussions/2026-11-04-placement-family.md`，读数在 `perf-baseline.md`；槽位复用“当前不做”
+> 的判词与重开判据在 `closed-issues.md`。
 > 讨论档不在此表；需要时用 `ls` / `grep` / `git log` 检索。
 
 ## 参考材料（`research/`，非文档、不作判据）
