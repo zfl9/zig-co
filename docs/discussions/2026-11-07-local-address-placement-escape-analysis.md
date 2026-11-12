@@ -89,8 +89,9 @@ const AddressState = enum {
 `classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`borrow`、`observe`、
 `escape`、`derive` 与 `derive_target`。不需要 `AddressState` 的那一半由 `classifyRole` 先答：它读纯
 函数 `localUseRole(tag)` 的角色表（`access`／`borrow`／`observe`／`silent`／`derived`／`escape`），
-并把 call 族按 site 落成 `borrow`（首驱）或 `escape`（普通调用）；只有剩下的 `derived` 才落到按状态
-与操作数位置精化的逐 tag 表。逐 tag 表对同一个 `derived` tag 没有答案（缺 arm）是内部不变量，
+并把 call 族按 site 落成 `borrow`（首驱）或 `escape`（普通调用），返回 `null` 表示剩下的 `derived`
+tag 交给逐 tag 表；只有那些 tag 才落到按状态与操作数位置精化的表。逐 tag 表对同一个 `derived` tag
+没有答案（缺 arm）是内部不变量，
 `abortCompilation` 报 ICE。`solve()` 对 `access`、`borrow` 与 `observe` 调 `noteSegmentUse`
 （`SuspensionGraph.classifySuspendCrossing`），对
 `derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标；`merge` 用显式 `joinAddressState` 合并，
@@ -106,40 +107,16 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 这与 Clang `CoroFrame` 在最终 IR 上做 spill 分析同向：属性在产物上验证，而不是在变换前的中间
 表示上假定。
 
-### 派生与载体
+### access：指针谓词
 
-| tag / 形状 | tracked 操作数 | 结果 |
-|---|---|---|
-| `load` | `cell_address` / `cell_carrier` | 派生 `address` / `carrier` |
-| `ptr_elem_val`, `slice_elem_val` | cell 基址 | 派生 `address` / `carrier` |
-| `store`, `store_safe` | 值操作数，目标是另一个 `.alloc` 且不是本 local | 把 `address` / `carrier` 记进那个 cell |
-| `ptr_add`, `ptr_sub`, `ptr_elem_ptr`, `slice_elem_ptr` | 基址 | `derivedPointerState` |
-| `slice` | 基址 | `carrier`；cell 状态按 escape |
-| `struct_field_ptr`, `struct_field_val`, `struct_field_ptr_index_0..3` | 聚合/字段指针 | `derivedPointerState` |
-| `field_parent_ptr` | 字段指针 | `derivedPointerState` |
-| `optional_payload_ptr`, `unwrap_errunion_{payload,err}_ptr`, `optional_payload`, `unwrap_errunion_{payload,err}`, `ptr_slice_{ptr,len}_ptr`, `slice_ptr` | 操作数 | `derivedPointerState`；两个 `*_ptr_set` 另记 access |
-| `optional_payload_ptr_set`, `errunion_payload_ptr_set` | 操作数 | 派生并记一次 access（写 tag） |
-| `wrap_optional`, `wrap_errunion_{payload,err}`, `array_to_slice` | 操作数 | `carrier`；cell 状态按 escape |
-| `bitcast`, `addrspace_cast` | 操作数 | 保持原状态 |
-| `aggregate_init`, `union_init` | 任一 tracked 元素/字段 | `carrier`；cell 状态按 escape |
-| `array_elem_val` | 数组基址 | `address` |
-| `select` | 任一 tracked 值 | `address`；cell 状态按 escape |
-| `br` | `operand` | 把状态合并进 `block_inst` 容器（块的结果就是后续消费者的名字） |
+`is_null_ptr`、`is_non_null_ptr`、`is_err_ptr`、`is_non_err_ptr` 是 **access，不是 observe**：
+`Air.zig` 把它们的操作数写成 `*?T`／`*E!T`，后端在操作数是指针时真的 `load`（`llvm.zig` 的
+`airIsNonNull`），所以它们和 `load` 一样读 origin 存储。把四个与值形式合在同一个角色里，
+会让“只有 tag 测试”的跨挂起形状留在栈上；今天 Sema 的 `if (x) |*v|`／ref 模式 `orelse`/`catch`
+和 `lowerTries` 都会在同一路径上陪一个 payload-pointer 派生，掩盖了漏提升，但那是巧合，不是契约。
+角色表把它们钉成 `access`，并用单测枚举四个 tag 防止回退。
 
-### 存储访问
-
-| tag / 形状 | tracked 角色 | 说明 |
-|---|---|---|
-| `load` | `address` 操作数 | 读 origin 存储；`carrier` 直接 load 按 escape |
-| `store`, `store_safe` | 目标指针 | 写 origin；值操作数 tracked 且目标不是可追的另一个 `.alloc` ⇒ escape |
-| `ptr_elem_val`, `slice_elem_val` | `address` 基址 | 直接元素读 |
-| `memset`, `memset_safe` | 目标指针 | 写 origin；值操作数 tracked ⇒ escape |
-| `memcpy`, `memmove` | 两个指针操作数 | 源与目标都是访问；cell 状态被字节拷贝 ⇒ escape |
-| `vector_store_elem` | vector 指针 | 写 origin；元素/下标 tracked ⇒ escape |
-| `set_union_tag` | union 指针 | 写 tag 是访问；值操作数 tracked ⇒ escape |
-| `optional_payload_ptr_set`, `errunion_payload_ptr_set` | 操作数 | 写 tag 是访问，结果指针同时派生 |
-
-### drive 实参
+### borrow：drive 实参
 
 `@spawn` / `@resume` / `@cancel` 是**同步 drive 原语**：它们在 caller 的当前调用栈上执行
 目标 task，目标 task 在本次 drive 内对 `&local` 的访问是安全的；本次 drive 结束后再访问
@@ -168,14 +145,38 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 与 `silent` 合成一个 `ignore` 角色会让前者静默留栈（`emit-verify-dominance` 才会发现），而把后者并
 进 `observe` 会让每条丢弃的调试记录换来一次无谓的进帧。
 
-### access 里的指针谓词
+### derived：派生与载体
 
-`is_null_ptr`、`is_non_null_ptr`、`is_err_ptr`、`is_non_err_ptr` 是 **access，不是 observe**：
-`Air.zig` 把它们的操作数写成 `*?T`／`*E!T`，后端在操作数是指针时真的 `load`（`llvm.zig` 的
-`airIsNonNull`），所以它们和 `load` 一样读 origin 存储。把四个与值形式合在同一个角色里，
-会让“只有 tag 测试”的跨挂起形状留在栈上；今天 Sema 的 `if (x) |*v|`／ref 模式 `orelse`/`catch`
-和 `lowerTries` 都会在同一路径上陪一个 payload-pointer 派生，掩盖了漏提升，但那是巧合，不是契约。
-角色表把它们钉成 `access`，并用单测枚举四个 tag 防止回退。
+| tag / 形状 | tracked 操作数 | 结果 |
+|---|---|---|
+| `load` | `cell_address` / `cell_carrier` | 派生 `address` / `carrier` |
+| `ptr_elem_val`, `slice_elem_val` | cell 基址 | 派生 `address` / `carrier` |
+| `store`, `store_safe` | 值操作数，目标是另一个 `.alloc` 且不是本 local | 把 `address` / `carrier` 记进那个 cell |
+| `ptr_add`, `ptr_sub`, `ptr_elem_ptr`, `slice_elem_ptr` | 基址 | `derivedPointerState` |
+| `slice` | 基址 | `carrier`；cell 状态按 escape |
+| `struct_field_ptr`, `struct_field_val`, `struct_field_ptr_index_0..3` | 聚合/字段指针 | `derivedPointerState` |
+| `field_parent_ptr` | 字段指针 | `derivedPointerState` |
+| `optional_payload_ptr`, `unwrap_errunion_{payload,err}_ptr`, `optional_payload`, `unwrap_errunion_{payload,err}`, `ptr_slice_{ptr,len}_ptr`, `slice_ptr` | 操作数 | `derivedPointerState`；两个 `*_ptr_set` 另记 access |
+| `optional_payload_ptr_set`, `errunion_payload_ptr_set` | 操作数 | 派生并记一次 access（写 tag） |
+| `wrap_optional`, `wrap_errunion_{payload,err}`, `array_to_slice` | 操作数 | `carrier`；cell 状态按 escape |
+| `bitcast`, `addrspace_cast` | 操作数 | 保持原状态 |
+| `aggregate_init`, `union_init` | 任一 tracked 元素/字段 | `carrier`；cell 状态按 escape |
+| `array_elem_val` | 数组基址 | `address` |
+| `select` | 任一 tracked 值 | `address`；cell 状态按 escape |
+| `br` | `operand` | 把状态合并进 `block_inst` 容器（块的结果就是后续消费者的名字） |
+
+### derived：存储访问
+
+| tag / 形状 | tracked 角色 | 说明 |
+|---|---|---|
+| `load` | `address` 操作数 | 读 origin 存储；`carrier` 直接 load 按 escape |
+| `store`, `store_safe` | 目标指针 | 写 origin；值操作数 tracked 且目标不是可追的另一个 `.alloc` ⇒ escape |
+| `ptr_elem_val`, `slice_elem_val` | `address` 基址 | 直接元素读 |
+| `memset`, `memset_safe` | 目标指针 | 写 origin；值操作数 tracked ⇒ escape |
+| `memcpy`, `memmove` | 两个指针操作数 | 源与目标都是访问；cell 状态被字节拷贝 ⇒ escape |
+| `vector_store_elem` | vector 指针 | 写 origin；元素/下标 tracked ⇒ escape |
+| `set_union_tag` | union 指针 | 写 tag 是访问；值操作数 tracked ⇒ escape |
+| `optional_payload_ptr_set`, `errunion_payload_ptr_set` | 操作数 | 写 tag 是访问，结果指针同时派生 |
 
 ### escape（fail-closed）
 
