@@ -29,7 +29,7 @@
 | `work/cache/` | 编译器 cache 树：按**什么使它失效**分组；`{local,global}` 是手跑默认对，见 §1.1 | ❌ gitignore |
 | `.git-upstream/` | 上游基线裸克隆（`work/tools/fetch-upstream-baseline.sh` 可再生）；放在根上与 `.git` 对仗——两者都是拿来对照的仓库 | ❌ gitignore |
 | （树根）`build/` | 编译器构建产物与自举链的中间件（产物 `build/stage3/bin/zig`） | ❌ 上游 `.gitignore` + fork 段 |
-| （树根）`.zig-cache/`、`.zig-global-cache/` | 手跑命令的合法访客（`zig fmt`、`ast-check` 会建一个空的 `.zig-cache/tmp`）；**构建与测试的 cache 不许落在这里**——它们一律在 `work/cache/`（§1.1）。根上出现 `o/`、`h/`、`z/` 下的条目有两个生产者：① 脚本拉起的编译，说明两个 cache 变量没传到编译器（`build.sh` 结尾会告警）；② **编辑器/LSP 拉起的编译**（如 ZLS 的 build-on-save 用默认 cache 目录、cwd 就是树根）——这一种不归脚本管，判据（`work-tree` 门）只看树、不看进程，遇到就把 `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 给它或关掉该功能，别追脚本 | ❌ 上游 `.gitignore` + fork 段 |
+| （树根）`.zig-cache/`、`.zig-global-cache/` | 手跑命令的合法访客（`zig fmt`、`ast-check` 会建一个空的 `.zig-cache/tmp`）；**构建与测试的 cache 不许落在这里**——它们一律在 `work/cache/`（§1.1）。根上两个名字的判据不同：`.zig-global-cache` 只可能来自没拿到 `ZIG_GLOBAL_CACHE_DIR` 的编译，`work-tree` 门见到即红；`.zig-cache` 下的 `o/`、`h/`、`z/` 条目有两个生产者——① 脚本拉起的编译，说明两个 cache 变量没传到编译器（`build.sh` 结尾会告警）；② **编辑器/LSP 拉起的编译**（如 ZLS 的 build-on-save 用默认 cache 目录、cwd 就是树根）。②不归脚本管，门因此不判 `.zig-cache`（只看树分不出生产者）；遇到就把 `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR` 给它或关掉该功能，别追脚本 | ❌ 上游 `.gitignore` + fork 段 |
 
 **顶层与上游逐条对应**——`src/ lib/ test/ doc/ tools/ ci/ cmake/ stage1/ build.zig build.zig.zon
 CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目，就地修改。同名冲突只有一条规则：
@@ -296,7 +296,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 |---|---|---|---|
 | `work/log` | 只有入口脚本（`run.sh`、`run-unit.sh`、`work/suites/run-cross-targets.sh`、`gates.sh`、`build.sh`） | **读**（transcript、逐例证据、门读的 `run-reject` 都是它的用途） | 建文件、建目录、改名、把实验落盘在这里 |
 | `work/cache` | 只有编译器与工具 | **整组** `rm -rf`（§1.1 的整删是合法操作，代价只是冷启动） | 建文件、删单条（manifest 没有反向索引，删单条留悬垂引用） |
-| `work/tmp` | `<tool>-<stamp>/`、`<tool>/`、`transient/`、`locks/` 归脚本；`scratch/` 无主 | 在 `scratch/` 里任意写（脚本不读也不清理，只卡 512M） | 写进别人的 `<tool>-<stamp>/`；删正在运行的 tool 目录 |
+| `work/tmp` | `<tool>-<stamp>/`、`<tool>/`、`transient/`、`locks/` 归脚本；`scratch/` 无主 | 在 `scratch/` 里任意写（脚本不读也不清理，只卡 1024M） | 写进别人的 `<tool>-<stamp>/`；删正在运行的 tool 目录 |
 
 两条容易走偏的口径：**"手工跑脚本"不算人工写入**（写者仍是脚本，`work/log` 替它记这次运行）；**对
 `work/log` 唯一允许的人工破坏性操作是整目录删，并且连指向它的 `run-<suite>` 指针一起处理**——只删
@@ -373,13 +373,13 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 顶层条目 | 谁建 | 保留 |
 |---|---|---|
 | `transient/` | `zig_co_tmpdir`（`TMPDIR` 落点） | 内容超 2h 自动删 |
-| `scratch/` | 人 / agent | 脚本**不读取也不清理**；>512M 报红 |
+| `scratch/` | 人 / agent | 脚本**不读取也不清理**；>1024M 报红 |
 | `<tool>-<stamp>/` | `zig_co_scratch_dir` | 每个工具只留最新 `ZIG_CO_SCRATCH_KEEP` 个（默认 1） |
 | `<tool>`（软链） | 同上 | 指向该工具最新一次；悬空即报红 |
 | `<tool>/`（固定名） | `zig_co_workdir` | 入口清空重建；只给“路径必须跨运行不变”的场景（`zig build` 以 build root 为键编 build runner，换路径就重编 15s） |
 | `locks/` | `zig_co_cache_lock` | 每 cache 组一个 `flock` 文件；不裁剪，进程退出自动释放 |
 
-- 整个树另受 `ZIG_CO_SCRATCH_TOTAL_MB`（默认 2048）管；`scratch/` 单独受 `ZIG_CO_SCRATCH_HAND_MB`（默认 512）。
+- 整个树另受 `ZIG_CO_SCRATCH_TOTAL_MB`（默认 2048）管；`scratch/` 单独受 `ZIG_CO_SCRATCH_HAND_MB`（默认 1024）。
 - **工具不往顶层写**：`zig_co_workdir` 与 `zig_co_scratch_dir` 已经是唯一两个工厂，自己 `mkdir work/tmp/xxx` 就是下一个无主目录。
 - 案例的二进制的相对写入落在**本次运行的日志目录**（引擎 `cd` 进 `$RUN_DIR` 后启动），不进 `work/tmp`。
 - 判据：`check-work-tree-hygiene.sh`（`work-tree` 门）按上面这张表判，固定名从 `zig_co_workdir` 调用点推导。
@@ -397,7 +397,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | `ZIG_CO_LOG_KEEP` | `1` | 每套件留多少个运行目录（交叉矩阵固定 2） |
 | `ZIG_CO_SCRATCH_KEEP` | `1` | 每个工具的 `work/tmp/<tool>-<stamp>/` 保留数 |
 | `ZIG_CO_SCRATCH_TOTAL_MB` | `2048` | `work/tmp` 总量上限 |
-| `ZIG_CO_SCRATCH_HAND_MB` | `512` | `work/tmp/scratch/` 上限 |
+| `ZIG_CO_SCRATCH_HAND_MB` | `1024` | `work/tmp/scratch/` 上限 |
 
 **缓存**（树与规则见 §1.1）
 

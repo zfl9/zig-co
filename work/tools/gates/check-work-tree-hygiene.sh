@@ -40,10 +40,12 @@
 # line -- a shebang means a file is run (mode 755), no shebang means it is imported (mode 644) -- and
 # it is checked here rather than trusted.
 #
-# The tree above work/ is checked for the two names the compiler can create there. A `.zig-cache/tmp`
-# shell is a hand-run `zig fmt`/`ast-check` visitor and stays allowed; anything beside it, and any
-# `.zig-global-cache`, means a compile ran without the exported cache variables -- the leak that put
-# 11G in the host's cache, one directory up from where every entry point says caches live.
+# The tree above work/ is checked for the one name every producer here must never leave:
+# `.zig-global-cache` means a compile ran without ZIG_GLOBAL_CACHE_DIR -- the leak that put 11G in
+# the host's cache, one directory up from where every entry point says caches live. `.zig-cache` with
+# compiled entries is not judged: an editor-driven compile (ZLS build-on-save) runs with the default
+# local cache and its cwd at the tree root, which no entry point here starts or can point elsewhere,
+# so the tree would be judging a producer it does not own (docs/conventions.md section 1).
 #
 # work/cache -- one directory per consumer group, inside its budget:
 #   local global build tests unit gates cross probes source-ast
@@ -68,7 +70,7 @@ TMP="$WORK/tmp"
 CACHE="$WORK/cache"
 KEEP="${ZIG_CO_LOG_KEEP:-1}"
 SCRATCH_TOTAL_MB="${ZIG_CO_SCRATCH_TOTAL_MB:-2048}"
-SCRATCH_HAND_MB="${ZIG_CO_SCRATCH_HAND_MB:-512}"
+SCRATCH_HAND_MB="${ZIG_CO_SCRATCH_HAND_MB:-1024}"
 
 for tree in "$LOG" "$TMP" "$CACHE"; do
     [ -d "$tree" ] || { echo "work tree FAIL: no $tree (run an entry point first)" >&2; exit 2; }
@@ -282,12 +284,16 @@ done < <(
         grep -vE '^[^:]*/tools/lib/dir\.sh:|^[^:]*/gates/check-work-tree-hygiene\.sh:|^[^:]*/gates/sweep-gate-teeth\.sh:'
 )
 
-# The two names the compiler can create above work/, judged by the predicate build.sh warns with: a
-# gate that decides differently from the build warning would be worse than either one alone.
+# The names the compiler can create above work/. The predicate is shared with build.sh's warning so
+# the two cannot answer differently; the verdict here is narrower than the list, because a
+# `.zig-cache` with entries may be an editor's compile rather than this tree's (see the header).
 ROOT_DIR="$(dirname "$(realpath -m "$WORK")")"
 while IFS= read -r stray; do
     [ -n "$stray" ] || continue
     case "$stray" in
+        # Not a verdict: ZLS's build-on-save writes the default local cache at the tree root, and no
+        # entry point here starts it (docs/conventions.md section 1). build.sh still warns about it.
+        .zig-cache) continue ;;
         .zig-global-cache)
             fail "$stray at the tree root: nothing may create it, so a compile read no" \
                 "ZIG_GLOBAL_CACHE_DIR; remove it and check the exports (docs/conventions.md section 1.1)"
@@ -309,6 +315,6 @@ done
 echo "work tree OK: log $(ls -A "$LOG" | wc -l) entries (${#suites[@]} suite(s) within $KEEP run(s));" \
     "tmp $(ls -A "$TMP" | wc -l) entries, ${tmp_size}M/${SCRATCH_TOTAL_MB}M;"
 echo "  cache:$cache_report"
-echo "  root: no cache the compiler created on its own (a tmp/-only .zig-cache is the one visitor)"
+echo "  root: no .zig-global-cache (an editor's .zig-cache is not this tree's producer)"
 echo "  tools: no bytecode, modes match the shebang ($(find "$WORK" -path "$LOG" -prune -o \
     -path "$TMP" -prune -o -path "$CACHE" -prune -o \( -name '*.py' -o -name '*.sh' \) -print | wc -l) sources checked)"

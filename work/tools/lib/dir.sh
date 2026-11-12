@@ -260,8 +260,11 @@ zig_co_use_cache() {
 #                      ZIG_GLOBAL_CACHE_DIR did not reach the process -- the same leak that filled
 #                      the host's ~/.cache/zig.
 #
-# build.sh warns, the work-tree gate decides; both call this, because two implementations of "did
-# the exports reach the compiler" is how one of them ends up answering a different question.
+# build.sh warns, and the work-tree gate judges it; both call this, because two implementations of
+# "did the exports reach the compiler" is how one of them ends up answering a different question.
+# The gate's verdict covers `.zig-global-cache` only: an editor-driven compile (ZLS build-on-save)
+# can fill `.zig-cache` at the tree root without any script here starting it, so that name is not a
+# verdict about this tree.
 zig_co_root_cache_strays() {
     local root="${1:-$PROJ_ROOT}" leftover
     if [ -d "$root/.zig-global-cache" ]; then
