@@ -9,6 +9,11 @@ pub const ZTaskContext = struct {
 // the cap refused the program through a named body-walk origin, which is why the cap is gone rather
 // than raised. `inline for` is only here to keep the shape one line wide: the
 // unrolled iterations are separate `z_yield` instructions, hence separate suspend points.
+//
+// The rule this case pins is wider than this one cap: an internal capacity bound is not a work bound.
+// A body's width costs the pass linear work it already owes, so reading a legal width as an
+// unsupported shape turns a program the frontend accepted into a refusal. When a new bound does that,
+// delete the bound or replace it with a rule about meaning, and add a case at the width that failed.
 zfn many_suspend_points(x0: u32) u32 {
     @setEvalBranchQuota(4000);
     var x = x0;

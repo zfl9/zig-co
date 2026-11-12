@@ -26,6 +26,15 @@ makes a later implementation of per-edge cold fail here instead of changing beha
 master switch keeps its cold prong: the backend builds one block per case, so the assume is
 truthful there, and the wide switch asserts that both sides carry it.
 
+That asymmetry is the rule the docstring has to state, not just the observation: a `cold` bundle is
+block-scoped, so it can only be carried by a prong whose destination block the rewrite creates
+solely for it. The master `switch_br` creates one block per case and may carry the marker; the
+flattened `z_cond_br` targets a shared `z_label` that other paths also enter, so attaching the
+bundle would mark those paths cold as well. `tests/zfn-branch-hint.zig` pins both sides -- the
+wide switch asserts the bundle is present, `hinted_cold_if` asserts it is absent -- because a
+future implementation that simply copies every `cold` marker down would otherwise look like an
+improvement.
+
 Blind spots, by construction:
   * it reads one case, so a lowering path only another program reaches is not covered;
   * the loop switch's own plain twin is not the IR reference: the backend's loop-switch path uses a
