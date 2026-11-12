@@ -278,6 +278,9 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
 结果就是后续消费者的名字）等可追踪派生传播；只有派生后的真实存储访问
 （`load`/`store`/`ptr_elem_val`/`slice_elem_val`/`memset`/`memcpy` 等）和 drive 实参过第 ① 条。
 派生指令本身若与 alloc 之间隔着挂起，也是一次跨 segment 的地址观察，按第 ① 条进帧（零宽地址的稳定性即此形状）。
+**地址值的观察**同理：比较（`cmp_*`）、指针谓词的值形式（`is_null`/`is_non_null`/`is_err`/`is_non_err`）、
+`@prefetch` 与 tag/长度读取不触碰地址命名的存储，但它们读的是地址的位 —— 跨 segment 读到的必须是声明段那一份，
+所以它们和真实访问一样过第 ① 条。发射器根本不落指令的调试记录（`dbg_var_*`）不在此列：没有读取点，就没有可跨的东西。
 读不懂的 tag、追不到的派生和任何存储发布仍然一律进帧，这是没有形式化健全性证明时的 fail-closed 边界。
 `@spawn`/`@resume`/`@cancel` 的用户操作数按 §6.7 第 8 条归为 drive 实参，不再一律触发第 ② 条；
 跨 segment 使用仍是 UB，放置只承诺本次 drive。

@@ -23,6 +23,12 @@ consumer names, so the address stays inside the closure -- the placement questio
 suspension stands between the storage and a read, which is why the case has one zfn of each kind plus
 the shape whose read the loop carries back around a suspension.
 
+`local-observe-cross-suspend` covers the observation role: a compare, a `@prefetch` and a slice
+length read are not accesses -- they touch no storage -- but they do read the address value, so an
+observation that reaches a later segment needs a frame home exactly like an access does. Its fourth
+zfn runs the same three observations before the yield, which keeps that local on the stack; without
+that side, a rule that framed every observation would still read green here.
+
 `local-derived-address-cross-segment` also holds the two cell shapes: an address stored into a source
 `var p: *T` before the yield and read through it after. Those follow the cell state machine (`store`
 into an alloc cell, `load` back out of it) rather than a bare derived pointer, which is why the case
@@ -42,6 +48,7 @@ from pins import run_pins, sum_event_fields  # noqa: E402 (sibling helper, locat
 CASES = (
     "local-loop-exit-not-carried",
     "local-br-block-result",
+    "local-observe-cross-suspend",
     "local-derived-address-same-segment",
     "local-derived-address-cross-segment",
     "local-derived-address-loop-carried",
@@ -74,6 +81,12 @@ EXACT = {
     # its counter is written on the far side of it). Treating a block result as an escape reads 0/4
     # here, and losing the back-edge clause reads 2/4.
     "local-br-block-result": {"total": 4, "stack": 1, "frame": 3},
+    # Four zfns, one local each. The compare, the prefetch and the slice length run after the
+    # yield, so those three locals are promoted; the fourth runs all three observations before the
+    # yield and keeps its stack home. A rule that never asks the segment question for observations
+    # reads the three as stack-resident and the crossing is silent; a rule that frames every
+    # observation reads the fourth as a frame slot.
+    "local-observe-cross-suspend": {"total": 4, "stack": 1, "frame": 3},
 }
 
 
@@ -113,6 +126,9 @@ def main() -> int:
         faults.append("local-br-block-result: no crossing the loop carries back")
     if "address_escape" in br_text:
         faults.append("local-br-block-result: a block result is still read as an escape")
+    obs_text = pins.text("local-observe-cross-suspend")
+    if obs_text.count("local-promotion: reason=crosses_suspend") != 3:
+        faults.append("local-observe-cross-suspend: an observation crossing is not reported as crosses_suspend")
     if faults:
         sys.exit("local address placement broken: " + "; ".join(faults))
     return 0

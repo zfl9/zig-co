@@ -25,8 +25,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
    `order` 记录发射序；没被记录的指令没有节点，`classifySuspendCrossing` 只能回答 `.unknown`。
 2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 segment，实际跨挂起”。
-3. **放置分类看见了吗？** `LocalAddressFlow` 的 `classify` 决定一个地址 use 是 access、derive、
-   drive_borrow 还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
+3. **放置分类看见了吗？** `LocalAddressFlow` 的 `classify` 决定一个地址 use 是 access、observe、
+   derive、drive_borrow 还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
    专用扫描或图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
 
 三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有“缺了就往安全方向倒”
@@ -108,25 +108,37 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - 测试：一条把地址放进新操作数的负例（必须进帧），一条同一操作数不跨挂起的正例（留栈）。
   只有“能编译”的用例证明不了扫描面。
 
-#### 1.2.4 新增 access / derive AIR tag
+#### 1.2.4 新增 access / observe / derive AIR tag
 
 `localUseRole` 的角色表是分类的第一权威；`classify` 的逐 tag 表只精化 `.derived`，其 `else`
-是 ICE。新增 tag 时先把它放进角色表（`access`／`drive_borrow`／`escape`／`ignore`／`derived`），
-再决定是否需要逐 tag 的细节：
+是 ICE。新增 tag 时先把它放进角色表（`access`／`observe`／`silent`／`drive_borrow`／`escape`／
+`derived`），再决定是否需要逐 tag 的细节：
 
 必须同步：
 
 - `localUseRole`：明确该 tag 的角色。**指针形式与值形式分开**：比如 `is_null_ptr` 读操作数指向的
-  tag，是 access；`is_null` 读寄存器里的值，是 ignore。把两者混在一张 ignore 表里是漏提升的
+  tag，是 access；`is_null` 读寄存器里的值，是 observe。把两者混在一张表里是漏提升的
   经典来源（`local-address-reach` 的语料可能被兄弟 payload-pointer 指令掩盖，所以行为钉不一定
   能发现）。
-- `classify`：只对 `derived` tag 写状态、目标操作数与状态相关的 escape；两张表对同一个
-  `derived` tag 不一致会 abort，不是回退成 escape。
+- **`observe` 与 `silent` 不要合并**：`observe` 读的是地址**值**（比较、tag/长度读取、
+  `@prefetch`），零宽但不零信息，后来的 segment 读到的必须是声明段那一份，所以它和 `access`
+  一样过跨挂起判据；`silent` 是发射器根本不落指令的记录（`emits_nothing` 调试记录），没有任何
+  读取点，把两者并成一个“ignore”会让“挂起后 `p == &x`”这类合法程序静默留栈或报
+  `emit-verify-dominance` ICE。
+- `classifyRole`：只回答不需要 `AddressState` 的那一半（角色表 + call 族的落点）；`classify`
+  只对 `derived` tag 写状态、目标操作数与状态相关的 escape。两张表对同一个 `derived` tag
+  不一致会 abort，不是回退成 escape。
+- **call 族的角色属于 site 而不属于 tag**：普通调用逃逸，`@spawn` 首驱是 drive borrow，所以角色表
+  把四个 `.call*` tag 归在 `derived`、由 `classifyRole` 按 `SpawnFirstCalls` 回答。
+  `assertLocalPlacements` 在最终体上无条件拒 call 族是成立的，因为展开已把所有首驱换成擦除入口
+  调用；这条成立性由单测 `the call family is answered by its site` 钉住（`isCallTag` 必须覆盖整个
+  族）。
 - `AddressState` 的合并：显式 `joinAddressState`；cell 与任何非 cell 是冲突，冲突记
   `address_escape` 并用 `local-state-join` 事件点名。新状态若有“任意字段”语义，必须吸收其它
   状态而不是随机取一个。
 - 正反钉：一条同 segment 用例保持栈籍，一条跨挂起用例进帧；`check-local-address-reach.py` 的精确计数
-  随改动更新。只加分类、不加正反钉，等于没有证明方向。
+  随改动更新。只加分类、不加正反钉，等于没有证明方向。`observe` 两侧的形状在
+  `local-observe-cross-suspend`（三个跨段观察进帧 + 同段对照留栈）。
 - 如果 tag 的载荷字段超出 `walkInstruction` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
   否则 `classify` 看到的是别的字节。
 
