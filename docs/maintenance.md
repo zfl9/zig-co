@@ -125,9 +125,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   一样过跨挂起判据；`silent` 是发射器根本不落指令的记录（`emits_nothing` 调试记录），没有任何
   读取点，把两者并成一个“ignore”会让“挂起后 `p == &x`”这类合法程序静默留栈或报
   `emit-verify-dominance` ICE。
-- `classifyRole`：只回答不需要 `AddressState` 的那一半（角色表 + call 族的落点）；`classify`
-  只对 `derived` tag 写状态、目标操作数与状态相关的 escape。逐 tag 表对同一个 `derived` tag
-  没有答案（缺 arm）会 abort，不是回退成 escape。
+- `classifyRole`：只回答不需要 `AddressState` 的那一半（角色表 + call 族的落点），返回 `null`
+  表示剩下的 `derived` tag 交给逐 tag 表；`classify` 只对 `derived` tag 写状态、目标操作数与
+  状态相关的 escape。逐 tag 表对同一个 `derived` tag 没有答案（缺 arm）会 abort，不是回退成 escape。
 - **call 族的角色属于 site 而不属于 tag**：普通调用逃逸，`@spawn` 首驱只同步借用（`borrow`），所以角色表
   把四个 `.call*` tag 归在 `derived`、由 `classifyRole` 按 `SpawnFirstCalls` 回答。
   `assertLocalPlacements` 在最终体上无条件拒 call 族是成立的，因为展开已把所有首驱换成擦除入口

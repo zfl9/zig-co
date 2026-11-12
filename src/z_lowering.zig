@@ -427,10 +427,11 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 /// It bounds work, not the stack: the frontend's own recursion is the practical ceiling for source
 /// nesting (400 levels analyze, a few thousand exhaust AstGen), and nothing that deep reaches this
 /// pass. Neither axis costs the pass more than linear work -- the emitted body's dominance check
-/// was the exception and now answers from a dominator tree -- so the cap is a fail-fast policy, not
-/// a cliff: a construct beyond it is refused in seconds with a named reason instead of paying the
-/// frontend's cost on a shape nobody writes by hand. Width is not bounded here: the 400-arm probe
-/// in the test suite has more bodies than this cap and lowers fine.
+/// answers from a dominator tree -- so the cap is a fail-fast policy, not a cliff: a construct
+/// beyond it is refused in seconds with a named reason instead of paying the frontend's cost on a
+/// shape nobody writes by hand. Width is not bounded here: an emitted entry dispatch carries one
+/// body per suspend point, so a legal body set can hold more bodies than this cap, and every walk
+/// over it stays linear in the bodies it scans.
 const max_body_nesting = 1024;
 
 /// What kind of body a body-tree entry is: the function body, a child body owned by a container, or a
@@ -8272,13 +8273,21 @@ const AddressState = enum {
 
 /// One address-flow step's verdict for a use of a tracked value.
 const AddressUse = struct {
+    /// The use reads or writes the storage the address names; it has to hit the storage the
+    /// declaring segment produced.
     access: bool = false,
+    /// The use lends the address for one synchronous step and keeps no copy; only the borrow site
+    /// is asked the segment question.
     borrow: bool = false,
     /// The address is read as a value with no storage behind the read. It shares `access`'s
     /// placement consequence -- the bits must be the declaring segment's -- but not its meaning, so
     /// the two stay separate verdicts instead of one flag with an overloaded name.
     observe: bool = false,
+    /// The use hands the address to a holder the closure cannot follow; the storage has to be where
+    /// the holder looks, wherever the address went.
     escape: bool = false,
+    /// The result still carries the address (or a cell of it), so the flow keeps following it with
+    /// this state.
     derive: ?AddressState = null,
     /// The instruction that receives `derive`; a store into a tracked memory cell derives the cell,
     /// not the store instruction.
@@ -8567,16 +8576,16 @@ fn isCallTag(tag: Air.Inst.Tag) bool {
 }
 
 /// The verdict for a use that needs no `AddressState`: the role table's answer, with the call family
-/// resolved from the site. `classify` applies this and then refines what is left of `derived`. The
-/// site-resolved verdict lives here because two callers ask it: the placement decision and any
-/// reader that has to answer "does this call escape this address" without running the flow.
+/// resolved from the site. `null` means the detail table answers next (a `derived` tag that is not a
+/// call); the caller hands in the tag and its role so the table is consulted once. A reader without
+/// site information asks `isCallTag` instead, which is what the post-emission assertion does.
 fn classifyRole(
-    sema: *const Sema,
+    tag: Air.Inst.Tag,
+    role: LocalUseRole,
     spawn_first_calls: *const SpawnFirstCalls,
     user: Air.Inst.Index,
-) AddressUse {
-    const tag = tagOf(sema, user);
-    return switch (localUseRole(tag)) {
+) ?AddressUse {
+    return switch (role) {
         .access => .{ .access = true },
         .borrow => .{ .borrow = true },
         .observe => .{ .observe = true },
@@ -8584,16 +8593,17 @@ fn classifyRole(
         .derived => if (isCallTag(tag))
             if (spawn_first_calls.contains(user)) .{ .borrow = true } else .{ .escape = true }
         else
-            .{},
+            null,
         .escape => .{ .escape = true },
     };
 }
 test "the call family is answered by its site, not by its tag" {
     // `assertLocalPlacements` refuses a stack local named by a call tag on the ground that the
     // expansion has already replaced every first drive: the call left in the emitted body is an
-    // ordinary one. That holds only while `isCallTag` names the whole family -- a fifth spelling
-    // added upstream would slip past the assertion as a `.derived` tag with no arm, and the abort
-    // would come from the per-tag table's `else` instead of from this guard.
+    // ordinary one. `isCallTag` must therefore name the whole family. A call spelling added
+    // upstream and filed under `derived` without being added here would miss this guard and reach
+    // the per-tag table with no arm; filed under the role table's `else`, it would at least frame
+    // the first drive as `escape`, but by its tag instead of its site.
     for ([_]Air.Inst.Tag{ .call, .call_always_tail, .call_never_tail, .call_never_inline }) |tag| {
         try std.testing.expect(isCallTag(tag));
         try std.testing.expectEqual(LocalUseRole.derived, localUseRole(tag));
@@ -8764,9 +8774,10 @@ const LocalAddressFlow = struct {
         );
         // The role table answers every tag whose use does not depend on the tracked state, and the
         // call family's verdict is a property of the site rather than of the tag, so `classifyRole`
-        // answers both. The per-tag table below only refines what is left.
-        const role = classifyRole(self.sema, self.spawn_first_calls, user);
-        if (localUseRole(tag) != .derived or isCallTag(tag)) return role;
+        // answers both. It returns null for the one shape left -- a non-call `derived` tag -- and the
+        // per-tag table below refines that.
+        const role = localUseRole(tag);
+        if (classifyRole(tag, role, self.spawn_first_calls, user)) |decision| return decision;
         switch (tag) {
             // A branch hands its operand to the block, and the block's result is what every later
             // consumer names: the address travels through a value the analysis still follows, and the
