@@ -1,6 +1,6 @@
 # 局部放置：地址流与逃逸判据
 
-本文解释 `LocalAddressFlow` 的地址流：一个 `.alloc` 局部能否留在原生栈，取决于它的地址
+本文解释 `LocalAddress.Flow` 的地址流：一个 `.alloc` 局部能否留在原生栈，取决于它的地址
 有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。语义规则在 `docs/z-spec.md` §3.1，
 回归钉在 `tests/local-{derived-address,drive-arg}-*.zig` 与门 `local-address-reach`；跨挂起可达性本身
 （`SuspensionGraph.classifySuspendCrossing`）见 `docs/discussions/2026-11-09-cfg-reachability-placement.md`，
@@ -8,7 +8,7 @@
 
 ## 判据
 
-`decideLocalPlacement` 只在两条理由下把局部放进帧：
+`LocalAddress.decidePlacement` 只在两条理由下把局部放进帧：
 
 * `crosses_suspend`：某个存储访问或派生地址观察与分配不在同一个 segment，包括回边把一次读
   带到挂起之后的情形；
@@ -62,10 +62,10 @@ load 得到的是一个全新的 AIR 值，它不以 `x` 为操作数；没有�
 
 ## 地址状态
 
-`AddressState` 是四种形状：
+`LocalAddress.State` 是四种形状：
 
 ```zig
-const AddressState = enum {
+const LocalAddress.State = enum {
     /// 值本身就是地址（指针，或直接 bitcast 往返得到的整数）。
     address,
     /// 值是按值聚合/optional/error-union/slice，地址在其中一个字段里。
@@ -79,25 +79,28 @@ const AddressState = enum {
 
 `carrier` 只有一位，不记录字段号：多给帧槽只是多一点字节，漏给才是漏掉一次访问。派生规则：
 
-* `derivedPointerState`：`address → address`，`carrier → address`，`cell_address` /
+* `LocalAddress.derivedPointer`：`address → address`，`carrier → address`，`cell_address` /
   `cell_carrier` 保持原状（从 cell 指针 load 出来的仍是 cell 里的内容）；
-* `cellState`：只有 `address` 与 `carrier` 能进入 cell，分别变成 `cell_address` /
+* `LocalAddress.cellContent`：只有 `address` 与 `carrier` 能进入 cell，分别变成 `cell_address` /
   `cell_carrier`；其他状态写进 cell 按 escape 处理。
 
 ## 分类
 
-`classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`borrow`、`observe`、
-`carrier_field`、`escape`、`derive` 与 `derive_target`。不需要 `AddressState` 的那一半由 `classifyRole` 先答：它读纯
-函数 `localUseRole(tag)` 的角色表（`access`／`borrow`／`observe`／`carrier_field`／`silent`／`derived`／`escape`），
-并把 call 族按 site 落成 `borrow`（首驱）或 `escape`（普通调用），返回 `null` 表示剩下的 `derived`
-tag 交给逐 tag 表；只有那些 tag 才落到按状态与操作数位置精化的表。逐 tag 表对同一个 `derived` tag
-没有答案（缺 arm）是内部不变量，
-`abortCompilation` 报 ICE。`solve()` 对 `access`、`borrow`、`observe` 与 `carrier_field` 调
+`LocalAddress.Flow.classify(tracked, user)` 是唯一的分类点，返回一个 `LocalAddress.UseRole`。
+判决本身是**一个** tagged union，不是一组 bool：一次 use 只有一个成员，所以"既 escape 又 observe"
+这类组合在类型上不可表示，`solve()` 也就能一个 `switch` 一臂一行为地消费它。
+
+不需要 `LocalAddress.State` 的那一半由纯函数 `LocalAddress.useRole(tag)` 先答，签名是
+`fn useRole(tag: Air.Inst.Tag) ?LocalAddress.UseRole`：`null` 恰好表示"判决取决于被跟踪值的
+状态"，只有这些 tag 才落到 `classify` 里按状态与操作数位置精化的逐 tag 表。call 族的判决属于
+**site** 而不属于 tag：表里四个 `.call*` 一律 `.escape`（只有 tag 时唯一安全的答案），`classify`
+在查表之前用 `LocalAddress.SpawnFirstCalls` 把 `@spawn` 首驱判成 `.borrow`。逐 tag 表对同一个
+需要状态的 tag 没有答案（缺 arm）是内部不变量，`abortCompilation` 报 ICE。`solve()` 对 `access`、`borrow`、`observe` 与 `carrier_field` 调
 `noteSegmentUse`（`SuspensionGraph.classifySuspendCrossing`），对
-`derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标；`merge` 用显式 `joinAddressState` 合并，
+`derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标（`derive` 这一支带着状态与目标指令）；`merge` 用显式 `LocalAddress.joinState` 合并，
 cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲突：值可能两种形状都成立，记
 `address_escape`（放置理由的词表不变），并由 `local-state-join` 事件点名实际原因。
-角色表未列出的 tag 一律 `escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked)`）是分析
+表里未列出的 tag 一律 `escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked)`）是分析
 丢了自己的表，`abortCompilation` 报 ICE：这条路径上没有任何“缺了就保守”的方向可取，旧的 `{}` 回退
 把未记录的地址读当作不 access、不 escape，恰好是漏掉一次真实访问而把它留在栈上。
 
@@ -165,11 +168,11 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 | `load` | `cell_address` / `cell_carrier` | 派生 `address` / `carrier` |
 | `ptr_elem_val`, `slice_elem_val` | cell 基址 | 派生 `address` / `carrier` |
 | `store`, `store_safe` | 值操作数，目标是另一个 `.alloc` 且不是本 local | 把 `address` / `carrier` 记进那个 cell |
-| `ptr_add`, `ptr_sub`, `ptr_elem_ptr`, `slice_elem_ptr` | 基址 | `derivedPointerState` |
+| `ptr_add`, `ptr_sub`, `ptr_elem_ptr`, `slice_elem_ptr` | 基址 | `LocalAddress.derivedPointer` |
 | `slice` | 基址 | `carrier`；cell 状态按 escape |
-| `struct_field_ptr`, `struct_field_val`, `struct_field_ptr_index_0..3` | 聚合/字段指针 | `derivedPointerState` |
-| `field_parent_ptr` | 字段指针 | `derivedPointerState` |
-| `optional_payload_ptr`, `unwrap_errunion_{payload,err}_ptr`, `optional_payload`, `unwrap_errunion_{payload,err}`, `ptr_slice_{ptr,len}_ptr`, `slice_ptr` | 操作数 | `derivedPointerState`；两个 `*_ptr_set` 另记 access |
+| `struct_field_ptr`, `struct_field_val`, `struct_field_ptr_index_0..3` | 聚合/字段指针 | `LocalAddress.derivedPointer` |
+| `field_parent_ptr` | 字段指针 | `LocalAddress.derivedPointer` |
+| `optional_payload_ptr`, `unwrap_errunion_{payload,err}_ptr`, `optional_payload`, `unwrap_errunion_{payload,err}`, `ptr_slice_{ptr,len}_ptr`, `slice_ptr` | 操作数 | `LocalAddress.derivedPointer`；两个 `*_ptr_set` 另记 access |
 | `optional_payload_ptr_set`, `errunion_payload_ptr_set` | 操作数 | 派生并记一次 access（写 tag） |
 | `wrap_optional`, `wrap_errunion_{payload,err}`, `array_to_slice` | 操作数 | `carrier`；cell 状态按 escape |
 | `bitcast`, `addrspace_cast` | 操作数 | 保持原状态 |
@@ -193,9 +196,9 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 
 ### escape（fail-closed）
 
-除 access/borrow/observe/carrier_field/silent/derived 之外，带 tracked 操作数的 use 一律 escape。最重要的有：
+`LocalAddress.useRole` 表里没有列出的 tag 一律 escape；逐 tag 表对需要状态的 tag 没有 arm 则是内部不变量（ICE），不是回退。最重要的有：
 
-* 普通 `call*`；`z_call`（caller 会挂起，子帧还可能持续存在）；
+* 普通 `call*`（表里的答案；`@spawn` 首驱由 site 判成 borrow）与 `z_call`（caller 会挂起，子帧还可能持续存在）；
 * `ret`, `ret_safe`, `ret_load`：返回地址给调用者；
 * `assembly`：不透明，可能读写任意内存；
 * `atomic_*`, `cmpxchg_*`：本实现整体当 escape；
@@ -321,11 +324,11 @@ while (round < 4) : (round += 1) {
 
 保持变体逻辑集中在 `src/z_lowering.zig`，不新增上游文件、不改 `FrameLayout`：
 
-* `LocalAddressFlow`：状态表、worklist、`fired` 与
+* `LocalAddress.Flow`：状态表、worklist、`fired` 与
   `first_reason`，以及 `solve`/`noteSegmentUse`/`merge`/`classify`/`trackedOperandState`；
-  `localUseRole` 的角色表与 `joinAddressState` 的显式合并各自独立，spawn 首驱集合由共享的
+  `LocalAddress.useRole` 的角色表与 `LocalAddress.joinState` 的显式合并各自独立，spawn 首驱集合由共享的
   `SpawnFirstCalls` 解码一次传入。
-* `decideLocalPlacement`：由 `LocalAddressFlow` 给出 `LocalPlacement`（`.stack` 留栈，
+* `LocalAddress.decidePlacement`：由 `LocalAddress.Flow` 给出 `LocalAddress.Placement`（`.stack` 留栈，
   `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `local_stack`，
   剩下的由下面的帧循环分配 `local_slot`。
 * `assertLocalPlacements`：发射完成后在最终体上复验栈籍 local 的 use；节点走同一个
@@ -390,9 +393,9 @@ while (round < 4) : (round += 1) {
 
 ## 源码锚点
 
-* `src/z_lowering.zig`：`decideLocalPlacement`、`LocalPlacement`、`LocalAddressFlow`
-  （`AddressState`、`localUseRole`、`joinAddressState`、`classify`、`noteSegmentUse`、`merge`、
-  `trackedOperandState`）、`SpawnFirstCalls`、`assertLocalPlacements`、`LocalPromotionReason`、
+* `src/z_lowering.zig`：`LocalAddress.decidePlacement`、`LocalAddress.Placement`、`LocalAddress.Flow`
+  （`LocalAddress.State`、`LocalAddress.useRole`、`LocalAddress.joinState`、`classify`、`noteSegmentUse`、`merge`、
+  `trackedOperandState`）、`SpawnFirstCalls`、`assertLocalPlacements`、`LocalAddress.PromotionReason`、
   `SuspensionGraph.classifySuspendCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
   `SlotLayout.init`、`reportPlacementCounts`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、

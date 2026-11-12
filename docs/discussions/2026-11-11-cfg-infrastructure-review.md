@@ -1,7 +1,7 @@
 # 跨挂起 CFG 基础设施复核：判据、隐藏 use 与成熟编译器对照
 
 > 记录日期 2026-11-11；对象是 `src/z_lowering.zig` 的 `EmissionOrder`、`SuspensionGraph`、
-> `classifySuspendCrossing`、`driveRootSet`、`LocalAddressFlow`，以及五个消费“跨挂起”判据的放置站点。
+> `classifySuspendCrossing`、`driveRootSet`、`LocalAddress.Flow`，以及五个消费“跨挂起”判据的放置站点。
 > 本文是复核记录与设计参考，**不作判据**；语义权威是 `docs/z-spec.md`，现行机制在源码注释，
 > 纪律与命名在 `docs/conventions.md`，当前待办在 `docs/open-issues.md`。
 >

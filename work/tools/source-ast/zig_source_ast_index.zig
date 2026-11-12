@@ -52,6 +52,18 @@ pub const ContainerFact = struct {
     field_count: u32,
 };
 
+/// A named constant or variable declared inside a container: `const pc: usize = 0`. These are
+/// declarations a glossary anchor can name (`FrameLayout.pc`) but neither a field nor a function,
+/// so the field and function lists do not reach them. A container declaration and a function are
+/// deliberately absent: both have their own fact, and listing them twice would make one path own
+/// two records.
+pub const MemberFact = struct {
+    id: u32,
+    container_id: u32,
+    name: []const u8,
+    span: Span,
+};
+
 pub const Index = struct {
     functions: std.ArrayList(FunctionFact),
     switches: std.ArrayList(SwitchFact),
@@ -59,6 +71,7 @@ pub const Index = struct {
     labels: std.ArrayList([]const u8),
     containers: std.ArrayList(ContainerFact),
     fields: std.ArrayList(FieldFact),
+    members: std.ArrayList(MemberFact),
 
     pub fn init() Index {
         return .{
@@ -68,6 +81,7 @@ pub const Index = struct {
             .labels = .empty,
             .containers = .empty,
             .fields = .empty,
+            .members = .empty,
         };
     }
 
@@ -78,6 +92,7 @@ pub const Index = struct {
         self.labels.deinit(allocator);
         self.containers.deinit(allocator);
         self.fields.deinit(allocator);
+        self.members.deinit(allocator);
     }
 };
 
@@ -123,6 +138,29 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
             index.containers.items[container_index].span,
             container_index,
         );
+    }
+
+    // A named `const`/`var` whose initializer is not a container is a declaration an anchor can
+    // name (`FrameLayout.pc`), but neither a field nor a function, so no other fact reaches it. The
+    // owner is read from spans after the parent pass, which is the same relation `containingContainer`
+    // gives a container. A file-scope declaration gets no container and is skipped: a bare anchor
+    // (`max_body_nesting`) is resolved by the word-boundary search, not by a path.
+    for (node_tags, 0..) |tag, raw_index| {
+        switch (tag) {
+            .global_var_decl, .local_var_decl, .simple_var_decl, .aligned_var_decl => {},
+            else => continue,
+        }
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        const name = declarationName(tree, node) orelse continue;
+        const span = source_ast.nodeSpan(tree, node);
+        if (containingContainer(index.containers.items, span, index.containers.items.len)) |owner| {
+            try index.members.append(allocator, .{
+                .id = @intCast(index.members.items.len),
+                .container_id = owner,
+                .name = name,
+                .span = span,
+            });
+        }
     }
 
     for (node_tags, 0..) |tag, raw_index| {

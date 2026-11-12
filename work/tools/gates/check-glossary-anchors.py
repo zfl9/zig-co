@@ -5,16 +5,24 @@ The glossary promises that every entry points at a function or constant a reader
 Refactors rename and delete those symbols, and the table then lies silently: a reader follows an
 anchor, finds nothing, and loses trust in the whole table. This tool extracts every backticked
 token from the glossary, discards the ones that are not code anchors (retired decision and
-slice labels, R_-prefixed resume notation), and checks the rest against the pass sources. A
-dotted token is checked by its last segment, so `Sema.getZTaskInfo` looks for getZTaskInfo.
+slice labels, R_-prefixed resume notation), and checks the rest against the declarations the pass
+sources actually make.
+
+A dotted token is checked as a path, not by its last segment. `LocalAddress.useRole` has to name a
+`useRole` declared inside `LocalAddress`, so moving a declaration into a namespace without updating
+the anchor is reported. The path is resolved against the source index the AST bridge emits: it
+publishes every container with its parent, so a declaration's dotted path is read rather than
+guessed. A token whose first segment names no container in the searched sources falls back to the
+word-boundary search, which is what keeps `Air.Inst.Tag`, `std.debug.assert` and the
+`coro.outside.frame` citation working: they name declarations in modules this tool does not index.
 
 The check is deliberately one-directional: it reports anchors that no longer exist, never a source
 symbol that the glossary forgot, because coverage of a prose table is not something a script can
 judge.
 
 Blind spots, by construction:
-  * a token that survives anywhere in the searched files passes, even when the entry means a
-    different symbol that happens to share the name;
+  * a token the fallback path checks survives anywhere in the searched files, even when the entry
+    means a different symbol that happens to share the name;
   * matching is by word boundary, so a deleted symbol whose name survives inside another
     identifier is not reported;
   * only the searched files are consulted, so an anchor that moved elsewhere reads as stale;
@@ -22,7 +30,9 @@ Blind spots, by construction:
   * the section that records retired names is history, not anchors, and is skipped -- an
     anchor is only checked from the top of the file down to that heading;
   * a name that is mentioned on purpose -- a retired term kept for history, say -- is reported too,
-    which is why the tool prints rather than fails.
+    which is why the tool prints rather than fails;
+  * a path whose first segment is a local variable rather than a container (the prose writing
+    `task.state.resuming`, say) takes the fallback and is checked by its last segment.
 
 Usage:
     check-glossary-anchors.py [--glossary <file>] [--source <file>]... [--allow <name>]...
@@ -39,8 +49,10 @@ import sys
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from zig_source_ast_client import SourceAstError, declarations, load_files  # noqa: E402
 
 DEFAULT_SOURCES = (
     REPO_ROOT / "src/z_lowering.zig",
@@ -69,12 +81,34 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
+def declared_paths(sources):
+    """Return the dotted paths the given sources declare, read from the AST bridge's index.
+
+    A failure here is the tool refusing to answer rather than a stale anchor: a glossary whose
+    anchors cannot be resolved would report every dotted token as stale, which reads as a table full
+    of rot instead of a broken instrument.
+    """
+    try:
+        records = load_files(sources)
+    except SourceAstError as error:
+        raise SystemExit(f"the source index could not be read: {error}") from error
+    paths: set[str] = set()
+    for record in records.values():
+        paths |= declarations(record)
+    return paths
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     sources = list(DEFAULT_SOURCES) + args.source
     text = pathlib.Path(args.glossary).read_text(encoding="utf-8")
     anchor_text, _, _ = text.partition(RECORD_HEADING)
     haystack = "\n".join(pathlib.Path(p).read_text(encoding="utf-8") for p in sources)
+    declared = declared_paths(sources)
+    # The root names a container declares at the top level. A token whose first segment is one of
+    # them is a path into this tree and is resolved as a path; anything else names a declaration in
+    # a module the bridge was not pointed at, and the fallback answers it.
+    roots = {path.split(".")[0] for path in declared}
 
     allowed = set(args.allow)
     anchors = set(TOKEN.findall(anchor_text))
@@ -82,11 +116,20 @@ def main(argv: list[str]) -> int:
     for anchor in sorted(anchors):
         if anchor in allowed or LABEL.match(anchor) or NOTATION.match(anchor):
             continue
+        if anchor in declared:
+            continue
+        first = anchor.split(".")[0]
+        if "." in anchor and first in roots:
+            # A path into this tree: the whole path has to be declared. Resolving only the last
+            # segment let a moved declaration keep its anchor, which is the drift this arm exists
+            # to catch.
+            stale.append(anchor)
+            continue
         name = anchor.rsplit(".", 1)[-1]
         if not re.search(r"\b" + re.escape(name) + r"\b", haystack):
             stale.append(anchor)
 
-    print(f"anchors={len(anchors)} searched={len(sources)} stale={len(stale)}")
+    print(f"anchors={len(anchors)} searched={len(sources)} declared={len(declared)} stale={len(stale)}")
     for anchor in stale:
         print(f"stale anchor: {anchor}")
     return 1 if stale else 0

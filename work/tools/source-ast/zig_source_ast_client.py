@@ -10,7 +10,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
@@ -147,3 +147,69 @@ def fields_for_container(record: dict[str, Any], container: dict[str, Any]) -> l
                 f"{field.get('name')!r} of container {field.get('container_id')!r}"
             )
     return window
+
+
+def container_path(record: dict[str, Any], container: dict[str, Any]) -> str:
+    """Return a container's dotted path: `Outer.Inner.Leaf`, root declaration first.
+
+    The index publishes each container's parent as an id, so the path is read rather than guessed.
+    A parent cycle would loop forever, so the walk is bounded by the container count: a cycle is a
+    broken index, and reporting it beats spinning.
+    """
+    by_id = {candidate["id"]: candidate for candidate in record["containers"]}
+    path = [container["name"]]
+    current = container
+    for _ in range(len(by_id)):
+        parent_id = current.get("parent")
+        if parent_id is None:
+            return ".".join(reversed(path))
+        parent = by_id.get(parent_id)
+        if parent is None:
+            raise SourceAstError(
+                f"container {current['name']} names parent {parent_id!r}, which the record lacks"
+            )
+        path.append(parent["name"])
+        current = parent
+    raise SourceAstError(f"container {container['name']} has a parent cycle")
+
+    return ""
+
+
+def declarations(record: dict[str, Any]) -> set[str]:
+    """Return every dotted path this record declares: containers, their fields, and functions.
+
+    A function's owner is the innermost container whose span holds it, which is the relation the
+    index does not publish on its own (a function's `parent` is the enclosing *function*, not the
+    container it is written in). Reading it from spans is exact: a container span covers its whole
+    body, so the innermost one holding a function is the declaration it belongs to.
+    """
+    paths: set[str] = set()
+    for container in record["containers"]:
+        paths.add(container_path(record, container))
+    containers_by_id = {container["id"]: container for container in record["containers"]}
+    for field in record["fields"]:
+        owner = containers_by_id.get(field["container_id"])
+        if owner is not None:
+            paths.add(f"{container_path(record, owner)}.{field['name']}")
+    for member in record["members"]:
+        owner = containers_by_id.get(member["container_id"])
+        if owner is not None:
+            paths.add(f"{container_path(record, owner)}.{member['name']}")
+    for function in record["functions"]:
+        owner = innermost_container(record, function["span"])
+        if owner is not None:
+            paths.add(f"{container_path(record, owner)}.{function['name']}")
+    return paths
+
+
+def innermost_container(record: dict[str, Any], span: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the innermost container whose span holds this span, or None at file scope."""
+    best = None
+    for container in record["containers"]:
+        candidate = container["span"]
+        if candidate["start"] <= span["start"] and span["end"] <= candidate["end"]:
+            if best is None or (candidate["end"] - candidate["start"]) < (
+                best["span"]["end"] - best["span"]["start"]
+            ):
+                best = container
+    return best

@@ -29,7 +29,7 @@
 **机理**：`Emitter.deliveryPtr` 的 `.store` 分支（`src/z_lowering.zig:9843`）在 zcall 的
 continuation label 之后读取 `store.bin_op.lhs`；`UsersIndex` 把这次读记在 store 指令上
 （挂起之前）；`placeReads`（13336）与 `readerIsEmitted`（13016）又按 `PlanTables.store_filled`
-把整个 store 跳过；`LocalAddressFlow` 因此在 store 的位置判 access，看不到 post-resume 的访问。
+把整个 store 跳过；`LocalAddress.Flow` 因此在 store 的位置判 access，看不到 post-resume 的访问。
 `store_filled` 是“这条 store 不发射”的 codegen 事实，不是“这条 store 不读任何操作数”的
 def-use 事实。
 
@@ -39,7 +39,7 @@ def-use 事实。
    等）时成立，否则退回 caller-side result slot 并保留 store；`callTailShape.store_then_ret_load`
    同步收紧。
 2. 给 delivery 加一条指向 store lhs 的 post-resume 隐式 use 边，让 `UsersIndex` 与
-   `LocalAddressFlow` 看到真实读取点。
+   `LocalAddress.Flow` 看到真实读取点。
 
 **验收**：`p.* = zcall leaf();`、`arr[i] = zcall leaf();`、`s.x = zcall leaf();` 三类带值断言
 用例（不能只编译通过）；`tests/zst-consumer-volatile-store.zig` 用 `volatile` 关掉了 direct

@@ -7,7 +7,17 @@ const ast_facts = @import("zig_source_ast_facts.zig");
 /// The schema this tool emits. A change to the shape emitted below is a schema change: bump
 /// this number and refresh the baseline fixture in the same commit, so the fixture diff is the
 /// review of what moved.
-const SchemaVersion: u32 = 2;
+const SchemaVersion: u32 = 3;
+
+/// The Zig release whose parser produced these spans. The field is the *parse* version, not the
+/// exact build string: a fork build reports `0.15.2+ztask.<hash>` and carries upstream's parser
+/// unchanged, so the spans it emits are the ones the checked-in baseline recorded. Reporting the
+/// full build string would make every baseline comparison fail on a fork whose parser is identical.
+fn zigParseVersion() []const u8 {
+    const full = builtin.zig_version_string;
+    const end = std.mem.indexOfScalar(u8, full, '+') orelse full.len;
+    return full[0..end];
+}
 
 /// One file to index, with the path to report for it. The path is what lands in the JSON, so
 /// a caller may hand in a source it never read from that path -- which is how the tests below
@@ -139,7 +149,7 @@ pub fn emitBatch(
     try output.objectField("name");
     try output.write("zig-source-ast");
     try output.objectField("zig_version");
-    try output.write(builtin.zig_version_string);
+    try output.write(zigParseVersion());
     try output.endObject();
 
     try output.objectField("files");
@@ -264,6 +274,27 @@ pub fn emitBatch(
 
             try output.objectField("field_count");
             try output.write(container.field_count);
+
+            try output.endObject();
+        }
+        try output.endArray();
+
+        try output.objectField("members");
+        try output.beginArray();
+        for (index.members.items) |member| {
+            try output.beginObject();
+
+            try output.objectField("id");
+            try output.write(member.id);
+
+            try output.objectField("container_id");
+            try output.write(member.container_id);
+
+            try output.objectField("name");
+            try output.write(member.name);
+
+            try output.objectField("span");
+            try writeSpan(&output, member.span);
 
             try output.endObject();
         }
@@ -398,16 +429,22 @@ const baseline_json = @embedFile("testdata/zig-source-ast-baseline.json");
 
 /// The fixture pins byte spans and names the Zig release that produced them, so it describes
 /// one release. The two lockstep gates are pinned to the same release by the wrapper script.
+///
+/// The comparison is on the *parse* version, not the exact build string: the fork reports
+/// `0.15.2+ztask.<hash>` and carries upstream's parser unchanged, so its spans are the ones the
+/// fixture recorded. A different release is not a weaker check but a meaningless one.
 const BaselineZigVersion = "0.15.2";
 
 /// Where the fixture lives, relative to the repository root the tools are invoked from. The
 /// directory is opened rather than created, so a run from the wrong place fails instead of
-/// leaving a stray fixture tree behind.
-const BaselineDirectory = "work/tools/testdata";
+/// leaving a stray fixture tree behind. The bridge builds with its own cache generation, and its
+/// working directory is the repository root (`source-ast/run.sh` may be reached from anywhere, so
+/// the path cannot be relative to the script), which is why this names the bridge's own directory.
+const BaselineDirectory = "work/tools/source-ast/testdata";
 const BaselineFile = "zig-source-ast-baseline.json";
 
 test "the emitted JSON matches the checked-in baseline" {
-    if (!std.mem.eql(u8, builtin.zig_version_string, BaselineZigVersion)) {
+    if (!std.mem.eql(u8, zigParseVersion(), BaselineZigVersion)) {
         std.debug.print("the baseline fixture describes Zig {s}; running {s}\n", .{
             BaselineZigVersion,
             builtin.zig_version_string,

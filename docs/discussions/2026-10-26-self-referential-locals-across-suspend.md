@@ -60,8 +60,8 @@ node.init();
 
 ### 3.1 局部是否进帧由使用形状决定
 
-`decideLocalPlacement` 返回一个 `zfn` 局部存放位置的判定（`.stack` = 留在原生栈，
-`.frame(reason)` = 进帧并携带理由）。判定是 `LocalAddressFlow` 的地址派生闭包：从 `alloc` 出发
+`LocalAddress.decidePlacement` 返回一个 `zfn` 局部存放位置的判定（`.stack` = 留在原生栈，
+`.frame(reason)` = 进帧并携带理由）。判定是 `LocalAddress.Flow` 的地址派生闭包：从 `alloc` 出发
 沿可追踪派生传播地址，每个派生的存储访问都过 `SuspensionGraph.classifySuspendCrossing`，读不懂的
 派生、追不到的持有者与任何存储发布一律收敛为 `address_escape`。两条理由就是这两个问题：
 `crosses_suspend` 与 `address_escape`。
@@ -164,7 +164,7 @@ AIR tag 必须同步登记到操作数遍历，否则这个保守兜底是维护
 
 | 函数 | 作用 |
 |---|---|
-| `decideLocalPlacement` / `LocalAddressFlow.classify` | 给出局部被提升进帧的理由（`null` = 留在原生栈）；`classify` 区分存储访问、派生与 escape（地址发布判据已取代旧的 `localUseIsPlainAccess`） |
+| `LocalAddress.decidePlacement` / `LocalAddress.Flow.classify` | 给出局部被提升进帧的理由（`null` = 留在原生栈）；`classify` 区分存储访问、派生与 escape（地址发布判据已取代旧的 `localUseIsPlainAccess`） |
 | `analyzeSpills` | 推导跨挂起的 spill 集合 |
 | `isRegisterValue` / `TagSets.non_register` | 哪些定义可进入 spill 集合 |
 | `rewriteStorage` / `redirectUses` | 把帧驻留 `alloc` 的用途改写到帧槽 |

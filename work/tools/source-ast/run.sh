@@ -1,26 +1,31 @@
 #!/bin/bash
 # Run the Zig source-AST bridge: read spans of the upstream AST for the fork's source-shape gates.
 #
-# The tool reports spans of the upstream AST, and its checked-in baseline fixture names the compiler
-# that produced it (0.15.2). The fork binary reports `0.15.2+ztask.<hash>` and the baseline test
-# refuses it, which is the same guard by another route. Run this with `zig` on PATH meaning stock
-# 0.15.2; everything else in the repository uses the fork binary.
+# The tool reports spans of the fork's own AST, so it runs on the compiler this tree built, exactly
+# like every other tool here: a second compiler on PATH would make the gates read one parser's spans
+# and the pass another's. `ZIG_CO_ZIG` still overrides it, which is how a cross build or a stock
+# binary can run the bridge.
+#
+# The bridge needs only a parser, and the fork's parser is upstream's: measured against the checked-in
+# baseline fixture, the two emit byte-identical JSON apart from the version string. The version guard
+# below still compares the *parse* version -- the release the baseline fixture's byte spans were
+# recorded on -- rather than the exact build string, because the fork reports `0.15.2+ztask.<hash>`
+# and a span recorded on a different release would be meaningless even if the JSON still parsed.
 set -eu
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
 source "$script_dir/../lib/dir.sh"
 
-# The bridge compiles with the stock compiler, so it gets its own cache generation: not the shared
-# stage3 one (different compiler, same nominal version string) and not the build chain's. Without
-# this the bridge writes ~/.cache/zig -- it runs on every gate pass, so that leak is not occasional.
 zig_co_use_cache source-ast/local source-ast/global
 
 expected_version="0.15.2"
-actual_version="$(zig version)"
+zig_bin="$(zig_co_zig)"
+actual_version="$("$zig_bin" version)"
+parse_version="${actual_version%%+*}"
 
-if [ "$actual_version" != "$expected_version" ]; then
-    echo "zig-source-ast requires system Zig $expected_version, found $actual_version" >&2
+if [ "$parse_version" != "$expected_version" ]; then
+    echo "zig-source-ast requires a Zig $expected_version parser, found $actual_version" >&2
     exit 1
 fi
 
@@ -29,7 +34,7 @@ if [ "$#" -eq 1 ] && [ "$1" = "test" ]; then
     # above: they pin byte spans, so a run on another Zig release is not a weaker check but a
     # meaningless one. `zig test` on the CLI root transitively runs the tests of the three
     # files it imports, so this one invocation covers the whole tool.
-    exec zig test "$script_dir/zig_source_ast_cli.zig"
+    exec "$zig_bin" test "$script_dir/zig_source_ast_cli.zig"
 fi
 
-exec zig run "$script_dir/zig_source_ast_cli.zig" -- "$@"
+exec "$zig_bin" run "$script_dir/zig_source_ast_cli.zig" -- "$@"

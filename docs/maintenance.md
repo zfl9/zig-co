@@ -25,8 +25,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
    `order` 记录发射序；没被记录的指令没有节点，`classifySuspendCrossing` 只能回答 `.unknown`。
 2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 segment，实际跨挂起”。
-3. **放置分类看见了吗？** `LocalAddressFlow` 的 `classify` 决定一个地址 use 是 access、borrow、
-   observe、carrier_field、silent、derived 还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
+3. **放置分类看见了吗？** `LocalAddress.Flow.classify` 给一个地址 use 一个 `LocalAddress.UseRole`：
+   access、borrow、observe、carrier_field、silent、derive 或 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
    专用扫描或图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
 
 三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有“缺了就往安全方向倒”
@@ -101,7 +101,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   唯一在发射序之前按定义扫 body 的是 `countReads`（call-result 表）；新增类似消费者要么
   复用索引，要么在函数注释里写明为什么不能。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
-  的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddressFlow` 会把它当未知。
+  的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddress.Flow` 会把它当未知。
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面
   与 `check-zir-data-lockstep.py`、`check-air-data-lockstep.py` 同步；这是完整新增原语时的上游层清单，
   pass 侧只负责消费。
@@ -110,13 +110,14 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 #### 1.2.4 新增 access / observe / carrier_field / derive AIR tag
 
-`localUseRole` 的角色表是分类的第一权威；`classify` 的逐 tag 表只精化 `.derived`，其 `else`
-是 ICE。新增 tag 时先把它放进角色表（`access`／`borrow`／`observe`／`carrier_field`／`silent`／
-`derived`／`escape`），再决定是否需要逐 tag 的细节：
+`LocalAddress.useRole` 的判决表是分类的第一权威；`LocalAddress.Flow.classify` 的逐 tag 表只补
+`null`（判决依赖状态的 tag），其 `else` 是 ICE。新增 tag 时先把它放进表里
+（`access`／`borrow`／`observe`／`carrier_field`／`silent`／`escape`／`null`），再决定它是否需要
+逐 tag 的细节：
 
 必须同步：
 
-- `localUseRole`：明确该 tag 的角色。**指针形式与值形式分开**：比如 `is_null_ptr` 读操作数指向的
+- `LocalAddress.useRole`：明确该 tag 的角色。**指针形式与值形式分开**：比如 `is_null_ptr` 读操作数指向的
   tag，是 access；`is_null` 读寄存器里的值，是 observe。把两者混在一张表里是漏提升的
   经典来源（`local-address-reach` 的语料可能被兄弟 payload-pointer 指令掩盖，所以行为钉不一定
   能发现）。
@@ -132,15 +133,17 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   调试记录），没有任何读取点。三条合并成一条“ignore”会让“挂起后 `p == &x`”这类合法程序静默
   留栈或报 `emit-verify-dominance` ICE；把 `carrier_field` 并进 `observe` 则会让规则声称读了
   地址的位，而它读的是长度或 tag。
-- `classifyRole`：只回答不需要 `AddressState` 的那一半（角色表 + call 族的落点），返回 `null`
-  表示剩下的 `derived` tag 交给逐 tag 表；`classify` 只对 `derived` tag 写状态、目标操作数与
-  状态相关的 escape。逐 tag 表对同一个 `derived` tag 没有答案（缺 arm）会 abort，不是回退成 escape。
-- **call 族的角色属于 site 而不属于 tag**：普通调用逃逸，`@spawn` 首驱只同步借用（`borrow`），所以角色表
-  把四个 `.call*` tag 归在 `derived`、由 `classifyRole` 按 `SpawnFirstCalls` 回答。
-  `assertLocalPlacements` 在最终体上无条件拒 call 族是成立的，因为展开已把所有首驱换成擦除入口
-  调用；这条成立性由单测 `the call family is answered by its site` 钉住（`isCallTag` 必须覆盖整个
-  族）。
-- `AddressState` 的合并：显式 `joinAddressState`；cell 与任何非 cell 是冲突，冲突记
+- `LocalAddress.useRole` 是唯一的判决表：一次 use 只有一个 `LocalAddress.UseRole` 成员，不是一组可以
+  互相矛盾的 bool。它返回 `?LocalAddress.UseRole`，`null` 恰好表示"判决取决于被跟踪值的状态"，
+  由 `LocalAddress.Flow.classify` 的逐 tag 表回答（状态、目标操作数与状态相关的 escape）。逐 tag
+  表对同一个需要状态的 tag 没有答案（缺 arm）会 abort，不是回退成 escape。
+- **call 族的判决属于 site 而不属于 tag**：普通调用逃逸，`@spawn` 首驱只同步借用（`borrow`）。表里
+  四个 `.call*` tag 一律 `.escape`（只有 tag 时唯一安全的答案），`Flow.classify` 在查表**之前**用
+  `LocalAddress.SpawnFirstCalls` 把首驱判成 `.borrow`。`assertLocalPlacements` 因此在最终体上只读
+  表就能拒整个 call 族：展开已把所有首驱换成擦除入口调用，留在体里的 call 都是普通调用。这条
+  成立性由单测 `the call family is an escape in the table and a borrow only at a spawn's first drive`
+  钉住（整族必须是 `.escape`，状态相关的 tag 必须是 `null`）。
+- `LocalAddress.State` 的合并：显式 `LocalAddress.joinState`；cell 与任何非 cell 是冲突，冲突记
   `address_escape` 并用 `local-state-join` 事件点名。新状态若有“任意字段”语义，必须吸收其它
   状态而不是随机取一个。
 - 正反钉：一条同 segment 用例保持栈籍，一条跨挂起用例进帧；`check-local-address-reach.py` 的精确计数
@@ -152,7 +155,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 #### 1.2.5 改 carrier / cell
 
-`AddressState` 的 carrier 是一位状态，不是字段位图；cell 只跟直接 `alloc` 的一层内容。
+`LocalAddress.State` 的 carrier 是一位状态，不是字段位图；cell 只跟直接 `alloc` 的一层内容。
 
 必须同步：
 
@@ -174,7 +177,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 #### 1.2.7 改 reason / log
 
-`LocalPromotionReason` 只有两条：`crosses_suspend`、`address_escape`。漏参考与读不懂的操作数
+`LocalAddress.PromotionReason` 只有两条：`crosses_suspend`、`address_escape`。漏参考与读不懂的操作数
 不是 reason：`buildUsersIndex` 在放置前就拒绝整个 body（`emit-verify-missed-ref` / `operand-walk`）。
 `alloc` 或它的使用不在发射序里也不是 reason：那是 body 收集与走查不一致的内部不变量，
 `abortCompilation` 报 ICE。理由与词表由 `log-schema` 的 `PROMOTION_REASONS` 锁定：enum 成员、
