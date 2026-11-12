@@ -269,7 +269,7 @@ cleanup 体的那次重复记录。
 ## 5. 层 2 的现状与封闭世界
 
 `LocalAddressFlow` 的 `classify` 把地址的每种角色分成三类动作：`access`（存储访问）、
-`drive_borrow`（`@spawn`/`@resume`/`@cancel` 的全部操作数）、`escape`。前两类过层 1，第三类
+`borrow`（`@spawn`/`@resume`/`@cancel` 的全部操作数）、`escape`。前两类过层 1，第三类
 无条件进帧。问题在于 `escape` 这一列混着两种性质完全不同的东西：
 
 | 类别 | 成员 | 性质 | 可收窄？ |
@@ -283,7 +283,7 @@ cleanup 体的那次重复记录。
 于是层 2 可以改写成一句可判定的条件：
 
 > 一个 `alloc` 局部留栈，当且仅当：层 1 说它的每次访问都在同一次 drive 内，**并且**它的地址
-> 没有逃出可以静态枚举的访问集合（`access` 与 `drive_borrow`）。后者就是「出生世界」的精确形式：
+> 没有逃出可以静态枚举的访问集合（`access` 与 `borrow`）。后者就是「出生世界」的精确形式：
 > 世界 = 能由闭包跟到的那组指令，而不是某个词法 block。
 
 注意嵌套 block / scope 本身不产生任何提升压力：判据不看词法作用域，只看 use 表。所以
@@ -560,7 +560,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 - 新增 container / control-flow tag：`TagSets.container`、`childrenOf`、`emitBody` 的下降臂，
   `EmissionOrder` 的成员链，`buildSuspensionGraph` 的边规则，以及锁步门与终止符门。
 - 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`Air.ZSpawn.first_call` 的实参走
-  users 索引，`SpawnFirstCalls` 只把首驱 `.call` 认成 drive_borrow）、`Air.Call` / `Air.ZSpawn`
+  users 索引，`SpawnFirstCalls` 只把首驱 `.call` 认成 borrow）、`Air.Call` / `Air.ZSpawn`
   布局锁步、AIR 门与正反钉。
 - 新增 access / derive tag：`classify` 的显式分类、正反钉；读不懂时保持 `escape`。
 - 改 carrier / cell：保持 carrier 的安全方向；扩成字段位图时未知/动态/超宽必须饱和；cell 只跟

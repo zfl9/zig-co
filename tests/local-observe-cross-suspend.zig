@@ -52,14 +52,17 @@ zfn slice_len_after_yield() u32 {
 }
 
 // The same-segment control: every observation precedes the suspension, so the local keeps its stack
-// home. Without this side a rule that framed every observation would still pass the three above.
+// home (the slice materialization adds a second local of its own, also observed before the yield,
+// so it stays on the stack too). Without this side a rule that framed every observation would still
+// pass the three above.
 zfn observations_before_yield() u32 {
-    var x: u32 = 9;
-    const p: *const u32 = &x;
-    const same: u32 = if (p == &x) 1 else 0;
-    @prefetch(p, .{});
+    var a: [4]u32 = .{ 9, 0, 0, 0 };
+    const s: []u32 = a[0..];
+    const same: u32 = if (&a[1] == &s[1]) 1 else 0;
+    @prefetch(&a[0], .{});
+    const len: u32 = @intCast(s.len);
     _ = @yield();
-    return same;
+    return same + len;
 }
 
 pub fn main() !void {
@@ -101,6 +104,6 @@ pub fn main() !void {
         expect(switch (task.state) {
             .done => |value| value,
             else => @panic("observations_before_yield did not finish"),
-        }, 1, "observations before yield");
+        }, 1 + 4, "observations before yield");
     }
 }

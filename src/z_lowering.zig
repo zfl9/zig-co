@@ -8273,11 +8273,11 @@ const AddressState = enum {
 /// One address-flow step's verdict for a use of a tracked value.
 const AddressUse = struct {
     access: bool = false,
+    borrow: bool = false,
     /// The address is read as a value with no storage behind the read. It shares `access`'s
     /// placement consequence -- the bits must be the declaring segment's -- but not its meaning, so
     /// the two stay separate verdicts instead of one flag with an overloaded name.
     observe: bool = false,
-    drive_borrow: bool = false,
     escape: bool = false,
     derive: ?AddressState = null,
     /// The instruction that receives `derive`; a store into a tracked memory cell derives the cell,
@@ -8327,12 +8327,13 @@ fn joinAddressState(a: AddressState, b: AddressState) ?AddressState {
 
 /// The role a tag's use of a tracked value takes, independent of the value's `AddressState`. The
 /// table is the classification contract in one place: a tag that reads or writes the storage the
-/// address names is `access`; a tag that lends the address to a drive primitive is `drive_borrow`
-/// (the borrow lasts through the synchronous drive and no later segment); a tag that hands the
-/// address to a holder the closure cannot follow is `escape`; a tag that observes the address as a
-/// value, or observes nothing at all, is `observe` or `silent`; and a tag whose result can still
-/// carry the address is `derived`, with `classify`'s per-tag table owning the state, the target and
-/// the state-specific escapes. A tag this table has not been taught falls through to `escape`.
+/// address names is `access`; a tag that lends the address for one synchronous step and keeps no
+/// copy afterwards is `borrow` (the borrow ends inside that step's own segment, and the drive
+/// primitives are its current members); a tag that observes the address as a value, or observes
+/// nothing at all, is `observe` or `silent`; a tag whose result can still carry the address is
+/// `derived`, with `classify`'s per-tag table owning the state, the target and the state-specific
+/// escapes; and a tag that hands the address to a holder the closure cannot follow is `escape`.
+/// A tag this table has not been taught falls through to `escape`.
 ///
 /// The four pointer predicates belong to `access`, not to the value forms: `*?T => bool` and
 /// `*E!T => bool` read the tag through the operand (Air.zig documents the pointer operand, and the
@@ -8340,29 +8341,50 @@ fn joinAddressState(a: AddressState, b: AddressState) ?AddressState {
 /// The value forms (`is_null`, `is_non_null`, `is_err`, `is_non_err`) take the tag in a register
 /// and observe no storage.
 const LocalUseRole = enum {
+    /// The use is a storage read whose verdict needs no `AddressState`: the pointer predicates
+    /// (`*?T`/`*E!T` => bool) read the tag through their operand, and the backend loads when the
+    /// operand is a pointer. The read has to hit the storage the declaring segment produced, so the
+    /// use asks the segment question. Every other read or write is `derived`: the detail table
+    /// answers it from the state, because a cell read derives the cell's contents, a cell store
+    /// derives the cell, and the payload-pointer setters both write and derive.
     access,
-    drive_borrow,
-    escape,
+    /// The use lends the address for one synchronous step and keeps no copy afterwards, so a read
+    /// through the holder cannot outlive that step: the `@spawn`/`@resume`/`@cancel` user operands
+    /// today, and any later primitive with the same contract (spec 6.7 item 8). Only the borrow
+    /// site is asked the segment question, which is why a same-segment argument keeps its stack
+    /// home instead of escaping like an ordinary call argument.
+    borrow,
     /// The address is read as a value -- compared, tested, derived into an integer, prefetched --
     /// and no storage it names is touched. The width is zero, but the *bits* are the local's
     /// identity, so the value has to be the same one the declaring segment produced: a pointer
     /// compare in a later segment reads the stack slot the first segment left behind. The
     /// crossing therefore needs a frame home exactly like an access does.
     observe,
-    /// No instruction is laid down for the record at all (a debug annotation), so the local's
-    /// value is never read. Nothing can cross here and the placement rule has nothing to ask.
+    /// The emitter lays no instruction down for the record (a dropped debug annotation), so no
+    /// emitted instruction reads the local's value. Nothing can cross here and the placement rule
+    /// has nothing to ask.
     silent,
+    /// The result can still carry the address or a cell of it, so the closure keeps following it:
+    /// `classify`'s per-tag table owns the state, the target and the state-specific escapes. The
+    /// call family is a member for a different reason -- its verdict is a property of the *site* (a
+    /// spawn's first drive borrows, every other call escapes) -- and `classifyRole` answers it
+    /// before the detail table is consulted.
     derived,
+    /// The use hands the address to a holder the closure cannot follow: a call argument, a return,
+    /// an opaque assembly block, an atomic operation, a switch operand this pass does not model, a
+    /// try pointer left in place. A read through the holder can happen in any later segment, so the
+    /// storage has to be where the holder looks, wherever the address went.
+    escape,
 };
 
 fn localUseRole(tag: Air.Inst.Tag) LocalUseRole {
     return switch (tag) {
-        // Drive primitives: the address is borrowed for the synchronous execution of this
-        // drive and no later segment (spec 6.7 item 8).
-        .z_spawn, .z_resume, .z_cancel => .drive_borrow,
-
         // Pointer predicates: the operand is a pointer, and the tag is read through it.
         .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,
+
+        // Drive primitives: the address is borrowed for the synchronous execution of this
+        // drive and no later segment (spec 6.7 item 8).
+        .z_spawn, .z_resume, .z_cancel => .borrow,
 
         // The address is observed as a value: a compare, a tag/length read, an integer
         // derivation, a cache hint. The storage the address names is not touched, but the bits
@@ -8388,29 +8410,6 @@ fn localUseRole(tag: Air.Inst.Tag) LocalUseRole {
         .dbg_var_val,
         .dbg_arg_inline,
         => .silent,
-
-        // Holders the closure cannot follow: a return, an opaque asm block, the atomic
-        // family, a switch whose operand this pass does not model, and a try pointer
-        // lowering left in place.
-        .z_call,
-        .ret,
-        .ret_safe,
-        .ret_load,
-        .assembly,
-        .atomic_load,
-        .atomic_store_unordered,
-        .atomic_store_monotonic,
-        .atomic_store_release,
-        .atomic_store_seq_cst,
-        .atomic_rmw,
-        .cmpxchg_weak,
-        .cmpxchg_strong,
-        .switch_br,
-        .switch_dispatch,
-        .loop_switch_br,
-        .try_ptr,
-        .try_ptr_cold,
-        => .escape,
 
         // The result can carry the address (or a cell of it). `classify` owns the
         // state, the target and the state-specific escapes; a plain call and a spawn
@@ -8466,6 +8465,29 @@ fn localUseRole(tag: Air.Inst.Tag) LocalUseRole {
         .select,
         => .derived,
 
+        // Holders the closure cannot follow: a return, an opaque asm block, the atomic
+        // family, a switch whose operand this pass does not model, and a try pointer
+        // lowering left in place.
+        .z_call,
+        .ret,
+        .ret_safe,
+        .ret_load,
+        .assembly,
+        .atomic_load,
+        .atomic_store_unordered,
+        .atomic_store_monotonic,
+        .atomic_store_release,
+        .atomic_store_seq_cst,
+        .atomic_rmw,
+        .cmpxchg_weak,
+        .cmpxchg_strong,
+        .switch_br,
+        .switch_dispatch,
+        .loop_switch_br,
+        .try_ptr,
+        .try_ptr_cold,
+        => .escape,
+
         // A tag this table has not been taught: fail closed.
         else => .escape,
     };
@@ -8512,13 +8534,17 @@ test "the local use role table separates pointer predicates from value predicate
     for ([_]Air.Inst.Tag{ .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr }) |tag| {
         try std.testing.expectEqual(LocalUseRole.access, localUseRole(tag));
     }
+    // The borrow contract is what lets a same-segment spawn argument keep its stack home.
+    for ([_]Air.Inst.Tag{ .z_spawn, .z_resume, .z_cancel }) |tag| {
+        try std.testing.expectEqual(LocalUseRole.borrow, localUseRole(tag));
+    }
     // An observation reads the address value with no instruction for the storage. It still asks the
     // segment question: a compare in a later segment reads whatever the slot holds then, which is
     // the previous segment's storage.
     for ([_]Air.Inst.Tag{
-        .is_null, .is_non_null,  .is_err,      .is_non_err,
-        .cmp_eq,  .cmp_neq,      .cmp_lt,      .cmp_lte,
-        .cmp_gt,  .cmp_gte,      .slice_len,   .get_union_tag,
+        .is_null,  .is_non_null, .is_err,    .is_non_err,
+        .cmp_eq,   .cmp_neq,     .cmp_lt,    .cmp_lte,
+        .cmp_gt,   .cmp_gte,     .slice_len, .get_union_tag,
         .prefetch,
     }) |tag| {
         try std.testing.expectEqual(LocalUseRole.observe, localUseRole(tag));
@@ -8526,10 +8552,6 @@ test "the local use role table separates pointer predicates from value predicate
     // A dropped debug record reads nothing: the emitter lays no instruction down for it.
     for ([_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline }) |tag| {
         try std.testing.expectEqual(LocalUseRole.silent, localUseRole(tag));
-    }
-    // The drive-borrow contract is what lets a same-segment spawn argument keep its stack home.
-    for ([_]Air.Inst.Tag{ .z_spawn, .z_resume, .z_cancel }) |tag| {
-        try std.testing.expectEqual(LocalUseRole.drive_borrow, localUseRole(tag));
     }
     // The table is total over the enum; a tag added upstream lands on the `else` (escape) branch
     // instead of being silently unclassified.
@@ -8556,14 +8578,14 @@ fn classifyRole(
     const tag = tagOf(sema, user);
     return switch (localUseRole(tag)) {
         .access => .{ .access = true },
-        .drive_borrow => .{ .drive_borrow = true },
-        .escape => .{ .escape = true },
+        .borrow => .{ .borrow = true },
         .observe => .{ .observe = true },
         .silent => .{},
         .derived => if (isCallTag(tag))
-            if (spawn_first_calls.contains(user)) .{ .drive_borrow = true } else .{ .escape = true }
+            if (spawn_first_calls.contains(user)) .{ .borrow = true } else .{ .escape = true }
         else
             .{},
+        .escape => .{ .escape = true },
     };
 }
 test "the call family is answered by its site, not by its tag" {
@@ -8931,10 +8953,10 @@ const LocalAddressFlow = struct {
                 const decision = try self.classify(tracked, user);
                 // An access touches the storage and an observation reads the bits; both are reads of
                 // something the declaring segment produced, so both ask the segment question. A
-                // drive borrow asks it too: the borrow ends with the drive. Only a derivation and a
-                // record the emitter drops are exempt here (the derivation asks it in its own arm,
-                // and a dropped record has no instruction to cross anything).
-                if (decision.access or decision.observe or decision.drive_borrow) self.noteSegmentUse(user);
+                // borrow asks it too: it ends with the synchronous step that lent the address. Only
+                // a derivation and a record the emitter drops are exempt here (the derivation asks
+                // it in its own arm, and a dropped record has no instruction to cross anything).
+                if (decision.access or decision.borrow or decision.observe) self.noteSegmentUse(user);
                 if (decision.escape) self.note(.address_escape, user);
                 if (decision.derive) |state| {
                     // A derivation in a later segment observes the local's address after the segment

@@ -26,8 +26,9 @@ the shape whose read the loop carries back around a suspension.
 `local-observe-cross-suspend` covers the observation role: a compare, a `@prefetch` and a slice
 length read are not accesses -- they touch no storage -- but they do read the address value, so an
 observation that reaches a later segment needs a frame home exactly like an access does. Its fourth
-zfn runs the same three observations before the yield, which keeps that local on the stack; without
-that side, a rule that framed every observation would still read green here.
+zfn runs the same three observations before the yield, which keeps both of its locals (the array and
+the slice materialization) on the stack; without that side, a rule that framed every observation
+would still read green here.
 
 `local-derived-address-cross-segment` also holds the two cell shapes: an address stored into a source
 `var p: *T` before the yield and read through it after. Those follow the cell state machine (`store`
@@ -81,12 +82,13 @@ EXACT = {
     # its counter is written on the far side of it). Treating a block result as an escape reads 0/4
     # here, and losing the back-edge clause reads 2/4.
     "local-br-block-result": {"total": 4, "stack": 1, "frame": 3},
-    # Four zfns, one local each. The compare, the prefetch and the slice length run after the
-    # yield, so those three locals are promoted; the fourth runs all three observations before the
-    # yield and keeps its stack home. A rule that never asks the segment question for observations
-    # reads the three as stack-resident and the crossing is silent; a rule that frames every
-    # observation reads the fourth as a frame slot.
-    "local-observe-cross-suspend": {"total": 4, "stack": 1, "frame": 3},
+    # Four zfns (five locals: the fourth declares an array and Sema materializes its slice in a
+    # temporary of its own). The compare, the prefetch and the slice length run after the yield, so
+    # those three locals are promoted; the fourth runs all three observations before the yield, so
+    # both of its locals stay on the stack. A rule that never asks the segment question for
+    # observations reads the first three as stack-resident (5/0); a rule that frames every
+    # observation reads the fourth zfn's as frame slots (0/5).
+    "local-observe-cross-suspend": {"total": 5, "stack": 2, "frame": 3},
 }
 
 

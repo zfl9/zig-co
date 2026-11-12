@@ -86,11 +86,13 @@ const AddressState = enum {
 
 ## 分类
 
-`classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`drive_borrow`、
-`escape`、`derive` 与 `derive_target`。它先读纯函数 `localUseRole(tag)` 的角色表（`access`／
-`drive_borrow`／`escape`／`ignore`／`derived`），只有 `derived` 才落到按状态与操作数位置精化的逐 tag
-表；两张表对同一个 `derived` tag 不一致是内部不变量，`abortCompilation` 报 ICE。`solve()` 对
-`access` 与 `drive_borrow` 调 `noteSegmentUse`（`SuspensionGraph.classifySuspendCrossing`），对
+`classify(tracked, user)` 是唯一的分类点，返回 `AddressUse`：`access`、`borrow`、`observe`、
+`escape`、`derive` 与 `derive_target`。不需要 `AddressState` 的那一半由 `classifyRole` 先答：它读纯
+函数 `localUseRole(tag)` 的角色表（`access`／`borrow`／`observe`／`silent`／`derived`／`escape`），
+并把 call 族按 site 落成 `borrow`（首驱）或 `escape`（普通调用）；只有剩下的 `derived` 才落到按状态
+与操作数位置精化的逐 tag 表。逐 tag 表对同一个 `derived` tag 没有答案（缺 arm）是内部不变量，
+`abortCompilation` 报 ICE。`solve()` 对 `access`、`borrow` 与 `observe` 调 `noteSegmentUse`
+（`SuspensionGraph.classifySuspendCrossing`），对
 `derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标；`merge` 用显式 `joinAddressState` 合并，
 cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲突：值可能两种形状都成立，记
 `address_escape`（放置理由的词表不变），并由 `local-state-join` 事件点名实际原因。
@@ -141,39 +143,43 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 
 `@spawn` / `@resume` / `@cancel` 是**同步 drive 原语**：它们在 caller 的当前调用栈上执行
 目标 task，目标 task 在本次 drive 内对 `&local` 的访问是安全的；本次 drive 结束后再访问
-同一地址是 UB（`z-spec.md` §6.7 第 8 条）。因此这些原语的用户操作数一律归为 **drive_borrow**，
+同一地址是 UB（`z-spec.md` §6.7 第 8 条）。因此这些原语的用户操作数一律归为 **borrow**，
 不是 escape；它们和 access 一样过 segment 判据，只要 drive 与 origin 在同一个 segment 且不被回边
 带过挂起点，origin 就可以留栈。
 
 `@spawn` 首驱 inner call 的实参表在 `users` 索引里：inner call 是 body member（`expandSpawnOne`
 用 `locateInstBody` 定位它，要求 `alloc < first call < z instruction`），且放置发生在 `expandSpawn`
 之前，所以它的实参就是索引边。`SpawnFirstCalls` 只记“哪些 `.call` 是首驱”，让 `classify` 把它的
-实参归为 drive_borrow 而不是普通调用的 escape；`allocator`、`allocation`、`ctx_value`、`init_args`
+实参归为 borrow 而不是普通调用的 escape；`allocator`、`allocation`、`ctx_value`、`init_args`
 以及 `@resume`/`@cancel` 的 `lhs`/`rhs` 都在 `z_spawn`/`z_resume`/`z_cancel` 自己的操作数里，走
 同一条 use 分类。
 
-### ignore
+### observe
 
-这些 use 只读 tag/长度/谓词，不通过地址读写 origin 存储，也不把地址继续携带到别的值：
+地址值（或承载它的聚合值）被读，但地址命名的存储没被触碰：比较（`cmp_*`）、值形式的指针谓词
+（`is_null`／`is_non_null`／`is_err`／`is_non_err`，tag 在寄存器里）、`get_union_tag`／`slice_len`、
+`prefetch`。它们不写任何存储、也不派生新值；但读的是那份在声明段建立的值，跨 segment 读到的
+不再同一份，所以它们和真实访问一样过 segment 判据（`noteSegmentUse`），跨段就进帧。
 
-* `dbg_var_ptr`, `dbg_var_val`, `dbg_arg_inline`；
-* `is_null`, `is_non_null`, `is_err`, `is_non_err`（值形式：tag 在寄存器里）；
-* `cmp_*` 比较；
-* `get_union_tag`, `slice_len`；
-* `prefetch`。
+### silent
+
+发射器对这些记录不落任何指令（`emits_nothing`）：`dbg_var_ptr`／`dbg_var_val`／`dbg_arg_inline`。
+没有发射出来的读取点，也就没有可跨的东西，所以它们既不过 segment 判据，也不触发提升。把 `observe`
+与 `silent` 合成一个 `ignore` 角色会让前者静默留栈（`emit-verify-dominance` 才会发现），而把后者并
+进 `observe` 会让每条丢弃的调试记录换来一次无谓的进帧。
 
 ### access 里的指针谓词
 
-`is_null_ptr`、`is_non_null_ptr`、`is_err_ptr`、`is_non_err_ptr` 是 **access，不是 ignore**：
+`is_null_ptr`、`is_non_null_ptr`、`is_err_ptr`、`is_non_err_ptr` 是 **access，不是 observe**：
 `Air.zig` 把它们的操作数写成 `*?T`／`*E!T`，后端在操作数是指针时真的 `load`（`llvm.zig` 的
-`airIsNonNull`），所以它们和 `load` 一样读 origin 存储。把四个与值形式混在一张 ignore 表里，
+`airIsNonNull`），所以它们和 `load` 一样读 origin 存储。把四个与值形式合在同一个角色里，
 会让“只有 tag 测试”的跨挂起形状留在栈上；今天 Sema 的 `if (x) |*v|`／ref 模式 `orelse`/`catch`
 和 `lowerTries` 都会在同一路径上陪一个 payload-pointer 派生，掩盖了漏提升，但那是巧合，不是契约。
 角色表把它们钉成 `access`，并用单测枚举四个 tag 防止回退。
 
 ### escape（fail-closed）
 
-除 derive/access/drive_borrow/ignore 之外，带 tracked 操作数的 use 一律 escape。最重要的有：
+除 access/borrow/observe/silent/derived 之外，带 tracked 操作数的 use 一律 escape。最重要的有：
 
 * 普通 `call*`；`z_call`（caller 会挂起，子帧还可能持续存在）；
 * `ret`, `ret_safe`, `ret_load`：返回地址给调用者；
@@ -350,7 +356,7 @@ while (round < 4) : (round += 1) {
 | 风险 | 对策 |
 |---|---|
 | 漏掉一条 access 路径，导致栈局部跨挂起被写/读 | 分类表 fallback 一律 escape；`users` 索引完整性由 `buildUsersIndex` 保证；未知 tag 不猜安全 |
-| `@spawn` 首驱实参的归属 | 首驱 `.call` 是 body member，实参走 users 索引；`SpawnFirstCalls` 只把该 `.call` 认成 drive_borrow |
+| `@spawn` 首驱实参的归属 | 首驱 `.call` 是 body member，实参走 users 索引；`SpawnFirstCalls` 只把该 `.call` 认成 borrow |
 | 自引用/写内存的地址被 load 后再次使用 | 任何 store-of-address 都 escape；不做内存内容追踪 |
 | 整数算术洗掉 provenance | 只有直接 `bitcast` 往返可追；其他整数操作 escape |
 | atomic/asm 本身就能存指针 | 整体 escape |
@@ -361,7 +367,7 @@ while (round < 4) : (round += 1) {
 1. **只认存储访问**：纯地址值的携带/比较不提升；
 2. **atomic 家族整体 escape**；
 3. **写内存即 escape，包括自引用**；
-4. **drive 原语的全部用户操作数按 drive_borrow 处理**，跨 segment 访问按 spec 是 UB；
+4. **drive 原语的全部用户操作数按 borrow 处理**，跨 segment 访问按 spec 是 UB；
 5. **整数往返只认直接 bitcast**；
 6. **carrier 只有一位**：不记录字段号，嵌套聚合与动态下标饱和为“任意”状态，只影响精度，
    不影响安全性。

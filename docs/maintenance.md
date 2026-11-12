@@ -25,8 +25,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
    `order` 记录发射序；没被记录的指令没有节点，`classifySuspendCrossing` 只能回答 `.unknown`。
 2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 segment，实际跨挂起”。
-3. **放置分类看见了吗？** `LocalAddressFlow` 的 `classify` 决定一个地址 use 是 access、observe、
-   derive、drive_borrow 还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
+3. **放置分类看见了吗？** `LocalAddressFlow` 的 `classify` 决定一个地址 use 是 access、borrow、
+   observe、silent、derived 还是 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
    专用扫描或图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
 
 三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有“缺了就往安全方向倒”
@@ -95,7 +95,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么有专用扫描并在函数
   注释里写明为什么索引看不见它。前例是 `Air.ZSpawn` 的首驱 `.call`：它**是** body member（`expandSpawnOne`
   用 `locateInstBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
-  `SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 drive_borrow 而不是普通调用实参处理。
+  `SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 borrow 而不是普通调用实参处理。
 - 放置消费者优先读索引：`zInstResultReadsStayInSegment` 与 `valueContainerReadsStayInSegment` 的读侧用
   `emission_order.users.usersCursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）。
   唯一在发射序之前按定义扫 body 的是 `countReads`（call-result 表）；新增类似消费者要么
@@ -111,8 +111,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 #### 1.2.4 新增 access / observe / derive AIR tag
 
 `localUseRole` 的角色表是分类的第一权威；`classify` 的逐 tag 表只精化 `.derived`，其 `else`
-是 ICE。新增 tag 时先把它放进角色表（`access`／`observe`／`silent`／`drive_borrow`／`escape`／
-`derived`），再决定是否需要逐 tag 的细节：
+是 ICE。新增 tag 时先把它放进角色表（`access`／`borrow`／`observe`／`silent`／`derived`／
+`escape`），再决定是否需要逐 tag 的细节：
 
 必须同步：
 
@@ -126,9 +126,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   读取点，把两者并成一个“ignore”会让“挂起后 `p == &x`”这类合法程序静默留栈或报
   `emit-verify-dominance` ICE。
 - `classifyRole`：只回答不需要 `AddressState` 的那一半（角色表 + call 族的落点）；`classify`
-  只对 `derived` tag 写状态、目标操作数与状态相关的 escape。两张表对同一个 `derived` tag
-  不一致会 abort，不是回退成 escape。
-- **call 族的角色属于 site 而不属于 tag**：普通调用逃逸，`@spawn` 首驱是 drive borrow，所以角色表
+  只对 `derived` tag 写状态、目标操作数与状态相关的 escape。逐 tag 表对同一个 `derived` tag
+  没有答案（缺 arm）会 abort，不是回退成 escape。
+- **call 族的角色属于 site 而不属于 tag**：普通调用逃逸，`@spawn` 首驱只同步借用（`borrow`），所以角色表
   把四个 `.call*` tag 归在 `derived`、由 `classifyRole` 按 `SpawnFirstCalls` 回答。
   `assertLocalPlacements` 在最终体上无条件拒 call 族是成立的，因为展开已把所有首驱换成擦除入口
   调用；这条成立性由单测 `the call family is answered by its site` 钉住（`isCallTag` 必须覆盖整个
