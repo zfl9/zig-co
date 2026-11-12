@@ -248,28 +248,19 @@ zig_co_use_cache() {
 
 # zig_co_root_cache_strays [root]
 #
-# Print the cache directories a compiler left at the tree root, one name per line; nothing printed
-# means clean. The root belongs to upstream, and only two names there can look like a cache:
+# Print the cache directory a compiler left at the tree root, if any; nothing printed means clean.
+# The one name that can look like a cache there is `.zig-cache`: a hand-run `./zig fmt` or
+# `ast-check` creates it, so its presence is allowed as long as nothing but `tmp/` is under it.
+# Entries under `o/`, `h/` or `z/` mean a real compile wrote there, and every compile this tree
+# starts is supposed to be pointed at work/cache by the exported variables. The compiler's global
+# cache has no name beside the sources: with ZIG_GLOBAL_CACHE_DIR unset it goes to the host's
+# app-data directory, never to the tree root.
 #
-#   .zig-cache         a hand-run `./zig fmt` or `ast-check` creates it, so its presence is allowed as
-#                      long as nothing but `tmp/` is under it. Entries under `o/`, `h/` or `z/` mean a
-#                      real compile wrote there, and every compile this tree starts is supposed to be
-#                      pointed at work/cache by the exported variables.
-#   .zig-global-cache no legitimate visitor at all: unlike the local cache, the compiler has no
-#                      default beside the sources, so the name appears only when
-#                      ZIG_GLOBAL_CACHE_DIR did not reach the process -- the same leak that filled
-#                      the host's ~/.cache/zig.
-#
-# build.sh warns, and the work-tree gate judges it; both call this, because two implementations of
-# "did the exports reach the compiler" is how one of them ends up answering a different question.
-# The gate's verdict covers `.zig-global-cache` only: an editor-driven compile (ZLS build-on-save)
-# can fill `.zig-cache` at the tree root without any script here starting it, so that name is not a
-# verdict about this tree.
+# build.sh warns about the name; the work-tree gate does not judge it, because an editor-driven
+# compile (ZLS build-on-save, default local cache, cwd at the tree root) writes the same name
+# without any script here starting it, so the tree cannot tell the two producers apart.
 zig_co_root_cache_strays() {
     local root="${1:-$PROJ_ROOT}" leftover
-    if [ -d "$root/.zig-global-cache" ]; then
-        printf '%s\n' ".zig-global-cache"
-    fi
     if [ -d "$root/.zig-cache" ]; then
         leftover="$(find "$root/.zig-cache" -mindepth 1 -maxdepth 1 ! -name tmp -print -quit 2>/dev/null)"
         if [ -n "$leftover" ]; then

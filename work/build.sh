@@ -261,9 +261,8 @@ cd "$ZIG_SRC"
 
 if [ "$BUILD_MODE" = "full" ]; then
     echo "=== [$(date '+%F %T')] full: ${TARGET_DESC} ==="
-    # Mandatory cache drop: cache artifacts misparse after a ZIR layout or syntax change. Both
-    # caches are inside the source tree: .zig-cache beside the sources, .zig-global-cache
-    # beside it.
+    # Mandatory cache drop: cache artifacts misparse after a ZIR layout or syntax change. The build
+    # group holds both caches of the bootstrap chain (work/cache/build/{local,global}).
     echo "=== [$(date '+%F %T')] clearing caches (ZIR layout safety) ==="
     rm -rf "$CACHE_ROOT/build"
     mkdir -p "$CACHE_ROOT/build"
@@ -318,12 +317,12 @@ else
     time build/zig2 build --prefix "$PREFIX" "${STAGE3_ARGS[@]}"
 fi
 
-# The tree root belongs to upstream, and the two cache names the compiler can create there are the
-# only fork-visible reason it would hold one: .zig-cache is an allowed visitor (a hand-run `./zig fmt`
-# or `ast-check` leaves an empty tmp/ shell, and the upstream ignore lines must stay because of it),
-# while .zig-global-cache has no legitimate visitor at all. A build that fills either means the exports
-# above stopped reaching the compiler and the caches moved back out of work/cache. The predicate lives
-# in lib/dir.sh so this warning and the work-tree gate cannot come to different answers.
+# The tree root belongs to upstream, and .zig-cache is the one cache name a compile can leave
+# there: an empty tmp/ shell is a hand-run `./zig fmt`/`ast-check` visitor (and the upstream ignore
+# lines must stay because of it), while entries under o/, h/ or z/ mean the exports above stopped
+# reaching a compile and the caches moved back out of work/cache. An editor-driven compile writes the
+# same shape, which is why this is a warning and not a verdict (the work-tree gate does not judge the
+# name). The predicate lives in lib/dir.sh.
 while IFS= read -r stray; do
     [ -n "$stray" ] || continue
     echo "WARNING: $stray reappeared at the tree root: the cache exports are not reaching the" >&2

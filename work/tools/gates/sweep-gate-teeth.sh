@@ -237,16 +237,6 @@ chmod 644 "$T/hyg-mode/tools/gate.sh"
 expect_red hyg-mode 'has a shebang but is not executable' \
     bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-mode"
 
-# 15d. the one cache name above work/ that this tree's producers must never leave: the fixture's
-# work/ sits one level down so the check reads the fixture's own root. The local `.zig-cache` has no
-# case: an editor-driven compile can write it at the tree root without any script here starting it,
-# so the gate ignores it (see the gate's header).
-prepare hyg-root-global
-mkdir -p "$T/hyg-root-global/work/log" "$T/hyg-root-global/work/tmp" \
-    "$T/hyg-root-global/work/cache" "$T/hyg-root-global/.zig-global-cache/h"
-expect_red hyg-root-global '.zig-global-cache at the tree root' \
-    bash "$TOOLS/check-work-tree-hygiene.sh" "$T/hyg-root-global/work"
-
 # 16. the same shape in the log tree, where only run directories and their pointers belong.
 prepare hyg-log-dir
 mkdir -p "$T/hyg-log-dir/log/notes" "$T/hyg-log-dir/tmp" "$T/hyg-log-dir/cache"
