@@ -25,7 +25,7 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
 Purity model: scopes are brace-matched (top-level `fn`/`pub fn` plus nested
 `fn` methods - a `pub fn` miss once hid lowerFnBody's entry counting loop from
 this script). A scope is IMPURE when its own lines contain a direct growth
-pattern (LowerWriter appends, addExtra, ensureUnusedCapacity, writeBodyAt,
+pattern (AirWriter appends, addExtra, ensureUnusedCapacity, writeBodyAt,
 spliceAtLoc, *Rewrite commits, setMainBody, rollback shrink, direct table
 appends) or call an IMPURE scope (fixpoint over the call graph, computed on
 comment/string-stripped bodies). OperandWalker.visit/extra come out PURE automatically
@@ -68,7 +68,7 @@ KEYWORDS = {
 }
 
 # Growth is tracked per table: 'i' = air_instructions (tag/data arrays move on
-# realloc), 'e' = air_extra (body slices move). `writer.` covers LowerWriter,
+# realloc), 'e' = air_extra (body slices move). `writer.` covers AirWriter,
 # whose methods can touch both tables.
 INSTR_GROWTH = re.compile(r"writer\.|air_instructions\.(?:append|ensureUnusedCapacity)")
 EXTRA_GROWTH = re.compile(

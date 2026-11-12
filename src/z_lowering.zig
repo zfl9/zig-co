@@ -22,7 +22,7 @@
 //   Drive input decode and expansion
 //   Instruction location and write-back
 //   Resume, cancel and spawn expansion
-//   LowerWriter and emission helpers
+//   AirWriter and emission helpers
 //   Plan layer: tag sets, plans and analyses
 //   Plan build and audit
 //   Emitter
@@ -1147,7 +1147,7 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
 /// `out_insts`: every operand the call reads must join the same walked arm, or codegen meets
 /// an instruction it never lowered.
 fn appendTerminalHook(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     pt: Zcu.PerThread,
     hook_ref: ?Air.Inst.Ref,
     ctx_ty: Type,
@@ -1238,7 +1238,7 @@ fn assertNoTaskAccessAfterHook(
 fn emitTerminalSequence(
     sema: *Sema,
     pt: Zcu.PerThread,
-    writer: *LowerWriter,
+    writer: *AirWriter,
     state_tag_ty: Type,
     sequence: TerminalSequence,
 ) Zcu.SemaError!void {
@@ -1822,7 +1822,7 @@ const FrameAccess = struct {
 };
 
 fn emitFrameAccess(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     frame_ptr_ty_ref: Air.Inst.Ref,
     frame_arg_ref: Air.Inst.Ref,
     pc_ptr_ty_ref: Air.Inst.Ref,
@@ -1836,7 +1836,7 @@ fn emitFrameAccess(
 /// a reader, a container preheader, or a cleanup entry; every load reads through this pointer.
 fn emitParamFieldPtr(
     pt: Zcu.PerThread,
-    writer: *LowerWriter,
+    writer: *AirWriter,
     frame_ptr_inst: Air.Inst.Index,
     arg_inst: Air.Inst.Index,
     field: u32,
@@ -1855,7 +1855,7 @@ const ResultPointer = struct {
 
 fn emitResultPointer(
     pt: Zcu.PerThread,
-    writer: *LowerWriter,
+    writer: *AirWriter,
     anyopaque_ptr_ty_ref: Air.Inst.Ref,
     result_arg_ref: Air.Inst.Ref,
     result_ty: Type,
@@ -1876,7 +1876,7 @@ const EntryDispatch = struct {
 };
 
 fn emitEntryDispatch(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     pc_ptr_ref: Air.Inst.Ref,
     pc_ty: Type,
     target_labels: []const u32,
@@ -2411,7 +2411,7 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
 fn appendChildCallInst(
     pt: Zcu.PerThread,
     sema: *Sema,
-    writer: *LowerWriter,
+    writer: *AirWriter,
     callee: Air.Inst.Ref,
     task_arg_ref: Air.Inst.Ref,
     child_frame_ref: Air.Inst.Ref,
@@ -4419,7 +4419,7 @@ fn emitDriveSequence(
         .failure => |failure| return .{ .failure = failure },
     };
     const gpa = pt.zcu.gpa;
-    var writer = LowerWriter{ .sema = sema };
+    var writer = AirWriter{ .sema = sema };
     var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     const state_ptr_inst = try emitDriveGuard(&writer, pt, &sequence, drive_inputs);
     try emitDriveResumeStore(&writer, pt, &sequence, drive_inputs, state_ptr_inst);
@@ -4483,7 +4483,7 @@ fn driveStatusType(zcu: *Zcu, task_ref: Air.Inst.Ref) FailureOr(Type) {
 /// `safetyPanic(.reached_unreachable)` when `wantSafety` is set; the mode answer that decides it
 /// comes from `Sema.wantSafetyByMode`, and the call below says what the pass cannot honor.
 fn emitDriveGuard(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     drive_inputs: *const DriveInputs,
@@ -4574,7 +4574,7 @@ test "the drive guard's safety decision follows the build mode" {
 /// re-call returns. The argument goes into the state union's `.resuming` payload, and only when it
 /// occupies bytes: a zero-width `ResumeArg` (`void`, `struct {}`) has nothing to move.
 fn emitDriveResumeStore(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     drive_inputs: *const DriveInputs,
@@ -4624,7 +4624,7 @@ const DriveCallOperands = struct {
 /// null, anything else the address of the state union's `.done` payload, wrapped in the same optional
 /// so the lowered zfn sees one parameter type on both paths.
 fn emitDriveCalleeOperands(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     drive_inputs: *const DriveInputs,
@@ -4718,7 +4718,7 @@ fn emitDriveCalleeOperands(
 /// ABI narrowing dropped them from the prototype -- hence the erased entry type, which is not a
 /// `zfn` (no skipping, exactly three arguments).
 fn emitDriveCall(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     drive_inputs: *const DriveInputs,
@@ -5169,7 +5169,7 @@ fn writeSwitchBody(
 /// whole switch payload; a cleanup re-points its site).
 fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
-    var writer = LowerWriter{ .sema = sema };
+    var writer = AirWriter{ .sema = sema };
     switch (location.body_kind) {
         .cleanup_body => {
             try writeCleanupBody(sema, bodyOwner(location), replacement);
@@ -5297,7 +5297,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
     };
     // cancel flag bit (Task.canceling: bool).
     const bool_ty = Type.fromInterned(.bool_type);
-    var writer = LowerWriter{ .sema = sema };
+    var writer = AirWriter{ .sema = sema };
     const cancel_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
         drive_inputs.task_ref,
@@ -5734,7 +5734,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     };
     defer site.deinit(gpa);
     // -- emit time (appends; re-fetch reads, index writes) --
-    var writer = LowerWriter{ .sema = sema };
+    var writer = AirWriter{ .sema = sema };
     var task_init_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer task_init_insts.deinit(gpa);
     var state_branch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -5899,7 +5899,7 @@ const SpawnHead = struct {
 /// back. The ctx field is not here: it is built from a value or by a call, so it has a step of its
 /// own (`emitSpawnCtx`).
 fn emitSpawnHead(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     pt: Zcu.PerThread,
     site: *const SpawnSite,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
@@ -5986,7 +5986,7 @@ fn emitSpawnHead(
 /// Returns the context's size, which decides both whether that store exists and whether the
 /// prologue coverage check counts the field as written by one.
 fn emitSpawnCtx(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     pt: Zcu.PerThread,
     site: *const SpawnSite,
     task: Air.Inst.Index,
@@ -6043,7 +6043,7 @@ const SpawnFrame = struct {
 /// alignment when the frame's own alignment divides that offset -- which the decode arranged when it
 /// padded the head up to the allocation alignment.
 fn emitSpawnFrame(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     pt: Zcu.PerThread,
     site: *const SpawnSite,
     task: Air.Inst.Index,
@@ -6121,7 +6121,7 @@ fn emitSpawnFrame(
 /// arguments directly (the LLVM lowerer's `.null` path explodes on it), while the normal path has
 /// Sema coerce to a typed null at the call site.
 fn emitSpawnResultOperand(
-    writer: *LowerWriter,
+    writer: *AirWriter,
     pt: Zcu.PerThread,
     site: *const SpawnSite,
     state_ptr_inst: Air.Inst.Index,
@@ -6167,7 +6167,7 @@ fn isSpawnExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
     };
 }
 
-// ==== LowerWriter and emission helpers ====
+// ==== AirWriter and emission helpers ====
 
 /// One case of a `switch_br` the pass lays down: the values that select it, the single-instruction
 /// body that hands control to the case's label (the caller builds the jump first), and the source
@@ -6182,10 +6182,10 @@ const SwitchCasePlan = struct {
 
 /// AIR append writer (hook points have no Block context; operate on sema arrays
 /// directly).
-const LowerWriter = struct {
+const AirWriter = struct {
     sema: *Sema,
 
-    fn appendInst(writer: *LowerWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Index {
+    fn appendInst(writer: *AirWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Index {
         const sema = writer.sema;
         try sema.air_instructions.ensureUnusedCapacity(sema.gpa, 1);
         const idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
@@ -6194,7 +6194,7 @@ const LowerWriter = struct {
     }
 
     fn appendFieldPtr(
-        writer: *LowerWriter,
+        writer: *AirWriter,
         ty: Air.Inst.Ref,
         base: Air.Inst.Ref,
         field: usize,
@@ -6211,7 +6211,7 @@ const LowerWriter = struct {
     /// `intType(0)` for the integer-shaped zero-width types, and even where a store would be legal
     /// (an empty struct) the matching read is not, so this fails where the offending site is on the
     /// stack instead of inside the backend.
-    fn appendStore(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendStore(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         const zcu = writer.sema.pt.zcu;
         const pointee = airViewOf(writer.sema).typeOf(lhs, &zcu.intern_pool).childType(zcu);
         if (!pointee.hasRuntimeBits(zcu)) {
@@ -6229,7 +6229,7 @@ const LowerWriter = struct {
     /// caller). `Air.Call` keeps the count in extra with the arguments trailing it, matching
     /// what `Air` decodes.
     fn appendCall(
-        writer: *LowerWriter,
+        writer: *AirWriter,
         callee: Air.Inst.Ref,
         args: []const Air.Inst.Ref,
     ) Zcu.SemaError!Air.Inst.Index {
@@ -6243,14 +6243,14 @@ const LowerWriter = struct {
         } } });
     }
 
-    fn appendBitcast(writer: *LowerWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendBitcast(writer: *AirWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .bitcast, .data = .{ .ty_op = .{
             .ty = ty,
             .operand = operand,
         } } });
     }
 
-    fn appendLoad(writer: *LowerWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendLoad(writer: *AirWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .load, .data = .{ .ty_op = .{
             .ty = ty,
             .operand = operand,
@@ -6259,50 +6259,50 @@ const LowerWriter = struct {
 
     /// A stack slot. `.alloc` carries the pointer type in the bare `ty` field (`Air.zig`), and the
     /// backend takes the alignment from that type, so this matches what Sema emits for an allocation.
-    fn appendAlloc(writer: *LowerWriter, ptr_ty: Type) Zcu.SemaError!Air.Inst.Index {
+    fn appendAlloc(writer: *AirWriter, ptr_ty: Type) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .alloc, .data = .{ .ty = ptr_ty } });
     }
 
-    fn appendRet(writer: *LowerWriter, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendRet(writer: *AirWriter, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .ret, .data = .{ .un_op = operand } });
     }
 
-    fn appendBr(writer: *LowerWriter, block: Air.Inst.Index, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendBr(writer: *AirWriter, block: Air.Inst.Index, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .br, .data = .{ .br = .{
             .block_inst = block,
             .operand = operand,
         } } });
     }
 
-    fn appendCmpEq(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendCmpEq(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
     }
 
-    fn appendBoolOr(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendBoolOr(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .bool_or, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
     }
 
-    fn appendSub(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendSub(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .sub, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
     }
 
-    fn appendOr(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendOr(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .bit_or, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
         } } });
     }
 
-    fn appendAdd(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendAdd(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .add, .data = .{ .bin_op = .{
             .lhs = lhs,
             .rhs = rhs,
@@ -6310,7 +6310,7 @@ const LowerWriter = struct {
     }
 
     fn appendSetUnionTag(
-        writer: *LowerWriter,
+        writer: *AirWriter,
         lhs: Air.Inst.Ref,
         rhs: Air.Inst.Ref,
     ) Zcu.SemaError!Air.Inst.Index {
@@ -6321,7 +6321,7 @@ const LowerWriter = struct {
     }
 
     fn appendWrapOptional(
-        writer: *LowerWriter,
+        writer: *AirWriter,
         ty: Air.Inst.Ref,
         operand: Air.Inst.Ref,
     ) Zcu.SemaError!Air.Inst.Index {
@@ -6331,7 +6331,7 @@ const LowerWriter = struct {
         } } });
     }
 
-    fn appendIntcast(writer: *LowerWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    fn appendIntcast(writer: *AirWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .intcast, .data = .{ .ty_op = .{
             .ty = ty,
             .operand = operand,
@@ -6339,7 +6339,7 @@ const LowerWriter = struct {
     }
 
     fn appendOptionalPayload(
-        writer: *LowerWriter,
+        writer: *AirWriter,
         ty: Air.Inst.Ref,
         operand: Air.Inst.Ref,
     ) Zcu.SemaError!Air.Inst.Index {
@@ -6350,7 +6350,7 @@ const LowerWriter = struct {
     }
 
     // z-dialect: z_label pure labeling (void result; id carried by the ZLabel payload).
-    fn appendZLabel(writer: *LowerWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
+    fn appendZLabel(writer: *AirWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try writer.sema.addExtra(Air.ZLabel{ .id = id });
         return writer.appendInst(.{ .tag = .z_label, .data = .{ .ty_pl = .{
             .ty = .void_type,
@@ -6385,7 +6385,7 @@ const LowerWriter = struct {
     // patterns. Invariant: every statically-known target takes z_br / z_cond_br; the switch is the
     // only dynamic form.
     fn appendSwitchBr(
-        writer: *LowerWriter,
+        writer: *AirWriter,
         operand: Air.Inst.Ref,
         cases: []const SwitchCasePlan,
         else_body: Air.Inst.Index,
@@ -6432,7 +6432,7 @@ const LowerWriter = struct {
 
     // z-dialect: append z_br (static direct jump; void result; id carried by the ZBr
     // payload).
-    fn appendZBr(writer: *LowerWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
+    fn appendZBr(writer: *AirWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try writer.sema.addExtra(Air.ZBr{ .id = id });
         return writer.appendInst(.{ .tag = .z_br, .data = .{ .ty_pl = .{
             .ty = .void_type,
@@ -6444,7 +6444,7 @@ const LowerWriter = struct {
     // targets and prong hints carried by the ZCondBr payload). A jump that rewrites a source
     // branch passes that branch's hints; a synthesized edit states its own.
     fn appendZCondBr(
-        writer: *LowerWriter,
+        writer: *AirWriter,
         cond: Air.Inst.Ref,
         then_label: u32,
         else_label: u32,
@@ -6464,7 +6464,7 @@ const LowerWriter = struct {
     /// Append cond_br (branch bodies need exclusive extra; re-entry arms always end
     /// with br to converge, a structural requirement).
     fn appendCondBr(
-        writer: *LowerWriter,
+        writer: *AirWriter,
         cond: Air.Inst.Ref,
         then_body: []const Air.Inst.Index,
         else_body: []const Air.Inst.Index,
@@ -6484,7 +6484,7 @@ const LowerWriter = struct {
         } } });
     }
 
-    fn setMainBody(writer: *LowerWriter, body: []const Air.Inst.Index) Zcu.SemaError!void {
+    fn setMainBody(writer: *AirWriter, body: []const Air.Inst.Index) Zcu.SemaError!void {
         const sema = writer.sema;
         const payload = try sema.addExtra(Air.Block{ .body_len = @intCast(body.len) });
         try sema.air_extra.ensureUnusedCapacity(sema.gpa, body.len);
@@ -6549,7 +6549,7 @@ const FlatPlan = struct {
     /// The flags cover the AIR as it stood when the plan was audited, and nothing after it: the site
     /// syntheses and the whole emission append past the end of this slice, so a consumer's
     /// `inst_idx < missed_refs.len` half is that exemption, not a bounds check. It is sound by
-    /// construction rather than by accident -- those instructions are built by `LowerWriter`, which
+    /// construction rather than by accident -- those instructions are built by `AirWriter`, which
     /// lays down each tag's canonical payload -- so a miss there could only be a writer bug, the one
     /// class of miss this tripwire cannot cover.
     missed_refs: []bool = &.{},
@@ -8036,7 +8036,7 @@ fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
         }
     }
     if (tries.items.len == 0) return .{ .ok = {} };
-    var writer = LowerWriter{ .sema = sema };
+    var writer = AirWriter{ .sema = sema };
     for (tries.items) |inst| {
         const pointer_operand = switch (tagOf(sema, inst)) {
             .try_ptr, .try_ptr_cold => true,
@@ -9696,7 +9696,7 @@ const Emitter = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     gpa: std.mem.Allocator,
-    writer: LowerWriter,
+    writer: AirWriter,
     body_tree: *const BodyTree,
     plan: *const FlatPlan,
     base_refs: BaseRefs,
@@ -12224,7 +12224,7 @@ const SlotLayout = struct {
         user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index),
         loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index),
         child: ChildSlot,
-        writer: *LowerWriter,
+        writer: *AirWriter,
         emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     ) Zcu.SemaError!SlotLayout {
         const zcu = pt.zcu;
@@ -12766,7 +12766,7 @@ const BodyPrologue = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
     gpa: std.mem.Allocator,
-    writer: *LowerWriter,
+    writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
     tables: *PlanTables,
     layout: *const SlotLayout,
@@ -13777,7 +13777,7 @@ fn emitPlan(
     // reads by index -- the copied body list and fresh views -- and the writer's appends below are
     // only visible through the latter. An instruction the pass built -- a slot pointer, a stack slot for
     // a call result -- is laid down by appearing in one of the body lists below.
-    var writer = LowerWriter{ .sema = sema };
+    var writer = AirWriter{ .sema = sema };
     var emitted_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer emitted_body.deinit(gpa);
     const child = childSlotSummary(pt, &tables.call_site_of);
