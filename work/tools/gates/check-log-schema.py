@@ -12,11 +12,18 @@ event header or the field spelling changes per author, so this gate pins the lex
     `PROMOTION_REASONS` are one set;
   * the debug environment switches stay gone: no `getenv` and no `ZIG_CO_*` in the pass.
 
-The gate reads the format-string literals, including the `fmt` argument of the failure and self-check
-helpers (`decodeAirFailureFmt`, `decodeDriveFailure`, `emittedBodyFailure`, `logLoweredAirViolation`).
-A key that appears only in a helper's own body is checked there (`instructionFailure` writes `tag=`).
-Both directions are checked: a declared event or key must still be printed, and
-`docs/failure-handling.md` must name exactly the events in `EVENTS`.
+The gate reads the format-string literals through the AST bridge, including the `fmt` argument of the
+failure and self-check helpers (`decodeAirFailureFmt`, `decodeDriveFailure`, `emittedBodyFailure`,
+`logLoweredAirViolation`). A key that appears only in a helper's own body is checked there
+(`instructionFailure` writes `tag=`). Both directions are checked: a declared event or key must still
+be printed, and `docs/failure-handling.md` must name exactly the events in `EVENTS`.
+
+The call's own `span` is what bounds the read, not a window of following lines. Reading a window
+counted a neighbouring call's format string as this one's: `emittedBodyFailure(.exit_pair,
+"native_ret={d}", ...)` ends in `});` rather than `);`, so the old window ran on through the two
+calls below it and reported 62 helper fields where there are 53. The extra keys were duplicates, so
+the vocabulary check could not see the difference -- but a key that only ever appears in the call
+*after* a helper would have been accepted here without ever being printed by that helper.
 
 Usage:
     python3 work/tools/gates/check-log-schema.py [--file src/z_lowering.zig] [--doc docs/failure-handling.md]
@@ -30,8 +37,10 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from zig_source_ast_client import SourceText, load_files  # noqa: E402
 
 # Events a reader or a tool may grep for. Failure records are ordinary events here: the
 # `failure:` line carries the origin as a field, and `spawn-refusal:` is its own family.
@@ -187,96 +196,148 @@ FIELD_KEYS = {
 }
 # The failure and self-check helpers whose `fmt` argument reaches a log line. The key check has to
 # read their call sites because the log literal lives in the helper, not at the call.
+#
+# Every one of them takes `(subject, fmt, args)`: the first argument is the origin string or the
+# violation enum, and the format is the second. A call site is therefore read at argument index 1,
+# never at "the first literal", because `logLoweredAirViolation(.x, "a={d}", ...)` and
+# `emittedBodyFailure(.y, "b={d}", ...)` both put an enum first.
 FMT_HELPERS = ("decodeAirFailureFmt", "decodeDriveFailure", "emittedBodyFailure", "logLoweredAirViolation")
-# These helpers take only the field format after the enum/token, so the first literal in the call is
-# the format; the decoders name the failure origin first.
-FMT_FIRST_HELPERS = {"emittedBodyFailure", "logLoweredAirViolation"}
-LOG_START = re.compile(r"\blog\.(?:debug|err|info|warn)\(")
-STRING_LIT = re.compile(r'"((?:[^"\\]|\\.)*)"')
-KEY_RE = re.compile(r"(?:^|\s)([a-z][a-z0-9_]*)=")
+FMT_ARGUMENT = 1
+LOG_CALLEES = ("debug", "err", "info", "warn")
+# A key starts a word, so the byte before it is anything but an identifier byte. Anchoring on `^`
+# or whitespace was not enough: in a literal run joined by `++` the next token's first key follows a
+# `"` (`... total={d} " ++ "align={d}"`), and that key was silently dropped.
+KEY_RE = re.compile(r"(?<![A-Za-z0-9_])([a-z][a-z0-9_]*)=")
 KEBAB_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 SUBJECT_RE = re.compile(r"^(?:[a-z][a-z0-9-]*|\{s\})$")
 SNAKE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
-def call_text(lines, start):
-    """The text from `start` through the first `);`, bounded so a malformed file is reportable."""
-    parts = []
-    for i in range(start, min(start + 12, len(lines))):
-        parts.append(lines[i])
-        if ");" in lines[i]:
-            break
-    return "\n".join(parts)
+def literal_text(source, run):
+    """Return one literal run's text, quotes included, or None when the argument had no literal.
+
+    The index publishes the span of the literal tokens as written. Whether a `\\n` means a newline
+    is a decoding question this gate does not ask -- it matches keys and event headers, which are
+    plain text in every producer -- so the text stays raw.
+    """
+    if run["span"]["end"] <= run["span"]["start"]:
+        return None
+    return source.slice(run["span"])
 
 
-def check_keys(literals, event, line_no, problems):
-    seen = set()
-    for part in literals:
-        for key in KEY_RE.findall(part):
-            seen.add(key)
+def keys_in(text):
+    """Return the field keys in one literal run, quotes and `++` seams included.
+
+    The delimiters are not stripped: a run may hold several literal tokens joined by `++`
+    (`"frame-bytes: ... total={d} " ++ "align={d}"`), so cutting the first and last character would
+    drop a key from the second token. `KEY_RE` only needs its key to be preceded by a non-word byte,
+    and `"` and the seam both are one.
+    """
+    return KEY_RE.findall(text)
+
+
+def call_facts(record):
+    """Return every named call fact that is not a declaration's parameter list.
+
+    Two filters, both read off the index rather than guessed from text:
+
+      * an unnamed group (`.{...}`, `[1..2]`) has an empty `name`; it is a bracket pair, not a call.
+      * a function declaration's parameter list lexes as `name(`, so the index reports the same
+        shape as a call site. `functions[].span` starts at the declaration's own `fn`, so a fact
+        beginning inside one that also covers its opening paren is the declaration, and its
+        arguments are parameter types rather than values.
+    """
+    declarations = {
+        (function["span"]["start"], function["body_span"]["start"]) for function in record["functions"]
+    }
+    facts = []
+    for fact in record["token_facts"]:
+        if fact["kind"] != "call" or fact["name"]["end"] <= fact["name"]["start"]:
+            continue
+        # A declaration's parameter group opens at its `fn` keyword: the fact starts at the name,
+        # which is inside the function's span and before its body.
+        if any(
+            start <= fact["span"]["start"] and fact["span"]["start"] < body_start
+            for start, body_start in declarations
+        ):
+            continue
+        facts.append(fact)
+    return facts
+
+
+def line_of(source, offset):
+    """Return the 1-based line of a byte offset."""
+    return source.line_of(offset)
+
+
+def check_events(record, source, problems):
+    """Read the event header and keys off each log call's format argument."""
+    events = 0
+    seen_events = set()
+    seen_keys = set()
+    for fact in call_facts(record):
+        callee = source.collapsed(fact["name"])
+        if callee not in LOG_CALLEES:
+            continue
+        line_no = line_of(source, fact["span"]["start"])
+        if not fact["arg_literals"]:
+            problems.append(f"{line_no}: log call without a literal format string")
+            continue
+        literal = literal_text(source, fact["arg_literals"][0])
+        if literal is None:
+            problems.append(f"{line_no}: log call without a literal format string")
+            continue
+        unquoted = literal[1:-1] if literal.startswith('"') else literal
+        if ":" not in unquoted:
+            problems.append(f"{line_no}: log line `{unquoted[:60]}` has no `event:` header")
+            continue
+        event = unquoted.split(":", 1)[0]
+        if event not in EVENTS:
+            problems.append(f"{line_no}: unknown log event `{event}` (add it to EVENTS and the live table)")
+            continue
+        if not KEBAB_RE.match(event):
+            problems.append(f"{line_no}: event `{event}` is not lower kebab-case")
+            continue
+        if event in SUBJECT_EVENTS:
+            payload = unquoted.split(":", 1)[1].strip()
+            subject = payload.split(None, 1)[0] if payload else ""
+            if not SUBJECT_RE.match(subject):
+                problems.append(f"{line_no}: `{event}` needs a kebab subject or `{{s}}` after the colon")
+                continue
+        events += 1
+        seen_events.add(event)
+        for key in keys_in(literal):
+            seen_keys.add(key)
             if key not in FIELD_KEYS:
                 problems.append(f"{line_no}: unknown field key `{key}` in `{event}`")
             elif not SNAKE_RE.match(key):
                 problems.append(f"{line_no}: field key `{key}` is not lower snake_case")
-    return seen
-
-
-def check_events(lines, problems):
-    events = 0
-    seen_events = set()
-    seen_keys = set()
-    for i, line in enumerate(lines):
-        if not LOG_START.search(line):
-            continue
-        text = call_text(lines, i)
-        literals = STRING_LIT.findall(text)
-        literal = literals[0] if literals else None
-        if literal is None:
-            problems.append(f"{i + 1}: log call without a literal format string")
-            continue
-        if ":" not in literal:
-            problems.append(f"{i + 1}: log line `{literal[:60]}` has no `event:` header")
-            continue
-        event = literal.split(":", 1)[0]
-        if event not in EVENTS:
-            problems.append(f"{i + 1}: unknown log event `{event}` (add it to EVENTS and the live table)")
-            continue
-        if not KEBAB_RE.match(event):
-            problems.append(f"{i + 1}: event `{event}` is not lower kebab-case")
-            continue
-        if event in SUBJECT_EVENTS:
-            payload = literal.split(":", 1)[1].strip()
-            subject = payload.split(None, 1)[0] if payload else ""
-            if not SUBJECT_RE.match(subject):
-                problems.append(f"{i + 1}: `{event}` needs a kebab subject or `{{s}}` after the colon")
-                continue
-        events += 1
-        seen_events.add(event)
-        seen_keys.update(check_keys(literals, event, i + 1, problems))
     return events, seen_events, seen_keys
 
 
-def check_helper_formats(lines, problems):
+def check_helper_formats(record, source, problems):
+    """Read the format argument of every failure/self-check helper call site."""
     checked = 0
     seen_keys = set()
-    for i, line in enumerate(lines):
-        helper = next((name for name in FMT_HELPERS if name + "(" in line), None)
-        if helper is None:
+    for fact in call_facts(record):
+        helper = source.collapsed(fact["name"])
+        if helper not in FMT_HELPERS:
             continue
-        text = call_text(lines, i)
-        literals = STRING_LIT.findall(text)
-        # `decodeAirFailureFmt` and `decodeDriveFailure` take the origin as their first literal and the
-        # field format as the second; `emittedBodyFailure` and `logLoweredAirViolation` take only the
-        # field format after their enum/token.
-        fmt_literals = literals if helper in FMT_FIRST_HELPERS else literals[1:]
-        for literal in fmt_literals:
-            for key in KEY_RE.findall(literal):
-                checked += 1
-                seen_keys.add(key)
-                if key not in FIELD_KEYS:
-                    problems.append(f"{i + 1}: unknown helper field key `{key}` in `{helper}`")
-                elif not SNAKE_RE.match(key):
-                    problems.append(f"{i + 1}: helper field key `{key}` is not lower snake_case")
+        line_no = line_of(source, fact["span"]["start"])
+        if len(fact["arg_literals"]) <= FMT_ARGUMENT:
+            problems.append(f"{line_no}: `{helper}` is called without its format argument")
+            continue
+        literal = literal_text(source, fact["arg_literals"][FMT_ARGUMENT])
+        if literal is None:
+            problems.append(f"{line_no}: `{helper}` format argument is not a literal")
+            continue
+        for key in keys_in(literal):
+            checked += 1
+            seen_keys.add(key)
+            if key not in FIELD_KEYS:
+                problems.append(f"{line_no}: unknown helper field key `{key}` in `{helper}`")
+            elif not SNAKE_RE.match(key):
+                problems.append(f"{line_no}: helper field key `{key}` is not lower snake_case")
     return checked, seen_keys
 
 
@@ -333,8 +394,9 @@ def main() -> int:
     args = parser.parse_args()
 
     path = Path(args.file)
-    text = path.read_text()
-    lines = text.splitlines()
+    record = load_files([path])[str(path)]
+    source = SourceText(path, record)
+    text = source.text
     problems: list[str] = []
 
     # The user's rule: the pass keeps one scoped log, not a collection of ad-hoc switches.
@@ -342,8 +404,8 @@ def main() -> int:
         if needle in text:
             problems.append(f"`{needle}` is back in {path.name}; the debug switches were removed on purpose")
 
-    events, seen_events, seen_keys = check_events(lines, problems)
-    fields, helper_keys = check_helper_formats(lines, problems)
+    events, seen_events, seen_keys = check_events(record, source, problems)
+    fields, helper_keys = check_helper_formats(record, source, problems)
     seen_keys |= helper_keys
     for event in sorted(EVENTS - seen_events):
         problems.append(f"event `{event}` is in EVENTS but no log line emits it")

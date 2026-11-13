@@ -23,7 +23,9 @@ only, and each one carries the alternative that answers the same question:
     fed by both);
   * a function-scope rule anchored at column 0 (`^\\s*(?:pub\\s+)?fn`) used as a scope finder;
   * a scope rule that ends a body at the next line of the same indent;
-  * a `zfn` declaration matched as text.
+  * a `zfn` declaration matched as text;
+  * a call's extent taken from a fixed line window (`range(start, start + N)`) instead of the
+    call's own span, which reads a neighbouring call as part of this one.
 
 Two things are deliberately out of scope. Reading a file's lines to find prose (a doc reference, a
 spec number) asks for text, not structure, and a tool that answers a question about `*.ll`, `*.log`
@@ -84,6 +86,12 @@ VIOLATIONS = (
         "read the span from the index (`functions[].body_span`, `containers[].span`,"
         " `cases[].target_span`); a brace inside a format string or a doc comment moves the"
         " counter, and the shifted window still reads as a function",
+    ),
+    (
+        "a call's extent taken from a fixed line window",
+        r"range\(\s*\w+\s*,\s*(?:min\(\s*)?\w+\s*\+\s*\d+",
+        "use the call fact's own `span`; a window of following lines reads the next call's"
+        " arguments as this one's, and a call ending in `});` instead of `);` runs the window on",
     ),
     (
         "a zfn declaration matched as text",

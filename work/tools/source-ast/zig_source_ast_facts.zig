@@ -28,6 +28,30 @@ pub const Fact = struct {
     values: []const Span,
     /// An index whose bracket holds a range (`[a..b]`), which is a slice, not an element read.
     is_slice: bool,
+    /// For a call: one entry per argument, in argument order and parallel to `parts`, describing
+    /// the string literals that argument is built from.
+    arg_literals: []const LiteralRun,
+};
+
+/// The literal half of one call argument.
+///
+/// An argument is usually either a literal (`log.debug("a: {s}", .{x})`) or a concatenation that
+/// starts with one (`log.debug("a: " ++ fmt, .{x})`). Both print a format string whose head is
+/// source text, and the difference matters: the first is the whole format, the second continues
+/// with a value the bridge cannot see. `complete` is that distinction, so a consumer never has to
+/// guess whether it is looking at the entire string or at its head.
+///
+/// The span covers the literal tokens as written, not their decoded value. Decoding is
+/// `std.zig.string_literal.parseWrite`'s job and a fact carrying a decoded copy would be a second
+/// decoder to keep in step with the compiler's.
+pub const LiteralRun = struct {
+    /// The run of `string_literal` tokens at the head of the argument, joined by `++`. Empty when
+    /// the argument does not start with a literal (`@tagName(tag)`, `fmt`, `"a" ++ x ++ "b"`'s
+    /// middle is not reachable, so a run stops at the first non-literal operand).
+    span: Span,
+    /// True when the run is the entire argument. False when a `++` continues past it, which is
+    /// how `"failure: {s} " ++ fmt` reports a format head rather than a whole format.
+    complete: bool,
 };
 
 pub const Kind = enum {
@@ -49,6 +73,7 @@ pub fn deinit(facts: *std.ArrayList(Fact), allocator: std.mem.Allocator) void {
     for (facts.items) |fact| {
         allocator.free(fact.parts);
         allocator.free(fact.values);
+        allocator.free(fact.arg_literals);
     }
     facts.deinit(allocator);
 }
@@ -89,6 +114,7 @@ pub fn build(allocator: std.mem.Allocator, document: *const source_ast.Document)
                     .parts = &.{},
                     .values = &.{},
                     .is_slice = false,
+                    .arg_literals = &.{},
                 });
             },
             .l_bracket => {
@@ -107,6 +133,7 @@ pub fn build(allocator: std.mem.Allocator, document: *const source_ast.Document)
                     .parts = try splitTopLevel(allocator, tree, token_index + 1, close, .plus),
                     .values = &.{},
                     .is_slice = hasTopLevel(tree, token_index + 1, close, .ellipsis2),
+                    .arg_literals = &.{},
                 });
             },
             .l_paren => {
@@ -124,6 +151,7 @@ pub fn build(allocator: std.mem.Allocator, document: *const source_ast.Document)
                     .parts = try splitTopLevel(allocator, tree, token_index + 1, close, .comma),
                     .values = &.{},
                     .is_slice = false,
+                    .arg_literals = try argumentLiterals(allocator, tree, token_index + 1, close),
                 });
             },
             .l_brace => {
@@ -146,6 +174,7 @@ pub fn build(allocator: std.mem.Allocator, document: *const source_ast.Document)
                         .parts = designators.names,
                         .values = designators.values,
                         .is_slice = false,
+                        .arg_literals = &.{},
                     });
                 } else if (typedListUnderscore(tree, tags, token_index)) |underscore| {
                     // `[_]` is three tokens, so the type run starts two past the underscore and
@@ -165,6 +194,7 @@ pub fn build(allocator: std.mem.Allocator, document: *const source_ast.Document)
                         .parts = try splitTopLevel(allocator, tree, token_index + 1, close, .comma),
                         .values = &.{},
                         .is_slice = false,
+                        .arg_literals = &.{},
                     });
                 }
             },
@@ -393,6 +423,93 @@ fn splitTopLevel(
     }
     if (last > part_start) try parts.append(allocator, spanOfTokens(tree, part_start, last - 1));
     return parts.toOwnedSlice(allocator);
+}
+
+/// One `LiteralRun` per call argument, in argument order, parallel to `splitTopLevel(... .comma)`.
+///
+/// This is the shape a format string arrives in. `log.debug("a: {s}", .{x})` passes a whole
+/// literal, `log.debug("a: " ++ fmt, .{x})` passes a literal head and then a value the bridge
+/// cannot evaluate, and a call site that names its helper (`emittedBodyFailure(.x, "tag={s} ")`)
+/// passes the same thing one level down. A consumer that read these off lines instead would have
+/// to know where the call's arguments end, and a `)` or a `,` inside the format text ends them
+/// early.
+///
+fn argumentLiterals(
+    allocator: std.mem.Allocator,
+    tree: *const Ast,
+    first: u32,
+    last: u32,
+) ![]const LiteralRun {
+    const tags = tree.tokens.items(.tag);
+    var literals: std.ArrayList(LiteralRun) = .empty;
+    errdefer literals.deinit(allocator);
+
+    // One pass over the arguments, splitting on top-level commas and judging each run as it
+    // closes. `f()` has `first > last`, so the loop does not run and the result is empty: an
+    // empty call has no arguments, which is different from one argument it could not read.
+    var depth: u32 = 0;
+    var run_first = first;
+    var token = first;
+    while (token < last) : (token += 1) {
+        switch (tags[token]) {
+            .l_bracket, .l_paren, .l_brace => depth += 1,
+            .r_bracket, .r_paren, .r_brace => {
+                if (depth > 0) depth -= 1;
+            },
+            else => {},
+        }
+        if (depth == 0 and tags[token] == .comma) {
+            try literals.append(allocator, literalRun(tree, tags, run_first, token - 1));
+            run_first = token + 1;
+        }
+    }
+    if (last > run_first) {
+        try literals.append(allocator, literalRun(tree, tags, run_first, last - 1));
+    }
+    return literals.toOwnedSlice(allocator);
+}
+
+/// The literal head of one argument.
+///
+/// `"a"` and `"a" ++ "b"` are complete runs; `"a" ++ fmt` is a run of one literal that stops at
+/// the operand the bridge cannot evaluate, and `fmt ++ "a"` has no head at all. Reporting the
+/// head rather than nothing is what keeps `log.debug("failure: {s} " ++ fmt, ...)` visible: the
+/// event name and the leading keys live in that head.
+fn literalRun(tree: *const Ast, tags: []const TokenTag, first: u32, last: u32) LiteralRun {
+    const none = LiteralRun{ .span = empty_span, .complete = false };
+    if (first > last) return none;
+
+    // The argument is read as alternating operands and `++`: a literal must sit where an operand
+    // is expected, a `++` must sit between two of them, and the first token that breaks that
+    // alternation is where the literal head stops. Writing it as the alternation rather than as
+    // three ad-hoc checks is what makes `"a"`, `"a" ++ "b"` and `"a" ++ fmt` one rule.
+    var token = first;
+    var run_last = first;
+    var saw_literal = false;
+    var expect_literal = true;
+    var stopped_early = false;
+    while (token <= last) : (token += 1) {
+        if (expect_literal and tags[token] == .string_literal) {
+            saw_literal = true;
+            run_last = token;
+            expect_literal = false;
+            continue;
+        }
+        if (!expect_literal and tags[token] == .plus_plus) {
+            expect_literal = true;
+            continue;
+        }
+        stopped_early = true;
+        break;
+    }
+    if (!saw_literal) return none;
+
+    return .{
+        .span = spanOfTokens(tree, first, run_last),
+        // A run that consumed the whole argument is the format; one the argument continued past
+        // is only its head, and a trailing `++` (malformed Zig) is not a complete literal either.
+        .complete = !stopped_early and !expect_literal,
+    };
 }
 
 fn hasTopLevel(tree: *const Ast, first: u32, last: u32, needle: TokenTag) bool {
@@ -644,4 +761,75 @@ test "a struct body is not a list literal" {
     for (facts.items) |fact| {
         try testing.expect(fact.kind != .array_literal);
     }
+}
+
+test "a call reports the literals of each argument" {
+    // The three shapes a format-string call site arrives in: a whole literal, a literal head that a
+    // `++` continues, and an argument with no literal at all. The middle one is why the fact
+    // carries `complete` rather than only a span -- reporting it as absent would hide the event
+    // name that lives in the head, and reporting it as whole would claim the format ends there.
+    const source =
+        "fn f(fmt: []const u8, n: u32) void {\n" ++
+        "    log.debug(\"whole: n={d}\", .{n});\n" ++
+        "    log.debug(\"head: n={d} \" ++ fmt, .{n});\n" ++
+        "    log.debug(fmt, .{n});\n" ++
+        "}\n";
+
+    var document = try source_ast.Document.init(testing.allocator, source);
+    defer document.deinit();
+
+    var facts = try build(testing.allocator, &document);
+    defer deinit(&facts, testing.allocator);
+
+    // The three `log.debug` calls, in source order: one whole literal, one head, one with none.
+    var log_calls: [3]@TypeOf(facts.items[0]) = undefined;
+    var found: usize = 0;
+    for (facts.items) |fact| {
+        if (fact.kind != .call) continue;
+        if (fact.arg_literals.len != 2) continue;
+        // A declaration's parameter list also lexes as a call, so the log calls are the ones whose
+        // callee is `debug` rather than the function under test.
+        if (!std.mem.eql(u8, document.source[fact.name.start..fact.name.end], "debug")) continue;
+        log_calls[found] = fact;
+        found += 1;
+    }
+    try testing.expectEqual(@as(usize, 3), found);
+
+    const whole = log_calls[0].arg_literals[0];
+    try testing.expectEqualStrings("\"whole: n={d}\"", document.source[whole.span.start..whole.span.end]);
+    try testing.expect(whole.complete);
+
+    const head = log_calls[1].arg_literals[0];
+    try testing.expectEqualStrings("\"head: n={d} \"", document.source[head.span.start..head.span.end]);
+    try testing.expect(!head.complete);
+
+    const none = log_calls[2].arg_literals[0];
+    try testing.expectEqual(@as(u32, 0), none.span.end);
+    try testing.expect(!none.complete);
+}
+
+test "an argument without a literal reports the empty span" {
+    const source =
+        "fn f(fmt: []const u8) void {\n" ++
+        "    log.debug(fmt, .{1});\n" ++
+        "}\n";
+
+    var document = try source_ast.Document.init(testing.allocator, source);
+    defer document.deinit();
+
+    var facts = try build(testing.allocator, &document);
+    defer deinit(&facts, testing.allocator);
+
+    var saw_log_call = false;
+    for (facts.items) |fact| {
+        if (fact.kind != .call) continue;
+        if (fact.arg_literals.len != 2) continue;
+        saw_log_call = true;
+        for (fact.arg_literals) |literal| {
+            try testing.expectEqual(@as(u32, 0), literal.span.start);
+            try testing.expectEqual(@as(u32, 0), literal.span.end);
+            try testing.expect(!literal.complete);
+        }
+    }
+    try testing.expect(saw_log_call);
 }

@@ -10,7 +10,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
@@ -70,6 +70,17 @@ class SourceText:
     def whole(self) -> dict[str, int]:
         """Return the span covering the whole file."""
         return {"start": 0, "end": len(self._raw)}
+
+    def line_of(self, offset: int) -> int:
+        """Return the 1-based line number of a byte offset.
+
+        A span is a byte offset, so a line number has to be counted in the bytes. Counting in the
+        decoded text agrees until the first non-ASCII character and then drifts by one line per
+        newline that character happens to precede, which reports a finding on the wrong line.
+        """
+        if not 0 <= offset <= len(self._raw):
+            raise SourceAstError(f"{self.path}: byte offset {offset} is outside the file")
+        return self._raw.count(b"\n", 0, offset) + 1
 
 
 def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:

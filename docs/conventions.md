@@ -197,6 +197,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 |---|---|
 | 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
 | **问 `*.zig` 源码的结构问题**（哪个函数／哪条 switch／哪个容器／某个 token 在哪、某段表达式是什么形状） | **`work/tools/source-ast/`**：`zig_source_ast_client.load_file`／`load_files`／`SourceText`／`find_container`／`fields_for_container`／`members_for_container`／`declarations`，以及在其上的 `air_facts.py`／`expression_facts.py`。**禁止**行窗口、正则边界、手写 brace 计数器、`splitlines()` 后按缩进猜作用域 |
+| 问“这次调用的某个实参是什么”（格式串、消息字面量、参数表边界） | `token_facts` 里的 `call` 事实：`parts` 是实参 span，`arg_literals` 与之一一对应并给出该实参的字符串字面量 run（`complete` 区分"整段就是字面量"与"`++` 前的头部"）。**禁止**用"从这里往后 N 行"的窗口定调用边界 |
 | 问“这段文本去掉注释后说什么” | `work/tools/lib/strip_comments.py`（保字节长度，行号可直出）；**不是**结构问题的答案 |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先跑 `gen-case-batches.py` 生成批量根与 plan） |
 | tests/ 批量根生成/分类检查 | `python3 work/tools/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
@@ -223,6 +224,11 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 3. **关键字与子句**。`fn f() !u32` 的 `!` 被解析器在解析返回类型前吃掉，`fn_body_end` 式的行扫描无法把它补回，
    而错一个 `!` 就把每个“推断错误集”的 spawn 报成类型不匹配。`zfn` 与 `fn` 共用同一个 AST 节点（关键字在 `main_token` 上），
    按名字或按体内容推断都会把普通函数误当 zfn。
+
+第四类形状是**调用的边界**。用"从这行往后 N 行、遇到 `);` 停"来定一个调用的范围，会把相邻调用的实参算进当前调用：
+`z_lowering.zig` 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})` 以 `});` 收尾而不是 `);`，
+窗口于是一路吃到下面两个调用，把 53 处 helper 格式串读成 62 处。多出来的都是重复键，所以字段词表检查
+看不出差别——但一个只在**下一个**调用里出现的键会被这里当成已打印而放行。
 
 所以判据是**结构问题看 AST，文本问题看文本**：
 
