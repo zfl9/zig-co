@@ -48,14 +48,14 @@ GCC/Clang/LLVM 那种可复用的 CFG 基础设施。第 7 节逐项对照。
 
 ### 2.1 症状与复现
 
-四个探针（源码见第 9.2 节，位置 `work/tmp/scratch/`）用当前指纹的 stage3 编译：
+四个探针（源码见第 9.2 节，**已落进树里**）用当前指纹的 stage3 编译：
 
 | 探针 | store 目标 | 结果 |
 |---|---|---|
-| `store-filled-local.zig` | 普通 `var a: u32`，prologue 重定向到 frame slot | `done=42`，正确 |
-| `store-filled-param2.zig` | 参数 `p: *u32` | `done=0 x=0`，**静默错值** |
-| `store-filled-cross.zig` | `arr[1] = zcall ...` | **ICE** `emit-verify-dominance` |
-| `store-filled-field.zig` | `s.x = zcall ...`（局部 struct 字段） | **ICE** `emit-verify-dominance` |
+| `tests/zcall-store-delivery-prologue-stable.zig` | 普通 `var a: u32`，prologue 重定向到 frame slot | `done=42`，**正确** |
+| `tests-bug/store-filled-param.zig` | 参数 `p: *u32` | `done=0 x=0`，**静默错值** |
+| `tests-bug/store-filled-cross.zig` | `arr[1] = zcall ...` | **ICE** `emit-verify-dominance` |
+| `tests-bug/store-filled-field.zig` | `s.x = zcall ...`（局部 struct 字段） | **ICE** `emit-verify-dominance` |
 
 参数版本的运行输出是：
 
@@ -158,7 +158,8 @@ shape。
   `successor == def_node`，并且 `continuation == def_node` 时不播种。这是对的；否则
   `load; add_safe` 在循环里会被误判为跨挂起。
 - **不可达读的 fallback 是保守的**：cleanup body 的读不在普通射程内，返回 `forward`／
-  `back_edge`，两者都算跨挂起（`:7188-7202`）。这比“交集为空 ⇒ 同 segment”安全。
+  `back_edge`，两者都算跨挂起（`:7181-7189`；`.unknown` 的两个出口在旁边 `:7177-7179`）。
+  这比“交集为空 ⇒ 同 segment”安全。
 - **`.unknown` 一律算跨挂起**：`availabilityPoint` 返回 null 或 `pos_of` 查不到时，代价是多付
   帧字节，不会错值。
 - **单测覆盖了几个真正难的边界**：不可达读、witness 在 read 之后、定义在续点、绕回定义剪枝、
@@ -572,9 +573,25 @@ build/stage3/.source-stamp = 976ec878946dc18600aa694d830b3a1255fb6f583670d042d8e
 
 ### 9.2 探针源码
 
-以下文件放在 `work/tmp/scratch/`（该目录是手工 scratch，脚本不读取也不清理；正式处理后可删除）。
+四个探针已按 `docs/conventions.md` §3 的分拣纪律落进树里，不再放在 `work/tmp/scratch/`：scratch
+是"脚本不读取也不清理"的手工区，消失即不可复现，而按账本该留在树里的形状必须落笔当时就进场。
 
-`store-filled-local.zig`（对照：普通 local）：
+| 形状 | 所在文件 | 当前判决 |
+|---|---|---|
+| 普通 `var a: u32`（对照，**正确**） | `tests/zcall-store-delivery-prologue-stable.zig` | PASS（正例，已转正） |
+| 参数 `p: *u32` | `tests-bug/store-filled-param.zig` | RUNFAIL（`done=0 x=0`，静默错值） |
+| `arr[1] = zcall ...` | `tests-bug/store-filled-cross.zig` | CRASH（`emit-verify-dominance`） |
+| `s.x = zcall ...`（局部 struct 字段） | `tests-bug/store-filled-field.zig` | CRASH（`emit-verify-dominance`） |
+
+其中 local 那条是正例而不是"碰巧通过的形状"：它的结果指针由 prologue 在 Entry 块里派生
+（`%5 = getelementptr ... %2, i32 0, i32 2`），Entry 支配每个 continuation（每次 drive 都重新
+进入函数），所以子调用拿到的地址在 resume 侧有定义。判别式就是"结果指针是否 prologue-stable"，
+与 `open-issues.md` 里该条的选项 1 是同一句话；这条正例的作用正是防止修复时把 direct store
+投递整体关掉。
+
+下面贴的是这三个 bug 探针落到树里之前的原始形状（读数见 §2.1、§9.4）。
+
+`store-filled-local.zig`（对照：普通 local；现为 `tests/zcall-store-delivery-prologue-stable.zig`）：
 
 ```zig
 const std = @import("std");
@@ -594,7 +611,7 @@ pub fn main() !void {
 }
 ```
 
-`store-filled-param2.zig`（静默错值：参数目标）：
+`store-filled-param2.zig`（静默错值：参数目标；现为 `tests-bug/store-filled-param.zig`）：
 
 ```zig
 const std = @import("std");
@@ -614,7 +631,7 @@ pub fn main() !void {
 }
 ```
 
-`store-filled-cross.zig`（ICE：数组元素目标）：
+`store-filled-cross.zig`（ICE：数组元素目标；现为 `tests-bug/store-filled-cross.zig`）：
 
 ```zig
 const std = @import("std");
@@ -645,7 +662,7 @@ pub fn main() !void {
 }
 ```
 
-`store-filled-field.zig`（ICE：局部 struct 字段目标）：
+`store-filled-field.zig`（ICE：局部 struct 字段目标；现为 `tests-bug/store-filled-field.zig`）：
 
 ```zig
 const std = @import("std");
@@ -668,41 +685,36 @@ pub fn main() !void {
 
 ### 9.3 构建与运行命令
 
+三个 bug 探针现在由矩阵驱动，不需要手拼命令行：`./work/run-bug.sh store-filled` 会编译并运行
+它们，非 PASS 的判决就是账仍挂着。要看 lowering 日志或 IR 的手工调用只能走 §2.2 允许的那一类
+（产物与 cache 都落项目内，见 `docs/conventions.md` §1）：
+
 ```bash
-cd /home/zfl9/zig-co
+# 判决：编译 + 运行，落 work/log/run-bug-<stamp>/
+./work/run-bug.sh store-filled
 
-rm -rf work/tmp/scratch/zig-local work/tmp/scratch/zig-global
-ZIG_LOCAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-local" \
-ZIG_GLOBAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-global" \
+# 手工取证：cache 用默认对（§1.1），产物与日志落 work/tmp/scratch/
+source work/tools/lib/dir.sh
+zig_co_use_cache local >/dev/null
 build/stage3/bin/zig build-exe \
-  work/tmp/scratch/store-filled-param2.zig \
-  -femit-bin=/tmp/store-filled-param2
-
-/tmp/store-filled-param2
+  tests-bug/store-filled-param.zig \
+  -femit-bin=work/tmp/scratch/sf-param \
+  --debug-log z_lowering
+./work/tmp/scratch/sf-param
 # 输出：done=0 x=0
 ```
 
-带 lowering 日志：
+带未优化 LLVM IR（参数版本的 `undef` 结果指针就是这样看到的）：
 
 ```bash
-ZIG_LOCAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-local" \
-ZIG_GLOBAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-global" \
 build/stage3/bin/zig build-exe \
-  work/tmp/scratch/store-filled-cross.zig \
-  -femit-bin=/tmp/store-filled-cross \
-  --debug-log z_lowering
+  tests-bug/store-filled-param.zig \
+  -femit-bin=work/tmp/scratch/sf-param \
+  --verbose-llvm-ir > work/tmp/scratch/sf-param.ll 2>&1
 ```
 
-带未优化 LLVM IR：
-
-```bash
-ZIG_LOCAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-local" \
-ZIG_GLOBAL_CACHE_DIR="$PWD/work/tmp/scratch/zig-global" \
-build/stage3/bin/zig build-exe \
-  work/tmp/scratch/store-filled-param2.zig \
-  -femit-bin=/tmp/store-filled-param2 \
-  --verbose-llvm-ir > /tmp/param2.ll 2>&1
-```
+cache 变量由 `work/tools/lib/dir.sh` 的 `zig_co_use_cache` 导出（`docs/conventions.md` §1.1）；
+只给 local 会把 global 落回 `~/.cache/zig`，脱离预算与整组清理。
 
 ### 9.4 关键日志与 IR
 

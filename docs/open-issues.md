@@ -21,17 +21,32 @@
 
 **症状**：`p.* = zcall leaf();` 在当前 stage3 上静默错值，探针输出 `done=0 x=0`；
 `arr[i] = zcall leaf();` 与 `s.x = zcall leaf();` 触发 `emit-verify-dominance` ICE。
-对照 `var a; a = zcall leaf();` 输出 `done=42`。读数取自
-`build/stage3/.source-stamp = a2446199…`（工作树含未提交改动；不是 §2 的 976ec878 水线）。
-探针目前在 `work/tmp/scratch/store-filled-{param2,cross,field,local}.zig`；按 §1/§3 转正前
-应移入 `tests-bug/`（在账 bug）或 `tests-probe/`。
+探针已按 §1/§3 的纪律落进树里，由矩阵驱动：
 
-**机理**：`Emitter.deliveryPtr` 的 `.store` 分支（`src/z_lowering.zig:9843`）在 zcall 的
-continuation label 之后读取 `store.bin_op.lhs`；`UsersIndex` 把这次读记在 store 指令上
-（挂起之前）；`placeReads`（13336）与 `readerIsEmitted`（13016）又按 `PlanTables.store_filled`
-把整个 store 跳过；`LocalAddress.Flow` 因此在 store 的位置判 access，看不到 post-resume 的访问。
-`store_filled` 是“这条 store 不发射”的 codegen 事实，不是“这条 store 不读任何操作数”的
-def-use 事实。
+| 形状 | 文件 | 当前判决 |
+|---|---|---|
+| 参数 `p: *u32` | `tests-bug/store-filled-param.zig` | RUNFAIL（`done=0 x=0`，静默错值） |
+| `arr[1] = zcall ...` | `tests-bug/store-filled-cross.zig` | CRASH（`emit-verify-dominance`） |
+| `s.x = zcall ...`（局部 struct 字段） | `tests-bug/store-filled-field.zig` | CRASH（`emit-verify-dominance`） |
+| 普通 `var a: u32`（**正确**，对照） | `tests/zcall-store-delivery-prologue-stable.zig` | PASS（已转正） |
+
+复现：`./work/run-bug.sh store-filled`；对照：`./work/run-tests.sh zcall-store-delivery-prologue-stable`。
+
+**判别式（已核对 IR）**：分界线不是“store 直投”本身，而是**结果指针是否 prologue-stable**。
+local 那条之所以正确，是因为 `rewriteStorage` 把 `alloc` 的 uses 重指向帧槽指针，而那条
+field-pointer 指令在 **Entry** 块里（`%5 = getelementptr ... ptr %2, i32 0, i32 2`），Entry 支配
+每个 continuation（每次 drive 都重新进入函数）。参数那条拿到的是 `.arg`，backend 把它降成
+`undef`，子调用写向 `undef`；派生指针（数组元素、struct 字段）拿到的是真实指令，但那条指令
+在挂起之前，`deliveryPtr` 在 continuation **之后**读它，于是 dominance 检查报 ICE。
+
+**机理**：`Emitter.deliveryPtr` 的 `.store` 分支（`src/z_lowering.zig:9960` 起，`.store` 在
+`:9987`）在 zcall 的 continuation label 之后读取 `store.bin_op.lhs`；`UsersIndex` 把这次读记在
+store 指令上（挂起之前）；`placeReads`（`:13483`）与 `readerIsEmitted`（`:13188`）又按
+`PlanTables.store_filled` 把整个 store 跳过；`LocalAddress.Flow` 因此在 store 的位置判 access，
+看不到 post-resume 的访问。`store_filled` 是“这条 store 不发射”的 codegen 事实，不是“这条
+store 不读任何操作数”的 def-use 事实。`checkEmittedBody` 的可见性检查也拦不住参数那一支：
+`.arg` 被发射进 emitted body（backend 需要参数序号），支配意义上“可见”，但它的值对 backend
+是 `undef`——**可见 ≠ 携带值**。
 
 **修法**：二选一，优先最小修法。
 
@@ -41,26 +56,40 @@ def-use 事实。
 2. 给 delivery 加一条指向 store lhs 的 post-resume 隐式 use 边，让 `UsersIndex` 与
    `LocalAddress.Flow` 看到真实读取点。
 
-**验收**：`p.* = zcall leaf();`、`arr[i] = zcall leaf();`、`s.x = zcall leaf();` 三类带值断言
-用例（不能只编译通过）；`tests/zst-consumer-volatile-store.zig` 用 `volatile` 关掉了 direct
-store，不能替代；`check-local-address-reach.py` / `check-placement-reach.py` 的计数随修复更新。
+**验收**：三个在账用例转正（`tests-bug/store-filled-{param,cross,field}.zig` → `tests/`，保留
+值断言），且 `tests/zcall-store-delivery-prologue-stable.zig` 必须继续 PASS —— 它就是“修复不能把
+direct store 投递整体关掉”的钉子；`tests/zst-consumer-volatile-store.zig` 用 `volatile` 关掉了
+direct store，不能替代；`check-local-address-reach.py` / `check-placement-reach.py` 的计数随修复
+更新。
 
 **参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §2、§6.2、§6.4、§6.5。
 
 ### `emitsNothing` 过滤在放置站点间不一致
 
-**症状**：`analyzeSpills`（8191）与 `placeReads`（13333）跳过 `emitsNothing`；
-`zInstResultReadsStayInSegment`（8939）与 `valueContainerReadsStayInSegment`（9032）不跳过。
-一个被 emitter 丢掉的 `dbg_var_*` 记录如果在挂起后读 zcall/容器结果，会被判成跨挂起并多要
-一个 frame slot，然后 `placeReads` 又跳过它，load 不会发。
+**症状**：`emitsNothing`（`:6733`）在五个消费点里只有三处被问：`analyzeSpills`
+（`:8204`）、`readerIsEmitted`（`:13188`）、`placeReads`（`:13448`）；两个 z 结果的判据
+`zInstResultReadsStayInSegment`（`:9084`）与 `valueContainerReadsStayInSegment`（`:9177`）
+不问它。一个被 emitter 丢掉的 `dbg_var_*` 记录如果在挂起后读 zcall/容器结果，会被判成跨挂起
+并多要一个 frame slot，然后 `placeReads` 又跳过它，load 不会发。
 
-**机理**：同一份“emitter 不落指令”的 tag 集合被不同站点按不同问题解释；安全方向是多付字节，
-但违反“五站点共用同一判据”的设计叙述。
+**已核实的部分**：安全方向确实成立——多算一个 dropped record 只会多付字节（判成跨挂起 ⇒ 进
+帧），不会少判；所以这条是精度问题不是错值问题。`readsNothing`（`:6742`）是另一个集合，只有
+`countReads` 问它，两者不要混。
 
-**修法**：统一过滤，或在 `zInstResultReadsStayInSegment` / `valueContainerReadsStayInSegment`
-的注释里写明为什么这里故意把 dropped record 算作 reader。
+**机理**：同一份“emitter 不落指令”的 tag 集合被不同站点按不同问题解释。`maintenance.md` §1.3
+的退役表写着“五个站点共用 `classifySuspendCrossing`”——那句说的是**分类器**共用，前置的 tag
+过滤从来不在它的射程内；实际差异就出在过滤这一步。所以要么把过滤也统一，要么把这句叙述写清
+成“共用分类器，各自的 reader 集合可以不同”。
 
-**验收**：挂起后只被 `dbg_var_*` 读取的 zcall/容器结果不因 dropped record 多出 frame slot；
+**修法**：二选一，方向要先定。
+1. 统一过滤：两个 z 结果判据也先问 `emitsNothing`，五站点前置集合一致。
+2. 收窄叙述：在 `zInstResultReadsStayInSegment` / `valueContainerReadsStayInSegment` 的注释里
+   写明为什么这里故意把 dropped record 算作 reader（例如“槽的判据要覆盖所有声明的读者，
+   以免将来某个 record 变成落代码的标签时判据悄悄变宽”），并把 `maintenance.md` §1.3 那行
+   补成“共用分类器；前置 reader 过滤按站点自己的问题决定”。
+
+**验收**：挂起后只被 `dbg_var_*` 读取的 zcall/容器结果不因 dropped record 多出 frame slot
+（选 1），或两处注释说明理由且维护档措辞同步（选 2）；
 `alloc-placement` / `call-result-placement` / `value-container-placement` 计数不出现该回归。
 
 **参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §6.3。
