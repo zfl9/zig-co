@@ -109,6 +109,10 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   目的地址必须由序言派生，因为每次 drive 都重新进入函数，序言的材料支配每个 continuation）。
   **不要**靠发射后验证器兜底：`.arg` 在 emitted body 里“可见”但 backend 给出的值是 `undef`，
   可见性不是携带值。
+  **前置条件要落在“问得出口”的地方**：判据若依赖一个更晚才填的表，就把它绑进一个只在那个
+  表可用之后才能构造的决定对象（`StoreDeliveryAdmission`），而不是把顺序写成注释后再直接读表。
+  直接读表的写法在顺序被无意改早时**不会失败**：它读到空表、给每个站点答 `false`（方向安全），
+  于是丢掉的只是那条优化，而下游没有任何东西能把它和“规则真的拒了这一形状”区分开。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddress.Flow` 会把它当未知。
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面

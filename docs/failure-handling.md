@@ -7,10 +7,10 @@
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
 | `FailureOr(T)` / `Failure` | — | 嵌套 decoder/expansion 返回“值或已分类的失败”；失败自带 `shape` 或 `internal` 原因，调用方直接传播；嵌套步骤不写共享累加器，只有 body 边界与 expansion 循环本地保留 first cause。 | 任意步骤 |
-| `return false` | 72 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
+| `return false` | 47 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
 | `if (first_failure == null) first_failure = failure;` | 5 | body 边界与 drive/spawn 循环本地记下第一个 `Failure`；嵌套步骤已经返回原因，终端报告直接读 `first_failure`。 | body 边界与 expansion 循环 |
-| `alwaysAssert(ok, why)` | 28 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。 | 就地，紧挨着那条法规 |
-| `abortCompilation(fmt, args)` | 84 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
+| `alwaysAssert(ok, why, args)` | 37 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
+| `abortCompilation(fmt, args)` | 92 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
@@ -20,10 +20,14 @@
 `abortCompilation`；它们不是基础原语，不单列计数。
 
 ```
-grep -o 'return false;\|alwaysAssert(\|abortCompilation(\|debugAssert(' src/z_lowering.zig | sort | uniq -c
+grep -c 'return false;' src/z_lowering.zig
+grep -cE '^[[:space:]]*(alwaysAssert|abortCompilation)\(' src/z_lowering.zig
+grep -c 'debugAssert(' src/z_lowering.zig
 ```
 
-（grep 会把函数定义也算一处；表格里的 `alwaysAssert` 28 与 `abortCompilation` 84 是去掉定义后的调用点。）
+（`alwaysAssert` 与 `abortCompilation` 数的是**行首**调用点，所以函数定义与报文散文里的那几处
+同名字样不计在内；`return false` 与 `debugAssert` 没有这个歧义，直接粗数。数字是当前调用点，
+不是契约。）
 
 决策顺序：普通谓词不匹配 → `false`；嵌套步骤无法继续 → 返回 `FailureOr(T).failure`，原因随返回值走；
 body 边界与 expansion 循环 → `if (first_failure == null) first_failure = failure;` 记 first cause；自产出的不变量 → `check*`（回滚并返回
@@ -195,7 +199,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 - `abortCompilation(fmt, args)` —— 唯一的 always-on、`noreturn` 内部失败出口（`std.debug.panic`）。
   所有 `alwaysAssert` 失败都归到这里；没有第二个 panic 门面。
-- `alwaysAssert(ok, why)` —— 语句位置的 always-on 不变量断言；失败时调用 `abortCompilation`。
+- `alwaysAssert(ok, why, args)` —— 语句位置的 always-on 不变量断言；失败时调用 `abortCompilation`。
+  `args` 是 `anytype`，与 `abortCompilation` 同一拼法：不变量能用数字或标签说清“哪两处对不上”时
+  就写进报文，没有参数时给空元组 `.{}`。
 - `debugAssert(ok)` —— `std.debug.assert` 的透明别名，是这条规则的**显式例外**：只用于编译期，
   或明确测量过、且 release 下另有 always-on 守卫兜底的热路径。ReleaseFast 下没有检查，因此它
   不能承担编译器安全网。

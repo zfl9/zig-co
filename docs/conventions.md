@@ -763,7 +763,8 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - 结果联合只有 `FailureOr(T)`：`.failure` 携带完整 `Failure`；真正的 absence 用 `?T`，不要在 decoder
   里让 null 兼表拒绝，也不为 spawn 另开一套结果联合。
 - `abortCompilation` 是唯一的 always-on、`noreturn` 内部失败出口；值位置（`orelse`、`catch`、
-  `else =>`、`return`）直接用它。`alwaysAssert` 只负责布尔不变量，失败时转给它。
+  `else =>`、`return`）直接用它。`alwaysAssert` 只负责布尔不变量，失败时转给它；两者的报文都接受
+  fmt 与 args（无参数写 `.{}`），所以一条不变量能在崩溃现场印出对不上的那两个值。
 - `debugAssert` 只用于编译期或明确测量过的热路径，且该不变量在 release 下必须有另一条 always-on
   守卫；它不得承担编译器安全网。`comptime` 块使用它是合法的，因为不生成运行期检查。
 - `assert*` 不得用于用户可触发的拒绝：合法程序不该以编译器 panic 收场。

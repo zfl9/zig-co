@@ -59,11 +59,17 @@ fn abortCompilation(comptime fmt: []const u8, args: anytype) noreturn {
 /// is compiled out without runtime safety and then falls through on whatever memory holds; this
 /// one panics loudly in every build mode. A failure means the pass is wrong, not the program.
 ///
+/// `why` carries the facts that make the failure readable, exactly as `abortCompilation` does: an
+/// invariant stated as "placed={d} collected={d}" answers the first question a reader of the crash
+/// asks -- which two numbers disagreed -- without a second run under a debugger. `args` is `anytype`
+/// so the no-argument call sites stay `alwaysAssert(ok, "...")` with an empty tuple, the same
+/// signature `abortCompilation` already has.
+///
 /// Naming: `alwaysAssert`/`debugAssert` are the assertion primitives; higher-level helpers may
 /// keep the `assert*` prefix (`assertBodyShape`, `assertMatches`). `assert*` says "this
 /// must hold or the compiler is broken"; `check*` says "decide, and the caller answers with a failure on a no".
-fn alwaysAssert(ok: bool, comptime why: []const u8) void {
-    if (!ok) abortCompilation(why, .{});
+fn alwaysAssert(ok: bool, comptime why: []const u8, args: anytype) void {
+    if (!ok) abortCompilation(why, args);
 }
 
 /// Debug-only alias of `std.debug.assert`. Use it only where the check sits on a measured hot
@@ -1525,7 +1531,7 @@ const FrameLayout = struct {
     }
 
     fn advance(self: *FrameLayout, rank: u8) void {
-        alwaysAssert(self.group_rank <= rank, "frame layout group order moved backwards");
+        alwaysAssert(self.group_rank <= rank, "frame layout group order moved backwards", .{});
         self.group_rank = rank;
     }
 
@@ -1558,7 +1564,7 @@ const FrameLayout = struct {
     }
 
     fn appendPcSlot(self: *FrameLayout, gpa: std.mem.Allocator, pc_ty: Type) !void {
-        alwaysAssert(self.types.items.len == 0, "frame layout pc must open the slot list");
+        alwaysAssert(self.types.items.len == 0, "frame layout pc must open the slot list", .{});
         self.advance(0);
         _ = try self.appendSlot(gpa, pc_ty.toIntern());
         self.param_start = @intCast(self.types.items.len);
@@ -1586,7 +1592,7 @@ const FrameLayout = struct {
 
     fn appendChildSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
         self.advance(4);
-        alwaysAssert(!self.has_child, "frame layout appends one child slot");
+        alwaysAssert(!self.has_child, "frame layout appends one child slot", .{});
         self.child_start = @intCast(self.types.items.len);
         self.has_child = true;
         return self.appendSlot(gpa, ty);
@@ -1609,7 +1615,7 @@ const FrameLayout = struct {
     }
 
     fn childSlot(self: *const FrameLayout) u32 {
-        alwaysAssert(self.has_child, "frame layout child slot requires a child group");
+        alwaysAssert(self.has_child, "frame layout child slot requires a child group", .{});
         return self.child_start;
     }
 
@@ -1622,33 +1628,33 @@ const FrameLayout = struct {
     fn assertLayout(self: *const FrameLayout) void {
         const len: u32 = @intCast(self.types.items.len);
         const after_params = self.param_start + self.param_count;
-        alwaysAssert(after_params <= len, "frame layout boundaries run past the slots");
+        alwaysAssert(after_params <= len, "frame layout boundaries run past the slots", .{});
         // The pc slot is field zero and the param slots follow it, so the locals start where
         // the params end; an empty group keeps its start unset and reports a zero width instead.
         if (self.has_locals) {
-            alwaysAssert(self.local_start == after_params, "frame layout locals do not follow the params");
-            alwaysAssert(self.local_start < len, "frame layout locals group is empty");
+            alwaysAssert(self.local_start == after_params, "frame layout locals do not follow the params", .{});
+            alwaysAssert(self.local_start < len, "frame layout locals group is empty", .{});
         } else {
-            alwaysAssert(self.local_start == 0, "frame layout absent locals group keeps a start");
+            alwaysAssert(self.local_start == 0, "frame layout absent locals group keeps a start", .{});
             // An absent group occupies zero width, so whatever group exists next starts exactly
             // where the params end. Without these, a `param_count` short of the slots actually
             // appended would open a gap here while every check above stayed satisfied -- the silent
             // mis-offset the doc on this function promises to catch.
             if (self.has_spills) {
-                alwaysAssert(self.spill_start == after_params, "frame layout spill group leaves a gap");
+                alwaysAssert(self.spill_start == after_params, "frame layout spill group leaves a gap", .{});
             } else if (self.has_child) {
-                alwaysAssert(self.child_start == after_params, "frame layout child group leaves a gap");
+                alwaysAssert(self.child_start == after_params, "frame layout child group leaves a gap", .{});
             } else {
-                alwaysAssert(len == after_params, "frame layout slot list runs past the params");
+                alwaysAssert(len == after_params, "frame layout slot list runs past the params", .{});
             }
         }
         // Spills follow the locals, and a present group is never empty.
         if (self.has_spills) {
-            alwaysAssert(self.spill_start >= after_params, "frame layout spills overlap the params");
-            alwaysAssert(self.spill_start < len, "frame layout spills group is empty");
-            alwaysAssert(self.spill_start > self.local_start, "frame layout spills do not follow the locals");
+            alwaysAssert(self.spill_start >= after_params, "frame layout spills overlap the params", .{});
+            alwaysAssert(self.spill_start < len, "frame layout spills group is empty", .{});
+            alwaysAssert(self.spill_start > self.local_start, "frame layout spills do not follow the locals", .{});
         } else {
-            alwaysAssert(self.spill_start == 0, "frame layout absent spill group keeps a start");
+            alwaysAssert(self.spill_start == 0, "frame layout absent spill group keeps a start", .{});
         }
         // The child zone is the last group, so it starts no earlier than the slot after the
         // highest group that is present.
@@ -1659,10 +1665,10 @@ const FrameLayout = struct {
                 self.local_start + 1
             else
                 after_params;
-            alwaysAssert(self.child_start >= previous_end, "frame layout child overlaps the group before it");
-            alwaysAssert(self.child_start < len, "frame layout child group is empty");
+            alwaysAssert(self.child_start >= previous_end, "frame layout child overlaps the group before it", .{});
+            alwaysAssert(self.child_start < len, "frame layout child group is empty", .{});
         } else {
-            alwaysAssert(self.child_start == 0, "frame layout absent child group keeps a start");
+            alwaysAssert(self.child_start == 0, "frame layout absent child group keeps a start", .{});
         }
     }
 
@@ -1977,8 +1983,8 @@ pub fn lowerFnBody(
         // z_yield/z_task may only appear inside zfn bodies (gated by AstGen;
         // zfn cannot be inline so inlining cannot carry them along; z instructions are
         // banned in comptime blocks). Violation = Sema-side bug.
-        alwaysAssert(tag != .z_yield or is_zfn, "z_yield outside a zfn body");
-        alwaysAssert(tag != .z_task or is_zfn, "z_task outside a zfn body");
+        alwaysAssert(tag != .z_yield or is_zfn, "z_yield outside a zfn body", .{});
+        alwaysAssert(tag != .z_task or is_zfn, "z_task outside a zfn body", .{});
     }
 
     const z_inst_count = record.z_yield_count + record.z_call_count + record.z_spawn_count +
@@ -3731,7 +3737,7 @@ const InstTable = struct {
         const index = @intFromEnum(inst);
         // Recording an index the table was not sized for means the fill ran before the AIR stopped
         // growing; the pair loop would read that as absence, so fail loudly instead of mislabeling.
-        alwaysAssert(index < self.values.items.len, "instruction table index out of range");
+        alwaysAssert(index < self.values.items.len, "instruction table index out of range", .{});
         self.values.items[index] = value;
     }
 
@@ -3741,8 +3747,8 @@ const InstTable = struct {
     /// would make those two spellings disagree, so it fails here instead of settling by last write.
     fn setOnce(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
         const index = @intFromEnum(inst);
-        alwaysAssert(index < self.values.items.len, "instruction table index out of range");
-        alwaysAssert(self.values.items[index] == unset, "instruction table entry claimed twice");
+        alwaysAssert(index < self.values.items.len, "instruction table index out of range", .{});
+        alwaysAssert(self.values.items[index] == unset, "instruction table entry claimed twice", .{});
         self.values.items[index] = value;
     }
 
@@ -3777,7 +3783,7 @@ const UsersIndex = struct {
     /// the lists start empty; a query past the range answers "no users", the same rule and the same
     /// reason as `InstTable`: the emitter appends instructions after the build.
     fn reset(self: *UsersIndex, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
-        alwaysAssert(self.lists.items.len == 0, "users index reset before its previous build finished");
+        alwaysAssert(self.lists.items.len == 0, "users index reset before its previous build finished", .{});
         try self.lists.resize(gpa, count);
         for (self.lists.items) |*list| list.* = .empty;
     }
@@ -4033,7 +4039,7 @@ const BodyTree = struct {
             // order slip would pair a body with an unrelated parent instead of reporting the mistake.
             const parent = self.body_of.get(owner_inst) orelse
                 abortCompilation("body tree owner is not in a walked body", .{});
-            alwaysAssert(parent < body_id, "body tree ids are not parent-first");
+            alwaysAssert(parent < body_id, "body tree ids are not parent-first", .{});
         }
         try self.bodies.append(gpa, .{
             .owner = owner,
@@ -6424,7 +6430,7 @@ const AirWriter = struct {
         // a wrong value: it silently hands the reader whatever the other writer parked there. The
         // existing nets check capacity and trailing bounds, neither of which sees a gap, so the
         // stretch is measured here instead.
-        alwaysAssert(sema.air_extra.items.len == first_word + payload_words, "switch payload got a gap");
+        alwaysAssert(sema.air_extra.items.len == first_word + payload_words, "switch payload got a gap", .{});
         return writer.appendInst(.{ .tag = .switch_br, .data = .{ .pl_op = .{
             .operand = operand,
             .payload = payload,
@@ -6869,7 +6875,7 @@ const EmissionOrder = struct {
         const node: u32 = @intCast(self.order.items.len);
         try self.record(inst);
         if (previous.*) |before| self.next_in_body.set(before, node);
-        alwaysAssert(body_id < self.first_of.items.len, "the emission order recorded into an unknown body");
+        alwaysAssert(body_id < self.first_of.items.len, "the emission order recorded into an unknown body", .{});
         if (self.first_of.items[body_id] == no_node) self.first_of.items[body_id] = node;
         try self.body_of_node.append(self.gpa, body_id);
         previous.* = inst;
@@ -7649,7 +7655,7 @@ fn bodyEntry(emission_order: *const EmissionOrder, body_id: u32) u32 {
     // `first_of` and `recorded_bodies` are sized and filled by the same recording. A body in the table
     // the recording never visited leaves its `first_of` slot at `no_node`, which would read as an empty
     // body; the two tables disagreeing is a body-tree/recording drift, not a legal shape.
-    alwaysAssert(emission_order.recorded_bodies.items[body_id], "a body entry asked for a body the emission order never visited");
+    alwaysAssert(emission_order.recorded_bodies.items[body_id], "a body entry asked for a body the emission order never visited", .{});
     return emission_order.first_of.items[body_id];
 }
 
@@ -7744,7 +7750,7 @@ fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []const
     reverse.pred_offsets = try gpa.alloc(u32, node_count + 1);
     @memset(reverse.pred_offsets, 0);
     for (succ) |target| {
-        alwaysAssert(@as(usize, target) < node_count, "suspension graph edge targets an unknown node");
+        alwaysAssert(@as(usize, target) < node_count, "suspension graph edge targets an unknown node", .{});
         reverse.pred_offsets[target + 1] += 1;
     }
     for (1..node_count + 1) |node| reverse.pred_offsets[node] += reverse.pred_offsets[node - 1];
@@ -8187,7 +8193,7 @@ fn analyzeSpills(
         // `def` comes straight out of the order list, and the node table is what the walk built while
         // filling that list, so a definition without a node is two of the walk's own tables
         // disagreeing -- never a program shape.
-        alwaysAssert(emission_order.pos_of.contains(def), "a definition in the order list has no node");
+        alwaysAssert(emission_order.pos_of.contains(def), "a definition in the order list has no node", .{});
         total_count += 1;
         needs_slot = false;
         var user_cursor = emission_order.users.usersCursor(def);
@@ -8196,7 +8202,7 @@ fn analyzeSpills(
             // The users index holds laid-down users only (it skips the rest), so a read outside the walk
             // is that index and the node table disagreeing. Skipping it would leave the value in a
             // register across the suspension the slot exists to survive.
-            alwaysAssert(emission_order.pos_of.contains(user), "a read the users index reported has no node");
+            alwaysAssert(emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
             // A record the emitter lays no instruction down for is not a read the slot exists for:
             // the flattening erases it, so nothing would consume the load such a slot places.
             // `placeReads` skips the same set when it places loads, and skipping here keeps the slot
@@ -9205,6 +9211,7 @@ fn valueContainerReadsStayInSegment(
             alwaysAssert(
                 brNamesContainer(.br, dataOf(sema, br), container_inst),
                 "container target index entry does not name the container",
+                .{},
             );
             try deliveries.append(gpa, br);
         }
@@ -9608,8 +9615,10 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
     return Type.fromInterned(ptr_info.child).toIntern() == callee_result_ty.toIntern();
 }
 
-/// Whether a delivery store's destination is an address the prologue establishes, so that the
-/// child may write through it instead of the store copying the value afterwards.
+/// Whether a delivery store's destination is an address the prologue establishes: whether the frame
+/// took the `alloc` the store's destination names, so that the prologue's `alloc_rewrite`
+/// re-points the destination at a field pointer the entry zone derives, and the child may write
+/// through it instead of the store copying the value afterwards.
 ///
 /// The question is a lifetime, not a type. `Emitter.deliveryPtr` reads the destination after the
 /// call site's continuation label, because that is where the resumed drive derives it again; a
@@ -9617,12 +9626,18 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// produced -- at best a stale pointer into storage that suspension destroyed, at worst an `.arg`
 /// the backend lowers to `undef`. Either way the child's write lands nowhere the caller reads.
 ///
-/// Exactly one shape survives: an `alloc` the frame took, whose uses `rewriteStorage` re-points at a
-/// field pointer the entry zone derives. Every drive re-enters the function through the entry zone,
-/// so that pointer is the current drive's own and dominates every continuation. A local the
-/// promotion decision kept on the stack does not qualify -- its `alloc` is a body instruction before
-/// the suspension -- and neither does any derived pointer (`slice_elem_ptr`, `struct_field_ptr`,
-/// ...), whose instruction stays where the source wrote it.
+/// Exactly one shape survives, and the argument is about the rewrite rather than about the `alloc`:
+/// the entry zone derives a field pointer into the current drive's frame, and every drive re-enters
+/// the function through that zone, so the pointer dominates every continuation and its material is
+/// this drive's own. What the source wrote for the destination -- the `alloc` -- is replaced by that
+/// pointer, which is why the `alloc` itself sitting before the suspension does not matter.
+///
+/// A local the promotion decision kept on the stack does not qualify: `rewriteStorage` skips it (no
+/// slot pointer exists to send its uses at) and the body lays its `alloc` down where the source wrote
+/// it, so the delivery would read that instruction's value after the suspension. Neither does any
+/// derived pointer (`slice_elem_ptr`, `struct_field_ptr`, ...): its instruction stays where the source
+/// wrote it and no rewrite moves it. The predicate therefore asks one thing -- does the frame hold
+/// this destination -- because that is the only shape the rewrite reaches.
 ///
 /// A store whose destination is the caller's result location is not this question: `zirStorePtr`
 /// tags that store `.ret_ptr` rather than `.store`, so it never reaches this predicate (its tag is
@@ -9631,11 +9646,10 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// The answer is `false` for every shape this cannot prove. That direction is always sound: the
 /// site falls back to the caller-side slot, the store is laid down again, and the child writes the
 /// slot instead of the destination.
-fn storeTargetIsPrologueStable(
-    sema: *const Sema,
-    tables: *const PlanTables,
-    store_inst: Air.Inst.Index,
-) bool {
+///
+/// Read the tables this asks about through the admission that settles them, not directly: the
+/// answer is only meaningful once the frame has taken its locals.
+fn storeTargetIsPrologueStable(sema: *const Sema, tables: *const PlanTables, store_inst: Air.Inst.Index) bool {
     const dest_inst = dataOf(sema, store_inst).bin_op.lhs.toIndexAllowNone() orelse return false;
     if (tagOf(sema, dest_inst) != .alloc) return false;
     return tables.local_slot.contains(dest_inst);
@@ -12264,9 +12278,15 @@ const PlanTables = struct {
     /// Mark the call sites whose cancel guard is redundant. The decision reads the finalized
     /// call-result policy (a site's result target and the store it fills), the site's cleanup table,
     /// and the body tree continuation. Those tables are not final when the sites are collected --
-    /// `SlotLayout` decides which store targets the child may fill, so the guard's answer depends on
-    /// a layout decision that happens later -- which is why this runs after the layout instead of
-    /// beside `collectSites`.
+    /// `SlotLayout` decides which store targets the child may fill -- which is why this runs after the
+    /// layout instead of beside `collectSites`.
+    ///
+    /// Two tables are still candidates when this runs and neither changes an answer here. A
+    /// `dispatch_delivery` entry the delivery placement later drops still reads as `.dispatch` in
+    /// `callTailShape`, and that arm answers `null` in both states, so the site simply keeps its
+    /// guard; `call_result_slot_requests` gains the entry in the same step and the shape is still not
+    /// a pure return. A store target is the other way around: it is settled before this runs, so the
+    /// admitted and rejected cases are distinguished here rather than assumed.
     ///
     /// The admitted shapes are deliberately narrow. A guard is skipped only when the continuation
     /// runs no caller code at all: the site's result is either returned directly or written by the
@@ -12376,11 +12396,107 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
     return child;
 }
 
+/// The call-result targets whose store the child's write replaces, settled once the frame is final.
+///
+/// The two answers live together because they are one decision: the direct entry and the
+/// `store_filled` marker come out of the same pass over the sites, so they cannot drift apart.
+///
+/// The order is the other half, and it cannot be left to a comment. `storeTargetIsPrologueStable`
+/// reads `PlanTables.local_slot`, which `SlotLayout.init`'s local loop fills; asked before that loop
+/// it reads an empty table and answers `false` for every site. That answer is *sound* -- every store
+/// stays and every value takes the caller-side slot -- so nothing downstream fails, no diagnostic
+/// appears, and the only trace is a `direct=0` that reads exactly like "the rule refused this shape".
+/// A lost optimization that no check can see is the failure mode this object exists to remove, so it
+/// refuses to run until the locals are placed (see `assertLocalsPlaced`) instead of trusting its own
+/// call site.
+const StoreDeliveryAdmission = struct {
+    tables: *PlanTables,
+    sema: *const Sema,
+    /// The placements the local loop above produced. Read only by `assertLocalsPlaced`, which is what
+    /// makes passing it an obligation rather than a convenience: the admission needs both halves to
+    /// tell "the loop has run" from "the loop has not run yet".
+    local_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+
+    /// Admit or drop every store-shaped call-result target. An admitted site keeps its entry in
+    /// `call_result_target` and gains a `store_filled` marker for the store itself, because the child
+    /// wrote that destination and the emitter lays no store down. A dropped site loses the entry and
+    /// joins `call_result_slot_requests`: the store keeps its place, the caller-side slot carries the
+    /// value, and the destination is spilled and redirected like any other operand.
+    ///
+    /// The table holds targets this pass leaves alone, and the `.store` arm is the reason to read it
+    /// rather than a filter for tidiness: `.result` and `.container` name the function result
+    /// location and a container's own slot, both of which the prologue redirects like any other
+    /// operand, so the delivery reads them on the resumed side by construction and only the store
+    /// shape ever asks the lifetime question. `.dispatch` is not recorded here at all -- it lands in
+    /// `dispatch_delivery` (see `CallResultTarget`).
+    fn settleStoreDeliveries(self: StoreDeliveryAdmission) Zcu.SemaError!void {
+        self.assertLocalsPlaced();
+        const gpa = self.sema.gpa;
+        const tables = self.tables;
+        // The keys to drop are collected before any is removed: the loop below iterates
+        // `call_result_target` through an iterator into that same table, so removing an entry inside
+        // the loop would invalidate the iterator it is walking. Nothing here depends on `store_filled`
+        // being a second map; the deferral is the price of mutating the map under iteration at all.
+        var demoted: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer demoted.deinit(gpa);
+        var target_it = tables.call_result_target.iterator();
+        while (target_it.next()) |entry| {
+            const store_inst = switch (entry.value_ptr.*) {
+                .store => |inst| inst,
+                else => continue,
+            };
+            if (!storeTargetIsPrologueStable(self.sema, tables, store_inst)) {
+                try demoted.append(gpa, entry.key_ptr.*);
+                continue;
+            }
+            // The child's write replaces this store, so the emitter lays none down.
+            try tables.store_filled.put(gpa, store_inst, {});
+        }
+        for (demoted.items) |z_inst| {
+            _ = tables.call_result_target.remove(z_inst);
+            try tables.call_result_slot_requests.append(gpa, z_inst);
+        }
+    }
+
+    /// Refuse to settle while the local loop still owes placements. Every collected `alloc` ends that
+    /// loop either in `local_stack` or in `local_slot`, so the two counts summing to `local_insts` is
+    /// the exact statement "the loop has run to completion" -- and its failure is the only observable
+    /// the misordering leaves. Asking it here rather than at the end is what makes it a precondition:
+    /// the pass below would otherwise answer `false` for every destination and settle quietly.
+    ///
+    /// `local_insts` is populated by `collectStorage`, which runs before the layout, so an empty list
+    /// is a function with no locals rather than an unfinished collection: the check passes there
+    /// because there is nothing to misorder.
+    fn assertLocalsPlaced(self: StoreDeliveryAdmission) void {
+        const placed = self.tables.local_slot.count() + self.local_stack.count();
+        alwaysAssert(
+            placed == self.tables.local_insts.items.len,
+            "store delivery settled before the local placements were final: placed={d} collected={d}",
+            .{ placed, self.tables.local_insts.items.len },
+        );
+    }
+};
+
 /// The frame the emitter addresses, in the group order it depends on (pc, params, locals,
 /// spills, child), plus the values that never need a frame slot at all: a container result or a call
 /// result whose reads all stay in the segment that produces it becomes an entry-zone alloca, because
 /// the frame's reason to exist -- surviving a suspension -- does not apply to it. Deciding that and
 /// laying the frame out happen together, since the decision is what asks for the slots.
+///
+/// The order `init` runs the decisions in is a dependency chain, not a sequence a caller may pick
+/// from, and each step names what would go wrong if it ran earlier:
+///
+/// 1. the container and loop-switch placements, which own their own `alloc`s;
+/// 2. the local for loop, which fills `local_slot` -- nothing may ask whether a destination is
+///    prologue-stable before this;
+/// 3. `StoreDeliveryAdmission.settleStoreDeliveries`, the only reader of `local_slot` outside the
+///    prologue, and the only writer of `store_filled`, whose members it admits one site at a time;
+/// 4. `collectCallTails`, which reads `store_filled` (an admitted store is a pure-return tail, a store
+///    that fell back to the slot is not) and therefore has to follow step 3, not run beside
+///    `collectSites` where the tables it reads are still only candidates;
+/// 5. the delivery placement, which decides the loop-switch entries that step 4 deliberately does not
+///    see: `callTailShape` answers `null` for a `.dispatch` target either way, so a site whose
+///    dispatch the placement later drops is simply one the guard was never elided for.
 const SlotLayout = struct {
     frame: FrameLayout = .{},
     frame_ty: Type = undefined,
@@ -12507,38 +12623,17 @@ const SlotLayout = struct {
             frame.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), local_ty.abiAlignment(zcu));
             try tables.local_slot.put(gpa, inst, slot);
         }
-        // A store the child is going to fill directly has to name a destination that still holds a
-        // value on the resumed side, and only the frame slot above does (see
+        // The store-side delivery admission: a store the child is going to fill directly has to name
+        // a destination that still holds a value on the resumed side, and only a frame slot does (see
         // `storeTargetIsPrologueStable`). The question cannot be asked where the shape is recorded --
         // `collectSites` runs before the promotion decision, so no `local_slot` exists yet -- which is
-        // why the entry is settled here, once per site. A destination that is not prologue-stable
-        // drops the direct entry for the caller-side slot below; the store then keeps its place and
-        // the ordinary path applies to it, so a derived pointer or a parameter's `.arg` behind it is
-        // spilled and redirected like any other operand.
-        {
-            var demoted: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-            defer demoted.deinit(gpa);
-            var target_it = tables.call_result_target.iterator();
-            while (target_it.next()) |entry| {
-                const store_inst = switch (entry.value_ptr.*) {
-                    .store => |inst| inst,
-                    else => continue,
-                };
-                if (!storeTargetIsPrologueStable(sema, tables, store_inst)) {
-                    try demoted.append(gpa, entry.key_ptr.*);
-                    continue;
-                }
-                // The child's write replaces this store, so the emitter lays none down.
-                try tables.store_filled.put(gpa, store_inst, {});
-            }
-            for (demoted.items) |z_inst| {
-                _ = tables.call_result_target.remove(z_inst);
-                try tables.call_result_slot_requests.append(gpa, z_inst);
-            }
-        }
-        // The cancel-guard decision reads the tables above -- a site whose store the child fills has
-        // a pure-return tail, and a site that fell back to the slot does not -- so it runs after them
-        // are final. It appends nothing to the AIR, so placing it here costs no ordering obligation.
+        // why the object is built here, after the loop above and before anything reads `store_filled`.
+        try (StoreDeliveryAdmission{ .tables = tables, .sema = sema, .local_stack = &layout.local_stack })
+            .settleStoreDeliveries();
+        // The cancel-guard decision reads what the admission just settled -- a site whose store the
+        // child fills has a pure-return tail, and a site that fell back to the slot does not -- so it
+        // follows it rather than running beside `collectSites`. It appends nothing to the AIR, so
+        // placing it here costs no ordering obligation.
         try tables.collectCallTails(sema, &session.body_tree);
         // Delivery placement: a call result reaches its consumer in the consumer's own location
         // (`direct`), through an entry-zone stack slot (`stack`), or through a frame slot
@@ -12836,8 +12931,8 @@ fn reportPlacementCounts(
         const operand_ty = airViewOf(sema).typeOf(dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
         loop_switch_stack_bytes += try operand_ty.abiSizeSema(pt);
     }
-    alwaysAssert(loop_switch_stack <= layout.loop_switch_operand_count, "loop-switch stack placements exceed the operands");
-    alwaysAssert(loop_switch_stack_bytes <= layout.loop_switch_bytes, "loop-switch stack bytes exceed the operand bytes");
+    alwaysAssert(loop_switch_stack <= layout.loop_switch_operand_count, "loop-switch stack placements exceed the operands", .{});
+    alwaysAssert(loop_switch_stack_bytes <= layout.loop_switch_bytes, "loop-switch stack bytes exceed the operand bytes", .{});
     const loop_switch_total: usize = layout.loop_switch_operand_count;
     const loop_switch_frame = loop_switch_total - loop_switch_stack;
     const loop_switch_frame_bytes = layout.loop_switch_bytes - loop_switch_stack_bytes;
@@ -13469,7 +13564,7 @@ const BodyPrologue = struct {
     ) Zcu.SemaError!FailureOr(void) {
         const outcome = try walkInstruction(walker, user, .{ .replace = .{ .old = def, .new = replacement } });
         if (!outcome.ok) return .{ .failure = instructionFailure("operand-walk", tagOf(self.sema, user)) };
-        alwaysAssert(outcome.found, "reader holds no reference to the value being redirected");
+        alwaysAssert(outcome.found, "reader holds no reference to the value being redirected", .{});
         relinkSiteArgs(&self.tables.call_site_of, user, def, replacement);
         return .{ .ok = {} };
     }
@@ -13517,7 +13612,7 @@ const BodyPrologue = struct {
                 // read would use the original value across the suspension the slot exists to survive.
                 // The index holds laid-down users only, so a read without a node is the index and the
                 // node table disagreeing, not a read to skip.
-                alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node");
+                alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
                 // A record the emitter lays no instruction down for takes no load, and `analyzeSpills`
                 // derived the set without it; `placeReads` skips the same set.
                 if (emitsNothing(tagOf(self.sema, user))) continue;

@@ -104,7 +104,7 @@
 | 首因失败 | 多个嵌套步骤失败时只保留第一个 `Failure`；终端检查一次，unlowered z 指令只是无首因时的 fallback | `first_failure` / `Failure` |
 | Failure / first_failure | 失败只分 `shape`（用户能改）与 `internal`（编译器自己的产出没过检查）；`internal` 含 `check` 与普通函数的 `unlowered_z_inst`；阶段与 debug origin 是 payload；`first_failure` 是 `?Failure`，只在 body 边界与 drive/spawn 循环本地 sticky | `Failure` / `first_failure` |
 | FailureOr(T) | `FailureOr(T)` = `ok: T` 或 `failure: Failure`；真正 absence 仍用 `?T`，不混入结果联合 | `FailureOr` |
-| assert* / check* | `assert*` = 高层具名必真断言，失败经 `abortCompilation`（`assertBodyShape`、`assertMatches`）；原语是 `alwaysAssert`（always-on）与 `debugAssert`（`std.debug.assert` 别名）；`check*` = 判定，自身拥有失败时返回 `FailureOr`，否则由调用方把 bool/原因转成 `Failure` 或回滚 | `alwaysAssert` 的 doc |
+| assert* / check* | `assert*` = 高层具名必真断言，失败经 `abortCompilation`（`assertBodyShape`、`assertMatches`）；原语是 `alwaysAssert`（always-on，签名 `(ok, why, args)`，`args` 与 `abortCompilation` 同形）与 `debugAssert`（`std.debug.assert` 别名）；`check*` = 判定，自身拥有失败时返回 `FailureOr`，否则由调用方把 bool/原因转成 `Failure` 或回滚 | `alwaysAssert` 的 doc |
 | arity | 参数个数/元数；只作为代码规则名保留（`checkZCallArity`），注释、测试文件名与用户报文用 `argument count` | `checkZCallArity` |
 | 快照回滚 | 非成功即 restore + drop frame 键（孤儿不外泄） | `AirSnapshot` / `dropFrameKeys` |
 | live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |

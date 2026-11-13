@@ -130,6 +130,15 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 `collectSites` 的猜测；`collectCallTails` 随之移到放置之后，否则它会给一个已经退回 slot 的站点
 省掉 cancel guard。
 
+**这两步现在由 `StoreDeliveryAdmission` 承载**：判决与它的两个后果
+（`call_result_target` 的保留／撤回、`store_filled` 的写入）在同一个对象里出去，所以“问了判决却没
+填标记”或“填了标记却没撤回条目”不再是两条可以分开写错的语句。顺序不是靠注释维系的：
+`storeTargetIsPrologueStable` 读的 `local_slot` 由局部循环填，而该对象只在那个循环之后构造，
+在此之前问它只会读到空表并给每个站点答 `false`——方向安全，但是一条没人能从下游发现的无损优化
+丢失。`SlotLayout` 的文档注释把整条依赖链（容器／局部／准入／cancel tail／投递放置）逐条写明，
+并解释了第 5 步为何可以晚于 `collectCallTails`：`.dispatch` 在 `callTailShape` 两种状态下都答
+`null`，所以一个随后被投递放置撤回的 dispatch 站点只是“没被省 guard”。
+
 **最小、符合本仓 fail-closed 纪律的修法：**
 
 > 只有目标指针是 **prologue-stable**（prologue/entry dispatch 之前定义、在 continuation 之后
