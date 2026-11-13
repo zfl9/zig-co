@@ -213,19 +213,37 @@ reader 的路径会经过循环头，因此放在 container 的 load 其实会�
 这是一个真实的前后依赖约束，不是实现偷懒。建议把 `dominatorIntervals` 抽成共享设施，在“从
 body tree + plan 标签构造的 block CFG”上复用；至少不要让两套“支配”判断长期分家。
 
-### 3.4 `crossesSuspendBothWays` 的名字比它的行为强
+### 3.4 `isSameSegment` 回答的是一段执行能否同时装下两条指令
 
-`crossesSuspendBothWays`（`:7226`）的实现是：
+`isSameSegment`（`:7237`）的实现是：
 
 ```zig
-if (self.classifySuspendCrossing(pos_of, a, b) == .none) return false;
-return self.classifySuspendCrossing(pos_of, b, a) != .none;
+return self.classifySuspendCrossing(pos_of, a, b) == .none or
+    self.classifySuspendCrossing(pos_of, b, a) == .none;
 ```
 
-它回答的是“两个方向都不是 `.none`”，因此在不同 arm、彼此没有路径的两个读上返回 `true`，进入
-frame。这是保守的、安全的，但名字容易被读成“存在一个挂起把两边都隔开”。更准确的名字应表达
-“no direction holds both”或“both directions are separated”；如果保留现名，注释里要写清这是
-一个合取，不是对称可达性。这个点属于命名/可读性，不是正确性缺陷。
+它是 `classifySuspendCrossing` 的双向析取：只要求**某个方向**的答案是 `.none`。这个名字把两件事
+一次说清：返回 `true` 意味着两条指令能落在同一个 segment，返回 `false` 意味着没有任何执行能让
+它们同段。
+
+旧名 `crossesSuspendBothWays` 有两个毛病。一是 `BothWays` 读起来像“两个方向都跨”，而实现要求的
+是“两个方向**里有一个**同段”，读者会把布尔极性读反。二是函数关于 `(a, b)` 对称（两个方向的
+答案交换后不变，与求值顺序无关），`both ways` 描述的其实是**实现走了两趟**，不是函数问的东西
+——对称关系不需要在名字里提两次方向。
+
+改成 `isSameSegment` 是取对偶后的肯定式，不只是换词：否定式谓词在调用点产生双重否定
+（`noSegmentHoldsBoth` 返回 `true` 是坏消息，`if (...) return false;` 要反一下才读得对），而
+肯定式让调用点就是一条规则：`if (!isSameSegment(...)) return false;` —— 每个后续读必须与首个
+读同段。谓词用 `is*`（§8.2 已在清单里），不用新增条目。
+
+两个方向都不能省，但理由不是当前语料上的读数：在 678 个用例上给这个分支加计数后发现，每一
+对读的判决都是 `false`，也就是说 `true` 路径**目前没有语料覆盖**；分别只留 `a->b`、只留
+`b->a` 重建门，全语料 `local-address-reach` 的 `total`／`stack`／`frame` 一字未动。所以这是
+契约要求的方向，不是语料要求的方向。只留 `a->b` 会拒绝一部分真能同段的读（精度损失）；
+只留 `b->a` 则相反，会把被挂起点分隔的一对读当成同段，把栈槽交给一个已经结束的 segment。
+
+这段“语料观测不到差别”要写在这里，因为它正是后来人删掉一半的理由：一个没有用例区分、也没
+有注释说明为何必须双向的分支，看起来就是可以简化的冗余。
 
 ### 3.5 不可达读与 `.unknown` 的保守性是有意的
 
@@ -457,10 +475,12 @@ reader，因为……”。
 移到了 zcall 的 post 侧，而 helper 只问“这条 user 指令是否发射”，没有问“这个 operand 的真实
 读点在哪里”。建议把 helper 的名字/注释收窄为“这条指令本身不落代码”，并在调用点区分 operand。
 
-### 6.6 `crossesSuspendBothWays` 的命名
+### 6.6 `isSameSegment` 的命名
 
-见 §3.4。名字读起来像“两个方向都有挂起”，实现是“两个方向都不是 none”。保留名字可以，但注释
-要明确“这是合取，不是对称可达性；不同 arm 的两个读也会命中”。
+见 §3.4。旧名 `crossesSuspendBothWays` 把实现的两趟查询写进了名字，而函数关于 `(a, b)` 对称：
+`BothWays` 不携带信息，还让人把布尔极性读反（名字读起来像“两个方向都跨”，`true` 却是“能同段”）。
+现名用肯定式对称关系（`is*`，见 conventions §8.2），调用点也从“不是坏消息就继续”变成一条规则：
+“必须同段”。
 
 ### 6.7 `can_reach_suspend` 的性能理由已过时
 

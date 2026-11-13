@@ -7224,17 +7224,29 @@ const SuspensionGraph = struct {
         return self.classifySuspendCrossing(pos_of, def, use) != .none;
     }
 
-    /// Whether a suspension separates two instructions in either direction, so that no segment holds
-    /// both. Unlike `classifySuspendCrossing` neither side is a definition: neither re-establishes
-    /// anything by running again, so the answer is the conjunction of the two directions.
-    fn crossesSuspendBothWays(
+    /// Whether one segment holds both instructions: whether some execution runs `a` and `b` with no
+    /// suspend point between them. Neither side is a definition -- nothing here re-establishes a value
+    /// by running again -- so no direction gets the exemption `classifySuspendCrossing` gives a
+    /// definition's own suspend point, and the relation is symmetric.
+    ///
+    /// Neither direction answers it alone. `.none` reports that no suspend point lies on any path
+    /// from one side to the other, and a segment is a set of instructions reachable from each other
+    /// along any execution -- so a pair one segment holds need only satisfy one direction, and which
+    /// one depends on how execution flows between them: an ordinary layout answers `a` to `b`, while
+    /// a pair the loop carries backwards answers `b` to `a`. The backward direction is also the one
+    /// that has to survive the reachability fallback: an instruction laid down before the other side
+    /// is outside its forward reach set, and that fallback reports `.back_edge`, which is not `.none`.
+    ///
+    /// Short-circuit order: `a` to `b` is classified first, and the reverse only when the first found
+    /// a crossing.
+    fn isSameSegment(
         self: *SuspensionGraph,
         pos_of: *const InstTable,
         a: Air.Inst.Index,
         b: Air.Inst.Index,
     ) bool {
-        if (self.classifySuspendCrossing(pos_of, a, b) == .none) return false;
-        return self.classifySuspendCrossing(pos_of, b, a) != .none;
+        return self.classifySuspendCrossing(pos_of, a, b) == .none or
+            self.classifySuspendCrossing(pos_of, b, a) == .none;
     }
 
     /// The node a live range starting at `node` becomes available at: a suspend point delivers its
@@ -9222,8 +9234,7 @@ fn valueContainerReadsStayInSegment(
     // whoever wrote it.
     if (reads.items.len > 1) {
         for (reads.items[1..]) |read| {
-            if (!graph.crossesSuspendBothWays(&emission_order.pos_of, reads.items[0], read)) continue;
-            return false;
+            if (!graph.isSameSegment(&emission_order.pos_of, reads.items[0], read)) return false;
         }
     }
     return true;
