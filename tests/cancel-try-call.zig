@@ -30,8 +30,8 @@ zfn leaf_err() E!u32 {
     return 7;
 }
 
-// Root comp: probes the leaf's result. On the cancel path the guard cuts first, so neither the probe's
-// arm nor the tail runs.
+// Root comp: probes the leaf's result. On the cancel path the guard cuts the site's tail first, so
+// neither the probe's catch arm nor the code after it runs.
 var leaf_caller_caught: u32 = 0;
 var leaf_caller_tail: u32 = 0;
 zfn leaf_caller() anyerror!u32 {

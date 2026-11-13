@@ -192,7 +192,8 @@ drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 
   可能需要**额外 1–3 次驱动**才转为 `.canceled` ✓（终态与数据都是对的 ✓，只有**轮数**不保证 ✓；
   原始记录见 git 历史 ✓）。
 * **被取消的 body 不产生可观察结果，也不跑调用点之后的 tail** ✓（`tests/cancel-*.zig` ✓，spec §5.5 ✓）；
-  cut 帧不写自己的 result；leaf 在 canceling 下正常 return 写出的值也是 dead store（spec §5.5.6）✓；
+  取消臂上的内层 compositor 不写它给下一层的结果位置（frame 本身完好，字节也没被改成 undef）；
+  leaf 在 canceling 下正常 return 写出的值也是 dead store（spec §5.5.6）✓；
   拥有资源的返回值由 callee 自己释放（spec §5.5.7）✓。取消者若持有错误（`error` 值 ✓）也一并被放弃 ✓
   （`tests/cancel-try-call.zig` ✓）。
 * **句柄可以放进数组** ✓，**动态下标**也支持 ✓（`tests/task-array-dynamic-index.zig` ✓）；
