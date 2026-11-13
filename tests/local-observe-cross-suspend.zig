@@ -8,10 +8,11 @@
 // A pointer compare in a later segment reads whatever the stack slot holds then: the first
 // segment's, or in the emitted body a slot no predecessor of the continuation defines at all.
 //
-// The shapes below cover both non-access read roles: a compare and a `@prefetch` for `observe`, a
-// slice length and a union tag for `carrier_field`. The last local in the case runs the same reads
-// *before* the yield, which is the same-segment side: the address never crosses, so that local
-// stays on the stack and the rule must not promote a read by itself.
+// The shapes below cover the read roles that are neither accesses nor escapes: a compare and an
+// optimized-mode compare and a `@prefetch` for `observe`, a slice length and a union tag for
+// `carrier_field`. The last zfn in the case runs the same reads *before* the yield, which is the
+// same-segment side: the address never crosses, so that local stays on the stack and the rule must
+// not promote a read by itself.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -41,6 +42,20 @@ zfn prefetch_after_yield() u32 {
     _ = @yield();
     @prefetch(&x, .{});
     return x;
+}
+
+// The same compare under `@setFloatMode(.optimized)`, which is a *different* AIR tag
+// (`cmp_eq_optimized`): `Air.Inst.Tag.fromCmpOp` picks the spelling from the float mode whatever
+// the operand type, so a pointer compare in an optimized scope never reaches the strict tag. The
+// role table has to name both spellings -- and the vector shapes beside them -- or the crossing
+// falls to `else => escape` and the local is still framed for a reason that reads as a
+// publication.
+zfn optimized_compare_after_yield() u32 {
+    var x: u32 = 11;
+    const p: *u32 = &x;
+    _ = @yield();
+    @setFloatMode(.optimized);
+    return if (p == &x) 1 else 0;
 }
 
 // A slice whose length is read after the yield. The length lives in the slice value beside the
@@ -108,6 +123,15 @@ pub fn main() !void {
             .done => |value| value,
             else => @panic("prefetch_after_yield did not finish"),
         }, 7, "prefetch after yield");
+    }
+    {
+        const task = try @spawn(alloc, optimized_compare_after_yield, .{});
+        defer task.free(alloc);
+        while (task.state == .yielded) @resume(task, .{});
+        expect(switch (task.state) {
+            .done => |value| value,
+            else => @panic("optimized_compare_after_yield did not finish"),
+        }, 1, "optimized compare after yield");
     }
     {
         const task = try @spawn(alloc, slice_len_after_yield, .{});

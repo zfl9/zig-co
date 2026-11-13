@@ -23,14 +23,15 @@ consumer names, so the address stays inside the closure -- the placement questio
 suspension stands between the storage and a read, which is why the case has one zfn of each kind plus
 the shape whose read the loop carries back around a suspension.
 
-`local-observe-cross-suspend` covers the two read roles that are neither accesses nor escapes. An
-observation reads the address value (a compare, a `@prefetch`); a carrier-field read reads a sibling
-field of the aggregate that carries the address (a slice's length). Neither touches the storage the
-address names, so neither is an access -- but both read a value the declaring segment produced, so a
-read that reaches a later segment needs a frame home exactly like an access does. Its fourth zfn runs
-the same reads before the yield, which keeps both of its locals (the array and the slice
-materialization) on the stack; without that side, a rule that framed every such read would still
-read green here.
+`local-observe-cross-suspend` covers the read roles that are neither accesses nor escapes. An
+observation reads the address value (a compare, a `@prefetch`, and the same compare under
+`@setFloatMode(.optimized)`, which is a separate AIR tag); a carrier-field read reads a sibling
+field of the aggregate that carries the address (a slice's length, a union's tag). Neither touches
+the storage the address names, so neither is an access -- but both read a value the declaring
+segment produced, so a read that reaches a later segment needs a frame home exactly like an access
+does. The last zfn in the case runs the same reads before the yield, which keeps both of its locals
+(the array and the slice materialization) on the stack; without that side, a rule that framed every
+such read would still read green here.
 
 `local-derived-address-cross-segment` also holds the two cell shapes: an address stored into a source
 `var p: *T` before the yield and read through it after. Those follow the cell state machine (`store`
@@ -84,15 +85,21 @@ EXACT = {
     # its counter is written on the far side of it). Treating a block result as an escape reads 0/4
     # here, and losing the back-edge clause reads 2/4.
     "local-br-block-result": {"total": 4, "stack": 1, "frame": 3},
-    # Five zfns, seven locals. The compare, the prefetch, the slice length and the union tag run
-    # after the yield, so those four locals are promoted; the fifth zfn runs the same observations
-    # before the yield, so both of its locals stay on the stack. The union zfn declares one local
-    # (the union value); its payload pointer is read in the same segment as the store.
+    # Six non-access zfns plus the same-segment control, eight locals. The strict compare, the
+    # optimized-mode compare, the prefetch, the slice length and the union tag run after the yield,
+    # so five locals are promoted by `crosses_suspend`; the control zfn runs the same reads before
+    # the yield, so both of its locals stay on the stack.
+    #
+    # The eighth local is the union zfn's pointee: the address is stored into the union payload, a
+    # holder the closure does not follow, so it is framed by `address_escape` while the union value
+    # beside it crosses the suspension. Both reasons are counted separately below, which is what
+    # makes a role lost to `else => escape` visible: it moves a local from one reason to the other
+    # without changing the totals.
     #
     # Both directions are observable. A rule that never asks the segment question for observations
-    # or carrier fields reads the four as stack-resident (7/0); a rule that frames every such read
-    # reads the fifth zfn's as frame slots (0/7).
-    "local-observe-cross-suspend": {"total": 7, "stack": 2, "frame": 5},
+    # or carrier fields reads the five as stack-resident (8/0); a rule that frames every such read
+    # reads the control zfn's as frame slots (0/8).
+    "local-observe-cross-suspend": {"total": 8, "stack": 2, "frame": 6},
 }
 
 
@@ -133,8 +140,10 @@ def main() -> int:
     if "address_escape" in br_text:
         faults.append("local-br-block-result: a block result is still read as an escape")
     obs_text = pins.text("local-observe-cross-suspend")
-    if obs_text.count("local-promotion: reason=crosses_suspend") != 4:
+    if obs_text.count("local-promotion: reason=crosses_suspend") != 5:
         faults.append("local-observe-cross-suspend: a crossing read is not reported as crosses_suspend")
+    if obs_text.count("local-promotion: reason=address_escape") != 1:
+        faults.append("local-observe-cross-suspend: the union payload escape is not reported as address_escape")
     if faults:
         sys.exit("local address placement broken: " + "; ".join(faults))
     return 0
