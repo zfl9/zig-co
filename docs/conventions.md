@@ -67,15 +67,17 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | `gates` | `work/cache/gates/<gate>/{local,global}/` | 384M | 会 spawn 编译器的门 | `gates.sh` 开跑前、超预算 |
 | `cross` | `work/cache/cross/{local,global}/` | 128M | 交叉矩阵 | 超预算 |
 | `probes` | `work/cache/probes/local/` | 128M | 协程成本探针 | 超预算 |
-| `source-ast` | `work/cache/source-ast/{local,global}/` | 256M | AST 索引桥（stock 0.15.2） | 超预算 |
+| `source-ast` | `work/cache/source-ast/{local,global}/` | 256M | AST 索引桥（本树构建的 stage3） | 超预算 |
 
 - **默认对只给手跑**：`work/cache/{local,global}` 是整棵树里唯一不表示角色的两个目录——手跑命令的 local
   条目落 `local`，global 条目复用共享的 `global`。脚本必须点名自己的角色组（`zig_co_use_cache tests/local`
   这类），这在卫生门里是**静态检查**：脚本引用默认对即红。理由不是洁癖——两个消费者共用一个 cache 会让
   "脏缓存"重新变成假绿/假红的来源，而下面的清理事件都是按角色绑定的。
 - **一个编译代一个 global**：stage3 的消费者共享 `global`（它们编译的确实是同一批产物：compiler_rt、C 头文件），
-  自举链与 AST 桥各有一份，因为三者报**同一个版本串**，而 cache manifest 以版本串为键——共享会让一代的条目
-  被另一代当成命中。
+  自举链与 AST 索引桥各有一份。自举链的那份理由是版本串相同而产物不同代；AST 桥的那份理由是**所有权**：
+  它跑在本树构建的编译器上、报同一个版本串，但它的条目（工具自身的目标文件与依赖）与 stage3 的工作集
+  不相干，而裁剪与清空都是**按组整删**——两者共用一个目录，任一方的预算裁定与换代清空就会掷掉对方的
+  全部条目。内容寻址不会因此出错，代价只是每次都要冷启动。
 - **local 按消费者各一份**：它们的清理事件不同，且每次都是整删（见下）。
 - **预算取该组一次冷构建实测 ×2 并向上取整**（推导在 `dir.sh` 的注释里）；默认对例外：它没有 owner、
   工作集又小，两个目录共用 1024M 这一个宽上限——排查途中被清掉比多留一点更糟。预算是跑飞护栏，
@@ -243,7 +245,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   需要串行就 `zig_co_lock`，并在自己的 `EXIT` trap 里删 pid 文件——一个 script 一个 trap，顺序才能一眼读完。
 - **临时编译必须同时给 local 与 global**：`zig_co_use_cache <local key> [global key]` → 导出
   `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`。只给 local 会把 global 落回 `~/.cache/zig`（脱离 §1.1 的预算与整组清理）；
-  默认 global 就是 stage3 那一份，只有另一个编译器代（自举链、stock 0.15.2 的 AST 桥）才显式另给。
+  默认 global 就是 stage3 那一份，只有另一个编译器代（自举链、AST 索引桥）才显式另给。
   两个变量会被每个子命令读取（`build`/`build-exe`/`run`/`test`/`cc`，以及 `zig build` 转给 build runner 的 argv），
   所以 export 一个就够——它连脚本没点名的编译器也盖住；命令行 flag 仍然优先，需要同时用多个 cache 的单次调用
   才前置方式覆盖。

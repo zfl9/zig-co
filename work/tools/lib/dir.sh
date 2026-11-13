@@ -27,7 +27,7 @@
 #     work/cache/gates/<name>/local one per gate that compiles
 #     work/cache/cross/local/       the cross-target matrix
 #     work/cache/probes/local/      the coroutine cost probes
-#     work/cache/source-ast/local/  the AST bridge, which runs stock 0.15.2
+#     work/cache/source-ast/local/  the AST bridge, which builds with this tree's compiler
 #     work/cache/source-ast/global/
 #     work/tmp/locks/<group>.lock   one flock per cache group; outside the trimmed tree on purpose
 #
@@ -237,7 +237,9 @@ zig_co_cache() {
 #
 # Export the two variables that decide where the compiler writes. The global defaults to the shared
 # stage3 one; pass it explicitly only for another compiler generation (the build chain, the AST
-# bridge's stock 0.15.2).
+# bridge). The bridge runs on the compiler this tree built, but it is a separate consumer whose
+# entries are indexed spans rather than artifacts: it clears and trims on its own schedule, so it
+# keeps its own pair instead of evicting stage3's compiler_rt entries.
 zig_co_use_cache() {
     local global_key="${2:-global}"
     zig_co_cache_lock "${1%%/*}" "${global_key%%/*}" || return 1

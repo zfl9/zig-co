@@ -65,7 +65,8 @@ load 得到的是一个全新的 AIR 值，它不以 `x` 为操作数；没有�
 `LocalAddress.State` 是四种形状：
 
 ```zig
-const LocalAddress.State = enum {
+// LocalAddress 的成员，所以缩进一层、不带 `LocalAddress.` 前缀。
+const State = enum {
     /// 值本身就是地址（指针，或直接 bitcast 往返得到的整数）。
     address,
     /// 值是按值聚合/optional/error-union/slice，地址在其中一个字段里。
@@ -172,8 +173,8 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 | `slice` | 基址 | `carrier`；cell 状态按 escape |
 | `struct_field_ptr`, `struct_field_val`, `struct_field_ptr_index_0..3` | 聚合/字段指针 | `LocalAddress.derivedPointer` |
 | `field_parent_ptr` | 字段指针 | `LocalAddress.derivedPointer` |
-| `optional_payload_ptr`, `unwrap_errunion_{payload,err}_ptr`, `optional_payload`, `unwrap_errunion_{payload,err}`, `ptr_slice_{ptr,len}_ptr`, `slice_ptr` | 操作数 | `LocalAddress.derivedPointer`；两个 `*_ptr_set` 另记 access |
-| `optional_payload_ptr_set`, `errunion_payload_ptr_set` | 操作数 | 派生并记一次 access（写 tag） |
+| `optional_payload_ptr`, `unwrap_errunion_{payload,err}_ptr`, `optional_payload`, `unwrap_errunion_{payload,err}`, `ptr_slice_{ptr,len}_ptr`, `slice_ptr` | 操作数 | `LocalAddress.derivedPointer` |
+| `optional_payload_ptr_set`, `errunion_payload_ptr_set` | 操作数 | 派生 `LocalAddress.derivedPointer`；写 tag 也是访问，但一次 use 只有一个判决，`derive` 分支本来就过 segment 判据，所以不必再记一次 access |
 | `wrap_optional`, `wrap_errunion_{payload,err}`, `array_to_slice` | 操作数 | `carrier`；cell 状态按 escape |
 | `bitcast`, `addrspace_cast` | 操作数 | 保持原状态 |
 | `aggregate_init`, `union_init` | 任一 tracked 元素/字段 | `carrier`；cell 状态按 escape |
@@ -192,7 +193,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 | `memcpy`, `memmove` | 两个指针操作数 | 源与目标都是访问；cell 状态被字节拷贝 ⇒ escape |
 | `vector_store_elem` | vector 指针 | 写 origin；元素/下标 tracked ⇒ escape |
 | `set_union_tag` | union 指针 | 写 tag 是访问；值操作数 tracked ⇒ escape |
-| `optional_payload_ptr_set`, `errunion_payload_ptr_set` | 操作数 | 写 tag 是访问，结果指针同时派生 |
+| `optional_payload_ptr_set`, `errunion_payload_ptr_set` | 操作数 | 派生指针（见上一张表：写 tag 与派生是同一次 `derive` 判决） |
 
 ### escape（fail-closed）
 
