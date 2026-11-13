@@ -1,0 +1,137 @@
+# placement 家族的所有权现状：谁已经有 `Placement`，谁还只有两张 map
+
+> 记录日期 2026-11-13；对照 stage3 指纹 `fed6f1acb5…` 那一版 `src/z_lowering.zig`。
+> 本文是**只读调研记录**，只作参考、**不作判据**；语义权威是 `docs/z-spec.md` §3.1，
+> 现行机制在所有者的源码注释里，纪律与命名在 `docs/conventions.md`，待办在 `docs/open-issues.md`。
+> 放置家族的分类、计数口径与零宽边界仍以
+> `docs/discussions/2026-11-04-placement-family.md` 为准；跨挂起判据本身以
+> `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4 为准。本文只回答一个问题：
+> 那五条按需提升路径里，**哪一条已经收进一个带类型答案的命名空间，其余四条离它有多远**。
+
+## 0. 结论
+
+`LocalAddress` 那种收拢目前只有 `alloc` 局部一条做到了：它有自己的 `Placement` union 与
+`PromotionReason` 闭集，`SlotLayout` 用一个穷尽 `switch` 消费它。**其余四条（`zcall` 结果、
+value container、`@yield` resume 值、SSA spill）共享的分类器是一条，但共享的“决策答案”不是**：
+它们的答案是散在 `PlanTables`、`SlotLayout`、`SpillPlan` 三个 struct 里的八张表的
+`contains`/`get` 组合，没有一处类型说“这四条是同一个家族”。
+
+因此“整理逻辑”有必要，但要分开两件事：
+
+* **不该动**：分类器 `SuspensionGraph.classifySuspendCrossing`。它已经是单一来源，四条值路径与
+  `alloc` 都直接调它，重复的只有前置的 reader 过滤与日志行。
+* **值得整理**：把“一个值被放到哪里”从“两张表谁 `contains` 谁”提升成一个有所有者的答案
+  （`direct` / `stack` / `frame`，以及 spill 的 `off_frame`），让五类放置的表成为该答案的实例，
+  让 `reportPlacementCounts` 按它分类累加，而不是手写五遍字节和。
+
+收益主要在可读性与可扩展性，**不在正确性**：今天的实现没有因为这份不统一而错值或漏提升。
+
+## 1. 五条路径的现状对照
+
+| 面 | `alloc` 局部 | `zcall` 结果 | value container | `@yield` resume 值 | SSA spill |
+|---|---|---|---|---|---|
+| 判据 | `LocalAddress.Flow`（地址闭包）→ `decidePlacement` | `zInstResultReadsStayInSegment` | `valueContainerReadsStayInSegment` | **复用** `zInstResultReadsStayInSegment` | `analyzeSpills` 内联 |
+| 最终分类器 | `classifySuspendCrossing` | 同左 | 同左（锚在投递） | 同左 | `crossesSuspend` |
+| 决策答案 | `LocalAddress.Placement`（union）+ `PromotionReason`（闭集） | 平面表：`call_result_target` / `dispatch_delivery` / `call_result_stack` / `call_result_slot` | 平面表：`value_container_stack` / `value_container_slot` | 平面表：`yield_direct` / `yield_slot` | 平面表：`SpillPlan.defs` / `slot_of` / `ty_of` |
+| 决策写在 | `SlotLayout.init` 一段匿名块（`switch (decidePlacement)`） | 同函数另一段（`call_result_slot_requests` 循环） | 同函数另一段 | 同函数另一段 | `analyzeSpills`（集合）+ `SlotLayout.init`（分配） |
+| 表的所有者 | `SlotLayout.local_stack` + `PlanTables.local_slot` | `SlotLayout`（stack）+ `PlanTables`（frame/target/dispatch/store_filled） | `SlotLayout`（stack）+ `PlanTables`（frame） | `SlotLayout`（direct）+ `PlanTables`（frame） | `SpillPlan`（两张都在会话里） |
+| 发射侧 | `Emitter.emitBody` 的 `contains` 跳过 + `rewriteStorage` 排序言重定向 | `Emitter.deliveryPtr` + `placeCallResultReads` | `Emitter.valueContainerPtr` + `placeContainerReads` | `emitYield` / `emitYieldResumeSave` / `placeYieldReads` / `payloadStatePointer` | `BodyPrologue.emitSpills`（store-at-def + load-at-use） |
+| 计数事件 | `alloc-placement` | `call-result-placement` | `value-container-placement` | `resume-value-placement` | `spills-placement` |
+| 零宽规则 | **例外**：零宽仍占帧槽（地址可观察） | 无运行期位 → `zero_width_calls`，另走值路径 | 无运行期位 → 不进容器列表 | 无运行期位 → `zero_width_yields` | 仍计入 `total`，落 `off_frame` |
+| `direct` 有无 | 无 | 有（`CallResultTarget` 四种投递形状 + `dispatch`） | 无 | 有（`.resuming` payload） | 无（`off_frame` 不是放置） |
+| 失败通道 | `abortCompilation`（ICE，未落盘/缺状态） | `decodeAirFailure("call-site")` 一族 | `abortCompilation("container slot in neither…")` | `decodeAirFailure("yield-*")` 一族 | `decodeAirFailure("spill-type")` |
+| `emitsNothing` 过滤 | 不需要（地址面） | **没有** | **没有** | **没有** | 有 |
+
+行号（指纹 `fed6f1acb5…`，供取证）：`SpillPlan` `:6751`、`SuspensionGraph` `:7019`、
+`analyzeSpills` `:8160`、`LocalAddress` `:8253`、`zInstResultReadsStayInSegment` `:9084`、
+`valueContainerReadsStayInSegment` `:9177`、`CallResultTarget` `:9574`、
+`targetAcceptsCalleeResult` `:9612`、`deliveryPtr` `:9960`、`PlanTables` `:12000`、
+`SlotLayout` `:12342`（`init` 的放置段 `:12395–12521`）、`reportPlacementCounts` `:12628`、
+`ReadShape` `:12831`、`emitSpills` `:13412`、`placeReads` `:13483`、
+`placeContainerReads` `:13531`、`placeCallResultReads` `:13556`、`placeYieldReads` `:13588`。
+
+## 2. 已经统一的部分（不用再动）
+
+* **一张 def-use 图**：`buildUsersIndex` 建 `UsersIndex`（操作数反向边）；走不出来的指令与
+  `missed_refs` 在放置前拒绝整个 body。容器另需 `EmissionOrder.branches_of` 补投递边——
+  `UsersIndex` 看不见 `br → block_inst` 这条目标边，这是投递与读的语义差，不是缺陷。
+* **一条判据**：`classifySuspendCrossing`。`local`（`Flow.noteSegmentUse`）、`z_inst`
+  （`zInstResultReadsStayInSegment`）、`container`（`valueContainerReadsStayInSegment`，
+  无投递时退 `isSameSegment`）、`spill`（`analyzeSpills` / `emitSpills`）四个调用点；
+  `FrameSignature.assertMatches` 在 spawn 展开后用同一个查询复验 off-frame 值。
+* **一套 segment 语义**：`availabilityPoint`（定义在挂起点上从续点起活）、`except_ordinal`
+  （自己那次挂起不算）、`cut_rows`（绕回定义的路径不送旧值）。
+* **一个审计**：`assertLocalPlacements`（栈籍局部的最终体复验）。
+
+`docs/maintenance.md` §1.3 与旧讨论档里“五条路径共用一条判据”在**分类器**这一层成立；
+前置的 reader 过滤从来不在它的射程内。
+
+## 3. 实质不统一的地方
+
+1. **“最小存储”这个判据在五处各写一遍，只有一处有名字。** `alloc` 得到
+   `LocalAddress.Placement`；其余四条得到的是“两张表谁 `contains` 谁”。`locals-placement`
+   的聚合（`reportPlacementCounts`）因此成了这五类放置的唯一权威表达——它用约两百行
+   `if/else` 累加字节，改一条规则必须同时改那里的分支。
+2. **决策散在 `SlotLayout.init` 的三段匿名块里。** loop-switch、容器、alloc、投递、yield 依次
+   写 `layout.*_stack.put` 与 `frame.appendLocalSlot`。只有 alloc 那段是
+   `switch (decidePlacement)`，看起来像“唯一有判据函数”的一条，其余读起来像顺手 put。
+3. **`direct` 没有名字。** call result 的 direct 是
+   `call_result_target.count() + dispatch_delivery.count()` 两表相加；resume direct 是
+   `yield_direct`。三种表形状（`void` / `Air.Inst.Index` alloca / `Air.Inst.Index` dispatch /
+   `u32` slot）混在 `SlotLayout`、`PlanTables`、`SpillPlan` 三个 struct 里。
+4. **零宽四条形状四种写法，理由分散。** 零宽 local 进帧（例外）；零宽 zcall / yield 走
+   `placeZeroWidthReads` + `zero_width_*`；零宽容器被 `hasRuntimeBits` 跳过；零宽 spill 计入
+   `total` 并落 `off_frame`。每条理由都在各自注释里，没有一处集中说明“这四条为什么不同”。
+5. **`emitsNothing` 过滤在五站点不一致**（已在 `docs/open-issues.md` 在账）：spill /
+   `placeReads` / `readerIsEmitted` 问，两个 z 结果判据不问。后果是多付帧字节，不是错值。
+6. **`live-across-suspend: kind=…` 四个生产者各手写一份。** `local`（`:8658`）、`z_inst`
+   （`:9108`）、`container`（`:9225`）、`spill`（`:13455`）；同一个 `back_edge` 条件写四遍，
+   `local` 那份还嵌在 `noteSegmentUse` 里。
+7. **`ReadShape` 枚举泄漏了同一份家族清单的一部分。** `spill_reads` / `block_reads` /
+   `call_result_reads` / `yield_reads` / `zero_width_reads` 五臂只服务零宽失败来源，与
+   `reportPlacementCounts` 的五类、`2026-11-04-placement-family.md` 的表是三份平行清单。
+8. **全仓没有一处类型表达“这五条是一个家族”。** `LocalAddress` 是 alloc 专属命名空间；
+   `SpillPlan` 在文件前部（`analyzeSpills` 旁）、`CallResultTarget` 在中部（`deliveryPtr` 旁）、
+   `SlotLayout` 在后部。词汇是对的（`direct`/`stack`/`frame`/`off_frame` 三份文档一致），
+   但代码里没有共同所有者。
+
+## 4. 判断与整理边界
+
+**判据不动。** 把五条统一进一个分类器会掩盖它们本来就不同的锚点：容器的锚是投递
+（`br` 或投递进容器的 call result），`zcall`/`@yield` 的锚是续点（`availabilityPoint` 已经处理），
+spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。`docs/z-spec.md` §3.1 把判据权威
+只给了 `alloc` 的两条反向条件，其余四条在 spec 里是散文式的“按需放置”。
+
+**建议的整理边界（按收益/风险排序，均未实施）：**
+
+1. **给 `direct`/`stack`/`frame` 一个所有者的词汇表**，让 `SlotLayout` 的五张表成为它的实例，
+   让 `reportPlacementCounts` 按它分类累加，而不是手写五遍字节和。事件名与字段不动
+   （`check-log-schema.py` 锁着，改结构不改 schema）。
+2. **每条路径一个决策对象**，把“两张 map 谁 `contains` 谁”变成一次返回，形状对齐
+   `LocalAddress.Placement`。注意 `alloc` 的答案是“storage 去哪”，值路径的答案是“live range 被
+   哪块存储覆盖”，两者共用词汇但不共用一个 enum。
+3. **四份 `live-across-suspend` 收成一个 helper**（纯重构，schema 不变）。
+4. **先决问题**：`emitsNothing` 是否统一（`docs/open-issues.md` 那条已写明“方向要先定”）。
+   它会决定统一后的 reader 集合，先答这个再动结构，否则结构会把不一致固化进去。
+5. **在账的阻断项也属于这个家族**：`zcall` 直投 store 的目标指针是隐藏 use。
+   `store_filled` 是“这条 store 不发射”，被当成了“这条 store 不读任何操作数”。若按第 2 条
+   动结构，顺手把 per-instruction / per-operand 的区分写进新的决策对象，比单独修一遍更省。
+
+**明确不做（本次判断，不作为判据）**：不为五条路径引入统一的状态机或支配树；不改 `frames` 组秩、
+槽分配顺序、`redirectUses`/`emitSpills` 的发射顺序。
+
+## 5. 源码锚点
+
+* `src/z_lowering.zig`：`SpillPlan`、`analyzeSpills`、`LocalAddress`（`Placement` /
+  `PromotionReason` / `Flow.decide` / `decidePlacement`）、`zInstResultReadsStayInSegment`、
+  `valueContainerReadsStayInSegment`、`CallResultTarget`、`storeAcceptsCalleeResult`、
+  `targetAcceptsCalleeResult`、`Emitter.deliveryPtr`、`Emitter.valueContainerPtr`、
+  `Emitter.loopSwitchSlot`、`Emitter.emitYieldResumeSave`、`PlanTables.collectSites` /
+  `collectStorage`、`SlotLayout.init`、`reportPlacementCounts`、`ReadShape`、
+  `BodyPrologue.emitSpills` / `placeReads` / `placeContainerReads` / `placeCallResultReads` /
+  `placeYieldReads` / `placeZeroWidthReads` / `payloadStatePointer`、
+  `FrameSignature.assertMatches`、`assertLocalPlacements`。
+* `docs/z-spec.md` §3.1（按需提升判据与帧版式不变量）。
+* `docs/discussions/2026-11-04-placement-family.md`（家族分类、计数等式、零宽边界）；
+  `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4（判据）；
+  `docs/discussions/2026-11-11-cfg-infrastructure-review.md` §6（前置过滤与隐藏 use）。

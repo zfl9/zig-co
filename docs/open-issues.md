@@ -180,6 +180,56 @@ ordinal 并在注释写明两个序号的来源。
 
 **参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §5.1、§5.2、§6.7。
 
+以下条目来自 2026-11-13 的 placement 家族只读调研：五条按需提升路径共用一条判据，
+但只有 `alloc` 一条有带类型的答案（`LocalAddress.Placement`）。逐面差异、行号与整理边界见
+`docs/discussions/2026-11-13-placement-family-ownership.md`。
+
+### placement 家族只有 `alloc` 有 `Placement`，其余四条仍是两张表的 `contains` 组合
+
+**症状**：`zcall` 结果、value container、`@yield` resume 值、SSA spill 四条的“放到哪”
+没有一个所有者的答案：`call-result` 是 `call_result_target` + `dispatch_delivery` +
+`call_result_stack` + `call_result_slot`，容器与 resume 值各是 stack/frame 两张表，spill 是
+`SpillPlan.defs` + `slot_of`。`direct` 没有名字（call result 是两表相加，resume 值是
+`yield_direct`）。于是 `reportPlacementCounts` 成了这五类放置的唯一权威表达：约两百行
+`if/else` 累加字节，改一条放置规则必须同时改那里的分支。`SlotLayout.init` 里四个决策段是
+匿名块，只有 alloc 那段是 `switch (decidePlacement)`。零宽四条形状四种写法，理由分散在四处
+注释。`live-across-suspend: kind=` 有四个生产者各自手写同一个 `back_edge` 条件。`ReadShape`
+的五臂只服务零宽失败来源，与计数里的五类、讨论档的表是三份平行清单。
+
+**已核实的部分**：这不是正确性缺陷。分类器 `classifySuspendCrossing`、`UsersIndex`、segment
+语义（`availabilityPoint` / `except_ordinal` / `cut_rows`）都已经是单一来源，四条值路径与
+alloc 直接共用；`emitsNothing` 不一致只多付帧字节（已单独在账，见上一条）。因此本条是
+结构／可读性条目，不改任何放置判决。
+
+**机理**：五条路径的锚点本来就不同（容器锚在投递、z 结果锚在续点、spill 锚在定义、alloc 锚在
+自身加地址闭包），共同点只有“取覆盖 live range 的最小存储”这句话，而这句话今天只写在各处的
+散文注释里，没有一个类型承载它。`LocalAddress` 把 alloc 的 State/UseRole/Placement 收进一个
+命名空间之后，家族里剩下的四条没有跟上，表就散在 `PlanTables`、`SlotLayout`、`SpillPlan`
+三个 struct 里。
+
+**修法**：分三步，判据不动。
+
+1. 给 `direct`／`stack`／`frame`（及 spill 的 `off_frame`）一个所有者的词汇表，让五类放置的
+   表成为它的实例，`reportPlacementCounts` 按它分类累加而不是手写五遍字节和。事件名与字段
+   不动（`check-log-schema.py` 锁着）。
+2. 每条路径一个决策对象，把“两张 map 谁 `contains` 谁”变成一次返回，形状对齐
+   `LocalAddress.Placement`；注意 alloc 的答案是“storage 去哪”，值路径是“live range 被哪块
+   存储覆盖”，共用词汇但不共用一个 enum。
+3. 四份 `live-across-suspend` 收成一个 helper（纯重构，schema 不变）。
+
+**先决**：`emitsNothing` 过滤是否统一必须先定（上一条“方向要先定”）。它会决定统一后的 reader
+集合，先答再动结构，否则结构会把不一致固化进去。在账的 store 直投隐藏 use 组合同批处理更好：
+它的根因正是“per-instruction 的 codegen 事实被当成 per-operand 的读事实”，而第 2 步要给
+per-operand 的判断一个落点。
+
+**验收**：全量语料的七个 placement 事件逐字段与改前完全一致（结构改动不得改变任何计数）；
+`run-tests` / `run-reject` / `run-unit` / `gates` 全绿；`perf-baseline.md` 不新增读数行。
+整理前后各留一份 `locals-placement` / `spills-placement` 的全量汇总用于逐字段对账。
+
+**参考**：`docs/discussions/2026-11-13-placement-family-ownership.md` §1–§4；
+`docs/discussions/2026-11-04-placement-family.md`（家族分类与计数等式）；
+`docs/z-spec.md` §3.1。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `976ec878946dc18600aa694d830b3a1255fb6f583670d042d8e0743702ce608d`
