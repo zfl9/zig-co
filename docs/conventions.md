@@ -203,7 +203,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | tests/ 批量根生成/分类检查 | `python3 work/tools/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
 | 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
-| 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.sh [-v]` |
+| 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.py [-v]` |
 | 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`；transcript 里的用例已不存在（改名后未重跑）即 `NOFILE` 红，不再当“检查了 0 例也是绿”） |
 | 失败原点的日志与返回值同源（规则见 `failure-handling.md`） | `./work/tools/gates/check-failure-origins.py`（门 `failure-origins`） |
 | 日志事件/字段 schema（事件名 kebab-case、字段 snake_case、失败记录用 `failure:`/`spawn-refusal:`、无 `getenv`/`ZIG_CO_*` 调试开关） | `./work/tools/gates/check-log-schema.py`（门 `log-schema`） |
@@ -247,6 +247,23 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - 探针/用例一律进 `tests-probe/`（git 跟踪），禁止放 `work/tmp/` 后手拼命令行循环。
   **scratch 不随 git 走**：只留在 `work/tmp/` 的形状，换机器或换会话就没了 ⇒ 任何还想留着复现或
   转正的形状，落笔当时就进 `tests-probe/`（哪怕先 staged、无断言）。
+### 2.2.1 实现语言：逻辑重的走 `.py`，`.sh` 只做入口与守卫
+
+工具的**语言**按它要做的事选，不按它挂在哪选：
+
+- **逻辑重的一律 `.py`**：解析、对账、清点、状态机、allowlist/pin 校验、任何超过“跑几条命令并比较退出码”的东西。
+  理由是这些逻辑要用到结构化数据（桥的 facts、JSON、行号与字节偏移），而 `awk`/`sed` 在这类数据上会静默截断：
+  `guard_literals` 的 `"[^"]+"` 读不了 `\"`，`sed -E` 抽不出跨行拼接的消息，`grep -c` 的行数统计当不了“某条消息还在”。
+  实测一次迁移：同一份守卫清单，正则版把两条 `++` 拼接的消息截成带尾空格的碎片，并把两条经 `zFnScopeTopOrFail`
+  转发的消息漏在清单外——**读数差 2，而门是绿的**。
+- **`.sh` 保留给**：入口壳（`build.sh`、`run-*.sh`、`gates.sh`）、必须 `source lib/dir.sh` 的 cache/锁/TMPDIR 守卫、
+  以及“起一个进程并判退出码”的薄门（`check-c-opt-flags.sh` 这类）。这些的复杂度不在逻辑，在环境正确。
+- 判据一句话：**要遍历数据结构的写 `.py`，要摆好环境的写 `.sh`**。`.sh` 里出现 `awk` 状态机或多个嵌套
+  `while read` 校验循环，就是该迁的信号——`check-guard-coverage.sh`（282 行 awk + sed + 三段 pin 校验）
+  迁成 `check-guard-coverage.py` 后，逻辑相同而清单多出 2 条真实守卫、少 2 条被截断的假消息。
+- 迁语言不是重写判定口径：迁移必须让**读数可逐条对账**（谁的集合多了谁、为什么），对不上就先查清再改。
+  纯数量相同不算对上——上面那次 57 对 57 的数字一致，集合差了 4 条。
+
 - 工具清单与状态（门 / 库 / 一次性）见 `work/tools/README.md`（新增工具时一并登记）。
 - 五个走引擎的入口统一由 `work/run.sh` 承载，默认并行是**半核（2..16）**（`ZIG_CO_RUN_JOBS` 可覆写）；
   `run-unit.sh` 的并行度属于 `zig build test-unit`。依赖单向：引擎不反向依赖任何薄壳。

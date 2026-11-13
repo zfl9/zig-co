@@ -461,7 +461,37 @@ old = "pin: tests-reject/rej-spawn-not-zfn.zig"
 assert old in p.read_text(), "the allowlist lost its zfn-callee pin"
 p.write_text(p.read_text().replace(old, "pin: tests-reject/rej-spawn-absent.zig"))
 PY
-expect_red guard_pins 'allowlist pin: FAIL' bash "$TOOLS/check-guard-coverage.sh" --allowlist "$T/guard_pins/allowlist.txt"
+expect_red guard_pins 'allowlist pin: FAIL' python3 "$TOOLS/check-guard-coverage.py" --allowlist "$T/guard_pins/allowlist.txt"
+
+
+# 26b. guard coverage inventory: a message joined from several literal tokens. The pass writes long
+# refusals as `"head " ++ "tail"`, so the inventory must compare the text the compiler renders. If it
+# kept only the first token, the message would arrive truncated -- and because the prefix rule lets a
+# short annotation claim coverage, a truncated message can look covered while nothing pins the rest.
+# Observed through `-v`, which prints the inventory: the whole rendered sentence has to be there, and
+# a truncated head must not be.
+concat_out="$T/guard_concat.out"
+if python3 "$TOOLS/check-guard-coverage.py" -v >"$concat_out" 2>&1; then
+    if grep -q 'the allocation size in a u32 (maximum {d})' "$concat_out"; then
+        echo "SWEEP PASS guard_concat: the ++-joined spawn refusal is read as one message"
+        pass=$((pass + 1))
+    else
+        echo "SWEEP FAIL guard_concat: the concatenated message is missing from the inventory"
+        fail=$((fail + 1))
+    fi
+else
+    echo "SWEEP FAIL guard_concat: the gate is red on the real tree"
+    head -4 "$concat_out" | sed 's/^/    /'
+    fail=$((fail + 1))
+fi
+
+# 26c. guard coverage stale allowlist: an entry whose guard no source produces any more. Counting
+# the file's entries would report it as a silenced gap the inventory never asked about, so the entry
+# has to be reported by itself -- otherwise a decision record outlives the check it was written for.
+prepare guard_stale
+cp "$TOOLS/guard-coverage-allowlist.txt" "$T/guard_stale/allowlist.txt"
+printf 'a guard message no source produces any more # stale on purpose\n' >>"$T/guard_stale/allowlist.txt"
+expect_red guard_stale 'allowlist stale: FAIL' python3 "$TOOLS/check-guard-coverage.py" --allowlist "$T/guard_stale/allowlist.txt"
 
 # 33. source-ast bridge version guard: a stock compiler. The bridge reads `keyword_zfn`, which a
 # stock 0.15.2 tokenizer does not have, so it would fail to compile -- but that error names an enum

@@ -18,7 +18,7 @@ expectation; it never depends on directory-name semantics. Cascades that only ap
 recovery (e.g. the z lowering z-instruction backstop) are deliberately **not** annotated.
 
 There is no central disposition table: the per-file headers name the symptom and the reason, and
-`work/tools/gates/check-guard-coverage.sh` checks that every guard message is pinned by a case or listed
+`work/tools/gates/check-guard-coverage.py` checks that every guard message is pinned by a case or listed
 in its allowlist. `ls` is the listing.
 
 ## Upstream-owned async remains (0 files)

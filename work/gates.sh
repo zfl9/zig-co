@@ -226,7 +226,7 @@ fi
 
 # Static check: it reads the guard inventory and the case files, not the transcript, so a
 # keyword-filtered run still gets the global answer.
-gate guard "$G/check-guard-coverage.sh"
+gate guard python3 "$G/check-guard-coverage.py"
 # Static check on a code path no other suite touches: the ZON reader must refuse the z keywords
 # instead of hitting an `unreachable`, which used to be reachable through `zig fmt --ast-check`
 # on a hand-written .zon (work/tools/gates/check-zon-z-keywords.sh).
