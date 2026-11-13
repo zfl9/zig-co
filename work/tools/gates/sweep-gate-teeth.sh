@@ -69,6 +69,37 @@ cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow/z_lowering.zig"
 printf '\nconst stolen_handle = body_handle.get();\n' >>"$T/borrow/z_lowering.zig"
 expect_red borrow 'bound_get CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" "$T/borrow/z_lowering.zig"
 
+# 1b. check-borrow-lifetimes: a growth hidden behind a `//` inside a string literal. The purity model
+# decides whether a scope is audited at all, so a growth this scan cannot see turns a dangerous scope
+# into a pure one -- the rules then skip it and the gate reports a clean sweep over code it never
+# looked at. `escapesByTag` is pure, so making it grow has to move the impure count by exactly one.
+prepare borrow_slash
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_slash/z_lowering.zig"
+python3 - "$T/borrow_slash/z_lowering.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+anchor = 'fn escapesByTag(tag: Air.Inst.Tag) bool {'
+assert t.count(anchor) == 1, "the escapesByTag anchor moved"
+brace = t.index('{', t.index(')', t.index(anchor)))
+growth = '\n    log.debug("a // b", .{}); try self.writer.append(.nop, .{});\n'
+p.write_text(t[:brace + 1] + growth + t[brace + 1:])
+PY
+if out=$(python3 "$TOOLS/check-borrow-lifetimes.py" "$T/borrow_slash/z_lowering.zig" 2>&1); then
+    base=$(python3 "$TOOLS/check-borrow-lifetimes.py" "$PROJ_ROOT/src/z_lowering.zig" 2>&1 |
+        sed -n 's/.*(\([0-9]*\) impure scopes).*/\1/p')
+    doctored=$(printf '%s\n' "$out" | sed -n 's/.*(\([0-9]*\) impure scopes).*/\1/p')
+    if [ -n "$base" ] && [ "$doctored" = "$((base + 1))" ]; then
+        echo "SWEEP PASS borrow_slash: the growth behind the string's // still marks the scope impure"
+        pass=$((pass + 1))
+    else
+        echo "SWEEP FAIL borrow_slash: impure scopes $doctored, wanted $((base + 1)) -- the growth was read as a comment"
+        fail=$((fail + 1))
+    fi
+else
+    echo "SWEEP FAIL borrow_slash: the doctored copy was rejected outright"
+    fail=$((fail + 1))
+fi
+
 # 2. air-data lockstep: one override row names a member the write does not use.
 prepare airdata
 cp "$PROJ_ROOT/src/z_lowering.zig" "$T/airdata/z_lowering.zig"

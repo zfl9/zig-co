@@ -22,14 +22,13 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
       Air.Inst.Index` alias, or a struct/union with such a field): the caller
       binding `t.field` across its own appends is the same hazard.
 
-Purity model: scopes are brace-matched (top-level `fn`/`pub fn` plus nested
-`fn` methods - a `pub fn` miss once hid lowerFnBody's entry counting loop from
-this script). A scope is IMPURE when its own lines contain a direct growth
-pattern (AirWriter appends, addExtra, ensureUnusedCapacity, writeBodyAt,
-spliceAtLoc, *Rewrite commits, setMainBody, rollback shrink, direct table
-appends) or call an IMPURE scope (fixpoint over the call graph, computed on
-comment/string-stripped bodies). OperandWalker.visit/extra come out PURE automatically
-(in-place writes only, callees pure) - no allowlist. Same-name binds in one
+Purity model: scopes are the index's function list, each with the byte span of its body, so a
+nested `fn` method is a scope and a `{` inside a format string is not. A scope is IMPURE when the
+lines its body occupies contain a direct growth pattern (AirWriter appends, addExtra,
+ensureUnusedCapacity, writeBodyAt, spliceAtLoc, *Rewrite commits, setMainBody, rollback shrink,
+direct table appends) or call an IMPURE scope (fixpoint over the call graph, with the callees taken
+from the index's call facts rather than from a regex over the text). OperandWalker.visit/extra come
+out PURE automatically (in-place writes only, callees pure) - no allowlist. Same-name binds in one
 scope attach uses to the nearest preceding bind (lexical shadowing).
 Cross-file calls are assumed pure: every AIR append reachable from this pass
 goes through a direct pattern textually in this file (the pass owns its
@@ -58,6 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from strip_comments import strip_comments  # noqa: E402
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
     SourceText,
@@ -108,14 +108,18 @@ BORROW_SRC = re.compile(
 )
 
 
-def strip(line):
-    line = line.split("//")[0]
-    return re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
-
-
 def main() -> int:
+    # Two views of the same bytes, both keeping offsets: `raw` is the file as lines for the textual
+    # rules, `code` is the same lines with prose and literals blanked so a `//` in a doc comment or a
+    # `{` in a format string is not read as code. `strip_comments` blanks to spaces rather than
+    # cutting, so a line index in `code` is the line index in `raw`. Its predecessor here was a
+    # hand-rolled `line.split("//")[0]`, which truncated a line whose string literal contained `//`
+    # and could not see a multiline string at all.
     raw = Path(SRC).read_text(encoding="utf-8").split("\n")
-    code = [strip(line) for line in raw]
+    code = strip_comments("\n".join(raw)).split("\n")
+    if len(code) != len(raw):
+        print(f"borrow lifetimes: blanking changed the line count ({len(code)} != {len(raw)})")
+        return 1
 
     # Scopes come from the index: every `fn` declaration, with its body's span and its parent
     # function. A brace counter cannot answer this -- it reads the `{` in a format string
@@ -127,29 +131,25 @@ def main() -> int:
         print(f"borrow lifetimes: {error}")
         return 1
     source = SourceText(SRC, record)
-    line_starts = [0]
-    for line in raw:
-        line_starts.append(line_starts[-1] + len(line.encode("utf-8")) + 1)
 
     def line_of(offset):
         """Return the 0-based line holding this byte offset."""
-        low, high = 0, len(line_starts) - 1
-        while low < high:
-            middle = (low + high + 1) // 2
-            if line_starts[middle] <= offset:
-                low = middle
-            else:
-                high = middle - 1
-        return low - 1
+        return source.line_of(offset) - 1
 
     scopes = []  # (name, start0, end0excl), index by function id
     index_to_scope = {}
     for function in record["functions"]:
         index_to_scope[function["id"]] = len(scopes)
+        body = function["body_span"]
+        # `body_span.end` is one past the closing brace, so the last byte of the body is `end - 1`.
+        # Asking for the line of `end` instead lands on the newline that terminates the brace's line,
+        # and `+ 1` then reaches into the next declaration: `emitChild` ended up owning the first line
+        # of `emitBody`, which contributed `emitBody`'s callees to `emitChild`'s purity. The line of
+        # the last byte is the last line the body occupies.
         scopes.append((
             function["name"],
             line_of(function["span"]["start"]),
-            line_of(function["body_span"]["end"]) + 1,
+            line_of(body["end"] - 1) + 1,
         ))
     # The parent relation is the index's own: a method's parent is the `fn` that nests it, which is
     # what the purity fixpoint follows to decide whether a callee grows the AIR tables.
@@ -193,8 +193,28 @@ def main() -> int:
             classes.add("e")
         return classes
 
-    def line_callees(line):
-        return re.findall(r"(?<![\w.])([A-Za-z_]\w*)\s*\(", line)
+    # Callees per line, from the index rather than a regex over text. The question the two callers ask
+    # is "which scopes in this file does this call name", and only a bare call can answer yes: a member
+    # call (`self.emitBody(`) names a method on some value, which `resolve` would otherwise bind to a
+    # same-named function here and credit that function's growth to the wrong scope. The index does
+    # not distinguish the two -- a call fact's `left` is only filled for a member *read*, not for a
+    # call -- so the byte in front of the callee is what decides it, and the callee span is exact, so
+    # that is one byte of context rather than a boundary rule spelled as a regex.
+    callees_by_line = {}
+    for fact in record["token_facts"]:
+        if fact["kind"] != "call":
+            continue
+        callee = source.collapsed(fact["name"])
+        if not callee:
+            continue
+        start = fact["name"]["start"]
+        if start > 0 and source.slice({"start": start - 1, "end": start}) == ".":
+            continue  # a member call never resolves to a same-named scope elsewhere
+        line0 = line_of(fact["span"]["start"])
+        callees_by_line.setdefault(line0, set()).add(callee)
+
+    def line_callees(line0):
+        return callees_by_line.get(line0, ())
 
     # Direct growth per scope.
     direct = {}
@@ -215,7 +235,7 @@ def main() -> int:
     for k, (name, s, e) in enumerate(scopes):
         seen = set()
         for j in own_lines(k):
-            for callee in line_callees(code[j]):
+            for callee in line_callees(j):
                 if callee in by_name and callee not in KEYWORDS and callee != name:
                     seen.add(callee)
         calls[k] = seen
@@ -362,7 +382,7 @@ def main() -> int:
             if j <= i or not iscode(raw[j]):
                 continue
             classes = line_growth(code[j])
-            for callee in line_callees(code[j]):
+            for callee in line_callees(j):
                 if callee in by_name and callee not in KEYWORDS:
                     classes |= grown.get(resolve(callee, k), set())
             if table_class in classes:
