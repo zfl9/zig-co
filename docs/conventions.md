@@ -204,7 +204,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
 | 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
 | 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.py [-v]` |
-| 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.sh [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`；transcript 里的用例已不存在（改名后未重跑）即 `NOFILE` 红，不再当“检查了 0 例也是绿”） |
+| 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.py [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`；transcript 里的用例已不存在（改名后未重跑）即 `NOFILE` 红，不再当“检查了 0 例也是绿”） |
 | 失败原点的日志与返回值同源（规则见 `failure-handling.md`） | `./work/tools/gates/check-failure-origins.py`（门 `failure-origins`） |
 | 日志事件/字段 schema（事件名 kebab-case、字段 snake_case、失败记录用 `failure:`/`spawn-refusal:`、无 `getenv`/`ZIG_CO_*` 调试开关） | `./work/tools/gates/check-log-schema.py`（门 `log-schema`） |
 | cache 组锁（互斥、释放后重取、嵌套只继承父锁） | `./work/tools/gates/check-cache-lock.sh`（门 `cache-lock`） |

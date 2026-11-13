@@ -35,7 +35,7 @@ New negative cases: must carry `// error:` annotation line(s) + follow-up commen
 root cause; run `./work/run-reject.sh` to confirm the rejection is graceful (REJECT, never CRASH),
 then land with the closeout commit.
 
-`./work/gates.sh` runs `./work/tools/gates/check-reject-annotations.sh` automatically against
+`./work/gates.sh` runs `./work/tools/gates/check-reject-annotations.py` automatically against
 the transcript it just produced, so the suite is red when an annotation no longer matches the
 compiler output. Each `// error:` line must be produced by a distinct log error line; order is
 irrelevant; uncovered cascades are reported as a count without failing the check.

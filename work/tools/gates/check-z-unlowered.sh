@@ -8,7 +8,7 @@
 # function source instead (a fresh error on a clean compilation, a transitive failure when an
 # earlier error already owns the failure). Any hit is a pass bug.
 #
-# Why this needs its own gate: the annotation check (check-reject-annotations.sh) tolerates
+# Why this needs its own gate: the annotation check (check-reject-annotations.py) tolerates
 # error lines no annotation covers, because error recovery can legitimately cascade after the
 # first failure. The backstop cascade is exactly the shape that tolerance hides: a body whose AIR
 # still holds a z instruction reaches codegen and prints a bogus backstop error, which the

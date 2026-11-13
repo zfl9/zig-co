@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """List the z-dialect guard messages that no `tests-reject/` case pins.
 
-Why: `check-reject-annotations.sh` proves that every annotation matches a real error (fidelity),
+Why: `check-reject-annotations.py` proves that every annotation matches a real error (fidelity),
 but nothing proves the converse. A guard can exist with no case exercising it, which is how the
 defer-depth gate shipped covering only `@yield` while `zcall` -- the other suspending primitive --
 went untested. This gate diffs the guard inventory against the annotations and prints the uncovered
@@ -42,7 +42,7 @@ z-surface filter drops it. An internal note that starts naming a construct is a 
 audience, and this gate reporting it is the right answer.
 
 Coverage. A guard is covered when some `// error:` annotation contains its text -- the same substring
-relation `check-reject-annotations.sh` uses, so an annotation may carry extra context. The reverse
+relation `check-reject-annotations.py` uses, so an annotation may carry extra context. The reverse
 direction counts too when the annotation has substance (20 columns): a case may stop pinning where
 the rendering starts ("... as its second parameter" while the template continues ", found '{f}'"),
 and that annotation prefixes the template's literal head instead of containing it. Requiring both

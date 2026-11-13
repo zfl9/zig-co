@@ -425,7 +425,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   所以万一它真的触发，读到的人看到的是 bug 声明而不是"这个 zfn 形状不支持"。
 
 语料覆盖的另一半在注解：`tests-reject/` 的 `// error:` 与 `// note:` 都由
-`check-reject-annotations.sh` 逐条对账（note 是诊断的第二句话，同样算契约），所以 note 被删掉或改写
+`check-reject-annotations.py` 逐条对账（note 是诊断的第二句话，同样算契约），所以 note 被删掉或改写
 也会亮红。这条门只认**带 `path:line:col:` 前缀**的日志行，所以被回显的源码片段（列首的
 `// error:` 注解本身）不会冒充一条诊断。
 

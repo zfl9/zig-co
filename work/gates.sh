@@ -207,7 +207,7 @@ skip() {
 }
 
 if [ -n "$run_link" ]; then
-    gate annot "$G/check-reject-annotations.sh" "$run_link"
+    gate annot python3 "$G/check-reject-annotations.py" "$run_link"
     # Every other gate here reads structure; this one reads the transcript for a shape that is
     # always a bug: the same error line twice, which means a validation was re-run instead of its
     # result being propagated (work/tools/gates/check-duplicate-diagnostics.sh).

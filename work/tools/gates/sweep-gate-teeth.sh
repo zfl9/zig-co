@@ -355,7 +355,7 @@ kept = [l for l in lines if "error:" not in l]
 assert len(kept) != len(lines), "no error line in the chosen log"
 p.write_text("".join(kept))
 PY
-expect_red annot 'FAIL' bash "$TOOLS/check-reject-annotations.sh" "$T/annot"
+expect_red annot 'FAIL' python3 "$TOOLS/check-reject-annotations.py" "$T/annot"
 fi
 
 # 21. duplicate diagnostics: a real case log with its error line printed twice. Same liveness rule
