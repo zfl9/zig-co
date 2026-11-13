@@ -79,13 +79,16 @@ SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
 # The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
 # producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
 PROMOTION_REASONS = {"crosses_suspend", "address_escape"}
-# The enum lives inside the `LocalAddress` namespace, so its members are indented one level deeper
-# than a file-scope enum's and its closing brace is indented too. The pattern is anchored at the
-# namespace member rather than at column 0, and the member arm accepts either depth: a member the
-# namespace owns is indented eight spaces, and the regex has to see it wherever the file puts the
-# declaration.
-PROMOTION_ENUM = re.compile(r"const PromotionReason = enum \{(.*?)\n\s*\};", re.S)
-PROMOTION_MEMBER = re.compile(r"^\s{4,8}([a-z_][a-z0-9_]*),$", re.M)
+# The enum is a member of the `LocalAddress` namespace, so the pattern starts at that declaration and
+# requires the enum inside it. Anchoring at the bare `const PromotionReason = enum {` would match
+# whichever declaration of that name comes first in the file, so a namespace added earlier -- or a
+# decoy someone writes while debugging -- would silence the vocabulary check while the real enum
+# drifted. The closing brace is matched by indentation because the namespace's own `};` follows it.
+PROMOTION_ENUM = re.compile(
+    r"const LocalAddress = struct \{.*?\n    const PromotionReason = enum \{(.*?)\n    \};",
+    re.S,
+)
+PROMOTION_MEMBER = re.compile(r"^\s{8}([a-z_][a-z0-9_]*),$", re.M)
 PROMOTION_PRODUCER = re.compile(r"\.note\(\.([a-z_][a-z0-9_]*)\b")
 # Every key that may appear in a log format string or a failure helper's `fmt`. Grouped by the
 # question the reader asks, not by the line that prints it.

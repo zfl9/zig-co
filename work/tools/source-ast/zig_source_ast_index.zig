@@ -52,11 +52,16 @@ pub const ContainerFact = struct {
     field_count: u32,
 };
 
-/// A named constant or variable declared inside a container: `const pc: usize = 0`. These are
+/// A named constant or variable declared directly in a container: `const pc: usize = 0`. These are
 /// declarations a glossary anchor can name (`FrameLayout.pc`) but neither a field nor a function,
-/// so the field and function lists do not reach them. A container declaration and a function are
-/// deliberately absent: both have their own fact, and listing them twice would make one path own
-/// two records.
+/// so the field and function lists do not reach them.
+///
+/// A declaration is a member only when it is written *directly* in a container body. A function's
+/// local (`const tmp` inside `fn f`) is not a member of the container that holds the function: an
+/// anchor `FrameLayout.tmp` would name a declaration that does not exist, and the path would then
+/// pass a check that exists to catch exactly that. A nested container declaration
+/// (`const Inner = struct`) is not a member either: it has its own container fact, and a second
+/// record would make one path own two facts.
 pub const MemberFact = struct {
     id: u32,
     container_id: u32,
@@ -140,29 +145,6 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
         );
     }
 
-    // A named `const`/`var` whose initializer is not a container is a declaration an anchor can
-    // name (`FrameLayout.pc`), but neither a field nor a function, so no other fact reaches it. The
-    // owner is read from spans after the parent pass, which is the same relation `containingContainer`
-    // gives a container. A file-scope declaration gets no container and is skipped: a bare anchor
-    // (`max_body_nesting`) is resolved by the word-boundary search, not by a path.
-    for (node_tags, 0..) |tag, raw_index| {
-        switch (tag) {
-            .global_var_decl, .local_var_decl, .simple_var_decl, .aligned_var_decl => {},
-            else => continue,
-        }
-        const node: Ast.Node.Index = @enumFromInt(raw_index);
-        const name = declarationName(tree, node) orelse continue;
-        const span = source_ast.nodeSpan(tree, node);
-        if (containingContainer(index.containers.items, span, index.containers.items.len)) |owner| {
-            try index.members.append(allocator, .{
-                .id = @intCast(index.members.items.len),
-                .container_id = owner,
-                .name = name,
-                .span = span,
-            });
-        }
-    }
-
     for (node_tags, 0..) |tag, raw_index| {
         if (tag != .fn_decl) continue;
 
@@ -191,6 +173,39 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
             index.functions.items[function_index].span,
             function_index,
         );
+    }
+
+    // A named `const`/`var` declared directly in a container is a declaration an anchor can name
+    // (`FrameLayout.pc`), but neither a field nor a function, so no other fact reaches it. This pass
+    // runs after the functions because the two exclusions below need their body spans: a
+    // declaration inside a function body is a local, not a member of the container holding the
+    // function. The owner is read from spans, the same relation `containingContainer` gives a
+    // container. A file-scope declaration gets no container and is skipped: a bare anchor
+    // (`max_body_nesting`) is resolved by the word-boundary search, not by a path.
+    for (node_tags, 0..) |tag, raw_index| {
+        switch (tag) {
+            .global_var_decl, .local_var_decl, .simple_var_decl, .aligned_var_decl => {},
+            else => continue,
+        }
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        const name = declarationName(tree, node) orelse continue;
+        // A nested container has its own fact; listing it here would give one path two records.
+        if (tree.fullVarDecl(node)) |declaration| {
+            var container_buffer: [2]Ast.Node.Index = undefined;
+            if (declaration.ast.init_node.unwrap()) |init_node| {
+                if (tree.fullContainerDecl(&container_buffer, init_node) != null) continue;
+            }
+        }
+        const span = source_ast.nodeSpan(tree, node);
+        if (insideFunctionBody(index.functions.items, span)) continue;
+        if (containingContainer(index.containers.items, span, index.containers.items.len)) |owner| {
+            try index.members.append(allocator, .{
+                .id = @intCast(index.members.items.len),
+                .container_id = owner,
+                .name = name,
+                .span = span,
+            });
+        }
     }
 
     for (node_tags, 0..) |tag, raw_index| {
@@ -331,6 +346,16 @@ fn documentationText(tree: *const Ast, name_token: Ast.TokenIndex) ?[]const u8 {
     const start = tree.tokenStart(first_token);
     const end = tree.tokenStart(last) + @as(u32, @intCast(tree.tokenSlice(last).len));
     return tree.source[start..end];
+}
+
+/// Whether the span is written inside some function's body, which makes it a local rather than a
+/// declaration of the container that holds the function. The body span, not the whole declaration:
+/// a parameter list precedes the body and holds no `const`/`var` node.
+fn insideFunctionBody(functions: []const FunctionFact, span: Span) bool {
+    for (functions) |function| {
+        if (span_contains(function.body_span, span)) return true;
+    }
+    return false;
 }
 
 fn containingContainer(
@@ -493,4 +518,39 @@ test "index functions and switch cases" {
     try std.testing.expectEqualStrings("0", index.labels.items[0]);
     try std.testing.expectEqualStrings("1", index.labels.items[1]);
     try std.testing.expectEqual(@as(?u32, null), index.switches.items[0].parent);
+}
+
+test "a member fact is a declaration written directly in a container" {
+    // The two exclusions are what keep a glossary anchor honest. A function's local shares the
+    // container's name space in no sense -- `Outer.loc` names nothing -- so publishing it would let
+    // an anchor for a declaration that was deleted keep resolving through a local of the same
+    // name. A nested container has a fact of its own, so a member record would give one path two
+    // owners and the parent of a container would stop meaning what it says.
+    const source =
+        "const Outer = struct {\n" ++
+        "    const kept: u8 = 0;\n" ++
+        "    const Inner = struct {\n" ++
+        "        const nested: u8 = 1;\n" ++
+        "    };\n" ++
+        "    fn f() u8 {\n" ++
+        "        const loc: u8 = 2;\n" ++
+        "        return loc;\n" ++
+        "    }\n" ++
+        "};\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    var names: [4][]const u8 = undefined;
+    try std.testing.expect(index.members.items.len <= names.len);
+    for (index.members.items, 0..) |member, i| names[i] = member.name;
+    const found = names[0..index.members.items.len];
+
+    for (found) |name| {
+        try std.testing.expect(std.mem.eql(u8, name, "kept") or std.mem.eql(u8, name, "nested"));
+    }
+    try std.testing.expectEqual(@as(usize, 2), found.len);
 }

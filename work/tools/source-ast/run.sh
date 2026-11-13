@@ -3,12 +3,12 @@
 #
 # The tool reports spans of the fork's own AST, so it runs on the compiler this tree built, exactly
 # like every other tool here: a second compiler on PATH would make the gates read one parser's spans
-# and the pass another's. `ZIG_CO_ZIG` still overrides it, which is how a cross build or a stock
-# binary can run the bridge.
+# and the pass another's. `ZIG_CO_ZIG` still overrides it, which is how a cross build or a separately
+# installed binary can run the bridge.
 #
 # The bridge needs only a parser, and the fork's parser is upstream's: measured against the checked-in
-# baseline fixture, the two emit byte-identical JSON apart from the version string. The version guard
-# below still compares the *parse* version -- the release the baseline fixture's byte spans were
+# baseline fixture, the two emit byte-identical JSON apart from the version string. The guard below
+# therefore compares the *parse* version -- the release the baseline fixture's byte spans were
 # recorded on -- rather than the exact build string, because the fork reports `0.15.2+ztask.<hash>`
 # and a span recorded on a different release would be meaningless even if the JSON still parsed.
 set -eu

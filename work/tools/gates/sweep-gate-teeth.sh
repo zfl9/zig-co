@@ -150,6 +150,25 @@ else:
 PY
 expect_red gloss 'stale anchor' python3 "$TOOLS/check-glossary-anchors.py" --glossary "$T/gloss/glossary.md"
 
+# 7b. glossary anchors, the arm that resolves a dotted path: an anchor naming a declaration that
+# only a function-local of the same name still spells. The word-boundary fallback would accept it --
+# the name survives in the source -- and that is exactly the false green the path arm exists to close:
+# move a declaration and an unrelated local of the same name keeps the anchor alive.
+prepare gloss_local
+cat >"$T/gloss_local/scope.zig" <<'ZIG'
+pub const SweepScope = struct {
+    const kept: u8 = 0;
+
+    fn read() u8 {
+        const moved: u8 = 1;
+        return moved;
+    }
+};
+ZIG
+printf '# sweep\n\n| a | `SweepScope.moved` |\n' >"$T/gloss_local/glossary.md"
+expect_red gloss_local 'stale anchor: SweepScope.moved' python3 "$TOOLS/check-glossary-anchors.py" \
+    --glossary "$T/gloss_local/glossary.md" --source "$T/gloss_local/scope.zig"
+
 # 8. IR verifier: the assertion flag switched off in a copy.
 prepare irv
 cp "$PROJ_ROOT/src/zig_llvm.cpp" "$T/irv/zig_llvm.cpp"
@@ -390,6 +409,29 @@ assert t.count(old) == 1
 p.write_text(t.replace(old, '`z-inst-countz: func=', 1))
 PY
 expect_red log_schema_doc 'in EVENTS but not documented' python3 "$TOOLS/check-log-schema.py" --doc "$T/log_schema_doc/failure-handling.md"
+
+# 25d. log schema promotion vocabulary: an enum the namespace anchor no longer reaches. A bare
+# `const PromotionReason = enum {` pattern matches whichever declaration of that name comes first, so
+# a second namespace written above `LocalAddress` would silence the vocabulary check while the real
+# enum drifted. The doctored copy puts a complete decoy ahead of the real namespace and adds a member
+# to the real enum: only the anchored pattern reports it.
+prepare log_schema_promotion
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/log_schema_promotion/z_lowering.zig"
+python3 - "$T/log_schema_promotion/z_lowering.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+decoy = 'const Decoy = struct {\n    const PromotionReason = enum {\n        crosses_suspend,\n        address_escape,\n    };\n};\n\n'
+anchor = '/// The layout analysis of one `.alloc` local'
+assert t.count(anchor) == 1
+t = t.replace(anchor, decoy + anchor, 1)
+old = '        address_escape,\n    };\n'
+assert t.count(old) >= 1
+at = t.rindex(old)
+t = t[:at] + '        address_escape,\n        sweep_extra,\n    };\n' + t[at + len(old):]
+p.write_text(t)
+PY
+expect_red log_schema_promotion 'promotion reason .sweep_extra. is declared' python3 "$TOOLS/check-log-schema.py" \
+    --file "$T/log_schema_promotion/z_lowering.zig"
 
 # 26. guard coverage pins: an allowlist entry whose pin names a case that is not there. The entry
 # still silences its guard, so only the pin check separates a live justification from a memory of

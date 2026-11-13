@@ -1,4 +1,4 @@
-"""Load source-index records from the system-Zig AST tool."""
+"""Load source-index records from the AST bridge."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             raise SourceAstError(f"source AST output repeats {path}")
         if record.get("parse_errors") != 0:
             raise SourceAstError(f"source AST reported parse errors for {path}")
-        for field in ("functions", "switches", "containers", "fields", "token_facts"):
+        for field in ("functions", "switches", "containers", "members", "fields", "token_facts"):
             if not isinstance(record.get(field), list):
                 raise SourceAstError(f"source AST output has no {field} array for {path}")
         for fact in record["token_facts"]:
@@ -172,16 +172,19 @@ def container_path(record: dict[str, Any], container: dict[str, Any]) -> str:
         current = parent
     raise SourceAstError(f"container {container['name']} has a parent cycle")
 
-    return ""
-
 
 def declarations(record: dict[str, Any]) -> set[str]:
-    """Return every dotted path this record declares: containers, their fields, and functions.
+    """Return every dotted path this record declares: containers, their fields and members, and
+    functions.
 
     A function's owner is the innermost container whose span holds it, which is the relation the
     index does not publish on its own (a function's `parent` is the enclosing *function*, not the
     container it is written in). Reading it from spans is exact: a container span covers its whole
     body, so the innermost one holding a function is the declaration it belongs to.
+
+    A `member` fact is already a declaration written directly in its container, not a function's
+    local, which is what keeps `Outer.loc` from resolving through the local of a function in
+    `Outer`.
     """
     paths: set[str] = set()
     for container in record["containers"]:

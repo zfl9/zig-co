@@ -11,8 +11,11 @@ sources actually make.
 A dotted token is checked as a path, not by its last segment. `LocalAddress.useRole` has to name a
 `useRole` declared inside `LocalAddress`, so moving a declaration into a namespace without updating
 the anchor is reported. The path is resolved against the source index the AST bridge emits: it
-publishes every container with its parent, so a declaration's dotted path is read rather than
-guessed. A token whose first segment names no container in the searched sources falls back to the
+publishes every container with its parent, and every declaration written directly in a container
+body, so a declaration's dotted path is read rather than guessed. A function's local is not one of
+those declarations -- `Outer.loc` for a `const loc` inside a function of `Outer` names nothing --
+which is what keeps a moved declaration from staying alive through an unrelated local of the same
+name. A token whose first segment names no container in the searched sources falls back to the
 word-boundary search, which is what keeps `Air.Inst.Tag`, `std.debug.assert` and the
 `coro.outside.frame` citation working: they name declarations in modules this tool does not index.
 
@@ -29,8 +32,9 @@ Blind spots, by construction:
   * a cell that lists several tokens inside one pair of backticks is not extracted as anchors;
   * the section that records retired names is history, not anchors, and is skipped -- an
     anchor is only checked from the top of the file down to that heading;
-  * a name that is mentioned on purpose -- a retired term kept for history, say -- is reported too,
-    which is why the tool prints rather than fails;
+  * the check is a report, not a proof: a name that is mentioned on purpose -- a retired term kept
+    for history, say -- is reported too, so the exit code says whether any anchor went stale, and a
+    reader distinguishes an intended mention from a real one;
   * a path whose first segment is a local variable rather than a container (the prose writing
     `task.state.resuming`, say) takes the fallback and is checked by its last segment.
 

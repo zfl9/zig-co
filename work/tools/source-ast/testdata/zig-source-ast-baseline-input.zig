@@ -13,6 +13,10 @@ const Slot = enum {
 };
 
 const Config = struct {
+    /// A member declaration: a named constant written directly in the container body, which an
+    /// anchor can name (`Config.fallback_name`) but no field or function fact reaches.
+    const fallback_name: []const u8 = "unnamed";
+
     name: []const u8,
     slots: []Slot,
 };
