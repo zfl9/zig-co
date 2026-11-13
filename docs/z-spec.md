@@ -513,6 +513,8 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    逐级 return .done。检查是实现手段，不是契约本身：当 done 路只剩纯 return（无 live plain defer、
    结果由 callee 直写而本帧不读它）时，省略 canceling 检查与执行检查后的路可观察等价，终态翻译仍由
    drive tail 完成（canceling 置位时的 `.done` → `.canceled`）。其余站点不得省略。
+   切断点的精确范围（只切 done 路、`@yield` 上无 guard、cleanup 是唯一执行的用户代码）见本节之后的“取消切断边界”小节，
+   那里也是“被切断的尾巴”这个词的定义。
    **且不再发散到被切断的尾巴** ⇒ **compositor 自己的 `ret` 投递**在取消臂上不执行（§6.4：根本没有
    frame.result 字段，结果位置由发起者提供）；callee 若已在正常 return 路径上写过那个位置，
    那个值同样是 dead（见 §5.5.6），资源的责任在 callee（见 §5.5.7）。
@@ -549,6 +551,30 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
      在站点**之后**注册，不在站点 cleanup 的 live set（cleanup 取站点处 scope 链的快照）；
      站点 cancel 时 guard 直接 cut，defer 从未注册，`res` 也从未绑定。要保护调用**之前**就存在的
      资源，defer 必须写在调用之前；调用**返回的**资源，取消路径由 callee 负责。
+
+#### 取消切断边界（`zcall` 站点级，属 §5.5）
+
+cancel 的“切断”是一个**站点级**的契约，不是一个“函数级回卷”。它的全部内容就是下面四条；
+任何一条被读宽，都会得到与实现不同的语义。
+
+1. **切断点是 zcall 站点的 done 路**，只有这里。`@yield` 上**没有** guard，也就谈不上被切断：
+   cancel 遇到 yield 只是置 `canceling` 并 resume（§5.5.5 第 3 条），body 从续点继续执行，
+   之后的 defer 在正常退出其作用域时跑。所以“yield 被 cancel 强制打断”是不成立的说法 ——
+   yield 是**交出控制权**，不是一次可被取消的等待。
+2. **被切掉的是站点之后**到本函数出口之间的 caller 代码**与**它后面那些 zcall 站点；不是
+   “帧作废”。已写入的字节不动，frame 完好，callee 的返回路不受影响（§5.5.7 末条）。
+3. **切断时唯一执行的用户代码是该站点的 cleanup body**（plain `defer` 的 live set）。实现上
+   guard 的 cancel 分支直接跳 cleanup body 的 label，cleanup 的 join 是 `done_label`：
+   跑完 cleanup 就逐级退，**不会回到站点**继续执行任何剩余成员。没有 cleanup body 时
+   guard 的 cancel 分支直接进 `done_label`。
+4. **结果位置是 last-write 值，不是 undefined、不是 UB**。这是取消路径上唯一可以安全读取的
+   状态，所以 cleanup body 能观察它（§5.5.6）：链上的 `ret` 投递已执行（leaf，或把值直通转发
+   给下一层的 compositor）⇒ 读到的是本次调用的结果；否则 ⇒ 读到调用前那次写入。两者都是
+   合法可观察值，不是“实现定义的垃圾”。
+
+**一处容易读偏的地方**：上面第 4 条只保证“该位置里有值”，**不**保证那个值是本次调用的结果。
+所以 cleanup 里读它必须两义都接受（例如“已有值 → 照常清理；未变 → 清理上一次的”），把两者
+当作同一件事的代码在两个实现上会得到不同结果。
 
 #### 5.6 state 流转总图
 ```
