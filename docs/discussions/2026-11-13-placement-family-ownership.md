@@ -21,8 +21,8 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 * **不该动**：分类器 `SuspensionGraph.classifySuspendCrossing`。它已经是单一来源，四条值路径与
   `alloc` 都直接调它，重复的只有前置的 reader 过滤与日志行。
 * **值得整理**：把“一个值被放到哪里”从“两张表谁 `contains` 谁”提升成一个有所有者的答案
-  （`direct` / `stack` / `frame`，以及 spill 的 `off_frame`），让五类放置的表成为该答案的实例，
-  让 `reportPlacementCounts` 按它分类累加，而不是手写五遍字节和。
+  （`direct` / `stack` / `frame`），让五类放置的表成为该答案的实例，让 `reportPlacementCounts`
+  按它分类累加，而不是手写五遍字节和。
 
 收益主要在可读性与可扩展性，**不在正确性**：今天的实现没有因为这份不统一而错值或漏提升。
 
@@ -36,9 +36,9 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 | 决策写在 | `SlotLayout.init` 一段匿名块（`switch (decidePlacement)`） | 同函数另一段（`call_result_slot_requests` 循环） | 同函数另一段 | 同函数另一段 | `analyzeSpills`（集合）+ `SlotLayout.init`（分配） |
 | 表的所有者 | `SlotLayout.local_stack` + `PlanTables.local_slot` | `SlotLayout`（stack）+ `PlanTables`（frame/target/dispatch/store_filled） | `SlotLayout`（stack）+ `PlanTables`（frame） | `SlotLayout`（direct）+ `PlanTables`（frame） | `SpillPlan`（两张都在会话里） |
 | 发射侧 | `Emitter.emitBody` 的 `contains` 跳过 + `rewriteStorage` 排序言重定向 | `Emitter.deliveryPtr` + `placeCallResultReads` | `Emitter.valueContainerPtr` + `placeContainerReads` | `emitYield` / `emitYieldResumeSave` / `placeYieldReads` / `payloadStatePointer` | `BodyPrologue.emitSpills`（store-at-def + load-at-use） |
-| 计数事件 | `alloc-placement` | `call-result-placement` | `value-container-placement` | `resume-value-placement` | `spills-placement` |
-| 零宽规则 | **例外**：零宽仍占帧槽（地址可观察） | 无运行期位 → `zero_width_calls`，另走值路径 | 无运行期位 → 不进容器列表 | 无运行期位 → `zero_width_yields` | 仍计入 `total`，落 `off_frame` |
-| `direct` 有无 | 无 | 有（`CallResultTarget` 四种投递形状 + `dispatch`） | 无 | 有（`.resuming` payload） | 无（`off_frame` 不是放置） |
+| 计数事件 | `alloc-placement` | `call-result-placement` | `value-container-placement` | `resume-value-placement` | `register-values`（比率，不是放置） |
+| 零宽规则 | **例外**：零宽仍占帧槽（地址可观察） | 无运行期位 → `zero_width_calls`，另走值路径 | 无运行期位 → 不进容器列表 | 无运行期位 → `zero_width_yields` | 不进 `total`：永无槽，进分母只让比率失真 |
+| `direct` 有无 | 无 | 有（`CallResultTarget` 四种投递形状 + `dispatch`） | 无 | 有（`.resuming` payload） | 无（没槽的值不构成放置） |
 | 失败通道 | `abortCompilation`（ICE，未落盘/缺状态） | `decodeAirFailure("call-site")` 一族 | `abortCompilation("container slot in neither…")` | `decodeAirFailure("yield-*")` 一族 | `decodeAirFailure("spill-type")` |
 | `emitsNothing` 过滤 | 不需要（地址面） | **没有** | **没有** | **没有** | 有 |
 
@@ -80,8 +80,8 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
    `yield_direct`。三种表形状（`void` / `Air.Inst.Index` alloca / `Air.Inst.Index` dispatch /
    `u32` slot）混在 `SlotLayout`、`PlanTables`、`SpillPlan` 三个 struct 里。
 4. **零宽四条形状四种写法，理由分散。** 零宽 local 进帧（例外）；零宽 zcall / yield 走
-   `placeZeroWidthReads` + `zero_width_*`；零宽容器被 `hasRuntimeBits` 跳过；零宽 spill 计入
-   `total` 并落 `off_frame`。每条理由都在各自注释里，没有一处集中说明“这四条为什么不同”。
+   `placeZeroWidthReads` + `zero_width_*`；零宽容器被 `hasRuntimeBits` 跳过；零宽 spill 不进
+   `register-values.total`。每条理由都在各自注释里，没有一处集中说明“这四条为什么不同”。
 5. **`emitsNothing` 过滤在五站点不一致**（已在 `docs/open-issues.md` 在账）：spill /
    `placeReads` / `readerIsEmitted` 问，两个 z 结果判据不问。后果是多付帧字节，不是错值。
 6. **`live-across-suspend: kind=…` 四个生产者各手写一份。** `local`（`:8658`）、`z_inst`
@@ -92,8 +92,8 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
    `reportPlacementCounts` 的五类、`2026-11-04-placement-family.md` 的表是三份平行清单。
 8. **全仓没有一处类型表达“这五条是一个家族”。** `LocalAddress` 是 alloc 专属命名空间；
    `SpillPlan` 在文件前部（`analyzeSpills` 旁）、`CallResultTarget` 在中部（`deliveryPtr` 旁）、
-   `SlotLayout` 在后部。词汇是对的（`direct`/`stack`/`frame`/`off_frame` 三份文档一致），
-   但代码里没有共同所有者。
+   `SlotLayout` 在后部。词汇是对的（`direct`/`stack`/`frame` 三份文档一致），但代码里没有共同
+   所有者 —— 这一条已部分落地：帧槽现在有一个所有者词汇表 `FrameSlotSource`，帧组按它记账。
 
 ## 4. 判断与整理边界
 
@@ -119,6 +119,12 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 
 **明确不做（本次判断，不作为判据）**：不为五条路径引入统一的状态机或支配树；不改 `frames` 组秩、
 槽分配顺序、`redirectUses`/`emitSpills` 的发射顺序。
+
+**已落地的第一步**（帧组合并，先于上面三步）：`frame.spills` 并入 `frame.locals`，`locals` 组按
+`FrameSlotSource` 记账，`spills-placement` 事件改为比率行 `register-values`
+（`total` / `spilled` / `spilled_bytes`），`off_frame` 这个伪放置消失。它不改变任何放置判决、也不
+改变帧版式（append 序列与字段编号逐例不变），只是让第 1 步的分区干净：家族总数里不再有一类
+“没有槽的放置”。
 
 ## 5. 源码锚点
 

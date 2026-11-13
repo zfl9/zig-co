@@ -196,22 +196,29 @@ alloc 直接共用；`emitsNothing` 不一致只多付帧字节（已单独在�
 
 **修法**：分三步，判据不动。
 
-1. 给 `direct`／`stack`／`frame`（及 spill 的 `off_frame`）一个所有者的词汇表，让五类放置的
-   表成为它的实例，`reportPlacementCounts` 按它分类累加而不是手写五遍字节和。事件名与字段
-   不动（`check-log-schema.py` 锁着）。
+1. 给 `direct`／`stack`／`frame` 一个所有者的词汇表，让五类放置的表成为它的实例，
+   `reportPlacementCounts` 按它分类累加而不是手写五遍字节和。
 2. 每条路径一个决策对象，把“两张 map 谁 `contains` 谁”变成一次返回，形状对齐
    `LocalAddress.Placement`；注意 alloc 的答案是“storage 去哪”，值路径是“live range 被哪块
    存储覆盖”，共用词汇但不共用一个 enum。
 3. 四份 `live-across-suspend` 收成一个 helper（纯重构，schema 不变）。
+
+**已落地的前置**（帧组合并）：`frame.spills` 并入 `frame.locals`，`locals` 组按 `FrameSlotSource`
+记账，`spills-placement` 改为比率行 `register-values`（`total`／`spilled`／`spilled_bytes`），
+`off_frame` 这个伪放置消失。它不改放置判决、不改帧版式，只是让第 1 步的分区干净：家族总数里不再
+有一类“没有槽的放置”。
 
 **先决**：`emitsNothing` 过滤是否统一必须先定（上一条“方向要先定”）。它会决定统一后的 reader
 集合，先答再动结构，否则结构会把不一致固化进去。在账的 store 直投隐藏 use 组合同批处理更好：
 它的根因正是“per-instruction 的 codegen 事实被当成 per-operand 的读事实”，而第 2 步要给
 per-operand 的判断一个落点。
 
-**验收**：全量语料的七个 placement 事件逐字段与改前完全一致（结构改动不得改变任何计数）；
+**验收**：全量语料里 `alloc-placement` / `call-result-placement` / `value-container-placement` /
+`resume-value-placement` / `loop-switch-placement` 逐字段与改前完全一致（结构改动不得改变任何
+计数），`locals-placement` 的 `frame` 增加量恰好等于 `register-values.spilled`，`frame-bytes` 的
+`locals` 增加量恰好等于 `register-values.spilled_bytes`，`total`／`align` 逐例不变；
 `run-tests` / `run-reject` / `run-unit` / `gates` 全绿；`perf-baseline.md` 不新增读数行。
-整理前后各留一份 `locals-placement` / `spills-placement` 的全量汇总用于逐字段对账。
+整理前后各留一份 `locals-placement` / `register-values` 的全量汇总用于逐字段对账。
 
 **参考**：`docs/discussions/2026-11-13-placement-family-ownership.md` §1–§4；
 `docs/discussions/2026-11-04-placement-family.md`（家族分类与计数等式）；
@@ -219,15 +226,16 @@ per-operand 的判断一个落点。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `decce64ada9158cd61ead6e1c79b901095ea2c9a69e00cf2b451089ce4fe794a`
+指纹 `a9d144e687b1b437a285b95f51d4bd7ac69af09332f9d173be86d1f081fe3508`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-13）：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` Debug
-**685/685 PASS**（批量 unit）；`./work/run-unit.sh` **84/84**；`./work/run-reject.sh`
-**100/100 REJECT**；`./work/gates.sh` **42/42 pass / 0 red / 0 skip**；`./work/run-probe.sh`
-**11/12**（唯一 CRASH 是 `tests-probe/void-switch-plain.zig`：零位 loop-switch 操作数在普通函数里
-本来就致命，它是对照而不是回归）；`tests-bug/` 空。ReleaseSafe／ReleaseFast／ReleaseSmall
-**未在本指纹复跑**，不隐含通过。
+本指纹上的读数（2026-11-14）：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` Debug
+**685/685 PASS**（批量 unit）、ReleaseSafe **685/685**、ReleaseFast **684/685**
+（`resume-after-done-panics` 是 safety-only 用例，与既登记一致）；`./work/run-unit.sh`
+**84/84**；`./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh`
+**42/42 pass / 0 red / 0 skip**；`./work/run-probe.sh` **11/12**（唯一 CRASH 是
+`tests-probe/void-switch-plain.zig`：零位 loop-switch 操作数在普通函数里本来就致命，它是对照而不是
+回归）；`tests-bug/` 空。ReleaseSmall **未在本指纹复跑**，不隐含通过。
 
 本指纹上新增的两个钉子把直投 store 的准入从两侧钉住：`tests/zcall-store-delivery-global-target.zig`
 （interned 常量地址 ⇒ `direct=1`）与 `…-threadlocal-target.zig`（`threadlocal` ⇒ `direct=0 stack=1`），

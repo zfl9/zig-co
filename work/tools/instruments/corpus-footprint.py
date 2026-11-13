@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 FRAME = re.compile(
-    r"frame-bytes: pc=\d+ params=\d+ locals=\d+ spills=\d+ child=\d+ total=(\d+) align=(\d+)"
+    r"frame-bytes: pc=\d+ params=\d+ locals=\d+ child=\d+ total=(\d+) align=(\d+)"
 )
 
 

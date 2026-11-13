@@ -3,8 +3,8 @@
 
 Frame minimization needs to know which group of the frame spends the bytes: the parameters are
 written by the caller into the callee frame (and read back by the callee), so they are not
-removable without an ABI change, while the locals, the spills region and the child
-region come from decisions the lowering makes. The lowering prints one line per frame
+removable without an ABI change, while the locals and the child region come from decisions the
+lowering makes. The lowering prints one line per frame
 (`frame-bytes: pc=... params=... ... total=...`), so this tool turns a run's per-case
 compile logs into group totals, per-group shares and the worst frames.
 
@@ -23,25 +23,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 LINE_RE = re.compile(
-    r"frame-bytes: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) total=(\d+) "
-    r"align=(\d+)"
+    r"frame-bytes: pc=(\d+) params=(\d+) locals=(\d+) child=(\d+) total=(\d+) align=(\d+)"
 )
-GROUPS = ("pc", "params", "locals", "spills", "child")
+GROUPS = ("pc", "params", "locals", "child")
 # Padding is attributed to the group whose first field follows it, plus the frame's own tail. The
 # two are different currencies in a layout change: field alignment inside a group, the alignment of
 # the next group's first field, and the frame-level rounding at the end.
 PADDING_RE = re.compile(
-    r"frame-padding: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) tail=(\d+)"
+    r"frame-padding: pc=(\d+) params=(\d+) locals=(\d+) child=(\d+) tail=(\d+)"
 )
 PADDING_PARTS = (*GROUPS, "tail")
 LIVE_ACROSS_SUSPEND_RE = re.compile(r"live-across-suspend: kind=(\w+)")
 PROMOTION_RE = re.compile(r"local-promotion: reason=(\w+)")
-# The on-demand spill ratio. A definition whose uses all stay in its own segment never gets a
-# frame slot, so the gap between the two numbers is what the linear test keeps in registers.
-SPILL_RE = re.compile(r"spills-placement: total=(\d+) frame=(\d+) off_frame=\d+ frame_bytes=\d+")
-# The same question for the locals group: call results, containers, allocs, resume values and
-# loop-switch operands that asked for a slot against the ones that took a frame slot. The gap is
-# direct delivery or an entry-zone stack slot.
+# The on-demand spill ratio. A register value whose uses all stay in its own segment never gets a
+# frame slot, so the gap between the two numbers is what the reachability test keeps in registers.
+SPILL_RE = re.compile(r"register-values: total=(\d+) spilled=(\d+) spilled_bytes=(\d+)")
+# The same question for the locals group: call results, containers, allocs, resume values, spilled
+# register values and loop-switch operands that asked for a slot against the ones that took a frame
+# slot. The gap is direct delivery or an entry-zone stack slot.
 LOCALS_PLACEMENT_RE = re.compile(
     r"locals-placement: total=(\d+) direct=\d+ stack=\d+ frame=(\d+) "
     r"direct_bytes=\d+ stack_bytes=\d+ frame_bytes=(\d+) frame_slots=(\d+) "
@@ -76,6 +75,7 @@ def main() -> int:
     promoted: dict[str, list[int]] = {}
     spill_total = 0
     spill_slots = 0
+    spill_bytes = 0
     spill_lines = 0
     spill_cases = 0
     local_total = 0
@@ -124,6 +124,7 @@ def main() -> int:
             if match is not None:
                 spill_total += int(match.group(1))
                 spill_slots += int(match.group(2))
+                spill_bytes += int(match.group(3))
                 spill_lines += 1
                 case_spills += 1
             match = PADDING_RE.search(line)
@@ -188,7 +189,7 @@ def main() -> int:
             sys.exit(f"local counts: {placed_locals} slot(s) over {local_total} total value(s)")
         off_frame = local_total - placed_locals
         share = 100 * placed_locals / local_total
-        print("\nlocals placement (call results, containers, allocs, resume values, switch operands):")
+        print("\nlocals placement (call results, containers, allocs, resume values, spilled values, switch operands):")
         print(f"{'total':>12} {local_total:>8}")
         print(f"{'frame':>12} {placed_locals:>8} ({share:.1f}% of total)")
         print(f"{'off frame':>12} {off_frame:>8} ({100 - share:.1f}%)")
@@ -209,12 +210,12 @@ def main() -> int:
 
     if spill_lines:
         if spill_slots > spill_total:
-            sys.exit(f"spill counts: {spill_slots} slot(s) over {spill_total} total value(s)")
+            sys.exit(f"register values: {spill_slots} slot(s) over {spill_total} total value(s)")
         kept = spill_total - spill_slots
         share = 100 * kept / spill_total
-        print("\nspills placement (bodies that offered register-value definitions):")
+        print("\nregister values (bodies that offered register-value definitions):")
         print(f"{'total':>12} {spill_total:>8}")
-        print(f"{'frame':>12} {spill_slots:>8} ({100 - share:.1f}% of total)")
+        print(f"{'spilled':>12} {spill_slots:>8} ({100 - share:.1f}% of total, {spill_bytes} B in frame slots)")
         print(f"{'in register':>12} {kept:>8} ({share:.1f}%)")
         print(f"  over {spill_lines} planned body(ies) in {spill_cases} case(s); a slot is one frame field")
 

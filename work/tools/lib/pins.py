@@ -132,7 +132,7 @@ def sum_event_fields(text: str, pattern: re.Pattern[str], groups: int) -> tuple[
 
 
 def count_event_subjects(text: str, pattern: re.Pattern[str]) -> tuple[dict[str, int], bool]:
-    """Count an event line that names its subject in the first group, e.g. `kind=spill`.
+    """Count an event line that names its subject in the first group, e.g. `kind=register_value`.
 
     The name is data, not a fixed field list: a rule may report more kinds than the gate asserts on,
     and a refactor may move a hit between cases as long as every kind is still reached somewhere.

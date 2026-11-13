@@ -302,10 +302,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   的体树结论（体/挂起点数、是否 loop body、完整性及其原因/自审结果）。
 - `drive-expansion-failures: failed_expansions=...` —— drive 展开循环里展开失败、留给 unlowered
   报告的 z 指令数；不写成 `failure:` 记录。
-- `frame-bytes: pc= params= locals= spills= child= total= align=...` —— 帧字节计数
+- `frame-bytes: pc= params= locals= child= total= align=...` —— 帧字节计数
   （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
   帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。
-- `frame-padding: pc= params= locals= spills= child= tail=...` —— 每个分组的 padding。
+- `frame-padding: pc= params= locals= child= tail=...` —— 每个分组的 padding。
 - `param-root-set: container=... reader=... roots=... entry=... placement=...` —— 每个有容器的
   同 drive 环形参 reader 一行：`roots` 是 drive 入口根集合的大小（2 表示多根），`entry` 表示
   单根是否首驱入口，`placement` 是 `preheader` 或 `prologue`。它同时是放置判定的诊断和
@@ -317,25 +317,26 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `zfn-param-load` 门的 `cleanup-entry` pin 钉落点。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` / `loop-switch` 没有 `direct`，
-  `resume-value` 没有 `stack`，`spills` 只分 `frame` / `off_frame`），各放置计数之和等于 `total`。
-  发射条件相同：七个事件都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是"带该事件的
-  体"而不是"所有体"。每个 body 的打印顺序是 `alloc` → `call-result` → `value-container` →
-  `resume-value` → `loop-switch` → `locals` → `spills` → `frame-bytes` → `frame-padding`。
+  `resume-value` 没有 `stack`），各放置计数之和等于 `total`。
+  发射条件：五个逐类事件与 `locals` 都只在覆盖至少一个值时发 —— 行缺席就是零，聚合工具的分母因此是
+  "带该事件的体"而不是"所有体"；`register-values` 的分母非零就发（`spilled` 可以是 0）。每个 body
+  的打印顺序是 `alloc` → `call-result` → `value-container` → `resume-value` → `loop-switch` →
+  `locals` → `register-values` → `frame-bytes` → `frame-padding`。
 - placement 行不带 `func=`：这一块的归属是它**之后最近的一条** `emit: func=N`，不是上一行
   `plan:`（那行在分析阶段打印，与块不邻接）。`frame-padding` 与 `emit:` 之间还会出现发射期诊断
   （`live-across-suspend`、`spill-rewrite`、`rewrite-unmodeled`），按函数统计放置时只能顺着
   `emit:` 认领。
 - 字段顺序是消费者契约而不是排版：`check-placement-reach.py` 钉它读的放置计数（`call-result`
   的 `direct` / `stack` / `frame`、`value-container` 的 `stack` / `frame`、`resume-value` 的
-  `direct` / `frame`）与 `call-result` / `loop-switch` 的字节尾；`frame-bytes.py` 钉 `locals` /
-  `spills` 的整条尾巴，改坏这两个形状不会报错，只会让对应的聚合段空掉。在行中间插字段是破坏性
-  变更，末尾追加不是。
+  `direct` / `frame`）与 `call-result` / `loop-switch` 的字节尾；`frame-bytes.py` 钉 `locals`
+  的整条尾巴，改坏这个形状不会报错，只会让对应的聚合段空掉。在行中间插字段是破坏性变更，末尾追加不是。
 - `locals-placement: total=... direct=... stack=... frame=...
   direct_bytes=... stack_bytes=... frame_bytes=... frame_slots=... max_slot_bytes=...` ——
-  每个落成的体上，申请过局部存储的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数）
-  按放置分成 direct / stack / frame 三档，外加该帧自己的局部字段数、帧字节与最大槽字节。
-  `frame` 必须等于 `frame_slots`：在计数范围之外塞进去的槽，否则会读成"全覆盖"。
-  `frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。
+  每个落成的体上，申请过局部存储的值（调用结果、值容器、alloc、resume 值、loop-switch 操作数、
+  被 spill 的寄存器值）按放置分成 direct / stack / frame 三档，外加该帧自己的局部字段数、帧字节与
+  最大槽字节。`frame` 就是**整个 `locals` 组**：该帧每个局部字段都有唯一的产出判决
+  （`FrameSlotSource`），所以 `frame == frame_slots` 是构造上的等式，不是需要两处对齐的巧合；源码里
+  有 `alwaysAssert` 钉住它。`frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。
   `work/tools/instruments/frame-bytes.py` 聚合这行，两处对不上就退出。
 - `alloc-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   每个落成的帧上，`.alloc` 局部（用户 `var` 与编译器生成的局部）的放置：留在原生栈的进 `stack`，
@@ -347,11 +348,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   操作数字节和（`total_bytes - stack_bytes`）；今天 `frame`/`frame_bytes` 恒为 0。这是从 operand
   集合与 stack 表推导的防回退读数，不是硬编码常量：若操作数拿不到 alloca，它会出现在 `frame` 里，
   `placement-reach` 门会失败。`total` 不含零宽操作数。
-- `spills-placement: total=... frame=... off_frame=... frame_bytes=...` ——
-  每个落成的帧上，发射顺序提供了多少个寄存器值定义（`total`）、其中多少个实际拿到帧槽
-  （`frame`）；`off_frame` 是同 segment 留寄存器或不占槽的零宽定义，`frame_bytes` 是实际
-  槽的字节和。`work/tools/instruments/frame-bytes.py` 聚合比率。这行记在**落槽**的地方，不记在分析跑的地方：计划重建会用同样的集合重跑一遍分析，记在那里
-  会把同一个体数两次。
+- `register-values: total=... spilled=... spilled_bytes=...` ——
+  每个落成的帧上，发射顺序提供了多少个**有运行期位**的寄存器值定义（`total`，零宽定义不在分母里：
+  它永远拿不到槽）、其中多少个实际拿到帧槽（`spilled`）、这些槽的字节和（`spilled_bytes`）。
+  `total - spilled` 是同 segment 留寄存器的那些，所以这是槽位复用问题的比率。
+  `work/tools/instruments/frame-bytes.py` 聚合比率。这行记在**落槽**的地方，不记在分析跑的地方：
+  计划重建会用同样的集合重跑一遍分析，记在那里会把同一个体数两次。
+  它不叫 `-placement`：分母里有大量值根本没有被放置，把它们算成一种放置是范畴错误；这条行回答的是
+  "寄存器值里有多少被 spill"，而 `spilled` 正是施加在寄存器值上的那个动作。
 - `call-result-placement: total=... direct=... stack=... frame=...
   direct_bytes=... stack_bytes=... frame_bytes=...` /
   `value-container-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` /
@@ -363,7 +367,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/tools/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是它**活在哪**
-  （`z_inst` 槽／`container`／`spill`／`local`）。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
+  （`z_inst` 槽／`container`／`register_value`／`local`）。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
   就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。这行只在**发射序看不出的那一种**上打：
   读在挂起之前写下、而环回把它带到挂起之后再跑一次。其余跨挂起由位置本身就能读出，不必再记一行。
   判定用的是同一张图（`SuspensionGraph`），提升理由因此只有一个 `crosses_suspend`——理由名说判据，

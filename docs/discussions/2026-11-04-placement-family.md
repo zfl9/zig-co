@@ -1,4 +1,4 @@
-# placement 家族：五类局部值放置与 spills
+# placement 家族：五类局部值放置与寄存器值 spill
 
 > **判据已更新（2026-11-09）**：`loop-carried`／`useIsLoopCarried` 与段号比较已退役；
 > 跨挂起问题由 `SuspensionGraph.classifySuspendCrossing` 回答。设计记录见
@@ -16,15 +16,16 @@
 ## 1. 家族全图
 
 `placement` 回答的是“一个值在生产者与消费者之间放在哪”，判据是**取能覆盖这个值 live range
-的最小存储**。lowering 用七个日志事件报告 placement：
+的最小存储**。lowering 用六个日志事件报告 placement，外加一条比率行：
 
 - 五类值由 `locals-placement` 聚合：`alloc`、`call-result`、`value-container`、`resume-value`、
   `loop-switch`。
-- `spills-placement` 是值级放置的另一类，**不属于** `locals-placement`，也**不属于**
-  `FrameLayout` 的 `locals` 组；它有自己的 `spills` 帧组。
-- `FrameLayout` 的 `locals` 组只装五类中落到 `frame` 的槽。`loop-switch` 的 `stack` 在 entry zone，
-  不在该组；`spills` 是独立组。因此 `locals-placement.total` 不是帧组大小，`spills` 也不在这个
-  总数里。
+- `register-values` 不是放置事件：它回答“发射顺序提供的寄存器值里有多少被 spill”，分母里大量值
+  根本没有被放置。被 spill 的那些**就在** `FrameLayout` 的 `locals` 组里，与提升进来的 `alloc`
+  同组同秩（`FrameSlotSource.register_value`）；帧里没有独立的 `spills` 组。
+- `FrameLayout` 的 `locals` 组装所有落到 `frame` 的槽 —— 五类的 `frame` 加上 `register_values.spilled`。
+  `loop-switch` 的 `stack` 在 entry zone，不在该组。因此 `locals-placement.frame` **就是**帧组大小，
+  `frame_slots` 是它的别称而不是另一个数。
 
 | 事件 | `total` 覆盖 | 计数取值 | 实际存储 |
 |---|---|---|---|
@@ -33,8 +34,8 @@
 | `value-container-placement` | 所有有运行期位的 `block` / `loop` / `inline_block` 结果容器 | `stack` / `frame` | `stack`：entry-zone alloca；`frame`：`locals` 槽 |
 | `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 `.resuming` payload；`frame`：`locals` 槽 |
 | `loop-switch-placement` | 非零宽 `loop_switch_br` 操作数 | `stack` / `frame`（派生） | `stack`：entry-zone alloca；`frame` 是防回退字段，今天恒 0 |
-| `locals-placement` | 上述五类值之和 | `direct` / `stack` / `frame` | 聚合计数；`frame` 对应 `locals` 组字段 |
-| `spills-placement` | 发射顺序中的寄存器值定义 | `frame` / `off_frame` | `frame`：`spills` 槽；`off_frame`：不占槽（同 segment 留寄存器或零宽定义） |
+| `locals-placement` | 上述五类值之和，加上被 spill 的寄存器值 | `direct` / `stack` / `frame` | 聚合计数；`frame` 就是 `locals` 组的全部字段 |
+| `register-values` | 有运行期位的寄存器值定义 | `spilled` / 其余（`total - spilled`） | `spilled`：`locals` 组的槽；其余同 segment 留寄存器 |
 
 所有 `*_bytes` 都是**承载值的类型字节和**，不是槽的内存开销（对齐、padding、帧头都不在内）。
 帧分组自己的字节与 padding 由 `frame-bytes` / `frame-padding` 报告。
@@ -51,7 +52,7 @@ segment 内完成这次创建/驱动，不切 segment。
 | `direct` | 生产者直接写进消费者自己的最终位置，不额外分配槽 | 不适用：不额外分配槽 |
 | `stack` | 原生栈上的存储，只在当前 segment 有效 | 否 |
 | `frame` | 任务帧里的槽，跟任务一起存活 | 是 |
-| `off_frame` | 不是放置：`spills-placement` 中“没有槽”的计数 | 不适用 |
+| （留寄存器） | 不是放置：`register-values` 中“没有槽”的那些值不构成任何存储 | 不适用 |
 
 `stack` 不一定是同一种 alloca：
 
@@ -301,32 +302,35 @@ zfn spill_example(v: u32) u32 {
 }
 ```
 
-`doubled` 是普通值（不是 `var`，也不是 `zcall` 结果），读跨过了 `@yield`，所以进 `spills` 槽。
-如果读还在产生它的 segment 里，它留在寄存器里，不分配任何槽。
+`doubled` 是普通值（不是 `var`，也不是 `zcall` 结果），读跨过了 `@yield`，所以在 `locals` 组里
+拿一个槽。如果读还在产生它的 segment 里，它留在寄存器里，不分配任何槽。
 
-### `spills-placement` 的读法
+### `register-values` 的读法
 
 ```text
-spills-placement: total=<值定义> frame=<槽位> off_frame=<未落槽> frame_bytes=<槽字节>
+register-values: total=<值定义> spilled=<槽位> spilled_bytes=<槽字节>
 ```
 
-- `total` 是发射顺序提供的**寄存器值定义**总数（`isRegisterValue`），不是“spill 候选数”。
-  它包含没有读者的定义，也包含零宽定义。
-- `frame` 是实际拿到 `spills` 槽的非零宽定义数。
-- `off_frame = total - frame` 是同 segment 留寄存器、没有读者的定义，以及不占槽的零宽定义。
-  它是“没有槽”的计数，不是一种放置。
-- `frame_bytes` 是这些槽承载的类型的字节和。
+- `total` 是发射顺序提供的**有运行期位的寄存器值定义**数（`isRegisterValue` 且
+  `hasRuntimeBits`），不是“spill 候选数”。它包含没有读者的定义；零宽定义不在分母里，因为它
+  永远拿不到槽，留在里面只会让比率失真。
+- `spilled` 是实际拿到 `locals` 槽的定义数。
+- `total - spilled` 是同 segment 留寄存器的那些 —— “没有槽”的计数，不是一种放置。
+- `spilled_bytes` 是这些槽承载的类型的字节和。
 
 这行记在**落槽**的地方，不记在 `analyzeSpills` 里：计划重建会用同样的集合重跑分析，记在那里会
 把同一个体数两次。
 
+它不叫 `register-values-placement`：分母里大量值根本没有被放置，把它们算成一种放置是范畴错误。
+`spilled` 是施加在寄存器值上的动作，事件名点的就是这个动作。
+
 ### 为什么没有 direct / stack
 
-`spills` 的两种结局只有“有槽”和“没槽”。没有槽时值就留在寄存器里，根本不存在 direct 写入或
+寄存器值的两种结局只有“有槽”和“没槽”。没有槽时值就留在寄存器里，根本不存在 direct 写入或
 entry-zone alloca 这种存储；所以它不像 `call-result` 那样有 `direct` / `stack` 两档。它也没有
 地址，`address_escape` 那类判据不适用；规则集比 local promotion 小，只看更晚的挂起点。
 
-### 与 `locals` 的分工
+### 与 promotion / 投递放置的分工
 
 三者不要互相解释：
 
@@ -334,10 +338,11 @@ entry-zone alloca 这种存储；所以它不像 `call-result` 那样有 `direct
 |---|---|---|
 | `var` 局部跨挂起或地址被发布 | promotion | `locals` 组的槽 |
 | `zcall` 结果跨挂起 | call-result placement | `locals` 组的槽 |
-| 普通寄存器值跨挂起 | spill | `spills` 组的槽 |
+| 普通寄存器值跨挂起 | spill | `locals` 组的槽 |
 
-`spills` 是独立的帧组，组秩在 `locals` 之后；它不放进 `locals-placement` 的聚合，也不计入
-`FrameLayout` 的 `locals` 组。
+三者在帧里是**同一组**：一个槽有没有、装什么类型，与“哪个分析把它放进来”无关，而后者是放置
+的属性不是版式的属性。区分它们的唯一载体是 `FrameLayout.local_sources`（一个槽一条
+`FrameSlotSource`），计数事件从这张表而不是各自再数一遍，所以组内不可能藏一个没有名字的槽。
 
 **两侧默认值相反不是风格差异。** local 的引用集是**开放**的：存储的后续读者可以完全不以这条
 `alloc` 为操作数（`p = &x; yield; p.*` 里 `p.*` 只提到 `p`），所以判据只能在地址离开分析视野的
@@ -354,6 +359,7 @@ locals-placement.total
   + value-container-placement.total
   + resume-value-placement.total
   + loop-switch-placement.total
+  + register-values.spilled
 ```
 
 按放置拆开：
@@ -365,6 +371,7 @@ locals-placement.stack  = alloc.stack + call-result.stack
 locals-placement.frame  = alloc.frame + call-result.frame
                         + value-container.frame + resume-value.frame
                         + loop-switch.frame
+                        + register-values.spilled
 ```
 
 每个类别只拥有其子集：`alloc` 没有 direct，`value-container` 没有 direct，`resume-value` 没有
@@ -372,15 +379,19 @@ stack，`loop-switch` 只有 stack。
 
 `locals-placement` 与帧布局的关系：
 
-- `frame` 必须等于 `frame_slots`。`loop-switch.frame` 是为回退可见而保留的派生字段，今天恒 0；
-  它一旦非零，`frame` 会大于 `frame_slots`，`frame-bytes.py` 会报错，`placement-reach` 也会钉
-  `loop-switch` 的零值。
+- `frame == frame_slots` 是**构造上的等式**，不是两处对齐的巧合：`frame` 数的是
+  `FrameLayout.local_sources`，而那张表一个槽一条，`assertLayout` 钉死它等于组内字段数。源码里的
+  `alwaysAssert` 和仪器里的外部对账都只是把这条等式再说一遍。
+  `loop-switch.frame` 仍是为回退可见而保留的派生字段，今天恒 0；它一旦非零，说明操作数拿不到
+  entry-zone alloca，`placement-reach` 会钉住。
 - `frame_bytes` 是 `frame-bytes: locals=` 的字段字节和，不是整个帧的大小；`max_slot_bytes` 是其中
   最大的槽，`frame_bytes - max_slot_bytes` 是槽位复用的上界。
-- `spills` 不参与上面两条：`spills-placement.frame` 对应 `spills` 组字段数，`spills-placement.frame_bytes`
-  对应 `frame-bytes: spills=` 的字段字节和。
+- 被 spill 的寄存器值就在这个 `frame_bytes` 里：`register-values.spilled_bytes` 是它的一个子集，
+  单独报是为了保住“跨挂起停车花了多少字节”这个成本读数（合并进 `locals` 之后，`frame-bytes` 的
+  分组不再能把它分出来）。
 
-读数时还要注意事件发射条件：七个 placement 事件都只在至少覆盖一个值时发，行缺席按零读；
+读数时还要注意事件发射条件：六个 placement 事件只在该事件至少覆盖一个值时发，行缺席按零读；
+`register-values` 的分母非零就发（`spilled` 可以是 0）；
 聚合工具的分母因此是“带该事件的体”而不是“所有体”。逐例日志归属与字段顺序见
 `docs/failure-handling.md`。
 
@@ -390,7 +401,7 @@ stack，`loop-switch` 只有 stack。
 
 - 零宽 `zcall` 结果不进入 `call-result-placement`；零宽 `@yield` 不进入 `resume-value-placement`；
   零宽容器不建槽；零宽 `loop-switch` 操作数不计数。
-- `spills-placement.total` 仍会把零宽寄存器值定义算进去，但它拿不到槽，落在 `off_frame`。
+- 零宽寄存器值定义不进 `register-values.total`：它永远拿不到槽，算进分母只会让比率失真。
 - `alloc` 是例外：零宽 local 仍保留帧槽，因为地址本身是可观察的，`@intFromPtr(&x)` 必须跨挂起
   保持稳定。
 
@@ -398,13 +409,15 @@ stack，`loop-switch` 只有 stack。
 
 - `PlanTables.collectSites` / `PlanTables.collectStorage`：收集 call result、value container、
   alloc、yield resume value、loop-switch operand。
-- `SlotLayout.init`：实际决定 `stack` / `frame`；append 每个类别的槽，最后打印 `spills-placement`。
-- `FrameLayout.appendLocalSlot` / `appendSpillSlot`：`locals` 与 `spills` 两个帧组的槽分配。
+- `SlotLayout.init`：实际决定 `stack` / `frame`；append 每个类别的槽（每个都带
+  `FrameSlotSource`），最后打印 `register-values`。
+- `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSourceTallies`：`locals` 组的槽分配，
+  以及每个槽由哪个判决产出。
 - `CallResultTarget` / `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`：direct 的四种交付目标与类型/volatile
   检查。
 - `LocalAddress.decidePlacement` / `LocalAddress.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `valueContainerReadsStayInSegment` / `zInstResultReadsStayInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
 - `analyzeSpills` / `SpillPlan`：spill 集合与 `total_count` 分母。
-- `reportPlacementCounts` / `reportFrameBytes`：五类计数、`locals-placement` 聚合与帧字节分解的
-  打印处。
+- `reportPlacementCounts` / `reportFrameBytes`：五类计数、`locals-placement` 聚合、`register-values`
+  比率与帧字节分解的打印处。

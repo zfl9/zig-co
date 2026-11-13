@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Check that the crossings no linear reading can see stay reachable, for spill sets, z instruction
-slots, container slots and allocs.
+"""Check that the crossings no linear reading can see stay reachable, for register-value slots, z
+instruction slots, container slots and allocs.
 
 Every placement rule asks the emitted control-flow graph whether a suspend point stands between a
 definition and a read. Most crossings sit between the two in emission order, and a linear reading of
 the emission order finds those. One shape it cannot: the read is written down *before* the suspension,
 and the loop is what carries it around to execute again on the far side. That shape is what costs the
 frame, and each site names it in a `live-across-suspend: kind=...` line when it decides on one: a
-definition that needs a spill slot, a z instruction result that cannot stay in its segment, a
+register value that needs a slot, a z instruction result that cannot stay in its segment, a
 container slot that has to leave the stack, and an alloc that is promoted (the promotion reason
 `crosses_suspend` names the criterion itself).
 
@@ -21,8 +21,8 @@ refactor may move a hit from one case to another as long as every kind is still 
 `tests/z-inst-slot-loop-carried.zig` reaches the z instruction slot (the one kind with a single pin,
 since the z instruction slot only exists for a value a loop carries),
 `tests/while-let-loop-suspend.zig` and `tests/control-loop-continue-label.zig` reach the container
-slot, and `tests/loop-switch-stack-placement.zig` reaches the spill set: a value read on the
-re-dispatch path after a case body suspended.
+slot, and `tests/loop-switch-stack-placement.zig` reaches the register-value slot: a value read on
+the re-dispatch path after a case body suspended.
 
 `live-across-suspend` is the count event; `crosses_suspend` is the promotion reason that names the
 criterion whichever shape reached it. The two share no spelling, so `grep live-across-suspend` and
@@ -59,7 +59,7 @@ CASES = (
     "loop-switch-stack-placement",
 )
 RUN_ROOT = "work/log/gate-live-across-suspend-reach"
-COUNT_KINDS = ("z_inst", "container", "spill", "local")
+COUNT_KINDS = ("z_inst", "container", "register_value", "local")
 CROSSES_REASON = "crosses_suspend"
 SUSPEND_LINE = re.compile(r"live-across-suspend: kind=(\w+) ")
 PROMOTION_LINE = re.compile(r"local-promotion: reason=(\w+)")

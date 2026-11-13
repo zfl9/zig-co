@@ -1477,12 +1477,45 @@ fn pcSlotType(suspend_point_count: usize) Type {
     return Type.fromInterned(.u32_type);
 }
 
+/// Why a frame slot exists: the analysis that placed the value into the locals group. Every slot
+/// after the parameters is one of these, so the group's field count is the sum of the six counts and
+/// nothing can occupy a slot without naming which decision asked for it.
+///
+/// The members answer "whose storage is this", not "what made it need the frame". Two of them --
+/// `alloc` and `register_value` -- can both be described as "does not survive a suspension on the
+/// stack", but they are different analyses with different evidence (an address-derivation closure
+/// over one local, a data-flow test over one definition and its readers), so they are different
+/// slots to the reader who is asked which rule costs what.
+const FrameSlotSource = enum {
+    /// A `.alloc` local the promotion decision moved out of the native stack.
+    alloc,
+    /// A `zcall` result the delivery could not keep in the caller's own location.
+    call_result,
+    /// A `@yield` resume value read after a further suspension, filled by the resume value save.
+    resume_value,
+    /// A value-carrying container (`block`/`loop`/`inline_block`) whose delivery and reads do not
+    /// share one segment.
+    value_container,
+    /// The operand a `loop_switch_br` carries across its back edge, when the entry-zone alloca the
+    /// layout issues for it is not enough.
+    loop_switch,
+    /// A register value whose definition and a read are separated by a suspension, so it parks in
+    /// its slot where it is defined and reloads at every read (see `SpillPlan`).
+    register_value,
+};
+
 /// Frame layout builder. A frame is a tuple whose field order is the contract every body kind
 /// shares: the program counter first, the user parameters next, then the locals (frame-resident
-/// local storage: promoted `alloc`s and the temporaries that need a home across a suspension), then
-/// the spills (val-spills, loop crossings) and finally the child union.
+/// local storage: promoted `alloc`s and the temporaries that need a home across a suspension) and
+/// finally the child union.
 /// Callers hand in the slot sets, so a layout stays a pure function of those sets instead of
 /// tracking the shape of the body that asked for it.
+///
+/// Every slot in the locals group is named by the decision that asked for it, never by the reason
+/// it needed the frame (see `FrameSlotSource`). A promoted `alloc` and a spilled register value are
+/// the same kind of field here -- storage that has to outlive a suspension -- so they share one
+/// group and one rank; what separates them is which analysis placed them, and that is a property of
+/// the placement, not of the layout.
 ///
 /// Role discipline: appends must follow the canonical group order above; a group may be
 /// absent but the order never moves backwards (debug-checked). The accessors below answer
@@ -1492,9 +1525,8 @@ fn pcSlotType(suspend_point_count: usize) Type {
 /// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because every site
 /// addresses the parameter section by slot position (`FrameLayout.param_base + slot_pos`), so those
 /// two are pinned; every group after them is reached through a recorded field index, so their
-/// order is free. What is left reads as identity, inputs, the locals the pass keeps in the frame,
-/// the parking slots it adds for values that cross a suspension, and the child frame a callee
-/// writes into.
+/// order is free. What is left reads as identity, inputs, the storage the pass keeps in the frame,
+/// and the child frame a callee writes into.
 const FrameLayout = struct {
     /// Field index of the program counter: the one frame field every body kind addresses directly.
     const pc: usize = 0;
@@ -1509,25 +1541,30 @@ const FrameLayout = struct {
     /// its own type asks for; anything else is a promise above that, which the layout keeps as a
     /// floor. Nothing records a declaration the slot type already satisfies: see `requireSlotAlign`.
     aligns: std.ArrayListUnmanaged(InternPool.Alignment) = .empty,
+    /// The decision that asked for each locals-group slot, aligned with `types[local_start..]`.
+    /// Recording it is what makes "the group's fields are exactly the placed values" a computable
+    /// statement: `reportPlacementCounts` counts this list and compares the result with the tables
+    /// that produced the placements, so a slot appended outside a counted placement fails instead of
+    /// reading as full coverage.
+    local_sources: std.ArrayListUnmanaged(FrameSlotSource) = .empty,
     // Group starts; only meaningful for groups the caller appended (see the has_ flags).
     // param_start/param_count stay total: the locals always start right after them, so an
     // empty locals group still has a well-defined base (empty groups occupy zero width).
     param_start: u32 = 0,
     param_count: u32 = 0,
     local_start: u32 = 0,
-    spill_start: u32 = 0,
     child_start: u32 = 0,
     has_locals: bool = false,
-    has_spills: bool = false,
     has_child: bool = false,
-    // Highest group rank appended so far (pc = 0, params = 1, locals = 2, spills = 3,
-    // child = 4); later appends must not move backwards.
+    // Highest group rank appended so far (pc = 0, params = 1, locals = 2, child = 3); later
+    // appends must not move backwards.
     group_rank: u8 = 0,
 
     fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
         self.types.deinit(gpa);
         self.values.deinit(gpa);
         self.aligns.deinit(gpa);
+        self.local_sources.deinit(gpa);
     }
 
     fn advance(self: *FrameLayout, rank: u8) void {
@@ -1578,32 +1615,34 @@ const FrameLayout = struct {
 
     /// Append a slot to the locals group: frame-resident local storage, meaning every cell whose
     /// identity has to outlive a suspension -- a promoted `alloc`, a call result, a container
-    /// result, a loop-switch operand, a yield resume value. The name covers compiler temporaries
-    /// as well as source `var`s, the same way `params` covers only the parameters that need a slot
-    /// and `spills` only the values that were spilled.
-    fn appendLocalSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+    /// result, a loop-switch operand, a yield resume value, a spilled register value. The name
+    /// covers compiler temporaries as well as source `var`s, the same way `params` covers only the
+    /// parameters that need a slot.
+    ///
+    /// `source` names the decision that asked for the slot; the layout does not branch on it. It is
+    /// the argument rather than a comment because the counts and the instrument both read the group
+    /// as a partition, and a partition whose members are unnamed cannot be reconciled with the
+    /// events that report them.
+    fn appendLocalSlot(
+        self: *FrameLayout,
+        gpa: std.mem.Allocator,
+        ty: InternPool.Index,
+        source: FrameSlotSource,
+    ) !u32 {
         self.advance(2);
         if (!self.has_locals) {
             self.local_start = @intCast(self.types.items.len);
             self.has_locals = true;
         }
+        try self.local_sources.append(gpa, source);
         return self.appendSlot(gpa, ty);
     }
 
     fn appendChildSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
-        self.advance(4);
+        self.advance(3);
         alwaysAssert(!self.has_child, "frame layout appends one child slot", .{});
         self.child_start = @intCast(self.types.items.len);
         self.has_child = true;
-        return self.appendSlot(gpa, ty);
-    }
-
-    fn appendSpillSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
-        self.advance(3);
-        if (!self.has_spills) {
-            self.spill_start = @intCast(self.types.items.len);
-            self.has_spills = true;
-        }
         return self.appendSlot(gpa, ty);
     }
 
@@ -1637,38 +1676,38 @@ const FrameLayout = struct {
         } else {
             alwaysAssert(self.local_start == 0, "frame layout absent locals group keeps a start", .{});
             // An absent group occupies zero width, so whatever group exists next starts exactly
-            // where the params end. Without these, a `param_count` short of the slots actually
+            // where the params end. Without this, a `param_count` short of the slots actually
             // appended would open a gap here while every check above stayed satisfied -- the silent
             // mis-offset the doc on this function promises to catch.
-            if (self.has_spills) {
-                alwaysAssert(self.spill_start == after_params, "frame layout spill group leaves a gap", .{});
-            } else if (self.has_child) {
+            if (self.has_child) {
                 alwaysAssert(self.child_start == after_params, "frame layout child group leaves a gap", .{});
             } else {
                 alwaysAssert(len == after_params, "frame layout slot list runs past the params", .{});
             }
         }
-        // Spills follow the locals, and a present group is never empty.
-        if (self.has_spills) {
-            alwaysAssert(self.spill_start >= after_params, "frame layout spills overlap the params", .{});
-            alwaysAssert(self.spill_start < len, "frame layout spills group is empty", .{});
-            alwaysAssert(self.spill_start > self.local_start, "frame layout spills do not follow the locals", .{});
-        } else {
-            alwaysAssert(self.spill_start == 0, "frame layout absent spill group keeps a start", .{});
-        }
-        // The child zone is the last group, so it starts no earlier than the slot after the
-        // highest group that is present.
+        // The child zone is the last group, so it starts right after the locals when they are
+        // present, and right after the params when they are not.
         if (self.has_child) {
-            const previous_end = if (self.has_spills)
-                self.spill_start + 1
-            else if (self.has_locals)
-                self.local_start + 1
-            else
-                after_params;
+            const previous_end = if (self.has_locals) self.local_start + 1 else after_params;
             alwaysAssert(self.child_start >= previous_end, "frame layout child overlaps the group before it", .{});
             alwaysAssert(self.child_start < len, "frame layout child group is empty", .{});
         } else {
             alwaysAssert(self.child_start == 0, "frame layout absent child group keeps a start", .{});
+        }
+        // The recorded sources describe the locals group exactly: one entry per field in
+        // `types[local_start..local_end]`. A source list that drifted from the slot list would make
+        // the placement counts disagree with the frame they report on, silently, because both sides
+        // are numbers a reader has no second opinion about.
+        if (self.has_locals) {
+            const local_end = if (self.has_child) self.child_start else len;
+            alwaysAssert(local_end > self.local_start, "frame layout locals group is empty", .{});
+            alwaysAssert(
+                self.local_sources.items.len == local_end - self.local_start,
+                "frame layout local sources do not match the locals group: sources={d} fields={d}",
+                .{ self.local_sources.items.len, local_end - self.local_start },
+            );
+        } else {
+            alwaysAssert(self.local_sources.items.len == 0, "frame layout absent locals group holds sources", .{});
         }
     }
 
@@ -1684,7 +1723,7 @@ const FrameLayout = struct {
     }
 };
 
-test "frame layout numbers the slots in group order and reaches all five ranks" {
+test "frame layout numbers the slots in group order and reaches all four ranks" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
     defer layout.deinit(gpa);
@@ -1692,8 +1731,8 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
     try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
     try layout.appendParamSlot(gpa, .u32_type);
     try layout.appendParamSlot(gpa, .u32_type);
-    const local_index = try layout.appendLocalSlot(gpa, .u32_type);
-    _ = try layout.appendSpillSlot(gpa, .u32_type);
+    const local_index = try layout.appendLocalSlot(gpa, .u32_type, .alloc);
+    const spilled_index = try layout.appendLocalSlot(gpa, .u32_type, .register_value);
     const child_index = try layout.appendChildSlot(gpa, .u32_type);
 
     // The pc is field zero and the params follow it, so the locals always start right after them.
@@ -1709,14 +1748,24 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
 
     // The index a slot reports is the field index it took, which is what AIR addresses it by.
     try std.testing.expectEqual(@as(u32, 3), local_index);
+    try std.testing.expectEqual(@as(u32, 4), spilled_index);
     try std.testing.expectEqual(@as(u32, 5), child_index);
     try std.testing.expectEqual(child_index, layout.childSlot());
-    try std.testing.expectEqual(@as(u8, 4), layout.group_rank);
+    try std.testing.expectEqual(@as(u8, 3), layout.group_rank);
+
+    // The two locals share one group whatever asked for them, and the sources record which
+    // decision did: that list is the group's provenance, so a reader can tell a spilled value
+    // from a promoted local without a second table.
+    try std.testing.expectEqualSlices(
+        FrameSlotSource,
+        &.{ .alloc, .register_value },
+        layout.local_sources.items,
+    );
 }
 
 test "frame layout assert accepts the empty-group shapes and the full rank order" {
     const gpa = std.testing.allocator;
-    // Parameter group only: no locals group, no spill group, no child zone.
+    // Parameter group only: no locals group, no child zone.
     {
         var layout: FrameLayout = .{};
         defer layout.deinit(gpa);
@@ -1724,25 +1773,27 @@ test "frame layout assert accepts the empty-group shapes and the full rank order
         try layout.appendParamSlot(gpa, .u32_type);
         layout.assertLayout();
     }
-    // A locals group and a child zone, with the spill group skipped.
+    // A locals group and a child zone, with no parameter slot appended.
     {
         var layout: FrameLayout = .{};
         defer layout.deinit(gpa);
         try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
-        _ = try layout.appendLocalSlot(gpa, .u32_type);
+        _ = try layout.appendLocalSlot(gpa, .u32_type, .value_container);
         _ = try layout.appendChildSlot(gpa, .u32_type);
         layout.assertLayout();
     }
-    // Every group present.
+    // Every group present, with one slot per source.
     {
         var layout: FrameLayout = .{};
         defer layout.deinit(gpa);
         try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
         try layout.appendParamSlot(gpa, .u32_type);
-        _ = try layout.appendLocalSlot(gpa, .u32_type);
-        _ = try layout.appendSpillSlot(gpa, .u32_type);
+        inline for (.{ .alloc, .call_result, .resume_value, .value_container, .loop_switch, .register_value }) |source| {
+            _ = try layout.appendLocalSlot(gpa, .u32_type, source);
+        }
         _ = try layout.appendChildSlot(gpa, .u32_type);
         layout.assertLayout();
+        try std.testing.expectEqual(@as(usize, 6), layout.local_sources.items.len);
     }
 }
 
@@ -1777,7 +1828,7 @@ test "a slot records a declared alignment only when it exceeds its type's own" {
     defer layout.deinit(gpa);
 
     try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
-    const slot = try layout.appendLocalSlot(gpa, .u32_type);
+    const slot = try layout.appendLocalSlot(gpa, .u32_type, .alloc);
     const natural: InternPool.Alignment = .@"4";
 
     // A declaration the type already satisfies would floor to the same offset, so it records
@@ -1802,15 +1853,17 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
     defer layout.deinit(gpa);
 
     try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
-    _ = try layout.appendLocalSlot(gpa, .u32_type);
-    // A second local stays in the same group and keeps the group start where it was.
-    _ = try layout.appendLocalSlot(gpa, .u32_type);
+    _ = try layout.appendLocalSlot(gpa, .u32_type, .alloc);
+    // A second local stays in the same group and keeps the group start where it was, whatever
+    // asked for it.
+    _ = try layout.appendLocalSlot(gpa, .u32_type, .register_value);
     try std.testing.expectEqual(@as(u32, 1), layout.localBase());
-    // The pc occupies field zero, so the spill group starts at slot three, not two.
-    _ = try layout.appendSpillSlot(gpa, .u32_type);
-    try std.testing.expectEqual(@as(u32, 3), layout.spill_start);
-    _ = try layout.appendSpillSlot(gpa, .u32_type);
-    try std.testing.expectEqual(@as(u32, 3), layout.spill_start);
+    try std.testing.expectEqual(@as(u32, 1), layout.local_start);
+    _ = try layout.appendLocalSlot(gpa, .u32_type, .loop_switch);
+    try std.testing.expectEqual(@as(u32, 1), layout.local_start);
+    // The pc occupies field zero, so the child zone starts at slot four, not three.
+    const child_index = try layout.appendChildSlot(gpa, .u32_type);
+    try std.testing.expectEqual(@as(u32, 4), child_index);
     // Moving backwards is refused by an always-on check (not a debug assertion), so a
     // mis-ordered append fails in every build mode of the compiler.
     try std.testing.expectEqual(@as(u8, 3), layout.group_rank);
@@ -6756,9 +6809,9 @@ fn readsNothing(tag: Air.Inst.Tag) bool {
 /// path.
 const SpillPlan = struct {
     defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Register-value definitions the emission order offered (the denominator of the
-    /// spills-placement ratio). Not the slot count: `slot_of.count()` is that, and zero-width
-    /// definitions are why the two differ.
+    /// Register-value definitions with runtime bits, i.e. the ones that could ever need a slot: the
+    /// denominator of the `register-values` ratio. Not the slot count -- `slot_of.count()` is that,
+    /// and a definition whose reads all stay in its own segment needs no slot at all.
     total_count: u32 = 0,
     ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
     slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
@@ -8194,7 +8247,12 @@ fn analyzeSpills(
         // filling that list, so a definition without a node is two of the walk's own tables
         // disagreeing -- never a program shape.
         alwaysAssert(emission_order.pos_of.contains(def), "a definition in the order list has no node", .{});
-        total_count += 1;
+        const def_ty = view.typeOfIndex(def, ip);
+        // A definition with no runtime bits can never occupy a slot -- every reader names the
+        // type's one value on either side of a suspension -- so the ratio counts it nowhere. It
+        // stays in the walk below because a reader of a zero-width value still has to be pointed at
+        // that value (see `emitSpills`), which is a placement even though it costs no field.
+        if (try def_ty.hasRuntimeBitsSema(pt)) total_count += 1;
         needs_slot = false;
         var user_cursor = emission_order.users.usersCursor(def);
         while (user_cursor.next()) |user| {
@@ -8211,7 +8269,6 @@ fn analyzeSpills(
             needs_slot = needs_slot or graph.crossesSuspend(&emission_order.pos_of, def, user);
         }
         if (!needs_slot) continue;
-        const def_ty = view.typeOfIndex(def, ip);
         if (def_ty.toIntern() == .noreturn_type) return .{ .failure = decodeAirFailure("spill-type") };
         // A void value carries no bits, so no reader of one can need state carried across a
         // suspension: every user that can even name a void value is a record the loop above skips.
@@ -12048,11 +12105,11 @@ const FrameSignature = struct {
             // says the operand is laid down at all, so a superseded index on either side is skipped.
             if (!emission_order.pos_of.contains(inst)) continue;
             for (operands.items) |operand| {
-                const off_frame = layout.local_stack.contains(operand) or
+                const outside_frame = layout.local_stack.contains(operand) or
                     layout.call_result_stack.contains(operand) or
                     layout.value_container_stack.contains(operand) or
                     layout.yield_direct.contains(operand);
-                if (!off_frame) continue;
+                if (!outside_frame) continue;
                 if (!emission_order.pos_of.contains(operand)) continue;
                 if (graph.crossesSuspend(&emission_order.pos_of, operand, inst)) {
                     abortCompilation("spawn expansion reads off-frame value {d} across a suspension", .{
@@ -12547,11 +12604,11 @@ const StoreDeliveryAdmission = struct {
     }
 };
 
-/// The frame the emitter addresses, in the group order it depends on (pc, params, locals,
-/// spills, child), plus the values that never need a frame slot at all: a container result or a call
-/// result whose reads all stay in the segment that produces it becomes an entry-zone alloca, because
-/// the frame's reason to exist -- surviving a suspension -- does not apply to it. Deciding that and
-/// laying the frame out happen together, since the decision is what asks for the slots.
+/// The frame the emitter addresses, in the group order it depends on (pc, params, locals, child),
+/// plus the values that never need a frame slot at all: a container result or a call result whose
+/// reads all stay in the segment that produces it becomes an entry-zone alloca, because the frame's
+/// reason to exist -- surviving a suspension -- does not apply to it. Deciding that and laying the
+/// frame out happen together, since the decision is what asks for the slots.
 ///
 /// The order `init` runs the decisions in is a dependency chain, not a sequence a caller may pick
 /// from, and each step names what would go wrong if it ran earlier:
@@ -12652,7 +12709,7 @@ const SlotLayout = struct {
                     try layout.value_container_stack.put(gpa, inst, alloc_inst);
                     continue;
                 }
-                const slot = try frame.appendLocalSlot(gpa, container_ty.toIntern());
+                const slot = try frame.appendLocalSlot(gpa, container_ty.toIntern(), .value_container);
                 try tables.value_container_slot.put(gpa, inst, slot);
             }
         }
@@ -12686,7 +12743,7 @@ const SlotLayout = struct {
             // A zero-width local keeps its slot even though no value is ever written through it: the
             // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
             // suspend), and a field of a zero-width type has an offset without occupying bytes.
-            const slot = try frame.appendLocalSlot(gpa, local_ty.toIntern());
+            const slot = try frame.appendLocalSlot(gpa, local_ty.toIntern(), .alloc);
             // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
             // would honor it. The frame is that storage now, so the declaration travels with the
             // slot.
@@ -12739,7 +12796,7 @@ const SlotLayout = struct {
                     try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
                     continue;
                 }
-                const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern());
+                const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), .call_result);
                 try tables.call_result_slot.put(gpa, z_inst, slot);
             }
         }
@@ -12755,32 +12812,25 @@ const SlotLayout = struct {
                     try layout.yield_direct.put(gpa, inst, {});
                     continue;
                 }
-                const slot = try frame.appendLocalSlot(gpa, yield_ty.toIntern());
+                const slot = try frame.appendLocalSlot(gpa, yield_ty.toIntern(), .resume_value);
                 try tables.yield_slot.put(gpa, inst, slot);
             }
         }
-        try reportPlacementCounts(pt, sema, tables, &layout);
-        var spill_frame: usize = 0;
-        var spill_frame_bytes: u64 = 0;
+        // The spill plan's slots join the same group: a spilled register value is frame-resident
+        // storage the same way a promoted local is, and nothing downstream can tell the two apart
+        // once the frame is a tuple. The plan still decides which values need one -- that analysis is
+        // the whole reason the slot exists -- so this loop only records the answer.
         for (session.spill.defs.items) |def| {
             const def_ty = session.spill.ty_of.get(def).?;
             // A spilled value with no runtime bits has nothing to park: every reader takes the
             // type's one value, so the definition keeps no slot (see `emitSpills`).
             if (!def_ty.hasRuntimeBits(zcu)) continue;
-            const slot = try frame.appendSpillSlot(gpa, def_ty.toIntern());
+            const slot = try frame.appendLocalSlot(gpa, def_ty.toIntern(), .register_value);
             try session.spill.slot_of.put(gpa, def, slot);
-            spill_frame += 1;
-            spill_frame_bytes += try def_ty.abiSizeSema(pt);
         }
-        // Reported here rather than in `analyzeSpills` because a plan rebuild re-runs that analysis
-        // with an equal set: logging there would count one body twice, and the ratio is exactly the
-        // number a slot-reuse change would be argued from.
-        if (session.spill.total_count > 0) {
-            const spill_total: usize = session.spill.total_count;
-            log.debug("spills-placement: total={d} frame={d} off_frame={d} frame_bytes={d}", .{
-                spill_total, spill_frame, spill_total - spill_frame, spill_frame_bytes,
-            });
-        }
+        // The counts close over the whole locals group, which the loop above just finished, so they
+        // are reported after it rather than between the decisions.
+        try reportPlacementCounts(pt, sema, tables, &layout, &session.spill);
         if (child.ty) |child_slot_ty| {
             const slot = try frame.appendChildSlot(gpa, child_slot_ty.toIntern());
             frame.requireSlotAlign(slot, child.alignment, child_slot_ty.abiAlignment(zcu));
@@ -12808,7 +12858,6 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
         .{ .start = 0, .present = true }, // pc
         .{ .start = frame.param_start, .present = true }, // params
         .{ .start = frame.localBase(), .present = frame.has_locals }, // locals
-        .{ .start = frame.spill_start, .present = frame.has_spills }, // spills
         .{ .start = frame.child_start, .present = frame.has_child }, // child
     };
     var sizes = [_]u64{0} ** group_bounds.len;
@@ -12845,15 +12894,72 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
     // remove: a layout free to reorder fields packs them without internal gaps, so only the final
     // rounding to this alignment is unavoidable.
     const frame_align_bytes = frame_ty.abiAlignment(pt.zcu).toByteUnits() orelse 0;
-    log.debug("frame-bytes: pc={d} params={d} locals={d} spills={d} child={d} total={d} " ++
-        "align={d}", .{
-        sizes[0],          sizes[1], sizes[2], sizes[3], sizes[4], try frame_ty.abiSizeSema(pt),
-        frame_align_bytes,
+    log.debug("frame-bytes: pc={d} params={d} locals={d} child={d} total={d} align={d}", .{
+        sizes[0], sizes[1], sizes[2], sizes[3], try frame_ty.abiSizeSema(pt), frame_align_bytes,
     });
-    log.debug("frame-padding: pc={d} params={d} locals={d} spills={d} child={d} tail={d}", .{
-        padding[0], padding[1], padding[2], padding[3], padding[4], tail,
+    log.debug("frame-padding: pc={d} params={d} locals={d} child={d} tail={d}", .{
+        padding[0], padding[1], padding[2], padding[3], tail,
     });
 }
+
+/// One placement's tally over the values an event covers: how many took it, and the byte size of
+/// the types they carry. Bytes are the delivered type's size, not the frame's, so a placement that
+/// keeps a value out of the frame still reports the traffic it keeps out.
+///
+/// The three placements these tallies are named after are the whole vocabulary of the events:
+/// `direct` is the consumer's own location (no storage of the pass's), `stack` an entry-zone alloca
+/// the pass issues, `frame` a slot in the coroutine frame holding the value across a suspension.
+/// Which subset a kind may take is the kind's business -- an `alloc` local and a container have no
+/// direct placement, a loop-switch operand only the stack -- and each event below spells out the
+/// members it reports, so the subset is readable at the event rather than inferred from a shared
+/// enum.
+const PlacementTally = struct {
+    count: usize = 0,
+    bytes: u64 = 0,
+};
+
+/// The frame's locals group decomposed by the decision that asked for each slot. Filled from
+/// `FrameLayout.local_sources`, so these are the group's own counts rather than a second pass over
+/// the tables that requested the placements: the layout recorded one source per appended slot, and
+/// this struct is that record summed. The events below compare their table-derived counts against
+/// it, which is what makes "no slot exists that no placement accounts for" a check instead of a
+/// convention.
+const FrameSourceTallies = struct {
+    alloc: PlacementTally = .{},
+    call_result: PlacementTally = .{},
+    resume_value: PlacementTally = .{},
+    value_container: PlacementTally = .{},
+    loop_switch: PlacementTally = .{},
+    register_value: PlacementTally = .{},
+
+    fn of(self: *FrameSourceTallies, source: FrameSlotSource) *PlacementTally {
+        return switch (source) {
+            .alloc => &self.alloc,
+            .call_result => &self.call_result,
+            .resume_value => &self.resume_value,
+            .value_container => &self.value_container,
+            .loop_switch => &self.loop_switch,
+            .register_value => &self.register_value,
+        };
+    }
+
+    /// Every slot of the group, whatever asked for it.
+    fn total(self: *const FrameSourceTallies) PlacementTally {
+        var sum = PlacementTally{};
+        for (self.every()) |tally| {
+            sum.count += tally.count;
+            sum.bytes += tally.bytes;
+        }
+        return sum;
+    }
+
+    fn every(self: *const FrameSourceTallies) [@typeInfo(FrameSlotSource).@"enum".fields.len]PlacementTally {
+        return .{
+            self.alloc,     self.call_result, self.resume_value,
+            self.value_container, self.loop_switch, self.register_value,
+        };
+    }
+};
 
 /// Placement counts (diagnostic only): where each value lives on its way to its consumer, and what
 /// each placement carries in bytes of the delivered type. Every event reports the same shape:
@@ -12861,197 +12967,251 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
 /// `frame`) are counts of those values, and `*_bytes` are the sizes of the delivered types in that
 /// placement. An event whose `total` is zero prints nothing: an absent line reads as zero, so a
 /// body's counts are its lines and the aggregate tools divide by the bodies that emitted the event.
-/// A value placed outside the frame occupies no frame slot, so its byte count is the traffic that
-/// placement keeps out of the frame. Every count is a property of the decisions rather than of the
-/// order the placements were decided in, which is why they are all reported here, after the last of
-/// them, instead of between them.
+/// Every count is a property of the decisions rather than of the order the placements were decided
+/// in, which is why they are all reported here, after the last of them, instead of between them.
+///
+/// The frame half of every event is read off the layout's own record (`FrameSourceTallies`), not
+/// re-derived from the tables that asked for slots. Both halves are then compared, so a value the
+/// placement tables believe is in the frame but the layout does not hold -- or a slot the layout
+/// holds that no placement claims -- fails here instead of showing up as a body whose events do not
+/// add up.
 fn reportPlacementCounts(
     pt: Zcu.PerThread,
     sema: *const Sema,
     tables: *const PlanTables,
     layout: *const SlotLayout,
+    spill: *const SpillPlan,
 ) Zcu.SemaError!void {
-    // `.alloc` locals: the only category with a native-stack placement. A local that stays on the
-    // stack contributes to `stack_bytes`; every other local has a `frame` slot and its type size
-    // contributes to `frame_bytes`.
+    // The locals group, by source. `local_sources` has one entry per appended slot (checked by
+    // `FrameLayout.assertLayout`), so this loop visits exactly the group and no other field.
+    var frame_by_source = FrameSourceTallies{};
+    var largest_slot_bytes: u64 = 0;
+    {
+        const frame = &layout.frame;
+        const local_start = frame.localBase();
+        const local_end: u32 = if (frame.has_child) frame.child_start else @intCast(frame.types.items.len);
+        for (frame.types.items[local_start..local_end], frame.local_sources.items) |field_ty, source| {
+            const field_size = try Type.fromInterned(field_ty).abiSizeSema(pt);
+            const tally = frame_by_source.of(source);
+            tally.count += 1;
+            tally.bytes += field_size;
+            largest_slot_bytes = @max(largest_slot_bytes, field_size);
+        }
+    }
+    const frame_total = frame_by_source.total();
+
+    // `.alloc` locals: the only category with a native-stack placement. Neither side is a
+    // subtraction: the stack half walks the table the promotion decision filled, and the frame half
+    // is the group's own `.alloc` share, so the two have to add up to the collected locals.
     const alloc_total: usize = tables.local_insts.items.len;
-    const alloc_stack: usize = layout.local_stack.count();
-    const alloc_frame = alloc_total - alloc_stack;
-    var alloc_stack_bytes: u64 = 0;
+    var alloc_stack = PlacementTally{};
     var alloc_frame_bytes: u64 = 0;
     for (tables.local_insts.items) |inst| {
-        const local_ty = dataOf(sema, inst).ty.childType(pt.zcu);
-        const slot_bytes = try local_ty.abiSizeSema(pt);
+        const slot_bytes = try dataOf(sema, inst).ty.childType(pt.zcu).abiSizeSema(pt);
         if (layout.local_stack.contains(inst)) {
-            alloc_stack_bytes += slot_bytes;
+            alloc_stack.count += 1;
+            alloc_stack.bytes += slot_bytes;
         } else {
             alloc_frame_bytes += slot_bytes;
         }
     }
+    alwaysAssert(
+        alloc_total == alloc_stack.count + frame_by_source.alloc.count,
+        "alloc placements do not partition the `.alloc` locals: total={d} stack={d} frame={d}",
+        .{ alloc_total, alloc_stack.count, frame_by_source.alloc.count },
+    );
+    // The byte totals are two independent computations -- the local's type size here, the frame
+    // field's size in the source tally -- so agreeing is evidence both read the same slots.
+    alwaysAssert(
+        alloc_frame_bytes == frame_by_source.alloc.bytes,
+        "alloc frame bytes disagree with the frame fields: locals={d} fields={d}",
+        .{ alloc_frame_bytes, frame_by_source.alloc.bytes },
+    );
     if (alloc_total > 0) {
         log.debug("alloc-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             alloc_total,
-            alloc_stack,
-            alloc_frame,
-            alloc_stack_bytes,
-            alloc_frame_bytes,
+            alloc_stack.count,
+            frame_by_source.alloc.count,
+            alloc_stack.bytes,
+            frame_by_source.alloc.bytes,
         });
     }
 
     // Call-result delivery: direct (the consumer's own location), stack (one entry-zone slot), or
-    // frame. The counts partition `total`; the byte counts size what each placement carries. A
-    // dispatch-fed result is direct: the loop switch's slot is the destination the dispatch would
-    // have stored into, not storage the pass allocated for the value.
-    const call_direct: usize = tables.call_result_target.count() + tables.dispatch_delivery.count();
-    const call_stack: usize = layout.call_result_stack.count();
-    const call_frame: usize = tables.call_result_slot.count();
-    var call_direct_bytes: u64 = 0;
-    var call_stack_bytes: u64 = 0;
-    var call_frame_bytes: u64 = 0;
-    var call_direct_it = tables.call_result_target.iterator();
-    while (call_direct_it.next()) |entry| {
-        call_direct_bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
-    }
-    var dispatch_direct_it = tables.dispatch_delivery.iterator();
-    while (dispatch_direct_it.next()) |entry| {
-        call_direct_bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
-    }
-    for (tables.call_result_slot_requests.items) |z_inst| {
-        const slot_bytes = try tables.call_site_of.get(z_inst).?.callee_result_ty.abiSizeSema(pt);
-        if (layout.call_result_stack.contains(z_inst)) {
-            call_stack_bytes += slot_bytes;
-        } else if (!tables.dispatch_delivery.contains(z_inst)) {
-            call_frame_bytes += slot_bytes;
+    // frame. A dispatch-fed result is direct: the loop switch's slot is the destination the dispatch
+    // would have stored into, not storage the pass allocated for the value.
+    var call_direct = PlacementTally{};
+    {
+        var target_it = tables.call_result_target.iterator();
+        while (target_it.next()) |entry| {
+            call_direct.count += 1;
+            call_direct.bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
+        }
+        var dispatch_it = tables.dispatch_delivery.iterator();
+        while (dispatch_it.next()) |entry| {
+            call_direct.count += 1;
+            call_direct.bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
         }
     }
-    const call_total = call_direct + call_stack + call_frame;
+    var call_stack = PlacementTally{};
+    for (tables.call_result_slot_requests.items) |z_inst| {
+        if (!layout.call_result_stack.contains(z_inst)) continue;
+        call_stack.count += 1;
+        call_stack.bytes += try tables.call_site_of.get(z_inst).?.callee_result_ty.abiSizeSema(pt);
+    }
+    // A dispatch-fed result sits in `call_result_target` for neither placement: it is a delivery
+    // shape, so the direct half counts it and the request list holds it too.
+    const call_total = tables.call_result_target.count() + tables.call_result_slot_requests.items.len;
+    alwaysAssert(
+        call_total == call_direct.count + call_stack.count + frame_by_source.call_result.count,
+        "call-result placements do not partition the requested results: total={d} direct={d} stack={d} frame={d}",
+        .{ call_total, call_direct.count, call_stack.count, frame_by_source.call_result.count },
+    );
     if (call_total > 0) {
-        log.debug("call-result-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d}", .{
-            call_total,
-            call_direct,
-            call_stack,
-            call_frame,
-            call_direct_bytes,
-            call_stack_bytes,
-            call_frame_bytes,
-        });
+        log.debug(
+            "call-result-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d}",
+            .{
+                call_total,
+                call_direct.count,
+                call_stack.count,
+                frame_by_source.call_result.count,
+                call_direct.bytes,
+                call_stack.bytes,
+                frame_by_source.call_result.bytes,
+            },
+        );
     }
 
     // Value-container placement: a container has no direct placement; its writes and reads either
-    // share one segment (stack) or cross a suspension (frame).
-    const container_stack: usize = layout.value_container_stack.count();
-    const container_frame: usize = tables.value_container_slot.count();
-    var container_stack_bytes: u64 = 0;
-    var container_frame_bytes: u64 = 0;
+    // share one segment (stack) or cross a suspension (frame). A container with no runtime bits is
+    // in neither: it owns no slot and its readers name the type's one value.
+    var container_stack = PlacementTally{};
     for (tables.value_containers.items) |inst| {
-        const slot_bytes = try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
-        if (layout.value_container_stack.contains(inst)) {
-            container_stack_bytes += slot_bytes;
-        } else {
-            container_frame_bytes += slot_bytes;
-        }
+        if (!layout.value_container_stack.contains(inst)) continue;
+        container_stack.count += 1;
+        container_stack.bytes += try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
     }
-    const container_total = container_stack + container_frame;
+    const container_total = container_stack.count + frame_by_source.value_container.count;
     if (container_total > 0) {
         log.debug("value-container-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             container_total,
-            container_stack,
-            container_frame,
-            container_stack_bytes,
-            container_frame_bytes,
+            container_stack.count,
+            frame_by_source.value_container.count,
+            container_stack.bytes,
+            frame_by_source.value_container.bytes,
         });
     }
 
     // Resume-value placement: the driver writes the argument into the `.resuming` payload before
     // dispatching, so a read in the same segment reads it in place (direct); only a read crossing a
     // further suspension needs the frame slot the resume value save fills.
-    const resume_direct: usize = layout.yield_direct.count();
-    const resume_frame: usize = tables.yield_slot.count();
-    var resume_direct_bytes: u64 = 0;
-    var resume_frame_bytes: u64 = 0;
+    var resume_direct = PlacementTally{};
     for (tables.yield_slot_requests.items) |inst| {
-        const slot_bytes = try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
-        if (layout.yield_direct.contains(inst)) {
-            resume_direct_bytes += slot_bytes;
-        } else {
-            resume_frame_bytes += slot_bytes;
-        }
+        if (!layout.yield_direct.contains(inst)) continue;
+        resume_direct.count += 1;
+        resume_direct.bytes += try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
     }
-    const resume_total = resume_direct + resume_frame;
+    const resume_total = tables.yield_slot_requests.items.len;
+    alwaysAssert(
+        resume_total == resume_direct.count + frame_by_source.resume_value.count,
+        "resume-value placements do not partition the requested resume values: total={d} direct={d} frame={d}",
+        .{ resume_total, resume_direct.count, frame_by_source.resume_value.count },
+    );
     if (resume_total > 0) {
         log.debug("resume-value-placement: total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
             resume_total,
-            resume_direct,
-            resume_frame,
-            resume_direct_bytes,
-            resume_frame_bytes,
+            resume_direct.count,
+            frame_by_source.resume_value.count,
+            resume_direct.bytes,
+            frame_by_source.resume_value.bytes,
         });
     }
 
     // A loop switch's operand only has to survive the back edge inside one drive, so the lowering
     // puts it in an entry-zone alloca: the head stores the initial operand and every
     // `switch_dispatch` stores the next one before jumping back, all in the same drive. The total
-    // and its bytes are the operands the plan asked to place; `stack` is what the table holds. An
-    // operand the table does not hold is therefore reported as frame -- a regression that drops the
-    // alloca shows up here instead of a hardcoded zero.
-    const loop_switch_stack: usize = layout.loop_switch_stack.count();
-    var loop_switch_stack_bytes: u64 = 0;
+    // and its bytes are the operands the plan asked to place; `stack` is what the table holds, and
+    // an operand in neither table is reported as frame -- a regression that drops the alloca shows
+    // up here (and in `frame`) instead of as a hardcoded zero.
+    var loop_switch_stack = PlacementTally{};
     var loop_switch_it = layout.loop_switch_stack.iterator();
     while (loop_switch_it.next()) |entry| {
         const operand_ty = airViewOf(sema).typeOf(dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
-        loop_switch_stack_bytes += try operand_ty.abiSizeSema(pt);
+        loop_switch_stack.count += 1;
+        loop_switch_stack.bytes += try operand_ty.abiSizeSema(pt);
     }
-    alwaysAssert(loop_switch_stack <= layout.loop_switch_operand_count, "loop-switch stack placements exceed the operands", .{});
-    alwaysAssert(loop_switch_stack_bytes <= layout.loop_switch_bytes, "loop-switch stack bytes exceed the operand bytes", .{});
     const loop_switch_total: usize = layout.loop_switch_operand_count;
-    const loop_switch_frame = loop_switch_total - loop_switch_stack;
-    const loop_switch_frame_bytes = layout.loop_switch_bytes - loop_switch_stack_bytes;
+    alwaysAssert(
+        loop_switch_total == loop_switch_stack.count + frame_by_source.loop_switch.count,
+        "loop-switch placements do not partition the operands: total={d} stack={d} frame={d}",
+        .{ loop_switch_total, loop_switch_stack.count, frame_by_source.loop_switch.count },
+    );
+    alwaysAssert(loop_switch_stack.bytes <= layout.loop_switch_bytes, "loop-switch stack bytes exceed the operand bytes", .{});
     if (loop_switch_total > 0) {
         log.debug("loop-switch-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             loop_switch_total,
-            loop_switch_stack,
-            loop_switch_frame,
-            loop_switch_stack_bytes,
-            loop_switch_frame_bytes,
+            loop_switch_stack.count,
+            frame_by_source.loop_switch.count,
+            loop_switch_stack.bytes,
+            frame_by_source.loop_switch.bytes,
         });
     }
 
-    // The locals group aggregate: every value that asked for a local slot, by the placement it
-    // took, plus the frame's own field count and bytes. `total` partitions into `direct`, `stack` and
-    // `frame`; `frame_bytes` is the byte sum of the frame fields, and `max_slot_bytes` the
-    // largest of them, so `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
-    const direct = call_direct + resume_direct;
-    const stack = alloc_stack + call_stack + container_stack + loop_switch_stack;
-    const frame_count = alloc_frame + call_frame + container_frame + resume_frame + loop_switch_frame;
-    const total = direct + stack + frame_count;
-    const direct_bytes = call_direct_bytes + resume_direct_bytes;
-    const stack_bytes = alloc_stack_bytes + call_stack_bytes + container_stack_bytes + loop_switch_stack_bytes;
-    const frame = &layout.frame;
-    const local_start = frame.localBase();
-    const local_end: u32 = if (frame.has_spills)
-        frame.spill_start
-    else if (frame.has_child)
-        frame.child_start
-    else
-        @intCast(frame.types.items.len);
-    var frame_bytes: u64 = 0;
-    var largest_slot_bytes: u64 = 0;
-    for (frame.types.items[local_start..local_end]) |field_ty| {
-        const field_size = try Type.fromInterned(field_ty).abiSizeSema(pt);
-        frame_bytes += field_size;
-        largest_slot_bytes = @max(largest_slot_bytes, field_size);
-    }
+    // The locals group aggregate: every value that asked for local storage and got a placement, by
+    // the placement it took, plus the frame's own field count and bytes. `total` partitions into
+    // `direct`, `stack` and `frame`, and `frame` is the whole locals group -- including the slots
+    // the spill plan asked for. Each per-kind `total` above already contains its own frame slots, so
+    // the spilled values are the only ones not yet counted; adding `frame_total` instead would count
+    // every other kind's frame placement twice. `frame_bytes - max_slot_bytes` bounds what slot
+    // sharing could recover.
+    const spilled = frame_by_source.register_value;
+    const total = alloc_total + call_total + container_total + resume_total + loop_switch_total + spilled.count;
+    const direct = PlacementTally{
+        .count = call_direct.count + resume_direct.count,
+        .bytes = call_direct.bytes + resume_direct.bytes,
+    };
+    const stack = PlacementTally{
+        .count = alloc_stack.count + call_stack.count + container_stack.count + loop_switch_stack.count,
+        .bytes = alloc_stack.bytes + call_stack.bytes + container_stack.bytes + loop_switch_stack.bytes,
+    };
+    alwaysAssert(
+        total == direct.count + stack.count + frame_total.count,
+        "local placements do not partition the values that asked for storage: total={d} direct={d} stack={d} frame={d}",
+        .{ total, direct.count, stack.count, frame_total.count },
+    );
     if (total > 0) {
-        log.debug("locals-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} frame_slots={d} max_slot_bytes={d}", .{
-            total,
-            direct,
-            stack,
-            frame_count,
-            direct_bytes,
-            stack_bytes,
-            frame_bytes,
-            local_end - local_start,
-            largest_slot_bytes,
+        log.debug(
+            "locals-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} frame_slots={d} max_slot_bytes={d}",
+            .{
+                total,
+                direct.count,
+                stack.count,
+                frame_total.count,
+                direct.bytes,
+                stack.bytes,
+                frame_total.bytes,
+                frame_total.count,
+                largest_slot_bytes,
+            },
+        );
+    }
+
+    // The spill ratio: how many register-value definitions the emission order offered, and how many
+    // of them the reachability criterion kept in their own instruction stream. The denominator
+    // counts only definitions that could ever need a slot -- a type with no runtime bits can never
+    // cross a suspension -- so the ratio is the share of values that a slot-reuse change would have
+    // to argue about.
+    //
+    // Reported here rather than in `analyzeSpills` because a plan rebuild re-runs that analysis with
+    // an equal set: logging there would count one body twice.
+    alwaysAssert(
+        spilled.count == spill.slot_of.count(),
+        "spilled values do not match the slots the spill plan holds: slots={d} frame={d}",
+        .{ spill.slot_of.count(), spilled.count },
+    );
+    if (spill.total_count > 0) {
+        log.debug("register-values: total={d} spilled={d} spilled_bytes={d}", .{
+            spill.total_count, spilled.count, spilled.bytes,
         });
     }
 }
@@ -13692,7 +13852,7 @@ const BodyPrologue = struct {
                 // `live-across-suspend` counts name: the read sits before the suspension in emission
                 // order and the loop brings it around to run again after it.
                 if (crossing == .back_edge) {
-                    log.debug("live-across-suspend: kind=spill use_inst={d} anchor={d}", .{
+                    log.debug("live-across-suspend: kind=register_value use_inst={d} anchor={d}", .{
                         @intFromEnum(user), @intFromEnum(def),
                     });
                 }

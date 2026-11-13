@@ -511,6 +511,10 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 | `spills-placement` | total 9,132，frame 232 | total **8,559**，frame **217** |
 | 提升理由 | `different_segment` 247/161、`loop_carried` 111/70、`address_escape` 42/36 | `crosses_suspend` 357/205、`address_escape` 42/36 |
 
+表里的 `spills` 列与 `spills-placement` 行是当日的读数口径，数字保持不动：`spills` 组今天已并入
+`locals` 组，`spills-placement` 事件今天叫 `register-values`（字段 `spilled` / `spilled_bytes`）。
+读那时的逐组读数时，`locals + spills` 才是今天的一列。
+
 三点需要读对：
 
 - `spills-placement: total` 变小不是判据变严，而是 §4.1 第 4 条的重复记录消失：分母从此是
@@ -520,7 +524,8 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 - `locals` 的 frame 从 508 降到 502，另外 5 个来自投递面（容器/调用结果/resume 值）：它们没有影子
   对照，只有值断言与 `check-placement-reach.py` 的精确计数兜着。
 
-`live-across-suspend` 的当前分布（662 例）：`local` 188、`container` 4、`z_inst` 2、`spill` 1 —— 四种
+`live-across-suspend` 的当前分布（662 例）：`local` 188、`container` 4、`z_inst` 2、`spill` 1（今天
+这一档写作 `register_value`）—— 四种
 形态都还被命中，`check-live-across-suspend-reach.py` 逐个断言。**这个分布不能与节点 1 的 30/6/2 直接
 相减**：事件的进入条件从“段号 `use_seg <= def_seg` 且回边子句命中”换成了“判定为 `.back_edge`”
 （挂起点落在读之后），抛掉了一整类发射序上看得出、但旧判据也要走回边子句才能放行的 pair。

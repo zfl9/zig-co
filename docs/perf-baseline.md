@@ -11,7 +11,7 @@
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/shape-matrix.py metrics` | **156 形状矩阵**（`tests-shape/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`zfn_insts` / `zfn_blocks`（该例所有 lowered zfn 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/shape-matrix.py metrics` ✓（读最新 `work/log/run-shape-*` ✓，输出表格 ✓，落该目录的 `metrics.tsv` ✓） |
-| `work/tools/instruments/frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **657**，见 §2.19） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/instruments/frame-bytes.py` ✓ |
+| `work/tools/instruments/frame-bytes.py` | **全量 `tests/` 语料**（当时 **495 例**；当前 **685**，见 §2.27） | 每帧逐组分解：`pc` / `params` / `locals` / `child` / 尾部 padding ✓（§2.27 之前还有独立的 `spills` 组） | `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/instruments/frame-bytes.py` ✓ |
 | `work/tools/instruments/corpus-footprint.py` | **全量 `tests/` 语料**（读数时 **651 例 / 1,113 帧**） | 每任务**请求字节** = 头（按 `Result` 推；ctx/ResumeArg 近似）＋ 帧，再按分配器 size-class 取整（二次幂 / glibc 两条规则） | `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/corpus-footprint.py` |
 | 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
@@ -662,6 +662,34 @@ destination 在取消路径上仍然成立（与 `direct` 摇摆前的行为一�
 决定而放置跑在准入之后；该面登记在 `open-issues.md`。
 
 
+### 2.27 帧组收成一个 `locals` 组，spill 比率改报 `register-values`（2026-11-14，本机，Debug）
+
+**口径**：全量 `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
+（685 例）；帧分解与 placement 汇总 `frame-bytes.py`（仪器与复现见 §1）。本项只改**记账**：`FrameLayout`
+的 `spills` 组并入 `locals`，`spills-placement` 事件改为 `register-values`，`off_frame` 这个伪放置
+消失。放置判据、字段的 append 顺序、帧版式、ABI 全部不动，所以帧字节逐例 Δ0 —— 这就是验收账。
+
+| 量 | 读数 |
+|---|---|
+| 语料 / reject / 单测 / 门 | **685/685** Debug、**685/685** ReleaseSafe、**684/685** ReleaseFast（`resume-after-done-panics` safety-only，与既登记一致）／**100/100**／**84/84**／**42/42** |
+| 帧字节（全量 1,197 帧） | 组和 **13,030 B**、均帧 **14.1**、`padding` **3,849**、`locals` 组 **4,898** —— 与 §2.26 的 13,030 / 14.1 / 3,849 / （3,509 + 1,389）逐例相同。合并前的 `locals` 3,509 ＋ `spills` 1,389 ＝ 合并后的 `locals` 4,898 |
+| `locals-placement` | `total=1,323 frame=766 off_frame=557 frame_slots=766`。合并前是 `total=1,097 frame=540 off_frame=557`：`total` ＋226、`frame` ＋226，`off_frame` Δ0 —— 增加的正是被 spill 的寄存器值，它们从“没有槽”变成“有槽” |
+| `register-values` | `total=7,039 spilled=226 (3.2%) spilled_bytes=1,389`，1,193 个 body。分母比旧的 `spills-placement.total` 小，因为零宽定义不再计入（它们永远拿不到槽） |
+| `live-across-suspend` | `kind=` 的第四档由 `spill` 改名 `register_value`，计数不变（1 行 / 1 例） |
+| 对账 | `register-values.spilled`（226）与 `locals-placement.frame` 的增量为同一个数，`spilled_bytes`（1,389）与 `frame-bytes: locals=` 的增量为同一个数；`total`／`align` 逐例 Δ0。这是本项唯一的验收判据 |
+
+**读法**：合并的理由不是省字节（Δ0），而是让“帧里有哪些槽”只有一个所有者。合并后
+`locals-placement.frame == frame_slots` 是构造上的等式 —— `frame` 数的是 `FrameLayout.local_sources`
+（一个槽一条 `FrameSlotSource`），`assertLayout` 钉死它等于组内字段数 —— 而不是两个数各算一遍再
+希望它们相等。代价是 `frame-bytes` 的分组不再能把“跨挂起停车花了多少字节”单独量出来，所以
+`register-values` 在末尾带上 `spilled_bytes` 补回这个读数。
+
+**钉子**：`frame layout numbers the slots in group order and reaches all four ranks`（四种组秩、
+`local_sources` 逐条对齐）、`frame layout assert accepts the empty-group shapes and the full rank
+order`（六个来源各一槽）、`frame layout accepts a repeated rank and refuses to move backwards`（同组
+多槽不移动组起点）；门 `log-schema`（`register-values` 进 `EVENTS`，`spills` / `off_frame` 退出
+`FIELD_KEYS`）、`live-across-suspend-reach`（`COUNT_KINDS` 改名）。
+
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 
 | 里程碑 | `frame_bytes` 合计 | 均 | `zfn_insts` 均 | `zfn_blocks` 均 | Δ |
@@ -688,6 +716,7 @@ destination 在取消路径上仍然成立（与 `direct` 摇摆前的行为一�
 | `6628696b` **spawn 展开审计改读跨挂起** ✓（`assertMatches` 的后半块问 `crossesSuspend` 而不是比段号；`EmissionOrder.seg_of` 的最后读者随之消失，整张表退役 ✓） | **12,426（Δ0 ✓）** | **10.8（Δ0 ✓）** | 未复跑（本项不动发射的指令数 ✓） | 未复跑（不改帧版式 ✓） | 逐组 Δ0 ✓（`pc` 1,147 ／ `params` 3,591 ／ `locals` 3,337 ／ `spills` 1,329 ／ `child` 3,022；`locals` 放置 frame 508；`spills` frame 218；promotion reasons `crosses_suspend` 362/207 ＋ `address_escape` 42/36）——这一块只决定要不要 abort、不发射任何指令 ✓；语料 **663/663**（Debug ＋ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-only）＋ reject **98/98** ＋ 单测 **76/76** ＋ 门 **40/40**；**可达性读数**：663 例里审计 **15 个**发生过展开的 body，展开新增指令读到的 off-frame 值 **0 个**（三个专门形状也是 0）⇒ 它是不可达后备，改判据不会让语料动一个字节 ✓，机制与普查见 `docs/discussions/2026-11-09-cfg-reachability-placement.md` §8 节点 4 |
 
 | `decce64a` **直投 store 也接受链接期固定的目的地址** ✓（`storeDestinationSurvivesResume` 多一支：`nav`（非 threadlocal）与 `uav`，以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影；拒绝 `int`／`comptime_field`／`arr_elem`／`comptime_alloc`） | **13,030**（组和，**Δ0** ✓） | **10.9**（均帧 14.1，**Δ0** ✓） | 未复跑（本项不减少发射指令：少一条 `alloca` + 一条 `load`，单形状从 57 行回到 54 行，优化后两者本来就被抹掉） | 未复跑（不改帧版式 ✓） | 语料 **685/685**（Debug）＋ reject **100/100** ＋ 单测 **84/84** ＋ 门 **42/42** ＋ probe **11/12**（已登记的零位 loop-switch 对照）；`call-result-placement` 全量 `direct=70 stack=208 frame=66`（对照 `69/209/66`）⇒ **恰好一例 stack→direct**；`locals-placement` `total=1,097 frame=540 off_frame=557` **Δ0**；`spills-placement` `total=9,084 frame=226` **Δ0**；padding 3,849 **Δ0**；两侧钉子 `zcall-store-delivery-{global,threadlocal}-target`，已反向验证（关掉该支 ⇒ 矩阵 6/6 仍绿、门变红）；详见 §2.26 |
+| 帧组收成 `locals` ＋ `register-values` 比率（§2.27） | **13,030（组和，Δ0 ✓）** | **10.9**（均帧 14.1，Δ0 ✓） | 未复跑（本项不动发射的指令数 ✓） | 未复跑（不改帧版式 ✓） | 记账项：`spills` 组并入 `locals`（合并后 `locals` 4,898 = 前 3,509 + 1,389），`frame-bytes` / `frame-padding` 少一列；`locals-placement` `total=1,323 frame=766 off_frame=557`（前 1,097 / 540 / 557），增量恰为 `register-values.spilled`（226）；`live-across-suspend` 第四档 `spill` → `register_value`；`total`／`align` 逐例 Δ0；语料 **685/685**（Debug）＋ **685/685**（ReleaseSafe）＋ **684/685**（ReleaseFast，`resume-after-done-panics` safety-only）＋ reject **100/100** ＋ 单测 **84/84** ＋ 门 **42/42**；详见 §2.27 |
 
 ## 4. 诚实边界 ✗
 
