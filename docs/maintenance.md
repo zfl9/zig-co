@@ -105,8 +105,13 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   （例如 `Emitter.deliveryPtr` 在 call site 的 continuation label **之后**读一个 store 的目的指针），
   索引与放置判据都会按较早的位置回答，于是跨挂起判据答 `.none`、定义也不被 spill。
   这类形状要么改成在指令自己的位置读（delivery 在 continuation 上重新取目的地址），
-  要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeTargetIsPrologueStable`：
-  目的地址必须由序言派生，因为每次 drive 都重新进入函数，序言的材料支配每个 continuation）。
+  要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeDestinationSurvivesResume`：
+  目的地址必须在续点之后仍指向同一个存储。两种形状满足它——帧提升的 `alloc`，由序言派生的
+  field pointer 代表；以及前端 interned 成常量的地址，链接期固定、每个 drive 相同。
+  `threadlocal` 全局被拒：它的地址按线程稳定而非按 task，而 driver 可能换线程 resume。
+  有槽形参经 `rewriteStorage` 换成 load 后**暂不放行**，因为那条 load 的落点由放置阶段决定
+  （`maintenance.md` §1.2.8），而放置跑在准入之后；该面的收益与两条修法登记在
+  `open-issues.md`）。
   **不要**靠发射后验证器兜底：`.arg` 在 emitted body 里“可见”但 backend 给出的值是 `undef`，
   可见性不是携带值。
   **前置条件要落在“问得出口”的地方**：判据若依赖一个更晚才填的表，就把它绑进一个只在那个

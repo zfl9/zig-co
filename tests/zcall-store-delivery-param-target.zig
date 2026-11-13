@@ -1,15 +1,17 @@
 // A `zcall` result whose only consumer is a store through a parameter: the child writes a
 // caller-side slot and the store copies it to `p.*`. Expect: 42.
 //
-// A store delivery is admitted only when its destination is an address the prologue derives (see
-// `storeTargetIsPrologueStable`), because the delivery reads that destination *after* the call
+// A store delivery is admitted only when its destination survives the resume (see
+// `storeDestinationSurvivesResume`), because the delivery reads that destination *after* the call
 // site's continuation label. A parameter's `.arg` is laid down in the body -- the backend needs the
 // ordinal -- but `airArg` lowers it to `undef`, so it carries no address on either side of the
 // suspension. This is the `direct=0 stack=1` reading, and the value assertion is what makes it a
 // pin: a repair that admitted the shape again would run without a diagnostic.
 //
 // Contrast `tests/zcall-store-delivery-prologue-stable.zig`, where the destination is a frame slot
-// the entry zone derives and the placement stays `direct=1`.
+// the entry zone derives and the placement stays `direct=1`. The parameter case is registered in
+// `docs/open-issues.md`: its load *could* be prologue-stable when `rewriteStorage` places it in the
+// prologue, but that placement is decided after this admission, so it is not reachable today.
 // Expect: 42.
 const std = @import("std");
 

@@ -37,6 +37,7 @@
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 60 条 / 540 B、优化前 IR 24 条**（2026-11-07，`9c1dcbeb`，Debug） | `tests/zcall-param-frame-transfer.zig`；修前对照见 §2.12，pc 槽指针复用序言那一条见 §2.20 |
 | `zcall` 的 pc 死写与纯 tail cancel guard | **caller AIR 57 条 / 513 B；纯 tail 无 cancel load，保留 guard 权重 {1,2000}**（2026-11-08，`93edc616`，Debug） | `tests/zcall-param-frame-transfer.zig`、`tests/zcall-result-placement.zig`、三个 `zcall-tail-cancel-*` 钉子；读数见 §2.22 |
 | 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **15 个 pin；cleanup 五例都落在 cleanup entry（单参数一条，双参数每参数一条）**（2026-11-10，`93ce7543`，Debug） | 门 `zfn-param-load`；`param-root-set` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；每个 pin 的每条形参 load 都必须有使用者；读数见 §2.25，前两项水线见 §2.23／§2.24 |
+| 直投 store 的常数地址目的 | **`call-result-placement direct=70 stack=208 frame=66`，帧字节 Δ0**（2026-11-13，`decce64a`，Debug） | `storeDestinationSurvivesResume` 多一支（interned 常量地址，`threadlocal` 除外）；两侧钉子与反向验证见 §2.26 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1；逐例日志仪器必须绕开批量 unit |
 
 > §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
@@ -630,6 +631,36 @@ drive 一条序言 load）；`param-cleanup-load` 的 `reader_count` 与 `param-
 `maintenance.md` 的 `rewriteStorage` 条目，机制见
 `docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md` §4.2。
 
+### 2.26 直投 store 也接受链接期固定的目的地址（2026-11-13，本机，Debug）
+
+**口径**：编译器指纹 `decce64a`；全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
+（685 例）；帧分解与 placement 汇总 `frame-bytes.py`（仪器与复现见 §1）。本项只改一个准入谓词
+（`storeDestinationSurvivesResume` 多一支：前端 interned 成常量的目的地址），不改帧版式、ABI、
+任何其它放置判据。
+
+| 量 | 读数 |
+|---|---|
+| 语料 / reject / 单测 / 门 / probe | **685/685** Debug／**100/100**／**84/84**／**42/42**／**11/12**（唯一 CRASH 是已登记的 `void-switch-probe/void-switch-plain.zig` 零位 loop-switch 对照）；ReleaseSafe／ReleaseFast／ReleaseSmall 未在本指纹复跑，不隐含通过 |
+| `call-result-placement` 全量合计 | `total=344 direct=**70** stack=**208** frame=66`（同语料对照 `direct=69 stack=209 frame=66`）⇒ **恰好一个站点从 stack 迁移到 direct**，`frame` Δ0；迁移面正是新增钉子 `zcall-store-delivery-global-target`，反向对照 `…-threadlocal-target` 留在 stack |
+| 帧字节（全量 1,197 帧） | **Δ0**：组和 13,030 B、均帧 14.1、`padding` 3,849、`locals` 组 3,509、`spills` 组 1,389 全部与本项之前一致。直投栈槽本来就不占帧，所以该迁移不进帧也不减帧 |
+| `locals-placement` | `total=1,097 frame=540 off_frame=557` ⇒ **Δ0**（`off frame` 同时含 `direct` 与 `stack`，所以本条不移动它） |
+| `spills-placement` | `total=9,084 frame=226 in_register=8,858` ⇒ **Δ0** |
+| 指令数（单形状） | `g=zcall leaf(42)` 的 pre-opt IR：函数体 54 → 57 行是**反向**注入的读数；恢复后回到 54 行，写槽由「进 caller-side alloca 再 copy」变成「child 直接写 @g」，少一条 `alloca` 与一条 `load` |
+
+**读法**：收益是**少一条 `alloca` + 一条 `load`**（优化后 IR 里两者本来就会被抹掉，所以**墙钟收益≈0**，
+与 §4 的「直投收益 = 帧字节，不是寄存器」同源），**帧字节 Δ0**。真正的价值在语义面：全局写入
+destination 在取消路径上仍然成立（与 `direct` 摇摆前的行为一致）。设置置为 `false` 的方向仍然安全：任何
+判不了的形状退回 caller-side slot，只多付字节。
+
+**钉子**：`tests/zcall-store-delivery-global-target.zig`（放宽的 `direct=1`）与
+`tests/zcall-store-delivery-threadlocal-target.zig`（收紧的 `direct=0 stack=1`），两侧的精确计数都
+在 `check-placement-reach.py` 的 `EXACT_SHAPES` 里；值断言在两侧都能通过，所以**计数行是唯一
+可观察**。已反向验证：把 constant-address 那支关掉后，矩阵 **6/6 仍绿**、门 **变红**
+（`direct=0, want 1`）。
+
+**未做**：有槽形参经 `rewriteStorage` 换成 load 后的目的地仍被拒，因为那条 load 的落点由放置阶段
+决定而放置跑在准入之后；该面登记在 `open-issues.md`。
+
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 
@@ -655,6 +686,8 @@ drive 一条序言 load）；`param-cleanup-load` 的 `reader_count` 与 `param-
 | `0f32ceac` **跨挂起判据 = 发射序 CFG 的一个 segment** ✓（`SuspensionGraph`：`pos_of` 的节点 + 成员链派生的边；五个站点共用一个 `classifySuspendCrossing`，`different_segment`／`loop_carried` 与其补丁函数退役 ✓） | **12,384**（组和；Δ **−127 B** / 1,142 帧 ✓） | **10.8**（均帧 14.0 ✓） | 未复跑（本项不动发射的指令数 ✓） | 未复跑（不改帧版式 ✓） | 逐组 ✓ `pc` 1,143 Δ0 ／ `params` 3,589 Δ0 ／ `locals` 3,305（**−27** ✓）／ `spills` 1,325（**−100** ✓）／ `child` 3,022 Δ0；padding 3,653（−26 ✓）；`locals` 放置 frame 502／1,024（前 508）；`alloc-placement` total=494 stack=**95** frame=**399**（前 94／400 ⇒ 只动一个局部，方向进帧→留栈 ✓）；`spills-placement` total **8,559**／frame **217**（前 9,132／232 ✓ —— `total` 的下降不是判据变严：cleanup 体此前被重复走查 ⇒ 同一函数报 372 个寄存器值定义，`recorded_bodies` 表修好后分母才是真数）；提升理由 `crosses_suspend` 357/205 ＋ `address_escape` 42/36（前 `different_segment` 247/161 ＋ `loop_carried` 111/70 ＋ 同 42/36）；`live-across-suspend` 只记发射序看不出的那一种 ⇒ spill 1/1、container 4/4、z_inst 2/1、local 188；新钉加入后（**662 例**）650 例有帧 / 1,144 帧、组和 **12,406 B**、`alloc-placement` total=500 stack=97 frame=403；语料 **662/662**（Debug ＋ ReleaseSafe）＋ ReleaseFast **660/661**（`resume-after-done-panics` safety-only）＋ reject **98/98** ＋ 单测 **76/76** ＋ 门 **40/40**；新增钉子 `tests/local-loop-exit-not-carried.zig`（精确计数入 `local-address-reach`）；机制与四条实现期修正见 `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4 |
 | `38e917d2` **块结果是派生，不是地址发布** ✓（`classify` 的 `.br` 派生到 `br.block_inst`；`switch_dispatch`／`loop_switch_br`／`try_ptr`+`try_ptr_cold` 保持闭合，理由写进代码：switch 操作数不能承载地址，try 在 lowering 之后不是 body 成员 ⇒ 不以 user 身份出现） | **12,426**（组和；同语料 stash 对照 12,430 ⇒ **−4 B** ✓，逐例只动 `local-br-block-result` 36→32） | **10.8**（均帧 14.0 ✓） | 未复跑（本项不动发射的指令数 ✓） | 未复跑（不改帧版式 ✓） | 逐组 ✓ `pc` 1,147 ／ `params` 3,591 ／ `locals` 3,337 ／ `spills` 1,329 ／ `child` 3,022；padding 3,671；`locals` 放置 total 1,034 / frame **508**（前 509 ✓）；`spills-placement` total 8,617 / frame 218；提升理由 `crosses_suspend` 362/207 ＋ `address_escape` 42/36（Δ0 ✓ —— 这 42 个局部走调用／返回／未知目标存储／asm／整数运算，全是 A 类 fail-closed）；语料 **663/663**（Debug ＋ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-only）＋ reject **98/98** ＋ 单测 **76/76** ＋ 门 **40/40**；新增钉子 `tests/local-br-block-result.zig`（一正一反，精确计数入 `local-address-reach`）；逃逸普查与「42 行／36 例」预估被证伪的过程见 `docs/discussions/2026-11-09-cfg-reachability-placement.md` §8 节点 3 与 §12 |
 | `6628696b` **spawn 展开审计改读跨挂起** ✓（`assertMatches` 的后半块问 `crossesSuspend` 而不是比段号；`EmissionOrder.seg_of` 的最后读者随之消失，整张表退役 ✓） | **12,426（Δ0 ✓）** | **10.8（Δ0 ✓）** | 未复跑（本项不动发射的指令数 ✓） | 未复跑（不改帧版式 ✓） | 逐组 Δ0 ✓（`pc` 1,147 ／ `params` 3,591 ／ `locals` 3,337 ／ `spills` 1,329 ／ `child` 3,022；`locals` 放置 frame 508；`spills` frame 218；promotion reasons `crosses_suspend` 362/207 ＋ `address_escape` 42/36）——这一块只决定要不要 abort、不发射任何指令 ✓；语料 **663/663**（Debug ＋ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-only）＋ reject **98/98** ＋ 单测 **76/76** ＋ 门 **40/40**；**可达性读数**：663 例里审计 **15 个**发生过展开的 body，展开新增指令读到的 off-frame 值 **0 个**（三个专门形状也是 0）⇒ 它是不可达后备，改判据不会让语料动一个字节 ✓，机制与普查见 `docs/discussions/2026-11-09-cfg-reachability-placement.md` §8 节点 4 |
+
+| `decce64a` **直投 store 也接受链接期固定的目的地址** ✓（`storeDestinationSurvivesResume` 多一支：`nav`（非 threadlocal）与 `uav`，以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影；拒绝 `int`／`comptime_field`／`arr_elem`／`comptime_alloc`） | **13,030**（组和，**Δ0** ✓） | **10.9**（均帧 14.1，**Δ0** ✓） | 未复跑（本项不减少发射指令：少一条 `alloca` + 一条 `load`，单形状从 57 行回到 54 行，优化后两者本来就被抹掉） | 未复跑（不改帧版式 ✓） | 语料 **685/685**（Debug）＋ reject **100/100** ＋ 单测 **84/84** ＋ 门 **42/42** ＋ probe **11/12**（已登记的零位 loop-switch 对照）；`call-result-placement` 全量 `direct=70 stack=208 frame=66`（对照 `69/209/66`）⇒ **恰好一例 stack→direct**；`locals-placement` `total=1,097 frame=540 off_frame=557` **Δ0**；`spills-placement` `total=9,084 frame=226` **Δ0**；padding 3,849 **Δ0**；两侧钉子 `zcall-store-delivery-{global,threadlocal}-target`，已反向验证（关掉该支 ⇒ 矩阵 6/6 仍绿、门变红）；详见 §2.26 |
 
 ## 4. 诚实边界 ✗
 

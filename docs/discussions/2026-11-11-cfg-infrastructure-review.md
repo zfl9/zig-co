@@ -39,7 +39,7 @@ GCC/Clang/LLVM 那种可复用的 CFG 基础设施。第 7 节逐项对照。
 
 1. 修 `.store` 直投的目标指针问题：只有目标在 continuation 之后仍然可用时才允许直投，否则退回
    caller-side result slot，并补 `p.*`／`arr[i]`／`s.x` 三类值断言用例。——**已落地**，
-   判据是 `storeTargetIsPrologueStable`（§2.4）；三类形状转正为
+   判据是 `storeDestinationSurvivesResume`（§2.4）；三类形状转正为
    `tests/zcall-store-delivery-{param-target,derived-index,derived-field}.zig`。
 2. 给 `buildSuspensionGraph` 加一张 tag → 边规则的机械表/门，禁止新控制流 tag 落进默认
    `fallThrough`；条件允许时加发射后边集同构断言。
@@ -124,16 +124,17 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 
 ### 2.4 修法
 
-**落地的是下面第一种（fail-closed 的最小修法）**，判据在 `storeTargetIsPrologueStable`，
-在 `SlotLayout` 决定完局部提升之后按站点判一次：目的地址必须是帧里那个 `alloc`，
-即序言派生的 field pointer。`store_filled` 也移到这里填，因为它取决于这条判决而不是
+**落地的是下面第一种（fail-closed 的最小修法）**，判据在 `storeDestinationSurvivesResume`，
+在 `SlotLayout` 决定完局部提升之后按站点判一次：目的地址必须在 resume 之后仍指向同一个存储。
+今天满足它的是帧里那个 `alloc`（序言派生的 field pointer）和链接期固定的常量地址。
+`store_filled` 也移到这里填，因为它取决于这条判决而不是
 `collectSites` 的猜测；`collectCallTails` 随之移到放置之后，否则它会给一个已经退回 slot 的站点
 省掉 cancel guard。
 
 **这两步现在由 `StoreDeliveryAdmission` 承载**：判决与它的两个后果
 （`call_result_target` 的保留／撤回、`store_filled` 的写入）在同一个对象里出去，所以“问了判决却没
 填标记”或“填了标记却没撤回条目”不再是两条可以分开写错的语句。顺序不是靠注释维系的：
-`storeTargetIsPrologueStable` 读的 `local_slot` 由局部循环填，而该对象只在那个循环之后构造，
+`storeDestinationSurvivesResume` 读的 `local_slot` 由局部循环填，而该对象只在那个循环之后构造，
 在此之前问它只会读到空表并给每个站点答 `false`——方向安全，但是一条没人能从下游发现的无损优化
 丢失。`SlotLayout` 的文档注释把整条依赖链（容器／局部／准入／cancel tail／投递放置）逐条写明，
 并解释了第 5 步为何可以晚于 `collectCallTails`：`.dispatch` 在 `callTailShape` 两种状态下都答
@@ -141,10 +142,15 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 
 **最小、符合本仓 fail-closed 纪律的修法：**
 
-> 只有目标指针是 **prologue-stable**（prologue/entry dispatch 之前定义、在 continuation 之后
-> 仍然有效，例如参数 prologue load、frame slot pointer、result pointer）时，才允许 `.store`
-> direct delivery；否则退回 `call_result_slot`（caller-side frame slot），保留 store，让 child 写
-> frame slot，store 在 resume 之后读 frame slot。
+> 只有目标指针在 **continuation 之后仍指向同一个存储**时，才允许 `.store` direct delivery；
+> 否则退回 `call_result_slot`（caller-side frame slot），保留 store，让 child 写 frame slot，
+> store 在 resume 之后读 frame slot。
+>
+> 落地时这句话变成了一个比“prologue-stable”更宽的判据（`storeDestinationSurvivesResume`）：
+> 要求的不是“由序言派生”，而是“地址在每个 drive 里相同”。两种形状满足它——帧提升的 `alloc`
+> （由序言派生的 field pointer 代表），以及前端 interned 成常量的地址（全局存储、匿名声明存储，
+> 以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影），因为后者根本不以指令形式落地，
+> 也就没有“上一个 drive 的值”可读。`threadlocal` 全局仍然被拒：地址按线程稳定而非按 task。
 
 这不需要改 CFG。它只需要在 `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult` 增加
 “目标可用性”判据，并在 `callTailShape` 的 `.store_then_ret_load` 判定里同步撤掉不安全的 tail
@@ -465,9 +471,9 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 里被读。把一个 per-instruction 的代码生成事实当成 per-operand 的读事实，就是 §2 那个阻断级问题
 的直接原因。
 
-现行形式：`store_filled` 只在目的地址 prologue-stable（`storeTargetIsPrologueStable`）时填，
-所以它覆盖的 store 只可能是“目的地址由序言派生、store 确实不必发射”那一类；目的地址退化的形状
-保留 store，lhs 于是走普通 spill／参数重定向。三个站点对它的过滤因此不再有语义差：
+现行形式：`store_filled` 只在目的地址在 resume 之后仍成立（`storeDestinationSurvivesResume`）时填，
+所以它覆盖的 store 只可能是“目的地址由序言派生或链接期固定、store 确实不必发射”那一类；目的地址
+退化的形状保留 store，lhs 于是走普通 spill／参数重定向。三个站点对它的过滤因此不再有语义差：
 `analyzeSpills` 不跳它是对的——被填的 store 里 calee 的写已经发生，rhs 的读由 child 完成。
 
 ### 6.3 `emitsNothing` 过滤不一致
@@ -774,7 +780,7 @@ failure: emit-verify-dominance use_tag=bitcast block=6
 3. ~~`docs/open-issues.md` 的“`readerIsEmitted` 跳过 `store_filled`：它们不是会执行的 reader”
    需要按 operand 拆分~~——已回写：`docs/maintenance.md` §1.3 现在写着 `store_filled` 只说明那条
    store 不发射、不说明它不读操作数，§1.2.3 把“读取点晚于定义点的隐藏操作数”立成一条通用规则，
-   并以 `storeTargetIsPrologueStable` 为例。三处值断言钉子已转正进 `tests/`。
+   并以 `storeDestinationSurvivesResume` 为例。三处值断言钉子已转正进 `tests/`。
    （原先并列在这里的“某份讨论档说 `analyzeSpills` 看不到 `store_filled`”随那份档一起删除：
    说法本身不成立——表在 `buildEmissionOrder` 之前就填好了，`analyzeSpills` 只是没有拿到
    `PlanTables`，所以它只能看到 tag 集合，问不到 per-operand 的读点。）

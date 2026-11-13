@@ -9583,7 +9583,7 @@ const CallResultTarget = union(enum) {
     container: Air.Inst.Index,
     /// The single consumer is a store of the result, so the store could step aside for the child's
     /// own write. `collectSites` records the shape as a candidate; `SlotLayout` accepts it only when
-    /// the destination is prologue-stable (see `storeTargetIsPrologueStable`), and drops the entry
+    /// the destination survives the resume (see `storeDestinationSurvivesResume`), and drops the entry
     /// for the caller-side slot otherwise. The instruction is kept because its destination only
     /// becomes final after the prologue redirects it.
     store: Air.Inst.Index,
@@ -9604,7 +9604,7 @@ const CallResultTarget = union(enum) {
 ///
 /// This is the type side of the admission. The lifetime side is separate and cannot be answered
 /// here: the delivery reads the destination *after* the continuation label, so the address has to
-/// hold a value on the resumed side too. See `storeTargetIsPrologueStable`.
+/// hold a value on the resumed side too. See `storeDestinationSurvivesResume`.
 fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
     const zcu = pt.zcu;
     const air = airViewOf(sema);
@@ -9615,29 +9615,44 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
     return Type.fromInterned(ptr_info.child).toIntern() == callee_result_ty.toIntern();
 }
 
-/// Whether a delivery store's destination is an address the prologue establishes: whether the frame
-/// took the `alloc` the store's destination names, so that the prologue's `alloc_rewrite`
-/// re-points the destination at a field pointer the entry zone derives, and the child may write
-/// through it instead of the store copying the value afterwards.
+/// Whether a delivery store's destination names an address that still holds this drive's destination
+/// when `Emitter.deliveryPtr` reads it, so the child may write through it instead of the store copying
+/// the value afterwards.
 ///
-/// The question is a lifetime, not a type. `Emitter.deliveryPtr` reads the destination after the
-/// call site's continuation label, because that is where the resumed drive derives it again; a
-/// destination laid down before the suspension therefore reads a value the previous drive
-/// produced -- at best a stale pointer into storage that suspension destroyed, at worst an `.arg`
-/// the backend lowers to `undef`. Either way the child's write lands nowhere the caller reads.
+/// The question is a lifetime, not a type. `deliveryPtr` reads the destination after the call site's
+/// continuation label, because that is where the resumed drive derives it again; a destination laid
+/// down before the suspension therefore reads a value the previous drive produced -- at best a stale
+/// pointer into storage that suspension destroyed, at worst an `.arg` the backend lowers to `undef`.
+/// Either way the child's write lands nowhere the caller reads.
 ///
-/// Exactly one shape survives, and the argument is about the rewrite rather than about the `alloc`:
-/// the entry zone derives a field pointer into the current drive's frame, and every drive re-enters
-/// the function through that zone, so the pointer dominates every continuation and its material is
-/// this drive's own. What the source wrote for the destination -- the `alloc` -- is replaced by that
-/// pointer, which is why the `alloc` itself sitting before the suspension does not matter.
+/// Two shapes answer yes, and they answer it for the same reason: the address is the same on every
+/// drive, so the read after the label names the destination the source meant.
+///
+/// 1. An `alloc` the frame took. `rewriteStorage` re-points its uses at a field pointer the entry
+///    zone derives, and every drive re-enters the function through that zone, so the pointer is this
+///    drive's own and dominates every continuation. What the source wrote for the destination -- the
+///    `alloc` -- is replaced by that pointer, which is why the `alloc` itself sitting before the
+///    suspension does not matter.
+/// 2. A destination the frontend interned as a constant address: a global's storage, an anonymous
+///    declaration's, or a `field`/`eu_payload`/`opt_payload` projection off one of those. Nothing
+///    lays such a value down as an instruction, so there is no earlier drive's value to read -- the
+///    address is decided at link time and is the same in every drive. `lowerNavRefValue` lowers the
+///    `nav` base to an LLVM global, and the pointer's byte offset is a constant, so the whole address
+///    is a constant of the module.
 ///
 /// A local the promotion decision kept on the stack does not qualify: `rewriteStorage` skips it (no
 /// slot pointer exists to send its uses at) and the body lays its `alloc` down where the source wrote
 /// it, so the delivery would read that instruction's value after the suspension. Neither does any
-/// derived pointer (`slice_elem_ptr`, `struct_field_ptr`, ...): its instruction stays where the source
-/// wrote it and no rewrite moves it. The predicate therefore asks one thing -- does the frame hold
-/// this destination -- because that is the only shape the rewrite reaches.
+/// derived pointer instruction (`slice_elem_ptr`, `struct_field_ptr`, ...): it stays where the source
+/// wrote it and no rewrite moves it.
+///
+/// A `threadlocal` global is refused. Its address is stable per thread, not per task: a driver may
+/// resume a task from a different thread, so the instantiation the resumed drive sees is not the one
+/// the destination was meant to name. The constant-address answer above only holds while the address
+/// does not depend on who is running, and thread-local storage is exactly that dependence.
+///
+/// A `comptime_alloc` base is refused as well: its storage belongs to the Sema that interned it, and
+/// `lowerPtr` marks the base unreachable, so it is not a runtime address this pass can hand a child.
 ///
 /// A store whose destination is the caller's result location is not this question: `zirStorePtr`
 /// tags that store `.ret_ptr` rather than `.store`, so it never reaches this predicate (its tag is
@@ -9649,10 +9664,65 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 ///
 /// Read the tables this asks about through the admission that settles them, not directly: the
 /// answer is only meaningful once the frame has taken its locals.
-fn storeTargetIsPrologueStable(sema: *const Sema, tables: *const PlanTables, store_inst: Air.Inst.Index) bool {
-    const dest_inst = dataOf(sema, store_inst).bin_op.lhs.toIndexAllowNone() orelse return false;
-    if (tagOf(sema, dest_inst) != .alloc) return false;
-    return tables.local_slot.contains(dest_inst);
+fn storeDestinationSurvivesResume(sema: *const Sema, tables: *const PlanTables, store_inst: Air.Inst.Index) bool {
+    const dest_ref = dataOf(sema, store_inst).bin_op.lhs;
+    if (dest_ref.toIndexAllowNone()) |dest_inst| {
+        if (tagOf(sema, dest_inst) != .alloc) return false;
+        return tables.local_slot.contains(dest_inst);
+    }
+    // No instruction lays this pointer down, so it is an interned constant: `toInternedAllowNone` is
+    // the only other encoding a `Ref` has.
+    const dest_interned = dest_ref.toInternedAllowNone() orelse return false;
+    const ip = &sema.pt.zcu.intern_pool;
+    return switch (ip.indexToKey(dest_interned)) {
+        .ptr => |ptr| constAddressSurvivesResume(ip, ptr.base_addr),
+        else => false,
+    };
+}
+
+/// Whether the base address a constant pointer names is the same address in every drive. The two
+/// admitted bases are the ones whose value is settled before the program runs and does not depend on
+/// which thread or drive asks: a `nav` (a global's storage) unless it is thread-local, and an
+/// anonymous declaration (`uav`).
+///
+/// The projections that cannot move such an address inherit the answer, because they only add a fixed
+/// byte offset: `field` adds the field's offset, and the error-union and optional payload projections
+/// add theirs. `int`, `comptime_field`, `arr_elem` and `comptime_alloc` do not inherit it: the first
+/// is a raw address the program computed, the second and third are comptime-only values with no
+/// runtime storage at all (the codegen refuses them), and the last names Sema's own storage.
+fn constAddressSurvivesResume(ip: *const InternPool, base: InternPool.Key.Ptr.BaseAddr) bool {
+    return switch (base) {
+        .nav => |nav| !isThreadlocalNav(ip, nav),
+        .uav => true,
+        .field => |field| switch (ip.indexToKey(field.base)) {
+            .ptr => |ptr| constAddressSurvivesResume(ip, ptr.base_addr),
+            else => false,
+        },
+        .eu_payload => |eu_ptr| constAddressSurvivesResumeInterned(ip, eu_ptr),
+        .opt_payload => |opt_ptr| constAddressSurvivesResumeInterned(ip, opt_ptr),
+        .int, .comptime_field, .arr_elem, .comptime_alloc => false,
+    };
+}
+
+/// The same question for a base that names another interned pointer, which the payload projections
+/// need: they store the inner pointer by value rather than by `BaseAddr`.
+fn constAddressSurvivesResumeInterned(ip: *const InternPool, ptr_index: InternPool.Index) bool {
+    return switch (ip.indexToKey(ptr_index)) {
+        .ptr => |ptr| constAddressSurvivesResume(ip, ptr.base_addr),
+        else => false,
+    };
+}
+
+/// Whether a `nav` names thread-local storage. Wrapper so the recursion above stays a pure question
+/// about addresses; the flag itself lives on the resolved value, not on the `Nav`.
+fn isThreadlocalNav(ip: *const InternPool, nav_index: InternPool.Nav.Index) bool {
+    const nav = ip.getNav(nav_index);
+    return switch (nav.status) {
+        // `unresolved` has no answer this pass may rely on, and such a `nav` cannot reach runtime
+        // code; refusing is sound and avoids the accessor's assert.
+        .unresolved => true,
+        .type_resolved, .fully_resolved => nav.isThreadlocal(ip),
+    };
 }
 
 /// Whether a single consumer may take the callee's own write instead of the caller-side slot.
@@ -12401,7 +12471,7 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
 /// The two answers live together because they are one decision: the direct entry and the
 /// `store_filled` marker come out of the same pass over the sites, so they cannot drift apart.
 ///
-/// The order is the other half, and it cannot be left to a comment. `storeTargetIsPrologueStable`
+/// The order is the other half, and it cannot be left to a comment. `storeDestinationSurvivesResume`
 /// reads `PlanTables.local_slot`, which `SlotLayout.init`'s local loop fills; asked before that loop
 /// it reads an empty table and answers `false` for every site. That answer is *sound* -- every store
 /// stays and every value takes the caller-side slot -- so nothing downstream fails, no diagnostic
@@ -12445,7 +12515,7 @@ const StoreDeliveryAdmission = struct {
                 .store => |inst| inst,
                 else => continue,
             };
-            if (!storeTargetIsPrologueStable(self.sema, tables, store_inst)) {
+            if (!storeDestinationSurvivesResume(self.sema, tables, store_inst)) {
                 try demoted.append(gpa, entry.key_ptr.*);
                 continue;
             }
@@ -12487,8 +12557,8 @@ const StoreDeliveryAdmission = struct {
 /// from, and each step names what would go wrong if it ran earlier:
 ///
 /// 1. the container and loop-switch placements, which own their own `alloc`s;
-/// 2. the local for loop, which fills `local_slot` -- nothing may ask whether a destination is
-///    prologue-stable before this;
+/// 2. the local for loop, which fills `local_slot` -- nothing may ask whether a destination survives
+///    the resume before this, because the `alloc` arm of that question reads this table;
 /// 3. `StoreDeliveryAdmission.settleStoreDeliveries`, the only reader of `local_slot` outside the
 ///    prologue, and the only writer of `store_filled`, whose members it admits one site at a time;
 /// 4. `collectCallTails`, which reads `store_filled` (an admitted store is a pure-return tail, a store
@@ -12624,8 +12694,8 @@ const SlotLayout = struct {
             try tables.local_slot.put(gpa, inst, slot);
         }
         // The store-side delivery admission: a store the child is going to fill directly has to name
-        // a destination that still holds a value on the resumed side, and only a frame slot does (see
-        // `storeTargetIsPrologueStable`). The question cannot be asked where the shape is recorded --
+        // a destination that still holds a value on the resumed side (see
+        // `storeDestinationSurvivesResume`). The question cannot be asked where the shape is recorded --
         // `collectSites` runs before the promotion decision, so no `local_slot` exists yet -- which is
         // why the object is built here, after the loop above and before anything reads `store_filled`.
         try (StoreDeliveryAdmission{ .tables = tables, .sema = sema, .local_stack = &layout.local_stack })

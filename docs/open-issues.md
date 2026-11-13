@@ -133,6 +133,40 @@ ordinal 并在注释写明两个序号的来源。
 
 **参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §5.1、§5.2、§6.7。
 
+### 直投 store 的目的地只认「帧 `alloc`」与「interned 常量」两种形状
+
+**症状**：`storeDestinationSurvivesResume` 放行两种目的地——帧提升的 `alloc`（`rewriteStorage`
+把它的 uses 重指向序言派生的 field pointer），以及前端 interned 成常量的地址（全局的存储、
+匿名声明的存储，以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影）。**有槽形参**
+不在其中：`fn body(p: *T) { p.f = zcall ...; }` 里 `p` 被 `.arg` 换成形参 load（`param_rewrite`），
+而该 load 的落点由 `rewriteStorage` 按 reader 的执行位置决定，可能是 reader 旁而不是序言，
+于是判据看不见它、退回 caller-side slot（`direct=0 stack=1`）。
+
+**机理**：判据问的是「这个地址在续点之后是否仍指向同一个存储」，而形参 load 的**放置四态**
+（reader 旁／cleanup entry／容器 preheader／序言）里只有序言与容器 preheader 支配所有
+continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那条 load 的落点不在
+准入时可得的信息里——这不是漏判 an `alloc`，是判据与放置发生在两个相反的阶段。
+
+**修法**：把「形参 load 的落点」提到判据能问的地方，二选一。
+1. 在 `SlotLayout` 里先算出序言派生的 load 集合（而不是等 `rewriteStorage` 现排），让准入读它；
+提交前要把「同一 load 的落点」在两个阶段之间保持同源，否则会得到两套互相矛盾的放置。
+2. 保留当前顺序，把准入改成**发射后复核**：`rewriteStorage` 排完 load 后回查每个 admitted
+的 store 目的地是否确实由序言派生，不满足就撤回。代价是 `store_filled` 的写入要挪到
+`BodyPrologue`，`collectCallTails` 的输入随之变化，比 1 牵动更多。
+
+**先决**：先量出这条能拿到多少——语料里 store 形状的 `zcall` 消费者共 17 例，其中形参目标
+0 例（`grep -rnE '^\s*[a-zA-Z][a-zA-Z_0-9.]*(\[[^]]*\])?\s*=\s*zcall' tests/*.zig`），
+所以当前语料给不出收益读数。要先有一个真实负载形状（例如把 `*T` 形参直接写字段的 handler
+型 zfn）才能判断值不值。
+
+**验收**：形参目的地在该 load 由序言派生时得到 `direct=1`，load 落在 reader 旁时仍
+`direct=0 stack=1`；两种落点各一条钉子，`check-placement-reach.py` 的精确计数随之加行；
+`zcall-store-delivery-*` 六例读数不变（`prologue-stable`／`global-target` 仍 `direct=1`，
+其余四条仍 `direct=0 stack=1`）。
+
+**参考**：`docs/maintenance.md` §1.2.8（形参 load 的放置四态）；
+`storeDestinationSurvivesResume` 的注释（为什么现在是这两种形状）。
+
 以下条目来自 2026-11-13 的 placement 家族只读调研：五条按需提升路径共用一条判据，
 但只有 `alloc` 一条有带类型的答案（`LocalAddress.Placement`）。逐面差异、行号与整理边界见
 `docs/discussions/2026-11-13-placement-family-ownership.md`。
@@ -185,15 +219,19 @@ per-operand 的判断一个落点。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `61b7f6b98fadeeba2772472c6b6bbc5578cf31b6459101e80be190a8c8502670`
+指纹 `decce64ada9158cd61ead6e1c79b901095ea2c9a69e00cf2b451089ce4fe794a`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-13）：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` Debug
-**683/683 PASS**（批量 unit）；`./work/run-unit.sh` **84/84**；`./work/run-reject.sh`
+**685/685 PASS**（批量 unit）；`./work/run-unit.sh` **84/84**；`./work/run-reject.sh`
 **100/100 REJECT**；`./work/gates.sh` **42/42 pass / 0 red / 0 skip**；`./work/run-probe.sh`
 **11/12**（唯一 CRASH 是 `tests-probe/void-switch-plain.zig`：零位 loop-switch 操作数在普通函数里
 本来就致命，它是对照而不是回归）；`tests-bug/` 空。ReleaseSafe／ReleaseFast／ReleaseSmall
 **未在本指纹复跑**，不隐含通过。
+
+本指纹上新增的两个钉子把直投 store 的准入从两侧钉住：`tests/zcall-store-delivery-global-target.zig`
+（interned 常量地址 ⇒ `direct=1`）与 `…-threadlocal-target.zig`（`threadlocal` ⇒ `direct=0 stack=1`），
+精确计数在 `check-placement-reach.py`；读数、反向验证与帧字节 Δ0 见 `perf-baseline.md` §2.26。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），
 不拿旧指纹对账。更早的水线与每轮读数在 git 历史里。

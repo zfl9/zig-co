@@ -2,9 +2,10 @@
 // caller-side slot and the store copies it to `s.x`. Expect: 42.
 //
 // The array spelling is `tests/zcall-store-delivery-derived-index.zig`; this one goes through
-// `struct_field_ptr`. Neither is special to the field or the index -- both are derived pointers
-// whose instruction stays where the source wrote it, so neither is prologue-stable and both take
-// the caller-side slot (`direct=0 stack=1`).
+// `struct_field_ptr`. Neither is special to the field or the index -- both are pointer
+// *instructions* whose result stays where the source wrote it, so neither survives the resume and
+// both take the caller-side slot (`direct=0 stack=1`). A projection off a constant address would
+// be admitted instead; this one projects off an `alloc`.
 // Expect: 42.
 const std = @import("std");
 

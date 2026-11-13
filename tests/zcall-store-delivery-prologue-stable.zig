@@ -1,9 +1,10 @@
 // A zcall result whose single consumer is a store, delivered straight into the destination: the
 // child writes the frame slot the caller later reads. Expect: 42.
 //
-// The delivery is admitted only when the destination is an address the prologue derives (see
-// `storeTargetIsPrologueStable` in `z_lowering.zig`), so this case is the one that keeps that
-// placement alive.
+// The delivery is admitted only when the destination survives the resume (see
+// `storeDestinationSurvivesResume` in `z_lowering.zig`), so this case is the one that keeps that
+// placement alive. It is the frame-`alloc` arm of that question; the constant-address arm is
+// `tests/zcall-store-delivery-global-target.zig`.
 //
 // `var a: u32` is promoted to a frame `locals` slot, and `rewriteStorage` re-points the `alloc`'s
 // uses at the field pointer the prologue derives. That instruction sits in the entry block, which
@@ -18,11 +19,12 @@
 //   ZLabel1:
 //     %13 = call fastcc i1 @idx(ptr %0, ptr %1, ptr %12, ptr %5)
 //
-// The other three spellings of the same delivery are the negative side of the predicate, and they
+// The other spellings of the same delivery are the negative side of the predicate, and they
 // carry exact-count pins in `check-placement-reach.py`: a parameter's `.arg`
-// (`zcall-store-delivery-param-target.zig`) and two derived pointers
-// (`...-derived-index.zig`, `...-derived-field.zig`) are laid down before the suspension, so the
-// child gets a caller-side slot and the store is laid down again (`direct=0 stack=1`).
+// (`zcall-store-delivery-param-target.zig`), two derived pointers
+// (`...-derived-index.zig`, `...-derived-field.zig`), and a `threadlocal` global
+// (`...-threadlocal-target.zig`) are all refused, so the child gets a caller-side slot and the store
+// is laid down again (`direct=0 stack=1`).
 // Expect: 42.
 const std = @import("std");
 

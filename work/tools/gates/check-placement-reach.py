@@ -83,6 +83,8 @@ CASES = (
     "zcall-store-delivery-param-target",
     "zcall-store-delivery-derived-index",
     "zcall-store-delivery-derived-field",
+    "zcall-store-delivery-global-target",
+    "zcall-store-delivery-threadlocal-target",
 )
 RUN_ROOT = "work/log/gate-placement-reach"
 CALL_RESULT_PLACEMENTS = ("direct", "stack", "frame")
@@ -114,12 +116,14 @@ EXACT_SHAPES = (
      {"direct": 1, "frame": 1}),
     ("zcall-try-after-later-call", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 0, "frame": 1}),
-    # A store delivery is `direct` only when the destination is prologue-stable, and the count line
-    # is the only observable that separates the two answers: every one of these four cases stores the
-    # same value through a same-typed pointer, so a rule that admitted them all -- or refused them all
-    # -- still satisfies their value assertions. `storeTargetIsPrologueStable` is the discriminator:
-    # the first destination is a frame `alloc` whose pointer the entry zone derives, the other three
-    # are a parameter's `.arg` and two derived pointers laid down before the suspension.
+    # A store delivery is `direct` only when the destination survives the resume, and the count line
+    # is the only observable that separates the two answers: every one of these cases stores the same
+    # value through a same-typed pointer, so a rule that admitted them all -- or refused them all --
+    # still satisfies their value assertions. `storeDestinationSurvivesResume` is the discriminator:
+    # `prologue-stable` is a frame `alloc` whose pointer the entry zone derives, `global-target` is an
+    # address the frontend interned as a constant, and the rest are a parameter's `.arg`, two derived
+    # pointers laid down before the suspension, and a `threadlocal` global whose address is stable per
+    # thread rather than per task.
     ("zcall-store-delivery-prologue-stable", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-param-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
@@ -127,6 +131,10 @@ EXACT_SHAPES = (
     ("zcall-store-delivery-derived-index", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 1, "frame": 0}),
     ("zcall-store-delivery-derived-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 1, "frame": 0}),
+    ("zcall-store-delivery-global-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 1, "stack": 0, "frame": 0}),
+    ("zcall-store-delivery-threadlocal-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 1, "frame": 0}),
 )
 
