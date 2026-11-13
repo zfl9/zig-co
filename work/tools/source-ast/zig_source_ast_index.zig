@@ -11,6 +11,13 @@ pub const FunctionFact = struct {
     span: Span,
     body_span: Span,
     parent: ?u32,
+    /// `zfn` rather than `fn`. Upstream parses both into the same `fn_proto` node and keeps the
+    /// source keyword as `main_token`'s tag, so this is read rather than inferred from the name or
+    /// from what the body contains.
+    is_zfn: bool,
+    /// The return type's span, `!` included. A declaration that states no type reports an empty
+    /// span: `fn f() void` has one, an inferred `fn f()` has not.
+    return_type_span: Span,
 };
 
 pub const SwitchCaseFact = struct {
@@ -66,6 +73,11 @@ pub const MemberFact = struct {
     id: u32,
     container_id: u32,
     name: []const u8,
+    /// The declaration's type: the annotated type's span, or the initializer's when it infers
+    /// one. Both spell a type for the shape an anchor or a comparison reads -- `const Result =
+    /// u32;` infers exactly `u32` -- while the declaration's whole span starts at `pub` and runs
+    /// to the semicolon, which no type comparison can use.
+    type_span: Span,
     span: Span,
 };
 
@@ -164,6 +176,8 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
             .span = source_ast.nodeSpan(tree, node),
             .body_span = source_ast.nodeSpan(tree, body),
             .parent = null,
+            .is_zfn = tree.tokenTag(function.ast.fn_token) == .keyword_zfn,
+            .return_type_span = functionReturnTypeSpan(tree, function),
         });
     }
 
@@ -189,11 +203,20 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
         }
         const node: Ast.Node.Index = @enumFromInt(raw_index);
         const name = declarationName(tree, node) orelse continue;
+        var type_span = Span{ .start = 0, .end = 0 };
+        var init_node: ?Ast.Node.Index = null;
         // A nested container has its own fact; listing it here would give one path two records.
         if (tree.fullVarDecl(node)) |declaration| {
+            init_node = declaration.ast.init_node.unwrap();
+            if (declaration.ast.type_node.unwrap()) |type_node| {
+                type_span = source_ast.nodeSpan(tree, type_node);
+            } else if (init_node) |init| {
+                // An inferred declaration spells its type as the initializer (`const Result = u32;`).
+                type_span = source_ast.nodeSpan(tree, init);
+            }
             var container_buffer: [2]Ast.Node.Index = undefined;
-            if (declaration.ast.init_node.unwrap()) |init_node| {
-                if (tree.fullContainerDecl(&container_buffer, init_node) != null) continue;
+            if (init_node) |init| {
+                if (tree.fullContainerDecl(&container_buffer, init) != null) continue;
             }
         }
         const span = source_ast.nodeSpan(tree, node);
@@ -203,6 +226,7 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
                 .id = @intCast(index.members.items.len),
                 .container_id = owner,
                 .name = name,
+                .type_span = type_span,
                 .span = span,
             });
         }
@@ -306,6 +330,26 @@ fn appendContainer(
         .field_start = field_start,
         .field_count = @intCast(index.fields.items.len - field_start),
     });
+}
+
+/// The span a function's return type occupies, `!` included.
+///
+/// The parser eats a bare `!` before it parses the type expression and keeps only the payload in
+/// `return_type` (`Parse.zig`'s `_ = p.eatToken(.bang)`), so the node's own span states `u32` for
+/// `fn f() !u32`. Comparing that against a declaration's `anyerror!u32` reports every inferred
+/// error set as a mismatch, which is the shape `tests/zfn-inferred-ret.zig` pins. The bang is the
+/// token immediately before the type when the type is not itself an error union
+/// (`error{A}!u32`, whose node already starts at `error`), so the span starts one token earlier
+/// only in that case.
+fn functionReturnTypeSpan(tree: *const Ast, function: Ast.full.FnProto) Span {
+    const return_type = function.ast.return_type.unwrap() orelse
+        return Span{ .start = 0, .end = 0 };
+    var first = tree.firstToken(return_type);
+    const last = tree.lastToken(return_type);
+    if (first > 0 and tree.tokenTag(first - 1) == .bang) first -= 1;
+    const start = tree.tokenStart(first);
+    const end = tree.tokenStart(last) + @as(u32, @intCast(tree.tokenSlice(last).len));
+    return .{ .start = start, .end = end };
 }
 
 fn declarationName(tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
@@ -553,4 +597,58 @@ test "a member fact is a declaration written directly in a container" {
         try std.testing.expect(std.mem.eql(u8, name, "kept") or std.mem.eql(u8, name, "nested"));
     }
     try std.testing.expectEqual(@as(usize, 2), found.len);
+}
+
+test "a return type span keeps the bang of an inferred error set" {
+    // `fn f() !u32` and `fn f() error{A}!u32` both report their payload through `return_type`;
+    // only the bare form loses the `!`, because the parser eats it before parsing the type. A span
+    // that states `u32` for the first makes every spawn against an `anyerror!u32` Result read as a
+    // mismatch, which is a false verdict rather than an error.
+    const source =
+        "fn bare() !u32 {\n" ++
+        "    return 1;\n" ++
+        "}\n" ++
+        "fn named() error{A}!u32 {\n" ++
+        "    return 1;\n" ++
+        "}\n" ++
+        "fn wide() anyerror!void {}\n" ++
+        "fn optional() ?u32 {\n" ++
+        "    return null;\n" ++
+        "}\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    const expected = [_][]const u8{ "!u32", "error{A}!u32", "anyerror!void", "?u32" };
+    try std.testing.expectEqual(expected.len, index.functions.items.len);
+    for (index.functions.items, expected) |function, want| {
+        const span = function.return_type_span;
+        try std.testing.expectEqualStrings(want, document.source[span.start..span.end]);
+    }
+}
+
+test "a zfn fact is read off the source keyword" {
+    // Upstream parses `zfn` and `fn` into the same `fn_proto` node and keeps the keyword on
+    // `main_token`, so the fact has to read the tag. Inferring it from the name or from what the
+    // body contains would call a plain function a zfn as soon as it yields.
+    const source =
+        "fn plain() void {\n" ++
+        "    _ = @yield();\n" ++
+        "}\n" ++
+        "zfn suspending() void {\n" ++
+        "    _ = @yield();\n" ++
+        "}\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 2), index.functions.items.len);
+    try std.testing.expect(!index.functions.items[0].is_zfn);
+    try std.testing.expect(index.functions.items[1].is_zfn);
 }

@@ -10,6 +10,10 @@ token, not a dot.
 A fact is a shape, not a meaning. Whether a parenthesized group is a call or a function
 signature, and which shape a gate may rely on, is the consumer's judgment; the span filter is
 how a consumer says "only inside this switch arm".
+
+Every span here is a byte offset, so the text is cut by `SourceText` and never by a decoded
+`str`: a file with one non-ASCII character before a span makes the two disagree by one position
+per byte, and a wrong-but-plausible slice reports a verdict instead of an error.
 """
 
 from __future__ import annotations
@@ -17,11 +21,13 @@ from __future__ import annotations
 import bisect
 from typing import Any, Iterable
 
+from zig_source_ast_client import SourceText
+
 Span = dict[str, int]
 Fact = dict[str, Any]
 
 
-def collapsed(source: str, span: Span) -> str:
+def collapsed(source: "SourceText", span: Span) -> str:
     """Return the span's text with whitespace removed.
 
     Whitespace inside a token run cannot change what the run is, so dropping it makes a
@@ -30,13 +36,13 @@ def collapsed(source: str, span: Span) -> str:
     """
     if span["end"] <= span["start"]:
         return ""
-    return "".join(source[span["start"] : span["end"]].split())
+    return source.collapsed(span)
 
 
 class Expressions:
     """The expression facts of one file, queried by span and by kind."""
 
-    def __init__(self, record: dict[str, Any], source: str) -> None:
+    def __init__(self, record: dict[str, Any], source: SourceText) -> None:
         self.source = source
         self._facts: list[Fact] = list(record["token_facts"])
         self._facts.sort(key=lambda fact: (fact["span"]["start"], fact["span"]["end"]))

@@ -15,6 +15,13 @@ function that reads through that name, and reports the capture only when an appe
 appends afterwards, which is the common shape here (a view used to decode arguments and then
 abandoned while the writer builds the body).
 
+Scopes come from the source index, not from indentation. The pass writes most of its code as methods
+of a namespace struct, and a rule anchored at column 0 sees only the free functions: measured on
+z_lowering.zig, one such rule attributed 18 of the 52 captures to the free function that encloses
+the namespace instead of the method holding the capture, and the enclosing function's span is what
+decides which appends count. A capture reported against the wrong scope is reported against the
+wrong set of appends, in both directions.
+
 Usage: python3 work/tools/gates/check-air-view-liveness.py [path-to-z_lowering.zig]
 Exit status is 0 when nothing is reported, 1 otherwise, 2 on a usage error.
 """
@@ -26,11 +33,12 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from zig_source_ast_client import SourceAstError, SourceText, load_file  # noqa: E402
 
 CAPTURE = re.compile(r"^\s*(?:const|var)\s+(\w+)\s*=\s*airViewOf\([^()]*\)\s*;\s*$")
-FUNC_START = re.compile(r"^(?:pub\s+)?fn\s+(\w+)\s*\(")
 APPEND = re.compile(r"\b(?:writer|sema)\s*\.\s*(append|add|intern|write)\w*\s*\(|\bappendInst\w*\s*\(")
 
 
@@ -40,42 +48,45 @@ def main(argv: list[str]) -> int:
         print("usage: check-air-view-liveness.py [path-to-z_lowering.zig]", file=sys.stderr)
         return 2
     try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.readlines()
-    except OSError as exc:
-        print(f"cannot read {path}: {exc}", file=sys.stderr)
+        record = load_file(path)
+    except SourceAstError as error:
+        print(f"cannot index {path}: {error}", file=sys.stderr)
+        return 2
+    source = SourceText(path, record)
+    if not record["functions"]:
+        print(f"no functions found in {path}", file=sys.stderr)
         return 2
 
-    starts = [(i, m.group(1)) for i, line in enumerate(lines) if (m := FUNC_START.match(line))]
-    if not starts:
-        print(f"no top-level functions found in {path}", file=sys.stderr)
-        return 2
-
-    def enclosing(index: int) -> tuple[str, int, int]:
-        begin, name = starts[0][0], starts[0][1]
-        for start, func in starts:
-            if start > index:
-                break
-            begin, name = start, func
-        end = next((start for start, _ in starts if start > begin), len(lines))
-        return name, begin, end
-
+    lines = source.text.splitlines()
     reported = 0
     for index, line in enumerate(lines):
         match = CAPTURE.match(line)
         if match is None:
             continue
         bind = match.group(1)
-        name, begin, end = enclosing(index)
-        reads = [i for i in range(index + 1, end) if re.search(rf"\b{re.escape(bind)}\s*\.", lines[i])]
+        offset = sum(len(line) + 1 for line in lines[: index + 1])
+        enclosing = innermost_function(record, offset)
+        if enclosing is None:
+            continue
+        name = enclosing["name"]
+        end = enclosing["body_span"]["end"]
+        # The capture itself is the first line; a read is any line after it that dereferences the
+        # name, and an append is one that grows the arrays. Both are read as line text inside the
+        # declaring function's body span, which is what bounds the scan.
+        body_lines = source.text[offset:end].splitlines()
+        base = len(lines[: index + 1])
+        reads = [i for i, text in enumerate(body_lines, start=index + 1)
+                 if re.search(rf"\b{re.escape(bind)}\s*\.", text)]
         if not reads:
             continue
         last_read = reads[-1]
-        appends = [i for i in range(index + 1, end) if APPEND.search(lines[i]) and i < last_read]
+        appends = [i for i, text in enumerate(body_lines, start=index + 1)
+                   if APPEND.search(text) and i < last_read]
         if not appends:
             continue
         reported += 1
-        print(f"{path}:{index + 1}: view `{bind}` in {name}() is read at line {last_read + 1} after {len(appends)} append-shaped call(s)")
+        print(f"{path}:{index + 1}: view `{bind}` in {name}() is read at line {last_read + 1} "
+              f"after {len(appends)} append-shaped call(s)")
         for site in appends[:8]:
             print(f"    {path}:{site + 1}: {lines[site].strip()[:96]}")
         if len(appends) > 8:
@@ -83,6 +94,24 @@ def main(argv: list[str]) -> int:
 
     print(f"air view liveness: {reported} view(s) read after an append")
     return 1 if reported else 0
+
+
+def innermost_function(record: dict, offset: int) -> dict | None:
+    """Return the innermost function whose body holds this byte offset.
+
+    Innermost, not nearest-preceding: the pass nests its methods inside a namespace struct and
+    declares locals inside functions, so two declarations can start before one offset. The smallest
+    enclosing body span is the scope the offset actually runs in.
+    """
+    best = None
+    for function in record["functions"]:
+        span = function["body_span"]
+        if span["start"] <= offset < span["end"]:
+            if best is None or (span["end"] - span["start"]) < (
+                best["body_span"]["end"] - best["body_span"]["start"]
+            ):
+                best = function
+    return best
 
 
 if __name__ == "__main__":

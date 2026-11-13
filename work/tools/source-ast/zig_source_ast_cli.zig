@@ -7,7 +7,7 @@ const ast_facts = @import("zig_source_ast_facts.zig");
 /// The schema this tool emits. A change to the shape emitted below is a schema change: bump
 /// this number and refresh the baseline fixture in the same commit, so the fixture diff is the
 /// review of what moved.
-const SchemaVersion: u32 = 3;
+const SchemaVersion: u32 = 4;
 
 /// The Zig release whose parser produced these spans. The field is the *parse* version, not the
 /// exact build string: a fork build reports `0.15.2+ztask.<hash>` and carries upstream's parser
@@ -152,6 +152,13 @@ pub fn emitBatch(
     try output.write(zigParseVersion());
     try output.endObject();
 
+    // Every `start`/`end` below is a byte offset into the file, because that is what
+    // `std.zig.Ast` reports. A consumer that slices a decoded string by one is off by a character
+    // per non-ASCII byte before the span and has no way to notice, so the unit is stated once here
+    // and the client refuses a document that describes any other.
+    try output.objectField("span_unit");
+    try output.write("byte");
+
     try output.objectField("files");
     try output.beginArray();
     for (documents.items, indexes.items, fact_lists.items, inputs) |document, index, facts, input| {
@@ -185,6 +192,12 @@ pub fn emitBatch(
 
             try output.objectField("body_span");
             try writeSpan(&output, function.body_span);
+
+            try output.objectField("return_type_span");
+            try writeSpan(&output, function.return_type_span);
+
+            try output.objectField("is_zfn");
+            try output.write(function.is_zfn);
 
             try output.objectField("parent");
             try writeOptionalId(&output, function.parent);
@@ -292,6 +305,9 @@ pub fn emitBatch(
 
             try output.objectField("name");
             try output.write(member.name);
+
+            try output.objectField("type_span");
+            try writeSpan(&output, member.type_span);
 
             try output.objectField("span");
             try writeSpan(&output, member.span);

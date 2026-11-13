@@ -24,15 +24,16 @@ Usage:
 """
 
 import argparse
-import re
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from zig_source_ast_client import SourceAstError, SourceText, load_file  # noqa: E402
 
 # Helpers that write the origin log and return a `Failure`. A new entry is a failure-channel
 # decision, so it lands here with its family rather than by accident. The family text is the one
@@ -53,7 +54,6 @@ SPAWN_REFUSAL_HELPERS = {
     "spawnRefusal": "spawn refusal: shape.spawn with the frame size or alignment, or internal.decode.spawn",
 }
 
-FN_START = re.compile(r"^\s*(?:pub\s+)?(?:inline\s+)?fn (\w+)\(")
 FAILURE_LOG = 'log.debug("failure:'
 SPAWN_LOG = 'log.debug("spawn-refusal:'
 # The body boundary and the two expansion loops keep a local first cause while they skip failed
@@ -63,36 +63,42 @@ FIRST_CAUSE = "if (first_failure == null) first_failure = failure;"
 EXPECTED_FIRST_CAUSES = 5
 
 
-def enclosing_fn(lines, index):
-    """Name of the nearest `fn` declaration above `index` (the pass has no nested functions)."""
-    for i in range(index, -1, -1):
-        m = FN_START.match(lines[i])
-        if m:
-            return m.group(1), i
-    return None, None
+def innermost_function(record, offset):
+    """Return the innermost function whose body holds this byte offset, or None.
+
+    Innermost rather than nearest-preceding: the pass keeps most of its code as methods of a
+    namespace struct, so a rule that walks back to the nearest `fn` line at any indent names the
+    namespace's first method for every site after it, and a rule anchored at column 0 sees only the
+    free functions. The smallest enclosing body span is the scope a line actually runs in.
+    """
+    best = None
+    for function in record["functions"]:
+        span = function["body_span"]
+        if span["start"] <= offset < span["end"]:
+            if best is None or (span["end"] - span["start"]) < (
+                best["body_span"]["end"] - best["body_span"]["start"]
+            ):
+                allowed = function
+                best = allowed
+    return best
 
 
-def fn_body_end(lines, start):
-    """First line after `start` that begins another declaration at the same or lower indentation."""
-    indent = len(lines[start]) - len(lines[start].lstrip())
-    for i in range(start + 1, len(lines)):
-        if not lines[i].strip():
-            continue
-        cur = len(lines[i]) - len(lines[i].lstrip())
-        if cur <= indent and re.match(r"^\s*(?:pub )?fn |^\s*const \w+ = |^\s*\}\s*$", lines[i]):
-            return i
-    return len(lines)
-
-
-def declared_bodies(lines, names):
+def declared_bodies(record, source, names):
     """Map each named function to its body text; a missing declaration is a gate-drift error."""
     bodies = {}
     for name in names:
-        starts = [i for i, line in enumerate(lines) if FN_START.match(line) and FN_START.match(line).group(1) == name]
-        if not starts:
+        matches = [
+            function for function in record["functions"] if function["name"] == name
+        ]
+        if len(matches) != 1:
             continue
-        bodies[name] = "\n".join(lines[starts[0] : fn_body_end(lines, starts[0])])
+        bodies[name] = source.slice(matches[0]["body_span"])
     return bodies
+
+
+def source_offset(lines, index):
+    """Return the byte offset of the start of one line."""
+    return sum(len(line.encode("utf-8")) + 1 for line in lines[:index])
 
 
 def main():
@@ -101,7 +107,13 @@ def main():
     args = parser.parse_args()
 
     path = Path(args.file)
-    lines = path.read_text().splitlines()
+    try:
+        record = load_file(path)
+    except SourceAstError as error:
+        print(f"failure origins: FAIL  {error}")
+        return 1
+    source = SourceText(path, record)
+    lines = source.text.splitlines()
 
     problems = []
     failure_logs = 0
@@ -112,7 +124,8 @@ def main():
     for i, line in enumerate(lines):
         if FAILURE_LOG in line:
             failure_logs += 1
-            name, _ = enclosing_fn(lines, i)
+            enclosing = innermost_function(record, source_offset(lines, i))
+            name = enclosing["name"] if enclosing else None
             if name is None:
                 problems.append(f"{path.name}:{i + 1}: failure record outside any function")
             elif name not in FAILURE_HELPERS:
@@ -123,7 +136,8 @@ def main():
 
         if SPAWN_LOG in line:
             spawn_logs += 1
-            name, _ = enclosing_fn(lines, i)
+            enclosing = innermost_function(record, source_offset(lines, i))
+            name = enclosing["name"] if enclosing else None
             if name is None:
                 problems.append(f"{path.name}:{i + 1}: spawn refusal record outside any function")
             elif name not in SPAWN_REFUSAL_HELPERS:
@@ -133,7 +147,8 @@ def main():
 
         if FIRST_CAUSE in line and not line.lstrip().startswith("//"):
             first_causes += 1
-            name, _ = enclosing_fn(lines, i)
+            enclosing = innermost_function(record, source_offset(lines, i))
+            name = enclosing["name"] if enclosing else None
             if name not in FIRST_CAUSE_FNS:
                 problems.append(
                     f"{path.name}:{i + 1}: first cause recorded outside {sorted(FIRST_CAUSE_FNS)}; "
@@ -142,7 +157,7 @@ def main():
             else:
                 first_cause_fns.add(name)
 
-    bodies = declared_bodies(lines, set(FAILURE_HELPERS) | set(SPAWN_REFUSAL_HELPERS))
+    bodies = declared_bodies(record, source, set(FAILURE_HELPERS) | set(SPAWN_REFUSAL_HELPERS))
     for name, family in FAILURE_HELPERS.items():
         if name not in bodies:
             problems.append(f"{path.name}: failure helper `{name}` is gone; update this gate")

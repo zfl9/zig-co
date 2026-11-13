@@ -24,17 +24,24 @@ Usage:
 
 import argparse
 import pathlib
-import re
 import sys
 
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from expression_facts import Expressions  # noqa: E402
+from zig_source_ast_client import (  # noqa: E402
+    SourceAstError,
+    SourceText,
+    find_container,
+    load_file,
+    members_for_container,
+)
 
-FN_START = re.compile(r"^\s*fn (\w+)\(")
-TAG = re.compile(r"\.@?\"?([A-Za-z_]\w*)\"?")
+TAG_SETS = "TagSets"
 
 # Tags with an arm in `emitBody` that belong to neither table above it. An arm exists for a third
 # reason beyond "container" and "not a register value": the decision is per instruction rather than
@@ -51,60 +58,67 @@ EXCEPTIONS = {
 }
 
 
-def fn_span(lines: list[str], name: str) -> tuple[int, int]:
-    """Line range of one function body, from its `fn` line to the line before the next one."""
-    start = None
-    for index, line in enumerate(lines):
-        match = FN_START.match(line)
-        if match and match.group(1) == name:
-            start = index
-            break
-    if start is None:
-        raise SystemExit("function %s not found" % name)
-    depth = 0
-    opened = False
-    for index in range(start, len(lines)):
-        depth += lines[index].count("{") - lines[index].count("}")
-        opened = opened or "{" in lines[index]
-        if opened and depth <= 0:
-            return start, index
-    raise SystemExit("function %s is unterminated" % name)
+def normalized(tag: str) -> str:
+    """Return a tag's semantic name: no leading dot, no quotes a keyword needs."""
+    tag = tag.strip()
+    if tag.startswith("."):
+        tag = tag[1:]
+    if tag.startswith('@"') and tag.endswith('"'):
+        return tag[2:-1]
+    return tag
 
 
-def tag_list(lines: list[str], name: str) -> set[str]:
-    """The tags of a `const <name> = [_]Air.Inst.Tag{ ... };` list."""
-    for index, line in enumerate(lines):
-        if re.search(r"const %s = \[_\]Air\.Inst\.Tag\{" % name, line):
-            body = ""
-            for later in lines[index:]:
-                body += later
-                if "};" in later:
-                    break
-            return set(TAG.findall(body.split("{", 1)[1]))
-    raise SystemExit("tag list %s not found" % name)
+def tag_list(record, source, name):
+    """Return the tags of `TagSets.<name>`'s array literal, read from the index.
 
-
-def arm_tags(lines: list[str], span: tuple[int, int]) -> set[str]:
-    """Tags named by an arm label: a line (or the start of a group of lines) beginning with `.`.
-
-    Arm labels start at the beginning of the statement, so a stripped line that begins with a dot is
-    a label; identifiers inside bodies and comments never are. A line that begins with `.{` is not a
-    label but the argument of a call `zig fmt` wrapped onto its own line: a struct literal holds a
-    dotted field access rather than a tag, and reading it once turned `tagOf(self.sema, inst)` into a
-    tag named `sema`. Comments are cut first, and for a one-line arm only the text before `=>` is
-    read, because the body may hold a dotted path of its own (`std.debug.assert(...)`) that is not a
-    tag at all.
+    The member declaration and the literal inside it are both facts, so a reflowed table or a
+    comment quoting a tag changes nothing here. A declaration the index does not publish is a shape
+    change, and saying so beats answering an empty set that every comparison then accepts.
     """
-    found: set[str] = set()
-    for line in lines[span[0] : span[1]]:
-        stripped = line.split("//")[0].strip()
-        if stripped.startswith(".{"):
-            continue
-        if not stripped.startswith("."):
-            continue
-        label = stripped.split("=>")[0] if "=>" in stripped else stripped
-        found |= set(TAG.findall(label))
-    return found
+    container = find_container(record, TAG_SETS, kind="struct")
+    matches = [member for member in members_for_container(record, container) if member["name"] == name]
+    if len(matches) != 1:
+        raise SystemExit(f"TagSets.{name}: expected one member declaration, found {len(matches)}")
+    expressions = Expressions(record, source)
+    literals = [
+        fact
+        for fact in expressions.of_kind(matches[0]["type_span"], "array_literal")
+        if expressions.text(fact["base"]) == "Air.Inst.Tag"
+    ]
+    if len(literals) != 1:
+        raise SystemExit(
+            f"TagSets.{name}: expected one `[_]Air.Inst.Tag{{...}}` literal, found {len(literals)}"
+        )
+    return {normalized(part) for part in expressions.parts(literals[0])}
+
+
+def arm_tags(record, source, function_name):
+    """Return the tags named by the arms of one function's `emitBody`-shaped switches.
+
+    The arms are the switch cases the parser saw, so a label is a label: a dotted path wrapped onto
+    its own line is a case's own expression, a comment quoting `.foo` is not a case, and a multi-item
+    arm carries all of its labels.
+
+    Every switch in the function contributes, because the body answers a tag twice: the wide switch
+    names the arms that emit, and the fallback arm hand-decides a handful of tags in a switch of its
+    own (`tagOf(self.sema, inst)`). Reading only the widest switch called those fallback tags
+    unanswered and reported eight of them as drift, which is why the union is the answer rather than
+    one switch.
+    """
+    functions = [function for function in record["functions"] if function["name"] == function_name]
+    if len(functions) != 1:
+        raise SystemExit(f"{function_name}: expected one declaration, found {len(functions)}")
+    switches = [
+        switch for switch in record["switches"] if switch["function"] == functions[0]["id"]
+    ]
+    if not switches:
+        raise SystemExit(f"{function_name} has no indexed switch")
+    return {
+        normalized(label)
+        for switch in switches
+        for case in switch["cases"]
+        for label in case["labels"]
+    }
 
 
 def main() -> int:
@@ -112,10 +126,15 @@ def main() -> int:
     parser.add_argument("--file", type=pathlib.Path, default=REPO_ROOT / "src/z_lowering.zig")
     args = parser.parse_args()
 
-    lines = args.file.read_text().splitlines()
-    declared = tag_list(lines, "non_register")
-    containers = tag_list(lines, "container")
-    answered = arm_tags(lines, fn_span(lines, "emitBody"))
+    try:
+        record = load_file(args.file)
+        source = SourceText(args.file, record)
+        declared = tag_list(record, source, "non_register")
+        containers = tag_list(record, source, "container")
+        answered = arm_tags(record, source, "emitBody")
+    except SourceAstError as error:
+        print(f"FAIL: {error}")
+        return 1
     if not answered:
         print("no arm labels parsed out of emitBody: the check cannot answer")
         return 1

@@ -421,6 +421,12 @@ gate failure-origins python3 "$G/check-failure-origins.py"
 # the two lockstep gates above read (work/tools/gates/check-source-ast-bridge.sh, which runs
 # work/tools/source-ast/run.sh test under the bridge's own Zig version guard).
 gate source-ast "$G/check-source-ast-bridge.sh"
+# Source-shape questions must be answered by the index bridge, not by hand-written lexing. A brace
+# counter reads the `{` inside a format string, a column-0 `fn` regex never sees the 198 indented
+# methods in z_lowering.zig, and `fn f() !u32` and `fn f() error{A}!u32` are different AST shapes.
+# None of that reddens a build, so the rule needs a gate
+# (work/tools/gates/check-source-parsing.py, docs/conventions.md section 2.2).
+gate source-parsing python3 "$G/check-source-parsing.py"
 # Teeth sweep: the one check that verifies the other gates' red paths, by doctoring one input per
 # gate and requiring the specific wording. In the matrix because a proof that only a ritual re-runs
 # is the failure it was written to catch; it reads and writes copies, so it is safe in the pool.

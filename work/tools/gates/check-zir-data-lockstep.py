@@ -10,29 +10,55 @@ of the two tables shears every mapping after it, and a member count that outgrow
 values the union does not have -- which the debug union-field check then reports as "invalid enum
 value", with the real diagnostic lost to a panic inside the message formatter.
 
-Usage: check-zir-data-lockstep.py <path to lib/std/zig/Zir.zig>
+Both tables are read from the source index, not by counting braces: the two declarations sit inside
+`Inst`, their bodies carry nested braces, and `Data`'s own doc comments quote braces on purpose (the
+union's fields document the shapes they carry). A brace counter cannot tell prose from structure, so
+a comment containing `}` truncates the union and the field list reads empty -- which the refusal
+below reports as a broken parse rather than a lockstep verdict.
+
+Usage: check-zir-data-lockstep.py <path to Zir.zig>
 """
 
-import re
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 
-def braced_block(text, header_pattern):
-    match = re.search(header_pattern, text)
-    if match is None:
-        sys.exit("header not found: " + header_pattern)
-    start = text.index("{", match.start())
-    depth = 0
-    for index in range(start, len(text)):
-        char = text[index]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start + 1:index]
-    sys.exit("unbalanced braces after: " + header_pattern)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
+
+from zig_source_ast_client import (  # noqa: E402
+    SourceAstError,
+    fields_for_container,
+    find_container,
+    load_file,
+)
+
+# The two declarations are nested: `FieldEnum` is written inside `Data`, which is written inside
+# `Inst`. The nesting is part of the invariant -- an enum declared outside the union it mirrors is
+# not the mirror -- so both parents are checked rather than just the names.
+OWNER = "Inst"
+UNION = "Data"
+MEMBER_ENUM = "FieldEnum"
+
+
+def child_named(record: dict, parent: dict, name: str, kind: str) -> dict:
+    """Return the one declaration of this name and kind written directly inside `parent`.
+
+    A same-named declaration elsewhere in the file is not a match: reading it would compare a pair
+    the cache format never uses, and the count in the message says so instead of picking one.
+    """
+    matches = [
+        container
+        for container in record["containers"]
+        if container["name"] == name
+        and container["kind"] == kind
+        and container["parent"] == parent["id"]
+    ]
+    if len(matches) != 1:
+        path = f"{parent['name']}.{name}"
+        raise SourceAstError(f"expected one {kind} named {path}, found {len(matches)}")
+    return matches[0]
 
 
 def main(argv: list[str]) -> int:
@@ -40,43 +66,65 @@ def main(argv: list[str]) -> int:
         print("usage: check-zir-data-lockstep.py <path to Zir.zig>", file=sys.stderr)
         return 2
     path = argv[0]
-    text = Path(path).read_text(encoding="utf-8")
 
-    # Field lines are `name: ...`, member lines are bare `name,`; the indentation distinguishes
-    # them from statements inside the methods that some union fields carry.
-    union = braced_block(text, r"pub const Data = union \{")
-    field_enum = braced_block(text, r"pub const FieldEnum = enum[^{]*\{")
-    union_fields = re.findall(r"(?m)^\s{8}([A-Za-z_@\"][A-Za-z0-9_@\"]*)\s*:", union)
-    field_members = re.findall(r"(?m)^\s{12}([A-Za-z_@\"][A-Za-z0-9_@\"]*)\s*,", field_enum)
+    try:
+        record = load_file(path)
+        owner = find_container(record, OWNER, kind="struct")
+        union = child_named(record, owner, UNION, "union")
+        member_enum = child_named(record, union, MEMBER_ENUM, "enum")
+        union_fields = [field["name"] for field in fields_for_container(record, union)]
+        field_members = [field["name"] for field in fields_for_container(record, member_enum)]
+    except SourceAstError as error:
+        # A table the index cannot read is a broken input, not a lockstep verdict: reporting it as
+        # "not in lockstep" would read as drift in the tables when the drift is in the parse.
+        print(f"refusing: {error}", file=sys.stderr)
+        return 2
 
     if not union_fields or not field_members:
-        print("refusing: failed to parse one of the tables ({} fields, {} members)".format(
-            len(union_fields), len(field_members)), file=sys.stderr)
+        print(
+            "refusing: read {} union fields and {} enum members; a table is empty".format(
+                len(union_fields), len(field_members)
+            ),
+            file=sys.stderr,
+        )
         return 2
 
     failures = []
     for index, (union_name, enum_name) in enumerate(zip(union_fields, field_members)):
         if union_name != enum_name:
-            failures.append("index {}: union has {} but FieldEnum has {}".format(
-                index, union_name, enum_name))
+            failures.append(
+                "index {}: union has {} but FieldEnum has {}".format(
+                    index, union_name, enum_name
+                )
+            )
             break
     if len(union_fields) != len(field_members):
-        failures.append("count mismatch: union has {} fields, FieldEnum has {} members".format(
-            len(union_fields), len(field_members)))
+        failures.append(
+            "count mismatch: union has {} fields, FieldEnum has {} members".format(
+                len(union_fields), len(field_members)
+            )
+        )
 
     if failures:
-        print("FAIL: Data/FieldEnum are not in lockstep ({} fields, {} members)".format(
-            len(union_fields), len(field_members)))
+        print(
+            "FAIL: Data/FieldEnum are not in lockstep ({} fields, {} members)".format(
+                len(union_fields), len(field_members)
+            )
+        )
         for failure in failures:
             print("  " + failure)
         print("  A mapping whose value is not the field's own position is written into the union's")
         print("  implicit tag byte when a ZIR blob is loaded, so the field access traps.")
         return 1
 
-    print("PASS: Data/FieldEnum in lockstep ({} fields, {} members)".format(
-        len(union_fields), len(field_members)))
+    print(
+        "PASS: Data/FieldEnum in lockstep ({} fields, {} members)".format(
+            len(union_fields), len(field_members)
+        )
+    )
     return 0
 
 
 if __name__ == "__main__":
+    sys.dont_write_bytecode = True
     sys.exit(main(sys.argv[1:]))

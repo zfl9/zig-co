@@ -65,7 +65,8 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `terminator-arms` | `check-terminator-arms.py` | `genBody`'s no-return arms stay split the way the terminator contract needs: the eleven that consult `zTerminatorFollowedByLabel` are still eleven, and the three that skip it are still the three that say why |
 | `failure-origins` | `check-failure-origins.py` | every `failure:` log in `z_lowering.zig` is written by a failure helper that returns a classified `Failure`, and the local `first_failure` is recorded only at the body boundary or an expansion loop |
 | `log-schema` | `check-log-schema.py` | every `log.*` line in `z_lowering.zig` starts with a known kebab-case event, every field key is snake_case and declared, failure and self-check records use the same event grammar, and no `getenv`/`ZIG_CO_*` switch grows back |
-| `source-ast` | `check-source-ast-bridge.sh` | the source-index bridge passes its own tests, whose baseline fixture pins the JSON shape the two lockstep gates read |
+| `source-ast` | `check-source-ast-bridge.sh` | the source-index bridge passes its own tests, whose baseline fixture pins the JSON shape the two lockstep gates read, the byte unit every span is expressed in, and the two facts that cannot be inferred from a name (`is_zfn`, and the `!` of an inferred error set) |
+| `source-parsing` | `check-source-parsing.py` | no tool asks a Zig source-shape question by counting braces, anchoring a `fn` regex at column 0, ending a body at the next same-indent line, or matching a `zfn` as text -- `docs/conventions.md` §2.2 names `work/tools/source-ast/` for structure; the bridge itself and `lib/strip_comments.py` are the two tools whose subject is text |
 
 Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures and the
 `build-summary` fixture, located relative to the gate that reads them). `sweep-gate-teeth.sh` is the
@@ -80,17 +81,17 @@ and reverts; it doctors copies, never this tree, so it runs in the same pool.
 | `dir.sh` | every entry point and every gate that touches a directory: the repository root, the cache tree with its budgets and per-group `flock`s, `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`, run directories, scratch and stable working directories, `TMPDIR`, the run lock (sourced; one implementation of the layout contracts in `docs/conventions.md` §1, §4.1, §4.2) |
 | `repo.py` | the Python tools: the repository root (walking up to `.git`), the `work/` path constants, and `anchor()` so no tool depends on the caller's working directory |
 | `pins.py` | `gates/check-{live-across-suspend-reach,placement-reach,dispatch-shape,zcall-frame-transfer,zfn-abi-attrs,zfn-param-load,zfn-hidden-debug,branch-hint}.py`: run the corpus pins in a private log root and prove the run happened; the count gates also sum the counts they print |
-| `zfn_bodies.py` | `instruments/spawn-result.py`: a zfn's body span in Zig source (the brace past error-set and anonymous-type braces) and a comment-stripped view of it |
+| `strip_comments.py` | `instruments/spawn-result.py`: blank out the comments and string literals of Zig source while keeping every byte offset, so a line number found in the blanked text is the line in the file. The one question it answers is "what does this text say once prose is removed"; anything structural comes from `source-ast/` |
 
 This is the leaf of the tree: every tool may import from here, and nothing here imports a tool,
 which is why a module belongs here as soon as it is imported rather than run -- even with a single
-caller today (`zfn_bodies.py`). Moving a helper next to its only caller would invert that: the next
+caller today (`strip_comments.py`). Moving a helper next to its only caller would invert that: the next
 caller, plausibly a gate asking the same source-level question, would have to import out of another
 tool's directory.
 
 Shell files here are kebab-case because they are sourced by path; the Python modules are
 snake_case because they are imported by name, and a hyphen is not a legal identifier. That is why
-`source-stamp.sh` and `zfn_bodies.py` are spelled differently on purpose.
+`source-stamp.sh` and `strip_comments.py` are spelled differently on purpose.
 
 ## source-ast/
 
@@ -100,12 +101,12 @@ back as records.
 
 | file | role |
 |---|---|
-| `zig_source_ast_cli.zig` | entry point: `index` dumps the span index, `facts` dumps the fact records, `--refresh` rewrites the baseline |
-| `zig_source_ast_index.zig`, `zig_source_ast_facts.zig`, `zig_source_ast.zig` | the index, the facts derived from it, and the shared plumbing |
-| `zig_source_ast_client.py` | what the gates import: `load_files`, `find_container`, `fields_for_container`, `container_path`, `declarations` |
-| `air_facts.py`, `expression_facts.py` | the fact layer the two lockstep gates read (Air payload windows, expression shapes) |
+| `zig_source_ast_cli.zig` | entry point: emits the span index and the fact records as one JSON document per invocation; a test refreshes the baseline under `ZIG_SOURCE_AST_ACCEPT_BASELINE=1`. The document states `span_unit: "byte"` once, because every `start`/`end` in it is a byte offset |
+| `zig_source_ast_index.zig`, `zig_source_ast_facts.zig`, `zig_source_ast.zig` | the index (functions with `is_zfn`, `body_span` and `return_type_span`, switches and their cases, containers with their field window, member declarations with their type, expression facts), the facts derived from it, and the shared plumbing |
+| `zig_source_ast_client.py` | what the gates import: `load_file`/`load_files`, `SourceText` (span slicing in the byte unit, plus `index`/`whole`), `find_container`, `fields_for_container`, `members_for_container`, `container_path`, `declarations` |
+| `air_facts.py`, `expression_facts.py` | the fact layer the lockstep and shape gates read (Air payload windows and extra-struct fields; expression shapes) |
 | `run.sh` | builds and runs the bridge, and its tests; refuses any compiler whose parse release the baseline does not name |
-| `testdata/` | the baseline input, the expected JSON, and a second input |
+| `testdata/` | the baseline input (it carries an em dash before every declaration, so a consumer slicing a decoded string by a byte offset reads text one character right and the fixture catches it, and a `zfn` with a `!T` return type), the expected JSON, and a second input |
 
 ## instruments/
 

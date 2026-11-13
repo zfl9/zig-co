@@ -196,6 +196,8 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 需求 | 唯一正确工具 |
 |---|---|
 | 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
+| **问 `*.zig` 源码的结构问题**（哪个函数／哪条 switch／哪个容器／某个 token 在哪、某段表达式是什么形状） | **`work/tools/source-ast/`**：`zig_source_ast_client.load_file`／`load_files`／`SourceText`／`find_container`／`fields_for_container`／`members_for_container`／`declarations`，以及在其上的 `air_facts.py`／`expression_facts.py`。**禁止**行窗口、正则边界、手写 brace 计数器、`splitlines()` 后按缩进猜作用域 |
+| 问“这段文本去掉注释后说什么” | `work/tools/lib/strip_comments.py`（保字节长度，行号可直出）；**不是**结构问题的答案 |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先跑 `gen-case-batches.py` 生成批量根与 plan） |
 | tests/ 批量根生成/分类检查 | `python3 work/tools/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
@@ -209,6 +211,32 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]` |
 | 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写），全部改完后跑 `--verify-sweep old[,old...] [--except PREFIX]` 断言旧名已从全仓消失（**禁止** `sed -i`／随手脚本替换） |
 | 文件收纳 | 按 §1 表：tests*/ 与 work/tmp、work/log 各司其职 |
+
+**源码结构必须走索引桥，不是品味问题。** 行窗口与手写词法在 Zig 上有三类必然出错的形状，都与“这行看起来像代码”有关：
+
+1. **注释与字符串里的 `{` `}`**。`src/z_lowering.zig` 有 157 行的字符串字面量含花括号（`log.debug("failure: {s}", ...)` 这类格式串），
+   写出 `depth += line.count("{") - line.count("}")` 的函数作用域计算会在这里静默偏移，而偏移后的窗口仍然“看起来合理”。
+   `lib/std/zig/Zir.zig` 的 `Data` union 文档里就有带 `}` 的说明，手写 `braced_block` 读到它就把 union 截成 0 个字段。
+2. **缩进不表示作用域**。本树的 `z_lowering.zig` 有 365 个 `fn`，其中 198 个是缩进的方法；`genBody` 在 `llvm.zig` 里也是方法。
+   任何“列 0 才是函数”的正则都看不见这 198 个；任何“同缩进就是下一个声明”的规则都会把方法体的边界划到下一个 `fn` 的行号上。
+   实测：一条列 0 规则把 52 个 `airViewOf` 捕获中的 18 个归到了外层自由函数而非真正持有它的方法；不同缩进的相邻声明使 `genBody` 的窗口多算了 10 行。
+3. **关键字与子句**。`fn f() !u32` 的 `!` 被解析器在解析返回类型前吃掉，`fn_body_end` 式的行扫描无法把它补回，
+   而错一个 `!` 就把每个“推断错误集”的 spawn 报成类型不匹配。`zfn` 与 `fn` 共用同一个 AST 节点（关键字在 `main_token` 上），
+   按名字或按体内容推断都会把普通函数误当 zfn。
+
+所以判据是**结构问题看 AST，文本问题看文本**：
+
+- 结构问题（“哪段范围”、“属于哪个函数 / 容器 / switch 臂”）——桥给 span，不自己算。
+- 真正只需要词法的问题（“这行注释里说了什么” 、“拍平字符串字面量前这段文本长什么样”）——`lib/strip_comments.py`，
+  它保字节长度，所以行号能直出；**但它不是结构信息的替代品**。
+- 非 `*.zig` 的输入（`.ll` IR、`*.log` 运行日志、`manifest.tsv`）——桥不管，按各工具自己的格式解析，这是合理的例外。
+- 扫全体源文件的文档引用／spec 编号——只需要行文本，不需要结构，允许直接读行。
+
+桥的 span 是**字节偏移**（`std.zig.Ast` 的 tokenStart 就是字节），不是字符串下标。含非 ASCII 的文件里两者不同，
+且错位后的切片仍然能切出“看起来像代码”的文本（实测：`z_lowering.zig` 有 27 个非 ASCII 字节，首个在文档注释的 em dash 上，
+之后的 475 个 token fact 用 `str` 切片全部偏位）。所以：**永远用 `SourceText.slice`／`SourceText.collapsed` 取 span 文本，
+不要拿 `read_text()` 的结果去切 span**；要按字面量定位偏移用 `SourceText.index`。桥公布 `span_unit: "byte"`，
+客户端拿不到它就拒跑，所以单位不会靠猜。
 
 - 探针/用例一律进 `tests-probe/`（git 跟踪），禁止放 `work/tmp/` 后手拼命令行循环。
   **scratch 不随 git 走**：只留在 `work/tmp/` 的形状，换机器或换会话就没了 ⇒ 任何还想留着复现或

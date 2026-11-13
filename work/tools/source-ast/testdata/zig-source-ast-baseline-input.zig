@@ -3,6 +3,11 @@
 //! The tool parses rather than compiles, so this file only has to parse; it is written as
 //! plausible Zig anyway, because a fixture nobody can read as Zig stops being a useful example
 //! of what the index accepts.
+//!
+//! Two things here are load-bearing for the unit a span is expressed in. The dash in this line
+//! — one character, three bytes — sits before every declaration below, so a consumer that slices
+//! a decoded string by a byte offset reads text one character further right and cannot notice.
+//! And the `zfn` below is the only way `is_zfn` reaches `true`.
 
 const Slot = enum {
     /// A free slot, available for reuse.
@@ -34,6 +39,16 @@ pub fn survey(config: Config, cursor: usize) usize {
 fn lookup(config: Config, cursor: usize) anyerror!usize {
     if (config.name.len == 0) return error.EmptyName;
     return survey(config, cursor);
+}
+
+/// A `zfn` rather than a `fn`: upstream parses both into the same node and keeps the keyword on
+/// `main_token`, so the fact has to read it there rather than infer it from the name.
+/// Its `!T` return type is also load-bearing: the parser eats the `!` before parsing the type, so a
+/// span read off the node alone states `T` and a comparison against `anyerror!T` reads as a
+/// mismatch.
+zfn drain(config: Config) !usize {
+    if (config.name.len == 0) return error.EmptyName;
+    return survey(config, 0);
 }
 
 pub fn run(config: Config) Slot {

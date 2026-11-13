@@ -55,8 +55,15 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from zig_source_ast_client import (  # noqa: E402
+    SourceAstError,
+    SourceText,
+    fields_for_container,
+    load_file,
+)
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else str(REPO_ROOT / "src/z_lowering.zig")
 KEYWORDS = {
@@ -110,38 +117,47 @@ def main() -> int:
     raw = Path(SRC).read_text(encoding="utf-8").split("\n")
     code = [strip(line) for line in raw]
 
-    # Brace-matched scopes for every `fn` opener (top-level, pub, nested).
-    openers = []
-    for i, line in enumerate(code):
-        m = re.match(r"^(\s*)(?:pub )?fn (\w+)", line)
-        if m:
-            openers.append((len(m.group(1)), m.group(2), i))
-    scopes = []  # (name, start0, end0excl, parent_idx)
-    for indent, name, s in openers:
-        depth = 0
-        opened = False
-        end = len(raw)
-        for j in range(s, len(raw)):
-            depth += code[j].count("{") - code[j].count("}")
-            if code[j].count("{"):
-                opened = True
-            if opened and depth <= 0:
-                end = j + 1
-                break
-        scopes.append([name, s, end])
-    # Parent = smallest enclosing scope; innermost-wins attribution.
-    order = sorted(range(len(scopes)), key=lambda k: (scopes[k][1], -(scopes[k][2])))
+    # Scopes come from the index: every `fn` declaration, with its body's span and its parent
+    # function. A brace counter cannot answer this -- it reads the `{` in a format string
+    # (`log.debug("failure: {d}", ...)`) as a body brace, and the shifted window still looks like a
+    # function, so the purity model then attributes growth to the wrong scope.
+    try:
+        record = load_file(SRC)
+    except SourceAstError as error:
+        print(f"borrow lifetimes: {error}")
+        return 1
+    source = SourceText(SRC, record)
+    line_starts = [0]
+    for line in raw:
+        line_starts.append(line_starts[-1] + len(line.encode("utf-8")) + 1)
+
+    def line_of(offset):
+        """Return the 0-based line holding this byte offset."""
+        low, high = 0, len(line_starts) - 1
+        while low < high:
+            middle = (low + high + 1) // 2
+            if line_starts[middle] <= offset:
+                low = middle
+            else:
+                high = middle - 1
+        return low - 1
+
+    scopes = []  # (name, start0, end0excl), index by function id
+    index_to_scope = {}
+    for function in record["functions"]:
+        index_to_scope[function["id"]] = len(scopes)
+        scopes.append((
+            function["name"],
+            line_of(function["span"]["start"]),
+            line_of(function["body_span"]["end"]) + 1,
+        ))
+    # The parent relation is the index's own: a method's parent is the `fn` that nests it, which is
+    # what the purity fixpoint follows to decide whether a callee grows the AIR tables.
     parent = [-1] * len(scopes)
-    for k in order:
-        s, e = scopes[k][1], scopes[k][2]
-        best = -1
-        for m in order:
-            if m == k:
-                continue
-            if scopes[m][1] < s and e <= scopes[m][2]:
-                if best == -1 or scopes[m][1] > scopes[best][1]:
-                    best = m
-        parent[k] = best
+    for function in record["functions"]:
+        own = index_to_scope[function["id"]]
+        if function["parent"] is not None and function["parent"] in index_to_scope:
+            parent[own] = index_to_scope[function["parent"]]
 
     def scope_of(line1):
         idx = line1 - 1
@@ -389,31 +405,21 @@ def main() -> int:
         return text[: text.index("{")] if "{" in text else text
 
     def collect_wrappers():
-        # A wrapper must hold the slice in a FIELD (or be a plain alias): a struct
-        # whose only slice spelling sits in a method signature is a handle, not a
-        # wrapper (BodyRef.get is exactly that).
-        field_decl = re.compile(r"^\s*[A-Za-z_]\w*\s*:\s*.*" + BODY_SLICE_TXT.pattern)
+        # A wrapper must hold the slice in a FIELD (or be a plain alias): a struct whose only slice
+        # spelling sits in a method signature is a handle, not a wrapper (`BodyRef.get` is exactly
+        # that). Both shapes come from the index -- the container's field list, and the type of a
+        # member declaration -- so a struct's body is never reconstructed by walking braces (the
+        # pass writes `{d}` format strings inside method bodies, and one of those closes a brace the
+        # counter was tracking).
         names = set()
-        for i, line in enumerate(code):
-            m = re.match(r"^\s*(?:pub )?const (\w+)\s*=\s*(.*)$", line)
-            if not m:
-                continue
-            depth = 0
-            opened = False
-            text = []
-            for j in range(i, len(code)):
-                text.append(code[j])
-                depth += code[j].count("{") - code[j].count("}")
-                if "{" in code[j]:
-                    opened = True
-                if (opened and depth <= 0) or (not opened and ";" in code[j]):
+        for container in record["containers"]:
+            for field in fields_for_container(record, container):
+                if field["type_text"] and BODY_SLICE_TXT.search(field["type_text"]):
+                    names.add(container["name"])
                     break
-                if j > i + 300:
-                    break
-            if re.match(r"\[\](?:const )?Air\.Inst\.Index\s*;", m.group(2)):
-                names.add(m.group(1))
-            elif any(field_decl.match(t) for t in text):
-                names.add(m.group(1))
+        for member in record["members"]:
+            if BODY_SLICE_TXT.fullmatch(source.slice(member["type_span"]).strip().rstrip(";")):
+                names.add(member["name"])
         return names
 
     wrappers = collect_wrappers()

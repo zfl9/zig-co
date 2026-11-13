@@ -17,6 +17,12 @@ counts as body-expanding when its body calls `emitChild`, `emitBody` or `emitSwi
 work to a helper that does; that is what separates a container from `repeat`, whose arm names a loop
 body but appends a branch.
 
+Every one of those three is read from the source index: the arms are the switch cases the parser
+saw, not lines beginning with a dot, and `TagSets.container` is the array literal inside the member
+declaration the index publishes. Counting braces per line cannot answer either question -- the
+pass has 157 lines whose string literals contain `{` or `}`, and a tag list is a multi-line literal
+whose elements a line scan cannot separate from the dotted paths around it.
+
 Usage:
     python3 work/tools/gates/check-body-container-lockstep.py [--file src/z_lowering.zig]
 """
@@ -28,76 +34,105 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from expression_facts import Expressions  # noqa: E402
+from zig_source_ast_client import (  # noqa: E402
+    SourceAstError,
+    SourceText,
+    load_file,
+    members_for_container,
+    find_container,
+)
 
-FN_START = re.compile(r"^\s*(?:pub )?fn (\w+)\(")
-ARM = re.compile(r"^\s*(\.[A-Za-z_@\"].*?)=>\s*")
+TAG_SETS = "TagSets"
+CONTAINER_LIST = "container"
 SWITCH_TAGS = {"switch_br", "loop_switch_br"}
 EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
+# The walks that expand a switch's arms one at a time. Each must special-case both switch tags,
+# because a switch holds one body per case and `childrenOf`'s two slots cannot.
+SWITCH_WALKS = ("checkLoweredAir", "checkEmitOrder")
+# A method call on the emitter: the one hop an arm's meaning can depend on.
+HELPER_CALL = re.compile(r"self\.(\w+)\(")
 
 
-def fn_span(lines: list[str], name: str) -> tuple[int, int] | None:
-    """Line range of one function body, from its `fn` line to the line before the next one.
+def normalized(tag: str) -> str:
+    """Return a tag's semantic name, without the leading dot or the quotes a keyword needs."""
+    tag = tag.strip()
+    if tag.startswith("."):
+        tag = tag[1:]
+    if tag.startswith('@"') and tag.endswith('"'):
+        return tag[2:-1]
+    return tag
 
-    Returns None when no `fn` line declares `name`: one caller follows a delegated call, and a
-    method that is not in this file is simply not one of the delegates. Every caller that needs the
-    function checks for None itself rather than catching an exit.
+
+def one_function(record, source, name):
+    """Return the one function of this name, refusing an ambiguous or missing declaration."""
+    matches = [function for function in record["functions"] if function["name"] == name]
+    if len(matches) != 1:
+        sys.exit(f"{name}: expected one declaration, found {len(matches)}")
+    return matches[0]
+
+
+def arms_for(record, source, function_name, selector):
+    """Return [(tags, body text)] for the arms of one function's switch.
+
+    The switch is selected by its condition text, because a function may hold several and the arms
+    of one answer a different question than the arms of another. Every arm's body comes from the
+    index's `target_span`, so a block arm yields the whole block and a one-line arm yields the
+    expression; neither is reconstructed from line boundaries.
     """
-    start = None
-    for index, line in enumerate(lines):
-        match = FN_START.match(line)
-        if match and match.group(1) == name:
-            start = index
-            break
-    if start is None:
-        return None
-    depth = 0
-    opened = False
-    for index in range(start, len(lines)):
-        depth += lines[index].count("{") - lines[index].count("}")
-        opened = opened or "{" in lines[index]
-        if opened and depth <= 0:
-            return start, index
-    raise SystemExit("function %s is unterminated" % name)
+    function = one_function(record, source, function_name)
+    expressions = Expressions(record, source)
+    candidates = [
+        switch for switch in record["switches"] if switch["function"] == function["id"]
+    ]
+    selected = [
+        switch
+        for switch in candidates
+        if expressions.text(switch["condition_span"]) == "".join(selector.split())
+    ]
+    if len(selected) != 1:
+        sys.exit(
+            f"{function_name}: expected one switch on `{selector}`, found {len(selected)} "
+            f"of {len(candidates)} candidate(s)"
+        )
+    switch = selected[0]
+    return [
+        (
+            {normalized(label) for label in case["labels"]},
+            source.slice(case["target_span"]),
+        )
+        for case in switch["cases"]
+    ]
 
 
-def arms(lines: list[str], span: tuple[int, int], selector: str) -> list[tuple[set[str], str]]:
-    """Bodies of a switch's arms, keyed by the tag set each arm names."""
-    start, end = span
-    switch_line = None
-    for index in range(start, end):
-        if re.search(r"switch \(%s\)" % re.escape(selector), lines[index]):
-            switch_line = index
-            break
-    if switch_line is None:
-        raise SystemExit("switch (%s) not found in the given span" % selector)
-    found = []
-    index = switch_line + 1
-    while index < end:
-        match = ARM.match(lines[index])
-        if not match:
-            index += 1
-            continue
-        tags = set(re.findall(r"\.@?\"?([A-Za-z_]\w*)\"?", match.group(1)))
-        body = []
-        index += 1
-        while index < end and not ARM.match(lines[index]):
-            body.append(lines[index])
-            index += 1
-        found.append((tags, "\n".join(body)))
-    return found
+def tag_list(record, source, name):
+    """Return the tags of `TagSets.<name>`'s array literal.
+
+    The member declaration is a fact, and the literal inside it is an `array_literal` fact whose
+    parts are the element spans. A declaration the index does not publish is a shape change, not an
+    empty list.
+    """
+    container = find_container(record, TAG_SETS, kind="struct")
+    matches = [member for member in members_for_container(record, container) if member["name"] == name]
+    if len(matches) != 1:
+        sys.exit(f"TagSets.{name}: expected one member declaration, found {len(matches)}")
+    expressions = Expressions(record, source)
+    literals = [
+        fact
+        for fact in expressions.of_kind(matches[0]["type_span"], "array_literal")
+        if expressions.text(fact["base"]) == "Air.Inst.Tag"
+    ]
+    if len(literals) != 1:
+        sys.exit(
+            f"TagSets.{name}: expected one `[_]Air.Inst.Tag{{...}}` literal, found {len(literals)}"
+        )
+    return {normalized(part) for part in expressions.parts(literals[0])}
 
 
-def required_span(lines: list[str], name: str) -> tuple[int, int]:
-    """The span of a function this check is about; a missing or unterminated one fails the gate."""
-    span = fn_span(lines, name)
-    if span is None:
-        raise SystemExit("function %s not found" % name)
-    return span
-
-
-def expands(lines: list[str], body: str) -> bool:
+def expands(record, source, body):
     """Whether an arm lays a body down, directly or through the helper it delegates to.
 
     An arm that decides what to emit and then hands the emission to a method named for it is still
@@ -113,30 +148,13 @@ def expands(lines: list[str], body: str) -> bool:
     """
     if any(marker in body for marker in EXPANDS):
         return True
-    for match in re.finditer(r"self\.(\w+)\(", body):
-        helper = fn_span(lines, match.group(1))
-        if helper is None:
+    for name in HELPER_CALL.findall(body):
+        matches = [function for function in record["functions"] if function["name"] == name]
+        if len(matches) != 1:
             continue
-        if any(marker in "\n".join(lines[helper[0] : helper[1]]) for marker in EXPANDS):
+        if any(marker in source.slice(matches[0]["body_span"]) for marker in EXPANDS):
             return True
     return False
-
-
-def tag_list(lines: list[str], name: str) -> set[str]:
-    """The tags of a `const <name> = [_]Air.Inst.Tag{ ... };` list."""
-    start = None
-    for index, line in enumerate(lines):
-        if re.search(r"const %s = \[_\]Air\.Inst\.Tag\{" % name, line):
-            start = index
-            break
-    if start is None:
-        raise SystemExit("tag list %s not found" % name)
-    text = ""
-    for line in lines[start:]:
-        text += line
-        if "};" in line:
-            break
-    return set(re.findall(r"\.@?\"?([A-Za-z_]\w*)\"?", text.split("{", 1)[1]))
 
 
 def main() -> int:
@@ -144,27 +162,32 @@ def main() -> int:
     parser.add_argument("--file", default=str(REPO_ROOT / "src/z_lowering.zig"), type=Path)
     args = parser.parse_args()
 
-    lines = args.file.read_text().splitlines()
-    listed = tag_list(lines, "container")
+    try:
+        record = load_file(args.file)
+    except SourceAstError as error:
+        print(f"FAIL: {error}")
+        return 1
+    source = SourceText(args.file, record)
+
+    listed = tag_list(record, source, CONTAINER_LIST)
     checks: set[str] = set()
-    for tags, body in arms(lines, required_span(lines, "childrenOf"), "tags[inst_idx]"):
+    for tags, _body in arms_for(record, source, "childrenOf", "tags[inst_idx]"):
         checks |= tags
     # The callers expand a switch's arms one by one, because a switch holds one body per case and
     # `childrenOf`'s two slots cannot. Both walks have to do it, or one of them skips the arms.
     special = set()
-    for name in ("checkLoweredAir", "checkEmitOrder"):
-        span = required_span(lines, name)
-        text = "\n".join(lines[span[0] : span[1]])
-        missing = sorted(tag for tag in SWITCH_TAGS if "== .%s" % tag not in text)
+    for name in SWITCH_WALKS:
+        body = source.slice(one_function(record, source, name)["body_span"])
+        missing = sorted(tag for tag in SWITCH_TAGS if f"== .{tag}" not in body)
         if missing:
-            print("%s does not expand %s" % (name, ", ".join(missing)))
+            print(f"{name} does not expand {', '.join(missing)}")
             return 1
         special |= SWITCH_TAGS
     checks |= special
 
     emits: set[str] = set()
-    for tags, body in arms(lines, required_span(lines, "emitBody"), "inst_tag"):
-        if expands(lines, body):
+    for tags, body in arms_for(record, source, "emitBody", "inst_tag"):
+        if expands(record, source, body):
             emits |= tags
 
     only_checks = sorted(checks - emits)

@@ -45,8 +45,17 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "source-ast"))
 
 from repo import REPO_ROOT, anchor  # noqa: E402
+from strip_comments import strip_comments  # noqa: E402
+from zig_source_ast_client import (  # noqa: E402
+    SourceAstError,
+    SourceText,
+    fields_for_container,
+    load_files,
+    members_for_container,
+)
 
 PLAN_HEADER = "# case\tunit_path\tunit\trun_arg"
 BATCH_PREFIX = ".z-batch-"
@@ -88,153 +97,62 @@ PRIMITIVES = {
     "f128",
 }
 
-TYPE_DECL = re.compile(r"(?:pub\s+)?const\s+(Result|ResumeArg)\s*=\s*([^;]+);")
-MAIN_SIGNATURE = re.compile(r"pub\s+fn\s+main\s*\(\s*\)\s*(!void|void)\s*\{")
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+CONTEXT_NAME = "ZTaskContext"
+CONTEXT_FIELDS = ("Result", "ResumeArg")
+# The declaration that introduces a context container. The container's own span starts at `struct`,
+# so the prefix -- which carries the name -- has to be located separately when a scan has to ignore
+# the declaration as a whole.
+CONTEXT_DECL = re.compile(r"(?:pub\s+)?const\s+ZTaskContext\s*=\s*")
 
 
-def strip_comments(text: str) -> str:
-    """Replace comments and literals with spaces, preserving newlines.
+def context_contract(record, source: SourceText) -> tuple[str, str] | None:
+    """Return the unit's `(Result, ResumeArg)` types, or None when it cannot be shared.
 
-    Brace matching and reference scans must not see a `}` or `ZTaskContext` inside a comment or a
-    string. Zig's nested block comments are handled with a depth counter; a multiline string (`\\`)
-    runs to the end of its line.
+    `None` covers the shapes a batch root cannot carry, and they are one answer because each would
+    change what the case means rather than only how fast it runs:
+
+      * the file declares no `ZTaskContext`, which the shared root supplies as `void` / `void`;
+      * the context declares anything besides `Result` and `ResumeArg` -- a field, a hook, a nested
+        declaration -- because copying that into the root would need names living outside the case;
+      * either declaration is not one of the canonical spellings, because a named type in one file
+        is a different type in another.
+
+    The container and its declarations come from the index, so the read is exact: `Result` is a
+    member declaration (`pub const Result = ...`), its type is the initializer or the annotated type,
+    and a `{` inside a string literal cannot move the context's end the way a brace scan's read
+    would. A `ZTaskContext` whose body holds a nested container is not a member set at all, which is
+    why fields are checked as well as members.
     """
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    block_depth = 0
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if block_depth:
-            if ch == "/" and nxt == "*":
-                block_depth += 1
-                out.extend("  ")
-                i += 2
-            elif ch == "*" and nxt == "/":
-                block_depth -= 1
-                out.extend("  ")
-                i += 2
-            else:
-                out.append("\n" if ch == "\n" else " ")
-                i += 1
-            continue
-        if ch == "/" and nxt == "/":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            block_depth = 1
-            out.extend("  ")
-            i += 2
-            continue
-        if ch == "\\" and nxt == "\\":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if ch == '"':
-            out.append(" ")
-            i += 1
-            while i < n:
-                if text[i] == "\\":
-                    out.extend("  ")
-                    i += 2
-                elif text[i] == '"':
-                    out.append(" ")
-                    i += 1
-                    break
-                else:
-                    out.append("\n" if text[i] == "\n" else " ")
-                    i += 1
-            continue
-        if ch == "'":
-            out.append(" ")
-            i += 1
-            while i < n:
-                if text[i] == "\\":
-                    out.extend("  ")
-                    i += 2
-                elif text[i] == "'":
-                    out.append(" ")
-                    i += 1
-                    break
-                else:
-                    out.append("\n" if text[i] == "\n" else " ")
-                    i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def find_context_span(text: str) -> tuple[int, int] | None:
-    """Return the span of the `ZTaskContext = struct { ... }` body, braces excluded."""
-    match = re.search(r"(?:pub\s+)?const\s+ZTaskContext\s*=\s*struct\s*\{", text)
-    if not match:
+    contexts = [c for c in record["containers"] if c["name"] == CONTEXT_NAME]
+    if not contexts:
         return None
-    open_brace = match.end() - 1
-    depth = 0
-    i = open_brace
-    n = len(text)
-    block_depth = 0
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if block_depth:
-            if ch == "/" and nxt == "*":
-                block_depth += 1
-                i += 2
-            elif ch == "*" and nxt == "/":
-                block_depth -= 1
-                i += 2
-            else:
-                i += 1
-            continue
-        if ch == "/" and nxt == "/":
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            block_depth = 1
-            i += 2
-            continue
-        if ch == "\\" and nxt == "\\":
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if ch == '"':
-            i += 1
-            while i < n:
-                if text[i] == "\\":
-                    i += 2
-                elif text[i] == '"':
-                    i += 1
-                    break
-                else:
-                    i += 1
-            continue
-        if ch == "'":
-            i += 1
-            while i < n:
-                if text[i] == "\\":
-                    i += 2
-                elif text[i] == "'":
-                    i += 1
-                    break
-                else:
-                    i += 1
-            continue
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return open_brace + 1, i
-        i += 1
-    return None
+    if len(contexts) != 1 or contexts[0]["kind"] != "struct":
+        return None
+    context = contexts[0]
+    declared: dict[str, str] = {}
+    for member in members_for_container(record, context):
+        if member["name"] not in CONTEXT_FIELDS or member["name"] in declared:
+            return None
+        declared[member["name"]] = normalize_type(source.slice(member["type_span"]))
+    for field in fields_for_container(record, context):
+        if field["name"] not in CONTEXT_FIELDS or field["name"] in declared:
+            return None
+        declared[field["name"]] = normalize_type(field["type_text"] or "")
+    # A nested container inside the context is neither a field nor a member, so the two lists above
+    # cannot see it. Its own container fact names the context as parent, which is the check -- and
+    # the empty form is not a refusal: `pub const ResumeArg = struct {};` is the spelling most of
+    # the corpus uses, and its type is exactly `struct{}`, which `safe_type` accepts. A container
+    # with fields, or a nested declaration under any other name, stays a refusal.
+    for nested in (c for c in record["containers"] if c["parent"] == context["id"]):
+        if nested["name"] not in CONTEXT_FIELDS or nested["name"] in declared:
+            return None
+        if fields_for_container(record, nested):
+            return None
+        if members_for_container(record, nested):
+            return None
+        declared[nested["name"]] = "struct{}"
+    return (declared.get("Result", "void"), declared.get("ResumeArg", "void"))
 
 
 def normalize_type(expr: str) -> str:
@@ -274,14 +192,18 @@ def safe_type(expr: str) -> bool:
     return False
 
 
-def classify(path: Path) -> dict:
+def classify(path: Path, record, source: SourceText) -> dict:
     """Return the classification for one case file.
 
     `kind` is `batch` for a case that can share a generated root, `legacy` otherwise. The legacy
     branch carries no reason into the plan: the matrix only needs to know how to run the case, and a
     refused shape is not an error.
+
+    The record and the text arrive already loaded, because the caller indexes the whole corpus in
+    one bridge invocation: one `zig run` per case would make the generator slower than the matrix it
+    exists to speed up.
     """
-    text = path.read_text(encoding="utf-8")
+    text = source.text
     code = strip_comments(text)
     result = {
         "path": path,
@@ -291,10 +213,13 @@ def classify(path: Path) -> dict:
         "context": None,
         "main_returns_error": False,
     }
-    main = MAIN_SIGNATURE.search(code)
-    if not main:
+    mains = [function for function in record["functions"] if function["name"] == "main"]
+    if len(mains) != 1:
         return result
-    result["main_returns_error"] = main.group(1) == "!void"
+    main_return = source.collapsed(mains[0]["return_type_span"])
+    if main_return not in ("!void", "void"):
+        return result
+    result["main_returns_error"] = main_return == "!void"
     # A root can contain only one panic handler and one set of std_options; an imported module's
     # declarations of either would be ignored, which changes the case rather than speeding it up.
     if re.search(r"\bpub\s+const\s+panic\b", code) or "@cImport" in code or "std_options" in code:
@@ -308,34 +233,30 @@ def classify(path: Path) -> dict:
     if re.search(r"(?m)^\s*(?:export|extern)\s+", code):
         return result
 
-    span = find_context_span(text)
-    if span is None:
+    contexts = [c for c in record["containers"] if c["name"] == CONTEXT_NAME]
+    if not contexts:
         result["kind"] = "batch"
         result["unit_key"] = "default|void|void"
         result["context"] = None
         return result
-    start, end = span
-    body = strip_comments(text[start:end])
-    declarations = dict(TYPE_DECL.findall(body))
-    rest = TYPE_DECL.sub("", body)
-    rest = re.sub(r"[\s,;]", "", rest)
-    if rest:
-        # Fields, hooks, nested declarations or an inline composite type in Result/ResumeArg: keep
-        # the case standalone. Copying such a declaration into the root would need names that live
-        # outside the context, and a named type is not interchangeable with another file's.
+    contract = context_contract(record, source)
+    if contract is None:
         return result
-    result_type = normalize_type(declarations.get("Result", "void"))
-    resume_type = normalize_type(declarations.get("ResumeArg", "void"))
+    result_type, resume_type = contract
     if not safe_type(result_type) or not safe_type(resume_type):
         return result
     # The imported case keeps its own `ZTaskContext` declaration, but Sema reads the root's. A case
     # that names its own context type in code would then see a different type and fail or, worse,
     # be pinned by a shape this shortcut did not intend.
-    outside = code[:start] + code[end:]
-    # The declaration prefix (`pub const ZTaskContext = struct`) lives before the body span; drop
-    # it before asking whether the code mentions its own context type anywhere else.
-    outside = re.sub(r"(?:pub\s+)?const\s+ZTaskContext\s*=\s*struct\s*", "", outside)
-    if "ZTaskContext" in outside:
+    #
+    # The declaration to exclude is `const ZTaskContext = struct { ... }` as a whole, and the
+    # container's span starts at `struct`: the prefix carries the name, so removing only the span
+    # would leave `pub const ZTaskContext = ;` behind and refuse every case that has a context.
+    context = contexts[0]
+    prefix = CONTEXT_DECL.search(text, 0, context["span"]["start"])
+    start = prefix.start() if prefix else context["span"]["start"]
+    outside = strip_comments(text[:start]) + strip_comments(text[context["span"]["end"] :])
+    if CONTEXT_NAME in outside:
         return result
     result["kind"] = "batch"
     result["unit_key"] = f"ctx|{result_type}|{resume_type}"
@@ -436,7 +357,16 @@ def build_plan(root_dir: Path) -> tuple[list[dict], dict[str, list[dict]]]:
     )
     if not files:
         sys.exit(f"no cases in {root_dir}")
-    cases = [classify(path) for path in files]
+    # One bridge invocation for the whole corpus: the index is a single `zig run`, and asking per
+    # case would cost more than the matrix this generator accelerates.
+    try:
+        records = load_files([str(path) for path in files])
+    except SourceAstError as error:
+        sys.exit(f"cannot index the case corpus: {error}")
+    cases = []
+    for path in files:
+        record = records[str(path)]
+        cases.append(classify(path, record, SourceText(path, record)))
     names: dict[str, Path] = {}
     for case in cases:
         if case["name"] in names:

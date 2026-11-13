@@ -16,6 +16,12 @@ So the gate counts both halves and refuses a count it was not written for. Addin
 deciding which half it belongs to and updating the numbers here, which is the moment to read the
 three reasons above rather than infer them.
 
+The arm window comes from the source index, not from indentation. `genBody` is a method, and the
+next method's `fn` starts at the same indent as the arms inside its body, so an indentation rule
+ends the window wherever the next `fn` happens to sit -- measured on this tree it ran ten lines past
+the function's real end. That window still happened to hold no `return;`, so the count stayed right
+and nothing said the boundary was wrong.
+
 Usage:
     python3 work/tools/gates/check-terminator-arms.py [--file src/codegen/llvm.zig]
 """
@@ -27,11 +33,12 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from zig_source_ast_client import SourceAstError, SourceText, load_file  # noqa: E402
 
-FN_START = re.compile(r"\s*fn genBody\(")
-NEXT_FN = re.compile(r"^\s{4}(?:pub )?fn \w+\(")
+FUNCTION = "genBody"
 DIRECT_ARM = re.compile(r"^ {16}\.(\w+)\s+=>\s+return self\.air\w+\(inst\),$")
 BARE_RETURN = re.compile(r"^\s+return;$")
 CALLSITE = "zTerminatorFollowedByLabel(air_tags, body, i)"
@@ -47,27 +54,37 @@ def main() -> int:
     parser.add_argument("--file", default=str(REPO_ROOT / "src/codegen/llvm.zig"))
     args = parser.parse_args()
 
-    text = Path(args.file).read_text()
-    lines = text.splitlines()
-
-    start = next((i for i, line in enumerate(lines) if FN_START.match(line)), None)
-    if start is None:
-        print("check-terminator-arms: `genBody` not found", file=sys.stderr)
+    text_path = Path(args.file)
+    try:
+        record = load_file(text_path)
+    except SourceAstError as error:
+        print(f"check-terminator-arms: {error}", file=sys.stderr)
         return 1
-    end = next((i for i in range(start + 1, len(lines)) if NEXT_FN.match(lines[i])), len(lines))
-    span = lines[start:end]
+    source = SourceText(text_path, record)
+    matches = [function for function in record["functions"] if function["name"] == FUNCTION]
+    if len(matches) != 1:
+        print(f"check-terminator-arms: expected one {FUNCTION}, found {len(matches)}",
+              file=sys.stderr)
+        return 1
+
+    # The body span, not the next `fn` line: the arms inside a method start at the same indent as
+    # the method that follows it, so an indentation rule cannot tell the end of this body from the
+    # start of the next declaration.
+    body = source.slice(matches[0]["body_span"])
+    lines = body.splitlines()
 
     problems = []
-    skipping = {DIRECT_ARM.match(line).group(1) for line in span if DIRECT_ARM.match(line)}
+    skipping = {DIRECT_ARM.match(line).group(1) for line in lines if DIRECT_ARM.match(line)}
     if skipping != SKIPPING_TAGS:
         problems.append(f"no-return arms that skip the terminator check are {sorted(skipping)}, "
                         f"expected {sorted(SKIPPING_TAGS)}")
 
-    callsites = text.count(CALLSITE)
+    # Counted inside the body: a call from another function is not an arm of this one.
+    callsites = body.count(CALLSITE)
     if callsites != CONSULTING_COUNT:
         problems.append(f"{callsites} arms consult the terminator check, expected {CONSULTING_COUNT}")
 
-    bare = sum(1 for line in span if BARE_RETURN.match(line))
+    bare = sum(1 for line in lines if BARE_RETURN.match(line))
     if bare != callsites:
         problems.append(f"{callsites} arms consult the terminator check but {bare} end in a bare "
                         f"`return;`: an arm that consults it then returns unconditionally guards nothing")

@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
-from zig_source_ast_client import SourceAstError, load_files  # noqa: E402
+from zig_source_ast_client import SourceAstError, SourceText, load_files  # noqa: E402
 
 from air_facts import air_tag_docs  # noqa: E402
 from expression_facts import Expressions  # noqa: E402
@@ -70,10 +70,10 @@ CITED_TABLE = "const code_cited = "
 WINDOW_TABLES_END = "const table = "
 
 
-def split_tables(text):
+def split_tables(source):
     """Return the (doc-table, cited-table) spans, in declaration order."""
-    doc_span = table_span(text, DOC_TABLE, CITED_TABLE)
-    cited_span = table_span(text, CITED_TABLE, WINDOW_TABLES_END)
+    doc_span = table_span(source, DOC_TABLE, CITED_TABLE)
+    cited_span = table_span(source, CITED_TABLE, WINDOW_TABLES_END)
     if doc_span["end"] > cited_span["start"]:
         sys.exit("FAIL: window tables out of declaration order in z_lowering.zig")
     return doc_span, cited_span
@@ -86,10 +86,15 @@ def normalize_tag(token):
     return token[2:-1] if token.startswith('@"') else token
 
 
-def table_span(text, start_marker, end_marker):
-    """Return the span between two declarations, which is where a window table's rows live."""
-    start = text.index(start_marker)
-    end = text.index(end_marker, start)
+def table_span(source, start_marker, end_marker):
+    """Return the span between two declarations, which is where a window table's rows live.
+
+    The offsets come from `SourceText.index`, which searches the raw bytes: a marker found in the
+    decoded string would give a character offset, and every span handed to this gate is a byte
+    offset.
+    """
+    start = source.index(start_marker)
+    end = source.index(end_marker, start)
     if end <= start:
         sys.exit(f"FAIL: {start_marker} does not precede {end_marker} in z_lowering.zig")
     return {"start": start, "end": end}
@@ -167,7 +172,6 @@ def main(argv: list[str]) -> int:
     lower_path = Path(parser_paths[0]) if len(parser_paths) > 0 else Z_LOWER_ZIG
     air_path = Path(parser_paths[1]) if len(parser_paths) > 1 else AIR_ZIG
 
-    lower_text = lower_path.read_text()
     try:
         records = load_files([lower_path, air_path])
         source_record = records[str(lower_path)]
@@ -176,6 +180,9 @@ def main(argv: list[str]) -> int:
     except SourceAstError as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
+    # One bridge invocation for both files: the record is the source of truth for the spans, so
+    # `SourceText` is built from it rather than re-indexing the same path.
+    lower_text = SourceText(lower_path, source_record)
     expressions = Expressions(source_record, lower_text)
     doc_span, cited_span = split_tables(lower_text)
     overrides = parse_overrides(expressions, doc_span)
@@ -222,7 +229,7 @@ def main(argv: list[str]) -> int:
             problems.append(f"{tag}: operand walk reads {walked}, cited row says {member}")
     # A writer-site citation is a trailing comment, so it stays a line check, but the rows
     # it belongs to come from the table: every row must carry one, and the counts say so.
-    cited_text = lower_text[cited_span["start"]:cited_span["end"]]
+    cited_text = lower_text.slice(cited_span)
     cited_with_writer = sum(1 for line in cited_text.splitlines() if "writer:" in line)
     if cited_with_writer != len(cited):
         problems.append(f"cited table: {len(cited)} rows, {cited_with_writer} carry a "

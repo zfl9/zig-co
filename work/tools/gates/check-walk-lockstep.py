@@ -74,7 +74,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
-from zig_source_ast_client import SourceAstError, fields_for_container, load_files  # noqa: E402
+from zig_source_ast_client import SourceAstError, SourceText, fields_for_container, load_files  # noqa: E402
 
 from air_facts import air_struct_fields, air_tag_docs  # noqa: E402
 from expression_facts import Expressions  # noqa: E402
@@ -271,7 +271,7 @@ class SourceFile:
 
     def __init__(self, path, record):
         self.path = path
-        self.text = Path(path).read_text()
+        self.text = SourceText(path, record)
         self.record = record
         self.expr = Expressions(record, self.text)
         self.case_targets = [
@@ -282,7 +282,7 @@ class SourceFile:
 
     def slice_text(self, span):
         """Return the exact text of a span, whitespace and all."""
-        return self.text[span["start"]:span["end"]]
+        return self.text.slice(span)
 
     def struct_names(self, span):
         """Return the Air extra structs named inside a span, as struct names.
@@ -416,14 +416,15 @@ def declared_tag_list(source, declaration):
     literal's first token, so a renamed or reshaped declaration stops this gate instead of
     silently reading some other list of the same type.
     """
-    whole_file = {"start": 0, "end": len(source.text)}
+    whole_file = source.text.whole()
     for fact in source.expr.of_kind(whole_file, "array_literal"):
         if source.expr.text(fact["base"]) != "Air.Inst.Tag":
             continue
         start = fact["span"]["start"]
-        found = source.text.rfind(declaration, 0, start)
-        if found == start - len(declaration):
-            return {norm_tag(part) for part in source.expr.parts(fact)}
+        prefix = fact["span"]["start"] - len(declaration.encode("utf-8"))
+        if prefix < 0 or source.text.slice({"start": prefix, "end": start}) != declaration:
+            continue
+        return {norm_tag(part) for part in source.expr.parts(fact)}
     sys.exit(f"FAIL: no tag list matches the declaration {declaration!r}")
 
 

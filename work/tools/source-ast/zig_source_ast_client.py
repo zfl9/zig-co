@@ -10,13 +10,66 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
 
 class SourceAstError(RuntimeError):
     """Report a failed or invalid source-index invocation."""
+
+
+class SourceText:
+    """One indexed source file's exact bytes, sliced by the spans the index publishes.
+
+    `std.zig.Ast` reports a token position as a byte offset into the file, so slicing the decoded
+    text by one lands one character further right per non-ASCII character before the span. That is
+    silent: the slice still starts and ends inside plausible text, so a gate compares the wrong
+    bytes and reports a verdict. This type is the one place the two units meet; a consumer that
+    never holds a bare `str` cannot get it wrong.
+
+    `text` is the whole decoded source, for a scan that has no span (a line of prose, a table
+    marker). `slice` and `collapsed` cut the raw bytes first and decode afterwards.
+    """
+
+    def __init__(self, path: str | Path, record: dict[str, Any]) -> None:
+        self.path = Path(path)
+        self._raw = self.path.read_bytes()
+        length = record.get("source_length")
+        if length != len(self._raw):
+            raise SourceAstError(
+                f"{self.path}: the index describes {length!r} bytes, the file holds {len(self._raw)}: "
+                "the bytes changed after it was indexed, or the two measured different files"
+            )
+        self.text = self._raw.decode("utf-8")
+
+    def __len__(self) -> int:
+        """Return the source length in bytes, the unit every span is expressed in."""
+        return len(self._raw)
+
+    def slice(self, span: dict[str, int]) -> str:
+        """Return the exact text of a span, whitespace and all."""
+        return self._raw[span["start"] : span["end"]].decode("utf-8")
+
+    def collapsed(self, span: dict[str, int]) -> str:
+        """Return the span's text with whitespace removed."""
+        return "".join(self.slice(span).split())
+
+    def index(self, marker: str, start: int = 0) -> int:
+        """Return the byte offset of a marker's first occurrence at or after `start`.
+
+        Spans are byte offsets, so a marker's position has to be found in the bytes. Searching the
+        decoded text would answer a character offset, and the two differ from the first non-ASCII
+        byte onward.
+        """
+        found = self._raw.find(marker.encode("utf-8"), start)
+        if found < 0:
+            raise SourceAstError(f"{self.path}: {marker!r} does not occur in the source")
+        return found
+
+    def whole(self) -> dict[str, int]:
+        """Return the span covering the whole file."""
+        return {"start": 0, "end": len(self._raw)}
 
 
 def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
@@ -53,6 +106,10 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
     if payload.get("schema") != SCHEMA_VERSION:
         raise SourceAstError(
             f"unsupported source AST schema: {payload.get('schema')!r}"
+        )
+    if payload.get("span_unit") != "byte":
+        raise SourceAstError(
+            f"source AST spans are in {payload.get('span_unit')!r}, and every consumer slices bytes"
         )
 
     tool = payload.get("tool")
@@ -103,6 +160,23 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
 def load_file(path: str | Path) -> dict[str, Any]:
     """Load one source-index record."""
     return load_files([path])[str(Path(path))]
+
+
+def load_source(path: str | Path) -> SourceText:
+    """Load one file's text aligned to the spans its record publishes."""
+    return SourceText(path, load_file(path))
+
+
+def members_for_container(record: dict[str, Any], container: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the member declarations the index attributes to one container.
+
+    A container publishes a field window but no member window, so the members are selected by
+    owner. The selection is exact: the index publishes a member only for a declaration written
+    directly in a container body, never for a function's local.
+    """
+    return [
+        member for member in record["members"] if member.get("container_id") == container["id"]
+    ]
 
 
 def find_container(record: dict[str, Any], name: str, kind: str | None = None) -> dict[str, Any]:

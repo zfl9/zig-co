@@ -169,6 +169,22 @@ printf '# sweep\n\n| a | `SweepScope.moved` |\n' >"$T/gloss_local/glossary.md"
 expect_red gloss_local 'stale anchor: SweepScope.moved' python3 "$TOOLS/check-glossary-anchors.py" \
     --glossary "$T/gloss_local/glossary.md" --source "$T/gloss_local/scope.zig"
 
+# 7c. source parsing: a tool that re-implements the Zig lexer. The gate scans the tool tree, so the
+# case builds a scratch root with one tool that counts braces per line -- the exact shape the rule
+# forbids, because it reads the `{` inside a format string as a body brace and the shifted window
+# still looks like a function.
+prepare srcparse
+mkdir -p "$T/srcparse/work/tools/gates"
+cat >"$T/srcparse/work/tools/gates/rogue.py" <<'PY'
+def scope(lines):
+    depth = 0
+    for line in lines:
+        depth += line.count("{") - line.count("}")
+    return depth
+PY
+expect_red srcparse 're-implemented source parsing' python3 "$TOOLS/check-source-parsing.py" \
+    --root "$T/srcparse"
+
 # 8. IR verifier: the assertion flag switched off in a copy.
 prepare irv
 cp "$PROJ_ROOT/src/zig_llvm.cpp" "$T/irv/zig_llvm.cpp"

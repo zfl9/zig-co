@@ -25,8 +25,16 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
-from zfn_bodies import body_open, param_close, strip_comments  # noqa: E402
+from strip_comments import strip_comments  # noqa: E402
+from zig_source_ast_client import (  # noqa: E402
+    SourceText,
+    container_path,
+    fields_for_container,
+    load_file,
+    members_for_container,
+)
 
 DEFAULT_RESULT = "void"
 
@@ -73,25 +81,29 @@ def split_args(args: str) -> list[str]:
     return parts
 
 
-def zfn_returns(src: str) -> dict[str, str]:
+def zfn_signatures(record, source: SourceText) -> dict[str, tuple[str, set[str]]]:
     """Map every in-file zfn name to its return type text and its generic parameter names.
+
+    The `zfn`/`fn` distinction and both spans come from the index: upstream parses the two keywords
+    into one node and keeps the source keyword on `main_token`, and `return_type_span` states where
+    the type sits, so no brace is counted and no header is re-lexed here.
 
     A return type that mentions a comptime type parameter (`T`) or an `anytype` parameter
     (`@TypeOf(a + b)`) is only concrete at the spawn site, so a textual comparison cannot
     judge it; those names travel with the entry to keep the check honest.
     """
     returns = {}
-    for match in re.finditer(r"\bzfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", src):
-        close = param_close(src, match.end() - 1)
-        if close < 0:
+    for function in record["functions"]:
+        if not function["is_zfn"]:
             continue
-        open_brace = body_open(src, close)
-        if open_brace < 0:
-            continue
-        params = src[match.end() - 1 : close]
-        generics = set(re.findall(r"comptime\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*type", params))
-        generics |= set(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*anytype", params))
-        returns[match.group(1)] = (re.sub(r"\s+", " ", src[close:open_brace].strip()), generics)
+        header = source.slice(function["span"])
+        generics = set(re.findall(r"comptime\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*type", header))
+        generics |= set(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*anytype", header))
+        # Whitespace is normalised away between tokens but kept between words: `[]const T` collapsed
+        # to `[]constT` no longer holds `T` as a word, so the generic check would miss it and the
+        # comparison would report a mismatch the corpus does not have.
+        return_ty = " ".join(source.slice(function["return_type_span"]).split())
+        returns[function["name"]] = (return_ty, generics)
     return returns
 
 
@@ -102,12 +114,27 @@ def is_generic(return_ty: str, generics: set[str]) -> bool:
     return any(re.search(rf"\b{re.escape(name)}\b", return_ty) for name in generics)
 
 
-def result_type(src: str) -> str:
-    """Return the unit's Result text, or the void default when undeclared."""
-    match = re.search(r"\bResult\s*=\s*([^;]+);", strip_comments(src))
-    if not match:
-        return DEFAULT_RESULT
-    return re.sub(r"\s+", " ", match.group(1).strip())
+def result_type(record, source: SourceText) -> str:
+    """Return the unit's Result text, or the void default when undeclared.
+
+    The declaration may be a field of a top-level `ZTaskContext` or a file-scope `const`, and the
+    index carries the declared type of both. A regex for the file-scope form answers the default
+    for the field form, which reads as "the unit declares no Result" and turns every spawn into a
+    false mismatch.
+    """
+    for container in record["containers"]:
+        if container_path(record, container) != "ZTaskContext":
+            continue
+        for field in fields_for_container(record, container):
+            if field["name"] == "Result" and field["type_text"]:
+                return " ".join(field["type_text"].split())
+        for member in members_for_container(record, container):
+            if member["name"] == "Result":
+                return " ".join(source.slice(member["type_span"]).split())
+    for member in record["members"]:
+        if member["name"] == "Result" and member["container_id"] is None:
+            return " ".join(source.slice(member["type_span"]).split())
+    return DEFAULT_RESULT
 
 
 def spawn_targets(src: str):
@@ -133,19 +160,20 @@ def spawn_targets(src: str):
 def scan(path: Path) -> tuple[list[str], int]:
     """Return one message per spawn whose target return type cannot match the unit's,
     plus the number of spawns left unjudged because their return type is generic."""
-    src = path.read_text()
-    declared = result_type(src)
-    returns = zfn_returns(src)
+    record = load_file(path)
+    src = SourceText(path, record)
+    declared = result_type(record, src)
+    returns = zfn_signatures(record, src)
     problems = []
     skipped = 0
-    for target, offset in spawn_targets(src):
+    for target, offset in spawn_targets(src.text):
         if target not in returns:
             continue  # defined elsewhere; the corpus keeps spawn targets local
         return_ty, generics = returns[target]
         if is_generic(return_ty, generics):
             skipped += 1
             continue
-        line = src.count("\n", 0, offset) + 1
+        line = src.text.count("\n", 0, offset) + 1
         if return_ty != declared:
             problems.append(
                 f"{path}:{line}: @spawn {target} returns '{return_ty}' but ZTaskContext.Result is '{declared}'"
