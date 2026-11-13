@@ -563,10 +563,14 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    yield 是**交出控制权**，不是一次可被取消的等待。
 2. **被切掉的是站点之后**到本函数出口之间的 caller 代码**与**它后面那些 zcall 站点；不是
    “帧作废”。已写入的字节不动，frame 完好，callee 的返回路不受影响（§5.5.7 末条）。
-3. **切断时唯一执行的用户代码是该站点的 cleanup body**（plain `defer` 的 live set）。实现上
-   guard 的 cancel 分支直接跳 cleanup body 的 label，cleanup 的 join 是 `done_label`：
-   跑完 cleanup 就逐级退，**不会回到站点**继续执行任何剩余成员。没有 cleanup body 时
-   guard 的 cancel 分支直接进 `done_label`。
+3. **切断时唯一执行的用户代码是该站点的 cleanup body**（plain `defer` 的 live set）。
+   **“live set”的边界就是 `defer` 语句在 zcall 站点的哪一侧**：写在调用**之前**的 plain `defer`
+   已经在作用域链上，进 live set，cancel 时执行；写在调用**之后**的那个“站位”还没走到，
+   它从未注册，不执行。两个方向都已钉：`tests/cancel-defer-unwind.zig`（`d1` 在调用前 ⇒ 跑、
+   `d2` 在调用后 ⇒ 不跑）、`tests/cancel-cleanup-reads-result-location.zig`（在调用前注册的
+   cleanup 读到的就是结果位置）。实现上 guard 的 cancel 分支直接跳 cleanup body 的 label，
+   cleanup 的 join 是 `done_label`：跑完 cleanup 就逐级退，**不会回到站点**继续执行任何剩余成员。
+   没有 cleanup body 时 guard 的 cancel 分支直接进 `done_label`。
 4. **结果位置是 last-write 值，不是 undefined、不是 UB**。这是取消路径上唯一可以安全读取的
    状态，所以 cleanup body 能观察它（§5.5.6）：链上的 `ret` 投递已执行（leaf，或把值直通转发
    给下一层的 compositor）⇒ 读到的是本次调用的结果；否则 ⇒ 读到调用前那次写入。两者都是
