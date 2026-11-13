@@ -225,6 +225,12 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
    而错一个 `!` 就把每个“推断错误集”的 spawn 报成类型不匹配。`zfn` 与 `fn` 共用同一个 AST 节点（关键字在 `main_token` 上），
    按名字或按体内容推断都会把普通函数误当 zfn。
 
+窗口还有一个伪装：它读起来像"扫描范围"，写下来是"扫描上限"，而失效时**报的是内容错误**。
+`check-section-map.sh` 用 `NR > 60` 圈出文件头部的导航表；表目止于第 31 行，余量 28 行。
+有人在表上方补 30 行说明，表目就被截断，门报的是 `the map lists 11 section(s) but the file has 17 banner(s)`
+——读起来像少了 6 条目录，实际是扫描没走到。边界应是**文件的属性**（"头部结束于第一行代码"），
+不是某个当时够用的数字。`check-source-parsing.py` 的行窗口模式只认 `.py`，`.sh` 仍然要靠审阅发现。
+
 第四类形状是**调用的边界**。用"从这行往后 N 行、遇到 `);` 停"来定一个调用的范围，会把相邻调用的实参算进当前调用：
 `z_lowering.zig` 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})` 以 `});` 收尾而不是 `);`，
 窗口于是一路吃到下面两个调用，把 53 处 helper 格式串读成 62 处。多出来的都是重复键，所以字段词表检查
@@ -663,7 +669,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 帧内存储槽 | `slot`（`local_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`reportPlacementCounts`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）；`location` 只指放置解析出的地址 |
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
-| def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifySuspendCrossing` 的四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法；两问同一对指令的方向时叫 `noSegmentHoldsBoth`）、`AcrossSuspend`／`LiveAcrossSuspend`（介词短语不是名词，喂不出四态；`across` 是上游谓词位，`live` 会假指 liveness） |
+| def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifySuspendCrossing` 的四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”）；同一对指令两问时不叫 `crossesSuspendBothWays`，叫 `isSameSegment`（对称二元关系，用 `is*` 而非动词族，`true` 就是“可留栈”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法）、`noSegmentHoldsBoth`／`bothWays`（把对称关系说成状态描述，且暗示 `or`，与实现的合取相反）、`AcrossSuspend`／`LiveAcrossSuspend`（介词短语不是名词，喂不出四态；`across` 是上游谓词位，`live` 会假指 liveness） |
 | 单函数 lowering 的计划会话 | `PlanSession`（局部量 `session`：持有 body tree、flat plan、emission order、graph） | `PlanRun`（旧名）；`run`（已退役，见上一行）；`segment` 是放置单位，不是会话 |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |

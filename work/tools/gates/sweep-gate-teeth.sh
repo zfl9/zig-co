@@ -100,6 +100,33 @@ else
     fail=$((fail + 1))
 fi
 
+# 1c. check-section-map: the map list survives a longer header. The scan used to stop at a fixed line
+# number, so prose added above the list truncated it and the gate then reported a *count* mismatch --
+# "the map lists 11 section(s) but the file has 17 banner(s)" -- which reads as a missing entry rather
+# than as a scan that stopped early. This case pushes every entry past that old bound and requires the
+# gate to still match all of them.
+prepare section_map_tall
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/section_map_tall/z_lowering.zig"
+python3 - "$T/section_map_tall/z_lowering.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); lines = p.read_text().split("\n")
+first = next(i for i, line in enumerate(lines) if line.startswith("//   "))
+padding = ["/// header prose, pushing the section list further down"] * 35
+p.write_text("\n".join(lines[:first] + padding + lines[first:]))
+PY
+if out=$(bash "$TOOLS/check-section-map.sh" --file "$T/section_map_tall/z_lowering.zig" 2>&1); then
+    if printf '%s' "$out" | grep -q 'sections=17'; then
+        echo "SWEEP PASS section_map_tall: all 17 entries matched with the list pushed past line 60"
+        pass=$((pass + 1))
+    else
+        echo "SWEEP FAIL section_map_tall: green but the wrong reading -- $out"
+        fail=$((fail + 1))
+    fi
+else
+    echo "SWEEP FAIL section_map_tall: the taller header broke the scan -- $out"
+    fail=$((fail + 1))
+fi
+
 # 2. air-data lockstep: one override row names a member the write does not use.
 prepare airdata
 cp "$PROJ_ROOT/src/z_lowering.zig" "$T/airdata/z_lowering.zig"

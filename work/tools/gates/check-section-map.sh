@@ -49,11 +49,20 @@ fail() {
     failures=$((failures + 1))
 }
 
-# Map entries: the indented `//   <name>` lines in the header block. The blank line that ends the
-# block is not enough to stop at -- the paragraph above the list wraps onto `// ` lines for a few
-# lines, so the scan is bounded by the start of the code instead.
-mapfile -t map_lines < <(awk 'NR > 60 { exit } /^\/\/   [^ ]/ { print NR }' "$TARGET")
-mapfile -t map_names < <(awk 'NR > 60 { exit } /^\/\/   [^ ]/ { sub(/^\/\/   /, ""); print }' "$TARGET")
+# Map entries: the indented `//   <name>` lines in the header block. Neither the blank line that
+# follows the list nor a fixed line count bounds the scan -- the paragraph above the list wraps onto
+# `// ` lines, and a line count is a budget the header eventually spends. The header ends where the
+# code begins: the first line that is neither blank nor a `//` comment. That is a property of the
+# file, so adding prose to the header cannot silently truncate the list.
+header_end=$(awk '/^[[:space:]]*$/ { next } !/^[[:space:]]*\/\// { print NR; exit }' "$TARGET")
+if [ -z "$header_end" ]; then
+    echo "section map: cannot run -- $TARGET has no code, so the header has no end" >&2
+    exit 2
+fi
+mapfile -t map_lines < <(awk -v end="$header_end" 'NR >= end { exit } /^\/\/   [^ ]/ { print NR }' "$TARGET")
+mapfile -t map_names < <(
+    awk -v end="$header_end" 'NR >= end { exit } /^\/\/   [^ ]/ { sub(/^\/\/   /, ""); print }' "$TARGET"
+)
 
 # Banners, in file order, with their line numbers.
 mapfile -t banner_lines < <(grep -n '^// ==== ' "$TARGET" | cut -d: -f1)
