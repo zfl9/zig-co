@@ -38,7 +38,9 @@ GCC/Clang/LLVM 那种可复用的 CFG 基础设施。第 7 节逐项对照。
 **最值得先做的三件事**：
 
 1. 修 `.store` 直投的目标指针问题：只有目标在 continuation 之后仍然可用时才允许直投，否则退回
-   caller-side result slot，并补 `p.*`／`arr[i]`／`s.x` 三类值断言用例。
+   caller-side result slot，并补 `p.*`／`arr[i]`／`s.x` 三类值断言用例。——**已落地**，
+   判据是 `storeTargetIsPrologueStable`（§2.4）；三类形状转正为
+   `tests/zcall-store-delivery-{param-target,derived-index,derived-field}.zig`。
 2. 给 `buildSuspensionGraph` 加一张 tag → 边规则的机械表/门，禁止新控制流 tag 落进默认
    `fallThrough`；条件允许时加发射后边集同构断言。
 3. 把挂起点从“一个节点”拆成 pre-suspend／post-resume 两个点，或至少把 use 侧按 post 侧算的
@@ -48,14 +50,17 @@ GCC/Clang/LLVM 那种可复用的 CFG 基础设施。第 7 节逐项对照。
 
 ### 2.1 症状与复现
 
-四个探针（源码见第 9.2 节，**已落进树里**）用当前指纹的 stage3 编译：
+四个探针都已在树里。下表是**问题在场时**的读数（当时的 stage3 指纹见 §9.1），
+四种形状今天都是正例：`tests/zcall-store-delivery-prologue-stable.zig` 保 `direct=1`，
+其余三条转正为 `tests/zcall-store-delivery-param-target.zig`、
+`...-derived-index.zig`、`...-derived-field.zig`，各自保 `direct=0 stack=1` 与值断言。
 
-| 探针 | store 目标 | 结果 |
+| 探针 | store 目标 | 问题在场时 |
 |---|---|---|
 | `tests/zcall-store-delivery-prologue-stable.zig` | 普通 `var a: u32`，prologue 重定向到 frame slot | `done=42`，**正确** |
-| `tests-bug/store-filled-param.zig` | 参数 `p: *u32` | `done=0 x=0`，**静默错值** |
-| `tests-bug/store-filled-cross.zig` | `arr[1] = zcall ...` | **ICE** `emit-verify-dominance` |
-| `tests-bug/store-filled-field.zig` | `s.x = zcall ...`（局部 struct 字段） | **ICE** `emit-verify-dominance` |
+| `tests/zcall-store-delivery-param-target.zig` | 参数 `p: *u32` | `done=0 x=0`，**静默错值** |
+| `tests/zcall-store-delivery-derived-index.zig` | `arr[1] = zcall ...` | **ICE** `emit-verify-dominance` |
+| `tests/zcall-store-delivery-derived-field.zig` | `s.x = zcall ...`（局部 struct 字段） | **ICE** `emit-verify-dominance` |
 
 参数版本的运行输出是：
 
@@ -118,6 +123,12 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 拿到 `undef`。
 
 ### 2.4 修法
+
+**落地的是下面第一种（fail-closed 的最小修法）**，判据在 `storeTargetIsPrologueStable`，
+在 `SlotLayout` 决定完局部提升之后按站点判一次：目的地址必须是帧里那个 `alloc`，
+即序言派生的 field pointer。`store_filled` 也移到这里填，因为它取决于这条判决而不是
+`collectSites` 的猜测；`collectCallTails` 随之移到放置之后，否则它会给一个已经退回 slot 的站点
+省掉 cancel guard。
 
 **最小、符合本仓 fail-closed 纪律的修法：**
 
@@ -442,8 +453,13 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 
 更重要的是：`store_filled` 是“这条 store 不落指令”的事实，不是“这条 store 不读任何值”的事实。
 它的 **rhs**（call result）确实由 child 直接写；它的 **lhs**（目标指针）仍然在 `deliveryPtr`
-里被读。当前把一个 per-instruction 的代码生成事实当成 per-operand 的读事实，是这次阻断级问题
+里被读。把一个 per-instruction 的代码生成事实当成 per-operand 的读事实，就是 §2 那个阻断级问题
 的直接原因。
+
+现行形式：`store_filled` 只在目的地址 prologue-stable（`storeTargetIsPrologueStable`）时填，
+所以它覆盖的 store 只可能是“目的地址由序言派生、store 确实不必发射”那一类；目的地址退化的形状
+保留 store，lhs 于是走普通 spill／参数重定向。三个站点对它的过滤因此不再有语义差：
+`analyzeSpills` 不跳它是对的——被填的 store 里 calee 的写已经发生，rhs 的读由 child 完成。
 
 ### 6.3 `emitsNothing` 过滤不一致
 
@@ -559,6 +575,8 @@ which a definition dominates its uses”应改成“SSA 不变量 + 发射序定
 
 ### 9.1 编译器与水线
 
+本节记录的是**复核当时**的读数，只描述那一版 stage3；四类形状此后的修复与转正见 §2.4、§9.2。
+
 本次使用的 stage3：
 
 ```text
@@ -576,12 +594,12 @@ build/stage3/.source-stamp = 976ec878946dc18600aa694d830b3a1255fb6f583670d042d8e
 四个探针已按 `docs/conventions.md` §3 的分拣纪律落进树里，不再放在 `work/tmp/scratch/`：scratch
 是"脚本不读取也不清理"的手工区，消失即不可复现，而按账本该留在树里的形状必须落笔当时就进场。
 
-| 形状 | 所在文件 | 当前判决 |
+| 形状 | 所在文件 | 判决 |
 |---|---|---|
-| 普通 `var a: u32`（对照，**正确**） | `tests/zcall-store-delivery-prologue-stable.zig` | PASS（正例，已转正） |
-| 参数 `p: *u32` | `tests-bug/store-filled-param.zig` | RUNFAIL（`done=0 x=0`，静默错值） |
-| `arr[1] = zcall ...` | `tests-bug/store-filled-cross.zig` | CRASH（`emit-verify-dominance`） |
-| `s.x = zcall ...`（局部 struct 字段） | `tests-bug/store-filled-field.zig` | CRASH（`emit-verify-dominance`） |
+| 普通 `var a: u32`（对照，**正确**） | `tests/zcall-store-delivery-prologue-stable.zig` | PASS（`direct=1`） |
+| 参数 `p: *u32` | `tests/zcall-store-delivery-param-target.zig` | PASS（`direct=0 stack=1`） |
+| `arr[1] = zcall ...` | `tests/zcall-store-delivery-derived-index.zig` | PASS（`direct=0 stack=1`） |
+| `s.x = zcall ...`（局部 struct 字段） | `tests/zcall-store-delivery-derived-field.zig` | PASS（`direct=0 stack=1`） |
 
 其中 local 那条是正例而不是"碰巧通过的形状"：它的结果指针由 prologue 在 Entry 块里派生
 （`%5 = getelementptr ... %2, i32 0, i32 2`），Entry 支配每个 continuation（每次 drive 都重新
@@ -611,7 +629,7 @@ pub fn main() !void {
 }
 ```
 
-`store-filled-param2.zig`（静默错值：参数目标；现为 `tests-bug/store-filled-param.zig`）：
+`store-filled-param2.zig`（静默错值：参数目标；现为 `tests/zcall-store-delivery-param-target.zig`）：
 
 ```zig
 const std = @import("std");
@@ -631,7 +649,7 @@ pub fn main() !void {
 }
 ```
 
-`store-filled-cross.zig`（ICE：数组元素目标；现为 `tests-bug/store-filled-cross.zig`）：
+`store-filled-cross.zig`（ICE：数组元素目标；现为 `tests/zcall-store-delivery-derived-index.zig`）：
 
 ```zig
 const std = @import("std");
@@ -662,7 +680,7 @@ pub fn main() !void {
 }
 ```
 
-`store-filled-field.zig`（ICE：局部 struct 字段目标；现为 `tests-bug/store-filled-field.zig`）：
+`store-filled-field.zig`（ICE：局部 struct 字段目标；现为 `tests/zcall-store-delivery-derived-field.zig`）：
 
 ```zig
 const std = @import("std");
@@ -685,30 +703,30 @@ pub fn main() !void {
 
 ### 9.3 构建与运行命令
 
-三个 bug 探针现在由矩阵驱动，不需要手拼命令行：`./work/run-bug.sh store-filled` 会编译并运行
-它们，非 PASS 的判决就是账仍挂着。要看 lowering 日志或 IR 的手工调用只能走 §2.2 允许的那一类
-（产物与 cache 都落项目内，见 `docs/conventions.md` §1）：
+四类形状现在都是 `tests/` 里的正例，由矩阵驱动：`./work/run-tests.sh zcall-store-delivery`
+编译并运行它们，任何非 PASS 的判决都说明判据被改动了。要看 lowering 日志或 IR 的手工调用只能走
+§2.2 允许的那一类（产物与 cache 都落项目内，见 `docs/conventions.md` §1）：
 
 ```bash
-# 判决：编译 + 运行，落 work/log/run-bug-<stamp>/
-./work/run-bug.sh store-filled
+# 判决：编译 + 运行，落 work/log/run-tests-<stamp>/
+./work/run-tests.sh zcall-store-delivery
 
 # 手工取证：cache 用默认对（§1.1），产物与日志落 work/tmp/scratch/
 source work/tools/lib/dir.sh
 zig_co_use_cache local >/dev/null
 build/stage3/bin/zig build-exe \
-  tests-bug/store-filled-param.zig \
+  tests/zcall-store-delivery-param-target.zig \
   -femit-bin=work/tmp/scratch/sf-param \
   --debug-log z_lowering
 ./work/tmp/scratch/sf-param
-# 输出：done=0 x=0
+# 读数：call-result-placement: total=1 direct=0 stack=1 frame=0
 ```
 
-带未优化 LLVM IR（参数版本的 `undef` 结果指针就是这样看到的）：
+带未优化 LLVM IR：
 
 ```bash
 build/stage3/bin/zig build-exe \
-  tests-bug/store-filled-param.zig \
+  tests/zcall-store-delivery-param-target.zig \
   -femit-bin=work/tmp/scratch/sf-param \
   --verbose-llvm-ir > work/tmp/scratch/sf-param.ll 2>&1
 ```
@@ -717,6 +735,8 @@ cache 变量由 `work/tools/lib/dir.sh` 的 `zig_co_use_cache` 导出（`docs/co
 只给 local 会把 global 落回 `~/.cache/zig`，脱离预算与整组清理。
 
 ### 9.4 关键日志与 IR
+
+以下是**问题在场时**的读数，保留作症状记录；修复后的读数是 `direct=0 stack=1`。
 
 参数版本的 IR：
 
@@ -735,18 +755,17 @@ failure: emit-verify-dominance use_tag=bitcast block=6
 
 ## 10. 与既有记录的关系与待回写
 
-本文不修改既有活文档的结论；以下三处需要后续同批处理：
+以下三处与既有记录的关系：第 3 条已随修复回写（`maintenance.md` §1.2.3 与 §1.3）。
 
 1. `docs/discussions/2026-11-09-cfg-reachability-placement.md` §3.5 的“发射后边集同构断言”
    目前没有落地；`checkEmittedBody` 做的是 dominance/可见性，不是边集同构。要么实现断言，要么
    把记录改成“计划中”。
 2. 同一档 §4.3 把“支配自检”归给 `checkEmitOrder`；真正的支配检查是
    `checkEmittedBody`／`dominatorIntervals`，`checkEmitOrder` 只是线性 use-before-def 检查。
-3. `docs/open-issues.md` 的“`readerIsEmitted` 跳过 `store_filled`：它们不是会执行的 reader”
-   需要按 operand 拆分：结果值确实不是 reader，目标指针在 `deliveryPtr` 处仍然是 reader。
+3. ~~`docs/open-issues.md` 的“`readerIsEmitted` 跳过 `store_filled`：它们不是会执行的 reader”
+   需要按 operand 拆分~~——已回写：`docs/maintenance.md` §1.3 现在写着 `store_filled` 只说明那条
+   store 不发射、不说明它不读操作数，§1.2.3 把“读取点晚于定义点的隐藏操作数”立成一条通用规则，
+   并以 `storeTargetIsPrologueStable` 为例。三处值断言钉子已转正进 `tests/`。
    （原先并列在这里的“某份讨论档说 `analyzeSpills` 看不到 `store_filled`”随那份档一起删除：
-   说法本身不成立——`buildPlanTables` 在 `buildEmissionOrder` 之前就填好了表，`analyzeSpills`
-   只是没有拿到 `PlanTables`，所以它只能看到 tag 集合，问不到 per-operand 的读点。）
-
-`docs/z-lowering-maintenance.md` §2.3 的隐藏操作数规则已经覆盖了这条问题的判据；修复时把
-“直投 store 的目标指针”作为该规则的又一个实例写进维护档，并按测试纪律补值断言钉子。
+   说法本身不成立——表在 `buildEmissionOrder` 之前就填好了，`analyzeSpills` 只是没有拿到
+   `PlanTables`，所以它只能看到 tag 集合，问不到 per-operand 的读点。）

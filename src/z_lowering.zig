@@ -9574,9 +9574,11 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
 const CallResultTarget = union(enum) {
     result,
     container: Air.Inst.Index,
-    /// The single consumer is a store of the result, so the store steps aside for the child's
-    /// own write. The instruction is kept because its destination only becomes final after the
-    /// prologue redirects it at a frame slot or the caller's result location.
+    /// The single consumer is a store of the result, so the store could step aside for the child's
+    /// own write. `collectSites` records the shape as a candidate; `SlotLayout` accepts it only when
+    /// the destination is prologue-stable (see `storeTargetIsPrologueStable`), and drops the entry
+    /// for the caller-side slot otherwise. The instruction is kept because its destination only
+    /// becomes final after the prologue redirects it.
     store: Air.Inst.Index,
     /// The single delivery shape is the `switch_dispatch` a `continue :label <value>` emits: the
     /// store that re-dispatch would make is the child's write, so the loop switch's own slot holds
@@ -9592,6 +9594,10 @@ const CallResultTarget = union(enum) {
 /// keeps its store, because its write is an observable event with a programmed position. The
 /// destination must carry exactly the callee's result type, since the callee writes it through
 /// the ABI's `*anyopaque` result pointer.
+///
+/// This is the type side of the admission. The lifetime side is separate and cannot be answered
+/// here: the delivery reads the destination *after* the continuation label, so the address has to
+/// hold a value on the resumed side too. See `storeTargetIsPrologueStable`.
 fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
     const zcu = pt.zcu;
     const air = airViewOf(sema);
@@ -9600,6 +9606,39 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
     const ptr_info = dest_ty.ptrInfo(zcu);
     if (ptr_info.flags.is_volatile) return false;
     return Type.fromInterned(ptr_info.child).toIntern() == callee_result_ty.toIntern();
+}
+
+/// Whether a delivery store's destination is an address the prologue establishes, so that the
+/// child may write through it instead of the store copying the value afterwards.
+///
+/// The question is a lifetime, not a type. `Emitter.deliveryPtr` reads the destination after the
+/// call site's continuation label, because that is where the resumed drive derives it again; a
+/// destination laid down before the suspension therefore reads a value the previous drive
+/// produced -- at best a stale pointer into storage that suspension destroyed, at worst an `.arg`
+/// the backend lowers to `undef`. Either way the child's write lands nowhere the caller reads.
+///
+/// Exactly one shape survives: an `alloc` the frame took, whose uses `rewriteStorage` re-points at a
+/// field pointer the entry zone derives. Every drive re-enters the function through the entry zone,
+/// so that pointer is the current drive's own and dominates every continuation. A local the
+/// promotion decision kept on the stack does not qualify -- its `alloc` is a body instruction before
+/// the suspension -- and neither does any derived pointer (`slice_elem_ptr`, `struct_field_ptr`,
+/// ...), whose instruction stays where the source wrote it.
+///
+/// A store whose destination is the caller's result location is not this question: `zirStorePtr`
+/// tags that store `.ret_ptr` rather than `.store`, so it never reaches this predicate (its tag is
+/// in `TagSets.non_register` and the prologue rewrites it like any other `ret_ptr`).
+///
+/// The answer is `false` for every shape this cannot prove. That direction is always sound: the
+/// site falls back to the caller-side slot, the store is laid down again, and the child writes the
+/// slot instead of the destination.
+fn storeTargetIsPrologueStable(
+    sema: *const Sema,
+    tables: *const PlanTables,
+    store_inst: Air.Inst.Index,
+) bool {
+    const dest_inst = dataOf(sema, store_inst).bin_op.lhs.toIndexAllowNone() orelse return false;
+    if (tagOf(sema, dest_inst) != .alloc) return false;
+    return tables.local_slot.contains(dest_inst);
 }
 
 /// Whether a single consumer may take the callee's own write instead of the caller-side slot.
@@ -12194,7 +12233,6 @@ const PlanTables = struct {
                     }
                     // A shape the direct write cannot serve drops to the slot below.
                     if (all_reads == 1 and targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
-                        if (resolved == .store) try self.store_filled.put(gpa, resolved.store, {});
                         try self.call_result_target.put(gpa, z_inst.*, resolved);
                         continue;
                     }
@@ -12225,8 +12263,10 @@ const PlanTables = struct {
 
     /// Mark the call sites whose cancel guard is redundant. The decision reads the finalized
     /// call-result policy (a site's result target and the store it fills), the site's cleanup table,
-    /// and the body tree continuation; it must run after `collectSites` because those tables decide
-    /// whether a store carries code.
+    /// and the body tree continuation. Those tables are not final when the sites are collected --
+    /// `SlotLayout` decides which store targets the child may fill, so the guard's answer depends on
+    /// a layout decision that happens later -- which is why this runs after the layout instead of
+    /// beside `collectSites`.
     ///
     /// The admitted shapes are deliberately narrow. A guard is skipped only when the continuation
     /// runs no caller code at all: the site's result is either returned directly or written by the
@@ -12293,10 +12333,13 @@ const PlanTables = struct {
     }
 };
 
-/// Build the pre-layout tables, or report the failure that stopped them. The two collection passes
-/// are separate because they answer different questions; sharing the table keeps the call site from
+/// Build the pre-layout tables, or report the failure that stopped them. The collection passes are
+/// separate because they answer different questions; sharing the table keeps the call site from
 /// having to carry every collection that they fill. `.failure` is returned only after the failing
 /// collector has supplied its cause and the partial tables have been released.
+///
+/// The cancel-guard decision is not one of these: it reads the delivery policy, which `SlotLayout`
+/// settles afterwards (see `collectCallTails`).
 fn buildPlanTables(session: *PlanSession, result_ty: Type) Zcu.SemaError!FailureOr(PlanTables) {
     const pt = session.pt;
     const sema = session.sema;
@@ -12307,7 +12350,6 @@ fn buildPlanTables(session: *PlanSession, result_ty: Type) Zcu.SemaError!Failure
         tables.deinit(gpa);
         return .{ .failure = failure };
     }
-    try tables.collectCallTails(sema, body_tree);
     if ((try tables.collectStorage(pt, sema, body_tree)).failureOrNull()) |failure| {
         tables.deinit(gpa);
         return .{ .failure = failure };
@@ -12465,6 +12507,39 @@ const SlotLayout = struct {
             frame.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), local_ty.abiAlignment(zcu));
             try tables.local_slot.put(gpa, inst, slot);
         }
+        // A store the child is going to fill directly has to name a destination that still holds a
+        // value on the resumed side, and only the frame slot above does (see
+        // `storeTargetIsPrologueStable`). The question cannot be asked where the shape is recorded --
+        // `collectSites` runs before the promotion decision, so no `local_slot` exists yet -- which is
+        // why the entry is settled here, once per site. A destination that is not prologue-stable
+        // drops the direct entry for the caller-side slot below; the store then keeps its place and
+        // the ordinary path applies to it, so a derived pointer or a parameter's `.arg` behind it is
+        // spilled and redirected like any other operand.
+        {
+            var demoted: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer demoted.deinit(gpa);
+            var target_it = tables.call_result_target.iterator();
+            while (target_it.next()) |entry| {
+                const store_inst = switch (entry.value_ptr.*) {
+                    .store => |inst| inst,
+                    else => continue,
+                };
+                if (!storeTargetIsPrologueStable(sema, tables, store_inst)) {
+                    try demoted.append(gpa, entry.key_ptr.*);
+                    continue;
+                }
+                // The child's write replaces this store, so the emitter lays none down.
+                try tables.store_filled.put(gpa, store_inst, {});
+            }
+            for (demoted.items) |z_inst| {
+                _ = tables.call_result_target.remove(z_inst);
+                try tables.call_result_slot_requests.append(gpa, z_inst);
+            }
+        }
+        // The cancel-guard decision reads the tables above -- a site whose store the child fills has
+        // a pure-return tail, and a site that fell back to the slot does not -- so it runs after them
+        // are final. It appends nothing to the AIR, so placing it here costs no ordering obligation.
+        try tables.collectCallTails(sema, &session.body_tree);
         // Delivery placement: a call result reaches its consumer in the consumer's own location
         // (`direct`), through an entry-zone stack slot (`stack`), or through a frame slot
         // (`frame`) -- the smallest storage whose scope covers the value's live range. The stack

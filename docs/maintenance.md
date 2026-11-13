@@ -100,6 +100,15 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `emission_order.users.usersCursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）。
   唯一在发射序之前按定义扫 body 的是 `countReads`（call-result 表）；新增类似消费者要么
   复用索引，要么在函数注释里写明为什么不能。
+- **读取点晚于定义点的隐藏操作数**：两个事实不同——一条指令读某个操作数，与它在**哪一点**读。
+  `UsersIndex` 只回答前者，并且把读记在指令自己的发射位置上；pass 若在更晚的位置才真正读它
+  （例如 `Emitter.deliveryPtr` 在 call site 的 continuation label **之后**读一个 store 的目的指针），
+  索引与放置判据都会按较早的位置回答，于是跨挂起判据答 `.none`、定义也不被 spill。
+  这类形状要么改成在指令自己的位置读（delivery 在 continuation 上重新取目的地址），
+  要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeTargetIsPrologueStable`：
+  目的地址必须由序言派生，因为每次 drive 都重新进入函数，序言的材料支配每个 continuation）。
+  **不要**靠发射后验证器兜底：`.arg` 在 emitted body 里“可见”但 backend 给出的值是 `undef`，
+  可见性不是携带值。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddress.Flow` 会把它当未知。
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面
@@ -215,7 +224,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   都是内部不变量（`abortCompilation`），不是可回退的答案。
 - 放置四态：reader 旁、cleanup entry、容器 preheader、序言；preheader 只在单根且容器在该根之后，
   多根／根在容器内／同 container 的 root 不一致退回序言；图节点、属主链、首成员缺失一律 abort。
-  `readerIsEmitted` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退。
+  `readerIsEmitted` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退；但
+  `store_filled` 只说明那条 store 不发射，**不**说明它不读操作数——它的目的指针仍是一条真实
+  的 use，`deliveryPtr` 的 admit 条件就是要覆盖这一点（见 §1.2.3）。
 - `rewriteStorage` 的序言 all-uses sweep（`redirectUses`）只能在**全部**放置之后跑：它收的是
   users index 没报出来的引用，放在中间会把 cleanup 组／容器 preheader 的 reader 先改到序言 load，
   后续 `redirectRead` 找不到引用（它已用 `alwaysAssert` 要求确实替换一个），load 变死而事件仍报
@@ -244,7 +255,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | `useIsLoopCarried` / `loop_carried` reason | 已退役 | 由 `classifySuspendCrossing` / `crosses_suspend` 取代；回边形状仍由 `live-across-suspend: kind=local` 区分 |
 | `suspendPointRunsAfterUse` | 已退役 | 由 `can_reach_suspend` 与 `cut_rows` 的挂起集合交集回答 |
 | `isValueRedefinedBefore` | 已退役 | 绕回定义的路径**无条件**剪掉；判据不是“def 在 loop body 里” |
-| `commonLoopBody` / `CrossSuspendValue` | 已退役 | 五个站点共用 `classifySuspendCrossing`，不再各养一套值级结构 |
+| `commonLoopBody` / `CrossSuspendValue` | 已退役 | 五个站点共用 `classifySuspendCrossing` 这一个**分类器**，不再各养一套值级结构；前置的 reader 过滤（`emitsNothing`、`store_filled`）按各站点自己的问题决定，不在“共用”的射程内 |
 | `seg_of` / 段号表 | 已退役 | `pos_of` 兼任“走查记录过这条指令”的判据；代码里不再有“一条指令之前有几个挂起点”这个概念 |
 | “写前屏障 / 子体内的写不算屏障” | 已退役 | 屏障是 CFG 边与可达性，不是词法 body 扫描；子体内的写按节点参与图 |
 | “def 在 loop 里才剪” | 已退役 | 剪 def 路径是空操作还是真剪，只取决于图，不取决于词法环 |

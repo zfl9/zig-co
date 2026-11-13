@@ -17,57 +17,10 @@
 `countReads` 是已登记的 pre-index 例外；pre-plan body 扫描器的 reach 同步归
 `docs/maintenance.md` §1.2.2。这几项不单独立项。
 
-### `zcall` 直投 store 的目标指针是隐藏 use
-
-**症状**：`p.* = zcall leaf();` 在当前 stage3 上静默错值，探针输出 `done=0 x=0`；
-`arr[i] = zcall leaf();` 与 `s.x = zcall leaf();` 触发 `emit-verify-dominance` ICE。
-探针已按 §1/§3 的纪律落进树里，由矩阵驱动：
-
-| 形状 | 文件 | 当前判决 |
-|---|---|---|
-| 参数 `p: *u32` | `tests-bug/store-filled-param.zig` | RUNFAIL（`done=0 x=0`，静默错值） |
-| `arr[1] = zcall ...` | `tests-bug/store-filled-cross.zig` | CRASH（`emit-verify-dominance`） |
-| `s.x = zcall ...`（局部 struct 字段） | `tests-bug/store-filled-field.zig` | CRASH（`emit-verify-dominance`） |
-| 普通 `var a: u32`（**正确**，对照） | `tests/zcall-store-delivery-prologue-stable.zig` | PASS（已转正） |
-
-复现：`./work/run-bug.sh store-filled`；对照：`./work/run-tests.sh zcall-store-delivery-prologue-stable`。
-
-**判别式（已核对 IR）**：分界线不是“store 直投”本身，而是**结果指针是否 prologue-stable**。
-local 那条之所以正确，是因为 `rewriteStorage` 把 `alloc` 的 uses 重指向帧槽指针，而那条
-field-pointer 指令在 **Entry** 块里（`%5 = getelementptr ... ptr %2, i32 0, i32 2`），Entry 支配
-每个 continuation（每次 drive 都重新进入函数）。参数那条拿到的是 `.arg`，backend 把它降成
-`undef`，子调用写向 `undef`；派生指针（数组元素、struct 字段）拿到的是真实指令，但那条指令
-在挂起之前，`deliveryPtr` 在 continuation **之后**读它，于是 dominance 检查报 ICE。
-
-**机理**：`Emitter.deliveryPtr` 的 `.store` 分支（`src/z_lowering.zig:9960` 起，`.store` 在
-`:9987`）在 zcall 的 continuation label 之后读取 `store.bin_op.lhs`；`UsersIndex` 把这次读记在
-store 指令上（挂起之前）；`placeReads`（`:13483`）与 `readerIsEmitted`（`:13188`）又按
-`PlanTables.store_filled` 把整个 store 跳过；`LocalAddress.Flow` 因此在 store 的位置判 access，
-看不到 post-resume 的访问。`store_filled` 是“这条 store 不发射”的 codegen 事实，不是“这条
-store 不读任何操作数”的 def-use 事实。`checkEmittedBody` 的可见性检查也拦不住参数那一支：
-`.arg` 被发射进 emitted body（backend 需要参数序号），支配意义上“可见”，但它的值对 backend
-是 `undef`——**可见 ≠ 携带值**。
-
-**修法**：二选一，优先最小修法。
-
-1. `.store` 直投只在目标确定 prologue-stable（帧槽指针、形参 prologue load、result pointer
-   等）时成立，否则退回 caller-side result slot 并保留 store；`callTailShape.store_then_ret_load`
-   同步收紧。
-2. 给 delivery 加一条指向 store lhs 的 post-resume 隐式 use 边，让 `UsersIndex` 与
-   `LocalAddress.Flow` 看到真实读取点。
-
-**验收**：三个在账用例转正（`tests-bug/store-filled-{param,cross,field}.zig` → `tests/`，保留
-值断言），且 `tests/zcall-store-delivery-prologue-stable.zig` 必须继续 PASS —— 它就是“修复不能把
-direct store 投递整体关掉”的钉子；`tests/zst-consumer-volatile-store.zig` 用 `volatile` 关掉了
-direct store，不能替代；`check-local-address-reach.py` / `check-placement-reach.py` 的计数随修复
-更新。
-
-**参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §2、§6.2、§6.4、§6.5。
-
 ### `emitsNothing` 过滤在放置站点间不一致
 
 **症状**：`emitsNothing`（`:6733`）在五个消费点里只有三处被问：`analyzeSpills`
-（`:8204`）、`readerIsEmitted`（`:13188`）、`placeReads`（`:13448`）；两个 z 结果的判据
+（`:8204`）、`readerIsEmitted`（`:13263`）、`placeReads`（`:13581`）；两个 z 结果的判据
 `zInstResultReadsStayInSegment`（`:9084`）与 `valueContainerReadsStayInSegment`（`:9177`）
 不问它。一个被 emitter 丢掉的 `dbg_var_*` 记录如果在挂起后读 zcall/容器结果，会被判成跨挂起
 并多要一个 frame slot，然后 `placeReads` 又跳过它，load 不会发。
@@ -96,7 +49,7 @@ direct store，不能替代；`check-local-address-reach.py` / `check-placement-
 
 ### `buildSuspensionGraph` 缺 tag→边覆盖门
 
-**症状**：`buildSuspensionGraph` 的 `else => fallThrough`（`src/z_lowering.zig:7900`）把未显式
+**症状**：`buildSuspensionGraph` 的 `else => fallThrough`（`src/z_lowering.zig:7913`）把未显式
 分类的 tag 当成单后继顺序执行。新增控制流 tag 或上游新增 tag 若没人补边，会静默少一条路径，
 `classifySuspendCrossing` 可能回答 `.none`，值留在栈上，resume 后读旧存储。
 
@@ -148,8 +101,8 @@ ordinal 并在注释写明两个序号的来源。
 
 ### `SuspendCrossingFixture` 复制 `can_reach_suspend` 闭包
 
-**症状**：测试夹具（`src/z_lowering.zig:7321`）自己又写了一遍 `can_reach_suspend` 的反向闭包
-（7380–7392），与生产 builder（7923–7938）同构。改播种或剪枝规则时容易只改一处，让单测与
+**症状**：测试夹具（`src/z_lowering.zig:7334`）自己又写了一遍 `can_reach_suspend` 的反向闭包
+（7395–7407），与生产 builder（7940–7952）同构。改播种或剪枝规则时容易只改一处，让单测与
 生产分家。
 
 **机理**：夹具需要构造 `Sema` 与 `EmissionOrder` 不能提供的字段，于是复制了闭包；测试代码
@@ -232,12 +185,12 @@ per-operand 的判断一个落点。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `976ec878946dc18600aa694d830b3a1255fb6f583670d042d8e0743702ce608d`
+指纹 `61b7f6b98fadeeba2772472c6b6bbc5578cf31b6459101e80be190a8c8502670`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-11）：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` Debug
-**677/677 PASS**（批量 unit）；`./work/run-unit.sh` **82/82**；`./work/run-reject.sh`
-**100/100 REJECT**；`./work/gates.sh` **41/41 pass / 0 red / 0 skip**；`./work/run-probe.sh`
+本指纹上的读数（2026-11-13）：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` Debug
+**683/683 PASS**（批量 unit）；`./work/run-unit.sh` **84/84**；`./work/run-reject.sh`
+**100/100 REJECT**；`./work/gates.sh` **42/42 pass / 0 red / 0 skip**；`./work/run-probe.sh`
 **11/12**（唯一 CRASH 是 `tests-probe/void-switch-plain.zig`：零位 loop-switch 操作数在普通函数里
 本来就致命，它是对照而不是回归）；`tests-bug/` 空。ReleaseSafe／ReleaseFast／ReleaseSmall
 **未在本指纹复跑**，不隐含通过。
