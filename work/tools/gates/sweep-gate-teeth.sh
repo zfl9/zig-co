@@ -485,6 +485,47 @@ else
     fail=$((fail + 1))
 fi
 
+# 26b2. guard coverage forwarder discovery: a wrapper that passes its own message parameter to a
+# failing helper, with no call site yet. The inventory follows the shape rather than a hand list, so
+# the wrapper is found the moment it exists -- before it has any messages to lose. A hand list would
+# only notice once someone wrote a guard through it, and then by the guard count dropping.
+prepare guard_forwarder
+cp "$PROJ_ROOT/lib/std/zig/AstGen.zig" "$T/guard_forwarder/AstGen.zig"
+python3 - "$T/guard_forwarder/AstGen.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+anchor = 'fn noteZYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {'
+assert t.count(anchor) == 1, "the AstGen z-dialect block moved"
+wrapper = (
+    'fn sweepScopeOrFail(astgen: *AstGen, node: Ast.Node.Index, comptime msg: []const u8) InnerError!*ZFnScope {\n'
+    '    const top = astgen.zFnScopeTop() orelse return astgen.failNode(node, msg, .{});\n'
+    '    return top;\n'
+    '}\n\n'
+)
+p.write_text(t.replace(anchor, wrapper + anchor, 1))
+PY
+if python3 - "$T/guard_forwarder/AstGen.zig" <<'PY'
+import sys
+# The derivation runs on this tree's sources, so observe it directly: the shape must be recognized.
+sys.path.insert(0, "work/tools/gates")
+import importlib.util
+spec = importlib.util.spec_from_file_location("gc", "work/tools/gates/check-guard-coverage.py")
+gc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gc)
+record = gc.load_files([sys.argv[1]])[sys.argv[1]]
+source = gc.SourceText(sys.argv[1], record)
+found = gc.forwarding_helpers(sys.argv[1], record, source)
+sys.exit(0 if "sweepScopeOrFail" in found else 1)
+PY
+then
+    echo "SWEEP PASS guard_forwarder: the unregistered wrapper is derived from its shape"
+    pass=$((pass + 1))
+else
+    echo "SWEEP FAIL guard_forwarder: a message-forwarding wrapper went undiscovered"
+    fail=$((fail + 1))
+fi
+
 # 26c. guard coverage stale allowlist: an entry whose guard no source produces any more. Counting
 # the file's entries would report it as a silenced gap the inventory never asked about, so the entry
 # has to be reported by itself -- otherwise a decision record outlives the check it was written for.

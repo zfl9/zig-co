@@ -15,10 +15,17 @@ spans several lines is read whole and a `"` inside the message cannot end it ear
 Messages reach those helpers through two shapes, and both are inventory:
 
   * the helper called directly with a literal (`astgen.failNode(node, "zfn cannot be inline", .{})`);
-  * a thin wrapper that forwards its message argument to `failNode`
-    (`zFnScopeTopOrFail(astgen, node, "@yield is not allowed outside a zfn")`). The wrapper is in
-    `FORWARDING_HELPERS`, and a new one has to be added there: the bridge reports the call it sees,
-    not the one the message ends up in, so an unfollowed wrapper hides its messages.
+  * a thin wrapper that forwards a caller's message to a failing helper
+    (`zFnScopeTopOrFail(astgen, node, "@yield is not allowed outside a zfn")`). The bridge reports the
+    wrapper's call, whose message argument is the guard, not the `failNode` the message reaches, so
+    the inventory has to follow the wrapper too.
+
+The wrappers are derived, not listed. `forwarding_helpers` reads the shape -- a function that passes
+one of its own `[]const u8` parameters into a failing helper's message slot -- which is exactly what
+forwarding is. A hand list was the earlier mechanism and it failed silently: a new wrapper nobody
+listed took its messages out of the inventory, and the only symptom was the guard count being
+smaller. `EXPECTED_FORWARDING_HELPERS` records what the derivation finds today, so a wrapper
+appearing or disappearing is a named failure rather than a quieter inventory.
 
 A message is kept when it names a z surface and contains a space, so bare tag spellings like
 `"zcall"` are not mistaken for messages. A z surface is either a primitive (`zfn`, `zcall`, `@yield`,
@@ -82,10 +89,42 @@ FAIL_HELPERS = frozenset({"failNode", "failTok", "failOff", "failNodeNotes", "fa
 LOWERING_HELPERS = frozenset({"errMsg", "errNote"})
 LOWERING_FILE = "z_lowering.zig"
 
-# Helpers that forward their message argument to a failing helper. Each entry is one hop the bridge
-# cannot see: it reports this call, whose message is the guard, rather than the `failNode` the
-# wrapper ends up calling.
-FORWARDING_HELPERS = frozenset({"zFnScopeTopOrFail"})
+# Helpers that forward a caller's message to a failing helper. Each one is a hop the fact layer
+# cannot see: the bridge reports the wrapper's call, whose message argument is the guard, rather
+# than the `failNode` the wrapper ends up calling.
+#
+# The set is derived from the source, not listed by hand, because a hand list fails the way it
+# failed once already: a new wrapper nobody listed takes its messages out of the inventory, and the
+# guard count merely drops with nothing to report it. `forwarding_helpers` reads the shape --
+# a function that passes one of its own `[]const u8` parameters into a failing helper's message
+# slot -- which is the definition of forwarding and nothing else. The frozen set below is the
+# expected answer, so a derived difference is a failure rather than a silent widening.
+def failing_helpers(path):
+    """Return the helpers that fail with a message, in the file whose call sites this gate reads."""
+    helpers = set(FAIL_HELPERS)
+    if Path(path).name == LOWERING_FILE:
+        helpers |= LOWERING_HELPERS
+    return helpers
+
+
+# What `forwarding_helpers` must derive today. The derivation is the authority -- this constant is
+# the record of what it currently finds, so a reader reviewing a change sees the hop list in the
+# diff, and a wrapper appearing or disappearing reddens the gate instead of moving the guard count.
+EXPECTED_FORWARDING_HELPERS = frozenset({"zFnScopeTopOrFail"})
+
+# The message argument's position in each failing helper's parameter list. `Sema.fail` takes
+# `(block, src, msg, ...)`, the node helpers take `(node|token|offset, msg, ...)`, and the lowering
+# pass's two take `(src, msg, ...)`.
+MESSAGE_ARGUMENT = {"fail": 2}
+
+
+def message_argument(helper):
+    """Return the index of the message parameter in a failing helper's call."""
+    return MESSAGE_ARGUMENT.get(helper, 1)
+
+
+STRING_PARAMETER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:comptime\s+)?\[\]const u8")
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 # `walkUnsupportedNote` is the decision record for which AIR tags the pass acknowledges as
 # unsupported: it returns the note text, and the instruction refusal prints it. A case pins the
@@ -144,6 +183,65 @@ def is_z_surface(message):
     return any(surface in message for surface in Z_SURFACES)
 
 
+def string_parameters(source, function):
+    """Return the `[]const u8` parameter names of one function, read from its signature."""
+    head = source.slice(function["span"])
+    left = head.find("(")
+    right = head.find(")", left + 1)
+    if left < 0 or right < 0:
+        return set()
+    return set(STRING_PARAMETER.findall(head[left : right + 1]))
+
+
+def innermost_function(functions, offset):
+    """Return the function whose body holds this offset, innermost first."""
+    best = None
+    for function in functions:
+        body = function["body_span"]
+        if body["start"] <= offset < body["end"]:
+            if best is None or body["start"] >= best["body_span"]["start"]:
+                best = function
+    return best
+
+
+def forwarding_helpers(path, record, source):
+    """Return the functions that pass one of their own string parameters to a failing helper.
+
+    That shape is what makes a message reachable only through a call site: the wrapper's body holds
+    the identifier, and the literal is one frame up. A function that builds its own message
+    (`failWithNumberError` renders with `{s}` and `{f}` itself) does not qualify, because its
+    literals are in its own body where the inventory already reads them.
+
+    A failing helper is never returned even when it forwards to a sibling: `failNode` calling
+    `failNodeNotes` passes its own `format` through, but the message is still a literal at
+    `failNode`'s own call sites, which the inventory reads directly.
+    """
+    helpers = failing_helpers(path)
+    functions = record["functions"]
+    found = set()
+    for fact in record["token_facts"]:
+        if fact["kind"] != "call" or fact["name"]["end"] <= fact["name"]["start"]:
+            continue
+        tail = source.collapsed(fact["name"]).rsplit(".", 1)[-1]
+        if tail not in helpers:
+            continue
+        index = message_argument(tail)
+        if index >= len(fact["arg_literals"]):
+            continue
+        run = fact["arg_literals"][index]
+        if run["span"]["end"] > run["span"]["start"]:
+            continue
+        argument = source.collapsed(fact["parts"][index]) if index < len(fact["parts"]) else ""
+        if not IDENTIFIER.fullmatch(argument):
+            continue
+        holder = innermost_function(functions, fact["span"]["start"])
+        if holder is None or holder["name"] == tail or holder["name"] in helpers:
+            continue
+        if argument in string_parameters(source, holder):
+            found.add(holder["name"])
+    return found
+
+
 def unsupported_notes(record, source):
     """Return [(site, text)] for the notes `walkUnsupportedNote` can return.
 
@@ -167,11 +265,14 @@ def unsupported_notes(record, source):
 
 
 def guard_inventory(records, sources):
-    """Return [(site, message)] for every guard message, first site wins, sorted by message."""
+    """Return [(site, message)] and the derived forwarders, first site wins, sorted by message."""
     found: dict[str, str] = {}
+    derived: dict[str, set[str]] = {}
     for path, record in records.items():
         source = sources[path]
         name = Path(path).name
+        forwarders = forwarding_helpers(path, record, source)
+        derived[name] = forwarders
         for fact in record["token_facts"]:
             if fact["kind"] != "call":
                 continue
@@ -181,7 +282,7 @@ def guard_inventory(records, sources):
             tail = callee.rsplit(".", 1)[-1]
             known = (
                 tail in FAIL_HELPERS
-                or tail in FORWARDING_HELPERS
+                or tail in forwarders
                 or (name == LOWERING_FILE and tail in LOWERING_HELPERS)
             )
             if not known:
@@ -201,7 +302,7 @@ def guard_inventory(records, sources):
                 continue
             found.setdefault(message, f"{path}:{site.rsplit(':', 1)[1]}")
 
-    return sorted((site, message) for message, site in found.items())
+    return sorted((site, message) for message, site in found.items()), derived
 
 
 def annotations():
@@ -328,7 +429,29 @@ def main(argv):
 
     records = load_files(paths)
     sources = {path: SourceText(path, record) for path, record in records.items()}
-    inventory = guard_inventory(records, sources)
+    inventory, derived = guard_inventory(records, sources)
+
+    # The derived forwarders are the inventory's own answer to "which wrappers exist", so a
+    # difference from the expected set is a failure rather than a quiet change of scope: a new
+    # wrapper is a new hop the gate now follows (good, but it must be recorded), and a wrapper that
+    # stopped forwarding is a message that just left the inventory (the failure this derivation
+    # exists to make visible).
+    expected = frozenset(EXPECTED_FORWARDING_HELPERS)
+    actual = frozenset(name for names in derived.values() for name in names)
+    for name in sorted(actual - expected):
+        print(
+            f"forwarding helper: FAIL -- `{name}` forwards a message to a failing helper and is not"
+            f" in EXPECTED_FORWARDING_HELPERS; add it so the change is recorded",
+            file=sys.stderr,
+        )
+        pin_failures += 1
+    for name in sorted(expected - actual):
+        print(
+            f"forwarding helper: FAIL -- `{name}` no longer forwards a message; its guards are no"
+            f" longer reachable through it, so drop it or restore the forwarding",
+            file=sys.stderr,
+        )
+        pin_failures += 1
 
     allowlisted_messages = {message for message, _ in allowlist_entries(allowlist)}
     # An entry that no longer names a guard is an entry that cannot fire: the message was reworded,

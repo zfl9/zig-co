@@ -263,6 +263,11 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   迁成 `check-guard-coverage.py` 后，逻辑相同而清单多出 2 条真实守卫、少 2 条被截断的假消息。
 - 迁语言不是重写判定口径：迁移必须让**读数可逐条对账**（谁的集合多了谁、为什么），对不上就先查清再改。
   纯数量相同不算对上——上面那次 57 对 57 的数字一致，集合差了 4 条。
+- **手写白名单是待还的债，能推导就别列。** 白名单的失效方式是最安静的一种：清单里少一项，读数少几条，
+  而门是绿的。`check-guard-coverage.py` 的 `FORWARDING_HELPERS` 曾如此——漏掉一个"把消息转手给失败 helper"
+  的包装函数，它下面的守卫就从清单里消失。现在这份清单由签名形状**推导**（函数把自己 `[]const u8` 形参
+  放进失败 helper 的消息位，就是转发），`EXPECTED_FORWARDING_HELPERS` 只记录"当前推导出什么"，
+  多一个少一个都按名字报红。结论：白名单应当是**推导结果的快照**，而不是推导的替代品。
 
 - 工具清单与状态（门 / 库 / 一次性）见 `work/tools/README.md`（新增工具时一并登记）。
 - 五个走引擎的入口统一由 `work/run.sh` 承载，默认并行是**半核（2..16）**（`ZIG_CO_RUN_JOBS` 可覆写）；
@@ -658,7 +663,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 帧内存储槽 | `slot`（`local_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`reportPlacementCounts`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）；`location` 只指放置解析出的地址 |
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
-| def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifySuspendCrossing` 的四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法；两向查询叫 `crossesSuspendBothWays`）、`AcrossSuspend`／`LiveAcrossSuspend`（介词短语不是名词，喂不出四态；`across` 是上游谓词位，`live` 会假指 liveness） |
+| def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifySuspendCrossing` 的四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法；两问同一对指令的方向时叫 `noSegmentHoldsBoth`）、`AcrossSuspend`／`LiveAcrossSuspend`（介词短语不是名词，喂不出四态；`across` 是上游谓词位，`live` 会假指 liveness） |
 | 单函数 lowering 的计划会话 | `PlanSession`（局部量 `session`：持有 body tree、flat plan、emission order、graph） | `PlanRun`（旧名）；`run`（已退役，见上一行）；`segment` 是放置单位，不是会话 |
 | 发射序及其坐标表 | `EmissionOrder`（`order` 是序本身；`pos_of` / `body_of_node` / `first_of` / `next_in_body` 按它编号，`users` / `branches_of` 以同一批指令为键） | `OrderWalk`（把记录与构造动作混成一个词） |
 | 子调用一侧 | `child`（只指子帧与 `frame.child` 槽）、`callee`（被调函数）；`child frame` 是布局关系，不创建新 task | 两者混用；用 `child` 指结果或被调函数；`子任务`/`child task`（task 之间没有父子关系） |
