@@ -6,11 +6,21 @@
 # and the pass another's. `ZIG_CO_ZIG` still overrides it, which is how a cross build or a separately
 # installed binary can run the bridge.
 #
-# The bridge needs only a parser, and the fork's parser is upstream's: measured against the checked-in
-# baseline fixture, the two emit byte-identical JSON apart from the version string. The guard below
-# therefore compares the *parse* version -- the release the baseline fixture's byte spans were
-# recorded on -- rather than the exact build string, because the fork reports `0.15.2+ztask.<hash>`
-# and a span recorded on a different release would be meaningless even if the JSON still parsed.
+# The bridge needs this fork's parser, not upstream's. It reads `is_zfn` off the function's keyword
+# token, and `zfn` is a token only the fork's tokenizer has: `std.zig.Token.Tag` in a stock 0.15.2
+# has no `keyword_zfn`, so the tool does not compile there at all. That failure is loud but late --
+# it names an enum field, not the binary that was picked -- so the guard checks the marker first.
+#
+# Two halves, because they fail for different reasons:
+#
+#   * the `+ztask` build metadata, which is what makes a binary this tree's rather than a stock one.
+#     `build.zig` always appends it, so its absence means `ZIG_CO_ZIG` or `./zig` points at an
+#     upstream compiler.
+#   * the base version `0.15.2`, which is the release the baseline fixture's byte spans were recorded
+#     on. `std.zig.Ast` spans move between releases, so a different base makes the fixture
+#     meaningless rather than merely weaker. The fork's exact build string is
+#     `0.15.2+ztask.<fingerprint>`, and the fingerprint changes every build, so the comparison stops
+#     at the metadata marker rather than pinning it.
 set -eu
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -20,14 +30,27 @@ source "$script_dir/../lib/dir.sh"
 zig_co_use_cache source-ast/local source-ast/global
 
 expected_version="0.15.2"
+expected_metadata="ztask"
 zig_bin="$(zig_co_zig)"
 actual_version="$("$zig_bin" version)"
-parse_version="${actual_version%%+*}"
 
+# `0.15.2+ztask.<fingerprint>`: the base version, the marker, and the build metadata.
+parse_version="${actual_version%%+*}"
 if [ "$parse_version" != "$expected_version" ]; then
     echo "zig-source-ast requires a Zig $expected_version parser, found $actual_version" >&2
     exit 1
 fi
+
+case "$actual_version" in
+    *"+$expected_metadata".*|*"+$expected_metadata") ;;
+    *)
+        echo "zig-source-ast requires this fork's compiler ($expected_version+$expected_metadata.<fingerprint>)," >&2
+        echo "  found: $actual_version ($zig_bin)" >&2
+        echo "  the tool reads the 'keyword_zfn' token tag, which a stock $expected_version tokenizer does not have;" >&2
+        echo "  point ZIG_CO_ZIG at this tree's ./zig, or run ./work/build.sh to produce it" >&2
+        exit 1
+        ;;
+esac
 
 if [ "$#" -eq 1 ] && [ "$1" = "test" ]; then
     # The baseline fixture and the fact tests belong under the same version guard as the CLI

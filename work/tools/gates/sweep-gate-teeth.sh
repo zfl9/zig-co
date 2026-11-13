@@ -463,5 +463,34 @@ p.write_text(p.read_text().replace(old, "pin: tests-reject/rej-spawn-absent.zig"
 PY
 expect_red guard_pins 'allowlist pin: FAIL' bash "$TOOLS/check-guard-coverage.sh" --allowlist "$T/guard_pins/allowlist.txt"
 
+# 33. source-ast bridge version guard: a stock compiler. The bridge reads `keyword_zfn`, which a
+# stock 0.15.2 tokenizer does not have, so it would fail to compile -- but that error names an enum
+# field rather than the binary that was picked, and a reader who passed ZIG_CO_ZIG would not learn
+# what to change. The guard has to refuse first, by name.
+prepare source_ast_stock
+cat > "$T/source_ast_stock/zig" <<'SH'
+#!/bin/sh
+echo "0.15.2"
+SH
+chmod +x "$T/source_ast_stock/zig"
+expect_red source_ast_stock "requires this fork's compiler" \
+    env ZIG_CO_ZIG="$T/source_ast_stock/zig" "$TOOLS/../source-ast/run.sh" version
+
+# 33b. The guard must not reject the fork's own string, whose fingerprint changes every build.
+prepare source_ast_fork
+cat > "$T/source_ast_fork/zig" <<'SH'
+#!/bin/sh
+echo "0.15.2+ztask.deadbeef"
+SH
+chmod +x "$T/source_ast_fork/zig"
+if env ZIG_CO_ZIG="$T/source_ast_fork/zig" "$TOOLS/../source-ast/run.sh" version >"$T/source_ast_fork.out" 2>&1; then
+    echo "SWEEP PASS source_ast_fork: the fork's version string passes the guard"
+    pass=$((pass + 1))
+else
+    echo "SWEEP FAIL source_ast_fork: the guard rejected the fork's own version string"
+    head -4 "$T/source_ast_fork.out" | sed 's/^/    /'
+    fail=$((fail + 1))
+fi
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))
