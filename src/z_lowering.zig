@@ -7027,6 +7027,56 @@ const EmissionOrder = struct {
     }
 };
 
+/// The placement paths that report a `live-across-suspend` record, one member each. The kind is a
+/// closed set because the event's shape is a contract the `live-across-suspend-reach` gate reads: a
+/// producer that invented a name would print a line the gate counts under no key, and the count it
+/// was meant to contribute would vanish from a total that still looked complete.
+///
+/// The member answers "which path kept this value alive", not "what storage did it get": `local` is
+/// an address the promotion decision followed, `z_inst` a call result, `container` a value container's
+/// slot, and `register_value` a spilled definition. All four are the same observation -- a read a
+/// position comparison calls same-segment but a loop carries around to execute after a suspension --
+/// so they share one helper (`reportBackEdge`) and differ only in the name they print.
+const LiveAcrossSuspendKind = enum {
+    local,
+    z_inst,
+    container,
+    register_value,
+
+    fn token(self: LiveAcrossSuspendKind) []const u8 {
+        return @tagName(self);
+    }
+};
+
+/// Record one read the graph separates from its anchor by a back edge, and report the crossings that
+/// need a frame slot. The four placement paths all ask the same question of the same graph, so they
+/// all come through here: a miss in one of them would be a value that silently stopped being counted,
+/// and a second copy of the `back_edge` test is where that divergence would start.
+///
+/// `use_inst` is the read and `anchor` is the instruction whose storage has to reach it -- the
+/// definition for a local and a spilled value, the delivering instruction for a call result and a
+/// container. The return value is `crossing != .none`: the caller decides what a crossing costs, but
+/// none of them may disagree about what counts as one.
+fn reportBackEdge(
+    graph: *SuspensionGraph,
+    pos_of: *const InstTable,
+    kind: LiveAcrossSuspendKind,
+    anchor: Air.Inst.Index,
+    use_inst: Air.Inst.Index,
+) SuspendCrossing {
+    const crossing = graph.classifySuspendCrossing(pos_of, anchor, use_inst);
+    // A back-edge crossing is the shape a position comparison cannot see: the read sits before the
+    // suspension in emission order and the loop brings it around to run again after it. That is the
+    // only crossing this event names -- `forward` is visible to a position comparison, so counting it
+    // here would report every ordinary crossing twice.
+    if (crossing == .back_edge) {
+        log.debug("live-across-suspend: kind={s} use_inst={d} anchor={d}", .{
+            kind.token(), @intFromEnum(use_inst), @intFromEnum(anchor),
+        });
+    }
+    return crossing;
+}
+
 /// Which suspend points stand between a definition and a read, and in which direction they lie. The
 /// placement rules ask whether the answer is `none`: that is the answer that keeps the storage on the
 /// stack. `forward` and `back_edge` name the direction in emission order, and `back_edge` is the
@@ -8733,12 +8783,13 @@ const LocalAddress = struct {
                     @intFromEnum(use_inst),
                 });
             }
-            const crossing = self.graph.classifySuspendCrossing(&self.emission_order.pos_of, self.local_inst, use_inst);
-            if (crossing == .back_edge) {
-                log.debug("live-across-suspend: kind=local use_inst={d} anchor={d}", .{
-                    @intFromEnum(use_inst), @intFromEnum(self.local_inst),
-                });
-            }
+            const crossing = reportBackEdge(
+                self.graph,
+                &self.emission_order.pos_of,
+                .local,
+                self.local_inst,
+                use_inst,
+            );
             if (crossing != .none) self.note(.crosses_suspend, use_inst);
         }
 
@@ -9188,12 +9239,7 @@ fn zInstResultReadsStayInSegment(
         // that share that segment never see a suspension between the two. A read a loop carries back
         // does, even though it is written down in this same segment: the z instruction's own earlier
         // execution is what wrote the slot the read finds.
-        const crossing = graph.classifySuspendCrossing(&emission_order.pos_of, z_inst, user);
-        if (crossing == .back_edge) {
-            log.debug("live-across-suspend: kind=z_inst use_inst={d} anchor={d}", .{
-                @intFromEnum(user), @intFromEnum(z_inst),
-            });
-        }
+        const crossing = reportBackEdge(graph, &emission_order.pos_of, .z_inst, z_inst, user);
         if (crossing != .none) return false;
     }
     return true;
@@ -9309,12 +9355,7 @@ fn valueContainerReadsStayInSegment(
     }
     for (deliveries.items) |delivery| {
         for (reads.items) |read| {
-            const crossing = graph.classifySuspendCrossing(&emission_order.pos_of, delivery, read);
-            if (crossing == .back_edge) {
-                log.debug("live-across-suspend: kind=container use_inst={d} anchor={d}", .{
-                    @intFromEnum(read), @intFromEnum(delivery),
-                });
-            }
+            const crossing = reportBackEdge(graph, &emission_order.pos_of, .container, delivery, read);
             if (crossing != .none) return false;
         }
     }
@@ -12726,20 +12767,18 @@ const SlotLayout = struct {
                 // here -- and `valueContainerPtr` then reports a missed reader by name instead of
                 // handing it zero-width storage.
                 if (!container_ty.hasRuntimeBits(zcu)) continue;
-                if (try valueContainerReadsStayInSegment(
-                    sema,
-                    &session.emission_order,
-                    &session.graph,
-                    &tables.call_result_target,
-                    inst,
-                )) {
-                    const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, container_ty));
-                    try emitted_body.append(gpa, alloc_inst);
-                    try layout.value_container_stack.put(gpa, inst, alloc_inst);
-                    continue;
+                switch (try ValuePlacementDecision.valueContainer(sema, session, tables, inst)) {
+                    .stack => {
+                        const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, container_ty));
+                        try emitted_body.append(gpa, alloc_inst);
+                        try layout.value_container_stack.put(gpa, inst, alloc_inst);
+                    },
+                    .frame => |source| {
+                        const slot = try frame.appendLocalSlot(gpa, container_ty.toIntern(), source);
+                        try tables.value_container_slot.put(gpa, inst, slot);
+                    },
+                    .direct => abortCompilation("a container reported a direct placement", .{}),
                 }
-                const slot = try frame.appendLocalSlot(gpa, container_ty.toIntern(), .value_container);
-                try tables.value_container_slot.put(gpa, inst, slot);
             }
         }
         // On-demand promotion: a local whose accesses stay in the segment that establishes it needs
@@ -12807,26 +12846,31 @@ const SlotLayout = struct {
         // gives the dispatch its store back (it reads the frame, then writes the switch's slot).
         {
             for (tables.call_result_slot_requests.items) |z_inst| {
-                const stays_in_segment = zInstResultReadsStayInSegment(&session.emission_order, &session.graph, z_inst);
-                if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
-                    if (stays_in_segment) {
-                        try tables.store_filled.put(gpa, dispatch_inst, {});
-                        continue;
-                    }
-                    // The reads cross a further suspension, and the switch slot is reissued by the
-                    // entry zone on every drive: the value takes a frame slot instead and the
-                    // dispatch keeps its store (it reads the frame, then writes the switch slot).
-                    _ = tables.dispatch_delivery.remove(z_inst);
+                switch (try ValuePlacementDecision.callResult(session, tables, z_inst)) {
+                    .direct => |dispatch_inst| {
+                        // The child's write is the store the dispatch would have made.
+                        const dispatch = dispatch_inst orelse
+                            abortCompilation("a call result reported direct without a dispatch", .{});
+                        try tables.store_filled.put(gpa, dispatch, {});
+                    },
+                    .stack => {
+                        const site = tables.call_site_of.get(z_inst).?;
+                        const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, site.callee_result_ty));
+                        try emitted_body.append(gpa, alloc_inst);
+                        try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
+                    },
+                    .frame => |source| {
+                        // The reads cross a further suspension, and the switch slot is reissued by the
+                        // entry zone on every drive: the value takes a frame slot instead and the
+                        // dispatch keeps its store (it reads the frame, then writes the switch slot).
+                        // A dispatch that was recorded for this site loses its entry for the same
+                        // reason -- nothing writes the switch's slot on the child's behalf any more.
+                        _ = tables.dispatch_delivery.remove(z_inst);
+                        const site = tables.call_site_of.get(z_inst).?;
+                        const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
+                        try tables.call_result_slot.put(gpa, z_inst, slot);
+                    },
                 }
-                const site = tables.call_site_of.get(z_inst).?;
-                if (stays_in_segment) {
-                    const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, site.callee_result_ty));
-                    try emitted_body.append(gpa, alloc_inst);
-                    try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
-                    continue;
-                }
-                const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), .call_result);
-                try tables.call_result_slot.put(gpa, z_inst, slot);
             }
         }
         // A yield's resume value takes the same placements the call results and the container slots
@@ -12837,12 +12881,14 @@ const SlotLayout = struct {
         {
             for (tables.yield_slot_requests.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-                if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, inst)) {
-                    try layout.yield_direct.put(gpa, inst, {});
-                    continue;
+                switch (ValuePlacementDecision.resumeValue(session, inst)) {
+                    .direct => try layout.yield_direct.put(gpa, inst, {}),
+                    .frame => |source| {
+                        const slot = try frame.appendLocalSlot(gpa, yield_ty.toIntern(), source);
+                        try tables.yield_slot.put(gpa, inst, slot);
+                    },
+                    .stack => abortCompilation("a resume value reported a stack placement", .{}),
                 }
-                const slot = try frame.appendLocalSlot(gpa, yield_ty.toIntern(), .resume_value);
-                try tables.yield_slot.put(gpa, inst, slot);
             }
         }
         // The spill plan's slots join the same group: a spilled register value is frame-resident
@@ -12931,20 +12977,171 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
     });
 }
 
+/// Where a value the pass had to place ended up. These three are the whole vocabulary of the
+/// placement events, and naming them once is what keeps six events readable as one family: every
+/// event reports a subset of these, and the subset is the kind's business rather than a property of
+/// the vocabulary.
+///
+/// `direct` is the consumer's own location -- no storage of the pass's, so the reader loads the
+/// instruction that produced the value or reads the delivery the producer already wrote. `stack` is
+/// an entry-zone alloca the pass issues, which the entry zone reissues on every drive. `frame` is a
+/// slot in the coroutine frame, the only placement whose storage outlives the segment that filled it.
+const PlacementKind = enum {
+    direct,
+    stack,
+    frame,
+};
+
 /// One placement's tally over the values an event covers: how many took it, and the byte size of
 /// the types they carry. Bytes are the delivered type's size, not the frame's, so a placement that
 /// keeps a value out of the frame still reports the traffic it keeps out.
-///
-/// The three placements these tallies are named after are the whole vocabulary of the events:
-/// `direct` is the consumer's own location (no storage of the pass's), `stack` an entry-zone alloca
-/// the pass issues, `frame` a slot in the coroutine frame holding the value across a suspension.
-/// Which subset a kind may take is the kind's business -- an `alloc` local and a container have no
-/// direct placement, a loop-switch operand only the stack -- and each event below spells out the
-/// members it reports, so the subset is readable at the event rather than inferred from a shared
-/// enum.
 const PlacementTally = struct {
     count: usize = 0,
     bytes: u64 = 0,
+
+    fn add(self: *PlacementTally, other: PlacementTally) void {
+        self.count += other.count;
+        self.bytes += other.bytes;
+    }
+};
+
+/// Where one value path puts a value it has to place. This is the answer the four value paths return
+/// -- call result, value container, resume value, and (through `LocalAddress.Placement`) an `alloc`
+/// local -- so "two maps, who contains whom" becomes one expression at the call site.
+///
+/// The two families answer different questions with the same words, which is why they share the
+/// vocabulary and not the type: an `alloc` asks "where does this storage live", and its answer
+/// decides how every use of the address is rewritten; a value asks "which storage covers this live
+/// range", and its answer decides where one definition is read from. `Placement` names the three
+/// possible answers for both; this union names who the value path answers about.
+///
+/// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
+/// what the producer already wrote. The optional payload names the `switch_dispatch` whose own store
+/// this delivery replaces -- a dispatch-fed call result lands in the loop switch's slot, so the
+/// dispatch has nothing left to store -- and is null when no dispatch is involved.
+const ValuePlacement = union(enum) {
+    direct: ?Air.Inst.Index,
+    stack,
+    frame: FrameSlotSource,
+
+    /// The placement's name in the `Placement` vocabulary. A path that cannot reach a placement
+    /// never returns it, so this is a total mapping rather than a check.
+    fn kind(self: ValuePlacement) PlacementKind {
+        return switch (self) {
+            .direct => .direct,
+            .stack => .stack,
+            .frame => .frame,
+        };
+    }
+};
+
+/// One event's tallies, indexed by placement. A kind that cannot take a placement leaves it empty,
+/// so "which placements can this kind reach" is a value rather than a convention the reporter has
+/// to remember: the aggregate reads the three slots and the partition assertion covers them
+/// uniformly, instead of each event re-deriving its own sum.
+///
+/// The `count`/`bytes` accessors take a `Placement` rather than returning the whole array because
+/// the call sites read one member at a time, and `placed(.frame).count` says which number it wants
+/// where `frame_by_source.call_result.count` says it twice.
+const Placed = struct {
+    direct: PlacementTally = .{},
+    stack: PlacementTally = .{},
+    frame: PlacementTally = .{},
+
+    fn of(self: *Placed, placement: PlacementKind) *PlacementTally {
+        return switch (placement) {
+            .direct => &self.direct,
+            .stack => &self.stack,
+            .frame => &self.frame,
+        };
+    }
+
+    fn placed(self: *const Placed, placement: PlacementKind) PlacementTally {
+        return switch (placement) {
+            .direct => self.direct,
+            .stack => self.stack,
+            .frame => self.frame,
+        };
+    }
+
+    /// Every value the event covers, whichever placement it took. The three members partition it.
+    fn total(self: *const Placed) PlacementTally {
+        var sum = PlacementTally{};
+        inline for (@typeInfo(PlacementKind).@"enum".fields) |field| {
+            sum.add(self.placed(@field(PlacementKind, field.name)));
+        }
+        return sum;
+    }
+};
+
+/// The decisions the value paths make, gathered so `SlotLayout.init` reads as a sequence of
+/// questions rather than a sequence of `put` calls. Each function answers one path's question and
+/// touches no table: the caller records the answer where that path's tables live, because a call
+/// result, a container and a resume value each keep their own stack alloca, their own frame slot map
+/// and their own direct marker. What the four paths share is the question and the vocabulary of the
+/// answer, not the storage of it.
+///
+/// `loop_switch` and `register_value` are absent on purpose. A loop switch's operand is
+/// unconditionally stack-placed (see `loop-switch-placement`), and a spilled definition is the
+/// `SpillPlan`'s answer rather than a question asked here; giving either an empty decision function
+/// would say "this path decides" where it does not.
+const ValuePlacementDecision = struct {
+    /// A call result reaches its consumer in the consumer's own location when that consumer is the
+    /// only read and the child can write it, in an entry-zone slot when every read shares the
+    /// segment that produces the result, and in the frame otherwise.
+    ///
+    /// A dispatch-fed result is the first answer even though it is not the only read: the loop
+    /// switch's slot is the destination the dispatch would have stored into, so the child writes it
+    /// and the dispatch keeps only its jump. The type check keeps a result the slot cannot carry on
+    /// the caller-side path, and a read that crosses a further suspension drops the entry and takes
+    /// the frame slot, which gives the dispatch its store back.
+    fn callResult(
+        session: *PlanSession,
+        tables: *const PlanTables,
+        z_inst: Air.Inst.Index,
+    ) Zcu.SemaError!ValuePlacement {
+        if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
+            if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, z_inst)) {
+                return .{ .direct = dispatch_inst };
+            }
+            // The switch slot is reissued by the entry zone on every drive, so a read crossing a
+            // further suspension cannot use it: the value takes a frame slot instead.
+            return .{ .frame = .call_result };
+        }
+        if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, z_inst)) {
+            return .stack;
+        }
+        return .{ .frame = .call_result };
+    }
+
+    /// A value container's slot is written by its delivery and read by its consumers, so it takes the
+    /// entry zone when the two share a segment and the frame when a suspension separates them.
+    /// It has no direct placement at all: the `br` that delivers into the container writes the slot
+    /// itself, so there is always storage of the pass's involved.
+    fn valueContainer(
+        sema: *Sema,
+        session: *PlanSession,
+        tables: *const PlanTables,
+        container_inst: Air.Inst.Index,
+    ) Zcu.SemaError!ValuePlacement {
+        if (try valueContainerReadsStayInSegment(
+            sema,
+            &session.emission_order,
+            &session.graph,
+            &tables.call_result_target,
+            container_inst,
+        )) return .stack;
+        return .{ .frame = .value_container };
+    }
+
+    /// A resume value is written into the task's `.resuming` payload by the driver before it
+    /// dispatches, so a read in that segment reads the payload in place and needs no storage of the
+    /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
+    /// fills, because the next resume overwrites the payload.
+    fn resumeValue(session: *PlanSession, inst: Air.Inst.Index) ValuePlacement {
+        if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, inst)) return .{ .direct = null };
+        return .{ .frame = .resume_value };
+    }
 };
 
 /// The frame's locals group decomposed by the decision that asked for each slot. Filled from
@@ -13028,21 +13225,22 @@ fn reportPlacementCounts(
     // subtraction: the stack half walks the table the promotion decision filled, and the frame half
     // is the group's own `.alloc` share, so the two have to add up to the collected locals.
     const alloc_total: usize = tables.local_insts.items.len;
-    var alloc_stack = PlacementTally{};
+    var alloc = Placed{ .frame = frame_by_source.alloc };
     var alloc_frame_bytes: u64 = 0;
     for (tables.local_insts.items) |inst| {
         const slot_bytes = try dataOf(sema, inst).ty.childType(pt.zcu).abiSizeSema(pt);
         if (layout.local_stack.contains(inst)) {
-            alloc_stack.count += 1;
-            alloc_stack.bytes += slot_bytes;
+            const tally = alloc.of(.stack);
+            tally.count += 1;
+            tally.bytes += slot_bytes;
         } else {
             alloc_frame_bytes += slot_bytes;
         }
     }
     alwaysAssert(
-        alloc_total == alloc_stack.count + frame_by_source.alloc.count,
+        alloc_total == alloc.total().count,
         "alloc placements do not partition the `.alloc` locals: total={d} stack={d} frame={d}",
-        .{ alloc_total, alloc_stack.count, frame_by_source.alloc.count },
+        .{ alloc_total, alloc.stack.count, alloc.frame.count },
     );
     // The byte totals are two independent computations -- the local's type size here, the frame
     // field's size in the source tally -- so agreeing is evidence both read the same slots.
@@ -13054,54 +13252,56 @@ fn reportPlacementCounts(
     if (alloc_total > 0) {
         log.debug("alloc-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             alloc_total,
-            alloc_stack.count,
-            frame_by_source.alloc.count,
-            alloc_stack.bytes,
-            frame_by_source.alloc.bytes,
+            alloc.stack.count,
+            alloc.frame.count,
+            alloc.stack.bytes,
+            alloc.frame.bytes,
         });
     }
 
     // Call-result delivery: direct (the consumer's own location), stack (one entry-zone slot), or
     // frame. A dispatch-fed result is direct: the loop switch's slot is the destination the dispatch
     // would have stored into, not storage the pass allocated for the value.
-    var call_direct = PlacementTally{};
+    var call = Placed{ .frame = frame_by_source.call_result };
     {
         var target_it = tables.call_result_target.iterator();
         while (target_it.next()) |entry| {
-            call_direct.count += 1;
-            call_direct.bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
+            const tally = call.of(.direct);
+            tally.count += 1;
+            tally.bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
         }
         var dispatch_it = tables.dispatch_delivery.iterator();
         while (dispatch_it.next()) |entry| {
-            call_direct.count += 1;
-            call_direct.bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
+            const tally = call.of(.direct);
+            tally.count += 1;
+            tally.bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
         }
     }
-    var call_stack = PlacementTally{};
     for (tables.call_result_slot_requests.items) |z_inst| {
         if (!layout.call_result_stack.contains(z_inst)) continue;
-        call_stack.count += 1;
-        call_stack.bytes += try tables.call_site_of.get(z_inst).?.callee_result_ty.abiSizeSema(pt);
+        const tally = call.of(.stack);
+        tally.count += 1;
+        tally.bytes += try tables.call_site_of.get(z_inst).?.callee_result_ty.abiSizeSema(pt);
     }
     // A dispatch-fed result sits in `call_result_target` for neither placement: it is a delivery
     // shape, so the direct half counts it and the request list holds it too.
     const call_total = tables.call_result_target.count() + tables.call_result_slot_requests.items.len;
     alwaysAssert(
-        call_total == call_direct.count + call_stack.count + frame_by_source.call_result.count,
+        call_total == call.total().count,
         "call-result placements do not partition the requested results: total={d} direct={d} stack={d} frame={d}",
-        .{ call_total, call_direct.count, call_stack.count, frame_by_source.call_result.count },
+        .{ call_total, call.direct.count, call.stack.count, call.frame.count },
     );
     if (call_total > 0) {
         log.debug(
             "call-result-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d}",
             .{
                 call_total,
-                call_direct.count,
-                call_stack.count,
-                frame_by_source.call_result.count,
-                call_direct.bytes,
-                call_stack.bytes,
-                frame_by_source.call_result.bytes,
+                call.direct.count,
+                call.stack.count,
+                call.frame.count,
+                call.direct.bytes,
+                call.stack.bytes,
+                call.frame.bytes,
             },
         );
     }
@@ -13109,45 +13309,47 @@ fn reportPlacementCounts(
     // Resume-value placement: the driver writes the argument into the `.resuming` payload before
     // dispatching, so a read in the same segment reads it in place (direct); only a read crossing a
     // further suspension needs the frame slot the resume value save fills.
-    var resume_direct = PlacementTally{};
+    var resume_value = Placed{ .frame = frame_by_source.resume_value };
     for (tables.yield_slot_requests.items) |inst| {
         if (!layout.yield_direct.contains(inst)) continue;
-        resume_direct.count += 1;
-        resume_direct.bytes += try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
+        const tally = resume_value.of(.direct);
+        tally.count += 1;
+        tally.bytes += try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
     }
     const resume_total = tables.yield_slot_requests.items.len;
     alwaysAssert(
-        resume_total == resume_direct.count + frame_by_source.resume_value.count,
+        resume_total == resume_value.total().count,
         "resume-value placements do not partition the requested resume values: total={d} direct={d} frame={d}",
-        .{ resume_total, resume_direct.count, frame_by_source.resume_value.count },
+        .{ resume_total, resume_value.direct.count, resume_value.frame.count },
     );
     if (resume_total > 0) {
         log.debug("resume-value-placement: total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
             resume_total,
-            resume_direct.count,
-            frame_by_source.resume_value.count,
-            resume_direct.bytes,
-            frame_by_source.resume_value.bytes,
+            resume_value.direct.count,
+            resume_value.frame.count,
+            resume_value.direct.bytes,
+            resume_value.frame.bytes,
         });
     }
 
     // Value-container placement: a container has no direct placement; its writes and reads either
     // share one segment (stack) or cross a suspension (frame). A container with no runtime bits is
     // in neither: it owns no slot and its readers name the type's one value.
-    var container_stack = PlacementTally{};
+    var container = Placed{ .frame = frame_by_source.value_container };
     for (tables.value_containers.items) |inst| {
         if (!layout.value_container_stack.contains(inst)) continue;
-        container_stack.count += 1;
-        container_stack.bytes += try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
+        const tally = container.of(.stack);
+        tally.count += 1;
+        tally.bytes += try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
     }
-    const container_total = container_stack.count + frame_by_source.value_container.count;
+    const container_total = container.total().count;
     if (container_total > 0) {
         log.debug("value-container-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             container_total,
-            container_stack.count,
-            frame_by_source.value_container.count,
-            container_stack.bytes,
-            frame_by_source.value_container.bytes,
+            container.stack.count,
+            container.frame.count,
+            container.stack.bytes,
+            container.frame.bytes,
         });
     }
 
@@ -13159,34 +13361,37 @@ fn reportPlacementCounts(
     // zero. The equality below is the observation: an operand missing from the table is an alloca
     // that stopped being issued -- a regression no behavioural test can see, since a stack slot the
     // frame does not own still reads back the right value on the first drive.
-    var loop_switch_stack = PlacementTally{};
+    var loop_switch = Placed{};
     var loop_switch_it = layout.loop_switch_stack.iterator();
     while (loop_switch_it.next()) |entry| {
         const operand_ty = airViewOf(sema).typeOf(dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
-        loop_switch_stack.count += 1;
-        loop_switch_stack.bytes += try operand_ty.abiSizeSema(pt);
+        const tally = loop_switch.of(.stack);
+        tally.count += 1;
+        tally.bytes += try operand_ty.abiSizeSema(pt);
     }
     const loop_switch_total: usize = layout.loop_switch_operand_count;
     alwaysAssert(
-        loop_switch_total == loop_switch_stack.count,
+        loop_switch_total == loop_switch.stack.count,
         "loop-switch operands are not all in the entry zone: total={d} stack={d}",
-        .{ loop_switch_total, loop_switch_stack.count },
+        .{ loop_switch_total, loop_switch.stack.count },
     );
-    alwaysAssert(loop_switch_stack.bytes <= layout.loop_switch_bytes, "loop-switch stack bytes exceed the operand bytes", .{});
+    alwaysAssert(loop_switch.stack.bytes <= layout.loop_switch_bytes, "loop-switch stack bytes exceed the operand bytes", .{});
     // `frame`/`frame_bytes` stay in the line, derived from the same two numbers rather than written
     // as constants: a loop-switch operand holds no frame slot (see `FrameSlotSource`), so these are
     // zero today, but the subtraction is what a reader checks a dropped alloca against if the
     // assertion above is ever weakened -- a literal zero would keep printing after the reading
     // stopped being true.
-    const loop_switch_frame = loop_switch_total - loop_switch_stack.count;
-    const loop_switch_frame_bytes = layout.loop_switch_bytes - loop_switch_stack.bytes;
+    loop_switch.frame = .{
+        .count = loop_switch_total - loop_switch.stack.count,
+        .bytes = layout.loop_switch_bytes - loop_switch.stack.bytes,
+    };
     if (loop_switch_total > 0) {
         log.debug("loop-switch-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             loop_switch_total,
-            loop_switch_stack.count,
-            loop_switch_frame,
-            loop_switch_stack.bytes,
-            loop_switch_frame_bytes,
+            loop_switch.stack.count,
+            loop_switch.frame.count,
+            loop_switch.stack.bytes,
+            loop_switch.frame.bytes,
         });
     }
 
@@ -13205,21 +13410,21 @@ fn reportPlacementCounts(
     //
     // Reported here rather than in `analyzeSpills` because a plan rebuild re-runs that analysis with
     // an equal set: logging there would count one body twice.
-    const register_value_frame = frame_by_source.register_value;
-    alwaysAssert(
-        register_value_frame.count == spill.slot_of.count(),
-        "spilled values do not match the slots the spill plan holds: slots={d} frame={d}",
-        .{ spill.slot_of.count(), register_value_frame.count },
-    );
     const register_value_total: usize = spill.total_count;
+    const register_value = Placed{ .frame = frame_by_source.register_value };
+    alwaysAssert(
+        register_value.frame.count == spill.slot_of.count(),
+        "spilled values do not match the slots the spill plan holds: slots={d} frame={d}",
+        .{ spill.slot_of.count(), register_value.frame.count },
+    );
     const register_value_direct = PlacementTally{
-        .count = register_value_total - register_value_frame.count,
-        .bytes = spill.total_bytes - register_value_frame.bytes,
+        .count = register_value_total - register_value.frame.count,
+        .bytes = spill.total_bytes - register_value.frame.bytes,
     };
     alwaysAssert(
-        register_value_total == register_value_direct.count + register_value_frame.count,
+        register_value_total == register_value_direct.count + register_value.frame.count,
         "register-value placements do not partition the definitions: total={d} direct={d} frame={d}",
-        .{ register_value_total, register_value_direct.count, register_value_frame.count },
+        .{ register_value_total, register_value_direct.count, register_value.frame.count },
     );
     if (register_value_total > 0) {
         log.debug(
@@ -13227,9 +13432,9 @@ fn reportPlacementCounts(
             .{
                 register_value_total,
                 register_value_direct.count,
-                register_value_frame.count,
+                register_value.frame.count,
                 register_value_direct.bytes,
-                register_value_frame.bytes,
+                register_value.frame.bytes,
             },
         );
     }
@@ -13241,18 +13446,33 @@ fn reportPlacementCounts(
     // the frame here; summing `frame_total` as well would count every kind's frame placement twice.
     // `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
     const total = alloc_total + call_total + resume_total + container_total + loop_switch_total + register_value_total;
-    const direct = PlacementTally{
-        .count = call_direct.count + resume_direct.count + register_value_direct.count,
-        .bytes = call_direct.bytes + resume_direct.bytes + register_value_direct.bytes,
-    };
-    const stack = PlacementTally{
-        .count = alloc_stack.count + call_stack.count + container_stack.count + loop_switch_stack.count,
-        .bytes = alloc_stack.bytes + call_stack.bytes + container_stack.bytes + loop_switch_stack.bytes,
-    };
+    // Every field of the aggregate is the members' sum, so the sum is computed once here rather than
+    // three times by hand: `alloc` and the loop switch have no direct placement, a container has no
+    // direct one, and `register_value` has no stack one, so each kind's empty members add nothing.
+    var locals = Placed{};
+    inline for (.{ alloc, call, resume_value, container, loop_switch, register_value }) |kind| {
+        inline for (@typeInfo(PlacementKind).@"enum".fields) |field| {
+            locals.of(@field(PlacementKind, field.name)).add(kind.placed(@field(PlacementKind, field.name)));
+        }
+    }
+    // `register_value.direct` is not in `Placed`'s members: it is the remainder the spill plan
+    // leaves, computed above from two independent readings. Adding it here keeps the aggregate a
+    // function of its inputs rather than of whichever members happen to carry a table.
+    locals.of(.direct).add(register_value_direct);
+    const direct = locals.direct;
+    const stack = locals.stack;
+    const frame = locals.frame;
     alwaysAssert(
-        total == direct.count + stack.count + frame_total.count,
+        total == direct.count + stack.count + frame.count,
         "local placements do not partition the values that asked for storage: total={d} direct={d} stack={d} frame={d}",
-        .{ total, direct.count, stack.count, frame_total.count },
+        .{ total, direct.count, stack.count, frame.count },
+    );
+    // The frame half has two independent readings -- the per-kind sums above and the group's own
+    // field record -- so agreeing is evidence both visited the same slots.
+    alwaysAssert(
+        frame.count == frame_total.count and frame.bytes == frame_total.bytes,
+        "local placements disagree with the frame group: placements={d}/{d} fields={d}/{d}",
+        .{ frame.count, frame.bytes, frame_total.count, frame_total.bytes },
     );
     if (total > 0) {
         log.debug(
@@ -13261,10 +13481,10 @@ fn reportPlacementCounts(
                 total,
                 direct.count,
                 stack.count,
-                frame_total.count,
+                frame.count,
                 direct.bytes,
                 stack.bytes,
-                frame_total.bytes,
+                frame.bytes,
                 largest_slot_bytes,
             },
         );
@@ -13901,16 +14121,14 @@ const BodyPrologue = struct {
                 // A record the emitter lays no instruction down for takes no load, and `analyzeSpills`
                 // derived the set without it; `placeReads` skips the same set.
                 if (emitsNothing(tagOf(self.sema, user))) continue;
-                const crossing = self.graph.classifySuspendCrossing(&self.emission_order.pos_of, def, user);
+                const crossing = reportBackEdge(
+                    self.graph,
+                    &self.emission_order.pos_of,
+                    .register_value,
+                    def,
+                    user,
+                );
                 if (crossing == .none) continue;
-                // A back-edge crossing is the shape a position comparison cannot see, and the one the
-                // `live-across-suspend` counts name: the read sits before the suspension in emission
-                // order and the loop brings it around to run again after it.
-                if (crossing == .back_edge) {
-                    log.debug("live-across-suspend: kind=register_value use_inst={d} anchor={d}", .{
-                        @intFromEnum(user), @intFromEnum(def),
-                    });
-                }
                 if ((try self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr)).failureOrNull()) |failure| {
                     log.debug("spill-rewrite: use_inst={d}", .{@intFromEnum(user)});
                     return .{ .failure = failure };
