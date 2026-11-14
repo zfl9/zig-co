@@ -158,7 +158,6 @@ FIELD_KEYS = {
     "align",
     "tail",
     "arg_count",
-    "frame_slots",
     "max_slot_bytes",
     "stack_bytes",
     "frame_bytes",

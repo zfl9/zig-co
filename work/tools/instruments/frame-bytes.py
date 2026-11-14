@@ -48,8 +48,7 @@ REGISTER_VALUE_RE = re.compile(
 # entry-zone stack slot.
 LOCALS_PLACEMENT_RE = re.compile(
     r"locals-placement: total=(\d+) direct=\d+ stack=\d+ frame=(\d+) "
-    r"direct_bytes=\d+ stack_bytes=\d+ frame_bytes=(\d+) frame_slots=(\d+) "
-    r"max_slot_bytes=(\d+)"
+    r"direct_bytes=\d+ stack_bytes=\d+ frame_bytes=(\d+) max_slot_bytes=(\d+)"
 )
 
 
@@ -88,7 +87,6 @@ def main() -> int:
     placed_locals = 0
     local_lines = 0
     local_cases = 0
-    local_fields = 0
     local_bytes = 0
     local_ceiling = 0
     local_share: dict[int, int] = {}
@@ -111,15 +109,9 @@ def main() -> int:
                 seen.add(hit.group(1))
             match = LOCALS_PLACEMENT_RE.search(line)
             if match is not None:
-                total, slots, slot_bytes, fields, max_slot_bytes = map(int, match.groups())
-                if slots != fields:
-                    sys.exit(
-                        f"local counts: {slots} slot(s) but {fields} frame field(s) in {path.name}; "
-                        "a slot was appended outside the counted placements"
-                    )
+                total, slots, slot_bytes, max_slot_bytes = map(int, match.groups())
                 local_total += total
                 placed_locals += slots
-                local_fields += fields
                 local_bytes += slot_bytes
                 # One slot always survives, so sharing every slot could recover at most the rest.
                 local_ceiling += slot_bytes - max_slot_bytes

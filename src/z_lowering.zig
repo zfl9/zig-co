@@ -13245,7 +13245,7 @@ fn reportPlacementCounts(
     );
     if (total > 0) {
         log.debug(
-            "locals-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} frame_slots={d} max_slot_bytes={d}",
+            "locals-placement: total={d} direct={d} stack={d} frame={d} direct_bytes={d} stack_bytes={d} frame_bytes={d} max_slot_bytes={d}",
             .{
                 total,
                 direct.count,
@@ -13254,7 +13254,6 @@ fn reportPlacementCounts(
                 direct.bytes,
                 stack.bytes,
                 frame_total.bytes,
-                frame_total.count,
                 largest_slot_bytes,
             },
         );

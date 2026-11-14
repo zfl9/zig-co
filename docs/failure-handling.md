@@ -332,13 +332,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `direct` / `frame`）与 `call-result` / `loop-switch` 的字节尾；`frame-bytes.py` 钉 `locals`
   的整条尾巴，改坏这个形状不会报错，只会让对应的聚合段空掉。在行中间插字段是破坏性变更，末尾追加不是。
 - `locals-placement: total=... direct=... stack=... frame=...
-  direct_bytes=... stack_bytes=... frame_bytes=... frame_slots=... max_slot_bytes=...` ——
+  direct_bytes=... stack_bytes=... frame_bytes=... max_slot_bytes=...` ——
   每个落成的体上，上面六个逐类事件覆盖的**全部**值按放置分成 direct / stack / frame 三档，外加该帧
-  自己的局部字段数、帧字节与最大槽字节。`total` 就是六个 `total` 之和，`direct` / `stack` / `frame`
-  各自是相应成员的加和 —— 聚合的每个字段都是成员的函数，没有"其余"这一档。`frame` 就是**整个 `locals` 组**：该帧每个局部字段都有唯一的产出判决
-  （`FrameSlotSource`），所以 `frame == frame_slots` 是构造上的等式，不是需要两处对齐的巧合；源码里
-  有 `alwaysAssert` 钉住它。`frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。
-  `work/tools/instruments/frame-bytes.py` 聚合这行，两处对不上就退出。
+  自己的帧字节与最大槽字节。`total` 就是六个 `total` 之和，`direct` / `stack` / `frame`
+  各自是相应成员的加和 —— 聚合的每个字段都是成员的函数，没有"其余"这一档。`frame` 就是**整个
+  `locals` 组**：该帧每个局部字段都有唯一的产出判决（`FrameSlotSource`），所以这个数**就是**组内
+  字段数；源码里 `alwaysAssert` 钉住这条分区等式，再印一个同值的别名字段只会让人以为有两个独立读数。
+  `frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。`work/tools/instruments/frame-bytes.py`
+  聚合这行，槽字节与帧表对不上就退出。
 - `alloc-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   每个落成的帧上，`.alloc` 局部（用户 `var` 与编译器生成的局部）的放置：留在原生栈的进 `stack`，
   其余进 `frame`；两个 `*_bytes` 是各自类型的字节和。

@@ -29,21 +29,38 @@
 帧），不会少判；所以这条是精度问题不是错值问题。`readsNothing`（`:6742`）是另一个集合，只有
 `countReads` 问它，两者不要混。
 
+**实测（2026-11-14，全语料 685 例 A/B）**：给两个判据补上 `emitsNothing` 过滤后，685 例里
+**只有 1 例**的读数变化，而且方向**与上面写的相反**——`tests/zcall-shared-arg-branch-arms.zig`
+的容器从 `stack` 掉进 `frame`（+4 B），其余 671 例逐字段 Δ0。原因不在过滤本身，在
+`valueContainerReadsStayInSegment` 的第二段：它注释写着“A container no delivery writes has no
+segment this pass can anchor on”，但**代码没有 `deliveries.items.len == 0` 守卫**，那段在投递
+循环之后无条件执行，锚是 `reads.items[0]` —— 第一个读，没有任何语义依据。该例的读是
+`[14 dbg_var_val, 24 z_call, 29 z_call]`、投递是 `[9 br, 13 br]`：无过滤时锚是那个 dropped
+record，24 与 29 都与它同段 ⇒ `true`；有过滤时锚变成 24，而 24 与 29 是 `if`/`else` 两臂里的
+互斥读者，`isSameSegment` 对互斥形状答 `false` ⇒ `false`。所以 dropped record 在这里恰好当了
+一个**更好的锚**，掩盖了 `reads[0]` 当锚的任意性。
+
 **机理**：同一份“emitter 不落指令”的 tag 集合被不同站点按不同问题解释。`maintenance.md` §1.3
 的退役表写着“五个站点共用 `classifySuspendCrossing`”——那句说的是**分类器**共用，前置的 tag
 过滤从来不在它的射程内；实际差异就出在过滤这一步。所以要么把过滤也统一，要么把这句叙述写清
 成“共用分类器，各自的 reader 集合可以不同”。
 
-**修法**：二选一，方向要先定。
-1. 统一过滤：两个 z 结果判据也先问 `emitsNothing`，五站点前置集合一致。
-2. 收窄叙述：在 `zInstResultReadsStayInSegment` / `valueContainerReadsStayInSegment` 的注释里
-   写明为什么这里故意把 dropped record 算作 reader（例如“槽的判据要覆盖所有声明的读者，
-   以免将来某个 record 变成落代码的标签时判据悄悄变宽”），并把 `maintenance.md` §1.3 那行
-   补成“共用分类器；前置 reader 过滤按站点自己的问题决定”。
+**修法**：原先的二选一里，第 1 项（统一过滤）**不能单独做** —— 实测证明它会先暴露上面那个
+锚缺陷，净效果是帧字节变多。正确的顺序是先修锚，再统一过滤：
 
-**验收**：挂起后只被 `dbg_var_*` 读取的 zcall/容器结果不因 dropped record 多出 frame slot
-（选 1），或两处注释说明理由且维护档措辞同步（选 2）；
-`alloc-placement` / `call-result-placement` / `value-container-placement` 计数不出现该回归。
+1. **先修 `valueContainerReadsStayInSegment` 的第二段**：给“读之间互相比”的兜底加上
+   `deliveries.items.len == 0` 守卫，让它只在真的没有投递时执行；有投递时投递循环已经是完整的
+   判据。这一步单独做，读数应逐字段 Δ0（该例的投递循环本来就答 `none`）。
+2. **再统一过滤**：两个 z 结果判据也先问 `emitsNothing`，五站点前置集合一致。此时该例锚变成
+   24/29，仍会答 `false` —— 因为第 1 步只是让兜底不再越权，没有让互斥臂变成同段。所以要么
+   接受这一例的 +4 B（它本来就是一个 `if`/`else` 里两个不同的调用，保守进帧说得通），要么
+   在第 1 步的注释里写明“互斥臂的读者不构成一个 segment 证据”，两者都在账。
+3. 备选：只做原先的第 2 项（收窄叙述），把 `maintenance.md` §1.3 那行补成“共用分类器；前置
+   reader 过滤按站点自己的问题决定”，并把这个锚缺陷单独立项。
+
+**验收**：第 1 步后全语料逐字段 Δ0；第 2 步后要么逐字段 Δ0（若互斥臂被判同段），要么只有
+`zcall-shared-arg-branch-arms` 一例 `value-container` 的 `stack`→`frame`（+4 B）并有注释解释，
+`alloc-placement` / `call-result-placement` 计数不出现该回归。
 
 **参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §6.3。
 

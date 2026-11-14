@@ -675,12 +675,12 @@ destination 在取消路径上仍然成立（与 `direct` 摇摆前的行为一�
 | 语料 / reject / 单测 / 门 | **685/685** Debug、**685/685** ReleaseSafe、**684/685** ReleaseFast（`resume-after-done-panics` safety-only，与既登记一致）／**100/100**／**84/84**／**42/42** |
 | 帧字节（全量 1,197 帧） | 组和 **13,030 B**、均帧 **14.1**、`padding` **3,849**、`locals` 组 **4,898** —— 与 §2.26 的 13,030 / 14.1 / 3,849 / （3,509 + 1,389）逐例相同。合并前的 `locals` 3,509 ＋ `spills` 1,389 ＝ 合并后的 `locals` 4,898 |
 | `register-value-placement` | `total=7,039 direct=6,813 frame=226 direct_bytes=38,673 frame_bytes=1,389`，1,193 个 body。分母比旧的 `spills-placement.total` 小，因为零宽定义不再计入（它们永远拿不到槽） |
-| `locals-placement` | `total=8,136 direct=6,937 stack=433 frame=766 frame_slots=766`。合并前是 `total=1,323 direct=124 stack=433 frame=766 off_frame=557`：`total` ＋6,813、`direct` ＋6,813，其余三档 Δ0 |
+| `locals-placement` | `total=8,136 direct=6,937 stack=433 frame=766`。合并前是 `total=1,323 direct=124 stack=433 frame=766 off_frame=557`：`total` ＋6,813、`direct` ＋6,813，其余三档 Δ0 |
 | `live-across-suspend` | `kind=` 的第四档由 `spill` 改名 `register_value`，计数不变（1 行 / 1 例） |
 | 对账 | `locals-placement` 的每个字段都是成员的加和：`total` ＝ 六个 `total` 之和，`direct` ＝ 70 + 54 + 6,813，`stack` ＝ 104 + 208 + 99 + 22，`frame` ＝ 433 + 66 + 8 + 33 + 0 + 226；`register-value-placement.frame`（226）与 `frame-bytes: locals=` 的增量（1,389 B）分别是合并前后 `locals-placement.frame` 的增量和 `frame_bytes` 的增量；`total`／`align` 逐例 Δ0。这是本项唯一的验收判据 |
 
 **读法**：合并的理由不是省字节（Δ0），而是让“帧里有哪些槽”只有一个所有者。合并后
-`locals-placement.frame == frame_slots` 是构造上的等式 —— `frame` 数的是 `FrameLayout.local_sources`
+`locals-placement.frame` 就是组内字段数 —— `frame` 数的是 `FrameLayout.local_sources`
 （一个槽一条 `FrameSlotSource`），`assertLayout` 钉死它等于组内字段数 —— 而不是两个数各算一遍再
 希望它们相等。代价是 `frame-bytes` 的分组不再能把“跨挂起停车花了多少字节”单独量出来，所以
 `register-value-placement` 的 `frame_bytes` 补回这个读数。

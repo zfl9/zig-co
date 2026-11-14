@@ -24,9 +24,9 @@
   没有 `stack`）：一个寄存器值要么被读者直接读产生它的那条指令（`direct`，不额外分配存储），要么
   跨挂起时停车在帧槽（`frame`）。后者的槽**就在** `FrameLayout` 的 `locals` 组里，与提升进来的
   `alloc` 同组同秩（`FrameSlotSource.register_value`）；帧里没有独立的 `spills` 组。
-- `FrameLayout` 的 `locals` 组装所有落到 `frame` 的槽 —— 五类的 `frame` 加上 `register_values.spilled`。
-  `loop-switch` 的 `stack` 在 entry zone，不在该组。因此 `locals-placement.frame` **就是**帧组大小，
-  `frame_slots` 是它的别称而不是另一个数。
+- `FrameLayout` 的 `locals` 组装所有落到 `frame` 的槽 —— 五类的 `frame` 加上
+  `register-value-placement.frame`。`loop-switch` 的 `stack` 在 entry zone，不在该组。因此
+  `locals-placement.frame` **就是**帧组大小，没有第二个字段去说同一件事。
 
 | 事件 | `total` 覆盖 | 计数取值 | 实际存储 |
 |---|---|---|---|
@@ -388,7 +388,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
 
 `locals-placement` 与帧布局的关系：
 
-- `frame == frame_slots` 是**构造上的等式**，不是两处对齐的巧合：`frame` 数的是
+- `frame` 等于组内字段数是**构造上的事实**，不是两处对齐的巧合：`frame` 数的是
   `FrameLayout.local_sources`，而那张表一个槽一条，`assertLayout` 钉死它等于组内字段数。源码里的
   `alwaysAssert` 和仪器里的外部对账都只是把这条等式再说一遍。
   `loop-switch.frame` 仍是为回退可见而保留的派生字段，今天恒 0；它一旦非零，说明操作数拿不到
