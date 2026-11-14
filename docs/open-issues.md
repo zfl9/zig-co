@@ -83,7 +83,7 @@ continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那�
 
 **已落地（`233c8e1b`）**：
 
-* `PlacementKind`（`direct` / `stack` / `frame`）+ `Placed`（按它索引一个事件的三个 tally）+
+* `Placement`（`direct` / `stack` / `frame`）+ `Placed`（按它索引一个事件的三个 tally）+
   `PlacementTally.add`。六个事件同形同类型；聚合按枚举全枚举求和，帧那一半有两个独立读数并新增
   断言把“两者相等”变成检查。
 * `ValuePlacementDecision`（`callResult` / `valueContainer` / `resumeValue`）各返回一个
@@ -136,15 +136,17 @@ continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `ab6ee0ff044f079881b7b9da77d4f48679537adf6f094a75a096dcf189338acb`
+指纹 `d0348c40ec5b029bea0d36ca715ccc627f77911192484c533212d8e9c736d35d`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m38s）；`./work/run-tests.sh`
+本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m39s）；`./work/run-tests.sh`
 Debug **688/688 PASS**（批量 unit）；`./work/run-unit.sh z_lowering` **37/37**；
-`./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **43/43 pass / 0 red / 0 skip**；
-`./work/run-probe.sh` **11/12**（唯一 CRASH 是 `tests-probe/void-switch-plain.zig`：零位
-loop-switch 操作数在普通函数里本来就致命，它是对照而不是回归）；`tests-bug/` 空。
-ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**，不隐含通过；全量 `run-unit.sh` 也未
+`./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **43/43 pass / 0 red / 0 skip**
+（其中 6 道读文档的门在文档定稿后再跑一遍）；`tests-bug/` 空。
+ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**，不隐含通过；`./work/run-probe.sh`
+同样未在本指纹复跑——重建后工作区源码又被写入了别处的改动，stale 守卫拒绝出读数（上次
+**11/12** 的读数属于上一个指纹，唯一 CRASH 仍是 `tests-probe/void-switch-plain.zig` 这个登记的
+对照）；全量 `run-unit.sh` 也未
 重跑，只跑了改动面所在的 `z_lowering` 过滤器。
 
 本指纹上的两个钉子把直投 store 的准入从两侧钉住：`tests/zcall-store-delivery-global-target.zig`

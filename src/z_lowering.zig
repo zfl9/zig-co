@@ -9240,7 +9240,7 @@ const LocalAddress = struct {
         /// Return the placement the closure reached: `.stack` when no rule held, `.frame` with the first
         /// reported reason otherwise. The reason is the first use by instruction index; an escape wins a
         /// tie because it moves the local into the frame without any crossing question (see `note`).
-        fn decide(self: *Flow) Placement {
+        fn decide(self: *Flow) LocalAddress.Placement {
             const reason = self.first_reason orelse return .stack;
             var fired_it = self.fired.iterator();
             while (fired_it.next()) |hidden| {
@@ -9267,7 +9267,7 @@ const LocalAddress = struct {
         spawn_first_calls: *const SpawnFirstCalls,
         walker: *RefReader,
         local_inst: Air.Inst.Index,
-    ) Zcu.SemaError!Placement {
+    ) Zcu.SemaError!LocalAddress.Placement {
         // `local_insts` is collected from the body tree, and a successful recording covers every member of
         // every body it collects: main, each cleanup body, and each container child. A miss means the
         // collection and the recording disagree, so fail loudly instead of framing the local for a
@@ -13192,7 +13192,7 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
 /// instruction that produced the value or reads the delivery the producer already wrote. `stack` is
 /// an entry-zone alloca the pass issues, which the entry zone reissues on every drive. `frame` is a
 /// slot in the coroutine frame, the only placement whose storage outlives the segment that filled it.
-const PlacementKind = enum {
+const Placement = enum {
     direct,
     stack,
     frame,
@@ -13213,15 +13213,20 @@ const PlacementTally = struct {
 
 /// Where a value path puts a value it has to place. The three value paths return it -- call result,
 /// value container and resume value -- so "two maps, who contains whom" becomes one expression at
-/// the call site. An `alloc` local answers the same question through `LocalAddress.Placement`, which
-/// is a different type on purpose: that one also carries the reason a promotion happened.
+/// the call site. An `alloc` local answers the same question through `LocalAddress.Placement`: that
+/// one also carries the reason a promotion happened, and is never `direct`, because a local has
+/// storage by definition.
 ///
-/// The two types answer different questions with the same words, which is why they share the
-/// vocabulary and not the type: an `alloc` asks "where does this storage live", and its answer
-/// decides how every use of the address is rewritten; a value asks "which storage covers this live
-/// range", and its answer decides where one definition is read from. `PlacementKind` names the three
-/// answers a value can take; `LocalAddress.Placement` names the two an `alloc` can, because a local
-/// has storage by definition and so is never `direct`.
+/// Every path's answer is one of `Placement`'s three buckets, so the buckets and the two concrete
+/// answers share the word: `Placement` is the vocabulary the tallies are indexed by, and
+/// `ValuePlacement` / `LocalAddress.Placement` are the answers a path produces, each carrying what
+/// its own question needs -- an `alloc` the reason, a value the dispatch whose store its delivery
+/// replaces. The concrete types stay distinct because the questions do: an `alloc` asks "where does
+/// this storage live", and its answer decides how every use of the address is rewritten; a value
+/// asks "which storage covers this live range", and its answer decides where one definition is read
+/// from. Sharing a name across the two containers is deliberate; a bare `Placement` is the buckets,
+/// and the local answer has to be written `LocalAddress.Placement` even inside that container, so
+/// the compiler names which one a site means.
 ///
 /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
 /// what the producer already wrote. The optional payload names the `switch_dispatch` whose own store
@@ -13238,7 +13243,7 @@ const ValuePlacement = union(enum) {
 /// to remember: the aggregate reads the three slots and the partition assertion covers them
 /// uniformly, instead of each event re-deriving its own sum.
 ///
-/// The `count`/`bytes` accessors take a `PlacementKind` rather than returning the whole array
+/// The `count`/`bytes` accessors take a `Placement` rather than returning the whole array
 /// because the call sites read one member at a time, and `placed(.frame).count` says which number it
 /// wants where `frame_by_source.call_result.count` says it twice.
 const Placed = struct {
@@ -13246,7 +13251,7 @@ const Placed = struct {
     stack: PlacementTally = .{},
     frame: PlacementTally = .{},
 
-    fn of(self: *Placed, placement: PlacementKind) *PlacementTally {
+    fn of(self: *Placed, placement: Placement) *PlacementTally {
         return switch (placement) {
             .direct => &self.direct,
             .stack => &self.stack,
@@ -13254,7 +13259,7 @@ const Placed = struct {
         };
     }
 
-    fn placed(self: *const Placed, placement: PlacementKind) PlacementTally {
+    fn placed(self: *const Placed, placement: Placement) PlacementTally {
         return switch (placement) {
             .direct => self.direct,
             .stack => self.stack,
@@ -13265,8 +13270,8 @@ const Placed = struct {
     /// Every value the event covers, whichever placement it took. The three members partition it.
     fn total(self: *const Placed) PlacementTally {
         var sum = PlacementTally{};
-        inline for (@typeInfo(PlacementKind).@"enum".fields) |field| {
-            sum.add(self.placed(@field(PlacementKind, field.name)));
+        inline for (@typeInfo(Placement).@"enum".fields) |field| {
+            sum.add(self.placed(@field(Placement, field.name)));
         }
         return sum;
     }
@@ -13656,8 +13661,8 @@ fn reportPlacementCounts(
     // one, so each event's empty members add nothing.
     var locals = Placed{};
     inline for (.{ alloc, call, resume_value, container, loop_switch, register_value }) |kind| {
-        inline for (@typeInfo(PlacementKind).@"enum".fields) |field| {
-            locals.of(@field(PlacementKind, field.name)).add(kind.placed(@field(PlacementKind, field.name)));
+        inline for (@typeInfo(Placement).@"enum".fields) |field| {
+            locals.of(@field(Placement, field.name)).add(kind.placed(@field(Placement, field.name)));
         }
     }
     // `register_value.direct` is the one placement outside `Placed`'s members: it is the remainder

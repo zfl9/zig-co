@@ -103,7 +103,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
    （`deliveryPtr` 旁）、`SlotLayout` 在后部，这个分布保留。理由是 §4.2 那条：五条共享的是
    **问题与词汇**，不是存储 —— 五条各有自己的锚点（下一节开头列了这四条），一个共同所有者要么
    把它们抄一遍，要么把它们抽象掉，两种都比今天难读。共用的三样已经各有所有者：答案词汇
-   `PlacementKind`（六个事件按它索引 `Placed`）、帧组记账 `FrameSlotSource`（五个来源）、以及
+   `Placement`（六个事件按它索引 `Placed`）、帧组记账 `FrameSlotSource`（五个来源）、以及
    “往哪放”这一个问题 `ValuePlacementDecision`（三条值路径共用）。`SpillPlan` 故意在家族之外：
    它的答案是“哪些定义要停车 + 各自的槽”，不是三选一。
 
@@ -116,10 +116,10 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 
 **建议的整理边界（按收益/风险排序）：**
 
-1. **给 `direct`/`stack`/`frame` 一个所有者的词汇表** —— **已落地**。`PlacementKind` 命名三种答案，
+1. **给 `direct`/`stack`/`frame` 一个所有者的词汇表** —— **已落地**。`Placement` 命名三种答案，
    `Placed` 按它索引一个事件的三个 tally，`PlacementTally.add` 让累加只有一种写法。六类不再各自
    `var xxx_direct = PlacementTally{}`，而是 `Placed{ .frame = frame_by_source.xxx }` 之后
-   `of(.stack)` 填自己那一格。聚合改成按 `PlacementKind` 全枚举求和，而不是三行手写加法；
+   `of(.stack)` 填自己那一格。聚合改成按 `Placement` 全枚举求和，而不是三行手写加法；
    `register_value.direct` 是唯一不在成员里的余量（它没有表可走，是计划留下的残余），在循环之后
    单独加一次。帧那一半现在有**两个独立读数**（逐类之和 vs
    `FrameSlotSource` 记录的组内字段），新增的 `alwaysAssert` 把“两者相等”从注释变成检查。
@@ -131,9 +131,11 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
    四条路径共享的是**问题与词汇**，不是存储。
 
    词汇共用但类型分开，正是原先那句“共用词汇但不共用一个 enum”的落地：`LocalAddress.Placement`
-   答“storage 去哪”（答案改写每个地址 use），`PlacementKind` 答“live range 被哪块存储覆盖”。
-   顶层的三档 enum 叫 `PlacementKind` 而不是 `Placement`，就是为了让一个文件里只有一个
-   `Placement`。
+   答“storage 去哪”（答案改写每个地址 use），`Placement` 答“live range 被哪块存储覆盖”。两者
+   同名、不同容器：外层与内层各有一个 `Placement` 是允许的，代价是 `LocalAddress` 内部引用自己
+   那个必须写成 `LocalAddress.Placement` —— 不加限定 Zig 报 `ambiguous reference`。这条限定不是
+   负担而是判据：`ValuePlacement` 与 `LocalAddress.Placement` 是各自问题的具体答案，`Placement`
+   是照它们分档的词汇表，一个概念一个词，读到哪里由容器指明。
 
    `ValuePlacement.direct` 带一个可选 `Air.Inst.Index`，指向被这次投递取代了 store 的那个
    `switch_dispatch`。这是放置答案唯一需要携带的状态，放进答案里就不必让调用方就同一个值再问
