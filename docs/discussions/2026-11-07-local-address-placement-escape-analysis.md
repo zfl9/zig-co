@@ -135,6 +135,26 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 以及 `@resume`/`@cancel` 的 `lhs`/`rhs` 都在 `z_spawn`/`z_resume`/`z_cancel` 自己的操作数里，走
 同一条 use 分类。
 
+这个 site 事实看似可以靠换形状消掉，两条路都不通。
+
+**先 `expandSpawn` 再放置，被帧循环挡住。** 首驱实参不走调用约定：`expandSpawnOne` 把每个实参
+`store` 进子任务帧的参数槽（槽号来自目标帧布局），task head 的尺寸也从目标帧算；而自 spawn 与
+互相 spawn 必须读到一个已经定稿的帧，所以帧在 expansion **之前**就发布进 `zfn_frame_types`，
+expansion 只重建 plan 层的表（`session.reset()` 加 `FrameSignature` 对账），帧本身不重建。顺序
+若真倒过来，`&x` 会变成 prologue 那批 store 的操作数——destination 是分析不建模的子帧指针，
+`useRole` 只能答 `escape`，比 borrow 加段判据更保守，不是更少特例。
+
+**为首驱新开一个 AIR tag，代价大于收益。** carrier `.call` 是故意写成普通调用的：Sema 的调用机
+（callee 解析、参数强制、arity 检查）照常工作，再由 expansion 把它擦成 `(task, frame, result)`；
+`Air.ZSpawn.first_call` 的注释写的正是这个形状。专用 tag 是瞬态的（expansion 之后不许存在），
+于是每处“这是不是一次调用”的判断要么当 `.call` 处理，要么挂一个永不执行的臂，而这类判断还要
+进 `isZFrontendTag` 那一组闭集，维护成本按 tag 数计。`SpawnFirstCalls` 编码的是位置而不是拼写，
+它是 carrier call 与“某次首驱”的唯一连接键。
+
+`z_call` 不需要对应事实，因为两件事同时成立：实参是它自己的操作数，且正确答案就是 `escape` ——
+调用方会挂起，被调方可以把地址留在自己的帧里、挂起之后再读。不对称来自契约而非表示：spawn 把
+地址借给一次同步首驱，而它的实参挂在 Sema 复用的调用机上。
+
 ### observe
 
 地址值被读，但地址命名的存储没被触碰：比较、值形式的指针谓词（`is_null`／`is_non_null`／
