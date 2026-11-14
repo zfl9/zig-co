@@ -7,8 +7,8 @@
 // needs, so `h` runs and delivers before `g`'s setup runs, and `g` delivers before `f`'s setup. AIR
 // shows the three guards as three separate labels (8, 11 and 14 for `h`, `g` and `f` here), each
 // branching to the shared done exit, with the three setup sequences in evaluation order between
-// them. Spec §2.3 states the rule as "a consumer with several suspends is split iteratively, and
-// the evaluation order is preserved".
+// them: a consumer with several suspends is split iteratively, and the evaluation order is
+// preserved.
 //
 // That gives three distinct places for a cancel to land, and each cuts a different amount:
 //
