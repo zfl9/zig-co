@@ -8310,11 +8310,17 @@ fn analyzeSpills(
         // disagreeing -- never a program shape.
         alwaysAssert(emission_order.pos_of.contains(def), "a definition in the order list has no node", .{});
         const def_ty = view.typeOfIndex(def, ip);
-        // A definition with no runtime bits can never occupy a slot -- every reader names the
-        // type's one value on either side of a suspension -- so the placement event counts it
-        // nowhere. It stays in the walk below because a reader of a zero-width value still has to be
-        // pointed at that value (see `emitSpills`), which is a placement even though it costs no
-        // field.
+        // A definition with no runtime bits can never occupy a slot, so the placement event counts
+        // it nowhere. The reason is stronger than "no slot is worth spending": `Sema.resolveValue`
+        // answers the type's one possible value for any ref whose type has one, so every runtime
+        // consumer of a zero-width operand is folded away while the body is built and the definition
+        // reaches this walk with no users at all. No user means `crossesSuspend` is never asked and
+        // `needs_slot` stays false, so such a definition is never appended to `defs`.
+        //
+        // That is also what makes `emitSpills`'s zero-width arm unreachable rather than merely rare:
+        // a definition only enters `defs` through the `needs_slot` gate below, and a zero-width one
+        // cannot pass it. The arm stays as a guard, and
+        // `tests/spill-zerowidth-no-reader.zig` pins the shape that would have to appear first.
         if (try def_ty.hasRuntimeBitsSema(pt)) {
             total_count += 1;
             total_bytes += try def_ty.abiSizeSema(pt);
@@ -13522,12 +13528,20 @@ const ReadDelivery = union(enum) {
     single: ZeroWidthOrigin,
 };
 
-/// Which path delivered a zero-width value to its readers. Three paths can: a container (whose
-/// deliveries and reads name the type's one value), a spilled definition (the same, across the
-/// suspension the slot would have survived), and the zero-width walk over `zcall` results and
-/// `@yield` resume values (the instruction still drives or parks, only its value stops being
-/// storage). A call result with runtime bits and a resume value with runtime bits are absent on
-/// purpose: their placement hands `placeReads` a slot, so they never ask this question.
+/// Which path delivered a zero-width value to its readers. Three members, and only the first two
+/// occur today:
+///
+///   * a container -- its deliveries and reads name the type's one value, so it owns no slot;
+///   * the zero-width walk over `zcall` results and `@yield` resume values -- the instruction still
+///     drives its child or parks the task, only its value stops being storage;
+///   * a spilled definition, which is the unreachable one: `emitSpills` keeps the arm as a guard,
+///     but a definition reaches `SpillPlan.defs` only by having a reader that crosses a suspension,
+///     and a zero-width definition has no readers at all (see `analyzeSpills`). It stays in the enum
+///     because the arm that would report it still exists, and removing the name would make that arm
+///     the only place where the possibility is not written down.
+///
+/// A call result with runtime bits and a resume value with runtime bits are absent for a different
+/// reason: their placement hands `placeReads` a slot, so they never ask this question.
 const ZeroWidthOrigin = enum {
     container,
     spill,
@@ -14110,10 +14124,13 @@ const BodyPrologue = struct {
         // instructions that existed then; the material itself carries no cross-suspend operand.
         for (self.spill.defs.items) |def| {
             const def_ty = self.spill.ty_of.get(def).?;
-            // A value with no runtime bits has no state to park: every reader names the type's one
-            // value on either side of the suspend, and `SlotLayout` reserved no slot for it. The
-            // store/load pair a slot would cost is exactly the zero-width traffic no backend can
-            // lower.
+            // Unreachable, and kept as a guard. `SlotLayout` reserved no slot for a zero-width
+            // definition and `analyzeSpills` appends only definitions whose readers cross a
+            // suspension -- and a zero-width definition has no readers, because `Sema.resolveValue`
+            // folds every runtime consumer of one to the type's single value while the body is
+            // built. A shape that got here would mean a zero-width definition acquired a reader, so
+            // the store/load pair below is what it would cost; `spill_reads` names it in the
+            // failure origin if the value has no single value either.
             if (!def_ty.hasRuntimeBits(self.pt.zcu)) {
                 if ((try self.placeReads(def, def_ty, .{ .single = .spill })).failureOrNull()) |failure|
                     return .{ .failure = failure };

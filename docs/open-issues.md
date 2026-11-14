@@ -234,6 +234,13 @@ continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那�
    恰恰是错的，对其余三条也不足以解释机制。所以本条的正确处置不是加载体，而是**承认这是四个独立
    决策**，各自注释保留自己的理由。
 
+   **其中 spill 那条不是“形状罕见”，而是不可达**（已核，`tests/spill-zerowidth-no-reader.zig`
+   钉住）：`Sema.resolveValue` 对任何“只有一个可能值”的类型直接返回那个值，所以零宽操作数的每个
+   运行期消费者都在 body 构建时就被折叠掉，定义到达 `analyzeSpills` 时**没有任何 user**。没有
+   user ⇒ `crossesSuspend` 从不被问 ⇒ `needs_slot` 恒假 ⇒ 零宽定义永远不进 `SpillPlan.defs`。
+   `emitSpills` 的零宽分支因此不是“语料里没出现”，而是**进不去**；它作为守卫保留，注释按此写明。
+   验证方式是给该分支加硬 `abortCompilation` 后跑全语料 688 例全部通过——断言从未触发。
+
 2. ~~**`ReadShape` 的五个成员是第三份平行清单**~~ —— **已落地**（`3bc669c8`）。`ReadShape` 的
    五个成员里，`call_result_reads` 与 `yield_reads` **在类型上**就到不了它们命名的那条失败分支
    —— 两个调用点的 `slot_ptr` 声明为 `Air.Inst.Index`（非 optional），所以
