@@ -281,8 +281,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - **改 `src/z_lowering.zig`**：`./work/run-unit.sh`，再按关键词跑受影响的 `run-tests` 子集；
   主题收口时跑一次全量 `run-tests`、`run-reject`、`gates`。
 - **改放置判据或帧版式**：全量 `run-tests` + `run-reject` + `run-unit` + `gates`；收口前补
-  ReleaseSafe / ReleaseFast，并逐项对照 `alloc-placement`、`register-values`、`locals-placement`、
-  `frame-bytes` 的读数。
+  ReleaseSafe / ReleaseFast，并逐项对照 `alloc-placement`、`register-value-placement`、
+  `locals-placement`、`frame-bytes` 的读数。
 - **改 reason / 日志字段**：先跑 `log-schema` 与读该日志的门，再跑行为矩阵。
 - **报告水线**：写明模式、指纹与计数；未跑的模式不隐含通过。
 

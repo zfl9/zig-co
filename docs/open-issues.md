@@ -204,9 +204,10 @@ alloc 直接共用；`emitsNothing` 不一致只多付帧字节（已单独在�
 3. 四份 `live-across-suspend` 收成一个 helper（纯重构，schema 不变）。
 
 **已落地的前置**（帧组合并）：`frame.spills` 并入 `frame.locals`，`locals` 组按 `FrameSlotSource`
-记账，`spills-placement` 改为比率行 `register-values`（`total`／`spilled`／`spilled_bytes`），
-`off_frame` 这个伪放置消失。它不改放置判决、不改帧版式，只是让第 1 步的分区干净：家族总数里不再
-有一类“没有槽的放置”。
+记账，`spills-placement` 改为家族同形的 `register-value-placement`
+（`total`／`direct`／`frame`／`*_bytes`），`off_frame` 这个伪放置消失。它不改放置判决、不改帧版式，
+只是让第 1 步的分区干净：家族总数里不再有一类“没有槽的放置”，也不再有一类值既不进表又被隐式
+计入分母。
 
 **先决**：`emitsNothing` 过滤是否统一必须先定（上一条“方向要先定”）。它会决定统一后的 reader
 集合，先答再动结构，否则结构会把不一致固化进去。在账的 store 直投隐藏 use 组合同批处理更好：
@@ -215,10 +216,10 @@ per-operand 的判断一个落点。
 
 **验收**：全量语料里 `alloc-placement` / `call-result-placement` / `value-container-placement` /
 `resume-value-placement` / `loop-switch-placement` 逐字段与改前完全一致（结构改动不得改变任何
-计数），`locals-placement` 的 `frame` 增加量恰好等于 `register-values.spilled`，`frame-bytes` 的
-`locals` 增加量恰好等于 `register-values.spilled_bytes`，`total`／`align` 逐例不变；
+计数），`locals-placement` 的 `frame` 增加量恰好等于 `register-value-placement.frame`，`frame-bytes`
+的 `locals` 增加量恰好等于同一行的 `frame_bytes`，`total`／`align` 逐例不变；
 `run-tests` / `run-reject` / `run-unit` / `gates` 全绿；`perf-baseline.md` 不新增读数行。
-整理前后各留一份 `locals-placement` / `register-values` 的全量汇总用于逐字段对账。
+整理前后各留一份 `locals-placement` / `register-value-placement` 的全量汇总用于逐字段对账。
 
 **参考**：`docs/discussions/2026-11-13-placement-family-ownership.md` §1–§4；
 `docs/discussions/2026-11-04-placement-family.md`（家族分类与计数等式）；

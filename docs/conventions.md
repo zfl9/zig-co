@@ -666,9 +666,9 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`LocalAddress.decidePlacement`） | 用 `local` 兼指“局部变量的两个归宿”（哪个归宿要说清） |
 | `alloc` 局部进帧 | `promotion`（`LocalAddress.PromotionReason`、`local-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
 | 跨挂起值经帧槽传递 | `spill`（`analyzeSpills`、`SpillPlan`、`spill_reads`；一个寄存器值跨挂起停车）。协程 lowering 的原义，与 LLVM `coro.outside.frame` / GCC `coroutines.cc` 同源 | 把它当成一种 `placement` 取值（没槽的值不构成放置）；`ssa`（AIR 不是 SSA） |
-| 寄存器值的 spill 比率 | `register-values:`（`total` / `spilled` / `spilled_bytes`）；分母是**有运行期位**的寄存器值定义 | `register-values-placement`（分母里大量值根本没被放置）；`register_value` 作 placement 取值（那是“是什么”不是“放哪”） |
+| 寄存器值放置 | `register-value-placement:`（`total` / `direct` / `frame` / `*_bytes`；`direct` = 读者直接读产生它的指令，`frame` = 跨挂起停车在 `locals` 槽；没有 `stack`，与 `resume-value-placement` 同形）；分母是**有运行期位**的寄存器值定义 | `register-values`（比率形不是放置形，家族里其余五个都叫 `-placement`）；用 `spilled` 当档名（它是动作，档名要说放哪） |
 | 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var`、编译器生成的局部与被 spill 的寄存器值） | 与保住栈籍的 `local_stack` 混为一谈；另设 `spills` 帧组（同一类存储按“为什么进帧”分组，而版本是放置的属性不是版式的属性） |
-| 帧槽的来源 | `FrameSlotSource`（`alloc` / `call_result` / `resume_value` / `value_container` / `loop_switch` / `register_value`；一个槽一个来源，组内字段数 = 六者之和） | `Kind`／`Reason`（成员答的是“谁的存储”，不是“判据是什么”；判据名只有 `crosses_suspend`） |
+| 帧槽的来源 | `FrameSlotSource`（`alloc` / `call_result` / `resume_value` / `value_container` / `register_value`；一个槽一个来源，组内字段数 = 五者之和） | `Kind`／`Reason`（成员答的是“谁的存储”，不是“判据是什么”；判据名只有 `crosses_suspend`）；`loop_switch`（它的槽是 entry-zone alloca，即 `stack` 放置，永不进帧 ⇒ 放进来只会恒为 0） |
 | 帧内存储槽 | `slot`（`local_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`reportPlacementCounts`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）、`off_frame`（不是放置）；`location` 只指放置解析出的地址 |
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |

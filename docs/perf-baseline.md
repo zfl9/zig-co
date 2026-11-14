@@ -662,32 +662,47 @@ destination 在取消路径上仍然成立（与 `direct` 摇摆前的行为一�
 决定而放置跑在准入之后；该面登记在 `open-issues.md`。
 
 
-### 2.27 帧组收成一个 `locals` 组，spill 比率改报 `register-values`（2026-11-14，本机，Debug）
+### 2.27 帧组收成一个 `locals` 组，spill 事件改为家族同形的 `register-value-placement`（2026-11-14，本机，Debug）
 
 **口径**：全量 `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
 （685 例）；帧分解与 placement 汇总 `frame-bytes.py`（仪器与复现见 §1）。本项只改**记账**：`FrameLayout`
-的 `spills` 组并入 `locals`，`spills-placement` 事件改为 `register-values`，`off_frame` 这个伪放置
-消失。放置判据、字段的 append 顺序、帧版式、ABI 全部不动，所以帧字节逐例 Δ0 —— 这就是验收账。
+的 `spills` 组并入 `locals`，`spills-placement` 事件改为与另外五类同形的
+`register-value-placement`（`total` / `direct` / `frame` / `*_bytes`），`off_frame` 这个伪放置消失。
+放置判据、字段的 append 顺序、帧版式、ABI 全部不动，所以帧字节逐例 Δ0 —— 这就是验收账。
 
 | 量 | 读数 |
 |---|---|
 | 语料 / reject / 单测 / 门 | **685/685** Debug、**685/685** ReleaseSafe、**684/685** ReleaseFast（`resume-after-done-panics` safety-only，与既登记一致）／**100/100**／**84/84**／**42/42** |
 | 帧字节（全量 1,197 帧） | 组和 **13,030 B**、均帧 **14.1**、`padding` **3,849**、`locals` 组 **4,898** —— 与 §2.26 的 13,030 / 14.1 / 3,849 / （3,509 + 1,389）逐例相同。合并前的 `locals` 3,509 ＋ `spills` 1,389 ＝ 合并后的 `locals` 4,898 |
-| `locals-placement` | `total=1,323 frame=766 off_frame=557 frame_slots=766`。合并前是 `total=1,097 frame=540 off_frame=557`：`total` ＋226、`frame` ＋226，`off_frame` Δ0 —— 增加的正是被 spill 的寄存器值，它们从“没有槽”变成“有槽” |
-| `register-values` | `total=7,039 spilled=226 (3.2%) spilled_bytes=1,389`，1,193 个 body。分母比旧的 `spills-placement.total` 小，因为零宽定义不再计入（它们永远拿不到槽） |
+| `register-value-placement` | `total=7,039 direct=6,813 frame=226 direct_bytes=38,673 frame_bytes=1,389`，1,193 个 body。分母比旧的 `spills-placement.total` 小，因为零宽定义不再计入（它们永远拿不到槽） |
+| `locals-placement` | `total=8,136 direct=6,937 stack=433 frame=766 frame_slots=766`。合并前是 `total=1,323 direct=124 stack=433 frame=766 off_frame=557`：`total` ＋6,813、`direct` ＋6,813，其余三档 Δ0 |
 | `live-across-suspend` | `kind=` 的第四档由 `spill` 改名 `register_value`，计数不变（1 行 / 1 例） |
-| 对账 | `register-values.spilled`（226）与 `locals-placement.frame` 的增量为同一个数，`spilled_bytes`（1,389）与 `frame-bytes: locals=` 的增量为同一个数；`total`／`align` 逐例 Δ0。这是本项唯一的验收判据 |
+| 对账 | `locals-placement` 的每个字段都是成员的加和：`total` ＝ 六个 `total` 之和，`direct` ＝ 70 + 54 + 6,813，`stack` ＝ 104 + 208 + 99 + 22，`frame` ＝ 433 + 66 + 8 + 33 + 0 + 226；`register-value-placement.frame`（226）与 `frame-bytes: locals=` 的增量（1,389 B）分别是合并前后 `locals-placement.frame` 的增量和 `frame_bytes` 的增量；`total`／`align` 逐例 Δ0。这是本项唯一的验收判据 |
 
 **读法**：合并的理由不是省字节（Δ0），而是让“帧里有哪些槽”只有一个所有者。合并后
 `locals-placement.frame == frame_slots` 是构造上的等式 —— `frame` 数的是 `FrameLayout.local_sources`
 （一个槽一条 `FrameSlotSource`），`assertLayout` 钉死它等于组内字段数 —— 而不是两个数各算一遍再
 希望它们相等。代价是 `frame-bytes` 的分组不再能把“跨挂起停车花了多少字节”单独量出来，所以
-`register-values` 在末尾带上 `spilled_bytes` 补回这个读数。
+`register-value-placement` 的 `frame_bytes` 补回这个读数。
+
+`locals-placement.direct` 从 124 涨到 6,937 是本项最显眼的变化，它是**纠正而不是回归**：语料里
+96.8% 的寄存器值定义从来不跨挂起，读者直接读产生它的那条指令 —— 这本来就是 `direct`，与
+`call-result` / `resume-value` 的 `direct` 同一个意思。旧口径把这些值排除在表外，聚合因此少算了
+家族里最大的一类。想知道某一类的账读它自己那行；聚合的职责是反映实际数据，不是让比率好看。
+
+`direct_bytes` 远大于 `frame_bytes`（38,673 vs 1,389）是口径差异而不是错误：`*_bytes` 一直是
+“承载值的类型字节和”（流量），`frame_bytes` 是帧里那些槽的实际字节（驻留）。
+
+`FrameSlotSource` 只有五个成员：loop-switch 操作数的槽是 entry-zone alloca，也就是 `stack` 放置，
+永不进帧。为它留一个成员会让“组内字段数 = 各来源之和”多一个恒为 0 的项，与 `off_frame` 是同一个
+错误形状（一个不代表任何东西的计数），所以它不进词汇表。`loop-switch-placement: frame=` 仍照旧
+从 `total - stack` 推导打印（不是硬编码 0），回归时读数会自己动，只是不再假装背后有个来源。
 
 **钉子**：`frame layout numbers the slots in group order and reaches all four ranks`（四种组秩、
 `local_sources` 逐条对齐）、`frame layout assert accepts the empty-group shapes and the full rank
-order`（六个来源各一槽）、`frame layout accepts a repeated rank and refuses to move backwards`（同组
-多槽不移动组起点）；门 `log-schema`（`register-values` 进 `EVENTS`，`spills` / `off_frame` 退出
+order`（`@typeInfo(FrameSlotSource).@"enum".fields` 全枚举各一槽，增删成员而不补槽会失败）、
+`frame layout accepts a repeated rank and refuses to move backwards`（同组多槽不移动组起点）；
+门 `log-schema`（`register-value-placement` 进 `EVENTS`，`spills` / `off_frame` 退出
 `FIELD_KEYS`）、`live-across-suspend-reach`（`COUNT_KINDS` 改名）。
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
@@ -716,7 +731,7 @@ order`（六个来源各一槽）、`frame layout accepts a repeated rank and re
 | `6628696b` **spawn 展开审计改读跨挂起** ✓（`assertMatches` 的后半块问 `crossesSuspend` 而不是比段号；`EmissionOrder.seg_of` 的最后读者随之消失，整张表退役 ✓） | **12,426（Δ0 ✓）** | **10.8（Δ0 ✓）** | 未复跑（本项不动发射的指令数 ✓） | 未复跑（不改帧版式 ✓） | 逐组 Δ0 ✓（`pc` 1,147 ／ `params` 3,591 ／ `locals` 3,337 ／ `spills` 1,329 ／ `child` 3,022；`locals` 放置 frame 508；`spills` frame 218；promotion reasons `crosses_suspend` 362/207 ＋ `address_escape` 42/36）——这一块只决定要不要 abort、不发射任何指令 ✓；语料 **663/663**（Debug ＋ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-only）＋ reject **98/98** ＋ 单测 **76/76** ＋ 门 **40/40**；**可达性读数**：663 例里审计 **15 个**发生过展开的 body，展开新增指令读到的 off-frame 值 **0 个**（三个专门形状也是 0）⇒ 它是不可达后备，改判据不会让语料动一个字节 ✓，机制与普查见 `docs/discussions/2026-11-09-cfg-reachability-placement.md` §8 节点 4 |
 
 | `decce64a` **直投 store 也接受链接期固定的目的地址** ✓（`storeDestinationSurvivesResume` 多一支：`nav`（非 threadlocal）与 `uav`，以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影；拒绝 `int`／`comptime_field`／`arr_elem`／`comptime_alloc`） | **13,030**（组和，**Δ0** ✓） | **10.9**（均帧 14.1，**Δ0** ✓） | 未复跑（本项不减少发射指令：少一条 `alloca` + 一条 `load`，单形状从 57 行回到 54 行，优化后两者本来就被抹掉） | 未复跑（不改帧版式 ✓） | 语料 **685/685**（Debug）＋ reject **100/100** ＋ 单测 **84/84** ＋ 门 **42/42** ＋ probe **11/12**（已登记的零位 loop-switch 对照）；`call-result-placement` 全量 `direct=70 stack=208 frame=66`（对照 `69/209/66`）⇒ **恰好一例 stack→direct**；`locals-placement` `total=1,097 frame=540 off_frame=557` **Δ0**；`spills-placement` `total=9,084 frame=226` **Δ0**；padding 3,849 **Δ0**；两侧钉子 `zcall-store-delivery-{global,threadlocal}-target`，已反向验证（关掉该支 ⇒ 矩阵 6/6 仍绿、门变红）；详见 §2.26 |
-| 帧组收成 `locals` ＋ `register-values` 比率（§2.27） | **13,030（组和，Δ0 ✓）** | **10.9**（均帧 14.1，Δ0 ✓） | 未复跑（本项不动发射的指令数 ✓） | 未复跑（不改帧版式 ✓） | 记账项：`spills` 组并入 `locals`（合并后 `locals` 4,898 = 前 3,509 + 1,389），`frame-bytes` / `frame-padding` 少一列；`locals-placement` `total=1,323 frame=766 off_frame=557`（前 1,097 / 540 / 557），增量恰为 `register-values.spilled`（226）；`live-across-suspend` 第四档 `spill` → `register_value`；`total`／`align` 逐例 Δ0；语料 **685/685**（Debug）＋ **685/685**（ReleaseSafe）＋ **684/685**（ReleaseFast，`resume-after-done-panics` safety-only）＋ reject **100/100** ＋ 单测 **84/84** ＋ 门 **42/42**；详见 §2.27 |
+| 帧组收成 `locals` ＋ `register-value-placement`（§2.27） | **13,030（组和，Δ0 ✓）** | **10.9**（均帧 14.1，Δ0 ✓） | 未复跑（本项不动发射的指令数 ✓） | 未复跑（不改帧版式 ✓） | 记账项：`spills` 组并入 `locals`（合并后 `locals` 4,898 = 前 3,509 + 1,389），`frame-bytes` / `frame-padding` 少一列；`register-value-placement` `total=7,039 direct=6,813 frame=226`（旧口径只有 `spilled=226`）；`locals-placement` `total=8,136 direct=6,937 stack=433 frame=766`（前 1,323 / 124 / 433 / 766 —— `frame` 不动，`direct` 补齐了此前不在表里的 6,813 个就地读）；`FrameSlotSource` 五个成员（loop-switch 不进词汇表：它的槽是 entry-zone alloca）；`live-across-suspend` 第四档 `spill` → `register_value`；`total`／`align` 逐例 Δ0；语料 **685/685**（Debug）＋ **685/685**（ReleaseSafe）＋ **684/685**（ReleaseFast，`resume-after-done-panics` safety-only）＋ reject **100/100** ＋ 单测 **84/84** ＋ 门 **42/42**；详见 §2.27 |
 
 ## 4. 诚实边界 ✗
 

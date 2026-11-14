@@ -512,7 +512,8 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 | 提升理由 | `different_segment` 247/161、`loop_carried` 111/70、`address_escape` 42/36 | `crosses_suspend` 357/205、`address_escape` 42/36 |
 
 表里的 `spills` 列与 `spills-placement` 行是当日的读数口径，数字保持不动：`spills` 组今天已并入
-`locals` 组，`spills-placement` 事件今天叫 `register-values`（字段 `spilled` / `spilled_bytes`）。
+`locals` 组，`spills-placement` 事件今天叫 `register-value-placement`
+（字段 `direct` / `frame` / `*_bytes`）。
 读那时的逐组读数时，`locals + spills` 才是今天的一列。
 
 三点需要读对：

@@ -35,12 +35,17 @@ PADDING_RE = re.compile(
 PADDING_PARTS = (*GROUPS, "tail")
 LIVE_ACROSS_SUSPEND_RE = re.compile(r"live-across-suspend: kind=(\w+)")
 PROMOTION_RE = re.compile(r"local-promotion: reason=(\w+)")
-# The on-demand spill ratio. A register value whose uses all stay in its own segment never gets a
-# frame slot, so the gap between the two numbers is what the reachability test keeps in registers.
-SPILL_RE = re.compile(r"register-values: total=(\d+) spilled=(\d+) spilled_bytes=(\d+)")
-# The same question for the locals group: call results, containers, allocs, resume values, spilled
-# register values and loop-switch operands that asked for a slot against the ones that took a frame
-# slot. The gap is direct delivery or an entry-zone stack slot.
+# Register-value placement. A definition whose readers all share its segment keeps `direct` (the
+# consumer reads the instruction that produced it); only the ones the reachability test separates
+# from a read take a frame slot.
+REGISTER_VALUE_RE = re.compile(
+    r"register-value-placement: total=(\d+) direct=(\d+) frame=(\d+) "
+    r"direct_bytes=(\d+) frame_bytes=(\d+)"
+)
+# The same question for the locals group, in the order the lowering prints its own events: allocs,
+# call results, resume values, containers, loop-switch operands and spilled register values that
+# asked for a slot against the ones that took a frame slot. The gap is direct delivery or an
+# entry-zone stack slot.
 LOCALS_PLACEMENT_RE = re.compile(
     r"locals-placement: total=(\d+) direct=\d+ stack=\d+ frame=(\d+) "
     r"direct_bytes=\d+ stack_bytes=\d+ frame_bytes=(\d+) frame_slots=(\d+) "
@@ -73,11 +78,12 @@ def main() -> int:
     # shapes.
     live_across_suspend: dict[str, list[int]] = {}
     promoted: dict[str, list[int]] = {}
-    spill_total = 0
-    spill_slots = 0
-    spill_bytes = 0
-    spill_lines = 0
-    spill_cases = 0
+    register_value_total = 0
+    register_value_direct = 0
+    register_value_frame = 0
+    register_value_frame_bytes = 0
+    register_value_lines = 0
+    register_value_cases = 0
     local_total = 0
     placed_locals = 0
     local_lines = 0
@@ -88,7 +94,7 @@ def main() -> int:
     local_share: dict[int, int] = {}
     for path in sorted(log_dir.glob("t_*.c.log")):
         case_frames = 0
-        case_spills = 0
+        case_register_values = 0
         case_locals = 0
         file_live_across_suspend: set[str] = set()
         file_promoted: set[str] = set()
@@ -120,13 +126,15 @@ def main() -> int:
                 local_share[slots] = local_share.get(slots, 0) + 1
                 local_lines += 1
                 case_locals += 1
-            match = SPILL_RE.search(line)
+            match = REGISTER_VALUE_RE.search(line)
             if match is not None:
-                spill_total += int(match.group(1))
-                spill_slots += int(match.group(2))
-                spill_bytes += int(match.group(3))
-                spill_lines += 1
-                case_spills += 1
+                total, direct, frame, _direct_bytes, frame_bytes = map(int, match.groups())
+                register_value_total += total
+                register_value_direct += direct
+                register_value_frame += frame
+                register_value_frame_bytes += frame_bytes
+                register_value_lines += 1
+                case_register_values += 1
             match = PADDING_RE.search(line)
             if match is not None:
                 pad_values = [int(part) for part in match.groups()]
@@ -168,7 +176,7 @@ def main() -> int:
         for key in file_promoted:
             promoted[key][1] += 1
         cases += 1 if case_frames else 0
-        spill_cases += 1 if case_spills else 0
+        register_value_cases += 1 if case_register_values else 0
         local_cases += 1 if case_locals else 0
     if frames == 0:
         sys.exit(f"no frame lines in {log_dir} (rerun with --debug-log z_lowering)")
@@ -187,15 +195,15 @@ def main() -> int:
     if local_lines:
         if placed_locals > local_total:
             sys.exit(f"local counts: {placed_locals} slot(s) over {local_total} total value(s)")
-        off_frame = local_total - placed_locals
+        outside_frame = local_total - placed_locals
         share = 100 * placed_locals / local_total
-        print("\nlocals placement (call results, containers, allocs, resume values, spilled values, switch operands):")
+        print("\nlocals placement (allocs, call results, resume values, containers, switch operands, spilled values):")
         print(f"{'total':>12} {local_total:>8}")
         print(f"{'frame':>12} {placed_locals:>8} ({share:.1f}% of total)")
-        print(f"{'off frame':>12} {off_frame:>8} ({100 - share:.1f}%)")
+        print(f"{'direct+stack':>12} {outside_frame:>8} ({100 - share:.1f}%)")
         print(
             f"  over {local_lines} planned body(ies) in {local_cases} case(s); "
-            "the gap is the direct and stack placements"
+            "the split of the rest is in the per-kind `*-placement` lines"
         )
         if local_bytes != totals[GROUPS.index("locals")]:
             sys.exit(
@@ -208,16 +216,24 @@ def main() -> int:
         print(f"  bodies with 0 or 1 local slot: {at_most} of {local_lines} "
               f"({100 * at_most / local_lines:.1f}%) -- sharing cannot help them")
 
-    if spill_lines:
-        if spill_slots > spill_total:
-            sys.exit(f"register values: {spill_slots} slot(s) over {spill_total} total value(s)")
-        kept = spill_total - spill_slots
-        share = 100 * kept / spill_total
-        print("\nregister values (bodies that offered register-value definitions):")
-        print(f"{'total':>12} {spill_total:>8}")
-        print(f"{'spilled':>12} {spill_slots:>8} ({100 - share:.1f}% of total, {spill_bytes} B in frame slots)")
-        print(f"{'in register':>12} {kept:>8} ({share:.1f}%)")
-        print(f"  over {spill_lines} planned body(ies) in {spill_cases} case(s); a slot is one frame field")
+    if register_value_lines:
+        if register_value_frame > register_value_total:
+            sys.exit(
+                f"register values: {register_value_frame} frame slot(s) over "
+                f"{register_value_total} total definition(s)"
+            )
+        share = 100 * register_value_frame / register_value_total
+        print("\nregister value placement (bodies that offered register-value definitions):")
+        print(f"{'total':>12} {register_value_total:>8}")
+        print(f"{'direct':>12} {register_value_direct:>8} ({100 - share:.1f}%) -- reads its own instruction")
+        print(
+            f"{'frame':>12} {register_value_frame:>8} ({share:.1f}% of total, "
+            f"{register_value_frame_bytes} B in frame slots)"
+        )
+        print(
+            f"  over {register_value_lines} planned body(ies) in {register_value_cases} case(s); "
+            "a frame slot is one frame field, no `stack` member exists for this kind"
+        )
 
     if padding_frames:
         print(f"\npadding by following group ({padding_frames} frame(s) reported it):")

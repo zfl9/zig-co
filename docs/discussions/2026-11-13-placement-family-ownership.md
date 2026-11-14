@@ -36,7 +36,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 | 决策写在 | `SlotLayout.init` 一段匿名块（`switch (decidePlacement)`） | 同函数另一段（`call_result_slot_requests` 循环） | 同函数另一段 | 同函数另一段 | `analyzeSpills`（集合）+ `SlotLayout.init`（分配） |
 | 表的所有者 | `SlotLayout.local_stack` + `PlanTables.local_slot` | `SlotLayout`（stack）+ `PlanTables`（frame/target/dispatch/store_filled） | `SlotLayout`（stack）+ `PlanTables`（frame） | `SlotLayout`（direct）+ `PlanTables`（frame） | `SpillPlan`（两张都在会话里） |
 | 发射侧 | `Emitter.emitBody` 的 `contains` 跳过 + `rewriteStorage` 排序言重定向 | `Emitter.deliveryPtr` + `placeCallResultReads` | `Emitter.valueContainerPtr` + `placeContainerReads` | `emitYield` / `emitYieldResumeSave` / `placeYieldReads` / `payloadStatePointer` | `BodyPrologue.emitSpills`（store-at-def + load-at-use） |
-| 计数事件 | `alloc-placement` | `call-result-placement` | `value-container-placement` | `resume-value-placement` | `register-values`（比率，不是放置） |
+| 计数事件 | `alloc-placement` | `call-result-placement` | `value-container-placement` | `resume-value-placement` | `register-value-placement` |
 | 零宽规则 | **例外**：零宽仍占帧槽（地址可观察） | 无运行期位 → `zero_width_calls`，另走值路径 | 无运行期位 → 不进容器列表 | 无运行期位 → `zero_width_yields` | 不进 `total`：永无槽，进分母只让比率失真 |
 | `direct` 有无 | 无 | 有（`CallResultTarget` 四种投递形状 + `dispatch`） | 无 | 有（`.resuming` payload） | 无（没槽的值不构成放置） |
 | 失败通道 | `abortCompilation`（ICE，未落盘/缺状态） | `decodeAirFailure("call-site")` 一族 | `abortCompilation("container slot in neither…")` | `decodeAirFailure("yield-*")` 一族 | `decodeAirFailure("spill-type")` |
@@ -81,7 +81,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
    `u32` slot）混在 `SlotLayout`、`PlanTables`、`SpillPlan` 三个 struct 里。
 4. **零宽四条形状四种写法，理由分散。** 零宽 local 进帧（例外）；零宽 zcall / yield 走
    `placeZeroWidthReads` + `zero_width_*`；零宽容器被 `hasRuntimeBits` 跳过；零宽 spill 不进
-   `register-values.total`。每条理由都在各自注释里，没有一处集中说明“这四条为什么不同”。
+   `register-value-placement.total`。每条理由都在各自注释里，没有一处集中说明“这四条为什么不同”。
 5. **`emitsNothing` 过滤在五站点不一致**（已在 `docs/open-issues.md` 在账）：spill /
    `placeReads` / `readerIsEmitted` 问，两个 z 结果判据不问。后果是多付帧字节，不是错值。
 6. **`live-across-suspend: kind=…` 四个生产者各手写一份。** `local`（`:8658`）、`z_inst`
@@ -121,8 +121,8 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 槽分配顺序、`redirectUses`/`emitSpills` 的发射顺序。
 
 **已落地的第一步**（帧组合并，先于上面三步）：`frame.spills` 并入 `frame.locals`，`locals` 组按
-`FrameSlotSource` 记账，`spills-placement` 事件改为比率行 `register-values`
-（`total` / `spilled` / `spilled_bytes`），`off_frame` 这个伪放置消失。它不改变任何放置判决、也不
+`FrameSlotSource` 记账，`spills-placement` 改为家族同形的 `register-value-placement`
+（`total` / `direct` / `frame` / `*_bytes`），`off_frame` 这个伪放置消失。它不改变任何放置判决、也不
 改变帧版式（append 序列与字段编号逐例不变），只是让第 1 步的分区干净：家族总数里不再有一类
 “没有槽的放置”。
 
