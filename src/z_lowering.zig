@@ -7039,7 +7039,7 @@ const EmissionOrder = struct {
 /// an address the promotion decision followed, `z_inst` a call result, `container` a value container's
 /// slot, and `register_value` a spilled definition. All four are the same observation -- a read a
 /// position comparison calls same-segment but a loop carries around to execute after a suspension --
-/// so they share one helper (`reportBackEdge`) and differ only in the name they print.
+/// so they share one helper (`liveAcrossSuspend`) and differ only in the name they print.
 const LiveAcrossSuspendKind = enum {
     local,
     z_inst,
@@ -7051,22 +7051,27 @@ const LiveAcrossSuspendKind = enum {
     }
 };
 
-/// Record one read the graph separates from its anchor by a back edge, and report the crossings that
-/// need a frame slot. The four placement paths all ask the same question of the same graph, so they
-/// all come through here: a miss in one of them would be a value that silently stopped being counted,
-/// and a second copy of the `back_edge` test is where that divergence would start.
+/// Record one read the graph separates from its anchor by a back edge, and answer whether the read
+/// lies beyond a suspension at all. The four placement paths all ask the same question of the same
+/// graph, so they all come through here: a miss in one of them would be a value that silently stopped
+/// being counted, and a second copy of the `back_edge` test is where that divergence would start.
 ///
 /// `use_inst` is the read and `anchor` is the instruction whose storage has to reach it -- the
 /// definition for a local and a spilled value, the delivering instruction for a call result and a
-/// container. The return value is `crossing != .none`: the caller decides what a crossing costs, but
-/// none of them may disagree about what counts as one.
-fn reportBackEdge(
+/// container. The answer is `true` for every crossing, `unknown` included: the caller decides what a
+/// crossing costs, but none of them may disagree about what counts as one.
+///
+/// This is the placement family's entry point, not a general graph query. The event is part of the
+/// measurement of why a value left the stack, so a consumer that is not placing a value -- the
+/// `assertLocalPlacements` audit, the `isSameSegment` comparison -- asks `crossesSuspend` instead;
+/// recording the event there would count one decision twice.
+fn liveAcrossSuspend(
     graph: *SuspensionGraph,
     pos_of: *const InstTable,
     kind: LiveAcrossSuspendKind,
     anchor: Air.Inst.Index,
     use_inst: Air.Inst.Index,
-) SuspendCrossing {
+) bool {
     const crossing = graph.classifySuspendCrossing(pos_of, anchor, use_inst);
     // A back-edge crossing is the shape a position comparison cannot see: the read sits before the
     // suspension in emission order and the loop brings it around to run again after it. That is the
@@ -7077,7 +7082,7 @@ fn reportBackEdge(
             kind.token(), @intFromEnum(use_inst), @intFromEnum(anchor),
         });
     }
-    return crossing;
+    return crossing != .none;
 }
 
 /// Which suspend points stand between a definition and a read, and in which direction they lie. The
@@ -7295,6 +7300,12 @@ const SuspensionGraph = struct {
     /// available only after the resume, so its live range starts at the continuation. An instruction
     /// no body lists cannot be answered, and the answer is then a crossing: the conservative side
     /// costs frame bytes, while a missed crossing is a read of storage the suspension destroyed.
+    ///
+    /// The direction is the answer here. A caller that only asks whether the two sides are separated
+    /// asks `crossesSuspend`, and one that is a placement path and has to record the event asks
+    /// `liveAcrossSuspend`; both narrow this answer and neither adds a question of its own, which is
+    /// why the classification is written once, here. Reaching for this function directly means the
+    /// direction is what the caller needs; outside the unit tests, only the reporter does.
     fn classifySuspendCrossing(
         self: *SuspensionGraph,
         pos_of: *const InstTable,
@@ -7342,6 +7353,12 @@ const SuspensionGraph = struct {
 
     /// Whether a suspend point stands between a definition and a read of it: `true` when the read does
     /// not execute with the value, so the definition needs a frame slot.
+    ///
+    /// This is the pure form of the question: no event, no placement decision, `unknown` counted as a
+    /// crossing. It serves the consumers that must stay silent -- the audit in `assertLocalPlacements`,
+    /// the symmetric segment query `isSameSegment`, and the spill admission in `analyzeSpills`. A
+    /// placement path asks `liveAcrossSuspend` instead: the same question, plus the record of why the
+    /// value left the stack.
     fn crossesSuspend(
         self: *SuspensionGraph,
         pos_of: *const InstTable,
@@ -7356,24 +7373,24 @@ const SuspensionGraph = struct {
     /// by running again -- so no direction gets the exemption `classifySuspendCrossing` gives a
     /// definition's own suspend point, and the relation is symmetric.
     ///
-    /// Neither direction answers it alone. `.none` reports that no suspend point lies on any path
-    /// from one side to the other, and a segment is a set of instructions reachable from each other
-    /// along any execution -- so a pair one segment holds need only satisfy one direction, and which
-    /// one depends on how execution flows between them: an ordinary layout answers `a` to `b`, while
-    /// a pair the loop carries backwards answers `b` to `a`. The backward direction is also the one
-    /// that has to survive the reachability fallback: an instruction laid down before the other side
-    /// is outside its forward reach set, and that fallback reports `.back_edge`, which is not `.none`.
+    /// Neither direction answers it alone. The classifier reports `.none` exactly when no suspend point
+    /// lies on any path from one side to the other, and a segment is a set of instructions reachable
+    /// from each other along any execution -- so a pair one segment holds need only satisfy one
+    /// direction, and which one depends on how execution flows between them: an ordinary layout
+    /// answers `a` to `b`, while a pair the loop carries backwards answers `b` to `a`. The backward
+    /// direction is also the one that has to survive the reachability fallback: an instruction laid
+    /// down before the other side is outside its forward reach set, and that fallback counts as a
+    /// crossing.
     ///
-    /// Short-circuit order: `a` to `b` is classified first, and the reverse only when the first found
-    /// a crossing.
+    /// Short-circuit order: the `a`-to-`b` direction is asked first, and the reverse only when it
+    /// crosses.
     fn isSameSegment(
         self: *SuspensionGraph,
         pos_of: *const InstTable,
         a: Air.Inst.Index,
         b: Air.Inst.Index,
     ) bool {
-        return self.classifySuspendCrossing(pos_of, a, b) == .none or
-            self.classifySuspendCrossing(pos_of, b, a) == .none;
+        return !self.crossesSuspend(pos_of, a, b) or !self.crossesSuspend(pos_of, b, a);
     }
 
     /// The node a live range starting at `node` becomes available at: a suspend point delivers its
@@ -8915,11 +8932,11 @@ const LocalAddress = struct {
             }
         }
 
-        /// Note the placement verdict for one storage access. The local's storage is established where
-        /// the allocation runs, and an allocation that runs again -- a loop body re-executing it -- gives
-        /// its own fresh storage, which is why the graph query starts there and cuts every path that comes
-        /// back through it.
-        fn noteSegmentUse(self: *Flow, use_inst: Air.Inst.Index) void {
+        /// Note the `crosses_suspend` verdict for one storage access, when the graph separates the use
+        /// from the allocation. The local's storage is established where the allocation runs, and an
+        /// allocation that runs again -- a loop body re-executing it -- gives its own fresh storage,
+        /// which is why the graph query starts there and cuts every path that comes back through it.
+        fn noteCrossesSuspend(self: *Flow, use_inst: Air.Inst.Index) void {
             // Every caller hands in an instruction the recording laid down: the order list itself, or a
             // reader the users index reported (that index only holds laid-down users). A miss means the
             // body collection and the recording disagree, which is an internal invariant break, not a shape
@@ -8929,14 +8946,8 @@ const LocalAddress = struct {
                     @intFromEnum(use_inst),
                 });
             }
-            const crossing = reportBackEdge(
-                self.graph,
-                &self.emission_order.pos_of,
-                .local,
-                self.local_inst,
-                use_inst,
-            );
-            if (crossing != .none) self.note(.crosses_suspend, use_inst);
+            if (liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .local, self.local_inst, use_inst))
+                self.note(.crosses_suspend, use_inst);
         }
 
         fn merge(self: *Flow, result: Air.Inst.Index, state: State) Zcu.SemaError!void {
@@ -9212,13 +9223,13 @@ const LocalAddress = struct {
                         // behind the address, the address bits, or a sibling field of the aggregate
                         // that carries it -- so all four ask the segment question. A borrow asks it
                         // too: it ends with the synchronous step that lent the address.
-                        .access, .borrow, .observe, .carrier_field => self.noteSegmentUse(user),
+                        .access, .borrow, .observe, .carrier_field => self.noteCrossesSuspend(user),
                         // A derivation in a later segment observes the local's address after the
                         // segment that declared it ended. That is the zero-width address-stability
                         // case (`@intFromPtr(&e)` after a yield) as well as an ordinary pointer
                         // derivation; a derivation in the same segment only propagates state.
                         .derive => |derive| {
-                            self.noteSegmentUse(user);
+                            self.noteCrossesSuspend(user);
                             try self.merge(derive.target orelse user, derive.state);
                         },
                     }
@@ -9385,8 +9396,7 @@ fn zInstResultReadsStayInSegment(
         // that share that segment never see a suspension between the two. A read a loop carries back
         // does, even though it is written down in this same segment: the z instruction's own earlier
         // execution is what wrote the slot the read finds.
-        const crossing = reportBackEdge(graph, &emission_order.pos_of, .z_inst, z_inst, user);
-        if (crossing != .none) return false;
+        if (liveAcrossSuspend(graph, &emission_order.pos_of, .z_inst, z_inst, user)) return false;
     }
     return true;
 }
@@ -9501,8 +9511,7 @@ fn valueContainerReadsStayInSegment(
     }
     for (deliveries.items) |delivery| {
         for (reads.items) |read| {
-            const crossing = reportBackEdge(graph, &emission_order.pos_of, .container, delivery, read);
-            if (crossing != .none) return false;
+            if (liveAcrossSuspend(graph, &emission_order.pos_of, .container, delivery, read)) return false;
         }
     }
     // A container no delivery writes has no segment this pass can anchor on, so its reads are compared
@@ -11901,9 +11910,9 @@ fn assertLocalPlacements(
                     "a stack local is used by an escaping tag: local_inst={d} use={d} tag={s}",
                     .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tag) },
                 );
-                if (graph.classifySuspendCrossing(&emission_order.pos_of, operand, inst) != .none) abortCompilation(
+                if (graph.crossesSuspend(&emission_order.pos_of, operand, inst)) abortCompilation(
                     "a stack local is used in a later segment: local_inst={d} use={d} tag={s}",
-                    .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tagOf(sema, inst)) },
+                    .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tag) },
                 );
                 continue;
             }
@@ -14335,14 +14344,7 @@ const BodyPrologue = struct {
                 // A record the emitter lays no instruction down for takes no load, and `analyzeSpills`
                 // derived the set without it; `placeReads` skips the same set.
                 if (emitsNothing(tagOf(self.sema, user))) continue;
-                const crossing = reportBackEdge(
-                    self.graph,
-                    &self.emission_order.pos_of,
-                    .register_value,
-                    def,
-                    user,
-                );
-                if (crossing == .none) continue;
+                if (!liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user)) continue;
                 if ((try self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr)).failureOrNull()) |failure| {
                     log.debug("spill-rewrite: use_inst={d}", .{@intFromEnum(user)});
                     return .{ .failure = failure };

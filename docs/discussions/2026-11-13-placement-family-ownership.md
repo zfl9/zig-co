@@ -57,7 +57,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 * **一张 def-use 图**：`buildUsersIndex` 建 `UsersIndex`（操作数反向边）；走不出来的指令与
   `missed_refs` 在放置前拒绝整个 body。容器另需 `EmissionOrder.branches_of` 补投递边——
   `UsersIndex` 看不见 `br → block_inst` 这条目标边，这是投递与读的语义差，不是缺陷。
-* **一条判据**：`classifySuspendCrossing`。`local`（`Flow.noteSegmentUse`）、`z_inst`
+* **一条判据**：`classifySuspendCrossing`。`local`（`Flow.noteCrossesSuspend`）、`z_inst`
   （`zInstResultReadsStayInSegment`）、`container`（`valueContainerReadsStayInSegment`，
   无投递时退 `isSameSegment`）、`spill`（`analyzeSpills` / `emitSpills`）四个调用点；
   `FrameSignature.assertMatches` 在 spawn 展开后用同一个查询复验 off-frame 值。
@@ -93,8 +93,8 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
    前提（容器没有投递写入），代码却没写成条件，于是在有投递的容器上也跑，并用 `reads.items[0]`
    这个任意读当锚覆盖投递的答案。加守卫后全语料逐字段 Δ0。
 6. ~~**`live-across-suspend: kind=…` 四个生产者各手写一份。**~~ —— **已落地**（`233c8e1b`）。
-   `reportBackEdge` 是唯一的 reporter，四种 kind 走同一次 `back_edge` 判断与同一条日志，`local`
-   那份也不再嵌在 `noteSegmentUse` 里。
+   `liveAcrossSuspend` 是唯一的 reporter，四种 kind 走同一次 `back_edge` 判断与同一条日志，`local`
+   那份也不再嵌在 `noteCrossesSuspend` 里。
 7. ~~**`ReadShape` 枚举泄漏了同一份家族清单的一部分。**~~ —— **已落地**（`3bc669c8`）。`ReadShape`
    已由 `ReadDelivery` 取代：它按类型区分“有槽 / 无槽”，`ZeroWidthOrigin` 只剩两个来源
    （`container` / `z_inst`，token `container-reads` / `zero-width-reads`）。
@@ -141,7 +141,7 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 
    `loopSwitch` 与 `registerValue` 故意没有决策函数：前者无条件 stack，后者是 `SpillPlan` 的答案
    而不是这里要问的问题；给它们各写一个空函数会声称“这条路在决策”。
-3. **四份 `live-across-suspend` 收成一个 helper** —— **已落地**。`reportBackEdge` 收
+3. **四份 `live-across-suspend` 收成一个 helper** —— **已落地**。`liveAcrossSuspend` 收
    `LiveAcrossSuspendKind`（`local` / `z_inst` / `container` / `register_value`，闭集），四个生产者
    各传一个 tag。原来四份 `classifySuspendCrossing` + `back_edge` + log 的复制，漏一份就是一处
    静默停止计数的读数，而第五种拼写无从与打字错误区分。

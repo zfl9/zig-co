@@ -241,7 +241,7 @@ classifySuspendCrossing(d, u) =
 | 值级 spill（`analyzeSpills` / `emitSpills`） | 定义指令 | user 表里的读 | 两处必须同一判定，否则漏改一条读 |
 | z 指令槽（`zInstResultReadsStayInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
 | 容器槽（`valueContainerReadsStayInSegment`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
-| alloc 局部（`LocalAddress.Flow.noteSegmentUse`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
+| alloc 局部（`LocalAddress.Flow.noteCrossesSuspend`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
 | resume 值 | `@yield` | 直接操作数里的读 | 与 z 指令槽同一个函数 |
 
 投递面锚在投递上而不是容器指令上：容器指令是“站在 body 前面”的头部，它从不写槽；而**读**做锚
@@ -496,7 +496,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 | # | 组件 | 结论 |
 |---|---|---|
 | 1 | CFG 可达性（层 1） | **取代**静态段号判据与 `loop_carried`；`EmissionOrder` 的 `pos_of` 与 body tree 保留 |
-| 2 | `LocalAddress.Flow` 地址闭包（`LocalAddress.State` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `noteSegmentUse` 的段子句换成层 1 的裁决 |
+| 2 | `LocalAddress.Flow` 地址闭包（`LocalAddress.State` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `noteCrossesSuspend` 的段子句换成层 1 的裁决 |
 | 3 | `alloc` 的 escape 收窄 | **只收窄 B 类**（`br`/dispatch/try 的 CFG 边投递），A 类保持 fail-closed |
 
 一个近似、五个所有者收敛成「一张 def-use 图 + 一条共存判据 + 一个捕获上界」。

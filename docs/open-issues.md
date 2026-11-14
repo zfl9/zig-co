@@ -89,7 +89,8 @@ continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那�
 * `ValuePlacementDecision`（`callResult` / `valueContainer` / `resumeValue`）各返回一个
   `ValuePlacement`，`SlotLayout.init` 从“两张表的组合”变成 `switch` 一个答案。决策函数只读表、不写表：
   答案由调用方记到那条路径自己的表里。
-* `reportBackEdge` + 闭集 `LiveAcrossSuspendKind`，四个生产者收敛成一处。
+* `liveAcrossSuspend` + 闭集 `LiveAcrossSuspendKind`，四个生产者收敛成一处；返回值就是“是否跨越”
+  这一个布尔（`unknown` 也算跨越），reporter 不再把 `SuspendCrossing` 交给调用方去各自解释。
 
 **验收**：全语料 674 例在六个 `*-placement`、`live-across-suspend`、`frame-bytes`、
 `frame-padding` 上逐字段 Δ0。后两行是第 2 步的判据：决策对象一旦改动 append 顺序，即便计数仍
@@ -135,10 +136,10 @@ continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `bd5c7bcd20135c600c5bc33e43d3eee37de1aa16aa820d3e972c8f1a9b6c5b13`
+指纹 `ab6ee0ff044f079881b7b9da77d4f48679537adf6f094a75a096dcf189338acb`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 4m23s）；`./work/run-tests.sh`
+本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m38s）；`./work/run-tests.sh`
 Debug **688/688 PASS**（批量 unit）；`./work/run-unit.sh z_lowering` **37/37**；
 `./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **43/43 pass / 0 red / 0 skip**；
 `./work/run-probe.sh` **11/12**（唯一 CRASH 是 `tests-probe/void-switch-plain.zig`：零位

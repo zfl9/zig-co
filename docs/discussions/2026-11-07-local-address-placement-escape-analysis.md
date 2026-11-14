@@ -97,8 +97,8 @@ const State = enum {
 **site** 而不属于 tag：表里四个 `.call*` 一律 `.escape`（只有 tag 时唯一安全的答案），`classify`
 在查表之前用 `LocalAddress.SpawnFirstCalls` 把 `@spawn` 首驱判成 `.borrow`。逐 tag 表对同一个
 需要状态的 tag 没有答案（缺 arm）是内部不变量，`abortCompilation` 报 ICE。`solve()` 对 `access`、`borrow`、`observe` 与 `carrier_field` 调
-`noteSegmentUse`（`SuspensionGraph.classifySuspendCrossing`），对
-`derive` 调 `noteSegmentUse` 后把状态 `merge` 到目标（`derive` 这一支带着状态与目标指令）；`merge` 用显式 `LocalAddress.joinState` 合并，
+`noteCrossesSuspend`（`SuspensionGraph.classifySuspendCrossing`），对
+`derive` 调 `noteCrossesSuspend` 后把状态 `merge` 到目标（`derive` 这一支带着状态与目标指令）；`merge` 用显式 `LocalAddress.joinState` 合并，
 cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲突：值可能两种形状都成立，记
 `address_escape`（放置理由的词表不变），并由 `local-state-join` 事件点名实际原因。
 表里未列出的 tag 一律 `escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked)`）是分析
@@ -140,7 +140,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 地址值被读，但地址命名的存储没被触碰：比较、值形式的指针谓词（`is_null`／`is_non_null`／
 `is_err`／`is_non_err`，tag 在寄存器里）、`prefetch`。它们不写任何存储、也不派生新值；但读的是
 那份在声明段建立的值，跨 segment 读到的不再同一份，所以它们和真实访问一样过 segment 判据
-（`noteSegmentUse`），跨段就进帧。
+（`noteCrossesSuspend`），跨段就进帧。
 
 比较要按 **tag 拼写**而不是按形状枚举：`cmp_*` 的严格与 `_optimized` 是不同 AIR tag
 （`Air.Inst.Tag.fromCmpOp` 按 float mode 选，与操作数类型无关），标量与向量也是不同 tag
@@ -326,7 +326,7 @@ while (round < 4) : (round += 1) {
 保持变体逻辑集中在 `src/z_lowering.zig`，不新增上游文件、不改 `FrameLayout`：
 
 * `LocalAddress.Flow`：状态表、worklist、`fired` 与
-  `first_reason`，以及 `solve`/`noteSegmentUse`/`merge`/`classify`/`trackedOperandState`；
+  `first_reason`，以及 `solve`/`noteCrossesSuspend`/`merge`/`classify`/`trackedOperandState`；
   `LocalAddress.useRole` 的角色表与 `LocalAddress.joinState` 的显式合并各自独立，spawn 首驱集合由共享的
   `SpawnFirstCalls` 解码一次传入。
 * `LocalAddress.decidePlacement`：由 `LocalAddress.Flow` 给出 `LocalAddress.Placement`（`.stack` 留栈，
@@ -395,7 +395,7 @@ while (round < 4) : (round += 1) {
 ## 源码锚点
 
 * `src/z_lowering.zig`：`LocalAddress.decidePlacement`、`LocalAddress.Placement`、`LocalAddress.Flow`
-  （`LocalAddress.State`、`LocalAddress.useRole`、`LocalAddress.joinState`、`classify`、`noteSegmentUse`、`merge`、
+  （`LocalAddress.State`、`LocalAddress.useRole`、`LocalAddress.joinState`、`classify`、`noteCrossesSuspend`、`merge`、
   `trackedOperandState`）、`SpawnFirstCalls`、`assertLocalPlacements`、`LocalAddress.PromotionReason`、
   `SuspensionGraph.classifySuspendCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
   `SlotLayout.init`、`reportPlacementCounts`。
