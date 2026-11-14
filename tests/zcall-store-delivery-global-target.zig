@@ -9,8 +9,16 @@
 //
 // The lowering log for this shape is `call-result-placement: total=1 direct=1`, and the count line
 // is the observable rather than the value: a rule that demoted this shape would still store 42 into
-// the caller-side slot and copy it afterwards, so the value alone cannot tell the two answers apart.
-// The pin lives in `check-placement-reach.py`.
+// the caller-side slot and copy it afterwards, so the completed path's value alone cannot tell the
+// two answers apart. The pin there lives in `check-placement-reach.py`.
+//
+// A cancel at the site cannot take the write back, and there is nothing to take back: `direct` hands
+// the child `&g` itself, so the child's own return is the store. The cancel arm cuts the tail after
+// the site, never a frame and never a write already made -- the rule
+// `tests/cancel-cleanup-reads-result-location.zig` pins for a frame-slot destination, here on a
+// link-time constant one. That phase is the second observable, and the only value assertion that
+// separates the two answers: a demoted shape would copy its slot into `g` after the guard, and the
+// cut would leave `g` at 0.
 //
 // Contrast `tests/zcall-store-delivery-derived-index.zig` and `...-derived-field.zig`, whose
 // destinations are pointer *instructions* laid down before the suspension: those stay `direct=0
@@ -38,9 +46,23 @@ zfn store_global() u32 {
 
 pub fn main() !void {
     var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    const t = try @spawn(gpa.allocator(), store_global, .{});
-    while (t.state == .yielded) @resume(t, .{});
-    if (t.state != .done) return error.NotDone;
-    if (t.state.done != 42) return error.BadResult;
-    if (g != 42) return error.BadStore;
+    {
+        const t = try @spawn(gpa.allocator(), store_global, .{});
+        while (t.state == .yielded) @resume(t, .{});
+        if (t.state != .done) return error.NotDone;
+        if (t.state.done != 42) return error.BadResult;
+        if (g != 42) return error.BadStore;
+    }
+    // The site is parked inside `idx` when the cancel arrives, so `idx` still takes its return, and
+    // that return is the delivery. The caller never reaches the guard's cancel arm with a store of
+    // its own to skip.
+    g = 0;
+    {
+        const t = try @spawn(gpa.allocator(), store_global, .{});
+        if (t.state != .yielded) return error.WantParked;
+        @cancel(t, .{});
+        while (t.state == .yielded) @resume(t, .{});
+        if (t.state != .canceled) return error.WantCanceled;
+        if (g != 42) return error.CanceledStoreLost;
+    }
 }
