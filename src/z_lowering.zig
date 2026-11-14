@@ -9179,6 +9179,11 @@ fn zInstResultReadsStayInSegment(
     var users = emission_order.users.usersCursor(z_inst);
     while (users.next()) |user| {
         if (user == z_inst) continue;
+        // A record the emitter lays no instruction down for reads nothing, so it cannot move the
+        // value out of the segment that delivers it. Asking the same set here that `analyzeSpills`
+        // and `placeReads` ask keeps the five placement sites agreeing on what a reader is: a value
+        // held in the frame for a dropped record would take a slot no emitted instruction reads.
+        if (emitsNothing(tagOf(emission_order.sema, user))) continue;
         // The result is delivered by the segment that resumes past the z instruction, and the reads
         // that share that segment never see a suspension between the two. A read a loop carries back
         // does, even though it is written down in this same segment: the z instruction's own earlier
@@ -9271,6 +9276,9 @@ fn valueContainerReadsStayInSegment(
     var users = emission_order.users.usersCursor(container_inst);
     while (users.next()) |user| {
         if (user == container_inst) continue;
+        // Same filter, same reason as `zInstResultReadsStayInSegment`: a dropped record is not a
+        // reader the slot exists for.
+        if (emitsNothing(tagOf(sema, user))) continue;
         try reads.append(gpa, user);
     }
     // The target index is the delivery side: writing the container's slot by branching to it is not
@@ -9312,8 +9320,11 @@ fn valueContainerReadsStayInSegment(
     }
     // A container no delivery writes has no segment this pass can anchor on, so its reads are compared
     // with each other: the segment a read executes in has to be the segment the value exists in,
-    // whoever wrote it.
-    if (reads.items.len > 1) {
+    // whoever wrote it. Only that shape takes this arm. A container that does have deliveries has had
+    // every delivery/read pair answered above, which is the whole question -- running this comparison
+    // as well would re-anchor on `reads.items[0]`, an arbitrary read with no claim to represent the
+    // segment the value lives in, and its answer would then overrule the one the deliveries gave.
+    if (deliveries.items.len == 0 and reads.items.len > 1) {
         for (reads.items[1..]) |read| {
             if (!graph.isSameSegment(&emission_order.pos_of, reads.items[0], read)) return false;
         }
