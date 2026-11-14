@@ -14,7 +14,7 @@
 // moves for them, and a section may be split or merged by editing banners alone.
 //   AIR reader, setters and rejection gates
 //   Pass entry, frame layout and prologue
-//   Child call and union helpers
+//   Child frame helpers
 //   Call site decoding (CallSite)
 //   Operand walker: find, replace, check
 //   Self-verification asserts
@@ -2477,25 +2477,7 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
     }
 }
 
-// ==== Child call and union helpers ====
-
-/// Append the child's call: the callee plus the hidden triple. A lowered zfn takes no user
-/// arguments -- the caller wrote them into the child frame's parameter section and the callee's
-/// prologue reads them back -- so the argument list is the ABI's three pointers and nothing more.
-///
-/// The count comes from the list, not from a second `z_hidden_param_count` beside it: `appendCall`
-/// writes `args_len` from the same slice it copies, so the payload cannot declare one word more or
-/// fewer than it holds. The triple's cardinality is proved against the task head's entry signature
-/// in `TaskHead.resolve`, which is where the ABI is described.
-fn appendChildCallInst(
-    writer: *AirWriter,
-    callee: Air.Inst.Ref,
-    task_arg_ref: Air.Inst.Ref,
-    child_frame_ref: Air.Inst.Ref,
-    result_arg_ref: Air.Inst.Ref,
-) Zcu.SemaError!Air.Inst.Index {
-    return writer.appendCall(callee, &.{ task_arg_ref, child_frame_ref, result_arg_ref });
-}
+// ==== Child frame helpers ====
 
 /// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
 /// earlier candidate so the choice stays independent of visit order. Alignment is not decided here --
@@ -5836,8 +5818,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     // carrier only supplied the callee and the user arguments the frame stores above consumed. Its
     // body position is reused below, so the call still runs after every argument store and before
     // the state branch; the entry bitcast comes from the head, which keeps the call direct.
-    const erased_call_inst = try appendChildCallInst(
-        &writer,
+    const erased_call_inst = try writer.appendChildCall(
         head.entry_val_inst.toRef(),
         head.task_inst.toRef(),
         frame.erased_ptr.toRef(),
@@ -6285,6 +6266,24 @@ const AirWriter = struct {
             .operand = callee,
             .payload = call_payload,
         } } });
+    }
+
+    /// Append the child's call: the callee plus the hidden triple. A lowered zfn takes no user
+    /// arguments -- the caller wrote them into the child frame's parameter section and the callee's
+    /// prologue reads them back -- so the argument list is the ABI's three pointers and nothing more.
+    ///
+    /// The count comes from the list, not from a second `z_hidden_param_count` beside it: `appendCall`
+    /// writes `args_len` from the same slice it copies, so the payload cannot declare one word more
+    /// or fewer than it holds. The triple's cardinality is proved against the task head's entry
+    /// signature in `TaskHead.resolve`, which is where the ABI is described.
+    fn appendChildCall(
+        writer: *AirWriter,
+        callee: Air.Inst.Ref,
+        task_arg_ref: Air.Inst.Ref,
+        child_frame_ref: Air.Inst.Ref,
+        result_arg_ref: Air.Inst.Ref,
+    ) Zcu.SemaError!Air.Inst.Index {
+        return writer.appendCall(callee, &.{ task_arg_ref, child_frame_ref, result_arg_ref });
     }
 
     fn appendBitcast(writer: *AirWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
@@ -10628,8 +10627,7 @@ const Emitter = struct {
             Air.internedToRef(entry_ty.toIntern()),
             site.callee_ref,
         );
-        const call = try appendChildCallInst(
-            &self.writer,
+        const call = try self.writer.appendChildCall(
             erased_callee.toRef(),
             self.task_arg_ref,
             child_any.toRef(),

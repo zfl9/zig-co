@@ -74,7 +74,7 @@ pub fn zAbiHiddenStart(is_zfn: bool, count: u32) u32 {
 | `airArg`（callee 侧取值） | `z_total_args`（AIR `.arg` 条数） | user 前缀的 `.arg` 返回 `undef` |
 
 **调用点不在这张表里**。`emitChildCall` / spawn 展开先把 callee 擦成 `Task.entry` 的三参类型，
-再由 `appendChildCallInst` / `emitDriveCall` 发 call；`airCall` 看到的 `fn_info` 是普通函数，
+再由 `AirWriter.appendChildCall` / `emitDriveCall` 发 call；`airCall` 看到的 `fn_info` 是普通函数，
 `zAbiHiddenStart` 返回 0，参数列表自然就是三个隐藏指针。
 换句话说：原型侧靠 `iterateParamTypes` 跳过用户前缀，调用侧靠“callee 已被擦成 entry 类型”
 得到同一结果，两条路不会在同一个列表上重复减 3。
@@ -126,7 +126,7 @@ slot_pos += 1
 参数 `store` 在 continuation label **之前**完成。
 
 label 之后重新从父帧派生 child 指针并 bitcast 到 callee 帧型，是因为 resume 边从 label
-进入，label 之前 `setup_ptr` 的定义不支配它。但**参数不再 reload**：`appendChildCallInst` 发出的
+进入，label 之前 `setup_ptr` 的定义不支配它。但**参数不再 reload**：`AirWriter.appendChildCall` 发出的
 call 只带隐藏三元组，用户参数已经在前面的 store 里。`tests/zcall-param-frame-transfer.zig`
 与门 `zcall-frame-transfer` 同时钉住两半：callee 从自己的帧读参数，caller 不通过交给 call 的
 child frame 指针重新 load。
@@ -178,7 +178,7 @@ preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边
 2. **pass 的站点记录**：`decodeCallSite` / `SpawnSite.decode` 只从 inner call 的前缀读用户实参，
    配对 callee 的 `param_types[0 .. len - 3]`；末尾三个占位直接忽略。
 
-真正发射的 call 由 `appendChildCallInst` / `emitDriveCall` 生成，`args_len = 3`，
+真正发射的 call 由 `AirWriter.appendChildCall` / `emitDriveCall` 生成，`args_len = 3`，
 内容就是 `(task, frame, result)`。`ParamTypeIterator.nextCall` 看到的 callee 也已经是
 擦除后的 entry 类型。因此不存在“参数寄存器槽位浪费”，也没有“先物化再删除”的阶段。
 
@@ -238,7 +238,7 @@ preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边
 | 原型 / 调试类型 | `iterateParamTypes`；`lowerDebugType` 的 `.@"fn"` |
 | callee 侧 `undef` | `airArg` |
 | 站点写槽 | `emitSpawnFrame`、`emitChildCall`、`paramNeedsSlot` |
-| 发射的 call | `appendChildCallInst`、`emitDriveCall` |
+| 发射的 call | `AirWriter.appendChildCall`、`emitDriveCall` |
 | callee 读槽与改写 | `BodyPrologue.rewriteStorage`、`emitParamFieldPtr`、`redirectUses` |
 | 版式 / 序列断言 | `splitBodyParams`、`assertParamSlotSequence`、`assertFramePrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
 | entry 类型 | `TaskHead.resolve` |

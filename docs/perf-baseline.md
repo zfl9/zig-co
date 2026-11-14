@@ -298,7 +298,7 @@ D 的 IR 读数：
 `%9 = load ptr`（`%2` 所指 frame 的 `out` 槽）→ `store i32 7, ptr %9`，user 参数不在实参表里。
 **读法**：C 的 carrier 在 codegen 侧同样跳过 user 实参（`iterateParamTypes`），所以 D 不是机器 ABI 改动，
 IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首驱与 direct `zcall` 共用
-`appendChildCallInst` 的三参形状。carrier 仍留在 AIR 表里作为 orphan（与 source `zcall` 被剪掉的 inner call
+`AirWriter.appendChildCall` 的三参形状。carrier 仍留在 AIR 表里作为 orphan（与 source `zcall` 被剪掉的 inner call
 同形），因此 AIR 表新增 1 条 erased call + 3 个实参词，**不是体积收益**；emitted body 的 call 指令数 Δ0。
 
 ### 2.14 全量语料：帧分解 ＋ 每任务请求字节（2026-11-05，本机 WSL2，Debug）
