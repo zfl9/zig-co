@@ -1689,8 +1689,11 @@ const FrameLayout = struct {
         // The child zone is the last group, so it starts right after the locals when they are
         // present, and right after the params when they are not.
         if (self.has_child) {
-            const previous_end = if (self.has_locals) self.local_start + 1 else after_params;
-            alwaysAssert(self.child_start >= previous_end, "frame layout child overlaps the group before it", .{});
+            // The child's start *is* the locals group's end when both exist, so overlap cannot be
+            // spelled as an interval comparison: what is left to prove is that the group is not
+            // empty, i.e. that the child does not land on the group's first slot.
+            const min_child_start = if (self.has_locals) self.local_start + 1 else after_params;
+            alwaysAssert(self.child_start >= min_child_start, "frame layout child slot lands on the locals group", .{});
             alwaysAssert(self.child_start < len, "frame layout child group is empty", .{});
         } else {
             alwaysAssert(self.child_start == 0, "frame layout absent child group keeps a start", .{});
@@ -8310,17 +8313,12 @@ fn analyzeSpills(
         // disagreeing -- never a program shape.
         alwaysAssert(emission_order.pos_of.contains(def), "a definition in the order list has no node", .{});
         const def_ty = view.typeOfIndex(def, ip);
-        // A definition with no runtime bits can never occupy a slot, so the placement event counts
-        // it nowhere. The reason is stronger than "no slot is worth spending": `Sema.resolveValue`
-        // answers the type's one possible value for any ref whose type has one, so every runtime
-        // consumer of a zero-width operand is folded away while the body is built and the definition
-        // reaches this walk with no users at all. No user means `crossesSuspend` is never asked and
-        // `needs_slot` stays false, so such a definition is never appended to `defs`.
-        //
-        // That is also what makes `emitSpills`'s zero-width arm unreachable rather than merely rare:
-        // a definition only enters `defs` through the `needs_slot` gate below, and a zero-width one
-        // cannot pass it. The arm stays as a guard, and
-        // `tests/spill-zerowidth-no-reader.zig` pins the shape that would have to appear first.
+        // The placement event counts only definitions with runtime bits. Zero-width ones are counted
+        // nowhere because they cannot take a slot at all: `Sema.resolveValue` answers the type's one
+        // possible value for any ref whose type has one, so every runtime consumer of a zero-width
+        // operand is folded away while the body is built and the definition reaches this walk with no
+        // users. No user means `crossesSuspend` is never asked and `needs_slot` stays false, which is
+        // the invariant the admission below asserts rather than assumes.
         if (try def_ty.hasRuntimeBitsSema(pt)) {
             total_count += 1;
             total_bytes += try def_ty.abiSizeSema(pt);
@@ -8342,13 +8340,17 @@ fn analyzeSpills(
         }
         if (!needs_slot) continue;
         if (def_ty.toIntern() == .noreturn_type) return .{ .failure = decodeAirFailure("spill-type") };
-        // A void value carries no bits, so no reader of one can need state carried across a
-        // suspension: every user that can even name a void value is a record the loop above skips.
-        // A read that reaches this point is the frontend and the walk disagreeing about what a
-        // value is, never a slot request.
-        if (def_ty.toIntern() == .void_type) {
-            abortCompilation("a void definition has a reader that crosses a suspension: inst={d}", .{@intFromEnum(def)});
-        }
+        // A definition with no runtime bits cannot need state across a suspension: `Sema.resolveValue`
+        // answers the type's one possible value for any ref whose type has one, so every runtime
+        // consumer of a zero-width operand is folded away while the body is built and the definition
+        // reaches the walk above with no users at all. `needs_slot` therefore stays false for it, and
+        // nothing that passes the gate below can be zero-width. Reaching this line means a zero-width
+        // definition acquired a reader -- the frontend and the walk disagreeing about what a value is.
+        alwaysAssert(
+            try def_ty.hasRuntimeBitsSema(pt),
+            "a definition with no runtime bits reached the spill plan: inst={d} tag={s}",
+            .{ @intFromEnum(def), @tagName(tagOf(sema, def)) },
+        );
         switch (def_ty.zigTypeTag(zcu)) {
             .int,
             .float,
@@ -9371,6 +9373,12 @@ fn valueContainerReadsStayInSegment(
     // every delivery/read pair answered above, which is the whole question -- running this comparison
     // as well would re-anchor on `reads.items[0]`, an arbitrary read with no claim to represent the
     // segment the value lives in, and its answer would then overrule the one the deliveries gave.
+    //
+    // The arm is a guard rather than an observation: every container collected into
+    // `PlanTables.value_containers` is a `block`, a `loop` or a `dbg_inline_block` with a value, and
+    // such a value is produced only by the `br` that breaks out of the container, which is a delivery
+    // (or by a call site that hands the child the container's pointer, which is one too). A
+    // collection rule that grew past those three tags would be the first shape to reach it.
     if (deliveries.items.len == 0 and reads.items.len > 1) {
         for (reads.items[1..]) |read| {
             if (!graph.isSameSegment(&emission_order.pos_of, reads.items[0], read)) return false;
@@ -9744,6 +9752,11 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
     if (dest_ty.zigTypeTag(zcu) != .pointer) return false;
     const ptr_info = dest_ty.ptrInfo(zcu);
     if (ptr_info.flags.is_volatile) return false;
+    // The delivery hands the child the ABI's `*anyopaque`, which lives in the generic address space.
+    // A destination in another space would need an address-space cast on the way in, and the
+    // delivery emits a bitcast; refusing keeps the shape on the caller-side slot, where the store's
+    // own pointer type is what the backend sees.
+    if (ptr_info.flags.address_space != .generic) return false;
     return Type.fromInterned(ptr_info.child).toIntern() == callee_result_ty.toIntern();
 }
 
@@ -9782,6 +9795,14 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// resume a task from a different thread, so the instantiation the resumed drive sees is not the one
 /// the destination was meant to name. The constant-address answer above only holds while the address
 /// does not depend on who is running, and thread-local storage is exactly that dependence.
+///
+/// Today that paragraph is a rule rather than an observation: the frontend lowers a thread-local nav
+/// to a `runtime_nav_ptr` instruction (`Sema.analyzeNavRefInner` sets `is_runtime` for any
+/// thread-local nav and interns no constant), so a `threadlocal` destination reaches the instruction
+/// arm above and is refused there, before this predicate is ever asked about a constant. The check
+/// stays because it states the lifetime the lowering implements: a frontend that started interning
+/// such a pointer as a constant would otherwise be admitted into a write that a resume on another
+/// thread makes wrong.
 ///
 /// A `comptime_alloc` base is refused as well: its storage belongs to the Sema that interned it, and
 /// `lowerPtr` marks the base unreachable, so it is not a runtime address this pass can hand a child.
@@ -12901,11 +12922,12 @@ const SlotLayout = struct {
         // storage the same way a promoted local is, and nothing downstream can tell the two apart
         // once the frame is a tuple. The plan still decides which values need one -- that analysis is
         // the whole reason the slot exists -- so this loop only records the answer.
+        //
+        // Every definition in the plan has runtime bits and a type the frame can hold: `analyzeSpills`
+        // admits one only after asserting both, so this loop reserves a slot for each and `emitSpills`
+        // can take `slot_of.get(def).?` as an invariant.
         for (session.spill.defs.items) |def| {
             const def_ty = session.spill.ty_of.get(def).?;
-            // A spilled value with no runtime bits has nothing to park: every reader takes the
-            // type's one value, so the definition keeps no slot (see `emitSpills`).
-            if (!def_ty.hasRuntimeBits(zcu)) continue;
             const slot = try frame.appendLocalSlot(gpa, def_ty.toIntern(), .register_value);
             try session.spill.slot_of.put(gpa, def, slot);
         }
@@ -13011,15 +13033,17 @@ const PlacementTally = struct {
     }
 };
 
-/// Where one value path puts a value it has to place. This is the answer the four value paths return
-/// -- call result, value container, resume value, and (through `LocalAddress.Placement`) an `alloc`
-/// local -- so "two maps, who contains whom" becomes one expression at the call site.
+/// Where a value path puts a value it has to place. The three value paths return it -- call result,
+/// value container and resume value -- so "two maps, who contains whom" becomes one expression at
+/// the call site. An `alloc` local answers the same question through `LocalAddress.Placement`, which
+/// is a different type on purpose: that one also carries the reason a promotion happened.
 ///
-/// The two families answer different questions with the same words, which is why they share the
+/// The two types answer different questions with the same words, which is why they share the
 /// vocabulary and not the type: an `alloc` asks "where does this storage live", and its answer
 /// decides how every use of the address is rewritten; a value asks "which storage covers this live
-/// range", and its answer decides where one definition is read from. `Placement` names the three
-/// possible answers for both; this union names who the value path answers about.
+/// range", and its answer decides where one definition is read from. `PlacementKind` names the three
+/// answers a value can take; `LocalAddress.Placement` names the two an `alloc` can, because a local
+/// has storage by definition and so is never `direct`.
 ///
 /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
 /// what the producer already wrote. The optional payload names the `switch_dispatch` whose own store
@@ -13029,16 +13053,6 @@ const ValuePlacement = union(enum) {
     direct: ?Air.Inst.Index,
     stack,
     frame: FrameSlotSource,
-
-    /// The placement's name in the `Placement` vocabulary. A path that cannot reach a placement
-    /// never returns it, so this is a total mapping rather than a check.
-    fn kind(self: ValuePlacement) PlacementKind {
-        return switch (self) {
-            .direct => .direct,
-            .stack => .stack,
-            .frame => .frame,
-        };
-    }
 };
 
 /// One event's tallies, indexed by placement. A kind that cannot take a placement leaves it empty,
@@ -13046,9 +13060,9 @@ const ValuePlacement = union(enum) {
 /// to remember: the aggregate reads the three slots and the partition assertion covers them
 /// uniformly, instead of each event re-deriving its own sum.
 ///
-/// The `count`/`bytes` accessors take a `Placement` rather than returning the whole array because
-/// the call sites read one member at a time, and `placed(.frame).count` says which number it wants
-/// where `frame_by_source.call_result.count` says it twice.
+/// The `count`/`bytes` accessors take a `PlacementKind` rather than returning the whole array
+/// because the call sites read one member at a time, and `placed(.frame).count` says which number it
+/// wants where `frame_by_source.call_result.count` says it twice.
 const Placed = struct {
     direct: PlacementTally = .{},
     stack: PlacementTally = .{},
@@ -13080,12 +13094,12 @@ const Placed = struct {
     }
 };
 
-/// The decisions the value paths make, gathered so `SlotLayout.init` reads as a sequence of
+/// The decisions the three value paths make, gathered so `SlotLayout.init` reads as a sequence of
 /// questions rather than a sequence of `put` calls. Each function answers one path's question and
-/// touches no table: the caller records the answer where that path's tables live, because a call
-/// result, a container and a resume value each keep their own stack alloca, their own frame slot map
-/// and their own direct marker. What the four paths share is the question and the vocabulary of the
-/// answer, not the storage of it.
+/// writes no table: it reads the ones its question needs and returns the answer, which the caller
+/// records where that path's tables live, because a call result, a container and a resume value each
+/// keep their own stack alloca, their own frame slot map and their own direct marker. What the three
+/// share is the question and the vocabulary of the answer, not the storage of it.
 ///
 /// `loop_switch` and `register_value` are absent on purpose. A loop switch's operand is
 /// unconditionally stack-placed (see `loop-switch-placement`), and a spilled definition is the
@@ -13423,6 +13437,13 @@ fn reportPlacementCounts(
         "spilled values do not match the slots the spill plan holds: slots={d} frame={d}",
         .{ spill.slot_of.count(), register_value.frame.count },
     );
+    // The count assertion below pins the count half of the residue; this one pins the byte half, which
+    // is a bare subtraction into a `u64` and would wrap silently in a release build.
+    alwaysAssert(
+        register_value.frame.bytes <= spill.total_bytes,
+        "spilled values carry more bytes than their definitions: frame={d} total={d}",
+        .{ register_value.frame.bytes, spill.total_bytes },
+    );
     const register_value_direct = PlacementTally{
         .count = register_value_total - register_value.frame.count,
         .bytes = spill.total_bytes - register_value.frame.bytes,
@@ -13452,18 +13473,19 @@ fn reportPlacementCounts(
     // the frame here; summing `frame_total` as well would count every kind's frame placement twice.
     // `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
     const total = alloc_total + call_total + resume_total + container_total + loop_switch_total + register_value_total;
-    // Every field of the aggregate is the members' sum, so the sum is computed once here rather than
-    // three times by hand: `alloc` and the loop switch have no direct placement, a container has no
-    // direct one, and `register_value` has no stack one, so each kind's empty members add nothing.
+    // The members are summed here once rather than by hand six times: `alloc` and the loop switch
+    // have no direct placement, a container has no direct one, and `register_value` has no stack
+    // one, so each event's empty members add nothing.
     var locals = Placed{};
     inline for (.{ alloc, call, resume_value, container, loop_switch, register_value }) |kind| {
         inline for (@typeInfo(PlacementKind).@"enum".fields) |field| {
             locals.of(@field(PlacementKind, field.name)).add(kind.placed(@field(PlacementKind, field.name)));
         }
     }
-    // `register_value.direct` is not in `Placed`'s members: it is the remainder the spill plan
-    // leaves, computed above from two independent readings. Adding it here keeps the aggregate a
-    // function of its inputs rather than of whichever members happen to carry a table.
+    // `register_value.direct` is the one placement outside `Placed`'s members: it is the remainder
+    // the spill plan leaves, computed above from two independent readings, and no event table holds
+    // it. Adding it after the loop is what keeps the aggregate a function of its inputs rather than
+    // of whichever members happen to carry a table.
     locals.of(.direct).add(register_value_direct);
     const direct = locals.direct;
     const stack = locals.stack;
@@ -13528,29 +13550,24 @@ const ReadDelivery = union(enum) {
     single: ZeroWidthOrigin,
 };
 
-/// Which path delivered a zero-width value to its readers. Three members, and only the first two
-/// occur today:
+/// Which path delivered a zero-width value to its readers.
 ///
 ///   * a container -- its deliveries and reads name the type's one value, so it owns no slot;
 ///   * the zero-width walk over `zcall` results and `@yield` resume values -- the instruction still
-///     drives its child or parks the task, only its value stops being storage;
-///   * a spilled definition, which is the unreachable one: `emitSpills` keeps the arm as a guard,
-///     but a definition reaches `SpillPlan.defs` only by having a reader that crosses a suspension,
-///     and a zero-width definition has no readers at all (see `analyzeSpills`). It stays in the enum
-///     because the arm that would report it still exists, and removing the name would make that arm
-///     the only place where the possibility is not written down.
+///     drives its child or parks the task, only its value stops being storage.
 ///
-/// A call result with runtime bits and a resume value with runtime bits are absent for a different
-/// reason: their placement hands `placeReads` a slot, so they never ask this question.
+/// A spilled definition is not a third path. A definition reaches `SpillPlan.defs` only through the
+/// `needs_slot` gate, and a zero-width definition has no readers at all (see `analyzeSpills`), so it
+/// never gets a slot and never reaches `emitSpills`. A call result with runtime bits and a resume
+/// value with runtime bits are absent for a different reason: their placement hands `placeReads` a
+/// slot, so they never ask this question.
 const ZeroWidthOrigin = enum {
     container,
-    spill,
     z_inst,
 
     fn token(self: ZeroWidthOrigin) []const u8 {
         return switch (self) {
-            .container => "block-reads",
-            .spill => "spill-reads",
+            .container => "container-reads",
             .z_inst => "zero-width-reads",
         };
     }
@@ -14124,18 +14141,8 @@ const BodyPrologue = struct {
         // instructions that existed then; the material itself carries no cross-suspend operand.
         for (self.spill.defs.items) |def| {
             const def_ty = self.spill.ty_of.get(def).?;
-            // Unreachable, and kept as a guard. `SlotLayout` reserved no slot for a zero-width
-            // definition and `analyzeSpills` appends only definitions whose readers cross a
-            // suspension -- and a zero-width definition has no readers, because `Sema.resolveValue`
-            // folds every runtime consumer of one to the type's single value while the body is
-            // built. A shape that got here would mean a zero-width definition acquired a reader, so
-            // the store/load pair below is what it would cost; `spill_reads` names it in the
-            // failure origin if the value has no single value either.
-            if (!def_ty.hasRuntimeBits(self.pt.zcu)) {
-                if ((try self.placeReads(def, def_ty, .{ .single = .spill })).failureOrNull()) |failure|
-                    return .{ .failure = failure };
-                continue;
-            }
+            // Both tables hold an entry for every definition: `analyzeSpills` asserts the type has
+            // runtime bits before admitting one, and `SlotLayout.init` reserves a slot for each.
             const slot = self.spill.slot_of.get(def).?;
             const slot_ptr = try self.writer.appendFieldPtr(
                 Air.internedToRef((try naturalPtrType(self.pt, def_ty)).toIntern()),

@@ -6,15 +6,15 @@
 >
 > **结论**：**能，前提是自引用对象本身有稳定地址（`zfn` 的帧驻留局部、任务头 `ctx`、或堆对象），
 > 而不是按值复制出来的副本。** 对帧驻留局部，编译器在发射前把 `&node` 的使用处改写成帧槽地址；
-> 对 spill 的值，它只做 store / load，不会遍历值内部的指针并改写它们。真正进入 `Frame.spills`
-> 的是普通寄存器值；对象按值复制后，内部指针仍指原对象。
+> 对 spill 的值，它只做 store / load，不会遍历值内部的指针并改写它们。真正进入帧 `locals` 组里
+> `register_value` 来源槽的是普通寄存器值；对象按值复制后，内部指针仍指原对象。
 
 ## 1. 判据表
 
 | 形状 | 实际存储 | 跨挂起是否安全 | 说明 |
 |---|---|---|---|
 | `zfn` 内 `var node: Node`，执行 `node.next = &node`，跨挂起使用 | `Frame.locals` 槽 | 安全 | `&node` 被改写成帧槽地址；帧地址在 task 生命周期内不变 |
-| 指向上述帧内节点的指针被 spill | `Frame.spills` 里的指针值 | 安全 | 指针目标仍在帧内；task 存活期间地址稳定 |
+| 指向上述帧内节点的指针被 spill | 帧 `locals` 组里 `register_value` 来源槽的指针值 | 安全 | 指针目标仍在帧内；task 存活期间地址稳定 |
 | `const copy = node` / 按值传参 / 返回 / 入数组后跨挂起 | 值拷贝（局部槽 / spill 槽 / 参数槽 / 结果位置） | **原对象存活时才安全** | 浅拷贝：内部指针仍指原对象，不指副本 |
 | `ZTaskContext` 里的节点，经 `init` 自链接 | `Task` 头部的 `ctx` 字段 | 安全 | `init` 在分配后、首次驱动前拿到 `&task.ctx` |
 | `zcall` 子帧内的局部自引用，子调用尚未返回期间 | 父帧 `child` 槽里的子帧 | 安全 | 子帧同样按 `Frame.locals` 规则驻留；子调用返回后槽可复用，指针不再受支持 |
@@ -55,8 +55,9 @@ node.init();
 
 ## 3. 对象本身不会进入 spill 组
 
-局部进帧属于帧内提升（promotion，`Frame.locals`），不是 spill（`Frame.spills`）：前者保持对象的
-存储与地址，后者只停放不可寻址的值。“对象本身不会进入 spill 组”说的是这个分工。
+局部进帧属于帧内提升（promotion，`locals` 组里 `alloc` 来源的槽），不是 spill（`locals` 组里
+`register_value` 来源的槽）：前者保持对象的存储与地址，后者只停放不可寻址的值。“对象本身不会
+进入 spill 组”说的是这个分工。
 
 ### 3.1 局部是否进帧由使用形状决定
 
@@ -74,10 +75,12 @@ node.init();
 
 `analyzeSpills` 只把 `isRegisterValue(tag)` 为真的定义纳入 spill 候选；
 `TagSets.non_register` 把 `.alloc`、`.inferred_alloc`、`.ret_ptr` 等列为不可 spill 的定义。因此局部
-`var node: Node` 对应的存储指令不会成为 `spill.defs`，也不会拿到 `Frame.spills` 槽。它只有两种
-去向：留在原生栈，或进入 `Frame.locals`。
+`var node: Node` 对应的存储指令不会成为 `spill.defs`，也不会拿到 `register_value` 来源的帧槽。它
+只有两种去向：留在原生栈，或进入帧的 `locals` 组。
 
-槽的分配也分开：`appendLocalSlot` 建局部槽，`appendSpillSlot` 只给 `session.spill.defs`。
+局部组的槽只有一个入口：`appendLocalSlot` 建槽，`FrameSlotSource` 记录它为谁而建
+（`alloc` / `call_result` / `resume_value` / `value_container` / `register_value`）；`register_value`
+那一档只给 `session.spill.defs`。
 
 ### 3.3 发射前把 `&node` 重写成帧槽地址
 

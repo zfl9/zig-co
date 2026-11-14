@@ -597,6 +597,11 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
 4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传该站点的 `CallResultTarget`：结果指针、store 目的地、值容器槽或 loop-switch 槽），callee 最终 return 时写入该位置；无 result 传 null。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；leaf 在 canceling 下正常 return 写的值也不可观察（§5.5.6）
+   **结果位置必须是每次 drive 都指向同一存储的地址**：帧槽（序言派生的 field pointer）与链接期常量
+   （全局、匿名声明，以及它们的 `field`／错误联合载荷／optional 载荷投影）是；形参、派生指针、
+   `threadlocal` 与非 generic 地址空间的目的地不是——它们退回 caller-side slot，callee 写槽，
+   caller 在 guard 之后拷贝。非 generic 地址空间的地址没有可投递的形状：结果指针的 ABI 是 generic
+   地址空间的 `*anyopaque`，投递只做 bitcast，不做地址空间转换。
 5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.spawning/.resuming 是同步执行中的**瞬态**，
    且都**存留整个 drive**：前者无 payload（首驱，无需接续上下文），后者 = 本次接续上下文（由 resume/cancel
    的 arg 写入，drive 内始终有效）；drive 结束后由**调用点**改写为 .yielded/.canceled/.done

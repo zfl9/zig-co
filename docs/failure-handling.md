@@ -335,7 +335,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   direct_bytes=... stack_bytes=... frame_bytes=... max_slot_bytes=...` ——
   每个落成的体上，上面六个逐类事件覆盖的**全部**值按放置分成 direct / stack / frame 三档，外加该帧
   自己的帧字节与最大槽字节。`total` 就是六个 `total` 之和，`direct` / `stack` / `frame`
-  各自是相应成员的加和 —— 聚合的每个字段都是成员的函数，没有"其余"这一档。`frame` 就是**整个
+  各自是相应事件的加和；`register_value` 的 `direct` 是唯一没有表可走的一项（它由该类 `total`
+  减去已落槽数得到），源码在求和循环之后单独加一次。`frame` 就是**整个
   `locals` 组**：该帧每个局部字段都有唯一的产出判决（`FrameSlotSource`），所以这个数**就是**组内
   字段数；源码里 `alwaysAssert` 钉住这条分区等式，再印一个同值的别名字段只会让人以为有两个独立读数。
   `frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。`work/tools/instruments/frame-bytes.py`

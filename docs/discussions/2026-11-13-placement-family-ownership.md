@@ -47,7 +47,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 `valueContainerReadsStayInSegment` `:9177`、`CallResultTarget` `:9574`、
 `targetAcceptsCalleeResult` `:9612`、`deliveryPtr` `:9960`、`PlanTables` `:12000`、
 `SlotLayout` `:12342`（`init` 的放置段 `:12395–12521`）、`reportPlacementCounts` `:12628`、
-`ReadShape` `:12831`、`emitSpills` `:13412`、`placeReads` `:13483`、
+`ReadShape` `:12831`（此后由 `ReadDelivery` 取代）、`emitSpills` `:13412`、`placeReads` `:13483`、
 `placeContainerReads` `:13531`、`placeCallResultReads` `:13556`、`placeYieldReads` `:13588`。
 
 ## 2. 已经统一的部分（不用再动）
@@ -79,20 +79,23 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
    `call_result_target.count() + dispatch_delivery.count()` 两表相加；resume direct 是
    `yield_direct`。三种表形状（`void` / `Air.Inst.Index` alloca / `Air.Inst.Index` dispatch /
    `u32` slot）混在 `SlotLayout`、`PlanTables`、`SpillPlan` 三个 struct 里。
-4. **零宽四条形状四种写法，理由分散。** 零宽 local 进帧（例外）；零宽 zcall / yield 走
-   `placeZeroWidthReads` + `zero_width_*`；零宽容器被 `hasRuntimeBits` 跳过；零宽 spill 不进
-   `register-value-placement.total`。每条理由都在各自注释里，没有一处集中说明“这四条为什么不同”。
+4. ~~**零宽四条形状四种写法，理由分散。**~~ —— **已裁定：不是缺陷**（`c617a2b0`）。四条不是同一个
+   决策的四种写法，而是四个发生在不同位置的排除：零宽 local 进帧（地址就是值）；零宽 zcall /
+   yield 走 `placeZeroWidthReads` + `zero_width_*`（指令仍然驱动或停泊，只有值不再是存储）；零宽
+   容器被 `hasRuntimeBits` 跳过；零宽 spill 则根本进不了 `SpillPlan.defs`（`resolveValue` 折叠掉
+   全部消费者 ⇒ 没有 reader ⇒ `needs_slot` 恒假）。所以 `ZeroWidthOrigin` 只剩两个来源
+   （`container` / `z_inst`）：零宽 spill 分支已删，不变量由 `analyzeSpills` 准入处的断言钉住。
 5. ~~**`emitsNothing` 过滤在五站点不一致**~~ —— **已落地**。`zInstResultReadsStayInSegment` 与
    `valueContainerReadsStayInSegment` 现在也先问它，六个站点对“什么是一个 reader”给出同一个集合。
    同一处还修掉了兜底的越权：`valueContainerReadsStayInSegment` 的“读之间互相比”那段注释写着
    前提（容器没有投递写入），代码却没写成条件，于是在有投递的容器上也跑，并用 `reads.items[0]`
    这个任意读当锚覆盖投递的答案。加守卫后全语料逐字段 Δ0。
-6. **`live-across-suspend: kind=…` 四个生产者各手写一份。** `local`（`:8658`）、`z_inst`
-   （`:9108`）、`container`（`:9225`）、`spill`（`:13455`）；同一个 `back_edge` 条件写四遍，
-   `local` 那份还嵌在 `noteSegmentUse` 里。
-7. **`ReadShape` 枚举泄漏了同一份家族清单的一部分。** `spill_reads` / `block_reads` /
-   `call_result_reads` / `yield_reads` / `zero_width_reads` 五臂只服务零宽失败来源，与
-   `reportPlacementCounts` 的五类、`2026-11-04-placement-family.md` 的表是三份平行清单。
+6. ~~**`live-across-suspend: kind=…` 四个生产者各手写一份。**~~ —— **已落地**（`233c8e1b`）。
+   `reportBackEdge` 是唯一的 reporter，四种 kind 走同一次 `back_edge` 判断与同一条日志，`local`
+   那份也不再嵌在 `noteSegmentUse` 里。
+7. ~~**`ReadShape` 枚举泄漏了同一份家族清单的一部分。**~~ —— **已落地**（`3bc669c8`）。`ReadShape`
+   已由 `ReadDelivery` 取代：它按类型区分“有槽 / 无槽”，`ZeroWidthOrigin` 只剩两个来源
+   （`container` / `z_inst`，token `container-reads` / `zero-width-reads`）。
 8. **全仓没有一处类型表达“这五条是一个家族”。** `LocalAddress` 是 alloc 专属命名空间；
    `SpillPlan` 在文件前部（`analyzeSpills` 旁）、`CallResultTarget` 在中部（`deliveryPtr` 旁）、
    `SlotLayout` 在后部。词汇是对的（`direct`/`stack`/`frame` 三份文档一致），但代码里没有共同
@@ -110,13 +113,14 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 1. **给 `direct`/`stack`/`frame` 一个所有者的词汇表** —— **已落地**。`PlacementKind` 命名三种答案，
    `Placed` 按它索引一个事件的三个 tally，`PlacementTally.add` 让累加只有一种写法。六类不再各自
    `var xxx_direct = PlacementTally{}`，而是 `Placed{ .frame = frame_by_source.xxx }` 之后
-   `of(.stack)` 填自己那一格。聚合改成按 `PlacementKind` 全枚举求和，因此“每个字段都是成员的函数”
-   由一次 inline 循环表达，而不是三行手写加法。帧那一半现在有**两个独立读数**（逐类之和 vs
+   `of(.stack)` 填自己那一格。聚合改成按 `PlacementKind` 全枚举求和，而不是三行手写加法；
+   `register_value.direct` 是唯一不在成员里的余量（它没有表可走，是计划留下的残余），在循环之后
+   单独加一次。帧那一半现在有**两个独立读数**（逐类之和 vs
    `FrameSlotSource` 记录的组内字段），新增的 `alwaysAssert` 把“两者相等”从注释变成检查。
    事件名与字段一个没动。
 2. **每条路径一个决策对象** —— **已落地**。`ValuePlacementDecision` 收 `callResult` /
    `valueContainer` / `resumeValue`，各自返回 `ValuePlacement`；`SlotLayout.init` 从“两张表的
-   `contains`/`get` 组合”变成 `switch` 一个答案。决策函数不碰表：调用方把答案记到那条路径自己的
+   `contains`/`get` 组合”变成 `switch` 一个答案。决策函数只读表、不写表：调用方把答案记到那条路径自己的
    两张表里，因为 call result / container / resume value 各有自己的 alloca、槽表与 direct 标记 ——
    四条路径共享的是**问题与词汇**，不是存储。
 
@@ -159,8 +163,8 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 `frame-bytes` / `frame-padding` 两行是第 2 步的验收判据：决策对象一旦改动 append 顺序，即便每个
 计数仍然加得通，字段偏移也会变。
 
-剩下的家族条目只有 §3 的第 4 条（零宽四条形状四种写法，理由分散）与第 7 条（`ReadShape` 与
-`reportPlacementCounts` 的五类、本文的表是三份平行清单）。它们都不影响放置判决。
+§3 的八条现已全部落地或裁定（账本在 `open-issues.md`）。第 4 条是裁定而非修复：它确认四条零宽
+排除是四个独立决策，各自在发生的位置排除；其余七条都已按上表统一。
 
 ## 5. 源码锚点
 
@@ -169,7 +173,7 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
   `valueContainerReadsStayInSegment`、`CallResultTarget`、`storeAcceptsCalleeResult`、
   `targetAcceptsCalleeResult`、`Emitter.deliveryPtr`、`Emitter.valueContainerPtr`、
   `Emitter.loopSwitchSlot`、`Emitter.emitYieldResumeSave`、`PlanTables.collectSites` /
-  `collectStorage`、`SlotLayout.init`、`reportPlacementCounts`、`ReadShape`、
+  `collectStorage`、`SlotLayout.init`、`reportPlacementCounts`、`ReadDelivery`、
   `BodyPrologue.emitSpills` / `placeReads` / `placeContainerReads` / `placeCallResultReads` /
   `placeYieldReads` / `placeZeroWidthReads` / `payloadStatePointer`、
   `FrameSignature.assertMatches`、`assertLocalPlacements`。

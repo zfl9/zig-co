@@ -1,13 +1,13 @@
 // A zero-width `zcall` result, which the spill plan must never park: the definition has no reader
-// that could cross a suspension, so no slot is reserved and `spill_reads` is never the origin.
+// that could cross a suspension, so no slot is reserved and the plan never holds it.
 //
 // `Sema.resolveValue` returns the type's one possible value for any ref whose type has one
 // (`Sema.zig`, "Return the Value corresponding to a given AIR ref, or null if it refers to a runtime
 // value"), so every runtime consumer of a zero-width operand is folded away before the pass sees the
 // body. What survives is the definition itself and no users at all. That is the fact this case
 // pins: `analyzeSpills` walks the definition, finds no reader to ask `crossesSuspend` about, and
-// therefore never appends it to `SpillPlan.defs`. `BodyPrologue.emitSpills`'s zero-width arm
-// (`spill_reads`) is consequently unreachable, and its comment says so.
+// therefore never appends it to `SpillPlan.defs`. The invariant is an always-on assertion at that
+// admission point, so the prologue never has to ask the question again.
 //
 // Three placements have to stay silent for this shape, and each for its own reason:
 //

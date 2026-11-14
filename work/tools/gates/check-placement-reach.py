@@ -36,12 +36,13 @@ delivery (a call result or a resume value whose consumer is a `switch_dispatch` 
 switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement, since
 the slot is an entry-zone alloca reissued every drive), `tests/zcall-try-after-later-call.zig` (a
 call result read by the lowered `try` after another suspension must take the frame placement), and the
-four store-delivery shapes (`tests/zcall-store-delivery-*`): a store delivery is `direct` only when its
-destination is an address the prologue derives, and all four of them store one value through one
-same-typed pointer, so their value assertions cannot tell which answer the rule gave. The value
-assertions in the pins are not the pin for these placements: a reissued stack alloca may still hold the
-bytes an earlier drive wrote, so a misplaced value can read back correctly. The count line is the
-observable, and each pin is a minimal shape whose counts change only when the rule or the test does.
+six store-delivery shapes (`tests/zcall-store-delivery-*`): a store delivery is `direct` only when the
+address it names is the same on every drive (a prologue-derived frame slot, or a link-time constant),
+and all six of them store one value through one same-typed pointer, so their value assertions cannot
+tell which answer the rule gave. The value assertions in the pins are not the pin for these placements:
+a reissued stack alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read
+back correctly. The count line is the observable, and each pin is a minimal shape whose counts change
+only when the rule or the test does.
 
 Blind spots, by construction:
   * the gate proves a placement is reachable, not that it is chosen whenever it applies, so a rule
