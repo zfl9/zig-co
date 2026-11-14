@@ -82,8 +82,11 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 4. **零宽四条形状四种写法，理由分散。** 零宽 local 进帧（例外）；零宽 zcall / yield 走
    `placeZeroWidthReads` + `zero_width_*`；零宽容器被 `hasRuntimeBits` 跳过；零宽 spill 不进
    `register-value-placement.total`。每条理由都在各自注释里，没有一处集中说明“这四条为什么不同”。
-5. **`emitsNothing` 过滤在五站点不一致**（已在 `docs/open-issues.md` 在账）：spill /
-   `placeReads` / `readerIsEmitted` 问，两个 z 结果判据不问。后果是多付帧字节，不是错值。
+5. ~~**`emitsNothing` 过滤在五站点不一致**~~ —— **已落地**。`zInstResultReadsStayInSegment` 与
+   `valueContainerReadsStayInSegment` 现在也先问它，六个站点对“什么是一个 reader”给出同一个集合。
+   同一处还修掉了兜底的越权：`valueContainerReadsStayInSegment` 的“读之间互相比”那段注释写着
+   前提（容器没有投递写入），代码却没写成条件，于是在有投递的容器上也跑，并用 `reads.items[0]`
+   这个任意读当锚覆盖投递的答案。加守卫后全语料逐字段 Δ0。
 6. **`live-across-suspend: kind=…` 四个生产者各手写一份。** `local`（`:8658`）、`z_inst`
    （`:9108`）、`container`（`:9225`）、`spill`（`:13455`）；同一个 `back_edge` 条件写四遍，
    `local` 那份还嵌在 `noteSegmentUse` 里。
@@ -102,17 +105,21 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。`docs/z-spec.md` §3.1 把判据权威
 只给了 `alloc` 的两条反向条件，其余四条在 spec 里是散文式的“按需放置”。
 
-**建议的整理边界（按收益/风险排序，均未实施）：**
+**建议的整理边界（按收益/风险排序）：**
 
-1. **给 `direct`/`stack`/`frame` 一个所有者的词汇表**，让 `SlotLayout` 的五张表成为它的实例，
-   让 `reportPlacementCounts` 按它分类累加，而不是手写五遍字节和。事件名与字段不动
-   （`check-log-schema.py` 锁着，改结构不改 schema）。
-2. **每条路径一个决策对象**，把“两张 map 谁 `contains` 谁”变成一次返回，形状对齐
-   `LocalAddress.Placement`。注意 `alloc` 的答案是“storage 去哪”，值路径的答案是“live range 被
-   哪块存储覆盖”，两者共用词汇但不共用一个 enum。
-3. **四份 `live-across-suspend` 收成一个 helper**（纯重构，schema 不变）。
-4. **先决问题**：`emitsNothing` 是否统一（`docs/open-issues.md` 那条已写明“方向要先定”）。
-   它会决定统一后的 reader 集合，先答这个再动结构，否则结构会把不一致固化进去。
+1. **给 `direct`/`stack`/`frame` 一个所有者的词汇表**（未实施）。`PlacementTally` 只是
+   `{count, bytes}`，六类各自 `var xxx_direct = PlacementTally{}` 再遍历自己的表，
+   `reportPlacementCounts` 因此有 271 行、7 处 `PlacementTally{}`。缺的是一个 tag，
+   让六段遍历变成“填同一个分区对象”。事件名与字段不动（`check-log-schema.py` 锁着）。
+2. **每条路径一个决策对象**（未实施）。`SlotLayout.init` 仍有六段匿名循环（13 处
+   `appendLocalSlot`/`*_stack.put`/`*_slot.put`），只有 alloc 那段是 `switch (decidePlacement)`。
+   目标是每段返回一个 `Placement`，`init` 变成六行 `try (XxxDecision{...}).decide(&layout)`。
+   注意 `alloc` 的答案是“storage 去哪”，值路径的答案是“live range 被哪块存储覆盖”，两者共用
+   词汇但不共用一个 enum。
+3. **四份 `live-across-suspend` 收成一个 helper**（未实施，纯重构，schema 不变）。仍是四个生产者
+   各写一份 `back_edge` 条件。
+4. ~~**先决问题**：`emitsNothing` 是否统一~~ —— **已答并已落地**（统一，见 §3.5）。第 1、2 步的
+   前置已解除：统一后的 reader 集合是六个站点共用的那一个，结构不会再把它固化进不一致。
 5. **在账的阻断项也属于这个家族**：`zcall` 直投 store 的目标指针是隐藏 use。
    `store_filled` 是“这条 store 不发射”，被当成了“这条 store 不读任何操作数”。若按第 2 条
    动结构，顺手把 per-instruction / per-operand 的区分写进新的决策对象，比单独修一遍更省。
@@ -120,11 +127,19 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 **明确不做（本次判断，不作为判据）**：不为五条路径引入统一的状态机或支配树；不改 `frames` 组秩、
 槽分配顺序、`redirectUses`/`emitSpills` 的发射顺序。
 
-**已落地的第一步**（帧组合并，先于上面三步）：`frame.spills` 并入 `frame.locals`，`locals` 组按
-`FrameSlotSource` 记账，`spills-placement` 改为家族同形的 `register-value-placement`
+**已落地的前置**（帧组合并）：`frame.spills` 并入 `frame.locals`，`locals` 组按
+`FrameSlotSource` 记账（五个成员），`spills-placement` 改为家族同形的 `register-value-placement`
 （`total` / `direct` / `frame` / `*_bytes`），`off_frame` 这个伪放置消失。它不改变任何放置判决、也不
 改变帧版式（append 序列与字段编号逐例不变），只是让第 1 步的分区干净：家族总数里不再有一类
 “没有槽的放置”。
+
+随后两件收尾也在同一方向：`FrameSlotSource.loop_switch` 删除（它的槽是 entry-zone alloca，永不进
+帧，留着只会让“组内字段数 = 各来源之和”多一个恒 0 项），`locals-placement` 的 `frame_slots` 删除
+（它与 `frame` 是同一个参数喂同一个值，脚本里那条“对不上就退出”的校验因此恒真）。
+
+**进度**：三步里第 1 步（词汇表类型）与第 2 步（决策对象）、第 3 步（helper）均未实施；先决问题
+已答。已落地的是**前置**与**第 1 步的分区基础**：六类事件同形、`frame` 有单一所有者、五个站点的
+reader 集合统一。`reportPlacementCounts` 仍是 271 行手写累加 —— 这是第 1 步剩下的全部工作。
 
 ## 5. 源码锚点
 
