@@ -13500,23 +13500,44 @@ const LoadsByUser = std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmana
 /// rewrite a read of a spilled value through the store that already filled the slot.
 const StoreByDef = std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index);
 
-/// Which read shape could not name a value with no runtime bits. The token is the
-/// failure origin the body boundary reports; the enum keeps the five shapes from drifting into
-/// free-form strings.
-const ReadShape = enum {
-    spill_reads,
-    block_reads,
-    call_result_reads,
-    yield_reads,
-    zero_width_reads,
+/// How a definition reaches the readers `placeReads` rewrites. The two arms are the two deliveries
+/// there are, and putting them in one union is what makes an impossible pair unrepresentable: a
+/// value with storage cannot take the single-value path, and a value with no storage cannot take a
+/// load.
+///
+/// The pair used to be `?Air.Inst.Index` plus a five-member `ReadShape`, and that let two members
+/// name a branch they can never reach: a call result and a resume value are handed a non-optional
+/// slot by their own placement (see `placeCallResultReads` / `placeYieldReads`), so their `slot_ptr`
+/// is never null and the zero-width failure below is not theirs to report. A shape that cannot occur
+/// is the same defect as a placement for values that have no storage.
+const ReadDelivery = union(enum) {
+    /// Storage the prologue can point a reader at: an entry-zone alloca, a frame field, the loop
+    /// switch's slot, or the task's resume payload. The value has runtime bits, so every reader
+    /// loads through it and the single-value path does not apply.
+    slot: Air.Inst.Index,
+    /// No storage at all: the value is the type's one possible value, which every reader names
+    /// directly. Only a value with no runtime bits is delivered this way, and only the paths that
+    /// can hand `placeReads` no storage name an origin, because the origin is the failure's subject
+    /// when the type turns out to have neither storage nor a single value.
+    single: ZeroWidthOrigin,
+};
 
-    fn token(self: ReadShape) []const u8 {
+/// Which path delivered a zero-width value to its readers. Three paths can: a container (whose
+/// deliveries and reads name the type's one value), a spilled definition (the same, across the
+/// suspension the slot would have survived), and the zero-width walk over `zcall` results and
+/// `@yield` resume values (the instruction still drives or parks, only its value stops being
+/// storage). A call result with runtime bits and a resume value with runtime bits are absent on
+/// purpose: their placement hands `placeReads` a slot, so they never ask this question.
+const ZeroWidthOrigin = enum {
+    container,
+    spill,
+    z_inst,
+
+    fn token(self: ZeroWidthOrigin) []const u8 {
         return switch (self) {
-            .spill_reads => "spill-reads",
-            .block_reads => "block-reads",
-            .call_result_reads => "call-result-reads",
-            .yield_reads => "yield-reads",
-            .zero_width_reads => "zero-width-reads",
+            .container => "block-reads",
+            .spill => "spill-reads",
+            .z_inst => "zero-width-reads",
         };
     }
 };
@@ -14094,7 +14115,7 @@ const BodyPrologue = struct {
             // store/load pair a slot would cost is exactly the zero-width traffic no backend can
             // lower.
             if (!def_ty.hasRuntimeBits(self.pt.zcu)) {
-                if ((try self.placeReads(def, def_ty, null, .spill_reads)).failureOrNull()) |failure|
+                if ((try self.placeReads(def, def_ty, .{ .single = .spill })).failureOrNull()) |failure|
                     return .{ .failure = failure };
                 continue;
             }
@@ -14143,8 +14164,10 @@ const BodyPrologue = struct {
     /// place, so it shares the arm with its consumer and no join can route around it; only an
     /// instruction the walk lays down can dangle, and a `br` into a container is that container's
     /// delivery, not a read of its result. The unmodeled tag goes into the returned failure so the
-    /// user-visible wording can name the construct instead of the stage; the caller names its own
-    /// delivery shape in the log. `shape` is the missing-value origin for a zero-width read.
+    /// user-visible wording can name the construct instead of the stage.
+    ///
+    /// `delivery` decides which of the two paths this is, so neither call site can ask for a load
+    /// without storage or a single value without saying where the question came from.
     ///
     /// A one-valued type is named by its one possible value even when that value has no
     /// representation of its own (an empty enum's `u0` tag). The consumers this pass rewrites
@@ -14157,18 +14180,17 @@ const BodyPrologue = struct {
         self: *BodyPrologue,
         def: Air.Inst.Index,
         def_ty: Type,
-        slot_ptr: ?Air.Inst.Index,
-        shape: ReadShape,
+        delivery: ReadDelivery,
     ) Zcu.SemaError!FailureOr(void) {
-        const single: ?Air.Inst.Ref = if (slot_ptr == null)
-            (try singleValueRef(self.sema, def_ty)) orelse {
+        const single: ?Air.Inst.Ref = switch (delivery) {
+            .slot => null,
+            .single => |origin| (try singleValueRef(self.sema, def_ty)) orelse {
                 // No runtime bits and no single value: a comptime-only type (`type`,
                 // `comptime_int`), which Sema keeps out of runtime values (see `singleValueRef`).
                 // Refusing here keeps the pass from parking a value its readers could not name.
-                return .{ .failure = decodeAirFailure(shape.token()) };
-            }
-        else
-            null;
+                return .{ .failure = decodeAirFailure(origin.token()) };
+            },
+        };
         var walker = RefRewriter{ .sema = self.sema };
         var user_cursor = self.emission_order.users.usersCursor(def);
         while (user_cursor.next()) |user| {
@@ -14189,7 +14211,12 @@ const BodyPrologue = struct {
                     user,
                     def,
                     def_ty,
-                    slot_ptr orelse abortCompilation("read shape without a slot or a single value", .{}),
+                    switch (delivery) {
+                        .slot => |slot_ptr| slot_ptr,
+                        // `single` is only null on the `.slot` arm, so this arm cannot be reached;
+                        // naming it keeps the switch total rather than silently falling through.
+                        .single => abortCompilation("a single-value read reached the load path", .{}),
+                    },
                 );
             if (placed.failureOrNull()) |failure| return .{ .failure = failure };
         }
@@ -14205,7 +14232,7 @@ const BodyPrologue = struct {
         for (self.tables.value_containers.items) |block_inst| {
             const container_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
             if (!container_ty.hasRuntimeBits(self.pt.zcu)) {
-                if ((try self.placeReads(block_inst, container_ty, null, .block_reads)).failureOrNull()) |failure|
+                if ((try self.placeReads(block_inst, container_ty, .{ .single = .container })).failureOrNull()) |failure|
                     return .{ .failure = failure };
                 continue;
             }
@@ -14218,7 +14245,7 @@ const BodyPrologue = struct {
                 try self.emitted_body.append(self.gpa, field_ptr);
                 break :blk field_ptr;
             };
-            if ((try self.placeReads(block_inst, container_ty, slot_ptr, .block_reads)).failureOrNull()) |failure|
+            if ((try self.placeReads(block_inst, container_ty, .{ .slot = slot_ptr })).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         return .{ .ok = {} };
@@ -14247,7 +14274,7 @@ const BodyPrologue = struct {
                 try self.emitted_body.append(self.gpa, field_ptr);
                 break :blk field_ptr;
             };
-            if ((try self.placeReads(z_inst, callee_result_ty, slot_ptr, .call_result_reads)).failureOrNull()) |failure|
+            if ((try self.placeReads(z_inst, callee_result_ty, .{ .slot = slot_ptr })).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         return .{ .ok = {} };
@@ -14280,7 +14307,7 @@ const BodyPrologue = struct {
                 try self.emitted_body.append(self.gpa, field_ptr);
                 break :frame_slot field_ptr;
             };
-            if ((try self.placeReads(inst, yield_ty, slot_ptr, .yield_reads)).failureOrNull()) |failure|
+            if ((try self.placeReads(inst, yield_ty, .{ .slot = slot_ptr })).failureOrNull()) |failure|
                 return .{ .failure = failure };
         }
         return .{ .ok = {} };
@@ -14306,7 +14333,7 @@ const BodyPrologue = struct {
             var site_it = set.keyIterator();
             while (site_it.next()) |inst| {
                 const ty = airViewOf(self.sema).typeOfIndex(inst.*, &self.pt.zcu.intern_pool);
-                if ((try self.placeReads(inst.*, ty, null, .zero_width_reads)).failureOrNull()) |failure|
+                if ((try self.placeReads(inst.*, ty, .{ .single = .z_inst })).failureOrNull()) |failure|
                     return .{ .failure = failure };
             }
         }
