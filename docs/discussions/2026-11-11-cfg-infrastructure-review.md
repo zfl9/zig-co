@@ -19,7 +19,7 @@
 
 **核心判据本身是自洽的。** `classifySuspendCrossing` 回答的是 may-crossing（是否存在一条
 从定义到读的路径穿过挂起点），不是“所有路径”问题；因此“取交集”是正确方向，不需要支配关系来
-收紧。`availabilityPoint` 把 `zcall`／`@yield` 的值起点移到续点，`except_ordinal` 扣掉定义自己
+收紧。`availabilityPoint` 把 `zcall`／`@yield` 的值起点移到续点，`own_suspend_bit` 扣掉定义自己
 那次挂起，`cut_rows` 剪掉绕回定义的路径，这三条是这条判据成立的关键，代码实现与单测都对得上。
 在 SSA AIR、图与 emitter 同构这两个前提下，我没有找到这个判据会漏判的缺陷。
 
@@ -42,7 +42,8 @@ GCC/Clang/LLVM 那种可复用的 CFG 基础设施。第 7 节逐项对照。
    判据是 `storeDestinationSurvivesResume`（§2.4）；三类形状转正为
    `tests/zcall-store-delivery-{param-target,derived-index,derived-field}.zig`。
 2. 给 `buildSuspensionGraph` 加一张 tag → 边规则的机械表/门，禁止新控制流 tag 落进默认
-   `fallThrough`；条件允许时加发射后边集同构断言。
+   `fallThrough`；条件允许时加发射后边集同构断言。——**门已落地**（`suspension-graph-arms`，§4.1）；
+   同构断言没有做，理由见 §4.2。
 3. 把挂起点从“一个节点”拆成 pre-suspend／post-resume 两个点，或至少把 use 侧按 post 侧算的
    保守规则写成明文契约；这是“操作数读多付槽”和“隐式 delivery use 落在哪一侧”的共同根因。
 
@@ -178,7 +179,7 @@ shape。
 ### 3.1 做对的部分
 
 - **定义自己那次挂起不算**：`availabilityPoint`（`:7240`）把 `zcall`／`@yield` 的值起点移到
-  continuation，`classifySuspendCrossing`（`:7167`）再用 `except_ordinal` 扣掉自己的序号。
+  continuation，`classifySuspendCrossing`（`:7167`）再用 `own_suspend_bit` 扣掉自己那一位。
   这符合“值是被那次挂起送来的，不需要再熬过它一次”。
 - **绕回定义的路径必须剪掉**：`ensureScratch`（`:7247`）的 `cut_rows` 在传播时跳过
   `successor == def_node`，并且 `continuation == def_node` 时不播种。这是对的；否则
@@ -302,13 +303,19 @@ emitter 的 tag 放置；`check-terminator-arms.py` 管 no-return 臂。没有�
 `classifySuspendCrossing` 可能回答 `.none`，值留在寄存器/栈上，resume 后读到旧存储。
 `checkEmittedBody` 的 dominance 检查也救不了：如果根本没生成 load，它没有东西可检查。
 
-建议加一个 `check-suspension-graph-arms.py`：
+**已落地**：`work/tools/gates/check-suspension-graph-arms.py`（门名 `suspension-graph-arms`）。
+它不逐个枚举 `Air.Inst.Tag`：普通值指令本来就该 fallthrough，一一列出只会把“新 tag 要人看一眼”变成
+一次无判断的补名单。它要求的是**控制流 tag 全部被分类**——`TagSets.container`（去掉四个 lowered-try
+容器，它们的边由 `lowered_try_of` 在 switch 之前给出）加三张写在门里的清单（suspend 两个、
+terminator 五个、branch 三个）必须与 `switch (tag)` 的臂**恰好相等**，且四条清单两两不重叠。四个
+lowered-try 容器必须仍在 `TagSets.container` 里，所以“表里删掉、门里还留着”会红。
 
-- 从 `Air.Inst.Tag` 枚举全部 tag；
-- 要求每个 tag 属于三类之一：显式边臂、terminator（无后继）、fallthrough（普通指令）；
-- 新增 tag 不在任何一类就构建失败；
-- 进一步可在 Debug 构建里比较 `SuspensionGraph` 的边与 emitted body 的 block successor 关系
-  （允许插入的 guard/label 作为额外路径，但源级后继必须可达）。
+设计稿里“比较派生边集与 emitted body 的 block successor 关系”那半条**没有做**：两者粒度不同
+（指令节点 vs `z_label` 分出的基本块），见 §4.2。静态分类加语料钉子是目前能给出的机械保证。
+
+牙（实测三条）：删掉 `.repeat` 臂 ⇒ `control-flow tags with no edge arm: repeat`；给
+`TagSets.container` 加一个没有臂的 tag ⇒ 同一个报法；给某条臂添一个没人分类的 tag（`.br, .slice`）
+⇒ `edge arms for tags no list classifies: slice`。
 
 ### 4.2 设计记录声称的“边集同构断言”没有落地
 
@@ -390,14 +397,13 @@ than the predecessor table a worklist would need”并不准确：`pred` 表已�
 （`:7702-7736`），worklist 不需要额外表。更合适的说法是“当前图规模下全数组扫足够便宜”，而不是
 “worklist 要额外表”。
 
-可以改成：
+**已落地（`can_reach_suspend` 这一处）**：`ensureScratch` 的 `reach` 与 `cut_rows` 本来就是
+worklist；`buildSuspensionGraph` 末尾的反向固定点现在也走 worklist —— 复用 `buildReverseEdges`
+已经建好的 `pred`，从各挂起点反向传播，`queued` 去重，队列容量就是一个节点的条数。那条“worklist
+需要 predecessor 表”的注释随全数组 sweep 一起删除，因为 `pred` 就在同一个函数里、`driveRootSet`
+一直在用。闭包抽成 `closeCanReachSuspend`，夹具与 builder 共用（§5.3）。
 
-- 反向传播用 succ 的 worklist（或 SCC 缩点后的 RPO）；
-- 正向传播用 pred 的 worklist；
-- `cut_rows` 对“不可由任何 continuation 到达的定义”直接复用一张全局 `resume_reach` 表，避免
-  每个直线函数都重建。
-
-这不是正确性缺陷，但如果语料里出现大函数/多挂起点，它会成为 pass 的二次方热点。
+§5.2 的 `resume_reach` 复用是另一件事，仍在账。
 
 ### 5.2 每个定义重建 `cut_rows`
 
@@ -432,11 +438,11 @@ than the predecessor table a worklist would need”并不准确：`pred` 表已�
 
 ### 6.1 两个 `ordinal`
 
-`FlatPlan.suspend_ordinal`（`buildFlatPlan`，`:9158` 起，body id 扫描顺序）和
-`SuspensionGraph.ordinal_of`（`:7018` 起，emission order）是**两个不同的序号域**。当前没有交叉
-使用，所以没有功能 bug；但两者都叫 `ordinal`，而 glossary 里 `suspend_ordinal` 指运行期 pc
-序号。只要有人把 `graph.ordinal_of` 当成 plan 的 `suspend_ordinal` 用（例如打印、做 dispatch
-表的 key），就会错。
+**已落地**：图侧改名为 `SuspensionGraph.suspend_bit`，plan 侧保留 `suspend_ordinal`，字段注释写明
+两者的来源与去向（`suspend_bit` 是行内的位号、按发射序、不出这张图；`suspend_ordinal` 是 resume
+`pc` 的 case 号、按 body 扫描序、写进帧）。
+
+下面复述当日的形状，保留供取证。
 
 一个具体例子：
 
@@ -450,10 +456,10 @@ zfn f() void {
 ```
 
 plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先下降进 `blk` 的 child body，
-得到 `[a, b]`。两个顺序不同，但都叫 `suspend_ordinal`/`ordinal_of`。
+得到 `[a, b]`。两个顺序不同，当日却共用 `ordinal` 一词。
 
-建议把图侧命名为 `graph_suspend_index`／`row_bit`，或在构造时直接使用 plan 的 ordinal，并在注释
-里写明两个序号的来源不同。这是命名规范 §8.1 “一个概念一个词”的直接违反。
+处置不是让两个域相等（它们本来就是两个问题），而是让词不同：`suspend_bit` 带上“这是行内位号”
+的意思，两个域各自在字段注释里写明来源。这是命名规范 §8.1 “一个概念一个词”的落地。
 
 ### 6.2 `store_filled` 的不对称跳过
 
@@ -516,6 +522,8 @@ reader，因为……”。
 
 ### 6.7 `can_reach_suspend` 的性能理由已过时
 
+**已落地**：全数组 sweep 换成 `pred` 上的 worklist，注释随分支一起删除（§5.1）。
+
 注释说 worklist 需要一张 predecessor 表；`pred` 表已经存在（`buildReverseEdges`，`:7702`）。
 建议把理由改成“当前图规模下全数组扫更简单”，不要说“worklist 需要额外表”。否则后来的人会按
 一个错误的前提保留二次方实现。
@@ -527,6 +535,8 @@ which a definition dominates its uses”应改成“SSA 不变量 + 发射序定
 但会直接影响后来人对“能不能依赖这张图做支配判断”的判断。
 
 ### 6.9 `SuspendCrossingFixture` 的重复闭包
+
+**已落地**：两个调用点共用一个 `closeCanReachSuspend`（§5.3）。
 
 见 §5.3。两份同构代码是测试漂移的温床；共享闭包或随机对拍都能解决。
 
@@ -574,17 +584,20 @@ which a definition dominates its uses”应改成“SSA 不变量 + 发射序定
 1. **先修阻断级问题**：给 `.store` direct delivery 加“目标在 continuation 后可用”的前置条件；
    不可用就退回 caller-side frame slot 并保留 store。补 `p.*`／`arr[i]`／`s.x` 三个值断言用例；
    同步检查 `callTailShape.store_then_ret_load` 的 cancel guard 省略是否仍然成立。
-2. **给 `buildSuspensionGraph` 加边集门**：每个 `Air.Inst.Tag` 必须被显式分类为 fallthrough /
+2. **给 `buildSuspensionGraph` 加边集门**：每个控制流 tag 必须被显式分类为 fallthrough /
    terminator / 显式边；新增 tag 不能在默认臂里静默通过。若成本允许，加发射后边集同构断言。
+   ——**门已落地**（`suspension-graph-arms`）；同构断言没有做（§4.2）。
 3. **把挂起点拆成 pre/post 节点**（或至少把 use 侧的保守规则写成明文契约）：这能同时解决
    “zcall 操作数多付槽”和“隐式 delivery use 该落在 post 侧”的建模问题。
 4. **把固定点换成 worklist/SCC**，并给“无 continuation 可达”的定义复用全局 `resume_reach`，
-   避免每个直线函数重建 `cut_rows`。
+   避免每个直线函数重建 `cut_rows`。——**worklist 半条已落地**（`closeCanReachSuspend`，§5.1）；
+   `resume_reach` 复用仍在账（§5.2）。
 5. **加随机差分测试**：小图暴力对拍 `classifySuspendCrossing`，覆盖手工 fixture 之外的环/重边/
-   孤立节点。
+   孤立节点。——**已落地**（§5.3）：夹具与 builder 共用一个闭包，随机图对拍逐挂起点重算的参考实现。
 6. **命名与文档**：区分 plan ordinal 与 graph ordinal；统一 `emitsNothing` 过滤；把
    `checkEmitOrder` 和 `EmissionOrder` 注释里的“dominance”改成“SSA 支配不变量 + 发射序检查”；
-   修正 `deliveryPtr`／`readerIsEmitted`／`store_filled` 的注释与旧讨论档。
+   修正 `deliveryPtr`／`readerIsEmitted`／`store_filled` 的注释与旧讨论档。——**ordinal 半条已落地**
+   （`suspend_bit`，§6.1）；`emitsNothing` 已统一（§6.3）；其余仍在账。
 
 ## 9. 复现材料
 

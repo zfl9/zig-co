@@ -1,6 +1,8 @@
 # placement 家族的所有权现状：谁已经有 `Placement`，谁还只有两张 map
 
 > 记录日期 2026-11-13；对照 stage3 指纹 `fed6f1acb5…` 那一版 `src/z_lowering.zig`。
+> **哪几节按当前树维护**：§1 的对照表与 §3 各条目后的状态词跟着代码走；§0 的结论与 §3 第 1–3 条
+> 的问题陈述保留记录当日的形状，它们落地后的样子写在 §4。
 > 本文是**只读调研记录**，只作参考、**不作判据**；语义权威是 `docs/z-spec.md` §3.1，
 > 现行机制在所有者的源码注释里，纪律与命名在 `docs/conventions.md`，待办在 `docs/open-issues.md`。
 > 放置家族的分类、计数口径与零宽边界仍以
@@ -32,17 +34,17 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 |---|---|---|---|---|---|
 | 判据 | `LocalAddress.Flow`（地址闭包）→ `decidePlacement` | `zInstResultReadsStayInSegment` | `valueContainerReadsStayInSegment` | **复用** `zInstResultReadsStayInSegment` | `analyzeSpills` 内联 |
 | 最终分类器 | `classifySuspendCrossing` | 同左 | 同左（锚在投递） | 同左 | `crossesSuspend` |
-| 决策答案 | `LocalAddress.Placement`（union）+ `PromotionReason`（闭集） | 平面表：`call_result_target` / `dispatch_delivery` / `call_result_stack` / `call_result_slot` | 平面表：`value_container_stack` / `value_container_slot` | 平面表：`yield_direct` / `yield_slot` | 平面表：`SpillPlan.defs` / `slot_of` / `ty_of` |
-| 决策写在 | `SlotLayout.init` 一段匿名块（`switch (decidePlacement)`） | 同函数另一段（`call_result_slot_requests` 循环） | 同函数另一段 | 同函数另一段 | `analyzeSpills`（集合）+ `SlotLayout.init`（分配） |
+| 决策答案 | `LocalAddress.Placement`（union）+ `PromotionReason`（闭集） | `ValuePlacement`（union `direct` / `stack` / `frame`），来自 `ValuePlacementDecision.callResult` | 同左，来自 `valueContainer`（`.direct` 那支是 ICE） | 同左，来自 `resumeValue` | `SpillPlan.defs` / `slot_of` / `ty_of`（无决策函数：答案就是计划本身） |
+| 决策写在 | `SlotLayout.init` 一段匿名块（`switch (decidePlacement)`） | 同函数 `switch (try ValuePlacementDecision.callResult(…))`，两支各写自己的表 | 同函数 `switch (try ValuePlacementDecision.valueContainer(…))` | 同函数 `switch (ValuePlacementDecision.resumeValue(…))` | `analyzeSpills`（集合）+ `SlotLayout.init`（分配） |
 | 表的所有者 | `SlotLayout.local_stack` + `PlanTables.local_slot` | `SlotLayout`（stack）+ `PlanTables`（frame/target/dispatch/store_filled） | `SlotLayout`（stack）+ `PlanTables`（frame） | `SlotLayout`（direct）+ `PlanTables`（frame） | `SpillPlan`（两张都在会话里） |
 | 发射侧 | `Emitter.emitBody` 的 `contains` 跳过 + `rewriteStorage` 排序言重定向 | `Emitter.deliveryPtr` + `placeCallResultReads` | `Emitter.valueContainerPtr` + `placeContainerReads` | `emitYield` / `emitYieldResumeSave` / `placeYieldReads` / `payloadStatePointer` | `BodyPrologue.emitSpills`（store-at-def + load-at-use） |
 | 计数事件 | `alloc-placement` | `call-result-placement` | `value-container-placement` | `resume-value-placement` | `register-value-placement` |
-| 零宽规则 | **例外**：零宽仍占帧槽（地址可观察） | 无运行期位 → `zero_width_calls`，另走值路径 | 无运行期位 → 不进容器列表 | 无运行期位 → `zero_width_yields` | 不进 `total`：永无槽，进分母只让比率失真 |
+| 零宽规则 | **例外**：零宽仍占帧槽（地址可观察） | 无运行期位 → `zero_width_calls`，另走值路径 | 无运行期位 → 不进容器列表 | 无运行期位 → `zero_width_yields` | 进不了 `defs`：`resolveValue` 折叠掉全部消费者 ⇒ 无 reader ⇒ `needs_slot` 恒假，越界由准入断言抓；`total` 只数有运行期位的定义 |
 | `direct` 有无 | 无 | 有（`CallResultTarget` 四种投递形状 + `dispatch`） | 无 | 有（`.resuming` payload） | 无（没槽的值不构成放置） |
 | 失败通道 | `abortCompilation`（ICE，未落盘/缺状态） | `decodeAirFailure("call-site")` 一族 | `abortCompilation("container slot in neither…")` | `decodeAirFailure("yield-*")` 一族 | `decodeAirFailure("spill-type")` |
-| `emitsNothing` 过滤 | 不需要（地址面） | **没有** | **没有** | **没有** | 有 |
+| `emitsNothing` 过滤 | 不需要（地址面） | 有 | 有 | 有（复用 zcall 判据） | 有 |
 
-行号（指纹 `fed6f1acb5…`，供取证）：`SpillPlan` `:6751`、`SuspensionGraph` `:7019`、
+行号（指纹 `fed6f1acb5…` 那一版的读数，只作取证；上表按当前树，重构后新增的类型按名字查）：`SpillPlan` `:6751`、`SuspensionGraph` `:7019`、
 `analyzeSpills` `:8160`、`LocalAddress` `:8253`、`zInstResultReadsStayInSegment` `:9084`、
 `valueContainerReadsStayInSegment` `:9177`、`CallResultTarget` `:9574`、
 `targetAcceptsCalleeResult` `:9612`、`deliveryPtr` `:9960`、`PlanTables` `:12000`、
@@ -59,7 +61,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
   （`zInstResultReadsStayInSegment`）、`container`（`valueContainerReadsStayInSegment`，
   无投递时退 `isSameSegment`）、`spill`（`analyzeSpills` / `emitSpills`）四个调用点；
   `FrameSignature.assertMatches` 在 spawn 展开后用同一个查询复验 off-frame 值。
-* **一套 segment 语义**：`availabilityPoint`（定义在挂起点上从续点起活）、`except_ordinal`
+* **一套 segment 语义**：`availabilityPoint`（定义在挂起点上从续点起活）、`own_suspend_bit`
   （自己那次挂起不算）、`cut_rows`（绕回定义的路径不送旧值）。
 * **一个审计**：`assertLocalPlacements`（栈籍局部的最终体复验）。
 
@@ -96,10 +98,14 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 7. ~~**`ReadShape` 枚举泄漏了同一份家族清单的一部分。**~~ —— **已落地**（`3bc669c8`）。`ReadShape`
    已由 `ReadDelivery` 取代：它按类型区分“有槽 / 无槽”，`ZeroWidthOrigin` 只剩两个来源
    （`container` / `z_inst`，token `container-reads` / `zero-width-reads`）。
-8. **全仓没有一处类型表达“这五条是一个家族”。** `LocalAddress` 是 alloc 专属命名空间；
-   `SpillPlan` 在文件前部（`analyzeSpills` 旁）、`CallResultTarget` 在中部（`deliveryPtr` 旁）、
-   `SlotLayout` 在后部。词汇是对的（`direct`/`stack`/`frame` 三份文档一致），但代码里没有共同
-   所有者 —— 这一条已部分落地：帧槽现在有一个所有者词汇表 `FrameSlotSource`，帧组按它记账。
+8. ~~**全仓没有一处类型表达“这五条是一个家族”。**~~ —— **已裁定：不需要**。`LocalAddress` 是
+   alloc 专属命名空间，`SpillPlan` 在文件前部（`analyzeSpills` 旁）、`CallResultTarget` 在中部
+   （`deliveryPtr` 旁）、`SlotLayout` 在后部，这个分布保留。理由是 §4.2 那条：五条共享的是
+   **问题与词汇**，不是存储 —— 五条各有自己的锚点（下一节开头列了这四条），一个共同所有者要么
+   把它们抄一遍，要么把它们抽象掉，两种都比今天难读。共用的三样已经各有所有者：答案词汇
+   `PlacementKind`（六个事件按它索引 `Placed`）、帧组记账 `FrameSlotSource`（五个来源）、以及
+   “往哪放”这一个问题 `ValuePlacementDecision`（三条值路径共用）。`SpillPlan` 故意在家族之外：
+   它的答案是“哪些定义要停车 + 各自的槽”，不是三选一。
 
 ## 4. 判断与整理边界
 

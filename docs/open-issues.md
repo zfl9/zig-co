@@ -17,24 +17,6 @@
 `countReads` 是已登记的 pre-index 例外；pre-plan body 扫描器的 reach 同步归
 `docs/maintenance.md` §1.2.2。这几项不单独立项。
 
-### `buildSuspensionGraph` 缺 tag→边覆盖门
-
-**症状**：`buildSuspensionGraph` 的 `else => fallThrough`（`src/z_lowering.zig:7913`）把未显式
-分类的 tag 当成单后继顺序执行。新增控制流 tag 或上游新增 tag 若没人补边，会静默少一条路径，
-`classifySuspendCrossing` 可能回答 `.none`，值留在栈上，resume 后读旧存储。
-
-**机理**：图的边规则是手写 switch；`check-body-container-lockstep.py` 只锁容器集合，
-`check-tag-placement.py` 只锁 emitter 的 tag 放置，`check-terminator-arms.py` 管 no-return 臂，
-没有门检查“每个 `Air.Inst.Tag` 都在边规则里显式分类”。
-
-**修法**：加 `check-suspension-graph-arms.py`，要求每个 tag 属于 fallthrough / terminator /
-显式边臂之一；新增 tag 不在任何一类就构建失败。条件允许时再加发射后边集同构断言。
-
-**验收**：门在新增 tag 未分类时红；现有图边单测与语料全绿；`repeat` / `switch_dispatch` /
-lowered try 等显式臂仍被覆盖。
-
-**参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §4.1、§4.2、§8。
-
 ### 挂起点单节点模型把 use 侧按 post-suspend 算
 
 **症状**：`availabilityPoint` 只把 def 侧移到续点；use 侧仍把挂起点本身当成“挂起之后”。
@@ -52,56 +34,6 @@ pre→post 标跨挂起），或至少在 `SuspendCrossing` 文档里写明 use 
 现有 `SuspendCrossingFixture` 五条边界不变。
 
 **参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §3.2、§8。
-
-### 两个 suspend ordinal 域同名
-
-**症状**：`FlatPlan.suspend_ordinal`（`src/z_lowering.zig:6531`）是 pc/dispatch 的序号，按
-body id 扫描序；`SuspensionGraph.ordinal_of`（7034）是图的挂起点位号，按发射序。两者都叫
-`ordinal`，当前没有交叉使用，但任何打印、dispatch key 或新消费者把它们当成同一域都会错。
-
-**机理**：一个概念一个词（`docs/conventions.md` §8.1）；两个序号来源不同，名字没有限定词。
-
-**修法**：把图侧改名（如 `graph_suspend_index` / `row_bit`），或在构造时直接用 plan 的
-ordinal 并在注释写明两个序号的来源。
-
-**验收**：代码与注释中不再有同名跨域使用；`buildFlatPlan` / `buildSuspensionGraph` /
-`resumePcRef` 的读数不变。
-
-**参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §6.1。
-
-### `SuspendCrossingFixture` 复制 `can_reach_suspend` 闭包
-
-**症状**：测试夹具（`src/z_lowering.zig:7334`）自己又写了一遍 `can_reach_suspend` 的反向闭包
-（7395–7407），与生产 builder（7940–7952）同构。改播种或剪枝规则时容易只改一处，让单测与
-生产分家。
-
-**机理**：夹具需要构造 `Sema` 与 `EmissionOrder` 不能提供的字段，于是复制了闭包；测试代码
-不是生产第二套，但漂移风险真实。
-
-**修法**：抽出共享的 `closeCanReachSuspend`（或等价函数），夹具只负责填种子与边；加随机小图
-差分测试，用暴力路径枚举对拍 `classifySuspendCrossing`。
-
-**验收**：夹具不再包含独立闭包；随机差分覆盖环、重边、孤立节点、自环；现有五条边界单测
-保留。
-
-**参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §5.3、§5.4。
-
-### `can_reach_suspend` 仍是全数组 sweep，注释过时
-
-**症状**：`ensureScratch` 的 `reach` / `cut_rows` 已改成 worklist，但 `buildSuspensionGraph`
-末尾的 `can_reach_suspend` 仍是 `while (changed)` 全数组扫描（7923–7938）；注释说
-“worklist 需要 predecessor 表”（7925），而 `buildReverseEdges` 已经建好 `pred` 表，
-`driveRootSet` 就在用。
-
-**机理**：同一套 CFG 基础设施里两种迭代风格并存；长链 + 多回边时是二次方热点。
-
-**修法**：复用 `pred` 做反向 worklist，或把注释改成“当前图规模下全扫更简单”，不要再写一个
-不成立的理由。
-
-**验收**：长链/多挂起点探针的编译时间不随节点数平方增长；`classifySuspendCrossing` 的读数
-不变。
-
-**参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §5.1、§5.2、§6.7。
 
 ### 直投 store 的目的地只认「帧 `alloc`」与「interned 常量」两种形状
 
@@ -203,12 +135,12 @@ continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `9ca629679a8f0d5b2efc7824e158204a416756fbe6e053b215a0e1fd0661410e`
+指纹 `bd5c7bcd20135c600c5bc33e43d3eee37de1aa16aa820d3e972c8f1a9b6c5b13`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-14）：`./work/build.sh` **BUILD OK**（增量 3m36s）；`./work/run-tests.sh`
-Debug **688/688 PASS**（批量 unit）；`./work/run-unit.sh z_lowering` **35/35**；
-`./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **42/42 pass / 0 red / 0 skip**；
+本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 4m23s）；`./work/run-tests.sh`
+Debug **688/688 PASS**（批量 unit）；`./work/run-unit.sh z_lowering` **37/37**；
+`./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **43/43 pass / 0 red / 0 skip**；
 `./work/run-probe.sh` **11/12**（唯一 CRASH 是 `tests-probe/void-switch-plain.zig`：零位
 loop-switch 操作数在普通函数里本来就致命，它是对照而不是回归）；`tests-bug/` 空。
 ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**，不隐含通过；全量 `run-unit.sh` 也未

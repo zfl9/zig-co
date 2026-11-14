@@ -50,7 +50,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   `checkPlan` 会核对三张表的计数与每个续点标签。
 - `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；新原语若在 `z_yield` / `z_call` 之外，
   还要给出它的续点如何从 `plan.cont_label` 取到。
-- `SuspensionGraph`：`resume_of`、`ordinal_of`、`suspend_nodes` 与 `classifySuspendCrossing` 的“定义自己那次挂起
+- `SuspensionGraph`：`resume_of`、`suspend_bit`、`suspend_nodes` 与 `classifySuspendCrossing` 的“定义自己那次挂起
   不算”都依赖这两个表；新挂起点必须能被 `availabilityPoint` 找到续点。
 - emitter：挂起点必须切在同一个位置，并让 done 路继续走到下一个成员；续点必须成为 dispatch 表的一项。
 - 测试：至少一条“读写在挂起之前、回边把它带到挂起之后”的 `live-across-suspend` 形状，以及一条

@@ -392,6 +392,14 @@ gate walk python3 "$G/check-walk-lockstep.py"
 # and fails the emitted-body walk loudly. The same set is what makes the switch arms special-cased
 # in exactly the two walks that need it (work/tools/gates/check-body-container-lockstep.py).
 gate body-containers python3 "$G/check-body-container-lockstep.py"
+# Suspension-graph arms: `buildSuspensionGraph` writes one edge rule per control-flow tag and lets
+# every other tag fall through to the next node. The default is right for an arithmetic instruction
+# and wrong for anything control flow -- a container that falls through drops its body from the graph,
+# a suspend point that falls through loses the cut the criterion is about, a terminator that falls
+# through keeps dead code reachable -- and none of the three fails to compile. The gate counts the
+# arms against `TagSets.container` plus the suspend, terminator and branch lists it holds
+# (work/tools/gates/check-suspension-graph-arms.py).
+gate suspension-graph-arms python3 "$G/check-suspension-graph-arms.py"
 # Tag placement: `emitBody`'s arms and the tag tables above it, both ways. Every tag the pass says it
 # will not keep in a register must be answered by an arm; and every arm must have a reason -- the tag
 # is a container, is not a register value, or the decision is per instruction and is recorded in the

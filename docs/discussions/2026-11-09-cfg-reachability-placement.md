@@ -347,9 +347,12 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 3. 只加一处可观测面：一条 `segment-decisions:` 日志，逐 def/use 对报 `crosses` 或 `same-segment`，
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
 4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，
-   `alwaysAssert` 级别，失败走 `abortCompilation`。
+   `alwaysAssert` 级别，失败走 `abortCompilation`。——**未实现**。现行机械保证是静态的：
+   `suspension-graph-arms` 门按 `TagSets.container` 与三张控制流清单核对
+   `buildSuspensionGraph` 的臂，边是否真的发射了由语料钉子覆盖。两者粒度不同（指令节点 vs
+   `z_label` 基本块），这件事记在 `2026-11-11-cfg-infrastructure-review.md` §4.2。
 
-**落地状态：完成。** 拓扑直接从 `EmissionOrder` 记录的成员链派生（`first_of` / `next_in_body` /
+**落地状态：完成（第 4 条除外，见上）。** 拓扑直接从 `EmissionOrder` 记录的成员链派生（`first_of` / `next_in_body` /
 `body_of_node`），**不读 `FlatPlan` 的任何标签**——比设计稿更省，图与帧版式完全解耦。上表 §3.4 的
 四条修正是实现期量出来的。
 
@@ -564,7 +567,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 扩展时按变更面查那份清单：
 
 - 新增 caller suspend point：`buildPlan` 的 `suspend_points` / `cont_label` / `suspend_ordinal`，
-  `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `ordinal_of` /
+  `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `suspend_bit` /
   `suspend_nodes` / `classifySuspendCrossing`，emitter 的续点与 dispatch 表，以及回边形状的测试。
 - 新增 container / control-flow tag：`TagSets.container`、`childrenOf`、`emitBody` 的下降臂，
   `EmissionOrder` 的成员链，`buildSuspensionGraph` 的边规则，以及锁步门与终止符门。

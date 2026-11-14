@@ -7135,7 +7135,7 @@ const DriveRootSet = union(enum) { single: u32, none, multiple };
 ///     past a suspension, and that read gets the storage the suspension destroyed.
 ///
 /// The graph constructor (`buildSuspensionGraph`) is the single place a new suspend point or
-/// control-flow tag is taught to this graph. A missing suspend point has no ordinal and cuts no
+/// control-flow tag is taught to this graph. A missing suspend point owns no bit and cuts no
 /// segment; a missing edge lets a fixed point skip a path. Both are silent, so a new shape arrives
 /// with its edge and a corpus case that flips a placement verdict.
 const SuspensionGraph = struct {
@@ -7152,10 +7152,15 @@ const SuspensionGraph = struct {
     /// result and a `@yield` resume value start their live range after the resume instead of at the
     /// instruction that produced them.
     resume_of: []u32 = &.{},
-    /// The suspend ordinal of a node, `no_node` for every other node. A value a suspend point delivers
-    /// must not be reported as crossing that same point: it comes into existence on the far side of it.
-    ordinal_of: []u32 = &.{},
-    /// Suspend node per ordinal; the seed of the resume-reach sweep and of `cut_rows`.
+    /// The suspend point a node is, as the bit it owns in every `can_reach_suspend` and `cut_rows`
+    /// row, `no_node` for every other node. A value a suspend point delivers must not be reported as
+    /// crossing that same point: it comes into existence on the far side of it.
+    ///
+    /// Not `FlatPlan.suspend_ordinal`: that one numbers the resume `pc` cases in body-scan order and
+    /// ends up in the frame; this one is a bit position in the reach rows, follows emission order, and
+    /// never leaves this graph. Sharing the word would invite a body that passes one for the other.
+    suspend_bit: []u32 = &.{},
+    /// Suspend node per bit; the seed of the resume-reach sweep and of `cut_rows`.
     suspend_nodes: []u32 = &.{},
     /// Whether a node is a `@yield`. Its out-edge goes to the continuation, which belongs to the next
     /// drive, so the same-drive cycle query does not expand it. A `zcall` out-edge stays: a child that
@@ -7189,7 +7194,7 @@ const SuspensionGraph = struct {
         gpa.free(self.succ);
         gpa.free(self.can_reach_suspend);
         gpa.free(self.resume_of);
-        gpa.free(self.ordinal_of);
+        gpa.free(self.suspend_bit);
         gpa.free(self.suspend_nodes);
         gpa.free(self.is_yield);
         gpa.free(self.is_continuation);
@@ -7315,14 +7320,14 @@ const SuspensionGraph = struct {
         var crossing: SuspendCrossing = .none;
         const reached = rowOf(self.can_reach_suspend, self.row_words, start);
         const arrived = rowOf(self.cut_rows, self.row_words, use_node);
-        const except_ordinal = self.ordinal_of[def_node];
+        const own_suspend_bit = self.suspend_bit[def_node];
         for (reached, arrived, 0..) |left, right, word| {
             var both = left & right;
             // The definition's own suspend point: a value a `zcall` or `@yield` delivers does not have
-            // to survive the suspension that delivered it, so that ordinal never counts, however many
+            // to survive the suspension that delivered it, so that bit never counts, however many
             // paths lead back to the point.
-            if (except_ordinal != no_node and except_ordinal / 64 == word) {
-                both &= ~(@as(u64, 1) << @intCast(except_ordinal % 64));
+            if (own_suspend_bit != no_node and own_suspend_bit / 64 == word) {
+                both &= ~(@as(u64, 1) << @intCast(own_suspend_bit % 64));
             }
             while (both != 0) {
                 const bit: u32 = @intCast(@ctz(both));
@@ -7376,7 +7381,7 @@ const SuspensionGraph = struct {
     /// first holds the value. `null` when that suspend point has no continuation the emitter wrote,
     /// which is the second way `unknown` arises.
     fn availabilityPoint(self: *const SuspensionGraph, node: u32) ?u32 {
-        if (self.ordinal_of[node] == no_node) return node;
+        if (self.suspend_bit[node] == no_node) return node;
         const continuation = self.resume_of[node];
         return if (continuation == no_node) null else continuation;
     }
@@ -7417,15 +7422,15 @@ const SuspensionGraph = struct {
         stack_len = 0;
         for (self.suspend_nodes) |node| {
             if (node == no_node) continue;
-            const ordinal = self.ordinal_of[node];
-            if (ordinal == no_node) continue;
+            const suspend_bit = self.suspend_bit[node];
+            if (suspend_bit == no_node) continue;
             const continuation = self.resume_of[node];
             if (continuation == no_node) continue;
             // A definition that is itself the first instruction of the resumed segment is produced by
-            // that resume, so it does not cross it; seeding there would hand its ordinal to every
+            // that resume, so it does not cross it; seeding there would hand its bit to every
             // successor.
             if (continuation == def_node) continue;
-            setOrdinal(rowOf(self.cut_rows, self.row_words, continuation), ordinal);
+            setSuspendBit(rowOf(self.cut_rows, self.row_words, continuation), suspend_bit);
             if (self.cut_queued[continuation]) continue;
             self.cut_queued[continuation] = true;
             self.query_stack[stack_len] = continuation;
@@ -7481,8 +7486,8 @@ const SuspendCrossingFixture = struct {
         @memset(graph.can_reach_suspend, 0);
         graph.resume_of = try gpa.alloc(u32, node_count);
         @memset(graph.resume_of, no_node);
-        graph.ordinal_of = try gpa.alloc(u32, node_count);
-        @memset(graph.ordinal_of, no_node);
+        graph.suspend_bit = try gpa.alloc(u32, node_count);
+        @memset(graph.suspend_bit, no_node);
         graph.suspend_nodes = try gpa.alloc(u32, suspends.len);
         @memset(graph.suspend_nodes, no_node);
         graph.is_yield = try gpa.alloc(bool, node_count);
@@ -7503,28 +7508,17 @@ const SuspendCrossingFixture = struct {
         graph.pred_offsets = reverse.pred_offsets;
         graph.pred = reverse.pred;
 
-        for (suspends, 0..) |suspend_point, ordinal| {
+        for (suspends, 0..) |suspend_point, suspend_bit| {
             graph.resume_of[suspend_point.node] = suspend_point.continuation;
-            graph.ordinal_of[suspend_point.node] = @intCast(ordinal);
-            graph.suspend_nodes[ordinal] = suspend_point.node;
+            graph.suspend_bit[suspend_point.node] = @intCast(suspend_bit);
+            graph.suspend_nodes[suspend_bit] = suspend_point.node;
             graph.is_yield[suspend_point.node] = suspend_point.is_yield;
-            graph.is_continuation[suspend_point.continuation] = true;
-            setOrdinal(rowOf(graph.can_reach_suspend, row_words, suspend_point.node), @intCast(ordinal));
+            if (suspend_point.continuation != no_node) graph.is_continuation[suspend_point.continuation] = true;
+            setSuspendBit(rowOf(graph.can_reach_suspend, row_words, suspend_point.node), @intCast(suspend_bit));
         }
-        // The builder's backward fixed point, so the fixture hands `classifySuspendCrossing` the same reach relation
-        // the production graph does.
-        var changed = true;
-        while (changed) {
-            changed = false;
-            var node = node_count;
-            while (node > 0) {
-                node -= 1;
-                const row = rowOf(graph.can_reach_suspend, row_words, node);
-                for (graph.successors(node)) |successor| {
-                    if (unionRow(row, rowOf(graph.can_reach_suspend, row_words, successor))) changed = true;
-                }
-            }
-        }
+        // The builder closes the same relation with the same function, so the fixture cannot hand
+        // `classifySuspendCrossing` a reach relation production would not produce.
+        try closeCanReachSuspend(gpa, &graph);
 
         var pos_of: InstTable = .{};
         errdefer pos_of.deinit(gpa);
@@ -7538,11 +7532,12 @@ const SuspendCrossingFixture = struct {
         self.pos_of.deinit(gpa);
     }
 
-    /// Whether the closed reach relation says `node` reaches suspend `ordinal`. The rows are indexed
-    /// by node, one word per 64 suspend points, so this is not the node bitset `isBitSet` answers.
-    fn reachesSuspend(graph: *const SuspensionGraph, node: u32, ordinal: u32) bool {
+    /// Whether the closed reach relation says `node` reaches the suspend point with bit `suspend_bit`.
+    /// The rows are indexed by node, one word per 64 suspend points, so this is not the node bitset
+    /// `isBitSet` answers.
+    fn reachesSuspend(graph: *const SuspensionGraph, node: u32, suspend_bit: u32) bool {
         const row = rowOf(graph.can_reach_suspend, graph.row_words, node);
-        return row[ordinal / 64] & (@as(u64, 1) << @intCast(ordinal % 64)) != 0;
+        return row[suspend_bit / 64] & (@as(u64, 1) << @intCast(suspend_bit % 64)) != 0;
     }
 };
 
@@ -7717,14 +7712,134 @@ test "the drive roots stop at a yield and follow a zcall back to the entry" {
     }
 }
 
+test "the shared closure agrees with a per-suspend-point reference on random graphs" {
+    const gpa = std.testing.allocator;
+    // The graphs are small enough to answer by walking, and the walk is a different algorithm from
+    // the row closure: reachability from one node at a time, no bitset propagation. A row the closure
+    // forgets to grow shows up as a disagreement instead of as the same mistake on both sides.
+    var prng = std.Random.DefaultPrng.init(0x5eed_5a11);
+    const random = prng.random();
+    const max_nodes = 7;
+    var seen: [max_nodes + 1]bool = undefined;
+    var stack: [max_nodes + 1]u32 = undefined;
+    for (0..128) |_| {
+        const node_count: u32 = 2 + random.uintLessThan(u32, max_nodes - 1);
+        var edges: std.ArrayListUnmanaged(u32) = .empty;
+        defer edges.deinit(gpa);
+        var offsets: std.ArrayListUnmanaged(u32) = .empty;
+        defer offsets.deinit(gpa);
+        try offsets.append(gpa, 0);
+        for (0..node_count) |_| {
+            for (0..random.uintLessThan(u32, 3)) |_| try edges.append(gpa, random.uintLessThan(u32, node_count));
+            try offsets.append(gpa, @intCast(edges.items.len));
+        }
+        var suspends: std.ArrayListUnmanaged(SuspendCrossingFixture.Suspend) = .empty;
+        defer suspends.deinit(gpa);
+        var suspended = [_]bool{false} ** max_nodes;
+        for (0..random.uintLessThan(u32, 4)) |_| {
+            const node = random.uintLessThan(u32, node_count);
+            if (suspended[node]) continue;
+            suspended[node] = true;
+            // A suspend point whose body runs off its end has no continuation, which is the shape
+            // `availabilityPoint` answers `null` for; otherwise the continuation is one of its
+            // successors, as the builder derives it from `fallThrough`.
+            const fan = offsets.items[node + 1] - offsets.items[node];
+            const continuation: u32 = if (fan == 0)
+                no_node
+            else
+                edges.items[offsets.items[node] + random.uintLessThan(u32, fan)];
+            try suspends.append(gpa, .{ .node = node, .continuation = continuation, .is_yield = random.boolean() });
+        }
+        var fixture = try SuspendCrossingFixture.init(gpa, edges.items, offsets.items, suspends.items);
+        defer fixture.deinit(gpa);
+        // One index past the last node exercises the "not laid down" answer.
+        for (0..node_count + 1) |def_index| {
+            for (0..node_count + 1) |use_index| {
+                const def: Air.Inst.Index = @enumFromInt(@as(u32, @intCast(def_index)));
+                const use: Air.Inst.Index = @enumFromInt(@as(u32, @intCast(use_index)));
+                try std.testing.expectEqual(
+                    referenceCrossing(&fixture, def, use, &seen, &stack),
+                    fixture.graph.classifySuspendCrossing(&fixture.pos_of, def, use),
+                );
+            }
+        }
+    }
+}
+
+/// Whether `to` is reachable from `from`, with `blocked` (when given) never entered. A plain DFS per
+/// question: the differential test needs an answer the row closure did not produce, so it must not
+/// share the closure's propagation.
+fn referenceReaches(
+    graph: *const SuspensionGraph,
+    from: u32,
+    to: u32,
+    blocked: ?u32,
+    seen: []bool,
+    stack: []u32,
+) bool {
+    @memset(seen, false);
+    seen[from] = true;
+    var len: usize = 0;
+    stack[len] = from;
+    len += 1;
+    while (len > 0) {
+        len -= 1;
+        const node = stack[len];
+        if (node == to) return true;
+        for (graph.successors(node)) |successor| {
+            if (blocked) |skip| {
+                if (successor == skip) continue;
+            }
+            if (seen[successor]) continue;
+            seen[successor] = true;
+            stack[len] = successor;
+            len += 1;
+        }
+    }
+    return false;
+}
+
+/// The documented rule asked once per suspend point: a crossing exists when the start reaches the
+/// point and the point's continuation reaches the read without entering the definition again. The
+/// production query merges two row sets and then subtracts the definition's own point; this walks
+/// the two sides separately.
+fn referenceCrossing(
+    fixture: *const SuspendCrossingFixture,
+    def: Air.Inst.Index,
+    use: Air.Inst.Index,
+    seen: []bool,
+    stack: []u32,
+) SuspendCrossing {
+    const graph = &fixture.graph;
+    const def_node = fixture.pos_of.get(def) orelse return .unknown;
+    const use_node = fixture.pos_of.get(use) orelse return .unknown;
+    const start = graph.availabilityPoint(def_node) orelse return .unknown;
+    if (!referenceReaches(graph, start, use_node, null, seen, stack)) {
+        return if (use_node <= start) .back_edge else .forward;
+    }
+    const own_bit = graph.suspend_bit[def_node];
+    var crossing: SuspendCrossing = .none;
+    for (graph.suspend_nodes) |suspend_node| {
+        if (suspend_node == no_node) continue;
+        if (own_bit != no_node and graph.suspend_bit[suspend_node] == own_bit) continue;
+        const continuation = graph.resume_of[suspend_node];
+        if (continuation == no_node or continuation == def_node) continue;
+        if (!referenceReaches(graph, start, suspend_node, null, seen, stack)) continue;
+        if (!referenceReaches(graph, continuation, use_node, def_node, seen, stack)) continue;
+        if (suspend_node >= use_node) return .back_edge;
+        crossing = .forward;
+    }
+    return crossing;
+}
+
 /// One suspend-set row of `node`.
 fn rowOf(rows: []u64, row_words: usize, node: u32) []u64 {
     const base = @as(usize, node) * row_words;
     return rows[base .. base + row_words];
 }
 
-/// Union `source` into `target`; the answer is whether anything was added, which is what drives the
-/// fixed-point sweeps.
+/// Union `source` into `target`; the answer is whether anything was added, which is what tells the
+/// worklist closures to keep going.
 fn unionRow(target: []u64, source: []const u64) bool {
     var added = false;
     for (target, source) |*slot, bits| {
@@ -7737,8 +7852,8 @@ fn unionRow(target: []u64, source: []const u64) bool {
     return added;
 }
 
-fn setOrdinal(row: []u64, ordinal: u32) void {
-    row[ordinal / 64] |= @as(u64, 1) << @intCast(ordinal % 64);
+fn setSuspendBit(row: []u64, suspend_bit: u32) void {
+    row[suspend_bit / 64] |= @as(u64, 1) << @intCast(suspend_bit % 64);
 }
 
 /// One node bit in a bitset over nodes.
@@ -7882,6 +7997,42 @@ fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []const
     return reverse;
 }
 
+/// Close `can_reach_suspend` under the edges: a node reaches every suspend point its successors
+/// reach. The caller seeds each suspend point's own row first; the reverse edges are the ones it
+/// already built.
+///
+/// The rows are a set-union dataflow, so a worklist hands a grown row to its predecessors instead of
+/// paying a full node scan per round. The queue holds one entry per node, and `queued` keeps a
+/// growing row from being pushed once per successor.
+fn closeCanReachSuspend(gpa: std.mem.Allocator, graph: *SuspensionGraph) !void {
+    const node_count: usize = graph.offsets.len - 1;
+    const queue = try gpa.alloc(u32, node_count);
+    defer gpa.free(queue);
+    const queued = try gpa.alloc(bool, node_count);
+    defer gpa.free(queued);
+    @memset(queued, false);
+    var queue_len: usize = 0;
+    for (graph.suspend_nodes) |node| {
+        if (node == no_node or queued[node]) continue;
+        queued[node] = true;
+        queue[queue_len] = node;
+        queue_len += 1;
+    }
+    while (queue_len > 0) {
+        queue_len -= 1;
+        const node = queue[queue_len];
+        queued[node] = false;
+        const row = rowOf(graph.can_reach_suspend, graph.row_words, node);
+        for (graph.predecessors(node)) |predecessor| {
+            if (!unionRow(rowOf(graph.can_reach_suspend, graph.row_words, predecessor), row)) continue;
+            if (queued[predecessor]) continue;
+            queued[predecessor] = true;
+            queue[queue_len] = predecessor;
+            queue_len += 1;
+        }
+    }
+}
+
 /// Build the control-flow graph over the order the walk fixed, then close the two bitsets under its
 /// edges.
 fn buildSuspensionGraph(
@@ -7899,8 +8050,8 @@ fn buildSuspensionGraph(
     graph.offsets = try gpa.alloc(u32, @as(usize, node_count) + 1);
     graph.resume_of = try gpa.alloc(u32, node_count);
     @memset(graph.resume_of, no_node);
-    graph.ordinal_of = try gpa.alloc(u32, node_count);
-    @memset(graph.ordinal_of, no_node);
+    graph.suspend_bit = try gpa.alloc(u32, node_count);
+    @memset(graph.suspend_bit, no_node);
     graph.suspend_nodes = try gpa.alloc(u32, suspension_count);
     @memset(graph.suspend_nodes, no_node);
     graph.is_yield = try gpa.alloc(bool, node_count);
@@ -8041,36 +8192,23 @@ fn buildSuspensionGraph(
     graph.pred_offsets = reverse.pred_offsets;
     graph.pred = reverse.pred;
 
-    // Seed, then close under the edges. A suspend point carries its own ordinal where it stands (a
+    // Seed, then close under the edges. A suspend point carries its own bit where it stands (a
     // definition there is already past it once the resume runs); a read there is the first of the
     // new segment.
-    for (emission_order.suspend_points.items, 0..) |suspend_point, ordinal| {
+    for (emission_order.suspend_points.items, 0..) |suspend_point, suspend_bit| {
         // The walk records a suspend point only after laying that instruction down, so a miss here is
         // the record and the node table disagreeing. Skipping the seed would leave every query about
         // this point answering for a suspension the graph does not know exists.
         const node = emission_order.pos_of.get(suspend_point) orelse
             abortCompilation("a recorded suspend point has no node: inst={d}", .{@intFromEnum(suspend_point)});
-        graph.ordinal_of[node] = @intCast(ordinal);
-        graph.suspend_nodes[ordinal] = node;
+        graph.suspend_bit[node] = @intCast(suspend_bit);
+        graph.suspend_nodes[suspend_bit] = node;
         if (graph.resume_of[node] != no_node) graph.is_continuation[graph.resume_of[node]] = true;
-        setOrdinal(rowOf(graph.can_reach_suspend, row_words, node), @intCast(ordinal));
+        setSuspendBit(rowOf(graph.can_reach_suspend, row_words, node), @intCast(suspend_bit));
     }
-    // A back edge can carry a suspend point into a node the sweep has already passed, so the sweep
-    // runs to a fixed point. The graph holds hundreds of nodes and a handful of suspend points, so
-    // repeated sweeps cost less than the predecessor table a worklist would need.
-    var changed = true;
-    while (changed) {
-        changed = false;
-        // Backward: a node reaches every suspend point its successors reach.
-        var node = node_count;
-        while (node > 0) {
-            node -= 1;
-            const row = rowOf(graph.can_reach_suspend, row_words, node);
-            for (graph.successors(node)) |successor| {
-                if (unionRow(row, rowOf(graph.can_reach_suspend, row_words, successor))) changed = true;
-            }
-        }
-    }
+    // A back edge can carry a suspend point into a node the forward pass has already left behind, so
+    // the seeds are closed under the edges.
+    try closeCanReachSuspend(gpa, &graph);
     return graph;
 }
 
@@ -9735,6 +9873,40 @@ const CallResultTarget = union(enum) {
     dispatch: Air.Inst.Index,
 };
 
+/// The consumer shape that reads a call result. A `br` into a value container names the block, a
+/// `ret` names the function result location, a store names its destination, and a `switch_dispatch`
+/// names the loop switch's own slot. Every other tag reads no call result through a delivery, and
+/// one absence is a rule rather than an accident: `Sema.zirStoreNode` tags a store into the
+/// function's result location `.ret_ptr`, so that write never becomes a store delivery -- the emitter
+/// skips the instruction and the caller's result pointer is what `emitRet` delivers into.
+const DeliveryConsumer = enum { container, ret, store, dispatch };
+
+/// Which consumer shape a tag forms, if any: the single answer both halves of the recording ask --
+/// which operand names the result, and what the delivery target is.
+fn deliveryConsumerOf(tag: Air.Inst.Tag) ?DeliveryConsumer {
+    return switch (tag) {
+        .br => .container,
+        .ret, .ret_safe => .ret,
+        .store, .store_safe => .store,
+        .switch_dispatch => .dispatch,
+        else => null,
+    };
+}
+
+test "a result-location store is not a delivery consumer" {
+    // The predicate below reads `bin_op.lhs`, and a `.ret_ptr` instruction carries the
+    // pointer-producing `ty` payload instead. The store it would describe writes the caller's result
+    // location, which `emitRet` delivers into itself, so no question about a delivery destination is
+    // ever about that instruction.
+    try std.testing.expectEqual(@as(?DeliveryConsumer, null), deliveryConsumerOf(.ret_ptr));
+    try std.testing.expectEqual(DeliveryConsumer.store, deliveryConsumerOf(.store).?);
+    try std.testing.expectEqual(DeliveryConsumer.store, deliveryConsumerOf(.store_safe).?);
+    try std.testing.expectEqual(DeliveryConsumer.ret, deliveryConsumerOf(.ret).?);
+    try std.testing.expectEqual(DeliveryConsumer.ret, deliveryConsumerOf(.ret_safe).?);
+    try std.testing.expectEqual(DeliveryConsumer.container, deliveryConsumerOf(.br).?);
+    try std.testing.expectEqual(DeliveryConsumer.dispatch, deliveryConsumerOf(.switch_dispatch).?);
+}
+
 /// Whether a call result may land in a store's destination instead of through that store.
 /// The callee writes at its `ret`, which is where the store would have written, so the two agree
 /// on what the destination holds and on everything read afterwards. A volatile destination
@@ -9807,9 +9979,10 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// A `comptime_alloc` base is refused as well: its storage belongs to the Sema that interned it, and
 /// `lowerPtr` marks the base unreachable, so it is not a runtime address this pass can hand a child.
 ///
-/// A store whose destination is the caller's result location is not this question: `zirStorePtr`
-/// tags that store `.ret_ptr` rather than `.store`, so it never reaches this predicate (its tag is
-/// in `TagSets.non_register` and the prologue rewrites it like any other `ret_ptr`).
+/// A store whose destination is the caller's result location is not this question: `Sema.zirStoreNode`
+/// tags that store `.ret_ptr` rather than `.store`, so it never reaches this predicate -- the emitter
+/// skips the instruction (the tag is in `TagSets.non_register`) and `emitRet` delivers into the
+/// caller's result pointer itself.
 ///
 /// The answer is `false` for every shape this cannot prove. That direction is always sound: the
 /// site falls back to the caller-side slot, the store is laid down again, and the child writes the
@@ -12425,27 +12598,22 @@ const PlanTables = struct {
                     const members = tabledBodyRef(sema, body_tree, @intCast(body_id));
                     var member_cursor = members.cursor();
                     while (member_cursor.next()) |inst| {
-                        const tag = tagOf(sema, inst);
-                        const operand_ref: Air.Inst.Ref = switch (tag) {
-                            .br => dataOf(sema, inst).br.operand,
-                            .ret, .ret_safe => dataOf(sema, inst).un_op,
+                        const consumer = deliveryConsumerOf(tagOf(sema, inst)) orelse continue;
+                        const operand_ref: Air.Inst.Ref = switch (consumer) {
                             // Only the stored value counts: a result used as the address of a store
                             // names no destination to deliver into.
-                            .store, .store_safe => dataOf(sema, inst).bin_op.rhs,
-                            // A re-dispatch stores its operand into the loop switch's slot, so the
-                            // result is the value the switch heads for next.
-                            .switch_dispatch => dataOf(sema, inst).br.operand,
-                            else => continue,
+                            .store => dataOf(sema, inst).bin_op.rhs,
+                            .container, .dispatch => dataOf(sema, inst).br.operand,
+                            .ret => dataOf(sema, inst).un_op,
                         };
                         const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
                         if (operand_inst != z_inst.*) continue;
                         uses += 1;
-                        target = switch (tag) {
-                            .br => .{ .container = dataOf(sema, inst).br.block_inst },
-                            .ret, .ret_safe => .result,
-                            .store, .store_safe => .{ .store = inst },
-                            .switch_dispatch => .{ .dispatch = inst },
-                            else => abortCompilation("z instruction use past the br/ret/store filter above", .{}),
+                        target = switch (consumer) {
+                            .container => .{ .container = dataOf(sema, inst).br.block_inst },
+                            .ret => .result,
+                            .store => .{ .store = inst },
+                            .dispatch => .{ .dispatch = inst },
                         };
                     }
                 }
@@ -12811,7 +12979,9 @@ const SlotLayout = struct {
         // On-demand promotion: a local whose accesses stay in the segment that establishes it needs
         // no frame space, because no suspension outlives the access. The decision leans conservative
         // -- anything the visitor cannot see or classify puts the local back in the frame -- and the
-        // count below is the measurement that judges it.
+        // count below is the measurement that judges it. The decision and its slot are recorded in the
+        // same pass because `decidePlacement` reads the emission order and the graph, never the tables
+        // this loop writes: no local's decision depends on an earlier local's slot.
         {
             var spawn_first_calls = LocalAddress.SpawnFirstCalls{};
             defer spawn_first_calls.deinit(gpa);
@@ -12827,23 +12997,22 @@ const SlotLayout = struct {
                     inst,
                 )) {
                     .stack => try layout.local_stack.put(gpa, inst, {}),
-                    .frame => |reason| log.debug("local-promotion: reason={s}", .{@tagName(reason)}),
+                    .frame => |reason| {
+                        log.debug("local-promotion: reason={s}", .{@tagName(reason)});
+                        const alloc_ty = dataOf(sema, inst).ty;
+                        const local_ty = alloc_ty.childType(zcu);
+                        // A zero-width local keeps its slot even though no value is ever written through it: the
+                        // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
+                        // suspend), and a field of a zero-width type has an offset without occupying bytes.
+                        const slot = try frame.appendLocalSlot(gpa, local_ty.toIntern(), .alloc);
+                        // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
+                        // would honor it. The frame is that storage now, so the declaration travels with the
+                        // slot.
+                        frame.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), local_ty.abiAlignment(zcu));
+                        try tables.local_slot.put(gpa, inst, slot);
+                    },
                 }
             }
-        }
-        for (tables.local_insts.items) |inst| {
-            if (layout.local_stack.contains(inst)) continue;
-            const alloc_ty = dataOf(sema, inst).ty;
-            const local_ty = alloc_ty.childType(zcu);
-            // A zero-width local keeps its slot even though no value is ever written through it: the
-            // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
-            // suspend), and a field of a zero-width type has an offset without occupying bytes.
-            const slot = try frame.appendLocalSlot(gpa, local_ty.toIntern(), .alloc);
-            // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
-            // would honor it. The frame is that storage now, so the declaration travels with the
-            // slot.
-            frame.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), local_ty.abiAlignment(zcu));
-            try tables.local_slot.put(gpa, inst, slot);
         }
         // The store-side delivery admission: a store the child is going to fill directly has to name
         // a destination that still holds a value on the resumed side (see
