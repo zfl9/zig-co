@@ -195,59 +195,41 @@ continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那�
 但只有 `alloc` 一条有带类型的答案（`LocalAddress.Placement`）。逐面差异、行号与整理边界见
 `docs/discussions/2026-11-13-placement-family-ownership.md`。
 
-### placement 家族只有 `alloc` 有 `Placement`，其余四条仍是两张表的 `contains` 组合
+### placement 家族：三步整理已落地，剩零宽与 `ReadShape` 两处清单
 
-**症状**：`zcall` 结果、value container、`@yield` resume 值、SSA spill 四条的“放到哪”
-没有一个所有者的答案：`call-result` 是 `call_result_target` + `dispatch_delivery` +
-`call_result_stack` + `call_result_slot`，容器与 resume 值各是 stack/frame 两张表，spill 是
-`SpillPlan.defs` + `slot_of`。`direct` 没有名字（call result 是两表相加，resume 值是
-`yield_direct`）。于是 `reportPlacementCounts` 成了这五类放置的唯一权威表达：约两百行
-`if/else` 累加字节，改一条放置规则必须同时改那里的分支。`SlotLayout.init` 里四个决策段是
-匿名块，只有 alloc 那段是 `switch (decidePlacement)`。零宽四条形状四种写法，理由分散在四处
-注释。`live-across-suspend: kind=` 有四个生产者各自手写同一个 `back_edge` 条件。`ReadShape`
-的五臂只服务零宽失败来源，与计数里的五类、讨论档的表是三份平行清单。
+**原症状**：`zcall` 结果、value container、`@yield` resume 值、SSA spill 四条的“放到哪”没有一个
+所有者的答案 —— 各自是两张表的 `contains`/`get` 组合，`direct` 没有名字，`reportPlacementCounts`
+因此成了这五类放置的唯一权威表达（约两百行手写字节和，改一条规则要同时改那里的分支）。
+`SlotLayout.init` 的四个决策段是匿名块，只有 alloc 那段是 `switch (decidePlacement)`。
+`live-across-suspend: kind=` 有四个生产者各自手写同一个 `back_edge` 条件。
 
-**已核实的部分**：这不是正确性缺陷。分类器 `classifySuspendCrossing`、`UsersIndex`、segment
-语义（`availabilityPoint` / `except_ordinal` / `cut_rows`）都已经是单一来源，四条值路径与
-alloc 直接共用；`emitsNothing` 不一致只多付帧字节（已单独在账，见上一条）。因此本条是
-结构／可读性条目，不改任何放置判决。
+**已落地（`233c8e1b`）**：
 
-**机理**：五条路径的锚点本来就不同（容器锚在投递、z 结果锚在续点、spill 锚在定义、alloc 锚在
-自身加地址闭包），共同点只有“取覆盖 live range 的最小存储”这句话，而这句话今天只写在各处的
-散文注释里，没有一个类型承载它。`LocalAddress` 把 alloc 的 State/UseRole/Placement 收进一个
-命名空间之后，家族里剩下的四条没有跟上，表就散在 `PlanTables`、`SlotLayout`、`SpillPlan`
-三个 struct 里。
+* `PlacementKind`（`direct` / `stack` / `frame`）+ `Placed`（按它索引一个事件的三个 tally）+
+  `PlacementTally.add`。六个事件同形同类型；聚合按枚举全枚举求和，帧那一半有两个独立读数并新增
+  断言把“两者相等”变成检查。
+* `ValuePlacementDecision`（`callResult` / `valueContainer` / `resumeValue`）各返回一个
+  `ValuePlacement`，`SlotLayout.init` 从“两张表的组合”变成 `switch` 一个答案。决策函数不碰表：
+  答案由调用方记到那条路径自己的表里。
+* `reportBackEdge` + 闭集 `LiveAcrossSuspendKind`，四个生产者收敛成一处。
 
-**修法**：分三步，判据不动。
+**验收**：全语料 674 例在六个 `*-placement`、`live-across-suspend`、`frame-bytes`、
+`frame-padding` 上逐字段 Δ0。后两行是第 2 步的判据：决策对象一旦改动 append 顺序，即便计数仍
+加得通，字段偏移也会变。
 
-1. 给 `direct`／`stack`／`frame` 一个所有者的词汇表，让五类放置的表成为它的实例，
-   `reportPlacementCounts` 按它分类累加而不是手写五遍字节和。
-2. 每条路径一个决策对象，把“两张 map 谁 `contains` 谁”变成一次返回，形状对齐
-   `LocalAddress.Placement`；注意 alloc 的答案是“storage 去哪”，值路径是“live range 被哪块
-   存储覆盖”，共用词汇但不共用一个 enum。
-3. 四份 `live-across-suspend` 收成一个 helper（纯重构，schema 不变）。
+**仍开着的两条（都不影响放置判决）**：
 
-**已落地的前置**（帧组合并）：`frame.spills` 并入 `frame.locals`，`locals` 组按 `FrameSlotSource`
-记账，`spills-placement` 改为家族同形的 `register-value-placement`
-（`total`／`direct`／`frame`／`*_bytes`），`off_frame` 这个伪放置消失。它不改放置判决、不改帧版式，
-只是让第 1 步的分区干净：家族总数里不再有一类“没有槽的放置”，也不再有一类值既不进表又被隐式
-计入分母。
+1. **零宽四条形状四种写法，理由分散**。零宽 local 进帧（地址可观察，是例外）；零宽 zcall / yield
+   走 `placeZeroWidthReads` + `zero_width_*`；零宽容器被 `hasRuntimeBits` 跳过；零宽 spill 不进
+   `register-value-placement.total`。每条理由都在各自注释里，没有一处集中说明“这四条为什么不同”。
+2. **`ReadShape` 的五个成员是第三份平行清单**。`spill_reads` / `block_reads` / `call_result_reads`
+   / `yield_reads` / `zero_width_reads` 只服务零宽失败来源，与 `reportPlacementCounts` 的六类、
+   `docs/discussions/2026-11-04-placement-family.md` 的表是三份平行清单。
 
-**先决**：`emitsNothing` 过滤是否统一必须先定（上一条“方向要先定”）。它会决定统一后的 reader
-集合，先答再动结构，否则结构会把不一致固化进去。在账的 store 直投隐藏 use 组合同批处理更好：
-它的根因正是“per-instruction 的 codegen 事实被当成 per-operand 的读事实”，而第 2 步要给
-per-operand 的判断一个落点。
-
-**验收**：全量语料里 `alloc-placement` / `call-result-placement` / `value-container-placement` /
-`resume-value-placement` / `loop-switch-placement` 逐字段与改前完全一致（结构改动不得改变任何
-计数），`locals-placement` 的 `frame` 增加量恰好等于 `register-value-placement.frame`，`frame-bytes`
-的 `locals` 增加量恰好等于同一行的 `frame_bytes`，`total`／`align` 逐例不变；
-`run-tests` / `run-reject` / `run-unit` / `gates` 全绿；`perf-baseline.md` 不新增读数行。
-整理前后各留一份 `locals-placement` / `register-value-placement` 的全量汇总用于逐字段对账。
-
-**参考**：`docs/discussions/2026-11-13-placement-family-ownership.md` §1–§4；
+**参考**：`docs/discussions/2026-11-13-placement-family-ownership.md` §3–§4；
 `docs/discussions/2026-11-04-placement-family.md`（家族分类与计数等式）；
-`docs/z-spec.md` §3.1。
+`docs/discussions/2026-11-09-cfg-reachability-placement.md` §4（判据）；
+`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §6.3。
 
 ## 2. 当前水线（唯一基准）
 

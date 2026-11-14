@@ -107,17 +107,34 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 
 **建议的整理边界（按收益/风险排序）：**
 
-1. **给 `direct`/`stack`/`frame` 一个所有者的词汇表**（未实施）。`PlacementTally` 只是
-   `{count, bytes}`，六类各自 `var xxx_direct = PlacementTally{}` 再遍历自己的表，
-   `reportPlacementCounts` 因此有 271 行、7 处 `PlacementTally{}`。缺的是一个 tag，
-   让六段遍历变成“填同一个分区对象”。事件名与字段不动（`check-log-schema.py` 锁着）。
-2. **每条路径一个决策对象**（未实施）。`SlotLayout.init` 仍有六段匿名循环（13 处
-   `appendLocalSlot`/`*_stack.put`/`*_slot.put`），只有 alloc 那段是 `switch (decidePlacement)`。
-   目标是每段返回一个 `Placement`，`init` 变成六行 `try (XxxDecision{...}).decide(&layout)`。
-   注意 `alloc` 的答案是“storage 去哪”，值路径的答案是“live range 被哪块存储覆盖”，两者共用
-   词汇但不共用一个 enum。
-3. **四份 `live-across-suspend` 收成一个 helper**（未实施，纯重构，schema 不变）。仍是四个生产者
-   各写一份 `back_edge` 条件。
+1. **给 `direct`/`stack`/`frame` 一个所有者的词汇表** —— **已落地**。`PlacementKind` 命名三种答案，
+   `Placed` 按它索引一个事件的三个 tally，`PlacementTally.add` 让累加只有一种写法。六类不再各自
+   `var xxx_direct = PlacementTally{}`，而是 `Placed{ .frame = frame_by_source.xxx }` 之后
+   `of(.stack)` 填自己那一格。聚合改成按 `PlacementKind` 全枚举求和，因此“每个字段都是成员的函数”
+   由一次 inline 循环表达，而不是三行手写加法。帧那一半现在有**两个独立读数**（逐类之和 vs
+   `FrameSlotSource` 记录的组内字段），新增的 `alwaysAssert` 把“两者相等”从注释变成检查。
+   事件名与字段一个没动。
+2. **每条路径一个决策对象** —— **已落地**。`ValuePlacementDecision` 收 `callResult` /
+   `valueContainer` / `resumeValue`，各自返回 `ValuePlacement`；`SlotLayout.init` 从“两张表的
+   `contains`/`get` 组合”变成 `switch` 一个答案。决策函数不碰表：调用方把答案记到那条路径自己的
+   两张表里，因为 call result / container / resume value 各有自己的 alloca、槽表与 direct 标记 ——
+   四条路径共享的是**问题与词汇**，不是存储。
+
+   词汇共用但类型分开，正是原先那句“共用词汇但不共用一个 enum”的落地：`LocalAddress.Placement`
+   答“storage 去哪”（答案改写每个地址 use），`PlacementKind` 答“live range 被哪块存储覆盖”。
+   顶层的三档 enum 叫 `PlacementKind` 而不是 `Placement`，就是为了让一个文件里只有一个
+   `Placement`。
+
+   `ValuePlacement.direct` 带一个可选 `Air.Inst.Index`，指向被这次投递取代了 store 的那个
+   `switch_dispatch`。这是放置答案唯一需要携带的状态，放进答案里就不必让调用方就同一个值再问
+   `dispatch_delivery` 一次。
+
+   `loopSwitch` 与 `registerValue` 故意没有决策函数：前者无条件 stack，后者是 `SpillPlan` 的答案
+   而不是这里要问的问题；给它们各写一个空函数会声称“这条路在决策”。
+3. **四份 `live-across-suspend` 收成一个 helper** —— **已落地**。`reportBackEdge` 收
+   `LiveAcrossSuspendKind`（`local` / `z_inst` / `container` / `register_value`，闭集），四个生产者
+   各传一个 tag。原来四份 `classifySuspendCrossing` + `back_edge` + log 的复制，漏一份就是一处
+   静默停止计数的读数，而第五种拼写无从与打字错误区分。
 4. ~~**先决问题**：`emitsNothing` 是否统一~~ —— **已答并已落地**（统一，见 §3.5）。第 1、2 步的
    前置已解除：统一后的 reader 集合是六个站点共用的那一个，结构不会再把它固化进不一致。
 5. **在账的阻断项也属于这个家族**：`zcall` 直投 store 的目标指针是隐藏 use。
@@ -137,9 +154,13 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 帧，留着只会让“组内字段数 = 各来源之和”多一个恒 0 项），`locals-placement` 的 `frame_slots` 删除
 （它与 `frame` 是同一个参数喂同一个值，脚本里那条“对不上就退出”的校验因此恒真）。
 
-**进度**：三步里第 1 步（词汇表类型）与第 2 步（决策对象）、第 3 步（helper）均未实施；先决问题
-已答。已落地的是**前置**与**第 1 步的分区基础**：六类事件同形、`frame` 有单一所有者、五个站点的
-reader 集合统一。`reportPlacementCounts` 仍是 271 行手写累加 —— 这是第 1 步剩下的全部工作。
+**进度**：三步全部落地（`233c8e1b`），先决问题已答。验收是全语料 674 例在六个
+`*-placement`、`live-across-suspend`、`frame-bytes`、`frame-padding` 上**逐字段 Δ0** ——
+`frame-bytes` / `frame-padding` 两行是第 2 步的验收判据：决策对象一旦改动 append 顺序，即便每个
+计数仍然加得通，字段偏移也会变。
+
+剩下的家族条目只有 §3 的第 4 条（零宽四条形状四种写法，理由分散）与第 7 条（`ReadShape` 与
+`reportPlacementCounts` 的五类、本文的表是三份平行清单）。它们都不影响放置判决。
 
 ## 5. 源码锚点
 
