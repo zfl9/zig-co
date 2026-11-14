@@ -195,7 +195,7 @@ continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那�
 但只有 `alloc` 一条有带类型的答案（`LocalAddress.Placement`）。逐面差异、行号与整理边界见
 `docs/discussions/2026-11-13-placement-family-ownership.md`。
 
-### placement 家族：三步整理已落地，剩零宽与 `ReadShape` 两处清单
+### placement 家族：三步整理与两条收尾已落地，无剩余
 
 **原症状**：`zcall` 结果、value container、`@yield` resume 值、SSA spill 四条的“放到哪”没有一个
 所有者的答案 —— 各自是两张表的 `contains`/`get` 组合，`direct` 没有名字，`reportPlacementCounts`
@@ -217,14 +217,29 @@ continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那�
 `frame-padding` 上逐字段 Δ0。后两行是第 2 步的判据：决策对象一旦改动 append 顺序，即便计数仍
 加得通，字段偏移也会变。
 
-**仍开着的两条（都不影响放置判决）**：
+**原先在账的两条，现已关闭**：
 
-1. **零宽四条形状四种写法，理由分散**。零宽 local 进帧（地址可观察，是例外）；零宽 zcall / yield
-   走 `placeZeroWidthReads` + `zero_width_*`；零宽容器被 `hasRuntimeBits` 跳过；零宽 spill 不进
-   `register-value-placement.total`。每条理由都在各自注释里，没有一处集中说明“这四条为什么不同”。
-2. **`ReadShape` 的五个成员是第三份平行清单**。`spill_reads` / `block_reads` / `call_result_reads`
-   / `yield_reads` / `zero_width_reads` 只服务零宽失败来源，与 `reportPlacementCounts` 的六类、
-   `docs/discussions/2026-11-04-placement-family.md` 的表是三份平行清单。
+1. ~~**零宽四条形状四种写法，理由分散**~~ —— **重新定性：它们不是同一个概念，不需要集中说明**。
+   四条规则共享的只有“类型没有运行期位”这个属性，处置不同的原因是**四个不同机制各自排除了零宽
+   值**，不是一个决策的四种写法：
+
+   | 种类 | 处置 | 排除发生在哪里 |
+   |---|---|---|
+   | `alloc` 局部 | **仍占槽** | 不排除 —— 地址本身是值，`@intFromPtr(&x)` 要跨挂起稳定 |
+   | `zcall` / `@yield` | 登记 `zero_width_*`，走 `placeZeroWidthReads` | 收集时分类（发射侧还要问同一问题） |
+   | 容器 | 不占槽，不收集 | `hasRuntimeBits` 过滤 |
+   | spill | 不进 `slot_of` | `analyzeSpills` 的计数已排除，`emitSpills` 再跳一次 |
+
+   想给“为什么不同”写一处集中说明时，能写出来的只有“零宽不需要存储”——那句话对 `alloc` 那条
+   恰恰是错的，对其余三条也不足以解释机制。所以本条的正确处置不是加载体，而是**承认这是四个独立
+   决策**，各自注释保留自己的理由。
+
+2. ~~**`ReadShape` 的五个成员是第三份平行清单**~~ —— **已落地**（`3bc669c8`）。`ReadShape` 的
+   五个成员里，`call_result_reads` 与 `yield_reads` **在类型上**就到不了它们命名的那条失败分支
+   —— 两个调用点的 `slot_ptr` 声明为 `Air.Inst.Index`（非 optional），所以
+   `placeReads` 的 `slot_ptr == null` 分支对它们不可达。这个结论来自读调用点，与语料无关。
+   现在 `ReadDelivery` 用 union 表达“有槽 / 无槽”，`ZeroWidthOrigin` 只保留三个能到达的 origin。
+   无生产者的枚举成员与 `FrameSlotSource.loop_switch` 是同一个缺陷形状。
 
 **参考**：`docs/discussions/2026-11-13-placement-family-ownership.md` §3–§4；
 `docs/discussions/2026-11-04-placement-family.md`（家族分类与计数等式）；
