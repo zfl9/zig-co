@@ -10,9 +10,10 @@
 // a lowering that re-evaluated the argument on every drive would flip one of them, which
 // `docs/closed-issues.md` refuses.
 //
-// A `const` initializer is the shape this case deliberately does not use: the frontend may forward
-// `const p = &g` into the store's operand, which turns the destination into a place again (see
-// `docs/open-issues.md`, the forwarded thread-local value).
+// A `const` initializer is the shape this case deliberately does not use: the frontend folds
+// `const p = &g` into the store's operand, which turns the destination into a place again and writes
+// the completing drive's instantiation -- `tests/zcall-threadlocal-folded-const.zig`, which pins that
+// answer as the spec's (`z-spec.md` §6.9, the folded-binding rule).
 const std = @import("std");
 
 pub const ZTaskContext = struct {

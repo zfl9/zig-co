@@ -805,17 +805,17 @@ value 一侧，钉在 `tests/zcall-threadlocal-frozen-arg.zig` 与 `tests/spawn-
 ### 2.30 线程契约写成 §6.9，place 与 value 各自成词（2026-11-15，本机，Debug）
 
 **口径**：指纹 `d43a1a45`；全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（694 例，批量；
-`run-tests-1115-215551`）、`./work/run-reject.sh`（100）、`./work/run-unit.sh z_lowering`（41）、
+`run-tests-1115-224231`）、`./work/run-reject.sh`（100）、`./work/run-unit.sh z_lowering`（41）、
 `./work/gates.sh`（43）。本项**不改发射**：`src/z_lowering.zig` 的改动只有注释（“child”只留作子帧与
 `frame.child` 槽，指被调函数一律写 callee），`lib/std/ztask.zig` 的头注释加了 drive/线程契约段。
-语料 +2 例（两个 `*-threadlocal-frozen-arg.zig`），逐例帧字节未在本指纹重跑。
+语料 +3 例（两个 `*-threadlocal-frozen-arg.zig` 与 `zcall-threadlocal-folded-const.zig`），逐例帧字节未在本指纹重跑。
 
 | 量 | 读数 |
 |---|---|
-| 语料 / reject / 单测 / 门 | **694/694** Debug／**100/100**／**41/41**／**43/43**（`pass=43 red=0 skip=0`）；ReleaseSafe／ReleaseFast／ReleaseSmall 未在本指纹复跑，不隐含通过 |
-| `call-result-placement` 全量合计 | `total=357 direct=78 stack=211 frame=68`（694 例）；上一水线 §2.29 是 `356/77/211/68`，差额即新增 `zcall-threadlocal-frozen-arg` 的一例 `.result` 投递（纯 return 的 zcall 站点） |
+| 语料 / reject / 单测 / 门 | **695/695** Debug／**100/100**／**41/41**／**43/43**（`pass=43 red=0 skip=0`）；ReleaseSafe／ReleaseFast／ReleaseSmall 未在本指纹复跑，不隐含通过 |
+| `call-result-placement` 全量合计 | `total=358 direct=79 stack=211 frame=68`（695 例）；上一水线 §2.29 是 `356/77/211/68`，差额即新增的两个纯 return zcall 站点（`zcall-threadlocal-frozen-arg`、`zcall-threadlocal-folded-const`）各一例 `.result` 投递 |
 | store-delivery 八例钉子 | 全部不变（`prologue-stable`／`global-target`／`param-target`／`param-target-loop`／`derived-field`／`threadlocal-target` `direct=1`，`derived-param-field` `stack=2`，`derived-index` `stack=1`） |
-| 新钉子 | `tests/zcall-threadlocal-frozen-arg.zig` 与 `tests/spawn-threadlocal-frozen-arg.zig`：A 线程求值一次、B 线程把 task 驱动到完成，实测 `worker_g=0 main_g=42`（value 侧）；`zcall-store-delivery-threadlocal-cross-thread.zig` 仍是 `worker_g=42 main_g=0`（place 侧）。两者成对，改一侧的答案必使另一侧失败 |
+| 新钉子 | `tests/zcall-threadlocal-frozen-arg.zig` 与 `tests/spawn-threadlocal-frozen-arg.zig`：A 线程求值一次、B 线程把 task 驱动到完成，实测 `worker_g=0 main_g=42`（value 侧）；`zcall-store-delivery-threadlocal-cross-thread.zig` 与 `zcall-threadlocal-folded-const.zig` 是 `worker_g=42 main_g=0`（place 侧，后者钉的是折进使用点的 `const` 绑定）。成对存在，改一侧的答案必使另一侧失败 |
 | 帧版式 | 未变（本项无代码改动；两个新用例各有一个 `*u32` 参数槽与一个 `u32` 参数槽，语料级帧统计未重取） |
 
 **读法**：这一项买到的是**可引用的契约**，不是字节。`z-spec.md` §6.9 把“drive 同步、可换线程、线程上下文

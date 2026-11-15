@@ -641,6 +641,13 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    所在 drive）；`@spawn` 是 spawn 点（spawner 的线程，它此后可以不 drive 这个 task）；`@resume`／
    `@cancel` 是发起那次 drive 的线程。
 
+   **被折进使用点的绑定不是值**。`const` 绑定在从未取址时可能被前端折进它的使用点（`const p = &g;`
+   之后的 `p.*` 直接以那条 `runtime_nav_ptr` 作目的地，AIR 里既没有槽也没有 load），此时取样点就是
+   **使用点**：`const p = &g; p.* = zcall f()` 写完成 callee 那次 drive 的实例；同一个地址经存储往返
+   （`var p` + 赋值，或经调用结果）才是上面的值，写求值点的实例。这是前端的原生行为，本 lowering 不
+   干预它，两条都是本契约下的定义。钉子：`tests/zcall-threadlocal-folded-const.zig`（前者，worker 42／
+   main 0）与 `tests/zcall-threadlocal-frozen-arg.zig`（后者）。
+
    ⇒ zfn 可以自由使用 `threadlocal`，lowering 不拒绝任何 `threadlocal` 形状。但“指向 TLS 的指针值”与
    “以 TLS 为 place 的目的地”在迁移下指向不同实例，两条都是本契约下的正确定义：
    `g = zcall f()` 的目的地是 **place**，写**完成 callee 的那次 drive** 的实例；`zcall f(&g)` 的实参是
