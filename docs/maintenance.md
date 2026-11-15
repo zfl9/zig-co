@@ -113,7 +113,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
     load 又落在续点之后（或序言——两种落点都可能，且由放置阶段决定），所以准入不赌任何落点，
     而是由 `Emitter.deliveryPtr` 在投放点重读 frame 的 param 槽。判据与 emitter 是**同一个**
     `StoreDestination`（`.operand` / `.param`），不存在两套各自回答的约定。
-  `threadlocal` 全局被拒：它的地址按线程稳定而非按 task，而 driver 可能换线程 resume；
+  `threadlocal` 全局被拒：它的地址按线程稳定而非按 task（该理由依赖一个尚未写进 spec 的线程
+  契约，跨线程 drive 上冻结地址的实际后果登记在 `open-issues.md` 的 threadlocal 条目）；
   派生指针指令（`struct_field_ptr` 等）也被拒：要救它得把整条投影链搬到续点重派出，那是另一个机制。
   **不要**靠发射后验证器兜底：`.arg` 在 emitted body 里“可见”但 backend 给出的值是 `undef`，
   可见性不是携带值。
