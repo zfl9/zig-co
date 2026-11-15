@@ -10,9 +10,9 @@
 // evaluation point's instantiation instead -- `tests/zcall-threadlocal-frozen-arg.zig`.
 //
 // The two answers differ, and this case exists so the difference stays the contract's rather than
-// an accident: `docs/closed-issues.md` refuses a lowering that would intervene in the fold, and
-// `docs/open-issues.md` is not the place to relitigate it. Both halves are asserted, so a change
-// that makes `const` behave like `var` fails here rather than passing quietly.
+// an accident: `docs/closed-issues.md` refuses a lowering that would intervene in the fold. Both
+// halves are asserted, so a change that makes `const` behave like `var` fails here rather than
+// passing quietly.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

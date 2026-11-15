@@ -121,7 +121,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   * 底部是 load／call 结果／运行期算术的 place（`a[i]`、形参经临时量投影的 `p.hits`）仍退回
     caller-side slot：那条拷贝用的目的地是首驱的值，停车在帧里，只对地址不随线程与 drive 变化的
     place 成立。把“重发值”也收进来需要回答“该槽在挂起期间有没有被写”，那是别名问题，不是本 pass
-    的判据（见 `open-issues.md` 的长尾条目与 `closed-issues.md` 的重求值裁定）。
+    的判据：判定它要先有一条“这块存储只写一次、且该写点支配所有挂起点”的性质（形参槽满足，Sema 为
+    形参建的一次性临时量也满足），而 `analyzeSpills` 目前只按 segment 判存活，数不出写点。
   判据与 emitter 共用同一个 `StoreDestinationOrigin`（`.operand` / `.param` / `.rederived`）与同一个
   place 解码（`fieldPtrOf`），不存在两套各自回答的约定。
   **不要**靠发射后验证器兜底：`.arg` 在 emitted body 里“可见”但 backend 给出的值是 `undef`，
