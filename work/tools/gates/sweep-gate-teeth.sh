@@ -69,7 +69,69 @@ cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow/z_lowering.zig"
 printf '\nconst stolen_handle = body_handle.get();\n' >>"$T/borrow/z_lowering.zig"
 expect_red borrow 'bound_get CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" "$T/borrow/z_lowering.zig"
 
-# 1b. check-borrow-lifetimes: a growth hidden behind a `//` inside a string literal. The purity model
+# 1a. check-borrow-lifetimes: a sub-slice of the extra table used after a growth. The gate used to
+# see only binds of the whole table, so `const s = sema.air_extra.items[..]` was invisible.
+prepare borrow_slice
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_slice/z_lowering.zig"
+cat >>"$T/borrow_slice/z_lowering.zig" <<'EOF'
+
+fn borrow_slice_probe(sema: *Sema) void {
+    const slice = sema.air_extra.items[0..1];
+    _ = sema.addExtra(Air.Block{ .body_len = 0 });
+    _ = slice[0];
+}
+EOF
+expect_red borrow_slice 'use_after_growth CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" \
+    "$T/borrow_slice/z_lowering.zig"
+
+# 1b. check-borrow-lifetimes: a stored Air view read after a growth. `airViewOf` snapshots both
+# arrays, so `.extraData` is a snapshot read, not a live one; only the `.typeOf`/`.instructions`
+# shape used to count.
+prepare borrow_view
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_view/z_lowering.zig"
+cat >>"$T/borrow_view/z_lowering.zig" <<'EOF'
+
+fn borrow_view_probe(sema: *Sema) void {
+    const view = airViewOf(sema);
+    _ = sema.addExtra(Air.Block{ .body_len = 0 });
+    _ = view.extraData(Air.Block, 0);
+}
+EOF
+expect_red borrow_view 'use_after_growth CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" \
+    "$T/borrow_view/z_lowering.zig"
+
+# 1c. check-borrow-lifetimes: a map iterator used after the map is mutated. The loop condition is
+# the textual last use, but it runs again after the body, so a rehash in the body is the hazard.
+prepare borrow_map
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_map/z_lowering.zig"
+cat >>"$T/borrow_map/z_lowering.zig" <<'EOF'
+
+fn borrow_map_probe(map: *std.AutoHashMapUnmanaged(u32, u32)) void {
+    var it = map.valueIterator();
+    while (it.next()) |value| {
+        map.put(0, 0) catch return;
+        _ = value;
+    }
+}
+EOF
+expect_red borrow_map 'map_mutation CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" \
+    "$T/borrow_map/z_lowering.zig"
+
+# 1d. check-borrow-lifetimes: a named slab slice used after the owning list grew.
+prepare borrow_slab
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_slab/z_lowering.zig"
+cat >>"$T/borrow_slab/z_lowering.zig" <<'EOF'
+
+fn borrow_slab_probe(list: *std.ArrayListUnmanaged(u32)) void {
+    const items = list.items;
+    list.append(std.heap.page_allocator, 0) catch return;
+    _ = items;
+}
+EOF
+expect_red borrow_slab 'slab_mutation CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" \
+    "$T/borrow_slab/z_lowering.zig"
+
+# 1e. check-borrow-lifetimes: a growth hidden behind a `//` inside a string literal. The purity model
 # decides whether a scope is audited at all, so a growth this scan cannot see turns a dangerous scope
 # into a pure one -- the rules then skip it and the gate reports a clean sweep over code it never
 # looked at. `escapesByTag` is pure, so making it grow has to move the impure count by exactly one.

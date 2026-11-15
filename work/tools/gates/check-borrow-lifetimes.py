@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Borrow-lifetime audit for src/z_lowering.zig.
 
-Five rules police this file. A sixth and seventh were retired with the handle refactor, not renamed:
-no primitive returns a bare body slice any more, and a `BodyRef` is `(end, len)` offsets that survive
+Seven rules police this file. Two more were retired with the handle refactor, not renamed: no
+primitive returns a bare body slice any more, and a `BodyRef` is `(end, len)` offsets that survive
 an append, so binding one is not a hazard. The slice paths that survive are the ones below.
 
   bound_get. No `.get()` result is ever bound to a name (every consumption calls get itself).
@@ -11,10 +11,20 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
       re-bound from an owned buffer (`x = local.items`) no longer borrows AIR,
       so later loops over it are not flagged.
   use_after_growth. In any function that (transitively) grows the AIR tables, no named
-      table-slice bind may have a use textually after a growth that touches its
-      own table. `air_instructions` binds (tag/data slices, Air views) care only
-      about instruction growth; `air_extra.items` binds only about extra growth.
-      Read live per use (tagOf/dataOf) instead.
+      slice/view bind may have a use textually after a growth that touches its
+      own table. The binds are whole-table slices, sub-slices taken from them,
+      Air views (a view snapshots both arrays), and switch views/case iterators
+      (their Air holds the extra snapshot). `*AssumeCapacity` appends and
+      `addExtraAssumeCapacity` cannot move the store -- the reservation covered
+      them -- so they do not count as growth. Read live per use (tagOf/dataOf)
+      instead.
+  map_mutation. A hash-map iterator or `getPtr` result is not used after the same map is mutated
+      (`put`/`getOrPut`/`remove`/... can rehash and move its metadata). A loop condition runs
+      again after the body, so the body sits inside the iterator's live window even though its
+      text follows the condition.
+  slab_mutation. A named owned `ArrayListUnmanaged` slice is not used after the same list grows.
+      Range iteration (`for (list.items)`) has no loop-span fact in the index and stays a review
+      item.
   slice_return. A function that borrows a body must not return it as `[]const Air.Inst.Index`
       (or an optional of it): return a `BodyRef` handle so callers cannot bind a
       slice across a growth point. The reviewed handle read (BodyRef.get) is allowlisted.
@@ -24,7 +34,7 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
 
 Purity model: scopes are the index's function list, each with the byte span of its body, so a
 nested `fn` method is a scope and a `{` inside a format string is not. A scope is IMPURE when the
-lines its body occupies contain a direct growth pattern (AirWriter appends, addExtra,
+lines its body occupies contain a direct growth pattern (AirWriter appends, a growing addExtra,
 ensureUnusedCapacity, writeBodyAt, spliceAtLoc, *Rewrite commits, setMainBody, rollback shrink,
 direct table appends) or call an IMPURE scope (fixpoint over the call graph, with the callees taken
 from the index's call facts rather than from a regex over the text). OperandWalker.visit/extra come
@@ -76,11 +86,15 @@ KEYWORDS = {
 
 # Growth is tracked per table: 'i' = air_instructions (tag/data arrays move on
 # realloc), 'e' = air_extra (body slices move). `writer.` covers AirWriter,
-# whose methods can touch both tables.
-INSTR_GROWTH = re.compile(r"writer\.|air_instructions\.(?:append|ensureUnusedCapacity)")
+# whose methods can touch both tables. Capacity-checked appends cannot move the
+# store -- the reservation that preceded them is the growth line -- so they are
+# not growth here.
+INSTR_GROWTH = re.compile(
+    r"writer\.|air_instructions\.(?:append(?!AssumeCapacity)|ensureUnusedCapacity)"
+)
 EXTRA_GROWTH = re.compile(
-    r"writer\.|addExtra|air_extra\.(?:append|ensureUnusedCapacity)|writeBodyAt|spliceAtLoc|"
-    r"zSwitchRewrite\(|zCondRewrite\(|setMainBody|shrinkRetainingCapacity|\.restore\("
+    r"writer\.|addExtra(?!AssumeCapacity)|air_extra\.(?:append(?!AssumeCapacity|NTimesAssumeCapacity|SliceAssumeCapacity)|ensureUnusedCapacity)|"
+    r"writeBodyAt|spliceAtLoc|zSwitchRewrite\(|zCondRewrite\(|setMainBody|shrinkRetainingCapacity|\.restore\("
 )
 # Body names whose `for (...)` iteration is a borrow risk when AIR-sourced.
 BODY_NAMES = {
@@ -278,6 +292,12 @@ def main() -> int:
         ("BodyCursor", 1),
         (".get()", 1),
         ("air_extra.items", 1),
+        ("air_extra.items[", 1),
+        ("airViewOf(", 1),
+        (".unwrapSwitch(", 1),
+        (".iterateCases(", 1),
+        (".valueIterator(", 1),
+        (".items;", 1),
         ("addExtra(", 1),
         ("ensureUnusedCapacity", 1),
         ("fn restore", 1),
@@ -347,31 +367,64 @@ def main() -> int:
                 f"'{name}' in impure scope (manual review)"
             )
 
-    # use_after_growth: no use of a bound table slice after a growth that touches its own
-    # table. Two bind shapes: raw table slices, and Air views (airViewOf
-    # snapshots the instructions slice; only .typeOf*/.instructions uses count -
-    # .extraData / .getMainBody read through the live extra pointer).
+    # use_after_growth: no use of a bound table slice or view after a growth that touches its own
+    # table. Bind shapes: whole-table slices, sub-slices taken from them, Air views (airViewOf
+    # snapshots BOTH arrays; every read of the name is a snapshot read), and switch views/case
+    # iterators (their Air holds the extra snapshot).
     slicepat = re.compile(
         r"(?:const|var) (\w+)\s*(?::[^=]+)?=\s*"
         r"(?:self\.|walker\.sema\.|nested_walker\.sema\.|sema\.)"
         r"air_(instructions\.items\(\.(?:tag|data)\)|extra\.items)\s*;"
     )
-    viewpat = re.compile(r"(?:const|var) (\w+)\s*=\s*airViewOf\(sema\)\s*;")
-    viewusetmpl = r"(?<![\w.])(%s)\.(?:typeOf\w*|instructions)(?![\w])"
+    subslicepat = re.compile(
+        r"(?:const|var) (\w+)\s*(?::[^=]+)?=\s*(?:@ptrCast\()?\s*"
+        r"(?:self\.|walker\.sema\.|nested_walker\.sema\.|sema\.)"
+        r"air_(instructions\.items\(\.(?:tag|data)\)|extra\.items)\s*\["
+    )
+    viewpat = re.compile(r"(?:const|var) (\w+)\s*=\s*airViewOf\([^()]*\)\s*;")
+    viewslicepat = re.compile(
+        r"(?:const|var) (\w+)\s*(?::[^=]+)?=\s*(\w+)\.(instructions|extra\.items)\s*\["
+    )
+    switchviewpat = re.compile(
+        r"(?:const|var) (\w+)\s*=\s*[A-Za-z_][\w.]*\.unwrapSwitch\([^;]*\)\s*;"
+    )
+    caseiterpat = re.compile(r"(?:const|var) (\w+)\s*=\s*[^;]*\.iterateCases\(\)\s*;")
     usetmpl = r"(?<![\w.])(%s)(?![\w])"
+
+    def bind_of(line):
+        """Return (name, table classes) for one bind line, or None.
+
+        The order matters only for readability: the patterns are disjoint (a whole-table bind ends
+        at `;`, a sub-slice has `[`, and the view/switch shapes name their constructors).
+        """
+        match = slicepat.search(line)
+        if match:
+            return match.group(1), {"e" if match.group(2) == "extra.items" else "i"}
+        match = subslicepat.search(line)
+        if match:
+            return match.group(1), {"e" if match.group(2) == "extra.items" else "i"}
+        match = viewslicepat.search(line)
+        if match:
+            return match.group(1), {"e" if match.group(3) == "extra.items" else "i"}
+        match = viewpat.search(line)
+        if match:
+            return match.group(1), {"i", "e"}
+        match = switchviewpat.search(line)
+        if match:
+            return match.group(1), {"e"}
+        match = caseiterpat.search(line)
+        if match:
+            return match.group(1), {"e"}
+        return None
+
     binds = []
     for i, line in enumerate(raw):
         if not iscode(line):
             continue
-        m = slicepat.search(line)
-        if m:
-            table = m.group(2)
-            binds.append((i, m.group(1), usetmpl, "e" if table == "extra.items" else "i"))
-            continue
-        m = viewpat.search(line)
-        if m:
-            binds.append((i, m.group(1), viewusetmpl, "i"))
-    for i, name, tmpl, table_class in binds:
+        found = bind_of(line)
+        if found:
+            binds.append((i, found[0], usetmpl, found[1]))
+    for i, name, tmpl, table_classes in binds:
         k = scope_of(i + 1)
         if k not in impure:
             continue
@@ -385,16 +438,16 @@ def main() -> int:
             for callee in line_callees(j):
                 if callee in by_name and callee not in KEYWORDS:
                     classes |= grown.get(resolve(callee, k), set())
-            if table_class in classes:
+            if table_classes & classes:
                 growth_lines.append(j + 1)
         # Nearest FOLLOWING bind of the same name (lexical shadowing): uses past
-        # it belong to the new bind, not this one (either bind shape re-binds).
+        # it belong to the new bind, not this one (every bind shape re-binds).
         next_bind = e
         for j in range(i + 1, e - 1):
             if j not in own or not iscode(raw[j]):
                 continue
-            mb = slicepat.search(raw[j]) or viewpat.search(raw[j])
-            if mb and mb.group(1) == name:
+            mb = bind_of(raw[j])
+            if mb and mb[0] == name:
                 next_bind = j
                 break
         bad = []
@@ -410,6 +463,120 @@ def main() -> int:
                 f"use_after_growth CHECK! line@{i + 1} {sname(k)}: '{name}' used at {bad[0]} "
                 f"after growth at {first_g} (read live per use)"
             )
+
+    # map_mutation: a hash-map iterator or `getPtr` result must not be used after the map it
+    # walks is mutated. `put`/`getOrPut`/`remove` can rehash and move the metadata, which
+    # invalidates both. The live window ends at the iterator's last use; a loop condition runs
+    # again after the body, so the body sits inside that window even though its text follows the
+    # condition. The loop end comes from the comment-stripped braces (fmt keeps the body indented
+    # and a literal cannot contribute a brace after stripping).
+    map_iterpat = re.compile(
+        r"(?:const|var) (\w+)\s*=\s*([A-Za-z_][\w.]*)\.(?:iterator|valueIterator|keyIterator)\(\)\s*;"
+    )
+    map_ptrpat = re.compile(r"(?:const|var) (\w+)\s*=\s*([A-Za-z_][\w.]*)\.getPtr\([^;]*;")
+    map_mutation = (
+        r"\b%s\.(?:put|putNoClobber|getOrPut|getOrPutAdapted|remove|fetchRemove|swapRemove|"
+        r"orderedRemove|clearRetainingCapacity|clearAndFree)\("
+    )
+
+    def loop_end_line(k, head_line):
+        """Return the closing line of the loop that starts at head_line, or None.
+
+        The opening brace can be on the head line or the next one; a nested block's `}` must not
+        end the loop, so this is a depth count on the comment-stripped text, not a line match.
+        """
+        depth = 0
+        opened = False
+        for j in range(head_line, scopes[k][2]):
+            for ch in code[j]:
+                if ch == "{":
+                    depth += 1
+                    opened = True
+                elif ch == "}":
+                    depth -= 1
+                    if opened and depth == 0:
+                        return j
+        return None
+
+    map_binds = []
+    for i, line in enumerate(raw):
+        if not iscode(line):
+            continue
+        match = map_iterpat.search(line)
+        if match:
+            map_binds.append((i, match.group(1), match.group(2), True))
+            continue
+        match = map_ptrpat.search(line)
+        if match:
+            map_binds.append((i, match.group(1), match.group(2), False))
+    for i, name, expr, is_iter in map_binds:
+        k = scope_of(i + 1)
+        own = set(own_lines(k))
+        last_use = None
+        for j in sorted(own):
+            if j <= i or not iscode(raw[j]):
+                continue
+            if not re.search(usetmpl % re.escape(name), code[j]):
+                continue
+            last_use = j
+            head = code[j].strip()
+            if is_iter and re.match(r"(?:[A-Za-z_]\w*:\s*)?(?:inline\s+)?(?:while|for)\s*\(", head):
+                end = loop_end_line(k, j)
+                if end is not None:
+                    last_use = max(last_use, end)
+        if last_use is None:
+            continue
+        mutation = re.compile(map_mutation % re.escape(expr))
+        bad = [j for j in sorted(own) if i < j < last_use and iscode(raw[j]) and mutation.search(code[j])]
+        if bad:
+            failures.append(
+                f"map_mutation CHECK! line@{i + 1} {sname(k)}: '{name}' used at {last_use + 1} "
+                f"after '{expr}' mutated at {bad[0] + 1} (a rehash moves the iterator)"
+            )
+
+    # slab_mutation: an owned ArrayListUnmanaged's `items` slice is invalidated by a growth of the
+    # same list. AIR tables are `use_after_growth` above; this covers pass-owned buffers. Only
+    # named slab binds are seen: a `for (list.items)` range is a separate cursor hazard with no
+    # loop-span fact in the index, so it stays a review item.
+    slabpat = re.compile(
+        r"(?:const|var) (\w+)\s*(?::[^=]+)?=\s*([A-Za-z_][\w.]*)\.items\s*;"
+    )
+    slab_mutation = (
+        r"\b%s\.(?:append(?!AssumeCapacity|NTimes|Slice)|ensureUnusedCapacity|"
+        r"ensureTotalCapacity|resize|shrinkRetainingCapacity|insert|insertSlice|replaceRange|"
+        r"clearRetainingCapacity|clearAndFree|orderedRemove|swapRemove|fetchRemove)\("
+    )
+    slab_binds = []
+    for i, line in enumerate(raw):
+        if not iscode(line):
+            continue
+        match = slabpat.search(line)
+        if not match:
+            continue
+        expr = match.group(2)
+        if "air_" in expr or expr.endswith(".extra") or expr.endswith(".instructions"):
+            continue
+        slab_binds.append((i, match.group(1), expr))
+    for i, name, expr in slab_binds:
+        k = scope_of(i + 1)
+        own = set(own_lines(k))
+        mutation = re.compile(slab_mutation % re.escape(expr))
+        next_bind = scopes[k][2]
+        for j in sorted(own):
+            if j <= i or not iscode(raw[j]):
+                continue
+            mb = slabpat.search(raw[j])
+            if mb and mb.group(1) == name:
+                next_bind = j
+                break
+        bad = [j for j in sorted(own) if i < j < next_bind and iscode(raw[j]) and mutation.search(code[j])]
+        if bad:
+            reuse = [j for j in sorted(own) if i < j < next_bind and iscode(raw[j]) and re.search(usetmpl % re.escape(name), code[j]) and j > bad[0]]
+            if reuse:
+                failures.append(
+                    f"slab_mutation CHECK! line@{i + 1} {sname(k)}: '{name}' used at {reuse[0] + 1} "
+                    f"after '{expr}' grew at {bad[0] + 1} (the slab moved)"
+                )
 
     # slice_return: body borrows must not be handed back as slices.
     # wrapper_slice: neither hidden behind a wrapper type (alias or struct holding the slice),

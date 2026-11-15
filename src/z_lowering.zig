@@ -1009,10 +1009,10 @@ fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Inst.In
 ///     re-reads would observe partial writes); the handle stays valid, the copy detaches.
 /// held_slice. Single-statement whole-slice consumption (owned copies, length checks) uses get()
 ///     directly: no statement intervenes, so no growth can land in between.
-/// Handles cover sema-backed bodies only. Owned side buffers are stable by ownership; their one
-/// hazard, appending to a buffer while iterating its own `items`, is not modeled by the borrow
-/// gate (which keys on the AIR tables), so it remains a review invariant. Mixed-provenance
-/// iterations in append-free functions stay raw slices by necessity.
+/// Handles cover sema-backed bodies only. Owned side buffers are stable by ownership; the gate
+/// checks a named slab slice against same-list growth, but appending to a buffer while iterating
+/// its own `items` (a range, not a bind) has no loop-span fact in the index and stays a review
+/// invariant. Mixed-provenance iterations in append-free functions stay raw slices by necessity.
 const BodyRef = struct {
     sema: *const Sema, // borrow source: base re-derived live on every read (OperandWalker precedent)
     off: u32,
