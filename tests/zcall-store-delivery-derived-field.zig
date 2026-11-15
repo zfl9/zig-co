@@ -1,11 +1,13 @@
-// A `zcall` result whose only consumer is a store through a local struct field: the child writes a
-// caller-side slot and the store copies it to `s.x`. Expect: 42.
+// A `zcall` result whose only consumer is a store through a local struct field. Expect: 42.
 //
-// The array spelling is `tests/zcall-store-delivery-derived-index.zig`; this one goes through
-// `struct_field_ptr`. Neither is special to the field or the index -- both are pointer
-// *instructions* whose result stays where the source wrote it, so neither survives the resume and
-// both take the caller-side slot (`direct=0 stack=1`). A projection off a constant address would
-// be admitted instead; this one projects off an `alloc`.
+// The destination is `&s.x`: a field projection off an `alloc` the frame took. The projection stands
+// where the source wrote it, but its base is storage the entry zone names on every drive, so the
+// delivery derives the place again after the continuation label (`storeDestinationOrigin` answers
+// `.rederived`) and hands the child that address: `direct=1 stack=0`.
+//
+// The array spelling is `tests/zcall-store-delivery-derived-index.zig`; it stays on the caller-side
+// slot because its place bottoms out in a load of a temporary the source wrote before the suspension.
+// A projection off a constant address is the `...-global-target.zig` shape.
 // Expect: 42.
 const std = @import("std");
 

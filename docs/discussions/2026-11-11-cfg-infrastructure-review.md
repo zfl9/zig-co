@@ -155,7 +155,9 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 > 声明存储，以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影）——靠“地址在每个 drive
 > 里相同”回答，因为后者根本不以指令形式落地，也就没有“上一个 drive 的值”可读。
 > 形参靠 `.param`：投放点重读 frame 的 param 槽，所以答案不赌 `rewriteStorage` 把那条 load 放在
-> 哪里。`threadlocal` 全局仍然被拒：地址按线程稳定而非按 task。
+> 哪里。`threadlocal` 目的地不能靠常量回答（地址按线程稳定、不按 task），它走 `.rederived`：
+> 准入问这个 place 能否在投放点重新派生，emitter 在 label 之后把那条纯计算（投影、`bitcast`、
+> `runtime_nav_ptr`）重发一遍，得到的才是执行本 drive 那条线程的实例。
 
 这不需要改 CFG。它只需要在 `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult` 增加
 “目标可用性”判据，并在 `callTailShape` 的 `.store_then_ret_load` 判定里同步撤掉不安全的 tail
@@ -166,8 +168,8 @@ shape。
 - 给 zcall 加一条指向 store lhs 的隐式 use 边（`delivery use`），让 `UsersIndex` 知道目标指针在
   zcall 处被读；
 - 在 continuation label 之后发一条 load，或让 `callResultLocation` 对 spilled 目标查 frame slot 并在
-  post 侧重新 load；
-- 这实际上就是第 3.2 节的“挂起点 pre/post 分裂”模型，工程量更大。
+  post 侧重新 load；这条路线落地为 `.rederived`（重发 place 的每一步，而不是重读一个已经停车的值）；
+- 更彻底的“挂起点 pre/post 分裂”模型（第 3.2 节），工程量更大，尚未做。
 
 无论选哪种，都需要补三类回归：
 

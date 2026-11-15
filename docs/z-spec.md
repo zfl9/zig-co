@@ -524,8 +524,8 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
      两者对发起者都是 dead：前者不写新值，后者有值但无人读取。
    - **正常 return 的 callee**：它的 `return` **确实会写入**发起者提供的结果位置——root/spawn 情形 = `&task.state.done` payload，
      `zcall` 情形 = 该站点的 `CallResultTarget`（`.result` 结果指针 / `.store` 那条 store 的目的地 /
-     `.container` 的值容器槽 / `.dispatch` 的 loop-switch 槽），地址由 `callResultLocation` 解析（prologue
-     已把 store 目的地重定向到帧槽或 caller 的结果位置；形参目的地在续点上重读 frame 的 param 槽）；
+     `.container` 的值容器槽 / `.dispatch` 的 loop-switch 槽），地址由 `callResultLocation` 解析（帧槽由序言
+     派生，形参槽在续点上重读，需要重新派生的 place 在续点上重发其投影与 `runtime_nav_ptr`）；
    - 但回卷**不读取、不消费、也不对它跑任何 defer** ✗ —— caller 在调用点 done 路上即被切断 ⇒ 该位置成为
      “写了没人看”的值；root 情形再由终局 tag `.canceled` 使其不可达 ✓（`.canceled` 与 `.done` 互斥 ⇒
      payload 永不成为可观察结果 ✓）；
@@ -597,11 +597,15 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
 4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传该站点的 `CallResultTarget`：结果指针、store 目的地、值容器槽或 loop-switch 槽），callee 最终 return 时写入该位置；无 result 传 null。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；leaf 在 canceling 下正常 return 写的值也不可观察（§5.5.6）
-   **结果位置必须是每次 drive 都当场取得、且指向同一存储的地址**：取得方式有三种——帧槽（序言派生的
-   field pointer）、链接期常量（全局、匿名声明，以及它们的 `field`／错误联合载荷／optional 载荷投影）、
-   形参（投放点在续点之后从 frame 的 param 槽重读；该槽由 call setup 在首驱写入，之后永不重写）。
-   派生指针、`threadlocal` 与非 generic 地址空间的目的地不是——它们退回 caller-side slot，callee 写槽，
-   caller 在 guard 之后拷贝。非 generic 地址空间的地址没有可投递的形状：结果指针的 ABI 是 generic
+   **结果位置必须是每次 drive 都当场取得、且在该 drive 的执行上下文里指对对象的地址**：取得方式有四种——
+   帧槽（序言派生的 field pointer）、链接期常量（全局、匿名声明，以及它们的 `field`／错误联合载荷／optional
+   载荷投影）、形参（投放点在续点之后从 frame 的 param 槽重读；该槽由 call setup 在首驱写入，之后永不重写）、
+   以及**投放点上重新派生的 place**（把源写下的纯投影与 `runtime_nav_ptr` 在续点之后重发一遍；叶子是帧槽、
+   形参槽、链接期常量或 `runtime_nav_ptr`，所以得到的是本 drive 的地址）。第四种是 `threadlocal` 目的地的答案：
+   它的地址按线程稳定而非按 task，重发 `runtime_nav_ptr` 才指向执行本 drive 的那条线程的实例。
+   底部是 load／call 结果／运行期算术的 place 退回 caller-side slot：callee 写槽，caller 在 guard 之后拷贝；
+   那条拷贝用的目的地是首驱算出的值，停车在帧里，所以只对地址不随线程与 drive 变化的 place 成立。
+   非 generic 地址空间的地址没有可投递的形状：结果指针的 ABI 是 generic
    地址空间的 `*anyopaque`，投递只做 bitcast，不做地址空间转换。
 5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.spawning/.resuming 是同步执行中的**瞬态**，
    且都**存留整个 drive**：前者无 payload（首驱，无需接续上下文），后者 = 本次接续上下文（由 resume/cancel

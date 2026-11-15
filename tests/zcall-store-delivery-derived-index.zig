@@ -1,14 +1,16 @@
 // A `zcall` result whose only consumer is a store through an array element: the child writes a
 // caller-side slot and the store copies it to `arr[1]`. Expect: 42.
 //
-// The destination is a real instruction (`slice_elem_ptr`/`ptr_add`), not an invisible `.arg`, but
-// it is laid down before the suspension while the delivery reads it after the continuation. A
-// destination is admitted only when the delivery can name it at that point (see
-// `storeDestinationOrigin`), so this shape takes the caller-side slot: `direct=0 stack=1`.
+// The place is `&arr[1]`, and its instruction (`slice_elem_ptr`) bottoms out in a load of the
+// temporary the source materialized for `arr` before the suspension. The delivery derives a place
+// again only when every step is a projection or a cast over storage this drive already names (see
+// `storeDestinationOrigin` and `locationRederivesAtDeliveryPoint`); a loaded value is outside that,
+// so this shape takes the caller-side slot: `direct=0 stack=1`.
 //
-// Contrast `tests/zcall-store-delivery-derived-field.zig`, the other spelling of "derived
-// destination", `tests/zcall-store-delivery-global-target.zig` for the constant-address arm, the two
-// `param-target` cases for the parameter arm, and `tests/zcall-store-delivery-prologue-stable.zig`
+// Contrast `tests/zcall-store-delivery-derived-field.zig`, the same "derived destination" spelling
+// whose base is straight frame storage and is therefore `direct`, plus
+// `tests/zcall-store-delivery-global-target.zig` for the constant-address answer, the two
+// `param-target` cases for the parameter one, and `tests/zcall-store-delivery-prologue-stable.zig`
 // for the frame-`alloc` one.
 // Expect: 42.
 const std = @import("std");

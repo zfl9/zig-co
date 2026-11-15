@@ -20,12 +20,12 @@
 //   ZLabel1:
 //     %13 = call fastcc i1 @idx(ptr %0, ptr %1, ptr %12, ptr %5)
 //
-// The other spellings of the same delivery are the negative side of the predicate, and they
-// carry exact-count pins in `check-placement-reach.py`: a parameter's `.arg`
-// (`zcall-store-delivery-param-target.zig`), two derived pointers
-// (`...-derived-index.zig`, `...-derived-field.zig`), and a `threadlocal` global
-// (`...-threadlocal-target.zig`) are all refused, so the child gets a caller-side slot and the store
-// is laid down again (`direct=0 stack=1`).
+// The other spellings of the same delivery carry exact-count pins in `check-placement-reach.py`.
+// `storeDestinationOrigin` answers them in two more ways: a parameter's `.arg`
+// (`zcall-store-delivery-param-target.zig`) is re-read from its frame slot, and a place the pass can
+// derive again (a field projection off a promoted local, a `threadlocal` global's `runtime_nav_ptr`)
+// is re-emitted after the label. The shapes that keep the caller-side slot are the ones whose place
+// bottoms out in a loaded value (`...-derived-index.zig`, `...-derived-param-field.zig`).
 // Expect: 42.
 const std = @import("std");
 

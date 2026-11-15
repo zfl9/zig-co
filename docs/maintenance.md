@@ -106,16 +106,22 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   索引与放置判据都会按较早的位置回答，于是跨挂起判据答 `.none`、定义也不被 spill。
   这类形状要么改成在指令自己的位置读（delivery 在 continuation 上重新取目的地址），
   要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeDestinationOrigin`）。
-  现在两种做法各自拥有一个形状：
+  现在候选答案按“地址在投放点怎么取得”分四支：
   * 帧提升的 `alloc`（序言派生的 field pointer 代表）与前端 interned 成常量的地址（链接期固定、
     每个 drive 相同）走“事先判据”这一支，因为它们的值本来就在续点之后仍然成立；
   * 有槽形参走“当场重取”这一支：`.arg` 本身在 backend 是 `undef`，`rewriteStorage` 给它排的
     load 又落在续点之后（或序言——两种落点都可能，且由放置阶段决定），所以准入不赌任何落点，
-    而是由 `Emitter.callResultLocation` 在投放点重读 frame 的 param 槽。判据与 emitter 是**同一个**
-    `StoreDestinationOrigin`（`.operand` / `.param`），不存在两套各自回答的约定。
-  `threadlocal` 全局被拒：它的地址按线程稳定而非按 task（该理由依赖一个尚未写进 spec 的线程
-  契约，跨线程 drive 上冻结地址的实际后果登记在 `open-issues.md` 的 threadlocal 条目）；
-  派生指针指令（`struct_field_ptr` 等）也被拒：要救它得把整条投影链搬到续点重派出，那是另一个机制。
+    而是由 `Emitter.callResultLocation` 在投放点重读 frame 的 param 槽；
+  * 底部是上述三类的纯投影与 `runtime_nav_ptr`（`s.x = zcall` 的 field projection、`threadlocal`
+    目的地的运行期 nav）走“投放点重发”这一支：准入 `locationRederivesAtDeliveryPoint` 递归判
+    place 的每一步，emitter 的 `rederiveLocation` 在 label 之后重发同一条 DAG。`threadlocal`
+    只能这样救：地址按线程稳定而非按 task，重发 `runtime_nav_ptr` 才指向执行本 drive 的那条线程。
+  * 底部是 load／call 结果／运行期算术的 place（`a[i]`、形参经临时量投影的 `p.hits`）仍退回
+    caller-side slot：那条拷贝用的目的地是首驱的值，停车在帧里，只对地址不随线程与 drive 变化的
+    place 成立。把“重发值”也收进来需要回答“该槽在挂起期间有没有被写”，那是别名问题，不是本 pass
+    的判据（见 `open-issues.md` 的线程契约条目）。
+  判据与 emitter 共用同一个 `StoreDestinationOrigin`（`.operand` / `.param` / `.rederived`）与同一个
+  place 解码（`fieldPtrOf`），不存在两套各自回答的约定。
   **不要**靠发射后验证器兜底：`.arg` 在 emitted body 里“可见”但 backend 给出的值是 `undef`，
   可见性不是携带值。
   **前置条件要落在“问得出口”的地方**：判据若依赖一个更晚才填的表，就把它绑进一个只在那个
@@ -247,13 +253,16 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   的 use，`callResultLocation` 的 admit 条件就是要覆盖这一点（见 §1.2.3）：`.operand` 臂靠序言重定向或
   链接期常量，`.param` 臂在续点重读 param 槽。所以被准入的 store 不再是 reader 时，它的目的
   指针**不靠**本节的放置。
-- **投放点的重读不是第五种放置**：`Emitter.callResultLocation` 的 `.param` 臂在 continuation 上自己发
-  `field_ptr` + `load`（与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导），不登记
-  进 `loads_by_user`、不进入四态决策、也不被 all-uses sweep 看见。它的存在由
-  `StoreDestinationOrigin.param` 决定：改放置规则时不要顺手指望它会跟随，改 `StoreDestinationOrigin` 时也
-  不要忘了它是 emitter 那一半。钉子：`tests/zcall-store-delivery-param-target.zig` 与
-  `...-param-target-loop.zig`（`direct=1`），反向对照 `...-derived-param-field.zig`（投影指令，
-  仍 `direct=0 stack=2`）。
+- **投放点的重读与重发都不是第五种放置**：`Emitter.callResultLocation` 的 `.param` 臂在 continuation 上自己发
+  `field_ptr` + `load`（与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导），`.rederived` 臂由
+  `rederiveLocation` 重发 place 的每一步（`fieldPtrOf` 的投影、`bitcast`、`runtime_nav_ptr`）。两者都不登记
+  进 `loads_by_user`、不进入四态决策、也不被 all-uses sweep 看见。它们的存在由
+  `StoreDestinationOrigin.param`／`.rederived` 决定：改放置规则时不要顺手指望它们会跟随，改
+  `StoreDestinationOrigin` 时也不要忘了它们各自是 emitter 那一半。钉子：
+  `tests/zcall-store-delivery-param-target.zig` 与 `...-param-target-loop.zig`（重读，`direct=1`），
+  `...-derived-field.zig`（投影重发，`direct=1`），`...-threadlocal-target.zig`（`runtime_nav_ptr` 重发，
+  `direct=1`），反向对照 `...-derived-param-field.zig` 与 `...-derived-index.zig`（底部是 load，
+  仍 `direct=0`）。
 - `rewriteStorage` 的序言 all-uses sweep（`redirectUses`）只能在**全部**放置之后跑：它收的是
   users index 没报出来的引用，放在中间会把 cleanup 组／容器 preheader 的 reader 先改到序言 load，
   后续 `redirectRead` 找不到引用（它已用 `alwaysAssert` 要求确实替换一个），load 变死而事件仍报

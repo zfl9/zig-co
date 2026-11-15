@@ -1,23 +1,21 @@
-// A `zcall` result whose only consumer is a store into a `threadlocal var`: the child writes a
-// caller-side slot and the store copies it. Expect: 42.
+// A `zcall` result whose only consumer is a store into a `threadlocal var`. Expect: 42.
 //
-// `threadlocal` storage has a stable address per thread, not per task, and a driver may resume a task
-// from a different thread, so the instantiation a resumed drive sees is not necessarily the one the
-// destination was meant to name. The frontend's own lowering satisfies that rule: `Sema.analyzeNavRefInner`
-// lowers a thread-local nav to a `runtime_nav_ptr` instruction instead of interning a constant, so this
-// destination reaches `storeDestinationOrigin`'s instruction arm -- which admits a frame `alloc`
-// and a parameter's `.arg` -- and is refused there: the same spelling as
-// `tests/zcall-store-delivery-global-target.zig`, one keyword apart, with the opposite answer
-// (`direct=0 stack=1`).
+// `threadlocal` storage has one instantiation per thread, and a driver may resume a task from a
+// different thread, so a thread-local address is a question about *when* it is derived, not about
+// whether it is a constant. The frontend lowers a thread-local nav to `runtime_nav_ptr` instead of
+// interning a constant (`Sema.analyzeNavRefInner`), so this destination is a place the delivery
+// derives again at the delivery point: `storeDestinationOrigin` answers `.rederived` and
+// `Emitter.rederiveLocation` appends a fresh `runtime_nav_ptr` after the continuation label, which
+// names the thread running that drive. Reusing the source's instruction would hand the child the
+// instantiation the first drive ran on.
 //
-// The count line is the pin, in `check-placement-reach.py`: the completed path stores 42 under
-// either answer, so its value cannot distinguish them.
+// The count line is the pin, in `check-placement-reach.py` (`direct=1 stack=0`): the completed path
+// stores 42 under either answer, so its value cannot distinguish them.
 //
-// The refused shape also shows the other half of the cancel rule. The child's write lands in the
-// slot, and the copy from that slot into `g` is caller code behind the guard, so a cancel cuts the
-// copy and leaves the destination as it was -- untouched rather than overwritten with undef. The
-// cancel phase is therefore the value assertion that does separate the answers: an admitted shape
-// would have written `g` before the guard and left 42 there.
+// The cancel phase is the other observable, and it is the direct answer's: the child's own `ret` is
+// the write, so a cancel that arrives while the child is parked cannot take it back -- `g` holds 42
+// and the guard only cuts the caller's tail. Same phase as `...-global-target.zig` and
+// `...-param-target.zig`.
 // Expect: 42.
 const std = @import("std");
 
@@ -47,9 +45,9 @@ pub fn main() !void {
         if (t.state.done != 42) return error.BadResult;
         if (g != 42) return error.BadStore;
     }
-    // One keyword apart from the global case, with the opposite cancel answer: `idx` writes the
-    // entry-zone slot and returns normally, but the store that would copy it into `g` sits after the
-    // guard, so the cut skips it.
+    // The site is parked inside `idx` when the cancel arrives, so `idx` still takes its return, and
+    // that return is the delivery: the destination holds 42 and the guard only cuts the tail. The
+    // runtime never reaches the guard's cancel arm with a store of its own to skip.
     g = 0;
     {
         const t = try @spawn(gpa.allocator(), store_threadlocal, .{});
@@ -57,6 +55,6 @@ pub fn main() !void {
         @cancel(t, .{});
         while (t.state == .yielded) @resume(t, .{});
         if (t.state != .canceled) return error.WantCanceled;
-        if (g != 0) return error.CanceledStoreLanded;
+        if (g != 42) return error.CanceledStoreLost;
     }
 }

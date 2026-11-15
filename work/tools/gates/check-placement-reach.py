@@ -36,11 +36,11 @@ delivery (a call result or a resume value whose consumer is a `switch_dispatch` 
 switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement, since
 the slot is an entry-zone alloca reissued every drive), `tests/zcall-try-after-later-call.zig` (a
 call result read by the lowered `try` after another suspension must take the frame placement), and the
-eight store-delivery shapes (`tests/zcall-store-delivery-*`): a store delivery is `direct` only when the
+eight pinned store-delivery shapes (`tests/zcall-store-delivery-*`): a store delivery is `direct` when the
 delivery can name the destination after the call site's continuation label -- a prologue-derived frame
-slot, a link-time constant address, or a parameter's frame slot re-read at that point -- and it stays on
-the caller-side slot for an `.arg` the delivery cannot re-read, a derived pointer instruction laid down
-before the suspension, a `threadlocal` global, and a field projection off a parameter. All eight store
+slot, a link-time constant address, a parameter's frame slot re-read there, or a place whose steps the
+pass derives again there (a field projection off promoted storage, a `runtime_nav_ptr`) -- and it stays
+on the caller-side slot when the place bottoms out in a loaded value. All eight store
 one value through one same-typed pointer, so their value assertions cannot
 tell which answer the rule gave. The value assertions in the pins are not the pin for these placements:
 a reissued stack alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read
@@ -137,11 +137,12 @@ EXACT_SHAPES = (
     # cases stores the same value through a same-typed pointer, so a rule that admitted them all -- or
     # refused them all -- still satisfies their value assertions. `storeDestinationOrigin` is the
     # discriminator: `prologue-stable` is a frame `alloc` whose pointer the entry zone derives,
-    # `global-target` is an address the frontend interned as a constant, and the two `param-target`
-    # cases are a parameter whose frame slot the delivery re-reads (once outside a loop, once as a
-    # cycle reader). The refused shapes are two derived pointers laid down before the suspension, the
-    # same projection off a parameter, and a `threadlocal` global whose address is stable per thread
-    # rather than per task.
+    # `global-target` is an address the frontend interned as a constant, the two `param-target` cases
+    # are a parameter whose frame slot the delivery re-reads (once outside a loop, once as a cycle
+    # reader), and the `derived-field` and `threadlocal-target` cases are places the delivery derives
+    # again -- a field projection off a promoted local, and a `runtime_nav_ptr` whose address belongs
+    # to the thread running the drive. The two still on the caller-side slot are the places that
+    # bottom out in a loaded value: the element access and the projection off a parameter.
     ("zcall-store-delivery-prologue-stable", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-param-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
@@ -153,11 +154,11 @@ EXACT_SHAPES = (
     ("zcall-store-delivery-derived-index", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 1, "frame": 0}),
     ("zcall-store-delivery-derived-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
-     {"direct": 0, "stack": 1, "frame": 0}),
+     {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-global-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-threadlocal-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
-     {"direct": 0, "stack": 1, "frame": 0}),
+     {"direct": 1, "stack": 0, "frame": 0}),
 )
 
 
