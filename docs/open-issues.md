@@ -166,6 +166,114 @@ tag 会响；而它覆盖 216/221，子集关系几乎自动成立。allowlist �
 
 **回归钉**：`--list` 出现新门；该门与 `walk` 一样走 `source-ast` 桥，不新增 cache 组。
 
+### `z_lowering.zig` 的失败运输错位：能返回 `Failure` 的步骤在 panic
+
+**症状**：同一个事实在两处走了不同通道：一处返回已分类的 `Failure`，另一处 `abortCompilation`。
+行号取自 `f267f225`，改动后按函数名重定位。
+
+| 事实 | 返回 `Failure` 的一侧 | panic 的一侧 |
+|---|---|---|
+| `zcu.typeToFunc(callee_func_ty)` 读不到 | `SpawnSite.decode:5609` → `spawnRefusal("callee-func-type-unavailable")`（`.decode.spawn`） | `SpawnSite.decode:5735` → `abortCompilation("spawn callee lost its function type between decode steps")` |
+| 发射体里出现重复身份（指令 / label id） | `checkEmittedBody:12082` → `.check.emitted_body.duplicate`（指令重复） | `checkEmittedBody:12016` → 重复的 `z_label` id |
+| 前端与走查对值的宽度不一致 | `analyzeSpills:8641`、`:8674` → `.decode.air("spill-type")` | `analyzeSpills:8648` → `alwaysAssert(has_bits, ...)` |
+| body tree 少一个容器子体 | `Emitter.emitSwitch:11106`、`:11119` → `.decode.air("body-walk-switch-*")` | `buildSuspensionGraph:8326`、`:8331`、`:8334`、`:8343`、`:8349` |
+| 有 call site 但没有 task 类型 | `PlanTables.collectSites:12918` → `.decode.air("task-ty")` | `Emitter.emitChildCall:11016` |
+
+**机理**：`Failure.Internal` 与 `abortCompilation`/`alwaysAssert` 不是严重性两级，而是同一个判断
+（编译器自己的错）的两种运输方式：能带回 body 边界、能回滚、能定位报错的走 `Failure`；带不回去的
+（没有 `Failure` 成员或措辞、调用点没有函数级定位、返回会泄漏或留下半套状态）才 panic。上面五处都在能带回
+`Failure` 的调用链上（`buildSuspensionGraph` 需要先抬 helper 签名），所以是运输选错，不是分类选错。
+
+各自的成因不同：
+
+- `SpawnSite.decode:5735` 是清理约束：`site` 已经 `errdefer site.deinit(...)`，而 `.failure` 返回
+  不触发 `errdefer`，直接返回会泄漏两个 list。它需要的是显式 `deinit`，不是 panic。
+- `checkEmittedBody:12016` 的注释写“a refusal would report it as an unsupported shape”，但
+  `emittedBodyFailure` 产出的是 `internal.check`，不是 shape；`EmittedBodyViolation` 自己的注释
+  又写着“one member per refusal of the body being built”。这个 panic 是 `checkEmittedBody` 里唯一
+  没有 violation 成员的拒绝。
+- `analyzeSpills` 同一循环里，`spill-type` 返回失败而 `has_bits` panic，两条结论都是“前端和走查
+  对同一个值的说法不一致”，没有清理约束，通道应当统一。
+- `buildSuspensionGraph` 的四个 helper（`bodyEntry`、`fallThrough`、`containerEntry`、`fallOffBody`）
+  返回裸 `u32`，没有失败可以带；图构造又跑在 `buildPlan` 里，先于发射器，所以 `emitSwitch` 同事实的
+  `.decode.air` 实际上够不到。
+- `emitChildCall:11016` 与 `PlanTables.collectSites:12918` 是同一条件的两次检查，后者已经是
+  decode 失败；前者只是 plan 之后重读一次的防御 guard。
+
+文档只给了“按谁能修分档”这一个轴，没写“能不能带回”这一轴，所以每处都各自判断，漂移没有判据
+（文档那一侧的修订见下一条）。
+
+**修法**（每项独立提交；前四项不改变分类，只改运输）：
+
+- `SpawnSite.decode:5735`：`site.deinit(zcu.gpa)` 后返回与 `:5609` 相同的
+  `spawnRefusal(SpawnSite, "callee-func-type-unavailable", null)`。`errdefer` 不随 `.failure` 返回
+  执行，这一步不能省。
+- `checkEmittedBody:12016`：给 `EmittedBodyViolation` 加一个成员（如 `label_id_duplicate`），用
+  `emittedBodyFailure` 返回。枚举的 `token()` 与 `reportInternalFailure` 的 switch 都是穷尽的，
+  加成员会强制两处同步。
+- `analyzeSpills:8648`：与 `spill-type` 统一。默认方向是返回 `.decode.air`（新 origin，如
+  `spill-zero-width`，`decodeAirFailureFmt` 带上 `inst`/`tag`），因为 `check*` 族不 panic 是既有裁定。
+- `Emitter.emitChildCall:11016`：返回与 `collectSites` 相同的 `.decode.air("task-ty")`；或者删掉
+  这个 guard，并在注释里写明 `task_ty` 在 plan 之后不可变。
+- `buildSuspensionGraph`：先做决定再动。A）抬签名：返回 `FailureOr(SuspensionGraph)`，四个 helper
+  改成 `?u32` 或 `Zcu.SemaError!u32`，把同一类 panic 全部消掉；B）写边界：声明“派生图构造 panic，
+  发射阶段的读取才报告”，并在两处注释里说清 `emitSwitch` 那两条是防御还是死分支。不动之前不要先用
+  “统一”的名义改发射器——图先跑，改它不会改变实际行为。
+
+**验收**：`./work/run-unit.sh z_lowering` 全绿；`./work/gates.sh --only failure-origins,guard,log-schema`
+全绿（新增的 `failure:` 行必须出自助手；`internal` note 不在 `guard` 的钉子清单里）；panic 改
+failure 后，用户看到的是定位的 `internal compiler error`（note 随成员措辞：`could not read ...` 或
+`the emitted body failed ...`），不再是崩溃；这些路径没有外部可触发的用例，验收靠单测与门；
+`EmittedBodyViolation` 新成员的 token 要同时出现在 `emittedBodyFailure` 的日志与 note 里。
+
+**回归钉**：`spawn` 家族跑 `./work/run-tests.sh spawn`；`checkEmittedBody` 与 `analyzeSpills` 没有
+直接用例，靠 `run-unit.sh z_lowering` 与全量语料；`buildSuspensionGraph` 若抬签名，
+`suspension-graph-arms` 与 `SuspendCrossingFixture` 的单测必须同步。
+
+**不动清单**（不是错位）：`decodeCallSite` 的阶段级 `decode` origin（文档允许）；其余
+`spawnRefusal` 的 `.decode.spawn`（Sema 已产出的部件）；`internal.unlowered_z_inst`（终端 fallback）；
+`emitPlan:15204`、`:15450` 的两个 panic（顺序/记账矛盾，没有成员能装）；`lowerFnBody` 的前置 panic
+（ctx 类型未验证、zcall 与 `@yield` 混用、缺 snapshot、unlowered 无 tag、报告无 first cause）；frame layout 与 task head 的 `alwaysAssert`（没有失败成员、没有函数级定位）；
+`shape.instruction` 只对四个 builtin 有措辞（`walkUnsupportedNote:2042` 的 `else` 由 `walk` 门挡着），
+不要为它加第二个 panic 面。
+
+### `failure-handling.md` 的失败分类：缺“承载能力”轴与三处口径漂移
+
+**症状**（三处口径漂移，外加一条缺失的规则；行号取自本文件当前版本）：
+
+- “内部不变量”那一行（`:69`）给 panic 的理由是“优雅拒绝会把排查引向用户的程序”，但 `internal` 的
+  报文自己就带一句“this is a compiler bug, not a problem with the program”；真正决定 panic 的是
+  承载能力，不是措辞会误导谁。
+- `:85` 说零宽度的 `switch` 操作数“报文只说这是本 pass 尚不支持的控制流形状”，但代码
+  `z_lowering.zig:11151` 返回 `.internal.decode.air("body-walk-switch-zero-width")`，报文是
+  internal compiler error；代码注释（`:11131`）又说明 Sema 会拒该形状，这条分支是防 Sema 行为
+  变化的哨兵。文档与代码相反。
+- 计数漂移：表格写 `alwaysAssert 37` / `abortCompilation 92`，`:95` 又说 84 个，`:434` 说“80 余条”；
+  当前行首 grep 是 **45 / 95**（2026-11-15，`f267f225`）。92 与 84 还自相矛盾。
+- 没有“同一事实一个通道”的规则，所以上一条的错位表没有可用判据。
+
+**机理**：文档把“谁能修”写成唯一的分档轴，但代码里还存在第二个轴“能不能带回”，且第二轴没有
+命名。读者看到同一个读取在 `.decode` 与 panic 之间摇摆时，无法判断哪个是规范，只能逐处猜；而
+计数是行首 grep 的调用点，代码一长就漂，表格却没有标读数日期。
+
+**修法**：
+
+- 在“裁定”段（`:43`）补第二个轴：`谁能修`（shape/internal）× `能不能带回`（Failure/panic），
+  并写明 `Failure.Internal` 命名的是归咎对象，不是运输方式。
+- 改写 `:69` 那一行：把 panic 的理由换成三条可检验的约束（没有 `Failure` 成员或措辞；调用点没有
+  函数级定位；返回路径会泄漏或留下半套状态，且 `errdefer` 不随 `.failure` 返回执行）。
+- 加一条规则：“同一个事实只允许一个通道；能带回 `Failure` 的步骤不得对同一事实 panic。”
+- 改写 `:85` 那句：`body-walk-switch-zero-width` 是防 Sema 行为变化的哨兵，不是用户形状。
+- 计数改成当次 `grep -cE '^[[:space:]]*(alwaysAssert|abortCompilation)\('` 的读数并标日期，或直接
+  删掉具体数字（表头已写“不是契约”）。
+- 源码侧：`Failure` 类型的注释补一句“`internal` 命名归咎对象（编译器自己的产出），不表示运输
+  方式；能不能 panic 由调用点的承载能力决定”。注释必须自足，不指 `docs/`。
+
+**验收**：文档 diff 自身；`./work/gates.sh --only source-doc-refs,glossary` 全绿（`glossary` 只看
+锚点，`source-doc-refs` 管源码注释指向 `docs/`，本次改的是文档本身）。
+
+**回归钉**：无代码行为变化；下次改 `failure-handling.md` 的计数时按当次 grep 重取，不沿用旧数字。
+
 最近关闭的两项不需要在这里复述：直投 store 的形参目的地（`.param` 在续点重读 param 槽），与
 `threadlocal` 目的地（`.rederived` 在续点重发 place）。判词在 `z-spec.md` §6.4 的“结果传递”
 不变量、`storeDestinationOrigin`／`locationRederivesAtDeliveryPoint`／`rederiveLocation` 的注释，以及
