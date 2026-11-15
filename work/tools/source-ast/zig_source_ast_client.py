@@ -10,7 +10,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
@@ -155,7 +155,14 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
         if record.get("parse_errors") != 0:
             raise SourceAstError(f"source AST reported parse errors for {path}")
         for field in (
-            "functions", "switches", "loops", "containers", "members", "fields", "token_facts"
+            "functions",
+            "switches",
+            "loops",
+            "conditionals",
+            "containers",
+            "members",
+            "fields",
+            "token_facts",
         ):
             if not isinstance(record.get(field), list):
                 raise SourceAstError(f"source AST output has no {field} array for {path}")
@@ -185,6 +192,13 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             )
             if not (span_start <= body_start and body_end <= span_end):
                 raise SourceAstError(f"{path}: a loop body lies outside the loop span")
+            # An `else` on a loop runs after the last iteration, so it is its own branch; empty
+            # means the loop has none rather than one the index guessed.
+            else_start, else_end = _span_bounds(
+                loop.get("else_span"), source_length, f"{path}: loop else span"
+            )
+            if else_start != else_end and not (span_start <= else_start and else_end <= span_end):
+                raise SourceAstError(f"{path}: a loop else lies outside the loop span")
             if owner is not None:
                 owner_start, owner_end = _span_bounds(
                     owner.get("body_span"), source_length, f"{path}: function body span"
@@ -192,6 +206,43 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
                 if not (owner_start <= span_start and span_end <= owner_end):
                     raise SourceAstError(
                         f"{path}: a loop names a function whose body does not hold it"
+                    )
+        for conditional in record["conditionals"]:
+            if not isinstance(conditional, dict):
+                raise SourceAstError(
+                    f"source AST output contains an invalid conditional record for {path}"
+                )
+            function_id = conditional.get("function")
+            owner = None
+            if function_id is not None:
+                owner = functions_by_id.get(function_id)
+                if owner is None:
+                    raise SourceAstError(
+                        f"source AST output names owner {function_id!r} for a {path} conditional, "
+                        "which the function list lacks"
+                    )
+            span_start, span_end = _span_bounds(
+                conditional.get("span"), source_length, f"{path}: conditional span"
+            )
+            body_start, body_end = _span_bounds(
+                conditional.get("body_span"), source_length, f"{path}: conditional body span"
+            )
+            if not (span_start <= body_start and body_end <= span_end):
+                raise SourceAstError(f"{path}: a conditional body lies outside its statement")
+            # An `if` without an `else` publishes an empty span rather than a guessed one, so the
+            # containment check only applies to a real `else`.
+            else_start, else_end = _span_bounds(
+                conditional.get("else_span"), source_length, f"{path}: conditional else span"
+            )
+            if else_start != else_end and not (span_start <= else_start and else_end <= span_end):
+                raise SourceAstError(f"{path}: a conditional else lies outside its statement")
+            if owner is not None:
+                owner_start, owner_end = _span_bounds(
+                    owner.get("body_span"), source_length, f"{path}: function body span"
+                )
+                if not (owner_start <= span_start and span_end <= owner_end):
+                    raise SourceAstError(
+                        f"{path}: a conditional names a function whose body does not hold it"
                     )
         for fact in record["token_facts"]:
             if fact.get("kind") not in (

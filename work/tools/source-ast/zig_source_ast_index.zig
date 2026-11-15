@@ -40,19 +40,42 @@ pub const SwitchFact = struct {
     case_count: u32,
 };
 
-/// A `while` or `for` statement, with the span of its repeating body.
+/// A `while` or `for` statement, with the span of its repeating body and of its `else`.
 ///
 /// `span` covers the whole node: header, body, and `else` clause. `body_span` is only the `then`
 /// expression. A borrow rule needs the split: a `for (list.items)` input is evaluated once and
 /// stays live through the body, while the `else` runs after the last iteration and cannot use it
-/// again. `function` is the innermost function declaration whose span holds the loop, or null at
-/// container scope.
+/// again. `else_span` is the `else` expression and is empty when the loop has none; it is published
+/// for the same reason a conditional publishes its two branches -- a construct written in there is
+/// one level deeper than the loop itself, and a consumer that had only `body_span` would count it
+/// as sitting directly in the function. `function` is the innermost function declaration whose span
+/// holds the loop, or null at container scope.
 pub const LoopFact = struct {
     id: u32,
     function: ?u32,
     kind: []const u8,
     span: Span,
     body_span: Span,
+    else_span: Span,
+};
+
+/// One `if` statement, split into the branches rather than into a nesting level.
+///
+/// `else_span` is the `else` expression and is empty when the statement has none. The two bodies
+/// are what a nesting question needs: a construct's depth is the number of branch spans around it,
+/// so an `else if` costs one level per chain link (the chained `if` is a conditional fact of its own,
+/// contained in this one's `else_span`) without the fact having to decide what a level is. A
+/// consumer that reported the whole `span` instead would count a condition's own clause and the
+/// statement containing it as two levels of the same thing.
+pub const ConditionalFact = struct {
+    id: u32,
+    function: ?u32,
+    /// The whole statement: `if`, condition, then-branch and the `else` when present.
+    span: Span,
+    /// The `then` expression.
+    body_span: Span,
+    /// The `else` expression, empty when the statement has no `else`.
+    else_span: Span,
 };
 
 pub const FieldFact = struct {
@@ -101,6 +124,7 @@ pub const Index = struct {
     switches: std.ArrayList(SwitchFact),
     cases: std.ArrayList(SwitchCaseFact),
     loops: std.ArrayList(LoopFact),
+    conditionals: std.ArrayList(ConditionalFact),
     labels: std.ArrayList([]const u8),
     containers: std.ArrayList(ContainerFact),
     fields: std.ArrayList(FieldFact),
@@ -112,6 +136,7 @@ pub const Index = struct {
             .switches = .empty,
             .cases = .empty,
             .loops = .empty,
+            .conditionals = .empty,
             .labels = .empty,
             .containers = .empty,
             .fields = .empty,
@@ -124,6 +149,7 @@ pub const Index = struct {
         self.switches.deinit(allocator);
         self.cases.deinit(allocator);
         self.loops.deinit(allocator);
+        self.conditionals.deinit(allocator);
         self.labels.deinit(allocator);
         self.containers.deinit(allocator);
         self.fields.deinit(allocator);
@@ -312,10 +338,20 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
             else => continue,
         };
         const node: Ast.Node.Index = @enumFromInt(raw_index);
-        const body = if (is_while)
-            (tree.fullWhile(node) orelse return error.UnsupportedAst).ast.then_expr
-        else
-            (tree.fullFor(node) orelse return error.UnsupportedAst).ast.then_expr;
+        const branches: struct { then_expr: Ast.Node.Index, else_expr: Ast.Node.OptionalIndex } =
+            if (is_while) branches: {
+                const loop = tree.fullWhile(node) orelse return error.UnsupportedAst;
+                break :branches .{
+                    .then_expr = loop.ast.then_expr,
+                    .else_expr = loop.ast.else_expr,
+                };
+            } else branches: {
+                const loop = tree.fullFor(node) orelse return error.UnsupportedAst;
+                break :branches .{
+                    .then_expr = loop.ast.then_expr,
+                    .else_expr = loop.ast.else_expr,
+                };
+            };
         const span = source_ast.nodeSpan(tree, node);
         try index.loops.append(allocator, .{
             .id = @intCast(index.loops.items.len),
@@ -326,8 +362,58 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
             ),
             .kind = if (is_while) "while" else "for",
             .span = span,
-            .body_span = source_ast.nodeSpan(tree, body),
+            .body_span = source_ast.nodeSpan(tree, branches.then_expr),
+            .else_span = if (branches.else_expr.unwrap()) |else_node|
+                source_ast.nodeSpan(tree, else_node)
+            else
+                Span{ .start = 0, .end = 0 },
         });
+    }
+
+    // Conditionals come after the loops for the same reason, and share their shape: the owner is
+    // the innermost function holding the statement, read from spans.
+    for (node_tags, 0..) |tag, raw_index| {
+        switch (tag) {
+            .if_simple, .@"if" => {},
+            else => continue,
+        }
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        const if_statement = tree.fullIf(node) orelse return error.UnsupportedAst;
+        const span = source_ast.nodeSpan(tree, node);
+        const else_span: Span = if (if_statement.ast.else_expr.unwrap()) |else_node|
+            source_ast.nodeSpan(tree, else_node)
+        else
+            Span{ .start = 0, .end = 0 };
+        try index.conditionals.append(allocator, .{
+            .id = @intCast(index.conditionals.items.len),
+            .function = containingFunction(
+                index.functions.items,
+                span,
+                index.functions.items.len,
+            ),
+            .span = span,
+            .body_span = source_ast.nodeSpan(tree, if_statement.ast.then_expr),
+            .else_span = else_span,
+        });
+    }
+
+    // Node order is not source order for a chain: the parser allocates the `if` inside an `else`
+    // before the statement that holds it, so `if (a) {...} else if (b) {...}` would publish the
+    // second branch first. A reader asking "the `if` at line N" expects file order, and the ids are
+    // only indices, so sort and renumber instead of publishing an order that depends on a parser
+    // detail a caller cannot see.
+    std.mem.sort(
+        ConditionalFact,
+        index.conditionals.items,
+        {},
+        struct {
+            fn lessThan(_: void, left: ConditionalFact, right: ConditionalFact) bool {
+                return left.span.start < right.span.start;
+            }
+        }.lessThan,
+    );
+    for (index.conditionals.items, 0..) |*conditional, position| {
+        conditional.id = @intCast(position);
     }
 
     return index;
@@ -741,8 +827,72 @@ test "index loops with their repeating body" {
     try std.testing.expect(std.mem.indexOf(u8, for_body, "count += 1") != null);
     try std.testing.expect(std.mem.indexOf(u8, for_body, "count += 2") == null);
     try std.testing.expect(for_loop.?.span.end > for_loop.?.body_span.end);
+    // The `else` is a branch of its own: it runs after the last iteration, so a construct written
+    // in there is one level deeper than the loop and must not be read as sitting in the body.
+    const for_else = document.source[for_loop.?.else_span.start..for_loop.?.else_span.end];
+    try std.testing.expect(std.mem.indexOf(u8, for_else, "count += 2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, for_else, "count += 1") == null);
+    try std.testing.expect(for_loop.?.else_span.start >= for_loop.?.body_span.end);
+    // A loop without an `else` publishes an empty span rather than one guessed from the body.
+    try std.testing.expectEqual(while_loop.?.else_span.start, while_loop.?.else_span.end);
 
     const while_body = document.source[while_loop.?.body_span.start..while_loop.?.body_span.end];
     try std.testing.expect(std.mem.indexOf(u8, while_body, "count += 1") != null);
     try std.testing.expect(while_loop.?.span.start < while_loop.?.body_span.start);
+}
+
+test "index conditionals with both branches" {
+    // The nesting question is answered by counting branch spans, so the split has to be exact: the
+    // `then` body must not reach into the `else`, the `else` span must be empty rather than absent
+    // when there is none, and an `else if` must appear as a conditional of its own inside the
+    // outer one's `else_span` -- which is what makes a chain cost one level per link.
+    const source =
+        "fn f(a: u32, b: u32) u32 {\n" ++
+        "    if (a == 1) {\n" ++
+        "        return 1;\n" ++
+        "    }\n" ++
+        "    if (b == 2) {\n" ++
+        "        return 2;\n" ++
+        "    } else if (a == 3) {\n" ++
+        "        return 3;\n" ++
+        "    } else {\n" ++
+        "        return 4;\n" ++
+        "    }\n" ++
+        "}\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 3), index.conditionals.items.len);
+    for (index.conditionals.items) |conditional| {
+        try std.testing.expectEqual(@as(?u32, 0), conditional.function);
+    }
+
+    const first = index.conditionals.items[0];
+    const first_body = document.source[first.body_span.start..first.body_span.end];
+    try std.testing.expect(std.mem.indexOf(u8, first_body, "return 1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first_body, "return 2") == null);
+    try std.testing.expectEqual(first.else_span.start, first.else_span.end);
+    // Without an `else` the branch is the statement's tail, so only the start differs.
+    try std.testing.expect(first.span.start < first.body_span.start);
+    try std.testing.expectEqual(first.span.end, first.body_span.end);
+
+    const outer = index.conditionals.items[1];
+    const outer_body = document.source[outer.body_span.start..outer.body_span.end];
+    try std.testing.expect(std.mem.indexOf(u8, outer_body, "return 2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, outer_body, "return 4") == null);
+    const outer_else = document.source[outer.else_span.start..outer.else_span.end];
+    try std.testing.expect(std.mem.indexOf(u8, outer_else, "return 4") != null);
+    try std.testing.expect(std.mem.indexOf(u8, outer_else, "return 2") == null);
+
+    const chained = index.conditionals.items[2];
+    try std.testing.expect(chained.span.start >= outer.else_span.start);
+    try std.testing.expect(chained.span.end <= outer.else_span.end);
+    const chained_body = document.source[chained.body_span.start..chained.body_span.end];
+    try std.testing.expect(std.mem.indexOf(u8, chained_body, "return 3") != null);
+    const chained_else = document.source[chained.else_span.start..chained.else_span.end];
+    try std.testing.expect(std.mem.indexOf(u8, chained_else, "return 4") != null);
 }
