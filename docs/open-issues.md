@@ -13,22 +13,22 @@
 
 ### `z_lowering.zig` 长尾过程体的拆分点
 
-**症状**：体量分布本身不坏（`python3 work/tools/instruments/source-metrics.py`，2026-11-15 读数：
-395 个函数，own 中位 9 行、p90 61、p99 251、max 358），但默认阈值下 18 条 long-body（>80 code
+**症状**：体量分布本身不坏（`python3 work/tools/instruments/source-metrics.py`；读数 2026-11-15，树 `567b7e7f`：
+399 个函数，own 中位 9 行、p90 61、p99 251、max 358），但默认阈值下 18 条 long-body（>80 code
 行）与 7 条 deep-nesting（≥5 层）集中在几个过程体上，且它们的长度不是注释或标签堆出来的：
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `BodyPrologue.rewriteStorage` | `src/z_lowering.zig:14101` | 251 / 208 | 9 | 5 |
-| `checkEmittedBody` | `:11842` | 205 / 164 | 5 | 6 |
-| `reportPlacementCounts` | `:13661` | 296 / 226 | 0 | 2 |
-| `emitPlan` | `:14973` | 337 / 229 | 4 | 3 |
-| `SlotLayout.init` | `:13173` | 198 / 123 | 11 | 2 |
+| `BodyPrologue.rewriteStorage` | `src/z_lowering.zig:14242` | 251 / 208 | 9 | 5 |
+| `checkEmittedBody` | `:11983` | 205 / 164 | 5 | 6 |
+| `reportPlacementCounts` | `:13802` | 296 / 226 | 0 | 2 |
+| `emitPlan` | `:15114` | 338 / 230 | 4 | 3 |
+| `SlotLayout.init` | `:13314` | 198 / 123 | 11 | 2 |
 
 **机理**：这几处是过程体量的长尾，不是目录型长尾——同一份读数里 `OperandWalker.visit` 的 358
 行有 226 行是 switch 标签（见下方不拆清单），而上面五个的标签行都不到 12 行。具体到各自的成因：
 `rewriteStorage` 把一个参数的四类读者（prologue、cleanup group、container preheader、plain）连同
-分组、发射与重定向写在一个循环体里（`:14108–14313`，206 行）；`checkEmittedBody` 把五段互不共享
+分组、发射与重定向写在一个循环体里（`:14249–14454`，206 行）；`checkEmittedBody` 把五段互不共享
 状态的步骤串成一条流水线（建表、双出口、重复定义、对齐、可见性），最内层还在失败路径上线性扫描
 候选指令（`for (0..sema.air_instructions.len)`）；
 `reportPlacementCounts` 把七个放置组的统计与断言顺序摊开，各组的 tally 互不共享、只在末尾汇总；
@@ -47,7 +47,7 @@
   各自的组走，跨组一致性断言留在调用点。它只写日志、不动 AIR，是五项里风险最低的。
 - `emitPlan`：只按它自己的相位切——读-only 半段与 mutation 之后的半段各成一个函数，driver 保留
   完整相位序列。判据：读 driver 的人仍能按顺序看到每个会 append 的相位；把顺序拆散到互相看不见的
-  函数里，比这 337 行更糟。
+  函数里，比这 338 行更糟。
 - `SlotLayout.init`：四组决策彼此独立（pc/param 槽、loop-switch alloca、value container、局部
   提升），顺手改到它时再拆，不单独排期。
 
@@ -59,9 +59,9 @@
   纯分派。
 - `LocalAddress.useRole`（`:8839`）、`Flow.classify`（`:9161`）：tag 角色目录；`else => .escape`
   是 `maintenance.md` §1.1 写明的 fail-closed，不是漏写。
-- `Emitter.emitBody`（`:11105`）、`OperandWalker.visitExtra`（`:2820`）：同一形状，分别由
+- `Emitter.emitBody`（`:11246`）、`OperandWalker.visitExtra`（`:2820`）：同一形状，分别由
   `tag-placement` 与 `walk` 钉住。
-- `SpawnSite.decode`（`:5572`）：29 条 guard 拒绝，线性可读，拆开反而要跳转。
+- `SpawnSite.decode`（`:5572`）：31 条 guard 拒绝，线性可读，拆开反而要跳转。
 - `lowerFnBody`（`:2050`）：own 179 行里 code 只有 82 行，长度来自 rationale，正是仓库要求的写法。
 - **整文件拆成多个 `.zig`**：15 个门脚本（含 `teeth` 的取证脚本）硬编码 `src/z_lowering.zig` 这个
   路径（`walk`、`borrows`、`view-liveness`、`tag-placement`、`air-data`、`body-containers`、
@@ -139,15 +139,15 @@ tag 会响；而它覆盖 216/221，子集关系几乎自动成立。allowlist �
 ### `z_lowering.zig` 的失败运输错位：能返回 `Failure` 的步骤在 panic
 
 **症状**：同一个事实在两处走了不同通道：一处返回已分类的 `Failure`，另一处 `abortCompilation`。
-行号取自 `f267f225`，改动后按函数名重定位。
+行号取自 `567b7e7f`，改动后按函数名重定位。
 
 | 事实 | 返回 `Failure` 的一侧 | panic 的一侧 |
 |---|---|---|
 | `zcu.typeToFunc(callee_func_ty)` 读不到 | `SpawnSite.decode:5609` → `spawnRefusal("callee-func-type-unavailable")`（`.decode.spawn`） | `SpawnSite.decode:5735` → `abortCompilation("spawn callee lost its function type between decode steps")` |
 | 发射体里出现重复身份（指令 / label id） | `checkEmittedBody:12082` → `.check.emitted_body.duplicate`（指令重复） | `checkEmittedBody:12016` → 重复的 `z_label` id |
 | 前端与走查对值的宽度不一致 | `analyzeSpills:8641`、`:8674` → `.decode.air("spill-type")` | `analyzeSpills:8648` → `alwaysAssert(has_bits, ...)` |
-| body tree 少一个容器子体 | `Emitter.emitSwitch:11106`、`:11119` → `.decode.air("body-walk-switch-*")` | `buildSuspensionGraph:8326`、`:8331`、`:8334`、`:8343`、`:8349` |
-| 有 call site 但没有 task 类型 | `PlanTables.collectSites:12918` → `.decode.air("task-ty")` | `Emitter.emitChildCall:11016` |
+| body tree 少一个容器子体 | `Emitter.emitSwitch:11106`、`:11119` → `.decode.air("body-walk-switch-*")` | `buildSuspensionGraph:8326`、`:8331`、`:8334`、`:8344`、`:8350` |
+| 有 call site 但没有 task 类型 | `PlanTables.collectSites:12917` → `.decode.air("task-ty")` | `Emitter.emitChildCall:11016` |
 
 **机理**：`Failure.Internal` 与 `abortCompilation`/`alwaysAssert` 不是严重性两级，而是同一个判断
 （编译器自己的错）的两种运输方式：能带回 body 边界、能回滚、能定位报错的走 `Failure`；带不回去的
@@ -167,7 +167,7 @@ tag 会响；而它覆盖 216/221，子集关系几乎自动成立。allowlist �
 - `buildSuspensionGraph` 的四个 helper（`bodyEntry`、`fallThrough`、`containerEntry`、`fallOffBody`）
   返回裸 `u32`，没有失败可以带；图构造又跑在 `buildPlan` 里，先于发射器，所以 `emitSwitch` 同事实的
   `.decode.air` 实际上够不到。
-- `emitChildCall:11016` 与 `PlanTables.collectSites:12918` 是同一条件的两次检查，后者已经是
+- `emitChildCall:11016` 与 `PlanTables.collectSites:12917` 是同一条件的两次检查，后者已经是
   decode 失败；前者只是 plan 之后重读一次的防御 guard。
 
 文档只给了“按谁能修分档”这一个轴，没写“能不能带回”这一轴，所以每处都各自判断，漂移没有判据
@@ -219,7 +219,7 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
   internal compiler error；代码注释（`:11131`）又说明 Sema 会拒该形状，这条分支是防 Sema 行为
   变化的哨兵。文档与代码相反。
 - 计数漂移：表格写 `alwaysAssert 37` / `abortCompilation 92`，`:95` 又说 84 个，`:434` 说“80 余条”；
-  当前行首 grep 是 **45 / 95**（2026-11-15，`f267f225`）。92 与 84 还自相矛盾。
+  当前行首 grep 是 **45 / 95**（2026-11-15，`567b7e7f`）。92 与 84 还自相矛盾。
 - 没有“同一事实一个通道”的规则，所以上一条的错位表没有可用判据。
 
 **机理**：文档把“谁能修”写成唯一的分档轴，但代码里还存在第二个轴“能不能带回”，且第二轴没有
