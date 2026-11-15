@@ -378,7 +378,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `alloc-placement: total=... stack=... frame=...` /
   `store-of-alloc: context=... inst=... air_len=...` —— 提升、跨挂起判定、按需放置三种分析要 grep 的分类行
   （机制判据与实测读数见 `docs/z-spec.md` §3.1、`docs/maintenance.md` §1.2.7 与 `docs/perf-baseline.md`，
-  其中帧字节那行是唯一有自己工具的）。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
+  其中帧字节那行是唯一有自己工具的）。`context=` 是闭集（`StoreContext`）：`call-param` / `block-value` /
+  `ret-deliver` / `spill-def`。spawn 参数槽不写这个事件：它的存入值是参数元组的 `struct_field_val`，
+  不是 `alloc` 本身，检查没有可报的地址。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
   分类，所以这些名字是分析的一部分，不是装饰。`reason=` 的取值只有 `crosses_suspend`／
   `address_escape`；`log-schema` 的 `PROMOTION_REASONS` 断言源码 enum、`.note` 生产者与
   词表相等。alloc 或使用不在发射序里不是 reason：那是 body 收集与走查不一致的内部不变量，

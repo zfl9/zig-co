@@ -204,6 +204,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 必须同步：
 
 - 新 reason 不得为了日志方便而增加；先证明现有两条无法表达，再改 `log-schema`、门与所有读日志的工具。
+- `store-of-alloc` 的 `context` 是闭集（`StoreContext`）；spawn 参数槽不是其中一员：它的存入值是
+  参数元组的 `struct_field_val`，不是 `alloc` 本身，检查没有可报的地址。加新 context 前先确认插入点
+  存的是不是 `alloc` 本身（`logAllocStore` 只认直接 operand）。
 - `local-promotion:` / `local-promotion-also:` 的字段与 `alloc-placement` 计数同批改；
   `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`classifySuspendCrossing == .back_edge`）。
 - 改事件名或字段前先改 gate 与解析器，再改代码；否则门会以“解析不到”而不是“行为变了”报红。

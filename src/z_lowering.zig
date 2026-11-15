@@ -886,12 +886,10 @@ fn paramNeedsSlot(sema: *Sema, ty: Type) Zcu.SemaError!bool {
 ///
 /// `slot_pos` walks slots while the loop walks declared arguments: a single-valued parameter has no
 /// slot and must not shift the ones behind it.
-///
 /// `log_context` names the store in the `store-of-alloc` transcript; `null` leaves it silent. The
-/// spawn frame passes null because it is built before `BodyPrologue.rewriteStorage`: at that point
-/// every address argument still names its `alloc`, so logging there would report stores the all-uses
-/// sweep is about to rewrite. The emitter runs after the sweep, where the same check names a local
-/// the redirect did not move.
+/// spawn frame passes null because its store writes the argument tuple's field
+/// (`struct_field_val`), not a direct `alloc`: the check asks about an alloc operand, and the address
+/// travels through the tuple on that path. The emitter passes `.call_param`.
 fn appendUserParamStores(
     writer: *AirWriter,
     pt: Zcu.PerThread,
