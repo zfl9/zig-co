@@ -105,19 +105,24 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   （例如 `Emitter.deliveryPtr` 在 call site 的 continuation label **之后**读一个 store 的目的指针），
   索引与放置判据都会按较早的位置回答，于是跨挂起判据答 `.none`、定义也不被 spill。
   这类形状要么改成在指令自己的位置读（delivery 在 continuation 上重新取目的地址），
-  要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeDestinationSurvivesResume`：
-  目的地址必须在续点之后仍指向同一个存储。两种形状满足它——帧提升的 `alloc`，由序言派生的
-  field pointer 代表；以及前端 interned 成常量的地址，链接期固定、每个 drive 相同。
-  `threadlocal` 全局被拒：它的地址按线程稳定而非按 task，而 driver 可能换线程 resume。
-  有槽形参经 `rewriteStorage` 换成 load 后**暂不放行**，因为那条 load 的落点由放置阶段决定
-  （`maintenance.md` §1.2.8），而放置跑在准入之后；该面的收益与两条修法登记在
-  `open-issues.md`）。
+  要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeDeliveryDestination`）。
+  现在两种做法各自拥有一个形状：
+  * 帧提升的 `alloc`（序言派生的 field pointer 代表）与前端 interned 成常量的地址（链接期固定、
+    每个 drive 相同）走“事先判据”这一支，因为它们的值本来就在续点之后仍然成立；
+  * 有槽形参走“当场重取”这一支：`.arg` 本身在 backend 是 `undef`，`rewriteStorage` 给它排的
+    load 又落在续点之后（或序言——两种落点都可能，且由放置阶段决定），所以准入不赌任何落点，
+    而是由 `Emitter.deliveryPtr` 在投放点重读 frame 的 param 槽。判据与 emitter 是**同一个**
+    `StoreDestination`（`.operand` / `.param`），不存在两套各自回答的约定。
+  `threadlocal` 全局被拒：它的地址按线程稳定而非按 task，而 driver 可能换线程 resume；
+  派生指针指令（`struct_field_ptr` 等）也被拒：要救它得把整条投影链搬到续点重派出，那是另一个机制。
   **不要**靠发射后验证器兜底：`.arg` 在 emitted body 里“可见”但 backend 给出的值是 `undef`，
   可见性不是携带值。
   **前置条件要落在“问得出口”的地方**：判据若依赖一个更晚才填的表，就把它绑进一个只在那个
   表可用之后才能构造的决定对象（`StoreDeliveryAdmission`），而不是把顺序写成注释后再直接读表。
-  直接读表的写法在顺序被无意改早时**不会失败**：它读到空表、给每个站点答 `false`（方向安全），
-  于是丢掉的只是那条优化，而下游没有任何东西能把它和“规则真的拒了这一形状”区分开。
+  直接读表的写法在顺序被无意改早时**不会失败**：它读到空表、给每个站点答 `null`（方向安全），
+  于是丢掉的只是那条优化，而下游没有任何东西能把它和“规则真的拒了这一形状”区分开。准入前的
+  `StoreDestination.undecided` 就是这个教训的另一个面：记录形状时还没有答案，它就不写一个看似
+  有效的默认值，emitter 遇到它按相位错 `abortCompilation`，而不是把挂起前的那条操作数交给 child。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddress.Flow` 会把它当未知。
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面
@@ -238,7 +243,16 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   多根／根在容器内／同 container 的 root 不一致退回序言；图节点、属主链、首成员缺失一律 abort。
   `readerIsEmitted` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退；但
   `store_filled` 只说明那条 store 不发射，**不**说明它不读操作数——它的目的指针仍是一条真实
-  的 use，`deliveryPtr` 的 admit 条件就是要覆盖这一点（见 §1.2.3）。
+  的 use，`deliveryPtr` 的 admit 条件就是要覆盖这一点（见 §1.2.3）：`.operand` 臂靠序言重定向或
+  链接期常量，`.param` 臂在续点重读 param 槽。所以被准入的 store 不再是 reader 时，它的目的
+  指针**不靠**本节的放置。
+- **投放点的重读不是第五种放置**：`Emitter.deliveryPtr` 的 `.param` 臂在 continuation 上自己发
+  `field_ptr` + `load`（与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导），不登记
+  进 `loads_by_user`、不进入四态决策、也不被 all-uses sweep 看见。它的存在由
+  `StoreDestination.param` 决定：改放置规则时不要顺手指望它会跟随，改 `StoreDestination` 时也
+  不要忘了它是 emitter 那一半。钉子：`tests/zcall-store-delivery-param-target.zig` 与
+  `...-param-target-loop.zig`（`direct=1`），反向对照 `...-derived-param-field.zig`（投影指令，
+  仍 `direct=0 stack=2`）。
 - `rewriteStorage` 的序言 all-uses sweep（`redirectUses`）只能在**全部**放置之后跑：它收的是
   users index 没报出来的引用，放在中间会把 cleanup 组／容器 preheader 的 reader 先改到序言 load，
   后续 `redirectRead` 找不到引用（它已用 `alwaysAssert` 要求确实替换一个），load 变死而事件仍报
@@ -301,3 +315,4 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
+| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的八例精确计数（`zcall-store-delivery-*`：`.operand` 两档 + `.param` 两档 + 三例拒绝）；`StoreDestination.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |

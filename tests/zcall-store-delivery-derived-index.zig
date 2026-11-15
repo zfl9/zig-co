@@ -3,12 +3,13 @@
 //
 // The destination is a real instruction (`slice_elem_ptr`/`ptr_add`), not an invisible `.arg`, but
 // it is laid down before the suspension while the delivery reads it after the continuation. A
-// destination is admitted only when it survives the resume (see `storeDestinationSurvivesResume`), so
-// this shape takes the caller-side slot: `direct=0 stack=1`.
+// destination is admitted only when the delivery can name it at that point (see
+// `storeDeliveryDestination`), so this shape takes the caller-side slot: `direct=0 stack=1`.
 //
 // Contrast `tests/zcall-store-delivery-derived-field.zig`, the other spelling of "derived
-// destination", `tests/zcall-store-delivery-global-target.zig` for the constant-address arm of the
-// question, and `tests/zcall-store-delivery-prologue-stable.zig` for the frame-`alloc` arm.
+// destination", `tests/zcall-store-delivery-global-target.zig` for the constant-address arm, the two
+// `param-target` cases for the parameter arm, and `tests/zcall-store-delivery-prologue-stable.zig`
+// for the frame-`alloc` one.
 // Expect: 42.
 const std = @import("std");
 

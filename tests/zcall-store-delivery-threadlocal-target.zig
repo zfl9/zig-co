@@ -5,9 +5,10 @@
 // from a different thread, so the instantiation a resumed drive sees is not necessarily the one the
 // destination was meant to name. The frontend's own lowering satisfies that rule: `Sema.analyzeNavRefInner`
 // lowers a thread-local nav to a `runtime_nav_ptr` instruction instead of interning a constant, so this
-// destination reaches `storeDestinationSurvivesResume`'s instruction arm, which admits only a frame
-// `alloc` and refuses it -- the same spelling as `tests/zcall-store-delivery-global-target.zig`, one
-// keyword apart, with the opposite answer (`direct=0 stack=1`).
+// destination reaches `storeDeliveryDestination`'s instruction arm -- which admits a frame `alloc`
+// and a parameter's `.arg` -- and is refused there: the same spelling as
+// `tests/zcall-store-delivery-global-target.zig`, one keyword apart, with the opposite answer
+// (`direct=0 stack=1`).
 //
 // The count line is the pin, in `check-placement-reach.py`: the completed path stores 42 under
 // either answer, so its value cannot distinguish them.

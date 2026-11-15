@@ -36,9 +36,12 @@ delivery (a call result or a resume value whose consumer is a `switch_dispatch` 
 switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement, since
 the slot is an entry-zone alloca reissued every drive), `tests/zcall-try-after-later-call.zig` (a
 call result read by the lowered `try` after another suspension must take the frame placement), and the
-six store-delivery shapes (`tests/zcall-store-delivery-*`): a store delivery is `direct` only when the
-address it names is the same on every drive (a prologue-derived frame slot, or a link-time constant),
-and all six of them store one value through one same-typed pointer, so their value assertions cannot
+eight store-delivery shapes (`tests/zcall-store-delivery-*`): a store delivery is `direct` only when the
+delivery can name the destination after the call site's continuation label -- a prologue-derived frame
+slot, a link-time constant address, or a parameter's frame slot re-read at that point -- and it stays on
+the caller-side slot for an `.arg` the delivery cannot re-read, a derived pointer instruction laid down
+before the suspension, a `threadlocal` global, and a field projection off a parameter. All eight store
+one value through one same-typed pointer, so their value assertions cannot
 tell which answer the rule gave. The value assertions in the pins are not the pin for these placements:
 a reissued stack alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read
 back correctly. The count line is the observable, and each pin is a minimal shape whose counts change
@@ -87,6 +90,8 @@ CASES = (
     "zcall-operand-read-direct",
     "zcall-store-delivery-prologue-stable",
     "zcall-store-delivery-param-target",
+    "zcall-store-delivery-param-target-loop",
+    "zcall-store-delivery-derived-param-field",
     "zcall-store-delivery-derived-index",
     "zcall-store-delivery-derived-field",
     "zcall-store-delivery-global-target",
@@ -127,18 +132,24 @@ EXACT_SHAPES = (
     # operand read is the one this pin is about, and it must not add a frame slot.
     ("zcall-operand-read-direct", REGISTER_VALUE_LINE, ("direct", "frame"),
      {"direct": 3, "frame": 0}),
-    # A store delivery is `direct` only when the destination survives the resume, and the count line
-    # is the only observable that separates the two answers: every one of these cases stores the same
-    # value through a same-typed pointer, so a rule that admitted them all -- or refused them all --
-    # still satisfies their value assertions. `storeDestinationSurvivesResume` is the discriminator:
-    # `prologue-stable` is a frame `alloc` whose pointer the entry zone derives, `global-target` is an
-    # address the frontend interned as a constant, and the rest are a parameter's `.arg`, two derived
-    # pointers laid down before the suspension, and a `threadlocal` global whose address is stable per
-    # thread rather than per task.
+    # A store delivery is `direct` when the delivery can name the destination after the continuation
+    # label, and the count line is the only observable that separates the answers: every one of these
+    # cases stores the same value through a same-typed pointer, so a rule that admitted them all -- or
+    # refused them all -- still satisfies their value assertions. `storeDeliveryDestination` is the
+    # discriminator: `prologue-stable` is a frame `alloc` whose pointer the entry zone derives,
+    # `global-target` is an address the frontend interned as a constant, and the two `param-target`
+    # cases are a parameter whose frame slot the delivery re-reads (once outside a loop, once as a
+    # cycle reader). The refused shapes are two derived pointers laid down before the suspension, the
+    # same projection off a parameter, and a `threadlocal` global whose address is stable per thread
+    # rather than per task.
     ("zcall-store-delivery-prologue-stable", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-param-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
-     {"direct": 0, "stack": 1, "frame": 0}),
+     {"direct": 1, "stack": 0, "frame": 0}),
+    ("zcall-store-delivery-param-target-loop", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 1, "stack": 0, "frame": 0}),
+    ("zcall-store-delivery-derived-param-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 2, "frame": 0}),
     ("zcall-store-delivery-derived-index", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 1, "frame": 0}),
     ("zcall-store-delivery-derived-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,

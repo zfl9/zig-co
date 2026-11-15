@@ -1,10 +1,11 @@
 // A zcall result whose single consumer is a store, delivered straight into the destination: the
 // child writes the frame slot the caller later reads. Expect: 42.
 //
-// The delivery is admitted only when the destination survives the resume (see
-// `storeDestinationSurvivesResume` in `z_lowering.zig`), so this case is the one that keeps that
-// placement alive. It is the frame-`alloc` arm of that question; the constant-address arm is
-// `tests/zcall-store-delivery-global-target.zig`.
+// The delivery is admitted only when it can name the destination after the continuation label (see
+// `storeDeliveryDestination` in `z_lowering.zig`), so this case is the one that keeps the
+// frame-`alloc` arm of that question alive. The constant-address arm is
+// `tests/zcall-store-delivery-global-target.zig`, and the parameter arm is
+// `tests/zcall-store-delivery-param-target.zig`.
 //
 // `var a: u32` is promoted to a frame `locals` slot, and `rewriteStorage` re-points the `alloc`'s
 // uses at the field pointer the prologue derives. That instruction sits in the entry block, which

@@ -1,17 +1,27 @@
-// A `zcall` result whose only consumer is a store through a parameter: the child writes a
-// caller-side slot and the store copies it to `p.*`. Expect: 42.
+// A `zcall` result whose only consumer is a store through a parameter: the child writes through the
+// caller's pointer itself and the placement stays `direct=1`. Expect: 42.
 //
-// A store delivery is admitted only when its destination survives the resume (see
-// `storeDestinationSurvivesResume`), because the delivery reads that destination *after* the call
-// site's continuation label. A parameter's `.arg` is laid down in the body -- the backend needs the
-// ordinal -- but `airArg` lowers it to `undef`, so it carries no address on either side of the
-// suspension. This is the `direct=0 stack=1` reading, and the value assertion is what makes it a
-// pin: a repair that admitted the shape again would run without a diagnostic.
+// A store delivery is admitted only when the delivery can name its destination after the call site's
+// continuation label (`storeDeliveryDestination` in `z_lowering.zig`). A parameter's `.arg` is not
+// that address: the call setup stores the argument into the frame's parameter slot, and `airArg`
+// lowers the `.arg` itself to `undef`. So the delivery re-reads the slot at the continuation instead
+// (`Emitter.deliveryPtr`), which is the parameter arm of that question -- the frame-`alloc` arm is
+// `tests/zcall-store-delivery-prologue-stable.zig`, the constant-address arm is
+// `tests/zcall-store-delivery-global-target.zig`, and the same destination inside a loop is
+// `tests/zcall-store-delivery-param-target-loop.zig`.
 //
-// Contrast `tests/zcall-store-delivery-prologue-stable.zig`, where the destination is a frame slot
-// the entry zone derives and the placement stays `direct=1`. The parameter case is registered in
-// `docs/open-issues.md`: its load *could* be prologue-stable when `rewriteStorage` places it in the
-// prologue, but that placement is decided after this admission, so it is not reachable today.
+// The lowering log for this shape is `call-result-placement: total=1 direct=1`, and the count line is
+// the observable rather than the value: a rule that demoted this shape back to the caller-side slot
+// would still store 42 through `p` on the slot path, so the completed path's value alone cannot tell
+// the two answers apart. The pin lives in `check-placement-reach.py`.
+//
+// The cancel phase is the other observable for a store destination, and this case keeps the slot
+// answer's shape (`tests/zcall-store-delivery-global-target.zig` pins the direct one): with `direct`
+// The cancel phase is the other observable for a store destination: with `direct` the child's own
+// `ret` is the write, so a cancel that arrives while the child is parked cannot take it back. The
+// slot answer would leave `p.*` untouched, because the copy is caller code behind the guard -- exactly
+// the pair `tests/zcall-store-delivery-global-target.zig` pins on a link-time constant destination.
+// Both answers produce 42 on the completed path, so each phase needs its own assertion.
 // Expect: 42.
 const std = @import("std");
 
@@ -32,10 +42,25 @@ zfn store_through_param(p: *u32) u32 {
 
 pub fn main() !void {
     var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
+    const alloc = gpa.allocator();
     var x: u32 = 0;
-    const t = try @spawn(gpa.allocator(), store_through_param, .{&x});
-    while (t.state == .yielded) @resume(t, .{});
-    if (t.state != .done) return error.NotDone;
-    if (t.state.done != 42) return error.BadResult;
-    if (x != 42) return error.BadStore;
+    {
+        const t = try @spawn(alloc, store_through_param, .{&x});
+        while (t.state == .yielded) @resume(t, .{});
+        if (t.state != .done) return error.NotDone;
+        if (t.state.done != 42) return error.BadResult;
+        if (x != 42) return error.BadStore;
+    }
+    // The site is parked inside `idx` when the cancel arrives, so `idx` still takes its return, and
+    // that return is the delivery: it writes through the pointer this drive re-read from the parameter
+    // slot, before the caller's guard can cut anything.
+    x = 0;
+    {
+        const t = try @spawn(alloc, store_through_param, .{&x});
+        if (t.state != .yielded) return error.WantParked;
+        @cancel(t, .{});
+        while (t.state == .yielded) @resume(t, .{});
+        if (t.state != .canceled) return error.WantCanceled;
+        if (x != 42) return error.CanceledStoreLost;
+    }
 }

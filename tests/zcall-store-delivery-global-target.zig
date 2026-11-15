@@ -2,10 +2,10 @@
 // directly, so the placement stays `direct=1`. Expect: 42.
 //
 // The global's address is a link-time constant, so it is the same address in every drive. That is
-// the whole of what `storeDestinationSurvivesResume` asks: the delivery reads the destination after
+// one of the three answers `storeDeliveryDestination` gives: the delivery reads the destination after
 // the call site's continuation label, and a constant address still names the intended storage there.
-// This case is the negative side of the `alloc`-only reading of that predicate -- nothing is
-// promoted into the frame here, and no `rewriteStorage` moves the destination.
+// This case is the constant arm of that predicate -- nothing is promoted into the frame here, and no
+// `rewriteStorage` moves the destination.
 //
 // The lowering log for this shape is `call-result-placement: total=1 direct=1`, and the count line
 // is the observable rather than the value: a rule that demoted this shape would still store 42 into
