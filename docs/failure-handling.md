@@ -379,7 +379,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `store-of-alloc: context=... inst=... air_len=...` —— 提升、跨挂起判定、按需放置三种分析要 grep 的分类行
   （机制判据与实测读数见 `docs/z-spec.md` §3.1、`docs/maintenance.md` §1.2.7 与 `docs/perf-baseline.md`，
   其中帧字节那行是唯一有自己工具的）。`context=` 是闭集（`StoreContext`）：`call-param` / `block-value` /
-  `ret-deliver` / `spill-def`。spawn 参数槽不写这个事件：它的存入值是参数元组的 `struct_field_val`，
+  `ret-store` / `spill-def`。spawn 参数槽不写这个事件：它的存入值是参数元组的 `struct_field_val`，
   不是 `alloc` 本身，检查没有可报的地址。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
   分类，所以这些名字是分析的一部分，不是装饰。`reason=` 的取值只有 `crosses_suspend`／
   `address_escape`；`log-schema` 的 `PROMOTION_REASONS` 断言源码 enum、`.note` 生产者与
@@ -456,7 +456,7 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
   用布尔侧信道报告，调用方从 `FailureOr(T).failure` 拿原因；不变量破坏用 `abortCompilation`，
   不要用 false。
 - `?T`：真正的可选查找；null = “没有这个对象”，**永远不携带失败**。当前的例子是
-  `resolveTerminalHook`（没有 hook）与 `deliveryPtr`（没有投递目标）；真正的 absence 不要为了
+  `resolveTerminalHook`（没有 hook）与 `callResultLocation`（没有投递目标）；真正的 absence 不要为了
   统一改写成 `FailureOr`。
 - `FailureOr(T)`：要么 `ok: T`，要么 `failure: Failure`。decoder、expansion、plan 步骤、emitter 与
   prologue 都返回它；调用方传播 `.failure`，body 边界和 expansion 循环本地保留 `first_failure`。

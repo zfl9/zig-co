@@ -102,7 +102,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   确有需要的消费者必须在函数注释里写明为什么索引看不见它。
 - **读取点晚于定义点的隐藏操作数**：两个事实不同——一条指令读某个操作数，与它在**哪一点**读。
   `UsersIndex` 只回答前者，并且把读记在指令自己的发射位置上；pass 若在更晚的位置才真正读它
-  （例如 `Emitter.deliveryPtr` 在 call site 的 continuation label **之后**读一个 store 的目的指针），
+  （例如 `Emitter.callResultLocation` 在 call site 的 continuation label **之后**读一个 store 的目的指针），
   索引与放置判据都会按较早的位置回答，于是跨挂起判据答 `.none`、定义也不被 spill。
   这类形状要么改成在指令自己的位置读（delivery 在 continuation 上重新取目的地址），
   要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeDeliveryDestination`）。
@@ -111,7 +111,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
     每个 drive 相同）走“事先判据”这一支，因为它们的值本来就在续点之后仍然成立；
   * 有槽形参走“当场重取”这一支：`.arg` 本身在 backend 是 `undef`，`rewriteStorage` 给它排的
     load 又落在续点之后（或序言——两种落点都可能，且由放置阶段决定），所以准入不赌任何落点，
-    而是由 `Emitter.deliveryPtr` 在投放点重读 frame 的 param 槽。判据与 emitter 是**同一个**
+    而是由 `Emitter.callResultLocation` 在投放点重读 frame 的 param 槽。判据与 emitter 是**同一个**
     `StoreDestination`（`.operand` / `.param`），不存在两套各自回答的约定。
   `threadlocal` 全局被拒：它的地址按线程稳定而非按 task（该理由依赖一个尚未写进 spec 的线程
   契约，跨线程 drive 上冻结地址的实际后果登记在 `open-issues.md` 的 threadlocal 条目）；
@@ -244,10 +244,10 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   多根／根在容器内／同 container 的 root 不一致退回序言；图节点、属主链、首成员缺失一律 abort。
   `readerIsEmitted` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退；但
   `store_filled` 只说明那条 store 不发射，**不**说明它不读操作数——它的目的指针仍是一条真实
-  的 use，`deliveryPtr` 的 admit 条件就是要覆盖这一点（见 §1.2.3）：`.operand` 臂靠序言重定向或
+  的 use，`callResultLocation` 的 admit 条件就是要覆盖这一点（见 §1.2.3）：`.operand` 臂靠序言重定向或
   链接期常量，`.param` 臂在续点重读 param 槽。所以被准入的 store 不再是 reader 时，它的目的
   指针**不靠**本节的放置。
-- **投放点的重读不是第五种放置**：`Emitter.deliveryPtr` 的 `.param` 臂在 continuation 上自己发
+- **投放点的重读不是第五种放置**：`Emitter.callResultLocation` 的 `.param` 臂在 continuation 上自己发
   `field_ptr` + `load`（与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导），不登记
   进 `loads_by_user`、不进入四态决策、也不被 all-uses sweep 看见。它的存在由
   `StoreDestination.param` 决定：改放置规则时不要顺手指望它会跟随，改 `StoreDestination` 时也

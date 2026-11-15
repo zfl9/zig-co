@@ -126,7 +126,7 @@ slot_pos += 1
 参数 `store` 在 continuation label **之前**完成。
 
 label 之后重新从父帧派生 child 指针并 bitcast 到 callee 帧型，是因为 resume 边从 label
-进入，label 之前 `setup_ptr` 的定义不支配它。但**参数不再 reload**：`AirWriter.appendCall` 发出的
+进入，label 之前 `setup_child_ptr` 的定义不支配它。但**参数不再 reload**：`AirWriter.appendCall` 发出的
 call 只带隐藏三元组，用户参数已经在前面的 store 里。`tests/zcall-param-frame-transfer.zig`
 与门 `zcall-frame-transfer` 同时钉住两半：callee 从自己的帧读参数，caller 不通过交给 call 的
 child frame 指针重新 load。
@@ -188,7 +188,7 @@ preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边
   表示（`al`）；没有 `sret`。Debug 构建默认启用 error tracing，`auto` cc 会在最前面多一个
   trace 指针，隐藏三元组依次后移；门 `zfn-abi-attrs` 把“三或四个擦除指针”两种形状都算进去。
 - `result` 指针：有位结果指向 `state.done` 的载荷或 caller 的结果槽；**没有运行期位的结果
-  传 typed null**（`emitSpawnResultOperand`、`emitDriveCalleeOperands`、`deliveryPtr` 使用同一个
+  传 typed null**（`emitSpawnResultOperand`、`emitDriveCalleeOperands`、`callResultLocation` 使用同一个
   `hasRuntimeBits` 判据），callee 的 `ResultPointer` 为 null，`ret` 不 store。
 - 三个参数都是普通指针（无 sentinel/addrspace），隐藏参数没有 `byval` 属性，返回也没有 `sret`；
   不会拆成 slice 双寄存器或 i128 对。类型擦除留下的 `align 1` 由后端用 `addZfnHiddenParamAttrs`

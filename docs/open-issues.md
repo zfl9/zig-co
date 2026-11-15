@@ -16,7 +16,7 @@
 **症状**：`tests-bug/threadlocal-store-cross-thread.zig`（`./work/run-bug.sh threadlocal` → RUNFAIL，
 `error.WorkerStoreLost`）。形状：`threadlocal var g` 由 zfn 里 `g = zcall idx(42)` 写入，任务在 A 线程
 驱动一次停住、交给 B 线程驱动到完成；实测 `worker_g=0 main_g=42`——B 的 drive 把值写进了 A 的实例。
-（读数 2026-11-15，指纹 `31826590`，Debug；`run-tests` 不扫描本目录，所以该读数不进§2 水线。）
+（读数 2026-11-15，指纹 `31826590` 上取得，指纹 `a3bfbefc` 上复跑仍 RUNFAIL；`run-tests` 不扫描本目录，所以该读数不进§2 水线。）
 
 **机理**：三层，第二层才是错码。
 
@@ -90,10 +90,10 @@ param 槽，之后 `参数不可变`（`z-spec.md` §6.2）。所以 `zcall f(&g
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `31826590b0c37f0931abc012575e839011373ceaf0f9f3f2cfb19d121c72942f`
+指纹 `a3bfbefcd2d3a26900f58c52ae34ead03165c7c3970d09ac003f2a3b95cf8eba`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m33s）；
+本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m36s）；
 全量 `./work/run-tests.sh` **691/691 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`）；
 `./work/run-reject.sh` **100/100 REJECT**；`./work/run-unit.sh z_lowering` **41/41**；
 `./work/gates.sh` **pass=43 red=0 skip=0 (total=43)**。八例 store-delivery 钉子的精确读数
@@ -101,10 +101,11 @@ param 槽，之后 `参数不可变`（`z-spec.md` §6.2）。所以 `zcall f(&g
 `derived-param-field` **`direct=0 stack=2`**，其余五例不变（`prologue-stable`／`global-target`
 `direct=1`，`derived-index`／`derived-field`／`threadlocal-target` `direct=0 stack=1`）。
 
-逐例仪器遍（`ZIG_CO_NO_BATCH=1`，691 例，目录 `run-tests-1115-121643`）：679 例有帧／1,216 帧、
+逐例仪器遍（`ZIG_CO_NO_BATCH=1`，691 例，目录 `run-tests-1115-173806`）：679 例有帧／1,216 帧、
 组和 **13,234 B**、均帧 14.1、`padding` 3,926；`call-result-placement
 total=355 direct=74 stack=213 frame=68`；`locals-placement total=8,228 frame=774`；
 `register-value-placement total=7,115 frame=229`。口径与读法见 `perf-baseline.md` §2.28。
+本指纹相对上一水线只改了名字（`deliveryPtr` → `callResultLocation` 一族），所有读数逐位相同。
 
 ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**，不隐含通过。
 

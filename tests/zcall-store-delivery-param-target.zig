@@ -4,8 +4,9 @@
 // A store delivery is admitted only when the delivery can name its destination after the call site's
 // continuation label (`storeDeliveryDestination` in `z_lowering.zig`). A parameter's `.arg` is not
 // that address: the call setup stores the argument into the frame's parameter slot, and `airArg`
-// lowers the `.arg` itself to `undef`. So the delivery re-reads the slot at the continuation instead
-// (`Emitter.deliveryPtr`), which is the parameter arm of that question -- the frame-`alloc` arm is
+// lowers the `.arg` itself to `undef`. So the delivery re-reads the slot at the continuation
+// instead (`Emitter.callResultLocation`), which is the parameter arm of that question -- the
+// frame-`alloc` arm is
 // `tests/zcall-store-delivery-prologue-stable.zig`, the constant-address arm is
 // `tests/zcall-store-delivery-global-target.zig`, and the same destination inside a loop is
 // `tests/zcall-store-delivery-param-target-loop.zig`.

@@ -6,8 +6,8 @@
 // address, so the delivery cannot read the address the source wrote before the suspension: `airArg`
 // lowers that instruction to `undef`. What the delivery does instead is re-read the frame's parameter
 // slot after the call site's continuation label (see `storeDeliveryDestination` and
-// `Emitter.deliveryPtr`). The slot is frame storage the call setup wrote before the first drive, so
-// the read names the caller's pointer on every drive.
+// `Emitter.callResultLocation`). The slot is frame storage the call setup wrote before the first
+// drive, so the read names the caller's pointer on every drive.
 //
 // The loop is load-bearing: the `zcall`'s continuation is a drive root inside the loop, so every
 // cycle reader of the parameter falls back to the prologue (`param-root-set ... roots=2

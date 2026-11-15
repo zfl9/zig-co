@@ -37,7 +37,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 | 决策答案 | `LocalAddress.Placement`（union）+ `PromotionReason`（闭集） | `ValuePlacement`（union `direct` / `stack` / `frame`），来自 `ValuePlacementDecision.callResult` | 同左，来自 `valueContainer`（`.direct` 那支是 ICE） | 同左，来自 `resumeValue` | `SpillPlan.defs` / `slot_of` / `ty_of`（无决策函数：答案就是计划本身） |
 | 决策写在 | `SlotLayout.init` 一段匿名块（`switch (decidePlacement)`） | 同函数 `switch (try ValuePlacementDecision.callResult(…))`，两支各写自己的表 | 同函数 `switch (try ValuePlacementDecision.valueContainer(…))` | 同函数 `switch (ValuePlacementDecision.resumeValue(…))` | `analyzeSpills`（集合）+ `SlotLayout.init`（分配） |
 | 表的所有者 | `SlotLayout.local_stack` + `PlanTables.local_slot` | `SlotLayout`（stack）+ `PlanTables`（frame/target/dispatch/store_filled） | `SlotLayout`（stack）+ `PlanTables`（frame） | `SlotLayout`（direct）+ `PlanTables`（frame） | `SpillPlan`（两张都在会话里） |
-| 发射侧 | `Emitter.emitBody` 的 `contains` 跳过 + `rewriteStorage` 排序言重定向 | `Emitter.deliveryPtr` + `placeCallResultReads` | `Emitter.valueContainerPtr` + `placeContainerReads` | `emitYield` / `emitYieldResumeSave` / `placeYieldReads` / `payloadStatePointer` | `BodyPrologue.emitSpills`（store-at-def + load-at-use） |
+| 发射侧 | `Emitter.emitBody` 的 `contains` 跳过 + `rewriteStorage` 排序言重定向 | `Emitter.callResultLocation` + `placeCallResultReads` | `Emitter.valueContainerPtr` + `placeContainerReads` | `emitYield` / `emitYieldResumeSave` / `placeYieldReads` / `payloadStatePointer` | `BodyPrologue.emitSpills`（store-at-def + load-at-use） |
 | 计数事件 | `alloc-placement` | `call-result-placement` | `value-container-placement` | `resume-value-placement` | `register-value-placement` |
 | 零宽规则 | **例外**：零宽仍占帧槽（地址可观察） | 无运行期位 → `zero_width_calls`，另走值路径 | 无运行期位 → 不进容器列表 | 无运行期位 → `zero_width_yields` | 进不了 `defs`：`resolveValue` 折叠掉全部消费者 ⇒ 无 reader ⇒ `needs_slot` 恒假，越界由准入断言抓；`total` 只数有运行期位的定义 |
 | `direct` 有无 | 无 | 有（`CallResultTarget` 四种投递形状 + `dispatch`） | 无 | 有（`.resuming` payload） | 无（没槽的值不构成放置） |
@@ -47,9 +47,9 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 行号（指纹 `fed6f1acb5…` 那一版的读数，只作取证；上表按当前树，重构后新增的类型按名字查）：`SpillPlan` `:6751`、`SuspensionGraph` `:7019`、
 `analyzeSpills` `:8160`、`LocalAddress` `:8253`、`zInstResultReadsStayInSegment` `:9084`、
 `valueContainerReadsStayInSegment` `:9177`、`CallResultTarget` `:9574`、
-`targetAcceptsCalleeResult` `:9612`、`deliveryPtr` `:9960`、`PlanTables` `:12000`、
+`targetAcceptsCalleeResult` `:9612`、`callResultLocation` `:9960`、`PlanTables` `:12000`、
 `SlotLayout` `:12342`（`init` 的放置段 `:12395–12521`）、`reportPlacementCounts` `:12628`、
-`ReadShape` `:12831`（此后由 `ReadDelivery` 取代）、`emitSpills` `:13412`、`placeReads` `:13483`、
+`ReadShape` `:12831`（此后由 `ReadSource` 取代）、`emitSpills` `:13412`、`placeReads` `:13483`、
 `placeContainerReads` `:13531`、`placeCallResultReads` `:13556`、`placeYieldReads` `:13588`。
 
 ## 2. 已经统一的部分（不用再动）
@@ -98,11 +98,11 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
    `liveAcrossSuspend` 是唯一的 reporter，四种 kind 走同一次 `back_edge` 判断与同一条日志，`local`
    那份也不再嵌在 `noteCrossesSuspend` 里。
 7. ~~**`ReadShape` 枚举泄漏了同一份家族清单的一部分。**~~ —— **已落地**（`3bc669c8`）。`ReadShape`
-   已由 `ReadDelivery` 取代：它按类型区分“有槽 / 无槽”，`ZeroWidthOrigin` 只剩两个来源
+   已由 `ReadSource` 取代：它按类型区分“有槽 / 无槽”，`ZeroWidthOrigin` 只剩两个来源
    （`container` / `z_inst`，token `container-reads` / `zero-width-reads`）。
 8. ~~**全仓没有一处类型表达“这五条是一个家族”。**~~ —— **已裁定：不需要**。`LocalAddress` 是
    alloc 专属命名空间，`SpillPlan` 在文件前部（`analyzeSpills` 旁）、`CallResultTarget` 在中部
-   （`deliveryPtr` 旁）、`SlotLayout` 在后部，这个分布保留。理由是 §4.2 那条：五条共享的是
+   （`callResultLocation` 旁）、`SlotLayout` 在后部，这个分布保留。理由是 §4.2 那条：五条共享的是
    **问题与词汇**，不是存储 —— 五条各有自己的锚点（下一节开头列了这四条），一个共同所有者要么
    把它们抄一遍，要么把它们抽象掉，两种都比今天难读。共用的三样已经各有所有者：答案词汇
    `Placement`（六个事件按它索引 `Placed`）、帧组记账 `FrameSlotSource`（五个来源）、以及
@@ -181,9 +181,9 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 * `src/z_lowering.zig`：`SpillPlan`、`analyzeSpills`、`LocalAddress`（`Placement` /
   `PromotionReason` / `Flow.decide` / `decidePlacement`）、`zInstResultReadsStayInSegment`、
   `valueContainerReadsStayInSegment`、`CallResultTarget`、`storeAcceptsCalleeResult`、
-  `targetAcceptsCalleeResult`、`Emitter.deliveryPtr`、`Emitter.valueContainerPtr`、
+  `targetAcceptsCalleeResult`、`Emitter.callResultLocation`、`Emitter.valueContainerPtr`、
   `Emitter.loopSwitchSlot`、`Emitter.emitYieldResumeSave`、`PlanTables.collectSites` /
-  `collectStorage` / `collectCallResults`、`SlotLayout.init`、`reportPlacementCounts`、`ReadDelivery`、
+  `collectStorage` / `collectCallResults`、`SlotLayout.init`、`reportPlacementCounts`、`ReadSource`、
   `BodyPrologue.emitSpills` / `placeReads` / `placeContainerReads` / `placeCallResultReads` /
   `placeYieldReads` / `placeZeroWidthReads` / `payloadStatePointer`、
   `FrameSignature.assertMatches`、`assertLocalPlacements`。

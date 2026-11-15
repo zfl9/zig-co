@@ -8414,14 +8414,14 @@ fn buildSuspensionGraph(
 const StoreContext = enum {
     call_param,
     block_value,
-    ret_deliver,
+    ret_store,
     spill_def,
 
     fn token(self: StoreContext) []const u8 {
         return switch (self) {
             .call_param => "call-param",
             .block_value => "block-value",
-            .ret_deliver => "ret-deliver",
+            .ret_store => "ret-store",
             .spill_def => "spill-def",
         };
     }
@@ -10057,11 +10057,11 @@ const StoreDelivery = struct { store_inst: Air.Inst.Index, destination: StoreDes
 /// one absence is a rule rather than an accident: `Sema.zirStoreNode` tags a store into the
 /// function's result location `.ret_ptr`, so that write never becomes a store delivery -- the emitter
 /// skips the instruction and the caller's result pointer is what `emitRet` delivers into.
-const DeliveryConsumer = enum { container, ret, store, dispatch };
+const ResultConsumer = enum { container, ret, store, dispatch };
 
 /// Which consumer shape a tag forms, if any: the single answer both halves of the recording ask --
 /// which operand names the result, and what the delivery target is.
-fn deliveryConsumerOf(tag: Air.Inst.Tag) ?DeliveryConsumer {
+fn resultConsumerOf(tag: Air.Inst.Tag) ?ResultConsumer {
     return switch (tag) {
         .br => .container,
         .ret, .ret_safe => .ret,
@@ -10071,18 +10071,18 @@ fn deliveryConsumerOf(tag: Air.Inst.Tag) ?DeliveryConsumer {
     };
 }
 
-test "a result-location store is not a delivery consumer" {
+test "a result-location store is not a result consumer" {
     // The predicate below reads `bin_op.lhs`, and a `.ret_ptr` instruction carries the
     // pointer-producing `ty` payload instead. The store it would describe writes the caller's result
     // location, which `emitRet` delivers into itself, so no question about a delivery destination is
     // ever about that instruction.
-    try std.testing.expectEqual(@as(?DeliveryConsumer, null), deliveryConsumerOf(.ret_ptr));
-    try std.testing.expectEqual(DeliveryConsumer.store, deliveryConsumerOf(.store).?);
-    try std.testing.expectEqual(DeliveryConsumer.store, deliveryConsumerOf(.store_safe).?);
-    try std.testing.expectEqual(DeliveryConsumer.ret, deliveryConsumerOf(.ret).?);
-    try std.testing.expectEqual(DeliveryConsumer.ret, deliveryConsumerOf(.ret_safe).?);
-    try std.testing.expectEqual(DeliveryConsumer.container, deliveryConsumerOf(.br).?);
-    try std.testing.expectEqual(DeliveryConsumer.dispatch, deliveryConsumerOf(.switch_dispatch).?);
+    try std.testing.expectEqual(@as(?ResultConsumer, null), resultConsumerOf(.ret_ptr));
+    try std.testing.expectEqual(ResultConsumer.store, resultConsumerOf(.store).?);
+    try std.testing.expectEqual(ResultConsumer.store, resultConsumerOf(.store_safe).?);
+    try std.testing.expectEqual(ResultConsumer.ret, resultConsumerOf(.ret).?);
+    try std.testing.expectEqual(ResultConsumer.ret, resultConsumerOf(.ret_safe).?);
+    try std.testing.expectEqual(ResultConsumer.container, resultConsumerOf(.br).?);
+    try std.testing.expectEqual(ResultConsumer.dispatch, resultConsumerOf(.switch_dispatch).?);
 }
 
 /// Whether a call result may land in a store's destination instead of through that store.
@@ -10110,12 +10110,13 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
     return Type.fromInterned(ptr_info.child).toIntern() == callee_result_ty.toIntern();
 }
 
-/// Where a delivery store's destination comes from when `Emitter.deliveryPtr` reads it, so the child
-/// may write through it instead of the store copying the value afterwards; null when the delivery
-/// cannot name that destination at all.
+/// Where a delivery store's destination comes from when `Emitter.callResultLocation` reads it, so
+/// the child may write through it instead of the store copying the value afterwards; null when the
+/// delivery cannot name that destination at all.
 ///
-/// The question is a read point, not a type. `deliveryPtr` reads the destination after the call site's
-/// continuation label, because that is where the resumed drive derives it again; a destination laid
+/// The question is a read point, not a type. `callResultLocation` reads the destination after the
+/// call site's continuation label, because that is where the resumed drive derives it again; a
+/// destination laid
 /// down before the suspension therefore reads a value the previous drive produced -- at best a stale
 /// pointer into storage that drive had, at worst an `.arg` the backend lowers to `undef`. Either way
 /// the child's write lands nowhere the caller reads. `storeAcceptsCalleeResult` answers the type half
@@ -10140,8 +10141,8 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 ///    `rewriteStorage` will place for the store either: that load's position is decided later (the
 ///    prologue, a cleanup entry, a container preheader, or the reader itself) and only some of those
 ///    positions stand above every continuation. The answer does not depend on which one it is:
-///    `Emitter.deliveryPtr` reads the frame's parameter slot at the delivery point itself, and that
-///    slot is frame storage the call setup wrote before the first drive, so the read names the
+///    `Emitter.callResultLocation` reads the frame's parameter slot at the delivery point itself,
+///    and that slot is frame storage the call setup wrote before the first drive, so the read names the
 ///    caller's value on every drive. The emitter's `.param` arm is the other half of this answer,
 ///    which is why both halves read one `StoreDestination`.
 ///
@@ -10634,7 +10635,7 @@ const Emitter = struct {
     /// location by default. A result with no runtime bits has no location at all -- the child writes
     /// nothing and every reader names the type's one value -- so the child is handed a typed null
     /// there, exactly as a `void` result is.
-    fn deliveryPtr(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
+    fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
         const site = self.tables.call_site_of.get(z_inst) orelse
             abortCompilation("call delivery pointer without a call-site record", .{});
         if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
@@ -10815,20 +10816,20 @@ const Emitter = struct {
         const child_mut_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, child_slot_ty)).toIntern());
         const child_mut_site_ref = Air.internedToRef((try naturalPtrType(self.pt, site.frame_ty)).toIntern());
         const setup_begin = self.emitted_body.items.len;
-        const setup_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
-        const setup_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_ptr.toRef());
+        const setup_child_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
+        const setup_child_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_child_ptr.toRef());
         // The callee's frame, so the pc slot width comes from the callee's own layout.
         const child_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, self.pt.zcu);
-        const setup_pc_ptr = try self.writer.appendFieldPtr(
+        const setup_child_pc_ptr = try self.writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(self.pt, child_pc_ty)).toIntern()),
-            setup_typed.toRef(),
+            setup_child_typed.toRef(),
             FrameLayout.pc,
         );
-        const setup_pc_store = try self.writer.appendStore(
-            setup_pc_ptr.toRef(),
+        const setup_child_pc_store = try self.writer.appendStore(
+            setup_child_pc_ptr.toRef(),
             Air.internedToRef((try self.pt.intValue(child_pc_ty, 0)).toIntern()),
         );
-        try self.emitted_body.appendSlice(self.gpa, &.{ setup_ptr, setup_typed, setup_pc_ptr, setup_pc_store });
+        try self.emitted_body.appendSlice(self.gpa, &.{ setup_child_ptr, setup_child_typed, setup_child_pc_ptr, setup_child_pc_store });
         {
             // Prologue coverage for the child frame: the program counter and every parameter slot are
             // written here, before the call. A resume re-enters past this setup at the continuation
@@ -10836,28 +10837,28 @@ const Emitter = struct {
             const param_slot_count = try appendUserParamStores(
                 &self.writer,
                 self.pt,
-                setup_typed.toRef(),
+                setup_child_typed.toRef(),
                 site.user_args.items,
                 &self.emitted_body,
                 .call_param,
             );
-            assertFramePrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_typed.toRef(), site.frame_ty, param_slot_count, "child call");
+            assertFramePrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
         }
         // The dynamic edge enters at the continuation, so the child frame pointer is derived
         // again on this side of the label instead of borrowing the setup's value.
         try self.emitLabel(continuation_label);
-        const resume_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
-        const resume_typed = try self.writer.appendBitcast(child_mut_site_ref, resume_ptr.toRef());
-        const child_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, resume_typed.toRef());
-        const delivery_ptr = try self.deliveryPtr(z_inst);
-        // A result with no runtime bits reaches the child as a null pointer (see `deliveryPtr`), so
-        // it stores nothing; the rest of the delivery material only exists when there is a location
-        // to fill.
-        const result_any: ?Air.Inst.Index = if (delivery_ptr) |ptr|
+        const child_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
+        const child_typed = try self.writer.appendBitcast(child_mut_site_ref, child_ptr.toRef());
+        const child_arg = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, child_typed.toRef());
+        const result_location = try self.callResultLocation(z_inst);
+        // A result with no runtime bits reaches the child as a null pointer (see
+        // `callResultLocation`), so it stores nothing; the rest of the delivery material only exists
+        // when there is a location to fill.
+        const result_erased: ?Air.Inst.Index = if (result_location) |ptr|
             try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, ptr)
         else
             null;
-        const result_opt: ?Air.Inst.Index = if (result_any) |any|
+        const result_opt: ?Air.Inst.Index = if (result_erased) |any|
             try self.writer.appendWrapOptional(self.base_refs.opt_anyopaque_ty_ref, any.toRef())
         else
             null;
@@ -10879,7 +10880,7 @@ const Emitter = struct {
         );
         const call = try self.writer.appendCall(erased_callee.toRef(), &.{
             self.task_arg_ref,
-            child_any.toRef(),
+            child_arg.toRef(),
             result_arg,
         });
         const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
@@ -10895,8 +10896,8 @@ const Emitter = struct {
             .label = yield_edge_label,
             .pc_value = try self.resumePcRef(suspend_ordinal),
         });
-        try self.emitted_body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any, erased_callee });
-        if (result_any) |any| try self.emitted_body.append(self.gpa, any);
+        try self.emitted_body.appendSlice(self.gpa, &.{ child_ptr, child_typed, child_arg, erased_callee });
+        if (result_erased) |any| try self.emitted_body.append(self.gpa, any);
         if (result_opt) |opt| try self.emitted_body.append(self.gpa, opt);
         try self.emitted_body.appendSlice(self.gpa, &.{ call, cmp });
         // The call either suspended the task or fell through with the child done. The done path
@@ -11428,7 +11429,7 @@ const Emitter = struct {
             const result_ptr = self.result_ptr orelse
                 return .{ .failure = decodeAirFailure("body-walk-ret-result") };
             const store = try self.writer.appendStore(result_ptr.ref, operand);
-            logAllocStore(self.sema, operand, .ret_deliver);
+            logAllocStore(self.sema, operand, .ret_store);
             try self.emitted_body.append(self.gpa, store);
         }
         try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label));
@@ -12843,7 +12844,7 @@ const PlanTables = struct {
                 // user the index reports counts once, whatever its operand list repeats.
                 if (readsNothing(tagOf(sema, user))) continue;
                 all_reads += 1;
-                const consumer = deliveryConsumerOf(tagOf(sema, user)) orelse continue;
+                const consumer = resultConsumerOf(tagOf(sema, user)) orelse continue;
                 const operand_ref: Air.Inst.Ref = switch (consumer) {
                     // Only the stored value counts: a result used as the address of a store
                     // names no destination to deliver into.
@@ -13969,7 +13970,7 @@ const LoadsByUser = std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmana
 /// rewrite a read of a spilled value through the store that already filled the slot.
 const StoreByDef = std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index);
 
-/// How a definition reaches the readers `placeReads` rewrites. The two arms are the two deliveries
+/// How a definition reaches the readers `placeReads` rewrites. The two arms are the two sources
 /// there are, and putting them in one union is what makes an impossible pair unrepresentable: a
 /// value with storage cannot take the single-value path, and a value with no storage cannot take a
 /// load.
@@ -13979,7 +13980,7 @@ const StoreByDef = std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index);
 /// slot by their own placement (see `placeCallResultReads` / `placeYieldReads`), so their `slot_ptr`
 /// is never null and the zero-width failure below is not theirs to report. A shape that cannot occur
 /// is the same defect as a placement for values that have no storage.
-const ReadDelivery = union(enum) {
+const ReadSource = union(enum) {
     /// Storage the prologue can point a reader at: an entry-zone alloca, a frame field, the loop
     /// switch's slot, or the task's resume payload. The value has runtime bits, so every reader
     /// loads through it and the single-value path does not apply.
@@ -14624,7 +14625,7 @@ const BodyPrologue = struct {
     /// delivery, not a read of its result. The unmodeled tag goes into the returned failure so the
     /// user-visible wording can name the construct instead of the stage.
     ///
-    /// `delivery` decides which of the two paths this is, so neither call site can ask for a load
+    /// `source` decides which of the two paths this is, so neither call site can ask for a load
     /// without storage or a single value without saying where the question came from.
     ///
     /// A one-valued type is named by its one possible value even when that value has no
@@ -14638,9 +14639,9 @@ const BodyPrologue = struct {
         self: *BodyPrologue,
         def: Air.Inst.Index,
         def_ty: Type,
-        delivery: ReadDelivery,
+        source: ReadSource,
     ) Zcu.SemaError!FailureOr(void) {
-        const single: ?Air.Inst.Ref = switch (delivery) {
+        const single: ?Air.Inst.Ref = switch (source) {
             .slot => null,
             .single => |origin| (try singleValueRef(self.sema, def_ty)) orelse {
                 // No runtime bits and no single value: a comptime-only type (`type`,
@@ -14669,7 +14670,7 @@ const BodyPrologue = struct {
                     user,
                     def,
                     def_ty,
-                    switch (delivery) {
+                    switch (source) {
                         .slot => |slot_ptr| slot_ptr,
                         // `single` is only null on the `.slot` arm, so this arm cannot be reached;
                         // naming it keeps the switch total rather than silently falling through.

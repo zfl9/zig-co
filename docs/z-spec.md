@@ -331,7 +331,7 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
 |---|---|---|---|
 | `task` | `[0, S)`，`S = @sizeOf(@Task())` 的头（分配基址） | spawn 头（`ctx`/`entry`/`alloc_align`/`alloc_size`/`state` tag/`canceling`）、drive（`state` tag、`.resuming` 载荷）、lowered body（`state` tag、`canceling`） | 驱动门卫、`@task()`、lowered body（`.resuming` 载荷） |
 | `frame` | 头之后 `alignForward(@sizeOf(@Task()), alloc_align)` 起的帧；`zcall` 下是 caller 帧的 `child` 槽 | lowered body 的槽（params/locals/child）、spawn 头的首入参数与 `pc` | 同左 |
-| `result` | root：`state.done` 的载荷；`zcall`：`deliveryPtr` 解析出的结果位置（caller 的栈/帧槽、store 目的地、值容器槽或 loop-switch 槽） | callee 终态的一次投递 | 发起者（`t.state.done` 或 zcall 结果位置的读者） |
+| `result` | root：`state.done` 的载荷；`zcall`：`callResultLocation` 解析出的结果位置（caller 的栈/帧槽、store 目的地、值容器槽或 loop-switch 槽） | callee 终态的一次投递 | 发起者（`t.state.done` 或 zcall 结果位置的读者） |
 
 **两条不变量撑住“区间两两不相交”**（它们就是上表能成立的根据；`assertHiddenRegionsStayTyped` 在每个降低的
 body 上把这两条的 store 形状当内部不变量检查，违反即 `abortCompilation`：整 union store 的落点就是 `*State`，
@@ -446,7 +446,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    （注：旧文"zcall 之后 label"指"参数就绪之后"，非整个表达式之后——否则子永不推进，
    与 §5.4.2 矛盾。label 在 call 前与 z_task `zcall` 宏逐字同构，见下注。）
 4. **用户责任条款（结果位置与取消路径）**：这个站点把 callee 的结果投递到**结果位置**
-   （`deliveryPtr` 解析出的地址，形状见下表），不是单一的“caller 的栈槽”。取消路径只切断
+   （`callResultLocation` 解析出的地址，形状见下表），不是单一的“caller 的栈槽”。取消路径只切断
    **站点之后的尾巴**（`CallTailShape` 那一族：调用点 done 路到函数出口之间的 caller 代码）；
    它不切断任何一个 frame，也不动已写入的字节。所以“结果位置有没有被写”取决于**谁执行那条写**：
 
@@ -524,7 +524,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
      两者对发起者都是 dead：前者不写新值，后者有值但无人读取。
    - **正常 return 的 callee**：它的 `return` **确实会写入**发起者提供的结果位置——root/spawn 情形 = `&task.state.done` payload，
      `zcall` 情形 = 该站点的 `CallResultTarget`（`.result` 结果指针 / `.store` 那条 store 的目的地 /
-     `.container` 的值容器槽 / `.dispatch` 的 loop-switch 槽），地址由 `deliveryPtr` 解析（prologue
+     `.container` 的值容器槽 / `.dispatch` 的 loop-switch 槽），地址由 `callResultLocation` 解析（prologue
      已把 store 目的地重定向到帧槽或 caller 的结果位置；形参目的地在续点上重读 frame 的 param 槽）；
    - 但回卷**不读取、不消费、也不对它跑任何 defer** ✗ —— caller 在调用点 done 路上即被切断 ⇒ 该位置成为
      “写了没人看”的值；root 情形再由终局 tag `.canceled` 使其不可达 ✓（`.canceled` 与 `.done` 互斥 ⇒

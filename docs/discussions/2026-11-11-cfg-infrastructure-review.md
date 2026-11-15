@@ -83,7 +83,7 @@ verify-operand: candidate_inst=43 candidate_tag=load use_tag=bitcast use_pos=44
 verify-dominance: def_pos=55 use_pos=44 def_block=8 use_block=6
 ```
 
-即：spill/参数 load 被放在 **store 的位置**（emitted pos 55），而 `deliveryPtr` 在 zcall 的
+即：spill/参数 load 被放在 **store 的位置**（emitted pos 55），而 `callResultLocation` 在 zcall 的
 continuation label 之后（pos 44）就读取了它。
 
 ### 2.2 机理
@@ -93,7 +93,7 @@ continuation label 之后（pos 44）就读取了它。
 - `buildPlanTables`（`src/z_lowering.zig:11924`）在“就绪”判定里选择 `.store` 直投：
   `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`（`:9306-9330`）只检查结果类型和
   `volatile`，**不检查目标指针在 resume 之后是否可用**。
-- `Emitter.deliveryPtr`（`:9671`）对 `.store` 直接返回：
+- `Emitter.callResultLocation`（`:9671`）对 `.store` 直接返回：
 
   ```zig
   .store => |store_inst| dataOf(self.sema, store_inst).bin_op.lhs,
@@ -106,8 +106,8 @@ continuation label 之后（pos 44）就读取了它。
   当成“不是 reader”跳过。
 - 对参数目标：`rewriteStorage`（`:12556`）只有在存在 prologue load 时才跑 all-uses sweep；
   `store_filled` 的 store 被 `readerIsEmitted` 跳过，于是没有 prologue load，store 的 lhs 仍是
-  原始 `.arg`；`deliveryPtr` 拿到 `.arg`，backend 把用户参数位置降低成 `undef`。
-- 对派生指针（`arr[i]`、`s.x`）或参数目标：放置层为它们选出的 load（spill load、参数 load 或局部重定向 load）落在**syntactic user**（store，或 store 之后更晚的 reader）处，而 `deliveryPtr` 在 zcall 内部、continuation label 之后就已经读取了 store 的 lhs。于是要么引用尚未定义的 load（`emit-verify-dominance`），要么拿到尚未重定向的 `.arg`/寄存器值（参数版本的 `undef`）。
+  原始 `.arg`；`callResultLocation` 拿到 `.arg`，backend 把用户参数位置降低成 `undef`。
+- 对派生指针（`arr[i]`、`s.x`）或参数目标：放置层为它们选出的 load（spill load、参数 load 或局部重定向 load）落在**syntactic user**（store，或 store 之后更晚的 reader）处，而 `callResultLocation` 在 zcall 内部、continuation label 之后就已经读取了 store 的 lhs。于是要么引用尚未定义的 load（`emit-verify-dominance`），要么拿到尚未重定向的 `.arg`/寄存器值（参数版本的 `undef`）。
 - 普通 `var a` 恰好因为 `rewriteStorage` 把 alloc 的所有 use 都重定向到 prologue 的 frame slot
   pointer，所以能工作。这正好说明问题不是“zcall 结果直投”本身，而是**目标指针是否在
   continuation 之后仍然可用**。
@@ -165,7 +165,7 @@ shape。
 
 - 给 zcall 加一条指向 store lhs 的隐式 use 边（`delivery use`），让 `UsersIndex` 知道目标指针在
   zcall 处被读；
-- 在 continuation label 之后发一条 load，或让 `deliveryPtr` 对 spilled 目标查 frame slot 并在
+- 在 continuation label 之后发一条 load，或让 `callResultLocation` 对 spilled 目标查 frame slot 并在
   post 侧重新 load；
 - 这实际上就是第 3.2 节的“挂起点 pre/post 分裂”模型，工程量更大。
 
@@ -361,7 +361,7 @@ which a definition dominates its uses”（`:6791`）也把“发射序”说成
 
 同类风险（**代码审读，未逐一复现**）值得一并排查：
 
-- `deliveryPtr` 的 `.store` 分支是本次确认的漏点；
+- `callResultLocation` 的 `.store` 分支是本次确认的漏点；
 - `.container`、`.result`、`.dispatch` 的目标是 prologue/entry-zone 材料，通常稳定，但改
   `valueContainerPtr`／`loopSwitchSlot` 的发射位置时要重新核对；
 - `z_spawn` 的 first-call user args 走普通 `.call` 的 users 边（首驱 call 是 body member）；
@@ -475,7 +475,7 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 修正。
 
 更重要的是：`store_filled` 是“这条 store 不落指令”的事实，不是“这条 store 不读任何值”的事实。
-它的 **rhs**（call result）确实由 child 直接写；它的 **lhs**（目标指针）仍然在 `deliveryPtr`
+它的 **rhs**（call result）确实由 child 直接写；它的 **lhs**（目标指针）仍然在 `callResultLocation`
 里被读。把一个 per-instruction 的代码生成事实当成 per-operand 的读事实，就是 §2 那个阻断级问题
 的直接原因。
 
@@ -493,9 +493,9 @@ slot（然后 `placeReads` 又跳过它，load 也不会发）。这是浪费，
 同一判据”的设计叙述。建议统一过滤，或者在函数注释里明确“这个站点故意把 dropped record 算作
 reader，因为……”。
 
-### 6.4 `deliveryPtr` 的注释是未检查的前置条件
+### 6.4 `callResultLocation` 的注释是未检查的前置条件
 
-`deliveryPtr` 的 `.store` 分支注释写：
+`callResultLocation` 的 `.store` 分支注释写：
 
 > Read now, not at plan time: the prologue has redirected this destination at a frame slot or the
 > caller's result location, and the child writes straight there.
@@ -511,7 +511,7 @@ reader，因为……”。
 > Debug records and stores a child already filled are dropped by the emitter, so a load placed
 > before them would run without being read.
 
-对 `store_filled` 的 **结果值** 成立；对 **目标指针** 不成立。目标指针的 use 被 `deliveryPtr`
+对 `store_filled` 的 **结果值** 成立；对 **目标指针** 不成立。目标指针的 use 被 `callResultLocation`
 移到了 zcall 的 post 侧，而 helper 只问“这条 user 指令是否发射”，没有问“这个 operand 的真实
 读点在哪里”。建议把 helper 的名字/注释收窄为“这条指令本身不落代码”，并在调用点区分 operand。
 
@@ -598,7 +598,7 @@ which a definition dominates its uses”应改成“SSA 不变量 + 发射序定
    孤立节点。——**已落地**（§5.3）：夹具与 builder 共用一个闭包，随机图对拍逐挂起点重算的参考实现。
 6. **命名与文档**：区分 plan ordinal 与 graph ordinal；统一 `emitsNothing` 过滤；把
    `checkEmitOrder` 和 `EmissionOrder` 注释里的“dominance”改成“SSA 支配不变量 + 发射序检查”；
-   修正 `deliveryPtr`／`readerIsEmitted`／`store_filled` 的注释与旧讨论档。——**ordinal 半条已落地**
+   修正 `callResultLocation`／`readerIsEmitted`／`store_filled` 的注释与旧讨论档。——**ordinal 半条已落地**
    （`suspend_bit`，§6.1）；`emitsNothing` 已统一（§6.3）；其余仍在账。
 
 ## 9. 复现材料
