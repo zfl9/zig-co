@@ -2,7 +2,7 @@
 // caller's pointer itself and the placement stays `direct=1`. Expect: 42.
 //
 // A store delivery is admitted only when the delivery can name its destination after the call site's
-// continuation label (`storeDeliveryDestination` in `z_lowering.zig`). A parameter's `.arg` is not
+// continuation label (`storeDestinationOrigin` in `z_lowering.zig`). A parameter's `.arg` is not
 // that address: the call setup stores the argument into the frame's parameter slot, and `airArg`
 // lowers the `.arg` itself to `undef`. So the delivery re-reads the slot at the continuation
 // instead (`Emitter.callResultLocation`), which is the parameter arm of that question -- the

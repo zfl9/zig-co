@@ -135,7 +135,7 @@ EXACT_SHAPES = (
     # A store delivery is `direct` when the delivery can name the destination after the continuation
     # label, and the count line is the only observable that separates the answers: every one of these
     # cases stores the same value through a same-typed pointer, so a rule that admitted them all -- or
-    # refused them all -- still satisfies their value assertions. `storeDeliveryDestination` is the
+    # refused them all -- still satisfies their value assertions. `storeDestinationOrigin` is the
     # discriminator: `prologue-stable` is a frame `alloc` whose pointer the entry zone derives,
     # `global-target` is an address the frontend interned as a constant, and the two `param-target`
     # cases are a parameter whose frame slot the delivery re-reads (once outside a loop, once as a

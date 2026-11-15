@@ -5,7 +5,7 @@
 // The destination is a parameter's `.arg`, which is neither a frame `alloc` nor an interned constant
 // address, so the delivery cannot read the address the source wrote before the suspension: `airArg`
 // lowers that instruction to `undef`. What the delivery does instead is re-read the frame's parameter
-// slot after the call site's continuation label (see `storeDeliveryDestination` and
+// slot after the call site's continuation label (see `storeDestinationOrigin` and
 // `Emitter.callResultLocation`). The slot is frame storage the call setup wrote before the first
 // drive, so the read names the caller's pointer on every drive.
 //

@@ -4,7 +4,7 @@
 // The destination is a real instruction (`slice_elem_ptr`/`ptr_add`), not an invisible `.arg`, but
 // it is laid down before the suspension while the delivery reads it after the continuation. A
 // destination is admitted only when the delivery can name it at that point (see
-// `storeDeliveryDestination`), so this shape takes the caller-side slot: `direct=0 stack=1`.
+// `storeDestinationOrigin`), so this shape takes the caller-side slot: `direct=0 stack=1`.
 //
 // Contrast `tests/zcall-store-delivery-derived-field.zig`, the other spelling of "derived
 // destination", `tests/zcall-store-delivery-global-target.zig` for the constant-address arm, the two

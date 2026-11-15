@@ -2,7 +2,7 @@
 // child writes the frame slot the caller later reads. Expect: 42.
 //
 // The delivery is admitted only when it can name the destination after the continuation label (see
-// `storeDeliveryDestination` in `z_lowering.zig`), so this case is the one that keeps the
+// `storeDestinationOrigin` in `z_lowering.zig`), so this case is the one that keeps the
 // frame-`alloc` arm of that question alive. The constant-address arm is
 // `tests/zcall-store-delivery-global-target.zig`, and the parameter arm is
 // `tests/zcall-store-delivery-param-target.zig`.

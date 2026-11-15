@@ -105,14 +105,14 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   （例如 `Emitter.callResultLocation` 在 call site 的 continuation label **之后**读一个 store 的目的指针），
   索引与放置判据都会按较早的位置回答，于是跨挂起判据答 `.none`、定义也不被 spill。
   这类形状要么改成在指令自己的位置读（delivery 在 continuation 上重新取目的地址），
-  要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeDeliveryDestination`）。
+  要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeDestinationOrigin`）。
   现在两种做法各自拥有一个形状：
   * 帧提升的 `alloc`（序言派生的 field pointer 代表）与前端 interned 成常量的地址（链接期固定、
     每个 drive 相同）走“事先判据”这一支，因为它们的值本来就在续点之后仍然成立；
   * 有槽形参走“当场重取”这一支：`.arg` 本身在 backend 是 `undef`，`rewriteStorage` 给它排的
     load 又落在续点之后（或序言——两种落点都可能，且由放置阶段决定），所以准入不赌任何落点，
     而是由 `Emitter.callResultLocation` 在投放点重读 frame 的 param 槽。判据与 emitter 是**同一个**
-    `StoreDestination`（`.operand` / `.param`），不存在两套各自回答的约定。
+    `StoreDestinationOrigin`（`.operand` / `.param`），不存在两套各自回答的约定。
   `threadlocal` 全局被拒：它的地址按线程稳定而非按 task（该理由依赖一个尚未写进 spec 的线程
   契约，跨线程 drive 上冻结地址的实际后果登记在 `open-issues.md` 的 threadlocal 条目）；
   派生指针指令（`struct_field_ptr` 等）也被拒：要救它得把整条投影链搬到续点重派出，那是另一个机制。
@@ -122,7 +122,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   表可用之后才能构造的决定对象（`StoreDeliveryAdmission`），而不是把顺序写成注释后再直接读表。
   直接读表的写法在顺序被无意改早时**不会失败**：它读到空表、给每个站点答 `null`（方向安全），
   于是丢掉的只是那条优化，而下游没有任何东西能把它和“规则真的拒了这一形状”区分开。准入前的
-  `StoreDestination.undecided` 就是这个教训的另一个面：记录形状时还没有答案，它就不写一个看似
+  `StoreDestinationOrigin.undecided` 就是这个教训的另一个面：记录形状时还没有答案，它就不写一个看似
   有效的默认值，emitter 遇到它按相位错 `abortCompilation`，而不是把挂起前的那条操作数交给 child。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddress.Flow` 会把它当未知。
@@ -250,7 +250,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - **投放点的重读不是第五种放置**：`Emitter.callResultLocation` 的 `.param` 臂在 continuation 上自己发
   `field_ptr` + `load`（与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导），不登记
   进 `loads_by_user`、不进入四态决策、也不被 all-uses sweep 看见。它的存在由
-  `StoreDestination.param` 决定：改放置规则时不要顺手指望它会跟随，改 `StoreDestination` 时也
+  `StoreDestinationOrigin.param` 决定：改放置规则时不要顺手指望它会跟随，改 `StoreDestinationOrigin` 时也
   不要忘了它是 emitter 那一半。钉子：`tests/zcall-store-delivery-param-target.zig` 与
   `...-param-target-loop.zig`（`direct=1`），反向对照 `...-derived-param-field.zig`（投影指令，
   仍 `direct=0 stack=2`）。
@@ -316,4 +316,4 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
-| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的八例精确计数（`zcall-store-delivery-*`：`.operand` 两档 + `.param` 两档 + 三例拒绝）；`StoreDestination.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
+| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的八例精确计数（`zcall-store-delivery-*`：`.operand` 两档 + `.param` 两档 + 三例拒绝）；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |

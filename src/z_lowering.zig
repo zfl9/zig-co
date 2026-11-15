@@ -10015,7 +10015,7 @@ const CallResultTarget = union(enum) {
     /// The single consumer is a store of the result, so the store steps aside for the child's own
     /// write. `collectCallResults` records the shape as a candidate; the layout's admission accepts
     /// it only when the delivery can name that destination on the resumed side (see
-    /// `storeDeliveryDestination`), and drops the entry for the caller-side slot otherwise.
+    /// `storeDestinationOrigin`), and drops the entry for the caller-side slot otherwise.
     store: StoreDelivery,
     /// The single delivery shape is the `switch_dispatch` a `continue :label <value>` emits: the
     /// store that re-dispatch would make is the child's write, so the loop switch's own slot holds
@@ -10025,11 +10025,11 @@ const CallResultTarget = union(enum) {
     dispatch: Air.Inst.Index,
 };
 
-/// How the delivery obtains a store's destination after the call site's continuation label. The
-/// admission decides it and the emitter acts on it, which is why the target carries the answer
-/// instead of a second table keyed by the site: a table the emitter missed would silently hand the
-/// child `undef`, while a tagged union makes the emitter's switch total.
-const StoreDestination = union(enum) {
+/// The origin of a store delivery's destination: which way the address is obtained after the call
+/// site's continuation label. The admission decides it and the emitter acts on it, which is why the
+/// target carries the answer instead of a second table keyed by the site: a table the emitter missed
+/// would silently hand the child `undef`, while a tagged union makes the emitter's switch total.
+const StoreDestinationOrigin = union(enum) {
     /// The site was collected before the frame existed, so no answer is available yet. `SlotLayout`'s
     /// admission replaces this tag before anything reads the target, and the emitter treats a
     /// remaining one as the phase break it is rather than as a destination.
@@ -10047,9 +10047,9 @@ const StoreDestination = union(enum) {
 /// the field comes from the ABI order, the type from the `.arg`.
 const ParamSlot = struct { arg_inst: Air.Inst.Index, field: u32 };
 
-/// A store-shaped call-result target: the store whose destination the child fills, and how the
-/// delivery obtains that destination.
-const StoreDelivery = struct { store_inst: Air.Inst.Index, destination: StoreDestination };
+/// A store-shaped call-result target: the store whose destination the child fills, and the origin of
+/// that destination.
+const StoreDelivery = struct { store_inst: Air.Inst.Index, destination_origin: StoreDestinationOrigin };
 
 /// The consumer shape that reads a call result. A `br` into a value container names the block, a
 /// `ret` names the function result location, a store names its destination, and a `switch_dispatch`
@@ -10094,7 +10094,7 @@ test "a result-location store is not a result consumer" {
 ///
 /// This is the type side of the admission. The lifetime side is separate and cannot be answered
 /// here: the delivery reads the destination *after* the continuation label, so the address has to
-/// hold a value on the resumed side too. See `storeDeliveryDestination`.
+/// hold a value on the resumed side too. See `storeDestinationOrigin`.
 fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
     const zcu = pt.zcu;
     const air = airViewOf(sema);
@@ -10144,7 +10144,7 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 ///    `Emitter.callResultLocation` reads the frame's parameter slot at the delivery point itself,
 ///    and that slot is frame storage the call setup wrote before the first drive, so the read names the
 ///    caller's value on every drive. The emitter's `.param` arm is the other half of this answer,
-///    which is why both halves read one `StoreDestination`.
+///    which is why both halves read one `StoreDestinationOrigin`.
 ///
 /// A local the promotion decision kept on the stack does not qualify: `rewriteStorage` skips it (no
 /// slot pointer exists to send its uses at) and the body lays its `alloc` down where the source wrote
@@ -10179,18 +10179,18 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 ///
 /// Read the tables this asks about through the admission that settles them, not directly: the
 /// answer is only meaningful once the frame has taken its locals and named its parameter slots.
-fn storeDeliveryDestination(
+fn storeDestinationOrigin(
     sema: *const Sema,
     tables: *const PlanTables,
     user_params: []const Air.Inst.Index,
     store_inst: Air.Inst.Index,
-) ?StoreDestination {
+) ?StoreDestinationOrigin {
     const dest_ref = dataOf(sema, store_inst).bin_op.lhs;
     if (dest_ref.toIndexAllowNone()) |dest_inst| {
         switch (tagOf(sema, dest_inst)) {
             .alloc => {
                 if (!tables.local_slot.contains(dest_inst)) return null;
-                return StoreDestination{ .operand = {} };
+                return StoreDestinationOrigin{ .operand = {} };
             },
             // The `.arg` is the one instruction that names storage the frame holds without having
             // laid it down: the call setup wrote the parameter slot, and the `.arg` itself is the
@@ -10199,7 +10199,7 @@ fn storeDeliveryDestination(
             .arg => {
                 for (user_params, 0..) |arg_inst, slot_pos| {
                     if (arg_inst != dest_inst) continue;
-                    return StoreDestination{ .param = .{
+                    return StoreDestinationOrigin{ .param = .{
                         .arg_inst = arg_inst,
                         .field = @intCast(FrameLayout.param_base + slot_pos),
                     } };
@@ -10215,7 +10215,7 @@ fn storeDeliveryDestination(
     const ip = &sema.pt.zcu.intern_pool;
     return switch (ip.indexToKey(dest_interned)) {
         .ptr => |ptr| if (constAddressSurvivesResume(ip, ptr.base_addr))
-            StoreDestination{ .operand = {} }
+            StoreDestinationOrigin{ .operand = {} }
         else
             null,
         else => null,
@@ -10662,7 +10662,7 @@ const Emitter = struct {
             },
             // The destination is obtained here, at the point the child receives it: whatever the
             // source wrote before the suspension no longer names this drive's storage.
-            .store => |delivery| switch (delivery.destination) {
+            .store => |delivery| switch (delivery.destination_origin) {
                 // The target outlived the admission that settles its destination, so the phase this
                 // record depends on did not run. Acting on the operand here would hand the child
                 // whatever the source wrote before the suspension -- the shape the whole decision
@@ -12858,9 +12858,9 @@ const PlanTables = struct {
                 target = switch (consumer) {
                     .container => .{ .container = dataOf(sema, user).br.block_inst },
                     .ret => .result,
-                    // The destination kind is settled once the frame is laid out; this records
+                    // The destination's origin is settled once the frame is laid out; this records
                     // only which store the child fills.
-                    .store => .{ .store = .{ .store_inst = user, .destination = .undecided } },
+                    .store => .{ .store = .{ .store_inst = user, .destination_origin = .undecided } },
                     .dispatch => .{ .dispatch = user },
                 };
             }
@@ -13018,7 +13018,7 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
 /// The two answers live together because they are one decision: the direct entry and the
 /// `store_filled` marker come out of the same pass over the sites, so they cannot drift apart.
 ///
-/// The order is the other half, and it cannot be left to a comment. `storeDeliveryDestination`
+/// The order is the other half, and it cannot be left to a comment. `storeDestinationOrigin`
 /// reads `PlanTables.local_slot`, which `SlotLayout.init`'s local loop fills; asked before that loop
 /// it reads an empty table and answers null for every site. That answer is *sound* -- every store
 /// stays and every value takes the caller-side slot -- so nothing downstream fails, no diagnostic
@@ -13068,7 +13068,7 @@ const StoreDeliveryAdmission = struct {
                 .store => |delivery| delivery.store_inst,
                 else => continue,
             };
-            const destination = storeDeliveryDestination(
+            const destination_origin = storeDestinationOrigin(
                 self.sema,
                 tables,
                 self.user_params,
@@ -13077,12 +13077,12 @@ const StoreDeliveryAdmission = struct {
                 try demoted.append(gpa, entry.key_ptr.*);
                 continue;
             };
-            // The answer and the marker are one decision: the emitter reads the destination kind out
-            // of this entry, so it cannot act on a store the admission did not mark, and it cannot
+            // The answer and the marker are one decision: the emitter reads the destination's origin
+            // out of this entry, so it cannot act on a store the admission did not mark, and it cannot
             // skip one the admission did.
             entry.value_ptr.* = .{ .store = .{
                 .store_inst = store_inst,
-                .destination = destination,
+                .destination_origin = destination_origin,
             } };
             // The child's write replaces this store, so the emitter lays none down.
             try tables.store_filled.put(gpa, store_inst, {});
@@ -13273,7 +13273,7 @@ const SlotLayout = struct {
         }
         // The store-side delivery admission: a store the child is going to fill directly has to name
         // a destination the delivery can obtain on the resumed side (see
-        // `storeDeliveryDestination`). The question cannot be asked where the shape is recorded
+        // `storeDestinationOrigin`). The question cannot be asked where the shape is recorded
         // -- `collectCallResults` runs before the promotion decision, so no `local_slot` exists yet --
         // which is why the object is built here, after the loop above and before anything reads
         // `store_filled`.

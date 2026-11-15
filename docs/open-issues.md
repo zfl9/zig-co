@@ -63,7 +63,7 @@ param 槽，之后 `参数不可变`（`z-spec.md` §6.2）。所以 `zcall f(&g
 
 **同一批要改的位置（契约定下后一次改完，不要只改一处）**：
 
-- `src/z_lowering.zig` `storeDeliveryDestination` 的 threadlocal 段：现在把“driver 可能换线程”当下
+- `src/z_lowering.zig` `storeDestinationOrigin` 的 threadlocal 段：现在把“driver 可能换线程”当下
   事实写；选 affinity 后改成“保守损失”，并保留 `.nav` 支作为“前端某天开始 intern TLS 常量”的守卫。
 - `docs/z-spec.md` §6.4：现文案是“每次 drive 都当场取得、且指向同一存储的地址”。它与本条的关系要
   写清：判据不是“同一个指针值”，而是“**当场取得** + **在该 drive 的执行上下文里指对对象**”；
@@ -85,15 +85,15 @@ param 槽，之后 `参数不可变`（`z-spec.md` §6.2）。所以 `zcall f(&g
 `docs/z-guide.md` 的分配器建议段（“任务不跨线程”）。
 
 最近关闭的一项（直投 store 的形参目的地）不需要在这里复述：判词在 `z-spec.md` §6.4 的“结果传递”
-不变量、`storeDeliveryDestination` 的注释，以及八个 `tests/zcall-store-delivery-*` 钉子与
+不变量、`storeDestinationOrigin` 的注释，以及八个 `tests/zcall-store-delivery-*` 钉子与
 `check-placement-reach.py` 的精确计数里。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `a3bfbefcd2d3a26900f58c52ae34ead03165c7c3970d09ac003f2a3b95cf8eba`
+指纹 `a32e8e0a18c740a54823c66f5b575cd1074eccf6d7daa28b2ee66d594afd6269`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m36s）；
+本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m38s）；
 全量 `./work/run-tests.sh` **691/691 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`）；
 `./work/run-reject.sh` **100/100 REJECT**；`./work/run-unit.sh z_lowering` **41/41**；
 `./work/gates.sh` **pass=43 red=0 skip=0 (total=43)**。八例 store-delivery 钉子的精确读数
@@ -101,11 +101,11 @@ param 槽，之后 `参数不可变`（`z-spec.md` §6.2）。所以 `zcall f(&g
 `derived-param-field` **`direct=0 stack=2`**，其余五例不变（`prologue-stable`／`global-target`
 `direct=1`，`derived-index`／`derived-field`／`threadlocal-target` `direct=0 stack=1`）。
 
-逐例仪器遍（`ZIG_CO_NO_BATCH=1`，691 例，目录 `run-tests-1115-173806`）：679 例有帧／1,216 帧、
-组和 **13,234 B**、均帧 14.1、`padding` 3,926；`call-result-placement
-total=355 direct=74 stack=213 frame=68`；`locals-placement total=8,228 frame=774`；
-`register-value-placement total=7,115 frame=229`。口径与读法见 `perf-baseline.md` §2.28。
-本指纹相对上一水线只改了名字（`deliveryPtr` → `callResultLocation` 一族），所有读数逐位相同。
+帧字节与 placement 的逐例读数不算水线：`conventions.md` §2 已裁定 `ZIG_CO_NO_BATCH=1` **不是第二遍水线**
+（用户裁定 2026-11-09），它是逐例仪器的取证手段。那类读数属于 `perf-baseline.md`，按需重取；
+本指纹相对上一水线只改了名字（`StoreDestination` → `StoreDestinationOrigin` 一族），发射与帧版式未动，
+已有读数为 679 例有帧／1,216 帧／组和 13,234 B／均帧 14.1／`padding` 3,926，`call-result-placement
+total=355 direct=74 stack=213 frame=68`（本次顺带复跑一遍，逐位相同）。
 
 ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**，不隐含通过。
 

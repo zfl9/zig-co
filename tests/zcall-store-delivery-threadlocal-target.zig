@@ -5,7 +5,7 @@
 // from a different thread, so the instantiation a resumed drive sees is not necessarily the one the
 // destination was meant to name. The frontend's own lowering satisfies that rule: `Sema.analyzeNavRefInner`
 // lowers a thread-local nav to a `runtime_nav_ptr` instruction instead of interning a constant, so this
-// destination reaches `storeDeliveryDestination`'s instruction arm -- which admits a frame `alloc`
+// destination reaches `storeDestinationOrigin`'s instruction arm -- which admits a frame `alloc`
 // and a parameter's `.arg` -- and is refused there: the same spelling as
 // `tests/zcall-store-delivery-global-target.zig`, one keyword apart, with the opposite answer
 // (`direct=0 stack=1`).

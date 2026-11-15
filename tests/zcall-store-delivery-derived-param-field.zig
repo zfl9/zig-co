@@ -5,7 +5,7 @@
 // The two zfns differ only in where the store sits -- once outside a loop and once inside a
 // non-suspending loop -- so the parameter read is a plain reader in the first and a cycle reader in
 // the second. It makes no difference: the destination is a `struct_field_ptr` whose base is the
-// parameter load, so the instruction arm of `storeDeliveryDestination` refuses it whatever that
+// parameter load, so the instruction arm of `storeDestinationOrigin` refuses it whatever that
 // load's placement is. A derived pointer laid down before the suspension reads a value the previous
 // drive produced, and moving the load beneath it does not move the projection.
 //
