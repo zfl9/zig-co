@@ -3853,8 +3853,8 @@ const InstTable = struct {
 /// analysis, the address-flow closure, the delivery placements (call result, value container, yield
 /// value), the parameter prologue's readers, and `emitSpills` -- and one build answers all of them.
 /// The walk is the one those callers used, so an operand it does not report yields no edge --
-/// `buildUsersIndex` is where that reach is checked. The call-result table's `countReads` runs before
-/// the emission order and is the one per-definition body-tree scan left.
+/// `buildUsersIndex` is where that reach is checked. The call-result delivery policy is one of those
+/// consumers (`collectCallResults`), so no placement path scans the body per definition any more.
 const UsersIndex = struct {
     lists: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
 
@@ -6777,10 +6777,10 @@ fn emitsNothing(tag: Air.Inst.Tag) bool {
 }
 
 /// True for the tags the emitter never reads the operand of, although the walk still indexes the record
-/// as a user of the value it names. Only `countReads` asks this: it decides whether another consumer
-/// competes with a direct delivery, and counting a dropped record as a competitor is the conservative
-/// answer there. The slot and load sites ask `emitsNothing` instead, because a record the emitter drops
-/// consumes neither.
+/// as a user of the value it names. The call-result delivery policy asks this (`collectCallResults`):
+/// it decides whether another consumer competes with a direct delivery, and counting a dropped record
+/// as a competitor is the conservative answer there. The slot and load sites ask `emitsNothing`
+/// instead, because a record the emitter drops consumes neither.
 fn readsNothing(tag: Air.Inst.Tag) bool {
     return tagIn(&TagSets.reads_nothing, tag);
 }
@@ -8203,44 +8203,6 @@ fn buildSuspensionGraph(
     return graph;
 }
 
-/// Count the reads of `def` that the emitter will lay down: every instruction a tabled body lists
-/// that names it as an operand. The call result delivery rules ask this rather than counting delivery
-/// shapes, because a consumer that is not a delivery shape (a comparison, an arithmetic step)
-/// reads the z instruction where it stands. This runs before the emission order and its users index,
-/// so it asks the body tree's membership table instead; it is the one per-definition scan that
-/// predates the index. `.failure` means the walker refused an instruction, so the caller cannot
-/// mistake it for a zero count.
-fn countReads(sema: *Sema, body_tree: *const BodyTree, def: Air.Inst.Index) Zcu.SemaError!FailureOr(u32) {
-    var walker = RefReader{ .sema = sema };
-    var count: u32 = 0;
-    const live_count: u32 = @intCast(sema.air_instructions.len);
-    for (0..live_count) |user_idx| {
-        const user: Air.Inst.Index = @enumFromInt(user_idx);
-        if (user == def) continue;
-        // A superseded instruction is not laid down (see `BodyTree.hasMember`), so it reads
-        // nothing and must not veto a single-reader delivery. This runs before the emission order, so
-        // the body tree's membership table is the authority; the lowered-try stand-ins do not
-        // exist yet and cannot be a delivery shape's competition.
-        if (!body_tree.hasMember(user)) continue;
-        // A `dbg_var_*` record is dropped by the emitter, so it cannot consume a delivery and does
-        // not compete for one; `dbg_arg_inline` keeps competing here on purpose (`readsNothing`).
-        if (readsNothing(tagOf(sema, user))) continue;
-        const found = try walkInstruction(&walker, user, .{ .find = def });
-        if (!found.ok) {
-            return .{ .failure = instructionFailure("operand-walk", tagOf(sema, user)) };
-        }
-        if (!found.found) {
-            if (dataHoldsRef(sema, user, def)) |word| {
-                reportMissedRef(sema, user, def, word);
-                return .{ .failure = decodeAirFailure("z-inst-reads") };
-            }
-            continue;
-        }
-        count += 1;
-    }
-    return .{ .ok = count };
-}
-
 /// Which rewrite handed an `alloc` address to a store. The set is closed so a new context is
 /// declared here instead of appearing as a free string in one log line.
 const StoreContext = enum {
@@ -8357,8 +8319,8 @@ fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
 }
 /// Build the reverse-edge index (`UsersIndex`) with the operand walk, one walk per instruction.
 /// Every placement consumer reads it -- the spill analysis, the address-flow closure, the delivery
-/// placements, the parameter prologue and `emitSpills`; the call-result table's `countReads` runs
-/// before the emission order, so its body-tree scan stays the one pre-index consumer.
+/// placements, the parameter prologue and `emitSpills` -- so no consumer scans the body per
+/// definition before this index exists.
 ///
 /// Two checks keep that substitution honest. The walk's own unmodeled result (`ok = false`) fails: an
 /// instruction whose operands the walk cannot enumerate has no edges here, and a missing edge is a
@@ -9845,9 +9807,9 @@ const CallResultTarget = union(enum) {
     result,
     container: Air.Inst.Index,
     /// The single consumer is a store of the result, so the store could step aside for the child's
-    /// own write. `collectSites` records the shape as a candidate; `SlotLayout` accepts it only when
-    /// the destination survives the resume (see `storeDestinationSurvivesResume`), and drops the entry
-    /// for the caller-side slot otherwise. The instruction is kept because its destination only
+    /// own write. `collectCallResults` records the shape as a candidate; `SlotLayout` accepts it only
+    /// when the destination survives the resume (see `storeDestinationSurvivesResume`), and drops the
+    /// entry for the caller-side slot otherwise. The instruction is kept because its destination only
     /// becomes final after the prologue redirects it.
     store: Air.Inst.Index,
     /// The single delivery shape is the `switch_dispatch` a `continue :label <value>` emits: the
@@ -12470,15 +12432,14 @@ const PlanTables = struct {
 
     /// What the body holds: every call site (decoded once, because the decode can fail), the
     /// container values that deliver their result through a slot, and the task layout their cancel
-    /// guards read. The call-result policy lives here too: a single consumer of a delivery shape
-    /// gets the value written straight into its destination, anything else asks for a slot.
+    /// guards read. The delivery policy itself is settled separately, once the emission order's
+    /// users index exists (`collectCallResults`).
     fn collectSites(
         self: *PlanTables,
         pt: Zcu.PerThread,
         sema: *Sema,
         func_index: InternPool.Index,
         body_tree: *const BodyTree,
-        result_ty: Type,
     ) Zcu.SemaError!FailureOr(void) {
         const zcu = pt.zcu;
         const gpa = sema.gpa;
@@ -12518,81 +12479,17 @@ const PlanTables = struct {
         if (self.call_site_of.count() != 0 and self.task_ty == null) {
             return .{ .failure = decodeAirFailure("task-ty") };
         }
-        // A call result is a value like any other. When it has exactly one consumer and that
-        // consumer is a delivery shape, the child writes that location itself and no material is
-        // needed. Otherwise the result lands in a caller-side slot -- an entry-zone alloca when
-        // every read stays in the segment that produces it, a frame slot when a read crosses a
-        // suspension -- and every consumer reads that slot where it stands, which covers any
-        // number of consumers and any consumer shape. A `switch_dispatch` consumer is a delivery
-        // shape that comes with a slot: the loop switch's own slot holds the result and the
-        // dispatch loses the store it would have made. That placement is decided with the reads
-        // (see `SlotLayout`), because only the emission order's member chain can prove they share the
-        // segment. A result with no runtime bits never reaches that recording: it takes the value path
-        // below, where every consumer names the type's one value.
+        // A result with no runtime bits needs neither a location nor a slot: the child never writes
+        // one (its own `ret` names a value, not storage) and every reader names the type's one
+        // value, whatever shape it has. The z instruction still drives the child, so it stays a
+        // suspend point; only its value stops being storage. The sites with runtime bits are
+        // settled later, when the emission order can answer who reads them (`collectCallResults`).
         {
             var call_site_it = self.call_site_of.keyIterator();
             while (call_site_it.next()) |z_inst| {
                 const site = self.call_site_of.get(z_inst.*).?;
-                // A result with no runtime bits needs neither a location nor a slot: the child never
-                // writes one (its own `ret` names a value, not storage) and every reader names the
-                // type's one value, whatever shape it has. The z instruction still drives the child, so it
-                // stays a suspend point; only its value stops being storage.
-                if (!site.callee_result_ty.hasRuntimeBits(zcu)) {
-                    try self.zero_width_calls.put(gpa, z_inst.*, {});
-                    continue;
-                }
-                var target: ?CallResultTarget = null;
-                var uses: u32 = 0;
-                for (body_tree.bodies.items, 0..) |_, body_id| {
-                    const members = tabledBodyRef(sema, body_tree, @intCast(body_id));
-                    var member_cursor = members.cursor();
-                    while (member_cursor.next()) |inst| {
-                        const consumer = deliveryConsumerOf(tagOf(sema, inst)) orelse continue;
-                        const operand_ref: Air.Inst.Ref = switch (consumer) {
-                            // Only the stored value counts: a result used as the address of a store
-                            // names no destination to deliver into.
-                            .store => dataOf(sema, inst).bin_op.rhs,
-                            .container, .dispatch => dataOf(sema, inst).br.operand,
-                            .ret => dataOf(sema, inst).un_op,
-                        };
-                        const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
-                        if (operand_inst != z_inst.*) continue;
-                        uses += 1;
-                        target = switch (consumer) {
-                            .container => .{ .container = dataOf(sema, inst).br.block_inst },
-                            .ret => .result,
-                            .store => .{ .store = inst },
-                            .dispatch => .{ .dispatch = inst },
-                        };
-                    }
-                }
-                // The direct write below serves exactly one consumer, so it stands only when the
-                // delivery shape above is the *only* laid-down read: another consumer would keep
-                // reading the z instruction itself, which nothing lays down.
-                const all_reads = switch (try countReads(sema, body_tree, z_inst.*)) {
-                    .ok => |reads| reads,
-                    .failure => |failure| return .{ .failure = failure },
-                };
-                if (uses == 1) {
-                    const resolved = target.?;
-                    // A dispatch-fed result lands in the switch's slot even when ordinary reads of
-                    // it exist -- the safety check on a dispatch operand is one -- because those
-                    // reads read that same slot. The type check keeps a result the slot cannot
-                    // carry on the caller-side path below.
-                    if (resolved == .dispatch and
-                        targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty))
-                    {
-                        try self.dispatch_delivery.put(gpa, z_inst.*, resolved.dispatch);
-                        try self.call_result_slot_requests.append(gpa, z_inst.*);
-                        continue;
-                    }
-                    // A shape the direct write cannot serve drops to the slot below.
-                    if (all_reads == 1 and targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
-                        try self.call_result_target.put(gpa, z_inst.*, resolved);
-                        continue;
-                    }
-                }
-                try self.call_result_slot_requests.append(gpa, z_inst.*);
+                if (site.callee_result_ty.hasRuntimeBits(zcu)) continue;
+                try self.zero_width_calls.put(gpa, z_inst.*, {});
             }
             for (body_tree.bodies.items, 0..) |_, body_id| {
                 const members = tabledBodyRef(sema, body_tree, @intCast(body_id));
@@ -12616,11 +12513,91 @@ const PlanTables = struct {
         return .{ .ok = {} };
     }
 
+    /// Settle each call result's delivery: when exactly one delivery shape reads the result, the
+    /// child writes that consumer's own location; every other site asks for a caller-side slot -- an
+    /// entry-zone alloca when every read stays in the segment that produces it, a frame slot when a
+    /// read crosses a suspension. The question is about laid-down reads, so it runs after
+    /// `buildEmissionOrder` and reads its users index; the delivery tables are empty until this
+    /// point.
+    ///
+    /// A `switch_dispatch` consumer is a delivery shape that comes with a slot: the loop switch's own
+    /// slot holds the result and the dispatch loses the store it would have made. The stack/frame
+    /// placement of that slot is decided with the reads (see `SlotLayout`), because only the emission
+    /// order's member chain can prove they share the segment.
+    fn collectCallResults(
+        self: *PlanTables,
+        pt: Zcu.PerThread,
+        sema: *Sema,
+        emission_order: *const EmissionOrder,
+        result_ty: Type,
+    ) Zcu.SemaError!FailureOr(void) {
+        const zcu = pt.zcu;
+        const gpa = sema.gpa;
+        var call_site_it = self.call_site_of.keyIterator();
+        while (call_site_it.next()) |z_inst| {
+            const site = self.call_site_of.get(z_inst.*).?;
+            // A result with no runtime bits took the value path in `collectSites`; it has no
+            // location to deliver and no slot to ask for.
+            if (!site.callee_result_ty.hasRuntimeBits(zcu)) continue;
+            var target: ?CallResultTarget = null;
+            var uses: u32 = 0;
+            var all_reads: u32 = 0;
+            var user_cursor = emission_order.users.usersCursor(z_inst.*);
+            while (user_cursor.next()) |user| {
+                // A record the emitter drops is not a laid-down read (`readsNothing`); every other
+                // user the index reports counts once, whatever its operand list repeats.
+                if (readsNothing(tagOf(sema, user))) continue;
+                all_reads += 1;
+                const consumer = deliveryConsumerOf(tagOf(sema, user)) orelse continue;
+                const operand_ref: Air.Inst.Ref = switch (consumer) {
+                    // Only the stored value counts: a result used as the address of a store
+                    // names no destination to deliver into.
+                    .store => dataOf(sema, user).bin_op.rhs,
+                    .container, .dispatch => dataOf(sema, user).br.operand,
+                    .ret => dataOf(sema, user).un_op,
+                };
+                const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
+                if (operand_inst != z_inst.*) continue;
+                uses += 1;
+                target = switch (consumer) {
+                    .container => .{ .container = dataOf(sema, user).br.block_inst },
+                    .ret => .result,
+                    .store => .{ .store = user },
+                    .dispatch => .{ .dispatch = user },
+                };
+            }
+            // The direct write below serves exactly one consumer, so it stands only when the
+            // delivery shape is the *only* laid-down read: another consumer would keep reading the
+            // z instruction itself, which nothing lays down.
+            if (uses == 1) {
+                const resolved = target.?;
+                // A dispatch-fed result lands in the switch's slot even when ordinary reads of
+                // it exist -- the safety check on a dispatch operand is one -- because those
+                // reads read that same slot. The type check keeps a result the slot cannot
+                // carry on the caller-side path below.
+                if (resolved == .dispatch and
+                    targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty))
+                {
+                    try self.dispatch_delivery.put(gpa, z_inst.*, resolved.dispatch);
+                    try self.call_result_slot_requests.append(gpa, z_inst.*);
+                    continue;
+                }
+                // A shape the direct write cannot serve drops to the slot below.
+                if (all_reads == 1 and targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
+                    try self.call_result_target.put(gpa, z_inst.*, resolved);
+                    continue;
+                }
+            }
+            try self.call_result_slot_requests.append(gpa, z_inst.*);
+        }
+        return .{ .ok = {} };
+    }
+
     /// Mark the call sites whose cancel guard is redundant. The decision reads the finalized
     /// call-result policy (a site's result target and the store it fills), the site's cleanup table,
-    /// and the body tree continuation. Those tables are not final when the sites are collected --
+    /// and the body tree continuation. Those tables are not final when the sites are decoded --
     /// `SlotLayout` decides which store targets the child may fill -- which is why this runs after the
-    /// layout instead of beside `collectSites`.
+    /// layout instead of beside the table collection.
     ///
     /// Two tables are still candidates when this runs and neither changes an answer here. A
     /// `dispatch_delivery` entry the delivery placement later drops still reads as `.dispatch` in
@@ -12700,14 +12677,15 @@ const PlanTables = struct {
 /// collector has supplied its cause and the partial tables have been released.
 ///
 /// The cancel-guard decision is not one of these: it reads the delivery policy, which `SlotLayout`
-/// settles afterwards (see `collectCallTails`).
-fn buildPlanTables(session: *PlanSession, result_ty: Type) Zcu.SemaError!FailureOr(PlanTables) {
+/// settles afterwards (see `collectCallTails`). Neither is the delivery policy itself: it asks who
+/// reads each result, and that answer is the emission order's users index (`collectCallResults`).
+fn buildPlanTables(session: *PlanSession) Zcu.SemaError!FailureOr(PlanTables) {
     const pt = session.pt;
     const sema = session.sema;
     const body_tree = &session.body_tree;
     const gpa = sema.gpa;
     var tables = PlanTables{};
-    if ((try tables.collectSites(pt, sema, session.func_index, body_tree, result_ty)).failureOrNull()) |failure| {
+    if ((try tables.collectSites(pt, sema, session.func_index, body_tree)).failureOrNull()) |failure| {
         tables.deinit(gpa);
         return .{ .failure = failure };
     }
@@ -12849,8 +12827,8 @@ const SlotLayoutInputs = struct {
 /// 3. `StoreDeliveryAdmission.settleStoreDeliveries`, the only reader of `local_slot` outside the
 ///    prologue, and the only writer of `store_filled`, whose members it admits one site at a time;
 /// 4. `collectCallTails`, which reads `store_filled` (an admitted store is a pure-return tail, a store
-///    that fell back to the slot is not) and therefore has to follow step 3, not run beside
-///    `collectSites` where the tables it reads are still only candidates;
+///    that fell back to the slot is not) and therefore has to follow step 3, not run beside the
+///    policy where the tables it reads are still only candidates;
 /// 5. the delivery placement, which decides the loop-switch entries that step 4 deliberately does not
 ///    see: `callTailShape` answers `null` for a `.dispatch` target either way, so a site whose
 ///    dispatch the placement later drops is simply one the guard was never elided for.
@@ -12979,15 +12957,16 @@ const SlotLayout = struct {
         }
         // The store-side delivery admission: a store the child is going to fill directly has to name
         // a destination that still holds a value on the resumed side (see
-        // `storeDestinationSurvivesResume`). The question cannot be asked where the shape is recorded --
-        // `collectSites` runs before the promotion decision, so no `local_slot` exists yet -- which is
-        // why the object is built here, after the loop above and before anything reads `store_filled`.
+        // `storeDestinationSurvivesResume`). The question cannot be asked where the shape is recorded
+        // -- `collectCallResults` runs before the promotion decision, so no `local_slot` exists yet --
+        // which is why the object is built here, after the loop above and before anything reads
+        // `store_filled`.
         try (StoreDeliveryAdmission{ .tables = tables, .sema = sema, .local_stack = &layout.local_stack })
             .settleStoreDeliveries();
         // The cancel-guard decision reads what the admission just settled -- a site whose store the
         // child fills has a pure-return tail, and a site that fell back to the slot does not -- so it
-        // follows it rather than running beside `collectSites`. It appends nothing to the AIR, so
-        // placing it here costs no ordering obligation.
+        // follows it rather than running beside the policy. It appends nothing to the AIR, so placing
+        // it here costs no ordering obligation.
         try tables.collectCallTails(sema, &session.body_tree);
         // Delivery placement: a call result reaches its consumer in the consumer's own location
         // (`direct`), through an entry-zone stack slot (`stack`), or through a frame slot
@@ -14740,7 +14719,7 @@ fn emitPlan(
     try lowerZTaskInst(sema, &session.body_tree, params.task, gpa);
     // The tables are built before the frame (it sizes what they ask for) and keep filling while the
     // frame fills the slot maps; the prologue then rewrites the call arguments in place.
-    var tables = switch (try buildPlanTables(&session, result_ty)) {
+    var tables = switch (try buildPlanTables(&session)) {
         .ok => |tables| tables,
         .failure => |failure| return .{ .failure = failure },
     };
@@ -14767,6 +14746,9 @@ fn emitPlan(
     }
     if ((try lowerTries(&session)).failureOrNull()) |failure| return .{ .failure = failure };
     if ((try buildEmissionOrder(&session)).failureOrNull()) |failure| return .{ .failure = failure };
+    // The call-result delivery policy asks who reads each result, and the emission order's users
+    // index is that answer; the layout below asks for the slots it requests, so it runs here.
+    if ((try tables.collectCallResults(pt, sema, &session.emission_order, result_ty)).failureOrNull()) |failure| return .{ .failure = failure };
     // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: each non-zero-width
     // operand gets an entry-zone alloca that the head stores and loads and every dispatch stores back
     // (the slot only has to survive the back edge inside one drive). The containers come from every

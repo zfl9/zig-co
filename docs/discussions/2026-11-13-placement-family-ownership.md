@@ -181,7 +181,7 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
   `valueContainerReadsStayInSegment`、`CallResultTarget`、`storeAcceptsCalleeResult`、
   `targetAcceptsCalleeResult`、`Emitter.deliveryPtr`、`Emitter.valueContainerPtr`、
   `Emitter.loopSwitchSlot`、`Emitter.emitYieldResumeSave`、`PlanTables.collectSites` /
-  `collectStorage`、`SlotLayout.init`、`reportPlacementCounts`、`ReadDelivery`、
+  `collectStorage` / `collectCallResults`、`SlotLayout.init`、`reportPlacementCounts`、`ReadDelivery`、
   `BodyPrologue.emitSpills` / `placeReads` / `placeContainerReads` / `placeCallResultReads` /
   `placeYieldReads` / `placeZeroWidthReads` / `payloadStatePointer`、
   `FrameSignature.assertMatches`、`assertLocalPlacements`。

@@ -129,7 +129,7 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 在 `SlotLayout` 决定完局部提升之后按站点判一次：目的地址必须在 resume 之后仍指向同一个存储。
 今天满足它的是帧里那个 `alloc`（序言派生的 field pointer）和链接期固定的常量地址。
 `store_filled` 也移到这里填，因为它取决于这条判决而不是
-`collectSites` 的猜测；`collectCallTails` 随之移到放置之后，否则它会给一个已经退回 slot 的站点
+`collectCallResults` 的猜测；`collectCallTails` 随之移到放置之后，否则它会给一个已经退回 slot 的站点
 省掉 cancel guard。
 
 **这两步现在由 `StoreDeliveryAdmission` 承载**：判决与它的两个后果

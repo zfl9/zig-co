@@ -416,8 +416,9 @@ locals-placement.frame  = alloc.frame + call-result.frame
 
 ## 11. 源码锚点
 
-- `PlanTables.collectSites` / `PlanTables.collectStorage`：收集 call result、value container、
-  alloc、yield resume value、loop-switch operand。
+- `PlanTables.collectSites` / `PlanTables.collectStorage` / `PlanTables.collectCallResults`：收集
+  call site、value container、alloc、yield resume value、loop-switch operand，并在发射序的 users
+  index 就绪后定下 call result 的交付策略。
 - `SlotLayout.init`：实际决定 `stack` / `frame`；append 每个类别的槽（每个都带
   `FrameSlotSource`）。
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSourceTallies`：`locals` 组的槽分配，

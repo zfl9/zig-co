@@ -14,8 +14,7 @@
 以下条目来自 2026-11-11 的跨挂起基础设施盘点，详细机理、探针源码与对照读数见
 `docs/discussions/2026-11-11-cfg-infrastructure-review.md`。盘点同时确认：跨挂起判据与
 `.alloc` 地址流各自只有一个入口；`dominatorIntervals` 是发射后验证器，不是第二套放置判据；
-`countReads` 是已登记的 pre-index 例外；pre-plan body 扫描器的 reach 同步归
-`docs/maintenance.md` §1.2.2。这几项不单独立项。
+pre-plan body 扫描器的 reach 同步归 `docs/maintenance.md` §1.2.2。这几项不单独立项。
 
 ### 挂起点单节点模型把 use 侧按 post-suspend 算
 
