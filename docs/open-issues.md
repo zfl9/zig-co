@@ -170,8 +170,8 @@ tag 会响；而它覆盖 216/221，子集关系几乎自动成立。allowlist �
 - `emitChildCall:11016` 与 `PlanTables.collectSites:12917` 是同一条件的两次检查，后者已经是
   decode 失败；前者只是 plan 之后重读一次的防御 guard。
 
-文档只给了“按谁能修分档”这一个轴，没写“能不能带回”这一轴，所以每处都各自判断，漂移没有判据
-（文档那一侧的修订见下一条）。
+文档现在写了两条轴（`docs/failure-handling.md` 的“进程内失败”与“判定流程”），代码里这五处仍
+按各自的承载能力各判一次，于是同一事实漂移成了两种通道。本条的修法是让代码跟上那条规范。
 
 **修法**（每项独立提交；前四项不改变分类，只改运输）：
 
@@ -206,43 +206,6 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 （ctx 类型未验证、zcall 与 `@yield` 混用、缺 snapshot、unlowered 无 tag、报告无 first cause）；frame layout 与 task head 的 `alwaysAssert`（没有失败成员、没有函数级定位）；
 `shape.instruction` 只对四个 builtin 有措辞（`walkUnsupportedNote:2042` 的 `else` 由 `walk` 门挡着），
 不要为它加第二个 panic 面。
-
-### `failure-handling.md` 的失败分类：缺“承载能力”轴与三处口径漂移
-
-**症状**（三处口径漂移，外加一条缺失的规则；行号取自本文件当前版本）：
-
-- “内部不变量”那一行（`:69`）给 panic 的理由是“优雅拒绝会把排查引向用户的程序”，但 `internal` 的
-  报文自己就带一句“this is a compiler bug, not a problem with the program”；真正决定 panic 的是
-  承载能力，不是措辞会误导谁。
-- `:85` 说零宽度的 `switch` 操作数“报文只说这是本 pass 尚不支持的控制流形状”，但代码
-  `z_lowering.zig:11151` 返回 `.internal.decode.air("body-walk-switch-zero-width")`，报文是
-  internal compiler error；代码注释（`:11131`）又说明 Sema 会拒该形状，这条分支是防 Sema 行为
-  变化的哨兵。文档与代码相反。
-- 计数漂移：表格写 `alwaysAssert 37` / `abortCompilation 92`，`:95` 又说 84 个，`:434` 说“80 余条”；
-  当前行首 grep 是 **45 / 95**（2026-11-15，`567b7e7f`）。92 与 84 还自相矛盾。
-- 没有“同一事实一个通道”的规则，所以上一条的错位表没有可用判据。
-
-**机理**：文档把“谁能修”写成唯一的分档轴，但代码里还存在第二个轴“能不能带回”，且第二轴没有
-命名。读者看到同一个读取在 `.decode` 与 panic 之间摇摆时，无法判断哪个是规范，只能逐处猜；而
-计数是行首 grep 的调用点，代码一长就漂，表格却没有标读数日期。
-
-**修法**：
-
-- 在“裁定”段（`:43`）补第二个轴：`谁能修`（shape/internal）× `能不能带回`（Failure/panic），
-  并写明 `Failure.Internal` 命名的是归咎对象，不是运输方式。
-- 改写 `:69` 那一行：把 panic 的理由换成三条可检验的约束（没有 `Failure` 成员或措辞；调用点没有
-  函数级定位；返回路径会泄漏或留下半套状态，且 `errdefer` 不随 `.failure` 返回执行）。
-- 加一条规则：“同一个事实只允许一个通道；能带回 `Failure` 的步骤不得对同一事实 panic。”
-- 改写 `:85` 那句：`body-walk-switch-zero-width` 是防 Sema 行为变化的哨兵，不是用户形状。
-- 计数改成当次 `grep -cE '^[[:space:]]*(alwaysAssert|abortCompilation)\('` 的读数并标日期，或直接
-  删掉具体数字（表头已写“不是契约”）。
-- 源码侧：`Failure` 类型的注释补一句“`internal` 命名归咎对象（编译器自己的产出），不表示运输
-  方式；能不能 panic 由调用点的承载能力决定”。注释必须自足，不指 `docs/`。
-
-**验收**：文档 diff 自身；`./work/gates.sh --only source-doc-refs,glossary` 全绿（`glossary` 只看
-锚点，`source-doc-refs` 管源码注释指向 `docs/`，本次改的是文档本身）。
-
-**回归钉**：无代码行为变化；下次改 `failure-handling.md` 的计数时按当次 grep 重取，不沿用旧数字。
 
 下面的条目按**执行顺序**排，四步、五节（`StoreDestinationOrigin` 那条是第三步的附件，紧跟在它后面）：
 

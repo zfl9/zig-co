@@ -7,10 +7,10 @@
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
 | `FailureOr(T)` / `Failure` | — | 嵌套 decoder/expansion 返回“值或已分类的失败”；失败自带 `shape` 或 `internal` 原因，调用方直接传播；嵌套步骤不写共享累加器，只有 body 边界与 expansion 循环本地保留 first cause。 | 任意步骤 |
-| `return false` | 47 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
+| `return false` | 48 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
 | `if (first_failure == null) first_failure = failure;` | 5 | body 边界与 drive/spawn 循环本地记下第一个 `Failure`；嵌套步骤已经返回原因，终端报告直接读 `first_failure`。 | body 边界与 expansion 循环 |
-| `alwaysAssert(ok, why, args)` | 37 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
-| `abortCompilation(fmt, args)` | 92 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
+| `alwaysAssert(ok, why, args)` | 45 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
+| `abortCompilation(fmt, args)` | 95 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
@@ -27,12 +27,12 @@ grep -c 'debugAssert(' src/z_lowering.zig
 
 （`alwaysAssert` 与 `abortCompilation` 数的是**行首**调用点，所以函数定义与报文散文里的那几处
 同名字样不计在内；`return false` 与 `debugAssert` 没有这个歧义，直接粗数。数字是当前调用点，
-不是契约。）
+不是契约；本表取自 2026-11-15 的行首 grep。）
 
 决策顺序：普通谓词不匹配 → `false`；嵌套步骤无法继续 → 返回 `FailureOr(T).failure`，原因随返回值走；
 body 边界与 expansion 循环 → `if (first_failure == null) first_failure = failure;` 记 first cause；自产出的不变量 → `check*`（回滚并返回
 `internal.check`）；内部不变量或门已保证不可能 → `alwaysAssert` 或 `abortCompilation`。某个检查该落哪一档，
-由下面那张分桶表决定。门上的那些 `return false` 是有探针覆盖的 spec 条款，永远不为了省行数删掉。
+由下面那张分桶表与“判定流程”决定。门上的那些 `return false` 是有探针覆盖的 spec 条款，永远不为了省行数删掉。
 
 已退役，没有活调用方＋下文一条诊断记录就别重新引入：`return .rejected`（`PlantSurveyOutcome`
 调查联合通道，随 `plantSurveyShape` 一起删除）和 `todo(cond, why)`（“收进来但还没实现”的缺口
@@ -42,6 +42,17 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 
 裁定（用户，2026-10-20）：按**谁能修**分档，不按检查坐在哪里分；每写一个新检查就把档位定下来，
 不要每次重新推。
+
+裁定（用户，2026-11-15）：分档只有一个轴——谁能修；**运输**是另一个轴——能不能带回。两个轴正交，
+不是严重性两级。`Failure.Internal` 命名的是**归咎对象**（编译器自己的错），不是运输方式：`internal`
+的终端报告就是用户看到的 ICE（`beginInternalError` 打 `internal compiler error`，note 说 “this is a
+compiler bug, not a problem with the program”，再按 `check`/`decode` 点名）。所以“decode 应该改成
+ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处为什么 panic。
+
+| | 能带回 `Failure`（回滚 + 定位诊断） | 带不回（panic） |
+|---|---|---|
+| 用户能改 | `shape`：`nesting_limit` / `instruction` / `spawn.*` | 不存在：形状必须能措辞（如 `walkUnsupportedNote` 的四个 tag，封闭集由门 `walk` 守着） |
+| 用户改不了 | `internal.check` / `internal.decode` / `internal.unlowered_z_inst` | `abortCompilation` / `alwaysAssert` |
 
 `Failure` 顶层只有两个类：`shape` 是用户能改的形状，`internal` 是编译器自己的产出没过检查。
 `internal` 的 `check`／`decode` 两个成员、`Shape` 的成员都是措辞和日志的 payload，不是第三种类别。
@@ -66,7 +77,21 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | 返回 `FailureOr(T).failure`（append 前无改动），或让 body 边界/expansion 循环的 `first_failure` 收到该失败；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
 | 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLoweredAir`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`checkLoweredAir` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`checkEmittedBody` 的走查未建模（unmodeled）是 `shape.instruction`；不 panic。 |
-| 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。这里"优雅拒绝"会把排查引向用户的程序，而它不可能是原因。 |
+| 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。判据是**带不回去**，不是“拒绝会误导”；三条约束见“判定流程”。 |
+
+### 判定流程
+
+写一个新检查时按顺序问，前一个答“是”就停：
+
+1. 用户能改源码避开吗？能 → `shape`，并且必须有一个能措辞的成员（如 `shape.instruction` 的
+   `walkUnsupportedNote`：四个 tag 是封闭集，门 `walk` 守着）。
+2. 这个调用点能返回 `Failure` 吗（error union、能到 body 边界）？不能（纯 `u32` helper、`orelse`
+   值位置）→ 先判断 helper 签名能不能抬；抬不动才 `alwaysAssert`/`abortCompilation`。
+3. 能返回，但返回路径会泄漏或留下半套状态吗？注意 `errdefer` 不会在 `.failure` 返回时执行。会 →
+   先显式 `deinit`，或把检查前移；实在不行才 panic，并在报文里写清为什么不能返回。
+4. 都能 → 读输入的体或表失败（Sema 的布局、容器体、自己派生的 plan、spill 候选、callee 体）→
+   `internal.decode`；验自己刚写出来的东西失败 → `internal.check`。
+5. 同一事实只能有一个通道。改代码时 grep 同一句读取或同一个 origin：两处不一致，至少一处是陈旧的。
 
 **用户报文的写法**：同一类“这里不允许”统一成 `is not allowed in/outside …`；带主语与单复数
 （`@spawn args: expected 1 argument, found 2`），args／target 还带 found 类型；递归拒绝补 note：
@@ -83,8 +108,9 @@ body 边界与 expansion 循环 → `if (first_failure == null) first_failure = 
 Task 头偏离发射器编码的版式常量（字段移位、
 类型变了、state 变体重排）→ `abortCompilation`，因为这个头类型来自编译器自己的
 `lib/std/ztask.zig`；zfn 降完却没有快照 → `abortCompilation`；零宽度的 switch 操作数 → 单值类型
-折叠成一条分支，无值类型才拒绝（报文只说这是本 pass 尚不支持的控制流形状，origin
-`body-walk-switch-zero-width` 只进 debug log）；`check*` 失败 → zfn 体回滚，并按返回的 `Failure` 分类
+折叠成一条分支，无值类型才拒绝（Sema 已拒该形状，这条分支是防 Sema 行为变化的哨兵，报文是
+`internal.decode` 的 ICE，不是“本 pass 不支持”的用户形状；origin `body-walk-switch-zero-width`
+只进 debug log）；`check*` 失败 → zfn 体回滚，并按返回的 `Failure` 分类
 措辞（自检为 `internal.check`，报文说 `internal compiler error`、自检 token 进 note；
 `checkEmittedBody` 的走查未建模（unmodeled）为 `shape.instruction`，报文点名指令；`checkLoweredAir` 的回滚写成 `rollback:`）。
 
@@ -92,7 +118,7 @@ Task 头偏离发射器编码的版式常量（字段移位、
 failure，因为前端已经只放行其中之一，走到这里说明两层不一致。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
 "unreachable"（下文直接禁用）。
 
-ICE 报文不属于 log schema：`abortCompilation` 的 84 个调用点是崩溃现场给人在终端读的散文，
+ICE 报文不属于 log schema：`abortCompilation` 的 95 个调用点是崩溃现场给人在终端读的散文，
 由 helper 统一加 `z_lowering ICE: ` 前缀；它们不要求事件头或 `key=value` 字段，也不由
 `log-schema` 检查。约束只有三条：所有 ICE 都经这个 helper（禁止第二处 `std.debug.panic`）；
 报文陈述两个互相矛盾的事实；不加句号。变量数据可以内联，也可以放在末尾括号里（如
@@ -431,7 +457,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   报文说的是“zfn 体不能用它”而不是“它只在某目标可用”（那句话在唯一能触发的目标上是假话）。
   主机 reject 语料造不出来，且矩阵只覆盖 linux/wasm/windows/macos/bpf，没有 GPU 目标，所以 GPU 两条
   只能走 allowlist 的 `pin: source:`。
-- **pass 内部不变量**（`abortCompilation` 的 80 余条报文、`zfn callee must be …` 这类防御态、`BodyTree.Audit`
+- **pass 内部不变量**（`abortCompilation` 的 90 余条报文、`zfn callee must be …` 这类防御态、`BodyTree.Audit`
   的六个表检查）。用户写什么都造不出来；它们由 `alwaysAssert`／`abortCompilation` 的常开断言守着，
   不靠语料。`BodyTree.Audit` 这六个**有自己的 token**
   （`body-tree-air-table-{block,cond,try,try-ptr,inline}`、`body-tree-yield-table`），报文与 `internal.check` 同一套
