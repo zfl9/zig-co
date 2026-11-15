@@ -960,8 +960,8 @@ fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
 /// two owners that point an instruction (or the main-block entry) at the result.
 ///
 /// `members` must not point into `air_extra`: the header append may move that store before the
-/// slice is read. Every caller passes an owned list (a caller-built body or a stack literal), which
-/// is the same precondition `writeContainerBody` documents.
+/// slice is read. Every caller passes an owned list (a caller-built body or a stack literal);
+/// `writeBodyAt` states the same rule for the replacement bodies it re-points.
 fn appendBodyWords(sema: *Sema, members: []const Air.Inst.Index) Zcu.SemaError!u32 {
     const gpa = sema.gpa;
     const payload = try sema.addExtra(Air.Block{ .body_len = @intCast(members.len) });
@@ -1009,10 +1009,10 @@ fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Inst.In
 ///     re-reads would observe partial writes); the handle stays valid, the copy detaches.
 /// held_slice. Single-statement whole-slice consumption (owned copies, length checks) uses get()
 ///     directly: no statement intervenes, so no growth can land in between.
-/// Handles cover sema-backed bodies only. Owned side buffers are stable by ownership (their
-/// only hazard is same-buffer append-while-iterate, audited separately by
-/// `work/tools/gates/check-borrow-lifetimes.py`);
-/// mixed-provenance iterations in append-free functions stay raw slices by necessity.
+/// Handles cover sema-backed bodies only. Owned side buffers are stable by ownership; their one
+/// hazard, appending to a buffer while iterating its own `items`, is not modeled by the borrow
+/// gate (which keys on the AIR tables), so it remains a review invariant. Mixed-provenance
+/// iterations in append-free functions stay raw slices by necessity.
 const BodyRef = struct {
     sema: *const Sema, // borrow source: base re-derived live on every read (OperandWalker precedent)
     off: u32,
@@ -5236,7 +5236,9 @@ fn writeSwitchBody(
 
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
 /// rebuild the whole payload, body order then->else unchanged; a switch arm re-serializes the
-/// whole switch payload; a cleanup re-points its site).
+/// whole switch payload; a cleanup re-points its site). `replacement` must be an owned list (a
+/// caller-built buffer or a stack literal), not a slice of `air_extra`: every arm appends it after
+/// a growth.
 fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var writer = AirWriter{ .sema = sema };
