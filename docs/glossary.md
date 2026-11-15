@@ -111,7 +111,7 @@
 | deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |
 | InstLoc / splice | 定位 AIR 指令所在 body 并原位改写（写回整 body；也定位普通 alloc/call） | `locateInstBody` / `spliceAtLoc` |
 | RefRewriter | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefRewriter` |
-| hidden args | zcall 前的隐藏实参区（`z_hidden_param_count`） | `AirWriter.appendChildCall` |
+| hidden args | zcall 前的隐藏实参区（`z_hidden_param_count`） | `AirWriter.appendCall` |
 | shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `BodyTree`；旧形状识别器与逐形状豁免随统一发射器删除 |
 
 ## 历史代号（已退役，不再解码）

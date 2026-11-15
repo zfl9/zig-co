@@ -877,6 +877,46 @@ fn paramNeedsSlot(sema: *Sema, ty: Type) Zcu.SemaError!bool {
     return (try singleValueRef(sema, ty)) == null;
 }
 
+/// Write the child frame's parameter section: one store per declared runtime parameter that needs a
+/// slot, in declaration order, and return how many slots were written. Both paths that build a child
+/// frame -- the spawn expansion and the emitter's pre-call setup -- come through here, because the
+/// count has to be the `.arg` sequence the callee's prologue reads back;
+/// `assertFramePrologueSlotsWritten` checks the stores and `paramNeedsSlot` states why a middle
+/// parameter can be missing.
+///
+/// `slot_pos` walks slots while the loop walks declared arguments: a single-valued parameter has no
+/// slot and must not shift the ones behind it.
+///
+/// `log_context` names the store in the `store-of-alloc` transcript; `null` leaves it silent. The
+/// spawn frame passes null because it is built before `BodyPrologue.rewriteStorage`: at that point
+/// every address argument still names its `alloc`, so logging there would report stores the all-uses
+/// sweep is about to rewrite. The emitter runs after the sweep, where the same check names a local
+/// the redirect did not move.
+fn appendUserParamStores(
+    writer: *AirWriter,
+    pt: Zcu.PerThread,
+    frame_typed: Air.Inst.Ref,
+    user_args: []const CallArg,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    log_context: ?StoreContext,
+) Zcu.SemaError!usize {
+    const gpa = pt.zcu.gpa;
+    var slot_pos: usize = 0;
+    for (user_args) |arg| {
+        if (!try paramNeedsSlot(writer.sema, arg.param_ty)) continue;
+        const param_ptr = try writer.appendFieldPtr(
+            Air.internedToRef((try naturalPtrType(pt, arg.param_ty)).toIntern()),
+            frame_typed,
+            FrameLayout.param_base + slot_pos,
+        );
+        const param_store = try writer.appendStore(param_ptr.toRef(), arg.ref);
+        if (log_context) |context| logAllocStore(writer.sema, arg.ref, context);
+        try out.appendSlice(gpa, &.{ param_ptr, param_store });
+        slot_pos += 1;
+    }
+    return slot_pos;
+}
+
 /// Read-only AIR view over the live Sema tables. Views rebuild on every call: appends may
 /// reallocate, never hold one across appends.
 fn airViewOf(sema: *const Sema) Air {
@@ -4576,8 +4616,8 @@ fn emitDriveGuard(
     } } });
     // The panic entry comes straight from builtin: the pass layer calls
     // `ensureMemoizedStateUpToDate` itself, which is the inner half of `Sema.getPanicIdFunc`, and
-    // the `declareDependency` half is a no-op off-incremental. The `.call` is built by hand with
-    // zero arguments, the same shape the drive call uses.
+    // the `declareDependency` half is a no-op off-incremental. The call carries zero arguments,
+    // through the same builder the drive call uses.
     const guard_panic_call: ?Air.Inst.Index = blk: {
         if (!want_safety) break :blk null;
         if (!zcu.backendSupportsFeature(.panic_fn)) break :blk null;
@@ -4589,11 +4629,7 @@ fn emitDriveGuard(
             else => {},
         }
         try zcu.ensureFuncBodyAnalysisQueued(ip.unwrapCoercedFunc(panic_fn_idx));
-        const call_pay = try sema.addExtra(Air.Call{ .args_len = 0 });
-        break :blk try writer.appendInst(.{ .tag = .call, .data = .{ .pl_op = .{
-            .operand = Air.internedToRef(panic_fn_idx),
-            .payload = call_pay,
-        } } });
+        break :blk try writer.appendCall(Air.internedToRef(panic_fn_idx), &.{});
     };
     const guard_unreach_inst = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
     const guard_join_br = try writer.appendBr(guard_block, .void_value);
@@ -4773,7 +4809,6 @@ fn emitDriveCall(
     operands: DriveCallOperands,
 ) Zcu.SemaError!Air.Inst.Index {
     const zcu = pt.zcu;
-    const sema = writer.sema;
     const gpa = zcu.gpa;
     const entry_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(drive_inputs.entry_ty)).toIntern()),
@@ -4786,15 +4821,11 @@ fn emitDriveCall(
         entry_ptr_inst.toRef(),
     );
     try out.append(gpa, entry_val_inst);
-    const call_pay = try sema.addExtra(Air.Call{ .args_len = 3 });
-    try sema.air_extra.ensureUnusedCapacity(gpa, 3);
-    sema.air_extra.appendAssumeCapacity(@intFromEnum(drive_inputs.task_ref));
-    sema.air_extra.appendAssumeCapacity(@intFromEnum(operands.frame));
-    sema.air_extra.appendAssumeCapacity(@intFromEnum(operands.result));
-    const drive_call_inst = try writer.appendInst(.{ .tag = .call, .data = .{ .pl_op = .{
-        .operand = entry_val_inst.toRef(),
-        .payload = call_pay,
-    } } });
+    const drive_call_inst = try writer.appendCall(entry_val_inst.toRef(), &.{
+        drive_inputs.task_ref,
+        operands.frame,
+        operands.result,
+    });
     try out.append(gpa, drive_call_inst);
     return drive_call_inst;
 }
@@ -5817,13 +5848,14 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     // The first drive is the erased entry call, not the carrier Sema left in the block flow: the
     // carrier only supplied the callee and the user arguments the frame stores above consumed. Its
     // body position is reused below, so the call still runs after every argument store and before
-    // the state branch; the entry bitcast comes from the head, which keeps the call direct.
-    const erased_call_inst = try writer.appendChildCall(
-        head.entry_val_inst.toRef(),
+    // the state branch; the entry bitcast comes from the head, which keeps the call direct. The
+    // argument list is the ABI's triple (task, child frame, result); `TaskHead.resolve` proves the
+    // cardinality against the entry signature.
+    const erased_call_inst = try writer.appendCall(head.entry_val_inst.toRef(), &.{
         head.task_inst.toRef(),
         frame.erased_ptr.toRef(),
         result_ref,
-    );
+    });
     // First-call state branch, inserted after the erased first call; the drive result is read in place.
     // Sema native-if isomorphic: outer block + dual-arm br. Arms always end with br
     // (structural requirement: block arms must converge with a terminator, br carrying the block
@@ -6112,28 +6144,18 @@ fn emitSpawnFrame(
     );
     const pc_store_inst = try writer.appendStore(pc_ptr_inst.toRef(), child_pc_zero);
     try out.appendSlice(gpa, &.{ pc_ptr_inst, pc_store_inst });
-    // One store per declared runtime parameter that has a slot, in declaration order (see
-    // `paramNeedsSlot`): `slot_pos` counts slots while the loop walks declared arguments, because a
-    // single-valued parameter in the middle must not shift the parameters behind it. Skipping its
-    // store is not an optimization -- the callee bound that parameter to its one value and never
-    // reads a slot for it, and the store itself would be zero-width (unrepresentable for
-    // `void`/`u0`).
-    var slot_pos: usize = 0;
-    for (site.user_args.items) |user_arg| {
-        if (!try paramNeedsSlot(sema, user_arg.param_ty)) continue;
-        const arg_field_ptr_inst = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, user_arg.param_ty)).toIntern()),
-            frame_typed_ptr_inst.toRef(),
-            FrameLayout.param_base + slot_pos,
-        );
-        const arg_store_inst = try writer.appendStore(arg_field_ptr_inst.toRef(), user_arg.ref);
-        try out.appendSlice(gpa, &.{ arg_field_ptr_inst, arg_store_inst });
-        slot_pos += 1;
-    }
+    const param_slot_count = try appendUserParamStores(
+        writer,
+        pt,
+        frame_typed_ptr_inst.toRef(),
+        site.user_args.items,
+        out,
+        null,
+    );
     return .{
         .typed_ptr = frame_typed_ptr_inst,
         .erased_ptr = frame_erased_ptr_inst,
-        .param_slot_count = slot_pos,
+        .param_slot_count = param_slot_count,
     };
 }
 
@@ -6266,24 +6288,6 @@ const AirWriter = struct {
             .operand = callee,
             .payload = call_payload,
         } } });
-    }
-
-    /// Append the child's call: the callee plus the hidden triple. A lowered zfn takes no user
-    /// arguments -- the caller wrote them into the child frame's parameter section and the callee's
-    /// prologue reads them back -- so the argument list is the ABI's three pointers and nothing more.
-    ///
-    /// The count comes from the list, not from a second `z_hidden_param_count` beside it: `appendCall`
-    /// writes `args_len` from the same slice it copies, so the payload cannot declare one word more
-    /// or fewer than it holds. The triple's cardinality is proved against the task head's entry
-    /// signature in `TaskHead.resolve`, which is where the ABI is described.
-    fn appendChildCall(
-        writer: *AirWriter,
-        callee: Air.Inst.Ref,
-        task_arg_ref: Air.Inst.Ref,
-        child_frame_ref: Air.Inst.Ref,
-        result_arg_ref: Air.Inst.Ref,
-    ) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendCall(callee, &.{ task_arg_ref, child_frame_ref, result_arg_ref });
     }
 
     fn appendBitcast(writer: *AirWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
@@ -10571,27 +10575,18 @@ const Emitter = struct {
         );
         try self.emitted_body.appendSlice(self.gpa, &.{ setup_ptr, setup_typed, setup_pc_ptr, setup_pc_store });
         {
-            // One store per declared runtime parameter that has a slot, in declaration order (the same
-            // rule the callee's `.arg` sequence follows, see `paramNeedsSlot`). `slot_pos` counts slots
-            // while the loop walks declared arguments: a single-valued parameter in the middle must not
-            // shift the parameters behind it, and it has no slot to write at all.
-            var slot_pos: usize = 0;
-            for (site.user_args.items) |arg| {
-                if (!try paramNeedsSlot(self.sema, arg.param_ty)) continue;
-                const param_ptr = try self.writer.appendFieldPtr(
-                    Air.internedToRef((try naturalPtrType(self.pt, arg.param_ty)).toIntern()),
-                    setup_typed.toRef(),
-                    FrameLayout.param_base + slot_pos,
-                );
-                const param_store = try self.writer.appendStore(param_ptr.toRef(), arg.ref);
-                logAllocStore(self.sema, arg.ref, .call_param);
-                try self.emitted_body.appendSlice(self.gpa, &.{ param_ptr, param_store });
-                slot_pos += 1;
-            }
             // Prologue coverage for the child frame: the program counter and every parameter slot are
             // written here, before the call. A resume re-enters past this setup at the continuation
             // label, so the slots it reads back hold the values written on the first drive.
-            assertFramePrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_typed.toRef(), site.frame_ty, slot_pos, "child call");
+            const param_slot_count = try appendUserParamStores(
+                &self.writer,
+                self.pt,
+                setup_typed.toRef(),
+                site.user_args.items,
+                &self.emitted_body,
+                .call_param,
+            );
+            assertFramePrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_typed.toRef(), site.frame_ty, param_slot_count, "child call");
         }
         // The dynamic edge enters at the continuation, so the child frame pointer is derived
         // again on this side of the label instead of borrowing the setup's value.
@@ -10627,12 +10622,11 @@ const Emitter = struct {
             Air.internedToRef(entry_ty.toIntern()),
             site.callee_ref,
         );
-        const call = try self.writer.appendChildCall(
-            erased_callee.toRef(),
+        const call = try self.writer.appendCall(erased_callee.toRef(), &.{
             self.task_arg_ref,
             child_any.toRef(),
             result_arg,
-        );
+        });
         const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
         const suspend_ordinal = self.plan.suspend_ordinal.get(z_inst) orelse
             return .{ .failure = decodeAirFailure("call-suspend-ordinal") };
@@ -12826,6 +12820,22 @@ const StoreDeliveryAdmission = struct {
     }
 };
 
+/// The inputs of `SlotLayout.init`, named so the two slot lists, the child summary and the two output
+/// sinks cannot be passed in the wrong order. `pt` and `sema` stay positional: they are the context
+/// every function in the file takes, not this layout's data.
+const SlotLayoutInputs = struct {
+    session: *PlanSession,
+    tables: *PlanTables,
+    /// The declared runtime parameters, in the order the frame's parameter section stores them.
+    user_params: std.ArrayListUnmanaged(Air.Inst.Index),
+    /// The loop switches whose operands take an entry-zone alloca (see `init`).
+    loop_switches: std.ArrayListUnmanaged(Air.Inst.Index),
+    child: ChildSlot,
+    /// The instruction writer and the body list the entry-zone allocas are appended to.
+    writer: *AirWriter,
+    emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+};
+
 /// The frame the emitter addresses, in the group order it depends on (pc, params, locals, child),
 /// plus the values that never need a frame slot at all: a container result or a call result whose
 /// reads all stay in the segment that produces it becomes an entry-zone alloca, because the frame's
@@ -12871,21 +12881,19 @@ const SlotLayout = struct {
     fn init(
         pt: Zcu.PerThread,
         sema: *Sema,
-        session: *PlanSession,
-        tables: *PlanTables,
-        user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index),
-        loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index),
-        child: ChildSlot,
-        writer: *AirWriter,
-        emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+        inputs: SlotLayoutInputs,
     ) Zcu.SemaError!SlotLayout {
         const zcu = pt.zcu;
         const gpa = sema.gpa;
+        const session = inputs.session;
+        const tables = inputs.tables;
+        const writer = inputs.writer;
+        const emitted_body = inputs.emitted_body;
         var layout = SlotLayout{};
         errdefer layout.deinit(gpa);
         const frame = &layout.frame;
         try frame.appendPcSlot(gpa, session.plan.pc_ty);
-        for (user_param_insts.items) |arg_inst| {
+        for (inputs.user_params.items) |arg_inst| {
             try frame.appendParamSlot(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
         }
         // A loop switch's operand is the switch's re-dispatch state: the head stores the initial
@@ -12899,7 +12907,7 @@ const SlotLayout = struct {
         // nor a load and a re-dispatch only branches back. `hasRuntimeBits` is the same predicate
         // `emitSwitch` folds the case list with, so an operand that gets no slot here is exactly
         // one whose dispatch has no value to compare.
-        for (loop_switch_insts.items) |inst| {
+        for (inputs.loop_switches.items) |inst| {
             const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
             if (!operand_ty.hasRuntimeBits(zcu)) continue;
             layout.loop_switch_operand_count += 1;
@@ -13060,9 +13068,9 @@ const SlotLayout = struct {
         // The counts close over the whole locals group, which the loop above just finished, so they
         // are reported after it rather than between the decisions.
         try reportPlacementCounts(pt, sema, tables, &layout, &session.spill);
-        if (child.ty) |child_slot_ty| {
+        if (inputs.child.ty) |child_slot_ty| {
             const slot = try frame.appendChildSlot(gpa, child_slot_ty.toIntern());
-            frame.requireSlotAlign(slot, child.alignment, child_slot_ty.abiAlignment(zcu));
+            frame.requireSlotAlign(slot, inputs.child.alignment, child_slot_ty.abiAlignment(zcu));
         }
         layout.frame_ty = try frame.tupleType(gpa, pt);
         return layout;
@@ -13083,27 +13091,33 @@ const SlotLayout = struct {
 /// size of each group is measured rather than assumed; the groups sum can trail the frame size by
 /// the struct padding the ABI adds.
 fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type) Zcu.SemaError!void {
-    const group_bounds = [_]struct { start: u32, present: bool }{
+    // One group's boundary in the frame tuple and the two byte counts the report attributes to it.
+    // `padding` is the gap between the previous group's last field and this group's first one: field
+    // alignment inside a group and the alignment of the next group's first field are two different
+    // currencies in a layout change, so they are counted apart. Tail padding has no group and is
+    // counted on its own.
+    const FrameGroup = struct {
+        start: u32,
+        present: bool,
+        size: u64 = 0,
+        padding: u64 = 0,
+    };
+    var groups = [_]FrameGroup{
         .{ .start = 0, .present = true }, // pc
         .{ .start = frame.param_start, .present = true }, // params
         .{ .start = frame.localBase(), .present = frame.has_locals }, // locals
         .{ .start = frame.child_start, .present = frame.has_child }, // child
     };
-    var sizes = [_]u64{0} ** group_bounds.len;
-    // Padding is attributed to the group whose first field follows it: field alignment inside a
-    // group and the alignment of the next group's first field are two different currencies in a
-    // layout change, so they are counted apart. The frame's own tail padding is counted on its own.
-    var padding = [_]u64{0} ** group_bounds.len;
     var tail: u64 = 0;
     {
         // Resolve the layout first: `structFieldOffset` asserts it, and this is the first place that
         // asks for the frame tuple's offsets.
         const frame_size = try frame_ty.abiSizeSema(pt);
         var previous_end: u64 = 0;
-        for (group_bounds, 0..) |group, group_index| {
+        for (groups, 0..) |group, group_index| {
             if (!group.present) continue;
             var end: u32 = @intCast(frame.types.items.len);
-            for (group_bounds[group_index + 1 ..]) |next| {
+            for (groups[group_index + 1 ..]) |next| {
                 if (next.present) {
                     end = next.start;
                     break;
@@ -13112,9 +13126,9 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
             for (group.start..end) |field_index| {
                 const field_size = try Type.fromInterned(frame.types.items[field_index]).abiSizeSema(pt);
                 const offset = frame_ty.structFieldOffset(field_index, pt.zcu);
-                if (offset > previous_end) padding[group_index] += offset - previous_end;
+                if (offset > previous_end) groups[group_index].padding += offset - previous_end;
                 previous_end = offset + field_size;
-                sizes[group_index] += field_size;
+                groups[group_index].size += field_size;
             }
         }
         if (frame_size > previous_end) tail = frame_size - previous_end;
@@ -13124,10 +13138,10 @@ fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type
     // rounding to this alignment is unavoidable.
     const frame_align_bytes = frame_ty.abiAlignment(pt.zcu).toByteUnits() orelse 0;
     log.debug("frame-bytes: pc={d} params={d} locals={d} child={d} total={d} align={d}", .{
-        sizes[0], sizes[1], sizes[2], sizes[3], try frame_ty.abiSizeSema(pt), frame_align_bytes,
+        groups[0].size, groups[1].size, groups[2].size, groups[3].size, try frame_ty.abiSizeSema(pt), frame_align_bytes,
     });
     log.debug("frame-padding: pc={d} params={d} locals={d} child={d} tail={d}", .{
-        padding[0], padding[1], padding[2], padding[3], tail,
+        groups[0].padding, groups[1].padding, groups[2].padding, groups[3].padding, tail,
     });
 }
 
@@ -14774,17 +14788,15 @@ fn emitPlan(
     var emitted_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer emitted_body.deinit(gpa);
     const child = childSlotSummary(pt, &tables.call_site_of);
-    var layout = try SlotLayout.init(
-        pt,
-        sema,
-        &session,
-        &tables,
-        params.user_param_insts,
-        loop_switch_insts,
-        child,
-        &writer,
-        &emitted_body,
-    );
+    var layout = try SlotLayout.init(pt, sema, .{
+        .session = &session,
+        .tables = &tables,
+        .user_params = params.user_param_insts,
+        .loop_switches = loop_switch_insts,
+        .child = child,
+        .writer = &writer,
+        .emitted_body = &emitted_body,
+    });
     defer layout.deinit(gpa);
     const frame = &layout.frame;
     const frame_ty = layout.frame_ty;
