@@ -1089,11 +1089,6 @@ fn bodyRefFromSlice(sema: *const Sema, body: []const Air.Inst.Index) BodyRef {
     };
 }
 
-/// struct_field_ptr payload offset (centralizes the Air.StructField layout).
-fn appendFieldPayload(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
-    return sema.addExtra(Air.StructField{ .struct_operand = operand, .field_index = field });
-}
-
 /// One field of the enum type `enum_ty` as an AIR ref, named by its field index. Callers need it for
 /// both enums involved: the task head's state union tag and the DriveStatus return. Neither order is
 /// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZDriveStatusType`
@@ -4762,10 +4757,11 @@ fn emitDriveCalleeOperands(
     try out.append(gpa, frame_start_inst);
     const task_bytes_inst = try writer.appendBitcast(bytes_ptr_ty_ref, drive_inputs.task_ref);
     try out.append(gpa, task_bytes_inst);
-    const frame_bytes_inst = try writer.appendInst(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
-        .ty = bytes_ptr_ty_ref,
-        .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_inst.toRef(), .rhs = frame_start_inst.toRef() }),
-    } } });
+    const frame_bytes_inst = try writer.appendPtrAdd(
+        bytes_ptr_ty_ref,
+        task_bytes_inst.toRef(),
+        frame_start_inst.toRef(),
+    );
     try out.append(gpa, frame_bytes_inst);
     const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
     const anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
@@ -5975,10 +5971,11 @@ fn emitSpawnHead(
     const spawning_tag = try enumFieldRef(pt, site.state_tag_ty, TaskStateIndex.spawning);
     // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
     // allocation, which is where the head starts.
-    const base_inst = try writer.appendInst(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
-        .ty = u8_ptr_ty_ref,
-        .payload = try sema.addExtra(Air.Bin{ .lhs = site.alloc_ref, .rhs = .zero_usize }),
-    } } });
+    const base_inst = try writer.appendSliceElemPtr(
+        u8_ptr_ty_ref,
+        site.alloc_ref,
+        .zero_usize,
+    );
     try out.append(gpa, base_inst);
     const task_inst = try writer.appendBitcast(task_ptr_ty_ref, base_inst.toRef());
     try out.append(gpa, task_inst);
@@ -6106,7 +6103,6 @@ fn emitSpawnFrame(
 ) Zcu.SemaError!SpawnFrame {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    const sema = writer.sema;
     const usize_ty = Type.fromInterned(.usize_type);
     // A pointer used for byte arithmetic must be [*]u8 (.many): ptr_add on *u8 (.one) emits a
     // dual-index GEP as if "pointing at an array" (illegal); on .many it emits a single index.
@@ -6123,10 +6119,11 @@ fn emitSpawnFrame(
     const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
     const task_bytes_inst = try writer.appendBitcast(bytes_ptr_ty_ref, task.toRef());
     try out.append(gpa, task_bytes_inst);
-    const frame_bytes_inst = try writer.appendInst(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
-        .ty = bytes_ptr_ty_ref,
-        .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_inst.toRef(), .rhs = frame_start_ref }),
-    } } });
+    const frame_bytes_inst = try writer.appendPtrAdd(
+        bytes_ptr_ty_ref,
+        task_bytes_inst.toRef(),
+        frame_start_ref,
+    );
     try out.append(gpa, frame_bytes_inst);
     const frame_erased_ptr_inst = try writer.appendBitcast(anyopaque_ptr_ty_ref, frame_bytes_inst.toRef());
     try out.append(gpa, frame_erased_ptr_inst);
@@ -6246,7 +6243,40 @@ const AirWriter = struct {
     ) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInst(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = ty,
-            .payload = try appendFieldPayload(writer.sema, base, @intCast(field)),
+            .payload = try writer.sema.addExtra(Air.StructField{
+                .struct_operand = base,
+                .field_index = @intCast(field),
+            }),
+        } } });
+    }
+
+    /// `ptr_add`: `ty` is the result pointer, `base` the pointer operand and `index` the element
+    /// count. `Air.Bin` is the payload's pair. Byte arithmetic goes through a `.many` pointer:
+    /// `.one` makes the backend emit the dual-index GEP it reserves for arrays, so the caller
+    /// passes the type it computed rather than this helper widening one.
+    fn appendPtrAdd(
+        writer: *AirWriter,
+        ty: Air.Inst.Ref,
+        base: Air.Inst.Ref,
+        index: Air.Inst.Ref,
+    ) Zcu.SemaError!Air.Inst.Index {
+        return writer.appendInst(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
+            .ty = ty,
+            .payload = try writer.sema.addExtra(Air.Bin{ .lhs = base, .rhs = index }),
+        } } });
+    }
+
+    /// `slice_elem_ptr`: `ty` is the element pointer, `base` the slice operand itself (the tag
+    /// reads its `.ptr`) and `index` the element index. `Air.Bin` is the payload's pair.
+    fn appendSliceElemPtr(
+        writer: *AirWriter,
+        ty: Air.Inst.Ref,
+        base: Air.Inst.Ref,
+        index: Air.Inst.Ref,
+    ) Zcu.SemaError!Air.Inst.Index {
+        return writer.appendInst(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
+            .ty = ty,
+            .payload = try writer.sema.addExtra(Air.Bin{ .lhs = base, .rhs = index }),
         } } });
     }
 
