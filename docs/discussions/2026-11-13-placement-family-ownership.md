@@ -57,12 +57,14 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 * **一张 def-use 图**：`buildUsersIndex` 建 `UsersIndex`（操作数反向边）；走不出来的指令与
   `missed_refs` 在放置前拒绝整个 body。容器另需 `EmissionOrder.branches_of` 补投递边——
   `UsersIndex` 看不见 `br → block_inst` 这条目标边，这是投递与读的语义差，不是缺陷。
-* **一条判据**：`classifySuspendCrossing`。`local`（`Flow.noteCrossesSuspend`）、`z_inst`
-  （`zInstResultReadsStayInSegment`）、`container`（`valueContainerReadsStayInSegment`，
-  无投递时退 `isSameSegment`）、`spill`（`analyzeSpills` / `emitSpills`）四个调用点；
-  `FrameSignature.assertMatches` 在 spawn 展开后用同一个查询复验 off-frame 值。
-* **一套 segment 语义**：`availabilityPoint`（定义在挂起点上从续点起活）、`own_suspend_bit`
-  （自己那次挂起不算）、`cut_rows`（绕回定义的路径不送旧值）。
+* **一条判据**：定义侧是 `classifySuspendCrossing`，读/读侧是 `classifyReadToRead`。`local`
+  （`Flow.noteCrossesSuspend`）、`z_inst`（`zInstResultReadsStayInSegment`）、`container`
+  （`valueContainerReadsStayInSegment`；无投递时退 `isSameSegment`，走读/读侧）、`spill`
+  （`analyzeSpills` / `emitSpills`）四个调用点；`FrameSignature.assertMatches` 在 spawn 展开后
+  用同一个定义侧查询复验 off-frame 值。
+* **一套 segment 语义，两侧各自的起算规则**：定义侧 `availabilityPoint`（定义在挂起点上从续点
+  起活）、`own_suspend_bit`（自己那次挂起不算）、`cut_rows`（绕回定义的路径不送旧值）；读/读侧
+  从读本身起算，不剪回边、不扣自身 suspend bit（读不产生新值）。
 * **一个审计**：`assertLocalPlacements`（栈籍局部的最终体复验）。
 
 `docs/maintenance.md` §1.3 与旧讨论档里“五条路径共用一条判据”在**分类器**这一层成立；

@@ -16,24 +16,6 @@
 `.alloc` 地址流各自只有一个入口；`dominatorIntervals` 是发射后验证器，不是第二套放置判据；
 pre-plan body 扫描器的 reach 同步归 `docs/maintenance.md` §1.2.2。这几项不单独立项。
 
-### 挂起点单节点模型把 use 侧按 post-suspend 算
-
-**症状**：`availabilityPoint` 只把 def 侧移到续点；use 侧仍把挂起点本身当成“挂起之后”。
-`v = ...; zcall f(v);` 中 `v` 在 zcall 操作数上的读会被判跨挂起，多拿一个 spill slot。
-循环里读同一个 zcall 的操作数时又不能用“扣掉自身序号”修，因为回边仍会把读带到下一轮的
-挂起之后。
-
-**机理**：`SuspensionGraph` 把挂起点建成一个节点，def 与 use 共用同一节点语义；这是有意的
-over-approximation，不是错值方向。
-
-**修法**：把挂起点拆成 pre-suspend / post-resume 两个节点（操作数读落 pre，结果定义落 post，
-pre→post 标跨挂起），或至少在 `SuspendCrossing` 文档里写明 use 侧按 post 算的契约。
-
-**验收**：`zcall` 操作数读在同 segment 时不进 frame；循环携带形状仍被识别为 `back_edge`；
-现有 `SuspendCrossingFixture` 五条边界不变。
-
-**参考**：`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §3.2、§8。
-
 ### 直投 store 的目的地只认「帧 `alloc`」与「interned 常量」两种形状
 
 **症状**：`storeDestinationSurvivesResume` 放行两种目的地——帧提升的 `alloc`（`rewriteStorage`
@@ -68,90 +50,27 @@ continuation。`rewriteStorage` 跑在 `SlotLayout.init` **之后**，所以那�
 **参考**：`docs/maintenance.md` §1.2.8（形参 load 的放置四态）；
 `storeDestinationSurvivesResume` 的注释（为什么现在是这两种形状）。
 
-以下条目来自 2026-11-13 的 placement 家族只读调研：五条按需提升路径共用一条判据，
-但只有 `alloc` 一条有带类型的答案（`LocalAddress.Placement`）。逐面差异、行号与整理边界见
-`docs/discussions/2026-11-13-placement-family-ownership.md`。
-
-### placement 家族：三步整理与两条收尾已落地，无剩余
-
-**原症状**：`zcall` 结果、value container、`@yield` resume 值、SSA spill 四条的“放到哪”没有一个
-所有者的答案 —— 各自是两张表的 `contains`/`get` 组合，`direct` 没有名字，`reportPlacementCounts`
-因此成了这五类放置的唯一权威表达（约两百行手写字节和，改一条规则要同时改那里的分支）。
-`SlotLayout.init` 的四个决策段是匿名块，只有 alloc 那段是 `switch (decidePlacement)`。
-`live-across-suspend: kind=` 有四个生产者各自手写同一个 `back_edge` 条件。
-
-**已落地（`233c8e1b`）**：
-
-* `Placement`（`direct` / `stack` / `frame`）+ `Placed`（按它索引一个事件的三个 tally）+
-  `PlacementTally.add`。六个事件同形同类型；聚合按枚举全枚举求和，帧那一半有两个独立读数并新增
-  断言把“两者相等”变成检查。
-* `ValuePlacementDecision`（`callResult` / `valueContainer` / `resumeValue`）各返回一个
-  `ValuePlacement`，`SlotLayout.init` 从“两张表的组合”变成 `switch` 一个答案。决策函数只读表、不写表：
-  答案由调用方记到那条路径自己的表里。
-* `liveAcrossSuspend` + 闭集 `LiveAcrossSuspendKind`，四个生产者收敛成一处；返回值就是“是否跨越”
-  这一个布尔（`unknown` 也算跨越），reporter 不再把 `SuspendCrossing` 交给调用方去各自解释。
-
-**验收**：全语料 674 例在六个 `*-placement`、`live-across-suspend`、`frame-bytes`、
-`frame-padding` 上逐字段 Δ0。后两行是第 2 步的判据：决策对象一旦改动 append 顺序，即便计数仍
-加得通，字段偏移也会变。
-
-**原先在账的两条，现已关闭**：
-
-1. ~~**零宽四条形状四种写法，理由分散**~~ —— **重新定性：它们不是同一个概念，不需要集中说明**。
-   四条规则共享的只有“类型没有运行期位”这个属性，处置不同的原因是**四个不同机制各自排除了零宽
-   值**，不是一个决策的四种写法：
-
-   | 种类 | 处置 | 排除发生在哪里 |
-   |---|---|---|
-   | `alloc` 局部 | **仍占槽** | 不排除 —— 地址本身是值，`@intFromPtr(&x)` 要跨挂起稳定 |
-   | `zcall` / `@yield` | 登记 `zero_width_*`，走 `placeZeroWidthReads` | 收集时分类（发射侧还要问同一问题） |
-   | 容器 | 不占槽，不收集 | `hasRuntimeBits` 过滤 |
-   | spill | 不进 `slot_of` | `analyzeSpills` 的计数已排除，`emitSpills` 再跳一次 |
-
-   想给“为什么不同”写一处集中说明时，能写出来的只有“零宽不需要存储”——那句话对 `alloc` 那条
-   恰恰是错的，对其余三条也不足以解释机制。所以本条的正确处置不是加载体，而是**承认这是四个独立
-   决策**，各自注释保留自己的理由。
-
-   **其中 spill 那条不是“形状罕见”，而是不可达**（已核，`tests/spill-zerowidth-no-reader.zig`
-   钉住）：`Sema.resolveValue` 对任何“只有一个可能值”的类型直接返回那个值，所以零宽操作数的每个
-   运行期消费者都在 body 构建时就被折叠掉，定义到达 `analyzeSpills` 时**没有任何 user**。没有
-   user ⇒ `crossesSuspend` 从不被问 ⇒ `needs_slot` 恒假 ⇒ 零宽定义永远不进 `SpillPlan.defs`。
-   `emitSpills` 的零宽分支因此不是“语料里没出现”，而是**进不去**。处置是把不变量写成**准入处的
-   always-on 断言**：`analyzeSpills` 在 `defs.append` 之前断言该定义有运行期位，`emitSpills` 的零宽
-   分支与 `ZeroWidthOrigin.spill` 随之删除，`SlotLayout` 也不再为零宽定义留“无槽”出口。验证方式是
-   在原分支处插硬 `abortCompilation` 后跑全语料 688 例全部通过——那条路从未被执行过。
-
-2. ~~**`ReadShape` 的五个成员是第三份平行清单**~~ —— **已落地**（`3bc669c8`）。`ReadShape` 的
-   五个成员里，`call_result_reads` 与 `yield_reads` **在类型上**就到不了它们命名的那条失败分支
-   —— 两个调用点的 `slot_ptr` 声明为 `Air.Inst.Index`（非 optional），所以
-   `placeReads` 的 `slot_ptr == null` 分支对它们不可达。这个结论来自读调用点，与语料无关。
-   现在 `ReadDelivery` 用 union 表达“有槽 / 无槽”，`ZeroWidthOrigin` 只保留两个能到达的 origin。
-   无生产者的枚举成员与 `FrameSlotSource.loop_switch` 是同一个缺陷形状。
-
-**参考**：`docs/discussions/2026-11-13-placement-family-ownership.md` §3–§4；
-`docs/discussions/2026-11-04-placement-family.md`（家族分类与计数等式）；
-`docs/discussions/2026-11-09-cfg-reachability-placement.md` §4（判据）；
-`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §6.3。
-
 ## 2. 当前水线（唯一基准）
 
-指纹 `d0348c40ec5b029bea0d36ca715ccc627f77911192484c533212d8e9c736d35d`
+指纹 `caddf8bbaa70a0774d2e04fdc9b4066475da2dd97ee45d42d777eb9a7ea5a905`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m39s）；`./work/run-tests.sh`
-Debug **688/688 PASS**（批量 unit）；`./work/run-unit.sh z_lowering` **37/37**；
-`./work/run-reject.sh` **100/100 REJECT**；`./work/gates.sh` **43/43 pass / 0 red / 0 skip**
-（其中 6 道读文档的门在文档定稿后再跑一遍）；`tests-bug/` 空。
-ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**，不隐含通过；`./work/run-probe.sh`
-同样未在本指纹复跑——重建后工作区源码又被写入了别处的改动，stale 守卫拒绝出读数（上次
-**11/12** 的读数属于上一个指纹，唯一 CRASH 仍是 `tests-probe/void-switch-plain.zig` 这个登记的
-对照）；全量 `run-unit.sh` 也未
-重跑，只跑了改动面所在的 `z_lowering` 过滤器。
+本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m36s）；
+`./work/run-unit.sh z_lowering` **41/41**；`./work/run-tests.sh zcall-operand-read-direct`
+**1/1 PASS**；`./work/run-tests.sh value-container loop-carried local-derived-address`
+**7/7 PASS**；`check-placement-reach.py` 与 `check-local-address-reach.py` 单跑通过（新 pin
+`zcall-operand-read-direct: direct=3 frame=0`；直投 store 六例读数不变）；四道文档门
+（section-map / source-doc-refs / spec-refs / glossary）单跑通过。上一个全量水线 `18ddd24b…`
+的 688/688、89/89、100/100、11/12 覆盖同一份分类器代码；本指纹相对它只多出测试、测试注释与
+文档（新增 case 单独 PASS），按纪律不把这些读数搬过来。全量矩阵、拒绝、探针与 `gates.sh` 汇总
+未在本指纹复跑；上面的门是单脚本运行，不是全门汇总。
+
+ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**，不隐含通过。
 
 本指纹上的两个钉子把直投 store 的准入从两侧钉住：`tests/zcall-store-delivery-global-target.zig`
 （interned 常量地址 ⇒ `direct=1`）与 `…-threadlocal-target.zig`（`threadlocal` ⇒ `direct=0 stack=1`），
-精确计数在 `check-placement-reach.py`；两者的 cancel 相位（常量地址保留 42、槽目标保持 0）钉住取消
-不改变已发生的写；读数、反向验证与帧字节 Δ0 见 `perf-baseline.md` §2.26。
+精确计数以 `check-placement-reach.py` 为准，本次单跑通过；帧字节读数未在本指纹重新采集，
+`perf-baseline.md` §2.26 的读数属于上一个水线。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），
 不拿旧指纹对账。更早的水线与每轮读数在 git 历史里。

@@ -193,34 +193,25 @@ shape。
   yield 切环/zcall 不切、drive root 集合（`:7400-7567`）。这些测试质量高于多数生产编译器 pass
   的单元测试。
 
-### 3.2 挂起点只有“一个节点”：def 侧有续点，use 侧没有
+### 3.2 挂起点只有一个节点：两侧由种子区分
 
-这是最明显的精度缺口：
+挂起点在 `SuspensionGraph` 里是一个节点，但它的两侧不是同一套种子：
 
-- `availabilityPoint(def_node)` 只调整了定义侧；use 侧仍然把挂起点本身当成“挂起之后”。
-- 因此 `v = ...; zcall f(v);` 中 `v` 在 zcall 操作数上的读（发生在挂起之前）会被判成跨挂起，
-  多拿一个 spill slot。
-- 这不是安全问题，但在 coroutine-heavy 代码里会系统性地多付帧字节。
+- def 侧：`availabilityPoint` 把 `zcall`/`@yield` 的结果移到 continuation；
+  `classifySuspendCrossing` 再用 `own_suspend_bit` 扣掉交付该值的那次挂起。
+- use 侧：`ensureScratch` 的 `cut_rows` 从 **continuation** 播种，不在挂起点播种。因此
+  `v = ...; zcall f(v);` 中 `v` 在 zcall 操作数上的读（节点就是挂起点 S）在直线代码里得到
+  `.none`，不进 frame；`tests/zcall-operand-read-direct.zig` 的 `register-value-placement`
+  精确计数钉住这一判决。
+- 循环里读同一个 zcall 的操作数时，回边把 continuation 带回 S，`cut_rows[S]` 含 S 的 bit，
+  得到 `.back_edge`，这正是真实的 loop-carried crossing，进 frame 是对的。
 
-更严重的是：**不能简单地把 use 侧的自身序号扣掉**。例如循环里读同一个 zcall 的操作数：
+所以“use 侧按 post-suspend 算”是误读：读仍在挂起之前，`cut_rows` 的播种点就是这件事的实现。
+拆成 pre/post 两个节点是另一种结构表达（操作数读落 pre、结果定义落 post、pre→post 标跨挂起），
+它不改变上述判决；当前没有第二个分析需要 per-side 节点，因此不拆。
 
-```zig
-while (...) {
-    zcall f(v); // 操作数读在挂起之前
-}
-```
-
-读在挂起之前，但上一轮的挂起仍然把它带到下一轮；简单扣掉会漏掉真实的 loop-carried crossing。
-正确模型是把挂起点拆成 **pre-suspend 节点**和 **post-resume 节点**：
-
-- 操作数读落在 pre；
-- 结果定义落在 post；
-- 挂起边 `pre -> post` 标成“跨挂起”；
-- 回边仍然可以把 post 带回 pre，于是 loop-carried crossing 自然可见。
-
-LLVM/GCC 处理 call/coroutine intrinsic 时就是这种 before/after 点模型。当前实现选择了一刀切的
-保守侧，逻辑上自洽，但应该在注释和 `SuspendCrossing` 文档里写清“use 在挂起点上按 post 侧算，
-是有意的 over-approximation”，而不是让读者以为 `none` 是精确的“读写同段”。
+实际存在的读/读缺陷是 `isSameSegment` 复用了定义侧分类器，把挂起点上的读移到 continuation
+（§3.4）。那里的修复是独立的读/读查询，不是节点拆分。
 
 ### 3.3 `driveRootSet` / `cycleContainer` 是支配关系的代理，不是支配树
 
@@ -241,18 +232,24 @@ reader 的路径会经过循环头，因此放在 container 的 load 其实会�
 这是一个真实的前后依赖约束，不是实现偷懒。建议把 `dominatorIntervals` 抽成共享设施，在“从
 body tree + plan 标签构造的 block CFG”上复用；至少不要让两套“支配”判断长期分家。
 
-### 3.4 `isSameSegment` 回答的是一段执行能否同时装下两条指令
+### 3.4 `isSameSegment` 的两侧都是读
 
-`isSameSegment`（`:7237`）的实现是：
+`isSameSegment` 的实现是：
 
 ```zig
-return self.classifySuspendCrossing(pos_of, a, b) == .none or
-    self.classifySuspendCrossing(pos_of, b, a) == .none;
+return self.classifyReadToRead(pos_of, a, b) == .none or
+    self.classifyReadToRead(pos_of, b, a) == .none;
 ```
 
-它是 `classifySuspendCrossing` 的双向析取：只要求**某个方向**的答案是 `.none`。这个名字把两件事
-一次说清：返回 `true` 意味着两条指令能落在同一个 segment，返回 `false` 意味着没有任何执行能让
-它们同段。
+它是读/读查询的双向析取：只要求**某个方向**没有一条跨挂起的路径。两侧都是读，所以起点就是读
+本身：不把挂起点上的读移到 continuation，不剪绕回该读的路径，也不扣它自己的 suspend bit。读
+不产生新值；回边把它带到下一轮时，那次挂起仍然把两次执行分在两个 segment 里。返回 `true` 意味着
+两条指令能落在同一个 segment，返回 `false` 意味着两个方向都存在跨挂起的路径。
+
+定义侧的 `classifySuspendCrossing` 不能直接拿来问读/读：它把第一个参数当定义，`availabilityPoint`
+会把挂起点上的读移到 continuation，`own_suspend_bit` 又会把该挂起从交集里扣掉。那两步对“值在
+哪里产生”成立，对“两条读能否同段”不成立；复用会把 pre-suspend 的读和 post-resume 的读判成
+同一段。
 
 旧名 `crossesSuspendBothWays` 有两个毛病。一是 `BothWays` 读起来像“两个方向都跨”，而实现要求的
 是“两个方向**里有一个**同段”，读者会把布尔极性读反。二是函数关于 `(a, b)` 对称（两个方向的
@@ -264,11 +261,12 @@ return self.classifySuspendCrossing(pos_of, a, b) == .none or
 肯定式让调用点就是一条规则：`if (!isSameSegment(...)) return false;` —— 每个后续读必须与首个
 读同段。谓词用 `is*`（§8.2 已在清单里），不用新增条目。
 
-两个方向都不能省，但理由不是当前语料上的读数：在 678 个用例上给这个分支加计数后发现，每一
-对读的判决都是 `false`，也就是说 `true` 路径**目前没有语料覆盖**；分别只留 `a->b`、只留
+两个方向都不能省，但理由不是当前语料上的读数：一对读可能只在回边方向同段，另一个方向被挂起
+分隔；只留 `a->b` 会拒绝这种反向布局（精度损失）。只留一个方向不会把分隔的读误判成同段——读/读
+查询在方向内是保守的；代价是漏掉反向同段的读。在该水线的 678 个用例上给这个分支加计数后发现，
+每一对读的判决都是 `false`，也就是说 `true` 路径**目前没有语料覆盖**；分别只留 `a->b`、只留
 `b->a` 重建门，全语料 `local-address-reach` 的 `total`／`stack`／`frame` 一字未动。所以这是
-契约要求的方向，不是语料要求的方向。只留 `a->b` 会拒绝一部分真能同段的读（精度损失）；
-只留 `b->a` 则相反，会把被挂起点分隔的一对读当成同段，把栈槽交给一个已经结束的 segment。
+契约要求的方向，不是语料要求的方向。
 
 这段“语料观测不到差别”要写在这里，因为它正是后来人删掉一半的理由：一个没有用例区分、也没
 有注释说明为何必须双向的分支，看起来就是可以简化的冗余。

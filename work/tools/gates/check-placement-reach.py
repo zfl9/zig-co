@@ -44,6 +44,10 @@ a reissued stack alloca may still hold the bytes an earlier drive wrote, so a mi
 back correctly. The count line is the observable, and each pin is a minimal shape whose counts change
 only when the rule or the test does.
 
+`tests/zcall-operand-read-direct.zig` pins the register-value placement for a value read only as a
+`zcall` operand: the read happens before the suspension, so the value must stay direct and the frame
+count must stay zero. A spill here still runs correctly for this shape; only the count line shows it.
+
 Blind spots, by construction:
   * the gate proves a placement is reachable, not that it is chosen whenever it applies, so a rule
     that kept one slot on the stack placement while sending every other one to the frame would pass;
@@ -80,6 +84,7 @@ CASES = (
     "switch-continue-resume-value-operand",
     "switch-continue-resume-value-operand-cross-suspend",
     "zcall-try-after-later-call",
+    "zcall-operand-read-direct",
     "zcall-store-delivery-prologue-stable",
     "zcall-store-delivery-param-target",
     "zcall-store-delivery-derived-index",
@@ -98,6 +103,7 @@ CALL_RESULT_LINE = re.compile(
 )
 CONTAINER_LINE = re.compile(r"value-container-placement: total=\d+ stack=(\d+) frame=(\d+)")
 RESUME_VALUE_LINE = re.compile(r"resume-value-placement: total=\d+ direct=(\d+) frame=(\d+)")
+REGISTER_VALUE_LINE = re.compile(r"register-value-placement: total=\d+ direct=(\d+) frame=(\d+)")
 LOOP_SWITCH_LINE = re.compile(
     r"loop-switch-placement: total=(\d+) stack=(\d+) frame=(\d+)"
     r" stack_bytes=(\d+) frame_bytes=(\d+)"
@@ -117,6 +123,10 @@ EXACT_SHAPES = (
      {"direct": 1, "frame": 1}),
     ("zcall-try-after-later-call", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 0, "frame": 1}),
+    # The callee `idx` contributes one direct definition and the caller `operand_read` two; the
+    # operand read is the one this pin is about, and it must not add a frame slot.
+    ("zcall-operand-read-direct", REGISTER_VALUE_LINE, ("direct", "frame"),
+     {"direct": 3, "frame": 0}),
     # A store delivery is `direct` only when the destination survives the resume, and the count line
     # is the only observable that separates the two answers: every one of these cases stores the same
     # value through a same-typed pointer, so a rule that admitted them all -- or refused them all --

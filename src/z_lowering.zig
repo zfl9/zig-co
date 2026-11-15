@@ -7069,8 +7069,9 @@ const LiveAcrossSuspendKind = enum {
 ///
 /// This is the placement family's entry point, not a general graph query. The event is part of the
 /// measurement of why a value left the stack, so a consumer that is not placing a value -- the
-/// `assertLocalPlacements` audit, the `isSameSegment` comparison -- asks `crossesSuspend` instead;
-/// recording the event there would count one decision twice.
+/// `assertLocalPlacements` audit -- asks `crossesSuspend` instead; the read-to-read comparison asks
+/// `classifyReadToRead`, because a read is not a definition and is not shifted to the continuation.
+/// Recording the event in either place would count one decision twice.
 fn liveAcrossSuspend(
     graph: *SuspensionGraph,
     pos_of: *const InstTable,
@@ -7096,6 +7097,11 @@ fn liveAcrossSuspend(
 /// stack. `forward` and `back_edge` name the direction in emission order, and `back_edge` is the
 /// shape `live-across-suspend` records. `unknown` is the conservative answer for a question the graph
 /// cannot answer, and it counts as a crossing.
+///
+/// A suspend point is one node shared by its two sides, and the sides are seeded differently: a
+/// definition there becomes available at the continuation (`availabilityPoint`), while a read there
+/// executes before the suspension. `classifySuspendCrossing` asks the definition form;
+/// `classifyReadToRead` asks between two reads.
 const SuspendCrossing = enum {
     /// No suspend point lies on any path from the definition to the read: one segment holds both, and
     /// the storage keeps its stack home. A single arm that crosses a suspend point is enough to deny
@@ -7190,14 +7196,18 @@ const SuspensionGraph = struct {
     query_seen: []u32 = &.{},
     query_stack: []u32 = &.{},
     query_generation: u32 = 0,
-    /// Scratch for the one definition `scratch_def` names, rebuilt when the query moves to another
-    /// definition: the nodes reachable from its live range, the resume-reach rows with the paths
-    /// that come back through it cut, and the worklist flags of that propagation. All are
-    /// per-definition state, and a placement decision asks about every read of one definition.
+    /// Scratch for the query whose live range starts at `scratch_start_node`, rebuilt when that
+    /// start or the cut node changes: the nodes reachable from the range, the resume-reach rows
+    /// with the paths that come back through the anchor definition cut, and the worklist flags of
+    /// that propagation. A placement decision asks about every read of one definition, so the
+    /// definition form reuses this scratch across those reads.
     reach: []u64 = &.{},
     cut_rows: []u64 = &.{},
     cut_queued: []bool = &.{},
-    scratch_def: u32 = no_node,
+    scratch_start_node: u32 = no_node,
+    /// The anchor definition whose re-execution begins a new value. `no_node` when the anchor is a
+    /// read: re-executing a read does not produce a fresh value, so no path is cut.
+    scratch_cut_node: u32 = no_node,
 
     fn deinit(self: *SuspensionGraph) void {
         const gpa = self.gpa;
@@ -7307,11 +7317,13 @@ const SuspensionGraph = struct {
     /// no body lists cannot be answered, and the answer is then a crossing: the conservative side
     /// costs frame bytes, while a missed crossing is a read of storage the suspension destroyed.
     ///
-    /// The direction is the answer here. A caller that only asks whether the two sides are separated
-    /// asks `crossesSuspend`, and one that is a placement path and has to record the event asks
-    /// `liveAcrossSuspend`; both narrow this answer and neither adds a question of its own, which is
-    /// why the classification is written once, here. Reaching for this function directly means the
-    /// direction is what the caller needs; outside the unit tests, only the reporter does.
+    /// The first argument is the definition side. A read at a suspend point is not a definition and
+    /// is not shifted to the continuation; `classifyReadToRead` is the form that asks between two
+    /// reads. The direction is the answer here. A caller that only asks whether the two sides are
+    /// separated asks `crossesSuspend`, and one that is a placement path and has to record the event
+    /// asks `liveAcrossSuspend`; both narrow this answer and neither adds a question of its own,
+    /// which is why the classification is written once, here. Reaching for this function directly
+    /// means the direction is what the caller needs; outside the unit tests, only the reporter does.
     fn classifySuspendCrossing(
         self: *SuspensionGraph,
         pos_of: *const InstTable,
@@ -7321,9 +7333,38 @@ const SuspensionGraph = struct {
         const def_node = pos_of.get(def) orelse return .unknown;
         const use_node = pos_of.get(use) orelse return .unknown;
         const start = self.availabilityPoint(def_node) orelse return .unknown;
-        self.ensureScratch(def_node);
+        return self.classifyFromStart(start, def_node, self.suspend_bit[def_node], use_node);
+    }
+
+    /// The read-to-read form: both sides are reads, so the live range starts where the anchor
+    /// stands and no path back through it is cut. A read does not produce a fresh value; a loop
+    /// that carries it past a suspension therefore makes its next execution a later segment, and
+    /// the suspension still separates the two executions even when the instruction is the same.
+    fn classifyReadToRead(
+        self: *SuspensionGraph,
+        pos_of: *const InstTable,
+        a: Air.Inst.Index,
+        b: Air.Inst.Index,
+    ) SuspendCrossing {
+        const a_node = pos_of.get(a) orelse return .unknown;
+        const b_node = pos_of.get(b) orelse return .unknown;
+        return self.classifyFromStart(a_node, no_node, no_node, b_node);
+    }
+
+    /// The shared classifier. `start` is the first node of the anchor's live range, `cut_node` the
+    /// definition whose re-execution begins a new value (`no_node` for a read anchor), and
+    /// `own_suspend_bit` the suspension that delivers the anchor (`no_node` for a read, whose own
+    /// suspension still separates a later execution from the read).
+    fn classifyFromStart(
+        self: *SuspensionGraph,
+        start: u32,
+        cut_node: u32,
+        own_suspend_bit: u32,
+        use_node: u32,
+    ) SuspendCrossing {
+        self.ensureScratch(start, cut_node);
         if (!isBitSet(self.reach, use_node)) {
-            // No segment of the definition reaches this read at all: it sits in a body entered from
+            // No segment of the anchor reaches this read at all: it sits in a body entered from
             // elsewhere (a cleanup body is entered from the cancel arm, from no ordinary instruction).
             // The read executes in the cancel drive, after the owning call site suspended, so placement
             // keeps the value in the frame; it sees the state that call site paused on (the latest
@@ -7337,12 +7378,12 @@ const SuspensionGraph = struct {
         var crossing: SuspendCrossing = .none;
         const reached = rowOf(self.can_reach_suspend, self.row_words, start);
         const arrived = rowOf(self.cut_rows, self.row_words, use_node);
-        const own_suspend_bit = self.suspend_bit[def_node];
         for (reached, arrived, 0..) |left, right, word| {
             var both = left & right;
-            // The definition's own suspend point: a value a `zcall` or `@yield` delivers does not have
+            // The anchor's own suspend point: a value a `zcall` or `@yield` delivers does not have
             // to survive the suspension that delivered it, so that bit never counts, however many
-            // paths lead back to the point.
+            // paths lead back to the point. A read anchor passes `no_node` here: its own suspension
+            // is exactly what separates a later execution of the read.
             if (own_suspend_bit != no_node and own_suspend_bit / 64 == word) {
                 both &= ~(@as(u64, 1) << @intCast(own_suspend_bit % 64));
             }
@@ -7361,10 +7402,11 @@ const SuspensionGraph = struct {
     /// not execute with the value, so the definition needs a frame slot.
     ///
     /// This is the pure form of the question: no event, no placement decision, `unknown` counted as a
-    /// crossing. It serves the consumers that must stay silent -- the audit in `assertLocalPlacements`,
-    /// the symmetric segment query `isSameSegment`, and the spill admission in `analyzeSpills`. A
-    /// placement path asks `liveAcrossSuspend` instead: the same question, plus the record of why the
-    /// value left the stack.
+    /// crossing. It serves the consumers that must stay silent -- the audit in `assertLocalPlacements`
+    /// and the spill admission in `analyzeSpills`. A placement path asks `liveAcrossSuspend` instead:
+    /// the same question, plus the record of why the value left the stack. The read-to-read comparison
+    /// has its own form (`classifyReadToRead`); a read is not a definition and must not be shifted to
+    /// the continuation.
     fn crossesSuspend(
         self: *SuspensionGraph,
         pos_of: *const InstTable,
@@ -7374,19 +7416,18 @@ const SuspensionGraph = struct {
         return self.classifySuspendCrossing(pos_of, def, use) != .none;
     }
 
-    /// Whether one segment holds both instructions: whether some execution runs `a` and `b` with no
-    /// suspend point between them. Neither side is a definition -- nothing here re-establishes a value
-    /// by running again -- so no direction gets the exemption `classifySuspendCrossing` gives a
-    /// definition's own suspend point, and the relation is symmetric.
+    /// Whether one segment can hold both reads: whether at least one of the two directions has no
+    /// suspension on any path between the two sides. Both directions are asked because the pair is
+    /// laid down once while execution can reach it from either flow order: an ordinary layout
+    /// answers `a` to `b`, while a pair the loop carries backwards answers `b` to `a`. The relation
+    /// is symmetric in its answer; the two calls are the two orders, not two questions.
     ///
-    /// Neither direction answers it alone. The classifier reports `.none` exactly when no suspend point
-    /// lies on any path from one side to the other, and a segment is a set of instructions reachable
-    /// from each other along any execution -- so a pair one segment holds need only satisfy one
-    /// direction, and which one depends on how execution flows between them: an ordinary layout
-    /// answers `a` to `b`, while a pair the loop carries backwards answers `b` to `a`. The backward
-    /// direction is also the one that has to survive the reachability fallback: an instruction laid
-    /// down before the other side is outside its forward reach set, and that fallback counts as a
-    /// crossing.
+    /// Neither side is a definition. A read at a suspend point stays on the near side of it, so the
+    /// query starts at the read itself, cuts no path back through it, and does not subtract its own
+    /// suspend bit. That is what separates this query from `classifySuspendCrossing`; reusing the
+    /// definition form here shifts the read to the continuation and can call a pre-suspend read and
+    /// a post-resume read one segment. `unknown` counts as a crossing, so both sides unknown answers
+    /// `false`.
     ///
     /// Short-circuit order: the `a`-to-`b` direction is asked first, and the reverse only when it
     /// crosses.
@@ -7396,34 +7437,38 @@ const SuspensionGraph = struct {
         a: Air.Inst.Index,
         b: Air.Inst.Index,
     ) bool {
-        return !self.crossesSuspend(pos_of, a, b) or !self.crossesSuspend(pos_of, b, a);
+        return self.classifyReadToRead(pos_of, a, b) == .none or
+            self.classifyReadToRead(pos_of, b, a) == .none;
     }
 
-    /// The node a live range starting at `node` becomes available at: a suspend point delivers its
-    /// value only after the resume, so the first instruction of the new segment is where its storage
-    /// first holds the value. `null` when that suspend point has no continuation the emitter wrote,
-    /// which is the second way `unknown` arises.
+    /// The node a definition's live range becomes available at: a suspend point delivers its value
+    /// only after the resume, so the first instruction of the new segment is where its storage first
+    /// holds the value. `null` when that suspend point has no continuation the emitter wrote, which
+    /// is the second way `unknown` arises.
+    ///
+    /// A read at the same suspend point is not shifted: it executes before the suspension, and the
+    /// read-to-read query starts where the read stands.
     fn availabilityPoint(self: *const SuspensionGraph, node: u32) ?u32 {
         if (self.suspend_bit[node] == no_node) return node;
         const continuation = self.resume_of[node];
         return if (continuation == no_node) null else continuation;
     }
 
-    /// Build the two per-definition sets `classifySuspendCrossing` asks for.
-    fn ensureScratch(self: *SuspensionGraph, def_node: u32) void {
-        if (self.scratch_def == def_node) return;
-        self.scratch_def = def_node;
+    /// Build the two per-query sets `classifyFromStart` asks for. `start_node` is the first node of
+    /// the live range, and `cut_node` the definition whose re-execution begins a new value;
+    /// `no_node` means the anchor is a read, so no path is cut.
+    fn ensureScratch(self: *SuspensionGraph, start_node: u32, cut_node: u32) void {
+        if (self.scratch_start_node == start_node and self.scratch_cut_node == cut_node) return;
+        self.scratch_start_node = start_node;
+        self.scratch_cut_node = cut_node;
         @memset(self.reach, 0);
         @memset(self.cut_rows, 0);
         @memset(self.cut_queued, false);
-        // A suspend point whose continuation the emitter never wrote has no segment after it; nothing
-        // is reachable from it and no resume row can be seeded, which leaves every read separated.
-        const start = self.availabilityPoint(def_node) orelse return;
-        // Forward reachability from the definition is a plain DFS: a node's answer does not depend on
-        // the path that reached it, and marking on push visits every node once.
-        setBit(self.reach, start);
+        // Forward reachability from the start is a plain DFS: a node's answer does not depend on the
+        // path that reached it, and marking on push visits every node once.
+        setBit(self.reach, start_node);
         var stack_len: usize = 0;
-        self.query_stack[stack_len] = start;
+        self.query_stack[stack_len] = start_node;
         stack_len += 1;
         while (stack_len > 0) {
             stack_len -= 1;
@@ -7436,12 +7481,14 @@ const SuspensionGraph = struct {
             }
         }
         // The resume rows the read is asked against, with the paths that come back around through the
-        // definition cut: a definition inside a loop executes again on the next iteration and produces
-        // a fresh value, so a read the loop reaches by executing the definition again reads that new
-        // one. Without the cut, `load; add_safe` with a suspend later in the same loop body reports a
-        // crossing no execution can take. The rows are a set-union dataflow, so a worklist hands a
-        // grown row to its successors instead of paying a full node scan per round; `cut_queued`
-        // keeps a growing row from being pushed once per predecessor.
+        // anchor definition cut: a definition inside a loop executes again on the next iteration and
+        // produces a fresh value, so a read the loop reaches by executing the definition again reads
+        // that new one. Without the cut, `load; add_safe` with a suspend later in the same loop body
+        // reports a crossing no execution can take. A read anchor has no such fresh value: `cut_node`
+        // is `no_node`, so the loop's suspension stays on the path and the next execution of the read
+        // is a later segment. The rows are a set-union dataflow, so a worklist hands a grown row to
+        // its successors instead of paying a full node scan per round; `cut_queued` keeps a growing
+        // row from being pushed once per predecessor.
         stack_len = 0;
         for (self.suspend_nodes) |node| {
             if (node == no_node) continue;
@@ -7452,7 +7499,7 @@ const SuspensionGraph = struct {
             // A definition that is itself the first instruction of the resumed segment is produced by
             // that resume, so it does not cross it; seeding there would hand its bit to every
             // successor.
-            if (continuation == def_node) continue;
+            if (continuation == cut_node) continue;
             setSuspendBit(rowOf(self.cut_rows, self.row_words, continuation), suspend_bit);
             if (self.cut_queued[continuation]) continue;
             self.cut_queued[continuation] = true;
@@ -7465,7 +7512,7 @@ const SuspensionGraph = struct {
             self.cut_queued[node] = false;
             const row = rowOf(self.cut_rows, self.row_words, node);
             for (self.successors(node)) |successor| {
-                if (successor == def_node) continue;
+                if (successor == cut_node) continue;
                 if (!unionRow(rowOf(self.cut_rows, self.row_words, successor), row)) continue;
                 if (self.cut_queued[successor]) continue;
                 self.cut_queued[successor] = true;
@@ -7667,6 +7714,91 @@ test "the resume sweep cuts the path that re-executes the definition" {
     );
 }
 
+test "a read at a suspend point stays in the segment before it" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 suspend -> 2 continuation. The operand read at 1 executes before the suspension;
+    // the value the suspension delivers is the one whose range starts at 2.
+    const edges = [_]u32{ 1, 2 };
+    const offsets = [_]u32{ 0, 1, 2, 2 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    try std.testing.expectEqual(
+        SuspendCrossing.none,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+    );
+    try std.testing.expectEqual(
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(2)),
+    );
+}
+
+test "a loop carries a suspend-point read past its own suspension" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 suspend -> 2 continuation -> 3 back-edge read -> 1. The read at 1 runs again after
+    // the suspension on the next iteration, so the definition reaches it across the back edge.
+    const edges = [_]u32{ 1, 2, 3, 1 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    try std.testing.expectEqual(
+        SuspendCrossing.back_edge,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+    );
+}
+
+test "a read at a suspend point is not in its continuation's segment" {
+    const gpa = std.testing.allocator;
+    // 0 prior read -> 1 read at the suspend point -> 2 continuation -> 3 read after the resume.
+    const edges = [_]u32{ 1, 2, 3 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    // The read-to-read form starts at the read itself. The definition-side form answers a value's
+    // live range: it shifts node 1 to its continuation and would call this pair same-segment.
+    try std.testing.expect(!fixture.graph.isSameSegment(
+        &fixture.pos_of,
+        @enumFromInt(1),
+        @enumFromInt(3),
+    ));
+    // The same read against itself is one instruction in one segment.
+    try std.testing.expect(fixture.graph.isSameSegment(
+        &fixture.pos_of,
+        @enumFromInt(1),
+        @enumFromInt(1),
+    ));
+    // A prior read and a read after the resume are separated as well.
+    try std.testing.expect(!fixture.graph.isSameSegment(
+        &fixture.pos_of,
+        @enumFromInt(0),
+        @enumFromInt(3),
+    ));
+}
+
+test "a loop keeps a suspend-point read out of its own segment" {
+    const gpa = std.testing.allocator;
+    // 0 prior read -> 1 read at the suspend point -> 2 continuation -> 3 back-edge read -> 1.
+    const edges = [_]u32{ 1, 2, 3, 1 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    // The back edge re-executes the read at 1 after its own suspension, so the two executions are
+    // not one segment. The definition-side form answers a value's live range and cuts the path back
+    // through its anchor; the read-to-read form must not.
+    try std.testing.expect(!fixture.graph.isSameSegment(
+        &fixture.pos_of,
+        @enumFromInt(1),
+        @enumFromInt(1),
+    ));
+}
+
 test "the same-drive cycle cuts at a yield and keeps a zcall" {
     const gpa = std.testing.allocator;
     // 0 -> 1 -> 2 -> 0, with 3 outside the cycle.
@@ -7784,6 +7916,10 @@ test "the shared closure agrees with a per-suspend-point reference on random gra
                     referenceCrossing(&fixture, def, use, &seen, &stack),
                     fixture.graph.classifySuspendCrossing(&fixture.pos_of, def, use),
                 );
+                try std.testing.expectEqual(
+                    referenceReadCrossing(&fixture, def, use, &seen, &stack),
+                    fixture.graph.classifyReadToRead(&fixture.pos_of, def, use),
+                );
             }
         }
     }
@@ -7850,6 +7986,35 @@ fn referenceCrossing(
         if (!referenceReaches(graph, start, suspend_node, null, seen, stack)) continue;
         if (!referenceReaches(graph, continuation, use_node, def_node, seen, stack)) continue;
         if (suspend_node >= use_node) return .back_edge;
+        crossing = .forward;
+    }
+    return crossing;
+}
+
+/// The read-to-read rule walked once per suspend point: no availability shift, no path cut back
+/// through the anchor, and no subtraction of the anchor's own suspension. A read at a suspend point
+/// is on its near side, and a loop that re-executes it puts the next execution on the far side.
+fn referenceReadCrossing(
+    fixture: *const SuspendCrossingFixture,
+    a: Air.Inst.Index,
+    b: Air.Inst.Index,
+    seen: []bool,
+    stack: []u32,
+) SuspendCrossing {
+    const graph = &fixture.graph;
+    const a_node = fixture.pos_of.get(a) orelse return .unknown;
+    const b_node = fixture.pos_of.get(b) orelse return .unknown;
+    if (!referenceReaches(graph, a_node, b_node, null, seen, stack)) {
+        return if (b_node <= a_node) .back_edge else .forward;
+    }
+    var crossing: SuspendCrossing = .none;
+    for (graph.suspend_nodes) |suspend_node| {
+        if (suspend_node == no_node) continue;
+        const continuation = graph.resume_of[suspend_node];
+        if (continuation == no_node) continue;
+        if (!referenceReaches(graph, a_node, suspend_node, null, seen, stack)) continue;
+        if (!referenceReaches(graph, continuation, b_node, null, seen, stack)) continue;
+        if (suspend_node >= b_node) return .back_edge;
         crossing = .forward;
     }
     return crossing;
