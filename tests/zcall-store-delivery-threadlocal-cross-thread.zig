@@ -4,7 +4,7 @@
 //
 // This is the cross-thread reading of `tests/zcall-store-delivery-threadlocal-target.zig`. The
 // destination is a `runtime_nav_ptr`, a place the delivery derives again after the continuation
-// label (`storeDestinationOrigin` answers `.rederived`), so the address the child receives belongs
+// label (`storeDestinationOrigin` answers `.rederived`), so the address the callee receives belongs
 // to the thread running that drive. Reading the source's instruction instead would freeze the first
 // drive's instantiation into the frame and write the main thread's `g` from the worker's drive, so
 // both halves are asserted: the worker's instance must hold 42 and the main thread's must stay 0.

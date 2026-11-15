@@ -17,8 +17,8 @@ zfn pick(x: u32) State {
     return @enumFromInt(x);
 }
 
-// The dispatch operand is that call site's result: the case hands the switch whatever the child
-// returned, which is what ends the loop. The child writes the loop switch's own slot -- the write the
+// The dispatch operand is that call site's result: the case hands the switch whatever the callee
+// returned, which is what ends the loop. The callee writes the loop switch's own slot -- the write the
 // dispatch would make -- so `call-result-placement` reports `direct=1` and the re-dispatch is the
 // jump alone; a safety check on the operand reads that same slot.
 zfn machine() State {

@@ -20,7 +20,7 @@ zfn child_align64() u32 {
 }
 
 // Frame alignment 8 (its local), frame size large: this frame becomes the slot's storage type, and
-// its own alignment is not enough for the child above.
+// its own alignment is not enough for the child frame above.
 zfn child_align8() u32 {
     var big: [192]u8 align(8) = [_]u8{0} ** 192;
     const b0 = @intFromPtr(&big[0]) % 8;

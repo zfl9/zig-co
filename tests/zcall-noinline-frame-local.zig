@@ -1,10 +1,10 @@
 // A compositor's loop keeps a local alive across a non-inlined zcall, and reads it back after the
-// call: `acc` is stored into the frame before the child runs and read again when the child returns,
+// call: `acc` is stored into the frame before the callee runs and read again when the callee returns,
 // so the slot is both loop-carried and live across a call.
 //
 // Two things are pinned here. Semantically, the value that crosses the call is the one the loop
 // wrote (`55` below): a resume re-enters the compositor at the continuation label and the read must
-// come from the frame slot, not from a register the child's suspension discarded. Structurally the
+// come from the frame slot, not from a register the callee's suspension discarded. Structurally the
 // case is the measurement shape for the "caller store -> callee -> caller reload" roundtrip: the
 // callee is `noinline` so it stays a real call in the optimized IR, and reading that IR shows
 // whether the store/reload pair survived:
@@ -22,7 +22,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-// `noinline` keeps the call in the optimized IR: without it LLVM inlines the child and the
+// `noinline` keeps the call in the optimized IR: without it LLVM inlines the callee and the
 // roundtrip disappears for a reason that has nothing to do with the ABI.
 noinline zfn child(v: u32) u32 {
     var x = v;

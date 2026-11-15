@@ -1,6 +1,6 @@
 // A one-variant enum returned by a zcall child and consumed by a plain call and by the two
 // reflection readers. Expect: 1. The tag has no bits; the result still has to reach its consumers
-// after the child's drive, and `@intFromEnum`/`@tagName` must name the one tag without lowering a
+// after the callee's drive, and `@intFromEnum`/`@tagName` must name the one tag without lowering a
 // `u0` integer.
 const std = @import("std");
 

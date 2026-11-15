@@ -13,7 +13,7 @@
 // while the second one does not. The loop cases are the ones a per-iteration reuse can get wrong: the
 // driver writes the payload again on every resume, so a value read inside one iteration is still safe,
 // while a value whose read crosses the iteration's second yield is not. `call_result_loop_crossing` is
-// the same distinction one delivery over, for a call result: the first child's value is read after
+// the same distinction one delivery over, for a call result: the first callee's value is read after
 // the second child has run, so a stack slot would hand the reader a word from a later drive.
 //
 // The placement-reach gate reads the counts this file prints and fails when a placement reports no

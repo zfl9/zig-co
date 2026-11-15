@@ -1,7 +1,7 @@
-// A `zcall` whose done path is a pure return skips its cancel guard: the child has already written
+// A `zcall` whose done path is a pure return skips its cancel guard: the callee has already written
 // the result, the caller runs no code after the call, and the drive tail still turns a set flag into
 // `.canceled`. The three return shapes are covered here: a scalar `ret`, an aggregate through
-// `ret_load` (the child writes the caller's result location through the delivered store), and a
+// `ret_load` (the callee writes the caller's result location through the delivered store), and a
 // zero-width `ret`. The `zcall-tail-cancel` gate reads this case's pre-optimization IR and asserts
 // the three tail sites have no `task.canceling` load; `root_pure` is the positive control, because
 // its continuation has more calls after the first site and therefore keeps the guard.

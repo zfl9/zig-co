@@ -59,7 +59,7 @@ pub fn main() !void {
             .done => |r| r,
             else => return error.WantDoneResume,
         };
-        // 22 from the child plus the two resume args this driver took.
+        // 22 from the task plus the two resume args this driver took.
         if (got != 25) return error.Want25;
     }
     { // cancel path: a leaf body cancels a suspended child and reads the finale

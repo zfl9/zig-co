@@ -2600,7 +2600,7 @@ fn decodeCallSite(
         .callee_result_ty = callee_result_ty,
     };
     errdefer site.user_args.deinit(gpa);
-    // A call site's child frame is embedded in this frame, so the child has to be lowered before the
+    // A call site's child frame is embedded in this frame, so the callee has to be lowered before the
     // slot can be sized. `is_analyzed` makes this return for a callee that is already being
     // analyzed, which means the request is re-entrant: the callee is a body further up this thread's
     // own analysis stack, so the edges leading here are call sites and the callee closes a `zcall`
@@ -5901,7 +5901,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     // between, so a position no member matches means that contract broke. The two chunks fail
     // differently: a missing prologue leaves the task head uninitialized and the body reads
     // instructions that belong to no container (the verifier catches that one), while a missing
-    // first-call branch loses the outcome of the child's first drive and nothing refers to it any
+    // first-call branch loses the outcome of the callee's first drive and nothing refers to it any
     // more, so it would go quiet. Both are checked here so neither path can.
     var inserted_init = false;
     var inserted_branch = false;
@@ -7147,8 +7147,8 @@ const DriveRootSet = union(enum) { single: u32, none, multiple };
 ///
 /// A "segment" is one suspension-free stretch of the emitted body: a path through the graph that
 /// crosses no suspend point. A suspend point is a *potential* suspension, so it ends a segment even
-/// when a `zcall`'s child returns done; a `@yield` ends both the segment and the drive, while a
-/// `zcall` ends the drive only when the child yields. One drive can therefore execute several
+/// when a `zcall`'s callee returns done; a `@yield` ends both the segment and the drive, while a
+/// `zcall` ends the drive only when the callee yields. One drive can therefore execute several
 /// segments, and a loop can execute one segment several times. A read executes with the value only
 /// when both halves hold, and each half alone is wrong in a way the corpus has a shape for:
 ///   * the read is reachable from the definition at all (`reaches`). A cleanup body is entered from
@@ -9503,7 +9503,7 @@ test "the call family is an escape in the table and a borrow only at a spawn's f
 
 /// Whether every read of a z instruction's result stays in the segment that produces it, so that no
 /// suspension ever stands between the value and a read of it. Both kinds of z instruction that carry
-/// a result use it: a call site's child writes the result in the segment that resumes past the z
+/// a result use it: a call site's callee writes the result in the segment that resumes past the z
 /// instruction, and a yield's resume value save stores the `.resuming` payload's value into its slot in that
 /// same segment, so in both cases the reads are the caller's own uses and no later write reaches the
 /// slot.
@@ -9594,7 +9594,7 @@ test "a br names a container through its target or its operand, and nothing else
 
 /// Whether a value container's slot can live on the native stack instead of in the frame. The slot
 /// is written by the delivery -- the `br` that breaks out of the container, or a call site that hands
-/// the child the container's pointer and so writes it in the segment that resumes the body past the
+/// the callee the container's pointer and so writes it in the segment that resumes the body past the
 /// z instruction -- and read by the container's consumers. A read a suspension separates from a
 /// delivery reads storage that no longer exists, so every read has to share one segment with every
 /// delivery. The deliveries are not compared with each other: they sit in arms that exclude one
@@ -9668,7 +9668,7 @@ fn valueContainerReadsStayInSegment(
     // The arm is a guard rather than an observation: every container collected into
     // `PlanTables.value_containers` is a `block`, a `loop` or a `dbg_inline_block` with a value, and
     // such a value is produced only by the `br` that breaks out of the container, which is a delivery
-    // (or by a call site that hands the child the container's pointer, which is one too). A
+    // (or by a call site that hands the callee the container's pointer, which is one too). A
     // collection rule that grew past those three tags would be the first shape to reach it.
     if (deliveries.items.len == 0 and reads.items.len > 1) {
         for (reads.items[1..]) |read| {
@@ -10012,13 +10012,13 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
 const CallResultTarget = union(enum) {
     result,
     container: Air.Inst.Index,
-    /// The single consumer is a store of the result, so the store steps aside for the child's own
+    /// The single consumer is a store of the result, so the store steps aside for the callee's own
     /// write. `collectCallResults` records the shape as a candidate; the layout's admission accepts
     /// it only when the delivery can name that destination on the resumed side (see
     /// `storeDestinationOrigin`), and drops the entry for the caller-side slot otherwise.
     store: StoreDelivery,
     /// The single delivery shape is the `switch_dispatch` a `continue :label <value>` emits: the
-    /// store that re-dispatch would make is the child's write, so the loop switch's own slot holds
+    /// store that re-dispatch would make is the callee's write, so the loop switch's own slot holds
     /// the result and the dispatch keeps only its jump. The site lands in `PlanTables.dispatch_delivery`
     /// rather than in `call_result_target`, because a dispatch-fed result may also have ordinary
     /// readers, which read that same slot (see `SlotLayout`).
@@ -10028,7 +10028,7 @@ const CallResultTarget = union(enum) {
 /// The origin of a store delivery's destination: which way the address is obtained after the call
 /// site's continuation label. The admission decides it and the emitter acts on it, which is why the
 /// target carries the answer instead of a second table keyed by the site: a table the emitter missed
-/// would silently hand the child `undef`, while a tagged union makes the emitter's switch total.
+/// would silently hand the callee `undef`, while a tagged union makes the emitter's switch total.
 const StoreDestinationOrigin = union(enum) {
     /// The site was collected before the frame existed, so no answer is available yet. `SlotLayout`'s
     /// admission replaces this tag before anything reads the target, and the emitter treats a
@@ -10067,7 +10067,7 @@ fn paramSlotField(user_params: []const Air.Inst.Index, arg_inst: Air.Inst.Index)
     return null;
 }
 
-/// A store-shaped call-result target: the store whose destination the child fills, and the origin of
+/// A store-shaped call-result target: the store whose destination the callee fills, and the origin of
 /// that destination.
 const StoreDelivery = struct { store_inst: Air.Inst.Index, destination_origin: StoreDestinationOrigin };
 
@@ -10122,7 +10122,7 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
     if (dest_ty.zigTypeTag(zcu) != .pointer) return false;
     const ptr_info = dest_ty.ptrInfo(zcu);
     if (ptr_info.flags.is_volatile) return false;
-    // The delivery hands the child the ABI's `*anyopaque`, which lives in the generic address space.
+    // The delivery hands the callee the ABI's `*anyopaque`, which lives in the generic address space.
     // A destination in another space would need an address-space cast on the way in, and the
     // delivery emits a bitcast; refusing keeps the shape on the caller-side slot, where the store's
     // own pointer type is what the backend sees.
@@ -10131,7 +10131,7 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 }
 
 /// Where a delivery store's destination comes from when `Emitter.callResultLocation` reads it, so
-/// the child may write through it instead of the store copying the value afterwards; null when the
+/// the callee may write through it instead of the store copying the value afterwards; null when the
 /// delivery cannot name that destination at all.
 ///
 /// The question is a read point, not a type. `callResultLocation` reads the destination after the
@@ -10139,7 +10139,7 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// destination laid
 /// down before the suspension therefore reads a value the previous drive produced -- at best a stale
 /// pointer into storage that drive had, at worst an `.arg` the backend lowers to `undef`. Either way
-/// the child's write lands nowhere the caller reads. `storeAcceptsCalleeResult` answers the type half
+/// the callee's write lands nowhere the caller reads. `storeAcceptsCalleeResult` answers the type half
 /// of the admission; this answers where the value comes from.
 ///
 /// Four answers name the storage at that point.
@@ -10197,7 +10197,7 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// caller's result pointer itself.
 ///
 /// The answer is null for every shape this cannot prove. That direction is always sound: the site
-/// falls back to the caller-side slot, the store is laid down again, and the child writes the slot
+/// falls back to the caller-side slot, the store is laid down again, and the callee writes the slot
 /// instead of the destination.
 ///
 /// Read the tables this asks about through the admission that settles them, not directly: the
@@ -10369,7 +10369,7 @@ const CallTailShape = union(enum) {
     /// A `ret`/`ret_safe` names the call site directly for a result with no runtime bits: `emitRet`
     /// stores nothing, so the trailing `ret_load` is the emitter's nothing-to-do arm.
     zero_width_direct_return,
-    /// The call result's only consumer is this store, which the child fills itself, followed by a
+    /// The call result's only consumer is this store, which the callee fills itself, followed by a
     /// `ret_load`. The store carries no code (`PlanTables.store_filled`) and the load is the
     /// emitter's nothing-to-do arm, so the tail is the same exit jump as a direct return.
     store_then_ret_load: Air.Inst.Index,
@@ -10548,7 +10548,7 @@ fn collectTaggedMembers(
 // ==== Emitter ====
 
 /// A per-site edge that records the caller's resume ordinal and joins the shared yield exit. The
-/// store has to run only when the child yielded, so it cannot sit before the yielded/done branch;
+/// store has to run only when the callee yielded, so it cannot sit before the yielded/done branch;
 /// the ordinal is a per-site constant, so the shared exit cannot hold it (AIR has no phi, and a
 /// frame slot would put the store back on the done path). Collecting the edges and laying them down
 /// after every body keeps the done path's fallthrough and leaves the yield/done pair as the only
@@ -10702,10 +10702,10 @@ const Emitter = struct {
             abortCompilation("dispatch delivery without a loop-switch slot", .{});
     }
 
-    /// Pointer a call site hands the child for its result: the caller-side slot when no single
+    /// Pointer a call site hands the callee for its result: the caller-side slot when no single
     /// delivery shape can carry it, the shape's own location otherwise, and the function result
-    /// location by default. A result with no runtime bits has no location at all -- the child writes
-    /// nothing and every reader names the type's one value -- so the child is handed a typed null
+    /// location by default. A result with no runtime bits has no location at all -- the callee writes
+    /// nothing and every reader names the type's one value -- so the callee is handed a typed null
     /// there, exactly as a `void` result is.
     fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
         const site = self.tables.call_site_of.get(z_inst) orelse
@@ -10718,9 +10718,9 @@ const Emitter = struct {
             try self.emitted_body.append(self.gpa, slot_ptr);
             return slot_ptr.toRef();
         }
-        // A dispatch-fed result lands in the switch's own slot: the child's write is the store the
-        // re-dispatch would have made, so the head reads exactly what the child wrote. The alloca
-        // stands in the entry zone, so the pointer is this drive's even when the child finishes in
+        // A dispatch-fed result lands in the switch's own slot: the callee's write is the store the
+        // re-dispatch would have made, so the head reads exactly what the callee wrote. The alloca
+        // stands in the entry zone, so the pointer is this drive's even when the callee finishes in
         // a later one.
         if (self.tables.dispatch_delivery.get(z_inst)) |dispatch_inst| return self.loopSwitchSlot(dispatch_inst).toRef();
         if (self.result_ptr == null) return null;
@@ -10732,11 +10732,11 @@ const Emitter = struct {
                 if (slot.needs_append) try self.emitted_body.append(self.gpa, slot.ptr_inst);
                 break :blk slot.ptr_inst.toRef();
             },
-            // The destination is obtained here, at the point the child receives it: whatever the
+            // The destination is obtained here, at the point the callee receives it: whatever the
             // source wrote before the suspension no longer names this drive's storage.
             .store => |delivery| switch (delivery.destination_origin) {
                 // The target outlived the admission that settles its destination, so the phase this
-                // record depends on did not run. Acting on the operand here would hand the child
+                // record depends on did not run. Acting on the operand here would hand the callee
                 // whatever the source wrote before the suspension -- the shape the whole decision
                 // exists to refuse -- so this is an internal break, not a destination.
                 .undecided => abortCompilation("store delivery read before the frame settled it", .{}),
@@ -10762,7 +10762,7 @@ const Emitter = struct {
                     break :blk param_load.toRef();
                 },
                 // The source's place stays where it wrote it; the pass derives the address again
-                // here, after the label, so the child receives this drive's location instead of the
+                // here, after the label, so the callee receives this drive's location instead of the
                 // one the first drive parked (see `locationRederivesAtDeliveryPoint`).
                 .rederived => |root| try self.rederiveLocation(root),
             },
@@ -10776,7 +10776,7 @@ const Emitter = struct {
     /// delivery stands: the address is built again here rather than read out of the source's
     /// instruction, so it belongs to this drive -- and, for a `runtime_nav_ptr`, to the thread running
     /// it. The admission walked the same steps through `locationRederivesAtDeliveryPoint`; the refusing
-    /// arms below are internal breaks, not shapes, because acting on one would hand the child an
+    /// arms below are internal breaks, not shapes, because acting on one would hand the callee an
     /// address the decision did not admit.
     fn rederiveLocation(self: *Emitter, ref: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Ref {
         const dest_inst = ref.toIndexAllowNone() orelse {
@@ -10939,7 +10939,7 @@ const Emitter = struct {
 
     /// Cut one call site: first entry zeroes the child's pc slot and writes the parameters, the
     /// continuation label is the dynamic resume target, and the call either suspends the task
-    /// (yielded) or falls into the done tail. The child writes the shared result location, so
+    /// (yielded) or falls into the done tail. The callee writes the shared result location, so
     /// the z instruction needs no load on this side.
     /// The pc value a resume records: the continuation's ordinal, one past the entry, which is the
     /// index the entry dispatch switches on.
@@ -10992,7 +10992,7 @@ const Emitter = struct {
         const child_typed = try self.writer.appendBitcast(child_mut_site_ref, child_ptr.toRef());
         const child_arg = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, child_typed.toRef());
         const result_location = try self.callResultLocation(z_inst);
-        // A result with no runtime bits reaches the child as a null pointer (see
+        // A result with no runtime bits reaches the callee as a null pointer (see
         // `callResultLocation`), so it stores nothing; the rest of the delivery material only exists
         // when there is a location to fill.
         const result_erased: ?Air.Inst.Index = if (result_location) |ptr|
@@ -11041,7 +11041,7 @@ const Emitter = struct {
         if (result_erased) |any| try self.emitted_body.append(self.gpa, any);
         if (result_opt) |opt| try self.emitted_body.append(self.gpa, opt);
         try self.emitted_body.appendSlice(self.gpa, &.{ call, cmp });
-        // The call either suspended the task or fell through with the child done. The done path
+        // The call either suspended the task or fell through with the callee done. The done path
         // enters the continuation; a pure-return site skips its cancel guard, since both arms then
         // reach the shared done exit (see `collectCallTails`).
         const elide_guard = self.tables.cancel_guard_elided.contains(z_inst);
@@ -11579,7 +11579,7 @@ const Emitter = struct {
 
     /// Re-dispatch a loop switch: store this case's operand into the switch's slot and jump back to
     /// the head that reads it. A call site that delivered the operand filled that slot itself, so the
-    /// store is the write the child already made (`PlanTables.store_filled`) and only the jump remains.
+    /// store is the write the callee already made (`PlanTables.store_filled`) and only the jump remains.
     ///
     /// `block_inst` names the switch (an index, so the operand is the only word to carry) and the
     /// instruction is a terminator, so what follows this case is dead.
@@ -11588,7 +11588,7 @@ const Emitter = struct {
         const head_label = self.loop_switch_head.get(br.block_inst) orelse
             return .{ .failure = decodeAirFailure("body-walk-dispatch-head") };
         if (self.tables.store_filled.contains(inst)) {
-            // The operand is the call result the child wrote straight into the slot this dispatch
+            // The operand is the call result the callee wrote straight into the slot this dispatch
             // would store into, so the value the head reads next already stands there.
             try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
             return .{ .ok = {} };
@@ -12804,23 +12804,23 @@ const PlanTables = struct {
     /// Real Task layout of this zfn, for the cancel guard. A body with no call site never reads
     /// it, so a miss only forbids a call-site body.
     task_ty: ?Type = null,
-    /// Call sites whose single delivery shape carries the child's write itself (`direct`): the
+    /// Call sites whose single delivery shape carries the callee's write itself (`direct`): the
     /// function result location, a container's own slot, a store's destination, or the slot of the
     /// loop switch a dispatch re-enters.
     call_result_target: std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget) = .empty,
-    /// Instructions whose store the child's write already fills: a `store` of the call result (the
+    /// Instructions whose store the callee's write already fills: a `store` of the call result (the
     /// child wrote that destination) and a `switch_dispatch` whose next operand is the result (the
     /// child wrote the loop-switch slot the store would have written). The emitter lays no store
     /// down for either, and neither reads the value; the dispatch keeps its jump.
     store_filled: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     /// Call sites whose result the loop switch's own slot holds; the value names the
-    /// `switch_dispatch` whose store the child's write replaces. Filled when the site is collected;
+    /// `switch_dispatch` whose store the callee's write replaces. Filled when the site is collected;
     /// `SlotLayout` keeps the entry only when every read of the result stays in the segment that
     /// resumes past the call (the slot is an entry-zone alloca, reissued every drive), and otherwise
     /// drops it for a frame slot, which gives the dispatch its store back.
     dispatch_delivery: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
     /// Frame slot a call result lands in when no single delivery shape can carry it; the
-    /// child writes it and every consumer reads it.
+    /// callee writes it and every consumer reads it.
     call_result_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     call_result_slot_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Locals the promotion decision left on the stack: the prologue assigns them no frame slot,
@@ -12916,7 +12916,7 @@ const PlanTables = struct {
         if (self.call_site_of.count() != 0 and self.task_ty == null) {
             return .{ .failure = decodeAirFailure("task-ty") };
         }
-        // A result with no runtime bits needs neither a location nor a slot: the child never writes
+        // A result with no runtime bits needs neither a location nor a slot: the callee never writes
         // one (its own `ret` names a value, not storage) and every reader names the type's one
         // value, whatever shape it has. The z instruction still drives the child, so it stays a
         // suspend point; only its value stops being storage. The sites with runtime bits are
@@ -12951,7 +12951,7 @@ const PlanTables = struct {
     }
 
     /// Settle each call result's delivery: when exactly one delivery shape reads the result, the
-    /// child writes that consumer's own location; every other site asks for a caller-side slot -- an
+    /// callee writes that consumer's own location; every other site asks for a caller-side slot -- an
     /// entry-zone alloca when every read stays in the segment that produces it, a frame slot when a
     /// read crosses a suspension. The question is about laid-down reads, so it runs after
     /// `buildEmissionOrder` and reads its users index; the delivery tables are empty until this
@@ -13000,7 +13000,7 @@ const PlanTables = struct {
                     .container => .{ .container = dataOf(sema, user).br.block_inst },
                     .ret => .result,
                     // The destination's origin is settled once the frame is laid out; this records
-                    // only which store the child fills.
+                    // only which store the callee fills.
                     .store => .{ .store = .{ .store_inst = user, .destination_origin = .undecided } },
                     .dispatch => .{ .dispatch = user },
                 };
@@ -13035,7 +13035,7 @@ const PlanTables = struct {
     /// Mark the call sites whose cancel guard is redundant. The decision reads the finalized
     /// call-result policy (a site's result target and the store it fills), the site's cleanup table,
     /// and the body tree continuation. Those tables are not final when the sites are decoded --
-    /// `SlotLayout` decides which store targets the child may fill -- which is why this runs after the
+    /// `SlotLayout` decides which store targets the callee may fill -- which is why this runs after the
     /// layout instead of beside the table collection.
     ///
     /// Two tables are still candidates when this runs and neither changes an answer here. A
@@ -13154,7 +13154,7 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
     return child;
 }
 
-/// The call-result targets whose store the child's write replaces, settled once the frame is final.
+/// The call-result targets whose store the callee's write replaces, settled once the frame is final.
 ///
 /// The two answers live together because they are one decision: the direct entry and the
 /// `store_filled` marker come out of the same pass over the sites, so they cannot drift apart.
@@ -13182,7 +13182,7 @@ const StoreDeliveryAdmission = struct {
 
     /// Admit or drop every store-shaped call-result target. An admitted site keeps its entry in
     /// `call_result_target`, records how the delivery obtains the destination, and gains a
-    /// `store_filled` marker for the store itself, because the child wrote that destination and the
+    /// `store_filled` marker for the store itself, because the callee wrote that destination and the
     /// emitter lays no store down. A dropped site loses the entry and joins
     /// `call_result_slot_requests`: the store keeps its place, the caller-side slot carries the value,
     /// and the destination is spilled and redirected like any other operand.
@@ -13412,7 +13412,7 @@ const SlotLayout = struct {
                 }
             }
         }
-        // The store-side delivery admission: a store the child is going to fill directly has to name
+        // The store-side delivery admission: a store the callee is going to fill directly has to name
         // a destination the delivery can obtain on the resumed side (see
         // `storeDestinationOrigin`). The question cannot be asked where the shape is recorded
         // -- `collectCallResults` runs before the promotion decision, so no `local_slot` exists yet --
@@ -13425,7 +13425,7 @@ const SlotLayout = struct {
             .user_params = inputs.user_params.items,
         }).settleStoreDeliveries();
         // The cancel-guard decision reads what the admission just settled -- a site whose store the
-        // child fills has a pure-return tail, and a site that fell back to the slot does not -- so it
+        // callee fills has a pure-return tail, and a site that fell back to the slot does not -- so it
         // follows it rather than running beside the policy. It appends nothing to the AIR, so placing
         // it here costs no ordering obligation.
         try tables.collectCallTails(sema, &session.body_tree);
@@ -13433,14 +13433,14 @@ const SlotLayout = struct {
         // (`direct`), through an entry-zone stack slot (`stack`), or through a frame slot
         // (`frame`) -- the smallest storage whose scope covers the value's live range. The stack
         // placement is the one whose reads all stay in the segment that produces the result: the
-        // child writes there and the caller reads there inside one drive, so the frame's reason to
+        // callee writes there and the caller reads there inside one drive, so the frame's reason to
         // exist, surviving a suspension, does not apply. The alloca sits in the entry zone, which
         // dominates every continuation (a re-drive is a fresh call that runs that zone again), so the
-        // pointer a child receives is always the one this drive allocated; a child that suspends and
+        // pointer a callee receives is always the one this drive allocated; a callee that suspends and
         // resumes takes the fresh pointer from the result argument of its next call.
         //
         // A dispatch-fed result has that same same-segment condition and no slot to allocate: the
-        // loop switch's own slot is its storage, so the child's write is the dispatch's store. A read
+        // loop switch's own slot is its storage, so the callee's write is the dispatch's store. A read
         // that crosses a further suspension drops the entry and takes the frame slot below, which
         // gives the dispatch its store back (it reads the frame, then writes the switch's slot).
         {
@@ -13463,7 +13463,7 @@ const SlotLayout = struct {
                         // entry zone on every drive: the value takes a frame slot instead and the
                         // dispatch keeps its store (it reads the frame, then writes the switch slot).
                         // A dispatch that was recorded for this site loses its entry for the same
-                        // reason -- nothing writes the switch's slot on the child's behalf any more.
+                        // reason -- nothing writes the switch's slot on the callee's behalf any more.
                         _ = tables.dispatch_delivery.remove(z_inst);
                         const site = tables.call_site_of.get(z_inst).?;
                         const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
@@ -13690,11 +13690,11 @@ const Placed = struct {
 /// would say "this path decides" where it does not.
 const ValuePlacementDecision = struct {
     /// A call result reaches its consumer in the consumer's own location when that consumer is the
-    /// only read and the child can write it, in an entry-zone slot when every read shares the
+    /// only read and the callee can write it, in an entry-zone slot when every read shares the
     /// segment that produces the result, and in the frame otherwise.
     ///
     /// A dispatch-fed result is the first answer even though it is not the only read: the loop
-    /// switch's slot is the destination the dispatch would have stored into, so the child writes it
+    /// switch's slot is the destination the dispatch would have stored into, so the callee writes it
     /// and the dispatch keeps only its jump. The type check keeps a result the slot cannot carry on
     /// the caller-side path, and a read that crosses a further suspension drops the entry and takes
     /// the frame slot, which gives the dispatch its store back.
@@ -14799,7 +14799,7 @@ const BodyPrologue = struct {
             // A record the emitter lays no instruction down for is not a reader of this value: the
             // flattening drops it, so a load placed before it would run with nothing to consume it.
             if (emitsNothing(use_tag)) continue;
-            // A store the child's write already filled reads nothing (see `PlanTables.store_filled`),
+            // A store the callee's write already filled reads nothing (see `PlanTables.store_filled`),
             // so its operand keeps naming the z instruction and the emitter lays no store down.
             if (self.tables.store_filled.contains(user)) continue;
             if (use_tag == .br and dataOf(self.sema, user).br.block_inst == def) continue;
@@ -15310,7 +15310,7 @@ fn emitPlan(
     const frame_ptr_inst = frame_access.frame_ptr_inst;
     try emitted_body.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
     // The result pointer is the shared delivery location; a body whose result has no runtime bits
-    // has none, so it emits no material and its call sites hand the child a null.
+    // has none, so it emits no material and its call sites hand the callee a null.
     const result_ptr: ?ResultPointer = if (!result_has_bits) null else try emitResultPointer(
         pt,
         &writer,

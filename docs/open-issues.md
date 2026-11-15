@@ -11,35 +11,38 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-### 跨线程 drive 的契约未定：per-thread 值存进任务存储
+### frontend 的 const 初始化器被下沉到使用点，跨挂起时改变了线程取样点
 
-**症状**：投递目的地那一层已经治好（见本文件末尾的已关闭说明与 `z-spec.md` §6.4），留下的是
-**用户自己把 per-thread 地址存进任务存储**的形状：`zcall f(&g)`（`g` 为 `threadlocal`）的实参，以及
-`var p = &g;` 之后 `p.* = zcall f()` 的目的地。实参在首驱求值一次写进子帧 param 槽（`z-spec.md` §6.2
-参数不可变），局部槽里的指针值同样跨挂起停在 frame；把任务交给另一条线程 drive 时，子帧／帧里的地址
-仍指首驱那条线程的实例。读数依据：同一机理的投递版在转正前实测 `worker_g=0 main_g=42`（2026-11-15，
-指纹 `31826590`）；`tests/zcall-store-delivery-threadlocal-cross-thread.zig` 现在钉的是修好后的那一侧。
+**症状**：`const p: *u32 = &g; p.* = zcall idx(42);`（`g` 为 `threadlocal`）两条线程驱动时实测
+`worker_g=42 main_g=0`，即写的是**完成 callee 那次 drive** 的实例；同样形状改用显式赋值
+（`var p: *u32 = undefined; p = &g;`）实测 `worker_g=0 main_g=42`，写的是**求值点**的实例。
+两者按 Zig 语义是同一个值，跨线程 drive 下却写出不同实例。读数 2026-11-15，指纹 `4e408b75`（两个
+scratch 变体同机配对；`call-result-placement` 分别为 `direct=1 stack=0` 与 `direct=0 stack=1`）。
 
-**机理**：不是 spill 计划的选择，而是 ABI 的形状——实参与用户写下的指针值都只求值一次，存进任务的
-存储，而“这个地址是否按线程稳定”不在任何判据里。投递点的重发
-（`locationRederivesAtDeliveryPoint`）只重发 **place 的计算**，不重求值用户表达式，所以救不了这一层。
+**机理**：`const` 初始化器被下沉到使用点。store 的目的地操作数因此不是「`p` 槽的 load」，而是
+`runtime_nav_ptr` 本身（AIR 可证：标签之后能看到一条新发的 `runtime_nav_ptr` 当第三参，且该站点计数为
+`direct=1`），于是投递把它当 **place** 重发（`StoreDestinationOrigin.rederived`），而 place 在施加操作那次
+drive 里派生（`z-spec.md` §6.9 R3）。看见 destination 是一个 `load` 时不准入的那条判据没有被绕过；
+被移动的是**求值点**。
 
-**先决（契约未定）**：`z-spec.md` 与 `lib/std/ztask.zig` 都没写“一个 task 的 drive 必须同线程”；
-`z-guide.md` 的分配器建议段里出现“任务不跨线程”。二选一：
+**逆反的规则**：§6.9 R2——“线程上下文只在表达式求值时取样，求值点是源码写的那一点”。下沉把
+`&g` 的求值点从声明处移到使用处，只在“重复求值不会改变值”时才是 semantics-preserving 的；`threadlocal`
+在迁移下恰恰不是。所以这是相对 R2 的缺陷，不是可选的优化。
 
-- **thread affinity**（写进 spec 的一行契约）：跨线程顺序驱动属于契约外，与“重驱终态”同性质。
-  代码不改动；`z-guide.md` 与 `ztask.zig` 头注释同句补上，本条目转 `closed-issues.md`。
-- **任意线程可顺序驱动**：`zcall` 实参要改成每 drive 重求值，与 `参数不可变` 及“实参求值一次”
-  冲突，等于改语义，不是修 bug——需要先改 §6.2 再谈实现。
+**修法**（二选一，未拍）：
+- frontend：初始化器含 `runtime_nav_ptr`（或任何线程上下文相关的值）时，不把 `const` 局部下沉到
+  跨挂起的使用点；
+- 或在 lowering 里把“下沉过的 nav 值”当作每读者重发（与 `.rederived` 同一份解码），但那需要区分
+  “是下沉的表达式”与“真的是 load 自用户槽位”——两者当前在 AIR 里不同形，前者是一个 nav ref、后者是
+  一条 `.load`，所以可分。
 
-**修法**：选 affinity 只动文档；选迁移先改 §6.2 的参数语义。
-**验收**：spec 里有一句可引用的线程契约，`z-guide.md` 与 `lib/std/ztask.zig` 同句；`closed-issues.md`
-记一条“让 `zcall` 实参每 drive 重求值”的裁定与重开判据。
-**回归钉**：`tests/zcall-store-delivery-threadlocal-cross-thread.zig`（目的地重发：worker 42／main 0）、
-`tests/zcall-store-delivery-threadlocal-target.zig`（`direct=1 stack=0`）。
+**验收**：同一用例在 `const` 与显式赋值下读数一致（`worker 0／main 42`）；`z-spec.md` §6.9 的
+value 例子与两个 `*-threadlocal-frozen-arg.zig` 钉子不变。
+**回归钉**：`tests/zcall-threadlocal-frozen-arg.zig`、`tests/spawn-threadlocal-frozen-arg.zig`（现在都
+是 `worker 0／main 42`），以及 `tests/zcall-store-delivery-threadlocal-cross-thread.zig`（place 侧）。
 
-**参考**：`src/Sema.zig:33182`（`runtime_nav_ptr` 的产生条件）、`src/codegen/llvm.zig:8601`
-（`airRuntimeNavPtr` → `lowerNavRefValue`，返回 global 常量的地址）、`docs/z-guide.md` 的分配器建议段。
+**参考**：`src/Sema.zig` 的 `analyzeNavRefInner`（nav 的 `is_runtime` 与常量 intern 分岔）、
+`src/z_lowering.zig` 的 `locationRederivesAtDeliveryPoint` 与 `Emitter.rederiveLocation`。
 
 ### `z_lowering.zig` 长尾过程体的拆分点
 
@@ -274,31 +277,32 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 
 **回归钉**：无代码行为变化；下次改 `failure-handling.md` 的计数时按当次 grep 重取，不沿用旧数字。
 
-最近关闭的两项不需要在这里复述：直投 store 的形参目的地（`.param` 在续点重读 param 槽），与
-`threadlocal` 目的地（`.rederived` 在续点重发 place）。判词在 `z-spec.md` §6.4 的“结果传递”
-不变量、`storeDestinationOrigin`／`locationRederivesAtDeliveryPoint`／`rederiveLocation` 的注释，以及
-九个 `tests/zcall-store-delivery-*` 钉子与 `check-placement-reach.py` 的精确计数里。
+最近关闭的三项不需要在这里复述：直投 store 的形参目的地（`.param` 在续点重读 param 槽）、
+`threadlocal` 目的地（`.rederived` 在续点重发 place），以及跨线程 drive 的契约本身（写成 `z-spec.md`
+§6.9 第 9 条：线程上下文只在求值点取样，place 在施加操作的那次 drive 里派生）。判词在那些不变量、
+`storeDestinationOrigin`／`locationRederivesAtDeliveryPoint`／`rederiveLocation` 的注释，以及九个
+`tests/zcall-store-delivery-*` 与三个线程钉子里。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `9c8c86ea253d94205b5354e19dea92ecac5f921713a3c3136780072e5e209b51`
+指纹 `d43a1a4586c58a07e43a6e8394c52352d42b2654e96ce7a014825f698e4755eb`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m33s）；
-全量 `./work/run-tests.sh` **692/692 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`；
-含新转正的 `zcall-store-delivery-threadlocal-cross-thread`）；
-`./work/run-reject.sh` **100/100 REJECT**；`./work/run-unit.sh z_lowering` **41/41**；
-`./work/gates.sh` **pass=43 red=0 skip=0 (total=43)**。八例 store-delivery 钉子的精确读数
-（`check-placement-reach.py`）：`prologue-stable`／`global-target`／`param-target`／`param-target-loop`／
-`derived-field`／`threadlocal-target` 均 **`direct=1 stack=0`**，`derived-param-field` **`direct=0 stack=2`**，
-`derived-index` **`direct=0 stack=1`**。语料级聚合（同一批量日志求和）：
-`call-result-placement total=356 direct=77 stack=211 frame=68`（上一水线 `355/74/213/68`：两例转 direct，
-新增一例 direct）。
+本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m34s）；
+全量 `./work/run-tests.sh` **694/694 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`；
+含转正的 `zcall-store-delivery-threadlocal-cross-thread` 与新增的 `zcall-threadlocal-frozen-arg`、
+`spawn-threadlocal-frozen-arg`）；`./work/run-reject.sh` **100/100 REJECT**；
+`./work/run-unit.sh z_lowering` **41/41**；`./work/gates.sh` **pass=43 red=0 skip=0 (total=43)**。
+八例 store-delivery 钉子的精确读数（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
+`param-target`／`param-target-loop`／`derived-field`／`threadlocal-target` 均 **`direct=1 stack=0`**，
+`derived-param-field` **`direct=0 stack=2`**，`derived-index` **`direct=0 stack=1`**。语料级聚合
+（同一批量日志求和）：`call-result-placement total=357 direct=78 stack=211 frame=68`（上一水线
+`356/77/211/68`；本项只新增一例 `.result` 投递，发射未变）。
 
 帧字节与 placement 的逐例读数不算水线：`conventions.md` §2 已裁定 `ZIG_CO_NO_BATCH=1` **不是第二遍水线**
 （用户裁定 2026-11-09），它是逐例仪器的取证手段。那类读数属于 `perf-baseline.md`，按需重取。
-本指纹改了两处发射：`.rederived` 目的地在续点上重发 place（`derived-field`、`threadlocal-target` 各
-少一个 caller-side 槽与一次拷贝），新用例使语料 +1；逐例帧字节未在本指纹重测。
+本指纹的编译器源码改动只有注释（`z_lowering.zig` 的“child 指 callee”措辞与 `lib/std/ztask.zig` 的
+drive/线程契约段），发射与帧版式未动；语料 +2 例、逐例帧字节未在本指纹重测。
 
 ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**，不隐含通过。
 

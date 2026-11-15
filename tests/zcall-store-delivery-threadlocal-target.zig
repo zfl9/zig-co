@@ -6,14 +6,14 @@
 // interning a constant (`Sema.analyzeNavRefInner`), so this destination is a place the delivery
 // derives again at the delivery point: `storeDestinationOrigin` answers `.rederived` and
 // `Emitter.rederiveLocation` appends a fresh `runtime_nav_ptr` after the continuation label, which
-// names the thread running that drive. Reusing the source's instruction would hand the child the
+// names the thread running that drive. Reusing the source's instruction would hand the callee the
 // instantiation the first drive ran on.
 //
 // The count line is the pin, in `check-placement-reach.py` (`direct=1 stack=0`): the completed path
 // stores 42 under either answer, so its value cannot distinguish them.
 //
-// The cancel phase is the other observable, and it is the direct answer's: the child's own `ret` is
-// the write, so a cancel that arrives while the child is parked cannot take it back -- `g` holds 42
+// The cancel phase is the other observable, and it is the direct answer's: the callee's own `ret` is
+// the write, so a cancel that arrives while the callee is parked cannot take it back -- `g` holds 42
 // and the guard only cuts the caller's tail. Same phase as `...-global-target.zig` and
 // `...-param-target.zig`.
 // Expect: 42.

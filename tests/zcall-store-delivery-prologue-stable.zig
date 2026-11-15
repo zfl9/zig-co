@@ -9,8 +9,8 @@
 //
 // `var a: u32` is promoted to a frame `locals` slot, and `rewriteStorage` re-points the `alloc`'s
 // uses at the field pointer the prologue derives. That instruction sits in the entry block, which
-// every drive re-enters, so it dominates every continuation -- handing the child that address as
-// its result location is sound, and the child's write lands where the caller later reads.
+// every drive re-enters, so it dominates every continuation -- handing the callee that address as
+// its result location is sound, and the callee's write lands where the caller later reads.
 //
 // The lowering log for this shape is `call-result-placement: total=1 direct=1`, and the emitted
 // entry block is where the destination comes from:

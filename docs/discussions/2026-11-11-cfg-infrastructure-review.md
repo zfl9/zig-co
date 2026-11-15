@@ -146,7 +146,7 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 **最小、符合本仓 fail-closed 纪律的修法：**
 
 > 只有目标指针在 **continuation 之后仍指向同一个存储**时，才允许 `.store` direct delivery；
-> 否则退回 `call_result_slot`（caller-side frame slot），保留 store，让 child 写 frame slot，
+> 否则退回 `call_result_slot`（caller-side frame slot），保留 store，让 callee 写 frame slot，
 > store 在 resume 之后读 frame slot。
 >
 > 落地时这句话变成了一个比“prologue-stable”更宽的判据（`storeDestinationOrigin`）：
@@ -477,14 +477,14 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 修正。
 
 更重要的是：`store_filled` 是“这条 store 不落指令”的事实，不是“这条 store 不读任何值”的事实。
-它的 **rhs**（call result）确实由 child 直接写；它的 **lhs**（目标指针）仍然在 `callResultLocation`
+它的 **rhs**（call result）确实由 callee 直接写；它的 **lhs**（目标指针）仍然在 `callResultLocation`
 里被读。把一个 per-instruction 的代码生成事实当成 per-operand 的读事实，就是 §2 那个阻断级问题
 的直接原因。
 
 现行形式：`store_filled` 只在投放点能取到目的地址（`storeDestinationOrigin`）时填，所以它覆盖
 的 store 只可能是“目的地由序言派生、链接期固定，或由投放点重读 param 槽”那一类；目的地址退化的
 形状保留 store，lhs 于是走普通 spill／参数重定向。三个站点对它的过滤因此不再有语义差：
-`analyzeSpills` 不跳它是对的——被填的 store 里 calee 的写已经发生，rhs 的读由 child 完成。
+`analyzeSpills` 不跳它是对的——被填的 store 里 callee 的写已经发生，rhs 的读由 child 完成。
 
 ### 6.3 `emitsNothing` 过滤不一致
 
@@ -500,7 +500,7 @@ reader，因为……”。
 `callResultLocation` 的 `.store` 分支注释写：
 
 > Read now, not at plan time: the prologue has redirected this destination at a frame slot or the
-> caller's result location, and the child writes straight there.
+> caller's result location, and the callee writes straight there.
 
 这句话描述的是一个**前置条件**，但代码没有检查它。普通 `var a` 成立；参数、派生字段、数组元素
 不成立。注释应该改成“要求目标在 continuation 之后仍然可用；否则必须在 plan 阶段退回 slot”，
@@ -510,7 +510,7 @@ reader，因为……”。
 
 `readerIsEmitted` 的注释说：
 
-> Debug records and stores a child already filled are dropped by the emitter, so a load placed
+> Debug records and stores a callee already filled are dropped by the emitter, so a load placed
 > before them would run without being read.
 
 对 `store_filled` 的 **结果值** 成立；对 **目标指针** 不成立。目标指针的 use 被 `callResultLocation`

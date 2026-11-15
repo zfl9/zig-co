@@ -8,6 +8,15 @@
 //! task that outlives its spawning scope can still free its own bytes (`Task.free`).
 //! The task is that whole allocation (head plus root frame); `@Task()` names only the head type.
 //! A zcall callee's frame is inlined into its caller's `child` slot and stays in the same task.
+//!
+//! A drive is synchronous: it runs on the driver's own thread and stack, and nothing here creates
+//! a thread, takes a lock, or orders two drives, so driving one task concurrently is undefined
+//! behaviour. Different drives of the same task may run on different threads; the runtime does not
+//! require thread affinity. The thread context is sampled where an expression is evaluated -- a
+//! call site's setup, a spawn point, a resume or cancel argument -- and that sampled value then
+//! lives in task storage, so a later drive reads the value, not the thread it came from. A
+//! `threadlocal` destination is the other side of that line: it is a place, so the drive that
+//! performs the store derives its address, and the instance written is that drive's thread's.
 
 const debug = @import("debug.zig");
 const mem = @import("mem.zig");

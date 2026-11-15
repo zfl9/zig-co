@@ -1,6 +1,6 @@
 const std = @import("std");
 // Pinned (2026-09-18): `try` over a `zcall` whose callee is a COMP -- the idiomatic forwarding shape
-// ("return the child's result, or its error"). `try` lowers as a probe plus a propagation branch and is
+// ("return the callee's result, or its error"). `try` lowers as a probe plus a propagation branch and is
 // a different shape from `catch` (tests/zcall-catch-comp-callee.zig), so both are pinned.
 // Hand-computed: leaf yields then returns 41; comp_child returns 42; root forwards 42.
 pub const ZTaskContext = struct {

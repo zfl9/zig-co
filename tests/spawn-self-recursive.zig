@@ -1,6 +1,6 @@
 // A worker that spawns its own type. The front end only rejects a `zcall` cycle, because a
 // call site's child frame is embedded in the caller's frame and a cycle would be infinitely sized; a
-// spawned child lives in its own task allocation and the parent only stores a pointer, so a spawn
+// spawned task lives in its own task allocation and the spawner only stores a pointer, so a spawn
 // cycle is a program, not a shape error. Each level counts itself and waits for its child, so the
 // test fails if any level is skipped or if the recursion collapses into a direct call.
 const std = @import("std");

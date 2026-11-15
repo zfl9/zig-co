@@ -13,7 +13,7 @@ pub const ZTaskContext = struct {
 // (`failure: body-walk-tag tag=z_spawn`).
 //
 // The cleanup runs on the cancel arm, so main cancels the worker and the cleanup spawns and drives
-// its child there: the child's result is the observation.
+// its task there: the task's result is the observation.
 var g_spawned: u32 = 0;
 var g_child_done: u32 = 0;
 zfn leaf(v: u32) u32 {

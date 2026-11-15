@@ -1,5 +1,5 @@
 // A zero-sized zcall result assigned to a local. Expect: 1. Sema drops the store (the pointee has
-// one possible value), so the child needs no destination and the read takes the one value.
+// one possible value), so the callee needs no destination and the read takes the one value.
 const std = @import("std");
 
 const Empty = struct {};

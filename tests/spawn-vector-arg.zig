@@ -3,8 +3,8 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// A vector argument crossing the spawn: the drive layer copies it from plain code into the child
-// frame's parameter slot, which is frame-owned storage with byte alignment only.
+// A vector argument crossing the spawn: the drive layer copies it from plain code into the child frame's
+// parameter slot, which is frame-owned storage with byte alignment only.
 zfn inner(v: @Vector(4, u32)) u32 {
     _ = @yield();
     return v[0] + v[3];

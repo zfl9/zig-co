@@ -594,7 +594,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 
 ### 6. 关键不变量
 1. **yield/resume 严格配对**：多少次 @yield 就多少次 @resume；多 resume = UB（unreachable）
-2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store
+2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store。求值点因此只有一个，线程取样随它固定（见第 9 条）
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
 4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传该站点的 `CallResultTarget`：结果指针、store 目的地、值容器槽或 loop-switch 槽），callee 最终 return 时写入该位置；无 result 传 null。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；leaf 在 canceling 下正常 return 写的值也不可观察（§5.5.6）
    **结果位置必须是每次 drive 都当场取得、且在该 drive 的执行上下文里指对对象的地址**：取得方式有四种——
@@ -607,6 +607,9 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    那条拷贝用的目的地是首驱算出的值，停车在帧里，所以只对地址不随线程与 drive 变化的 place 成立。
    非 generic 地址空间的地址没有可投递的形状：结果指针的 ABI 是 generic
    地址空间的 `*anyopaque`，投递只做 bitcast，不做地址空间转换。
+   **`direct` 是纯优化**：callee 的 `ret` 必须与被省略的那条 store 写入同一实例、同一时刻。被省略的
+   store 若执行，其目的地在执行它的那次 drive 派生——这就是上面四种取得方式的判据来源（第 9 条的
+   “交付等价性”）。
 5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.spawning/.resuming 是同步执行中的**瞬态**，
    且都**存留整个 drive**：前者无 payload（首驱，无需接续上下文），后者 = 本次接续上下文（由 resume/cancel
    的 arg 写入，drive 内始终有效）；drive 结束后由**调用点**改写为 .yielded/.canceled/.done
@@ -625,6 +628,28 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    ① 放置与契约对齐 —— drive 实参按本次 drive 的 segment/可达性判据决定是否留栈；跨 segment 访问仍是 UB，编译器不承诺；
    ② `zcall` 不在此列：caller 在 `zcall` 上挂起、子帧内联在 caller 帧里、只由该调用点的续点推进，
    所以给 zcall 子帧的地址必须进帧，也确实进帧（`tests/addr-local.zig`）。
+9. **执行上下文与线程迁移**（用户裁定 2026-11-15）✓：一次 drive 是**同步**的——它在驱动方的线程上、
+   用驱动方的原生栈，把 task 从当前挂起点推进到下一个挂起点或终态。运行期不创建线程、不取锁，也不
+   提供任何顺序保证；**并发 drive 同一个 task 是 UB**。同一个 task 的不同 drive **可以**在不同线程上
+   执行：两次 drive 之间把 task 交给另一条线程是合法用法，编译器与运行期都不检测、不诊断。
+
+   **线程上下文只在表达式求值时取样**。求值发生在承载它的那次 drive 的线程上；结果一旦写进任务存储
+   （`frame.params`、`frame.locals`、task head 的 `state` 载荷）就是一个**值**——之后任何 drive 读它都
+   不重新求值原表达式，也不重新取样线程上下文。**place 表达式则在对它施加操作的那次 drive 里派生**，
+   所以 lowering 不得把 place 的派生提到挂起点之前（第 4 条的第四种取得方式就是这条的实现：
+   `runtime_nav_ptr` 在续点之后重发）。实参的求值点：`zcall` 是首次到达该调用点的那次 drive（setup 段
+   所在 drive）；`@spawn` 是 spawn 点（spawner 的线程，它此后可以不 drive 这个 task）；`@resume`／
+   `@cancel` 是发起那次 drive 的线程。
+
+   ⇒ zfn 可以自由使用 `threadlocal`，lowering 不拒绝任何 `threadlocal` 形状。但“指向 TLS 的指针值”与
+   “以 TLS 为 place 的目的地”在迁移下指向不同实例，两条都是本契约下的正确定义：
+   `g = zcall f()` 的目的地是 **place**，写**完成 callee 的那次 drive** 的实例；`zcall f(&g)` 的实参是
+   **value**，写**求值点**（首次到达调用点那次 drive）的实例；写进局部槽的指针值同理。
+   钉子：`tests/zcall-store-delivery-threadlocal-cross-thread.zig`（前者：worker 42／main 0）、
+   `tests/zcall-threadlocal-frozen-arg.zig` 与 `tests/spawn-threadlocal-frozen-arg.zig`（后者）。
+   需要固定线程上下文的程序不得迁移；运行期不为此
+   提供诊断。TLS 实例的寿命仍属于宿主线程：线程结束（join）之后，任何 drive 再经过冻结的指针访问该
+   实例都是 UB，与原生跨线程使用已释放地址同类。
 
 ### 7. 用户核对修正记录
 

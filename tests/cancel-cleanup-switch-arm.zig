@@ -11,8 +11,8 @@ pub const ZTaskContext = struct {
 // cleanup's direct members would keep the `z_resume` member, and the pass would report it at the
 // declaration (`failure: body-walk-tag tag=z_resume`).
 //
-// The cleanup runs on the cancel arm, so main cancels the worker and the case arm drives the child
-// there: the child's result and the untouched else arm are the observation.
+// The cleanup runs on the cancel arm, so main cancels the worker and the case arm drives the task
+// there: the task's result and the untouched else arm are the observation.
 var g_resumed: u32 = 0;
 var g_child_done: u32 = 0;
 var g_other: u32 = 0;

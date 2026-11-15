@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 // it -- the tail loop below still drives the same task, so a lost else-length shows up as the
 // task never reaching `.done`.
 //
-// Pinned (2026-10-21): the else prong drives exactly once and the child finishes. Before the
+// Pinned (2026-10-21): the else prong drives exactly once and the callee finishes. Before the
 // switch write-back existed the unlowered z instruction rolled the function back
 // through a named body-walk step; the drive inside a case prong is covered by the labeled-switch
 // case above, this file covers the else prong.

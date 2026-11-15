@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = void;
     pub const ResumeArg = struct {};
 };
-// A void-returning leaf; the child's result type sets the container's result type here.
+// A void-returning leaf; the callee's result type sets the container's result type here.
 zfn leaf(v: u32) void {
     _ = @yield();
     _ = v;

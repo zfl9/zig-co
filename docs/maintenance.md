@@ -115,11 +115,13 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   * 底部是上述三类的纯投影与 `runtime_nav_ptr`（`s.x = zcall` 的 field projection、`threadlocal`
     目的地的运行期 nav）走“投放点重发”这一支：准入 `locationRederivesAtDeliveryPoint` 递归判
     place 的每一步，emitter 的 `rederiveLocation` 在 label 之后重发同一条 DAG。`threadlocal`
-    只能这样救：地址按线程稳定而非按 task，重发 `runtime_nav_ptr` 才指向执行本 drive 的那条线程。
+    只能这样救：它是 place，地址在施加写的那次 drive 里派生（spec §6.9 第 9 条），所以重发的
+    `runtime_nav_ptr` 才指向执行本 drive 的那条线程。用户自己存下的 TLS 指针值不受这条判据影响：
+    那是**值**，求值点就在那里。
   * 底部是 load／call 结果／运行期算术的 place（`a[i]`、形参经临时量投影的 `p.hits`）仍退回
     caller-side slot：那条拷贝用的目的地是首驱的值，停车在帧里，只对地址不随线程与 drive 变化的
     place 成立。把“重发值”也收进来需要回答“该槽在挂起期间有没有被写”，那是别名问题，不是本 pass
-    的判据（见 `open-issues.md` 的线程契约条目）。
+    的判据（见 `open-issues.md` 的长尾条目与 `closed-issues.md` 的重求值裁定）。
   判据与 emitter 共用同一个 `StoreDestinationOrigin`（`.operand` / `.param` / `.rederived`）与同一个
   place 解码（`fieldPtrOf`），不存在两套各自回答的约定。
   **不要**靠发射后验证器兜底：`.arg` 在 emitted body 里“可见”但 backend 给出的值是 `undef`，
@@ -129,7 +131,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   直接读表的写法在顺序被无意改早时**不会失败**：它读到空表、给每个站点答 `null`（方向安全），
   于是丢掉的只是那条优化，而下游没有任何东西能把它和“规则真的拒了这一形状”区分开。准入前的
   `StoreDestinationOrigin.undecided` 就是这个教训的另一个面：记录形状时还没有答案，它就不写一个看似
-  有效的默认值，emitter 遇到它按相位错 `abortCompilation`，而不是把挂起前的那条操作数交给 child。
+  有效的默认值，emitter 遇到它按相位错 `abortCompilation`，而不是把挂起前的那条操作数交给 callee。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddress.Flow` 会把它当未知。
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面

@@ -1,10 +1,10 @@
-// The caller's `pc` store belongs on a `zcall` site's yielded edge: a child that finishes in this
+// The caller's `pc` store belongs on a `zcall` site's yielded edge: a callee that finishes in this
 // drive leaves the caller's `pc` unread, because the next drive either runs a later suspension
 // point (which writes its own ordinal) or returns through the shared done exit. The
 // `zcall-pc-store` gate reads this case's pre-optimization IR and asserts the store sits only in
 // the block reached by the yielded edge. `tail` and `used` cover the two done tails: a pure return
 // (guard elided) and a result read before returning (guard retained); both must still record the
-// ordinal when the child suspends.
+// ordinal when the callee suspends.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

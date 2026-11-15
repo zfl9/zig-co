@@ -1,8 +1,8 @@
 // The `try` that unwraps a zcall result sits after another suspension, so the zcall result itself
 // crosses that suspension: the pair of stand-ins that replaces the `try` reads it there. The result
 // must take the frame slot (`call-result-placement` reports `frame=1`, pinned by gate
-// `placement-reach`) -- a stack alloca is reissued every drive, so the child's earlier write would be
-// gone. The value assertion is the harness guard; a reissued stack alloca may still hold the child's
+// `placement-reach`) -- a stack alloca is reissued every drive, so the callee's earlier write would be
+// gone. The value assertion is the harness guard; a reissued stack alloca may still hold the callee's
 // bytes, so the placement itself is pinned by that count line, not by the read.
 const std = @import("std");
 

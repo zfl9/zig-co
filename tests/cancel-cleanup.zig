@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// `@cancel` inside a defer body: the cleanup copy requests the cancel for a child the worker
+// `@cancel` inside a defer body: the cleanup copy requests the cancel for a task the worker
 // spawned before its suspension. The z instruction search reaches cleanup bodies, so that copy
 // expands and the expansion writes the cleaned member list back through the site's own `z_call`
 // payload (`Air.ZCall.cleanup_{off,len}`, re-pointed in place). A cleanup the search misses keeps

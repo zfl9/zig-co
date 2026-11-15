@@ -1,5 +1,5 @@
-// Discarded zcall result of a zero-sized type in a non-void parent. Expect: the child runs, its
-// result is ignored, and the parent returns 42. A non-void parent has a result location, but a
+// Discarded zcall result of a zero-sized type in a non-void caller. Expect: the callee runs, its
+// result is ignored, and the caller returns 42. A caller with a non-void result has a result location, but a
 // discarded child must not treat that location as its delivery destination.
 const std = @import("std");
 

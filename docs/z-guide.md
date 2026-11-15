@@ -191,6 +191,16 @@ drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 
 `zcall` 不同 ✓：caller 在调用点挂起、callee 的帧内联在 caller 帧里，callee 跨挂起使用输入输出指针是该原语的
 正常用法 ✓（`tests/addr-local.zig` ✓）。也不要把它当“变量活到作用域结束” ✓：一个局部量完全可能
 在你还能写出它的名字时已经不可用了。
+* **跨线程 drive 的 `threadlocal`**（用户裁定 2026-11-15 ✓，spec §6.9 第 9 条 ✓）：drive 是同步的，同一个 task
+  的不同 drive **可以**在不同线程上跑 ✓（运行期不要求亲和 ✓），但线程上下文只在**表达式求值**时取样：
+  * **place**：`g = zcall idx(42)` 的目的地是 `g` 这个名字，它在**完成 callee 的那次 drive** 里派生
+    ⇒ 写那条线程的 `g` ✓（`tests/zcall-store-delivery-threadlocal-cross-thread.zig` ✓）；
+  * **value**：`zcall f(&g)` 的实参在首次到达调用点那次 drive 求值一次，写进了帧里
+    ⇒ 之后无论谁 drive，写的都是**那一次**的 `g` ✓（`tests/zcall-threadlocal-frozen-arg.zig`、
+    `tests/spawn-threadlocal-frozen-arg.zig` ✓）。`@spawn` 的实参在 spawn 点取样（spawner 的线程），
+    `@resume`／`@cancel` 的实参由发起那次 drive 的线程取样。
+  两条都对 ✓，不是 bug；但需要固定线程上下文的程序不要迁移 ✓（运行期不诊断 ✓）。TLS 实例的寿命仍属于宿主
+  线程：线程 join 之后再用冻结的指针访问它就是 UAF ✗。
 * **取消的生效延迟取决于“任务离下一个挂起点有多远”** ✓：任务停在某个挂起点上而收到取消请求时，
   可能需要**额外 1–3 次驱动**才转为 `.canceled` ✓（终态与数据都是对的 ✓，只有**轮数**不保证 ✓；
   原始记录见 git 历史 ✓）。
@@ -209,8 +219,10 @@ drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 
 * **分配器选择**（读数见 `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md`
   §4.1、§5.6）：`@spawn` 只有**一次**分配（头＋帧），但真实占用由分配器的 size-class 决定 —— 33 B 的
   minimal 任务在 `smp_allocator` 下占 64 B、在 libc 下占 48 B；1 KB 级帧（1064 B）是 2048 / 1072 B。
-  ⇒ 单线程事件循环用 **libc 或池**；多线程（每线程独立 loop、任务不跨线程）用 `smp_allocator` 或每线程
-  一个 libc/池。**不要**用 `GeneralPurposeAllocator` 的 Debug 配置做基准或高频分配：实测 163 B/任务、
+  ⇒ 单线程事件循环用 **libc 或池**；多线程用 `smp_allocator` 或每线程一个 libc/池。运行期**不要求**
+  线程亲和：drive 是同步的，同一个 task 的不同 drive 可以在不同线程上执行（spec §6.9）。若分配器或其它资源
+  是线程亲和（每线程 pool、`ArenaAllocator` 背后的池、依赖线程本地的缓存），task 就**因你的选择**变成亲和的
+  —— 那种情况下不要迁移，或在迁移前把资源交回正确的线程。**不要**用 `GeneralPurposeAllocator` 的 Debug 配置做基准或高频分配：实测 163 B/任务、
   约 22 µs/任务（safety ＋ 6 帧栈回溯 ＋ 空 bucket 逐次归还页），那是分配器的成本，不是协程的成本。
   `Result`/`ResumeArg`/`ctx` 直接进头预算（16 B `ctx` ⇒ 头 48；64 B 载荷 ⇒ 头 96），跨过一个
   size-class 边界就是每任务多一倍，胖载荷用指针/box 或放进 `ctx` 之外的存储。池化不是本仓/std 的职责：

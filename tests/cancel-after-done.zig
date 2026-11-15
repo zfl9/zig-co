@@ -5,7 +5,7 @@ pub const ZTaskContext = struct {
 };
 // Cancelling a task that already finished is a no-op: the two finales are
 // mutually exclusive, and a finished result must not be re-judged). The shape that reaches it is a
-// compositor that drives its own child and therefore parks only in the child: it retires inside the
+// compositor that drives its own callee and therefore parks only inside it: it retires inside the
 // spawn's own drive, so the cancel arrives at a `.done` task -- the race a scheduler runs into when
 // it cancels something that just completed. Assertion: the cancel neither aborts nor moves the state
 // (still `.done`) nor sets the cancel flag, and the lowered body's defer ran exactly once on its normal path.
@@ -13,7 +13,7 @@ pub const ZTaskContext = struct {
 // Shape note: the driver carries one @yield because a zfn is defined by containing @yield or zcall
 // (spec, primitives section). @spawn/@resume are ordinary primitives usable anywhere, but being a
 // spawn target requires being a zfn, so a zfn cannot exist without a suspension primitive of its
-// own; the two parks it does perform belong to the child it drives.
+// own; the two parks it does perform belong to the callee it drives.
 var g_defer: u32 = 0;
 var g_tail: u32 = 0;
 zfn child() error{OutOfMemory}!u32 {

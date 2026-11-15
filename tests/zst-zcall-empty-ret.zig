@@ -1,5 +1,5 @@
-// A zero-sized zcall result returned directly by the parent. Expect: .done with a zero-sized
-// payload. The ret delivers nothing: the driver reads no bytes and the parent's reader takes the
+// A zero-sized zcall result returned directly by the caller. Expect: .done with a zero-sized
+// payload. The ret delivers nothing: the driver reads no bytes and the caller's reader takes the
 // one value.
 const std = @import("std");
 

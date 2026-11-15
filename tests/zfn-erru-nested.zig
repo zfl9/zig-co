@@ -1,4 +1,4 @@
-// Combined: error unions plus deep nesting (a zcall chain with the error propagating to the parent)
+// Combined: error unions plus deep nesting (a zcall chain with the error propagating to the caller)
 const std = @import("std");
 
 pub const ZTaskContext = struct {

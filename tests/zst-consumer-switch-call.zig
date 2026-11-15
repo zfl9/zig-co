@@ -1,6 +1,6 @@
 // A `switch` whose operand is a `zcall` void result. Expect: 1.
 // The switch has only an else arm, so no value comparison is needed; the void result becomes the
-// void value while the call itself still drives the child.
+// void value while the call itself still drives the callee.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

@@ -1,5 +1,5 @@
 // A `zcall` result whose only consumer is a store through a parameter, inside a loop that does not
-// yield: the child writes the caller's destination itself and the placement stays `direct=1`.
+// yield: the callee writes the caller's destination itself and the placement stays `direct=1`.
 // Expect: 2.
 //
 // The destination is a parameter's `.arg`, which is neither a frame `alloc` nor an interned constant

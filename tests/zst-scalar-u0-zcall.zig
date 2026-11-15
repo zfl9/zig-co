@@ -1,5 +1,5 @@
 // A zero-bit integer child result through zcall. Expect: 1.
-// The child's result has no runtime bits, so it receives a null result pointer and returns no
+// The callee's result has no runtime bits, so it receives a null result pointer and returns no
 // store; the discarded value never needs a slot either.
 const std = @import("std");
 

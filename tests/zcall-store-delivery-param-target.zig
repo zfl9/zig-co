@@ -1,4 +1,4 @@
-// A `zcall` result whose only consumer is a store through a parameter: the child writes through the
+// A `zcall` result whose only consumer is a store through a parameter: the callee writes through the
 // caller's pointer itself and the placement stays `direct=1`. Expect: 42.
 //
 // A store delivery is admitted only when the delivery can name its destination after the call site's
@@ -18,8 +18,8 @@
 //
 // The cancel phase is the other observable for a store destination, and this case keeps the slot
 // answer's shape (`tests/zcall-store-delivery-global-target.zig` pins the direct one): with `direct`
-// The cancel phase is the other observable for a store destination: with `direct` the child's own
-// `ret` is the write, so a cancel that arrives while the child is parked cannot take it back. The
+// The cancel phase is the other observable for a store destination: with `direct` the callee's own
+// `ret` is the write, so a cancel that arrives while the callee is parked cannot take it back. The
 // slot answer would leave `p.*` untouched, because the copy is caller code behind the guard -- exactly
 // the pair `tests/zcall-store-delivery-global-target.zig` pins on a link-time constant destination.
 // Both answers produce 42 on the completed path, so each phase needs its own assertion.

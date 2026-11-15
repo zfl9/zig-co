@@ -1,4 +1,4 @@
-// A `zcall` result whose only consumer is a store into a global: the child writes the global
+// A `zcall` result whose only consumer is a store into a global: the callee writes the global
 // directly, so the placement stays `direct=1`. Expect: 42.
 //
 // The global's address is a link-time constant, so it is the same address in every drive. That is
@@ -13,7 +13,7 @@
 // two answers apart. The pin there lives in `check-placement-reach.py`.
 //
 // A cancel at the site cannot take the write back, and there is nothing to take back: `direct` hands
-// the child `&g` itself, so the child's own return is the store. The cancel arm cuts the tail after
+// the callee `&g` itself, so the callee's own return is the store. The cancel arm cuts the tail after
 // the site, never a frame and never a write already made -- the rule
 // `tests/cancel-cleanup-reads-result-location.zig` pins for a frame-slot destination, here on a
 // link-time constant one. That phase is the second observable, and the only value assertion that

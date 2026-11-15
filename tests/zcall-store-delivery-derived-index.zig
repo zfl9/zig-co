@@ -1,4 +1,4 @@
-// A `zcall` result whose only consumer is a store through an array element: the child writes a
+// A `zcall` result whose only consumer is a store through an array element: the callee writes a
 // caller-side slot and the store copies it to `arr[1]`. Expect: 42.
 //
 // The place is `&arr[1]`, and its instruction (`slice_elem_ptr`) bottoms out in a load of the

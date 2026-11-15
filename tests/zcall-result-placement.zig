@@ -3,7 +3,7 @@
 // pass through, so no slot is involved at all; `two_reads` reads the result twice inside the segment
 // that produces it, so the slot it is delivered through does not have to survive a suspension;
 // `crossing` reads its first result only after a second call site has run, which only the frame can
-// carry, while that second result is read in its own segment; and the children suspend three times
+// carry, while that second result is read in its own segment; and the callees suspend three times
 // before they return, which is the case the stack placement's lifetime argument has to get right (a
 // child takes the delivery pointer from the result argument of each call, so a resume hands it the
 // slot this drive allocated).

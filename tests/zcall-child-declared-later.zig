@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 };
 
 // The callee is declared after its caller. Declaration order must not matter, and the site decode
-// depends on the child's frame type having been registered by the child's own lowering, so this pins
+// depends on the callee's frame type having been registered by the callee's own lowering, so this pins
 // that the analysis order, not the source order, supplies it.
 zfn worker() u32 {
     const r = zcall leaf(3);
