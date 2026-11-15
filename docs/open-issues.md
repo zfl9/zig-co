@@ -11,37 +11,55 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-### frontend 的 const 初始化器被下沉到使用点，跨挂起时改变了线程取样点
+### const 绑定被折进使用点，跨挂起时改变了线程取样点
 
-**症状**：`const p: *u32 = &g; p.* = zcall idx(42);`（`g` 为 `threadlocal`）两条线程驱动时实测
-`worker_g=42 main_g=0`，即写的是**完成 callee 那次 drive** 的实例；同样形状改用显式赋值
-（`var p: *u32 = undefined; p = &g;`）实测 `worker_g=0 main_g=42`，写的是**求值点**的实例。
-两者按 Zig 语义是同一个值，跨线程 drive 下却写出不同实例。读数 2026-11-15，指纹 `4e408b75`（两个
-scratch 变体同机配对；`call-result-placement` 分别为 `direct=1 stack=0` 与 `direct=0 stack=1`）。
+**症状**：`const p: *u32 = &g; p.* = zcall idx(42);`（`g` 为 `threadlocal`）由两条线程驱动时实测
+`worker_g=42 main_g=0`，写的是**完成 callee 那次 drive** 的实例；同样形状让地址经过存储
+（`var p: *u32 = undefined; p = &g;`，或 `const p = id(&g);`）实测 `worker_g=0 main_g=42`，写的是
+**求值点**的实例。两种写法在 Zig 语义下是同一个值，跨线程 drive 下却写出不同实例。读数 2026-11-15，
+指纹 `4e408b75`（scratch 变体同机配对；`call-result-placement` 分别为 `direct=1 stack=0` 与
+`direct=0 stack=1`）。
 
-**机理**：`const` 初始化器被下沉到使用点。store 的目的地操作数因此不是「`p` 槽的 load」，而是
-`runtime_nav_ptr` 本身（AIR 可证：标签之后能看到一条新发的 `runtime_nav_ptr` 当第三参，且该站点计数为
-`direct=1`），于是投递把它当 **place** 重发（`StoreDestinationOrigin.rederived`），而 place 在施加操作那次
-drive 里派生（`z-spec.md` §6.9 R3）。看见 destination 是一个 `load` 时不准入的那条判据没有被绕过；
-被移动的是**求值点**。
+**证据（改前的 AIR，不是 pass 的错判）**：在 `lowerFnBody` 入口临时打印 Sema 交出的 AIR，
+`const` 变体只有三条相关指令：
 
-**逆反的规则**：§6.9 R2——“线程上下文只在表达式求值时取样，求值点是源码写的那一点”。下沉把
-`&g` 的求值点从声明处移到使用处，只在“重复求值不会改变值”时才是 semantics-preserving 的；`threadlocal`
-在迁移下恰恰不是。所以这是相对 R2 的缺陷，不是可选的优化。
+```
+%5  runtime_nav_ptr
+%12 z_call
+%13 store_safe lhs=%5 rhs=%12     <- store 的目的地操作数就是那条 nav，没有 p 的槽
+```
 
-**修法**（二选一，未拍）：
-- frontend：初始化器含 `runtime_nav_ptr`（或任何线程上下文相关的值）时，不把 `const` 局部下沉到
-  跨挂起的使用点；
-- 或在 lowering 里把“下沉过的 nav 值”当作每读者重发（与 `.rederived` 同一份解码），但那需要区分
-  “是下沉的表达式”与“真的是 load 自用户槽位”——两者当前在 AIR 里不同形，前者是一个 nav ref、后者是
-  一条 `.load`，所以可分。
+加上 `_ = &p;` 之后多出 `%6 = alloc`、`%7 = store_safe(%6, %5)`，但 store 的 lhs **仍然是 `%5`**；
+换成 `id(&g)` 才出现 `load`（`%12 store_safe lhs=%7`，`%7` 读自存储）。也就是说：**地址从未进过存储**，
+store 的目的地操作数直接是入口块里那条 `runtime_nav_ptr`。准入问的是「这个 place 能不能在投放点重发」，
+答案是真（`direct=1`）；看见 `load` 就不准入的那条判据没有被绕过。
 
-**验收**：同一用例在 `const` 与显式赋值下读数一致（`worker 0／main 42`）；`z-spec.md` §6.9 的
-value 例子与两个 `*-threadlocal-frozen-arg.zig` 钉子不变。
-**回归钉**：`tests/zcall-threadlocal-frozen-arg.zig`、`tests/spawn-threadlocal-frozen-arg.zig`（现在都
-是 `worker 0／main 42`），以及 `tests/zcall-store-delivery-threadlocal-cross-thread.zig`（place 侧）。
+**机理**：frontend 把一个从未取址的 `const` 绑定折进它的使用点（上游 AstGen 的决定；本仓 `src/` 从
+Sema 起，且 `Sema.analyzeLoad` 没有 load elision，所以这一层不归本仓代码）。折进之后，**pass 在 AIR 里
+已经无法区分**两种源形状：`g = zcall f()` 的 place 与 `const p = &g` 的 value 都是「入口块里的一个
+`runtime_nav_ptr`，被续点之后的 store 使用」。按 §6.9 R3 它是 place ⇒ 重发 ⇒ 写完成那次 drive 的实例；
+按 R2 它是求值点取的值 ⇒ 写首驱那次 drive 的实例。两条规则在这一形状上冲突，而 AIR 没有留下判据。
 
-**参考**：`src/Sema.zig` 的 `analyzeNavRefInner`（nav 的 `is_runtime` 与常量 intern 分岔）、
+**修法**（未拍，任一都要先定 §6.9 的措辞）：
+- **(a) 接受 + 写进 spec**：在 §6.9 加一句——被折进使用点的绑定，其取样点是使用点；材质化过的值才是
+  求值点。代价：`const p` 与 `var p` 在迁移下可观察地不同，而这正是用户难以推理的那类差异。
+- **(b) frontend 侧禁止这种折**：初始化器含线程上下文相关的值（`runtime_nav_ptr`）时不折进跨挂起的
+  使用点。判据在 AstGen 层，而 AstGen 不在本仓（bootstrap 编译器），所以要么上游改，要么在 Sema 里
+  重新材质化——后者要求 ZIR 仍保留 `load`，而它已经被折掉了。
+- **(c) 把这一形状排除在契约外**：`threadlocal` 地址经 `const` 绑定跨挂起使用属于不受支持用法。
+
+**押注**：三种写法的**运行时读数已配对**，所以这是语义问题不是编译器缺陷；但若选 (a)，就必须同时加一个
+钉子把 `const` 侧的读数固定下来，否则下一个人会按 R2 把它“修”成另一个答案。
+
+**验收**：§6.9 有一条可引用的句子覆盖“绑定的取样点”；若选 (a)，新增一个用例钉住 `const` 侧
+（`worker 42／main 0`），并在注释里说明它钉的是**契约**而不是缺陷；若选 (b)，同一用例在 `const` 与显式
+赋值下读数一致（`worker 0／main 42`）。
+**回归钉**：`tests/zcall-threadlocal-frozen-arg.zig`、`tests/spawn-threadlocal-frozen-arg.zig`（都是
+`worker 0／main 42`，介质化值这一侧），`tests/zcall-store-delivery-threadlocal-cross-thread.zig`
+（place 侧 `worker 42／main 0`）。
+
+**参考**：`src/Sema.zig:33270` 的 `analyzeLoad`（只有 comptime 指针才折，运行时 load 一律发 `.load`）、
+`src/Sema.zig:33182` 的 `analyzeNavRefInner`（TLS nav 走 `runtime_nav_ptr`）、
 `src/z_lowering.zig` 的 `locationRederivesAtDeliveryPoint` 与 `Emitter.rederiveLocation`。
 
 ### `z_lowering.zig` 长尾过程体的拆分点
