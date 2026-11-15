@@ -244,12 +244,19 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 
 **回归钉**：无代码行为变化；下次改 `failure-handling.md` 的计数时按当次 grep 重取，不沿用旧数字。
 
-四项都已按 2026-11-15 的裁定排定要做，顺序即下面的顺序：名字层先清（机械、单独提交、不与逻辑混），
-接着把准入与发射合成一份步骤列表（为后一项铺路），然后放开底部是 load 的 place，最后把线程钉子接进
-投放门。前两项的行为必须零变化，后两项会改读数，所以各自单独一次全水线。步骤列表与 load 重发
-**两项都做，不是二选一**：前者是后者表达得出来的地基（`DeliveryStep.load` 只有在列表里才有位置），
-停在前者之后也仍然干净（行为零变化），所以“先做前者”不等于“推迟后者”。末条是同一处在枚举层的
-问题（`StoreDestinationOrigin` 的 tag 数），裁定放在步骤列表那次改动里做，不单独成批。
+下面的条目按**执行顺序**排，四步、五节（`StoreDestinationOrigin` 那条是第三步的附件，紧跟在它后面）：
+
+1. **名字层的 `child`／`parent` 清理**——机械，单独提交，不与逻辑混。
+2. **线程钉子接进投放门**——不吃行为、不动语料，却先把三条线程投放在**放置层**看住；后面两步要改的正是
+   投放代码，先把这份守卫装好。
+3. **准入与发射合成一份步骤列表**，同一提交里裁定 `StoreDestinationOrigin` 的 tag 数（附件那一节）。
+4. **放开底部是 load 的 place**——会改读数，放最后；它的负向对照要让门与语料各改一次。
+
+前三步**行为零变化**：名字层只改指纹；门那步只加断言，读数与 §2 相同；步骤列表要求每条读数逐字相等，
+所以它必须排在门那一步之后——那十一条断言正是“读数不变”的对照。第四步**改读数**，单独一次全水线。步骤列表与 load 重发**两项都
+做，不是二选一**：前者是后者表达得出来的地基（`DeliveryStep.load` 只有在列表里才有位置），停在前者之后
+也仍然干净（行为零变化），所以“先做前者”不等于“推迟后者”。语料数随步数走：第 1–3 步仍是 **695**，第 4
+步加一例负向对照后是 **696**。
 
 ### `tests/` 与门里用 `child`／`parent` 指被调函数与调用方
 
@@ -282,6 +289,29 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 
 **回归钉**：`zcall-pc-store`、`zcall-tail-cancel`、`zcall-frame-transfer`、`comp-nonvoid-*` 四个用例本身。
 
+### 线程钉子的投放计数没有进门
+
+**症状**：`check-placement-reach.py` 钉住八个 store-delivery 形状，但没有钉线程那几条。能出门的三条是
+`zcall-threadlocal-folded-const`、`zcall-store-delivery-threadlocal-cross-thread`、
+`zcall-threadlocal-frozen-arg`，各一条计数行，**都是 `direct=1 stack=0 frame=0`**（2026-11-15 读数，
+`work/tmp/scratch/thread-pins`）；`spawn-threadlocal-frozen-arg` 没有 `zcall`，所以没有计数行，不能进这个门。
+后果：若有人把折进使用点的绑定改回“值”语义、或把 `runtime_nav_ptr` 的重发关掉，投递会掉进 caller-side
+槽，而只有值断言会红——放置层的证据没有留下。
+
+**机理**：门的精确表按“用例名 + 计数行 + 期望计数”登记，新增用例要显式加；这三条是新钉子，没跟着加。
+
+**修法**：把三条加进 `EXACT_SHAPES`（`{"direct": 1, "stack": 0, "frame": 0}`），并在模块 docstring 的
+“eight pinned store-delivery shapes”那句里改成“eleven pinned …（八例逻辑形状 + 三例线程投放）”，连同
+它后面 `tests/zcall-store-delivery-*` 这个已经不完整的通配一起改掉，保持文档与表一致。
+
+**验收**：`python3 work/tools/gates/check-placement-reach.py` 绿（本项应落在步骤列表之前，此时读数与 §2
+相同，门从八条变十一条）；做一次**牙**：临时让 `locationRederivesAtDeliveryPoint` 的 `runtime_nav_ptr` 臂
+返回 `false`，三条里应至少一条变红，恢复后全绿（把这次改动记进 `perf-baseline.md` 那一节，说明门确实
+咬得住）。若步骤列表已经先落，变异点换成步骤构造器的 `nav` 分支——到那时 `locationRederivesAtDeliveryPoint`
+已经不存在。
+
+**回归钉**：`placement-reach` 本身；不许为了让门变绿去改期望计数。
+
 ### 投放点的准入与发射各走一遍 place，两半靠注释对齐
 
 **症状**：`.rederived` 这条判据答两遍。准入是 `locationRederivesAtDeliveryPoint`（`src/z_lowering.zig:10254`，
@@ -295,8 +325,8 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 准入回答“每一步能不能在投放点重发”，发射回答“怎么发”；两者各写一遍同一张 DAG，靠注释与 `abortCompilation`
 维持一致。`StoreDestinationOrigin.rederived` 只带根 ref，发射端没有别的办法，只能重走。
 
-**修法**：准入时把 DAG 编成步骤列表（`DeliveryStep = union(enum) { field_ptr, nav, bitcast, param, load }`），
-存进 pass 私有的侧表（`PlanTables.delivery_steps`，因为 `air_extra` 装不下切片，借用的纪律不变），
+**修法**：准入时把 DAG 编成步骤列表（`DeliveryStep = union(enum) { field_ptr, nav, bitcast, param }`，不含
+`load`——它由最后一步加入），存进 pass 私有的侧表（`PlanTables.delivery_steps`，因为 `air_extra` 装不下切片，借用的纪律不变），
 `.rederived` 改带步骤列表的下标；发射端只按列表逐条 append，四条拒绝臂随之消失。形参槽读抽成一个
 `emitParamSlotRead(arg_inst)`，两处共用。若这一步之后 `locationRederivesAtDeliveryPoint` 只剩“能不能编成
 列表”，就把它改名成编列表的构造函数，别留一个返回 `bool` 的影子判据。**顺带裁定 `StoreDestinationOrigin`
@@ -304,61 +334,13 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `.param` 与 interned 的 `.operand` 都可在这次一并折掉，不要留到以后再折一次）。
 
 **验收**：**行为零变化**是关键判据——`./work/run-tests.sh` **695/695**、`./work/run-reject.sh`
-**100/100**、`./work/run-unit.sh z_lowering` **41/41**、`./work/gates.sh` **43/43**，八例 store-delivery
-的精确读数与 §2 水线逐字相等，聚合 `call-result-placement total=358 direct=79 stack=211 frame=68` 不变。
+**100/100**、`./work/run-unit.sh z_lowering` **41/41**、`./work/gates.sh` **43/43**，十一条精确读数（八例逻辑形状 +
+三例线程投放，前一步装好的）与 §2 水线逐字相等，聚合 `call-result-placement total=358 direct=79 stack=211 frame=68` 不变。
 `failure-handling.md` 的计数要按当次 `grep -cE '^[[:space:]]*(alwaysAssert|abortCompilation)\('` 重取
 （投放路径少四条）；`perf-baseline.md` 追加一节，写明“指纹变、读数不变”即重构成立的证据。
 
 **回归钉**：`check-placement-reach.py`、`walk`、`borrows`、`view-liveness`、`failure-origins`、
 `zcall-pc-store`，以及 `z_lowering` 的单测（`StoreDestinationOrigin` 的形状变了）。
-
-### 底部是 load 的 place 仍退回 caller-side 槽
-
-**症状**：`tests/zcall-store-delivery-derived-param-field.zig` **`direct=0 stack=2`**、
-`tests/zcall-store-delivery-derived-index.zig` **`direct=0 stack=1`**（§2 水线的精确读数）。两例都是“目的地
-在源码里写得出来、但 AIR 的底部是一条 `load`”：形参经 Sema 的一次性临时量投影（`p.hits`）、以及
-`a[i]` 的元素访问。它们各自保留一个 caller-side 槽加一次拷贝，超时/取消后这个槽里是首驱写下的地址。
-
-**机理**：准入拒绝 load 是因为“这条槽在挂起期间可能被写过”，那确实是**别名问题**，但别名问题的答案不只
-是“不知道”：Sema 为形参建的临时量恰好在序言写一次，之后没有任何写点。缺的不是能力，而是一条属性——
-“这块存储只写一次、且该写点支配所有挂起点”。`analyzeSpills` 现在只按 segment 判存活，数不出写点，所以
-判据退化成“底部是 load 就拒绝”。
-
-**修法**（在上一项的步骤列表之上做）：给 `alloc` 单元算 `singleWrittenCell`：到该单元的 `store` 恰好一条、
-落在 entry segment（因而支配每条 continuation 标签）、没有任何 `memset`／`memcpy` 覆盖它、也没有一条
-经过 `.field_ptr`／`.slice_ptr` 的地址用途到达 call 或其它有副作用的指令；满足时，把 load 编成一个
-`DeliveryStep.load`（形如 `{ cell_ref, field, ty }`），在标签之后按同一条 `field_ptr` + `load` 重发。
-判据必须读实际 AIR，而不是假定“形参一定先拷进临时量”——Sema 复用临时量或省掉拷贝时，形状就不同。
-**负向对照不可省**：源里在挂起之后写过该单元的用例（如 `p = other; p.* = zcall f();`）必须留在
-`direct=0`，否则这条判据就变成“凡 load 皆可重发”。
-
-**验收**：两例变成 **`direct=1 stack=0 frame=0`**，同一次改动里更新 `check-placement-reach.py` 的
-`EXACT_SHAPES`（这两条是精确计数，不更新就会红）与 §2 水线；语料 **695/695**（含新增负向对照）、
-`./work/run-reject.sh` **100/100**、`./work/gates.sh` **43/43**。新负向对照的精确计数一并进门。
-
-**回归钉**：`check-placement-reach.py`（两条精确计数 + 新负向对照）、`zcall-param-load`、
-`local-address-reach`、`borrows`、`view-liveness`（判据读地址用途，碰这三条门）。
-
-### 线程钉子的投放计数没有进门
-
-**症状**：`check-placement-reach.py` 钉住八个 store-delivery 形状，但没有钉线程那几条。能出门的三条是
-`zcall-threadlocal-folded-const`、`zcall-store-delivery-threadlocal-cross-thread`、
-`zcall-threadlocal-frozen-arg`，各一条计数行，**都是 `direct=1 stack=0 frame=0`**（2026-11-15 读数，
-`work/tmp/scratch/thread-pins`）；`spawn-threadlocal-frozen-arg` 没有 `zcall`，所以没有计数行，不能进这个门。
-后果：若有人把折进使用点的绑定改回“值”语义、或把 `runtime_nav_ptr` 的重发关掉，投递会掉进 caller-side
-槽，而只有值断言会红——放置层的证据没有留下。
-
-**机理**：门的精确表按“用例名 + 计数行 + 期望计数”登记，新增用例要显式加；这三条是新钉子，没跟着加。
-
-**修法**：把三条加进 `EXACT_SHAPES`（`{"direct": 1, "stack": 0, "frame": 0}`），并在模块 docstring 的
-“eight pinned store-delivery shapes”那句里改成“eleven pinned …（八例逻辑形状 + 三例线程投放）”，保持
-文档与表一致。
-
-**验收**：`python3 work/tools/gates/check-placement-reach.py` 绿；做一次**牙**：临时让
-`locationRederivesAtDeliveryPoint` 的 `runtime_nav_ptr` 臂返回 `false`，三条里应至少一条变红，恢复后
-全绿（把这次改动记进 `perf-baseline.md` 那一节，说明门确实咬得住）。
-
-**回归钉**：`placement-reach` 本身；不许为了让门变绿去改期望计数。
 
 ### `StoreDestinationOrigin` 的四个 tag 里有两个已是 `.rederived` 的特例
 
@@ -411,8 +393,9 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 
 **必须先定的一个小口子**：折 `.param` 会改变隐藏 `.arg` 目的地的待遇——今天 `.param` 的准入对它返回
 `null`（退回 caller-side 槽），而 walk 对任何 `.arg` 都准。源码目前写不出"往帧指针/结果指针/task 指针
-里 store"（`.ret_ptr` 的 store 在收集阶段就被跳过），所以不可达；但折叠时要把这个差异明确写成"步骤
-构造器拒绝隐藏 `.arg`"或"准入并在注释里说明为什么安全"，不能让它随折叠一起消失。
+里 store"（`.ret_ptr` 的 store 在收集阶段就被跳过），所以不可达；但折叠时要把这个差异明确写成"步骤构造器拒绝隐藏
+`.arg`"（保持今天的行为，这是与"行为零变化"自洽的那一半）或"准入并在注释里说明为什么安全"（那是一次
+单独的语义决定），不能让它随折叠一起消失。
 
 **验收**：tag 数按所选方案减少，投放路径的形参槽读只剩一处（`rewriteStorage` 那边的
 `emitParamFieldPtr` + 三次 `appendParamLoad` 是另一种形状：一份 field_ptr、多个落点，不算重复）；行为
@@ -425,6 +408,33 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `operand`、`param-target`／`param-target-loop` 是 `param`、`derived-field`／`threadlocal-target`／
 `global-target` 是 `rederived`；另有 `zfn-param-load`（形参槽读法）、`zcall-pc-store`、`borrows`，以及
 `z_lowering` 的单测（`.rederived` 的 payload 形状会变）。
+
+### 底部是 load 的 place 仍退回 caller-side 槽
+
+**症状**：`tests/zcall-store-delivery-derived-param-field.zig` **`direct=0 stack=2`**、
+`tests/zcall-store-delivery-derived-index.zig` **`direct=0 stack=1`**（§2 水线的精确读数）。两例都是“目的地
+在源码里写得出来、但 AIR 的底部是一条 `load`”：形参经 Sema 的一次性临时量投影（`p.hits`）、以及
+`a[i]` 的元素访问。它们各自保留一个 caller-side 槽加一次拷贝，超时/取消后这个槽里是首驱写下的地址。
+
+**机理**：准入拒绝 load 是因为“这条槽在挂起期间可能被写过”，那确实是**别名问题**，但别名问题的答案不只
+是“不知道”：Sema 为形参建的临时量恰好在序言写一次，之后没有任何写点。缺的不是能力，而是一条属性——
+“这块存储只写一次、且该写点支配所有挂起点”。`analyzeSpills` 现在只按 segment 判存活，数不出写点，所以
+判据退化成“底部是 load 就拒绝”。
+
+**修法**（在「投放点的准入与发射各走一遍 place」的步骤列表之上做）：给 `alloc` 单元算 `singleWrittenCell`：到该单元的 `store` 恰好一条、
+落在 entry segment（因而支配每条 continuation 标签）、没有任何 `memset`／`memcpy` 覆盖它、也没有一条
+经过 `.field_ptr`／`.slice_ptr` 的地址用途到达 call 或其它有副作用的指令；满足时，把 load 编成一个
+`DeliveryStep.load`（形如 `{ cell_ref, field, ty }`），在标签之后按同一条 `field_ptr` + `load` 重发。
+判据必须读实际 AIR，而不是假定“形参一定先拷进临时量”——Sema 复用临时量或省掉拷贝时，形状就不同。
+**负向对照不可省**：源里在挂起之后写过该单元的用例（如 `p = other; p.* = zcall f();`）必须留在
+`direct=0`，否则这条判据就变成“凡 load 皆可重发”。
+
+**验收**：两例变成 **`direct=1 stack=0 frame=0`**，同一次改动里更新 `check-placement-reach.py` 的
+`EXACT_SHAPES`（这两条是精确计数，不更新就会红）与 §2 水线；语料 **696/696**（本项新增一例负向对照）、
+`./work/run-reject.sh` **100/100**、`./work/gates.sh` **43/43**。新负向对照的精确计数一并进门。
+
+**回归钉**：`check-placement-reach.py`（两条精确计数 + 新负向对照）、`zcall-param-load`、
+`local-address-reach`、`borrows`、`view-liveness`（判据读地址用途，碰这三条门）。
 
 最近关闭的四项不需要在这里复述：直投 store 的形参目的地（`.param` 在续点重读 param 槽）、
 `threadlocal` 目的地（`.rederived` 在续点重发 place）、跨线程 drive 的契约本身（`z-spec.md` §6.9 第 9 条：
