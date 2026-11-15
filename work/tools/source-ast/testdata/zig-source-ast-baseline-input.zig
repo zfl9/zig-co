@@ -51,6 +51,18 @@ zfn drain(config: Config) !usize {
     return survey(config, 0);
 }
 
+/// A `while` with a continuation: the loop kind the `for` facts above do not cover, and a body
+/// span that excludes both the continuation expression and the `else` block.
+fn countUpTo(limit: usize) usize {
+    var index: usize = 0;
+    while (index < limit) : (index += 1) {
+        if (index == 3) continue;
+    } else {
+        index = limit;
+    }
+    return index;
+}
+
 pub fn run(config: Config) Slot {
     // A function declared in a struct that a function body declares: the only way a function
     // ends up inside another one, since Zig has no nested function declarations. It is what

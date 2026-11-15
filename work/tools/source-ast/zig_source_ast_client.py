@@ -10,7 +10,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
@@ -83,6 +83,20 @@ class SourceText:
         return self._raw.count(b"\n", 0, offset) + 1
 
 
+def _span_bounds(span: Any, length: int, where: str) -> tuple[int, int]:
+    """Validate one published span and return its `(start, end)` byte offsets."""
+    if not isinstance(span, dict):
+        raise SourceAstError(f"{where}: not a span object")
+    start, end = span.get("start"), span.get("end")
+    if (
+        not isinstance(start, int)
+        or not isinstance(end, int)
+        or not 0 <= start <= end <= length
+    ):
+        raise SourceAstError(f"{where}: invalid span {span!r} for {length} bytes")
+    return start, end
+
+
 def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
     """Load and validate one source-index record per input path."""
     path_list = [str(Path(path)) for path in paths]
@@ -140,9 +154,45 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             raise SourceAstError(f"source AST output repeats {path}")
         if record.get("parse_errors") != 0:
             raise SourceAstError(f"source AST reported parse errors for {path}")
-        for field in ("functions", "switches", "containers", "members", "fields", "token_facts"):
+        for field in (
+            "functions", "switches", "loops", "containers", "members", "fields", "token_facts"
+        ):
             if not isinstance(record.get(field), list):
                 raise SourceAstError(f"source AST output has no {field} array for {path}")
+        source_length = record.get("source_length")
+        if not isinstance(source_length, int) or source_length < 0:
+            raise SourceAstError(f"source AST output has no usable source_length for {path}")
+        functions_by_id = {function["id"]: function for function in record["functions"]}
+        for loop in record["loops"]:
+            if not isinstance(loop, dict):
+                raise SourceAstError(f"source AST output contains an invalid loop record for {path}")
+            if loop.get("kind") not in ("while", "for"):
+                raise SourceAstError(f"source AST output has an unknown loop kind for {path}")
+            function_id = loop.get("function")
+            owner = None
+            if function_id is not None:
+                owner = functions_by_id.get(function_id)
+                if owner is None:
+                    raise SourceAstError(
+                        f"source AST output names owner {function_id!r} for a {path} loop, "
+                        "which the function list lacks"
+                    )
+            span_start, span_end = _span_bounds(
+                loop.get("span"), source_length, f"{path}: loop span"
+            )
+            body_start, body_end = _span_bounds(
+                loop.get("body_span"), source_length, f"{path}: loop body span"
+            )
+            if not (span_start <= body_start and body_end <= span_end):
+                raise SourceAstError(f"{path}: a loop body lies outside the loop span")
+            if owner is not None:
+                owner_start, owner_end = _span_bounds(
+                    owner.get("body_span"), source_length, f"{path}: function body span"
+                )
+                if not (owner_start <= span_start and span_end <= owner_end):
+                    raise SourceAstError(
+                        f"{path}: a loop names a function whose body does not hold it"
+                    )
         for fact in record["token_facts"]:
             if fact.get("kind") not in (
                 "member", "index", "call", "struct_literal", "array_literal"

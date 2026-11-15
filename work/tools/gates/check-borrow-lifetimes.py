@@ -22,9 +22,10 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
       (`put`/`getOrPut`/`remove`/... can rehash and move its metadata). A loop condition runs
       again after the body, so the body sits inside the iterator's live window even though its
       text follows the condition.
-  slab_mutation. A named owned `ArrayListUnmanaged` slice is not used after the same list grows.
-      Range iteration (`for (list.items)`) has no loop-span fact in the index and stays a review
-      item.
+  slab_mutation. A named owned `ArrayListUnmanaged` slice, or a `for (list.items)` range input, is
+      not used after the same list grows. The range form reports `slab_range_mutation` and is why
+      the index publishes loop spans: the input is evaluated once and stays live through the body,
+      and the body's end is not the whole node's end (an `else` runs after the last iteration).
   slice_return. A function that borrows a body must not return it as `[]const Air.Inst.Index`
       (or an optional of it): return a `BodyRef` handle so callers cannot bind a
       slice across a growth point. The reviewed handle read (BodyRef.get) is allowlisted.
@@ -59,6 +60,7 @@ Exit nonzero with CHECK! lines when a rule is violated.
 """
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -83,6 +85,25 @@ KEYWORDS = {
     "inline", "noinline", "callconv", "addrspace", "align", "linksection",
     "threadlocal", "test",
 }
+
+@dataclass(frozen=True)
+class LoopSpan:
+    """One indexed loop, in the units its two consumers need.
+
+    `first_line`/`last_line` are the whole node (header, body, and `else`); the body lines are the
+    repeating part. `header_start`/`body_start` are byte offsets, so the header is an exact slice
+    even when a one-line loop puts its body on the same line as the header.
+    """
+
+    scope: int | None
+    first_line: int
+    last_line: int
+    body_first_line: int
+    body_last_line: int
+    kind: str
+    header_start: int
+    body_start: int
+
 
 # Growth is tracked per table: 'i' = air_instructions (tag/data arrays move on
 # realloc), 'e' = air_extra (body slices move). `writer.` covers AirWriter,
@@ -172,6 +193,23 @@ def main() -> int:
         own = index_to_scope[function["id"]]
         if function["parent"] is not None and function["parent"] in index_to_scope:
             parent[own] = index_to_scope[function["parent"]]
+
+    # Loop facts from the index: the split a brace counter cannot make. `span` covers header,
+    # body, and `else`; `body_span` is only the repeating body. The owner is the index's function
+    # id, so a loop around a nested function declaration cannot extend a use inside that function.
+    loop_spans = [
+        LoopSpan(
+            scope=index_to_scope.get(loop["function"]),
+            first_line=line_of(loop["span"]["start"]),
+            last_line=line_of(loop["span"]["end"] - 1),
+            body_first_line=line_of(loop["body_span"]["start"]),
+            body_last_line=line_of(loop["body_span"]["end"] - 1),
+            kind=loop["kind"],
+            header_start=loop["span"]["start"],
+            body_start=loop["body_span"]["start"],
+        )
+        for loop in record["loops"]
+    ]
 
     def scope_of(line1):
         idx = line1 - 1
@@ -313,6 +351,11 @@ def main() -> int:
         failures.append(
             "ANCHOR CHECK! no impure scope: the growth patterns matched nothing, so the purity "
             "model is dead"
+        )
+    if not record["loops"]:
+        failures.append(
+            "ANCHOR CHECK! the index published no loops: the map and slab rules read loop spans, "
+            "so an empty array leaves them blind"
         )
 
     # bound_get: bound get() results (bare `= <handle>.get();` - binding a live slice).
@@ -466,10 +509,11 @@ def main() -> int:
 
     # map_mutation: a hash-map iterator or `getPtr` result must not be used after the map it
     # walks is mutated. `put`/`getOrPut`/`remove` can rehash and move the metadata, which
-    # invalidates both. The live window ends at the iterator's last use; a loop condition runs
-    # again after the body, so the body sits inside that window even though its text follows the
-    # condition. The loop end comes from the comment-stripped braces (fmt keeps the body indented
-    # and a literal cannot contribute a brace after stripping).
+    # invalidates both. The live window ends at the iterator's last use; a loop body repeats, so
+    # any use inside a loop extends the window through that loop's body (the condition runs again
+    # after the body, and a nested loop can be re-entered). The body end comes from the index, not
+    # a brace count; an `else` block is outside `body_span` and runs after the last iteration, so
+    # a mutation there is not a hazard.
     map_iterpat = re.compile(
         r"(?:const|var) (\w+)\s*=\s*([A-Za-z_][\w.]*)\.(?:iterator|valueIterator|keyIterator)\(\)\s*;"
     )
@@ -479,24 +523,13 @@ def main() -> int:
         r"orderedRemove|clearRetainingCapacity|clearAndFree)\("
     )
 
-    def loop_end_line(k, head_line):
-        """Return the closing line of the loop that starts at head_line, or None.
-
-        The opening brace can be on the head line or the next one; a nested block's `}` must not
-        end the loop, so this is a depth count on the comment-stripped text, not a line match.
-        """
-        depth = 0
-        opened = False
-        for j in range(head_line, scopes[k][2]):
-            for ch in code[j]:
-                if ch == "{":
-                    depth += 1
-                    opened = True
-                elif ch == "}":
-                    depth -= 1
-                    if opened and depth == 0:
-                        return j
-        return None
+    def loop_body_end_for(line0, scope):
+        """Return the last line of the outermost same-scope loop body holding this line."""
+        best = -1
+        for loop in loop_spans:
+            if loop.scope == scope and loop.first_line <= line0 <= loop.last_line:
+                best = max(best, loop.body_last_line)
+        return best
 
     map_binds = []
     for i, line in enumerate(raw):
@@ -504,12 +537,12 @@ def main() -> int:
             continue
         match = map_iterpat.search(line)
         if match:
-            map_binds.append((i, match.group(1), match.group(2), True))
+            map_binds.append((i, match.group(1), match.group(2)))
             continue
         match = map_ptrpat.search(line)
         if match:
-            map_binds.append((i, match.group(1), match.group(2), False))
-    for i, name, expr, is_iter in map_binds:
+            map_binds.append((i, match.group(1), match.group(2)))
+    for i, name, expr in map_binds:
         k = scope_of(i + 1)
         own = set(own_lines(k))
         last_use = None
@@ -518,12 +551,7 @@ def main() -> int:
                 continue
             if not re.search(usetmpl % re.escape(name), code[j]):
                 continue
-            last_use = j
-            head = code[j].strip()
-            if is_iter and re.match(r"(?:[A-Za-z_]\w*:\s*)?(?:inline\s+)?(?:while|for)\s*\(", head):
-                end = loop_end_line(k, j)
-                if end is not None:
-                    last_use = max(last_use, end)
+            last_use = max(j, loop_body_end_for(j, k))
         if last_use is None:
             continue
         mutation = re.compile(map_mutation % re.escape(expr))
@@ -535,16 +563,18 @@ def main() -> int:
             )
 
     # slab_mutation: an owned ArrayListUnmanaged's `items` slice is invalidated by a growth of the
-    # same list. AIR tables are `use_after_growth` above; this covers pass-owned buffers. Only
-    # named slab binds are seen: a `for (list.items)` range is a separate cursor hazard with no
-    # loop-span fact in the index, so it stays a review item.
+    # same list. AIR tables are `use_after_growth` above; this covers pass-owned buffers. Two
+    # shapes: a named bind (`const items = list.items`) and a range input (`for (list.items)`).
+    # The range's input is evaluated once and stays live through the body, so a growth there
+    # invalidates the next iteration's view; the named bind's window ends at its last use.
     slabpat = re.compile(
         r"(?:const|var) (\w+)\s*(?::[^=]+)?=\s*([A-Za-z_][\w.]*)\.items\s*;"
     )
     slab_mutation = (
-        r"\b%s\.(?:append(?!AssumeCapacity|NTimes|Slice)|ensureUnusedCapacity|"
-        r"ensureTotalCapacity|resize|shrinkRetainingCapacity|insert|insertSlice|replaceRange|"
-        r"clearRetainingCapacity|clearAndFree|orderedRemove|swapRemove|fetchRemove)\("
+        r"\b%s\.(?:append|appendNTimes|appendSlice|addOne|addManyAsSlice|addManyAsArray|"
+        r"ensureUnusedCapacity|ensureTotalCapacity|resize|shrinkRetainingCapacity|insert|"
+        r"insertSlice|replaceRange|clearRetainingCapacity|clearAndFree|orderedRemove|swapRemove|"
+        r"fetchRemove)\s*\("
     )
     slab_binds = []
     for i, line in enumerate(raw):
@@ -576,6 +606,38 @@ def main() -> int:
                 failures.append(
                     f"slab_mutation CHECK! line@{i + 1} {sname(k)}: '{name}' used at {reuse[0] + 1} "
                     f"after '{expr}' grew at {bad[0] + 1} (the slab moved)"
+                )
+
+    # The range form has no named bind to follow: the loop's own input is the slice. The header is
+    # the exact byte range before `body_span`, so a one-line loop does not fold its body into the
+    # header. `.items.len` is a fresh length read each iteration, not a bound slice, so it is not a
+    # range input; a `for` over `.items` (optionally sub-sliced) is.
+    slab_items = re.compile(
+        r"\b([A-Za-z_][\w.]*)\.items(?!\s*\.)(?=[\s,)\]])"
+        r"|\b([A-Za-z_][\w.]*)\.items\[[^\]]*\.\."
+    )
+    for loop in loop_spans:
+        if loop.kind != "for" or loop.scope is None:
+            continue
+        header = strip_comments(source.slice({
+            "start": loop.header_start,
+            "end": loop.body_start,
+        }))
+        for match in slab_items.finditer(header):
+            expr = match.group(1) or match.group(2)
+            if "air_" in expr or expr.endswith(".extra") or expr.endswith(".instructions"):
+                continue
+            mutation = re.compile(slab_mutation % re.escape(expr))
+            body_lines = [
+                j for j in range(loop.body_first_line, loop.body_last_line + 1)
+                if scope_of(j + 1) == loop.scope
+            ]
+            bad = [j for j in body_lines if iscode(raw[j]) and mutation.search(code[j])]
+            if bad:
+                failures.append(
+                    f"slab_range_mutation CHECK! line@{loop.first_line + 1} "
+                    f"{sname(loop.scope)}: 'for ({expr}.items)' input invalidated by "
+                    f"'{expr}' growing at {bad[0] + 1} (the input slice is evaluated once)"
                 )
 
     # slice_return: body borrows must not be handed back as slices.

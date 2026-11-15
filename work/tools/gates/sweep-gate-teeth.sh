@@ -63,6 +63,25 @@ expect_red() {
     pass=$((pass + 1))
 }
 
+# expect_green <case> <command...>: the doctored input must pass. A rule with a boundary (a loop
+# `else` runs after the last iteration) needs the green side pinned, or the only evidence is that
+# the red side fires and an over-approximation would pass every teeth case.
+expect_green() {
+    local name="$1"
+    shift
+    local log="$T/$name.out"
+    "$@" >"$log" 2>&1
+    local rc=$?
+    if [ "$rc" -eq 0 ]; then
+        echo "SWEEP PASS $name: exited 0 as the boundary requires"
+        pass=$((pass + 1))
+    else
+        echo "SWEEP FAIL $name: exited $rc, expected green"
+        head -4 "$log" | sed 's/^/    /'
+        fail=$((fail + 1))
+    fi
+}
+
 # 1. check-borrow-lifetimes: a bound .get() result.
 prepare borrow
 cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow/z_lowering.zig"
@@ -131,7 +150,41 @@ EOF
 expect_red borrow_slab 'slab_mutation CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" \
     "$T/borrow_slab/z_lowering.zig"
 
-# 1e. check-borrow-lifetimes: a growth hidden behind a `//` inside a string literal. The purity model
+# 1e. check-borrow-lifetimes: a `for (list.items)` range input grown in its own body. The index's
+# loop span is what makes the body boundary exact; the named-bind case above does not cover it.
+prepare borrow_slab_range
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_slab_range/z_lowering.zig"
+cat >>"$T/borrow_slab_range/z_lowering.zig" <<'EOF'
+
+fn borrow_slab_range_probe(list: *std.ArrayListUnmanaged(u32)) void {
+    for (list.items) |item| {
+        list.append(std.heap.page_allocator, item) catch return;
+    }
+}
+EOF
+expect_red borrow_slab_range 'slab_range_mutation CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" \
+    "$T/borrow_slab_range/z_lowering.zig"
+
+# 1f. check-borrow-lifetimes: the green boundary of the same rule. A mutation in the loop's `else`
+# runs after the last condition failed, so the iterator is no longer live. Reading the whole node
+# instead of `body_span` would flag this and make the gate over-approximate every `while ... else`.
+prepare borrow_map_else
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_map_else/z_lowering.zig"
+cat >>"$T/borrow_map_else/z_lowering.zig" <<'EOF'
+
+fn borrow_map_else_probe(map: *std.AutoHashMapUnmanaged(u32, u32)) void {
+    var it = map.valueIterator();
+    while (it.next()) |value| {
+        _ = value;
+    } else {
+        map.put(0, 0) catch return;
+    }
+}
+EOF
+expect_green borrow_map_else python3 "$TOOLS/check-borrow-lifetimes.py" \
+    "$T/borrow_map_else/z_lowering.zig"
+
+# 1g. check-borrow-lifetimes: a growth hidden behind a `//` inside a string literal. The purity model
 # decides whether a scope is audited at all, so a growth this scan cannot see turns a dangerous scope
 # into a pure one -- the rules then skip it and the gate reports a clean sweep over code it never
 # looked at. `escapesByTag` is pure, so making it grow has to move the impure count by exactly one.

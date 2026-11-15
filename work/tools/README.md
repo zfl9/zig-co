@@ -41,7 +41,7 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `c-opt` | `check-c-opt-flags.sh` | every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), and module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0` |
 | `teeth` | `sweep-gate-teeth.sh` | the gates above still go red: one doctored input per overridable gate, each required to exit non-zero with the specific wording (the gates that need a build, or read the real tree, are out of its reach) |
 | `section-map` | `check-section-map.sh` | the navigation map at the top of `z_lowering.zig` lists exactly the section banners, in order, with no duplicate or empty section |
-| `borrows` | `check-borrow-lifetimes.py` | value borrows in `z_lowering.zig` do not outlive their storage (borrowed slices, views read after an append) |
+| `borrows` | `check-borrow-lifetimes.py` | value borrows in `z_lowering.zig` do not outlive their storage (borrowed slices, views, map iterators, and owned slab slices/range inputs read after growth) |
 | `view-liveness` | `check-air-view-liveness.py` | no view is read after an append -- the shape that crashed only under `-OReleaseFast`, because a freed buffer still held the right bytes in Debug |
 | `zir-lockstep` | `check-zir-data-lockstep.py` | `Zir.Inst.Data` and `Data.FieldEnum` stay in lockstep (the ZIR cache safety tag) |
 | `glossary` | `check-glossary-anchors.py` | every code anchor in `docs/glossary.md` still names a symbol that exists |
@@ -103,7 +103,7 @@ back as records.
 | file | role |
 |---|---|
 | `zig_source_ast_cli.zig` | entry point: emits the span index and the fact records as one JSON document per invocation; a test refreshes the baseline under `ZIG_SOURCE_AST_ACCEPT_BASELINE=1`. The document states `span_unit: "byte"` once, because every `start`/`end` in it is a byte offset |
-| `zig_source_ast_index.zig`, `zig_source_ast_facts.zig`, `zig_source_ast.zig` | the index (functions with `is_zfn`, `body_span` and `return_type_span`, switches and their cases, containers with their field window, member declarations with their type, expression facts), the facts derived from it, and the shared plumbing. A call fact carries `arg_literals`: one `{span, complete}` per argument, giving the string literals that argument is built from and whether they are the whole argument or only its head before a `++` |
+| `zig_source_ast_index.zig`, `zig_source_ast_facts.zig`, `zig_source_ast.zig` | the index (functions with `is_zfn`, `body_span` and `return_type_span`, switches and their cases, loops with their repeating `body_span`, containers with their field window, member declarations with their type, expression facts), the facts derived from it, and the shared plumbing. A call fact carries `arg_literals`: one `{span, complete}` per argument, giving the string literals that argument is built from and whether they are the whole argument or only its head before a `++` |
 | `zig_source_ast_client.py` | what the gates import: `load_file`/`load_files`, `SourceText` (span slicing in the byte unit, plus `index`/`whole`/`line_of`), `find_container`, `fields_for_container`, `members_for_container`, `container_path`, `declarations` |
 | `air_facts.py`, `expression_facts.py` | the fact layer the lockstep and shape gates read (Air payload windows and extra-struct fields; expression shapes) |
 | `run.sh` | builds and runs the bridge, and its tests; refuses any compiler whose parse release the baseline does not name |

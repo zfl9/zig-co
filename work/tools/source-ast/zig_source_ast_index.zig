@@ -40,6 +40,21 @@ pub const SwitchFact = struct {
     case_count: u32,
 };
 
+/// A `while` or `for` statement, with the span of its repeating body.
+///
+/// `span` covers the whole node: header, body, and `else` clause. `body_span` is only the `then`
+/// expression. A borrow rule needs the split: a `for (list.items)` input is evaluated once and
+/// stays live through the body, while the `else` runs after the last iteration and cannot use it
+/// again. `function` is the innermost function declaration whose span holds the loop, or null at
+/// container scope.
+pub const LoopFact = struct {
+    id: u32,
+    function: ?u32,
+    kind: []const u8,
+    span: Span,
+    body_span: Span,
+};
+
 pub const FieldFact = struct {
     id: u32,
     container_id: u32,
@@ -85,6 +100,7 @@ pub const Index = struct {
     functions: std.ArrayList(FunctionFact),
     switches: std.ArrayList(SwitchFact),
     cases: std.ArrayList(SwitchCaseFact),
+    loops: std.ArrayList(LoopFact),
     labels: std.ArrayList([]const u8),
     containers: std.ArrayList(ContainerFact),
     fields: std.ArrayList(FieldFact),
@@ -95,6 +111,7 @@ pub const Index = struct {
             .functions = .empty,
             .switches = .empty,
             .cases = .empty,
+            .loops = .empty,
             .labels = .empty,
             .containers = .empty,
             .fields = .empty,
@@ -106,6 +123,7 @@ pub const Index = struct {
         self.functions.deinit(allocator);
         self.switches.deinit(allocator);
         self.cases.deinit(allocator);
+        self.loops.deinit(allocator);
         self.labels.deinit(allocator);
         self.containers.deinit(allocator);
         self.fields.deinit(allocator);
@@ -282,6 +300,34 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
             index.switches.items[switch_index].span,
             switch_index,
         );
+    }
+
+    // Loops come after functions because the owner is read from the function spans, the same
+    // relation `containingFunction` gives a switch. The AST orders these nodes by parse position,
+    // which is the order the JSON publishes.
+    for (node_tags, 0..) |tag, raw_index| {
+        const is_while = switch (tag) {
+            .while_simple, .while_cont, .@"while" => true,
+            .for_simple, .@"for" => false,
+            else => continue,
+        };
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        const body = if (is_while)
+            (tree.fullWhile(node) orelse return error.UnsupportedAst).ast.then_expr
+        else
+            (tree.fullFor(node) orelse return error.UnsupportedAst).ast.then_expr;
+        const span = source_ast.nodeSpan(tree, node);
+        try index.loops.append(allocator, .{
+            .id = @intCast(index.loops.items.len),
+            .function = containingFunction(
+                index.functions.items,
+                span,
+                index.functions.items.len,
+            ),
+            .kind = if (is_while) "while" else "for",
+            .span = span,
+            .body_span = source_ast.nodeSpan(tree, body),
+        });
     }
 
     return index;
@@ -651,4 +697,52 @@ test "a zfn fact is read off the source keyword" {
     try std.testing.expectEqual(@as(usize, 2), index.functions.items.len);
     try std.testing.expect(!index.functions.items[0].is_zfn);
     try std.testing.expect(index.functions.items[1].is_zfn);
+}
+
+test "index loops with their repeating body" {
+    // The two facts a borrow rule needs from a loop are the whole node and the `then` body. The
+    // `else` block is in neither the body nor the iteration: it runs after the last condition
+    // fails, so a consumer that ends a range's live window at `body_span.end` is exact, while one
+    // that used the whole span would call a mutation in `else` a hazard.
+    const source =
+        "fn f(items: []const u8) usize {\n" ++
+        "    var count: usize = 0;\n" ++
+        "    for (items) |item| {\n" ++
+        "        if (item == 'x') count += 1;\n" ++
+        "    } else {\n" ++
+        "        count += 2;\n" ++
+        "    }\n" ++
+        "    while (count < 10) : (count += 1) {\n" ++
+        "        count += 1;\n" ++
+        "    }\n" ++
+        "    return count;\n" ++
+        "}\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 2), index.loops.items.len);
+    try std.testing.expectEqual(@as(?u32, 0), index.loops.items[0].function);
+    try std.testing.expectEqual(@as(?u32, 0), index.loops.items[1].function);
+
+    var for_loop: ?LoopFact = null;
+    var while_loop: ?LoopFact = null;
+    for (index.loops.items) |loop| {
+        if (std.mem.eql(u8, loop.kind, "for")) for_loop = loop;
+        if (std.mem.eql(u8, loop.kind, "while")) while_loop = loop;
+    }
+    try std.testing.expect(for_loop != null);
+    try std.testing.expect(while_loop != null);
+
+    const for_body = document.source[for_loop.?.body_span.start..for_loop.?.body_span.end];
+    try std.testing.expect(std.mem.indexOf(u8, for_body, "count += 1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, for_body, "count += 2") == null);
+    try std.testing.expect(for_loop.?.span.end > for_loop.?.body_span.end);
+
+    const while_body = document.source[while_loop.?.body_span.start..while_loop.?.body_span.end];
+    try std.testing.expect(std.mem.indexOf(u8, while_body, "count += 1") != null);
+    try std.testing.expect(while_loop.?.span.start < while_loop.?.body_span.start);
 }
