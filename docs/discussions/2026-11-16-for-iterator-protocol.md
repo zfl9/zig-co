@@ -532,8 +532,28 @@ for (&it) |item_or_err| {
 
 `fn next(self: *Self) E!?T` 不推荐用于 `for`：错误在外层，`for` 没有传播通道，只能退回
 `while (try it.next())`。`std.fs.Walker`/`Dir.Iterator` 就是这种形状；新写的迭代器如果希望
-直接支持 `for`，把 optional 放外层。若错误表示“迭代器损坏、循环必须终止”的致命失败，
-`!?T` + `while (try ...)` 仍然合理。
+直接支持 `for`，把 optional 放外层。
+
+即使错误表示“迭代器损坏、循环必须终止”，也可以用 `?E!T`：出错时返回 error payload，并把
+内部状态标记为 exhausted，后续 `next` 返回 null。这样 body 的 `try` 会立即退出；`catch`
+则在下一轮看到 null 结束。`!?T` 不是表达能力上的必需，它的价值是**强制调用方在每次
+`next` 处 `try`**；代价是 `for` 无法直接使用。把 `!?T` 适配成 `?E!T` 的 terminal-error
+形状：
+
+```zig
+pub fn next(self: *Adapter) ?Error!Item {
+    if (self.failed) return null;
+    const maybe = self.inner.next() catch |err| {
+        self.failed = true;
+        return err; // 作为 error payload 返回；下一次 next 走 null
+    };
+    if (maybe) |item| return item;
+    return null;
+}
+```
+
+这种形状也意味着 body 可以选择 `catch` 或忽略错误；`!?T` + `while (try ...)` 的强制处理
+更强。选择取决于 API 想把错误当作“流元素”还是“每次迭代都必须处理的失败”。
 
 ### 3.8 用户 API 命名
 
@@ -544,7 +564,8 @@ for (&it) |item_or_err| {
 - 迭代器类型内部的接收者有状态写 `*Self`；无状态/重复型/小对象外部游标可以写 `Self`；
   大对象只读视图用 `*const Self`。
 - 对可失败遍历，优先返回 `?E!T`（optional 在外层），让 body 用 `try`/`catch` 处理每个元素；
-  `!?T` 保留给 `while (try ...)` 或需要整体中止的致命错误。
+  致命错误也用它（返回 error payload 后把迭代器标记为 exhausted）。`!?T` 只用于兼容现有
+  std，或用于强制调用方在每次 `next` 处 `try` 的 API。
 
 ### 3.9 讨论补充与取舍
 
@@ -576,7 +597,8 @@ for (&it) |item_or_err| {
   `var it = ...; defer it.deinit(); for (&it) ...`；`!?T` 迭代器在 v1 用
   `while (try it.next())` + `defer`。
 - **可失败形状推荐 `?E!T`。** optional 在外层给 `for` 终止信号，error union 在内层交给 body
-  的 `try`/`catch`；`!?T` 留给 `while (try ...)` 或致命错误。
+  的 `try`/`catch`；致命错误也用它（返回 error payload 后标记 exhausted，后续 `next` 返回
+  null）。`!?T` 只用于兼容现有 std，或需要强制每次 `next` 都 `try` 的 API。
 
 ## 4. 实现指南
 
@@ -885,7 +907,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 7. **可失败迭代器**
    推荐 `?E!T`（optional 在外层）；`std.fs.Dir.Iterator`/`Walker` 这类 `!?T` 在 v1 用
-   `while (try ...)`，不要为了 `for` 去改 std。致命错误仍适合 `!?T` + `while (try ...)`。
+   `while (try ...)`，不要为了 `for` 去改 std。致命错误也可以用 `?E!T`：返回 error payload
+   后标记 exhausted，后续 `next` 返回 null；`!?T` 的优势是强制 `try`，不是表达能力。
 
 8. **`for ... else`**
    else 在正常耗尽时执行，不是只在空集合时执行；`break` 跳过。测试要覆盖两种路径。
@@ -974,6 +997,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
   的清理路径。
 - `next() ?E!T` 迭代器：`for (&it) |item_or_err|`，分别验证 `catch continue`（跳过坏元素）和
   `try`（中止并清理）两条路径。
+- `?E!T` 的 terminal error：出错时返回 error payload 并把迭代器标记为 exhausted；验证下一次
+  `next` 返回 null，`catch continue` 的循环正常结束，`try` 的循环立即中止并清理。
 - 指针操作数 `for (p)`。
 
 ### 6.2 反例
@@ -1068,7 +1093,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | 字段/元素/全局中的值类型迭代器 | v1 不诊断，文档要求 `*Self` 场景写 `&` | 完整判据需要类型与可变性信息 |
 | 迭代器 + 有界操作数 | 拒绝 | zip 语义不在 v1 |
 | 多迭代器 | 拒绝 | 最多一个 |
-| 可失败 `!?T` | 不支持 | 用 `while (try ...)`；新迭代器推荐 `?E!T`（optional 在外层） |
+| 可失败 `!?T` | 不支持 | 用 `while (try ...)`；新迭代器推荐 `?E!T`，致命错误用 error payload + exhausted |
 | 上游 note fixture | 更新 | 旧 note 不再覆盖 iterator |
 | 显式 marker | 不加 | 保持“有 `next` 即可”的结构化协议 |
 | `Self` 大对象复制 | 文档建议，不报错 | 大对象只读视图建议 `*const Self`；编译器不按大小拒绝 |
