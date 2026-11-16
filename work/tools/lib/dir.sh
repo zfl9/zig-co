@@ -304,10 +304,14 @@ zig_co_run_dir() {
 #
 # Keep the newest <keep> runs of this suite, counting the current one. The current run is excluded by
 # path rather than relied on to look newest, so a clock adjustment cannot make it a candidate.
+#
+# The pattern anchors the stamp's leading digits (`MMDD-HHMMSS`) instead of accepting any suffix:
+# suite names may be prefixes of one another (`for-iterator` and `for-iterator-reject`), and a bare
+# `run-<suite>-*` would let the shorter suite prune the longer suite's runs.
 zig_co_run_prune() {
     local suite="$1" log_root="${2:-$LOG_ROOT}" keep="${3:-${ZIG_CO_LOG_KEEP:-1}}" run_root
     run_root="${ZIG_CO_RUN_ROOT:-$log_root}"
-    find "$run_root" -maxdepth 1 -name "run-${suite}-*" -type d ! -path "$RUN_DIR" \
+    find "$run_root" -maxdepth 1 -name "run-${suite}-[0-9][0-9][0-9][0-9]-[0-9]*" -type d ! -path "$RUN_DIR" \
         -printf '%T@ %p\n' 2>/dev/null |
         sort -rn | tail -n +"$keep" | awk '{print $2}' | xargs -r rm -rf
 }
