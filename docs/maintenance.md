@@ -328,4 +328,4 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
-| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的八例精确计数（`zcall-store-delivery-*`：`.operand` 两档 + `.param` 两档 + 三例拒绝）；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
+| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十一例精确计数（八例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递）；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |

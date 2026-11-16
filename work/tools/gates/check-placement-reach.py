@@ -36,16 +36,24 @@ delivery (a call result or a resume value whose consumer is a `switch_dispatch` 
 switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement, since
 the slot is an entry-zone alloca reissued every drive), `tests/zcall-try-after-later-call.zig` (a
 call result read by the lowered `try` after another suspension must take the frame placement), and the
-eight pinned store-delivery shapes (`tests/zcall-store-delivery-*`): a store delivery is `direct` when the
-delivery can name the destination after the call site's continuation label -- a prologue-derived frame
-slot, a link-time constant address, a parameter's frame slot re-read there, or a place whose steps the
-pass derives again there (a field projection off promoted storage, a `runtime_nav_ptr`) -- and it stays
-on the caller-side slot when the place bottoms out in a loaded value. All eight store
-one value through one same-typed pointer, so their value assertions cannot
-tell which answer the rule gave. The value assertions in the pins are not the pin for these placements:
-a reissued stack alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read
-back correctly. The count line is the observable, and each pin is a minimal shape whose counts change
-only when the rule or the test does.
+eleven pinned store-delivery shapes (the eight `tests/zcall-store-delivery-*` logic shapes plus the
+three thread deliveries below): a store delivery is `direct` when the delivery can name the destination
+after the call site's continuation label -- a prologue-derived frame slot, a link-time constant
+address, a parameter's frame slot re-read there, or a place whose steps the pass derives again there
+(a field projection off promoted storage, a `runtime_nav_ptr`) -- and it stays on the caller-side slot
+when the place bottoms out in a loaded value. All eleven store one value through one same-typed
+pointer, so their value assertions cannot tell which answer the rule gave. The value assertions in the
+pins are not the pin for these placements: a reissued stack alloca may still hold the bytes an earlier
+drive wrote, so a misplaced value can read back correctly. The count line is the observable, and each
+pin is a minimal shape whose counts change only when the rule or the test does.
+
+The three thread deliveries are the placement-side guard for the thread contract (`z-spec.md`
+§6.9): `tests/zcall-threadlocal-folded-const.zig` and
+`tests/zcall-store-delivery-threadlocal-cross-thread.zig` put a `runtime_nav_ptr` destination across
+a drive on another thread, and `tests/zcall-threadlocal-frozen-arg.zig` puts a thread-local address
+through a `zcall` argument, where it is a value and must stay the evaluation point's. All three pin
+`direct=1`. `tests/spawn-threadlocal-frozen-arg.zig` cannot join this group: its `@spawn` target has
+no `zcall`, so it prints no count line, and the value assertion is the only observable it has.
 
 `tests/zcall-operand-read-direct.zig` pins the register-value placement for a value read only as a
 `zcall` operand: the read happens before the suspension, so the value must stay direct and the frame
@@ -96,6 +104,9 @@ CASES = (
     "zcall-store-delivery-derived-field",
     "zcall-store-delivery-global-target",
     "zcall-store-delivery-threadlocal-target",
+    "zcall-threadlocal-folded-const",
+    "zcall-store-delivery-threadlocal-cross-thread",
+    "zcall-threadlocal-frozen-arg",
 )
 RUN_ROOT = "work/log/gate-placement-reach"
 CALL_RESULT_PLACEMENTS = ("direct", "stack", "frame")
@@ -158,6 +169,16 @@ EXACT_SHAPES = (
     ("zcall-store-delivery-global-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-threadlocal-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 1, "stack": 0, "frame": 0}),
+    # The thread contract's placement side (see the module doc): a `runtime_nav_ptr` destination and a
+    # thread-local address routed through a `zcall` argument. Each prints exactly one line, and the
+    # answer differs from the flag the destination's origin carries: the argument case is a value, so
+    # it stays the evaluation point's, while the destination case is a place and belongs to the drive.
+    ("zcall-threadlocal-folded-const", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 1, "stack": 0, "frame": 0}),
+    ("zcall-store-delivery-threadlocal-cross-thread", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 1, "stack": 0, "frame": 0}),
+    ("zcall-threadlocal-frozen-arg", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
 )
 

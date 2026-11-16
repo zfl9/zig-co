@@ -207,19 +207,16 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `shape.instruction` 只对四个 builtin 有措辞（`walkUnsupportedNote:2042` 的 `else` 由 `walk` 门挡着），
 不要为它加第二个 panic 面。
 
-下面的条目按**执行顺序**排，四步、五节（`StoreDestinationOrigin` 那条是第三步的附件，紧跟在它后面）：
+下面的条目按**执行顺序**排，三步、四节（`StoreDestinationOrigin` 那条是第二步的附件，紧跟在它后面）：
 
 1. **名字层的 `child`／`parent` 清理**——机械，单独提交，不与逻辑混。
-2. **线程钉子接进投放门**——不吃行为、不动语料，却先把三条线程投放在**放置层**看住；后面两步要改的正是
-   投放代码，先把这份守卫装好。
-3. **准入与发射合成一份步骤列表**，同一提交里裁定 `StoreDestinationOrigin` 的 tag 数（附件那一节）。
-4. **放开底部是 load 的 place**——会改读数，放最后；它的负向对照要让门与语料各改一次。
+2. **准入与发射合成一份步骤列表**，同一提交里裁定 `StoreDestinationOrigin` 的 tag 数（附件那一节）。
+3. **放开底部是 load 的 place**——会改读数，放最后；它的负向对照要让门与语料各改一次。
 
-前三步**行为零变化**：名字层只改指纹；门那步只加断言，读数与 §2 相同；步骤列表要求每条读数逐字相等，
-所以它必须排在门那一步之后——那十一条断言正是“读数不变”的对照。第四步**改读数**，单独一次全水线。步骤列表与 load 重发**两项都
-做，不是二选一**：前者是后者表达得出来的地基（`DeliveryStep.load` 只有在列表里才有位置），停在前者之后
-也仍然干净（行为零变化），所以“先做前者”不等于“推迟后者”。语料数随步数走：第 1–3 步仍是 **695**，第 4
-步加一例负向对照后是 **696**。
+前两步**行为零变化**：名字层只改指纹；步骤列表要求每条读数逐字相等，语料仍是 **695**。第三步**改读数**，
+单独一次全水线。步骤列表与 load 重发**两项都做，不是二选一**：前者是后者表达得出来的地基
+（`DeliveryStep.load` 只有在列表里才有位置），停在前者之后也仍然干净（行为零变化），所以“先做前者”不等于
+“推迟后者”。语料数随步数走：第 1–2 步仍是 **695**，第三步加一例负向对照后是 **696**。
 
 ### `tests/` 与门里用 `child`／`parent` 指被调函数与调用方
 
@@ -251,29 +248,6 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 指纹会变（源码与文件名都动），`perf-baseline.md` 追加一节记录 695 例与 `call-result-placement` 合计不变。
 
 **回归钉**：`zcall-pc-store`、`zcall-tail-cancel`、`zcall-frame-transfer`、`comp-nonvoid-*` 四个用例本身。
-
-### 线程钉子的投放计数没有进门
-
-**症状**：`check-placement-reach.py` 钉住八个 store-delivery 形状，但没有钉线程那几条。能出门的三条是
-`zcall-threadlocal-folded-const`、`zcall-store-delivery-threadlocal-cross-thread`、
-`zcall-threadlocal-frozen-arg`，各一条计数行，**都是 `direct=1 stack=0 frame=0`**（2026-11-15 读数，
-`work/tmp/scratch/thread-pins`）；`spawn-threadlocal-frozen-arg` 没有 `zcall`，所以没有计数行，不能进这个门。
-后果：若有人把折进使用点的绑定改回“值”语义、或把 `runtime_nav_ptr` 的重发关掉，投递会掉进 caller-side
-槽，而只有值断言会红——放置层的证据没有留下。
-
-**机理**：门的精确表按“用例名 + 计数行 + 期望计数”登记，新增用例要显式加；这三条是新钉子，没跟着加。
-
-**修法**：把三条加进 `EXACT_SHAPES`（`{"direct": 1, "stack": 0, "frame": 0}`），并在模块 docstring 的
-“eight pinned store-delivery shapes”那句里改成“eleven pinned …（八例逻辑形状 + 三例线程投放）”，连同
-它后面 `tests/zcall-store-delivery-*` 这个已经不完整的通配一起改掉，保持文档与表一致。
-
-**验收**：`python3 work/tools/gates/check-placement-reach.py` 绿（本项应落在步骤列表之前，此时读数与 §2
-相同，门从八条变十一条）；做一次**牙**：临时让 `locationRederivesAtDeliveryPoint` 的 `runtime_nav_ptr` 臂
-返回 `false`，三条里应至少一条变红，恢复后全绿（把这次改动记进 `perf-baseline.md` 那一节，说明门确实
-咬得住）。若步骤列表已经先落，变异点换成步骤构造器的 `nav` 分支——到那时 `locationRederivesAtDeliveryPoint`
-已经不存在。
-
-**回归钉**：`placement-reach` 本身；不许为了让门变绿去改期望计数。
 
 ### 投放点的准入与发射各走一遍 place，两半靠注释对齐
 
