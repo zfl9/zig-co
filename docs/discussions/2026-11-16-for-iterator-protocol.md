@@ -893,7 +893,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | `src/Sema.zig` | 三个 handler；`for_loop_states` 状态表（`sema.code` 每次切换时换栈）；`allocLocal`；`optionalPayloadValue`；`zirForLen` 调整 |
 | `src/print_zir.zig` | 三个 tag 的打印 |
 | `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable note 的 iterator 措辞与 receiver 说明 |
-| `tests-probe/for-iterator/`、`tests-probe/for-iterator-reject/` | 正例 13 例、反例 17 例 |
+| `tests-probe/for-iterator/`、`tests-probe/for-iterator-reject/` | 正例 14 例、反例 18 例 |
 | `work/suites/run-for-iterator{,-reject}.sh`、`work/run.sh`、`work/tools/gates/check-work-tree-hygiene.sh` | 嵌套语料目录的 suite 名推导与入口 |
 | `work/tools/lib/dir.sh` | run 目录裁剪锚定 stamp，避免前缀 suite 互相删除 |
 | `docs/fork-divergence.md` §2A、`docs/port-checklist.md` | 非 z 语言面差异与上游合并口径 |
@@ -993,8 +993,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 ## 6. 测试计划
 
-> 落地语料索引：§6.1 对应 `tests-probe/for-iterator/`（13 例），§6.2 对应
-> `tests-probe/for-iterator-reject/`（17 例）；入口与门禁见 §6.3。每个文件的头部写明覆盖点。
+> 落地语料索引：§6.1 对应 `tests-probe/for-iterator/`（14 例），§6.2 对应
+> `tests-probe/for-iterator-reject/`（18 例）；入口与门禁见 §6.3。每个文件的头部写明覆盖点。
 
 ### 6.1 正例
 
@@ -1010,6 +1010,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - 嵌套 `for` 使用同一个变量，验证状态表不串。
 - 空迭代器 + `else`。
 - comptime：临时表达式直接 `for`；普通 fn 在 comptime 调用，内部 `var it` + `for (&it)`。
+- comptime-only 的迭代器对象（临时值与 `for (&it)` 命名局部）、`?comptime_int` payload、
+  `?type` payload、`Self`/`*const Self` 接收者；runtime block 仍拒绝同样的声明。
 - `*const Self` 迭代器 + `for (&const_it)`。
 - `Self` 接收者的 repeat/无限迭代器：`for (Repeat{...})` + `break`，验证 `next` 调用次数。
 - `Self` 接收者的外部游标：`struct { cursor: *usize }`，`next(Self)` 推进外部状态并最终返回 null。
@@ -1033,7 +1035,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - `next` 的接收者不是 `Self`、`*Self`、`*const Self`（例如 `**Self`、`[]Self`）。
 - `next` 返回非 optional。
 - `next` 返回 `!?T`。
-- `next` 是泛型函数。
+- `next` 是泛型函数（runtime 与 comptime block 各一例）。
 - `next` 是 `zfn`。
 - 跨文件非 `pub` 的 `next`。
 - 迭代器 + 数组 / 有界 range。
@@ -1113,7 +1115,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | `inline for (iterator)` | 拒绝；与 comptime 普通循环区分 |
 | 资源拥有迭代器 | 用命名借用 + 作用域 `defer` 清理；临时形态不负责清理 |
 | 语料落点 | `tests-probe/for-iterator{,-reject}/` + `work/suites/run-for-iterator{,-reject}.sh`；不并入 z 语料（用户裁定 2026-11-16） |
-| comptime-only 迭代器/payload | runtime block 拒绝，要求把整个循环放进 comptime 上下文 |
+| comptime-only 迭代器/payload | runtime block 拒绝，要求把整个循环放进 comptime 上下文；具体签名在该上下文中可调用 |
 
 ### 8.2 v1 默认（已随 v1 落地；重开需新证据）
 
@@ -1138,8 +1140,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | 项 | 读数（2026-11-16，最终 stage3） |
 |---|---|
 | ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
-| 正例语料 | `tests-probe/for-iterator/` 13 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
-| 反例语料 | `tests-probe/for-iterator-reject/` 17 例；三档 REJECT |
+| 正例语料 | `tests-probe/for-iterator/` 14 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
+| 反例语料 | `tests-probe/for-iterator-reject/` 18 例；三档 REJECT |
 | z 语料定向 | 名字含 `for` 的 9 例 + `control-`/`splititerator`/`tokenize` 14 例 PASS（Debug） |
 | z 反例 | 100/100 REJECT（Debug） |
 | 编译器单测 | 90/90 |
@@ -1155,7 +1157,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - comptime-only 的迭代器类型或 payload 在 runtime block 中拒绝，沿用既有的
   `value with comptime-only type '{f}' depends on runtime control flow`。注意
   `func_ty_info.is_generic` 对“返回类型 comptime-only”的函数为真，因此该检查排在泛型签名检查
-  之前，否则 `?type` 会被误报成“泛型”。
+  之前，否则 `?type` 会被误报成“泛型”。在 comptime block 中，泛型检查只把 `generic_poison`
+  的参数/返回类型视为未解析；具体 comptime-only 签名可调用，由 `comptime-only.zig` 覆盖。
 - 语料放在 `tests-probe/for-iterator{,-reject}/`，入口
   `work/suites/run-for-iterator{,-reject}.sh`；不登记 `docs/z-guide.md`/`docs/z-spec.md`
   （用户裁定 2026-11-16：本特性与 z 方言无关）。

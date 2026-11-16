@@ -4726,13 +4726,28 @@ fn analyzeForIteratorNext(
         return sema.fail(block, src, "value with comptime-only type '{f}' depends on runtime control flow", .{comptime_only_ty.fmt(pt)});
     }
     if (func_ty_info.is_generic) {
-        return sema.failWithOwnedErrorMsg(block, msg: {
-            const msg = try sema.errMsg(src, "iterator 'next' must have a concrete signature", .{});
-            errdefer msg.destroy(sema.gpa);
-            try sema.errNote(src, msg, "the payload type must be known when the for loop starts", .{});
-            try sema.errNote(decl_src, msg, "declared here", .{});
-            break :msg msg;
-        });
+        // `funcCommon` also marks a function generic when a parameter or the
+        // return type is comptime-only: such a signature needs comptime
+        // evaluation, not an unresolved type. A runtime loop still rejects every
+        // generic signature (the storage checks above name the comptime-only
+        // reason), but a comptime loop can call a concrete one. Only poison
+        // parameters/return keep the signature genuinely unknown there.
+        var unresolved = func_ty_info.return_type == .generic_poison_type;
+        if (!unresolved) for (0..func_ty_info.param_types.len) |i| {
+            if (func_ty_info.param_types.get(ip)[i] == .generic_poison_type) {
+                unresolved = true;
+                break;
+            }
+        };
+        if (!block.isComptime() or unresolved) {
+            return sema.failWithOwnedErrorMsg(block, msg: {
+                const msg = try sema.errMsg(src, "iterator 'next' must have a concrete signature", .{});
+                errdefer msg.destroy(sema.gpa);
+                try sema.errNote(src, msg, "the payload type must be known when the for loop starts", .{});
+                try sema.errNote(decl_src, msg, "declared here", .{});
+                break :msg msg;
+            });
+        }
     }
     if (func_ty_info.param_types.len != 1) {
         return sema.failWithForIteratorSignature(block, src, decl_src);
