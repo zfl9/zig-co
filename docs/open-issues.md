@@ -262,8 +262,8 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 2. **放开底部是 load 的 place**——会改读数，放最后；它的负向对照要让门与语料各改一次。
 
 步骤列表与 load 重发**两项都做，不是二选一**：前者是后者表达得出来的地基（`DeliveryStep.load` 只有
-在列表里才有位置），已经落地；后者**改读数**，单独一次全水线。语料数随步数走：名字层仍是 **696**，
-load 那步加一例负向对照后是 **697**。
+在列表里才有位置），已经落地；后者**改读数**，单独一次全水线。语料数随步数走：名字层是 **698**
+（两条组合钉子先落了地），load 那步加一例负向对照后是 **699**。
 
 ### `tests/` 与门里用 `child`／`parent` 指被调函数与调用方
 
@@ -288,11 +288,11 @@ load 那步加一例负向对照后是 **697**。
 `emitChildCall`、`ChildSlot`、`child_slot`、`child_ptr`、`childBodyId`、`childrenOf`、
 `check-borrow-lifetimes.py` 的 `child_body` 作用域名。
 
-**验收**：`./work/run-tests.sh` **696/696**（改名不动断言；先删 `tests/.z-batch-*.zig` 这批被 ignore
+**验收**：`./work/run-tests.sh` **698/698**（改名不动断言；先删 `tests/.z-batch-*.zig` 这批被 ignore
 的陈旧批次文件，否则 grep 与批次名会带着旧名）、`./work/run-reject.sh` **100/100**、`./work/gates.sh`
 **43/43**（`zcall-pc-store`、`zcall-tail-cancel` 是本次要跟着改的两条）；`grep -rn --include='*.zig'
 'zfn child\b\|zfn parent\b' tests/` 为空，`grep -rn 'child-declared-later'` 只剩 `work/` 里的日志。
-指纹会变（源码与文件名都动），`perf-baseline.md` 追加一节记录 695 例与 `call-result-placement` 合计不变。
+指纹会变（源码与文件名都动），`perf-baseline.md` 追加一节记录 698 例与 `call-result-placement` 合计不变。
 
 **回归钉**：`zcall-pc-store`、`zcall-tail-cancel`、`zcall-frame-transfer`、`comp-nonvoid-*` 四个用例本身。
 
@@ -317,14 +317,15 @@ load 那步加一例负向对照后是 **697**。
 `direct=0`，否则这条判据就变成“凡 load 皆可重发”。
 
 **验收**：两例变成 **`direct=1 stack=0 frame=0`**，同一次改动里更新 `check-placement-reach.py` 的
-`EXACT_SHAPES`（这两条是精确计数，不更新就会红）与 §2 水线；语料 **697/697**（本项新增一例负向对照）、
+`EXACT_SHAPES`（这两条是精确计数，不更新就会红）与 §2 水线；语料 **699/699**（本项新增一例负向对照）、
 `./work/run-reject.sh` **100/100**、`./work/gates.sh` **43/43**。新负向对照的精确计数一并进门。
 
 **回归钉**：`check-placement-reach.py`（两条精确计数 + 新负向对照）、`zcall-param-load`、
 `local-address-reach`、`borrows`、`view-liveness`（判据读地址用途，碰这三条门）。
 
 直投 store 的目的地判据与线程取样的契约落在 `storeDestinationOrigin`／`compileDeliveryPlace`／
-`DeliveryPlace` 的注释与 `z-spec.md` §6.9 里，钉子就是九个 `tests/zcall-store-delivery-*` 与四个线程用例。
+`DeliveryPlace` 的注释与 `z-spec.md` §6.9 里，钉子就是十一个 `tests/zcall-store-delivery-*` 与三个线程契约用例（`threadlocal-folded-const`、
+`threadlocal-cross-thread`、`threadlocal-frozen-arg`）。
 
 ## 2. 当前水线（唯一基准）
 
@@ -332,22 +333,24 @@ load 那步加一例负向对照后是 **697**。
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-16）：`./work/build.sh` **BUILD OK**（增量 4m21s）；
-全量 `./work/run-tests.sh` **696/696 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`；
-含本指纹转正的 `zcall-store-delivery-derived-param-cast`）；`./work/run-reject.sh` **100/100 REJECT**；
-`./work/run-unit.sh z_lowering` **41/41**；`./work/gates.sh` **pass=43 red=0 skip=0 (total=43)**。
-十二例 store-delivery 钉子（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
-`param-target`／`param-target-loop`／`derived-field`／`derived-param-cast`／`threadlocal-target` 与
-三条线程投递（`threadlocal-folded-const`、`threadlocal-cross-thread`、`threadlocal-frozen-arg`）均
-**`direct=1 stack=0`**；`derived-param-field` **`direct=0 stack=2`**、`derived-index` **`direct=0 stack=1`**。
-语料级聚合（同一批量日志求和）：`call-result-placement total=359 direct=80 stack=211 frame=68`（上一水线
-`358/79/211/68`；差额 = 本指纹新增的 `derived-param-cast` 一例，其余逐例读数未动）。
+全量 `./work/run-tests.sh` **698/698 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`；
+含 `zcall-store-delivery-derived-param-cast` 与两条组合钉子 `global-field`／`threadlocal-field`）；
+`./work/run-reject.sh` **100/100 REJECT**；`./work/run-unit.sh z_lowering` **41/41**；
+`./work/gates.sh` **pass=43 red=0 skip=0 (total=43)**。
+十四例 store-delivery 钉子（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
+`global-field`／`param-target`／`param-target-loop`／`derived-field`／`derived-param-cast`／
+`threadlocal-target`／`threadlocal-field` 与三条线程投递（`threadlocal-folded-const`、
+`threadlocal-cross-thread`、`threadlocal-frozen-arg`）均 **`direct=1 stack=0`**；
+`derived-param-field` **`direct=0 stack=2`**、`derived-index` **`direct=0 stack=1`**。
+语料级聚合（同一批量日志求和）：`call-result-placement total=361 direct=82 stack=211 frame=68`（上一读数
+`359/80/211/68`；差额 = 两条组合钉子各加一例，编译器源码未改、指纹不变，其余逐例读数未动）。
 
 帧字节与 placement 的逐例读数不算水线：`conventions.md` §2 已裁定 `ZIG_CO_NO_BATCH=1` **不是第二遍水线**
 （用户裁定 2026-11-09），它是逐例仪器的取证手段。那类读数属于 `perf-baseline.md`，按需重取。
 本指纹的编译器源码改动是投放点的步骤列表重构（`DeliveryPlace`／`compileDeliveryPlace`／
 `replayDeliveryPlace`，`StoreDestinationOrigin` 折到三个 tag）：准入编好步骤、发射只按列表 append，
 `derived-field` 的 caller 侧投递由三条降为两条（旧走查自造的 `bitcast(frame_arg)` 消失），帧版式未动；
-逐例帧字节未在本指纹重跑，口径与读数见 `perf-baseline.md` §2.30。
+逐例帧字节未在本指纹重跑，口径与读数见 `perf-baseline.md` §2.31／§2.32。
 
 ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**（同日裁定：不复跑），不隐含通过。
 

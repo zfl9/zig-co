@@ -265,9 +265,10 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `DeliveryStep` 或发射那一半时也不要忘了准入是另一半。钉子：
   `tests/zcall-store-delivery-param-target.zig` 与 `...-param-target-loop.zig`（`param` 根，`direct=1`），
   `...-derived-param-cast.zig`（`param` 根 + `bitcast` 步骤，`direct=1`），
-  `...-derived-field.zig`（`local` 根 + 投影，`direct=1`），`...-threadlocal-target.zig`（`nav` 根，
-  `direct=1`），反向对照 `...-derived-param-field.zig` 与 `...-derived-index.zig`（底部是 load，
-  仍 `direct=0`）。
+  `...-derived-field.zig`（`local` 根 + 投影，`direct=1`），`...-global-field.zig`（`held` 根，
+  前端把 `&g.field` 折成 interned 常量，`direct=1`），`...-threadlocal-target.zig`（`nav` 根，
+  `direct=1`）与 `...-threadlocal-field.zig`（`nav` 根 + 投影，`direct=1`），反向对照
+  `...-derived-param-field.zig` 与 `...-derived-index.zig`（底部是 load，仍 `direct=0`）。
 - `rewriteStorage` 的序言 all-uses sweep（`redirectUses`）只能在**全部**放置之后跑：它收的是
   users index 没报出来的引用，放在中间会把 cleanup 组／容器 preheader 的 reader 先改到序言 load，
   后续 `redirectRead` 找不到引用（它已用 `alwaysAssert` 要求确实替换一个），load 变死而事件仍报
@@ -330,4 +331,4 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
-| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十二例精确计数（九例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递）；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
+| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十四例精确计数（十一例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递）；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |

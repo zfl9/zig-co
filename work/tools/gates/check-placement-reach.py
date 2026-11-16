@@ -36,24 +36,25 @@ delivery (a call result or a resume value whose consumer is a `switch_dispatch` 
 switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement, since
 the slot is an entry-zone alloca reissued every drive), `tests/zcall-try-after-later-call.zig` (a
 call result read by the lowered `try` after another suspension must take the frame placement), and the
-twelve pinned store-delivery shapes (the nine `tests/zcall-store-delivery-*` logic shapes plus the
-three thread deliveries below): a store delivery is `direct` when the delivery can name the destination
-after the call site's continuation label -- either the prologue already redirected the store's operand
-at a slot pointer it emits above every continuation, or the admission compiled the place into steps
-(`DeliveryPlace`: a constant address, a parameter's frame slot, a promoted local's slot, a
-`runtime_nav_ptr`, and the projections and casts over them) and the emitter replays them there -- and
-it stays on the caller-side slot when the place bottoms out in a loaded value. All twelve store one
-value through one same-typed pointer, so their value assertions cannot tell which answer the rule gave.
-The value assertions in the pins are not the pin for these placements: a reissued stack alloca may
-still hold the bytes an earlier drive wrote, so a misplaced value can read back correctly. The count
-line is the observable, and each pin is a minimal shape whose counts change only when the rule or the
-test does.
+fourteen pinned store-delivery shapes (the eleven `tests/zcall-store-delivery-*` logic shapes plus
+the three thread deliveries below): a store delivery is `direct` when the delivery can name the
+destination after the call site's continuation label -- either the prologue already redirected the
+store's operand at a slot pointer it emits above every continuation, or the admission compiled the
+place into steps (`DeliveryPlace`: a constant address, a parameter's frame slot, a promoted
+local's slot, a `runtime_nav_ptr`, and the projections and casts over them) and the emitter
+replays them there -- and it stays on the caller-side slot when the place bottoms out in a loaded
+value. All fourteen store one value through one same-typed pointer, so their value assertions
+cannot tell which answer the rule gave. The value assertions in the pins are not the pin for these
+placements: a reissued stack alloca may still hold the bytes an earlier drive wrote, so a
+misplaced value can read back correctly. The count line is the observable, and each pin is a
+minimal shape whose counts change only when the rule or the test does.
 
-The nine logic shapes cover every origin a destination can have: an `alloc` the prologue redirected
-(`.operand`), a constant address (`held` root), a parameter's frame slot (`param` root), a promoted
-local's slot through a field projection (`local` root), a `runtime_nav_ptr` (`nav` root), and a
-`bitcast` over a parameter's frame slot; the two that stay on the caller-side slot bottom out in a
-loaded value.
+The eleven logic shapes cover every origin a destination can have and both step kinds: an `alloc` the
+prologue redirected (`.operand`), a constant address (`held` root, bare and through the interned
+`field` projection), a parameter's frame slot (`param` root, bare and with a `bitcast` step), a
+promoted local's slot with a field projection (`local` root), and a `runtime_nav_ptr` (`nav` root,
+bare and with a field projection); the two that stay on the caller-side slot bottom out in a loaded
+value.
 
 The three thread deliveries are the placement-side guard for the thread contract (`z-spec.md`
 §6.9): `tests/zcall-threadlocal-folded-const.zig` and
@@ -112,7 +113,9 @@ CASES = (
     "zcall-store-delivery-derived-index",
     "zcall-store-delivery-derived-field",
     "zcall-store-delivery-global-target",
+    "zcall-store-delivery-global-field",
     "zcall-store-delivery-threadlocal-target",
+    "zcall-store-delivery-threadlocal-field",
     "zcall-threadlocal-folded-const",
     "zcall-store-delivery-threadlocal-cross-thread",
     "zcall-threadlocal-frozen-arg",
@@ -184,7 +187,18 @@ EXACT_SHAPES = (
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-global-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
+    # A field of a global: the frontend folds `&g.field` into one interned constant pointer whose
+    # base is a `field` off the nav, so the place is still a `held` root with no step and the
+    # admission's `constAddressSurvivesResume` recurses through the `field` arm instead of meeting a
+    # projection instruction.
+    ("zcall-store-delivery-global-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-threadlocal-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 1, "stack": 0, "frame": 0}),
+    # A field of a `threadlocal struct`: the composition of the two halves pinned above and below --
+    # a `nav` root with a `field_ptr` step. The step must be replayed over the fresh nav, so the
+    # projection lands in the delivering drive's instantiation.
+    ("zcall-store-delivery-threadlocal-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     # The thread contract's placement side (see the module doc): a `runtime_nav_ptr` destination and a
     # thread-local address routed through a `zcall` argument. Each prints exactly one line, and the
