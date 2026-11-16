@@ -888,7 +888,10 @@ const …”）。
 批量；`run-tests-1116-132150`）、`./work/run-reject.sh`（100；`run-reject-1116-132306`）、
 `./work/run-unit.sh z_lowering`（41；`run-unit-1116-132358`）、`./work/gates.sh`（43；
 `run-gates-1116-132454`）。逐例帧读数用 `ZIG_CO_NO_BATCH=1` 单独重跑三个形状
-（`run-tests-1116-132702`）；语料级 `call-result-placement` 由同一批量日志求和。
+（`run-tests-1116-132702`；改后再跑一次，`run-tests-1116-180826`，逐字段相同）；语料级
+`call-result-placement` 由同一批量日志求和。改前的帧读数用同一工作树把 `src/z_lowering.zig` 换回
+`7953ffe7` 的版本重建（指纹回到 `ef756ea4`，`build-1116-180255`）后跑同三条用例取（`run-tests-1116-180723`），
+所以下表是两次测量之差，不是机制推算。
 
 本项把“目的地的底部是一条 `load`”这一整类收进判据。`singleWrittenCell` 回答该单元是否每一驱都一样：
 到该 `alloc` 的写恰好一条、落在 main body（每个首驱在任何挂起之前跑它）、在发射序里早于该单元的每条
@@ -903,12 +906,15 @@ const …”）。
 | 语料 / reject / 单测 / 门 | **699/699** Debug／**100/100**／**41/41**／**43/43**（`pass=43 red=0 skip=0`）；ReleaseSafe／ReleaseFast／ReleaseSmall 未复跑，不隐含通过 |
 | 十五例 store-delivery 钉子 | `derived-param-field` **`direct=0 stack=2` → `direct=2 stack=0`**、`derived-index` **`direct=0 stack=1` → `direct=1 stack=0`**；新钉 `rewritten-cell`（两站点）**`direct=0 stack=2`**；其余十二例逐字段不变 |
 | `call-result-placement` 全量合计 | `total=363 direct=85 stack=210 frame=68`（699 例，285 条计数行）；上一读数 `361/82/211/68`（698 例）。差额 = 三条 load 底站点由 stack 转 direct（+3 direct，−3 stack），负向对照新增两站点（+2 total，+2 stack） |
-| 帧代价（逐例 `frame-bytes`） | `derived-index` 的 zfn：`locals=24 total=56`（`[]u32` 临时量 16 B）；`derived-param-field`：`bump_plain` `locals=16 total=40`（`*Counter` 临时量 8 B，改前同形状 scratch 读数为 32）、`bump_loop` `locals=28 total=64`；对照 `rewritten-cell` 的 zfn `locals=24 total=56`（其单元本来就因 `crosses_suspend` 进帧）。`locals-placement` 的 `stack=0` 转移是这三个 zfn 的直接证据。改前的逐例帧读数未入水线，所以这里的差值是机制值（每个单写单元一个槽），不是两次测量之差 |
+| 帧代价（逐例 `frame-bytes`，改前 → 改后） | `derived-index` 的 zfn `locals=8 total=40` → `locals=24 total=56`（**+16**，`[]u32` 临时量一个槽）；`derived-param-field` 的 `bump_plain` `8/32` → `16/40`（**+8**，`*Counter` 临时量）、`bump_loop` `28/64` → `28/64`（**0**：它的单元本来就被 `crosses_suspend` 提升了）；对照 `rewritten-cell` `24/56` → `24/56`（**0**，同上）。所以增长只落在“源里所有读都在同一段、本来没有进帧理由”的单元上 |
+| 字节归属的转移 | 同一次改动把这三个 zfn 的 `stack_bytes` 归零（`derived-index` 20→0、`bump_plain` 12→0、`bump_loop` 4→0），`call-result-placement` 的 caller-side 槽由 `stack=1` 变 `direct`（`direct_bytes` +4）。被提升单元的字节是从栈**搬进**帧（`alloc` 也随之不再发射），被删掉的是 caller-side 槽与 guard 之后的那次拷贝，所以帧增长不是净增存储 |
 | 单形状指令面 | 投递点从 `field_ptr(slot)` + `load` + `field_ptr(场)` 三条（`derived-param-field`）与 `field_ptr(slot)` + `load` + `slice_elem_ptr` 三条（`derived-index`）取代了原来的 `stack` 拷贝；反向对照仍是 `stack=2` 的入口区槽 |
 
 **读法**：这一项改的是**能力**而不是读数：判据从“底部是值就拒绝”变成“底部是值，但值所读的存储可证明
 不变就重发”。拒绝方向仍是安全的（写点不明、索引运行期、底部是 call 结果或算术 ⇒ caller-side slot），
-所以代价只体现在帧字节上，收益体现在三条站点不再付 caller-side 槽与拷贝。`delivery_cell` 作为
+所以代价只体现在帧字节上，收益体现在三条站点不再付 caller-side 槽与拷贝。帧增长是搬迁而非净增
+（见上表第二行）；更省槽的写法是重放**写者**的右值 place 而不是读回单元，但它只覆盖“右值本身是
+place”的形状，本规则要覆盖任意单写值，边界写在 `maintenance.md` §1.2.3。`delivery_cell` 作为
 `PromotionReason` 的一员被记入日志（`local-promotion: reason=delivery_cell`），它的生产者是
 `decidePlacement` 里的 `.note(.delivery_cell, alloc)`，不是任何一条源码使用；注释里写明这一点，
 `check-log-schema.py` 的词汇表也同步。

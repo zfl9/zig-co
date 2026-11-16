@@ -122,7 +122,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
     提升进帧（`PromotionReason.delivery_cell`），`load` 变成一步重放（`field_ptr(slot)` + `load`）；
     `a[i]` 这类元素视图只在索引是 comptime 常量时准入（运行期索引是首驱算出的值）。写点有多条
     （`tests/zcall-store-delivery-rewritten-cell.zig`）、底部是 call 结果或运行期算术的 place 仍退回
-    caller-side slot。
+    caller-side slot。更省帧槽的判据是重放**写者**的右值 place（`p_temp = p` 重发成 `bitcast(param_slot)`，
+    连单元都不必进帧），但它只覆盖“右值本身是 place”的形状，而这条规则要覆盖任意单写值（含首驱算出的
+    call 结果），所以采用读回单元；两者的帧读数差在 `perf-baseline.md` §2.33。
   步骤在**准入时**编好（`PlanTables.delivery_steps`），发射只按列表 append、不再解码一遍 AIR：
   `rewriteStorage` 会把用户形参的 `.arg` 改到帧槽 load、把提升局部的 `alloc` 改到 slot 指针，
   后者两种拼法都仍是可重发的 place，前者不是（load 是值），所以第二次走查会撞上准入从未准入的拼法。
