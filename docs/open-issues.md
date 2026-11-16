@@ -112,52 +112,34 @@
 ### `z_lowering.zig` 的失败运输错位：能返回 `Failure` 的步骤在 panic
 
 **症状**：同一个事实在两处走了不同通道：一处返回已分类的 `Failure`，另一处 `abortCompilation`。
-行号取自 `567b7e7f`，改动后按函数名重定位。
+行号取自 `f7e162e9`，改动后按函数名重定位。
 
 | 事实 | 返回 `Failure` 的一侧 | panic 的一侧 |
 |---|---|---|
-| `zcu.typeToFunc(callee_func_ty)` 读不到 | `SpawnSite.decode:5609` → `spawnRefusal("callee-func-type-unavailable")`（`.decode.spawn`） | `SpawnSite.decode:5735` → `abortCompilation("spawn callee lost its function type between decode steps")` |
-| 发射体里出现重复身份（指令 / label id） | `checkEmittedBody:12082` → `.check.emitted_body.duplicate`（指令重复） | `checkEmittedBody:12016` → 重复的 `z_label` id |
-| 前端与走查对值的宽度不一致 | `analyzeSpills:8641`、`:8674` → `.decode.air("spill-type")` | `analyzeSpills:8648` → `alwaysAssert(has_bits, ...)` |
-| body tree 少一个容器子体 | `Emitter.emitSwitch:11106`、`:11119` → `.decode.air("body-walk-switch-*")` | `buildSuspensionGraph:8326`、`:8331`、`:8334`、`:8344`、`:8350` |
-| 有 call site 但没有 task 类型 | `PlanTables.collectSites:12917` → `.decode.air("task-ty")` | `Emitter.emitChildCall:11016` |
+| `zcu.typeToFunc(callee_func_ty)` 读不到 | `SpawnSite.decode` → `spawnRefusal("callee-func-type-unavailable")`（`.decode.spawn`） | `SpawnSite.decode` → `abortCompilation("spawn callee lost its function type between decode steps")` |
+| body tree 少一个容器子体 | `Emitter.emitSwitch` → `.decode.air("body-walk-switch-*")` | `buildSuspensionGraph` 的 `a laid-down … owns no … body` 一族 |
 
 **机理**：`Failure.Internal` 与 `abortCompilation`/`alwaysAssert` 不是严重性两级，而是同一个判断
 （编译器自己的错）的两种运输方式：能带回 body 边界、能回滚、能定位报错的走 `Failure`；带不回去的
-（没有 `Failure` 成员或措辞、调用点没有函数级定位、返回会泄漏或留下半套状态）才 panic。上面五处都在能带回
+（没有 `Failure` 成员或措辞、调用点没有函数级定位、返回会泄漏或留下半套状态）才 panic。上面两处都在能带回
 `Failure` 的调用链上（`buildSuspensionGraph` 需要先抬 helper 签名），所以是运输选错，不是分类选错。
 
 各自的成因不同：
 
-- `SpawnSite.decode:5735` 是清理约束：`site` 已经 `errdefer site.deinit(...)`，而 `.failure` 返回
+- `SpawnSite.decode` 是清理约束：`site` 已经 `errdefer site.deinit(...)`，而 `.failure` 返回
   不触发 `errdefer`，直接返回会泄漏两个 list。它需要的是显式 `deinit`，不是 panic。
-- `checkEmittedBody:12016` 的注释写“a refusal would report it as an unsupported shape”，但
-  `emittedBodyFailure` 产出的是 `internal.check`，不是 shape；`EmittedBodyViolation` 自己的注释
-  又写着“one member per refusal of the body being built”。这个 panic 是 `checkEmittedBody` 里唯一
-  没有 violation 成员的拒绝。
-- `analyzeSpills` 同一循环里，`spill-type` 返回失败而 `has_bits` panic，两条结论都是“前端和走查
-  对同一个值的说法不一致”，没有清理约束，通道应当统一。
 - `buildSuspensionGraph` 的四个 helper（`bodyEntry`、`fallThrough`、`containerEntry`、`fallOffBody`）
   返回裸 `u32`，没有失败可以带；图构造又跑在 `buildPlan` 里，先于发射器，所以 `emitSwitch` 同事实的
   `.decode.air` 实际上够不到。
-- `emitChildCall:11016` 与 `PlanTables.collectSites:12917` 是同一条件的两次检查，后者已经是
-  decode 失败；前者只是 plan 之后重读一次的防御 guard。
 
-文档现在写了两条轴（`docs/failure-handling.md` 的“进程内失败”与“判定流程”），代码里这五处仍
+文档现在写了两条轴（`docs/failure-handling.md` 的“进程内失败”与“判定流程”），代码里这两处仍
 按各自的承载能力各判一次，于是同一事实漂移成了两种通道。本条的修法是让代码跟上那条规范。
 
-**修法**（每项独立提交；前四项不改变分类，只改运输）：
+**修法**（每项独立提交；`SpawnSite.decode` 不改变分类，只改运输）：
 
-- `SpawnSite.decode:5735`：`site.deinit(zcu.gpa)` 后返回与 `:5609` 相同的
+- `SpawnSite.decode`：`site.deinit(zcu.gpa)` 后返回与 `:5643` 相同的
   `spawnRefusal(SpawnSite, "callee-func-type-unavailable", null)`。`errdefer` 不随 `.failure` 返回
   执行，这一步不能省。
-- `checkEmittedBody:12016`：给 `EmittedBodyViolation` 加一个成员（如 `label_id_duplicate`），用
-  `emittedBodyFailure` 返回。枚举的 `token()` 与 `reportInternalFailure` 的 switch 都是穷尽的，
-  加成员会强制两处同步。
-- `analyzeSpills:8648`：与 `spill-type` 统一。默认方向是返回 `.decode.air`（新 origin，如
-  `spill-zero-width`，`decodeAirFailureFmt` 带上 `inst`/`tag`），因为 `check*` 族不 panic 是既有裁定。
-- `Emitter.emitChildCall:11016`：返回与 `collectSites` 相同的 `.decode.air("task-ty")`；或者删掉
-  这个 guard，并在注释里写明 `task_ty` 在 plan 之后不可变。
 - `buildSuspensionGraph`：先做决定再动。A）抬签名：返回 `FailureOr(SuspensionGraph)`，四个 helper
   改成 `?u32` 或 `Zcu.SemaError!u32`，把同一类 panic 全部消掉；B）写边界：声明“派生图构造 panic，
   发射阶段的读取才报告”，并在两处注释里说清 `emitSwitch` 那两条是防御还是死分支。不动之前不要先用
@@ -165,19 +147,18 @@
 
 **验收**：`./work/run-unit.sh z_lowering` 全绿；`./work/gates.sh --only failure-origins,guard,log-schema`
 全绿（新增的 `failure:` 行必须出自助手；`internal` note 不在 `guard` 的钉子清单里）；panic 改
-failure 后，用户看到的是定位的 `internal compiler error`（note 随成员措辞：`could not read ...` 或
-`the emitted body failed ...`），不再是崩溃；这些路径没有外部可触发的用例，验收靠单测与门；
-`EmittedBodyViolation` 新成员的 token 要同时出现在 `emittedBodyFailure` 的日志与 note 里。
+failure 后，用户看到的是定位的 `internal compiler error`（note 随成员措辞），不再是崩溃；
+`SpawnSite.decode` 的显式 `deinit` 必须让 `spawn` 家族无泄漏地跑完；这些路径没有外部可触发的用例，
+验收靠单测与门。
 
-**回归钉**：`spawn` 家族跑 `./work/run-tests.sh spawn`；`checkEmittedBody` 与 `analyzeSpills` 没有
-直接用例，靠 `run-unit.sh z_lowering` 与全量语料；`buildSuspensionGraph` 若抬签名，
+**回归钉**：`./work/run-tests.sh spawn`；`buildSuspensionGraph` 若抬签名，
 `suspension-graph-arms` 与 `SuspendCrossingFixture` 的单测必须同步。
 
 **不动清单**（不是错位）：`decodeCallSite` 的阶段级 `decode` origin（文档允许）；其余
 `spawnRefusal` 的 `.decode.spawn`（Sema 已产出的部件）；`internal.unlowered_z_inst`（终端 fallback）；
-`emitPlan:15204`、`:15450` 的两个 panic（顺序/记账矛盾，没有成员能装）；`lowerFnBody` 的前置 panic
+`emitPlan:15576`、`:15821` 的两个 panic（顺序/记账矛盾，没有成员能装）；`lowerFnBody` 的前置 panic
 （ctx 类型未验证、zcall 与 `@yield` 混用、缺 snapshot、unlowered 无 tag、报告无 first cause）；frame layout 与 task head 的 `alwaysAssert`（没有失败成员、没有函数级定位）；
-`shape.instruction` 只对四个 builtin 有措辞（`walkUnsupportedNote:2042` 的 `else` 由 `walk` 门挡着），
+`shape.instruction` 只对四个 builtin 有措辞（`walkUnsupportedNote:2044` 的 `else` 由 `walk` 门挡着），
 不要为它加第二个 panic 面。
 
 ### 投放点读回的单元可以由“重放写者”省掉帧槽
@@ -222,12 +203,12 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `f1ac2d59540f1f69b4be6ece87911edc8a0a621ab4a0e09720f2b813bff7670b`
+指纹 `375fe90c2b2bd30ae42ed37877c79dae06730022cca72ddb37d8754289d470c0`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-16）：`./work/build.sh` **BUILD OK**（增量 3m36s）；
+本指纹上的读数（2026-11-16）：`./work/build.sh` **BUILD OK**（增量 4m24s）；
 全量 `./work/run-tests.sh` **700/700 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`）；
-`./work/run-reject.sh` **100/100 REJECT**；`./work/run-unit.sh z_lowering` **41/41**；
+`./work/run-reject.sh` **100/100 REJECT**；`./work/run-unit.sh z_lowering` **42/42**；
 `./work/gates.sh` **pass=44 red=0 skip=0 (total=44)**。
 十六例 store-delivery 钉子（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
 `global-field`／`param-target`／`param-target-loop`／`derived-field`／`derived-param-cast`／
@@ -235,16 +216,14 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `threadlocal-target`／`threadlocal-field` 与三条线程投递（`threadlocal-folded-const`、
 `threadlocal-cross-thread`、`threadlocal-frozen-arg`）均 **`direct=1`**；反向对照 `rewritten-cell`
 （单元写两次）**`direct=0 stack=2`**，`derived-index-runtime`（运行期索引）**`direct=0 stack=1`**。
-语料级聚合（同一批量日志求和）：`call-result-placement total=364 direct=85 stack=211 frame=68`（上一读数
-`363/85/210/68`；新增的运行期索引反向对照 +1 total/+1 stack，其余 285 条计数行逐字段未动）。
+语料级聚合（同一批量日志求和）：`call-result-placement total=364 direct=85 stack=211 frame=68`。
 
 帧字节与 placement 的逐例读数不算水线：`conventions.md` §2 已裁定 `ZIG_CO_NO_BATCH=1` **不是第二遍水线**
 （用户裁定 2026-11-09），它是逐例仪器的取证手段。那类读数属于 `perf-baseline.md`，按需重取。
-本指纹的编译器源码改动是单写单元的证明收紧：`singleWrittenCell` 现在要求写点也早于**每个挂起点**，
-不只是早于该单元的每条读——cleanup body 记录在 entry walk 之后，位置比较看不见“cleanup 的读先于
-body-0 的写”，只有“写先于所有挂起”才让 `maintenance.md` §1.2.3 与 `z-spec.md` §6.4 的措辞成立。
-同批补 `slice_elem_ptr` 的运行期索引反向对照；load 底 place 的准入本体在上一指纹落地（见
-`perf-baseline.md` §2.33）。
+本指纹的失败运输口径：`checkEmittedBody` 的重复 `z_label` id、`analyzeSpills` 的零宽定义与
+`emitChildCall` 的缺 task 类型都走调用链已有的 `Failure`（`.check.emitted_body.label_id_duplicate`、
+`.decode.air("spill-zero-width")`、`.decode.air("task-ty")`），失败可回滚并由 body 边界报告定位的
+ICE；panic 只留给带不回去的站点，判据在 `failure-handling.md` 的“进程内失败”与“判定流程”。
 
 ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**（同日裁定：不复跑），不隐含通过。
 
