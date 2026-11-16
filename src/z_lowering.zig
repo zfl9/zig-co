@@ -11359,8 +11359,11 @@ const Emitter = struct {
         // there, so a value defined on the first-drive path does not dominate it, while the callee
         // reference is an interned constant. With opaque pointers the cast folds away, so the LLVM
         // call is unchanged.
+        // `collectSites` already refused a call site without a task type; this is the emitter's
+        // re-read of the same plan entry, so it reports the same failed read instead of panicking
+        // on a state the plan called unreadable.
         const task_ty = self.tables.task_ty orelse
-            abortCompilation("child call without a task type", .{});
+            return .{ .failure = decodeAirFailure("task-ty") };
         const entry_ty = task_ty.fieldType(TaskHeadLayout.entry, self.pt.zcu);
         const erased_callee = try self.writer.appendBitcast(
             Air.internedToRef(entry_ty.toIntern()),
