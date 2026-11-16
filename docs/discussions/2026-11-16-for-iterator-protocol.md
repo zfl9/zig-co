@@ -1153,8 +1153,9 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | 反例语料 | `tests-probe/for-iterator-reject/` 18 例；三档 REJECT |
 | z 语料定向 | 名字含 `for` 的 10 例（含 `for-iterator-zfn-suspend`）+ `control-`/`splititerator`/`tokenize` 14 例 PASS（Debug） |
 | z 反例 | 100/100 REJECT（Debug） |
-| 编译器单测 | 90/90 |
-| 结构门 | 43/43 pass |
+| 全量 z 正例 | 701/701 PASS（Debug） |
+| 编译器单测 | 91/91 |
+| 结构门 | 44/44 pass |
 
 ### 9.2 与提案的差异（现状）
 
@@ -1171,8 +1172,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - 语料放在 `tests-probe/for-iterator{,-reject}/`，入口
   `work/suites/run-for-iterator{,-reject}.sh`；不登记 `docs/z-guide.md`/`docs/z-spec.md`
   （用户裁定 2026-11-16：本特性与 z 方言无关）。
-- zfn 内的普通 `next`（含循环体 `@yield` 的跨挂起）已验证：
-  `tests/for-iterator-zfn-suspend.zig`。`next` 本身是 zfn 仍按 §6.2 拒绝；支持它属于
+- zfn 内的普通 `next`（含循环体 `@yield` 的跨挂起）已在 Debug / ReleaseSafe / ReleaseFast
+  验证：`tests/for-iterator-zfn-suspend.zig`。`next` 本身是 zfn 仍按 §6.2 拒绝；支持它属于
   zcall 路径，未在 v1 实现。
 
 ### 9.3 遗留事项
@@ -1191,5 +1192,11 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
   为隐式 `next` 生成 zcall（调用站点锚点、子帧、结果位置、cancel cleanup），并补上 AstGen 在
   显式 zcall 后生成的 live plain defer 克隆。zfn 内的普通 `next` 已通过
   `tests/for-iterator-zfn-suspend.zig` 验证，不涉及这条路径。
+- **open-issues 水线**：本合并改 Sema，`docs/open-issues.md` §2 的指纹与 700/700 读数早于
+  合并；合并后的全量读数为 701/701、100/100、91/91、44/44，但 z-lowering 专用放置/帧读数
+  尚未在新指纹上重取。更新前不要把旧水线当现行基准。
+- **诊断打磨（非阻塞）**：`'next' is not marked 'pub'` 可带类型名；mutable receiver 的
+  `'&it' is const here` note 对指针操作数略泛；混用错误可指向具体 input；`inline for` + 私有
+  `next` 先走 next 查找再报 inline-for。当前 v1 行为与诊断稳定，这些是措辞/顺序改进。
 - **§8.2 的未确认项**（字段/元素的完整存储判据、zip、多迭代器、`!?T` 支持）仍不在 v1；
   它记录的是重开条件，不是待办实现。

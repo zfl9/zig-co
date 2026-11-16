@@ -203,6 +203,10 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 
 ## 2. 当前水线（唯一基准）
 
+> 2026-11-16 的 for iterator 合并（`22cc8a4c`）改了 Sema，源指纹已变化；本节的 `375fe…`
+> 指纹与 700/700 读数早于该合并。合并后已验证全量 701/701、反例 100/100、单元 91/91、
+> gates 44/44，但 z-lowering 专用放置/帧读数尚未在新指纹上重取；重取前不要把本节当现行基准。
+
 指纹 `375fe90c2b2bd30ae42ed37877c79dae06730022cca72ddb37d8754289d470c0`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
