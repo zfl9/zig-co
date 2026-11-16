@@ -4,8 +4,7 @@
 // the inner loop for the next outer element.
 // Coverage: unlabeled `continue`, labeled `continue`, labeled `break`, `else`
 // on normal exhaustion, and a fresh inner iterator per outer iteration.
-const std = @import("std");
-const assert = std.debug.assert;
+const check = @import("lib/check.zig").check;
 
 const Counter = struct {
     end: u32,
@@ -33,7 +32,7 @@ pub fn main() void {
             pairs += x * 10 + y;
         }
     }
-    assert(pairs == 66);
+    check(pairs == 66, @src());
 
     // Labeled continue abandons the inner loop; labeled break leaves both.
     var outer = makeCounter(4);
@@ -47,19 +46,19 @@ pub fn main() void {
             if (x == 2 and y == 1) break :outer;
         }
     } else outer_else = true;
-    assert(processed == 7);
-    assert(!outer_else);
+    check(processed == 7, @src());
+    check(!outer_else, @src());
 
     // Normal exhaustion runs else, including for an empty iterator.
     var exhausted = makeCounter(2);
     var else_ran = false;
     for (&exhausted) |_| {} else else_ran = true;
-    assert(else_ran);
+    check(else_ran, @src());
 
     var empty = makeCounter(0);
     var empty_else = false;
     for (&empty) |_| {} else empty_else = true;
-    assert(empty_else);
+    check(empty_else, @src());
 
     // `break` carries a value out of the loop expression; `else` provides the
     // value for normal exhaustion.
@@ -67,9 +66,9 @@ pub fn main() void {
     const break_value = for (&break_value_it) |value| {
         if (value == 2) break value * 10;
     } else 0;
-    assert(break_value == 20);
+    check(break_value == 20, @src());
 
     var exhausted_it = makeCounter(2);
     const else_value = for (&exhausted_it) |_| {} else 7;
-    assert(else_value == 7);
+    check(else_value == 7, @src());
 }

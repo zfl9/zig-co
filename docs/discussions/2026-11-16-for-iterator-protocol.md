@@ -1047,7 +1047,9 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 ### 6.3 模式与门禁
 
 - Debug、ReleaseSafe、ReleaseFast 三档跑新增用例；ReleaseFast 下确认没有依赖 safety check
-  的终止行为。
+  的终止行为。正例的值断言统一走 `tests-probe/for-iterator/lib/check.zig` 的
+  `std.debug.panic`（带 `@src()`）：`std.debug.assert` 在 ReleaseFast 下是 `unreachable`，
+  会被优化掉，不能用来证明三档读数一致。
 - 语料与入口（用户裁定 2026-11-16：本特性与 z 方言无关，不并入 z 语料）：
 
   ```sh
@@ -1141,6 +1143,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 |---|---|
 | ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
 | 正例语料 | `tests-probe/for-iterator/` 14 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
+| 侧套件断言 | `tests-probe/for-iterator/lib/check.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
 | 反例语料 | `tests-probe/for-iterator-reject/` 18 例；三档 REJECT |
 | z 语料定向 | 名字含 `for` 的 9 例 + `control-`/`splititerator`/`tokenize` 14 例 PASS（Debug） |
 | z 反例 | 100/100 REJECT（Debug） |

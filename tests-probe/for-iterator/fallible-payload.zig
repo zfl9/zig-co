@@ -4,8 +4,7 @@
 // Coverage: `catch continue` skips a bad element; `try` aborts the loop and runs
 // the enclosing scope's `defer`; a terminal error is delivered as a payload and
 // the iterator marks itself exhausted, so the next `next` returns null.
-const std = @import("std");
-const assert = std.debug.assert;
+const check = @import("lib/check.zig").check;
 
 const Skipping = struct {
     at: u32 = 0,
@@ -74,8 +73,8 @@ pub fn main() void {
         };
         sum += value;
     }
-    assert(sum == 0 + 2);
-    assert(skipped == 1);
+    check(sum == 0 + 2, @src());
+    check(skipped == 1, @src());
 
     var terminal = Terminal{};
     var terminal_sum: u32 = 0;
@@ -88,15 +87,15 @@ pub fn main() void {
         };
         terminal_sum += value;
     } else terminal_else = true;
-    assert(terminal_sum == 0);
-    assert(terminal_errors == 1);
-    assert(terminal_else);
+    check(terminal_sum == 0, @src());
+    check(terminal_errors == 1, @src());
+    check(terminal_else, @src());
 
     var deinit_calls: u32 = 0;
     if (abortOnError(&deinit_calls)) |_| {
-        assert(false);
+        check(false, @src());
     } else |err| {
-        assert(err == error.Broken);
+        check(err == error.Broken, @src());
     }
-    assert(deinit_calls == 1);
+    check(deinit_calls == 1, @src());
 }

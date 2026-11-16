@@ -4,7 +4,7 @@
 // Coverage: slice payload stored in the loop's payload slot; a temporary
 // iterator; the same named-borrow shape inside a function evaluated at comptime.
 const std = @import("std");
-const assert = std.debug.assert;
+const check = @import("lib/check.zig").check;
 
 fn countParts(text: []const u8) usize {
     var it = std.mem.splitScalar(u8, text, ',');
@@ -19,9 +19,9 @@ fn firstPart(text: []const u8) []const u8 {
 }
 
 pub fn main() void {
-    assert(countParts("a,b,c") == 3);
-    assert(countParts("") == 1);
-    assert(std.mem.eql(u8, firstPart("alpha,beta"), "alpha"));
+    check(countParts("a,b,c") == 3, @src());
+    check(countParts("") == 1, @src());
+    check(std.mem.eql(u8, firstPart("alpha,beta"), "alpha"), @src());
 
     comptime {
         if (countParts("one,two,three") != 3) @compileError("comptime split count");
