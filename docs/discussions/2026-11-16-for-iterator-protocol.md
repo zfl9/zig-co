@@ -552,6 +552,18 @@ pub fn next(self: *Adapter) ?Error!Item {
 }
 ```
 
+这里必须显式 `if`：`?Item` 不能隐式转成 `?E!Item`。`Item -> E!Item` 和
+`Item -> ?E!Item` 都合法，但 `?Item -> ?E!Item` 不合法。更准确地说，两者的内存表示不同
+（error union 多了 error tag，optional 又多了 null tag），而 Zig 的 optional-to-optional
+隐式转换只走内存兼容的 payload 路径（例如 `?*T -> ?*const T`、`?[]T -> ?[]const T`），
+不会为 payload 生成 unwrap + error-union wrap 的分支。`?u8 -> ?u16` 同样不合法，可见这不是
+error union 特有的；区别在于 `if` 显式展开了 null 分支，让 `Item` 先在结果位置转成
+`E!Item`。需要转换时写：
+
+```zig
+return if (maybe) |item| item else null;
+```
+
 这种形状也意味着 body 可以选择 `catch` 或忽略错误；`!?T` + `while (try ...)` 的强制处理
 更强。选择取决于 API 想把错误当作“流元素”还是“每次迭代都必须处理的失败”。
 
