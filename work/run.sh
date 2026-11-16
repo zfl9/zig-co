@@ -12,10 +12,13 @@
 #   ZIG_CO_SUITE_PLAN  optional TSV: case -> unit_path -> unit -> run_arg. When set, one unit is
 #                      compiled once and every selected case still runs in its own process; when
 #                      unset, each .zig file is its own unit (the original matrix contract).
-# Everything else derives from the directory name (short name = DIR minus the
-# "tests-" prefix): log tag run-<short>, banner "<short> matrix start", summary
-# "==== <short> summary ====", per-run directory work/log/run-<short>-<stamp>/
-# holding the transcript (matrix.log) plus the per-case evidence.
+# Everything else derives from the directory name: the last path component,
+# with a leading "tests-" removed when the full suite path starts with it
+# (tests -> tests, tests-reject -> reject, tests-probe/for-iterator -> for-iterator).
+# That becomes the log tag run-<short>, the banner "<short> matrix start", the
+# summary "==== <short> summary ====", and the per-run directory
+# work/log/run-<short>-<stamp>/ holding the transcript (matrix.log) plus the
+# per-case evidence.
 #
 # Verdicts (same words for every suite; the green set depends on MODE):
 #   PASS      compiled and ran successfully                       forward: green
