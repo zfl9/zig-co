@@ -262,6 +262,8 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 
 步骤列表与 load 重发已经落地（`DeliveryStep.load` 是列表里的一步；见 §2 本指纹的读数），所以这条线
 上只剩改名。语料现在是 **699**（load 那步带来两例：两条“单写单元”转 direct，一例负向对照留 stack）。
+本节末尾另有一条**只登记、不排期**的记录：投放点的单元读回可以由“重放写者”换成零帧槽的写法，
+那是替代判据而不是缺陷，等讨论后再决定做不做。
 
 ### `tests/` 与门里用 `child`／`parent` 指被调函数与调用方
 
@@ -286,13 +288,53 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `emitChildCall`、`ChildSlot`、`child_slot`、`child_ptr`、`childBodyId`、`childrenOf`、
 `check-borrow-lifetimes.py` 的 `child_body` 作用域名。
 
-**验收**：`./work/run-tests.sh` **698/698**（改名不动断言；先删 `tests/.z-batch-*.zig` 这批被 ignore
+**验收**：`./work/run-tests.sh` **699/699**（改名不动断言；先删 `tests/.z-batch-*.zig` 这批被 ignore
 的陈旧批次文件，否则 grep 与批次名会带着旧名）、`./work/run-reject.sh` **100/100**、`./work/gates.sh`
 **43/43**（`zcall-pc-store`、`zcall-tail-cancel` 是本次要跟着改的两条）；`grep -rn --include='*.zig'
 'zfn child\b\|zfn parent\b' tests/` 为空，`grep -rn 'child-declared-later'` 只剩 `work/` 里的日志。
-指纹会变（源码与文件名都动），`perf-baseline.md` 追加一节记录 698 例与 `call-result-placement` 合计不变。
+指纹会变（源码与文件名都动），`perf-baseline.md` 追加一节记录 699 例与 `call-result-placement` 合计不变。
 
 **回归钉**：`zcall-pc-store`、`zcall-tail-cancel`、`zcall-frame-transfer`、`comp-nonvoid-*` 四个用例本身。
+
+### 投放点读回的单元可以由“重放写者”省掉帧槽
+
+**定性**：不是缺陷，是一条**已量到成本**的替代判据，只登记、不排期。当前实现按“读回单元”修
+（`DeliveryStep.load` + `singleWrittenCell` + `PromotionReason.delivery_cell`），代价是每个这样的单元
+一个帧槽；实测：`derived-index` 的 zfn `40 → 56` B（`[]u32` 临时量一个 16 B 槽）、`bump_plain`
+`32 → 40`（`*Counter` 临时量一个 8 B 槽），而 `bump_loop`（`64 → 64`）与负向对照（`56 → 56`）都是 `0`
+——它们的单元原本就被 `crosses_suspend` 提升了。读数与测法在 `perf-baseline.md` §2.33（2026-11-16，改前 `ef756ea4`／改后 `8c2f1048`）。
+
+**机理**：这些单元都是 Sema 为形参建的一次性临时量，写者是**一条把形参值拷进临时量**的 `store`
+（`p_temp = p`、`arr_temp = arr`），右值就是形参本身的值。所以目的地不必读回单元，而是在投放点把
+形参的值重新取出来，再走同一条投影链：
+
+* `*Counter` 那一例，形参的值是一个指针，落在 `.arg`（隐藏或用户形参）上，`compileDeliveryPlace`
+  已经把它编成 `bitcast(param_slot)`；目的地变成 `field_ptr(bitcast(param_slot), 场)`，两步，零帧槽。
+* `[]u32` 那一例，形参的值是 ABI 写进形参槽的 16 B 切片聚合，不是一条可重发的指针步骤。要省掉临时量
+  的槽，就得让读回判据接受**形参槽**作为单元（序言写一次、此后只读，稳定性比“单写单元”更强），
+  即 `bitcast(param_slot)` + `load` + `slice_elem_ptr`。这条分支现在没有：`deliveryCellOf` 只认
+  `local_slot` 里的 `.alloc`，形参槽不在 `local_slot`。
+
+**边界（这条判据真正的难点，不是“取右值”这一步）**：重放写者等于假定右值在写点与读点之间不变，
+而单元里的那份是**拷贝**，拷贝天然抗改写。因此写者重放只能接“值不可变”的根：`held`（interned 常量
+地址）与 `param`（序言写一次、此后只读）。`local`／`nav` 根的写者不行——`q = 别的; p_temp = q;` 之后
+重放 `q` 的 place 会读到新值，而读回单元读到的是写点那一刻的拷贝；`nav` 根还要再叠线程问题。不满足
+就退回读回判据，也就是现在的路径。
+
+**若做，改动面**：`compileDeliveryPlace` 的 `.load` 分支先试“写者的右值 place + 受限根集合”（指针
+那例），再试“单元是形参槽”（切片那例，`deliveryCellOf` 增加形参槽分支），最后才走现在的
+`deliveryCellOf`；`markDeliveryCells` 同步收窄：只有确定会走读回路的单元才标进帧（否则白占槽）。
+三条判据互补——右值是 call 结果或运行期算术时只有读回成立；右值是不可变 place 时重放更省。
+
+**若做的验收**：`derived-index` 与 `bump_plain` 的 `frame-bytes` 回到改前（`40`／`32`），`direct` 读数
+不变（`derived-index direct=1`、`derived-param-field direct=2`）；`delivery_cell` 因此在现有语料里
+**不再可达**，必须同批补一例正向形状让读回判据仍有语料（例如单元装的是 main body 里一次 call 的结果），
+外加一例负向对照证明 `local`／`nav` 根的写者**不**走重放；`check-placement-reach.py` 的精确计数与
+§2 水线、`perf-baseline.md` 同批更新；全新水线，语料数随新增用例走。
+
+**不做的代价（即现状）**：每个这样的单元一个帧槽（8／16 B 级），随 task 常驻；换来的是判据只有一条
+（任意单写值），且 15 例精确计数（含写两次的负向对照）已经把它钉住。边界也写在 `maintenance.md`
+§1.2.3 与 `perf-baseline.md` §2.33，读者不会以为“读回”是唯一写法。
 
 ## 2. 当前水线（唯一基准）
 
