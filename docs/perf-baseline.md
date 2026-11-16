@@ -44,6 +44,7 @@
 | 直投 store 的投放点在重写后不再二次走查（步骤列表） | **`call-result-placement total=359 direct=80 stack=211 frame=68`**（2026-11-16，`ef756ea4`，Debug，696 例） | 准入编步骤、发射按位置重放，`StoreDestinationOrigin` 三个 tag；`derived-param-cast` 转正；读数与口径见 §2.31 |
 | store 目的地的两条组合钉子（全局字段 / `threadlocal` 字段） | **`total=361 direct=82 stack=211 frame=68`**（2026-11-16，`ef756ea4`，Debug，698 例） | 只加语料、编译器未改；`global-field` 走 `.field` 递推的 `held` 根，`threadlocal-field` 是 `nav` 根 + `field_ptr` 步骤；读数见 §2.32 |
 | load 底 place 的准入（单写单元进帧 + `load` 步骤） | **`call-result-placement total=363 direct=85 stack=210 frame=68`**（2026-11-16，`8c2f1048`，Debug，699 例） | `singleWrittenCell` + `PromotionReason.delivery_cell` + `DeliveryStep.load`／`slice_elem_ptr`：`derived-param-field` 转 `direct=2`、`derived-index` 转 `direct=1`，反向对照 `rewritten-cell` 留 `stack=2`；帧代价与逐例读数见 §2.33 |
+| 单写单元的挂起前置条件 + 运行期索引反向对照 | **`call-result-placement total=364 direct=85 stack=211 frame=68`**（2026-11-16，`f1ac2d59`，Debug，700 例） | `singleWrittenCell` 的写点还要早于每个挂起点（cleanup body 的位置比较看不见“读先于写”）；新钉 `derived-index-runtime` 留 `direct=0 stack=1`；其余十五条逐字段不变，见 §2.34 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1；逐例日志仪器必须绕开批量 unit |
 
 > §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
@@ -918,3 +919,32 @@ place”的形状，本规则要覆盖任意单写值，边界写在 `maintenanc
 `PromotionReason` 的一员被记入日志（`local-promotion: reason=delivery_cell`），它的生产者是
 `decidePlacement` 里的 `.note(.delivery_cell, alloc)`，不是任何一条源码使用；注释里写明这一点，
 `check-log-schema.py` 的词汇表也同步。
+
+### 2.34 单写单元的挂起前提与运行期索引反向对照（2026-11-16，本机，Debug）
+
+**口径**：指纹 `f1ac2d59`；全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（700 例，
+批量；`run-tests-1116-195245`）、`./work/run-reject.sh`（100；`run-reject-1116-195400`）、
+`./work/run-unit.sh z_lowering`（41；`run-unit-1116-195453`）、`./work/gates.sh`（43；
+`run-gates-1116-200108`）。语料级 `call-result-placement` 由同一批量日志求和（286 条计数行）。
+
+本项把 `singleWrittenCell` 的证明补到它注释与 spec 写的强度：写点不仅要早于该单元的每条读，还要早于
+**每个挂起点**。发射序按位置比较读，而 cleanup body 记录在 entry walk 之后、位置恒大于任何 body-0
+写；只比读的话，一个落在挂起之后的写仍会排在 cleanup 的读之前，检查看不见“读先于写”的实际执行
+顺序。写点早于所有挂起点后，`maintenance.md` §1.2.3 与 `z-spec.md` §6.4 的“每个首驱在任何挂起之前
+执行它”才成立。
+同时补 `slice_elem_ptr` 的 comptime 索引反向对照
+`tests/zcall-store-delivery-derived-index-runtime.zig`：运行期索引是首驱算出的值，重放会指向那一驱
+的元素，故该站点留在 caller-side slot。
+
+| 量 | 读数 |
+|---|---|
+| 语料 / reject / 单测 / 门 | **700/700** Debug／**100/100**／**41/41**／**43/43**（`pass=43 red=0 skip=0`）；ReleaseSafe／ReleaseFast／ReleaseSmall 未复跑，不隐含通过 |
+| 十六例 store-delivery 钉子 | 新钉 `derived-index-runtime` **`direct=0 stack=1`**；`derived-param-field`／`derived-index`／`rewritten-cell` 及其余钉子逐字段不变（收紧的挂起条件没有拒绝任何现有形状） |
+| `call-result-placement` 全量合计 | `total=364 direct=85 stack=211 frame=68`（700 例，286 条计数行）；上一读数 `363/85/210/68`（699 例，285 行）。差额 = 新负向对照 +1 total/+1 stack，其余 285 行逐字段未动 |
+| 新负向对照的帧（逐例 pin 日志） | zfn `pc=1 params=24 locals=8 child=8 total=48 align=8`，`call-result-placement total=1 direct=0 stack=1`；`locals` 是它自己的 spill，不是 delivery cell |
+| 帧版式 | 收紧条件不改现有形状的准入，既有钉子的 `frame-bytes` 未变；本项没有新增帧槽 |
+
+**读法**：这一项不改能力，只把拒绝方向补严：原来的检查在 entry walk 内是对的，但位置比较跨不过
+cleanup body 与 entry walk 的边界，而注释/spec 的措辞覆盖了那个边界。补上挂起条件后，规则的实际
+判据与文档一致；运行期索引的反向对照则把 `slice_elem_ptr` 的 comptime 条件从“只在代码里”变成
+“有计数行钉住”。

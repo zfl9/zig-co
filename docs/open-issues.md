@@ -288,11 +288,11 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `emitChildCall`、`ChildSlot`、`child_slot`、`child_ptr`、`childBodyId`、`childrenOf`、
 `check-borrow-lifetimes.py` 的 `child_body` 作用域名。
 
-**验收**：`./work/run-tests.sh` **699/699**（改名不动断言；先删 `tests/.z-batch-*.zig` 这批被 ignore
+**验收**：`./work/run-tests.sh` **700/700**（改名不动断言；先删 `tests/.z-batch-*.zig` 这批被 ignore
 的陈旧批次文件，否则 grep 与批次名会带着旧名）、`./work/run-reject.sh` **100/100**、`./work/gates.sh`
 **43/43**（`zcall-pc-store`、`zcall-tail-cancel` 是本次要跟着改的两条）；`grep -rn --include='*.zig'
 'zfn child\b\|zfn parent\b' tests/` 为空，`grep -rn 'child-declared-later'` 只剩 `work/` 里的日志。
-指纹会变（源码与文件名都动），`perf-baseline.md` 追加一节记录 699 例与 `call-result-placement` 合计不变。
+指纹会变（源码与文件名都动），`perf-baseline.md` 追加一节记录 700 例与 `call-result-placement` 合计不变。
 
 **回归钉**：`zcall-pc-store`、`zcall-tail-cancel`、`zcall-frame-transfer`、`comp-nonvoid-*` 四个用例本身。
 
@@ -333,34 +333,34 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 §2 水线、`perf-baseline.md` 同批更新；全新水线，语料数随新增用例走。
 
 **不做的代价（即现状）**：每个这样的单元一个帧槽（8／16 B 级），随 task 常驻；换来的是判据只有一条
-（任意单写值），且 15 例精确计数（含写两次的负向对照）已经把它钉住。边界也写在 `maintenance.md`
-§1.2.3 与 `perf-baseline.md` §2.33，读者不会以为“读回”是唯一写法。
+（任意单写值），且 16 例精确计数（含写两次与运行期索引两例反向对照）已经把它钉住。边界也写在
+`maintenance.md` §1.2.3 与 `perf-baseline.md` §2.33，读者不会以为“读回”是唯一写法。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `8c2f1048525c5a2b7c89566144203f595cd593e694cbdba5c68b36e9d8f2519d`
+指纹 `f1ac2d59540f1f69b4be6ece87911edc8a0a621ab4a0e09720f2b813bff7670b`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-16）：`./work/build.sh` **BUILD OK**（增量 5m9s）；
-全量 `./work/run-tests.sh` **699/699 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`）；
+本指纹上的读数（2026-11-16）：`./work/build.sh` **BUILD OK**（增量 3m36s）；
+全量 `./work/run-tests.sh` **700/700 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`）；
 `./work/run-reject.sh` **100/100 REJECT**；`./work/run-unit.sh z_lowering` **41/41**；
 `./work/gates.sh` **pass=43 red=0 skip=0 (total=43)**。
-十五例 store-delivery 钉子（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
+十六例 store-delivery 钉子（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
 `global-field`／`param-target`／`param-target-loop`／`derived-field`／`derived-param-cast`／
 `derived-param-field`（**`direct=2`**，两个 zfn）／`derived-index`（**`direct=1`**）／
 `threadlocal-target`／`threadlocal-field` 与三条线程投递（`threadlocal-folded-const`、
 `threadlocal-cross-thread`、`threadlocal-frozen-arg`）均 **`direct=1`**；反向对照 `rewritten-cell`
-（单元写两次）**`direct=0 stack=2`**。
-语料级聚合（同一批量日志求和）：`call-result-placement total=363 direct=85 stack=210 frame=68`（上一读数
-`361/82/211/68`；三条 load 底形状由 stack 转 direct，反向对照新增两站点，逐例读数其余未动）。
+（单元写两次）**`direct=0 stack=2`**，`derived-index-runtime`（运行期索引）**`direct=0 stack=1`**。
+语料级聚合（同一批量日志求和）：`call-result-placement total=364 direct=85 stack=211 frame=68`（上一读数
+`363/85/210/68`；新增的运行期索引反向对照 +1 total/+1 stack，其余 285 条计数行逐字段未动）。
 
 帧字节与 placement 的逐例读数不算水线：`conventions.md` §2 已裁定 `ZIG_CO_NO_BATCH=1` **不是第二遍水线**
 （用户裁定 2026-11-09），它是逐例仪器的取证手段。那类读数属于 `perf-baseline.md`，按需重取。
-本指纹的编译器源码改动是 load 底 place 的准入（`singleWrittenCell`、`PromotionReason.delivery_cell`、
-`DeliveryStep.load`／`slice_elem_ptr`）：单写单元被提升进帧并在 label 之后重放
-`field_ptr` + `load`（+ 元素视图），写点有多条或索引是运行期的形状仍退回 caller-side slot。
-代价是每个这样的单元一个帧槽：`derived-index` 的 `[]u32` 临时量 +16 B、`derived-param-field` 的两个
-`*Counter` 临时量各 +8 B（逐例 `frame-bytes` 读数见 `perf-baseline.md` §2.33）。
+本指纹的编译器源码改动是单写单元的证明收紧：`singleWrittenCell` 现在要求写点也早于**每个挂起点**，
+不只是早于该单元的每条读——cleanup body 记录在 entry walk 之后，位置比较看不见“cleanup 的读先于
+body-0 的写”，只有“写先于所有挂起”才让 `maintenance.md` §1.2.3 与 `z-spec.md` §6.4 的措辞成立。
+同批补 `slice_elem_ptr` 的运行期索引反向对照；load 底 place 的准入本体在上一指纹落地（见
+`perf-baseline.md` §2.33）。
 
 ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**（同日裁定：不复跑），不隐含通过。
 

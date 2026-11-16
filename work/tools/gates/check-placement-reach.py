@@ -36,27 +36,28 @@ delivery (a call result or a resume value whose consumer is a `switch_dispatch` 
 switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement, since
 the slot is an entry-zone alloca reissued every drive), `tests/zcall-try-after-later-call.zig` (a
 call result read by the lowered `try` after another suspension must take the frame placement), and the
-fifteen pinned store-delivery shapes (the twelve `tests/zcall-store-delivery-*` logic shapes plus
+sixteen pinned store-delivery shapes (the thirteen `tests/zcall-store-delivery-*` logic shapes plus
 the three thread deliveries below): a store delivery is `direct` when the delivery can name the
 destination after the call site's continuation label -- either the prologue already redirected the
 store's operand at a slot pointer it emits above every continuation, or the admission compiled the
 place into steps (`DeliveryPlace`: a constant address, a parameter's frame slot, a promoted
 local's slot, a `runtime_nav_ptr`, a single-written cell read back, and the projections, casts and
 element views over them) and the emitter replays them there -- and it stays on the caller-side
-slot when the place bottoms out in a loaded value the admission cannot prove stable. All fifteen
-store one value through one same-typed pointer, so their value assertions cannot tell which answer
-the rule gave. The value assertions in the pins are not the pin for these placements: a reissued
+slot when the place bottoms out in a loaded value the admission cannot prove stable, and when an
+element view's index is a runtime value. All sixteen store one value through one same-typed
+pointer, so their value assertions cannot tell which answer the rule gave. The value assertions in the pins are not the pin for these placements: a reissued
 stack alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read back
 correctly. The count line is the observable, and each pin is a minimal shape whose counts change
 only when the rule or the test does.
 
-The twelve logic shapes cover every origin a destination can have and every step kind: an `alloc`
+The thirteen logic shapes cover every origin a destination can have and every step kind: an `alloc`
 the prologue redirected (`.operand`), a constant address (`held` root, bare and through the
 interned `field` projection), a parameter's frame slot (`param` root, bare and with a `bitcast`
 step), a promoted local's slot with a field projection (`local` root), a `runtime_nav_ptr` (`nav`
 root, bare and with a field projection), a single-written cell read back through a `load` (one
-behind a `param` root and a field projection, one behind a `slice_elem_ptr` step), and the
-negative control whose cell is written twice -- the one shape still on the caller-side slot.
+behind a `param` root and a field projection, one behind a `slice_elem_ptr` step), and the two
+shapes still on the caller-side slot: the cell written twice, and the element view whose index the
+first drive computed (a runtime index cannot be replayed).
 
 The three thread deliveries are the placement-side guard for the thread contract (`z-spec.md`
 §6.9): `tests/zcall-threadlocal-folded-const.zig` and
@@ -113,6 +114,7 @@ CASES = (
     "zcall-store-delivery-derived-param-field",
     "zcall-store-delivery-derived-param-cast",
     "zcall-store-delivery-derived-index",
+    "zcall-store-delivery-derived-index-runtime",
     "zcall-store-delivery-derived-field",
     "zcall-store-delivery-rewritten-cell",
     "zcall-store-delivery-global-target",
@@ -167,10 +169,13 @@ EXACT_SHAPES = (
     # steps -- `global-target` is a constant address (a `held` root, no step), the two `param-target`
     # cases are a parameter's frame slot (a `param` root; once outside a loop, once as a cycle
     # reader), `derived-param-cast` is that root plus a `bitcast` step, `derived-field` is a promoted
-    # local's slot (`local` root) plus a field projection, and `threadlocal-target` is a
-    # `runtime_nav_ptr` root whose address belongs to the thread running the drive. The two still on
-    # the caller-side slot are the places that bottom out in a loaded value: the element access and
-    # the projection off a parameter.
+    # local's slot (`local` root) plus a field projection, `derived-param-field` and `derived-index`
+    # are a single-written cell read back through a `load` (the latter also has a `slice_elem_ptr`
+    # step with a comptime index), and `threadlocal-target` is a `runtime_nav_ptr` root whose address
+    # belongs to the thread running the drive. The shapes still on the caller-side slot are the cell
+    # written twice (`rewritten-cell`) and the element view with a runtime index
+    # (`derived-index-runtime`): the first has no single value to replay, the second's index is a
+    # value the first drive computed.
     ("zcall-store-delivery-prologue-stable", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-param-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
@@ -191,6 +196,10 @@ EXACT_SHAPES = (
     # step carries a comptime index, so the replay is `field_ptr(slot)` + `load` + `slice_elem_ptr`.
     ("zcall-store-delivery-derived-index", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
+    # The same single-written cell with a runtime index: only a comptime index can be replayed
+    # (a runtime one is a value the first drive computed), so the site stays on the caller-side slot.
+    ("zcall-store-delivery-derived-index-runtime", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 1, "frame": 0}),
     # The negative control: the destination's cell is written twice (`cur = p; ... cur = q;`), so no
     # single value exists to replay and both sites keep the caller-side slot.
     ("zcall-store-delivery-rewritten-cell", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
@@ -224,12 +233,14 @@ EXACT_SHAPES = (
      {"direct": 1, "stack": 0, "frame": 0}),
 )
 
+
 def count_totals(pins, case: str, pattern: re.Pattern, fields: int) -> list[int]:
     """Sum one case's count line, failing when the line the gate depends on was not printed."""
     totals, seen = sum_event_fields(pins.text(case), pattern, fields)
     if not seen:
         sys.exit(f"no counts in the pins for {case}: is the lowering still printing it?")
     return totals
+
 
 def main() -> int:
     pins = run_pins(CASES, RUN_ROOT)

@@ -117,9 +117,10 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
     派生（spec §6.9 第 9 条），所以重发的 `runtime_nav_ptr` 才指向执行本 drive 的那条线程。用户
     自己存下的 TLS 指针值不受这条判据影响：那是**值**，求值点就在那里。
   * 底部是 load 的 place 只在**该单元可证明不变**时准入：`singleWrittenCell` 要求到该 `alloc` 的
-    写恰好一条、落在 main body（每个首驱都在任何挂起之前跑它）、在发射序里早于该单元的每条读，
-    并且没有任何一条使用把它的地址交给 callee、assembly、原子操作或字节拷贝。满足时该单元被
-    提升进帧（`PromotionReason.delivery_cell`），`load` 变成一步重放（`field_ptr(slot)` + `load`）；
+    写恰好一条、落在 main body、在发射序里早于该单元的每条读、并早于每个挂起点（因此每个首驱都在
+    任何挂起之前跑它），并且没有任何一条使用把它的地址交给 callee、assembly、原子操作或字节拷贝。
+    满足时该单元被提升进帧（`PromotionReason.delivery_cell`），`load` 变成一步重放
+    （`field_ptr(slot)` + `load`）；
     `a[i]` 这类元素视图只在索引是 comptime 常量时准入（运行期索引是首驱算出的值）。写点有多条
     （`tests/zcall-store-delivery-rewritten-cell.zig`）、底部是 call 结果或运行期算术的 place 仍退回
     caller-side slot。更省帧槽的判据是重放**写者**的右值 place（`p_temp = p` 重发成 `bitcast(param_slot)`，
@@ -265,7 +266,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   链接期常量，`.param` 臂在续点重读 param 槽。所以被准入的 store 不再是 reader 时，它的目的
   指针**不靠**本节的放置。
 - **投放点的重发不是第五种放置**：`Emitter.replayDeliveryPlace` 在 continuation 上重发
-  `compileDeliveryPlace` 编好的步骤（根 + `field_ptr`／`bitcast`），形参根自己发 `field_ptr` + `load`
+  `compileDeliveryPlace` 编好的步骤（根 + `field_ptr`／`bitcast`／`load`／`slice_elem_ptr`），形参根
+  自己发 `field_ptr` + `load`
   （与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导）。这些指令都不登记
   进 `loads_by_user`、不进入四态决策、也不被 all-uses sweep 看见。它们的存在由
   `StoreDestinationOrigin.rederived` 决定：改放置规则时不要顺手指望它们会跟随，改
@@ -339,4 +341,4 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
-| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十五例精确计数（十二例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递）；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
+| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十六例精确计数（十三例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递），含写两次与运行期索引两例反向对照；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |

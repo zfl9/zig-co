@@ -44,9 +44,10 @@ pub fn main() !void {
         if (t.state.done != 7) return error.BadResult;
         if (c.hits != 7) return error.BadStore;
     }
-    // A cancel that arrives while the callee is parked leaves the destination untouched, and the
-    // guard only cuts the caller's tail: the callee's own `ret` is the write, so it either ran or it
-    // did not.
+    // The cancel phase pins the same answer from the other side: the callee's own `ret` is the
+    // write, so a cancel that arrives while the callee is parked cannot take it back -- the guard
+    // only cuts the caller's tail. The caller-side-slot answer would leave `c.hits` untouched,
+    // because its copy is caller code behind the guard.
     c.hits = 0;
     {
         const t = try @spawn(alloc, store_cast, .{&c});

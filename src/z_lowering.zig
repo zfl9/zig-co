@@ -744,7 +744,7 @@ fn assertFramePrologueSlotsWritten(
     const zcu = sema.pt.zcu;
     const field_count = frame_ty.structFieldCount(zcu);
     for (0..param_slot_count) |slot_pos| {
-        const slot = FrameLayout.param_base + slot_pos;
+        const slot = paramSlotFieldAt(slot_pos);
         if (slot >= field_count) {
             abortCompilation("{s} prologue wrote frame parameter slot {d} past the frame's {d} fields", .{
                 prologue_kind, slot, field_count,
@@ -905,7 +905,7 @@ fn appendUserParamStores(
         const param_ptr = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, arg.param_ty)).toIntern()),
             frame_typed,
-            FrameLayout.param_base + slot_pos,
+            paramSlotFieldAt(slot_pos),
         );
         const param_store = try writer.appendStore(param_ptr.toRef(), arg.ref);
         if (log_context) |context| logAllocStore(writer.sema, arg.ref, context);
@@ -1764,6 +1764,14 @@ const FrameLayout = struct {
         }));
     }
 };
+
+/// The frame field that holds user parameter `slot_pos`'s slot. The parameter frame order and the
+/// ABI's user-parameter order are the same sequence, so every site that names a parameter's field --
+/// the call setup that writes it, the prologue's check, the rewrite and the delivery admission --
+/// derives the field through this one formula.
+fn paramSlotFieldAt(slot_pos: usize) u32 {
+    return @intCast(FrameLayout.param_base + slot_pos);
+}
 
 test "frame layout numbers the slots in group order and reaches all four ranks" {
     const gpa = std.testing.allocator;
@@ -10073,7 +10081,7 @@ const DeliveryPlace = struct {
     step_count: u32,
 };
 
-/// What a delivery derives first, before any projection or cast. Every arm names storage the drive
+/// What a delivery derives first, before any step over it. Every arm names storage the drive
 /// that performs the store already holds, so replaying it yields this drive's address rather than the
 /// one the first drive parked.
 const DeliveryRoot = union(enum) {
@@ -10125,13 +10133,6 @@ const ElemProjection = struct { ptr_ty: Air.Inst.Ref, index: Air.Inst.Ref };
 /// The pair travels together because neither half follows from the other at the delivery point --
 /// the field comes from the ABI order, the type from the `.arg`.
 const ParamSlot = struct { arg_inst: Air.Inst.Index, field: u32 };
-
-/// The frame field that holds user parameter `slot_pos`'s slot. The one formula for the parameter
-/// section's mapping: the parameter frame order and the ABI's user-parameter order are the same
-/// sequence, and every reader of a parameter's field names it through here.
-fn paramSlotFieldAt(slot_pos: usize) u32 {
-    return @intCast(FrameLayout.param_base + slot_pos);
-}
 
 /// The frame field that holds one user parameter's slot, or null for an `.arg` outside the user
 /// prefix: the hidden triple follows its own ABI order and has no frame slot. The admission, the
@@ -10231,7 +10232,9 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// 2. `.rederived`, for every other place the pass derives again at that point. The leaves are an
 ///    interned constant address (`nav`/`uav`, and the `field`/`eu_payload`/`opt_payload` projections
 ///    off them, which only add a fixed byte offset), a parameter's frame slot, a promoted local's
-///    slot, and a `runtime_nav_ptr`; every step over one is a pure projection or cast.
+///    slot, and a `runtime_nav_ptr`; every step over one is pure -- a projection, a cast, a
+///    single-written cell's `load` (see `singleWrittenCell`), or a slice element view with a
+///    comptime index -- so the replay cannot name a value the first drive computed.
 ///    `compileDeliveryPlace` compiles the place into steps and `Emitter.replayDeliveryPlace` appends
 ///    them after the label, so the address is the one this drive derives.
 ///
@@ -10447,11 +10450,16 @@ fn loadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
 /// earlier in emission order than every read, with no use that could write it behind the analysis's
 /// back.
 ///
-/// The main body is the fact that makes it stable. Every fresh drive runs the function body before
-/// the entry dispatch can jump anywhere else, so a write there is ahead of every suspension; the
-/// frame then keeps its bytes, and the resumed drive that performs the delivery reads them. A write
-/// in a child body would be a per-iteration value (`while ... { cell = ... }`), and a read before
-/// the write would read storage the write has not reached yet -- both refused.
+/// The main body is the fact that makes it stable, and the two position checks below are its proof:
+/// the write has to precede every read in the emission order and every suspend point. The first
+/// refuses a read that runs before the bytes exist; the second is what makes "the write is ahead of
+/// every suspension" true, so it runs on every fresh drive before a continuation can be entered.
+/// Neither check is redundant with the body test: a child-body write is a per-iteration value
+/// (`while ... { cell = ... }`), a write after a suspend point is only reached on the drive that
+/// continues past it, and a read before the write is storage the write has not reached yet. The
+/// suspension check is the one a position test alone cannot replace: a cleanup body is recorded at
+/// the end of the emission order, so its read compares greater than every body-0 instruction even
+/// when it runs first.
 ///
 /// The users walk fails closed: a tag it has not been taught refuses the cell, because accepting one
 /// would leave a way for a later write to change the value between the source's read and the
@@ -10516,6 +10524,10 @@ fn singleWrittenCell(
     for (reads.items) |read| {
         const read_pos = emission_order.pos_of.get(read) orelse return false;
         if (read_pos < write_pos) return false;
+    }
+    for (emission_order.suspend_points.items) |suspend_inst| {
+        const suspend_pos = emission_order.pos_of.get(suspend_inst) orelse return false;
+        if (suspend_pos < write_pos) return false;
     }
     return true;
 }
