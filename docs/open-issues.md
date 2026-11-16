@@ -201,6 +201,26 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 （任意单写值），且 16 例精确计数（含写两次与运行期索引两例反向对照）已经把它钉住。边界也写在
 `maintenance.md` §1.2.3 与 `perf-baseline.md` §2.33，读者不会以为“读回”是唯一写法。
 
+### `for` 迭代器协议：提案 §9.3 的后续项
+
+**状态**：v1 已合并，本条目只做跨文档台账入口，不重复判据。详细的重开条件、诊断打磨与
+验收语料在 `docs/discussions/2026-11-16-for-iterator-protocol.md` §9.3；该提案不在
+`docs/z-guide.md`/`docs/z-spec.md` 登记（本特性与 z 方言无关）。
+
+- **自举**：`stage1/zig1.wasm` 重建后，`lib/std` 与编译器自身才能使用 `for (iterator)`。
+- **存储身份与包装表达式**：字段/数组元素/全局值迭代器、`it.?`/`@as(...)` 目前按 owned copy
+  处理且不触发复制诊断；扩展需要 Sema 侧的可变性/存储身份判据。
+- **zfn `next`**：仍是 v1 拒绝；支持需要 `for` 生成 zcall（站点锚点、子帧、结果位置、cancel
+  cleanup）并补 live plain defer 克隆。zfn 内的普通 `next` 已由
+  `tests/for-iterator-zfn-suspend.zig` 覆盖。
+- **反例注解门禁**：`annot`/`dup` 尚未读取 `tests-probe/for-iterator-reject/` 的第二个 transcript。
+- **诊断打磨**：not-pub 类型名、mutable receiver note、混用错误的 input 指向、`inline for` +
+  私有 `next` 的报错顺序。
+- **§8.2 重开项**：zip/多迭代器/`!?T`/完整存储判据仍不在 v1。
+
+**验收**：逐项按提案 §9.3 的判据；本条目不改变当前 v1 语义。**回归钉**：提案 §9.3 列出的
+`tests-probe/for-iterator{,-reject}/`、`tests/for-iterator-zfn-suspend.zig` 与对应套件入口。
+
 ## 2. 当前水线（唯一基准）
 
 > 2026-11-16 的 for iterator 合并（`22cc8a4c`）改了 Sema，源指纹已变化；本节的 `375fe…`

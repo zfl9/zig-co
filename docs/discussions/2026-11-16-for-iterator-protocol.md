@@ -1178,6 +1178,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 ### 9.3 遗留事项
 
+> 台账入口：`docs/open-issues.md` 的 `for` 迭代器协议条目；本节保留判据、重开条件与细节。
+
 - **自举**：`stage1/zig1.wasm` 仍是 stock 0.15.2，`lib/std` 与编译器源码不能使用
   `for (iterator)`。等 stage3 稳定后用它重建 zig1.wasm，再让 std/编译器自身使用该语法；
   这是独立的自举步骤，不在本次改动内。
