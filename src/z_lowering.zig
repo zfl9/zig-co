@@ -10034,35 +10034,89 @@ const StoreDestinationOrigin = union(enum) {
     /// admission replaces this tag before anything reads the target, and the emitter treats a
     /// remaining one as the phase break it is rather than as a destination.
     undecided,
-    /// The store's own operand, read where the delivery stands. Two shapes answer this: an `alloc`
-    /// the prologue redirected at a frame-derived field pointer (emitted above every continuation),
-    /// and an interned constant address, which is no instruction at all.
+    /// The prologue already derived the destination: the store names an `alloc` the frame took, so
+    /// `rewriteStorage` has re-pointed every use of it at a field pointer the entry zone emits above
+    /// every continuation. The emitter reads the store's own operand, which is that pointer; nothing
+    /// has to be replayed, because the material is already in the body.
     operand,
-    /// A parameter's value, re-read from its frame slot on this side of the label.
-    param: ParamSlot,
-    /// The destination place, derived again at the delivery point. The payload is the place the
-    /// source wrote (the store's operand as the admission read it) and not the store: the spill plan
-    /// rewrites a store's operand into the load that reads its slot before the emitter runs, so only
-    /// the admission's capture still names the place. The source laid its projection instructions down
-    /// before the suspension, so reusing their values would name the first drive's frame; the pass
-    /// appends the same steps after the label instead, where every leaf names storage this drive
-    /// already holds (see `locationRederivesAtDeliveryPoint`).
-    rederived: Air.Inst.Ref,
+    /// The destination is a place the delivery derives again after the label, compiled into steps
+    /// where the admission read it (see `DeliveryPlace`).
+    rederived: DeliveryPlace,
 };
+
+/// A delivery destination compiled into the steps the emitter replays. The admission builds it from
+/// the AIR as it stands *before* the prologue rewrites the source's operands, and that is the point
+/// rather than an optimization: `rewriteStorage` re-points a user parameter's `.arg` at the load that
+/// reads its frame slot and a promoted local's `alloc` at a slot pointer, so a walk over the emitted
+/// body would have to decode spellings the admission never admitted (a load, in particular, is a
+/// value rather than a place). Recording the place as admitted is what keeps the two halves of the
+/// decision from disagreeing about the same leaf.
+///
+/// The derivations live in `PlanTables.delivery_steps` and are replayed by position: the list
+/// outlives the AIR appends the replay performs, a reader takes one element per iteration rather
+/// than binding a slice, and no borrow of it crosses an append.
+const DeliveryPlace = struct {
+    /// The value the derivation starts from: storage this drive already names.
+    root: DeliveryRoot,
+    /// Position of the first derivation in `PlanTables.delivery_steps`.
+    step_pos: u32,
+    step_count: u32,
+};
+
+/// What a delivery derives first, before any projection or cast. Every arm names storage the drive
+/// that performs the store already holds, so replaying it yields this drive's address rather than the
+/// one the first drive parked.
+const DeliveryRoot = union(enum) {
+    /// The value itself, with no instruction to emit: a hidden `.arg` this drive receives (the frame
+    /// pointer a slot pointer is projected off) or an interned constant address. Neither is rewritten,
+    /// and neither depends on which drive or thread asks.
+    held: Air.Inst.Ref,
+    /// A promoted local's storage. The prologue derives the same field pointer for the local's slot, so
+    /// the replay names the slot the prologue fills; a local the promotion decision kept on the stack
+    /// is refused, because its `alloc` names the first drive's stack.
+    local: Air.Inst.Index,
+    /// A user parameter's value: the frame slot the call setup wrote once, before the first drive. The
+    /// `.arg` itself holds no address on any drive (`airArg` lowers it to `undef`), so the slot is the
+    /// only way to name it.
+    param: ParamSlot,
+    /// A `threadlocal` nav's address, asked of the drive -- and therefore the thread -- that runs the
+    /// step. Its payload is comptime only, so the copy is the same question the source asked.
+    nav: Air.Inst.Index,
+};
+
+/// One derivation over a `DeliveryRoot`: a pure computation over the step before it. The emitter
+/// appends these in list order after the continuation label, so the last one is the destination.
+const DeliveryStep = union(enum) {
+    /// A field projection over the previous step, carrying the pointer type it claims and the field
+    /// index inside it.
+    field_ptr: FieldProjection,
+    /// A cast of the previous step.
+    bitcast: Air.Inst.Ref,
+};
+
+const FieldProjection = struct { ptr_ty: Air.Inst.Ref, field: u32 };
 
 /// One frame parameter's slot: the `.arg` that names the value and the frame field that holds it.
 /// The pair travels together because neither half follows from the other at the delivery point --
 /// the field comes from the ABI order, the type from the `.arg`.
 const ParamSlot = struct { arg_inst: Air.Inst.Index, field: u32 };
 
+/// The frame field that holds user parameter `slot_pos`'s slot. The one formula for the parameter
+/// section's mapping: the parameter frame order and the ABI's user-parameter order are the same
+/// sequence, and every reader of a parameter's field names it through here.
+fn paramSlotFieldAt(slot_pos: usize) u32 {
+    return @intCast(FrameLayout.param_base + slot_pos);
+}
+
 /// The frame field that holds one user parameter's slot, or null for an `.arg` outside the user
-/// prefix: the hidden triple follows its own ABI order and has no frame slot. The admission and the
-/// delivery's walk both answer "which field holds this parameter" through here, so the slot the
-/// delivery reads cannot drift from the one the call setup wrote.
+/// prefix: the hidden triple follows its own ABI order and has no frame slot. The admission, the
+/// delivery's replay and the prologue's parameter rewrite all answer "which field holds this
+/// parameter" through here, so the slot a delivery reads cannot drift from the one the call setup
+/// wrote.
 fn paramSlotField(user_params: []const Air.Inst.Index, arg_inst: Air.Inst.Index) ?u32 {
     for (user_params, 0..) |candidate, slot_pos| {
         if (candidate != arg_inst) continue;
-        return @intCast(FrameLayout.param_base + slot_pos);
+        return paramSlotFieldAt(slot_pos);
     }
     return null;
 }
@@ -10142,51 +10196,53 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// the callee's write lands nowhere the caller reads. `storeAcceptsCalleeResult` answers the type half
 /// of the admission; this answers where the value comes from.
 ///
-/// Four answers name the storage at that point.
+/// Two answers name the storage at that point.
 ///
-/// 1. `.operand`, for an `alloc` the frame took. `rewriteStorage` re-points its uses at a field
-///    pointer the entry zone derives, and every drive re-enters the function through that zone, so
-///    the pointer is this drive's own and dominates every continuation. What the source wrote for
-///    the destination -- the `alloc` -- is replaced by that pointer, which is why the `alloc` itself
-///    sitting before the suspension does not matter.
-/// 2. `.operand`, for a destination the frontend interned as a constant address: a global's storage,
-///    an anonymous declaration's, or a `field`/`eu_payload`/`opt_payload` projection off one of
-///    those. Nothing lays such a value down as an instruction, so there is no earlier drive's value
-///    to read -- the address is decided at link time and is the same in every drive.
-///    `lowerNavRefValue` lowers the `nav` base to an LLVM global, and the pointer's byte offset is a
-///    constant, so the whole address is a constant of the module.
-/// 3. `.param`, for a parameter. The delivery cannot use the `.arg` the store names -- `airArg` lowers
-///    it to `undef`, so it holds no address on any drive -- and it cannot use the load
-///    `rewriteStorage` will place for the store either: that load's position is decided later (the
-///    prologue, a cleanup entry, a container preheader, or the reader itself) and only some of those
-///    positions stand above every continuation. The answer does not depend on which one it is:
-///    `Emitter.callResultLocation` reads the frame's parameter slot at the delivery point itself,
-///    and that slot is frame storage the call setup wrote before the first drive, so the read names the
-///    caller's value on every drive. The emitter's `.param` arm is the other half of this answer,
-///    which is why both halves read one `StoreDestinationOrigin`.
-/// 4. `.rederived`, for a place the pass derives again at that point. Its steps are a pure
-///    computation -- a field projection, a cast, a `runtime_nav_ptr` -- over leaves this drive
-///    already names: the slot pointer of an `alloc` the frame took, a parameter's frame slot, or an
-///    interned constant address. The source's instructions stay where the source wrote them, so the
-///    delivery re-emits the steps after the label rather than reading their values; what comes out
-///    is the address this drive derives, not the one the first drive parked. A derived pointer whose
-///    operand is itself one of these leaves (a field projection off a promoted local, a cast, a
-///    chain of them) is this answer too. One whose operand is a *value* -- a load, a call result,
-///    arithmetic on runtime values -- is refused: deriving a load again would need the slot it reads
-///    to hold what the source saw, which is an aliasing question this pass does not answer.
+/// 1. `.operand`, for an `alloc` the frame took. `rewriteStorage` re-points every use of it at a
+///    field pointer the entry zone derives, and every drive re-enters the function through that
+///    zone, so the pointer is this drive's own and dominates every continuation. The store keeps
+///    this origin because the prologue did the work: its operand is already that pointer, so no step
+///    has to be replayed for it.
+/// 2. `.rederived`, for every other place the pass derives again at that point. The leaves are an
+///    interned constant address (`nav`/`uav`, and the `field`/`eu_payload`/`opt_payload` projections
+///    off them, which only add a fixed byte offset), a parameter's frame slot, a promoted local's
+///    slot, and a `runtime_nav_ptr`; every step over one is a pure projection or cast.
+///    `compileDeliveryPlace` compiles the place into steps and `Emitter.replayDeliveryPlace` appends
+///    them after the label, so the address is the one this drive derives.
+///
+/// The answer is null for every shape this cannot prove. That direction is always sound: the site
+/// falls back to the caller-side slot, the store is laid down again, and the callee writes the slot
+/// instead of the destination.
+///
+/// Compiling at admission rather than decoding the place again at emission is what keeps the two
+/// halves equal: the AIR the emitter sees is not the AIR this question reads. `rewriteStorage`
+/// re-points a promoted local's uses at a slot pointer and a user parameter's uses at the load that
+/// reads its frame slot, so a second walk would have to decode spellings this question never
+/// admitted -- and a load is a value, not a place. A step list records the place as admitted, so no
+/// rewrite can change what the delivery derives.
 ///
 /// A local the promotion decision kept on the stack does not qualify: `rewriteStorage` skips it (no
 /// slot pointer exists to send its uses at) and the body lays its `alloc` down where the source wrote
 /// it, so the delivery would read a pointer into the first drive's stack.
 ///
-/// A `threadlocal` global is answer 4 rather than answer 2. Its address is a `runtime_nav_ptr`
-/// instruction whose payload is comptime-only, so re-emitting it after the label is what makes the
-/// address belong to the thread running this drive; a constant answer would be the first thread's
-/// instantiation instead. The frontend makes the shape unavoidable: `Sema.analyzeNavRefInner` sets
-/// `is_runtime` for any thread-local nav and interns no constant, so this predicate is never asked
-/// about one as a constant. `constAddressSurvivesResume`'s `isThreadlocalNav` check stays as a guard:
-/// a frontend that started interning such a pointer would otherwise be admitted into an address that
-/// a resume on another thread makes wrong.
+/// A place that bottoms out in a *value* -- a load, a call result, arithmetic on runtime values -- is
+/// refused: deriving the load again would need the storage it reads to still hold what the source
+/// saw, which is an aliasing question this pass does not answer. The corpus shapes are `p.hits`
+/// through the temporary Sema materializes for a pointer parameter, and `a[i]`; both stay on the
+/// caller-side slot (`tests/zcall-store-delivery-derived-param-field.zig`,
+/// `...-derived-index.zig`).
+///
+/// A hidden `.arg` is a leaf inside a chain but never the destination itself. As a leaf it is the
+/// drive's own frame pointer -- the pointer a promoted local's slot is projected off -- while as a
+/// destination it would mean storing through the raw frame, task or result pointer. No source shape
+/// writes one: `Sema.zirStoreNode` tags a store into the function's result location `.ret_ptr`, and
+/// `collectCallResults` never sees that tag. The refusal is stated here rather than left to the step
+/// compiler, because the compiler accepts an `.arg` leaf for the projections.
+///
+/// A `threadlocal` global is `.rederived` rather than a constant: its address is a `runtime_nav_ptr`
+/// whose payload is comptime only, so replaying it after the label is what makes the address belong
+/// to the thread running this drive. `constAddressSurvivesResume`'s `isThreadlocalNav` check stays as
+/// a guard for a frontend that ever interns such a pointer as a constant.
 ///
 /// A `comptime_alloc` base is refused as well: its storage belongs to the Sema that interned it, and
 /// `lowerPtr` marks the base unreachable, so it is not a runtime address this pass can hand a child.
@@ -10196,93 +10252,109 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// skips the instruction (the tag is in `TagSets.non_register`) and `emitRet` delivers into the
 /// caller's result pointer itself.
 ///
-/// The answer is null for every shape this cannot prove. That direction is always sound: the site
-/// falls back to the caller-side slot, the store is laid down again, and the callee writes the slot
-/// instead of the destination.
-///
 /// Read the tables this asks about through the admission that settles them, not directly: the
 /// answer is only meaningful once the frame has taken its locals and named its parameter slots.
 fn storeDestinationOrigin(
     sema: *const Sema,
-    tables: *const PlanTables,
+    tables: *PlanTables,
     user_params: []const Air.Inst.Index,
     store_inst: Air.Inst.Index,
-) ?StoreDestinationOrigin {
+) Zcu.SemaError!?StoreDestinationOrigin {
     const dest_ref = dataOf(sema, store_inst).bin_op.lhs;
     if (dest_ref.toIndexAllowNone()) |dest_inst| {
         switch (tagOf(sema, dest_inst)) {
+            // The prologue's own derivation: the store's operand is the slot pointer the entry zone
+            // emits, so the delivery needs no steps (see the doc's first answer).
             .alloc => {
                 if (!tables.local_slot.contains(dest_inst)) return null;
                 return StoreDestinationOrigin{ .operand = {} };
             },
-            // The `.arg` is the one instruction that names storage the frame holds without having
-            // laid it down: the call setup wrote the parameter slot, and the `.arg` itself is the
-            // backend's `undef`. Only a parameter the zfn ABI laid down has a slot to re-read; a
-            // hidden `.arg` (task pointer, frame pointer, result pointer) has none.
-            .arg => {
-                const field = paramSlotField(user_params, dest_inst) orelse return null;
-                return StoreDestinationOrigin{ .param = .{ .arg_inst = dest_inst, .field = field } };
-            },
-            // Not one of the standing leaves: a place the delivery can derive again, or a site that
-            // falls back to the caller-side slot.
+            // A hidden `.arg` names the drive's raw frame, task or result pointer, which no source
+            // shape stores through (see the doc). The step compiler accepts an `.arg` leaf for the
+            // projections, so the refusal belongs to the destination itself.
+            .arg => if (paramSlotField(user_params, dest_inst) == null) return null,
             else => {},
         }
-        return if (locationRederivesAtDeliveryPoint(sema, tables, dest_ref))
-            StoreDestinationOrigin{ .rederived = dest_ref }
-        else
-            null;
     }
-    // No instruction lays this pointer down, so it is an interned constant: `toInternedAllowNone` is
-    // the only other encoding a `Ref` has.
-    const dest_interned = dest_ref.toInternedAllowNone() orelse return null;
-    return if (internedLocationSurvivesResume(&sema.pt.zcu.intern_pool, dest_interned))
-        StoreDestinationOrigin{ .operand = {} }
-    else
-        null;
+    // The place is compiled before `rewriteStorage` runs, so every step names the place as the
+    // source wrote it. A refusal must leave the list where it started: `compileDeliveryPlace`
+    // appends only after its operand compiled, and this assertion is what keeps a future step that
+    // appends first from leaving a dead range behind.
+    const step_pos: u32 = @intCast(tables.delivery_steps.items.len);
+    const compiled = try compileDeliveryPlace(sema, tables, user_params, dest_ref);
+    const root = compiled orelse {
+        alwaysAssert(
+            tables.delivery_steps.items.len == step_pos,
+            "a refused delivery place left {d} step(s) behind",
+            .{tables.delivery_steps.items.len - step_pos},
+        );
+        return null;
+    };
+    return StoreDestinationOrigin{ .rederived = .{
+        .root = root,
+        .step_pos = step_pos,
+        .step_count = @intCast(tables.delivery_steps.items.len - step_pos),
+    } };
 }
 
-/// Whether the delivery can derive this destination again at the point it reads the location: the
-/// place is a pure computation over leaves this drive already names, so re-emitting it after the
-/// continuation label yields the address the source meant instead of the one the first drive parked.
-/// This answers the `.rederived` origin; `Emitter.rederiveLocation` is the other half.
+/// Compile one destination place into the steps the emitter replays after the continuation label,
+/// appending the derivations to `PlanTables.delivery_steps`; null when the place is not one this pass
+/// can derive again.
 ///
-/// The two halves read the place through the same decoding (`fieldPtrOf` for the projection tags), so
-/// a step either exists for both or for neither. They do not see the same AIR: the admission asks
-/// before the prologue runs, so a promoted local is still an `alloc` here, while the emitter asks
-/// after `rewriteStorage` re-pointed every use of it at the slot pointer. Both spellings reach a leaf,
-/// which is why the rule is stated over leaves and not over the rewrite.
-fn locationRederivesAtDeliveryPoint(
+/// The walk is leaf first: the deepest operand decides the root, and each projection or cast appends
+/// its step on the way back out, so the list is already in emission order. It runs before
+/// `rewriteStorage`, which is the reason a list exists at all (see `storeDestinationOrigin`): a leaf
+/// is recorded as the source wrote it -- an `.arg`, an `alloc` -- and never as the spelling the
+/// rewrite replaces it with.
+fn compileDeliveryPlace(
     sema: *const Sema,
-    tables: *const PlanTables,
+    tables: *PlanTables,
+    user_params: []const Air.Inst.Index,
     ref: Air.Inst.Ref,
-) bool {
+) Zcu.SemaError!?DeliveryRoot {
     const dest_inst = ref.toIndexAllowNone() orelse {
-        const interned = ref.toInternedAllowNone() orelse return false;
-        return internedLocationSurvivesResume(&sema.pt.zcu.intern_pool, interned);
+        // No instruction lays this pointer down, so the `Ref` is a constant the frontend interned:
+        // `toInternedAllowNone` is the only other encoding it has.
+        const interned = ref.toInternedAllowNone() orelse return null;
+        if (!internedLocationSurvivesResume(&sema.pt.zcu.intern_pool, interned)) return null;
+        return DeliveryRoot{ .held = ref };
     };
     if (fieldPtrOf(sema, dest_inst)) |field_ptr| {
-        return locationRederivesAtDeliveryPoint(sema, tables, field_ptr.base);
+        const base = try compileDeliveryPlace(sema, tables, user_params, field_ptr.base) orelse return null;
+        try tables.delivery_steps.append(sema.gpa, .{ .field_ptr = .{
+            .ptr_ty = field_ptr.ptr_ty,
+            .field = field_ptr.field,
+        } });
+        return base;
     }
     return switch (tagOf(sema, dest_inst)) {
-        // A pointer whose payload is comptime: the instruction asks the runtime which instantiation
-        // of the storage this execution names, so deriving it again is what keeps a thread-local
-        // address out of the previous drive's frame.
-        .runtime_nav_ptr => true,
-        .bitcast => locationRederivesAtDeliveryPoint(sema, tables, dataOf(sema, dest_inst).ty_op.operand),
-        // A local the frame took: `rewriteStorage` derives its slot pointer in the entry zone. The
-        // emitter meets that redirected pointer instead of the `alloc`, so this leaf is the
-        // admission's alone -- reaching an `alloc` there means a use escaped the rewrite.
-        .alloc => tables.local_slot.contains(dest_inst),
-        // A parameter is a leaf either way: a user parameter's value is frame storage the call
-        // setup wrote, and the hidden triple are real drive arguments. Which of the two it is
-        // decides how the emitter obtains it, not whether the place has a leaf.
-        .arg => true,
-        else => false,
+        // The payload is comptime, so the copy asks the same question on the drive, and on the
+        // thread, that runs the step.
+        .runtime_nav_ptr => DeliveryRoot{ .nav = dest_inst },
+        .bitcast => blk: {
+            const bitcast = dataOf(sema, dest_inst).ty_op;
+            const base = try compileDeliveryPlace(sema, tables, user_params, bitcast.operand) orelse
+                return null;
+            try tables.delivery_steps.append(sema.gpa, .{ .bitcast = bitcast.ty });
+            break :blk base;
+        },
+        // A promoted local: the frame holds the storage, and `rewriteStorage` derives the same slot
+        // pointer in the entry zone. A local the promotion decision left on the stack is refused:
+        // its `alloc` is the first drive's stack address.
+        .alloc => if (tables.local_slot.contains(dest_inst)) DeliveryRoot{ .local = dest_inst } else null,
+        // A parameter is a leaf either way: a user parameter's value is frame storage the call setup
+        // wrote, and the hidden triple are real drive arguments. Which of the two it is decides how
+        // the step is replayed, not whether the place has a leaf.
+        .arg => if (paramSlotField(user_params, dest_inst)) |field|
+            DeliveryRoot{ .param = .{ .arg_inst = dest_inst, .field = field } }
+        else
+            DeliveryRoot{ .held = ref },
+        else => null,
     };
 }
 
-/// Whether an interned constant pointer names the same address in every drive: the constant half of
-/// `storeDestinationOrigin`'s answer, and the leaf rule of the walk above.
+/// Whether an interned constant pointer names the same address in every drive: the constant leaf of
+/// `compileDeliveryPlace`, and the guard the whole place decision rests on.
 fn internedLocationSurvivesResume(ip: *const InternPool, interned: InternPool.Index) bool {
     return switch (ip.indexToKey(interned)) {
         .ptr => |ptr| constAddressSurvivesResume(ip, ptr.base_addr),
@@ -10592,10 +10664,6 @@ const Emitter = struct {
     child_slot_ty: ?Type,
     task_arg_ref: Air.Inst.Ref,
     child_slot: u32,
-    /// The body's user parameters in the ABI order the frame lays their slots down in. A delivery
-    /// that re-derives a destination reads a parameter's slot through the same sequence the call
-    /// setup wrote, so the two cannot disagree about which field holds which argument.
-    user_params: []const Air.Inst.Index,
     /// Terminal label for a completed lowered body (`DriveStatus.done`).
     done_label: u32,
     /// Terminal label for a suspended lowered body (`DriveStatus.yielded`). Named after the variant
@@ -10741,30 +10809,13 @@ const Emitter = struct {
                 // exists to refuse -- so this is an internal break, not a destination.
                 .undecided => abortCompilation("store delivery read before the frame settled it", .{}),
                 // The prologue redirected the operand at a slot pointer it emits above every
-                // continuation, or the operand is an interned constant address. Either way the read
-                // is this drive's.
+                // continuation. The read is this drive's, and the material is already in the body,
+                // so no step has to be replayed.
                 .operand => dataOf(self.sema, delivery.store_inst).bin_op.lhs,
-                // A parameter's `.arg` is not an address the backend can hand out (`airArg` lowers
-                // it to `undef`), and the load `rewriteStorage` placed for the store stands after
-                // this point. Read the frame's parameter slot here instead: the call setup wrote it
-                // before the first drive and nothing rewrites it afterwards.
-                .param => |param| blk: {
-                    const param_ptr = try emitParamFieldPtr(
-                        self.pt,
-                        &self.writer,
-                        self.frame_access.frame_ptr_inst,
-                        param.arg_inst,
-                        param.field,
-                    );
-                    try self.emitted_body.append(self.gpa, param_ptr);
-                    const param_load = try appendParamLoad(&self.writer, param_ptr, param.arg_inst);
-                    try self.emitted_body.append(self.gpa, param_load);
-                    break :blk param_load.toRef();
-                },
-                // The source's place stays where it wrote it; the pass derives the address again
-                // here, after the label, so the callee receives this drive's location instead of the
-                // one the first drive parked (see `locationRederivesAtDeliveryPoint`).
-                .rederived => |root| try self.rederiveLocation(root),
+                // The destination is derived again from the steps the admission compiled before the
+                // prologue rewrote the source's operands, so the callee receives this drive's address
+                // instead of the one the first drive parked (see `DeliveryPlace`).
+                .rederived => |place| try self.replayDeliveryPlace(place),
             },
             // Never recorded here: a dispatch-fed result is tabled in `dispatch_delivery`, which
             // resolves the switch's slot above and drops the dispatch's store.
@@ -10772,69 +10823,88 @@ const Emitter = struct {
         };
     }
 
-    /// One step of a store delivery's `.rederived` destination, appended to this body where the
-    /// delivery stands: the address is built again here rather than read out of the source's
-    /// instruction, so it belongs to this drive -- and, for a `runtime_nav_ptr`, to the thread running
-    /// it. The admission walked the same steps through `locationRederivesAtDeliveryPoint`; the refusing
-    /// arms below are internal breaks, not shapes, because acting on one would hand the callee an
-    /// address the decision did not admit.
-    fn rederiveLocation(self: *Emitter, ref: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Ref {
-        const dest_inst = ref.toIndexAllowNone() orelse {
-            const interned = ref.toInternedAllowNone() orelse
-                abortCompilation("a destination that is neither an instruction nor an interned value", .{});
-            if (!internedLocationSurvivesResume(&self.pt.zcu.intern_pool, interned)) {
-                abortCompilation("a constant destination that no drive's address survives reached the delivery point", .{});
-            }
-            return ref;
-        };
-        if (fieldPtrOf(self.sema, dest_inst)) |field_ptr| {
-            const base = try self.rederiveLocation(field_ptr.base);
-            const projection = try self.writer.appendFieldPtr(field_ptr.ptr_ty, base, field_ptr.field);
-            try self.emitted_body.append(self.gpa, projection);
-            return projection.toRef();
+    /// Replay a compiled destination place where the callee receives it: the root first, then every
+    /// derivation in list order. Each step appends at the delivery point, so the address belongs to
+    /// this drive -- and, for a `runtime_nav_ptr`, to the thread running it. Nothing here decodes the
+    /// source's AIR again: the admission compiled the place before `rewriteStorage` re-pointed the
+    /// source's operands, so the only spellings this walk can meet are the ones it admitted (see
+    /// `DeliveryPlace`).
+    fn replayDeliveryPlace(self: *Emitter, place: DeliveryPlace) Zcu.SemaError!Air.Inst.Ref {
+        var value = try self.emitDeliveryRoot(place.root);
+        var step_idx: u32 = 0;
+        while (step_idx < place.step_count) : (step_idx += 1) {
+            // One step per iteration, read by position: the appends below move the AIR tables this
+            // file never borrows across (see the borrow gate), and the step list lives in the plan's
+            // own table, which nothing here grows.
+            const step = self.tables.delivery_steps.items[place.step_pos + step_idx];
+            value = switch (step) {
+                .field_ptr => |projection| blk: {
+                    const projection_inst = try self.writer.appendFieldPtr(
+                        projection.ptr_ty,
+                        value,
+                        projection.field,
+                    );
+                    try self.emitted_body.append(self.gpa, projection_inst);
+                    break :blk projection_inst.toRef();
+                },
+                .bitcast => |ty| blk: {
+                    const cast_inst = try self.writer.appendBitcast(ty, value);
+                    try self.emitted_body.append(self.gpa, cast_inst);
+                    break :blk cast_inst.toRef();
+                },
+            };
         }
-        switch (tagOf(self.sema, dest_inst)) {
-            // The payload is comptime, so the copy asks the same question the source's instruction
-            // did -- on this drive, on this thread.
-            .runtime_nav_ptr => {
-                const copy = try self.writer.appendInst(.{
-                    .tag = .runtime_nav_ptr,
-                    .data = dataOf(self.sema, dest_inst),
-                });
-                try self.emitted_body.append(self.gpa, copy);
-                return copy.toRef();
+        return value;
+    }
+
+    /// The value a compiled destination starts from, emitted where the delivery stands. Every arm
+    /// names storage this drive already holds, which is what makes the whole place safe to derive
+    /// after the continuation label.
+    fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.Ref {
+        return switch (root) {
+            // No instruction: an interned constant address, or a hidden `.arg` this drive receives.
+            .held => |ref| ref,
+            // A promoted local: the same field pointer the prologue derives for the local's slot, so
+            // the address is this drive's frame field and not the first drive's stack slot.
+            .local => |local_inst| blk: {
+                const slot = self.tables.local_slot.get(local_inst) orelse
+                    abortCompilation("a promoted local has no frame slot: inst={d}", .{@intFromEnum(local_inst)});
+                const local_ty = dataOf(self.sema, local_inst).ty.childType(self.pt.zcu);
+                const slot_ptr = try self.writer.appendFieldPtr(
+                    Air.internedToRef((try naturalPtrType(self.pt, local_ty)).toIntern()),
+                    self.frame_access.frame_ptr_inst.toRef(),
+                    slot,
+                );
+                try self.emitted_body.append(self.gpa, slot_ptr);
+                break :blk slot_ptr.toRef();
             },
-            .bitcast => {
-                const ty = dataOf(self.sema, dest_inst).ty_op.ty;
-                const operand = try self.rederiveLocation(dataOf(self.sema, dest_inst).ty_op.operand);
-                const copy = try self.writer.appendBitcast(ty, operand);
-                try self.emitted_body.append(self.gpa, copy);
-                return copy.toRef();
-            },
-            // A parameter: the slot the call setup wrote is frame storage, so reading it here names
-            // the caller's value on every drive. A hidden `.arg` is a real drive argument and stands
-            // on its own (the frame pointer a slot pointer was projected off is the one that
-            // reaches this arm).
-            .arg => {
-                const field = paramSlotField(self.user_params, dest_inst) orelse return dest_inst.toRef();
+            // A user parameter's value: the call setup wrote this slot before the first drive and
+            // nothing rewrites it, so the load names the caller's value on every drive.
+            .param => |param| blk: {
                 const param_ptr = try emitParamFieldPtr(
                     self.pt,
                     &self.writer,
                     self.frame_access.frame_ptr_inst,
-                    dest_inst,
-                    field,
+                    param.arg_inst,
+                    param.field,
                 );
                 try self.emitted_body.append(self.gpa, param_ptr);
-                const param_load = try appendParamLoad(&self.writer, param_ptr, dest_inst);
+                const param_load = try appendParamLoad(&self.writer, param_ptr, param.arg_inst);
                 try self.emitted_body.append(self.gpa, param_load);
-                return param_load.toRef();
+                break :blk param_load.toRef();
             },
-            // `rewriteStorage` re-points every use of a local the frame took, so an `alloc` here is
-            // a use the sweep missed; a local the frame did not take is a stack address the
-            // admission never admitted.
-            .alloc => abortCompilation("a destination's alloc reached the delivery point unredirected", .{}),
-            else => abortCompilation("a destination the admission did not admit reached the delivery point", .{}),
-        }
+            // A `threadlocal` nav: ask again here, so the address belongs to the drive -- and the
+            // thread -- that performs the store. The payload is comptime only, so the copy is the
+            // same question the source's instruction asked.
+            .nav => |nav_inst| blk: {
+                const copy = try self.writer.appendInst(.{
+                    .tag = .runtime_nav_ptr,
+                    .data = dataOf(self.sema, nav_inst),
+                });
+                try self.emitted_body.append(self.gpa, copy);
+                break :blk copy.toRef();
+            },
+        };
     }
 
     /// The done path of a call site checks the task's cancel flag before any of the caller's own
@@ -12813,6 +12883,10 @@ const PlanTables = struct {
     /// child wrote the loop-switch slot the store would have written). The emitter lays no store
     /// down for either, and neither reads the value; the dispatch keeps its jump.
     store_filled: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    /// The derivations of every admitted store delivery's destination, sliced by
+    /// `DeliveryPlace.step_pos`/`step_count`. The admission appends and the emitter replays by
+    /// position, so the place whose steps the delivery derives cannot change under a later rewrite.
+    delivery_steps: std.ArrayListUnmanaged(DeliveryStep) = .empty,
     /// Call sites whose result the loop switch's own slot holds; the value names the
     /// `switch_dispatch` whose store the callee's write replaces. Filled when the site is collected;
     /// `SlotLayout` keeps the entry only when every read of the result stays in the segment that
@@ -12854,6 +12928,7 @@ const PlanTables = struct {
         self.value_container_slot.deinit(gpa);
         self.call_result_target.deinit(gpa);
         self.store_filled.deinit(gpa);
+        self.delivery_steps.deinit(gpa);
         self.dispatch_delivery.deinit(gpa);
         self.call_result_slot.deinit(gpa);
         self.call_result_slot_requests.deinit(gpa);
@@ -13166,8 +13241,8 @@ fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnman
 /// appears, and the only trace is a `direct=0` that reads exactly like "the rule refused this shape".
 /// A lost optimization that no check can see is the failure mode this object exists to remove, so it
 /// refuses to run until the locals are placed (see `assertLocalsPlaced`) instead of trusting its own
-/// call site. The parameter arm has the same obligation for the other input it needs: the frame's
-/// parameter order, which the ABI collects before this runs (`user_params`).
+/// call site. Compiling a destination's steps has the same obligation for the other input it needs:
+/// the frame's parameter order, which the ABI collects before this runs (`user_params`).
 const StoreDeliveryAdmission = struct {
     tables: *PlanTables,
     sema: *const Sema,
@@ -13175,17 +13250,19 @@ const StoreDeliveryAdmission = struct {
     /// makes passing it an obligation rather than a convenience: the admission needs both halves to
     /// tell "the loop has run" from "the loop has not run yet".
     local_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    /// The declared runtime parameters, in the frame's parameter order. The parameter arm names one
-    /// of them as the destination and reads the frame field that order gives it, so an admission
-    /// without the list could only refuse that arm.
+    /// The declared runtime parameters, in the frame's parameter order. The admission names one of
+    /// them as a destination leaf and reads the frame field that order gives it, so an admission
+    /// without the list could only refuse every parameter place. A slice: the list belongs to the
+    /// caller's `splitBodyParams` and is never appended to after it is built.
     user_params: []const Air.Inst.Index,
 
     /// Admit or drop every store-shaped call-result target. An admitted site keeps its entry in
-    /// `call_result_target`, records how the delivery obtains the destination, and gains a
-    /// `store_filled` marker for the store itself, because the callee wrote that destination and the
-    /// emitter lays no store down. A dropped site loses the entry and joins
-    /// `call_result_slot_requests`: the store keeps its place, the caller-side slot carries the value,
-    /// and the destination is spilled and redirected like any other operand.
+    /// `call_result_target`, records the destination's origin -- compiling the place into
+    /// `PlanTables.delivery_steps` when the delivery derives it again -- and gains a `store_filled`
+    /// marker for the store itself, because the callee wrote that destination and the emitter lays no
+    /// store down. A dropped site loses the entry and joins `call_result_slot_requests`: the store
+    /// keeps its place, the caller-side slot carries the value, and the destination is spilled and
+    /// redirected like any other operand.
     ///
     /// The table holds targets this pass leaves alone, and the `.store` arm is the reason to read it
     /// rather than a filter for tidiness: `.result` and `.container` name the function result
@@ -13209,12 +13286,13 @@ const StoreDeliveryAdmission = struct {
                 .store => |delivery| delivery.store_inst,
                 else => continue,
             };
-            const destination_origin = storeDestinationOrigin(
+            const origin = try storeDestinationOrigin(
                 self.sema,
                 tables,
                 self.user_params,
                 store_inst,
-            ) orelse {
+            );
+            const destination_origin = origin orelse {
                 try demoted.append(gpa, entry.key_ptr.*);
                 continue;
             };
@@ -13238,7 +13316,7 @@ const StoreDeliveryAdmission = struct {
     /// loop either in `local_stack` or in `local_slot`, so the two counts summing to `local_insts` is
     /// the exact statement "the loop has run to completion" -- and its failure is the only observable
     /// the misordering leaves. Asking it here rather than at the end is what makes it a precondition:
-    /// the pass below would otherwise answer `false` for every destination and settle quietly.
+    /// the pass below would otherwise answer null for every destination and settle quietly.
     ///
     /// `local_insts` is populated by `collectStorage`, which runs before the layout, so an empty list
     /// is a function with no locals rather than an unfinished collection: the check passes there
@@ -13260,7 +13338,7 @@ const SlotLayoutInputs = struct {
     session: *PlanSession,
     tables: *PlanTables,
     /// The declared runtime parameters, in the order the frame's parameter section stores them.
-    user_params: std.ArrayListUnmanaged(Air.Inst.Index),
+    user_params: []const Air.Inst.Index,
     /// The loop switches whose operands take an entry-zone alloca (see `init`).
     loop_switches: std.ArrayListUnmanaged(Air.Inst.Index),
     child: ChildSlot,
@@ -13279,8 +13357,8 @@ const SlotLayoutInputs = struct {
 /// from, and each step names what would go wrong if it ran earlier:
 ///
 /// 1. the container and loop-switch placements, which own their own `alloc`s;
-/// 2. the local for loop, which fills `local_slot` -- nothing may ask whether a destination survives
-///    the resume before this, because the `alloc` arm of that question reads this table;
+/// 2. the local for loop, which fills `local_slot` -- nothing may compile a delivery destination
+///    before this, because the `alloc` leaf of a place reads this table;
 /// 3. `StoreDeliveryAdmission.settleStoreDeliveries`, the only reader of `local_slot` outside the
 ///    prologue, and the only writer of `store_filled`, whose members it admits one site at a time;
 /// 4. `collectCallTails`, which reads `store_filled` (an admitted store is a pure-return tail, a store
@@ -13326,7 +13404,7 @@ const SlotLayout = struct {
         errdefer layout.deinit(gpa);
         const frame = &layout.frame;
         try frame.appendPcSlot(gpa, session.plan.pc_ty);
-        for (inputs.user_params.items) |arg_inst| {
+        for (inputs.user_params) |arg_inst| {
             try frame.appendParamSlot(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
         }
         // A loop switch's operand is the switch's re-dispatch state: the head stores the initial
@@ -13413,16 +13491,16 @@ const SlotLayout = struct {
             }
         }
         // The store-side delivery admission: a store the callee is going to fill directly has to name
-        // a destination the delivery can obtain on the resumed side (see
-        // `storeDestinationOrigin`). The question cannot be asked where the shape is recorded
-        // -- `collectCallResults` runs before the promotion decision, so no `local_slot` exists yet --
-        // which is why the object is built here, after the loop above and before anything reads
-        // `store_filled`.
+        // a destination the delivery can derive at the delivery point (see `storeDestinationOrigin`),
+        // and that place is compiled into steps here. The question cannot be asked where the shape is
+        // recorded -- `collectCallResults` runs before the promotion decision, so no `local_slot`
+        // exists yet -- which is why the object is built here, after the loop above and before
+        // anything reads `store_filled`.
         try (StoreDeliveryAdmission{
             .tables = tables,
             .sema = sema,
             .local_stack = &layout.local_stack,
-            .user_params = inputs.user_params.items,
+            .user_params = inputs.user_params,
         }).settleStoreDeliveries();
         // The cancel-guard decision reads what the admission just settled -- a site whose store the
         // callee fills has a pure-return tail, and a site that fell back to the slot does not -- so it
@@ -14247,7 +14325,7 @@ const BodyPrologue = struct {
         const inst_count: u32 = @intCast(self.sema.air_instructions.len);
         const entry_root = bodyEntry(self.emission_order, 0);
         for (self.params.user_param_insts.items, 0..) |arg_inst, slot_pos| {
-            const field: u32 = @intCast(FrameLayout.param_base + slot_pos);
+            const field = paramSlotFieldAt(slot_pos);
             const arg_ty = dataOf(self.sema, arg_inst).arg.ty.toType();
             var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer readers.deinit(self.gpa);
@@ -15232,7 +15310,7 @@ fn emitPlan(
     var layout = try SlotLayout.init(pt, sema, .{
         .session = &session,
         .tables = &tables,
-        .user_params = params.user_param_insts,
+        .user_params = params.user_param_insts.items,
         .loop_switches = loop_switch_insts,
         .child = child,
         .writer = &writer,
@@ -15381,7 +15459,6 @@ fn emitPlan(
         .child_slot_ty = child.ty,
         .task_arg_ref = params.task.toRef(),
         .child_slot = child_slot,
-        .user_params = params.user_param_insts.items,
         .done_label = session.plan.label_count,
         .yield_label = session.plan.label_count + 1,
         .next_label = session.plan.label_count + 2,

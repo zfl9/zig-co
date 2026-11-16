@@ -106,15 +106,13 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   索引与放置判据都会按较早的位置回答，于是跨挂起判据答 `.none`、定义也不被 spill。
   这类形状要么改成在指令自己的位置读（delivery 在 continuation 上重新取目的地址），
   要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeDestinationOrigin`）。
-  现在候选答案按“地址在投放点怎么取得”分四支：
-  * 帧提升的 `alloc`（序言派生的 field pointer 代表）与前端 interned 成常量的地址（链接期固定、
-    每个 drive 相同）走“事先判据”这一支，因为它们的值本来就在续点之后仍然成立；
-  * 有槽形参走“当场重取”这一支：`.arg` 本身在 backend 是 `undef`，`rewriteStorage` 给它排的
-    load 又落在续点之后（或序言——两种落点都可能，且由放置阶段决定），所以准入不赌任何落点，
-    而是由 `Emitter.callResultLocation` 在投放点重读 frame 的 param 槽；
-  * 底部是上述三类的纯投影与 `runtime_nav_ptr`（`s.x = zcall` 的 field projection、`threadlocal`
-    目的地的运行期 nav）走“投放点重发”这一支：准入 `locationRederivesAtDeliveryPoint` 递归判
-    place 的每一步，emitter 的 `rederiveLocation` 在 label 之后重发同一条 DAG。`threadlocal`
+  现在候选答案按“地址在投放点怎么取得”分三支：
+  * `.operand`：帧提升的 `alloc` 走“序言已经替我做了”这一支——`rewriteStorage` 把每条使用改到
+    入口区派生的 slot 指针，而那指针支配每条 continuation，所以 store 自己的操作数就是本 drive 的地址；
+  * `.rederived`：其余能重新派生的 place 走“投放点重发”这一支。准入的 `compileDeliveryPlace` 把它
+    编成一张步骤列表（根 + `field_ptr`／`bitcast` 步骤），emitter 的 `replayDeliveryPlace` 在 label
+    之后逐条 append。根只有四种，都是本 drive 已经命名的存储：`held`（interned 常量地址或隐藏
+    `.arg`）、`local`（帧提升的局部槽）、`param`（形参帧槽）、`nav`（`runtime_nav_ptr`）。`threadlocal`
     只能这样救：它是 place，地址在施加写的那次 drive 里派生（spec §6.9 第 9 条），所以重发的
     `runtime_nav_ptr` 才指向执行本 drive 的那条线程。用户自己存下的 TLS 指针值不受这条判据影响：
     那是**值**，求值点就在那里。
@@ -123,8 +121,11 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
     place 成立。把“重发值”也收进来需要回答“该槽在挂起期间有没有被写”，那是别名问题，不是本 pass
     的判据：判定它要先有一条“这块存储只写一次、且该写点支配所有挂起点”的性质（形参槽满足，Sema 为
     形参建的一次性临时量也满足），而 `analyzeSpills` 目前只按 segment 判存活，数不出写点。
-  判据与 emitter 共用同一个 `StoreDestinationOrigin`（`.operand` / `.param` / `.rederived`）与同一个
-  place 解码（`fieldPtrOf`），不存在两套各自回答的约定。
+  步骤在**准入时**编好（`PlanTables.delivery_steps`），发射只按列表 append、不再解码一遍 AIR：
+  `rewriteStorage` 会把用户形参的 `.arg` 改到帧槽 load、把提升局部的 `alloc` 改到 slot 指针，
+  后者两种拼法都仍是可重发的 place，前者不是（load 是值），所以第二次走查会撞上准入从未准入的拼法。
+  `StoreDestinationOrigin` 只记“谁派生它”（`.undecided`／`.operand`／`.rederived`），place 本身在
+  准入时就被编成步骤列表，所以不存在两套各自回答的约定。
   **不要**靠发射后验证器兜底：`.arg` 在 emitted body 里“可见”但 backend 给出的值是 `undef`，
   可见性不是携带值。
   **前置条件要落在“问得出口”的地方**：判据若依赖一个更晚才填的表，就把它绑进一个只在那个
@@ -256,14 +257,15 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   的 use，`callResultLocation` 的 admit 条件就是要覆盖这一点（见 §1.2.3）：`.operand` 臂靠序言重定向或
   链接期常量，`.param` 臂在续点重读 param 槽。所以被准入的 store 不再是 reader 时，它的目的
   指针**不靠**本节的放置。
-- **投放点的重读与重发都不是第五种放置**：`Emitter.callResultLocation` 的 `.param` 臂在 continuation 上自己发
-  `field_ptr` + `load`（与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导），`.rederived` 臂由
-  `rederiveLocation` 重发 place 的每一步（`fieldPtrOf` 的投影、`bitcast`、`runtime_nav_ptr`）。两者都不登记
+- **投放点的重发不是第五种放置**：`Emitter.replayDeliveryPlace` 在 continuation 上重发
+  `compileDeliveryPlace` 编好的步骤（根 + `field_ptr`／`bitcast`），形参根自己发 `field_ptr` + `load`
+  （与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导）。这些指令都不登记
   进 `loads_by_user`、不进入四态决策、也不被 all-uses sweep 看见。它们的存在由
-  `StoreDestinationOrigin.param`／`.rederived` 决定：改放置规则时不要顺手指望它们会跟随，改
-  `StoreDestinationOrigin` 时也不要忘了它们各自是 emitter 那一半。钉子：
-  `tests/zcall-store-delivery-param-target.zig` 与 `...-param-target-loop.zig`（重读，`direct=1`），
-  `...-derived-field.zig`（投影重发，`direct=1`），`...-threadlocal-target.zig`（`runtime_nav_ptr` 重发，
+  `StoreDestinationOrigin.rederived` 决定：改放置规则时不要顺手指望它们会跟随，改
+  `DeliveryStep` 或发射那一半时也不要忘了准入是另一半。钉子：
+  `tests/zcall-store-delivery-param-target.zig` 与 `...-param-target-loop.zig`（`param` 根，`direct=1`），
+  `...-derived-param-cast.zig`（`param` 根 + `bitcast` 步骤，`direct=1`），
+  `...-derived-field.zig`（`local` 根 + 投影，`direct=1`），`...-threadlocal-target.zig`（`nav` 根，
   `direct=1`），反向对照 `...-derived-param-field.zig` 与 `...-derived-index.zig`（底部是 load，
   仍 `direct=0`）。
 - `rewriteStorage` 的序言 all-uses sweep（`redirectUses`）只能在**全部**放置之后跑：它收的是
@@ -328,4 +330,4 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
-| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十一例精确计数（八例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递）；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
+| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十二例精确计数（九例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递）；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |

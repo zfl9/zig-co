@@ -128,7 +128,7 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 **落地的是下面第一种（fail-closed 的最小修法）**，判据在 `storeDestinationOrigin`，
 在 `SlotLayout` 决定完局部提升之后按站点判一次：目的地址必须在 resume 之后能取到。
 当时满足它的是帧里那个 `alloc`（序言派生的 field pointer）和链接期固定的常量地址；
-形参后来走的是本文“更激进的修法”里的第二条——投放点重读 param 槽（`StoreDestinationOrigin.param`），
+形参后来走的是本文“更激进的修法”里的第二条——投放点重读 param 槽（`DeliveryRoot.param`），
 因为它的 `.arg` 无论落在哪个 drive 都不是一个地址。
 `store_filled` 也移到这里填，因为它取决于这条判决而不是
 `collectCallResults` 的猜测；`collectCallTails` 随之移到放置之后，否则它会给一个已经退回 slot 的站点
@@ -150,14 +150,14 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 > store 在 resume 之后读 frame slot。
 >
 > 落地时这句话变成了一个比“prologue-stable”更宽的判据（`storeDestinationOrigin`）：
-> 要求的不是“由序言派生”，而是“目的地能在 continuation 上取到”。`.operand` 的两个形状——帧提升的
-> `alloc`（由序言派生的 field pointer 代表），以及前端 interned 成常量的地址（全局存储、匿名
-> 声明存储，以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影）——靠“地址在每个 drive
-> 里相同”回答，因为后者根本不以指令形式落地，也就没有“上一个 drive 的值”可读。
-> 形参靠 `.param`：投放点重读 frame 的 param 槽，所以答案不赌 `rewriteStorage` 把那条 load 放在
-> 哪里。`threadlocal` 目的地不能靠常量回答（地址按线程稳定、不按 task），它走 `.rederived`：
-> 准入问这个 place 能否在投放点重新派生，emitter 在 label 之后把那条纯计算（投影、`bitcast`、
-> `runtime_nav_ptr`）重发一遍，得到的才是执行本 drive 那条线程的实例。
+> 要求的不是“由序言派生”，而是“目的地能在 continuation 上取到”。`.operand` 是帧提升的
+> `alloc`（由序言派生的 field pointer 代表）；前端 interned 成常量的地址（全局存储、匿名声明存储，
+> 以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影）走 `.rederived` 的 `held` 根，因为它们
+> 根本不以指令形式落地，也就没有“上一个 drive 的值”可读。
+> 形参靠 `param` 根：投放点重读 frame 的 param 槽，所以答案不赌 `rewriteStorage` 把那条 load 放在
+> 哪里。`threadlocal` 目的地不能靠常量回答（地址按线程稳定、不按 task），它同样走 `.rederived`：
+> 准入把 place 编成步骤（`compileDeliveryPlace`），emitter 在 label 之后逐条重发
+> （`replayDeliveryPlace`），其中的 `runtime_nav_ptr` 得到的才是执行本 drive 那条线程的实例。
 
 这不需要改 CFG。它只需要在 `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult` 增加
 “目标可用性”判据，并在 `callTailShape` 的 `.store_then_ret_load` 判定里同步撤掉不安全的 tail
@@ -482,7 +482,8 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 的直接原因。
 
 现行形式：`store_filled` 只在投放点能取到目的地址（`storeDestinationOrigin`）时填，所以它覆盖
-的 store 只可能是“目的地由序言派生、链接期固定，或由投放点重读 param 槽”那一类；目的地址退化的
+的 store 只可能是“目的地由序言派生（`.operand`），或由投放点按步骤重发（`.rederived`，含常量根、
+`param` 根与它们的投影、cast）”那一类；目的地址退化的
 形状保留 store，lhs 于是走普通 spill／参数重定向。三个站点对它的过滤因此不再有语义差：
 `analyzeSpills` 不跳它是对的——被填的 store 里 callee 的写已经发生，rhs 的读由 child 完成。
 

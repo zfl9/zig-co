@@ -7,8 +7,8 @@
 // the second. It makes no difference: the destination is a `struct_field_ptr` whose base is a load
 // from the temporary the source materialized for `p`, not the parameter itself. The delivery derives
 // a place again only when every step is a projection or a cast over storage this drive already names
-// (`locationRederivesAtDeliveryPoint`), and a loaded value is outside that, so this shape keeps the
-// caller-side slot whatever the load's placement is.
+// (`compileDeliveryPlace`), and a loaded value is outside that, so this shape keeps the caller-side
+// slot whatever the load's placement is.
 //
 // Contrast `tests/zcall-store-delivery-param-target.zig` and `...-param-target-loop.zig`, whose
 // destinations are the parameter's value itself and are re-read at the delivery point, and

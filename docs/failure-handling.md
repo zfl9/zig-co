@@ -7,10 +7,10 @@
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
 | `FailureOr(T)` / `Failure` | — | 嵌套 decoder/expansion 返回“值或已分类的失败”；失败自带 `shape` 或 `internal` 原因，调用方直接传播；嵌套步骤不写共享累加器，只有 body 边界与 expansion 循环本地保留 first cause。 | 任意步骤 |
-| `return false` | 48 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
+| `return false` | 47 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
 | `if (first_failure == null) first_failure = failure;` | 5 | body 边界与 drive/spawn 循环本地记下第一个 `Failure`；嵌套步骤已经返回原因，终端报告直接读 `first_failure`。 | body 边界与 expansion 循环 |
-| `alwaysAssert(ok, why, args)` | 45 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
-| `abortCompilation(fmt, args)` | 95 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
+| `alwaysAssert(ok, why, args)` | 46 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
+| `abortCompilation(fmt, args)` | 94 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
@@ -27,7 +27,7 @@ grep -c 'debugAssert(' src/z_lowering.zig
 
 （`alwaysAssert` 与 `abortCompilation` 数的是**行首**调用点，所以函数定义与报文散文里的那几处
 同名字样不计在内；`return false` 与 `debugAssert` 没有这个歧义，直接粗数。数字是当前调用点，
-不是契约；本表取自 2026-11-15 的行首 grep。）
+不是契约；本表取自 2026-11-16 的行首 grep。）
 
 决策顺序：普通谓词不匹配 → `false`；嵌套步骤无法继续 → 返回 `FailureOr(T).failure`，原因随返回值走；
 body 边界与 expansion 循环 → `if (first_failure == null) first_failure = failure;` 记 first cause；自产出的不变量 → `check*`（回滚并返回
@@ -118,7 +118,7 @@ Task 头偏离发射器编码的版式常量（字段移位、
 failure，因为前端已经只放行其中之一，走到这里说明两层不一致。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
 "unreachable"（下文直接禁用）。
 
-ICE 报文不属于 log schema：`abortCompilation` 的 95 个调用点是崩溃现场给人在终端读的散文，
+ICE 报文不属于 log schema：`abortCompilation` 的 94 个调用点是崩溃现场给人在终端读的散文，
 由 helper 统一加 `z_lowering ICE: ` 前缀；它们不要求事件头或 `key=value` 字段，也不由
 `log-schema` 检查。约束只有三条：所有 ICE 都经这个 helper（禁止第二处 `std.debug.panic`）；
 报文陈述两个互相矛盾的事实；不加句号。变量数据可以内联，也可以放在末尾括号里（如

@@ -4,8 +4,8 @@
 // The place is `&arr[1]`, and its instruction (`slice_elem_ptr`) bottoms out in a load of the
 // temporary the source materialized for `arr` before the suspension. The delivery derives a place
 // again only when every step is a projection or a cast over storage this drive already names (see
-// `storeDestinationOrigin` and `locationRederivesAtDeliveryPoint`); a loaded value is outside that,
-// so this shape takes the caller-side slot: `direct=0 stack=1`.
+// `storeDestinationOrigin` and `compileDeliveryPlace`); a loaded value is not a place, so this shape
+// takes the caller-side slot: `direct=0 stack=1`.
 //
 // Contrast `tests/zcall-store-delivery-derived-field.zig`, the same "derived destination" spelling
 // whose base is straight frame storage and is therefore `direct`, plus

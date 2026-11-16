@@ -5,7 +5,7 @@
 // whether it is a constant. The frontend lowers a thread-local nav to `runtime_nav_ptr` instead of
 // interning a constant (`Sema.analyzeNavRefInner`), so this destination is a place the delivery
 // derives again at the delivery point: `storeDestinationOrigin` answers `.rederived` and
-// `Emitter.rederiveLocation` appends a fresh `runtime_nav_ptr` after the continuation label, which
+// `Emitter.replayDeliveryPlace` appends a fresh `runtime_nav_ptr` after the continuation label, which
 // names the thread running that drive. Reusing the source's instruction would hand the callee the
 // instantiation the first drive ran on.
 //

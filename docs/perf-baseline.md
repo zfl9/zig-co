@@ -39,7 +39,7 @@
 | 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **15 个 pin；cleanup 五例都落在 cleanup entry（单参数一条，双参数每参数一条）**（2026-11-10，`93ce7543`，Debug） | 门 `zfn-param-load`；`param-root-set` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；每个 pin 的每条形参 load 都必须有使用者；读数见 §2.25，前两项水线见 §2.23／§2.24 |
 | 直投 store 的常数地址目的 | **`call-result-placement direct=70 stack=208 frame=66`，帧字节 Δ0**（2026-11-13，`decce64a`，Debug） | `storeDestinationOrigin` 的常量支（interned 常量地址，`threadlocal` 除外）；两侧钉子与反向验证见 §2.26 |
 | 直投 store 的形参目的 | **`call-result-placement total=355 direct=74 stack=213 frame=68`，帧字节 13,234 B / 均帧 14.1**（2026-11-15，`31826590`，Debug，691 例） | `storeDestinationOrigin` 的形参支：投放点在续点后重读 frame 的 param 槽，判据不再依赖放置阶段；八例钉子读数与仪器口径见 §2.28 |
-| 直投 store 的目的地在投放点重新派生（`threadlocal` 可准入） | **`call-result-placement total=356 direct=77 stack=211 frame=68`**（2026-11-15，`9c8c86ea`，Debug，692 例） | `StoreDestinationOrigin.rederived`：place 的纯计算在 label 之后重发；`derived-field` 与 `threadlocal-target` 转 `direct=1`，跨线程用例转正；读数与机制见 §2.29 |
+| 直投 store 的目的地在投放点重新派生（`threadlocal` 可准入） | **`call-result-placement total=356 direct=77 stack=211 frame=68`**（2026-11-15，`9c8c86ea`，Debug，692 例） | `DeliveryPlace`：place 的纯计算在 label 之后按步骤重发；`derived-field` 与 `threadlocal-target` 转 `direct=1`，跨线程用例转正；读数与机制见 §2.29 |
 | 线程契约写成 §6.9，`place`／`value` 成词 | **`call-result-placement total=357 direct=78 stack=211 frame=68`**（2026-11-15，`d43a1a45`，Debug，694 例） | `z-spec.md` §6.9 的 R1–R6、`glossary.md` 的 place／value 两条、两个 `*-threadlocal-frozen-arg.zig` 钉子；发射未变，读数只增一例；机制与偏差见 §2.30 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1；逐例日志仪器必须绕开批量 unit |
 
@@ -749,7 +749,7 @@ order`（`@typeInfo(FrameSlotSource).@"enum".fields` 全枚举各一槽，增删
 **口径**：指纹 `31826590`；全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（691 例，批量）
 与逐例仪器遍 `ZIG_CO_NO_BATCH=1`（同 flags，691 例，目录 `run-tests-1115-121643`）；帧分解与 placement
 汇总 `frame-bytes.py`（仪器与复现见 §1）。本项改准入的一条臂与投放点的取值：形参目的地在 continuation
-上重读 frame 的 param 槽（`StoreDestinationOrigin.param`），不改帧版式、ABI、其它放置判据。
+上重读 frame 的 param 槽（`DeliveryRoot.param`），不改帧版式、ABI、其它放置判据。
 
 | 量 | 读数 |
 |---|---|
@@ -779,8 +779,9 @@ cleanup entry、容器 preheader 还是 reader 旁都不参与判断），以及
 一个站点的投递地址来源，帧版式的变化只落在被准入的那两个形状上，逐例帧字节需要时再取。
 
 本项把准入从“目的地形状白名单”换成“place 能否在投放点重新派生”：`.rederived` 的 place 是纯计算
-（`fieldPtrOf` 的投影、`bitcast`、`runtime_nav_ptr`）时，`Emitter.rederiveLocation` 在 continuation label
-之后重发同一条 DAG；叶子只能是序言派生的帧槽指针、形参槽、链接期常量或 `runtime_nav_ptr`。底部是
+（`fieldPtrOf` 的投影、`bitcast`、`runtime_nav_ptr`）时，准入把 place 编成步骤，
+`Emitter.replayDeliveryPlace` 在 continuation label 之后逐条重发；根只能是序言派生的帧槽指针、
+形参槽、链接期常量或隐藏 `.arg`。底部是
 load／call 结果／运行期算术的 place 仍退回 caller-side slot。
 
 | 量 | 读数 |
@@ -823,3 +824,33 @@ value 一侧，钉在 `tests/zcall-threadlocal-frozen-arg.zig` 与 `tests/spawn-
 （存储分类）、`location`（解析出的地址）切开。至此 `threadlocal` 的两条写法各有名字、各有一个钉子，
 `open-issues.md` 只剩一条真正的偏差：前端把 `const` 初始化器下沉到使用点，使求值点被移动（§“frontend 的
 const …”）。
+
+### 2.30 投放点的目的地编成步骤列表，准入与发射合成一份（2026-11-16，本机，Debug）
+
+**口径**：指纹 `ef756ea4`；全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（696 例，批量；
+`run-tests-1116-111004`）、`./work/run-reject.sh`（100）、`./work/run-unit.sh z_lowering`（41）、
+`./work/gates.sh`（43）。语料级 `call-result-placement` 由同一批量日志求和；逐例仪器遍
+（`ZIG_CO_NO_BATCH=1` + `frame-bytes.py`）**未在本指纹重跑**，所以下面没有帧分解读数——本项不新增也不
+删除帧槽，重放的步骤是入口区指令，不是帧存储。
+
+本项把 `.rederived` 的两半合成一份：准入的 `compileDeliveryPlace` 把 place 编成“根 + `field_ptr`／
+`bitcast` 步骤”，发射的 `Emitter.replayDeliveryPlace` 在 continuation label 之后只按列表 append，不再
+二次解码 AIR。因此 `StoreDestinationOrigin` 折到三个 tag（`.undecided`／`.operand`／`.rederived`）：
+形参目的地与 interned 常量目的地分别成为 `param` 根与 `held` 根，`.param` 与常量那一半的 `.operand`
+随之消失。根只有四种：`held`（interned 常量或隐藏 `.arg`）、`local`（帧提升的局部槽）、`param`（形参
+帧槽）、`nav`（`runtime_nav_ptr`）。
+
+| 量 | 读数 |
+|---|---|
+| 语料 / reject / 单测 / 门 | **696/696** Debug／**100/100**／**41/41**／**43/43**（`pass=43 red=0 skip=0`）；ReleaseSafe／ReleaseFast／ReleaseSmall 未在本指纹复跑，不隐含通过 |
+| 十二例 store-delivery 钉子（`check-placement-reach.py` 单跑） | `derived-param-cast` 新增并 **`direct=1 stack=0`**（新用例，旧实现在这个形状上是 ICE，见上一行 exhibit）；`prologue-stable`／`global-target`／`param-target`／`param-target-loop`／`derived-field`／`threadlocal-target` 与三条线程投递仍 `direct=1 stack=0`；`derived-param-field` 仍 `direct=0 stack=2`，`derived-index` 仍 `direct=0 stack=1` |
+| `call-result-placement` 全量合计 | `total=359 direct=80 stack=211 frame=68`（696 例）；上一水线 §2.29 是 `358/79/211/68`。差额 = 新转正的 `derived-param-cast`（+1 total，+1 direct），其余 282 条计数行逐字段未动 |
+| 单形状指令面（`derived-field` 的 caller） | 投递前现在是两条：`field_ptr(frame, locals 槽)` + `field_ptr(那个槽, 0)`；旧的二次走查还自造一条 `bitcast(frame_arg)` 来重建 slot 指针，共三条。`derived-param-cast` 是 `field_ptr(param 槽)` + `load` + `bitcast`（三条），旧实现到不了这里 |
+| 帧版式 | 机制上 Δ0：本项不新增也不删除帧槽，重放的步骤都是入口区指令；逐例帧读数未在本指纹重取 |
+
+**读法**：这一项的主要产出不是字节，而是**两半只能有一种答案**：目的地在哪里取得，由准入时编译的
+步骤确定，`rewriteStorage` 之后 AIR 的拼法（形参 `.arg` 变成帧槽 `load`、提升局部 `alloc` 变成 slot
+指针）不再参与判断。上一行 exhibit 证明了旧形状是用户写得出的：`q.* = zcall f()`（`q = @ptrCast(p)`）
+在准入里是 `.arg` 叶子、在发射里是 `load` 叶子，于是走到“准入没准入的目的地”那条 ICE。新判据下它
+是 `param` 根 + `bitcast` 步骤，读数 `direct=1`。底部是 load 的 place 仍在 caller-side 槽，留给
+`open-issues.md` 的 `DeliveryStep.load` 一项。

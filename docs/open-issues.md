@@ -207,16 +207,14 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `shape.instruction` 只对四个 builtin 有措辞（`walkUnsupportedNote:2042` 的 `else` 由 `walk` 门挡着），
 不要为它加第二个 panic 面。
 
-下面的条目按**执行顺序**排，三步、四节（`StoreDestinationOrigin` 那条是第二步的附件，紧跟在它后面）：
+下面的条目按**执行顺序**排，两步、两节：
 
 1. **名字层的 `child`／`parent` 清理**——机械，单独提交，不与逻辑混。
-2. **准入与发射合成一份步骤列表**，同一提交里裁定 `StoreDestinationOrigin` 的 tag 数（附件那一节）。
-3. **放开底部是 load 的 place**——会改读数，放最后；它的负向对照要让门与语料各改一次。
+2. **放开底部是 load 的 place**——会改读数，放最后；它的负向对照要让门与语料各改一次。
 
-前两步**行为零变化**：名字层只改指纹；步骤列表要求每条读数逐字相等，语料仍是 **695**。第三步**改读数**，
-单独一次全水线。步骤列表与 load 重发**两项都做，不是二选一**：前者是后者表达得出来的地基
-（`DeliveryStep.load` 只有在列表里才有位置），停在前者之后也仍然干净（行为零变化），所以“先做前者”不等于
-“推迟后者”。语料数随步数走：第 1–2 步仍是 **695**，第三步加一例负向对照后是 **696**。
+步骤列表与 load 重发**两项都做，不是二选一**：前者是后者表达得出来的地基（`DeliveryStep.load` 只有
+在列表里才有位置），已经落地；后者**改读数**，单独一次全水线。语料数随步数走：名字层仍是 **696**，
+load 那步加一例负向对照后是 **697**。
 
 ### `tests/` 与门里用 `child`／`parent` 指被调函数与调用方
 
@@ -241,110 +239,13 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `emitChildCall`、`ChildSlot`、`child_slot`、`child_ptr`、`childBodyId`、`childrenOf`、
 `check-borrow-lifetimes.py` 的 `child_body` 作用域名。
 
-**验收**：`./work/run-tests.sh` **695/695**（改名不动断言；先删 `tests/.z-batch-*.zig` 这批被 ignore
+**验收**：`./work/run-tests.sh` **696/696**（改名不动断言；先删 `tests/.z-batch-*.zig` 这批被 ignore
 的陈旧批次文件，否则 grep 与批次名会带着旧名）、`./work/run-reject.sh` **100/100**、`./work/gates.sh`
 **43/43**（`zcall-pc-store`、`zcall-tail-cancel` 是本次要跟着改的两条）；`grep -rn --include='*.zig'
 'zfn child\b\|zfn parent\b' tests/` 为空，`grep -rn 'child-declared-later'` 只剩 `work/` 里的日志。
 指纹会变（源码与文件名都动），`perf-baseline.md` 追加一节记录 695 例与 `call-result-placement` 合计不变。
 
 **回归钉**：`zcall-pc-store`、`zcall-tail-cancel`、`zcall-frame-transfer`、`comp-nonvoid-*` 四个用例本身。
-
-### 投放点的准入与发射各走一遍 place，两半靠注释对齐
-
-**症状**：`.rederived` 这条判据答两遍。准入是 `locationRederivesAtDeliveryPoint`（`src/z_lowering.zig:10254`，
-递归返回 `bool`），发射是 `Emitter.rederiveLocation`（`:10781`，按同一 DAG 重发指令），后者带四条只为
-“两半不一致”而存在的 `abortCompilation`：`:10784`（既不是指令也不是 interned 值）、`:10786`（常量目的地
-没有一次 drive 的地址能存活）、`:10835`（`alloc` 没被重定向）、`:10836`（准入没准入的目的地走到了投放
-点）。同一形状还有一份重复：形参槽的读法在 `callResultLocation` 的 `.param` 臂（`:10748-10766`）与
-`rederiveLocation` 的 `.arg` 臂（`:10812-10827`）各写一遍 `emitParamFieldPtr` + `appendParamLoad`。
-
-**机理**：place 是一张步骤 DAG（`fieldPtrOf` 的投影、`bitcast`、`runtime_nav_ptr`、形参槽读、帧 `alloc`），
-准入回答“每一步能不能在投放点重发”，发射回答“怎么发”；两者各写一遍同一张 DAG，靠注释与 `abortCompilation`
-维持一致。`StoreDestinationOrigin.rederived` 只带根 ref，发射端没有别的办法，只能重走。
-
-**修法**：准入时把 DAG 编成步骤列表（`DeliveryStep = union(enum) { field_ptr, nav, bitcast, param }`，不含
-`load`——它由最后一步加入），存进 pass 私有的侧表（`PlanTables.delivery_steps`，因为 `air_extra` 装不下切片，借用的纪律不变），
-`.rederived` 改带步骤列表的下标；发射端只按列表逐条 append，四条拒绝臂随之消失。形参槽读抽成一个
-`emitParamSlotRead(arg_inst)`，两处共用。若这一步之后 `locationRederivesAtDeliveryPoint` 只剩“能不能编成
-列表”，就把它改名成编列表的构造函数，别留一个返回 `bool` 的影子判据。**顺带裁定 `StoreDestinationOrigin`
-的 tag 数**（见本节「`StoreDestinationOrigin` 的四个 tag 里有两个已是 `.rederived` 的特例」：
-`.param` 与 interned 的 `.operand` 都可在这次一并折掉，不要留到以后再折一次）。
-
-**验收**：**行为零变化**是关键判据——`./work/run-tests.sh` **695/695**、`./work/run-reject.sh`
-**100/100**、`./work/run-unit.sh z_lowering` **41/41**、`./work/gates.sh` **43/43**，十一条精确读数（八例逻辑形状 +
-三例线程投放，前一步装好的）与 §2 水线逐字相等，聚合 `call-result-placement total=358 direct=79 stack=211 frame=68` 不变。
-`failure-handling.md` 的计数要按当次 `grep -cE '^[[:space:]]*(alwaysAssert|abortCompilation)\('` 重取
-（投放路径少四条）；`perf-baseline.md` 追加一节，写明“指纹变、读数不变”即重构成立的证据。
-
-**回归钉**：`check-placement-reach.py`、`walk`、`borrows`、`view-liveness`、`failure-origins`、
-`zcall-pc-store`，以及 `z_lowering` 的单测（`StoreDestinationOrigin` 的形状变了）。
-
-### `StoreDestinationOrigin` 的四个 tag 里有两个已是 `.rederived` 的特例
-
-**症状**：`StoreDestinationOrigin`（`src/z_lowering.zig:10032`）有四个 tag，但其中两个与 `.rederived`
-指向同一段发射代码或同一个谓词，而另外两个**不能**这样表达。结果是一份"看起来是四种形状、其实是三种
-分工"的枚举：发射端多出两条必须与 walk 保持一致的臂，准入端多出一个只为写 `field` 的前置分支。这与「投放点的准入与发射各走一遍 place」是同一个问题在枚举层的样子。
-
-**证据**（2026-11-15 逐条对着代码；行号随本节所在版本）：
-
-| tag | 准入（`storeDestinationOrigin:10205`） | 发射（`callResultLocation:10737` 的 `switch`） | 依赖的不变量 |
-|---|---|---|---|
-| `undecided` | 收集阶段先填（`:13004`），`settleStoreDeliveries:13203` 替换 | `abortCompilation`（`:10742`） | 帧还没定 ⇒ 没有答案；残留即阶段断裂 |
-| `operand` | ① `local_slot` 里的 `alloc`（`:10213`）② interned 常量地址（`:10237`） | 零指令，直接读 `dataOf(store).bin_op.lhs`（`:10746`） | ① 序言的 `redirectUses` 把它改写成 entry zone 里的 `field_ptr`，每条 continuation 之上都跑；② 没有指令，`Ref` 即地址 |
-| `param` | 用户形参的 `.arg`（`:10222`） | `field_ptr(param 槽)` + `load`（`:10751-10766`） | 形参槽由 call setup 写一次、此后不动；`.arg` 在 backend 是 `undef`，不能当指针交出 |
-| `rederived` | 其余能证明是纯 DAG 的 place（`:10226` + `locationRederivesAtDeliveryPoint:10254`） | 在 label 之后按同一 DAG 重发（`:10767` → `rederiveLocation:10781`） | 源码的投影指令落在只跑首驱的 body 里，复用它们的值就指向首驱的帧/TLS 实例 |
-
-两条冗余是可验证的，不是审美：
-
-- **`param` ≡ `rederived` 携带 `.arg`**：`rederiveLocation` 的 `.arg` 臂（`:10818-10831`）与
-  `callResultLocation` 的 `.param` 臂（`:10751-10766`）是同两条指令、同一个 `paramSlotField` 字段来源；
-  准入侧 `locationRederivesAtDeliveryPoint` 对 `.arg` 返回 `true`。`.param` 只是"这个槽按构造只被写过
-  一次"的**预先证明过的实例**，而通用判据还没承认 load（见「底部是 load 的 place 仍退回 caller-side 槽」）。
-- **`operand` 的 interned 分支 ≡ `rederived`**：两处用同一个 `internedLocationSurvivesResume` 谓词
-  （准入 `:10237`、walk 的 `:10260-10263`），`rederiveLocation` 的 interned 臂（`:10782-10789`）原样返回
-  该 `Ref`。纯冗余。
-
-两条不可合并，各有硬理由：
-
-- **`operand` 的 promoted-alloc 分支**：payload 是**重写前**捕获的 `alloc`，而 `rederiveLocation` 遇到
-  `.alloc` 是故意 `abortCompilation`（`:10835`，注释写明"说明 sweep 漏了这条使用"）。要合并就得让 walk
-  把 `alloc` 翻译成 `field_ptr(frame_ptr, local_slot)`——发射端手里有 `self.tables.local_slot`
-  （`:14466` 就这么用），技术上可行，代价是每个被准入的 store 多发一条 `field_ptr`（本 pass 不做 CSE，
-  序言已经发过同一条），并把投放点与 `local_slot` 耦合。
-- **`undecided`**：不是形状而是阶段标记；折进任何一边都等于"帧未定即当可重发"，把 fail-closed 拆掉。
-
-**机理**：枚举记的不是"目的地长什么样"，而是"**谁派生它**"——因为准入在 `redirectUses` 之前跑、发射在
-之后跑，同一份源码在两侧是两种 AIR（`locationRederivesAtDeliveryPoint` 的注释就写着这一条）。所以
-`operand` 与 `rederived` 能描述同一个源码形状而不重复：一个说"序言替我做了"，一个说"我自己做"。这也解释
-了 `.param` 为什么能折：它说的"我读一个按构造不可变的单元"恰好是 walk 缺的那一半属性。
-
-**修法**（三选一，建议第二个）：
-
-- **(a) 只写文档**：把四个 tag 各自的不变量写成 doc 注释（大部分已有），枚举不动。成本最低，但两条重复臂
-  留到下次改投放判据时继续手工对齐。
-- **(b) 在上一条（步骤列表）的同一次改动里折到三个 tag**：`.param` 并成 `.arg` 步骤（准入对隐藏 `.arg`
-  的拒绝搬进步骤构造器），interned 的 `operand` 并进 `.rederived`；`operand` 只剩 promoted-alloc 那一半。
-  发射端于是只剩三种动作：**不发**、**发一份步骤列表**、**拒绝**。
-- **(c) 折到两个 tag**（`undecided` + `rederived`）：再给 walk 加 alloc→`local_slot` 的翻译。只有在实测
-  证明那条多出来的 `field_ptr` 不付代价时才值得；当前它每个准入 store 多一条指令。
-
-**必须先定的一个小口子**：折 `.param` 会改变隐藏 `.arg` 目的地的待遇——今天 `.param` 的准入对它返回
-`null`（退回 caller-side 槽），而 walk 对任何 `.arg` 都准。源码目前写不出"往帧指针/结果指针/task 指针
-里 store"（`.ret_ptr` 的 store 在收集阶段就被跳过），所以不可达；但折叠时要把这个差异明确写成"步骤构造器拒绝隐藏
-`.arg`"（保持今天的行为，这是与"行为零变化"自洽的那一半）或"准入并在注释里说明为什么安全"（那是一次
-单独的语义决定），不能让它随折叠一起消失。
-
-**验收**：tag 数按所选方案减少，投放路径的形参槽读只剩一处（`rewriteStorage` 那边的
-`emitParamFieldPtr` + 三次 `appendParamLoad` 是另一种形状：一份 field_ptr、多个落点，不算重复）；行为
-零变化——语料 **695/695**、`./work/run-reject.sh` **100/100**、`./work/run-unit.sh z_lowering`
-**41/41**、`./work/gates.sh` **43/43**，八例 store-delivery 精确读数逐字相等，聚合
-`call-result-placement total=358 direct=79 stack=211 frame=68` 不变；`failure-handling.md` 的
-`abortCompilation` 计数按当次 grep 重取（投放路径少一到两条）。若选 (c)，追加一条指令数读数。
-
-**回归钉**：`check-placement-reach.py` 的八例恰好覆盖三种来源——`prologue-stable` 是 promoted-alloc 的
-`operand`、`param-target`／`param-target-loop` 是 `param`、`derived-field`／`threadlocal-target`／
-`global-target` 是 `rederived`；另有 `zfn-param-load`（形参槽读法）、`zcall-pc-store`、`borrows`，以及
-`z_lowering` 的单测（`.rederived` 的 payload 形状会变）。
 
 ### 底部是 load 的 place 仍退回 caller-side 槽
 
@@ -358,7 +259,7 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 “这块存储只写一次、且该写点支配所有挂起点”。`analyzeSpills` 现在只按 segment 判存活，数不出写点，所以
 判据退化成“底部是 load 就拒绝”。
 
-**修法**（在「投放点的准入与发射各走一遍 place」的步骤列表之上做）：给 `alloc` 单元算 `singleWrittenCell`：到该单元的 `store` 恰好一条、
+**修法**（在 `DeliveryStep` 的步骤列表之上做）：给 `alloc` 单元算 `singleWrittenCell`：到该单元的 `store` 恰好一条、
 落在 entry segment（因而支配每条 continuation 标签）、没有任何 `memset`／`memcpy` 覆盖它、也没有一条
 经过 `.field_ptr`／`.slice_ptr` 的地址用途到达 call 或其它有副作用的指令；满足时，把 load 编成一个
 `DeliveryStep.load`（形如 `{ cell_ref, field, ty }`），在标签之后按同一条 `field_ptr` + `load` 重发。
@@ -367,40 +268,37 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `direct=0`，否则这条判据就变成“凡 load 皆可重发”。
 
 **验收**：两例变成 **`direct=1 stack=0 frame=0`**，同一次改动里更新 `check-placement-reach.py` 的
-`EXACT_SHAPES`（这两条是精确计数，不更新就会红）与 §2 水线；语料 **696/696**（本项新增一例负向对照）、
+`EXACT_SHAPES`（这两条是精确计数，不更新就会红）与 §2 水线；语料 **697/697**（本项新增一例负向对照）、
 `./work/run-reject.sh` **100/100**、`./work/gates.sh` **43/43**。新负向对照的精确计数一并进门。
 
 **回归钉**：`check-placement-reach.py`（两条精确计数 + 新负向对照）、`zcall-param-load`、
 `local-address-reach`、`borrows`、`view-liveness`（判据读地址用途，碰这三条门）。
 
-最近关闭的四项不需要在这里复述：直投 store 的形参目的地（`.param` 在续点重读 param 槽）、
-`threadlocal` 目的地（`.rederived` 在续点重发 place）、跨线程 drive 的契约本身（`z-spec.md` §6.9 第 9 条：
-线程上下文只在求值点取样，place 在施加操作的那次 drive 里派生），以及被折进使用点的 `const` 绑定的取样点
-（同条末段：折进去就只有使用点，本 lowering 不干预）。判词在那些不变量、`storeDestinationOrigin`／
-`locationRederivesAtDeliveryPoint`／`rederiveLocation` 的注释，以及九个 `tests/zcall-store-delivery-*`
-与四个线程钉子里。
+直投 store 的目的地判据与线程取样的契约落在 `storeDestinationOrigin`／`compileDeliveryPlace`／
+`DeliveryPlace` 的注释与 `z-spec.md` §6.9 里，钉子就是九个 `tests/zcall-store-delivery-*` 与四个线程用例。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `d43a1a4586c58a07e43a6e8394c52352d42b2654e96ce7a014825f698e4755eb`
+指纹 `ef756ea4ea3fe8c01afa3266b7f3c646dbbb9bd6659e2cb7710ef99ca38a1ba1`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-15）：`./work/build.sh` **BUILD OK**（增量 3m34s）；
-全量 `./work/run-tests.sh` **695/695 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`；
-含转正的 `zcall-store-delivery-threadlocal-cross-thread` 与新增的 `zcall-threadlocal-frozen-arg`、
-`spawn-threadlocal-frozen-arg`、`zcall-threadlocal-folded-const`）；`./work/run-reject.sh` **100/100 REJECT**；
+本指纹上的读数（2026-11-16）：`./work/build.sh` **BUILD OK**（增量 4m21s）；
+全量 `./work/run-tests.sh` **696/696 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`；
+含本指纹转正的 `zcall-store-delivery-derived-param-cast`）；`./work/run-reject.sh` **100/100 REJECT**；
 `./work/run-unit.sh z_lowering` **41/41**；`./work/gates.sh` **pass=43 red=0 skip=0 (total=43)**。
-八例 store-delivery 钉子的精确读数（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
-`param-target`／`param-target-loop`／`derived-field`／`threadlocal-target` 均 **`direct=1 stack=0`**，
-`derived-param-field` **`direct=0 stack=2`**，`derived-index` **`direct=0 stack=1`**。语料级聚合
-（同一批量日志求和）：`call-result-placement total=358 direct=79 stack=211 frame=68`（上一水线
-`357/78/211/68`；本项只新增两例 `.result` 投递，发射未变）。
+十二例 store-delivery 钉子（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
+`param-target`／`param-target-loop`／`derived-field`／`derived-param-cast`／`threadlocal-target` 与
+三条线程投递（`threadlocal-folded-const`、`threadlocal-cross-thread`、`threadlocal-frozen-arg`）均
+**`direct=1 stack=0`**；`derived-param-field` **`direct=0 stack=2`**、`derived-index` **`direct=0 stack=1`**。
+语料级聚合（同一批量日志求和）：`call-result-placement total=359 direct=80 stack=211 frame=68`（上一水线
+`358/79/211/68`；差额 = 本指纹新增的 `derived-param-cast` 一例，其余逐例读数未动）。
 
 帧字节与 placement 的逐例读数不算水线：`conventions.md` §2 已裁定 `ZIG_CO_NO_BATCH=1` **不是第二遍水线**
 （用户裁定 2026-11-09），它是逐例仪器的取证手段。那类读数属于 `perf-baseline.md`，按需重取。
-本指纹的编译器源码改动只有注释与测试（`z_lowering.zig` 的“child 指 callee”措辞、`lib/std/ztask.zig`
-的 drive/线程契约段、三个线程钉子），发射与帧版式未动；语料 +3 例、逐例帧字节未在本指纹重测
-（2026-11-15 裁定：本指纹不重取逐例帧字节）。
+本指纹的编译器源码改动是投放点的步骤列表重构（`DeliveryPlace`／`compileDeliveryPlace`／
+`replayDeliveryPlace`，`StoreDestinationOrigin` 折到三个 tag）：准入编好步骤、发射只按列表 append，
+`derived-field` 的 caller 侧投递由三条降为两条（旧走查自造的 `bitcast(frame_arg)` 消失），帧版式未动；
+逐例帧字节未在本指纹重跑，口径与读数见 `perf-baseline.md` §2.30。
 
 ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**（同日裁定：不复跑），不隐含通过。
 
