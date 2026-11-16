@@ -171,6 +171,8 @@ pub fn next(self: *const Self) ?T
   不满足这个要求。
 - `next` 不能是 `zfn`。本 fork 禁止普通调用 zfn；`for` 发出的普通 `.call` 无法调用它。
 - `next` 必须可访问：同文件内可以是非 `pub`，跨文件必须是 `pub`。
+- 可失败迭代器推荐返回 `?E!T`：optional 负责终止，error union 作为 payload；`!?T` 不在 v1 的
+  `for` 支持范围，见 §3.7.1。
 
 协议不要求 marker、接口类型或注册表。任何带合法 `next` 的类型都可以被 `for` 使用。
 
@@ -510,6 +512,29 @@ zip 语义、多迭代器、迭代器与数组的混合都不在 v1。将来若�
 - 有限迭代器总共调用 `next` N+1 次（N 个元素 + 最后的 null），除非中途 `break`；无限迭代器
   依赖 `break` 终止。
 
+#### 3.7.1 可失败迭代器：optional 在外层
+
+推荐 `fn next(self: *Self) ?E!T`：外层 optional 是终止信号，内层 error union 是 payload。
+`for` 只判断 optional，不传播错误；body 自己决定继续、跳过还是中止：
+
+```zig
+for (&it) |item_or_err| {
+    const item = item_or_err catch |err| {
+        log(err);
+        continue; // 也可以 break / return err
+    };
+    use(item);
+}
+```
+
+如果错误应当中止整轮迭代，直接 `try item_or_err`（所在函数返回对应错误集）；作用域 `defer`
+仍会清理。
+
+`fn next(self: *Self) E!?T` 不推荐用于 `for`：错误在外层，`for` 没有传播通道，只能退回
+`while (try it.next())`。`std.fs.Walker`/`Dir.Iterator` 就是这种形状；新写的迭代器如果希望
+直接支持 `for`，把 optional 放外层。若错误表示“迭代器损坏、循环必须终止”的致命失败，
+`!?T` + `while (try ...)` 仍然合理。
+
 ### 3.8 用户 API 命名
 
 - `.items()` / `.keys()` / `.values()`：能返回 slice 就返回 slice。slice 已经可以被 `for`
@@ -518,7 +543,8 @@ zip 语义、多迭代器、迭代器与数组的混合都不在 v1。将来若�
   遍历（split、filter、chunk、map entry 等）。
 - 迭代器类型内部的接收者有状态写 `*Self`；无状态/重复型/小对象外部游标可以写 `Self`；
   大对象只读视图用 `*const Self`。
-- 对可失败遍历，返回 `?E!T`（optional 在外层）让 body 自己处理错误，或保留 `while (try ...)`。
+- 对可失败遍历，优先返回 `?E!T`（optional 在外层），让 body 用 `try`/`catch` 处理每个元素；
+  `!?T` 保留给 `while (try ...)` 或需要整体中止的致命错误。
 
 ### 3.9 讨论补充与取舍
 
@@ -549,6 +575,8 @@ zip 语义、多迭代器、迭代器与数组的混合都不在 v1。将来若�
   清理；`for ... else` 只在正常耗尽时执行，不是清理钩子。持有资源的迭代器应写
   `var it = ...; defer it.deinit(); for (&it) ...`；`!?T` 迭代器在 v1 用
   `while (try it.next())` + `defer`。
+- **可失败形状推荐 `?E!T`。** optional 在外层给 `for` 终止信号，error union 在内层交给 body
+  的 `try`/`catch`；`!?T` 留给 `while (try ...)` 或致命错误。
 
 ## 4. 实现指南
 
@@ -784,7 +812,7 @@ for_loop_states: std.AutoHashMapUnmanaged(Zir.Inst.Index, ForLoopState) = .empty
 | 不是 indexable、不是 range、没有 `next` | `type 'X' is not indexable and not a range` | `for loop operand must be an indexable value, a range, or an iterator`；`an iterator declares next as 'fn (Self) ?T', 'fn (*Self) ?T' or 'fn (*const Self) ?T'` |
 | `next` 不是函数/签名错误 | `'next' cannot drive a for loop: expected 'fn (X) ?T', 'fn (*X) ?T' or 'fn (*const X) ?T'` | 指向声明位置 |
 | 非 optional 返回 | `iterator 'next' must return an optional type, found '...'` | `'for' stops when 'next' returns null` |
-| 可失败迭代器 | 同上，展示 `!?T` | `for cannot propagate errors; use 'while (try it.next())' or return '?E!T'` |
+| 可失败迭代器 | 同上，展示 `!?T` | `for cannot propagate errors; use 'while (try it.next())' or declare next as '?E!T'` |
 | 泛型 `next` | `iterator 'next' must have a concrete signature` | `the payload type must be known when the for loop starts` |
 | `zfn` 作为 `next` | `iterator 'next' cannot be a zfn` | `for calls next as an ordinary function` |
 | const 指针 + `*Self` 接收者 | `iterator 'next' requires a mutable receiver` | `'&it' is const here; make 'it' a var or declare next as '*const Self'` |
@@ -856,7 +884,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
    迭代器元素是值；没有稳定原存储。`next` 返回 `?*T` 时用 `|x|` 拿指针。
 
 7. **可失败迭代器**
-   `std.fs.Dir.Iterator.next` 等返回 `!?Entry`，v1 不支持；文档要给出 `while (try ...)` 的替代。
+   推荐 `?E!T`（optional 在外层）；`std.fs.Dir.Iterator`/`Walker` 这类 `!?T` 在 v1 用
+   `while (try ...)`，不要为了 `for` 去改 std。致命错误仍适合 `!?T` + `while (try ...)`。
 
 8. **`for ... else`**
    else 在正常耗尽时执行，不是只在空集合时执行；`break` 跳过。测试要覆盖两种路径。
@@ -943,6 +972,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
   `return` 路径验证 `deinit` 被调用一次。
 - fallible 迭代器：`next() !?T` 不能用 `for`；验证 `while (try it.next())` + `defer it.deinit()`
   的清理路径。
+- `next() ?E!T` 迭代器：`for (&it) |item_or_err|`，分别验证 `catch continue`（跳过坏元素）和
+  `try`（中止并清理）两条路径。
 - 指针操作数 `for (p)`。
 
 ### 6.2 反例
@@ -1037,7 +1068,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | 字段/元素/全局中的值类型迭代器 | v1 不诊断，文档要求 `*Self` 场景写 `&` | 完整判据需要类型与可变性信息 |
 | 迭代器 + 有界操作数 | 拒绝 | zip 语义不在 v1 |
 | 多迭代器 | 拒绝 | 最多一个 |
-| 可失败 `!?T` | 不支持 | 用 `while (try ...)` 或 `?E!T` |
+| 可失败 `!?T` | 不支持 | 用 `while (try ...)`；新迭代器推荐 `?E!T`（optional 在外层） |
 | 上游 note fixture | 更新 | 旧 note 不再覆盖 iterator |
 | 显式 marker | 不加 | 保持“有 `next` 即可”的结构化协议 |
 | `Self` 大对象复制 | 文档建议，不报错 | 大对象只读视图建议 `*const Self`；编译器不按大小拒绝 |
