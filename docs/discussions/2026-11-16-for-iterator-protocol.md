@@ -1,14 +1,15 @@
 # `for` 迭代器协议：提案与实现指南
 
-> 记录日期 2026-11-16。本文是**提案与实现指南，不作判据**：现行行为以源码为准；用户可见规则在
-> 落地后登记到 `docs/z-guide.md`，若纳入语言规范则更新 `docs/z-spec.md` 的对应章节；纪律与命名见
-> `docs/conventions.md`。基线为本树 stage3 `0.15.2+ztask.…` 与上游 0.15.2（`e4cbd752`）。
-> 调研读数按 2026-11-16 的 stage3 实测记录，不随实现改变。
+> 记录日期 2026-11-16。本文是**提案与实现指南，不作判据**：现行行为以源码为准。本特性与 z 方言
+> 无关，用户可见规则、语料索引与实施状态写进本文与 `docs/fork-divergence.md` §2A，不登记到
+> `docs/z-guide.md`/`docs/z-spec.md`（用户裁定 2026-11-16）。纪律与命名见 `docs/conventions.md`。
+> 基线为本树 stage3 `0.15.2+ztask.…` 与上游 0.15.2（`e4cbd752`）。
+> 调研读数按 2026-11-16 的 stage3 实测记录，不随实现改变；§2 是改造前的基线，现状与遗留见 §9。
 
 ## 0. 结论
 
-1. 本树 0.15.2 的 `for` 没有迭代器协议：操作数必须是 indexable、range，或可 `inline for` 的
-   聚合值；多对象 `for` 要求有界操作数等长，不是 zip。自定义迭代器目前直接报
+1. 本树 0.15.2 的 `for` 没有迭代器协议（改造前基线；现状见 §9）：操作数必须是 indexable、range，或可 `inline for` 的
+   聚合值；多对象 `for` 要求有界操作数等长，不是 zip。自定义迭代器在改造前直接报
    “not indexable and not a range”。
 2. 推荐在 ZIR 增加 `for_state`、`for_cond`、`for_capture` 三个指令，由 Sema 按类型分派；
    AstGen 仍然只生成一次循环体，不复制 body ZIR，不新增 AIR tag。
@@ -19,7 +20,7 @@
    `*Self`、`*const Self`：`Self` 每次复制，不能推进迭代器对象自身字段；`*Self` 是常规
    有状态形式；`*const Self` 用于大对象零拷贝只读视图。
 5. 实施先从“骨架重构”开始：新 ZIR 先只实现 indexable/range 的等价行为，跑全量回归，再叠加
-   迭代器语义。
+   迭代器语义。实施顺序见 §7；落地状态见 §9。
 
 ## 1. 目标与边界
 
@@ -887,13 +888,15 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 | 文件 | 改动 |
 |---|---|
-| `lib/std/zig/AstGen.zig` | `forExpr`；`forOperandOwnership`；`nodeIsType` 的 value/false 组；`for_state` flags |
-| `lib/std/zig/Zir.zig` | 新增 `for_state`/`for_cond`/`for_capture`；`ForState`/`ForCapture`；`data_tags`、`isNoReturn`、`isAlwaysVoid` |
-| `src/Sema.zig` | 三个 handler；状态表；`allocLocal`；`optionalPayloadValue`；`zirForLen` 调整 |
+| `lib/std/zig/AstGen.zig` | `forExpr`；`forOperandOwnership`；`addEnsureResult` 的 value 组；`for_state` flags |
+| `lib/std/zig/Zir.zig` | 新增 `for_state`/`for_cond`/`for_capture`；`ForState`/`ForCapture`；`data_tags`、`isNoReturn`、`isAlwaysVoid`、`findTrackableInner` |
+| `src/Sema.zig` | 三个 handler；`for_loop_states` 状态表（`sema.code` 每次切换时换栈）；`allocLocal`；`optionalPayloadValue`；`zirForLen` 调整 |
 | `src/print_zir.zig` | 三个 tag 的打印 |
-| `test/cases/compile_errors/for.zig` 等 | 如果更新 note，同步上游 fixture |
-| `tests/`、`tests-reject/` | 正例与反例 |
-| `docs/z-guide.md`、`docs/port-checklist.md` | 用户规则、上游冲突点 |
+| `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable note 的 iterator 措辞与 receiver 说明 |
+| `tests-probe/for-iterator/`、`tests-probe/for-iterator-reject/` | 正例 13 例、反例 17 例 |
+| `work/suites/run-for-iterator{,-reject}.sh`、`work/run.sh`、`work/tools/gates/check-work-tree-hygiene.sh` | 嵌套语料目录的 suite 名推导与入口 |
+| `work/tools/lib/dir.sh` | run 目录裁剪锚定 stamp，避免前缀 suite 互相删除 |
+| `docs/fork-divergence.md` §2A、`docs/port-checklist.md` | 非 z 语言面差异与上游合并口径 |
 
 不需要改：`lib/std/zig/Parse.zig`、`Ast.zig`、`src/Air.zig`、`src/codegen/**`、
 `src/z_lowering.zig`。
@@ -990,6 +993,9 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 ## 6. 测试计划
 
+> 落地语料索引：§6.1 对应 `tests-probe/for-iterator/`（13 例），§6.2 对应
+> `tests-probe/for-iterator-reject/`（17 例）；入口与门禁见 §6.3。每个文件的头部写明覆盖点。
+
 ### 6.1 正例
 
 - `std.mem.splitScalar` 临时值直接 `for`。
@@ -1057,6 +1063,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 ## 7. 实施顺序
 
+> 以下顺序描述实施路径；当前状态、与提案的差异与遗留事项见 §9。
+
 ### 7.1 骨架重构
 
 新增 `for_state`/`for_cond`/`for_capture`，但只实现 indexable/range 的等价行为：
@@ -1104,8 +1112,10 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | comptime 普通 `for` | 支持；`next(*Self)` 的命名可变局部用 `for (&it)`，`next(Self)`/`next(*const Self)` 可直接 `for (it)`；实现时用探针验收 |
 | `inline for (iterator)` | 拒绝；与 comptime 普通循环区分 |
 | 资源拥有迭代器 | 用命名借用 + 作用域 `defer` 清理；临时形态不负责清理 |
+| 语料落点 | `tests-probe/for-iterator{,-reject}/` + `work/suites/run-for-iterator{,-reject}.sh`；不并入 z 语料（用户裁定 2026-11-16） |
+| comptime-only 迭代器/payload | runtime block 拒绝，要求把整个循环放进 comptime 上下文 |
 
-### 8.2 提案默认（尚未单独确认）
+### 8.2 v1 默认（已随 v1 落地；重开需新证据）
 
 | 事项 | 建议 | 说明 |
 |---|---|---|
@@ -1117,3 +1127,49 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | 显式 marker | 不加 | 保持“有 `next` 即可”的结构化协议 |
 | `Self` 大对象复制 | 文档建议，不报错 | 大对象只读视图建议 `*const Self`；编译器不按大小拒绝 |
 | 有状态但 `Self` 接收者 | 不诊断 | 类型作者的语义错误；签名即契约，文档说明用 `*Self` 才能推进对象字段 |
+
+## 9. 实施状态与遗留事项
+
+状态：编译器实现、语料与文档已同批落地；Debug / ReleaseSafe / ReleaseFast 三档的侧套件读数
+一致。本节记录当前状态与仍待处理的事项，不记录改动过程。
+
+### 9.1 已验证
+
+| 项 | 读数（2026-11-16，最终 stage3） |
+|---|---|
+| ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
+| 正例语料 | `tests-probe/for-iterator/` 13 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
+| 反例语料 | `tests-probe/for-iterator-reject/` 17 例；三档 REJECT |
+| z 语料定向 | 名字含 `for` 的 9 例 + `control-`/`splititerator`/`tokenize` 14 例 PASS（Debug） |
+| z 反例 | 100/100 REJECT（Debug） |
+| 编译器单测 | 90/90 |
+| 结构门 | 43/43 pass |
+
+### 9.2 与提案的差异（现状）
+
+- `for_loop_states` 在 `sema.code` 每次切换时换栈（内联/comptime 调用体、泛型参数与返回类型
+  求值），不只是“嵌套循环 key 不撞”：ZIR 索引是每文件的，跨文件索引会撞键。
+  `tests-probe/for-iterator/recursive-comptime.zig` 钉住同函数递归分析。
+- 状态表值只存 `object_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver`；
+  `receiver_is_const` 只在 `for_state` 分类时使用，不进表。
+- comptime-only 的迭代器类型或 payload 在 runtime block 中拒绝，沿用既有的
+  `value with comptime-only type '{f}' depends on runtime control flow`。注意
+  `func_ty_info.is_generic` 对“返回类型 comptime-only”的函数为真，因此该检查排在泛型签名检查
+  之前，否则 `?type` 会被误报成“泛型”。
+- 语料放在 `tests-probe/for-iterator{,-reject}/`，入口
+  `work/suites/run-for-iterator{,-reject}.sh`；不登记 `docs/z-guide.md`/`docs/z-spec.md`
+  （用户裁定 2026-11-16：本特性与 z 方言无关）。
+
+### 9.3 遗留事项
+
+- **自举**：`stage1/zig1.wasm` 仍是 stock 0.15.2，`lib/std` 与编译器源码不能使用
+  `for (iterator)`。等 stage3 稳定后用它重建 zig1.wasm，再让 std/编译器自身使用该语法；
+  这是独立的自举步骤，不在本次改动内。
+- **字段/数组元素/全局中的值类型迭代器**：v1 不诊断（只对 `var` 局部与解引用 + `next(*Self)`
+  报错）。扩展到这些形状需要 Sema 侧的可变性/存储身份判据，不能只靠 AST 节点名；当前用户口径
+  仍是 `*Self` 的存放状态机要求显式写 `&`。
+- **反例注解门禁**：`annot`/`dup` 只读 `work/log/run-reject`，不覆盖
+  `tests-probe/for-iterator-reject/`。当前诊断写在每个文件头部，由套件 transcript 留证；要把
+  它们纳入机器对账，需要让注解门读取第二个 transcript。
+- **§8.2 的未确认项**（字段/元素的完整存储判据、zip、多迭代器、`!?T` 支持）仍不在 v1；
+  它记录的是重开条件，不是待办实现。
