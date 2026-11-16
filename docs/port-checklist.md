@@ -59,14 +59,14 @@
 
 | 上游文件 | 本仓改动面 | 钉子（缺了就会红 ✓） |
 |---|---|---|
-| `lib/std/zig/Zir.zig` | Tag 枚举**只增** ✓（空间已升 `u16` ✓）；payload 结构体加字段 ✓；**`Data`/`FieldEnum` 锁步** ✓ | `work/tools/gates/check-zir-data-lockstep.py` ✓ |
-| `lib/std/zig/AstGen.zig` | 5 处 MOD 容纳 ✓；`@spawn` 第 4 参真结果类型 ✓ | `tests/spawn-ctx-init-{selfref,runtime-args}.zig` ✓、`tests-reject/rej-spawn-operand-count.zig` ✓、`tests-reject/rej-spawn-ctx-init-arg-type.zig` ✓ |
+| `lib/std/zig/Zir.zig` | Tag 枚举**只增** ✓（空间已升 `u16` ✓）；payload 结构体加字段 ✓；**`Data`/`FieldEnum` 锁步** ✓；`for_state`/`for_cond`/`for_capture` 三个 for 迭代器 tag 落在既有 `pl_node` 载荷上，`ForState`/`ForCapture` 是 extra 结构、不新增 `Data` 成员 ✓ | `work/tools/gates/check-zir-data-lockstep.py` ✓ |
+| `lib/std/zig/AstGen.zig` | 5 处 MOD 容纳 ✓；`@spawn` 第 4 参真结果类型 ✓；`forExpr` 的 for 迭代器骨架（`for_state`/`for_cond`/`for_capture`）与只做语法判定的 `forOperandOwnership` ✓ | `tests/spawn-ctx-init-{selfref,runtime-args}.zig` ✓、`tests-reject/rej-spawn-operand-count.zig` ✓、`tests-reject/rej-spawn-ctx-init-arg-type.zig` ✓、`tests-probe/for-iterator*` ✓ |
 | `lib/std/zig/BuiltinFn.zig` | 原语注册表 ✓（`@spawn` 用 `param_count = null` 自校验 3..4 ✓） | `work/tools/instruments/spawn-result.py` ✓ |
-| `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZCtxInitArgsTy` ✓；`ZTaskContext.init` 签名校验 ✓；头/帧字段写守卫 ✓；`zirAsm` 的 inline-asm 操作数守卫（无运行期表示即拒，裸函数体值走 `&f`） ✓；结果位与任务字段的无值类型拒绝（`Type.isNoReturn`：`noreturn`／`error{}` 各三处，`failIfUserRetNoValue`／`failIfTaskFieldNoValue`） ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-spawn-ctx-*.zig` ✓、`rej-asm-*` ✓、`rej-*noreturn*` ✓、`rej-*empty-error-set*` ✓ |
+| `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZCtxInitArgsTy` ✓；`ZTaskContext.init` 签名校验 ✓；头/帧字段写守卫 ✓；`zirAsm` 的 inline-asm 操作数守卫（无运行期表示即拒，裸函数体值走 `&f`） ✓；结果位与任务字段的无值类型拒绝（`Type.isNoReturn`：`noreturn`／`error{}` 各三处，`failIfUserRetNoValue`／`failIfTaskFieldNoValue`） ✓；for 迭代器三 handler、`for_loop_states` 状态表、`allocLocal`／`optionalPayloadValue`，`sema.code` 切换时同步换状态表 ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-spawn-ctx-*.zig` ✓、`rej-asm-*` ✓、`rej-*noreturn*` ✓、`rej-*empty-error-set*` ✓、`tests-probe/for-iterator*` ✓ |
 | `src/InternPool.zig` | `FuncType` 加 `is_zfn` 位 ✓；z 面查询 ✓；推断错误集 zfn 的机器返回走 canonical 函数类型（`getFuncDeclIesMachineReturn`，与 declared-set 路径同序） ✓ | `tests/task-head-layout.zig` ✓、`tests/zfn-inferred-errset-same-signature.zig` ✓、单测 ✓ |
 | `src/Type.zig` | 纯增（z ABI / 帧类型 ✓） | 单测 ✓、形状矩阵 metrics ✓ |
 | `src/Air.zig` | 新 Tag 只增 ✓（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
-| `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
+| `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓；`src/print_zir.zig` 另有 for 迭代器三 tag 的打印 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
 | `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；可见性与 `ret_ty` 容纳 ✓ | 形状矩阵 ✓ |
 | `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓、hidden 三参不建调试变量 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/gates/check-dispatch-shape.py` ✓、`check-zfn-hidden-debug.py` ✓ |
 | `src/arch/*/CodeGen.zig`、`src/codegen/c.zig`、`aarch64/Select.zig`、`src/Air/Legalize.zig` | 占位 / 哨兵容纳 ✓ | 构建即验 ✓ |
@@ -78,6 +78,12 @@
 
 **新增面 ✓**：A6 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
 `print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + `z_lowering.zig` ✓
+
+**上游 for fixture 是有意差异**：`test/cases/compile_errors/for.zig` 与
+`for_loop_error_union.zig` 的 not-indexable note 已改成含 iterator 的措辞并附 receiver 形状说明。
+上游若在这两个文件上改动，按本仓措辞合并，不要静默退回旧 note。for 迭代器的验收语料与入口是
+`tests-probe/for-iterator{,-reject}/` 与 `work/suites/run-for-iterator{,-reject}.sh`，
+不并入 `tests/`／`tests-reject/` 的 z 语料。
 （后三者正是上表“风险最高”那一档 ✓ ⇒ 拉上游时**逐 hunk** 看 ✓）。
 
 **新增三项** ✓：`lib/compiler/build_runner.zig`（`zig build` 摘要默认值，门

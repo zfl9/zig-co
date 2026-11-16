@@ -38,11 +38,13 @@ export fn e() void {
 // :2:11: note: length 10 here
 // :2:19: note: length 11 here
 // :10:14: error: type 'bool' is not indexable and not a range
-// :10:14: note: for loop operand must be a range, array, slice, tuple, or vector
+// :10:14: note: for loop operand must be an indexable value, a range, or an iterator
+// :10:14: note: an iterator declares next as 'fn (Self) ?T', 'fn (*Self) ?T' or 'fn (*const Self) ?T'
 // :17:16: error: pointer capture of non pointer type '[10]u8'
 // :17:10: note: consider using '&' here
 // :25:5: error: unbounded for loop
 // :25:10: note: type '[*]const u8' has no upper bound
 // :25:18: note: type '[*]const u8' has no upper bound
 // :32:10: error: type 'comptime_int' is not indexable and not a range
-// :32:10: note: for loop operand must be a range, array, slice, tuple, or vector
+// :32:10: note: for loop operand must be an indexable value, a range, or an iterator
+// :32:10: note: an iterator declares next as 'fn (Self) ?T', 'fn (*Self) ?T' or 'fn (*const Self) ?T'

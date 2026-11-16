@@ -548,12 +548,35 @@ pub const Inst = struct {
         /// Uses the `pl_node` field with payload `MultiOp`.
         /// There are two items for each AST node inside the for loop condition.
         /// If both items in a pair are `.none`, then this node is an unbounded range.
-        /// If only the second item in a pair is `.none`, then the first is an indexable.
+        /// If only the second item in a pair is `.none`, then the first is a
+        /// `for_state` result: an indexable operand or an iterator.
         /// Otherwise, the node is a bounded range `a..b`, with the items being `a` and `b`.
+        /// When the only bounded operand is an iterator, the returned length is a
+        /// dummy `usize` (`zero_usize`): `for_cond` does not consult it in that mode.
         /// Illegal behaviors:
         ///  * If all lengths are unbounded ranges (always a compile error).
         ///  * If any two lengths do not match each other.
         for_len,
+        /// Dispatches one non-range `for` operand by type. For an indexable operand
+        /// the result is the operand itself, preserving the existing value semantics.
+        /// For an iterator -- a value, or a single-item pointer, whose type declares
+        /// an accessible `next` method -- the result is the mutable slot holding the
+        /// iterator and the loop state is recorded under this instruction's index.
+        /// Uses the `pl_node` field with payload `ForState`.
+        for_state,
+        /// Evaluates the `for` loop condition. Without an iterator operand this is
+        /// `index < len`. With an iterator operand it calls `next` exactly once,
+        /// stores the optional result into the iterator's payload slot, and yields
+        /// whether that result is non-null.
+        /// Uses the `pl_node` field with payload `MultiOp`:
+        /// `{ index, len, state... }`, where each state is a non-range input's
+        /// `for_state` result. `len` is a dummy `usize` when an iterator drives the loop.
+        for_cond,
+        /// Computes one `for` capture. For an indexable operand this is the existing
+        /// `elem_val` or `elem_ptr` path; for an iterator it loads the payload slot
+        /// written by `for_cond` and unwraps the optional.
+        /// Uses the `pl_node` field with payload `ForCapture`.
+        for_capture,
         /// Merge two error sets into one, `E1 || E2`.
         /// Uses the `pl_node` field with payload `Bin`.
         merge_error_sets,
@@ -1336,6 +1359,9 @@ pub const Inst = struct {
                 .defer_err_code,
                 .save_err_ret_index,
                 .for_len,
+                .for_state,
+                .for_cond,
+                .for_capture,
                 .opt_eu_base_ptr_init,
                 .coerce_ptr_elem_ty,
                 .struct_init_empty,
@@ -1640,6 +1666,9 @@ pub const Inst = struct {
                 .panic,
                 .trap,
                 .for_len,
+                .for_state,
+                .for_cond,
+                .for_capture,
                 .@"try",
                 .try_ptr,
                 .opt_eu_base_ptr_init,
@@ -1744,6 +1773,9 @@ pub const Inst = struct {
                 .switch_continue = .@"break",
                 .check_comptime_control_flow = .un_node,
                 .for_len = .pl_node,
+                .for_state = .pl_node,
+                .for_cond = .pl_node,
+                .for_capture = .pl_node,
                 .call = .pl_node,
                 .field_call = .pl_node,
                 .cmp_lt = .pl_node,
@@ -2721,6 +2753,39 @@ pub const Inst = struct {
     /// Each operand is a `Ref`.
     pub const MultiOp = struct {
         operands_len: u32,
+    };
+
+    /// This data is stored inside extra.
+    pub const ForState = struct {
+        operand: Ref,
+        /// Index of the operand in the `for` loop's input list.
+        input_index: u32,
+        /// Bit field; see `Flags`.
+        flags: u32,
+
+        pub const Flags = struct {
+            /// The loop is `inline for`.
+            pub const is_inline: u32 = 1 << 0;
+            /// The operand expression is a mutable local variable.
+            pub const operand_is_mutable_local: u32 = 1 << 1;
+            /// The operand expression is a dereference `expr.*`.
+            pub const operand_is_deref: u32 = 1 << 2;
+        };
+    };
+
+    /// This data is stored inside extra.
+    pub const ForCapture = struct {
+        /// The `for_state` result for the input being captured.
+        state: Ref,
+        /// The loop index.
+        index: Ref,
+        /// Bit field; see `Flags`.
+        flags: u32,
+
+        pub const Flags = struct {
+            /// The capture is `|*x|`.
+            pub const is_ptr: u32 = 1 << 0;
+        };
     };
 
     /// Trailing: operand: Ref, // for each `operands_len` (stored in `small`).
@@ -4372,6 +4437,9 @@ fn findTrackableInner(
         .repeat,
         .repeat_inline,
         .for_len,
+        .for_state,
+        .for_cond,
+        .for_capture,
         .merge_error_sets,
         .ref,
         .ret_node,

@@ -414,6 +414,9 @@ const Writer = struct {
             => try self.writePlNodeBin(stream, inst),
 
             .for_len => try self.writePlNodeMultiOp(stream, inst),
+            .for_cond => try self.writePlNodeMultiOp(stream, inst),
+            .for_state => try self.writePlNodeForState(stream, inst),
+            .for_capture => try self.writePlNodeForCapture(stream, inst),
 
             .array_mul => try self.writeArrayMul(stream, inst),
 
@@ -972,6 +975,30 @@ const Writer = struct {
         try stream.writeAll(", ");
         try self.writeInstRef(stream, extra.rhs);
         try stream.writeAll(") ");
+        try self.writeSrcNode(stream, inst_data.src_node);
+    }
+
+    fn writePlNodeForState(self: *Writer, stream: *std.io.Writer, inst: Zir.Inst.Index) !void {
+        const inst_data = self.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+        const extra = self.code.extraData(Zir.Inst.ForState, inst_data.payload_index).data;
+        try self.writeInstRef(stream, extra.operand);
+        try stream.print(", {d})", .{extra.input_index});
+        try self.writeFlag(stream, " inline", extra.flags & Zir.Inst.ForState.Flags.is_inline != 0);
+        try self.writeFlag(stream, " mutable-local", extra.flags & Zir.Inst.ForState.Flags.operand_is_mutable_local != 0);
+        try self.writeFlag(stream, " deref", extra.flags & Zir.Inst.ForState.Flags.operand_is_deref != 0);
+        try stream.writeAll(" ");
+        try self.writeSrcNode(stream, inst_data.src_node);
+    }
+
+    fn writePlNodeForCapture(self: *Writer, stream: *std.io.Writer, inst: Zir.Inst.Index) !void {
+        const inst_data = self.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+        const extra = self.code.extraData(Zir.Inst.ForCapture, inst_data.payload_index).data;
+        try self.writeInstRef(stream, extra.state);
+        try stream.writeAll(", ");
+        try self.writeInstRef(stream, extra.index);
+        try stream.writeAll(")");
+        try self.writeFlag(stream, " ptr", extra.flags & Zir.Inst.ForCapture.Flags.is_ptr != 0);
+        try stream.writeAll(" ");
         try self.writeSrcNode(stream, inst_data.src_node);
     }
 

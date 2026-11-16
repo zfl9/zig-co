@@ -87,7 +87,11 @@ match_name() {
 source "$(cd "$(dirname "$0")" && pwd)/tools/lib/dir.sh"
 
 DIR="$ZIG_CO_SUITE_DIR"
-SHORT="${DIR#tests-}"   # tests -> tests, tests-reject -> reject, tests-probe -> probe
+# tests -> tests, tests-reject -> reject, tests-probe -> probe. A nested corpus
+# (tests-probe/for-iterator) is named by its last component, so its run directory
+# and lock stay one flat name under work/log.
+SHORT="${DIR#tests-}"
+SHORT="${SHORT##*/}"
 if [ ! -d "$PROJ_ROOT/$DIR" ]; then
     echo "ERROR: suite directory not found: $DIR" >&2; exit 2
 fi

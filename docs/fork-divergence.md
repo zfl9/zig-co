@@ -67,6 +67,9 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 读数时点：2026-11-10，上游 pin `e4cbd752`，树指纹 `ad6e3b6c`，命令（`work/tools/fetch-upstream-baseline.sh`
 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
+> 上面这份读数早于 2026-11-16 落地的 `for` 迭代器协议（非 z 语言面差异，见 §2A），
+> 不含它触碰的文件增量；要把它计入就整段重测并换新水线，不把旧读数改写成今天的数字。
+
 ```sh
 UP=$(git --git-dir=.git-upstream ls-tree --name-only 0.15.2)
 git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
@@ -144,6 +147,26 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 |---|---|---|
 | `src/link/MachO/Atom.zig` | +5/−2 | MachO x86_64 重定位放宽 |
 | `src/link/Dwarf.zig` | +4/−2 | aligned tuple 的 Dwarf 成员偏移/对齐 |
+
+## 2A. 非 z 的语言面差异：`for` 迭代器协议
+
+`for` 在 fork 里接受“类型（或一级指针目标）有可访问 `next` 方法”的迭代器；语义、所有权与诊断见
+`docs/discussions/2026-11-16-for-iterator-protocol.md`。这不是 z 方言的一部分，但同样是对上游
+0.15.2 的语言行为差异，pull 时按本表核对：
+
+| 文件 | 改动面 |
+|---|---|
+| `lib/std/zig/Zir.zig` | 三个新 tag `for_state`/`for_cond`/`for_capture`，全部落在既有 `pl_node` 载荷；`ForState`/`ForCapture` 是 extra 结构，不新增 `Data`/`FieldEnum` 成员（锁步表不变） |
+| `lib/std/zig/AstGen.zig` | `forExpr` 对每个非 range 输入发 `for_state`；条件改发 `for_cond`；捕获改发 `for_capture`；`forOperandOwnership` 只做纯语法判定 |
+| `src/Sema.zig` | 三个 handler、`for_loop_states` 状态表、`allocLocal`、`optionalPayloadValue`；`sema.code` 每次切换（内联调用体、泛型参数/返回类型求值）时同步换状态表，因为 key 是每文件 ZIR 索引 |
+| `src/print_zir.zig` | 三个 tag 的打印 |
+| `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable 的 note 加入 iterator 措辞并新增一条 receiver 形状说明；这是有意的语言差异，上游 fixture 更新时同步 |
+
+契约：indexable/range 操作数与所有权语义完全不变；迭代器的 AIR 只用既有
+`.call`/`.load`/`.store`/`.alloc`/`.is_non_null`/`.optional_payload`/`.cmp_lt`/`elemVal`/`elemPtr`，
+不新增 AIR tag，`z_lowering.zig` 不感知。验收语料在 `tests-probe/for-iterator/` 与
+`tests-probe/for-iterator-reject/`，入口是 `work/suites/run-for-iterator.sh` 与
+`run-for-iterator-reject.sh`；它们不并入 z 语料（用户裁定，2026-11-16）。
 
 ## 3. 六处需要人脑逐行审的改写点
 

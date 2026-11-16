@@ -744,7 +744,7 @@ if need_temp:
     store(object_ptr, operand)
 
 payload_slot = allocLocal(?payload_ty)
-record .iterator{ object_ptr, next_fn, next_fn_ty, payload_slot, receiver_kind, receiver_is_const }
+record .iterator{ object_ptr, next_fn, next_fn_ty, payload_slot, receiver_kind }
 return object_ptr
 ```
 
@@ -755,10 +755,11 @@ return object_ptr
   不要直接 `block.addTy(.alloc, ...)`。
 - `block.isComptime()` 走 `analyzeComptimeAlloc`；`is_inline` 且非 comptime 时，迭代器直接
   报拒绝，indexable 的 inline for 保持既有行为。
-- comptime-only 的迭代器类型在 runtime block 中拒绝，提示改用 comptime 循环；payload 类型
-  comptime-only 时同理。
+- comptime-only 的迭代器类型（或 payload 类型）在 runtime block 中拒绝：报既有的
+  `value with comptime-only type '{f}' depends on runtime control flow`，要求把整个循环放进 comptime
+  上下文。理由是运行期循环需要把迭代器状态放进运行期槽，而 comptime 值没有这样的存储。
 - `receiver_kind` 是 Sema 状态表的一部分，不放进 ZIR flags；`Self` 的复制语义由 `for_cond`
-  的 load 实现。`receiver_is_const` 只在 `by_pointer` 下有定义；`by_value` 视为 false。
+  的 load 实现。`receiver_is_const` 只在 `for_state` 分类时用来选诊断与复制语义，不进状态表。
 - 复制诊断只在 `by_pointer && !receiver_is_const` 时触发；`Self` 和 `*const Self` 不触发。
 - `|*x|` 对迭代器在 `for_capture` 报错，不在 `for_state`。
 
@@ -831,9 +832,13 @@ for_loop_states: std.AutoHashMapUnmanaged(Zir.Inst.Index, ForLoopState) = .empty
 ```
 
 - key 是 `for_state` 的 ZIR index；每个 for 输入的 `for_state` 是独立 ref，嵌套循环不会撞。
-- `deinit` 里释放。
-- 值包含 `object_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver_kind`、
-  `receiver_is_const`；indexable 只需一个 tag。
+  ZIR index 是**每文件**的，所以凡 `sema.code` 被换掉的地方（内联/ comptime 调用体、泛型参数与
+  返回类型求值），`for_loop_states` 必须同批换栈：保存外层表、置 `.empty`、退出时 deinit 内层表
+  并恢复。否则跨文件或同函数递归分析会用同一 key 覆盖仍在使用的状态。
+- `deinit` 里释放当前表。
+- 值包含 `object_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver`；indexable 只需一个 tag。
+  `receiver_is_const` 只在 `for_state` 分类时用来决定诊断与 `Self`/`*const Self` 的复制语义，
+  不被 `for_cond`/`for_capture` 读取，因此不进表。
 - `allocLocal` 负责 runtime/comptime alloc 与 `Naked` 函数检查。
 - `optionalPayloadValue` 负责 comptime 折叠与 runtime `.optional_payload`。
 
@@ -856,6 +861,7 @@ for_loop_states: std.AutoHashMapUnmanaged(Zir.Inst.Index, ForLoopState) = .empty
 | 混用 | `cannot combine an iterator with an indexable or bounded-range for operand` | `the iterator has no length, so the equal-length rule cannot be checked`；`use an unbounded index range '0..' if an index is needed` |
 | 多迭代器 | `a for loop supports at most one iterator operand` | — |
 | inline for | `inline for cannot iterate an iterator` | `use a normal for; a comptime block executes it at comptime without unrolling` |
+| comptime-only 迭代器或 payload（runtime block） | `value with comptime-only type 'X' depends on runtime control flow` | 无 note；把整个循环放进 comptime 上下文 |
 
 `next(Self)` 不报错：它每次接收副本，不能推进迭代器对象自身字段。编译器不诊断“有状态但按值”
 的类型，签名就是契约；需要推进对象自身字段时由类型作者改用 `*Self`。如果操作数是 error union，
@@ -1034,19 +1040,20 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 - Debug、ReleaseSafe、ReleaseFast 三档跑新增用例；ReleaseFast 下确认没有依赖 safety check
   的终止行为。
-- 全量矩阵按 `docs/conventions.md` 跑；先跑新增 keyword，再跑全量：
+- 语料与入口（用户裁定 2026-11-16：本特性与 z 方言无关，不并入 z 语料）：
 
   ```sh
   ./work/build.sh
-  ./work/run-tests.sh for-iterator
-  ./work/run-reject.sh for-iterator
-  ./work/run-tests.sh
+  ./work/suites/run-for-iterator.sh        # 正例：tests-probe/for-iterator/
+  ./work/suites/run-for-iterator-reject.sh # 反例：tests-probe/for-iterator-reject/
   ```
 
-- `./work/gates.sh --only zir-lockstep,annot,dup`：
-  - `zir-lockstep`：新增 tag 全部映射到既有 `pl_node`，不新增 `Data` 字段；
-  - `annot`/`dup`：反例的 `// error:` 与唯一诊断。
-- 如果上游 `test/cases` 参与本次验收，同步更新 note fixture。
+- 两个套件复用 `work/run.sh` 引擎，语料是 `tests-probe/` 的子目录（引擎只扫 `*.zig` 顶层，
+  批量子目录天然不混入）；反例套件是 reverse 模式，绿集是 `REJECT`。
+- `./work/gates.sh --only zir-lockstep`：新增 tag 全部映射到既有 `pl_node`，不新增 `Data` 字段。
+  `annot`/`dup` 只读 `work/log/run-reject`，归 z 语料所有；for 迭代器反例的诊断写在文件头，
+  由套件 transcript 留证，不作为门输入。
+- 上游 `test/cases/compile_errors/for.zig` 与 `for_loop_error_union.zig` 的 note fixture 已同批更新。
 
 ## 7. 实施顺序
 
@@ -1078,10 +1085,10 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 ### 7.4 文档与诊断收尾
 
-- 更新 `docs/z-guide.md` 的用户规则；
-- 更新 `port-checklist.md` 的上游 fixture/冲突点；
-- 记录 `fork-divergence.md` 的语言差异；
-- 清理一次性探针，转正 `tests/`/`tests-reject/`。
+- `docs/fork-divergence.md` §2A：记为非 z 的语言面差异，列出触碰文件与 AIR 契约（不新增 AIR tag）。
+- `docs/port-checklist.md`：登记上游 for fixture 的 note 差异与合并口径，以及两个 side suite 的入口。
+- 不登记到 `docs/z-guide.md`/`docs/z-spec.md`：本特性与 z 方言无关（用户裁定 2026-11-16）。
+- 清理一次性探针，转正 `tests-probe/for-iterator/` 与 `tests-probe/for-iterator-reject/`。
 
 ## 8. 决策与待确认
 

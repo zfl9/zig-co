@@ -112,6 +112,13 @@ base_allocs: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Backed by gpa.
 maybe_comptime_allocs: std.AutoHashMapUnmanaged(Air.Inst.Index, MaybeComptimeAlloc) = .empty,
 
+/// Iterator protocol state recorded by each `for_state`, keyed by that ZIR
+/// instruction's index. `for_len`, `for_cond` and `for_capture` read it back:
+/// a ZIR ref alone cannot carry the Air-level slots and the resolved `next`
+/// callee. Saved and cleared while an inline call analyzes another ZIR body in
+/// this same Sema, whose instruction index space is independent.
+for_loop_states: std.AutoHashMapUnmanaged(Zir.Inst.Index, ForLoopState) = .empty,
+
 /// Comptime-mutable allocs, and any comptime allocs which reference it, are
 /// stored as elements of this array.
 /// Pointers to such memory are represented via an index into this array.
@@ -996,6 +1003,33 @@ const InferredAlloc = struct {
     prongs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
 
+/// One `for` input's lowering state, recorded when its `for_state` is analyzed.
+const ForLoopState = union(enum) {
+    /// The operand is indexable, so the existing `len`/`elem` lowering applies.
+    indexable: Air.Inst.Ref,
+    iterator: ForIterator,
+};
+
+const ForIterator = struct {
+    /// The storage `next` is called on: the borrowed pointer operand, or the
+    /// mutable temporary the loop materialized the iterator value into.
+    object_ptr: Air.Inst.Ref,
+    next_fn: Air.Inst.Ref,
+    next_fn_ty: Type,
+    /// Holds the `?T` that `next` returned in the condition, so `for_capture`
+    /// can unwrap it without calling `next` a second time.
+    payload_slot: Air.Inst.Ref,
+    receiver: ForIteratorReceiver,
+};
+
+const ForIteratorReceiver = enum {
+    /// `fn next(self: Self) ?T`: every call receives a copy, so the call cannot
+    /// advance state stored in the iterator object itself.
+    by_value,
+    /// `fn next(self: *Self) ?T` or `fn next(self: *const Self) ?T`.
+    by_pointer,
+};
+
 pub fn deinit(sema: *Sema) void {
     const gpa = sema.gpa;
     sema.air_instructions.deinit(gpa);
@@ -1012,6 +1046,7 @@ pub fn deinit(sema: *Sema) void {
     sema.unresolved_inferred_allocs.deinit(gpa);
     sema.base_allocs.deinit(gpa);
     sema.maybe_comptime_allocs.deinit(gpa);
+    sema.for_loop_states.deinit(gpa);
     sema.comptime_allocs.deinit(gpa);
     sema.exports.deinit(gpa);
     sema.references.deinit(gpa);
@@ -1323,6 +1358,9 @@ fn analyzeBodyInner(
             .z_defer_cleanup              => try sema.zirZDeferCleanup(block, inst),
             .@"resume"                    => try sema.zirResume(block, inst),
             .for_len                      => try sema.zirForLen(block, inst),
+            .for_state                    => try sema.zirForState(block, inst),
+            .for_cond                     => try sema.zirForCond(block, inst),
+            .for_capture                  => try sema.zirForCapture(block, inst),
             .validate_array_init_ref_ty   => try sema.zirValidateArrayInitRefTy(block, inst),
             .opt_eu_base_ptr_init         => try sema.zirOptEuBasePtrInit(block, inst),
             .coerce_ptr_elem_ty           => try sema.zirCoercePtrElemTy(block, inst),
@@ -4507,6 +4545,364 @@ fn zirResolveInferredAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
     }
 }
 
+fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const tracy = trace(@src());
+    defer tracy.end();
+
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const gpa = sema.gpa;
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const extra = sema.code.extraData(Zir.Inst.ForState, inst_data.payload_index).data;
+    const src = block.src(.{ .for_input = .{
+        .for_node_offset = inst_data.src_node,
+        .input_index = extra.input_index,
+    } });
+    const operand = try sema.resolveInst(extra.operand);
+    const operand_ty = sema.typeOf(operand);
+
+    // Indexable operands keep their existing value semantics. Materializing them
+    // would copy the aggregate and break `|*x|` aliasing.
+    if (operand_ty.isIndexable(zcu)) {
+        try sema.for_loop_states.put(gpa, inst, .{ .indexable = operand });
+        return operand;
+    }
+
+    // A single-item pointer to an iterator is an explicit borrow. A value type is
+    // materialized into a mutable slot owned by the loop, so `next(*Self)` gets a
+    // mutable receiver even when the operand expression is a temporary.
+    const borrowed_child: ?Type = if (operand_ty.zigTypeTag(zcu) == .pointer and
+        operand_ty.ptrSize(zcu) == .one)
+        operand_ty.childType(zcu)
+    else
+        null;
+    const object_ty = borrowed_child orelse operand_ty;
+    const next_decl = (try sema.lookupForIteratorNext(block, src, object_ty)) orelse
+        return sema.failWithInvalidForOperand(block, src, operand_ty);
+
+    if (extra.flags & Zir.Inst.ForState.Flags.is_inline != 0) {
+        return sema.failWithOwnedErrorMsg(block, msg: {
+            const msg = try sema.errMsg(src, "inline for cannot iterate an iterator", .{});
+            errdefer msg.destroy(gpa);
+            try sema.errNote(src, msg, "use a normal for; a comptime block executes it at comptime without unrolling", .{});
+            break :msg msg;
+        });
+    }
+
+    // A runtime loop cannot hold a value with no runtime representation. The
+    // normal comptime-alloc path would let such a loop run, but then the
+    // iterator's state would live only at comptime while the loop runs at
+    // runtime; require the whole loop to be comptime instead.
+    if (!block.isComptime() and try object_ty.comptimeOnlySema(pt)) {
+        return sema.fail(block, src, "value with comptime-only type '{f}' depends on runtime control flow", .{object_ty.fmt(pt)});
+    }
+
+    const next = try sema.analyzeForIteratorNext(block, src, next_decl, object_ty);
+
+    // `Self` and `*const Self` receivers cannot advance the iterator object's own
+    // fields, so copying a mutable local or a dereference is not observable there.
+    // Only a `*Self` receiver turns the copy into a lost advancement.
+    const advances_object = next.receiver == .by_pointer and !next.receiver_is_const;
+    if (borrowed_child == null and advances_object) {
+        if (extra.flags & Zir.Inst.ForState.Flags.operand_is_mutable_local != 0) {
+            return sema.failWithOwnedErrorMsg(block, msg: {
+                const msg = try sema.errMsg(src, "for loop over a mutable iterator local would advance a copy", .{});
+                errdefer msg.destroy(gpa);
+                try sema.errNote(src, msg, "use 'for (&it)' to advance the existing local in place", .{});
+                break :msg msg;
+            });
+        }
+        if (extra.flags & Zir.Inst.ForState.Flags.operand_is_deref != 0) {
+            return sema.failWithOwnedErrorMsg(block, msg: {
+                const msg = try sema.errMsg(src, "for loop over a dereferenced iterator would advance a copy", .{});
+                errdefer msg.destroy(gpa);
+                try sema.errNote(src, msg, "use the pointer directly when it is mutable, or bind a mutable copy and iterate 'for (&copy)'", .{});
+                break :msg msg;
+            });
+        }
+    }
+    if (borrowed_child != null and advances_object and sema.typeOf(operand).isConstPtr(zcu)) {
+        return sema.failWithOwnedErrorMsg(block, msg: {
+            const msg = try sema.errMsg(src, "iterator 'next' requires a mutable receiver", .{});
+            errdefer msg.destroy(gpa);
+            try sema.errNote(src, msg, "'&it' is const here; make 'it' a var or declare next as '*const Self'", .{});
+            break :msg msg;
+        });
+    }
+
+    var object_ptr = operand;
+    if (borrowed_child == null) {
+        object_ptr = try sema.allocLocal(block, src, object_ty);
+        try sema.storePtr(block, src, object_ptr, operand);
+    }
+
+    const payload_opt_ty = try pt.optionalType(next.payload_ty.toIntern());
+    const payload_slot = try sema.allocLocal(block, src, payload_opt_ty);
+
+    try sema.for_loop_states.put(gpa, inst, .{ .iterator = .{
+        .object_ptr = object_ptr,
+        .next_fn = next_decl.value,
+        .next_fn_ty = next_decl.fn_ty,
+        .payload_slot = payload_slot,
+        .receiver = next.receiver,
+    } });
+    return object_ptr;
+}
+
+const ForIteratorDecl = struct {
+    value: Air.Inst.Ref,
+    nav: InternPool.Nav.Index,
+    fn_ty: Type,
+};
+
+/// Look up `next` in the iterator's namespace. Returns null when there is no such
+/// declaration, so the caller can fall back to the not-indexable diagnostic; an
+/// inaccessible declaration is a compile error with the declaration as its note.
+fn lookupForIteratorNext(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    object_ty: Type,
+) CompileError!?ForIteratorDecl {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const namespace = object_ty.getNamespace(zcu).unwrap() orelse return null;
+    const decl_name = try ip.getOrPutString(sema.gpa, pt.tid, "next", .no_embedded_nulls);
+    const lookup = try sema.lookupInNamespace(block, namespace, decl_name) orelse return null;
+    if (!lookup.accessible) {
+        return sema.failWithOwnedErrorMsg(block, msg: {
+            const msg = try sema.errMsg(src, "'{f}' is not marked 'pub'", .{decl_name.fmt(ip)});
+            errdefer msg.destroy(sema.gpa);
+            try sema.errNote(zcu.navSrcLoc(lookup.nav), msg, "declared here", .{});
+            break :msg msg;
+        });
+    }
+    const value = try sema.analyzeNavVal(block, src, lookup.nav);
+    return .{ .value = value, .nav = lookup.nav, .fn_ty = sema.typeOf(value) };
+}
+
+const ForIteratorNext = struct {
+    receiver: ForIteratorReceiver,
+    receiver_is_const: bool,
+    payload_ty: Type,
+};
+
+fn analyzeForIteratorNext(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    decl: ForIteratorDecl,
+    object_ty: Type,
+) CompileError!ForIteratorNext {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const decl_src = zcu.navSrcLoc(decl.nav);
+    const fn_ty = decl.fn_ty;
+
+    if (fn_ty.zigTypeTag(zcu) != .@"fn") {
+        return sema.failWithForIteratorSignature(block, src, decl_src);
+    }
+    // A zfn's ABI does not match an ordinary call, and `for` emits one; check it
+    // before the argument count, whose hidden parameters would mask this reason.
+    if (fn_ty.isZFn(zcu)) {
+        return sema.failWithOwnedErrorMsg(block, msg: {
+            const msg = try sema.errMsg(src, "iterator 'next' cannot be a zfn", .{});
+            errdefer msg.destroy(sema.gpa);
+            try sema.errNote(src, msg, "for calls next as an ordinary function", .{});
+            try sema.errNote(decl_src, msg, "declared here", .{});
+            break :msg msg;
+        });
+    }
+    const func_ty_info = zcu.typeToFunc(fn_ty).?;
+    // A comptime-only return type marks the declaration generic in Sema (it needs
+    // comptime evaluation). Report the storage reason instead: the payload has no
+    // runtime representation, so a runtime `for` cannot hold it. A genuinely
+    // generic `next` still reports its own diagnostic below.
+    const ret_ty = Type.fromInterned(func_ty_info.return_type);
+    if (!block.isComptime() and try ret_ty.comptimeOnlySema(pt)) {
+        const comptime_only_ty = if (ret_ty.zigTypeTag(zcu) == .optional) ret_ty.optionalChild(zcu) else ret_ty;
+        return sema.fail(block, src, "value with comptime-only type '{f}' depends on runtime control flow", .{comptime_only_ty.fmt(pt)});
+    }
+    if (func_ty_info.is_generic) {
+        return sema.failWithOwnedErrorMsg(block, msg: {
+            const msg = try sema.errMsg(src, "iterator 'next' must have a concrete signature", .{});
+            errdefer msg.destroy(sema.gpa);
+            try sema.errNote(src, msg, "the payload type must be known when the for loop starts", .{});
+            try sema.errNote(decl_src, msg, "declared here", .{});
+            break :msg msg;
+        });
+    }
+    if (func_ty_info.param_types.len != 1) {
+        return sema.failWithForIteratorSignature(block, src, decl_src);
+    }
+
+    const param_ty = Type.fromInterned(func_ty_info.param_types.get(ip)[0]);
+    const receiver: ForIteratorReceiver, const receiver_is_const: bool = if (param_ty.eql(object_ty, zcu)) .{
+        .by_value, false,
+    } else if (param_ty.zigTypeTag(zcu) == .pointer and
+        param_ty.ptrSize(zcu) == .one and
+        param_ty.childType(zcu).eql(object_ty, zcu))
+        .{ .by_pointer, param_ty.isConstPtr(zcu) }
+    else
+        return sema.failWithForIteratorSignature(block, src, decl_src);
+
+    if (ret_ty.zigTypeTag(zcu) != .optional) {
+        return sema.failWithOwnedErrorMsg(block, msg: {
+            const msg = try sema.errMsg(src, "iterator 'next' must return an optional type, found '{f}'", .{ret_ty.fmt(pt)});
+            errdefer msg.destroy(sema.gpa);
+            const is_fallible = ret_ty.zigTypeTag(zcu) == .error_union and
+                ret_ty.errorUnionPayload(zcu).zigTypeTag(zcu) == .optional;
+            if (is_fallible) {
+                try sema.errNote(src, msg, "for cannot propagate errors; use 'while (try it.next())' or declare next as '?E!T'", .{});
+            } else {
+                try sema.errNote(src, msg, "'for' stops when 'next' returns null", .{});
+            }
+            try sema.errNote(decl_src, msg, "declared here", .{});
+            break :msg msg;
+        });
+    }
+
+    return .{
+        .receiver = receiver,
+        .receiver_is_const = receiver_is_const,
+        .payload_ty = ret_ty.optionalChild(zcu),
+    };
+}
+
+fn failWithForIteratorSignature(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    decl_src: LazySrcLoc,
+) CompileError {
+    return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(src, "'next' cannot drive a for loop: expected 'fn (X) ?T', 'fn (*X) ?T' or 'fn (*const X) ?T'", .{});
+        errdefer msg.destroy(sema.gpa);
+        try sema.errNote(decl_src, msg, "declared here", .{});
+        break :msg msg;
+    });
+}
+
+fn failWithInvalidForOperand(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    operand_ty: Type,
+) CompileError {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(src, "type '{f}' is not indexable and not a range", .{operand_ty.fmt(pt)});
+        errdefer msg.destroy(sema.gpa);
+        try sema.errNote(src, msg, "for loop operand must be an indexable value, a range, or an iterator", .{});
+        try sema.errNote(src, msg, "an iterator declares next as 'fn (Self) ?T', 'fn (*Self) ?T' or 'fn (*const Self) ?T'", .{});
+        if (operand_ty.zigTypeTag(zcu) == .error_union) {
+            try sema.errNote(src, msg, "consider using 'try', 'catch', or 'if'", .{});
+        }
+        break :msg msg;
+    });
+}
+
+/// Allocate a mutable local slot for compiler-generated for-loop state. Mirrors
+/// `zirAlloc`'s registration: `maybe_comptime_allocs` and `base_allocs` must stay
+/// in sync, or comptime-known stores to the slot are not tracked.
+fn allocLocal(sema: *Sema, block: *Block, src: LazySrcLoc, ty: Type) CompileError!Air.Inst.Ref {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    if (block.isComptime() or try ty.comptimeOnlySema(pt)) {
+        return sema.analyzeComptimeAlloc(block, src, ty, .none);
+    }
+    if (sema.func_is_naked and try ty.hasRuntimeBitsSema(pt)) {
+        return sema.fail(block, src, "local variable in naked function", .{});
+    }
+    const target = zcu.getTarget();
+    const ptr_type = try pt.ptrTypeSema(.{
+        .child = ty.toIntern(),
+        .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
+    });
+    const ptr = try block.addTy(.alloc, ptr_type);
+    const ptr_inst = ptr.toIndex().?;
+    try sema.maybe_comptime_allocs.put(sema.gpa, ptr_inst, .{ .runtime_index = block.runtime_index });
+    try sema.base_allocs.put(sema.gpa, ptr_inst, ptr_inst);
+    return ptr;
+}
+
+fn zirForCond(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const tracy = trace(@src());
+    defer tracy.end();
+
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const extra = sema.code.extraData(Zir.Inst.MultiOp, inst_data.payload_index);
+    const args = sema.code.refSlice(extra.end, extra.data.operands_len);
+    const src = block.nodeOffset(inst_data.src_node);
+
+    var iterator: ?ForIterator = null;
+    for (args[2..]) |state_ref| {
+        const state = sema.for_loop_states.get(state_ref.toIndex().?) orelse
+            return sema.fail(block, src, "internal error: missing for loop state", .{});
+        switch (state) {
+            .indexable => {},
+            .iterator => |it| {
+                assert(iterator == null);
+                iterator = it;
+            },
+        }
+    }
+
+    const it = iterator orelse {
+        const index = try sema.resolveInst(args[0]);
+        const len = try sema.resolveInst(args[1]);
+        return sema.analyzeCmp(block, src, index, len, .lt, src, src, false);
+    };
+
+    const receiver = switch (it.receiver) {
+        .by_value => try sema.analyzeLoad(block, src, it.object_ptr, src),
+        .by_pointer => it.object_ptr,
+    };
+    var next_args = [1]Air.Inst.Ref{receiver};
+    const next_val = try sema.analyzeCall(block, it.next_fn, it.next_fn_ty, src, src, .auto, false, .{
+        .resolved = .{ .src = src, .args = &next_args },
+    }, null, .call);
+    try sema.storePtr2(block, src, it.payload_slot, src, next_val, src, .store);
+    return sema.analyzeIsNull(block, next_val, true);
+}
+
+fn zirForCapture(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const tracy = trace(@src());
+    defer tracy.end();
+
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const src = block.nodeOffset(inst_data.src_node);
+    const extra = sema.code.extraData(Zir.Inst.ForCapture, inst_data.payload_index).data;
+    const state = sema.for_loop_states.get(extra.state.toIndex().?) orelse
+        return sema.fail(block, src, "internal error: missing for loop state", .{});
+    switch (state) {
+        .indexable => |object| {
+            const elem_index = try sema.resolveInst(extra.index);
+            if (extra.flags & Zir.Inst.ForCapture.Flags.is_ptr != 0) {
+                const capture_src = block.src(.{ .for_capture_from_input = inst_data.src_node });
+                return sema.elemPtrForCapture(block, src, capture_src, object, elem_index);
+            }
+            return sema.elemVal(block, src, object, elem_index, src, false);
+        },
+        .iterator => |it| {
+            if (extra.flags & Zir.Inst.ForCapture.Flags.is_ptr != 0) {
+                const capture_src = block.src(.{ .for_capture_from_input = inst_data.src_node });
+                return sema.failWithOwnedErrorMsg(block, msg: {
+                    const msg = try sema.errMsg(capture_src, "cannot capture a reference to an iterator element", .{});
+                    errdefer msg.destroy(sema.gpa);
+                    try sema.errNote(capture_src, msg, "capture the value; if 'next' returns '?*T', the value is already a pointer", .{});
+                    break :msg msg;
+                });
+            }
+            const opt = try sema.analyzeLoad(block, src, it.payload_slot, src);
+            return sema.optionalPayloadValue(block, src, opt, false);
+        },
+    }
+}
+
 fn zirForLen(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -4522,6 +4918,8 @@ fn zirForLen(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     var len_val: ?Value = null;
     var len_idx: u32 = undefined;
     var any_runtime = false;
+    var iterator_count: u32 = 0;
+    var indexable_or_bounded_range_count: u32 = 0;
 
     const runtime_arg_lens = try gpa.alloc(Air.Inst.Ref, arg_pairs.len);
     defer gpa.free(runtime_arg_lens);
@@ -4538,28 +4936,25 @@ fn zirForLen(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         } });
 
         const arg_len_uncoerced = if (zir_arg_pair[1] == .none) l: {
-            // This argument is an indexable.
-            const object = try sema.resolveInst(zir_arg_pair[0]);
+            // This argument is an indexable or an iterator.
+            const state = sema.for_loop_states.get(zir_arg_pair[0].toIndex().?) orelse
+                return sema.fail(block, src, "internal error: missing for loop state", .{});
+            const object = switch (state) {
+                .iterator => {
+                    iterator_count += 1;
+                    continue;
+                },
+                .indexable => |object| object,
+            };
+            indexable_or_bounded_range_count += 1;
             const object_ty = sema.typeOf(object);
-            if (!object_ty.isIndexable(zcu)) {
-                // Instead of using checkIndexable we customize this error.
-                const msg = msg: {
-                    const msg = try sema.errMsg(arg_src, "type '{f}' is not indexable and not a range", .{object_ty.fmt(pt)});
-                    errdefer msg.destroy(sema.gpa);
-                    try sema.errNote(arg_src, msg, "for loop operand must be a range, array, slice, tuple, or vector", .{});
-
-                    if (object_ty.zigTypeTag(zcu) == .error_union) {
-                        try sema.errNote(arg_src, msg, "consider using 'try', 'catch', or 'if'", .{});
-                    }
-
-                    break :msg msg;
-                };
-                return sema.failWithOwnedErrorMsg(block, msg);
-            }
+            // `for_state` classified this operand as indexable.
+            assert(object_ty.isIndexable(zcu));
             if (!object_ty.indexableHasLen(zcu)) continue;
             break :l try sema.fieldVal(block, arg_src, object, try ip.getOrPutString(gpa, pt.tid, "len", .no_embedded_nulls), arg_src);
         } else l: {
-            // This argument is a range.
+            // This argument is a bounded range.
+            indexable_or_bounded_range_count += 1;
             const range_start = try sema.resolveInst(zir_arg_pair[0]);
             const range_end = try sema.resolveInst(zir_arg_pair[1]);
             break :l try sema.analyzeArithmetic(block, .sub, range_end, range_start, arg_src, arg_src, arg_src, true);
@@ -4600,7 +4995,47 @@ fn zirForLen(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         any_runtime = true;
     }
 
+    // An iterator has no length, so it cannot participate in the equal-length
+    // rule: at most one iterator, and nothing else that would need a length.
+    if (iterator_count > 1) {
+        const msg = msg: {
+            const msg = try sema.errMsg(src, "a for loop supports at most one iterator operand", .{});
+            errdefer msg.destroy(gpa);
+            for (arg_pairs, 0..) |zir_arg_pair, i_usize| {
+                if (zir_arg_pair[1] != .none) continue;
+                const state = sema.for_loop_states.get(zir_arg_pair[0].toIndex().?) orelse continue;
+                switch (state) {
+                    .indexable => continue,
+                    .iterator => {},
+                }
+                const arg_src = block.src(.{ .for_input = .{
+                    .for_node_offset = inst_data.src_node,
+                    .input_index = @intCast(i_usize),
+                } });
+                try sema.errNote(arg_src, msg, "iterator here", .{});
+            }
+            break :msg msg;
+        };
+        return sema.failWithOwnedErrorMsg(block, msg);
+    }
+    if (iterator_count > 0 and indexable_or_bounded_range_count > 0) {
+        const msg = msg: {
+            const msg = try sema.errMsg(src, "cannot combine an iterator with an indexable or bounded-range for operand", .{});
+            errdefer msg.destroy(gpa);
+            try sema.errNote(src, msg, "the iterator has no length, so the equal-length rule cannot be checked", .{});
+            try sema.errNote(src, msg, "use an unbounded index range '0..' if an index is needed", .{});
+            break :msg msg;
+        };
+        return sema.failWithOwnedErrorMsg(block, msg);
+    }
+
     if (len == .none) {
+        if (iterator_count > 0) {
+            // The iterator's `next` decides when the loop stops, and `for_cond`
+            // does not read this length in iterator mode. The dummy keeps the
+            // ZIR contract that `for_len` always yields a usize.
+            return .zero_usize;
+        }
         const msg = msg: {
             const msg = try sema.errMsg(src, "unbounded for loop", .{});
             errdefer msg.destroy(gpa);
@@ -7117,15 +7552,20 @@ fn evalZFnUserRetType(
     const ip = &zcu.intern_pool;
 
     // As with generic parameters, we switch out `sema.code` and `sema.inst_map`.
+    // `for_loop_states` is keyed by per-file ZIR indices, so it swaps with the code.
     const old_code = sema.code;
     const old_inst_map = sema.inst_map;
+    const old_for_loop_states = sema.for_loop_states;
     defer {
         inst_map.* = sema.inst_map;
         sema.code = old_code;
         sema.inst_map = old_inst_map;
+        sema.for_loop_states.deinit(sema.gpa);
+        sema.for_loop_states = old_for_loop_states;
     }
     sema.code = fn_zir;
     sema.inst_map = inst_map.*;
+    sema.for_loop_states = .empty;
 
     generic_block.comptime_reason = .{ .reason = .{
         .r = .{ .simple = .function_ret_ty },
@@ -9014,13 +9454,17 @@ fn analyzeCall(
             // the function definition may be in a different file to the call site.
             const old_code = sema.code;
             const old_inst_map = sema.inst_map;
+            const old_for_loop_states = sema.for_loop_states;
             defer {
                 generic_inst_map = sema.inst_map;
                 sema.code = old_code;
                 sema.inst_map = old_inst_map;
+                sema.for_loop_states.deinit(gpa);
+                sema.for_loop_states = old_for_loop_states;
             }
             sema.code = fn_zir;
             sema.inst_map = generic_inst_map;
+            sema.for_loop_states = .empty;
 
             const extra = sema.code.extraData(Zir.Inst.Param, param_inst.data.pl_tok.payload_index);
             const param_src = generic_block.tokenOffset(param_inst.data.pl_tok.src_tok);
@@ -9104,13 +9548,17 @@ fn analyzeCall(
 
         const old_code = sema.code;
         const old_inst_map = sema.inst_map;
+        const old_for_loop_states = sema.for_loop_states;
         defer {
             generic_inst_map = sema.inst_map;
             sema.code = old_code;
             sema.inst_map = old_inst_map;
+            sema.for_loop_states.deinit(gpa);
+            sema.for_loop_states = old_for_loop_states;
         }
         sema.code = fn_zir;
         sema.inst_map = generic_inst_map;
+        sema.for_loop_states = .empty;
 
         generic_block.comptime_reason = .{ .reason = .{
             .r = .{ .simple = .function_ret_ty },
@@ -9502,6 +9950,7 @@ fn analyzeCall(
     var new_ies: InferredErrorSet = .{ .func = .none };
 
     const old_inst_map = sema.inst_map;
+    const old_for_loop_states = sema.for_loop_states;
     const old_code = sema.code;
     const old_func_index = sema.func_index;
     const old_fn_ret_ty = sema.fn_ret_ty;
@@ -9510,6 +9959,8 @@ fn analyzeCall(
     defer {
         sema.inst_map.deinit(gpa);
         sema.inst_map = old_inst_map;
+        sema.for_loop_states.deinit(gpa);
+        sema.for_loop_states = old_for_loop_states;
         sema.code = old_code;
         sema.func_index = old_func_index;
         sema.fn_ret_ty = old_fn_ret_ty;
@@ -9517,6 +9968,7 @@ fn analyzeCall(
         sema.error_return_trace_index_on_fn_entry = old_error_return_trace_index_on_fn_entry;
     }
     sema.inst_map = .{};
+    sema.for_loop_states = .empty;
     sema.code = fn_zir;
     sema.func_index = func_val.?.toIntern();
     sema.fn_ret_ty = if (fn_zir_info.inferred_error_set) try pt.errorUnionType(
@@ -10333,11 +10785,24 @@ fn zirOptionalPayload(
     const tracy = trace(@src());
     defer tracy.end();
 
-    const pt = sema.pt;
-    const zcu = pt.zcu;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     const operand = try sema.resolveInst(inst_data.operand);
+    return sema.optionalPayloadValue(block, src, operand, safety_check);
+}
+
+/// Value in, payload out. Comptime-known optionals fold to their payload, which
+/// is what lets a comptime `for` fold the condition and capture without a
+/// runtime block.
+fn optionalPayloadValue(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    operand: Air.Inst.Ref,
+    safety_check: bool,
+) CompileError!Air.Inst.Ref {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
     const operand_ty = sema.typeOf(operand);
     const result_ty = switch (operand_ty.zigTypeTag(zcu)) {
         .optional => operand_ty.optionalChild(zcu),
@@ -11925,16 +12390,30 @@ fn zirElemPtr(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const tracy = trace(@src());
     defer tracy.end();
 
-    const pt = sema.pt;
-    const zcu = pt.zcu;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const src = block.nodeOffset(inst_data.src_node);
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
     const array_ptr = try sema.resolveInst(extra.lhs);
     const elem_index = try sema.resolveInst(extra.rhs);
+    const capture_src = block.src(.{ .for_capture_from_input = inst_data.src_node });
+    return sema.elemPtrForCapture(block, src, capture_src, array_ptr, elem_index);
+}
+
+/// Shared `|*x|` capture path for `elem_ptr` and `for_capture`: both reject a
+/// pointer capture whose operand is not itself a pointer, and both use the
+/// input node to point at the offending capture.
+fn elemPtrForCapture(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    capture_src: LazySrcLoc,
+    array_ptr: Air.Inst.Ref,
+    elem_index: Air.Inst.Ref,
+) CompileError!Air.Inst.Ref {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
     const indexable_ty = sema.typeOf(array_ptr);
     if (indexable_ty.zigTypeTag(zcu) != .pointer) {
-        const capture_src = block.src(.{ .for_capture_from_input = inst_data.src_node });
         const msg = msg: {
             const msg = try sema.errMsg(capture_src, "pointer capture of non pointer type '{f}'", .{
                 indexable_ty.fmt(pt),

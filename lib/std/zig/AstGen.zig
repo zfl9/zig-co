@@ -2887,6 +2887,9 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .ret_ptr,
             .ret_type,
             .for_len,
+            .for_state,
+            .for_cond,
+            .for_capture,
             .@"try",
             .try_ptr,
             .opt_eu_base_ptr_init,
@@ -6962,6 +6965,48 @@ fn whileExpr(
     return result;
 }
 
+/// How a `for` operand expression designates its storage, as far as AstGen can
+/// tell from syntax alone. Sema pairs this with the iterator's receiver form:
+/// only a mutable local or a dereference driven by `next(*Self)` would advance a
+/// copy while leaving the user-visible storage behind.
+const ForOperandOwnership = enum {
+    none,
+    mutable_local,
+    deref,
+};
+
+fn forOperandOwnership(astgen: *AstGen, scope: *Scope, node: Ast.Node.Index) InnerError!ForOperandOwnership {
+    const tree = astgen.tree;
+    var n = node;
+    while (true) switch (tree.nodeTag(n)) {
+        .grouped_expression => n = tree.nodeData(n).node_and_token[0],
+        .deref => return .deref,
+        .identifier => {
+            const ident_name = try astgen.identAsString(tree.nodeMainToken(n));
+            var s = scope;
+            while (true) switch (s.tag) {
+                .local_val => {
+                    const local_val = s.cast(Scope.LocalVal).?;
+                    if (local_val.name == ident_name) return .none;
+                    s = local_val.parent;
+                },
+                .local_ptr => {
+                    const local_ptr = s.cast(Scope.LocalPtr).?;
+                    if (local_ptr.name == ident_name) {
+                        return if (local_ptr.id_cat == .@"local variable") .mutable_local else .none;
+                    }
+                    s = local_ptr.parent;
+                },
+                .gen_zir => s = s.cast(GenZir).?.parent,
+                .defer_normal, .defer_error => s = s.cast(Scope.Defer).?.parent,
+                .namespace => s = s.cast(Scope.Namespace).?.parent,
+                .top => return .none,
+            };
+        },
+        else => return .none,
+    };
+}
+
 fn forExpr(
     parent_gz: *GenZir,
     scope: *Scope,
@@ -7006,6 +7051,11 @@ fn forExpr(
     // elements of this array can be `none`, indicating no length check.
     const lens = try gpa.alloc([2]Zir.Inst.Ref, for_full.ast.inputs.len);
     defer gpa.free(lens);
+    // The `for_state` result of each input; `.none` for range inputs, which need no
+    // type dispatch. `for_cond` and `for_capture` use these refs to find the
+    // per-input state Sema records.
+    const states = try gpa.alloc(Zir.Inst.Ref, for_full.ast.inputs.len);
+    defer gpa.free(states);
 
     // We will use a single zero-based counter no matter how many indexables there are.
     const index_ptr = blk: {
@@ -7023,7 +7073,7 @@ fn forExpr(
 
     {
         var capture_token = for_full.payload_token;
-        for (for_full.ast.inputs, indexables, lens) |input, *indexable_ref, *len_refs| {
+        for (for_full.ast.inputs, indexables, lens, states, 0..) |input, *indexable_ref, *len_refs, *state_ref, input_index| {
             const capture_is_ref = tree.tokenTag(capture_token) == .asterisk;
             const ident_tok = capture_token + @intFromBool(capture_is_ref);
             const is_discard = mem.eql(u8, tree.tokenSlice(ident_tok), "_");
@@ -7060,12 +7110,27 @@ fn forExpr(
 
                 const start_is_zero = nodeIsTriviallyZero(tree, start_node);
                 indexable_ref.* = if (start_is_zero) .none else start_val;
+                state_ref.* = .none;
             } else {
-                const indexable = try expr(parent_gz, scope, .{ .rl = .none }, input);
+                const operand = try expr(parent_gz, scope, .{ .rl = .none }, input);
+                const ownership = try forOperandOwnership(astgen, scope, input);
+                var flags: u32 = 0;
+                if (is_inline) flags |= Zir.Inst.ForState.Flags.is_inline;
+                switch (ownership) {
+                    .none => {},
+                    .mutable_local => flags |= Zir.Inst.ForState.Flags.operand_is_mutable_local,
+                    .deref => flags |= Zir.Inst.ForState.Flags.operand_is_deref,
+                }
+                const state = try parent_gz.addPlNode(.for_state, node, Zir.Inst.ForState{
+                    .operand = operand,
+                    .input_index = @intCast(input_index),
+                    .flags = flags,
+                });
 
                 any_len_checks = true;
-                indexable_ref.* = indexable;
-                len_refs.* = .{ indexable, .none };
+                indexable_ref.* = state;
+                len_refs.* = .{ state, .none };
+                state_ref.* = state;
             }
         }
     }
@@ -7104,11 +7169,26 @@ fn forExpr(
     var cond_scope = parent_gz.makeSubBlock(&loop_scope.base);
     defer cond_scope.unstack();
 
-    // Check the condition.
-    const cond = try cond_scope.addPlNode(.cmp_lt, node, Zir.Inst.Bin{
-        .lhs = index,
-        .rhs = len,
-    });
+    // Check the condition. With an iterator operand the condition is produced by
+    // calling `next`, so the shared length is not consulted; `for_len` returns a
+    // dummy when only an iterator bounds the loop.
+    const cond: Zir.Inst.Ref = cond: {
+        var state_count: u32 = 0;
+        for (states) |state_ref| {
+            state_count += @intFromBool(state_ref != .none);
+        }
+        const operands_len = state_count + 2;
+        try astgen.extra.ensureUnusedCapacity(gpa, @typeInfo(Zir.Inst.MultiOp).@"struct".fields.len + operands_len);
+        const cond_inst = try cond_scope.addPlNode(.for_cond, node, Zir.Inst.MultiOp{
+            .operands_len = operands_len,
+        });
+        astgen.extra.appendAssumeCapacity(@intFromEnum(index));
+        astgen.extra.appendAssumeCapacity(@intFromEnum(len));
+        for (states) |state_ref| {
+            if (state_ref != .none) astgen.extra.appendAssumeCapacity(@intFromEnum(state_ref));
+        }
+        break :cond cond_inst;
+    };
 
     const condbr_tag: Zir.Inst.Tag = if (is_inline) .condbr_inline else .condbr;
     const condbr = try cond_scope.addCondBr(condbr_tag, node);
@@ -7157,18 +7237,20 @@ fn forExpr(
                     break :inst index;
                 }
 
-                // For counters, we add the index variable to the start value; for
-                // indexables, we use it as an element index. This is so similar
-                // that they can share the same code paths, branching only on the
-                // ZIR tag.
-                const switch_cond = (@as(u2, @intFromBool(capture_is_ref)) << 1) | @intFromBool(is_counter);
-                const tag: Zir.Inst.Tag = switch (switch_cond) {
-                    0b00 => .elem_val,
-                    0b01 => .add,
-                    0b10 => .elem_ptr,
-                    0b11 => unreachable, // compile error emitted already
-                };
-                break :inst try then_scope.addPlNode(tag, input, Zir.Inst.Bin{
+                if (!is_counter) {
+                    // Indexable operands keep the `elem_val`/`elem_ptr` semantics;
+                    // iterator operands read the payload slot from the loop state.
+                    break :inst try then_scope.addPlNode(.for_capture, input, Zir.Inst.ForCapture{
+                        .state = indexable_ref,
+                        .index = index,
+                        .flags = if (capture_is_ref) Zir.Inst.ForCapture.Flags.is_ptr else 0,
+                    });
+                }
+
+                // For counters, we add the index variable to the start value; a
+                // `|*x|` capture over a range is rejected above.
+                assert(!capture_is_ref);
+                break :inst try then_scope.addPlNode(.add, input, Zir.Inst.Bin{
                     .lhs = indexable_ref,
                     .rhs = index,
                 });
