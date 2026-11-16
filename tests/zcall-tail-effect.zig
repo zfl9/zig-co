@@ -1,4 +1,4 @@
-// An effectful tail keeps the cancel guard. `return zcall child(v) + bump()` has a call after the
+// An effectful tail keeps the cancel guard. `return zcall callee(v) + bump()` has a call after the
 // zcall, so the done path is not a pure return: a cancel must cut `bump` even though the callee has
 // finished. The `zcall-tail-cancel` gate pins the guard in the pre-optimization IR; this case pins
 // the effect counter staying at zero on the cancel path and being bumped once on normal completion.
@@ -16,13 +16,13 @@ fn bump() u32 {
     return 10;
 }
 
-zfn child(v: u32) u32 {
+zfn callee(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }
 
 zfn worker(v: u32) u32 {
-    return zcall child(v) + bump();
+    return zcall callee(v) + bump();
 }
 
 pub fn main() !void {

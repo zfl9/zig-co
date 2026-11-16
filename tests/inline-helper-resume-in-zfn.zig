@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-zfn child(n: u32) u32 {
+zfn callee(n: u32) u32 {
     _ = @yield();
     return n;
 }
@@ -20,7 +20,7 @@ inline fn drive(task: anytype) u32 {
 }
 
 zfn outer(alloc: std.mem.Allocator) u32 {
-    const t = @spawn(alloc, child, .{5}) catch return 0;
+    const t = @spawn(alloc, callee, .{5}) catch return 0;
     const got = drive(t);
     _ = @yield();
     return got;

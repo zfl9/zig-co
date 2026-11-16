@@ -13,13 +13,13 @@ fn take(_: Empty) u32 {
     return 1;
 }
 
-zfn child() Empty {
+zfn callee() Empty {
     _ = @yield();
     return .{};
 }
 
-zfn parent(flag: bool) u32 {
-    const e = zcall child();
+zfn caller(flag: bool) u32 {
+    const e = zcall callee();
     const b = if (flag) blk: {
         break :blk e;
     } else blk: {
@@ -31,7 +31,7 @@ zfn parent(flag: bool) u32 {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa_state.allocator();
-    const t = try @spawn(a, parent, .{true});
+    const t = try @spawn(a, caller, .{true});
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 2) return error.BadResult,

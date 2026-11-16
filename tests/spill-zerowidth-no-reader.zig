@@ -19,7 +19,7 @@
 //   * `locals-placement.frame` does not grow, because no slot was appended for it.
 //
 // The one thing that does happen is the value path: `placeZeroWidthReads` points every reader at the
-// type's one value. Here there are no readers, so the call simply drives its child and the pass
+// type's one value. Here there are no readers, so the call simply drives its callee and the pass
 // records nothing. A slot reserved for this definition would be a frame field no instruction reads.
 //
 // The `struct {}` result is what makes the type zero-width while keeping the `zcall` a suspend
@@ -34,13 +34,13 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
 };
 
-zfn child() U {
+zfn callee() U {
     _ = @yield();
     return .{};
 }
 
 zfn probe(v: u32) u32 {
-    const e = zcall child();
+    const e = zcall callee();
     // A discard is the strongest form of "no reader": the value is named once and consumed by
     // nothing. Any reader the pass did find here would have to be one `Sema` had already folded.
     _ = e;

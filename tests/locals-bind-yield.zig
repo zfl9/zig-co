@@ -17,7 +17,7 @@ zfn leaf_b(v: u32) u32 {
 zfn yield_leaf() void {
     _ = @yield();
 }
-zfn parent() u32 {
+zfn caller() u32 {
     var acc: u32 = 100;
     const r1 = zcall leaf_a(10); // the zcall result is bound first; the acc read moves after the call
     acc += r1;
@@ -29,9 +29,9 @@ zfn parent() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, parent, .{});
+    const rt = try @spawn(alloc, caller, .{});
     // The bare suspension this case was written with now rides the `yield_leaf` call
-    // (mixing the two is banned), so `parent` stays a pure compositor.
+    // (mixing the two is banned), so `caller` stays a pure compositor.
     var i: u32 = 0;
     while (rt.state == .yielded) {
         @resume(rt, .{});

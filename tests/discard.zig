@@ -11,13 +11,13 @@ pub const ZTaskContext = struct {
 };
 var g: u32 = 0;
 
-zfn child(v: u32) u32 {
+zfn callee(v: u32) u32 {
     g += v;
     _ = @yield();
     return v * 2;
 }
 zfn comp() u32 {
-    _ = zcall child(21);
+    _ = zcall callee(21);
     return g;
 }
 pub fn main() !void {

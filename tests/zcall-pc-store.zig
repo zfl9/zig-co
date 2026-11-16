@@ -12,17 +12,17 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-zfn child(v: u32) u32 {
+zfn callee(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }
 
 zfn tail(v: u32) u32 {
-    return zcall child(v);
+    return zcall callee(v);
 }
 
 zfn used(v: u32) u32 {
-    const result = zcall child(v);
+    const result = zcall callee(v);
     return result + 1;
 }
 

@@ -1,4 +1,4 @@
-// comp non-void R: comp returns u32 (with a void zcall child zfn). The spawn first drive yields ->
+// comp non-void R: comp returns u32 (with a void zcall callee zfn). The spawn first drive yields ->
 // after resume done carries payload == g+41. Verifies result-pointer pre-synthesis plus a store at
 // each chain tail.
 // Expect: link succeeds, RUN=0.

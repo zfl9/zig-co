@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 };
 
 // Two suspensions, and the resume arg is a value that has to survive each of them.
-zfn child(base: u32) u32 {
+zfn callee(base: u32) u32 {
     var n: u32 = base;
     n += @yield();
     n += @yield();
@@ -28,11 +28,11 @@ zfn sleeper() u32 {
 zfn driver(mode: u32) u32 {
     const gpa = std.heap.page_allocator;
     if (mode == 0) {
-        const t = @spawn(gpa, child, .{10}) catch return 90;
-        const a = @yield(); // the child handle stays live across this suspension
-        @resume(t, 5); // child: 15, suspends again
+        const t = @spawn(gpa, callee, .{10}) catch return 90;
+        const a = @yield(); // the task handle stays live across this suspension
+        @resume(t, 5); // task: 15, suspends again
         const b = @yield();
-        @resume(t, 7); // child: 22, done
+        @resume(t, 7); // task: 22, done
         return switch (t.state) {
             .done => |r| r + a + b,
             else => 91,
@@ -40,7 +40,7 @@ zfn driver(mode: u32) u32 {
     }
     const t = @spawn(gpa, sleeper, .{}) catch return 90;
     const a = @yield();
-    // The child is parked at its yield, so the cancel re-drives it and it observes the flag.
+    // The task is parked at its yield, so the cancel re-drives it and it observes the flag.
     @cancel(t, 0);
     return switch (t.state) {
         .canceled => a + 7,
@@ -50,7 +50,7 @@ zfn driver(mode: u32) u32 {
 
 pub fn main() !void {
     const gpa = std.heap.page_allocator;
-    { // resume path: two resumes from a leaf body, both child values observed
+    { // resume path: two resumes from a leaf body, both task values observed
         const t = try @spawn(gpa, driver, .{@as(u32, 0)});
         if (t.state != .yielded) return error.WantYieldedFirst;
         @resume(t, 1);
@@ -62,7 +62,7 @@ pub fn main() !void {
         // 22 from the task plus the two resume args this driver took.
         if (got != 25) return error.Want25;
     }
-    { // cancel path: a leaf body cancels a suspended child and reads the finale
+    { // cancel path: a leaf body cancels a suspended task and reads the finale
         const t = try @spawn(gpa, driver, .{@as(u32, 1)});
         if (t.state != .yielded) return error.WantYieldedCancel;
         @resume(t, 1);

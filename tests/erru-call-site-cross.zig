@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // graduated siblings all exercise the leaf path, so this pins the compositor path for the same type
 // family: the snapshot has to survive the call site's frame slot and the resume edge, and the stale-read
 // answer (+100) is distinct from the correct one.
-zfn child(x: u32) u32 {
+zfn callee(x: u32) u32 {
     _ = @yield();
     return x + 1;
 }
@@ -15,7 +15,7 @@ zfn job() u32 {
     var p: error{Bad}!u32 = 41;
     const q = p;
     p = error.Bad;
-    const r = zcall child(0);
+    const r = zcall callee(0);
     const got = q catch 99;
     return got + r;
 }

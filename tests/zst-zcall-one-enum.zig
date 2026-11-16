@@ -1,4 +1,4 @@
-// A one-variant enum returned by a zcall child and consumed by a plain call and by the two
+// A one-variant enum returned by a zcall callee and consumed by a plain call and by the two
 // reflection readers. Expect: 1. The tag has no bits; the result still has to reach its consumers
 // after the callee's drive, and `@intFromEnum`/`@tagName` must name the one tag without lowering a
 // `u0` integer.
@@ -15,13 +15,13 @@ fn take(_: One) u32 {
     return 1;
 }
 
-zfn child() One {
+zfn callee() One {
     _ = @yield();
     return .only;
 }
 
-zfn parent() u32 {
-    const e = zcall child();
+zfn caller() u32 {
+    const e = zcall callee();
     if (@intFromEnum(e) != 0) return 0xdead;
     if (!std.mem.eql(u8, @tagName(e), "only")) return 0xdead;
     return take(e);
@@ -30,7 +30,7 @@ zfn parent() u32 {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa_state.allocator();
-    const t = try @spawn(a, parent, .{});
+    const t = try @spawn(a, caller, .{});
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,

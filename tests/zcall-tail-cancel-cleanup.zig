@@ -11,14 +11,14 @@ pub const ZTaskContext = struct {
 
 var g_cleanup: u32 = 0;
 
-zfn child(v: u32) u32 {
+zfn callee(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }
 
 zfn worker(v: u32) u32 {
     defer g_cleanup += 1;
-    return zcall child(v);
+    return zcall callee(v);
 }
 
 pub fn main() !void {

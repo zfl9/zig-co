@@ -24,18 +24,18 @@ zfn yield_bound_before_loop() u32 {
     return acc;
 }
 
-zfn child(v: u32) u32 {
+zfn callee(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
 
 zfn call_result_bound_before_loop(n: u32) u32 {
-    const a = zcall child(n);
+    const a = zcall callee(n);
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         acc += a;
-        const b = zcall child(i);
+        const b = zcall callee(i);
         acc += b;
     }
     return acc;

@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // read the load the pass placed for that call site; a shared plan-copy rewrite made the second
 // setup read the first call site's load, which does not dominate it, and the flat emitter handed
 // LLVM a module that aborted with "Instruction does not dominate all uses". Expect 2.
-zfn child(v: u32) u32 {
+zfn callee(v: u32) u32 {
     _ = @yield();
     return v;
 }
@@ -17,8 +17,8 @@ zfn worker(c: bool) u32 {
         if (c) break :blk @as(u32, 1);
         break :blk @as(u32, 2);
     };
-    const a = zcall child(v);
-    const b = zcall child(v);
+    const a = zcall callee(v);
+    const b = zcall callee(v);
     return a + b;
 }
 

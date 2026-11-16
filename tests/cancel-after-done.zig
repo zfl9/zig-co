@@ -16,14 +16,14 @@ pub const ZTaskContext = struct {
 // own; the two parks it does perform belong to the callee it drives.
 var g_defer: u32 = 0;
 var g_tail: u32 = 0;
-zfn child() error{OutOfMemory}!u32 {
+zfn callee() error{OutOfMemory}!u32 {
     _ = @yield();
     return 7;
 }
 zfn driver(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
     defer g_defer += 1;
     _ = @yield();
-    const sub = try @spawn(gpa, child, .{});
+    const sub = try @spawn(gpa, callee, .{});
     while (sub.state == .yielded) @resume(sub, .{});
     g_tail += 1;
     return 1;

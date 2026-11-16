@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = error{ErrA}!u32;
     pub const ResumeArg = struct {};
 };
-zfn child(v: u32) error{ErrA}!u32 {
+zfn callee(v: u32) error{ErrA}!u32 {
     _ = @yield();
     return v * 10;
 }
@@ -14,7 +14,7 @@ zfn child(v: u32) error{ErrA}!u32 {
 // are pinned apart on purpose.
 zfn worker(flag: bool) error{ErrA}!u32 {
     _ = flag;
-    const bound = zcall child(1) catch 0;
+    const bound = zcall callee(1) catch 0;
     return bound;
 }
 pub fn main() !void {

@@ -1,8 +1,8 @@
 // Real scenario: request retry -- the first zcall request fails (the callee returns an error),
 // catch falls back
-// to 0 and it retries a second time (a new child instance succeeds). Simulates a network request
+// to 0 and it retries a second time (a new callee instance succeeds). Simulates a network request
 // retry; the global g_req counter increments
-// across call instances (each zcall is a new child).
+// across call instances (each zcall is a new callee instance).
 const std = @import("std");
 
 pub const ZTaskContext = struct {

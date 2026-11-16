@@ -13,7 +13,7 @@ zfn leaf_b(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
-zfn parent() u32 {
+zfn caller() u32 {
     var a: u32 = zcall leaf_a(10); // crossing later suspends: the result binding must be a frame slot (var)
     _ = &a; // keep var (persist across the suspend); this does not trigger the never-mutated check
     const b = zcall leaf_b(20);
@@ -22,7 +22,7 @@ zfn parent() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, parent, .{});
+    const rt = try @spawn(alloc, caller, .{});
     var n: u32 = 0;
     while (rt.state == .yielded) {
         @resume(rt, .{});

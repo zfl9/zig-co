@@ -1,5 +1,5 @@
 // Real scenario: a timeout cancel storm -- 4 "connections" have different io durations (different
-// child yield counts);
+// callee yield counts);
 // after round 2 the scheduler cancels all unfinished ones in bulk (timeout decision), and the next
 // round finishes them all early.
 // The done counter is incremented only by naturally completed connections -- a canceled one returns

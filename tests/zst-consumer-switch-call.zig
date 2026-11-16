@@ -8,12 +8,12 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-zfn child() void {
+zfn callee() void {
     _ = @yield();
 }
 
-zfn parent() u32 {
-    switch (zcall child()) {
+zfn caller() u32 {
+    switch (zcall callee()) {
         else => return 1,
     }
 }
@@ -21,7 +21,7 @@ zfn parent() u32 {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa_state.allocator();
-    const t = try @spawn(a, parent, .{});
+    const t = try @spawn(a, caller, .{});
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,

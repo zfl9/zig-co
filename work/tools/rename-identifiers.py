@@ -4,8 +4,8 @@
 A bad batch rename is indistinguishable from a working one until much later, so this tool is
 deliberately strict and refuses to write unless every invariant below holds:
 
-  * each old name must be declared in the target file (`fn`/`const`/`var`, optionally `pub` and
-    one of `inline`/`noinline`/`extern`/`export`) unless --allow-undeclared is given: a cross-file
+  * each old name must be declared in the target file (`fn`/`zfn`/`const`/`var`, optionally `pub`
+    and one of `inline`/`noinline`/`extern`/`export`) unless --allow-undeclared is given: a cross-file
     call site is not a declaration, and neither is a shell or Python binding, which this reader
     does not parse. --allow-undeclared drops that one check and keeps every other proof;
   * each old name must occur at least once, and no new name may occur anywhere in the file
@@ -106,7 +106,9 @@ def parse_map(entries, allow_merge):
 
 
 def declared(text, name):
-    return re.search(r"(?m)^\s*(?:pub\s+)?(?:inline\s+|noinline\s+|extern\s+|export\s+)?(?:fn|const|var)\s+" + re.escape(name) + r"\b", text) is not None
+    # `zfn` is this fork's declaration keyword and sits where `fn` does, so the same prefix
+    # pattern recognizes both; a `zfn`-declared name is a declaration, not a call site.
+    return re.search(r"(?m)^\s*(?:pub\s+)?(?:inline\s+|noinline\s+|extern\s+|export\s+)?(?:zfn|fn|const|var)\s+" + re.escape(name) + r"\b", text) is not None
 
 
 def rewrite(text, name, replacement):

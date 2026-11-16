@@ -24,7 +24,7 @@ pub const ZTaskContext = struct {
 
 // `noinline` keeps the call in the optimized IR: without it LLVM inlines the callee and the
 // roundtrip disappears for a reason that has nothing to do with the ABI.
-noinline zfn child(v: u32) u32 {
+noinline zfn callee(v: u32) u32 {
     var x = v;
     _ = @yield();
     x = x *% 3 +% 7;
@@ -32,12 +32,12 @@ noinline zfn child(v: u32) u32 {
     return x;
 }
 
-zfn parent(n: u32) u32 {
+zfn caller(n: u32) u32 {
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         acc +%= 1;
-        const r = zcall child(acc);
+        const r = zcall callee(acc);
         acc +%= r;
     }
     return acc;
@@ -46,8 +46,8 @@ zfn parent(n: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    // n = 2: acc = 1; r = child(1) = 10; acc = 11; acc = 12; r = child(12) = 43; acc = 55.
-    const t = try @spawn(alloc, parent, .{2});
+    // n = 2: acc = 1; r = callee(1) = 10; acc = 11; acc = 12; r = callee(12) = 43; acc = 55.
+    const t = try @spawn(alloc, caller, .{2});
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 55) return error.Want55;
 }

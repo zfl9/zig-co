@@ -3,7 +3,7 @@
 // an earlier drive is gone. The result takes the frame slot (`call-result-placement` reports
 // `direct=0 frame=1`), and the dispatch reads it there before storing it into the switch's slot.
 // The value assertion is the harness guard, not the pin for the placement: a reissued stack alloca
-// may still hold the bytes the first child wrote, so a misplaced result can read back correctly. The
+// may still hold the bytes the first callee wrote, so a misplaced result can read back correctly. The
 // placement itself is pinned by the `call-result-placement` count (gate `placement-reach`), which
 // reports `direct=0 frame=1` for this shape.
 const std = @import("std");

@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-zfn child() u32 {
+zfn callee() u32 {
     _ = @yield();
     return 5;
 }
@@ -13,9 +13,9 @@ zfn child() u32 {
 zfn yield_leaf() void {
     _ = @yield();
 }
-zfn parent() u32 {
+zfn caller() u32 {
     var x: u32 = 1; // explicit type -> frame locals slot
-    const a = zcall child();
+    const a = zcall callee();
     x += a; // used across a suspend point (a frame slot should work)
     _ = zcall yield_leaf();
     return x;
@@ -23,7 +23,7 @@ zfn parent() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, parent, .{});
+    const rt = try @spawn(alloc, caller, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 6) return error.ValueMismatch;
 }

@@ -1,4 +1,4 @@
-// A non-void R zcall child zfn (result used in the immediately following segment): comp calls
+// A non-void R zcall callee zfn (result used in the immediately following segment): comp calls
 // leafR() u32; the zres slot
 // stores the result and loads it after done for the tail segment's v+100. Verifies the zres slot
 // plus the z instruction->load remap.
@@ -16,11 +16,11 @@ zfn leafR() u32 {
     g = g + 1;
     _ = @yield();
     g = g + 10;
-    return g; // a non-void R leaf is already supported (l2b-r-done)
+    return g; // a non-void R leaf is already supported
 }
 
 zfn comp() u32 {
-    // non-void child zfn: the result is used in the immediately following segment (the tail)
+    // non-void callee zfn: the result is used in the immediately following segment (the tail)
     const v = zcall leafR();
     return v + 100;
 }

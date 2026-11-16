@@ -256,46 +256,6 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `shape.instruction` 只对四个 builtin 有措辞（`walkUnsupportedNote:2042` 的 `else` 由 `walk` 门挡着），
 不要为它加第二个 panic 面。
 
-下面的条目按**执行顺序**排，一节：
-
-1. **名字层的 `child`／`parent` 清理**——机械，单独提交，不与逻辑混。
-
-步骤列表与 load 重发已经落地（`DeliveryStep.load` 是列表里的一步；见 §2 本指纹的读数），所以这条线
-上只剩改名。语料现在是 **699**（load 那步带来两例：两条“单写单元”转 direct，一例负向对照留 stack）。
-本节末尾另有一条**只登记、不排期**的记录：投放点的单元读回可以由“重放写者”换成零帧槽的写法，
-那是替代判据而不是缺陷，等讨论后再决定做不做。
-
-### `tests/` 与门里用 `child`／`parent` 指被调函数与调用方
-
-**症状**：散文层已在 `d43a1a45` 那批里换成 `callee`，标识符层没动，于是读者在**恰好指被调函数的地方**
-撞见旧词：36 个测试文件声明 `zfn child`、26 个声明 `zfn parent`（去重 41 个文件），39 处 `zcall child(`、
-8 处 `child()`；文件名 `tests/zcall-child-declared-later.zig`（被调函数声明在后）与
-`tests/comp-nonvoid-child-min.zig`／`-next-seg.zig`（非 void 的被调函数返回值）。两个门直接依赖这些名字：
-`work/tools/gates/check-zcall-pc-store.py:159` 用 `f"@{CASE}.child("` 找调用点、`:166` 的失败报文带
-`{CASE}.child`，`:4-5` 的 docstring 写 “a child that finished in this drive”；
-`work/tools/gates/check-zcall-tail-cancel.py:15` 的 docstring 引 `return zcall child() + bump()`。
-
-**机理**：`conventions.md:679` 已经写明分工——`child` 只指子帧与 `frame.child` 槽（`child frame` 是布局
-关系，不创建新 task），被调函数叫 `callee`。散文改完之后，标识符层仍按旧习惯把“被调用的 zfn”叫
-`child`，而测试恰好是这个词最密集的地方；门把测试里的函数名当锚点，所以改名不能只动测试。
-
-**修法**：按 `work/tools/rename-identifiers.py` 逐文件把测试里的 `zfn child`／`zfn parent` 的**声明与
-全部调用点**改成 `callee`／`caller`（同批处理 `zcall child(`、`child()` 与 `@spawn(child, …)`）；
-`tests/zcall-child-declared-later.zig` → `zcall-callee-declared-later.zig`，两个 `comp-nonvoid-child-*` →
-`comp-nonvoid-callee-*`；同一提交内改 `check-zcall-pc-store.py:159,166` 与两处 docstring、
-`check-zcall-tail-cancel.py:15`。**保留**帧义的词与标识符：`frame-align-child-mixed.zig`、`child frame`／
-`child slot`／`child zone`／`child group`／`child body`／`child union`／`child call`／`child summary`、
-`emitChildCall`、`ChildSlot`、`child_slot`、`child_ptr`、`childBodyId`、`childrenOf`、
-`check-borrow-lifetimes.py` 的 `child_body` 作用域名。
-
-**验收**：`./work/run-tests.sh` **700/700**（改名不动断言；先删 `tests/.z-batch-*.zig` 这批被 ignore
-的陈旧批次文件，否则 grep 与批次名会带着旧名）、`./work/run-reject.sh` **100/100**、`./work/gates.sh`
-**43/43**（`zcall-pc-store`、`zcall-tail-cancel` 是本次要跟着改的两条）；`grep -rn --include='*.zig'
-'zfn child\b\|zfn parent\b' tests/` 为空，`grep -rn 'child-declared-later'` 只剩 `work/` 里的日志。
-指纹会变（源码与文件名都动），`perf-baseline.md` 追加一节记录 700 例与 `call-result-placement` 合计不变。
-
-**回归钉**：`zcall-pc-store`、`zcall-tail-cancel`、`zcall-frame-transfer`、`comp-nonvoid-*` 四个用例本身。
-
 ### 投放点读回的单元可以由“重放写者”省掉帧槽
 
 **定性**：不是缺陷，是一条**已量到成本**的替代判据，只登记、不排期。当前实现按“读回单元”修

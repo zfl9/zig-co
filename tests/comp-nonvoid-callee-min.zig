@@ -1,4 +1,4 @@
-// Non-void child result coverage: a non-void child (a leaf returning u32 across a yield).
+// Non-void callee result coverage: a non-void callee (a leaf returning u32 across a yield).
 // compA: the z instruction is used within the segment (an else-head load plus a global remap);
 // compB: the z instruction is used across segments
 // (the done arm stores a frame slot, then 4c fetches it segment by segment plus a tail ret). All

@@ -7,17 +7,17 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-zfn child(p: *u32) u32 {
+zfn callee(p: *u32) u32 {
     const result = p.* + 1;
     _ = @yield();
     return result;
 }
 
-zfn parent(alloc: std.mem.Allocator) u32 {
+zfn caller(alloc: std.mem.Allocator) u32 {
     var value: u32 = 41;
     const p = &value;
     _ = @yield();
-    const t = @spawn(alloc, child, .{p}) catch return 0;
+    const t = @spawn(alloc, callee, .{p}) catch return 0;
     while (t.state == .yielded) @resume(t, .{});
     const got = switch (t.state) {
         .done => |result| result,
@@ -29,7 +29,7 @@ zfn parent(alloc: std.mem.Allocator) u32 {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa_state.allocator();
-    const t = try @spawn(alloc, parent, .{alloc});
+    const t = try @spawn(alloc, caller, .{alloc});
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |value| if (value != 83) @panic("spawn drive argument"),

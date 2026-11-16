@@ -16,12 +16,12 @@ zfn park() noreturn {
     }
 }
 
-zfn parent() void {
+zfn caller() void {
     zcall park();
 }
 
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
-    const t = try @spawn(gpa_state.allocator(), parent, .{});
+    const t = try @spawn(gpa_state.allocator(), caller, .{});
     _ = t;
 }

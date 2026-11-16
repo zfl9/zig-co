@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check that a zcall site records the caller's resume ordinal only on its yielded edge.
 
-`emitChildCall` compares the child's `DriveStatus` with `.yielded` and branches. The caller's `pc`
-store is live only when that comparison is true: a child that finished in this drive leaves the
+`emitChildCall` compares the callee's `DriveStatus` with `.yielded` and branches. The caller's `pc`
+store is live only when that comparison is true: a callee that finished in this drive leaves the
 caller's `pc` unread, because the next drive either resumes at a later suspension point (which
 writes its own ordinal) or returns through the shared done exit. The store therefore belongs in the
 block the yielded edge targets, not before the comparison. Only the pre-optimization IR shows the
@@ -10,7 +10,7 @@ difference; the frame is caller-owned memory, so LLVM cannot sink or remove the 
 
 The case (`tests/zcall-pc-store.zig`) has a pure-return tail site whose guard is elided and a
 non-tail site whose guard is kept. Both must place the caller `pc` store in the yielded-edge block,
-which pins the edge placement independently of the guard decision. The child's own `pc = 0` setup
+which pins the edge placement independently of the guard decision. The callee's own `pc = 0` setup
 store and a `@yield`'s store are different writes and stay where they are.
 
 Blind spots, by construction:
@@ -156,14 +156,14 @@ def check_function(ir: str, name: str) -> list[str]:
     call_index = None
     call_value = None
     for index, line in enumerate(lines):
-        if f"@{CASE}.child(" in line and " = call " in line:
+        if f"@{CASE}.callee(" in line and " = call " in line:
             match = CALL.match(line)
             if match is not None:
                 call_index = index
                 call_value = match.group(1)
                 break
     if call_index is None or call_value is None:
-        sys.exit(f"{symbol} has no call to {CASE}.child: the case shape changed")
+        sys.exit(f"{symbol} has no call to {CASE}.callee: the case shape changed")
 
     cmp_value = None
     branch_index = None

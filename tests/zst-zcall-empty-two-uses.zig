@@ -14,20 +14,20 @@ fn take(_: Empty) u32 {
     return 1;
 }
 
-zfn child() Empty {
+zfn callee() Empty {
     _ = @yield();
     return .{};
 }
 
-zfn parent() u32 {
-    const e = zcall child();
+zfn caller() u32 {
+    const e = zcall callee();
     return take(e) + take(e);
 }
 
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa_state.allocator();
-    const t = try @spawn(a, parent, .{});
+    const t = try @spawn(a, caller, .{});
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 2) return error.BadResult,

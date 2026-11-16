@@ -3,19 +3,19 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-zfn child(x: u32) u32 {
+zfn callee(x: u32) u32 {
     _ = @yield();
     _ = @yield();
     return x * 2;
 }
-zfn parent() u32 {
-    const r = zcall child(21);
+zfn caller() u32 {
+    const r = zcall callee(21);
     return r + 1;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, parent, .{});
+    const rt = try @spawn(alloc, caller, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 43) return error.ValueMismatch;
 }

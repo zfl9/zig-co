@@ -14,17 +14,17 @@ zfn leaf(v: u32) u32 {
     std.debug.print("leaf zself={*}\n", .{me});
     return v + 1;
 }
-zfn parent() u32 {
+zfn caller() u32 {
     const r = zcall leaf(41);
     const me = @task();
     seen_parent = @intFromPtr(me);
-    std.debug.print("parent zself={*} result={d}\n", .{ me, r });
+    std.debug.print("caller zself={*} result={d}\n", .{ me, r });
     return r;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, parent, .{});
+    const rt = try @spawn(alloc, caller, .{});
     // One suspension (leaf's yield); drive exactly to completion (re-driving done
     // is UB, so the original second resume is inexpressible).
     while (rt.state == .yielded) @resume(rt, .{});

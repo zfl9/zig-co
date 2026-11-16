@@ -12,7 +12,7 @@ This gate reads the pre-optimization IR of three pins:
     must have no `task.canceling` load; `root_pure` is the positive control, because its
     continuation runs more calls after the first site;
   * `tests/zcall-tail-cancel-cleanup.zig` -- a live `defer` keeps the guard;
-  * `tests/zcall-tail-effect.zig` -- `return zcall child() + bump()` keeps the guard.
+  * `tests/zcall-tail-effect.zig` -- `return zcall callee() + bump()` keeps the guard.
 
 Every kept guard branch must carry the synthesized weights `{1, 2000}`: the cancel prong is
 `.unlikely` and the continuation `.likely`. `.cold` is not usable here: `airZCondBr` maps it to no

@@ -10,20 +10,20 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-zfn child(n: u32) u64 {
+zfn callee(n: u32) u64 {
     _ = @yield();
     return @as(u64, n) * 1000;
 }
 
-zfn parent(a: u32, b: u32) u32 {
-    const first: u64 = zcall child(a);
-    const second: u64 = zcall child(b);
+zfn caller(a: u32, b: u32) u32 {
+    const first: u64 = zcall callee(a);
+    const second: u64 = zcall callee(b);
     return @intCast((first + second) / 1000);
 }
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const t = try @spawn(gpa.allocator(), parent, .{ 5, 7 });
+    const t = try @spawn(gpa.allocator(), caller, .{ 5, 7 });
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 12) return error.BadResult;
 }

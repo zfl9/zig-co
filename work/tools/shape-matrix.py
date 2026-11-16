@@ -52,90 +52,90 @@ SUITE_MODE = "forward"
 SCALAR = "scalar"
 
 
-# ---- profiles: the call result type, its child body, and how main asserts the value ----
+# ---- profiles: the call result type, its callee body, and how main asserts the value ----
 # `check` closes the case: the driver has already run to a terminal state, so a wrong value
 # must surface as a non-zero exit (the engine reports the error name in its RUNFAIL detail).
 PROFILES = [
-    dict(name="u32", rt="u32", decl="", child="return v * 10;", ca="0", cb="1",
+    dict(name="u32", rt="u32", decl="", callee="return v * 10;", ca="0", cb="1",
          family=SCALAR, check="if (rt.state.done != 10) return error.WantDone10;"),
-    dict(name="u64", rt="u64", decl="", child="return @as(u64, v) * 10;", ca="0", cb="1",
+    dict(name="u64", rt="u64", decl="", callee="return @as(u64, v) * 10;", ca="0", cb="1",
          family=SCALAR, check="if (rt.state.done != 10) return error.WantDone10;"),
-    dict(name="i32", rt="i32", decl="", child="return @as(i32, @intCast(v)) * 10;",
+    dict(name="i32", rt="i32", decl="", callee="return @as(i32, @intCast(v)) * 10;",
          ca="0", cb="1", family=SCALAR,
          check="if (rt.state.done != 10) return error.WantDone10;"),
-    dict(name="bool", rt="bool", decl="", child="return v != 0;", ca="false", cb="true",
+    dict(name="bool", rt="bool", decl="", callee="return v != 0;", ca="false", cb="true",
          family=SCALAR,
          check="if (!rt.state.done) return error.WantDoneTrue;"),
-    dict(name="f64", rt="f64", decl="", child="return @as(f64, @floatFromInt(v)) * 2.0;",
+    dict(name="f64", rt="f64", decl="", callee="return @as(f64, @floatFromInt(v)) * 2.0;",
          ca="0.0", cb="1.0", family=SCALAR,
          check="if (rt.state.done != 2.0) return error.WantDone2;"),
-    dict(name="void", rt="void", decl="", child="return;", ca="{}", cb="{}",
+    dict(name="void", rt="void", decl="", callee="return;", ca="{}", cb="{}",
          family=SCALAR, uses_v=False,
          check="if (rt.state != .done) return error.WantDone;"),
-    dict(name="opt-u32", rt="?u32", decl="", child="return v * 10;", ca="null",
+    dict(name="opt-u32", rt="?u32", decl="", callee="return v * 10;", ca="null",
          cb="@as(?u32, 1)", family="optional",
          check="if (rt.state.done) |x| {\n        if (x != 10) return error.WantDone10;\n"
                "    } else {\n        return error.WantSome;\n    }"),
-    dict(name="err-u32", rt="error{ErrA}!u32", decl="", child="return v * 10;",
+    dict(name="err-u32", rt="error{ErrA}!u32", decl="", callee="return v * 10;",
          ca="error.ErrA", cb="@as(error{ErrA}!u32, 1)", payload_ca="0", family="error",
          check="if (rt.state.done) |x| {\n        if (x != 10) return error.WantDone10;\n"
                "    } else |_| {\n        return error.WantOk;\n    }"),
     dict(name="ptr-u32", rt="*const u32", decl="const g_val: u32 = 0;\nconst g_ten: u32 = 10;",
-         child="return &g_ten;", ca="&g_val", cb="&g_val", family=SCALAR, uses_v=False,
+         callee="return &g_ten;", ca="&g_val", cb="&g_val", family=SCALAR, uses_v=False,
          check="if (rt.state.done.* != 10) return error.WantDone10;"),
-    dict(name="slice-u8", rt="[]const u8", decl="", child='return "abc";', ca='""',
+    dict(name="slice-u8", rt="[]const u8", decl="", callee='return "abc";', ca='""',
          cb='"z"', family="aggregate", uses_v=False,
          check="const d = rt.state.done;\n    if (d.len != 3) return error.WantLen3;"),
     dict(name="struct2", rt="Pair", decl="const Pair = struct { a: u32, b: u32 };",
-         child="return .{ .a = 10, .b = 11 };", ca=".{ .a = 0, .b = 0 }",
+         callee="return .{ .a = 10, .b = 11 };", ca=".{ .a = 0, .b = 0 }",
          cb=".{ .a = 1, .b = 2 }", family="aggregate", uses_v=False,
          check="const d = rt.state.done;\n"
                "    if (d.a != 10 or d.b != 11) return error.WantPair;"),
-    dict(name="arr4", rt="[4]u8", decl="", child="return .{ 1, 2, 3, 4 };",
+    dict(name="arr4", rt="[4]u8", decl="", callee="return .{ 1, 2, 3, 4 };",
          ca=".{ 0, 0, 0, 0 }", cb=".{ 1, 1, 1, 1 }", family="aggregate", uses_v=False,
          check="const d = rt.state.done;\n    if (d.len != 4 or d[3] != 4) return error.WantArr;"),
     dict(name="union-tag", rt="UTag", decl="const UTag = union(enum) { a: u32, b: u32 };",
-         child="return .{ .a = 10 };", ca="UTag{ .a = 0 }", cb="UTag{ .b = 0 }",
+         callee="return .{ .a = 10 };", ca="UTag{ .a = 0 }", cb="UTag{ .b = 0 }",
          family="aggregate", uses_v=False,
          check="switch (rt.state.done) {\n        .a => |x| if (x != 10) "
                "return error.WantDone10,\n        .b => return error.WantTagA,\n    }"),
-    dict(name="vector", rt="@Vector(4, u32)", decl="", child="return @splat(v * 10);",
+    dict(name="vector", rt="@Vector(4, u32)", decl="", callee="return @splat(v * 10);",
          ca="@splat(0)", cb="@splat(1)", family="aggregate",
          check="const d = rt.state.done;\n    if (d[0] != 10) return error.WantDone10;"),
 ]
 
 
 def scenario_tail_return(rt, ca, cb):
-    return "    _ = flag;\n    return zcall child(1);"
+    return "    _ = flag;\n    return zcall callee(1);"
 
 
 def scenario_if_one_arm_return(rt, ca, cb):
-    return f"    if (flag) {{\n        return zcall child(1);\n    }}\n    return {ca};"
+    return f"    if (flag) {{\n        return zcall callee(1);\n    }}\n    return {ca};"
 
 
 def scenario_if_one_arm_store(rt, ca, cb):
-    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = zcall child(1);\n"
+    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = zcall callee(1);\n"
             f"    }}\n    return r;")
 
 
 def scenario_if_one_arm_store_other_const(rt, ca, cb):
-    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = zcall child(1);\n"
+    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = zcall callee(1);\n"
             f"    }} else {{\n        r = {cb};\n    }}\n    return r;")
 
 
 def scenario_if_both_arms_store(rt, ca, cb):
-    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = zcall child(1);\n"
-            f"    }} else {{\n        r = zcall child(2);\n    }}\n    return r;")
+    return (f"    var r: {rt} = {ca};\n    if (flag) {{\n        r = zcall callee(1);\n"
+            f"    }} else {{\n        r = zcall callee(2);\n    }}\n    return r;")
 
 
 def scenario_if_both_arms_return(rt, ca, cb):
-    return (f"    if (flag) {{\n        return zcall child(1);\n    }} else {{\n"
-            f"        return zcall child(2);\n    }}")
+    return (f"    if (flag) {{\n        return zcall callee(1);\n    }} else {{\n"
+            f"        return zcall callee(2);\n    }}")
 
 
 def scenario_switch_arms(rt, ca, cb):
     return (f"    const k: u32 = if (flag) 0 else 1;\n    switch (k) {{\n"
-            f"        0 => return zcall child(1),\n        1 => return {ca},\n"
+            f"        0 => return zcall callee(1),\n        1 => return {ca},\n"
             f"        else => return {cb},\n    }}")
 
 
@@ -144,29 +144,29 @@ def scenario_loop_body(rt, ca, cb):
     # value then stays the profile's call result value, so one check per profile covers the
     # matrix (a discarding loop would assert the fallback constant instead).
     return (f"    _ = flag;\n    var r: {rt} = {ca};\n    var i: u32 = 0;\n"
-            f"    while (i < 2) : (i += 1) {{\n        r = zcall child(1);\n    }}\n    return r;")
+            f"    while (i < 2) : (i += 1) {{\n        r = zcall callee(1);\n    }}\n    return r;")
 
 
 def scenario_nested_if(rt, ca, cb):
-    return (f"    if (flag) {{\n        if (flag) {{\n            return zcall child(1);\n"
+    return (f"    if (flag) {{\n        if (flag) {{\n            return zcall callee(1);\n"
             f"        }}\n        return {ca};\n    }}\n    return {cb};")
 
 
 def scenario_block_break(rt, ca, cb):
-    return (f"    const r: {rt} = blk: {{\n        if (flag) break :blk zcall child(1);\n"
+    return (f"    const r: {rt} = blk: {{\n        if (flag) break :blk zcall callee(1);\n"
             f"        break :blk {ca};\n    }};\n    return r;")
 
 
 def scenario_if_expr(rt, ca, cb):
-    return f"    const r: {rt} = if (flag) zcall child(1) else {cb};\n    return r;"
+    return f"    const r: {rt} = if (flag) zcall callee(1) else {cb};\n    return r;"
 
 
 def scenario_try_unwrap(rt, ca, cb):
-    return "    _ = flag;\n    return try zcall child(1);"
+    return "    _ = flag;\n    return try zcall callee(1);"
 
 
 def scenario_catch_const(rt, ca, cb):
-    return f"    _ = flag;\n    return zcall child(1) catch {ca};"
+    return f"    _ = flag;\n    return zcall callee(1) catch {ca};"
 
 
 # ---- scenarios: call-site position templates ----
@@ -202,9 +202,9 @@ pub const ZTaskContext = struct {{
     pub const ResumeArg = struct {{}};
 }};
 
-zfn child(v: u32) {rt} {{
+zfn callee(v: u32) {rt} {{
     _ = @yield();
-    {discard}{child}
+    {discard}{callee}
 }}
 
 zfn worker(flag: bool) {rt} {{
@@ -242,7 +242,7 @@ def cases():
             text = CASE_TEMPLATE.format(
                 scenario=scenario["name"], profile=profile["name"],
                 family=profile["family"], note=note_for(profile),
-                decl=profile["decl"], rt=profile["rt"], child=profile["child"],
+                decl=profile["decl"], rt=profile["rt"], callee=profile["callee"],
                 discard="" if profile.get("uses_v", True) else "_ = v;\n    ",
                 body=scenario["body"](profile["rt"], ca, profile["cb"]),
                 check=profile["check"],

@@ -14,7 +14,7 @@
 // driver writes the payload again on every resume, so a value read inside one iteration is still safe,
 // while a value whose read crosses the iteration's second yield is not. `call_result_loop_crossing` is
 // the same distinction one delivery over, for a call result: the first callee's value is read after
-// the second child has run, so a stack slot would hand the reader a word from a later drive.
+// the second callee has run, so a stack slot would hand the reader a word from a later drive.
 //
 // The placement-reach gate reads the counts this file prints and fails when a placement reports no
 // slot.
@@ -25,7 +25,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
 };
 
-zfn child(v: u32) u32 {
+zfn callee(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
@@ -66,8 +66,8 @@ zfn call_result_loop_crossing(n: u32) u32 {
     var acc: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const a = zcall child(i + 1);
-        const b = zcall child(i + 1);
+        const a = zcall callee(i + 1);
+        const b = zcall callee(i + 1);
         acc += a + b;
     }
     return acc;

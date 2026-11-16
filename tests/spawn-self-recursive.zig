@@ -1,7 +1,7 @@
 // A worker that spawns its own type. The front end only rejects a `zcall` cycle, because a
 // call site's child frame is embedded in the caller's frame and a cycle would be infinitely sized; a
 // spawned task lives in its own task allocation and the spawner only stores a pointer, so a spawn
-// cycle is a program, not a shape error. Each level counts itself and waits for its child, so the
+// cycle is a program, not a shape error. Each level counts itself and waits for its task, so the
 // test fails if any level is skipped or if the recursion collapses into a direct call.
 const std = @import("std");
 
@@ -15,10 +15,10 @@ pub const ZTaskContext = struct {
 zfn climb(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
     _ = live_levels.fetchAdd(1, .monotonic);
     if (depth == 0) return 0;
-    const child = try @spawn(gpa, climb, .{ gpa, depth - 1 });
-    while (child.state == .yielded) @resume(child, .{});
+    const task = try @spawn(gpa, climb, .{ gpa, depth - 1 });
+    while (task.state == .yielded) @resume(task, .{});
     _ = @yield();
-    const below = switch (child.state) {
+    const below = switch (task.state) {
         .done => |value| try value,
         else => return 0,
     };
