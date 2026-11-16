@@ -3,7 +3,7 @@
 // analysis must get its own state table and restore the outer one.
 // Coverage: comptime recursion whose body contains a named iterator borrowed
 // with `for (&it)`; per-call results are independent.
-const check = @import("lib/check.zig").check;
+const assert = @import("lib/assert.zig").assert;
 
 const Counter = struct {
     end: u32,
@@ -34,5 +34,5 @@ pub fn main() void {
         if (recurse(1) != 12) @compileError("comptime depth 1");
         if (recurse(2) != 39) @compileError("comptime depth 2");
     }
-    check(recurse(2) == 39, @src());
+    assert(recurse(2) == 39, @src());
 }

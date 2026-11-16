@@ -5,7 +5,7 @@
 // borrowed with `for (&it)` inside a function evaluated at comptime; the same
 // function with a runtime argument, source unchanged; an iterator plus an
 // unbounded index range at comptime.
-const check = @import("lib/check.zig").check;
+const assert = @import("lib/assert.zig").assert;
 
 const Counter = struct {
     end: u32,
@@ -43,7 +43,7 @@ pub fn main() void {
         if (sumIndexed(3) != (0 + 0) + (1 + 1) + (2 + 2)) @compileError("comptime indexed iterator");
     }
 
-    check(sumTo(4) == 0 + 1 + 2 + 3, @src());
-    check(sumTo(0) == 0, @src());
-    check(sumIndexed(3) == (0 + 0) + (1 + 1) + (2 + 2), @src());
+    assert(sumTo(4) == 0 + 1 + 2 + 3, @src());
+    assert(sumTo(0) == 0, @src());
+    assert(sumIndexed(3) == (0 + 0) + (1 + 1) + (2 + 2), @src());
 }

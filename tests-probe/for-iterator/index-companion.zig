@@ -3,7 +3,7 @@
 // no length and may appear before or after the iterator.
 // Coverage: `for (it, 0..)`, `for (0.., it)`, discarded item with a live index,
 // nested loops each owning their own iterator state.
-const check = @import("lib/check.zig").check;
+const assert = @import("lib/assert.zig").assert;
 
 const Counter = struct {
     end: u32,
@@ -26,13 +26,13 @@ pub fn main() void {
     for (makeCounter(4), 0..) |value, index| {
         weighted += value * 10 + @as(u32, @intCast(index));
     }
-    check(weighted == (0 * 10 + 0) + (1 * 10 + 1) + (2 * 10 + 2) + (3 * 10 + 3), @src());
+    assert(weighted == (0 * 10 + 0) + (1 * 10 + 1) + (2 * 10 + 2) + (3 * 10 + 3), @src());
 
     var reversed: u32 = 0;
     for (0.., makeCounter(3)) |index, value| {
         reversed += value * 10 + @as(u32, @intCast(index));
     }
-    check(reversed == (0 * 10 + 0) + (1 * 10 + 1) + (2 * 10 + 2), @src());
+    assert(reversed == (0 * 10 + 0) + (1 * 10 + 1) + (2 * 10 + 2), @src());
 
     var last_index: usize = 0;
     var item_count: usize = 0;
@@ -40,8 +40,8 @@ pub fn main() void {
         last_index = index;
         item_count += 1;
     }
-    check(item_count == 5, @src());
-    check(last_index == 4, @src());
+    assert(item_count == 5, @src());
+    assert(last_index == 4, @src());
 
     var nested: u32 = 0;
     for (makeCounter(2), 0..) |outer, outer_index| {
@@ -49,6 +49,6 @@ pub fn main() void {
             nested += outer * 100 + @as(u32, @intCast(outer_index)) * 10 + inner + @as(u32, @intCast(inner_index));
         }
     }
-    check(nested == (0 * 100 + 0 * 10 + 0 + 0) + (0 * 100 + 0 * 10 + 1 + 1) + (0 * 100 + 0 * 10 + 2 + 2) +
+    assert(nested == (0 * 100 + 0 * 10 + 0 + 0) + (0 * 100 + 0 * 10 + 1 + 1) + (0 * 100 + 0 * 10 + 2 + 2) +
         (1 * 100 + 1 * 10 + 0 + 0) + (1 * 100 + 1 * 10 + 1 + 1) + (1 * 100 + 1 * 10 + 2 + 2), @src());
 }

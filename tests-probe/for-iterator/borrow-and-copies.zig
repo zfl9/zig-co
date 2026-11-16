@@ -3,7 +3,7 @@
 // for the next loop; `for (p)` borrows through a pointer operand; a `const`
 // local, a function parameter, a capture, a field, and an array element are read
 // as owned copies and never advance the storage they came from.
-const check = @import("lib/check.zig").check;
+const assert = @import("lib/assert.zig").assert;
 
 const Counter = struct {
     end: u32,
@@ -41,39 +41,39 @@ pub fn main() void {
     for (&it) |value| {
         if (value == 1) break;
     }
-    check(it.at == 2, @src());
+    assert(it.at == 2, @src());
 
     var rest: u32 = 0;
     for (&it) |value| rest += value;
-    check(rest == 2 + 3, @src());
-    check(it.at == 4, @src());
+    assert(rest == 2 + 3, @src());
+    assert(it.at == 4, @src());
 
     var pointed = Counter{ .end = 3 };
     const pointer = &pointed;
     var pointer_sum: u32 = 0;
     for (pointer) |value| pointer_sum += value;
-    check(pointer_sum == 0 + 1 + 2, @src());
-    check(pointed.at == 3, @src());
+    assert(pointer_sum == 0 + 1 + 2, @src());
+    assert(pointed.at == 3, @src());
 
     const const_it = Counter{ .end = 3 };
     var copy_sum: u32 = 0;
     for (const_it) |value| copy_sum += value;
-    check(copy_sum == 0 + 1 + 2, @src());
-    check(const_it.at == 0, @src());
+    assert(copy_sum == 0 + 1 + 2, @src());
+    assert(const_it.at == 0, @src());
 
     const holder = FieldHolder{ .it = .{ .end = 2 } };
     var field_sum: u32 = 0;
     for (holder.it) |value| field_sum += value;
-    check(field_sum == 0 + 1, @src());
-    check(holder.it.at == 0, @src());
+    assert(field_sum == 0 + 1, @src());
+    assert(holder.it.at == 0, @src());
 
     const items = [_]Counter{ .{ .end = 3 }, .{ .end = 1 } };
     var elem_sum: u32 = 0;
     for (items[0]) |value| elem_sum += value;
-    check(elem_sum == 0 + 1 + 2, @src());
-    check(items[0].at == 0, @src());
+    assert(elem_sum == 0 + 1 + 2, @src());
+    assert(items[0].at == 0, @src());
 
-    check(consume(.{ .end = 4 }) == 0 + 1 + 2 + 3, @src());
-    check(captureCopy(.{ .end = 2 }) == 0 + 1, @src());
-    check(captureCopy(null) == 0, @src());
+    assert(consume(.{ .end = 4 }) == 0 + 1 + 2 + 3, @src());
+    assert(captureCopy(.{ .end = 2 }) == 0 + 1, @src());
+    assert(captureCopy(null) == 0, @src());
 }

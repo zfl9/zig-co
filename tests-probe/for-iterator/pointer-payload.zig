@@ -3,7 +3,7 @@
 // rejected (see the reject corpus) because an iterator yields values, not
 // stable element storage.
 // Coverage: `?*T` mutation through `|x|`; `?*const T` read through `|x|`.
-const check = @import("lib/check.zig").check;
+const assert = @import("lib/assert.zig").assert;
 
 const MutablePointers = struct {
     data: [3]u32 = .{ 1, 2, 3 },
@@ -38,12 +38,12 @@ pub fn main() void {
         pointer.* *= 2;
         doubled += pointer.*;
     }
-    check(doubled == 2 + 4 + 6, @src());
-    check(mutable.data[0] == 2 and mutable.data[2] == 6, @src());
+    assert(doubled == 2 + 4 + 6, @src());
+    assert(mutable.data[0] == 2 and mutable.data[2] == 6, @src());
 
     var cursor: u32 = 0;
     const pointers = ConstPointers{ .cursor = &cursor };
     var const_total: u32 = 0;
     for (&pointers) |pointer| const_total += pointer.*;
-    check(const_total == 7 + 8, @src());
+    assert(const_total == 7 + 8, @src());
 }

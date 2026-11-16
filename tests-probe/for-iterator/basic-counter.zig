@@ -3,7 +3,7 @@
 // per iteration plus once for the terminating null.
 // Coverage: temporary operand, call count N+1, `|_|` still advances, empty
 // iterator plus `else`, `break` skips `else` and does not call `next` again.
-const check = @import("lib/check.zig").check;
+const assert = @import("lib/assert.zig").assert;
 
 var calls: u32 = 0;
 
@@ -29,20 +29,20 @@ fn makeCounter(end: u32) Counter {
 pub fn main() void {
     var sum: u32 = 0;
     for (makeCounter(5)) |value| sum += value;
-    check(sum == 0 + 1 + 2 + 3 + 4, @src());
-    check(calls == 6, @src());
+    assert(sum == 0 + 1 + 2 + 3 + 4, @src());
+    assert(calls == 6, @src());
 
     calls = 0;
     var discarded: u32 = 0;
     for (makeCounter(3)) |_| discarded += 1;
-    check(discarded == 3, @src());
-    check(calls == 4, @src());
+    assert(discarded == 3, @src());
+    assert(calls == 4, @src());
 
     calls = 0;
     var else_ran = false;
     for (makeCounter(0)) |_| {} else else_ran = true;
-    check(else_ran, @src());
-    check(calls == 1, @src());
+    assert(else_ran, @src());
+    assert(calls == 1, @src());
 
     calls = 0;
     var break_ran = false;
@@ -51,9 +51,9 @@ pub fn main() void {
         total += value;
         if (value == 2) break;
     } else break_ran = true;
-    check(total == 0 + 1 + 2, @src());
-    check(!break_ran, @src());
-    check(calls == 3, @src());
+    assert(total == 0 + 1 + 2, @src());
+    assert(!break_ran, @src());
+    assert(calls == 3, @src());
 
     calls = 0;
     var evens: u32 = 0;
@@ -61,6 +61,6 @@ pub fn main() void {
         if (value % 2 != 0) continue;
         evens += value;
     }
-    check(evens == 0 + 2 + 4, @src());
-    check(calls == 7, @src());
+    assert(evens == 0 + 2 + 4, @src());
+    assert(calls == 7, @src());
 }

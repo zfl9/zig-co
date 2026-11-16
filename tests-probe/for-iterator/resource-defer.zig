@@ -3,7 +3,7 @@
 // `break`, `return`, and error propagation alike.
 // Coverage: `deinit` runs exactly once on normal exhaustion, on `break`, and on
 // an early `return`; the loop itself never calls `deinit` or relies on `else`.
-const check = @import("lib/check.zig").check;
+const assert = @import("lib/assert.zig").assert;
 
 const ResourceIterator = struct {
     at: u32 = 0,
@@ -49,12 +49,12 @@ fn returnInside(deinit_calls: *u32) u32 {
 
 pub fn main() void {
     var deinit_calls: u32 = 0;
-    check(exhaust(&deinit_calls) == 0 + 1 + 2, @src());
-    check(deinit_calls == 1, @src());
+    assert(exhaust(&deinit_calls) == 0 + 1 + 2, @src());
+    assert(deinit_calls == 1, @src());
 
     stopEarly(&deinit_calls);
-    check(deinit_calls == 2, @src());
+    assert(deinit_calls == 2, @src());
 
-    check(returnInside(&deinit_calls) == 2, @src());
-    check(deinit_calls == 3, @src());
+    assert(returnInside(&deinit_calls) == 2, @src());
+    assert(deinit_calls == 3, @src());
 }
