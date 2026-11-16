@@ -348,8 +348,8 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
 4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，
    `alwaysAssert` 级别，失败走 `abortCompilation`。——**未实现**。现行机械保证是静态的：
-   `suspension-graph-arms` 门按 `TagSets.container` 与三张控制流清单核对
-   `buildSuspensionGraph` 的臂，边是否真的发射了由语料钉子覆盖。两者粒度不同（指令节点 vs
+   `suspension-graph-arms` 门核对 `buildSuspensionGraph` 的臂
+   （集合由上游 `Liveness.analyzeInst` 派生，不是门里手写的清单），边是否真的发射了由语料钉子覆盖。两者粒度不同（指令节点 vs
    `z_label` 基本块），这件事记在 `2026-11-11-cfg-infrastructure-review.md` §4.2。
 
 **落地状态：完成（第 4 条除外，见上）。** 拓扑直接从 `EmissionOrder` 记录的成员链派生（`first_of` / `next_in_body` /

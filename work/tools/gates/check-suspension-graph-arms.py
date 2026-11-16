@@ -12,29 +12,45 @@ classified as crossing a suspension it does not cross, and the resume reads stor
 destroyed. A missing edge is quiet in the same way, which is why the constructor's own comment points
 here instead of asking a reviewer to remember.
 
-So the gate counts the arms and refuses a set it was not written for. The expected tags come from the
-compiler's own tables where they exist (`TagSets.container`) and from three lists written here, each
-with its reason:
+The control-flow sets are derived from upstream, never written here. `Air/Liveness.zig`'s
+`analyzeInst` has to answer every tag, and its arms already state the three answers this gate needs:
 
-  * suspend tags -- the two the fork makes suspend, whose edge is the continuation;
-  * terminators -- control does not continue in this function;
-  * branch tags -- the three that name a non-child target (a join, a loop head, a switch head).
+  * `analyzeInstBlock`, `analyzeInstLoop`, `analyzeInstCondBr`, `analyzeInstSwitchBr` -- the tag owns
+    a child body and a join position, so it is a container;
+  * `analyzeInstBr`, `analyzeInstRepeat`, `analyzeInstSwitchDispatch` -- the tag names a non-child
+    target (a join, a loop head, a switch head);
+  * `analyzeFuncEnd` -- control does not continue in this function.
 
-Teaching a new container, suspend point, terminator or branch tag to the graph means editing this
-list too, which is the moment to decide which edge rule the new tag needs. An ordinary value
-instruction needs nothing: it appears in no list, so it is not expected.
+A helper this gate does not know is red instead of ignored: a new control-flow family has to be
+classified into one of the three here before upstream can use it, which is the moment the question
+"which edge rule does it need" gets asked. The per-arm value helpers (`analyzeOperands`) say the arm
+carries no control flow, and an arm whose body is exactly `unreachable` must name a tag the pass
+never hands to Liveness -- the fork's own `z_*` tags and the two `inferred_alloc` placeholders.
 
-The four lowered-try containers are excluded from the expected set on purpose: a lowered try is laid
-down as a flag/payload stand-in pair, and the constructor gives the pair its edges from
+Three equivalences then close the loop:
+
+  * the derived container set must equal `TagSets.container`, the table the emitter also walks, so a
+    tag added to one side only fails;
+  * the graph's outer `switch (tag)` must carry exactly
+    `(container - lowered try) + branch + terminator + {z_yield, z_call}` arms;
+  * every `Air.Inst.Tag` must appear in exactly one `analyzeInst` arm, and `TagSets.count` must equal
+    the number of tags upstream declares, so a stale count or a half-read table cannot go green.
+
+The four lowered-try containers are excluded from the graph's arm set on purpose: a lowered try is
+laid down as a flag/payload stand-in pair, and the constructor gives the pair its edges from
 `lowered_try_of` before the tag switch. The exclusion is checked the other way (each must still be a
-`TagSets.container` member), so a tag dropped from the table without being dropped here fails.
+`TagSets.container` member and a Liveness container), so a tag dropped from the table without being
+dropped here fails.
 
 Usage:
     python3 work/tools/gates/check-suspension-graph-arms.py [--file src/z_lowering.zig]
+                                                           [--liveness src/Air/Liveness.zig]
+                                                           [--air src/Air.zig]
 """
 
 import argparse
 import pathlib
+import re
 import sys
 
 sys.dont_write_bytecode = True
@@ -43,6 +59,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from air_facts import air_tag_docs  # noqa: E402 (sibling helper, located by its own marker)
 from expression_facts import Expressions  # noqa: E402
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
@@ -55,16 +72,40 @@ from zig_source_ast_client import (  # noqa: E402
 TAG_SETS = "TagSets"
 CONTAINER_LIST = "container"
 
-# The function whose switches spell the edge rules, and the subject both of its tag switches read.
+# The function whose switches spell the edge rules, the upstream function they are derived from, and
+# the subject both tag switches read.
 FUNCTION = "buildSuspensionGraph"
+LIVENESS_FUNCTION = "analyzeInst"
 CONDITION = "tag"
 
-SUSPEND_TAGS = {"z_yield", "z_call"}
-TERMINATOR_TAGS = {"ret", "ret_safe", "ret_load", "trap", "unreach"}
-BRANCH_TAGS = {"br", "repeat", "switch_dispatch"}
+# Upstream's own division of the control-flow tags. A helper reached from an `analyzeInst` arm but
+# absent here is red: the gate refuses to guess which edge a new family needs.
+EDGE_HELPERS = {
+    "analyzeInstBlock": "container",
+    "analyzeInstLoop": "container",
+    "analyzeInstCondBr": "container",
+    "analyzeInstSwitchBr": "container",
+    "analyzeInstBr": "branch",
+    "analyzeInstRepeat": "branch",
+    "analyzeInstSwitchDispatch": "branch",
+    "analyzeFuncEnd": "terminator",
+}
+
+# Upstream arms that read operands and lay no control flow down. Naming them keeps the "every arm
+# carries an answer" rule from having to treat a large value arm as an error.
+VALUE_HELPERS = frozenset({"analyzeOperands"})
+
+# Tags that reach Liveness as `unreachable`: the pass expands or lays them down itself, and the two
+# inferred-alloc placeholders never survive to the backend. Membership is by prefix, so a new fork tag
+# does not need this file edited to be admitted -- it needs the *pass* to keep it away from Liveness.
+UNREACHABLE_PREFIXES = ("inferred_alloc", "z_")
+
+# The two suspend points the fork makes the graph cut at. Upstream has no suspend tag, so this is the
+# one part of the expected set that cannot be derived.
+SUSPEND_TAGS = frozenset({"z_yield", "z_call"})
 
 # Containers the constructor handles before the tag switch, through the two `lowered_try_of` maps.
-LOWERED_TRY = {"try", "try_cold", "try_ptr", "try_ptr_cold"}
+LOWERED_TRY = frozenset({"try", "try_cold", "try_ptr", "try_ptr_cold"})
 
 
 def normalized(tag: str) -> str:
@@ -75,6 +116,39 @@ def normalized(tag: str) -> str:
     if tag.startswith('@"') and tag.endswith('"'):
         return tag[2:-1]
     return tag
+
+
+def one_function(record, name):
+    """Return the record of the one function with this name, or fail naming the count."""
+    functions = [function for function in record["functions"] if function["name"] == name]
+    if len(functions) != 1:
+        raise SourceAstError(f"{name}: expected one declaration, found {len(functions)}")
+    return functions[0]
+
+
+def tag_switches(record, source, function_name, require_condition):
+    """Return the function's outermost switches on `tag`, in source order.
+
+    A nested switch on the same identifier answers a different question (a body kind, a tracked
+    state); `parent` is what separates the dispatch from the arm's own switches. `analyzeInst`
+    dispatches on `inst_tags[@intFromEnum(inst)]`, not on a bare `tag`, so its caller asks for the
+    outermost switch and requires it to be the only one.
+    """
+    function = one_function(record, function_name)
+    switches = [
+        switch
+        for switch in record["switches"]
+        if switch["function"] == function["id"] and switch["parent"] is None
+    ]
+    if require_condition:
+        switches = [
+            switch
+            for switch in switches
+            if source.collapsed(switch["condition_span"]) == CONDITION
+        ]
+    if not switches:
+        raise SourceAstError(f"{function_name} has no top-level switch on `{CONDITION}`")
+    return switches
 
 
 def tag_list(record, source, name):
@@ -96,27 +170,92 @@ def tag_list(record, source, name):
     return {normalized(part) for part in expressions.parts(literals[0])}
 
 
-def graph_arms(record, source):
-    """Return the tags named by the constructors's `switch (tag)` arms.
+def tag_count(record, source):
+    """Return `TagSets.count`'s literal, the row count the pass asserts against upstream."""
+    container = find_container(record, TAG_SETS, kind="struct")
+    matches = [member for member in members_for_container(record, container) if member["name"] == "count"]
+    if len(matches) != 1:
+        raise SourceAstError(f"TagSets.count: expected one member declaration, found {len(matches)}")
+    text = source.collapsed(matches[0]["span"])
+    found = re.search(r"=([0-9]+);?$", text)
+    if found is None:
+        raise SourceAstError(f"TagSets.count is not an integer literal: {text!r}")
+    return int(found.group(1))
 
-    Only the switches that switch on the tag contribute: the function also branches on a container's
-    body kind, and those labels are the same tags but answer a different question. `else` is a case
-    label in the index and no tag anywhere.
+
+def liveness_edges(record, source, all_tags):
+    """Derive the control-flow families from `analyzeInst`'s arms.
+
+    Returns the three sets plus the tags the function answers with, so the caller can prove that
+    upstream classifies every tag exactly once.
     """
-    functions = [function for function in record["functions"] if function["name"] == FUNCTION]
-    if len(functions) != 1:
-        raise SourceAstError(f"{FUNCTION}: expected one declaration, found {len(functions)}")
-    switches = [
-        switch
-        for switch in record["switches"]
-        if switch["function"] == functions[0]["id"]
-        and source.collapsed(switch["condition_span"]) == CONDITION
-    ]
-    if not switches:
-        raise SourceAstError(f"{FUNCTION} has no switch on `{CONDITION}`")
+    expressions = Expressions(record, source)
+    groups = {"container": set(), "branch": set(), "terminator": set()}
+    answered = set()
+    for switch in tag_switches(record, source, LIVENESS_FUNCTION, require_condition=False):
+        for case in switch["cases"]:
+            tags = {normalized(label) for label in case["labels"]}
+            if not tags:
+                raise SourceAstError("an `analyzeInst` arm names no tag: the index lost a case label")
+            unknown_tags = tags - all_tags
+            if unknown_tags:
+                raise SourceAstError(
+                    "`analyzeInst` names tags upstream does not declare: %s"
+                    % ", ".join(sorted(unknown_tags))
+                )
+            calls = {expressions.text(fact["name"]) for fact in expressions.of_kind(case["target_span"], "call")}
+            helpers = {name for name in calls if name.startswith(("analyzeInst", "analyzeFunc"))}
+            unknown = sorted(helpers - set(EDGE_HELPERS) - VALUE_HELPERS)
+            if unknown:
+                raise SourceAstError(
+                    "`analyzeInst` reaches helper(s) this gate cannot classify: %s"
+                    "\n  teach EDGE_HELPERS which edge family each one names, or VALUE_HELPERS that"
+                    "\n  it carries no control flow" % ", ".join(unknown)
+                )
+            kinds = {EDGE_HELPERS[name] for name in helpers if name in EDGE_HELPERS}
+            if len(kinds) > 1:
+                raise SourceAstError(
+                    "one `analyzeInst` arm reaches two edge families (%s): %s"
+                    % (", ".join(sorted(kinds)), ", ".join(sorted(tags)))
+                )
+            if not kinds:
+                body = source.collapsed(case["target_span"])
+                if body == "unreachable":
+                    unanchored = sorted(
+                        tag for tag in tags if not tag.startswith(UNREACHABLE_PREFIXES)
+                    )
+                    if unanchored:
+                        raise SourceAstError(
+                            "`analyzeInst` calls these tags unreachable although the pass hands them"
+                            " over: %s" % ", ".join(unanchored)
+                        )
+                    answered |= tags
+                    continue
+                if not calls & VALUE_HELPERS:
+                    raise SourceAstError(
+                        "an `analyzeInst` arm neither reads operands nor names an edge family: %s"
+                        % ", ".join(sorted(tags))
+                    )
+            duplicates = answered & tags
+            if duplicates:
+                raise SourceAstError(
+                    "an `analyzeInst` tag is answered twice: %s" % ", ".join(sorted(duplicates))
+                )
+            answered |= tags
+            for kind in kinds:
+                groups[kind] |= tags
+    return groups["container"], groups["branch"], groups["terminator"], answered
+
+
+def graph_arms(record, source):
+    """Return the tags named by the constructor's outer `switch (tag)` arms.
+
+    Only the outermost switch contributes: the function also switches on a body's tag, and those
+    labels answer a different question. `else` is a case label in the index and no tag anywhere.
+    """
     return {
         normalized(label)
-        for switch in switches
+        for switch in tag_switches(record, source, FUNCTION, require_condition=True)
         for case in switch["cases"]
         for label in case["labels"]
         if normalized(label) != "else"
@@ -126,54 +265,80 @@ def graph_arms(record, source):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--file", type=pathlib.Path, default=REPO_ROOT / "src/z_lowering.zig")
+    parser.add_argument("--liveness", type=pathlib.Path, default=REPO_ROOT / "src/Air/Liveness.zig")
+    parser.add_argument("--air", type=pathlib.Path, default=REPO_ROOT / "src/Air.zig")
     args = parser.parse_args()
 
     try:
         record = load_file(args.file)
         source = SourceText(args.file, record)
+        all_tags = set(air_tag_docs(load_file(args.air)))
+        count = tag_count(record, source)
         containers = tag_list(record, source, CONTAINER_LIST)
         answered = graph_arms(record, source)
+        liveness = load_file(args.liveness)
+        declared, branch, terminator, liveness_answered = liveness_edges(
+            liveness, SourceText(args.liveness, liveness), all_tags
+        )
     except SourceAstError as error:
         print(f"FAIL: {error}")
+        return 1
+
+    if count != len(all_tags):
+        print(f"TagSets.count is {count}, upstream declares {len(all_tags)} tags")
+        print("the pass asserts this same number at comptime; one of the two sides is stale")
+        return 1
+    if liveness_answered != all_tags:
+        missing = sorted(all_tags - liveness_answered)
+        print("tags `analyzeInst` never answers: %s" % ", ".join(missing))
+        return 1
+    if containers != declared:
+        only_table = sorted(containers - declared)
+        only_liveness = sorted(declared - containers)
+        print("TagSets.container and upstream's container arms disagree: %d vs %d" % (len(containers), len(declared)))
+        if only_table:
+            print("  only in TagSets.container: %s" % ", ".join(only_table))
+        if only_liveness:
+            print("  only in upstream's container arms: %s" % ", ".join(only_liveness))
+        print("a container the graph does not know drops its whole body from the graph")
         return 1
     if not answered:
         print("no arm labels parsed out of the constructor: the check cannot answer")
         return 1
-
-    if LOWERED_TRY - containers:
-        print("a lowered-try container left TagSets.container: %s" % ", ".join(sorted(LOWERED_TRY - containers)))
-        print("the exclusion here assumes the table still names the tag")
+    if LOWERED_TRY - declared:
+        print("a lowered-try container left the container set: %s" % ", ".join(sorted(LOWERED_TRY - declared)))
+        print("the exclusion here assumes the tag is still a container on both sides")
         return 1
 
     groups = {
-        "container": containers - LOWERED_TRY,
+        "container": declared - LOWERED_TRY,
         "suspend": SUSPEND_TAGS,
-        "terminator": TERMINATOR_TAGS,
-        "branch": BRANCH_TAGS,
+        "terminator": terminator,
+        "branch": branch,
     }
-    classification = {}
+    expected = set()
     for kind, tags in groups.items():
-        for tag in tags:
-            if tag in classification:
-                print(f"{tag}: classified as both {classification[tag]} and {kind}")
-                print("a tag with two edge rules has one of them silently dropped by the switch")
-                return 1
-            classification[tag] = kind
+        overlap = expected & tags
+        if overlap:
+            print("%s: classified as more than one edge family" % ", ".join(sorted(overlap)))
+            print("a tag with two edge rules has one of them silently dropped by the switch")
+            return 1
+        expected |= tags
 
-    expected = set(classification)
     missing = sorted(expected - answered)
     if missing:
         print("control-flow tags with no edge arm: %s" % ", ".join(missing))
         for tag in missing:
-            print(f"  {tag}: {classification[tag]}")
+            family = next(kind for kind, tags in groups.items() if tag in tags)
+            print(f"  {tag}: {family}")
         print("the fallthrough arm would give this tag the next instruction as its only successor")
         return 1
 
     extra = sorted(answered - expected)
     if extra:
-        print("edge arms for tags no list classifies: %s" % ", ".join(extra))
+        print("edge arms for tags no derived set classifies: %s" % ", ".join(extra))
         print("an arm means the tag is a container, suspends, terminates, or branches -- say which")
-        print("in this check's lists, or drop the arm and let the tag fall through")
+        print("by teaching upstream's arm or this gate's EDGE_HELPERS, or drop the arm")
         return 1
 
     print(
@@ -185,6 +350,10 @@ def main() -> int:
             len(groups["terminator"]),
             len(groups["branch"]),
         )
+    )
+    print(
+        "derived from analyzeInst: %d tags, %d container, %d branch, %d terminator"
+        % (len(liveness_answered), len(declared), len(branch), len(terminator))
     )
     print("excluded before the switch (lowered try): %s" % " ".join(sorted(LOWERED_TRY)))
     return 0

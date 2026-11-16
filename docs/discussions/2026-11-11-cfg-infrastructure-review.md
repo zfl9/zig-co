@@ -309,17 +309,24 @@ emitter 的 tag 放置；`check-terminator-arms.py` 管 no-return 臂。没有�
 
 **已落地**：`work/tools/gates/check-suspension-graph-arms.py`（门名 `suspension-graph-arms`）。
 它不逐个枚举 `Air.Inst.Tag`：普通值指令本来就该 fallthrough，一一列出只会把“新 tag 要人看一眼”变成
-一次无判断的补名单。它要求的是**控制流 tag 全部被分类**——`TagSets.container`（去掉四个 lowered-try
-容器，它们的边由 `lowered_try_of` 在 switch 之前给出）加三张写在门里的清单（suspend 两个、
-terminator 五个、branch 三个）必须与 `switch (tag)` 的臂**恰好相等**，且四条清单两两不重叠。四个
-lowered-try 容器必须仍在 `TagSets.container` 里，所以“表里删掉、门里还留着”会红。
+一次无判断的补名单。它要求的是**控制流 tag 全部被分类**，而分类本身也从上游派生：
+`Liveness.analyzeInst` 的臂已经写明哪条指令拥有子 body（`analyzeInstBlock`／`analyzeInstLoop`／
+`analyzeInstCondBr`／`analyzeInstSwitchBr`）、哪条命名非子目标（`analyzeInstBr`／
+`analyzeInstRepeat`／`analyzeInstSwitchDispatch`）、哪条不在本函数继续（`analyzeFuncEnd`）。门不认识的
+`analyzeInst*` helper 直接红，所以新增一个控制流族必须先把“它要哪种边”回答了才能用。期望集 =
+（container − 四个 lowered-try）+ branch + terminator + 两个挂起点，与 `switch (tag)` 的臂恰好相等；
+四个 lowered-try 容器必须仍在 `TagSets.container` 里，且该表必须与上游的 container 集完全相同。
+`analyzeInst` 顶层 `unreachable` 的臂只接受 `inferred_alloc*` 与 `z_*`（按前缀推导）；每个 tag 必须
+正好被一条臂回答，`TagSets.count` 必须等于上游声明的 tag 数。挂起点两个是唯一无法从上游推出的部分。
 
 设计稿里“比较派生边集与 emitted body 的 block successor 关系”那半条**没有做**：两者粒度不同
 （指令节点 vs `z_label` 分出的基本块），见 §4.2。静态分类加语料钉子是目前能给出的机械保证。
 
-牙（实测三条）：删掉 `.repeat` 臂 ⇒ `control-flow tags with no edge arm: repeat`；给
-`TagSets.container` 加一个没有臂的 tag ⇒ 同一个报法；给某条臂添一个没人分类的 tag（`.br, .slice`）
-⇒ `edge arms for tags no list classifies: slice`。
+牙（实测五条，均在 `sweep-gate-teeth.sh`）：图臂多一个没人分类的 tag（`.slice`）⇒
+`edge arms for tags no derived set classifies: slice`；删掉 terminator 臂 ⇒
+`control-flow tags with no edge arm: trap, unreach`；给 `analyzeInst` 的 `.br` 臂添 `.breakpoint` ⇒
+`answered twice: breakpoint`；某臂调一个门不认识的 helper ⇒ `cannot classify: analyzeInstFence`；
+从 `TagSets.container` 删一个成员 ⇒ `TagSets.container and upstream`。
 
 ### 4.2 设计记录声称的“边集同构断言”没有落地
 

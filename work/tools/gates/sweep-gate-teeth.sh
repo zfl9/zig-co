@@ -739,5 +739,114 @@ else
     fail=$((fail + 1))
 fi
 
+# 34. suspension-graph arms: an edge arm the derived control-flow sets do not name. `.slice` is an
+# ordinary value instruction upstream answers with `analyzeOperands`, so an arm for it means the
+# graph decided a tag branches without saying which edge rule it follows. The sentence has to name
+# the tag: the failure is one arm among sixteen, not "the table is wrong".
+prepare graph_arm_extra
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/graph_arm_extra/z_lowering.zig"
+python3 - "$T/graph_arm_extra/z_lowering.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "            .ret, .ret_safe, .ret_load, .trap, .unreach => {},"
+assert t.count(old) == 1
+p.write_text(t.replace(old, "            .ret, .ret_safe, .ret_load, .trap, .unreach, .slice => {},", 1))
+PY
+expect_red graph_arm_extra 'edge arms for tags no derived set classifies: slice' \
+    python3 "$TOOLS/check-suspension-graph-arms.py" --file "$T/graph_arm_extra/z_lowering.zig"
+
+# 34b. suspension-graph arms: a control-flow tag the graph does not answer. Dropping the terminator
+# pair keeps the switch total -- `else` still falls through -- so nothing but the derived set can tell
+# that a terminator now claims a successor.
+prepare graph_arm_missing
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/graph_arm_missing/z_lowering.zig"
+python3 - "$T/graph_arm_missing/z_lowering.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "            .ret, .ret_safe, .ret_load, .trap, .unreach => {},"
+assert t.count(old) == 1
+p.write_text(t.replace(old, "            .ret, .ret_safe, .ret_load => {},", 1))
+PY
+expect_red graph_arm_missing 'control-flow tags with no edge arm: trap, unreach' \
+    python3 "$TOOLS/check-suspension-graph-arms.py" --file "$T/graph_arm_missing/z_lowering.zig"
+
+# 34c. suspension-graph arms: a tag answered by two `analyzeInst` arms. Zig rejects overlapping
+# switch labels, but the gate reads the parse tree, so the second label is visible before anything
+# compiles: the tag would get two edge rules and one of them would be dropped in silence.
+prepare graph_arm_dup
+cp "$PROJ_ROOT/src/Air/Liveness.zig" "$T/graph_arm_dup/Liveness.zig"
+python3 - "$T/graph_arm_dup/Liveness.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "        .br => return analyzeInstBr(a, pass, data, inst),"
+assert t.count(old) == 1
+p.write_text(t.replace(old, "        .br, .breakpoint => return analyzeInstBr(a, pass, data, inst),", 1))
+PY
+expect_red graph_arm_dup 'answered twice: breakpoint' \
+    python3 "$TOOLS/check-suspension-graph-arms.py" --liveness "$T/graph_arm_dup/Liveness.zig"
+
+# 34d. suspension-graph arms: an `analyzeInst` helper the gate cannot classify. A new control-flow
+# family reaches Liveness through a new helper; ignoring it would leave the family unclassified while
+# the gate stayed green on the families it already knew.
+prepare graph_arm_helper
+cp "$PROJ_ROOT/src/Air/Liveness.zig" "$T/graph_arm_helper/Liveness.zig"
+python3 - "$T/graph_arm_helper/Liveness.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "            const extra = a.air.extraData(Air.Bin, pl_op.payload).data;\n            return analyzeOperands(a, pass, data, inst, .{ pl_op.operand, extra.lhs, extra.rhs });\n        },\n        .shuffle_one => {"
+assert t.count(old) == 1
+new = old.replace("analyzeOperands(a, pass, data, inst, .{ pl_op.operand, extra.lhs, extra.rhs })",
+                  "analyzeInstFence(a, pass, data, inst)")
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red graph_arm_helper 'cannot classify: analyzeInstFence' \
+    python3 "$TOOLS/check-suspension-graph-arms.py" --liveness "$T/graph_arm_helper/Liveness.zig"
+
+# 34e. suspension-graph arms: `TagSets.container` drifting from upstream's container arms. The table
+# is the emitter's own list; a container only it knows drops a body from the graph, and a container
+# only Liveness knows is laid down as if it had no body.
+prepare graph_arm_table
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/graph_arm_table/z_lowering.zig"
+python3 - "$T/graph_arm_table/z_lowering.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "        .switch_br, .loop_switch_br, .dbg_inline_block,"
+assert t.count(old) == 1
+p.write_text(t.replace(old, "        .switch_br, .loop_switch_br,", 1))
+PY
+expect_red graph_arm_table 'TagSets.container and upstream' \
+    python3 "$TOOLS/check-suspension-graph-arms.py" --file "$T/graph_arm_table/z_lowering.zig"
+
+# 35. role coverage: a classified tag removed from `useRole`. The walker still covers it, and the
+# fallthrough answers `.escape` -- a silent promotion of every local whose address reaches the tag,
+# which no case's verdict can see. The report has to name the tag and the allowlist it belongs in.
+prepare role_missing
+cp "$PROJ_ROOT/src/z_lowering.zig" "$T/role_missing/z_lowering.zig"
+python3 - "$T/role_missing/z_lowering.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "            .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,"
+assert t.count(old) == 1
+p.write_text(t.replace(old, "            .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,", 1))
+PY
+expect_red role_missing 'no role and no allowlist line: is_null_ptr' \
+    python3 "$TOOLS/check-role-coverage.py" --file "$T/role_missing/z_lowering.zig"
+
+# 35b. role coverage: an allowlist line whose gap closed. The tag is classified again, so the line
+# reads as a live decision that no longer decides anything -- the ratchet only shrinks.
+prepare role_stale
+cp "$TOOLS/role-coverage-allowlist.txt" "$T/role_stale/allowlist.txt"
+printf 'is_null_ptr # value\n' >>"$T/role_stale/allowlist.txt"
+expect_red role_stale 'allowlisted tags with no remaining gap: is_null_ptr' \
+    python3 "$TOOLS/check-role-coverage.py" --allowlist "$T/role_stale/allowlist.txt"
+
+# 35c. role coverage: a line with a reason outside the vocabulary. The vocabulary is what keeps an
+# entry from becoming a shrug, so an unknown word is an error rather than an inert comment.
+prepare role_reason
+cp "$TOOLS/role-coverage-allowlist.txt" "$T/role_reason/allowlist.txt"
+printf 'add # shrug\n' >>"$T/role_reason/allowlist.txt"
+expect_red role_reason "not one of" \
+    python3 "$TOOLS/check-role-coverage.py" --allowlist "$T/role_reason/allowlist.txt"
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

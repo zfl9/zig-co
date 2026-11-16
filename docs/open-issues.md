@@ -109,82 +109,6 @@
 **回归钉**：`walk`、`borrows`、`view-liveness`、`log-schema`、`failure-origins` 全绿；
 `SuspendCrossingFixture` 的图仍与生产 builder 同形。
 
-### `LocalAddress.useRole` 与 `Flow.classify` 的 tag 覆盖没有门看住新增
-
-**症状**：`OperandWalker.visit` 的 arm 覆盖 216/221 个 `Air.Inst.Tag`（`source-ast` 读数，
-2026-11-15）；`useRole` 列了其中 98 个，`Flow.classify` 45 个。现有与 tag 集合相关的门都不看这两份
-列表：`walk` 比的是 `visit`／`visitExtra` 与上游 `Liveness.analyzeInst`，`tag-placement` 比的是
-`emitBody` 与 `TagSets`。给 `visit` 加一个携带 Ref 操作数的新 tag 而忘了 `useRole`，那个 tag 落到
-`else => .escape`，没有门会红。
-
-**机理**：`else => .escape` 是 `maintenance.md` §1.1 认可的安全方向，所以那个 miss 不错码，只把那类
-use 降级为逃逸，让本可留在栈上的局部进帧。行为测试看不见它（值仍然对），只有帧字节看得见；帧字节
-没有逐 tag 的钉子，所以漂移既不红也不响。
-
-**修法**：新增门（名字按现有风格，例如 `role-coverage`），判据是“新增可见”而非强制分类：从
-`source-ast` 的 switch case 取三份 tag 集，把 `visit` 覆盖而 `useRole`／`classify` 都没覆盖的 tag 与
-一份评审过的 allowlist 对账，每项写理由（站点相关的由 `Flow.classify` 按 site 回答、从不命名局部
-地址、有意交给 fail-closed）。新 tag 因此以“未分类条目”的形式出现，要么分类，要么进 allowlist，不会
-静默降级。只做 `useRole ⊆ visit` 没有意义：`visit` 的 `else` 是 `.ok = false`（拒绝该函数），漏一个
-tag 会响；而它覆盖 216/221，子集关系几乎自动成立。allowlist 与 `guard-coverage-allowlist.txt`
-同形；首次落地时把当日的差额作为基线，基线只缩不增（与 `spec-refs` 的 allowlist 同规矩）。登记与
-其它门一致：`work/tools/gates/` 一个文件、`work/gates.sh` 一行 `gate`、`sweep-gate-teeth.sh` 一条
-会红的用例。
-
-**验收**：`./work/gates.sh` 全绿；把 `useRole` 的一个已分类 tag 删掉（不加入 allowlist）后红，且报出
-该 tag 名；allowlist 里列了但没有对应 miss 的条目也应红（与 `guard` 门的双向对账同形）。
-
-**回归钉**：`--list` 出现新门；该门与 `walk` 一样走 `source-ast` 桥，不新增 cache 组。
-
-### 挂起图的 tag→边门只覆盖手写清单，上游新增控制流 tag 仍会静默 fallthrough
-
-**症状**：`work/tools/gates/check-suspension-graph-arms.py` 目前把 `TagSets.container` 与三张手写清单
-（`SUSPEND_TAGS`、`TERMINATOR_TAGS`、`BRANCH_TAGS`）当作控制流全集。它只能看住“清单与
-`buildSuspensionGraph` 的臂是否漂移”：上游新增一个控制流 tag、但没有被加进任何清单时，该 tag 不在
-期望集合里，`buildSuspensionGraph` 的 `else => fallThrough` 仍会静默给它一条“下一节点”的单后继边，
-门保持绿色。`TagSets.count` 的编译期计数会逼人看见新 tag，却不会逼人回答它需要哪种边。
-
-**机理**：少一条边时，`can_reach_suspend` 与 `cut_rows` 都会少走一条路径，`classifySuspendCrossing`
-可能回答 `.none`，值留在栈上，resume 后读到旧存储。这个过程没有编译错误；由于错的是“根本没有
-生成 load”，发射后的 `checkEmittedBody` 也看不见它。
-
-**修法**：把控制流清单从手写列表改成**由上游 `Air/Liveness.zig` 的 `analyzeInst` 派生**。
-`analyzeInst` 必须覆盖所有会改变控制流的 tag，它的边helper 已经是一份现成的总表：
-
-- `analyzeInstBlock`／`analyzeInstLoop`／`analyzeInstCondBr`／`analyzeInstSwitchBr` → container；
-- `analyzeInstBr`／`analyzeInstRepeat`／`analyzeInstSwitchDispatch` → branch；
-- `analyzeFuncEnd` → terminator。
-
-门按以下步骤读源码（全部走 `source-ast`，不用行窗口）：
-
-1. 用 `air_tag_docs(src/Air.zig)` 读全部 `Air.Inst.Tag`；
-2. 读 `Air/Liveness.zig` 的 `analyzeInst` 大 switch，逐臂找上述 helper 调用；遇到未知的
-   `analyzeInst*`／`analyzeFunc*` helper 直接红，要求补 `EDGE_HELPERS` 的分类；
-3. 读 `buildSuspensionGraph` 的边臂，只取**外层**那个 `switch (tag)`；内层 `BodyKind` switch 不再并入；
-4. `TagSets.container` 必须与 Liveness 推出的 container 集合完全相等（含四个 lowered try）；
-5. 期望臂 = `(container - LOWERED_TRY) ∪ branch ∪ terminator ∪ {z_yield, z_call}`，与实际臂精确对账；
-6. 可选加固：`analyzeInst` 顶层精确为 `unreachable` 的 tag 必须落在已知集合（`inferred_alloc*` 与七个
-   `z_*`），防止新控制流 tag 被塞进 `unreachable`。
-
-**不保留 `MIN_TAGS` 阈值。** 解析不到 `Air.zig`、`TagSets.count` 或必需 switch 时直接失败；解析成功
-时要求 `len(all_tags) == TagSets.count`。`TagSets.count` 已经被源码里的 `@typeInfo(Air.Inst.Tag)`
-断言钉住，所以“半张表也绿”的下限没有存在理由。
-
-只读原型已对当前树验证（2026-11-16）：221 个 tag；Liveness 派生 container 10、branch 3、terminator 5，加两个 fork
-suspend 后减去四个 lowered try，正好等于 `buildSuspensionGraph` 的 16 条臂，missing/extra 都是 0，
-也没有未知 helper。
-
-**验收**：`./work/gates.sh --only suspension-graph-arms` 绿；`sweep-gate-teeth.sh` 至少加四条会红的用例：
-
-- 在 Liveness 的 `.br` 臂加入 `.breakpoint`，门报 `control-flow tag ... no edge arm`；
-- 在图的 `.repeat` 臂加入 `.slice`，门报 `edge arm ... not control flow`；
-- 在 Liveness 某臂调用未知的 `analyzeInstFence(...)`，门报未知 helper；
-- 把 `.repeat` 从 Liveness 的 `analyzeInstRepeat` 臂移走，门报缺臂。
-
-**回归钉**：`suspension-graph-arms`、`walk`、`body-containers`、`tag-placement`、`source-ast`；门只读源码，
-不需要语料，收口跑 `./work/gates.sh`。同步更新门 docstring、`docs/maintenance.md` §1.2.8 与
-`docs/discussions/2026-11-11-cfg-infrastructure-review.md` §4.1 的“手写清单”措辞。
-
 ### `z_lowering.zig` 的失败运输错位：能返回 `Failure` 的步骤在 panic
 
 **症状**：同一个事实在两处走了不同通道：一处返回已分类的 `Failure`，另一处 `abortCompilation`。
@@ -304,7 +228,7 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 本指纹上的读数（2026-11-16）：`./work/build.sh` **BUILD OK**（增量 3m36s）；
 全量 `./work/run-tests.sh` **700/700 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`）；
 `./work/run-reject.sh` **100/100 REJECT**；`./work/run-unit.sh z_lowering` **41/41**；
-`./work/gates.sh` **pass=43 red=0 skip=0 (total=43)**。
+`./work/gates.sh` **pass=44 red=0 skip=0 (total=44)**。
 十六例 store-delivery 钉子（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
 `global-field`／`param-target`／`param-target-loop`／`derived-field`／`derived-param-cast`／
 `derived-param-field`（**`direct=2`**，两个 zfn）／`derived-index`（**`direct=1`**）／

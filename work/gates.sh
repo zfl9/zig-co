@@ -396,10 +396,22 @@ gate body-containers python3 "$G/check-body-container-lockstep.py"
 # every other tag fall through to the next node. The default is right for an arithmetic instruction
 # and wrong for anything control flow -- a container that falls through drops its body from the graph,
 # a suspend point that falls through loses the cut the criterion is about, a terminator that falls
-# through keeps dead code reachable -- and none of the three fails to compile. The gate counts the
-# arms against `TagSets.container` plus the suspend, terminator and branch lists it holds
+# through keeps dead code reachable -- and none of the three fails to compile. The gate derives the
+# four families from upstream itself: `Liveness.analyzeInst`'s arms already say which instruction owns
+# a body, which names a non-child target and which does not continue, and an `analyzeInst` helper the
+# gate does not know is red instead of ignored. The derived container set must equal
+# `TagSets.container`, every tag must appear in exactly one arm, and the graph's arms must be exactly
+# (container - lowered try) + branch + terminator + the two suspend tags
 # (work/tools/gates/check-suspension-graph-arms.py).
 gate suspension-graph-arms python3 "$G/check-suspension-graph-arms.py"
+# Role coverage: the operand walk and the two local-address tables answer different questions about
+# the same tag set. `OperandWalker.visit` is kept in step with upstream by the `walk` gate, but a tag
+# present there and absent from `useRole`/`Flow.classify` falls through to `.escape`: the local is
+# promoted into the frame, the program still passes, and nothing moves except a placement count nobody
+# diffs per tag. The gate reconciles the gap with `role-coverage-allowlist.txt` in both directions, so
+# a new tag is red until it is taught a role or listed with a reason, and a line whose gap closed is
+# red until it leaves (work/tools/gates/check-role-coverage.py).
+gate role-coverage python3 "$G/check-role-coverage.py"
 # Tag placement: `emitBody`'s arms and the tag tables above it, both ways. Every tag the pass says it
 # will not keep in a register must be answered by an arm; and every arm must have a reason -- the tag
 # is a container, is not a register value, or the decision is per instruction and is recorded in the

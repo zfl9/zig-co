@@ -1,0 +1,149 @@
+# Tags `OperandWalker.visit` covers while neither `LocalAddress.useRole` nor `Flow.classify`
+# names them, one per line, as "<tag> # <reason>".
+#
+# Each entry is a decision, not a debt: the tag falls through `useRole`'s `else => .escape`, so a
+# tracked local whose address reaches it is promoted into the frame. That answer is safe -- it costs
+# frame bytes, never a wrong load -- and `check-role-coverage.py` is what keeps it from being the
+# silent default for a tag nobody looked at. A new upstream tag is red here until it is either
+# taught a role or listed below with a reason.
+#
+# Reasons, and what each one claims:
+#   value     the tag's references are values; an address is a pointer and this tag does not take one
+#   no-ref    the payload holds a type, a body index, a nav index or nothing -- no value reference
+#   flow      a container, branch or terminator: its references are bodies, labels and conditions
+#   fork-tag  a z-dialect tag the pass expands or lays down itself
+#   escape    an address can appear, and the fail-closed escape is the intended verdict
+#
+# Baseline: the gap as of 2026-11-16, 119 of the 217 tags `visit` covers (221 upstream tags; the four
+# wasm/work-group builtins are outside `visit`). The baseline only shrinks: an entry taught a role, or
+# a tag dropped from `visit`, must lose its line in the same change.
+
+# --- value
+abs # value
+add # value
+add_optimized # value
+add_safe # value
+add_sat # value
+add_with_overflow # value
+add_wrap # value
+bit_and # value
+bit_or # value
+bit_reverse # value
+bool_and # value
+bool_or # value
+byte_swap # value
+ceil # value
+clz # value
+cmp_lt_errors_len # value
+cos # value
+ctz # value
+div_exact # value
+div_exact_optimized # value
+div_float # value
+div_float_optimized # value
+div_floor # value
+div_floor_optimized # value
+div_trunc # value
+div_trunc_optimized # value
+error_name # value
+error_set_has_value # value
+exp # value
+exp2 # value
+float_from_int # value
+floor # value
+fpext # value
+fptrunc # value
+int_from_float # value
+int_from_float_optimized # value
+int_from_float_optimized_safe # value
+int_from_float_safe # value
+intcast # value
+intcast_safe # value
+is_named_enum_value # value
+log # value
+log10 # value
+log2 # value
+max # value
+min # value
+mod # value
+mod_optimized # value
+mul # value
+mul_add # value
+mul_optimized # value
+mul_safe # value
+mul_sat # value
+mul_with_overflow # value
+mul_wrap # value
+neg # value
+neg_optimized # value
+not # value
+popcount # value
+reduce # value
+reduce_optimized # value
+rem # value
+rem_optimized # value
+round # value
+shl # value
+shl_exact # value
+shl_sat # value
+shl_with_overflow # value
+shr # value
+shr_exact # value
+shuffle_one # value
+shuffle_two # value
+sin # value
+splat # value
+sqrt # value
+sub # value
+sub_optimized # value
+sub_safe # value
+sub_sat # value
+sub_with_overflow # value
+sub_wrap # value
+tag_name # value
+tan # value
+trunc # value
+trunc_float # value
+wasm_memory_grow # value
+xor # value
+
+# --- no-ref
+alloc # no-ref
+arg # no-ref
+breakpoint # no-ref
+c_va_start # no-ref
+dbg_empty_stmt # no-ref
+dbg_stmt # no-ref
+err_return_trace # no-ref
+frame_addr # no-ref
+inferred_alloc # no-ref
+inferred_alloc_comptime # no-ref
+ret_addr # no-ref
+ret_ptr # no-ref
+runtime_nav_ptr # no-ref
+save_err_return_trace_index # no-ref
+
+# --- flow
+block # flow
+cond_br # flow
+dbg_inline_block # flow
+loop # flow
+repeat # flow
+trap # flow
+try # flow
+try_cold # flow
+unreach # flow
+
+# --- fork-tag
+z_br # fork-tag
+z_cond_br # fork-tag
+z_label # fork-tag
+z_task # fork-tag
+z_yield # fork-tag
+
+# --- escape
+c_va_arg # escape
+c_va_copy # escape
+c_va_end # escape
+set_err_return_trace # escape
+
