@@ -293,6 +293,9 @@ for (items[i]) |item| { ... } // v1 允许 copy；若 next 是 *Self，指南要
 的存放值写 `&` 只改变读取位置，不保证推进。如果后续要把诊断扩展到这些形状，需要 Sema 侧的
 可变性判据，不能只靠 AST 节点名。
 
+复制诊断只认裸标识符和 `expr.*`：`it.?`、`@as(It, it)`、`if`/`switch` 产出的迭代器值都按
+owned copy 处理，不触发诊断。v1 不把判定扩展到表达式，因为那同样需要类型与存储身份信息。
+
 #### 3.3.3 多次借用与 `break` 后续
 
 显式借用允许共享同一个对象：
@@ -893,7 +896,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | `src/Sema.zig` | 三个 handler；`for_loop_states` 状态表（`sema.code` 每次切换时换栈）；`allocLocal`；`optionalPayloadValue`；`zirForLen` 调整 |
 | `src/print_zir.zig` | 三个 tag 的打印 |
 | `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable note 的 iterator 措辞与 receiver 说明 |
-| `tests-probe/for-iterator/`、`tests-probe/for-iterator-reject/` | 正例 14 例、反例 18 例 |
+| `tests-probe/for-iterator/`、`tests-probe/for-iterator-reject/` | 正例 17 例、反例 18 例 |
 | `work/suites/run-for-iterator{,-reject}.sh`、`work/run.sh`、`work/tools/gates/check-work-tree-hygiene.sh` | 嵌套语料目录的 suite 名推导与入口 |
 | `work/tools/lib/dir.sh` | run 目录裁剪锚定 stamp，避免前缀 suite 互相删除 |
 | `docs/fork-divergence.md` §2A、`docs/port-checklist.md` | 非 z 语言面差异与上游合并口径 |
@@ -993,7 +996,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 ## 6. 测试计划
 
-> 落地语料索引：§6.1 对应 `tests-probe/for-iterator/`（14 例），§6.2 对应
+> 落地语料索引：§6.1 对应 `tests-probe/for-iterator/`（17 例），§6.2 对应
 > `tests-probe/for-iterator-reject/`（18 例）；入口与门禁见 §6.3。每个文件的头部写明覆盖点。
 
 ### 6.1 正例
@@ -1012,6 +1015,9 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - comptime：临时表达式直接 `for`；普通 fn 在 comptime 调用，内部 `var it` + `for (&it)`。
 - comptime-only 的迭代器对象（临时值与 `for (&it)` 命名局部）、`?comptime_int` payload、
   `?type` payload、`Self`/`*const Self` 接收者；runtime block 仍拒绝同样的声明。
+- 可变字段、数组元素、全局中的值迭代器按 owned copy 处理；同一元素用 `&` 显式借用时推进存储。
+- 同一泛型函数体的 `u8`/`u64` 实例分别拥有独立循环状态；一个实例在 comptime 求值。
+- `??u32` 的 inner null 是 payload 而非终止；`?noreturn` 只能以 null 终止。
 - `*const Self` 迭代器 + `for (&const_it)`。
 - `Self` 接收者的 repeat/无限迭代器：`for (Repeat{...})` + `break`，验证 `next` 调用次数。
 - `Self` 接收者的外部游标：`struct { cursor: *usize }`，`next(Self)` 推进外部状态并最终返回 null。
@@ -1047,7 +1053,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 ### 6.3 模式与门禁
 
 - Debug、ReleaseSafe、ReleaseFast 三档跑新增用例；ReleaseFast 下确认没有依赖 safety check
-  的终止行为。正例的值断言统一走 `tests-probe/for-iterator/lib/check.zig` 的
+  的终止行为。正例的值断言统一走 `tests-probe/for-iterator/lib/assert.zig` 的
   `std.debug.panic`（带 `@src()`）：`std.debug.assert` 在 ReleaseFast 下是 `unreachable`，
   会被优化掉，不能用来证明三档读数一致。
 - 语料与入口（用户裁定 2026-11-16：本特性与 z 方言无关，不并入 z 语料）：
@@ -1142,10 +1148,10 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | 项 | 读数（2026-11-16，最终 stage3） |
 |---|---|
 | ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
-| 正例语料 | `tests-probe/for-iterator/` 14 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
-| 侧套件断言 | `tests-probe/for-iterator/lib/check.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
+| 正例语料 | `tests-probe/for-iterator/` 17 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
+| 侧套件断言 | `tests-probe/for-iterator/lib/assert.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
 | 反例语料 | `tests-probe/for-iterator-reject/` 18 例；三档 REJECT |
-| z 语料定向 | 名字含 `for` 的 9 例 + `control-`/`splititerator`/`tokenize` 14 例 PASS（Debug） |
+| z 语料定向 | 名字含 `for` 的 10 例（含 `for-iterator-zfn-suspend`）+ `control-`/`splititerator`/`tokenize` 14 例 PASS（Debug） |
 | z 反例 | 100/100 REJECT（Debug） |
 | 编译器单测 | 90/90 |
 | 结构门 | 43/43 pass |
@@ -1165,6 +1171,9 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - 语料放在 `tests-probe/for-iterator{,-reject}/`，入口
   `work/suites/run-for-iterator{,-reject}.sh`；不登记 `docs/z-guide.md`/`docs/z-spec.md`
   （用户裁定 2026-11-16：本特性与 z 方言无关）。
+- zfn 内的普通 `next`（含循环体 `@yield` 的跨挂起）已验证：
+  `tests/for-iterator-zfn-suspend.zig`。`next` 本身是 zfn 仍按 §6.2 拒绝；支持它属于
+  zcall 路径，未在 v1 实现。
 
 ### 9.3 遗留事项
 
@@ -1173,9 +1182,14 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
   这是独立的自举步骤，不在本次改动内。
 - **字段/数组元素/全局中的值类型迭代器**：v1 不诊断（只对 `var` 局部与解引用 + `next(*Self)`
   报错）。扩展到这些形状需要 Sema 侧的可变性/存储身份判据，不能只靠 AST 节点名；当前用户口径
-  仍是 `*Self` 的存放状态机要求显式写 `&`。
+  仍是 `*Self` 的存放状态机要求显式写 `&`。同一边界覆盖包装表达式（`it.?`、`@as` 等）：它们按
+  owned copy 处理且不诊断。
 - **反例注解门禁**：`annot`/`dup` 只读 `work/log/run-reject`，不覆盖
   `tests-probe/for-iterator-reject/`。当前诊断写在每个文件头部，由套件 transcript 留证；要把
   它们纳入机器对账，需要让注解门读取第二个 transcript。
+- **zfn `next`**：不在 v1。`for_cond` 目前发普通调用，且普通函数不能调用 zfn；若要支持，需要
+  为隐式 `next` 生成 zcall（调用站点锚点、子帧、结果位置、cancel cleanup），并补上 AstGen 在
+  显式 zcall 后生成的 live plain defer 克隆。zfn 内的普通 `next` 已通过
+  `tests/for-iterator-zfn-suspend.zig` 验证，不涉及这条路径。
 - **§8.2 的未确认项**（字段/元素的完整存储判据、zip、多迭代器、`!?T` 支持）仍不在 v1；
   它记录的是重开条件，不是待办实现。
