@@ -8649,7 +8649,7 @@ fn analyzeSpills(
         // possible value for any ref whose type has one, so every runtime consumer of a zero-width
         // operand is folded away while the body is built and the definition reaches this walk with no
         // users. No user means `crossesSuspend` is never asked and `needs_slot` stays false, which is
-        // the invariant the admission below asserts. The answer is read once here and carried, so the
+        // the invariant the admission below checks. The answer is read once here and carried, so the
         // admission checks the same measurement instead of asking the type a second time.
         const has_bits = try def_ty.hasRuntimeBitsSema(pt);
         if (has_bits) {
@@ -8678,12 +8678,16 @@ fn analyzeSpills(
         // consumer of a zero-width operand is folded away while the body is built and the definition
         // reaches the walk above with no users at all. `needs_slot` therefore stays false for it, and
         // nothing that passes the gate below can be zero-width. Reaching this line means a zero-width
-        // definition acquired a reader -- the frontend and the walk disagreeing about what a value is.
-        alwaysAssert(
-            has_bits,
-            "a definition with no runtime bits reached the spill plan: inst={d} tag={s}",
-            .{ @intFromEnum(def), @tagName(tagOf(sema, def)) },
-        );
+        // definition acquired a reader -- the frontend and the walk disagreeing about what a value is,
+        // which is a failed read of the body Sema handed over. The check returns the same family as
+        // the other spill refusals instead of panicking on the contradiction.
+        if (!has_bits) {
+            return .{ .failure = decodeAirFailureFmt(
+                "spill-zero-width",
+                "inst={d} tag={s}",
+                .{ @intFromEnum(def), @tagName(tagOf(sema, def)) },
+            ) };
+        }
         switch (def_ty.zigTypeTag(zcu)) {
             .int,
             .float,
