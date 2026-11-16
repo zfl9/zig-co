@@ -7,7 +7,7 @@
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
 | `FailureOr(T)` / `Failure` | — | 嵌套 decoder/expansion 返回“值或已分类的失败”；失败自带 `shape` 或 `internal` 原因，调用方直接传播；嵌套步骤不写共享累加器，只有 body 边界与 expansion 循环本地保留 first cause。 | 任意步骤 |
-| `return false` | 47 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
+| `return false` | 58 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
 | `if (first_failure == null) first_failure = failure;` | 5 | body 边界与 drive/spawn 循环本地记下第一个 `Failure`；嵌套步骤已经返回原因，终端报告直接读 `first_failure`。 | body 边界与 expansion 循环 |
 | `alwaysAssert(ok, why, args)` | 46 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
 | `abortCompilation(fmt, args)` | 94 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |

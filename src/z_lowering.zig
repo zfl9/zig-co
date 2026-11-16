@@ -8703,6 +8703,10 @@ const LocalAddress = struct {
         /// where the holder looks, wherever the address went. A drive argument is not in this set: it
         /// is checked against the drive's own segment, and a later-segment use is UB under spec 6.7.
         address_escape,
+        /// A cell a store delivery reads back after the continuation label. Its single write makes
+        /// the read stable, but the bytes still have to outlive the suspension, and only the frame
+        /// does: the stack alloca is issued once, on the drive that reached it.
+        delivery_cell,
     };
 
     /// Where a local's storage lives, with the reason a frame placement carries. The union makes the
@@ -9411,6 +9415,7 @@ const LocalAddress = struct {
         spawn_first_calls: *const SpawnFirstCalls,
         walker: *RefReader,
         local_inst: Air.Inst.Index,
+        delivery_cell: bool,
     ) Zcu.SemaError!LocalAddress.Placement {
         // `local_insts` is collected from the body tree, and a successful recording covers every member of
         // every body it collects: main, each cleanup body, and each container child. A miss means the
@@ -9423,6 +9428,11 @@ const LocalAddress = struct {
         }
         var flow = try Flow.init(sema, emission_order, graph, spawn_first_calls, walker, local_inst);
         defer flow.deinit();
+        // The delivery re-reads this cell after the continuation label, which is an access the
+        // source does not have: a suspended read that a resumed segment performs, exactly the shape
+        // the crossing rule exists for. Noting it at the allocation makes it the first reason, and
+        // that is right -- without the delivery there would be no reason at all.
+        if (delivery_cell) flow.note(.delivery_cell, local_inst);
         try flow.solve();
         return flow.decide();
     }
@@ -10084,17 +10094,32 @@ const DeliveryRoot = union(enum) {
     nav: Air.Inst.Index,
 };
 
-/// One derivation over a `DeliveryRoot`: a pure computation over the step before it. The emitter
-/// appends these in list order after the continuation label, so the last one is the destination.
+/// One derivation over the `DeliveryRoot`, or over the step before it. The emitter appends these in
+/// list order after the continuation label, so the last one is the destination.
+///
+/// Not every step is pointer arithmetic: a destination may be read out of a cell first (`load`) or
+/// viewed as an element of a slice (`slice_elem_ptr`). Both are still pure over storage the drive
+/// already names -- a load only when the admission proved the cell stable (see `deliveryCellOf`),
+/// and an element view only when its index is comptime, since a runtime index is a value the first
+/// drive computed.
 const DeliveryStep = union(enum) {
     /// A field projection over the previous step, carrying the pointer type it claims and the field
     /// index inside it.
     field_ptr: FieldProjection,
     /// A cast of the previous step.
     bitcast: Air.Inst.Ref,
+    /// A read of the storage the previous step names, carrying the type the read claims. The cell is
+    /// frame storage with a single write the main body runs before any suspension can, so the bytes
+    /// this drive reads are the ones the source's own read saw.
+    load: Air.Inst.Ref,
+    /// An element view over a slice value the previous step produced.
+    slice_elem_ptr: ElemProjection,
 };
 
 const FieldProjection = struct { ptr_ty: Air.Inst.Ref, field: u32 };
+/// The element pointer type and a comptime index: `Air.Bin`'s `.lhs` is the slice value, which is
+/// the previous step, so only the pair that names the elements travels.
+const ElemProjection = struct { ptr_ty: Air.Inst.Ref, index: Air.Inst.Ref };
 
 /// One frame parameter's slot: the `.arg` that names the value and the frame field that holds it.
 /// The pair travels together because neither half follows from the other at the delivery point --
@@ -10225,12 +10250,15 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// slot pointer exists to send its uses at) and the body lays its `alloc` down where the source wrote
 /// it, so the delivery would read a pointer into the first drive's stack.
 ///
-/// A place that bottoms out in a *value* -- a load, a call result, arithmetic on runtime values -- is
-/// refused: deriving the load again would need the storage it reads to still hold what the source
-/// saw, which is an aliasing question this pass does not answer. The corpus shapes are `p.hits`
-/// through the temporary Sema materializes for a pointer parameter, and `a[i]`; both stay on the
-/// caller-side slot (`tests/zcall-store-delivery-derived-param-field.zig`,
-/// `...-derived-index.zig`).
+/// A place that bottoms out in a *value* is refused unless the value reads back from storage this
+/// pass can prove unchanged: a load is admitted when its cell is single-written (`singleWrittenCell`)
+/// and therefore promoted into the frame, because then every drive reads what the source's own read
+/// saw -- the two corpus shapes are `p.hits` through the temporary Sema materializes for a pointer
+/// parameter and `arr[1]`, and both replay `field_ptr` + `load` + the step over the value. A call
+/// result, arithmetic on runtime values, and a load of a cell with more than one write are refused:
+/// their value depends on what ran, not on storage the delivery can name again. An element view is
+/// admitted only over a comptime index, since a runtime index is a value the first drive computed
+/// (`tests/zcall-store-delivery-rewritten-cell.zig` is the negative control).
 ///
 /// A hidden `.arg` is a leaf inside a chain but never the destination itself. As a leaf it is the
 /// drive's own frame pointer -- the pointer a promoted local's slot is projected off -- while as a
@@ -10338,6 +10366,31 @@ fn compileDeliveryPlace(
             try tables.delivery_steps.append(sema.gpa, .{ .bitcast = bitcast.ty });
             break :blk base;
         },
+        // A read of a cell the admission proved stable: the single write ran in the main body,
+        // before any suspension could, so the frame holds the value on every drive and re-reading
+        // it after the label yields what the source's own read saw. The pointer chain compiles like
+        // any other place, so a cast over the cell replays before the read.
+        .load => blk: {
+            const load = dataOf(sema, dest_inst).ty_op;
+            _ = deliveryCellOf(sema, tables, load.operand) orelse return null;
+            const base = try compileDeliveryPlace(sema, tables, user_params, load.operand) orelse
+                return null;
+            try tables.delivery_steps.append(sema.gpa, .{ .load = load.ty });
+            break :blk base;
+        },
+        // An element view over a slice value the steps derive. The index must be comptime: a runtime
+        // index is a value the first drive computed, and replaying it would name that drive's.
+        .slice_elem_ptr => blk: {
+            const elem = dataOf(sema, dest_inst).ty_pl;
+            const bin = airViewOf(sema).extraData(Air.Bin, elem.payload).data;
+            if (bin.rhs.toInternedAllowNone() == null) return null;
+            const base = try compileDeliveryPlace(sema, tables, user_params, bin.lhs) orelse return null;
+            try tables.delivery_steps.append(sema.gpa, .{ .slice_elem_ptr = .{
+                .ptr_ty = elem.ty,
+                .index = bin.rhs,
+            } });
+            break :blk base;
+        },
         // A promoted local: the frame holds the storage, and `rewriteStorage` derives the same slot
         // pointer in the entry zone. A local the promotion decision left on the stack is refused:
         // its `alloc` is the first drive's stack address.
@@ -10351,6 +10404,170 @@ fn compileDeliveryPlace(
             DeliveryRoot{ .held = ref },
         else => null,
     };
+}
+
+/// The cell a load's pointer names, when the admission proved it stable; null otherwise. The proof
+/// runs once, before the frame is laid out (`markDeliveryCells`), and answers two things at once:
+/// the cell has one write the main body runs before any suspension, and no use hands its address to
+/// anything that could write it. The frame slot is the other half -- `storeDestinationOrigin`
+/// requires the cell in `local_slot`, because a stack cell's bytes belong to the drive that issued
+/// the alloca.
+fn deliveryCellOf(
+    sema: *const Sema,
+    tables: *const PlanTables,
+    ref: Air.Inst.Ref,
+) ?Air.Inst.Index {
+    const inst = ref.toIndexAllowNone() orelse return null;
+    if (fieldPtrOf(sema, inst)) |field_ptr| return deliveryCellOf(sema, tables, field_ptr.base);
+    return switch (tagOf(sema, inst)) {
+        .bitcast => deliveryCellOf(sema, tables, dataOf(sema, inst).ty_op.operand),
+        .alloc => if (tables.local_slot.contains(inst) and tables.delivery_cells.contains(inst))
+            inst
+        else
+            null,
+        else => null,
+    };
+}
+
+/// The `alloc` a load's pointer names, through the casts and projections the place compiler
+/// replays; null when the pointer bottoms out in anything else. The question is structural -- it
+/// names a cell candidate -- so it does not consult the frame: `singleWrittenCell` and then the
+/// layout decide whether the cell qualifies.
+fn loadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
+    const inst = ref.toIndexAllowNone() orelse return null;
+    if (fieldPtrOf(sema, inst)) |field_ptr| return loadCellOf(sema, field_ptr.base);
+    return switch (tagOf(sema, inst)) {
+        .bitcast => loadCellOf(sema, dataOf(sema, inst).ty_op.operand),
+        .alloc => inst,
+        else => null,
+    };
+}
+
+/// Whether `cell` holds the same bytes on every drive: exactly one write, in the main body and
+/// earlier in emission order than every read, with no use that could write it behind the analysis's
+/// back.
+///
+/// The main body is the fact that makes it stable. Every fresh drive runs the function body before
+/// the entry dispatch can jump anywhere else, so a write there is ahead of every suspension; the
+/// frame then keeps its bytes, and the resumed drive that performs the delivery reads them. A write
+/// in a child body would be a per-iteration value (`while ... { cell = ... }`), and a read before
+/// the write would read storage the write has not reached yet -- both refused.
+///
+/// The users walk fails closed: a tag it has not been taught refuses the cell, because accepting one
+/// would leave a way for a later write to change the value between the source's read and the
+/// delivery's. It is not `LocalAddress`'s flow: that asks where the storage lives and answers from
+/// the roles of the same users, while this asks whether the contents ever change. Neither question
+/// is the other's input.
+fn singleWrittenCell(
+    sema: *const Sema,
+    session: *const PlanSession,
+    cell: Air.Inst.Index,
+) Zcu.SemaError!bool {
+    const emission_order = &session.emission_order;
+    var work: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer work.deinit(sema.gpa);
+    var reads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer reads.deinit(sema.gpa);
+    try work.append(sema.gpa, cell);
+    var write: ?Air.Inst.Index = null;
+    while (work.pop()) |value| {
+        var user_cursor = emission_order.users.usersCursor(value);
+        while (user_cursor.next()) |user| {
+            const user_tag = tagOf(sema, user);
+            switch (user_tag) {
+                .load => {
+                    if (dataOf(sema, user).ty_op.operand.toIndexAllowNone() != value) return false;
+                    try reads.append(sema.gpa, user);
+                },
+                // A store through the cell is the one write; through a projection or a cast of it,
+                // a partial write the replay cannot reproduce; as its stored value, an escape. The
+                // comparison is against the cell itself, not the value being walked, so a partial
+                // write cannot pass as the full one.
+                .store, .store_safe => {
+                    if (dataOf(sema, user).bin_op.lhs.toIndexAllowNone() != cell) return false;
+                    if (write != null) return false;
+                    write = user;
+                },
+                .bitcast => {
+                    if (dataOf(sema, user).ty_op.operand.toIndexAllowNone() != value) return false;
+                    try work.append(sema.gpa, user);
+                },
+                .struct_field_ptr,
+                .struct_field_ptr_index_0,
+                .struct_field_ptr_index_1,
+                .struct_field_ptr_index_2,
+                .struct_field_ptr_index_3,
+                => {
+                    const field_ptr = fieldPtrOf(sema, user) orelse return false;
+                    if (field_ptr.base.toIndexAllowNone() != value) return false;
+                    try work.append(sema.gpa, user);
+                },
+                // Debug records name the value and the emitter drops them.
+                .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
+                // Everything else -- a call argument, assembly, an atomic, a byte copy, a return --
+                // is a holder this rule cannot follow, so the cell is not provably single-written.
+                else => return false,
+            }
+        }
+    }
+    const write_inst = write orelse return false;
+    if ((session.body_tree.body_of.get(write_inst) orelse return false) != 0) return false;
+    const write_pos = emission_order.pos_of.get(write_inst) orelse return false;
+    for (reads.items) |read| {
+        const read_pos = emission_order.pos_of.get(read) orelse return false;
+        if (read_pos < write_pos) return false;
+    }
+    return true;
+}
+
+/// Mark the cells a store delivery reads back after the label, so the local loop keeps their bytes
+/// in the frame. Without the mark such a cell has no reason to be promoted: its source reads all
+/// fit in one segment, so `LocalAddress` answers `.stack`, and the replay would read the first
+/// drive's stack.
+///
+/// The walk mirrors `compileDeliveryPlace`'s structural cases and stops at anything else: a mark
+/// only says "the admission can reach this cell", and the admission still proves the cell stable
+/// (`deliveryCellOf`). Over-marking costs one frame slot, which is why the walk follows exactly the
+/// steps the compiler accepts rather than a looser shape.
+fn markDeliveryCells(
+    sema: *const Sema,
+    session: *const PlanSession,
+    tables: *PlanTables,
+) Zcu.SemaError!void {
+    var target_it = tables.call_result_target.iterator();
+    while (target_it.next()) |entry| {
+        const store_inst = switch (entry.value_ptr.*) {
+            .store => |delivery| delivery.store_inst,
+            else => continue,
+        };
+        try markDeliveryCellsOf(sema, session, tables, dataOf(sema, store_inst).bin_op.lhs);
+    }
+}
+
+fn markDeliveryCellsOf(
+    sema: *const Sema,
+    session: *const PlanSession,
+    tables: *PlanTables,
+    ref: Air.Inst.Ref,
+) Zcu.SemaError!void {
+    const inst = ref.toIndexAllowNone() orelse return;
+    if (fieldPtrOf(sema, inst)) |field_ptr|
+        return markDeliveryCellsOf(sema, session, tables, field_ptr.base);
+    switch (tagOf(sema, inst)) {
+        .bitcast => try markDeliveryCellsOf(sema, session, tables, dataOf(sema, inst).ty_op.operand),
+        .slice_elem_ptr => {
+            const elem = dataOf(sema, inst).ty_pl;
+            const bin = airViewOf(sema).extraData(Air.Bin, elem.payload).data;
+            if (bin.rhs.toInternedAllowNone() == null) return;
+            try markDeliveryCellsOf(sema, session, tables, bin.lhs);
+        },
+        .load => {
+            const cell = loadCellOf(sema, dataOf(sema, inst).ty_op.operand) orelse return;
+            if (!try singleWrittenCell(sema, session, cell)) return;
+            try tables.delivery_cells.put(sema.gpa, cell, {});
+        },
+        else => {},
+    }
 }
 
 /// Whether an interned constant pointer names the same address in every drive: the constant leaf of
@@ -10851,6 +11068,24 @@ const Emitter = struct {
                     const cast_inst = try self.writer.appendBitcast(ty, value);
                     try self.emitted_body.append(self.gpa, cast_inst);
                     break :blk cast_inst.toRef();
+                },
+                // The cell is frame storage with a single write the main body ran before the first
+                // suspension, so reading it here names the value the source's own read saw.
+                .load => |ty| blk: {
+                    const load_inst = try self.writer.appendLoad(ty, value);
+                    try self.emitted_body.append(self.gpa, load_inst);
+                    break :blk load_inst.toRef();
+                },
+                // The comptime index is the same on every drive, so the same offset lands in this
+                // drive's element.
+                .slice_elem_ptr => |projection| blk: {
+                    const elem_inst = try self.writer.appendSliceElemPtr(
+                        projection.ptr_ty,
+                        value,
+                        projection.index,
+                    );
+                    try self.emitted_body.append(self.gpa, elem_inst);
+                    break :blk elem_inst.toRef();
                 },
             };
         }
@@ -12887,6 +13122,9 @@ const PlanTables = struct {
     /// `DeliveryPlace.step_pos`/`step_count`. The admission appends and the emitter replays by
     /// position, so the place whose steps the delivery derives cannot change under a later rewrite.
     delivery_steps: std.ArrayListUnmanaged(DeliveryStep) = .empty,
+    /// Cells a store delivery reads back after the label (`DeliveryStep.load`), marked before the
+    /// frame layout because the mark is what keeps their bytes there (`singleWrittenCell`).
+    delivery_cells: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
     /// Call sites whose result the loop switch's own slot holds; the value names the
     /// `switch_dispatch` whose store the callee's write replaces. Filled when the site is collected;
     /// `SlotLayout` keeps the entry only when every read of the result stays in the segment that
@@ -12929,6 +13167,7 @@ const PlanTables = struct {
         self.call_result_target.deinit(gpa);
         self.store_filled.deinit(gpa);
         self.delivery_steps.deinit(gpa);
+        self.delivery_cells.deinit(gpa);
         self.dispatch_delivery.deinit(gpa);
         self.call_result_slot.deinit(gpa);
         self.call_result_slot_requests.deinit(gpa);
@@ -13458,6 +13697,13 @@ const SlotLayout = struct {
         // count below is the measurement that judges it. The decision and its slot are recorded in the
         // same pass because `decidePlacement` reads the emission order and the graph, never the tables
         // this loop writes: no local's decision depends on an earlier local's slot.
+        //
+        // The delivery cells are marked first and passed into the decision: the mark is the fact
+        // that a delivery re-reads the cell after a suspension (`DeliveryStep.load`), so the local
+        // has a crossing even though every source read fits one segment. A mark the admission then
+        // refuses costs one frame slot; the walk follows exactly the steps the compiler accepts so
+        // that cost stays a shape the compiler can reach.
+        try markDeliveryCells(sema, session, tables);
         {
             var spawn_first_calls = LocalAddress.SpawnFirstCalls{};
             defer spawn_first_calls.deinit(gpa);
@@ -13471,6 +13717,7 @@ const SlotLayout = struct {
                     &spawn_first_calls,
                     &walker,
                     inst,
+                    tables.delivery_cells.contains(inst),
                 )) {
                     .stack => try layout.local_stack.put(gpa, inst, {}),
                     .frame => |reason| {

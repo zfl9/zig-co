@@ -110,17 +110,19 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   * `.operand`：帧提升的 `alloc` 走“序言已经替我做了”这一支——`rewriteStorage` 把每条使用改到
     入口区派生的 slot 指针，而那指针支配每条 continuation，所以 store 自己的操作数就是本 drive 的地址；
   * `.rederived`：其余能重新派生的 place 走“投放点重发”这一支。准入的 `compileDeliveryPlace` 把它
-    编成一张步骤列表（根 + `field_ptr`／`bitcast` 步骤），emitter 的 `replayDeliveryPlace` 在 label
-    之后逐条 append。根只有四种，都是本 drive 已经命名的存储：`held`（interned 常量地址或隐藏
-    `.arg`）、`local`（帧提升的局部槽）、`param`（形参帧槽）、`nav`（`runtime_nav_ptr`）。`threadlocal`
-    只能这样救：它是 place，地址在施加写的那次 drive 里派生（spec §6.9 第 9 条），所以重发的
-    `runtime_nav_ptr` 才指向执行本 drive 的那条线程。用户自己存下的 TLS 指针值不受这条判据影响：
-    那是**值**，求值点就在那里。
-  * 底部是 load／call 结果／运行期算术的 place（`a[i]`、形参经临时量投影的 `p.hits`）仍退回
-    caller-side slot：那条拷贝用的目的地是首驱的值，停车在帧里，只对地址不随线程与 drive 变化的
-    place 成立。把“重发值”也收进来需要回答“该槽在挂起期间有没有被写”，那是别名问题，不是本 pass
-    的判据：判定它要先有一条“这块存储只写一次、且该写点支配所有挂起点”的性质（形参槽满足，Sema 为
-    形参建的一次性临时量也满足），而 `analyzeSpills` 目前只按 segment 判存活，数不出写点。
+    编成一张步骤列表（根 + `field_ptr`／`bitcast`／`load`／`slice_elem_ptr` 步骤），emitter 的
+    `replayDeliveryPlace` 在 label 之后逐条 append。根只有四种，都是本 drive 已经命名的存储：
+    `held`（interned 常量地址或隐藏 `.arg`）、`local`（帧提升的局部槽）、`param`（形参帧槽）、
+    `nav`（`runtime_nav_ptr`）。`threadlocal` 只能这样救：它是 place，地址在施加写的那次 drive 里
+    派生（spec §6.9 第 9 条），所以重发的 `runtime_nav_ptr` 才指向执行本 drive 的那条线程。用户
+    自己存下的 TLS 指针值不受这条判据影响：那是**值**，求值点就在那里。
+  * 底部是 load 的 place 只在**该单元可证明不变**时准入：`singleWrittenCell` 要求到该 `alloc` 的
+    写恰好一条、落在 main body（每个首驱都在任何挂起之前跑它）、在发射序里早于该单元的每条读，
+    并且没有任何一条使用把它的地址交给 callee、assembly、原子操作或字节拷贝。满足时该单元被
+    提升进帧（`PromotionReason.delivery_cell`），`load` 变成一步重放（`field_ptr(slot)` + `load`）；
+    `a[i]` 这类元素视图只在索引是 comptime 常量时准入（运行期索引是首驱算出的值）。写点有多条
+    （`tests/zcall-store-delivery-rewritten-cell.zig`）、底部是 call 结果或运行期算术的 place 仍退回
+    caller-side slot。
   步骤在**准入时**编好（`PlanTables.delivery_steps`），发射只按列表 append、不再解码一遍 AIR：
   `rewriteStorage` 会把用户形参的 `.arg` 改到帧槽 load、把提升局部的 `alloc` 改到 slot 指针，
   后者两种拼法都仍是可重发的 place，前者不是（load 是值），所以第二次走查会撞上准入从未准入的拼法。
@@ -211,8 +213,11 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 #### 1.2.7 改 reason / log
 
-`LocalAddress.PromotionReason` 只有两条：`crosses_suspend`、`address_escape`。漏参考与读不懂的操作数
-不是 reason：`buildUsersIndex` 在放置前就拒绝整个 body（`emit-verify-missed-ref` / `operand-walk`）。
+`LocalAddress.PromotionReason` 有三条：`crosses_suspend`、`address_escape`、`delivery_cell`。
+`delivery_cell` 的“使用”不是源码里的一条读：它是投放点重放的那条 `load`（见 §1.2.3），所以由
+`decidePlacement` 在分配单元自己身上 `.note`，而不是由 `Flow` 的用户走查发现；`crosses_suspend` 与
+`address_escape` 仍然只由 `Flow` 的用户走查产生。漏参考与读不懂的操作数不是 reason：
+`buildUsersIndex` 在放置前就拒绝整个 body（`emit-verify-missed-ref` / `operand-walk`）。
 `alloc` 或它的使用不在发射序里也不是 reason：那是 body 收集与走查不一致的内部不变量，
 `abortCompilation` 报 ICE。理由与词表由 `log-schema` 的 `PROMOTION_REASONS` 锁定：enum 成员、
 每个成员至少一处 `.note` 生产者与词表三者相等。
@@ -267,8 +272,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `...-derived-param-cast.zig`（`param` 根 + `bitcast` 步骤，`direct=1`），
   `...-derived-field.zig`（`local` 根 + 投影，`direct=1`），`...-global-field.zig`（`held` 根，
   前端把 `&g.field` 折成 interned 常量，`direct=1`），`...-threadlocal-target.zig`（`nav` 根，
-  `direct=1`）与 `...-threadlocal-field.zig`（`nav` 根 + 投影，`direct=1`），反向对照
-  `...-derived-param-field.zig` 与 `...-derived-index.zig`（底部是 load，仍 `direct=0`）。
+  `direct=1`）与 `...-threadlocal-field.zig`（`nav` 根 + 投影，`direct=1`），
+  `...-derived-param-field.zig` 与 `...-derived-index.zig`（单写单元的 `load` 步骤，`direct`），
+  反向对照 `...-rewritten-cell.zig`（单元写两次，仍 `direct=0`）。
 - `rewriteStorage` 的序言 all-uses sweep（`redirectUses`）只能在**全部**放置之后跑：它收的是
   users index 没报出来的引用，放在中间会把 cleanup 组／容器 preheader 的 reader 先改到序言 load，
   后续 `redirectRead` 找不到引用（它已用 `alwaysAssert` 要求确实替换一个），load 变死而事件仍报
@@ -304,7 +310,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | “先 record-only / shadow 门对照” | 已退役 | 用真实钉子与精确计数；一次性对照日志可以临时加，收口前删除，不留成门 |
 | “新增 tag 只加分类、不加正反钉” | 禁止 | 分类与正反钉同批落地；未知形状保持 `escape`/`unknown` |
 | “`EmissionOrder` 必须与 emitter 同步下降” | **仍有效** | 由 `check-body-container-lockstep.py`、`check-walk-lockstep.py` 与容器/终止符门守 |
-| 六条 promotion reason | 已退役 | 两条：`crosses_suspend` / `address_escape`；漏参考与读不懂的操作数在 `buildUsersIndex` 放置前拒绝，alloc/使用不在走查里是内部不变量（abort） |
+| 六条 promotion reason | 已退役 | 三条：`crosses_suspend` / `address_escape` / `delivery_cell`；前两条来自 `Flow` 的用户走查，`delivery_cell` 来自投放点的重放读；漏参考与读不懂的操作数在 `buildUsersIndex` 放置前拒绝，alloc/使用不在走查里是内部不变量（abort） |
 
 ### 1.4 收口清单
 
@@ -331,4 +337,4 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
-| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十四例精确计数（十一例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递）；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
+| 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十五例精确计数（十二例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递）；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |

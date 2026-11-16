@@ -87,7 +87,7 @@ EVENTS = {
 SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
 # The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
 # producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
-PROMOTION_REASONS = {"crosses_suspend", "address_escape"}
+PROMOTION_REASONS = {"crosses_suspend", "address_escape", "delivery_cell"}
 # The enum is a member of the `LocalAddress` namespace, so the pattern starts at that declaration and
 # requires the enum inside it. Anchoring at the bare `const PromotionReason = enum {` would match
 # whichever declaration of that name comes first in the file, so a namespace added earlier -- or a

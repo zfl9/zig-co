@@ -43,6 +43,7 @@
 | 线程契约写成 §6.9，`place`／`value` 成词 | **`call-result-placement total=357 direct=78 stack=211 frame=68`**（2026-11-15，`d43a1a45`，Debug，694 例） | `z-spec.md` §6.9 的 R1–R6、`glossary.md` 的 place／value 两条、两个 `*-threadlocal-frozen-arg.zig` 钉子；发射未变，读数只增一例；机制与偏差见 §2.30 |
 | 直投 store 的投放点在重写后不再二次走查（步骤列表） | **`call-result-placement total=359 direct=80 stack=211 frame=68`**（2026-11-16，`ef756ea4`，Debug，696 例） | 准入编步骤、发射按位置重放，`StoreDestinationOrigin` 三个 tag；`derived-param-cast` 转正；读数与口径见 §2.31 |
 | store 目的地的两条组合钉子（全局字段 / `threadlocal` 字段） | **`total=361 direct=82 stack=211 frame=68`**（2026-11-16，`ef756ea4`，Debug，698 例） | 只加语料、编译器未改；`global-field` 走 `.field` 递推的 `held` 根，`threadlocal-field` 是 `nav` 根 + `field_ptr` 步骤；读数见 §2.32 |
+| load 底 place 的准入（单写单元进帧 + `load` 步骤） | **`call-result-placement total=363 direct=85 stack=210 frame=68`**（2026-11-16，`8c2f1048`，Debug，699 例） | `singleWrittenCell` + `PromotionReason.delivery_cell` + `DeliveryStep.load`／`slice_elem_ptr`：`derived-param-field` 转 `direct=2`、`derived-index` 转 `direct=1`，反向对照 `rewritten-cell` 留 `stack=2`；帧代价与逐例读数见 §2.33 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1；逐例日志仪器必须绕开批量 unit |
 
 > §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
@@ -880,3 +881,34 @@ const …”）。
 | 十四例 store-delivery 钉子 | 新钉 `global-field`／`threadlocal-field` 均 **`direct=1 stack=0`**；其余十二例逐字段不变 |
 | `call-result-placement` 全量合计 | `total=361 direct=82 stack=211 frame=68`（698 例）；上一读数 `359/80/211/68`（696 例），差额 = 两例新语料各 +1 total/+1 direct |
 | 帧版式 | 编译器未改，相对上一指纹无变化；两例都落在既有判据的答案上，没有新帧槽，也没有步骤之外的指令 |
+
+### 2.33 底部是 load 的 place：单写单元进帧，`load` 成为一步（2026-11-16，本机，Debug）
+
+**口径**：指纹 `8c2f1048`；全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（699 例，
+批量；`run-tests-1116-132150`）、`./work/run-reject.sh`（100；`run-reject-1116-132306`）、
+`./work/run-unit.sh z_lowering`（41；`run-unit-1116-132358`）、`./work/gates.sh`（43；
+`run-gates-1116-132454`）。逐例帧读数用 `ZIG_CO_NO_BATCH=1` 单独重跑三个形状
+（`run-tests-1116-132702`）；语料级 `call-result-placement` 由同一批量日志求和。
+
+本项把“目的地的底部是一条 `load`”这一整类收进判据。`singleWrittenCell` 回答该单元是否每一驱都一样：
+到该 `alloc` 的写恰好一条、落在 main body（每个首驱在任何挂起之前跑它）、在发射序里早于该单元的每条
+读，并且没有任何一条使用把它的地址交给 callee、assembly、原子操作或字节拷贝。满足时该单元按
+`PromotionReason.delivery_cell` 提升进帧，`compileDeliveryPlace` 接受 `load` 并把它编成一步，
+`replayDeliveryPlace` 在 label 之后发 `field_ptr(slot)` + `load`（`a[i]` 再叠一步 `slice_elem_ptr`，
+索引必须是 comptime 常量：运行期索引是首驱算出的值）。写点有多条的形状仍留在 caller-side slot，
+`tests/zcall-store-delivery-rewritten-cell.zig` 就是这条负向对照。
+
+| 量 | 读数 |
+|---|---|
+| 语料 / reject / 单测 / 门 | **699/699** Debug／**100/100**／**41/41**／**43/43**（`pass=43 red=0 skip=0`）；ReleaseSafe／ReleaseFast／ReleaseSmall 未复跑，不隐含通过 |
+| 十五例 store-delivery 钉子 | `derived-param-field` **`direct=0 stack=2` → `direct=2 stack=0`**、`derived-index` **`direct=0 stack=1` → `direct=1 stack=0`**；新钉 `rewritten-cell`（两站点）**`direct=0 stack=2`**；其余十二例逐字段不变 |
+| `call-result-placement` 全量合计 | `total=363 direct=85 stack=210 frame=68`（699 例，285 条计数行）；上一读数 `361/82/211/68`（698 例）。差额 = 三条 load 底站点由 stack 转 direct（+3 direct，−3 stack），负向对照新增两站点（+2 total，+2 stack） |
+| 帧代价（逐例 `frame-bytes`） | `derived-index` 的 zfn：`locals=24 total=56`（`[]u32` 临时量 16 B）；`derived-param-field`：`bump_plain` `locals=16 total=40`（`*Counter` 临时量 8 B，改前同形状 scratch 读数为 32）、`bump_loop` `locals=28 total=64`；对照 `rewritten-cell` 的 zfn `locals=24 total=56`（其单元本来就因 `crosses_suspend` 进帧）。`locals-placement` 的 `stack=0` 转移是这三个 zfn 的直接证据。改前的逐例帧读数未入水线，所以这里的差值是机制值（每个单写单元一个槽），不是两次测量之差 |
+| 单形状指令面 | 投递点从 `field_ptr(slot)` + `load` + `field_ptr(场)` 三条（`derived-param-field`）与 `field_ptr(slot)` + `load` + `slice_elem_ptr` 三条（`derived-index`）取代了原来的 `stack` 拷贝；反向对照仍是 `stack=2` 的入口区槽 |
+
+**读法**：这一项改的是**能力**而不是读数：判据从“底部是值就拒绝”变成“底部是值，但值所读的存储可证明
+不变就重发”。拒绝方向仍是安全的（写点不明、索引运行期、底部是 call 结果或算术 ⇒ caller-side slot），
+所以代价只体现在帧字节上，收益体现在三条站点不再付 caller-side 槽与拷贝。`delivery_cell` 作为
+`PromotionReason` 的一员被记入日志（`local-promotion: reason=delivery_cell`），它的生产者是
+`decidePlacement` 里的 `.note(.delivery_cell, alloc)`，不是任何一条源码使用；注释里写明这一点，
+`check-log-schema.py` 的词汇表也同步。

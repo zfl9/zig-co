@@ -256,14 +256,12 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 `shape.instruction` 只对四个 builtin 有措辞（`walkUnsupportedNote:2042` 的 `else` 由 `walk` 门挡着），
 不要为它加第二个 panic 面。
 
-下面的条目按**执行顺序**排，两步、两节：
+下面的条目按**执行顺序**排，一节：
 
 1. **名字层的 `child`／`parent` 清理**——机械，单独提交，不与逻辑混。
-2. **放开底部是 load 的 place**——会改读数，放最后；它的负向对照要让门与语料各改一次。
 
-步骤列表与 load 重发**两项都做，不是二选一**：前者是后者表达得出来的地基（`DeliveryStep.load` 只有
-在列表里才有位置），已经落地；后者**改读数**，单独一次全水线。语料数随步数走：名字层是 **698**
-（两条组合钉子先落了地），load 那步加一例负向对照后是 **699**。
+步骤列表与 load 重发已经落地（`DeliveryStep.load` 是列表里的一步；见 §2 本指纹的读数），所以这条线
+上只剩改名。语料现在是 **699**（load 那步带来两例：两条“单写单元”转 direct，一例负向对照留 stack）。
 
 ### `tests/` 与门里用 `child`／`parent` 指被调函数与调用方
 
@@ -296,61 +294,31 @@ failure 后，用户看到的是定位的 `internal compiler error`（note 随�
 
 **回归钉**：`zcall-pc-store`、`zcall-tail-cancel`、`zcall-frame-transfer`、`comp-nonvoid-*` 四个用例本身。
 
-### 底部是 load 的 place 仍退回 caller-side 槽
-
-**症状**：`tests/zcall-store-delivery-derived-param-field.zig` **`direct=0 stack=2`**、
-`tests/zcall-store-delivery-derived-index.zig` **`direct=0 stack=1`**（§2 水线的精确读数）。两例都是“目的地
-在源码里写得出来、但 AIR 的底部是一条 `load`”：形参经 Sema 的一次性临时量投影（`p.hits`）、以及
-`a[i]` 的元素访问。它们各自保留一个 caller-side 槽加一次拷贝，超时/取消后这个槽里是首驱写下的地址。
-
-**机理**：准入拒绝 load 是因为“这条槽在挂起期间可能被写过”，那确实是**别名问题**，但别名问题的答案不只
-是“不知道”：Sema 为形参建的临时量恰好在序言写一次，之后没有任何写点。缺的不是能力，而是一条属性——
-“这块存储只写一次、且该写点支配所有挂起点”。`analyzeSpills` 现在只按 segment 判存活，数不出写点，所以
-判据退化成“底部是 load 就拒绝”。
-
-**修法**（在 `DeliveryStep` 的步骤列表之上做）：给 `alloc` 单元算 `singleWrittenCell`：到该单元的 `store` 恰好一条、
-落在 entry segment（因而支配每条 continuation 标签）、没有任何 `memset`／`memcpy` 覆盖它、也没有一条
-经过 `.field_ptr`／`.slice_ptr` 的地址用途到达 call 或其它有副作用的指令；满足时，把 load 编成一个
-`DeliveryStep.load`（形如 `{ cell_ref, field, ty }`），在标签之后按同一条 `field_ptr` + `load` 重发。
-判据必须读实际 AIR，而不是假定“形参一定先拷进临时量”——Sema 复用临时量或省掉拷贝时，形状就不同。
-**负向对照不可省**：源里在挂起之后写过该单元的用例（如 `p = other; p.* = zcall f();`）必须留在
-`direct=0`，否则这条判据就变成“凡 load 皆可重发”。
-
-**验收**：两例变成 **`direct=1 stack=0 frame=0`**，同一次改动里更新 `check-placement-reach.py` 的
-`EXACT_SHAPES`（这两条是精确计数，不更新就会红）与 §2 水线；语料 **699/699**（本项新增一例负向对照）、
-`./work/run-reject.sh` **100/100**、`./work/gates.sh` **43/43**。新负向对照的精确计数一并进门。
-
-**回归钉**：`check-placement-reach.py`（两条精确计数 + 新负向对照）、`zcall-param-load`、
-`local-address-reach`、`borrows`、`view-liveness`（判据读地址用途，碰这三条门）。
-
-直投 store 的目的地判据与线程取样的契约落在 `storeDestinationOrigin`／`compileDeliveryPlace`／
-`DeliveryPlace` 的注释与 `z-spec.md` §6.9 里，钉子就是十一个 `tests/zcall-store-delivery-*` 与三个线程契约用例（`threadlocal-folded-const`、
-`threadlocal-cross-thread`、`threadlocal-frozen-arg`）。
-
 ## 2. 当前水线（唯一基准）
 
-指纹 `ef756ea4ea3fe8c01afa3266b7f3c646dbbb9bd6659e2cb7710ef99ca38a1ba1`
+指纹 `8c2f1048525c5a2b7c89566144203f595cd593e694cbdba5c68b36e9d8f2519d`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-16）：`./work/build.sh` **BUILD OK**（增量 4m21s）；
-全量 `./work/run-tests.sh` **698/698 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`；
-含 `zcall-store-delivery-derived-param-cast` 与两条组合钉子 `global-field`／`threadlocal-field`）；
+本指纹上的读数（2026-11-16）：`./work/build.sh` **BUILD OK**（增量 5m9s）；
+全量 `./work/run-tests.sh` **699/699 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`）；
 `./work/run-reject.sh` **100/100 REJECT**；`./work/run-unit.sh z_lowering` **41/41**；
 `./work/gates.sh` **pass=43 red=0 skip=0 (total=43)**。
-十四例 store-delivery 钉子（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
+十五例 store-delivery 钉子（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
 `global-field`／`param-target`／`param-target-loop`／`derived-field`／`derived-param-cast`／
+`derived-param-field`（**`direct=2`**，两个 zfn）／`derived-index`（**`direct=1`**）／
 `threadlocal-target`／`threadlocal-field` 与三条线程投递（`threadlocal-folded-const`、
-`threadlocal-cross-thread`、`threadlocal-frozen-arg`）均 **`direct=1 stack=0`**；
-`derived-param-field` **`direct=0 stack=2`**、`derived-index` **`direct=0 stack=1`**。
-语料级聚合（同一批量日志求和）：`call-result-placement total=361 direct=82 stack=211 frame=68`（上一读数
-`359/80/211/68`；差额 = 两条组合钉子各加一例，编译器源码未改、指纹不变，其余逐例读数未动）。
+`threadlocal-cross-thread`、`threadlocal-frozen-arg`）均 **`direct=1`**；反向对照 `rewritten-cell`
+（单元写两次）**`direct=0 stack=2`**。
+语料级聚合（同一批量日志求和）：`call-result-placement total=363 direct=85 stack=210 frame=68`（上一读数
+`361/82/211/68`；三条 load 底形状由 stack 转 direct，反向对照新增两站点，逐例读数其余未动）。
 
 帧字节与 placement 的逐例读数不算水线：`conventions.md` §2 已裁定 `ZIG_CO_NO_BATCH=1` **不是第二遍水线**
 （用户裁定 2026-11-09），它是逐例仪器的取证手段。那类读数属于 `perf-baseline.md`，按需重取。
-本指纹的编译器源码改动是投放点的步骤列表重构（`DeliveryPlace`／`compileDeliveryPlace`／
-`replayDeliveryPlace`，`StoreDestinationOrigin` 折到三个 tag）：准入编好步骤、发射只按列表 append，
-`derived-field` 的 caller 侧投递由三条降为两条（旧走查自造的 `bitcast(frame_arg)` 消失），帧版式未动；
-逐例帧字节未在本指纹重跑，口径与读数见 `perf-baseline.md` §2.31／§2.32。
+本指纹的编译器源码改动是 load 底 place 的准入（`singleWrittenCell`、`PromotionReason.delivery_cell`、
+`DeliveryStep.load`／`slice_elem_ptr`）：单写单元被提升进帧并在 label 之后重放
+`field_ptr` + `load`（+ 元素视图），写点有多条或索引是运行期的形状仍退回 caller-side slot。
+代价是每个这样的单元一个帧槽：`derived-index` 的 `[]u32` 临时量 +16 B、`derived-param-field` 的两个
+`*Counter` 临时量各 +8 B（逐例 `frame-bytes` 读数见 `perf-baseline.md` §2.33）。
 
 ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**（同日裁定：不复跑），不隐含通过。
 

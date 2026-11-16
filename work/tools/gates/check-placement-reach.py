@@ -36,25 +36,27 @@ delivery (a call result or a resume value whose consumer is a `switch_dispatch` 
 switch's own slot (`direct`), and the same shape one suspension later keeps the frame placement, since
 the slot is an entry-zone alloca reissued every drive), `tests/zcall-try-after-later-call.zig` (a
 call result read by the lowered `try` after another suspension must take the frame placement), and the
-fourteen pinned store-delivery shapes (the eleven `tests/zcall-store-delivery-*` logic shapes plus
+fifteen pinned store-delivery shapes (the twelve `tests/zcall-store-delivery-*` logic shapes plus
 the three thread deliveries below): a store delivery is `direct` when the delivery can name the
 destination after the call site's continuation label -- either the prologue already redirected the
 store's operand at a slot pointer it emits above every continuation, or the admission compiled the
 place into steps (`DeliveryPlace`: a constant address, a parameter's frame slot, a promoted
-local's slot, a `runtime_nav_ptr`, and the projections and casts over them) and the emitter
-replays them there -- and it stays on the caller-side slot when the place bottoms out in a loaded
-value. All fourteen store one value through one same-typed pointer, so their value assertions
-cannot tell which answer the rule gave. The value assertions in the pins are not the pin for these
-placements: a reissued stack alloca may still hold the bytes an earlier drive wrote, so a
-misplaced value can read back correctly. The count line is the observable, and each pin is a
-minimal shape whose counts change only when the rule or the test does.
+local's slot, a `runtime_nav_ptr`, a single-written cell read back, and the projections, casts and
+element views over them) and the emitter replays them there -- and it stays on the caller-side
+slot when the place bottoms out in a loaded value the admission cannot prove stable. All fifteen
+store one value through one same-typed pointer, so their value assertions cannot tell which answer
+the rule gave. The value assertions in the pins are not the pin for these placements: a reissued
+stack alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read back
+correctly. The count line is the observable, and each pin is a minimal shape whose counts change
+only when the rule or the test does.
 
-The eleven logic shapes cover every origin a destination can have and both step kinds: an `alloc` the
-prologue redirected (`.operand`), a constant address (`held` root, bare and through the interned
-`field` projection), a parameter's frame slot (`param` root, bare and with a `bitcast` step), a
-promoted local's slot with a field projection (`local` root), and a `runtime_nav_ptr` (`nav` root,
-bare and with a field projection); the two that stay on the caller-side slot bottom out in a loaded
-value.
+The twelve logic shapes cover every origin a destination can have and every step kind: an `alloc`
+the prologue redirected (`.operand`), a constant address (`held` root, bare and through the
+interned `field` projection), a parameter's frame slot (`param` root, bare and with a `bitcast`
+step), a promoted local's slot with a field projection (`local` root), a `runtime_nav_ptr` (`nav`
+root, bare and with a field projection), a single-written cell read back through a `load` (one
+behind a `param` root and a field projection, one behind a `slice_elem_ptr` step), and the
+negative control whose cell is written twice -- the one shape still on the caller-side slot.
 
 The three thread deliveries are the placement-side guard for the thread contract (`z-spec.md`
 §6.9): `tests/zcall-threadlocal-folded-const.zig` and
@@ -112,6 +114,7 @@ CASES = (
     "zcall-store-delivery-derived-param-cast",
     "zcall-store-delivery-derived-index",
     "zcall-store-delivery-derived-field",
+    "zcall-store-delivery-rewritten-cell",
     "zcall-store-delivery-global-target",
     "zcall-store-delivery-global-field",
     "zcall-store-delivery-threadlocal-target",
@@ -174,15 +177,24 @@ EXACT_SHAPES = (
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-param-target-loop", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
+    # A field of a parameter through the temporary Sema materialized: the cell's single write is in
+    # the main body, so the replay is `field_ptr(slot)` + `load` + field projection. Both zfns read
+    # the same cell shape (the loop one is promoted for its own reads as well).
     ("zcall-store-delivery-derived-param-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
-     {"direct": 0, "stack": 2, "frame": 0}),
+     {"direct": 2, "stack": 0, "frame": 0}),
     # A cast over a parameter's frame slot: the place is the parameter leaf (a `param` root) with a
     # `bitcast` step on top, which is the shape that used to reach the emitter's refusal arm as a
     # `.load` after the prologue rewrote the leaf.
     ("zcall-store-delivery-derived-param-cast", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
+    # An element of a slice parameter: the slice temporary is single-written too, and the element
+    # step carries a comptime index, so the replay is `field_ptr(slot)` + `load` + `slice_elem_ptr`.
     ("zcall-store-delivery-derived-index", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
-     {"direct": 0, "stack": 1, "frame": 0}),
+     {"direct": 1, "stack": 0, "frame": 0}),
+    # The negative control: the destination's cell is written twice (`cur = p; ... cur = q;`), so no
+    # single value exists to replay and both sites keep the caller-side slot.
+    ("zcall-store-delivery-rewritten-cell", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
+     {"direct": 0, "stack": 2, "frame": 0}),
     ("zcall-store-delivery-derived-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-global-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
@@ -212,14 +224,12 @@ EXACT_SHAPES = (
      {"direct": 1, "stack": 0, "frame": 0}),
 )
 
-
 def count_totals(pins, case: str, pattern: re.Pattern, fields: int) -> list[int]:
     """Sum one case's count line, failing when the line the gate depends on was not printed."""
     totals, seen = sum_event_fields(pins.text(case), pattern, fields)
     if not seen:
         sys.exit(f"no counts in the pins for {case}: is the lowering still printing it?")
     return totals
-
 
 def main() -> int:
     pins = run_pins(CASES, RUN_ROOT)
@@ -265,7 +275,6 @@ def main() -> int:
     if faults:
         sys.exit("placement shape broken: " + "; ".join(faults))
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

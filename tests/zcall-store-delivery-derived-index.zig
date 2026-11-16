@@ -1,17 +1,17 @@
-// A `zcall` result whose only consumer is a store through an array element: the callee writes a
-// caller-side slot and the store copies it to `arr[1]`. Expect: 42.
+// A `zcall` result whose only consumer is a store through an array element.
 //
 // The place is `&arr[1]`, and its instruction (`slice_elem_ptr`) bottoms out in a load of the
-// temporary the source materialized for `arr` before the suspension. The delivery derives a place
-// again only when every step is a projection or a cast over storage this drive already names (see
-// `storeDestinationOrigin` and `compileDeliveryPlace`); a loaded value is not a place, so this shape
-// takes the caller-side slot: `direct=0 stack=1`.
+// temporary the source materialized for `arr`. A loaded value is not a place of its own, but this
+// one reads a cell the rule can prove: the temporary has exactly one write, in the main body, so
+// after the prologue promotes it into the frame the replay is `field_ptr(slot)` + `load` +
+// `slice_elem_ptr(1)` and every drive reads what the source's own read saw. The delivery stays
+// `direct`: `direct=1 stack=0`.
 //
-// Contrast `tests/zcall-store-delivery-derived-field.zig`, the same "derived destination" spelling
-// whose base is straight frame storage and is therefore `direct`, plus
-// `tests/zcall-store-delivery-global-target.zig` for the constant-address answer, the two
-// `param-target` cases for the parameter one, and `tests/zcall-store-delivery-prologue-stable.zig`
-// for the frame-`alloc` one.
+// The index is the step's other half: only a comptime index can be replayed, because a runtime one
+// is a value the first drive computed. Contrast
+// `tests/zcall-store-delivery-rewritten-cell.zig`, whose cell has two writes and therefore keeps the
+// caller-side slot, `...-derived-field.zig` for a projection whose base needs no load, and
+// `tests/zcall-store-delivery-global-target.zig` for the constant-address answer.
 // Expect: 42.
 const std = @import("std");
 

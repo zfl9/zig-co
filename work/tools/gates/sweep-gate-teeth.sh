@@ -613,10 +613,13 @@ decoy = 'const Decoy = struct {\n    const PromotionReason = enum {\n        cro
 anchor = '/// The layout analysis of one `.alloc` local'
 assert t.count(anchor) == 1
 t = t.replace(anchor, decoy + anchor, 1)
-old = '        address_escape,\n    };\n'
+old = '        address_escape,\n'
 assert t.count(old) >= 1
+# Insert after a member that is not necessarily the last one: the mutation only has to add a reason
+# the gate's vocabulary does not know, and anchoring on the enum's closing brace would silently stop
+# mutating once another member is appended after `address_escape`.
 at = t.rindex(old)
-t = t[:at] + '        address_escape,\n        sweep_extra,\n    };\n' + t[at + len(old):]
+t = t[:at] + old + '        sweep_extra,\n' + t[at + len(old):]
 p.write_text(t)
 PY
 expect_red log_schema_promotion 'promotion reason .sweep_extra. is declared' python3 "$TOOLS/check-log-schema.py" \

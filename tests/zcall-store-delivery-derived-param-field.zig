@@ -1,21 +1,21 @@
 // A `zcall` result whose only consumer is a store through a field of a parameter: the handler-shaped
-// write an adapter routine makes. Both stores stay on the caller-side slot (`direct=0 stack=2`).
-// Expect: 3.
+// write an adapter routine makes. Both stores stay `direct` (`direct=2 stack=0`).
 //
 // The two zfns differ only in where the store sits -- once outside a loop and once inside a
 // non-suspending loop -- so the parameter read is a plain reader in the first and a cycle reader in
 // the second. It makes no difference: the destination is a `struct_field_ptr` whose base is a load
-// from the temporary the source materialized for `p`, not the parameter itself. The delivery derives
-// a place again only when every step is a projection or a cast over storage this drive already names
-// (`compileDeliveryPlace`), and a loaded value is outside that, so this shape keeps the caller-side
-// slot whatever the load's placement is.
+// from the temporary the source materialized for `p`, so the replay is `field_ptr(temporary slot)` + `load`
+// + `field_ptr(hits)`. The temporary qualifies because it has exactly one write, in the main body:
+// after the prologue promotes it into the frame, every drive reads the value that write left there.
+// In the loop case the frame placement was already forced for another reason (the loop carries the
+// read across the suspension); the plain case is the one `delivery_cell` promotes.
 //
-// Contrast `tests/zcall-store-delivery-param-target.zig` and `...-param-target-loop.zig`, whose
-// destinations are the parameter's value itself and are re-read at the delivery point, and
-// `tests/zcall-store-delivery-derived-field.zig`, the same projection off a local `alloc`, whose
-// base is straight frame storage and is therefore `direct`. The count line is the pin here: all
-// three shapes compile and produce the right value on the slot path too, so the value assertions
-// alone cannot tell the answers apart.
+// Contrast `tests/zcall-store-delivery-rewritten-cell.zig`, whose temporary is written twice and
+// therefore keeps the caller-side slot, `...-param-target.zig` and `...-param-target-loop.zig`, whose
+// destinations are the parameter's value itself and need no load, and `...-derived-field.zig`, the
+// same projection off a local `alloc` whose base is straight frame storage. The count line is the pin
+// here: every one of these shapes produces the right value on the slot path too, so the value
+// assertions alone cannot tell the answers apart.
 // Expect: 3.
 const std = @import("std");
 
