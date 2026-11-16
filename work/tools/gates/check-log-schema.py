@@ -106,6 +106,7 @@ FIELD_KEYS = {
     "func",
     "body_id",
     "inst",
+    "label_id",
     "use_inst",
     "use_tag",
     "candidate_inst",

@@ -184,7 +184,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 | `decodeCalleeFailure` | `internal.decode.callee{origin}` | 读不动 `zcall` 点名的 callee：`callee-analysis`（ensure 它的体）、`callee-ies-unresolved`（它的推断错误集还开着） |
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `decodeDriveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
-| `emittedBodyFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的四项裁决：`duplicate`／`dominance`／`slot_align` 来自提交门（`checkEmittedBody` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
+| `emittedBodyFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交门（`checkEmittedBody` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
 | `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；带尺寸或对齐的那两档才进 shape |
 
 `decodeAirFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `decode`，可观测性

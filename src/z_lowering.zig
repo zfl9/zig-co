@@ -186,6 +186,7 @@ const Failure = union(enum) {
             /// while the prologue rewrites a use.
             const EmittedBodyViolation = enum {
                 duplicate,
+                label_id_duplicate,
                 missed_ref,
                 dominance,
                 slot_align,
@@ -196,6 +197,7 @@ const Failure = union(enum) {
                 fn token(self: EmittedBodyViolation) []const u8 {
                     return switch (self) {
                         .duplicate => "emit-verify-duplicate",
+                        .label_id_duplicate => "emit-verify-label-id-duplicate",
                         .missed_ref => "emit-verify-missed-ref",
                         .dominance => "emit-verify-dominance",
                         .slot_align => "emit-verify-slot-align",
@@ -4338,6 +4340,30 @@ test "every lowered AIR invariant has its own family token" {
     }
     // The eight refusals of `checkLoweredAir`/`checkEmitOrder`.
     try std.testing.expectEqual(@as(usize, 8), count);
+}
+
+// The commit gate's verdicts reach the user through the same token the `failure:` line records:
+// `emittedBodyFailure` logs `token()`, `reportInternalFailure` prints it in the ICE note, and
+// `debugDetail()` carries it into the failure transcript. Pinning the set keeps a member from
+// being added with a spelling no line contains.
+test "every emitted-body verdict has its own family token" {
+    const violations = comptime std.enums.values(Failure.Internal.Check.EmittedBodyViolation);
+    var tokens: [violations.len][]const u8 = undefined;
+    var count: usize = 0;
+    for (violations) |violation| {
+        const token = violation.token();
+        try std.testing.expect(std.mem.startsWith(u8, token, "emit-verify-"));
+        try std.testing.expect(std.mem.indexOfScalar(u8, token, '_') == null);
+        try std.testing.expectEqualStrings(
+            token,
+            (Failure{ .internal = .{ .check = .{ .emitted_body = violation } } }).debugDetail(),
+        );
+        for (tokens[0..count]) |seen| try std.testing.expect(!std.mem.eql(u8, seen, token));
+        tokens[count] = token;
+        count += 1;
+    }
+    // The six verdicts of the emission-stage checks.
+    try std.testing.expectEqual(@as(usize, 6), count);
 }
 
 // The hint bags are one layout rule shared by this writer, `Air.UnwrappedSwitch` and the front
@@ -12327,10 +12353,12 @@ fn checkEmittedBody(
             // Two labels sharing one id would have the second silently replace the first, and every
             // branch naming that id would reach the wrong block, with the dominance answers that
             // block produces following it. Ids come from a single counter, so a repeat says the
-            // counter is wrong -- the pass, not the program -- and a refusal would report it as an
-            // unsupported shape.
+            // pass's counter disagrees with the body it emitted: the commit gate refuses it as an
+            // internal check, the same channel as the duplicate instruction it looks for.
             const entry = try label_block.getOrPut(gpa, id);
-            if (entry.found_existing) abortCompilation("duplicate z_label id", .{});
+            if (entry.found_existing) {
+                return .{ .failure = emittedBodyFailure(.label_id_duplicate, "label_id={d}", .{id}) };
+            }
             entry.value_ptr.* = block;
         }
     }
