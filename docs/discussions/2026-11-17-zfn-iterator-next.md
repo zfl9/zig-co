@@ -95,8 +95,8 @@ zfn session(ctx: *Ctx) Result {
 
 **编译器能检查 `while` 检查不了的东西。** `for`/`zfor` 把一整套不变量变成语言规则：
 `next` 每轮恰好调用一次、`null` 不进入 body、`break` 后不再调用；payload 槽类型安全、
-`|x|` 一定是非空值；值表达式物化进循环槽、一级指针/`&place` 显式借用、有名字的存储值 +
-指针接收者拒绝；接收者形式与 const 指针；indexable 的 `|*x|`、多操作数等长检查、`else` 语义；
+`|x|` 一定是非空值；值表达式物化进 `iterator_slot`、一级指针/`&place` 显式借用、值类型 place
+对所有接收者拒绝；接收者形式与 const 指针；indexable 的 `|*x|`、多操作数等长检查、`else` 语义；
 `inline for` 的 comptime 展开；`zfor` 的 zcall 站点、cancel cleanup、compositor 分类。
 `while` 版本这些契约全部要手写，每一处都可能漏掉 `|_|` 也要调用 `next`、`break` 后不再调用、
 payload 只 unwrap 一次之类的小规则。
@@ -162,11 +162,12 @@ zfor (operand, 0..) |capture, index| { ... }
 label: zfor (operand) |capture| { ... }
 ```
 
-- `operand` 必须是值或一级指针，其类型（或指针目标）的 `next` 是 `zfn`，返回 optional。
+- `operand` 必须是值表达式或一级指针，其类型（或指针目标）的 `next` 是 `zfn`，返回 optional。
 - 接收者仍是 `Self`、`*Self`、`*const Self`；接收者分类用**用户形参**，隐藏的 task/frame/result
-  三个参数不算。所有权规则与 v1 §3.2 相同（用户裁定 2026-11-17）：`Self` 允许复制；
-  `*Self`/`*const Self` 要求地址；值表达式物化进循环槽，一级指针/`&place` 是借用，有名字的
-  非指针存储值裸写 `zfor (it)` 拒绝。`*const Self` 不享受复制例外。
+  三个参数不算。操作数规则与 v1 §3.2 相同（用户裁定 2026-11-17）：值表达式物化进
+  `iterator_slot`；一级指针/`&place` 是借用；值类型 place 对所有接收者都拒绝，要求 `&`。
+  `Self` 只从 `iterator_ptr` load copy；`*Self`/`*const Self` 传 `iterator_ptr`；`*const Self`
+  不享受复制例外。
   > 这是待落地的收紧规则；当前 zfor 实现仍沿用 v1 旧规则，落地时与 `for` 同批。
 - `next` 必须非泛型、返回 optional；`!?T` 仍拒绝；`pub` 规则不变。
 - `next` 的 UserRet（`?T`）不是机器返回类型：`FuncType.return_type` 是 `DriveStatus`，
@@ -190,19 +191,20 @@ label: zfor (operand) |capture| { ... }
 
 ### 3.3 所有权与帧
 
-目标语义与 v1 §3.2 相同：值表达式由循环物化进循环槽；一级指针/`&place` 是借用；有名字的
-非指针存储值 + 指针接收者拒绝；`Self` 允许复制。原来的“可变局部 + `*Self`”只是这条规则的一个
-子集。当前 zfor 实现仍按 v1 旧规则，落地时与 `for` 同批。
+目标语义与 v1 §3.2 相同：值表达式由循环物化进 `iterator_slot`；一级指针/`&place` 是借用；
+值类型 place 对所有接收者都拒绝，要求 `&`。`Self` 只从 `iterator_ptr` load copy，
+`*Self`/`*const Self` 传 `iterator_ptr`。原来的“可变局部 + `*Self`”只是这条规则的一个子集。
+当前 zfor 实现仍按 v1 旧规则，落地时与 `for` 同批。
 
 操作数没有 result location：AstGen 对非 range 输入用 `.rl = .none`，值表达式先求值，Sema 再
-物化进循环槽；循环槽不是 RL，不能类比 `p.* = expr` 的左侧目标传播。`zfor` 与 `for` 共用
+物化进 `iterator_slot`；槽不是 RL，不能类比 `p.* = expr` 的左侧目标传播。`zfor` 与 `for` 共用
 `forExpr`，同样如此。
 
 新路径的存储后果：
 
 - `zfor (&it)` 的 `it` 地址经 zcall 参数进入孩子帧；跨挂起后 callee 仍会通过该指针读写，
   所以 `it` 必须提升进 caller 帧（`LocalAddress.useRole(.z_call) = .escape` 的既有判据）。
-- `loop_slot` 与 payload 槽跨条件站点的挂起；局部提升/`spill` 按既有跨挂起判据处理。
+- `iterator_slot` 与 payload 槽跨条件站点的挂起；局部提升/`spill` 按既有跨挂起判据处理。
 - payload 槽写于 zcall 的 continuation、读于 body；若 body 里还有 zcall，按普通跨挂起值处理。
 
 ### 3.4 取消
@@ -239,8 +241,8 @@ leaf:       has_yield，无 has_call
 
 ### 3.7 `deinit` 与资源清理
 
-`deinit` **不在协议内**。理由：操作数形态（值表达式、一级指针/`&place` 借用、存储值 + `Self`
-复制）没有唯一的析构答案；隐式析构与 Zig 的显式生命周期模型相悖；按名字静默感知会把
+`deinit` **不在协议内**。理由：操作数形态（值表达式、一级指针/`&place` 借用、值类型 place）
+没有唯一的析构答案；隐式析构与 Zig 的显式生命周期模型相悖；按名字静默感知会把
 double-free/泄漏风险藏进编译器。用户裁定 2026-11-17：保持显式。
 
 资源拥有迭代器用显式块作用域：
@@ -255,14 +257,14 @@ double-free/泄漏风险藏进编译器。用户裁定 2026-11-17：保持显式
 
 块把 `it` 的名字限制在循环附近；`defer` 在该块的任何退出路径执行。`zfor` 站点的 cancel
 cleanup 克隆的正是这条 `defer`，取消时它照样执行。若迭代器不需要清理、也不需要在循环后观察
-状态，直接写值表达式即可，循环把它物化进循环槽、没有名字泄露：
+状态，直接写值表达式即可，循环把它物化进 `iterator_slot`、没有名字泄露：
 
 ```zig
 zfor (makeIterator()) |msg| { ... }
 ```
 
 把 `for`/`zfor` 降糖成 `block { var it = expr; defer it.deinit(); ... }` 看似能消除 borrow
-写法，但那是隐式析构：同一个降糖对值表达式、一级指针/`&place`、存储值 + `Self` 三种形态
+写法，但那是隐式析构：同一个降糖对值表达式、一级指针/`&place`、值类型 place 三种形态
 不成立，且“何时该调 `deinit`”不是编译器能判断的事实。名字泄露用显式块解决，不新增隐式 `defer`。
 
 自动借用（`for (it)` 对 `var it` 自动取 `&it`）只省掉 `&`，不省名字，且与 `for (arr)` 的
@@ -400,8 +402,9 @@ fn attachZCallCleanup(
 - `docs/discussions/2026-11-16-iterator-protocol.md`：§1.2/§3.1 说明普通 `for` 仍拒绝 zfn next，
   可挂起形式是 `zfor` 并指向本文；§9.3 的 zfn next 遗留项改为 `zfor` 待实现。
 - `docs/open-issues.md`：zfn next 条目改为 `zfor` 设计已确认、待实现。
-- **代码正名**：与 v1 §4.4 的命名表一致（`ForOperandForm`/`operand_is_place`/`loop_slot`/
-  `needs_loop_slot`/`mutable_receiver`）；`for` 与 `zfor` 共享同一 Sema 路径，不引入第二套命名。
+- **代码正名**：与 v1 §4.4 的命名表一致（`ForOperandForm`/`operand_is_place`/`iterator_slot`/
+  `needs_iterator_slot`/`iterator_ptr`/`mutable_receiver`）；`for` 与 `zfor` 共享同一 Sema 路径，
+  不引入第二套命名。
 
 ## 5. 诊断
 
@@ -420,7 +423,7 @@ fn attachZCallCleanup(
 | 泛型 zfn next | `iterator 'next' must have a concrete signature` | 既有 note |
 | 非 optional / `!?T` | 既有消息 | 既有 note |
 | 接收者形状 | 既有签名消息 | `declared here` |
-| 有名字的非指针存储值 + `*Self`/`*const Self` | `{for,zfor} loop over a stored iterator value would copy it` | `use '{loop} (&it)' to borrow the existing storage`；`*Self` + const place：`if the storage is const, copy it to a mutable local and use '{loop} (&copy)', or declare next as '*const Self'`；`p.*`：`use the pointer directly, or '{loop} (&p.*)'` |
+| 值类型 place 裸写（任何接收者） | `{for,zfor} loop operand has a storage location` | `use '{loop} (&it)' to borrow the existing storage`；`p.*`：`use the pointer directly, or '{loop} (&p.*)'`；不可寻址的投影：`bind it to a local first` |
 
 `zfor` 的错误位置指向 `zfor`/具体 input；`zfor` 在普通 fn/defer 的诊断由 AstGen 在关键字处给出。
 
@@ -439,14 +442,14 @@ fn attachZCallCleanup(
 
 - leaf `next`（`@yield`）的 `zfor (&it)`：N+1 次调用、值/顺序、`break` 后第二次循环继续。
 - compositor `next`（内部 zcall I/O leaf）：MsgIter/分帧形状；等待后返回完整 payload。
-- `zfor (值表达式 zfn 迭代器)`：循环槽跨挂起；原变量不可见。
-- `zfor (it, 0..)`：索引跨挂起；`zfor ... else` 两种路径。
+- `zfor (值表达式 zfn 迭代器)`：`iterator_slot` 跨挂起；原变量不可见。
+- `zfor (&it, 0..)`：索引跨挂起；`zfor ... else` 两种路径。
 - 空循环体 `|_| {}`：仍调用 next。
 - payload 跨循环体内的第二个 zcall：payload 槽提升。
 - 两个/嵌套的 zfn 迭代器循环：站点/子帧互不串。
 - 泛型消费者的不同实例：每个实例自己的站点与状态。
-- `Self`/`*const Self` 的 zfn next；`zfor (p)` 指针操作数；`zfor (place)` + `Self` 的值复制；
-  `zfor (&place)` + 指针接收者。
+- `Self`/`*const Self` 的 zfn next；`zfor (p)` 指针操作数；`zfor (&place)` + `Self`/`*const Self`；
+  `zfor (rvalue)` + `Self`。
 - 取消：`@cancel` 在 next 挂起时，外层 live plain defer 各跑一次；body/else 不跑；任务 `.canceled`。
 - 资源拥有迭代器：块作用域 + `defer`，在正常耗尽/`break`/`return` 各一次。
 - `next() ?E!T` 的 body `catch`/`try` 两条路径。
@@ -460,7 +463,7 @@ fn attachZCallCleanup(
 - `inline zfor`。
 - leaf zfn（`@yield` 在前或在后）里的 `zfor`：混用。
 - 泛型 zfn next、非 optional、`!?T`、错误接收者、跨文件非 pub（既有例的 zfn 变体）。
-- `zfor (place)` + `*Self`/`*const Self`：const 局部/参数/capture/字段/元素/全局/`p.*`/`it.?` 各一例；
+- `zfor (place)` + `Self`/`*Self`/`*const Self`：const 局部/参数/capture/字段/元素/全局/`p.*`/`it.?` 各一例；
   `zfor (&place)` 是对照正例。
 - `zfor` + `|*x|` 捕获。
 
@@ -490,7 +493,7 @@ fn attachZCallCleanup(
 | 分类规则 | 不放宽；`zfor` 与 `zcall` 共同置 `has_call` |
 | `deinit` | 不进入协议；显式块作用域 + `defer`；取消由站点 cleanup 执行 |
 | `zfor` 与 `@yield` | 同一 zfn 内互斥（既有混用规则） |
-| 接收者即所有权声明（2026-11-17） | `Self` 允许复制；`*Self`/`*const Self` 要求地址；值表达式物化进循环槽，一级指针/`&place` 借用；有名字的非指针存储值裸写 `for/zfor (it)` 拒绝；`*const Self` 无复制例外 |
+| 操作数形式与接收者形式正交（2026-11-17） | 值表达式 -> `iterator_slot`；一级指针/`&place` -> 借用；值类型 place 对所有接收者都拒绝。`Self` load copy；`*Self`/`*const Self` 传 `iterator_ptr`；`*const Self` 无复制例外 |
 | 操作数形态判定 | 语法 place：identifier/field/index/deref/optional unwrap/`@field`；值表达式：call/字面量/`if`/`switch`/block/`@as`；不递归、不追踪来源 |
 
 `z*` 关键字是显式的成本标记：读者看到 `zfor` 就知道这里有 zcall/可能挂起，AstGen 也能在
@@ -511,8 +514,8 @@ fn attachZCallCleanup(
 - **取消清理**：`ForCond.cleanup` 的 live defer 集合必须与显式 zcall 的 clone 同源；
   取消测试覆盖“正常/取消/break/return”四条路径。
 - **`Self` by-value zfn next**：每次调用复制；大对象成本由类型作者承担（与 v1 一致）。
-- **接收者所有权收紧**：`for` 与 `zfor` 共享 `zirForState`；`ForOperandForm`/`operand_is_place`
-  与 `*const Self` 复制例外必须在同批清理，避免 for 与 zfor 语义分叉。
+- **操作数形式收紧**：`for` 与 `zfor` 共享 `zirForState`；`ForOperandForm`/`operand_is_place`、
+  `iterator_slot`/`iterator_ptr` 与 `*const Self` 复制例外必须在同批清理，避免 for 与 zfor 语义分叉。
 - **cleanup 体成本**：只有 zfor 在存在 live plain defer 时多一份 ZIR clone；无 defer 时为零。
 - **结果投递**：payload 槽是 store 目的地；若 placement 选择 direct 投递，需确认 cancel guard
   下不读取未投递值（既有 `.z_call` 已保证 done 路径先过 guard）。
@@ -543,7 +546,7 @@ fn attachZCallCleanup(
 `zfor` 已落地：词法/语法/AstGen、`ForCond` 载荷、Sema 的配对与 zcall 条件、诊断、语料与
 `docs/z-spec.md`/`docs/z-guide.md` 登记同批。`z_lowering.zig` 零改动（§4.4 成立）。
 
-> 接收者所有权收紧（用户裁定 2026-11-17，§3.1/§3.3）尚未实现；当前 zfor 仍沿用 v1 旧规则，
+> 操作数形式收紧（用户裁定 2026-11-17，§3.1/§3.3）尚未实现；当前 zfor 仍沿用 v1 旧规则，
 > 落地时与 `for` 同批，并按新语料更新 §9.2 的计数。
 
 ### 9.1 落地形状与本文的差异
@@ -555,8 +558,8 @@ fn attachZCallCleanup(
   z 表没有 template 的注册（`recordZUserRetType` 跳过 poison）,否则会报“尚未注册”而不是真原因。
 - `zfor` 的纯 range 判定排在 AstGen 的 `unbounded for loop` 之前，所以 `zfor (0..)` 也报
   `'zfor' requires an iterator operand`。
-- 接收者所有权收紧（2026-11-17）待实现；落地后复制/接收者诊断统一为 stored place + 指针
-  接收者，并按循环形式打印 `for`/`zfor`。给 `zfor` 用户建议 `for (&it)` 会再撞一条“next 是 zfn”，
+- 操作数形式收紧（2026-11-17）待实现；落地后值类型 place 的诊断与接收者无关（任何接收者都
+  拒绝），并按循环形式打印 `for`/`zfor`。给 `zfor` 用户建议 `for (&it)` 会再撞一条“next 是 zfn”，
   因此 note 必须打印用户写的循环形式。
 - `inline zfor` 的错误指向 `inline` token、note 在 `zfor` 节点；leaf 混用错误指向 `zfor`、note
   指向本体的第一个 `@yield`（`ZFnScope.first_yield_node`）。
@@ -565,7 +568,7 @@ fn attachZCallCleanup(
 
 ### 9.2 语料
 
-- 正例 `tests/zfor-*.zig` 当前 12 例（所有权收紧落地后按套件计数更新）：leaf `next`、compositor `next`、值表达式/循环槽与指针借用、
+- 正例 `tests/zfor-*.zig` 当前 12 例（操作数形式收紧落地后按套件计数更新）：leaf `next`、compositor `next`、值表达式/`iterator_slot` 与指针借用、
   `0..` 索引与 `else`、空循环体与 `break`、payload 跨体内 zcall、嵌套与顺序两个站点、泛型消费者的
   两个实例、`Self`/`*const Self` 接收者、取消清理、资源 `defer`（耗尽/break/return）、`?E!T`
   payload 的 `if`/`try` 两条路径。

@@ -144,10 +144,11 @@ zfn session(ctx: *Ctx) u32 {
 
 * 操作数：值表达式或**一级指针**，其类型（或指针目标）的 `next` 必须是 `zfn`、非泛型、返回 `?T`
   （`?E!T` 也接受，payload 是 `E!T`，body 自己 `try`/`catch`）；接收者仍是
-  `Self`/`*Self`/`*const Self`。接收者形式就是所有权声明：`Self` 允许复制，
-  `*Self`/`*const Self` 要求地址；有名字的非指针存储值（局部、参数、capture、字段/元素/全局、
-  `p.*`、`it.?`）配指针接收者时必须写 `zfor (&place)`/`zfor (p)` ✓。
-  > 该所有权收紧（用户裁定 2026-11-17）待落地；当前实现仍按 v1 旧规则（只拦截 `var` 局部/解引用 + `*Self`）。
+  `Self`/`*Self`/`*const Self`。操作数形式和接收者形式正交：值表达式物化进 `iterator_slot`；
+  一级指针/`&place` 借用；值类型 place（局部、参数、capture、字段/元素/全局、`p.*`、`it.?`）
+  裸写 `zfor (it)` 对所有接收者都拒绝，一律写 `zfor (&place)`/`zfor (p)` ✓。`Self` 只是从
+  `iterator_ptr` load copy，指针接收者直接传 `iterator_ptr`。
+  > 该操作数形式收紧（用户裁定 2026-11-17）待落地；当前实现仍按 v1 旧规则（只拦截 `var` 局部/解引用 + `*Self`）。
 * 只有 `zfor` 能驱动 zfn `next`；普通 `for` 遇到 zfn `next` 报错并提示 `zfor` ✓。反过来
   `zfor` 只接受迭代器：indexable 操作数、纯 range、与有界 range 混用都拒绝（用 `for`）✓。
 * 索引写 `zfor (&it, 0..)` ✓：无界 range 与迭代器可以任意顺序（`zfor (0.., &it) |i, x|` 的
@@ -156,14 +157,14 @@ zfn session(ctx: *Ctx) u32 {
   `else`/`break`/标签与 `for` 同义 ✓。
 * **`deinit` 不在协议内** ✓：资源拥有型迭代器写显式块作用域 + `defer`；
   `zfor` 站点的取消清理跑的就是这条 `defer` ✓。迭代器不需要清理、也不需要循环后观察状态时，
-  直接写 `zfor (makeIterator())`，循环把值表达式物化进循环槽 ✓。
+  直接写 `zfor (makeIterator())`，循环把值表达式物化进 `iterator_slot` ✓。
 * 取消：`next` 挂起期间 `@cancel`，站点在 `canceling` 下跳到取消臂 ⇒ 未投递的 `?T` 不会被
   观察到，循环体与 `else` 都不跑，也不会再调 `next` ✓；站点处仍存活的 plain `defer` 各跑一次，
   终态 `.canceled` ✓（`tests/zfor-cancel-cleanup.zig`）。
 * 位置限制与 `zcall` 相同：`zfor` 不能在普通 `fn`、`defer`/`errdefer`、comptime 块里；leaf
   与 `zfor` 互斥；`inline zfor` 拒绝（挂起循环不按索引展开）✓。
 
-钉子：`tests/zfor-*.zig`（12 例：leaf/compositor `next`、值表达式/循环槽、`0..`、`else`、空体、payload
+钉子：`tests/zfor-*.zig`（12 例：leaf/compositor `next`、值表达式/`iterator_slot`、`0..`、`else`、空体、payload
 跨 zcall、嵌套、泛型实例、`Self`/`*const Self`、取消、资源 `defer`、`?E!T`）与
 `tests-reject/rej-zfor-*.zig`、`rej-for-zfn-next.zig`。
 
@@ -197,8 +198,8 @@ zfn session(ctx: *Ctx) u32 {
 * `zfor` 的操作数：不是迭代器（indexable ✓、纯 range ✓、与有界 range 混用 ✓、没有 `next` ✓）；
   `next` 不是 zfn（配普通 `for` 时同样拒，提示换成 `zfor` ✓）；
   `next` 形状不对（泛型 ✓、非 optional ✓、`!?T` ✓、接收者不是 `Self`/`*Self`/`*const Self` ✓）；
-  对迭代器元素做 `|*x|` 捕获 ✓；有名字的非指针存储值（`var`/`const` 局部、参数、capture、
-  字段/元素/全局、`p.*`、`it.?`）配 `next(*Self)`/`next(*const Self)`（提示写 `zfor (&it)` ✓）；
+  对迭代器元素做 `|*x|` 捕获 ✓；值类型 place（`var`/`const` 局部、参数、capture、字段/元素/全局、
+  `p.*`、`it.?`）配任意接收者（提示写 `zfor (&it)` ✓）；
 * `@spawn` 的分配对齐 **`A > 32768`** ⇒ 编译错 ✓（任务头的 `alloc_align` 是 u16 字节字段，最大可表示
   的 2 的幂是 32768；`tests-reject/rej-spawn-align-too-large.zig` ✓）。
 
