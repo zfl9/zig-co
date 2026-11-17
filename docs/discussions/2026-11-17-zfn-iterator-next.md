@@ -81,6 +81,46 @@ zfn session(ctx: *Ctx) Result {
 这正是“回调无法生效”的补集：协程把 `next` 内部的等待变成一次可恢复的挂起，调用方仍然保持
 顺序代码的形状。`zfor` 关键字把“这里会发生 zcall/可能挂起”写给读者和编译器看。
 
+### 1.1 为什么 `while` 足够表达，`for`/`zfor` 仍有意义
+
+`while` 在能力边界上可以驱动任何迭代器；但判断一个语言特性是否值得存在，不是看它能否被
+降糖，而是看四件事：常见形状是否更短、编译器能否多检查、库与泛型代码能否共享一个协议、
+迭代器作为值能否被组合。`for`/`zfor` 的价值在这四项上，不在图灵完备性。
+
+**`while` 是控制流，iterator 是值级协议。** `while` 驱动的是一个具体的迭代器，不能表达
+“任何可迭代对象”：同一段泛型代码用 `for (x)` 可以接收数组、slice、range、`split`、
+自定义 iterator，`while` 版本必须知道操作数是 `.len`/索引还是 `.next()`，要写两套代码。
+库可以返回 iterator 值、泛型代码可以消费它；`while` 循环本身不是值，不能被传递、包装或组合。
+这也是 `std.mem.splitScalar`、`std.fs.Dir.Iterator` 这类 API 的意义所在。
+
+**编译器能检查 `while` 检查不了的东西。** `for`/`zfor` 把一整套不变量变成语言规则：
+`next` 每轮恰好调用一次、`null` 不进入 body、`break` 后不再调用；payload 槽类型安全、
+`|x|` 一定是非空值；owned temp / borrowed pointer / by-value copy 与 `*Self` 复制诊断；
+接收者形式与 const 指针；indexable 的 `|*x|`、多操作数等长检查、`else` 语义；
+`inline for` 的 comptime 展开；`zfor` 的 zcall 站点、cancel cleanup、compositor 分类。
+`while` 版本这些契约全部要手写，每一处都可能漏掉 `|_|` 也要调用 `next`、`break` 后不再调用、
+payload 只 unwrap 一次之类的小规则。
+
+**同步与异步的价值不同。** 同步 `for` 的价值直接：上游已有 `for`，`std` 里全是手写 iterator，
+让它们统一被 `for` 消费是自然扩展；数组/slice/range/自定义 iterator 共享同一张脸，还带
+`|*x|`、`else`、index、`inline for`。`zfor` 的价值取决于异步迭代器是否成为可复用的库级类型：
+若只是一次性的 socket 循环，`while (zcall it.next()) |msg| { ... }` 完全够用；若 `MsgIter`、
+流式解析器、stdin、网络帧读取、生成器这些类型会被库反复暴露，`zfor` 就是消费者侧的标准接口，
+消费者不必知道 zcall/cleanup/payload 的细节，且编译器得到“这个循环是 z 元素、可能挂起”
+的词法标记。`while (zcall ...)` 仍然正确，但异步迭代器停留在“约定”，不是“协议”。
+
+**`while` 仍然更好的地方。** 非标准终止（有条件地调用 `next`、多状态机、预取、批处理）、
+需要在两次 `next` 之间直接检查或修改迭代器状态、一次性的性能敏感循环，或者根本不需要
+“可迭代”抽象时，`while` 是更合适的工具。`for`/`zfor` 只覆盖标准 pull 循环；两者并存，
+不是替代关系。
+
+**成本边界。** `for` 是上游已有的循环，边际成本低；`zfor` 是新关键字，成本有界但不为零。
+协议应保持最小：只有 `next`，`deinit` 显式，不支持 zip/多迭代器/`!?T`。协议越小，
+`while` 与 `for` 的边界越清楚，语言面的成本越可控。
+
+结论：`for` 是必要的标准化；`zfor` 是**有条件的高价值标准化**——条件是异步迭代器真的成为
+库级类型。`MsgIter` 是那个条件成立的证据。两者都不取代 `while`。
+
 ## 2. 现有基础
 
 ### 2.1 v1 的边界
