@@ -196,6 +196,10 @@ zfor (makeIterator()) |msg| { ... }
 写法，但那是隐式析构：同一个降糖对 owned temp、borrowed pointer、by-value copy 三种所有权
 不成立，且“何时该调 `deinit`”不是编译器能判断的事实。名字泄露用显式块解决，不新增隐式 `defer`。
 
+自动借用（`for (it)` 对 `var it` 自动取 `&it`）只省掉 `&`，不省名字，且与 `for (arr)` 的
+值语义冲突；它不是名字泄露的解法（v1 §3.3.4 已拒绝）。`std_options` 类静默 decl 约定是
+只读配置钩子，缺失有安全默认值；`deinit` 是破坏性生命周期操作，不能类比。
+
 ### 3.8 与 v1 相同的边界
 
 多操作数限制、`|*x|` 拒绝、`for (it, 0..)` 计数、`else`/`break`/标签、comptime-only 检查都不变。
@@ -320,7 +324,7 @@ fn attachZCallCleanup(
 ### 4.5 文档与门
 
 - `docs/z-spec.md` §1.1：compositor 元素补 `zfor`；原语表补 `zfor` 一行。
-- `docs/z-guide.md`：用户向语法、限制、清理模式（若用户决定登记；普通 `for` 的迭代器协议仍不登记）。
+- `docs/z-guide.md`：用户向语法、限制、清理模式。普通 `for` 的迭代器协议仍不登记。
 - `docs/fork-divergence.md` §2A：tokenizer/Parse/AstGen/Sema 的触碰面；不新增 AIR tag。
 - `docs/port-checklist.md`：新增关键字与 handler 的钉子。
 - `docs/discussions/2026-11-16-iterator-protocol.md`：§1.2/§3.1 说明普通 `for` 仍拒绝 zfn next，
@@ -335,6 +339,7 @@ fn attachZCallCleanup(
 | `zfor` + 普通 next | `'zfor' requires next to be a zfn; use 'for'` | `next is an ordinary function` |
 | `zfor` + indexable | `'zfor' requires an iterator, found indexable type 'X'; use 'for'` | — |
 | `zfor` + 纯 range | `'zfor' requires an iterator operand` | — |
+| `zfor` 的操作数没有 `next` | `'zfor' operand has no 'next' method` | `zfor requires next as 'zfn (Self) ?T', 'zfn (*Self) ?T' or 'zfn (*const Self) ?T'` |
 | 普通 fn 里的 `zfor` | `zfor is not allowed outside a zfn` | — |
 | `defer`/`errdefer` 里的 `zfor` | `zfor is not allowed in a defer or errdefer` | — |
 | comptime 里的 `zfor` | `zfor is not allowed in a comptime block` | — |
@@ -346,12 +351,18 @@ fn attachZCallCleanup(
 
 `zfor` 的错误位置指向 `zfor`/具体 input；`zfor` 在普通 fn/defer 的诊断由 AstGen 在关键字处给出。
 
+普通 `for` + zfn next 若所在 zfn 没有其他 z 元素，AstGen 的 empty-zfn 错误会先于 Sema 的
+“use zfor”触发。因此把 `zfn must contain zcall or @yield` 改为
+`zfn must contain zcall, zfor or @yield`，把混用消息改为 `zfn cannot mix zcall/zfor and @yield`，
+并同步 `tests-reject/rej-zfn-empty.zig`、`rej-zcall-in-plain-fn.zig`、`rej-mix-yield-zcall.zig`，
+以及 `rej-zfn-recursive{,-indirect}.zig` 的注释。
+
 ## 6. 测试计划
 
-基础探针（已 PASS）：`zcall-loop-reuse.zig`、`zcall-while-condition.zig`；实现时可转正到
-`tests/` 作为 z 语料，或留作 `tests-probe/` 证据。
+基础探针（已 PASS）：`zcall-loop-reuse.zig`、`zcall-while-condition.zig`；实现时建议转正到
+`tests/`（z 语料；`tests/iterator-zfn-suspend.zig` 已有同类先例），探针目录可留作证据。
 
-正例（`tests-probe/iterator/`，z 相关；或按用户决定放 `tests/`）：
+正例（建议落点 `tests/`，z 语料；`zfor` 是 z 关键字）：
 
 - leaf `next`（`@yield`）的 `zfor (&it)`：N+1 次调用、值/顺序、`break` 后第二次循环继续。
 - compositor `next`（内部 zcall I/O leaf）：MsgIter/分帧形状；等待后返回完整 payload。
@@ -366,7 +377,7 @@ fn attachZCallCleanup(
 - 资源拥有迭代器：块作用域 + `defer`，在正常耗尽/`break`/`return` 各一次。
 - `next() ?E!T` 的 body `catch`/`try` 两条路径。
 
-反例（`tests-probe/iterator-reject/`，z 相关）：
+反例（建议落点 `tests-reject/`，z 语料；由 annot/dup 门读注解）：
 
 - 普通 `for` + zfn next（提示 zfor）。
 - `zfor` + 普通 next（提示 for）。
@@ -404,12 +415,16 @@ fn attachZCallCleanup(
 | `deinit` | 不进入协议；显式块作用域 + `defer`；取消由站点 cleanup 执行 |
 | `zfor` 与 `@yield` | 同一 zfn 内互斥（既有混用规则） |
 
+`z*` 关键字是显式的成本标记：读者看到 `zfor` 就知道这里有 zcall/可能挂起，AstGen 也能在
+分类时看见它；普通 `fn`/`call`/`for` 不承担这种成本。
+
 ### 8.2 成本
 
 - 新增保留字 `zfor`；已有代码里叫 `zfor` 的标识符失效（与 `zfn`/`zcall` 同类风险）。
 - tokenizer/Parse/Ast/Render/parser_test 的改动；`tests-reject` 里
-  “zfn must contain zcall or @yield”/“zfn cannot mix zcall and @yield” 的措辞要带上 zfor
-  （涉及少量 z 反例注解）。
+  `zfn must contain zcall or @yield`/`zfn cannot mix zcall and @yield` 的措辞要带上 zfor
+  （`rej-zfn-empty.zig`、`rej-zcall-in-plain-fn.zig`、`rej-mix-yield-zcall.zig`
+  与 `rej-zfn-recursive{,-indirect}.zig` 的注释）。
 - 普通 `for` 的源码形态不变；zfor 只增加 z 方言面。
 
 ### 8.3 风险
@@ -422,3 +437,23 @@ fn attachZCallCleanup(
 - **结果投递**：payload 槽是 store 目的地；若 placement 选择 direct 投递，需确认 cancel guard
   下不读取未投递值（既有 `.z_call` 已保证 done 路径先过 guard）。
 - **关键字污染**：`zfor` 作为新保留字会破坏同名标识符；fork 已接受 zfn/zcall 的同类成本。
+- **自举**：`zfor` 是新关键字；`stage1/zig1.wasm`（stock 0.15.2）不能解析它，
+  `lib/std` 与编译器源码在 zig1 重建前不能使用；测试由 stage3 编译，不受影响。
+
+### 8.4 不采用的设计
+
+| 设计 | 不采用的理由 |
+|---|---|
+| 隐式 `for` + zfn next | zcall 不可见；需要 `has_for_operand` 分类放松与 Sema 侧 `saw_*` 状态；同一条 `for` 的挂起语义随操作数类型变化 |
+| `zcall for (...)` | zcall 的对象是每轮的 `next`，不是循环头或操作数表达式；`zcall for (&it)` 读起来像对 `&it` 发 zcall |
+| 自动借用 `var` 局部 | 只省 `&`，不省名字；与 `for (arr)` 的值语义冲突；v1 §3.3.4 已拒绝 |
+| 隐式 `deinit` / 按名字探测 | 所有权矩阵无唯一答案；隐藏析构；`std_options` 是只读配置，不是生命周期 |
+
+### 8.5 实现前的默认（建议，用户可改）
+
+- **语料落点**：`zfor` 正例进 `tests/`，反例进 `tests-reject/`（z 语料）。理由是 `zfor` 是
+  z 关键字，`tests/iterator-zfn-suspend.zig` 已是同类先例；`tests-probe/iterator{,-reject}/`
+  保留普通 `for`。
+- **文档登记**：`zfor` 进 `docs/z-spec.md` §1.1（compositor 元素 + 原语行）与 `docs/z-guide.md`；
+  普通 `for` 的迭代器协议仍不登记。
+- **诊断措辞**：§5 是提案；实现时按测试实际输出微调，不另开用户确认。
