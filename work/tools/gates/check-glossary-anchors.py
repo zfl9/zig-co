@@ -64,6 +64,12 @@ DEFAULT_SOURCES = (
     REPO_ROOT / "src/Air.zig",
     REPO_ROOT / "src/Sema.zig",
     REPO_ROOT / "lib/std/ztask.zig",
+    # The glossary records two frontend-side rows whose symbols live in the AstGen pair: a
+    # result location (its `Loc` labels, the forwarding gate, the initializer writers) is not a
+    # pass concept, and leaving these files out let such anchors pass on the word-boundary
+    # fallback -- they would rot silently the day the function they name is renamed.
+    REPO_ROOT / "lib/std/zig/AstGen.zig",
+    REPO_ROOT / "lib/std/zig/AstRlAnnotate.zig",
 )
 
 # Tokens that are labels or notation rather than symbols: retired decision or slice ids,

@@ -9,9 +9,9 @@
 > **补充测量口径**（2026-11-17，stage3 `0.15.2+ztask.5c5ac8934106de0276e97f22dc4c354bece9d6ade89d2266d81d28dfc1d03204`）：
 > 控制流转发一节（块 / `if` / `switch` / `for` / `while`）的读数来自同一个探针的 `--verbose-air` 与
 > `-ODebug` / `-OReleaseFast` LLVM IR；探针与列见文末“最小复现”。
-> **术语**：本文的 RL 指 frontend 的 `AstGen.ResultInfo.Loc`，由 AstGen 决定、Sema 消费；
-> `docs/glossary.md` 的“结果位置（result location）”指 lowering pass 的 call result site
-> （`CallResultTarget`），两者同名不同物，勿混用。
+> **术语**：本文的 RL 指 frontend 的 `AstGen.ResultInfo.Loc`，由 AstGen 决定、Sema 消费（术语表里是
+> “前端结果位置”一行）；`docs/glossary.md` 的“结果位置（result location）”指 lowering pass 的
+> call result site（`CallResultTarget`），两者同名不同物，勿混用。
 
 ## 结论
 
