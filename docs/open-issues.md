@@ -158,8 +158,8 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 
 ### `for` 迭代器协议：提案 §9.3 的后续项
 
-**状态**：v1 已合并，本条目只做跨文档台账入口，不重复判据。详细的重开条件、诊断打磨与
-验收语料在 `docs/discussions/2026-11-16-for-iterator-protocol.md` §9.3；该提案不在
+**状态**：v1 已合并，本条目只做跨文档台账入口，不重复判据。详细的重开条件与验收语料在
+`docs/discussions/2026-11-16-for-iterator-protocol.md` §9.3；该提案不在
 `docs/z-guide.md`/`docs/z-spec.md` 登记（本特性与 z 方言无关）。
 
 - **自举**：`stage1/zig1.wasm` 重建后，`lib/std` 与编译器自身才能使用 `for (iterator)`。
@@ -169,8 +169,6 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
   cleanup）并补 live plain defer 克隆。zfn 内的普通 `next` 已由
   `tests/for-iterator-zfn-suspend.zig` 覆盖。
 - **反例注解门禁**：`annot`/`dup` 尚未读取 `tests-probe/for-iterator-reject/` 的第二个 transcript。
-- **诊断打磨**：not-pub 类型名、mutable receiver note、混用错误的 input 指向、`inline for` +
-  私有 `next` 的报错顺序。
 - **§8.2 重开项**：zip/多迭代器/`!?T`/完整存储判据仍不在 v1。
 
 **验收**：逐项按提案 §9.3 的判据；本条目不改变当前 v1 语义。**回归钉**：提案 §9.3 列出的

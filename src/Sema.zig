@@ -4577,9 +4577,12 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     else
         null;
     const object_ty = borrowed_child orelse operand_ty;
-    const next_decl = (try sema.lookupForIteratorNext(block, src, object_ty)) orelse
+    const next_lookup = (try sema.lookupForIteratorNext(block, object_ty)) orelse
         return sema.failWithInvalidForOperand(block, src, operand_ty);
 
+    // The loop form is unsupported regardless of whether `next` could be called,
+    // so reject it before the declaration is checked: an inline loop would never
+    // emit that call, and a private `next` would otherwise mask this reason.
     if (extra.flags & Zir.Inst.ForState.Flags.is_inline != 0) {
         return sema.failWithOwnedErrorMsg(block, msg: {
             const msg = try sema.errMsg(src, "inline for cannot iterate an iterator", .{});
@@ -4588,6 +4591,16 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
             break :msg msg;
         });
     }
+
+    if (!next_lookup.accessible) {
+        return sema.failWithPrivateForIteratorNext(block, src, object_ty, next_lookup.nav);
+    }
+    const next_value = try sema.analyzeNavVal(block, src, next_lookup.nav);
+    const next_decl = ForIteratorDecl{
+        .value = next_value,
+        .nav = next_lookup.nav,
+        .fn_ty = sema.typeOf(next_value),
+    };
 
     // A runtime loop cannot hold a value with no runtime representation. The
     // normal comptime-alloc path would let such a loop run, but then the
@@ -4625,7 +4638,7 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         return sema.failWithOwnedErrorMsg(block, msg: {
             const msg = try sema.errMsg(src, "iterator 'next' requires a mutable receiver", .{});
             errdefer msg.destroy(gpa);
-            try sema.errNote(src, msg, "'&it' is const here; make 'it' a var or declare next as '*const Self'", .{});
+            try sema.errNote(src, msg, "the iterator operand points to a const value; use a mutable pointer, or declare next as '*const Self'", .{});
             break :msg msg;
         });
     }
@@ -4655,31 +4668,46 @@ const ForIteratorDecl = struct {
     fn_ty: Type,
 };
 
+const ForIteratorLookup = struct {
+    nav: InternPool.Nav.Index,
+    /// False when the declaration is in another file and is not `pub`. The
+    /// caller reports it after the loop form has been checked.
+    accessible: bool,
+};
+
 /// Look up `next` in the iterator's namespace. Returns null when there is no such
-/// declaration, so the caller can fall back to the not-indexable diagnostic; an
-/// inaccessible declaration is a compile error with the declaration as its note.
+/// declaration, so the caller can fall back to the not-indexable diagnostic. The
+/// declaration is not analyzed here: `inline for` rejects the iterator form
+/// before it would resolve `next`.
 fn lookupForIteratorNext(
     sema: *Sema,
     block: *Block,
-    src: LazySrcLoc,
     object_ty: Type,
-) CompileError!?ForIteratorDecl {
+) CompileError!?ForIteratorLookup {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const namespace = object_ty.getNamespace(zcu).unwrap() orelse return null;
     const decl_name = try ip.getOrPutString(sema.gpa, pt.tid, "next", .no_embedded_nulls);
     const lookup = try sema.lookupInNamespace(block, namespace, decl_name) orelse return null;
-    if (!lookup.accessible) {
-        return sema.failWithOwnedErrorMsg(block, msg: {
-            const msg = try sema.errMsg(src, "'{f}' is not marked 'pub'", .{decl_name.fmt(ip)});
-            errdefer msg.destroy(sema.gpa);
-            try sema.errNote(zcu.navSrcLoc(lookup.nav), msg, "declared here", .{});
-            break :msg msg;
-        });
-    }
-    const value = try sema.analyzeNavVal(block, src, lookup.nav);
-    return .{ .value = value, .nav = lookup.nav, .fn_ty = sema.typeOf(value) };
+    return .{ .nav = lookup.nav, .accessible = lookup.accessible };
+}
+
+fn failWithPrivateForIteratorNext(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    object_ty: Type,
+    nav: InternPool.Nav.Index,
+) CompileError {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(src, "'next' of type '{f}' is not marked 'pub'", .{object_ty.fmt(pt)});
+        errdefer msg.destroy(sema.gpa);
+        try sema.errNote(zcu.navSrcLoc(nav), msg, "declared here", .{});
+        break :msg msg;
+    });
 }
 
 const ForIteratorNext = struct {
@@ -5037,6 +5065,24 @@ fn zirForLen(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         const msg = msg: {
             const msg = try sema.errMsg(src, "cannot combine an iterator with an indexable or bounded-range for operand", .{});
             errdefer msg.destroy(gpa);
+            // Name each participating input: the conflict is between operands,
+            // and the `for` node alone does not say which ones are incompatible.
+            for (arg_pairs, 0..) |zir_arg_pair, i_usize| {
+                const arg_src = block.src(.{ .for_input = .{
+                    .for_node_offset = inst_data.src_node,
+                    .input_index = @intCast(i_usize),
+                } });
+                if (zir_arg_pair[1] != .none) {
+                    try sema.errNote(arg_src, msg, "bounded range here", .{});
+                    continue;
+                }
+                if (zir_arg_pair[0] == .none) continue;
+                const state = sema.for_loop_states.get(zir_arg_pair[0].toIndex().?) orelse continue;
+                switch (state) {
+                    .indexable => try sema.errNote(arg_src, msg, "indexable operand here", .{}),
+                    .iterator => try sema.errNote(arg_src, msg, "iterator here", .{}),
+                }
+            }
             try sema.errNote(src, msg, "the iterator has no length, so the equal-length rule cannot be checked", .{});
             try sema.errNote(src, msg, "use an unbounded index range '0..' if an index is needed", .{});
             break :msg msg;

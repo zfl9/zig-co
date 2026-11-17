@@ -853,22 +853,25 @@ for_loop_states: std.AutoHashMapUnmanaged(Zir.Inst.Index, ForLoopState) = .empty
 | 场景 | 主错误 | note |
 |---|---|---|
 | 不是 indexable、不是 range、没有 `next` | `type 'X' is not indexable and not a range` | `for loop operand must be an indexable value, a range, or an iterator`；`an iterator declares next as 'fn (Self) ?T', 'fn (*Self) ?T' or 'fn (*const Self) ?T'` |
+| 跨文件非 `pub` 的 `next` | `'next' of type 'X' is not marked 'pub'` | `declared here`（指向声明）；主错误带迭代器类型名 |
 | `next` 不是函数/签名错误 | `'next' cannot drive a for loop: expected 'fn (X) ?T', 'fn (*X) ?T' or 'fn (*const X) ?T'` | 指向声明位置 |
 | 非 optional 返回 | `iterator 'next' must return an optional type, found '...'` | `'for' stops when 'next' returns null` |
 | 可失败迭代器 | 同上，展示 `!?T` | `for cannot propagate errors; use 'while (try it.next())' or declare next as '?E!T'` |
 | 泛型 `next` | `iterator 'next' must have a concrete signature` | `the payload type must be known when the for loop starts` |
 | `zfn` 作为 `next` | `iterator 'next' cannot be a zfn` | `for calls next as an ordinary function` |
-| const 指针 + `*Self` 接收者 | `iterator 'next' requires a mutable receiver` | `'&it' is const here; make 'it' a var or declare next as '*const Self'` |
+| const 指针 + `*Self` 接收者 | `iterator 'next' requires a mutable receiver` | `the iterator operand points to a const value; use a mutable pointer, or declare next as '*const Self'` |
 | 可变局部复制 | `for loop over a mutable iterator local would advance a copy` | `use 'for (&it)' to advance the existing local in place` |
 | 解引用复制 | `for loop over a dereferenced iterator would advance a copy` | `use the pointer directly when it is mutable, or bind a mutable copy and iterate 'for (&copy)'` |
 | `\|*x\|` 捕获迭代器 | `cannot capture a reference to an iterator element` | `capture the value; if 'next' returns '?*T', the value is already a pointer` |
-| 混用 | `cannot combine an iterator with an indexable or bounded-range for operand` | `the iterator has no length, so the equal-length rule cannot be checked`；`use an unbounded index range '0..' if an index is needed` |
+| 混用 | `cannot combine an iterator with an indexable or bounded-range for operand` | `iterator here`、`indexable operand here` 或 `bounded range here`（指向具体输入）；`the iterator has no length, so the equal-length rule cannot be checked`；`use an unbounded index range '0..' if an index is needed` |
 | 多迭代器 | `a for loop supports at most one iterator operand` | — |
 | inline for | `inline for cannot iterate an iterator` | `use a normal for; a comptime block executes it at comptime without unrolling` |
 | comptime-only 迭代器或 payload（runtime block） | `value with comptime-only type 'X' depends on runtime control flow` | 无 note；把整个循环放进 comptime 上下文 |
 
 `next(Self)` 不报错：它每次接收副本，不能推进迭代器对象自身字段。编译器不诊断“有状态但按值”
-的类型，签名就是契约；需要推进对象自身字段时由类型作者改用 `*Self`。如果操作数是 error union，
+的类型，签名就是契约；需要推进对象自身字段时由类型作者改用 `*Self`。`inline for` 的拒绝先于
+`next` 的可访问性检查：该循环形式不会发出调用，所以私有 `next` 也先报 inline for。如果操作数是
+error union，
 保留既有 note：`consider using 'try', 'catch', or 'if'`。所有诊断的
 source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` /
 `for_capture_from_input` 的 `LazySrcLoc`。
@@ -896,7 +899,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | `src/Sema.zig` | 三个 handler；`for_loop_states` 状态表（`sema.code` 每次切换时换栈）；`allocLocal`；`optionalPayloadValue`；`zirForLen` 调整 |
 | `src/print_zir.zig` | 三个 tag 的打印 |
 | `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable note 的 iterator 措辞与 receiver 说明 |
-| `tests-probe/for-iterator/`、`tests-probe/for-iterator-reject/` | 正例 17 例、反例 18 例 |
+| `tests-probe/for-iterator/`、`tests-probe/for-iterator-reject/` | 正例 17 例、反例 20 例 |
 | `work/suites/run-for-iterator{,-reject}.sh`、`work/run.sh`、`work/tools/gates/check-work-tree-hygiene.sh` | 嵌套语料目录的 suite 名推导与入口 |
 | `work/tools/lib/dir.sh` | run 目录裁剪锚定 stamp，避免前缀 suite 互相删除 |
 | `docs/fork-divergence.md` §2A、`docs/port-checklist.md` | 非 z 语言面差异与上游合并口径 |
@@ -997,7 +1000,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 ## 6. 测试计划
 
 > 落地语料索引：§6.1 对应 `tests-probe/for-iterator/`（17 例），§6.2 对应
-> `tests-probe/for-iterator-reject/`（18 例）；入口与门禁见 §6.3。每个文件的头部写明覆盖点。
+> `tests-probe/for-iterator-reject/`（20 例）；入口与门禁见 §6.3。每个文件的头部写明覆盖点。
 
 ### 6.1 正例
 
@@ -1044,10 +1047,13 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - `next` 是泛型函数（runtime 与 comptime block 各一例）。
 - `next` 是 `zfn`。
 - 跨文件非 `pub` 的 `next`。
+- `for (p)` 其中 `p: *const It` 且 `next(*Self)`：指针操作数的 mutable receiver 诊断（note
+  描述被指对象，不假定操作数写作 `&it`）。
 - 迭代器 + 数组 / 有界 range。
 - 两个迭代器。
 - `|*x|` 捕获迭代器元素。
 - `inline for (iterator)`。
+- `inline for` + 私有 `next`：inline-for 拒绝先于 `next` 的可访问性检查。
 - `for (&const_it)` 且 `next(*Self)`（const 错误）。
 
 ### 6.3 模式与门禁
@@ -1197,8 +1203,5 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - **open-issues 水线**：本合并改 Sema，`docs/open-issues.md` §2 的指纹与 700/700 读数早于
   合并；合并后的全量读数为 701/701、100/100、91/91、44/44，但 z-lowering 专用放置/帧读数
   尚未在新指纹上重取。更新前不要把旧水线当现行基准。
-- **诊断打磨（非阻塞）**：`'next' is not marked 'pub'` 可带类型名；mutable receiver 的
-  `'&it' is const here` note 对指针操作数略泛；混用错误可指向具体 input；`inline for` + 私有
-  `next` 先走 next 查找再报 inline-for。当前 v1 行为与诊断稳定，这些是措辞/顺序改进。
 - **§8.2 的未确认项**（字段/元素的完整存储判据、zip、多迭代器、`!?T` 支持）仍不在 v1；
   它记录的是重开条件，不是待办实现。
