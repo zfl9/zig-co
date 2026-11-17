@@ -202,7 +202,7 @@ label: zfor (operand) |capture| { ... }
 
 - `zfor (&it)` 的 `it` 地址经 zcall 参数进入孩子帧；跨挂起后 callee 仍会通过该指针读写，
   所以 `it` 必须提升进 caller 帧（`LocalAddress.useRole(.z_call) = .escape` 的既有判据）。
-- 循环拥有的循环槽与 payload 槽跨条件站点的挂起；局部提升/`spill` 按既有跨挂起判据处理。
+- `loop_slot` 与 payload 槽跨条件站点的挂起；局部提升/`spill` 按既有跨挂起判据处理。
 - payload 槽写于 zcall 的 continuation、读于 body；若 body 里还有 zcall，按普通跨挂起值处理。
 
 ### 3.4 取消

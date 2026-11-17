@@ -761,7 +761,7 @@ if !needs_loop_slot and receiver_kind == .by_pointer and !receiver_is_const and 
     报“next requires a mutable receiver”
 
 if needs_loop_slot:
-    object_ptr = allocLocal(ty)   // loop slot：编译器生成的临时局部
+    object_ptr = allocLocal(ty)   // loop slot
     store(object_ptr, operand)   // materialize
 
 payload_slot = allocLocal(?payload_ty)
@@ -797,7 +797,7 @@ return object_ptr
 |---|---|---|
 | 操作数表达式 | `value_expression`（值表达式 / rvalue） | call、字面量、`if`/`switch`/block 值、`@as` 等；没有用户可见 place |
 | 有存储位置的表达式 | `place`（存储位置表达式 / place expression） | 裸标识符、字段、下标、解引用、optional unwrap、`@field`；`deref` 是用于诊断的子类 |
-| 循环拥有的存储 | `loop_slot`（循环槽） / `temporary local` | `allocLocal` 生成的无名可变槽；必要时写 `compiler-generated temporary local` |
+| 循环拥有的存储 | `loop_slot`（循环槽） | 编译器为值表达式生成的临时局部；`loop_slot` 是主名，`temporary local` 只在定义时作为通用术语出现 |
 | 动作 | `materialize`（物化） | value expression → loop slot；不要叫 result location |
 | 所有权 | 由接收者形式决定 | `Self` 允许复制；`*Self`/`*const Self` 要求地址；`ForOperandForm` 不表达所有权 |
 
@@ -813,9 +813,9 @@ return object_ptr
 | `ownership` / `ownership_hint` | `operand_form` | 不再叫 ownership |
 | `ForState.Flags.operand_is_mutable_local` | `operand_is_place` | 复用 bit 1；`place` 与 `deref` 都置位 |
 | `ForState.Flags.operand_is_deref` | `operand_is_deref` | 保留，仅用于 note 选择 |
-| `need_temp` | `needs_loop_slot` | 非指针值操作数需要物化进循环槽 |
+| `need_temp` | `needs_loop_slot` | 非指针值操作数需要物化进 `loop_slot` |
 | `advances_object` | `mutable_receiver` | 只用于指针操作数/`&place` 的 `*Self` 可变性检查；不再判断 stored place 是否“推进” |
-| `object_ptr` | `object_ptr` | 指向借用存储或循环槽；保持原名，注释说明两种来源 |
+| `object_ptr` | `object_ptr` | 指向借用存储或 `loop_slot`；保持原名，注释说明两种来源 |
 | `allocLocal` + `storePtr` | `materialize`（注释/辅助函数） | 不强制新增函数；注释统一写 loop slot |
 
 测试名称同步：
