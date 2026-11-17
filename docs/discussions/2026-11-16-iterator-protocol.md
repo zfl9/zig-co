@@ -1225,8 +1225,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | 正例语料 | `tests-probe/iterator/` 19 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
 | 侧套件断言 | `tests-probe/iterator/lib/assert.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
 | 反例语料 | `tests-probe/iterator-reject/` 30 例；三档 REJECT |
-| z 语料定向 | `tests/zfor-*.zig` 13 例 PASS（Debug）；`tests-reject/rej-zfor-*.zig` 18 例 REJECT（Debug） |
-| z 反例 | 119/119 REJECT（Debug） |
+| z 语料定向 | `tests/zfor-*.zig` 13 例 PASS（Debug）；`tests-reject/rej-zfor-*.zig` 19 例 REJECT（Debug） |
+| z 反例 | 120/120 REJECT（Debug） |
 | 全量 z 正例 | 714/714 PASS（Debug） |
 | 编译器单测 | 91/91 |
 | 结构门 | pass=44 red=0 skip=0 (total=44) |

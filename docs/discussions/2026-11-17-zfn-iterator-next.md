@@ -569,7 +569,7 @@ fn attachZCallCleanup(
   与指针借用、`&place` + `Self`/`*const Self`、`0..` 索引与 `else`、空循环体与 `break`、payload
   跨体内 zcall、嵌套与顺序两个站点、泛型消费者的两个实例、`Self`/`*const Self` 接收者、取消清理、
   资源 `defer`（耗尽/break/return）、`?E!T` payload 的 `if`/`try` 两条路径。
-- 反例 `tests-reject/rej-zfor-*.zig` 18 例与 `rej-for-zfn-next.zig`（普通 `for` 配 zfn `next`）。
+- 反例 `tests-reject/rej-zfor-*.zig` 19 例与 `rej-for-zfn-next.zig`（普通 `for` 配 zfn `next`）。
   值类型 place 的 `zfor (it)` 分别用 `Self`/`*Self`/`*const Self` 各钉一例，证明诊断与接收者无关。
   跨文件非 `pub` 的 zfn `next` 复用普通 `for` 的同一条报错路径，钉子仍是
   `tests-probe/iterator-reject/rej-iterator-not-pub.zig`（`tests-reject/` 不能放 helper 文件，
