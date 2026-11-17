@@ -1,8 +1,8 @@
-// The operand form and the receiver form are independent for `zfor` too: a value expression is
-// materialized into the loop's iterator slot, a first-level pointer or `&place` is borrowed, and a
-// value-typed place is rejected (see `tests-reject/rej-zfor-stored-operand*.zig`).
-// Coverage: value expression + `*Self`; pointer operand + `*Self`; `&place` + `Self` seeing a body
-// write on the next call; `&place` + `*const Self` through an external cursor.
+// The operand and the receiver are independent for `zfor` too: a value operand is copied into the
+// loop's mutable iterator slot, a pointer operand borrows its pointee. Only the type decides.
+// Coverage: value expressions and named/const locals + `*Self` across suspends; pointer operand +
+// `*Self`; `&place` + `Self` seeing a body write on the next call; `&place` + `*const Self`
+// through an external cursor; a `Self` receiver over a copied value.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -49,6 +49,20 @@ const ConstView = struct {
     }
 };
 
+const CursorView = struct {
+    cursor: *u32,
+    end: u32,
+
+    // `Self` cannot advance an own field, so the sequence comes from the external cursor.
+    zfn next(self: CursorView) ?u32 {
+        _ = @yield();
+        if (self.cursor.* == self.end) return null;
+        const value = self.cursor.*;
+        self.cursor.* += 1;
+        return value;
+    }
+};
+
 zfn sumTemporary() u32 {
     var total: u32 = 0;
     zfor (Counter{ .end = 3 }) |value| {
@@ -87,6 +101,38 @@ zfn sumConstBorrow() u32 {
     return total + cursor;
 }
 
+// A named local is a value operand: the loop copies it into its own slot, so `next(*Self)`
+// advances the copy while the local stays put. Borrowing the local afterwards starts over.
+zfn sumStoredCopy() u32 {
+    var it = Counter{ .end = 3 };
+    it.at += 0;
+    var copy_sum: u32 = 0;
+    zfor (it) |value| copy_sum += value;
+    var borrow_sum: u32 = 0;
+    zfor (&it) |value| borrow_sum += value;
+    return copy_sum + borrow_sum;
+}
+
+// A const local is a value operand too: the loop's slot is mutable, so `next(*Self)` is legal
+// even though `&it` would be `*const Counter`.
+zfn sumConstCopy() u32 {
+    const it = Counter{ .end = 3 };
+    var total: u32 = 0;
+    zfor (it) |value| total += value;
+    return total + it.at;
+}
+
+// `Self` receives a copy per call; the loop owns the copied value and the external cursor drives
+// the sequence.
+zfn sumSelfCopy() u32 {
+    var cursor: u32 = 0;
+    var it = CursorView{ .cursor = &cursor, .end = 3 };
+    it.end += 0;
+    var total: u32 = 0;
+    zfor (it) |value| total += value;
+    return total + cursor;
+}
+
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     defer _ = gpa.deinit();
@@ -111,8 +157,25 @@ pub fn main() !void {
     while (const_borrow.state == .yielded) @resume(const_borrow, .{});
     if (const_borrow.state.done != 0 + 1 + 2) return error.WrongConstBorrow;
 
+    const stored_copy = try @spawn(alloc, sumStoredCopy, .{});
+    while (stored_copy.state == .yielded) @resume(stored_copy, .{});
+    // The first loop consumed its own copy and the second consumed the borrowed local; a broken
+    // copy rule would leave only one sum here.
+    if (stored_copy.state.done != (0 + 1 + 2) * 2) return error.WrongStoredCopy;
+
+    const const_copy = try @spawn(alloc, sumConstCopy, .{});
+    while (const_copy.state == .yielded) @resume(const_copy, .{});
+    if (const_copy.state.done != 0 + 1 + 2) return error.WrongConstCopy;
+
+    const self_copy = try @spawn(alloc, sumSelfCopy, .{});
+    while (self_copy.state == .yielded) @resume(self_copy, .{});
+    if (self_copy.state.done != (0 + 1 + 2) + 3) return error.WrongSelfCopy;
+
     temporary.free(alloc);
     borrowed.free(alloc);
     live.free(alloc);
     const_borrow.free(alloc);
+    stored_copy.free(alloc);
+    const_copy.free(alloc);
+    self_copy.free(alloc);
 }

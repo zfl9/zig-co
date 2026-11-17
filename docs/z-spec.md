@@ -82,9 +82,13 @@ zfn name(params) T { body }
 | @cancel | `@cancel(t, arg) -> void` | 任意 | canceling=true + resume（幂等薄封装） |
 | @task | `@task() -> *@Task()` | **任意 zfn 内** | 拿当前 task 指针（取当前 lowered zfn 的 task 参数，pass 映射） |
 
-- `zfor` 的操作数形式与接收者形式正交：值表达式物化进 `iterator_slot`；一级指针/`&place` 借用；
-  值类型 place 对所有接收者都拒绝，必须写 `zfor (&place)`/`zfor (p)`。`Self` load copy，
-  `*Self`/`*const Self` 传 `iterator_ptr`。详见 `docs/discussions/2026-11-16-iterator-protocol.md` §3.2。
+- `zfor` 的操作数与接收者正交：值操作数（非指针的迭代器值，含 `zfor (it)`、`zfor (make())`、
+  `zfor (make().it)`、`zfor (getArray()[0])`、`zfor (p.*)`、`zfor (@field(...))`）复制进 mutable
+  `iterator_slot`，`iterator_ptr = &slot`；指针操作数（`*It`/`*const It`，含 `&place`、`p`、返回
+  指针的 call）借用 pointee，`iterator_ptr = operand`。`zfor (it)` 是快照，`zfor (&it)` 推进原对象。
+  `Self` 从 `iterator_ptr` load copy，`*Self`/`*const Self` 传 `iterator_ptr`；`*const` 指针配
+  `*Self` 报 mutable receiver，值操作数复制后是 mutable 副本。详见
+  `docs/discussions/2026-11-16-iterator-protocol.md` §3.2。
 
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
 - @spawn 目标约束：f 必须 zfn 且 **user return type == Result**（Sema 纯类型检查，零函数体分析；

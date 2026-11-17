@@ -4579,9 +4579,10 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         return operand;
     }
 
-    // A single-item pointer to an iterator is an explicit borrow. Any other
-    // operand is a value: a value expression the loop materializes, or a
-    // value-typed place, which is rejected below because it already has storage.
+    // A single-item pointer to an iterator is a pointer operand: the loop borrows
+    // the pointee. Every other operand is a value operand: the loop evaluates it
+    // once and copies it into a mutable iterator slot. Only the type decides;
+    // the syntax that produced the value makes no difference.
     const borrowed_child: ?Type = if (operand_ty.zigTypeTag(zcu) == .pointer and
         operand_ty.ptrSize(zcu) == .one)
         operand_ty.childType(zcu)
@@ -4660,32 +4661,12 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
 
     const next = try sema.analyzeForIteratorNext(block, src, next_decl, iterator_ty, is_zfor);
 
-    // The operand form decides the storage; the receiver form only decides how
-    // each call is made. A value-typed place already has storage the user can
-    // name, so the loop must not copy it into a hidden slot: every receiver is
-    // rejected the same way, and an explicit `&` is the way to borrow it.
-    // The advice must name the loop form the user wrote: suggesting `for` at a
-    // `zfor` would hand back a loop that rejects the same zfn `next` again.
-    const loop_kw = if (is_zfor) "zfor" else "for";
-    if (borrowed_child == null and
-        extra.flags & Zir.Inst.ForState.Flags.operand_is_place != 0)
-    {
-        return sema.failWithOwnedErrorMsg(block, msg: {
-            const msg = try sema.errMsg(src, "{s} loop operand has a storage location", .{loop_kw});
-            errdefer msg.destroy(gpa);
-            if (extra.flags & Zir.Inst.ForState.Flags.operand_is_deref != 0) {
-                try sema.errNote(src, msg, "use the pointer directly, or '{s} (&p.*)'", .{loop_kw});
-            } else {
-                try sema.errNote(src, msg, "use '{s} (&it)' to borrow the existing storage", .{loop_kw});
-                try sema.errNote(src, msg, "if the place is not directly addressable, bind it to a local first", .{});
-            }
-            break :msg msg;
-        });
-    }
-    // A borrowed pointer whose pointee is const cannot satisfy `*Self`. This is
-    // a property of the pointer operand, not of the place rule above.
+    // A pointer operand aliases the pointee, so a const pointee cannot satisfy
+    // `*Self`. A value operand is copied into a mutable slot first, so the
+    // source's constness never reaches the receiver.
+    const is_value_operand = borrowed_child == null;
     const mutable_receiver = next.receiver == .by_pointer and !next.receiver_is_const;
-    if (borrowed_child != null and mutable_receiver and operand_ty.isConstPtr(zcu)) {
+    if (!is_value_operand and mutable_receiver and operand_ty.isConstPtr(zcu)) {
         return sema.failWithOwnedErrorMsg(block, msg: {
             const msg = try sema.errMsg(src, "iterator 'next' requires a mutable receiver", .{});
             errdefer msg.destroy(gpa);
@@ -4694,12 +4675,11 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         });
     }
 
-    // A value expression has no storage of its own, so the loop owns one: the
-    // materialized iterator slot also gives `next(*Self)` a mutable receiver.
-    // A pointer operand is borrowed as-is and gets no slot.
-    const needs_iterator_slot = borrowed_child == null;
+    // A value operand is copied into a slot the loop owns; the slot is mutable,
+    // which is what gives `next(*Self)` a mutable receiver. A pointer operand is
+    // borrowed as-is and gets no slot.
     var iterator_ptr = operand;
-    if (needs_iterator_slot) {
+    if (is_value_operand) {
         iterator_ptr = try sema.allocLocal(block, src, iterator_ty);
         try sema.storePtr(block, src, iterator_ptr, operand);
     }

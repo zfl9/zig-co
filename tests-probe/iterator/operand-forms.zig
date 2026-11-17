@@ -1,10 +1,10 @@
-// The operand form and the receiver form are independent: a value expression is
-// materialized into the loop's iterator slot, a first-level pointer or `&place`
-// is borrowed, and a value-typed place is rejected (see the reject corpus).
-// Coverage: call, `@as`, `if`, `switch`, and block value expressions against all
-// three receivers; `for (&it)` + `*Self` continuing after a `break`; `for (&it)`
-// + `Self` observing a body write on the next call; pointer operands; const
-// storage borrowed explicitly.
+// The operand and the receiver are independent. A value operand is copied into
+// the loop's mutable iterator slot; a pointer operand borrows its pointee. Only
+// the operand type decides, not the syntax that produced the value.
+// Coverage: call, `@as`, `if`, `switch`, block, and bare-local value operands
+// against all three receivers; `for (&it)` + `*Self` continuing after a `break`;
+// `for (&it)` + `Self` observing a body write on the next call; pointer operands;
+// const storage borrowed explicitly.
 const assert = @import("lib/assert.zig").assert;
 
 const Counter = struct {
@@ -59,6 +59,21 @@ pub fn main() void {
     var call_sum: u32 = 0;
     for (makeCounter(3)) |value| call_sum += value;
     assert(call_sum == 0 + 1 + 2, @src());
+
+    // A bare local is a value operand too: the loop copies it, so `next(*Self)`
+    // advances the copy while the named object stays put. Borrowing the same
+    // local afterwards starts from the beginning, which proves the first loop
+    // consumed only its own copy.
+    var stored = Counter{ .end = 3 };
+    stored.at += 0;
+    var stored_sum: u32 = 0;
+    for (stored) |value| stored_sum += value;
+    assert(stored_sum == 0 + 1 + 2, @src());
+    assert(stored.at == 0, @src());
+    var stored_borrow_sum: u32 = 0;
+    for (&stored) |value| stored_borrow_sum += value;
+    assert(stored_borrow_sum == 0 + 1 + 2, @src());
+    assert(stored.at == 3, @src());
 
     // `@as` is a value expression; `Self` loads a copy on every call.
     var as_calls: u32 = 0;

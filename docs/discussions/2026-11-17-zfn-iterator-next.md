@@ -5,10 +5,9 @@
 > `deinit` 不进入迭代器协议。
 > 基线：`iter` 分支的迭代器 v1。`zfor` 是 z 方言特性；普通 `for` 的迭代器协议仍与 z 无关。
 >
-> **操作数规则修订（2026-11-17，目标，未落地）**：只分 **value operand（值操作数）** 与
+> **操作数规则修订（2026-11-17）**：只分 **value operand（值操作数）** 与
 > **pointer operand（指针操作数）**。值操作数复制进 `iterator_slot`；指针操作数借用 pointee。
-> 旧的“值类型 place 拒绝 / `ForOperandForm` / `operand_is_place`”规则已被取代；当前二进制
-> 仍是旧规则，实现与语料批次落地后以源码为准。
+> 旧的“值类型 place 拒绝 / `ForOperandForm` / `operand_is_place`”规则已删除。
 
 ## 0. 结论
 
@@ -544,9 +543,9 @@ fn attachZCallCleanup(
 ## 9. 实施状态
 
 `zfor` 已落地：词法/语法/AstGen、`ForCond` 载荷、Sema 的配对与 zcall 条件、诊断、语料与
-`docs/z-spec.md`/`docs/z-guide.md` 登记同批。**操作数规则修订（2026-11-17）尚未落地**：
-目标是 value operand（复制进 `iterator_slot`）/ pointer operand（借用 pointee），旧的
-“值类型 place 拒绝”规则作废。`z_lowering.zig` 零改动（§4.4 成立）。
+`docs/z-spec.md`/`docs/z-guide.md` 登记同批。操作数规则修订（2026-11-17）同批落地：
+value operand（复制进 `iterator_slot`）/ pointer operand（借用 pointee），旧的
+“值类型 place 拒绝”规则已删除。`z_lowering.zig` 零改动（§4.4 成立）。
 
 ### 9.1 落地形状与本文的差异
 
@@ -557,8 +556,8 @@ fn attachZCallCleanup(
   z 表没有 template 的注册（`recordZUserRetType` 跳过 poison）,否则会报“尚未注册”而不是真原因。
 - `zfor` 的纯 range 判定排在 AstGen 的 `unbounded for loop` 之前，所以 `zfor (0..)` 也报
   `'zfor' requires an iterator operand`。
-- **操作数规则修订尚未落地**：目标只分 value/pointer；删除 `ForOperandForm`/`operand_is_place`
-  与值类型 place 诊断。现有 `rej-zfor-stored-operand-*` 三例转为正例或删除；落地时重取语料计数。
+- 操作数规则只有 value/pointer 两分类：`ForOperandForm`/`operand_is_place` 与值类型 place
+  诊断删除；旧规则下的三个值类型 place 反例已转为 `tests/zfor-operand-forms.zig` 的正例。
 - `inline zfor` 的错误指向 `zfor` 节点、note 在 `inline` token；leaf 混用错误指向 `zfor`、note
   指向本体的第一个 `@yield`（`ZFnScope.first_yield_node`）。
 - `zfor` 的操作数没有 `next` 时用 `'zfor' operand has no 'next' method` 这一档诊断，不再复用普通
@@ -566,12 +565,14 @@ fn attachZCallCleanup(
 
 ### 9.2 语料
 
-- 正例 `tests/zfor-*.zig` 当前 13 例（旧规则读数）：leaf `next`、compositor `next`、值操作数/
-  `iterator_slot` 与指针借用、`&place` + `Self`/`*const Self`、`0..` 索引与 `else`、空循环体与 `break`、payload
+- 正例 `tests/zfor-*.zig` 13 例：leaf `next`、compositor `next`、值操作数/`iterator_slot` 快照与
+  指针借用、`&place` + `Self`/`*const Self`、`0..` 索引与 `else`、空循环体与 `break`、payload
   跨体内 zcall、嵌套与顺序两个站点、泛型消费者的两个实例、`Self`/`*const Self` 接收者、取消清理、
-  资源 `defer`（耗尽/break/return）、`?E!T` payload 的 `if`/`try` 两条路径。
-- 反例 `tests-reject/rej-zfor-*.zig` 20 例与 `rej-for-zfn-next.zig`（普通 `for` 配 zfn `next`）。
-  旧规则下的值类型 place `zfor (it)` 三例在新规则中转为正例；落地时改成正例并重取计数。
-  跨文件非 `pub` 的 zfn `next` 由 `tests-reject/rej-zfor-not-pub.zig` 钉住：共享
+  资源 `defer`（耗尽/break/return）、`?E!T` payload 的 `if`/`try` 两条路径。值操作数复制与
+  `zfor (&it)` 借用跨挂起由 `zfor-operand-forms.zig` 钉住（Debug/ReleaseSafe/ReleaseFast）。
+- 反例 `tests-reject/rej-zfor-*.zig` 17 例与 `rej-for-zfn-next.zig`（普通 `for` 配 zfn `next`）。
+  旧规则下的值类型 place `zfor (it)` 三例已转为 `zfor-operand-forms.zig` 的正例（`*Self`、
+  `*const` 来源与 `Self` 三个接收者）。跨文件非 `pub` 的 zfn `next` 由
+  `tests-reject/rej-zfor-not-pub.zig` 钉住：共享
   `failWithPrivateForIteratorNext`，并在 zfor pairing/签名检查之前；helper 在
   `tests-reject/lib/nonpub-zfn.zig`（引擎只扫顶层 `*.zig`）。

@@ -158,29 +158,26 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 
 ### `for`/`zfor` 迭代器协议：提案 §9.3 的后续项
 
-**状态**：v1 与 `zfor` 已落地；2026-11-17 的操作数规则修订（value/pointer）尚未落地，
-当前二进制仍是旧的 place 规则。本条目只做跨文档台账入口，不重复判据。普通 `for` 的迭代器协议不在
+**状态**：v1 与 `zfor` 已落地，2026-11-17 的 value/pointer 操作数规则同批落地。本条目只做
+跨文档台账入口，不重复判据。普通 `for` 的迭代器协议不在
 `docs/z-guide.md`/`docs/z-spec.md` 登记（与 z 方言无关）；可挂起的 `zfor` 是 z 方言循环，
 已登记在 `docs/z-guide.md` §4.1 与 `docs/z-spec.md` §1.1/§1.2，设计与重开条件见下文。
 
 - **自举**：`stage1/zig1.wasm` 重建后，`lib/std` 与编译器自身才能使用 `for (iterator)`
   （以及 `zfor`）。
-- **操作数规则（2026-11-17 修订，未落地）**：目标只分 **value operand / pointer operand**：
+- **操作数规则（2026-11-17 修订）**：只分 **value operand / pointer operand**：
   值操作数（含 `for (it)`、`for (make().it)`、`for (getArray()[0])`、`for (@field(...))`、`for (p.*)`）
   复制进 `iterator_slot`；指针操作数（`*It`/`*const It`，含 `&place`、`p`、返回指针的 call）
   借用 pointee。`for (it)` 是快照，`for (&it)` 是借用；没有值类型 place 拒绝，也不再依赖
   `ForOperandForm`/`operand_is_place`。`Self` 只 load copy，`*Self`/`*const Self` 传
   `iterator_ptr`；`*const Self` 没有复制例外。indexable 操作数先按既有值语义处理。
-  旧规则读数（2026-11-17）：`tests-probe/iterator/` 19 例、`tests-probe/iterator-reject/` 30 例、
-  `tests/zfor-*.zig` 13 例、`tests-reject/rej-zfor-*.zig` 20 例；落地时值类型 place 反例转正，
-  计数同批重取。
 - **操作数 RL（已调研，不采用）**：`for`/`zfor` 操作数没有声明类型，只能给 `.inferred_ptr`；
   匿名 init、显式 `T{...}` 初始化、call、`@as` 都不直写，新增 inferred slot 只移动 store，
   不消除；`Self` 仍每次 copy。入口零拷贝用 typed local + `for (&it)`；将来若追求，先实现
   call result location 与 typed 操作数，再另行评估。源码依据见 v1 §3.3.1。
 - **操作数判定**：只看 `typeOf(operand)`：非指针 -> value，复制进 `iterator_slot`；指向迭代器的
-  指针 -> pointer，借用。不再按 AST place 判定、不追踪来源；实现仍只接受指向迭代器值的指针。
-  该规则尚未落地，见 v1 §3.2。
+  指针 -> pointer，借用。不按 AST place 判定、不追踪来源；实现仍只接受指向迭代器值的指针。
+  见 v1 §3.2。
 - **zfor（可挂起 `next`）**：普通 `for` 拒绝 zfn `next` 并提示 `zfor`；反方向 `zfor` 只接受
   zfn `next`。用户裁定 2026-11-17 采用 `zfor` 作为 z 方言的循环形式，设计与判据见
   `docs/discussions/2026-11-17-zfn-iterator-next.md`。`deinit` 不进协议：资源拥有型迭代器写
@@ -190,8 +187,8 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 - **§8.2 重开项**：zip/多迭代器/`!?T`/完整存储判据仍不在 v1。
 
 **验收**：逐项按提案 §9.3 的判据；本条目不改变当前 v1 语义。**回归钉**：提案 §9.3 列出的
-`tests-probe/iterator{,-reject}/`（19/30 例）、`tests/zfor-*.zig`／`tests-reject/rej-zfor-*.zig`
-（13/20 例）、`tests/iterator-zfn-suspend.zig` 与对应套件入口。
+`tests-probe/iterator{,-reject}/`（19/18 例）、`tests/zfor-*.zig`／`tests-reject/rej-zfor-*.zig`
+（13/17 例）、`tests/iterator-zfn-suspend.zig` 与对应套件入口。
 
 ### lowering pass 模块边界与 API 组织复审（余项记录）
 

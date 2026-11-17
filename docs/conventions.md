@@ -356,8 +356,8 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   `tests-probe/iterator/` 正例不重复目录名；`tests-probe/iterator-reject/` 是单域目录，
   反例直接写 `rej-<subject>-<variant>.zig`；`tests-reject/` 跨域，反例保留 `zfor`/`for` 的
   area。签名变体统一 `next-*`；接收者变体统一 `-receiver-value`/`-receiver-mut-pointer`/
-  `-receiver-const-pointer`；值表达式的 place 写 `place-<shape>-of-rvalue`。`place-*` 与
-  `stored-operand-*` 是不同层次，不要互换。
+  `-receiver-const-pointer`。操作数语义按 value operand / pointer operand 描述，不再使用
+  语法 place/rvalue 分类命名。
 - **`tests-bug/` 不改名**：该目录的语义是“当前实现有 bug，待修”；**先 bugfix，修好实现后才能定性**，
   再分拣到 `tests/`（按覆盖点命名）或 `tests-reject/`（按上面的主题优先规则命名）。
 - **批量根是派生文件，不是用例**：`work/run-tests.sh` 先调用 `work/tools/gen-case-batches.py`，

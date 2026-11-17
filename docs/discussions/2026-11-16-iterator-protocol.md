@@ -1,17 +1,16 @@
 # `for` 迭代器协议：提案与实现指南
 
-> 记录日期 2026-11-16；操作数规则修订 2026-11-17（目标，未落地）。本文是**提案与实现指南，不作判据**：
+> 记录日期 2026-11-16；操作数规则修订 2026-11-17。本文是**提案与实现指南，不作判据**：
 > 现行行为以源码为准。本特性与 z 方言无关，用户可见规则、语料索引与实施状态写进本文与
 > `docs/fork-divergence.md` §2A，不登记到 `docs/z-guide.md`/`docs/z-spec.md`（用户裁定 2026-11-16）。
 > 纪律与命名见 `docs/conventions.md`。
 > 基线为本树 stage3 `0.15.2+ztask.…` 与上游 0.15.2（`e4cbd752`）。
 > 调研读数按 2026-11-16 的 stage3 实测记录，不随实现改变；§2 是改造前的基线，现状与遗留见 §9。
 >
-> **2026-11-17 操作数规则修订（目标，未落地）**：只分 **value operand（值操作数）** 与
+> **2026-11-17 操作数规则修订**：只分 **value operand（值操作数）** 与
 > **pointer operand（指针操作数）**。值操作数由循环复制进
 > `iterator_slot`；指针操作数直接借用 pointee。旧的“值类型 place 拒绝 /
-> `ForOperandForm` / `operand_is_place`”规则已被取代；当前二进制与语料仍是旧规则，
-> 等实现批次落地后以源码为准。
+> `ForOperandForm` / `operand_is_place`”规则已删除。
 
 ## 0. 结论
 
@@ -192,8 +191,7 @@ pub fn next(self: *const Self) ?T
 
 ### 3.2 值操作数与指针操作数
 
-> 用户裁定 2026-11-17（修订，目标未落地）：操作数只看类型，不再看语法 place/rvalue。
-> 当前二进制仍是旧规则；实现与语料批次落地前，下面的旧诊断仍可能出现。
+> 用户裁定 2026-11-17：操作数只看类型，不再看语法 place/rvalue。
 
 对每个非 range 迭代器操作数，先求值一次，再按类型分两类：
 
@@ -931,7 +929,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | `src/Sema.zig` | 三个 handler；值/指针操作数分类（value -> `iterator_slot` copy；pointer -> borrow）；`for_loop_states` 状态表（`sema.code` 每次切换时换栈）；`allocLocal`；`optionalPayloadValue`；`zirForLen` 调整 |
 | `src/print_zir.zig` | 三个 tag 的打印 |
 | `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable note 的 iterator 措辞与 receiver 说明 |
-| `tests-probe/iterator/`、`tests-probe/iterator-reject/` | 当前 19/30 例是旧规则读数；修订后值操作数转正、值类型 place 反例删除，计数在落地批次重取 |
+| `tests-probe/iterator/`、`tests-probe/iterator-reject/` | 值操作数快照与指针借用的正例；反例只保留形状/签名/混用拒绝 |
 | `work/suites/run-iterator{,-reject}.sh`、`work/run.sh`、`work/tools/gates/check-work-tree-hygiene.sh` | 嵌套语料目录的 suite 名推导与入口 |
 | `work/tools/lib/dir.sh` | run 目录裁剪锚定 stamp，避免前缀 suite 互相删除 |
 | `docs/fork-divergence.md` §2A、`docs/port-checklist.md` | 非 z 语言面差异与上游合并口径 |
@@ -1081,7 +1079,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 ### 6.2 反例
 
 > 旧规则下的值类型 place 反例（`for (var it)`、字段/元素/全局/`p.*`/`it.?`/`@field` 裸写）
-> 在新规则中全部转为正例；当前语料仍是旧规则，落地时删除这些反例并补值操作数快照断言。
+> 已转为正例，快照断言并入 `tests-probe/iterator/{operand-forms,stored-borrows}.zig`；
+> 这些形状不再有拒绝用例。
 
 - `for (p)` 其中 `p: *It` 被误写成 `for (&p)`（`**It`）。
 - `next` 的接收者不是 `Self`、`*Self`、`*const Self`（例如 `**Self`、`[]Self`）。
@@ -1193,26 +1192,31 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 ## 9. 实施状态与遗留事项
 
-状态：`zfor` 与 v1 已落地的是**旧 place 规则**；2026-11-17 的 value/pointer 操作数规则是目标，
-尚未落地。§9.1 的读数属于旧规则；实现、语料与本节会在同一批次更新。
+状态：`zfor` 与 v1 已落地 value/pointer 操作数规则：值操作数复制进 `iterator_slot`，指针操作数
+借用 pointee；`ForOperandForm`/`operand_is_place` 已删除。§9.1 的读数是当前指纹上的三档实测。
 
 ### 9.1 已验证
 
-| 项 | 读数（2026-11-17，最终 stage3） |
+| 项 | 读数（2026-11-18，最终 stage3） |
 |---|---|
-| 源指纹 | `ce171dcc2106e19e3542e59c0bf2ed9fe5d084d3742545830f5077abdf54afaf` |
+| 源指纹 | `4657700d10773e0484f99fdab791ecaec54de78bfbabf397588ebf474d8a18cb` |
+| 构建 | `./work/build.sh` **BUILD OK**（增量 4m20s） |
 | ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
 | 正例语料 | `tests-probe/iterator/` 19 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
 | 侧套件断言 | `tests-probe/iterator/lib/assert.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
-| 反例语料 | `tests-probe/iterator-reject/` 30 例；三档 REJECT |
-| z 语料定向 | `tests/zfor-*.zig` 13 例 PASS（Debug）；`tests-reject/rej-zfor-*.zig` 20 例 REJECT（Debug） |
-| z 反例 | 121/121 REJECT（Debug） |
+| 反例语料 | `tests-probe/iterator-reject/` 18 例；三档 REJECT |
+| z 语料定向 | `tests/zfor-*.zig` 13 例 PASS（Debug / ReleaseSafe / ReleaseFast）；`tests-reject/rej-zfor-*.zig` 17 例 REJECT（Debug） |
+| z 反例 | 118/118 REJECT（Debug）；注解对账 mismatch=0、重复诊断 0 |
 | 全量 z 正例 | 714/714 PASS（Debug） |
 | 编译器单测 | 91/91 |
 | 结构门 | pass=44 red=0 skip=0 (total=44) |
 
 ### 9.2 与提案的差异（现状）
 
+- 操作数分类只看 `typeOf(operand)`：非指针的值操作数由循环复制进 mutable `iterator_slot`，
+  指向迭代器的一级指针借用 pointee；`for (it)` 是快照，`for (&it)` 是借用。`*const` 指针配
+  `*Self` 报 mutable receiver，值操作数复制后是 mutable 副本。`for` 与 `zfor` 共用同一条
+  Sema 路径（`zirForState`），AstGen 只发 `is_inline`/`is_zfor` flags。
 - `for_loop_states` 在 `sema.code` 每次切换时换栈（内联/comptime 调用体、泛型参数与返回类型
   求值），不只是“嵌套循环 key 不撞”：ZIR 索引是每文件的，跨文件索引会撞键。
   `tests-probe/iterator/recursive-comptime.zig` 钉住同函数递归分析。
@@ -1240,17 +1244,12 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - **自举**：`stage1/zig1.wasm` 仍是 stock 0.15.2，`lib/std` 与编译器源码不能使用
   `for (iterator)`。等 stage3 稳定后用它重建 zig1.wasm，再让 std/编译器自身使用该语法；
   这是独立的自举步骤，不在本次改动内。
-- **操作数规则修订（目标，未落地）**：只分 value operand / pointer operand；值操作数复制进
-  `iterator_slot`，指针操作数借用 pointee。删除 `ForOperandForm`/`operand_is_place`/值类型 place
-  诊断；现有 `rej-place-*`、`rej-stored-operand`、`rej-deref-place` 与 zfor 的三个
-  `rej-zfor-stored-operand-*` 反例转为正例或删除。落地时重取语料计数与三档读数。
 - **反例注解门禁**：`annot`/`dup` 只读 `work/log/run-reject`，不覆盖
   `tests-probe/iterator-reject/`。当前诊断写在每个文件头部，由套件 transcript 留证；要把
   它们纳入机器对账，需要让注解门读取第二个 transcript。
 - **zfor（可挂起 `next`）**：普通 `for` 不支持 zfn `next`（提示 `zfor`）。用户裁定 2026-11-17
   采用 `zfor` 作为 z 方言的循环形式，已随设计与判据（`2026-11-17-zfn-iterator-next.md`）
   落地；zfn 内的普通 `next` 由 `tests/iterator-zfn-suspend.zig` 覆盖，不涉及这条路径。
-- **open-issues 水线**：`docs/open-issues.md` §2 的 `375fe…` 指纹与 700/700 读数早于
-  for iterator 合并及后续 zfor/操作数/打印改动；§9.1 记录当前指纹上的 714/714 等读数，
-  但 §2 水线与 z-lowering 专用放置/帧读数尚未同批重取。更新前不要把 §2 当现行基准。
+- **放置/帧读数**：`docs/open-issues.md` §2 的 store-delivery 与语料级 placement 读数仍来自
+  旧指纹 `375fe…`，未在当前指纹上重取；§9.1 只记录全量矩阵、单元与结构门。
 - **§8.2 的未确认项**（zip、多迭代器、`!?T` 支持）仍不在 v1；它记录的是重开条件，不是待办实现。

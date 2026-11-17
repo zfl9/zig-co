@@ -6969,53 +6969,6 @@ fn whileExpr(
     return result;
 }
 
-/// How a `for` operand expression designates its storage, as far as AstGen can
-/// tell from syntax alone. The form is independent of the receiver: a value
-/// expression is materialized by the loop, a first-level pointer is borrowed,
-/// and a value-typed place is not an iterator operand at all. Whether a bare
-/// identifier names a `var` or a `const` binding makes no difference: only an
-/// explicit `&` makes it a borrow.
-const ForOperandForm = enum {
-    /// A value with no user-visible storage: call, literal, `if`/`switch`/block
-    /// value, `@as`, and the like.
-    value_expression,
-    /// An expression that names storage: identifier, field access, element,
-    /// optional unwrap, or `@field`.
-    place,
-    /// A place whose outermost form is `expr.*`. Kept separate from `place` only
-    /// so the diagnostic can name the pointer the user already has.
-    deref,
-};
-
-fn forOperandForm(astgen: *AstGen, node: Ast.Node.Index) ForOperandForm {
-    const tree = astgen.tree;
-    var n = node;
-    while (true) switch (tree.nodeTag(n)) {
-        .grouped_expression => n = tree.nodeData(n).node_and_token[0],
-        .deref => return .deref,
-        .identifier,
-        .field_access,
-        .array_access,
-        .unwrap_optional,
-        => return .place,
-        // `@field(base, "name")` is a place projection like `.name`; the base is
-        // deliberately not inspected, matching the syntax-only rule for fields
-        // and elements. The AST node only carries the builtin token, so the
-        // typed tag comes from `BuiltinFn.list`, as every other builtin dispatch
-        // in this file does; an unrecognized builtin is not a place.
-        .builtin_call_two,
-        .builtin_call_two_comma,
-        .builtin_call,
-        .builtin_call_comma,
-        => {
-            const builtin_name = tree.tokenSlice(tree.nodeMainToken(n));
-            const info = BuiltinFn.list.get(builtin_name) orelse return .value_expression;
-            return if (info.tag == .field) .place else .value_expression;
-        },
-        else => return .value_expression,
-    };
-}
-
 fn forExpr(
     parent_gz: *GenZir,
     scope: *Scope,
@@ -7142,17 +7095,13 @@ fn forExpr(
                 indexable_ref.* = if (start_is_zero) .none else start_val;
                 state_ref.* = .none;
             } else {
+                // The operand is evaluated as a value with no result location. Whether the loop
+                // copies it into an iterator slot or borrows it is decided by `typeOf(operand)` in
+                // Sema; AstGen does not classify the syntax as a place or a value.
                 const operand = try expr(parent_gz, scope, .{ .rl = .none }, input);
-                const operand_form = forOperandForm(astgen, input);
                 var flags: u32 = 0;
                 if (is_inline) flags |= Zir.Inst.ForState.Flags.is_inline;
                 if (is_zfor) flags |= Zir.Inst.ForState.Flags.is_zfor;
-                switch (operand_form) {
-                    .value_expression => {},
-                    .place => flags |= Zir.Inst.ForState.Flags.operand_is_place,
-                    .deref => flags |= Zir.Inst.ForState.Flags.operand_is_place |
-                        Zir.Inst.ForState.Flags.operand_is_deref,
-                }
                 const state = try parent_gz.addPlNode(.for_state, node, Zir.Inst.ForState{
                     .operand = operand,
                     .input_index = @intCast(input_index),
