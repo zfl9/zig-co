@@ -82,6 +82,8 @@ zfn name(params) T { body }
 | @cancel | `@cancel(t, arg) -> void` | 任意 | canceling=true + resume（幂等薄封装） |
 | @task | `@task() -> *@Task()` | **任意 zfn 内** | 拿当前 task 指针（取当前 lowered zfn 的 task 参数，pass 映射） |
 
+- `zfor` 的操作数所有权：接收者形式即声明；`Self` 允许值复制，`*Self`/`*const Self` 要求地址；有名字的非指针存储值必须写 `zfor (&place)`/`zfor (p)`。详见 `docs/discussions/2026-11-16-iterator-protocol.md` §3.2。（待落地：当前实现仍按 v1 旧规则。）
+
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
 - @spawn 目标约束：f 必须 zfn 且 **user return type == Result**（Sema 纯类型检查，零函数体分析；
   泛型 f 按**实例化后**的 UserRet 逐个比较 —— 同一模板 `f(u8)` 可 spawn、`f(u16)` 被拒）

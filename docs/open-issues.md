@@ -164,8 +164,12 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 
 - **自举**：`stage1/zig1.wasm` 重建后，`lib/std` 与编译器自身才能使用 `for (iterator)`
   （以及 `zfor`）。
-- **存储身份与包装表达式**：字段/数组元素/全局值迭代器、`it.?`/`@as(...)` 目前按 owned copy
-  处理且不触发复制诊断；扩展需要 Sema 侧的可变性/存储身份判据。
+- **接收者所有权收紧（已裁定，待实现）**：用户裁定 2026-11-17：`Self` 允许复制；
+  `*Self`/`*const Self` 要求地址；有名字的非指针存储值（局部、参数、capture、字段/元素/全局、
+  `p.*`、`it.?`、`@field`）裸写 `for/zfor (it)` 拒绝，要求 `&place`/指针。`*const Self` 不再有
+  “只读所以允许 copy”的例外。实现与 `for`/`zfor` 同批，代码正名见 v1 §4.4。
+- **存储值判定边界**：按语法 place vs value expression 判定，不递归、不追踪来源；
+  `makeS().it`/`getArray()[i]` 保守按 place；`@as`/`if`/`switch`/block 是值表达式。
 - **zfor（可挂起 `next`）**：普通 `for` 拒绝 zfn `next` 并提示 `zfor`；反方向 `zfor` 只接受
   zfn `next`。用户裁定 2026-11-17 采用 `zfor` 作为 z 方言的循环形式，设计与判据见
   `docs/discussions/2026-11-17-zfn-iterator-next.md`。`deinit` 不进协议：资源拥有型迭代器写
